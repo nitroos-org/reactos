@@ -82,6 +82,8 @@ typedef struct _SOCKET_CONTEXT {
     LONG IpHdrIncl;
     /* The multicast groups of a datagram socket with their source filters (mcast.c) */
     struct _WSH_MCAST *Mcast;
+    /* IP_UNICAST_IF of an IPv4 socket: the interface index in host order, as set */
+    LONG IpUnicastIf;
 } SOCKET_CONTEXT, *PSOCKET_CONTEXT;
 
 /* Which IPPROTO_IPV6 options of an AF_INET6 socket were set (SOCKET_CONTEXT Ipv6OptionsSet) */

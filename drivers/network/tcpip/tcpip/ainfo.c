@@ -41,6 +41,34 @@ TDI_STATUS SetAddressFileInfo(TDIObjectID *ID,
 
          return TDI_SUCCESS;
 
+      /* IP_UNICAST_IF of an IPv4 socket: the interface index (host order; the Winsock helper converts what the
+         caller gave in network order); 0 takes it back. Datagrams then leave by that interface (udp.c) */
+      case AO_OPTION_IP_UCASTIF:
+      {
+         ULONG Index;
+         PIP_INTERFACE IF;
+
+         if (BufferSize < sizeof(ULONG))
+             return TDI_INVALID_PARAMETER;
+         if (AddrFile->Family != TDI_ADDRESS_TYPE_IP)
+             return TDI_INVALID_REQUEST;
+
+         Index = *((PULONG)Buffer);
+         if (Index != 0)
+         {
+             IF = IPReferenceInterfaceByIndex(Index);
+             if (!IF)
+                 return TDI_INVALID_PARAMETER;
+             IPDereferenceInterface(IF);
+         }
+
+         LockObject(AddrFile);
+         AddrFile->UnicastIf = Index;
+         UnlockObject(AddrFile);
+
+         return TDI_SUCCESS;
+      }
+
       case AO_OPTION_BROADCAST:
          if (BufferSize < sizeof(UINT))
              return TDI_INVALID_PARAMETER;

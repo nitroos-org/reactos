@@ -24,6 +24,7 @@ BOOLEAN IFRemoveNteByContext(USHORT Context, PIP_NTE Removed, PIP_INTERFACE *Own
 VOID IFClearNtes(PIP_INTERFACE Interface);
 PIP_INTERFACE GetDefaultInterface(VOID);
 PIP_INTERFACE IPReferenceDefaultInterface(VOID);
+PIP_INTERFACE IPReferenceInterfaceByIndex(ULONG Index);
 
 /* tcpip/addrchange.c: wake the IOCTL_IP_ADDCHANGE_NOTIFY_REQUEST waiters */
 VOID AddrChangeInitialize(VOID);

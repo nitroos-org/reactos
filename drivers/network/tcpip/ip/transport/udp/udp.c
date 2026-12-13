@@ -198,6 +198,65 @@ UDPIsBroadcastAddress(
     return IsBroadcast;
 }
 
+/**
+ * @brief
+ * The neighbor to send a datagram of a socket with IP_UNICAST_IF set through: the broadcast addresses and the
+ * destinations on the link of the chosen interface go out by it (Windows: the broadcast of a DHCP client with
+ * several adapters leaves by the adapter of its own state machine, measured on its peer).
+ *
+ * @param[in] IfIndex
+ * The interface index the socket was given (IP_INTERFACE.Index).
+ *
+ * @param[in] Destination
+ * The IPv4 destination.
+ *
+ * @param[out] NoInterface
+ * TRUE when no interface has that index (it was removed after the option was set).
+ *
+ * @return
+ * The referenced neighbor (NBDereferenceNeighbor), or NULL: no such interface, or a destination that is not
+ * on that link, which the route decides as for a socket without the option.
+ */
+static
+PNEIGHBOR_CACHE_ENTRY
+UDPNeighborViaInterface(
+    ULONG IfIndex,
+    PIP_ADDRESS Destination,
+    PBOOLEAN NoInterface)
+{
+    PIP_INTERFACE IF;
+    PNEIGHBOR_CACHE_ENTRY NCE = NULL;
+    IPv4_RAW_ADDRESS Dst = Destination->Address.IPv4Address;
+    IPv4_RAW_ADDRESS Mask;
+    BOOLEAN Broadcast;
+
+    *NoInterface = FALSE;
+    IF = IPReferenceInterfaceByIndex(IfIndex);
+    if (!IF)
+    {
+        *NoInterface = TRUE;
+        return NULL;
+    }
+
+    Mask = IF->Netmask.Address.IPv4Address;
+    Broadcast = (Dst == 0xFFFFFFFF) ||
+                (IF->Broadcast.Address.IPv4Address != 0 && Dst == IF->Broadcast.Address.IPv4Address);
+
+    if (Broadcast)
+    {
+        NCE = NBLocateNeighbor(Destination, IF);
+        if (!NCE)
+            NCE = NBAddNeighbor(IF, Destination, NULL, IF->AddressLength, NUD_PERMANENT, 0);
+    }
+    else if ((Mask != 0 && (Dst & Mask) == (IF->Unicast.Address.IPv4Address & Mask)) || IFIsNteSubnet(IF, Dst))
+    {
+        NCE = NBFindOrCreateNeighbor(IF, Destination, FALSE);
+    }
+
+    IPDereferenceInterface(IF);
+    return NCE;
+}
+
 NTSTATUS UDPSendDatagram(
     PADDRESS_FILE AddrFile,
     PTDI_CONNECTION_INFORMATION ConnInfo,
@@ -314,7 +373,19 @@ NTSTATUS UDPSendDatagram(
          * then use the unicast address of the
          * interface we're sending over
          */
-        if(!(NCE = RouteGetRouteToDestination( &RemoteAddress ))) {
+        NCE = NULL;
+        if (AddrFile->UnicastIf != 0 && AddrFile->Family == TDI_ADDRESS_TYPE_IP && RemoteAddress.Type == IP_ADDRESS_V4)
+        {
+            BOOLEAN NoInterface;
+
+            NCE = UDPNeighborViaInterface(AddrFile->UnicastIf, &RemoteAddress, &NoInterface);
+            if (NoInterface)
+            {
+                UnlockObject(AddrFile);
+                return STATUS_NETWORK_UNREACHABLE;
+            }
+        }
+        if (!NCE && !(NCE = RouteGetRouteToDestination( &RemoteAddress ))) {
             UnlockObject(AddrFile);
             return STATUS_NETWORK_UNREACHABLE;
         }
