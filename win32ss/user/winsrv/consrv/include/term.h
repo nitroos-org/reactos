@@ -40,6 +40,16 @@
 #define TermShowMouseCursor(Console, Show) \
     (Console)->TermIFace.Vtbl->ShowMouseCursor(&(Console)->TermIFace, (Show))
 
+/* Console window events: the first tells whether anything listens, the second records one */
+#define TermWinEventsWanted(Console) \
+    ((Console)->TermIFace.Vtbl->WinEventsWanted != NULL && \
+     (Console)->TermIFace.Vtbl->WinEventsWanted(&(Console)->TermIFace))
+#define TermWinEvent(Console, Event, idObject, idChild) \
+    do { \
+        if ((Console)->TermIFace.Vtbl->WinEvent) \
+            (Console)->TermIFace.Vtbl->WinEvent(&(Console)->TermIFace, (Event), (idObject), (idChild)); \
+    } while (0)
+
 
 /* Macros used to call functions in the FRONTEND_VTBL virtual table */
 

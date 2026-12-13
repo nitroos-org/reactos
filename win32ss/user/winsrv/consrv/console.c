@@ -1194,6 +1194,14 @@ ConSrvAllocateConsole(
     /* Update the internal info of the terminal */
     TermRefreshInternalInfo(Console);
 
+    /* A new console: its window is laid out, and its first program starts (WinEvent hooks) */
+    if (TermWinEventsWanted(Console))
+    {
+        TermWinEvent(Console, EVENT_CONSOLE_LAYOUT, 0, 0);
+        TermWinEvent(Console, EVENT_CONSOLE_START_APPLICATION,
+                     HandleToLong(ProcessData->Process->ClientId.UniqueProcess), 0);
+    }
+
     return STATUS_SUCCESS;
 }
 
@@ -1320,6 +1328,10 @@ ConSrvInheritConsole(
     /* Update the internal info of the terminal */
     TermRefreshInternalInfo(Console);
 
+    if (TermWinEventsWanted(Console))
+        TermWinEvent(Console, EVENT_CONSOLE_START_APPLICATION,
+                     HandleToLong(ProcessData->Process->ClientId.UniqueProcess), 0);
+
     Status = STATUS_SUCCESS;
 
 Quit:
@@ -1416,6 +1428,11 @@ ConSrvRemoveConsole(
 
     /* Update the internal info of the terminal */
     TermRefreshInternalInfo(Console);
+
+    /* The program ends: raised by the window thread, also when this was the last one and the window goes */
+    if (TermWinEventsWanted(Console))
+        TermWinEvent(Console, EVENT_CONSOLE_END_APPLICATION,
+                     HandleToLong(ProcessData->Process->ClientId.UniqueProcess), 0);
 
     /* Release the console */
     DPRINT("ConSrvRemoveConsole - Decrement Console->ReferenceCount = %lu\n", Console->ReferenceCount);

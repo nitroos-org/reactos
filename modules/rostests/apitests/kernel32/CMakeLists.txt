@@ -56,6 +56,7 @@ list(APPEND SOURCE
     CopyFileStreams.c
     ConsoleBufferSwitch.c
     ConsoleCaret.c
+    ConsoleWinEvents.c
     ConsoleRedraw.c
     GetModuleHandleLoaderLock.c
     GetProcAddressLoaderLock.c

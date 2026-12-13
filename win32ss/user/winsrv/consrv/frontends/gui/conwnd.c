@@ -1686,6 +1686,8 @@ GuiProcessWork(PGUI_CONSOLE_DATA GuiData, BOOLEAN BlinkTick)
     PWCHAR Title = NULL;
     CLIENT_ID Leader = {NULL, NULL};
     SCROLLINFO sInfo;
+    GUI_WINEVENT Events[GUI_EVENT_BATCH_MAX];
+    UINT EventCount = 0;
 
     /* The geometry first, so that the repaint below uses the new one */
     if (Work & GUI_WORK_RESIZE) GuiResizeFrame(GuiData);
@@ -1759,8 +1761,12 @@ GuiProcessWork(PGUI_CONSOLE_DATA GuiData, BOOLEAN BlinkTick)
 
     if (Work & GUI_WORK_DISPLAY_MODE) FullScreen = GuiData->RequestedFullScreen;
     if (Work & GUI_WORK_CLOSE_MENU) CloseEnabled = GuiData->IsCloseButtonEnabled;
+    if (Work & GUI_WORK_EVENTS) EventCount = GuiTakeWinEvents(GuiData, Events, FALSE);
 
     LeaveCriticalSection(&Console->Lock);
+
+    /* Console window events, in the order they were recorded */
+    if (EventCount) GuiRaiseWinEvents(GuiData, Events, EventCount);
 
     /* Now USER, with no console server lock held */
     sInfo.cbSize = sizeof(sInfo);
