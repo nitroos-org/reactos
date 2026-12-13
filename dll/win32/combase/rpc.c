@@ -2612,6 +2612,18 @@ static PSECURITY_DESCRIPTOR rpc_default_access_descriptor(void)
     return result;
 }
 
+/* The access permission of a process whose first call of CoInitializeSecurity gave no descriptor: ALL APPLICATION
+   PACKAGES and Everyone, with the label of Low. LocalFree the result. */
+static PSECURITY_DESCRIPTOR rpc_null_access_descriptor(void)
+{
+    PSECURITY_DESCRIPTOR result = NULL;
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;CCDC;;;WD)(A;;CCDC;;;AC)S:(ML;;NX;;;LW)",
+                                                              SDDL_REVISION_1, &result, NULL))
+        return NULL;
+    return result;
+}
+
 HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
 {
     SECURITY_DESCRIPTOR_CONTROL control;
@@ -2631,6 +2643,14 @@ HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
             return S_OK;
         if (com_remoting_started)
             return RPC_E_TOO_LATE;
+        /* A first call with no descriptor and no capabilities admits every kind of client (measured: the same token, a
+           Low one and both AppContainer ones), so the process keeps an access permission that does that; an Untrusted
+           client stays refused (not measured) */
+        if (capabilities == EOAC_NONE && (default_sd = rpc_null_access_descriptor()))
+        {
+            sd = default_sd;
+            goto keep;
+        }
         InterlockedExchange(&com_null_descriptor_given, TRUE);
         return S_OK;
     }
@@ -2660,6 +2680,7 @@ HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
             return RPC_E_TOO_LATE;
         sd = default_sd;
     }
+keep:
     if (!(copy = rpc_copy_access_descriptor(sd, TRUE, &label)))
     {
         LocalFree(default_sd);

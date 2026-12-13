@@ -194,6 +194,14 @@ static void Server(const char *Variant)
     Sd = VariantDescriptor(Late ? (!strcmp(Variant, "latenolabel") ? "nolabel" :
                                    !strcmp(Variant, "latemedium") ? "aconly" : "all") :
                            !strcmp(Variant, "locked") ? "deny1" : Variant, FORM_ABSOLUTE);
+    if (!strcmp(Variant, "nullfirst"))
+    {
+        /* a first call with no descriptor: every kind of client is admitted (Windows 10 row Z09) */
+        hr = CoInitializeSecurity(NULL, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IDENTIFY, NULL,
+                                  EOAC_NONE, NULL);
+        if (FAILED(hr))
+            ExitProcess(hr);
+    }
     if (Sd)
     {
         hr = CoInitializeSecurity(Sd, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IDENTIFY, NULL, EOAC_NONE,
@@ -723,7 +731,8 @@ static void TestVariant(const char *Exe, const char *Variant, HANDLE TokenA, HAN
     /* An AppContainer client that the descriptor lets call the COM objects is still refused by an interface that is
        not COM's, at the call, through the same endpoint (the descriptor is COM's) */
     Code = RunClient(TokenA, Exe, "client", Server.Hex);
-    if (!strcmp(Variant, "all") || !strcmp(Variant, "aconly") || !strcmp(Variant, "nolabel"))
+    if (!strcmp(Variant, "all") || !strcmp(Variant, "aconly") || !strcmp(Variant, "nolabel") ||
+        !strcmp(Variant, "nullfirst"))
     {
         ALLOWED(Code, "AppContainer A");
         Code = RunClient(TokenA, Exe, "rpc", Server.Endpoint);
@@ -735,7 +744,7 @@ static void TestVariant(const char *Exe, const char *Variant, HANDLE TokenA, HAN
 
     Code = RunClient(TokenB, Exe, "client", Server.Hex);
     if (!strcmp(Variant, "all") || !strcmp(Variant, "denya") || !strcmp(Variant, "onlyb") || !strcmp(Variant, "aconly") ||
-        !strcmp(Variant, "nolabel"))
+        !strcmp(Variant, "nolabel") || !strcmp(Variant, "nullfirst"))
     {
         ALLOWED(Code, "AppContainer B");
         Code = RunClient(TokenB, Exe, "rpc", Server.Endpoint);
@@ -844,7 +853,7 @@ static void TestEndpointRows(const char *Exe, HANDLE TokenA, HANDLE TokenB, HAND
 
 START_TEST(ComAccessDescriptor)
 {
-    static const char *Order[] = { "none", "all", "noac", "nolabel", "nolabelnoac", "wdnolabel", "denya", "onlyb", "aconly", "late", "latemedium" };
+    static const char *Order[] = { "none", "all", "noac", "nolabel", "nolabelnoac", "wdnolabel", "denya", "onlyb", "aconly", "late", "latemedium", "nullfirst" };
     HANDLE TokenA, TokenB, TokenLow, TokenUntrusted;
     char Exe[MAX_PATH], **Argv;
     int Argc, i;
