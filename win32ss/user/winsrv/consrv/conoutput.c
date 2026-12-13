@@ -976,7 +976,7 @@ ConDrvWriteConsoleOutputString(IN PCONSOLE Console,
                                IN PVOID StringBuffer,
                                IN ULONG NumCodesToWrite,
                                IN PCOORD WriteCoord,
-                               // OUT PCOORD EndCoord,
+                               OUT PCOORD EndCoord,
                                OUT PULONG NumCodesWritten OPTIONAL);
 /* API_NUMBER: ConsolepWriteConsoleOutputString */
 CON_API(SrvWriteConsoleOutputString,
@@ -986,6 +986,7 @@ CON_API(SrvWriteConsoleOutputString,
     PTEXTMODE_SCREEN_BUFFER Buffer;
     ULONG CodeSize;
     PVOID pCode;
+    COORD EndCoord;
 
     switch (WriteOutputCodeRequest->CodeType)
     {
@@ -1050,8 +1051,11 @@ CON_API(SrvWriteConsoleOutputString,
                                             pCode,
                                             WriteOutputCodeRequest->NumCodes,
                                             &WriteOutputCodeRequest->Coord,
-                                            // &WriteOutputCodeRequest->EndCoord,
+                                            &EndCoord,
                                             &WriteOutputCodeRequest->NumCodes);
+
+    /* The reply carries the cell that follows the last one written (the starting point was only for the request) */
+    WriteOutputCodeRequest->Coord = EndCoord;
 
     ConSrvReleaseScreenBuffer(Buffer, TRUE);
     return Status;

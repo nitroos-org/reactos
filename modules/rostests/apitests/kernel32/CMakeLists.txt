@@ -80,6 +80,7 @@ list(APPEND SOURCE
     ConsoleWriteLatency.c
     ConsoleBadBuffer.c
     ConsoleBigWrite.c
+    ConsoleBigCellWrite.c
     ConsoleReadLargeBuffer.c
     ConsoleWaitHandle.c
     CopyFile2.c
