@@ -330,6 +330,9 @@ BootFlagSignature:
 // record holding an $INDEX_ALLOCATION extent, and a non-resident list itself.
 #define EXT_SEG HEX(3000)
 #define LIST_SEG HEX(4000)
+// A non-resident list larger than this is damage: read cluster by cluster, it
+// must stay inside LIST_SEG's 64 KiB with room for one entry header past its end.
+#define LIST_MAX HEX(F000)
 StartSearch:
     // Paragraphs per cluster: the stride of cluster-by-cluster reads
     mov   ax, word ptr [BytesPerSector]
@@ -1031,6 +1034,11 @@ MapIndexVcn:
     jnz   ListNonResident
     mov   edx, dword ptr es:[si + HEX(10)]      // resident: value length
     add   si, word ptr es:[si + HEX(14)]
+    movzx eax, si
+    add   eax, edx                              // the value must end inside the bytes in use of the record
+    jc    PrintFileSystemError
+    cmp   eax, dword ptr es:[HEX(18)]
+    ja    PrintFileSystemError
     push  es
     pop   fs
     mov   di, si                                // FS:DI = the list
@@ -1038,6 +1046,8 @@ MapIndexVcn:
 
     ListNonResident:
     mov   edx, dword ptr es:[si + HEX(30)]      // data size (low 32 bits)
+    cmp   edx, LIST_MAX                         // the clusters read must fit the buffer at LIST_SEG
+    jae   PrintFileSystemError
     add   ax, word ptr es:[si + HEX(20)]        // ES:AX = the list's run list
     xor   ecx, ecx
     xor   bx, bx
@@ -1064,8 +1074,9 @@ MapIndexVcn:
     add   dx, di                                // DX = end of the list
     xor   ebx, ebx
     ListWalk:
-        cmp   di, dx
-        jae   ListWalkDone
+        lea   ax, [di + HEX(18)]                // an entry's header must lie inside the list
+        cmp   ax, dx
+        ja    ListWalkDone
         cmp   dword ptr fs:[di], ATTRIBUTE_INDEX_ALLOCATION
         jne   ListWalkNext
         cmp   dword ptr fs:[di + 8], ecx        // first VCN of the extent (low 32 bits)
@@ -1073,9 +1084,10 @@ MapIndexVcn:
         mov   ebx, dword ptr fs:[di + HEX(10)]  // its MFT record (low 32 bits)
         ListWalkNext:
         mov   ax, word ptr fs:[di + 4]
-        test  ax, ax
-        jz    PrintFileSystemError
+        cmp   ax, HEX(18)                       // no entry is shorter than its header
+        jb    PrintFileSystemError
         add   di, ax
+        jc    PrintFileSystemError
         jmp   ListWalk
     ListWalkDone:
     test  ebx, ebx
