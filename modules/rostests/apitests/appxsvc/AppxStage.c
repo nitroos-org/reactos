@@ -173,7 +173,7 @@ static const char *g_lie_mode;          /* when set, the package has the part li
 static DWORD g_extra_files;             /* when set, the package has this many more one-byte files under many/ (AppxQuotaPost) */
 
 /* Builds a package of the manifest with PUBLISHER, writes it as NAME in the test directory and signs it (SIGNER NULL:
- * not signed). FLAGS: 1 = a payload block that the block map does not describe; 2 = a zip entry "extra.old" and 4 = a zip entry "extra.txt"
+ * not signed). FLAGS: 1 = a payload block that the block map does not describe; 8 = the zip holds app/Tool.exe and data/three.bin deflated; 2 = a zip entry "extra.old" and 4 = a zip entry "extra.txt"
  * that the block map does not list (the content types name txt only). */
 static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR replace_to, DWORD flags,
                          const struct signer *signer, WCHAR *path)
@@ -192,6 +192,8 @@ static BOOL make_package(PCWSTR name, PCSTR publisher, PCSTR replace_from, PCSTR
     parts[1].zip_name = "Assets/Logo.png"; parts[1].data = (const BYTE *)"png"; parts[1].len = 3; parts[1].map_name = "Assets\\Logo.png";
     parts[2].zip_name = "data/three.bin"; parts[2].data = big; parts[2].len = sizeof(big); parts[2].map_name = "data\\three.bin";
     parts[2].tamper = flags & 1;
+    parts[2].deflate = (flags & 8) != 0;
+    parts[0].deflate = (flags & 8) != 0;
     if (flags & 6)
     {
         parts[3].zip_name = (flags & 2) ? "extra.old" : "extra.txt"; parts[3].data = (const BYTE *)"xyz"; parts[3].len = 3; parts[3].map_name = NULL;
@@ -2409,6 +2411,60 @@ START_TEST(AppxStage)
         }
     }
     ExpectAdded("an unlisted entry without a content type", NULL, &R);
+    /* a package whose parts are deflated stages, and the staged files hold the inflated bytes (the product build of the zip reader inflates) */
+    make_package(L"deflated.msix", "CN=Appx stage test signer", NULL, NULL, 8, &Good, Path);
+    Run(NULL, APPXSVC_OP_ADD, Path, &R);
+    {
+        /* the entry of data/three.bin in the file is deflated (method 8) and smaller than its data */
+        HANDLE Pkg = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        DWORD PkgSize = Pkg != INVALID_HANDLE_VALUE ? GetFileSize(Pkg, NULL) : 0, PkgRead = 0, At;
+        BYTE *PkgData = PkgSize ? malloc(PkgSize) : NULL;
+        BOOL Found = FALSE;
+
+        if (PkgData && ReadFile(Pkg, PkgData, PkgSize, &PkgRead, NULL) && PkgRead == PkgSize)
+        {
+            for (At = 30; At + 14 < PkgSize && !Found; At++)
+                if (!memcmp(PkgData + At, "data/three.bin", 14) && !memcmp(PkgData + At - 30, "PK\3\4", 4))
+                {
+                    DWORD Packed = *(DWORD *)(PkgData + At - 30 + 18);
+
+                    Found = TRUE;
+                    ok(PkgData[At - 30 + 8] == 8 && Packed < sizeof(big), "the part is not deflated: method %u, %lu of %lu bytes\n",
+                       PkgData[At - 30 + 8], Packed, (DWORD)sizeof(big));
+                    trace("deflated part: method %u, %lu bytes packed of %lu\n", PkgData[At - 30 + 8], Packed, (DWORD)sizeof(big));
+                }
+        }
+        ok(Found, "no local header of data/three.bin in the package\n");
+        free(PkgData);
+        if (Pkg != INVALID_HANDLE_VALUE) CloseHandle(Pkg);
+    }
+    {
+        WCHAR Full[MAX_PATH], File[MAX_PATH], Root[MAX_PATH];
+        HANDLE Handle;
+        BYTE *Read = malloc(sizeof(big));
+        DWORD Got = 0;
+
+        Full[0] = 0;
+
+        ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "deflated parts: begin %lx state %lu error %lu extended %lx\n", R.begin, R.state, R.error, R.extended);
+        ok(FirstRootEntry(Full, MAX_PATH) && Read, "deflated parts: no staged package directory\n");
+        if (Full[0] && Read)
+        {
+            if (!GetEnvironmentVariableW(L"ProgramFiles", Root, MAX_PATH)) wcscpy(Root, L"C:\\Program Files");
+            _snwprintf(File, MAX_PATH, L"%ls\\WindowsApps\\%ls\\data\\three.bin", Root, Full);
+            Handle = CreateFileW(File, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+            ok(Handle != INVALID_HANDLE_VALUE, "the deflated part was not staged: %lu\n", GetLastError());
+            if (Handle != INVALID_HANDLE_VALUE)
+            {
+                ok(ReadFile(Handle, Read, sizeof(big), &Got, NULL) && Got == sizeof(big) && !memcmp(Read, big, sizeof(big)),
+                   "the staged file does not hold the inflated bytes (%lu of %lu)\n", Got, (DWORD)sizeof(big));
+                trace("staged data/three.bin: %lu bytes, equal to the inflated data: %d\n", Got, Got == sizeof(big) && !memcmp(Read, big, sizeof(big)));
+                CloseHandle(Handle);
+            }
+        }
+        free(Read);
+    }
+    ExpectAdded("a package with deflated parts", NULL, &R);
     make_package(L"unlisted-txt.msix", "CN=Appx stage test signer", NULL, NULL, 4, &Good, Path);
     Run(NULL, APPXSVC_OP_ADD, Path, &R);
     Expect("an unlisted entry with a content type", &R, ERROR_INSTALL_INVALID_PACKAGE, 0x80080205);

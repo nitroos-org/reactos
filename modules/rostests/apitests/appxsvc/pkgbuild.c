@@ -145,8 +145,8 @@ BYTE *pk_build(const struct pk_part *parts, DWORD count, const char *manifest, D
 
     for (i = 0; i < n; i++)
     {
-        DWORD crc, name_len;
-        BYTE *stored = NULL;
+        DWORD crc, name_len, csize = all[i].len, method = 0;
+        BYTE *stored = NULL, *packed = NULL;
         const BYTE *data = all[i].data;
 
         offsets[i] = zip.n;
@@ -158,16 +158,37 @@ BYTE *pk_build(const struct pk_part *parts, DWORD count, const char *manifest, D
             data = stored;
         }
         crc = crc32(0, data, all[i].len);
+        if (all[i].deflate && all[i].len)
+        {
+            z_stream z;
+
+            memset(&z, 0, sizeof(z));
+            packed = malloc(deflateBound(&z, all[i].len) + 64);
+            if (deflateInit2(&z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) == Z_OK)
+            {
+                z.next_in = (Bytef *)data;
+                z.avail_in = all[i].len;
+                z.next_out = packed;
+                z.avail_out = deflateBound(&z, all[i].len) + 64;
+                if (deflate(&z, Z_FINISH) == Z_STREAM_END)
+                {
+                    csize = z.total_out;
+                    method = 8;
+                }
+                deflateEnd(&z);
+            }
+        }
         name_len = (DWORD)strlen(all[i].zip_name);
-        add(&zip, "PK\3\4", 4); a16(&zip, 20); a16(&zip, 0); a16(&zip, 0); a32(&zip, 0); a32(&zip, crc);
-        a32(&zip, all[i].len); a32(&zip, all[i].len); a16(&zip, name_len); a16(&zip, 0);
+        add(&zip, "PK\3\4", 4); a16(&zip, 20); a16(&zip, 0); a16(&zip, method); a32(&zip, 0); a32(&zip, crc);
+        a32(&zip, csize); a32(&zip, all[i].len); a16(&zip, name_len); a16(&zip, 0);
         add(&zip, all[i].zip_name, name_len);
-        add(&zip, data, all[i].len);
-        add(&dir, "PK\1\2", 4); a16(&dir, 20); a16(&dir, 20); a16(&dir, 0); a16(&dir, 0); a32(&dir, 0);
-        a32(&dir, crc); a32(&dir, all[i].len); a32(&dir, all[i].len); a16(&dir, name_len); a16(&dir, 0);
+        add(&zip, method ? packed : data, csize);
+        add(&dir, "PK\1\2", 4); a16(&dir, 20); a16(&dir, 20); a16(&dir, 0); a16(&dir, method); a32(&dir, 0);
+        a32(&dir, crc); a32(&dir, csize); a32(&dir, all[i].len); a16(&dir, name_len); a16(&dir, 0);
         a16(&dir, 0); a16(&dir, 0); a16(&dir, 0); a32(&dir, 0); a32(&dir, offsets[i]);
         add(&dir, all[i].zip_name, name_len);
         free(stored);
+        free(packed);
     }
     dir_offset = zip.n;
     add(&zip, dir.d, dir.n);
