@@ -328,6 +328,13 @@ static void InitCase(const char *Case)
         hr[1] = InitSecurity(!strcmp(Case, "marshal") ? NULL : VariantDescriptor("all", FORM_ABSOLUTE));
         Count = 2;
     }
+    else if (!strcmp(Case, "nullfirst"))
+    {
+        /* a first call with no descriptor, then one with a descriptor */
+        hr[0] = InitSecurity(NULL);
+        hr[1] = InitSecurity(VariantDescriptor("all", FORM_ABSOLUTE));
+        Count = 2;
+    }
     else if (strstr(Case, "+all"))
     {
         /* a call that fails, then one with the descriptor "all": whether the failure locked the process */
@@ -671,6 +678,9 @@ static void TestInitSecurity(const char *Exe)
         { "noowner+all",  2, { E_INVALIDARG, S_OK } },
         /* A descriptor after the first marshal is too late */
         { "lateinit", 2, { S_OK, RPC_E_TOO_LATE } },
+        /* A first call with no descriptor decides too: a descriptor after it is too late (Windows 10 row Z09, a
+           CoInitializeSecurity(NULL) first, then an explicit descriptor) */
+        { "nullfirst", 2, { S_OK, RPC_E_TOO_LATE } },
         /* A label entry whose SID has no sub-authority is not a label: the call succeeds (it does not end the process) */
         { "zerolabel", 1, { S_OK } },
         /* A descriptor that names only SYSTEM: another apartment of the same process still calls the object */

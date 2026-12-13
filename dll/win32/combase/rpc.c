@@ -2366,6 +2366,8 @@ static LONG com_access_gate;
 /* An apartment of the process has its endpoint (the first marshal): a call of CoInitializeSecurity with no descriptor is
    too late then */
 static LONG com_remoting_started;
+/* A call of CoInitializeSecurity with no descriptor was made: a later call is too late (measured with a descriptor) */
+static LONG com_null_descriptor_given;
 
 /* What the per-call check and the endpoint need to know about the descriptor beyond the descriptor itself */
 /* The level of its mandatory label (SECURITY_MANDATORY_*_RID), 0 without one */
@@ -2621,10 +2623,17 @@ HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
     PACL dacl = NULL;
     DWORD revision;
 
-    if (com_access_descriptor)
+    if (com_access_descriptor || com_null_descriptor_given)
         return RPC_E_TOO_LATE;
     if (!sd || (capabilities & (EOAC_APPID | EOAC_ACCESS_CONTROL)))
-        return !sd && com_remoting_started ? RPC_E_TOO_LATE : S_OK;
+    {
+        if (sd)
+            return S_OK;
+        if (com_remoting_started)
+            return RPC_E_TOO_LATE;
+        InterlockedExchange(&com_null_descriptor_given, TRUE);
+        return S_OK;
+    }
 
     if (!IsValidSecurityDescriptor(sd))
         return S_OK;
