@@ -2890,6 +2890,180 @@ BasepSetIdealProcessor(
     return NtSetInformationThread(ThreadHandle, ThreadIdealProcessor, &Number, sizeof(Number));
 }
 
+
+/*
+ * Execution aliases (windows.appExecutionAlias): a file of the tag 0x8000001B that CreateFile refuses (the open of the
+ * image fails with STATUS_IO_REPARSE_TAG_NOT_HANDLED, ERROR_CANT_ACCESS_FILE) and that names the program to run. Measured
+ * on Windows 10 (R69 H16): the process runs the target, the command line stays as the caller wrote it, and an alias
+ * whose target is not inside the package of the family it names is refused with the same error as any other.
+ *
+ * Only reached when the ordinary open of the image has failed with that one status, so a start of anything else costs
+ * nothing and behaves as before. The reparse data is read as untrusted: its length is checked before every read, and
+ * the target is opened afterwards by the ordinary path under the caller's own token.
+ */
+#define BASEP_APPEXECLINK_TAG      0x8000001B
+#define BASEP_APPEXEC_MAX_DATA     16384
+#define BASEP_REPARSE_HEADER       8
+
+static BOOLEAN
+BasepAliasEquals(
+    _In_reads_(Length) const WCHAR *A,
+    _In_reads_(Length) const WCHAR *B,
+    _In_ ULONG Length)
+{
+    ULONG i;
+
+    for (i = 0; i < Length; i++)
+        if (RtlUpcaseUnicodeChar(A[i]) != RtlUpcaseUnicodeChar(B[i])) return FALSE;
+    return TRUE;
+}
+
+/* the machine's %ProgramFiles% (64-bit view) as the deployment service takes it; C:\Program Files when it cannot be read */
+static VOID
+BasepAliasProgramFiles(
+    _Out_writes_(Units) PWCHAR Out,
+    _In_ ULONG Units)
+{
+    static const WCHAR Fallback[] = L"C:\\Program Files";
+    UNICODE_STRING KeyName = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion");
+    UNICODE_STRING ValueName = RTL_CONSTANT_STRING(L"ProgramFilesDir");
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HANDLE Key;
+    NTSTATUS Status;
+    ULONG Length;
+    struct
+    {
+        KEY_VALUE_PARTIAL_INFORMATION Info;
+        WCHAR Data[MAX_PATH];
+    } Value;
+
+    wcscpy(Out, Fallback);
+    InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenKey(&Key, KEY_QUERY_VALUE | 0x100 /* KEY_WOW64_64KEY */, &ObjectAttributes);
+    if (!NT_SUCCESS(Status)) return;
+    Status = NtQueryValueKey(Key, &ValueName, KeyValuePartialInformation, &Value, sizeof(Value), &Length);
+    NtClose(Key);
+    if (!NT_SUCCESS(Status) || Value.Info.Type != REG_SZ || Value.Info.DataLength < 4 * sizeof(WCHAR) ||
+        Value.Info.DataLength >= Units * sizeof(WCHAR) - 32 * sizeof(WCHAR))
+        return;
+    RtlCopyMemory(Out, Value.Info.Data, Value.Info.DataLength);
+    Out[Value.Info.DataLength / sizeof(WCHAR)] = UNICODE_NULL;
+}
+
+/*
+ * Reads the alias NT_NAME (relative to ROOT) and, when it is an alias of the shape Windows 10 writes and its target is a
+ * file inside the package directory of the family it names, copies the target's DOS path to TARGET.
+ */
+static BOOLEAN
+BasepResolveAppExecLink(
+    _In_ PUNICODE_STRING NtName,
+    _In_opt_ HANDLE Root,
+    _Out_writes_(TargetUnits) PWCHAR Target,
+    _In_ ULONG TargetUnits)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE File;
+    NTSTATUS Status;
+    PUCHAR Buffer;
+    ULONG Info, DataLength, Version, Pos, i;
+    const WCHAR *Part[4];
+    ULONG PartLength[4];
+    WCHAR Files[MAX_PATH + 32];
+    ULONG RootLength, NameLength, Underscores, Cut[5], Family, Dir;
+    BOOLEAN Result = FALSE;
+
+    Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, BASEP_APPEXEC_MAX_DATA);
+    if (!Buffer) return FALSE;
+
+    InitializeObjectAttributes(&ObjectAttributes, NtName, OBJ_CASE_INSENSITIVE, Root, NULL);
+    Status = NtOpenFile(&File,
+                        SYNCHRONIZE | FILE_READ_ATTRIBUTES,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT);
+    if (!NT_SUCCESS(Status))
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+        return FALSE;
+    }
+    Status = NtFsControlFile(File, NULL, NULL, NULL, &IoStatusBlock, 0x000900A8 /* FSCTL_GET_REPARSE_POINT */,
+                             NULL, 0, Buffer, BASEP_APPEXEC_MAX_DATA);
+    NtClose(File);
+    Info = (ULONG)IoStatusBlock.Information;
+    if (!NT_SUCCESS(Status) || Info < BASEP_REPARSE_HEADER + 4 || Info > BASEP_APPEXEC_MAX_DATA) goto Quickie;
+
+    /* the header: tag, data length (exactly what the file system returned), reserved */
+    if (*(PULONG)Buffer != BASEP_APPEXECLINK_TAG) goto Quickie;
+    DataLength = *(PUSHORT)(Buffer + 4);
+    if (DataLength + BASEP_REPARSE_HEADER != Info) goto Quickie;
+    Version = *(PULONG)(Buffer + BASEP_REPARSE_HEADER);
+    if (Version != 3) goto Quickie;
+
+    /* three NUL-terminated strings at least (family name, application user model id, target), each inside the data */
+    Pos = 4;
+    for (i = 0; i < 3; i++)
+    {
+        ULONG Start = Pos, End;
+
+        if ((DataLength - Pos) < sizeof(WCHAR)) goto Quickie;
+        for (End = Pos; End + sizeof(WCHAR) <= DataLength; End += sizeof(WCHAR))
+            if (!*(PWCHAR)(Buffer + BASEP_REPARSE_HEADER + End)) break;
+        if (End + sizeof(WCHAR) > DataLength) goto Quickie;            /* not terminated inside the data */
+        Part[i] = (PWCHAR)(Buffer + BASEP_REPARSE_HEADER + Start);
+        PartLength[i] = (End - Start) / sizeof(WCHAR);
+        Pos = End + sizeof(WCHAR);
+    }
+    if (!PartLength[0] || PartLength[0] > 200 || PartLength[1] <= PartLength[0] + 1 || !PartLength[2] || PartLength[2] >= TargetUnits)
+        goto Quickie;
+    /* the application user model id is "<family>!<application>" */
+    if (!BasepAliasEquals(Part[0], Part[1], PartLength[0]) || Part[1][PartLength[0]] != L'!') goto Quickie;
+    /* the target is a full path */
+    if (RtlDetermineDosPathNameType_U(Part[2]) != RtlPathTypeDriveAbsolute) goto Quickie;
+
+    /* ... below <ProgramFiles>\WindowsApps\<full name>\ , where the full name's family is the family the alias names */
+    BasepAliasProgramFiles(Files, MAX_PATH);
+    wcscat(Files, L"\\WindowsApps\\");
+    RootLength = (ULONG)wcslen(Files);
+    if (PartLength[2] <= RootLength + 2 || !BasepAliasEquals(Part[2], Files, RootLength)) goto Quickie;
+    /* Name_Version_Architecture_ResourceId_PublisherId, then a backslash and a path */
+    Underscores = 0;
+    Cut[0] = RootLength;
+    for (NameLength = RootLength; NameLength < PartLength[2] && Part[2][NameLength] != L'\\'; NameLength++)
+    {
+        if (Part[2][NameLength] == L'_')
+        {
+            if (Underscores == 4) goto Quickie;
+            Cut[++Underscores] = NameLength;
+        }
+    }
+    if (Underscores != 4 || NameLength >= PartLength[2] - 1) goto Quickie;
+    /* family = Name + "_" + PublisherId */
+    Family = Cut[1] - RootLength;
+    if (PartLength[0] != Family + 1 + (NameLength - Cut[4] - 1) || !Family || NameLength == Cut[4] + 1) goto Quickie;
+    if (!BasepAliasEquals(Part[0], Part[2] + RootLength, Family) || Part[0][Family] != L'_' ||
+        !BasepAliasEquals(Part[0] + Family + 1, Part[2] + Cut[4] + 1, NameLength - Cut[4] - 1))
+        goto Quickie;
+    /* no "." or ".." below the package directory */
+    for (Dir = NameLength + 1; Dir < PartLength[2]; )
+    {
+        ULONG End = Dir;
+
+        while (End < PartLength[2] && Part[2][End] != L'\\') End++;
+        if (End == Dir || (End - Dir == 1 && Part[2][Dir] == L'.') || (End - Dir == 2 && Part[2][Dir] == L'.' && Part[2][Dir + 1] == L'.'))
+            goto Quickie;
+        Dir = End + 1;
+    }
+    RtlCopyMemory(Target, Part[2], PartLength[2] * sizeof(WCHAR));
+    Target[PartLength[2]] = UNICODE_NULL;
+    Result = TRUE;
+
+Quickie:
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    return Result;
+}
+
 /*
  * @implemented
  */
@@ -3646,6 +3820,58 @@ StartScan:
                             FILE_SHARE_READ | FILE_SHARE_DELETE,
                             FILE_SYNCHRONOUS_IO_NONALERT |
                             FILE_NON_DIRECTORY_FILE);
+    }
+
+    /*
+     * An execution alias: the open failed with exactly this status. The target is opened the same way, once, and becomes the
+     * image; the command line is not touched.
+     */
+    if (Status == STATUS_IO_REPARSE_TAG_NOT_HANDLED)
+    {
+        WCHAR AliasTarget[MAX_PATH];
+        UNICODE_STRING NtTarget;
+
+        if (BasepResolveAppExecLink(&PathName, SxsWin32RelativePath.ContainingDirectory, AliasTarget, MAX_PATH) &&
+            RtlDosPathNameToNtPathName_U(AliasTarget, &NtTarget, NULL, NULL))
+        {
+            InitializeObjectAttributes(&LocalObjectAttributes, &NtTarget, OBJ_CASE_INSENSITIVE, NULL, NULL);
+            Status = NtOpenFile(&FileHandle,
+                                SYNCHRONIZE | FILE_READ_ATTRIBUTES | FILE_READ_DATA | FILE_EXECUTE,
+                                &LocalObjectAttributes,
+                                &IoStatusBlock,
+                                FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+            if (!NT_SUCCESS(Status))
+            {
+                Status = NtOpenFile(&FileHandle,
+                                    SYNCHRONIZE | FILE_EXECUTE,
+                                    &LocalObjectAttributes,
+                                    &IoStatusBlock,
+                                    FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                    FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+            }
+            if (NT_SUCCESS(Status))
+            {
+                /* the target is the image from here on (the name, the IFEO key, the process parameters) */
+                if (!NameBuffer)
+                    NameBuffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, MAX_PATH * sizeof(WCHAR));
+                if (NameBuffer)
+                {
+                    wcscpy(NameBuffer, AliasTarget);
+                    lpApplicationName = NameBuffer;
+                }
+                RtlFreeHeap(RtlGetProcessHeap(), 0, FreeBuffer);
+                FreeBuffer = NtTarget.Buffer;
+                PathName = NtTarget;
+                SxsWin32RelativePath.ContainingDirectory = NULL;
+            }
+            else
+            {
+                /* the target would not open: the call fails as the open of the alias did */
+                RtlFreeUnicodeString(&NtTarget);
+                Status = STATUS_IO_REPARSE_TAG_NOT_HANDLED;
+            }
+        }
     }
 
     /* Failure path, display which file failed to open */
