@@ -1688,6 +1688,174 @@ static NTSTATUS NgCheckVolume(PNG_VCB Vcb, PNG_FCB Fcb, PFILE_OBJECT FileObject,
     return Status;
 }
 
+/*
+ * FSCTL_QUERY_ALLOCATED_RANGES and FSCTL_SET_ZERO_DATA (not in the kernel-mode headers).  Neither changes the layout of a
+ * file on the volume: the first only reports, the second writes zeros through the ordinary write path.
+ */
+#ifndef FSCTL_SET_ZERO_DATA
+#define FSCTL_SET_ZERO_DATA CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 50, METHOD_BUFFERED, FILE_WRITE_DATA)
+#endif
+#ifndef FSCTL_QUERY_ALLOCATED_RANGES
+#define FSCTL_QUERY_ALLOCATED_RANGES CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 51, METHOD_NEITHER, FILE_READ_DATA)
+#endif
+typedef struct _NG_ALLOCATED_RANGE
+{
+    LARGE_INTEGER FileOffset;
+    LARGE_INTEGER Length;
+} NG_ALLOCATED_RANGE;
+typedef struct _NG_ZERO_DATA
+{
+    LARGE_INTEGER FileOffset;
+    LARGE_INTEGER BeyondFinalZero;
+} NG_ZERO_DATA;
+
+/*
+ * FSCTL_QUERY_ALLOCATED_RANGES: the part of [FileOffset, FileOffset + Length) that lies inside the file, as one range.
+ * Windows answers the same for a file that is not sparse (measured: the asked range clipped to the file size, nothing
+ * at or past the end, nothing for a length of 0).  A sparse or compressed stream gets the same answer: a range that may
+ * hold data is never reported as a hole, and the engine has no map of the holes to give.  Needs FILE_READ_DATA; a
+ * directory is a bad parameter.
+ */
+static NTSTATUS NgQueryAllocatedRanges(PNG_FCB Fcb, PNG_CCB Ccb, PIRP Irp, PIO_STACK_LOCATION Stack)
+{
+    NG_ALLOCATED_RANGE *In = Stack->Parameters.FileSystemControl.Type3InputBuffer;
+    NG_ALLOCATED_RANGE *Out = Irp->UserBuffer;
+    ULONG InLen = Stack->Parameters.FileSystemControl.InputBufferLength;
+    ULONG OutLen = Stack->Parameters.FileSystemControl.OutputBufferLength;
+    LONGLONG Off, Len, Size, End;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (!Fcb || Fcb->IsVolume || Fcb->IsDirectory || !Fcb->HasNode)
+        return STATUS_INVALID_PARAMETER;
+    if (!Ccb || !(Ccb->Granted & FILE_READ_DATA))
+        return STATUS_ACCESS_DENIED;
+    if (InLen < sizeof(*In))
+        return STATUS_INVALID_PARAMETER;
+    if (!In)
+        return STATUS_INVALID_USER_BUFFER;
+    _SEH2_TRY
+    {
+        if (Irp->RequestorMode != KernelMode)
+            ProbeForRead(In, sizeof(*In), sizeof(UCHAR));
+        Off = In->FileOffset.QuadPart;
+        Len = In->Length.QuadPart;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+    if (Off < 0 || Len < 0 || Off > MAXLONGLONG - Len)
+        return STATUS_INVALID_PARAMETER;
+    if (!Out || OutLen < sizeof(*Out))
+        return STATUS_BUFFER_TOO_SMALL;
+    ExAcquireResourceSharedLite(Fcb->Header.Resource, TRUE);
+    Size = Fcb->Header.FileSize.QuadPart;
+    ExReleaseResourceLite(Fcb->Header.Resource);
+    End = min(Off + Len, Size);
+    _SEH2_TRY
+    {
+        if (Irp->RequestorMode != KernelMode)
+            ProbeForWrite(Out, sizeof(*Out), sizeof(UCHAR));
+        if (Len > 0 && Off < End)
+        {
+            Out->FileOffset.QuadPart = Off;
+            Out->Length.QuadPart = End - Off;
+            Irp->IoStatus.Information = sizeof(*Out);
+        }
+        else
+            Irp->IoStatus.Information = 0;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+        Irp->IoStatus.Information = 0;
+    }
+    _SEH2_END;
+    return Status;
+}
+
+/*
+ * FSCTL_SET_ZERO_DATA on a stream the driver writes: zeros written over [FileOffset, BeyondFinalZero) clipped to the file
+ * size, in pieces through the ordinary write path (NgWrite on a request of this function's own, marked so that it never
+ * makes the file longer, which a truncation between the clip and the write could otherwise do).  Measured on Windows: the
+ * file size and the file position do not change, a range at or past the end is a success that does nothing, an empty
+ * range is a success, FileOffset above BeyondFinalZero, a negative value and an input shorter than 16 bytes are bad
+ * parameters, flag bit 0 of the 24-byte input form is refused, FILE_WRITE_DATA is needed (FILE_APPEND_DATA is not enough) and a directory is a bad parameter.  A stream
+ * the driver does not write (sparse, compressed, encrypted) keeps refusing.
+ */
+#define NG_ZERO_PIECE 65536
+static NTSTATUS NgSetZeroData(PDEVICE_OBJECT DeviceObject, PNG_VCB Vcb, PNG_FCB Fcb, PNG_CCB Ccb, PFILE_OBJECT FileObject, PIRP Irp,
+                              PIO_STACK_LOCATION Stack)
+{
+    NG_ZERO_DATA *In = Irp->AssociatedIrp.SystemBuffer;
+    LONGLONG Pos, End;
+    LARGE_INTEGER SavedPosition;
+    PUCHAR Zeros;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (!Fcb || Fcb->IsVolume || Fcb->IsDirectory || !Fcb->HasNode)
+        return STATUS_INVALID_PARAMETER;
+    if (!Ccb || !(Ccb->Granted & FILE_WRITE_DATA))
+        return STATUS_ACCESS_DENIED;
+    if (Stack->Parameters.FileSystemControl.InputBufferLength < sizeof(*In) || !In)
+        return STATUS_INVALID_PARAMETER;
+    Pos = In->FileOffset.QuadPart;
+    End = In->BeyondFinalZero.QuadPart;
+    if (Pos < 0 || End < 0 || Pos > End)
+        return STATUS_INVALID_PARAMETER;
+    /* The extended input of 24 bytes or more has a Flags field after the two offsets (FILE_ZERO_DATA_INFORMATION_EX, 4 bytes of flags, 4 of padding): its bit 0
+     * (keep cached data) is refused to every caller here, as Windows refuses it to this one (measured: error 5; the other
+     * bits are ignored); an input of 16 to 23 bytes has no flags */
+    if (Stack->Parameters.FileSystemControl.InputBufferLength >= sizeof(*In) + 2 * sizeof(ULONG) &&
+        (((PULONG)(In + 1))[0] & 1))
+        return STATUS_ACCESS_DENIED;
+    if (Vcb->ReadOnly)
+        return STATUS_MEDIA_WRITE_PROTECTED;
+    if (Fcb->Stat.flags & (NGC_ATTR_NOWRITE | NGC_ATTR_SPARSE | NGC_ATTR_COMPRESSED | NGC_ATTR_ENCRYPTED))
+        return STATUS_INVALID_DEVICE_REQUEST;
+    ExAcquireResourceSharedLite(Fcb->Header.Resource, TRUE);
+    if (End > Fcb->Header.FileSize.QuadPart)
+        End = Fcb->Header.FileSize.QuadPart;
+    ExReleaseResourceLite(Fcb->Header.Resource);
+    if (Pos >= End)
+        return STATUS_SUCCESS;
+    Zeros = ExAllocatePoolWithTag(NonPagedPool, NG_ZERO_PIECE, TAG_NTFSNG);
+    if (!Zeros)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    RtlZeroMemory(Zeros, NG_ZERO_PIECE);
+    SavedPosition = FileObject->CurrentByteOffset;
+    while (Pos < End && NT_SUCCESS(Status))
+    {
+        ULONG Piece = (ULONG)min(End - Pos, (LONGLONG)NG_ZERO_PIECE);
+        PIRP Write = IoAllocateIrp(1, FALSE);
+        PIO_STACK_LOCATION WStack;
+
+        if (!Write)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            break;
+        }
+        IoSetNextIrpStackLocation(Write);
+        WStack = IoGetCurrentIrpStackLocation(Write);
+        WStack->MajorFunction = IRP_MJ_WRITE;
+        WStack->FileObject = FileObject;
+        WStack->DeviceObject = DeviceObject;
+        WStack->Parameters.Write.Length = Piece;
+        WStack->Parameters.Write.ByteOffset.QuadPart = Pos;
+        Write->UserBuffer = Zeros;
+        Write->RequestorMode = KernelMode;
+        Write->Tail.Overlay.Thread = PsGetCurrentThread();
+        Write->Tail.Overlay.DriverContext[0] = NG_IRP_NOGROW;
+        Status = NgWrite(DeviceObject, Write);
+        IoFreeIrp(Write);
+        Pos += Piece;
+    }
+    FileObject->CurrentByteOffset = SavedPosition;
+    ExFreePoolWithTag(Zeros, TAG_NTFSNG);
+    return Status;
+}
+
 static NTSTATUS NgUserFsRequest(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
@@ -1811,6 +1979,10 @@ static NTSTATUS NgUserFsRequest(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             Irp->IoStatus.Information = sizeof(NG_PROFILE);
             return STATUS_SUCCESS;
         }
+        case FSCTL_QUERY_ALLOCATED_RANGES:
+            return NgQueryAllocatedRanges(Fcb, FileObject ? FileObject->FsContext2 : NULL, Irp, Stack);
+        case FSCTL_SET_ZERO_DATA:
+            return NgSetZeroData(DeviceObject, Vcb, Fcb, FileObject ? FileObject->FsContext2 : NULL, FileObject, Irp, Stack);
         case FSCTL_GET_REPARSE_POINT:
         case FSCTL_SET_REPARSE_POINT:
         case FSCTL_DELETE_REPARSE_POINT:

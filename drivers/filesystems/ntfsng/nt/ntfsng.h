@@ -487,6 +487,8 @@ NTSTATUS NgRead(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 
 /* write.c */
 NTSTATUS NgWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+/* Irp->Tail.Overlay.DriverContext[0] of a write IRP this driver builds itself: the write never makes the file longer (it ends at the file size, or does nothing past it) */
+#define NG_IRP_NOGROW ((PVOID)(ULONG_PTR)0x4e475a44)
 NTSTATUS NgFlushBuffers(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 NTSTATUS NgShutdown(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 NTSTATUS NgSetFileSize(PNG_FCB Fcb, PFILE_OBJECT FileObject, LONGLONG NewSize);
