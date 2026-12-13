@@ -398,6 +398,19 @@ SysWOW64/tasklist.exe
 SysWOW64/timeout.exe
 SysWOW64/tracert.exe
 SysWOW64/wevtutil.exe
+SysWOW64/chcp.com
+SysWOW64/more.com
+SysWOW64/tree.com
+SysWOW64/mode.com
+SysWOW64/format.com
+SysWOW64/chkdsk.exe
+SysWOW64/diskpart.exe
+SysWOW64/fltmc.exe
+SysWOW64/finger.exe
+SysWOW64/mountvol.exe
+SysWOW64/systeminfo.exe
+SysWOW64/typeperf.exe
+SysWOW64/sdbinst.exe
 SysWOW64/where.exe
 SysWOW64/whoami.exe
 
