@@ -712,7 +712,7 @@ static void test_records(void)
     ok(appx_user_set(&g_env, L"S-1-5-21-1-2\\3", FULL_NAME, APPX_USER_REGISTERED, NULL, 0) == ERROR_INVALID_PARAMETER, "S4: a malformed SID was taken\n");
     ok(appx_user_set(&g_env, L"hello", FULL_NAME, APPX_USER_REGISTERED, NULL, 0) == ERROR_INVALID_PARAMETER, "S4: a non-SID was taken\n");
     ok(appx_user_set(&g_env, g_sid, L"a\\b", APPX_USER_REGISTERED, NULL, 0) == ERROR_INVALID_PARAMETER, "S4: a bad full name was taken\n");
-    /* the user's key: SYSTEM and administrators only, no entry for the user (E2) */
+    /* the user's key: SYSTEM, administrators and READ for that user only (E2 as changed for the alias start: the user reads its own record) */
     _snwprintf(path, _countof(path), L"%ls\\Users\\%ls", g_store, g_sid);
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, READ_CONTROL, &k) == ERROR_SUCCESS)
     {
@@ -728,7 +728,20 @@ static void test_records(void)
             GetSecurityDescriptorControl(sd, &control, &revision);
             ok(control & SE_DACL_PROTECTED, "S4: the user's key DACL is not protected\n");
             GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted);
-            ok(present && dacl && dacl->AceCount == 2, "S4: the user's key has %u entries, expected 2 (E2: none for the user)\n", dacl ? dacl->AceCount : 0);
+            ok(present && dacl && dacl->AceCount == 3, "S4: the user's key has %u entries, expected 3 (SYSTEM, administrators, read for the user)\n", dacl ? dacl->AceCount : 0);
+            if (present && dacl && dacl->AceCount == 3)
+            {
+                ACCESS_ALLOWED_ACE *ace = NULL;
+                PSID user = NULL;
+
+                if (GetAce(dacl, 2, (LPVOID *)&ace) && ConvertStringSidToSidW(g_sid, &user))
+                {
+                    ok(EqualSid((PSID)&ace->SidStart, user), "S4: the third entry is not the user's\n");
+                    ok((ace->Mask & ~(READ_CONTROL | KEY_READ | GENERIC_READ)) == 0 && !(ace->Mask & (KEY_SET_VALUE | KEY_CREATE_SUB_KEY | WRITE_DAC | WRITE_OWNER | DELETE)),
+                       "S4: the user's entry has write rights: 0x%08lx\n", (ULONG)ace->Mask);
+                    LocalFree(user);
+                }
+            }
         }
         RegCloseKey(k);
     }
@@ -2074,7 +2087,7 @@ static void test_split(void)
     error = logon(&g_env, g_admin_token, SID2);
     ok(error == ERROR_SUCCESS && !user_state(SID2, FULL_NAME) && count_entries(g_programs2) == 0, "SP2: B's leftovers did not go at B's logon (%lu)\n", error);
 
-    /* SP3 (E2): a standard user cannot change machine records and cannot read the users' keys; the package records it needs are readable */
+    /* SP3 (E2, changed for the alias start): a standard user cannot change machine records and reads only its own users key (not another user's); the package records it needs are readable */
     reset_world();
     install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test");
     op = next_guid(); reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
@@ -2087,7 +2100,7 @@ static void test_split(void)
         ok(!as_std_open(sub, KEY_SET_VALUE, &err2) && err2 == ERROR_ACCESS_DENIED, "SP3: a standard user can write the package record (%lu)\n", err2);
         _snwprintf(sub, _countof(sub), L"Users\\%ls\\%ls", g_sid, FULL_NAME);
         ok(!as_std_open(sub, KEY_SET_VALUE, &err2) && err2 == ERROR_ACCESS_DENIED, "SP3: a standard user can write its own machine key (%lu)\n", err2);
-        ok(!as_std_open(sub, KEY_QUERY_VALUE, &err2) && err2 == ERROR_ACCESS_DENIED, "SP3/E2: a standard user can read the users' keys (%lu)\n", err2);
+        ok(as_std_open(sub, KEY_QUERY_VALUE, &err2), "SP3/E2: a standard user cannot read its own users key (%lu); the alias start needs it\n", err2);
         _snwprintf(sub, _countof(sub), L"Users\\%ls", SID2);
         ok(!as_std_open(sub, KEY_QUERY_VALUE, &err2), "SP3/E2: a standard user can read another user's key\n");
         ok(!as_std_open(L"Provisioned", KEY_SET_VALUE, &err2) && !as_std_open(L"Journal", KEY_QUERY_VALUE, &err2), "SP3: a standard user can reach the provisioned set or the journal\n");
@@ -3555,7 +3568,7 @@ static void test_real_account(void)
     ok(appx_op_provision(&g_env, &op, FALSE, sid, FAMILY) == ERROR_ACCESS_DENIED, "R38: provision by the real account\n");
     op = next_guid();
     ok(appx_op_deprovision(&g_env, &op, FALSE, sid, FAMILY) == APPX_E_PACKAGE_NOT_FOUND, "R38: deprovision of a family not provisioned (W37-06)\n");
-    /* the real account cannot read the machine's key of its own package (E2), nor another's */
+    /* the real account reads the machine's key of its own package (E2 as changed for the alias start) */
     if (ImpersonateLoggedOnUser(token))
     {
         HKEY k;
@@ -3564,8 +3577,9 @@ static void test_real_account(void)
 
         _snwprintf(path, _countof(path), L"%ls\\Users\\%ls", g_store, sid);
         r = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &k);
-        ok(r == ERROR_ACCESS_DENIED, "R38: the real account opened its own users key: %ld\n", r);
+        ok(r == ERROR_SUCCESS, "R38: the real account cannot open its own users key: %ld\n", r);
         if (r == ERROR_SUCCESS) RegCloseKey(k);
+
         RevertToSelf();
     }
     CloseHandle(token);

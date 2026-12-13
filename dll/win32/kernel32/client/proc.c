@@ -2951,6 +2951,79 @@ BasepAliasProgramFiles(
 }
 
 /*
+ * Is the package FullName (FullLength units, a name the caller has already checked) registered for the user of the new
+ * process? The record is Users\<SID>\<full name> in the deployment store (HKLM, written by the service only; the user's
+ * key gives that user read access and nothing else, so a standard user cannot add one), State 1. The user is the owner of
+ * TOKEN (the token the new process gets: CreateProcessAsUser and the secondary logon pass the target's), else of the
+ * token this thread runs with (impersonation) or the process token. Anything unreadable counts as "not registered".
+ */
+static BOOLEAN
+BasepAliasRegisteredForUser(
+    _In_opt_ HANDLE Token,
+    _In_reads_(FullLength) const WCHAR *FullName,
+    _In_ ULONG FullLength)
+{
+    static const WCHAR Store[] = L"\\Registry\\Machine\\SOFTWARE\\ReactOS\\Nitro\\Appx\\Users\\";
+    UNICODE_STRING SidString = {0, 0, NULL}, KeyName = RTL_CONSTANT_STRING(L"State");
+    UNICODE_STRING Path;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HANDLE Own = NULL, Key;
+    NTSTATUS Status;
+    ULONG Length, StoreLength, SidLength;
+    BOOLEAN Result = FALSE;
+    struct
+    {
+        TOKEN_USER User;
+        UCHAR Sid[SECURITY_MAX_SID_SIZE];
+    } UserInfo;
+    struct
+    {
+        KEY_VALUE_PARTIAL_INFORMATION Info;
+        ULONG More;
+    } Value;
+    WCHAR *Buffer;
+
+    if (!FullLength || FullLength > 128) return FALSE;
+    if (!Token)
+    {
+        Status = NtOpenThreadToken(NtCurrentThread(), TOKEN_QUERY, FALSE, &Own);
+        if (!NT_SUCCESS(Status)) Status = NtOpenProcessToken(NtCurrentProcess(), TOKEN_QUERY, &Own);
+        if (!NT_SUCCESS(Status)) return FALSE;
+        Token = Own;
+    }
+    Status = NtQueryInformationToken(Token, TokenUser, &UserInfo, sizeof(UserInfo), &Length);
+    if (Own) NtClose(Own);
+    if (!NT_SUCCESS(Status)) return FALSE;
+    if (!NT_SUCCESS(RtlConvertSidToUnicodeString(&SidString, UserInfo.User.User.Sid, TRUE))) return FALSE;
+    if (SidString.Length > 120 * sizeof(WCHAR)) goto Quickie;
+
+    StoreLength = (ULONG)wcslen(Store);
+    SidLength = SidString.Length / sizeof(WCHAR);
+    Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, (StoreLength + SidLength + 1 + FullLength + 1) * sizeof(WCHAR));
+    if (!Buffer) goto Quickie;
+    RtlCopyMemory(Buffer, Store, StoreLength * sizeof(WCHAR));
+    RtlCopyMemory(Buffer + StoreLength, SidString.Buffer, SidLength * sizeof(WCHAR));
+    Buffer[StoreLength + SidLength] = L'\\';
+    RtlCopyMemory(Buffer + StoreLength + SidLength + 1, FullName, FullLength * sizeof(WCHAR));
+    Buffer[StoreLength + SidLength + 1 + FullLength] = UNICODE_NULL;
+    RtlInitUnicodeString(&Path, Buffer);
+    InitializeObjectAttributes(&ObjectAttributes, &Path, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenKey(&Key, KEY_QUERY_VALUE | 0x100 /* KEY_WOW64_64KEY */, &ObjectAttributes);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtQueryValueKey(Key, &KeyName, KeyValuePartialInformation, &Value, sizeof(Value), &Length);
+        NtClose(Key);
+        Result = NT_SUCCESS(Status) && Value.Info.Type == REG_DWORD && Value.Info.DataLength == sizeof(ULONG) &&
+                 *(PULONG)Value.Info.Data == 1 /* APPX_USER_REGISTERED */;
+    }
+
+Quickie:
+    RtlFreeUnicodeString(&SidString);
+    return Result;
+}
+
+/*
  * Reads the alias NT_NAME (relative to ROOT) and, when it is an alias of the shape Windows 10 writes and its target is a
  * file inside the package directory of the family it names, copies the target's DOS path to TARGET.
  */
@@ -2958,6 +3031,7 @@ static BOOLEAN
 BasepResolveAppExecLink(
     _In_ PUNICODE_STRING NtName,
     _In_opt_ HANDLE Root,
+    _In_opt_ HANDLE Token,
     _Out_writes_(TargetUnits) PWCHAR Target,
     _In_ ULONG TargetUnits)
 {
@@ -3087,6 +3161,8 @@ BasepResolveAppExecLink(
             goto Quickie;
         Dir = End + 1;
     }
+    /* the package must be registered for the user of the new process (the folder existing is not enough) */
+    if (!BasepAliasRegisteredForUser(Token, Part[2] + RootLength, NameLength - RootLength)) goto Quickie;
     RtlCopyMemory(Target, Part[2], PartLength[2] * sizeof(WCHAR));
     Target[PartLength[2]] = UNICODE_NULL;
     Result = TRUE;
@@ -3864,7 +3940,7 @@ StartScan:
         UNICODE_STRING NtTarget;
 
         NtTarget.Buffer = NULL;
-        if (BasepResolveAppExecLink(&PathName, SxsWin32RelativePath.ContainingDirectory, AliasTarget, MAX_PATH))
+        if (BasepResolveAppExecLink(&PathName, SxsWin32RelativePath.ContainingDirectory, hUserToken, AliasTarget, MAX_PATH))
         {
             /* the NT name is "\??\" + the string that was checked; no second normalisation happens between check and open */
             NtTarget.MaximumLength = (USHORT)((wcslen(AliasTarget) + 5) * sizeof(WCHAR));

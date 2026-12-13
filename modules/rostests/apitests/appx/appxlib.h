@@ -57,7 +57,8 @@ typedef enum
     OP_KILL,              /* terminate the process with the id in arg (decimal) as the caller who owns it and wait for it: found = it is gone */
     OP_ALIVE,             /* is the process with the id in arg (decimal) running: found; asked as the caller, who owns it */
     OP_ALIAS_START        /* CreateProcess of a copy of the alias in a scratch folder, arg = "<c|o|f>|<alias>|<family>" (c: as it is,
-                           * o: the target is a copy of this program outside the package folder, f: another family name): pid or callHr */
+                           * o: the target is a copy of this program outside the package folder, f: another family name, u/l/a/t/d: a flaw in the target
+                           * string; w: write the caller's alias as a copy in the folder every user reads, r: start that copy, D: delete it): pid or callHr */
 } DEPLOY_OP;
 
 typedef struct

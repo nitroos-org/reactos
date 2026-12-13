@@ -527,6 +527,27 @@ static void alias_op(DEPLOY_OP op, const WCHAR *arg, DEPLOY *d)
         d->done = TRUE;
         return;
     }
+    /* OP_ALIAS_START 'r': start the shared copy that 'w' made (as this caller, whoever it is); 'D': delete it */
+    if (op == OP_ALIAS_START && (mode == 'r' || mode == 'D'))
+    {
+        WCHAR shared[MAX_PATH * 2], cmd[MAX_PATH * 3];
+        STARTUPINFOW si;
+        PROCESS_INFORMATION pi;
+
+        GetWindowsDirectoryW(shared, MAX_PATH);
+        lstrcatW(shared, L"\\Temp\\AppxApitest\\shared_alias.exe");
+        if (mode == 'D') { DeleteFileW(shared); d->callHr = d->code = S_OK; d->done = TRUE; return; }
+        memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
+        _snwprintf(cmd, _countof(cmd), L"\"%ls\" AppxHold", shared);
+        if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+        {
+            d->pid = pi.dwProcessId; d->callHr = d->code = S_OK;
+            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        }
+        else d->callHr = d->code = HRESULT_FROM_WIN32(GetLastError());
+        d->done = TRUE;
+        return;
+    }
     /* OP_ALIAS_START: a copy of the alias in a scratch folder of the caller */
     {
         WCHAR scratch[MAX_PATH], copy[MAX_PATH * 2], plain[MAX_PATH * 2], me[MAX_PATH], cmd[MAX_PATH * 3], strings[4][320];
@@ -544,6 +565,12 @@ static void alias_op(DEPLOY_OP op, const WCHAR *arg, DEPLOY *d)
         CreateDirectoryW(scratch, NULL);
         _snwprintf(copy, _countof(copy), L"%ls\\%ls", scratch, name);
         _snwprintf(plain, _countof(plain), L"%ls\\plain.exe", scratch);
+        if (mode == 'w')
+        {
+            /* 'w': the copy goes to the folder every user reads (and the test starts it as other users) */
+            GetWindowsDirectoryW(copy, MAX_PATH);
+            lstrcatW(copy, L"\\Temp\\AppxApitest\\shared_alias.exe");
+        }
         GetModuleFileNameW(NULL, me, MAX_PATH);
         if (mode == 'o')
         {
@@ -593,6 +620,7 @@ static void alias_op(DEPLOY_OP op, const WCHAR *arg, DEPLOY *d)
             CloseHandle(h); DeleteFileW(copy); d->done = TRUE; return;
         }
         CloseHandle(h);
+        if (mode == 'w') { d->callHr = d->code = S_OK; d->done = TRUE; return; }
         memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
         _snwprintf(cmd, _countof(cmd), L"\"%ls\" AppxHold", copy);
         if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))

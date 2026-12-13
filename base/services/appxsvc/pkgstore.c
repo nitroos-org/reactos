@@ -381,12 +381,24 @@ static DWORD user_key(const struct appx_env *env, const WCHAR *sid, const WCHAR 
     /* Users\<SID> with its own security, made before the package key below it */
     error = appx_store_path(env, L"Users", sid, NULL, path, _countof(path));
     if (error) return error;
-    /* no ACE for the user (REVIEW-MSIX-DECISION-E E2): who has what is private; the service answers "my keys" for the caller */
-    _snwprintf(sddl, _countof(sddl), env->test_administrators ? L"D:P(A;OICI;KA;;;SY)(A;OICI;KA;;;BA)" :
-                                                              L"D:P(A;OICI;KA;;;SY)(A;OICI;KR;;;BA)");
+    /*
+     * The user gets READ on its own key and nothing else (no write, no other user's key): the process-start path of that user
+     * reads "is this package registered for me" here, and only the service can make the record. Before the alias work the
+     * user had no ACE at all (REVIEW-MSIX-DECISION-E E2: nobody sees who has what; the service answers "my keys"); reading
+     * its own record tells the user nothing it does not know.
+     */
+    _snwprintf(sddl, _countof(sddl), env->test_administrators ? L"D:P(A;OICI;KA;;;SY)(A;OICI;KA;;;BA)(A;OICI;KR;;;%ls)" :
+                                                              L"D:P(A;OICI;KA;;;SY)(A;OICI;KR;;;BA)(A;OICI;KR;;;%ls)", sid);
     sddl[_countof(sddl) - 1] = 0;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL)) return GetLastError();
     error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, &sa, &key, &disposition);
+    /* a key made before this change: bring its DACL to the same shape (the keys below are made after it and inherit) */
+    if (!error && disposition == REG_OPENED_EXISTING_KEY)
+    {
+        DWORD set = RegSetKeySecurity(key, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, sa.lpSecurityDescriptor);
+
+        if (set) { RegCloseKey(key); error = set; }
+    }
     LocalFree(sa.lpSecurityDescriptor);
     if (error) return error;
     RegCloseKey(key);

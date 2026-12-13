@@ -943,6 +943,22 @@ START_TEST(AppxAlias)
         if (pid) AppxKillPid(pid);
     }
 
+    /* A26 to A28: the package is registered for the first standard user only. A copy of its alias in the folder every user
+     * reads starts for that user and is refused with 1920 for the second one (measured on Windows 10: the folder of the
+     * package is there for both, the registration is not) */
+    _snwprintf(arg, _countof(arg), L"w|orm5probe.exe|%ls", t1.fam);
+    AppxDeploy(CALLER_STD, OP_ALIAS_START, arg, 0, 0, &d);
+    EXPECT_CODE("A26 the copy is written", CALLER_STD, d, S_OK);
+    _snwprintf(arg, _countof(arg), L"r|orm5probe.exe|%ls", t1.fam);
+    AppxDeploy(CALLER_STD2, OP_ALIAS_START, arg, 0, 0, &d);
+    ok(d.pid == 0, "A27: the package is not registered for the second user and its program started\n");
+    if (d.pid) AppxKillPid(d.pid);
+    ok(d.code == HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE), "A27: second user: 0x%08lx, expected 0x%08lx\n", (ULONG)d.code,
+       (ULONG)HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE));
+    AppxDeploy(CALLER_STD, OP_ALIAS_START, arg, 0, 0, &d);
+    ok(d.pid != 0, "A28: the registered user's start of the copy failed: 0x%08lx\n", (ULONG)d.code);
+    if (d.pid) AppxKillPid(d.pid);
+
     /* A12: removal takes the files and the folder with it, and the name no longer starts anything */
     {
         WCHAR full[200];
@@ -951,6 +967,13 @@ START_TEST(AppxAlias)
         AppxDeploy(CALLER_STD, OP_REMOVE, full, 0, 0, &d);
         EXPECT_CODE("A12 the user removes the package", CALLER_STD, d, S_OK);
     }
+    /* A29: the copy again, now that nothing is registered for the user (measured on Windows 10: 1920) */
+    _snwprintf(arg, _countof(arg), L"r|orm5probe.exe|%ls", t1.fam);
+    AppxDeploy(CALLER_STD, OP_ALIAS_START, arg, 0, 0, &d);
+    ok(d.pid == 0, "A29: the copy of the alias of a removed package started\n");
+    if (d.pid) AppxKillPid(d.pid);
+    ok(d.code == HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE), "A29: 0x%08lx, expected 0x%08lx\n", (ULONG)d.code, (ULONG)HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE));
+    AppxDeploy(CALLER_STD, OP_ALIAS_START, L"D|orm5probe.exe|x", 0, 0, &d);
     _snwprintf(arg, _countof(arg), L"orm5probe.exe|%ls", t1.fam);
     AppxDeploy(CALLER_STD, OP_ALIAS, arg, 0, 0, &d);
     ok(d.alAttr == INVALID_FILE_ATTRIBUTES, "A12: the alias is still there after the removal (0x%08lx)\n", d.alAttr);
