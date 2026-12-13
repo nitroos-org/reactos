@@ -334,6 +334,7 @@ extern void func_GetVolumePathNameJunction(void);
 extern void func_WindowsDirJunction(void);
 extern void func_TzPrivilegedWriter(void);
 extern void func_TzSetPrivilege(void);
+extern void func_VolumeOpen(void);
 extern void func_UEFIFirmware(void);
 extern void func_UnattendedCrash(void);
 extern void func_UnhandledExceptionExit(void);
@@ -703,6 +704,7 @@ const struct test winetest_testlist[] =
     { "GetVolumePathNameJunction",   func_GetVolumePathNameJunction },
     { "TzPrivilegedWriter",          func_TzPrivilegedWriter },
     { "TzSetPrivilege",              func_TzSetPrivilege },
+    { "VolumeOpen",                  func_VolumeOpen },
     { "UEFIFirmware",                func_UEFIFirmware },
     { "UnattendedCrash",             func_UnattendedCrash },
     { "UnhandledExceptionExit",      func_UnhandledExceptionExit },
