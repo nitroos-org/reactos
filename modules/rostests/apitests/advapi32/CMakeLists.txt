@@ -34,6 +34,7 @@ list(APPEND SOURCE
     EnumerateTraceGuidsEx.c
     NotifyServiceStatusChange.c
     NotifyServiceMany.c
+    NotifyServiceGiveBack.c
     NotifyServiceScm.c
     TimeZoneKeys.c
     BuildSecurityDescriptor.c
