@@ -350,20 +350,45 @@ static BOOL MountedFile(const WCHAR *Full, char *Hex, STREAM_TEXT *Text, BYTE *D
     static QUERY_FILE Query;
     struct refs_sha256 Hash;
     ULONG_PTR Status[2];
-    DWORD Done;
+    DWORD Done, Failure = 0;
     ULONG Offset = 0;
+    LONG Queried;
     HANDLE File = CreateFileW(Full, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                               OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
     if (File == INVALID_HANDLE_VALUE)
+    {
+        sprintf(Hex, "ERROR-%lu", GetLastError());
         return FALSE;
+    }
     refs_sha256_init(&Hash);
-    while (ReadFile(File, Data, 65536, &Done, NULL) && Done)
+    /* a failed read is an error of the file, never its end: the row says so instead of hashing what came before */
+    for (;;)
+    {
+        if (!ReadFile(File, Data, 65536, &Done, NULL))
+        {
+            Failure = GetLastError();
+            break;
+        }
+        if (!Done)
+            break;
         refs_sha256_update(&Hash, Data, Done);
-    HashHex(&Hash, Hex);
+    }
+    if (Failure)
+        sprintf(Hex, "ERROR-%lu", Failure);
+    else
+        HashHex(&Hash, Hex);
     if (!Query)
         Query = (QUERY_FILE)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile");
-    /* FileStreamInformation (22): the named data streams, ":name:$DATA" */
-    if (Query && Query(File, Status, Info, sizeof(Info), 22) >= 0)
+    /* FileStreamInformation (22): the named data streams, ":name:$DATA"; a failed query is reported, not an empty list */
+    Queried = Query ? Query(File, Status, Info, sizeof(Info), 22) : 0;
+    if (Queried < 0)
+    {
+        _snprintf(Text->Text, Text->Size, "ERROR-0x%08lX", (unsigned long)Queried);
+        Text->Text[Text->Size - 1] = 0;
+        if (!Failure)
+            Failure = ERROR_FILE_CORRUPT;
+    }
+    else if (Query)
     {
         for (;;)
         {
@@ -378,6 +403,11 @@ static BOOL MountedFile(const WCHAR *Full, char *Hex, STREAM_TEXT *Text, BYTE *D
         }
     }
     CloseHandle(File);
+    if (Failure)
+    {
+        SetLastError(Failure);
+        return FALSE;
+    }
     return TRUE;
 }
 
@@ -393,7 +423,12 @@ static BOOL MountedManifest(WCHAR *Full, size_t Root, BYTE *Data)
     Find = FindFirstFileW(Full, &Found);
     Full[Used] = 0;
     if (Find == INVALID_HANDLE_VALUE)
-        return GetLastError() == ERROR_FILE_NOT_FOUND;
+    {
+        if (GetLastError() == ERROR_FILE_NOT_FOUND)
+            return TRUE;
+        fprintf(stderr, "refsutil: cannot list %ls (%lu)\n", Full, GetLastError());
+        return FALSE;
+    }
     do
     {
         BOOL Directory = (Found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
@@ -404,8 +439,8 @@ static BOOL MountedManifest(WCHAR *Full, size_t Root, BYTE *Data)
             continue;
         if (Used + 2 + wcslen(Found.cFileName) >= 32768)
         {
-            Ok = FALSE;
-            break;
+            FindClose(Find);
+            return FALSE;
         }
         Full[Used] = '\\';
         wcscpy(Full + Used + 1, Found.cFileName);
@@ -421,6 +456,12 @@ static BOOL MountedManifest(WCHAR *Full, size_t Root, BYTE *Data)
             Ok = FALSE;
         Full[Used] = 0;
     } while (FindNextFileW(Find, &Found));
+    /* a listing that stops on an error is reported: only ERROR_NO_MORE_FILES is its end */
+    if (GetLastError() != ERROR_NO_MORE_FILES)
+    {
+        fprintf(stderr, "refsutil: cannot list all of %ls (%lu)\n", Full, GetLastError());
+        Ok = FALSE;
+    }
     FindClose(Find);
     return Ok;
 }
