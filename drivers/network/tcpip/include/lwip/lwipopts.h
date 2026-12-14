@@ -34,9 +34,9 @@
 #define LWIP_HOOK_TCP_LISTEN_SYN(lpcb)  LibTCPApplyListenRoom(lpcb)
 /* The nonpaged pool of received data nobody has read is counted (ip/lwip_glue/tcp.c): the glue's receive queues,
    lwIP's out-of-order segments (charged when a segment is put on ooseq, released when it is freed) and refused_data
-   (settled whenever it changes). Under memory pressure a segment with new data inside the window is taken only if
-   its connection's owner reads (NITRO_TCP_RX_ADMIT, before the segment is acknowledged: one that is not taken is not
-   acknowledged, and its sender sends it again) */
+   (settled whenever it changes). Below a hard limit every segment inside the window is taken; past it a segment with
+   new data inside the window is taken only if its connection's owner reads, waits or holds nothing (NITRO_TCP_RX_ADMIT,
+   before the segment is acknowledged: one that is not taken is not acknowledged, and its sender sends it again) */
 #define NITRO_TCP_RX_ADMIT(pcb, seqno, len, p)  LibTCPReceiveAdmit(pcb, seqno, len, p)
 #define NITRO_TCP_RX_SEG_CHARGE(pcb, seg)       LibTCPReceiveSegCharge(pcb, seg)
 #define NITRO_TCP_RX_SEG_RELEASE(seg)           LibTCPReceiveSegRelease(seg)

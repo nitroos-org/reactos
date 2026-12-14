@@ -75,13 +75,15 @@ LibTCPDumpPcb(PVOID SocketContext)
  * - LibTCPRxGrow: below it a window doubles, up to the size asked for, each time the peer fills half of it, even if the
  *   owner does not read (a sender gets about 2 MB from an application that does not read, as on Windows). Past it, only
  *   owners that read make their windows grow; the others keep 64K (128K for loopback segments: LibTCPGrowWindow).
- * - LibTCPRxPressure: below it every segment inside a window is taken, as always. Past it ("pressure") a segment is
- *   taken only if its connection holds no more than LIBTCP_RX_FLOOR, or its owner waits for data (a receive is
- *   pending and the segment is in order: it goes straight to it), or its owner reads and the connection holds no
- *   more than twice what the owner read lately: connections whose owners do not read stop growing their queues, and
- *   every connection still gets LIBTCP_RX_FLOOR (a program that has not read yet still takes a request or a 200 KB blocking send).
- * - LibTCPRxMax: past it a segment is taken only for a connection that holds nothing or whose owner waits for data, or
- *   whose owner reads and that holds no more than LIBTCP_RX_READER_FLOOR or twice what its owner read lately.
+ * - LibTCPRxPressure: past it ("pressure") autotuning stops (LibTCPGrowWindow: a window that is past the size asked
+ *   for does not double again). Nothing is taken back and nothing inside a window is dropped for it: a segment inside
+ *   the window the peer was told is taken, because its sender may send what it was announced (a reader that stops
+ *   reading for 30 s makes the peer's window shut, and the peer waits with zero-window probes; before this, the
+ *   segments of such a reader were dropped unacknowledged, and a sender that gives up on unacknowledged data reset
+ *   the connection after 19 s).
+ * - LibTCPRxMax: the hard limit. Up to it every segment inside a window is taken. Past it a segment is taken only for a
+ *   connection that holds nothing or whose owner waits for data, or whose owner reads and that holds no more than
+ *   LIBTCP_RX_READER_FLOOR or twice what its owner read lately.
  * The owner reads (LibTCPOwnerReads) when it has taken more from the connection than its socket buffer holds, and took
  * something over the last one to two seconds (LibTCPReadLately). AFD moves what arrives into the socket buffer (8K, or
  * SO_RCVBUF) whether the application reads or not: only an application that reads makes it take more, and AFD waits
@@ -90,18 +92,14 @@ LibTCPDumpPcb(PVOID SocketContext)
  * A segment that is not taken is dropped before lwIP acknowledges it (tcp_receive, NITRO_TCP_RX_ADMIT): its sender
  * sends it again, as for any loss, and nothing announced is taken back. Nothing already queued is touched, and no
  * connection is refused. So the queues of connections whose owners do not read hold at most LibTCPRxMax, plus one
- * segment for each such connection that held nothing; what connections whose owners read hold besides is at most what
+ * segment for each such connection that held nothing, whatever the windows announced add up to; what connections
+ * whose owners read hold besides is at most what
  * they read over a few seconds (and their windows), and once an owner stops reading its connection gets no more. A
  * reader that keeps up holds less than it reads and is not refused a segment. */
 static LONG64 LibTCPRxGrow = 3LL * 1024 * 1024;         /* until LibTCPInitQueueLimits runs: a 2 GB 32-bit machine */
 static LONG64 LibTCPRxPressure = 6LL * 1024 * 1024;
 static LONG64 LibTCPRxMax = 48LL * 1024 * 1024;
 
-/* What a connection may hold under pressure whatever its owner does: nine loopback segments (16K each, 18.5K of pool:
-   the 128K window such a connection gets, LibTCPGrowWindow, with the first segment partly taken by AFD), what a 200 KB
-   send with MSG_OOB needs past the sender's 72K. A connection of Ethernet segments keeps its 64K window under pressure
-   and holds it and the 8K given back for what AFD took, coalesced: about 75K, whatever this is */
-#define LIBTCP_RX_FLOOR         0x2A000
 /* What a connection whose owner reads may hold past LibTCPRxMax however little it read lately (a download that starts
    gets its first segments in bursts) */
 #define LIBTCP_RX_READER_FLOOR  0x8000
@@ -145,9 +143,9 @@ LibTCPNonPagedMax(ULONGLONG Bytes)
 
 /* Sets the limits from the physical memory (PASSIVE_LEVEL, at start): LibTCPRxMax is a quarter of the nonpaged
  * pool's maximum and at most 3/32 of the memory (where memory, not address space, limits the pool); 48 MB on a
- * 2 GB 32-bit machine, 192 MB on a 2 GB 64-bit one. Pressure starts at an eighth of it, growth on fill stops at a
- * sixteenth: what connections that came first take below pressure is what the later ones cannot have (each still gets
- * LIBTCP_RX_FLOOR past it), so 2,000 connections whose owners do not read hold about 160 MB on that 64-bit machine */
+ * 2 GB 32-bit machine, 192 MB on a 2 GB 64-bit one. Autotuning stops at an eighth of it, growth on fill at a sixteenth:
+ * what connections that came first take is what the later ones cannot have once LibTCPRxMax is reached, so 2,000
+ * connections whose owners do not read hold about 160 MB on that 64-bit machine */
 VOID
 LibTCPInitQueueLimits(VOID)
 {
@@ -185,7 +183,7 @@ LibTCPInitQueueLimits(VOID)
 #define LIBTCP_ENTRY_MEM    (sizeof(QUEUE_ENTRY) + 16)
 
 static volatile LONG64 LibTCPQueuedMem;
-/* Segments not taken under pressure (LibTCPReceiveAdmit; for the debugger) */
+/* Segments not taken past LibTCPRxMax (LibTCPReceiveAdmit; for the debugger) */
 static volatile LONG64 LibTCPRxDropped;
 
 static err_t InternalRecvEventHandler(void *arg, PTCP_PCB pcb, struct pbuf *p, const err_t err);
@@ -422,8 +420,12 @@ LibTCPReceiveAdmit(struct tcp_pcb *pcb, u32_t Seqno, u32_t Len, struct pbuf *p)
     if (!TCP_SEQ_GT(Seqno + Len, pcb->rcv_nxt) || !TCP_SEQ_LT(Seqno, pcb->rcv_nxt + pcb->rcv_wnd))
         return 1;
 
+    /* Up to the hard limit every segment inside the window the peer was told is taken, whoever its owner is: the
+       window was announced, so its sender may send all of it and waits for the acknowledgements; a reader that is
+       slow, or does not read for half a minute, fills its window and the peer then waits at a zero window. What
+       bounds the queues is this limit, not the windows (see above) */
     Mem = LibTCPPbufMem(p) + (ULONG)LIBTCP_ENTRY_MEM;
-    if (Total + Mem <= LibTCPRxPressure)
+    if (Total + Mem <= LibTCPRxMax)
         return 1;
 
     Connection = LibTCPRxConnection(pcb);
@@ -436,14 +438,12 @@ LibTCPReceiveAdmit(struct tcp_pcb *pcb, u32_t Seqno, u32_t Len, struct pbuf *p)
        decides one segment. Only a segment in order goes to the receive: one behind a hole stays on the out-of-order
        queue while the receive keeps waiting, and the receive that waits is often AFD's own (it posts one at accept and
        connect while its buffer has room, whatever the application does), so a peer that leaves a hole would otherwise
-       fill its whole window out of order at any pressure, on every connection */
+       fill its whole window out of order past the limit, on every connection */
     Waiting = Connection && TCP_SEQ_LEQ(Seqno, pcb->rcv_nxt) && !IsListEmpty(&Connection->ReceiveRequest) &&
               !Connection->UrgentCompletion;
 
     if (Waiting)
         Take = TRUE;
-    else if (Total + Mem <= LibTCPRxMax)
-        Take = (Held + Mem <= (ULONG)LIBTCP_RX_FLOOR || (Reads && Held + Mem <= Allowed));
     else
         Take = (Held == 0 || (Reads && Held + Mem <= max((ULONG)LIBTCP_RX_READER_FLOOR, Allowed)));
 
@@ -732,9 +732,9 @@ LibTCPReturnReceiveCredit(PCONNECTION_ENDPOINT Connection)
  * owner does not read, as measured on Windows), doubling, while the receive queues hold less than LibTCPRxGrow. A
  * window of fewer than eight segments doubles past that too: a 64K window of loopback segments (16K) whose owner does
  * not read cannot announce what AFD took into its buffer (8K, less than a segment, so lwIP waits), and a 200 KB
- * blocking send to it (64K in AFD's send buffer and 72K in lwIP's) then waited for ever; under pressure what such a
- * connection holds stays at LIBTCP_RX_FLOOR all the same. Granted at the first byte, a connection that receives a
- * request now and then would let its peer fill 2 MB at any time.
+ * blocking send to it (64K in AFD's send buffer and 72K in lwIP's) then waited for ever.
+ * Granted at the first byte, a connection that receives a request now and then would let its peer fill 2 MB at any
+ * time.
  * Past the window asked for, autotuning as Windows does (the same default socket took 2.7 MB from a sender that did
  * not read and 6.9 MB after it had read 64 MB): when the window shuts while the owner reads, the owner is slower than
  * the peer for a while (a download written to a file stalls for 0.3 to 1.7 s at a time), and the window doubles, up to
