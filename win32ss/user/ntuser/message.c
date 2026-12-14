@@ -26,7 +26,17 @@ IntRefuseXprocMessage(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, UINT Ki
 
     if (pRet)
         *pRet = FALSE;
-    if (!hWnd || hWnd == HWND_BROADCAST || hWnd == HWND_TOPMOST)
+    if (hWnd == HWND_BROADCAST || hWnd == HWND_TOPMOST)
+    {
+        /* a broadcast reaches windows of other processes */
+        if (IntXprocCodeAddressRefused(NULL, Msg, lParam))
+        {
+            EngSetLastError(ERROR_ACCESS_DENIED);
+            return ERROR_ACCESS_DENIED;
+        }
+        return 0;
+    }
+    if (!hWnd)
         return 0;
     Window = UserGetWindowObject(hWnd);
     if (!Window)
@@ -2639,8 +2649,7 @@ static const MSG_MARSHAL_ENTRY g_MsgMarshal[] =
     { EM_REPLACESEL, MMK_STRING, MMS_FLAG_READ, 0 },
     { EM_GETLINE, MMK_GETLINE, MMS_FLAG_READWRITE, 0 },
     { EM_SETTABSTOPS, MMK_INTS, MMS_FLAG_READ, 0 },
-    /* A code address of the sender's process is never one the receiver can call */
-    { EM_SETWORDBREAKPROC, MMK_REFUSE, 0, 0 },
+    /* EM_SETWORDBREAKPROC (a code address): IntXprocCodeAddressRefused decides it on every path */
     { SBM_GETRANGE, MMK_TWO, MMS_FLAG_READWRITE, 0 },
     { SBM_SETSCROLLINFO, MMK_FIXED, MMS_FLAG_READ, sizeof(SCROLLINFO) },
     { SBM_GETSCROLLINFO, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(SCROLLINFO) },
@@ -2987,6 +2996,107 @@ Fail:
     return Failed;
 }
 
+/* The query loop of BroadcastSystemMessage sends to each window itself: a message of g_MsgMarshal with memory goes
+   to all of them as one kernel copy when the memory is only read (MMK_FIXED, MMK_STRING), as a HWND_BROADCAST send
+   does, and is refused otherwise. Ansi: the string is the caller's ANSI string; the receivers get it in Unicode.
+   On success *Copy is the lParam to send and the descriptor is set on this thread until IntMsgMarshalBroadcastEnd. */
+static BOOL
+IntMsgMarshalBroadcastBegin(_In_ const MSG_MARSHAL_ENTRY *Entry,
+                            _In_ UINT Msg,
+                            _In_ LPARAM lParam,
+                            _In_ BOOL Ansi,
+                            _Out_ PUSER_MSG_MARSHAL Marshal,
+                            _Out_ PUSER_HELD_POOL_ENTRY Held,
+                            _Out_ LPARAM *Copy)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PVOID User = (PVOID)lParam, Buffer;
+    SIZE_T Size = 0, Bytes = 0;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if ((Entry->Kind != MMK_FIXED && Entry->Kind != MMK_STRING) || (Entry->Flags & MMS_FLAG_WRITE))
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    _SEH2_TRY
+    {
+        if (Entry->Kind == MMK_FIXED)
+        {
+            Size = Entry->Size;
+            ProbeForRead(User, Size, 1);
+        }
+        else if (Ansi)
+        {
+            /* as IntUserStringSize: the scan stops at the end of user mode */
+            ProbeForRead(User, 1, 1);
+            Bytes = strnlen(User, MMS_MAX_COPY / sizeof(WCHAR));
+            if (Bytes < MMS_MAX_COPY / sizeof(WCHAR))
+            {
+                ProbeForRead(User, Bytes + 1, 1);
+                Size = (Bytes + 1) * sizeof(WCHAR);
+            }
+        }
+        else
+        {
+            Size = IntUserStringSize(User);
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status) || !Size)
+        return FALSE;
+
+    Buffer = ExAllocatePoolZero(PagedPool, Size, TAG_MSG);
+    if (!Buffer)
+    {
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    UserHoldPoolCo(Buffer, TAG_MSG, Held);
+    _SEH2_TRY
+    {
+        if (Entry->Kind == MMK_STRING && Ansi)
+            Status = RtlMultiByteToUnicodeN(Buffer, (ULONG)(Size - sizeof(WCHAR)), NULL, User, (ULONG)Bytes);
+        else
+            RtlCopyMemory(Buffer, User, Size);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+    {
+        UserFreePoolCo(Held);
+        return FALSE;
+    }
+    /* what the caller can change under us is set again in the copy */
+    if (Entry->Kind == MMK_STRING)
+        ((PWCHAR)Buffer)[Size / sizeof(WCHAR) - 1] = UNICODE_NULL;
+
+    Marshal->pPrevious = pti->pMsgMarshal;
+    Marshal->Msg = Msg;
+    Marshal->lParam = (LPARAM)Buffer;
+    Marshal->Size = Size;
+    Marshal->Write = FALSE;
+    pti->pMsgMarshal = Marshal;
+    *Copy = (LPARAM)Buffer;
+    return TRUE;
+}
+
+static VOID
+IntMsgMarshalBroadcastEnd(_In_ PUSER_MSG_MARSHAL Marshal, _Inout_ PUSER_HELD_POOL_ENTRY Held)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    pti->pMsgMarshal = Marshal->pPrevious;
+    UserFreePoolCo(Held);
+}
+
 static LRESULT FASTCALL
 co_IntDoSendMessage( HWND hWnd,
                      UINT Msg,
@@ -3018,6 +3128,12 @@ co_IntDoSendMessage( HWND hWnd,
         {
             return co_IntSendMarshalledMessage(hWnd, Marshal, Msg, wParam, lParam, dsm);
         }
+    }
+    else if (IntRefuseXprocMessage(hWnd, Msg, wParam, lParam, XPROC_SEND, NULL))
+    {
+        if (dsm)
+            dsm->Result = 0;
+        return 0;
     }
     else if (Marshal && IntMsgMarshalHasPointer(Marshal, NULL, wParam, lParam))
     {
@@ -3754,6 +3870,9 @@ NtUserMessageCall( HWND hWnd,
         {
             BROADCASTPARM parm, *retparam;
             DWORD_PTR RetVal = 0;
+            USER_MSG_MARSHAL BsmMarshal;
+            USER_HELD_POOL_ENTRY BsmHeld;
+            BOOL BsmMarshalled = FALSE;
 
             if (ResultInfo)
             {
@@ -3770,6 +3889,30 @@ NtUserMessageCall( HWND hWnd,
             }
             else
                 break;
+
+            /* Every loop below reaches windows of other processes */
+            if (IntXprocCodeAddressRefused(NULL, Msg, lParam))
+            {
+                EngSetLastError(ERROR_ACCESS_DENIED);
+                Ret = -1;
+                break;
+            }
+            /* The query sends: memory of a message of g_MsgMarshal goes as one kernel copy, or the broadcast is
+               refused (the post and notify loops refuse these messages already, is_pointer_message) */
+            if (parm.flags & BSF_QUERY)
+            {
+                const MSG_MARSHAL_ENTRY *Entry = IntFindMsgMarshal(Msg);
+
+                if (Entry && IntMsgMarshalHasPointer(Entry, NULL, wParam, lParam))
+                {
+                    if (!IntMsgMarshalBroadcastBegin(Entry, Msg, lParam, Ansi, &BsmMarshal, &BsmHeld, &lParam))
+                    {
+                        Ret = -1;
+                        break;
+                    }
+                    BsmMarshalled = TRUE;
+                }
+            }
 
             if ( parm.recipients & BSM_ALLDESKTOPS ||
                  parm.recipients == BSM_ALLCOMPONENTS )
@@ -4045,7 +4188,8 @@ NtUserMessageCall( HWND hWnd,
                      }
                      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
                      {
-                        _SEH2_YIELD(break);
+                        /* nothing more is done after this either way (the kernel copy is freed below) */
+                        NOTHING;
                      }
                      _SEH2_END;
                   }
@@ -4103,6 +4247,8 @@ NtUserMessageCall( HWND hWnd,
                   Ret = TRUE;
                }
             }
+            if (BsmMarshalled)
+                IntMsgMarshalBroadcastEnd(&BsmMarshal, &BsmHeld);
         }
         break;
     case FNID_SENDMESSAGECALLBACK:
