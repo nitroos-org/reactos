@@ -9,9 +9,11 @@
 #include <apitest.h>
 
 extern void func_OleaccStandardControls(void);
+extern void func_OleaccWindowObject(void);
 
 const struct test winetest_testlist[] =
 {
     { "OleaccStandardControls", func_OleaccStandardControls },
+    { "OleaccWindowObject", func_OleaccWindowObject },
     { 0, 0 }
 };
