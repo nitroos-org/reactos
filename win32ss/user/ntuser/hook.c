@@ -939,10 +939,51 @@ co_UserCallNextHookEx(PHOOK Hook,
                     {
                         ERR("HOOK HCBT_CREATEWND write ERROR!\n");
                     }
-                    /* The next call handles the structures. */
+                    /* The next hook gets copies of the kernel of the two records (A and W have the same layout), and
+                       what it changes of them goes back to the caller's ones, under probes: the caller's memory can
+                       change while the next hook runs */
                     if (!BadChk && Hook->Proc)
                     {
-                       lResult = co_HOOK_CallHookNext(Hook, Code, wParam, lParam, pBlocked);
+                       CBT_CREATEWNDW Cbt;
+                       CREATESTRUCTW Cs;
+                       CREATESTRUCTW *UserCs = NULL;
+
+                       _SEH2_TRY
+                       {
+                           RtlCopyMemory(&Cbt, pcbtcww, sizeof(Cbt));
+                           UserCs = Cbt.lpcs;
+                           ProbeForRead(UserCs, sizeof(Cs), 1);
+                           RtlCopyMemory(&Cs, UserCs, sizeof(Cs));
+                       }
+                       _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                       {
+                           BadChk = TRUE;
+                       }
+                       _SEH2_END;
+                       if (BadChk)
+                       {
+                           ERR("HOOK HCBT_CREATEWND read ERROR!\n");
+                           break;
+                       }
+                       Cbt.lpcs = &Cs;
+
+                       lResult = co_HOOK_CallHookNext(Hook, Code, wParam, (LPARAM)&Cbt, pBlocked);
+
+                       _SEH2_TRY
+                       {
+                           ProbeForWrite(pcbtcww, sizeof(CBT_CREATEWNDW), 1);
+                           pcbtcww->hwndInsertAfter = Cbt.hwndInsertAfter;
+                           ProbeForWrite(UserCs, sizeof(CREATESTRUCTW), 1);
+                           UserCs->x = Cs.x;
+                           UserCs->y = Cs.y;
+                           UserCs->cx = Cs.cx;
+                           UserCs->cy = Cs.cy;
+                       }
+                       _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                       {
+                           ERR("HOOK HCBT_CREATEWND write back ERROR!\n");
+                       }
+                       _SEH2_END;
                     }
                     break;
                 }

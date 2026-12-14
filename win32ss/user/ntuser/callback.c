@@ -1285,7 +1285,8 @@ co_IntCallHookProcEx(INT HookId,
       goto Fault_Exit;
    }
 
-   /* Support write backs... SEH is in UserCallNextHookEx. */
+   /* Support write backs: the records are the kernel's (co_UserCallNextHookEx passes copies of the caller's ones
+      and writes them back under probes) */
    switch (HookId)
    {
       case WH_CBT:
