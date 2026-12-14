@@ -216,6 +216,28 @@ static VOID PackPayload(PVOID To, const PVOID From, UINT Msg, WPARAM Wparam, ULO
     }
 }
 
+/* WM_COPYDATA in win32k's block (over 16 KB): the native record and the data right behind it. The 32-bit record
+ * is written over the end of the native one, so that it ends where the data starts: the guest's user32 points
+ * lpData just behind the record, as for a record on its stack. No data moves; cbData and dwData are carried as
+ * values (the procedure reads them, nothing here copies by them). The block is read-only for the sender: neither
+ * this layer nor win32k copies anything of it back. A fault (the process freed the block) fails the callback.
+ * Returns the guest address of the 32-bit record. */
+static ULONG CopyDataInBlock(ULONG_PTR Block)
+{
+    COPYDATASTRUCT Native;
+    COPYDATA32 Guest;
+    ULONG_PTR Record = Block + sizeof(Native) - sizeof(Guest);
+
+    C_ASSERT(sizeof(COPYDATASTRUCT) >= sizeof(COPYDATA32));
+    RtlCopyMemory(&Native, (PVOID)Block, sizeof(Native));
+    Guest.dwData = (ULONG)Native.dwData;
+    Guest.cbData = Native.cbData;
+    /* the sender's NULL lpData stays NULL */
+    Guest.lpData = Native.lpData ? (ULONG)(Block + sizeof(Native)) : 0;
+    RtlCopyMemory((PVOID)Record, &Guest, sizeof(Guest));
+    return (ULONG)Record;
+}
+
 static VOID UnpackPayload(PVOID To, const PVOID From, UINT Msg, WPARAM Wparam, ULONG Size)
 {
     switch (Msg)
@@ -683,11 +705,13 @@ static NTSTATUS Callback(ULONG Id, PVOID Buffer, ULONG Length)
             if (Native->lParamBufferSize == -2)
             {
                 /* win32k's block for an lParam buffer too large for the stack (over 16 KB: a long WM_GETTEXT or
-                 * WM_SETTEXT), allocated in this process below 2 GB: the procedure gets its address. Only for a
-                 * buffer whose layout is the same for a 32-bit procedure (characters, bytes); the size of the
-                 * block is not passed, so a record that would need converting cannot take this form */
+                 * WM_SETTEXT, WM_COPYDATA with more data), allocated in this process below 2 GB: the procedure gets
+                 * its address. Only for a buffer whose layout is the same for a 32-bit procedure (characters,
+                 * bytes), or WM_COPYDATA, whose record is rebuilt in the block (CopyDataInBlock); the size of the
+                 * block is not passed, so another record that would need converting cannot take this form */
                 if (Length != sizeof(*Native) || !Native->lParam || (ULONG_PTR)Native->lParam > MAXLONG ||
-                    PayloadSize(Native->Msg, Native->wParam, CB_LARGE_PROBE) != CB_LARGE_PROBE)
+                    (Native->Msg != WM_COPYDATA &&
+                     PayloadSize(Native->Msg, Native->wParam, CB_LARGE_PROBE) != CB_LARGE_PROBE))
                 {
                     ReportMessage(Native->Msg, Native->lParamBufferSize);
                     Payload = -2;
@@ -791,6 +815,8 @@ static NTSTATUS Callback(ULONG Id, PVOID Buffer, ULONG Length)
                 Target->Wnd = HandleToUlong(Native->Wnd); Target->Msg = Native->Msg;
                 Target->wParam = Native->wParam; Target->lParam = Native->lParam;
                 Target->lParamBufferSize = Payload; Target->Result = 0;
+                if (Payload == -2 && Native->Msg == WM_COPYDATA)
+                    Target->lParam = CopyDataInBlock((ULONG_PTR)Native->lParam);
                 if (Payload >= 0) PackPayload(Target+1,Native+1,Native->Msg,Native->wParam,Native->lParamBufferSize);
                 break;
             }

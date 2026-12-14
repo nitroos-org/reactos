@@ -511,7 +511,9 @@ co_IntCallWindowProc(WNDPROC Proc,
       ProbeForRead(ResultPointer, ArgumentLength, 1);
       /* Simulate old behaviour: copy into our local buffer */
       RtlMoveMemory(Arguments, ResultPointer, ArgumentLength);
-      if (BigBuffer)
+      /* WM_COPYDATA is read-only: nothing of the receiver's block goes back (the 32-bit layer also rebuilt the
+         record in it for a 32-bit procedure) */
+      if (BigBuffer && Message != WM_COPYDATA)
       {
          /* What the window procedure left in the large buffer goes back where the write-back below takes it from:
             the size is ours, never one from user mode, and the block is still read as user memory */
