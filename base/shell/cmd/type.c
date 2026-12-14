@@ -34,7 +34,8 @@ static BOOL
 FileGetString(
     IN HANDLE hFile,
     OUT LPTSTR lpBuffer,
-    IN LONG nBufferLength)
+    IN LONG nBufferLength,
+    OUT PDWORD pdwError)
 {
     PCHAR pString;
     DWORD dwRead;
@@ -46,7 +47,13 @@ FileGetString(
     pString = lpBuffer;
 #endif
 
-    if (ReadFile(hFile, pString, nBufferLength - 1, &dwRead, NULL))
+    *pdwError = ERROR_SUCCESS;
+    if (!ReadFile(hFile, pString, nBufferLength - 1, &dwRead, NULL))
+    {
+        /* A failed read is not the end of the file: tell the caller why we stop */
+        *pdwError = GetLastError();
+    }
+    else
     {
         /* Break at new line*/
         PCHAR end = memchr(pString, '\n', dwRead);
@@ -74,6 +81,44 @@ FileGetString(
     return TRUE;
 }
 
+/*
+ * A read that fails in the middle of a file (a byte range locked by
+ * another process, a damaged volume, ...) ends the output of that file
+ * with the system text of the error on StdErr, like on Windows. The
+ * ERRORLEVEL is not changed by it, and the next file is processed.
+ * End-of-file conditions are not errors.
+ */
+static VOID
+TypeReportReadError(
+    IN DWORD dwError)
+{
+    LPTSTR errmsg = NULL;
+
+    if (dwError == ERROR_SUCCESS || dwError == ERROR_HANDLE_EOF ||
+        dwError == ERROR_BROKEN_PIPE)
+    {
+        return;
+    }
+
+    if (FormatMessage(FORMAT_MESSAGE_ALLOCATE_BUFFER |
+                      FORMAT_MESSAGE_IGNORE_INSERTS |
+                      FORMAT_MESSAGE_FROM_SYSTEM,
+                      NULL,
+                      dwError,
+                      MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
+                      (LPTSTR)&errmsg,
+                      0,
+                      NULL) && errmsg)
+    {
+        ConErrPrintf(_T("%s"), errmsg);
+        LocalFree(errmsg);
+    }
+    else
+    {
+        ConErrPrintf(_T("Error %lu\n"), dwError);
+    }
+}
+
 static BOOL
 DoTypeFile(
     IN LPTSTR FileName,
@@ -86,6 +131,7 @@ DoTypeFile(
     DWORD  dwFileSize;
     DWORD  dwFilePos;
     DWORD  dwRet;
+    DWORD  dwReadError = ERROR_SUCCESS;
     LPTSTR errmsg;
     TCHAR  buff[256];
 
@@ -154,7 +200,7 @@ DoTypeFile(
 
     if (bPaging)
     {
-        while (FileGetString(hFile, buff, ARRAYSIZE(buff)))
+        while (FileGetString(hFile, buff, ARRAYSIZE(buff), &dwReadError))
         {
             if (!ConOutPrintfPaging(FALSE, _T("%s"), buff))
             {
@@ -184,8 +230,16 @@ DoTypeFile(
     }
     else
     {
-        while (ReadFile(hFile, buff, sizeof(buff), &dwRet, NULL) && dwRet > 0)
+        for (;;)
         {
+            if (!ReadFile(hFile, buff, sizeof(buff), &dwRet, NULL))
+            {
+                dwReadError = GetLastError();
+                break;
+            }
+            if (dwRet == 0)
+                break;
+
             WriteFile(hConsoleOut, buff, dwRet, &dwRet, NULL);
             if (bCtrlBreak)
             {
@@ -213,6 +267,10 @@ DoTypeFile(
             }
         }
     }
+
+    /* Only a regular file has a meaningful read failure (devices end on a failed read) */
+    if (bIsFile)
+        TypeReportReadError(dwReadError);
 
     CloseHandle(hFile);
     return TRUE;

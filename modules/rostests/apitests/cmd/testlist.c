@@ -22,6 +22,7 @@ extern void func_ren(void);
 extern void func_search(void);
 extern void func_setp(void);
 extern void func_start(void);
+extern void func_typefail(void);
 extern void func_typeperf(void);
 
 const struct test winetest_testlist[] =
@@ -47,6 +48,7 @@ const struct test winetest_testlist[] =
     { "search", func_search },
     { "setp", func_setp },
     { "start", func_start },
+    { "typefail", func_typefail },
     { "typeperf", func_typeperf },
     { 0, 0 }
 };
