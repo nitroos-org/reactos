@@ -204,7 +204,7 @@ static ULONG_PTR MessageCall(ULONG *a)
     union
     {
         CREATESTRUCTW Create; WINDOWPOS Pos; struct { NCCALCSIZE_PARAMS Params; WINDOWPOS Pos; } Nc;
-        MEASUREITEMSTRUCT Measure; DRAWITEMSTRUCT Draw; HELPINFO Help; MDINEXTMENU NextMenu;
+        MEASUREITEMSTRUCT Measure; DRAWITEMSTRUCT Draw; HELPINFO Help; MDINEXTMENU NextMenu; MSG Msg;
     } Buffer;
     DOSENDMESSAGE Timeout;
     CALL_BACK_INFO Callback;
@@ -230,16 +230,26 @@ static ULONG_PTR MessageCall(ULONG *a)
         /* lParam is NULL or the MSG the dialog manager is about to handle. The
          * kernel does not inspect it and the window procedure reads the guest
          * layout, so on the calling thread it travels as the guest pointer
-         * (zero-extended: a pointer above 2 GB is not a negative number). */
+         * (zero-extended: a pointer above 2 GB is not a negative number). A
+         * window of another process gets win32k's copy of the MSG in its own
+         * layout (the 32-bit layer converts it for a 32-bit receiver). */
         if (a[3])
         {
-            if (NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_THREAD_ID) !=
+            if (NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_THREAD_ID) ==
                 (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueThread)
+                Param = (LPARAM)P(3);
+            else if (a[0] && a[0] != 0xffff && a[0] != MAXULONG &&
+                     NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_PROCESS_ID) !=
+                     (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueProcess)
+            {
+                Msg32ToNative(&Buffer.Msg, P(3));
+                Param = (LPARAM)&Buffer.Msg;
+            }
+            else
             {
                 RtlSetLastWin32Error(ERROR_CALL_NOT_IMPLEMENTED);
                 return FALSE;
             }
-            Param = (LPARAM)P(3);
         }
     }
     else if (IsGuestPointerMessage(a[1], a[2]))

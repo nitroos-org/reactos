@@ -19,8 +19,8 @@
  * BroadcastSystemMessage(BSF_QUERY) of WM_DEVMODECHANGE: the device name arrives, Unicode and ANSI, to a
  * receiver of the same and of the other bitness, as a plain SendMessage of it does.
  * Ours differs on purpose: EM_SETWORDBREAKPROC is refused across processes on every path (Windows passes the
- * address on, which the receiving process can never call), and so are the records whose layout differs between
- * 32-bit and 64-bit, and a BSF_QUERY broadcast of a buffer the receivers fill.
+ * address on, which the receiving process can never call), and so is a BSF_QUERY broadcast of a buffer the receivers
+ * fill. The records whose layout differs between 32-bit and 64-bit: MessageMarshalRecords.
  * A program "user32_apitest_peer.exe" next to this one (the other bitness) is a second receiver when present.
  */
 
@@ -158,13 +158,6 @@ static void ChildProcess(const char *Title)
     SetWindowTextW(Top, wTitle);
     while (GetMessageW(&Msg, NULL, 0, 0) > 0)
         DispatchMessageW(&Msg);
-}
-
-static BOOL IsWow64(void)
-{
-    BOOL Wow64 = FALSE;
-
-    return IsWow64Process(GetCurrentProcess(), &Wow64) && Wow64;
 }
 
 /* the number of bytes up to the last one that is not v */
@@ -425,16 +418,15 @@ static void BadBufferRows(HWND Top, const char *Who)
     VirtualFree(Ro, 0, MEM_RELEASE);
 }
 
-/* Ours only (Windows carries these): what cannot be marshalled is refused, the receiver sees nothing */
+/* Ours only (Windows passes the address on): EM_SETWORDBREAKPROC is refused, the receiver sees nothing */
 static void RefusedRows(HWND Top, const char *Who)
 {
     HWND Edit = GetDlgItem(Top, ID_EDIT);
-    MSG Msg = { 0 };
     LRESULT Ret;
 
     if (!IsReactOS())
     {
-        skip("%s: Windows passes EM_SETWORDBREAKPROC and the records of another layout on\n", Who);
+        skip("%s: Windows passes EM_SETWORDBREAKPROC on\n", Who);
         return;
     }
     SetLastError(MY_ERR);
@@ -455,17 +447,7 @@ static void RefusedRows(HWND Top, const char *Who)
        GetLastError());
     Sleep(200);
     ok(SendMessageW(Top, WM_MM_WBP, 0, 0) == 0, "%s: the edit has a word break procedure after the post\n", Who);
-
-    Msg.message = WM_KEYDOWN;
-    Msg.wParam = VK_TAB;
-    SetLastError(MY_ERR);
-    Ret = SendMessageW(Edit, WM_GETDLGCODE, VK_TAB, (LPARAM)&Msg);
-    ok(Ret == 0, "%s: WM_GETDLGCODE with a MSG returned %Id\n", Who, Ret);
-    /* a 32-bit sender on a 64-bit system: its MSG has another layout, the 32-bit layer refuses it first */
-    ok(GetLastError() == ERROR_ACCESS_DENIED || (IsWow64() && GetLastError() == ERROR_CALL_NOT_IMPLEMENTED),
-       "%s: WM_GETDLGCODE with a MSG: the last error is %lu\n", Who, GetLastError());
-    /* without the record it goes as before */
-    ok(SendMessageW(Edit, WM_GETDLGCODE, 0, 0) != 0, "%s: WM_GETDLGCODE without a MSG returned 0\n", Who);
+    /* (WM_GETDLGCODE with a MSG and the other records: MessageMarshalRecords) */
 }
 
 /* BroadcastSystemMessage with BSF_QUERY sends to every top-level window, the child's among them */

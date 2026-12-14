@@ -96,6 +96,9 @@ static LONG PayloadSize(UINT Msg, WPARAM Wparam, LONG Size)
         return Size == sizeof(HELPINFO) ? sizeof(HELPINFO32) : -2;
     case WM_NEXTMENU:
         return Size == sizeof(MDINEXTMENU) ? sizeof(MDINEXTMENU32) : -2;
+    case WM_GETDLGCODE:
+        /* win32k's copy of the MSG of a sender in another process */
+        return Size == sizeof(MSG) ? sizeof(MSG32) : -2;
     case WM_COPYGLOBALDATA:
         /* wParam bytes of the sender's global block, opaque to the kernel and to this layer */
         return Size;
@@ -166,6 +169,8 @@ static VOID PackPayload(PVOID To, const PVOID From, UINT Msg, WPARAM Wparam, ULO
         HelpNativeTo32(To, From); break;
     case WM_NEXTMENU:
         NextMenuNativeTo32(To, From); break;
+    case WM_GETDLGCODE:
+        MsgNativeTo32(To, From); break;
     case WM_COPYDATA:
     {
         const COPYDATASTRUCT *Native = From;
