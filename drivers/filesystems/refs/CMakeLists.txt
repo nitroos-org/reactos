@@ -32,3 +32,9 @@ if(ENABLE_ROSTESTS)
     add_refs_driver(refstest)
     target_compile_definitions(refstest PRIVATE REFS_FIXTURE)
 endif()
+
+# Not part of the installed system: Optional Features ("ReFS (read-only, beta)", catalog entry refs.ini) installs the driver,
+# refsutil and this README from the staged payload, registers the ReFS service and removes all of it again.
+add_cd_file(TARGET refs DESTINATION reactos/Featmgr/Payload/refs FOR all)
+add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/README.md DESTINATION reactos/Featmgr/Payload/refs FOR all)
+add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/refs.ini DESTINATION reactos/Featmgr/Catalog FOR all)

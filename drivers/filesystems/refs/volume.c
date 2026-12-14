@@ -7,6 +7,38 @@
 #include <ntddvol.h>
 
 static PDEVICE_OBJECT ControlDevice;
+static UNICODE_STRING ServiceKey;
+
+/*
+ * The driver comes and goes with the "ReFS (read-only, beta)" entry of Optional Features. Turning the entry off deletes the
+ * service: the key goes at once, or, if the service manager reports the driver as running, the service is set to Start = 4
+ * and its key goes at the next restart. A file system driver is not unloaded while the system runs. fs_rec already leaves a
+ * volume unrecognised then; a driver that is still loaded must not take new volumes either. Volumes mounted before stay
+ * until they are dismounted or removed. Turning the entry on again brings the key back and mounting resumes.
+ * Runs at the start of every mount request this driver gets while it is loaded (IRP_MN_MOUNT_VOLUME on the control device:
+ * PASSIVE_LEVEL, in the thread whose open or access made the I/O manager mount the volume, inside FsRtlEnterFileSystem):
+ * one ZwOpenKey and one ZwQueryValueKey, before the boot record is read.
+ */
+static BOOLEAN ServiceRemoved(VOID)
+{
+    OBJECT_ATTRIBUTES Attributes;
+    UNICODE_STRING Value = RTL_CONSTANT_STRING(L"Start");
+    UCHAR Buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)Buffer;
+    HANDLE Key;
+    ULONG Length;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    InitializeObjectAttributes(&Attributes, &ServiceKey, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
+        return TRUE;
+    Status = ZwQueryValueKey(Key, &Value, KeyValuePartialInformation, Info, sizeof(Buffer), &Length);
+    ZwClose(Key);
+    /* A key or a start value that cannot be read counts as removed: the volume is left alone, nothing else happens */
+    return !NT_SUCCESS(Status) || Info->Type != REG_DWORD || Info->DataLength != sizeof(ULONG) ||
+           *(PULONG)Info->Data == SERVICE_DISABLED;
+}
 
 /*
  * The last step of a volume, on the failure path of Mount and after the last reference at teardown: everything Mount took is
@@ -128,6 +160,8 @@ static NTSTATUS Mount(PIO_STACK_LOCATION Stack)
     KIRQL Level;
     int Error;
 
+    if (ServiceRemoved())
+        return STATUS_UNRECOGNIZED_VOLUME;
     Status = IoCreateDevice(ControlDevice->DriverObject, sizeof(*Volume), NULL,
                             FILE_DEVICE_DISK_FILE_SYSTEM, FILE_READ_ONLY_DEVICE, FALSE, &Device);
     if (!NT_SUCCESS(Status))
@@ -531,6 +565,12 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING RegistryPath)
 #endif
     InitializeListHead(&RetiredVolumes);
     KeInitializeSpinLock(&RetiredLock);
+    /* Kept for the life of the driver: it is never unloaded */
+    ServiceKey.Buffer = ExAllocatePoolWithTag(PagedPool, RegistryPath->Length, 'kSeR');
+    if (!ServiceKey.Buffer)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    RtlCopyMemory(ServiceKey.Buffer, RegistryPath->Buffer, RegistryPath->Length);
+    ServiceKey.Length = ServiceKey.MaximumLength = RegistryPath->Length;
     Status = IoCreateDevice(Driver, 0, &Name, FILE_DEVICE_DISK_FILE_SYSTEM, 0, FALSE, &ControlDevice);
     if (!NT_SUCCESS(Status))
         return Status;

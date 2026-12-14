@@ -49,3 +49,19 @@ at the top of each file).
   - object IDs;
   - oplocks (never granted).
 - **Lock, unlock and dismount** need a volume handle with manage-volume access.
+
+## How it is delivered
+
+- Beta, through Optional Features: entry "ReFS (read-only, beta)", id `refs`, catalog file `refs.ini` (group "File systems").
+  `featmgr /enable refs` or the Optional Features window installs it; `featmgr /disable refs` removes it.
+- The image carries the files only in `%SystemRoot%\Featmgr\Payload\refs\` (`refs.sys`, `refsutil.exe` and this file).
+  Turning the entry on copies them to `System32\drivers\refs.sys`, `System32\refsutil.exe` and `System32\refs-readme.txt`,
+  and creates the on-demand file system service `ReFS`.
+- The recognizer in fs_rec (`../fs_rec/refs.c`) reports a ReFS volume only while that service exists and is not disabled;
+  without the entry a ReFS volume stays unrecognised (RAW), as ext2/3/4 and btrfs do while their services are disabled.
+- Turning the entry off deletes the service and the files. A file system driver that is loaded stays loaded until the
+  restart, but from then on it mounts no new volume: it checks its service before each mount and refuses while the service
+  key is gone or disabled (Start = 4; the service is left that way, its key deleted at the restart, when the service manager
+  reports the driver as running). A volume mounted earlier stays until it is removed or dismounted.
+- Turning the entry on again before the restart installs it again, and the driver that is still loaded mounts new volumes
+  again. If Optional Features still has the earlier removal pending, it refuses and asks for a restart first.
