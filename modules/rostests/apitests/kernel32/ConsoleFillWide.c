@@ -131,6 +131,105 @@ static VOID RunCase(int W, int Phase, int StartX, int StartY, DWORD Count)
     }
 }
 
+/*
+ * What a fill leaves over cells that already hold full-width characters (measured on Windows 10, a buffer of 20
+ * columns): a fill of characters or of attributes changes the cells it covers and nothing else; a half that
+ * the fill leaves behind keeps its character and its lead or trail mark; a fill of attributes changes no
+ * character, whatever its value is (0x3042 and 0x6f22 are in the range of full-width characters) and keeps the lead
+ * and trail marks of the cells. The cells are read back one row, 12 cells: characters, and the attributes.
+ */
+#define EW 20
+#define WIDE 0x3042
+
+static VOID ExtraPre(VOID)
+{
+    COORD Home = { 0, 0 }, At = { 2, 0 };
+    DWORD n;
+
+    FillConsoleOutputAttribute(hOut, 7, EW * HEIGHT, Home, &n);
+    FillConsoleOutputCharacterW(hOut, L'x', EW * HEIGHT, Home, &n);
+    FillConsoleOutputCharacterW(hOut, WIDE, 3, At, &n);
+}
+
+/* Want: 12 characters ('x' for a narrow x, 'w' for the full-width one, 'q'), Marks: 12 of '-', 'L', 'T'; Low: the low byte of the attributes */
+static VOID ExtraCheck(const char *What, const char *Want, const char *Marks, const BYTE *Low)
+{
+    CHAR_INFO Cells[EW * HEIGHT];
+    COORD Size = { EW, HEIGHT }, Home = { 0, 0 };
+    SMALL_RECT Region = { 0, 0, EW - 1, HEIGHT - 1 };
+    WORD Attr[EW];
+    DWORD n = 0;
+    int i;
+    BOOL Bad = FALSE;
+
+    ZeroMemory(Cells, sizeof(Cells));
+    if (!ReadConsoleOutputW(hOut, Cells, Size, Home, &Region) || !ReadConsoleOutputAttribute(hOut, Attr, EW, Home, &n) || n < 12)
+        Bad = TRUE;
+    for (i = 0; i < 12 && !Bad; i++)
+    {
+        WCHAR Ch = Cells[i].Char.UnicodeChar;
+        WCHAR Expect = Want[i] == 'w' ? WIDE : (WCHAR)Want[i];
+        char Mark = (Attr[i] & 0x100) ? 'L' : ((Attr[i] & 0x200) ? 'T' : '-');
+
+        if (Ch != Expect || Mark != Marks[i] || (Attr[i] & 0xFF) != Low[i])
+        {
+            Bad = TRUE;
+            if (Printed++ < 12)
+                printf("  %s: cell %d holds %04x attr %04x, expected '%c' mark %c low %02x FAILED\n", What, i, Ch, Attr[i], Want[i], Marks[i], Low[i]);
+        }
+    }
+    if (Bad)
+        Fails++;
+}
+
+static VOID Extra(VOID)
+{
+    static const BYTE Low07[12] = { 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7 };
+    static const BYTE LowF0[12] = { 7, 7, 0xF0, 0xF0, 0xF0, 0xF0, 0xF0, 0xF0, 7, 7, 7, 7 };
+    COORD At;
+    DWORD n;
+
+    if (!SetBufferWidth(EW))
+        return;
+
+    /* a fill of one full-width character over the second pair of the three */
+    ExtraPre(); At.X = 4; At.Y = 0;
+    FillConsoleOutputCharacterW(hOut, WIDE, 1, At, &n);
+    ExtraCheck("wide over a pair", "xxwwwwwwxxxx", "--LTLTLT----", Low07);
+
+    /* a narrow character over a lead cell leaves the trail cell behind */
+    ExtraPre(); At.X = 2; At.Y = 0;
+    FillConsoleOutputCharacterW(hOut, L'q', 1, At, &n);
+    ExtraCheck("narrow over a lead", "xxqwwwwwxxxx", "---TLTLT----", Low07);
+
+    /* a fill of attributes over the three pairs: the colors change, the characters and the marks stay */
+    ExtraPre(); At.X = 2; At.Y = 0;
+    FillConsoleOutputAttribute(hOut, 0x00F0, 6, At, &n);
+    ExtraCheck("attribute F0 over pairs", "xxwwwwwwxxxx", "--LTLTLT----", LowF0);
+
+    /* a value in the range of full-width characters: no character changes */
+    ExtraPre(); At.X = 0; At.Y = 0;
+    FillConsoleOutputAttribute(hOut, 0x6f22, 12, At, &n);
+    {
+        CHAR_INFO Cells[EW * HEIGHT];
+        COORD Size = { EW, HEIGHT }, Home = { 0, 0 };
+        SMALL_RECT Region = { 0, 0, EW - 1, HEIGHT - 1 };
+        static const char Want[] = "xxwwwwwwxxxx";
+        int i;
+        BOOL Bad = !ReadConsoleOutputW(hOut, Cells, Size, Home, &Region);
+
+        for (i = 0; i < 12; i++)
+            if (Cells[i].Char.UnicodeChar != (Want[i] == 'w' ? WIDE : (WCHAR)Want[i]))
+                Bad = TRUE;
+        if (Bad)
+        {
+            Fails++;
+            if (Printed++ < 12)
+                printf("  attribute 6f22 changed a character FAILED\n");
+        }
+    }
+}
+
 static int Child(VOID)
 {
     static const int Widths[] = { 15, 16, 17, 2, 3, 4 };
@@ -174,6 +273,7 @@ static int Child(VOID)
                 }
         }
     }
+    Extra();
     printf("cases=%d fails=%d\n", Cases, Fails);
     fflush(stdout);
     return Fails > 99 ? 99 : Fails;
