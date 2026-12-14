@@ -6330,7 +6330,8 @@ NtUserGetMenuBarInfo(
    PMENU Menu = NULL;
 
    TRACE("Enter NtUserGetMenuBarInfo\n");
-   UserEnterShared();
+   /* Not shared: the system menu of the window is created here when it has none yet, and a popup menu window is sent a message. */
+   UserEnterExclusive();
 
    if (!(pWnd = UserGetWindowObject(hwnd)))
    {
@@ -6346,11 +6347,33 @@ NtUserGetMenuBarInfo(
    kmbi.fBarFocused = FALSE;
    kmbi.fFocused = FALSE;
 
+   /* The structure is checked before the object (Windows): a buffer that cannot be used is no access, a wrong size is an invalid parameter. */
+   _SEH2_TRY
+   {
+       ProbeForRead(pmbi, sizeof(MENUBARINFO), 1);
+       kmbi.cbSize = pmbi->cbSize;
+   }
+   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   {
+       Status = _SEH2_GetExceptionCode();
+   }
+   _SEH2_END
+
+   if (!NT_SUCCESS(Status))
+   {
+       SetLastNtError(Status);
+       goto Cleanup; // Return FALSE
+   }
+
+   if (kmbi.cbSize != sizeof(MENUBARINFO))
+   {
+       EngSetLastError(ERROR_INVALID_PARAMETER);
+       goto Cleanup; // Return FALSE
+   }
+
    switch (idObject)
    {
     case OBJID_CLIENT:
-        if (!pWnd->pcls->fnid)
-            goto Cleanup; // Return FALSE
         if (pWnd->pcls->fnid != FNID_MENU)
         {
             WARN("called on invalid window: %u\n", pWnd->pcls->fnid);
@@ -6386,23 +6409,6 @@ NtUserGetMenuBarInfo(
 
    if (!hMenu)
       goto Cleanup; // Return FALSE
-
-   _SEH2_TRY
-   {
-       ProbeForRead(pmbi, sizeof(MENUBARINFO), 1);
-       kmbi.cbSize = pmbi->cbSize;
-   }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-   {
-       kmbi.cbSize = 0;
-   }
-   _SEH2_END
-
-   if (kmbi.cbSize != sizeof(MENUBARINFO))
-   {
-       EngSetLastError(ERROR_INVALID_PARAMETER);
-       goto Cleanup; // Return FALSE
-   }
 
    if (!Menu)
    {
