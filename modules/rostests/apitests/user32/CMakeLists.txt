@@ -19,6 +19,7 @@ list(APPEND SOURCE
     CharFuncs.c
     GuiThreadInfoMenu.c
     ClassDCThreadExit.c
+    ComboDroppedControlRect.c
     CloseWindow.c
     ConsoleControl.c
     CopyImage.c
