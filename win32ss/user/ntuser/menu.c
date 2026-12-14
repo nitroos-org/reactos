@@ -4729,7 +4729,18 @@ static BOOL FASTCALL MENU_InitTracking(PWND pWnd, PMENU Menu, BOOL bPopup, UINT 
 
     TRACE("hwnd=%p hmenu=%p\n", UserHMGetHandle(pWnd), UserHMGetHandle(Menu));
 
-    co_UserHideCaret(0);
+    /* Hide a caret that is there, and remember it: the caret is shown again on exit only if this hid it
+       (without a caret the exit must not leave the blinking state set) */
+    if (!pti->MessageQueue->MenuCaretHidden &&
+        pti->MessageQueue->CaretInfo.hWnd && pti->MessageQueue->CaretInfo.Visible)
+    {
+        co_UserHideCaret(0);
+        pti->MessageQueue->MenuCaretHidden = TRUE;
+    }
+
+    /* GetGUIThreadInfo: system menu and popup menu mode */
+    pti->MessageQueue->MenuState = ((Menu->fFlags & MNF_SYSMENU) ? GUI_SYSTEMMENUMODE : 0) |
+                                   (bPopup ? GUI_POPUPMENUMODE : 0);
 
     /* This makes the menus of applications built with Delphi work.
      * It also enables menus to be displayed in more than one window,
@@ -4784,6 +4795,8 @@ static BOOL FASTCALL MENU_InitTracking(PWND pWnd, PMENU Menu, BOOL bPopup, UINT 
  */
 static BOOL FASTCALL MENU_ExitTracking(PWND pWnd, BOOL bPopup, UINT wFlags)
 {
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
     TRACE("Exit Track hwnd=%p bPopup %d\n", UserHMGetHandle(pWnd), bPopup);
 
     IntNotifyWinEvent( EVENT_SYSTEM_MENUEND, pWnd, OBJID_WINDOW, CHILDID_SELF, 0);
@@ -4791,7 +4804,12 @@ static BOOL FASTCALL MENU_ExitTracking(PWND pWnd, BOOL bPopup, UINT wFlags)
     if (!(wFlags & TPM_NONOTIFY))
        co_IntSendMessage( UserHMGetHandle(pWnd), WM_EXITMENULOOP, bPopup, 0 );
 
-    co_UserShowCaret(0);
+    if (pti->MessageQueue->MenuCaretHidden)
+    {
+        pti->MessageQueue->MenuCaretHidden = FALSE;
+        co_UserShowCaret(0);
+    }
+    pti->MessageQueue->MenuState = 0;
 
     top_popup = 0;
     top_popup_hmenu = NULL;
