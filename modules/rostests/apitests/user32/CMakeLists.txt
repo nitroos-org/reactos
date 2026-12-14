@@ -35,6 +35,7 @@ list(APPEND SOURCE
     DrawIconEx.c
     DrawText.c
     EditChildUserObjects.c
+    EditGetLineGuard.c
     EditInk.c
     desktop.c
     DesktopHeapNonInteractive.c
