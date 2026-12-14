@@ -284,7 +284,9 @@ co_IntClientLoadLibrary(PUNICODE_STRING pstrLibName,
    _SEH2_TRY
    {
        /* Probe and copy the usermode result data */
-       ProbeForRead(ResultPointer, sizeof(HMODULE), 1);
+       if (ResultLength < sizeof(BOOL))
+          ExRaiseStatus(STATUS_INFO_LENGTH_MISMATCH);
+       ProbeForRead(ResultPointer, sizeof(BOOL), 1);
        bResult = *(BOOL*)ResultPointer;
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -459,6 +461,11 @@ co_IntCallWindowProc(WNDPROC Proc,
 
    _SEH2_TRY
    {
+      /* The result is a block of user memory the callback returns (user32 gives back its arguments): as long as
+         the arguments, and in user mode */
+      if (ResultLength < ArgumentLength)
+         ExRaiseStatus(STATUS_INFO_LENGTH_MISMATCH);
+      ProbeForRead(ResultPointer, ArgumentLength, 1);
       /* Simulate old behaviour: copy into our local buffer */
       RtlMoveMemory(Arguments, ResultPointer, ArgumentLength);
       if (BigBuffer)
@@ -586,6 +593,8 @@ co_IntLoadSysMenuTemplate(VOID)
       /* Simulate old behaviour: copy into our local buffer */
       _SEH2_TRY
       {
+        if (ResultLength < sizeof(LRESULT))
+           ExRaiseStatus(STATUS_INFO_LENGTH_MISMATCH);
         ProbeForRead(ResultPointer, sizeof(LRESULT), 1);
         Result = *(LRESULT*)ResultPointer;
       }
@@ -637,6 +646,8 @@ co_IntLoadDefaultCursors(VOID)
       probe and guard before dereferencing it. */
    _SEH2_TRY
    {
+      if (ResultLength < sizeof(HCURSOR))
+         ExRaiseStatus(STATUS_INFO_LENGTH_MISMATCH);
       ProbeForRead(ResultPointer, sizeof(HCURSOR), 1);
       gDesktopCursor = *((HCURSOR*)ResultPointer);
    }
@@ -1109,10 +1120,12 @@ co_IntCallHookProc(INT HookId,
       goto Fault_Exit;
    }
 
-   if (ResultPointer)
+   if (ResultPointer && ResultLength >= ArgumentLength)
    {
       _SEH2_TRY
       {
+         /* The result is a block of user memory the callback returns (user32 gives back its arguments) */
+         ProbeForRead(ResultPointer, ArgumentLength, 1);
          /* Simulate old behaviour: copy into our local buffer */
          RtlMoveMemory(Argument, ResultPointer, ArgumentLength);
          Result = Common->Result;
@@ -1123,10 +1136,15 @@ co_IntCallHookProc(INT HookId,
          Hit = TRUE;
       }
       _SEH2_END;
+      /* Nothing of a result that could not be read goes back to the records of the caller */
+      if (Hit)
+         goto Fault_Exit;
    }
    else
    {
       ERR("ERROR: Hook %d Code %d ResultPointer 0x%p ResultLength %u\n",HookId,Code,ResultPointer,ResultLength);
+      Result = 0;
+      goto Fault_Exit;
    }
 
    /* Support write backs... SEH is in UserCallNextHookEx. */
@@ -1313,6 +1331,8 @@ co_IntCallLoadMenu( HINSTANCE hModule,
       /* SECURITY: ResultPointer is a user-mode result buffer; probe/guard it. */
       _SEH2_TRY
       {
+         if (ResultLength < sizeof(LRESULT))
+            ExRaiseStatus(STATUS_INFO_LENGTH_MISMATCH);
          ProbeForRead(ResultPointer, sizeof(LRESULT), 1);
          Result = *(LRESULT*)ResultPointer;
       }
@@ -1403,6 +1423,8 @@ co_IntCopyImage(HANDLE hnd, UINT type, INT desiredx, INT desiredy, UINT flags)
       /* SECURITY: ResultPointer is a user-mode result buffer; probe/guard it. */
       _SEH2_TRY
       {
+         if (ResultLength < sizeof(HANDLE))
+            ExRaiseStatus(STATUS_INFO_LENGTH_MISMATCH);
          ProbeForRead(ResultPointer, sizeof(HANDLE), 1);
          Handle = *(HANDLE*)ResultPointer;
       }
@@ -1459,6 +1481,10 @@ co_IntGetCharsetInfo(LCID Locale, PCHARSETINFO pCs)
    {
       _SEH2_TRY
       {
+         /* The result is a block of user memory the callback returns (user32 gives back its arguments) */
+         if (ResultLength < ArgumentLength)
+            ExRaiseStatus(STATUS_INFO_LENGTH_MISMATCH);
+         ProbeForRead(ResultPointer, ArgumentLength, 1);
          /* Need to copy into our local buffer */
          RtlMoveMemory(Argument, ResultPointer, ArgumentLength);
       }
@@ -1526,6 +1552,8 @@ co_IntSetWndIcons(VOID)
       before consuming the icon handles out of it. */
    _SEH2_TRY
    {
+      if (ResultLength < ArgumentLength)
+         ExRaiseStatus(STATUS_INFO_LENGTH_MISMATCH);
       ProbeForRead(ResultPointer, ArgumentLength, 1);
       RtlMoveMemory(Common, ResultPointer, ArgumentLength);
    }
@@ -1617,6 +1645,8 @@ co_IntSetupOBM(VOID)
    /* SECURITY: ResultPointer is a user-mode result buffer; probe/guard it. */
    _SEH2_TRY
    {
+      if (ResultLength < ArgumentLength)
+         ExRaiseStatus(STATUS_INFO_LENGTH_MISMATCH);
       ProbeForRead(ResultPointer, ArgumentLength, 1);
       RtlMoveMemory(Common, ResultPointer, ArgumentLength);
    }
@@ -1713,6 +1743,8 @@ co_IntImmProcessKey(HWND hWnd, HKL hKL, UINT vKey, LPARAM lParam, DWORD dwHotKey
         /* SECURITY: ResultPointer is a user-mode result buffer; probe/guard it. */
         _SEH2_TRY
         {
+            if (ResultLength < sizeof(DWORD))
+                ExRaiseStatus(STATUS_INFO_LENGTH_MISMATCH);
             ProbeForRead(ResultPointer, sizeof(DWORD), 1);
             ret = *(LPDWORD)ResultPointer;
         }
