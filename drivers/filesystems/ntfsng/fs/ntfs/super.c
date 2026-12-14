@@ -1989,6 +1989,7 @@ s64 get_nr_free_clusters(struct ntfs_volume *vol)
 		atomic64_set(&vol->free_clusters, nr_free);
 
 	NVolSetFreeClusterKnown(vol);
+	ntfs_name_reserve_settle(vol);	/* the name reserve as far as the free clusters cover it (a full volume) */
 	wake_up_all(&vol->free_waitq);
 	ntfs_debug("Exiting.");
 	return nr_free;

@@ -829,6 +829,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		}
 		vol->delete_reserve = ntfs_delete_reserve_size(vol);
 		vol->name_reserve = ntfs_name_reserve_size(vol);
+		ntfs_name_reserve_settle(vol);
 	}
 	if (fc->ops->free)
 		fc->ops->free(fc);
