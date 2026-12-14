@@ -54,6 +54,7 @@ list(APPEND SOURCE
     recvcancel.c
     sendwhole.c
     sendorder.c
+    sendroutine.c
     sendthreadexit.c
     recvthreadexit.c
     routinectx.c

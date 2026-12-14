@@ -60,6 +60,7 @@ extern void func_sendcancel(void);
 extern void func_recvcancel(void);
 extern void func_sendwhole(void);
 extern void func_sendorder(void);
+extern void func_sendroutine(void);
 extern void func_sendthreadexit(void);
 extern void func_recvthreadexit(void);
 extern void func_routinectx(void);
@@ -194,6 +195,7 @@ const struct test winetest_testlist[] =
     { "recvcancel", func_recvcancel },
     { "sendwhole", func_sendwhole },
     { "sendorder", func_sendorder },
+    { "sendroutine", func_sendroutine },
     { "sendthreadexit", func_sendthreadexit },
     { "recvthreadexit", func_recvthreadexit },
     { "routinectx", func_routinectx },
