@@ -249,7 +249,9 @@ INT cmd_chdir(LPTSTR param)
     if (!_tcsncmp(param, _T("/?"), 2))
     {
         ConOutResPaging(TRUE, STRING_CD_HELP);
-        return 0;
+        /* Windows ends CD /? and CHDIR /? with exit code 1 (the help goes to standard output) */
+        nErrorLevel = 1;
+        return 1;
     }
 
     //
