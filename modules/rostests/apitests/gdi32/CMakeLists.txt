@@ -22,6 +22,7 @@ list(APPEND SOURCE
     CreateCompatibleDC.c
     CreateDIBitmap.c
     CreateDIBPatternBrush.c
+    CreateDIBSection.c
     CreateFont.c
     CreateFontIndirect.c
     CreateHalftonePalette.c

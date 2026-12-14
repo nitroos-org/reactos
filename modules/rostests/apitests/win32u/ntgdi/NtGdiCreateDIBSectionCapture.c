@@ -68,7 +68,23 @@ START_TEST(NtGdiCreateDIBSectionCaptureValid)
     bmi.h.biCompression = BI_BITFIELDS;
     ((DWORD*)bmi.c)[0] = 0xF800; ((DWORD*)bmi.c)[1] = 0x07E0; ((DWORD*)bmi.c)[2] = 0x001F;
     pvBits = NULL;
-    hbmp = NtGdiCreateDIBSection(hdc, NULL, 0, (PBITMAPINFO)&bmi, DIB_RGB_COLORS, sizeof(bmi), 0, 0, &pvBits);
+    /* cjHeader is the exact size of header and masks: Windows 10 refuses a larger one (measured) */
+    hbmp = NtGdiCreateDIBSection(hdc, NULL, 0, (PBITMAPINFO)&bmi, DIB_RGB_COLORS, sizeof(bmi.h) + 3 * sizeof(DWORD), 0, 0, &pvBits);
+    TEST(hbmp != 0);
+    if (hbmp) DeleteObject(hbmp);
+
+    /* A colour table is never longer than the bit count allows: Windows 10 creates these (measured) */
+    FillHeader(&bmi.h, 1);
+    bmi.h.biClrUsed = 5;
+    pvBits = NULL;
+    hbmp = NtGdiCreateDIBSection(hdc, NULL, 0, (PBITMAPINFO)&bmi, DIB_RGB_COLORS, sizeof(bmi.h) + 2 * sizeof(RGBQUAD), 0, 0, &pvBits);
+    TEST(hbmp != 0);
+    if (hbmp) DeleteObject(hbmp);
+
+    FillHeader(&bmi.h, 4);
+    bmi.h.biClrUsed = 20;
+    pvBits = NULL;
+    hbmp = NtGdiCreateDIBSection(hdc, NULL, 0, (PBITMAPINFO)&bmi, DIB_RGB_COLORS, sizeof(bmi.h) + 16 * sizeof(RGBQUAD), 0, 0, &pvBits);
     TEST(hbmp != 0);
     if (hbmp) DeleteObject(hbmp);
 
