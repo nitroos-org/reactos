@@ -12,6 +12,7 @@ list(APPEND SOURCE
     BroadcastHung.c
     ../include/msgtrace.c
     CallbackLifetimes.c
+    CallbackResult.c
     CaretShowAtOnce.c
     LifetimeHeldBlocks.c
     LifetimeStressCrashes.c
