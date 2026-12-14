@@ -415,7 +415,9 @@ static void CBGetDroppedControlRect( LPHEADCOMBO lphc, LPRECT lpRect)
     GetWindowRect(lphc->self, lpRect);
 
     lpRect->right =  lpRect->left + lphc->droppedRect.right - lphc->droppedRect.left;
-    lpRect->bottom = lpRect->top + lphc->droppedRect.bottom - lphc->droppedRect.top;
+    /* The list starts below the edit/static area, so the lower edge is that offset plus the list height. */
+    lpRect->bottom = lpRect->top + lphc->textRect.bottom + COMBO_YBORDERSIZE() +
+                     lphc->droppedRect.bottom - lphc->droppedRect.top;
 
 }
 
@@ -2115,8 +2117,10 @@ LRESULT WINAPI ComboWndProc_common( HWND hwnd, UINT message, WPARAM wParam, LPAR
             return lphc->droppedWidth;
         return  lphc->droppedRect.right - lphc->droppedRect.left;
     case CB_GETDROPPEDCONTROLRECT:
-        if (lParam) CBGetDroppedControlRect(lphc, (LPRECT)lParam );
-        return  CB_OKAY;
+        /* TRUE when the rectangle was given back (measured on Windows 10: for all three styles, dropped or not) */
+        if (!lParam) return CB_OKAY;
+        CBGetDroppedControlRect(lphc, (LPRECT)lParam);
+        return TRUE;
     case CB_GETDROPPEDSTATE:
         return (lphc->wState & CBF_DROPPED) != 0;
     case CB_DIR:
