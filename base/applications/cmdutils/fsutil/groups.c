@@ -22,6 +22,8 @@ HandlerProc FsInfoNtfsInfoMain;
 HandlerProc FsInfoStatisticsMain;
 HandlerProc FsInfoVolumeInfoMain;
 HandlerProc HardLinkCreateMain;
+HandlerProc ReparsepointDeleteMain;
+HandlerProc ReparsepointQueryMain;
 HandlerProc VolumeDiskFreeMain;
 HandlerProc VolumeDismountMain;
 HandlerProc VolumeListMain;
@@ -249,8 +251,8 @@ static const TCHAR ReparsepointListing[] =
     _T("query           Query a reparse point\n");
 static HandlerItem ReparsepointItems[] =
 {
-    { NULL, _T("delete") },
-    { NULL, _T("query") },
+    { ReparsepointDeleteMain, _T("delete") },
+    { ReparsepointQueryMain, _T("query") },
 };
 int ReparsepointGroupMain(int argc, const TCHAR *argv[])
 {
