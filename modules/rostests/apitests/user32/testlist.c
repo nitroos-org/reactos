@@ -45,6 +45,7 @@ extern void func_LifetimeWindowListExitLeak(void);
 extern void func_CaretShowAtOnce(void);
 extern void func_CharFuncs(void);
 extern void func_ClassDCThreadExit(void);
+extern void func_EditGetLine(void);
 extern void func_CloseWindow(void);
 extern void func_ConsoleControl(void);
 extern void func_CopyImage(void);
@@ -332,6 +333,7 @@ const struct test winetest_testlist[] =
     { "CaretShowAtOnce", func_CaretShowAtOnce },
     { "CharFuncs", func_CharFuncs },
     { "ClassDCThreadExit", func_ClassDCThreadExit },
+    { "EditGetLine", func_EditGetLine },
     { "CloseWindow", func_CloseWindow },
     { "ConsoleControl", func_ConsoleControl },
     { "CopyImage", func_CopyImage },
