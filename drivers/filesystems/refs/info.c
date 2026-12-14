@@ -109,6 +109,10 @@ NTSTATUS RefsQuery(REFS_FILE *File, PIRP Irp, PIO_STACK_LOCATION Stack)
         Offset = FIELD_OFFSET(FILE_ALL_INFORMATION, NameInformation.FileName);
         if (Length < Offset)
             return STATUS_BUFFER_TOO_SMALL;
+        /*
+         * Every field is set: the I/O manager fills access, mode and alignment before it sends the request
+         * (NtQueryInformationFile, as fastfat expects: it leaves them out too), this fills the rest and zeroes Ea.
+         */
         RtlZeroMemory(All, FIELD_OFFSET(FILE_ALL_INFORMATION, AccessInformation));
         Basic(File, &All->BasicInformation);
         Standard(File, &All->StandardInformation);
@@ -194,6 +198,7 @@ NTSTATUS RefsQueryVolume(REFS_VOLUME *Volume, PIRP Irp, PIO_STACK_LOCATION Stack
             Info->VolumeLabelLength = Volume->Vpb->VolumeLabelLength;
             return CopyTail(Irp, Length, Fixed, Volume->Vpb->VolumeLabel, Info->VolumeLabelLength);
         }
+        /* The total from the boot sector; available 0 (left zeroed): nothing can be written to this mount */
         case FileFsSizeInformation:
         {
             PFILE_FS_SIZE_INFORMATION Info = Buffer;
@@ -226,9 +231,10 @@ NTSTATUS RefsQueryVolume(REFS_VOLUME *Volume, PIRP Irp, PIO_STACK_LOCATION Stack
             Fixed = FIELD_OFFSET(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName);
             if (Length < Fixed)
                 return STATUS_BUFFER_TOO_SMALL;
+            /* No FILE_SUPPORTS_HARD_LINKS: ReFS 3.4 volumes refuse a second link */
             Info->FileSystemAttributes = FILE_READ_ONLY_VOLUME | FILE_CASE_PRESERVED_NAMES |
                 FILE_UNICODE_ON_DISK | FILE_PERSISTENT_ACLS | FILE_SUPPORTS_REPARSE_POINTS |
-                FILE_SUPPORTS_SPARSE_FILES | FILE_SUPPORTS_HARD_LINKS;
+                FILE_SUPPORTS_SPARSE_FILES;
             Info->MaximumComponentNameLength = REFS_NS_NAME_MAX;
             Info->FileSystemNameLength = 8;
             return CopyTail(Irp, Length, Fixed, L"ReFS", 8);
