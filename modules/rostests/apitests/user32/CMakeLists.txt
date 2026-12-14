@@ -94,6 +94,8 @@ list(APPEND SOURCE
     HookChainUnhookUaf.c
     ForegroundIdleHook.c
     HookFamilies.c
+    HookChainRecords.c
+    KernelProcWindowText.c
     GlobalHookModule.c
     HookModuleOtherProcess.c
     GlobalHookCrossChain.c
