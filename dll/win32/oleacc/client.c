@@ -52,14 +52,39 @@ struct win_class_vtbl {
     HRESULT (*put_value)(Client*, VARIANT, BSTR);
     HRESULT (*do_default_action)(Client*, VARIANT);
     HRESULT (*select)(Client*, LONG, VARIANT);
+    HRESULT (*get_default_action)(Client*, VARIANT, BSTR*);
 };
+
+/* The longest text a name, a value or a shortcut is read from: Windows cuts every text property to 4096 characters. */
+#define MAX_TEXT_LEN 4096
+
+/*
+ * The window is usually of another process, which this one does not trust: the text a window gives for a size it was
+ * asked to fit is read only through WM_GETTEXT with the size of the buffer (the kernel carries the message with that
+ * size), the count that comes back is limited to the buffer and the text is terminated here, whatever the window did.
+ * Messages that return text without a size (LB_GETTEXT, CB_GETLBTEXT) are not used: they are not carried across
+ * processes with a buffer of the right size.
+ */
+static LONG win_gettext_checked(HWND hwnd, WCHAR *buf, UINT size)
+{
+    LRESULT len;
+
+    buf[0] = 0;
+    len = SendMessageW(hwnd, WM_GETTEXT, size, (LPARAM)buf);
+    if(len <= 0)
+        return 0;
+    if(len >= size)
+        len = size - 1;
+    buf[len] = 0;
+    return len;
+}
 
 static HRESULT win_get_name(HWND hwnd, BSTR *name)
 {
-    WCHAR buf[1024];
+    WCHAR buf[MAX_TEXT_LEN + 1];
     UINT i, len;
 
-    len = SendMessageW(hwnd, WM_GETTEXT, ARRAY_SIZE(buf), (LPARAM)buf);
+    len = win_gettext_checked(hwnd, buf, ARRAY_SIZE(buf));
     if(!len)
         return S_FALSE;
 
@@ -77,10 +102,10 @@ static HRESULT win_get_name(HWND hwnd, BSTR *name)
 
 static HRESULT win_get_kbd_shortcut(HWND hwnd, BSTR *shortcut)
 {
-    WCHAR buf[1024];
+    WCHAR buf[MAX_TEXT_LEN + 1];
     UINT i, len;
 
-    len = SendMessageW(hwnd, WM_GETTEXT, ARRAY_SIZE(buf), (LPARAM)buf);
+    len = win_gettext_checked(hwnd, buf, ARRAY_SIZE(buf));
     if(!len)
         return S_FALSE;
 
@@ -88,12 +113,15 @@ static HRESULT win_get_kbd_shortcut(HWND hwnd, BSTR *shortcut)
         if(buf[i] == '&')
             break;
     }
-    if(i+1 >= len)
+    /* Only the first '&' counts, and '&&' is a literal '&', no accelerator. */
+    if(i+1 >= len || buf[i+1] == '&')
         return S_FALSE;
 
     *shortcut = SysAllocString(L"Alt+!");
     if(!*shortcut)
         return E_OUTOFMEMORY;
+    /* The key is given in lower case, whatever the case of the label. */
+    CharLowerBuffW(buf+i+1, 1);
     (*shortcut)[4] = buf[i+1];
     return S_OK;
 }
@@ -306,6 +334,19 @@ static HRESULT client_get_state(Client *client, VARIANT id, VARIANT *state)
     return S_OK;
 }
 
+/*
+ * The standard controls are focusable whether they are enabled or not (a disabled button is unavailable and
+ * focusable); only the statics are not focusable at all.
+ */
+static HRESULT focusable_get_state(Client *client, VARIANT id, VARIANT *state)
+{
+    HRESULT hres = client_get_state(client, id, state);
+
+    if(SUCCEEDED(hres))
+        V_I4(state) |= STATE_SYSTEM_FOCUSABLE;
+    return hres;
+}
+
 static HRESULT WINAPI Client_get_accState(IAccessible *iface, VARIANT id, VARIANT *state)
 {
     Client *This = impl_from_Client(iface);
@@ -402,6 +443,9 @@ static HRESULT WINAPI Client_get_accDefaultAction(IAccessible *iface,
     TRACE("(%p)->(%s %p)\n", This, debugstr_variant(&varID), pszDefaultAction);
 
     *pszDefaultAction = NULL;
+    if(This->vtbl && This->vtbl->get_default_action)
+        return This->vtbl->get_default_action(This, varID, pszDefaultAction);
+
     if(convert_child_id(&varID) != CHILDID_SELF)
         return E_INVALIDARG;
     return S_FALSE;
@@ -770,7 +814,7 @@ static HRESULT edit_get_state(Client *client, VARIANT id, VARIANT *state)
     HRESULT hres;
     LONG style;
 
-    hres = client_get_state(client, id, state);
+    hres = focusable_get_state(client, id, state);
     if(FAILED(hres))
         return hres;
 
@@ -785,64 +829,94 @@ static HRESULT edit_get_state(Client *client, VARIANT id, VARIANT *state)
 }
 
 /*
- * Edit control objects have their name property defined by the first static
- * text control preceding them in the order of window creation. If one is not
- * found, the edit has no name property. In the case of the keyboard shortcut
- * property, the first preceding visible static text control is used.
+ * Edit, list box, combo box and scroll bar objects (and the static controls that show a picture) have no text of
+ * their own: the name is the text of the nearest static control before them among the siblings. The search stops
+ * at a sibling that is not a static and has the tab stop or the group style, so a label does not reach past the
+ * control that begins another group. The text of an empty or invisible static is the name as it is; for the
+ * keyboard shortcut an invisible static is skipped.
  */
-static HWND edit_find_label(HWND hwnd, BOOL visible)
+static HWND find_label(HWND hwnd, BOOL visible)
 {
     HWND cur;
 
-    for(cur = hwnd; cur; cur = GetWindow(cur, GW_HWNDPREV)) {
+    for(cur = GetWindow(hwnd, GW_HWNDPREV); cur; cur = GetWindow(cur, GW_HWNDPREV)) {
         WCHAR class_name[64];
+        LONG style = GetWindowLongW(cur, GWL_STYLE);
 
-        if(!RealGetWindowClassW(cur, class_name, ARRAY_SIZE(class_name)))
-            continue;
-
-        if(!wcsicmp(class_name, WC_STATICW)) {
-            if(visible && !(GetWindowLongW(cur, GWL_STYLE) & WS_VISIBLE))
+        if(RealGetWindowClassW(cur, class_name, ARRAY_SIZE(class_name)) && !wcsicmp(class_name, WC_STATICW)) {
+            if(visible && !(style & WS_VISIBLE))
                 continue;
-            else
-                break;
+            return cur;
         }
+        if(style & (WS_TABSTOP | WS_GROUP))
+            return NULL;
     }
 
-    return cur;
+    return NULL;
 }
 
-static HRESULT edit_get_name(Client *client, VARIANT id, BSTR *name)
+static HRESULT label_get_name(Client *client, VARIANT id, BSTR *name)
 {
     HWND label;
 
     if(convert_child_id(&id) != CHILDID_SELF || !IsWindow(client->hwnd))
         return E_INVALIDARG;
 
-    label = edit_find_label(client->hwnd, FALSE);
+    label = find_label(client->hwnd, FALSE);
     if(!label)
         return S_FALSE;
 
     return win_get_name(label, name);
 }
 
-static HRESULT edit_get_kbd_shortcut(Client *client, VARIANT id, BSTR *shortcut)
+static HRESULT label_get_kbd_shortcut(Client *client, VARIANT id, BSTR *shortcut)
 {
     HWND label;
 
     if(convert_child_id(&id) != CHILDID_SELF)
         return E_INVALIDARG;
 
-    label = edit_find_label(client->hwnd, TRUE);
+    label = find_label(client->hwnd, TRUE);
     if(!label)
         return S_FALSE;
 
     return win_get_kbd_shortcut(label, shortcut);
 }
 
+/* The text of a window as a BSTR, cut at MAX_TEXT_LEN (a window can say any length); S_FALSE and no string when it has none. */
+static HRESULT win_get_text(HWND hwnd, BSTR *text)
+{
+    LRESULT len, got;
+    WCHAR *buf;
+
+    *text = NULL;
+    len = SendMessageW(hwnd, WM_GETTEXTLENGTH, 0, 0);
+    if(len <= 0)
+        return S_FALSE;
+    if(len > MAX_TEXT_LEN)
+        len = MAX_TEXT_LEN;
+
+    buf = heap_alloc_zero((len + 1) * sizeof(*buf));
+    if(!buf)
+        return E_OUTOFMEMORY;
+
+    got = SendMessageW(hwnd, WM_GETTEXT, len + 1, (LPARAM)buf);
+    if(got <= 0) {
+        heap_free(buf);
+        return S_FALSE;
+    }
+    if(got > len)
+        got = len;
+    buf[got] = 0;
+
+    *text = SysAllocString(buf);
+    heap_free(buf);
+    return *text ? S_OK : E_OUTOFMEMORY;
+}
+
 static HRESULT edit_get_value(Client *client, VARIANT id, BSTR *value_out)
 {
-    WCHAR *buf;
-    UINT len;
+    HRESULT hres;
 
     if(convert_child_id(&id) != CHILDID_SELF)
         return E_INVALIDARG;
@@ -850,15 +924,13 @@ static HRESULT edit_get_value(Client *client, VARIANT id, BSTR *value_out)
     if(GetWindowLongW(client->hwnd, GWL_STYLE) & ES_PASSWORD)
         return E_ACCESSDENIED;
 
-    len = SendMessageW(client->hwnd, WM_GETTEXTLENGTH, 0, 0);
-    buf = heap_alloc_zero((len + 1) * sizeof(*buf));
-    if(!buf)
-        return E_OUTOFMEMORY;
-
-    SendMessageW(client->hwnd, WM_GETTEXT, len + 1, (LPARAM)buf);
-    *value_out = SysAllocString(buf);
-    heap_free(buf);
-    return S_OK;
+    hres = win_get_text(client->hwnd, value_out);
+    if(hres == S_FALSE) {
+        /* an edit without text has the empty string as its value */
+        *value_out = SysAllocString(L"");
+        return *value_out ? S_OK : E_OUTOFMEMORY;
+    }
+    return hres;
 }
 
 static HRESULT edit_put_value(Client *client, VARIANT id, BSTR value)
@@ -873,8 +945,8 @@ static HRESULT edit_put_value(Client *client, VARIANT id, BSTR value)
 static const win_class_vtbl edit_vtbl = {
     edit_init,
     edit_get_state,
-    edit_get_name,
-    edit_get_kbd_shortcut,
+    label_get_name,
+    label_get_kbd_shortcut,
     edit_get_value,
     edit_put_value,
 };
@@ -911,7 +983,7 @@ static HRESULT button_get_state(Client *client, VARIANT id, VARIANT *state)
     HRESULT hres;
     LRESULT check;
 
-    hres = client_get_state(client, id, state);
+    hres = focusable_get_state(client, id, state);
     if(FAILED(hres))
         return hres;
 
@@ -950,6 +1022,51 @@ static HRESULT button_do_default_action(Client *client, VARIANT id)
     return button_click(client);
 }
 
+/*
+ * The default action is the name of what the click does: "Press" for a push button, "Check" and "Uncheck" for a
+ * check box by its state ("Toggle" for a checked one of three states), "Check" for a radio button; none for a disabled
+ * button, and a group box has no default action. The strings are the English ones (Windows localizes them).
+ */
+static HRESULT button_get_default_action(Client *client, VARIANT id, BSTR *action)
+{
+    const WCHAR *str;
+    LONG style;
+
+    if(convert_child_id(&id) != CHILDID_SELF || !IsWindow(client->hwnd))
+        return E_INVALIDARG;
+
+    style = GetWindowLongW(client->hwnd, GWL_STYLE);
+    if(style & WS_DISABLED)
+        return S_FALSE;
+
+    switch(client->role) {
+    case ROLE_SYSTEM_GROUPING:
+        return DISP_E_MEMBERNOTFOUND;
+    case ROLE_SYSTEM_RADIOBUTTON:
+        str = L"Check";
+        break;
+    case ROLE_SYSTEM_CHECKBUTTON:
+        switch(SendMessageW(client->hwnd, BM_GETCHECK, 0, 0)) {
+        case BST_CHECKED:
+            str = ((style & BS_TYPEMASK) == BS_3STATE || (style & BS_TYPEMASK) == BS_AUTO3STATE) ? L"Toggle" : L"Uncheck";
+            break;
+        case BST_INDETERMINATE:
+            str = L"Uncheck";
+            break;
+        default:
+            str = L"Check";
+            break;
+        }
+        break;
+    default:
+        str = L"Press";
+        break;
+    }
+
+    *action = SysAllocString(str);
+    return *action ? S_OK : E_OUTOFMEMORY;
+}
+
 static HRESULT button_select(Client *client, LONG flags, VARIANT id)
 {
     if(convert_child_id(&id) != CHILDID_SELF || !IsWindow(client->hwnd))
@@ -972,20 +1089,208 @@ static const win_class_vtbl button_vtbl = {
     NULL,
     button_do_default_action,
     button_select,
+    button_get_default_action,
+};
+
+/*
+ * Static controls: the text styles are the static text role and show their own text; the picture styles (icon,
+ * bitmap, rectangles, frames, lines) are the graphic role and take the name and the shortcut of the sibling before
+ * them. A static is read-only and not focusable. Measured on Windows for the left, centered, simple, icon, bitmap,
+ * black and white rectangle, gray frame and etched horizontal styles; not measured: right aligned, left without
+ * word wrap, owner drawn, user item, enhanced metafile, the other frames and etched styles (they are by the family).
+ */
+static BOOL static_is_picture(HWND hwnd)
+{
+    switch(GetWindowLongW(hwnd, GWL_STYLE) & 0x1f) {
+    case SS_LEFT:
+    case SS_CENTER:
+    case SS_RIGHT:
+    case SS_SIMPLE:
+    case SS_LEFTNOWORDWRAP:
+        return FALSE;
+    default:
+        return TRUE;
+    }
+}
+
+static void static_init(Client *client)
+{
+    client->role = static_is_picture(client->hwnd) ? ROLE_SYSTEM_GRAPHIC : ROLE_SYSTEM_STATICTEXT;
+}
+
+static HRESULT static_get_state(Client *client, VARIANT id, VARIANT *state)
+{
+    if(convert_child_id(&id) != CHILDID_SELF) {
+        V_VT(state) = VT_EMPTY;
+        return E_INVALIDARG;
+    }
+
+    V_VT(state) = VT_I4;
+    V_I4(state) = STATE_SYSTEM_READONLY;
+    if(!(GetWindowLongW(client->hwnd, GWL_STYLE) & WS_VISIBLE))
+        V_I4(state) |= STATE_SYSTEM_INVISIBLE;
+    return S_OK;
+}
+
+static HRESULT static_get_name(Client *client, VARIANT id, BSTR *name)
+{
+    HWND hwnd = client->hwnd;
+
+    if(convert_child_id(&id) != CHILDID_SELF || !IsWindow(hwnd))
+        return E_INVALIDARG;
+
+    if(static_is_picture(hwnd) && !(hwnd = GetWindow(hwnd, GW_HWNDPREV)))
+        return S_FALSE;
+    return win_get_name(hwnd, name);
+}
+
+static HRESULT static_get_kbd_shortcut(Client *client, VARIANT id, BSTR *shortcut)
+{
+    HWND hwnd = client->hwnd;
+
+    if(convert_child_id(&id) != CHILDID_SELF || !IsWindow(hwnd))
+        return E_INVALIDARG;
+
+    if(static_is_picture(hwnd) && !(hwnd = GetWindow(hwnd, GW_HWNDPREV)))
+        return S_FALSE;
+    return win_get_kbd_shortcut(hwnd, shortcut);
+}
+
+static const win_class_vtbl static_vtbl = {
+    static_init,
+    static_get_state,
+    static_get_name,
+    static_get_kbd_shortcut,
+};
+
+/*
+ * List box, combo box and scroll bar: the role, the label as the name, focusable, and no default action (the
+ * "member not found" error). The children (the items of a list, the parts of a combo box and of a scroll bar) are
+ * not given: Windows counts them in accChildCount, this object counts the child windows.
+ */
+static HRESULT noaction_get_default_action(Client *client, VARIANT id, BSTR *action)
+{
+    if(convert_child_id(&id) != CHILDID_SELF || !IsWindow(client->hwnd))
+        return E_INVALIDARG;
+    return DISP_E_MEMBERNOTFOUND;
+}
+
+static void list_init(Client *client)
+{
+    client->role = ROLE_SYSTEM_LIST;
+}
+
+static const win_class_vtbl list_vtbl = {
+    list_init,
+    focusable_get_state,
+    label_get_name,
+    label_get_kbd_shortcut,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    noaction_get_default_action,
+};
+
+static void combo_init(Client *client)
+{
+    client->role = ROLE_SYSTEM_COMBOBOX;
+}
+
+/* A combo box with a drop-down list is collapsed (the simple one has no list that closes). */
+static HRESULT combo_get_state(Client *client, VARIANT id, VARIANT *state)
+{
+    HRESULT hres = focusable_get_state(client, id, state);
+
+    if(SUCCEEDED(hres) && (GetWindowLongW(client->hwnd, GWL_STYLE) & 3) != CBS_SIMPLE)
+        V_I4(state) |= STATE_SYSTEM_COLLAPSED;
+    return hres;
+}
+
+/*
+ * The value is the text of the combo box: WM_GETTEXT gives the selected item of a drop-down list and the text of the
+ * edit of the other styles. Empty is no value. (CB_GETLBTEXT is not used: it has no size, see win_gettext_checked.)
+ */
+static HRESULT combo_get_value(Client *client, VARIANT id, BSTR *value)
+{
+    if(convert_child_id(&id) != CHILDID_SELF || !IsWindow(client->hwnd))
+        return E_INVALIDARG;
+
+    return win_get_text(client->hwnd, value);
+}
+
+static const win_class_vtbl combo_vtbl = {
+    combo_init,
+    combo_get_state,
+    label_get_name,
+    label_get_kbd_shortcut,
+    combo_get_value,
+    NULL,
+    NULL,
+    NULL,
+    noaction_get_default_action,
+};
+
+static void scroll_init(Client *client)
+{
+    client->role = ROLE_SYSTEM_SCROLLBAR;
+}
+
+/*
+ * The value is the position as a percentage of the range, as a decimal string. Windows computes it in 32 bits:
+ * (pos - min) * 100 / (max - min), where a page size takes the page less one off the range (the greatest position
+ * is max - page + 1), and a range wider than 31 bits wraps (0..INT_MAX with pos INT_MAX gives "0", -INT_MAX..INT_MAX
+ * with pos 0 gives "50"). That is measured and matched, with the wrap done on unsigned numbers; a zero divisor gives
+ * "0". The range with a page and a minimum other than 0 is not measured.
+ */
+static HRESULT scroll_get_value(Client *client, VARIANT id, BSTR *value)
+{
+    SCROLLINFO si = { sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS };
+    WCHAR buf[16];
+    int pct = 0, num, denom;
+
+    if(convert_child_id(&id) != CHILDID_SELF || !IsWindow(client->hwnd))
+        return E_INVALIDARG;
+
+    if(GetScrollInfo(client->hwnd, SB_CTL, &si)) {
+        num = (int)(((unsigned)si.nPos - (unsigned)si.nMin) * 100u);
+        denom = (int)((unsigned)si.nMax - (unsigned)si.nMin);
+        if(si.nPage)
+            denom = (int)((unsigned)denom - si.nPage + 1u);
+        if(denom == -1)
+            pct = (int)(0u - (unsigned)num);
+        else if(denom)
+            pct = num / denom;
+    }
+    wsprintfW(buf, L"%d", pct);
+    *value = SysAllocString(buf);
+    return *value ? S_OK : E_OUTOFMEMORY;
+}
+
+static const win_class_vtbl scroll_vtbl = {
+    scroll_init,
+    focusable_get_state,
+    label_get_name,
+    label_get_kbd_shortcut,
+    scroll_get_value,
+    NULL,
+    NULL,
+    NULL,
+    noaction_get_default_action,
 };
 
 static const struct win_class_data classes[] = {
-    {WC_LISTBOXW,           0x10000, TRUE},
+    {WC_LISTBOXW,           0x10000, FALSE, &list_vtbl},
     {L"#32768",             0x10001, TRUE}, /* menu */
     {WC_BUTTONW,            0x10002, FALSE, &button_vtbl},
-    {WC_STATICW,            0x10003, TRUE},
+    {WC_STATICW,            0x10003, FALSE, &static_vtbl},
     {WC_EDITW,              0x10004, FALSE, &edit_vtbl},
-    {WC_COMBOBOXW,          0x10005, TRUE},
+    {WC_COMBOBOXW,          0x10005, FALSE, &combo_vtbl},
     {L"#32770",             0x10006, TRUE}, /* dialog */
     {L"#32771",             0x10007, TRUE}, /* winswitcher */
     {L"MDIClient",          0x10008, TRUE},
     {L"#32769",             0x10009, TRUE}, /* desktop */
-    {WC_SCROLLBARW,         0x1000a, TRUE},
+    {WC_SCROLLBARW,         0x1000a, FALSE, &scroll_vtbl},
     {STATUSCLASSNAMEW,      0x1000b, TRUE},
     {TOOLBARCLASSNAMEW,     0x1000c, TRUE},
     {PROGRESS_CLASSW,       0x1000d, TRUE},
