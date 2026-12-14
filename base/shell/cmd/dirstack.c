@@ -114,6 +114,24 @@ INT CommandPushd (LPTSTR rest)
         return 0;
     }
 
+    /* A slash outside quotes is a switch, and PUSHD has none: "pushd C:/Windows" is a syntax error, "pushd "C:/Windows"" is not */
+    {
+        LPTSTR p;
+        BOOL bQuoted = FALSE;
+
+        for (p = rest; *p != _T('\0'); ++p)
+        {
+            if (*p == _T('"'))
+                bQuoted = !bQuoted;
+            else if (*p == _T('/') && !bQuoted)
+            {
+                ConErrResPuts(STRING_SYNTAX_COMMAND_INCORRECT);
+                nErrorLevel = 1;
+                return 1;
+            }
+        }
+    }
+
     GetCurrentDirectory (MAX_PATH, curPath);
 
     if (rest[0] != _T('\0'))
