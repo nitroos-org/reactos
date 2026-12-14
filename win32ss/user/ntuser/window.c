@@ -5194,26 +5194,43 @@ Exit:
    return Ret;
 }
 
+/* The longest text the default window procedure stores, in characters (Windows 10, measured: 65535 is stored, a
+   longer text is refused and the window text is left empty) */
+#define DEF_TEXT_MAX_CHARS 65535
+
+/* WM_SETTEXT of the default window procedure of the kernel. WindowText is a null-terminated buffer of the kernel
+   (the copy of the caller's text): it belongs to the caller and is not freed here. A text longer than
+   DEF_TEXT_MAX_CHARS is refused as in NtUserDefSetText: FALSE, the window is left without a text */
 BOOL APIENTRY
 DefSetText(PWND Wnd, PCWSTR WindowText)
 {
-   UNICODE_STRING UnicodeString;
+   SIZE_T Chars = 0;
+   ULONG Bytes;
    BOOL Ret = FALSE;
 
-   RtlInitUnicodeString(&UnicodeString, WindowText);
+   if (WindowText)
+      Chars = wcsnlen(WindowText, DEF_TEXT_MAX_CHARS + 1);
+   if (Chars > DEF_TEXT_MAX_CHARS)
+   {
+      Wnd->strName.Length = 0;
+      if (Wnd->strName.Buffer != NULL)
+          Wnd->strName.Buffer[0] = L'\0';
+      return FALSE;
+   }
+   Bytes = (ULONG)(Chars * sizeof(WCHAR));
 
-   if (UnicodeString.Length != 0)
+   if (Bytes != 0)
    {
       if (Wnd->strName.MaximumLength > 0 &&
-          UnicodeString.Length <= Wnd->strName.MaximumLength - sizeof(UNICODE_NULL))
+          Bytes <= Wnd->strName.MaximumLength - sizeof(UNICODE_NULL))
       {
          ASSERT(Wnd->strName.Buffer != NULL);
 
-         Wnd->strName.Length = UnicodeString.Length;
-         Wnd->strName.Buffer[UnicodeString.Length / sizeof(WCHAR)] = L'\0';
+         Wnd->strName.Length = Bytes;
+         Wnd->strName.Buffer[Bytes / sizeof(WCHAR)] = L'\0';
          RtlCopyMemory(Wnd->strName.Buffer,
-                              UnicodeString.Buffer,
-                              UnicodeString.Length);
+                              WindowText,
+                              Bytes);
       }
       else
       {
@@ -5227,15 +5244,15 @@ DefSetText(PWND Wnd, PCWSTR WindowText)
          }
 
          Wnd->strName.Buffer = DesktopHeapAlloc(Wnd->head.rpdesk,
-                                                   UnicodeString.Length + sizeof(UNICODE_NULL));
+                                                   Bytes + sizeof(UNICODE_NULL));
          if (Wnd->strName.Buffer != NULL)
          {
-            Wnd->strName.Buffer[UnicodeString.Length / sizeof(WCHAR)] = L'\0';
+            Wnd->strName.Buffer[Bytes / sizeof(WCHAR)] = L'\0';
             RtlCopyMemory(Wnd->strName.Buffer,
-                                 UnicodeString.Buffer,
-                                 UnicodeString.Length);
-            Wnd->strName.MaximumLength = UnicodeString.Length + sizeof(UNICODE_NULL);
-            Wnd->strName.Length = UnicodeString.Length;
+                                 WindowText,
+                                 Bytes);
+            Wnd->strName.MaximumLength = Bytes + sizeof(UNICODE_NULL);
+            Wnd->strName.Length = Bytes;
          }
          else
          {
@@ -5262,7 +5279,6 @@ DefSetText(PWND Wnd, PCWSTR WindowText)
 
    Ret = TRUE;
 Exit:
-   if (UnicodeString.Buffer) RtlFreeUnicodeString(&UnicodeString);
    return Ret;
 }
 
@@ -5275,10 +5291,6 @@ Exit:
  * Status
  *    @implemented
  */
-/* The longest text the default window procedure stores, in characters (Windows 10, measured: 65535 is stored, a
-   longer text is refused and the window text is left empty) */
-#define DEF_TEXT_MAX_CHARS 65535
-
 BOOL APIENTRY
 NtUserDefSetText(HWND hWnd, PLARGE_STRING WindowText)
 {
