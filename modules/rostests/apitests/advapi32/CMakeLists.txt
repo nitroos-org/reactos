@@ -228,6 +228,7 @@ list(APPEND SOURCE
     Win10Exports.c
     TreeSetNamedSecurityInfo.c
     ControlServiceEx.c
+    ServiceLoadedDriverStatus.c
     LsaLookupSids2.c
     svchlp.c)
 
