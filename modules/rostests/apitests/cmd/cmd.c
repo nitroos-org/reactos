@@ -108,6 +108,8 @@ static const TEST_ENTRY s_pushd_entries[] =
     { __LINE__, 1,      "cmd /c popd \"\"" },
     { __LINE__, 1,      "cmd /c popd" },
     { __LINE__, 1,      "cmd /c pushd ABC", FALSE, TRUE },
+    { __LINE__, 1,      "cmd /c pushd /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c pushd /? /x", TRUE, FALSE },
     { __LINE__, 1,      "cmd /c pushd C:/Program Files && popd && exit 1234", FALSE, TRUE },
     { __LINE__, 1,      "cmd /c pushd C:\\ C:\\ && popd && exit 1234", FALSE, TRUE },
     { __LINE__, 1,      "cmd /c pushd C:\\Invalid Directory && exit 1234", FALSE, TRUE },

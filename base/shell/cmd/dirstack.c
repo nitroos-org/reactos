@@ -111,7 +111,9 @@ INT CommandPushd (LPTSTR rest)
     if (!_tcsncmp (rest, _T("/?"), 2))
     {
         ConOutResPuts(STRING_DIRSTACK_HELP1);
-        return 0;
+        /* Windows ends PUSHD /? with exit code 1 (the help goes to standard output) */
+        nErrorLevel = 1;
+        return 1;
     }
 
     /* A slash outside quotes is a switch, and PUSHD has none: "pushd C:/Windows" is a syntax error, "pushd "C:/Windows"" is not */
