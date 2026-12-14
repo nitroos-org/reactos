@@ -7,6 +7,7 @@ list(APPEND SOURCE
     deleteopen.c
     dirgrow.c
     failwrite.c
+    fullvol.c
     flushhome.c
     inherit.c
     normname.c

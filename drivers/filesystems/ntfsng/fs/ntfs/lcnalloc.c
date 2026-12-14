@@ -476,6 +476,7 @@ struct runlist_element *ntfs_cluster_alloc(struct ntfs_volume *vol, const s64 st
 			ntfs_debug("*byte 0x%x, need_writeback is set.",
 					(unsigned int)*byte);
 			ntfs_dec_free_clusters(vol, 1);
+			ntfs_name_reserve_charge(vol, 1);
 			ntfs_set_lcn_empty_bits(vol, index, 1, 1);
 
 			/*
