@@ -408,6 +408,8 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         Vcb->Serial = Vcb->Info.serial;
         ngc_set_dio_drain(Vcb->Core, NgDrainDataIoCallback, Vcb);
         ngc_set_dio_drain_range(Vcb->Core, NgDrainDataIoRangeCallback, Vcb);
+        /* The NTFS boot sector reads the root's index only through record 5 (see struct ntfs_volume boot_volume). */
+        ngc_set_boot_volume(Vcb->Core, Vpb->RealDevice && (Vpb->RealDevice->Flags & DO_SYSTEM_BOOT_PARTITION));
         ngc_set_fua(Vcb->Core, ngos_dev_fua(Target));
         /* A disk that honours FUA keeps the write-through data of each call durable at its return (FUA writes, no flush): no group commit there. */
         Vcb->GroupCommit = !ngos_dev_fua(Target);
