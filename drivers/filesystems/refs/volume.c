@@ -2,6 +2,9 @@
  * Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 #include "refs.h"
+#include <ntddstor.h>
+#include <mountdev.h>
+#include <ntddvol.h>
 
 static PDEVICE_OBJECT ControlDevice;
 
@@ -276,13 +279,119 @@ static NTSTATUS FsControl(REFS_VOLUME *Volume, REFS_FILE *File, PIRP Irp, PIO_ST
                 Irp->IoStatus.Information = sizeof(USHORT);
             }
             break;
-        default:
+        /* fsutil dirty query: the volume is never written, so it is never dirty (no log replay either) */
+        case FSCTL_IS_VOLUME_DIRTY:
+            if (!File->Raw)
+                Status = STATUS_INVALID_PARAMETER;
+            else if (Stack->Parameters.FileSystemControl.OutputBufferLength < sizeof(ULONG))
+                Status = STATUS_INVALID_PARAMETER;
+            else
+            {
+                *(PULONG)Irp->AssociatedIrp.SystemBuffer = 0;
+                Irp->IoStatus.Information = sizeof(ULONG);
+            }
+            break;
+        /* No object IDs are read from the volume: the answer NTFS gives for a file without one */
+        case FSCTL_GET_OBJECT_ID:
+            Status = STATUS_OBJECT_NAME_NOT_FOUND;
+            break;
+        /* As ntfsng: oplocks are never granted, callers fall back to uncached sharing */
+        case FSCTL_REQUEST_OPLOCK_LEVEL_1:
+        case FSCTL_REQUEST_OPLOCK_LEVEL_2:
+        case FSCTL_REQUEST_BATCH_OPLOCK:
+        case FSCTL_REQUEST_FILTER_OPLOCK:
+            Status = STATUS_OPLOCK_NOT_GRANTED;
+            break;
+        case FSCTL_OPLOCK_BREAK_ACKNOWLEDGE:
+        case FSCTL_OPBATCH_ACK_CLOSE_PENDING:
+        case FSCTL_OPLOCK_BREAK_NOTIFY:
+        case FSCTL_OPLOCK_BREAK_ACK_NO_2:
+            Status = STATUS_INVALID_OPLOCK_PROTOCOL;
+            break;
+        /* Requests that would change the volume: what ntfsng answers on a read-only volume */
+        case FSCTL_SET_COMPRESSION:
+        case FSCTL_SET_REPARSE_POINT:
+        case FSCTL_DELETE_REPARSE_POINT:
+        case FSCTL_SET_SPARSE:
+        case FSCTL_SET_ZERO_DATA:
+        case FSCTL_MARK_VOLUME_DIRTY:
+        case FSCTL_SET_OBJECT_ID:
+        case FSCTL_SET_OBJECT_ID_EXTENDED:
+        case FSCTL_DELETE_OBJECT_ID:
+        case FSCTL_CREATE_OR_GET_OBJECT_ID:
+        case FSCTL_EXTEND_VOLUME:
+        case FSCTL_MOVE_FILE:
+        case FSCTL_MARK_HANDLE:
+        case FSCTL_SET_ENCRYPTION:
             Status = STATUS_MEDIA_WRITE_PROTECTED;
+            break;
+        /* Anything else is not known to this driver: ntfsng's answer to an unknown request */
+        default:
+            Status = STATUS_INVALID_DEVICE_REQUEST;
     }
     ExReleaseResourceLite(&Volume->Gate);
     if (Code == FSCTL_DISMOUNT_VOLUME && NT_SUCCESS(Status))
         RefsPurgeFiles(Volume);
     return Status;
+}
+
+/*
+ * Device controls on a volume handle that only read: the disk below answers them (geometry, partition, device number,
+ * the mount manager's queries).  Nothing that changes the disk or the medium is passed down.
+ */
+static BOOLEAN ReadOnlyIoctl(ULONG Code)
+{
+    switch (Code)
+    {
+        case IOCTL_DISK_GET_DRIVE_GEOMETRY:
+        case IOCTL_DISK_GET_DRIVE_GEOMETRY_EX:
+        case IOCTL_DISK_GET_LENGTH_INFO:
+        case IOCTL_DISK_GET_PARTITION_INFO:
+        case IOCTL_DISK_GET_PARTITION_INFO_EX:
+        case IOCTL_DISK_GET_DRIVE_LAYOUT:
+        case IOCTL_DISK_GET_DRIVE_LAYOUT_EX:
+        case IOCTL_DISK_GET_MEDIA_TYPES:
+        case IOCTL_DISK_GET_CACHE_INFORMATION:
+        case IOCTL_DISK_IS_WRITABLE:
+        case IOCTL_DISK_CHECK_VERIFY:
+        case IOCTL_STORAGE_CHECK_VERIFY:
+        case IOCTL_STORAGE_CHECK_VERIFY2:
+        case IOCTL_STORAGE_GET_DEVICE_NUMBER:
+        case IOCTL_STORAGE_GET_HOTPLUG_INFO:
+        case IOCTL_STORAGE_GET_MEDIA_TYPES:
+        case IOCTL_STORAGE_GET_MEDIA_TYPES_EX:
+        case IOCTL_STORAGE_QUERY_PROPERTY:
+        case IOCTL_MOUNTDEV_QUERY_DEVICE_NAME:
+        case IOCTL_MOUNTDEV_QUERY_UNIQUE_ID:
+        case IOCTL_MOUNTDEV_QUERY_STABLE_GUID:
+        case IOCTL_MOUNTDEV_QUERY_SUGGESTED_LINK_NAME:
+        case IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS:
+        case IOCTL_VOLUME_IS_CLUSTERED:
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/*
+ * IRP_MJ_DEVICE_CONTROL.  A volume handle passes the read-only controls above to the disk, also after a dismount, as a
+ * dismounted volume handle stays usable for them; any other control is refused: write protected when its code asks for
+ * write access, else unknown.  A file or directory handle gets STATUS_INVALID_PARAMETER as on ntfsng (kernel32 takes a
+ * directory whose handle answers IOCTL_MOUNTDEV_QUERY_DEVICE_NAME for a volume root).  *Passed: the disk completes it.
+ */
+static NTSTATUS DeviceControl(REFS_VOLUME *Volume, PIRP Irp, PIO_STACK_LOCATION Stack, PBOOLEAN Passed)
+{
+    REFS_FILE *File = Stack->FileObject ? Stack->FileObject->FsContext : NULL;
+    ULONG Code = Stack->Parameters.DeviceIoControl.IoControlCode;
+    *Passed = FALSE;
+    if (!File)
+        return STATUS_INVALID_DEVICE_REQUEST;
+    if (!File->Raw)
+        return STATUS_INVALID_PARAMETER;
+    if (!ReadOnlyIoctl(Code))
+        return (((Code >> 14) & 3) & FILE_WRITE_ACCESS) ? STATUS_MEDIA_WRITE_PROTECTED : STATUS_INVALID_DEVICE_REQUEST;
+    *Passed = TRUE;
+    IoSkipCurrentIrpStackLocation(Irp);
+    return IoCallDriver(Volume->Disk.Target, Irp);
 }
 
 static NTSTATUS Pnp(REFS_VOLUME *Volume, UCHAR Minor)
@@ -346,8 +455,6 @@ static NTSTATUS Request(REFS_VOLUME *Volume, PIRP Irp, PIO_STACK_LOCATION Stack)
         case IRP_MJ_QUERY_VOLUME_INFORMATION: return RefsQueryVolume(Volume, Irp, Stack);
         case IRP_MJ_QUERY_SECURITY: return RefsQuerySecurity(File, Irp, Stack);
         case IRP_MJ_QUERY_EA: return STATUS_NO_EAS_ON_FILE;
-        case IRP_MJ_DEVICE_CONTROL:
-            return STATUS_MEDIA_WRITE_PROTECTED;
         default: return STATUS_INVALID_DEVICE_REQUEST;
     }
 }
@@ -392,6 +499,12 @@ static NTSTATUS NTAPI Dispatch(PDEVICE_OBJECT Device, PIRP Irp)
             REFS_FILE *File = Stack->FileObject->FsContext;
             Complete = FALSE;
             Status = FsRtlProcessFileLock(&File->Locks, Irp, NULL);
+        }
+        else if (Stack->MajorFunction == IRP_MJ_DEVICE_CONTROL)
+        {
+            BOOLEAN Passed;
+            Status = DeviceControl(Volume, Irp, Stack, &Passed);
+            Complete = !Passed;
         }
         else
             Status = Request(Volume, Irp, Stack);
