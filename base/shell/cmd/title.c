@@ -24,8 +24,9 @@ INT cmd_title(LPTSTR param)
     /* Asking help? */
     if (!_tcsncmp(param, _T("/?"), 2))
     {
+        /* Windows ends this help with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
         ConOutResPaging(TRUE, STRING_TITLE_HELP);
-        return 0;
+        return 1;
     }
 
     /* Set the new console title, and tell CMD to not reset it */

@@ -111,8 +111,7 @@ INT CommandPushd (LPTSTR rest)
     if (!_tcsncmp (rest, _T("/?"), 2))
     {
         ConOutResPuts(STRING_DIRSTACK_HELP1);
-        /* Windows ends PUSHD /? with exit code 1 (the help goes to standard output) */
-        nErrorLevel = 1;
+        /* Windows ends PUSHD /? with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
         return 1;
     }
 
@@ -155,8 +154,7 @@ INT CommandPopd (LPTSTR rest)
     if (!_tcsncmp(rest, _T("/?"), 2))
     {
         ConOutResPuts(STRING_DIRSTACK_HELP2);
-        /* Windows ends POPD /? with exit code 1 (the help goes to standard output) */
-        nErrorLevel = 1;
+        /* Windows ends POPD /? with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
         return 1;
     }
 

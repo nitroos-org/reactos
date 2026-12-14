@@ -80,7 +80,8 @@ INT cmd_start (LPTSTR Rest)
             if (*option == _T('?'))
             {
                 ConOutResPaging(TRUE,STRING_START_HELP1);
-                return 0;
+                /* Windows ends this help with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
+                return 1;
             }
             else if (_totupper(*option) == _T('D'))
             {
