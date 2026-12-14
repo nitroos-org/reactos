@@ -175,6 +175,7 @@ extern void func_MenuUI(void);
 extern void func_MessageBufferCopy(void);
 extern void func_MessageLargeBlock(void);
 extern void func_MessageLargeCopyData(void);
+extern void func_MessageLargeHooked(void);
 extern void func_MessageMarshal(void);
 extern void func_MessageMarshalRecords(void);
 extern void func_MessageStateAnalyzer(void);
@@ -469,6 +470,7 @@ const struct test winetest_testlist[] =
     { "MessageBufferCopy", func_MessageBufferCopy },
     { "MessageLargeBlock", func_MessageLargeBlock },
     { "MessageLargeCopyData", func_MessageLargeCopyData },
+    { "MessageLargeHooked", func_MessageLargeHooked },
     { "MessageMarshal", func_MessageMarshal },
     { "MessageMarshalRecords", func_MessageMarshalRecords },
     { "MessageStateAnalyzer", func_MessageStateAnalyzer },
