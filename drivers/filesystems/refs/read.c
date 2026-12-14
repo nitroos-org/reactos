@@ -73,6 +73,36 @@ NTSTATUS RefsMapBuffer(PIRP Irp, ULONG Length, PVOID *Buffer)
     return *Buffer ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
 }
 
+/* the file's data stream, opened if needed and made the most recently used (REFS_OPEN_STREAMS); the volume gate is held */
+static int UseStream(REFS_FILE *File)
+{
+    REFS_VOLUME *Volume = File->Volume;
+    REFS_FILE *Oldest;
+    int Error;
+    if (File->Stream)
+    {
+        RemoveEntryList(&File->StreamLink);
+        InsertHeadList(&Volume->Streams, &File->StreamLink);
+        return 0;
+    }
+    Error = refs_stream_open(Volume->Namespace, &File->Entry, REFS_S_DATA, NULL, 0, &File->Stream);
+    if (Error)
+    {
+        File->Stream = NULL;
+        return Error;
+    }
+    InsertHeadList(&Volume->Streams, &File->StreamLink);
+    if (++Volume->OpenStreams > REFS_OPEN_STREAMS)
+    {
+        Oldest = CONTAINING_RECORD(Volume->Streams.Blink, REFS_FILE, StreamLink);
+        RemoveEntryList(&Oldest->StreamLink);
+        Volume->OpenStreams--;
+        refs_stream_close(Oldest->Stream);
+        Oldest->Stream = NULL;
+    }
+    return 0;
+}
+
 static NTSTATUS Direct(REFS_FILE *File, ULONGLONG Offset, PUCHAR Buffer, ULONG Length)
 {
     REFS_VOLUME *Volume = File->Volume;
@@ -90,8 +120,7 @@ static NTSTATUS Direct(REFS_FILE *File, ULONGLONG Offset, PUCHAR Buffer, ULONG L
         }
         else
         {
-            if (!File->Stream)
-                Error = refs_stream_open(Volume->Namespace, &File->Entry, REFS_S_DATA, NULL, 0, &File->Stream);
+            Error = UseStream(File);
             if (!Error)
                 Error = refs_stream_read(File->Stream, Offset, Buffer, Count, &Done);
         }

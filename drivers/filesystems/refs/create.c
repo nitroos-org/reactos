@@ -161,7 +161,12 @@ static VOID FreeFile(REFS_FILE *File)
     FsRtlUninitializeFileLock(&File->Locks);
     ExDeleteResourceLite(&File->Paging);
     ExDeleteResourceLite(&File->Resource);
-    refs_stream_close(File->Stream);
+    if (File->Stream)
+    {
+        RemoveEntryList(&File->StreamLink);
+        File->Volume->OpenStreams--;
+        refs_stream_close(File->Stream);
+    }
     refs_free(File->Security);
     refs_free(File);
 }

@@ -172,6 +172,7 @@ static NTSTATUS Mount(PIO_STACK_LOCATION Stack)
     Volume->Pins = 1;
     InitializeListHead(&Volume->Files);
     InitializeListHead(&Volume->Notifications);
+    InitializeListHead(&Volume->Streams);
     ExInitializeResourceLite(&Volume->Gate);
     Status = RefsInitDisk(&Volume->Disk, Target);
     if (!NT_SUCCESS(Status))

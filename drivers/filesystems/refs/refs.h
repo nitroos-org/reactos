@@ -23,9 +23,19 @@ typedef struct
     PFILE_OBJECT LockOwner;
     ERESOURCE Gate;
     LIST_ENTRY Files, Notifications;
+    LIST_ENTRY Streams;     /* files with an open data stream, the last used first (read.c, UseStream) */
+    ULONG OpenStreams;      /* on that list, at most REFS_OPEN_STREAMS */
     PNOTIFY_SYNC NotifySync;
     ULONG Handles;
 } REFS_VOLUME;
+
+/*
+ * An open data stream holds the core's state for reading it: on a volume with integrity streams that is a 64 KB digest
+ * buffer and a checksum unit (about 70 KB in all), allocated by refs_stream_open and freed by refs_stream_close.  A file
+ * object outlives its handle for as long as the cache keeps it, so the open streams are bounded per volume instead of
+ * living with the file: the least recently read is closed when one more is opened, and opened again on its next read.
+ */
+#define REFS_OPEN_STREAMS 64
 
 typedef struct
 {
@@ -40,7 +50,8 @@ typedef struct
     BOOLEAN Raw;
     struct refs_entry Entry;
     struct refs_file_id Id;
-    struct refs_stream *Stream;
+    struct refs_stream *Stream;     /* NULL, or open and on the volume's Streams list (under the volume gate) */
+    LIST_ENTRY StreamLink;
     PSECURITY_DESCRIPTOR Security;
     WCHAR Name[REFS_NS_NAME_MAX];
 } REFS_FILE;
