@@ -3,11 +3,29 @@
  */
 #include "backend.h"
 
+/*
+ * The core's memory and the front end's buffers are paged: the core runs only at PASSIVE_LEVEL or APC_LEVEL (requests and
+ * paging reads), holds no spin lock, and is never called from a completion routine.  What is touched at DISPATCH_LEVEL or
+ * holds dispatcher objects comes from RefsAllocNonPaged: a disk request (its event and its release in the completion
+ * routine) and a file (its resources, byte-range locks and section pointers, used by the cache and memory managers).
+ * refs_free frees either kind.
+ */
 void *refs_alloc(size_t Size)
 {
-    if (!Size || Size > 32 * 1024 * 1024)
+    if (!Size || Size > REFS_ALLOC_MAX)
         return NULL;
-    return ExAllocatePoolWithTag(NonPagedPool, Size, REFS_TAG);
+    return ExAllocatePoolWithTag(PagedPool, Size, REFS_TAG);
+}
+
+void *RefsAllocNonPaged(size_t Size)
+{
+    void *Buffer;
+    if (!Size || Size > REFS_ALLOC_MAX)
+        return NULL;
+    Buffer = ExAllocatePoolWithTag(NonPagedPool, Size, REFS_TAG);
+    if (Buffer)
+        RtlZeroMemory(Buffer, Size);
+    return Buffer;
 }
 
 void *refs_zalloc(size_t Size)
@@ -61,7 +79,7 @@ static VOID ReleaseRequest(DISK_REQUEST *Request)
         ObDereferenceObject(Request->Thread);
         ObDereferenceObject(Request->Target);
         ExFreePoolWithTag(Request->Data, REFS_IO_TAG);
-        refs_free(Request);
+        ExFreePoolWithTag(Request, REFS_TAG);
     }
 }
 
@@ -88,13 +106,13 @@ static NTSTATUS DiskRequest(PDEVICE_OBJECT Target, ULONG Control, ULONGLONG Offs
 
     if (Control && Control != IOCTL_DISK_GET_LENGTH_INFO && Control != IOCTL_DISK_GET_DRIVE_GEOMETRY)
         return STATUS_INVALID_DEVICE_REQUEST;
-    Request = refs_zalloc(sizeof(*Request));
+    Request = RefsAllocNonPaged(sizeof(*Request));
     if (!Request)
         return STATUS_INSUFFICIENT_RESOURCES;
     Request->Data = ExAllocatePoolWithTag(NonPagedPool, max(PAGE_SIZE, Length), REFS_IO_TAG);
     if (!Request->Data)
     {
-        refs_free(Request);
+        ExFreePoolWithTag(Request, REFS_TAG);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
     KeInitializeEvent(&Request->Event, NotificationEvent, FALSE);

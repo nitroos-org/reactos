@@ -10,5 +10,9 @@
 #define REFS_TAG 'sFeR'
 #define REFS_IO_TAG 'iFeR'
 
+/* The bound on a single allocation: refs_alloc and RefsAllocNonPaged refuse anything larger */
+#define REFS_ALLOC_MAX (32 * 1024 * 1024)
+
+void *RefsAllocNonPaged(size_t Size);
 NTSTATUS RefsInitDisk(REFS_DISK *Disk, PDEVICE_OBJECT Target);
 NTSTATUS RefsStatus(int Error);

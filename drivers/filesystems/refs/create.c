@@ -190,7 +190,7 @@ static NTSTATUS OpenFile(REFS_VOLUME *Volume, PIRP Irp, PIO_STACK_LOCATION Stack
         ULONGLONG Size = Raw ? Volume->Disk.Device.size : Entry.rec.size;
         if (Size > MAXLONGLONG - PAGE_SIZE)
             return STATUS_FILE_TOO_LARGE;
-        File = refs_zalloc(sizeof(*File));
+        File = RefsAllocNonPaged(sizeof(*File));
         if (!File)
             return STATUS_INSUFFICIENT_RESOURCES;
         File->Header.NodeTypeCode = 0x5246;
