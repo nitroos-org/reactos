@@ -163,6 +163,7 @@ extern void func_IsServerSideWindow(void);
 extern void func_IsWindowArranged(void);
 extern void func_JobUIRestrictions(void);
 extern void func_KbdLayout(void);
+extern void func_KernelProcNullParam(void);
 extern void func_keybd_event(void);
 extern void func_MouseHookTransport(void);
 extern void func_MouseWheel(void);
@@ -473,6 +474,7 @@ const struct test winetest_testlist[] =
     { "IsWindowArranged", func_IsWindowArranged },
     { "JobUIRestrictions", func_JobUIRestrictions },
     { "KbdLayout", func_KbdLayout },
+    { "KernelProcNullParam", func_KernelProcNullParam },
     { "keybd_event", func_keybd_event },
     { "MouseHookTransport", func_MouseHookTransport },
     { "MouseWheel", func_MouseWheel },

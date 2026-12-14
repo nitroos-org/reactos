@@ -100,6 +100,7 @@ extern void func_NtUserMenuInfoItemBound(void);
 extern void func_NtUserMenuStaleIndexAfterRemove(void);
 extern void func_NtUserPopupMenuClassExtra(void);
 extern void func_NtUserDesktopWindowPosProbe(void);
+extern void func_NtUserDefProcNullWindow(void);
 extern void func_NtUserServerSideFnidForge(void);
 extern void func_NtUserRegisterUserApiHookGate(void);
 extern void func_NtUserGetWOWClassPtr(void);
@@ -210,6 +211,7 @@ const struct test winetest_testlist[] =
     { "NtUserMenuStaleIndexAfterRemove", func_NtUserMenuStaleIndexAfterRemove },
     { "NtUserPopupMenuClassExtra", func_NtUserPopupMenuClassExtra },
     { "NtUserDesktopWindowPosProbe", func_NtUserDesktopWindowPosProbe },
+    { "NtUserDefProcNullWindow", func_NtUserDefProcNullWindow },
     { "NtUserServerSideFnidForge", func_NtUserServerSideFnidForge },
     { "NtUserRegisterUserApiHookGate", func_NtUserRegisterUserApiHookGate },
     { "NtUserGetWOWClassPtr", func_NtUserGetWOWClassPtr },

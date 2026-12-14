@@ -99,6 +99,7 @@ list(APPEND SOURCE
     ntuser/NtUserMenuStaleIndexAfterRemove.c
     ntuser/NtUserPopupMenuClassExtra.c
     ntuser/NtUserDesktopWindowPosProbe.c
+    ntuser/NtUserDefProcNullWindow.c
     ntuser/NtUserServerSideFnidForge.c
     ntuser/NtUserRegisterUserApiHookGate.c
     ntuser/NtUserGetWOWClassPtr.c
