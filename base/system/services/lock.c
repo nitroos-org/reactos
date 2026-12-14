@@ -190,8 +190,24 @@ ScmReleaseServiceStartLock(IN OUT LPSC_RPC_LOCK lpLock)
 
     pStartLock = (PSTART_LOCK)*lpLock;
 
-    if (pStartLock->Tag != LOCK_TAG)
+    /* The context handles of the interface are not typed: a client can pass the handle of any other kind (a service, the
+       manager, a notification) in place of a lock, and what it holds is not always an address that can be read */
+    /* an odd value is the handle of a notification, not an address */
+    if (((ULONG_PTR)pStartLock & 1) != 0)
         return ERROR_INVALID_SERVICE_LOCK;
+
+    _SEH2_TRY
+    {
+        if (pStartLock->Tag != LOCK_TAG)
+            dwError = ERROR_INVALID_SERVICE_LOCK;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwError = ERROR_INVALID_SERVICE_LOCK;
+    }
+    _SEH2_END;
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
 
     /* Lock the service database exclusively */
     ScmLockDatabaseExclusive();

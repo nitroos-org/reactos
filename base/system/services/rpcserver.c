@@ -33,6 +33,7 @@ typedef struct _SCMGR_HANDLE
 {
     DWORD Tag;
     DWORD GrantedAccess; /* What the access check granted the caller at open time */
+    PVOID NotifyList;    /* the status notifications registered on this handle (notify.c), given back when it is closed */
 } SCMGR_HANDLE;
 
 
@@ -207,6 +208,11 @@ ScmGetServiceManagerFromHandle(SC_RPC_HANDLE Handle)
 {
     PMANAGER_HANDLE pManager = NULL;
 
+    /* An object of ours is at least 8-byte aligned. A context handle of another kind (a notification: its value is an odd
+       number, not an address) is no manager handle, and is not read */
+    if (((ULONG_PTR)Handle & 1) != 0)
+        return NULL;
+
     _SEH2_TRY
     {
         if (((PMANAGER_HANDLE)Handle)->Handle.Tag == MANAGER_TAG)
@@ -226,6 +232,10 @@ static PSERVICE_HANDLE
 ScmGetServiceFromHandle(SC_RPC_HANDLE Handle)
 {
     PSERVICE_HANDLE pService = NULL;
+
+    /* see ScmGetServiceManagerFromHandle: an odd value is the handle of a notification, not an address */
+    if (((ULONG_PTR)Handle & 1) != 0)
+        return NULL;
 
     _SEH2_TRY
     {
@@ -1363,8 +1373,15 @@ RCloseServiceHandle(
     {
         DPRINT("Found manager handle\n");
 
+        /* the notifications registered on it go with it (created / deleted services); a registration being made on it waits
+           for this, and finds the tag changed */
+        ScmLockDatabaseExclusive();
+
         /* Make sure we don't access stale memory if someone tries to use this handle again. */
         hManager->Handle.Tag = INVALID_TAG;
+
+        ScmNotifyFreeOwned(&hManager->Handle.NotifyList);
+        ScmUnlockDatabase();
 
         HeapFree(GetProcessHeap(), 0, hManager);
         hManager = NULL;
@@ -1386,6 +1403,9 @@ RCloseServiceHandle(
 
         /* Make sure we don't access stale memory if someone tries to use this handle again. */
         hService->Handle.Tag = INVALID_TAG;
+
+        /* the notifications registered on it are given back now, not when the client closes its context handles */
+        ScmNotifyFreeOwned(&hService->Handle.NotifyList);
 
         /* Free the handle */
         HeapFree(GetProcessHeap(), 0, hService);
@@ -8259,6 +8279,8 @@ RNotifyServiceStatusChange(
 
     /* A service handle or the handle of the service control manager */
     pHandle = (SCMGR_HANDLE *)hService;
+    if (((ULONG_PTR)hService & 1) != 0)
+        return ERROR_INVALID_HANDLE;
     _SEH2_TRY
     {
         if (pHandle->Tag != SERVICE_TAG && pHandle->Tag != MANAGER_TAG)
@@ -8279,8 +8301,12 @@ RNotifyServiceStatusChange(
         if (!RtlAreAllAccessesGranted(pHandle->GrantedAccess, SC_MANAGER_ENUMERATE_SERVICE))
             return ERROR_ACCESS_DENIED;
 
+        /* under the lock that closing the handle takes exclusively: a registration is not added to a handle that is being closed */
         ScmLockDatabaseShared();
-        dwError = ScmNotifyCreateContext(NULL, dwMask, phNotify);
+        if (pHandle->Tag == MANAGER_TAG)
+            dwError = ScmNotifyCreateContext(NULL, dwMask, &pHandle->NotifyList, phNotify);
+        else
+            dwError = ERROR_INVALID_HANDLE;
         ScmUnlockDatabase();
         return dwError;
     }
@@ -8296,10 +8322,12 @@ RNotifyServiceStatusChange(
         return ERROR_INVALID_HANDLE;
 
     ScmLockDatabaseShared();
-    if (lpService->bDeleted)
+    if (hSvc->Handle.Tag != SERVICE_TAG)
+        dwError = ERROR_INVALID_HANDLE;
+    else if (lpService->bDeleted)
         dwError = ERROR_SERVICE_MARKED_FOR_DELETE;
     else
-        dwError = ScmNotifyCreateContext(lpService, dwMask, phNotify);
+        dwError = ScmNotifyCreateContext(lpService, dwMask, &hSvc->Handle.NotifyList, phNotify);
     ScmUnlockDatabase();
 
     return dwError;
@@ -8338,8 +8366,9 @@ RCloseNotifyHandle(
     *pfApcFired = FALSE;
 
     /* Any other kind of handle (the handle types of the interface are not checked by the RPC runtime) is left as it is:
-       forgetting it here would skip its rundown and leak the object */
-    if (!ScmNotifyFreeContext(*phNotify))
+       forgetting it here would skip its rundown and leak the object. The number of a registration that was given back when
+       its service handle was closed is dropped here, so that the runtime frees its own record of it. */
+    if (ScmNotifyFreeContext(*phNotify, TRUE) == NOTIFY_FREE_OTHER)
         return ERROR_INVALID_HANDLE;
 
     *phNotify = NULL;
@@ -8587,7 +8616,7 @@ void __RPC_USER SC_RPC_LOCK_rundown(SC_RPC_LOCK Lock)
 void __RPC_USER SC_NOTIFY_RPC_HANDLE_rundown(SC_NOTIFY_RPC_HANDLE hNotify)
 {
     /* The client went away without closing it */
-    ScmNotifyFreeContext(hNotify);
+    ScmNotifyFreeContext(hNotify, FALSE);
 }
 
 /* EOF */
