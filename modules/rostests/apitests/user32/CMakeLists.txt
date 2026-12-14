@@ -150,6 +150,7 @@ list(APPEND SOURCE
     MessageLargeHooked.c
     MessageMarshal.c
     MessageMarshalRecords.c
+    MessageRecordsBitness.c
     MessageStateAnalyzer.c
     MessageWakeBoost.c
     MsgWaitForMultipleObjectsEx.c
