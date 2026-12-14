@@ -105,6 +105,43 @@ static NTSTATUS Direct(REFS_FILE *File, ULONGLONG Offset, PUCHAR Buffer, ULONG L
     return STATUS_SUCCESS;
 }
 
+/*
+ * A paging read can arrive deep in another driver's stack (a page fault in kernel mode).  The core needs a known amount
+ * of stack for its tree walks and decompression, so when less than REFS_CORE_STACK remains, Direct runs on the stack
+ * overflow thread of FsRtl and this thread waits for it.  The posted read takes only the volume gate, which no thread
+ * holds while it touches memory that could fault into this volume (user buffers are locked before the gate is taken,
+ * the core's own memory is backed by the paging file), so the wait cannot deadlock.
+ */
+#define REFS_CORE_STACK 0x3000
+
+typedef struct
+{
+    REFS_FILE *File;
+    ULONGLONG Offset;
+    PUCHAR Buffer;
+    ULONG Length;
+    NTSTATUS Status;
+} POSTED_READ;
+
+static VOID NTAPI PostedRead(PVOID Context, PKEVENT Event)
+{
+    POSTED_READ *Read = Context;
+    Read->Status = Direct(Read->File, Read->Offset, Read->Buffer, Read->Length);
+    KeSetEvent(Event, IO_NO_INCREMENT, FALSE);
+}
+
+static NTSTATUS PagingDirect(REFS_FILE *File, ULONGLONG Offset, PUCHAR Buffer, ULONG Length)
+{
+    POSTED_READ Read = {File, Offset, Buffer, Length, STATUS_UNSUCCESSFUL};
+    KEVENT Event;
+    if (IoGetRemainingStackSize() >= REFS_CORE_STACK)
+        return Direct(File, Offset, Buffer, Length);
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    FsRtlPostStackOverflow(&Read, &Event, PostedRead);
+    KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+    return Read.Status;
+}
+
 NTSTATUS RefsRead(REFS_FILE *File, PIRP Irp, PIO_STACK_LOCATION Stack)
 {
     PFILE_OBJECT Object = Stack->FileObject;
@@ -132,7 +169,7 @@ NTSTATUS RefsRead(REFS_FILE *File, PIRP Irp, PIO_STACK_LOCATION Stack)
         return Status;
     if (Paging || (Irp->Flags & IRP_NOCACHE) || File->Raw)
     {
-        Status = Direct(File, Offset.QuadPart, Buffer, Count);
+        Status = Paging ? PagingDirect(File, Offset.QuadPart, Buffer, Count) : Direct(File, Offset.QuadPart, Buffer, Count);
         if (NT_SUCCESS(Status))
         {
             if (Paging && Count < Length)
