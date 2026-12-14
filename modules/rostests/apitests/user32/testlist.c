@@ -22,6 +22,7 @@ extern void func_LifetimeCreateNameExitLeak(void);
 extern void func_LifetimeDebugHookCopyExitLeak(void);
 extern void func_LifetimeDesktopHeldDelete(void);
 extern void func_GetMenuBarInfoObjects(void);
+extern void func_EnableScrollBarArrows(void);
 extern void func_GuiThreadInfoMenu(void);
 extern void func_LifetimeDesktopKeptByMenus(void);
 extern void func_LifetimeDesktopSenderHeld(void);
@@ -311,6 +312,7 @@ const struct test winetest_testlist[] =
     { "LifetimeDebugHookCopyExitLeak", func_LifetimeDebugHookCopyExitLeak },
     { "LifetimeDesktopHeldDelete", func_LifetimeDesktopHeldDelete },
     { "GetMenuBarInfoObjects", func_GetMenuBarInfoObjects },
+    { "EnableScrollBarArrows", func_EnableScrollBarArrows },
     { "GuiThreadInfoMenu", func_GuiThreadInfoMenu },
     { "LifetimeDesktopKeptByMenus", func_LifetimeDesktopKeptByMenus },
     { "LifetimeDesktopSenderHeld", func_LifetimeDesktopSenderHeld },
