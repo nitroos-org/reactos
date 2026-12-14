@@ -86,6 +86,14 @@ static HRESULT WINAPI Simple_GetPropertyValue(IRawElementProviderSimple *iface, 
         V_VT(ret) = VT_BSTR;
         V_BSTR(ret) = SysAllocString(child_names[p->idx]);
         break;
+    case UIA_IsContentElementPropertyId:
+        /* Beta is a control but not content: the content view walker skips it, the control view one does not */
+        if (p->idx == 2)
+        {
+            V_VT(ret) = VT_BOOL;
+            V_BOOL(ret) = VARIANT_FALSE;
+        }
+        break;
     case UIA_ClassNamePropertyId:
         V_VT(ret) = VT_BSTR;
         V_BSTR(ret) = SysAllocString(child_classes[p->idx]);
@@ -304,6 +312,59 @@ static HWND elem_hwnd(IUIAutomationElement *elem)
     return (HWND)h;
 }
 
+/*
+ * A window handle with bit 31 set: the handle of a window is the index of its slot and a generation that every
+ * destroy of the slot counts up, so a window made and destroyed over and over reaches such a value without luck
+ * (about 32768 rounds). The client must get back the handle that CreateWindow returned, bit for bit.
+ */
+static HWND create_high_handle_window(void)
+{
+    DWORD start = GetTickCount();
+    HWND hwnd;
+    UINT i;
+
+    for (i = 0; i < 70000; i++)
+    {
+        hwnd = CreateWindowW(L"Static", L"High", WS_POPUP, 0, 0, 10, 10, NULL, NULL, GetModuleHandleW(NULL), NULL);
+        if (!hwnd)
+            return NULL;
+        if (HandleToUlong(hwnd) & 0x80000000)
+            return hwnd;
+        DestroyWindow(hwnd);
+        if (GetTickCount() - start > 120000)
+            break;
+    }
+    return NULL;
+}
+
+static void test_high_handle(IUIAutomation *uia)
+{
+    IUIAutomationElement *elem = NULL;
+    UIA_HWND got = NULL;
+    HWND hwnd;
+    HRESULT hr;
+
+    hwnd = create_high_handle_window();
+    if (!hwnd)
+    {
+        skip("no window handle with bit 31 set after a window was made and destroyed many times\n");
+        return;
+    }
+    trace("window handle %p\n", hwnd);
+
+    hr = IUIAutomation_ElementFromHandle(uia, (UIA_HWND)hwnd, &elem);
+    ok(hr == S_OK, "ElementFromHandle returned %#lx\n", hr);
+    if (elem)
+    {
+        hr = IUIAutomationElement_get_CurrentNativeWindowHandle(elem, &got);
+        ok(hr == S_OK, "CurrentNativeWindowHandle returned %#lx\n", hr);
+        ok(HandleToUlong(got) == HandleToUlong(hwnd), "got %p, expected %p (32 bits)\n", got, hwnd);
+        ok(got == (UIA_HWND)hwnd, "got %p, expected %p\n", got, hwnd);
+        IUIAutomationElement_Release(elem);
+    }
+    DestroyWindow(hwnd);
+}
+
 static void test_from_point(IUIAutomation *uia)
 {
     IUIAutomationElement *elem;
@@ -509,6 +570,42 @@ static void test_walker(IUIAutomation *uia, IUIAutomationElement *top)
     walk_check(walker, top, OP_LAST, L"Gamma", "last child", NULL);
     IUIAutomationTreeWalker_Release(walker);
 
+    /* The content view walker leaves out Beta (IsContentElement is FALSE), the control view walker above keeps it. */
+    hr = IUIAutomation_get_ContentViewWalker(uia, &walker);
+    ok(hr == S_OK, "get_ContentViewWalker returned %#lx\n", hr);
+    ok(walker != NULL, "get_ContentViewWalker returned no walker\n");
+    if (SUCCEEDED(hr) && walker)
+    {
+        a = c = NULL;
+        walk_check(walker, top, OP_FIRST, L"Alpha", "content first child", &a);
+        if (a)
+        {
+            walk_check(walker, a, OP_NEXT, L"Gamma", "content next of Alpha", &c);
+            IUIAutomationElement_Release(a);
+        }
+        if (c)
+        {
+            walk_check(walker, c, OP_NEXT, NULL, "content next of Gamma", NULL);
+            walk_check(walker, c, OP_PREV, L"Alpha", "content previous of Gamma", NULL);
+            IUIAutomationElement_Release(c);
+        }
+        walk_check(walker, top, OP_LAST, L"Gamma", "content last child", NULL);
+        IUIAutomationTreeWalker_Release(walker);
+    }
+
+    hr = IUIAutomation_get_ContentViewCondition(uia, &cond);
+    ok(hr == S_OK, "get_ContentViewCondition returned %#lx\n", hr);
+    if (SUCCEEDED(hr))
+    {
+        IUIAutomationNotCondition *not_cond = NULL;
+
+        hr = IUIAutomationCondition_QueryInterface(cond, &IID_IUIAutomationNotCondition, (void **)&not_cond);
+        ok(hr == S_OK, "the content view condition is not a Not condition: %#lx\n", hr);
+        if (not_cond)
+            IUIAutomationNotCondition_Release(not_cond);
+        IUIAutomationCondition_Release(cond);
+    }
+
     /* A walker whose condition skips the Edit: the siblings that match are returned in order. */
     V_VT(&v) = VT_I4;
     V_I4(&v) = UIA_ButtonControlTypeId;
@@ -577,6 +674,7 @@ START_TEST(UiaClientWalk)
     if (top)
     {
         test_from_point(uia);
+        test_high_handle(uia);
         /*
          * The children of the window element are the provider's elements followed by the visible child windows;
          * the search and walker rows below are about the provider's tree, so the child windows go away first.

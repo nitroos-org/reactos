@@ -42,6 +42,7 @@ extern void func_LifetimeSetActiveHookAttach(void);
 extern void func_LifetimeSetFocusTopDestroy(void);
 extern void func_LifetimeWinEventUnhook(void);
 extern void func_LifetimeWindowListExitLeak(void);
+extern void func_CallNextHookCallWnd(void);
 extern void func_CallbackResult(void);
 extern void func_CaretShowAtOnce(void);
 extern void func_CharFuncs(void);
@@ -65,6 +66,7 @@ extern void func_DpiProcess(void);
 extern void func_DrawIconEx(void);
 extern void func_DrawText(void);
 extern void func_EditChildUserObjects(void);
+extern void func_EditGetLineGuard(void);
 extern void func_EditInk(void);
 extern void func_desktop(void);
 extern void func_DesktopHeapNonInteractive(void);
@@ -213,6 +215,7 @@ extern void func_SendMessageCallbackSenderDied(void);
 extern void func_SendMessageCallbackReceiverExit(void);
 extern void func_SendMessageSenderDied(void);
 extern void func_SendMessageTimeout(void);
+extern void func_SendMessageDeadWindow(void);
 extern void func_SendMessageCopyData(void);
 extern void func_SendMessageGetText(void);
 extern void func_SentMessageCopyFailure(void);
@@ -332,6 +335,7 @@ const struct test winetest_testlist[] =
     { "LifetimeSetFocusTopDestroy", func_LifetimeSetFocusTopDestroy },
     { "LifetimeWinEventUnhook", func_LifetimeWinEventUnhook },
     { "LifetimeWindowListExitLeak", func_LifetimeWindowListExitLeak },
+    { "CallNextHookCallWnd", func_CallNextHookCallWnd },
     { "CallbackResult", func_CallbackResult },
     { "CaretShowAtOnce", func_CaretShowAtOnce },
     { "CharFuncs", func_CharFuncs },
@@ -355,6 +359,7 @@ const struct test winetest_testlist[] =
     { "DrawIconEx", func_DrawIconEx },
     { "DrawText", func_DrawText },
     { "EditChildUserObjects", func_EditChildUserObjects },
+    { "EditGetLineGuard", func_EditGetLineGuard },
     { "EditInk", func_EditInk },
     { "desktop", func_desktop },
     { "DesktopHeapNonInteractive", func_DesktopHeapNonInteractive },
@@ -503,6 +508,7 @@ const struct test winetest_testlist[] =
     { "SendMessageCallbackReceiverExit", func_SendMessageCallbackReceiverExit },
     { "SendMessageSenderDied", func_SendMessageSenderDied },
     { "SendMessageTimeout", func_SendMessageTimeout },
+    { "SendMessageDeadWindow", func_SendMessageDeadWindow },
     { "SendMessageCopyData", func_SendMessageCopyData },
     { "SendMessageGetText", func_SendMessageGetText },
     { "SentMessageCopyFailure", func_SentMessageCopyFailure },

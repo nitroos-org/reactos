@@ -6,6 +6,8 @@ list(APPEND SOURCE
     UiaDesktopChildren.c
     UiaRealControls.c
     UiaRootAfterDestroy.c
+    UiaOwnedWindows.c
+    UiaCompareElements.c
     testlist.c)
 
 add_executable(uiautomationcore_apitest ${SOURCE})

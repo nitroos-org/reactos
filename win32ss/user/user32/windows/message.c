@@ -819,15 +819,14 @@ MsgiAnsiToUnicodeMessage(HWND hwnd, LPMSG UnicodeMsg, LPMSG AnsiMsg)
       break;
     case EM_GETLINE:
       {
-        /* The first WORD is the size of the buffer in characters: as many WCHARs for the Unicode message, which
-           the reply turns back into at most that many bytes */
-        WORD Capacity;
+        /* the first WORD of the buffer is the room, in bytes here and in characters for the wide window */
+        WORD Room;
         LPWSTR Buffer;
         if (!AnsiMsg->lParam) break;
-        Capacity = *(WORD *)AnsiMsg->lParam;
-        Buffer = RtlAllocateHeap(GetProcessHeap(), HEAP_ZERO_MEMORY, max(Capacity, 1) * sizeof(WCHAR));
+        Room = *(WORD *)AnsiMsg->lParam;
+        Buffer = RtlAllocateHeap(GetProcessHeap(), HEAP_ZERO_MEMORY, max(Room, 1) * sizeof(WCHAR));
         if (!Buffer) return FALSE;
-        *(WORD *)Buffer = Capacity;
+        *(WORD *)Buffer = Room;
         UnicodeMsg->lParam = (LPARAM)Buffer;
         break;
       }
@@ -844,13 +843,19 @@ MsgiAnsiToUnicodeCleanup(LPMSG UnicodeMsg, LPMSG AnsiMsg)
 
   switch (AnsiMsg->message)
     {
+    case EM_GETLINE:
+      {
+        if (!UnicodeMsg->lParam) break;
+        RtlFreeHeap(GetProcessHeap(), 0, (PVOID) UnicodeMsg->lParam);
+        break;
+      }
+
     case LB_GETTEXT:
         if (!listbox_has_strings( UnicodeMsg->hwnd )) break;
     case CB_GETLBTEXT:
         if (UnicodeMsg->message == CB_GETLBTEXT && !combobox_has_strings( UnicodeMsg->hwnd )) break;
     case WM_GETTEXT:
     case WM_ASKCBFORMATNAME:
-    case EM_GETLINE:
       {
         if (!UnicodeMsg->lParam) break;
         RtlFreeHeap(GetProcessHeap(), 0, (PVOID) UnicodeMsg->lParam);
@@ -971,6 +976,25 @@ MsgiAnsiToUnicodeReply(LPMSG UnicodeMsg, LPMSG AnsiMsg, LRESULT *Result)
         }
         break;
       }
+    case EM_GETLINE:
+      {
+        /* Windows 10 (measured): the ANSI form does nothing for a room below two bytes, otherwise it gives at most
+           as many bytes as the room and a NUL byte after them when there is room for it (also for no line) */
+        WORD Room;
+        DWORD len = 0;
+        if (!AnsiBuffer) break;
+        Room = *(WORD *)AnsiBuffer;
+        if (Room < 2)
+        {
+           *Result = 0;
+           break;
+        }
+        if (*Result > 0)
+           RtlUnicodeToMultiByteN( AnsiBuffer, Room, &len, Buffer, (ULONG)*Result * sizeof(WCHAR) );
+        if (len < Room) AnsiBuffer[len] = 0;
+        *Result = len;
+        break;
+      }
     case LB_GETTEXT:
       {
         if (!AnsiBuffer || !listbox_has_strings( UnicodeMsg->hwnd )) break;
@@ -991,19 +1015,6 @@ MsgiAnsiToUnicodeReply(LPMSG UnicodeMsg, LPMSG AnsiMsg, LRESULT *Result)
            RtlUnicodeToMultiByteN( AnsiBuffer, ~0u, &len, Buffer, (strlenW(Buffer) + 1) * sizeof(WCHAR) );
            *Result = len - 1;
         }
-        break;
-      }
-    case EM_GETLINE:
-      {
-        /* The characters copied, no terminator, at most as many bytes as the caller's buffer holds */
-        WORD Capacity;
-        LRESULT Count = *Result;
-        DWORD len = 0;
-        if (!AnsiBuffer || !Buffer) break;
-        Capacity = *(WORD *)AnsiBuffer;
-        if (Count > Capacity) Count = Capacity;
-        if (Count > 0) RtlUnicodeToMultiByteN( AnsiBuffer, Capacity, &len, Buffer, Count * sizeof(WCHAR) );
-        *Result = len;
         break;
       }
     }

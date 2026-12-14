@@ -632,6 +632,38 @@ static HRESULT create_control_view_condition_iface(IUIAutomationCondition **out_
     return S_OK;
 }
 
+/* The content view: nodes that do not return VARIANT_FALSE for IsControlElement or for IsContentElement (as on Windows). */
+static HRESULT create_content_view_condition_iface(IUIAutomationCondition **out_condition)
+{
+    IUIAutomationCondition *prop_conds[2] = { NULL, NULL }, *or_cond = NULL;
+    HRESULT hr;
+    VARIANT v;
+
+    if (!out_condition)
+        return E_POINTER;
+
+    *out_condition = NULL;
+
+    VariantInit(&v);
+    V_VT(&v) = VT_BOOL;
+    V_BOOL(&v) = VARIANT_FALSE;
+    hr = create_uia_property_condition_iface(&prop_conds[0], UIA_IsControlElementPropertyId, v, PropertyConditionFlags_None);
+    if (SUCCEEDED(hr))
+        hr = create_uia_property_condition_iface(&prop_conds[1], UIA_IsContentElementPropertyId, v, PropertyConditionFlags_None);
+    if (SUCCEEDED(hr))
+        hr = create_uia_or_condition_iface(&or_cond, prop_conds, 2);
+    if (SUCCEEDED(hr))
+        hr = create_uia_not_condition_iface(out_condition, or_cond);
+
+    if (prop_conds[0])
+        IUIAutomationCondition_Release(prop_conds[0]);
+    if (prop_conds[1])
+        IUIAutomationCondition_Release(prop_conds[1]);
+    if (or_cond)
+        IUIAutomationCondition_Release(or_cond);
+    return hr;
+}
+
 /*
  * IUIAutomationCacheRequest interface.
  */
@@ -1705,8 +1737,14 @@ static HRESULT WINAPI uia_element_SetFocus(IUIAutomationElement9 *iface)
 
 static HRESULT WINAPI uia_element_GetRuntimeId(IUIAutomationElement9 *iface, SAFEARRAY **runtime_id)
 {
-    FIXME("%p: stub\n", iface);
-    return E_NOTIMPL;
+    struct uia_element *element = impl_from_IUIAutomationElement9(iface);
+
+    TRACE("%p, %p\n", iface, runtime_id);
+
+    if (!runtime_id)
+        return E_POINTER;
+
+    return UiaGetRuntimeId(element->node, runtime_id);
 }
 
 static HRESULT WINAPI uia_element_FindFirst(IUIAutomationElement9 *iface, enum TreeScope scope,
@@ -2294,7 +2332,9 @@ static HRESULT WINAPI uia_element_get_CurrentNativeWindowHandle(IUIAutomationEle
     VariantInit(&v);
     hr = UiaGetPropertyValue(element->node, UIA_NativeWindowHandlePropertyId, &v);
     if (SUCCEEDED(hr) && V_VT(&v) == VT_I4)
-        *ret_val = (UIA_HWND)(ULONG_PTR)(ULONG)V_I4(&v);
+        /* A window handle is 32 bits significant, and a 64-bit program holds it sign-extended (what CreateWindow returns for
+           one with bit 31 set): the same value, so that the handle compares equal to the window's own */
+        *ret_val = (UIA_HWND)(LONG_PTR)V_I4(&v);
     VariantClear(&v);
 
     return hr;
@@ -3471,18 +3511,68 @@ static ULONG WINAPI uia_iface_Release(IUIAutomation6 *iface)
     return ref;
 }
 
-static HRESULT WINAPI uia_iface_CompareElements(IUIAutomation6 *iface, IUIAutomationElement *elem1,
-        IUIAutomationElement *elem2, BOOL *match)
-{
-    FIXME("%p, %p, %p, %p: stub\n", iface, elem1, elem2, match);
-    return E_NOTIMPL;
-}
-
 static HRESULT WINAPI uia_iface_CompareRuntimeIds(IUIAutomation6 *iface, SAFEARRAY *rt_id1, SAFEARRAY *rt_id2,
         BOOL *match)
 {
-    FIXME("%p, %p, %p, %p: stub\n", iface, rt_id1, rt_id2, match);
-    return E_NOTIMPL;
+    LONG lb1, ub1, lb2, ub2, i;
+    VARTYPE vt1, vt2;
+    int v1, v2;
+    HRESULT hr;
+
+    TRACE("%p, %p, %p, %p\n", iface, rt_id1, rt_id2, match);
+
+    if (!rt_id1 || !rt_id2 || !match)
+        return E_POINTER;
+
+    *match = FALSE;
+    /* Measured on Windows 10: arrays that do not hold 32-bit integers are an invalid argument. */
+    if (SafeArrayGetDim(rt_id1) != 1 || SafeArrayGetDim(rt_id2) != 1)
+        return E_INVALIDARG;
+    if (FAILED(SafeArrayGetVartype(rt_id1, &vt1)) || FAILED(SafeArrayGetVartype(rt_id2, &vt2)) || vt1 != VT_I4 || vt2 != VT_I4)
+        return E_INVALIDARG;
+
+    SafeArrayGetLBound(rt_id1, 1, &lb1);
+    SafeArrayGetUBound(rt_id1, 1, &ub1);
+    SafeArrayGetLBound(rt_id2, 1, &lb2);
+    SafeArrayGetUBound(rt_id2, 1, &ub2);
+    if (ub1 - lb1 != ub2 - lb2)
+        return S_OK;
+
+    for (i = 0; i <= ub1 - lb1; i++)
+    {
+        LONG i1 = lb1 + i, i2 = lb2 + i;
+
+        if (FAILED(hr = SafeArrayGetElement(rt_id1, &i1, &v1)) || FAILED(hr = SafeArrayGetElement(rt_id2, &i2, &v2)))
+            return hr;
+        if (v1 != v2)
+            return S_OK;
+    }
+
+    *match = TRUE;
+    return S_OK;
+}
+
+static HRESULT WINAPI uia_iface_CompareElements(IUIAutomation6 *iface, IUIAutomationElement *elem1,
+        IUIAutomationElement *elem2, BOOL *match)
+{
+    SAFEARRAY *rt_id1 = NULL, *rt_id2 = NULL;
+    HRESULT hr;
+
+    TRACE("%p, %p, %p, %p\n", iface, elem1, elem2, match);
+
+    if (!elem1 || !elem2 || !match)
+        return E_POINTER;
+
+    *match = FALSE;
+    hr = IUIAutomationElement_GetRuntimeId(elem1, &rt_id1);
+    if (SUCCEEDED(hr))
+        hr = IUIAutomationElement_GetRuntimeId(elem2, &rt_id2);
+    if (SUCCEEDED(hr))
+        hr = uia_iface_CompareRuntimeIds(iface, rt_id1, rt_id2, match);
+
+    SafeArrayDestroy(rt_id1);
+    SafeArrayDestroy(rt_id2);
+    return hr;
 }
 
 static HRESULT WINAPI uia_iface_GetRootElement(IUIAutomation6 *iface, IUIAutomationElement **root)
@@ -3666,7 +3756,7 @@ static HRESULT WINAPI uia_iface_CreateTreeWalker(IUIAutomation6 *iface, IUIAutom
     return create_uia_tree_walker(out_walker, cond);
 }
 
-static HRESULT uia_view_walker(IUIAutomation6 *iface, BOOL control_view, IUIAutomationTreeWalker **out_walker)
+static HRESULT uia_view_walker(IUIAutomation6 *iface, int view, IUIAutomationTreeWalker **out_walker)
 {
     IUIAutomationCondition *cond;
     HRESULT hr;
@@ -3675,7 +3765,9 @@ static HRESULT uia_view_walker(IUIAutomation6 *iface, BOOL control_view, IUIAuto
         return E_POINTER;
 
     *out_walker = NULL;
-    if (control_view)
+    if (view == 2)
+        hr = create_content_view_condition_iface(&cond);
+    else if (view == 1)
         hr = create_control_view_condition_iface(&cond);
     else
         hr = create_uia_bool_condition_iface(&cond, ConditionType_True);
@@ -3691,20 +3783,21 @@ static HRESULT WINAPI uia_iface_get_ControlViewWalker(IUIAutomation6 *iface, IUI
 {
     TRACE("%p, %p\n", iface, out_walker);
 
-    return uia_view_walker(iface, TRUE, out_walker);
+    return uia_view_walker(iface, 1, out_walker);
 }
 
 static HRESULT WINAPI uia_iface_get_ContentViewWalker(IUIAutomation6 *iface, IUIAutomationTreeWalker **out_walker)
 {
-    FIXME("%p, %p: stub\n", iface, out_walker);
-    return E_NOTIMPL;
+    TRACE("%p, %p\n", iface, out_walker);
+
+    return uia_view_walker(iface, 2, out_walker);
 }
 
 static HRESULT WINAPI uia_iface_get_RawViewWalker(IUIAutomation6 *iface, IUIAutomationTreeWalker **out_walker)
 {
     TRACE("%p, %p\n", iface, out_walker);
 
-    return uia_view_walker(iface, FALSE, out_walker);
+    return uia_view_walker(iface, 0, out_walker);
 }
 
 static HRESULT WINAPI uia_iface_get_RawViewCondition(IUIAutomation6 *iface, IUIAutomationCondition **out_condition)
@@ -3723,8 +3816,9 @@ static HRESULT WINAPI uia_iface_get_ControlViewCondition(IUIAutomation6 *iface, 
 
 static HRESULT WINAPI uia_iface_get_ContentViewCondition(IUIAutomation6 *iface, IUIAutomationCondition **out_condition)
 {
-    FIXME("%p, %p: stub\n", iface, out_condition);
-    return E_NOTIMPL;
+    TRACE("%p, %p\n", iface, out_condition);
+
+    return create_content_view_condition_iface(out_condition);
 }
 
 static HRESULT WINAPI uia_iface_CreateCacheRequest(IUIAutomation6 *iface, IUIAutomationCacheRequest **out_cache_req)

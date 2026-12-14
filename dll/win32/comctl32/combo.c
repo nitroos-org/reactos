@@ -380,6 +380,10 @@ static void CBCalcPlacement(HEADCOMBO *combo)
             wine_dbgstr_rect(&combo->droppedRect));
 }
 
+#ifdef __REACTOS__
+static int CBDroppedListHeight( LPHEADCOMBO lphc );
+#endif
+
 /***********************************************************************
  *           CBGetDroppedControlRect
  */
@@ -391,8 +395,26 @@ static void CBGetDroppedControlRect( LPHEADCOMBO lphc, LPRECT lpRect)
     GetWindowRect(lphc->self, lpRect);
 
     lpRect->right =  lpRect->left + lphc->droppedRect.right - lphc->droppedRect.left;
-    lpRect->bottom = lpRect->top + lphc->droppedRect.bottom - lphc->droppedRect.top;
+#ifdef __REACTOS__
+    /* Windows 10 (measured, version 6): the simple style is as high as the combo box. For the other two the list hangs
+       below the window: as high as the items in it make it (the same as when it drops) unless CBS_NOINTEGRALHEIGHT is
+       set, else it is the rest of the size the combo box was created or last sized with. */
+    if (CB_GETTYPE(lphc) == CBS_SIMPLE)
+        lpRect->bottom = lpRect->top + lphc->textRect.bottom + COMBO_YBORDERSIZE() +
+                         lphc->droppedRect.bottom - lphc->droppedRect.top;
+    else
+    {
+        RECT rcWnd;
 
+        GetWindowRect(lphc->self, &rcWnd);
+        if (!(lphc->dwStyle & CBS_NOINTEGRALHEIGHT) && SendMessageW(lphc->hWndLBox, LB_GETCOUNT, 0, 0) > 0)
+            lpRect->bottom = rcWnd.bottom + CBDroppedListHeight(lphc);
+        else
+            lpRect->bottom = rcWnd.bottom + lphc->droppedRect.bottom - lphc->droppedRect.top;
+    }
+#else
+    lpRect->bottom = lpRect->top + lphc->droppedRect.bottom - lphc->droppedRect.top;
+#endif
 }
 
 /***********************************************************************
@@ -448,6 +470,12 @@ static LRESULT COMBO_Create( HWND hwnd, LPHEADCOMBO lphc, HWND hwndParent, LONG 
       if ( CB_GETTYPE(lphc) != CBS_SIMPLE )
       {
 	lphc->droppedRect.top   = lphc->textRect.bottom + COMBO_YBORDERSIZE();
+#ifdef __REACTOS__
+        /* the list hangs below the window: the edit line of CBS_DROPDOWN is inset by its padding (Windows 10 measured:
+           the dropped height is the created height less the height of the window, for both drop-down styles) */
+        if (CB_GETTYPE(lphc) == CBS_DROPDOWN)
+            lphc->droppedRect.top += EDIT_CONTROL_PADDING();
+#endif
 
 	/*
 	 * If it's a dropdown, the listbox is offset
@@ -918,6 +946,49 @@ static void CBUpdateEdit( LPHEADCOMBO lphc , INT index )
 }
 
 /***********************************************************************
+ *           CBDroppedListHeight
+ *
+ * The height the list gets when it drops: if the dropped height is greater than the total height of the dropped
+ * items list, the total height of the items in the list (best fit).
+ */
+static int CBDroppedListHeight( LPHEADCOMBO lphc )
+{
+   RECT r;
+   int nItems;
+   int nDroppedHeight;
+
+   nDroppedHeight = lphc->droppedRect.bottom - lphc->droppedRect.top;
+   /* if listbox length has been set directly by its handle */
+   GetWindowRect(lphc->hWndLBox, &r);
+   if (nDroppedHeight < r.bottom - r.top)
+       nDroppedHeight = r.bottom - r.top;
+   nItems = (int)SendMessageW(lphc->hWndLBox, LB_GETCOUNT, 0, 0);
+
+   if (nItems > 0)
+   {
+        int nIHeight = (int)SendMessageW(lphc->hWndLBox, LB_GETITEMHEIGHT, 0, 0);
+
+        if (lphc->dwStyle & CBS_NOINTEGRALHEIGHT)
+        {
+#ifdef __REACTOS__
+            /* Windows 10 (measured): the list is as high as the size the combo box was given less the window itself,
+               not one pixel less, and no higher than its items make it */
+            nDroppedHeight = min(nItems * nIHeight + COMBO_YBORDERSIZE(), nDroppedHeight);
+#else
+            nDroppedHeight -= 1;
+#endif
+        }
+        else
+        {
+            if (nItems > lphc->visibleItems)
+                nItems = lphc->visibleItems;
+            nDroppedHeight = nItems * nIHeight + COMBO_YBORDERSIZE();
+        }
+   }
+   return nDroppedHeight;
+}
+
+/***********************************************************************
  *           CBDropDown
  *
  * Show listbox popup.
@@ -927,7 +998,6 @@ static void CBDropDown( LPHEADCOMBO lphc )
     HMONITOR monitor;
     MONITORINFO mon_info;
    RECT rect,r;
-   int nItems;
    int nDroppedHeight;
 
    TRACE("[%p]: drop down\n", lphc->self);
@@ -963,37 +1033,7 @@ static void CBDropDown( LPHEADCOMBO lphc )
    if( CB_GETTYPE(lphc) == CBS_DROPDOWN )
      rect.left += COMBO_EDITBUTTONSPACE();
 
-  /* if the dropped height is greater than the total height of the dropped
-     items list, then force the drop down list height to be the total height
-     of the items in the dropped list */
-
-  /* And Remove any extra space (Best Fit) */
-   nDroppedHeight = lphc->droppedRect.bottom - lphc->droppedRect.top;
-  /* if listbox length has been set directly by its handle */
-   GetWindowRect(lphc->hWndLBox, &r);
-   if (nDroppedHeight < r.bottom - r.top)
-       nDroppedHeight = r.bottom - r.top;
-   nItems = (int)SendMessageW(lphc->hWndLBox, LB_GETCOUNT, 0, 0);
-
-   if (nItems > 0)
-   {
-        int nIHeight = (int)SendMessageW(lphc->hWndLBox, LB_GETITEMHEIGHT, 0, 0);
-
-        if (lphc->dwStyle & CBS_NOINTEGRALHEIGHT)
-        {
-#ifdef __REACTOS__
-            nDroppedHeight = min(nItems * nIHeight + COMBO_YBORDERSIZE(), nDroppedHeight - 1);
-#else
-            nDroppedHeight -= 1;
-#endif
-        }
-        else
-        {
-            if (nItems > lphc->visibleItems)
-                nItems = lphc->visibleItems;
-            nDroppedHeight = nItems * nIHeight + COMBO_YBORDERSIZE();
-        }
-   }
+   nDroppedHeight = CBDroppedListHeight(lphc);
 
    r.left = rect.left;
    r.top = rect.bottom;
@@ -2023,9 +2063,16 @@ static LRESULT CALLBACK COMBO_WindowProc( HWND hwnd, UINT message, WPARAM wParam
         return  lphc->droppedRect.right - lphc->droppedRect.left;
 
     case CB_GETDROPPEDCONTROLRECT:
+#ifdef __REACTOS__
+        /* TRUE when the rectangle was given back (Windows 10, measured: all three styles, dropped or not) */
+        if (!lParam) return CB_OKAY;
+        CBGetDroppedControlRect(lphc, (LPRECT)lParam );
+        return TRUE;
+#else
         if (lParam)
             CBGetDroppedControlRect(lphc, (LPRECT)lParam );
         return  CB_OKAY;
+#endif
 
     case CB_GETDROPPEDSTATE:
         return (lphc->wState & CBF_DROPPED) != 0;

@@ -12,6 +12,7 @@ list(APPEND SOURCE
     BroadcastHung.c
     ../include/msgtrace.c
     CallbackLifetimes.c
+    CallNextHookCallWnd.c
     CallbackResult.c
     CaretShowAtOnce.c
     LifetimeHeldBlocks.c
@@ -36,6 +37,7 @@ list(APPEND SOURCE
     DrawIconEx.c
     DrawText.c
     EditChildUserObjects.c
+    EditGetLineGuard.c
     EditInk.c
     desktop.c
     DesktopHeapNonInteractive.c
@@ -183,6 +185,7 @@ list(APPEND SOURCE
     SendMessageCallbackReceiverExit.c
     SendMessageSenderDied.c
     SendMessageTimeout.c
+    SendMessageDeadWindow.c
     SendMessageCopyData.c
     SendMessageGetText.c
     SentMessageCopyFailure.c

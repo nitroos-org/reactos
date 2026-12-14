@@ -907,6 +907,14 @@ TestExtColorsRequests(VOID)
 
         Fill.Char.UnicodeChar = L' ';
         Fill.Attributes = 0x07;
+        {
+            /* The text of the parts above is wrapped over several rows; a change of the width re-wraps it and moves the rows: start from an erased screen */
+            COORD Home = {0, 0};
+            CONSOLE_SCREEN_BUFFER_INFO Erase;
+
+            GetConsoleScreenBufferInfo(hOut, &Erase);
+            FillConsoleOutputCharacterW(hOut, L' ', Erase.dwSize.X * Erase.dwSize.Y, Home, &Written);
+        }
         ok(SetConsoleCursorPosition(hOut, Row5) && WriteConsoleA(hOut, Move, lstrlenA(Move), &Written, NULL),
            "Writing a colored cell failed with %lu\n", GetLastError());
         Status = RawExtColors(hOut, 0, 5, Width, 1, Size, Cells, &Returned);

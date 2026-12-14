@@ -24,15 +24,19 @@
 #define SCM_NOTIFY_NAME_MAX 256
 
 /* What a client may make the service control manager hold: registrations per client process and in total.
- * Measured: Windows showed no limit up to 30000 pending registrations of one process;
- * the bound here is above that, and it stays so that a caller cannot make this process allocate without end
- * (a registration is about 0.6 KB: the total is at most about 75 MB). A registration cancelled by closing the
- * service handle counts until the client has closed it (the client does that in the background), so the per-client
- * bound leaves room for two rounds of 30000 one after the other. The key is the process on the other end of the pipe:
+ * Measured: Windows showed no limit up to 815000 pending registrations in four processes; the bound here stays so that a
+ * caller cannot make this process allocate without end. A registration is about 0.1 KB plus the name of the service
+ * (it was 0.6 KB with a fixed name buffer), and it is given back when the service handle it was made on is closed, not
+ * when the client gets round to closing the context handle. The key is the process on the other end of the pipe:
  * the registrations of a process that ended are freed by the rundown of their context handles, so a reused process
  * id does not inherit them; clients that are not on this machine have no process id here and share one count */
 #define SCM_NOTIFY_MAX_PER_CLIENT   65536
 #define SCM_NOTIFY_MAX_TOTAL        131072
+
+/* The registrations are found by a number that is never given twice, not by their address: a context handle that a client
+ * keeps after its registration was freed (the service handle was closed) names nothing, even when the memory is used again.
+ * The number is odd, so it can be told from the heap pointer of a handle of another kind that a client passes in its place. */
+#define SCM_NOTIFY_HASH             4096
 
 typedef struct _SCM_NOTIFY_EVENT
 {
@@ -45,25 +49,39 @@ typedef struct _SCM_NOTIFY_EVENT
 
 typedef struct _SCM_NOTIFY_CONTEXT
 {
-    struct _SCM_NOTIFY_CONTEXT *Next;   /* the live contexts (g_NotifyContexts), under g_NotifyCs */
-    LONG lBusy;                         /* calls that use it (RGetNotifyResults), under g_NotifyCs */
-    BOOL bClosed;                       /* closed while a call used it: the last call frees it */
-    BOOL bScm;                  /* a registration on the service control manager (created, deleted) */
-    ULONG ulClientPid;          /* the process that registered (0: not known), for the per-client limit */
-    DWORD dwGen;                /* the service record this registration is for: a new record of the same name is not it */
+    struct _SCM_NOTIFY_CONTEXT *HashNext;   /* the live contexts of this bucket (g_NotifyHash), under g_NotifyCs */
+    struct _SCM_NOTIFY_CONTEXT *OwnerNext;  /* the contexts of the handle they were made on, under g_NotifyCs */
+    struct _SCM_NOTIFY_CONTEXT *OwnerPrev;
+    PVOID *ppOwner;                         /* the head of that list (in the handle), NULL once the context left it */
+    ULONG_PTR Id;                           /* the value of the context handle: odd, never used twice */
+    LONG lBusy;                             /* calls that use it (RGetNotifyResults), under g_NotifyCs */
+    BOOLEAN bClosed;                        /* closed while a call used it: the last call frees it */
+    BOOLEAN bScm;                           /* a registration on the service control manager (created, deleted) */
+    ULONG ulClientPid;                      /* the process that registered (0: not known), for the per-client limit */
+    DWORD dwGen;                            /* the service record this registration is for: a new record of the same name is not it */
     DWORD dwMask;
-    DWORD dwSeen;               /* sequence number up to which events were returned */
-    DWORD dwLastState;          /* the state of the service after the last event that was returned */
-    WCHAR szName[SCM_NOTIFY_NAME_MAX];
+    DWORD dwSeen;                           /* sequence number up to which events were returned */
+    DWORD dwLastState;                      /* the state of the service after the last event that was returned */
+    WCHAR szName[1];                        /* the name of the service, as long as it is */
 } SCM_NOTIFY_CONTEXT;
+
+/* the registrations of one client process (0: not known or not on this machine), counted for the per-client bound */
+typedef struct _SCM_NOTIFY_CLIENT
+{
+    struct _SCM_NOTIFY_CLIENT *Next;
+    ULONG ulPid;
+    DWORD dwCount;
+} SCM_NOTIFY_CLIENT;
 
 #define NOTIFY_STATE_BITS 0x7f
 
 static CRITICAL_SECTION g_NotifyCs;
 static BOOL g_NotifyInit;
 static SCM_NOTIFY_EVENT g_NotifyRing[SCM_NOTIFY_RING];
-static SCM_NOTIFY_CONTEXT *g_NotifyContexts;
-static DWORD g_NotifyContextCount;  /* the length of g_NotifyContexts, under g_NotifyCs */
+static SCM_NOTIFY_CONTEXT *g_NotifyHash[SCM_NOTIFY_HASH];
+static SCM_NOTIFY_CLIENT *g_NotifyClients;
+static DWORD g_NotifyContextCount;  /* the number of live contexts, under g_NotifyCs */
+static ULONG_PTR g_NotifyNextId;    /* the number of the last context, under g_NotifyCs */
 static DWORD g_NotifySeq;       /* the sequence number of the newest event; 0 = none yet */
 
 
@@ -179,22 +197,126 @@ ScmNotifyMaskValid(DWORD dwMask, BOOL bScm)
 }
 
 
-/* Called with the service database lock held; pService is NULL for a registration on the manager */
-DWORD
-ScmNotifyCreateContext(PSERVICE pService, DWORD dwMask, SC_NOTIFY_RPC_HANDLE *phNotify)
+#define NOTIFY_ID_BUCKET(Id) ((SIZE_T)(((Id) >> 1) % SCM_NOTIFY_HASH))
+
+/* under g_NotifyCs: the live context with this number, NULL when there is none (the number comes from the client) */
+static SCM_NOTIFY_CONTEXT *
+NotifyFind(ULONG_PTR Id)
 {
-    SCM_NOTIFY_CONTEXT *Ctx, *p;
-    ULONG ulClientPid = 0;
-    DWORD dwCount = 0;
+    SCM_NOTIFY_CONTEXT *p;
+
+    if ((Id & 1) == 0)
+        return NULL;
+    for (p = g_NotifyHash[NOTIFY_ID_BUCKET(Id)]; p != NULL; p = p->HashNext)
+    {
+        if (p->Id == Id)
+            return p;
+    }
+    return NULL;
+}
+
+/* The process on the other end of the pipe (not anything the client writes); 0: not known */
+static ULONG
+NotifyCallerPid(VOID)
+{
+    ULONG ulPid = 0;
+
+    if (I_RpcBindingInqLocalClientPID(NULL, &ulPid) != RPC_S_OK)
+        ulPid = 0;
+    return ulPid;
+}
+
+/* under g_NotifyCs: the registrations of a client, and the entry that counts them (NULL: none yet, and no memory when Create) */
+static SCM_NOTIFY_CLIENT *
+NotifyClient(ULONG ulPid, BOOL bCreate)
+{
+    SCM_NOTIFY_CLIENT *c;
+
+    for (c = g_NotifyClients; c != NULL; c = c->Next)
+    {
+        if (c->ulPid == ulPid)
+            return c;
+    }
+    if (!bCreate)
+        return NULL;
+    c = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*c));
+    if (c != NULL)
+    {
+        c->ulPid = ulPid;
+        c->Next = g_NotifyClients;
+        g_NotifyClients = c;
+    }
+    return c;
+}
+
+/* under g_NotifyCs: the context leaves every list and the counts; the memory is freed by the caller when nobody uses it.
+   Returns TRUE when it can be freed now. */
+static BOOL
+NotifyUnlink(SCM_NOTIFY_CONTEXT *Ctx)
+{
+    SCM_NOTIFY_CONTEXT **pp;
+    SCM_NOTIFY_CLIENT *c, **ppc;
+
+    for (pp = &g_NotifyHash[NOTIFY_ID_BUCKET(Ctx->Id)]; *pp != NULL && *pp != Ctx; pp = &(*pp)->HashNext)
+        ;
+    if (*pp == Ctx)
+        *pp = Ctx->HashNext;
+
+    if (Ctx->ppOwner != NULL)
+    {
+        if (Ctx->OwnerPrev != NULL)
+            Ctx->OwnerPrev->OwnerNext = Ctx->OwnerNext;
+        else
+            *Ctx->ppOwner = Ctx->OwnerNext;
+        if (Ctx->OwnerNext != NULL)
+            Ctx->OwnerNext->OwnerPrev = Ctx->OwnerPrev;
+        Ctx->ppOwner = NULL;
+        Ctx->OwnerNext = Ctx->OwnerPrev = NULL;
+    }
+
+    for (ppc = &g_NotifyClients; (c = *ppc) != NULL; ppc = &c->Next)
+    {
+        if (c->ulPid == Ctx->ulClientPid)
+        {
+            if (--c->dwCount == 0)
+            {
+                *ppc = c->Next;
+                HeapFree(GetProcessHeap(), 0, c);
+            }
+            break;
+        }
+    }
+    g_NotifyContextCount--;
+
+    if (Ctx->lBusy == 0)
+        return TRUE;
+    Ctx->bClosed = TRUE;
+    return FALSE;
+}
+
+
+/* Called with the service database lock held; pService is NULL for a registration on the manager.
+   ppOwner: the head of the list of registrations in the handle the call was made on: they are given back when that handle is closed. */
+DWORD
+ScmNotifyCreateContext(PSERVICE pService, DWORD dwMask, PVOID *ppOwner, SC_NOTIFY_RPC_HANDLE *phNotify)
+{
+    SCM_NOTIFY_CONTEXT *Ctx;
+    SCM_NOTIFY_CLIENT *Client;
+    SIZE_T cchName = 0;
+    ULONG ulClientPid;
 
     if (!g_NotifyInit)
         return ERROR_SERVICE_NOT_ACTIVE;
+    if (ppOwner == NULL)
+        return ERROR_INVALID_HANDLE;
 
-    /* The client is the process on the other end of the pipe (not anything the client writes) */
-    if (I_RpcBindingInqLocalClientPID(NULL, &ulClientPid) != RPC_S_OK)
-        ulClientPid = 0;
+    ulClientPid = NotifyCallerPid();
 
-    Ctx = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Ctx));
+    if (pService != NULL)
+    {
+        cchName = wcslen(pService->lpServiceName);
+    }
+    Ctx = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, FIELD_OFFSET(SCM_NOTIFY_CONTEXT, szName[cchName + 1]));
     if (Ctx == NULL)
         return ERROR_NOT_ENOUGH_MEMORY;
 
@@ -203,65 +325,123 @@ ScmNotifyCreateContext(PSERVICE pService, DWORD dwMask, SC_NOTIFY_RPC_HANDLE *ph
     Ctx->ulClientPid = ulClientPid;
     if (pService != NULL)
     {
-        wcsncpy(Ctx->szName, pService->lpServiceName, SCM_NOTIFY_NAME_MAX - 1);
+        RtlCopyMemory(Ctx->szName, pService->lpServiceName, cchName * sizeof(WCHAR));
         Ctx->dwGen = pService->dwStatusHandle;
         Ctx->dwLastState = pService->Status.dwCurrentState;
     }
     EnterCriticalSection(&g_NotifyCs);
-    for (p = g_NotifyContexts; p != NULL; p = p->Next)
-    {
-        if (p->ulClientPid == ulClientPid)
-            dwCount++;
-    }
-    if (g_NotifyContextCount >= SCM_NOTIFY_MAX_TOTAL || dwCount >= SCM_NOTIFY_MAX_PER_CLIENT)
+    Client = NotifyClient(ulClientPid, FALSE);
+    if (g_NotifyContextCount >= SCM_NOTIFY_MAX_TOTAL || (Client != NULL && Client->dwCount >= SCM_NOTIFY_MAX_PER_CLIENT))
     {
         LeaveCriticalSection(&g_NotifyCs);
         HeapFree(GetProcessHeap(), 0, Ctx);
         return ERROR_NOT_ENOUGH_MEMORY;
     }
+    /* The value of the handle is as wide as a pointer: 64 bits on amd64, where it does not run out; 32 bits on i386, where the
+       counter stops at its limit with an error and never wraps (a number would be handed out twice, and a stale handle could
+       close a newer registration) */
+    if (g_NotifyNextId > (ULONG_PTR)-4)
+    {
+        LeaveCriticalSection(&g_NotifyCs);
+        HeapFree(GetProcessHeap(), 0, Ctx);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (Client == NULL)
+        Client = NotifyClient(ulClientPid, TRUE);
+    if (Client == NULL)
+    {
+        LeaveCriticalSection(&g_NotifyCs);
+        HeapFree(GetProcessHeap(), 0, Ctx);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    /* the next odd number: the counter only moves up, so a number is never handed out twice */
+    g_NotifyNextId = (g_NotifyNextId < 3) ? 3 : g_NotifyNextId + 2;
+    Ctx->Id = g_NotifyNextId;
+    Client->dwCount++;
     g_NotifyContextCount++;
     Ctx->dwSeen = g_NotifySeq;
-    Ctx->Next = g_NotifyContexts;
-    g_NotifyContexts = Ctx;
+    Ctx->HashNext = g_NotifyHash[NOTIFY_ID_BUCKET(Ctx->Id)];
+    g_NotifyHash[NOTIFY_ID_BUCKET(Ctx->Id)] = Ctx;
+    Ctx->ppOwner = ppOwner;
+    Ctx->OwnerNext = (SCM_NOTIFY_CONTEXT *)*ppOwner;
+    if (Ctx->OwnerNext != NULL)
+        Ctx->OwnerNext->OwnerPrev = Ctx;
+    *ppOwner = Ctx;
     LeaveCriticalSection(&g_NotifyCs);
 
-    *phNotify = (SC_NOTIFY_RPC_HANDLE)Ctx;
+    *phNotify = (SC_NOTIFY_RPC_HANDLE)Ctx->Id;
     return ERROR_SUCCESS;
+}
+
+
+/* The handle the registrations were made on is closed: they are given back now, whatever the client does with its context handles
+   (it closes them later, and a call that arrives after that finds nothing). A call that uses one of them at this moment finishes
+   first: the last call frees it. */
+VOID
+ScmNotifyFreeOwned(PVOID *ppOwner)
+{
+    SCM_NOTIFY_CONTEXT *Ctx;
+
+    if (ppOwner == NULL || !g_NotifyInit)
+        return;
+    for (;;)
+    {
+        BOOL bFree;
+
+        EnterCriticalSection(&g_NotifyCs);
+        Ctx = (SCM_NOTIFY_CONTEXT *)*ppOwner;
+        if (Ctx == NULL)
+        {
+            LeaveCriticalSection(&g_NotifyCs);
+            return;
+        }
+        bFree = NotifyUnlink(Ctx);
+        LeaveCriticalSection(&g_NotifyCs);
+        if (bFree)
+            HeapFree(GetProcessHeap(), 0, Ctx);
+    }
 }
 
 
 /* A close and a call that uses the context can run at the same time (the client closes a registration from another thread
    than the one that asks): the context goes away when the last call that uses it is done.
-   Returns TRUE if the handle was a live registration. The context handles of the interface are not typed, so a client can
-   pass any of its handles (a service, manager or lock handle) here: that is not a registration and is left alone. */
-BOOL
-ScmNotifyFreeContext(SC_NOTIFY_RPC_HANDLE hNotify)
+   Returns what the handle was: NOTIFY_FREE_LIVE a registration that is closed now, NOTIFY_FREE_GONE the number of a registration that
+   was given back already (the handle of the runtime for it is to be dropped), NOTIFY_FREE_OTHER not a number of ours. The context
+   handles of the interface are not typed, so a client can pass any of its handles (a service, manager or lock handle) here:
+   that is not a registration and is left alone. The registration must be the caller's (the process on the pipe). */
+DWORD
+ScmNotifyFreeContext(SC_NOTIFY_RPC_HANDLE hNotify, BOOL bCheckCaller)
 {
-    SCM_NOTIFY_CONTEXT **pp, *Ctx = (SCM_NOTIFY_CONTEXT *)hNotify;
-    BOOL bFree = FALSE, bLive = FALSE;
+    SCM_NOTIFY_CONTEXT *Ctx;
+    ULONG_PTR Id = (ULONG_PTR)hNotify;
+    ULONG ulPid = bCheckCaller ? NotifyCallerPid() : 0;
+    BOOL bFree = FALSE;
+    DWORD dwResult;
 
-    if (hNotify == NULL || !g_NotifyInit)
-        return FALSE;
+    if (hNotify == NULL || !g_NotifyInit || (Id & 1) == 0)
+        return NOTIFY_FREE_OTHER;
 
     EnterCriticalSection(&g_NotifyCs);
-    for (pp = &g_NotifyContexts; *pp != NULL && *pp != Ctx; pp = &(*pp)->Next)
-        ;
-    if (*pp == Ctx)
+    Ctx = NotifyFind(Id);
+    if (Ctx != NULL && ulPid != 0 && Ctx->ulClientPid != 0 && Ctx->ulClientPid != ulPid)
     {
-        bLive = TRUE;
-        *pp = Ctx->Next;
-        g_NotifyContextCount--;
-        if (Ctx->lBusy == 0)
-            bFree = TRUE;
-        else
-            Ctx->bClosed = TRUE;
+        /* another process's registration: it is not found for this caller */
+        LeaveCriticalSection(&g_NotifyCs);
+        return NOTIFY_FREE_OTHER;
     }
+    if (Ctx != NULL)
+    {
+        bFree = NotifyUnlink(Ctx);
+        dwResult = NOTIFY_FREE_LIVE;
+    }
+    else
+        dwResult = (Id <= g_NotifyNextId) ? NOTIFY_FREE_GONE : NOTIFY_FREE_OTHER;
     LeaveCriticalSection(&g_NotifyCs);
 
     if (bFree)
         HeapFree(GetProcessHeap(), 0, Ctx);
 
-    return bLive;
+    return dwResult;
 }
 
 
@@ -423,17 +603,18 @@ Fail:
 DWORD
 ScmNotifyGetResults(SC_NOTIFY_RPC_HANDLE hNotify, PSC_RPC_NOTIFY_PARAMS_LIST *ppList)
 {
-    SCM_NOTIFY_CONTEXT *Ctx = (SCM_NOTIFY_CONTEXT *)hNotify, *p;
+    SCM_NOTIFY_CONTEXT *Ctx;
+    ULONG ulPid;
     DWORD dwError;
     BOOL bFree = FALSE;
 
-    if (Ctx == NULL || ppList == NULL || !g_NotifyInit)
+    if (hNotify == NULL || ppList == NULL || !g_NotifyInit)
         return ERROR_INVALID_HANDLE;
 
+    ulPid = NotifyCallerPid();
     EnterCriticalSection(&g_NotifyCs);
-    for (p = g_NotifyContexts; p != NULL && p != Ctx; p = p->Next)
-        ;
-    if (p == NULL)
+    Ctx = NotifyFind((ULONG_PTR)hNotify);
+    if (Ctx == NULL || (ulPid != 0 && Ctx->ulClientPid != 0 && Ctx->ulClientPid != ulPid))
     {
         LeaveCriticalSection(&g_NotifyCs);
         return ERROR_INVALID_HANDLE;

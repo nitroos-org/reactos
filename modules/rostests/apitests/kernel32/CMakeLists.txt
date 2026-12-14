@@ -73,6 +73,7 @@ list(APPEND SOURCE
     ConsoleDisplayMode.c
     ConsoleKeyShortcuts.c
     ConsoleQuickEdit.c
+    ConsoleReflow.c
     ConsoleResize.c
     ConsoleViewFollow.c
     ConsoleViewWithinLargest.c
@@ -85,6 +86,7 @@ list(APPEND SOURCE
     ConsoleBigWrite.c
     ConsoleBigCellWrite.c
     ConsoleFillWide.c
+    ConsoleBufferWidthKept.c
     ConsoleLastRowWide.c
     ConsoleReadLargeBuffer.c
     ConsoleWaitHandle.c
@@ -328,6 +330,7 @@ list(APPEND SOURCE
     ThreadTimesTimerResolution.c
     TunnelCache.c
     VolumeMountPoint.c
+    VolumeOpen.c
     GetVolumePathNameJunction.c
     TzPrivilegedWriter.c
     TzSetPrivilege.c
