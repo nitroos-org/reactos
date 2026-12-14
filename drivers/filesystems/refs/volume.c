@@ -190,6 +190,12 @@ static NTSTATUS Mount(PIO_STACK_LOCATION Stack)
     Vpb->DeviceObject = Device;
     IoReleaseVpbSpinLock(Level);
     Device->Flags &= ~DO_DEVICE_INITIALIZING;
+    /*
+     * The I/O manager referenced the target before it called us and leaves that reference to a file system whose mount
+     * succeeds (it drops it itself only on failure).  The volume holds its own reference, so the I/O manager's goes now:
+     * kept, it pinned the disk device, and with it the disk's VPB, for ever after the disk was removed.
+     */
+    ObDereferenceObject(Target);
     DbgPrint("ReFS: %u.%u read-only, checkpoint %I64u, no log replay\n",
              Volume->Core->vbr.major, Volume->Core->vbr.minor, Volume->Core->ck.clock);
     return STATUS_SUCCESS;
