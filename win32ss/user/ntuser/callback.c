@@ -861,6 +861,41 @@ IntDebugHookPlainLParam(INT HookId, INT Code)
     return FALSE;
 }
 
+/* The message buffer of a CALLWNDPROC or CALLWNDPROCRET hook call that is too large for the stack of the receiving
+   thread (the arguments are copied onto it) goes into a block of this process, which is the receiver's, as for the
+   window procedure in co_IntCallWindowProc; the hook gets its address (lParamSize -2). The block is tied to the
+   callback memory Argument. FALSE: no block, the hook is not called */
+static BOOL
+IntCbHookBlock(PVOID Argument, PVOID Source, SIZE_T Size, PVOID *Block)
+{
+   SIZE_T BlockSize = Size;
+   BOOL Copied = TRUE;
+
+   *Block = NULL;
+   /* A 32-bit process gets the address as a 32-bit value: the block lies below 2 GB there */
+   if (!NT_SUCCESS(ZwAllocateVirtualMemory(NtCurrentProcess(), Block, Win32kUserViewZeroBits(PsGetCurrentProcess()),
+                                           &BlockSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)))
+   {
+      *Block = NULL;
+      return FALSE;
+   }
+   /* freed with the callback memory if the thread ends inside the callback */
+   IntCbSetUserBlock(Argument, *Block);
+   /* the process can change its own memory: a fault here is a hook that is not called */
+   _SEH2_TRY
+   {
+      RtlCopyMemory(*Block, Source, Size);
+   }
+   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   {
+      Copied = FALSE;
+   }
+   _SEH2_END;
+   if (!Copied)
+      IntCbFreeUserBlock(Argument, Block);
+   return Copied;
+}
+
 LRESULT APIENTRY
 co_IntCallHookProc(INT HookId,
                    INT Code,
@@ -887,6 +922,8 @@ co_IntCallHookProc(INT HookId,
    PMSG pMsg = NULL;
    BOOL Hit = FALSE;
    UINT lParamSize = 0;
+   UINT BlockSize = 0;
+   PVOID Block = NULL;
    CWPSTRUCT* pCWP = NULL;
    CWPRETSTRUCT* pCWPR = NULL;
    PDEBUGHOOKINFO pDebug = NULL;
@@ -971,6 +1008,12 @@ co_IntCallHookProc(INT HookId,
          }
          else
              lParamSize = lParamMemorySize(pCWP->message, pCWP->wParam, pCWP->lParam);
+         /* too large for the stack: in a block (IntCbHookBlock) */
+         if (lParamSize > CB_MAX_STACK_LPARAM)
+         {
+             BlockSize = lParamSize;
+             lParamSize = 0;
+         }
          ArgumentLength += lParamSize;
          break;
       }
@@ -984,6 +1027,11 @@ co_IntCallHookProc(INT HookId,
          }
          else
              lParamSize = lParamMemorySize(pCWPR->message, pCWPR->wParam, pCWPR->lParam);
+         if (lParamSize > CB_MAX_STACK_LPARAM)
+         {
+             BlockSize = lParamSize;
+             lParamSize = 0;
+         }
          ArgumentLength += lParamSize;
          break;
       }
@@ -1024,7 +1072,7 @@ co_IntCallHookProc(INT HookId,
    Common->Mod = Mod;
    Common->offPfn = offPfn;
    Common->Ansi = Ansi;
-   Common->lParamSize = lParamSize;
+   Common->lParamSize = BlockSize ? (UINT)-2 : lParamSize;
    if (ModuleName->Buffer && ModuleName->Length)
    {
       /* Defense in depth: never copy more than the fixed array can hold,
@@ -1101,6 +1149,12 @@ co_IntCallHookProc(INT HookId,
              if (Hit)
                 goto Fault_Exit;
          }
+         else if (BlockSize)
+         {
+             if (!IntCbHookBlock(Argument, (PVOID)pCWP->lParam, BlockSize, &Block))
+                goto Fault_Exit;
+             pcwps->cwps.lParam = (LPARAM)Block;
+         }
       }
          break;
       case WH_CALLWNDPROCRET:
@@ -1120,6 +1174,12 @@ co_IntCallHookProc(INT HookId,
              _SEH2_END;
              if (Hit)
                 goto Fault_Exit;
+         }
+         else if (BlockSize)
+         {
+             if (!IntCbHookBlock(Argument, (PVOID)pCWPR->lParam, BlockSize, &Block))
+                goto Fault_Exit;
+             pcwprs->cwprs.lParam = (LPARAM)Block;
          }
       }
          break;
@@ -1245,6 +1305,8 @@ Fault_Exit:
    {
       ERR("Exception CallHookProc HookId %d Code %d\n",HookId,Code);
    }
+   /* nothing of the block goes back: the hook's message buffer is a copy */
+   if (Block) IntCbFreeUserBlock(Argument, &Block);
    if (Argument) IntCbFreeMemory(Argument);
 
    return Result;
