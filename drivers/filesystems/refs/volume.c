@@ -215,8 +215,18 @@ static NTSTATUS Mount(PIO_STACK_LOCATION Stack)
     _SEH2_END;
     if (!NT_SUCCESS(Status))
         goto Fail;
-    if (refs_volume_label(Volume->Core, (u8 *)Label, &Units))
+    /*
+     * No label row (-ENOENT) or a version without one (-EOPNOTSUPP) is an empty label.  Both copies of the label table
+     * damaged is reported on the debug port and also mounts with an empty label: the label is the one thing on the
+     * volume that no read depends on, and every file read still meets its own errors.
+     */
+    Error = refs_volume_label(Volume->Core, (u8 *)Label, &Units);
+    if (Error)
+    {
+        if (Error != -ENOENT && Error != -EOPNOTSUPP)
+            DbgPrint("ReFS: volume label unreadable (%d), mounted without it\n", Error);
         Units = 0;
+    }
     Vpb->VolumeLabelLength = min(Units * sizeof(WCHAR), sizeof(Vpb->VolumeLabel));
     RtlCopyMemory(Vpb->VolumeLabel, Label, Vpb->VolumeLabelLength);
     Vpb->SerialNumber = (ULONG)Volume->Core->vbr.serial;

@@ -2,6 +2,7 @@
  * Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 #include "backend.h"
+#include "status.h"
 
 /*
  * The core's memory and the front end's buffers are paged: the core runs only at PASSIVE_LEVEL or APC_LEVEL (requests and
@@ -47,19 +48,7 @@ void refs_log_ratelimited(enum refs_log_level Level, const char *Format, ...) {}
 
 NTSTATUS RefsStatus(int Error)
 {
-    switch (Error)
-    {
-        case 0: return STATUS_SUCCESS;
-        case -ENOMEM: return STATUS_INSUFFICIENT_RESOURCES;
-        case -ENOENT: return STATUS_OBJECT_NAME_NOT_FOUND;
-        case -ENOTDIR: return STATUS_NOT_A_DIRECTORY;
-        case -EISDIR: return STATUS_FILE_IS_A_DIRECTORY;
-        case -ENAMETOOLONG: return STATUS_NAME_TOO_LONG;
-        case -EOPNOTSUPP: return STATUS_NOT_SUPPORTED;
-        case -EACCES: return STATUS_ACCESS_DENIED;
-        case -EIO: case -EBADMSG: return STATUS_IO_DEVICE_ERROR;
-        default: return STATUS_FILE_CORRUPT_ERROR;
-    }
+    return RefsErrnoStatus(Error);
 }
 
 typedef struct

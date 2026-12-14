@@ -128,7 +128,12 @@ static NTSTATUS Enumerate(REFS_FILE *File, PIRP Irp, PIO_STACK_LOCATION Stack, E
     if (Stack->Flags & SL_INDEX_SPECIFIED)
         Handle->Index = Stack->Parameters.QueryDirectory.FileIndex;
     Error = refs_ns_list(Enum->Volume->Namespace, File->Entry.dir_id, REFS_NS_INFO, Emit, Enum);
-    if (Error)
+    /*
+     * An error of the core (a damaged directory page, a record that does not parse) fails the query.  Rows already placed
+     * in the buffer by this call are returned first: the handle's index is past them, so the next query starts at the
+     * entry that failed, meets the same error with no row before it and fails with it.
+     */
+    if (Error && !Enum->Used)
         return RefsStatus(Error);
     Handle->Started = TRUE;
     Irp->IoStatus.Information = Enum->Used;
