@@ -91,6 +91,10 @@ C_ASSERT(sizeof(HELPINFO32) == 28);
 #endif
 typedef struct { ULONG hmenuIn, hmenuNext, hwndNext; } MDINEXTMENU32;
 C_ASSERT(sizeof(MDINEXTMENU32) == 12);
+#include <pshpack4.h>
+typedef struct { DWORD flags, recipients; ULONG hDesk, hWnd; LUID luid; } BROADCASTPARM32;
+#include <poppack.h>
+C_ASSERT(sizeof(BROADCASTPARM32) == 24);
 /* DDEPOSTGET_CALLBACK_ARGUMENTS of a 32-bit user32: the buffer follows the header */
 typedef struct { INT Type; MSG32 Msg; INT size; ULONG pvData; BYTE buffer[1]; } DDEPOSTGET32;
 C_ASSERT(FIELD_OFFSET(DDEPOSTGET32, buffer) == 40);

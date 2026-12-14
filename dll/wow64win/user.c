@@ -208,6 +208,7 @@ static ULONG_PTR MessageCall(ULONG *a)
     } Buffer;
     DOSENDMESSAGE Timeout;
     CALL_BACK_INFO Callback;
+    BROADCASTPARM Broadcast;
     ULONG_PTR ResultInfo = a[4] ? (ULONG_PTR)&Result : 0;
     COPYDATASTRUCT *Copy = NULL;
     /* WM_NOTIFY is an application-defined record beginning with NMHDR.
@@ -275,6 +276,16 @@ static ULONG_PTR MessageCall(ULONG *a)
         ProbeOutput(a[4],3*sizeof(ULONG));
         Timeout.uFlags = ((ULONG *)P(4))[0]; Timeout.uTimeout = ((ULONG *)P(4))[1]; Timeout.Result = 0;
         ResultInfo = (ULONG_PTR)&Timeout; break;
+    case FNID_BROADCASTSYSTEMMESSAGE:
+    {
+        /* the guest's BROADCASTPARM: win32k reads it and writes hDesk / hWnd of a denying window back */
+        const BROADCASTPARM32 *From = P(4);
+        if (!a[4]) return FALSE;
+        ProbeOutput(a[4], sizeof(BROADCASTPARM32));
+        Broadcast.flags = From->flags; Broadcast.recipients = From->recipients;
+        Broadcast.hDesk = H32(From->hDesk); Broadcast.hWnd = H32(From->hWnd); Broadcast.luid = From->luid;
+        ResultInfo = (ULONG_PTR)&Broadcast; break;
+    }
     default:
         RtlSetLastWin32Error(ERROR_CALL_NOT_IMPLEMENTED); return FALSE;
     }
@@ -428,6 +439,11 @@ static ULONG_PTR MessageCall(ULONG *a)
     {
         if (a[5] == FNID_SENDMESSAGEFF || a[5] == FNID_SENDMESSAGEWTOOPTION)
             ((ULONG *)P(4))[2] = Timeout.Result;
+        else if (a[5] == FNID_BROADCASTSYSTEMMESSAGE)
+        {
+            BROADCASTPARM32 *To = P(4);
+            To->hDesk = HandleToUlong(Broadcast.hDesk); To->hWnd = HandleToUlong(Broadcast.hWnd);
+        }
         else if (a[5] != FNID_SENDMESSAGECALLBACK) *(ULONG *)P(4) = Result;
     }
     return Ret;
