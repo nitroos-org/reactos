@@ -41,6 +41,10 @@ typedef struct _USER_SENT_MESSAGE
   ULONG_PTR CompletionCallbackContext;
   INT HookMessage;
   BOOL HasPackedLParam;
+  /* lParam is the kernel buffer of a control message of the sender for a window of another process
+     (USER_MSG_MARSHAL): its size, and whether the receiver's results go back into it */
+  SIZE_T MarshalSize;
+  BOOL MarshalWrite;
   KEVENT CompletionEvent;
 } USER_SENT_MESSAGE, *PUSER_SENT_MESSAGE;
 
@@ -329,6 +333,22 @@ UserRefreshPointerShape(PCURICON_OBJECT Cursor);
 DWORD APIENTRY IntGetQueueStatus(DWORD);
 
 UINT lParamMemorySize(UINT Msg, WPARAM wParam, LPARAM lParam);
+
+/* A control message (edit, list box, combo box, scroll bar) whose wParam / lParam point to memory, sent to a window
+   of another process, goes with a kernel copy of that memory (message.c). The sending thread, and then the
+   receiving thread with a copy of its own, records the buffer here while the message is on its way: the window
+   procedure and the hooks get Size bytes of it, and with Write what they leave in it goes back to the sender. */
+typedef struct _USER_MSG_MARSHAL
+{
+    struct _USER_MSG_MARSHAL *pPrevious;
+    UINT Msg;
+    LPARAM lParam;
+    SIZE_T Size;
+    BOOL Write;
+} USER_MSG_MARSHAL, *PUSER_MSG_MARSHAL;
+
+/* The size of the marshalled buffer lParam of Msg on this thread, 0 when lParam is not one */
+SIZE_T FASTCALL IntMsgMarshalSize(UINT Msg, LPARAM lParam, PBOOL pWrite);
 
 BOOL APIENTRY
 co_IntGetPeekMessage( PMSG pMsg,

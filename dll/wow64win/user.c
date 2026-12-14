@@ -372,6 +372,12 @@ static ULONG_PTR MessageCall(ULONG *a)
     case LB_SELECTSTRING: case LB_GETTEXT: case LB_GETITEMRECT:
     case CB_ADDSTRING: case CB_INSERTSTRING: case CB_FINDSTRING: case CB_FINDSTRINGEXACT:
     case CB_SELECTSTRING: case CB_GETLBTEXT: case CB_GETDROPPEDCONTROLRECT: case WM_ASKCBFORMATNAME:
+    /* The other messages whose lParam is a buffer with the same layout for both (win32k copies it for a window
+     * of another process): an address above 2 GB is not a negative number */
+    case EM_GETSEL: case EM_SETTABSTOPS: case SBM_GETRANGE: case SBM_SETSCROLLINFO: case SBM_GETSCROLLINFO:
+    case SBM_GETSCROLLBARINFO: case CB_GETEDITSEL: case CB_DIR: case LB_DIR: case LB_ADDFILE: case LB_GETSELITEMS:
+    case LB_SETTABSTOPS: case WM_DEVMODECHANGE: case WM_MDIGETACTIVE: case WM_GETTITLEBARINFOEX:
+    case 0x02E0 /* WM_DPICHANGED */: case 0x02E4 /* WM_GETDPISCALEDSIZE */:
     /* WM_COPYGLOBALDATA: wParam bytes at lParam in the guest, which win32k copies (READ); the receiver's
      * user32 turns the copy into a new global block */
     case WM_COPYGLOBALDATA:

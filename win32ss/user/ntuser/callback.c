@@ -512,8 +512,20 @@ co_IntCallWindowProc(WNDPROC Proc,
       switch (Message)
       {
           default:
+          {
+            BOOL Write = FALSE;
+
+            /* A control message from another process: its kernel copy takes what the window procedure wrote */
+            if (IntMsgMarshalSize(Message, lParam, &Write) == (SIZE_T)lParamBufferSize && Write)
+            {
+               RtlMoveMemory((PVOID) lParam,
+                             (PVOID) ((char *) Arguments + sizeof(WINDOWPROC_CALLBACK_ARGUMENTS)),
+                             lParamBufferSize);
+               break;
+            }
             TRACE("Don't copy lParam, Message %u Size %d lParam %d!\n", Message, lParamBufferSize, lParam);
             break;
+          }
           // Write back to user/kernel space. Also see g_MsgMemory.
           case WM_CREATE:
           case WM_GETMINMAXINFO:

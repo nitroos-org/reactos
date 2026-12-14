@@ -1185,11 +1185,24 @@ co_MsqDispatchOneSentMessage(
       LPARAM lParamCopy = 0;
       USER_HELD_POOL_ENTRY HeldCopy;
       BOOL bHaveCopy = TRUE;
+      USER_MSG_MARSHAL Marshal;
 
       /* The sender can be gone when the procedure returns (it ended, or its timeout expired): the window
          procedure writes to a copy, which goes back only to a sender that still waits */
-      if (Message->ptiSender && Message->ptiSender != pti && !Message->HasPackedLParam &&
-          !(Message->flags & SMF_RECEIVERFREE))
+      if (Message->MarshalSize)
+      {
+         /* A control message from another process: always a copy of this thread's own, which the window
+            procedure and the hooks see in full (USER_MSG_MARSHAL below). The sender's buffer lives only while
+            the sender waits. */
+         if (!(Message->flags & SMF_RECEIVERFREE))
+            lParamCopy = (LPARAM)ExAllocatePoolWithTag(PagedPool, Message->MarshalSize, TAG_MSG);
+         if (lParamCopy)
+            RtlCopyMemory((PVOID)lParamCopy, (PVOID)Message->Msg.lParam, Message->MarshalSize);
+         else
+            bHaveCopy = FALSE;
+      }
+      else if (Message->ptiSender && Message->ptiSender != pti && !Message->HasPackedLParam &&
+               !(Message->flags & SMF_RECEIVERFREE))
       {
          bHaveCopy = IntCopySentMessageLParam(Message->Msg.message, Message->Msg.wParam, Message->Msg.lParam,
                                               &lParamCopy);
@@ -1207,6 +1220,17 @@ co_MsqDispatchOneSentMessage(
          ERR("No copy of the lParam of message 0x%x from another thread: not delivered\n", Message->Msg.message);
          Result = 0;
       }
+      else if (Message->MarshalSize)
+      {
+         Marshal.pPrevious = pti->pMsgMarshal;
+         Marshal.Msg = Message->Msg.message;
+         Marshal.lParam = lParamCopy;
+         Marshal.Size = Message->MarshalSize;
+         Marshal.Write = Message->MarshalWrite;
+         pti->pMsgMarshal = &Marshal;
+         Result = co_IntSendMessage(Message->Msg.hwnd, Message->Msg.message, Message->Msg.wParam, lParamCopy);
+         pti->pMsgMarshal = Marshal.pPrevious;
+      }
       else
       {
          Result = co_IntSendMessage( Message->Msg.hwnd,
@@ -1215,7 +1239,14 @@ co_MsqDispatchOneSentMessage(
                                      lParamCopy ? lParamCopy : Message->Msg.lParam);
       }
 
-      if (lParamCopy)
+      if (lParamCopy && Message->MarshalSize)
+      {
+         /* The sender's buffer is there while the sender waits: the sender copies it out to its caller */
+         if (Message->MarshalWrite && !(Message->flags & (SMF_SENDERDIED | SMF_RECEIVERFREE)))
+            RtlCopyMemory((PVOID)Message->Msg.lParam, (PVOID)lParamCopy, Message->MarshalSize);
+         UserFreePoolCo(&HeldCopy);
+      }
+      else if (lParamCopy)
       {
          IntReturnSentMessageLParam(Message->Msg.message, Message->Msg.wParam, Message->Msg.lParam, lParamCopy,
                                     !(Message->flags & (SMF_SENDERDIED | SMF_RECEIVERFREE)));
@@ -1546,6 +1577,9 @@ co_MsqSendMessage(PTHREADINFO ptirec,
    Message->ptiSender = pti;
    Message->HookMessage = HookMessage;
    Message->QS_Flags = QS_SENDMESSAGE;
+   /* A control message with a kernel copy of the sender's memory (another process): the receiver copies it */
+   if (HookMessage == MSQ_NORMAL)
+      Message->MarshalSize = IntMsgMarshalSize(Msg, lParam, &Message->MarshalWrite);
 
    SaveMsg = pti->pusmSent;
    pti->pusmSent = Message;

@@ -60,6 +60,12 @@ IntCleanupMessageImpl(VOID)
 
 #define SET(msg) (1 << ((msg) & 31))
 
+/* Not in our headers */
+#define MSG_WM_DPICHANGED       0x02E0
+#define MSG_WM_GETDPISCALEDSIZE 0x02E4
+/* TITLEBARINFOEX: cbSize, rcTitleBar, rgstate[6], rgrect[6] (the same on 32-bit and 64-bit) */
+#define MSG_TITLEBARINFOEX_SIZE (sizeof(DWORD) + sizeof(RECT) + 6 * sizeof(DWORD) + 6 * sizeof(RECT))
+
 static const unsigned int message_pointer_flags[] =
 {
     /* 0x00 - 0x1f */
@@ -83,13 +89,13 @@ static const unsigned int message_pointer_flags[] =
     /* 0x100 - 0x11f */
     0,
     /* 0x120 - 0x13f */
-    0,
+    SET(WM_MENUGETOBJECT),
     /* 0x140 - 0x15f */
     SET(CB_GETEDITSEL) | SET(CB_ADDSTRING) | SET(CB_DIR) | SET(CB_GETLBTEXT) |
     SET(CB_INSERTSTRING) | SET(CB_FINDSTRING) | SET(CB_SELECTSTRING) |
     SET(CB_GETDROPPEDCONTROLRECT) | SET(CB_FINDSTRINGEXACT),
     /* 0x160 - 0x17f */
-    0,
+    SET(CB_GETCOMBOBOXINFO),
     /* 0x180 - 0x19f */
     SET(LB_ADDSTRING) | SET(LB_INSERTSTRING) | SET(LB_GETTEXT) | SET(LB_SELECTSTRING) |
     SET(LB_DIR) | SET(LB_FINDSTRING) |
@@ -116,9 +122,11 @@ static const unsigned int message_pointer_flags[] =
     /* 0x2c0 - 0x2df */
     0,
     /* 0x2e0 - 0x2ff */
-    0,
+    SET(MSG_WM_DPICHANGED) | SET(MSG_WM_GETDPISCALEDSIZE),
     /* 0x300 - 0x31f */
-    SET(WM_ASKCBFORMATNAME)
+    SET(WM_ASKCBFORMATNAME),
+    /* 0x320 - 0x33f */
+    SET(WM_GETTITLEBARINFOEX)
 };
 
 #ifndef SMTO_ERRORONEXIT
@@ -308,8 +316,23 @@ MsgMemorySize(PMSGMEMORY MsgMemoryEntry, WPARAM wParam, LPARAM lParam)
 UINT lParamMemorySize(UINT Msg, WPARAM wParam, LPARAM lParam)
 {
     PMSGMEMORY MsgMemoryEntry = FindMsgMemory(Msg);
-    if(MsgMemoryEntry == NULL) return 0;
+    /* (a control message from another process: the hooks get the copy too) */
+    if(MsgMemoryEntry == NULL) return (UINT)IntMsgMarshalSize(Msg, lParam, NULL);
     return MsgMemorySize(MsgMemoryEntry, wParam, lParam);
+}
+
+SIZE_T FASTCALL
+IntMsgMarshalSize(UINT Msg, LPARAM lParam, PBOOL pWrite)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PUSER_MSG_MARSHAL Marshal = pti ? pti->pMsgMarshal : NULL;
+
+    /* Only the buffer itself: a value a caller passes is never taken for it */
+    if (!Marshal || !lParam || Marshal->Msg != Msg || Marshal->lParam != lParam)
+        return 0;
+    if (pWrite)
+        *pWrite = Marshal->Write;
+    return Marshal->Size;
 }
 
 static NTSTATUS
@@ -2157,7 +2180,9 @@ co_IntSendMessageTimeoutSingle( HWND hWnd,
         MsgMemoryEntry = FindMsgMemory(Msg);
         if (NULL == MsgMemoryEntry)
         {
-           lParamBufferSize = -1;
+           /* A control message from another process: the window procedure gets the whole copy */
+           lParamBufferSize = (INT)IntMsgMarshalSize(Msg, lParam, NULL);
+           if (!lParamBufferSize) lParamBufferSize = -1;
         }
         else
         {
@@ -2568,6 +2593,400 @@ co_IntPostOrSendMessage( HWND hWnd,
 }
 #endif
 
+/* Messages whose wParam or lParam points to memory, besides those of g_MsgMemory: the standard controls (edit, list
+   box, combo box, scroll bar) and a few WM_* messages. Sent within one process the pointer goes on as it is (one
+   address space). Sent to a window of another process (SendMessage, SendMessageTimeout) the memory goes as a kernel
+   copy (co_IntSendMarshalledMessage): read from the sender, handed to the receiver as its buffer, and what the
+   window procedure writes goes back to the sender, bounded by the sender's buffer, while the sender still waits.
+   Only records with the same layout on 32-bit and 64-bit are marshalled; the others (MMK_REFUSE) are refused
+   across processes when the pointer is not NULL (the receiver could not use the sender's address anyway).
+   The results of a failure were measured on Windows 10 22H2: an unreadable or unwritable buffer fails the message
+   with 0 and the last error unchanged, LB_GETTEXT / CB_GETLBTEXT / LB_GETSELITEMS with LB_ERR, and the two-pointer
+   messages with 0 and ERROR_NOACCESS. */
+#define MMK_FIXED    0   /* Size bytes */
+#define MMK_STRING   1   /* in: a string and its terminator */
+#define MMK_LBSTRING 2   /* in: a string if the list box / combo box has strings, else item data (a value) */
+#define MMK_INTS     3   /* wParam INTs */
+#define MMK_WCHARS   4   /* wParam characters */
+#define MMK_GETLINE  5   /* EM_GETLINE: as many characters as the first WORD of the buffer says */
+#define MMK_ITEMTEXT 6   /* LB_GETTEXT / CB_GETLBTEXT: the length is asked of the receiver first */
+#define MMK_TWO      7   /* EM_GETSEL / SBM_GETRANGE / CB_GETEDITSEL: a DWORD at wParam and one at lParam */
+#define MMK_REFUSE   8   /* a record whose layout differs between 32-bit and 64-bit, or a code address */
+
+#define MMF_LBERR    0x10 /* a failure gives LB_ERR (CB_ERR) */
+
+/* LB_GETTEXT / CB_GETLBTEXT: the longest item text that is copied, in characters (with its terminator) */
+#define MMS_MAX_ITEMTEXT 0x8000
+
+typedef struct _MSG_MARSHAL_ENTRY
+{
+    UINT Message;
+    UCHAR Kind;
+    UCHAR Flags;    /* MMS_FLAG_READ / MMS_FLAG_WRITE, MMF_LBERR */
+    USHORT Size;    /* MMK_FIXED */
+} MSG_MARSHAL_ENTRY, *PMSG_MARSHAL_ENTRY;
+
+static const MSG_MARSHAL_ENTRY g_MsgMarshal[] =
+{
+    { WM_DEVMODECHANGE, MMK_STRING, MMS_FLAG_READ, 0 },
+    { WM_DELETEITEM, MMK_REFUSE, 0, 0 },
+    { WM_COMPAREITEM, MMK_REFUSE, 0, 0 },
+    { WM_GETDLGCODE, MMK_REFUSE, 0, 0 },
+    { EM_GETSEL, MMK_TWO, MMS_FLAG_READWRITE, 0 },
+    { EM_GETRECT, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(RECT) },
+    { EM_SETRECT, MMK_FIXED, MMS_FLAG_READ, sizeof(RECT) },
+    { EM_SETRECTNP, MMK_FIXED, MMS_FLAG_READ, sizeof(RECT) },
+    { EM_REPLACESEL, MMK_STRING, MMS_FLAG_READ, 0 },
+    { EM_GETLINE, MMK_GETLINE, MMS_FLAG_READWRITE, 0 },
+    { EM_SETTABSTOPS, MMK_INTS, MMS_FLAG_READ, 0 },
+    /* A code address of the sender's process is never one the receiver can call */
+    { EM_SETWORDBREAKPROC, MMK_REFUSE, 0, 0 },
+    { SBM_GETRANGE, MMK_TWO, MMS_FLAG_READWRITE, 0 },
+    { SBM_SETSCROLLINFO, MMK_FIXED, MMS_FLAG_READ, sizeof(SCROLLINFO) },
+    { SBM_GETSCROLLINFO, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(SCROLLINFO) },
+    { SBM_GETSCROLLBARINFO, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(SCROLLBARINFO) },
+    { WM_MENUGETOBJECT, MMK_REFUSE, 0, 0 },
+    { CB_GETEDITSEL, MMK_TWO, MMS_FLAG_READWRITE, 0 },
+    { CB_ADDSTRING, MMK_LBSTRING, MMS_FLAG_READ, 0 },
+    { CB_DIR, MMK_STRING, MMS_FLAG_READ, 0 },
+    { CB_GETLBTEXT, MMK_ITEMTEXT, MMS_FLAG_WRITE | MMF_LBERR, 0 },
+    { CB_INSERTSTRING, MMK_LBSTRING, MMS_FLAG_READ, 0 },
+    { CB_FINDSTRING, MMK_LBSTRING, MMS_FLAG_READ, 0 },
+    { CB_SELECTSTRING, MMK_LBSTRING, MMS_FLAG_READ, 0 },
+    { CB_GETDROPPEDCONTROLRECT, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(RECT) },
+    { CB_FINDSTRINGEXACT, MMK_LBSTRING, MMS_FLAG_READ, 0 },
+    { CB_GETCOMBOBOXINFO, MMK_REFUSE, 0, 0 },
+    { LB_ADDSTRING, MMK_LBSTRING, MMS_FLAG_READ, 0 },
+    { LB_INSERTSTRING, MMK_LBSTRING, MMS_FLAG_READ, 0 },
+    { LB_GETTEXT, MMK_ITEMTEXT, MMS_FLAG_WRITE | MMF_LBERR, 0 },
+    { LB_SELECTSTRING, MMK_LBSTRING, MMS_FLAG_READ, 0 },
+    { LB_DIR, MMK_STRING, MMS_FLAG_READ, 0 },
+    { LB_FINDSTRING, MMK_LBSTRING, MMS_FLAG_READ, 0 },
+    { LB_GETSELITEMS, MMK_INTS, MMS_FLAG_WRITE | MMF_LBERR, 0 },
+    { LB_SETTABSTOPS, MMK_INTS, MMS_FLAG_READ, 0 },
+    { LB_ADDFILE, MMK_STRING, MMS_FLAG_READ, 0 },
+    { LB_GETITEMRECT, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(RECT) },
+    { LB_FINDSTRINGEXACT, MMK_LBSTRING, MMS_FLAG_READ, 0 },
+    { WM_MDICREATE, MMK_REFUSE, 0, 0 },
+    { WM_MDIGETACTIVE, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(BOOL) },
+    { WM_DROPOBJECT, MMK_REFUSE, 0, 0 },
+    { WM_QUERYDROPOBJECT, MMK_REFUSE, 0, 0 },
+    { WM_BEGINDRAG, MMK_REFUSE, 0, 0 },
+    { WM_DRAGLOOP, MMK_REFUSE, 0, 0 },
+    { WM_DRAGSELECT, MMK_REFUSE, 0, 0 },
+    { WM_DRAGMOVE, MMK_REFUSE, 0, 0 },
+    { MSG_WM_DPICHANGED, MMK_FIXED, MMS_FLAG_READ, sizeof(RECT) },
+    { MSG_WM_GETDPISCALEDSIZE, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(SIZE) },
+    { WM_ASKCBFORMATNAME, MMK_WCHARS, MMS_FLAG_READWRITE, 0 },
+    { WM_GETTITLEBARINFOEX, MMK_FIXED, MMS_FLAG_READWRITE, MSG_TITLEBARINFOEX_SIZE },
+};
+
+static const MSG_MARSHAL_ENTRY *
+IntFindMsgMarshal(UINT Msg)
+{
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(g_MsgMarshal); i++)
+    {
+        if (g_MsgMarshal[i].Message == Msg)
+            return &g_MsgMarshal[i];
+    }
+    return NULL;
+}
+
+/* TRUE when the message carries memory to marshal: a pointer that is not NULL (a list box / combo box without
+   strings takes item data, a value, in the string messages) */
+static BOOL
+IntMsgMarshalHasPointer(const MSG_MARSHAL_ENTRY *Entry, PWND Window, WPARAM wParam, LPARAM lParam)
+{
+    switch (Entry->Kind)
+    {
+    case MMK_TWO:
+        return wParam || lParam;
+    case MMK_LBSTRING:
+        if (!lParam)
+            return FALSE;
+        if (!Window)
+            return TRUE;
+        if (Entry->Message >= CB_GETEDITSEL && Entry->Message <= CB_MSGMAX)
+            return !(Window->style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) || (Window->style & CBS_HASSTRINGS);
+        return !(Window->style & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE)) || (Window->style & LBS_HASSTRINGS);
+    default:
+        return lParam != 0;
+    }
+}
+
+/* A message of g_MsgMarshal with memory, from the caller of NtUserMessageCall to a window of another process, or a
+   broadcast of one whose memory is only read. lParam / wParam are the caller's addresses. */
+static LRESULT FASTCALL
+co_IntSendMarshalledMessage(HWND hWnd,
+                            const MSG_MARSHAL_ENTRY *Entry,
+                            UINT Msg,
+                            WPARAM wParam,
+                            LPARAM lParam,
+                            PDOSENDMESSAGE dsm)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    LRESULT Failed = (Entry->Flags & MMF_LBERR) ? LB_ERR : 0;
+    PVOID User = (PVOID)lParam;
+    PVOID Buffer = NULL;
+    SIZE_T Size = 0, Back = 0;
+    ULONG_PTR Result = 0, Length = 0;
+    WORD Capacity = 0;
+    BOOL Sent = FALSE, Write = !!(Entry->Flags & MMS_FLAG_WRITE);
+    NTSTATUS Status = STATUS_SUCCESS;
+    USER_HELD_POOL_ENTRY Held;
+    USER_MSG_MARSHAL Marshal;
+    PMSG_TWO_DWORDS Two;
+
+    if (Entry->Kind == MMK_REFUSE)
+    {
+        /* As Windows does with the records it does not carry across processes (WM_NOTIFY, WM_CREATE) */
+        TRACE("Message 0x%x with a record refused for a window of another process\n", Msg);
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        goto Fail;
+    }
+
+    if (Entry->Kind == MMK_ITEMTEXT)
+    {
+        /* The receiver says how long the text is (LB_ERR: no such item, nothing is copied) */
+        UINT LengthMsg = (Msg == LB_GETTEXT) ? LB_GETTEXTLEN : CB_GETLBTEXTLEN;
+
+        if (!co_IntSendMessageTimeout(hWnd, LengthMsg, wParam, 0, dsm ? dsm->uFlags : SMTO_NORMAL,
+                                      dsm ? dsm->uTimeout : 0, &Length))
+        {
+            goto Fail;
+        }
+        if ((LRESULT)Length < 0)
+        {
+            Result = Length;
+            Sent = TRUE;
+            goto Done;
+        }
+        if (Length >= MMS_MAX_ITEMTEXT)
+            goto Fail;
+        Size = (Length + 1) * sizeof(WCHAR);
+    }
+
+    _SEH2_TRY
+    {
+        switch (Entry->Kind)
+        {
+        case MMK_FIXED:
+            Size = Entry->Size;
+            ProbeForRead(User, Size, 1);
+            if (Write)
+                ProbeForWrite(User, Size, 1);
+            break;
+        case MMK_STRING:
+        case MMK_LBSTRING:
+            Size = IntUserStringSize(User);
+            if (!Size)
+                Status = STATUS_INVALID_BUFFER_SIZE;
+            break;
+        case MMK_INTS:
+        case MMK_WCHARS:
+        {
+            SIZE_T Unit = (Entry->Kind == MMK_INTS) ? sizeof(INT) : sizeof(WCHAR);
+            if (wParam > MMS_MAX_COPY / Unit)
+            {
+                Status = STATUS_INVALID_BUFFER_SIZE;
+                break;
+            }
+            Size = wParam * Unit;
+            if (Entry->Flags & MMS_FLAG_READ)
+                ProbeForRead(User, Size, 1);
+            if (Write)
+                ProbeForWrite(User, Size, 1);
+            break;
+        }
+        case MMK_GETLINE:
+            ProbeForRead(User, sizeof(WORD), 1);
+            Capacity = *(PWORD)User;
+            Size = max(Capacity, 1) * sizeof(WCHAR);
+            ProbeForWrite(User, Size, 1);
+            break;
+        case MMK_ITEMTEXT:
+            ProbeForWrite(User, Size, 1);
+            break;
+        case MMK_TWO:
+            Size = sizeof(MSG_TWO_DWORDS);
+            if (wParam)
+                ProbeForWrite((PVOID)wParam, sizeof(DWORD), 1);
+            if (lParam)
+                ProbeForWrite(User, sizeof(DWORD), 1);
+            break;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (NT_SUCCESS(Status) && !Size && (Entry->Kind == MMK_INTS || Entry->Kind == MMK_WCHARS))
+    {
+        /* A count of 0 (EM_SETTABSTOPS with the default tab stops): nothing to carry */
+        Sent = co_IntSendMessageTimeout(hWnd, Msg, wParam, 0, dsm ? dsm->uFlags : SMTO_NORMAL,
+                                        dsm ? dsm->uTimeout : 0, &Result);
+        goto Done;
+    }
+    if (!NT_SUCCESS(Status) || !Size)
+    {
+        TRACE("Message 0x%x for a window of another process not sent: its buffer cannot be copied (0x%lx)\n",
+              Msg, Status);
+        if (Entry->Kind == MMK_TWO)
+            EngSetLastError(ERROR_NOACCESS);
+        goto Fail;
+    }
+
+    /* (zeroed: a buffer the receiver only fills goes back only as far as its result says) */
+    Buffer = ExAllocatePoolZero(PagedPool, Size, TAG_MSG);
+    if (!Buffer)
+    {
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        goto Fail;
+    }
+    /* Held across the send: the thread can end while it waits */
+    UserHoldPoolCo(Buffer, TAG_MSG, &Held);
+
+    _SEH2_TRY
+    {
+        switch (Entry->Kind)
+        {
+        case MMK_TWO:
+            Two = Buffer;
+            if (wParam)
+            {
+                Two->First = *(PDWORD)wParam;
+                Two->Present |= MSG_TWO_FIRST;
+            }
+            if (lParam)
+            {
+                Two->Second = *(PDWORD)User;
+                Two->Present |= MSG_TWO_SECOND;
+            }
+            break;
+        case MMK_ITEMTEXT:
+            break;
+        case MMK_INTS:
+            if (Entry->Flags & MMS_FLAG_READ)
+                RtlCopyMemory(Buffer, User, Size);
+            break;
+        default:
+            RtlCopyMemory(Buffer, User, Size);
+            break;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+    {
+        if (Entry->Kind == MMK_TWO)
+            EngSetLastError(ERROR_NOACCESS);
+        UserFreePoolCo(&Held);
+        goto Fail;
+    }
+
+    /* What the caller can change under us is set again in the copy */
+    if (Entry->Kind == MMK_STRING || Entry->Kind == MMK_LBSTRING)
+        ((PWCHAR)Buffer)[Size / sizeof(WCHAR) - 1] = UNICODE_NULL;
+    else if (Entry->Kind == MMK_GETLINE)
+        *(PWORD)Buffer = Capacity;
+
+    Marshal.pPrevious = pti->pMsgMarshal;
+    Marshal.Msg = Msg;
+    Marshal.lParam = (LPARAM)Buffer;
+    Marshal.Size = Size;
+    Marshal.Write = Write;
+    pti->pMsgMarshal = &Marshal;
+    /* The two-pointer messages: the receiver's user32 points wParam and lParam into the record */
+    Sent = co_IntSendMessageTimeout(hWnd, Msg, (Entry->Kind == MMK_TWO) ? 0 : wParam, (LPARAM)Buffer,
+                                    dsm ? dsm->uFlags : SMTO_NORMAL, dsm ? dsm->uTimeout : 0, &Result);
+    pti->pMsgMarshal = Marshal.pPrevious;
+
+    /* Back to the caller: what the window procedure wrote, never more than the caller's buffer */
+    if (Sent && Write)
+    {
+        switch (Entry->Kind)
+        {
+        case MMK_INTS:
+            /* the whole buffer, zero after the items the receiver wrote (measured on Windows: LB_GETSELITEMS
+               of 8 with 3 selected changes all 8 to 1, 3, 5, 0, 0, 0, 0, 0) */
+            if ((LRESULT)Result >= 0)
+                Back = Size;
+            break;
+        case MMK_GETLINE:
+            /* the characters copied, and a terminator after them when the buffer has room for it (measured on
+               Windows across processes; the edit control itself writes no terminator) */
+            if ((LRESULT)Result >= 0)
+            {
+                SIZE_T Chars = min((SIZE_T)Result, (SIZE_T)Capacity);
+
+                if (Chars < Capacity)
+                    ((PWCHAR)Buffer)[Chars++] = UNICODE_NULL;
+                Back = Chars * sizeof(WCHAR);
+            }
+            break;
+        case MMK_ITEMTEXT:
+            /* the text and its terminator, as Windows copies (the result counts characters) */
+            if ((LRESULT)Result >= 0)
+                Back = min((SIZE_T)Result + 1, (SIZE_T)Length + 1) * sizeof(WCHAR);
+            break;
+        default:
+            Back = Size;
+            break;
+        }
+
+        _SEH2_TRY
+        {
+            if (Entry->Kind == MMK_TWO)
+            {
+                Two = Buffer;
+                if (wParam)
+                {
+                    ProbeForWrite((PVOID)wParam, sizeof(DWORD), 1);
+                    *(PDWORD)wParam = Two->First;
+                }
+                if (lParam)
+                {
+                    ProbeForWrite(User, sizeof(DWORD), 1);
+                    *(PDWORD)User = Two->Second;
+                }
+            }
+            else if (Back)
+            {
+                ProbeForWrite(User, Back, 1);
+                RtlCopyMemory(User, Buffer, Back);
+            }
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            ERR("The buffer of message 0x%x cannot take the result any more\n", Msg);
+        }
+        _SEH2_END;
+    }
+    UserFreePoolCo(&Held);
+
+Done:
+    if (dsm)
+    {
+        dsm->Result = Result;
+        return Sent;
+    }
+    return Sent ? (LRESULT)Result : 0;
+
+Fail:
+    if (dsm)
+    {
+        dsm->Result = Failed;
+        return Failed;
+    }
+    return Failed;
+}
+
 static LRESULT FASTCALL
 co_IntDoSendMessage( HWND hWnd,
                      UINT Msg,
@@ -2577,6 +2996,7 @@ co_IntDoSendMessage( HWND hWnd,
 {
     LRESULT Result = TRUE;
     PWND Window = NULL;
+    const MSG_MARSHAL_ENTRY *Marshal = IntFindMsgMarshal(Msg);
 
     /* lParam of a message with a buffer is a kernel buffer here: NtUserMessageCall copied the caller's
        (IntCaptureUserMsgLParam) and holds the copy across the send */
@@ -2591,6 +3011,24 @@ co_IntDoSendMessage( HWND hWnd,
         {
             return 0;
         }
+        /* A control message with memory for a window of another process: a kernel copy goes, never the
+           caller's address */
+        if (Marshal && Window->head.pti->ppi != PsGetCurrentProcessWin32Process() &&
+            IntMsgMarshalHasPointer(Marshal, Window, wParam, lParam))
+        {
+            return co_IntSendMarshalledMessage(hWnd, Marshal, Msg, wParam, lParam, dsm);
+        }
+    }
+    else if (Marshal && IntMsgMarshalHasPointer(Marshal, NULL, wParam, lParam))
+    {
+        /* A broadcast reaches windows of other processes: a buffer that is only read goes to all of them as one
+           kernel copy; one that the receivers fill or that needs a receiver's answer first cannot */
+        if ((Marshal->Kind == MMK_FIXED || Marshal->Kind == MMK_STRING) && !(Marshal->Flags & MMS_FLAG_WRITE))
+            return co_IntSendMarshalledMessage(hWnd, Marshal, Msg, wParam, lParam, dsm);
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        if (dsm)
+            dsm->Result = 0;
+        return 0;
     }
 
     /* Check for an exiting window. */

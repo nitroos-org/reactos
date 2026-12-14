@@ -59,13 +59,13 @@ static const unsigned int message_pointer_flags[] =
     /* 0x100 - 0x11f */
     0,
     /* 0x120 - 0x13f */
-    0,
+    SET(WM_MENUGETOBJECT),
     /* 0x140 - 0x15f */
     SET(CB_GETEDITSEL) | SET(CB_ADDSTRING) | SET(CB_DIR) | SET(CB_GETLBTEXT) |
     SET(CB_INSERTSTRING) | SET(CB_FINDSTRING) | SET(CB_SELECTSTRING) |
     SET(CB_GETDROPPEDCONTROLRECT) | SET(CB_FINDSTRINGEXACT),
     /* 0x160 - 0x17f */
-    0,
+    SET(CB_GETCOMBOBOXINFO),
     /* 0x180 - 0x19f */
     SET(LB_ADDSTRING) | SET(LB_INSERTSTRING) | SET(LB_GETTEXT) | SET(LB_SELECTSTRING) |
     SET(LB_DIR) | SET(LB_FINDSTRING) |
@@ -92,9 +92,11 @@ static const unsigned int message_pointer_flags[] =
     /* 0x2c0 - 0x2df */
     0,
     /* 0x2e0 - 0x2ff */
-    0,
+    SET(0x02E0 /* WM_DPICHANGED */) | SET(0x02E4 /* WM_GETDPISCALEDSIZE */),
     /* 0x300 - 0x31f */
-    SET(WM_ASKCBFORMATNAME)
+    SET(WM_ASKCBFORMATNAME),
+    /* 0x320 - 0x33f */
+    SET(WM_GETTITLEBARINFOEX)
 };
 
 /* check whether a given message type includes pointers */
@@ -648,7 +650,11 @@ MsgiAnsiToUnicodeMessage(HWND hwnd, LPMSG UnicodeMsg, LPMSG AnsiMsg)
     case LB_GETTEXT:
       {
         DWORD Size = 1024 * sizeof(WCHAR);
+        LRESULT Length;
         if (!AnsiMsg->lParam || !listbox_has_strings( AnsiMsg->hwnd )) break;
+        /* A longer text than the 1024 characters assumed below gets a buffer of its size */
+        Length = SendMessageW( AnsiMsg->hwnd, LB_GETTEXTLEN, AnsiMsg->wParam, 0 );
+        if (Length >= 1024 && Length < 0x7FFFFFF) Size = (DWORD)(Length + 1) * sizeof(WCHAR);
         /*Size = SendMessageW( AnsiMsg->hwnd, LB_GETTEXTLEN, AnsiMsg->wParam, 0 );
         if (Size == LB_ERR)
         {
@@ -664,7 +670,11 @@ MsgiAnsiToUnicodeMessage(HWND hwnd, LPMSG UnicodeMsg, LPMSG AnsiMsg)
     case CB_GETLBTEXT:
       {
         DWORD Size = 1024 * sizeof(WCHAR);
+        LRESULT Length;
         if (!AnsiMsg->lParam || !combobox_has_strings( AnsiMsg->hwnd )) break;
+        /* A longer text than the 1024 characters assumed below gets a buffer of its size */
+        Length = SendMessageW( AnsiMsg->hwnd, CB_GETLBTEXTLEN, AnsiMsg->wParam, 0 );
+        if (Length >= 1024 && Length < 0x7FFFFFF) Size = (DWORD)(Length + 1) * sizeof(WCHAR);
         /*Size = SendMessageW( AnsiMsg->hwnd, CB_GETLBTEXTLEN, AnsiMsg->wParam, 0 );
         if (Size == LB_ERR)
         {
@@ -808,8 +818,19 @@ MsgiAnsiToUnicodeMessage(HWND hwnd, LPMSG UnicodeMsg, LPMSG AnsiMsg)
       UnicodeMsg->wParam = map_wparam_AtoW( AnsiMsg->message, AnsiMsg->wParam );
       break;
     case EM_GETLINE:
-      ERR("FIXME EM_GETLINE A2U\n");
-      break;
+      {
+        /* The first WORD is the size of the buffer in characters: as many WCHARs for the Unicode message, which
+           the reply turns back into at most that many bytes */
+        WORD Capacity;
+        LPWSTR Buffer;
+        if (!AnsiMsg->lParam) break;
+        Capacity = *(WORD *)AnsiMsg->lParam;
+        Buffer = RtlAllocateHeap(GetProcessHeap(), HEAP_ZERO_MEMORY, max(Capacity, 1) * sizeof(WCHAR));
+        if (!Buffer) return FALSE;
+        *(WORD *)Buffer = Capacity;
+        UnicodeMsg->lParam = (LPARAM)Buffer;
+        break;
+      }
 
     }
 
@@ -829,6 +850,7 @@ MsgiAnsiToUnicodeCleanup(LPMSG UnicodeMsg, LPMSG AnsiMsg)
         if (UnicodeMsg->message == CB_GETLBTEXT && !combobox_has_strings( UnicodeMsg->hwnd )) break;
     case WM_GETTEXT:
     case WM_ASKCBFORMATNAME:
+    case EM_GETLINE:
       {
         if (!UnicodeMsg->lParam) break;
         RtlFreeHeap(GetProcessHeap(), 0, (PVOID) UnicodeMsg->lParam);
@@ -971,6 +993,19 @@ MsgiAnsiToUnicodeReply(LPMSG UnicodeMsg, LPMSG AnsiMsg, LRESULT *Result)
         }
         break;
       }
+    case EM_GETLINE:
+      {
+        /* The characters copied, no terminator, at most as many bytes as the caller's buffer holds */
+        WORD Capacity;
+        LRESULT Count = *Result;
+        DWORD len = 0;
+        if (!AnsiBuffer || !Buffer) break;
+        Capacity = *(WORD *)AnsiBuffer;
+        if (Count > Capacity) Count = Capacity;
+        if (Count > 0) RtlUnicodeToMultiByteN( AnsiBuffer, Capacity, &len, Buffer, Count * sizeof(WCHAR) );
+        *Result = len;
+        break;
+      }
     }
 
   MsgiAnsiToUnicodeCleanup(UnicodeMsg, AnsiMsg);
@@ -1077,7 +1112,11 @@ MsgiUnicodeToAnsiMessage(HWND hwnd, LPMSG AnsiMsg, LPMSG UnicodeMsg)
     case LB_GETTEXT:
       {
         DWORD Size = 1024;
+        LRESULT Length;
         if (!UnicodeMsg->lParam || !listbox_has_strings( UnicodeMsg->hwnd )) break;
+        /* A longer text than the 1024 bytes assumed below gets a buffer of its size */
+        Length = SendMessageA( UnicodeMsg->hwnd, LB_GETTEXTLEN, UnicodeMsg->wParam, 0 );
+        if (Length >= 1024 && Length < 0x7FFFFFF) Size = (DWORD)Length + 1;
         /*Size = SendMessageA( UnicodeMsg->hwnd, LB_GETTEXTLEN, UnicodeMsg->wParam, 0 );
         if (Size == LB_ERR)
         {
@@ -1093,7 +1132,11 @@ MsgiUnicodeToAnsiMessage(HWND hwnd, LPMSG AnsiMsg, LPMSG UnicodeMsg)
     case CB_GETLBTEXT:
       {
         DWORD Size = 1024;
+        LRESULT Length;
         if (!UnicodeMsg->lParam || !combobox_has_strings( UnicodeMsg->hwnd )) break;
+        /* A longer text than the 1024 bytes assumed below gets a buffer of its size */
+        Length = SendMessageA( UnicodeMsg->hwnd, CB_GETLBTEXTLEN, UnicodeMsg->wParam, 0 );
+        if (Length >= 1024 && Length < 0x7FFFFFF) Size = (DWORD)Length + 1;
         /*Size = SendMessageA( UnicodeMsg->hwnd, CB_GETLBTEXTLEN, UnicodeMsg->wParam, 0 );
         if (Size == LB_ERR)
         {
@@ -1258,8 +1301,18 @@ MsgiUnicodeToAnsiMessage(HWND hwnd, LPMSG AnsiMsg, LPMSG UnicodeMsg)
           AnsiMsg->wParam = map_wparam_char_WtoA(UnicodeMsg->wParam,2);
           break;
       case EM_GETLINE:
-          ERR("FIXME EM_GETLINE U2A\n");
+        {
+          /* Room for the ANSI text of as many characters as the Unicode buffer holds (two bytes each at most) */
+          WORD Capacity;
+          LPSTR Buffer;
+          if (!UnicodeMsg->lParam) break;
+          Capacity = *(WORD *)UnicodeMsg->lParam;
+          Buffer = RtlAllocateHeap(GetProcessHeap(), HEAP_ZERO_MEMORY, max(Capacity, 1) * 2);
+          if (!Buffer) return FALSE;
+          *(WORD *)Buffer = (WORD)min(Capacity * 2, 0xFFFF);
+          AnsiMsg->lParam = (LPARAM)Buffer;
           break;
+        }
     }
   return TRUE;
 }
@@ -1277,6 +1330,7 @@ MsgiUnicodeToAnsiCleanup(LPMSG AnsiMsg, LPMSG UnicodeMsg)
         if (AnsiMsg->message == CB_GETLBTEXT && !combobox_has_strings( AnsiMsg->hwnd )) break;
       case WM_GETTEXT:
       case WM_ASKCBFORMATNAME:
+      case EM_GETLINE:
         {
           if (!AnsiMsg->lParam) break;
           RtlFreeHeap(GetProcessHeap(), 0, (PVOID) AnsiMsg->lParam);
@@ -1404,6 +1458,19 @@ MsgiUnicodeToAnsiReply(LPMSG AnsiMsg, LPMSG UnicodeMsg, LRESULT *Result)
            RtlMultiByteToUnicodeN( UBuffer, ~0u, &len, Buffer, strlen(Buffer) + 1 );
            *Result = len / sizeof(WCHAR) - 1;
         }
+        break;
+      }
+    case EM_GETLINE:
+      {
+        /* The bytes copied become at most as many characters as the Unicode buffer holds, no terminator */
+        WORD Capacity;
+        LRESULT Count = *Result;
+        DWORD len = 0;
+        if (!UBuffer || !Buffer) break;
+        Capacity = *(WORD *)UBuffer;
+        if (Count > max(Capacity, 1) * 2) Count = max(Capacity, 1) * 2;
+        if (Count > 0) RtlMultiByteToUnicodeN( UBuffer, Capacity * sizeof(WCHAR), &len, Buffer, Count );
+        *Result = len / sizeof(WCHAR);
         break;
       }
     }
@@ -3218,6 +3285,19 @@ User32CallWindowProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
         {
            PRECT prect = (PRECT) KMMsg.lParam;
            TRACE("WM_SIZING 1 t %d l %d r %d b %d\n",prect->top,prect->left,prect->right,prect->bottom);
+           break;
+        }
+        case EM_GETSEL:
+        case SBM_GETRANGE:
+        case CB_GETEDITSEL:
+        {
+           /* From another process: the kernel's copy of the two values the message points to */
+           if (CallbackArgs->lParamBufferSize == sizeof(MSG_TWO_DWORDS))
+           {
+              PMSG_TWO_DWORDS Two = (PMSG_TWO_DWORDS) KMMsg.lParam;
+              KMMsg.wParam = (Two->Present & MSG_TWO_FIRST) ? (WPARAM) &Two->First : 0;
+              KMMsg.lParam = (Two->Present & MSG_TWO_SECOND) ? (LPARAM) &Two->Second : 0;
+           }
            break;
         }
         default:
