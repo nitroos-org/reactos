@@ -2294,7 +2294,9 @@ static HRESULT WINAPI uia_element_get_CurrentNativeWindowHandle(IUIAutomationEle
     VariantInit(&v);
     hr = UiaGetPropertyValue(element->node, UIA_NativeWindowHandlePropertyId, &v);
     if (SUCCEEDED(hr) && V_VT(&v) == VT_I4)
-        *ret_val = (UIA_HWND)(ULONG_PTR)(ULONG)V_I4(&v);
+        /* A window handle is 32 bits significant, and a 64-bit program holds it sign-extended (what CreateWindow returns for
+           one with bit 31 set): the same value, so that the handle compares equal to the window's own */
+        *ret_val = (UIA_HWND)(LONG_PTR)V_I4(&v);
     VariantClear(&v);
 
     return hr;
