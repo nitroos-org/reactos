@@ -139,6 +139,19 @@ GuiPaintGraphicsBuffer(PGRAPHICS_SCREEN_BUFFER Buffer,
                       Buffer->ViewOrigin.Y * 1 + rcView->bottom,
                       Buffer->ViewOrigin.X * 1 + rcView->right);
 
+    /* The part of the rectangle that is in the bitmap now (the buffer can be smaller than when it was recorded) */
+    {
+        LONG L = rcFramebuffer->left, T = rcFramebuffer->top;
+        LONG R = rcFramebuffer->right - 1, B = rcFramebuffer->bottom - 1;
+
+        if (!ConioClampCellRect(&L, &T, &R, &B, Buffer->ScreenBufferSize))
+        {
+            *rcFramebuffer = *rcView;
+            return TRUE;
+        }
+        ConioInitLongRect(rcFramebuffer, T, L, B + 1, R + 1);
+    }
+
     /* Grab the mutex */
     NtWaitForSingleObject(Buffer->Mutex, FALSE, NULL);
 

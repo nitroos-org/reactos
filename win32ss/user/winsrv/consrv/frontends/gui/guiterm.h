@@ -38,6 +38,22 @@ GetScreenBufferSizeUnits(IN PCONSOLE_SCREEN_BUFFER Buffer,
     }
 }
 
+/*
+ * Limit an inclusive cell rectangle to the screen buffer, as it is now. Every paint or copy that takes cells from a
+ * rectangle recorded earlier (the window's, a selection) must go through this: the buffer can have become smaller
+ * since. Returns FALSE when nothing of the rectangle is inside the buffer.
+ */
+FORCEINLINE
+BOOLEAN
+ConioClampCellRect(PLONG Left, PLONG Top, PLONG Right, PLONG Bottom, COORD Size)
+{
+    if (*Left < 0) *Left = 0;
+    if (*Top  < 0) *Top  = 0;
+    if (*Right  >= Size.X) *Right  = Size.X - 1;
+    if (*Bottom >= Size.Y) *Bottom = Size.Y - 1;
+    return (*Left <= *Right && *Top <= *Bottom);
+}
+
 FORCEINLINE
 VOID
 SmallRectToRect(PGUI_CONSOLE_DATA GuiData, PRECT Rect, PSMALL_RECT SmallRect)
@@ -66,6 +82,18 @@ GuiConsoleMoveWindow(PGUI_CONSOLE_DATA GuiData);
 
 VOID
 GuiRequestWork(PGUI_CONSOLE_DATA GuiData, LONG Work);
+
+/* Console window events: take (console locked), then raise (nothing locked); see GuiProcessWork */
+#define GUI_EVENT_BATCH_MAX (GUI_EVENT_QUEUE_MAX + 2)
+
+UINT
+GuiTakeWinEvents(PGUI_CONSOLE_DATA GuiData, PGUI_WINEVENT Events, BOOLEAN Final);
+
+VOID
+GuiRaiseWinEvents(PGUI_CONSOLE_DATA GuiData, PGUI_WINEVENT Events, UINT Count);
+
+VOID
+GuiFlushWinEvents(PGUI_CONSOLE_DATA GuiData);
 
 
 /* conwnd.c */

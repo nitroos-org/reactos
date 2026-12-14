@@ -355,6 +355,17 @@ typedef struct _TERMINAL_VTBL
     INT  (NTAPI *ShowMouseCursor)(IN OUT PTERMINAL This,
                                   BOOL Show);
 
+    /*
+     * Console window events (EVENT_CONSOLE_*, raised to the WinEvent hooks): optional, NULL in a terminal
+     * that has no window. WinEventsWanted tells whether a hook is installed; WinEvent records an event.
+     * Both are called with the console locked, from any thread.
+     */
+    BOOL (NTAPI *WinEventsWanted)(IN OUT PTERMINAL This);
+    VOID (NTAPI *WinEvent)(IN OUT PTERMINAL This,
+                           DWORD Event,
+                           LONG idObject,
+                           LONG idChild);
+
 #if 0 // Possible future terminal interface
     BOOL (NTAPI *GetTerminalProperty)(IN OUT PTERMINAL This,
                                       ULONG Flag,

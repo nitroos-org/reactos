@@ -403,7 +403,10 @@ WINAPI
 IsWinEventHookInstalled(
     DWORD event)
 {
-  if ((PTHREADINFO)(ULONG_PTR)W32GetCurrentThreadInfo())
+  /* The mask is shared by the whole session: a thread that is not a GUI thread (a server thread of csrss,
+     which raises console events with NotifyWinEvent from its input thread but decides on its writer
+     threads whether to record them) reads it as well, once this process is connected to USER */
+  if ((PTHREADINFO)(ULONG_PTR)W32GetCurrentThreadInfo() || gpsi)
   {
      return (gpsi->dwInstalledEventHooks & GetMaskFromEvent(event)) != 0;
   }
