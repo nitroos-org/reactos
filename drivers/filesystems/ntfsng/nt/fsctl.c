@@ -379,6 +379,8 @@ static NTSTATUS NgMountVolume(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     /* Test only (the service key, read at each mount): every Nth stage of the index order refused (the operation ends the period
      * and runs again), every Nth in-place pass with stages failing once after its first round (the pass is retried). */
     ngc_set_journal_order_test(NgReadDword(&NgGlobal.RegPath, L"JournalStageRefuse"), NgReadDword(&NgGlobal.RegPath, L"JournalRetryFault"));
+    /* Test only: the journal's start after the remount fails at a step, and the drop of our clean restart pages then as well. */
+    ngc_set_journal_start_test(NgReadDword(&NgGlobal.RegPath, L"JournalStartFail"), NgReadDword(&NgGlobal.RegPath, L"JournalDropFail"));
 #endif
     NgAcquireCore(Vcb);
     NoFlush = !NG_FORCE_READ_ONLY && !Removable && !NgFlushUsable(Target);
