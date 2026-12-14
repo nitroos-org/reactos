@@ -304,6 +304,59 @@ static HWND elem_hwnd(IUIAutomationElement *elem)
     return (HWND)h;
 }
 
+/*
+ * A window handle with bit 31 set: the handle of a window is the index of its slot and a generation that every
+ * destroy of the slot counts up, so a window made and destroyed over and over reaches such a value without luck
+ * (about 32768 rounds). The client must get back the handle that CreateWindow returned, bit for bit.
+ */
+static HWND create_high_handle_window(void)
+{
+    DWORD start = GetTickCount();
+    HWND hwnd;
+    UINT i;
+
+    for (i = 0; i < 70000; i++)
+    {
+        hwnd = CreateWindowW(L"Static", L"High", WS_POPUP, 0, 0, 10, 10, NULL, NULL, GetModuleHandleW(NULL), NULL);
+        if (!hwnd)
+            return NULL;
+        if (HandleToUlong(hwnd) & 0x80000000)
+            return hwnd;
+        DestroyWindow(hwnd);
+        if (GetTickCount() - start > 120000)
+            break;
+    }
+    return NULL;
+}
+
+static void test_high_handle(IUIAutomation *uia)
+{
+    IUIAutomationElement *elem = NULL;
+    UIA_HWND got = NULL;
+    HWND hwnd;
+    HRESULT hr;
+
+    hwnd = create_high_handle_window();
+    if (!hwnd)
+    {
+        skip("no window handle with bit 31 set after a window was made and destroyed many times\n");
+        return;
+    }
+    trace("window handle %p\n", hwnd);
+
+    hr = IUIAutomation_ElementFromHandle(uia, (UIA_HWND)hwnd, &elem);
+    ok(hr == S_OK, "ElementFromHandle returned %#lx\n", hr);
+    if (elem)
+    {
+        hr = IUIAutomationElement_get_CurrentNativeWindowHandle(elem, &got);
+        ok(hr == S_OK, "CurrentNativeWindowHandle returned %#lx\n", hr);
+        ok(HandleToUlong(got) == HandleToUlong(hwnd), "got %p, expected %p (32 bits)\n", got, hwnd);
+        ok(got == (UIA_HWND)hwnd, "got %p, expected %p\n", got, hwnd);
+        IUIAutomationElement_Release(elem);
+    }
+    DestroyWindow(hwnd);
+}
+
 static void test_from_point(IUIAutomation *uia)
 {
     IUIAutomationElement *elem;
@@ -577,6 +630,7 @@ START_TEST(UiaClientWalk)
     if (top)
     {
         test_from_point(uia);
+        test_high_handle(uia);
         /*
          * The children of the window element are the provider's elements followed by the visible child windows;
          * the search and walker rows below are about the provider's tree, so the child windows go away first.
