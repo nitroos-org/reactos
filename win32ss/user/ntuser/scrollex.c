@@ -180,6 +180,7 @@ UserScrollDC(
            if (!RgnUpdate)
            {
                DC_UnlockDc(pDC);
+               EngSetLastError(ERROR_INVALID_HANDLE);
                return ERROR;
            }
        }

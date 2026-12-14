@@ -1437,6 +1437,13 @@ GdiSelectBitmap(
     _In_ HDC hdc,
     _In_ HBITMAP hbmp)
 {
+    /* A DC that is not a handle at all (deleted, never created) is an invalid parameter (Windows 10) */
+    if ((hdc != NULL) && !GdiValidateHandle(hdc))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
     return NtGdiSelectBitmap(hdc, hbmp);
 }
 
@@ -1485,7 +1492,7 @@ GdiSelectPen(
     pdcattr = GdiGetDcAttr(hdc);
     if (pdcattr == NULL)
     {
-        SetLastError(ERROR_INVALID_HANDLE);
+        SetLastError(ERROR_INVALID_PARAMETER);
         return NULL;
     }
 

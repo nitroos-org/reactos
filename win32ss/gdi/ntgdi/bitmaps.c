@@ -231,7 +231,10 @@ NtGdiCreateBitmap(
     {
         DPRINT1("Invalid bitmap format! Width=%d, Height=%d, Bpp=%u, Planes=%u\n",
                 nWidth, nHeight, cBitsPixel, cPlanes);
-        EngSetLastError(ERROR_INVALID_PARAMETER);
+
+        /* A negative height together with bits to copy fails without an error code (Windows 10) */
+        if (!((nHeight < 0) && (nWidth > 0) && (pUnsafeBits != NULL)))
+            EngSetLastError(ERROR_INVALID_PARAMETER);
         return NULL;
     }
 

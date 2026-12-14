@@ -1296,11 +1296,9 @@ NtGdiDeleteObjectApp(HANDLE hobj)
 {
     if (GDI_HANDLE_IS_STOCKOBJ(hobj)) return TRUE;
 
+    /* An invalid handle (0, deleted, never created) fails without an error code (Windows 10) */
     if (GreGetObjectOwner(hobj) != GDI_OBJ_HMGR_POWNED)
-    {
-        EngSetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
-    }
 
     if (GDI_HANDLE_GET_TYPE(hobj) != GDI_OBJECT_TYPE_DC)
         return GreDeleteObject(hobj);
