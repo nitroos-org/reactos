@@ -480,7 +480,7 @@ NtUserGetGUIThreadInfo(
 
    CaretInfo = &MsgQueue->CaretInfo;
 
-   SafeGui.flags = (CaretInfo->Visible ? GUI_CARETBLINKING : 0);
+   SafeGui.flags = ((CaretInfo->Visible || MsgQueue->MenuCaretHidden) ? GUI_CARETBLINKING : 0);
 /*
    if (W32Thread->pMenuState->pGlobalPopupMenu)
    {

@@ -102,6 +102,8 @@ typedef struct _USER_MESSAGE_QUEUE
   HWND MenuOwner;
   /* Identifes the menu state */
   BYTE MenuState;
+  /* The menu loop hid the caret of this queue and shows it again on exit; GetGUIThreadInfo still reports it blinking */
+  BOOLEAN MenuCaretHidden;
   /* Message Queue Flags */
   DWORD QF_flags;
   DWORD cThreads; // Shared message queue counter.
