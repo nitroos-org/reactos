@@ -2691,6 +2691,7 @@ OnSize(PGUI_CONSOLE_DATA GuiData, WPARAM wParam, LPARAM lParam)
 {
     PCONSRV_CONSOLE Console = GuiData->Console;
     BOOL WindowNarrower = FALSE;
+    BOOL WindowStale = FALSE, WindowFirst = FALSE;
 
     /* Do nothing if the window is hidden */
     if (!GuiData->IsWindowVisible || IsIconic(GuiData->hWindow)) return;
@@ -2723,6 +2724,25 @@ OnSize(PGUI_CONSOLE_DATA GuiData, WPARAM wParam, LPARAM lParam)
         GetScreenBufferSizeUnits(Buff, GuiData, &WidthUnit, &HeightUnit);
 
         GuiData->WindowSizeLock = TRUE;
+
+        /*
+         * A program may change the buffer or the window while a size message is on its way (the window of a console
+         * that was just created is shown, with the console's default size, after the program set a narrower buffer).
+         * The message then carries the size of the window from before, the window thread is about to resize the
+         * window to what the console now asks for (GUI_WORK_RESIZE is pending), and the message must not widen the
+         * buffer the program set: Windows keeps the width a program set.
+         */
+        WindowStale = (GuiData->PendingWork & GUI_WORK_RESIZE) != 0;
+
+        /*
+         * The same for the first size message after the window was shown: the console may have asked for a new size
+         * while the window was hidden, and that request was consumed without a window to resize. A size loop of the
+         * user and a maximize are the user's at once.
+         */
+        if (!(GuiData->NarrowReady && GuiData->ShownSizeSeen) && !GuiData->InSizeMove && wParam != SIZE_MAXIMIZED)
+            WindowFirst = TRUE;
+        if (GuiData->NarrowReady)
+            GuiData->ShownSizeSeen = TRUE;
 
         windx = LOWORD(lParam);
         windy = HIWORD(lParam);
@@ -2771,7 +2791,7 @@ OnSize(PGUI_CONSOLE_DATA GuiData, WPARAM wParam, LPARAM lParam)
          * screen) leaves the buffer as it is. The program is told with one WINDOW_BUFFER_SIZE_EVENT. A change of the height alone changes
          * nothing in the buffer. The width is bounded here: a size message is not trusted to be a width a SHORT can hold.
          */
-        if (!GuiData->GuiInfo.FullScreen && GetType(Buff) == TEXTMODE_BUFFER &&
+        if (!GuiData->GuiInfo.FullScreen && GetType(Buff) == TEXTMODE_BUFFER && !WindowStale && !WindowFirst &&
             charx > 0 && charx <= (DWORD)0x7FFF && charx > (DWORD)Buff->ScreenBufferSize.X)
         {
             COORD NewSize;
@@ -2820,8 +2840,14 @@ OnSize(PGUI_CONSOLE_DATA GuiData, WPARAM wParam, LPARAM lParam)
         }
 
         /* Resize window (the view of a full screen console is set by the switch, see SwitchFullScreen) */
-        if (!GuiData->GuiInfo.FullScreen && ((charx != Buff->ViewSize.X) || (chary != Buff->ViewSize.Y)))
+        if (!GuiData->GuiInfo.FullScreen && !WindowStale && ((charx != Buff->ViewSize.X) || (chary != Buff->ViewSize.Y)))
         {
+            /* The first message of a shown window may make the view smaller (the screen cannot hold it), never larger */
+            if (WindowFirst)
+            {
+                if (charx > (DWORD)Buff->ViewSize.X) charx = Buff->ViewSize.X;
+                if (chary > (DWORD)Buff->ViewSize.Y) chary = Buff->ViewSize.Y;
+            }
             Buff->ViewSize.X = (charx <= (DWORD)Buff->ScreenBufferSize.X) ? charx : Buff->ScreenBufferSize.X;
             Buff->ViewSize.Y = (chary <= (DWORD)Buff->ScreenBufferSize.Y) ? chary : Buff->ScreenBufferSize.Y;
         }

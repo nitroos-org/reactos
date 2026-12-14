@@ -48,6 +48,7 @@ CopyBlock(PTEXTMODE_SCREEN_BUFFER Buffer,
 
     HANDLE hData;
     PCHAR_INFO ptr;
+    SMALL_RECT Clamped;
     LPWSTR data, dstPos;
     ULONG selWidth, selHeight;
     ULONG xPos, yPos;
@@ -59,6 +60,19 @@ CopyBlock(PTEXTMODE_SCREEN_BUFFER Buffer,
     /* Prevent against empty blocks */
     if ((Selection == NULL) || ConioIsRectEmpty(Selection))
         return NULL;
+
+    /*
+     * The selection may be older than the buffer (made smaller since): copy only the cells that are in the buffer.
+     * The recorded selection is left as it is.
+     */
+    {
+        LONG L = Selection->Left, T = Selection->Top, R = Selection->Right, B = Selection->Bottom;
+
+        if (!ConioClampCellRect(&L, &T, &R, &B, Buffer->ScreenBufferSize))
+            return NULL;
+        Clamped.Left = (SHORT)L; Clamped.Top = (SHORT)T; Clamped.Right = (SHORT)R; Clamped.Bottom = (SHORT)B;
+        Selection = &Clamped;
+    }
 
     selWidth  = ConioRectWidth(Selection);
     selHeight = ConioRectHeight(Selection);
@@ -475,15 +489,25 @@ GuiPaintTextModeBuffer(PTEXTMODE_SCREEN_BUFFER Buffer,
     OriginX = Buffer->ViewOrigin.X * GuiData->CharWidth;
     OriginY = Buffer->ViewOrigin.Y * GuiData->CharHeight;
 
-    LeftColumn  = rcFramebuffer->left  / GuiData->CharWidth;
-    RightColumn = rcFramebuffer->right / GuiData->CharWidth;
-    if (RightColumn >= (ULONG)Buffer->ScreenBufferSize.X)
-        RightColumn  = Buffer->ScreenBufferSize.X - 1;
+    /*
+     * The rectangle to paint is the window's, which can still be the size of the old, larger buffer while the buffer
+     * was made smaller (the window thread resizes the window after the program's call): only the cells that are in
+     * the buffer now are painted, and no cell at all is a rectangle that is out of it.
+     */
+    {
+        LONG L = rcFramebuffer->left  / (LONG)GuiData->CharWidth;
+        LONG R = rcFramebuffer->right / (LONG)GuiData->CharWidth;
+        LONG T = rcFramebuffer->top    / (LONG)GuiData->CharHeight;
+        LONG B = rcFramebuffer->bottom / (LONG)GuiData->CharHeight;
 
-    TopLine    = rcFramebuffer->top    / GuiData->CharHeight;
-    BottomLine = rcFramebuffer->bottom / GuiData->CharHeight;
-    if (BottomLine >= (ULONG)Buffer->ScreenBufferSize.Y)
-        BottomLine  = Buffer->ScreenBufferSize.Y - 1;
+        if (rcFramebuffer->left < 0 || rcFramebuffer->top < 0 ||
+            !ConioClampCellRect(&L, &T, &R, &B, Buffer->ScreenBufferSize))
+        {
+            *rcFramebuffer = *rcView;
+            return TRUE;
+        }
+        LeftColumn = L; RightColumn = R; TopLine = T; BottomLine = B;
+    }
 
     LastAttribute = ConioCoordToPointer(Buffer, LeftColumn, TopLine)->Attributes;
 
