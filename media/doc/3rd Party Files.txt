@@ -163,6 +163,12 @@ Used Version: git commit f73e552
 License: MS-PL (https://spdx.org/licenses/MS-PL.html)
 URL: https://github.com/microsoft/Windows-driver-samples/tree/master/filesys/cdfs
 
+Title: linux-refs (read-only ReFS core)
+Path: drivers/filesystems/refs/core
+Used Version: 1.6.0, git commit 069d374
+License: GPL-2.0-only (https://spdx.org/licenses/GPL-2.0-only.html)
+URL: https://github.com/nvaert1986/linux-refs
+
 Title: Ext2Fsd
 Path: drivers/filesystems/ext2
 Path: sdk/lib/fslib/ext2lib
