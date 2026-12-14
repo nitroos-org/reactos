@@ -166,6 +166,15 @@ struct ngc_fsck_res {
 	 * points to): not names of the record (it may then be an orphan); removed by the same repair as duplicates.
 	 */
 	unsigned int unreach_entries;
+	/*
+	 * Unlinked index blocks: a block marked in use in its directory's index $BITMAP, with INDX magic and good fixups, that no
+	 * node entry of the root or of a block in use points at (a merge or a removal whose bitmap write did not reach the disk;
+	 * Windows' check reports it as an error in the index).  No lookup reads it.  Not counted in @fatal.  When every entry it
+	 * holds is a copy of a name a lookup finds elsewhere or a name whose record is entered again (unreach_entries, removed by
+	 * the same run), NGC_FSCK_DROP_STALE clears its bit as the run's last step (@freed_iblocks blocks); its clusters stay in
+	 * the index allocation.  Otherwise reported and left.
+	 */
+	unsigned int unlinked_iblocks, freed_iblocks;
 #define NGC_FSCK_MAX_HOMELESS 1024
 	unsigned long long homeless[NGC_FSCK_MAX_HOMELESS];
 	unsigned int nhomeless, homeless_more;
@@ -192,7 +201,7 @@ struct ngc_fsck_res {
 #define NGC_FSCK_REPAIRABLE(r)	(NGC_FSCK_NAMES_ONLY(r) || \
 				 (!(r)->fatal && ((r)->dup_entries || (r)->unreach_entries || (r)->half_splits || \
 						  (r)->unmarked_iblocks || (r)->empty_leaves || (r)->past_bits || \
-						  (r)->uninit_bits)))
+						  (r)->uninit_bits || (r)->unlinked_iblocks)))
 
 /* 0 when the check ran (r->fatal says whether the volume is damaged); a negative errno if it could not run. */
 int ngc_fsck(struct ntfs_volume *vol, struct block_device *b, struct ngc_fsck_res *r);

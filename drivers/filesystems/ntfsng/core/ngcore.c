@@ -253,7 +253,7 @@ static const char *ngc_mount_check(struct ngc_vol *v, struct ntfs_volume *vol, s
 		 * unmarked records and clusters are: the next index allocation would hand it out again over its entries.
 		 */
 		if (NGC_FSCK_REPAIRABLE(r) && (v->may_repair || r->unmarked_iblocks || r->empty_leaves || r->past_bits ||
-					       r->uninit_bits)) {
+					       r->uninit_bits || r->unlinked_iblocks)) {
 			/*
 			 * Only names that do not match the records (an entry naming a record not in use, in use for another
 			 * file, or without such a name; a record in use that no entry names): a cut inside an in-place pass
@@ -6355,7 +6355,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 					out->flags |= NGC_CHK_IBMP_INITED;
 				if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
 				    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists || r->freed_exts || r->cut_pasts ||
-				    r->cleared_bits || r->inited_bits || r->restored_names || r->two_parent_cut || r->fixed_eas || r->fixed_rpflags) {
+				    r->cleared_bits || r->inited_bits || r->freed_iblocks || r->restored_names || r->two_parent_cut || r->fixed_eas || r->fixed_rpflags) {
 					int e;
 					v->stale_removed += r->dropped_entries;
 					v->reconnected += r->reconnected;
@@ -6376,7 +6376,7 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 				 * ngc_mark_unmarked).
 				 */
 				if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists && !r->freed_exts && !r->cut_pasts &&
-				    !r->two_parent_cut && !r->dropped_entries && !r->fixed_eas && !r->fixed_rpflags)
+				    !r->two_parent_cut && !r->dropped_entries && !r->fixed_eas && !r->fixed_rpflags && !r->freed_iblocks)
 					break;
 			}
 			if (!err)
@@ -6408,7 +6408,8 @@ int ngc_check(ngc_vol *v, unsigned int flags, struct ngc_check *out)
 	/* What a repair found in use but free in its bitmap (only a repair counts it apart from the errors) is a problem it corrected. */
 	/* Duplicate names are reported with the problems that are not damage (chkdsk /F removes them). */
 	out->leaks = r->leaks + r->unmarked_records + (r->unmarked_clusters ? 1 : 0) + r->dup_entries + r->unreach_entries +
-		     r->unmarked_iblocks + r->empty_leaves + r->past_bits + r->uninit_bits + !!(out->flags & NGC_CHK_MFTBMP_LENGTH);
+		     r->unmarked_iblocks + r->empty_leaves + r->past_bits + r->uninit_bits + r->unlinked_iblocks +
+		     !!(out->flags & NGC_CHK_MFTBMP_LENGTH);
 	out->leaked_records = r->leaked_records;
 	out->fixed_records = r->fixed_records;
 	out->dirs_skipped = r->dirs_skipped;
@@ -6541,7 +6542,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale, int leaks)
 		dups += r->dropped_dups;
 		if (r->dropped_entries || r->reconnected || r->replaced_iblocks || r->nhomeless || r->dropped_dups ||
 		    r->trimmed_nodes || r->marked_iblocks || r->cut_outside || r->dropped_leaves || r->rebuilt || r->fixed_alists || r->freed_exts || r->cut_pasts ||
-		    r->cleared_bits || r->inited_bits || r->restored_names || r->two_parent_cut || r->fixed_eas || r->fixed_rpflags) {
+		    r->cleared_bits || r->inited_bits || r->freed_iblocks || r->restored_names || r->two_parent_cut || r->fixed_eas || r->fixed_rpflags) {
 			/* Additions (and the removals of a complete run) are committed even when a later step failed. */
 			int e = ngc_commit(v);
 			if (!err)
@@ -6559,7 +6560,7 @@ static int ngc_mark_unmarked(ngc_vol *v, int stale, int leaks)
 		 * (same names, another sequence number) counted as entered in this run, and is an orphan only now.
 		 */
 		if (!r->nhomeless && !r->rebuilt && !r->replaced_iblocks && !r->fixed_alists && !r->freed_exts && !r->cut_pasts &&
-		    !r->two_parent_cut && !r->dropped_entries && !r->fixed_eas && !r->fixed_rpflags)
+		    !r->two_parent_cut && !r->dropped_entries && !r->fixed_eas && !r->fixed_rpflags && !r->freed_iblocks)
 			break;
 	}
 	if (!err)
