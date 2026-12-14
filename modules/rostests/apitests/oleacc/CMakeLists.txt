@@ -1,5 +1,6 @@
 list(APPEND SOURCE
     OleaccStandardControls.c
+    OleaccWindowObject.c
     testlist.c)
 
 add_executable(oleacc_apitest ${SOURCE})
