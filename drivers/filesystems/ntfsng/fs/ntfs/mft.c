@@ -1752,7 +1752,7 @@ err_out:
  *	    - This function calls functions which take vol->lcnbmp_lock for
  *	      writing and release it before returning.
  */
-static int ntfs_mft_data_extend_allocation_nolock(struct ntfs_volume *vol)
+static int ntfs_mft_data_extend_allocation_nolock(struct ntfs_volume *vol, bool new_file)
 {
 	s64 lcn;
 	s64 old_last_vcn;
@@ -1825,6 +1825,22 @@ static int ntfs_mft_data_extend_allocation_nolock(struct ntfs_volume *vol)
 	 * mft_ni->runlist.lock.
 	 */
 	up_write(&mft_ni->runlist.lock);
+
+	if (new_file) {
+		/*
+		 * A new file's record does not grow $MFT into the last free clusters above the delete reserve: a create
+		 * that follows a delete needs room for its directory's index (a first index block, a split), and the
+		 * record the delete freed is reused, not a new one.  Windows, filling a volume with small files, likewise
+		 * stops growing its MFT with free clusters left (35 above its reserve on a 64 MB volume).
+		 */
+		s64 slack = ntfs_create_slack(vol);
+		s64 avail = ntfs_clusters_avail(vol) - max_t(s64, kshim_resv_state(vol->sb->s_bdev), 0);
+
+		if (avail < min_nr + slack)
+			return -ENOSPC;
+		if (avail < nr + slack)
+			nr = min_nr;
+	}
 
 	do {
 		alloc_rl = ntfs_cluster_alloc(vol, old_last_vcn, nr, lcn,
@@ -2561,9 +2577,9 @@ have_alloc_rec:
 				mft_ni->initialized_size);
 		while (ll > mft_ni->allocated_size) {
 			read_unlock_irqrestore(&mft_ni->size_lock, flags);
-			err = ntfs_mft_data_extend_allocation_nolock(vol);
+			err = ntfs_mft_data_extend_allocation_nolock(vol, !base_ni);
 			if (err == -EAGAIN)
-				err = ntfs_mft_data_extend_allocation_nolock(vol);
+				err = ntfs_mft_data_extend_allocation_nolock(vol, !base_ni);
 
 			if (unlikely(err)) {
 				ntfs_error(vol->sb, "Failed to extend mft data allocation.");

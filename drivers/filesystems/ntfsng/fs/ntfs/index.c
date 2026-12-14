@@ -2532,6 +2532,7 @@ int ntfs_ie_add(struct ntfs_index_context *icx, struct index_entry *ie)
 	struct index_header *ih;
 	int allocated_size, new_size;
 	int ret;
+	void *resv;
 
 	while (1) {
 		ret = ntfs_index_lookup(&ie->key, le16_to_cpu(ie->key_length), icx);
@@ -2560,10 +2561,13 @@ int ntfs_ie_add(struct ntfs_index_context *icx, struct index_entry *ie)
 		ntfs_debug("index block sizes: allocated: %d  needed: %d\n",
 				allocated_size, new_size);
 
+		/* The new block may come from the name reserve (ntfs_name_reserve_size). */
+		resv = ntfs_index_reserve_begin(icx->idx_ni->vol);
 		if (icx->is_in_root)
 			ret = ntfs_ir_make_space(icx, new_size);
 		else
 			ret = ntfs_ib_split(icx, icx->ib);
+		ntfs_index_reserve_end(icx->idx_ni->vol, resv);
 		if (ret && ret != -EAGAIN)
 			goto err_out;
 
