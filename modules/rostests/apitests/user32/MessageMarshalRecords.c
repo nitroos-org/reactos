@@ -22,8 +22,11 @@
  *   record are not delivered (0, the last error unchanged); WM_GETDLGCODE, WM_BEGINDRAG and WM_IME_REQUEST are.
  * A 32-bit process of a 32-bit system (not measured, no such Windows here): CB_GETCOMBOBOXINFO as a 64-bit combo
  * box, IMC_GET* 0.
- * Ours differs on purpose: WM_BEGINDRAG and WM_IME_REQUEST with a record are refused across processes (Windows hands
- * the sender's address on, which the receiving process cannot use).
+ * WM_IME_REQUEST posted, sent with SendNotifyMessage or SendMessageCallback, or posted to the thread of another
+ * process fails with ERROR_MESSAGE_SYNC_ONLY; posted to a window of the own process (same or another thread) too.
+ * Ours differs on purpose: WM_BEGINDRAG with a record is refused across processes on every path (send, post, notify,
+ * callback, thread post), and WM_IME_REQUEST with a record sent (Windows hands the sender's address on, which the
+ * receiving process cannot use). Within the process they are posted as on Windows.
  * A program "user32_apitest_peer.exe" next to this one (the other bitness) is a second receiver when present.
  */
 
@@ -35,12 +38,15 @@
 #define ID_COMBO      201
 #define WM_MR_SEEN    (WM_APP + 20)  /* wParam: index; returns what the child saw, g_Seen[index] */
 #define WM_MR_CLEAR   (WM_APP + 21)  /* wParam: the child's WM_IME_CONTROL result; lParam: the sender's record */
+#define WM_MR_MARK    (WM_APP + 22)  /* posted: g_Seen[10] = 1, after everything sent or posted before it */
+#define SP_CLASS      L"MsgRecordsSame"
 #define MY_ERR        0xdead0000UL
 #define SEEN_MAX      12
 #define IME_PATTERN   0x4b180000
 #define IME_ANSWER    0x5150
 
-/* the child: g_Seen[0] = the message, [1] = 1 when lParam was not NULL, then the fields of the record, [11] wParam */
+/* the child: g_Seen[0] = the message, [1] = 1 when lParam was not NULL, then the fields of the record, [10] the mark,
+   [11] wParam */
 static ULONG_PTR g_Seen[SEEN_MAX];
 static ULONG g_SenderLow;   /* low 32 bits of the sender's record address */
 static LRESULT g_ImeAnswer;
@@ -71,6 +77,9 @@ static LRESULT CALLBACK ChildProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
             g_ImeAnswer = (LRESULT)wParam;
             g_SenderLow = (ULONG)lParam;
             return 1;
+        case WM_MR_MARK:
+            g_Seen[10] = 1;
+            return 0;
         case WM_DELETEITEM:
         {
             DELETEITEMSTRUCT *d = (DELETEITEMSTRUCT *)lParam;
@@ -463,6 +472,196 @@ static void ImeRows(HWND Top, const char *Who, BOOL Wow64Recv)
     }
 }
 
+/* Waits until the child has handled everything sent or posted to it before; FALSE: it did not in time */
+static BOOL Flush(HWND Top)
+{
+    DWORD Start = GetTickCount();
+
+    if (!PostMessageW(Top, WM_MR_MARK, 0, 0))
+        return FALSE;
+    while (!Got(Top, 10))
+    {
+        if (GetTickCount() - Start > 5000)
+            return FALSE;
+        Sleep(10);
+    }
+    return TRUE;
+}
+
+/* WM_BEGINDRAG and WM_IME_REQUEST with a record to another process on the other paths. WM_IME_REQUEST: Windows
+   refuses it there itself (ERROR_MESSAGE_SYNC_ONLY), ours the same. WM_BEGINDRAG: Windows hands the address on, ours
+   refuses it (ERROR_ACCESS_DENIED), as a send */
+static void AddressRows(HWND Top, const char *Who)
+{
+    static const struct { UINT Msg; WPARAM wParam; DWORD Error; BOOL OursOnly; } Cases[] =
+    {
+        { WM_BEGINDRAG, 0x99, ERROR_ACCESS_DENIED, TRUE },
+        { WM_IME_REQUEST, IMR_COMPOSITIONWINDOW, ERROR_MESSAGE_SYNC_ONLY, FALSE },
+        { WM_IME_REQUEST, IMR_DOCUMENTFEED, ERROR_MESSAGE_SYNC_ONLY, FALSE },
+    };
+    DWORD Buf[16] = { sizeof(Buf) };
+    DWORD Thread = GetWindowThreadProcessId(Top, NULL);
+    BOOL Ret;
+    ULONG i, Path;
+
+    for (i = 0; i < ARRAYSIZE(Cases); i++)
+    {
+        if (Cases[i].OursOnly && !IsReactOS())
+        {
+            skip("%s: Windows hands the address of a 0x%x record on, on every path\n", Who, Cases[i].Msg);
+            continue;
+        }
+        /* 0 PostMessage, 1 SendNotifyMessage, 2 SendMessageCallback, 3 PostThreadMessage */
+        for (Path = 0; Path < 4; Path++)
+        {
+            Clear(Top, IME_ANSWER, NULL);
+            SetLastError(MY_ERR);
+            Ret = Path == 0 ? PostMessageW(Top, Cases[i].Msg, Cases[i].wParam, (LPARAM)Buf) :
+                  Path == 1 ? SendNotifyMessageW(Top, Cases[i].Msg, Cases[i].wParam, (LPARAM)Buf) :
+                  Path == 2 ? SendMessageCallbackW(Top, Cases[i].Msg, Cases[i].wParam, (LPARAM)Buf, NULL, 0) :
+                              PostThreadMessageW(Thread, Cases[i].Msg, Cases[i].wParam, (LPARAM)Buf);
+            ok(!Ret, "%s: 0x%x (0x%Ix) with a record, path %lu, worked\n", Who, Cases[i].Msg, Cases[i].wParam, Path);
+            ok(GetLastError() == Cases[i].Error, "%s: 0x%x (0x%Ix) with a record, path %lu: the last error is "
+               "%lu\n", Who, Cases[i].Msg, Cases[i].wParam, Path, GetLastError());
+            ok(Flush(Top), "%s: path %lu: the child did not answer\n", Who, Path);
+            ok(Got(Top, 0) == 0, "%s: 0x%x (0x%Ix) with a record, path %lu, arrived\n", Who, Cases[i].Msg,
+               Cases[i].wParam, Path);
+        }
+    }
+}
+
+/* the same process: the messages go as before, lParam as it is (Windows: the same) */
+static UINT g_SameMsg;
+static WPARAM g_SameWParam;
+static LPARAM g_SameLParam;
+static HANDLE g_SameReady, g_SameDone;
+static HWND g_SameOther;
+
+static LRESULT CALLBACK SameProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    if (Msg == WM_BEGINDRAG || Msg == WM_IME_REQUEST)
+    {
+        g_SameMsg = Msg;
+        g_SameWParam = wParam;
+        g_SameLParam = lParam;
+        if (g_SameDone)
+            SetEvent(g_SameDone);
+        return 0;
+    }
+    return DefWindowProcW(hWnd, Msg, wParam, lParam);
+}
+
+static DWORD WINAPI SameThread(LPVOID Param)
+{
+    MSG Msg;
+
+    UNREFERENCED_PARAMETER(Param);
+    g_SameOther = CreateWindowExW(0, SP_CLASS, L"", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL, NULL,
+                                  GetModuleHandleW(NULL), NULL);
+    SetEvent(g_SameReady);
+    while (g_SameOther && GetMessageW(&Msg, NULL, 0, 0) > 0)
+        DispatchMessageW(&Msg);
+    return 0;
+}
+
+/* Path 0: PostMessage, 1: SendNotifyMessage, 2: SendMessageCallback (no callback) */
+static BOOL SameSend(HWND Target, ULONG Path, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    return Path == 0 ? PostMessageW(Target, Msg, wParam, lParam) :
+           Path == 1 ? SendNotifyMessageW(Target, Msg, wParam, lParam) :
+                       SendMessageCallbackW(Target, Msg, wParam, lParam, NULL, 0);
+}
+
+static void SameRow(HWND Target, BOOL OtherThread, ULONG Path, UINT Msg, WPARAM wParam, BOOL Delivered)
+{
+    const char *Where = OtherThread ? "another thread" : "this thread";
+    DWORD Buf[16] = { sizeof(Buf) };
+    DWORD Error;
+    BOOL Ret, Arrived;
+    MSG m;
+
+    g_SameMsg = 0;
+    if (g_SameDone)
+        ResetEvent(g_SameDone);
+    SetLastError(MY_ERR);
+    Ret = SameSend(Target, Path, Msg, wParam, (LPARAM)Buf);
+    Error = GetLastError();
+    if (OtherThread)
+        Arrived = WaitForSingleObject(g_SameDone, Delivered ? 5000 : 300) == WAIT_OBJECT_0;
+    else
+    {
+        while (PeekMessageW(&m, Target, 0, 0, PM_REMOVE))
+            DispatchMessageW(&m);
+        Arrived = g_SameMsg != 0;
+    }
+    trace("%s: 0x%x path %lu: returned %d, last error %lu, arrived %d\n", Where, Msg, Path, Ret, Error, Arrived);
+    if (Delivered)
+    {
+        ok(Ret, "%s: 0x%x path %lu failed with %lu\n", Where, Msg, Path, Error);
+        ok(Arrived && g_SameMsg == Msg && g_SameWParam == wParam && g_SameLParam == (LPARAM)Buf,
+           "%s: 0x%x path %lu arrived as 0x%x (0x%Ix, %p)\n", Where, Msg, Path, g_SameMsg, g_SameWParam,
+           (void *)g_SameLParam);
+    }
+    else
+    {
+        ok(!Ret && Error == ERROR_MESSAGE_SYNC_ONLY, "%s: 0x%x path %lu returned %d, the last error %lu\n", Where, Msg,
+           Path, Ret, Error);
+        ok(!Arrived, "%s: 0x%x path %lu arrived\n", Where, Msg, Path);
+    }
+}
+
+static void SameProcessRows(void)
+{
+    /* Delivered[path]: WM_IME_REQUEST, Windows refuses a post of it within the process too */
+    static const struct { UINT Msg; WPARAM wParam; BOOL Delivered[3]; } Cases[] =
+    {
+        { WM_BEGINDRAG, 0x99, { TRUE, TRUE, TRUE } },
+        { WM_IME_REQUEST, IMR_COMPOSITIONWINDOW, { FALSE, FALSE, FALSE } },
+    };
+    WNDCLASSW wc = { 0 };
+    HANDLE Thread;
+    HWND Own;
+    ULONG i, Path;
+
+    wc.lpfnWndProc = SameProc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = SP_CLASS;
+    RegisterClassW(&wc);
+    Own = CreateWindowExW(0, SP_CLASS, L"", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL, NULL, wc.hInstance, NULL);
+    ok(Own != NULL, "the window of this thread was not created\n");
+    if (!Own)
+        return;
+
+    /* a window of this thread */
+    for (i = 0; i < ARRAYSIZE(Cases); i++)
+        for (Path = 0; Path < 3; Path++)
+            SameRow(Own, FALSE, Path, Cases[i].Msg, Cases[i].wParam, Cases[i].Delivered[Path]);
+
+    /* a window of another thread of this process */
+    g_SameReady = CreateEventW(NULL, FALSE, FALSE, NULL);
+    g_SameDone = CreateEventW(NULL, FALSE, FALSE, NULL);
+    Thread = CreateThread(NULL, 0, SameThread, NULL, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed with %lu\n", GetLastError());
+    if (Thread && WaitForSingleObject(g_SameReady, 10000) == WAIT_OBJECT_0 && g_SameOther)
+    {
+        for (i = 0; i < ARRAYSIZE(Cases); i++)
+            for (Path = 0; Path < 3; Path++)
+                SameRow(g_SameOther, TRUE, Path, Cases[i].Msg, Cases[i].wParam, Cases[i].Delivered[Path]);
+        PostMessageW(g_SameOther, WM_QUIT, 0, 0);
+    }
+    else
+        ok(FALSE, "the window of another thread was not created\n");
+    if (Thread)
+    {
+        WaitForSingleObject(Thread, 10000);
+        CloseHandle(Thread);
+    }
+    CloseHandle(g_SameReady);
+    CloseHandle(g_SameDone);
+    g_SameDone = NULL;
+    DestroyWindow(Own);
+}
+
 /* lParam NULL: the message goes as it is, or not at all (measured on Windows) */
 static void NullRows(HWND Top, const char *Who)
 {
@@ -539,6 +738,7 @@ static void RunWith(const char *Exe, const char *Who, BOOL Wow64Recv)
         ComboRows(Top, Who, Wow64Recv);
         ImeRows(Top, Who, Wow64Recv);
         NullRows(Top, Who);
+        AddressRows(Top, Who);
     }
     TerminateProcess(pi.hProcess, 0);
     WaitForSingleObject(pi.hProcess, 10000);
@@ -558,6 +758,7 @@ START_TEST(MessageMarshalRecords)
         ChildProcess(argv[3]);
         return;
     }
+    SameProcessRows();
     GetModuleFileNameA(NULL, Path, ARRAYSIZE(Path));
     /* the child of the same program: 32-bit on a 64-bit system when this one is */
     RunWith(Path, "another process", IsWow64());
