@@ -145,6 +145,7 @@ list(APPEND SOURCE
     MenuUI.c
     MessageBufferCopy.c
     MessageLargeBlock.c
+    MessageLargeCopyData.c
     MessageMarshal.c
     MessageMarshalRecords.c
     MessageStateAnalyzer.c
