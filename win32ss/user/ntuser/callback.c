@@ -907,6 +907,21 @@ co_IntCallHookProc(INT HookId,
                    BOOLEAN Ansi,
                    PUNICODE_STRING ModuleName)
 {
+   return co_IntCallHookProcEx(HookId, Code, wParam, lParam, Proc, Mod, offPfn, Ansi, ModuleName, FALSE);
+}
+
+LRESULT APIENTRY
+co_IntCallHookProcEx(INT HookId,
+                     INT Code,
+                     WPARAM wParam,
+                     LPARAM lParam,
+                     HOOKPROC Proc,
+                     INT Mod,
+                     ULONG_PTR offPfn,
+                     BOOLEAN Ansi,
+                     PUNICODE_STRING ModuleName,
+                     BOOLEAN FlatDebugRecord)
+{
    ULONG ArgumentLength;
    PVOID Argument = NULL;
    LRESULT Result = 0;
@@ -1049,7 +1064,14 @@ co_IntCallHookProc(INT HookId,
          pDebug = (PDEBUGHOOKINFO)lParam;
          if (!pDebug)
             goto Fault_Exit;
-         lParamSize = IntDebugHookRecordSize((INT)wParam, pDebug->code, pDebug->lParam);
+         /* the record of CALLWNDPROC(RET) of a caller in user mode: only the record (IntDebugHookCopyRecord copies
+            no more than the size of the record) */
+         if (FlatDebugRecord && pDebug->lParam && (INT)wParam == WH_CALLWNDPROC)
+            lParamSize = sizeof(CWPSTRUCT);
+         else if (FlatDebugRecord && pDebug->lParam && (INT)wParam == WH_CALLWNDPROCRET)
+            lParamSize = sizeof(CWPRETSTRUCT);
+         else
+            lParamSize = IntDebugHookRecordSize((INT)wParam, pDebug->code, pDebug->lParam);
          ArgumentLength += sizeof(DEBUGHOOKINFO) + lParamSize;
          break;
       default:

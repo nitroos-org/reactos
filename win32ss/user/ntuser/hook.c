@@ -465,6 +465,29 @@ co_HOOK_CallHookNext( PHOOK Hook,
                               &Hook->ModuleName);
 }
 
+/* The WH_DEBUG hook reached through CallNextHookEx of a WH_DEBUG hook: Debug is the kernel's copy of what the
+   caller passes, and the record it points to is a flat copy whose pointers are the caller's values */
+static
+LRESULT
+co_HOOK_CallDebugHookNext(PHOOK Hook, INT Code, WPARAM wParam, PDEBUGHOOKINFO Debug)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (!IntHookMayRunIn(Hook, pti))
+        return 0;
+
+    return co_IntCallHookProcEx(Hook->HookId,
+                                Code,
+                                wParam,
+                                (LPARAM)Debug,
+                                Hook->Proc,
+                                Hook->ihmod,
+                                Hook->offPfn,
+                                Hook->Ansi,
+                               &Hook->ModuleName,
+                                TRUE);
+}
+
 static
 LRESULT
 FASTCALL
@@ -508,6 +531,10 @@ co_IntCallDebugHook(PHOOK Hook,
     else
         return lResult; /* Need lParam! */
 
+    /* The record the caller passes is its own memory: what goes on is a copy of the kernel, read under probes. The
+       pointers in a CWPSTRUCT or CWPRETSTRUCT go on as values, as on Windows (measured: the next debug hook gets
+       the caller's lParam as it is, also a pointer); win32k does not follow them (co_HOOK_CallDebugHookNext). The
+       CBT_CREATEWND goes with a copy of its CREATESTRUCT, which the debug call carries as for the first hook */
     switch (wParam)
     {
         case WH_CBT:
@@ -526,9 +553,8 @@ co_IntCallDebugHook(PHOOK Hook,
                     Size = sizeof(CBTACTIVATESTRUCT);
                     break;
 
-                case HCBT_CREATEWND: /* Handle ANSI? */
-                    Size = sizeof(CBT_CREATEWND);
-                    /* What shall we do? Size += sizeof(HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS); same as CREATESTRUCTEX */
+                case HCBT_CREATEWND: /* the CREATESTRUCT behind the CBT_CREATEWND (A and W have the same layout) */
+                    Size = sizeof(CBT_CREATEWNDW) + sizeof(CREATESTRUCTW);
                     break;
 
                 default:
@@ -536,6 +562,14 @@ co_IntCallDebugHook(PHOOK Hook,
             }
         }
         break;
+
+        case WH_CALLWNDPROC:
+            Size = sizeof(CWPSTRUCT);
+            break;
+
+        case WH_CALLWNDPROCRET:
+            Size = sizeof(CWPRETSTRUCT);
+            break;
 
         case WH_MOUSE:
             Size = sizeof(MOUSEHOOKSTRUCTEX);
@@ -567,20 +601,41 @@ co_IntCallDebugHook(PHOOK Hook,
             Size = sizeof(LPARAM);
     }
 
-    if (Size > sizeof(LPARAM))
+    if (Size > sizeof(LPARAM) && Debug.lParam)
+    {
         HooklParam = ExAllocatePoolWithTag(NonPagedPool, Size, TAG_HOOK);
+        if (!HooklParam)
+            return lResult;
+    }
 
     if (HooklParam)
     {
         _SEH2_TRY
         {
-            ProbeForRead((PVOID)Debug.lParam,
-                         Size,
-                         1);
+            if (wParam == WH_CBT && Debug.code == HCBT_CREATEWND)
+            {
+                CBT_CREATEWNDW *Cbt = HooklParam;
+                CREATESTRUCTW *Cs = (CREATESTRUCTW *)(Cbt + 1);
 
-            RtlCopyMemory(HooklParam,
-                          (PVOID)Debug.lParam,
-                          Size);
+                ProbeForRead((PVOID)Debug.lParam, sizeof(CBT_CREATEWNDW), 1);
+                RtlCopyMemory(Cbt, (PVOID)Debug.lParam, sizeof(CBT_CREATEWNDW));
+                if (Cbt->lpcs)
+                {
+                    ProbeForRead(Cbt->lpcs, sizeof(CREATESTRUCTW), 1);
+                    RtlCopyMemory(Cs, Cbt->lpcs, sizeof(CREATESTRUCTW));
+                    Cbt->lpcs = Cs;
+                }
+            }
+            else
+            {
+                ProbeForRead((PVOID)Debug.lParam,
+                             Size,
+                             1);
+
+                RtlCopyMemory(HooklParam,
+                              (PVOID)Debug.lParam,
+                              Size);
+            }
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -602,7 +657,7 @@ co_IntCallDebugHook(PHOOK Hook,
         UserHoldPoolCo(HooklParam, TAG_HOOK, &HeldParam);
         Debug.lParam = (LPARAM)HooklParam;
     }
-    lResult = co_HOOK_CallHookNext(Hook, Code, wParam, (LPARAM)&Debug, NULL);
+    lResult = co_HOOK_CallDebugHookNext(Hook, Code, wParam, &Debug);
     if (HooklParam) UserFreePoolCo(&HeldParam);
 
     return lResult;
