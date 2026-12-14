@@ -368,6 +368,14 @@ static int DoImportScoop(int argc, WCHAR **argv)
 }
 
 /* flags after the feature id: /cascade /force */
+/* /disable and /uninstall name a feature or component that exists, or that has a record: a typo in a script is an error (exit 3),
+ * not "nothing to do". A feature that merely is not turned on is still success. */
+static BOOL KnownForRemoval(LPCWSTR id)
+{
+    FM_FEATURE f;
+    return FmFindFeature(id, &f) || FmOsCompDisableApplies(id) || FmGetState(id) != FM_STATE_NOT_INSTALLED;
+}
+
 static DWORD ParseDisableFlags(int argc, WCHAR **argv, int from)
 {
     DWORD fl = 0;
@@ -542,12 +550,14 @@ int wmain(int argc, WCHAR **argv)
             if (!_wcsnicmp(argv[a], L"/source:", 8)) FmOsCompSetSource(argv[a] + 8);
             else if (!_wcsicmp(argv[a], L"/force")) FmOsCompSetForce(TRUE);
         }
+        if (!KnownForRemoval(argv[2])) { Out(L"error: unknown feature '%s'\n", argv[2]); return 3; }
         hr = FmDisableEx(argv[2], ParseDisableFlags(argc, argv, 3), stdout);
         return SUCCEEDED(hr) ? 0 : 3;
     }
 
     if (!_wcsicmp(cmd, L"/uninstall") || !_wcsicmp(cmd, L"uninstall"))
     {
+        if (!KnownForRemoval(argv[2])) { Out(L"error: unknown feature '%s'\n", argv[2]); return 3; }
         hr = FmUninstallEx(argv[2], ParseDisableFlags(argc, argv, 3), stdout);
         return SUCCEEDED(hr) ? 0 : 3;
     }
