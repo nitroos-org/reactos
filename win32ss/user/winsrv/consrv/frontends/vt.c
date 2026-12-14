@@ -151,6 +151,10 @@ VtFillCells(PTEXTMODE_SCREEN_BUFFER Buff, SHORT X, SHORT Y, LONG Count, WORD Att
     Count = min(Count, (LONG)Buff->ScreenBufferSize.X - X);
     if (Count <= 0) return;
 
+    /* A row erased up to its last column is not wrapped any more (measured: erase line clears it) */
+    if (X + Count >= Buff->ScreenBufferSize.X)
+        ConioRowFlagsUpdate(Buff, Y, 0, CONIO_ROW_WRAP | CONIO_ROW_PAD);
+
     Ptr = ConioCoordToPointer(Buff, X, Y);
     while (Count-- > 0)
     {
@@ -197,6 +201,7 @@ VtScrollRows(PTEXTMODE_SCREEN_BUFFER Buff, SHORT Top, SHORT Bottom, LONG Lines, 
                           ConioCoordToPointer(Buff, 0, Y + Lines), RowSize);
             ConioMoveExt(Buff, ConioCoordToPointer(Buff, 0, Y),
                          ConioCoordToPointer(Buff, 0, Y + Lines), Buff->ScreenBufferSize.X);
+            ConioRowFlagsCopy(Buff, Y, Y + Lines);
         }
         VtFillRows(Buff, (SHORT)(Bottom - Lines + 1), Bottom, Attrib);
     }
@@ -209,6 +214,7 @@ VtScrollRows(PTEXTMODE_SCREEN_BUFFER Buff, SHORT Top, SHORT Bottom, LONG Lines, 
                           ConioCoordToPointer(Buff, 0, Y - Lines), RowSize);
             ConioMoveExt(Buff, ConioCoordToPointer(Buff, 0, Y),
                          ConioCoordToPointer(Buff, 0, Y - Lines), Buff->ScreenBufferSize.X);
+            ConioRowFlagsCopy(Buff, Y, Y - Lines);
         }
         VtFillRows(Buff, Top, (SHORT)(Top + Lines - 1), Attrib);
     }
@@ -630,6 +636,7 @@ VtAlternateBuffer(PFRONTEND FrontEnd, PTEXTMODE_SCREEN_BUFFER Buff, BOOLEAN Enab
     {
         COORD Size = Buff->ViewSize;
         PCHAR_INFO Cells;
+        PUCHAR AltFlags;
 
         if (Vt->InAltBuffer)
         {
@@ -642,6 +649,12 @@ VtAlternateBuffer(PFRONTEND FrontEnd, PTEXTMODE_SCREEN_BUFFER Buff, BOOLEAN Enab
 
         Cells = ConsoleAllocHeap(0, Size.X * Size.Y * sizeof(CHAR_INFO));
         if (!Cells) return;
+        AltFlags = ConsoleAllocHeap(HEAP_ZERO_MEMORY, Size.Y);
+        if (!AltFlags)
+        {
+            ConsoleFreeHeap(Cells);
+            return;
+        }
 
         Vt->AltMainExt        = Buff->ExtCells;
         Vt->AltMainExtCount   = Buff->ExtCount;
@@ -652,6 +665,8 @@ VtAlternateBuffer(PFRONTEND FrontEnd, PTEXTMODE_SCREEN_BUFFER Buff, BOOLEAN Enab
         Vt->AltMainVirtualY   = Buff->VirtualY;
         Vt->AltMainCursor     = Buff->CursorPosition;
         Vt->AltMainViewOrigin = Buff->ViewOrigin;
+        Vt->AltMainRowFlags   = Buff->RowFlags;
+        Buff->RowFlags        = AltFlags;
         Vt->InAltBuffer = TRUE;
 
         Buff->Buffer = Cells;
@@ -666,6 +681,9 @@ VtAlternateBuffer(PFRONTEND FrontEnd, PTEXTMODE_SCREEN_BUFFER Buff, BOOLEAN Enab
         if (!Vt->InAltBuffer) return;
 
         ConsoleFreeHeap(Buff->Buffer);
+        ConsoleFreeHeap(Buff->RowFlags);
+        Buff->RowFlags = Vt->AltMainRowFlags;
+        Vt->AltMainRowFlags = NULL;
         ConioFreeExtra(Buff, Buff->ExtCells, (SIZE_T)Buff->ExtCount * sizeof(CONSOLE_EXT_CELL));
         Buff->ExtCells         = Vt->AltMainExt;
         Buff->ExtCount         = Vt->AltMainExtCount;
@@ -966,6 +984,8 @@ VtDispatchCsi(PFRONTEND FrontEnd, PTEXTMODE_SCREEN_BUFFER Buff, WCHAR Final)
     {
         PCHAR_INFO Row = ConioCoordToPointer(Buff, 0, Y);
         LONG Count = min(VtParam(Vt, 0, 1), Right - X + 1);
+
+        ConioRowFlagsUpdate(Buff, Y, 0, CONIO_ROW_WRAP | CONIO_ROW_PAD);
         LONG Moved = Right - X + 1 - Count;
 
         if (Final == L'@')
