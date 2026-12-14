@@ -17,6 +17,8 @@
 
 static DWORD *g_bits;
 static HDC g_dc;
+/* a 32-bit process on a 64-bit system (WoW64) */
+static BOOL g_wow64;
 
 static void Clear(void)
 {
@@ -36,6 +38,50 @@ static int CountInk(void)
             n++;
     return n;
 }
+
+/* The window of the ink: x and y range, false when nothing is drawn */
+static BOOL InkBox(LONG *x0, LONG *x1, LONG *y0, LONG *y1)
+{
+    int x, y;
+    BOOL any = FALSE;
+
+    GdiFlush();
+    *x0 = *y0 = DIMS;
+    *x1 = *y1 = -1;
+    for (y = 0; y < DIMS; y++)
+        for (x = 0; x < DIMS; x++)
+            if ((g_bits[y * DIMS + x] & 0xFFFFFF) != 0xFFFFFF)
+            {
+                any = TRUE;
+                if (x < *x0) *x0 = x;
+                if (x > *x1) *x1 = x;
+                if (y < *y0) *y0 = y;
+                if (y > *y1) *y1 = y;
+            }
+    return any;
+}
+
+/* A line with a pen that is not solid takes its end points as signed 28-bit values (measured on Windows) */
+static LONG Wrap28(LONG v)
+{
+    return (LONG)((((ULONG)v + 0x08000000UL) & 0x0FFFFFFFUL) - 0x08000000UL);
+}
+
+/* What Windows draws for the nine far lines of test_ExactPixelsFar with PS_DASH and with the user style {3,2}:
+   the number of pixels and their window */
+typedef struct { int ink; LONG x0, x1, y0, y1; } FARROW;
+
+static const FARROW g_farDash[] =
+{
+    { 77, 41, 120, 0, 100 }, { 120, 120, 242, 100, 255 }, { 102, 0, 120, 100, 231 }, { 77, 120, 211, 0, 100 },
+    { 5, 50, 54, 0, 0 }, { 4, 51, 54, 0, 0 }, { 5, 0, 0, 130, 134 }, { 18, 3, 20, 3, 20 }, { 17, 0, 16, 0, 16 },
+};
+
+static const FARROW g_farUser32[] =
+{
+    { 63, 43, 120, 2, 100 }, { 96, 120, 242, 100, 255 }, { 81, 3, 120, 100, 228 }, { 63, 120, 210, 2, 100 },
+    { 5, 50, 54, 0, 0 }, { 3, 52, 54, 0, 0 }, { 5, 0, 0, 130, 134 }, { 15, 0, 20, 0, 20 }, { 14, 0, 19, 0, 19 },
+};
 
 typedef struct { LONG x1, y1, x2, y2; } SEG;
 
@@ -199,6 +245,27 @@ static void test_ExactPixels(void)
     }
 }
 
+/* The lines 0, 3, 5 and 7 of the far list run from the start point to the left (or up) of it once wrapped; the pixels of
+   the line are the same as on Windows but the dash pattern starts at the other end (the engine draws every line from its
+   left or upper point, Windows starts the pattern at the point the line starts from). Known: todo until the engine
+   walks the pattern from the start point. */
+static BOOL FarReversed(int is)
+{
+    return is == 0 || is == 3 || is == 5 || is == 7;
+}
+
+static void CheckFarRow(const FARROW *r, int is, const char *pen)
+{
+    LONG x0, x1, y0, y1;
+    int ink = CountInk();
+    BOOL any = InkBox(&x0, &x1, &y0, &y1);
+    BOOL same = ink == r->ink && any && x0 == r->x0 && x1 == r->x1 && y0 == r->y0 && y1 == r->y1;
+
+    todo_if(FarReversed(is))
+    ok(same, "%s: line %d: %d pixels in x %ld..%ld y %ld..%ld, expected %d in x %ld..%ld y %ld..%ld\n", pen, is,
+       ink, x0, x1, y0, y1, r->ink, r->x0, r->x1, r->y0, r->y1);
+}
+
 /* Lines of 2^30 steps and more, which the 32 bit error term of the old stepping got wrong (a line to the corner of the
    range was drawn as a horizontal one). These lines are taken as they are, without wrapping the end points to 28 bits
    the way Windows does for some calls: when that is done the end points here change. */
@@ -227,32 +294,76 @@ static void test_ExactPixelsFar(void)
         {
             DWORD t = GetTickCount();
             int nb;
+            BOOL ret;
+            DWORD err;
 
             Clear();
             ZeroMemory(ex, sizeof(ex));
             MoveToEx(g_dc, s[is].x1, s[is].y1, NULL);
-            LineTo(g_dc, s[is].x2, s[is].y2);
-            RefLine(s[is].x1, s[is].y1, s[is].x2, s[is].y2, &g_pens[ip], ex);
-            ok(GetTickCount() - t < SLOW_MS, "%s: line %d took %lu ms\n", g_pens[ip].name, is, GetTickCount() - t);
-            /* A solid pen fails LineTo (ERROR_INVALID_PARAMETER, nothing drawn) when a coordinate of the start or the
-               end point has |v| >= 2^27 - 1 (measured on Windows, see LineToHugeCoordinate). Every line of this list
-               has such a coordinate, and none of them is a measured case (the measurement has the end point at
-               134217727, 1e9 and 2e9, and the start point at 134217727 only), so the pixels of a solid pen are not
-               compared here.
-               VERIFY ON ORACLE, solid pen, MoveToEx(x1, y1) then LineTo(x2, y2), return value, last error and pixels:
-               (120,100)-(2147483120,1073741100), (120,100)-(-2147482880,-1073740900),
-               (120,100)-(1500000120,2000000100), (120,100)-(-1499999880,-1999998900),
-               (50,-2147483648)-(60,2147483647), (60,2147483647)-(50,-2147483648),
-               (-2147483648,130)-(2147483647,140), (20,20)-(2147483647,2147483647),
-               (2147483647,2147483647)-(20,20) */
+            SetLastError(0xDEADBEEF);
+            ret = LineTo(g_dc, s[is].x2, s[is].y2);
+            err = GetLastError();
+            /* A solid pen fails LineTo, nothing drawn, when a coordinate of the start or the end point has
+               |v| >= 2^27 - 1; every line of this list has one (measured on Windows for each of them). The last
+               error is ERROR_INVALID_PARAMETER in a 64-bit process and stays as it was in a 32-bit one (WoW64).
+               A dashed pen and a user style pen take no such check: the line is drawn and the call succeeds. */
             if (g_pens[ip].cStyles == 0)
-                continue;
+            {
+                ok(!ret, "%s: line %d: LineTo succeeded\n", g_pens[ip].name, is);
+                ok(err == (g_wow64 ? 0xDEADBEEF : ERROR_INVALID_PARAMETER), "%s: line %d: error %lu\n",
+                   g_pens[ip].name, is, err);
+            }
+            else
+            {
+                ok(ret, "%s: line %d: LineTo failed\n", g_pens[ip].name, is);
+                ok(err == 0xDEADBEEF, "%s: line %d: error %lu\n", g_pens[ip].name, is, err);
+                RefLine(Wrap28(s[is].x1), Wrap28(s[is].y1), Wrap28(s[is].x2), Wrap28(s[is].y2), &g_pens[ip], ex);
+            }
+            ok(GetTickCount() - t < SLOW_MS, "%s: line %d took %lu ms\n", g_pens[ip].name, is, GetTickCount() - t);
             nb = Compare(ex);
             ok(nb == 0, "%s: line %d: %d pixels differ from the line\n", g_pens[ip].name, is, nb);
+            if (!strcmp(g_pens[ip].name, "us{3,2}"))
+                CheckFarRow(&g_farUser32[is], is, "us{3,2}");
         }
         SelectObject(g_dc, old);
         DeleteObject(pen);
     }
+}
+
+/* PS_DASH takes the same nine lines, with the end points wrapped as the user styles */
+static void test_FarDashed(void)
+{
+    static const SEG s[] =
+    {
+        { 120, 100, 2147483120, 100 + 1073741000 },
+        { 120, 100, -2147482880, 100 - 1073741000 },
+        { 120, 100, 120 + 1500000000, 100 + 2000000000 },
+        { 120, 100, 120 - 1500000000, 100 - 1999999000 },
+        { 50, -2147483647 - 1, 60, 2147483647 },
+        { 60, 2147483647, 50, -2147483647 - 1 },
+        { -2147483647 - 1, 130, 2147483647, 140 },
+        { 20, 20, 2147483647, 2147483647 },
+        { 2147483647, 2147483647, 20, 20 },
+    };
+    HPEN pen = CreatePen(PS_DASH, 1, RGB(0, 0, 0)), old = SelectObject(g_dc, pen);
+    int is;
+
+    for (is = 0; is < (int)_countof(s); is++)
+    {
+        BOOL ret;
+        DWORD err;
+
+        Clear();
+        MoveToEx(g_dc, s[is].x1, s[is].y1, NULL);
+        SetLastError(0xDEADBEEF);
+        ret = LineTo(g_dc, s[is].x2, s[is].y2);
+        err = GetLastError();
+        ok(ret, "PS_DASH line %d: LineTo failed\n", is);
+        ok(err == 0xDEADBEEF, "PS_DASH line %d: error %lu\n", is, err);
+        CheckFarRow(&g_farDash[is], is, "PS_DASH");
+    }
+    SelectObject(g_dc, old);
+    DeleteObject(pen);
 }
 
 /* An ordinary line afterwards (and a short one with a style) still gives the exact pixels */
@@ -809,6 +920,8 @@ START_TEST(LineHugeCoords)
     BITMAPINFO bi;
     HBITMAP bmp, bmpOld;
 
+    if (!IsWow64Process(GetCurrentProcess(), &g_wow64))
+        g_wow64 = FALSE;
     ZeroMemory(&bi, sizeof(bi));
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bi.bmiHeader.biWidth = DIMS;
@@ -833,6 +946,7 @@ START_TEST(LineHugeCoords)
     test_OrdinaryLines();
     test_ExactPixels();
     test_ExactPixelsFar();
+    test_FarDashed();
     test_Wrap28();
     test_ScreenDC();
     test_PieChordStyled();
