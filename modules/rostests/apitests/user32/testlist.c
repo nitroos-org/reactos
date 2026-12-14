@@ -21,6 +21,7 @@ extern void func_LifetimeForegroundWinEvent(void);
 extern void func_LifetimeCreateNameExitLeak(void);
 extern void func_LifetimeDebugHookCopyExitLeak(void);
 extern void func_LifetimeDesktopHeldDelete(void);
+extern void func_GuiThreadInfoMenu(void);
 extern void func_LifetimeDesktopKeptByMenus(void);
 extern void func_LifetimeDesktopSenderHeld(void);
 extern void func_LifetimeFreeExitClass(void);
@@ -309,6 +310,7 @@ const struct test winetest_testlist[] =
     { "LifetimeCreateNameExitLeak", func_LifetimeCreateNameExitLeak },
     { "LifetimeDebugHookCopyExitLeak", func_LifetimeDebugHookCopyExitLeak },
     { "LifetimeDesktopHeldDelete", func_LifetimeDesktopHeldDelete },
+    { "GuiThreadInfoMenu", func_GuiThreadInfoMenu },
     { "LifetimeDesktopKeptByMenus", func_LifetimeDesktopKeptByMenus },
     { "LifetimeDesktopSenderHeld", func_LifetimeDesktopSenderHeld },
     { "LifetimeFreeExitClass", func_LifetimeFreeExitClass },
