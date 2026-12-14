@@ -172,6 +172,7 @@ extern void func_MenuTwoProcesses(void);
 extern void func_MenuTwoThreads(void);
 extern void func_MenuUI(void);
 extern void func_MessageBufferCopy(void);
+extern void func_MessageMarshal(void);
 extern void func_MessageStateAnalyzer(void);
 extern void func_ForegroundQuantumShare(void);
 extern void func_MessageWakeBoost(void);
@@ -461,6 +462,7 @@ const struct test winetest_testlist[] =
     { "MenuTwoThreads", func_MenuTwoThreads },
     { "MenuUI", func_MenuUI },
     { "MessageBufferCopy", func_MessageBufferCopy },
+    { "MessageMarshal", func_MessageMarshal },
     { "MessageStateAnalyzer", func_MessageStateAnalyzer },
     { "ForegroundQuantumShare", func_ForegroundQuantumShare },
     { "MessageWakeBoost", func_MessageWakeBoost },
