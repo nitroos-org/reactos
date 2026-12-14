@@ -58,6 +58,7 @@
 #define KJ_SECT 512
 #define KJ_RESV_MAX 256	/* frees (runs) remembered until a commit covers them */
 #define KJ_MRESV_SLOTS 4096	/* freed MFT records remembered until the transaction that freed them is in place (power of 2) */
+#define KJ_BMC_N 8		/* bitmap pages whose medium copy part 1 of the in-place pass remembers (struct kj_bmc) */
 
 struct kj_ent {
 	struct kj_ent *next;
@@ -226,6 +227,14 @@ struct kshim_jnl {
 	struct kj_brange bm[KJ_BM_MAX], pbm[KJ_BM_MAX];
 	int nbm, npbm;
 	unsigned long bm_ordered;	/* in-place passes that set bitmap bits first / cleared them last */
+	/*
+	 * What the medium holds of the last bitmap pages part 1 of the in-place pass merged into (kj_bmc_read): the page as read, or
+	 * as the pass left it, with the count of writes to the volume's place at that moment (kshim_home_now).  It still is while
+	 * kshim_home_changed says that nothing wrote the page since; then the pass needs no device read to know it.
+	 */
+	struct kj_bmc { u64 blk, gen; u8 *data; } bmc[KJ_BMC_N];
+	unsigned int bmc_next;
+	unsigned long bmc_hits, bmc_reads;
 };
 
 enum { KJ_S_NONE = 0, KJ_S_RUNNING = 1, KJ_S_DONE = 2 };
@@ -1792,6 +1801,8 @@ void kshim_jnl_deactivate(struct block_device *b)
 	kj_hpool_trim(j, 0);
 	b->jnl = NULL;
 	kshim_home_all(b);
+	for (int i = 0; i < KJ_BMC_N; i++)
+		kfree(j->bmc[i].data);
 	kfree(j->ext);
 	kfree(j->hdrpage);
 	kfree(j->sdbuf);
@@ -2239,6 +2250,75 @@ static u8 kj_bm_mask(const struct kj_brange *bm, int nbm, u64 blk)
 	return m;
 }
 
+/*
+ * Part 1 of the in-place pass: into @buf (KJ_PAGE) what the medium holds of bitmap page @blk.  From struct kj_bmc while no write
+ * to the volume's place touched the page since (kshim_home_changed counts a write by any path, the passes' own included), else
+ * read, and the page read is remembered.  @j NULL (the replay at mount): always read.  Nonzero: the read failed.
+ */
+static int kj_bmc_read(struct block_device *b, struct kshim_jnl *j, u64 blk, u8 *buf)
+{
+	struct kj_bmc *c = NULL;
+	u64 gen;
+	for (int i = 0; j && i < KJ_BMC_N; i++)
+		if (j->bmc[i].data && j->bmc[i].blk == blk)
+			c = &j->bmc[i];
+	if (c && !kshim_home_changed(b, blk * KJ_PAGE, KJ_PAGE, c->gen)) {
+#if DBG
+		/* checked builds: the copy must be what the medium holds; if not, say so and go on with the medium's */
+		if (!kj_dev_read(b, blk * KJ_PAGE, buf, KJ_PAGE) && memcmp(buf, c->data, KJ_PAGE)) {
+			printk(KERN_ERR "journal: remembered bitmap page %llu differs from the medium\n", (unsigned long long)blk);
+			memcpy(c->data, buf, KJ_PAGE);
+		}
+#endif
+		memcpy(buf, c->data, KJ_PAGE);
+		j->bmc_hits++;
+		return 0;
+	}
+	gen = kshim_home_now(b);	/* before the read: a write after it counts against what the read found */
+	if (kj_dev_read(b, blk * KJ_PAGE, buf, KJ_PAGE))
+		return -EIO;
+	if (!j)
+		return 0;
+	j->bmc_reads++;
+	if (!c) {
+		c = &j->bmc[j->bmc_next++ % KJ_BMC_N];
+		if (!c->data)
+			c->data = kmalloc(KJ_PAGE, GFP_NOFS);
+		if (!c->data)
+			return 0;
+	}
+	memcpy(c->data, buf, KJ_PAGE);
+	c->blk = blk;
+	c->gen = gen;
+	return 0;
+}
+
+/*
+ * After an in-place pass that ended without error: in every sector of @v[i] (the bitmap pages of part 1, @bm[i] != 0) the medium
+ * holds the transaction's image (part 1 wrote the bits it sets merged with the medium's, then part 4 the image where it clears
+ * some; a sector neither grows nor shrinks only when the medium holds the image already); elsewhere in the page what it held.
+ */
+static void kj_bmc_passed(struct block_device *b, struct kshim_jnl *j, struct kj_ent **v, unsigned long n, const u8 *bm)
+{
+	u64 gen = kshim_home_now(b);	/* after the pass's writes ended: every one of them was counted before it was sent */
+	for (unsigned long i = 0; i < n; i++)
+		for (int k = 0; bm[i] && k < KJ_BMC_N; k++) {
+			struct kj_bmc *c = &j->bmc[k];
+			if (!c->data || c->blk != v[i]->blk)
+				continue;
+			/* a write over everything since the copy was taken (degrade, a lock holder, another medium): not known any more */
+			if (__atomic_load_n(&b->kshim_home_wide, __ATOMIC_SEQ_CST) > c->gen) {
+				kfree(c->data);
+				c->data = NULL;
+				continue;
+			}
+			for (int s = 0; s < 8; s++)
+				if (v[i]->mask & (1u << s))
+					memcpy(c->data + s * KJ_SECT, v[i]->data + s * KJ_SECT, KJ_SECT);
+			c->gen = gen;
+		}
+}
+
 /* A page's classes into the spare bytes of its descriptor (the replay orders by them), and back. */
 static void kj_desc_order(struct kj_desc *d, const struct kj_ent *e)
 {
@@ -2412,7 +2492,7 @@ static int kj_apply_ranges(struct block_device *b, struct kj_ent **v, unsigned l
 			u8 m = kj_bm_mask(bmr, nbm, v[i]->blk) & v[i]->mask, up = 0;
 			if (!m)
 				continue;
-			if (kj_dev_read(b, v[i]->blk * KJ_PAGE, tmp, KJ_PAGE))
+			if (kj_bmc_read(b, j, v[i]->blk, tmp))
 				continue;	/* not known what the volume holds: an ordinary page of part 2 */
 			bm[i] = m;
 			for (int s = 0; s < 8; s++) {
@@ -2521,6 +2601,8 @@ static int kj_apply_ranges(struct block_device *b, struct kj_ent **v, unsigned l
 	}
 	if (j && (set || clear))
 		j->bm_ordered++;
+	if (j && bm && !w.err && stop == n)
+		kj_bmc_passed(b, j, v, n, bm);
 	kfree(bm);
 	kfree(tmp);
 	kfree(w.buf);
@@ -3519,6 +3601,8 @@ void kshim_jnl_report(struct block_device *b)
 	       j->npages + j->snpages + j->rnpages, j->unlocked_commits, j->retained_commits, j->checkpoints, j->bm_ordered, j->nbm,
 	       j->idx_ordered, j->nhints, j->stages, j->stage_pages, j->stage_miss, j->stage_room, j->stage_late, j->stage_unkept,
 	       j->order_unsafe);
+	printk(KERN_WARNING "journal: bitmap pages of the in-place passes: %lu read from the device, %lu known without a read\n",
+	       j->bmc_reads, j->bmc_hits);
 #if DBG
 	printk(KERN_WARNING "journal: unlocked journal I/O about %lu ms in total\n", j->io_us / 1000);
 #endif
