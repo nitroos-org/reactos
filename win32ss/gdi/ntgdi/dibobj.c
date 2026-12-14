@@ -896,7 +896,19 @@ GreGetDIBitsInternal(
         return 0;
 
     pDC = DC_LockDc(hDC);
-    if (pDC == NULL || pDC->dctype == DCTYPE_INFO)
+    if (pDC == NULL)
+    {
+        /* Windows 10 answers the question "what is this bitmap" (no bits, bit count 0 in a full header) without a DC;
+           everything that reads pixels or colours needs one */
+        if ((Bits != NULL) ||
+            (Info->bmiHeader.biSize < sizeof(BITMAPINFOHEADER)) ||
+            (Info->bmiHeader.biBitCount != 0))
+        {
+            ScanLines = 0;
+            goto done;
+        }
+    }
+    else if (pDC->dctype == DCTYPE_INFO)
     {
         ScanLines = 0;
         goto done;
@@ -1329,6 +1341,25 @@ NtGdiGetDIBitsInternal(
 
     /* Check for bad iUsage */
     if (iUsage > 2) return 0;
+
+    /* Without a size the caller's header says how much there is (Windows 10): only the header is read and written back */
+    if (cjMaxInfo == 0)
+    {
+        DWORD dwSize = 0;
+
+        _SEH2_TRY
+        {
+            ProbeForRead(pbmi, sizeof(DWORD), 1);
+            dwSize = pbmi->bmiHeader.biSize;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            return 0;
+        }
+        _SEH2_END;
+
+        cjMaxInfo = dwSize;
+    }
 
     /* Check if the size of the bitmap info is large enough */
     if (cjMaxInfo < sizeof(BITMAPCOREHEADER))
