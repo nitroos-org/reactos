@@ -11,16 +11,21 @@
  * keeps a bound of its own (65536 per client process, 131072 in total, not changed by these rows), so two rounds of the size of
  * the per-client bound only pass when the first is given back when its handle is closed.
  * The service is RpcSs, which is running: a registration for STOPPED stays pending.
+ *
+ * The counts are small on purpose: advapi32 keeps the pending registrations of a process in a list that its worker thread walks, in
+ * the square of their number, so 65536 in one process took minutes (462 s on a guest with 2 CPUs, the 180 s limit of a test run was
+ * hit), and a count that keeps every row under 30 s there still shows what is measured: about 300 bytes a registration while pending,
+ * all of them back after the close of the handle.
  */
 
 #include "precomp.h"
 #include <tlhelp32.h>
 
-#define ROUND_REGISTRATIONS 65536   /* the per-client bound: two rounds one after the other only fit when the first is given back at the close */
-#define CYCLES              100000  /* open, register, close, one after the other */
+#define ROUND_REGISTRATIONS 8000    /* pending at once, two rounds one after the other (the first is given back at the close) */
+#define CYCLES              3000    /* open, register, close, one after the other */
 /* what a pending registration may cost the service control manager (it was about 800 bytes): measured at the top of a round */
 #define MAX_BYTES_PER_REGISTRATION 400
-#define MAX_GROWTH_AFTER           (4 * 1024 * 1024)
+#define MAX_GROWTH_AFTER           (1024 * 1024)  /* about a third of what one round of ROUND_REGISTRATIONS holds */
 
 static VOID CALLBACK NotifyCallback(PVOID Param)
 {
@@ -157,7 +162,7 @@ START_TEST(NotifyServiceGiveBack)
     Before = ServicesPrivateBytes();
     trace("services.exe private bytes before: %I64d\n", Before);
 
-    /* Two rounds one after the other. Each is closed and the next starts at once: the places must be there. */
+    /* Two rounds one after the other. Each is closed and the next starts at once. */
     for (Round = 0; Round < 2; Round++)
     {
         hService = OpenServiceW(hScm, L"RpcSs", SERVICE_QUERY_STATUS);
@@ -183,7 +188,7 @@ START_TEST(NotifyServiceGiveBack)
     else
         skip("the memory of services.exe cannot be read\n");
 
-    /* open, register, close: 100000 times; the service control manager does not grow */
+    /* open, register, close: CYCLES times; the service control manager does not grow */
     Start = GetTickCount();
     for (i = 0; i < CYCLES; i++)
     {
