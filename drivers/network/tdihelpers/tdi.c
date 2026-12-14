@@ -1049,7 +1049,7 @@ NTSTATUS TdiSend(
  *
  * It has the stack locations of the transport's device and none for the caller: the completion routine goes into the
  * transport's location (TdiBuildSend), and the I/O manager does not complete such a request further, so the routine
- * frees it (TdiFreeUnownedSendIrp) and returns STATUS_MORE_PROCESSING_REQUIRED. The pages of Buffer are locked here and
+ * frees it (TdiFreeUnownedIrp) and returns STATUS_MORE_PROCESSING_REQUIRED. The pages of Buffer are locked here and
  * stay locked until that free, whichever thread or process is gone by then: the MDL does not depend on a thread context.
  * The caller keeps Buffer and the transport's file object alive until the request completes. Any IRQL up to
  * DISPATCH_LEVEL for the free */
@@ -1113,7 +1113,87 @@ NTSTATUS TdiSendUnowned(
     return IoCallDriver(DeviceObject, NewIrp);
 }
 
-VOID TdiFreeUnownedSendIrp(
+/* The receive of a connection into a buffer of its own (the socket's window, the urgent bytes), which goes on after the
+ * call that started it, as TdiSendUnowned: the exit of the thread that issues it (a reader that refills the window, the
+ * thread that accepts) does not cancel it. The completion routine frees it with TdiFreeUnownedIrp and returns
+ * STATUS_MORE_PROCESSING_REQUIRED. Buffer is kernel memory: nonpaged pool (NonPaged: an MDL that needs no locking) or
+ * paged pool, locked here until that free. Returns STATUS_PENDING once the transport has the request (it may have
+ * completed it inside the call: the completion found it where the caller keeps it, *Irp, and freed it), as
+ * TdiReceive does; another status when the request could not be built (then *Irp is NULL and there is no
+ * completion) */
+NTSTATUS TdiReceiveUnowned(
+    PIRP *Irp,
+    PFILE_OBJECT TransportObject,
+    USHORT Flags,
+    PCHAR Buffer,
+    UINT BufferLength,
+    BOOLEAN NonPaged,
+    PIO_COMPLETION_ROUTINE CompletionRoutine,
+    PVOID CompletionContext)
+{
+    PDEVICE_OBJECT DeviceObject;
+    PIRP NewIrp;
+    PMDL Mdl;
+
+    *Irp = NULL;
+
+    if (!TransportObject)
+        return STATUS_INVALID_PARAMETER;
+
+    DeviceObject = IoGetRelatedDeviceObject(TransportObject);
+    if (!DeviceObject)
+        return STATUS_INVALID_PARAMETER;
+
+    NewIrp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
+    if (!NewIrp)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Mdl = IoAllocateMdl(Buffer, BufferLength, FALSE, FALSE, NULL);
+    if (!Mdl)
+    {
+        IoFreeIrp(NewIrp);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    if (NonPaged)
+    {
+        MmBuildMdlForNonPagedPool(Mdl);
+    }
+    else
+    {
+        _SEH2_TRY
+        {
+            MmProbeAndLockPages(Mdl, KernelMode, IoWriteAccess);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            IoFreeMdl(Mdl);
+            IoFreeIrp(NewIrp);
+            _SEH2_YIELD(return STATUS_INSUFFICIENT_RESOURCES);
+        }
+        _SEH2_END;
+    }
+
+    TdiBuildReceive(NewIrp,
+                    DeviceObject,
+                    TransportObject,
+                    CompletionRoutine,
+                    CompletionContext,
+                    Mdl,
+                    Flags,
+                    BufferLength);
+
+    /* Set before the call: the completion can come inside it, and it finds the request where the caller keeps it.
+     * NewIrp is not touched after the call: the completion may have freed it */
+    *Irp = NewIrp;
+
+    IoCallDriver(DeviceObject, NewIrp);
+
+    return STATUS_PENDING;
+}
+
+/* Frees a request of TdiSendUnowned or TdiReceiveUnowned, from its completion routine */
+VOID TdiFreeUnownedIrp(
     PIRP Irp)
 {
     PMDL Mdl, NextMdl;
