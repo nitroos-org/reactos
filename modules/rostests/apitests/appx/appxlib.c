@@ -528,7 +528,7 @@ static void alias_op(DEPLOY_OP op, const WCHAR *arg, DEPLOY *d)
         return;
     }
     /* OP_ALIAS_START 'r': start the shared copy that 'w' made (as this caller, whoever it is); 'D': delete it */
-    if (op == OP_ALIAS_START && (mode == 'r' || mode == 'D' || mode == '1' || mode == '2' || mode == 'x'))
+    if (op == OP_ALIAS_START && (mode == 'r' || mode == 'D' || mode == '1' || mode == '2' || mode == 'x' || mode == '3' || mode == '4'))
     {
         WCHAR shared[MAX_PATH * 2], cmd[MAX_PATH * 3];
         STARTUPINFOW si;
@@ -554,6 +554,29 @@ static void alias_op(DEPLOY_OP op, const WCHAR *arg, DEPLOY *d)
                 return;
             }
         }
+        else if (mode == '3' || mode == '4')
+        {
+            /* review rows: as '1'/'2', but the impersonation token object grants everyone access, so the impersonated user can
+             * open and query it (an older lookup that asked the thread's token could then read that user's registration) */
+            int who = mode - '2';
+            HANDLE prim = NULL;
+            SECURITY_ATTRIBUTES tsa = { sizeof(tsa), NULL, FALSE };
+
+            if (!g_haveUsers || !LogonUserW((LPWSTR)g_user[who], L".", g_pw[who], LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &prim) ||
+                !ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;WD)", SDDL_REVISION_1, &tsa.lpSecurityDescriptor, NULL) ||
+                !DuplicateTokenEx(prim, TOKEN_ALL_ACCESS, &tsa, SecurityImpersonation, TokenImpersonation, &imp) ||
+                !SetThreadToken(NULL, imp))
+            {
+                d->callHr = d->code = HRESULT_FROM_WIN32(GetLastError());
+                if (imp) CloseHandle(imp);
+                if (prim) CloseHandle(prim);
+                if (tsa.lpSecurityDescriptor) LocalFree(tsa.lpSecurityDescriptor);
+                d->done = TRUE;
+                return;
+            }
+            CloseHandle(prim);
+            LocalFree(tsa.lpSecurityDescriptor);
+        }
         else if (mode == 'x')
         {
             /* a 32-bit caller (the WoW64 command interpreter) starts the copy; it waits for it, so it is alive while the program runs */
@@ -578,7 +601,26 @@ static void alias_op(DEPLOY_OP op, const WCHAR *arg, DEPLOY *d)
             CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
         }
         else d->callHr = d->code = HRESULT_FROM_WIN32(GetLastError());
-        if (imp) { RevertToSelf(); CloseHandle(imp); }
+        if (imp)
+        {
+            /* review row: the thread impersonates the same user at the same level after the call (fe[0]: 1 yes, 2 another
+             * user or level, 3 no thread token) */
+            HANDLE now = NULL;
+            BYTE u1[256], u2[256];
+            DWORD len, lvl = 0;
+
+            d->fe[0] = 3;
+            if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &now))
+            {
+                d->fe[0] = 2;
+                if (GetTokenInformation(now, TokenUser, u1, sizeof(u1), &len) && GetTokenInformation(imp, TokenUser, u2, sizeof(u2), &len) &&
+                    EqualSid(((TOKEN_USER *)u1)->User.Sid, ((TOKEN_USER *)u2)->User.Sid) &&
+                    GetTokenInformation(now, TokenImpersonationLevel, &lvl, sizeof(lvl), &len) && lvl == SecurityImpersonation)
+                    d->fe[0] = 1;
+                CloseHandle(now);
+            }
+            RevertToSelf(); CloseHandle(imp);
+        }
         d->done = TRUE;
         return;
     }

@@ -647,6 +647,11 @@ static DWORD prov_both(const struct appx_env *env, const GUID *op, BOOL admin, H
 
 /* ---- rows ---- */
 
+static DWORD WINAPI SyncThread(PVOID unused)
+{
+    return appx_registered_sync(&g_env);
+}
+
 static void test_records(void)
 {
     struct appx_pkg_commit_info info;
@@ -797,6 +802,47 @@ static void test_records(void)
             if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, sp, 0, NULL, 0, KEY_READ, NULL, &stray, NULL) == ERROR_SUCCESS) RegCloseKey(stray);
             ok(appx_registered_sync(&g_env) == ERROR_SUCCESS && RegOpenKeyExW(HKEY_LOCAL_MACHINE, sp, 0, KEY_READ, &stray) != ERROR_SUCCESS,
                "S4b: a record with no registration behind it survived the sync\n");
+        }
+        /* a stale record that cannot be deleted is stepped over: the sync ends, and does not wait on it */
+        {
+            WCHAR up[700], upk[700];
+            HKEY k1, k2;
+            SECURITY_ATTRIBUTES sa2 = { sizeof(sa2), NULL, FALSE };
+            HANDLE th;
+            DWORD wait = WAIT_FAILED;
+
+            _snwprintf(up, _countof(up), L"%ls\\Registered\\%ls\\Orm5.Undel_1.0.0.0_x64__0123456789abc", g_store, g_sid);
+            _snwprintf(upk, _countof(upk), L"%ls\\sub", up);
+            if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, up, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k1, NULL) == ERROR_SUCCESS &&
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(D;;SD;;;WD)(A;;KA;;;WD)", SDDL_REVISION_1, &sa2.lpSecurityDescriptor, NULL))
+            {
+                if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, upk, 0, NULL, 0, KEY_ALL_ACCESS | WRITE_DAC, &sa2, &k2, NULL) == ERROR_SUCCESS)
+                {
+                    RegCloseKey(k2);
+                    th = CreateThread(NULL, 0, SyncThread, NULL, 0, NULL);
+                    if (th)
+                    {
+                        wait = WaitForSingleObject(th, 20000);
+                        if (wait != WAIT_OBJECT_0) TerminateThread(th, 1);
+                        CloseHandle(th);
+                    }
+                    ok(wait == WAIT_OBJECT_0, "S4b: the sync did not end with a stale record that cannot be deleted\n");
+                    /* clean up: the owner gives itself the right back */
+                    LocalFree(sa2.lpSecurityDescriptor);
+                    sa2.lpSecurityDescriptor = NULL;
+                    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;KA;;;WD)", SDDL_REVISION_1, &sa2.lpSecurityDescriptor, NULL) &&
+                        RegOpenKeyExW(HKEY_LOCAL_MACHINE, upk, 0, WRITE_DAC, &k2) == ERROR_SUCCESS)
+                    {
+                        RegSetKeySecurity(k2, DACL_SECURITY_INFORMATION, sa2.lpSecurityDescriptor);
+                        RegCloseKey(k2);
+                    }
+                }
+                else
+                    skip("S4b: no key that cannot be deleted\n");
+                RegCloseKey(k1);
+                if (sa2.lpSecurityDescriptor) LocalFree(sa2.lpSecurityDescriptor);
+                appx_reg_delete_tree(HKEY_LOCAL_MACHINE, up);
+            }
         }
     }
 

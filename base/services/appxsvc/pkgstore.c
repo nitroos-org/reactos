@@ -444,6 +444,7 @@ DWORD appx_registered_sync(const struct appx_env *env)
     HKEY users, user;
     WCHAR sid[260], name[260];
     DWORD index = 0, error, len, state, i, k;
+    BOOL reported = FALSE;
 
     error = open_key(env, L"Users", NULL, NULL, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &users);
     if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return ERROR_SUCCESS;
@@ -496,8 +497,14 @@ DWORD appx_registered_sync(const struct appx_env *env)
             }
             if (state != APPX_USER_REGISTERED)
             {
-                registered_put(env, sid, name, FALSE);
-                i--;            /* the enumeration moved up */
+                if (registered_put(env, sid, name, FALSE) == ERROR_SUCCESS)
+                    i--;        /* the enumeration moved up */
+                else if (!reported)
+                {
+                    /* a record that cannot be deleted stays, and is stepped over: the start must not wait on it */
+                    reported = TRUE;
+                    OutputDebugStringW(L"appxsvc: a registered record with no registration behind it could not be deleted\n");
+                }
             }
         }
         RegCloseKey(user);

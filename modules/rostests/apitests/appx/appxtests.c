@@ -958,6 +958,21 @@ START_TEST(AppxAlias)
     AppxDeploy(CALLER_STD, OP_ALIAS_START, arg, 0, 0, &d);
     ok(d.pid != 0, "A28: the registered user's start of the copy failed: 0x%08lx\n", (ULONG)d.code);
     if (d.pid) AppxKillPid(d.pid);
+    /* R3: the elevated test process has no registration and impersonates the first user, who is registered, through a token
+     * object that user can open (a lookup that asked the thread's token would read that user's registration and start the
+     * program); R3a: the same with the token of ImpersonateLoggedOnUser. Both are refused with 1920. */
+    _snwprintf(arg, _countof(arg), L"3|orm5probe.exe|%ls", t1.fam);
+    AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+    ok(d.pid == 0, "R3: the process token has no registration, the impersonated user (token open to it) has: the program started\n");
+    if (d.pid) AppxKillPid(d.pid);
+    ok(d.code == HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE), "R3: 0x%08lx, expected 0x%08lx\n", (ULONG)d.code, (ULONG)HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE));
+    ok(d.fe[0] == 1, "R3: the thread does not impersonate the same user at the same level after the call (%lu)\n", d.fe[0]);
+    _snwprintf(arg, _countof(arg), L"1|orm5probe.exe|%ls", t1.fam);
+    AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+    ok(d.pid == 0, "R3a: the process token has no registration, the impersonated user has: the program started\n");
+    if (d.pid) AppxKillPid(d.pid);
+    ok(d.code == HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE), "R3a: 0x%08lx, expected 0x%08lx\n", (ULONG)d.code, (ULONG)HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE));
+    ok(d.fe[0] == 1, "R3a: the thread does not impersonate the same user at the same level after the call (%lu)\n", d.fe[0]);
 
     /* A12: removal takes the files and the folder with it, and the name no longer starts anything */
     {
@@ -967,15 +982,11 @@ START_TEST(AppxAlias)
         AppxDeploy(CALLER_STD, OP_REMOVE, full, 0, 0, &d);
         EXPECT_CODE("A12 the user removes the package", CALLER_STD, d, S_OK);
     }
-    /* A30 to A33: whose registration counts. A plain CreateProcess gives the new process the PROCESS token, whoever the thread
-     * impersonates: the elevated test process (no registration) impersonating the first user (registered) gets 1920; once it
-     * is registered itself, impersonating the second user (not registered) starts the program. A 32-bit caller (WoW64) is
-     * judged like a 64-bit one (the registry view is not the caller's). */
-    _snwprintf(arg, _countof(arg), L"1|orm5probe.exe|%ls", t1.fam);
-    AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
-    ok(d.pid == 0, "A30: the process token has no registration and the impersonated user has: the program started\n");
-    if (d.pid) AppxKillPid(d.pid);
-    ok(d.code == HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE), "A30: 0x%08lx, expected 0x%08lx\n", (ULONG)d.code, (ULONG)HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE));
+    /* A31 to A33: whose registration counts (R3, above, is the other half: the elevated test process, with no registration,
+     * impersonating the registered first user gets 1920, and that was A30 until it was moved there, where somebody is
+     * registered). A plain CreateProcess gives the new process the PROCESS token, whoever the thread impersonates: once the
+     * elevated process is registered itself, impersonating the second user (not registered) starts the program. A 32-bit
+     * caller (WoW64) is judged like a 64-bit one (the registry view is not the caller's). */
     {
         HRESULT hr;
 
@@ -988,6 +999,13 @@ START_TEST(AppxAlias)
             AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
             ok(d.pid != 0, "A31: the process token has the registration, the impersonated user has not: 0x%08lx\n", (ULONG)d.code);
             if (d.pid) AppxKillPid(d.pid);
+            ok(d.fe[0] == 1, "R4-A31: the thread does not impersonate the same user at the same level after the call (%lu)\n", d.fe[0]);
+            /* R4 (review): as A31 with the impersonation token open to the impersonated (unregistered) user */
+            _snwprintf(arg, _countof(arg), L"4|orm5probe.exe|%ls", t1.fam);
+            AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+            ok(d.pid != 0, "R4: the process token has the registration, the impersonated user (token open to it) has not: 0x%08lx\n", (ULONG)d.code);
+            if (d.pid) AppxKillPid(d.pid);
+            ok(d.fe[0] == 1, "R4: the thread does not impersonate the same user at the same level after the call (%lu)\n", d.fe[0]);
             AppxDeploy(CALLER_ADMIN, OP_REMOVE, t1.full, 0, 0, &d);
         }
     }
