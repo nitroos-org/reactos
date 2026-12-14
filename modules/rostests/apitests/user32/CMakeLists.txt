@@ -16,6 +16,7 @@ list(APPEND SOURCE
     LifetimeHeldBlocks.c
     LifetimeStressCrashes.c
     CharFuncs.c
+    GetMenuBarInfoObjects.c
     GuiThreadInfoMenu.c
     ClassDCThreadExit.c
     CloseWindow.c
