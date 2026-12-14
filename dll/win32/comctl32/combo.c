@@ -1659,7 +1659,8 @@ static LRESULT COMBO_GetComboBoxInfo(const HEADCOMBO *lphc, COMBOBOXINFO *pcbi)
     if (IsRectEmpty(&lphc->buttonRect))
         pcbi->stateButton |= STATE_SYSTEM_INVISIBLE;
     pcbi->hwndCombo = lphc->self;
-    pcbi->hwndItem = lphc->hWndEdit;
+    /* a drop-down list has no edit control: its item is the combo box itself (measured on Windows 10) */
+    pcbi->hwndItem = (lphc->wState & CBF_EDIT) ? lphc->hWndEdit : lphc->self;
     pcbi->hwndList = lphc->hWndLBox;
     return TRUE;
 }
