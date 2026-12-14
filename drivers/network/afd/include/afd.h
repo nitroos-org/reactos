@@ -482,6 +482,7 @@ NTSTATUS NTAPI UnlockAndMaybeComplete
   UINT Information );
 VOID SocketStateUnlock( PAFD_FCB FCB );
 BOOLEAN AfdHasInFlightRequest( PAFD_FCB FCB );
+VOID AfdLeaveUnownedRequest( PAFD_IN_FLIGHT_REQUEST Slot, PIRP Irp );
 VOID AfdOrphanDatagramSend( PAFD_FCB FCB, PIRP Irp );
 VOID AfdCancelDatagramSends( PAFD_FCB FCB );
 VOID AfdOrphanStreamSend( PAFD_FCB FCB, PIRP Irp );
