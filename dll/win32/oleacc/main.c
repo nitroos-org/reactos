@@ -100,6 +100,13 @@ HRESULT WINAPI CreateStdAccessibleObject( HWND hwnd, LONG idObject,
         return create_client_object(hwnd, riidInterface, ppvObject);
     case OBJID_WINDOW:
         return create_window_object(hwnd, riidInterface, ppvObject);
+    case OBJID_SYSMENU:
+    case OBJID_TITLEBAR:
+    case OBJID_MENU:
+    case OBJID_VSCROLL:
+    case OBJID_HSCROLL:
+    case OBJID_SIZEGRIP:
+        return create_window_part_object(hwnd, idObject, riidInterface, ppvObject);
     default:
         FIXME("unhandled object id: %ld\n", idObject);
         return E_NOTIMPL;
