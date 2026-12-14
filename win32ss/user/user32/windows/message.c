@@ -808,8 +808,18 @@ MsgiAnsiToUnicodeMessage(HWND hwnd, LPMSG UnicodeMsg, LPMSG AnsiMsg)
       UnicodeMsg->wParam = map_wparam_AtoW( AnsiMsg->message, AnsiMsg->wParam );
       break;
     case EM_GETLINE:
-      ERR("FIXME EM_GETLINE A2U\n");
-      break;
+      {
+        /* the first WORD of the buffer is the room, in bytes here and in characters for the wide window */
+        WORD Room;
+        LPWSTR Buffer;
+        if (!AnsiMsg->lParam) break;
+        Room = *(WORD *)AnsiMsg->lParam;
+        Buffer = RtlAllocateHeap(GetProcessHeap(), HEAP_ZERO_MEMORY, max(Room, 1) * sizeof(WCHAR));
+        if (!Buffer) return FALSE;
+        *(WORD *)Buffer = Room;
+        UnicodeMsg->lParam = (LPARAM)Buffer;
+        break;
+      }
 
     }
 
@@ -823,6 +833,13 @@ MsgiAnsiToUnicodeCleanup(LPMSG UnicodeMsg, LPMSG AnsiMsg)
 
   switch (AnsiMsg->message)
     {
+    case EM_GETLINE:
+      {
+        if (!UnicodeMsg->lParam) break;
+        RtlFreeHeap(GetProcessHeap(), 0, (PVOID) UnicodeMsg->lParam);
+        break;
+      }
+
     case LB_GETTEXT:
         if (!listbox_has_strings( UnicodeMsg->hwnd )) break;
     case CB_GETLBTEXT:
@@ -947,6 +964,25 @@ MsgiAnsiToUnicodeReply(LPMSG UnicodeMsg, LPMSG AnsiMsg, LRESULT *Result)
            *Result = len;
            //ERR("WM_GETTEXT U2A Result %d Size %d\n",*Result,AnsiMsg->wParam);
         }
+        break;
+      }
+    case EM_GETLINE:
+      {
+        /* Windows 10 (measured): the ANSI form does nothing for a room below two bytes, otherwise it gives at most
+           as many bytes as the room and a NUL byte after them when there is room for it (also for no line) */
+        WORD Room;
+        DWORD len = 0;
+        if (!AnsiBuffer) break;
+        Room = *(WORD *)AnsiBuffer;
+        if (Room < 2)
+        {
+           *Result = 0;
+           break;
+        }
+        if (*Result > 0)
+           RtlUnicodeToMultiByteN( AnsiBuffer, Room, &len, Buffer, (ULONG)*Result * sizeof(WCHAR) );
+        if (len < Room) AnsiBuffer[len] = 0;
+        *Result = len;
         break;
       }
     case LB_GETTEXT:
