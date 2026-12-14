@@ -708,7 +708,10 @@ static NTSTATUS ReceiveActivity( PAFD_FCB FCB, PIRP Irp ) {
         }
         else
         {
-            FCB->PollState |= AFD_EVENT_ABORT;
+            /* A failed connection is writable too (every send fails at once), also when a full send buffer had
+             * cleared the state: select(write), FD_WRITE and POLLWRNORM report it, as on Windows (measured) */
+            FCB->PollState |= AFD_EVENT_ABORT | AFD_EVENT_SEND;
+            FCB->PollStatus[FD_WRITE_BIT] = STATUS_SUCCESS;
         }
         FCB->PollStatus[FD_CLOSE_BIT] = FCB->LastReceiveStatus;
         PollReeval(FCB->DeviceExt, FCB->FileObject);
