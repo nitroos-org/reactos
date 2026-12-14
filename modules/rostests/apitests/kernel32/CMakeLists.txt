@@ -86,6 +86,7 @@ list(APPEND SOURCE
     ConsoleBigWrite.c
     ConsoleBigCellWrite.c
     ConsoleFillWide.c
+    ConsoleBufferWidthSetAtStart.c
     ConsoleBufferWidthKept.c
     ConsoleLastRowWide.c
     ConsoleReadLargeBuffer.c
