@@ -2608,8 +2608,9 @@ co_IntPostOrSendMessage( HWND hWnd,
    address space). Sent to a window of another process (SendMessage, SendMessageTimeout) the memory goes as a kernel
    copy (co_IntSendMarshalledMessage): read from the sender, handed to the receiver as its buffer, and what the
    window procedure writes goes back to the sender, bounded by the sender's buffer, while the sender still waits.
-   Only records with the same layout on 32-bit and 64-bit are marshalled; the others (MMK_REFUSE) are refused
-   across processes when the pointer is not NULL (the receiver could not use the sender's address anyway).
+   The records are in the layout of this kernel; the 32-bit layer converts those whose layout differs for a 32-bit
+   sender or receiver. What is not carried (MMK_REFUSE) is refused across processes when the pointer is not NULL
+   (the receiver could not use the sender's address anyway).
    The results of a failure were measured on Windows 10 22H2: an unreadable or unwritable buffer fails the message
    with 0 and the last error unchanged, LB_GETTEXT / CB_GETLBTEXT / LB_GETSELITEMS with LB_ERR, and the two-pointer
    messages with 0 and ERROR_NOACCESS. */
@@ -2621,9 +2622,14 @@ co_IntPostOrSendMessage( HWND hWnd,
 #define MMK_GETLINE  5   /* EM_GETLINE: as many characters as the first WORD of the buffer says */
 #define MMK_ITEMTEXT 6   /* LB_GETTEXT / CB_GETLBTEXT: the length is asked of the receiver first */
 #define MMK_TWO      7   /* EM_GETSEL / SBM_GETRANGE / CB_GETEDITSEL: a DWORD at wParam and one at lParam */
-#define MMK_REFUSE   8   /* a record whose layout differs between 32-bit and 64-bit, or a code address */
+#define MMK_REFUSE   8   /* an address the receiving process cannot use */
+#define MMK_IMECONTROL 9 /* WM_IME_CONTROL: a record by wParam (IntImeControlSize), or none */
 
 #define MMF_LBERR    0x10 /* a failure gives LB_ERR (CB_ERR) */
+#define MMF_KEEPSIZE 0x20 /* the record begins with its cbSize: it goes back as the record's size when the receiver
+                             answered nonzero, else as the sender gave it (never as the receiver left it); the fields
+                             after it go back (measured on Windows: CB_GETCOMBOBOXINFO) */
+#define MMF_NULLDROP 0x40 /* with lParam NULL not delivered, 0 (measured on Windows) */
 
 /* LB_GETTEXT / CB_GETLBTEXT: the longest item text that is copied, in characters (with its terminator) */
 #define MMS_MAX_ITEMTEXT 0x8000
@@ -2639,8 +2645,8 @@ typedef struct _MSG_MARSHAL_ENTRY
 static const MSG_MARSHAL_ENTRY g_MsgMarshal[] =
 {
     { WM_DEVMODECHANGE, MMK_STRING, MMS_FLAG_READ, 0 },
-    { WM_DELETEITEM, MMK_REFUSE, 0, 0 },
-    { WM_COMPAREITEM, MMK_REFUSE, 0, 0 },
+    { WM_DELETEITEM, MMK_FIXED, MMS_FLAG_READ | MMF_NULLDROP, sizeof(DELETEITEMSTRUCT) },
+    { WM_COMPAREITEM, MMK_FIXED, MMS_FLAG_READ | MMF_NULLDROP, sizeof(COMPAREITEMSTRUCT) },
     { WM_GETDLGCODE, MMK_FIXED, MMS_FLAG_READ, sizeof(MSG) },
     { EM_GETSEL, MMK_TWO, MMS_FLAG_READWRITE, 0 },
     { EM_GETRECT, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(RECT) },
@@ -2654,7 +2660,7 @@ static const MSG_MARSHAL_ENTRY g_MsgMarshal[] =
     { SBM_SETSCROLLINFO, MMK_FIXED, MMS_FLAG_READ, sizeof(SCROLLINFO) },
     { SBM_GETSCROLLINFO, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(SCROLLINFO) },
     { SBM_GETSCROLLBARINFO, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(SCROLLBARINFO) },
-    { WM_MENUGETOBJECT, MMK_REFUSE, 0, 0 },
+    { WM_MENUGETOBJECT, MMK_FIXED, MMS_FLAG_READ | MMF_NULLDROP, sizeof(MENUGETOBJECTINFO) },
     { CB_GETEDITSEL, MMK_TWO, MMS_FLAG_READWRITE, 0 },
     { CB_ADDSTRING, MMK_LBSTRING, MMS_FLAG_READ, 0 },
     { CB_DIR, MMK_STRING, MMS_FLAG_READ, 0 },
@@ -2664,7 +2670,7 @@ static const MSG_MARSHAL_ENTRY g_MsgMarshal[] =
     { CB_SELECTSTRING, MMK_LBSTRING, MMS_FLAG_READ, 0 },
     { CB_GETDROPPEDCONTROLRECT, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(RECT) },
     { CB_FINDSTRINGEXACT, MMK_LBSTRING, MMS_FLAG_READ, 0 },
-    { CB_GETCOMBOBOXINFO, MMK_REFUSE, 0, 0 },
+    { CB_GETCOMBOBOXINFO, MMK_FIXED, MMS_FLAG_READWRITE | MMF_KEEPSIZE, sizeof(COMBOBOXINFO) },
     { LB_ADDSTRING, MMK_LBSTRING, MMS_FLAG_READ, 0 },
     { LB_INSERTSTRING, MMK_LBSTRING, MMS_FLAG_READ, 0 },
     { LB_GETTEXT, MMK_ITEMTEXT, MMS_FLAG_WRITE | MMF_LBERR, 0 },
@@ -2678,17 +2684,45 @@ static const MSG_MARSHAL_ENTRY g_MsgMarshal[] =
     { LB_FINDSTRINGEXACT, MMK_LBSTRING, MMS_FLAG_READ, 0 },
     { WM_MDICREATE, MMK_REFUSE, 0, 0 },
     { WM_MDIGETACTIVE, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(BOOL) },
-    { WM_DROPOBJECT, MMK_REFUSE, 0, 0 },
-    { WM_QUERYDROPOBJECT, MMK_REFUSE, 0, 0 },
+    { WM_DROPOBJECT, MMK_FIXED, MMS_FLAG_READ | MMF_NULLDROP, sizeof(DROPSTRUCT) },
+    { WM_QUERYDROPOBJECT, MMK_FIXED, MMS_FLAG_READ | MMF_NULLDROP, sizeof(DROPSTRUCT) },
+    /* Windows hands the sender's address on (measured) */
     { WM_BEGINDRAG, MMK_REFUSE, 0, 0 },
-    { WM_DRAGLOOP, MMK_REFUSE, 0, 0 },
-    { WM_DRAGSELECT, MMK_REFUSE, 0, 0 },
-    { WM_DRAGMOVE, MMK_REFUSE, 0, 0 },
+    { WM_DRAGLOOP, MMK_FIXED, MMS_FLAG_READ | MMF_NULLDROP, sizeof(DROPSTRUCT) },
+    { WM_DRAGSELECT, MMK_FIXED, MMS_FLAG_READ | MMF_NULLDROP, sizeof(DROPSTRUCT) },
+    { WM_DRAGMOVE, MMK_FIXED, MMS_FLAG_READ | MMF_NULLDROP, sizeof(DROPSTRUCT) },
     { MSG_WM_DPICHANGED, MMK_FIXED, MMS_FLAG_READ, sizeof(RECT) },
     { MSG_WM_GETDPISCALEDSIZE, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(SIZE) },
     { WM_ASKCBFORMATNAME, MMK_WCHARS, MMS_FLAG_READWRITE, 0 },
     { WM_GETTITLEBARINFOEX, MMK_FIXED, MMS_FLAG_READWRITE, MSG_TITLEBARINFOEX_SIZE },
+    { WM_IME_CONTROL, MMK_IMECONTROL, MMS_FLAG_READ | MMF_NULLDROP, 0 },
+    /* Windows hands the sender's address on, nothing comes back (measured, every IMR_ command) */
+    { WM_IME_REQUEST, MMK_REFUSE, 0, 0 },
 };
+
+/* WM_IME_CONTROL to a window of another process, as measured on Windows 10 22H2 (all four bitness pairs): the
+   record of an IMC_SET* command goes in (no write-back, the result as the receiver gave it); an IMC_GET* command
+   gives the receiver a buffer of its own and the sender 0 (nothing comes back); either with lParam NULL is not
+   delivered (0, the last error unchanged). The other commands take no memory. The records have one layout for
+   32-bit and 64-bit; IMC_*COMPOSITIONFONT carries a LOGFONTW (on Windows user32 converts the LOGFONTA of an ANSI
+   sender, ours does not yet). 0: no record. */
+static SIZE_T
+IntImeControlSize(WPARAM wParam)
+{
+    switch (wParam)
+    {
+    case IMC_GETCANDIDATEPOS:
+    case IMC_SETCANDIDATEPOS:
+        return sizeof(CANDIDATEFORM);
+    case IMC_GETCOMPOSITIONFONT:
+    case IMC_SETCOMPOSITIONFONT:
+        return sizeof(LOGFONTW);
+    case IMC_GETCOMPOSITIONWINDOW:
+    case IMC_SETCOMPOSITIONWINDOW:
+        return sizeof(COMPOSITIONFORM);
+    }
+    return 0;
+}
 
 static const MSG_MARSHAL_ENTRY *
 IntFindMsgMarshal(UINT Msg)
@@ -2712,6 +2746,9 @@ IntMsgMarshalHasPointer(const MSG_MARSHAL_ENTRY *Entry, PWND Window, WPARAM wPar
     {
     case MMK_TWO:
         return wParam || lParam;
+    case MMK_IMECONTROL:
+        /* to one window also with lParam NULL: that is not delivered (MMF_NULLDROP) */
+        return IntImeControlSize(wParam) && (lParam || Window);
     case MMK_LBSTRING:
         if (!lParam)
             return FALSE;
@@ -2721,7 +2758,8 @@ IntMsgMarshalHasPointer(const MSG_MARSHAL_ENTRY *Entry, PWND Window, WPARAM wPar
             return !(Window->style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) || (Window->style & CBS_HASSTRINGS);
         return !(Window->style & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE)) || (Window->style & LBS_HASSTRINGS);
     default:
-        return lParam != 0;
+        /* to one window also with lParam NULL when that is not delivered (MMF_NULLDROP) */
+        return lParam != 0 || (Window && (Entry->Flags & MMF_NULLDROP));
     }
 }
 
@@ -2742,7 +2780,7 @@ co_IntSendMarshalledMessage(HWND hWnd,
     SIZE_T Size = 0, Back = 0;
     ULONG_PTR Result = 0, Length = 0;
     WORD Capacity = 0;
-    BOOL Sent = FALSE, Write = !!(Entry->Flags & MMS_FLAG_WRITE);
+    BOOL Sent = FALSE, Write = !!(Entry->Flags & MMS_FLAG_WRITE), ImeSet = FALSE, ImeGetResult = TRUE;
     NTSTATUS Status = STATUS_SUCCESS;
     USER_HELD_POOL_ENTRY Held;
     USER_MSG_MARSHAL Marshal;
@@ -2754,6 +2792,20 @@ co_IntSendMarshalledMessage(HWND hWnd,
         TRACE("Message 0x%x with a record refused for a window of another process\n", Msg);
         EngSetLastError(ERROR_ACCESS_DENIED);
         goto Fail;
+    }
+    if ((Entry->Flags & MMF_NULLDROP) && !lParam)
+    {
+        /* not delivered, 0 */
+        Sent = TRUE;
+        goto Done;
+    }
+    if (Entry->Kind == MMK_IMECONTROL)
+    {
+        ImeSet = (wParam == IMC_SETCANDIDATEPOS || wParam == IMC_SETCOMPOSITIONFONT ||
+                  wParam == IMC_SETCOMPOSITIONWINDOW);
+        /* IMC_GET*: the sender gets 0 (measured on Windows; between two 32-bit processes of a 64-bit system Windows
+           passes the receiver's result on, not reproduced) */
+        ImeGetResult = ImeSet;
     }
 
     if (Entry->Kind == MMK_ITEMTEXT)
@@ -2818,6 +2870,12 @@ co_IntSendMarshalledMessage(HWND hWnd,
         case MMK_ITEMTEXT:
             ProbeForWrite(User, Size, 1);
             break;
+        case MMK_IMECONTROL:
+            /* an IMC_GET* buffer is not read: the receiver gets a zeroed one */
+            Size = IntImeControlSize(wParam);
+            if (ImeSet)
+                ProbeForRead(User, Size, 1);
+            break;
         case MMK_TWO:
             Size = sizeof(MSG_TWO_DWORDS);
             if (wParam)
@@ -2877,6 +2935,10 @@ co_IntSendMarshalledMessage(HWND hWnd,
             break;
         case MMK_ITEMTEXT:
             break;
+        case MMK_IMECONTROL:
+            if (ImeSet)
+                RtlCopyMemory(Buffer, User, Size);
+            break;
         case MMK_INTS:
             if (Entry->Flags & MMS_FLAG_READ)
                 RtlCopyMemory(Buffer, User, Size);
@@ -2915,6 +2977,8 @@ co_IntSendMarshalledMessage(HWND hWnd,
     Sent = co_IntSendMessageTimeout(hWnd, Msg, (Entry->Kind == MMK_TWO) ? 0 : wParam, (LPARAM)Buffer,
                                     dsm ? dsm->uFlags : SMTO_NORMAL, dsm ? dsm->uTimeout : 0, &Result);
     pti->pMsgMarshal = Marshal.pPrevious;
+    if (!ImeGetResult)
+        Result = 0;
 
     /* Back to the caller: what the window procedure wrote, never more than the caller's buffer */
     if (Sent && Write)
@@ -2965,7 +3029,15 @@ co_IntSendMarshalledMessage(HWND hWnd,
                     *(PDWORD)User = Two->Second;
                 }
             }
-            else if (Back)
+            else if ((Entry->Flags & MMF_KEEPSIZE) && Back > sizeof(DWORD))
+            {
+                /* the fields after cbSize, and cbSize as the record's size when the receiver answered */
+                ProbeForWrite(User, Back, 1);
+                RtlCopyMemory((PUCHAR)User + sizeof(DWORD), (PUCHAR)Buffer + sizeof(DWORD), Back - sizeof(DWORD));
+                if (Result)
+                    *(PDWORD)User = (DWORD)Size;
+            }
+            else if (Back && !(Entry->Flags & MMF_KEEPSIZE))
             {
                 ProbeForWrite(User, Back, 1);
                 RtlCopyMemory(User, Buffer, Back);
