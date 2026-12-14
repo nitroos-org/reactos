@@ -14,6 +14,8 @@ extern void func_UiaMsaaPatterns(void);
 extern void func_UiaDesktopChildren(void);
 extern void func_UiaRealControls(void);
 extern void func_UiaRootAfterDestroy(void);
+extern void func_UiaOwnedWindows(void);
+extern void func_UiaCompareElements(void);
 
 const struct test winetest_testlist[] =
 {
@@ -23,5 +25,7 @@ const struct test winetest_testlist[] =
     { "UiaDesktopChildren", func_UiaDesktopChildren },
     { "UiaRealControls", func_UiaRealControls },
     { "UiaRootAfterDestroy", func_UiaRootAfterDestroy },
+    { "UiaOwnedWindows", func_UiaOwnedWindows },
+    { "UiaCompareElements", func_UiaCompareElements },
     { 0, 0 }
 };
