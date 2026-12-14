@@ -40,29 +40,7 @@ IntRefuseXprocMessage(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, UINT Ki
     return Error;
 }
 
-/* Strings that are OK to pass between user and kernel mode.
- * There may be other strings needed that can easily be added here. */
-WCHAR StrUserKernel[3][20] = {{L"intl"}, {L"Environment"}, {L"Policy"}};
-
 /* FUNCTIONS *****************************************************************/
-
-/* PosInArray checks for strings that can pass between user and kernel mode.
- * See: https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange
- * It mentions 'Environment', 'intl', and 'Policy'.
- * These strings are enumerated in the StrUserKernel definition.
- * Returns: A positive integer indicating its position in the array if the
- * string is found, or returns a minus one (-1) if the string is not found. */
-static INT PosInArray(_In_ PCWSTR String)
-{
-    INT i;
-
-    for (i = 0; i < ARRAYSIZE(StrUserKernel); ++i)
-    {
-        if (wcsncmp(String, StrUserKernel[i], _countof(StrUserKernel[0])) == 0)
-            return i;
-    }
-    return -1;
-}
 
 NTSTATUS FASTCALL
 IntInitMessageImpl(VOID)
@@ -163,6 +141,10 @@ static inline int is_pointer_message( UINT message, WPARAM wparam )
 #define MMS_FLAG_READ        0x01
 #define MMS_FLAG_WRITE       0x02
 #define MMS_FLAG_READWRITE   (MMS_FLAG_READ | MMS_FLAG_WRITE)
+/* The largest lParam buffer of a message that is copied (and handed to a window procedure): a size from wParam or
+   from inside the record above it is refused, never cut down, so that the receiver never gets a count larger than
+   its copy */
+#define MMS_MAX_COPY         0x10000000
 typedef struct tagMSGMEMORY
 {
     UINT Message;
@@ -223,23 +205,26 @@ IntMsgLParamIsBufferPointer(UINT Msg)
     return FindMsgMemory(Msg) != NULL;
 }
 
+/* The size of the lParam buffer of a message, 0 when there is none or when it would be larger than MMS_MAX_COPY
+   (every size is worked out without overflow). lParam is a kernel buffer here; a buffer of user mode is sized by
+   IntCaptureUserMsgLParam. */
 static UINT FASTCALL
 MsgMemorySize(PMSGMEMORY MsgMemoryEntry, WPARAM wParam, LPARAM lParam)
 {
     CREATESTRUCTW *Cs;
     PLARGE_STRING WindowName;
     PUNICODE_STRING ClassName;
-    UINT Size = 0;
+    SIZE_T Size = 0;
 
     _SEH2_TRY
     {
         if (MMS_SIZE_WPARAM == MsgMemoryEntry->Size)
         {
-            Size = (UINT)wParam;
+            Size = (wParam <= MMS_MAX_COPY) ? (SIZE_T)wParam : 0;
         }
         else if (MMS_SIZE_WPARAMWCHAR == MsgMemoryEntry->Size)
         {
-            Size = (UINT) (wParam * sizeof(WCHAR));
+            Size = (wParam <= MMS_MAX_COPY / sizeof(WCHAR)) ? (SIZE_T)wParam * sizeof(WCHAR) : 0;
         }
         else if (MMS_SIZE_LPARAMSZ == MsgMemoryEntry->Size)
         {
@@ -250,7 +235,10 @@ MsgMemorySize(PMSGMEMORY MsgMemoryEntry, WPARAM wParam, LPARAM lParam)
                Size = 0;
             }
             else
-               Size = (UINT) ((wcslen((PWSTR) lParam) + 1) * sizeof(WCHAR));
+            {
+               Size = wcsnlen((PWSTR)lParam, MMS_MAX_COPY / sizeof(WCHAR));
+               Size = (Size < MMS_MAX_COPY / sizeof(WCHAR)) ? (Size + 1) * sizeof(WCHAR) : 0;
+            }
         }
         else if (MMS_SIZE_SPECIAL == MsgMemoryEntry->Size)
         {
@@ -261,6 +249,8 @@ MsgMemorySize(PMSGMEMORY MsgMemoryEntry, WPARAM wParam, LPARAM lParam)
                 Cs = (CREATESTRUCTW *) lParam;
                 WindowName = (PLARGE_STRING) Cs->lpszName;
                 ClassName = (PUNICODE_STRING) Cs->lpszClass;
+                if (WindowName->Length > MMS_MAX_COPY || ClassName->Length > MMS_MAX_COPY)
+                    break;
                 Size = sizeof(CREATESTRUCTW) + WindowName->Length + sizeof(WCHAR);
                 if (IS_ATOM(ClassName->Buffer))
                 {
@@ -279,7 +269,8 @@ MsgMemorySize(PMSGMEMORY MsgMemoryEntry, WPARAM wParam, LPARAM lParam)
             case WM_COPYDATA:
                 {
                 COPYDATASTRUCT *cds = (COPYDATASTRUCT *)lParam;
-                Size = sizeof(COPYDATASTRUCT) + cds->cbData;
+                if (cds->cbData <= MMS_MAX_COPY - sizeof(COPYDATASTRUCT))
+                    Size = sizeof(COPYDATASTRUCT) + cds->cbData;
                 }
                 break;
 
@@ -288,7 +279,8 @@ MsgMemorySize(PMSGMEMORY MsgMemoryEntry, WPARAM wParam, LPARAM lParam)
                     if ( lParam && (wParam & 0x8000) )
                     {
                         DEV_BROADCAST_HDR *header = (DEV_BROADCAST_HDR *)lParam;
-                        Size = header->dbch_size;
+                        if (header->dbch_size >= sizeof(DEV_BROADCAST_HDR) && header->dbch_size <= MMS_MAX_COPY)
+                            Size = header->dbch_size;
                     }
                 }
                 break;
@@ -310,7 +302,7 @@ MsgMemorySize(PMSGMEMORY MsgMemoryEntry, WPARAM wParam, LPARAM lParam)
         Size = 0;
     }
     _SEH2_END;
-    return Size;
+    return (UINT)Size;
 }
 
 UINT lParamMemorySize(UINT Msg, WPARAM wParam, LPARAM lParam)
@@ -704,125 +696,358 @@ IntReturnSentMessageLParam(UINT Msg, WPARAM wParam, LPARAM lParam, LPARAM Copy, 
     }
 }
 
-static NTSTATUS FASTCALL
-CopyMsgToKernelMem(MSG *KernelModeMsg, MSG *UserModeMsg, PMSGMEMORY MsgMemoryEntry)
+/* The lParam of a message of the table above that a caller in user mode passes to NtUserMessageCall, as a kernel
+   copy: everything below the syscall (the send to this thread or to another one, a hook, a window procedure of
+   win32k) works on the copy only, and the copy goes back to the caller after the call for a message whose buffer
+   the window procedure fills */
+typedef struct _USER_MSG_COPY
 {
-    NTSTATUS Status;
+    PVOID Kernel;                   /* the copy, NULL when there is none */
+    SIZE_T Size;                    /* its size */
+    BOOL WriteBack;                 /* copied back to the caller after the call */
+    PWINDOWPOS UserPos;             /* WM_NCCALCSIZE with wParam: the caller's WINDOWPOS */
+    USER_HELD_POOL_ENTRY Held;      /* a copy in pool is held across the call (callbacks to user mode) */
+    /* A small copy (WM_NCCALCSIZE, WM_WINDOWPOSCHANGING, WM_GETMINMAXINFO, which DefWindowProc of user32 passes
+       to win32k all the time) stays on the stack of the call */
+    ULONG_PTR Inline[16];
+} USER_MSG_COPY, *PUSER_MSG_COPY;
 
-    PVOID KernelMem;
-    UINT Size;
+/* For a hook (CallNextHookEx): the record as it is (a CREATESTRUCT keeps its pointers), never written back */
+#define USER_MSG_COPY_HOOK 0x1
 
-    *KernelModeMsg = *UserModeMsg;
+/* The size of a string of user mode with its terminating null; 0 when it has no null within MMS_MAX_COPY bytes.
+   Raises on an address that is not one of user mode or cannot be read. */
+static SIZE_T
+IntUserStringSize(_In_ PCWSTR String)
+{
+    SIZE_T Length;
 
-    /* See if this message type is present in the table */
-    if (NULL == MsgMemoryEntry)
+    /* The scan starts in user mode and stops at the end of it: no address of user mode is followed by one of
+       the kernel without unmapped memory in between */
+    ProbeForRead(String, sizeof(WCHAR), 1);
+    Length = wcsnlen(String, MMS_MAX_COPY / sizeof(WCHAR));
+    if (Length >= MMS_MAX_COPY / sizeof(WCHAR))
+        return 0;
+    Length = (Length + 1) * sizeof(WCHAR);
+    ProbeForRead(String, Length, 1);
+    return Length;
+}
+
+/* WM_CREATE / WM_NCCREATE from user mode carry a CREATESTRUCTW with plain strings; win32k's copy of the message
+   has the window name as a LARGE_STRING and the class as a UNICODE_STRING (or an atom). The copy is one block:
+   the record, the two string headers, the two strings. Nothing goes back to the caller. */
+static NTSTATUS
+IntCaptureUserCreateStruct(_In_ LPARAM lParam, _Out_ PUSER_MSG_COPY Copy)
+{
+    CREATESTRUCTW Cs;
+    SIZE_T NameSize = 0, ClassSize = 0, Size;
+    BOOL NameIsString, ClassIsAtom;
+    PCHAR Block;
+    PLARGE_STRING Name;
+    PUNICODE_STRING Class;
+    PWCHAR Text;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    _SEH2_TRY
     {
-        /* Not present, no copying needed */
-        return STATUS_SUCCESS;
+        ProbeForRead((PVOID)lParam, sizeof(CREATESTRUCTW), 1);
+        Cs = *(CREATESTRUCTW *)lParam;
+        NameIsString = Cs.lpszName && !IS_INTRESOURCE(Cs.lpszName);
+        ClassIsAtom = IS_ATOM(Cs.lpszClass);
+        if (NameIsString)
+            NameSize = IntUserStringSize(Cs.lpszName);
+        if (!ClassIsAtom)
+            ClassSize = IntUserStringSize(Cs.lpszClass);
     }
-
-    /* Determine required size */
-    Size = MsgMemorySize(MsgMemoryEntry, UserModeMsg->wParam, UserModeMsg->lParam);
-
-    if (0 != Size)
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        /* Allocate kernel mem */
-        KernelMem = ExAllocatePoolWithTag(PagedPool, Size, TAG_MSG);
-        if (NULL == KernelMem)
-        {
-            ERR("Not enough memory to copy message to kernel mem\n");
-            return STATUS_NO_MEMORY;
-        }
-        KernelModeMsg->lParam = (LPARAM) KernelMem;
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+        return Status;
+    /* (a name given by number has no string: the copy has an empty name) */
+    if ((NameIsString && !NameSize) || (!ClassIsAtom && (!ClassSize || ClassSize > MAXUSHORT)))
+        return STATUS_INVALID_BUFFER_SIZE;
 
-        /* Copy data if required */
-        if (0 != (MsgMemoryEntry->Flags & MMS_FLAG_READ))
-        {
-            TRACE("Copy Message %u from usermode buffer\n", KernelModeMsg->message);
-            /* Don't do extra testing for 1 word messages. For examples see
-             * https://wiki.winehq.org/List_Of_Windows_Messages and
-             * we are just handling WM_WININICHANGE here. */
-            if (Size > 1 && UserModeMsg->lParam &&
-                KernelModeMsg->message == WM_WININICHANGE)
-            {
-                WCHAR lParamMsg[_countof(StrUserKernel[0]) + 1] = { 0 };
-                _SEH2_TRY
-                {
-                    RtlCopyMemory(lParamMsg, (WCHAR*)UserModeMsg->lParam, sizeof(lParamMsg));
-                }
-                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-                {
-                    _SEH2_YIELD(return STATUS_ACCESS_VIOLATION);
-                }
-                _SEH2_END;
+    Size = sizeof(CREATESTRUCTW) + sizeof(LARGE_STRING) + sizeof(UNICODE_STRING) + NameSize + ClassSize;
+    Block = ExAllocatePoolWithTag(PagedPool, Size, TAG_MSG);
+    if (!Block)
+        return STATUS_NO_MEMORY;
+    Name = (PLARGE_STRING)(Block + sizeof(CREATESTRUCTW));
+    Class = (PUNICODE_STRING)(Name + 1);
+    Text = (PWCHAR)(Class + 1);
 
-                /* Make sure that we have a UNICODE_NULL within lParamMsg */
-                lParamMsg[ARRAYSIZE(lParamMsg) - 1] = UNICODE_NULL;
-
-                if (!UserModeMsg->wParam && PosInArray(lParamMsg) >= 0)
-                {
-                    TRACE("Copy String '%S' from usermode buffer\n", lParamMsg);
-                    wcscpy(KernelMem, lParamMsg);
-                    return STATUS_SUCCESS;
-                }
-            }
-
-            Status = MmCopyFromCaller(KernelMem, (PVOID)UserModeMsg->lParam, Size);
-            if (!NT_SUCCESS(Status))
-            {
-                ERR("Failed to copy message to kernel: invalid usermode lParam buffer\n");
-                ExFreePoolWithTag(KernelMem, TAG_MSG);
-                return Status;
-            }
-        }
-        else
-        {
-            /* Make sure we don't pass any secrets to usermode */
-            RtlZeroMemory(KernelMem, Size);
-        }
+    Name->Length = NameSize ? (ULONG)(NameSize - sizeof(WCHAR)) : 0;
+    Name->MaximumLength = (ULONG)NameSize;
+    Name->bAnsi = FALSE;
+    Name->Buffer = NameSize ? Text : NULL;
+    if (ClassIsAtom)
+    {
+        Class->Length = Class->MaximumLength = 0;
+        Class->Buffer = (PWSTR)Cs.lpszClass;
     }
     else
     {
-        KernelModeMsg->lParam = 0;
+        Class->Length = (USHORT)(ClassSize - sizeof(WCHAR));
+        Class->MaximumLength = (USHORT)ClassSize;
+        Class->Buffer = (PWCHAR)((PCHAR)Text + NameSize);
     }
 
+    /* The strings are read again: the sizes found above bound the copies, and the nulls are put in here */
+    _SEH2_TRY
+    {
+        if (NameSize)
+            RtlCopyMemory(Name->Buffer, Cs.lpszName, NameSize - sizeof(WCHAR));
+        if (ClassSize)
+            RtlCopyMemory(Class->Buffer, Cs.lpszClass, ClassSize - sizeof(WCHAR));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Block, TAG_MSG);
+        return Status;
+    }
+    if (NameSize)
+        ((PWCHAR)Name->Buffer)[NameSize / sizeof(WCHAR) - 1] = UNICODE_NULL;
+    if (ClassSize)
+        Class->Buffer[ClassSize / sizeof(WCHAR) - 1] = UNICODE_NULL;
+
+    Cs.lpszName = (LPCWSTR)Name;
+    Cs.lpszClass = (LPCWSTR)Class;
+    *(CREATESTRUCTW *)Block = Cs;
+
+    Copy->Kernel = Block;
+    Copy->Size = Size;
+    UserHoldPoolCo(Block, TAG_MSG, &Copy->Held);
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS FASTCALL
-CopyMsgToUserMem(MSG *UserModeMsg, MSG *KernelModeMsg)
+/* *plParam: the lParam of user mode on entry, its kernel copy on return (0 for a buffer of size 0; unchanged for
+   a message that has no buffer). A failure means that the buffer is not one of user mode, cannot be read (or
+   written, when the window procedure fills it), or is larger than MMS_MAX_COPY: the message must not be sent. */
+static NTSTATUS
+IntCaptureUserMsgLParam(_In_ UINT Msg, _In_ WPARAM wParam, _Inout_ LPARAM *plParam, _In_ ULONG Flags,
+                        _Out_ PUSER_MSG_COPY Copy)
 {
-    NTSTATUS Status;
-    PMSGMEMORY MsgMemoryEntry;
-    UINT Size;
+    PMSGMEMORY Entry = FindMsgMemory(Msg);
+    LPARAM lParam = *plParam;
+    SIZE_T Size = 0;
+    ULONG Count;
+    BOOL WriteBack;
+    PVOID Kernel;
+    NTSTATUS Status = STATUS_SUCCESS;
 
-    /* See if this message type is present in the table */
-    MsgMemoryEntry = FindMsgMemory(UserModeMsg->message);
-    if (NULL == MsgMemoryEntry)
+    RtlZeroMemory(Copy, sizeof(*Copy));
+    if (!Entry || !lParam)
+        return STATUS_SUCCESS;
+    /* lParam of the other WM_DEVICECHANGE events is a number */
+    if (Msg == WM_DEVICECHANGE && !(wParam & 0x8000))
+        return STATUS_SUCCESS;
+    if ((Msg == WM_CREATE || Msg == WM_NCCREATE) && !(Flags & USER_MSG_COPY_HOOK))
     {
-        /* Not present, no copying needed */
+        Status = IntCaptureUserCreateStruct(lParam, Copy);
+        if (NT_SUCCESS(Status))
+            *plParam = (LPARAM)Copy->Kernel;
+        return Status;
+    }
+    WriteBack = (Entry->Flags & MMS_FLAG_WRITE) && !(Flags & USER_MSG_COPY_HOOK) &&
+                Msg != WM_CREATE && Msg != WM_NCCREATE;
+
+    _SEH2_TRY
+    {
+        switch ((INT)Entry->Size)
+        {
+        case MMS_SIZE_WPARAM:
+            if (wParam > MMS_MAX_COPY)
+                Status = STATUS_INVALID_BUFFER_SIZE;
+            else
+                Size = wParam;
+            break;
+
+        case MMS_SIZE_WPARAMWCHAR:
+            if (wParam > MMS_MAX_COPY / sizeof(WCHAR))
+                Status = STATUS_INVALID_BUFFER_SIZE;
+            else
+                Size = wParam * sizeof(WCHAR);
+            break;
+
+        case MMS_SIZE_LPARAMSZ:
+            Size = IntUserStringSize((PCWSTR)lParam);
+            if (!Size)
+                Status = STATUS_INVALID_BUFFER_SIZE;
+            break;
+
+        case MMS_SIZE_SPECIAL:
+            switch (Msg)
+            {
+            case WM_CREATE:
+            case WM_NCCREATE:
+                Size = sizeof(CREATESTRUCTW);
+                break;
+
+            case WM_NCCALCSIZE:
+                if (wParam)
+                {
+                    ProbeForRead((PVOID)lParam, sizeof(NCCALCSIZE_PARAMS), 1);
+                    Copy->UserPos = ((NCCALCSIZE_PARAMS *)lParam)->lppos;
+                    ProbeForRead(Copy->UserPos, sizeof(WINDOWPOS), 1);
+                    if (WriteBack)
+                        ProbeForWrite(Copy->UserPos, sizeof(WINDOWPOS), 1);
+                    Size = sizeof(NCCALCSIZE_PARAMS) + sizeof(WINDOWPOS);
+                }
+                else
+                {
+                    Size = sizeof(RECT);
+                }
+                break;
+
+            case WM_COPYDATA:
+                ProbeForRead((PVOID)lParam, sizeof(COPYDATASTRUCT), 1);
+                Count = ((COPYDATASTRUCT *)lParam)->cbData;
+                if (Count > MMS_MAX_COPY - sizeof(COPYDATASTRUCT))
+                    Status = STATUS_INVALID_BUFFER_SIZE;
+                else
+                    Size = sizeof(COPYDATASTRUCT) + Count;
+                break;
+
+            case WM_DEVICECHANGE:
+                ProbeForRead((PVOID)lParam, sizeof(DEV_BROADCAST_HDR), 1);
+                Count = ((DEV_BROADCAST_HDR *)lParam)->dbch_size;
+                if (Count < sizeof(DEV_BROADCAST_HDR) || Count > MMS_MAX_COPY)
+                    Status = STATUS_INVALID_BUFFER_SIZE;
+                else
+                    Size = Count;
+                break;
+
+            default:
+                ASSERT(FALSE);
+                break;
+            }
+            break;
+
+        default:
+            Size = Entry->Size;
+            break;
+        }
+
+        if (NT_SUCCESS(Status) && Size)
+        {
+            if (!Copy->UserPos)
+            {
+                ProbeForRead((PVOID)lParam, Size, 1);
+                if (WriteBack)
+                    ProbeForWrite((PVOID)lParam, Size, 1);
+            }
+            else if (WriteBack)
+            {
+                /* WM_NCCALCSIZE: only the rectangles go back to the caller's record, its lppos stays */
+                ProbeForWrite((PVOID)lParam, RTL_FIELD_SIZE(NCCALCSIZE_PARAMS, rgrc), 1);
+            }
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (!Size)
+    {
+        *plParam = 0;
         return STATUS_SUCCESS;
     }
 
-    /* Determine required size */
-    Size = MsgMemorySize(MsgMemoryEntry, UserModeMsg->wParam, UserModeMsg->lParam);
+    Kernel = (Size <= sizeof(Copy->Inline)) ? Copy->Inline : ExAllocatePoolWithTag(PagedPool, Size, TAG_MSG);
+    if (!Kernel)
+        return STATUS_NO_MEMORY;
 
-    if (0 != Size)
+    _SEH2_TRY
     {
-        /* Copy data if required */
-        if (0 != (MsgMemoryEntry->Flags & MMS_FLAG_WRITE))
+        if (Copy->UserPos)
         {
-            Status = MmCopyToCaller((PVOID) UserModeMsg->lParam, (PVOID) KernelModeMsg->lParam, Size);
-            if (! NT_SUCCESS(Status))
-            {
-                ERR("Failed to copy message from kernel: invalid usermode lParam buffer\n");
-                return Status;
-            }
+            NCCALCSIZE_PARAMS *Params = Kernel;
+
+            RtlCopyMemory(Params, (PVOID)lParam, sizeof(NCCALCSIZE_PARAMS));
+            RtlCopyMemory(Params + 1, Copy->UserPos, sizeof(WINDOWPOS));
+            Params->lppos = (PWINDOWPOS)(Params + 1);
         }
-        /* The kernel copy is freed by the caller, which holds it across the send (UserFreePoolCo) */
+        else
+        {
+            RtlCopyMemory(Kernel, (PVOID)lParam, Size);
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+    {
+        if (Kernel != Copy->Inline)
+            ExFreePoolWithTag(Kernel, TAG_MSG);
+        return Status;
     }
 
+    /* The counts inside the copy are the ones it was sized with (the caller can change its record meanwhile) */
+    if (Msg == WM_COPYDATA)
+        ((COPYDATASTRUCT *)Kernel)->cbData = (DWORD)(Size - sizeof(COPYDATASTRUCT));
+    else if (Msg == WM_DEVICECHANGE)
+        ((DEV_BROADCAST_HDR *)Kernel)->dbch_size = (DWORD)Size;
+    else if ((INT)Entry->Size == MMS_SIZE_LPARAMSZ)
+        ((PWCHAR)Kernel)[Size / sizeof(WCHAR) - 1] = UNICODE_NULL;
+
+    Copy->Kernel = Kernel;
+    Copy->Size = Size;
+    Copy->WriteBack = WriteBack;
+    if (Kernel != Copy->Inline)
+        UserHoldPoolCo(Kernel, TAG_MSG, &Copy->Held);
+    *plParam = (LPARAM)Kernel;
     return STATUS_SUCCESS;
+}
+
+/* After the call: the copy goes back to the caller's buffer (when the window procedure fills it) and is freed */
+static VOID
+IntReturnUserMsgLParam(_In_ UINT Msg, _In_ LPARAM lParamUser, _Inout_ PUSER_MSG_COPY Copy)
+{
+    if (!Copy->Kernel)
+        return;
+
+    if (Copy->WriteBack)
+    {
+        _SEH2_TRY
+        {
+            if (Copy->UserPos)
+            {
+                NCCALCSIZE_PARAMS *Params = Copy->Kernel;
+
+                ProbeForWrite((PVOID)lParamUser, sizeof(Params->rgrc), 1);
+                RtlCopyMemory(((NCCALCSIZE_PARAMS *)lParamUser)->rgrc, Params->rgrc, sizeof(Params->rgrc));
+                ProbeForWrite(Copy->UserPos, sizeof(WINDOWPOS), 1);
+                RtlCopyMemory(Copy->UserPos, Params + 1, sizeof(WINDOWPOS));
+            }
+            else
+            {
+                ProbeForWrite((PVOID)lParamUser, Copy->Size, 1);
+                RtlCopyMemory((PVOID)lParamUser, Copy->Kernel, Copy->Size);
+            }
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            ERR("The caller's buffer of message 0x%x cannot be written any more\n", Msg);
+        }
+        _SEH2_END;
+    }
+
+    if (Copy->Kernel != Copy->Inline)
+        UserFreePoolCo(&Copy->Held);
+    Copy->Kernel = NULL;
 }
 
 //
@@ -1249,6 +1474,7 @@ IntDispatchMessage(PMSG pMsg)
 
     if ( Window->state & WNDS_SERVERSIDEWINDOWPROC )
     {
+       if (is_pointer_message(pMsg->message, pMsg->wParam)) return 0; /* lParam would be the caller's address */
        TRACE("Dispatch: Server Side Window Procedure\n");
        switch(Window->fnid)
        {
@@ -2350,14 +2576,10 @@ co_IntDoSendMessage( HWND hWnd,
                      PDOSENDMESSAGE dsm)
 {
     LRESULT Result = TRUE;
-    NTSTATUS Status;
     PWND Window = NULL;
-    MSG UserModeMsg, KernelModeMsg;
-    PMSGMEMORY MsgMemoryEntry;
-    PTHREADINFO ptiSendTo;
-    USER_HELD_POOL_ENTRY HeldCopy;
-    BOOL bHeldCopy = FALSE;
 
+    /* lParam of a message with a buffer is a kernel buffer here: NtUserMessageCall copied the caller's
+       (IntCaptureUserMsgLParam) and holds the copy across the send */
     if (hWnd != HWND_BROADCAST && hWnd != HWND_TOPMOST)
     {
         Window = UserGetWindowObject(hWnd);
@@ -2377,67 +2599,13 @@ co_IntDoSendMessage( HWND hWnd,
         ERR("co_IntDoSendMessage Window Exiting!\n");
     }
 
-    /* See if the current thread can handle this message */
-    ptiSendTo = IntSendTo(Window, gptiCurrent, Msg);
-
-    // If broadcasting or sending to another thread, save the users data.
-    if (!Window || ptiSendTo )
-    {
-       UserModeMsg.hwnd    = hWnd;
-       UserModeMsg.message = Msg;
-       UserModeMsg.wParam  = wParam;
-       UserModeMsg.lParam  = lParam;
-       MsgMemoryEntry = FindMsgMemory(UserModeMsg.message);
-       Status = CopyMsgToKernelMem(&KernelModeMsg, &UserModeMsg, MsgMemoryEntry);
-       if (!NT_SUCCESS(Status))
-       {
-          EngSetLastError(ERROR_INVALID_PARAMETER);
-          return (dsm ? 0 : -1);
-       }
-       /* The kernel copy of the buffer (as large as the sender asks: WM_GETTEXT) is kept across the wait for
-          the answer; a thread terminated while it waits never comes back to free it: its exit cleanup does */
-       if (MsgMemoryEntry && KernelModeMsg.lParam)
-       {
-          UserHoldPoolCo((PVOID)KernelModeMsg.lParam, TAG_MSG, &HeldCopy);
-          bHeldCopy = TRUE;
-       }
-    }
-    else
-    {
-       KernelModeMsg.hwnd    = hWnd;
-       KernelModeMsg.message = Msg;
-       KernelModeMsg.wParam  = wParam;
-       KernelModeMsg.lParam  = lParam;
-    }
-
     if (!dsm)
     {
-       Result = co_IntSendMessage( KernelModeMsg.hwnd,
-                                   KernelModeMsg.message,
-                                   KernelModeMsg.wParam,
-                                   KernelModeMsg.lParam );
+       Result = co_IntSendMessage(hWnd, Msg, wParam, lParam);
     }
     else
     {
-       Result = co_IntSendMessageTimeout( KernelModeMsg.hwnd,
-                                          KernelModeMsg.message,
-                                          KernelModeMsg.wParam,
-                                          KernelModeMsg.lParam,
-                                          dsm->uFlags,
-                                          dsm->uTimeout,
-                                         &dsm->Result );
-    }
-
-    if (!Window || ptiSendTo )
-    {
-       Status = CopyMsgToUserMem(&UserModeMsg, &KernelModeMsg);
-       if (bHeldCopy)
-          UserFreePoolCo(&HeldCopy);
-       if (!NT_SUCCESS(Status))
-       {
-          EngSetLastError(ERROR_INVALID_PARAMETER);
-          return(dsm ? 0 : -1);
-       }
+       Result = co_IntSendMessageTimeout(hWnd, Msg, wParam, lParam, dsm->uFlags, dsm->uTimeout, &dsm->Result);
     }
 
     return (LRESULT)Result;
@@ -2958,6 +3126,44 @@ IntServerSideWindowProcAllowed(PWND Window, DWORD dwType)
     return (Window->pcls->fnid == dwType);
 }
 
+/* The result of a message that NtUserMessageCall does not send (its buffer cannot be copied): 0 */
+static VOID
+IntMsgCallNotSentResult(_In_ DWORD dwType, _In_ ULONG_PTR ResultInfo)
+{
+    LRESULT Zero = 0;
+
+    if (!ResultInfo)
+        return;
+    _SEH2_TRY
+    {
+        switch (dwType)
+        {
+        case FNID_SENDMESSAGE:
+        case FNID_DEFWINDOWPROC:
+        case FNID_CALLWNDPROC:
+        case FNID_CALLWNDPROCRET:
+        case FNID_SCROLLBAR:
+        case FNID_DESKTOP:
+        case FNID_MENU:
+            ProbeForWrite((PVOID)ResultInfo, sizeof(LRESULT), 1);
+            *(LRESULT *)ResultInfo = Zero;
+            break;
+        case FNID_SENDMESSAGEFF:
+        case FNID_SENDMESSAGEWTOOPTION:
+            ProbeForWrite((PVOID)ResultInfo, sizeof(DOSENDMESSAGE), 1);
+            ((PDOSENDMESSAGE)ResultInfo)->Result = 0;
+            break;
+        default:
+            break;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        (void)0;
+    }
+    _SEH2_END;
+}
+
 BOOL APIENTRY
 NtUserMessageCall( HWND hWnd,
                    UINT Msg,
@@ -2971,6 +3177,9 @@ NtUserMessageCall( HWND hWnd,
     BOOL Ret = FALSE;
     PWND Window = NULL;
     USER_REFERENCE_ENTRY Ref;
+    USER_MSG_COPY MsgCopy;
+    LPARAM lParamUser = lParam;
+    NTSTATUS Status;
 
     UserEnterExclusive();
 
@@ -2989,6 +3198,29 @@ NtUserMessageCall( HWND hWnd,
         EngSetLastError(ERROR_INVALID_PARAMETER);
         UserLeave();
         return FALSE;
+    }
+
+    /* A message with a buffer (WM_GETTEXT, WM_WINDOWPOSCHANGING, WM_COPYDATA, ...) goes on with a kernel copy of
+       the caller's buffer, whatever the window, the thread or the procedure: below this point lParam is never an
+       address the caller chose. The notify and callback sends refuse such a message (is_pointer_message). */
+    RtlZeroMemory(&MsgCopy, sizeof(MsgCopy));
+    if (dwType != FNID_SENDNOTIFYMESSAGE && dwType != FNID_SENDMESSAGECALLBACK)
+    {
+        Status = IntCaptureUserMsgLParam(Msg, wParam, &lParam,
+                                         (dwType == FNID_CALLWNDPROC || dwType == FNID_CALLWNDPROCRET) ?
+                                         USER_MSG_COPY_HOOK : 0,
+                                         &MsgCopy);
+        if (!NT_SUCCESS(Status))
+        {
+            /* As Windows: the message is not sent, its result is 0, the last error stays (set to 0 for a text
+               buffer whose size in bytes does not fit in a LONG) */
+            TRACE("NtUserMessageCall: message 0x%x not sent, its buffer cannot be copied (0x%lx)\n", Msg, Status);
+            if (Msg == WM_GETTEXT && wParam > MAXLONG / sizeof(WCHAR))
+                EngSetLastError(ERROR_SUCCESS);
+            IntMsgCallNotSentResult(dwType, ResultInfo);
+            UserLeave();
+            return FALSE;
+        }
     }
 
     switch(dwType)
@@ -3010,35 +3242,9 @@ NtUserMessageCall( HWND hWnd,
                  (The FNID_DEFWINDOWPROC case below already does this.) */
               UserRefObjectCo(Window, &Ref);
               //ERR("FNID_DESKTOP IN\n");
-              if (Msg == WM_WINDOWPOSCHANGING)
-              {
-                 /* SECURITY (ASTRA8-FU): DesktopWindowProc reads lParam as a
-                    PWINDOWPOS. Here it is a raw user pointer: probe and capture
-                    it so a bad pointer fails gracefully instead of faulting. */
-                 WINDOWPOS CapturedPos;
-                 BOOL bCaptured = FALSE;
-
-                 _SEH2_TRY
-                 {
-                    ProbeForRead((PVOID)lParam, sizeof(WINDOWPOS), 1);
-                    CapturedPos = *(PWINDOWPOS)lParam;
-                    bCaptured = TRUE;
-                 }
-                 _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-                 {
-                    ERR("NtUserMessageCall(FNID_DESKTOP): bad WM_WINDOWPOSCHANGING lParam\n");
-                 }
-                 _SEH2_END;
-
-                 if (bCaptured)
-                    Ret = DesktopWindowProc(Window, Msg, wParam, (LPARAM)&CapturedPos, &lResult);
-                 else
-                    EngSetLastError(ERROR_NOACCESS);
-              }
-              else
-              {
-                 Ret = DesktopWindowProc(Window, Msg, wParam, lParam, &lResult);
-              }
+              /* (WM_WINDOWPOSCHANGING, which DesktopWindowProc reads as a WINDOWPOS: lParam is the kernel copy of
+                 the caller's record made at the top) */
+              Ret = DesktopWindowProc(Window, Msg, wParam, lParam, &lResult);
               //ERR("FNID_DESKTOP OUT\n");
               UserDerefObjectCo(Window);
            }
@@ -3090,6 +3296,7 @@ NtUserMessageCall( HWND hWnd,
            Window = UserGetWindowObject(hWnd);
            if (!Window)
            {
+               IntReturnUserMsgLParam(Msg, lParamUser, &MsgCopy);
                UserLeave();
                return FALSE;
            }
@@ -3307,7 +3514,8 @@ NtUserMessageCall( HWND hWnd,
                         }
                         UserFreePoolCo(&HeldList);
                      }
-                     if (lParam && !wParam && _wcsicmp((WCHAR*)lParam, L"Environment") == 0)
+                     /* (a string only for WM_SETTINGCHANGE, whose lParam is the kernel copy here) */
+                     if (Msg == WM_SETTINGCHANGE && lParam && !wParam && _wcsicmp((WCHAR*)lParam, L"Environment") == 0)
                      {
                          /* Handle Broadcast of WM_SETTINGCHAGE for Environment */
                          co_IntDoSendMessage(HWND_BROADCAST, WM_SETTINGCHANGE,
@@ -3670,6 +3878,9 @@ NtUserMessageCall( HWND hWnd,
         }
         break;
     }
+
+    /* What the window procedure put in the copy goes back to the caller's buffer */
+    IntReturnUserMsgLParam(Msg, lParamUser, &MsgCopy);
 
     switch(dwType)
     {
