@@ -1130,6 +1130,16 @@ IoCancelThreadIo(
     IN PETHREAD Thread
 );
 
+/* How long an exiting thread waits in all for its requests to finish after it cancelled them (100 ns units) */
+#define IOP_THREAD_IO_BUDGET (300 * 10000000LL)
+
+VOID
+NTAPI
+IopCancelThreadIo(
+    IN PETHREAD Thread,
+    IN OUT PLONGLONG BudgetLeft
+);
+
 VOID
 IoInitCancelHandling(
     VOID
