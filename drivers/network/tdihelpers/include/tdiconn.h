@@ -107,7 +107,17 @@ NTSTATUS TdiReceiveUnowned(
     PIO_COMPLETION_ROUTINE CompletionRoutine,
     PVOID CompletionContext);
 
-/* Frees a request of TdiSendUnowned or TdiReceiveUnowned */
+/* As TdiConnect, but no thread owns the request: the exit of the thread that issues it does not cancel it. The
+ * completion routine must free it with TdiFreeUnownedIrp and return STATUS_MORE_PROCESSING_REQUIRED */
+NTSTATUS TdiConnectUnowned(
+    PIRP * Irp,
+    PFILE_OBJECT ConnectionObject,
+    PTDI_CONNECTION_INFORMATION ConnectionCallInfo,
+    PTDI_CONNECTION_INFORMATION ConnectionReturnInfo,
+    PIO_COMPLETION_ROUTINE CompletionRoutine,
+    PVOID CompletionContext);
+
+/* Frees a request of TdiSendUnowned, TdiReceiveUnowned or TdiConnectUnowned */
 VOID TdiFreeUnownedIrp(
     PIRP Irp);
 
