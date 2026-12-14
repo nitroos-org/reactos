@@ -59,6 +59,7 @@ extern void func_sendcancel(void);
 extern void func_recvcancel(void);
 extern void func_sendwhole(void);
 extern void func_sendorder(void);
+extern void func_sendthreadexit(void);
 extern void func_routinectx(void);
 extern void func_notconn(void);
 extern void func_tcpnodelay(void);
@@ -190,6 +191,7 @@ const struct test winetest_testlist[] =
     { "recvcancel", func_recvcancel },
     { "sendwhole", func_sendwhole },
     { "sendorder", func_sendorder },
+    { "sendthreadexit", func_sendthreadexit },
     { "routinectx", func_routinectx },
     { "notconn", func_notconn },
     { "addresschange", func_addresschange },
