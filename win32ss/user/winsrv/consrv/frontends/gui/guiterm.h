@@ -67,6 +67,18 @@ GuiConsoleMoveWindow(PGUI_CONSOLE_DATA GuiData);
 VOID
 GuiRequestWork(PGUI_CONSOLE_DATA GuiData, LONG Work);
 
+/* Console window events: take (console locked), then raise (nothing locked); see GuiProcessWork */
+#define GUI_EVENT_BATCH_MAX (GUI_EVENT_QUEUE_MAX + 2)
+
+UINT
+GuiTakeWinEvents(PGUI_CONSOLE_DATA GuiData, PGUI_WINEVENT Events, BOOLEAN Final);
+
+VOID
+GuiRaiseWinEvents(PGUI_CONSOLE_DATA GuiData, PGUI_WINEVENT Events, UINT Count);
+
+VOID
+GuiFlushWinEvents(PGUI_CONSOLE_DATA GuiData);
+
 
 /* conwnd.c */
 

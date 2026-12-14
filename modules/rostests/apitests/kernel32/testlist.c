@@ -64,6 +64,7 @@ extern void func_CopyFile2Identity(void);
 extern void func_CopyFileStreams(void);
 extern void func_ConsoleBufferSwitch(void);
 extern void func_ConsoleCaret(void);
+extern void func_ConsoleWinEvents(void);
 extern void func_ConsoleRedraw(void);
 extern void func_GetModuleHandleLoaderLock(void);
 extern void func_GetProcAddressLoaderLock(void);
@@ -438,6 +439,7 @@ const struct test winetest_testlist[] =
     { "CopyFileStreams",             func_CopyFileStreams },
     { "ConsoleBufferSwitch",         func_ConsoleBufferSwitch },
     { "ConsoleCaret",                func_ConsoleCaret },
+    { "ConsoleWinEvents",            func_ConsoleWinEvents },
     { "ConsoleRedraw",               func_ConsoleRedraw },
     { "GetModuleHandleLoaderLock",   func_GetModuleHandleLoaderLock },
     { "GetProcAddressLoaderLock",    func_GetProcAddressLoaderLock },

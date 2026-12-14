@@ -30,6 +30,16 @@
 #define GUI_WORK_LEADER         0x0020  /* Console leader process changed */
 #define GUI_WORK_DISPLAY_MODE   0x0040  /* Switch to RequestedFullScreen */
 #define GUI_WORK_CLOSE_MENU     0x0080  /* Enable or gray the Close menu item */
+#define GUI_WORK_EVENTS         0x0100  /* Console window events (EVENT_CONSOLE_*) to raise */
+
+/* Console window events recorded by the writers, raised by the window thread */
+#define GUI_EVENT_QUEUE_MAX     256
+typedef struct _GUI_WINEVENT
+{
+    DWORD Event;
+    LONG idObject;
+    LONG idChild;
+} GUI_WINEVENT, *PGUI_WINEVENT;
 
 /* Flags for GetKeyState */
 #define KEY_TOGGLED 0x0001
@@ -86,6 +96,18 @@ typedef struct _GUI_CONSOLE_DATA
     DWORD PaintEndTick;         /* When it ended (window thread only) */
     DWORD DeferredSince;        /* When the pending repaint was first deferred, if WorkDeferred (window thread only) */
     BOOLEAN WorkDeferred;
+
+    /*
+     * Console window events (EVENT_CONSOLE_*), recorded only while a WinEvent hook is installed. Protected by the
+     * console lock, except EvCaret and EvCaretDue, which the window thread also reads as a hint.
+     * The caret and layout events are coalesced: only the position at the time of delivery is reported.
+     */
+    GUI_WINEVENT EvQueue[GUI_EVENT_QUEUE_MAX];
+    UINT EvCount;
+    BOOLEAN EvLayout;           /* A layout event is due */
+    volatile BOOLEAN EvCaret;   /* A caret event is waiting for EvCaretDue */
+    volatile DWORD EvCaretDue;
+    COORD EvBufSize;            /* Size of the active buffer when the last layout was recorded */
 
     LONG_PTR WndStyle;
     LONG_PTR WndStyleEx;

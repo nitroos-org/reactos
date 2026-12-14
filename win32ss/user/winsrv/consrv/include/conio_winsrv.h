@@ -93,6 +93,13 @@ typedef struct _FRONTEND_VTBL
                                UINT CmdIdHigh);
     BOOL  (NTAPI *SetMenuClose)(IN OUT PFRONTEND This,
                                 BOOL Enable);
+
+    /* Console window events, see TERMINAL_VTBL; optional (NULL: none) */
+    BOOL  (NTAPI *WinEventsWanted)(IN OUT PFRONTEND This);
+    VOID  (NTAPI *WinEvent)(IN OUT PFRONTEND This,
+                            DWORD Event,
+                            LONG idObject,
+                            LONG idChild);
 } FRONTEND_VTBL, *PFRONTEND_VTBL;
 
 struct _FRONTEND
