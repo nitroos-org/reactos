@@ -971,6 +971,8 @@ ULONG_PTR Wow64WinCallNextHook(ULONG *a)
         MOUSEHOOKSTRUCTEX Mouse;
         CBTACTIVATESTRUCT Activate;
         struct { CBT_CREATEWNDW Cbt; CREATESTRUCTW Cs; } Create;
+        CWPSTRUCT Cwp;
+        CWPRETSTRUCT Cwpr;
     } Native;
     INT HookId, Code = (INT)a[0];
     LPARAM Lparam = a[2];
@@ -1057,8 +1059,27 @@ ULONG_PTR Wow64WinCallNextHook(ULONG *a)
         /* HCBT_MOVESIZE: a RECT has the same layout. The other codes pass values. */
         }
         break;
+    case WH_CALLWNDPROC:
+        /* The last hook of the thread's chain calls on: the record is the guest CWPSTRUCT. A hook that is not the last
+         * of its chain is called by user32 itself through NtUserMessageCall. The data the message's lParam points to is
+         * not widened: the guest pointer goes on as the value it is. */
+        if (!a[2]) break;
+        Native.Cwp.lParam = (LONG)((const CWP32 *)P32(a[2]))->lParam;
+        Native.Cwp.wParam = ((const CWP32 *)P32(a[2]))->wParam;
+        Native.Cwp.message = ((const CWP32 *)P32(a[2]))->message;
+        Native.Cwp.hwnd = H32(((const CWP32 *)P32(a[2]))->hwnd);
+        Lparam = (LPARAM)&Native.Cwp;
+        break;
+    case WH_CALLWNDPROCRET:
+        if (!a[2]) break;
+        Native.Cwpr.lResult = (LONG)((const CWPR32 *)P32(a[2]))->Result;
+        Native.Cwpr.lParam = (LONG)((const CWPR32 *)P32(a[2]))->Cwp.lParam;
+        Native.Cwpr.wParam = ((const CWPR32 *)P32(a[2]))->Cwp.wParam;
+        Native.Cwpr.message = ((const CWPR32 *)P32(a[2]))->Cwp.message;
+        Native.Cwpr.hwnd = H32(((const CWPR32 *)P32(a[2]))->Cwp.hwnd);
+        Lparam = (LPARAM)&Native.Cwpr;
+        break;
     default:
-        /* CALLWND chaining goes through NtUserMessageCall. */
         RtlSetLastWin32Error(ERROR_CALL_NOT_IMPLEMENTED);
         return 0;
     }
