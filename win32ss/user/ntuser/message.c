@@ -3070,6 +3070,21 @@ Fail:
     return Failed;
 }
 
+/* A message of g_MsgMarshal that the kernel itself sends with the caller's record (GetComboBoxInfo of a combo box
+   that is not the system's: CB_GETCOMBOBOXINFO), to a window of this process or of another: always as a kernel copy,
+   so that the window procedure gets the record in its own layout (the 32-bit layer converts it for a 32-bit window
+   procedure) and never the caller's address. lParam is the caller's address. */
+LRESULT FASTCALL
+co_IntSendMessageWithRecord(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    const MSG_MARSHAL_ENTRY *Entry = IntFindMsgMarshal(Msg);
+
+    ASSERT(Entry && Entry->Kind == MMK_FIXED);
+    if (!Entry)
+        return 0;
+    return co_IntSendMarshalledMessage(hWnd, Entry, Msg, wParam, lParam, NULL);
+}
+
 /* The query loop of BroadcastSystemMessage sends to each window itself: a message of g_MsgMarshal with memory goes
    to all of them as one kernel copy when the memory is only read (MMK_FIXED, MMK_STRING), as a HWND_BROADCAST send
    does, and is refused otherwise. Ansi: the string is the caller's ANSI string; the receivers get it in Unicode.
