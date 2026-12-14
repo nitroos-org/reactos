@@ -768,6 +768,67 @@ MkRootIndxBlock(OUT PBYTE        Blk,
 }
 
 
+/*
+ * One clean $LogFile restart page (pages 0 and 1 are the same), as the ntfsng driver writes it at a clean close
+ * (kj_rstr_fill in drivers/filesystems/ntfsng/shim/kshim_jnl.c; the two must stay byte-equal: the driver takes only this
+ * exact page, for this serial number and log size, as its own).  Version 1.1, one client "NTFS", nothing logged: every LSN
+ * 0, the restart area flagged clean; seq_number_bits 67 - (bit length of the log size); the open count derived from the
+ * volume serial number; an empty record (0xFFFFFFFF) at page offsets 512, 1024 and 2048, the rest zero.  Update sequence
+ * array applied over 512-byte strides.
+ */
+static
+VOID
+MkRestartPage(OUT PBYTE Page,
+              IN ULONGLONG Serial,
+              IN ULONGLONG LogBytes)
+{
+    PBYTE Ra = Page + 0x30, Cl = Ra + 0x40;
+    ULONG Bits = 0, i;
+    ULONGLONG S;
+
+    for (S = LogBytes; S; S >>= 1)
+        Bits++;
+    RtlZeroMemory(Page, 4096);
+    RtlCopyMemory(Page, "RSTR", 4);
+    WR16(Page, 0x04, 0x1E);                     /* update sequence array offset */
+    WR16(Page, 0x06, 4096 / 512 + 1);           /* its count */
+    WR64(Page, 0x08, 0);                        /* chkdsk LSN */
+    WR32(Page, 0x10, 4096);                     /* system page size */
+    WR32(Page, 0x14, 4096);                     /* log page size */
+    WR16(Page, 0x18, 0x30);                     /* restart area offset */
+    WR16(Page, 0x1A, 1);                        /* minor version */
+    WR16(Page, 0x1C, 1);                        /* major version */
+    WR64(Ra, 0x00, 0);                          /* current LSN */
+    WR16(Ra, 0x08, 1);                          /* log clients */
+    WR16(Ra, 0x0A, 0xFFFF);                     /* client free list: none */
+    WR16(Ra, 0x0C, 0);                          /* client in-use list: client 0 */
+    WR16(Ra, 0x0E, 0x0002);                     /* flags: clean */
+    WR32(Ra, 0x10, 67 - Bits);                  /* seq_number_bits */
+    WR16(Ra, 0x14, 0xE0);                       /* restart area length */
+    WR16(Ra, 0x16, 0x40);                       /* client array offset */
+    WR64(Ra, 0x18, LogBytes);                   /* file size */
+    WR32(Ra, 0x20, 0x70);                       /* last LSN data length */
+    WR16(Ra, 0x24, 0x30);                       /* log record header length */
+    WR16(Ra, 0x26, 0x40);                       /* log page data offset */
+    WR32(Ra, 0x28, (ULONG)(Serial ^ (Serial >> 32)) ^ 0x4E47524EUL);  /* open count: this volume's */
+    WR64(Cl, 0x00, 0);                          /* client 0: oldest LSN */
+    WR64(Cl, 0x08, 0);                          /* restart LSN */
+    WR16(Cl, 0x10, 0xFFFF);                     /* previous client */
+    WR16(Cl, 0x12, 0xFFFF);                     /* next client */
+    WR32(Cl, 0x1C, 8);                          /* name length in bytes */
+    RtlCopyMemory(Cl + 0x20, "N\0T\0F\0S\0", 8);
+    for (i = 512; i < 4096; i <<= 1)
+        WR32(Page, i, 0xFFFFFFFFUL);            /* an empty record where a restart-page scan looks */
+    WR16(Page, 0x1E, 1);                        /* update sequence number */
+    for (i = 1; i <= 4096 / 512; i++)
+    {
+        Page[0x1E + 2 * i] = Page[i * 512 - 2];
+        Page[0x1E + 2 * i + 1] = Page[i * 512 - 1];
+        WR16(Page, i * 512 - 2, 1);
+    }
+}
+
+
 /* DISK WRITE HELPERS ********************************************************/
 
 static
@@ -1439,9 +1500,19 @@ WriteMetafiles(VOID)
                          min(LAYOUT.MftMirrRecords, MREC_COUNT) * MFT_RECORD_SIZE);
     if (!NT_SUCCESS(Status)) { DPRINT1("ERROR: write $MFTMirr (Status %lx)\n", Status); goto done; }
 
-    /* $LogFile: fill 0xFF (a driver treats an all-0xFF log as uninitialized). */
+    /* $LogFile: fill 0xFF, then two clean restart pages at its start (a clean, empty log that other NTFS
+     * implementations mount; the ntfsng driver takes them as its own, see MkRestartPage). */
     Status = WritePatternToClusters(LAYOUT.LogFileLcn, LAYOUT.LogFileClusters, 0xFF);
     if (!NT_SUCCESS(Status)) { DPRINT1("ERROR: write $LogFile (Status %lx)\n", Status); goto done; }
+    {
+        PBYTE Rp = RtlAllocateHeap(RtlGetProcessHeap(), 0, 2 * 4096);
+        if (!Rp) { Status = STATUS_INSUFFICIENT_RESOURCES; goto done; }
+        MkRestartPage(Rp, LAYOUT.SerialNumber, (ULONGLONG)LAYOUT.LogFileClusters * C);
+        RtlCopyMemory(Rp + 4096, Rp, 4096);
+        Status = WriteAt(LAYOUT.LogFileLcn, Rp, 2 * 4096);
+        FREE(Rp);
+        if (!NT_SUCCESS(Status)) { DPRINT1("ERROR: write $LogFile restart pages (Status %lx)\n", Status); goto done; }
+    }
 
     /* $AttrDef. */
     Status = WriteRegion(LAYOUT.AttrDefLcn, LAYOUT.AttrDefClusters, &ATTRIBUTES_TABLE, sizeof(ATTRIBUTES_TABLE));

@@ -16,6 +16,8 @@ struct ngj_vol {
 	struct kj_ext ext[NGJ_MAXRUNS];
 	int next;
 	u64 lf_pages;
+	u64 lf_size;		/* $LogFile's data size (what our clean restart pages name, kj_rstr_fill) */
+	int rstr_ours;		/* ngj_recover: restart pages 0xff or our clean page, at least one ours (the log is empty to us) */
 	struct block_device *bdev;
 	u32 replayed;
 	int torn, cleared_dirty;
