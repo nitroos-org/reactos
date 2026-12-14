@@ -1020,7 +1020,19 @@ co_IntCallHookProc(INT HookId,
           * to user space too */
          if ( lParamSize )
          {
-             RtlCopyMemory( &pcwps->Extra, (PVOID)pCWP->lParam, lParamSize );
+             /* lParam is a buffer of the kernel here (NtUserMessageCall copies the one of a caller in user
+                mode); a bad one still fails the hook call rather than the system */
+             _SEH2_TRY
+             {
+                 RtlCopyMemory( &pcwps->Extra, (PVOID)pCWP->lParam, lParamSize );
+             }
+             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+             {
+                 Hit = TRUE;
+             }
+             _SEH2_END;
+             if (Hit)
+                goto Fault_Exit;
          }
       }
          break;
@@ -1030,7 +1042,17 @@ co_IntCallHookProc(INT HookId,
          RtlCopyMemory( &pcwprs->cwprs, pCWPR, sizeof(CWPRETSTRUCT));
          if ( lParamSize )
          {
-             RtlCopyMemory( &pcwprs->Extra, (PVOID)pCWPR->lParam, lParamSize );
+             _SEH2_TRY
+             {
+                 RtlCopyMemory( &pcwprs->Extra, (PVOID)pCWPR->lParam, lParamSize );
+             }
+             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+             {
+                 Hit = TRUE;
+             }
+             _SEH2_END;
+             if (Hit)
+                goto Fault_Exit;
          }
       }
          break;

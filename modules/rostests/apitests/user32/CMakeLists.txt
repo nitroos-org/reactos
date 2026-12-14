@@ -145,6 +145,7 @@ list(APPEND SOURCE
     MenuTreeDepth.c
     MenuTwoThreads.c
     MenuUI.c
+    MessageBufferCopy.c
     MessageStateAnalyzer.c
     MessageWakeBoost.c
     MsgWaitForMultipleObjectsEx.c
