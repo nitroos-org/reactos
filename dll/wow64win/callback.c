@@ -238,6 +238,61 @@ static ULONG CopyDataInBlock(ULONG_PTR Block)
     return (ULONG)Record;
 }
 
+/* WM_DEVICECHANGE: the size of win32k's record of Size bytes (its dbch_size) for a 32-bit receiver, -2 when the
+ * record is shorter than its header or a DEV_BROADCAST_HANDLE too short for its fields (not delivered); a type that
+ * is not known goes as it is */
+static LONG DeviceChangeGuestSize(const VOID *Record, LONG Size)
+{
+    ULONG Guest;
+    if (Size < (LONG)sizeof(DEV_BROADCAST_HDR)) return -2;
+    Guest = DeviceChangeOtherSize(((const DEV_BROADCAST_HDR *)Record)->dbch_devicetype, Size, FALSE);
+    return Guest ? (LONG)Guest : -2;
+}
+
+/* WM_DEVICECHANGE: win32k's record of Size bytes converted into the Guest bytes the receiver was given room for
+ * (DeviceChangeGuestSize); the type is read once, and a record changed since it was sized is not delivered */
+static VOID PackDeviceChange(PVOID To, const VOID *From, ULONG Size, LONG Guest)
+{
+    DWORD Type = ((const DEV_BROADCAST_HDR *)From)->dbch_devicetype;
+    if (Size < sizeof(DEV_BROADCAST_HDR) || Guest <= 0 || DeviceChangeOtherSize(Type, Size, FALSE) != (ULONG)Guest)
+        RtlRaiseStatus(STATUS_INVALID_PARAMETER);
+    DeviceChangeConvert(To, From, Type, Size, Guest, FALSE);
+}
+
+/* WM_CREATE / WM_NCCREATE in win32k's block (a window name over 8 K characters): the native CREATESTRUCT is
+ * followed by the strings, lpszName and lpszClass are offsets from the record. The 32-bit record is written over the
+ * end of the native one (as for CopyDataInBlock), with the offsets made relative to it, so that the strings stay
+ * where they are. Returns the guest address of the 32-bit record. */
+static ULONG CreateInBlock(ULONG_PTR Block)
+{
+    CREATESTRUCTW Native;
+    CREATE32 Guest;
+    ULONG_PTR Record = Block + sizeof(Native) - sizeof(Guest);
+
+    C_ASSERT(sizeof(CREATESTRUCTW) >= sizeof(CREATE32));
+    RtlCopyMemory(&Native, (PVOID)Block, sizeof(Native));
+    if ((ULONG_PTR)Native.lpszName < sizeof(Native) || (ULONG_PTR)Native.lpszClass < sizeof(Native) ||
+        (ULONG_PTR)Native.lpszName > MAXLONG || (ULONG_PTR)Native.lpszClass > MAXLONG)
+        RtlRaiseStatus(STATUS_INVALID_PARAMETER);
+    CreateNativeTo32(&Guest, &Native);
+    Guest.lpszName -= sizeof(Native) - sizeof(Guest);
+    Guest.lpszClass -= sizeof(Native) - sizeof(Guest);
+    RtlCopyMemory((PVOID)Record, &Guest, sizeof(Guest));
+    return (ULONG)Record;
+}
+
+/* After the window procedure: the native record at the start of the block again, from what the 32-bit procedure
+ * left in its record (win32k reads the record back from the block, as it does for one on the stack) */
+static VOID CreateInBlockBack(ULONG_PTR Block)
+{
+    CREATESTRUCTW Native;
+    CREATE32 Guest;
+
+    RtlCopyMemory(&Guest, (PVOID)(Block + sizeof(Native) - sizeof(Guest)), sizeof(Guest));
+    Create32ToNative(&Native, &Guest);
+    RtlCopyMemory((PVOID)Block, &Native, sizeof(Native));
+}
+
 static VOID UnpackPayload(PVOID To, const PVOID From, UINT Msg, WPARAM Wparam, ULONG Size)
 {
     switch (Msg)
@@ -318,6 +373,9 @@ static LONG HookPayloadSize(const HOOKPROC_CALLBACK_ARGUMENTS *Header)
     if (!Header->lParamSize) return 0;
     if (Cwp->message == WM_CREATE || Cwp->message == WM_NCCREATE)
         Size = Header->lParamSize == sizeof(CREATESTRUCTW) ? sizeof(CREATE32) : -2;
+    else if (Cwp->message == WM_DEVICECHANGE)
+        Size = DeviceChangeGuestSize(Header->HookId == WH_CALLWNDPROC ? (const VOID *)&((const CWP_Struct *)Header)->Extra :
+                                     (const VOID *)&((const CWPR_Struct *)Header)->Extra, Header->lParamSize);
     else
         Size = PayloadSize(Cwp->message, Cwp->wParam, Header->lParamSize);
     if (Size == -2) ReportMessage(Cwp->message, Header->lParamSize);
@@ -514,6 +572,7 @@ static VOID PackCwp(const CWPSTRUCT *Native, const VOID *Input, CWP32 *Guest, PV
                 RtlRaiseStatus(STATUS_NOT_SUPPORTED);
             CreateNativeTo32(Output, Input);
         }
+        else if (Native->message == WM_DEVICECHANGE) PackDeviceChange(Output, Input, NativePayload, GuestPayload);
         else PackPayload(Output, Input, Native->message, Native->wParam, NativePayload);
     }
 }
@@ -730,10 +789,11 @@ static NTSTATUS Callback(ULONG Id, PVOID Buffer, ULONG Length)
                 /* win32k's block for an lParam buffer too large for the stack (over 16 KB: a long WM_GETTEXT or
                  * WM_SETTEXT, WM_COPYDATA with more data), allocated in this process below 2 GB: the procedure gets
                  * its address. Only for a buffer whose layout is the same for a 32-bit procedure (characters,
-                 * bytes), or WM_COPYDATA, whose record is rebuilt in the block (CopyDataInBlock); the size of the
-                 * block is not passed, so another record that would need converting cannot take this form */
+                 * bytes), or WM_COPYDATA and WM_CREATE / WM_NCCREATE, whose record is rebuilt in the block
+                 * (CopyDataInBlock, CreateInBlock); the size of the block is not passed, so another record that would
+                 * need converting cannot take this form */
                 if (Length != sizeof(*Native) || !Native->lParam || (ULONG_PTR)Native->lParam > MAXLONG ||
-                    (Native->Msg != WM_COPYDATA &&
+                    (Native->Msg != WM_COPYDATA && Native->Msg != WM_CREATE && Native->Msg != WM_NCCREATE &&
                      PayloadSize(Native->Msg, Native->wParam, CB_LARGE_PROBE) != CB_LARGE_PROBE))
                 {
                     ReportMessage(Native->Msg, Native->lParamBufferSize);
@@ -744,7 +804,10 @@ static NTSTATUS Callback(ULONG Id, PVOID Buffer, ULONG Length)
                 GuestLength = sizeof(WINDOWPROC32); Status = STATUS_SUCCESS; break;
             }
             if (Length != sizeof(*Native) + max(Native->lParamBufferSize, 0)) break;
-            Payload = PayloadSize(Native->Msg, Native->wParam, Native->lParamBufferSize);
+            if (Native->Msg == WM_DEVICECHANGE && Native->lParamBufferSize >= 0)
+                Payload = DeviceChangeGuestSize(Native + 1, Native->lParamBufferSize);
+            else
+                Payload = PayloadSize(Native->Msg, Native->wParam, Native->lParamBufferSize);
             if (Payload == -2) { ReportMessage(Native->Msg, Native->lParamBufferSize); break; }
             GuestLength = sizeof(WINDOWPROC32) + max(Payload,0); Status = STATUS_SUCCESS; break;
         }
@@ -840,7 +903,11 @@ static NTSTATUS Callback(ULONG Id, PVOID Buffer, ULONG Length)
                 Target->lParamBufferSize = Payload; Target->Result = 0;
                 if (Payload == -2 && Native->Msg == WM_COPYDATA)
                     Target->lParam = CopyDataInBlock((ULONG_PTR)Native->lParam);
-                if (Payload >= 0) PackPayload(Target+1,Native+1,Native->Msg,Native->wParam,Native->lParamBufferSize);
+                else if (Payload == -2 && (Native->Msg == WM_CREATE || Native->Msg == WM_NCCREATE))
+                    Target->lParam = CreateInBlock((ULONG_PTR)Native->lParam);
+                if (Payload >= 0 && Native->Msg == WM_DEVICECHANGE)
+                    PackDeviceChange(Target + 1, Native + 1, Native->lParamBufferSize, Payload);
+                else if (Payload >= 0) PackPayload(Target+1,Native+1,Native->Msg,Native->wParam,Native->lParamBufferSize);
                 break;
             }
             case USER32_CALLBACK_DDEPOST: case USER32_CALLBACK_DDEGET:
@@ -1011,6 +1078,8 @@ NTSTATUS NTAPI Wow64WinCallbackReturn(PVOID Buffer, ULONG Length, NTSTATUS Statu
             Native->Result = Guest->Result;
             if (Native->lParamBufferSize >= 0)
                 UnpackPayload(Native+1,Guest+1,Native->Msg,Native->wParam,Native->lParamBufferSize);
+            else if (Native->lParamBufferSize == -2 && (Native->Msg == WM_CREATE || Native->Msg == WM_NCCREATE))
+                CreateInBlockBack((ULONG_PTR)Native->lParam);
             Output = Native; OutputLength = Frame->NativeLength; break;
         }
         case USER32_CALLBACK_DDEPOST: case USER32_CALLBACK_DDEGET:

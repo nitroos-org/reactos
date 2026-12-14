@@ -19,6 +19,7 @@
 #include <d3dkmthk.h>
 #include <ntusrtyp.h>
 #include <ntuser.h>
+#include <dbt.h>
 #include <ntgdityp.h>
 #include <ntgdi.h>
 #include <ntgdibad.h>
@@ -143,6 +144,9 @@ C_ASSERT(sizeof(COMBOBOXINFO32) == 52);
 ULONG RecordSize32(UINT Message, ULONG *Native);
 VOID Record32ToNative(UINT Message, PVOID To, const VOID *From);
 VOID RecordNativeTo32(UINT Message, PVOID To, const VOID *From);
+/* WM_DEVICECHANGE records (user.c) */
+ULONG DeviceChangeOtherSize(DWORD DeviceType, ULONG Size, BOOL Guest);
+VOID DeviceChangeConvert(PVOID To, const VOID *From, DWORD DeviceType, ULONG Size, ULONG OtherSize, BOOL FromGuest);
 ULONG_PTR Wow64WinUserService(ULONG Number, ULONG *a);
 ULONG_PTR Wow64WinExtraService(ULONG Number, ULONG *a);
 ULONG_PTR Wow64WinGdiService(ULONG Number, ULONG *a);

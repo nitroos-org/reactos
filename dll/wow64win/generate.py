@@ -180,7 +180,10 @@ converted = {'WM_CREATE','WM_NCCREATE','WM_NCCALCSIZE','WM_WINDOWPOSCHANGING','W
              'WM_NEXTMENU','WM_DROPOBJECT','WM_QUERYDROPOBJECT','WM_BEGINDRAG','WM_DRAGLOOP','WM_DRAGSELECT','WM_DRAGMOVE',
              'WM_IME_NOTIFY','WM_IME_CONTROL','WM_IME_SYSTEM','WM_IME_REQUEST','WM_COPYGLOBALDATA',
              # reviewed in user.c: a packed pair or a global handle, no layout to translate
-             'WM_DDE_ADVISE','WM_DDE_ACK','WM_DDE_DATA','WM_DDE_POKE','WM_DDE_EXECUTE'}
+             'WM_DDE_ADVISE','WM_DDE_ACK','WM_DDE_DATA','WM_DDE_POKE','WM_DDE_EXECUTE',
+             # reviewed in user.c: WM_NOTIFY travels as the guest pointer (win32k refuses it across processes),
+             # WM_DEVICECHANGE is translated, WM_POWERBROADCAST's PBT_POWERSETTINGCHANGE record is flat
+             'WM_NOTIFY','WM_DEVICECHANGE','WM_POWERBROADCAST'}
 blocked = {}
 for row in csv.DictReader((HERE/'catalog/messages.tsv').open(),delimiter='\t'):
     if row['class'] in ('C','D') and row['message'] not in converted:
@@ -188,6 +191,7 @@ for row in csv.DictReader((HERE/'catalog/messages.tsv').open(),delimiter='\t'):
         except ValueError: continue
         if value >= 0x400: continue
         blocked.setdefault(value,[]).append(row['message'])
+# Entries of an array that ends with 0 (user.c BlockedMessage): the list can be empty
 (HERE/'messages-unsupported.inc').write_text('/* Generated from message catalogue. */\n' +
-    ''.join(f'case 0x{value:04x}: /* {", ".join(names)} */\n' for value,names in sorted(blocked.items())))
+    ''.join(f'0x{value:04x}, /* {", ".join(names)} */\n' for value,names in sorted(blocked.items())))
 print(f'{len(code)-1} generated, {len(manual)} manual designations, {len(rows)} catalogue rows')
