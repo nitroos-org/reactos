@@ -17,6 +17,7 @@ list(APPEND SOURCE
     LifetimeStressCrashes.c
     CharFuncs.c
     ClassDCThreadExit.c
+    ComboDroppedControlRect.c
     CloseWindow.c
     ConsoleControl.c
     CopyImage.c
