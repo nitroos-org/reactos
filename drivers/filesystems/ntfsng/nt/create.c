@@ -948,7 +948,7 @@ static NTSTATUS NgPathFromId(PNG_VCB Vcb, PCUNICODE_STRING Id, PUNICODE_STRING P
 /*
  * A junction (mount point) or symbolic link on the path: the open goes back to the I/O manager with
  * STATUS_REPARSE and the reparse data, whose Reserved field counts the bytes at the end of the
- * file name that follow the link.  Other reparse tags open the file itself.  Caller holds CoreLock.
+ * file name that follow the link.  An app execution alias is refused as the last component.  Other reparse tags open the file itself.  Caller holds CoreLock.
  * As is given when the junction is the last component, which is opened through it: the junction's
  * own descriptor has to grant the access asked for first, as on Windows (a junction that denies
  * FILE_LIST_DIRECTORY cannot be listed, but a path below it still resolves on FILE_TRAVERSE).
@@ -974,6 +974,13 @@ static NTSTATUS NgMountPointReparse(PNG_VCB Vcb, ngc_node *Node, PIRP Irp, PFILE
     if (Err)
         return STATUS_SUCCESS;
     Rp = Data;
+    if (Rp->ReparseTag == 0x8000001B /* IO_REPARSE_TAG_APPEXECLINK, an app execution alias */ && !Tail)
+    {
+        /* Nobody handles this tag but the process creation, which opens the file for its reparse data (FILE_OPEN_REPARSE_POINT):
+         * any other open of the file itself is refused as on Windows 10 (ERROR_CANT_ACCESS_FILE, measured R69 H16) */
+        ngc_free(Data);
+        return STATUS_IO_REPARSE_TAG_NOT_HANDLED;
+    }
     if (Rp->ReparseTag != IO_REPARSE_TAG_MOUNT_POINT && Rp->ReparseTag != IO_REPARSE_TAG_SYMLINK)
     {
         ngc_free(Data);

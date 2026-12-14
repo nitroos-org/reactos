@@ -724,14 +724,15 @@ static BYTE first_byte(const WCHAR *full)
     return b;
 }
 
-static BOOL alive(DWORD pid)
+/* running, asked by the user who started it (a process of a standard user is not always open to the administrator) */
+static BOOL alive_as(CALLER who, DWORD pid)
 {
-    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
-    BOOL r;
-    if (!h) return FALSE;
-    r = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
-    CloseHandle(h);
-    return r;
+    DEPLOY d;
+    WCHAR arg[16];
+
+    _snwprintf(arg, _countof(arg), L"%lu", pid);
+    AppxDeploy(who, OP_ALIVE, arg, 0, 0, &d);
+    return d.done && d.found;
 }
 
 START_TEST(AppxHold)
@@ -808,12 +809,11 @@ START_TEST(AppxRunning)
     expect_add("P13a setup", CALLER_STD, &t1, S_OK);
     AppxDeploy(CALLER_STD, OP_START, cmd, 0, 0, &d);
     pid = d.pid;
-    /* R33 P13: the process is started through the execution alias in %LOCALAPPDATA%\Microsoft\WindowsApps. The system does not create execution
-     * aliases yet (the manifest reads them, nothing registers them), so the start and what follows from it are known failures until it does */
-    todo_if(!pid) ok(pid != 0, "P13a: the alias process did not start: 0x%08lx\n", (ULONG)d.code);
+    /* R33 P13: the process is started through the execution alias in %LOCALAPPDATA%\Microsoft\WindowsApps */
+    ok(pid != 0, "P13a: the alias process did not start: 0x%08lx\n", (ULONG)d.code);
     AppxDeploy(CALLER_STD, OP_REMOVE, t1.full, 0, 0, &d);
     EXPECT_CODE("P13a standard user removes its own package while it runs", CALLER_STD, d, S_OK);
-    todo_if(!pid) ok(pid && alive(pid), "P13a: the process of the package did not survive the removal\n");
+    ok(pid && alive_as(CALLER_STD, pid), "P13a: the process of the package did not survive the removal\n");
     ok(!AppxFolderExists(t1.full), "P13a: the package folder is still listed after the removal\n");
     if (pid) AppxKillPid(pid);
     purge(&t1);
@@ -821,17 +821,244 @@ START_TEST(AppxRunning)
     expect_add("P13b setup", CALLER_STD, &t1, S_OK);
     AppxDeploy(CALLER_STD, OP_START, cmd, 0, 0, &d);
     pid = d.pid;
-    /* R33 P13: the process is started through the execution alias in %LOCALAPPDATA%\Microsoft\WindowsApps. The system does not create execution
-     * aliases yet (the manifest reads them, nothing registers them), so the start and what follows from it are known failures until it does */
-    todo_if(!pid) ok(pid != 0, "P13b: the alias process did not start: 0x%08lx\n", (ULONG)d.code);
+    /* R33 P13: the process is started through the execution alias in %LOCALAPPDATA%\Microsoft\WindowsApps */
+    ok(pid != 0, "P13b: the alias process did not start: 0x%08lx\n", (ULONG)d.code);
     AppxDeploy(CALLER_ADMIN, OP_REMOVE_ALL, t1.full, 0x80000, 0, &d);
     EXPECT_CODE("P13b elevated RemoveForAllUsers while it runs", CALLER_ADMIN, d, S_OK);
-    todo_if(!pid) ok(pid && alive(pid), "P13b: the process of the package did not survive the removal\n");
+    ok(pid && alive_as(CALLER_STD, pid), "P13b: the process of the package did not survive the removal\n");
     ok(!AppxFolderExists(t1.full), "P13b: the package folder is still listed after the removal\n");
     if (pid) AppxKillPid(pid);
     purge(&t1);
     skip("P19 (update over a running package, ForceApplicationShutdown): measured, not asserted here; the old process lives on\n");
     DeleteFileW(flag);
+out:
+    AppxCleanup();
+}
+
+
+/* ---------------------------------------------------------------------------------------------- execution aliases */
+
+START_TEST(AppxAlias)
+{
+    PKG t1;
+    PKGSPEC s;
+    DEPLOY d;
+    WCHAR arg[300], flag[MAX_PATH], win[MAX_PATH], exp_family[200], exp_aumid[260];
+    HANDLE h;
+    size_t i;
+    DWORD pid, kept[4] = { 0 }, nkept = 0;
+    static const struct { char mode; const char *row; DWORD error; } v[] =
+    {
+        { 'c', "A9 the unchanged data in another folder", 0 },
+        { 'o', "A10 the target is a program outside the package folder", ERROR_CANT_ACCESS_FILE },
+        { 'f', "A11 the family name is not a package", ERROR_CANT_ACCESS_FILE },
+        { 'u', "A21 the target climbs out of the package folder with \\..\\", ERROR_CANT_ACCESS_FILE },
+        { 'l', "A22 the target climbs out of the package folder with /../", ERROR_CANT_ACCESS_FILE },
+        { 'a', "A23 the target names an alternate stream", ERROR_CANT_ACCESS_FILE },
+        { 't', "A24 the target ends in a dot", ERROR_CANT_ACCESS_FILE },
+        { 'd', "A25 the target has a device prefix", ERROR_CANT_ACCESS_FILE },
+    };
+
+    if (!setup(TRUE, TRUE)) goto out;
+    s = base_spec();
+    if (!build(&t1, &s)) goto out;
+    GetWindowsDirectoryW(win, MAX_PATH);
+    _snwprintf(flag, MAX_PATH, L"%ls\\Temp\\AppxApitest\\hold.flag", win);
+    h = CreateFileW(flag, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    _snwprintf(arg, _countof(arg), L"orm5probe.exe|%ls", t1.fam);
+    _snwprintf(exp_family, _countof(exp_family), L"%ls", t1.fam);
+    _snwprintf(exp_aumid, _countof(exp_aumid), L"%ls!App0", t1.fam);
+
+    /* A1: before the install there is nothing */
+    AppxDeploy(CALLER_STD, OP_ALIAS, arg, 0, 0, &d);
+    ok(d.done && d.alAttr == INVALID_FILE_ATTRIBUTES, "A1: the alias is there before the install (attributes 0x%08lx)\n", d.alAttr);
+
+    expect_add("A2 setup", CALLER_STD, &t1, S_OK);
+    AppxDeploy(CALLER_STD, OP_ALIAS, arg, 0, 0, &d);
+    /* measured on Windows 10: a 0-byte file with the reparse point attribute, which CreateFile refuses with 1920 */
+    ok(d.done && d.alAttr != INVALID_FILE_ATTRIBUTES && (d.alAttr & FILE_ATTRIBUTE_REPARSE_POINT) && !(d.alAttr & FILE_ATTRIBUTE_DIRECTORY),
+       "A2: the alias is not a reparse point file after the install (attributes 0x%08lx)\n", d.alAttr);
+    ok(d.alSize == 0, "A2: the alias has %lu bytes, expected 0\n", d.alSize);
+    ok(d.alOpenErr == ERROR_CANT_ACCESS_FILE, "A2: opening the alias for read gave %lu, expected 1920\n", d.alOpenErr);
+    /* A3: the reparse data: tag 0x8000001B, version 3, family, AUMID, target, "0" */
+    ok(d.alTag == 0x8000001B, "A3: reparse tag 0x%08lx, expected 0x8000001B\n", d.alTag);
+    ok(d.alVersion == 3, "A3: version %lu, expected 3\n", d.alVersion);
+    ok(d.alStrings == 4, "A3: %lu strings, expected 4\n", d.alStrings);
+    if (d.alStrings == 4)
+    {
+        WCHAR want[MAX_PATH * 2], pf[MAX_PATH];
+
+        ok(!lstrcmpW(d.als[0], exp_family), "A3: family name '%ls', expected '%ls'\n", d.als[0], exp_family);
+        ok(!lstrcmpW(d.als[1], exp_aumid), "A3: application user model id '%ls', expected '%ls'\n", d.als[1], exp_aumid);
+        if (!GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH)) lstrcpyW(pf, L"C:\\Program Files");
+        _snwprintf(want, _countof(want), L"%ls\\WindowsApps\\%ls\\app.exe", pf, t1.full);
+        ok(!lstrcmpiW(d.als[2], want), "A3: target '%ls', expected '%ls'\n", d.als[2], want);
+        ok(!lstrcmpW(d.als[3], L"0"), "A3: application type '%ls', expected '0'\n", d.als[3]);
+    }
+    /* A4: the twin in the family's folder: its own file with the same data */
+    ok(d.alDirAttr != INVALID_FILE_ATTRIBUTES && (d.alDirAttr & FILE_ATTRIBUTE_DIRECTORY), "A4: no folder of the family (attributes 0x%08lx)\n", d.alDirAttr);
+    ok(d.alTwinAttr != INVALID_FILE_ATTRIBUTES && (d.alTwinAttr & FILE_ATTRIBUTE_REPARSE_POINT), "A4: no alias in the folder of the family (0x%08lx)\n", d.alTwinAttr);
+    ok(d.alTwinTag == 0x8000001B && d.alTwinSame, "A4: the twin has tag 0x%08lx, same data %lu\n", d.alTwinTag, d.alTwinSame);
+    /* the other standard user has no alias: it is the user's own */
+    AppxDeploy(CALLER_STD2, OP_ALIAS, arg, 0, 0, &d);
+    ok(d.done && d.alAttr == INVALID_FILE_ATTRIBUTES, "A5: another user who did not install has the alias (attributes 0x%08lx)\n", d.alAttr);
+
+    /* A6 to A8: started through the alias by its full path, by its bare name (PATH) and by the name with the extension left out */
+    {
+        static const WCHAR *const starts[] =
+        {
+            L"%LOCALAPPDATA%\\Microsoft\\WindowsApps\\orm5probe.exe AppxHold",
+            L"orm5probe.exe AppxHold",
+            L"orm5probe AppxHold"
+        };
+        for (i = 0; i < ARRAYSIZE(starts); i++)
+        {
+            AppxDeploy(CALLER_STD, OP_START, starts[i], 0, 0, &d);
+            pid = d.pid;
+            ok(pid != 0, "A%u: the start of '%ls' failed: 0x%08lx\n", (unsigned)(6 + i), starts[i], (ULONG)d.code);
+            if (pid)
+            {
+                ok(d.status != 99, "A%u: the process of '%ls' is gone 1.5 s after the start (exit code 0x%08lx)\n", (unsigned)(6 + i), starts[i],
+                   (ULONG)d.extended);
+                AppxKillPid(pid);
+                kept[nkept++] = pid;
+            }
+        }
+    }
+
+    /* A9 to A11: copies of the data in a scratch folder (the start through the alias itself is P13) */
+    for (i = 0; i < ARRAYSIZE(v); i++)
+    {
+        _snwprintf(arg, _countof(arg), L"%c|orm5probe.exe|%ls", v[i].mode, t1.fam);
+        AppxDeploy(CALLER_STD, OP_ALIAS_START, arg, 0, 0, &d);
+        pid = d.pid;
+        if (!v[i].error)
+            ok(pid != 0, "%s: the process did not start: 0x%08lx\n", v[i].row, (ULONG)d.code);
+        else
+        {
+            ok(pid == 0, "%s: the process started\n", v[i].row);
+            ok(d.code == HRESULT_FROM_WIN32(v[i].error), "%s: error 0x%08lx, expected 0x%08lx\n", v[i].row, (ULONG)d.code, (ULONG)HRESULT_FROM_WIN32(v[i].error));
+        }
+        if (pid) AppxKillPid(pid);
+    }
+
+    /* A26 to A28: the package is registered for the first standard user only. A copy of its alias in the folder every user
+     * reads starts for that user and is refused with 1920 for the second one (measured on Windows 10: the folder of the
+     * package is there for both, the registration is not) */
+    _snwprintf(arg, _countof(arg), L"w|orm5probe.exe|%ls", t1.fam);
+    AppxDeploy(CALLER_STD, OP_ALIAS_START, arg, 0, 0, &d);
+    EXPECT_CODE("A26 the copy is written", CALLER_STD, d, S_OK);
+    _snwprintf(arg, _countof(arg), L"r|orm5probe.exe|%ls", t1.fam);
+    AppxDeploy(CALLER_STD2, OP_ALIAS_START, arg, 0, 0, &d);
+    ok(d.pid == 0, "A27: the package is not registered for the second user and its program started\n");
+    if (d.pid) AppxKillPid(d.pid);
+    ok(d.code == HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE), "A27: second user: 0x%08lx, expected 0x%08lx\n", (ULONG)d.code,
+       (ULONG)HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE));
+    AppxDeploy(CALLER_STD, OP_ALIAS_START, arg, 0, 0, &d);
+    ok(d.pid != 0, "A28: the registered user's start of the copy failed: 0x%08lx\n", (ULONG)d.code);
+    if (d.pid) AppxKillPid(d.pid);
+    /* R3: the elevated test process has no registration and impersonates the first user, who is registered, through a token
+     * object that user can open (a lookup that asked the thread's token would read that user's registration and start the
+     * program); R3a: the same with the token of ImpersonateLoggedOnUser. Both are refused with 1920. */
+    _snwprintf(arg, _countof(arg), L"3|orm5probe.exe|%ls", t1.fam);
+    AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+    ok(d.pid == 0, "R3: the process token has no registration, the impersonated user (token open to it) has: the program started\n");
+    if (d.pid) AppxKillPid(d.pid);
+    ok(d.code == HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE), "R3: 0x%08lx, expected 0x%08lx\n", (ULONG)d.code, (ULONG)HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE));
+    ok(d.fe[0] == 1, "R3: the thread does not impersonate the same user at the same level after the call (%lu)\n", d.fe[0]);
+    _snwprintf(arg, _countof(arg), L"1|orm5probe.exe|%ls", t1.fam);
+    AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+    ok(d.pid == 0, "R3a: the process token has no registration, the impersonated user has: the program started\n");
+    if (d.pid) AppxKillPid(d.pid);
+    ok(d.code == HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE), "R3a: 0x%08lx, expected 0x%08lx\n", (ULONG)d.code, (ULONG)HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE));
+    ok(d.fe[0] == 1, "R3a: the thread does not impersonate the same user at the same level after the call (%lu)\n", d.fe[0]);
+
+    /* A12: removal takes the files and the folder with it, and the name no longer starts anything */
+    {
+        WCHAR full[200];
+
+        lstrcpyW(full, t1.full);
+        AppxDeploy(CALLER_STD, OP_REMOVE, full, 0, 0, &d);
+        EXPECT_CODE("A12 the user removes the package", CALLER_STD, d, S_OK);
+    }
+    /* A31 to A33: whose registration counts (R3, above, is the other half: the elevated test process, with no registration,
+     * impersonating the registered first user gets 1920, and that was A30 until it was moved there, where somebody is
+     * registered). A plain CreateProcess gives the new process the PROCESS token, whoever the thread impersonates: once the
+     * elevated process is registered itself, impersonating the second user (not registered) starts the program. A 32-bit
+     * caller (WoW64) is judged like a 64-bit one (the registry view is not the caller's). */
+    {
+        HRESULT hr;
+
+        AppxDeploy(CALLER_ADMIN, OP_ADD, t1.path, 0, 0, &d);
+        hr = d.code;
+        ok(hr == S_OK, "A31 setup: the elevated process could not register the package: 0x%08lx\n", (ULONG)hr);
+        if (hr == S_OK)
+        {
+            _snwprintf(arg, _countof(arg), L"2|orm5probe.exe|%ls", t1.fam);
+            AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+            ok(d.pid != 0, "A31: the process token has the registration, the impersonated user has not: 0x%08lx\n", (ULONG)d.code);
+            if (d.pid) AppxKillPid(d.pid);
+            ok(d.fe[0] == 1, "R4-A31: the thread does not impersonate the same user at the same level after the call (%lu)\n", d.fe[0]);
+            /* R4 (review): as A31 with the impersonation token open to the impersonated (unregistered) user */
+            _snwprintf(arg, _countof(arg), L"4|orm5probe.exe|%ls", t1.fam);
+            AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+            ok(d.pid != 0, "R4: the process token has the registration, the impersonated user (token open to it) has not: 0x%08lx\n", (ULONG)d.code);
+            if (d.pid) AppxKillPid(d.pid);
+            ok(d.fe[0] == 1, "R4: the thread does not impersonate the same user at the same level after the call (%lu)\n", d.fe[0]);
+            AppxDeploy(CALLER_ADMIN, OP_REMOVE, t1.full, 0, 0, &d);
+        }
+    }
+    /* A29: the copy again, now that nothing is registered for the user (measured on Windows 10: 1920) */
+    _snwprintf(arg, _countof(arg), L"r|orm5probe.exe|%ls", t1.fam);
+    AppxDeploy(CALLER_STD, OP_ALIAS_START, arg, 0, 0, &d);
+    ok(d.pid == 0, "A29: the copy of the alias of a removed package started\n");
+    if (d.pid) AppxKillPid(d.pid);
+    ok(d.code == HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE), "A29: 0x%08lx, expected 0x%08lx\n", (ULONG)d.code, (ULONG)HRESULT_FROM_WIN32(ERROR_CANT_ACCESS_FILE));
+    AppxDeploy(CALLER_STD, OP_ALIAS_START, L"D|orm5probe.exe|x", 0, 0, &d);
+    {
+        WCHAR win[MAX_PATH], wow[MAX_PATH];
+
+        GetWindowsDirectoryW(win, MAX_PATH);
+        _snwprintf(wow, MAX_PATH, L"%ls\\SysWOW64\\cmd.exe", win);
+        if (GetFileAttributesW(wow) == INVALID_FILE_ATTRIBUTES)
+            skip("A32/A33: no SysWOW64 here\n");
+        else
+        {
+            /* registered for the elevated test process (A31 removed it): its copy of the alias, started by a 32-bit command
+             * interpreter of that process (a registered caller) and by the second user (not registered) */
+            AppxDeploy(CALLER_ADMIN, OP_ADD, t1.path, 0, 0, &d);
+            ok(d.code == S_OK, "A32 setup: the elevated process could not register the package: 0x%08lx\n", (ULONG)d.code);
+            _snwprintf(arg, _countof(arg), L"w|orm5probe.exe|%ls", t1.fam);
+            AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+            EXPECT_CODE("A32 the copy is written", CALLER_ADMIN, d, S_OK);
+            _snwprintf(arg, _countof(arg), L"x|orm5probe.exe|%ls", t1.fam);
+            AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+            ok(d.pid != 0, "A32: a 32-bit caller registered for the package: the program did not start (0x%08lx)\n", (ULONG)d.code);
+            if (d.pid) AppxKillPid(d.pid);
+            AppxDeploy(CALLER_STD2, OP_ALIAS_START, arg, 0, 0, &d);
+            ok(d.pid == 0, "A33: a 32-bit caller not registered for the package: the program started\n");
+            if (d.pid) AppxKillPid(d.pid);
+            _snwprintf(arg, _countof(arg), L"D|orm5probe.exe|%ls", t1.fam);
+            AppxDeploy(CALLER_ADMIN, OP_ALIAS_START, arg, 0, 0, &d);
+            AppxDeploy(CALLER_ADMIN, OP_REMOVE, t1.full, 0, 0, &d);
+        }
+    }
+    _snwprintf(arg, _countof(arg), L"orm5probe.exe|%ls", t1.fam);
+    AppxDeploy(CALLER_STD, OP_ALIAS, arg, 0, 0, &d);
+    ok(d.alAttr == INVALID_FILE_ATTRIBUTES, "A12: the alias is still there after the removal (0x%08lx)\n", d.alAttr);
+    ok(d.alTwinAttr == INVALID_FILE_ATTRIBUTES, "A12: the alias in the family folder is still there (0x%08lx)\n", d.alTwinAttr);
+    ok(d.alDirAttr == INVALID_FILE_ATTRIBUTES, "A12: the folder of the family is still there (0x%08lx)\n", d.alDirAttr);
+    purge(&t1);
+    DeleteFileW(flag);
+    /* the programs wait for the flag: they are gone a moment after it is */
+    for (i = 0; i < nkept; i++)
+    {
+        DWORD n;
+
+        for (n = 0; n < 100 && alive_as(CALLER_STD, kept[i]); n++) Sleep(100);
+        ok(n < 100, "A13: the program %lu is still running 10 s after the flag file is gone\n", kept[i]);
+    }
 out:
     AppxCleanup();
 }

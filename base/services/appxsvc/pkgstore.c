@@ -152,6 +152,41 @@ static DWORD put_multi_protocols(HKEY app, const struct appxrec_package *pkg, DW
     return error;
 }
 
+/* Applications\<AppId>\Aliases (MULTI_SZ): "<alias file name>|<executable relative to the package>" for every execution alias of the
+ * application that has a target (names and path already passed the rules; '|' is not a legal name character) */
+static DWORD put_multi_aliases(HKEY app, const struct appxrec_package *pkg, DWORD index)
+{
+    WCHAR *buf;
+    SIZE_T units = 1, used = 0, i;
+    DWORD error;
+
+    for (i = 0; i < pkg->extension_count; i++)
+    {
+        const struct appxrec_extension *e = &pkg->extensions[i];
+
+        if (e->kind == APPXPKG_EXTENSION_ALIAS && e->application == index && e->name && e->value && e->value[0] && !wcschr(e->name, L'|'))
+            units += wcslen(e->name) + 1 + wcslen(e->value) + 1;
+    }
+    if (units == 1) return ERROR_SUCCESS;
+    buf = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (units + 1) * sizeof(WCHAR));
+    if (!buf) return ERROR_OUTOFMEMORY;
+    for (i = 0; i < pkg->extension_count; i++)
+    {
+        const struct appxrec_extension *e = &pkg->extensions[i];
+
+        if (e->kind == APPXPKG_EXTENSION_ALIAS && e->application == index && e->name && e->value && e->value[0] && !wcschr(e->name, L'|'))
+        {
+            int n = _snwprintf(buf + used, units - used, L"%ls|%ls", e->name, e->value);
+
+            if (n < 0) { HeapFree(GetProcessHeap(), 0, buf); return ERROR_INSTALL_FAILED; }
+            used += n + 1;
+        }
+    }
+    error = RegSetValueExW(app, L"Aliases", 0, REG_MULTI_SZ, (BYTE *)buf, (DWORD)((used + 1) * sizeof(WCHAR)));
+    HeapFree(GetProcessHeap(), 0, buf);
+    return error;
+}
+
 DWORD appx_pkg_commit(const struct appx_env *env, const struct appx_pkg_commit_info *info)
 {
     WCHAR path[700];
@@ -205,6 +240,7 @@ DWORD appx_pkg_commit(const struct appx_env *env, const struct appx_pkg_commit_i
         error = put_string(app, L"Executable", pkg->applications[i].executable ? pkg->applications[i].executable : L"");
         if (!error) error = put_string(app, L"DisplayName", pkg->applications[i].display_name ? pkg->applications[i].display_name : L"");
         if (!error) error = put_multi_protocols(app, pkg, i);
+        if (!error) error = put_multi_aliases(app, pkg, i);
         RegCloseKey(app);
     }
     if (apps) RegCloseKey(apps);
@@ -359,6 +395,124 @@ static DWORD user_key(const struct appx_env *env, const WCHAR *sid, const WCHAR 
     return RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, REG_OPTION_NON_VOLATILE, access, NULL, out, &disposition);
 }
 
+/* ---- the "registered" records: Registered\<SID>\<FullName>, an empty key, there while Users\<SID>\<FullName> has State 1 ----
+ * What the user's own process start reads to learn "this package is registered for me" (the execution alias check in
+ * kernel32). Registered itself is the service's (SYSTEM full, administrators read); Registered\<SID> adds READ for that
+ * one user and is made by the service before the record below it, which inherits; the record holds no value. */
+static DWORD registered_put(const struct appx_env *env, const WCHAR *sid, const WCHAR *full_name, BOOL on)
+{
+    WCHAR path[700], sddl[300];
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+    HKEY key;
+    DWORD error, disposition;
+
+    if (!appx_valid_sid(sid) || !appx_valid_name(full_name)) return ERROR_INVALID_PARAMETER;
+    error = appx_store_path(env, L"Registered", sid, full_name, path, _countof(path));
+    if (error) return error;
+    if (!on)
+    {
+        error = appx_reg_delete_tree(HKEY_LOCAL_MACHINE, path);
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? ERROR_SUCCESS : error;
+    }
+    error = appx_store_path(env, L"Registered", sid, NULL, path, _countof(path));
+    if (error) return error;
+    _snwprintf(sddl, _countof(sddl), env->test_administrators ? L"D:P(A;OICI;KA;;;SY)(A;OICI;KA;;;BA)(A;OICI;KR;;;%ls)" :
+                                                              L"D:P(A;OICI;KA;;;SY)(A;OICI;KR;;;BA)(A;OICI;KR;;;%ls)", sid);
+    sddl[_countof(sddl) - 1] = 0;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL)) return GetLastError();
+    error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS | WRITE_DAC, &sa, &key, &disposition);
+    if (!error)
+    {
+        /* a key that was there (made by anything else) is brought to the rule */
+        if (disposition == REG_OPENED_EXISTING_KEY)
+            error = RegSetKeySecurity(key, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, sa.lpSecurityDescriptor);
+        RegCloseKey(key);
+    }
+    LocalFree(sa.lpSecurityDescriptor);
+    if (error) return error;
+    error = appx_store_path(env, L"Registered", sid, full_name, path, _countof(path));
+    if (error) return error;
+    error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_READ, NULL, &key, &disposition);
+    if (!error) { RegFlushKey(key); RegCloseKey(key); }
+    return error;
+}
+
+/* the records of every Users key with State 1, and no other (at the service's start: also for registrations made before
+ * the records existed) */
+DWORD appx_registered_sync(const struct appx_env *env)
+{
+    HKEY users, user;
+    WCHAR sid[260], name[260];
+    DWORD index = 0, error, len, state, i, k;
+    BOOL reported = FALSE;
+
+    error = open_key(env, L"Users", NULL, NULL, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &users);
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return ERROR_SUCCESS;
+    if (error) return error;
+    for (;;)
+    {
+        len = _countof(sid);
+        error = RegEnumKeyExW(users, index++, sid, &len, NULL, NULL, NULL, NULL);
+        if (error == ERROR_NO_MORE_ITEMS) { error = ERROR_SUCCESS; break; }
+        if (error) break;
+        if (!appx_valid_sid(sid) || RegOpenKeyExW(users, sid, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &user) != ERROR_SUCCESS) continue;
+        for (k = 0;; k++)
+        {
+            HKEY pk;
+
+            len = _countof(name);
+            if (RegEnumKeyExW(user, k, name, &len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+            if (!appx_valid_name(name) || RegOpenKeyExW(user, name, 0, KEY_QUERY_VALUE, &pk) != ERROR_SUCCESS) continue;
+            if (!get_dword(pk, L"State", &state)) state = 0;
+            RegCloseKey(pk);
+            if (state == APPX_USER_REGISTERED) registered_put(env, sid, name, TRUE);
+        }
+        RegCloseKey(user);
+    }
+    RegCloseKey(users);
+    if (error) return error;
+    /* records with no registered key behind them go */
+    error = open_key(env, L"Registered", NULL, NULL, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &users);
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return ERROR_SUCCESS;
+    if (error) return error;
+    for (index = 0;; index++)
+    {
+        len = _countof(sid);
+        if (RegEnumKeyExW(users, index, sid, &len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+        if (!appx_valid_sid(sid) || RegOpenKeyExW(users, sid, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &user) != ERROR_SUCCESS) continue;
+        for (i = 0; i < 4096; i++)
+        {
+            WCHAR upath[700];
+            HKEY pk;
+
+            len = _countof(name);
+            if (RegEnumKeyExW(user, i, name, &len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+            if (!appx_valid_name(name)) continue;
+            if (appx_store_path(env, L"Users", sid, name, upath, _countof(upath))) continue;
+            state = 0;
+            if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, upath, 0, KEY_QUERY_VALUE, &pk) == ERROR_SUCCESS)
+            {
+                if (!get_dword(pk, L"State", &state)) state = 0;
+                RegCloseKey(pk);
+            }
+            if (state != APPX_USER_REGISTERED)
+            {
+                if (registered_put(env, sid, name, FALSE) == ERROR_SUCCESS)
+                    i--;        /* the enumeration moved up */
+                else if (!reported)
+                {
+                    /* a record that cannot be deleted stays, and is stepped over: the start must not wait on it */
+                    reported = TRUE;
+                    OutputDebugStringW(L"appxsvc: a registered record with no registration behind it could not be deleted\n");
+                }
+            }
+        }
+        RegCloseKey(user);
+    }
+    RegCloseKey(users);
+    return ERROR_SUCCESS;
+}
+
 DWORD appx_user_set(const struct appx_env *env, const WCHAR *sid, const WCHAR *full_name, DWORD state, const WCHAR *artifacts,
                     DWORD artifact_bytes)
 {
@@ -380,6 +534,7 @@ DWORD appx_user_set(const struct appx_env *env, const WCHAR *sid, const WCHAR *f
     if (!error) error = put_dword(key, L"State", state);
     if (!error) error = RegFlushKey(key);
     RegCloseKey(key);
+    if (!error) error = registered_put(env, sid, full_name, state == APPX_USER_REGISTERED);
     return error;
 }
 
@@ -427,7 +582,8 @@ DWORD appx_user_delete(const struct appx_env *env, const WCHAR *sid, const WCHAR
     error = appx_store_path(env, L"Users", sid, full_name, path, _countof(path));
     if (error) return error;
     error = appx_reg_delete_tree(HKEY_LOCAL_MACHINE, path);
-    return error == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : error;
+    if (error != ERROR_FILE_NOT_FOUND && error) return error;
+    return registered_put(env, sid, full_name, FALSE);
 }
 
 DWORD appx_pkg_users(const struct appx_env *env, const WCHAR *full_name, appx_user_callback callback, void *context)

@@ -12,6 +12,7 @@ extern void func_AppxTrust(void);
 extern void func_AppxPackageRules(void);
 extern void func_AppxProvision(void);
 extern void func_AppxRunning(void);
+extern void func_AppxAlias(void);
 extern void func_AppxAsync(void);
 extern void func_AppxNames(void);
 extern void func_AppxHold(void);
@@ -25,6 +26,7 @@ const struct test winetest_testlist[] =
     { "AppxPackageRules", func_AppxPackageRules },
     { "AppxProvision", func_AppxProvision },
     { "AppxRunning", func_AppxRunning },
+    { "AppxAlias", func_AppxAlias },
     { "AppxAsync", func_AppxAsync },
     { "AppxNames", func_AppxNames },
     { "AppxHold", func_AppxHold },

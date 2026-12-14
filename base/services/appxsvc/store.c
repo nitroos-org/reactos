@@ -6,7 +6,9 @@
  *
  *   HKLM\SOFTWARE\ReactOS\Nitro\Appx
  *     Version                   DWORD 1
- *     Packages, Users, Provisioned, Deprovisioned, Removed, Journal
+ *     Packages, Users, Registered, Provisioned, Deprovisioned, Removed, Journal
+ *   Registered\<SID>\<FullName>: an empty key that exists while the user has the package registered (State 1 in Users); the
+ *   process start of that user reads it (the execution alias check). Registered\<SID> gives that user read.
  * Only the service (SYSTEM) writes it; administrators read it; users read Packages and Provisioned.
  */
 
@@ -29,6 +31,7 @@ static const struct { PCWSTR name; BOOL users_read; } g_subkeys[] =
 {
     { L"Packages", TRUE },
     { L"Users", FALSE },
+    { L"Registered", FALSE },
     { L"Provisioned", TRUE },
     { L"Deprovisioned", FALSE },
     { L"Removed", FALSE },
