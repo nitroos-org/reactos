@@ -12,11 +12,13 @@ list(APPEND SOURCE
     BroadcastHung.c
     ../include/msgtrace.c
     CallbackLifetimes.c
+    CallNextHookCallWnd.c
     CaretShowAtOnce.c
     LifetimeHeldBlocks.c
     LifetimeStressCrashes.c
     CharFuncs.c
     ClassDCThreadExit.c
+    ComboDroppedControlRect.c
     EditGetLine.c
     CloseWindow.c
     ConsoleControl.c
