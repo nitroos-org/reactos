@@ -11,7 +11,8 @@
  *   4 KB recvs (blocking, or overlapped WSARecvs it waits for) and ends; 300 ms later the peer sends 64 KB more, and
  *   another thread reads them.
  * - urgent data: the socket is accepted by a thread that ends, or connected by a thread that ends, or a thread that
- *   waits in recv(MSG_OOB) gets one urgent byte and ends; 300 ms later the peer sends data and an urgent byte
+ *   waits in recv(MSG_OOB) gets one urgent byte and ends, or (a socket connected by the main thread) a thread that
+ *   waits in a recv of normal data gets one byte and ends; 300 ms later the peer sends data and an urgent byte
  *   (MSG_OOB): select reports the exception condition and recv(MSG_OOB) returns the byte.
  */
 
@@ -171,7 +172,7 @@ static void RunFill(const char *Row, BOOL Overlapped, ULONG Round)
     closesocket(Peer);
 }
 
-enum { URGENT_ACCEPT, URGENT_CONNECT, URGENT_READ };
+enum { URGENT_ACCEPT, URGENT_CONNECT, URGENT_READ, URGENT_READ_DATA };
 
 typedef struct _URGENT_THREAD
 {
@@ -207,6 +208,9 @@ static DWORD WINAPI UrgentThread(LPVOID Context)
             break;
         case URGENT_READ:
             Arm->GotFirst = (recv(Arm->Socket, &Byte, 1, MSG_OOB) == 1 && Byte == '1');
+            break;
+        case URGENT_READ_DATA:
+            Arm->GotFirst = (recv(Arm->Socket, &Byte, 1, 0) == 1 && Byte == 'x');
             break;
     }
 
@@ -265,6 +269,28 @@ static void RunUrgent(const char *Row, int How, ULONG Round)
                 WaitForSingleObject(Thread, 10000);
                 CloseHandle(Thread);
             }
+            break;
+        case URGENT_READ_DATA:
+            /* The socket under test is the connecting end here, connected by this thread */
+            Arm.Socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (Arm.Socket != INVALID_SOCKET && connect(Arm.Socket, (struct sockaddr *)&Address, sizeof(Address)))
+            {
+                closesocket(Arm.Socket);
+                Arm.Socket = INVALID_SOCKET;
+            }
+            Peer = accept(Arm.Listener, NULL, NULL);
+            if (Arm.Socket == INVALID_SOCKET || Peer == INVALID_SOCKET)
+                break;
+            Thread = CreateThread(NULL, 0, UrgentThread, &Arm, 0, NULL);
+            Sleep(200);
+            send(Peer, "x", 1, 0);
+            if (Thread)
+            {
+                ok(WaitForSingleObject(Thread, 5000) == WAIT_OBJECT_0, "%s %lu: the reader did not return\n", Row,
+                   Round);
+                CloseHandle(Thread);
+            }
+            ok(Arm.GotFirst, "%s %lu: the first byte did not come\n", Row, Round);
             break;
         default:
             Peer = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -328,6 +354,7 @@ START_TEST(recvthreadexit)
         RunUrgent("urgent, accepting thread ended", URGENT_ACCEPT, Round);
         RunUrgent("urgent, connecting thread ended", URGENT_CONNECT, Round);
         RunUrgent("urgent, thread that read urgent data ended", URGENT_READ, Round);
+        RunUrgent("urgent, connected socket, thread that read data ended", URGENT_READ_DATA, Round);
     }
 
     WSACleanup();
