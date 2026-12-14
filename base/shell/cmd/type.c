@@ -124,7 +124,8 @@ DoTypeFile(
     IN LPTSTR FileName,
     IN HANDLE hConsoleOut,
     IN BOOL bNoFileName,
-    IN BOOL bPaging)
+    IN BOOL bPaging,
+    IN BOOL bMultipleSpecs)
 {
     HANDLE hFile;
     BOOL   bIsFile;
@@ -153,7 +154,10 @@ DoTypeFile(
                       (LPTSTR)&errmsg,
                       0,
                       NULL);
-        ConErrPrintf(_T("%s - %s"), FileName, errmsg);
+        /* As on Windows: the system text alone; with several file specifications a line names the one that failed */
+        ConErrPrintf(_T("%s"), errmsg);
+        if (bMultipleSpecs)
+            ConErrResPrintf(STRING_ERROR_WHILE_PROCESSING, FileName);
         LocalFree(errmsg);
         nErrorLevel = 1;
         return TRUE;
@@ -371,7 +375,7 @@ INT cmd_type(LPTSTR param)
                     }
 
                     bFileFound = TRUE;
-                    if (!DoTypeFile(FindData.cFileName, hConsoleOut, bNoFileName, bPaging))
+                    if (!DoTypeFile(FindData.cFileName, hConsoleOut, bNoFileName, bPaging, nFileSpecs > 1))
                     {
                         FindClose(hFind);
                         goto Quit;
@@ -403,14 +407,16 @@ INT cmd_type(LPTSTR param)
                               (LPTSTR)&errmsg,
                               0,
                               NULL);
-                ConErrPrintf(_T("%s - %s"), argv[i], errmsg);
+                ConErrPrintf(_T("%s"), errmsg);
+                if (nFileSpecs > 1)
+                    ConErrResPrintf(STRING_ERROR_WHILE_PROCESSING, argv[i]);
                 LocalFree(errmsg);
                 nErrorLevel = 1;
             }
         }
         else
         {
-            if (!DoTypeFile(argv[i], hConsoleOut, (bNoFileName || (nFileSpecs <= 1)), bPaging))
+            if (!DoTypeFile(argv[i], hConsoleOut, (bNoFileName || (nFileSpecs <= 1)), bPaging, nFileSpecs > 1))
                 goto Quit;
         }
 

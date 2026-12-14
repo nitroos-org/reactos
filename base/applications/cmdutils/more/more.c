@@ -29,6 +29,7 @@
 #include <winnls.h>
 #include <winreg.h>
 #include <winuser.rh>
+#include <pseh/pseh2.h>
 
 #include <conutils.h>
 #include <strsafe.h>
@@ -617,6 +618,98 @@ IsDataUnicode(
 }
 
 /*
+ * A byte range of a file that another process has locked cannot be read with
+ * ReadFile (ERROR_LOCK_VIOLATION), but Windows' more shows the whole of the file
+ * (measured: with the middle of the file locked, and with all of it locked, both
+ * with the file redirected to StdIn and given by name). Read the chunk through a
+ * view of the file instead, which byte-range locks do not apply to.
+ * The file pointer is moved past the bytes returned, like ReadFile does.
+ */
+/* The mapping of the file read through views: one per file, not per chunk (a locked file of 20 MB is 5000 chunks) */
+static HANDLE s_hMapOwner = NULL;
+static HANDLE s_hMap = NULL;
+
+static VOID
+FileReleaseMapping(
+    IN HANDLE hFile)
+{
+    if (s_hMap && s_hMapOwner == hFile)
+    {
+        CloseHandle(s_hMap);
+        s_hMap = NULL;
+        s_hMapOwner = NULL;
+    }
+}
+
+static BOOL
+FileReadChunkMapped(
+    IN HANDLE hFile,
+    OUT PVOID pBuffer,
+    IN DWORD dwLength,
+    OUT PDWORD pdwRead)
+{
+    SYSTEM_INFO si;
+    LARGE_INTEGER liPos, liSize, liNew, liBase;
+    PBYTE pView;
+    ULONGLONG cbWindow;
+    DWORD dwWant;
+    BOOL bFault = FALSE;
+
+    *pdwRead = 0;
+    if (GetFileType(hFile) != FILE_TYPE_DISK)
+        return FALSE;
+
+    liNew.QuadPart = 0;
+    if (!SetFilePointerEx(hFile, liNew, &liPos, FILE_CURRENT) || !GetFileSizeEx(hFile, &liSize))
+        return FALSE;
+    if (liPos.QuadPart >= liSize.QuadPart)
+        return TRUE; /* End of the file */
+
+    dwWant = dwLength;
+    if ((ULONGLONG)dwWant > (ULONGLONG)(liSize.QuadPart - liPos.QuadPart))
+        dwWant = (DWORD)(liSize.QuadPart - liPos.QuadPart);
+
+    GetSystemInfo(&si);
+    liBase.QuadPart = liPos.QuadPart - (liPos.QuadPart % si.dwAllocationGranularity);
+    cbWindow = (ULONGLONG)(liPos.QuadPart - liBase.QuadPart) + dwWant;
+
+    if (s_hMap == NULL || s_hMapOwner != hFile)
+    {
+        FileReleaseMapping(s_hMapOwner);
+        s_hMap = CreateFileMappingW(hFile, NULL, PAGE_READONLY, 0, 0, NULL);
+        if (s_hMap == NULL)
+            return FALSE;
+        s_hMapOwner = hFile;
+    }
+    pView = MapViewOfFile(s_hMap, FILE_MAP_READ, liBase.HighPart, liBase.LowPart, (SIZE_T)cbWindow);
+    if (pView == NULL)
+        return FALSE;
+
+    /*
+     * The other process may have the file open for writing: if it shrinks the
+     * file after we got its size, touching the view beyond the new end raises
+     * an in-page error. Treat it as a failed read.
+     */
+    _SEH2_TRY
+    {
+        CopyMemory(pBuffer, pView + (liPos.QuadPart - liBase.QuadPart), dwWant);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        bFault = TRUE;
+    }
+    _SEH2_END;
+    UnmapViewOfFile(pView);
+    if (bFault)
+        return FALSE;
+
+    liNew.QuadPart = liPos.QuadPart + dwWant;
+    SetFilePointerEx(hFile, liNew, NULL, FILE_BEGIN);
+    *pdwRead = dwWant;
+    return TRUE;
+}
+
+/*
  * Adapted from base/shell/cmd/misc.c!FileGetString(), but with correct
  * text encoding support. Also please note that similar code should be
  * also used in the CMD.EXE 'TYPE' command.
@@ -673,6 +766,8 @@ FileGetString(
     if (pdwReadChars) *pdwReadChars = 0;
 
     Success = ReadFile(hFile, pCacheBuffer, CacheBufferLength, &dwReadBytes, NULL);
+    if (!Success && GetLastError() == ERROR_LOCK_VIOLATION)
+        Success = FileReadChunkMapped(hFile, pCacheBuffer, CacheBufferLength, &dwReadBytes);
     if (!Success || dwReadBytes == 0)
         return FALSE;
 
@@ -1085,7 +1180,7 @@ int wmain(int argc, WCHAR* argv[])
         GetFullPathNameW(argv[i], ARRAYSIZE(szFullPath), szFullPath, NULL);
         hFile = CreateFileW(szFullPath,
                             GENERIC_READ,
-                            FILE_SHARE_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, // A file that another process has open for writing can be shown
                             NULL,
                             OPEN_EXISTING,
                             0, // FILE_ATTRIBUTE_NORMAL,
@@ -1101,6 +1196,7 @@ int wmain(int argc, WCHAR* argv[])
         if (dwFileSize == INVALID_FILE_SIZE)
         {
             ConPuts(StdErr, L"ERROR: Invalid file size!\n");
+            FileReleaseMapping(hFile);
             CloseHandle(hFile);
             continue;
         }
@@ -1127,6 +1223,7 @@ int wmain(int argc, WCHAR* argv[])
         if (!bContinue)
         {
             /* We stop displaying this file */
+            FileReleaseMapping(hFile);
             CloseHandle(hFile);
             if (s_bDoNextFile)
             {
@@ -1178,6 +1275,8 @@ int wmain(int argc, WCHAR* argv[])
         /* Flush any cached pager buffers */
         if (bContinue)
             bContinue = ConWritePaging(&Pager, PagePrompt, FALSE, NULL, 0);
+
+        FileReleaseMapping(hFile);
 
         CloseHandle(hFile);
 
