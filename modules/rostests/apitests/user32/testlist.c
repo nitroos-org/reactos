@@ -210,6 +210,7 @@ extern void func_SendMessageCallbackSenderDied(void);
 extern void func_SendMessageCallbackReceiverExit(void);
 extern void func_SendMessageSenderDied(void);
 extern void func_SendMessageTimeout(void);
+extern void func_SendMessageDeadWindow(void);
 extern void func_SendMessageCopyData(void);
 extern void func_SendMessageGetText(void);
 extern void func_SentMessageCopyFailure(void);
@@ -497,6 +498,7 @@ const struct test winetest_testlist[] =
     { "SendMessageCallbackReceiverExit", func_SendMessageCallbackReceiverExit },
     { "SendMessageSenderDied", func_SendMessageSenderDied },
     { "SendMessageTimeout", func_SendMessageTimeout },
+    { "SendMessageDeadWindow", func_SendMessageDeadWindow },
     { "SendMessageCopyData", func_SendMessageCopyData },
     { "SendMessageGetText", func_SendMessageGetText },
     { "SentMessageCopyFailure", func_SentMessageCopyFailure },
