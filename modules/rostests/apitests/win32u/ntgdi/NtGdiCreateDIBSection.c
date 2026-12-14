@@ -368,6 +368,17 @@ printf("dib with bitfileds: %p\n", hbmp);
     TEST(GetLastError() == 0);
     if (hbmp) DeleteObject(hbmp);
 
+    /* A header size that is no multiple of 4 is created when cjHeader is the size rounded up to 4 */
+    pbih->biSize = sizeof(BITMAPINFOHEADER) + 2;
+    cjHeader = ((pbih->biSize + 3) & ~3) + cEntries * 4 + 8;
+    SetLastError(0xdeadbeef);
+    pvBits = 0;
+    hbmp = NtGdiCreateDIBSection(hDC, NULL, 0, pbmi, 0, cjHeader, 0, 0, &pvBits);
+    TEST(pvBits != NULL);
+    TEST(hbmp != 0);
+    ok_hex(GetLastError(), 0xdeadbeef);
+    if (hbmp) DeleteObject(hbmp);
+
     /* decreased header size */
     pbih->biSize = sizeof(BITMAPINFOHEADER) - 4;
     cjHeader = pbih->biSize + cEntries * 4 + 8;

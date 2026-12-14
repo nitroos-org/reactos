@@ -322,6 +322,9 @@ CreateDIBSection(
         {
             ConvertedInfoSize -= pConvertedInfo->bmiHeader.biClrUsed * sizeof(RGBQUAD);
         }
+        /* win32k expects the header size rounded up to 4 (Windows 10 creates every biSize from 40 to 128) */
+        if (pConvertedInfo->bmiHeader.biSize >= sizeof(BITMAPINFOHEADER))
+            ConvertedInfoSize += (4 - (pConvertedInfo->bmiHeader.biSize & 3)) & 3;
         hBitmap = NtGdiCreateDIBSection(hDC,
                                         hSection,
                                         dwOffset,
