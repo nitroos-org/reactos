@@ -371,6 +371,419 @@ static void scroll_position(HWND hwnd, int bar, WCHAR *buf)
     wsprintfW(buf, L"%d", pct);
 }
 
+/*
+ * The elements of the parts: the five buttons of the title bar (IME, minimize, maximize, context help, close), the five
+ * elements of a scroll bar (line up, page up, position, page down, line down), the items of the menu bar and the one item
+ * of the system menu. They are the children of the part, with the child ids 1 to n. What they report and do was measured
+ * on Windows 10. A window can change between two calls, so an id is checked against the count of the moment and
+ * nothing about the window is kept in the object.
+ */
+
+enum { TB_IME = 1, TB_MIN, TB_MAX, TB_HELP, TB_CLOSE };
+enum { SB_LINE_BEFORE = 1, SB_PAGE_BEFORE, SB_THUMB, SB_PAGE_AFTER, SB_LINE_AFTER };
+
+#define MAX_ELEM_TEXT 4096
+#define ELEM_STATE_BITS (STATE_SYSTEM_UNAVAILABLE | STATE_SYSTEM_INVISIBLE | STATE_SYSTEM_PRESSED)
+
+struct elem
+{
+    WCHAR name[MAX_ELEM_TEXT + 1];
+    const WCHAR *desc;              /* NULL: S_FALSE */
+    WCHAR shortcut[16];             /* empty: S_FALSE */
+    const WCHAR *default_action;    /* NULL: DISP_E_MEMBERNOTFOUND */
+    HRESULT value_hr;               /* the value is never given: DISP_E_MEMBERNOTFOUND or S_FALSE */
+    LONG role;
+    LONG state;
+    RECT rc;
+    BOOL has_rect;
+};
+
+static BOOL part_has_elements(int part)
+{
+    return part == PART_SYSMENU || part == PART_TITLEBAR || part == PART_MENUBAR || part == PART_VSCROLL || part == PART_HSCROLL;
+}
+
+/* whether the child id names an element of this part (the range is checked by get_elem) */
+static BOOL elem_id(const Window *This, VARIANT v, LONG *id)
+{
+    if (!part_has_elements(This->part) || V_VT(&v) != VT_I4 || V_I4(&v) <= 0)
+        return FALSE;
+    *id = V_I4(&v);
+    return TRUE;
+}
+
+static LONG part_element_count(HWND hwnd, int part)
+{
+    HMENU menu;
+    int n;
+
+    switch (part)
+    {
+    case PART_TITLEBAR:
+    case PART_VSCROLL:
+    case PART_HSCROLL:
+        return 5;
+    case PART_SYSMENU:
+        return part_there(hwnd, PART_SYSMENU) ? 1 : 0;
+    case PART_MENUBAR:
+        if (!part_there(hwnd, PART_MENUBAR) || !(menu = GetMenu(hwnd)))
+            return 0;
+        n = GetMenuItemCount(menu);
+        return n > 0 ? n : 0;
+    }
+    return 0;
+}
+
+/* the states of the five buttons, indexed like the elements; IME is never there */
+static void title_button_states(HWND hwnd, LONG st[6])
+{
+    TITLEBARINFO tbi = { sizeof(tbi) };
+    int i;
+
+    for (i = 1; i <= 5; i++)
+        st[i] = STATE_SYSTEM_INVISIBLE;
+    if (!part_there(hwnd, PART_TITLEBAR) || !GetTitleBarInfo(hwnd, &tbi))
+        return;
+    st[TB_MIN] = tbi.rgstate[2] & ELEM_STATE_BITS;
+    st[TB_MAX] = tbi.rgstate[3] & ELEM_STATE_BITS;
+    st[TB_HELP] = tbi.rgstate[4] & ELEM_STATE_BITS;
+    st[TB_CLOSE] = tbi.rgstate[5] & ELEM_STATE_BITS;
+}
+
+/* the buttons that are there, from the right edge of the title bar: close, help, maximize, minimize */
+static void title_button_rects(HWND hwnd, const LONG st[6], RECT rc[6])
+{
+    static const int order[] = { TB_CLOSE, TB_HELP, TB_MAX, TB_MIN };
+    RECT bar;
+    LONG right, width;
+    int i;
+
+    memset(rc, 0, sizeof(RECT) * 6);
+    if (!get_part_rect(hwnd, PART_TITLEBAR, &bar))
+        return;
+    width = GetSystemMetrics(GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW ? SM_CXSMSIZE : SM_CXSIZE);
+    right = bar.right;
+    for (i = 0; i < 4; i++)
+    {
+        if (st[order[i]] & STATE_SYSTEM_INVISIBLE)
+            continue;
+        SetRect(&rc[order[i]], right - width, bar.top, right, bar.bottom);
+        right -= width;
+    }
+}
+
+/* the states and rectangles of the five elements of a scroll bar */
+static void scroll_elements(HWND hwnd, int part, LONG st[6], RECT rc[6])
+{
+    SCROLLBARINFO sbi = { sizeof(sbi) };
+    BOOL vert = part == PART_VSCROLL;
+    LONG lo, hi, dxy, thumb_lo, thumb_hi;
+    RECT bar;
+    int i;
+
+    memset(rc, 0, sizeof(RECT) * 6);
+    for (i = 1; i <= 5; i++)
+        st[i] = STATE_SYSTEM_INVISIBLE;
+    if (!(GetWindowLongW(hwnd, GWL_STYLE) & (vert ? WS_VSCROLL : WS_HSCROLL)) ||
+            !GetScrollBarInfo(hwnd, vert ? OBJID_VSCROLL : OBJID_HSCROLL, &sbi) ||
+            (sbi.rgstate[0] & STATE_SYSTEM_INVISIBLE) || !rect_valid(&sbi.rcScrollBar))
+        return;
+    bar = sbi.rcScrollBar;
+
+    for (i = 1; i <= 5; i++)
+        st[i] = sbi.rgstate[i] & ELEM_STATE_BITS;
+    /* the page elements are as unavailable as the arrow next to them */
+    st[SB_PAGE_BEFORE] |= st[SB_LINE_BEFORE] & STATE_SYSTEM_UNAVAILABLE;
+    st[SB_PAGE_AFTER] |= st[SB_LINE_AFTER] & STATE_SYSTEM_UNAVAILABLE;
+    if ((st[SB_LINE_BEFORE] & st[SB_LINE_AFTER]) & STATE_SYSTEM_UNAVAILABLE)
+    {
+        /* both arrows disabled: what is between them is neither there nor usable */
+        for (i = SB_PAGE_BEFORE; i <= SB_PAGE_AFTER; i++)
+            st[i] = STATE_SYSTEM_INVISIBLE | STATE_SYSTEM_UNAVAILABLE;
+    }
+    else if (sbi.rgstate[0] & STATE_SYSTEM_UNAVAILABLE)
+    {
+        /* nothing to scroll: nothing is there */
+        for (i = 1; i <= 5; i++)
+            st[i] = STATE_SYSTEM_INVISIBLE;
+        return;
+    }
+
+    lo = vert ? bar.top : bar.left;
+    hi = vert ? bar.bottom : bar.right;
+    dxy = sbi.dxyLineButton;
+    if (dxy < 0 || 2 * dxy > hi - lo)
+        dxy = (hi - lo) / 2;
+    thumb_lo = lo + sbi.xyThumbTop;
+    thumb_hi = lo + sbi.xyThumbBottom;
+    if (thumb_lo < lo + dxy) thumb_lo = lo + dxy;
+    if (thumb_hi > hi - dxy) thumb_hi = hi - dxy;
+    if (thumb_hi < thumb_lo) thumb_hi = thumb_lo;
+
+#define SETR(i, a, b) do { if (vert) SetRect(&rc[i], bar.left, a, bar.right, b); else SetRect(&rc[i], a, bar.top, b, bar.bottom); } while (0)
+    SETR(SB_LINE_BEFORE, lo, lo + dxy);
+    SETR(SB_PAGE_BEFORE, lo + dxy, thumb_lo);
+    SETR(SB_THUMB, thumb_lo, thumb_hi);
+    SETR(SB_PAGE_AFTER, thumb_hi, hi - dxy);
+    SETR(SB_LINE_AFTER, hi - dxy, hi);
+#undef SETR
+    for (i = 1; i <= 5; i++)
+        if (!rect_valid(&rc[i]))
+            st[i] |= STATE_SYSTEM_INVISIBLE;
+}
+
+/* the name of a menu item without its mnemonic marker, and the mnemonic */
+static void menu_text(HMENU menu, UINT pos, WCHAR *name, WCHAR *mnemonic)
+{
+    WCHAR *raw;
+    int len, i, o = 0;
+
+    name[0] = 0;
+    *mnemonic = 0;
+    len = GetMenuStringW(menu, pos, NULL, 0, MF_BYPOSITION);
+    if (len <= 0)
+        return;
+    if (len > MAX_ELEM_TEXT)
+        len = MAX_ELEM_TEXT;
+    raw = heap_alloc((len + 1) * sizeof(WCHAR));
+    if (!raw)
+        return;
+    len = GetMenuStringW(menu, pos, raw, len + 1, MF_BYPOSITION);
+    for (i = 0; i < len && raw[i] != '\t'; i++)
+    {
+        if (raw[i] == '&')
+        {
+            if (raw[i + 1] == '&') { name[o++] = '&'; i++; }
+            else if (!*mnemonic && raw[i + 1]) *mnemonic = raw[i + 1];
+            continue;
+        }
+        name[o++] = raw[i];
+    }
+    name[o] = 0;
+    heap_free(raw);
+}
+
+/* the element of the part, or E_INVALIDARG when the part has no such element at this moment */
+static HRESULT get_elem(Window *This, LONG id, struct elem *e)
+{
+    HWND hwnd = This->hwnd;
+    LONG st[6];
+    RECT rc[6];
+
+    memset(e, 0, sizeof(*e));
+    e->value_hr = DISP_E_MEMBERNOTFOUND;
+    if (id < 1 || id > part_element_count(hwnd, This->part))
+        return E_INVALIDARG;
+
+    switch (This->part)
+    {
+    case PART_TITLEBAR:
+    {
+        static const WCHAR *const names[] = { NULL, L"IME", L"Minimize", L"Maximize", L"Context help", L"Close" };
+        static const WCHAR *const descs[] = { NULL, L"Brings up the keyboard when pressed", L"Moves the window out of the way",
+            L"Makes the window full screen", L"Enters or leaves context sensitive help mode", L"Closes the window" };
+        const WCHAR *name = names[id], *desc = descs[id];
+
+        title_button_states(hwnd, st);
+        title_button_rects(hwnd, st, rc);
+        /* the button that restores shows what it does: a minimized window has it in place of minimize, a maximized one in place of maximize */
+        if ((id == TB_MIN && IsIconic(hwnd)) || (id == TB_MAX && IsZoomed(hwnd)))
+        {
+            name = L"Restore";
+            desc = L"Puts a minimized or maximized window back to normal";
+        }
+        lstrcpyW(e->name, name);
+        e->desc = desc;
+        e->value_hr = S_FALSE;
+        e->role = ROLE_SYSTEM_PUSHBUTTON;
+        e->default_action = id == TB_IME ? NULL : L"Press";
+        e->state = st[id];
+        if (!(st[id] & STATE_SYSTEM_INVISIBLE) && rect_valid(&rc[id]))
+        {
+            e->has_rect = TRUE;
+            e->rc = rc[id];
+        }
+        return S_OK;
+    }
+    case PART_VSCROLL:
+    case PART_HSCROLL:
+    {
+        static const WCHAR *const vnames[] = { NULL, L"Line up", L"Page up", L"Position", L"Page down", L"Line down" };
+        static const WCHAR *const hnames[] = { NULL, L"Column left", L"Page left", L"Position", L"Page right", L"Column right" };
+        static const WCHAR *const vdescs[] = { NULL, L"Moves the vertical position up one line", L"Moves the vertical position up a couple of lines",
+            L"Indicates the current vertical position, and can be dragged to change it directly",
+            L"Moves the vertical position down a couple of lines", L"Moves the vertical position down one line" };
+        static const WCHAR *const hdescs[] = { NULL, L"Moves the horizontal position left one column", L"Moves the horizontal position left a couple of columns",
+            L"Indicates the current horizontal position, and can be dragged to change it directly",
+            L"Moves the horizontal position right a couple of columns", L"Moves the horizontal position right one column" };
+        BOOL vert = This->part == PART_VSCROLL;
+
+        scroll_elements(hwnd, This->part, st, rc);
+        lstrcpyW(e->name, vert ? vnames[id] : hnames[id]);
+        e->desc = vert ? vdescs[id] : hdescs[id];
+        e->role = id == SB_THUMB ? ROLE_SYSTEM_INDICATOR : ROLE_SYSTEM_PUSHBUTTON;
+        e->default_action = id == SB_THUMB ? NULL : L"Press";
+        e->state = st[id];
+        if (!(st[id] & STATE_SYSTEM_INVISIBLE))
+        {
+            e->has_rect = TRUE;
+            e->rc = rc[id];
+        }
+        return S_OK;
+    }
+    case PART_MENUBAR:
+    {
+        HMENU menu = GetMenu(hwnd);
+        MENUITEMINFOW mii = { sizeof(mii), MIIM_STATE };
+        WCHAR mnemonic;
+
+        if (!menu)
+            return E_INVALIDARG;
+        menu_text(menu, id - 1, e->name, &mnemonic);
+        if (mnemonic)
+            wsprintfW(e->shortcut, L"Alt+%c", (WCHAR)(mnemonic >= 'A' && mnemonic <= 'Z' ? mnemonic + 32 : mnemonic));
+        e->value_hr = S_FALSE;
+        e->role = ROLE_SYSTEM_MENUITEM;
+        e->state = STATE_SYSTEM_FOCUSABLE;
+        if (GetMenuItemInfoW(menu, id - 1, TRUE, &mii) && (mii.fState & (MFS_GRAYED | MFS_DISABLED)))
+            e->state |= STATE_SYSTEM_UNAVAILABLE;
+        if (GetMenuItemRect(hwnd, menu, id - 1, &e->rc) && rect_valid(&e->rc))
+            e->has_rect = TRUE;
+        return S_OK;
+    }
+    case PART_SYSMENU:
+        lstrcpyW(e->name, L"System");
+        lstrcpyW(e->shortcut, L"Alt+Space");
+        e->value_hr = S_FALSE;
+        e->role = ROLE_SYSTEM_MENUITEM;
+        e->state = STATE_SYSTEM_FOCUSABLE | STATE_SYSTEM_HASPOPUP;
+        e->has_rect = get_part_rect(hwnd, PART_SYSMENU, &e->rc);
+        return S_OK;
+    }
+    return E_INVALIDARG;
+}
+
+static BOOL elem_visible(Window *This, LONG id)
+{
+    struct elem e;
+
+    return SUCCEEDED(get_elem(This, id, &e)) && !(e.state & STATE_SYSTEM_INVISIBLE);
+}
+
+/* the neighbour element that is visible; when none of the elements is visible, the plain neighbour */
+static LONG elem_neighbour(Window *This, LONG from, BOOL next)
+{
+    LONG count = part_element_count(This->hwnd, This->part), i;
+    BOOL any = FALSE;
+
+    for (i = 1; i <= count && !any; i++)
+        any = elem_visible(This, i);
+    for (i = from + (next ? 1 : -1); i >= 1 && i <= count; i += next ? 1 : -1)
+        if (!any || elem_visible(This, i))
+            return i;
+    return 0;
+}
+
+/* id 0: from the part itself (first and last child), else from an element; the result is VT_I4 or empty */
+static HRESULT elem_navigate(Window *This, LONG navDir, LONG id, VARIANT *pvarEnd)
+{
+    LONG count = part_element_count(This->hwnd, This->part), to = 0;
+    BOOL horizontal = This->part == PART_TITLEBAR || This->part == PART_HSCROLL || This->part == PART_MENUBAR;
+    BOOL vertical = This->part == PART_VSCROLL;
+
+    V_VT(pvarEnd) = VT_EMPTY;
+    if (id)
+    {
+        struct elem e;
+        HRESULT hr = get_elem(This, id, &e);
+
+        if (FAILED(hr))
+            return hr;
+        if (navDir == NAVDIR_NEXT || (navDir == NAVDIR_RIGHT && horizontal) || (navDir == NAVDIR_DOWN && vertical))
+            to = elem_neighbour(This, id, TRUE);
+        else if (navDir == NAVDIR_PREVIOUS || (navDir == NAVDIR_LEFT && horizontal) || (navDir == NAVDIR_UP && vertical))
+            to = elem_neighbour(This, id, FALSE);
+    }
+    else if (navDir == NAVDIR_FIRSTCHILD || navDir == NAVDIR_LASTCHILD)
+    {
+        BOOL first = navDir == NAVDIR_FIRSTCHILD;
+
+        if (count)
+        {
+            /* the first or last visible one; when none is, the first or last of all */
+            to = elem_neighbour(This, first ? 0 : count + 1, first);
+        }
+    }
+    if (!to)
+        return S_FALSE;
+    V_VT(pvarEnd) = VT_I4;
+    V_I4(pvarEnd) = to;
+    return S_OK;
+}
+
+/* the default action of an element: a plain message to the window, what Windows sends for it */
+static HRESULT elem_do_default_action(Window *This, LONG id)
+{
+    struct elem e;
+    HRESULT hr = get_elem(This, id, &e);
+    WPARAM code;
+
+    if (FAILED(hr))
+        return hr;
+    if (!e.default_action)
+        return DISP_E_MEMBERNOTFOUND;
+    if (This->part == PART_TITLEBAR)
+    {
+        /* a button that is not there does nothing (the context help one is the only one measured that way) */
+        if (e.state & STATE_SYSTEM_INVISIBLE)
+            return S_FALSE;
+        switch (id)
+        {
+        case TB_MIN: code = IsIconic(This->hwnd) ? SC_RESTORE : SC_MINIMIZE; break;
+        case TB_MAX: code = IsZoomed(This->hwnd) ? SC_RESTORE : SC_MAXIMIZE; break;
+        case TB_HELP: return S_FALSE;
+        default: code = SC_CLOSE; break;
+        }
+        return PostMessageW(This->hwnd, WM_SYSCOMMAND, code, 0) ? S_OK : E_FAIL;
+    }
+    if (This->part == PART_VSCROLL || This->part == PART_HSCROLL)
+    {
+        /* Windows sends the message also when the element is not visible */
+        switch (id)
+        {
+        case SB_LINE_BEFORE: code = SB_LINEUP; break;
+        case SB_PAGE_BEFORE: code = SB_PAGEUP; break;
+        case SB_PAGE_AFTER: code = SB_PAGEDOWN; break;
+        default: code = SB_LINEDOWN; break;
+        }
+        return PostMessageW(This->hwnd, This->part == PART_HSCROLL ? WM_HSCROLL : WM_VSCROLL, code, 0) ? S_OK : E_FAIL;
+    }
+    return DISP_E_MEMBERNOTFOUND;
+}
+
+/* the visible element at the point, 0 when there is none */
+static LONG elem_at(Window *This, POINT pt)
+{
+    LONG count = part_element_count(This->hwnd, This->part), i;
+    struct elem e;
+
+    for (i = 1; i <= count; i++)
+        if (SUCCEEDED(get_elem(This, i, &e)) && e.has_rect && PtInRect(&e.rc, pt))
+            return i;
+    return 0;
+}
+
+/* the element that a child id names; FALSE when the id is not one that this part has elements for */
+static BOOL elem_lookup(Window *This, VARIANT v, struct elem *e, HRESULT *hr)
+{
+    LONG id;
+
+    if (!elem_id(This, v, &id))
+        return FALSE;
+    *hr = IsWindow(This->hwnd) ? get_elem(This, id, e) : E_FAIL;
+    return TRUE;
+}
+
 static HRESULT WINAPI Window_get_accParent(IAccessible *iface, IDispatch **ppdispParent)
 {
     Window *This = impl_from_Window(iface);
@@ -401,8 +814,7 @@ static HRESULT WINAPI Window_get_accChildCount(IAccessible *iface, LONG *pcountC
 
     TRACE("(%p)->(%p)\n", This, pcountChildren);
 
-    /* the parts have children of their own (menu items, buttons, scroll bar elements) that are not served */
-    *pcountChildren = This->part == PART_WINDOW ? PART_COUNT : 0;
+    *pcountChildren = This->part == PART_WINDOW ? PART_COUNT : part_element_count(This->hwnd, This->part);
     return S_OK;
 }
 
@@ -410,10 +822,21 @@ static HRESULT WINAPI Window_get_accChild(IAccessible *iface,
         VARIANT varChildID, IDispatch **ppdispChild)
 {
     Window *This = impl_from_Window(iface);
+    LONG id;
 
     TRACE("(%p)->(%s %p)\n", This, debugstr_variant(&varChildID), ppdispChild);
 
     *ppdispChild = NULL;
+    if (elem_id(This, varChildID, &id))
+    {
+        struct elem e;
+        HRESULT hr = IsWindow(This->hwnd) ? get_elem(This, id, &e) : E_FAIL;
+
+        if (FAILED(hr))
+            return hr;
+        /* the elements are no objects; only the one of the system menu has one (its popup), which is not served */
+        return This->part == PART_SYSMENU ? E_NOTIMPL : S_FALSE;
+    }
     /* the window object gives itself for CHILDID_SELF, the parts only answer with their own children */
     if (This->part == PART_WINDOW && is_self(varChildID))
     {
@@ -433,6 +856,17 @@ static HRESULT WINAPI Window_get_accName(IAccessible *iface, VARIANT varID, BSTR
     TRACE("(%p)->(%s %p)\n", This, debugstr_variant(&varID), pszName);
 
     *pszName = NULL;
+    {
+        struct elem e;
+        HRESULT ehr;
+
+        if (elem_lookup(This, varID, &e, &ehr))
+        {
+            if (FAILED(ehr))
+                return ehr;
+            return e.name[0] ? return_bstr(e.name, pszName) : S_FALSE;
+        }
+    }
     if (!is_self(varID))
         return E_INVALIDARG;
     if (!IsWindow(This->hwnd))
@@ -459,6 +893,17 @@ static HRESULT WINAPI Window_get_accValue(IAccessible *iface, VARIANT varID, BST
     TRACE("(%p)->(%s %p)\n", This, debugstr_variant(&varID), pszValue);
 
     *pszValue = NULL;
+    {
+        struct elem e;
+        HRESULT ehr;
+
+        if (elem_lookup(This, varID, &e, &ehr))
+        {
+            if (FAILED(ehr))
+                return ehr;
+            return e.value_hr;
+        }
+    }
     if (!is_self(varID))
         return E_INVALIDARG;
     if (This->part == PART_TITLEBAR)
@@ -479,6 +924,17 @@ static HRESULT WINAPI Window_get_accDescription(IAccessible *iface,
     TRACE("(%p)->(%s %p)\n", This, debugstr_variant(&varID), pszDescription);
 
     *pszDescription = NULL;
+    {
+        struct elem e;
+        HRESULT ehr;
+
+        if (elem_lookup(This, varID, &e, &ehr))
+        {
+            if (FAILED(ehr))
+                return ehr;
+            return e.desc ? return_bstr(e.desc, pszDescription) : S_FALSE;
+        }
+    }
     if (!is_self(varID))
         return E_INVALIDARG;
     if (This->part == PART_WINDOW || This->part == PART_CLIENT)
@@ -495,6 +951,19 @@ static HRESULT WINAPI Window_get_accRole(IAccessible *iface, VARIANT varID, VARI
     TRACE("(%p)->(%s %p)\n", This, debugstr_variant(&varID), pvarRole);
 
     V_VT(pvarRole) = VT_EMPTY;
+    {
+        struct elem e;
+        HRESULT ehr;
+
+        if (elem_lookup(This, varID, &e, &ehr))
+        {
+            if (FAILED(ehr))
+                return ehr;
+            V_VT(pvarRole) = VT_I4;
+            V_I4(pvarRole) = e.role;
+            return S_OK;
+        }
+    }
     if (!is_self(varID))
         return E_INVALIDARG;
     V_VT(pvarRole) = VT_I4;
@@ -531,6 +1000,19 @@ static HRESULT WINAPI Window_get_accState(IAccessible *iface, VARIANT varID, VAR
     TRACE("(%p)->(%s %p)\n", This, debugstr_variant(&varID), pvarState);
 
     V_VT(pvarState) = VT_EMPTY;
+    {
+        struct elem e;
+        HRESULT ehr;
+
+        if (elem_lookup(This, varID, &e, &ehr))
+        {
+            if (FAILED(ehr))
+                return ehr;
+            V_VT(pvarState) = VT_I4;
+            V_I4(pvarState) = e.state;
+            return S_OK;
+        }
+    }
     if (!is_self(varID))
         return E_INVALIDARG;
     if (!IsWindow(This->hwnd))
@@ -577,6 +1059,17 @@ static HRESULT WINAPI Window_get_accHelp(IAccessible *iface, VARIANT varID, BSTR
     TRACE("(%p)->(%s %p)\n", This, debugstr_variant(&varID), pszHelp);
 
     *pszHelp = NULL;
+    {
+        struct elem e;
+        HRESULT ehr;
+
+        if (elem_lookup(This, varID, &e, &ehr))
+        {
+            if (FAILED(ehr))
+                return ehr;
+            return S_FALSE;
+        }
+    }
     if (!is_self(varID))
         return E_INVALIDARG;
     return This->part == PART_WINDOW ? DISP_E_MEMBERNOTFOUND : S_FALSE;
@@ -604,6 +1097,17 @@ static HRESULT WINAPI Window_get_accKeyboardShortcut(IAccessible *iface,
     TRACE("(%p)->(%s %p)\n", This, debugstr_variant(&varID), pszKeyboardShortcut);
 
     *pszKeyboardShortcut = NULL;
+    {
+        struct elem e;
+        HRESULT ehr;
+
+        if (elem_lookup(This, varID, &e, &ehr))
+        {
+            if (FAILED(ehr))
+                return ehr;
+            return e.shortcut[0] ? return_bstr(e.shortcut, pszKeyboardShortcut) : S_FALSE;
+        }
+    }
     if (!is_self(varID))
         return E_INVALIDARG;
     if (This->part == PART_WINDOW)
@@ -661,6 +1165,17 @@ static HRESULT WINAPI Window_get_accDefaultAction(IAccessible *iface,
     TRACE("(%p)->(%s %p)\n", This, debugstr_variant(&varID), pszDefaultAction);
 
     *pszDefaultAction = NULL;
+    {
+        struct elem e;
+        HRESULT ehr;
+
+        if (elem_lookup(This, varID, &e, &ehr))
+        {
+            if (FAILED(ehr))
+                return ehr;
+            return e.default_action ? return_bstr(e.default_action, pszDefaultAction) : DISP_E_MEMBERNOTFOUND;
+        }
+    }
     if (!is_self(varID))
         return E_INVALIDARG;
     if (This->part == PART_WINDOW || This->part == PART_CLIENT || This->part == PART_SIZEGRIP)
@@ -694,6 +1209,23 @@ static HRESULT WINAPI Window_accLocation(IAccessible *iface, LONG *pxLeft,
     TRACE("(%p)->(%p %p %p %p %s)\n", This, pxLeft, pyTop, pcxWidth, pcyHeight, debugstr_variant(&varID));
 
     *pxLeft = *pyTop = *pcxWidth = *pcyHeight = 0;
+    {
+        struct elem e;
+        HRESULT ehr;
+
+        if (elem_lookup(This, varID, &e, &ehr))
+        {
+            if (FAILED(ehr))
+                return ehr;
+            if (!e.has_rect)
+                return S_FALSE;
+            *pxLeft = e.rc.left;
+            *pyTop = e.rc.top;
+            *pcxWidth = e.rc.right - e.rc.left;
+            *pcyHeight = e.rc.bottom - e.rc.top;
+            return S_OK;
+        }
+    }
     if (!is_self(varID))
         return E_INVALIDARG;
     if (!IsWindow(This->hwnd))
@@ -738,15 +1270,18 @@ static HRESULT WINAPI Window_accNavigate(IAccessible *iface,
     IDispatch *disp;
     HRESULT hr;
     HWND other;
+    LONG id;
     int i;
 
     TRACE("(%p)->(%ld %s %p)\n", This, navDir, debugstr_variant(&varStart), pvarEnd);
 
     V_VT(pvarEnd) = VT_EMPTY;
-    if (navDir < NAVDIR_MIN || navDir > NAVDIR_LASTCHILD || !is_self(varStart))
+    if (navDir < NAVDIR_MIN || navDir > NAVDIR_LASTCHILD || (!is_self(varStart) && !elem_id(This, varStart, &id)))
         return E_INVALIDARG;
     if (!IsWindow(This->hwnd))
         return E_FAIL;
+    if (!is_self(varStart))
+        return elem_navigate(This, navDir, id, pvarEnd);
 
     if (This->part == PART_WINDOW)
     {
@@ -801,6 +1336,9 @@ static HRESULT WINAPI Window_accNavigate(IAccessible *iface,
             hr = create_sibling(other, &disp);
             return nav_result(hr, disp, pvarEnd);
         }
+        /* the popup of the system menu is the one child that is not served */
+        if (This->part != PART_SYSMENU && part_has_elements(This->part))
+            return elem_navigate(This, navDir, 0, pvarEnd);
         break;
     }
     return S_FALSE;
@@ -828,6 +1366,9 @@ static HRESULT WINAPI Window_accHitTest(IAccessible *iface, LONG x, LONG y, VARI
             return S_FALSE;
         V_VT(v) = VT_I4;
         V_I4(v) = CHILDID_SELF;
+        /* an element of the part under the point is what is hit; the popup of the system menu is not served */
+        if (This->part != PART_SYSMENU && part_has_elements(This->part) && (i = elem_at(This, pt)))
+            V_I4(v) = i;
         return S_OK;
     }
     if (!GetWindowRect(This->hwnd, &rc) || !PtInRect(&rc, pt))
@@ -849,9 +1390,12 @@ static HRESULT WINAPI Window_accHitTest(IAccessible *iface, LONG x, LONG y, VARI
 static HRESULT WINAPI Window_accDoDefaultAction(IAccessible *iface, VARIANT varID)
 {
     Window *This = impl_from_Window(iface);
+    LONG id;
 
     TRACE("(%p)->(%s)\n", This, debugstr_variant(&varID));
 
+    if (elem_id(This, varID, &id))
+        return IsWindow(This->hwnd) ? elem_do_default_action(This, id) : E_FAIL;
     if (!is_self(varID))
         return E_INVALIDARG;
     if (This->part == PART_WINDOW || This->part == PART_CLIENT || This->part == PART_SIZEGRIP)
