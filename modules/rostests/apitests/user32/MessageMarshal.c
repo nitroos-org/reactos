@@ -16,8 +16,11 @@
  * - an item that does not exist: LB_ERR, nothing written; a window of a class of its own: 0 and an empty string;
  * - a buffer that cannot be read or written: 0 and the last error unchanged (LB_ERR for LB_GETTEXT), the two-pointer
  *   messages 0 and ERROR_NOACCESS; LB_GETSELITEMS for 0x40000000 items: LB_ERR, nothing written.
- * Ours differs on purpose: EM_SETWORDBREAKPROC is refused across processes (Windows passes the address on, which
- * the receiving process can never call), and so are the records whose layout differs between 32-bit and 64-bit.
+ * BroadcastSystemMessage(BSF_QUERY) of WM_DEVMODECHANGE: the device name arrives, Unicode and ANSI, to a
+ * receiver of the same and of the other bitness, as a plain SendMessage of it does.
+ * Ours differs on purpose: EM_SETWORDBREAKPROC is refused across processes on every path (Windows passes the
+ * address on, which the receiving process can never call), and so are the records whose layout differs between
+ * 32-bit and 64-bit, and a BSF_QUERY broadcast of a buffer the receivers fill.
  * A program "user32_apitest_peer.exe" next to this one (the other bitness) is a second receiver when present.
  */
 
@@ -35,11 +38,14 @@
 #define ID_PRIVATE    107
 #define WM_MM_WBP     (WM_APP + 1)   /* the child's EM_GETWORDBREAKPROC of its edit */
 #define WM_MM_ODDATA  (WM_APP + 2)   /* the item data of the owner-drawn list box, as the child sees it */
+#define WM_MM_DEVMODE (WM_APP + 3)   /* 1 when the child's last WM_DEVMODECHANGE carried "printer k18" */
 #define MY_ERR        0xdead0000UL
 #define ITEM_DATA     0x12345678
 
 static WCHAR g_Text300[301];
 static WCHAR g_Text5000[5001];
+static WCHAR g_DevMode[32];  /* the child: what its last WM_DEVMODECHANGE carried, when it could be read */
+static BOOL g_DevModeSeen;   /* the child: its last WM_DEVMODECHANGE had an lParam */
 
 static void FillTexts(void)
 {
@@ -61,6 +67,15 @@ static LRESULT CALLBACK ChildProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
             return (LRESULT)SendDlgItemMessageW(hWnd, ID_EDIT, EM_GETWORDBREAKPROC, 0, 0);
         case WM_MM_ODDATA:
             return SendDlgItemMessageW(hWnd, ID_ODLIST, LB_GETITEMDATA, 0, 0);
+        case WM_MM_DEVMODE:
+            /* 1: the name arrived; 2: the message arrived without it; 0: it did not arrive */
+            return !g_DevModeSeen ? 0 : !wcscmp(g_DevMode, L"printer k18") ? 1 : 2;
+        case WM_DEVMODECHANGE:
+            g_DevModeSeen = lParam != 0;
+            g_DevMode[0] = 0;
+            if (lParam && !IsBadStringPtrW((PCWSTR)lParam, ARRAYSIZE(g_DevMode)))
+                lstrcpynW(g_DevMode, (PCWSTR)lParam, ARRAYSIZE(g_DevMode));
+            break;
         case WM_MEASUREITEM:
             ((MEASUREITEMSTRUCT *)lParam)->itemHeight = 16;
             return TRUE;
@@ -427,6 +442,19 @@ static void RefusedRows(HWND Top, const char *Who)
     ok(Ret == 0, "%s: EM_SETWORDBREAKPROC returned %Id\n", Who, Ret);
     ok(GetLastError() == ERROR_ACCESS_DENIED, "%s: EM_SETWORDBREAKPROC: the last error is %lu\n", Who, GetLastError());
     ok(SendMessageW(Top, WM_MM_WBP, 0, 0) == 0, "%s: the edit has a word break procedure\n", Who);
+    /* the same on the paths that do not wait */
+    SetLastError(MY_ERR);
+    ok(!PostMessageW(Edit, EM_SETWORDBREAKPROC, 0, (LPARAM)0x12340000), "%s: PostMessage EM_SETWORDBREAKPROC worked\n",
+       Who);
+    ok(GetLastError() == ERROR_ACCESS_DENIED, "%s: PostMessage EM_SETWORDBREAKPROC: the last error is %lu\n", Who,
+       GetLastError());
+    SetLastError(MY_ERR);
+    ok(!SendNotifyMessageW(Edit, EM_SETWORDBREAKPROC, 0, (LPARAM)0x12340000),
+       "%s: SendNotifyMessage EM_SETWORDBREAKPROC worked\n", Who);
+    ok(GetLastError() == ERROR_ACCESS_DENIED, "%s: SendNotifyMessage EM_SETWORDBREAKPROC: the last error is %lu\n", Who,
+       GetLastError());
+    Sleep(200);
+    ok(SendMessageW(Top, WM_MM_WBP, 0, 0) == 0, "%s: the edit has a word break procedure after the post\n", Who);
 
     Msg.message = WM_KEYDOWN;
     Msg.wParam = VK_TAB;
@@ -440,12 +468,70 @@ static void RefusedRows(HWND Top, const char *Who)
     ok(SendMessageW(Edit, WM_GETDLGCODE, 0, 0) != 0, "%s: WM_GETDLGCODE without a MSG returned 0\n", Who);
 }
 
+/* BroadcastSystemMessage with BSF_QUERY sends to every top-level window, the child's among them */
+static void BroadcastRows(HWND Top, const char *Who)
+{
+    DWORD Recipients;
+    WCHAR Text[64];
+    LONG Ret;
+    LRESULT Seen;
+    PWSTR Name;
+    PSTR NameA;
+
+    /* the name in memory of this process only (a literal of the same program sits at the same address in the child) */
+    Name = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    ok(Name != NULL, "%s: VirtualAlloc failed with %lu\n", Who, GetLastError());
+    if (!Name)
+        return;
+    wcscpy(Name, L"printer k18");
+    NameA = (PSTR)(Name + 32);
+    strcpy(NameA, "printer k18");
+
+    /* BSF_FORCEIFHUNG: without it one hung window elsewhere on the desktop ends the query with 0 */
+    SendMessageW(Top, WM_DEVMODECHANGE, 0, 0);
+    Recipients = BSM_APPLICATIONS;
+    SetLastError(MY_ERR);
+    Ret = BroadcastSystemMessageW(BSF_QUERY | BSF_FORCEIFHUNG, &Recipients, WM_DEVMODECHANGE, 0, (LPARAM)Name);
+    Seen = SendMessageW(Top, WM_MM_DEVMODE, 0, 0);
+    ok(Ret > 0, "%s: BSF_QUERY WM_DEVMODECHANGE returned %ld, error %lu\n", Who, Ret, GetLastError());
+    ok(Seen == 1, "%s: BSF_QUERY WM_DEVMODECHANGE: the child saw %Id\n", Who, Seen);
+
+    SendMessageW(Top, WM_DEVMODECHANGE, 0, 0);
+    Recipients = BSM_APPLICATIONS;
+    SetLastError(MY_ERR);
+    Ret = BroadcastSystemMessageA(BSF_QUERY | BSF_FORCEIFHUNG, &Recipients, WM_DEVMODECHANGE, 0, (LPARAM)NameA);
+    Seen = SendMessageW(Top, WM_MM_DEVMODE, 0, 0);
+    ok(Ret > 0, "%s: BSF_QUERY WM_DEVMODECHANGE (ANSI) returned %ld, error %lu\n", Who, Ret, GetLastError());
+    ok(Seen == 1, "%s: BSF_QUERY WM_DEVMODECHANGE (ANSI): the child saw %Id\n", Who, Seen);
+
+    /* a plain SendMessage of it, for comparison */
+    SendMessageW(Top, WM_DEVMODECHANGE, 0, 0);
+    SendMessageW(Top, WM_DEVMODECHANGE, 0, (LPARAM)Name);
+    Seen = SendMessageW(Top, WM_MM_DEVMODE, 0, 0);
+    ok(Seen == 1, "%s: SendMessage WM_DEVMODECHANGE: the child saw %Id\n", Who, Seen);
+    VirtualFree(Name, 0, MEM_RELEASE);
+
+    if (!IsReactOS())
+    {
+        skip("%s: ours refuses a BSF_QUERY broadcast of a buffer the receivers fill\n", Who);
+        return;
+    }
+    Recipients = BSM_APPLICATIONS;
+    memset(Text, 0xab, sizeof(Text));
+    SetLastError(MY_ERR);
+    Ret = BroadcastSystemMessageW(BSF_QUERY, &Recipients, LB_GETTEXT, 0, (LPARAM)Text);
+    ok(Ret == -1, "%s: BSF_QUERY LB_GETTEXT returned %ld\n", Who, Ret);
+    ok(GetLastError() == ERROR_ACCESS_DENIED, "%s: BSF_QUERY LB_GETTEXT: the last error is %lu\n", Who, GetLastError());
+    ok(Touched(Text, sizeof(Text), 0xab) == 0, "%s: BSF_QUERY LB_GETTEXT wrote the buffer\n", Who);
+}
+
 static void Rows(HWND Top, const char *Who, BOOL SameBitness)
 {
     ListRows(Top, Who, SameBitness);
     EditScrollRows(Top, Who);
     BadBufferRows(Top, Who);
     RefusedRows(Top, Who);
+    BroadcastRows(Top, Who);
 }
 
 static void RunWith(const char *Exe, const char *Who, BOOL SameBitness)
