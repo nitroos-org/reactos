@@ -899,6 +899,97 @@ getName(const TCHAR* file, TCHAR * dest)
 }
 
 
+/* Reparse tags and the layout of the data of a junction/mount point and of a symbolic link (not in every header set) */
+#define DIR_REPARSE_TAG_MOUNT_POINT 0xA0000003
+#define DIR_REPARSE_TAG_SYMLINK     0xA000000C
+#define DIR_FSCTL_GET_REPARSE_POINT 0x000900A8
+#define DIR_REPARSE_BUF_SIZE        (16 * 1024)
+
+typedef struct _DIRREPARSEDATA
+{
+    DWORD ReparseTag;
+    WORD  ReparseDataLength;
+    WORD  Reserved;
+    WORD  SubstituteNameOffset;
+    WORD  SubstituteNameLength;
+    WORD  PrintNameOffset;
+    WORD  PrintNameLength;
+    union
+    {
+        struct { WCHAR PathBuffer[1]; } MountPoint;
+        struct { ULONG Flags; WCHAR PathBuffer[1]; } SymLink;
+    } u;
+} DIRREPARSEDATA, *PDIRREPARSEDATA;
+
+/*
+ *  DirReparseLabel
+ *
+ * What dir prints in the size column of a reparse point: <JUNCTION> for a junction and for a volume mount point,
+ * <SYMLINKD> for a symbolic link to a directory, <SYMLINK> for any other symbolic link. Any other tag (the file
+ * system answers it in dwReserved0) is an ordinary file or directory to dir. Also gets the name the link points to
+ * (the print name, the substitute name if there is none) into szTarget, an empty string if it cannot be read.
+ */
+static LPCTSTR
+DirReparseLabel(LPCTSTR szCurPath,
+                PDIRFINDINFO ptrInfo,
+                LPTSTR szTarget,
+                SIZE_T cchTarget)
+{
+    LPCTSTR pszLabel;
+    TCHAR szFile[MAX_PATH];
+    HANDLE hFile;
+    PDIRREPARSEDATA pData;
+    DWORD cbGot = 0;
+
+    szTarget[0] = _T('\0');
+    if (!(ptrInfo->stFindInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        return NULL;
+
+    if (ptrInfo->stFindInfo.dwReserved0 == DIR_REPARSE_TAG_MOUNT_POINT)
+        pszLabel = _T("<JUNCTION>");
+    else if (ptrInfo->stFindInfo.dwReserved0 == DIR_REPARSE_TAG_SYMLINK)
+        pszLabel = (ptrInfo->stFindInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? _T("<SYMLINKD>") : _T("<SYMLINK>");
+    else
+        return NULL;
+
+    if (_tcslen(szCurPath) + 1 + _tcslen(ptrInfo->stFindInfo.cFileName) >= ARRAYSIZE(szFile))
+        return pszLabel;
+    _stprintf(szFile, _T("%s\\%s"), szCurPath, ptrInfo->stFindInfo.cFileName);
+
+    hFile = CreateFile(szFile, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                       OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return pszLabel;
+
+    pData = cmd_alloc(DIR_REPARSE_BUF_SIZE);
+    if (pData)
+    {
+        if (DeviceIoControl(hFile, DIR_FSCTL_GET_REPARSE_POINT, NULL, 0, pData, DIR_REPARSE_BUF_SIZE, &cbGot, NULL) &&
+            cbGot >= FIELD_OFFSET(DIRREPARSEDATA, u) && pData->ReparseTag == ptrInfo->stFindInfo.dwReserved0)
+        {
+            DWORD cbHeader = FIELD_OFFSET(DIRREPARSEDATA, u) +
+                             (pData->ReparseTag == DIR_REPARSE_TAG_SYMLINK ? sizeof(ULONG) : 0);
+            DWORD dwOffset = pData->PrintNameOffset, dwLength = pData->PrintNameLength;
+
+            if (dwLength == 0)
+            {
+                dwOffset = pData->SubstituteNameOffset;
+                dwLength = pData->SubstituteNameLength;
+            }
+            /* the name must lie in the buffer, and fit in the caller's */
+            if (dwLength > 0 && cbHeader + dwOffset + dwLength <= cbGot && dwLength / sizeof(WCHAR) < cchTarget)
+            {
+                memcpy(szTarget, (PBYTE)pData + cbHeader + dwOffset, dwLength);
+                szTarget[dwLength / sizeof(WCHAR)] = _T('\0');
+            }
+        }
+        cmd_free(pData);
+    }
+    CloseHandle(hFile);
+    return pszLabel;
+}
+
+
 /*
  *  DirPrintNewList
  *
@@ -915,6 +1006,8 @@ DirPrintNewList(PDIRFINDINFO ptrFiles[],        /* [IN]Files' Info */
     TCHAR szShortName[15];
     TCHAR szDate[20];
     TCHAR szTime[20];
+    TCHAR szTarget[MAX_PATH];
+    LPCTSTR pszLabel;
     INT iSizeFormat;
     ULARGE_INTEGER u64FileSize;
     PDIRFINDSTREAMNODE ptrCurStream;
@@ -922,11 +1015,12 @@ DirPrintNewList(PDIRFINDINFO ptrFiles[],        /* [IN]Files' Info */
     for (i = 0; i < dwCount && !CheckCtrlBreak(BREAK_INPUT); i++)
     {
         /* Calculate size */
-        if (ptrFiles[i]->stFindInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        pszLabel = DirReparseLabel(szCurPath, ptrFiles[i], szTarget, ARRAYSIZE(szTarget));
+        if (pszLabel)
         {
-            /* Junction */
+            /* Junction, mount point, symbolic link */
             iSizeFormat = -14;
-            _tcscpy(szSize, _T("<JUNCTION>"));
+            _tcscpy(szSize, pszLabel);
         }
         else if (ptrFiles[i]->stFindInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         {
@@ -952,13 +1046,28 @@ DirPrintNewList(PDIRFINDINFO ptrFiles[],        /* [IN]Files' Info */
         DirPrintFileDateTime(szDate, szTime, &ptrFiles[i]->stFindInfo, lpFlags);
 
         /* Print the line */
-        DirPrintf(lpFlags, _T("%10s  %-6s    %*s%s %s\n"),
-                  szDate,
-                  szTime,
-                  iSizeFormat,
-                  szSize,
-                  szShortName,
-                  ptrFiles[i]->stFindInfo.cFileName);
+        if (szTarget[0])
+        {
+            /* The link and what it points to */
+            DirPrintf(lpFlags, _T("%10s  %-6s    %*s%s %s [%s]\n"),
+                      szDate,
+                      szTime,
+                      iSizeFormat,
+                      szSize,
+                      szShortName,
+                      ptrFiles[i]->stFindInfo.cFileName,
+                      szTarget);
+        }
+        else
+        {
+            DirPrintf(lpFlags, _T("%10s  %-6s    %*s%s %s\n"),
+                      szDate,
+                      szTime,
+                      iSizeFormat,
+                      szSize,
+                      szShortName,
+                      ptrFiles[i]->stFindInfo.cFileName);
+        }
 
         /* Now, loop on the streams */
         ptrCurStream = ptrFiles[i]->ptrHead;
