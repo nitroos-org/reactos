@@ -133,6 +133,7 @@ typedef struct _GUI_CONSOLE_DATA
     SHORT LastWindowChars;                  /* Width in characters the window had at the previous size message (0: not known, e.g. after a full screen switch) */
     BOOL  InSizeMove;                       /* The user is in the size loop of the window frame */
     BOOL  NarrowReady;                      /* The window has been shown: its size messages are the user's from now on */
+    BOOL  ShownSizeSeen;                    /* The first size message of the shown window was handled (it is the window's own) */
     SHORT WindowViewWidth;                  /* Width of the view in characters the console last set the window to (windowed; 0: not known) */
     SHORT SelectionBufferWidth;             /* Width of the screen buffer the selection was made in (0: not known); a change of it clears the selection */
     BOOL  LineSelection;                    /* TRUE if line-oriented selection (a la *nix terminals), FALSE if block-oriented selection (default on Windows) */
