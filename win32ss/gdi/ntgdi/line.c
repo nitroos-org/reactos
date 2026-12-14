@@ -186,6 +186,13 @@ IntGdiLineTo(DC  *dc,
 
         IntLPtoDP(dc, Points, 2);
 
+        /* Device coordinates beyond +-2^27 wrap around to 28 bits, as on Windows (measured for the pens that are not
+           solid: a solid pen never gets here with such a coordinate, NtGdiLineTo refuses it) */
+        Points[0].x = IntWrapShapeCoord(Points[0].x);
+        Points[0].y = IntWrapShapeCoord(Points[0].y);
+        Points[1].x = IntWrapShapeCoord(Points[1].x);
+        Points[1].y = IntWrapShapeCoord(Points[1].y);
+
         /* The DCOrg is in device coordinates */
         Points[0].x += dc->ptlDCOrig.x;
         Points[0].y += dc->ptlDCOrig.y;
@@ -575,9 +582,20 @@ NtGdiLineTo(HDC  hDC,
          rcLockRect.bottom >= MAX_COORD || rcLockRect.bottom <= -MAX_COORD))
     {
         DC_UnlockDc(dc);
-        EngSetLastError(ERROR_INVALID_PARAMETER);
+        /* A 32-bit process on a 64-bit system gets no last error from the failed call (measured), a 64-bit one 87 */
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+        if (!PsGetCurrentProcess()->Wow64Process)
+#endif
+            EngSetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
+
+    /* IntGdiLineTo draws at the wrapped end points: the rectangle that keeps the mouse pointer away must
+     * be the one of the wrapped points */
+    rcLockRect.left = IntWrapShapeCoord(rcLockRect.left);
+    rcLockRect.top = IntWrapShapeCoord(rcLockRect.top);
+    rcLockRect.right = IntWrapShapeCoord(rcLockRect.right);
+    rcLockRect.bottom = IntWrapShapeCoord(rcLockRect.bottom);
 
     /* The DCOrg is in device coordinates */
     rcLockRect.left += dc->ptlDCOrig.x;
