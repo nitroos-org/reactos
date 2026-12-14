@@ -29,7 +29,7 @@ IntRefuseXprocMessage(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, UINT Ki
     if (hWnd == HWND_BROADCAST || hWnd == HWND_TOPMOST)
     {
         /* a broadcast reaches windows of other processes */
-        if (IntXprocCodeAddressRefused(NULL, Msg, lParam))
+        if (IntXprocAddressRefused(NULL, Msg, lParam))
         {
             EngSetLastError(ERROR_ACCESS_DENIED);
             return ERROR_ACCESS_DENIED;
@@ -126,7 +126,8 @@ static const unsigned int message_pointer_flags[] =
     /* 0x260 - 0x27f */
     0,
     /* 0x280 - 0x29f */
-    0,
+    /* Windows refuses a post of WM_IME_REQUEST also within the process (ERROR_MESSAGE_SYNC_ONLY, measured) */
+    SET(WM_IME_REQUEST),
     /* 0x2a0 - 0x2bf */
     0,
     /* 0x2c0 - 0x2df */
@@ -2655,7 +2656,7 @@ static const MSG_MARSHAL_ENTRY g_MsgMarshal[] =
     { EM_REPLACESEL, MMK_STRING, MMS_FLAG_READ, 0 },
     { EM_GETLINE, MMK_GETLINE, MMS_FLAG_READWRITE, 0 },
     { EM_SETTABSTOPS, MMK_INTS, MMS_FLAG_READ, 0 },
-    /* EM_SETWORDBREAKPROC (a code address): IntXprocCodeAddressRefused decides it on every path */
+    /* EM_SETWORDBREAKPROC (a code address): IntXprocAddressRefused decides it on every path */
     { SBM_GETRANGE, MMK_TWO, MMS_FLAG_READWRITE, 0 },
     { SBM_SETSCROLLINFO, MMK_FIXED, MMS_FLAG_READ, sizeof(SCROLLINFO) },
     { SBM_GETSCROLLINFO, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(SCROLLINFO) },
@@ -2686,7 +2687,7 @@ static const MSG_MARSHAL_ENTRY g_MsgMarshal[] =
     { WM_MDIGETACTIVE, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(BOOL) },
     { WM_DROPOBJECT, MMK_FIXED, MMS_FLAG_READ | MMF_NULLDROP, sizeof(DROPSTRUCT) },
     { WM_QUERYDROPOBJECT, MMK_FIXED, MMS_FLAG_READ | MMF_NULLDROP, sizeof(DROPSTRUCT) },
-    /* Windows hands the sender's address on (measured) */
+    /* Windows hands the sender's address on (measured); IntXprocAddressRefused refuses it on every path */
     { WM_BEGINDRAG, MMK_REFUSE, 0, 0 },
     { WM_DRAGLOOP, MMK_FIXED, MMS_FLAG_READ | MMF_NULLDROP, sizeof(DROPSTRUCT) },
     { WM_DRAGSELECT, MMK_FIXED, MMS_FLAG_READ | MMF_NULLDROP, sizeof(DROPSTRUCT) },
@@ -2696,7 +2697,8 @@ static const MSG_MARSHAL_ENTRY g_MsgMarshal[] =
     { WM_ASKCBFORMATNAME, MMK_WCHARS, MMS_FLAG_READWRITE, 0 },
     { WM_GETTITLEBARINFOEX, MMK_FIXED, MMS_FLAG_READWRITE, MSG_TITLEBARINFOEX_SIZE },
     { WM_IME_CONTROL, MMK_IMECONTROL, MMS_FLAG_READ | MMF_NULLDROP, 0 },
-    /* Windows hands the sender's address on, nothing comes back (measured, every IMR_ command) */
+    /* Windows hands the sender's address on, nothing comes back (measured, every IMR_ command);
+       IntXprocAddressRefused refuses it on every path */
     { WM_IME_REQUEST, MMK_REFUSE, 0, 0 },
 };
 
@@ -3963,7 +3965,7 @@ NtUserMessageCall( HWND hWnd,
                 break;
 
             /* Every loop below reaches windows of other processes */
-            if (IntXprocCodeAddressRefused(NULL, Msg, lParam))
+            if (IntXprocAddressRefused(NULL, Msg, lParam))
             {
                 EngSetLastError(ERROR_ACCESS_DENIED);
                 Ret = -1;

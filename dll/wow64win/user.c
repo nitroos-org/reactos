@@ -272,12 +272,25 @@ static BOOL IsGuestPointerMessage(UINT Message, ULONG Wparam)
 }
 
 /* TRUE: send the guest pointer on. Otherwise the last error is set. Async: the message is not in win32k's table of
- * pointer messages (WM_IME_REQUEST), which refuses an unwaited send for them; the record is then only
- * as valid as it is on i386, where the pointer travels raw too. */
+ * pointer messages (WM_IME_CONTROL, WM_BEGINDRAG), which refuses an unwaited send for them; the record is
+ * then only as valid as it is on i386, where the pointer travels raw too. Windows delivers SendNotifyMessage and
+ * SendMessageCallback of WM_BEGINDRAG within the process (measured). */
 static BOOL GuestPointerAllowed(const ULONG *a, BOOL Async)
 {
-    ULONG_PTR Thread;
+    ULONG_PTR Thread, Process;
     BOOL Waits = TRUE;
+    /* WM_BEGINDRAG and WM_IME_REQUEST with a record to a window of another process or to a broadcast: win32k
+     * refuses them on every send path (as a post), so the caller gets win32k's answer */
+    if ((a[1] == 0x022c || a[1] == 0x0288) &&
+        (a[5] == FNID_SENDMESSAGE || a[5] == FNID_SENDMESSAGEFF || a[5] == FNID_SENDMESSAGEWTOOPTION ||
+         a[5] == FNID_SENDNOTIFYMESSAGE || a[5] == FNID_SENDMESSAGECALLBACK))
+    {
+        if (a[0] == 0xffff || a[0] == MAXULONG)
+            return TRUE;
+        Process = a[0] ? NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_PROCESS_ID) : 0;
+        if (Process && Process != (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueProcess)
+            return TRUE;
+    }
     switch (a[5])
     {
     case FNID_DEFWINDOWPROC: case FNID_SCROLLBAR: case FNID_DESKTOP: case FNID_MENU:
@@ -313,8 +326,8 @@ static BOOL GuestPointerAllowed(const ULONG *a, BOOL Async)
         (!Waits || a[5] == FNID_SENDMESSAGE || a[5] == FNID_SENDMESSAGEFF || a[5] == FNID_SENDMESSAGEWTOOPTION))
         return TRUE;
     /* A send to a window of another process: win32k carries a WM_IME_CONTROL record itself (one layout for 32-bit
-     * and 64-bit) and refuses WM_IME_REQUEST and WM_BEGINDRAG; it reads the guest's record at the guest address */
-    if ((a[1] == 0x0283 /* WM_IME_CONTROL */ || a[1] == 0x0288 /* WM_IME_REQUEST */ || a[1] == 0x022c) &&
+     * and 64-bit); it reads the guest's record at the guest address */
+    if (a[1] == 0x0283 /* WM_IME_CONTROL */ &&
         (a[5] == FNID_SENDMESSAGE || a[5] == FNID_SENDMESSAGEFF || a[5] == FNID_SENDMESSAGEWTOOPTION))
         return TRUE;
     RtlSetLastWin32Error(ERROR_CALL_NOT_IMPLEMENTED);
@@ -392,7 +405,7 @@ static ULONG_PTR MessageCall(ULONG *a)
     {
         if (a[3])
         {
-            if (!GuestPointerAllowed(a, a[1] == 0x0288 || a[1] == 0x0283)) return FALSE;
+            if (!GuestPointerAllowed(a, a[1] == 0x0283 || a[1] == 0x022c)) return FALSE;
             Param = (LPARAM)P(3);
         }
     }
