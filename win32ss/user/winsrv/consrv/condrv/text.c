@@ -1559,7 +1559,7 @@ ConDrvFillConsoleOutput(IN PCONSOLE Console,
 {
     SHORT X, Y;
     SHORT XStart;
-    ULONG nNumChars = 0;
+    ULONG nNumChars = 0, nCells;
     PCHAR_INFO Ptr;
     BOOLEAN bLead, bFullwidth;
 
@@ -1602,7 +1602,8 @@ ConDrvFillConsoleOutput(IN PCONSOLE Console,
     bLead = TRUE;
     bFullwidth = FALSE;
     {
-        bFullwidth = CON_IS_FULL_WIDTH(Console, Code.UnicodeChar);
+        /* Only a character code can be full-width: the value of an attribute fill is not a character */
+        bFullwidth = (CodeType != CODE_ATTRIBUTE) && CON_IS_FULL_WIDTH(Console, Code.UnicodeChar);
         if (X > 0)
         {
             Ptr = ConioCoordToPointer(Buffer, X - 1, Y);
@@ -1612,6 +1613,51 @@ ConDrvFillConsoleOutput(IN PCONSOLE Console,
                 Ptr->Attributes &= ~COMMON_LVB_SBCSDBCS;
             }
         }
+    }
+
+    if (bFullwidth)
+    {
+        /*
+         * A full-width character takes two cells, a lead and a trail cell, and the count is of characters, not of
+         * cells (measured on Windows 10). A character does not cross the end of a row: when one cell is left in the
+         * row it is blanked and the character goes to the start of the next row. On the last row that cell is
+         * blanked and the fill ends. The count returned is the number of characters written.
+         */
+        const SHORT Width = Buffer->ScreenBufferSize.X;
+        const SHORT Height = Buffer->ScreenBufferSize.Y;
+
+        X = XStart;
+        Y = WriteCoord->Y;
+        while (nNumChars < NumCodesToWrite && Y < Height)
+        {
+            if (X + 1 >= Width)
+            {
+                if (X == Width - 1)
+                {
+                    Ptr = ConioCoordToPointer(Buffer, X, Y);
+                    Ptr->Char.UnicodeChar = L' ';
+                    Ptr->Attributes &= ~COMMON_LVB_SBCSDBCS;
+                }
+                X = 0;
+                ++Y;
+                continue;
+            }
+
+            Ptr = ConioCoordToPointer(Buffer, X, Y);
+            Ptr->Char.UnicodeChar = Code.UnicodeChar;
+            Ptr->Attributes &= ~COMMON_LVB_SBCSDBCS;
+            Ptr->Attributes |= COMMON_LVB_LEADING_BYTE;
+            Ptr = ConioCoordToPointer(Buffer, X + 1, Y);
+            Ptr->Char.UnicodeChar = Code.UnicodeChar;
+            Ptr->Attributes &= ~COMMON_LVB_SBCSDBCS;
+            Ptr->Attributes |= COMMON_LVB_TRAILING_BYTE;
+            X += 2;
+            ++nNumChars;
+        }
+
+        /* The cells from the start to where the fill stopped, for the part of the window to redraw */
+        nCells = ((ULONG)Y * Width + X) - ((ULONG)WriteCoord->Y * Width + WriteCoord->X);
+        goto Done;
     }
 
     for (Y = WriteCoord->Y; Y < Buffer->ScreenBufferSize.Y; ++Y)
@@ -1653,24 +1699,16 @@ ConDrvFillConsoleOutput(IN PCONSOLE Console,
         XStart = 0;
     }
 Quit:
+    nCells = nNumChars;
 
-    if ((nNumChars & 1) & bFullwidth)
-    {
-        if (X + Y * Buffer->ScreenBufferSize.X > 0)
-        {
-            Ptr = ConioCoordToPointer(Buffer, X - 1, Y);
-            Ptr->Char.UnicodeChar = L' ';
-            Ptr->Attributes &= ~COMMON_LVB_SBCSDBCS;
-        }
-    }
-
+Done:
     if (NumCodesWritten)
         *NumCodesWritten = nNumChars;
 
     if ((PCONSOLE_SCREEN_BUFFER)Buffer == Console->ActiveBuffer)
     {
         SMALL_RECT UpdateRect;
-        ConioComputeUpdateRect(Buffer, &UpdateRect, WriteCoord, nNumChars);
+        ConioComputeUpdateRect(Buffer, &UpdateRect, WriteCoord, nCells);
         TermDrawRegion(Console, &UpdateRect);
     }
 
