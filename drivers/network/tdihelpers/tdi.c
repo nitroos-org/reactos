@@ -1043,6 +1043,93 @@ NTSTATUS TdiSend(
     return TdiCall(*Irp, DeviceObject, NULL, NULL);
 }
 
+/* The send of a connection's buffered data, which goes on after the call that started it: TdiBuildInternalDeviceControlIrp
+ * queues its request on the calling thread, and the exit of that thread cancels it (IoCancelThreadIo), so the data of a
+ * socket whose sending thread ends right after its last send was dropped. This request belongs to no thread.
+ *
+ * It has the stack locations of the transport's device and none for the caller: the completion routine goes into the
+ * transport's location (TdiBuildSend), and the I/O manager does not complete such a request further, so the routine
+ * frees it (TdiFreeUnownedSendIrp) and returns STATUS_MORE_PROCESSING_REQUIRED. The pages of Buffer are locked here and
+ * stay locked until that free, whichever thread or process is gone by then: the MDL does not depend on a thread context.
+ * The caller keeps Buffer and the transport's file object alive until the request completes. Any IRQL up to
+ * DISPATCH_LEVEL for the free */
+NTSTATUS TdiSendUnowned(
+    PIRP *Irp,
+    PFILE_OBJECT TransportObject,
+    USHORT Flags,
+    PCHAR Buffer,
+    UINT BufferLength,
+    PIO_COMPLETION_ROUTINE CompletionRoutine,
+    PVOID CompletionContext)
+{
+    PDEVICE_OBJECT DeviceObject;
+    PIRP NewIrp;
+    PMDL Mdl;
+
+    *Irp = NULL;
+
+    if (!TransportObject)
+        return STATUS_INVALID_PARAMETER;
+
+    DeviceObject = IoGetRelatedDeviceObject(TransportObject);
+    if (!DeviceObject)
+        return STATUS_INVALID_PARAMETER;
+
+    NewIrp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
+    if (!NewIrp)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Mdl = IoAllocateMdl(Buffer, BufferLength, FALSE, FALSE, NULL);
+    if (!Mdl)
+    {
+        IoFreeIrp(NewIrp);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    _SEH2_TRY
+    {
+        MmProbeAndLockPages(Mdl, KernelMode, IoReadAccess);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        IoFreeMdl(Mdl);
+        IoFreeIrp(NewIrp);
+        _SEH2_YIELD(return STATUS_INSUFFICIENT_RESOURCES);
+    }
+    _SEH2_END;
+
+    TdiBuildSend(NewIrp,
+                 DeviceObject,
+                 TransportObject,
+                 CompletionRoutine,
+                 CompletionContext,
+                 Mdl,
+                 Flags,
+                 BufferLength);
+
+    /* Set before the call: the completion can come inside it, and it finds the request where the caller keeps it */
+    *Irp = NewIrp;
+
+    return IoCallDriver(DeviceObject, NewIrp);
+}
+
+VOID TdiFreeUnownedSendIrp(
+    PIRP Irp)
+{
+    PMDL Mdl, NextMdl;
+
+    for (Mdl = Irp->MdlAddress; Mdl; Mdl = NextMdl)
+    {
+        NextMdl = Mdl->Next;
+        if (Mdl->MdlFlags & MDL_PAGES_LOCKED)
+            MmUnlockPages(Mdl);
+        IoFreeMdl(Mdl);
+    }
+    Irp->MdlAddress = NULL;
+
+    IoFreeIrp(Irp);
+}
+
 /* NonPaged: Buffer is in nonpaged pool, so its MDL needs no locking, and the transport takes its system
    address without mapping it (a locked page of paged pool is mapped a second time for every receive) */
 static NTSTATUS TdiReceiveInternal(
