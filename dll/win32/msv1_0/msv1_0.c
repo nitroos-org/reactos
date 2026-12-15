@@ -2708,8 +2708,10 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
         goto done;
     }
 
-    /* A logon with the password opens the user's data protection keys for the logon session */
-    if (LogonPwdData.PlainPwd != NULL && !LogonPwdData.IsNetwork && !LogonPwdData.IsS4U)
+    /* A logon with the password opens the user's data protection keys for the logon session. The special accounts
+       (NT AUTHORITY, NT SERVICE) are logged on without a check of the password: a password given for them proves
+       nothing, and taking it would put the keys of a shared account under a password its other logons do not give */
+    if (!SpecialAccount && LogonPwdData.PlainPwd != NULL && !LogonPwdData.IsNetwork && !LogonPwdData.IsS4U)
     {
         MsvpDpapiLogon(LogonId,
                        ((PLSA_TOKEN_INFORMATION_V1)*TokenInformation)->User.User.Sid,
