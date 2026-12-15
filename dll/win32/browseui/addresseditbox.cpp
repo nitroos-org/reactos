@@ -201,6 +201,17 @@ BOOL CAddressEditBox::ExecuteCommandLine()
     return TRUE;
 }
 
+static BOOL IsInternetUrlItem(PCIDLIST_ABSOLUTE pidl)
+{
+    CComPtr<IShellFolder> psf;
+    if (FAILED(SHBindToParent(pidl, IID_PPV_ARG(IShellFolder, &psf), NULL)))
+        return FALSE;
+    CComPtr<IPersist> pPersist;
+    CLSID clsid;
+    return SUCCEEDED(psf->QueryInterface(IID_PPV_ARG(IPersist, &pPersist))) &&
+           SUCCEEDED(pPersist->GetClassID(&clsid)) && IsEqualCLSID(clsid, CLSID_Internet);
+}
+
 HRESULT STDMETHODCALLTYPE CAddressEditBox::ParseNow(long paramC)
 {
     ULONG eaten, attributes;
@@ -305,6 +316,12 @@ HRESULT STDMETHODCALLTYPE CAddressEditBox::ParseNow(long paramC)
 parseabsolute:
     /* We couldn't parse a relative path, attempt to parse an absolute path */
     hr = psfDesktop->ParseDisplayName(topLevelWindow, NULL, address, &eaten, &m_pidlLastParsed, &attributes);
+    if (SUCCEEDED(hr) && m_pidlLastParsed && IsInternetUrlItem(m_pidlLastParsed))
+    {
+        /* A URL is an item of the Internet folder: it is not something to browse to, the text is run as a command */
+        m_pidlLastParsed.Free();
+        return E_INVALIDARG;
+    }
     return hr;
 }
 

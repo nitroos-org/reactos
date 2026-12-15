@@ -47,6 +47,7 @@ private:
     ASSOCF m_InitFlags;
     BYTE m_InitType;
     WCHAR m_szSource[MAX_PATH] = L"";
+    BOOL m_bSourceCut = FALSE;
     bool m_SkipBaseClass = false;
 
     bool EmulateWin2000() const { return false; }

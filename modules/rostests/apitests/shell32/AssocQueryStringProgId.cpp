@@ -91,6 +91,17 @@ START_TEST(AssocQueryStringProgId)
 
     TestQCD();
 
+    // a name longer than MAX_PATH is answered in full or not at all, never cut
+    {
+        WCHAR szLong[400], szOut[500] = L"";
+        DWORD cch = _countof(szOut);
+        for (int i = 0; i < 399; i++)
+            szLong[i] = L'q';
+        szLong[399] = 0;
+        HRESULT hr = AssocQueryStringW(0, K_ASSOCSTR_PROGID, szLong, NULL, szOut, &cch);
+        ok(FAILED(hr) || wcscmp(szOut, szLong) == 0, "Long name: hr=0x%lx, answer length %u\n", hr, (UINT)wcslen(szOut));
+    }
+
     SHDeleteKeyW(HKEY_CURRENT_USER, CLS PROTO);
     SHDeleteKeyW(HKEY_CURRENT_USER, CLS EXT);
     SHDeleteKeyW(HKEY_CURRENT_USER, CLS PROGID);

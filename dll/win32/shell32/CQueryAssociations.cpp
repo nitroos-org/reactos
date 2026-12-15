@@ -347,13 +347,15 @@ void CQueryAssociations::Reset()
     hkeySource = hkeyProgID = NULL;
     m_InitType = 0;
     m_szSource[0] = UNICODE_NULL;
+    m_bSourceCut = FALSE;
 }
 
 // The ProgID that answers for the name the object was initialised with: for an extension the one the user chose, else the
 // default value of the extension key; for a protocol or a ProgID the one the user chose, else the name itself (Windows 10)
 HRESULT CQueryAssociations::GetProgIdName(LPWSTR pszOut, UINT cchOut)
 {
-    if (!m_szSource[0] || m_InitType == 'A' || m_InitType == '{')
+    // a name that did not fit is never answered as a cut name
+    if (!m_szSource[0] || m_bSourceCut || m_InitType == 'A' || m_InitType == '{')
         return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
 
     if (m_InitType == '.')
@@ -498,7 +500,7 @@ HRESULT STDMETHODCALLTYPE CQueryAssociations::Init(
 
         if (!*pszAssoc)
             return E_INVALIDARG;
-        StringCchCopyW(m_szSource, _countof(m_szSource), pszAssoc);
+        m_bSourceCut = FAILED(StringCchCopyW(m_szSource, _countof(m_szSource), pszAssoc));
 
         if (m_InitType == '.')
         {

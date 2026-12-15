@@ -321,6 +321,17 @@ STDMETHODIMP CACListISF::Clone(IEnumString **ppOut)
     return E_NOTIMPL;
 }
 
+static BOOL IsInternetUrlItem(PCIDLIST_ABSOLUTE pidl)
+{
+    CComPtr<IShellFolder> psf;
+    if (FAILED(SHBindToParent(pidl, IID_PPV_ARG(IShellFolder, &psf), NULL)))
+        return FALSE;
+    CComPtr<IPersist> pPersist;
+    CLSID clsid;
+    return SUCCEEDED(psf->QueryInterface(IID_PPV_ARG(IPersist, &pPersist))) &&
+           SUCCEEDED(pPersist->GetClassID(&clsid)) && IsEqualCLSID(clsid, CLSID_Internet);
+}
+
 // *** IACList methods ***
 STDMETHODIMP CACListISF::Expand(LPCOLESTR pszExpand)
 {
@@ -366,6 +377,12 @@ STDMETHODIMP CACListISF::Expand(LPCOLESTR pszExpand)
     CComHeapPtr<ITEMIDLIST> pidl;
     m_szExpanded = pszExpand;
     HRESULT hr = SHParseDisplayName(m_szExpanded, NULL, &pidl, NULL, NULL);
+    if (SUCCEEDED(hr) && IsInternetUrlItem(pidl))
+    {
+        // A URL is not a folder to list: it keeps the answer it had before URLs parsed
+        pidl.Free();
+        hr = E_INVALIDARG;
+    }
     if (SUCCEEDED(hr))
     {
         hr = SetLocation(pidl.Detach());

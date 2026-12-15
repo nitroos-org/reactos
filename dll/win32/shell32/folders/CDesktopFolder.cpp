@@ -165,6 +165,46 @@ CDesktopFolder::ShellUrlParseDisplayName(
     return hr;
 }
 
+// Any URL that no other folder owns is an item of the Internet folder, whether or not a handler is registered for it
+STDMETHODIMP
+CDesktopFolder::InternetUrlParseDisplayName(
+    HWND hwndOwner,
+    LPBC pbc,
+    LPOLESTR lpszDisplayName,
+    DWORD *pchEaten,
+    PIDLIST_RELATIVE *ppidl,
+    DWORD *pdwAttributes)
+{
+    CComHeapPtr<ITEMIDLIST> pidlItem;
+    HRESULT hr = SHELL32_ParseInternetUrl(lpszDisplayName, &pidlItem);
+    if (FAILED(hr))
+        return hr;
+
+    CComHeapPtr<ITEMIDLIST> pidlFolder;
+    pidlFolder.Attach(_ILCreateIExplore());
+    if (!pidlFolder)
+        return E_OUTOFMEMORY;
+
+    PIDLIST_RELATIVE pidlResult = ILCombine(pidlFolder, pidlItem);
+    if (!pidlResult)
+        return E_OUTOFMEMORY;
+
+    if (pdwAttributes && *pdwAttributes)
+    {
+        PCUITEMID_CHILD apidl[1] = { pidlItem };
+        CComPtr<IShellFolder> psfInternet;
+        if (SUCCEEDED(SHELL32_CoCreateInitSF(pidlRoot, NULL, pidlFolder, &CLSID_Internet,
+                                             IID_PPV_ARG(IShellFolder, &psfInternet))))
+        {
+            psfInternet->GetAttributesOf(1, apidl, pdwAttributes);
+        }
+    }
+    if (pchEaten)
+        *pchEaten = (DWORD)wcslen(lpszDisplayName);
+    *ppidl = pidlResult;
+    return S_OK;
+}
+
 STDMETHODIMP
 CDesktopFolder::HttpUrlParseDisplayName(
     HWND hwndOwner,
@@ -368,8 +408,11 @@ HRESULT CDesktopFolder::_ParseDisplayNameByParent(
         return (*ppidl ? S_OK : E_OUTOFMEMORY);
     }
 
-    if (!UrlIsW(lpszDisplayName, URLIS_URL) || SHSkipJunctionBinding(pbc, NULL))
+    if (SHSkipJunctionBinding(pbc, NULL))
         return E_INVALIDARG;
+
+    if (!UrlIsW(lpszDisplayName, URLIS_URL))
+        return InternetUrlParseDisplayName(hwndOwner, pbc, lpszDisplayName, pchEaten, ppidl, pdwAttributes);
 
     // Now lpszDisplayName is a URL
     PARSEDURLW ParsedURL = { sizeof(ParsedURL) };
@@ -399,7 +442,7 @@ HRESULT CDesktopFolder::_ParseDisplayNameByParent(
         case URL_SCHEME_HTTPS: // "https:..."
         {
             if (!BindCtx_ContainsObject(pbc, STR_PARSE_PREFER_FOLDER_BROWSING))
-                return E_INVALIDARG;
+                return InternetUrlParseDisplayName(hwndOwner, pbc, lpszDisplayName, pchEaten, ppidl, pdwAttributes);
 
             return HttpUrlParseDisplayName(hwndOwner,
                                            pbc,
@@ -426,7 +469,7 @@ HRESULT CDesktopFolder::_ParseDisplayNameByParent(
         default:
         {
             TRACE("Scheme: %u\n", ParsedURL.nScheme);
-            break;
+            return InternetUrlParseDisplayName(hwndOwner, pbc, lpszDisplayName, pchEaten, ppidl, pdwAttributes);
         }
     }
 

@@ -2532,6 +2532,22 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
         FIXME("flags ignored: 0x%08x\n", sei_tmp.fMask & unsupportedFlags);
     }
 
+    /* An item list that is a URL (an item of the Internet folder) is executed as the URL string: the same
+     * protocol lookup, so the string and the item list cannot differ. */
+    if ((sei_tmp.fMask & SEE_MASK_IDLIST) && sei_tmp.lpIDList)
+    {
+        CHeapPtr<WCHAR, CLocalAllocator> pszUrl;
+        if (pszUrl.Allocate(INTERNETURL_MAX_CCH + 1) &&
+            SHELL32_GetInternetUrlFromPidl((LPCITEMIDLIST)sei_tmp.lpIDList, pszUrl, INTERNETURL_MAX_CCH + 1))
+        {
+            wszApplicationName.Attach(pszUrl.Detach());
+            sei_tmp.lpFile = wszApplicationName;
+            sei_tmp.lpIDList = NULL;
+            sei_tmp.fMask &= ~SEE_MASK_INVOKEIDLIST;
+            appKnownSingular = FALSE;
+        }
+    }
+
     /* process the IDList */
     if ((sei_tmp.fMask & SEE_MASK_INVOKEIDLIST) == SEE_MASK_IDLIST)
     {
