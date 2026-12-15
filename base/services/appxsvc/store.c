@@ -16,6 +16,7 @@
 #include <sddl.h>
 #include <winerror.h>
 #include <stdio.h>
+#include <string.h>
 #include "appxcore.h"
 
 /* SYSTEM everything, administrators read; users read on the two keys applications look at */
@@ -52,12 +53,33 @@ static DWORD build_path(const WCHAR *root, const WCHAR *sub, WCHAR *out, DWORD c
     return ERROR_SUCCESS;
 }
 
-/* creates (or opens) the key and sets its DACL, protected */
+/* The keys above the store's own (SOFTWARE\ReactOS\Nitro, that other parts of the system use as well) are made, when missing,
+ * with the security they inherit, as any other program would make them: RegCreateKeyEx gives every key it creates on the way the
+ * descriptor it is passed, so the store's own descriptor is given only to the last key, made here when its parent is there. */
+static DWORD make_parent(const WCHAR *path)
+{
+    WCHAR parent[512];
+    const WCHAR *last = wcsrchr(path, L'\\');
+    DWORD disposition, error;
+    HKEY key;
+
+    if (!last) return ERROR_SUCCESS;
+    if ((size_t)(last - path) >= _countof(parent)) return ERROR_FILENAME_EXCED_RANGE;
+    memcpy(parent, path, (last - path) * sizeof(WCHAR));
+    parent[last - path] = 0;
+    error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, parent, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_QUERY_VALUE, NULL, &key, &disposition);
+    if (error == ERROR_SUCCESS) RegCloseKey(key);
+    return error;
+}
+
+/* creates (or opens) the key and sets its DACL, protected; the keys above it keep (or get) the security they inherit */
 static DWORD make_key(const WCHAR *path, const WCHAR *sddl, HKEY *key, BOOL *created)
 {
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
     DWORD disposition, error;
 
+    error = make_parent(path);
+    if (error) return error;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL))
         return GetLastError();
     error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS | WRITE_DAC, &sa, key,
