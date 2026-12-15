@@ -952,6 +952,7 @@
 @ stdcall -stub -version=0x600+ RtlGetFileMUIPath(long long ptr ptr long long ptr)
 @ stdcall RtlGetFrame()
 @ stdcall RtlGetFullPathName_U(wstr long ptr ptr)
+@ stdcall RtlGetFullPathName_UEx(ptr long ptr ptr ptr)
 @ stdcall RtlGetFullPathName_UstrEx(ptr ptr ptr ptr ptr ptr ptr ptr)
 @ stdcall -arch=x86_64 RtlGetFunctionTableListHead()
 @ stdcall -arch=x86_64 RtlGrowFunctionTable(ptr long)
