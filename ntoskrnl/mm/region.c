@@ -139,6 +139,9 @@ MmAlterRegion(PMMSUPPORT AddressSpace, PVOID BaseAddress,
             RemainingLength = Length - NewRegion->Length;
         else
             RemainingLength = 0;
+
+        /* The new region starts at StartAddress: the next one follows it there */
+        CurrentBaseAddress = (char*)StartAddress + NewRegion->Length;
     }
     else
     {
@@ -148,6 +151,9 @@ MmAlterRegion(PMMSUPPORT AddressSpace, PVOID BaseAddress,
             RemainingLength = ((ULONG_PTR)StartAddress + Length) - ((ULONG_PTR)InitialBaseAddress + NewRegion->Length);
         else
             RemainingLength = 0;
+
+        /* The region was not cut: it starts at InitialBaseAddress, and the next one follows its end */
+        CurrentBaseAddress = (char*)InitialBaseAddress + NewRegion->Length;
     }
 
     /*
@@ -157,7 +163,6 @@ MmAlterRegion(PMMSUPPORT AddressSpace, PVOID BaseAddress,
     CurrentEntry = NewRegion->RegionListEntry.Flink;
     CurrentRegion = CONTAINING_RECORD(CurrentEntry, MM_REGION,
                                       RegionListEntry);
-    CurrentBaseAddress = (char*)StartAddress + NewRegion->Length;
     while (RemainingLength > 0 && CurrentRegion->Length <= RemainingLength &&
             CurrentEntry != RegionListHead)
     {

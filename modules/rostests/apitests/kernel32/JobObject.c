@@ -1586,6 +1586,948 @@ test_GroupAndCpuRate(void)
     CloseHandle(hJob);
 }
 
+/*
+ * Memory limits. The rows below drive a child process that commits and returns memory on command, the same
+ * way on Windows 10 (build 19045), where the expected values were measured. The child reads one line per
+ * command from its standard input and answers with one line.
+ */
+#define MB_ ((SIZE_T)1024 * 1024)
+/* The longest a child may take to answer (all answers take milliseconds, the slowest rows a second). After the first
+   child that does not answer no other child is started and the other live children get only a short time, so a hang
+   costs 60 s once plus a few seconds for each child that is still alive */
+#define MEMCHILD_ANSWER_TIMEOUT 60000
+#define MEMCHILD_ANSWER_TIMEOUT_AFTER_HANG 5000
+static BOOL g_MemChildHung;
+
+typedef struct _MEMCHILD
+{
+    HANDLE Process;
+    HANDLE Thread;
+    HANDLE In;
+    HANDLE Out;
+} MEMCHILD;
+
+/* The number of regions VirtualQuery finds in the user address space: a view that leaked shows up in it */
+static
+ULONG
+CountRegions(void)
+{
+    SYSTEM_INFO Si;
+    MEMORY_BASIC_INFORMATION Mbi;
+    PUCHAR Address;
+    ULONG Count = 0;
+
+    GetSystemInfo(&Si);
+    for (Address = Si.lpMinimumApplicationAddress;
+         Address < (PUCHAR)Si.lpMaximumApplicationAddress;
+         Address += Mbi.RegionSize)
+    {
+        if (!VirtualQuery(Address, &Mbi, sizeof(Mbi)))
+            break;
+        Count++;
+    }
+    return Count;
+}
+
+static
+int
+MemChildMain(void)
+{
+    HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    PVOID Last = NULL, Resv = NULL;
+    SIZE_T LastSize = 0, ResvSize = 0;
+    char Line[320], Reply[128];
+    DWORD Read, Written, Length;
+
+    for (;;)
+    {
+        Length = 0;
+        do
+        {
+            if (!ReadFile(hIn, Line + Length, 1, &Read, NULL) || Read == 0)
+                return 1;
+        } while (Line[Length++] != '\n' && Length < sizeof(Line) - 1);
+        Line[Length - 1] = 0;
+
+        Reply[0] = 0;
+        if (!strncmp(Line, "alloc ", 6))
+        {
+            SIZE_T Size = strtoul(Line + 6, NULL, 10) * MB_;
+            PVOID Base = VirtualAlloc(NULL, Size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+
+            if (Base != NULL)
+            {
+                Last = Base;
+                LastSize = Size;
+                strcpy(Reply, "ok\n");
+            }
+            else
+            {
+                StringCchPrintfA(Reply, sizeof(Reply), "FAIL %lu\n", GetLastError());
+            }
+        }
+        else if (!strncmp(Line, "decommit ", 9))
+        {
+            SIZE_T Size = strtoul(Line + 9, NULL, 10) * MB_;
+
+            if (Last != NULL && Size <= LastSize && VirtualFree(Last, Size, MEM_DECOMMIT))
+                strcpy(Reply, "ok\n");
+            else
+                StringCchPrintfA(Reply, sizeof(Reply), "FAIL %lu\n", GetLastError());
+        }
+        else if (!strncmp(Line, "fill ", 5))
+        {
+            /* Commit in steps of N MB until a call fails; answer how many worked and the error */
+            SIZE_T Size, Cap = 512;
+            ULONG Count = 0, Error = 0;
+            unsigned long StepMb = 0, CapMb = 512;
+
+            /* "fill STEP [CAP]": CAP is the total in MB at which the loop stops without an error, so that an
+               enforcement that no longer works cannot commit all the memory of the guest (default 512 MB) */
+            sscanf(Line + 5, "%lu %lu", &StepMb, &CapMb);
+            Size = StepMb * MB_;
+            Cap = CapMb;
+            for (;;)
+            {
+                PVOID Base = VirtualAlloc(NULL, Size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+
+                if (Base == NULL)
+                {
+                    Error = GetLastError();
+                    break;
+                }
+                Count++;
+                if (Count * Size >= Cap * MB_)
+                    break;
+            }
+            StringCchPrintfA(Reply, sizeof(Reply), "n %lu %lu\n", Count, Error);
+        }
+        else if (!strncmp(Line, "resv ", 5))
+        {
+            /* Reserve N MB, to be committed by commitloop */
+            Resv = VirtualAlloc(NULL, strtoul(Line + 5, NULL, 10) * MB_, MEM_RESERVE, PAGE_READWRITE);
+            ResvSize = strtoul(Line + 5, NULL, 10) * MB_;
+            if (Resv != NULL)
+                strcpy(Reply, "ok\n");
+            else
+                StringCchPrintfA(Reply, sizeof(Reply), "FAIL %lu\n", GetLastError());
+        }
+        else if (!strncmp(Line, "commitloop ", 11))
+        {
+            SIZE_T Step, Done = 0, Cap;
+            ULONG Count = 0, Error = 0;
+            unsigned long StepMb = 0, CapMb = 512;
+
+            /* "commitloop STEP [CAP]": stops without an error once CAP MB (default 512) are committed */
+            sscanf(Line + 11, "%lu %lu", &StepMb, &CapMb);
+            Step = StepMb * MB_;
+            Cap = CapMb * MB_;
+            while (Resv != NULL && Done + Step <= ResvSize && Done < Cap)
+            {
+                if (VirtualAlloc((PUCHAR)Resv + Done, Step, MEM_COMMIT, PAGE_READWRITE) == NULL)
+                {
+                    Error = GetLastError();
+                    break;
+                }
+                Done += Step;
+                Count++;
+            }
+            StringCchPrintfA(Reply, sizeof(Reply), "n %lu %lu\n", Count, Error);
+        }
+        else if (!strncmp(Line, "mapcopy ", 8))
+        {
+            /* Map a copy-on-write view of a file N times, unmapping each success; answer the successes, the
+               refusals, the last error and the handles and regions of the address space before and after */
+            char Path[MAX_PATH];
+            unsigned long Mb, Rounds, i, Ok = 0, Failed = 0, LastError = 0;
+            DWORD HandlesBefore = 0, HandlesAfter = 0;
+            ULONG RegionsBefore, RegionsAfter;
+            HANDLE hFile, hMap;
+
+            if (sscanf(Line + 8, "%259s %lu %lu", Path, &Mb, &Rounds) != 3)
+            {
+                strcpy(Reply, "FAIL args\n");
+            }
+            else
+            {
+                hFile = CreateFileA(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+                hMap = (hFile == INVALID_HANDLE_VALUE) ? NULL : CreateFileMappingW(hFile, NULL, PAGE_WRITECOPY, 0, 0, NULL);
+                if (hMap == NULL)
+                {
+                    StringCchPrintfA(Reply, sizeof(Reply), "FAIL %lu\n", GetLastError());
+                }
+                else
+                {
+                    RegionsBefore = CountRegions();
+                    GetProcessHandleCount(GetCurrentProcess(), &HandlesBefore);
+                    for (i = 0; i < Rounds; i++)
+                    {
+                        PVOID View = MapViewOfFile(hMap, FILE_MAP_COPY, 0, 0, 0);
+
+                        if (View != NULL)
+                        {
+                            Ok++;
+                            UnmapViewOfFile(View);
+                        }
+                        else
+                        {
+                            Failed++;
+                            LastError = GetLastError();
+                        }
+                    }
+                    RegionsAfter = CountRegions();
+                    GetProcessHandleCount(GetCurrentProcess(), &HandlesAfter);
+                    StringCchPrintfA(Reply, sizeof(Reply), "n %lu %lu %lu %lu %lu %lu %lu\n", Ok, Failed, LastError,
+                                     HandlesBefore, HandlesAfter, RegionsBefore, RegionsAfter);
+                }
+            }
+        }
+        else if (!strcmp(Line, "exit"))
+        {
+            return 0;
+        }
+        else
+        {
+            strcpy(Reply, "unknown\n");
+        }
+
+        if (!WriteFile(hOut, Reply, (DWORD)strlen(Reply), &Written, NULL))
+            return 2;
+    }
+}
+
+static
+BOOL
+MemChildCreate(
+    _Out_ MEMCHILD *Child,
+    _In_opt_ HANDLE hJob)
+{
+    WCHAR Self[MAX_PATH];
+    WCHAR CmdLine[MAX_PATH + 32];
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, TRUE };
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    HANDLE InRead, InWrite, OutRead, OutWrite;
+    DWORD Length;
+
+    ZeroMemory(Child, sizeof(*Child));
+    if (g_MemChildHung)
+        return FALSE;
+    Length = GetModuleFileNameW(NULL, Self, ARRAYSIZE(Self));
+    if (Length == 0 || Length >= ARRAYSIZE(Self))
+        return FALSE;
+    if (!CreatePipe(&InRead, &InWrite, &Sa, 0))
+        return FALSE;
+    if (!CreatePipe(&OutRead, &OutWrite, &Sa, 0))
+        return FALSE;
+    SetHandleInformation(InWrite, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(OutRead, HANDLE_FLAG_INHERIT, 0);
+
+    StringCchPrintfW(CmdLine, ARRAYSIZE(CmdLine), L"\"%s\" JobObject memchild", Self);
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = InRead;
+    si.hStdOutput = OutWrite;
+    si.hStdError = OutWrite;
+    if (!CreateProcessW(Self, CmdLine, NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &si, &pi))
+        return FALSE;
+    CloseHandle(InRead);
+    CloseHandle(OutWrite);
+
+    Child->Process = pi.hProcess;
+    Child->Thread = pi.hThread;
+    Child->In = InWrite;
+    Child->Out = OutRead;
+    if (hJob != NULL && !AssignProcessToJobObject(hJob, Child->Process))
+    {
+        ok(FALSE, "AssignProcessToJobObject failed with %lu\n", GetLastError());
+        return FALSE;
+    }
+
+    ResumeThread(Child->Thread);
+    return TRUE;
+}
+
+static
+BOOL
+MemChildCmd(
+    _In_ MEMCHILD *Child,
+    _In_ const char *Cmd,
+    _Out_ char *Reply,
+    _In_ DWORD Size)
+{
+    char Buffer[128];
+    DWORD Done, Length = 0, Avail, Start;
+
+    Reply[0] = 0;
+    StringCchPrintfA(Buffer, sizeof(Buffer), "%s\n", Cmd);
+    if (!WriteFile(Child->In, Buffer, (DWORD)strlen(Buffer), &Done, NULL))
+        return FALSE;
+    Start = GetTickCount();
+    do
+    {
+        /* Wait for the answer in bounded time: a child that hangs must not hang the suite */
+        for (;;)
+        {
+            Avail = 0;
+            if (!PeekNamedPipe(Child->Out, NULL, 0, NULL, &Avail, NULL))
+                return FALSE;
+            if (Avail != 0)
+                break;
+            if (WaitForSingleObject(Child->Process, 10) == WAIT_OBJECT_0)
+            {
+                /* It ended: only what is still in the pipe can be read */
+                if (!PeekNamedPipe(Child->Out, NULL, 0, NULL, &Avail, NULL) || Avail == 0)
+                    return FALSE;
+                break;
+            }
+            if (GetTickCount() - Start > (g_MemChildHung ? MEMCHILD_ANSWER_TIMEOUT_AFTER_HANG : MEMCHILD_ANSWER_TIMEOUT))
+            {
+                ok(FALSE, "the child did not answer %s in time, terminated\n", Cmd);
+                TerminateProcess(Child->Process, 1);
+                g_MemChildHung = TRUE;
+                return FALSE;
+            }
+        }
+        if (!ReadFile(Child->Out, Reply + Length, 1, &Done, NULL) || Done == 0)
+            return FALSE;
+    } while (Reply[Length++] != '\n' && Length < Size - 1);
+    Reply[Length] = 0;
+    return TRUE;
+}
+
+static
+void
+MemChildEnd(
+    _Inout_ MEMCHILD *Child)
+{
+    if (Child->Process == NULL)
+        return;
+    TerminateProcess(Child->Process, 0);
+    WaitForSingleObject(Child->Process, 10000);
+    CloseHandle(Child->Thread);
+    CloseHandle(Child->Process);
+    CloseHandle(Child->In);
+    CloseHandle(Child->Out);
+    Child->Process = NULL;
+}
+
+static
+void
+MemChildOk(
+    _In_ MEMCHILD *Child,
+    _In_ const char *Cmd,
+    _In_ ULONG Line)
+{
+    char Reply[128];
+
+    ok(MemChildCmd(Child, Cmd, Reply, sizeof(Reply)), "line %lu: no answer to %s\n", Line, Cmd);
+    ok(!strncmp(Reply, "ok", 2), "line %lu: %s answered %s", Line, Cmd, Reply);
+}
+
+static
+void
+GetMemoryPeaks(
+    _In_ HANDLE hJob,
+    _Out_ SIZE_T *PeakProcess,
+    _Out_ SIZE_T *PeakJob,
+    _In_ ULONG Line)
+{
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION Eli;
+
+    ZeroMemory(&Eli, sizeof(Eli));
+    ok(QueryInformationJobObject(hJob, JobObjectExtendedLimitInformation, &Eli, sizeof(Eli), NULL),
+       "line %lu: QueryInformationJobObject failed with %lu\n", Line, GetLastError());
+    *PeakProcess = Eli.PeakProcessMemoryUsed;
+    *PeakJob = Eli.PeakJobMemoryUsed;
+}
+
+/* The peaks of a process of a job, in MB, with the slack an empty process of this system carries (10 MB on i386) */
+#define CHECK_PEAKS(hJob, Min, Max)                                                         \
+    do {                                                                                    \
+        SIZE_T PeakProcess_, PeakJob_;                                                      \
+        GetMemoryPeaks(hJob, &PeakProcess_, &PeakJob_, __LINE__);                           \
+        ok(PeakProcess_ >= (Min) * MB_ && PeakProcess_ < ((Min) + (Max)) * MB_,             \
+           "line %d: PeakProcessMemoryUsed %Iu KB\n", __LINE__, PeakProcess_ / 1024);       \
+        ok(PeakJob_ >= (Min) * MB_ && PeakJob_ < ((Min) + (Max)) * MB_,                     \
+           "line %d: PeakJobMemoryUsed %Iu KB\n", __LINE__, PeakJob_ / 1024);               \
+    } while (0)
+
+/*
+ * The commit of a process is counted in its job whether or not a limit is set, and what it returns is
+ * taken out again. Measured on Windows 10 (build 19045): the peaks follow the process, including what it
+ * committed before it joined the job, and the jobs of a chain all have them.
+ */
+static
+void
+test_JobMemoryCounters(void)
+{
+    MEMCHILD Child, Second;
+    HANDLE hJob, hOuter, hInner;
+    char Reply[128];
+    int i;
+
+    /* Commit in the job, return a part and commit again: the peak does not add up */
+    hJob = CreateJobObjectW(NULL, NULL);
+    ok(hJob != NULL, "CreateJobObject failed with %lu\n", GetLastError());
+    if (hJob == NULL)
+        return;
+    if (!MemChildCreate(&Child, hJob))
+    {
+        skip("Cannot start the child, error %lu\n", GetLastError());
+        CloseHandle(hJob);
+        return;
+    }
+    MemChildOk(&Child, "alloc 100", __LINE__);
+    CHECK_PEAKS(hJob, 100, 16);
+    MemChildOk(&Child, "decommit 60", __LINE__);
+    MemChildOk(&Child, "alloc 30", __LINE__);
+    CHECK_PEAKS(hJob, 100, 16);
+    MemChildEnd(&Child);
+    CloseHandle(hJob);
+
+    /* Memory committed before the process joins the job counts at once */
+    hJob = CreateJobObjectW(NULL, NULL);
+    if (hJob != NULL && MemChildCreate(&Second, NULL))
+    {
+        MemChildOk(&Second, "alloc 50", __LINE__);
+        ok(AssignProcessToJobObject(hJob, Second.Process), "AssignProcessToJobObject failed with %lu\n", GetLastError());
+        CHECK_PEAKS(hJob, 50, 16);
+        MemChildEnd(&Second);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* A process of nested jobs is counted in both */
+    hOuter = CreateJobObjectW(NULL, NULL);
+    hInner = CreateJobObjectW(NULL, NULL);
+    if (hOuter != NULL && hInner != NULL && MemChildCreate(&Child, hOuter))
+    {
+        ok(AssignProcessToJobObject(hInner, Child.Process), "nested assign failed with %lu\n", GetLastError());
+        MemChildOk(&Child, "alloc 40", __LINE__);
+        CHECK_PEAKS(hOuter, 40, 16);
+        CHECK_PEAKS(hInner, 40, 16);
+        MemChildEnd(&Child);
+    }
+    if (hOuter != NULL)
+        CloseHandle(hOuter);
+    if (hInner != NULL)
+        CloseHandle(hInner);
+
+    /* Balance: a process that commits and ends inside a job returns all of it. A checked kernel asserts when
+       a job is deleted with a count left (PspDeleteJob). */
+    for (i = 0; i < 100; i++)
+    {
+        hJob = CreateJobObjectW(NULL, NULL);
+        if (hJob == NULL || !MemChildCreate(&Child, hJob))
+        {
+            ok(FALSE, "round %d: cannot create the job or the child, error %lu\n", i, GetLastError());
+            if (hJob != NULL)
+                CloseHandle(hJob);
+            break;
+        }
+        ok(MemChildCmd(&Child, "alloc 8", Reply, sizeof(Reply)) && !strncmp(Reply, "ok", 2),
+           "round %d: alloc answered %s", i, Reply);
+        MemChildEnd(&Child);
+        CloseHandle(hJob);
+    }
+}
+
+/* The answer of a command that reports "n <count> <error>" */
+static
+BOOL
+MemChildCount(
+    _In_ MEMCHILD *Child,
+    _In_ const char *Cmd,
+    _Out_ ULONG *Count,
+    _Out_ ULONG *Error,
+    _In_ ULONG Line)
+{
+    char Reply[128];
+
+    *Count = 0;
+    *Error = 0xdeadbeef;
+    if (!MemChildCmd(Child, Cmd, Reply, sizeof(Reply)) || sscanf(Reply, "n %lu %lu", Count, Error) != 2)
+    {
+        ok(FALSE, "line %lu: %s answered %s", Line, Cmd, Reply);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static
+HANDLE
+CreateJobWithLimit(
+    _In_ ULONG Flags,
+    _In_ SIZE_T ProcessLimit,
+    _In_ SIZE_T JobLimit)
+{
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION Eli;
+    HANDLE hJob = CreateJobObjectW(NULL, NULL);
+
+    ok(hJob != NULL, "CreateJobObject failed with %lu\n", GetLastError());
+    if (hJob == NULL)
+        return NULL;
+    ZeroMemory(&Eli, sizeof(Eli));
+    Eli.BasicLimitInformation.LimitFlags = Flags;
+    Eli.ProcessMemoryLimit = ProcessLimit;
+    Eli.JobMemoryLimit = JobLimit;
+    ok(SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &Eli, sizeof(Eli)),
+       "SetInformationJobObject failed with %lu\n", GetLastError());
+    return hJob;
+}
+
+/*
+ * JOB_OBJECT_LIMIT_PROCESS_MEMORY. Windows 10 (build 19045) fails a commit that takes the process above its
+ * limit with ERROR_COMMITMENT_LIMIT (1455, STATUS_COMMITMENT_LIMIT), counts what the process committed before it
+ * joined, and lets the next commit succeed after memory was returned. The refused charge is not in the process peak.
+ */
+static
+void
+test_JobProcessMemoryLimit(void)
+{
+    MEMCHILD Child;
+    HANDLE hJob;
+    ULONG Count, Error;
+    char Reply[128], Cmd[320], Path[MAX_PATH], Temp[MAX_PATH];
+    HANDLE hFile;
+    SIZE_T PeakProcess, PeakJob;
+
+    /* R1: 64 MB steps against 256 MB; the process has a little more than nothing already */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 256 * MB_, 0);
+    if (hJob != NULL && MemChildCreate(&Child, hJob))
+    {
+        if (MemChildCount(&Child, "fill 64 320", &Count, &Error, __LINE__))
+        {
+            ok(Count >= 2 && Count <= 3, "%lu steps of 64 MB succeeded\n", Count);
+            ok(Error == ERROR_COMMITMENT_LIMIT, "error %lu\n", Error);
+        }
+        GetMemoryPeaks(hJob, &PeakProcess, &PeakJob, __LINE__);
+        ok(PeakProcess <= 256 * MB_, "PeakProcessMemoryUsed %Iu KB\n", PeakProcess / 1024);
+        MemChildEnd(&Child);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* R1b: the same for a reservation committed in 1 MB steps */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 256 * MB_, 0);
+    if (hJob != NULL && MemChildCreate(&Child, hJob))
+    {
+        MemChildOk(&Child, "resv 1024", __LINE__);
+        if (MemChildCount(&Child, "commitloop 1 320", &Count, &Error, __LINE__))
+        {
+            ok(Count >= 200 && Count <= 255, "%lu steps of 1 MB succeeded\n", Count);
+            ok(Error == ERROR_COMMITMENT_LIMIT, "error %lu\n", Error);
+        }
+        MemChildEnd(&Child);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* R3: a limit set after the process committed 200 MB applies to the next commit, 128 MB is below what it has */
+    hJob = CreateJobObjectW(NULL, NULL);
+    if (hJob != NULL && MemChildCreate(&Child, hJob))
+    {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION Eli;
+
+        MemChildOk(&Child, "alloc 200", __LINE__);
+        ZeroMemory(&Eli, sizeof(Eli));
+        Eli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        Eli.ProcessMemoryLimit = 128 * MB_;
+        ok(SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &Eli, sizeof(Eli)),
+           "lowering the limit under the usage failed with %lu\n", GetLastError());
+        ok(MemChildCmd(&Child, "alloc 1", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+           "alloc 1 over the limit answered %s", Reply);
+
+        /* R4: what is returned can be committed again */
+        MemChildOk(&Child, "decommit 100", __LINE__);
+        MemChildOk(&Child, "alloc 1", __LINE__);
+        MemChildEnd(&Child);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* Refused views: a copy-on-write view of a file is charged in full when it is mapped. At the limit 1000 maps
+       are refused and leave no handle and no region behind (R1d) */
+    GetTempPathA(sizeof(Temp), Temp);
+    GetTempFileNameA(Temp, "jm", 0, Path);
+    hFile = CreateFileA(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    ok(hFile != INVALID_HANDLE_VALUE, "cannot create %s: %lu\n", Path, GetLastError());
+    if (hFile != INVALID_HANDLE_VALUE)
+    {
+        LARGE_INTEGER Size;
+        ULONG Ok, Failed, LastError, HandlesBefore, HandlesAfter, RegionsBefore, RegionsAfter;
+
+        Size.QuadPart = 100 * MB_;
+        ok(SetFilePointerEx(hFile, Size, NULL, FILE_BEGIN) && SetEndOfFile(hFile),
+           "cannot extend %s: %lu\n", Path, GetLastError());
+        CloseHandle(hFile);
+
+        hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 256 * MB_, 0);
+        if (hJob != NULL && MemChildCreate(&Child, hJob))
+        {
+            /* 192 MB and a little: another 100 MB is over the limit */
+            MemChildCount(&Child, "fill 64 320", &Count, &Error, __LINE__);
+            StringCchPrintfA(Cmd, sizeof(Cmd), "mapcopy %s 100 1000", Path);
+            if (MemChildCmd(&Child, Cmd, Reply, sizeof(Reply)) &&
+                sscanf(Reply, "n %lu %lu %lu %lu %lu %lu %lu", &Ok, &Failed, &LastError, &HandlesBefore,
+                       &HandlesAfter, &RegionsBefore, &RegionsAfter) == 7)
+            {
+                ok(Ok == 0 && Failed == 1000, "%lu maps worked, %lu were refused\n", Ok, Failed);
+                ok(LastError == ERROR_COMMITMENT_LIMIT, "error %lu\n", LastError);
+                ok(HandlesBefore == HandlesAfter, "handles %lu -> %lu\n", HandlesBefore, HandlesAfter);
+                ok(RegionsBefore == RegionsAfter, "regions %lu -> %lu\n", RegionsBefore, RegionsAfter);
+            }
+            else
+            {
+                ok(FALSE, "mapcopy answered %s", Reply);
+            }
+            MemChildEnd(&Child);
+        }
+        if (hJob != NULL)
+            CloseHandle(hJob);
+        DeleteFileA(Path);
+    }
+
+    /* A process in no job is not limited by any of this */
+    if (MemChildCreate(&Child, NULL))
+    {
+        MemChildOk(&Child, "alloc 300", __LINE__);
+        MemChildEnd(&Child);
+    }
+}
+
+/*
+ * JOB_OBJECT_LIMIT_JOB_MEMORY and nested jobs. Windows 10 (build 19045): the commit that takes the sum of the
+ * processes of a job above the limit fails with ERROR_COMMITMENT_LIMIT; a job limit above a nested job counts the
+ * processes of the nested job too; joining a job over its limit succeeds and the next commit fails; the peak of
+ * a job holds the commit it refused, the peak of its processes does not.
+ */
+static
+void
+test_JobMemoryLimit(void)
+{
+    MEMCHILD First, Second;
+    HANDLE hJob, hOuter, hInner;
+    char Reply[128];
+    SIZE_T PeakProcess, PeakJob, PeakProcess2, PeakJob2;
+
+    /* R5: 256 MB for the job, 160 MB in the first process: a commit of 160 MB in the second, a small one, fails */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_JOB_MEMORY, 0, 256 * MB_);
+    if (hJob != NULL && MemChildCreate(&First, hJob))
+    {
+        if (MemChildCreate(&Second, hJob))
+        {
+            SIZE_T PeakProcessBefore, PeakJobBefore;
+
+            MemChildOk(&First, "alloc 160", __LINE__);
+            MemChildOk(&Second, "alloc 1", __LINE__);
+            GetMemoryPeaks(hJob, &PeakProcessBefore, &PeakJobBefore, __LINE__);
+            ok(MemChildCmd(&Second, "alloc 160", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "the second commit answered %s", Reply);
+
+            /* The refused commit is in both peaks: the job's, and the process peak the job reports (the second
+               process would have had 1 MB and the 160 MB more, a little over the first). The same refusal again,
+               and a smaller one, change nothing; a larger one raises them (Windows 10, build 19045) */
+            GetMemoryPeaks(hJob, &PeakProcess, &PeakJob, __LINE__);
+            ok(PeakProcess > PeakProcessBefore && PeakProcess < PeakProcessBefore + 16 * MB_,
+               "PeakProcessMemoryUsed %Iu KB, was %Iu KB\n", PeakProcess / 1024, PeakProcessBefore / 1024);
+            ok(PeakJob >= PeakJobBefore + 159 * MB_ && PeakJob < PeakJobBefore + 161 * MB_,
+               "PeakJobMemoryUsed %Iu KB, was %Iu KB\n", PeakJob / 1024, PeakJobBefore / 1024);
+            ok(MemChildCmd(&Second, "alloc 160", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "the same commit again answered %s", Reply);
+            GetMemoryPeaks(hJob, &PeakProcess2, &PeakJob2, __LINE__);
+            ok(PeakProcess2 == PeakProcess && PeakJob2 == PeakJob, "peaks moved by the same refusal again\n");
+            ok(MemChildCmd(&Second, "alloc 200", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "a larger commit answered %s", Reply);
+            GetMemoryPeaks(hJob, &PeakProcess2, &PeakJob2, __LINE__);
+            ok(PeakProcess2 >= PeakProcess + 39 * MB_ && PeakJob2 >= PeakJob + 39 * MB_,
+               "peaks %Iu, %Iu KB after the larger refusal, were %Iu, %Iu KB\n",
+               PeakProcess2 / 1024, PeakJob2 / 1024, PeakProcess / 1024, PeakJob / 1024);
+            PeakProcess = PeakProcess2;
+            PeakJob = PeakJob2;
+            ok(MemChildCmd(&Second, "alloc 100", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "a smaller commit answered %s", Reply);
+            GetMemoryPeaks(hJob, &PeakProcess2, &PeakJob2, __LINE__);
+            ok(PeakProcess2 == PeakProcess && PeakJob2 == PeakJob, "peaks moved by a smaller refusal\n");
+
+            /* what the first process gives back, the second can take */
+            MemChildOk(&First, "decommit 160", __LINE__);
+            MemChildOk(&Second, "alloc 160", __LINE__);
+            MemChildEnd(&Second);
+        }
+        MemChildEnd(&First);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* Balance in a build without the assertion: processes that end return what they committed. 20 processes of
+       200 MB one after the other in a job limited to 256 MB; a count left behind would refuse the second one */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_JOB_MEMORY, 0, 256 * MB_);
+    if (hJob != NULL)
+    {
+        int Round;
+
+        for (Round = 0; Round < 20; Round++)
+        {
+            if (!MemChildCreate(&First, hJob))
+            {
+                ok(FALSE, "round %d: cannot create the child, error %lu\n", Round, GetLastError());
+                break;
+            }
+            ok(MemChildCmd(&First, "alloc 200", Reply, sizeof(Reply)) && !strncmp(Reply, "ok", 2),
+               "round %d: 200 MB in a job whose earlier processes ended answered %s", Round, Reply);
+            MemChildEnd(&First);
+        }
+        CloseHandle(hJob);
+    }
+
+    /* R6: 400 MB for the outer job, 256 MB per process in the job nested in it; two processes of the inner job with
+       200 MB each: the second fails against the outer job, and the inner job's own limit is never the one hit */
+    hOuter = CreateJobWithLimit(JOB_OBJECT_LIMIT_JOB_MEMORY, 0, 400 * MB_);
+    hInner = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 256 * MB_, 0);
+    if (hOuter != NULL && hInner != NULL && MemChildCreate(&First, hOuter))
+    {
+        ok(AssignProcessToJobObject(hInner, First.Process), "nested assign failed with %lu\n", GetLastError());
+        if (MemChildCreate(&Second, hOuter))
+        {
+            ok(AssignProcessToJobObject(hInner, Second.Process), "nested assign failed with %lu\n", GetLastError());
+            MemChildOk(&First, "alloc 200", __LINE__);
+            ok(MemChildCmd(&Second, "alloc 200", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "the second commit answered %s", Reply);
+
+            /* the process limit of the inner job applies to each process alone */
+            ok(MemChildCmd(&First, "alloc 100", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "a commit past the process limit of the inner job answered %s", Reply);
+            GetMemoryPeaks(hInner, &PeakProcess, &PeakJob, __LINE__);
+            ok(PeakProcess < 256 * MB_, "inner PeakProcessMemoryUsed %Iu KB\n", PeakProcess / 1024);
+            ok(PeakJob >= 400 * MB_, "inner PeakJobMemoryUsed %Iu KB\n", PeakJob / 1024);
+            MemChildEnd(&Second);
+        }
+        MemChildEnd(&First);
+    }
+    if (hOuter != NULL)
+        CloseHandle(hOuter);
+    if (hInner != NULL)
+        CloseHandle(hInner);
+
+    /* R7: a process with 200 MB joins a job limited to 128 MB: joining works, the next commit fails; it
+       is the same for the process limit */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_JOB_MEMORY, 0, 128 * MB_);
+    if (hJob != NULL && MemChildCreate(&First, NULL))
+    {
+        MemChildOk(&First, "alloc 200", __LINE__);
+        ok(AssignProcessToJobObject(hJob, First.Process), "assign over the job limit failed with %lu\n", GetLastError());
+        GetMemoryPeaks(hJob, &PeakProcess, &PeakJob, __LINE__);
+        ok(MemChildCmd(&First, "alloc 1", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+           "alloc 1 in a job over its limit answered %s", Reply);
+        GetMemoryPeaks(hJob, &PeakProcess2, &PeakJob2, __LINE__);
+        ok(PeakProcess2 == PeakProcess + MB_ && PeakJob2 == PeakJob + MB_,
+           "peaks %Iu, %Iu KB after a refusal by the job limit, were %Iu, %Iu KB\n",
+           PeakProcess2 / 1024, PeakJob2 / 1024, PeakProcess / 1024, PeakJob / 1024);
+        MemChildEnd(&First);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 128 * MB_, 0);
+    if (hJob != NULL && MemChildCreate(&First, NULL))
+    {
+        MemChildOk(&First, "alloc 200", __LINE__);
+        ok(AssignProcessToJobObject(hJob, First.Process), "assign over the process limit failed with %lu\n", GetLastError());
+        GetMemoryPeaks(hJob, &PeakProcess, &PeakJob, __LINE__);
+        ok(MemChildCmd(&First, "alloc 1", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+           "alloc 1 over the process limit answered %s", Reply);
+        GetMemoryPeaks(hJob, &PeakProcess2, &PeakJob2, __LINE__);
+        ok(PeakProcess2 == PeakProcess && PeakJob2 == PeakJob,
+           "peaks %Iu, %Iu KB after a refusal by the process limit, were %Iu, %Iu KB\n",
+           PeakProcess2 / 1024, PeakJob2 / 1024, PeakProcess / 1024, PeakJob / 1024);
+        MemChildEnd(&First);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+}
+
+/* One packet of a job completion port: the message, the completion key, the process id */
+static
+BOOL
+GetJobPacket(
+    _In_ HANDLE hPort,
+    _In_ DWORD Wait,
+    _Out_ DWORD *Message,
+    _Out_ ULONG_PTR *Key,
+    _Out_ ULONG_PTR *Pid)
+{
+    LPOVERLAPPED Overlapped = NULL;
+
+    *Message = 0;
+    *Key = 0;
+    if (!GetQueuedCompletionStatus(hPort, Message, Key, &Overlapped, Wait))
+        return FALSE;
+    *Pid = (ULONG_PTR)Overlapped;
+    return TRUE;
+}
+
+static
+HANDLE
+AssociatePort(
+    _In_ HANDLE hJob,
+    _In_ ULONG_PTR Key)
+{
+    JOBOBJECT_ASSOCIATE_COMPLETION_PORT Assoc;
+    HANDLE hPort = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
+
+    ok(hPort != NULL, "CreateIoCompletionPort failed with %lu\n", GetLastError());
+    if (hPort == NULL)
+        return NULL;
+    Assoc.CompletionKey = (PVOID)Key;
+    Assoc.CompletionPort = hPort;
+    ok(SetInformationJobObject(hJob, JobObjectAssociateCompletionPortInformation, &Assoc, sizeof(Assoc)),
+       "associating the completion port failed with %lu\n", GetLastError());
+    return hPort;
+}
+
+#define EXPECT_PACKET(hPort, Msg, Pid_)                                                         \
+    do {                                                                                        \
+        DWORD Message_;                                                                         \
+        ULONG_PTR Key_, Pid2_;                                                                  \
+        BOOL Got_ = GetJobPacket(hPort, 2000, &Message_, &Key_, &Pid2_);                        \
+        ok(Got_ && Message_ == (Msg) && Key_ == 0xA0 && Pid2_ == (Pid_),                        \
+           "line %d: packet %lu, key %Ix, pid %Iu (got %d), wanted %lu for %lu\n", __LINE__,   \
+           Message_, Key_, Pid2_, Got_, (DWORD)(Msg), (DWORD)(Pid_));                           \
+    } while (0)
+
+#define EXPECT_NO_PACKET(hPort)                                                                 \
+    do {                                                                                        \
+        DWORD Message_;                                                                         \
+        ULONG_PTR Key_, Pid2_;                                                                  \
+        BOOL Got_ = GetJobPacket(hPort, 0, &Message_, &Key_, &Pid2_);                           \
+        ok(!Got_, "line %d: unexpected packet %lu for %Iu\n", __LINE__, Message_, Pid2_);       \
+    } while (0)
+
+/*
+ * The completion port of a job is told once per process about a refused commit: message 9 with the process id
+ * when the process limit refuses it, message 10 when the job limit does, and message 10 at the join of a process
+ * that is over the job limit; the failing calls after the first post nothing. Measured on Windows 10 (build
+ * 19045): the same packets, the key of the job and the process id as the completion value.
+ */
+static
+void
+test_JobMemoryMessages(void)
+{
+    MEMCHILD First, Second;
+    HANDLE hJob, hPort;
+    ULONG Count, Error;
+    char Reply[128];
+
+    /* Process limit: NEW_PROCESS, then one packet 9; more failing calls post nothing */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 256 * MB_, 0);
+    hPort = (hJob != NULL) ? AssociatePort(hJob, 0xA0) : NULL;
+    if (hPort != NULL && MemChildCreate(&First, hJob))
+    {
+        DWORD Pid = GetProcessId(First.Process);
+
+        EXPECT_PACKET(hPort, JOB_OBJECT_MSG_NEW_PROCESS, Pid);
+        EXPECT_NO_PACKET(hPort);
+        if (MemChildCount(&First, "fill 64 320", &Count, &Error, __LINE__))
+            ok(Error == ERROR_COMMITMENT_LIMIT, "error %lu\n", Error);
+        EXPECT_PACKET(hPort, JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT, Pid);
+        ok(MemChildCmd(&First, "alloc 64", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+           "a second refused commit answered %s", Reply);
+        EXPECT_NO_PACKET(hPort);
+        MemChildOk(&First, "alloc 1", __LINE__);
+        EXPECT_NO_PACKET(hPort);
+        MemChildEnd(&First);
+    }
+    if (hPort != NULL)
+        CloseHandle(hPort);
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* Job limit: the packet 10 is for the process that was refused */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_JOB_MEMORY, 0, 256 * MB_);
+    hPort = (hJob != NULL) ? AssociatePort(hJob, 0xA0) : NULL;
+    if (hPort != NULL && MemChildCreate(&First, hJob))
+    {
+        if (MemChildCreate(&Second, hJob))
+        {
+            DWORD Pid1 = GetProcessId(First.Process), Pid2 = GetProcessId(Second.Process);
+
+            EXPECT_PACKET(hPort, JOB_OBJECT_MSG_NEW_PROCESS, Pid1);
+            EXPECT_PACKET(hPort, JOB_OBJECT_MSG_NEW_PROCESS, Pid2);
+            MemChildOk(&First, "alloc 160", __LINE__);
+            EXPECT_NO_PACKET(hPort);
+            ok(MemChildCmd(&Second, "alloc 160", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "the second commit answered %s", Reply);
+            EXPECT_PACKET(hPort, JOB_OBJECT_MSG_JOB_MEMORY_LIMIT, Pid2);
+            ok(MemChildCmd(&Second, "alloc 160", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "the second commit answered %s", Reply);
+            EXPECT_NO_PACKET(hPort);
+            MemChildEnd(&Second);
+        }
+        MemChildEnd(&First);
+    }
+    if (hPort != NULL)
+        CloseHandle(hPort);
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* Joining over the job limit: NEW_PROCESS and the packet 10 at once, and nothing for the refusal after it */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_JOB_MEMORY, 0, 128 * MB_);
+    hPort = (hJob != NULL) ? AssociatePort(hJob, 0xA0) : NULL;
+    if (hPort != NULL && MemChildCreate(&First, NULL))
+    {
+        DWORD Pid = GetProcessId(First.Process);
+
+        MemChildOk(&First, "alloc 200", __LINE__);
+        ok(AssignProcessToJobObject(hJob, First.Process), "assign failed with %lu\n", GetLastError());
+        EXPECT_PACKET(hPort, JOB_OBJECT_MSG_NEW_PROCESS, Pid);
+        EXPECT_PACKET(hPort, JOB_OBJECT_MSG_JOB_MEMORY_LIMIT, Pid);
+        ok(MemChildCmd(&First, "alloc 1", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+           "alloc 1 in a job over its limit answered %s", Reply);
+        EXPECT_NO_PACKET(hPort);
+        MemChildEnd(&First);
+    }
+    if (hPort != NULL)
+        CloseHandle(hPort);
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* Joining over the process limit posts nothing; the first refused commit does */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 128 * MB_, 0);
+    hPort = (hJob != NULL) ? AssociatePort(hJob, 0xA0) : NULL;
+    if (hPort != NULL && MemChildCreate(&First, NULL))
+    {
+        DWORD Pid = GetProcessId(First.Process);
+
+        MemChildOk(&First, "alloc 200", __LINE__);
+        ok(AssignProcessToJobObject(hJob, First.Process), "assign failed with %lu\n", GetLastError());
+        EXPECT_PACKET(hPort, JOB_OBJECT_MSG_NEW_PROCESS, Pid);
+        EXPECT_NO_PACKET(hPort);
+        ok(MemChildCmd(&First, "alloc 1", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+           "alloc 1 over the process limit answered %s", Reply);
+        EXPECT_PACKET(hPort, JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT, Pid);
+        MemChildEnd(&First);
+    }
+    if (hPort != NULL)
+        CloseHandle(hPort);
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* A job without a completion port: the refusal is the same and nothing else happens */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 128 * MB_, 0);
+    if (hJob != NULL && MemChildCreate(&First, hJob))
+    {
+        if (MemChildCount(&First, "fill 64 192", &Count, &Error, __LINE__))
+            ok(Error == ERROR_COMMITMENT_LIMIT, "error %lu\n", Error);
+        MemChildEnd(&First);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+}
+
 START_TEST(JobObject)
 {
     char **argv;
@@ -1602,6 +2544,12 @@ START_TEST(JobObject)
     if (argc >= 3 && !strcmp(argv[2], "exitchild"))
     {
         ExitProcess(0);
+    }
+
+    /* Child mode for the memory rows: commits and returns memory on command */
+    if (argc >= 3 && !strcmp(argv[2], "memchild"))
+    {
+        ExitProcess(MemChildMain());
     }
 
     /* Child mode for test_NestedAssignment and others: just stay around */
@@ -1638,4 +2586,8 @@ START_TEST(JobObject)
     test_NestedBreakaway();
     test_CrossAssignStress();
     test_GroupAndCpuRate();
+    test_JobMemoryCounters();
+    test_JobProcessMemoryLimit();
+    test_JobMemoryLimit();
+    test_JobMemoryMessages();
 }

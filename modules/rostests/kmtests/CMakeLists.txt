@@ -166,6 +166,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_mm/MmContiguousExhaust.c
     ntos_mm/MmContiguousStandby.c
     ntos_mm/MmFaultFileHeld.c
+    ntos_mm/MmFaultWait.c
     ntos_mm/MmFreeListChurn.c
     ntos_mm/MmOomRetry.c
     ntos_mm/MmReservedMapping.c

@@ -1484,6 +1484,7 @@ MiMapViewOfDataSection(
     _In_ ULONG AllocationType)
 {
     PMMVAD_LONG Vad;
+    MI_JOB_LIMIT_HIT Hit = { NULL, 0 };
     ULONG_PTR StartAddress;
     ULONG_PTR ViewSizeInPages;
     PSUBSECTION Subsection;
@@ -1823,9 +1824,13 @@ MiMapViewOfDataSection(
                             HighestAddress,
                             Granularity,
                             AllocationType,
-                            TRUE);
+                            TRUE,
+                            &Hit);
     if (!NT_SUCCESS(Status))
     {
+        /* A job memory limit refused the view: no lock is held here, tell the job */
+        MiReportJobMemoryLimit(Process, &Hit);
+
         /* The committed prototype PTEs stay committed: the segment keeps their charge */
         MiReturnCommit(ViewCommit);
         MiFreeViewProtection(Process, (PMMVAD)Vad);

@@ -86,7 +86,8 @@ NTSTATUS NTAPI Wow64SystemService(ULONG Number, ULONG *Arguments)
     }
     _SEH2_END;
 #if DBG
-    if (!NT_SUCCESS(Status) && Number != W64_NtQueryDebugFilterState)
+    /* once per process for each (service, status), see syscall.c */
+    if (!NT_SUCCESS(Status) && Number != W64_NtQueryDebugFilterState && Wow64FirstReport(Number, 0xf, (ULONG)Status))
         DbgPrint("WoW64: service %lx returned %08lx\n", Number, Status);
 #endif
     return Status;

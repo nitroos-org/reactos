@@ -270,7 +270,8 @@ MiInsertVadEx2(
     _In_ ULONG_PTR HighestAddress,
     _In_ ULONG_PTR Alignment,
     _In_ ULONG AllocationType,
-    _In_ BOOLEAN AllowLowFixedAddress)
+    _In_ BOOLEAN AllowLowFixedAddress,
+    _Out_opt_ PMI_JOB_LIMIT_HIT Hit)
 {
     ULONG_PTR StartingAddress = 0, EndingAddress;
     PEPROCESS CurrentProcess;
@@ -278,6 +279,7 @@ MiInsertVadEx2(
     TABLE_SEARCH_RESULT Result;
     PMMADDRESS_NODE Parent;
     PMMVAD Replaced = NULL;
+    NTSTATUS Status;
 
     /* Align the view size to pages */
     ViewSize = ALIGN_UP_BY(ViewSize, PAGE_SIZE);
@@ -427,6 +429,19 @@ MiInsertVadEx2(
         Vad->u.VadFlags.CommitCharge = ViewSize / PAGE_SIZE;
     }
 
+    /*
+     * The VAD owns its charge from here: account it to the process before the address creation lock
+     * is released, so that no other thread can free the VAD and return the charge first. A job
+     * memory limit can refuse it. This is after the last error return above and before anything of
+     * the tree changes, so a refusal has nothing to undo (the caller returns the system-wide charge).
+     */
+    Status = MiTryAddProcessCommit(CurrentProcess, Vad->u.VadFlags.CommitCharge, Hit);
+    if (!NT_SUCCESS(Status))
+    {
+        KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
+        return Status;
+    }
+
     /* Check if the VAD is to be secured */
     if (Vad->u2.VadFlags2.OneSecured)
     {
@@ -470,13 +485,6 @@ MiInsertVadEx2(
         CurrentProcess->PeakVirtualSize = CurrentProcess->VirtualSize;
     }
 
-    /*
-     * The VAD now owns its charge: account it to the process before the
-     * address creation lock is released, so that no other thread can free
-     * the VAD and return the charge first
-     */
-    MiAddProcessCommit(CurrentProcess, Vad->u.VadFlags.CommitCharge);
-
     /* Unlock the address space */
     KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
 
@@ -501,7 +509,7 @@ MiInsertVadEx(
     _In_ ULONG_PTR Alignment,
     _In_ ULONG AllocationType)
 {
-    return MiInsertVadEx2(Vad, BaseAddress, ViewSize, 0, HighestAddress, Alignment, AllocationType, TRUE);
+    return MiInsertVadEx2(Vad, BaseAddress, ViewSize, 0, HighestAddress, Alignment, AllocationType, TRUE, NULL);
 }
 
 /* A free placeholder: private, reserved, no access; it takes no commit charge */

@@ -140,10 +140,11 @@ MiSectionPageTableGetOrAllocate(PRTL_GENERIC_TABLE Table,
     CACHE_SECTION_PAGE_TABLE SectionZeroPageTable;
     PCACHE_SECTION_PAGE_TABLE PageTableSlice = MiSectionPageTableGet(Table,
                                                                      FileOffset);
-    /* Please zero memory when taking away zero initialization. */
-    RtlZeroMemory(&SectionZeroPageTable, sizeof(CACHE_SECTION_PAGE_TABLE));
     if (!PageTableSlice)
     {
+        /* The template is copied into the new element: a new page table starts with every entry zero. It is
+           read only here, so a lookup that finds the page table does not need it. */
+        RtlZeroMemory(&SectionZeroPageTable, sizeof(CACHE_SECTION_PAGE_TABLE));
         SearchFileOffset.QuadPart = ROUND_DOWN(FileOffset->QuadPart,
                                                ENTRIES_PER_ELEMENT * PAGE_SIZE);
         SectionZeroPageTable.FileOffset = SearchFileOffset;

@@ -176,6 +176,10 @@ list(APPEND SOURCE
     NtQuerySystemEnvironmentValue.c
     NtQuerySystemInformation.c
     NtQuerySystemTime.c
+    RtlCreateProcessReflection.c
+    NtQuerySecurityAttributesToken.c
+    NtConvertBetweenAuxiliaryCounterAndPerformanceCounter.c
+    NtSetInformationVirtualMemory.c
     NtQuerySystemProcessorPerformance.c
     NtQuerySystemProcessInformationTail.c
     NtQueryValueKey.c

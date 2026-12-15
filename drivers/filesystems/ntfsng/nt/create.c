@@ -1531,6 +1531,14 @@ walk:
                 Status = STATUS_ACCESS_DENIED;   /* no streams on the metadata files and the $Extend children */
                 Err = 0;
             }
+            else if ((BSt.flags & NGC_ATTR_ENCRYPTED) || (BSt.file_attributes & FILE_ATTRIBUTE_ENCRYPTED))
+            {
+                /* A stream made inside an encrypted file or directory would be an unencrypted one that we cannot
+                 * encrypt (and the open that creates it asks for data access, which is refused for it below):
+                 * refused before anything is written, so that a refused open leaves the volume as it was. */
+                Status = STATUS_ACCESS_DENIED;
+                Err = 0;
+            }
             else if (Check && (!NT_SUCCESS(Status = NgReadSecurity(Vcb, Node, &FileSd)) ||
                                !NT_SUCCESS(Status = NgCheckExistingAccess(As, FileSd, NULL, FILE_WRITE_DATA))))
                 Err = 0;
@@ -1908,6 +1916,34 @@ walked:
     {
         Status = STATUS_DELETE_PENDING;
         goto out;
+    }
+    if (!IsDir && ((St.flags & NGC_ATTR_ENCRYPTED) || (St.file_attributes & FILE_ATTRIBUTE_ENCRYPTED)))
+    {
+        /* A file that Windows encrypted: its data is encrypted with a key we do not have and cannot read, so an open that
+         * asks for data access is refused, as Windows 10 refuses it for a user without the key (measured: CreateFile
+         * for reading gives ERROR_ACCESS_DENIED; listing and attribute queries work).  It is tested on the granted
+         * access, so generic rights and a backup grant count, and a backup-intent open gets no data either.  An open
+         * that asks for MAXIMUM_ALLOWED and no data right gets what is left without them. */
+        const ACCESS_MASK D = FILE_READ_DATA | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_EXECUTE;
+        ACCESS_MASK Original = As ? As->OriginalDesiredAccess : Access, Asked = Original & ~MAXIMUM_ALLOWED;
+        RtlMapGenericMask(&Asked, IoGetFileObjectGenericMapping());
+        if (!(Asked & D) && (Original & MAXIMUM_ALLOWED))
+        {
+            Effective &= ~D;
+            if (As)
+            {
+                As->PreviouslyGrantedAccess = (Check ? As->PreviouslyGrantedAccess : As->PreviouslyGrantedAccess | Effective) & ~D;
+                As->RemainingDesiredAccess &= ~(MAXIMUM_ALLOWED | D);
+            }
+            Ccb->Granted = Effective;
+        }
+        if (((Effective | (As ? As->RemainingDesiredAccess : 0)) & D) ||
+            (!Created && (Disposition == FILE_OVERWRITE || Disposition == FILE_OVERWRITE_IF || Disposition == FILE_SUPERSEDE)))
+        {
+            DPRINT1("ntfsng: data open of the encrypted file %I64x refused\n", Fcb->MftNo);
+            Status = STATUS_ACCESS_DENIED;
+            goto out;
+        }
     }
     if (!IsDir && (Fcb->Stat.flags & NGC_ATTR_NOWRITE))
     {

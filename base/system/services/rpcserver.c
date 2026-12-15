@@ -553,45 +553,29 @@ ScmIsServiceVisible(
 
 /*
  * The status calls (SetServiceStatus, SetServiceBits) name a service by its status handle, a small counter:
- * they are accepted only from the logon session the service's process runs in (the session of its account
- * token, LocalSystem's for services without one). The named pipe transport does not tell the client's
- * process, so the logon session of the client token is what is compared; a standard user's token never
- * matches a service's.
+ * they are accepted only from the process the service controller runs the service's image in (the process id it
+ * recorded for the image record, which a shared-process service has in common with the other services of the
+ * image), not from any other process of the same account or logon session. The process id is the one of the pipe
+ * the call came over (I_RpcBindingInqLocalClientPID), never anything the client sends. As on Windows, a helper
+ * or child process of a service cannot report for it.
  */
 static BOOL
-ScmIsCallerInServiceLogon(
+ScmIsCallerServiceProcess(
     _In_ PSERVICE lpService)
 {
-    static const LUID SystemLuid = SYSTEM_LUID;
-    TOKEN_STATISTICS ClientStats, ServiceStats;
     PSERVICE_IMAGE lpImage;
-    HANDLE hClient = NULL;
-    LUID ServiceLogon;
-    DWORD dwLength;
+    ULONG ulClientPid = 0;
     BOOL bResult = FALSE;
 
-    if (ScmGetClientToken(&hClient) != ERROR_SUCCESS)
+    if (I_RpcBindingInqLocalClientPID(NULL, &ulClientPid) != RPC_S_OK || ulClientPid == 0)
         return FALSE;
-    if (!GetTokenInformation(hClient, TokenStatistics, &ClientStats, sizeof(ClientStats), &dwLength))
-        goto done;
 
     ScmLockDatabaseShared();
     lpImage = lpService->lpImage;
-    if (lpImage != NULL)
-    {
-        ServiceLogon = SystemLuid;
-        if (lpImage->hToken == NULL ||
-            GetTokenInformation(lpImage->hToken, TokenStatistics, &ServiceStats, sizeof(ServiceStats), &dwLength))
-        {
-            if (lpImage->hToken != NULL)
-                ServiceLogon = ServiceStats.AuthenticationId;
-            bResult = RtlEqualLuid(&ClientStats.AuthenticationId, &ServiceLogon);
-        }
-    }
+    if (lpImage != NULL && !lpImage->bProcessEnded && lpImage->dwProcessId != 0)
+        bResult = (lpImage->dwProcessId == ulClientPid);
     ScmUnlockDatabase();
 
-done:
-    CloseHandle(hClient);
     return bResult;
 }
 
@@ -2428,7 +2412,7 @@ RSetServiceStatus(
         return ERROR_INVALID_HANDLE;
 
     /* Only the service reports its status */
-    if (!ScmIsCallerInServiceLogon(lpService))
+    if (!ScmIsCallerServiceProcess(lpService))
     {
         /* A stopped service that reports STOPPED again changes nothing */
         if (lpServiceStatus->dwCurrentState == SERVICE_STOPPED &&
@@ -2436,7 +2420,7 @@ RSetServiceStatus(
             lpService->lpImage == NULL)
             return ERROR_SUCCESS;
 
-        DPRINT1("SetServiceStatus for %S from outside the service's logon session\n", lpService->lpServiceName);
+        DPRINT1("SetServiceStatus for %S from a process that is not the service's\n", lpService->lpServiceName);
         return ERROR_INVALID_HANDLE;
     }
 
@@ -2664,7 +2648,7 @@ RI_ScSetServiceBitsW(
         return ERROR_INVALID_HANDLE;
 
     /* Only the service sets its service bits */
-    if (!ScmIsCallerInServiceLogon(pService))
+    if (!ScmIsCallerServiceProcess(pService))
         return ERROR_INVALID_HANDLE;
 
     if (bSetBitsOn)

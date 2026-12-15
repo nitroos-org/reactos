@@ -61,6 +61,9 @@ static DWORD dwActiveServiceCount = 0;
 static PACTIVE_SERVICE lpActiveServices = NULL;
 static handle_t hStatusBinding = NULL;
 static BOOL bSecurityServiceProcess = FALSE;
+/* The service controller sent this process a command since its dispatcher connected. One that drops the connection
+   before that did not accept the process as the service's (a child or helper process): the dispatcher fails then */
+static BOOL bDispatcherGotCommand = FALSE;
 
 
 /* FUNCTIONS *****************************************************************/
@@ -730,6 +733,7 @@ ScServiceDispatcher(HANDLE hPipe,
             ERR("Pipe read failed (Error: %lu)\n", GetLastError());
             return FALSE;
         }
+        bDispatcherGotCommand = TRUE;
 
         lpServiceName = (LPWSTR)((PBYTE)ControlPacket + ControlPacket->dwServiceNameOffset);
         TRACE("Service: %S\n", lpServiceName);
@@ -1190,8 +1194,13 @@ StartServiceCtrlDispatcherA(const SERVICE_TABLE_ENTRYA *lpServiceStartTable)
     ScCreateStatusBinding();
 
     /* Call the dispatcher loop */
-    ScServiceDispatcher(hPipe, ControlPacket, dwBufSize);
-
+    bDispatcherGotCommand = FALSE;
+    if (!ScServiceDispatcher(hPipe, ControlPacket, dwBufSize) && !bDispatcherGotCommand)
+    {
+        /* The service controller dropped the connection before it sent anything: not the service's process */
+        bRet = FALSE;
+        dwError = ERROR_FAILED_SERVICE_CONTROLLER_CONNECT;
+    }
 
     ScDestroyStatusBinding();
 
@@ -1289,7 +1298,13 @@ StartServiceCtrlDispatcherW(const SERVICE_TABLE_ENTRYW *lpServiceStartTable)
     ScCreateStatusBinding();
 
     /* Call the dispatcher loop */
-    ScServiceDispatcher(hPipe, ControlPacket, dwBufSize);
+    bDispatcherGotCommand = FALSE;
+    if (!ScServiceDispatcher(hPipe, ControlPacket, dwBufSize) && !bDispatcherGotCommand)
+    {
+        /* The service controller dropped the connection before it sent anything: not the service's process */
+        bRet = FALSE;
+        dwError = ERROR_FAILED_SERVICE_CONTROLLER_CONNECT;
+    }
 
     ScDestroyStatusBinding();
 

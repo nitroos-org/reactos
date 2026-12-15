@@ -510,6 +510,55 @@ PspSendJobMessageLocked(
 }
 
 /*!
+ * Sends the completion message for a commit that a memory limit of the job refused, or for a process that is
+ * over a job memory limit when it joins. A process gets each of the two messages once (Windows 10, build 19045:
+ * the failing calls after the first post nothing), with its process id as the completion value.
+ *
+ * @param[in] Job
+ *     The job whose limit was hit.
+ *
+ * @param[in] Message
+ *     JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT or JOB_OBJECT_MSG_JOB_MEMORY_LIMIT.
+ *
+ * @param[in] Process
+ *     The process that committed.
+ *
+ * @remarks
+ *     The caller holds the job lock exclusively or shared, or calls PspReportJobMemoryLimit instead.
+ */
+static
+VOID
+PspSendJobMemoryMessageLocked(
+    _In_ PEJOB Job,
+    _In_ ULONG Message,
+    _In_ PEPROCESS Process)
+{
+    ULONG Bit = (Message == JOB_OBJECT_MSG_JOB_MEMORY_LIMIT) ? 2 : 1;
+
+    if (Job->CompletionPort == NULL || Process->UniqueProcessId == NULL)
+        return;
+
+    if (InterlockedOr((PLONG)&Process->MmJobMemoryNotified, Bit) & Bit)
+        return;
+
+    (VOID)PspSendJobMessageLocked(Job, Message, Process->UniqueProcessId, TRUE);
+}
+
+VOID
+NTAPI
+PspReportJobMemoryLimit(
+    _In_ PEJOB Job,
+    _In_ ULONG Message,
+    _In_ PEPROCESS Process)
+{
+    PAGED_CODE();
+
+    ExEnterCriticalRegionAndAcquireResourceShared(&Job->JobLock);
+    PspSendJobMemoryMessageLocked(Job, Message, Process);
+    ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+}
+
+/*!
  * Collects the job hierarchy a job belongs to.
  *
  * @param[in] Job
@@ -772,6 +821,9 @@ PspAssignNewProcessToJob(
 
     InsertTailList(&Job->ProcessListHead, &Process->JobLinks);
 
+    /* The commit the process has is counted in every job of the chain from now on */
+    MmAttachProcessCommitToJob(Process, Job);
+
     for (i = 0; i < Count; i++)
     {
         PEJOB Level = Chain[i];
@@ -787,6 +839,13 @@ PspAssignNewProcessToJob(
                                           JOB_OBJECT_MSG_NEW_PROCESS,
                                           Process->UniqueProcessId,
                                           FALSE);
+        }
+
+        /* A process that joins over the job memory limit is accepted and told so (Windows 10, build 19045) */
+        if (FlagOn(Level->LimitFlags, JOB_OBJECT_LIMIT_JOB_MEMORY) &&
+            Level->CurrentJobMemoryUsed > Level->JobMemoryLimit)
+        {
+            PspSendJobMemoryMessageLocked(Level, JOB_OBJECT_MSG_JOB_MEMORY_LIMIT, Process);
         }
 
         /* The innermost job that restricts the UI is the one win32k enforces */
@@ -1058,6 +1117,9 @@ PspNestProcessInJob(
     Process->Job = Target;
     Moved = TRUE;
 
+    /* Target takes over the commit of the process, the jobs above it have it already */
+    MmAttachProcessCommitToJob(Process, Target);
+
     Target->TotalProcesses++;
     Target->ActiveProcesses++;
 
@@ -1067,6 +1129,13 @@ PspNestProcessInJob(
                                       JOB_OBJECT_MSG_NEW_PROCESS,
                                       Process->UniqueProcessId,
                                       FALSE);
+    }
+
+    /* Taking over the commit of the process can put Target over its job memory limit; as for a first job, accepted and told */
+    if (FlagOn(Target->LimitFlags, JOB_OBJECT_LIMIT_JOB_MEMORY) &&
+        Target->CurrentJobMemoryUsed > Target->JobMemoryLimit)
+    {
+        PspSendJobMemoryMessageLocked(Target, JOB_OBJECT_MSG_JOB_MEMORY_LIMIT, Process);
     }
 
     /* Target is the first job of the chain with UI limits: hand the process to win32k, as
@@ -1288,6 +1357,10 @@ PspRemoveProcessFromJob(
     /* Remove the process from the job's process list */
     RemoveEntryList(&Process->JobLinks);
     InitializeListHead(&Process->JobLinks);
+
+    /* Take what is left of the process commit out of the jobs: this runs before Process->Job is cleared,
+       which is what keeps the chain alive */
+    MmDetachProcessCommitFromJob(Process);
 
     /* TODO: Ensure that job limits are respected */
 
@@ -1640,6 +1713,10 @@ PspDeleteJob(_In_ PVOID ObjectBody)
 
     PAGED_CODE();
 
+    /* Every member returned its commit when it left (MmDetachProcessCommitFromJob): a count that is not zero
+       here is a charge that was never returned */
+    ASSERT(Job->CurrentJobMemoryUsed == 0);
+
     /* Let win32k tear down any per-job state it keeps for UI restrictions */
     if (Job->UIRestrictionsClass != 0 || FlagOn(Job->JobFlags, PSP_JOB_WIN32_STATE))
     {
@@ -1871,12 +1948,13 @@ PspSetJobLimitsBasicOrExtended(
 
     if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY)
     {
-        Job->ProcessMemoryLimit = ExtendedLimit->ProcessMemoryLimit >> PAGE_SHIFT;
+        /* The page count is stored in 32 bits: a limit beyond it is a limit nobody can reach, not a small one */
+        Job->ProcessMemoryLimit = (ULONG)min((ULONG64)(ExtendedLimit->ProcessMemoryLimit >> PAGE_SHIFT), MAXULONG);
     }
 
     if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY)
     {
-        Job->JobMemoryLimit = ExtendedLimit->JobMemoryLimit >> PAGE_SHIFT;
+        Job->JobMemoryLimit = (ULONG)min((ULONG64)(ExtendedLimit->JobMemoryLimit >> PAGE_SHIFT), MAXULONG);
     }
 
     /* Update the job's limit flags with the new ones. This includes dealing

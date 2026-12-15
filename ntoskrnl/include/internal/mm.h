@@ -1356,11 +1356,53 @@ BOOLEAN
 NTAPI
 MiPagerHasSlotFile(VOID);
 
+/*
+ * A process charge changes only under the process address space lock. The
+ * exceptions are a process whose address space is already deleted or was never
+ * initialized: its last returns come from the teardown paths.
+ */
+#define MI_ASSERT_PROCESS_COMMIT_LOCKED(Process)                                  \
+    ASSERT(((Process)->AddressCreationLock.Owner == KeGetCurrentThread()) ||      \
+           ((Process)->VmDeleted) ||                                              \
+           ((Process)->AddressSpaceInitialized < 2))
+
 VOID
 NTAPI
 MiAddProcessCommit(
     _Inout_ PEPROCESS Process,
     _In_ SIZE_T Pages);
+
+/*
+ * The job whose memory limit refused a charge, and the message for its completion port. Filled
+ * by MiTryAddProcessCommit; the caller reports it after it has dropped the Mm locks.
+ */
+typedef struct _MI_JOB_LIMIT_HIT
+{
+    PEJOB Job;
+    ULONG Message;
+} MI_JOB_LIMIT_HIT, *PMI_JOB_LIMIT_HIT;
+
+/*
+ * MiAddProcessCommit for a charge that a job memory limit can refuse: STATUS_COMMITMENT_LIMIT and
+ * nothing charged when the limit of a job of the process is exceeded. Hit can be NULL. The process
+ * address space lock is held.
+ */
+NTSTATUS
+NTAPI
+MiTryAddProcessCommit(
+    _Inout_ PEPROCESS Process,
+    _In_ SIZE_T Pages,
+    _Out_opt_ PMI_JOB_LIMIT_HIT Hit);
+
+/*
+ * Tell the completion port of the job that refused a charge (and drop the reference MiTryAddProcessCommit
+ * took on it). PASSIVE_LEVEL, no Mm lock held; nothing to do when Hit holds no job.
+ */
+VOID
+NTAPI
+MiReportJobMemoryLimit(
+    _In_ PEPROCESS Process,
+    _Inout_ PMI_JOB_LIMIT_HIT Hit);
 
 VOID
 NTAPI
@@ -1373,6 +1415,21 @@ NTAPI
 MiReturnProcessCommit(
     _Inout_ PEPROCESS Process,
     _In_ SIZE_T Pages);
+
+/*
+ * Memory accounting of jobs. Ps calls these under the job locks (job lock, then the process
+ * address space lock): the process enters a job or is nested deeper, and leaves it for good.
+ */
+VOID
+NTAPI
+MmAttachProcessCommitToJob(
+    _Inout_ PEPROCESS Process,
+    _In_ PEJOB Leaf);
+
+VOID
+NTAPI
+MmDetachProcessCommitFromJob(
+    _Inout_ PEPROCESS Process);
 
 /* balance.c *****************************************************************/
 
