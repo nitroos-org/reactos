@@ -834,11 +834,29 @@ IntDestroyScrollBars(PWND Window)
    return FALSE;
 }
 
+/* Disables the arrows (and the page regions next to them) of bar bits 1 (top/left) and 2 (bottom/right); never enables. */
+static BOOL
+IntDisableArrows(PSCROLLBARINFO Info, UINT bits)
+{
+   BOOL Chg = FALSE;
+
+   if (bits & ESB_DISABLE_LTUP)
+   {
+      CHANGERGSTATE(SBRG_TOPRIGHTBTN, STATE_SYSTEM_UNAVAILABLE);
+   }
+   if (bits & ESB_DISABLE_RTDN)
+   {
+      CHANGERGSTATE(SBRG_BOTTOMLEFTBTN, STATE_SYSTEM_UNAVAILABLE);
+   }
+   return Chg;
+}
+
 BOOL APIENTRY
 IntEnableScrollBar(BOOL Horz, PSCROLLBARINFO Info, UINT wArrows)
 {
    BOOL Chg = FALSE;
-   switch(wArrows)
+   /* Only the two low bits say what happens to the bar (measured on Windows). */
+   switch(wArrows & 3)
    {
       case ESB_DISABLE_BOTH:
          CHANGERGSTATE(SBRG_TOPRIGHTBTN, STATE_SYSTEM_UNAVAILABLE);
@@ -1273,6 +1291,20 @@ NtUserEnableScrollBar(
 
    UserRefObjectCo(Window, &Ref);
 
+   /* A flag that is none of the bars, and SB_CTL on a window that is not a scroll bar control, are invalid (as on Windows). */
+   if (wSBflags != SB_BOTH && !SBID_IS_VALID(wSBflags))
+   {
+      EngSetLastError(ERROR_INVALID_PARAMETER);
+      ERR("Trying to set scrollinfo for unknown scrollbar type %u\n", wSBflags);
+      goto Cleanup; // Return FALSE
+   }
+
+   if (wSBflags == SB_CTL && Window->fnid != FNID_SCROLLBAR && Window->pcls->fnid != FNID_SCROLLBAR)
+   {
+      EngSetLastError(ERROR_INVALID_PARAMETER);
+      goto Cleanup; // Return FALSE
+   }
+
    if (!co_IntCreateScrollBars(Window))
       goto Cleanup; // Return FALSE
 
@@ -1281,55 +1313,68 @@ NtUserEnableScrollBar(
 
    if (wSBflags == SB_CTL)
    {
-      if ((wArrows == ESB_DISABLE_BOTH || wArrows == ESB_ENABLE_BOTH))
-         IntEnableWindow(hWnd, (wArrows == ESB_ENABLE_BOTH));
+      PSCROLLBARINFO InfoC = IntGetScrollbarInfoFromWindow(Window, SB_CTL);
 
-      Ret = TRUE;
+      if (InfoC)
+         Chg = IntEnableScrollBar(!!(Window->style & SBS_VERT), InfoC, wArrows);
+
+      /* Exactly ESB_DISABLE_BOTH disables the window and ESB_ENABLE_BOTH enables it again. */
+      if (wArrows == ESB_DISABLE_BOTH || wArrows == ESB_ENABLE_BOTH)
+      {
+         BOOL WasEnabled = !(Window->style & WS_DISABLED);
+
+         IntEnableWindow(hWnd, (wArrows == ESB_ENABLE_BOTH));
+         if (WasEnabled != !(Window->style & WS_DISABLED))
+            Chg = TRUE;
+      }
+
+      Ret = Chg || (OrigArrows == 0 && wArrows != 0);
       goto Cleanup;
    }
 
-   if(wSBflags != SB_BOTH && !SBID_IS_VALID(wSBflags))
-   {
-      EngSetLastError(ERROR_INVALID_PARAMETER);
-      ERR("Trying to set scrollinfo for unknown scrollbar type %u\n", wSBflags);
-      goto Cleanup; // Return FALSE
-   }
-
+   /*
+    * A bar that the window does not have is left alone (the call still succeeds).
+    * SB_HORZ and SB_BOTH also take the next two bits of the value for the vertical bar; they only disable.
+    */
    switch(wSBflags)
    {
       case SB_BOTH:
-         InfoV = IntGetScrollbarInfoFromWindow(Window, SB_VERT);
-         // Fall through
+         if (Window->style & WS_VSCROLL)
+            InfoV = IntGetScrollbarInfoFromWindow(Window, SB_VERT);
+         if (Window->style & WS_HSCROLL)
+            InfoH = IntGetScrollbarInfoFromWindow(Window, SB_HORZ);
+         break;
       case SB_HORZ:
-         InfoH = IntGetScrollbarInfoFromWindow(Window, SB_HORZ);
+         if (Window->style & WS_HSCROLL)
+            InfoH = IntGetScrollbarInfoFromWindow(Window, SB_HORZ);
          break;
       case SB_VERT:
-         InfoV = IntGetScrollbarInfoFromWindow(Window, SB_VERT);
+         if (Window->style & WS_VSCROLL)
+            InfoV = IntGetScrollbarInfoFromWindow(Window, SB_VERT);
          break;
       default:
          goto Cleanup; // Return FALSE
    }
 
-   if(InfoV)
+   if (InfoV)
       Chg = IntEnableScrollBar(FALSE, InfoV, wArrows);
 
-   if(InfoH)
-      Chg = (IntEnableScrollBar(TRUE, InfoH, wArrows) || Chg);
-
-   ERR("FIXME: EnableScrollBar wSBflags %u wArrows %u Chg %d\n", wSBflags, wArrows, Chg);
-// Done in user32:
-//   SCROLL_RefreshScrollBar(hwnd, nBar, TRUE, TRUE);
-
-   Ret = Chg;
-   goto Cleanup; // FIXME
-
-   if (OrigArrows == wArrows)
+   if ((wSBflags == SB_HORZ || wSBflags == SB_BOTH) && (Window->style & WS_VSCROLL))
    {
-      Ret = FALSE;
-      goto Cleanup;
+      PSCROLLBARINFO InfoVH = IntGetScrollbarInfoFromWindow(Window, SB_VERT);
+
+      if (InfoVH && IntDisableArrows(InfoVH, (wArrows >> 2) & 3))
+         Chg = TRUE;
    }
 
-   Ret = TRUE;
+   if (InfoH)
+      Chg = (IntEnableScrollBar(TRUE, InfoH, wArrows) || Chg);
+
+   // Done in user32:
+//   SCROLL_RefreshScrollBar(hwnd, nBar, TRUE, TRUE);
+
+   /* Windows also reports success for the first non-zero value even when no arrow changed (measured). */
+   Ret = Chg || (OrigArrows == 0 && wArrows != 0);
 
 Cleanup:
    if (Window)
