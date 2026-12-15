@@ -1909,6 +1909,34 @@ walked:
         Status = STATUS_DELETE_PENDING;
         goto out;
     }
+    if (!IsDir && ((St.flags & NGC_ATTR_ENCRYPTED) || (St.file_attributes & FILE_ATTRIBUTE_ENCRYPTED)))
+    {
+        /* A file that Windows encrypted: its data is encrypted with a key we do not have and cannot read, so an open that
+         * asks for data access is refused, as Windows 10 refuses it for a user without the key (measured: CreateFile
+         * for reading gives ERROR_ACCESS_DENIED; listing and attribute queries work).  It is tested on the granted
+         * access, so generic rights and a backup grant count, and a backup-intent open gets no data either.  An open
+         * that asks for MAXIMUM_ALLOWED and no data right gets what is left without them. */
+        const ACCESS_MASK D = FILE_READ_DATA | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_EXECUTE;
+        ACCESS_MASK Original = As ? As->OriginalDesiredAccess : Access, Asked = Original & ~MAXIMUM_ALLOWED;
+        RtlMapGenericMask(&Asked, IoGetFileObjectGenericMapping());
+        if (!(Asked & D) && (Original & MAXIMUM_ALLOWED))
+        {
+            Effective &= ~D;
+            if (As)
+            {
+                As->PreviouslyGrantedAccess = (Check ? As->PreviouslyGrantedAccess : As->PreviouslyGrantedAccess | Effective) & ~D;
+                As->RemainingDesiredAccess &= ~(MAXIMUM_ALLOWED | D);
+            }
+            Ccb->Granted = Effective;
+        }
+        if (((Effective | (As ? As->RemainingDesiredAccess : 0)) & D) ||
+            (!Created && (Disposition == FILE_OVERWRITE || Disposition == FILE_OVERWRITE_IF || Disposition == FILE_SUPERSEDE)))
+        {
+            DPRINT1("ntfsng: data open of the encrypted file %I64x refused\n", Fcb->MftNo);
+            Status = STATUS_ACCESS_DENIED;
+            goto out;
+        }
+    }
     if (!IsDir && (Fcb->Stat.flags & NGC_ATTR_NOWRITE))
     {
         /* Writes to compressed, encrypted, WOF and sparse streams are not implemented: refuse them here,
