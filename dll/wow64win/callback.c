@@ -72,6 +72,10 @@ static VOID ProbeGuestStack(ULONG Top, ULONG_PTR Bottom)
     *(volatile BYTE *)Bottom = *(volatile BYTE *)Bottom;
 }
 
+/* A buffer size above win32k's 16 KB stack limit: a message whose payload keeps this size for a 32-bit procedure has
+ * the same layout for it at every size (characters, bytes) */
+#define CB_LARGE_PROBE 0x10000
+
 static LONG PayloadSize(UINT Msg, WPARAM Wparam, LONG Size)
 {
     if (Size < 0) return Size;
@@ -675,7 +679,23 @@ static NTSTATUS Callback(ULONG Id, PVOID Buffer, ULONG Length)
         case USER32_CALLBACK_WINDOWPROC:
         {
             WINDOWPROC_CALLBACK_ARGUMENTS *Native = Buffer;
-            if (Length < sizeof(*Native) || Native->lParamBufferSize < -1) break;
+            if (Length < sizeof(*Native) || Native->lParamBufferSize < -2) break;
+            if (Native->lParamBufferSize == -2)
+            {
+                /* win32k's block for an lParam buffer too large for the stack (over 16 KB: a long WM_GETTEXT or
+                 * WM_SETTEXT), allocated in this process below 2 GB: the procedure gets its address. Only for a
+                 * buffer whose layout is the same for a 32-bit procedure (characters, bytes); the size of the
+                 * block is not passed, so a record that would need converting cannot take this form */
+                if (Length != sizeof(*Native) || !Native->lParam || (ULONG_PTR)Native->lParam > MAXLONG ||
+                    PayloadSize(Native->Msg, Native->wParam, CB_LARGE_PROBE) != CB_LARGE_PROBE)
+                {
+                    ReportMessage(Native->Msg, Native->lParamBufferSize);
+                    Payload = -2;
+                    break;
+                }
+                Payload = -2;
+                GuestLength = sizeof(WINDOWPROC32); Status = STATUS_SUCCESS; break;
+            }
             if (Length != sizeof(*Native) + max(Native->lParamBufferSize, 0)) break;
             Payload = PayloadSize(Native->Msg, Native->wParam, Native->lParamBufferSize);
             if (Payload == -2) { ReportMessage(Native->Msg, Native->lParamBufferSize); break; }

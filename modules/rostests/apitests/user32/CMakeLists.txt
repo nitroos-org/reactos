@@ -151,6 +151,7 @@ list(APPEND SOURCE
     MenuTwoThreads.c
     MenuUI.c
     MessageBufferCopy.c
+    MessageLargeBlock.c
     MessageMarshal.c
     MessageMarshalRecords.c
     MessageStateAnalyzer.c
