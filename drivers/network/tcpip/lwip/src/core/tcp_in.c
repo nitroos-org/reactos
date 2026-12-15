@@ -1763,8 +1763,9 @@ tcp_receive(struct tcp_pcb *pcb)
      (RFC 793, chapter 3.9, "SEGMENT ARRIVES" in states CLOSE-WAIT, CLOSING,
      LAST-ACK and TIME-WAIT: "Ignore the segment text.") */
 #ifdef NITRO_TCP_RX_ADMIT
-  /* NitroOS: under memory pressure a segment with new data inside the window is taken only if its connection's owner
-     reads (ip/lwip_glue/tcp.c). One that is not taken is dropped here, before anything of it is looked at (urgent
+  /* NitroOS: once the memory held for unread data has reached its hard limit, a segment with new data inside the window
+     is taken only if its connection's owner reads, waits or holds nothing (ip/lwip_glue/tcp.c); below the limit every
+     segment inside the window is taken. One that is not taken is dropped here, before anything of it is looked at (urgent
      pointer, FIN, out-of-order queue) and before rcv_nxt moves: nothing of it is acknowledged, and its sender sends it
      again. The acknowledgement sent at once names rcv_nxt, the data before it, as for a segment that came out of order:
      the sender learns that this data is missing (duplicate acknowledgements: it resends at once and halves its rate)
