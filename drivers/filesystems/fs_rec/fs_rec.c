@@ -189,6 +189,10 @@ FsRecFsControl(IN PDEVICE_OBJECT DeviceObject,
             Status = FsRecVfatFsControl(DeviceObject, Irp);
             break;
 
+        case FS_TYPE_REFS:
+            Status = FsRecRefsFsControl(DeviceObject, Irp);
+            break;
+
         case FS_TYPE_NTFS:
 
             /* Send NTFS command */
@@ -476,6 +480,16 @@ DriverEntry(IN PDRIVER_OBJECT DriverObject,
                              L"\\Ntfs",
                              L"\\FileSystem\\NtfsRecognizer",
                              FS_TYPE_NTFS,
+                             FILE_DEVICE_DISK_FILE_SYSTEM,
+                             0);
+    if (NT_SUCCESS(Status)) DeviceCount++;
+
+    Status = FsRecRegisterFs(DriverObject,
+                             NULL,
+                             NULL,
+                             L"\\ReFS",
+                             L"\\FileSystem\\ReFSRecognizer",
+                             FS_TYPE_REFS,
                              FILE_DEVICE_DISK_FILE_SYSTEM,
                              0);
     if (NT_SUCCESS(Status)) DeviceCount++;

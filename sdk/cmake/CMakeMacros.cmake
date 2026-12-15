@@ -329,6 +329,8 @@ macro(dir_to_num dir var)
         set(${var} 108)
     elseif(${dir} STREQUAL reactos/bin/testdata/old)
         set(${var} 109)
+    elseif(${dir} STREQUAL reactos/Featmgr/Payload/refs)
+        set(${var} 110)
 
     else()
         message(FATAL_ERROR "Wrong destination: ${dir}")
