@@ -2224,6 +2224,81 @@ MiUnlockFileForPageIn(
     FsRtlExitFileSystem();
 }
 
+/* The wait key of a region change in flight (key 0 is the unmap's wait for LockDropUsers) */
+#define MI_REGION_CHANGE_WAIT 1
+
+/*
+ * Wait once for the region change of a view that is running. The address space is locked; it is unlocked while
+ * waiting and locked again. The area stays until this thread has relocked (LockDropUsers: unmapping waits for it).
+ */
+static
+VOID
+MiWaitForRegionChange(
+    _In_ PMMSUPPORT AddressSpace,
+    _In_ PMEMORY_AREA MemoryArea)
+{
+    /* Registered under the address space lock, under which the change ends (MiEndRegionChange) */
+    PMI_PAGE_WAIT_SLOT WaitSlot = MiRegisterPageWait(MemoryArea, MI_REGION_CHANGE_WAIT);
+
+    MemoryArea->LockDropUsers++;
+    MmUnlockAddressSpace(AddressSpace);
+    MiWaitForPageWait(WaitSlot);
+    MmLockAddressSpace(AddressSpace);
+    ASSERT(MemoryArea->LockDropUsers != 0);
+    if (--MemoryArea->LockDropUsers == 0 && MemoryArea->DeleteInProgress)
+        MiWakePageWaiters(MemoryArea, 0);
+}
+
+/*
+ * Start a region change of a view, from a path that may wait (protection change): one change of a view runs at a time,
+ * because the alter function can drop the address space lock and another change would then find the list half done.
+ * The address space is locked, and may be unlocked while this waits: the caller looks at the regions again afterwards.
+ */
+static
+NTSTATUS
+MiBeginRegionChange(
+    _In_ PMMSUPPORT AddressSpace,
+    _In_ PMEMORY_AREA MemoryArea)
+{
+    while (MemoryArea->SectionData.RegionChangeInFlight != 0)
+    {
+        MiWaitForRegionChange(AddressSpace, MemoryArea);
+        if (MemoryArea->DeleteInProgress)
+            return STATUS_UNSUCCESSFUL;
+    }
+
+    MemoryArea->SectionData.RegionChangeInFlight = 1;
+    return STATUS_SUCCESS;
+}
+
+/* Start a region change from a fault: when one is running, wait for it once and ask for the fault to be taken again */
+static
+NTSTATUS
+MiBeginRegionChangeFromFault(
+    _In_ PMMSUPPORT AddressSpace,
+    _In_ PMEMORY_AREA MemoryArea)
+{
+    if (MemoryArea->SectionData.RegionChangeInFlight != 0)
+    {
+        MiWaitForRegionChange(AddressSpace, MemoryArea);
+        return STATUS_MM_RESTART_OPERATION;
+    }
+
+    MemoryArea->SectionData.RegionChangeInFlight = 1;
+    return STATUS_SUCCESS;
+}
+
+/* The change is done (or failed): the list is whole again; the address space is locked */
+static
+VOID
+MiEndRegionChange(
+    _In_ PMEMORY_AREA MemoryArea)
+{
+    ASSERT(MemoryArea->SectionData.RegionChangeInFlight == 1);
+    MemoryArea->SectionData.RegionChangeInFlight = 0;
+    MiWakePageWaiters(MemoryArea, MI_REGION_CHANGE_WAIT);
+}
+
 /* Find the region of a view that holds Address; used again after every drop of the address space lock */
 static
 PMM_REGION
@@ -2312,11 +2387,16 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
 
     if (Region->Protect & PAGE_GUARD)
     {
-        /* Remove it */
+        /* Remove it: not while another change of the view runs (wait for it and take the fault again) */
+        Status = MiBeginRegionChangeFromFault(AddressSpace, MemoryArea);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
         Status = MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
                 &MemoryArea->SectionData.RegionListHead,
                 PAddress, PAGE_SIZE, Region->Type, Region->Protect & ~PAGE_GUARD,
                 MmAlterViewAttributes);
+        MiEndRegionChange(MemoryArea);
 
         if (!NT_SUCCESS(Status))
         {
@@ -2737,6 +2817,17 @@ MiAccessFaultSectionView(PMMSUPPORT AddressSpace,
         return STATUS_SUCCESS;
     }
 
+    /*
+     * The copy below ends in a region change, with the address space locked from here on: not while another change
+     * of the view runs and has the list half done (wait for it and take the fault again)
+     */
+    ASSERT(Locked);
+    if (MemoryArea->SectionData.RegionChangeInFlight != 0)
+    {
+        MiWaitForRegionChange(AddressSpace, MemoryArea);
+        return STATUS_MM_RESTART_OPERATION;
+    }
+
     /* The copy below maps a new page: reserve before changing anything */
     Status = MiReserveFaultRmap(Process, RmapEntry);
     if (!NT_SUCCESS(Status))
@@ -3051,12 +3142,20 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
     if (CheckOnly)
         return STATUS_SUCCESS;
 
+    /* One change of the view at a time; this may wait with the address space unlocked */
+    Status = MiBeginRegionChange(AddressSpace, MemoryArea);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* The regions may have changed while it waited */
+    Region = MiFindViewRegion(MemoryArea, BaseAddress);
     if (OldProtect != NULL)
         *OldProtect = Region->Protect;
     Status = MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
                            &MemoryArea->SectionData.RegionListHead,
                            BaseAddress, Length, Region->Type, Protect,
                            MmAlterViewAttributes);
+    MiEndRegionChange(MemoryArea);
 
     return Status;
 }
@@ -4837,6 +4936,7 @@ MmUnmapViewOfSegment(PMMSUPPORT AddressSpace,
      */
     MiWaitForViewPagingIo(AddressSpace, MemoryArea);
     MiWaitForViewLockDropUsers(AddressSpace, MemoryArea);
+    ASSERT(MemoryArea->SectionData.RegionChangeInFlight == 0);
 
     MmLockSectionSegment(Segment);
 
