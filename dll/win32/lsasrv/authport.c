@@ -22,6 +22,50 @@ static HANDLE AuthPortHandle = NULL;
  */
 static ULONG_PTR LsapNextLogonContextId = 1;
 
+/*
+ * The data protection requests (CryptProtectData / CryptUnprotectData: messages of the MSV1_0 package that any caller
+ * may send, of any size up to the submit limit) are served by their own threads, not by the thread of the port, which
+ * serves every logon, unlock and password change: many or large requests then delay the data protection of other
+ * callers, not the logons. A queued request has its own copy of the message and of what the package may use of the
+ * connection (its own handle of the client process, the client thread of the request), so the connection may end
+ * while it waits.
+ *
+ * The requests are counted per client process (queued or being served). A process has at most
+ * LSAP_DPAPI_MAX_PER_PROCESS of them in flight; one more of that process is refused (STATUS_INSUFFICIENT_RESOURCES),
+ * the requests of other processes are not: an LPC request is synchronous for its thread, so only a process with that
+ * many threads in data protection calls at once reaches the limit. The workers serve the processes in turn (the next
+ * request comes from the next process with a queued request), so one process cannot keep both workers while others
+ * wait. LSAP_DPAPI_MAX_IN_FLIGHT, over all processes, only bounds the memory: it takes hundreds of processes at their
+ * limit to reach it.
+ */
+#define LSAP_DPAPI_WORKERS          2
+#define LSAP_DPAPI_MAX_PER_PROCESS  16
+#define LSAP_DPAPI_MAX_IN_FLIGHT    4096
+
+/* A client process with requests in flight */
+typedef struct _LSAP_DPAPI_CLIENT
+{
+    LIST_ENTRY Entry;           /* in LsapDpapiClients */
+    LIST_ENTRY ReadyEntry;      /* in LsapDpapiReady while Queue is not empty */
+    HANDLE ProcessId;
+    ULONG InFlight;             /* queued or being served */
+    LIST_ENTRY Queue;           /* its queued requests, oldest first */
+} LSAP_DPAPI_CLIENT, *PLSAP_DPAPI_CLIENT;
+
+typedef struct _LSAP_DPAPI_WORK
+{
+    LIST_ENTRY Entry;           /* in the Queue of its client */
+    PLSAP_DPAPI_CLIENT Client;
+    LSAP_LOGON_CONTEXT Context;
+    LSA_API_MSG Message;
+} LSAP_DPAPI_WORK, *PLSAP_DPAPI_WORK;
+
+static RTL_CRITICAL_SECTION LsapDpapiQueueLock;
+static LIST_ENTRY LsapDpapiClients;
+static LIST_ENTRY LsapDpapiReady;
+static ULONG LsapDpapiInFlight = 0;
+static HANDLE LsapDpapiSemaphore = NULL;
+
 
 /* FUNCTIONS ***************************************************************/
 
@@ -371,6 +415,211 @@ LsapHandlePortConnection(PLSA_API_MSG RequestMsg)
 }
 
 
+/* A thread that serves queued data protection requests and replies to their clients */
+static
+DWORD
+WINAPI
+LsapDpapiWorkerRoutine(PVOID Param)
+{
+    PLSAP_DPAPI_CLIENT Client;
+    PLSAP_DPAPI_WORK Work;
+    PLIST_ENTRY Entry;
+    NTSTATUS Status;
+
+    for (;;)
+    {
+        Status = NtWaitForSingleObject(LsapDpapiSemaphore, FALSE, NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            LARGE_INTEGER Delay;
+            ERR("The wait for a data protection request failed (Status 0x%lx)\n", Status);
+            Delay.QuadPart = -10 * 1000 * 100; /* 100 ms */
+            NtDelayExecution(FALSE, &Delay);
+            continue;
+        }
+
+        /* The oldest request of the next process in turn; the process goes to the end of the turn */
+        RtlEnterCriticalSection(&LsapDpapiQueueLock);
+        if (IsListEmpty(&LsapDpapiReady))
+        {
+            RtlLeaveCriticalSection(&LsapDpapiQueueLock);
+            continue;
+        }
+        Client = CONTAINING_RECORD(RemoveHeadList(&LsapDpapiReady), LSAP_DPAPI_CLIENT, ReadyEntry);
+        Entry = RemoveHeadList(&Client->Queue);
+        if (!IsListEmpty(&Client->Queue))
+            InsertTailList(&LsapDpapiReady, &Client->ReadyEntry);
+        RtlLeaveCriticalSection(&LsapDpapiQueueLock);
+
+        Work = CONTAINING_RECORD(Entry, LSAP_DPAPI_WORK, Entry);
+        Work->Message.Status = LsapCallDataProtectionPackage(&Work->Message, &Work->Context);
+        Status = NtReplyPort(AuthPortHandle, &Work->Message.h);
+        if (!NT_SUCCESS(Status))
+            TRACE("The reply to a data protection request could not be sent (Status 0x%lx)\n", Status);
+
+        NtClose(Work->Context.ClientProcessHandle);
+
+        RtlEnterCriticalSection(&LsapDpapiQueueLock);
+        LsapDpapiInFlight--;
+        if (--Client->InFlight == 0)
+        {
+            RemoveEntryList(&Client->Entry);
+            RtlFreeHeap(RtlGetProcessHeap(), 0, Client);
+        }
+        RtlLeaveCriticalSection(&LsapDpapiQueueLock);
+
+        RtlSecureZeroMemory(Work, sizeof(*Work));
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Work);
+    }
+
+    return 0;
+}
+
+/* Starts the threads of the data protection requests; without them every request is served by the port's thread */
+static
+VOID
+LsapStartDpapiWorkers(VOID)
+{
+    HANDLE Thread;
+    ULONG i, Started = 0;
+    NTSTATUS Status;
+
+    RtlInitializeCriticalSection(&LsapDpapiQueueLock);
+    InitializeListHead(&LsapDpapiClients);
+    InitializeListHead(&LsapDpapiReady);
+    Status = NtCreateSemaphore(&LsapDpapiSemaphore, SEMAPHORE_ALL_ACCESS, NULL, 0, MAXLONG);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("NtCreateSemaphore() failed (Status 0x%lx)\n", Status);
+        LsapDpapiSemaphore = NULL;
+        return;
+    }
+
+    for (i = 0; i < LSAP_DPAPI_WORKERS; i++)
+    {
+        Thread = CreateThread(NULL, 0, LsapDpapiWorkerRoutine, NULL, 0, NULL);
+        if (Thread == NULL)
+        {
+            ERR("The thread of the data protection requests could not be created (%lu)\n", GetLastError());
+            continue;
+        }
+        CloseHandle(Thread);
+        Started++;
+    }
+
+    if (Started == 0)
+    {
+        NtClose(LsapDpapiSemaphore);
+        LsapDpapiSemaphore = NULL;
+    }
+}
+
+/* The client process with requests in flight (call with LsapDpapiQueueLock held) */
+static
+PLSAP_DPAPI_CLIENT
+LsapFindDpapiClient(
+    _In_ HANDLE ProcessId)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = LsapDpapiClients.Flink; Entry != &LsapDpapiClients; Entry = Entry->Flink)
+    {
+        PLSAP_DPAPI_CLIENT Client = CONTAINING_RECORD(Entry, LSAP_DPAPI_CLIENT, Entry);
+        if (Client->ProcessId == ProcessId)
+            return Client;
+    }
+    return NULL;
+}
+
+/*
+ * Hands a data protection request to the threads of the data protection requests. TRUE: the request is taken (the
+ * worker replies), or it was refused because its process has too many in flight (RequestMsg holds the status, to be
+ * replied now). FALSE: it is not such a request, or it cannot be queued: the port's thread serves it as before.
+ */
+static
+BOOLEAN
+LsapQueueDataProtectionCall(
+    _Inout_ PLSA_API_MSG RequestMsg,
+    _In_ PLSAP_LOGON_CONTEXT LogonContext,
+    _Out_ PBOOLEAN ReplyNow)
+{
+    HANDLE ProcessId = RequestMsg->h.ClientId.UniqueProcess;
+    PLSAP_DPAPI_CLIENT Client;
+    PLSAP_DPAPI_WORK Work;
+    HANDLE Process = NULL;
+
+    *ReplyNow = FALSE;
+    if (LsapDpapiSemaphore == NULL || !LsapIsDataProtectionCall(RequestMsg, LogonContext))
+        return FALSE;
+
+    /* The limits first (a refusal costs only this), then a place is reserved for the request */
+    RtlEnterCriticalSection(&LsapDpapiQueueLock);
+    Client = LsapFindDpapiClient(ProcessId);
+    if ((Client != NULL && Client->InFlight >= LSAP_DPAPI_MAX_PER_PROCESS) ||
+        LsapDpapiInFlight >= LSAP_DPAPI_MAX_IN_FLIGHT)
+    {
+        /* This process has too many requests in flight (or all processes together far too many) */
+        RtlLeaveCriticalSection(&LsapDpapiQueueLock);
+        TRACE("A data protection request is refused: its process is at its limit\n");
+        RequestMsg->Status = STATUS_INSUFFICIENT_RESOURCES;
+        *ReplyNow = TRUE;
+        return TRUE;
+    }
+    if (Client == NULL)
+    {
+        Client = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Client));
+        if (Client == NULL)
+        {
+            RtlLeaveCriticalSection(&LsapDpapiQueueLock);
+            return FALSE;
+        }
+        Client->ProcessId = ProcessId;
+        InitializeListHead(&Client->Queue);
+        InsertTailList(&LsapDpapiClients, &Client->Entry);
+    }
+    Client->InFlight++;
+    LsapDpapiInFlight++;
+    RtlLeaveCriticalSection(&LsapDpapiQueueLock);
+
+    Work = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Work));
+    if (Work != NULL &&
+        !NT_SUCCESS(NtDuplicateObject(NtCurrentProcess(), LogonContext->ClientProcessHandle, NtCurrentProcess(),
+                                      &Process, 0, 0, DUPLICATE_SAME_ACCESS)))
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Work);
+        Work = NULL;
+    }
+
+    RtlEnterCriticalSection(&LsapDpapiQueueLock);
+    if (Work == NULL)
+    {
+        /* Not queued: the place goes back, the port's thread serves the request as before */
+        LsapDpapiInFlight--;
+        if (--Client->InFlight == 0)
+        {
+            RemoveEntryList(&Client->Entry);
+            RtlFreeHeap(RtlGetProcessHeap(), 0, Client);
+        }
+        RtlLeaveCriticalSection(&LsapDpapiQueueLock);
+        return FALSE;
+    }
+    Work->Client = Client;
+    Work->Context.ContextId = 0;    /* not a connection: never found by LsapFindLogonContext */
+    Work->Context.ClientProcessHandle = Process;
+    Work->Context.ConnectionHandle = NULL;
+    Work->Context.TrustedCaller = LogonContext->TrustedCaller;
+    Work->Context.RequestClientId = RequestMsg->h.ClientId;
+    RtlCopyMemory(&Work->Message, RequestMsg, sizeof(Work->Message));
+    if (IsListEmpty(&Client->Queue))
+        InsertTailList(&LsapDpapiReady, &Client->ReadyEntry);
+    InsertTailList(&Client->Queue, &Work->Entry);
+    RtlLeaveCriticalSection(&LsapDpapiQueueLock);
+
+    NtReleaseSemaphore(LsapDpapiSemaphore, 1, NULL);
+    return TRUE;
+}
+
+
 NTSTATUS WINAPI
 AuthPortThreadRoutine(PVOID Param)
 {
@@ -473,10 +722,20 @@ AuthPortThreadRoutine(PVOID Param)
                 switch (RequestMsg.ApiNumber)
                 {
                     case LSASS_REQUEST_CALL_AUTHENTICATION_PACKAGE:
+                    {
+                        BOOLEAN ReplyNow;
+
+                        /* A data protection request is served (and replied to) by its own threads */
+                        if (LsapQueueDataProtectionCall(&RequestMsg, LogonContext, &ReplyNow))
+                        {
+                            ReplyMsg = ReplyNow ? &RequestMsg : NULL;
+                            break;
+                        }
                         RequestMsg.Status = LsapCallAuthenticationPackage(&RequestMsg,
                                                                           LogonContext);
                         ReplyMsg = &RequestMsg;
                         break;
+                    }
 
                     case LSASS_REQUEST_DEREGISTER_LOGON_PROCESS:
 
@@ -665,6 +924,8 @@ StartAuthenticationPort(VOID)
         WARN("NtSetEvent failed (Status 0x%08lx)\n", Status);
         return Status;
     }
+
+    LsapStartDpapiWorkers();
 
     PortThreadHandle = CreateThread(NULL,
                                     0x1000,

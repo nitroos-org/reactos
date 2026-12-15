@@ -123,6 +123,14 @@ LsapLookupAuthenticationPackage(PLSA_API_MSG RequestMsg,
                                 PLSAP_LOGON_CONTEXT LogonContext);
 
 NTSTATUS
+LsapCallDataProtectionPackage(PLSA_API_MSG RequestMsg,
+                              PLSAP_LOGON_CONTEXT LogonContext);
+
+BOOLEAN
+LsapIsDataProtectionCall(PLSA_API_MSG RequestMsg,
+                         PLSAP_LOGON_CONTEXT LogonContext);
+
+NTSTATUS
 LsapCallAuthenticationPackage(PLSA_API_MSG RequestMsg,
                               PLSAP_LOGON_CONTEXT LogonContext);
 
