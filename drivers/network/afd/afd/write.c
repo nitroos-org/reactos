@@ -695,14 +695,14 @@ static NTSTATUS NTAPI SendComplete
 
     if( !SocketAcquireStateLock( FCB ) )
     {
-        TdiFreeUnownedSendIrp(Irp);
+        TdiFreeUnownedIrp(Irp);
         return STATUS_MORE_PROCESSING_REQUIRED;
     }
 
     ASSERT(FCB->SendIrp.InFlightRequest == Irp);
     FCB->SendIrp.InFlightRequest = NULL;
     /* Request is not in flight any longer: nothing else looks at it, it is freed under the lock that a cancel takes too */
-    TdiFreeUnownedSendIrp(Irp);
+    TdiFreeUnownedIrp(Irp);
     Irp = NULL;
 
     if( FCB->SendCompleteActive ) {
