@@ -249,7 +249,8 @@ INT cmd_chdir(LPTSTR param)
     if (!_tcsncmp(param, _T("/?"), 2))
     {
         ConOutResPaging(TRUE, STRING_CD_HELP);
-        return 0;
+        /* Windows ends CD /? and CHDIR /? with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
+        return 1;
     }
 
     //
@@ -392,8 +393,9 @@ INT cmd_mkdir (LPTSTR param)
 
     if (!_tcsncmp (param, _T("/?"), 2))
     {
+        /* Windows ends this help with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
         ConOutResPaging(TRUE,STRING_MKDIR_HELP);
-        return 0;
+        return 1;
     }
 
     p = split (param, &argc, FALSE, FALSE);
@@ -559,8 +561,9 @@ INT cmd_rmdir(LPTSTR param)
 
     if (!_tcsncmp(param, _T("/?"), 2))
     {
+        /* Windows ends this help with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
         ConOutResPaging(TRUE,STRING_RMDIR_HELP);
-        return 0;
+        return 1;
     }
 
     arg = split(param, &args, FALSE, FALSE);
@@ -653,11 +656,12 @@ INT CommandExit(LPTSTR param)
 
     if (!_tcsncmp(param, _T("/?"), 2))
     {
+        /* Windows ends this help with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
         ConOutResPaging(TRUE, STRING_EXIT_HELP);
 
         /* Just make sure we don't exit */
         bExit = FALSE;
-        return 0;
+        return 1;
     }
 
     if (_tcsnicmp(param, _T("/B"), 2) == 0)

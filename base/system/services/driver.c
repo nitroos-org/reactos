@@ -310,6 +310,151 @@ ScmGetDriverStatus(PSERVICE lpService,
 }
 
 
+/* A driver the service manager did not load (the file system recognizer loads a file system with ZwLoadDriver) has an
+ * object in \Driver or \FileSystem but its record says stopped. Windows reports it running: the record is marked so,
+ * the way ScmGetDriverStatus does for a found driver. Only ever stopped -> running: a record is not taken back to
+ * stopped here, and a driver that was never loaded keeps its state (and exit code 1077). */
+static
+VOID
+ScmMarkDriverRunning(PSERVICE lpService)
+{
+    lpService->Status.dwCurrentState = SERVICE_RUNNING;
+    lpService->Status.dwControlsAccepted = SERVICE_ACCEPT_STOP;
+    lpService->Status.dwWin32ExitCode = ERROR_SUCCESS;
+    lpService->Status.dwServiceSpecificExitCode = ERROR_SUCCESS;
+    lpService->Status.dwCheckPoint = 0;
+    lpService->Status.dwWaitHint = 0;
+}
+
+
+static
+BOOL
+ScmIsLoadableDriverType(DWORD dwServiceType)
+{
+    return dwServiceType == SERVICE_KERNEL_DRIVER ||
+           dwServiceType == SERVICE_FILE_SYSTEM_DRIVER;
+}
+
+
+/* Walks one object directory. lpName == NULL: every driver found is marked (caller holds the database exclusive).
+ * lpName != NULL: TRUE when that name is in the directory (no lock needed). */
+static
+BOOL
+ScmWalkDriverDirectory(LPCWSTR lpDirectory,
+                       DWORD dwServiceType,
+                       LPCWSTR lpName)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING DirName;
+    HANDLE DirHandle;
+    NTSTATUS Status;
+    POBJECT_DIRECTORY_INFORMATION DirInfo;
+    ULONG BufferLength;
+    ULONG DataLength;
+    ULONG Index = 0;
+    PSERVICE lpService;
+    WCHAR szName[MAX_PATH];
+    BOOL bFound = FALSE;
+
+    RtlInitUnicodeString(&DirName, lpDirectory);
+    InitializeObjectAttributes(&ObjectAttributes, &DirName, 0, NULL, NULL);
+    Status = NtOpenDirectoryObject(&DirHandle,
+                                   DIRECTORY_QUERY | DIRECTORY_TRAVERSE,
+                                   &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    BufferLength = sizeof(OBJECT_DIRECTORY_INFORMATION) + 2 * MAX_PATH * sizeof(WCHAR);
+    DirInfo = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, BufferLength);
+    if (DirInfo == NULL)
+    {
+        NtClose(DirHandle);
+        return FALSE;
+    }
+
+    while (NT_SUCCESS(NtQueryDirectoryObject(DirHandle, DirInfo, BufferLength, TRUE, FALSE, &Index, &DataLength)))
+    {
+        if (DirInfo->Name.Length >= sizeof(szName))
+            continue;
+        RtlCopyMemory(szName, DirInfo->Name.Buffer, DirInfo->Name.Length);
+        szName[DirInfo->Name.Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+        if (lpName != NULL)
+        {
+            if (_wcsicmp(szName, lpName) == 0)
+            {
+                bFound = TRUE;
+                break;
+            }
+            continue;
+        }
+
+        lpService = ScmGetServiceEntryByName(szName);
+        if (lpService != NULL &&
+            lpService->Status.dwServiceType == dwServiceType &&
+            lpService->Status.dwCurrentState == SERVICE_STOPPED)
+            ScmMarkDriverRunning(lpService);
+    }
+
+    HeapFree(GetProcessHeap(), 0, DirInfo);
+    NtClose(DirHandle);
+    return bFound;
+}
+
+
+/* One service (QueryServiceStatus, QueryServiceStatusEx): nothing at all for anything but a stopped kernel or file system
+ * driver. For one, only the one object directory is read, without the database lock; the lock is taken exclusive only to
+ * flip the record, which is looked up again by name because it may have changed or gone meanwhile. Call without the lock. */
+VOID
+ScmRefreshLoadedDriver(PSERVICE lpService)
+{
+    WCHAR szName[257];
+    DWORD dwType;
+    PSERVICE lpCurrent;
+
+    dwType = lpService->Status.dwServiceType;
+    if (!ScmIsLoadableDriverType(dwType) ||
+        lpService->Status.dwCurrentState != SERVICE_STOPPED)
+        return;
+
+    ScmLockDatabaseShared();
+    if (wcslen(lpService->lpServiceName) >= ARRAYSIZE(szName))
+    {
+        ScmUnlockDatabase();
+        return;
+    }
+    wcscpy(szName, lpService->lpServiceName);
+    ScmUnlockDatabase();
+
+    if (!ScmWalkDriverDirectory(dwType == SERVICE_KERNEL_DRIVER ? L"\\Driver" : L"\\FileSystem", dwType, szName))
+        return;
+
+    ScmLockDatabaseExclusive();
+    lpCurrent = ScmGetServiceEntryByName(szName);
+    if (lpCurrent != NULL &&
+        lpCurrent->Status.dwServiceType == dwType &&
+        lpCurrent->Status.dwCurrentState == SERVICE_STOPPED)
+        ScmMarkDriverRunning(lpCurrent);
+    ScmUnlockDatabase();
+}
+
+
+/* The enumerations: every directory, but only when the enumeration asks for drivers. */
+VOID
+ScmRefreshLoadedDrivers(DWORD dwServiceType)
+{
+    if (!(dwServiceType & SERVICE_DRIVER))
+        return;
+
+    ScmLockDatabaseExclusive();
+    if (dwServiceType & SERVICE_KERNEL_DRIVER)
+        ScmWalkDriverDirectory(L"\\Driver", SERVICE_KERNEL_DRIVER, NULL);
+    if (dwServiceType & SERVICE_FILE_SYSTEM_DRIVER)
+        ScmWalkDriverDirectory(L"\\FileSystem", SERVICE_FILE_SYSTEM_DRIVER, NULL);
+    ScmUnlockDatabase();
+}
+
+
 DWORD
 ScmStartDriver(PSERVICE pService)
 {

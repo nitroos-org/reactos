@@ -47,9 +47,9 @@ INT cmd_setlocal(LPTSTR param)
 
     if (!_tcscmp(param, _T("/?")))
     {
-        // FIXME
-        ConOutPuts(_T("SETLOCAL help not implemented yet!\n"));
-        return 0;
+        ConOutResPaging(TRUE, STRING_SETLOCAL_HELP);
+        /* Windows ends this help with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
+        return 1;
     }
 
     /* SETLOCAL only works inside a batch context */
@@ -116,9 +116,9 @@ INT cmd_endlocal(LPTSTR param)
 
     if (!_tcscmp(param, _T("/?")))
     {
-        // FIXME
-        ConOutPuts(_T("ENDLOCAL help not implemented yet!\n"));
-        return 0;
+        ConOutResPaging(TRUE, STRING_ENDLOCAL_HELP);
+        /* Windows ends this help with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
+        return 1;
     }
 
     /* Pop a SETLOCAL struct off of this batch context's stack */

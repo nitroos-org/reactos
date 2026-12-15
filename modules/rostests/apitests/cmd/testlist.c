@@ -9,6 +9,7 @@ extern void func_echoenc(void);
 extern void func_exit(void);
 extern void func_exitb(void);
 extern void func_fc(void);
+extern void func_helpexit(void);
 extern void func_mklink(void);
 extern void func_mkdir(void);
 extern void func_dirdenied(void);
@@ -35,6 +36,7 @@ const struct test winetest_testlist[] =
     { "exit", func_exit },
     { "exitb", func_exitb },
     { "fc", func_fc },
+    { "helpexit", func_helpexit },
     { "mklink", func_mklink },
     { "mkdir", func_mkdir },
     { "dirdenied", func_dirdenied },

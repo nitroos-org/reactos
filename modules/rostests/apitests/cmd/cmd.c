@@ -55,6 +55,85 @@ static const TEST_ENTRY s_cd_entries[] =
     { __LINE__, 1234,   "cmd /c cd \"C:\\Program Files\" && exit 1234" },
     { __LINE__, 1234,   "cmd /c cd \"\" && exit 1234", TRUE, FALSE },
     { __LINE__, 1234,   "cmd /c cd \\ && exit 1234" },
+    { __LINE__, 1,      "cmd /c cd /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c chdir /?", TRUE, FALSE },
+};
+
+static const TEST_ENTRY s_helpexit_entries[] =
+{
+    /* NAME /? : Windows ends the help of the built-ins with exit code 1 (FOR, IF and REM with 0) and leaves ERRORLEVEL as it was */
+    { __LINE__, 1,      "cmd /c assoc /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c call /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c cls /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c color /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c copy /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c date /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c del /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c erase /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c echo /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c ftype /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c goto /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c md /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c mkdir /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c mklink /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c move /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c path /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c pause /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c prompt /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c ren /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c rename /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c rd /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c rmdir /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c set /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c setlocal /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c endlocal /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c shift /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c start /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c time /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c title /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c type /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c ver /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c verify /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c vol /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c exit /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c dir /?", TRUE, FALSE },
+    { __LINE__, 0,      "cmd /c for /?", TRUE, FALSE },
+    { __LINE__, 0,      "cmd /c if /?", TRUE, FALSE },
+    { __LINE__, 0,      "cmd /c rem /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c ver /? && exit 1234", TRUE, FALSE },
+    { __LINE__, 1234,      "cmd /c ver /? || exit 1234", TRUE, FALSE },
+    { __LINE__, 1234,      "cmd /c del /? || exit 1234", TRUE, FALSE },
+    { __LINE__, 0,      "cmd /c set /? & if errorlevel 1 exit 55", TRUE, FALSE },
+    { __LINE__, 0,      "cmd /c pushd /? & if errorlevel 1 exit 55", TRUE, FALSE },
+    { __LINE__, 0,      "cmd /c cd /? & if errorlevel 1 exit 55", TRUE, FALSE },
+    { __LINE__, 0,      "cmd /c popd /? & if errorlevel 1 exit 55", TRUE, FALSE },
+    { __LINE__, 77,      "cmd /c for /? && exit 77", TRUE, FALSE },
+    { __LINE__, 0,      "cmd /c for /? || exit 77", TRUE, FALSE },
+    { __LINE__, 77,      "cmd /c for /? & exit 77", TRUE, FALSE },
+    { __LINE__, 77,      "cmd /c (for /? && exit 77)", TRUE, FALSE },
+    { __LINE__, 0,      "cmd /c (for /? || exit 77)", TRUE, FALSE },
+    { __LINE__, 77,      "cmd /c (for /?) && exit 77", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c for /? x & exit 77", TRISTATE, TRISTATE },
+    { __LINE__, 1,      "cmd /c for /? /x", TRISTATE, TRISTATE },
+    { __LINE__, 77,      "cmd /c for /? >nul && exit 77", FALSE, FALSE },
+    { __LINE__, 77,      "cmd /c if /? && exit 77", TRUE, FALSE },
+    { __LINE__, 0,      "cmd /c if /? || exit 77", TRUE, FALSE },
+    { __LINE__, 77,      "cmd /c if /? & exit 77", TRUE, FALSE },
+    { __LINE__, 77,      "cmd /c (if /? && exit 77)", TRUE, FALSE },
+    { __LINE__, 0,      "cmd /c (if /? || exit 77)", TRUE, FALSE },
+    { __LINE__, 77,      "cmd /c (if /?) && exit 77", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c if /? x & exit 77", TRISTATE, TRISTATE },
+    { __LINE__, 1,      "cmd /c if /? /x", TRISTATE, TRISTATE },
+    { __LINE__, 77,      "cmd /c if /? >nul && exit 77", FALSE, FALSE },
+    { __LINE__, 77,      "cmd /c rem /? && exit 77", TRUE, FALSE },
+    { __LINE__, 0,      "cmd /c rem /? || exit 77", TRUE, FALSE },
+    { __LINE__, 77,      "cmd /c rem /? & exit 77", TRUE, FALSE },
+    { __LINE__, 77,      "cmd /c (rem /? && exit 77)", TRUE, FALSE },
+    { __LINE__, 0,      "cmd /c (rem /? || exit 77)", TRUE, FALSE },
+    { __LINE__, 77,      "cmd /c (rem /?) && exit 77", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c rem /? x & exit 77", TRISTATE, TRISTATE },
+    { __LINE__, 1,      "cmd /c rem /? /x", TRISTATE, TRISTATE },
+    { __LINE__, 77,      "cmd /c rem /? >nul && exit 77", FALSE, FALSE },
 };
 
 static const TEST_ENTRY s_pushd_entries[] =
@@ -108,6 +187,9 @@ static const TEST_ENTRY s_pushd_entries[] =
     { __LINE__, 1,      "cmd /c popd \"\"" },
     { __LINE__, 1,      "cmd /c popd" },
     { __LINE__, 1,      "cmd /c pushd ABC", FALSE, TRUE },
+    { __LINE__, 1,      "cmd /c popd /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c pushd /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c pushd /? /x", TRUE, FALSE },
     { __LINE__, 1,      "cmd /c pushd C:/Program Files && popd && exit 1234", FALSE, TRUE },
     { __LINE__, 1,      "cmd /c pushd C:\\ C:\\ && popd && exit 1234", FALSE, TRUE },
     { __LINE__, 1,      "cmd /c pushd C:\\Invalid Directory && exit 1234", FALSE, TRUE },
@@ -526,6 +608,15 @@ START_TEST(cd)
     for (i = 0; i < ARRAYSIZE(s_cd_entries); ++i)
     {
         DoTestEntry(&s_cd_entries[i]);
+    }
+}
+
+START_TEST(helpexit)
+{
+    SIZE_T i;
+    for (i = 0; i < ARRAYSIZE(s_helpexit_entries); ++i)
+    {
+        DoTestEntry(&s_helpexit_entries[i]);
     }
 }
 

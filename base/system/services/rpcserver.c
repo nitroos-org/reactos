@@ -2227,6 +2227,9 @@ RQueryServiceStatus(
         return ERROR_INVALID_HANDLE;
     }
 
+    /* a driver another kernel component loaded (the file system recognizer) is running, not stopped */
+    ScmRefreshLoadedDriver(lpService);
+
     /* Lock the service database shared */
     ScmLockDatabaseShared();
 
@@ -5627,6 +5630,9 @@ REnumServiceGroupW(
     /* Services the caller may not query are left out: no token, nothing listed */
     ScmGetClientToken(&hClientToken);
 
+    /* a driver another kernel component loaded (the file system recognizer) is running, not stopped */
+    ScmRefreshLoadedDrivers(dwServiceType);
+
     /* Lock the service database shared */
     ScmLockDatabaseShared();
 
@@ -7659,6 +7665,9 @@ RQueryServiceStatusEx(
         return ERROR_INVALID_HANDLE;
     }
 
+    /* a driver another kernel component loaded (the file system recognizer) is running, not stopped */
+    ScmRefreshLoadedDriver(lpService);
+
     /* Lock the service database shared */
     ScmLockDatabaseShared();
 
@@ -7904,6 +7913,9 @@ REnumServicesStatusExW(
 
     /* Services the caller may not query are left out: no token, nothing listed */
     ScmGetClientToken(&hClientToken);
+
+    /* a driver another kernel component loaded (the file system recognizer) is running, not stopped */
+    ScmRefreshLoadedDrivers(dwServiceType);
 
     /* Lock the service database shared */
     ScmLockDatabaseShared();

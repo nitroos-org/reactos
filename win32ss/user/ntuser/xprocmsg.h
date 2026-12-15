@@ -13,12 +13,11 @@
 DWORD FASTCALL
 IntXprocMsgRefusal(PTHREADINFO ptiTarget, UINT Msg, WPARAM wParam, LPARAM lParam, UINT Kind, PBOOL pRet);
 
-/* A message whose lParam is a code address of the caller's process (EM_SETWORDBREAKPROC): no other process can
-   call it. 1: refused across processes on every path (send, post, notify, callback, thread post, every
-   broadcast); 0: passed on as Windows does (measured: the address is delivered). This is the only place that
-   decides it. */
-#define XPROC_REFUSE_CODE_ADDRESS 1
+/* A message whose lParam is an address of the caller's process that win32k does not copy: a code address
+   (EM_SETWORDBREAKPROC) or a record Windows hands on as the address (WM_BEGINDRAG, WM_IME_REQUEST). No other
+   process can use it: refused across processes on every path (send, post, notify, callback, thread post, every
+   broadcast). Within the process the message goes as before. This is the only place that decides it. */
 
 /* TRUE when Msg carries such an address to ptiTarget's process, or (ptiTarget NULL) to a broadcast */
 BOOL FASTCALL
-IntXprocCodeAddressRefused(PTHREADINFO ptiTarget, UINT Msg, LPARAM lParam);
+IntXprocAddressRefused(PTHREADINFO ptiTarget, UINT Msg, LPARAM lParam);

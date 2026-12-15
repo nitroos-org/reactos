@@ -23,6 +23,11 @@ typedef struct _INT_CALLBACK_HEADER
 {
    /* List entry in the THREADINFO structure */
    LIST_ENTRY ListEntry;
+   /* A block of the thread's process that goes with this callback memory (the large lParam block of a window
+      procedure callback): freed with it when the thread ends inside the callback. NULL when there is none */
+   PVOID UserBlock;
+   /* Keeps the data after the header at the alignment of the pool */
+   PVOID Reserved;
 }
 INT_CALLBACK_HEADER, *PINT_CALLBACK_HEADER;
 
@@ -134,6 +139,24 @@ IntCbFreeMemory(PVOID Data)
    ExFreePoolWithTag(Mem, USERTAG_CALLBACK);
 }
 
+/* Ties a block of the thread's process to callback memory from IntCbAllocateMemory */
+static VOID
+IntCbSetUserBlock(PVOID Data, PVOID UserBlock)
+{
+   ((PINT_CALLBACK_HEADER)Data - 1)->UserBlock = UserBlock;
+}
+
+/* Frees the block tied to callback memory and unties it; *UserBlock is NULL afterwards */
+static VOID
+IntCbFreeUserBlock(PVOID Data, PVOID *UserBlock)
+{
+   SIZE_T FreeSize = 0;
+
+   ((PINT_CALLBACK_HEADER)Data - 1)->UserBlock = NULL;
+   ZwFreeVirtualMemory(NtCurrentProcess(), UserBlock, &FreeSize, MEM_RELEASE);
+   *UserBlock = NULL;
+}
+
 VOID FASTCALL
 IntCleanupThreadCallbacks(PTHREADINFO W32Thread)
 {
@@ -145,6 +168,14 @@ IntCleanupThreadCallbacks(PTHREADINFO W32Thread)
       CurrentEntry = RemoveHeadList(&W32Thread->W32CallbackListHead);
       Mem = CONTAINING_RECORD(CurrentEntry, INT_CALLBACK_HEADER,
                               ListEntry);
+
+      /* The thread ended inside a callback: its block in the process goes too (this is the ending thread, in its
+         process) */
+      if (Mem->UserBlock)
+      {
+         SIZE_T FreeSize = 0;
+         ZwFreeVirtualMemory(NtCurrentProcess(), &Mem->UserBlock, &FreeSize, MEM_RELEASE);
+      }
 
       /* Free memory */
       ExFreePoolWithTag(Mem, USERTAG_CALLBACK);
@@ -408,14 +439,29 @@ co_IntCallWindowProc(WNDPROC Proc,
       {
          SIZE_T BigSize = lParamBufferSize;
 
-         if (!NT_SUCCESS(ZwAllocateVirtualMemory(NtCurrentProcess(), &BigBuffer, 0, &BigSize,
+         /* A 32-bit process gets the address as a 32-bit value: the block lies below 2 GB there */
+         if (!NT_SUCCESS(ZwAllocateVirtualMemory(NtCurrentProcess(), &BigBuffer,
+                                                 Win32kUserViewZeroBits(PsGetCurrentProcess()), &BigSize,
                                                  MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)))
          {
             BigBuffer = NULL;
             IntCbFreeMemory(Arguments);
             return IntWndProcNotCalledResult(Message);
          }
-         RtlCopyMemory(BigBuffer, (char *) Arguments + sizeof(WINDOWPROC_CALLBACK_ARGUMENTS), lParamBufferSize);
+         /* freed with the callback memory if the thread ends inside the callback */
+         IntCbSetUserBlock(Arguments, BigBuffer);
+         /* the process can change its own memory: a fault here is a failed callback */
+         _SEH2_TRY
+         {
+            RtlCopyMemory(BigBuffer, (char *) Arguments + sizeof(WINDOWPROC_CALLBACK_ARGUMENTS), lParamBufferSize);
+         }
+         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+         {
+            IntCbFreeUserBlock(Arguments, &BigBuffer);
+            IntCbFreeMemory(Arguments);
+            _SEH2_YIELD(return IntWndProcNotCalledResult(Message));
+         }
+         _SEH2_END;
          ArgumentLength = sizeof(WINDOWPROC_CALLBACK_ARGUMENTS);
       }
    }
@@ -447,10 +493,7 @@ co_IntCallWindowProc(WNDPROC Proc,
    {
       ERR("Error Callback to User space Status %lx Message %d\n",Status,Message);
       if (BigBuffer)
-      {
-         SIZE_T FreeSize = 0;
-         ZwFreeVirtualMemory(NtCurrentProcess(), &BigBuffer, &FreeSize, MEM_RELEASE);
-      }
+         IntCbFreeUserBlock(Arguments, &BigBuffer);
       if (lParamBufferSize != -1)
          IntCbFreeMemory(Arguments);
       UserEnterCo();
@@ -470,7 +513,9 @@ co_IntCallWindowProc(WNDPROC Proc,
       RtlMoveMemory(Arguments, ResultPointer, ArgumentLength);
       if (BigBuffer)
       {
-         /* what the window procedure left in the large buffer goes back where the write-back below takes it from */
+         /* What the window procedure left in the large buffer goes back where the write-back below takes it from:
+            the size is ours, never one from user mode, and the block is still read as user memory */
+         ProbeForRead(BigBuffer, lParamBufferSize, 1);
          RtlMoveMemory((char *) Arguments + sizeof(WINDOWPROC_CALLBACK_ARGUMENTS), BigBuffer, lParamBufferSize);
       }
    }
@@ -482,10 +527,7 @@ co_IntCallWindowProc(WNDPROC Proc,
    _SEH2_END;
 
    if (BigBuffer)
-   {
-      SIZE_T FreeSize = 0;
-      ZwFreeVirtualMemory(NtCurrentProcess(), &BigBuffer, &FreeSize, MEM_RELEASE);
-   }
+      IntCbFreeUserBlock(Arguments, &BigBuffer);
 
    UserEnterCo();
 

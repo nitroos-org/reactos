@@ -9,6 +9,7 @@
 #include "precomp.h"
 #include <imm.h>
 #include <ndk/exfuncs.h>
+#include <ndk/psfuncs.h>
 
 #define HB_CLASS L"HeldBlocksClass"
 #define HB_TITLE_CHARS 30000
@@ -16,11 +17,16 @@
 static WCHAR HbTitle[HB_TITLE_CHARS + 1];
 static LONG HbHookNameLength;
 
+static LONG HbSentCalls;
+
 static LRESULT CALLBACK HbWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     /* The receiver ends inside its window procedure, while the sender's copy is in use */
     if (msg == WM_GETTEXT && wParam > 1000)
+    {
+        InterlockedIncrement(&HbSentCalls);
         ExitThread(0);
+    }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
@@ -178,15 +184,29 @@ static DWORD WINAPI HbReceiverThread(LPVOID Param)
     return 0;
 }
 
+/* The memory this process has committed */
+static SIZE_T HbCommitted(void)
+{
+    VM_COUNTERS Counters;
+    NTSTATUS Status;
+
+    ZeroMemory(&Counters, sizeof(Counters));
+    Status = NtQueryInformationProcess(GetCurrentProcess(), ProcessVmCounters, &Counters, sizeof(Counters), NULL);
+    ok(NT_SUCCESS(Status), "NtQueryInformationProcess failed 0x%lx\n", Status);
+    return Counters.PagefileUsage;
+}
+
 /*
  * The receiver of a WM_GETTEXT for 1 000 000 characters, sent by another thread, ends inside its window
  * procedure, 30 times. The receiver works on a copy of the sender's buffer (2 MB here): before the fix it
- * stayed in paged pool each time (60 MB in all).
+ * stayed in paged pool each time (60 MB in all). The window procedure gets that copy in a block of this
+ * process (the buffer is too large for the receiver's stack): it must not stay either.
  */
 START_TEST(LifetimeSentCopyExitLeak)
 {
     const WPARAM cch = 1000000;
     ULONG Before, After;
+    SIZE_T CommitBefore, CommitAfter;
     PWCHAR Buffer;
     int i;
 
@@ -196,7 +216,9 @@ START_TEST(LifetimeSentCopyExitLeak)
     if (!Buffer)
         return;
 
+    HbSentCalls = 0;
     Before = HbPagedPoolPages();
+    CommitBefore = HbCommitted();
     for (i = 0; i < 30; i++)
     {
         HWND hwnd = NULL;
@@ -215,10 +237,16 @@ START_TEST(LifetimeSentCopyExitLeak)
         CloseHandle(hThread);
     }
     After = HbPagedPoolPages();
+    CommitAfter = HbCommitted();
 
+    ok(HbSentCalls == 30, "the window procedure was called %ld times\n", HbSentCalls);
     /* 30 copies of 2 MB are 15 000 pages */
     ok(After < Before + 3000, "paged pool grew from %lu to %lu pages\n", Before, After);
     trace("paged pool: %lu -> %lu pages\n", Before, After);
+    /* 30 blocks of 2 MB are 60 MB; the stacks of the ended threads are gone too */
+    ok(CommitAfter < CommitBefore + 12 * 1024 * 1024, "the process's commit grew from %Iu to %Iu bytes\n",
+       CommitBefore, CommitAfter);
+    trace("commit: %Iu -> %Iu bytes\n", CommitBefore, CommitAfter);
     VirtualFree(Buffer, 0, MEM_RELEASE);
 }
 

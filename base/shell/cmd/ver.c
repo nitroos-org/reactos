@@ -131,8 +131,9 @@ INT cmd_ver (LPTSTR param)
 
     if (_tcsstr(param, _T("/?")) != NULL)
     {
+        /* Windows ends this help with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
         ConOutResPaging(TRUE,STRING_VERSION_HELP1);
-        return 0;
+        return 1;
     }
 
     ConOutResPrintf(STRING_CMD_SHELLINFO, _T(BRAND_VERSION_MAIN_STR), _T("(") _T(BRAND_VERSION_DETAIL_STR) _T(")"));

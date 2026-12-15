@@ -114,6 +114,7 @@ INT cmd_move (LPTSTR param)
 
     if (!_tcsncmp (param, _T("/?"), 2))
     {
+        /* Windows ends this help with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
 #if 0
         ConOutPuts (_T("Moves files and renames files and directories.\n\n"
             "To move one or more files:\n"
@@ -131,7 +132,7 @@ INT cmd_move (LPTSTR param)
 #else
         ConOutResPaging(TRUE,STRING_MOVE_HELP2);
 #endif
-        return 0;
+        return 1;
     }
 
     nErrorLevel = 0;

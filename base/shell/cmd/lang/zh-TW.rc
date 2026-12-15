@@ -425,6 +425,19 @@ RESTORE       恢復視窗\n\
     STRING_ALIAS_ERROR "別名展開後的命令列太長！\n"
     STRING_ASSOC_ERROR "找不到副檔名 %s 的檔案關聯！\n"
     STRING_FTYPE_ERROR "File type '%s' not found or no open command associated with it.\n"
+    STRING_SETLOCAL_HELP "Starts localization of environment changes in a batch file.\n\n\
+SETLOCAL [ENABLEEXTENSIONS | DISABLEEXTENSIONS]\n\
+         [ENABLEDELAYEDEXPANSION | DISABLEDELAYEDEXPANSION]\n\n\
+  ENABLEEXTENSIONS         Turns on the command extensions.\n\
+  DISABLEEXTENSIONS        Turns off the command extensions.\n\
+  ENABLEDELAYEDEXPANSION   Turns on delayed environment variable expansion.\n\
+  DISABLEDELAYEDEXPANSION  Turns off delayed environment variable expansion.\n\n\
+Changes made to the environment, the current drive and the current directory after\n\
+SETLOCAL are undone by the matching ENDLOCAL, or when the batch file ends."
+    STRING_ENDLOCAL_HELP "Ends localization of environment changes in a batch file.\n\n\
+ENDLOCAL\n\n\
+The environment, the current drive and the current directory are restored to the\n\
+values they had at the matching SETLOCAL."
     STRING_BATCH_ERROR "開啟批次檔案時出錯\n"
     STRING_CHOICE_ERROR "無效的選項。預期的格式：/C[:]選項\n"
     STRING_CHOICE_ERROR_TXT "無效的選項。預期的格式：/T[:]c,nn\n"

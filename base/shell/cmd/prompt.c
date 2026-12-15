@@ -263,12 +263,13 @@ INT cmd_prompt(LPTSTR param)
 
     if (!_tcsncmp(param, _T("/?"), 2))
     {
+        /* Windows ends this help with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
         ConOutResPaging(TRUE, STRING_PROMPT_HELP1);
 #ifdef FEATURE_DIRECTORY_STACK
         ConOutResPaging(FALSE, STRING_PROMPT_HELP2);
 #endif
         ConOutResPaging(FALSE, STRING_PROMPT_HELP3);
-        return 0;
+        return 1;
     }
 
     /*
