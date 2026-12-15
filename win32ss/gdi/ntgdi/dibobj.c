@@ -2210,7 +2210,9 @@ NtGdiCreateDIBSection(
     LPBITMAPINFO pbmiSafe;
     PVOID pvBitsSafe = NULL;
     BOOLEAN bBadHeader = FALSE;
-    DWORD cjHdr, cjInfo, cjInfo2;
+    DWORD cjHdr, cjInfo, cjInfo2, cjExpect;
+    /* An unknown usage is sized like DIB_RGB_COLORS, and only then refused (Windows 10) */
+    WORD wSizeUsage = (Usage > DIB_PAL_INDICES) ? DIB_RGB_COLORS : (WORD)Usage;
     union
     {
         BITMAPCOREHEADER core;
@@ -2251,7 +2253,7 @@ NtGdiCreateDIBSection(
         /* Size the header + colour table from the kernel copy of the header */
         RtlCopyMemory(pbmiSafe, &hdr, (cjHdr == sizeof(BITMAPCOREHEADER)) ?
                                       sizeof(BITMAPCOREHEADER) : sizeof(BITMAPINFOHEADER));
-        cjInfo = (DWORD)DIB_BitmapInfoSize(pbmiSafe, (WORD)Usage);
+        cjInfo = (DWORD)DIB_BitmapInfoSize(pbmiSafe, wSizeUsage);
         if ((cjInfo < cjHdr) || (cjInfo > CJ_MAX_DIBSECTION_INFO))
         {
             bBadHeader = TRUE;
@@ -2273,7 +2275,7 @@ NtGdiCreateDIBSection(
         /* The user may have changed the header between the two fetches.
            Everything must still agree with what we sized the copy for. */
         if ((pbmiSafe->bmiHeader.biSize != cjHdr) ||
-            ((cjInfo2 = (DWORD)DIB_BitmapInfoSize(pbmiSafe, (WORD)Usage)) > cjInfo))
+            ((cjInfo2 = (DWORD)DIB_BitmapInfoSize(pbmiSafe, wSizeUsage)) > cjInfo))
         {
             bBadHeader = TRUE;
         }
@@ -2288,14 +2290,49 @@ NtGdiCreateDIBSection(
         return NULL;
     }
 
-    // If the reference hdc is null, take the desktop dc
-    if (hDC == 0)
+    /* Windows 10 refuses these without touching the last error: a header size that is not the one the header
+       implies, and then with ERROR_INVALID_PARAMETER an unknown usage and a missing place for the bits pointer */
+    cjExpect = cjInfo2;
+    if (cjHdr != sizeof(BITMAPCOREHEADER))
+    {
+        ULONG cColors = min(pbmiSafe->bmiHeader.biClrUsed, 256);
+        ULONG cjColor = (wSizeUsage == DIB_RGB_COLORS) ? sizeof(RGBQUAD) :
+                        (wSizeUsage == DIB_PAL_INDICES) ? 0 : sizeof(WORD);
+
+        if (pbmiSafe->bmiHeader.biBitCount > 8)
+        {
+            /* Above 8 bits per pixel biClrUsed adds nothing to the size the header must have */
+            cjExpect -= cColors * cjColor;
+        }
+        else if ((pbmiSafe->bmiHeader.biBitCount != 0) &&
+                 (cColors > (1UL << pbmiSafe->bmiHeader.biBitCount)))
+        {
+            /* A palette bitmap has no more colors than its bit count allows (gdi32 clamps the same way) */
+            cjExpect -= (cColors - (1UL << pbmiSafe->bmiHeader.biBitCount)) * cjColor;
+        }
+    }
+    if (cjHeader != cjExpect)
+    {
+        ExFreePoolWithTag(pbmiSafe, 'imBG');
+        return NULL;
+    }
+    if ((Usage > DIB_PAL_INDICES) || (Bits == NULL))
+    {
+        ExFreePoolWithTag(pbmiSafe, 'imBG');
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
+    /* A NULL DC, and a handle that is no DC at all, take the desktop DC (Windows 10) */
+    dc = (hDC != 0) ? DC_LockDc(hDC) : NULL;
+    if (dc == NULL)
     {
         hDC = NtGdiCreateCompatibleDC(0);
         bDesktopDC = TRUE;
+        dc = DC_LockDc(hDC);
     }
 
-    if ((dc = DC_LockDc(hDC)))
+    if (dc)
     {
         hbitmap = DIB_CreateDIBSection(dc,
                                        pbmiSafe,

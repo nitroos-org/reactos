@@ -291,6 +291,13 @@ CreateDIBSection(
     HBITMAP hBitmap = NULL;
     PVOID bmBits = NULL;
 
+    /* Only DIB_RGB_COLORS and DIB_PAL_COLORS exist here (Windows 10) */
+    if (Usage > DIB_PAL_COLORS)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
     pConvertedInfo = ConvertBitmapInfo(BitmapInfo,
                                        Usage,
                                        &ConvertedInfoSize,
@@ -306,6 +313,14 @@ CreateDIBSection(
                 SetLastError(ERROR_INVALID_PARAMETER);
                 return NULL;
             }
+        }
+        /* Above 8 bits per pixel biClrUsed adds nothing to the header size Windows expects
+           (ConvertBitmapInfo counted it for BI_RGB) */
+        if ((pConvertedInfo->bmiHeader.biSize >= sizeof(BITMAPINFOHEADER)) &&
+            (pConvertedInfo->bmiHeader.biBitCount > 8) &&
+            (pConvertedInfo->bmiHeader.biCompression == BI_RGB))
+        {
+            ConvertedInfoSize -= pConvertedInfo->bmiHeader.biClrUsed * sizeof(RGBQUAD);
         }
         hBitmap = NtGdiCreateDIBSection(hDC,
                                         hSection,
