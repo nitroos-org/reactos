@@ -8,6 +8,7 @@ list(APPEND SOURCE
     UiaRootAfterDestroy.c
     UiaOwnedWindows.c
     UiaCompareElements.c
+    UiaFindConditions.c
     testlist.c)
 
 add_executable(uiautomationcore_apitest ${SOURCE})
