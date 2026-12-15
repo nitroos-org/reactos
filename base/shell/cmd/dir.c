@@ -1101,89 +1101,147 @@ DirPrintNewList(PDIRFINDINFO ptrFiles[],        /* [IN]Files' Info */
 /*
  *  DirPrintWideList
  *
- * The function that prints in wide list
+ * The wide list is not printed at once: the names of all the entries that stand in one directory (and, with /S, of
+ * all the entries of one directory of the tree) are collected, and DirFlushWide lays them out together, as
+ * Windows 10 does (measured: "dir /w a.txt b.txt" is one line "a.txt   b.txt   ").
  */
+typedef struct _DIRWIDEENTRY
+{
+    LPTSTR pszName;
+    BOOL bDir;
+} DIRWIDEENTRY;
+
+static DIRWIDEENTRY *s_pWide;
+static DWORD s_dwWideCount;
+static DWORD s_dwWideCapacity;
+static TCHAR s_szWideHeader[MAX_PATH];
+static BOOL s_bWideHeaderPending;
+
+static VOID
+DirWideFree(VOID)
+{
+    DWORD i;
+
+    for (i = 0; i < s_dwWideCount; i++)
+        cmd_free(s_pWide[i].pszName);
+    s_dwWideCount = 0;
+    s_bWideHeaderPending = FALSE;
+}
+
 static VOID
 DirPrintWideList(PDIRFINDINFO ptrFiles[],       /* [IN] Files' Info */
                  DWORD dwCount,                 /* [IN] The quantity of files */
                  LPCTSTR szCurPath,             /* [IN] Full path of current directory */
                  LPDIRSWITCHFLAGS lpFlags)      /* [IN] The flags used */
 {
-    SHORT iScreenWidth;
-    USHORT iColumns;
-    USHORT iLines;
-    UINT_PTR iLongestName;
-    TCHAR szTempFname[MAX_PATH];
     DWORD i;
-    DWORD j;
-    DWORD temp;
-    BOOL bCJK = IsCJKCodePage(OutputCodePage);
-    SIZE_T cxWidth;
 
-    /* Calculate longest name */
-    iLongestName = 1;
+    UNREFERENCED_PARAMETER(szCurPath);
+    UNREFERENCED_PARAMETER(lpFlags);
+
     for (i = 0; i < dwCount; i++)
     {
-        cxWidth = ConGetTextWidth(ptrFiles[i]->stFindInfo.cFileName);
+        if (s_dwWideCount >= s_dwWideCapacity)
+        {
+            DWORD dwNewCapacity = s_dwWideCapacity ? s_dwWideCapacity * 2 : 64;
+            DIRWIDEENTRY *pNew = cmd_alloc(dwNewCapacity * sizeof(*pNew));
 
-        /* Directories need 2 additional characters for brackets */
-        if (ptrFiles[i]->stFindInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-            cxWidth += 2;
+            if (!pNew)
+                return;
+            if (s_pWide)
+            {
+                memcpy(pNew, s_pWide, s_dwWideCount * sizeof(*pNew));
+                cmd_free(s_pWide);
+            }
+            s_pWide = pNew;
+            s_dwWideCapacity = dwNewCapacity;
+        }
+        s_pWide[s_dwWideCount].pszName = cmd_dup(ptrFiles[i]->stFindInfo.cFileName);
+        if (!s_pWide[s_dwWideCount].pszName)
+            return;
+        s_pWide[s_dwWideCount].bDir = !!(ptrFiles[i]->stFindInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+        s_dwWideCount++;
+    }
+}
 
-        iLongestName = max(iLongestName, cxWidth);
+/* Prints what DirPrintWideList collected. The width of a column is the longest name and 3 more (the brackets of a
+ * directory take 2 of them), and as many columns as fit in the line; the last column of a line has no blanks after it. */
+static VOID
+DirFlushWide(LPDIRSWITCHFLAGS lpFlags)
+{
+    TCHAR szMsg[RC_STRING_MAX_SIZE];
+    TCHAR szTempFname[MAX_PATH + 2];
+    SHORT iScreenWidth;
+    SIZE_T cxWidth, cxStep = 1;
+    DWORD i, j, temp, dwColumns, dwLines;
+    BOOL bCJK = IsCJKCodePage(OutputCodePage);
+
+    if (s_bWideHeaderPending)
+    {
+        s_bWideHeaderPending = FALSE;
+        LoadString(CMD_ModuleHandle, STRING_DIR_HELP7, szMsg, ARRAYSIZE(szMsg));
+        if (!DirPrintf(lpFlags, szMsg, s_szWideHeader))
+        {
+            DirWideFree();
+            return;
+        }
     }
 
-    /* Count the highest number of columns */
-    GetScreenSize(&iScreenWidth, NULL);
-    iColumns = (USHORT)(iScreenWidth / iLongestName);
+    if (!s_dwWideCount)
+        return;
 
-    /* Check if there is enough space for spaces between names */
-    if (((iLongestName * iColumns) + iColumns) >= (UINT)iScreenWidth)
-        iColumns --;
-
-    /* A last check at iColumns to avoid division by zero */
-    if (!iColumns) iColumns = 1;
-
-    /* Calculate the lines that will be printed */
-    iLines = (USHORT)((dwCount + iColumns - 1) / iColumns);
-
-    for (i = 0; i < iLines && !CheckCtrlBreak(BREAK_INPUT); i++)
+    for (i = 0; i < s_dwWideCount; i++)
     {
-        for (j = 0; j < iColumns; j++)
+        cxWidth = ConGetTextWidth(s_pWide[i].pszName);
+        cxStep = max(cxStep, cxWidth + 3);
+    }
+
+    GetScreenSize(&iScreenWidth, NULL);
+    dwColumns = (DWORD)(iScreenWidth / cxStep);
+    if (!dwColumns)
+        dwColumns = 1;
+    if (lpFlags->bWideListColSort)
+        dwLines = (s_dwWideCount / dwColumns) + 1;  /* Windows 10: a full last column gets a line more (measured) */
+    else
+        dwLines = (s_dwWideCount + dwColumns - 1) / dwColumns;
+
+    for (i = 0; i < dwLines && !CheckCtrlBreak(BREAK_INPUT); i++)
+    {
+        for (j = 0; j < dwColumns; j++)
         {
             if (lpFlags->bWideListColSort)
-            {
-                /* Print Column sorted */
-                temp = (j * iLines) + i;
-            }
+                temp = (j * dwLines) + i;   /* column sorted */
             else
-            {
-                /* Print Line sorted */
-                temp = (i * iColumns) + j;
-            }
+                temp = (i * dwColumns) + j; /* line sorted */
 
-            if (temp >= dwCount) break;
+            if (temp >= s_dwWideCount)
+                break;
 
-            if (ptrFiles[temp]->stFindInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-                _stprintf(szTempFname, _T("[%s]"), ptrFiles[temp]->stFindInfo.cFileName);
+            if (s_pWide[temp].bDir)
+                _stprintf(szTempFname, _T("[%s]"), s_pWide[temp].pszName);
             else
-                _stprintf(szTempFname, _T("%s"), ptrFiles[temp]->stFindInfo.cFileName);
+                _stprintf(szTempFname, _T("%s"), s_pWide[temp].pszName);
 
-            if (bCJK)
+            if (j == dwColumns - 1)
+            {
+                DirPrintf(lpFlags, _T("%s"), szTempFname);
+            }
+            else if (bCJK)
             {
                 cxWidth = ConGetTextWidth(szTempFname);
-                /* Print string and add space padding */
-                DirPrintf(lpFlags, _T("%s%*s"), szTempFname, iLongestName + 1 - cxWidth, _T(""));
+                DirPrintf(lpFlags, _T("%s%*s"), szTempFname, (int)(cxStep - cxWidth), _T(""));
             }
             else
             {
-                DirPrintf(lpFlags, _T("%-*s"), iLongestName + 1, szTempFname);
+                DirPrintf(lpFlags, _T("%-*s"), (int)cxStep, szTempFname);
             }
         }
 
-        /* Add a new line after the last item in the column */
+        /* Add a new line after the last item in the line */
         DirPrintf(lpFlags, _T("\n"));
     }
+
+    DirWideFree();
 }
 
 
@@ -1310,9 +1368,18 @@ DirPrintFiles(PDIRFINDINFO ptrFiles[],      /* [IN] Files' Info */
        and if we are in recursive mode... we must have results */
     if (!lpFlags->bBareFormat && !(lpFlags->bRecursive && (dwCount <= 0)))
     {
-        LoadString(CMD_ModuleHandle, STRING_DIR_HELP7, szMsg, ARRAYSIZE(szMsg));
-        if (!DirPrintf(lpFlags, szMsg, szTemp))
-            return;
+        if (lpFlags->bRecursive && !lpFlags->bShortName && (lpFlags->bWideListColSort || lpFlags->bWideList))
+        {
+            /* the wide list of a directory of the tree has one header, with its names (measured on Windows 10) */
+            _tcscpy(s_szWideHeader, szTemp);
+            s_bWideHeaderPending = TRUE;
+        }
+        else
+        {
+            LoadString(CMD_ModuleHandle, STRING_DIR_HELP7, szMsg, ARRAYSIZE(szMsg));
+            if (!DirPrintf(lpFlags, szMsg, szTemp))
+                return;
+        }
     }
 
     if (lpFlags->bBareFormat)
@@ -1512,20 +1579,26 @@ DirNodeCleanup(PDIRFINDLISTNODE ptrStartNode,
  *
  * The function that does everything except for printing results
  */
+typedef struct _DIRCOUNTS
+{
+    ULONG ulFiles;
+    ULONG ulDirs;
+    ULONGLONG u64Bytes;
+} DIRCOUNTS;
+
+/* One pattern in one directory, without the directories below it and without the summary of the directory */
 static INT
-DirList(IN OUT LPTSTR szFullPath,   /* [IN] The full path we are listing with trailing '\', where dir starts */
-        IN LPTSTR pszFilePart,      /* [IN] Pointer in the szFullPath buffer where the file (pattern) part starts*/
-        LPDIRSWITCHFLAGS lpFlags)   /* [IN] The flags of the listing */
+DirListDir(IN OUT LPTSTR szFullPath,   /* [IN] The full path we are listing with trailing '\', where dir starts */
+           IN LPTSTR pszFilePart,      /* [IN] Pointer in the szFullPath buffer where the file (pattern) part starts*/
+           LPDIRSWITCHFLAGS lpFlags,   /* [IN] The flags of the listing */
+           DIRCOUNTS *pCounts)         /* [IN OUT] What this directory has, added to */
 {
     HANDLE hSearch;                     /* The handle of the search */
-    HANDLE hRecSearch;                  /* The handle for searching recursively */
     HANDLE hStreams;                    /* The handle for alternate streams */
     WIN32_FIND_DATA wfdFileInfo;        /* The info of file that found */
     PDIRFINDINFO * ptrFileArray;        /* An array of pointers with all the files */
     PDIRFINDLISTNODE ptrStartNode;      /* The pointer to the first node */
     PDIRFINDLISTNODE ptrNextNode;       /* A pointer used for relatives references */
-    TCHAR szSubPath[MAX_PATH];          /* The full path used for the recursive search */
-    LPTSTR pszSubFilePart;
     TCHAR cPathSep;
     DWORD dwCount;                      /* A counter of files found in directory */
     DWORD dwCountFiles;                 /* Counter for files */
@@ -1707,16 +1780,6 @@ DirList(IN OUT LPTSTR szFullPath,   /* [IN] The full path we are listing with tr
     cPathSep = pszFilePart[-1];
     pszFilePart[-1] = _T('\0'); /* Truncate to directory name only */
     DirPrintFiles(ptrFileArray, dwCount, szFullPath, lpFlags);
-
-    if (lpFlags->bRecursive)
-    {
-        PrintSummary(szFullPath,
-                     dwCountFiles,
-                     dwCountDirs,
-                     u64CountBytes,
-                     lpFlags,
-                     FALSE);
-    }
     pszFilePart[-1] = cPathSep;
 
     /* Free array */
@@ -1732,47 +1795,104 @@ DirList(IN OUT LPTSTR szFullPath,   /* [IN] The full path we are listing with tr
     recurse_dir_cnt += dwCountDirs;
     recurse_file_cnt += dwCountFiles;
     recurse_bytes += u64CountBytes;
+    pCounts->ulFiles += dwCountFiles;
+    pCounts->ulDirs += dwCountDirs;
+    pCounts->u64Bytes += u64CountBytes;
 
-    /*
-     * Do the recursive job if requested.
-     * The recursion is done on ALL (independent of their attributes)
-     * directories of the current one.
-     */
-    if (lpFlags->bRecursive)
+    return 0;
+}
+
+/*
+ * DirList
+ *
+ * Lists n patterns of one directory together; with /S the directory is followed by the directories below it, and
+ * each of them is listed with the same patterns: one summary for each directory, not for each pattern (measured on
+ * Windows 10: "dir /s a.txt b.txt").
+ */
+static INT
+DirList(UINT nPatterns,
+        LPTSTR *apszFullPath,       /* [IN] the full paths with the patterns */
+        LPTSTR *apszFilePart,       /* [IN] where the pattern starts in each of them */
+        LPDIRSWITCHFLAGS lpFlags)
+{
+    DIRCOUNTS Counts = { 0, 0, 0 };
+    WIN32_FIND_DATA wfdFileInfo;
+    HANDLE hRecSearch;
+    LPTSTR pszSubBuffer;
+    LPTSTR *apszSubFull, *apszSubPart;
+    TCHAR szScan[MAX_PATH];
+    TCHAR cPathSep;
+    UINT i;
+    INT nRet = 0;
+
+    for (i = 0; i < nPatterns; i++)
     {
-        /* The new search is involving any *.* file */
-        memcpy(szSubPath, szFullPath, (pszFilePart - szFullPath) * sizeof(TCHAR));
-        _tcscpy(&szSubPath[pszFilePart - szFullPath], _T("*.*"));
+        if (DirListDir(apszFullPath[i], apszFilePart[i], lpFlags, &Counts) != 0)
+            return 1;
+    }
 
-        hRecSearch = FindFirstFile(szSubPath, &wfdFileInfo);
-        if (hRecSearch != INVALID_HANDLE_VALUE)
+    if (!lpFlags->bRecursive)
+        return 0;   /* the wide list waits for the end of the entries of the directory */
+
+    DirFlushWide(lpFlags);
+    cPathSep = apszFilePart[0][-1];
+    apszFilePart[0][-1] = _T('\0');
+    PrintSummary(apszFullPath[0], Counts.ulFiles, Counts.ulDirs, Counts.u64Bytes, lpFlags, FALSE);
+    apszFilePart[0][-1] = cPathSep;
+
+    if (CheckCtrlBreak(BREAK_INPUT))
+        return 1;
+
+    /* The directories below: ALL of them (independent of their attributes) */
+    memcpy(szScan, apszFullPath[0], (apszFilePart[0] - apszFullPath[0]) * sizeof(TCHAR));
+    _tcscpy(&szScan[apszFilePart[0] - apszFullPath[0]], _T("*.*"));
+
+    pszSubBuffer = cmd_alloc(nPatterns * MAX_PATH * sizeof(TCHAR));
+    apszSubFull = cmd_alloc(nPatterns * sizeof(LPTSTR));
+    apszSubPart = cmd_alloc(nPatterns * sizeof(LPTSTR));
+    if (!pszSubBuffer || !apszSubFull || !apszSubPart)
+    {
+        cmd_free(pszSubBuffer);
+        cmd_free(apszSubFull);
+        cmd_free(apszSubPart);
+        return 1;
+    }
+
+    hRecSearch = FindFirstFile(szScan, &wfdFileInfo);
+    if (hRecSearch != INVALID_HANDLE_VALUE)
+    {
+        do
         {
-            do
+            if (!IsDotDirectory(wfdFileInfo.cFileName) &&
+                (wfdFileInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
             {
-                /* We search for directories other than "." and ".." */
-                if (!IsDotDirectory(wfdFileInfo.cFileName) &&
-                    (wfdFileInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                for (i = 0; i < nPatterns; i++)
                 {
-                    /* Concat the path and the directory to do recursive */
-                    memcpy(szSubPath, szFullPath, (pszFilePart - szFullPath) * sizeof(TCHAR));
-                    _tcscpy(&szSubPath[pszFilePart - szFullPath], wfdFileInfo.cFileName);
-                    _tcscat(szSubPath, _T("\\"));
-                    pszSubFilePart = &szSubPath[_tcslen(szSubPath)];
-                    _tcscat(pszSubFilePart, pszFilePart);
+                    LPTSTR pszSub = pszSubBuffer + i * MAX_PATH;
+                    SIZE_T cchDir = apszFilePart[i] - apszFullPath[i];
 
-                    /* We do the same for the directory */
-                    if (DirList(szSubPath, pszSubFilePart, lpFlags) != 0)
-                    {
-                        FindClose(hRecSearch);
-                        return 1;
-                    }
+                    apszSubFull[i] = pszSub;
+                    memcpy(pszSub, apszFullPath[i], cchDir * sizeof(TCHAR));
+                    _tcscpy(&pszSub[cchDir], wfdFileInfo.cFileName);
+                    _tcscat(pszSub, _T("\\"));
+                    apszSubPart[i] = &pszSub[_tcslen(pszSub)];
+                    _tcscat(apszSubPart[i], apszFilePart[i]);
                 }
-            } while (FindNextFile(hRecSearch, &wfdFileInfo));
-        }
+
+                if (DirList(nPatterns, apszSubFull, apszSubPart, lpFlags) != 0)
+                {
+                    nRet = 1;
+                    break;
+                }
+            }
+        } while (FindNextFile(hRecSearch, &wfdFileInfo));
         FindClose(hRecSearch);
     }
 
-    return 0;
+    cmd_free(pszSubBuffer);
+    cmd_free(apszSubFull);
+    cmd_free(apszSubPart);
+    return nRet;
 }
 
 static VOID
@@ -2089,6 +2209,7 @@ CommandDir(LPTSTR rest)
     ULONG ulGrpFiles = 0, ulGrpDirs = 0;
     ULONGLONG u64GrpBytes = 0;
     BOOL bGroupEnd;
+    UINT uGroupStart = 0;
     BOOL ChangedVolume;
 
     /* Initialize Switch Flags < Default switches are set here! > */
@@ -2222,19 +2343,65 @@ CommandDir(LPTSTR rest)
         }
         pszFilePart[-1] = cPathSep;
 
+        /* The end of a group: the next entry is in another directory (measured on Windows 10: "dir a.txt nofile"
+         * lists a.txt and ends with 0, "dir a.txt sub\\nofile" says File Not Found and ends with 1) */
+        bGroupEnd = (loop + 1 >= (UINT)entries || !DirSameDirectory(params[loop], params[loop + 1]));
+
         /* Perform the actual directory listing */
-        dwSearchError = ERROR_SUCCESS;
-        if (DirList(szFullPath, pszFilePart, &stFlags) != 0)
+        if (stFlags.bRecursive)
         {
-            nErrorLevel = 1;
-            goto cleanup;
+            /* With /S the entries of a group are listed together, directory by directory */
+            UINT nGroup, k;
+            LPTSTR pszGroupBuffer, *apszGroupFull, *apszGroupPart;
+            INT nListed;
+
+            if (!bGroupEnd)
+                continue;
+
+            nGroup = loop - uGroupStart + 1;
+            pszGroupBuffer = cmd_alloc(nGroup * MAX_PATH * sizeof(TCHAR));
+            apszGroupFull = cmd_alloc(nGroup * sizeof(LPTSTR));
+            apszGroupPart = cmd_alloc(nGroup * sizeof(LPTSTR));
+            if (!pszGroupBuffer || !apszGroupFull || !apszGroupPart)
+            {
+                cmd_free(pszGroupBuffer);
+                cmd_free(apszGroupFull);
+                cmd_free(apszGroupPart);
+                nErrorLevel = 1;
+                goto cleanup;
+            }
+            for (k = 0; k < nGroup; k++)
+            {
+                apszGroupFull[k] = pszGroupBuffer + k * MAX_PATH;
+                ResolvePattern(params[uGroupStart + k], MAX_PATH, apszGroupFull[k], &apszGroupPart[k]);
+            }
+            dwSearchError = ERROR_SUCCESS;
+            nListed = DirList(nGroup, apszGroupFull, apszGroupPart, &stFlags);
+            cmd_free(pszGroupBuffer);
+            cmd_free(apszGroupFull);
+            cmd_free(apszGroupPart);
+            if (nListed != 0)
+            {
+                nErrorLevel = 1;
+                goto cleanup;
+            }
+        }
+        else
+        {
+            LPTSTR pszOne = szFullPath;
+
+            dwSearchError = ERROR_SUCCESS;
+            if (DirList(1, &pszOne, &pszFilePart, &stFlags) != 0)
+            {
+                nErrorLevel = 1;
+                goto cleanup;
+            }
+            if (bGroupEnd)
+                DirFlushWide(&stFlags);
         }
 
         /* Print the footer */
         pszFilePart[-1] = _T('\0'); /* Truncate to directory name only */
-        /* The end of a group: the next entry is in another directory (measured on Windows 10: "dir a.txt nofile"
-         * lists a.txt and ends with 0, "dir a.txt sub\\nofile" says File Not Found and ends with 1) */
-        bGroupEnd = (loop + 1 >= (UINT)entries || !DirSameDirectory(params[loop], params[loop + 1]));
         ulGroupFound += recurse_file_cnt + recurse_dir_cnt;
 
         if (stFlags.bRecursive)
@@ -2269,6 +2436,7 @@ CommandDir(LPTSTR rest)
 
         if (bGroupEnd)
         {
+            uGroupStart = loop + 1;
             if (!ulGroupFound && s_bNotFoundSeen)
                 error_file_not_found();
             /* the exit code is that of the last group: 1 when it matched nothing */
@@ -2279,6 +2447,7 @@ CommandDir(LPTSTR rest)
     }
 
 cleanup:
+    DirWideFree();
     s_bDeferNotFound = FALSE;
     nErrorLevel = ret;
     freep(params);

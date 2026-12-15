@@ -453,6 +453,63 @@ FinishCopy:
 }
 
 
+/* TRUE when a wildcard stands in the directory part of a destination (not in its last name) */
+static BOOL DestWildcardBeforeName(LPCTSTR pszDest)
+{
+    LPCTSTR pszName = _tcsrchr(pszDest, _T('\\'));
+    SIZE_T cchHead;
+    SIZE_T i;
+
+    if (!pszName)
+        pszName = _tcschr(pszDest, _T(':'));
+    cchHead = pszName ? (SIZE_T)(pszName - pszDest) : 0;
+    for (i = 0; i < cchHead; i++)
+    {
+        if (pszDest[i] == _T('*') || pszDest[i] == _T('?'))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* The name that the question about a file that is there shows: the destination as it was typed, with the name of the
+ * file added when the destination is a directory or has a wildcard (measured on Windows 10: copy /-Y a.txt sub asks
+ * about "sub\\a.txt", copy /-Y a.txt .\\b.txt about ".\\b.txt"); with no destination typed it is the full path. */
+static VOID CopyPromptName(LPCTSTR pszTyped, LPCTSTR pszFullDest, LPTSTR pszOut, SIZE_T cchOut)
+{
+    LPCTSTR pszName = _tcsrchr(pszFullDest, _T('\\'));
+    SIZE_T cchTyped;
+    LPCTSTR pszLast;
+
+    pszName = pszName ? pszName + 1 : pszFullDest;
+    if (!pszTyped || !pszTyped[0] || _tcslen(pszTyped) + _tcslen(pszName) + 2 >= cchOut)
+    {
+        _tcsncpy(pszOut, pszFullDest, cchOut - 1);
+        pszOut[cchOut - 1] = _T('\0');
+        return;
+    }
+
+    cchTyped = _tcslen(pszTyped);
+    _tcscpy(pszOut, pszTyped);
+    if (pszTyped[cchTyped - 1] == _T('\\') || pszTyped[cchTyped - 1] == _T(':'))
+    {
+        _tcscat(pszOut, pszName);
+    }
+    else if (_tcschr(pszTyped, _T('*')) || _tcschr(pszTyped, _T('?')))
+    {
+        /* the directory part that was typed, and the name that the wildcard gives */
+        pszLast = _tcsrchr(pszTyped, _T('\\'));
+        if (!pszLast && pszTyped[1] == _T(':'))
+            pszLast = pszTyped + 1;
+        pszOut[pszLast ? (pszLast + 1 - pszTyped) : 0] = _T('\0');
+        _tcscat(pszOut, pszName);
+    }
+    else if (IsExistingDirectory(pszTyped))
+    {
+        _tcscat(pszOut, _T("\\"));
+        _tcscat(pszOut, pszName);
+    }
+}
+
 static INT CopyOverwrite (LPTSTR fn)
 {
     /*ask the user if they want to override*/
@@ -539,6 +596,7 @@ INT cmd_copy(LPTSTR param)
     BOOL bPastDest = FALSE, bDestAscii;
     /* A part of a joined copy was written (or is the destination itself): the next ones are appended */
     BOOL bJoinStarted = FALSE;
+    BOOL bRefusedSingle = FALSE;   /* the first of two parts was refused: what is left is joined on its own */
     BOOL bDirNoSlash = FALSE;      /* the destination of a joined copy is a directory without a backslash at the end */
     BOOL bJoinToDir = FALSE;       /* parts joined into one file in a directory */
     TCHAR szJoinName[MAX_PATH] = _T("");  /* the name of the first part: the name of the joined file */
@@ -801,6 +859,10 @@ INT cmd_copy(LPTSTR param)
         /* If no destination was entered then just use
         the current directory as the destination */
         GetCurrentDirectory(ARRAYSIZE(szDestPath), szDestPath);
+
+        /* It is a directory: with the backslash at the end the files of the sources are put into it under their names */
+        if (szDestPath[0] && szDestPath[_tcslen(szDestPath) - 1] != _T('\\'))
+            _tcscat(szDestPath, _T("\\"));
     }
     else
     {
@@ -852,7 +914,7 @@ INT cmd_copy(LPTSTR param)
     /* Parts joined with '+' onto a directory (or with no destination) make one file in that directory,
        named like the first part (measured on Windows 10: copy fred+file* dir1 makes dir1\fred) */
     if (!bAppend && _tcschr(arg[nSrc], _T('|')) != NULL && _tcschr(arg[nSrc], _T(',')) == NULL &&
-        (nDes == -1 || (bMultipleDest && _tcschr(arg[nDes], _T('*')) == NULL && _tcschr(arg[nDes], _T('?')) == NULL)))
+        (nDes == -1 || (bMultipleDest && !DestWildcardBeforeName(arg[nDes]))))
     {
         bAppend = TRUE;
         bJoinToDir = TRUE;
@@ -862,7 +924,7 @@ INT cmd_copy(LPTSTR param)
             SIZE_T cchDes = _tcslen(arg[nDes]);
 
             /* "dir1", but not "dir1\\", "." or "dir1\\." */
-            bDirNoSlash = cchDes && arg[nDes][cchDes - 1] != _T('\\') && arg[nDes][cchDes - 1] != _T(':') &&
+            bDirNoSlash = cchDes && _tcspbrk(arg[nDes], _T("*?")) == NULL && arg[nDes][cchDes - 1] != _T('\\') && arg[nDes][cchDes - 1] != _T(':') &&
                           !(arg[nDes][cchDes - 1] == _T('.') && (cchDes == 1 || arg[nDes][cchDes - 2] == _T('\\')));
         }
         if (nDes == -1 && szDestPath[0] && szDestPath[_tcslen(szDestPath) - 1] != _T('\\'))
@@ -1049,7 +1111,13 @@ INT cmd_copy(LPTSTR param)
             {
                 /* every part goes to the file that the first part names */
                 if (!szJoinName[0])
-                    _tcscpy(szJoinName, findBuffer.cFileName);
+                {
+                    /* a wildcard in the last part of the destination shapes that name (copy a+b dir1\\*.txt) */
+                    if (UseThisName && _tcspbrk(UseThisName, _T("*?")))
+                        BuildFileName(findBuffer.cFileName, UseThisName, szJoinName);
+                    else
+                        _tcscpy(szJoinName, findBuffer.cFileName);
+                }
                 _tcscat(tmpDestPath, szJoinName);
             }
             else if (bSrcName)
@@ -1111,6 +1179,14 @@ INT cmd_copy(LPTSTR param)
             /* Check to see if the file is the same file */
             if (!bTouch && (!_tcscmp(tmpSrcPath, tmpDestPath) || IsSameFile(tmpSrcPath, tmpDestPath)))
             {
+                /* The first part was refused and the one left is the destination: it counts as a join of one part
+                   (measured: echo n| copy /-y fred+file1 file1 lists file1 and ends it with Ctrl+Z, one file copied) */
+                if (bRefusedSingle && !bAppend)
+                {
+                    bAppend = TRUE;
+                    bJoinToDir = FALSE;
+                }
+
                 /* A part of a joined copy that is the destination, and not the first one, is left out: nothing is
                    said and nothing is read from it, the file is made new from the other parts (measured on Windows 10:
                    copy fred+file1 file1 makes file1 hold fred; the old file1 is gone, as there) */
@@ -1122,6 +1198,23 @@ INT cmd_copy(LPTSTR param)
                 if (bAppend && !bJoinStarted)
                 {
                     ConOutPrintf(_T("%s\n"), tmpSrcPath);
+                    if (!bRefusedSingle && !bDirNoSlash)
+                    {
+                        DWORD dwDestAttr = GetFileAttributes(tmpDestPath);
+
+                        /* the file that the other parts are added to cannot be written */
+                        if (dwDestAttr != INVALID_FILE_ATTRIBUTES && (dwDestAttr & FILE_ATTRIBUTE_READONLY))
+                        {
+                            ErrorMessage(ERROR_ACCESS_DENIED, NULL);
+                            nErrorLevel = 1;
+                            bCopyFailed = TRUE;
+                            FindClose(hFile);
+                            goto CopyDone;
+                        }
+                    }
+                    /* nothing is asked about the parts that are added to it */
+                    dwFlags |= COPY_NO_PROMPT;
+                    dwFlags &= ~COPY_PROMPT;
                     if (bDirNoSlash)
                     {
                         /* the destination is a directory named without a backslash at the end: Windows opens the
@@ -1155,7 +1248,12 @@ INT cmd_copy(LPTSTR param)
             /* Handle any overriding / prompting that needs to be done */
             /* only a file that is there is asked about, with /-Y as well (Windows 10) */
             if (!(dwFlags & COPY_NO_PROMPT) && IsExistingFile (tmpDestPath) && !bTouch)
-                nOverwrite = CopyOverwrite(tmpDestPath);
+            {
+                TCHAR szPromptName[MAX_PATH];
+
+                CopyPromptName(nDes == -1 ? NULL : arg[nDes], tmpDestPath, szPromptName, ARRAYSIZE(szPromptName));
+                nOverwrite = CopyOverwrite(szPromptName);
+            }
             if (nOverwrite == PROMPT_NO || nOverwrite == PROMPT_BREAK)
             {
                 /* The first part of a joined copy is refused: the copy goes on as if that part had not been
@@ -1168,6 +1266,7 @@ INT cmd_copy(LPTSTR param)
                     {
                         bAppend = FALSE;
                         bJoinToDir = FALSE;
+                        bRefusedSingle = TRUE;
                     }
                 }
                 continue;
