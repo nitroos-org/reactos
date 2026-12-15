@@ -4122,6 +4122,7 @@ static RpcConnection *rpcrt4_spawn_connection(RpcConnection *old_connection)
         return NULL;
 
     rpcrt4_conn_handoff(old_connection, connection);
+    connection->com_endpoint = old_connection->com_endpoint;
     if (old_connection->protseq)
     {
         EnterCriticalSection(&old_connection->protseq->cs);
@@ -4158,6 +4159,66 @@ BOOL RPCRT4_IsLocalClient(RpcConnection *conn)
     if (!conn || !conn->ops || !conn->ops->name) return FALSE;
     return !strcmp(conn->ops->name, "ncalrpc") || !strcmp(conn->ops->name, "ncacn_np");
 }
+
+#ifdef __REACTOS__
+/*
+ * Whether the holder of Token would be let into an endpoint that has the default descriptor (the one rpcrt4 gives an
+ * endpoint when the program gives none): the same descriptor and the same access check as the open of its pipe. The
+ * descriptor is made once; the owner is the group (an access check needs one, and it adds nothing to the rights asked).
+ * Fails closed: every error is "no".
+ */
+BOOL RPCRT4_DefaultEndpointAdmits(HANDLE Token)
+{
+    static PSECURITY_DESCRIPTOR volatile Checked;
+    static const GENERIC_MAPPING Mapping =
+        { FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS };
+    PSECURITY_DESCRIPTOR Descriptor = Checked;
+    PRIVILEGE_SET Privileges;
+    DWORD PrivilegesLength = sizeof(Privileges), Granted = 0;
+    BOOL Status = FALSE;
+
+    if (!Descriptor)
+    {
+        PSECURITY_DESCRIPTOR Relative = NULL, Absolute;
+        PACL Dacl = NULL, Sacl = NULL;
+        PSID Group = NULL;
+        BOOL Present, Defaulted, Done;
+
+        if (rpcrt4_create_pipe_security(&Relative) != ERROR_SUCCESS)
+            return FALSE;
+        Absolute = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(SECURITY_DESCRIPTOR));
+        Done = Absolute != NULL &&
+               InitializeSecurityDescriptor(Absolute, SECURITY_DESCRIPTOR_REVISION) &&
+               GetSecurityDescriptorGroup(Relative, &Group, &Defaulted) && Group &&
+               GetSecurityDescriptorDacl(Relative, &Present, &Dacl, &Defaulted) && Present && Dacl &&
+               SetSecurityDescriptorOwner(Absolute, Group, FALSE) &&
+               SetSecurityDescriptorGroup(Absolute, Group, FALSE) &&
+               SetSecurityDescriptorDacl(Absolute, TRUE, Dacl, FALSE);
+        if (Done && GetSecurityDescriptorSacl(Relative, &Present, &Sacl, &Defaulted) && Present && Sacl)
+            Done = SetSecurityDescriptorSacl(Absolute, TRUE, Sacl, FALSE);
+        if (!Done)
+        {
+            HeapFree(GetProcessHeap(), 0, Absolute);
+            HeapFree(GetProcessHeap(), 0, Relative);
+            return FALSE;
+        }
+        /* Absolute points into Relative: both live as long as the process */
+        Descriptor = InterlockedCompareExchangePointer((void * volatile *)&Checked, Absolute, NULL);
+        if (Descriptor)
+        {
+            HeapFree(GetProcessHeap(), 0, Absolute);
+            HeapFree(GetProcessHeap(), 0, Relative);
+        }
+        else
+            Descriptor = Absolute;
+    }
+
+    if (!AccessCheck(Descriptor, Token, RPC_PIPE_CLIENT_ACCESS, (PGENERIC_MAPPING)&Mapping, &Privileges,
+                     &PrivilegesLength, &Granted, &Status))
+        return FALSE;
+    return Status;
+}
+#endif
 
 RpcConnection *RPCRT4_GrabConnection(RpcConnection *connection)
 {

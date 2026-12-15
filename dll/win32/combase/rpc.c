@@ -36,12 +36,29 @@
 
 #ifdef __REACTOS__
 #include <wine/irot.h>
+#include <sddl.h>
+#include <rpcdcep.h>
+#ifdef __REACTOS__
+#include <reactos/rosrpcendpoint.h>
+#endif
 #include "dcomlaunch_c.h"
 #endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(ole);
 
 static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg);
+#ifdef __REACTOS__
+static BOOL rpc_caller_allowed(RPC_BINDING_HANDLE binding);
+
+/* The COM access rights of a security descriptor given to CoInitializeSecurity */
+#ifndef COM_RIGHTS_EXECUTE
+#define COM_RIGHTS_EXECUTE          1
+#define COM_RIGHTS_EXECUTE_LOCAL    2
+#define COM_RIGHTS_EXECUTE_REMOTE   4
+#define COM_RIGHTS_ACTIVATE_LOCAL   8
+#define COM_RIGHTS_ACTIVATE_REMOTE  16
+#endif
+#endif
 
 /* we only use one function to dispatch calls for all methods - we use the
  * RPC_IF_OLE flag to tell the RPC runtime that this is the case */
@@ -2148,6 +2165,15 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
 
     TRACE("ipid = %s, iMethod = %d\n", debugstr_guid(&ipid), msg->ProcNum);
 
+#ifdef __REACTOS__
+    if (!rpc_caller_allowed(msg->Handle))
+    {
+        WARN("caller refused by the access permission of the process\n");
+        RpcRaiseException(E_ACCESSDENIED);
+        return;
+    }
+#endif
+
     params = malloc(sizeof(*params));
     if (!params)
     {
@@ -2323,6 +2349,537 @@ HRESULT rpc_resolve_oxid(OXID oxid, OXID_INFO *oxid_info)
     return S_OK;
 }
 
+#ifdef __REACTOS__
+/*
+ * The access permission that the process gave CoInitializeSecurity (a security descriptor of COM rights), or NULL.
+ * With one, the endpoint of each apartment admits exactly the principals the descriptor allows and its integrity
+ * label, and every call from another process is checked against it; without one the endpoint is the default one.
+ */
+static PSECURITY_DESCRIPTOR com_access_descriptor;
+/* Whether a caller below the integrity label of the descriptor is refused: when it has a label. Without one the entries
+   of its DACL alone decide (its endpoint then has the label of Low); a NULL DACL gets the default endpoint, which admits
+   every level */
+static BOOL com_access_label_applies;
+
+/* A descriptor was kept, or is being kept: CoInitializeSecurity decides once per process */
+static LONG com_access_gate;
+/* An apartment of the process has its endpoint (the first marshal): a call of CoInitializeSecurity with no descriptor is
+   too late then */
+static LONG com_remoting_started;
+/* A call of CoInitializeSecurity with no descriptor was made: a later call is too late (measured with a descriptor) */
+static LONG com_null_descriptor_given;
+
+/* What the per-call check and the endpoint need to know about the descriptor beyond the descriptor itself */
+/* The level of its mandatory label (SECURITY_MANDATORY_*_RID), 0 without one */
+static ULONG com_access_label_rid;
+/* An allow entry for a package SID (not ALL APPLICATION PACKAGES) and none for ALL APPLICATION PACKAGES */
+static BOOL com_access_package_only;
+/* An allow entry for ALL APPLICATION PACKAGES or a package SID */
+static BOOL com_access_ac_grant;
+/* The descriptor without its label, for an AppContainer caller when the label is Medium (see rpc_caller_allowed) */
+static PSECURITY_DESCRIPTOR com_access_descriptor_nolabel;
+
+/* A self-relative copy of the descriptor, with the user of the process as owner and group where it has none (an access
+   check needs both), and whether a caller below its label is refused; NULL when it cannot be made. Without the label
+   when keep_label is FALSE. */
+static PSECURITY_DESCRIPTOR rpc_copy_access_descriptor(PSECURITY_DESCRIPTOR sd, BOOL keep_label, BOOL *label_applies)
+{
+    SECURITY_DESCRIPTOR absolute;
+    PSID owner = NULL, group = NULL;
+    PACL dacl = NULL, sacl = NULL;
+    BOOL present, defaulted;
+    union { TOKEN_USER user; BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } user;
+    PSECURITY_DESCRIPTOR copy;
+    HANDLE token;
+    DWORD len = 0, i;
+    BOOL label;
+    void *ace;
+
+    if (!IsValidSecurityDescriptor(sd))
+        return NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return NULL;
+    present = GetTokenInformation(token, TokenUser, &user, sizeof(user), &len);
+    CloseHandle(token);
+    if (!present)
+        return NULL;
+
+    GetSecurityDescriptorOwner(sd, &owner, &defaulted);
+    GetSecurityDescriptorGroup(sd, &group, &defaulted);
+    if (!GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) || !present)
+        dacl = NULL;
+    if (!GetSecurityDescriptorSacl(sd, &present, &sacl, &defaulted) || !present)
+        sacl = NULL;
+
+    InitializeSecurityDescriptor(&absolute, SECURITY_DESCRIPTOR_REVISION);
+    SetSecurityDescriptorOwner(&absolute, owner ? owner : user.user.User.Sid, FALSE);
+    SetSecurityDescriptorGroup(&absolute, group ? group : user.user.User.Sid, FALSE);
+    SetSecurityDescriptorDacl(&absolute, TRUE, dacl, FALSE);
+    if (sacl && keep_label)
+        SetSecurityDescriptorSacl(&absolute, TRUE, sacl, FALSE);
+
+    len = 0;
+    MakeSelfRelativeSD(&absolute, NULL, &len);
+    if (!len || !(copy = malloc(len)))
+        return NULL;
+    if (!MakeSelfRelativeSD(&absolute, copy, &len))
+    {
+        free(copy);
+        return NULL;
+    }
+
+    /* An entry of the SACL that cannot be read counts as a label. A descriptor without one has no label check, whatever
+       its DACL (measured: its entries alone decide, a Low caller and an AppContainer one that an entry admits get in) */
+    label = FALSE;
+    for (i = 0; sacl && !label && i < sacl->AceCount; i++)
+        label = !GetAce(sacl, i, &ace) || ((ACE_HEADER *)ace)->AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE;
+    *label_applies = label;
+    return copy;
+}
+
+/* Whether the SID is a package SID or ALL APPLICATION PACKAGES (S-1-15-2-...); all_packages tells which */
+static BOOL rpc_sid_is_package(PSID sid, BOOL *all_packages)
+{
+    static const SID_IDENTIFIER_AUTHORITY app_package_authority = { { 0, 0, 0, 0, 0, 15 } };
+
+    if (!IsValidSid(sid) || memcmp(GetSidIdentifierAuthority(sid), &app_package_authority, sizeof(app_package_authority)) ||
+        *GetSidSubAuthorityCount(sid) < 2 || *GetSidSubAuthority(sid, 0) != 2)
+        return FALSE;
+    *all_packages = *GetSidSubAuthorityCount(sid) == 2 && *GetSidSubAuthority(sid, 1) == 1;
+    return TRUE;
+}
+
+/*
+ * The mandatory label of a descriptor as the access check reads it: the first label entry of its SACL that is not
+ * inherit-only and holds a label SID (S-1-16-x); an entry of another SID is passed over. 1 with the level in *rid, 0
+ * without a label, -1 when the first label entry does not hold a whole SID (the access check then takes the object
+ * as labelled System). The ACL was validated (every entry lies within it); the size of a label entry was not.
+ */
+static int rpc_descriptor_label(PSECURITY_DESCRIPTOR sd, ULONG *rid)
+{
+    static const SID_IDENTIFIER_AUTHORITY label_authority = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+    BOOL present, defaulted;
+    PACL sacl = NULL;
+    DWORD i;
+    void *ace;
+
+    *rid = 0;
+    if (!GetSecurityDescriptorSacl(sd, &present, &sacl, &defaulted) || !present || !sacl)
+        return 0;
+    for (i = 0; i < sacl->AceCount; i++)
+    {
+        SYSTEM_MANDATORY_LABEL_ACE *label;
+        SID *sid;
+
+        if (!GetAce(sacl, i, &ace))
+            return -1;
+        label = ace;
+        if (label->Header.AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE || (label->Header.AceFlags & INHERIT_ONLY_ACE))
+            continue;
+        sid = (SID *)&label->SidStart;
+        if (label->Header.AceSize < FIELD_OFFSET(SYSTEM_MANDATORY_LABEL_ACE, SidStart) + FIELD_OFFSET(SID, SubAuthority) ||
+            label->Header.AceSize < FIELD_OFFSET(SYSTEM_MANDATORY_LABEL_ACE, SidStart) +
+                                    GetSidLengthRequired(sid->SubAuthorityCount))
+            return -1;
+        if (sid->Revision != SID_REVISION || sid->SubAuthorityCount != 1 ||
+            memcmp(&sid->IdentifierAuthority, &label_authority, sizeof(label_authority)))
+            continue;
+        *rid = sid->SubAuthority[0];
+        return 1;
+    }
+    return 0;
+}
+
+/* The facts about a descriptor that the per-call check and the endpoint need */
+static void rpc_access_facts(PSECURITY_DESCRIPTOR sd, ULONG *label_rid, BOOL *package_only, BOOL *ac_grant)
+{
+    BOOL present, defaulted, package = FALSE, all = FALSE, all_packages;
+    PACL dacl = NULL;
+    DWORD i;
+    void *ace;
+
+    *label_rid = 0;
+    if (GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present && dacl)
+    {
+        for (i = 0; i < dacl->AceCount; i++)
+        {
+            ACCESS_ALLOWED_ACE *allowed;
+
+            if (!GetAce(dacl, i, &ace))
+                continue;
+            allowed = ace;
+            /* an inherit-only entry is not looked at by the access check */
+            if (allowed->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || (allowed->Header.AceFlags & INHERIT_ONLY_ACE) ||
+                !(allowed->Mask & COM_RIGHTS_EXECUTE) || !rpc_sid_is_package((PSID)&allowed->SidStart, &all_packages))
+                continue;
+            if (all_packages)
+                all = TRUE;
+            else
+                package = TRUE;
+        }
+    }
+    /* The label the access check applies; one it cannot read counts as System (no exemption for an AppContainer) */
+    if (rpc_descriptor_label(sd, label_rid) < 0)
+        *label_rid = SECURITY_MANDATORY_SYSTEM_RID;
+    *package_only = package && !all;
+    *ac_grant = package || all;
+}
+
+/*
+ * The masks of the allow and deny entries of a descriptor given to CoInitializeSecurity (measured): each holds
+ * COM_RIGHTS_EXECUTE, and an entry whose COM rights (the low 7 bits) are COM_RIGHTS_EXECUTE alone is not mixed with
+ * entries of other COM rights. A mask of generic rights alone fails the first rule.
+ */
+static BOOL rpc_access_masks_valid(PACL dacl)
+{
+    BOOL execute_only = FALSE, other = FALSE;
+    ACCESS_ALLOWED_ACE *entry;
+    DWORD i;
+    void *ace;
+
+    for (i = 0; i < dacl->AceCount; i++)
+    {
+        if (!GetAce(dacl, i, &ace))
+            return FALSE;
+        entry = ace;
+        if (entry->Header.AceType != ACCESS_ALLOWED_ACE_TYPE && entry->Header.AceType != ACCESS_DENIED_ACE_TYPE)
+            continue;
+        if (!(entry->Mask & COM_RIGHTS_EXECUTE))
+            return FALSE;
+        if ((entry->Mask & 0x7f) == COM_RIGHTS_EXECUTE)
+            execute_only = TRUE;
+        else
+            other = TRUE;
+    }
+    return !(execute_only && other);
+}
+
+/* After a descriptor that fails the rule of the masks the process is locked (measured): a later call is too late and
+   every other process is refused. Kept as a descriptor with an empty DACL. */
+static void rpc_lock_access(void)
+{
+    SECURITY_DESCRIPTOR absolute;
+    ACL empty;
+    PSECURITY_DESCRIPTOR copy;
+    BOOL label;
+
+    if (!InitializeSecurityDescriptor(&absolute, SECURITY_DESCRIPTOR_REVISION) ||
+        !InitializeAcl(&empty, sizeof(empty), ACL_REVISION) ||
+        !SetSecurityDescriptorDacl(&absolute, TRUE, &empty, FALSE) ||
+        !(copy = rpc_copy_access_descriptor(&absolute, FALSE, &label)))
+        return;
+    if (InterlockedCompareExchange(&com_access_gate, 1, 0))
+    {
+        free(copy);
+        return;
+    }
+    com_access_label_applies = TRUE;
+    InterlockedExchangePointer(&com_access_descriptor, copy);
+}
+
+/*
+ * CoInitializeSecurity: what the call does to the access permission of the process. One call decides: once a descriptor
+ * was kept, or an apartment has its endpoint and the call gives no descriptor, a call is RPC_E_TOO_LATE and changes
+ * nothing. A descriptor must be in the absolute form (the self-relative one is ERROR_BAD_DESCRIPTOR_FORMAT) and have an
+ * owner or a group (E_INVALIDARG); then nothing is kept and a later call may still succeed. A descriptor whose masks
+ * fail rpc_access_masks_valid is E_INVALIDARG and locks the process (rpc_lock_access). A descriptor that is not valid,
+ * or that cannot be kept, is ignored as before. A descriptor given after the first marshal is RPC_E_TOO_LATE and is not
+ * applied (measured: the default stays): the process keeps the access permission of the default endpoint instead
+ * (rpc_default_access_descriptor), which also refuses an Untrusted caller.
+ */
+/* The access permission that a process keeps when its call of CoInitializeSecurity came too late (a COM object was
+   marshaled already): the one of the default endpoint for the user of the process, SYSTEM and the administrators, and
+   the label of Low (an Untrusted caller is refused, an AppContainer caller has no entry). LocalFree the result. */
+static PSECURITY_DESCRIPTOR rpc_default_access_descriptor(void)
+{
+    union { TOKEN_USER user; BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } user;
+    PSECURITY_DESCRIPTOR result = NULL;
+    WCHAR sddl[160], *sid;
+    HANDLE token;
+    DWORD len;
+    BOOL ok;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return NULL;
+    ok = GetTokenInformation(token, TokenUser, &user, sizeof(user), &len);
+    CloseHandle(token);
+    if (!ok || !ConvertSidToStringSidW(user.user.User.Sid, &sid))
+        return NULL;
+    swprintf(sddl, ARRAY_SIZE(sddl), L"D:(A;;CCDC;;;SY)(A;;CCDC;;;BA)(A;;CCDC;;;%s)S:(ML;;NX;;;LW)", sid);
+    LocalFree(sid);
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &result, NULL))
+        return NULL;
+    return result;
+}
+
+/* The access permission of a process whose first call of CoInitializeSecurity gave no descriptor: ALL APPLICATION
+   PACKAGES and Everyone, with the label of Low. LocalFree the result. */
+static PSECURITY_DESCRIPTOR rpc_null_access_descriptor(void)
+{
+    PSECURITY_DESCRIPTOR result = NULL;
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;CCDC;;;WD)(A;;CCDC;;;AC)S:(ML;;NX;;;LW)",
+                                                              SDDL_REVISION_1, &result, NULL))
+        return NULL;
+    return result;
+}
+
+HRESULT rpc_initialize_access(PSECURITY_DESCRIPTOR sd, DWORD capabilities)
+{
+    SECURITY_DESCRIPTOR_CONTROL control;
+    PSECURITY_DESCRIPTOR default_sd = NULL;
+    PSID owner = NULL, group = NULL;
+    PSECURITY_DESCRIPTOR copy, nolabel = NULL;
+    BOOL defaulted, present, label, unused, package_only, ac_grant;
+    ULONG label_rid;
+    PACL dacl = NULL;
+    DWORD revision;
+
+    if (com_access_descriptor || com_null_descriptor_given)
+        return RPC_E_TOO_LATE;
+    if (!sd || (capabilities & (EOAC_APPID | EOAC_ACCESS_CONTROL)))
+    {
+        if (sd)
+            return S_OK;
+        if (com_remoting_started)
+            return RPC_E_TOO_LATE;
+        /* A first call with no descriptor and no capabilities admits every kind of client (measured: the same token, a
+           Low one and both AppContainer ones), so the process keeps an access permission that does that; an Untrusted
+           client stays refused (not measured) */
+        if (capabilities == EOAC_NONE && (default_sd = rpc_null_access_descriptor()))
+        {
+            sd = default_sd;
+            goto keep;
+        }
+        InterlockedExchange(&com_null_descriptor_given, TRUE);
+        return S_OK;
+    }
+
+    if (!IsValidSecurityDescriptor(sd))
+        return S_OK;
+    if (!GetSecurityDescriptorControl(sd, &control, &revision))
+        return S_OK;
+    if (control & SE_SELF_RELATIVE)
+        return HRESULT_FROM_WIN32(ERROR_BAD_DESCRIPTOR_FORMAT);
+    GetSecurityDescriptorOwner(sd, &owner, &defaulted);
+    GetSecurityDescriptorGroup(sd, &group, &defaulted);
+    if (!owner && !group)
+        return E_INVALIDARG;
+    if (GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present && dacl && !rpc_access_masks_valid(dacl))
+    {
+        rpc_lock_access();
+        return E_INVALIDARG;
+    }
+
+    /* After the first marshal the call is too late and the process keeps the default (measured: with a descriptor of
+       Medium or of Low, clients are judged as by the default endpoint: the same token and a Low caller admitted,
+       AppContainer callers refused); an Untrusted caller stays refused */
+    if (com_remoting_started)
+    {
+        if (!(default_sd = rpc_default_access_descriptor()))
+            return RPC_E_TOO_LATE;
+        sd = default_sd;
+    }
+keep:
+    if (!(copy = rpc_copy_access_descriptor(sd, TRUE, &label)))
+    {
+        LocalFree(default_sd);
+        return S_OK;
+    }
+    rpc_access_facts(copy, &label_rid, &package_only, &ac_grant);
+    /* A label of Medium does not keep an AppContainer caller out (measured); a caller of another kind below it is refused */
+    if (label_rid == SECURITY_MANDATORY_MEDIUM_RID)
+        nolabel = rpc_copy_access_descriptor(sd, FALSE, &unused);
+    LocalFree(default_sd);
+    if (InterlockedCompareExchange(&com_access_gate, 1, 0))
+    {
+        free(copy);
+        free(nolabel);
+        return RPC_E_TOO_LATE;
+    }
+    com_access_label_applies = label;
+    com_access_label_rid = label_rid;
+    com_access_package_only = package_only;
+    com_access_ac_grant = ac_grant;
+    com_access_descriptor_nolabel = nolabel;
+    InterlockedExchangePointer(&com_access_descriptor, copy);
+    return com_remoting_started ? RPC_E_TOO_LATE : S_OK;
+}
+
+/* The descriptor of an endpoint for com_access_descriptor: the principals the descriptor grants a COM right to and the
+   user of this process (its own apartments call it too) get the client rights of a pipe; its mandatory label, if it has
+   one, becomes the label of the endpoint (no write up). LocalFree the result. */
+static PSECURITY_DESCRIPTOR rpc_endpoint_descriptor(void)
+{
+    union { TOKEN_USER user; BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } user;
+    PSECURITY_DESCRIPTOR result = NULL;
+    PACL dacl = NULL;
+    BOOL present, defaulted;
+    WCHAR *sddl, *sid;
+    HANDLE token;
+    DWORD len, i;
+    ULONG label_rid;
+    int label_found;
+    void *ace;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return NULL;
+    present = GetTokenInformation(token, TokenUser, &user, sizeof(user), &len);
+    CloseHandle(token);
+    if (!present || !GetSecurityDescriptorDacl(com_access_descriptor, &present, &dacl, &defaulted) || !present || !dacl)
+        return NULL;
+    /* A label the access check cannot read (it takes the object as System): the default endpoint, and the check of
+       each call refuses the other processes */
+    label_found = rpc_descriptor_label(com_access_descriptor, &label_rid);
+    if (label_found < 0)
+        return NULL;
+
+    /* "(A;;0x12019b;;;" SID ")" per entry, "S:(ML;;NW;;;" SID ")", "D:" */
+    len = 8 + (dacl->AceCount + 2) * (32 + 2 * SECURITY_MAX_SID_SIZE * 2);
+    if (!(sddl = malloc(len * sizeof(WCHAR))))
+        return NULL;
+    wcscpy(sddl, L"D:");
+
+    if (ConvertSidToStringSidW(user.user.User.Sid, &sid))
+    {
+        swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"(A;;0x12019b;;;%s)", sid);
+        LocalFree(sid);
+    }
+    for (i = 0; i < dacl->AceCount; i++)
+    {
+        ACCESS_ALLOWED_ACE *allowed;
+
+        if (!GetAce(dacl, i, &ace))
+            continue;
+        allowed = ace;
+        /* COM_RIGHTS_EXECUTE itself: the check of each call does not map generic rights in an entry either; nor does
+           it look at an inherit-only entry */
+        if (allowed->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || (allowed->Header.AceFlags & INHERIT_ONLY_ACE) ||
+            !(allowed->Mask & COM_RIGHTS_EXECUTE))
+            continue;
+        if (!ConvertSidToStringSidW((PSID)&allowed->SidStart, &sid))
+            continue;
+        swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"(A;;0x12019b;;;%s)", sid);
+        LocalFree(sid);
+    }
+    /* The label that the access check of each call applies (rpc_descriptor_label), not just the first label entry.
+       Without one there is no label check (measured: a Low caller and an AppContainer one that an entry admits get in):
+       the pipe has the label of Low then, so that its own check lets them through and the DACL decides */
+    if (!label_found)
+        swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"S:(ML;;NW;;;LW)");
+    else
+    {
+        /* A label of Medium does not keep an AppContainer caller out (measured), but the label of the pipe would (an
+           AppContainer token is Low): the pipe has the label of Low then, and the check of each call refuses a caller
+           below Medium that is not an AppContainer (a Low caller the pipe now lets through) */
+        if (label_rid == SECURITY_MANDATORY_MEDIUM_RID && com_access_ac_grant)
+            swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"S:(ML;;NW;;;LW)");
+        else
+            swprintf(sddl + wcslen(sddl), len - wcslen(sddl), L"S:(ML;;NW;;;S-1-16-%lu)", label_rid);
+    }
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &result, NULL))
+        result = NULL;
+    free(sddl);
+    return result;
+}
+
+/* Whether the token is an AppContainer's, and its integrity level (SECURITY_MANDATORY_*_RID); FALSE when it cannot be
+   told */
+static BOOL rpc_token_info(HANDLE token, BOOL *appcontainer, ULONG *level)
+{
+    union { TOKEN_MANDATORY_LABEL label; BYTE buffer[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE]; } label;
+    DWORD flag = 0, len;
+    PSID sid;
+
+    *appcontainer = FALSE;
+    *level = 0;
+    if (!GetTokenInformation(token, TokenIsAppContainer, &flag, sizeof(flag), &len))
+        return FALSE;
+    if (!GetTokenInformation(token, TokenIntegrityLevel, &label, sizeof(label), &len))
+        return FALSE;
+    sid = label.label.Label.Sid;
+    if (!sid || !IsValidSid(sid) || !*GetSidSubAuthorityCount(sid))
+        return FALSE;
+    *appcontainer = flag != 0;
+    *level = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
+    return TRUE;
+}
+
+/* Whether the caller of a call may call the objects of this process: always without a descriptor and for a caller in
+   this process; otherwise the access check of the caller's token against the descriptor for COM_RIGHTS_EXECUTE.
+   A token below the integrity label of a descriptor keeps at most the read and execute rights of the mapping (the
+   policy of the label decides which); where the label applies, the mapping puts COM_RIGHTS_EXECUTE in neither, so
+   such a caller is refused whatever the policy, as the endpoint (no write up) refuses it. */
+static BOOL rpc_caller_allowed(RPC_BINDING_HANDLE binding)
+{
+    static const GENERIC_MAPPING label_mapping =
+    {
+        STANDARD_RIGHTS_READ, COM_RIGHTS_EXECUTE, STANDARD_RIGHTS_EXECUTE,
+        COM_RIGHTS_EXECUTE | COM_RIGHTS_EXECUTE_LOCAL | COM_RIGHTS_EXECUTE_REMOTE | COM_RIGHTS_ACTIVATE_LOCAL |
+        COM_RIGHTS_ACTIVATE_REMOTE
+    };
+    static const GENERIC_MAPPING no_label_mapping =
+    {
+        COM_RIGHTS_EXECUTE, COM_RIGHTS_EXECUTE, COM_RIGHTS_EXECUTE,
+        COM_RIGHTS_EXECUTE | COM_RIGHTS_EXECUTE_LOCAL | COM_RIGHTS_EXECUTE_REMOTE | COM_RIGHTS_ACTIVATE_LOCAL |
+        COM_RIGHTS_ACTIVATE_REMOTE
+    };
+    const GENERIC_MAPPING *mapping;
+    /* The descriptor first: the facts below were stored before it was published */
+    PSECURITY_DESCRIPTOR descriptor = InterlockedCompareExchangePointer((void **)&com_access_descriptor, NULL, NULL);
+    PRIVILEGE_SET privileges;
+    DWORD privileges_len = sizeof(privileges), granted = 0;
+    BOOL status = FALSE, appcontainer;
+    HANDLE token;
+    ULONG pid = 0, level;
+
+    if (!descriptor)
+        return TRUE;
+    mapping = com_access_label_applies ? &label_mapping : &no_label_mapping;
+    if (I_RpcBindingInqLocalClientPID(binding, &pid) == RPC_S_OK && pid == GetCurrentProcessId())
+        return TRUE;
+
+    /* Only the token of this call: a token the thread still holds would be read if the impersonation failed without
+       saying so (the pipe transport reports some failures as success) */
+    if (!SetThreadToken(NULL, NULL) || RpcImpersonateClient(binding) != RPC_S_OK)
+        return FALSE;
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
+        token = NULL;
+    RpcRevertToSelf();
+    if (!token)
+        return FALSE;
+
+    /* Two measured rules about who the caller is: a caller that is not an AppContainer and is below Medium is refused by a
+       descriptor that names a package and not ALL APPLICATION PACKAGES; an AppContainer caller is not held back by a
+       label of Medium. Both are only asked when the descriptor is of that kind. */
+    if (com_access_package_only || com_access_descriptor_nolabel)
+    {
+        if (!rpc_token_info(token, &appcontainer, &level))
+        {
+            CloseHandle(token);
+            return FALSE;
+        }
+        if (com_access_package_only && !appcontainer && level < SECURITY_MANDATORY_MEDIUM_RID)
+        {
+            CloseHandle(token);
+            return FALSE;
+        }
+        if (com_access_descriptor_nolabel && appcontainer)
+        {
+            descriptor = com_access_descriptor_nolabel;
+            mapping = &no_label_mapping;
+        }
+    }
+
+    if (!AccessCheck(descriptor, token, COM_RIGHTS_EXECUTE, (PGENERIC_MAPPING)mapping, &privileges,
+                     &privileges_len, &granted, &status))
+        status = FALSE;
+    CloseHandle(token);
+    return status;
+}
+#endif
+
 /* make the apartment reachable by other threads and processes and create the
  * IRemUnknown object */
 void rpc_start_remoting(struct apartment *apt)
@@ -2331,14 +2888,33 @@ void rpc_start_remoting(struct apartment *apt)
     {
         WCHAR endpoint[200];
         RPC_STATUS status;
+#ifdef __REACTOS__
+        PSECURITY_DESCRIPTOR endpoint_sd = com_access_descriptor ? rpc_endpoint_descriptor() : NULL;
+        RPC_POLICY policy = { sizeof(policy), endpoint_sd ? ROS_RPC_C_COM_ENDPOINT : 0, 0 };
+
+        InterlockedExchange(&com_remoting_started, TRUE);
+#endif
 
         get_rpc_endpoint(endpoint, &apt->oxid);
 
+#ifdef __REACTOS__
+        /* An endpoint made from the access permission of the process can admit callers that the default one does not:
+           the interfaces of the process that are not COM's are not for those (see rosrpcendpoint.h) */
+        status = RpcServerUseProtseqEpExW(
+            rpctransportW,
+            RPC_C_PROTSEQ_MAX_REQS_DEFAULT,
+            endpoint,
+            endpoint_sd,
+            &policy);
+        if (endpoint_sd)
+            LocalFree(endpoint_sd);
+#else
         status = RpcServerUseProtseqEpW(
             rpctransportW,
             RPC_C_PROTSEQ_MAX_REQS_DEFAULT,
             endpoint,
             NULL);
+#endif
         if (status != RPC_S_OK)
             ERR("Couldn't register endpoint %s, status %ld\n", debugstr_w(endpoint), status);
 

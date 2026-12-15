@@ -43,6 +43,9 @@
 #include "rpc_defs.h"
 #include "ncastatus.h"
 #include "secext.h"
+#ifdef __REACTOS__
+#include <reactos/rosrpcendpoint.h>
+#endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(rpc);
 
@@ -572,6 +575,34 @@ static RPC_STATUS check_interface_access(RpcConnection *conn, RpcServerInterface
   return verdict;
 }
 
+#ifdef __REACTOS__
+/* Whether the caller of a call that came in on an endpoint of COM (ROS_RPC_C_COM_ENDPOINT) may call an interface that is
+ * not COM's: a caller in this process, or one that an endpoint with the default descriptor would have admitted (the
+ * descriptor of the COM endpoint came from the access permission of the process and can admit more, an AppContainer
+ * for one). Fails closed. */
+static BOOL com_endpoint_caller_allowed(RPC_BINDING_HANDLE binding)
+{
+  HANDLE token;
+  ULONG pid = 0;
+  BOOL admitted;
+
+  if (I_RpcBindingInqLocalClientPID(binding, &pid) == RPC_S_OK && pid == GetCurrentProcessId())
+    return TRUE;
+  /* Only the token of this call: the pipe transport reports some failures of the impersonation as success, and a
+     token the thread still held would be read instead */
+  if (!SetThreadToken(NULL, NULL) || RpcImpersonateClient(binding) != RPC_S_OK)
+    return FALSE;
+  if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
+    token = NULL;
+  RpcRevertToSelf();
+  if (!token)
+    return FALSE;
+  admitted = RPCRT4_DefaultEndpointAdmits(token);
+  CloseHandle(token);
+  return admitted;
+}
+#endif
+
 static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *hdr, RPC_MESSAGE *msg)
 {
   RPC_STATUS status;
@@ -612,7 +643,17 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
     free(response);
     return RPC_S_OK;
   }
-  status = check_interface_access(conn, sif, msg->Handle);
+  status = RPC_S_OK;
+#ifdef __REACTOS__
+  if (conn->com_endpoint && !(sif->Flags & RPC_IF_OLE) && !com_endpoint_caller_allowed(msg->Handle))
+  {
+    WARN("caller of the endpoint of COM refused by the interface %s, which is not COM's\n",
+         debugstr_guid(&sif->If->InterfaceId.SyntaxGUID));
+    status = RPC_S_ACCESS_DENIED;
+  }
+#endif
+  if (status == RPC_S_OK)
+    status = check_interface_access(conn, sif, msg->Handle);
   if (status != RPC_S_OK) {
     response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                        RPC2NCA_STATUS(status));
@@ -1088,7 +1129,8 @@ static BOOL RPCRT4_protseq_is_endpoint_registered(RpcServerProtseq *protseq, con
   return registered;
 }
 
-static RPC_STATUS RPCRT4_use_protseq(RpcServerProtseq* ps, const char *endpoint, const void *descriptor)
+static RPC_STATUS RPCRT4_use_protseq(RpcServerProtseq* ps, const char *endpoint, const void *descriptor,
+                                     ULONG endpoint_flags)
 {
   RPC_STATUS status;
 
@@ -1098,6 +1140,18 @@ static RPC_STATUS RPCRT4_use_protseq(RpcServerProtseq* ps, const char *endpoint,
     status = RPC_S_OK;
   else
     status = ps->ops->open_endpoint(ps, endpoint, descriptor);
+
+#ifdef __REACTOS__
+  /* Marked before the lock is left: the server thread takes the listener from the list under the same lock */
+  if (status == RPC_S_OK && endpoint && (endpoint_flags & ROS_RPC_C_COM_ENDPOINT))
+  {
+    RpcConnection *conn;
+
+    LIST_FOR_EACH_ENTRY(conn, &ps->listeners, RpcConnection, protseq_entry)
+      if (!strcmp(endpoint, conn->Endpoint))
+        conn->com_endpoint = TRUE;
+  }
+#endif
 
   LeaveCriticalSection(&ps->cs);
 
@@ -1284,7 +1338,7 @@ RPC_STATUS WINAPI RpcServerUseProtseqEpExA( RPC_CSTR Protseq, UINT MaxCalls, RPC
   if (status != RPC_S_OK)
     return status;
 
-  return RPCRT4_use_protseq(ps, (const char *)Endpoint, SecurityDescriptor);
+  return RPCRT4_use_protseq(ps, (const char *)Endpoint, SecurityDescriptor, lpPolicy ? lpPolicy->EndpointFlags : 0);
 }
 
 /***********************************************************************
@@ -1309,7 +1363,7 @@ RPC_STATUS WINAPI RpcServerUseProtseqEpExW( RPC_WSTR Protseq, UINT MaxCalls, RPC
     return status;
 
   EndpointA = RPCRT4_strdupWtoA(Endpoint);
-  status = RPCRT4_use_protseq(ps, EndpointA, SecurityDescriptor);
+  status = RPCRT4_use_protseq(ps, EndpointA, SecurityDescriptor, lpPolicy ? lpPolicy->EndpointFlags : 0);
   free(EndpointA);
   return status;
 }
@@ -1328,7 +1382,7 @@ RPC_STATUS WINAPI RpcServerUseProtseqA(RPC_CSTR Protseq, unsigned int MaxCalls, 
   if (status != RPC_S_OK)
     return status;
 
-  return RPCRT4_use_protseq(ps, NULL, SecurityDescriptor);
+  return RPCRT4_use_protseq(ps, NULL, SecurityDescriptor, 0);
 }
 
 /***********************************************************************
@@ -1348,7 +1402,7 @@ RPC_STATUS WINAPI RpcServerUseProtseqW(RPC_WSTR Protseq, unsigned int MaxCalls, 
   if (status != RPC_S_OK)
     return status;
 
-  return RPCRT4_use_protseq(ps, NULL, SecurityDescriptor);
+  return RPCRT4_use_protseq(ps, NULL, SecurityDescriptor, 0);
 }
 
 void RPCRT4_destroy_all_protseqs(void)
