@@ -38,6 +38,8 @@ extern void func_copyself(void);
 extern void func_dirgroups(void);
 extern void func_dirwide(void);
 extern void func_copyprompt(void);
+extern void func_pathquote(void);
+extern void func_callprog(void);
 extern void func_typeperf(void);
 
 const struct test winetest_testlist[] =
@@ -79,6 +81,8 @@ const struct test winetest_testlist[] =
     { "dirgroups", func_dirgroups },
     { "dirwide", func_dirwide },
     { "copyprompt", func_copyprompt },
+    { "pathquote", func_pathquote },
+    { "callprog", func_callprog },
     { "typeperf", func_typeperf },
     { 0, 0 }
 };

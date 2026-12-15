@@ -648,8 +648,8 @@ FindInternalCommand(LPTSTR first, INT *pcl)
  * first - first word on command line
  * rest  - rest of command line
  */
-INT
-DoCommand(LPTSTR first, LPTSTR rest, PARSED_COMMAND *Cmd)
+static INT
+DoCommandEx(LPTSTR first, LPTSTR rest, PARSED_COMMAND *Cmd, BOOL bProgramFirst)
 {
     TCHAR *com;
     LPTSTR param;   /* Pointer to command's parameters */
@@ -668,6 +668,17 @@ DoCommand(LPTSTR first, LPTSTR rest, PARSED_COMMAND *Cmd)
     }
 
     cmdptr = FindInternalCommand(first, &cl);
+
+    /* CALL looks for a program of that name (in the current directory and in PATH) before it takes the command
+     * that cmd has (measured on Windows 10: dir.cmd is run by "call dir /b", but not by "dir /b") */
+    if (cmdptr && bProgramFirst)
+    {
+        TCHAR szProgram[MAX_PATH];
+
+        if (SearchForExecutable(first, szProgram))
+            cmdptr = NULL;
+    }
+
     if (cmdptr)
     {
         _tcscpy(com, first);
@@ -696,6 +707,18 @@ DoCommand(LPTSTR first, LPTSTR rest, PARSED_COMMAND *Cmd)
     ret = Execute(com, first, rest, Cmd);
     cmd_free(com);
     return ret;
+}
+
+INT
+DoCommand(LPTSTR first, LPTSTR rest, PARSED_COMMAND *Cmd)
+{
+    return DoCommandEx(first, rest, Cmd, FALSE);
+}
+
+INT
+DoCallCommand(LPTSTR first, LPTSTR rest)
+{
+    return DoCommandEx(first, rest, NULL, TRUE);
 }
 
 
