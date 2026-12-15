@@ -1033,6 +1033,8 @@ BOOL UserExtTextOutW(HDC hdc,
     {
         _SEH2_TRY
         {
+            if (ResultLength < sizeof(BOOL))
+                ExRaiseStatus(STATUS_INFO_LENGTH_MISMATCH);
             ProbeForRead(ResultPointer, sizeof(BOOL), 1);
             bResult = *(LPBOOL)ResultPointer;
         }
