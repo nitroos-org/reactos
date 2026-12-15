@@ -1,10 +1,10 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     Test for the cmd.exe dir command: a search that fails names its error, not "File not found"
+ * PURPOSE:     Test for the cmd.exe dir command: a search that fails names its error, not "File Not Found"
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
- * dir printed "File not found" whenever FindFirstFile failed, also for a directory the caller may not list.
+ * dir printed "File Not Found" whenever FindFirstFile failed, also for a directory the caller may not list.
  * Here the directory has a deny entry for everyone; dir must print the system text of the error. A pattern that
  * only matches nothing keeps the old text.
  */
@@ -97,7 +97,7 @@ START_TEST(dirdenied)
     /* A name that matches nothing in a directory that can be listed: the old text */
     StringCchPrintfW(szArg, _countof(szArg), L"\"%s\\nosuchfile.txt\"", szDir);
     RunDir(szArg, szOut, _countof(szOut));
-    ok(wcsstr(szOut, L"File not found") != NULL, "no 'File not found' for a missing file: %ls\n", szOut);
+    ok(wcsstr(szOut, L"File Not Found") != NULL, "no 'File Not Found' for a missing file: %ls\n", szOut);
 
     /* Nobody may list the directory */
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:PAI(D;;0x1;;;WD)(D;;0x1;;;BA)(D;;0x1;;;SY)(A;;FA;;;WD)",
@@ -125,7 +125,7 @@ START_TEST(dirdenied)
             StringCchPrintfW(szArg, _countof(szArg), L"\"%s\"", szDir);
             RunDir(szArg, szOut, _countof(szOut));
             ok(wcsstr(szOut, szSystemText) != NULL, "dir does not print '%ls': %ls\n", szSystemText, szOut);
-            ok(wcsstr(szOut, L"File not found") == NULL, "dir says 'File not found' for a denied directory: %ls\n", szOut);
+            ok(wcsstr(szOut, L"File Not Found") == NULL, "dir says 'File Not Found' for a denied directory: %ls\n", szOut);
         }
     }
 

@@ -176,6 +176,7 @@ ConStreamInitEx(
          */
         Stream->hHandle   = (HANDLE)Handle;
         Stream->IsConsole = FALSE;
+        Stream->LastWasCR = FALSE;
         CON_STREAM_SET_MODE(Stream, Mode, CacheCodePage);
         Stream->WriteFunc = (WriteFunc ? WriteFunc : ConWrite);
         return FALSE;
@@ -183,6 +184,7 @@ ConStreamInitEx(
 
     Stream->hHandle   = (HANDLE)Handle;
     Stream->IsConsole = IsConsoleHandle(Stream->hHandle);
+    Stream->LastWasCR = FALSE;
 
 #endif /* defined(USE_CRT) */
 
@@ -304,6 +306,7 @@ ConStreamSetOSHandle(
 
     Stream->hHandle   = Handle;
     Stream->IsConsole = IsConsoleHandle(Stream->hHandle);
+    Stream->LastWasCR = FALSE;
 
     // NOTE: Mode reset??
 

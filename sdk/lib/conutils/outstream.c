@@ -89,6 +89,7 @@ ConWrite(
 #ifndef USE_CRT
     DWORD TotalLen = len, dwNumBytes = 0;
     LPCVOID p;
+    BOOL bPrevCR;
 
     /* If we do not write anything, just return */
     if (!szStr || len == 0)
@@ -162,7 +163,15 @@ ConWrite(
          * write the remaining part of the buffer.
          *
          * This fixes output in files and serial console.
+         *
+         * A text can be written in pieces (the text of a line, then its newline):
+         * 'bPrevCR' tells whether the character in front of the piece was a
+         * carriage-return, which then does not get another one.
          */
+        bPrevCR = Stream->LastWasCR;
+        if (len > 0)
+            Stream->LastWasCR = (*((PCWCH)szStr + len - 1) == L'\r');
+
         while (len > 0)
         {
             /* Loop until we find a newline character */
@@ -184,7 +193,7 @@ ConWrite(
              */
             if (len > 0 && *(PCWCH)p == L'\n')
             {
-                if (p == (LPCVOID)szStr || (p > (LPCVOID)szStr && *((PCWCH)p - 1) != L'\r'))
+                if (p > (LPCVOID)szStr ? (*((PCWCH)p - 1) != L'\r') : !bPrevCR)
                     WriteFile(Stream->hHandle, L"\r\n", 2 * sizeof(WCHAR), &dwNumBytes, NULL);
                 else
                     WriteFile(Stream->hHandle, L"\n", sizeof(WCHAR), &dwNumBytes, NULL);
@@ -192,6 +201,7 @@ ConWrite(
                 /* Skip \n */
                 p = (LPCVOID)((PCWCH)p + 1);
                 --len;
+                bPrevCR = FALSE;
             }
             szStr = p;
         }
@@ -246,7 +256,15 @@ ConWrite(
          * write the remaining part of the buffer.
          *
          * This fixes output in files and serial console.
+         *
+         * A text can be written in pieces (the text of a line, then its newline):
+         * 'bPrevCR' tells whether the character in front of the piece was a
+         * carriage-return, which then does not get another one.
          */
+        bPrevCR = Stream->LastWasCR;
+        if (len > 0)
+            Stream->LastWasCR = (*((PCCH)szStr + len - 1) == '\r');
+
         while (len > 0)
         {
             /* Loop until we find a newline character */
@@ -268,7 +286,7 @@ ConWrite(
              */
             if (len > 0 && *(PCCH)p == '\n')
             {
-                if (p == (LPCVOID)szStr || (p > (LPCVOID)szStr && *((PCCH)p - 1) != '\r'))
+                if (p > (LPCVOID)szStr ? (*((PCCH)p - 1) != '\r') : !bPrevCR)
                     WriteFile(Stream->hHandle, "\r\n", 2, &dwNumBytes, NULL);
                 else
                     WriteFile(Stream->hHandle, "\n", 1, &dwNumBytes, NULL);
@@ -276,6 +294,7 @@ ConWrite(
                 /* Skip \n */
                 p = (LPCVOID)((PCCH)p + 1);
                 --len;
+                bPrevCR = FALSE;
             }
             szStr = p;
         }

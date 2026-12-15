@@ -710,68 +710,20 @@ FileReadChunkMapped(
 }
 
 /*
- * Adapted from base/shell/cmd/misc.c!FileGetString(), but with correct
- * text encoding support. Also please note that similar code should be
- * also used in the CMD.EXE 'TYPE' command.
- * Contrary to CMD's FileGetString() we do not stop at new-lines.
- *
- * Read text data from a file and convert it from a given encoding to UTF-16.
- *
- *   IN OUT PVOID pCacheBuffer and IN DWORD CacheBufferLength :
- *     Implementation detail so that the function uses an external user-provided
- *     buffer to store the data temporarily read from the file. The function
- *     could have used an internal buffer instead. The length is in number of bytes.
- *
- *   IN OUT PWSTR* pBuffer and IN OUT PDWORD pnBufferLength :
- *     Reallocated buffer containing the string data converted to UTF-16.
- *     In input, contains a pointer to the original buffer and its length.
- *     In output, contains a pointer to the reallocated buffer and its length.
- *     The length is in number of characters.
- *
- *     At first call to this function, pBuffer can be set to NULL, in which case
- *     when the function returns the pointer will point to a valid buffer.
- *     After the last call to this function, free the pBuffer pointer with:
- *     HeapFree(GetProcessHeap(), 0, *pBuffer);
- *
- *     If Encoding is set to ENCODING_UTF16LE or ENCODING_UTF16BE, since we are
- *     compiled in UNICODE, no extra conversion is performed and therefore
- *     pBuffer is unused (remains unallocated) and one can directly use the
- *     contents of pCacheBuffer as it is expected to contain valid UTF-16 text.
- *
- *   OUT PDWORD pdwReadBytes : Number of bytes read from the file (optional).
- *   OUT PDWORD pdwReadChars : Corresponding number of characters read (optional).
+ * Converts a chunk of text that was read to UTF-16, as FileGetString does it. For UTF-16 text the chunk is
+ * converted in place (big to little endian) and is the result; otherwise the result is in *pBuffer.
  */
 static BOOL
-FileGetString(
-    IN HANDLE hFile,
+FileConvertChunk(
     IN ENCODING Encoding,
     IN OUT PVOID pCacheBuffer,
-    IN DWORD CacheBufferLength,
+    IN DWORD dwReadBytes,
     IN OUT PWCHAR* pBuffer,
     IN OUT PDWORD pnBufferLength,
-    OUT PDWORD pdwReadBytes OPTIONAL,
-    OUT PDWORD pdwReadChars OPTIONAL)
+    OUT PDWORD pdwReadChars)
 {
-    BOOL Success;
     UINT CodePage = (UINT)-1;
-    DWORD dwReadBytes;
     INT len;
-
-    // ASSERT(pCacheBuffer && (CacheBufferLength > 0));
-    // ASSERT(CacheBufferLength % 2 == 0); // Cache buffer length MUST BE even!
-    // ASSERT(pBuffer && pnBufferLength);
-
-    /* Always reset the retrieved number of bytes/characters */
-    if (pdwReadBytes) *pdwReadBytes = 0;
-    if (pdwReadChars) *pdwReadChars = 0;
-
-    Success = ReadFile(hFile, pCacheBuffer, CacheBufferLength, &dwReadBytes, NULL);
-    if (!Success && GetLastError() == ERROR_LOCK_VIOLATION)
-        Success = FileReadChunkMapped(hFile, pCacheBuffer, CacheBufferLength, &dwReadBytes);
-    if (!Success || dwReadBytes == 0)
-        return FALSE;
-
-    if (pdwReadBytes) *pdwReadBytes = dwReadBytes;
 
     if ((Encoding == ENCODING_ANSI) || (Encoding == ENCODING_UTF8))
     {
@@ -853,9 +805,101 @@ FileGetString(
     }
 
     /* Return the number of characters (dwReadBytes is converted) */
-    if (pdwReadChars) *pdwReadChars = dwReadBytes;
+    *pdwReadChars = dwReadBytes;
 
     return TRUE;
+}
+
+/*
+ * Adapted from base/shell/cmd/misc.c!FileGetString(), but with correct
+ * text encoding support. Also please note that similar code should be
+ * also used in the CMD.EXE 'TYPE' command.
+ * Contrary to CMD's FileGetString() we do not stop at new-lines.
+ *
+ * Read text data from a file and convert it from a given encoding to UTF-16.
+ *
+ *   IN OUT PVOID pCacheBuffer and IN DWORD CacheBufferLength :
+ *     Implementation detail so that the function uses an external user-provided
+ *     buffer to store the data temporarily read from the file. The function
+ *     could have used an internal buffer instead. The length is in number of bytes.
+ *
+ *   IN OUT PWSTR* pBuffer and IN OUT PDWORD pnBufferLength :
+ *     Reallocated buffer containing the string data converted to UTF-16.
+ *     In input, contains a pointer to the original buffer and its length.
+ *     In output, contains a pointer to the reallocated buffer and its length.
+ *     The length is in number of characters.
+ *
+ *     At first call to this function, pBuffer can be set to NULL, in which case
+ *     when the function returns the pointer will point to a valid buffer.
+ *     After the last call to this function, free the pBuffer pointer with:
+ *     HeapFree(GetProcessHeap(), 0, *pBuffer);
+ *
+ *     If Encoding is set to ENCODING_UTF16LE or ENCODING_UTF16BE, since we are
+ *     compiled in UNICODE, no extra conversion is performed and therefore
+ *     pBuffer is unused (remains unallocated) and one can directly use the
+ *     contents of pCacheBuffer as it is expected to contain valid UTF-16 text.
+ *
+ *   OUT PDWORD pdwReadBytes : Number of bytes read from the file (optional).
+ *   OUT PDWORD pdwReadChars : Corresponding number of characters read (optional).
+ */
+static BOOL
+FileGetString(
+    IN HANDLE hFile,
+    IN ENCODING Encoding,
+    IN OUT PVOID pCacheBuffer,
+    IN DWORD CacheBufferLength,
+    IN OUT PWCHAR* pBuffer,
+    IN OUT PDWORD pnBufferLength,
+    OUT PDWORD pdwReadBytes OPTIONAL,
+    OUT PDWORD pdwReadChars OPTIONAL)
+{
+    BOOL Success;
+    DWORD dwReadBytes, dwChars;
+
+    // ASSERT(pCacheBuffer && (CacheBufferLength > 0));
+    // ASSERT(CacheBufferLength % 2 == 0); // Cache buffer length MUST BE even!
+    // ASSERT(pBuffer && pnBufferLength);
+
+    /* Always reset the retrieved number of bytes/characters */
+    if (pdwReadBytes) *pdwReadBytes = 0;
+    if (pdwReadChars) *pdwReadChars = 0;
+
+    Success = ReadFile(hFile, pCacheBuffer, CacheBufferLength, &dwReadBytes, NULL);
+    if (!Success && GetLastError() == ERROR_LOCK_VIOLATION)
+        Success = FileReadChunkMapped(hFile, pCacheBuffer, CacheBufferLength, &dwReadBytes);
+    if (!Success || dwReadBytes == 0)
+        return FALSE;
+
+    if (pdwReadBytes) *pdwReadBytes = dwReadBytes;
+
+    if (!FileConvertChunk(Encoding, pCacheBuffer, dwReadBytes, pBuffer, pnBufferLength, &dwChars))
+        return FALSE;
+
+    /* Return the number of characters */
+    if (pdwReadChars) *pdwReadChars = dwChars;
+
+    return TRUE;
+}
+
+/*
+ * When the output is not the console, Windows 10 ends the text of "more" with a line end: a text that does not end
+ * in one gets it; an empty StdIn that is a device (nul) gets one; and StdIn that is a pipe gets one more at the end, also
+ * when the text ended in one. An empty file shown by name gives nothing.
+ */
+static VOID
+EndRedirectedText(
+    IN BOOL bFromPipe,
+    IN BOOL bAnyText,
+    IN WCHAR chLast,
+    IN BOOL bEmptyGivesLineEnd)
+{
+    DWORD dwMode;
+
+    if (GetConsoleMode(hStdOut, &dwMode))
+        return;
+
+    if (bFromPipe || (bAnyText ? (chLast != L'\n') : bEmptyGivesLineEnd))
+        ConStreamWrite(StdOut, L"\n", 1);
 }
 
 static VOID
@@ -1043,6 +1087,8 @@ int wmain(int argc, WCHAR* argv[])
     BOOL bRet, bContinue;
 
     ENCODING Encoding;
+    BOOL bAnyText = FALSE;
+    WCHAR chLast = L'\n';
     DWORD SkipBytes = 0;
     BOOL HasFiles;
 
@@ -1131,7 +1177,8 @@ int wmain(int argc, WCHAR* argv[])
 
         /* We suppose we read text from the file */
 
-        /* For STDIN we always suppose we are in ANSI mode */
+        /* For STDIN we suppose we are in ANSI mode, unless the first bytes are a UTF-16 byte order mark
+           (Windows 10 shows UTF-16 text on StdIn as text) */
         // SetFilePointer(hFile, 0, NULL, FILE_BEGIN);
         Encoding = ENCODING_ANSI; // ENCODING_UTF8;
 
@@ -1140,35 +1187,109 @@ int wmain(int argc, WCHAR* argv[])
         if (!bContinue)
             goto Quit;
 
-        do
         {
-            bRet = FileGetString(hFile, Encoding,
-                                 FileCacheBuffer, FileCacheBufferSize,
-                                 &StringBuffer, &StringBufferLength,
-                                 &dwReadBytes, &dwReadChars);
-            if (!bRet || dwReadBytes == 0 || dwReadChars == 0)
+            BOOL bFirstChunk = TRUE;
+            DWORD cbCarry = 0;
+            BYTE bCarry = 0;
+            PBYTE pCache = (PBYTE)FileCacheBuffer;
+
+            for (;;)
             {
-                /* We failed at reading the file, bail out */
-                break;
+                DWORD cbHave, cbSkip = 0, dwChunk;
+                PWCHAR pText;
+                BOOL bGot;
+
+                /* The odd byte of a UTF-16 chunk that stopped in the middle of a character goes first */
+                if (cbCarry)
+                    pCache[0] = bCarry;
+                bGot = ReadFile(hFile, pCache + cbCarry, FileCacheBufferSize - cbCarry, &dwChunk, NULL);
+                if (!bGot && GetLastError() == ERROR_LOCK_VIOLATION)
+                    bGot = FileReadChunkMapped(hFile, pCache + cbCarry, FileCacheBufferSize - cbCarry, &dwChunk);
+                if (!bGot || dwChunk == 0)
+                {
+                    /* We failed at reading the file, bail out */
+                    break;
+                }
+                cbHave = cbCarry + dwChunk;
+                cbCarry = 0;
+
+                if (bFirstChunk)
+                {
+                    if (cbHave < 2)
+                    {
+                        /* A single byte could be the start of a byte order mark: wait for the next one */
+                        cbCarry = 1;
+                        bCarry = pCache[0];
+                        continue;
+                    }
+                    bFirstChunk = FALSE;
+                    if (pCache[0] == 0xFF && pCache[1] == 0xFE)
+                    {
+                        Encoding = ENCODING_UTF16LE;
+                        cbSkip = 2;
+                    }
+                    else if (pCache[0] == 0xFE && pCache[1] == 0xFF)
+                    {
+                        Encoding = ENCODING_UTF16BE;
+                        cbSkip = 2;
+                    }
+                }
+                if ((Encoding == ENCODING_UTF16LE) || (Encoding == ENCODING_UTF16BE))
+                {
+                    if ((cbHave - cbSkip) & 1)
+                    {
+                        cbCarry = 1;
+                        bCarry = pCache[cbHave - 1];
+                        --cbHave;
+                    }
+                    if (cbHave == cbSkip)
+                        continue;
+                }
+
+                if (!FileConvertChunk(Encoding, pCache + cbSkip, cbHave - cbSkip,
+                                      &StringBuffer, &StringBufferLength, &dwReadChars) ||
+                    dwReadChars == 0)
+                {
+                    break;
+                }
+
+                /* Update the statistics for PagePrompt */
+                dwSumReadBytes += dwChunk;
+                dwSumReadChars += dwReadChars;
+
+                if ((Encoding == ENCODING_UTF16LE) || (Encoding == ENCODING_UTF16BE))
+                    pText = (PWCHAR)(pCache + cbSkip);
+                else
+                    pText = StringBuffer;
+                bAnyText = TRUE;
+                chLast = pText[dwReadChars - 1];
+                bContinue = ConWritePaging(&Pager, PagePrompt, FALSE, pText, dwReadChars);
+                /* If we Ctrl-C/Ctrl-Break, stop everything */
+                if (!bContinue)
+                    break;
             }
 
-            /* Update the statistics for PagePrompt */
-            dwSumReadBytes += dwReadBytes;
-            dwSumReadChars += dwReadChars;
+            /* A single byte that waited for a possible byte order mark is text after all */
+            if (bContinue && bFirstChunk && cbCarry)
+            {
+                pCache[0] = bCarry;
+                if (FileConvertChunk(Encoding, pCache, 1, &StringBuffer, &StringBufferLength, &dwReadChars) &&
+                    dwReadChars != 0)
+                {
+                    bAnyText = TRUE;
+                    chLast = StringBuffer[dwReadChars - 1];
+                    bContinue = ConWritePaging(&Pager, PagePrompt, FALSE, StringBuffer, dwReadChars);
+                }
+            }
 
-            bContinue = ConWritePaging(&Pager, PagePrompt, FALSE,
-                                       StringBuffer, dwReadChars);
-            /* If we Ctrl-C/Ctrl-Break, stop everything */
-            if (!bContinue)
-                break;
+            /* Flush any cached pager buffers, and end the text */
+            if (bContinue)
+                bContinue = ConWritePaging(&Pager, PagePrompt, FALSE, NULL, 0);
+            if (bContinue)
+                EndRedirectedText(GetFileType(hFile) == FILE_TYPE_PIPE, bAnyText, chLast,
+                                  GetFileType(hFile) == FILE_TYPE_CHAR);
+            goto Quit;
         }
-        while (bRet && dwReadBytes > 0);
-
-        /* Flush any cached pager buffers */
-        if (bContinue)
-            bContinue = ConWritePaging(&Pager, PagePrompt, FALSE, NULL, 0);
-
-        goto Quit;
     }
 
     /* We have files: read them and output them to STDOUT */
@@ -1208,6 +1329,9 @@ int wmain(int argc, WCHAR* argv[])
         bRet = ReadFile(hFile, FileCacheBuffer, FileCacheBufferSize, &dwReadBytes, NULL);
         IsDataUnicode(FileCacheBuffer, dwReadBytes, &Encoding, &SkipBytes);
         SetFilePointer(hFile, SkipBytes, NULL, FILE_BEGIN);
+
+        bAnyText = FALSE;
+        chLast = L'\n';
 
         /* Reset state for paging */
         s_nNextLineNo = 0;
@@ -1254,13 +1378,16 @@ int wmain(int argc, WCHAR* argv[])
             dwSumReadBytes += dwReadBytes;
             dwSumReadChars += dwReadChars;
 
+            bAnyText = TRUE;
             if ((Encoding == ENCODING_UTF16LE) || (Encoding == ENCODING_UTF16BE))
             {
+                chLast = ((PWCHAR)FileCacheBuffer)[dwReadChars - 1];
                 bContinue = ConWritePaging(&Pager, PagePrompt, FALSE,
                                            FileCacheBuffer, dwReadChars);
             }
             else
             {
+                chLast = StringBuffer[dwReadChars - 1];
                 bContinue = ConWritePaging(&Pager, PagePrompt, FALSE,
                                            StringBuffer, dwReadChars);
             }
@@ -1272,9 +1399,11 @@ int wmain(int argc, WCHAR* argv[])
         }
         while (bRet && dwReadBytes > 0);
 
-        /* Flush any cached pager buffers */
+        /* Flush any cached pager buffers, and end the text */
         if (bContinue)
             bContinue = ConWritePaging(&Pager, PagePrompt, FALSE, NULL, 0);
+        if (bContinue)
+            EndRedirectedText(FALSE, bAnyText, chLast, FALSE);
 
         FileReleaseMapping(hFile);
 
