@@ -104,6 +104,20 @@ IsDeviceName(LPCTSTR pszName)
            szFull[0] == _T('\\') && szFull[1] == _T('\\') && szFull[2] == _T('.') && szFull[3] == _T('\\');
 }
 
+/*
+ * Set by copy() when it has already told the user why it failed (a read of
+ * the source that fails on a byte range locked by another process), so that
+ * the caller does not add its own error lines.
+ */
+static BOOL s_bCopyErrorReported = FALSE;
+
+/*
+ * Set by copy() when the failure is a locked byte range of the source: a joined copy
+ * stops there (measured on Windows 10). The other failures measured on a part of a
+ * joined copy (a source held open exclusively by another process) go on with the next part.
+ */
+static BOOL s_bCopyStopJoin = FALSE;
+
 INT
 copy(TCHAR source[MAX_PATH],
      TCHAR dest[MAX_PATH],
@@ -159,10 +173,21 @@ copy(TCHAR source[MAX_PATH],
 
     dwAttrib = GetFileAttributes (source);
 
-    hFileSrc = CreateFile (source, GENERIC_READ, FILE_SHARE_READ,
+    /* A source that another process has open for writing can still be read (Windows opens it so too);
+       a byte range that process has locked fails the read below, with the system text of the error */
+    hFileSrc = CreateFile (source, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
         NULL, OPEN_EXISTING, 0, NULL);
     if (hFileSrc == INVALID_HANDLE_VALUE)
     {
+        if (GetLastError () == ERROR_SHARING_VIOLATION)
+        {
+            /* A file that another process holds open exclusively: Windows prints the system text on StdErr
+               and, in a joined copy, goes on with the next part */
+            ErrorMessage (ERROR_SHARING_VIOLATION, NULL);
+            s_bCopyErrorReported = TRUE;
+            nErrorLevel = 1;
+            return 0;
+        }
         ConOutResPrintf(STRING_COPY_ERROR1, source);
         nErrorLevel = 1;
         return 0;
@@ -236,10 +261,15 @@ copy(TCHAR source[MAX_PATH],
         CloseHandle (hFileSrc);
         if (!bCopied)
         {
-            if (GetLastError () == ERROR_REQUEST_ABORTED)
+            DWORD dwCopyError = GetLastError ();
+
+            if (dwCopyError == ERROR_REQUEST_ABORTED)
                 ConOutResPuts (STRING_COPY_ERROR3);
             else
-                ErrorMessage (GetLastError (), NULL);
+                ErrorMessage (dwCopyError, NULL);
+            /* The text of a locked byte range is all Windows prints; no "Error writing destination" after it */
+            if (dwCopyError == ERROR_LOCK_VIOLATION)
+                s_bCopyErrorReported = s_bCopyStopJoin = TRUE;
             nErrorLevel = 1;
             return 0;
         }
@@ -307,7 +337,21 @@ copy(TCHAR source[MAX_PATH],
 
     do
     {
-        ReadFile (hFileSrc, buffer, BUFF_SIZE, &dwRead, NULL);
+        if (!ReadFile (hFileSrc, buffer, BUFF_SIZE, &dwRead, NULL) &&
+            GetLastError () == ERROR_LOCK_VIOLATION)
+        {
+            /* The copy stops with the system text of the error on StdOut and leaves no destination
+               (as measured on Windows 10 for a joined copy and for "copy x con") */
+            ConOutFormatMessage (ERROR_LOCK_VIOLATION, source);
+            VirtualFree (buffer, 0, MEM_RELEASE);
+            CloseHandle (hFileDest);
+            CloseHandle (hFileSrc);
+            if (!IsDeviceName (dest))
+                DeleteFile (dest);
+            s_bCopyErrorReported = s_bCopyStopJoin = TRUE;
+            nErrorLevel = 1;
+            return 0;
+        }
         if (lpdwFlags & COPY_ASCII)
         {
             LPBYTE pEof = memchr(buffer, 0x1A, dwRead);
@@ -450,6 +494,10 @@ INT cmd_copy(LPTSTR param)
     BOOL bHasWildcard, bDone = FALSE, bMoreFiles = FALSE;
     /* Used for something like "copy c*.exe d*.exe" */
     BOOL bMultipleSource = FALSE, bMultipleDest = FALSE;
+    /* A copy failed: a joined copy stops there and counts no file */
+    BOOL bCopyFailed = FALSE;
+    /* The first part of a joined copy: a part that does not exist is skipped silently, except the first one */
+    BOOL bFirstPart = TRUE;
 
 
     /* Show help/usage info */
@@ -843,10 +891,17 @@ INT cmd_copy(LPTSTR param)
         hFile = FindFirstFile(szSrcPath, &findBuffer);
 
         /* If we could not open the file handle, print out the error */
+        if (hFile == INVALID_HANDLE_VALUE && bAppend && !bFirstPart && GetLastError() == ERROR_FILE_NOT_FOUND)
+        {
+            /* Windows 10 skips a missing part of a joined copy without a word (measured) */
+            bFirstPart = FALSE;
+            continue;
+        }
+
         if (hFile == INVALID_HANDLE_VALUE)
         {
-            /* only print source name when more than one file */
-            if (bMultipleSource)
+            /* only print source name when more than one file (not for a joined copy: Windows prints the text alone) */
+            if (bMultipleSource && !bAppend)
                 ConOutPrintf(_T("%s\n"), szSrcPath);
 
             ConOutFormatMessage(GetLastError(), szSrcPath);
@@ -854,6 +909,8 @@ INT cmd_copy(LPTSTR param)
             nErrorLevel = 1;
             return 1;
         }
+
+        bFirstPart = FALSE;
 
         /* Strip the paths back to the folder they are in */
         for (i = (_tcslen(szSrcPath) -  1); i > -1; i--)
@@ -951,16 +1008,30 @@ INT cmd_copy(LPTSTR param)
                 dwFlags |= COPY_NO_PROMPT;
 
             /* Tell whether the copy was successful or not */
+            s_bCopyErrorReported = FALSE;
+            s_bCopyStopJoin = FALSE;
             if (copy(tmpSrcPath,tmpDestPath, bAppend, dwFlags, bTouch))
             {
                 nFiles++;
             }
             else
             {
-                /* print out the error message */
-                ConOutResPrintf(STRING_COPY_ERROR3);
-                ConOutFormatMessage (GetLastError(), szSrcPath);
+                /* print out the error message, unless copy() has told the user why already */
+                if (!s_bCopyErrorReported)
+                {
+                    ConOutResPrintf(STRING_COPY_ERROR3);
+                    ConOutFormatMessage (GetLastError(), szSrcPath);
+                }
                 nErrorLevel = 1;
+
+                /* A locked byte range stops a joined copy: the rest is not done and nothing is copied. A part held
+                   open exclusively by another process only fails itself, the next part is copied (Windows 10) */
+                if (bAppend && s_bCopyStopJoin)
+                {
+                    bCopyFailed = TRUE;
+                    FindClose(hFile);
+                    goto CopyDone;
+                }
             }
 
         /* Loop through all wildcard files */
@@ -971,8 +1042,9 @@ INT cmd_copy(LPTSTR param)
     /* Loop through all files in src string with a + */
     } while (!bDone);
 
-    /* print out the number of files copied */
-    ConOutResPrintf(STRING_COPY_FILE, bAppend ? 1 : nFiles);
+CopyDone:
+    /* print out the number of files copied (a joined copy that failed copied none) */
+    ConOutResPrintf(STRING_COPY_FILE, bAppend ? (bCopyFailed ? 0 : 1) : nFiles);
 
     if (arg != NULL)
         freep(arg);

@@ -204,6 +204,34 @@ START_TEST(typefail)
     ok(dwExit == 0 && cbOut == FILE_BYTES && pErr[0] == 0, "unlocked again: exit %lu, %lu bytes, StdErr '%s'\n", dwExit, cbOut, pErr);
     CloseHandle(hBig);
 
+    /* A missing file: the system text alone for one file specification (the name is not repeated); with several
+       specifications a second line names the one that failed. ERRORLEVEL 1 (measured on Windows 10). */
+    {
+        CHAR szNf[512];
+        WCHAR szNoSuch[MAX_PATH];
+
+        cch = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM, NULL, ERROR_FILE_NOT_FOUND,
+                             MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), szNf, sizeof(szNf), NULL);
+        while (cch && (szNf[cch - 1] == '\r' || szNf[cch - 1] == '\n' || szNf[cch - 1] == ' '))
+            szNf[--cch] = 0;
+        StringCchPrintfW(szNoSuch, _countof(szNoSuch), L"%snosuchfile.txt", szTmp);
+
+        StringCchPrintfW(szArg, _countof(szArg), L"\"%s\"", szNoSuch);
+        dwExit = RunType(szArg, szTmp, pOut, 65536, &cbOut, pErr, 65536);
+        ok(dwExit == 1, "missing: exit code %lu\n", dwExit);
+        ok(strstr(pErr, szNf) != NULL, "missing: StdErr does not contain '%s': '%s'\n", szNf, pErr);
+        ok(strstr(pErr, " - ") == NULL && strstr(pErr, "Error occurred while processing") == NULL,
+           "missing: more than the system text on StdErr: '%s'\n", pErr);
+
+        StringCchPrintfW(szArg, _countof(szArg), L"\"%s\" \"%s\"", szNoSuch, szGood);
+        dwExit = RunType(szArg, szTmp, pOut, 65536, &cbOut, pErr, 65536);
+        ok(dwExit == 1, "missing and good: exit code %lu\n", dwExit);
+        ok(strstr(pErr, szNf) != NULL, "missing and good: StdErr does not contain '%s': '%s'\n", szNf, pErr);
+        ok(strstr(pErr, "Error occurred while processing: ") != NULL,
+           "missing and good: no 'Error occurred while processing' line: '%s'\n", pErr);
+        ok(strstr(pOut, "good 000009 abcdefghijklmnop") != NULL, "missing and good: the good file is missing on StdOut\n");
+    }
+
 Cleanup:
     DeleteFileW(szBig);
     DeleteFileW(szGood);
