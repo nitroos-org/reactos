@@ -13,6 +13,7 @@ list(APPEND SOURCE
     ../include/msgtrace.c
     CallbackLifetimes.c
     CallNextHookCallWnd.c
+    CallbackResult.c
     CaretShowAtOnce.c
     LifetimeHeldBlocks.c
     LifetimeStressCrashes.c

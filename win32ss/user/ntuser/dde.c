@@ -92,7 +92,25 @@ IntDDEPostCallback(
       return 0;
    }
 
-   RtlCopyMemory(Common, ResultPointer, ArgumentLength);
+   /* The result is a block of user memory the callback returns (user32 gives back its arguments) */
+   _SEH2_TRY
+   {
+      if (ResultLength < ArgumentLength)
+         ExRaiseStatus(STATUS_INFO_LENGTH_MISMATCH);
+      ProbeForRead(ResultPointer, ArgumentLength, 1);
+      RtlCopyMemory(Common, ResultPointer, ArgumentLength);
+   }
+   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   {
+      Status = _SEH2_GetExceptionCode();
+   }
+   _SEH2_END;
+   if (!NT_SUCCESS(Status) || Common->size < 0)
+   {
+      ERR("DDE Post callback result refused (0x%lx)\n", Status);
+      IntCbFreeMemory(Argument);
+      return 0;
+   }
 
    size    = Common->size;
    *lParam = Common->lParam;
@@ -155,7 +173,25 @@ IntDDEGetCallback(
       return FALSE;
    }
 
-   RtlMoveMemory(Common, ResultPointer, ArgumentLength);
+   /* The result is a block of user memory the callback returns (user32 gives back its arguments) */
+   _SEH2_TRY
+   {
+      if (ResultLength < ArgumentLength)
+         ExRaiseStatus(STATUS_INFO_LENGTH_MISMATCH);
+      ProbeForRead(ResultPointer, ArgumentLength, 1);
+      RtlMoveMemory(Common, ResultPointer, ArgumentLength);
+   }
+   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   {
+      Status = _SEH2_GetExceptionCode();
+   }
+   _SEH2_END;
+   if (!NT_SUCCESS(Status))
+   {
+      ERR("DDE Get callback result refused (0x%lx)\n", Status);
+      IntCbFreeMemory(Argument);
+      return FALSE;
+   }
 
    pMsg->lParam = Common->lParam;
 
@@ -248,8 +284,20 @@ IntDdePostMessageHook(
              ERR("Failed to allocate %i bytes.\n", size);
              return FALSE;
          }
-         // No SEH? Yes, the user memory is freed after the Acknowledgment or at Termination.
-         RtlCopyMemory(Buffer, userBuf, size);
+         /* The block is the sender's user memory (freed after the acknowledgment or at termination): an address of
+            user mode, read under an exception frame */
+         _SEH2_TRY
+         {
+            ProbeForRead(userBuf, size, 1);
+            RtlCopyMemory(Buffer, userBuf, size);
+         }
+         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+         {
+            ERR("DDE Post: the data block cannot be read\n");
+            ExFreePoolWithTag(Buffer, USERTAG_DDE);
+            _SEH2_YIELD(return FALSE);
+         }
+         _SEH2_END;
       }
 
       TRACE("DDE Post size %d 0x%x\n",size, Msg);
