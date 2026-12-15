@@ -499,7 +499,12 @@ static VOID PackCwp(const CWPSTRUCT *Native, const VOID *Input, CWP32 *Guest, PV
 {
     Guest->lParam = Native->lParam; Guest->wParam = Native->wParam;
     Guest->message = Native->message; Guest->hwnd = HandleToUlong(Native->hwnd);
-    if (GuestPayload)
+    /* win32k's block (-2): the address below 2 GB stays; a WM_COPYDATA record is rebuilt in it */
+    if (GuestPayload == -2)
+    {
+        if (Native->message == WM_COPYDATA) Guest->lParam = CopyDataInBlock((ULONG_PTR)Native->lParam);
+    }
+    else if (GuestPayload)
     {
         if (Native->message == WM_CREATE || Native->message == WM_NCCREATE)
         {
@@ -691,6 +696,24 @@ static NTSTATUS Callback(ULONG Id, PVOID Buffer, ULONG Length)
             }
             if (Native->HookId == WH_CALLWNDPROC) Base = sizeof(CWP_Struct);
             else Base = sizeof(CWPR_Struct);
+            if (Native->lParamSize == (UINT)-2)
+            {
+                /* win32k's block for a message buffer over 16 KB, as for the window procedure (lParamBufferSize -2):
+                 * only a buffer of the same layout for a 32-bit hook, or WM_COPYDATA */
+                const CWPSTRUCT *Cwp = Native->HookId == WH_CALLWNDPROC ? &((const CWP_Struct *)Native)->cwps :
+                                       (const CWPSTRUCT *)&((const CWPR_Struct *)Native)->cwprs.lParam;
+                Payload = -2;
+                if (Length != Base || !Cwp->lParam || (ULONG_PTR)Cwp->lParam > MAXLONG ||
+                    (Cwp->message != WM_COPYDATA &&
+                     PayloadSize(Cwp->message, Cwp->wParam, CB_LARGE_PROBE) != CB_LARGE_PROBE))
+                {
+                    ReportMessage(Cwp->message, Native->lParamSize);
+                    break;
+                }
+                GuestLength = Native->HookId == WH_CALLWNDPROC ? sizeof(CWPCALL32) : sizeof(CWPRCALL32);
+                Status = STATUS_SUCCESS;
+                break;
+            }
             if (Length < Base || Native->lParamSize != Length - Base) break;
             Payload = HookPayloadSize(Native);
             if (Payload < 0) break;

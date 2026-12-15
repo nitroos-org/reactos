@@ -154,6 +154,7 @@ list(APPEND SOURCE
     MessageBufferCopy.c
     MessageLargeBlock.c
     MessageLargeCopyData.c
+    MessageLargeHooked.c
     MessageMarshal.c
     MessageMarshalRecords.c
     MessageStateAnalyzer.c
