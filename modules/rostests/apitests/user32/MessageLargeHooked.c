@@ -221,30 +221,24 @@ static void Rows(HWND Window, const char *Who, BOOL Hooked)
         trace("%s: WM_SETTEXT %lu: ret %d result %lu textlen %ld\n", How, (ULONG)n, Ret, (ULONG)Result, Len);
         Check(Window, How, "WM_SETTEXT", n, Sum, Hooked);
         /* Windows 10 (measured): the procedure and the hooks get all 1000000 characters, but the default procedure
-           does not store a text that long; WM_SETTEXT gives FALSE and the window text stays empty */
-        Stored = (n < 1000000);
-        /* the default window procedure does not store a text over 32767 characters yet, and gives TRUE for every
-           text */
-        todo_ros_if(n >= 1000000)
-            ok(Ret && Result == (DWORD_PTR)Stored, "%s: WM_SETTEXT %lu: ret %d result %lu\n", How, (ULONG)n, Ret,
-               (ULONG)Result);
-        todo_ros_if(n > 32767)
-            ok(Len == (Stored ? (LONG)n : 0), "%s: WM_SETTEXT %lu: the window text has %ld characters\n", How,
-               (ULONG)n, Len);
+           does not store a text over 65535 characters (TextLimit); WM_SETTEXT gives FALSE and the window text is
+           left empty */
+        Stored = (n <= 65535);
+        ok(Ret && Result == (DWORD_PTR)Stored, "%s: WM_SETTEXT %lu: ret %d result %lu\n", How, (ULONG)n, Ret,
+           (ULONG)Result);
+        ok(Len == (Stored ? (LONG)n : 0), "%s: WM_SETTEXT %lu: the window text has %ld characters\n", How, (ULONG)n,
+           Len);
 
         /* WM_GETTEXT */
         memset(Back, 0xcc, (n + 1) * sizeof(WCHAR));
         Result = 0;
         Ret = SendMessageTimeoutW(Window, WM_GETTEXT, n + 1, (LPARAM)Back, SMTO_NORMAL, 20000, &Result) != 0;
-        todo_ros_if(n > 32767)
-        {
-            if (Stored)
-                ok(Ret && Result == n && !Back[n] && SumW(Back, n) == Sum, "%s: WM_GETTEXT %lu: ret %d result %lu\n",
-                   How, (ULONG)n, Ret, (ULONG)Result);
-            else
-                ok(Ret && Result == 0 && !Back[0], "%s: WM_GETTEXT %lu: ret %d result %lu\n", How, (ULONG)n, Ret,
-                   (ULONG)Result);
-        }
+        if (Stored)
+            ok(Ret && Result == n && !Back[n] && SumW(Back, n) == Sum, "%s: WM_GETTEXT %lu: ret %d result %lu\n", How,
+               (ULONG)n, Ret, (ULONG)Result);
+        else
+            ok(Ret && Result == 0 && !Back[0], "%s: WM_GETTEXT %lu: ret %d result %lu\n", How, (ULONG)n, Ret,
+               (ULONG)Result);
 
         /* WM_COPYDATA (n bytes): the receiver reads the data behind its own record */
         Cds.dwData = 0x1234;
@@ -259,6 +253,70 @@ static void Rows(HWND Window, const char *Who, BOOL Hooked)
 Done:
     if (Text) HeapFree(GetProcessHeap(), 0, Text);
     if (Back) HeapFree(GetProcessHeap(), 0, Back);
+}
+
+/* The longest text the default window procedure stores: 65535 characters (Windows 10, measured), wide and ANSI,
+   called directly and sent to the window of the other thread; a longer one is refused (FALSE, the last error
+   unchanged) and the window is left without a text */
+static void TextLimit(HWND Other)
+{
+    static const SIZE_T Sizes[] = { 65535, 65536 };
+    SIZE_T Max = 65536, k, i;
+    PWSTR Text = HeapAlloc(GetProcessHeap(), 0, (Max + 1) * sizeof(WCHAR));
+    PSTR TextA = HeapAlloc(GetProcessHeap(), 0, Max + 1);
+    HWND Window = CreateWindowExW(0, L"static", L"", WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+    DWORD_PTR SendResult;
+    LRESULT Result;
+    BOOL Ret;
+
+    ok(Window != NULL, "the window was not created\n");
+    if (!Text || !TextA || !Window)
+    {
+        skip("no memory or window\n");
+        goto Done;
+    }
+    for (k = 0; k < ARRAYSIZE(Sizes); k++)
+    {
+        SIZE_T n = Sizes[k];
+        BOOL Stored = (n <= 65535);
+
+        for (i = 0; i < n; i++)
+        {
+            Text[i] = L'a' + (WCHAR)(i % 26);
+            TextA[i] = 'a' + (CHAR)(i % 26);
+        }
+        Text[n] = 0;
+        TextA[n] = 0;
+
+        /* a text before, so that a refusal shows as an empty window text */
+        SetWindowTextW(Window, L"before");
+        SetLastError(0xdeadbeef);
+        Result = DefWindowProcW(Window, WM_SETTEXT, 0, (LPARAM)Text);
+        ok(Result == Stored && GetLastError() == 0xdeadbeef, "DefWindowProcW WM_SETTEXT %lu: result %ld error %lu\n",
+           (ULONG)n, (LONG)Result, GetLastError());
+        ok(GetWindowTextLengthW(Window) == (Stored ? (int)n : 0), "DefWindowProcW WM_SETTEXT %lu: textlen %d\n",
+           (ULONG)n, GetWindowTextLengthW(Window));
+
+        SetWindowTextW(Window, L"before");
+        SetLastError(0xdeadbeef);
+        Result = DefWindowProcA(Window, WM_SETTEXT, 0, (LPARAM)TextA);
+        ok(Result == Stored && GetLastError() == 0xdeadbeef, "DefWindowProcA WM_SETTEXT %lu: result %ld error %lu\n",
+           (ULONG)n, (LONG)Result, GetLastError());
+        ok(GetWindowTextLengthA(Window) == (Stored ? (int)n : 0), "DefWindowProcA WM_SETTEXT %lu: textlen %d\n",
+           (ULONG)n, GetWindowTextLengthA(Window));
+
+        SendMessageW(Other, WM_SETTEXT, 0, (LPARAM)L"before");
+        SendResult = 0;
+        Ret = SendMessageTimeoutW(Other, WM_SETTEXT, 0, (LPARAM)Text, SMTO_NORMAL, 20000, &SendResult) != 0;
+        ok(Ret && SendResult == (DWORD_PTR)Stored, "other thread WM_SETTEXT %lu: ret %d result %lu\n", (ULONG)n, Ret,
+           (ULONG)SendResult);
+        ok(GetWindowTextLengthW(Other) == (Stored ? (int)n : 0), "other thread WM_SETTEXT %lu: textlen %d\n",
+           (ULONG)n, GetWindowTextLengthW(Other));
+    }
+Done:
+    if (Window) DestroyWindow(Window);
+    if (Text) HeapFree(GetProcessHeap(), 0, Text);
+    if (TextA) HeapFree(GetProcessHeap(), 0, TextA);
 }
 
 static void AllRows(HWND Window, const char *Who)
@@ -347,6 +405,7 @@ START_TEST(MessageLargeHooked)
     if (Window)
     {
         AllRows(Window, "other thread");
+        TextLimit(Window);
         PostMessageW(Window, WM_QUIT, 0, 0);
     }
     ok(WaitForSingleObject(Thread, 20000) == WAIT_OBJECT_0, "the other thread did not end\n");
