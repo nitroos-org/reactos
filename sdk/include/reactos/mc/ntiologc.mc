@@ -396,3 +396,11 @@ SymbolicName=NITRO_WARN_STUB_CALLED
 Language=English
 The routine %1 is exported by the system but not implemented; it was called by %2 (the call fails or does nothing). The complete list is under HKLM\SYSTEM\CurrentControlSet\Control\NitroOS\StubHits.
 .
+
+MessageId=0x7004
+Severity=Error
+Facility=IO
+SymbolicName=NITRO_ERR_VOLUME_NO_JOURNAL
+Language=English
+An NTFS volume is in use without the journal that protects its metadata against a power loss: its log file ($LogFile) is smaller than 1 MB or not laid out in whole 4 KB pages. Metadata is written in place, and a power loss while it is written can leave the volume in need of a check. The size of the log file in bytes is in the data.
+.

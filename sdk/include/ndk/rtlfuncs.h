@@ -3102,7 +3102,7 @@ RtlGetFullPathName_UEx(
     _In_ ULONG BufferLength,
     _Out_ PWSTR Buffer,
     _Out_opt_ PWSTR *FilePart,
-    _Out_opt_ RTL_PATH_TYPE *InputPathType
+    _Out_opt_ ULONG *BytesRequired
     );
 #endif
 

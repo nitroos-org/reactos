@@ -6,6 +6,7 @@ extern void func_CloseThemeData(void);
 extern void func_DrawThemeParentBackground(void);
 extern void func_DrawThemeParentBackgroundEx(void);
 extern void func_GetThemeParseErrorInfo(void);
+extern void func_OpenThemeDataEx(void);
 extern void func_Ordinals(void);
 extern void func_PanningFeedback(void);
 extern void func_SetThemeAppProperties(void);
@@ -19,6 +20,7 @@ const struct test winetest_testlist[] =
     { "DrawThemeParentBackground", func_DrawThemeParentBackground },
     { "DrawThemeParentBackgroundEx", func_DrawThemeParentBackgroundEx },
     { "GetThemeParseErrorInfo", func_GetThemeParseErrorInfo },
+    { "OpenThemeDataEx", func_OpenThemeDataEx },
     { "Ordinals", func_Ordinals },
     { "PanningFeedback", func_PanningFeedback },
     { "SetWindowTheme", func_SetWindowTheme },

@@ -17,6 +17,7 @@ typedef struct _USER_MESSAGE
   DWORD dwQEvent;
   PTHREADINFO pti;
   BOOLEAN Counted;  // counted in pti->cPostedMessages
+  BOOLEAN CountedEvent;  // an out-of-context win event, counted in pti->cPostedEvents
 } USER_MESSAGE, *PUSER_MESSAGE;
 
 /* Messages that can wait in the posted queue of one thread (Windows: USERPostMessageLimit, default 10000) */

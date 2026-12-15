@@ -11,6 +11,7 @@ list(APPEND SOURCE
     ftype.c
     mklink.c
     mkdir.c
+    modecon.c
     dirdenied.c
     dirstreams.c
     dirreparse.c
@@ -31,6 +32,8 @@ list(APPEND SOURCE
     dirgroups.c
     dirwide.c
     copyprompt.c
+    pathquote.c
+    callprog.c
     typeperf.c
     testlist.c)
 

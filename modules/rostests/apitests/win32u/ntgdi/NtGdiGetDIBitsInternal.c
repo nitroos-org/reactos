@@ -134,6 +134,26 @@ START_TEST(NtGdiGetDIBitsInternal)
     ok_long(GetLastError(), ERROR_SUCCESS);
 
 
+    /* An information DC reads a bitmap like a display DC (Windows 10): header query returns 1, data returns the lines */
+    {
+        HDC hdcIC = CreateICW(L"DISPLAY", NULL, NULL, NULL);
+        static DWORD adwOut[16 * 16];
+
+        ok(hdcIC != NULL, "hdcIC was NULL.\n");
+        ZeroMemory(&bmp, sizeof(bmp));
+        bmp.bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        ok_int(NtGdiGetDIBitsInternal(hdcIC, hBitmap, 0, 16, NULL, &bmp.bi, DIB_RGB_COLORS, 0,
+                                      sizeof(bmp)), 1);
+        ok_long(bmp.bi.bmiHeader.biWidth, 16);
+        ok_long(bmp.bi.bmiHeader.biHeight, 16);
+        bmp.bi.bmiHeader.biBitCount = 32;
+        bmp.bi.bmiHeader.biCompression = BI_RGB;
+        bmp.bi.bmiHeader.biPlanes = 1;
+        ok_int(NtGdiGetDIBitsInternal(hdcIC, hBitmap, 0, 16, (LPBYTE)adwOut, &bmp.bi, DIB_RGB_COLORS,
+                                      sizeof(adwOut), sizeof(bmp)), 16);
+        DeleteDC(hdcIC);
+    }
+
     ReleaseDC(NULL, hDCScreen);
     DeleteObject(hBitmap);
 

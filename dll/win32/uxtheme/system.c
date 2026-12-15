@@ -804,6 +804,13 @@ OpenThemeDataInternal(PTHEME_FILE ThemeFile, HWND hwnd, LPCWSTR pszClassList, DW
         return NULL;
     }
 
+    /* A window handle that is not a window fails with ERROR_INVALID_HANDLE (measured on Windows 10) */
+    if (hwnd && !IsWindow(hwnd))
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return NULL;
+    }
+
     if ((flags & OTD_NONCLIENT) && !(dwThemeAppProperties & STAP_ALLOW_NONCLIENT))
     {
         SetLastError(E_PROP_ID_UNSUPPORTED);
@@ -818,6 +825,13 @@ OpenThemeDataInternal(PTHEME_FILE ThemeFile, HWND hwnd, LPCWSTR pszClassList, DW
 
     if (ThemeFile)
     {
+        /* With a visual style active an empty class list is an invalid argument (measured on Windows 10) */
+        if (!*pszClassList)
+        {
+            SetLastError(E_INVALIDARG);
+            return NULL;
+        }
+
         pszAppName = UXTHEME_GetWindowProperty(hwnd, atSubAppName, szAppBuff, sizeof(szAppBuff)/sizeof(szAppBuff[0]));
         /* If SetWindowTheme was used on the window, that overrides the class list passed to this function */
         pszUseClassList = UXTHEME_GetWindowProperty(hwnd, atSubIdList, szClassBuff, sizeof(szClassBuff)/sizeof(szClassBuff[0]));

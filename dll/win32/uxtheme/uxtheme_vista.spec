@@ -58,7 +58,7 @@
 114 stdcall EnableThemeDialogTexture(ptr long)
 129 stdcall EnableTheming(long)
 60 stub -noname CreateThemeDataFromObjects
-61 stdcall -noname OpenThemeDataEx(ptr wstr long)
+61 stdcall OpenThemeDataEx(ptr wstr long)
 62 stub -noname ServerClearStockObjects
 63 stub -noname MarkSelection
 309 stub ProcessLoadTheme_RunDLLW

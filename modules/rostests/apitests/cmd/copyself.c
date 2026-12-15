@@ -56,6 +56,12 @@ static const struct
     { "copy dir1\\x.txt+dir1\\fred dir1", 1, "dir1\\x.txt\r\n" NONE, SHARING, "dir1\\x.txt", "xx\r\n", "dir1\\fred", "yyyy\r\n" },
     { "copy dir1\\*+file1 dir1", 1, "dir1\\fred\r\n" NONE, SHARING, "dir1\\fred", "yyyy\r\n", "file1", "11111\r\n" },
     { "copy fred+file1 %W", 1, "fred\r\n" NONE, SHARING, "fred", "ddddd\r\n", "file1", "11111\r\n" },
+    /* A file that is there is written in place, not taken away and made new: the other name of a hard link sees the
+       new data (measured on Windows 10), for a plain copy, an ASCII one and a joined one */
+    { "mklink /h hl fred >nul & copy /y file1 fred", 0, COPIED, "", "fred", "11111\r\n", "hl", "11111\r\n" },
+    { "mklink /h hl fred >nul & copy /b /y file1 fred", 0, COPIED, "", "fred", "11111\r\n", "hl", "11111\r\n" },
+    { "mklink /h hl fred >nul & copy /a /y file1 fred", 0, COPIED, "", "fred", "11111\r\n" Z, "hl", "11111\r\n" Z },
+    { "mklink /h hl fred >nul & copy /y file1+file2 fred", 0, "file1\r\nfile2\r\n" COPIED, "", "fred", "11111\r\n22222222\r\n" Z, "hl", "11111\r\n22222222\r\n" Z },
     /* a destination directory that is not there */
     { "copy fred+file* nodir\\", 1, "fred\r\n" NONE, PATH, "fred", "ddddd\r\n", "file1", "11111\r\n" },
     { "copy fred+file1 nodir\\x.txt", 1, "fred\r\n" NONE, PATH, "fred", "ddddd\r\n", "file1", "11111\r\n" },

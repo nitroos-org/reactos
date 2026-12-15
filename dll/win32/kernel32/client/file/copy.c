@@ -439,11 +439,27 @@ BasepCopyFileExW(IN LPCWSTR lpExistingFileName,
      */
     FileHandleDest = CreateFileW(lpNewFileName,
                                  GENERIC_WRITE | FILE_READ_ATTRIBUTES,
-                                 FILE_SHARE_WRITE,
+                                 0,
                                  NULL,
                                  (dwCopyFlags & COPY_FILE_FAIL_IF_EXISTS) ? CREATE_NEW : OPEN_ALWAYS,
                                  FileBasic.FileAttributes & ~FILE_ATTRIBUTE_READONLY,
                                  NULL);
+    if (INVALID_HANDLE_VALUE == FileHandleDest && GetLastError() == ERROR_SHARING_VIOLATION)
+    {
+        /*
+         * Measured on Windows 10: nobody else may read or write the target while it is copied, unless another
+         * handle that reads or writes it is already there and shares write access with it; then the copy goes on
+         * and shares read and write access in turn. A handle that asks for no more than the attributes never
+         * counts.
+         */
+        FileHandleDest = CreateFileW(lpNewFileName,
+                                     GENERIC_WRITE | FILE_READ_ATTRIBUTES,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                     NULL,
+                                     (dwCopyFlags & COPY_FILE_FAIL_IF_EXISTS) ? CREATE_NEW : OPEN_ALWAYS,
+                                     FileBasic.FileAttributes & ~FILE_ATTRIBUTE_READONLY,
+                                     NULL);
+    }
     if (INVALID_HANDLE_VALUE == FileHandleDest)
     {
         WARN("Error %lu during opening of dest file\n", GetLastError());
@@ -472,6 +488,33 @@ BasepCopyFileExW(IN LPCWSTR lpExistingFileName,
         {
             SetLastError(ERROR_ACCESS_DENIED);
             goto CloseDest;
+        }
+
+        /*
+         * The new data has to fit before the old data is cut (measured on Windows 10: a copy or a move over a file
+         * on a volume that is too full fails with "not enough space" and the file is as it was; the space of the old
+         * data counts). A target that has to grow is asked for the size of the source first, which the file system
+         * grants or refuses without touching what is in the file. Only a refusal for lack of space ends the copy; a
+         * file system that does not take the request goes on as before. The named streams are not counted.
+         */
+        {
+            FILE_STANDARD_INFORMATION DestStandard;
+
+            errCode = NtQueryInformationFile(FileHandleDest, &IoStatusBlock, &DestStandard, sizeof(DestStandard),
+                                             FileStandardInformation);
+            if (NT_SUCCESS(errCode) && FileStandard.EndOfFile.QuadPart > DestStandard.EndOfFile.QuadPart)
+            {
+                FILE_ALLOCATION_INFORMATION Reserve;
+
+                Reserve.AllocationSize = FileStandard.EndOfFile;
+                errCode = NtSetInformationFile(FileHandleDest, &IoStatusBlock, &Reserve, sizeof(Reserve),
+                                               FileAllocationInformation);
+                if (errCode == STATUS_DISK_FULL)
+                {
+                    BaseSetLastNTError(errCode);
+                    goto CloseDest;
+                }
+            }
         }
 
         DestTouched = TRUE;

@@ -684,7 +684,9 @@ NtGdiSetDIBitsToDeviceInternal(
 
     if (pDC->dctype == DCTYPE_INFO)
     {
-        ret = 0;
+        /* An information DC takes the call and draws nothing: the line count is the result, as for a memory DC
+           (Windows 10) */
+        ret = ScanLines;
         goto Exit;
     }
 
@@ -899,7 +901,7 @@ GreGetDIBitsInternal(
     if (pDC == NULL)
     {
         /* Windows 10 answers the question "what is this bitmap" (no bits, bit count 0 in a full header) without a DC;
-           everything that reads pixels or colours needs one */
+           everything that reads pixels or colours needs one. An information DC reads a bitmap like any other DC. */
         if ((Bits != NULL) ||
             (Info->bmiHeader.biSize < sizeof(BITMAPINFOHEADER)) ||
             (Info->bmiHeader.biBitCount != 0))
@@ -907,11 +909,6 @@ GreGetDIBitsInternal(
             ScanLines = 0;
             goto done;
         }
-    }
-    else if (pDC->dctype == DCTYPE_INFO)
-    {
-        ScanLines = 0;
-        goto done;
     }
 
     /* Get a pointer to the source bitmap object */
@@ -1556,13 +1553,14 @@ NtGdiStretchDIBitsInternal(
         return 0;
     }
 
-    /* Check for info / mem DC without surface */
+    /* An information DC takes the call and draws nothing; the result is the same line count as for a drawing DC
+       (Windows 10: cySrc lines, as for a memory DC) */
     if (!pdc->dclevel.pSurface)
     {
+        LinesCopied = (dwRop == SRCCOPY) ? abs(pbmiSafe->bmiHeader.biHeight) : pbmiSafe->bmiHeader.biHeight;
         DC_UnlockDc(pdc);
         ExFreePoolWithTag(pbmiSafe, 'imBG');
-        // CHECKME
-        return TRUE;
+        return LinesCopied;
     }
 
     /* Transform dest size */

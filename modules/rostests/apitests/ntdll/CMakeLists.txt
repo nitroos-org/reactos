@@ -230,6 +230,7 @@ list(APPEND SOURCE
     RtlGenerate8dot3Name.c
     RtlGenericTable.c
     RtlGetFullPathName_U.c
+    RtlGetFullPathName_UEx.c
     RtlGetFullPathName_Ustr.c
     RtlGetFullPathName_UstrEx.c
     RtlGetLengthWithoutLastFullDosOrNtPathElement.c

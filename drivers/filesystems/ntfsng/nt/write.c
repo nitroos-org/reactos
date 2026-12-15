@@ -355,7 +355,10 @@ VOID NTAPI NgReleaseFromReadAhead(PVOID Context)
     ExReleaseResourceLite(Fcb->Header.Resource);
 }
 
-/* Under CoreLock, after a change: once the system is shutting down, nothing stays unsynced. */
+/*
+ * Under CoreLock, after a change: once the system is shutting down, nothing stays unsynced until the shutdown's last sync
+ * (NgShutdown); after that one the sync fails (ngc_freeze) and the change stays in memory.
+ */
 VOID NgAfterChange(PNG_VCB Vcb)
 {
     if (Vcb->WriteThrough)
@@ -1985,8 +1988,13 @@ NTSTATUS NgFlushBuffers(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
 /*
  * ReactOS sends IRP_MJ_SHUTDOWN to file system control devices in IoShutdownSystem(1), after
- * the registry and Cc have flushed.  The lazy writer may still run afterwards, so every later
- * change is synced immediately (WriteThrough) and the volume ends clean.
+ * the registry and Cc have flushed.  The volume ends clean with this sync, and it is the last one:
+ * the core writes and commits nothing after it (ngc_freeze).  Programs can still run until the
+ * power goes off (the power button shuts the system down without ending them), and a commit of
+ * theirs that the power cut short would leave a transaction for the journal's replay, which a
+ * reader that does not replay it (another system on the same disk) never sees.  Their later
+ * changes stay in memory; a flush of them fails.  The freeze follows only the request to the control
+ * device: the same handler serves volume devices, where a driver's shutdown request is no last sync.
  */
 NTSTATUS NgShutdown(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
@@ -1995,7 +2003,6 @@ NTSTATUS NgShutdown(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     ULONG Count = 0, Cap = RTL_NUMBER_OF(Local), Live = 0, Skipped = 0, i;
     unsigned long Writes, Syncs, Skips, Dirties;
     unsigned long long Bytes;
-    UNREFERENCED_PARAMETER(DeviceObject);
     UNREFERENCED_PARAMETER(Irp);
 
     /* Each volume in the snapshot is pinned, so the pointers stay valid outside the list lock; a
@@ -2052,6 +2059,10 @@ NTSTATUS NgShutdown(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         /* Paging writes in their unlocked transfer reach the device before the sync's flush. */
         NgDrainDataIoCallback(Vcb);
         ngc_sync(Vcb->Core);
+        /* Only the system's shutdown (the request to the control device) is the last sync.  A shutdown
+         * request that a driver sends to a volume device can come at any time; it syncs and nothing more. */
+        if (DeviceObject == NgGlobal.ControlDevice)
+            ngc_freeze(Vcb->Core);
         ngc_volinfo(Vcb->Core, &Vcb->Info);
         ngc_jnl_report(Vcb->Core);
         NgReleaseCore(Vcb);

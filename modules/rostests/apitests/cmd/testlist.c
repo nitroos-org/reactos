@@ -12,6 +12,7 @@ extern void func_fc(void);
 extern void func_helpexit(void);
 extern void func_mklink(void);
 extern void func_mkdir(void);
+extern void func_modecon(void);
 extern void func_dirdenied(void);
 extern void func_dirstreams(void);
 extern void func_dirreparse(void);
@@ -37,6 +38,8 @@ extern void func_copyself(void);
 extern void func_dirgroups(void);
 extern void func_dirwide(void);
 extern void func_copyprompt(void);
+extern void func_pathquote(void);
+extern void func_callprog(void);
 extern void func_typeperf(void);
 
 const struct test winetest_testlist[] =
@@ -52,6 +55,7 @@ const struct test winetest_testlist[] =
     { "helpexit", func_helpexit },
     { "mklink", func_mklink },
     { "mkdir", func_mkdir },
+    { "modecon", func_modecon },
     { "dirdenied", func_dirdenied },
     { "dirstreams", func_dirstreams },
     { "dirreparse", func_dirreparse },
@@ -77,6 +81,8 @@ const struct test winetest_testlist[] =
     { "dirgroups", func_dirgroups },
     { "dirwide", func_dirwide },
     { "copyprompt", func_copyprompt },
+    { "pathquote", func_pathquote },
+    { "callprog", func_callprog },
     { "typeperf", func_typeperf },
     { 0, 0 }
 };

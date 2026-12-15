@@ -186,6 +186,10 @@ ComputeLayout(IN ULONG ClusterSize)
             LogBytes = 2ULL * 1024 * 1024;
         if (LogBytes > (64ULL * 1024 * 1024))
             LogBytes = 64ULL * 1024 * 1024;
+        // Whole 4 KiB log pages whatever the cluster size: Windows' format
+        // makes it so at every size measured, and ntfsng's journal uses the
+        // log in 4 KiB pages.
+        LogBytes = CEIL_DIV(LogBytes, 4096ULL) * 4096ULL;
 
         LAYOUT.LogFileClusters = (ULONG)CEIL_DIV(LogBytes, (ULONGLONG)C);
     }

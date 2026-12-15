@@ -668,9 +668,16 @@ static int kshim_dev_rw_do(struct block_device *b, int write, u64 off, void *buf
 			int r = kshim_jnl_capture(b, off, buf, len);
 			if (r != -ENOMEM)
 				return r;
+			/* After the shutdown's last sync metadata never goes in place: the write fails instead. */
+			if (b->kshim_shutdown)
+				return -EIO;
 			r = kshim_jnl_degrade(b);
 			if (r)
 				return r == -ENOMEM ? -ENOMEM : -EIO;	/* -ENOMEM: a resize refused to go in place */
+		} else if (!b->kshim_direct && b->kshim_shutdown) {
+			/* A volume without the journal: its metadata stays as the shutdown's last sync left it too. */
+			kshim_counter_refused_writes++;
+			return -EROFS;
 		}
 		if (b->jnl)
 			kshim_jnl_patch(b, 1, off, buf, len);

@@ -63,7 +63,8 @@ IntCreateDICW(
     hdc = NtGdiOpenDCW((Default ? NULL : &Device),
                        (PDEVMODEW) lpInitData,
                        (lpwszOutput ? &Output : NULL),
-                       iType,             // DCW 0 and ICW 1.
+                       /* DCTYPE_DIRECT 0 for DCW, DCTYPE_INFO 2 for ICW (1 is a memory DC for win32k, Windows 10) */
+                       (iType == 1) ? 2 : iType,
                        Display,
                        hspool,
                        &UMdhpdev );

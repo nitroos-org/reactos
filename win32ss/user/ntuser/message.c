@@ -2533,6 +2533,9 @@ co_IntSendMessageWithCallBack(HWND hWnd,
     if(!(Message = AllocateUserMessage(FALSE)))
     {
         ERR("Failed to allocate message\n");
+        /* The packed copy of lParam goes with the message that could not be made */
+        if (lParamPacked != lParam)
+            ExFreePool((PVOID)lParamPacked);
         goto Cleanup; // Return FALSE
     }
 

@@ -297,6 +297,40 @@ START_TEST(movemsg)
            "%s: error stream has %lu bytes \"%.80s\", wanted \"%.80s\"\n", szCommandA, cbErr, pErr, s_Cases[i].pszWantErr);
     }
 
+    /* A volume that is mounted in a folder is the volume that it is, not the one around it: the move is decided by the
+       volume that the path of the target is on. The volume of the test mounted in a folder of itself is the same volume
+       (the question is asked and a "y" moves the file); a different volume (the target exists there) is refused without
+       a question, which needs a second volume: it is checked by the script run by hand. */
+    {
+        WCHAR szMnt[MAX_PATH], szVol[MAX_PATH], szVolName[MAX_PATH], szMntPath[MAX_PATH];
+        BOOL bMounted = FALSE;
+
+        StringCchPrintfW(szMnt, _countof(szMnt), L"%s\\mnt\\", szBase);
+        if (CreateDirectoryW(szMnt, NULL) &&
+            GetVolumePathNameW(szBase, szVol, _countof(szVol)) &&
+            GetVolumeNameForVolumeMountPointW(szVol, szVolName, _countof(szVolName)) &&
+            SetVolumeMountPointW(szMnt, szVolName))
+            bMounted = TRUE;
+        if (!bMounted)
+        {
+            skip("cannot mount a volume in a folder\n");
+        }
+        else
+        {
+            /* the work directory as seen through the mount point */
+            StringCchPrintfW(szMntPath, _countof(szMntPath), L"%s%s", szMnt, szWork + wcslen(szVol));
+            Prepare(szComSpec, szBase, szWork);
+            StringCchPrintfW(szCmd, _countof(szCmd), L"move /-y a.txt \"%s\\ex.txt\" < ..\\yes.txt > ..\\so.bin 2> ..\\se.bin", szMntPath);
+            dwExit = RunCmd(szComSpec, szWork, szCmd);
+            StringCchPrintfW(szFile, _countof(szFile), L"%s\\so.bin", szBase);
+            cbOut = ReadAll(szFile, pOut, 4096);
+            ok(dwExit == 0, "move through a mount point of the same volume: exit code %lu\n", dwExit);
+            ok(cbOut != (DWORD)-1 && strstr(pOut, "Overwrite ") != NULL && strstr(pOut, ONE) != NULL,
+               "move through a mount point of the same volume: output \"%.100s\"\n", pOut);
+            DeleteVolumeMountPointW(szMnt);
+        }
+    }
+
     /* The same under another cmd /c: nothing changes */
     Prepare(szComSpec, szBase, szWork);
     StringCchPrintfW(szCmd, _countof(szCmd), L"\"%s\" /d /c move nofile.txt n.txt > ..\\so.bin 2> ..\\se.bin", szComSpec);
@@ -312,7 +346,8 @@ START_TEST(movemsg)
     dwExit = RunCmd(szComSpec, szWork, szCmd);
     StringCchPrintfW(szFile, _countof(szFile), L"%s\\so.bin", szBase);
     cbOut = ReadAll(szFile, pOut, 4096);
-    ok(dwExit == 0, "move /?: exit code %lu\n", dwExit);
+    /* NAME /? of a built-in ends with exit code 1, as on Windows 10 */
+    ok(dwExit == 1, "move /?: exit code %lu\n", dwExit);
     ok(cbOut != (DWORD)-1 && cbOut && strstr(pOut, "/Y") != NULL && strstr(pOut, "/N") == NULL,
        "move /?: the text has %lu bytes and %s /N\n", cbOut, (cbOut != (DWORD)-1 && strstr(pOut, "/N")) ? "mentions" : "does not mention");
 

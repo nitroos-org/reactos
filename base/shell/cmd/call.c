@@ -57,9 +57,71 @@ INT cmd_call(LPTSTR param)
         return 1;
     }
 
-    /* Fail if no command or label has been provided */
+    /* Nothing to call is not an error (measured on Windows 10) */
     if (*param == _T('\0'))
-        return (nErrorLevel = 1);
+        return (nErrorLevel = 0);
+
+    /* A first token that is not a command is decided before anything is parsed (measured on Windows 10) */
+    {
+        PCTSTR p = param;
+
+        while (*p == _T(' ') || *p == _T('\t'))
+            ++p;
+
+        switch (*p)
+        {
+            case _T('('):
+            {
+                /* A block is never run by CALL: nothing is done when it is empty at the end of the line or closed
+                 * and has a command in it, it fails without a message when it is not closed, and an empty block
+                 * is a syntax error */
+                PCTSTR q;
+                INT nDepth = 1;
+                BOOL bQuote = FALSE, bHasCommand = FALSE;
+
+                ++p;
+                while (*p == _T(' ') || *p == _T('\t'))
+                    ++p;
+                if (!*p)
+                    return (nErrorLevel = 0);
+
+                for (q = p; *q; ++q)
+                {
+                    if (*q == _T('"'))
+                        bQuote = !bQuote;
+                    else if (!bQuote && *q == _T('('))
+                        ++nDepth;
+                    else if (!bQuote && *q == _T(')') && --nDepth == 0)
+                        break;
+                    else if (*q != _T(' ') && *q != _T('\t') && nDepth == 1)
+                        bHasCommand = TRUE;
+                }
+                if (!*q)
+                    return (nErrorLevel = 1);
+                if (!bHasCommand)
+                {
+                    ConErrResPrintf(STRING_ERROR_UNEXPECTED, _T(")"));
+                    return (nErrorLevel = 1);
+                }
+                return (nErrorLevel = 0);
+            }
+
+            case _T(')'):
+            case _T('<'):
+            case _T('>'):
+                /* Fails without a message */
+                return (nErrorLevel = 1);
+
+            case _T('&'):
+            case _T('|'):
+            {
+                TCHAR szOp[3] = { p[0], (p[1] == p[0]) ? p[0] : _T('\0'), _T('\0') };
+
+                ConErrResPrintf(STRING_ERROR_UNEXPECTED, szOp);
+                return (nErrorLevel = 1);
+            }
+        }
+    }
 
     /* Ignore parser comments (starting with a colon) */
     bOldIgnoreParserComments = bIgnoreParserComments;
@@ -208,7 +270,7 @@ INT cmd_call(LPTSTR param)
     }
     else
     {
-        nErrorLevel = DoCommand(first, param, NULL);
+        nErrorLevel = DoCallCommand(first, param);
     }
 
     FreeCommand(Cmd);

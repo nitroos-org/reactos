@@ -14,8 +14,6 @@
 
 #define MAX_WAIT_MS     60000
 
-extern volatile LONG g_appx_activity;      /* GetTickCount of the last call, for the idle timer */
-
 void * __RPC_USER MIDL_user_allocate(SIZE_T size)
 {
     return HeapAlloc(GetProcessHeap(), 0, size);
@@ -31,7 +29,6 @@ DWORD __stdcall AppxBegin(handle_t hBinding, APPXSVC_REQUEST *pRequest, GUID *pO
     struct appx_caller caller;
     DWORD error;
 
-    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
     *pExtended = 0;
     memset(pOperation, 0, sizeof(*pOperation));
     error = appx_caller_from_rpc(hBinding, &caller);
@@ -47,7 +44,6 @@ DWORD __stdcall AppxWait(handle_t hBinding, GUID *pOperation, DWORD dwTimeout, A
     struct appx_status status;
     DWORD error;
 
-    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
     memset(pStatus, 0, sizeof(*pStatus));
     error = appx_caller_from_rpc(hBinding, &caller);
     if (error) return error;
@@ -60,7 +56,6 @@ DWORD __stdcall AppxWait(handle_t hBinding, GUID *pOperation, DWORD dwTimeout, A
         pStatus->ErrorCode = status.error;
         pStatus->ExtendedCode = status.extended;
     }
-    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
     return error;
 }
 
@@ -69,7 +64,6 @@ DWORD __stdcall AppxCancel(handle_t hBinding, GUID *pOperation)
     struct appx_caller caller;
     DWORD error;
 
-    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
     error = appx_caller_from_rpc(hBinding, &caller);
     if (error) return error;
     error = appx_queue_cancel(&caller, pOperation);
@@ -104,7 +98,6 @@ DWORD __stdcall AppxKey(handle_t hBinding, DWORD dwIndex, APPXSVC_KEY *pKey)
     WCHAR *sid = NULL;
     DWORD error;
 
-    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
     memset(pKey, 0, sizeof(*pKey));
     if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
     if (dwIndex >= APPX_MAX_QUERY_INDEX) return ERROR_NO_MORE_ITEMS;       /* a client loop cannot make the service enumerate without end */
@@ -143,7 +136,6 @@ DWORD __stdcall AppxReport(handle_t hBinding, WCHAR *pwszFullName, DWORD dwOutco
     WCHAR *sid = NULL;
     DWORD error;
 
-    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
     if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
     if (!appx_valid_name(pwszFullName) || (dwOutcome != APPX_REPORT_REGISTERED && dwOutcome != APPX_REPORT_REMOVED)) return ERROR_INVALID_PARAMETER;
     error = appx_caller_from_rpc(hBinding, &caller);
@@ -187,7 +179,6 @@ DWORD __stdcall AppxFind(handle_t hBinding, DWORD dwKind, WCHAR *pwszValue, DWOR
     WCHAR *sid = NULL;
     DWORD error;
 
-    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
     memset(pPackage, 0, sizeof(*pPackage));
     if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
     if (dwIndex >= APPX_MAX_QUERY_INDEX) return ERROR_NO_MORE_ITEMS;
@@ -215,7 +206,6 @@ DWORD __stdcall AppxLogon(handle_t hBinding)
     WCHAR *sid = NULL;
     DWORD error;
 
-    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
     if (g_appx_read_only) return ERROR_PACKAGE_REPOSITORY_CORRUPTED;
     error = appx_caller_from_rpc(hBinding, &caller);
     if (error) return error;

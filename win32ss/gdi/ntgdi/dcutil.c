@@ -513,7 +513,7 @@ NtGdiGetDCDword(
             break;
 
         case GdiGetIsMemDc:
-            SafeResult = pdc->dctype;
+            SafeResult = (pdc->dctype == DCTYPE_MEMORY);
             break;
 
         case GdiGetMapMode:

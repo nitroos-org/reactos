@@ -1,7 +1,7 @@
 /*
  * PROJECT:     NitroOS app package deployment service
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     The service: start, stop, idle shutdown, recovery
+ * PURPOSE:     The service: start, stop, recovery
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * This step carries the frame of the service (caller identity, the queue, the store and its journal). An operation
@@ -17,7 +17,10 @@
 #include "stage.h"
 #include "appxdeploy.h"
 
-#define IDLE_LIMIT_MS       (5 * 60 * 1000)
+/* Once started (on demand: the first call, or a user's logon), the service runs until it is stopped: it does not stop when idle.
+ * Its local endpoint is a named pipe, and a pipe name belongs to whoever makes it first: while the service is stopped any user
+ * could make it and so keep the service from running (it does not run on a name it does not hold). Kept from the first start on,
+ * the name is not given up again while the system runs, unless an administrator stops the service. */
 #define IDLE_POLL_MS        30000
 
 static SERVICE_STATUS_HANDLE g_status_handle;
@@ -25,7 +28,7 @@ static SERVICE_STATUS g_status;
 static WCHAR g_service_name[] = L"AppXSvc";
 static HANDLE g_stop_event;
 BOOL g_appx_read_only;                  /* the store has a version this service does not know: queries only */
-volatile LONG g_appx_activity;
+static BOOL g_root_pending;             /* the package root could not be prepared at the start: read-only until it can */
 
 static void report(DWORD state, DWORD exit_code, DWORD checkpoint)
 {
@@ -126,6 +129,17 @@ static DWORD sweep_locked(void *unused)
     return appx_sweep(&g_appx_env, NULL, APPX_SWEEP_BATCH, g_stop_event, &removed);
 }
 
+/* the package root, again (the service no longer stops and starts again, so a root that could not be prepared at the start is
+ * tried again here); under the same lock */
+static DWORD prepare_locked(void *unused)
+{
+    if (!g_root_pending || !appx_service_env(&g_appx_env, g_root, _countof(g_root), g_staging, _countof(g_staging))) return ERROR_SUCCESS;
+    appx_recover(&g_appx_env);
+    g_root_pending = FALSE;
+    g_appx_read_only = FALSE;
+    return ERROR_SUCCESS;
+}
+
 static DWORD WINAPI idle_watch(PVOID unused)
 {
     DWORD last_sweep = 0;
@@ -133,18 +147,16 @@ static DWORD WINAPI idle_watch(PVOID unused)
 
     for (;;)
     {
-        if (WaitForSingleObject(g_stop_event, swept ? IDLE_POLL_MS : 2000) == WAIT_OBJECT_0) return 0;
+        /* 2 s only until the first sweep of a writable store; read-only (the root not prepared yet, or a store version this
+         * service does not know) waits IDLE_POLL_MS: the root is tried again every 30 s, and nothing else is done meanwhile */
+        if (WaitForSingleObject(g_stop_event, (swept || g_appx_read_only) ? IDLE_POLL_MS : 2000) == WAIT_OBJECT_0) return 0;
+        if (g_root_pending) appx_queue_exclusive(prepare_locked, NULL);
         /* once after the service runs (not before: removing packages must not hold up the start), then every APPX_SWEEP_PERIOD_MS */
         if (!g_appx_read_only && (!swept || GetTickCount() - last_sweep >= APPX_SWEEP_PERIOD_MS))
         {
             swept = TRUE;
             last_sweep = GetTickCount();
             appx_queue_exclusive(sweep_locked, NULL);
-        }
-        if (!appx_queue_pending() && GetTickCount() - (DWORD)g_appx_activity >= IDLE_LIMIT_MS)
-        {
-            SetEvent(g_stop_event);
-            return 0;
         }
     }
 }
@@ -180,7 +192,6 @@ static VOID WINAPI service_main(DWORD argc, WCHAR **argv)
     if (!g_status_handle) return;
     report(SERVICE_START_PENDING, NO_ERROR, 1);
     g_stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
-    InterlockedExchange(&g_appx_activity, (LONG)GetTickCount());
 
     error = appx_store_open(NULL);
     if (error == ERROR_PACKAGE_REPOSITORY_CORRUPTED)
@@ -191,7 +202,7 @@ static VOID WINAPI service_main(DWORD argc, WCHAR **argv)
     {
         /* the library's recovery: the journal's entries (an Add or Stage that did not end), the staging directory, retired directories */
         if (appx_service_env(&g_appx_env, g_root, _countof(g_root), g_staging, _countof(g_staging))) appx_recover(&g_appx_env);
-        else g_appx_read_only = TRUE;
+        else g_appx_read_only = g_root_pending = TRUE;
     }
 
     error = appx_queue_start(run_operation);
@@ -233,8 +244,10 @@ fail:
      * the queue makes them return at once, then the interface goes once they have */
     if (queue) appx_queue_quiesce();
     if (registered) RpcServerUnregisterIf(NULL, NULL, TRUE);
+    /* the idle thread ends before the queue's locks go: it may be inside appx_queue_exclusive (the root or the sweep), which
+     * returns once the operation that runs has ended; then it sees the stop event */
+    if (idle) { WaitForSingleObject(idle, INFINITE); CloseHandle(idle); }
     if (queue) appx_queue_stop();
-    if (idle) { WaitForSingleObject(idle, 5000); CloseHandle(idle); }
     CloseHandle(g_stop_event);
     if (port_sd) LocalFree(port_sd);
     report(SERVICE_STOPPED, error, 0);

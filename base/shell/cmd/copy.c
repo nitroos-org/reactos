@@ -119,6 +119,9 @@ static BOOL s_bCopyErrorReported = FALSE;
  * joined copy (a source held open exclusively by another process) go on with the next part.
  */
 static BOOL s_bCopyStopJoin = FALSE;
+/* Set by copy() when a file that was there could not be replaced for lack of space: Windows 10 ends the whole copy
+   there (a failure to make a new file goes on with the next one) */
+static BOOL s_bCopyStopAll = FALSE;
 
 INT
 copy(TCHAR source[MAX_PATH],
@@ -275,16 +278,16 @@ copy(TCHAR source[MAX_PATH],
     {
         BOOL bCopied;
 
-        /* The source stays open until the copy is done: if the destination is the source under another name,
-           the delete fails and nothing is lost */
-        if (IsExistingFile (dest))
-        {
-            TRACE ("SetFileAttributes (%s, FILE_ATTRIBUTE_NORMAL);\n", debugstr_aw(dest));
-            SetFileAttributes (dest, FILE_ATTRIBUTE_NORMAL);
+        /* A file that is there stays until the new data is in place: CopyFileEx replaces it, and when the copy
+           fails for lack of space the file is as it was (measured on Windows 10). A destination that is the source
+           under another name is a sharing violation of CopyFileEx, and nothing is lost. */
+        BOOL bDestExisted = IsExistingFile (dest);
+        DWORD dwOldDestAttr = bDestExisted ? GetFileAttributes (dest) : 0;
 
-            TRACE ("DeleteFile (%s);\n", debugstr_aw(dest));
-            DeleteFile (dest);
-        }
+        /* A hidden or system file that is let through here (the first part of a joined copy in binary mode) is asked
+           for as a plain file, and gets its attributes back below, or here when the copy fails */
+        if (dwKeepAttr && bDestExisted)
+            SetFileAttributes (dest, FILE_ATTRIBUTE_NORMAL);
 
         /* Ctrl+C stops the copy (the routine cancels it), which deletes the partial file */
         bCopied = CopyFileEx (source, dest, CopyProgress, NULL, NULL, 0);
@@ -292,6 +295,9 @@ copy(TCHAR source[MAX_PATH],
         if (!bCopied)
         {
             DWORD dwCopyError = GetLastError ();
+
+            if (dwKeepAttr && bDestExisted && IsExistingFile (dest))
+                SetFileAttributes (dest, dwOldDestAttr);
 
             if (dwCopyError == ERROR_REQUEST_ABORTED)
                 ConOutResPuts (STRING_COPY_ERROR3);
@@ -302,6 +308,8 @@ copy(TCHAR source[MAX_PATH],
             s_bCopyErrorReported = TRUE;
             if (dwCopyError == ERROR_LOCK_VIOLATION)
                 s_bCopyStopJoin = TRUE;
+            if (dwCopyError == ERROR_DISK_FULL && bDestExisted)
+                s_bCopyStopAll = s_bCopyStopJoin = TRUE;
             nErrorLevel = 1;
             return 0;
         }
@@ -322,9 +330,8 @@ copy(TCHAR source[MAX_PATH],
         TRACE ("SetFileAttributes (%s, FILE_ATTRIBUTE_NORMAL);\n", debugstr_aw(dest));
         SetFileAttributes (dest, FILE_ATTRIBUTE_NORMAL);
 
-        TRACE ("DeleteFile (%s);\n", debugstr_aw(dest));
-        DeleteFile (dest);
-
+        /* The file is made empty and written in place, as Windows 10 does: the other names of a file with hard links
+           see the new data (measured), and the file is not taken away before there is something to write */
         hFileDest =	CreateFile (dest, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     }
     else
@@ -398,8 +405,24 @@ copy(TCHAR source[MAX_PATH],
         if (dwRead == 0)
             break;
 
-        WriteFile (hFileDest, buffer, dwRead, &dwWritten, NULL);
-        if (dwWritten != dwRead || CheckCtrlBreak(BREAK_INPUT))
+        if (!WriteFile (hFileDest, buffer, dwRead, &dwWritten, NULL) || dwWritten != dwRead)
+        {
+            /* The data does not fit, or cannot be written: the system text of the error on StdErr, nothing of the
+               file is left (measured on Windows 10 for a copy of ASCII data and for a joined copy: the copy ends,
+               in a joined one the other parts are not read) */
+            DWORD dwWriteError = GetLastError ();
+
+            VirtualFree (buffer, 0, MEM_RELEASE);
+            CloseHandle (hFileDest);
+            CloseHandle (hFileSrc);
+            if (!IsDeviceName (dest))
+                DeleteFile (dest);
+            ErrorMessage (dwWriteError, NULL);
+            s_bCopyErrorReported = s_bCopyStopJoin = TRUE;
+            nErrorLevel = 1;
+            return 0;
+        }
+        if (CheckCtrlBreak(BREAK_INPUT))
         {
             ConOutResPuts(STRING_COPY_ERROR3);
 
@@ -1297,6 +1320,7 @@ INT cmd_copy(LPTSTR param)
                the ones that follow are added to it. */
             s_bCopyErrorReported = FALSE;
             s_bCopyStopJoin = FALSE;
+            s_bCopyStopAll = FALSE;
             if (copy(tmpSrcPath,tmpDestPath, bAppend && bJoinStarted, dwPartFlags, bTouch))
             {
                 nFiles++;
@@ -1314,6 +1338,11 @@ INT cmd_copy(LPTSTR param)
 
                 /* A locked byte range stops a joined copy: the rest is not done and nothing is copied. A part held
                    open exclusively by another process only fails itself, the next part is copied (Windows 10) */
+                if (s_bCopyStopAll && !bAppend)
+                {
+                    FindClose(hFile);
+                    goto CopyDone;
+                }
                 if (bAppend && s_bCopyStopJoin)
                 {
                     bCopyFailed = TRUE;
