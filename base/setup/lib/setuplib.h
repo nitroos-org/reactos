@@ -184,6 +184,34 @@ VOID
 NTAPI
 DisableUnattendedSetup(VOID);
 
+/*
+ * autounattend.xml: a subset of Windows' answer file, translated into the text of an unattend.inf (autounattend.c).
+ * The error text is filled when the file is not well formed or exceeds a bound: nothing of it is then used.
+ */
+typedef VOID (NTAPI *PAU_LOG_ROUTINE)(_In_ PCSTR Text);
+
+NTSTATUS
+NTAPI
+AutounattendTranslate(
+    _In_reads_bytes_(Size) const VOID *Buffer,
+    _In_ ULONG Size,
+    _In_ PCSTR Architecture,    /* "x86" or "amd64": components of another architecture are ignored */
+    _In_opt_ PAU_LOG_ROUTINE LogRoutine,    /* default: the setup log */
+    _Outptr_ PSTR *InfText,
+    _Out_ PULONG InfLength,
+    _Out_writes_z_(ErrorChars) PSTR Error,
+    _In_ ULONG ErrorChars);
+
+VOID
+NTAPI
+AutounattendFree(
+    _In_ PSTR InfText);
+
+/* The message of a malformed autounattend.xml that setup found (NULL when there is none or it was usable) */
+PCSTR
+NTAPI
+GetAutounattendError(VOID);
+
 /* Setup log of an unattended installation (unattlog.c) */
 VOID
 NTAPI

@@ -1,6 +1,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_AutounattendParse(void);
 extern void func_BootEntryIdentity(void);
 extern void func_ComponentsList(void);
 extern void func_FreeLdrIniUpdate(void);
@@ -11,6 +12,7 @@ extern void func_UnattendParse(void);
 
 const struct test winetest_testlist[] =
 {
+    { "AutounattendParse", func_AutounattendParse },
     { "BootEntryIdentity", func_BootEntryIdentity },
     { "ComponentsList", func_ComponentsList },
     { "FreeLdrIniUpdate", func_FreeLdrIniUpdate },

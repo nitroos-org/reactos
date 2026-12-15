@@ -8,6 +8,7 @@ if(KDKIT)
 endif()
 
 list(APPEND SOURCE
+    AutounattendParse.c
     BootEntryIdentity.c
     ComponentsList.c
     FreeLdrIniUpdate.c
