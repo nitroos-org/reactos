@@ -65,6 +65,7 @@ extern void func_CreateWindowAtomNotRegistered(void);
 extern void func_DdeDataWithoutHandle(void);
 extern void func_DeferWindowPos(void);
 extern void func_DestroyCursorIcon(void);
+extern void func_DragCursorReference(void);
 extern void func_DestroyCurrentCursor(void);
 extern void func_DM_REPOSITION(void);
 extern void func_DpiFunctions(void);
@@ -369,6 +370,7 @@ const struct test winetest_testlist[] =
     { "DdeDataWithoutHandle", func_DdeDataWithoutHandle },
     { "DeferWindowPos", func_DeferWindowPos },
     { "DestroyCursorIcon", func_DestroyCursorIcon },
+    { "DragCursorReference", func_DragCursorReference },
     { "DestroyCurrentCursor", func_DestroyCurrentCursor },
     { "DM_REPOSITION", func_DM_REPOSITION },
     { "DpiFunctions", func_DpiFunctions },
