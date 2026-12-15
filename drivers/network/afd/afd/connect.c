@@ -422,23 +422,29 @@ NTAPI
 StreamSocketConnectComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp,
                             PVOID Context) {
     NTSTATUS Status = Irp->IoStatus.Status;
+    ULONG_PTR Information = Irp->IoStatus.Information;
     PAFD_FCB FCB = (PAFD_FCB)Context;
     PLIST_ENTRY NextIrpEntry;
     PIRP NextIrp;
 
-    AFD_DbgPrint(MID_TRACE,("Called: FCB %p, FO %p\n",
-                            Context, FCB->FileObject));
+    AFD_DbgPrint(MID_TRACE,("Called: FCB %p, Status %x\n", Context, Status));
 
-    /* I was wrong about this before as we can have pending writes to a not
-     * yet connected socket */
+    /*
+     * No thread owns the transport connect (TdiConnectUnowned): the exit of the thread that issued a ConnectEx does
+     * not cancel it. It is freed here, on every path, under the lock once its slot is cleared (AfdCloseSocket and the
+     * ConnectEx cancel cancel what the slot names under the same lock), and the I/O manager is told to leave it alone.
+     * I was wrong about this before as we can have pending writes to a not yet connected socket
+     */
     if( !SocketAcquireStateLock( FCB ) )
-        return STATUS_FILE_CLOSED;
-
-    AFD_DbgPrint(MID_TRACE,("Irp->IoStatus.Status = %x\n",
-                            Irp->IoStatus.Status));
+    {
+        AfdLeaveUnownedRequest(FCB ? &FCB->ConnectIrp : NULL, Irp);
+        return STATUS_MORE_PROCESSING_REQUIRED;
+    }
 
     ASSERT(FCB->ConnectIrp.InFlightRequest == Irp);
     FCB->ConnectIrp.InFlightRequest = NULL;
+    TdiFreeUnownedIrp(Irp);
+    Irp = NULL;
 
     if( FCB->SharedData.State == SOCKET_STATE_CLOSED ) {
         /* Cleanup our IRP queue because the FCB is being destroyed */
@@ -456,22 +462,22 @@ StreamSocketConnectComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp,
                NextIrpEntry = RemoveHeadList(&FCB->PendingIrpList[FUNCTION_CONNECTEX]);
                NextIrp = CONTAINING_RECORD(NextIrpEntry, IRP, Tail.Overlay.ListEntry);
                NextIrp->IoStatus.Status = STATUS_FILE_CLOSED;
-               NextIrp->IoStatus.Information = Irp->IoStatus.Information;
+               NextIrp->IoStatus.Information = Information;
                if (AfdRequestLocked(NextIrp))
                    UnlockRequest(NextIrp, IoGetCurrentIrpStackLocation(NextIrp));
                AfdClearCancelRoutine(NextIrp);
                IoCompleteRequest(NextIrp, IO_NETWORK_INCREMENT);
         }
         SocketStateUnlock( FCB );
-        return STATUS_FILE_CLOSED;
+        return STATUS_MORE_PROCESSING_REQUIRED;
     }
 
-    if( !NT_SUCCESS(Irp->IoStatus.Status) ) {
+    if( !NT_SUCCESS(Status) ) {
         FCB->PollState |= AFD_EVENT_CONNECT_FAIL;
-        FCB->PollStatus[FD_CONNECT_BIT] = Irp->IoStatus.Status;
+        FCB->PollStatus[FD_CONNECT_BIT] = Status;
         /* A blocking connect returns its error itself; only a non-blocking one leaves it for SO_ERROR */
         if (FCB->NonBlocking && !IsListEmpty(&FCB->PendingIrpList[FUNCTION_CONNECT]))
-            FCB->AsyncConnectStatus = Irp->IoStatus.Status;
+            FCB->AsyncConnectStatus = Status;
         AFD_DbgPrint(MID_TRACE,("Going to bound state\n"));
         FCB->SharedData.State = SOCKET_STATE_BOUND;
         PollReeval( FCB->DeviceExt, FCB->FileObject );
@@ -557,7 +563,7 @@ StreamSocketConnectComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp,
                 goto end;
 
             SocketStateUnlock(FCB);
-            return Status == STATUS_PENDING ? STATUS_SUCCESS : Status;
+            return STATUS_MORE_PROCESSING_REQUIRED;
         }
     }
 
@@ -578,9 +584,9 @@ end:
     }
     SocketStateUnlock( FCB );
 
-    AFD_DbgPrint(MID_TRACE,("Returning %x\n", Status));
+    AFD_DbgPrint(MID_TRACE,("Connect done, %x\n", Status));
 
-    return Status;
+    return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
 /* Issue the transport connect for a connect request queued (pending) on
@@ -591,18 +597,21 @@ SubmitConnect(PAFD_FCB FCB, PIRP Irp, UINT Function)
     NTSTATUS Status;
     PLIST_ENTRY Entry;
 
-    Status = TdiConnect(&FCB->ConnectIrp.InFlightRequest,
-                        FCB->Connection.Object,
-                        FCB->ConnectCallInfo,
-                        FCB->ConnectReturnInfo,
-                        StreamSocketConnectComplete,
-                        FCB);
+    /* No thread owns the transport connect: the exit of the thread that issues it (a ConnectEx through a completion
+       port does not wait) does not cancel it, as on Windows. A close or a cancel of the user request still cancels it
+       through the slot */
+    Status = TdiConnectUnowned(&FCB->ConnectIrp.InFlightRequest,
+                               FCB->Connection.Object,
+                               FCB->ConnectCallInfo,
+                               FCB->ConnectReturnInfo,
+                               StreamSocketConnectComplete,
+                               FCB);
     if (Status == STATUS_PENDING)
         return;
 
-    /* If the transport completed the request inside TdiConnect (the state mutex
-       is recursive), StreamSocketConnectComplete has run: it moved the socket out
-       of CONNECTING or completed this request. tcpip itself always pends. */
+    /* TdiConnectUnowned returns STATUS_PENDING once the transport has the request, even when it completed it inside
+       the call (the state mutex is recursive): StreamSocketConnectComplete has run then, and moved the socket out of
+       CONNECTING or completed this request. Any other status: the request was never built, no completion follows */
     if (FCB->SharedData.State != SOCKET_STATE_CONNECTING)
         return;
     for (Entry = FCB->PendingIrpList[Function].Flink;

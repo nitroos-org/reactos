@@ -84,7 +84,7 @@ NTSTATUS TdiSend(
     PVOID CompletionContext);
 
 /* As TdiSend, but no thread owns the request: the exit of the thread that issues it does not cancel it. The
- * completion routine must free it with TdiFreeUnownedSendIrp and return STATUS_MORE_PROCESSING_REQUIRED */
+ * completion routine must free it with TdiFreeUnownedIrp and return STATUS_MORE_PROCESSING_REQUIRED */
 NTSTATUS TdiSendUnowned(
     PIRP * Irp,
     PFILE_OBJECT ConnectionObject,
@@ -94,7 +94,31 @@ NTSTATUS TdiSendUnowned(
     PIO_COMPLETION_ROUTINE CompletionRoutine,
     PVOID CompletionContext);
 
-VOID TdiFreeUnownedSendIrp(
+/* As TdiReceive (TdiReceiveNonPaged with NonPaged), but no thread owns the request: the exit of the thread that
+ * issues it does not cancel it. Buffer is kernel memory. The completion routine must free it with TdiFreeUnownedIrp
+ * and return STATUS_MORE_PROCESSING_REQUIRED */
+NTSTATUS TdiReceiveUnowned(
+    PIRP * Irp,
+    PFILE_OBJECT ConnectionObject,
+    USHORT Flags,
+    PCHAR Buffer,
+    UINT BufferLength,
+    BOOLEAN NonPaged,
+    PIO_COMPLETION_ROUTINE CompletionRoutine,
+    PVOID CompletionContext);
+
+/* As TdiConnect, but no thread owns the request: the exit of the thread that issues it does not cancel it. The
+ * completion routine must free it with TdiFreeUnownedIrp and return STATUS_MORE_PROCESSING_REQUIRED */
+NTSTATUS TdiConnectUnowned(
+    PIRP * Irp,
+    PFILE_OBJECT ConnectionObject,
+    PTDI_CONNECTION_INFORMATION ConnectionCallInfo,
+    PTDI_CONNECTION_INFORMATION ConnectionReturnInfo,
+    PIO_COMPLETION_ROUTINE CompletionRoutine,
+    PVOID CompletionContext);
+
+/* Frees a request of TdiSendUnowned, TdiReceiveUnowned or TdiConnectUnowned */
+VOID TdiFreeUnownedIrp(
     PIRP Irp);
 
 NTSTATUS TdiReceiveDatagram(

@@ -33,6 +33,7 @@ list(APPEND SOURCE
     closerace.c
     connectex.c
     connectexhandles.c
+    connectexthreadexit.c
     updatecontexthandles.c
     connecterror.c
     connectstate.c
@@ -54,7 +55,11 @@ list(APPEND SOURCE
     recvcancel.c
     sendwhole.c
     sendorder.c
+    sendroutine.c
+    transmitdelivered.c
     sendthreadexit.c
+    recvthreadexit.c
+    selectresetfull.c
     routinectx.c
     notconn.c
     tcpnodelay.c

@@ -629,6 +629,17 @@ BOOLEAN AfdHasInFlightRequest( PAFD_FCB FCB ) {
            !IsListEmpty(&FCB->DatagramSendList);
 }
 
+/* The completion of a request that no thread owns (the window send and receive, the urgent receive, the connect) could
+ * not take the socket lock (no socket, or the wait did not give it the mutex). It must not free the request: a close
+ * that read the slot under the lock may still cancel it, and a freed request would be touched then. The slot is cleared
+ * if it still names this request, so that a close does not wait for it, and the request is left allocated. Slot is NULL
+ * when there is no socket. Not expected to happen */
+VOID AfdLeaveUnownedRequest( PAFD_IN_FLIGHT_REQUEST Slot, PIRP Irp ) {
+    AFD_DbgPrint(MIN_TRACE,("Completion of request %p without the socket lock: left allocated\n", Irp));
+    if (Slot)
+        InterlockedCompareExchangePointer((PVOID volatile *)&Slot->InFlightRequest, NULL, Irp);
+}
+
 VOID SocketStateUnlock( PAFD_FCB FCB ) {
     /* Wakes AfdCloseSocket, which waits for the transport requests of a closed socket */
     if (FCB->SharedData.State == SOCKET_STATE_CLOSED)

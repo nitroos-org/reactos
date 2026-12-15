@@ -59,8 +59,8 @@ static void CheckInfo(HWND Combo, int Style, BOOL Message, const char *Who)
     if (g_Styles[Style] == CBS_DROPDOWNLIST)
     {
         /* the version 6 drop-down list gives the combo box itself (measured on Windows 10) */
-        todo_ros ok(Info.hwndItem == Combo, "%s: %s: %s: hwndItem %p, expected the combo box %p\n", Who,
-                    g_Names[Style], How, Info.hwndItem, Combo);
+        ok(Info.hwndItem == Combo, "%s: %s: %s: hwndItem %p, expected the combo box %p\n", Who,
+           g_Names[Style], How, Info.hwndItem, Combo);
     }
     else
         ok(ClassIs(Info.hwndItem, L"Edit") && GetParent(Info.hwndItem) == Combo, "%s: %s: %s: hwndItem %p is not "

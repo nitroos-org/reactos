@@ -31,6 +31,7 @@ extern void func_closeblocked(void);
 extern void func_closerace(void);
 extern void func_connectex(void);
 extern void func_connectexhandles(void);
+extern void func_connectexthreadexit(void);
 extern void func_updatecontexthandles(void);
 extern void func_connecterror(void);
 extern void func_connectstate(void);
@@ -60,7 +61,11 @@ extern void func_sendcancel(void);
 extern void func_recvcancel(void);
 extern void func_sendwhole(void);
 extern void func_sendorder(void);
+extern void func_sendroutine(void);
+extern void func_transmitdelivered(void);
 extern void func_sendthreadexit(void);
+extern void func_recvthreadexit(void);
+extern void func_selectresetfull(void);
 extern void func_routinectx(void);
 extern void func_notconn(void);
 extern void func_tcpnodelay(void);
@@ -173,6 +178,7 @@ const struct test winetest_testlist[] =
     { "closerace", func_closerace },
     { "connectex", func_connectex },
     { "connectexhandles", func_connectexhandles },
+    { "connectexthreadexit", func_connectexthreadexit },
     { "updatecontexthandles", func_updatecontexthandles },
     { "connecterror", func_connecterror },
     { "connectstate", func_connectstate },
@@ -194,7 +200,11 @@ const struct test winetest_testlist[] =
     { "recvcancel", func_recvcancel },
     { "sendwhole", func_sendwhole },
     { "sendorder", func_sendorder },
+    { "sendroutine", func_sendroutine },
+    { "transmitdelivered", func_transmitdelivered },
     { "sendthreadexit", func_sendthreadexit },
+    { "recvthreadexit", func_recvthreadexit },
+    { "selectresetfull", func_selectresetfull },
     { "routinectx", func_routinectx },
     { "notconn", func_notconn },
     { "addresschange", func_addresschange },

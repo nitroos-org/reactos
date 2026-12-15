@@ -1,5 +1,8 @@
 list(APPEND SOURCE
-    output.c)
+    output.c
+    reparsepoint.c
+    run.c
+    testlist.c)
 
 add_executable(fsutil_apitest ${SOURCE})
 set_module_type(fsutil_apitest win32cui)

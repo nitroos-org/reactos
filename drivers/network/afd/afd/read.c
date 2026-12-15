@@ -63,24 +63,19 @@ VOID AfdFreeRecvWindow( PVOID Window, UINT Size, BOOLEAN NonPaged, PEPROCESS Quo
     }
 }
 
+/* The receive into the window goes on after the call that starts it: a reader that refills the window, or the thread
+ * that connects or accepts, may end right after. It belongs to no thread (TdiReceiveUnowned), so the exit of that
+ * thread does not cancel it (a cancelled receive ends the stream: TdiReceiveClosed); ReceiveComplete frees it */
 NTSTATUS AfdTdiReceiveWindow( PAFD_FCB FCB, PCHAR Buffer, UINT Length )
 {
-    if (FCB->Recv.NonPaged)
-        return TdiReceiveNonPaged( &FCB->ReceiveIrp.InFlightRequest,
-                                   FCB->Connection.Object,
-                                   TDI_RECEIVE_NORMAL,
-                                   Buffer,
-                                   Length,
-                                   ReceiveComplete,
-                                   FCB );
-
-    return TdiReceive( &FCB->ReceiveIrp.InFlightRequest,
-                       FCB->Connection.Object,
-                       TDI_RECEIVE_NORMAL,
-                       Buffer,
-                       Length,
-                       ReceiveComplete,
-                       FCB );
+    return TdiReceiveUnowned( &FCB->ReceiveIrp.InFlightRequest,
+                              FCB->Connection.Object,
+                              TDI_RECEIVE_NORMAL,
+                              Buffer,
+                              Length,
+                              FCB->Recv.NonPaged,
+                              ReceiveComplete,
+                              FCB );
 }
 
 /* After shutdown(SD_RECEIVE) only the receives that were pending are served: the buffer is refilled
@@ -713,7 +708,10 @@ static NTSTATUS ReceiveActivity( PAFD_FCB FCB, PIRP Irp ) {
         }
         else
         {
-            FCB->PollState |= AFD_EVENT_ABORT;
+            /* A failed connection is writable too (every send fails at once), also when a full send buffer had
+             * cleared the state: select(write), FD_WRITE and POLLWRNORM report it, as on Windows (measured) */
+            FCB->PollState |= AFD_EVENT_ABORT | AFD_EVENT_SEND;
+            FCB->PollStatus[FD_WRITE_BIT] = STATUS_SUCCESS;
         }
         FCB->PollStatus[FD_CLOSE_BIT] = FCB->LastReceiveStatus;
         PollReeval(FCB->DeviceExt, FCB->FileObject);
@@ -778,16 +776,29 @@ NTSTATUS NTAPI ReceiveComplete
     PIRP NextIrp;
     PAFD_RECV_INFO RecvReq;
     PIO_STACK_LOCATION NextIrpSp;
+    NTSTATUS Status = Irp->IoStatus.Status;
+    ULONG_PTR Bytes = Irp->IoStatus.Information;
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
     AFD_DbgPrint(MID_TRACE,("Called\n"));
 
+    /*
+     * The request belongs to no thread (AfdTdiReceiveWindow): it is freed here, on every path, and the I/O manager is
+     * told to leave it alone (STATUS_MORE_PROCESSING_REQUIRED). It is freed under the lock, after its slot is cleared:
+     * AfdCloseSocket cancels what the slot names under the same lock, and a receive started below (the re-arm) is a
+     * new request
+     */
     if( !SocketAcquireStateLock( FCB ) )
-        return STATUS_FILE_CLOSED;
+    {
+        AfdLeaveUnownedRequest(FCB ? &FCB->ReceiveIrp : NULL, Irp);
+        return STATUS_MORE_PROCESSING_REQUIRED;
+    }
 
     ASSERT(FCB->ReceiveIrp.InFlightRequest == Irp);
     FCB->ReceiveIrp.InFlightRequest = NULL;
+    TdiFreeUnownedIrp(Irp);
+    Irp = NULL;
 
     if( FCB->SharedData.State == SOCKET_STATE_CLOSED ) {
         /* Cleanup our IRP queue because the FCB is being destroyed */
@@ -804,11 +815,11 @@ NTSTATUS NTAPI ReceiveComplete
             IoCompleteRequest( NextIrp, IO_NETWORK_INCREMENT );
         }
         SocketStateUnlock( FCB );
-        return STATUS_FILE_CLOSED;
+        return STATUS_MORE_PROCESSING_REQUIRED;
     } else if( FCB->SharedData.State == SOCKET_STATE_LISTENING ) {
         AFD_DbgPrint(MIN_TRACE,("!!! LISTENER GOT A RECEIVE COMPLETE !!!\n"));
         SocketStateUnlock( FCB );
-        return STATUS_INVALID_PARAMETER;
+        return STATUS_MORE_PROCESSING_REQUIRED;
     }
 
     if( FCB->RecvCompleteActive ) {
@@ -817,32 +828,27 @@ NTSTATUS NTAPI ReceiveComplete
          * megabytes would otherwise nest, one transport call and one completion each, until the kernel
          * stack is gone */
         FCB->RecvDeferred = TRUE;
-        FCB->RecvDeferredStatus = Irp->IoStatus.Status;
-        FCB->RecvDeferredBytes = Irp->IoStatus.Information;
+        FCB->RecvDeferredStatus = Status;
+        FCB->RecvDeferredBytes = Bytes;
         SocketStateUnlock( FCB );
-        return STATUS_SUCCESS;
+        return STATUS_MORE_PROCESSING_REQUIRED;
     }
 
     FCB->RecvCompleteActive = TRUE;
-    {
-        NTSTATUS Status = Irp->IoStatus.Status;
-        ULONG_PTR Bytes = Irp->IoStatus.Information;
-
-        for(;;) {
-            FCB->RecvDeferred = FALSE;
-            HandleReceiveComplete( FCB, Status, Bytes );
-            ReceiveActivity( FCB, NULL );
-            if( !FCB->RecvDeferred )
-                break;
-            Status = FCB->RecvDeferredStatus;
-            Bytes = FCB->RecvDeferredBytes;
-        }
+    for(;;) {
+        FCB->RecvDeferred = FALSE;
+        HandleReceiveComplete( FCB, Status, Bytes );
+        ReceiveActivity( FCB, NULL );
+        if( !FCB->RecvDeferred )
+            break;
+        Status = FCB->RecvDeferredStatus;
+        Bytes = FCB->RecvDeferredBytes;
     }
     FCB->RecvCompleteActive = FALSE;
 
     SocketStateUnlock( FCB );
 
-    return STATUS_SUCCESS;
+    return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
 static IO_WORKITEM_ROUTINE RelaunchPacketReceiveWorker;
@@ -1195,24 +1201,33 @@ static NTSTATUS NTAPI
 OobReceiveComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
 {
     PAFD_FCB FCB = (PAFD_FCB)Context;
+    NTSTATUS Status = Irp->IoStatus.Status;
+    ULONG_PTR Bytes = Irp->IoStatus.Information;
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
+    /* No thread owns the request (AfdPostOobReceive): freed here on every path, under the lock once its slot is
+     * cleared, as the window receive (ReceiveComplete) */
     if (!SocketAcquireStateLock(FCB))
-        return STATUS_FILE_CLOSED;
+    {
+        AfdLeaveUnownedRequest(FCB ? &FCB->OobIrp : NULL, Irp);
+        return STATUS_MORE_PROCESSING_REQUIRED;
+    }
 
     ASSERT(FCB->OobIrp.InFlightRequest == Irp);
     FCB->OobIrp.InFlightRequest = NULL;
+    TdiFreeUnownedIrp(Irp);
+    Irp = NULL;
 
     if (FCB->SharedData.State == SOCKET_STATE_CLOSED)
     {
         SocketStateUnlock(FCB);
-        return STATUS_FILE_CLOSED;
+        return STATUS_MORE_PROCESSING_REQUIRED;
     }
 
-    if (NT_SUCCESS(Irp->IoStatus.Status) && Irp->IoStatus.Information >= sizeof(NITRO_OOB_ENTRY))
+    if (NT_SUCCESS(Status) && Bytes >= sizeof(NITRO_OOB_ENTRY))
     {
-        ULONG i, Count = (ULONG)(Irp->IoStatus.Information / sizeof(NITRO_OOB_ENTRY));
+        ULONG i, Count = (ULONG)(Bytes / sizeof(NITRO_OOB_ENTRY));
 
         for (i = 0; i < Count && i < AFD_OOB_BATCH; i++)
             AfdOobAdd(FCB, &FCB->OobRecv[i]);
@@ -1232,7 +1247,7 @@ OobReceiveComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
 
     SocketStateUnlock(FCB);
 
-    return STATUS_SUCCESS;
+    return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
 /* Has the transport hand over the urgent bytes of the peer when they arrive: one receive for them waits at a time. The
@@ -1264,13 +1279,16 @@ AfdPostOobReceive(PAFD_FCB FCB)
         /* Also after the end of the stream: the urgent byte may have come with the last data (the transport keeps it
          * until a receive asks for it, and ends the receive without a byte when it has none) */
 
-        if (TdiReceiveNonPaged(&FCB->OobIrp.InFlightRequest,
-                               FCB->Connection.Object,
-                               TDI_RECEIVE_EXPEDITED,
-                               (PCHAR)FCB->OobRecv,
-                               sizeof(FCB->OobRecv),
-                               OobReceiveComplete,
-                               FCB) != STATUS_PENDING)
+        /* The thread that posts it (one that connects, accepts, reads or sets SO_OOBINLINE) may end while it waits:
+         * it belongs to no thread, else that exit would cancel it and no urgent byte would come any more */
+        if (TdiReceiveUnowned(&FCB->OobIrp.InFlightRequest,
+                              FCB->Connection.Object,
+                              TDI_RECEIVE_EXPEDITED,
+                              (PCHAR)FCB->OobRecv,
+                              sizeof(FCB->OobRecv),
+                              TRUE,
+                              OobReceiveComplete,
+                              FCB) != STATUS_PENDING)
         {
             FCB->OobClosed = TRUE;
             break;
