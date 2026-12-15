@@ -3916,10 +3916,14 @@ ScmControlService(
 
 
 /*
- * Who connected to the control pipe: the process the service controller started, or another process of the
- * service's own account (a service program may hand the dispatcher to a child process). The process id comes
- * from the pipe, not from what the client writes. Anybody else - any process may open the pipe - is refused
- * before the service controller sends it anything.
+ * Who connected to the control pipe: the process the service controller started for the image (the process id it
+ * recorded, the one of every service of a shared process), and nobody else: not a child or helper process of the
+ * service, not another process of its account or logon session (as on Windows). The process id comes from the pipe,
+ * not from what the client writes. Anybody else - any process may open the pipe - is refused before the service
+ * controller sends it anything.
+ * The one image the service controller does not start is the security service (lsass, started by winlogon): until its
+ * process id is recorded, the first connect is accepted from a process in the logon session of the service account
+ * (SYSTEM), and the caller records its pid; from then on it is the same process rule.
  */
 static BOOL
 ScmIsControlPipeClientValid(
@@ -3955,10 +3959,13 @@ ScmIsControlPipeClientValid(
     if (pulClientPid != NULL)
         *pulClientPid = ulClientPid;
 
-    if (ulClientPid == pImage->dwProcessId)
-        return TRUE;
+    /* The process the service controller started (or, for the security service, whose first connect was accepted) */
+    if (pImage->dwProcessId != 0)
+        return ulClientPid == pImage->dwProcessId;
 
-    /* Another process: it must run in the logon session of the service's account */
+    /* No process recorded: only the security service's first connect, by the logon session of its account */
+    if (!ScmIsSecurityService(pImage) || ulClientPid == 0)
+        return FALSE;
     if (pImage->hToken != NULL)
     {
         if (!GetTokenInformation(pImage->hToken, TokenStatistics, &ServiceStats, sizeof(ServiceStats), &dwLength))
@@ -3983,7 +3990,7 @@ done:
         CloseHandle(hProcess);
 
     DPRINT1("Control pipe of %S: client process %lu, started process %lu: %s\n",
-            pImage->pszImagePath, ulClientPid, pImage->dwProcessId, bValid ? "same account" : "refused");
+            pImage->pszImagePath, ulClientPid, pImage->dwProcessId, bValid ? "accepted" : "refused");
     return bValid;
 }
 
@@ -4070,25 +4077,24 @@ reconnect:
 
     DPRINT("Control pipe connected\n");
 
-    /* Not the service's process: drop it and wait for the service again */
-    if (ScmIsSecurityService(Service->lpImage) == FALSE &&
-        !ScmIsControlPipeClientValid(Service->lpImage, NULL))
-    {
-        DisconnectNamedPipe(Service->lpImage->hControlPipe);
-        if (++dwRefused < 4)
-            goto reconnect;
-        return ERROR_SERVICE_REQUEST_TIMEOUT;
-    }
-
-    /* The security service runs in a process that this controller did not start (lsass is started by
-     * winlogon): its process id is the one of the process that connected, from the pipe and only if it
-     * runs in the logon session of the service account (SYSTEM); the status of the service reports it */
-    if (ScmIsSecurityService(Service->lpImage) != FALSE &&
-        Service->lpImage->dwProcessId == 0)
+    /* Not the service's process: drop it and wait for the service again. The security service runs in a process
+     * that this controller did not start (lsass is started by winlogon): until its process id is recorded, the
+     * first connect from a process in the logon session of its account (SYSTEM) is accepted and that process
+     * id (from the pipe) is recorded here, so that the status of the service reports it; after that, a second
+     * process on this path is refused like any other. */
     {
         ULONG ulClientPid = 0;
+        BOOL bFirstConnect = (Service->lpImage->dwProcessId == 0);
 
-        if (ScmIsControlPipeClientValid(Service->lpImage, &ulClientPid) && ulClientPid != 0)
+        if (!ScmIsControlPipeClientValid(Service->lpImage, &ulClientPid))
+        {
+            DisconnectNamedPipe(Service->lpImage->hControlPipe);
+            if (++dwRefused < 4)
+                goto reconnect;
+            return ERROR_SERVICE_REQUEST_TIMEOUT;
+        }
+
+        if (bFirstConnect && ScmIsSecurityService(Service->lpImage) != FALSE && ulClientPid != 0)
             Service->lpImage->dwProcessId = ulClientPid;
     }
 
