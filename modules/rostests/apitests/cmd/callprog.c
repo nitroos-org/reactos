@@ -80,6 +80,25 @@ static const struct
         "@echo off\r\nrd /s /q w 2>nul\r\nmkdir w\r\ncd w\r\necho @echo %%1-%%2> dir.cmd\r\ncall dir /b x\r\n",
         "/b-x\r\n"
     },
+
+    /* A first token that is not a command, after an exit code of 7; stderr goes into the text */
+#define CALL_SPECIAL(call) "@echo off\r\ncmd /c exit 7\r\n" call " 2>&1\r\necho EL=%errorlevel%\r\n"
+    { CALL_SPECIAL("call"), "EL=0\r\n" },
+    { CALL_SPECIAL("call ^("), "EL=0\r\n" },
+    { CALL_SPECIAL("call ^)"), "EL=1\r\n" },
+    { CALL_SPECIAL("call ^&"), "& was unexpected at this time.\r\nEL=1\r\n" },
+    { CALL_SPECIAL("call ^|"), "| was unexpected at this time.\r\nEL=1\r\n" },
+    { CALL_SPECIAL("call ^<"), "EL=1\r\n" },
+    { CALL_SPECIAL("call ^>"), "EL=1\r\n" },
+    { CALL_SPECIAL("call ^&^&"), "&& was unexpected at this time.\r\nEL=1\r\n" },
+    { CALL_SPECIAL("call ^( echo hi"), "EL=1\r\n" },
+    { CALL_SPECIAL("call ^(echo hi^)"), "EL=0\r\n" },
+    { CALL_SPECIAL("call ^(^)"), ") was unexpected at this time.\r\nEL=1\r\n" },
+    { CALL_SPECIAL("call ^) echo hi"), "EL=1\r\n" },
+    { CALL_SPECIAL("call ^& echo hi"), "& was unexpected at this time.\r\nEL=1\r\n" },
+    { CALL_SPECIAL("call ^| echo hi"), "| was unexpected at this time.\r\nEL=1\r\n" },
+    { CALL_SPECIAL("call ^> nul"), "EL=1\r\n" },
+#undef CALL_SPECIAL
 };
 
 static DWORD ReadAll(PCWSTR pszPath, PCHAR pBuf, DWORD cbBuf)
