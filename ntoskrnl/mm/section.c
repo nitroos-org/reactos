@@ -4498,7 +4498,8 @@ MmMapViewOfSegment(
     ULONG Protect,
     LONGLONG ViewOffset,
     ULONG AllocationType,
-    SIZE_T CommitCharge)
+    SIZE_T CommitCharge,
+    PMI_JOB_LIMIT_HIT Hit)
 {
     PMEMORY_AREA MArea;
     PEPROCESS Process;
@@ -4571,7 +4572,7 @@ MmMapViewOfSegment(
     Process = MmGetAddressSpaceOwner(AddressSpace);
     if (Process != NULL)
     {
-        Status = MiTryAddProcessCommit(Process, CommitCharge, NULL);
+        Status = MiTryAddProcessCommit(Process, CommitCharge, Hit);
         if (!NT_SUCCESS(Status))
         {
             /* The region MmInitializeRegion made goes with the area, as MmUnmapViewOfSegment does */
@@ -5326,6 +5327,7 @@ MiMapViewOfSection(
     KAPC_STATE ApcState;
     ULONG_PTR HighestAddress, PlaceHighest;
     SIZE_T Unassigned, ViewCommit;
+    MI_JOB_LIMIT_HIT Hit = { NULL, 0 };
 
     if (!MiZeroBitsToHighestAddress(ZeroBits, &HighestAddress))
         return MI_PARAM_STATUS(4);
@@ -5511,7 +5513,8 @@ MiMapViewOfSection(
                                         SectionSegments[i].Protection,
                                         0,
                                         0,
-                                        Share);
+                                        Share,
+                                        &Hit);
             MmUnlockSectionSegment(&SectionSegments[i]);
             if (!NT_SUCCESS(Status))
             {
@@ -5742,7 +5745,8 @@ MiMapViewOfSection(
                                     Protect,
                                     ViewOffset,
                                     AllocationType & (MEM_TOP_DOWN|SEC_NO_CHANGE),
-                                    ViewCommit);
+                                    ViewCommit,
+                                    &Hit);
         MmUnlockSectionSegment(Segment);
         if (!NT_SUCCESS(Status))
         {
@@ -5790,6 +5794,9 @@ Exit:
     {
         KeUnstackDetachProcess(&ApcState);
     }
+
+    /* A job memory limit refused a view: tell the job, with no Mm lock held */
+    MiReportJobMemoryLimit(Process, &Hit);
 
     return Status;
 }
@@ -6205,7 +6212,8 @@ MmMapViewInSystemSpaceEx (
                                 PAGE_READWRITE,
                                 SectionOffset->QuadPart,
                                 SEC_RESERVE,
-                                0);
+                                0,
+                                NULL);
 
     MmUnlockSectionSegment(Segment);
     MmUnlockAddressSpace(AddressSpace);

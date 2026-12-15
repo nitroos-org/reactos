@@ -633,6 +633,19 @@ PspSendJobMessageLocked(
     _In_ BOOLEAN Quota
 );
 
+/*
+ * A commit of Process was refused by the memory limit of Job: tell the completion port of the job, once for
+ * the process and kind of limit (Message is JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT or JOB_OBJECT_MSG_JOB_MEMORY_LIMIT).
+ * PASSIVE_LEVEL, with no Mm lock held: it takes the job lock.
+ */
+VOID
+NTAPI
+PspReportJobMemoryLimit(
+    _In_ PEJOB Job,
+    _In_ ULONG Message,
+    _In_ PEPROCESS Process
+);
+
 NTSTATUS
 NTAPI
 PspInvokeW32JobCallout(

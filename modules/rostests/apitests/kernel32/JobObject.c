@@ -2307,6 +2307,184 @@ test_JobMemoryLimit(void)
         CloseHandle(hJob);
 }
 
+/* One packet of a job completion port: the message, the completion key, the process id */
+static
+BOOL
+GetJobPacket(
+    _In_ HANDLE hPort,
+    _In_ DWORD Wait,
+    _Out_ DWORD *Message,
+    _Out_ ULONG_PTR *Key,
+    _Out_ ULONG_PTR *Pid)
+{
+    LPOVERLAPPED Overlapped = NULL;
+
+    *Message = 0;
+    *Key = 0;
+    if (!GetQueuedCompletionStatus(hPort, Message, Key, &Overlapped, Wait))
+        return FALSE;
+    *Pid = (ULONG_PTR)Overlapped;
+    return TRUE;
+}
+
+static
+HANDLE
+AssociatePort(
+    _In_ HANDLE hJob,
+    _In_ ULONG_PTR Key)
+{
+    JOBOBJECT_ASSOCIATE_COMPLETION_PORT Assoc;
+    HANDLE hPort = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
+
+    ok(hPort != NULL, "CreateIoCompletionPort failed with %lu\n", GetLastError());
+    if (hPort == NULL)
+        return NULL;
+    Assoc.CompletionKey = (PVOID)Key;
+    Assoc.CompletionPort = hPort;
+    ok(SetInformationJobObject(hJob, JobObjectAssociateCompletionPortInformation, &Assoc, sizeof(Assoc)),
+       "associating the completion port failed with %lu\n", GetLastError());
+    return hPort;
+}
+
+#define EXPECT_PACKET(hPort, Msg, Pid_)                                                         \
+    do {                                                                                        \
+        DWORD Message_;                                                                         \
+        ULONG_PTR Key_, Pid2_;                                                                  \
+        BOOL Got_ = GetJobPacket(hPort, 2000, &Message_, &Key_, &Pid2_);                        \
+        ok(Got_ && Message_ == (Msg) && Key_ == 0xA0 && Pid2_ == (Pid_),                        \
+           "line %d: packet %lu, key %Ix, pid %Iu (got %d), wanted %lu for %lu\n", __LINE__,   \
+           Message_, Key_, Pid2_, Got_, (DWORD)(Msg), (DWORD)(Pid_));                           \
+    } while (0)
+
+#define EXPECT_NO_PACKET(hPort)                                                                 \
+    do {                                                                                        \
+        DWORD Message_;                                                                         \
+        ULONG_PTR Key_, Pid2_;                                                                  \
+        BOOL Got_ = GetJobPacket(hPort, 0, &Message_, &Key_, &Pid2_);                           \
+        ok(!Got_, "line %d: unexpected packet %lu for %Iu\n", __LINE__, Message_, Pid2_);       \
+    } while (0)
+
+/*
+ * The completion port of a job is told once per process about a refused commit: message 9 with the process id
+ * when the process limit refuses it, message 10 when the job limit does, and message 10 at the join of a process
+ * that is over the job limit; the failing calls after the first post nothing. Measured on Windows 10 (build
+ * 19045): the same packets, the key of the job and the process id as the completion value.
+ */
+static
+void
+test_JobMemoryMessages(void)
+{
+    MEMCHILD First, Second;
+    HANDLE hJob, hPort;
+    ULONG Count, Error;
+    char Reply[128];
+
+    /* Process limit: NEW_PROCESS, then one packet 9; more failing calls post nothing */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 256 * MB_, 0);
+    hPort = (hJob != NULL) ? AssociatePort(hJob, 0xA0) : NULL;
+    if (hPort != NULL && MemChildCreate(&First, hJob))
+    {
+        DWORD Pid = GetProcessId(First.Process);
+
+        EXPECT_PACKET(hPort, JOB_OBJECT_MSG_NEW_PROCESS, Pid);
+        EXPECT_NO_PACKET(hPort);
+        if (MemChildCount(&First, "fill 64", &Count, &Error, __LINE__))
+            ok(Error == ERROR_COMMITMENT_LIMIT, "error %lu\n", Error);
+        EXPECT_PACKET(hPort, JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT, Pid);
+        ok(MemChildCmd(&First, "alloc 64", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+           "a second refused commit answered %s", Reply);
+        EXPECT_NO_PACKET(hPort);
+        MemChildOk(&First, "alloc 1", __LINE__);
+        EXPECT_NO_PACKET(hPort);
+        MemChildEnd(&First);
+    }
+    if (hPort != NULL)
+        CloseHandle(hPort);
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* Job limit: the packet 10 is for the process that was refused */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_JOB_MEMORY, 0, 256 * MB_);
+    hPort = (hJob != NULL) ? AssociatePort(hJob, 0xA0) : NULL;
+    if (hPort != NULL && MemChildCreate(&First, hJob))
+    {
+        if (MemChildCreate(&Second, hJob))
+        {
+            DWORD Pid1 = GetProcessId(First.Process), Pid2 = GetProcessId(Second.Process);
+
+            EXPECT_PACKET(hPort, JOB_OBJECT_MSG_NEW_PROCESS, Pid1);
+            EXPECT_PACKET(hPort, JOB_OBJECT_MSG_NEW_PROCESS, Pid2);
+            MemChildOk(&First, "alloc 160", __LINE__);
+            EXPECT_NO_PACKET(hPort);
+            ok(MemChildCmd(&Second, "alloc 160", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "the second commit answered %s", Reply);
+            EXPECT_PACKET(hPort, JOB_OBJECT_MSG_JOB_MEMORY_LIMIT, Pid2);
+            ok(MemChildCmd(&Second, "alloc 160", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "the second commit answered %s", Reply);
+            EXPECT_NO_PACKET(hPort);
+            MemChildEnd(&Second);
+        }
+        MemChildEnd(&First);
+    }
+    if (hPort != NULL)
+        CloseHandle(hPort);
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* Joining over the job limit: NEW_PROCESS and the packet 10 at once, and nothing for the refusal after it */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_JOB_MEMORY, 0, 128 * MB_);
+    hPort = (hJob != NULL) ? AssociatePort(hJob, 0xA0) : NULL;
+    if (hPort != NULL && MemChildCreate(&First, NULL))
+    {
+        DWORD Pid = GetProcessId(First.Process);
+
+        MemChildOk(&First, "alloc 200", __LINE__);
+        ok(AssignProcessToJobObject(hJob, First.Process), "assign failed with %lu\n", GetLastError());
+        EXPECT_PACKET(hPort, JOB_OBJECT_MSG_NEW_PROCESS, Pid);
+        EXPECT_PACKET(hPort, JOB_OBJECT_MSG_JOB_MEMORY_LIMIT, Pid);
+        ok(MemChildCmd(&First, "alloc 1", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+           "alloc 1 in a job over its limit answered %s", Reply);
+        EXPECT_NO_PACKET(hPort);
+        MemChildEnd(&First);
+    }
+    if (hPort != NULL)
+        CloseHandle(hPort);
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* Joining over the process limit posts nothing; the first refused commit does */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 128 * MB_, 0);
+    hPort = (hJob != NULL) ? AssociatePort(hJob, 0xA0) : NULL;
+    if (hPort != NULL && MemChildCreate(&First, NULL))
+    {
+        DWORD Pid = GetProcessId(First.Process);
+
+        MemChildOk(&First, "alloc 200", __LINE__);
+        ok(AssignProcessToJobObject(hJob, First.Process), "assign failed with %lu\n", GetLastError());
+        EXPECT_PACKET(hPort, JOB_OBJECT_MSG_NEW_PROCESS, Pid);
+        EXPECT_NO_PACKET(hPort);
+        ok(MemChildCmd(&First, "alloc 1", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+           "alloc 1 over the process limit answered %s", Reply);
+        EXPECT_PACKET(hPort, JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT, Pid);
+        MemChildEnd(&First);
+    }
+    if (hPort != NULL)
+        CloseHandle(hPort);
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* A job without a completion port: the refusal is the same and nothing else happens */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 128 * MB_, 0);
+    if (hJob != NULL && MemChildCreate(&First, hJob))
+    {
+        if (MemChildCount(&First, "fill 64", &Count, &Error, __LINE__))
+            ok(Error == ERROR_COMMITMENT_LIMIT, "error %lu\n", Error);
+        MemChildEnd(&First);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+}
+
 START_TEST(JobObject)
 {
     char **argv;
@@ -2368,4 +2546,5 @@ START_TEST(JobObject)
     test_JobMemoryCounters();
     test_JobProcessMemoryLimit();
     test_JobMemoryLimit();
+    test_JobMemoryMessages();
 }

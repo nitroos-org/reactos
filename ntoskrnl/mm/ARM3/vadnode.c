@@ -270,7 +270,8 @@ MiInsertVadEx2(
     _In_ ULONG_PTR HighestAddress,
     _In_ ULONG_PTR Alignment,
     _In_ ULONG AllocationType,
-    _In_ BOOLEAN AllowLowFixedAddress)
+    _In_ BOOLEAN AllowLowFixedAddress,
+    _Out_opt_ PMI_JOB_LIMIT_HIT Hit)
 {
     ULONG_PTR StartingAddress = 0, EndingAddress;
     PEPROCESS CurrentProcess;
@@ -434,7 +435,7 @@ MiInsertVadEx2(
      * memory limit can refuse it. This is after the last error return above and before anything of
      * the tree changes, so a refusal has nothing to undo (the caller returns the system-wide charge).
      */
-    Status = MiTryAddProcessCommit(CurrentProcess, Vad->u.VadFlags.CommitCharge, NULL);
+    Status = MiTryAddProcessCommit(CurrentProcess, Vad->u.VadFlags.CommitCharge, Hit);
     if (!NT_SUCCESS(Status))
     {
         KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
@@ -508,7 +509,7 @@ MiInsertVadEx(
     _In_ ULONG_PTR Alignment,
     _In_ ULONG AllocationType)
 {
-    return MiInsertVadEx2(Vad, BaseAddress, ViewSize, 0, HighestAddress, Alignment, AllocationType, TRUE);
+    return MiInsertVadEx2(Vad, BaseAddress, ViewSize, 0, HighestAddress, Alignment, AllocationType, TRUE, NULL);
 }
 
 /* A free placeholder: private, reserved, no access; it takes no commit charge */

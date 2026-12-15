@@ -1789,6 +1789,10 @@ typedef struct _EPROCESS
        its ancestors, NULL for a process whose commit is not accounted to a job. Written only by Mm, under
        AddressCreationLock; the chain it starts is kept alive by Process->Job, which holds a reference. */
     struct _EJOB *MmCommitJob;
+
+    /* Which job memory limit messages were sent for this process (one bit each: process limit 1, job limit 2).
+       Set once, interlocked, by Ps. */
+    ULONG MmJobMemoryNotified;
 #endif // ]
 } EPROCESS;
 

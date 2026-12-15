@@ -1394,6 +1394,16 @@ MiTryAddProcessCommit(
     _In_ SIZE_T Pages,
     _Out_opt_ PMI_JOB_LIMIT_HIT Hit);
 
+/*
+ * Tell the completion port of the job that refused a charge (and drop the reference MiTryAddProcessCommit
+ * took on it). PASSIVE_LEVEL, no Mm lock held; nothing to do when Hit holds no job.
+ */
+VOID
+NTAPI
+MiReportJobMemoryLimit(
+    _In_ PEPROCESS Process,
+    _Inout_ PMI_JOB_LIMIT_HIT Hit);
+
 VOID
 NTAPI
 MiSubtractProcessCommit(

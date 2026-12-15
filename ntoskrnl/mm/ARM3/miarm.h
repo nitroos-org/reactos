@@ -2679,7 +2679,8 @@ MiInsertVadEx2(
     _In_ ULONG_PTR HighestAddress,
     _In_ ULONG_PTR Alignment,
     _In_ ULONG AllocationType,
-    _In_ BOOLEAN AllowLowFixedAddress);
+    _In_ BOOLEAN AllowLowFixedAddress,
+    _Out_opt_ PMI_JOB_LIMIT_HIT Hit);
 
 NTSTATUS
 NTAPI

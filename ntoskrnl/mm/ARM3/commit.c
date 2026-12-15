@@ -658,6 +658,46 @@ MiJobTryChargePages(
     }
 }
 
+/*
+ * Remember the job whose limit refused a charge, for the report once the Mm locks are dropped. The
+ * reference keeps the job alive until then: the last one running PspDeleteJob would take locks that
+ * must not be taken under the address space lock, so it is dropped by MiReportJobMemoryLimit.
+ */
+static
+VOID
+MiSetJobLimitHit(
+    _Out_opt_ PMI_JOB_LIMIT_HIT Hit,
+    _In_ PEJOB Job,
+    _In_ ULONG Message)
+{
+    /* The first refusal of a call is the one reported */
+    if ((Hit != NULL) && (Hit->Job == NULL))
+    {
+        ObReferenceObject(Job);
+        Hit->Job = Job;
+        Hit->Message = Message;
+    }
+}
+
+VOID
+NTAPI
+MiReportJobMemoryLimit(
+    _In_ PEPROCESS Process,
+    _Inout_ PMI_JOB_LIMIT_HIT Hit)
+{
+    PEJOB Job = Hit->Job;
+
+    if (Job == NULL)
+        return;
+
+    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    ASSERT(Process->AddressCreationLock.Owner != KeGetCurrentThread());
+
+    Hit->Job = NULL;
+    PspReportJobMemoryLimit(Job, Hit->Message, Process);
+    ObDereferenceObject(Job);
+}
+
 NTSTATUS
 NTAPI
 MiTryAddProcessCommit(
@@ -691,11 +731,7 @@ MiTryAddProcessCommit(
         Limit = Job->ProcessMemoryLimit;
         if ((Pages > Limit) || (Process->CommitCharge > Limit - Pages))
         {
-            if (Hit != NULL)
-            {
-                Hit->Job = Job;
-                Hit->Message = JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT;
-            }
+            MiSetJobLimitHit(Hit, Job, JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT);
             return STATUS_COMMITMENT_LIMIT;
         }
     }
@@ -716,11 +752,7 @@ MiTryAddProcessCommit(
             for (Undo = Process->MmCommitJob; Undo != NULL; Undo = Undo->ParentJob)
                 MiRaiseJobPeak(&Undo->PeakProcessMemoryUsed, Process->CommitCharge + Pages);
 
-            if (Hit != NULL)
-            {
-                Hit->Job = Job;
-                Hit->Message = JOB_OBJECT_MSG_JOB_MEMORY_LIMIT;
-            }
+            MiSetJobLimitHit(Hit, Job, JOB_OBJECT_MSG_JOB_MEMORY_LIMIT);
             return STATUS_COMMITMENT_LIMIT;
         }
     }
