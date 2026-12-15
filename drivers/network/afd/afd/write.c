@@ -334,13 +334,15 @@ AfdTdiSendWindow(PAFD_FCB FCB, USHORT Flags)
         Flags |= TDI_SEND_EXPEDITED;
     }
 
-    return TdiSend(&FCB->SendIrp.InFlightRequest,
-                   FCB->Connection.Object,
-                   Flags,
-                   FCB->Send.Window,
-                   Length,
-                   SendComplete,
-                   FCB);
+    /* A request of the socket, not of the thread that happens to start it: the thread may end while the transport
+     * still holds the bytes (its last send completed once they were in the window), and they must still go out */
+    return TdiSendUnowned(&FCB->SendIrp.InFlightRequest,
+                          FCB->Connection.Object,
+                          Flags,
+                          FCB->Send.Window,
+                          Length,
+                          SendComplete,
+                          FCB);
 }
 
 /* What follows a send to the transport that sent Sent bytes of the window: completes the requests
@@ -683,7 +685,8 @@ static NTSTATUS NTAPI SendComplete
 
     /*
      * The Irp parameter passed in is the IRP of the stream between AFD and
-     * TDI driver. It's not very useful to us.
+     * TDI driver. No thread owns it (TdiSendUnowned): it is freed here, and the
+     * I/O manager is told to leave it alone.
      */
 
     AFD_DbgPrint(MID_TRACE,("Called, status %x, %u bytes used\n",
@@ -691,11 +694,16 @@ static NTSTATUS NTAPI SendComplete
                             Irp->IoStatus.Information));
 
     if( !SocketAcquireStateLock( FCB ) )
-        return STATUS_FILE_CLOSED;
+    {
+        TdiFreeUnownedSendIrp(Irp);
+        return STATUS_MORE_PROCESSING_REQUIRED;
+    }
 
     ASSERT(FCB->SendIrp.InFlightRequest == Irp);
     FCB->SendIrp.InFlightRequest = NULL;
-    /* Request is not in flight any longer */
+    /* Request is not in flight any longer: nothing else looks at it, it is freed under the lock that a cancel takes too */
+    TdiFreeUnownedSendIrp(Irp);
+    Irp = NULL;
 
     if( FCB->SendCompleteActive ) {
         /* The transport finished a send inside the send that an outer call of this routine makes
@@ -705,7 +713,7 @@ static NTSTATUS NTAPI SendComplete
         FCB->SendDeferredStatus = Status;
         FCB->SendDeferredBytes = Sent;
         SocketStateUnlock( FCB );
-        return STATUS_SUCCESS;
+        return STATUS_MORE_PROCESSING_REQUIRED;
     }
 
     FCB->SendCompleteActive = TRUE;
@@ -728,7 +736,7 @@ static NTSTATUS NTAPI SendComplete
 
     SocketStateUnlock( FCB );
 
-    return STATUS_SUCCESS;
+    return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
 /* The datagram of a cancelled send request is still in flight: it must not

@@ -23,6 +23,7 @@ extern void func_BindHandleFailure(void);
 extern void func_broadcast(void);
 extern void func_close(void);
 extern void func_closeaftersend(void);
+extern void func_closeaftersendchild(void);
 extern void func_closehold(void);
 extern void func_closeholdchild(void);
 extern void func_closeholdleak(void);
@@ -59,6 +60,7 @@ extern void func_sendcancel(void);
 extern void func_recvcancel(void);
 extern void func_sendwhole(void);
 extern void func_sendorder(void);
+extern void func_sendthreadexit(void);
 extern void func_routinectx(void);
 extern void func_notconn(void);
 extern void func_tcpnodelay(void);
@@ -162,6 +164,7 @@ const struct test winetest_testlist[] =
     { "broadcast", func_broadcast },
     { "close", func_close },
     { "closeaftersend", func_closeaftersend },
+    { "closeaftersendchild", func_closeaftersendchild },
     { "closehold", func_closehold },
     { "closeholdchild", func_closeholdchild },
     { "closeholdleak", func_closeholdleak },
@@ -190,6 +193,7 @@ const struct test winetest_testlist[] =
     { "recvcancel", func_recvcancel },
     { "sendwhole", func_sendwhole },
     { "sendorder", func_sendorder },
+    { "sendthreadexit", func_sendthreadexit },
     { "routinectx", func_routinectx },
     { "notconn", func_notconn },
     { "addresschange", func_addresschange },
