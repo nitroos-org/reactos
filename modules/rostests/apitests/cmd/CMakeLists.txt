@@ -27,6 +27,7 @@ list(APPEND SOURCE
     copyjoin.c
     blanks.c
     copyself.c
+    dirgroups.c
     typeperf.c
     testlist.c)
 

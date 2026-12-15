@@ -225,6 +225,7 @@ static DWORD dwSearchError;
  * when no entry of it matched anything */
 static BOOL s_bDeferNotFound;
 static BOOL s_bNotFoundSeen;
+static BOOL s_bNoDirLine;   /* the line with the directories and the free space is left out */
 static ULONG recurse_file_cnt;
 static ULONGLONG recurse_bytes;
 
@@ -852,7 +853,7 @@ PrintSummary(LPCTSTR szPath,
     }
 
     /* Print total directories and free space */
-    if (!lpFlags->bRecursive || TotalSummary)
+    if ((!lpFlags->bRecursive || TotalSummary) && !s_bNoDirLine)
     {
         GetUserDiskFreeSpace(szPath, &uliFree);
         ConvertULargeInteger(uliFree.QuadPart, szBuffer, ARRAYSIZE(szBuffer), lpFlags->bTSeparator);
@@ -1976,6 +1977,9 @@ CommandDir(LPTSTR rest)
     DIRSWITCHFLAGS stFlags;
     INT ret = 1;
     ULONG ulGroupFound = 0;
+    ULONG ulGrpFiles = 0, ulGrpDirs = 0;
+    ULONGLONG u64GrpBytes = 0;
+    BOOL bGroupEnd;
     BOOL ChangedVolume;
 
     /* Initialize Switch Flags < Default switches are set here! > */
@@ -2119,21 +2123,46 @@ CommandDir(LPTSTR rest)
 
         /* Print the footer */
         pszFilePart[-1] = _T('\0'); /* Truncate to directory name only */
-        /* The exit code is that of the last entry: 1 when it matched nothing (Windows prints
-         * "File Not Found" and ends with 1, measured with cmd /c dir for single and several entries) */
-        ret = PrintSummary(szFullPath,
-                           recurse_file_cnt,
-                           recurse_dir_cnt,
-                           recurse_bytes,
-                           &stFlags,
-                           TRUE) ? 1 : 0;
         /* The end of a group: the next entry is in another directory (measured on Windows 10: "dir a.txt nofile"
          * lists a.txt and ends with 0, "dir a.txt sub\\nofile" says File Not Found and ends with 1) */
+        bGroupEnd = (loop + 1 >= (UINT)entries || !DirSameDirectory(params[loop], params[loop + 1]));
         ulGroupFound += recurse_file_cnt + recurse_dir_cnt;
-        if (loop + 1 >= (UINT)entries || !DirSameDirectory(params[loop], params[loop + 1]))
+
+        if (stFlags.bRecursive)
+        {
+            /* with /S the total is said once, after the last entry (measured: dir /s *.txt sub) */
+            if (recurse_file_cnt + recurse_dir_cnt == 0 || loop + 1 >= (UINT)entries)
+                PrintSummary(szFullPath, recurse_file_cnt, recurse_dir_cnt, recurse_bytes, &stFlags, TRUE);
+        }
+        else
+        {
+            /* The entries of one directory have one footer, with their sums, and the number of directories and
+             * the free space come once at the very end, when the last group found something (measured on
+             * Windows 10: dir a.txt sub\*.txt, dir a.txt b.txt nofile c.txt) */
+            ulGrpFiles += recurse_file_cnt;
+            ulGrpDirs += recurse_dir_cnt;
+            u64GrpBytes += recurse_bytes;
+            if (recurse_file_cnt + recurse_dir_cnt == 0)
+                PrintSummary(szFullPath, 0, 0, 0, &stFlags, TRUE);
+            if (bGroupEnd)
+            {
+                if (ulGrpFiles + ulGrpDirs)
+                {
+                    s_bNoDirLine = (loop + 1 < (UINT)entries);
+                    PrintSummary(szFullPath, ulGrpFiles, ulGrpDirs, u64GrpBytes, &stFlags, TRUE);
+                    s_bNoDirLine = FALSE;
+                }
+                ulGrpFiles = 0;
+                ulGrpDirs = 0;
+                u64GrpBytes = 0;
+            }
+        }
+
+        if (bGroupEnd)
         {
             if (!ulGroupFound && s_bNotFoundSeen)
                 error_file_not_found();
+            /* the exit code is that of the last group: 1 when it matched nothing */
             ret = ulGroupFound ? 0 : 1;
             ulGroupFound = 0;
             s_bNotFoundSeen = FALSE;
