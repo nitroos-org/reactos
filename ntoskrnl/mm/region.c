@@ -39,6 +39,8 @@ MmSplitRegion(PMM_REGION InitialRegion, PVOID InitialBaseAddress,
     PMM_REGION NewRegion1;
     PMM_REGION NewRegion2;
     SIZE_T InternalLength;
+    ULONG OldType;
+    ULONG OldProtect;
 
     /* Allocate this in front otherwise the failure case is too difficult. */
     NewRegion2 = ExAllocatePoolWithTag(NonPagedPool, sizeof(MM_REGION),
@@ -65,11 +67,11 @@ MmSplitRegion(PMM_REGION InitialRegion, PVOID InitialBaseAddress,
                      &NewRegion1->RegionListEntry);
 
     /*
-     * Call our helper function to do the changes on the addresses contained
-     * in the initial region.
+     * Finish the list change first: the alter function may release the
+     * address space lock, so the list has to be consistent by then.
      */
-    AlterFunc(AddressSpace, StartAddress, InternalLength, InitialRegion->Type,
-              InitialRegion->Protect, NewType, NewProtect);
+    OldType = InitialRegion->Type;
+    OldProtect = InitialRegion->Protect;
 
     /*
      * If necessary create a new region for the portion of the initial region
@@ -77,8 +79,8 @@ MmSplitRegion(PMM_REGION InitialRegion, PVOID InitialBaseAddress,
      */
     if (((char*)InitialBaseAddress + InitialRegion->Length) > ((char*)StartAddress + Length))
     {
-        NewRegion2->Type = InitialRegion->Type;
-        NewRegion2->Protect = InitialRegion->Protect;
+        NewRegion2->Type = OldType;
+        NewRegion2->Protect = OldProtect;
         NewRegion2->Length = ((char*)InitialBaseAddress + InitialRegion->Length) -
                              ((char*)StartAddress + Length);
         InsertAfterEntry(&NewRegion1->RegionListEntry,
@@ -99,6 +101,13 @@ MmSplitRegion(PMM_REGION InitialRegion, PVOID InitialBaseAddress,
     {
         InitialRegion->Length = (char*)StartAddress - (char*)InitialBaseAddress;
     }
+
+    /*
+     * Call our helper function to do the changes on the addresses contained
+     * in the initial region.
+     */
+    AlterFunc(AddressSpace, StartAddress, InternalLength, OldType,
+              OldProtect, NewType, NewProtect);
 
     return(NewRegion1);
 }
