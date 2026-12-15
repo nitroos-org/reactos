@@ -29,6 +29,7 @@ IntGdiCreateColorSpace(
 
     pCS->lcsColorSpace = pLogColorSpace->lcsColorSpace;
     pCS->dwFlags = pLogColorSpace->dwFlags;
+    pCS->cSelect = 0;
 
     COLORSPACEOBJ_UnlockCS(pCS);
     return hCS;
@@ -39,16 +40,76 @@ FASTCALL
 IntGdiDeleteColorSpace(
     HCOLORSPACE hColorSpace)
 {
-    BOOL Ret = FALSE;
+    PCOLORSPACE pCS;
+    BOOL bSelected, Ret;
 
-    if ((hColorSpace != hStockColorSpace) &&
-        (GDI_HANDLE_GET_TYPE(hColorSpace) == GDILoObjType_LO_ICMLCS_TYPE))
+    if (GDI_HANDLE_GET_TYPE(hColorSpace) != GDILoObjType_LO_ICMLCS_TYPE)
+        return FALSE;
+
+    /* The stock colour space is never deleted, and deleting it is not an error (Windows 10) */
+    if (GDI_HANDLE_IS_STOCKOBJ(hColorSpace))
+        return TRUE;
+
+    pCS = COLORSPACEOBJ_ShareLockCS(hColorSpace);
+    if (pCS == NULL)
     {
-        Ret = GreDeleteObject(hColorSpace);
-        if (!Ret) EngSetLastError(ERROR_INVALID_PARAMETER);
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
     }
 
+    /* A colour space that a DC (or a saved state of one) has selected stays (Windows 10) */
+    bSelected = (pCS->cSelect != 0);
+    COLORSPACEOBJ_ShareUnlockCS(pCS);
+    if (bSelected)
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    Ret = GreDeleteObject(hColorSpace);
+    if (!Ret) EngSetLastError(ERROR_INVALID_PARAMETER);
+
     return Ret;
+}
+
+/* The DC selects pcs (NULL: nothing). The DC holds a reference on it, and counts it as selected. The kernel's own
+   pointer is what counts: the handle in the user mode DC attributes is only a copy for GetColorSpace. */
+VOID
+FASTCALL
+DC_vSelectColorSpace(PDC pdc, PCOLORSPACE pcs)
+{
+    PCOLORSPACE pcsOld = (PCOLORSPACE)pdc->dclevel.pColorSpace;
+
+    if (pcs != NULL)
+    {
+        GDIOBJ_vReferenceObjectByPointer(&pcs->BaseObject);
+        InterlockedIncrement(&pcs->cSelect);
+    }
+
+    pdc->dclevel.pColorSpace = pcs;
+    if (pcs != NULL)
+        pdc->pdcattr->hColorSpace = pcs->BaseObject.hHmgr;
+
+    if (pcsOld != NULL)
+    {
+        InterlockedDecrement(&pcsOld->cSelect);
+        GDIOBJ_vDereferenceObject(&pcsOld->BaseObject);
+    }
+}
+
+INT
+FASTCALL
+COLORSPACE_GetObject(PCOLORSPACE pcs, INT cbCount, PVOID pvBuffer)
+{
+    /* Windows 10: the whole LOGCOLORSPACEW or nothing */
+    if ((pvBuffer == NULL) || ((UINT)cbCount < sizeof(LOGCOLORSPACEW)))
+    {
+        EngSetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    }
+
+    RtlCopyMemory(pvBuffer, &pcs->lcsColorSpace, sizeof(LOGCOLORSPACEW));
+    return sizeof(LOGCOLORSPACEW);
 }
 
 HANDLE
@@ -185,7 +246,6 @@ NtGdiSetColorSpace(IN HDC hdc,
                    IN HCOLORSPACE hColorSpace)
 {
     PDC pDC;
-    PDC_ATTR pdcattr;
     PCOLORSPACE pCS;
 
     pDC = DC_LockDc(hdc);
@@ -194,30 +254,20 @@ NtGdiSetColorSpace(IN HDC hdc,
         EngSetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }
-    pdcattr = pDC->pdcattr;
 
-    if (pdcattr->hColorSpace == hColorSpace)
-    {
-        DC_UnlockDc(pDC);
-        return TRUE;
-    }
-
-    pCS = COLORSPACEOBJ_LockCS(hColorSpace);
+    /* NULL, a handle of another kind and a deleted one are no colour space (Windows 10) */
+    pCS = COLORSPACEOBJ_ShareLockCS(hColorSpace);
     if (!pCS)
     {
-        EngSetLastError(ERROR_INVALID_HANDLE);
+        DC_UnlockDc(pDC);
+        EngSetLastError(ERROR_INVALID_COLORSPACE);
         return FALSE;
     }
 
-    if (pDC->dclevel.pColorSpace)
-    {
-        GDIOBJ_vDereferenceObject((POBJ) pDC->dclevel.pColorSpace);
-    }
+    if (pDC->dclevel.pColorSpace != pCS)
+        DC_vSelectColorSpace(pDC, pCS);
 
-    pDC->dclevel.pColorSpace = pCS;
-    pdcattr->hColorSpace = hColorSpace;
-
-    COLORSPACEOBJ_UnlockCS(pCS);
+    COLORSPACEOBJ_ShareUnlockCS(pCS);
     DC_UnlockDc(pDC);
     return TRUE;
 }

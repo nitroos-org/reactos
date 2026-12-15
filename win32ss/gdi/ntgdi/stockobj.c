@@ -265,7 +265,32 @@ CreateStockObjects(void)
     StockObjects[DC_PEN]    = IntCreateStockPen(BlackPen.lopnStyle, BlackPen.lopnWidth.x, BS_SOLID, BlackPen.lopnColor);
     StockObjects[NULL_PEN]  = IntCreateStockPen(NullPen.lopnStyle, NullPen.lopnWidth.x, BS_SOLID, NullPen.lopnColor);
 
-    StockObjects[20] = NULL; /* TODO: Unknown internal stock object */
+    /* Stock object 20 is the default colour space: sRGB (Windows 10). It belongs to no process and is never deleted. */
+    {
+        LOGCOLORSPACEEXW lcs;
+
+        RtlZeroMemory(&lcs, sizeof(lcs));
+        lcs.lcsColorSpace.lcsSignature = LCS_SIGNATURE;
+        lcs.lcsColorSpace.lcsVersion = 0x400;
+        lcs.lcsColorSpace.lcsSize = sizeof(LOGCOLORSPACEW);
+        lcs.lcsColorSpace.lcsCSType = LCS_sRGB;
+        lcs.lcsColorSpace.lcsIntent = LCS_GM_IMAGES;
+        lcs.lcsColorSpace.lcsEndpoints.ciexyzRed.ciexyzX = 0x6b91;
+        lcs.lcsColorSpace.lcsEndpoints.ciexyzRed.ciexyzY = 0x3db8;
+        lcs.lcsColorSpace.lcsEndpoints.ciexyzRed.ciexyzZ = 0x70e;
+        lcs.lcsColorSpace.lcsEndpoints.ciexyzGreen.ciexyzX = 0x5793;
+        lcs.lcsColorSpace.lcsEndpoints.ciexyzGreen.ciexyzY = 0xa9ba;
+        lcs.lcsColorSpace.lcsEndpoints.ciexyzGreen.ciexyzZ = 0x1bf4;
+        lcs.lcsColorSpace.lcsEndpoints.ciexyzBlue.ciexyzX = 0x38aa;
+        lcs.lcsColorSpace.lcsEndpoints.ciexyzBlue.ciexyzY = 0x188e;
+        lcs.lcsColorSpace.lcsEndpoints.ciexyzBlue.ciexyzZ = 0x12888;
+        lcs.lcsColorSpace.lcsGammaRed = 0x23333;
+        lcs.lcsColorSpace.lcsGammaGreen = 0x23333;
+        lcs.lcsColorSpace.lcsGammaBlue = 0x23333;
+        RtlStringCbCopyW(lcs.lcsColorSpace.lcsFilename, sizeof(lcs.lcsColorSpace.lcsFilename),
+                         L"C:\\Windows\\system32\\spool\\drivers\\color\\sRGB Color Space Profile.icm");
+        StockObjects[20] = IntGdiCreateColorSpace(&lcs);
+    }
     StockObjects[DEFAULT_BITMAP] = GreCreateBitmap(1, 1, 1, 1, NULL);
 
     CreateStockFonts();
@@ -279,6 +304,9 @@ CreateStockObjects(void)
             GDIOBJ_ConvertToStockObj(&StockObjects[Object]);
         }
     }
+
+    /* The handle of the stock colour space is final now (stock bit), DCs created from here on select it */
+    hStockColorSpace = StockObjects[20];
 
     DPRINT("Completed creation of stock objects\n");
 }

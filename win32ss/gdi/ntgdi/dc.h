@@ -540,6 +540,7 @@ DC_vSelectPalette(PDC pdc, PPALETTE ppal)
 }
 
 VOID FASTCALL DC_vRefreshBrushPalettes(PDC pdc);
+VOID FASTCALL DC_vSelectColorSpace(PDC pdc, struct _COLORSPACE *pcs);
 
 extern _Notnull_ PBRUSH pbrDefaultBrush;
 extern _Notnull_ PSURFACE psurfDefaultBitmap;
