@@ -718,6 +718,70 @@ static void test_many_entries(void)
     free(b.d);
 }
 
+/* the status of the table of PKG read with a table limit of LIMIT */
+static DWORD table_with(const BYTE *data, DWORD size, ULONGLONG limit)
+{
+    struct appxpkg_limits limits;
+    struct source src;
+    struct package pkg;
+    struct appxpkg_table table;
+    DWORD status;
+
+    memset(&limits, 0, sizeof(limits));
+    limits.max_table_size = limit;
+    memset(&src, 0, sizeof(src));
+    src.mem = data;
+    src.size = size;
+    if (!appxpkg_open_package_ex(&pkg, &src, &limits)) return 999;
+    status = appxpkg_read_table(&pkg, 1 << 20, &table);
+    if (!status) appxpkg_free_table(&table);
+    appxpkg_free_package(&pkg);
+    return status;
+}
+
+/* The table limit holds at the moment of a growth too: with 21 files the file array grows from 16 to 32 entries, and
+ * during that copy both blocks are held. The smallest limit that takes the table must cover them together; one byte
+ * less is refused, and so is every smaller limit tried. */
+static void test_table_peak(void)
+{
+    static char names[20][16], map_names[20][16];
+    struct cpart p[20];
+    struct container cp;
+    ULONGLONG lo = 1, hi = APPXPKG_MAX_TABLE_SIZE, mid;
+    DWORD i, status, t0 = GetTickCount();
+
+    for (i = 0; i < 20; i++)
+    {
+        sprintf(names[i], "p%02lu.txt", i);
+        sprintf(map_names[i], "p%02lu.txt", i);
+        memset(&p[i], 0, sizeof(p[i]));
+        p[i].zip_name = names[i];
+        p[i].map_name = map_names[i];
+        p[i].data = (const BYTE *)"x";
+        p[i].len = 1;
+    }
+    if (!container_build(p, 20, 0, &cp)) { ok(0, "build\n"); return; }
+    status = table_with(cp.data.d, cp.data.n, hi);
+    ok(status == 0, "21 files, default limit: status %lu\n", status);
+    /* the smallest limit that takes the table (the status only falls from the limit to taken as the limit grows) */
+    while (lo < hi)
+    {
+        mid = lo + (hi - lo) / 2;
+        if (table_with(cp.data.d, cp.data.n, mid) == 0) hi = mid;
+        else lo = mid + 1;
+    }
+    ok(table_with(cp.data.d, cp.data.n, lo) == 0, "limit %I64u: not taken\n", lo);
+    ok(table_with(cp.data.d, cp.data.n, lo - 1) == APPXPKG_E_TABLE_LIMIT, "limit %I64u: not refused\n", lo - 1);
+    for (mid = 1; mid < lo; mid = mid * 3 + 1)
+        ok(table_with(cp.data.d, cp.data.n, mid) == APPXPKG_E_TABLE_LIMIT, "limit %I64u: not refused\n", mid);
+    /* at least the old (16) and the new (32) block of the file array at once */
+    ok(lo >= (16 + 32) * sizeof(struct appxpkg_file), "the smallest limit %I64u is below the file array's growth (%Iu)\n",
+       lo, (16 + 32) * sizeof(struct appxpkg_file));
+    ok(GetTickCount() - t0 < 60000, "%lu ms\n", GetTickCount() - t0);
+    trace("table of 21 files: smallest table limit %I64u bytes, %lu ms\n", lo, GetTickCount() - t0);
+    container_free(&cp);
+}
+
 /* the caller's limits: each one refuses what is above it, the defaults take what appxpkg_open_package takes */
 static void test_limits(void)
 {
@@ -809,5 +873,6 @@ START_TEST(container)
     test_deflate();
     test_names();
     test_limits();
+    test_table_peak();
     test_many_entries();
 }
