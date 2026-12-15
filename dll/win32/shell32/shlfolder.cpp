@@ -290,7 +290,11 @@ HRESULT SHELL32_CoCreateInitSF (LPCITEMIDLIST pidlRoot, PERSIST_FOLDER_TARGET_IN
     HRESULT hr;
     CComPtr<IShellFolder> pShellFolder;
 
-    hr = SHCoCreateInstance(NULL, clsid, NULL, IID_PPV_ARG(IShellFolder, &pShellFolder));
+    // The folder of URL items is part of shell32 and has no registration
+    if (clsid && IsEqualGUID(*clsid, CLSID_Internet))
+        hr = ShellObjectCreatorInit<CInternetFolder>(IID_PPV_ARG(IShellFolder, &pShellFolder));
+    else
+        hr = SHCoCreateInstance(NULL, clsid, NULL, IID_PPV_ARG(IShellFolder, &pShellFolder));
     if (FAILED(hr))
         return hr;
 

@@ -2395,6 +2395,7 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
     DWORD len;
     UINT_PTR retval = SE_ERR_NOASSOC;
     BOOL appKnownSingular = FALSE;
+    BOOL bUrlItem = FALSE;
 
     /* make a local copy of the LPSHELLEXECUTEINFO structure and work with this from now on */
     sei->hProcess = NULL;
@@ -2530,6 +2531,24 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
     if (sei_tmp.fMask & unsupportedFlags)
     {
         FIXME("flags ignored: 0x%08x\n", sei_tmp.fMask & unsupportedFlags);
+    }
+
+    /* An item list that is a URL (an item of the Internet folder) is executed as the URL string: the same
+     * protocol lookup, so the string and the item list cannot differ. */
+    if ((sei_tmp.fMask & SEE_MASK_IDLIST) && sei_tmp.lpIDList)
+    {
+        CHeapPtr<WCHAR, CLocalAllocator> pszUrl;
+        if (pszUrl.Allocate(INTERNETURL_MAX_CCH + 1) &&
+            SHELL32_GetInternetUrlFromPidl((LPCITEMIDLIST)sei_tmp.lpIDList, pszUrl, INTERNETURL_MAX_CCH + 1))
+        {
+            wszApplicationName.Attach(pszUrl.Detach());
+            sei_tmp.lpFile = wszApplicationName;
+            sei_tmp.lpIDList = NULL;
+            sei_tmp.fMask &= ~(SEE_MASK_INVOKEIDLIST | SEE_MASK_DOENVSUBST);
+            /* a URL is one name, never a program followed by arguments, and not a file */
+            appKnownSingular = TRUE;
+            bUrlItem = TRUE;
+        }
     }
 
     /* process the IDList */
@@ -2715,6 +2734,8 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
             for(s = beg; (space = const_cast<LPWSTR>(strchrW(s, L' '))); s = space + 1)
             {
                 int idx = space - sei_tmp.lpFile;
+                if (idx >= (int)_countof(buffer))
+                    break;
                 memcpy(buffer, sei_tmp.lpFile, idx * sizeof(WCHAR));
                 buffer[idx] = '\0';
 
@@ -2727,7 +2748,7 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
                     while(isspaceW(*p))
                         ++p;
 
-                    strcpyW(wszParameters, p);
+                    StringCchCopyW(wszParameters, parametersLen, p);
                     *space = L'\0';
 
                     break;
@@ -2742,7 +2763,7 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
     CHeapPtr<WCHAR, CLocalAllocator> wcmdAlloc;
 
     /* Only execute if it has an executable extension */
-    if (PathIsExeW(lpFile))
+    if (!bUrlItem && PathIsExeW(lpFile))
     {
         len = lstrlenW(wszApplicationName) + 3;
         if (sei_tmp.lpParameters[0])
@@ -2772,8 +2793,12 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
     WCHAR wszKeyname[256];
     CHeapPtr<WCHAR, CLocalAllocator> env;
     wcmd[0] = UNICODE_NULL;
-    retval = SHELL_FindExecutable(sei_tmp.lpDirectory, lpFile, sei_tmp.lpVerb, wcmd, wcmdLen, wszKeyname, &env, (LPITEMIDLIST)sei_tmp.lpIDList, sei_tmp.lpParameters);
-    if (retval > 32)  /* Found */
+    if (bUrlItem)
+    {
+        /* The item of a URL goes straight to the protocol lookup: it is never a program or a file name */
+        retval = SHELL_execute_url(lpFile, wcmd, &sei_tmp, sei, execfunc);
+    }
+    else if ((retval = SHELL_FindExecutable(sei_tmp.lpDirectory, lpFile, sei_tmp.lpVerb, wcmd, wcmdLen, wszKeyname, &env, (LPITEMIDLIST)sei_tmp.lpIDList, sei_tmp.lpParameters)) > 32)  /* Found */
     {
         retval = SHELL_quote_and_execute(wcmd, wszParameters, wszKeyname,
                                          wszApplicationName, env, &sei_tmp,

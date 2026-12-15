@@ -1,4 +1,5 @@
 #include "precomp.h"
+#include "urlitem.h"
 #include <shlwapi.h>
 #include <shlwapi_undoc.h>
 
@@ -723,7 +724,7 @@ BOOL WINAPI SHCreateFromDesktop(_In_ PEXPLORER_CMDLINE_PARSE_RESULTS parseResult
     {
         if (parseResults->strPath && parseResults->strPath[0])
         {
-            pidl = ILCreateFromPathW(parseResults->strPath);
+            pidl = ILCreateFromPathNoUrlW(parseResults->strPath);
         }
     }
 

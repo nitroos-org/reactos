@@ -57,6 +57,7 @@ list(APPEND SOURCE
     folders/CPrinterFolder.cpp
     folders/CAdminToolsFolder.cpp
     folders/CNetFolder.cpp
+    folders/CInternetFolder.cpp
     folders/CFontsFolder.cpp
     folders/CControlPanelFolder.cpp
     folders/CRecycleBin.cpp

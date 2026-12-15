@@ -46,6 +46,8 @@ private:
     CComPtr<CQueryAssociations> m_pBaseClass;
     ASSOCF m_InitFlags;
     BYTE m_InitType;
+    WCHAR m_szSource[MAX_PATH] = L"";
+    BOOL m_bSourceCut = FALSE;
     bool m_SkipBaseClass = false;
 
     bool EmulateWin2000() const { return false; }
@@ -65,6 +67,7 @@ private:
         return OpenShellVerbKey(flags, pszExtra, L"ddeexec", KeyRef);
     }
 
+    HRESULT GetProgIdName(LPWSTR pszOut, UINT cchOut);
     HRESULT GetValue(HKEY hkey, const WCHAR *name, void **data, DWORD *data_size);
     HRESULT GetCommand(const WCHAR *extra, WCHAR **command);
     HRESULT GetExecutable(LPCWSTR pszExtra, LPWSTR path, DWORD pathlen, DWORD *len);

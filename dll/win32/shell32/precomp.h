@@ -93,6 +93,7 @@
 #include "folders/CControlPanelFolder.h"
 #include "folders/CMyDocsFolder.h"
 #include "folders/CNetFolder.h"
+#include "folders/CInternetFolder.h"
 #include "folders/CFontsFolder.h"
 #include "folders/CPrinterFolder.h"
 #include "folders/CAdminToolsFolder.h"
