@@ -590,6 +590,46 @@ test_LimitQuery(VOID)
 }
 
 /*
+ * The memory limits are kept as page counts. A limit of 4 GB or more must read
+ * back unchanged; the pages were shifted back in 32 bits, which dropped the
+ * high part on 64-bit.
+ */
+static
+void
+test_LimitQueryLarge(VOID)
+{
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION Set, Got;
+    HANDLE hJob;
+    DWORD Length = 0;
+    SIZE_T Process, JobLimit;
+
+#ifdef _WIN64
+    Process = (SIZE_T)8 << 30;
+    JobLimit = (SIZE_T)12 << 30;
+#else
+    Process = 0x7FFFF000;
+    JobLimit = 0x40000000;
+#endif
+    hJob = CreateJobObjectW(NULL, NULL);
+    ok(hJob != NULL, "CreateJobObject failed: %lu\n", GetLastError());
+    if (!hJob)
+        return;
+    ZeroMemory(&Set, sizeof(Set));
+    Set.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY;
+    Set.ProcessMemoryLimit = Process;
+    Set.JobMemoryLimit = JobLimit;
+    ok(SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &Set, sizeof(Set)),
+       "SetInformationJobObject failed: %lu\n", GetLastError());
+    memset(&Got, 0xcc, sizeof(Got));
+    ok(QueryInformationJobObject(hJob, JobObjectExtendedLimitInformation, &Got, sizeof(Got), &Length),
+       "QueryInformationJobObject failed: %lu\n", GetLastError());
+    ok(Got.ProcessMemoryLimit == Process, "Process memory limit 0x%Ix, expected 0x%Ix\n",
+       Got.ProcessMemoryLimit, Process);
+    ok(Got.JobMemoryLimit == JobLimit, "Job memory limit 0x%Ix, expected 0x%Ix\n", Got.JobMemoryLimit, JobLimit);
+    CloseHandle(hJob);
+}
+
+/*
  * Regression test for bugcheck 0x20 (KERNEL_APC_PENDING_DURING_EXIT).
  *
  * A process that self-assigns to a job with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -1580,6 +1620,7 @@ START_TEST(JobObject)
     }
 
     test_LimitQuery();
+    test_LimitQueryLarge();
     test_CompletionPort();
     test_ImageDeleteAfterActiveZero();
     test_RoundTrip();
