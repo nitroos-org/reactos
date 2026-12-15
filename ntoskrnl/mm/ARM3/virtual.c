@@ -3733,6 +3733,10 @@ MiProtectViewPte(IN PMMVAD Vad,
             ASSERT(!PteContents.u.Hard.Valid && !PteContents.u.Soft.Prototype);
             PteContents.u.Soft.Protection = CopyProtection;
             MI_WRITE_INVALID_PTE(PointerPte, PteContents);
+
+            /* The page's copy in the paging file is made with the protection its PFN records */
+            if (PteContents.u.Soft.Transition)
+                MI_PFN_ELEMENT(PteContents.u.Trans.PageFrameNumber)->OriginalPte.u.Soft.Protection = CopyProtection;
             MiReleasePfnLock(OldIrql);
         }
         else
@@ -3776,8 +3780,11 @@ MiProtectViewPte(IN PMMVAD Vad,
         else
         {
             /* A private copy: in transition with the new protection, as private memory. The exchange returns the
-               PTE as the processors last wrote it: its Dirty bit goes to the PFN (D8) */
+               PTE as the processors last wrote it: its Dirty bit goes to the PFN (D8). Copy-on-write made the
+               copy with an empty OriginalPte; from here on it is an ordinary private page of the modified or
+               standby list, and the paging file copy is made with the protection OriginalPte holds */
             KeepShare = Pfn1;
+            Pfn1->OriginalPte.u.Soft.Protection = CopyProtection;
             NewPte = PteContents;
             NewPte.u.Hard.Valid = 0;
             NewPte.u.Soft.Transition = 1;
@@ -3808,11 +3815,16 @@ MiProtectViewPte(IN PMMVAD Vad,
     ASSERT(OldPte.u.Hard.Valid == 1);
     ASSERT(PFN_FROM_PTE(&OldPte) == PFN_FROM_PTE(&NewPte));
 
-    /* A private page keeps its dirtiness in the PFN (D8) */
-    if (OldPte.u.Hard.Dirty && !Pfn1->u3.e1.PrototypePte)
+    /* A private page keeps its dirtiness in the PFN (D8). A copy that has been out of the working set has its
+       protection in OriginalPte, which a later trim gives the transition PTE: it follows the change. A copy whose
+       OriginalPte is still empty is one the trim leaves alone (pager.c), and stays so */
+    if (!Pfn1->u3.e1.PrototypePte && (OldPte.u.Hard.Dirty || (Pfn1->OriginalPte.u.Soft.Protection != 0)))
     {
         OldIrql = MiAcquirePfnLock();
-        MiMarkPfnDirty(Pfn1);
+        if (OldPte.u.Hard.Dirty)
+            MiMarkPfnDirty(Pfn1);
+        if (Pfn1->OriginalPte.u.Soft.Protection != 0)
+            Pfn1->OriginalPte.u.Soft.Protection = CopyProtection;
         MiReleasePfnLock(OldIrql);
     }
 
