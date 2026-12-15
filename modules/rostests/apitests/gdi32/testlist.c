@@ -93,6 +93,7 @@ extern void func_GetTextMetrics(void);
 extern void func_GradientFill(void);
 extern void func_HotPatchEntry(void);
 extern void func_LPtoDP(void);
+extern void func_LineDashDirection(void);
 extern void func_LineHugeCoords(void);
 extern void func_MaskBlt(void);
 extern void func_NtGdiAddFontResource(void);
@@ -237,6 +238,7 @@ const struct test winetest_testlist[] =
     { "GradientFill", func_GradientFill },
     { "HotPatchEntry", func_HotPatchEntry },
     { "LPtoDP", func_LPtoDP },
+    { "LineDashDirection", func_LineDashDirection },
     { "LineHugeCoords", func_LineHugeCoords },
     { "MaskBlt", func_MaskBlt },
     { "NtGdiAddFontResource", func_NtGdiAddFontResource},

@@ -116,8 +116,8 @@ static HPEN MakePen(const PENDEF *pd)
    (x when the deltas are equal) the coordinate is a + s * i for i = 0 .. D - 1, along the other one
    a + s * ((E + i * m) / D), E being half a step and, where the other coordinate increases, one less (a position
    exactly half way between two pixels takes the one with the smaller coordinate). The line is drawn in the
-   segments of the style with an even index, the pattern counted forwards or, when that axis runs down, backwards
-   from its start; a style with an odd number of segments is the list twice. */
+   segments of the style with an even index, the pattern counted forwards from the start of the line whichever way
+   the line goes (measured on Windows 10); a style with an odd number of segments is the list twice. */
 static void RefLine(LONG x1, LONG y1, LONG x2, LONG y2, const PENDEF *pd, BYTE *ex)
 {
     LONGLONG dx = (LONGLONG)x2 - x1, dy = (LONGLONG)y2 - y1;
@@ -147,10 +147,8 @@ static void RefLine(LONG x1, LONG y1, LONG x2, LONG y2, const PENDEF *pd, BYTE *
             continue;
         if (pd->cStyles)
         {
-            LONGLONG q = sa > 0 ? i : -i, cum = 0;
+            LONGLONG q = i % size, cum = 0;
 
-            q %= size;
-            if (q < 0) q += size;
             for (k = 0; k < n; k++)
             {
                 cum += 3 * (LONGLONG)pd->aStyles[k % pd->cStyles];
@@ -245,15 +243,6 @@ static void test_ExactPixels(void)
     }
 }
 
-/* The lines 0, 3, 5 and 7 of the far list run from the start point to the left (or up) of it once wrapped; the pixels of
-   the line are the same as on Windows but the dash pattern starts at the other end (the engine draws every line from its
-   left or upper point, Windows starts the pattern at the point the line starts from). Known: todo until the engine
-   walks the pattern from the start point. */
-static BOOL FarReversed(int is)
-{
-    return is == 0 || is == 3 || is == 5 || is == 7;
-}
-
 static void CheckFarRow(const FARROW *r, int is, const char *pen)
 {
     LONG x0, x1, y0, y1;
@@ -261,7 +250,6 @@ static void CheckFarRow(const FARROW *r, int is, const char *pen)
     BOOL any = InkBox(&x0, &x1, &y0, &y1);
     BOOL same = ink == r->ink && any && x0 == r->x0 && x1 == r->x1 && y0 == r->y0 && y1 == r->y1;
 
-    todo_if(FarReversed(is))
     ok(same, "%s: line %d: %d pixels in x %ld..%ld y %ld..%ld, expected %d in x %ld..%ld y %ld..%ld\n", pen, is,
        ink, x0, x1, y0, y1, r->ink, r->x0, r->x1, r->y0, r->y1);
 }

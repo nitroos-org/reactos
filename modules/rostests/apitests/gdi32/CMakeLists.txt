@@ -94,6 +94,7 @@ list(APPEND SOURCE
     HotPatchEntry.c
     GradientFill.c
     LPtoDP.c
+    LineDashDirection.c
     LineHugeCoords.c
     MaskBlt.c
     NtGdiAddFontResource.c
