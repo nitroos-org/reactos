@@ -355,7 +355,10 @@ VOID NTAPI NgReleaseFromReadAhead(PVOID Context)
     ExReleaseResourceLite(Fcb->Header.Resource);
 }
 
-/* Under CoreLock, after a change: once the system is shutting down, nothing stays unsynced. */
+/*
+ * Under CoreLock, after a change: once the system is shutting down, nothing stays unsynced until the shutdown's last sync
+ * (NgShutdown); after that one the sync fails (ngc_freeze) and the change stays in memory.
+ */
 VOID NgAfterChange(PNG_VCB Vcb)
 {
     if (Vcb->WriteThrough)
@@ -1985,8 +1988,12 @@ NTSTATUS NgFlushBuffers(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
 /*
  * ReactOS sends IRP_MJ_SHUTDOWN to file system control devices in IoShutdownSystem(1), after
- * the registry and Cc have flushed.  The lazy writer may still run afterwards, so every later
- * change is synced immediately (WriteThrough) and the volume ends clean.
+ * the registry and Cc have flushed.  The volume ends clean with this sync, and it is the last one:
+ * the core writes and commits nothing after it (ngc_freeze).  Programs can still run until the
+ * power goes off (the power button shuts the system down without ending them), and a commit of
+ * theirs that the power cut short would leave a transaction for the journal's replay, which a
+ * reader that does not replay it (another system on the same disk) never sees.  Their later
+ * changes stay in memory; a flush of them fails.
  */
 NTSTATUS NgShutdown(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
@@ -2052,6 +2059,7 @@ NTSTATUS NgShutdown(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         /* Paging writes in their unlocked transfer reach the device before the sync's flush. */
         NgDrainDataIoCallback(Vcb);
         ngc_sync(Vcb->Core);
+        ngc_freeze(Vcb->Core);
         ngc_volinfo(Vcb->Core, &Vcb->Info);
         ngc_jnl_report(Vcb->Core);
         NgReleaseCore(Vcb);
