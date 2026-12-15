@@ -2549,9 +2549,8 @@ LsarSetSecret(
                                   &SecretObject);
     if (!NT_SUCCESS(Status))
     {
+        /* A refused request leaves the buffers it described alone */
         ERR("LsapValidateDbObject returned 0x%08lx\n", Status);
-        LsapWipeCipherValue(EncryptedCurrentValue);
-        LsapWipeCipherValue(EncryptedOldValue);
         return Status;
     }
 
@@ -3964,8 +3963,8 @@ LsarStorePrivateData(
                                   &PolicyObject);
     if (!NT_SUCCESS(Status))
     {
+        /* A refused request leaves the buffer it described alone */
         ERR("LsapValidateDbObject returned 0x%08lx\n", Status);
-        LsapWipeCipherValue(EncryptedData);
         return Status;
     }
 
@@ -3975,7 +3974,6 @@ LsarStorePrivateData(
     if (!NT_SUCCESS(Status))
     {
         WARN("The caller may not create secrets (0x%08lx)\n", Status);
-        LsapWipeCipherValue(EncryptedData);
         return Status;
     }
 
