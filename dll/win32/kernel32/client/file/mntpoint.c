@@ -331,6 +331,29 @@ BasepGetVolumeNameFromReparsePoint(IN LPCWSTR lpszMountPoint,
     /* We no longer need the reparse point */
     CloseHandle(ReparseHandle);
 
+    /* A symbolic link with an absolute target (\??\X:\dir): give the target back the way a junction does, as a name that
+       is not a volume (the caller looks at where it leads) */
+    if (ReparseBuffer->ReparseTag == IO_REPARSE_TAG_SYMLINK &&
+        !(ReparseBuffer->SymbolicLinkReparseBuffer.Flags & SYMLINK_FLAG_RELATIVE))
+    {
+        USHORT Length = ReparseBuffer->SymbolicLinkReparseBuffer.SubstituteNameLength;
+        USHORT Offset = ReparseBuffer->SymbolicLinkReparseBuffer.SubstituteNameOffset;
+
+        /* The name must lie in the data that came back and fit in the caller's buffer */
+        if (BytesReturned >= FIELD_OFFSET(REPARSE_DATA_BUFFER, SymbolicLinkReparseBuffer.PathBuffer) &&
+            Length + (ULONG)Offset <= BytesReturned - FIELD_OFFSET(REPARSE_DATA_BUFFER, SymbolicLinkReparseBuffer.PathBuffer) &&
+            Length + sizeof(UNICODE_NULL) <= cchBufferLength * sizeof(WCHAR))
+        {
+            RtlCopyMemory(lpszVolumeName,
+                          (PBYTE)ReparseBuffer->SymbolicLinkReparseBuffer.PathBuffer + Offset,
+                          Length);
+            lpszVolumeName[Length / sizeof(WCHAR)] = UNICODE_NULL;
+            RtlFreeHeap(RtlGetProcessHeap(), 0, ReparseBuffer);
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+    }
+
     /* We only handle mount points */
     if (ReparseBuffer->ReparseTag != IO_REPARSE_TAG_MOUNT_POINT)
     {

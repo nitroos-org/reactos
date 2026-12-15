@@ -751,14 +751,15 @@ FindVolumeClose(IN HANDLE hFindVolume)
     return RtlFreeHeap(RtlGetProcessHeap(), 0, hFindVolume);
 }
 
-/*
- * @implemented
- */
+/* How many links to another drive GetVolumePathNameW follows before it gives up */
+#define BASEP_MAX_VOLUME_PATH_LINKS 16
+
+static
 BOOL
-WINAPI
-GetVolumePathNameW(IN LPCWSTR lpszFileName,
-                   IN LPWSTR lpszVolumePathName,
-                   IN DWORD cchBufferLength)
+BasepGetVolumePathName(IN LPCWSTR lpszFileName,
+                       IN LPWSTR lpszVolumePathName,
+                       IN DWORD cchBufferLength,
+                       IN ULONG Depth)
 {
     BOOL MountPoint;
     DWORD FullPathLen;
@@ -827,6 +828,40 @@ GetVolumePathNameW(IN LPCWSTR lpszFileName,
             MountPoint = TRUE;
         }
 
+        /* A junction or a directory symbolic link whose target is a directory (\??\X:\dir\) of another drive: the volume
+         * of the path is the one of the target (Windows 10: "R:\" for C:\junction\file, also for a \\?\ name), so the
+         * target is looked up in its turn (a loop of links ends in an error, not in a crash) */
+        if (VolumeNameBuf[0] == L'\\' && VolumeNameBuf[1] == L'?' && VolumeNameBuf[2] == L'?' && VolumeNameBuf[3] == L'\\' &&
+            VolumeNameBuf[5] == L':' && VolumeNameBuf[6] == L'\\' && VolumeNameBuf[7] != UNICODE_NULL)
+        {
+            PWSTR OwnLetter = &FullPath.Buffer[0];
+
+            /* \\?\X: or \\.\X: in front of the path */
+            if (FullPath.Buffer[0] == L'\\' && FullPath.Buffer[1] == L'\\' && (FullPath.Buffer[2] == L'?' || FullPath.Buffer[2] == L'.') &&
+                FullPath.Buffer[3] == L'\\' && FullPath.Buffer[5] == L':')
+            {
+                OwnLetter = &FullPath.Buffer[4];
+            }
+
+            if ((OwnLetter[1] == L':') && (VolumeNameBuf[4] | 0x20) != (OwnLetter[0] | 0x20))
+            {
+                BOOL Ret;
+
+                if (Depth >= BASEP_MAX_VOLUME_PATH_LINKS)
+                {
+                    RtlFreeHeap(RtlGetProcessHeap(), 0, FullPathBuf);
+                    RtlFreeHeap(RtlGetProcessHeap(), 0, VolumeNameBuf);
+                    SetLastError(ERROR_CANT_RESOLVE_FILENAME);
+                    return FALSE;
+                }
+
+                RtlFreeHeap(RtlGetProcessHeap(), 0, FullPathBuf);
+                Ret = BasepGetVolumePathName(&VolumeNameBuf[4], lpszVolumePathName, cchBufferLength, Depth + 1);
+                RtlFreeHeap(RtlGetProcessHeap(), 0, VolumeNameBuf);
+                return Ret;
+            }
+        }
+
         /* BasepGetVolumeNameForVolumeMountPoint failed, but returned a volume name.
          * This can happen when we are given a reparse point where MountMgr could find associated
          * volume name which is not a valid DOS volume
@@ -882,7 +917,7 @@ GetVolumePathNameW(IN LPCWSTR lpszFileName,
                     GlobalPath[(FullPath.Length + GlobalRoot.Length) / sizeof(WCHAR)] = UNICODE_NULL;
 
                     /* Give it another try */
-                    Ret = GetVolumePathNameW(GlobalPath, lpszVolumePathName, cchBufferLength);
+                    Ret = BasepGetVolumePathName(GlobalPath, lpszVolumePathName, cchBufferLength, Depth);
 
                     RtlFreeHeap(RtlGetProcessHeap(), 0, GlobalPath);
                 }
@@ -904,7 +939,7 @@ GetVolumePathNameW(IN LPCWSTR lpszFileName,
                     }
 
                     /* Give it another try */
-                    Ret = GetVolumePathNameW(VolumeNameBuf, lpszVolumePathName, cchBufferLength);
+                    Ret = BasepGetVolumePathName(VolumeNameBuf, lpszVolumePathName, cchBufferLength, Depth);
                 }
 
                 /* And done! */
@@ -988,7 +1023,25 @@ GetVolumePathNameW(IN LPCWSTR lpszFileName,
     /* Make sure we have enough room to copy our volume */
     if ((cchBufferLength * sizeof(WCHAR)) < FullPath.Length + sizeof(UNICODE_NULL))
     {
+        /* Windows 10 (measured): the root of a drive, X:\, is given as X: when the buffer holds three characters */
+        if (cchBufferLength == 3 && FullPath.Length == 3 * sizeof(WCHAR) &&
+            FullPath.Buffer[1] == L':' && FullPath.Buffer[2] == L'\\')
+        {
+            lpszVolumePathName[0] = FullPath.Buffer[0];
+            lpszVolumePathName[1] = L':';
+            lpszVolumePathName[2] = UNICODE_NULL;
+            RtlFreeHeap(RtlGetProcessHeap(), 0, FullPathBuf);
+            return TRUE;
+        }
+
         RtlFreeHeap(RtlGetProcessHeap(), 0, FullPathBuf);
+        /* No buffer at all is a wrong parameter; any other buffer that is too small is left empty */
+        if (cchBufferLength == 0)
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        lpszVolumePathName[0] = UNICODE_NULL;
         SetLastError(ERROR_FILENAME_EXCED_RANGE);
         return FALSE;
     }
@@ -1001,6 +1054,18 @@ GetVolumePathNameW(IN LPCWSTR lpszFileName,
 
     /* Done! */
     return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+GetVolumePathNameW(IN LPCWSTR lpszFileName,
+                   IN LPWSTR lpszVolumePathName,
+                   IN DWORD cchBufferLength)
+{
+    return BasepGetVolumePathName(lpszFileName, lpszVolumePathName, cchBufferLength, 0);
 }
 
 /*
