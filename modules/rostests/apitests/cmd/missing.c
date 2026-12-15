@@ -22,30 +22,51 @@
 #define DRIVE_SPEC "The system cannot find the drive specified.\r\n"
 #define DUP_TEXT  "A duplicate file name exists, or the file\r\ncannot be found.\r\n"
 #define FNF        "File Not Found\r\n"
+#define NAME_BAD   "The filename, directory name, or volume label syntax is incorrect.\r\n"
+#define PATH_BAD   "The specified path is invalid.\r\n"
 
 static const struct
 {
     PCSTR pszCommand;   /* '%' is the drive that is not there */
-    BOOL bHeading;      /* a heading is wanted on the output (otherwise nothing) */
+    UINT uOut;          /* 0: nothing on the output, 1: a heading, 2: not looked at */
     PCSTR pszWantErr;
+    DWORD dwExit;
 } s_Cases[] =
 {
-    { "dir nodir\\*.txt", FALSE, FILE_SPEC },
-    { "dir nodir\\*", FALSE, FILE_SPEC },
-    { "dir /b nodir\\*.txt", FALSE, FILE_SPEC },
-    { "dir /s nodir\\*.txt", FALSE, FILE_SPEC },
-    { "dir nodir\\nofile.txt", FALSE, FILE_SPEC },
-    { "dir %:\\*.txt", FALSE, PATH_SPEC },
-    { "dir sub\\nofile.txt", TRUE, FNF },
-    { "dir nofile*.txt", TRUE, FNF },
-    { "dir a.txt\\*.txt", TRUE, FNF },
-    { "move nofile.txt x.txt", FALSE, FILE_SPEC },
-    { "move /y nofile.txt x", FALSE, FILE_SPEC },
-    { "move nodir\\a.txt x.txt", FALSE, FILE_SPEC },
-    { "move nodir\\*.txt x", FALSE, FILE_SPEC },
-    { "move nofile*.txt x", FALSE, DUP_TEXT },
-    { "move nofile?.txt sub", FALSE, DUP_TEXT },
-    { "move %:\\a.txt x", FALSE, DRIVE_SPEC },
+    { "dir nodir\\*.txt", FALSE, FILE_SPEC, 1 },
+    { "dir nodir\\*", FALSE, FILE_SPEC, 1 },
+    { "dir /b nodir\\*.txt", FALSE, FILE_SPEC, 1 },
+    { "dir /s nodir\\*.txt", FALSE, FILE_SPEC, 1 },
+    { "dir nodir\\nofile.txt", FALSE, FILE_SPEC, 1 },
+    { "dir %:\\*.txt", FALSE, PATH_SPEC, 1 },
+    { "dir sub\\nofile.txt", 1, FNF, 1 },
+    { "dir nofile*.txt", 1, FNF, 1 },
+    { "dir a.txt\\*.txt", 1, FNF, 1 },
+    { "move nofile.txt x.txt", FALSE, FILE_SPEC, 1 },
+    { "move /y nofile.txt x", FALSE, FILE_SPEC, 1 },
+    { "move nodir\\a.txt x.txt", FALSE, FILE_SPEC, 1 },
+    { "move nodir\\*.txt x", FALSE, FILE_SPEC, 1 },
+    { "move nofile*.txt x", FALSE, DUP_TEXT, 1 },
+    { "move nofile?.txt sub", FALSE, DUP_TEXT, 1 },
+    { "move %:\\a.txt x", FALSE, DRIVE_SPEC, 1 },
+    /* two backslashes right after the drive are not a path (the drive need not be there) */
+    { "dir %:\\\\", FALSE, NAME_BAD, 1 },
+    { "dir %:\\\\*.txt", FALSE, NAME_BAD, 1 },
+    { "dir /b %:\\\\nodir", FALSE, NAME_BAD, 1 },
+    { "dir \\\\ /b", FALSE, NAME_BAD, 1 },
+    { "dir %:\\\\sub\\\\ /b", FALSE, PATH_BAD, 1 },
+    /* every entry is looked at before one is listed, a missing directory stops it all */
+    { "dir /b nofile.txt a.txt", 2, "", 0 },
+    { "dir /b a.txt nofile.txt", 2, "", 0 },
+    { "dir /b nofile.txt nofile2.txt", FALSE, FNF, 1 },
+    /* the entries of one directory are one group: File Not Found and the exit code are for the group, and the
+       last group decides */
+    { "dir /b a.txt sub\\*.zzz", 2, FNF, 1 },
+    { "dir /b sub\\*.zzz a.txt", 2, FNF, 0 },
+    { "dir /b a.txt .\\nofile.txt", 2, "", 0 },
+    { "dir /b nodir\\x a.txt", FALSE, FILE_SPEC, 1 },
+    { "dir /b a.txt nodir\\x", FALSE, FILE_SPEC, 1 },
+    { "dir /b nodir\\x nodir\\y", FALSE, FILE_SPEC, 1 },
 };
 
 static DWORD ReadAll(PCWSTR pszPath, PCHAR pBuf, DWORD cbBuf)
@@ -165,12 +186,12 @@ START_TEST(missing)
         StringCchPrintfW(szFile, _countof(szFile), L"%s\\se.bin", szDir);
         cbErr = ReadAll(szFile, pErr, 4096);
 
-        ok(dwExit == 1, "%s: exit code %lu, wanted 1\n", szCommandA, dwExit);
+        ok(dwExit == s_Cases[i].dwExit, "%s: exit code %lu, wanted %lu\n", szCommandA, dwExit, s_Cases[i].dwExit);
         ok(cbErr == strlen(s_Cases[i].pszWantErr) && memcmp(pErr, s_Cases[i].pszWantErr, cbErr) == 0,
            "%s: error stream has %lu bytes \"%.60s\", wanted \"%.60s\"\n", szCommandA, cbErr, pErr, s_Cases[i].pszWantErr);
-        if (s_Cases[i].bHeading)
+        if (s_Cases[i].uOut == 1)
             ok(strstr(pOut, "Directory of ") != NULL, "%s: no heading on the output (%lu bytes)\n", szCommandA, cbOut);
-        else
+        else if (s_Cases[i].uOut == 0)
             ok(cbOut == 0, "%s: %lu bytes on the output, wanted none\n", szCommandA, cbOut);
     }
 

@@ -221,6 +221,10 @@ typedef BOOL
 static ULONG recurse_dir_cnt;
 /* The error of the first search that found nothing because it failed, 0 if it succeeded: the summary names it. */
 static DWORD dwSearchError;
+/* Entries that stand in the same directory are one group: "File Not Found" is said once for a group, and only
+ * when no entry of it matched anything */
+static BOOL s_bDeferNotFound;
+static BOOL s_bNotFoundSeen;
 static ULONG recurse_file_cnt;
 static ULONGLONG recurse_bytes;
 
@@ -808,7 +812,10 @@ PrintSummary(LPCTSTR szPath,
                 case ERROR_NOT_FOUND:
                 case ERROR_BAD_NETPATH:
                 case ERROR_BAD_NET_NAME:
-                    error_file_not_found();
+                    if (s_bDeferNotFound)
+                        s_bNotFoundSeen = TRUE;
+                    else
+                        error_file_not_found();
                     break;
 
                 /* The search itself failed (access denied, no resources, a device error): say which error */
@@ -1891,6 +1898,70 @@ ResolvePattern(
  *
  * internal dir command
  */
+/* Whether two entries stand in the same directory */
+static BOOL
+DirSameDirectory(LPTSTR pszParam1, LPTSTR pszParam2)
+{
+    TCHAR szFull1[MAX_PATH], szFull2[MAX_PATH];
+    LPTSTR pszPart1, pszPart2;
+
+    ResolvePattern(pszParam1, ARRAYSIZE(szFull1), szFull1, &pszPart1);
+    ResolvePattern(pszParam2, ARRAYSIZE(szFull2), szFull2, &pszPart2);
+    pszPart1[-1] = _T('\0');
+    pszPart2[-1] = _T('\0');
+    return !_tcsicmp(szFull1, szFull2);
+}
+
+/*
+ * The error of an entry that cannot be listed at all, or 0. Windows checks every entry before it
+ * lists any (measured: "dir a.txt nodir\\x" lists nothing and ends with 1):
+ * - two backslashes right after the drive (or alone) are not a path: the system text for an
+ *   invalid name, or for an invalid path when another backslash follows ("\\\\server" UNC names
+ *   are left alone);
+ * - a directory that is not there gives "file" for a missing directory and "path" for a missing
+ *   drive (a directory that exists but has no match is not an error here).
+ */
+static DWORD
+DirEntryError(LPTSTR pszParam)
+{
+    TCHAR szFullPath[MAX_PATH];
+    TCHAR szDirOnly[MAX_PATH];
+    LPTSTR pszFilePart;
+    LPCTSTR pszP = pszParam;
+    BOOL bDrive = (pszP[0] && pszP[1] == _T(':'));
+    DWORD dwAttr;
+
+    if (bDrive)
+        pszP += 2;
+    if (pszP[0] == _T('\\') && pszP[1] == _T('\\') && (bDrive || !pszP[2]))
+        return _tcschr(pszP + 2, _T('\\')) ? ERROR_BAD_PATHNAME : ERROR_INVALID_NAME;
+
+    ResolvePattern(pszParam, ARRAYSIZE(szFullPath), szFullPath, &pszFilePart);
+    pszFilePart[-1] = _T('\0'); /* Truncate to directory name only */
+
+    _tcscpy(szDirOnly, szFullPath);
+    if (szDirOnly[0] && szDirOnly[1] == _T(':') && !szDirOnly[2])
+        _tcscat(szDirOnly, _T("\\"));
+    dwAttr = GetFileAttributes(szDirOnly);
+    if (dwAttr == INVALID_FILE_ATTRIBUTES)
+    {
+        DWORD dwErr = GetLastError();
+
+        if (dwErr == ERROR_FILE_NOT_FOUND || dwErr == ERROR_PATH_NOT_FOUND)
+        {
+            TCHAR szRoot[4] = _T("?:\\");
+
+            if (szFullPath[0] && szFullPath[1] == _T(':'))
+            {
+                szRoot[0] = szFullPath[0];
+                return (GetDriveType(szRoot) == DRIVE_NO_ROOT_DIR) ? ERROR_PATH_NOT_FOUND : ERROR_FILE_NOT_FOUND;
+            }
+            return ERROR_FILE_NOT_FOUND;
+        }
+    }
+    return ERROR_SUCCESS;
+}
+
 INT
 CommandDir(LPTSTR rest)
 {
@@ -1904,6 +1975,7 @@ CommandDir(LPTSTR rest)
     UINT    loop = 0;
     DIRSWITCHFLAGS stFlags;
     INT ret = 1;
+    ULONG ulGroupFound = 0;
     BOOL ChangedVolume;
 
     /* Initialize Switch Flags < Default switches are set here! > */
@@ -1953,7 +2025,23 @@ CommandDir(LPTSTR rest)
         }
     }
 
+    /* Every entry is checked before one is listed */
+    for (loop = 0; loop < (UINT)entries; loop++)
+    {
+        DWORD dwEntryError = DirEntryError(params[loop]);
+
+        if (dwEntryError)
+        {
+            ErrorMessage(dwEntryError, NULL);
+            ret = 1;
+            goto cleanup;
+        }
+    }
+
     prev_volume[0] = _T('\0');
+    s_bDeferNotFound = TRUE;
+    s_bNotFoundSeen = FALSE;
+    ulGroupFound = 0;
 
     /* Reset paging state */
     if (stFlags.bPause)
@@ -2013,44 +2101,6 @@ CommandDir(LPTSTR rest)
         cPathSep = pszFilePart[-1];
         pszFilePart[-1] = _T('\0'); /* Truncate to directory name only */
 
-        /* A directory that is not there gets no banner and no summary: the system text on
-         * the error stream, "file" for a missing directory and "path" for a missing drive
-         * (measured; a directory that exists but has no match keeps banner + "File Not Found") */
-        {
-            TCHAR szDirOnly[MAX_PATH];
-            DWORD dwAttr;
-
-            _tcscpy(szDirOnly, szFullPath);
-            if (szDirOnly[0] && szDirOnly[1] == _T(':') && !szDirOnly[2])
-                _tcscat(szDirOnly, _T("\\"));
-            dwAttr = GetFileAttributes(szDirOnly);
-            if (dwAttr == INVALID_FILE_ATTRIBUTES)
-            {
-                DWORD dwErr = GetLastError();
-
-                if (dwErr == ERROR_FILE_NOT_FOUND || dwErr == ERROR_PATH_NOT_FOUND)
-                {
-                    TCHAR szRoot[4] = _T("?:\\");
-
-                    if (szFullPath[0] && szFullPath[1] == _T(':'))
-                    {
-                        szRoot[0] = szFullPath[0];
-                        if (GetDriveType(szRoot) == DRIVE_NO_ROOT_DIR)
-                            dwErr = ERROR_PATH_NOT_FOUND;
-                        else
-                            dwErr = ERROR_FILE_NOT_FOUND;
-                    }
-                    else
-                        dwErr = ERROR_FILE_NOT_FOUND;
-                    ErrorMessage(dwErr, NULL);
-                    nErrorLevel = 1;
-                    ret = 1;
-                    prev_volume[0] = _T('\0');
-                    continue;
-                }
-            }
-        }
-
         if (ChangedVolume && !stFlags.bBareFormat &&
             !PrintDirectoryHeader(szFullPath, &stFlags))
         {
@@ -2077,9 +2127,22 @@ CommandDir(LPTSTR rest)
                            recurse_bytes,
                            &stFlags,
                            TRUE) ? 1 : 0;
+        /* The end of a group: the next entry is in another directory (measured on Windows 10: "dir a.txt nofile"
+         * lists a.txt and ends with 0, "dir a.txt sub\\nofile" says File Not Found and ends with 1) */
+        ulGroupFound += recurse_file_cnt + recurse_dir_cnt;
+        if (loop + 1 >= (UINT)entries || !DirSameDirectory(params[loop], params[loop + 1]))
+        {
+            if (!ulGroupFound && s_bNotFoundSeen)
+                error_file_not_found();
+            ret = ulGroupFound ? 0 : 1;
+            ulGroupFound = 0;
+            s_bNotFoundSeen = FALSE;
+        }
     }
 
 cleanup:
+    s_bDeferNotFound = FALSE;
+    nErrorLevel = ret;
     freep(params);
 
     return ret;
