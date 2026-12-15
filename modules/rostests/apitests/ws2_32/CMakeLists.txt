@@ -57,6 +57,7 @@ list(APPEND SOURCE
     sendorder.c
     sendroutine.c
     transmitdelivered.c
+    failedwindowsend.c
     sendthreadexit.c
     recvthreadexit.c
     selectresetfull.c

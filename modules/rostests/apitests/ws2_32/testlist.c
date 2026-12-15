@@ -63,6 +63,7 @@ extern void func_sendwhole(void);
 extern void func_sendorder(void);
 extern void func_sendroutine(void);
 extern void func_transmitdelivered(void);
+extern void func_failedwindowsend(void);
 extern void func_sendthreadexit(void);
 extern void func_recvthreadexit(void);
 extern void func_selectresetfull(void);
@@ -202,6 +203,7 @@ const struct test winetest_testlist[] =
     { "sendorder", func_sendorder },
     { "sendroutine", func_sendroutine },
     { "transmitdelivered", func_transmitdelivered },
+    { "failedwindowsend", func_failedwindowsend },
     { "sendthreadexit", func_sendthreadexit },
     { "recvthreadexit", func_recvthreadexit },
     { "selectresetfull", func_selectresetfull },

@@ -15,9 +15,12 @@
 #define AFD_MAX_SEND_TA_LENGTH 256
 
 /* The socket cannot take more data now: it is not writable, and the FD_WRITE of a stream socket is signalled again
- * when it can (a datagram socket signals FD_WRITE when it is bound or connected only) */
+ * when it can (a datagram socket signals FD_WRITE when it is bound or connected only). A socket whose connection
+ * failed stays writable: its sends fail at once */
 #define AfdWriteBlocked(FCB) \
     do { \
+        if ((FCB)->PollState & AFD_EVENT_ABORT) \
+            break; \
         (FCB)->PollState &= ~AFD_EVENT_SEND; \
         if (!((FCB)->Flags & AFD_ENDPOINT_CONNECTIONLESS)) \
             (FCB)->EventSelectDisabled &= ~AFD_EVENT_SEND; \
@@ -345,6 +348,34 @@ AfdTdiSendWindow(PAFD_FCB FCB, USHORT Flags)
                           FCB);
 }
 
+/* The transport failed the window with a reset. A socket that reads learns of a reset through its receive; one that
+ * has no receive posted (its own buffer is full of data it has not read) learns of it only here. As on Windows
+ * (measured on Windows 10 22H2, x64 and x86): the data not read is discarded, the socket polls writable with
+ * POLLHUP|POLLERR, FD_WRITE and FD_CLOSE come, and send and recv fail with the reset. Other failures are not
+ * measured and change nothing. The state lock is held */
+static
+VOID
+AfdSendFailedReset
+( PAFD_FCB FCB,
+  NTSTATUS Status ) {
+    /* A posted receive is completed with the same reset by the receive path, which reports it there and in order */
+    if (Status != STATUS_CONNECTION_RESET || FCB->ConnectionAborted || FCB->TdiReceiveClosed ||
+        FCB->ReceiveIrp.InFlightRequest || FCB->RecvDeferred ||
+        (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS))
+        return;
+
+    FCB->TdiReceiveClosed = TRUE;
+    FCB->LastReceiveStatus = Status;
+    FCB->Recv.Content = 0;
+    FCB->Recv.BytesUsed = 0;
+    AfdOobDiscardInline(FCB);
+    FCB->PollState &= ~AFD_EVENT_RECEIVE;
+    FCB->PollState |= AFD_EVENT_ABORT | AFD_EVENT_SEND;
+    FCB->PollStatus[FD_CLOSE_BIT] = Status;
+    FCB->PollStatus[FD_WRITE_BIT] = STATUS_SUCCESS;
+    PollReeval(FCB->DeviceExt, FCB->FileObject);
+}
+
 /* What follows a send to the transport that sent Sent bytes of the window: completes the requests
  * whose bytes are all sent, refills the window and sends what is in it. The socket state lock is held */
 static
@@ -391,6 +422,8 @@ AfdSendCompleted
     }
 
     if( !NT_SUCCESS(Status) ) {
+        AfdSendFailedReset( FCB, Status );
+
         /* Complete all following send IRPs with error */
 
         while( !IsListEmpty( &FCB->PendingIrpList[FUNCTION_SEND] ) ) {
