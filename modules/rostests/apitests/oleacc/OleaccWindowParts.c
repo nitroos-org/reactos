@@ -290,6 +290,8 @@ static void title_elems(const char *what, HWND hwnd, const LONG state[6], const 
     IAccessible_Release(acc);
 }
 
+static void check_sysmenu_part(const char *what, HWND hwnd);
+
 static void test_title_bar(void)
 {
     static const LONG s_full[6] = { 0, INV, 0, 0, INV, 0 }, n_full[6] = { 0, 2, 3, 5, 5, 0 }, p_full[6] = { 0, 0, 0, 2, 3, 3 };
@@ -351,9 +353,6 @@ static void test_title_bar(void)
     DestroyWindow(hwnd);
 
     hwnd = make_top(L"minimized", WS_OVERLAPPEDWINDOW | WS_MINIMIZE, 0, NULL);
-    /* a window that is minimized when it is created has no system menu until it is asked for one; asking for the
-       menu bar information of the system menu does that under a lock that is too weak in a checked win32k */
-    GetSystemMenu(hwnd, FALSE);
     title_elems("minimized window", hwnd, s_full, n_full, p_full, 2, 5, L"Restore", NULL, FALSE);
     acc = get_part(hwnd, OBJID_TITLEBAR);
     if (acc)
@@ -361,6 +360,8 @@ static void test_title_bar(void)
         check_action("minimized window", acc, 2, S_OK, WM_SYSCOMMAND, SC_RESTORE);
         IAccessible_Release(acc);
     }
+    /* a window that is minimized when it is created has no system menu object until it is asked for one: the question creates it */
+    check_sysmenu_part("minimized window", hwnd);
     DestroyWindow(hwnd);
 }
 
@@ -491,6 +492,51 @@ static void test_scroll_bars(void)
     DestroyWindow(hwnd);
 }
 
+static void check_sysmenu_part(const char *what, HWND hwnd)
+{
+    IAccessible *acc;
+    VARIANT v;
+    HRESULT hr;
+
+    acc = get_part(hwnd, OBJID_SYSMENU);
+    if (acc)
+    {
+        struct el e = { L"System", NULL, ROLE_SYSTEM_MENUITEM, STATE_SYSTEM_FOCUSABLE | STATE_SYSTEM_HASPOPUP, NULL, L"Alt+Space", S_FALSE };
+        LONG count = -1;
+        BSTR str = NULL;
+        IDispatch *disp = (IDispatch *)1;
+        RECT rc;
+
+        hr = IAccessible_get_accChildCount(acc, &count);
+        ok(hr == S_OK && count == 1, "%s: system menu: child count hr %#lx %ld\n", what, hr, count);
+        hr = IAccessible_get_accName(acc, child_id(2), &str);
+        ok(hr == E_INVALIDARG && !str, "%s: system menu: name of the second child hr %#lx\n", what, hr);
+        SysFreeString(str);
+        str = NULL; hr = IAccessible_get_accName(acc, child_id(1), &str);
+        str_is(what, 1, hr, str, e.name);
+        str = (BSTR)1; hr = IAccessible_get_accValue(acc, child_id(1), &str);
+        ok(hr == S_FALSE && !str, "%s: system menu: value hr %#lx\n", what, hr);
+        str = NULL; hr = IAccessible_get_accKeyboardShortcut(acc, child_id(1), &str);
+        str_is(what, 1, hr, str, e.shortcut);
+        VariantInit(&v);
+        hr = IAccessible_get_accRole(acc, child_id(1), &v);
+        ok(hr == S_OK && V_VT(&v) == VT_I4 && V_I4(&v) == ROLE_SYSTEM_MENUITEM, "%s: system menu: role hr %#lx\n", what, hr);
+        VariantInit(&v);
+        hr = IAccessible_get_accState(acc, child_id(1), &v);
+        ok(hr == S_OK && V_VT(&v) == VT_I4 && V_I4(&v) == e.state, "%s: system menu: state hr %#lx %#lx\n", what, hr,
+           V_VT(&v) == VT_I4 ? V_I4(&v) : -1);
+        ok(loc(acc, 1, &rc), "%s: system menu: no location\n", what);
+        str = NULL; hr = IAccessible_get_accDefaultAction(acc, child_id(1), &str);
+        ok(hr == DISP_E_MEMBERNOTFOUND && !str, "%s: system menu: default action hr %#lx\n", what, hr);
+        SysFreeString(str);
+        ok(!nav(acc, NAVDIR_NEXT, 1) && !nav(acc, NAVDIR_PREVIOUS, 1), "%s: system menu: neighbours of its only item\n", what);
+        /* the item has a popup menu as its child; that is not served, so accChild is not compared */
+        hr = IAccessible_get_accChild(acc, child_id(1), &disp);
+        if (disp && disp != (IDispatch *)1) IDispatch_Release(disp);
+        IAccessible_Release(acc);
+    }
+}
+
 static void test_menus(void)
 {
     static const WCHAR *const names[] = { L"File", L"Edit", L"Help" };
@@ -552,43 +598,7 @@ static void test_menus(void)
         IAccessible_Release(acc);
     }
 
-    acc = get_part(hwnd, OBJID_SYSMENU);
-    if (acc)
-    {
-        struct el e = { L"System", NULL, ROLE_SYSTEM_MENUITEM, STATE_SYSTEM_FOCUSABLE | STATE_SYSTEM_HASPOPUP, NULL, L"Alt+Space", S_FALSE };
-        LONG count = -1;
-        BSTR str = NULL;
-        IDispatch *disp = (IDispatch *)1;
-        RECT rc;
-
-        hr = IAccessible_get_accChildCount(acc, &count);
-        ok(hr == S_OK && count == 1, "system menu: child count hr %#lx %ld\n", hr, count);
-        hr = IAccessible_get_accName(acc, child_id(2), &str);
-        ok(hr == E_INVALIDARG && !str, "system menu: name of the second child hr %#lx\n", hr);
-        SysFreeString(str);
-        str = NULL; hr = IAccessible_get_accName(acc, child_id(1), &str);
-        str_is("system menu", 1, hr, str, e.name);
-        str = (BSTR)1; hr = IAccessible_get_accValue(acc, child_id(1), &str);
-        ok(hr == S_FALSE && !str, "system menu: value hr %#lx\n", hr);
-        str = NULL; hr = IAccessible_get_accKeyboardShortcut(acc, child_id(1), &str);
-        str_is("system menu", 1, hr, str, e.shortcut);
-        VariantInit(&v);
-        hr = IAccessible_get_accRole(acc, child_id(1), &v);
-        ok(hr == S_OK && V_VT(&v) == VT_I4 && V_I4(&v) == ROLE_SYSTEM_MENUITEM, "system menu: role hr %#lx\n", hr);
-        VariantInit(&v);
-        hr = IAccessible_get_accState(acc, child_id(1), &v);
-        ok(hr == S_OK && V_VT(&v) == VT_I4 && V_I4(&v) == e.state, "system menu: state hr %#lx %#lx\n", hr,
-           V_VT(&v) == VT_I4 ? V_I4(&v) : -1);
-        ok(loc(acc, 1, &rc), "system menu: no location\n");
-        str = NULL; hr = IAccessible_get_accDefaultAction(acc, child_id(1), &str);
-        ok(hr == DISP_E_MEMBERNOTFOUND && !str, "system menu: default action hr %#lx\n", hr);
-        SysFreeString(str);
-        ok(!nav(acc, NAVDIR_NEXT, 1) && !nav(acc, NAVDIR_PREVIOUS, 1), "system menu: neighbours of its only item\n");
-        /* the item has a popup menu as its child; that is not served, so accChild is not compared */
-        hr = IAccessible_get_accChild(acc, child_id(1), &disp);
-        if (disp && disp != (IDispatch *)1) IDispatch_Release(disp);
-        IAccessible_Release(acc);
-    }
+    check_sysmenu_part("window with a menu", hwnd);
 
     /* the size grip has no children */
     acc = get_part(hwnd, OBJID_SIZEGRIP);
