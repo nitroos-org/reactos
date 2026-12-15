@@ -822,6 +822,7 @@
 @ stdcall MmCommitSessionMappedView(ptr ptr)
 @ stdcall MmCreateMdl(ptr ptr long)
 @ stdcall -dbg MmDbgTestOomRetryBound(long long)
+@ stdcall -dbg MmDbgTestFaultWaitBound(long long long long)
 @ stdcall MmCreateMirror()
 @ stdcall MmCreateSection(ptr long ptr ptr long long ptr ptr)
 @ stdcall MmDisableModifiedWriteOfSection(long)

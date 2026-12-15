@@ -290,10 +290,14 @@ MiPagerEndOfFault(VOID)
 }
 
 /*
- * Longest a user thread waits, in total, for a fault on a user address to get
- * a page (100 ns units). Each balancer pass resets the no-progress count, so
- * with nothing the balancer can free a thread that cannot get a page waits
- * for ever. After this the fault fails with STATUS_NO_MEMORY, which the trap
+ * Longest a user thread waits for a fault on a user address to get a page
+ * while the memory managers reclaim nothing (100 ns units). Each balancer pass
+ * resets the no-progress count, so with nothing the balancer can free a thread
+ * that cannot get a page would wait for ever. The time counts from the last
+ * reclaim seen (MiFaultReclaimToken): while pages are trimmed, written to the
+ * paging file, repurposed or freed, the system is paging, not out of memory,
+ * and a fault that keeps losing the freed pages to other faulting threads goes
+ * on waiting instead of failing. After this the fault fails with STATUS_NO_MEMORY, which the trap
  * handler turns into an in-page error exception in that process: it dies or
  * handles the error, the system goes on. A bugcheck is the alternative:
  * giving it the reserved pages starves page tables and lock holders (0x7A),
@@ -303,37 +307,104 @@ MiPagerEndOfFault(VOID)
 #define MI_MAX_FAULT_WAIT (30LL * 10000000LL)
 
 /*
+ * Longest a user thread waits in total, from the first attempt of the fault, whatever is reclaimed meanwhile. The
+ * reclaim counters also move without making a page usable for the waiter (a trimmed page faulted back, a file page
+ * written back and still in use), so they alone can keep a fault waiting for ever; the cache path bounds its own
+ * "since the last reclaim" wait the same way (two minutes, section.c).
+ */
+#define MI_MAX_FAULT_WAIT_TOTAL (120LL * 10000000LL)
+
+/* The out-of-memory wait of one fault */
+typedef struct _MI_FAULT_WAIT
+{
+    ULONG NoProgressSpins;  /* consecutive retries that could only spin (a lock the balancer needs is held) */
+    LONGLONG FirstWait;     /* interrupt time of the first out-of-memory retry, 0 before it */
+    LONGLONG LastReclaim;   /* interrupt time at which a reclaim was last seen */
+    ULONG Reclaim;          /* the reclaim number seen then */
+    LONGLONG Bound;         /* longest wait with nothing reclaimed */
+    LONGLONG Ceiling;       /* longest wait in total */
+    BOOLEAN TestOnly;       /* the reclaim number is TestReclaim alone (MmDbgTestFaultWaitBound) */
+    ULONG TestReclaim;
+} MI_FAULT_WAIT, *PMI_FAULT_WAIT;
+
+FORCEINLINE
+VOID
+MiInitializeFaultWait(
+    _Out_ PMI_FAULT_WAIT Wait)
+{
+    RtlZeroMemory(Wait, sizeof(*Wait));
+    Wait->Bound = MI_MAX_FAULT_WAIT;
+    Wait->Ceiling = MI_MAX_FAULT_WAIT_TOTAL;
+}
+
+/*
+ * A number that changes whenever a memory manager reclaims pages: a page trimmed from a working set, written to the
+ * paging file, repurposed from the standby list, freed by the legacy balancer, or reclaimed from a section view
+ * (MiReclaimProgress). Wraps; only compared for change.
+ */
+FORCEINLINE
+ULONG
+MiFaultReclaimToken(
+    _In_ PMI_FAULT_WAIT Wait)
+{
+    if (Wait->TestOnly)
+        return Wait->TestReclaim;
+
+    return *(volatile ULONG *)&MiPagerCounters.Trimmed +
+           *(volatile ULONG *)&MiPagerCounters.Written +
+           *(volatile ULONG *)&MiPagerCounters.Repurposed +
+           *(volatile ULONG *)&MiPagerCounters.LegacyFreed +
+           (ULONG)MiReclaimProgress;
+}
+
+/*
  * Decide how to handle STATUS_NO_MEMORY from a page fault. A real balancer wait
  * (progress possible) resets the no-progress counter and always retries, exactly
  * as the fault path always did. A no-progress spin (a lock we hold blocks the
- * balancer) is counted and bounded. Returns TRUE to retry the fault, FALSE to
- * give up and propagate STATUS_NO_MEMORY.
+ * balancer) is counted and bounded. A fault on a user address of a process that is
+ * not critical gives up after Wait->Bound with nothing reclaimed, and after
+ * Wait->Ceiling in total. Returns TRUE to retry the fault, FALSE to give up and
+ * propagate STATUS_NO_MEMORY.
  */
 static
 BOOLEAN
-MiRetryOutOfMemoryFault(PULONG NoProgressSpins, PLONGLONG WaitStart, PVOID Address)
+MiRetryOutOfMemoryFault(PMI_FAULT_WAIT Wait, PVOID Address)
 {
     BOOLEAN Bounded;
     LONGLONG Now;
+    ULONG Progress;
 
     Bounded = ((ULONG_PTR)Address <= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS) &&
               !MiIsCriticalProcess(PsGetCurrentProcess());
     if (Bounded)
     {
         Now = (LONGLONG)KeQueryInterruptTime();
-        if (*WaitStart == 0)
-            *WaitStart = Now;
-        else if ((Now - *WaitStart) > MI_MAX_FAULT_WAIT)
+        Progress = MiFaultReclaimToken(Wait);
+        if (Wait->FirstWait == 0)
         {
-            DPRINT1("MM: fault at %p in %.16s waited %I64d s for memory, failing it\n", Address,
-                    PsGetCurrentProcess()->ImageFileName, (Now - *WaitStart) / 10000000LL);
+            Wait->FirstWait = Now;
+            Wait->LastReclaim = Now;
+            Wait->Reclaim = Progress;
+        }
+        else if (Progress != Wait->Reclaim)
+        {
+            /* Pages were reclaimed since the last retry: the bound counts from now */
+            Wait->LastReclaim = Now;
+            Wait->Reclaim = Progress;
+        }
+
+        if (((Now - Wait->LastReclaim) > Wait->Bound) || ((Now - Wait->FirstWait) > Wait->Ceiling))
+        {
+            DPRINT1("MM: fault at %p in %.16s waited %I64d s for memory (%I64d s with nothing reclaimed), failing it\n",
+                    Address, PsGetCurrentProcess()->ImageFileName, (Now - Wait->FirstWait) / 10000000LL,
+                    (Now - Wait->LastReclaim) / 10000000LL);
             return FALSE;
         }
     }
 
     if (MiWaitForFreePages())
     {
-        *NoProgressSpins = 0;
+        Wait->NoProgressSpins = 0;
 
         /* A balancer pass that freed nothing returns at once: do not spin through the pass until the bound */
         if (Bounded && (MmAvailablePages < 256))
@@ -346,7 +417,7 @@ MiRetryOutOfMemoryFault(PULONG NoProgressSpins, PLONGLONG WaitStart, PVOID Addre
         return TRUE;
     }
 
-    return (++(*NoProgressSpins) < MiMaxOomSpinRetries);
+    return (++Wait->NoProgressSpins < MiMaxOomSpinRetries);
 }
 
 #if DBG
@@ -371,12 +442,12 @@ MmDbgTestOomRetryBound(IN ULONG SimulatedMax,
                        IN ULONG Ceiling)
 {
     ULONG SavedMax = MiMaxOomSpinRetries;
-    ULONG NoProgressSpins = 0;
-    LONGLONG WaitStart = 0;
+    MI_FAULT_WAIT Wait;
     ULONG Iterations = 0;
     PMMSUPPORT AddressSpace = &PsGetCurrentProcess()->Vm;
     BOOLEAN KeepGoing;
 
+    MiInitializeFaultWait(&Wait);
     MiMaxOomSpinRetries = SimulatedMax;
 
     MmLockAddressSpace(AddressSpace);
@@ -384,7 +455,7 @@ MmDbgTestOomRetryBound(IN ULONG SimulatedMax,
 
     do
     {
-        KeepGoing = MiRetryOutOfMemoryFault(&NoProgressSpins, &WaitStart, (PVOID)MmSystemRangeStart);
+        KeepGoing = MiRetryOutOfMemoryFault(&Wait, (PVOID)MmSystemRangeStart);
         Iterations++;
     }
     while (KeepGoing && (Iterations < Ceiling));
@@ -394,6 +465,48 @@ MmDbgTestOomRetryBound(IN ULONG SimulatedMax,
 
     MiMaxOomSpinRetries = SavedMax;
     return Iterations;
+}
+
+/*
+ * Test hook for the wait bound of a user-address fault. Retries an out-of-memory fault on a user address exactly as
+ * MmAccessFault does, for at most Milliseconds, and returns the milliseconds it went on. The bound with nothing
+ * reclaimed and the total ceiling of this one wait are BoundMilliseconds and CeilingMilliseconds (0: the real ones),
+ * so the test runs in seconds; nothing outside this call changes. The reclaim number of the wait is the test's own:
+ * with Reclaim set every retry counts one reclaimed page, without it nothing is reclaimed (what the pager really does
+ * meanwhile is not seen). Debug only, like MmDbgTestOomRetryBound; the export is -dbg.
+ */
+ULONG
+NTAPI
+MmDbgTestFaultWaitBound(IN ULONG Milliseconds,
+                        IN BOOLEAN Reclaim,
+                        IN ULONG BoundMilliseconds,
+                        IN ULONG CeilingMilliseconds)
+{
+    MI_FAULT_WAIT Wait;
+    LONGLONG Start = (LONGLONG)KeQueryInterruptTime();
+    LONGLONG Elapsed;
+
+    MiInitializeFaultWait(&Wait);
+    Wait.TestOnly = TRUE;
+    if (BoundMilliseconds != 0)
+        Wait.Bound = (LONGLONG)BoundMilliseconds * 10000LL;
+    if (CeilingMilliseconds != 0)
+        Wait.Ceiling = (LONGLONG)CeilingMilliseconds * 10000LL;
+
+    for (;;)
+    {
+        if (Reclaim)
+            Wait.TestReclaim++;
+        Elapsed = (LONGLONG)KeQueryInterruptTime() - Start;
+        if (Elapsed >= (LONGLONG)Milliseconds * 10000LL)
+            break;
+        if (!MiRetryOutOfMemoryFault(&Wait, (PVOID)MM_LOWEST_USER_ADDRESS))
+        {
+            Elapsed = (LONGLONG)KeQueryInterruptTime() - Start;
+            break;
+        }
+    }
+    return (ULONG)(Elapsed / 10000LL);
 }
 #endif /* DBG */
 
@@ -407,8 +520,9 @@ MmAccessFault(IN ULONG FaultCode,
     PMMVAD Vad = NULL;
     NTSTATUS Status;
     BOOLEAN IsArm3Fault = FALSE;
-    ULONG NoProgressSpins = 0;
-    LONGLONG WaitStart = 0;
+    MI_FAULT_WAIT Wait;
+
+    MiInitializeFaultWait(&Wait);
 
     /* One fault: a retry through Again is the same fault */
     MI_PRCB_COUNT_ADD(MmPageFaultCount, 1);
@@ -558,7 +672,7 @@ Again:
 
     if (Status == STATUS_NO_MEMORY)
     {
-        if (MiRetryOutOfMemoryFault(&NoProgressSpins, &WaitStart, Address))
+        if (MiRetryOutOfMemoryFault(&Wait, Address))
             goto Again;
     }
 
@@ -573,7 +687,7 @@ Arm3Done:
      */
     if (Status == STATUS_NO_MEMORY)
     {
-        if (MiRetryOutOfMemoryFault(&NoProgressSpins, &WaitStart, Address))
+        if (MiRetryOutOfMemoryFault(&Wait, Address))
             goto Again;
         MiPagerEndOfFault();
         MiCountProcessPageFault(Address, Status);
