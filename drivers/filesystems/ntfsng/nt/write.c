@@ -1993,7 +1993,8 @@ NTSTATUS NgFlushBuffers(PDEVICE_OBJECT DeviceObject, PIRP Irp)
  * power goes off (the power button shuts the system down without ending them), and a commit of
  * theirs that the power cut short would leave a transaction for the journal's replay, which a
  * reader that does not replay it (another system on the same disk) never sees.  Their later
- * changes stay in memory; a flush of them fails.
+ * changes stay in memory; a flush of them fails.  The freeze follows only the request to the control
+ * device: the same handler serves volume devices, where a driver's shutdown request is no last sync.
  */
 NTSTATUS NgShutdown(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
@@ -2002,7 +2003,6 @@ NTSTATUS NgShutdown(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     ULONG Count = 0, Cap = RTL_NUMBER_OF(Local), Live = 0, Skipped = 0, i;
     unsigned long Writes, Syncs, Skips, Dirties;
     unsigned long long Bytes;
-    UNREFERENCED_PARAMETER(DeviceObject);
     UNREFERENCED_PARAMETER(Irp);
 
     /* Each volume in the snapshot is pinned, so the pointers stay valid outside the list lock; a
@@ -2059,7 +2059,10 @@ NTSTATUS NgShutdown(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         /* Paging writes in their unlocked transfer reach the device before the sync's flush. */
         NgDrainDataIoCallback(Vcb);
         ngc_sync(Vcb->Core);
-        ngc_freeze(Vcb->Core);
+        /* Only the system's shutdown (the request to the control device) is the last sync.  A shutdown
+         * request that a driver sends to a volume device can come at any time; it syncs and nothing more. */
+        if (DeviceObject == NgGlobal.ControlDevice)
+            ngc_freeze(Vcb->Core);
         ngc_volinfo(Vcb->Core, &Vcb->Info);
         ngc_jnl_report(Vcb->Core);
         NgReleaseCore(Vcb);
