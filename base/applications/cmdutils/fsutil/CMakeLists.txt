@@ -5,6 +5,7 @@ list(APPEND SOURCE
     fsinfo.c
     fsutil.c
     hardlink.c
+    reparsepoint.c
     volume.c
     fsutil.h)
 add_executable(fsutil ${SOURCE} fsutil.rc)
