@@ -23,6 +23,7 @@ list(APPEND SOURCE
     CreateDIBitmap.c
     CreateDIBPatternBrush.c
     CreateDIBSection.c
+    DeletePalette.c
     CreateFont.c
     CreateFontIndirect.c
     CreateHalftonePalette.c

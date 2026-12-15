@@ -196,18 +196,21 @@ EBRUSHOBJ_vCleanup(EBRUSHOBJ *pebo)
         pebo->psoMask = NULL;
     }
 
-    /* Dereference the palettes */
+    /* Dereference the palettes (and forget them: a DC cleans its brushes again later) */
     if (pebo->ppalSurf)
     {
         PALETTE_ShareUnlockPalette(pebo->ppalSurf);
+        pebo->ppalSurf = NULL;
     }
     if (pebo->ppalDC)
     {
         PALETTE_ShareUnlockPalette(pebo->ppalDC);
+        pebo->ppalDC = NULL;
     }
     if (pebo->ppalDIB)
     {
         PALETTE_ShareUnlockPalette(pebo->ppalDIB);
+        pebo->ppalDIB = NULL;
     }
 }
 

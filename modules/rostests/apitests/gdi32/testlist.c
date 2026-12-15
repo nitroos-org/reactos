@@ -23,6 +23,7 @@ extern void func_CreateCompatibleDC(void);
 extern void func_CreateDIBitmap(void);
 extern void func_CreateDIBPatternBrush(void);
 extern void func_CreateDIBSection(void);
+extern void func_DeletePalette(void);
 extern void func_CreateFont(void);
 extern void func_CreateFontIndirect(void);
 extern void func_CreateIconIndirect(void);
@@ -168,6 +169,7 @@ const struct test winetest_testlist[] =
     { "CreateDIBitmap", func_CreateDIBitmap },
     { "CreateDIBPatternBrush", func_CreateDIBPatternBrush },
     { "CreateDIBSection", func_CreateDIBSection },
+    { "DeletePalette", func_DeletePalette },
     { "CreateFont", func_CreateFont },
     { "CreateFontIndirect", func_CreateFontIndirect },
     { "CreateIconIndirect", func_CreateIconIndirect },

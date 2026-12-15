@@ -538,6 +538,8 @@ DC_vSelectPalette(PDC pdc, PPALETTE ppal)
     pdc->dclevel.ppal = ppal;
 }
 
+VOID FASTCALL DC_vRefreshBrushPalettes(PDC pdc);
+
 extern _Notnull_ PBRUSH pbrDefaultBrush;
 extern _Notnull_ PSURFACE psurfDefaultBitmap;
 

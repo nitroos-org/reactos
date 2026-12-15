@@ -57,6 +57,22 @@ DC_vUpdateFillBrush(PDC pdc)
     pdcattr->ulDirty_ &= ~(DIRTY_FILL | DC_BRUSH_DIRTY);
 }
 
+/* The four brushes of the DC are realized again from what the kernel has selected (brushes, pen, palette, surface),
+   one after the other, each one cleaned and initialized in the same call. The caller holds the DC. */
+VOID
+FASTCALL
+DC_vRefreshBrushPalettes(PDC pdc)
+{
+    if ((pdc->dclevel.pSurface == NULL) || (pdc->dclevel.pSurface->ppal == NULL) ||
+        (pdc->dclevel.pbrFill == NULL) || (pdc->dclevel.pbrLine == NULL))
+        return;
+
+    EBRUSHOBJ_vUpdateFromDC(&pdc->eboFill, pdc->dclevel.pbrFill, pdc);
+    EBRUSHOBJ_vUpdateFromDC(&pdc->eboLine, pdc->dclevel.pbrLine, pdc);
+    EBRUSHOBJ_vUpdateFromDC(&pdc->eboText, pbrDefaultBrush, pdc);
+    EBRUSHOBJ_vUpdateFromDC(&pdc->eboBackground, pbrDefaultBrush, pdc);
+}
+
 VOID
 FASTCALL
 DC_vUpdateLineBrush(PDC pdc)
@@ -235,6 +251,16 @@ GdiSelectPalette(
         /* Mark the brushes invalid */
         pdc->pdcattr->ulDirty_ |= DIRTY_FILL | DIRTY_LINE |
                                   DIRTY_BACKGROUND | DIRTY_TEXT;
+
+        /* The realized brushes of the DC hold the palette they were realized with, and a palette that is not
+           selected any more must not stay referenced by them (Windows 10 deletes it). Realize them again now with
+           the palette just selected: never leave them without palettes, and do not depend on the dirty bits in the
+           DC attributes, which a process can write. */
+        DC_vRefreshBrushPalettes(pdc);
+        DC_vUpdateFillBrush(pdc);
+        DC_vUpdateLineBrush(pdc);
+        DC_vUpdateTextBrush(pdc);
+        DC_vUpdateBackgroundBrush(pdc);
     }
 
     if(pdc->dctype == DCTYPE_MEMORY)

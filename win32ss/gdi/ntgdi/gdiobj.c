@@ -785,6 +785,20 @@ GDIOBJ_vReferenceObjectByPointer(POBJ pobj)
     DBG_LOGEVENT(&pobj->slhLog, EVENT_REFERENCE, cRefs);
 }
 
+/* The number of references to an object: for one with a handle the handle's own one plus every lock and every
+   selection into a DC */
+ULONG
+NTAPI
+GDIOBJ_ulReferenceCount(POBJ pobj)
+{
+    ULONG ulIndex = GDI_HANDLE_GET_INDEX(pobj->hHmgr);
+
+    if (ulIndex)
+        return gpaulRefCount[ulIndex] & REF_MASK_COUNT;
+
+    return pobj->ulShareCount;
+}
+
 PGDIOBJ
 NTAPI
 GDIOBJ_TryLockObject(
