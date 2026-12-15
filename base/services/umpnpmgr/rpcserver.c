@@ -4336,13 +4336,14 @@ PNP_AddID(
         goto Done;
     }
 
-    dwNewDeviceIdSize = lstrlenW(pszDeviceID);
-    if (!dwNewDeviceIdSize)
+    if (!lstrlenW(pszDeviceID))
     {
         ret = CR_INVALID_POINTER;
         goto Done;
     }
 
+    /* The list grows by the ID that is appended, its terminator and the list terminator */
+    dwNewDeviceIdSize = lstrlenW(pszID);
     dwDeviceIdListSize += (dwNewDeviceIdSize + 2) * sizeof(WCHAR);
 
     pszDeviceIdList = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, dwDeviceIdListSize);
