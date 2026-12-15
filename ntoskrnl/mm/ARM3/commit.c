@@ -526,6 +526,61 @@ MiChargeCommitWithGrowthEx(
     return FALSE;
 }
 
+/*
+ * Job accounting. EJOB.CurrentJobMemoryUsed is the sum of CommitCharge of every process whose MmCommitJob
+ * chain contains the job; the peaks are kept whether or not a limit is set. The counters are shared between
+ * processes, each under its own address space lock, so they change only with interlocked operations.
+ */
+static
+VOID
+MiRaiseJobPeak(
+    _Inout_ PULONG Peak,
+    _In_ SIZE_T Value)
+{
+    ULONG Old, New;
+
+    New = (Value > MAXULONG) ? MAXULONG : (ULONG)Value;
+    Old = *Peak;
+    while ((New > Old) &&
+           (InterlockedCompareExchange((PLONG)Peak, (LONG)New, (LONG)Old) != (LONG)Old))
+    {
+        Old = *Peak;
+    }
+}
+
+static
+VOID
+MiJobChargePages(
+    _Inout_ PEJOB Job,
+    _In_ SIZE_T Pages,
+    _In_ SIZE_T ProcessCharge)
+{
+    ULONG Used;
+
+    ASSERT(Pages <= MAXLONG);
+    Used = (ULONG)(InterlockedExchangeAdd((PLONG)&Job->CurrentJobMemoryUsed, (LONG)Pages) + (LONG)Pages);
+    MiRaiseJobPeak(&Job->PeakJobMemoryUsed, Used);
+    MiRaiseJobPeak(&Job->PeakProcessMemoryUsed, ProcessCharge);
+}
+
+static
+VOID
+MiJobReturnPages(
+    _Inout_ PEJOB Job,
+    _In_ SIZE_T Pages)
+{
+    ULONG Old;
+
+    ASSERT(Pages <= MAXLONG);
+    Old = (ULONG)InterlockedExchangeAdd((PLONG)&Job->CurrentJobMemoryUsed, -(LONG)Pages);
+    if (Old < Pages)
+    {
+        DPRINT1("MiJobReturnPages: job %p returns %Iu pages, only %lu charged\n", Job, Pages, Old);
+        ASSERT(FALSE);
+        InterlockedExchangeAdd((PLONG)&Job->CurrentJobMemoryUsed, (LONG)(Pages - Old));
+    }
+}
+
 VOID
 NTAPI
 MiAddProcessCommit(
@@ -533,6 +588,7 @@ MiAddProcessCommit(
     _In_ SIZE_T Pages)
 {
     SIZE_T NewCharge, Peak;
+    PEJOB Job;
 
     if (Pages == 0)
         return;
@@ -547,6 +603,12 @@ MiAddProcessCommit(
     {
         Peak = Process->CommitChargePeak;
     }
+
+    /* The chain starting at MmCommitJob cannot go away while the process is charged */
+    for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
+    {
+        MiJobChargePages(Job, Pages, NewCharge);
+    }
 }
 
 VOID
@@ -555,7 +617,8 @@ MiSubtractProcessCommit(
     _Inout_ PEPROCESS Process,
     _In_ SIZE_T Pages)
 {
-    SIZE_T OldCharge;
+    SIZE_T OldCharge, Removed;
+    PEJOB Job;
 
     if (Pages == 0)
         return;
@@ -563,13 +626,94 @@ MiSubtractProcessCommit(
     MI_ASSERT_PROCESS_COMMIT_LOCKED(Process);
 
     OldCharge = InterlockedExchangeAddSizeT(&Process->CommitCharge, -(LONG_PTR)Pages);
+    Removed = Pages;
     if (OldCharge < Pages)
     {
         DPRINT1("MiSubtractProcessCommit: process %p returns %Iu pages, only %Iu charged\n",
                 Process, Pages, OldCharge);
         ASSERT(FALSE);
         InterlockedExchangeAddSizeT(&Process->CommitCharge, Pages - OldCharge);
+        Removed = OldCharge;
     }
+
+    for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
+    {
+        MiJobReturnPages(Job, Removed);
+    }
+}
+
+static
+BOOLEAN
+MiJobIsInChain(
+    _In_ PEJOB Chain,
+    _In_ PEJOB Job)
+{
+    for (; Chain != NULL; Chain = Chain->ParentJob)
+    {
+        if (Chain == Job)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+VOID
+NTAPI
+MmAttachProcessCommitToJob(
+    _Inout_ PEPROCESS Process,
+    _In_ PEJOB Leaf)
+{
+    PEJOB Old, Job;
+    SIZE_T Charge;
+
+    KeAcquireGuardedMutex(&Process->AddressCreationLock);
+
+    /* Nothing is accounted for a process whose address space is gone */
+    if (Process->VmDeleted)
+    {
+        KeReleaseGuardedMutex(&Process->AddressCreationLock);
+        return;
+    }
+
+    /* A process joins its first job with its whole commit. When it is nested deeper, only the jobs of the
+       new chain that the old chain lacks take it over. */
+    Old = Process->MmCommitJob;
+    Charge = Process->CommitCharge;
+    for (Job = Leaf; (Job != NULL) && !MiJobIsInChain(Old, Job); Job = Job->ParentJob)
+    {
+        /* Joining is never refused for memory: the commit the process has is counted whatever the limits */
+        MiJobChargePages(Job, Charge, Charge);
+    }
+
+    Process->MmCommitJob = Leaf;
+    KeReleaseGuardedMutex(&Process->AddressCreationLock);
+}
+
+VOID
+NTAPI
+MmDetachProcessCommitFromJob(
+    _Inout_ PEPROCESS Process)
+{
+    PEJOB Job;
+    SIZE_T Charge;
+
+    /* Only a process that was attached has a chain, and attach and detach are serialized by the job locks
+       the caller holds. A process that never joined a job may not even have an initialized lock. */
+    if (Process->MmCommitJob == NULL)
+        return;
+
+    KeAcquireGuardedMutex(&Process->AddressCreationLock);
+    Charge = Process->CommitCharge;
+    if (Charge != 0)
+    {
+        for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
+        {
+            MiJobReturnPages(Job, Charge);
+        }
+    }
+
+    Process->MmCommitJob = NULL;
+    KeReleaseGuardedMutex(&Process->AddressCreationLock);
 }
 
 VOID

@@ -772,6 +772,9 @@ PspAssignNewProcessToJob(
 
     InsertTailList(&Job->ProcessListHead, &Process->JobLinks);
 
+    /* The commit the process has is counted in every job of the chain from now on */
+    MmAttachProcessCommitToJob(Process, Job);
+
     for (i = 0; i < Count; i++)
     {
         PEJOB Level = Chain[i];
@@ -1058,6 +1061,9 @@ PspNestProcessInJob(
     Process->Job = Target;
     Moved = TRUE;
 
+    /* Target takes over the commit of the process, the jobs above it have it already */
+    MmAttachProcessCommitToJob(Process, Target);
+
     Target->TotalProcesses++;
     Target->ActiveProcesses++;
 
@@ -1288,6 +1294,10 @@ PspRemoveProcessFromJob(
     /* Remove the process from the job's process list */
     RemoveEntryList(&Process->JobLinks);
     InitializeListHead(&Process->JobLinks);
+
+    /* Take what is left of the process commit out of the jobs: this runs before Process->Job is cleared,
+       which is what keeps the chain alive */
+    MmDetachProcessCommitFromJob(Process);
 
     /* TODO: Ensure that job limits are respected */
 
@@ -1639,6 +1649,10 @@ PspDeleteJob(_In_ PVOID ObjectBody)
     PEJOB Job = (PEJOB)ObjectBody;
 
     PAGED_CODE();
+
+    /* Every member returned its commit when it left (MmDetachProcessCommitFromJob): a count that is not zero
+       here is a charge that was never returned */
+    ASSERT(Job->CurrentJobMemoryUsed == 0);
 
     /* Let win32k tear down any per-job state it keeps for UI restrictions */
     if (Job->UIRestrictionsClass != 0 || FlagOn(Job->JobFlags, PSP_JOB_WIN32_STATE))

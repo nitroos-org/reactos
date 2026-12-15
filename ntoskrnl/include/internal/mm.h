@@ -1384,6 +1384,21 @@ MiReturnProcessCommit(
     _Inout_ PEPROCESS Process,
     _In_ SIZE_T Pages);
 
+/*
+ * Memory accounting of jobs. Ps calls these under the job locks (job lock, then the process
+ * address space lock): the process enters a job or is nested deeper, and leaves it for good.
+ */
+VOID
+NTAPI
+MmAttachProcessCommitToJob(
+    _Inout_ PEPROCESS Process,
+    _In_ PEJOB Leaf);
+
+VOID
+NTAPI
+MmDetachProcessCommitFromJob(
+    _Inout_ PEPROCESS Process);
+
 /* balance.c *****************************************************************/
 
 CODE_SEG("INIT")
