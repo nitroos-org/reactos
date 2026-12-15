@@ -16,6 +16,7 @@ list(APPEND SOURCE
     ScheduleJob.c
     StartDocPrinter.c
     UploadPrinterDriverPackage.c
+    XcvData.c
     testlist.c)
 
 add_executable(winspool_apitest ${SOURCE})
