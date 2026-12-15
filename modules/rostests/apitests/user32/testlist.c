@@ -53,6 +53,7 @@ extern void func_ClassDCThreadExit(void);
 extern void func_ComboDroppedControlRect(void);
 extern void func_EditGetLine(void);
 extern void func_CloseWindow(void);
+extern void func_ComboBoxInfo(void);
 extern void func_ConsoleControl(void);
 extern void func_CopyImage(void);
 extern void func_CalculatePopupWindowPosition(void);
@@ -354,6 +355,7 @@ const struct test winetest_testlist[] =
     { "ComboDroppedControlRect", func_ComboDroppedControlRect },
     { "EditGetLine", func_EditGetLine },
     { "CloseWindow", func_CloseWindow },
+    { "ComboBoxInfo", func_ComboBoxInfo },
     { "ConsoleControl", func_ConsoleControl },
     { "CopyImage", func_CopyImage },
     { "CalculatePopupWindowPosition", func_CalculatePopupWindowPosition },

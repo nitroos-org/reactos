@@ -4118,7 +4118,8 @@ NtUserGetComboBoxInfo(
    COMBOBOXINFO Info;
 
    TRACE("Enter NtUserGetComboBoxInfo\n");
-   UserEnterShared();
+   /* (exclusive: a combo box that is not the system's is sent a message) */
+   UserEnterExclusive();
 
    if (!(Wnd = UserGetWindowObject(hWnd)))
    {
@@ -4147,18 +4148,13 @@ NtUserGetComboBoxInfo(
 
    ppi = PsGetCurrentProcessWin32Process();
 
-   // Pass the user pointer, it was already probed.
+   /* A combo box that is not the system's (the version 6 combo box of comctl32) is asked, with a kernel copy of
+      the caller's record, in this process or another one (measured on Windows 10: answered in another process
+      of either bitness): its window procedure gets the record in its own layout, which for a 32-bit procedure
+      is not the layout of the record of this kernel */
    if ((Wnd->pcls->atomClassName != gpsi->atomSysClass[ICLS_COMBOBOX]) && Wnd->fnid != FNID_COMBOBOX)
    {
-      /* The record of a window of another process is not carried (its layout depends on the receiver's
-         bitness): the caller's address is never sent there */
-      if (ppi != Wnd->head.pti->ppi)
-      {
-         EngSetLastError(ERROR_ACCESS_DENIED);
-         Ret = FALSE;
-         goto Exit;
-      }
-      Ret = (BOOL)co_IntSendMessage(UserHMGetHandle(Wnd), CB_GETCOMBOBOXINFO, 0, (LPARAM)pcbi);
+      Ret = (BOOL)co_IntSendMessageWithRecord(UserHMGetHandle(Wnd), CB_GETCOMBOBOXINFO, 0, (LPARAM)pcbi);
       goto Exit;
    }
 

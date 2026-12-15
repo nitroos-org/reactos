@@ -25,6 +25,7 @@ list(APPEND SOURCE
     ComboDroppedControlRect.c
     EditGetLine.c
     CloseWindow.c
+    ComboBoxInfo.c
     ConsoleControl.c
     CopyImage.c
     CalculatePopupWindowPosition.c
