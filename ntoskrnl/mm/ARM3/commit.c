@@ -581,19 +581,14 @@ MiJobReturnPages(
     }
 }
 
-VOID
-NTAPI
-MiAddProcessCommit(
+/* The charge and the peak of the process alone; the jobs are the caller's. Returns the new charge. */
+static
+SIZE_T
+MiChargeProcessOnly(
     _Inout_ PEPROCESS Process,
     _In_ SIZE_T Pages)
 {
     SIZE_T NewCharge, Peak;
-    PEJOB Job;
-
-    if (Pages == 0)
-        return;
-
-    MI_ASSERT_PROCESS_COMMIT_LOCKED(Process);
 
     NewCharge = InterlockedExchangeAddSizeT(&Process->CommitCharge, Pages) + Pages;
 
@@ -604,10 +599,62 @@ MiAddProcessCommit(
         Peak = Process->CommitChargePeak;
     }
 
+    return NewCharge;
+}
+
+VOID
+NTAPI
+MiAddProcessCommit(
+    _Inout_ PEPROCESS Process,
+    _In_ SIZE_T Pages)
+{
+    SIZE_T NewCharge;
+    PEJOB Job;
+
+    if (Pages == 0)
+        return;
+
+    MI_ASSERT_PROCESS_COMMIT_LOCKED(Process);
+
+    NewCharge = MiChargeProcessOnly(Process, Pages);
+
     /* The chain starting at MmCommitJob cannot go away while the process is charged */
     for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
     {
         MiJobChargePages(Job, Pages, NewCharge);
+    }
+}
+
+/*
+ * Charge a job when its job memory limit allows it. A refused charge still reaches the peak of the job
+ * (Windows 10, build 19045: the peak of a job that refused a commit shows the commit it refused).
+ */
+static
+BOOLEAN
+MiJobTryChargePages(
+    _Inout_ PEJOB Job,
+    _In_ SIZE_T Pages)
+{
+    ULONG Old, New;
+
+    if (Pages > MAXLONG)
+        return FALSE;
+
+    for (;;)
+    {
+        Old = Job->CurrentJobMemoryUsed;
+        New = Old + (ULONG)Pages;
+        if ((New < Old) || ((Job->LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY) && (New > Job->JobMemoryLimit)))
+        {
+            MiRaiseJobPeak(&Job->PeakJobMemoryUsed, (New < Old) ? MAXULONG : New);
+            return FALSE;
+        }
+
+        if (InterlockedCompareExchange((PLONG)&Job->CurrentJobMemoryUsed, (LONG)New, (LONG)Old) == (LONG)Old)
+        {
+            MiRaiseJobPeak(&Job->PeakJobMemoryUsed, New);
+            return TRUE;
+        }
     }
 }
 
@@ -618,37 +665,70 @@ MiTryAddProcessCommit(
     _In_ SIZE_T Pages,
     _Out_opt_ PMI_JOB_LIMIT_HIT Hit)
 {
-    PEJOB Job;
-    SIZE_T Limit;
+    PEJOB Job, Undo;
+    SIZE_T Limit, NewCharge;
 
     /* A process in no job pays this one branch */
-    if ((Process->MmCommitJob != NULL) && (Pages != 0))
+    if ((Process->MmCommitJob == NULL) || (Pages == 0))
     {
-        MI_ASSERT_PROCESS_COMMIT_LOCKED(Process);
+        MiAddProcessCommit(Process, Pages);
+        return STATUS_SUCCESS;
+    }
 
-        /*
-         * The limit of every job of the chain applies to the whole commit of the process. Adds for
-         * this process are serialized by the lock, so the charge cannot change under the check.
-         */
-        for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
+    MI_ASSERT_PROCESS_COMMIT_LOCKED(Process);
+
+    /*
+     * The process limit of every job of the chain applies to the whole commit of the process. Adds
+     * for this process are serialized by the lock, so the charge cannot change under the check. It
+     * comes first: when the process limit and a job limit are both exceeded, only the process limit
+     * is reported (Windows 10, build 19045).
+     */
+    for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
+    {
+        if (!(Job->LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY))
+            continue;
+
+        Limit = Job->ProcessMemoryLimit;
+        if ((Pages > Limit) || (Process->CommitCharge > Limit - Pages))
         {
-            if (!(Job->LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY))
-                continue;
-
-            Limit = Job->ProcessMemoryLimit;
-            if ((Pages > Limit) || (Process->CommitCharge > Limit - Pages))
+            if (Hit != NULL)
             {
-                if (Hit != NULL)
-                {
-                    Hit->Job = Job;
-                    Hit->Message = JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT;
-                }
-                return STATUS_COMMITMENT_LIMIT;
+                Hit->Job = Job;
+                Hit->Message = JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT;
             }
+            return STATUS_COMMITMENT_LIMIT;
         }
     }
 
-    MiAddProcessCommit(Process, Pages);
+    /* Then the jobs, from the process's job up: a refusal gives back what the jobs below it took */
+    for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
+    {
+        if (!MiJobTryChargePages(Job, Pages))
+        {
+            for (Undo = Process->MmCommitJob; Undo != Job; Undo = Undo->ParentJob)
+                MiJobReturnPages(Undo, Pages);
+
+            /*
+             * The process peak of the jobs holds the commit the job limit refused (Windows 10, build 19045:
+             * a process of 200 MB in a job limited to 128 MB, refused 1 MB, shows 206792 KB). A refusal by the
+             * process limit above does not touch either peak.
+             */
+            for (Undo = Process->MmCommitJob; Undo != NULL; Undo = Undo->ParentJob)
+                MiRaiseJobPeak(&Undo->PeakProcessMemoryUsed, Process->CommitCharge + Pages);
+
+            if (Hit != NULL)
+            {
+                Hit->Job = Job;
+                Hit->Message = JOB_OBJECT_MSG_JOB_MEMORY_LIMIT;
+            }
+            return STATUS_COMMITMENT_LIMIT;
+        }
+    }
+
+    NewCharge = MiChargeProcessOnly(Process, Pages);
+    for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
+        MiRaiseJobPeak(&Job->PeakProcessMemoryUsed, NewCharge);
+
     return STATUS_SUCCESS;
 }
 

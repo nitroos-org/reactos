@@ -2156,6 +2156,157 @@ test_JobProcessMemoryLimit(void)
     }
 }
 
+/*
+ * JOB_OBJECT_LIMIT_JOB_MEMORY and nested jobs. Windows 10 (build 19045): the commit that takes the sum of the
+ * processes of a job above the limit fails with ERROR_COMMITMENT_LIMIT; a job limit above a nested job counts the
+ * processes of the nested job too; joining a job over its limit succeeds and the next commit fails; the peak of
+ * a job holds the commit it refused, the peak of its processes does not.
+ */
+static
+void
+test_JobMemoryLimit(void)
+{
+    MEMCHILD First, Second;
+    HANDLE hJob, hOuter, hInner;
+    char Reply[128];
+    SIZE_T PeakProcess, PeakJob, PeakProcess2, PeakJob2;
+
+    /* R5: 256 MB for the job, 160 MB in the first process: a commit of 160 MB in the second, a small one, fails */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_JOB_MEMORY, 0, 256 * MB_);
+    if (hJob != NULL && MemChildCreate(&First, hJob))
+    {
+        if (MemChildCreate(&Second, hJob))
+        {
+            SIZE_T PeakProcessBefore, PeakJobBefore;
+
+            MemChildOk(&First, "alloc 160", __LINE__);
+            MemChildOk(&Second, "alloc 1", __LINE__);
+            GetMemoryPeaks(hJob, &PeakProcessBefore, &PeakJobBefore, __LINE__);
+            ok(MemChildCmd(&Second, "alloc 160", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "the second commit answered %s", Reply);
+
+            /* The refused commit is in both peaks: the job's, and the process peak the job reports (the second
+               process would have had 1 MB and the 160 MB more, a little over the first). The same refusal again,
+               and a smaller one, change nothing; a larger one raises them (Windows 10, build 19045) */
+            GetMemoryPeaks(hJob, &PeakProcess, &PeakJob, __LINE__);
+            ok(PeakProcess > PeakProcessBefore && PeakProcess < PeakProcessBefore + 16 * MB_,
+               "PeakProcessMemoryUsed %Iu KB, was %Iu KB\n", PeakProcess / 1024, PeakProcessBefore / 1024);
+            ok(PeakJob >= PeakJobBefore + 159 * MB_ && PeakJob < PeakJobBefore + 161 * MB_,
+               "PeakJobMemoryUsed %Iu KB, was %Iu KB\n", PeakJob / 1024, PeakJobBefore / 1024);
+            ok(MemChildCmd(&Second, "alloc 160", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "the same commit again answered %s", Reply);
+            GetMemoryPeaks(hJob, &PeakProcess2, &PeakJob2, __LINE__);
+            ok(PeakProcess2 == PeakProcess && PeakJob2 == PeakJob, "peaks moved by the same refusal again\n");
+            ok(MemChildCmd(&Second, "alloc 200", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "a larger commit answered %s", Reply);
+            GetMemoryPeaks(hJob, &PeakProcess2, &PeakJob2, __LINE__);
+            ok(PeakProcess2 >= PeakProcess + 39 * MB_ && PeakJob2 >= PeakJob + 39 * MB_,
+               "peaks %Iu, %Iu KB after the larger refusal, were %Iu, %Iu KB\n",
+               PeakProcess2 / 1024, PeakJob2 / 1024, PeakProcess / 1024, PeakJob / 1024);
+            PeakProcess = PeakProcess2;
+            PeakJob = PeakJob2;
+            ok(MemChildCmd(&Second, "alloc 100", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "a smaller commit answered %s", Reply);
+            GetMemoryPeaks(hJob, &PeakProcess2, &PeakJob2, __LINE__);
+            ok(PeakProcess2 == PeakProcess && PeakJob2 == PeakJob, "peaks moved by a smaller refusal\n");
+
+            /* what the first process gives back, the second can take */
+            MemChildOk(&First, "decommit 160", __LINE__);
+            MemChildOk(&Second, "alloc 160", __LINE__);
+            MemChildEnd(&Second);
+        }
+        MemChildEnd(&First);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* Balance in a build without the assertion: processes that end return what they committed. 20 processes of
+       200 MB one after the other in a job limited to 256 MB; a count left behind would refuse the second one */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_JOB_MEMORY, 0, 256 * MB_);
+    if (hJob != NULL)
+    {
+        int Round;
+
+        for (Round = 0; Round < 20; Round++)
+        {
+            if (!MemChildCreate(&First, hJob))
+            {
+                ok(FALSE, "round %d: cannot create the child, error %lu\n", Round, GetLastError());
+                break;
+            }
+            ok(MemChildCmd(&First, "alloc 200", Reply, sizeof(Reply)) && !strncmp(Reply, "ok", 2),
+               "round %d: 200 MB in a job whose earlier processes ended answered %s", Round, Reply);
+            MemChildEnd(&First);
+        }
+        CloseHandle(hJob);
+    }
+
+    /* R6: 400 MB for the outer job, 256 MB per process in the job nested in it; two processes of the inner job with
+       200 MB each: the second fails against the outer job, and the inner job's own limit is never the one hit */
+    hOuter = CreateJobWithLimit(JOB_OBJECT_LIMIT_JOB_MEMORY, 0, 400 * MB_);
+    hInner = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 256 * MB_, 0);
+    if (hOuter != NULL && hInner != NULL && MemChildCreate(&First, hOuter))
+    {
+        ok(AssignProcessToJobObject(hInner, First.Process), "nested assign failed with %lu\n", GetLastError());
+        if (MemChildCreate(&Second, hOuter))
+        {
+            ok(AssignProcessToJobObject(hInner, Second.Process), "nested assign failed with %lu\n", GetLastError());
+            MemChildOk(&First, "alloc 200", __LINE__);
+            ok(MemChildCmd(&Second, "alloc 200", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "the second commit answered %s", Reply);
+
+            /* the process limit of the inner job applies to each process alone */
+            ok(MemChildCmd(&First, "alloc 100", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+               "a commit past the process limit of the inner job answered %s", Reply);
+            GetMemoryPeaks(hInner, &PeakProcess, &PeakJob, __LINE__);
+            ok(PeakProcess < 256 * MB_, "inner PeakProcessMemoryUsed %Iu KB\n", PeakProcess / 1024);
+            ok(PeakJob >= 400 * MB_, "inner PeakJobMemoryUsed %Iu KB\n", PeakJob / 1024);
+            MemChildEnd(&Second);
+        }
+        MemChildEnd(&First);
+    }
+    if (hOuter != NULL)
+        CloseHandle(hOuter);
+    if (hInner != NULL)
+        CloseHandle(hInner);
+
+    /* R7: a process with 200 MB joins a job limited to 128 MB: joining works, the next commit fails; it
+       is the same for the process limit */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_JOB_MEMORY, 0, 128 * MB_);
+    if (hJob != NULL && MemChildCreate(&First, NULL))
+    {
+        MemChildOk(&First, "alloc 200", __LINE__);
+        ok(AssignProcessToJobObject(hJob, First.Process), "assign over the job limit failed with %lu\n", GetLastError());
+        GetMemoryPeaks(hJob, &PeakProcess, &PeakJob, __LINE__);
+        ok(MemChildCmd(&First, "alloc 1", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+           "alloc 1 in a job over its limit answered %s", Reply);
+        GetMemoryPeaks(hJob, &PeakProcess2, &PeakJob2, __LINE__);
+        ok(PeakProcess2 == PeakProcess + MB_ && PeakJob2 == PeakJob + MB_,
+           "peaks %Iu, %Iu KB after a refusal by the job limit, were %Iu, %Iu KB\n",
+           PeakProcess2 / 1024, PeakJob2 / 1024, PeakProcess / 1024, PeakJob / 1024);
+        MemChildEnd(&First);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 128 * MB_, 0);
+    if (hJob != NULL && MemChildCreate(&First, NULL))
+    {
+        MemChildOk(&First, "alloc 200", __LINE__);
+        ok(AssignProcessToJobObject(hJob, First.Process), "assign over the process limit failed with %lu\n", GetLastError());
+        GetMemoryPeaks(hJob, &PeakProcess, &PeakJob, __LINE__);
+        ok(MemChildCmd(&First, "alloc 1", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+           "alloc 1 over the process limit answered %s", Reply);
+        GetMemoryPeaks(hJob, &PeakProcess2, &PeakJob2, __LINE__);
+        ok(PeakProcess2 == PeakProcess && PeakJob2 == PeakJob,
+           "peaks %Iu, %Iu KB after a refusal by the process limit, were %Iu, %Iu KB\n",
+           PeakProcess2 / 1024, PeakJob2 / 1024, PeakProcess / 1024, PeakJob / 1024);
+        MemChildEnd(&First);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+}
+
 START_TEST(JobObject)
 {
     char **argv;
@@ -2216,4 +2367,5 @@ START_TEST(JobObject)
     test_GroupAndCpuRate();
     test_JobMemoryCounters();
     test_JobProcessMemoryLimit();
+    test_JobMemoryLimit();
 }
