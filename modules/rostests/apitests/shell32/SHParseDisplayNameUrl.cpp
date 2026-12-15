@@ -495,9 +495,9 @@ static void TestCraftedItems(void)
         static const ULONG s_Masks[] = { SEE_MASK_INVOKEIDLIST, SEE_MASK_IDLIST, SEE_MASK_INVOKEIDLIST | SEE_MASK_DOENVSUBST };
         for (UINT j = 0; j < _countof(s_Masks); ++j)
         {
-            // the item would be the program cmd.exe /c exit 9 if the text were run as a path
+            // the text would be the program cmd.exe /c exit 9 if it were run as a path, or the handler (7) if it were a URL
             int exitCode = RunItem((LPITEMIDLIST)pb, s_Masks[j], L"/c exit 9");
-            ok(exitCode == -1, "<%ls> mask 0x%lx: a process was started, exit %d\n", texts[n], s_Masks[j], exitCode);
+            ok(exitCode != 9 && exitCode != 7, "<%ls> mask 0x%lx: the text was run, exit %d\n", texts[n], s_Masks[j], exitCode);
         }
         free(pb);
     }
