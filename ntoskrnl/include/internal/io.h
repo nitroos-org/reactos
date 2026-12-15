@@ -155,6 +155,36 @@ typedef struct _FILE_OBJECT_EXTENSION
     ((PEXTENDED_DRIVER_EXTENSION)                       \
      ((DriverObject)->DriverExtension))
 
+//
+// The driver extension of a driver object is followed by a part private to the I/O manager.
+// DriverEntryThread is the thread which runs the driver's DriverEntry, while it runs it
+//
+typedef struct _IOP_DRIVER_OBJECT_EXTENSION
+{
+    EXTENDED_DRIVER_EXTENSION Extension;
+    PETHREAD DriverEntryThread;
+} IOP_DRIVER_OBJECT_EXTENSION, *PIOP_DRIVER_OBJECT_EXTENSION;
+
+#define IopGetDriverObjectExtension(DriverObject)       \
+    ((PIOP_DRIVER_OBJECT_EXTENSION)                     \
+     ((DriverObject)->DriverExtension))
+
+//
+// The device object extension of a device object which IoCreateDevice created is followed by a part
+// private to the I/O manager (ExtensionFlags stays as drivers expect it).
+// CreatedByDriverEntry: the thread which ran the DriverEntry of the device's driver created the device,
+// while it ran it
+//
+typedef struct _IOP_DEVICE_OBJECT_EXTENSION
+{
+    EXTENDED_DEVOBJ_EXTENSION Extension;
+    BOOLEAN CreatedByDriverEntry;
+} IOP_DEVICE_OBJECT_EXTENSION, *PIOP_DEVICE_OBJECT_EXTENSION;
+
+#define IopGetDeviceObjectExtension(DeviceObject)       \
+    ((PIOP_DEVICE_OBJECT_EXTENSION)                     \
+     ((DeviceObject)->DeviceObjectExtension))
+
 /*
  * VOID
  * IopDeviceNodeSetFlag(
