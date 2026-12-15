@@ -72,6 +72,7 @@ extern void func_GdiReleaseLocalDC(void);
 extern void func_GdiSetAttrs(void);
 extern void func_GetCharABCWidthsI(void);
 extern void func_GetCharWidth(void);
+extern void func_ExtTextOutW(void);
 extern void func_GetClipBox(void);
 extern void func_GetClipRgn(void);
 extern void func_GetCurrentObject(void);
@@ -218,6 +219,7 @@ const struct test winetest_testlist[] =
     { "GdiSetAttrs", func_GdiSetAttrs },
     { "GetCharABCWidthsI", func_GetCharABCWidthsI },
     { "GetCharWidth", func_GetCharWidth },
+    { "ExtTextOutW", func_ExtTextOutW },
     { "GetClipBox", func_GetClipBox },
     { "GetClipRgn", func_GetClipRgn },
     { "GetCurrentObject", func_GetCurrentObject },

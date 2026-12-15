@@ -73,6 +73,7 @@ list(APPEND SOURCE
     GdiSetAttrs.c
     GetCharABCWidthsI.c
     GetCharWidth.c
+    ExtTextOutW.c
     GetClipBox.c
     GetClipRgn.c
     GetCurrentObject.c
