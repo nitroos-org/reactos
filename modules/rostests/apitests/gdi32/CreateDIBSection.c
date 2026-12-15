@@ -41,8 +41,45 @@ TestCell(int bpp, DWORD clrUsed, UINT usage, BOOL expectOk, DWORD expectClr)
     ReleaseDC(NULL, hdc);
 }
 
+/* Windows 10 creates the bitmap for every header size from 40 to 128, also one that is no multiple of 4 */
+static void
+TestHeaderSize(DWORD cbSize)
+{
+    BYTE ab[512];
+    BITMAPINFOHEADER *pbih = (BITMAPINFOHEADER *)ab;
+    HDC hdc = GetDC(NULL);
+    PVOID pv = NULL;
+    HBITMAP hbm;
+    BITMAP bm;
+
+    ZeroMemory(ab, sizeof(ab));
+    pbih->biSize = cbSize;
+    pbih->biWidth = 8;
+    pbih->biHeight = 8;
+    pbih->biPlanes = 1;
+    pbih->biBitCount = 24;
+
+    SetLastError(0xdeadbeef);
+    hbm = CreateDIBSection(hdc, (BITMAPINFO *)ab, DIB_RGB_COLORS, &pv, NULL, 0);
+    ok(hbm != NULL, "biSize %lu: CreateDIBSection failed, error %lu\n", cbSize, GetLastError());
+    ok(pv != NULL || hbm == NULL, "biSize %lu: no bits pointer\n", cbSize);
+    if (hbm)
+    {
+        ZeroMemory(&bm, sizeof(bm));
+        ok(GetObjectW(hbm, sizeof(bm), &bm) == sizeof(bm), "biSize %lu: GetObject failed\n", cbSize);
+        ok(bm.bmWidth == 8 && bm.bmHeight == 8 && bm.bmBitsPixel == 24, "biSize %lu: %ld x %ld, %u bpp\n",
+           cbSize, bm.bmWidth, bm.bmHeight, bm.bmBitsPixel);
+        DeleteObject(hbm);
+    }
+    ReleaseDC(NULL, hdc);
+}
+
 START_TEST(CreateDIBSection)
 {
+    TestHeaderSize(40);
+    TestHeaderSize(42);
+    TestHeaderSize(109);
+    TestHeaderSize(124);
     TestCell(1, 5, DIB_RGB_COLORS, TRUE, 2);
     TestCell(4, 20, DIB_RGB_COLORS, TRUE, 16);
     TestCell(8, 300, DIB_RGB_COLORS, TRUE, 256);
