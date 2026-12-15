@@ -102,7 +102,7 @@ static LPCWSTR CapabilityGroup(ASSOCIATIONTYPE type)
     return NULL;
 }
 
-static HRESULT ValidateQuery(LPCWSTR pszQuery, ASSOCIATIONTYPE type)
+static HRESULT ValidateQuery(LPCWSTR pszQuery, ASSOCIATIONTYPE type, BOOL bProtocolPath = FALSE)
 {
     if ((UINT)type > AT_MIMETYPE)
         return E_INVALIDARG;
@@ -110,7 +110,8 @@ static HRESULT ValidateQuery(LPCWSTR pszQuery, ASSOCIATIONTYPE type)
         return E_INVALIDARG;
     if (type == AT_FILEEXTENSION && *pszQuery != L'.')
         return E_INVALIDARG;
-    if (type == AT_URLPROTOCOL && wcschr(pszQuery, L'\\'))
+    // QueryCurrentDefault takes a class path for a protocol as Windows 10 does (measured); the other queries do not
+    if (type == AT_URLPROTOCOL && !bProtocolPath && wcschr(pszQuery, L'\\'))
         return E_INVALIDARG;
     return S_OK;
 }
@@ -457,12 +458,28 @@ CApplicationAssociationRegistration::QueryCurrentDefault(LPCWSTR pszQuery, ASSOC
 
     if ((UINT)alQueryLevel > AL_USER)
         return E_INVALIDARG;
-    HRESULT hr = ValidateQuery(pszQuery, atQueryType);
+    HRESULT hr = ValidateQuery(pszQuery, atQueryType, TRUE);
     if (FAILED(hr))
         return hr;
 
     CStringW strResult;
-    hr = ReadDefault(pszQuery, atQueryType, alQueryLevel, strResult);
+    if (atQueryType == AT_URLPROTOCOL && alQueryLevel == AL_EFFECTIVE)
+    {
+        // Windows 10 answers the ProgID of a protocol: the one the user chose, else the protocol class itself (its own
+        // name, as given), whether or not the class has a URL Protocol value or an open command (measured)
+        hr = ReadUserChoice(atQueryType, pszQuery, strResult);
+        if (hr == ASSOC_ERR_NO_ASSOCIATION)
+        {
+            if (!KeyExists(HKEY_CLASSES_ROOT, pszQuery))
+                return ASSOC_ERR_NO_ASSOCIATION;
+            strResult = pszQuery;
+            hr = S_OK;
+        }
+    }
+    else
+    {
+        hr = ReadDefault(pszQuery, atQueryType, alQueryLevel, strResult);
+    }
     if (FAILED(hr))
         return hr;
 

@@ -62,6 +62,15 @@ class CDesktopFolder :
             DWORD *pdwAttributes);
 
         STDMETHODIMP
+        InternetUrlParseDisplayName(
+            HWND hwndOwner,
+            LPBC pbc,
+            LPOLESTR lpszDisplayName,
+            DWORD *pchEaten,
+            PIDLIST_RELATIVE *ppidl,
+            DWORD *pdwAttributes);
+
+        STDMETHODIMP
         HttpUrlParseDisplayName(
             HWND hwndOwner,
             LPBC pbc,

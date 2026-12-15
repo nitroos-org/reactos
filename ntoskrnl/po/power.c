@@ -1459,3 +1459,63 @@ PoNotifySystemTimeSetAllSessions(VOID)
         MmQuitNextSession(SessionEntry);
     }
 }
+
+/*
+ * The power button: ask the win32k of each session in turn (Code PS_W32_EVENT_CODE_NITRO_POWER_BUTTON*) and return the
+ * first success status, or STATUS_NOT_FOUND when no session answers with one.
+ *
+ * For a press, win32k asks the session's Winlogon to shut the system down as Start > Shut down does (it logs the user
+ * off, stops the services and powers off): it accepts only when the session has a Winlogon SAS window and then has the
+ * session's Client/Server subsystem post the request to Winlogon (STATUS_SUCCESS), or finds a request or a shutdown of
+ * Winlogon in hand already (STATUS_PENDING). STATUS_NOT_FOUND: nobody to ask (setup, text mode, before Winlogon is
+ * up), the caller shuts down directly. For the question whether Winlogon took the request, STATUS_SUCCESS means it
+ * did. Called from a system worker thread.
+ */
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NTSTATUS
+NTAPI
+PopPowerButtonCallout(
+    _In_ ULONG Code)
+{
+    WIN32_POWEREVENT_PARAMETERS Parameters;
+    ULONG SessionId;
+    PVOID SessionEntry;
+    KAPC_STATE ApcState;
+    NTSTATUS Status, Answer = STATUS_NOT_FOUND;
+
+    PAGED_CODE();
+
+    if (!PopEventCallout)
+        return STATUS_NOT_FOUND;
+
+    Parameters.EventNumber = PsW32EventCode;
+    Parameters.Code = Code;
+
+    /* A win32k that is loaded once for the system is called directly */
+    if (!MmIsWin32kASessionImage())
+    {
+        Status = PopEventCallout(&Parameters);
+        return NT_SUCCESS(Status) ? Status : STATUS_NOT_FOUND;
+    }
+
+    for (SessionId = 0; (SessionId < PO_SESSION_IDS) && !NT_SUCCESS(Answer); SessionId++)
+    {
+        SessionEntry = MmGetSessionById(SessionId);
+        if (SessionEntry == NULL)
+            continue;
+
+        if (NT_SUCCESS(MmAttachSession(SessionEntry, &ApcState)))
+        {
+            if (MmIsWin32kLoadedInCurrentSession())
+            {
+                Status = PopEventCallout(&Parameters);
+                if (NT_SUCCESS(Status))
+                    Answer = Status;
+            }
+            MmDetachSession(SessionEntry, &ApcState);
+        }
+        MmQuitNextSession(SessionEntry);
+    }
+
+    return Answer;
+}

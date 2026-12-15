@@ -19,6 +19,7 @@
 */
 
 #include "precomp.h"
+#include "urlitem.h"
 #include <strsafe.h>
 
 extern "C"
@@ -393,7 +394,7 @@ SHExplorerParseCmdLine(_Out_ PEXPLORER_CMDLINE_PARSE_RESULTS pInfo)
                 if (result != 0 && result <= _countof(szPath) && PathFileExistsW(szPath))
                     StringCchCopyW(strField, _countof(strField), szPath);
 
-                LPITEMIDLIST pidlPath = ILCreateFromPathW(strField);
+                LPITEMIDLIST pidlPath = ILCreateFromPathNoUrlW(strField);
 
                 pInfo->pidlPath = pidlPath;
 

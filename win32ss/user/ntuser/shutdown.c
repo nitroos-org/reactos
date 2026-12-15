@@ -14,6 +14,59 @@ DBG_DEFAULT_CHANNEL(UserShutdown);
 static ULONG gdwShutdownFlags = 0;
 
 /*
+ * The request of the power button to Winlogon (IntHandlePowerEvent): none; posted to Winlogon; taken by Winlogon (it
+ * began its logoff or shutdown, ExitWindowsEx); or ended without a shutdown after Winlogon took it (a program stopped
+ * it). Once Winlogon took the request, the power manager does nothing more about it.
+ */
+#define POWER_BUTTON_NONE       0
+#define POWER_BUTTON_POSTED     1
+#define POWER_BUTTON_TAKEN      2
+#define POWER_BUTTON_ENDED      3
+static volatile LONG gPowerButtonRequest = POWER_BUTTON_NONE;
+
+/* Winlogon's logoff or shutdown is running: from its UserInitiateShutdown to the UserEndShutdown */
+static volatile LONG gWinlogonShutdownRunning = FALSE;
+
+/*
+ * The power button was pressed. Returns STATUS_SUCCESS when the caller is to post a new request to Winlogon, and
+ * STATUS_PENDING when a request of the button or a logoff or shutdown of Winlogon is already in hand (nothing more to
+ * do: one shutdown, no second set of messages).
+ */
+NTSTATUS
+UserBeginPowerButtonRequest(VOID)
+{
+    LONG State;
+
+    if (gWinlogonShutdownRunning)
+        return STATUS_PENDING;
+
+    State = gPowerButtonRequest;
+    if ((State == POWER_BUTTON_POSTED) || (State == POWER_BUTTON_TAKEN))
+        return STATUS_PENDING;
+
+    if (InterlockedCompareExchange(&gPowerButtonRequest, POWER_BUTTON_POSTED, State) != State)
+        return STATUS_PENDING;
+
+    return STATUS_SUCCESS;
+}
+
+/* The request could not be posted after UserBeginPowerButtonRequest */
+VOID
+UserAbandonPowerButtonRequest(VOID)
+{
+    InterlockedCompareExchange(&gPowerButtonRequest, POWER_BUTTON_NONE, POWER_BUTTON_POSTED);
+}
+
+/* Winlogon took the last request of the power button (whatever came of it since) */
+BOOLEAN
+UserPowerButtonRequestTaken(VOID)
+{
+    LONG State = gPowerButtonRequest;
+
+    return (State == POWER_BUTTON_TAKEN) || (State == POWER_BUTTON_ENDED);
+}
+
+/*
  * Based on CSRSS and described in pages 1115 - 1118 "Windows Internals, Fifth Edition".
  * CSRSS sends WM_CLIENTSHUTDOWN messages to top-level windows, and it is our job
  * to send WM_QUERYENDSESSION / WM_ENDSESSION messages in response.
@@ -294,6 +347,10 @@ UserInitiateShutdown(IN PETHREAD Thread,
     /* Save the shutdown flags now */
     gdwShutdownFlags = Flags;
 
+    /* Winlogon took a request of the power button that was posted to it */
+    InterlockedExchange(&gWinlogonShutdownRunning, TRUE);
+    InterlockedCompareExchange(&gPowerButtonRequest, POWER_BUTTON_TAKEN, POWER_BUTTON_POSTED);
+
     return STATUS_SUCCESS;
 }
 
@@ -323,6 +380,8 @@ UserEndShutdown(IN PETHREAD Thread,
     /* Copy the global flags because we're going to modify them for our purposes */
     Flags = gdwShutdownFlags;
 
+    InterlockedExchange(&gWinlogonShutdownRunning, FALSE);
+
     if (NT_SUCCESS(ShutdownStatus))
     {
         /* Just report success, and keep the shutdown flags as they are */
@@ -330,6 +389,9 @@ UserEndShutdown(IN PETHREAD Thread,
     }
     else
     {
+        /* A request of the power button ends here: a later press asks again */
+        InterlockedCompareExchange(&gPowerButtonRequest, POWER_BUTTON_ENDED, POWER_BUTTON_TAKEN);
+
         /* Report the status to Winlogon and say that we cancel the shutdown */
         Flags |= EWX_SHUTDOWN_CANCELED;
         // FIXME: Should we reset gdwShutdownFlags to 0 ??

@@ -7,6 +7,7 @@
  */
 
 #include "precomp.h"
+#include "urlitem.h"
 
 /*
 TODO:
@@ -299,12 +300,24 @@ HRESULT STDMETHODCALLTYPE CAddressEditBox::ParseNow(long paramC)
     if (SUCCEEDED(hr))
     {
         m_pidlLastParsed.Attach(ILCombine(pidlCurrent, pidlRelative));
+        if (m_pidlLastParsed && IsInternetUrlItem(m_pidlLastParsed))
+        {
+            /* On the Desktop the relative parse is the absolute one: a URL is run as a command, not browsed to */
+            m_pidlLastParsed.Free();
+            return E_INVALIDARG;
+        }
         return S_OK;
     }
 
 parseabsolute:
     /* We couldn't parse a relative path, attempt to parse an absolute path */
     hr = psfDesktop->ParseDisplayName(topLevelWindow, NULL, address, &eaten, &m_pidlLastParsed, &attributes);
+    if (SUCCEEDED(hr) && m_pidlLastParsed && IsInternetUrlItem(m_pidlLastParsed))
+    {
+        /* A URL is an item of the Internet folder: it is not something to browse to, the text is run as a command */
+        m_pidlLastParsed.Free();
+        return E_INVALIDARG;
+    }
     return hr;
 }
 

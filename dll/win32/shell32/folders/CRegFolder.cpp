@@ -696,6 +696,10 @@ HRESULT WINAPI CRegFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD dwFlags,
     HRESULT hr;
     GUID const *clsid = _ILGetGUIDPointer (pidl);
 
+    /* An item below the Internet folder (a URL): every name of it is the folder's */
+    if (clsid && IsEqualGUID(*clsid, CLSID_Internet) && !_ILIsPidlSimple(pidl))
+        return SHELL32_GetDisplayNameOfChild(this, pidl, dwFlags, strRet);
+
     /* First of all check if we need to query the name from the child item */
     if (GET_SHGDN_FOR (dwFlags) == SHGDN_FORPARSING &&
         GET_SHGDN_RELATION (dwFlags) == SHGDN_NORMAL)

@@ -55,6 +55,30 @@ IntHandlePowerEventWorker(
             break;
         }
 
+        case PsW32EventCode:
+        {
+            if (Code == PS_W32_EVENT_CODE_NITRO_POWER_BUTTON)
+            {
+                /*
+                 * The power button: ask Winlogon for the shutdown that ExitWindowsEx asks it for
+                 * (NotifyLogon), powering off at the end. Winlogon logs the user off, stops the
+                 * services and shuts the system down.
+                 */
+                if (hwndSAS)
+                {
+                    TRACE("Power button: asking Winlogon to shut down\n");
+                    UserPostMessage(hwndSAS, WM_LOGONNOTIFY, LN_LOGOFF, EWX_SHUTDOWN | EWX_POWEROFF);
+                }
+                else
+                {
+                    ERR("Power button: Winlogon's window is gone\n");
+                }
+                break;
+            }
+            TRACE("Power event code %lu is currently UNIMPLEMENTED\n", Code);
+            break;
+        }
+
         default:
         {
             TRACE("Power event of type %d is currently UNIMPLEMENTED (code %lu)\n", PwrEventType, Code);
@@ -410,6 +434,27 @@ IntHandlePowerEvent(
         return Status;
     }
 
+    if (pWin32PwrEventParams->EventNumber == PsW32EventCode)
+    {
+        /* The power manager asks whether Winlogon took the last request of the power button */
+        if (pWin32PwrEventParams->Code == PS_W32_EVENT_CODE_NITRO_POWER_BUTTON_TAKEN)
+            return UserPowerButtonRequestTaken() ? STATUS_SUCCESS : STATUS_NOT_FOUND;
+
+        if (pWin32PwrEventParams->Code == PS_W32_EVENT_CODE_NITRO_POWER_BUTTON)
+        {
+            /*
+             * The power button is taken only where a Winlogon registered its window to receive it: the power
+             * manager shuts the system down itself when no session takes it (setup, before Winlogon).
+             */
+            if (hwndSAS == NULL)
+                return STATUS_NOT_FOUND;
+
+            /* A request or a shutdown of Winlogon is in hand already: nothing more */
+            if (UserBeginPowerButtonRequest() != STATUS_SUCCESS)
+                return STATUS_PENDING;
+        }
+    }
+
     /* Allocate pool of memory for this power callout */
     pWin32PwrCallout = ExAllocatePoolZero(NonPagedPool,
                                           sizeof(WIN32POWERCALLOUT),
@@ -417,6 +462,11 @@ IntHandlePowerEvent(
     if (pWin32PwrCallout == NULL)
     {
         ERR("Allocating memory for Win32 power callout failed\n");
+        if ((pWin32PwrEventParams->EventNumber == PsW32EventCode) &&
+            (pWin32PwrEventParams->Code == PS_W32_EVENT_CODE_NITRO_POWER_BUTTON))
+        {
+            UserAbandonPowerButtonRequest();
+        }
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 

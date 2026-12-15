@@ -344,7 +344,7 @@ static void TestArguments(IApplicationAssociationRegistration *pAAR, BOOL bStric
     CheckQuery(__LINE__, pAAR, L".txt ", AT_FILEEXTENSION, AL_EFFECTIVE, HR_NOASSOC, NULL);
     CheckQuery(__LINE__, pAAR, L".", AT_FILEEXTENSION, AL_EFFECTIVE, HR_NOASSOC, NULL);
     CheckQuery(__LINE__, pAAR, L"http:", AT_URLPROTOCOL, AL_EFFECTIVE, HR_NOASSOC, NULL);
-    CheckQuery(__LINE__, pAAR, L"http\\shell", AT_URLPROTOCOL, AL_EFFECTIVE, E_INVALIDARG, NULL);
+    // The effective level of a URL protocol is the ProgID on Windows 10 (also for a path): see AssocQueryStringProgId
 
     hr = pAAR->QueryAppIsDefault(L"http", AT_URLPROTOCOL, AL_EFFECTIVE, APP, NULL);
     ok(hr == E_INVALIDARG, "got 0x%lx\n", hr);
@@ -380,13 +380,12 @@ static void TestMachineAndUser(IApplicationAssociationRegistration *pAAR)
     SetStr(HKLM, CLASSES PROTO_NOURL L"\\shell\\open\\command", NULL, L"C:\\x.exe");
 
     CheckQuery(__LINE__, pAAR, PROTO, AT_URLPROTOCOL, AL_MACHINE, S_OK, MACHINECMD);
-    CheckQuery(__LINE__, pAAR, PROTO, AT_URLPROTOCOL, AL_EFFECTIVE, S_OK, MACHINECMD);
+    // (effective level of PROTO: the command line here, the ProgID on Windows 8 and later: see AssocQueryStringProgId)
     CheckQuery(__LINE__, pAAR, PROTO, AT_URLPROTOCOL, AL_USER, HR_NOASSOC, NULL);
     CheckQuery(__LINE__, pAAR, L"ROSAARTESTPROTO", AT_URLPROTOCOL, AL_MACHINE, S_OK, MACHINECMD);
     CheckQuery(__LINE__, pAAR, PROTO_EXP, AT_URLPROTOCOL, AL_MACHINE, S_OK, szExpanded);
     CheckQuery(__LINE__, pAAR, PROTO_NOCMD, AT_URLPROTOCOL, AL_MACHINE, HR_NOASSOC, NULL);
     CheckQuery(__LINE__, pAAR, PROTO_NOURL, AT_URLPROTOCOL, AL_MACHINE, E_INVALIDARG, NULL);
-    CheckQuery(__LINE__, pAAR, PROTO_NOURL, AT_URLPROTOCOL, AL_EFFECTIVE, E_INVALIDARG, NULL);
     CheckQuery(__LINE__, pAAR, PROTO_NOURL, AT_URLPROTOCOL, AL_USER, HR_NOASSOC, NULL);
     CheckQuery(__LINE__, pAAR, L"rosaartestnosuchproto", AT_URLPROTOCOL, AL_EFFECTIVE, HR_NOASSOC, NULL);
 

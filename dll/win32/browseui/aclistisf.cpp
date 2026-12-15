@@ -20,6 +20,7 @@
  */
 
 #include "precomp.h"
+#include "urlitem.h"
 
 CACListISF::CACListISF()
     : m_dwOptions(ACLO_CURRENTDIR | ACLO_MYCOMPUTER)
@@ -366,6 +367,12 @@ STDMETHODIMP CACListISF::Expand(LPCOLESTR pszExpand)
     CComHeapPtr<ITEMIDLIST> pidl;
     m_szExpanded = pszExpand;
     HRESULT hr = SHParseDisplayName(m_szExpanded, NULL, &pidl, NULL, NULL);
+    if (SUCCEEDED(hr) && IsInternetUrlItem(pidl))
+    {
+        // A URL is not a folder to list: it keeps the answer it had before URLs parsed
+        pidl.Free();
+        hr = E_INVALIDARG;
+    }
     if (SUCCEEDED(hr))
     {
         hr = SetLocation(pidl.Detach());
@@ -446,7 +453,7 @@ STDMETHODIMP CACListISF::GetDirectory(LPWSTR pwzPath, DWORD cchSize)
 STDMETHODIMP CACListISF::SetDirectory(LPCWSTR pwzPath)
 {
     TRACE("(%p, %ls, %ld)\n", this, pwzPath);
-    LPITEMIDLIST pidl = ILCreateFromPathW(pwzPath);
+    LPITEMIDLIST pidl = ILCreateFromPathNoUrlW(pwzPath);
     if (!pidl)
     {
         ERR("Out of memory\n");
