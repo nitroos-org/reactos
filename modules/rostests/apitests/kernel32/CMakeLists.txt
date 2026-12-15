@@ -18,6 +18,7 @@ list(APPEND SOURCE
     ProtectViewRange.c
     ProtectViewShapes.c
     ViewGuardTiling.c
+    ViewGuardTilingInterior.c
     MapViewOfFileBase.c
     MapViewCopyExecute.c
     Placeholder.c

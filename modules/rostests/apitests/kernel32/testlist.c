@@ -13,6 +13,7 @@ extern void func_ProtectViewDirtyFlush(void);
 extern void func_ProtectViewRange(void);
 extern void func_ProtectViewShapes(void);
 extern void func_ViewGuardTiling(void);
+extern void func_ViewGuardTilingInterior(void);
 extern void func_MapViewOfFileBase(void);
 extern void func_MapViewCopyExecute(void);
 extern void func_MapViewCopyExecuteRights(void);
@@ -398,6 +399,7 @@ const struct test winetest_testlist[] =
     { "ProtectViewRange",            func_ProtectViewRange },
     { "ProtectViewShapes",           func_ProtectViewShapes },
     { "ViewGuardTiling",             func_ViewGuardTiling },
+    { "ViewGuardTilingInterior",     func_ViewGuardTilingInterior },
     { "MapViewOfFileBase",           func_MapViewOfFileBase },
     { "MapViewCopyExecute",         func_MapViewCopyExecute },
     { "MapViewCopyExecuteRights",   func_MapViewCopyExecuteRights },
