@@ -74,6 +74,7 @@ extern void func_GetCharABCWidthsI(void);
 extern void func_GetCharWidth(void);
 extern void func_ExtTextOutW(void);
 extern void func_GetClipBox(void);
+extern void func_GetNearestColor(void);
 extern void func_GetClipRgn(void);
 extern void func_GetCurrentObject(void);
 extern void func_GetDIBColorTable(void);
@@ -221,6 +222,7 @@ const struct test winetest_testlist[] =
     { "GetCharWidth", func_GetCharWidth },
     { "ExtTextOutW", func_ExtTextOutW },
     { "GetClipBox", func_GetClipBox },
+    { "GetNearestColor", func_GetNearestColor },
     { "GetClipRgn", func_GetClipRgn },
     { "GetCurrentObject", func_GetCurrentObject },
     { "GetDIBColorTable", func_GetDIBColorTable },

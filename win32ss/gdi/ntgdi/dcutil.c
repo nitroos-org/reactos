@@ -866,8 +866,9 @@ NtGdiSetBoundsRect(
 }
 
 /* Translates a COLORREF to the right color in the specified DC color space */
+static
 ULONG
-TranslateCOLORREF(PDC pdc, COLORREF crColor)
+IntTranslateCOLORREF(PDC pdc, COLORREF crColor, BOOL bSetPixel)
 {
     PSURFACE psurfDC;
     PPALETTE ppalDC;
@@ -896,8 +897,9 @@ TranslateCOLORREF(PDC pdc, COLORREF crColor)
     }
     else if (crColor & 0x02000000)
     {
-        /* This is a PALETTERGB, get the nearest color from the DC palette */
-        if (pdc->dclevel.hpal != StockObjects[DEFAULT_PALETTE])
+        /* This is a PALETTERGB, get the nearest color from the DC palette. The palette of a DC is not used with a DIB
+           section (Windows 10): the color is matched against the format of the section alone. */
+        if ((pdc->dclevel.hpal != StockObjects[DEFAULT_PALETTE]) && (psurfDC->hSecure == NULL))
         {
             /* First find the nearest index in the dc palette */
             ppalDC = pdc->dclevel.ppal;
@@ -927,8 +929,17 @@ TranslateCOLORREF(PDC pdc, COLORREF crColor)
         }
         else
         {
-            /* Can't handle DIBINDEX, treat it as an RGB color */
-            crColor = crColor & 0x00FFFFFF;
+            if (bSetPixel)
+            {
+                /* SetPixel of a DIBINDEX on a surface without an indexed palette is black (Windows 10);
+                   GetNearestColor and the others keep the RGB part */
+                crColor = 0;
+            }
+            else
+            {
+                /* Can't handle DIBINDEX, treat it as an RGB color */
+                crColor = crColor & 0x00FFFFFF;
+            }
         }
     }
     else
@@ -947,6 +958,20 @@ TranslateCOLORREF(PDC pdc, COLORREF crColor)
     EXLATEOBJ_vCleanup(&exlo);
 
     return ulColor;
+}
+
+/* Translates a COLORREF to the right color in the specified DC color space */
+ULONG
+TranslateCOLORREF(PDC pdc, COLORREF crColor)
+{
+    return IntTranslateCOLORREF(pdc, crColor, FALSE);
+}
+
+/* The same for SetPixel, which differs for a DIBINDEX on a surface without an indexed palette */
+ULONG
+TranslateCOLORREFForSetPixel(PDC pdc, COLORREF crColor)
+{
+    return IntTranslateCOLORREF(pdc, crColor, TRUE);
 }
 
 

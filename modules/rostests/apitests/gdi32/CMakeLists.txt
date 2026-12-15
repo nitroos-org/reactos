@@ -75,6 +75,7 @@ list(APPEND SOURCE
     GetCharWidth.c
     ExtTextOutW.c
     GetClipBox.c
+    GetNearestColor.c
     GetClipRgn.c
     GetCurrentObject.c
     GetDIBColorTable.c
