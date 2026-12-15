@@ -1192,7 +1192,56 @@ NTSTATUS TdiReceiveUnowned(
     return STATUS_PENDING;
 }
 
-/* Frees a request of TdiSendUnowned or TdiReceiveUnowned, from its completion routine */
+/* The connect of a connection, as TdiConnect, but no thread owns the request (as TdiSendUnowned): the exit of the
+ * thread that issues it (a ConnectEx through a completion port returns before the connect ends) does not cancel it.
+ * The completion routine frees it with TdiFreeUnownedIrp and returns STATUS_MORE_PROCESSING_REQUIRED. The caller keeps
+ * ConnectionCallInfo, ConnectionReturnInfo and the connection object alive until the request completes. Returns
+ * STATUS_PENDING once the transport has the request (it may have completed it inside the call: the completion found it
+ * where the caller keeps it, *Irp, and freed it); another status when the request could not be built (then *Irp is
+ * NULL and there is no completion) */
+NTSTATUS TdiConnectUnowned(
+    PIRP *Irp,
+    PFILE_OBJECT ConnectionObject,
+    PTDI_CONNECTION_INFORMATION ConnectionCallInfo,
+    PTDI_CONNECTION_INFORMATION ConnectionReturnInfo,
+    PIO_COMPLETION_ROUTINE CompletionRoutine,
+    PVOID CompletionContext)
+{
+    PDEVICE_OBJECT DeviceObject;
+    PIRP NewIrp;
+
+    *Irp = NULL;
+
+    if (!ConnectionObject)
+        return STATUS_INVALID_PARAMETER;
+
+    DeviceObject = IoGetRelatedDeviceObject(ConnectionObject);
+    if (!DeviceObject)
+        return STATUS_INVALID_PARAMETER;
+
+    NewIrp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
+    if (!NewIrp)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    TdiBuildConnect(NewIrp,
+                    DeviceObject,
+                    ConnectionObject,
+                    CompletionRoutine,
+                    CompletionContext,
+                    NULL,
+                    ConnectionCallInfo,
+                    ConnectionReturnInfo);
+
+    /* Set before the call: the completion can come inside it, and it finds the request where the caller keeps it.
+     * NewIrp is not touched after the call: the completion may have freed it */
+    *Irp = NewIrp;
+
+    IoCallDriver(DeviceObject, NewIrp);
+
+    return STATUS_PENDING;
+}
+
+/* Frees a request of TdiSendUnowned, TdiReceiveUnowned or TdiConnectUnowned, from its completion routine */
 VOID TdiFreeUnownedIrp(
     PIRP Irp)
 {

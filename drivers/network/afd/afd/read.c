@@ -791,7 +791,7 @@ NTSTATUS NTAPI ReceiveComplete
      */
     if( !SocketAcquireStateLock( FCB ) )
     {
-        TdiFreeUnownedIrp(Irp);
+        AfdLeaveUnownedRequest(FCB ? &FCB->ReceiveIrp : NULL, Irp);
         return STATUS_MORE_PROCESSING_REQUIRED;
     }
 
@@ -1210,7 +1210,7 @@ OobReceiveComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
      * cleared, as the window receive (ReceiveComplete) */
     if (!SocketAcquireStateLock(FCB))
     {
-        TdiFreeUnownedIrp(Irp);
+        AfdLeaveUnownedRequest(FCB ? &FCB->OobIrp : NULL, Irp);
         return STATUS_MORE_PROCESSING_REQUIRED;
     }
 

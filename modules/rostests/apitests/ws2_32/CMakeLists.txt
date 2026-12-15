@@ -33,6 +33,7 @@ list(APPEND SOURCE
     closerace.c
     connectex.c
     connectexhandles.c
+    connectexthreadexit.c
     updatecontexthandles.c
     connecterror.c
     connectstate.c

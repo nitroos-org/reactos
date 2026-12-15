@@ -695,7 +695,7 @@ static NTSTATUS NTAPI SendComplete
 
     if( !SocketAcquireStateLock( FCB ) )
     {
-        TdiFreeUnownedIrp(Irp);
+        AfdLeaveUnownedRequest(FCB ? &FCB->SendIrp : NULL, Irp);
         return STATUS_MORE_PROCESSING_REQUIRED;
     }
 
