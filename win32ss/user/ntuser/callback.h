@@ -44,7 +44,9 @@ co_IntCallHookProc(INT HookId,
                 PUNICODE_STRING ModuleName);
 
 /* FlatDebugRecord: a WH_DEBUG call whose record (DEBUGHOOKINFO lParam) is a flat copy of the record of a caller in
-   user mode: it goes on as it is, with its pointers as values, and nothing they point to is read */
+   user mode: it goes on as it is, with its pointers as values. Without it the record is the one win32k made for the
+   hook (the first debug call): the lParam of a buffer message in a CWPSTRUCT or CWPRETSTRUCT goes as 0. In neither
+   case is anything the record points to read */
 LRESULT APIENTRY
 co_IntCallHookProcEx(INT HookId,
                      INT Code,

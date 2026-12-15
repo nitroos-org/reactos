@@ -5343,14 +5343,20 @@ NtUserDefSetText(HWND hWnd, PLARGE_STRING WindowText)
          if (SafeText.bAnsi)
          {
             ProbeForRead(SafeText.Buffer, SafeText.Length, sizeof(CHAR));
-            RtlMultiByteToUnicodeSize(&Bytes, SafeText.Buffer, SafeText.Length);
+            /* A character of the code pages the kernel converts with is one byte, or a lead byte and a trail byte,
+               and gives one WCHAR: more than twice the longest text is more than the longest text. It is refused
+               before sizing, whose ULONG size (twice the length) would wrap above 2 GB */
+            if (SafeText.Length > DEF_TEXT_MAX_CHARS * 2)
+               TooLong = TRUE;
+            else
+               RtlMultiByteToUnicodeSize(&Bytes, SafeText.Buffer, SafeText.Length);
          }
          else
          {
             ProbeForRead(SafeText.Buffer, SafeText.Length, sizeof(WCHAR));
             Bytes = SafeText.Length & ~(ULONG)(sizeof(WCHAR) - 1);
          }
-         if (Bytes / sizeof(WCHAR) > DEF_TEXT_MAX_CHARS)
+         if (TooLong || Bytes / sizeof(WCHAR) > DEF_TEXT_MAX_CHARS)
          {
             TooLong = TRUE;
          }
