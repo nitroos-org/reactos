@@ -947,6 +947,12 @@ MsqDestroyMessage(PUSER_MESSAGE Message)
       Message->pti->cPostedMessages--;
       Message->Counted = FALSE;
    }
+   if (Message->CountedEvent)
+   {
+      ASSERT(Message->pti->cPostedEvents != 0);
+      Message->pti->cPostedEvents--;
+      Message->CountedEvent = FALSE;
+   }
    Message->pti = NULL;
 
    /* A win event that was not delivered (its window was destroyed, its thread exits):
@@ -1806,6 +1812,17 @@ MsqPostMessage(PTHREADINFO pti,
       return FALSE;
    }
 
+   /*
+    * The out-of-context win events waiting for a hook thread have a limit of their own, the same number (measured on
+    * Windows 10: a hook thread that does not read its queue holds 10000 of them, for all of its hooks together; later
+    * ones are not queued, the first ones are delivered in order once it reads its queue, and posted messages are not
+    * counted against it nor it against them). The caller sets the last error (NtUserNotifyWinEvent).
+    */
+   if (!HardwareMessage && dwQEvent == POSTEVENT_NWE && pti->cPostedEvents >= gUserPostMessageLimit)
+   {
+      return FALSE;
+   }
+
    Message = MsqCreateMessage(Msg);
    if (!Message)
       return FALSE;
@@ -1825,6 +1842,11 @@ MsqPostMessage(PTHREADINFO pti,
        {
           Message->Counted = TRUE;
           pti->cPostedMessages++;
+       }
+       else if (dwQEvent == POSTEVENT_NWE)
+       {
+          Message->CountedEvent = TRUE;
+          pti->cPostedEvents++;
        }
    }
    else

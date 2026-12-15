@@ -139,6 +139,7 @@ typedef struct _THREADINFO
     /* Queue of messages posted to the queue. */
     LIST_ENTRY          PostedMessagesListHead; // mlPost
     ULONG               cPostedMessages;        // posted messages of PostedMessagesListHead that count against the limit
+    ULONG               cPostedEvents;          // out-of-context win events of PostedMessagesListHead (their own limit)
     WORD                fsChangeBitsRemoved;
     WCHAR               wchInjected;
     UINT                cWindows;
