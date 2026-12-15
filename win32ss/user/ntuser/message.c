@@ -3933,22 +3933,15 @@ NtUserMessageCall( HWND hWnd,
            break;
        }
     case FNID_DEFWINDOWPROC:
-        /* Validate input */
-        if (hWnd)
-        {
-           Window = UserGetWindowObject(hWnd);
-           if (!Window)
-           {
-               IntReturnUserMsgLParam(Msg, lParamUser, &MsgCopy);
-               UserLeave();
-               return FALSE;
-           }
-           UserRefObjectCo(Window, &Ref);
-        }
+        /* A NULL window or one that is gone: the result is 0, ERROR_INVALID_WINDOW_HANDLE (as the default window
+           procedure of a NULL window, Windows 10, measured) */
+        Window = UserGetWindowObject(hWnd);
+        if (!Window)
+            break;
+        UserRefObjectCo(Window, &Ref);
         lResult = IntDefWindowProc(Window, Msg, wParam, lParam, Ansi);
         Ret = TRUE;
-        if (hWnd)
-            UserDerefObjectCo(Window);
+        UserDerefObjectCo(Window);
         break;
     case FNID_SENDNOTIFYMESSAGE:
         if (IntRefuseXprocMessage(hWnd, Msg, wParam, lParam, XPROC_NOTIFY, &Ret))
