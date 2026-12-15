@@ -1211,7 +1211,7 @@ IoCreateDevice(IN PDRIVER_OBJECT DriverObject,
     /* Total Size */
     TotalSize = AlignedDeviceExtensionSize +
                 sizeof(DEVICE_OBJECT) +
-                sizeof(EXTENDED_DEVOBJ_EXTENSION);
+                sizeof(IOP_DEVICE_OBJECT_EXTENSION);
 
     /* Create the Device Object */
     *DeviceObject = NULL;
@@ -1347,6 +1347,10 @@ IoCreateDevice(IN PDRIVER_OBJECT DriverObject,
     ObReferenceObject(DriverObject);
     ASSERT((DriverObject->Flags & DRVO_UNLOAD_INVOKED) == 0);
     CreatedDeviceObject->DriverObject = DriverObject;
+
+    /* A device which the driver's DriverEntry creates itself makes the driver a legacy driver */
+    if (IopGetDriverObjectExtension(DriverObject)->DriverEntryThread == PsGetCurrentThread())
+        IopGetDeviceObjectExtension(CreatedDeviceObject)->CreatedByDriverEntry = TRUE;
     IopEditDeviceList(DriverObject, CreatedDeviceObject, IopAdd);
 
     /* Link with the power manager */
