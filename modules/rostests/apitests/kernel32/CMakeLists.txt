@@ -54,6 +54,7 @@ list(APPEND SOURCE
     CopyFile2.c
     CopyFile2Identity.c
     CopyFileStreams.c
+    CopyOverExisting.c
     ConsoleBufferSwitch.c
     ConsoleCaret.c
     ConsoleWinEvents.c
