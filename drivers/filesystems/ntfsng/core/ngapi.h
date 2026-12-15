@@ -168,6 +168,12 @@ void ngc_commit_wait(ngc_vol *v);
  */
 int ngc_checkpoint(ngc_vol *v);
 /*
+ * Under the volume lock, right after the system shutdown's last ngc_sync: nothing of the volume is written back or committed
+ * any more (ngc_commit_prep: -EROFS).  A program or thread that still runs until the power goes off cannot leave a transaction
+ * for the journal's replay, or anything else that a reader which does not replay the journal would miss.
+ */
+void ngc_freeze(ngc_vol *v);
+/*
  * A file flush after its retained commit: the file's base MFT record on the volume itself is the committed one apart from times
  * and attributes when this returns 0, by knowing it is there (@memo, without a device read when possible) or by ngc_checkpoint
  * (details at the definition).  @memo: per file, NULL at first, kept between flushes, freed with ngc_home_free.  @fresh: the

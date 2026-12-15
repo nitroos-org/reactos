@@ -120,6 +120,7 @@ struct ngc_vol {
 	int failed;                     /* a consistency point was abandoned for good: every later one fails */
 	int no_journal;                 /* the mount found $LogFile not usable for the journal: metadata goes in place */
 	unsigned long long no_journal_lf;	/* its $LogFile size (bytes), for the event */
+	int frozen;                     /* ngc_freeze: the system shut down after the last consistency point; none follows */
 	int label_read;                 /* label holds $VOLUME_NAME as on disk */
 	unsigned int label_len;         /* in UTF-16 units */
 	unsigned short label[NGC_LABEL_MAX];
@@ -987,7 +988,7 @@ void ngc_umount(ngc_vol *v, int discard)
 	if (v->bdev->kshim_wb_err || v->bdev->kshim_wr_failed != wr_failed)
 		errors = 1;
 	/* Dirty on request: the header stays, the log mark goes (kshim_jnl_retire). */
-	if (v->bdev->jnl && !errors && kshim_jnl_commit(v->bdev, 0) >= 0 && (clean || keep))
+	if (v->bdev->jnl && !errors && !v->frozen && kshim_jnl_commit(v->bdev, 0) >= 0 && (clean || keep))
 		kshim_jnl_retire(v->bdev);
 	if (v->watched)
 		kshim_watch_del(v->watched);
@@ -2371,6 +2372,9 @@ static int ngc_commit_prep(struct ngc_vol *v)
 	int err;
 	if (v->failed)
 		return -EIO;
+	/* After the shutdown's consistency point (ngc_freeze) nothing is written back or committed: changes stay in memory. */
+	if (v->frozen)
+		return -EROFS;
 	/* Known errors keep VOLUME_IS_DIRTY on disk, so other systems check the volume too. */
 	if (NVolErrors(vol) && !(vol->vol_flags & VOLUME_IS_DIRTY) && !sb_rdonly(v->sb)) {
 		err = ntfs_set_volume_flags(vol, VOLUME_IS_DIRTY);
@@ -2520,6 +2524,14 @@ void ngc_commit_end(ngc_vol *v)
 void ngc_commit_wait(ngc_vol *v)
 {
 	kshim_jnl_wait(v->bdev);
+}
+
+void ngc_freeze(ngc_vol *v)
+{
+	kshim_jnl_quiesce(v->bdev);	/* no journal I/O of an unlocked commit in flight (ngc_sync waited for it already) */
+	v->frozen = 1;
+	/* Below the core too: no journal write (an error header, a degrade), no metadata in place; file data still goes. */
+	v->bdev->kshim_shutdown = 1;
 }
 
 int ngc_checkpoint(ngc_vol *v)
