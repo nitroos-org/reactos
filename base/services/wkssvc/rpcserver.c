@@ -399,6 +399,13 @@ NetrWkstaSetInfo(
     switch (Level)
     {
         case 502:
+            /* The arm of the union is a unique pointer: no structure, nothing to set */
+            if (WkstaInfo->WkstaInfo502 == NULL)
+            {
+                dwResult = ERROR_INVALID_PARAMETER;
+                break;
+            }
+
             if (WkstaInfo->WkstaInfo502->wki502_keep_conn >= 1 && WkstaInfo->WkstaInfo502->wki502_keep_conn <= 65535)
             {
                 WkstaInfo502.wki502_keep_conn = WkstaInfo->WkstaInfo502->wki502_keep_conn;
@@ -450,6 +457,12 @@ NetrWkstaSetInfo(
             break;
 
         case 1013:
+            if (WkstaInfo->WkstaInfo1013 == NULL)
+            {
+                dwResult = ERROR_INVALID_PARAMETER;
+                break;
+            }
+
             if (WkstaInfo->WkstaInfo1013->wki1013_keep_conn >= 1 && WkstaInfo->WkstaInfo1013->wki1013_keep_conn <= 65535)
             {
                 WkstaInfo502.wki502_keep_conn = WkstaInfo->WkstaInfo1013->wki1013_keep_conn;
@@ -462,6 +475,12 @@ NetrWkstaSetInfo(
             break;
 
         case 1018:
+            if (WkstaInfo->WkstaInfo1018 == NULL)
+            {
+                dwResult = ERROR_INVALID_PARAMETER;
+                break;
+            }
+
             if (WkstaInfo->WkstaInfo1018->wki1018_sess_timeout >= 60 && WkstaInfo->WkstaInfo1018->wki1018_sess_timeout <= 65535)
             {
                 WkstaInfo502.wki502_sess_timeout = WkstaInfo->WkstaInfo1018->wki1018_sess_timeout;
@@ -474,6 +493,12 @@ NetrWkstaSetInfo(
             break;
 
         case 1046:
+            if (WkstaInfo->WkstaInfo1046 == NULL)
+            {
+                dwResult = ERROR_INVALID_PARAMETER;
+                break;
+            }
+
             if (WkstaInfo->WkstaInfo1046->wki1046_dormant_file_limit != 0)
             {
                 WkstaInfo502.wki502_dormant_file_limit = WkstaInfo->WkstaInfo1046->wki1046_dormant_file_limit;
