@@ -4114,6 +4114,8 @@ NtUserGetComboBoxInfo(
    PPROCESSINFO ppi;
    BOOL NotSameppi = FALSE;
    BOOL Ret = TRUE;
+   DWORD cbSize = 0;
+   COMBOBOXINFO Info;
 
    TRACE("Enter NtUserGetComboBoxInfo\n");
    UserEnterShared();
@@ -4126,6 +4128,7 @@ NtUserGetComboBoxInfo(
    _SEH2_TRY
    {
         ProbeForWrite(pcbi, sizeof(COMBOBOXINFO), 1);
+        cbSize = pcbi->cbSize;
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
    {
@@ -4135,40 +4138,52 @@ NtUserGetComboBoxInfo(
    }
    _SEH2_END;
 
-   if (pcbi->cbSize < sizeof(COMBOBOXINFO))
+   if (cbSize < sizeof(COMBOBOXINFO))
    {
       EngSetLastError(ERROR_INVALID_PARAMETER);
       Ret = FALSE;
       goto Exit;
    }
 
+   ppi = PsGetCurrentProcessWin32Process();
+
    // Pass the user pointer, it was already probed.
    if ((Wnd->pcls->atomClassName != gpsi->atomSysClass[ICLS_COMBOBOX]) && Wnd->fnid != FNID_COMBOBOX)
    {
+      /* The record of a window of another process is not carried (its layout depends on the receiver's
+         bitness): the caller's address is never sent there */
+      if (ppi != Wnd->head.pti->ppi)
+      {
+         EngSetLastError(ERROR_ACCESS_DENIED);
+         Ret = FALSE;
+         goto Exit;
+      }
       Ret = (BOOL)co_IntSendMessage(UserHMGetHandle(Wnd), CB_GETCOMBOBOXINFO, 0, (LPARAM)pcbi);
       goto Exit;
    }
 
-   ppi = PsGetCurrentProcessWin32Process();
+   /* The combo box's data is read in its process, into a record of the kernel; the caller's record is written
+      only after the detach, in the caller's process */
    NotSameppi = ppi != Wnd->head.pti->ppi;
    if (NotSameppi)
    {
       KeAttachProcess(&Wnd->head.pti->ppi->peProcess->Pcb);
    }
 
+   RtlZeroMemory(&Info, sizeof(Info));
    _SEH2_TRY
    {
       LPHEADCOMBO lphc = ((PWND2CBOX)Wnd)->pCBox;
-      pcbi->rcItem = lphc->textRect;
-      pcbi->rcButton = lphc->buttonRect;
-      pcbi->stateButton = 0;
+      Info.rcItem = lphc->textRect;
+      Info.rcButton = lphc->buttonRect;
+      Info.stateButton = 0;
       if (lphc->wState & CBF_BUTTONDOWN)
-         pcbi->stateButton |= STATE_SYSTEM_PRESSED;
+         Info.stateButton |= STATE_SYSTEM_PRESSED;
       if (RECTL_bIsEmptyRect(&lphc->buttonRect))
-         pcbi->stateButton |= STATE_SYSTEM_INVISIBLE;
-      pcbi->hwndCombo = lphc->self;
-      pcbi->hwndItem = lphc->hWndEdit;
-      pcbi->hwndList = lphc->hWndLBox;
+         Info.stateButton |= STATE_SYSTEM_INVISIBLE;
+      Info.hwndCombo = lphc->self;
+      Info.hwndItem = lphc->hWndEdit;
+      Info.hwndList = lphc->hWndLBox;
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
    {
@@ -4176,6 +4191,31 @@ NtUserGetComboBoxInfo(
       SetLastNtError(_SEH2_GetExceptionCode());
    }
    _SEH2_END;
+
+   if (NotSameppi)
+   {
+      KeDetachProcess();
+      NotSameppi = FALSE;
+   }
+
+   if (Ret)
+   {
+      _SEH2_TRY
+      {
+         pcbi->rcItem = Info.rcItem;
+         pcbi->rcButton = Info.rcButton;
+         pcbi->stateButton = Info.stateButton;
+         pcbi->hwndCombo = Info.hwndCombo;
+         pcbi->hwndItem = Info.hwndItem;
+         pcbi->hwndList = Info.hwndList;
+      }
+      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      {
+         Ret = FALSE;
+         SetLastNtError(_SEH2_GetExceptionCode());
+      }
+      _SEH2_END;
+   }
 
 Exit:
    if (NotSameppi) KeDetachProcess();

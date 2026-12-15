@@ -208,6 +208,7 @@ static ULONG_PTR MessageCall(ULONG *a)
     } Buffer;
     DOSENDMESSAGE Timeout;
     CALL_BACK_INFO Callback;
+    BROADCASTPARM Broadcast;
     ULONG_PTR ResultInfo = a[4] ? (ULONG_PTR)&Result : 0;
     COPYDATASTRUCT *Copy = NULL;
     /* WM_NOTIFY is an application-defined record beginning with NMHDR.
@@ -275,6 +276,16 @@ static ULONG_PTR MessageCall(ULONG *a)
         ProbeOutput(a[4],3*sizeof(ULONG));
         Timeout.uFlags = ((ULONG *)P(4))[0]; Timeout.uTimeout = ((ULONG *)P(4))[1]; Timeout.Result = 0;
         ResultInfo = (ULONG_PTR)&Timeout; break;
+    case FNID_BROADCASTSYSTEMMESSAGE:
+    {
+        /* the guest's BROADCASTPARM: win32k reads it and writes hDesk / hWnd of a denying window back */
+        const BROADCASTPARM32 *From = P(4);
+        if (!a[4]) return FALSE;
+        ProbeOutput(a[4], sizeof(BROADCASTPARM32));
+        Broadcast.flags = From->flags; Broadcast.recipients = From->recipients;
+        Broadcast.hDesk = H32(From->hDesk); Broadcast.hWnd = H32(From->hWnd); Broadcast.luid = From->luid;
+        ResultInfo = (ULONG_PTR)&Broadcast; break;
+    }
     default:
         RtlSetLastWin32Error(ERROR_CALL_NOT_IMPLEMENTED); return FALSE;
     }
@@ -372,6 +383,12 @@ static ULONG_PTR MessageCall(ULONG *a)
     case LB_SELECTSTRING: case LB_GETTEXT: case LB_GETITEMRECT:
     case CB_ADDSTRING: case CB_INSERTSTRING: case CB_FINDSTRING: case CB_FINDSTRINGEXACT:
     case CB_SELECTSTRING: case CB_GETLBTEXT: case CB_GETDROPPEDCONTROLRECT: case WM_ASKCBFORMATNAME:
+    /* The other messages whose lParam is a buffer with the same layout for both (win32k copies it for a window
+     * of another process): an address above 2 GB is not a negative number */
+    case EM_GETSEL: case EM_SETTABSTOPS: case SBM_GETRANGE: case SBM_SETSCROLLINFO: case SBM_GETSCROLLINFO:
+    case SBM_GETSCROLLBARINFO: case CB_GETEDITSEL: case CB_DIR: case LB_DIR: case LB_ADDFILE: case LB_GETSELITEMS:
+    case LB_SETTABSTOPS: case WM_DEVMODECHANGE: case WM_MDIGETACTIVE: case WM_GETTITLEBARINFOEX:
+    case 0x02E0 /* WM_DPICHANGED */: case 0x02E4 /* WM_GETDPISCALEDSIZE */:
     /* WM_COPYGLOBALDATA: wParam bytes at lParam in the guest, which win32k copies (READ); the receiver's
      * user32 turns the copy into a new global block */
     case WM_COPYGLOBALDATA:
@@ -422,6 +439,11 @@ static ULONG_PTR MessageCall(ULONG *a)
     {
         if (a[5] == FNID_SENDMESSAGEFF || a[5] == FNID_SENDMESSAGEWTOOPTION)
             ((ULONG *)P(4))[2] = Timeout.Result;
+        else if (a[5] == FNID_BROADCASTSYSTEMMESSAGE)
+        {
+            BROADCASTPARM32 *To = P(4);
+            To->hDesk = HandleToUlong(Broadcast.hDesk); To->hWnd = HandleToUlong(Broadcast.hWnd);
+        }
         else if (a[5] != FNID_SENDMESSAGECALLBACK) *(ULONG *)P(4) = Result;
     }
     return Ret;
