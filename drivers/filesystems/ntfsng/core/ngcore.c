@@ -118,6 +118,8 @@ struct ngc_vol {
 	unsigned long create_retries;
 	char why[160];
 	int failed;                     /* a consistency point was abandoned for good: every later one fails */
+	int no_journal;                 /* the mount found $LogFile not usable for the journal: metadata goes in place */
+	unsigned long long no_journal_lf;	/* its $LogFile size (bytes), for the event */
 	int label_read;                 /* label holds $VOLUME_NAME as on disk */
 	unsigned int label_len;         /* in UTF-16 units */
 	unsigned short label[NGC_LABEL_MAX];
@@ -556,11 +558,12 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		if (want_rw)
 			printk(KERN_WARNING "journal: $LogFile not usable for the journal; metadata goes in place\n");
 		/*
-		 * Not only a debugger line: a system event log entry, once per mount (the write pass), so that a volume without the
-		 * power-loss protection is visible in a Release system.  (Not KERN_ERR: that would record a damage report.)
+		 * Not only a debugger line: a system event log entry, once per mount (ngc_mount, when the volume ends up
+		 * read-write, after whichever pass mounted it), so that a volume without the power-loss protection is visible in
+		 * a Release system.  (Not KERN_ERR: that would record a damage report.)
 		 */
-		if (want_rw && pass == NGC_PASS_WRITE)
-			ngos_volume_no_journal(osdev, v->jv ? v->jv->lf_size : 0);
+		v->no_journal = 1;
+		v->no_journal_lf = v->jv ? v->jv->lf_size : 0;
 		/*
 		 * Metadata goes in place on such a volume, so a power cut can leave $MFT records 1-3 and their $MFTMirr copies unequal
 		 * (each is two writes), and the core's $MFTMirr check would keep the volume read-only for good.  The check pass shows
@@ -916,16 +919,22 @@ int ngc_mount(void *osdev, unsigned long long size, unsigned int sector_size, in
 		return ngc_mount_pass(osdev, size, sector_size, NGC_PASS_RO, out, why_ro, &was_dirty, &marks);
 	err = ngc_mount_pass(osdev, size, sector_size, NGC_PASS_CHECK, out, why_ro, &was_dirty, &marks);
 	if (err != NGC_NEED_WRITE_PASS) {
-		if (!err && *out && !sb_rdonly((*out)->sb))
+		if (!err && *out && !sb_rdonly((*out)->sb)) {
 			ngc_mount_mftbmp(*out);
+			if ((*out)->no_journal)
+				ngos_volume_no_journal(osdev, (*out)->no_journal_lf);
+		}
 		return err;
 	}
 	err = ngc_mount_pass(osdev, size, sector_size, NGC_PASS_WRITE, out, why_ro, &was_dirty, &marks);
 	/* Before anything can allocate: what the check found in use but free in its bitmap is marked in use. */
 	if (!err && (marks & 3) && *out && !sb_rdonly((*out)->sb) && ngc_mark_unmarked(*out, (marks & 3) == 2, !!(marks & 8)))
 		*why_ro = (*out)->why;
-	if (!err && *out && !sb_rdonly((*out)->sb))
+	if (!err && *out && !sb_rdonly((*out)->sb)) {
 		ngc_mount_mftbmp(*out);
+		if ((*out)->no_journal)
+			ngos_volume_no_journal(osdev, (*out)->no_journal_lf);
+	}
 	/*
 	 * A real dirty flag the disk carried (see ngc_mount_pass) is a request for autochk, as on Windows: the checks
 	 * above found nothing wrong and the volume goes read-write for the system to boot, but the flag stays (set again
