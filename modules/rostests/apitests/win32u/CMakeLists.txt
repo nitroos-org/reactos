@@ -39,6 +39,7 @@ list(APPEND SOURCE
     ntgdi/NtGdiIntersectClipRect.c
     ntgdi/NtGdiLineTo.c
     ntgdi/NtGdiOffsetClipRgn.c
+    ntgdi/NtGdiOpenDCW.c
     ntgdi/NtGdiPolyPolyDraw.c
     ntgdi/NtGdiRestoreDC.c
     ntgdi/NtGdiSaveDC.c
