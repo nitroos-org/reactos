@@ -1147,6 +1147,16 @@ static struct appxpkg_extension *last_extension(struct manifest_state *s)
     return &s->out->extensions[s->out->extension_count - 1];
 }
 
+/* extension_executable without a refusal: whether EXE could be used (an alias target) */
+static BOOL executable_usable(struct manifest_state *s, struct appxpkg_string exe)
+{
+    WCHAR path[APPXPKG_MAX_PATH * 3 + 1];
+    DWORD path_len;
+
+    if (!exe.len || manifest_path(exe, path, &path_len) || !ends_with_exe(exe)) return FALSE;
+    return !s->table || appxpkg_find_file(s->table, path, path_len);
+}
+
 /* An Executable an extension names (a service's, firewall rules'): the path rules, a file of the package, an .exe */
 static BOOL extension_executable(struct manifest_state *s, struct appxpkg_string exe, DWORD refusal)
 {
@@ -1524,7 +1534,14 @@ static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_
         if (!family || !is(local, local_len, "Extension")) break;
         if (!(a = attr(attrs, count, NULL, "Category"))) return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
         if (is(a->value, a->value_len, "windows.protocol")) sub = APPXPKG_EXTENSION_PROTOCOL;
-        else if (is(a->value, a->value_len, "windows.appExecutionAlias")) sub = APPXPKG_EXTENSION_ALIAS;
+        else if (is(a->value, a->value_len, "windows.appExecutionAlias"))
+        {
+            /* the alias runs the extension's own Executable (measured, R69 H16), not the application's: kept only when it passes
+             * the rules of a service's Executable and is a file of the package, else the alias gets no target and no file */
+            s->ext_executable = string_of(attr(attrs, count, NULL, "Executable"));
+            if (!executable_usable(s, s->ext_executable)) s->ext_executable.len = 0;
+            sub = APPXPKG_EXTENSION_ALIAS;
+        }
         else if (is(a->value, a->value_len, "windows.fileTypeAssociation")) sub = APPXPKG_EXTENSION_FILE_TYPES;
         else if (is(a->value, a->value_len, "windows.startupTask")) sub = APPXPKG_EXTENSION_STARTUP_TASK;
         else if (is(a->value, a->value_len, "windows.service"))
@@ -1620,6 +1637,7 @@ static BOOL manifest_start(void *context, int depth, const char *uri, DWORD uri_
             for (i = 0; i < path_len; i++)
                 if (path[i] == '\\') return manifest_fail(s, APPXPKG_E_MANIFEST_EXTENSION);
             if (!add_extension(s, APPXPKG_EXTENSION_ALIAS, category, alias)) return FALSE;
+            last_extension(s)->value = s->ext_executable;
         }
         break;
     case K_FILE_TYPES:

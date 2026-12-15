@@ -178,6 +178,7 @@ static BOOL check_extension(const struct appxrec_package *p, const struct appxre
         if ((f & (APPXPKG_SVC_LOCAL_SERVICE | APPXPKG_SVC_NETWORK_SERVICE)) && !(p->capability_set & APPXPKG_CAP_PACKAGED_SERVICES)) return FALSE;
         return appxpkg_service_name_valid(NULL, e->name, (DWORD)wcslen(e->name)) && e->value[0];
     }
+    if (e->kind == APPXPKG_EXTENSION_ALIAS) return !f;       /* the value is the alias target, checked against the table */
     if (e->value[0]) return FALSE;
     if (e->kind == APPXPKG_EXTENSION_STARTUP_TASK) return !(f & ~APPXPKG_EXT_ENABLED);
     return !f;
@@ -450,16 +451,17 @@ static DWORD check_table(struct appxrec_state *st)
         pair[1].path = t->files[a->file].path; pair[1].len = t->files[a->file].path_len;
         if (appxpkg_check_unique(pair, 2, NULL, NULL) != APPXPKG_E_DUPLICATE_NAME) return ERROR_INSTALL_FAILED;
     }
-    /* a service's Executable and a firewall rule's program are payload files of the table, ending in .exe */
+    /* a service's Executable, an alias target and a firewall rule's program are payload files of the table, ending in .exe */
     for (i = 0; i < p->extension_count; i++)
     {
         const struct appxrec_extension *e = &p->extensions[i];
-        const WCHAR *exe = e->kind == APPXPKG_EXTENSION_SERVICE ? e->value :
+        const WCHAR *exe = (e->kind == APPXPKG_EXTENSION_SERVICE || e->kind == APPXPKG_EXTENSION_ALIAS) ? e->value :
                            e->kind == APPXPKG_EXTENSION_FIREWALL_RULE ? e->name : NULL;
         struct appxpkg_path pair[2];
         DWORD exe_len, k;
 
         if (!exe) continue;
+        if (e->kind == APPXPKG_EXTENSION_ALIAS && !exe[0]) continue;      /* an alias without a usable target */
         exe_len = (DWORD)wcslen(exe);
         if (!exe_len || appxpkg_check_path(exe, exe_len)) return ERROR_INSTALL_FAILED;
         if (exe_len < 4 || _wcsicmp(exe + exe_len - 4, L".exe")) return ERROR_INSTALL_FAILED;

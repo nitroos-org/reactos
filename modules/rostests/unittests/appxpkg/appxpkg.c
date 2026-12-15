@@ -898,6 +898,34 @@ static void test_manifest(void)
         appxpkg_free_manifest(&m);
     }
 
+    /* an alias whose Executable is not usable (not a file of the package, no .exe, a bad path) is taken, without a target: no
+     * alias file is made for it (R69 H16: not a new refusal) */
+    {
+        static const char *const bad[] = { "app\\Missing.exe", "app\\a.txt", "..\\Tool.exe", "" };
+        char text[1024];
+        DWORD k;
+
+        for (k = 0; k < ARRAY(bad); k++)
+        {
+            _snprintf(text, sizeof(text),
+                "<Application Id=\"App\" Executable=\"app\\Tool.exe\" EntryPoint=\"Windows.FullTrustApplication\"><Extensions>"
+                "<uap5:Extension xmlns:uap5=\"http://schemas.microsoft.com/appx/manifest/uap/windows10/5\" "
+                "Category=\"windows.appExecutionAlias\" Executable=\"%s\" EntryPoint=\"Windows.FullTrustApplication\">"
+                "<uap5:AppExecutionAlias><uap5:ExecutionAlias Alias=\"tool.exe\"/></uap5:AppExecutionAlias></uap5:Extension></Extensions>",
+                bad[k]);
+            status = manifest_row(app, text, NULL, NULL, &m, &p);
+            ok(status == APPXPKG_OK, "alias target '%s': status %lu\n", bad[k], status);
+            if (!status)
+            {
+                ok(m.extension_count == 1 && m.extensions[0].kind == APPXPKG_EXTENSION_ALIAS && str_is(m.extensions[0].name, "tool.exe") &&
+                   !m.extensions[0].value.len, "alias target '%s': %lu extensions, value length %lu\n", bad[k], m.extension_count,
+                   m.extension_count ? m.extensions[0].value.len : 0);
+                appxpkg_free_manifest(&m);
+                free(p);
+            }
+        }
+    }
+
     /* the extensions stage 1 records */
     status = manifest_row(app, exts, NULL, NULL, &m, &p);
     ok(status == APPXPKG_OK, "extensions: status %lu\n", status);
@@ -908,7 +936,8 @@ static void test_manifest(void)
         {
             ok(m.extensions[0].kind == APPXPKG_EXTENSION_PROTOCOL && str_is(m.extensions[0].name, "test-app+x.y"),
                "protocol %.*s\n", (int)m.extensions[0].name.len, m.extensions[0].name.text);
-            ok(m.extensions[1].kind == APPXPKG_EXTENSION_ALIAS && str_is(m.extensions[1].name, "tool.exe"), "alias\n");
+            ok(m.extensions[1].kind == APPXPKG_EXTENSION_ALIAS && str_is(m.extensions[1].name, "tool.exe") &&
+               str_is(m.extensions[1].value, "app\\Tool.exe"), "alias\n");
             ok(m.extensions[2].kind == APPXPKG_EXTENSION_FILE_TYPES && str_is(m.extensions[2].name, "tooldoc"), "fta\n");
             ok(m.extensions[3].kind == APPXPKG_EXTENSION_FILE_TYPE && str_is(m.extensions[3].name, ".tdoc"), "type\n");
             ok(m.extensions[4].kind == APPXPKG_EXTENSION_FILE_TYPE && str_is(m.extensions[4].name, ".tdx"), "type 2\n");
@@ -1323,7 +1352,7 @@ static void test_manifest_shapes(void)
                 ok(str_is(e->name, "example-shapes") && e->application == 0, "protocol\n");
                 break;
             case APPXPKG_EXTENSION_ALIAS:
-                ok(str_is(e->name, "shapes.exe") && e->application == 0, "alias\n");
+                ok(str_is(e->name, "shapes.exe") && str_is(e->value, "app\\Tool.exe") && e->application == 0, "alias\n");
                 break;
             case APPXPKG_EXTENSION_SERVICE:
                 ok(str_is(e->name, "ExampleShapesSvc") && str_is(e->value, "app\\Tool.exe") &&

@@ -509,6 +509,111 @@ ConioVtNextLine(PTEXTMODE_SCREEN_BUFFER Buff, PSMALL_RECT UpdateRect, PUINT Scro
 }
 
 /*
+ * Console window events for text just written: what a hook sees of a WriteConsole (measured on Windows):
+ * one character is a simple update (position, character and attribute); more text is one region update
+ * for each line it touched, as far as its characters went (not the whole row); an output that scrolled
+ * gives one scroll event for each line and a layout event, and a region update only if it wrote text.
+ * The cursor event is raised by the front end. Called only if a hook is installed. The text of a
+ * virtual terminal sequence, or with other control characters, is reported by the rows it updated.
+ */
+#define EVENT_RECT_OBJECT(l, t)  ((LONG)MAKELONG((l), (t)))
+
+static VOID
+ConioWinEventsForText(PCONSRV_CONSOLE Console,
+                      PTEXTMODE_SCREEN_BUFFER Buff,
+                      COORD Start,
+                      PSMALL_RECT UpdateRect,
+                      UINT ScrolledLines,
+                      PWCHAR Buffer,
+                      DWORD Length,
+                      BOOLEAN Vt)
+{
+    DWORD i;
+    SHORT Width = Buff->ScreenBufferSize.X;
+    BOOLEAN Plain = !Vt && (Buff->Mode & ENABLE_PROCESSED_OUTPUT) && (Buff->Mode & ENABLE_WRAP_AT_EOL_OUTPUT);
+    BOOLEAN Text = FALSE;
+
+    for (i = 0; i < Length; i++)
+    {
+        WCHAR Char = Buffer[i];
+
+        if (Char == L'\r' || Char == L'\n')
+            continue;
+        if (Char < L' ' || Char >= 0x1100)
+            Plain = FALSE; /* tab, backspace, bell, ESC, wide characters: the plain walk below does not fit */
+        Text = TRUE;
+    }
+
+    if (ScrolledLines)
+    {
+        for (i = 0; i < min(ScrolledLines, 64); i++)
+            TermWinEvent(Console, EVENT_CONSOLE_UPDATE_SCROLL, 0, -1);
+        TermWinEvent(Console, EVENT_CONSOLE_LAYOUT, 0, 0);
+        if (Text)
+            TermWinEvent(Console, EVENT_CONSOLE_UPDATE_REGION,
+                         EVENT_RECT_OBJECT(UpdateRect->Left, UpdateRect->Top),
+                         EVENT_RECT_OBJECT(UpdateRect->Right, UpdateRect->Bottom));
+        return;
+    }
+
+    if (Length == 1 && Buffer[0] >= L' ' && Buffer[0] < 0x1100)
+    {
+        TermWinEvent(Console, EVENT_CONSOLE_UPDATE_SIMPLE,
+                     EVENT_RECT_OBJECT(Start.X, Start.Y),
+                     (LONG)MAKELONG(Buffer[0], Buff->ScreenDefaultAttrib));
+        return;
+    }
+
+    if (!Plain)
+    {
+        SHORT Y;
+
+        for (Y = UpdateRect->Top; Y <= UpdateRect->Bottom; Y++)
+            TermWinEvent(Console, EVENT_CONSOLE_UPDATE_REGION,
+                         EVENT_RECT_OBJECT(UpdateRect->Left, Y),
+                         EVENT_RECT_OBJECT(UpdateRect->Right, Y));
+        return;
+    }
+
+    /* Walk the text the way the output does: a row's region is from its first to its last cell written */
+    {
+        SHORT x = Start.X, y = Start.Y, Left = Width, Right = -1;
+
+        for (i = 0; i < Length; i++)
+        {
+            WCHAR Char = Buffer[i];
+
+            if (Char == L'\r')
+            {
+                x = 0;
+                continue;
+            }
+            if (Char == L'\n')
+            {
+                if (Right >= Left)
+                    TermWinEvent(Console, EVENT_CONSOLE_UPDATE_REGION,
+                                 EVENT_RECT_OBJECT(Left, y), EVENT_RECT_OBJECT(Right, y));
+                Left = Width; Right = -1;
+                x = 0; y++;
+                continue;
+            }
+            Left = min(Left, x);
+            Right = max(Right, x);
+            if (++x >= Width)
+            {
+                TermWinEvent(Console, EVENT_CONSOLE_UPDATE_REGION,
+                             EVENT_RECT_OBJECT(Left, y), EVENT_RECT_OBJECT(Right, y));
+                Left = Width; Right = -1;
+                x = 0; y++;
+            }
+        }
+        if (Right >= Left)
+            TermWinEvent(Console, EVENT_CONSOLE_UPDATE_REGION,
+                         EVENT_RECT_OBJECT(Left, y), EVENT_RECT_OBJECT(Right, y));
+    }
+}
+
+/*
  * Write characters to the buffer and show them. Vt is TRUE for the text of
  * a buffer in virtual terminal mode (the escape sequences are already taken
  * out by ConioVtWriteConsole, see vt.c): the cursor stays in the last column
@@ -975,6 +1080,9 @@ ConioWriteText(PFRONTEND FrontEnd,
 
     if (!ConioIsRectEmpty(&UpdateRect) && (PCONSOLE_SCREEN_BUFFER)Buff == Console->ActiveBuffer)
     {
+        if (TermWinEventsWanted(Console))
+            ConioWinEventsForText(Console, Buff, OldCursor, &UpdateRect, ScrolledLines, Buffer, Length, Vt);
+
         // TermWriteStream(Console, &UpdateRect, CursorStartX, CursorStartY,
                         // ScrolledLines, Buffer, Length);
         FrontEnd->Vtbl->WriteStream(FrontEnd,
@@ -1127,6 +1235,24 @@ ConSrvTermShowMouseCursor(IN OUT PTERMINAL This,
     return FrontEnd->Vtbl->ShowMouseCursor(FrontEnd, Show);
 }
 
+static BOOL NTAPI
+ConSrvTermWinEventsWanted(IN OUT PTERMINAL This)
+{
+    PFRONTEND FrontEnd = This->Context;
+    return FrontEnd->Vtbl->WinEventsWanted && FrontEnd->Vtbl->WinEventsWanted(FrontEnd);
+}
+
+static VOID NTAPI
+ConSrvTermWinEvent(IN OUT PTERMINAL This,
+                   DWORD Event,
+                   LONG idObject,
+                   LONG idChild)
+{
+    PFRONTEND FrontEnd = This->Context;
+    if (FrontEnd->Vtbl->WinEvent)
+        FrontEnd->Vtbl->WinEvent(FrontEnd, Event, idObject, idChild);
+}
+
 static TERMINAL_VTBL ConSrvTermVtbl =
 {
     ConSrvTermInitTerminal,
@@ -1145,6 +1271,8 @@ static TERMINAL_VTBL ConSrvTermVtbl =
     ConSrvTermSetPalette,
     ConSrvTermSetCodePage,
     ConSrvTermShowMouseCursor,
+    ConSrvTermWinEventsWanted,
+    ConSrvTermWinEvent,
 };
 
 #if 0

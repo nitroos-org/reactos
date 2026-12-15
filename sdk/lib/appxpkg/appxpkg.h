@@ -293,7 +293,8 @@ struct appxpkg_application
 
 #define APPXPKG_EXTENSION_OTHER         0   /* not used any more: an unknown category is refused */
 #define APPXPKG_EXTENSION_PROTOCOL      1   /* name: the scheme, in lower case */
-#define APPXPKG_EXTENSION_ALIAS         2   /* name: the alias, a file name ending in .exe */
+#define APPXPKG_EXTENSION_ALIAS         2   /* name: the alias, a file name ending in .exe; value: the extension's Executable (a
+                                             * payload file of the package, empty when it is not usable: no alias file then) */
 #define APPXPKG_EXTENSION_FILE_TYPES    3   /* name: the association's name */
 #define APPXPKG_EXTENSION_FILE_TYPE     4   /* name: one file type of the association before it */
 #define APPXPKG_EXTENSION_STARTUP_TASK  5   /* name: TaskId; flags: APPXPKG_EXT_ENABLED (recorded, never run) */

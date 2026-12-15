@@ -647,6 +647,11 @@ static DWORD prov_both(const struct appx_env *env, const GUID *op, BOOL admin, H
 
 /* ---- rows ---- */
 
+static DWORD WINAPI SyncThread(PVOID unused)
+{
+    return appx_registered_sync(&g_env);
+}
+
 static void test_records(void)
 {
     struct appx_pkg_commit_info info;
@@ -734,6 +739,112 @@ static void test_records(void)
     }
     else
         ok(0, "S4: Users\\<SID> missing\n");
+
+    /* S4b: the "registered" record the user's process start reads: an empty key Registered\<SID>\<FullName> while State is 1 */
+    {
+        WCHAR rp[700], rsid[700];
+        HKEY rk;
+        DWORD nvals = 99, nsubs = 99, error2;
+
+        _snwprintf(rsid, _countof(rsid), L"%ls\\Registered\\%ls", g_store, g_sid);
+        _snwprintf(rp, _countof(rp), L"%ls\\%ls", rsid, FULL_NAME);
+        ok(RegOpenKeyExW(HKEY_LOCAL_MACHINE, rp, 0, KEY_READ, &rk) == ERROR_SUCCESS, "S4b: no registered record for a State 1 key\n");
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, rp, 0, KEY_READ, &rk) == ERROR_SUCCESS)
+        {
+            RegQueryInfoKeyW(rk, NULL, NULL, NULL, &nsubs, NULL, NULL, &nvals, NULL, NULL, NULL, NULL);
+            ok(nvals == 0 && nsubs == 0, "S4b: the record holds %lu values and %lu keys, expected none\n", nvals, nsubs);
+            RegCloseKey(rk);
+        }
+        /* the key of the SID: SYSTEM, administrators and READ for that user; the record below it inherits */
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, rsid, 0, READ_CONTROL, &rk) == ERROR_SUCCESS)
+        {
+            BYTE sd[1024];
+            DWORD size = sizeof(sd);
+            PACL dacl = NULL;
+            BOOL present, defaulted;
+
+            if (RegGetKeySecurity(rk, DACL_SECURITY_INFORMATION, sd, &size) == ERROR_SUCCESS &&
+                GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present && dacl)
+            {
+                ACCESS_ALLOWED_ACE *ace = NULL;
+                PSID user = NULL;
+
+                ok(dacl->AceCount == 3, "S4b: Registered\\<SID> has %u entries, expected 3\n", dacl->AceCount);
+                if (dacl->AceCount == 3 && GetAce(dacl, 2, (LPVOID *)&ace) && ConvertStringSidToSidW(g_sid, &user))
+                {
+                    ok(EqualSid((PSID)&ace->SidStart, user), "S4b: the third entry is not the user's\n");
+                    ok(!(ace->Mask & (KEY_SET_VALUE | KEY_CREATE_SUB_KEY | WRITE_DAC | WRITE_OWNER | DELETE)),
+                       "S4b: the user's entry has write rights: 0x%08lx\n", (ULONG)ace->Mask);
+                    LocalFree(user);
+                }
+            }
+            RegCloseKey(rk);
+        }
+        else
+            ok(0, "S4b: Registered\\<SID> missing\n");
+        /* migration: a registration made before the records are there; the service's start makes it */
+        appx_reg_delete_tree(HKEY_LOCAL_MACHINE, rp);
+        ok(RegOpenKeyExW(HKEY_LOCAL_MACHINE, rp, 0, KEY_READ, &rk) != ERROR_SUCCESS, "S4b setup: the record is still there\n");
+        error2 = appx_registered_sync(&g_env);
+        ok(error2 == ERROR_SUCCESS && RegOpenKeyExW(HKEY_LOCAL_MACHINE, rp, 0, KEY_READ, &rk) == ERROR_SUCCESS, "S4b: sync made no record for an old registration (%lu)\n", error2);
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, rp, 0, KEY_READ, &rk) == ERROR_SUCCESS) RegCloseKey(rk);
+        /* a pending removal and a deletion take it away; a record with no State 1 key behind it goes at the next sync */
+        appx_user_set(&g_env, g_sid, FULL_NAME, APPX_USER_PENDING_UNREG, NULL, 0);
+        ok(RegOpenKeyExW(HKEY_LOCAL_MACHINE, rp, 0, KEY_READ, &rk) != ERROR_SUCCESS, "S4b: the record stayed for a removal-pending key\n");
+        appx_user_set(&g_env, g_sid, FULL_NAME, APPX_USER_REGISTERED, L"lnk:a|\0proto:b|c\0", 36);
+        ok(RegOpenKeyExW(HKEY_LOCAL_MACHINE, rp, 0, KEY_READ, &rk) == ERROR_SUCCESS, "S4b: no record after registering again\n");
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, rp, 0, KEY_READ, &rk) == ERROR_SUCCESS) RegCloseKey(rk);
+        {
+            HKEY stray;
+            WCHAR sp[700];
+
+            _snwprintf(sp, _countof(sp), L"%ls\\Registered\\%ls\\Orm5.Stray_1.0.0.0_x64__0123456789abc", g_store, g_sid);
+            if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, sp, 0, NULL, 0, KEY_READ, NULL, &stray, NULL) == ERROR_SUCCESS) RegCloseKey(stray);
+            ok(appx_registered_sync(&g_env) == ERROR_SUCCESS && RegOpenKeyExW(HKEY_LOCAL_MACHINE, sp, 0, KEY_READ, &stray) != ERROR_SUCCESS,
+               "S4b: a record with no registration behind it survived the sync\n");
+        }
+        /* a stale record that cannot be deleted is stepped over: the sync ends, and does not wait on it */
+        {
+            WCHAR up[700], upk[700];
+            HKEY k1, k2;
+            SECURITY_ATTRIBUTES sa2 = { sizeof(sa2), NULL, FALSE };
+            HANDLE th;
+            DWORD wait = WAIT_FAILED;
+
+            _snwprintf(up, _countof(up), L"%ls\\Registered\\%ls\\Orm5.Undel_1.0.0.0_x64__0123456789abc", g_store, g_sid);
+            _snwprintf(upk, _countof(upk), L"%ls\\sub", up);
+            if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, up, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k1, NULL) == ERROR_SUCCESS &&
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(D;;SD;;;WD)(A;;KA;;;WD)", SDDL_REVISION_1, &sa2.lpSecurityDescriptor, NULL))
+            {
+                if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, upk, 0, NULL, 0, KEY_ALL_ACCESS | WRITE_DAC, &sa2, &k2, NULL) == ERROR_SUCCESS)
+                {
+                    RegCloseKey(k2);
+                    th = CreateThread(NULL, 0, SyncThread, NULL, 0, NULL);
+                    if (th)
+                    {
+                        wait = WaitForSingleObject(th, 20000);
+                        if (wait != WAIT_OBJECT_0) TerminateThread(th, 1);
+                        CloseHandle(th);
+                    }
+                    ok(wait == WAIT_OBJECT_0, "S4b: the sync did not end with a stale record that cannot be deleted\n");
+                    /* clean up: the owner gives itself the right back */
+                    LocalFree(sa2.lpSecurityDescriptor);
+                    sa2.lpSecurityDescriptor = NULL;
+                    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;KA;;;WD)", SDDL_REVISION_1, &sa2.lpSecurityDescriptor, NULL) &&
+                        RegOpenKeyExW(HKEY_LOCAL_MACHINE, upk, 0, WRITE_DAC, &k2) == ERROR_SUCCESS)
+                    {
+                        RegSetKeySecurity(k2, DACL_SECURITY_INFORMATION, sa2.lpSecurityDescriptor);
+                        RegCloseKey(k2);
+                    }
+                }
+                else
+                    skip("S4b: no key that cannot be deleted\n");
+                RegCloseKey(k1);
+                if (sa2.lpSecurityDescriptor) LocalFree(sa2.lpSecurityDescriptor);
+                appx_reg_delete_tree(HKEY_LOCAL_MACHINE, up);
+            }
+        }
+    }
 
     /* S5: what keeps the files */
     ok(appx_pkg_in_use(&g_env, FULL_NAME, FAMILY, &in_use) == ERROR_SUCCESS && in_use, "S5: a registered user did not count\n");
@@ -2091,6 +2202,27 @@ static void test_split(void)
         _snwprintf(sub, _countof(sub), L"Users\\%ls", SID2);
         ok(!as_std_open(sub, KEY_QUERY_VALUE, &err2), "SP3/E2: a standard user can read another user's key\n");
         ok(!as_std_open(L"Provisioned", KEY_SET_VALUE, &err2) && !as_std_open(L"Journal", KEY_QUERY_VALUE, &err2), "SP3: a standard user can reach the provisioned set or the journal\n");
+        /* the registered records: the user reads its own, makes nothing (neither a key under Registered nor under its own SID) */
+        _snwprintf(sub, _countof(sub), L"Registered\\%ls\\%ls", g_sid, FULL_NAME);
+        ok(as_std_open(sub, KEY_QUERY_VALUE, &err2), "SP3: a standard user cannot read its own registered record (%lu)\n", err2);
+        _snwprintf(sub, _countof(sub), L"Registered\\%ls", SID2);
+        ok(!as_std_open(sub, KEY_QUERY_VALUE, &err2), "SP3: a standard user can read another user's registered key\n");
+        {
+            HKEY k;
+            WCHAR path[500];
+            LONG r1, r2;
+
+            SetThreadToken(NULL, g_std_token);
+            _snwprintf(path, _countof(path), L"%ls\\Registered\\Orm5.Forged_1.0.0.0_x64__0123456789abc", g_store);
+            r1 = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_READ, NULL, &k, NULL);
+            if (r1 == ERROR_SUCCESS) RegCloseKey(k);
+            _snwprintf(path, _countof(path), L"%ls\\Registered\\%ls\\Orm5.Forged_1.0.0.0_x64__0123456789abc", g_store, g_sid);
+            r2 = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_READ, NULL, &k, NULL);
+            if (r2 == ERROR_SUCCESS) RegCloseKey(k);
+            SetThreadToken(NULL, NULL);
+            ok(r1 != ERROR_SUCCESS, "SP3: a standard user made a key under Registered\n");
+            ok(r2 != ERROR_SUCCESS, "SP3: a standard user made a record under its own registered key\n");
+        }
     }
 
     /* E1: nothing machine-side trusts the report */

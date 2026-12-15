@@ -235,6 +235,146 @@ GuiRequestWork(PGUI_CONSOLE_DATA GuiData, LONG Work)
         NtSetEvent(GuiData->hWakeEvent, NULL);
 }
 
+/*
+ * Console window events (EVENT_CONSOLE_*)
+ *
+ * The writers record them while a WinEvent hook is installed (a cheap test of the session's hook mask, see
+ * IsWinEventHookInstalled; with no hook nothing is recorded and the writer's thread is not woken). The window
+ * thread raises them with NotifyWinEvent after it released the console lock (GuiProcessWork), so no writer
+ * ever calls USER for them. Region, simple and scroll events are queued in order (the queue holds
+ * GUI_EVENT_QUEUE_MAX; past that, regions are merged into the last one and other events are dropped); the caret
+ * and layout events are coalesced into one each, the caret event after GUI_CARET_EVENT_DELAY ms, with the cursor
+ * position of that time.
+ */
+#define GUI_CARET_EVENT_DELAY 100
+
+/*
+ * Console and terminal callbacks: the console has a window it shows (none for CREATE_NO_WINDOW and the headless
+ * host of a pseudoconsole: no events there) and a hook that may want a console event is installed
+ */
+static BOOLEAN
+GuiWinEventsOn(PGUI_CONSOLE_DATA GuiData)
+{
+    return GuiData && GuiData->hWindow && GuiData->IsWindowVisible && IsWinEventHookInstalled(EVENT_CONSOLE_CARET);
+}
+
+/* The console must be locked */
+static VOID
+GuiQueueWinEvent(PGUI_CONSOLE_DATA GuiData, DWORD Event, LONG idObject, LONG idChild)
+{
+    switch (Event)
+    {
+        case EVENT_CONSOLE_CARET:
+            if (!GuiData->EvCaret)
+            {
+                DWORD Due = GetTickCount() + GUI_CARET_EVENT_DELAY;
+
+                GuiData->EvCaretDue = Due ? Due : 1;
+                GuiData->EvCaret = TRUE;
+            }
+            break;
+
+        case EVENT_CONSOLE_LAYOUT:
+            GuiData->EvLayout = TRUE;
+            break;
+
+        default:
+            if (GuiData->EvCount < GUI_EVENT_QUEUE_MAX)
+            {
+                PGUI_WINEVENT Slot = &GuiData->EvQueue[GuiData->EvCount++];
+
+                Slot->Event = Event;
+                Slot->idObject = idObject;
+                Slot->idChild = idChild;
+            }
+            else if (Event == EVENT_CONSOLE_UPDATE_REGION &&
+                     GuiData->EvQueue[GUI_EVENT_QUEUE_MAX - 1].Event == EVENT_CONSOLE_UPDATE_REGION)
+            {
+                PGUI_WINEVENT Last = &GuiData->EvQueue[GUI_EVENT_QUEUE_MAX - 1];
+
+                /* Packed rectangles: left,top in idObject, right,bottom in idChild */
+                Last->idObject = MAKELONG(min(LOWORD(Last->idObject), LOWORD(idObject)),
+                                          min(HIWORD(Last->idObject), HIWORD(idObject)));
+                Last->idChild = MAKELONG(max(LOWORD(Last->idChild), LOWORD(idChild)),
+                                         max(HIWORD(Last->idChild), HIWORD(idChild)));
+            }
+            break;
+    }
+    GuiRequestWork(GuiData, GUI_WORK_EVENTS);
+}
+
+static BOOL NTAPI
+GuiWinEventsWanted(IN OUT PFRONTEND This)
+{
+    return GuiWinEventsOn(This->Context);
+}
+
+static VOID NTAPI
+GuiWinEvent(IN OUT PFRONTEND This, DWORD Event, LONG idObject, LONG idChild)
+{
+    PGUI_CONSOLE_DATA GuiData = This->Context;
+
+    if (GuiData && GuiData->hWindow)
+        GuiQueueWinEvent(GuiData, Event, idObject, idChild);
+}
+
+/*
+ * Take the events to raise, with the console locked (Final: the window is going away, so the caret is not due).
+ * Events must hold GUI_EVENT_BATCH_MAX entries.
+ */
+UINT
+GuiTakeWinEvents(PGUI_CONSOLE_DATA GuiData, PGUI_WINEVENT Events, BOOLEAN Final)
+{
+    UINT Count = GuiData->EvCount;
+
+    RtlCopyMemory(Events, GuiData->EvQueue, Count * sizeof(*Events));
+    GuiData->EvCount = 0;
+
+    if (GuiData->EvLayout)
+    {
+        Events[Count].Event = EVENT_CONSOLE_LAYOUT;
+        Events[Count].idObject = 0;
+        Events[Count].idChild = 0;
+        Count++;
+        GuiData->EvLayout = FALSE;
+    }
+
+    if (GuiData->EvCaret && !Final && (LONG)(GetTickCount() - GuiData->EvCaretDue) >= 0)
+    {
+        PCONSOLE_SCREEN_BUFFER Buff = GuiData->ActiveBuffer;
+
+        GuiData->EvCaret = FALSE;
+        if (Buff && GetType(Buff) == TEXTMODE_BUFFER)
+        {
+            Events[Count].Event = EVENT_CONSOLE_CARET;
+            Events[Count].idObject = CONSOLE_CARET_VISIBLE;
+            Events[Count].idChild = MAKELONG(Buff->CursorPosition.X, Buff->CursorPosition.Y);
+            Count++;
+        }
+    }
+    return Count;
+}
+
+/* With nothing locked */
+VOID
+GuiRaiseWinEvents(PGUI_CONSOLE_DATA GuiData, PGUI_WINEVENT Events, UINT Count)
+{
+    UINT i;
+
+    for (i = 0; i < Count; i++)
+        NotifyWinEvent(Events[i].Event, GuiData->hWindow, Events[i].idObject, Events[i].idChild);
+}
+
+/* The window thread, with the console on its way out (nothing else records events any more): the last events */
+VOID
+GuiFlushWinEvents(PGUI_CONSOLE_DATA GuiData)
+{
+    GUI_WINEVENT Events[GUI_EVENT_BATCH_MAX];
+    UINT Count = GuiTakeWinEvents(GuiData, Events, TRUE);
+
+    GuiRaiseWinEvents(GuiData, Events, Count);
+}
+
 /* The console must be locked */
 static VOID
 DrawRegion(PGUI_CONSOLE_DATA GuiData,
@@ -292,6 +432,13 @@ GuiShowCursorInView(PGUI_CONSOLE_DATA GuiData, PCONSOLE_SCREEN_BUFFER Buff)
 
     if ((Origin.X != Buff->ViewOrigin.X) || (Origin.Y != Buff->ViewOrigin.Y))
     {
+        if (GuiWinEventsOn(GuiData))
+        {
+            /* The view followed the cursor: the text shifted by the opposite of the move (the scroll event) */
+            GuiQueueWinEvent(GuiData, EVENT_CONSOLE_UPDATE_SCROLL,
+                             Buff->ViewOrigin.X - Origin.X, Buff->ViewOrigin.Y - Origin.Y);
+            GuiQueueWinEvent(GuiData, EVENT_CONSOLE_LAYOUT, 0, 0);
+        }
         Buff->ViewOrigin = Origin;
         if (!GuiData->IsWindowVisible) return;
         GuiData->DirtyView = TRUE;
@@ -354,6 +501,24 @@ GuiProcessAllWork(PLIST_ENTRY WindowList, PDWORD Deadline)
         PGUI_CONSOLE_DATA GuiData = CONTAINING_RECORD(Entry, GUI_CONSOLE_DATA, InputThreadLink);
         LONG Work = GuiData->PendingWork;
         DWORD Rest = min(3 * GuiData->PaintCost, GUI_PAINT_MAX_DEFER);
+
+        /* A caret event waits for its time (GUI_CARET_EVENT_DELAY), as the deferred repaint does */
+        if (GuiData->EvCaret)
+        {
+            DWORD CaretDue = GuiData->EvCaretDue;
+
+            if ((LONG)(Now - CaretDue) >= 0)
+            {
+                InterlockedOr(&GuiData->PendingWork, GUI_WORK_EVENTS);
+                Work = GuiData->PendingWork;
+            }
+            else
+            {
+                if (!Deferred || (LONG)(CaretDue - *Deadline) < 0)
+                    *Deadline = CaretDue;
+                Deferred = TRUE;
+            }
+        }
 
         if (!Work)
         {
@@ -588,6 +753,9 @@ GuiConsoleInputThread(PVOID Param)
 
                 RemoveEntryList(&GuiData->InputThreadLink);
                 InitializeListHead(&GuiData->InputThreadLink);
+
+                /* The last events (the end of the last program) go out while the window is still there */
+                GuiFlushWinEvents(GuiData);
 
                 DestroyWindow(GuiData->hWindow);
 
@@ -1142,6 +1310,9 @@ GuiWriteStream(IN OUT PFRONTEND This,
     /* The view follows the cursor even if the window is hidden */
     GuiShowCursorInView(GuiData, Buff);
 
+    if (GuiWinEventsOn(GuiData))
+        GuiQueueWinEvent(GuiData, EVENT_CONSOLE_CARET, 0, 0);
+
     /* Nothing more to do if the window is hidden */
     if (!GuiData->IsWindowVisible) return;
 
@@ -1208,7 +1379,13 @@ GuiSetScreenInfo(IN OUT PFRONTEND This,
 
     /* The view follows the cursor even if the window is hidden */
     if (GuiData->ActiveBuffer == Buff && GetType(Buff) == TEXTMODE_BUFFER)
+    {
         GuiShowCursorInView(GuiData, Buff);
+
+        /* SetConsoleCursorPosition reports the caret even when it stays where it is (measured on Windows) */
+        if (GuiWinEventsOn(GuiData))
+            GuiQueueWinEvent(GuiData, EVENT_CONSOLE_CARET, 0, 0);
+    }
 
     /* Nothing more to do if the window is hidden */
     if (!GuiData->IsWindowVisible) return TRUE;
@@ -1228,6 +1405,26 @@ static VOID NTAPI
 GuiResizeTerminal(IN OUT PFRONTEND This)
 {
     PGUI_CONSOLE_DATA GuiData = This->Context;
+    PCONSOLE_SCREEN_BUFFER Buff = GuiData->ActiveBuffer;
+
+    /*
+     * A new buffer size (SetConsoleScreenBufferSize, or a window resized so that the text reflows) reports the
+     * whole buffer as updated, then the layout change; a change of the window or the view alone, the layout only.
+     */
+    if (Buff && GetType(Buff) == TEXTMODE_BUFFER)
+    {
+        COORD Size = Buff->ScreenBufferSize;
+        BOOLEAN Changed = (GuiData->EvBufSize.X != 0 &&
+                           (Size.X != GuiData->EvBufSize.X || Size.Y != GuiData->EvBufSize.Y));
+
+        GuiData->EvBufSize = Size;
+        if (GuiWinEventsOn(GuiData))
+        {
+            if (Changed)
+                GuiQueueWinEvent(GuiData, EVENT_CONSOLE_UPDATE_REGION, 0, MAKELONG(Size.X - 1, Size.Y - 1));
+            GuiQueueWinEvent(GuiData, EVENT_CONSOLE_LAYOUT, 0, 0);
+        }
+    }
 
     /* Resize the window to the user's values */
     GuiRequestWork(GuiData, GUI_WORK_RESIZE);
@@ -1245,6 +1442,9 @@ GuiSetActiveScreenBuffer(IN OUT PFRONTEND This)
     ActiveBuffer = ConDrvGetActiveScreenBuffer((PCONSOLE)GuiData->Console);
     InterlockedExchangePointer((PVOID*)&GuiData->ActiveBuffer, ActiveBuffer);
     LeaveCriticalSection(&GuiData->Lock);
+
+    if (GetType(ActiveBuffer) == TEXTMODE_BUFFER)
+        GuiData->EvBufSize = ((PCONSOLE_SCREEN_BUFFER)ActiveBuffer)->ScreenBufferSize;
 
     /* A buffer activated in full screen is fitted to the screen like the one that was active at the switch */
     if (GuiData->GuiInfo.FullScreen)
@@ -1727,6 +1927,8 @@ static FRONTEND_VTBL GuiVtbl =
     GuiSetMouseCursor,
     GuiMenuControl,
     GuiSetMenuClose,
+    GuiWinEventsWanted,
+    GuiWinEvent,
 };
 
 

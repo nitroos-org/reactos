@@ -12,11 +12,17 @@ list(APPEND SOURCE
     BroadcastHung.c
     ../include/msgtrace.c
     CallbackLifetimes.c
+    CallNextHookCallWnd.c
     CaretShowAtOnce.c
     LifetimeHeldBlocks.c
     LifetimeStressCrashes.c
     CharFuncs.c
+    GetMenuBarInfoObjects.c
+    EnableScrollBarArrows.c
+    GuiThreadInfoMenu.c
     ClassDCThreadExit.c
+    ComboDroppedControlRect.c
+    EditGetLine.c
     CloseWindow.c
     ConsoleControl.c
     CopyImage.c
@@ -142,6 +148,7 @@ list(APPEND SOURCE
     MenuTreeDepth.c
     MenuTwoThreads.c
     MenuUI.c
+    MessageBufferCopy.c
     MessageStateAnalyzer.c
     MessageWakeBoost.c
     MsgWaitForMultipleObjectsEx.c

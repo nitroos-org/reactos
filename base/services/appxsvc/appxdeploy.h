@@ -92,8 +92,8 @@ DWORD appx_staging_clean(const struct appx_env *env);
  *   Packages\<FullName>        Family, Name, PublisherId, Publisher, Version (QWORD), Architecture, ResourceId, Directory,
  *                              SignedDigest (BINARY), SignerThumbprint, SignerSubject, StagedTime, StagedBy (the SID string of the caller
  *                              who staged it), StagedBytes (QWORD: the sum of the file sizes), State (written LAST)
- *     Applications\<AppId>     Executable, DisplayName, Protocols (MULTI_SZ)
- *   Users\<SID>\<FullName>     State, RegisteredTime, Artifacts (MULTI_SZ: "lnk:<file name>", "proto:<scheme>")
+ *     Applications\<AppId>     Executable, DisplayName, Protocols (MULTI_SZ), Aliases (MULTI_SZ "<alias>|<executable>")
+ *   Users\<SID>\<FullName>     State, RegisteredTime, Artifacts (MULTI_SZ: "lnk:<file name>", "proto:<scheme>", "alias:<name>|<hash>")
  *
  * Every name that becomes a key name is checked here again (appx_valid_name); a display name is only ever a value. A
  * package key without State is not a package (a crash cut the commit): queries say it is not there and recovery
@@ -167,6 +167,8 @@ DWORD appx_user_set(const struct appx_env *env, const WCHAR *sid, const WCHAR *f
 DWORD appx_user_get(const struct appx_env *env, const WCHAR *sid, const WCHAR *full_name, DWORD *state, WCHAR **artifacts,
                     DWORD *artifact_bytes);
 DWORD appx_user_delete(const struct appx_env *env, const WCHAR *sid, const WCHAR *full_name);
+/* Makes Registered\<SID>\<FullName> exist for exactly the Users keys in State 1 (the service's start) */
+DWORD appx_registered_sync(const struct appx_env *env);
 /* Calls CALLBACK for every SID that has a key for FULL_NAME (all Users\<SID>), with its State */
 typedef BOOL (*appx_user_callback)(void *context, const WCHAR *sid, DWORD state);
 DWORD appx_pkg_users(const struct appx_env *env, const WCHAR *full_name, appx_user_callback callback, void *context);
@@ -229,6 +231,7 @@ struct appx_user_target
     HKEY classes;                       /* the user's Software\Classes */
     HKEY records;                       /* the user's Software\Nitro\Appx\Registrations: the record of what the user part wrote */
     WCHAR programs[MAX_PATH];           /* the user's Start Menu\Programs folder, an absolute path */
+    WCHAR apps[MAX_PATH];               /* the user's %LOCALAPPDATA%\Microsoft\WindowsApps (execution aliases); empty: none are made */
 };
 DWORD appx_user_target_open(struct appx_user_target *target);
 void appx_user_target_close(struct appx_user_target *target);

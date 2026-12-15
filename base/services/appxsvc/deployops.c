@@ -458,6 +458,8 @@ DWORD appx_recover(const struct appx_env *env)
     APPX_STEP(env, "removals-finished");
     error = sweep_user_keys(env);
     if (error) return error;
+    error = appx_registered_sync(env);
+    if (error) return error;
 
     /* nothing in staging belongs to an operation that is still running (there is none at start) */
     error = appx_staging_clean(env);

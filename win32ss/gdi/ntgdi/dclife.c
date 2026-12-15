@@ -1015,6 +1015,11 @@ NtGdiOpenDCW(
     DWORD Size;
     DEVMODEW * _SEH2_VOLATILE pdmAllocated = NULL;
 
+    /* Only a display, a memory or an information DC can be opened: Windows 10 returns NULL
+       for any other type and leaves the last error alone */
+    if (iType > DCTYPE_INFO)
+        return NULL;
+
     /* Only if a devicename is given, we need any data */
     if (pustrDevice)
     {

@@ -21,6 +21,9 @@ extern void func_LifetimeForegroundWinEvent(void);
 extern void func_LifetimeCreateNameExitLeak(void);
 extern void func_LifetimeDebugHookCopyExitLeak(void);
 extern void func_LifetimeDesktopHeldDelete(void);
+extern void func_GetMenuBarInfoObjects(void);
+extern void func_EnableScrollBarArrows(void);
+extern void func_GuiThreadInfoMenu(void);
 extern void func_LifetimeDesktopKeptByMenus(void);
 extern void func_LifetimeDesktopSenderHeld(void);
 extern void func_LifetimeFreeExitClass(void);
@@ -42,9 +45,12 @@ extern void func_LifetimeSetActiveHookAttach(void);
 extern void func_LifetimeSetFocusTopDestroy(void);
 extern void func_LifetimeWinEventUnhook(void);
 extern void func_LifetimeWindowListExitLeak(void);
+extern void func_CallNextHookCallWnd(void);
 extern void func_CaretShowAtOnce(void);
 extern void func_CharFuncs(void);
 extern void func_ClassDCThreadExit(void);
+extern void func_ComboDroppedControlRect(void);
+extern void func_EditGetLine(void);
 extern void func_CloseWindow(void);
 extern void func_ConsoleControl(void);
 extern void func_CopyImage(void);
@@ -170,6 +176,7 @@ extern void func_MenuTreeDepth(void);
 extern void func_MenuTwoProcesses(void);
 extern void func_MenuTwoThreads(void);
 extern void func_MenuUI(void);
+extern void func_MessageBufferCopy(void);
 extern void func_MessageStateAnalyzer(void);
 extern void func_ForegroundQuantumShare(void);
 extern void func_MessageWakeBoost(void);
@@ -309,6 +316,9 @@ const struct test winetest_testlist[] =
     { "LifetimeCreateNameExitLeak", func_LifetimeCreateNameExitLeak },
     { "LifetimeDebugHookCopyExitLeak", func_LifetimeDebugHookCopyExitLeak },
     { "LifetimeDesktopHeldDelete", func_LifetimeDesktopHeldDelete },
+    { "GetMenuBarInfoObjects", func_GetMenuBarInfoObjects },
+    { "EnableScrollBarArrows", func_EnableScrollBarArrows },
+    { "GuiThreadInfoMenu", func_GuiThreadInfoMenu },
     { "LifetimeDesktopKeptByMenus", func_LifetimeDesktopKeptByMenus },
     { "LifetimeDesktopSenderHeld", func_LifetimeDesktopSenderHeld },
     { "LifetimeFreeExitClass", func_LifetimeFreeExitClass },
@@ -330,9 +340,12 @@ const struct test winetest_testlist[] =
     { "LifetimeSetFocusTopDestroy", func_LifetimeSetFocusTopDestroy },
     { "LifetimeWinEventUnhook", func_LifetimeWinEventUnhook },
     { "LifetimeWindowListExitLeak", func_LifetimeWindowListExitLeak },
+    { "CallNextHookCallWnd", func_CallNextHookCallWnd },
     { "CaretShowAtOnce", func_CaretShowAtOnce },
     { "CharFuncs", func_CharFuncs },
     { "ClassDCThreadExit", func_ClassDCThreadExit },
+    { "ComboDroppedControlRect", func_ComboDroppedControlRect },
+    { "EditGetLine", func_EditGetLine },
     { "CloseWindow", func_CloseWindow },
     { "ConsoleControl", func_ConsoleControl },
     { "CopyImage", func_CopyImage },
@@ -458,6 +471,7 @@ const struct test winetest_testlist[] =
     { "MenuTwoProcesses", func_MenuTwoProcesses },
     { "MenuTwoThreads", func_MenuTwoThreads },
     { "MenuUI", func_MenuUI },
+    { "MessageBufferCopy", func_MessageBufferCopy },
     { "MessageStateAnalyzer", func_MessageStateAnalyzer },
     { "ForegroundQuantumShare", func_ForegroundQuantumShare },
     { "MessageWakeBoost", func_MessageWakeBoost },

@@ -2229,6 +2229,21 @@ Done:
         SMALL_RECT UpdateRect;
         ConioComputeUpdateRect(Buffer, &UpdateRect, WriteCoord, nCells);
         TermDrawRegion(Console, &UpdateRect);
+
+        /*
+         * A region update for the cells filled (the character or the attribute). Measured on Windows: one
+         * event for a fill within a row, whose right edge is one past the last cell filled (as far as the row goes).
+         */
+        if (TermWinEventsWanted(Console))
+        {
+            SHORT Right = UpdateRect.Right;
+
+            if (UpdateRect.Top == UpdateRect.Bottom && Right < Buffer->ScreenBufferSize.X - 1)
+                Right++;
+            TermWinEvent(Console, EVENT_CONSOLE_UPDATE_REGION,
+                         (LONG)MAKELONG(UpdateRect.Left, UpdateRect.Top),
+                         (LONG)MAKELONG(Right, UpdateRect.Bottom));
+        }
     }
 
     return STATUS_SUCCESS;
@@ -2425,6 +2440,12 @@ ConDrvScrollConsoleScreenBuffer(
 
     if ((PCONSOLE_SCREEN_BUFFER)Buffer == Console->ActiveBuffer)
     {
+        /* The shift of the contents, destination minus source (the event of a scrolled region) */
+        if (TermWinEventsWanted(Console))
+            TermWinEvent(Console, EVENT_CONSOLE_UPDATE_SCROLL,
+                         DestinationOrigin->X - ScrollRectangle->Left,
+                         DestinationOrigin->Y - ScrollRectangle->Top);
+
         ConioGetUnion(&UpdateRegion, &UpdateRegion, &DstRegion);
         if (ConioGetIntersection(&UpdateRegion, &UpdateRegion, &CapturedClipRectangle))
         {

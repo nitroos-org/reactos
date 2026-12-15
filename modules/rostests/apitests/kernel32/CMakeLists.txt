@@ -56,6 +56,7 @@ list(APPEND SOURCE
     CopyFileStreams.c
     ConsoleBufferSwitch.c
     ConsoleCaret.c
+    ConsoleWinEvents.c
     ConsoleRedraw.c
     GetModuleHandleLoaderLock.c
     GetProcAddressLoaderLock.c
@@ -86,6 +87,8 @@ list(APPEND SOURCE
     ConsoleBigWrite.c
     ConsoleBigCellWrite.c
     ConsoleFillWide.c
+    ConsoleBufferShrink.c
+    ConsoleBufferWidthSetAtStart.c
     ConsoleBufferWidthKept.c
     ConsoleLastRowWide.c
     ConsoleReadLargeBuffer.c

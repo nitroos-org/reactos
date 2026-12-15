@@ -58,6 +58,7 @@
 #define KJ_SECT 512
 #define KJ_RESV_MAX 256	/* frees (runs) remembered until a commit covers them */
 #define KJ_MRESV_SLOTS 4096	/* freed MFT records remembered until the transaction that freed them is in place (power of 2) */
+#define KJ_BMC_N 8		/* bitmap pages whose medium copy part 1 of the in-place pass remembers (struct kj_bmc) */
 
 struct kj_ent {
 	struct kj_ent *next;
@@ -106,6 +107,13 @@ struct kshim_jnl {
 	int keep;			/* the dirty flag is a real request (KJ_FL_KEEP): every header says so */
 	int readonly;			/* only a replay overlay for a read-only mount: no journal writes */
 	int retired;			/* the header page is 0xff: the volume was clean when it was written */
+	/*
+	 * Clean NTFS restart pages ($LogFile pages 0 and 1, kj_rstr_fill): lf_size is the $LogFile size they name (0: not written);
+	 * rstr_ok: they may be written in this session (cleared for good by a flush that failed); rstr_on: some of their bytes may
+	 * be on the medium, so they are made 0xff again (kj_rstr_clear) before the mark or any header goes out.
+	 */
+	u64 lf_size;
+	int rstr_ok, rstr_on;
 	int mark_on;			/* the mark (KJ_MARK_PAGE) is durable: headers carry KJ_FL_MARK; retire clears it */
 	int failed;			/* a metadata write could not be protected: no write may reach the device */
 	int errors_durable;		/* a header with the errors mark has reached the medium */
@@ -219,6 +227,14 @@ struct kshim_jnl {
 	struct kj_brange bm[KJ_BM_MAX], pbm[KJ_BM_MAX];
 	int nbm, npbm;
 	unsigned long bm_ordered;	/* in-place passes that set bitmap bits first / cleared them last */
+	/*
+	 * What the medium holds of the last bitmap pages part 1 of the in-place pass merged into (kj_bmc_read): the page as read, or
+	 * as the pass left it, with the count of writes to the volume's place at that moment (kshim_home_now).  It still is while
+	 * kshim_home_changed says that nothing wrote the page since; then the pass needs no device read to know it.
+	 */
+	struct kj_bmc { u64 blk, gen; u8 *data; } bmc[KJ_BMC_N];
+	unsigned int bmc_next;
+	unsigned long bmc_hits, bmc_reads;
 };
 
 enum { KJ_S_NONE = 0, KJ_S_RUNNING = 1, KJ_S_DONE = 2 };
@@ -234,6 +250,8 @@ unsigned long kshim_jnl_hdr_fail;	/* the next n COMMITTED header writes complete
 unsigned long kshim_jnl_hdr_fail_after;	/* ... from the commit with this number on (JournalHdrFailAfter) */
 unsigned long kshim_jnl_stage_refuse;	/* every Nth stage refused for room (JournalStageRefuse) */
 unsigned long kshim_jnl_retry_fault;	/* every Nth pass with stages fails once after its first round (JournalRetryFault) */
+unsigned long kshim_jnl_start_fail;	/* the journal's start after the remount fails at step 1 sync, 2 flush, 3 activation (JournalStartFail) */
+unsigned long kshim_jnl_drop_fail;	/* kshim_jnl_rstr_drop fails at step 1..4: write, flush of page 0; write, flush of page 1 (JournalDropFail) */
 static unsigned long kj_refuse_n, kj_retry_n;
 #endif
 static void kj_mrec_gen_next(struct kshim_jnl *j);
@@ -306,7 +324,11 @@ static int kj_dev_write_fua(struct block_device *b, u64 off, void *buf, unsigned
 }
 static int kj_dev_flush(struct block_device *b)
 {
-	return b->kshim_gone || ngos_dev_flush(b->osdev);
+	int err = b->kshim_gone || ngos_dev_flush(b->osdev);
+	/* A flush that failed once: no clean restart pages for the rest of the session (see kj_rstr_write). */
+	if (err && b->jnl)
+		b->jnl->rstr_ok = 0;
+	return err;
 }
 
 /*
@@ -410,6 +432,67 @@ int kj_clean_valid(const u8 *page, u64 serial, u16 *vol_usn)
 		return 0;
 	*vol_usn = (u16)(s[16] | s[17] << 8);
 	return 1;
+}
+
+static void kj_p16(u8 *p, u16 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
+static void kj_p32(u8 *p, u32 v) { kj_p16(p, (u16)v); kj_p16(p + 2, (u16)(v >> 16)); }
+static void kj_p64(u8 *p, u64 v) { kj_p32(p, (u32)v); kj_p32(p + 4, (u32)(v >> 32)); }
+
+/*
+ * One of the two clean NTFS restart pages ($LogFile pages 0 and 1) as this driver writes them, as it lies on the medium (update
+ * sequence array applied, 512-byte stride as for every NTFS multi-sector record).  Fields as in a clean log of version 1.1 with
+ * one client "NTFS" and nothing logged: every LSN 0, the restart area flagged clean; seq_number_bits 67 - (bit length of the
+ * $LogFile size @lf_size) and file_size @lf_size (both must be exact: measured); the open count derived from @serial, so that
+ * the page is this volume's and ngj_recover can tell it from any other system's.  The rest of the page is zero, except one
+ * word at each offset inside the page where an NTFS restart-page scan looks for a record (512, 1024 and 2048: the core's
+ * ntfs_check_logfile reads $LogFile offsets 0, 512, 1024, 2048, 4096, ...): 0xffffffff, an empty record, so that those offsets
+ * read empty whether a sector of the page is written yet or not (the write order at kj_rstr_dev relies on it).
+ */
+void kj_rstr_fill(u8 *page, u64 serial, u64 lf_size)
+{
+	u8 *ra = page + 0x30, *cl = ra + 0x40;
+	unsigned int bits = 0;
+	u16 usn = 1;
+	for (u64 s = lf_size; s; s >>= 1)
+		bits++;
+	memset(page, 0, KJ_PAGE);
+	memcpy(page, "RSTR", 4);
+	kj_p16(page + 0x04, 0x1e);		/* update sequence array offset */
+	kj_p16(page + 0x06, KJ_PAGE / 512 + 1);	/* its count */
+	kj_p64(page + 0x08, 0);			/* chkdsk LSN */
+	kj_p32(page + 0x10, KJ_PAGE);		/* system page size */
+	kj_p32(page + 0x14, KJ_PAGE);		/* log page size */
+	kj_p16(page + 0x18, 0x30);		/* restart area offset */
+	kj_p16(page + 0x1a, 1);			/* minor version */
+	kj_p16(page + 0x1c, 1);			/* major version */
+	kj_p64(ra + 0x00, 0);			/* current LSN */
+	kj_p16(ra + 0x08, 1);			/* log clients */
+	kj_p16(ra + 0x0a, 0xffff);		/* client free list: none */
+	kj_p16(ra + 0x0c, 0);			/* client in-use list: client 0 */
+	kj_p16(ra + 0x0e, 0x0002);		/* flags: clean */
+	kj_p32(ra + 0x10, 67 - bits);		/* seq_number_bits */
+	kj_p16(ra + 0x14, 0xe0);		/* restart area length */
+	kj_p16(ra + 0x16, 0x40);		/* client array offset */
+	kj_p64(ra + 0x18, lf_size);		/* file size */
+	kj_p32(ra + 0x20, 0x70);		/* last LSN data length */
+	kj_p16(ra + 0x24, 0x30);		/* log record header length */
+	kj_p16(ra + 0x26, 0x40);		/* log page data offset */
+	kj_p32(ra + 0x28, (u32)(serial ^ (serial >> 32)) ^ 0x4e47524eu);	/* open count: this volume's */
+	kj_p64(cl + 0x00, 0);			/* client 0: oldest LSN */
+	kj_p64(cl + 0x08, 0);			/* restart LSN */
+	kj_p16(cl + 0x10, 0xffff);		/* previous client */
+	kj_p16(cl + 0x12, 0xffff);		/* next client */
+	kj_p32(cl + 0x1c, 8);			/* name length in bytes */
+	memcpy(cl + 0x20, "N\0T\0F\0S\0", 8);
+	for (unsigned int o = 512; o < KJ_PAGE; o <<= 1)
+		kj_p32(page + o, 0xffffffffu);	/* empty record where a scan looks */
+	/* update sequence array: each 512-byte stride's last word saved (all zero here) and replaced by the number */
+	kj_p16(page + 0x1e, usn);
+	for (unsigned int i = 1; i <= KJ_PAGE / 512; i++) {
+		page[0x1e + 2 * i] = page[i * 512 - 2];
+		page[0x1e + 2 * i + 1] = page[i * 512 - 1];
+		kj_p16(page + i * 512 - 2, usn);
+	}
 }
 
 /* $Volume's number as it is on the device (at activation, before the overlay holds anything). */
@@ -1400,6 +1483,117 @@ static void kj_drop_all(struct kshim_jnl *j)
 	kj_period_end(j);
 }
 
+/*
+ * Clean restart pages and the journal (see kj_rstr_fill).  INVARIANT: a header of ours that may need acting on (any header page
+ * that is not retired) and our mark are on the medium only while both restart pages read as 0xff (their first 4 bytes, all that
+ * ngj_recover and the boot loader look at); our clean pages are on the medium only while the header page is retired and the mark
+ * is gone.  So ngj_recover, which takes OUR clean page (compared byte for byte) as it takes 0xff, can never skip a replay by it:
+ * whenever such a page is there, there is nothing to replay.
+ *
+ * The write order keeps every state a power cut can leave one that the readers accept, given that the device writes one sector
+ * (the logical sector the journal already uses, kj_unit: 512 bytes on a 512e disk) whole or not at all.  ngj_recover and the
+ * boot loader read the first 4 bytes of each page: 0xff or (ngj_recover) our whole page.  The core's restart-page scan
+ * (ntfs_check_logfile) reads $LogFile offsets 0, 512, 1024, 2048, 4096, 8192, ...: an empty record (0xffffffff) or a valid
+ * restart page at each, the log empty if all are empty; a record that is neither, followed by an empty one, ends the scan
+ * without a restart page, and the log is then not usable.  Our page has an empty record at 512, 1024 and 2048 (kj_rstr_fill),
+ * so in page 0 only offset 0 can be a problem, and in page 1 only its first sector is read.  A page goes out in two steps, its
+ * first sector last: "put" = the sectors after the first, flush, then the first sector, flush (one write and flush when the
+ * sector is the page); "drop" = the first sector to 0xff, flush.  Neither leaves a page whose first sector is written without
+ * the rest of it.
+ *
+ * kj_rstr_write, after the retired header page and the cleared mark are flushed (kshim_jnl_retire): put page 1, put page 0.
+ * kj_rstr_clear, before the mark or any header: drop page 0, drop page 1.
+ * kshim_jnl_rstr_drop, when the journal does not start after the remount (metadata would go in place): the same as kj_rstr_clear;
+ * if it fails, the session stays read-only (ngc_mount).
+ *
+ *   page 0 first sector   page 1 first sector    core scan          ngj_recover / boot loader
+ *   0xff                  0xff                   empty log          0xff: nothing of another system's
+ *   0xff                  ours (whole page 1)    page 1 valid       0xff + our page
+ *   ours (whole page 0)   ours                   page 0 valid       our pages
+ * (the sectors after a first sector that is 0xff: ours, 0xff, or a mix; no scan reads them as anything but empty).
+ * A flush that fails ends the clean pages for the session (rstr_ok); what is on the medium then is one of these states.
+ */
+static int kj_rstr_dev(struct kshim_jnl *j, u64 page, u64 *dev)
+{
+	return kj_page_dev(j->ext, j->next, page, dev);
+}
+
+static int kj_rstr_put(struct block_device *b, u64 dev, u8 *buf, unsigned int u)
+{
+	if (u < KJ_PAGE && (kj_dev_write(b, dev + u, buf + u, KJ_PAGE - u) || kj_dev_flush(b)))
+		return -EIO;
+	return kj_dev_write(b, dev, buf, u < KJ_PAGE ? u : KJ_PAGE) || kj_dev_flush(b) ? -EIO : 0;
+}
+
+static void kj_rstr_write(struct block_device *b, struct kshim_jnl *j)
+{
+	unsigned int u = kj_unit(b);
+	u64 d0, d1;
+	if (!j->rstr_ok || !j->lf_size || kj_rstr_dev(j, 0, &d0) || kj_rstr_dev(j, 1, &d1))
+		return;
+	kj_rstr_fill(j->hdrpage, j->serial, j->lf_size);
+	j->rstr_on = 1;
+	if (kj_rstr_put(b, d1, j->hdrpage, u) || kj_rstr_put(b, d0, j->hdrpage, u)) {
+		j->rstr_ok = 0;
+		printk(KERN_WARNING "journal: clean restart pages not written (device error); none for the rest of this session\n");
+	}
+}
+
+static int kj_rstr_clear(struct block_device *b, struct kshim_jnl *j)
+{
+	unsigned int u = kj_unit(b);
+	u64 d0, d1;
+	if (!j->rstr_on)
+		return 0;
+	if (kj_rstr_dev(j, 0, &d0) || kj_rstr_dev(j, 1, &d1))
+		return -EIO;
+	memset(j->hdrpage, 0xff, u);
+	if (kj_dev_write(b, d0, j->hdrpage, u) || kj_dev_flush(b) || kj_dev_write(b, d1, j->hdrpage, u) || kj_dev_flush(b))
+		return -EIO;
+	j->rstr_on = 0;
+	return 0;
+}
+
+/* One step of kshim_jnl_rstr_drop: the first sector of a page to 0xff, flush.  @op numbers the write; op + 1 is its flush. */
+static int kj_rstr_drop_one(struct block_device *b, u64 dev, u8 *ff, unsigned int u, unsigned long op)
+{
+#if DBG
+	if (kshim_jnl_drop_fail == op)
+		return -EIO;	/* the write reports a failure and did not reach the medium */
+#endif
+	if (kj_dev_write(b, dev, ff, u))
+		return -EIO;
+#if DBG
+	if (kshim_jnl_drop_fail == op + 1)
+		return -EIO;	/* the flush reports a failure; the write may be on the medium */
+#endif
+	return kj_dev_flush(b) ? -EIO : 0;
+}
+
+/*
+ * The journal did not start after the remount (kshim_jnl_activate or the sync before it failed): the session would write metadata in
+ * place with no header of ours, while our clean restart pages, which say "closed cleanly, nothing to replay", are still on the medium
+ * (the mount took them as an empty log, ngj_recover).  Drop them as kj_rstr_clear does, in the same order with the same flushes: page
+ * 0's first sector to 0xff, flush, then page 1's, flush.  Every state this leaves is one of the table above kj_rstr_dev, and at the
+ * end both pages read as 0xff, as after a clear.  Not 0: the pages may still be there, and the caller keeps the volume read-only.
+ */
+int kshim_jnl_rstr_drop(struct block_device *b, const struct kj_ext *ext, int next)
+{
+	unsigned int u = kj_unit(b);
+	u64 d0, d1;
+	u8 *ff;
+	int err;
+	if (kj_page_dev(ext, next, 0, &d0) || kj_page_dev(ext, next, 1, &d1))
+		return -EIO;
+	ff = kmalloc(u, GFP_KERNEL);
+	if (!ff)
+		return -ENOMEM;
+	memset(ff, 0xff, u);
+	err = kj_rstr_drop_one(b, d0, ff, u, 1) || kj_rstr_drop_one(b, d1, ff, u, 3) ? -EIO : 0;
+	kfree(ff);
+	return err;
+}
+
 static int kj_hdr_write(struct block_device *b, struct kshim_jnl *j, u32 state, u32 npages, u32 ndesc,
 		u32 pcrc, int flush, u16 usn_new)
 {
@@ -1408,6 +1602,9 @@ static int kj_hdr_write(struct block_device *b, struct kshim_jnl *j, u32 state, 
 	u64 dev;
 	if (j->readonly)
 		return -EROFS;
+	/* No header while our clean restart pages may be there (the invariant above). */
+	if (kj_rstr_clear(b, j))
+		return -EIO;
 	if (j->errors && state == KJ_ST_ACTIVE)
 		state = KJ_ST_ERRORS;
 	memset(j->hdrpage, 0, KJ_PAGE);
@@ -1462,6 +1659,9 @@ static int kj_hdr_write(struct block_device *b, struct kshim_jnl *j, u32 state, 
 static int kj_mark_write(struct block_device *b, struct kshim_jnl *j, int set, int fua)
 {
 	u64 dev;
+	/* No mark while our clean restart pages may be there (the invariant above kj_rstr_dev). */
+	if (set && kj_rstr_clear(b, j))
+		return -EIO;
 	kj_mark_fill(j->hdrpage, j->serial, set);
 	if (kj_page_dev(j->ext, j->next, KJ_MARK_PAGE, &dev))
 		return -EIO;
@@ -1510,10 +1710,15 @@ int kshim_jnl_retire(struct block_device *b)
 	    kj_mark_write(b, j, 0, 0) || kj_dev_flush(b))
 		return -EIO;
 	j->retired = 1;
+	/*
+	 * Only now, with the retired header and the cleared mark durable, the clean restart pages: another system then finds a clean
+	 * log it can mount read-only (and write without marking the volume dirty).  Their failure does not undo the retire.
+	 */
+	kj_rstr_write(b, j);
 	return 0;
 }
 
-int kshim_jnl_activate(struct block_device *b, const struct kj_ext *ext, int next, u64 lf_pages,
+int kshim_jnl_activate(struct block_device *b, const struct kj_ext *ext, int next, u64 lf_pages, u64 lf_size,
 		u64 serial, u64 seq, u64 vol_rec_off)
 {
 	struct kshim_jnl *j;
@@ -1544,6 +1749,13 @@ int kshim_jnl_activate(struct block_device *b, const struct kj_ext *ext, int nex
 	j->serial = serial;
 	j->seq = seq;
 	j->vol_rec_off = vol_rec_off;
+	/*
+	 * Clean restart pages: the activation's retire writes them (the volume is clean at activation).  What pages 0 and 1 hold
+	 * before is not known here (the core emptied the log, but this does not rely on it): the first header clears them anyway.
+	 */
+	j->lf_size = lf_size;
+	j->rstr_ok = 1;
+	j->rstr_on = 1;
 	j->nbm = j->npbm = -1;	/* bitmap locations not known until the core gives them */
 	j->mrec_gen = 1;
 	j->mresv_rel = S64_MAX;
@@ -1589,6 +1801,8 @@ void kshim_jnl_deactivate(struct block_device *b)
 	kj_hpool_trim(j, 0);
 	b->jnl = NULL;
 	kshim_home_all(b);
+	for (int i = 0; i < KJ_BMC_N; i++)
+		kfree(j->bmc[i].data);
 	kfree(j->ext);
 	kfree(j->hdrpage);
 	kfree(j->sdbuf);
@@ -2036,6 +2250,75 @@ static u8 kj_bm_mask(const struct kj_brange *bm, int nbm, u64 blk)
 	return m;
 }
 
+/*
+ * Part 1 of the in-place pass: into @buf (KJ_PAGE) what the medium holds of bitmap page @blk.  From struct kj_bmc while no write
+ * to the volume's place touched the page since (kshim_home_changed counts a write by any path, the passes' own included), else
+ * read, and the page read is remembered.  @j NULL (the replay at mount): always read.  Nonzero: the read failed.
+ */
+static int kj_bmc_read(struct block_device *b, struct kshim_jnl *j, u64 blk, u8 *buf)
+{
+	struct kj_bmc *c = NULL;
+	u64 gen;
+	for (int i = 0; j && i < KJ_BMC_N; i++)
+		if (j->bmc[i].data && j->bmc[i].blk == blk)
+			c = &j->bmc[i];
+	if (c && !kshim_home_changed(b, blk * KJ_PAGE, KJ_PAGE, c->gen)) {
+#if DBG
+		/* checked builds: the copy must be what the medium holds; if not, say so and go on with the medium's */
+		if (!kj_dev_read(b, blk * KJ_PAGE, buf, KJ_PAGE) && memcmp(buf, c->data, KJ_PAGE)) {
+			printk(KERN_ERR "journal: remembered bitmap page %llu differs from the medium\n", (unsigned long long)blk);
+			memcpy(c->data, buf, KJ_PAGE);
+		}
+#endif
+		memcpy(buf, c->data, KJ_PAGE);
+		j->bmc_hits++;
+		return 0;
+	}
+	gen = kshim_home_now(b);	/* before the read: a write after it counts against what the read found */
+	if (kj_dev_read(b, blk * KJ_PAGE, buf, KJ_PAGE))
+		return -EIO;
+	if (!j)
+		return 0;
+	j->bmc_reads++;
+	if (!c) {
+		c = &j->bmc[j->bmc_next++ % KJ_BMC_N];
+		if (!c->data)
+			c->data = kmalloc(KJ_PAGE, GFP_NOFS);
+		if (!c->data)
+			return 0;
+	}
+	memcpy(c->data, buf, KJ_PAGE);
+	c->blk = blk;
+	c->gen = gen;
+	return 0;
+}
+
+/*
+ * After an in-place pass that ended without error: in every sector of @v[i] (the bitmap pages of part 1, @bm[i] != 0) the medium
+ * holds the transaction's image (part 1 wrote the bits it sets merged with the medium's, then part 4 the image where it clears
+ * some; a sector neither grows nor shrinks only when the medium holds the image already); elsewhere in the page what it held.
+ */
+static void kj_bmc_passed(struct block_device *b, struct kshim_jnl *j, struct kj_ent **v, unsigned long n, const u8 *bm)
+{
+	u64 gen = kshim_home_now(b);	/* after the pass's writes ended: every one of them was counted before it was sent */
+	for (unsigned long i = 0; i < n; i++)
+		for (int k = 0; bm[i] && k < KJ_BMC_N; k++) {
+			struct kj_bmc *c = &j->bmc[k];
+			if (!c->data || c->blk != v[i]->blk)
+				continue;
+			/* a write over everything since the copy was taken (degrade, a lock holder, another medium): not known any more */
+			if (__atomic_load_n(&b->kshim_home_wide, __ATOMIC_SEQ_CST) > c->gen) {
+				kfree(c->data);
+				c->data = NULL;
+				continue;
+			}
+			for (int s = 0; s < 8; s++)
+				if (v[i]->mask & (1u << s))
+					memcpy(c->data + s * KJ_SECT, v[i]->data + s * KJ_SECT, KJ_SECT);
+			c->gen = gen;
+		}
+}
+
 /* A page's classes into the spare bytes of its descriptor (the replay orders by them), and back. */
 static void kj_desc_order(struct kj_desc *d, const struct kj_ent *e)
 {
@@ -2209,7 +2492,7 @@ static int kj_apply_ranges(struct block_device *b, struct kj_ent **v, unsigned l
 			u8 m = kj_bm_mask(bmr, nbm, v[i]->blk) & v[i]->mask, up = 0;
 			if (!m)
 				continue;
-			if (kj_dev_read(b, v[i]->blk * KJ_PAGE, tmp, KJ_PAGE))
+			if (kj_bmc_read(b, j, v[i]->blk, tmp))
 				continue;	/* not known what the volume holds: an ordinary page of part 2 */
 			bm[i] = m;
 			for (int s = 0; s < 8; s++) {
@@ -2318,6 +2601,8 @@ static int kj_apply_ranges(struct block_device *b, struct kj_ent **v, unsigned l
 	}
 	if (j && (set || clear))
 		j->bm_ordered++;
+	if (j && bm && !w.err && stop == n)
+		kj_bmc_passed(b, j, v, n, bm);
 	kfree(bm);
 	kfree(tmp);
 	kfree(w.buf);
@@ -3316,6 +3601,8 @@ void kshim_jnl_report(struct block_device *b)
 	       j->npages + j->snpages + j->rnpages, j->unlocked_commits, j->retained_commits, j->checkpoints, j->bm_ordered, j->nbm,
 	       j->idx_ordered, j->nhints, j->stages, j->stage_pages, j->stage_miss, j->stage_room, j->stage_late, j->stage_unkept,
 	       j->order_unsafe);
+	printk(KERN_WARNING "journal: bitmap pages of the in-place passes: %lu read from the device, %lu known without a read\n",
+	       j->bmc_reads, j->bmc_hits);
 #if DBG
 	printk(KERN_WARNING "journal: unlocked journal I/O about %lu ms in total\n", j->io_us / 1000);
 #endif
