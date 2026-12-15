@@ -354,6 +354,7 @@ DefWndDoSizeMove(PWND pwnd, WORD wParam)
    HDC hdc;
    LONG hittest = (LONG)(wParam & 0x0f);
    PCURICON_OBJECT DragCursor = NULL, OldCursor = NULL;
+   USER_REFERENCE_ENTRY RefDrag;
    POINT minTrack, maxTrack;
    POINT capturePoint, pt;
    ULONG Style, ExStyle;
@@ -496,6 +497,15 @@ DefWndDoSizeMove(PWND pwnd, WORD wParam)
                iconic = FALSE;
            }
        }
+
+       /* The loop below can end with the thread: the reference is one of the thread's, which its exit
+        * cleanup gives back, and not one that only this frame knows. The cursor that the message queue
+        * shows holds a reference of its own (taken where the cursor is set). */
+       if (DragCursor)
+       {
+           UserRefObjectCo(DragCursor, &RefDrag);
+           UserDereferenceObject(DragCursor);
+       }
    }
 
    /* repaint the window before moving it around */
@@ -594,6 +604,9 @@ DefWndDoSizeMove(PWND pwnd, WORD wParam)
           moved = TRUE;
           if (iconic) /* ok, no system popup tracking */
           {
+              /* The message queue keeps the cursor it shows, and gives that reference back when another one is set */
+              if (DragCursor)
+                 UserReferenceObject(DragCursor);
               OldCursor = UserSetCursor(DragCursor, FALSE);
               UserShowCursor(TRUE);
           }
@@ -773,6 +786,10 @@ DefWndDoSizeMove(PWND pwnd, WORD wParam)
        * Maybe it is DragCursor, but maybe it is another one and DragCursor got already freed.
        */
       if (OldCursor) UserDereferenceObject(OldCursor);
+
+      /* The frame's own reference (before: it stayed for good when the window was not moved) */
+      if (DragCursor)
+         UserDerefObjectCo(DragCursor);
    }
    else
    {
