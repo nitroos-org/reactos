@@ -61,6 +61,7 @@ extern void func_eventlog_full(void);
 extern void func_EventLogSecurityAccess(void);
 extern void func_EventLogCallerAccess(void);
 extern void func_EventLogCountedNames(void);
+extern void func_EventLogNullNames(void);
 extern void func_ReportEventNullArray(void);
 extern void func_ReportEventNullStrings(void);
 extern void func_AnonymousLocalServers(void);
@@ -340,6 +341,7 @@ const struct test winetest_testlist[] =
     { "EventLogSecurityAccess", func_EventLogSecurityAccess },
     { "EventLogCallerAccess", func_EventLogCallerAccess },
     { "EventLogCountedNames", func_EventLogCountedNames },
+    { "EventLogNullNames", func_EventLogNullNames },
     { "ReportEventNullArray", func_ReportEventNullArray },
     { "ReportEventNullStrings", func_ReportEventNullStrings },
     { "AnonymousLocalServers", func_AnonymousLocalServers },
