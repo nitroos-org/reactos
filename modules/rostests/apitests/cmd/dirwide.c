@@ -18,6 +18,12 @@
 #include "precomp.h"
 #include <strsafe.h>
 
+/* names of 78 characters: with the 3 more of the width of a name they do not fit in 80 characters, so there are no columns,
+   a name is alone in a line, and the list of /D has no line more at the end (measured on Windows 10) */
+#define P10 "pppppppppp"
+#define P78 P10 P10 P10 P10 P10 P10 P10 "pppppppp"
+#define Q78 "q" P10 P10 P10 P10 P10 P10 P10 "ppppppp"
+
 static const struct
 {
     PCSTR pszCommand;
@@ -53,6 +59,10 @@ static const struct
     { "dir /s *.txt a.txt", 0, "H;H;4F;H;H;5F;H;H;3F;H;4F;T;16F;0D;", NULL },
     { "dir /w /s *.txt sub", 0, "H;3F;H;4F;H;2F;H;4F;H;4F;H;2F;T;6F;5D;", "a.txt   b.txt   c.txt   |a.txt   b.txt   s.txt   t.txt   |a.txt   u.txt   |l01_long_file_name.txt   l02_long_file_name.txt   l03_long_file_name.txt|l04_long_file_name.txt   |[.]     [..]    a.txt   b.txt   [deep]  s.txt   t.txt   |[.]     [..]    a.txt   u.txt   " },
     { "dir /w /d a.txt b.txt", 0, "H;H;2F;0D;", "a.txt   b.txt   " },
+    { "dir /d ln\\*", 0, "H;2F;2D;", "[.]|[..]|" P78 "|" Q78 },
+    { "dir /w ln\\*", 0, "H;2F;2D;", "[.]|[..]|" P78 "|" Q78 },
+    { "dir /d ln\\p*", 0, "H;1F;0D;", P78 },
+    { "dir /d /o:-n ln\\*", 0, "H;2F;2D;", Q78 "|" P78 "|[..]|[.]" },
     { "dir /s /w sub a.txt", 0, "H;4F;H;2F;H;1F;H;1F;H;1F;T;3F;0D;", "[.]     [..]    a.txt   b.txt   [deep]  s.txt   t.txt   |[.]     [..]    a.txt   u.txt   |a.txt   |a.txt   |a.txt   " },
 };
 
@@ -113,9 +123,10 @@ static void Prepare(PCWSTR pszComSpec, PCWSTR pszBase, PCWSTR pszWork)
         { "sub\\s.txt", "s\r\n" }, { "sub\\t.txt", "t\r\n" }, { "sub\\a.txt", "sa\r\n" }, { "sub\\b.txt", "sb\r\n" },
         { "sub\\deep\\u.txt", "u\r\n" }, { "sub\\deep\\a.txt", "da\r\n" },
         { "wd\\l01_long_file_name.txt", "w\r\n" }, { "wd\\l02_long_file_name.txt", "w\r\n" },
-        { "wd\\l03_long_file_name.txt", "w\r\n" }, { "wd\\l04_long_file_name.txt", "w\r\n" }
+        { "wd\\l03_long_file_name.txt", "w\r\n" }, { "wd\\l04_long_file_name.txt", "w\r\n" },
+        { "ln\\" P78, "p\r\n" }, { "ln\\" Q78, "q\r\n" }
     };
-    static const PCSTR Dirs[] = { "sub", "sub\\deep", "wd" };
+    static const PCSTR Dirs[] = { "sub", "sub\\deep", "wd", "ln" };
     WCHAR szPath[MAX_PATH], szCmd[MAX_PATH * 2];
     UINT i;
 
@@ -138,6 +149,7 @@ static void Prepare(PCWSTR pszComSpec, PCWSTR pszBase, PCWSTR pszWork)
 static void Tokens(PCSTR pszOut, PSTR pszList, SIZE_T cchList, PSTR pszLines, SIZE_T cchLines)
 {
     CHAR szLine[512];
+    BOOL bAfterName = FALSE;
 
     pszList[0] = 0;
     pszLines[0] = 0;
@@ -146,6 +158,7 @@ static void Tokens(PCSTR pszOut, PSTR pszList, SIZE_T cchList, PSTR pszLines, SI
         PCSTR pEnd = strchr(pszOut, '\n');
         SIZE_T cchLine = pEnd ? (SIZE_T)(pEnd - pszOut) : strlen(pszOut);
         PCSTR pFound;
+        BOOL bName = FALSE;
 
         if (cchLine >= sizeof(szLine))
             cchLine = sizeof(szLine) - 1;
@@ -154,7 +167,13 @@ static void Tokens(PCSTR pszOut, PSTR pszList, SIZE_T cchList, PSTR pszLines, SI
         if (cchLine && szLine[cchLine - 1] == '\r')
             szLine[--cchLine] = 0;
 
-        if (!cchLine || !strncmp(szLine, " Volume", 7))
+        if (!cchLine && bAfterName)
+        {
+            /* a blank line straight after a line of names is part of the list: it is marked as an empty line of names */
+            StringCchCatA(pszLines, cchLines, "|<blank>");
+            bAfterName = FALSE;
+        }
+        else if (!cchLine || !strncmp(szLine, " Volume", 7))
         {
             /* nothing */
         }
@@ -186,7 +205,11 @@ static void Tokens(PCSTR pszOut, PSTR pszList, SIZE_T cchList, PSTR pszLines, SI
             if (pszLines[0])
                 StringCchCatA(pszLines, cchLines, "|");
             StringCchCatA(pszLines, cchLines, szLine);
+            bAfterName = TRUE;
+            bName = TRUE;
         }
+        if (!bName && cchLine)
+            bAfterName = FALSE;     /* a heading or a footer ends the run of names */
         if (!pEnd)
             break;
         pszOut = pEnd + 1;

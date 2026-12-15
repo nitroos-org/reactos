@@ -1199,8 +1199,13 @@ DirFlushWide(LPDIRSWITCHFLAGS lpFlags)
     GetScreenSize(&iScreenWidth, NULL);
     dwColumns = (DWORD)(iScreenWidth / cxStep);
     if (!dwColumns)
+    {
+        /* A name that does not fit the line: one name to a line, and no line more at the end (measured on Windows 10:
+           names of 78 characters and more at 80 columns, sorted by column too) */
         dwColumns = 1;
-    if (lpFlags->bWideListColSort)
+        dwLines = s_dwWideCount;
+    }
+    else if (lpFlags->bWideListColSort)
         dwLines = (s_dwWideCount / dwColumns) + 1;  /* Windows 10: a full last column gets a line more (measured) */
     else
         dwLines = (s_dwWideCount + dwColumns - 1) / dwColumns;
