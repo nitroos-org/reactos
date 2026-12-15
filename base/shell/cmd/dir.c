@@ -2012,6 +2012,45 @@ CommandDir(LPTSTR rest)
         /* Print the header */
         cPathSep = pszFilePart[-1];
         pszFilePart[-1] = _T('\0'); /* Truncate to directory name only */
+
+        /* A directory that is not there gets no banner and no summary: the system text on
+         * the error stream, "file" for a missing directory and "path" for a missing drive
+         * (measured; a directory that exists but has no match keeps banner + "File Not Found") */
+        {
+            TCHAR szDirOnly[MAX_PATH];
+            DWORD dwAttr;
+
+            _tcscpy(szDirOnly, szFullPath);
+            if (szDirOnly[0] && szDirOnly[1] == _T(':') && !szDirOnly[2])
+                _tcscat(szDirOnly, _T("\\"));
+            dwAttr = GetFileAttributes(szDirOnly);
+            if (dwAttr == INVALID_FILE_ATTRIBUTES)
+            {
+                DWORD dwErr = GetLastError();
+
+                if (dwErr == ERROR_FILE_NOT_FOUND || dwErr == ERROR_PATH_NOT_FOUND)
+                {
+                    TCHAR szRoot[4] = _T("?:\\");
+
+                    if (szFullPath[0] && szFullPath[1] == _T(':'))
+                    {
+                        szRoot[0] = szFullPath[0];
+                        if (GetDriveType(szRoot) == DRIVE_NO_ROOT_DIR)
+                            dwErr = ERROR_PATH_NOT_FOUND;
+                        else
+                            dwErr = ERROR_FILE_NOT_FOUND;
+                    }
+                    else
+                        dwErr = ERROR_FILE_NOT_FOUND;
+                    ErrorMessage(dwErr, NULL);
+                    nErrorLevel = 1;
+                    ret = 1;
+                    prev_volume[0] = _T('\0');
+                    continue;
+                }
+            }
+        }
+
         if (ChangedVolume && !stFlags.bBareFormat &&
             !PrintDirectoryHeader(szFullPath, &stFlags))
         {

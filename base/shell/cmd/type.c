@@ -119,6 +119,66 @@ TypeReportReadError(
     }
 }
 
+/*
+ * A file that starts with a UTF-16 little-endian byte order mark is shown converted to the
+ * console code page (a character the page does not have shows as '?'), the mark itself is
+ * not shown, and the line ends stay as they are. Other files, with or without a mark of
+ * another kind, are copied byte for byte. Measured on Windows.
+ */
+typedef struct _TYPEU16
+{
+    BOOL bHaveOdd;
+    BYTE bOdd;
+    BOOL bHaveHigh;
+    WCHAR wcHigh;
+} TYPEU16;
+
+static VOID
+TypeWriteUtf16(
+    IN HANDLE hOut,
+    IN const BYTE* pb,
+    IN DWORD cb,
+    IN OUT TYPEU16* pSt,
+    IN BOOL bFinal)
+{
+    WCHAR wbuf[300];
+    CHAR  obuf[1300];
+    DWORD nW = 0, dwCount, nOut, dwWritten;
+
+    if (pSt->bHaveHigh)
+    {
+        wbuf[nW++] = pSt->wcHigh;
+        pSt->bHaveHigh = FALSE;
+    }
+    if (pSt->bHaveOdd && cb)
+    {
+        wbuf[nW++] = (WCHAR)(pSt->bOdd | (pb[0] << 8));
+        pSt->bHaveOdd = FALSE;
+        pb++;
+        cb--;
+    }
+    for (dwCount = 0; dwCount + 2 <= cb && nW < ARRAYSIZE(wbuf); dwCount += 2)
+        wbuf[nW++] = (WCHAR)(pb[dwCount] | (pb[dwCount + 1] << 8));
+    if (dwCount < cb)
+    {
+        pSt->bHaveOdd = TRUE;
+        pSt->bOdd = pb[dwCount];
+    }
+
+    /* Keep a high surrogate back until its low half has come */
+    if (!bFinal && nW && wbuf[nW - 1] >= 0xD800 && wbuf[nW - 1] <= 0xDBFF)
+    {
+        pSt->bHaveHigh = TRUE;
+        pSt->wcHigh = wbuf[--nW];
+    }
+    if (!nW)
+        return;
+
+    nOut = WideCharToMultiByte(OutputCodePage, 0, wbuf, nW, obuf, sizeof(obuf), NULL, NULL);
+    if (nOut)
+        WriteFile(hOut, obuf, nOut, &dwWritten, NULL);
+}
+
 static BOOL
 DoTypeFile(
     IN LPTSTR FileName,
@@ -234,8 +294,15 @@ DoTypeFile(
     }
     else
     {
+        BOOL bUtf16 = FALSE;
+        TYPEU16 u16 = {0};
+        BOOL bFirst = TRUE;
+
         for (;;)
         {
+            BYTE* pData = (BYTE*)buff;
+            DWORD dwData;
+
             if (!ReadFile(hFile, buff, sizeof(buff), &dwRet, NULL))
             {
                 dwReadError = GetLastError();
@@ -244,7 +311,21 @@ DoTypeFile(
             if (dwRet == 0)
                 break;
 
-            WriteFile(hConsoleOut, buff, dwRet, &dwRet, NULL);
+            dwData = dwRet;
+            if (bFirst)
+            {
+                bFirst = FALSE;
+                if (bIsFile && dwData >= 2 && pData[0] == 0xFF && pData[1] == 0xFE)
+                {
+                    bUtf16 = TRUE;
+                    pData += 2;
+                    dwData -= 2;
+                }
+            }
+            if (bUtf16)
+                TypeWriteUtf16(hConsoleOut, pData, dwData, &u16, FALSE);
+            else
+                WriteFile(hConsoleOut, buff, dwRet, &dwRet, NULL);
             if (bCtrlBreak)
             {
                 bCtrlBreak = FALSE;
@@ -270,6 +351,10 @@ DoTypeFile(
                     break;
             }
         }
+
+        /* A high surrogate still held back at the end goes out as it is */
+        if (bUtf16 && u16.bHaveHigh)
+            TypeWriteUtf16(hConsoleOut, NULL, 0, &u16, TRUE);
     }
 
     /* Only a regular file has a meaningful read failure (devices end on a failed read) */

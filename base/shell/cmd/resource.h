@@ -59,6 +59,7 @@
 #define STRING_GOTO_ERROR2         341
 #define STRING_MOVE_ERROR1         342
 #define STRING_MOVE_ERROR2         343
+#define STRING_MOVE_ERROR3         344
 #define STRING_SET_ENV_ERROR       345
 #define STRING_REN_ERROR           346
 #define STRING_TIME_ERROR          348

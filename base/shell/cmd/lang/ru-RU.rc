@@ -492,6 +492,7 @@ RESTORE       восстанавливает окно\n\
     STRING_MD_ERROR2 "Путь к новому каталогу не существует.\n"
     STRING_MOVE_ERROR1 "[OK]\n"
     STRING_MOVE_ERROR2 "[Ошибка]\n"
+    STRING_MOVE_ERROR3 "A duplicate file name exists, or the file\ncannot be found.\n"
     STRING_REN_ERROR "Выполнение MoveFile() было неудачным. Ошибка: %lu\n"
     STRING_TIME_ERROR "Неверное время.\n"
     STRING_TYPE_ERROR "Неверный параметр '/%s'\n"

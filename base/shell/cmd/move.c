@@ -81,6 +81,41 @@ void GetDirectory (LPTSTR wholepath, LPTSTR directory, BOOL CheckExisting)
 }
 
 
+/* The source could not be searched. Windows prints the bare system text on the error
+ * stream (no file name): "file specified" for a missing file or directory, "drive" for a
+ * missing drive, and its own two-line text when a wildcard matched nothing in a directory
+ * that exists (measured, same under cmd /c). Other errors keep the old text. */
+static VOID
+ReportSourceError(LPCTSTR pszSrc, DWORD dwError, BOOL bWild)
+{
+    TCHAR szFull[MAX_PATH];
+
+    if (dwError == ERROR_PATH_NOT_FOUND || dwError == ERROR_FILE_NOT_FOUND)
+    {
+        if (dwError == ERROR_PATH_NOT_FOUND &&
+            GetFullPathName(pszSrc, ARRAYSIZE(szFull), szFull, NULL) &&
+            szFull[0] && szFull[1] == _T(':'))
+        {
+            TCHAR szRoot[4] = _T("?:\\");
+
+            szRoot[0] = szFull[0];
+            if (GetDriveType(szRoot) == DRIVE_NO_ROOT_DIR)
+            {
+                ErrorMessage(ERROR_INVALID_DRIVE, NULL);
+                return;
+            }
+        }
+
+        if (dwError == ERROR_FILE_NOT_FOUND && bWild)
+            ConErrResPuts(STRING_MOVE_ERROR3);
+        else
+            ErrorMessage(ERROR_FILE_NOT_FOUND, NULL);
+        return;
+    }
+
+    ErrorMessage(dwError, pszSrc);
+}
+
 INT cmd_move (LPTSTR param)
 {
     LPTSTR *arg;
@@ -222,7 +257,7 @@ INT cmd_move (LPTSTR param)
     hFile = FindFirstFile (arg[i], &findBuffer);
     if (hFile == INVALID_HANDLE_VALUE)
     {
-        ErrorMessage(GetLastError(), arg[i]);
+        ReportSourceError(arg[i], GetLastError(), (dwMoveStatusFlags & MOVE_SOURCE_HAS_WILD) != 0);
         nErrorLevel = 1;
         goto Quit;
     }
@@ -270,7 +305,7 @@ INT cmd_move (LPTSTR param)
     hFile = FindFirstFile (arg[i], &findBuffer);
     if (hFile == INVALID_HANDLE_VALUE)
     {
-        ErrorMessage(GetLastError(), arg[i]);
+        ReportSourceError(arg[i], GetLastError(), (dwMoveStatusFlags & MOVE_SOURCE_HAS_WILD) != 0);
         nErrorLevel = 1;
         goto Quit;
     }
