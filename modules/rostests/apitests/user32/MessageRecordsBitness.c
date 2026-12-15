@@ -1,0 +1,507 @@
+/*
+ * PROJECT:     ReactOS api tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Messages whose record differs between a 32-bit and a 64-bit program, or that no layer converts:
+ *              WM_DEVICECHANGE (volume, handle, device interface), WM_NOTIFY, WM_POWERBROADCAST with
+ *              PBT_POWERSETTINGCHANGE, and a window name over 16 KB. Sent to a window of this thread, of another
+ *              thread, of another process of the same program and of the program of the other bitness, with a
+ *              pattern in every field.
+ */
+
+#include "precomp.h"
+#include <dbt.h>
+
+#define MR_CLASS L"MsgRecordsBitnessRecv"
+#define MR_GOT   0x1000 /* the receiver got the message and could read lParam */
+#define MR_NOMEM 0x2000 /* the receiver got the message, lParam is not readable in its process */
+#define MR_NULL  0x4000 /* the receiver got the message with lParam NULL */
+#define MR_RAW   0x10000000 /* DBT_USERDEFINED: the receiver answers with the type and size it got */
+
+#ifndef PBT_POWERSETTINGCHANGE
+#define PBT_POWERSETTINGCHANGE 0x8013
+typedef struct
+{
+    GUID PowerSetting;
+    DWORD DataLength;
+    UCHAR Data[1];
+} POWERBROADCAST_SETTING;
+#endif
+
+/* everything the receiver checks, as it answers when all of it has its pattern */
+#define MR_VOLUME    (MR_GOT | 0x8f)
+#define MR_HANDLE    (MR_GOT | 0xff)
+#define MR_INTERFACE (MR_GOT | 0x8f)
+#define MR_NOTIFY    (MR_GOT | 0x1f)
+#define MR_POWER     (MR_GOT | 0x07)
+
+static const GUID g_Guid = { 0x11223344, 0x5566, 0x7788, { 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xf0, 0x01 } };
+static const WCHAR g_IfName[] = L"\\\\?\\MRBITNESS#Pattern#1";
+
+/* WM_NOTIFY sent without waiting to the other thread: what its window procedure answered */
+static volatile LONG g_AsyncNotify;
+
+static BOOL Readable(const void *p, SIZE_T n)
+{
+    MEMORY_BASIC_INFORMATION mbi;
+    const BYTE *b = p;
+
+    if (!p)
+        return FALSE;
+    while (n)
+    {
+        SIZE_T Left;
+        if (!VirtualQuery(b, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+            (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+            return FALSE;
+        Left = (const BYTE *)mbi.BaseAddress + mbi.RegionSize - b;
+        if (Left >= n)
+            break;
+        n -= Left;
+        b += Left;
+    }
+    return TRUE;
+}
+
+/* What the receiver found, as MR_GOT and one bit per field that has its pattern */
+static LRESULT CheckDevice(WPARAM wParam, const DEV_BROADCAST_HDR *Hdr)
+{
+    LRESULT r = MR_GOT;
+
+    if (!Readable(Hdr, sizeof(*Hdr)))
+        return MR_NOMEM;
+    if (wParam == DBT_USERDEFINED)
+        return MR_RAW | (Hdr->dbch_devicetype & 0xfff) << 16 | (Hdr->dbch_size & 0xffff);
+    if (Hdr->dbch_devicetype == DBT_DEVTYP_VOLUME && Readable(Hdr, sizeof(DEV_BROADCAST_VOLUME)))
+    {
+        const DEV_BROADCAST_VOLUME *v = (const void *)Hdr;
+        r |= 0x01;
+        if (v->dbcv_size == sizeof(*v)) r |= 0x02;
+        if (v->dbcv_unitmask == 0x00a5a5a5) r |= 0x04;
+        if (v->dbcv_flags == DBTF_MEDIA) r |= 0x08;
+    }
+    else if (Hdr->dbch_devicetype == DBT_DEVTYP_HANDLE && Readable(Hdr, sizeof(DEV_BROADCAST_HANDLE)))
+    {
+        const DEV_BROADCAST_HANDLE *h = (const void *)Hdr;
+        r |= 0x01;
+        if (h->dbch_size == sizeof(*h)) r |= 0x02;
+        if (h->dbch_handle == (HANDLE)(ULONG_PTR)0x1234) r |= 0x04;
+        if (h->dbch_hdevnotify == (HDEVNOTIFY)(ULONG_PTR)0x5678) r |= 0x08;
+        if (IsEqualGUID(&h->dbch_eventguid, &g_Guid)) r |= 0x10;
+        if (h->dbch_nameoffset == -1) r |= 0x20;
+        if (h->dbch_data[0] == 0x5a) r |= 0x40;
+        /* a name offset into the data: the offset the receiver got, and whether the name is there */
+        if (h->dbch_nameoffset > 0 && h->dbch_nameoffset < 0x100)
+        {
+            r = MR_GOT | 0x100000 | h->dbch_nameoffset;
+            if (h->dbch_nameoffset + 2 <= (LONG)h->dbch_size && *((const BYTE *)h + h->dbch_nameoffset) == 'N')
+                r |= 0x200000;
+            return r;
+        }
+    }
+    else if (Hdr->dbch_devicetype == DBT_DEVTYP_DEVICEINTERFACE &&
+             Readable(Hdr, FIELD_OFFSET(DEV_BROADCAST_DEVICEINTERFACE_W, dbcc_name) + sizeof(g_IfName)))
+    {
+        const DEV_BROADCAST_DEVICEINTERFACE_W *d = (const void *)Hdr;
+        r |= 0x01;
+        if (d->dbcc_size == FIELD_OFFSET(DEV_BROADCAST_DEVICEINTERFACE_W, dbcc_name) + sizeof(g_IfName)) r |= 0x02;
+        if (IsEqualGUID(&d->dbcc_classguid, &g_Guid)) r |= 0x04;
+        if (!wcscmp(d->dbcc_name, g_IfName)) r |= 0x08;
+    }
+    if (wParam == DBT_DEVICEARRIVAL || wParam == DBT_CUSTOMEVENT) r |= 0x80;
+    return r;
+}
+
+static LRESULT CALLBACK MrWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    LRESULT r;
+
+    switch (Msg)
+    {
+    case WM_DEVICECHANGE:
+        if (!(wParam & 0x8000))
+            break;
+        if (!lParam)
+            return MR_NULL;
+        return CheckDevice(wParam, (const DEV_BROADCAST_HDR *)lParam);
+    case WM_NOTIFY:
+    {
+        const NMHDR *n = (const NMHDR *)lParam;
+        if (!lParam)
+            return MR_NULL;
+        if (!Readable(n, sizeof(*n) + sizeof(DWORD)))
+            return MR_NOMEM;
+        r = MR_GOT;
+        if (n->hwndFrom == (HWND)(ULONG_PTR)0x1234) r |= 0x01;
+        if (n->idFrom == 0x5678) r |= 0x02;
+        if (n->code == 0xfffff123) r |= 0x04;
+        if (*(const DWORD *)(n + 1) == 0x9abcdef0) r |= 0x08;
+        if (wParam == 0x5678) r |= 0x10;
+        InterlockedExchange(&g_AsyncNotify, (LONG)r);
+        return r;
+    }
+    case WM_POWERBROADCAST:
+    {
+        const POWERBROADCAST_SETTING *p = (const POWERBROADCAST_SETTING *)lParam;
+        if (wParam != PBT_POWERSETTINGCHANGE)
+            break;
+        if (!lParam)
+            return MR_NULL;
+        if (!Readable(p, sizeof(*p) + sizeof(DWORD)))
+            return MR_NOMEM;
+        r = MR_GOT;
+        if (IsEqualGUID(&p->PowerSetting, &g_Guid)) r |= 0x01;
+        if (p->DataLength == sizeof(DWORD)) r |= 0x02;
+        if (*(const DWORD *)p->Data == 0x11223344) r |= 0x04;
+        return r;
+    }
+    }
+    return DefWindowProcW(hWnd, Msg, wParam, lParam);
+}
+
+static HWND CreateReceiver(PCWSTR Title)
+{
+    WNDCLASSW wc = { 0 };
+
+    wc.lpfnWndProc = MrWndProc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = MR_CLASS;
+    RegisterClassW(&wc);
+    return CreateWindowExW(0, MR_CLASS, Title, WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL, NULL,
+                           GetModuleHandleW(NULL), NULL);
+}
+
+static DWORD WINAPI MrThread(LPVOID Param)
+{
+    HWND *Window = Param;
+    MSG Msg;
+
+    *Window = CreateReceiver(L"");
+    if (!*Window)
+        return 1;
+    while (GetMessageW(&Msg, NULL, 0, 0) > 0)
+        DispatchMessageW(&Msg);
+    return 0;
+}
+
+static BOOL Send(HWND Window, UINT Msg, WPARAM wParam, LPARAM lParam, DWORD_PTR *Result, DWORD *Error)
+{
+    BOOL Ret;
+
+    *Result = 0xdead;
+    SetLastError(0xbeef);
+    Ret = SendMessageTimeoutW(Window, Msg, wParam, lParam, SMTO_NORMAL, 5000, Result) != 0;
+    *Error = GetLastError();
+    return Ret;
+}
+
+/* Expect the receiver's full answer */
+static void Delivered(const char *Id, const char *Who, BOOL Ret, DWORD_PTR Result, DWORD Error, ULONG Expect)
+{
+    ok(Ret && (ULONG)Result == Expect, "%s, %s: ret %d result 0x%lx error %lu, expected 0x%lx\n", Id, Who, Ret,
+       (ULONG)Result, Error, Expect);
+}
+
+/* Records of a type that is not known, or too short (Windows 10, measured): a type that is not known arrives as it
+   is, between the bitnesses too; a DEV_BROADCAST_HANDLE too short for its fields is not delivered and the last error
+   stays (a 64-bit sender: Windows ends a 32-bit sender's process there, so that row is not sent by one); a record
+   shorter than its header fails with ERROR_INVALID_PARAMETER */
+static void BadDeviceRows(HWND Window, const char *Who, BOOL ThisThread)
+{
+    BYTE Raw[64];
+    DEV_BROADCAST_HDR *Hdr = (DEV_BROADCAST_HDR *)Raw;
+    DWORD_PTR Result;
+    DWORD Error;
+    BOOL Ret;
+
+    memset(Raw, 0xcc, sizeof(Raw));
+    Hdr->dbch_size = sizeof(*Hdr) + 4;
+    Hdr->dbch_devicetype = 0x77;
+    Hdr->dbch_reserved = 0;
+    Ret = Send(Window, WM_DEVICECHANGE, DBT_USERDEFINED, (LPARAM)Raw, &Result, &Error);
+    Delivered("WM_DEVICECHANGE type 0x77", Who, Ret, Result, Error, (ULONG)(MR_RAW | 0x77 << 16 | (sizeof(*Hdr) + 4)));
+    if (!ThisThread)
+        return;
+
+    if (sizeof(void *) == 8)
+    {
+        memset(Raw, 0xcc, sizeof(Raw));
+        Hdr->dbch_size = 20;
+        Hdr->dbch_devicetype = DBT_DEVTYP_HANDLE;
+        Hdr->dbch_reserved = 0;
+        Ret = Send(Window, WM_DEVICECHANGE, DBT_USERDEFINED, (LPARAM)Raw, &Result, &Error);
+        ok(!Ret && Error == 0xbeef, "WM_DEVICECHANGE handle of 20 bytes, %s: ret %d result 0x%lx error %lu\n", Who,
+           Ret, (ULONG)Result, Error);
+        /* Windows 10 (measured): the shortest DEV_BROADCAST_HANDLE that is delivered is sizeof(DEV_BROADCAST_HANDLE)
+           (56 bytes); 40 to 55 bytes are not, the last error stays */
+        memset(Raw, 0, sizeof(Raw));
+        Hdr->dbch_size = sizeof(DEV_BROADCAST_HANDLE) - 1;
+        Hdr->dbch_devicetype = DBT_DEVTYP_HANDLE;
+        Ret = Send(Window, WM_DEVICECHANGE, DBT_USERDEFINED, (LPARAM)Raw, &Result, &Error);
+        ok(!Ret && Error == 0xbeef, "WM_DEVICECHANGE handle of %u bytes, %s: ret %d result 0x%lx error %lu\n",
+           (UINT)sizeof(DEV_BROADCAST_HANDLE) - 1, Who, Ret, (ULONG)Result, Error);
+        memset(Raw, 0, sizeof(Raw));
+        Hdr->dbch_size = sizeof(DEV_BROADCAST_HANDLE);
+        Hdr->dbch_devicetype = DBT_DEVTYP_HANDLE;
+        Ret = Send(Window, WM_DEVICECHANGE, DBT_USERDEFINED, (LPARAM)Raw, &Result, &Error);
+        ok(Ret && Error == 0xbeef, "WM_DEVICECHANGE handle of %u bytes, %s: ret %d result 0x%lx error %lu\n",
+           (UINT)sizeof(DEV_BROADCAST_HANDLE), Who, Ret, (ULONG)Result, Error);
+    }
+
+    memset(Raw, 0xcc, sizeof(Raw));
+    Hdr->dbch_size = 8;
+    Hdr->dbch_devicetype = DBT_DEVTYP_VOLUME;
+    Hdr->dbch_reserved = 0;
+    Ret = Send(Window, WM_DEVICECHANGE, DBT_USERDEFINED, (LPARAM)Raw, &Result, &Error);
+    ok(!Ret && Error == ERROR_INVALID_PARAMETER, "WM_DEVICECHANGE record of 8 bytes, %s: ret %d result 0x%lx error %lu\n",
+       Who, Ret, (ULONG)Result, Error);
+}
+
+static void MessageRows(HWND Window, const char *Who, BOOL SameProcess, BOOL OtherThread)
+{
+    union
+    {
+        DEV_BROADCAST_VOLUME Volume;
+        DEV_BROADCAST_HANDLE Handle;
+        BYTE Interface[FIELD_OFFSET(DEV_BROADCAST_DEVICEINTERFACE_W, dbcc_name) + sizeof(g_IfName)];
+    } Dev;
+    struct { NMHDR Hdr; DWORD Extra; } Notify;
+    struct { GUID Setting; DWORD Length; DWORD Data; } Power;
+    DEV_BROADCAST_DEVICEINTERFACE_W *If = (DEV_BROADCAST_DEVICEINTERFACE_W *)Dev.Interface;
+    DWORD_PTR Result;
+    DWORD Error;
+    BOOL Ret;
+
+    memset(&Dev, 0xcc, sizeof(Dev));
+    Dev.Volume.dbcv_size = sizeof(Dev.Volume);
+    Dev.Volume.dbcv_devicetype = DBT_DEVTYP_VOLUME;
+    Dev.Volume.dbcv_reserved = 0;
+    Dev.Volume.dbcv_unitmask = 0x00a5a5a5;
+    Dev.Volume.dbcv_flags = DBTF_MEDIA;
+    Ret = Send(Window, WM_DEVICECHANGE, DBT_DEVICEARRIVAL, (LPARAM)&Dev, &Result, &Error);
+    Delivered("WM_DEVICECHANGE volume", Who, Ret, Result, Error, MR_VOLUME);
+
+    memset(&Dev, 0xcc, sizeof(Dev));
+    Dev.Handle.dbch_size = sizeof(Dev.Handle);
+    Dev.Handle.dbch_devicetype = DBT_DEVTYP_HANDLE;
+    Dev.Handle.dbch_reserved = 0;
+    Dev.Handle.dbch_handle = (HANDLE)(ULONG_PTR)0x1234;
+    Dev.Handle.dbch_hdevnotify = (HDEVNOTIFY)(ULONG_PTR)0x5678;
+    Dev.Handle.dbch_eventguid = g_Guid;
+    Dev.Handle.dbch_nameoffset = -1;
+    Dev.Handle.dbch_data[0] = 0x5a;
+    Ret = Send(Window, WM_DEVICECHANGE, DBT_CUSTOMEVENT, (LPARAM)&Dev, &Result, &Error);
+    Delivered("WM_DEVICECHANGE handle", Who, Ret, Result, Error, MR_HANDLE);
+
+    memset(&Dev, 0xcc, sizeof(Dev));
+    If->dbcc_size = sizeof(Dev.Interface);
+    If->dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+    If->dbcc_reserved = 0;
+    If->dbcc_classguid = g_Guid;
+    memcpy(If->dbcc_name, g_IfName, sizeof(g_IfName));
+    Ret = Send(Window, WM_DEVICECHANGE, DBT_DEVICEARRIVAL, (LPARAM)&Dev, &Result, &Error);
+    Delivered("WM_DEVICECHANGE interface", Who, Ret, Result, Error, MR_INTERFACE);
+
+    BadDeviceRows(Window, Who, !OtherThread && SameProcess);
+
+    /* WM_NOTIFY: within the process the receiver reads the sender's record; Windows does not carry it to another
+       process (ERROR_ACCESS_DENIED) */
+    Notify.Hdr.hwndFrom = (HWND)(ULONG_PTR)0x1234;
+    Notify.Hdr.idFrom = 0x5678;
+    Notify.Hdr.code = 0xfffff123;
+    Notify.Extra = 0x9abcdef0;
+    Ret = Send(Window, WM_NOTIFY, 0x5678, (LPARAM)&Notify, &Result, &Error);
+    if (SameProcess)
+        Delivered("WM_NOTIFY", Who, Ret, Result, Error, MR_NOTIFY);
+    else
+        ok(!Ret && Error == ERROR_ACCESS_DENIED, "WM_NOTIFY, %s: ret %d result 0x%lx error %lu\n", Who, Ret,
+           (ULONG)Result, Error);
+    if (OtherThread)
+    {
+        /* without waiting: the record must outlive the call */
+        static struct { NMHDR Hdr; DWORD Extra; } s_Notify;
+
+        s_Notify.Hdr = Notify.Hdr;
+        s_Notify.Extra = Notify.Extra;
+        InterlockedExchange(&g_AsyncNotify, 0);
+        SetLastError(0xbeef);
+        Ret = SendNotifyMessageW(Window, WM_NOTIFY, 0x5678, (LPARAM)&s_Notify);
+        Error = GetLastError();
+        SendMessageTimeoutW(Window, WM_NULL, 0, 0, SMTO_NORMAL, 5000, NULL);
+        ok(Ret && g_AsyncNotify == MR_NOTIFY, "SendNotifyMessage WM_NOTIFY, %s: ret %d error %lu, receiver 0x%lx\n",
+           Who, Ret, Error, g_AsyncNotify);
+    }
+
+    /* WM_POWERBROADCAST PBT_POWERSETTINGCHANGE: Windows carries the record to another process too */
+    Power.Setting = g_Guid;
+    Power.Length = sizeof(DWORD);
+    Power.Data = 0x11223344;
+    Ret = Send(Window, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, (LPARAM)&Power, &Result, &Error);
+    todo_ros_if(!SameProcess)
+        Delivered("WM_POWERBROADCAST PBT_POWERSETTINGCHANGE", Who, Ret, Result, Error, MR_POWER);
+}
+
+/* A window name over 16 KB: what WM_NCCREATE / WM_CREATE see */
+static LONG g_NcCreateLen = -1, g_CreateLen = -1;
+
+static LRESULT CALLBACK BigWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    const CREATESTRUCTW *Cs = (const CREATESTRUCTW *)lParam;
+
+    if (Msg == WM_NCCREATE && Cs && Cs->lpszName && !IS_INTRESOURCE(Cs->lpszName))
+        g_NcCreateLen = (LONG)wcslen(Cs->lpszName);
+    else if (Msg == WM_CREATE && Cs && Cs->lpszName && !IS_INTRESOURCE(Cs->lpszName))
+        g_CreateLen = (LONG)wcslen(Cs->lpszName);
+    return DefWindowProcW(hWnd, Msg, wParam, lParam);
+}
+
+static BOOL IsNativeI386(void)
+{
+    BOOL Wow64 = FALSE;
+
+    return sizeof(void *) == 4 && (!IsWow64Process(GetCurrentProcess(), &Wow64) || !Wow64);
+}
+
+static void BigNameRows(void)
+{
+    static const SIZE_T Lengths[] = { 8000, 16000, 20000 };
+    WNDCLASSW wc = { 0 };
+    PWSTR Name;
+    HWND Window;
+    SIZE_T i, k;
+
+    wc.lpfnWndProc = BigWndProc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"MsgRecordsBitnessBig";
+    RegisterClassW(&wc);
+    Name = HeapAlloc(GetProcessHeap(), 0, (20000 + 1) * sizeof(WCHAR));
+    if (!Name)
+    {
+        skip("no memory\n");
+        return;
+    }
+    for (k = 0; k < ARRAYSIZE(Lengths); k++)
+    {
+        SIZE_T n = Lengths[k];
+
+        for (i = 0; i < n; i++)
+            Name[i] = L'A' + (WCHAR)(i % 26);
+        Name[n] = 0;
+        g_NcCreateLen = g_CreateLen = -1;
+        Window = CreateWindowExW(0, L"MsgRecordsBitnessBig", Name, WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL, NULL,
+                                 GetModuleHandleW(NULL), NULL);
+        /* the i386 system fails a name of 8000 characters (known, ticketed) */
+        todo_ros_if(n == 8000 && IsNativeI386())
+            ok(Window && g_NcCreateLen == (LONG)n && g_CreateLen == (LONG)n && GetWindowTextLengthW(Window) == (int)n,
+               "CreateWindowEx, name of %lu characters: window %p, WM_NCCREATE %ld, WM_CREATE %ld, text %d\n",
+               (ULONG)n, Window, g_NcCreateLen, g_CreateLen, Window ? GetWindowTextLengthW(Window) : -1);
+        if (Window)
+            DestroyWindow(Window);
+    }
+    HeapFree(GetProcessHeap(), 0, Name);
+}
+
+/* The receiver in another process: a window with the title given, until the parent ends the process */
+static void Child(const char *Title)
+{
+    WCHAR wTitle[64];
+    HWND Window;
+    MSG Msg;
+    int i;
+
+    for (i = 0; Title[i] && i < 63; i++)
+        wTitle[i] = (WCHAR)Title[i];
+    wTitle[i] = 0;
+    Window = CreateReceiver(wTitle);
+    while (Window && GetMessageW(&Msg, NULL, 0, 0) > 0)
+        DispatchMessageW(&Msg);
+}
+
+static void OtherProcess(const char *Exe, const char *Who)
+{
+    CHAR CmdLine[MAX_PATH + 100], Title[64];
+    WCHAR wTitle[64];
+    STARTUPINFOA si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    HWND Window = NULL;
+    DWORD Start;
+    int i;
+
+    sprintf(Title, "MsgRecordsBitnessChild_%lu", GetCurrentProcessId());
+    sprintf(CmdLine, "\"%s\" MessageRecordsBitness child %s", Exe, Title);
+    for (i = 0; Title[i]; i++)
+        wTitle[i] = (WCHAR)Title[i];
+    wTitle[i] = 0;
+    if (!CreateProcessA(NULL, CmdLine, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+    {
+        skip("%s: CreateProcess failed with %lu\n", Who, GetLastError());
+        return;
+    }
+    for (Start = GetTickCount(); !Window && GetTickCount() - Start < 15000; )
+    {
+        Window = FindWindowW(MR_CLASS, wTitle);
+        if (!Window)
+            Sleep(20);
+    }
+    ok(Window != NULL, "%s: the child window was not found\n", Who);
+    if (Window)
+        MessageRows(Window, Who, FALSE, FALSE);
+    TerminateProcess(pi.hProcess, 0);
+    WaitForSingleObject(pi.hProcess, 10000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
+START_TEST(MessageRecordsBitness)
+{
+    CHAR Path[MAX_PATH], *Slash;
+    volatile HWND Window = NULL;
+    HWND Own;
+    HANDLE Thread;
+    char **argv;
+    int argc;
+
+    argc = winetest_get_mainargs(&argv);
+    if (argc >= 4 && !strcmp(argv[2], "child"))
+    {
+        Child(argv[3]);
+        return;
+    }
+    trace("program bitness %d\n", (int)sizeof(void *) * 8);
+    Own = CreateReceiver(L"");
+    ok(Own != NULL, "the window of this thread was not created\n");
+    if (Own)
+    {
+        MessageRows(Own, "this thread", TRUE, FALSE);
+        DestroyWindow(Own);
+    }
+    BigNameRows();
+
+    Thread = CreateThread(NULL, 0, MrThread, (LPVOID)&Window, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed with %lu\n", GetLastError());
+    if (Thread)
+    {
+        while (!Window && WaitForSingleObject(Thread, 10) == WAIT_TIMEOUT)
+            ;
+        ok(Window != NULL, "the window of the other thread was not created\n");
+        if (Window)
+        {
+            MessageRows(Window, "another thread", TRUE, TRUE);
+            PostMessageW(Window, WM_QUIT, 0, 0);
+        }
+        ok(WaitForSingleObject(Thread, 10000) == WAIT_OBJECT_0, "the other thread did not end\n");
+        CloseHandle(Thread);
+    }
+
+    /* another process of the same program, and the program of the other bitness next to it */
+    GetModuleFileNameA(NULL, Path, ARRAYSIZE(Path));
+    OtherProcess(Path, "another process");
+    Slash = strrchr(Path, '\\');
+    if (Slash && (SIZE_T)(Slash - Path) + sizeof("\\user32_apitest_peer.exe") <= sizeof(Path))
+    {
+        strcpy(Slash + 1, "user32_apitest_peer.exe");
+        if (GetFileAttributesA(Path) != INVALID_FILE_ATTRIBUTES)
+            OtherProcess(Path, "a process of the other bitness");
+        else
+            skip("no %s: one bitness only\n", Path);
+    }
+}

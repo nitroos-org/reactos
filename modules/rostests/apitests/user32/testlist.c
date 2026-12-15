@@ -185,6 +185,7 @@ extern void func_MessageLargeCopyData(void);
 extern void func_MessageLargeHooked(void);
 extern void func_MessageMarshal(void);
 extern void func_MessageMarshalRecords(void);
+extern void func_MessageRecordsBitness(void);
 extern void func_MessageStateAnalyzer(void);
 extern void func_ForegroundQuantumShare(void);
 extern void func_MessageWakeBoost(void);
@@ -488,6 +489,7 @@ const struct test winetest_testlist[] =
     { "MessageLargeHooked", func_MessageLargeHooked },
     { "MessageMarshal", func_MessageMarshal },
     { "MessageMarshalRecords", func_MessageMarshalRecords },
+    { "MessageRecordsBitness", func_MessageRecordsBitness },
     { "MessageStateAnalyzer", func_MessageStateAnalyzer },
     { "ForegroundQuantumShare", func_ForegroundQuantumShare },
     { "MessageWakeBoost", func_MessageWakeBoost },

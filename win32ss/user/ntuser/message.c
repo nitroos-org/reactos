@@ -950,9 +950,17 @@ IntCaptureUserMsgLParam(_In_ UINT Msg, _In_ WPARAM wParam, _Inout_ LPARAM *plPar
                 break;
 
             case WM_DEVICECHANGE:
+                /* Windows 10 (measured): a record shorter than its header fails with ERROR_INVALID_PARAMETER
+                   (STATUS_INVALID_PARAMETER here, see the caller); a DEV_BROADCAST_HANDLE shorter than
+                   sizeof(DEV_BROADCAST_HANDLE) is not sent, the last error stays (measured on 64-bit: 20 to 55
+                   bytes are not sent, 56 is; a 32-bit sender of such a record is ended there instead) */
                 ProbeForRead((PVOID)lParam, sizeof(DEV_BROADCAST_HDR), 1);
                 Count = ((DEV_BROADCAST_HDR *)lParam)->dbch_size;
-                if (Count < sizeof(DEV_BROADCAST_HDR) || Count > MMS_MAX_COPY)
+                if (Count < sizeof(DEV_BROADCAST_HDR))
+                    Status = STATUS_INVALID_PARAMETER;
+                else if (Count > MMS_MAX_COPY ||
+                         (((DEV_BROADCAST_HDR *)lParam)->dbch_devicetype == DBT_DEVTYP_HANDLE &&
+                          Count < sizeof(DEV_BROADCAST_HANDLE)))
                     Status = STATUS_INVALID_BUFFER_SIZE;
                 else
                     Size = Count;
@@ -3856,10 +3864,13 @@ NtUserMessageCall( HWND hWnd,
         if (!NT_SUCCESS(Status))
         {
             /* As Windows: the message is not sent, its result is 0, the last error stays (set to 0 for a text
-               buffer whose size in bytes does not fit in a LONG) */
+               buffer whose size in bytes does not fit in a LONG; ERROR_INVALID_PARAMETER for a WM_DEVICECHANGE
+               record shorter than its header) */
             TRACE("NtUserMessageCall: message 0x%x not sent, its buffer cannot be copied (0x%lx)\n", Msg, Status);
             if (Msg == WM_GETTEXT && wParam > MAXLONG / sizeof(WCHAR))
                 EngSetLastError(ERROR_SUCCESS);
+            else if (Msg == WM_DEVICECHANGE && Status == STATUS_INVALID_PARAMETER)
+                EngSetLastError(ERROR_INVALID_PARAMETER);
             IntMsgCallNotSentResult(dwType, ResultInfo);
             UserLeave();
             return FALSE;

@@ -171,9 +171,12 @@ ULONG_PTR Wow64WinExtraService(ULONG Number, ULONG *a)
     {
         UNICODE_STRING Module;
         ULONG Error;
-        /* callback.c translates every family win32k calls back with
-         * (win32k never calls journal or WH_DEBUG procedures), and win32k
-         * gives the errors for the hook id. A guest procedure must run only
+        /* callback.c translates the families win32k calls back with, WH_DEBUG
+         * included. win32k also calls WH_JOURNALRECORD procedures (msgqueue.c,
+         * an EVENTMSG for each mouse and keyboard message): callback.c has no
+         * record size for the journal families, so such a call is reported and
+         * the guest procedure is not called. win32k gives the errors for the
+         * hook id. A guest procedure must run only
          * on guest threads: this process's threads, which a global hook also
          * reaches (low-level, mouse and keyboard hooks run on the setter's
          * thread). Threads of another process need the bitness-aware

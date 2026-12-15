@@ -25,9 +25,9 @@ with tempfile.TemporaryDirectory(prefix='thunk-test-',dir=os.environ['TMPDIR']) 
         assert rows[n]['implementation']=='generated' and 'DBG' in rows[n]['detail'],n
     assert 'no i386 service entry' not in rows['NtUserSetRipFlags']['detail']
     assert generated.count('#if DBG')==generated.count('#endif')==2
-    assert 'WM_COPYDATA' in (copy/'dll/wow64win/messages-unsupported.inc').read_text()
     blocked=(copy/'dll/wow64win/messages-unsupported.inc').read_text()
-    assert all(int(v,16)<0x400 for v in re.findall(r'case 0x([0-9a-f]+):',blocked))
+    assert 'WM_COPYDATA' not in blocked and 'WM_DEVICECHANGE' not in blocked
+    assert all(int(v,16)<0x400 for v in re.findall(r'0x([0-9a-f]+),',blocked))
     # Changing the authoritative handle policy must change the typed call.
     policy=copy/'sdk/cmake/wow64handles.cmake';text=policy.read_text();assert 'HKL|LAYOUT|SIGN' in text
     policy.write_text(text.replace('HKL|LAYOUT|SIGN','HKL|LAYOUT|ZERO'))

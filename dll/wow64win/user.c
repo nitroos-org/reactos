@@ -334,6 +334,82 @@ static BOOL GuestPointerAllowed(const ULONG *a, BOOL Async)
     return FALSE;
 }
 
+#ifndef PBT_POWERSETTINGCHANGE
+#define PBT_POWERSETTINGCHANGE 0x8013
+#endif
+
+/* System pointer messages without a reviewed translation (generate.py, from the message catalogue): a guest
+ * layout must not reach win32k for them */
+static BOOL BlockedMessage(UINT Message)
+{
+    static const USHORT Blocked[] =
+    {
+#include "messages-unsupported.inc"
+        0
+    };
+    ULONG i;
+    for (i = 0; Blocked[i]; i++)
+        if (Blocked[i] == Message) return TRUE;
+    return FALSE;
+}
+
+/* The DEV_BROADCAST_* records of WM_DEVICECHANGE: all but DEV_BROADCAST_HANDLE (a handle and an HDEVNOTIFY, 44 bytes
+ * for i386 and 56 for amd64 up to the data) have one layout for both */
+typedef struct
+{
+    DWORD dbch_size, dbch_devicetype, dbch_reserved;
+    ULONG dbch_handle, dbch_hdevnotify;
+    GUID dbch_eventguid;
+    LONG dbch_nameoffset;
+} DEVHANDLE32;
+C_ASSERT(sizeof(DEVHANDLE32) == 40);
+C_ASSERT(FIELD_OFFSET(DEV_BROADCAST_HANDLE, dbch_data) == 52);
+
+/* The size in the other layout of a WM_DEVICECHANGE record of Size bytes (dbch_size) of DeviceType, written by
+ * a program of the bitness Guest says; 0 when the record is shorter than its header or a DEV_BROADCAST_HANDLE too
+ * short for its fields. A type that is not known goes as it is (Windows 10 delivers it unchanged between the
+ * bitnesses, measured). */
+ULONG DeviceChangeOtherSize(DWORD DeviceType, ULONG Size, BOOL Guest)
+{
+    ULONG Fixed = Guest ? sizeof(DEVHANDLE32) : FIELD_OFFSET(DEV_BROADCAST_HANDLE, dbch_data);
+    if (Size < sizeof(DEV_BROADCAST_HDR)) return 0;
+    if (DeviceType != DBT_DEVTYP_HANDLE) return Size;
+    if (Size < Fixed) return 0;
+    return Guest ? Size - sizeof(DEVHANDLE32) + FIELD_OFFSET(DEV_BROADCAST_HANDLE, dbch_data)
+                 : Size - FIELD_OFFSET(DEV_BROADCAST_HANDLE, dbch_data) + sizeof(DEVHANDLE32);
+}
+
+/* A WM_DEVICECHANGE record of DeviceType and Size bytes from one layout into the other (OtherSize bytes, from
+ * DeviceChangeOtherSize for that type and size: the record is not read for them again, its owner can change it
+ * meanwhile); the data behind a DEV_BROADCAST_HANDLE moves with it, dbch_size is the new size */
+VOID DeviceChangeConvert(PVOID To, const VOID *From, DWORD DeviceType, ULONG Size, ULONG OtherSize, BOOL FromGuest)
+{
+    if (DeviceType != DBT_DEVTYP_HANDLE)
+    {
+        RtlCopyMemory(To, From, Size);
+    }
+    else if (FromGuest)
+    {
+        const DEVHANDLE32 *g = From;
+        DEV_BROADCAST_HANDLE *n = To;
+        RtlZeroMemory(n, FIELD_OFFSET(DEV_BROADCAST_HANDLE, dbch_data));
+        n->dbch_devicetype = DeviceType; n->dbch_reserved = g->dbch_reserved;
+        n->dbch_handle = H32(g->dbch_handle); n->dbch_hdevnotify = (HDEVNOTIFY)H32(g->dbch_hdevnotify);
+        n->dbch_eventguid = g->dbch_eventguid; n->dbch_nameoffset = g->dbch_nameoffset;
+        RtlCopyMemory(n->dbch_data, g + 1, Size - sizeof(*g));
+    }
+    else
+    {
+        const DEV_BROADCAST_HANDLE *n = From;
+        DEVHANDLE32 *g = To;
+        g->dbch_devicetype = DeviceType; g->dbch_reserved = n->dbch_reserved;
+        g->dbch_handle = HandleToUlong(n->dbch_handle); g->dbch_hdevnotify = HandleToUlong(n->dbch_hdevnotify);
+        g->dbch_eventguid = n->dbch_eventguid; g->dbch_nameoffset = n->dbch_nameoffset;
+        RtlCopyMemory(g + 1, n->dbch_data, Size - FIELD_OFFSET(DEV_BROADCAST_HANDLE, dbch_data));
+    }
+    ((DEV_BROADCAST_HDR *)To)->dbch_size = OtherSize;
+}
+
 static ULONG_PTR MessageCall(ULONG *a)
 {
     LRESULT Result = 0;
@@ -352,18 +428,13 @@ static ULONG_PTR MessageCall(ULONG *a)
     BROADCASTPARM Broadcast;
     ULONG_PTR ResultInfo = a[4] ? (ULONG_PTR)&Result : 0;
     COPYDATASTRUCT *Copy = NULL;
-    /* WM_NOTIFY is an application-defined record beginning with NMHDR.
-     * The kernel does not inspect or capture it. On the same guest thread,
-     * keep that guest record intact through both hooks and the window proc.
-     * Cross-thread/broadcast delivery still needs its own lifetime contract. */
+    PVOID Device = NULL;
+    /* WM_NOTIFY is an application-defined record beginning with NMHDR. The kernel does not read or carry it: a
+     * window of this process (any thread, every send path) gets the guest pointer and reads the guest layout, as
+     * on i386; a window of another process is refused by win32k (ERROR_ACCESS_DENIED, as Windows 10 answers a
+     * 32-bit sender, measured). */
     if (a[1] == WM_NOTIFY)
     {
-        if (NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_THREAD_ID) !=
-            (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueThread)
-        {
-            RtlSetLastWin32Error(ERROR_CALL_NOT_IMPLEMENTED);
-            return FALSE;
-        }
         Param = (LPARAM)P(3);
     }
     else if (RecordForOtherProcess(a))
@@ -409,16 +480,12 @@ static ULONG_PTR MessageCall(ULONG *a)
             Param = (LPARAM)P(3);
         }
     }
-    else switch (a[1])
+    /* A NULL lParam has no guest layout to translate: the message travels as it is (the 32-bit user32 sends such a
+     * message to DefWindowProc and to the SCROLLBAR window procedure, e.g. WM_HELP or WM_MDICREATE with nothing
+     * attached). */
+    else if (a[3] && BlockedMessage(a[1]))
     {
-#include "messages-unsupported.inc"
-        /* A NULL lParam has no guest layout to translate: the message travels
-         * as it is (the 32-bit user32 sends such a message to DefWindowProc and
-         * to the SCROLLBAR window procedure, e.g. WM_HELP or WM_MDICREATE
-         * with nothing attached). */
-        if (!a[3]) break;
         RtlSetLastWin32Error(ERROR_CALL_NOT_IMPLEMENTED); return FALSE;
-    default: break;
     }
     if (a[4]) ProbeOutput(a[4], sizeof(ULONG));
     switch (a[5])
@@ -535,6 +602,69 @@ static ULONG_PTR MessageCall(ULONG *a)
         Param = (LPARAM)Copy;
         break;
     }
+    case WM_DEVICECHANGE:
+    {
+        /* With the 0x8000 bit in wParam lParam is a DEV_BROADCAST_* record, which win32k copies by its dbch_size (to
+         * this thread's window too): converted into the native layout (only DEV_BROADCAST_HANDLE differs). Windows
+         * 10 (measured): a record shorter than its header fails with ERROR_INVALID_PARAMETER; a DEV_BROADCAST_HANDLE
+         * too short for its fields is not delivered, the last error unchanged (a 64-bit sender; Windows ends a
+         * 32-bit sender's process there, which this layer does not do). */
+        const DEV_BROADCAST_HDR *From = P(3);
+        DEV_BROADCAST_HDR Header;
+        ULONG Size = 0;
+        BOOL Read = TRUE;
+        if (!(a[2] & 0x8000)) break;
+        _SEH2_TRY
+        {
+            Header = *From;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Read = FALSE;
+        }
+        _SEH2_END;
+        if (!Read)
+        {
+            RtlSetLastWin32Error(ERROR_NOACCESS);
+            return FALSE;
+        }
+        /* win32k does not copy more than 256 MB either */
+        if (Header.dbch_size < sizeof(DEV_BROADCAST_HDR) || Header.dbch_size > 0x10000000)
+        {
+            RtlSetLastWin32Error(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        Size = DeviceChangeOtherSize(Header.dbch_devicetype, Header.dbch_size, TRUE);
+        if (!Size) return FALSE;
+        Device = RtlAllocateHeap(RtlGetProcessHeap(), 0, Size);
+        if (!Device)
+        {
+            RtlSetLastWin32Error(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+        _SEH2_TRY
+        {
+            DeviceChangeConvert(Device, From, Header.dbch_devicetype, Header.dbch_size, Size, TRUE);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Read = FALSE;
+        }
+        _SEH2_END;
+        if (!Read)
+        {
+            RtlFreeHeap(RtlGetProcessHeap(), 0, Device);
+            RtlSetLastWin32Error(ERROR_NOACCESS);
+            return FALSE;
+        }
+        Param = (LPARAM)Device;
+        break;
+    }
+    case WM_POWERBROADCAST:
+        /* PBT_POWERSETTINGCHANGE: a POWERBROADCAST_SETTING (GUID, length, bytes), one layout for both, which win32k
+         * neither reads nor carries; another wParam has a value in lParam */
+        if (a[2] == PBT_POWERSETTINGCHANGE) Param = (LPARAM)P(3);
+        break;
     case WM_SETTEXT: case WM_GETTEXT: case WM_SETTINGCHANGE: case WM_GETMINMAXINFO: case WM_STYLECHANGING:
     case WM_STYLECHANGED: case WM_SIZING: case WM_MOVING:
     case EM_GETRECT: case EM_SETRECT: case EM_SETRECTNP: case EM_REPLACESEL: case EM_GETLINE:
@@ -559,6 +689,7 @@ static ULONG_PTR MessageCall(ULONG *a)
     }
     Ret = NtUserMessageCall(H(0), a[1], a[2], Param, ResultInfo, a[5], a[6]);
     if (Copy) RtlFreeHeap(RtlGetProcessHeap(), 0, Copy);
+    if (Device) RtlFreeHeap(RtlGetProcessHeap(), 0, Device);
     if (Record && a[1] == 0x0164 /* CB_GETCOMBOBOXINFO */)
     {
         /* the fields of the record, cbSize the guest record's size whether the receiver filled it or not (measured on
