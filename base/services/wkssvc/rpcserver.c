@@ -156,6 +156,42 @@ done:
 }
 
 
+/* NERR_Success if the caller's token has the Administrators group enabled, else ERROR_ACCESS_DENIED */
+static
+NET_API_STATUS
+NetpCheckClientIsAdmin(VOID)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    PSID AdministratorsSid = NULL;
+    BOOL IsMember = FALSE;
+    NET_API_STATUS ApiStatus;
+
+    if (!AllocateAndInitializeSid(&NtAuthority,
+                                  2,
+                                  SECURITY_BUILTIN_DOMAIN_RID,
+                                  DOMAIN_ALIAS_RID_ADMINS,
+                                  0, 0, 0, 0, 0, 0,
+                                  &AdministratorsSid))
+        return GetLastError();
+
+    ApiStatus = RpcImpersonateClient(NULL);
+    if (ApiStatus == NERR_Success)
+    {
+        if (!CheckTokenMembership(NULL, AdministratorsSid, &IsMember))
+            ApiStatus = GetLastError();
+
+        RpcRevertToSelf();
+    }
+
+    FreeSid(AdministratorsSid);
+
+    if (ApiStatus == NERR_Success && !IsMember)
+        ApiStatus = ERROR_ACCESS_DENIED;
+
+    return ApiStatus;
+}
+
+
 /* Function 0 */
 unsigned long
 __stdcall
@@ -1283,7 +1319,10 @@ NetrJoinDomain2(
     }
     else
     {
-        status = NetpJoinWorkgroup(DomainNameParam);
+        /* The workgroup is changed for administrators (and the system) only */
+        status = NetpCheckClientIsAdmin();
+        if (status == NERR_Success)
+            status = NetpJoinWorkgroup(DomainNameParam);
     }
 
     return status;

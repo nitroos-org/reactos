@@ -27,9 +27,10 @@ NetpSetPrimaryDomain(
     ZeroMemory(&ObjectAttributes, sizeof(LSA_OBJECT_ATTRIBUTES));
     ObjectAttributes.Length = sizeof(LSA_OBJECT_ATTRIBUTES);
 
+    /* POLICY_TRUST_ADMIN alone opens the policy without granting it; with another right it is checked and granted */
     Status = LsaOpenPolicy(NULL,
                            &ObjectAttributes,
-                           POLICY_TRUST_ADMIN,
+                           POLICY_TRUST_ADMIN | POLICY_VIEW_LOCAL_INFORMATION,
                            &PolicyHandle);
     if (!LSA_SUCCESS(Status))
         return LsaNtStatusToWinError(Status);
