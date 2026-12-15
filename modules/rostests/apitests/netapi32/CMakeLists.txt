@@ -15,6 +15,7 @@ list(APPEND SOURCE
     NetEnum.c
     NetGetAadJoinInformation.c
     NetJoinDomainWorkgroup.c
+    NetWkstaSetInfoNull.c
     NetLocalGroup.c
     NetLocalGroupServiceMember.c
     NetLocalGroupUnknownMember.c
