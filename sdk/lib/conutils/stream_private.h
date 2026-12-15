@@ -47,6 +47,13 @@ typedef struct _CON_STREAM
      */
     CON_STREAM_MODE Mode;
     UINT CodePage;  // Used to convert UTF-16 text to some ANSI code page.
+
+    /*
+     * TRUE if the last character written to a file or pipe was a carriage-return:
+     * a text written in pieces (the text of a line, then its newline) must get
+     * one CR LF at the end of a line, not CR CR LF.
+     */
+    BOOL LastWasCR;
 #endif /* defined(USE_CRT) */
 } CON_STREAM, *PCON_STREAM;
 

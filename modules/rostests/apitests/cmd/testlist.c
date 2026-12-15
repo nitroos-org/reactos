@@ -26,6 +26,8 @@ extern void func_setp(void);
 extern void func_start(void);
 extern void func_typefail(void);
 extern void func_lockedrange(void);
+extern void func_moreeol(void);
+extern void func_copyeof(void);
 extern void func_typeperf(void);
 
 const struct test winetest_testlist[] =
@@ -55,6 +57,8 @@ const struct test winetest_testlist[] =
     { "start", func_start },
     { "typefail", func_typefail },
     { "lockedrange", func_lockedrange },
+    { "moreeol", func_moreeol },
+    { "copyeof", func_copyeof },
     { "typeperf", func_typeperf },
     { 0, 0 }
 };
