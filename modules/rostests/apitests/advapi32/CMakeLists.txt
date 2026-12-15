@@ -4,6 +4,10 @@ include_directories(
     ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl
     ${CMAKE_CURRENT_BINARY_DIR})
 add_rpc_files(client ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/svcctl.idl)
+# The client side of the event log interface, for the raw calls of EventLogCountedNames
+add_rpc_files(client
+    ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/eventlogrpc.idl
+    ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/eventlogrpc.acf)
 
 list(APPEND SOURCE
     AccessCheckAuditAlarm.c
@@ -63,6 +67,7 @@ list(APPEND SOURCE
     eventlog.c
     eventlog_full.c
     EventLogSecurityAccess.c
+    EventLogCountedNames.c
     AnonymousLocalServers.c
     AnonymousTokenRows.c
     EventRegister.c
@@ -236,7 +241,9 @@ list(APPEND SOURCE
 list(APPEND PCH_SKIP_SOURCE
     NotifyServiceScmRpc.c
     ScmContextHandleKindsRpc.c
+    EventLogNamesRpc.c
     ${CMAKE_CURRENT_BINARY_DIR}/svcctl_c.c
+    ${CMAKE_CURRENT_BINARY_DIR}/eventlogrpc_c.c
     Saferi.c
     testlist.c)
 
