@@ -3029,7 +3029,9 @@ ScmCreateNewServiceRecord(LPCWSTR lpServiceName,
  * returned by it, back to the service record. The handle is a 32-bit cookie
  * rather than the record address, so that a WoW64 (32-bit) service process,
  * which keeps it in a 32-bit SERVICE_STATUS_HANDLE, cannot truncate it.
- * Returns NULL if no service has that handle.
+ * Returns NULL if no service has that handle. The service returned has a reference taken under the lock,
+ * so it stays valid after the lock is dropped; the caller gives it back with ScmDereferenceService
+ * (database lock held exclusively).
  */
 PSERVICE
 ScmGetServiceByStatusHandle(_In_ ULONG64 hServiceStatus)
@@ -3049,6 +3051,7 @@ ScmGetServiceByStatusHandle(_In_ ULONG64 hServiceStatus)
         if (CurrentService->dwStatusHandle == (DWORD)hServiceStatus)
         {
             Found = CurrentService;
+            ScmReferenceService(Found);
             break;
         }
     }
