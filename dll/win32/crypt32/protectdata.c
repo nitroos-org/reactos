@@ -846,9 +846,11 @@ static ROSDPAPI_CALL rosdpapi_callpackage;
 static ROSDPAPI_FREE rosdpapi_freebuffer;
 
 /* The untrusted connection of this process to the LSA (made once; a failure is tried again at the next call) */
-static NTSTATUS rosdpapi_connect(HANDLE *lsa, ULONG *package)
+/* Loads secur32 and connects (with rosdpapi_cs held by the caller); the outcome in *param */
+static DWORD WINAPI rosdpapi_open(void *param)
 {
     static char package_name[] = "MICROSOFT_AUTHENTICATION_PACKAGE_V1_0";
+    NTSTATUS *result = param;
     ROSDPAPI_LSA_STRING name;
     ROSDPAPI_CONNECT connect;
     ROSDPAPI_LOOKUP lookup;
@@ -856,8 +858,6 @@ static NTSTATUS rosdpapi_connect(HANDLE *lsa, ULONG *package)
     HANDLE handle = NULL;
     NTSTATUS status = STATUS_SUCCESS;
 
-    EnterCriticalSection(&rosdpapi_cs);
-    if (!rosdpapi_lsa)
     {
         secur32 = LoadLibraryW(L"secur32.dll");
         connect = secur32 ? (ROSDPAPI_CONNECT)GetProcAddress(secur32, "LsaConnectUntrusted") : NULL;
@@ -887,6 +887,42 @@ static NTSTATUS rosdpapi_connect(HANDLE *lsa, ULONG *package)
         if (!rosdpapi_lsa && secur32)
             FreeLibrary(secur32);
     }
+    *result = status;
+    return 0;
+}
+
+static NTSTATUS rosdpapi_connect(HANDLE *lsa, ULONG *package)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+    HANDLE token, thread;
+    BOOL impersonating;
+
+    EnterCriticalSection(&rosdpapi_cs);
+    if (!rosdpapi_lsa)
+    {
+        /* The connection belongs to the process (every request is judged by the token of the thread that makes it):
+           a thread that impersonates (the anonymous logon, a lowbox token) may not be able to load secur32 or open
+           the event the client waits for, so it has another thread of the process make the connection */
+        impersonating = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token);
+        if (impersonating)
+            CloseHandle(token);
+        else
+            impersonating = (GetLastError() != ERROR_NO_TOKEN);
+        if (impersonating)
+        {
+            status = STATUS_NOT_SUPPORTED;
+            thread = CreateThread(NULL, 0, rosdpapi_open, &status, 0, NULL);
+            if (thread)
+            {
+                WaitForSingleObject(thread, INFINITE);
+                CloseHandle(thread);
+            }
+        }
+        else
+        {
+            rosdpapi_open(&status);
+        }
+    }
     *lsa = rosdpapi_lsa;
     *package = rosdpapi_package;
     LeaveCriticalSection(&rosdpapi_cs);
@@ -910,6 +946,10 @@ static DWORD rosdpapi_error(NTSTATUS status)
         return ERROR_BAD_IMPERSONATION_LEVEL;
     case STATUS_CANT_OPEN_ANONYMOUS:
         return ERROR_CANT_OPEN_ANONYMOUS;
+    case STATUS_ACCESS_DENIED:              /* the LSA serves no data protection to this caller (the anonymous logon) */
+    case STATUS_PRIVILEGE_NOT_HELD:         /* the caller cannot connect to the LSA (a process in an AppContainer) */
+    case STATUS_PORT_CONNECTION_REFUSED:
+        return ERROR_ACCESS_DENIED;
     }
     advapi32 = GetModuleHandleW(L"advapi32.dll");
     towin = advapi32 ? (ROSDPAPI_TOWIN)GetProcAddress(advapi32, "LsaNtStatusToWinError") : NULL;
