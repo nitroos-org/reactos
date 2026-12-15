@@ -2639,11 +2639,14 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         }
 
         /*
-        * Release all our locks and read in the page from disk
-        */
+         * Release all our locks and read in the page from disk. The wait entry is in the segment only, so
+         * unmapping the view does not wait for it: the area and its regions stay until this thread has
+         * relocked (LockDropUsers: unmapping waits for it).
+         */
         MmSetPageEntrySectionSegment(Segment, &Offset, MAKE_SWAP_SSE(MM_WAIT_ENTRY));
         MmUnlockSectionSegment(Segment);
 
+        MemoryArea->LockDropUsers++;
         MmUnlockAddressSpace(AddressSpace);
 
         Status = MmReadFromSwapPage(SwapEntry, Page);
@@ -2657,10 +2660,8 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
          */
         MmLockAddressSpace(AddressSpace);
         MmLockSectionSegment(Segment);
-
-        /* The region may have changed while the lock was dropped */
-        Region = MiFindViewRegion(MemoryArea, Address);
-        Attributes = MiViewFaultAttributes(Segment, Region);
+        ASSERT(MemoryArea->LockDropUsers != 0);
+        MemoryArea->LockDropUsers--;
 
         /*
          * Check the entry. No one should change the status of a page
@@ -2672,6 +2673,24 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
             DPRINT1("Someone changed ppte entry while we slept (%x vs %x)\n", Entry, Entry1);
             KeBugCheck(MEMORY_MANAGEMENT);
         }
+
+        if (MemoryArea->DeleteInProgress)
+        {
+            /*
+             * The view is being unmapped: map nothing. The segment entry gets its swap entry back (the page
+             * stays in the paging file), which also wakes the threads waiting for it, and the unmap goes on.
+             */
+            MmSetPageEntrySectionSegment(Segment, &Offset, MAKE_SWAP_SSE(SwapEntry));
+            MmUnlockSectionSegment(Segment);
+            MmReleasePageMemoryConsumer(MC_USER, Page);
+            if (MemoryArea->LockDropUsers == 0)
+                MiWakePageWaiters(MemoryArea, 0);
+            return STATUS_MM_RESTART_OPERATION;
+        }
+
+        /* The region may have changed while the lock was dropped */
+        Region = MiFindViewRegion(MemoryArea, Address);
+        Attributes = MiViewFaultAttributes(Segment, Region);
 
         /*
          * Save the swap entry.
@@ -2790,7 +2809,13 @@ MiAccessFaultSectionView(PMMSUPPORT AddressSpace,
             return Status;
         }
 
-        /* The address space lock may have been dropped: look again and check the access again */
+        /*
+         * The address space lock may have been dropped (the area stayed: a paging read that drops it keeps a wait
+         * entry or LockDropUsers that unmapping waits for). The view may be on its way out: take the fault again,
+         * which fails it then. Otherwise look again and check the access again.
+         */
+        if (MemoryArea->DeleteInProgress)
+            return STATUS_MM_RESTART_OPERATION;
         Region = MiFindViewRegion(MemoryArea, Address);
         if (!(Region->Protect & PAGE_IS_WRITABLE))
             return STATUS_ACCESS_VIOLATION;
