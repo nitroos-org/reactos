@@ -216,6 +216,7 @@ list(APPEND SOURCE
     ServiceProcess.c
     ServiceInheritOnlyGeneric.c
     ServiceSharedToken.c
+    ServiceProcessIdentity.c
     ServiceTokenSd.c
     SystemVolumeRootControl.c
     TokenAdminQuery.c
