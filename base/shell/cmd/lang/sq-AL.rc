@@ -270,12 +270,11 @@ Nëse anjëra nga /H ose /J nuk speficikohet, një lidhje simboli do të krijohe
     STRING_MOVE_HELP1 "Mbishkruaj %s (Po/Jo/Të Gjith)? "
     STRING_MOVE_HELP2 "Lëviz dokumentet dhe emero ato dhe skedat.\n\n\
 Për të lëvizur një ose më shumë dokumenta:\n\
-MOVE [/N][/Y|/-Y][drive:][rrugë]emri1[,...] destinacioni\n\n\
+MOVE [/Y|/-Y][drive:][rrugë]emri1[,...] destinacioni\n\n\
 Të emerosh skedat:\n\
-MOVE [/N][/Y|/-Y][drive:][rrugë]dirname1 dirname2\n\n\
+MOVE [/Y|/-Y][drive:][rrugë]dirname1 dirname2\n\n\
   [drive:][rrugë]emri1  Përcakton vendndodhjen dhe emrin e skedës\n\
-                           ose dokumentave që ju dëshironi për të lëvizur.\n\
-  /N                    Asgjë. Bëni gjithçka perveq zhvendosjen e dokumenta ose direktorives.\n\n\
+                           ose dokumentave që ju dëshironi për të lëvizur.\n\n\
 kufizimet aktuale:\n\
   - Ju nuk mund të lëvizë një dokument apo directori nga një drive në një tjetër.\n"
     STRING_MSGBOX_HELP "shfaq një kuti mesazhi dhe përgjigjen e userit\n\n\

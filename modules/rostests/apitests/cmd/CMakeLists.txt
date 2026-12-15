@@ -25,6 +25,10 @@ list(APPEND SOURCE
     utf16.c
     missing.c
     movemsg.c
+    copyjoin.c
+    blanks.c
+    copyself.c
+    dirgroups.c
     typeperf.c
     testlist.c)
 

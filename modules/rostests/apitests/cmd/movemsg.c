@@ -268,6 +268,16 @@ START_TEST(movemsg)
     ok(dwExit == 1, "nested cmd /c: exit code %lu, wanted 1\n", dwExit);
     ok(cbErr == strlen(FILEN) && memcmp(pErr, FILEN, cbErr) == 0, "nested cmd /c: error stream has %lu bytes\n", cbErr);
 
+    /* The usage text has no /N: since the switch is a syntax error, it is not in the text either */
+    Prepare(szComSpec, szBase, szWork);
+    StringCchPrintfW(szCmd, _countof(szCmd), L"move /? > ..\\so.bin 2> ..\\se.bin");
+    dwExit = RunCmd(szComSpec, szWork, szCmd);
+    StringCchPrintfW(szFile, _countof(szFile), L"%s\\so.bin", szBase);
+    cbOut = ReadAll(szFile, pOut, 4096);
+    ok(dwExit == 0, "move /?: exit code %lu\n", dwExit);
+    ok(cbOut != (DWORD)-1 && cbOut && strstr(pOut, "/Y") != NULL && strstr(pOut, "/N") == NULL,
+       "move /?: the text has %lu bytes and %s /N\n", cbOut, (cbOut != (DWORD)-1 && strstr(pOut, "/N")) ? "mentions" : "does not mention");
+
     /* Clean up what the test made */
     StringCchPrintfW(szCmd, _countof(szCmd), L"attrib -r \"%s\\ro.txt\" 2>nul & rd /s /q \"%s\" 2>nul", szWork, szBase);
     RunCmd(szComSpec, NULL, szCmd);
