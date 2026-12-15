@@ -3658,6 +3658,10 @@ GenerateDeviceID(
     if (wcschr(pszDeviceID, L'\\') != NULL)
         return CR_INVALID_DEVICE_ID;
 
+    /* The generated ID, with "Root\", "\" and four digits, must fit in MAX_DEVICE_ID_LEN characters */
+    if (wcslen(pszDeviceID) >= MAX_DEVICE_ID_LEN - 10)
+        return CR_INVALID_DEVICE_ID;
+
     /* Generated ID is: Root\<Device ID>\<Instance number> */
     dwInstanceNumber = 0;
     while (dwError == ERROR_SUCCESS)
@@ -3677,8 +3681,8 @@ GenerateDeviceID(
         }
     }
 
-    /* pszDeviceID is an out parameter too for generated IDs */
-    if (wcslen(szGeneratedInstance) > ulLength)
+    /* pszDeviceID is an out parameter too for generated IDs (ulLength characters with the terminator) */
+    if (wcslen(szGeneratedInstance) >= ulLength)
     {
         ret = CR_BUFFER_SMALL;
     }
@@ -3731,6 +3735,10 @@ PNP_CreateDevInst(
         if (ret != CR_SUCCESS)
             return ret;
     }
+
+    /* The device ID is split into buffers of MAX_DEVICE_ID_LEN characters */
+    if (wcslen(pszDeviceID) >= MAX_DEVICE_ID_LEN)
+        return CR_INVALID_DEVICE_ID;
 
     /* Try to open the device instance key */
     RegOpenKeyEx(hEnumKey, pszDeviceID, 0, KEY_READ | KEY_WRITE, &hKey);
