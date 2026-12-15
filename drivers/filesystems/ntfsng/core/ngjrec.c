@@ -262,15 +262,26 @@ int ngj_probe(void *osdev, u64 size, unsigned int devsec, struct ngj_vol *jv)
 		err = -EINVAL;
 		jv->lf_pages = lfsize / KJ_PAGE;
 		jv->lf_size = lfsize;
-		/* Runs in pages: a page must not straddle two runs (clusters below 4 KiB need contiguous runs). */
+		/*
+		 * Runs in whole pages: a page must not straddle two runs (clusters below 4 KiB need contiguous runs).  With clusters
+		 * below 4 KiB a run can end inside a page (format of 2026.12-1 and earlier sized $LogFile in clusters): the whole
+		 * pages before that point are the journal's, the rest of $LogFile is not used.  The boot loader takes the same prefix
+		 * (boot/freeldr/freeldr/lib/fs/ntfs.c).
+		 */
 		for (int i = 0; i < n && jv->next < NGJ_MAXRUNS; i++) {
 			u64 vb = (u64)lr[i].vcn * jv->cluster, len = (u64)lr[i].len * jv->cluster;
-			if (lr[i].lcn < 0 || vb % KJ_PAGE || len % KJ_PAGE)
+			if (lr[i].lcn < 0)
 				goto out;
-			jv->ext[jv->next].page = vb / KJ_PAGE;
-			jv->ext[jv->next].npages = len / KJ_PAGE;
-			jv->ext[jv->next].dev = (u64)lr[i].lcn * jv->cluster;
-			jv->next++;
+			if (vb % KJ_PAGE)
+				break;
+			if (len >= KJ_PAGE) {
+				jv->ext[jv->next].page = vb / KJ_PAGE;
+				jv->ext[jv->next].npages = len / KJ_PAGE;
+				jv->ext[jv->next].dev = (u64)lr[i].lcn * jv->cluster;
+				jv->next++;
+			}
+			if (len % KJ_PAGE)
+				break;
 		}
 		/* Only pages that are mapped from page 0 on, and at most 256 MiB of them. */
 		{

@@ -556,6 +556,12 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 		if (want_rw)
 			printk(KERN_WARNING "journal: $LogFile not usable for the journal; metadata goes in place\n");
 		/*
+		 * Not only a debugger line: a system event log entry, once per mount (the write pass), so that a volume without the
+		 * power-loss protection is visible in a Release system.  (Not KERN_ERR: that would record a damage report.)
+		 */
+		if (want_rw && pass == NGC_PASS_WRITE)
+			ngos_volume_no_journal(osdev, v->jv ? v->jv->lf_size : 0);
+		/*
 		 * Metadata goes in place on such a volume, so a power cut can leave $MFT records 1-3 and their $MFTMirr copies unequal
 		 * (each is two writes), and the core's $MFTMirr check would keep the volume read-only for good.  The check pass shows
 		 * the primary in the mirror's place, the write pass (reached only when the check ran and passed) writes it.  Record 0

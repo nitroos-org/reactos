@@ -1647,6 +1647,7 @@ extern PDRIVER_OBJECT IopRootDriverObject;
 #define NITRO_WARN_OB_CALLBACKS_NO_INTEGRITY     ((NTSTATUS)0x80047001L)
 #define NITRO_ERR_VOLUME_WRITE_BLOCKED           ((NTSTATUS)0xC0047002L) /* logged by ntfsng */
 #define NITRO_WARN_STUB_CALLED                   ((NTSTATUS)0x80047003L) /* ex/stubhit.c */
+#define NITRO_ERR_VOLUME_NO_JOURNAL              ((NTSTATUS)0xC0047004L) /* logged by ntfsng */
 
 /* System event log entry of source NitroKernel (error.c) */
 VOID

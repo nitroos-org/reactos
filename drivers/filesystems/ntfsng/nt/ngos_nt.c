@@ -100,6 +100,26 @@ void ngos_volume_failed(void *dev, int err)
     IoWriteErrorLogEntry(Packet);
 }
 
+/* Message 0x7004 of the same table: a volume mounted for writing whose $LogFile cannot hold the journal (ngc_mount_pass). */
+#define NG_ERR_VOLUME_NO_JOURNAL ((NTSTATUS)0xC0047004L)
+
+void ngos_volume_no_journal(void *dev, unsigned long long lf_size)
+{
+    PIO_ERROR_LOG_PACKET Packet;
+    PDEVICE_OBJECT Source = NgGlobal.ControlDevice;
+
+    UNREFERENCED_PARAMETER(dev);
+    if (!Source)
+        return;
+    Packet = IoAllocateErrorLogEntry(Source, sizeof(IO_ERROR_LOG_PACKET));
+    if (!Packet)
+        return;
+    RtlZeroMemory(Packet, sizeof(*Packet));
+    Packet->ErrorCode = NG_ERR_VOLUME_NO_JOURNAL;
+    Packet->UniqueErrorValue = lf_size > MAXULONG ? MAXULONG : (ULONG)lf_size;
+    IoWriteErrorLogEntry(Packet);
+}
+
 void ngos_bugcheck(const char *what, const char *file, int line)
 {
     DbgPrint("ntfsng: fatal: %s (%s:%d)\n", what, file, line);
