@@ -62,6 +62,7 @@ extern void func_ConsoleCP(void);
 extern void func_CopyFile2(void);
 extern void func_CopyFile2Identity(void);
 extern void func_CopyFileStreams(void);
+extern void func_CopyOverExisting(void);
 extern void func_ConsoleBufferSwitch(void);
 extern void func_ConsoleCaret(void);
 extern void func_ConsoleWinEvents(void);
@@ -440,6 +441,7 @@ const struct test winetest_testlist[] =
     { "CopyFile2",                   func_CopyFile2 },
     { "CopyFile2Identity",           func_CopyFile2Identity },
     { "CopyFileStreams",             func_CopyFileStreams },
+    { "CopyOverExisting",            func_CopyOverExisting },
     { "ConsoleBufferSwitch",         func_ConsoleBufferSwitch },
     { "ConsoleCaret",                func_ConsoleCaret },
     { "ConsoleWinEvents",            func_ConsoleWinEvents },
