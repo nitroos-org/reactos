@@ -1391,10 +1391,10 @@ finished:
         }
         TRACE_DATA_BLOB(pDataOut);
 #ifdef __REACTOS__
-        /* A blob of the old format is protected by nothing a user does not know: tell a caller who asks that it
-           should protect the data again (CryptProtectData makes a blob of the LSA) */
-        if (dwFlags & CRYPTPROTECT_VERIFY_PROTECTION)
-            SetLastError(CRYPT_I_NEW_PROTECTION_REQUIRED);
+        /* A blob of the format before the keys of the LSA is never current: the caller should protect the data
+           again (CryptProtectData makes a blob of the LSA). Documented for CRYPTPROTECT_VERIFY_PROTECTION; set for
+           every caller, so none takes such a blob for a current one */
+        SetLastError(CRYPT_I_NEW_PROTECTION_REQUIRED);
 #endif
     }
 
