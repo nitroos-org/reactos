@@ -311,6 +311,9 @@ extern void func_SectionSharedImagePages(void);
 extern void func_SectionSparseChild(void);
 extern void func_SectionSparseCommitLimit(void);
 extern void func_SectionSparseStore(void);
+extern void func_SectionViewConcurrentFile(void);
+extern void func_SectionViewConcurrentCopy(void);
+extern void func_SectionViewConcurrentGuard(void);
 extern void func_SectionViewGuardTouch(void);
 extern void func_SectionViewProtect(void);
 extern void func_SectionViewProtectModifiers(void);
@@ -656,6 +659,9 @@ const struct test winetest_testlist[] =
     { "SectionSparseChild",             func_SectionSparseChild },
     { "SectionSparseCommitLimit",       func_SectionSparseCommitLimit },
     { "SectionSparseStore",             func_SectionSparseStore },
+    { "SectionViewConcurrentFile",      func_SectionViewConcurrentFile },
+    { "SectionViewConcurrentCopy",      func_SectionViewConcurrentCopy },
+    { "SectionViewConcurrentGuard",     func_SectionViewConcurrentGuard },
     { "SectionViewGuardTouch",          func_SectionViewGuardTouch },
     { "SectionViewProtect",             func_SectionViewProtect },
     { "SectionViewProtectModifiers",    func_SectionViewProtectModifiers },
