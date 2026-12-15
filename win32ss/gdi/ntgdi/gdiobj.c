@@ -112,7 +112,8 @@ ASSERT_LOCK_ORDER(
            (objt) == GDIObjType_PAL_TYPE || \
            (objt) == GDIObjType_LFONT_TYPE || \
            (objt) == GDIObjType_PATH_TYPE || \
-           (objt) == GDIObjType_BRUSH_TYPE)
+           (objt) == GDIObjType_BRUSH_TYPE || \
+           (objt) == GDIObjType_ICMLCS_TYPE)
 #define ASSERT_EXCLUSIVE_OBJECT_TYPE(objt) \
     ASSERT((objt) == GDIObjType_DC_TYPE || \
            (objt) == GDIObjType_RGN_TYPE || \
@@ -1530,7 +1531,8 @@ GreGetObject(
     if (objt != GDIObjType_BRUSH_TYPE &&
         objt != GDIObjType_SURF_TYPE &&
         objt != GDIObjType_LFONT_TYPE &&
-        objt != GDIObjType_PAL_TYPE)
+        objt != GDIObjType_PAL_TYPE &&
+        objt != GDIObjType_ICMLCS_TYPE)
     {
         DPRINT1("GreGetObject: Invalid object type\n");
         return 0;
@@ -1566,6 +1568,10 @@ GreGetObject(
             iResult = PALETTE_GetObject(pvObj, cbCount, pvBuffer);
             break;
 
+        case GDILoObjType_LO_ICMLCS_TYPE:
+            iResult = COLORSPACE_GetObject(pvObj, cbCount, pvBuffer);
+            break;
+
         default:
             DPRINT1("GDI object type of 0x%p not implemented\n", hobj);
             break;
@@ -1593,6 +1599,7 @@ NtGdiExtGetObjectW(
         LOGFONTW logfontw;
         EXTLOGFONTW extlogfontw;
         ENUMLOGFONTEXDVW enumlogfontexdvw;
+        LOGCOLORSPACEW logcolorspacew;
     } object;
 
     /* Normalize to the largest supported object size */

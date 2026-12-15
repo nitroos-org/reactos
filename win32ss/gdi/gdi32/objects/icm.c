@@ -87,7 +87,8 @@ GetColorSpace(HDC hDC)
 
     if (!GdiGetHandleUserData(hDC, GDI_OBJECT_TYPE_DC, (PVOID)&pDc_Attr) || !pDc_Attr)
     {
-        SetLastError(ERROR_INVALID_HANDLE);
+        /* A handle that is no DC: NULL with ERROR_INVALID_PARAMETER (Windows 10) */
+        SetLastError(ERROR_INVALID_PARAMETER);
         return NULL;
     }
     return pDc_Attr->hColorSpace;
@@ -109,6 +110,7 @@ SetColorSpace(
     if (GDI_HANDLE_GET_TYPE(hDC) == GDILoObjType_LO_DC_TYPE)
     {
         if (NtGdiSetColorSpace(hDC, hCS)) return rhCS;
+        return NULL;
     }
 #if 0
     if (GDI_HANDLE_GET_TYPE(hDC) != GDILoObjType_LO_METADC16_TYPE)
@@ -125,6 +127,7 @@ SetColorSpace(
         }
     }
 #endif
+    SetLastError(ERROR_INVALID_HANDLE);
     return NULL;
 }
 
