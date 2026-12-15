@@ -2106,8 +2106,19 @@ do { \
     {
         if (!SubstituteForVars(Redir->Filename, TempBuf))
             return NULL;
-        PRINTF(_T(" %c%s%s"), _T('0') + Redir->Number,
-               RedirString[Redir->Mode], TempBuf);
+        /* Windows 10 puts a blank before a redirection only when the text has none at its end: "echo a >f" and
+         * "echo a>f" differ by one blank, but "echo a >f" is not given two. (The blank that goes before ")" or
+         * before an operator is decided by the last character, which is the one of the name of the file.) */
+        if (Out[-1] == _T(' '))
+        {
+            PRINTF(_T("%c%s%s"), _T('0') + Redir->Number,
+                   RedirString[Redir->Mode], TempBuf);
+        }
+        else
+        {
+            PRINTF(_T(" %c%s%s"), _T('0') + Redir->Number,
+                   RedirString[Redir->Mode], TempBuf);
+        }
     }
     return Out;
 
