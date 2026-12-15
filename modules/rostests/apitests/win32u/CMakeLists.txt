@@ -64,6 +64,7 @@ list(APPEND SOURCE
 #    ntuser/NtUserCallOneParam.c
     ntuser/NtUserClipboardHandles.c
     ntuser/NtUserLowsBatch.c
+    ntuser/NtUserDefSetText.c
     ntuser/NtUserConvertMemHandle.c
     ntuser/NtUserCountClipboardFormats.c
     ntuser/NtUserCreateAcceleratorTable.c

@@ -63,6 +63,7 @@ extern void func_NtUserBuildHwndList(void);
 //extern void func_NtUserCallOneParam(void);
 extern void func_NtUserClipboardHandles(void);
 extern void func_NtUserLowsBatch(void);
+extern void func_NtUserDefSetText(void);
 extern void func_NtUserConvertMemHandle(void);
 extern void func_NtUserCountClipboardFormats(void);
 extern void func_NtUserCreateAcceleratorTable(void);
@@ -172,6 +173,7 @@ const struct test winetest_testlist[] =
     //{ "NtUserCallOneParam", func_NtUserCallOneParam },
     { "NtUserClipboardHandles", func_NtUserClipboardHandles },
     { "NtUserLowsBatch", func_NtUserLowsBatch },
+    { "NtUserDefSetText", func_NtUserDefSetText },
     { "NtUserConvertMemHandle", func_NtUserConvertMemHandle },
     { "NtUserCountClipboardFormats", func_NtUserCountClipboardFormats },
     { "NtUserCreateAcceleratorTable", func_NtUserCreateAcceleratorTable },
