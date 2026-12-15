@@ -220,17 +220,45 @@ SearchForExecutable (LPCTSTR pFileName, LPTSTR pFullName)
 
     TRACE ("SearchForExecutable(): Loaded PATH: %s\n", debugstr_aw(pszPath));
 
-    /* search in PATH */
-    pCh = _tcstok(pszPath, _T(";"));
-    while (pCh)
+    /* search in PATH: a ';' inside quotes is part of the directory, and the quotes are not (measured on Windows 10:
+     * "fol;der", "folder and folder" all find the directory folder or fol;der; "" ends the search) */
+    pCh = pszPath;
+    while (*pCh)
     {
-        if (SearchForExecutableSingle(pFileName, pFullName, pszPathExt, pCh))
+        TCHAR szDir[MAX_PATH];
+        SIZE_T cchDir = 0;
+        BOOL bQuoted = FALSE, bHadQuotes = FALSE;
+
+        while (*pCh && (bQuoted || *pCh != _T(';')))
+        {
+            if (*pCh == _T('"'))
+            {
+                bQuoted = !bQuoted;
+                bHadQuotes = TRUE;
+            }
+            else if (cchDir < ARRAYSIZE(szDir) - 1)
+            {
+                szDir[cchDir++] = *pCh;
+            }
+            pCh++;
+        }
+        szDir[cchDir] = _T('\0');
+        if (*pCh == _T(';'))
+            pCh++;
+
+        if (!cchDir)
+        {
+            if (bHadQuotes)
+                break;
+            continue;
+        }
+
+        if (SearchForExecutableSingle(pFileName, pFullName, pszPathExt, szDir))
         {
             cmd_free(pszPath);
             cmd_free(pszPathExt);
             return TRUE;
         }
-        pCh = _tcstok(NULL, _T(";"));
     }
 
     cmd_free(pszPath);

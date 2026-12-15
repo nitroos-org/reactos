@@ -30,6 +30,7 @@ list(APPEND SOURCE
     dirgroups.c
     dirwide.c
     copyprompt.c
+    pathquote.c
     typeperf.c
     testlist.c)
 
