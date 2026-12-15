@@ -306,6 +306,8 @@ DWORD ScmStartDriver(PSERVICE lpService);
 DWORD ScmControlDriver(PSERVICE lpService,
                        DWORD dwControl,
                        LPSERVICE_STATUS lpServiceStatus);
+VOID ScmRefreshLoadedDriver(PSERVICE lpService);
+VOID ScmRefreshLoadedDrivers(DWORD dwServiceType);
 
 
 /* groupdb.c */
