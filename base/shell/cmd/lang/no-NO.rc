@@ -265,12 +265,11 @@ If neither /H or /J is specified, a symbolic link is created."
     STRING_MOVE_HELP1 "Overskrive %s (Ja/Nei/Alle)? "
     STRING_MOVE_HELP2 "Flytt filer, og gi nytt navn på filer og mapper.\n\n\
 For å flytte en eller flere filer:\n\
-MOVE [/N][/Y|/-Y][stasjon:][mappe]filnavn1[,...] destinasjon\n\n\
+MOVE [/Y|/-Y][stasjon:][mappe]filnavn1[,...] destinasjon\n\n\
 For å endre navn på en mappe:\n\
-MOVE [/N][/Y|/-Y][stasjon:][mappe]mappenavn1 mappenavn2\n\n\
+MOVE [/Y|/-Y][stasjon:][mappe]mappenavn1 mappenavn2\n\n\
   [stasjon:][mappe]filnavn1  Spesifisere plassering og navn av fil\n\
-                           eller filer du ønsker å flytte.\n\
-  /N                    Ingenting. Gjør alt unntatt å flytte filer eller mapper.\n\n\
+                           eller filer du ønsker å flytte.\n\n\
 gjeldende begrensninger:\n\
   - Du kan ikke flytte en fil eller mapper fra en stasjon til en annen.\n"
     STRING_MSGBOX_HELP "vis en meldingsboks og returner brukers svar\n\n\
