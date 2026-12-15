@@ -4,8 +4,10 @@
  * PURPOSE:     IoPnpRemove test driver: a PnP driver deletes its last device in IRP_MN_REMOVE_DEVICE
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
- * The driver reports two root devices (IoReportDetectedDevice) from a work item, after its DriverEntry
- * has returned without a device (so it is a PnP driver), and attaches its own devices on top of them:
+ * The driver reports two root devices (IoReportDetectedDevice) from a work item, usually after its
+ * DriverEntry has returned without a device (so it is a PnP driver); when the user-mode part asks for it,
+ * DriverEntry waits until the work item is done, as happens by chance on another processor, and it is
+ * still a PnP driver. It attaches its own devices on top of the root devices:
  * two devices on the first one (the driver is in that stack twice), one on the second. The user-mode
  * part disables the two devices one after the other. While the driver handles IRP_MN_REMOVE_DEVICE it
  * detaches and deletes its device and then goes on running in its dispatch routine, as drivers do: its
@@ -33,6 +35,7 @@ static PDRIVER_OBJECT TestDriver;
 static UNICODE_STRING ServiceKey;
 static WCHAR ServiceKeyBuffer[256];
 static WORK_QUEUE_ITEM ReportItem;
+static KEVENT ReportedEvent;
 static volatile LONG InRemove;
 static volatile LONG RemovedStacks;
 static volatile LONG UnloadRan;
@@ -137,11 +140,38 @@ ReportWorker(
         if (!ReportStack(Stack))
         {
             WriteServiceValue(L"Reported", 2);
+            KeSetEvent(&ReportedEvent, IO_NO_INCREMENT, FALSE);
             return;
         }
     }
 
     WriteServiceValue(L"Reported", 1);
+    KeSetEvent(&ReportedEvent, IO_NO_INCREMENT, FALSE);
+}
+
+/* The user-mode part asks for the devices to be reported and attached before DriverEntry returns
+ * (HKLM\SOFTWARE\ReactOS-Kmtest\IoPnpRemove, ReportBeforeReturn = 1) */
+static
+BOOLEAN
+ReportBeforeReturn(VOID)
+{
+    UNICODE_STRING KeyName = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SOFTWARE\\ReactOS-Kmtest\\IoPnpRemove");
+    UNICODE_STRING ValueName = RTL_CONSTANT_STRING(L"ReportBeforeReturn");
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UCHAR Buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)Buffer;
+    ULONG Length;
+    HANDLE Key;
+    NTSTATUS Status;
+
+    InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = ZwOpenKey(&Key, KEY_QUERY_VALUE, &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+    Status = ZwQueryValueKey(Key, &ValueName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length);
+    ZwClose(Key);
+    return NT_SUCCESS(Status) && Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG) &&
+           *(PULONG)Info->Data == 1;
 }
 
 static
@@ -257,6 +287,7 @@ TestEntry(
     _Inout_ INT *Flags)
 {
     ULONG i;
+    NTSTATUS Status;
 
     PAGED_CODE();
 
@@ -278,8 +309,20 @@ TestEntry(
     DriverObject->MajorFunction[IRP_MJ_POWER] = TestPower;
     DriverObject->DriverExtension->AddDevice = TestAddDevice;
 
+    KeInitializeEvent(&ReportedEvent, NotificationEvent, FALSE);
     ExInitializeWorkItem(&ReportItem, ReportWorker, NULL);
     ExQueueWorkItem(&ReportItem, DelayedWorkQueue);
+
+    /* The work item has created the driver's devices before DriverEntry returns (as it can on another
+     * processor): the driver is still a PnP driver, since DriverEntry created no device itself */
+    if (ReportBeforeReturn())
+    {
+        LARGE_INTEGER Timeout;
+
+        Timeout.QuadPart = -10LL * 1000 * 1000 * 10;
+        Status = KeWaitForSingleObject(&ReportedEvent, Executive, KernelMode, FALSE, &Timeout);
+        WriteServiceValue(L"ReportedBeforeReturn", Status == STATUS_SUCCESS ? 1 : 2);
+    }
 
     return STATUS_SUCCESS;
 }

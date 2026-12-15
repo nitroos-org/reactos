@@ -69,6 +69,7 @@ ClearValues(VOID)
     RegDeleteValueW(Key, L"Removed0");
     RegDeleteValueW(Key, L"Removed1");
     RegDeleteValueW(Key, L"Unloaded");
+    RegDeleteValueW(Key, L"ReportedBeforeReturn");
     RegCloseKey(Key);
 }
 
@@ -228,19 +229,47 @@ DriverImageLoaded(VOID)
     return Found;
 }
 
+#define OPTIONS_KEY L"SOFTWARE\\ReactOS-Kmtest\\IoPnpRemove"
+
+/* Asks the driver to wait in DriverEntry until its work item has reported and attached its devices */
+static
+VOID
+SetReportBeforeReturn(
+    _In_ BOOLEAN Set)
+{
+    HKEY Key;
+    DWORD Value = 1;
+
+    if (!Set)
+    {
+        RegDeleteKeyW(HKEY_LOCAL_MACHINE, OPTIONS_KEY);
+        return;
+    }
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, OPTIONS_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &Key, NULL) != ERROR_SUCCESS)
+    {
+        ok(0, "Cannot create the options key\n");
+        return;
+    }
+    RegSetValueExW(Key, L"ReportBeforeReturn", 0, REG_DWORD, (PBYTE)&Value, sizeof(Value));
+    RegCloseKey(Key);
+}
+
 static
 VOID
 RunRound(
-    _In_ ULONG Round)
+    _In_ ULONG Round,
+    _In_ BOOLEAN BeforeReturn)
 {
     DWORD Error, Value;
     INT Exists = 1, Loaded = 1;
     ULONG Waited;
 
-    trace("Round %lu\n", Round);
+    trace("Round %lu%s\n", Round, BeforeReturn ? ": devices created before DriverEntry returns" : "");
     ClearValues();
 
+    SetReportBeforeReturn(BeforeReturn);
     Error = KmtLoadDriver(L"IoPnpRemove", TRUE);
+    SetReportBeforeReturn(FALSE);
     ok_eq_int(Error, ERROR_SUCCESS);
     if (Error)
         return;
@@ -249,6 +278,9 @@ RunRound(
     ok_eq_ulong(Value, 1UL);
     if (Value != 1)
         goto Cleanup;
+    if (BeforeReturn)
+        ok(ReadValue(L"ReportedBeforeReturn") == 1, "Round %lu: the devices were not created before DriverEntry returned: %lu\n",
+           Round, ReadValue(L"ReportedBeforeReturn"));
 
     /* The first removal leaves the driver a device in the other stack: it stays loaded */
     Value = DisableOneDevice(1);
@@ -263,7 +295,7 @@ RunRound(
 
     /* Unloaded = 1: after the last removal, as the PnP manager does it; 2: inside a removal */
     Value = WaitForValue(L"Unloaded", 10000);
-    ok_eq_ulong(Value, 1UL);
+    ok(Value == 1, "Round %lu: Unloaded = %lu, expected 1\n", Round, Value);
 
     /* The driver object and the image go with the unload */
     for (Waited = 0; Waited <= 5000; Waited += 100)
@@ -284,6 +316,6 @@ Cleanup:
 
 START_TEST(IoPnpRemove)
 {
-    RunRound(1);
-    RunRound(2);
+    RunRound(1, FALSE);
+    RunRound(2, FALSE);
 }
