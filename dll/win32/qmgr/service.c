@@ -88,7 +88,8 @@ StartCount(void)
     hr = CoInitializeSecurity(NULL, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_NONE,
                               RPC_C_IMP_LEVEL_IMPERSONATE, NULL, EOAC_NONE,
                               NULL);
-    if (FAILED(hr))
+    /* The host process may have set up its security already (RPC_E_TOO_LATE): the service goes on with it */
+    if (FAILED(hr) && hr != RPC_E_TOO_LATE)
         return FALSE;
 
     hr = CoRegisterClassObject(&CLSID_BackgroundCopyManager,

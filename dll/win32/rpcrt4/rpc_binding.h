@@ -124,6 +124,9 @@ typedef struct _RpcConnection
   struct _RpcBinding *server_binding;
   /* results of the interface security callbacks for this client (guarded by the server lock) */
   struct rpc_if_cb_result *if_cb_cache;
+  /* the endpoint was registered with ROS_RPC_C_COM_ENDPOINT (set on the listener under its protseq's lock, copied to
+     the connections it accepts) */
+  BOOL com_endpoint;
 } RpcConnection;
 
 struct connection_ops {
@@ -199,6 +202,9 @@ RPC_STATUS RPCRT4_CreateConnection(RpcConnection** Connection, BOOL server, LPCS
 RpcConnection *RPCRT4_GrabConnection( RpcConnection *conn );
 void RPCRT4_ReleaseConnection(RpcConnection* Connection);
 BOOL RPCRT4_IsLocalClient(RpcConnection *conn);
+#ifdef __REACTOS__
+BOOL RPCRT4_DefaultEndpointAdmits(HANDLE token);
+#endif
 RPC_STATUS RPCRT4_OpenClientConnection(RpcConnection* Connection);
 RPC_STATUS RPCRT4_CloseConnection(RpcConnection* Connection);
 RPC_STATUS RPCRT4_IsServerListening(const char *protseq, const char *endpoint);

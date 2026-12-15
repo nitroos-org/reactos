@@ -173,6 +173,7 @@ extern void func_RegSecurityEnforce(void);
 extern void func_RegSecurityQuerySet(void);
 extern void func_RegSharedKeyName(void);
 extern void func_RestrictedWorkerToken(void);
+extern void func_KnownDllsRestricted(void);
 extern void func_RestrictedSidsCopy(void);
 extern void func_RestrictedTokenAccess(void);
 extern void func_RestrictedTokenCrypt(void);
@@ -437,6 +438,7 @@ const struct test winetest_testlist[] =
     { "RegSecurityQuerySet", func_RegSecurityQuerySet },
     { "RegSharedKeyName", func_RegSharedKeyName },
     { "RestrictedWorkerToken", func_RestrictedWorkerToken },
+    { "KnownDllsRestricted", func_KnownDllsRestricted },
     { "RestrictedSidsCopy", func_RestrictedSidsCopy },
     { "RestrictedTokenAccess", func_RestrictedTokenAccess },
     { "RestrictedTokenCrypt", func_RestrictedTokenCrypt },

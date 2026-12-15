@@ -82,6 +82,7 @@ list(APPEND SOURCE
     OwnHostname.c
     ReverseLookup.c
     ReverseLookup6.c
+    pausedreaders.c
     rawsock.c
     rcvbuf.c
     rcvmemory.c

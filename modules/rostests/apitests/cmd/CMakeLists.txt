@@ -18,6 +18,8 @@ list(APPEND SOURCE
     prompt.c
     ren.c
     start.c
+    typefail.c
+    lockedrange.c
     typeperf.c
     testlist.c)
 
