@@ -26,6 +26,7 @@ list(APPEND SOURCE
     movemsg.c
     copyjoin.c
     blanks.c
+    copyself.c
     typeperf.c
     testlist.c)
 
