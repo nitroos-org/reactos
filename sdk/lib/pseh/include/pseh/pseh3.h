@@ -247,17 +247,33 @@ _SEH3$_AutoCleanup(
 #define _SEH3$_DEFINE_DUMMY_FINALLY(_Name)
 
 /* On invocation, the AllocaFrame field is loaded with the return esp value */
-#define _SEH3$_NESTED_FUNC_RETURN(_Result) \
+#ifdef __clang__
+#define _SEH3$_NESTED_FUNC_RETURN(_Result, _Continue) \
         /* Restore esp and return to the caller */ \
         asm volatile ("movl %[FixedEsp], %%esp\n\tret" \
             : : "a" (_Result), [FixedEsp] "m" (_SEH3$_TrylevelFrame.AllocaFrame) : "ebx", "ecx", "edx", "esi", "edi", "flags", "memory")
+#else
+/*
+ * The filter or finally body lies inside the function and returns through this asm to the code that called it
+ * (_SEH3$_InvokeEmbeddedFilter, from the cleanup at the end of the try block or from the exception dispatch).
+ * GCC does not see that the function goes on afterwards: without an edge from here to where it does go on
+ * (@_Continue: the end of the try block for a finally, the except body for a filter), it takes a local that is
+ * still read after the block as free in this body and may keep a temporary of the body in its stack slot.
+ * The asm never takes that edge; it only tells GCC that the function goes on there.
+ */
+#define _SEH3$_NESTED_FUNC_RETURN(_Result, _Continue) \
+        /* Restore esp and return to the caller */ \
+        asm goto ("movl %[FixedEsp], %%esp\n\tret" \
+            : : "a" (_Result), [FixedEsp] "m" (_SEH3$_TrylevelFrame.AllocaFrame) : "ebx", "ecx", "edx", "esi", "edi", "flags", "memory" \
+            : _Continue)
+#endif
 
 /* The filter "function" */
 #define _SEH3$_DEFINE_FILTER_FUNC(_Name, expression) \
     { \
         /* Evaluate and return the filter expression */ \
         asm volatile ("#\n" : : : "eax", "ebx", "ecx", "edx", "esi", "edi", "flags", "memory"); \
-        _SEH3$_NESTED_FUNC_RETURN((expression)); \
+        _SEH3$_NESTED_FUNC_RETURN((expression), _SEH3$_l_HandlerTarget); \
     }
 
 #define _SEH3$_FINALLY_FUNC_OPEN(_Name) \
@@ -265,7 +281,7 @@ _SEH3$_AutoCleanup(
         asm volatile ("#\n" : : : "eax", "ebx", "ecx", "edx", "esi", "edi", "flags", "memory"); \
         /* This construct makes sure that the finally function returns */ \
         /* a proper value at the end */ \
-        for (; ; (void)({_SEH3$_NESTED_FUNC_RETURN(0); 0;}))
+        for (; ; (void)({_SEH3$_NESTED_FUNC_RETURN(0, _SEH3$_l_EndTry); 0;}))
 
 #define _SEH3$_FILTER(_Filter, _FilterExpression) (&&_SEH3$_l_FilterOrFinally)
 #define _SEH3$_FINALLY(_Finally) (&&_SEH3$_l_FilterOrFinally)
