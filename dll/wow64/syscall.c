@@ -4744,8 +4744,11 @@ NTSTATUS NTAPI Wow64SystemServiceFull(ULONG Number, ULONG *Arguments)
         }
     }
 #if DBG
+    /* One line per process for each (service, status): ordinary failures (a name that is not there, no token)
+     * come again with every start of a process or a thread, and each line costs about a millisecond on a serial
+     * debug port */
     if (!NT_SUCCESS(Status) && !Cleanup.Reported && Number != W64_NtQueryDebugFilterState &&
-        !(Number >= 0x1000 && Number < 0x2000))
+        !(Number >= 0x1000 && Number < 0x2000) && Wow64FirstReport(Number, 0xf, (ULONG)Status))
         DbgPrint("WoW64: service %lx returned %08lx\n", Number, Status);
 #endif
     return Status;

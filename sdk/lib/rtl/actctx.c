@@ -30,7 +30,7 @@
 #include "wine/exception.h"
 #include "wine/debug.h"
 
-WINE_DEFAULT_DEBUG_CHANNEL(actctx);
+WINE_DEFAULT_DEBUG_CHANNEL_NO_TRACE_ON_DBG(actctx);
 
 #define GetProcessHeap() RtlGetProcessHeap()
 #define GetCurrentProcess() NtCurrentProcess()
