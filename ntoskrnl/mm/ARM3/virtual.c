@@ -6341,6 +6341,102 @@ NtFlushVirtualMemory(IN HANDLE ProcessHandle,
     return Status;
 }
 
+/* NtSetInformationVirtualMemory: the classes of the Windows 10 service (VIRTUAL_MEMORY_INFORMATION_CLASS) */
+#define MM_VM_PREFETCH_INFORMATION  0
+#define MM_VM_LAST_INFORMATION      6
+/* The most ranges one call takes; more fail with STATUS_INSUFFICIENT_RESOURCES like Windows 10 (the cap is ours) */
+#define MM_VM_MAX_RANGES            0x1000000
+
+
+/*
+ * Only the prefetch class is implemented. It is a hint (PrefetchVirtualMemory): the arguments are checked
+ * exactly as Windows 10 does and no page is brought in. Every other class returns STATUS_NOT_SUPPORTED.
+ * User pointers: VirtualAddresses (NumberOfEntries records, probed once for the whole array, every record
+ * read once under SEH and checked on the local copy) and VmInformation (one ULONG, probed and read once).
+ */
+NTSTATUS
+NTAPI
+NtSetInformationVirtualMemory(IN HANDLE ProcessHandle,
+                              IN ULONG VmInformationClass,
+                              IN ULONG_PTR NumberOfEntries,
+                              IN PMM_VM_RANGE_ENTRY VirtualAddresses,
+                              IN PVOID VmInformation,
+                              IN ULONG VmInformationLength)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PEPROCESS Process;
+    NTSTATUS Status;
+    ULONG Flags = 0;
+    ULONG_PTR i;
+    MM_VM_RANGE_ENTRY Range;
+    PAGED_CODE();
+
+    if (VmInformationClass > MM_VM_LAST_INFORMATION) return STATUS_INVALID_PARAMETER_2;
+    if (!NumberOfEntries) return STATUS_INVALID_PARAMETER_3;
+    if (NumberOfEntries > MM_VM_MAX_RANGES) return STATUS_INSUFFICIENT_RESOURCES;
+    if (!VmInformation) return STATUS_INVALID_PARAMETER_5;
+    if (VmInformationClass != MM_VM_PREFETCH_INFORMATION) return STATUS_NOT_SUPPORTED;
+    if (VmInformationLength != sizeof(ULONG)) return STATUS_INVALID_PARAMETER_6;
+
+    /* Capture the flags and probe the array once; its records are read one by one below */
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForRead(VmInformation, sizeof(ULONG), 1);
+            Flags = *(volatile ULONG *)VmInformation;
+            ProbeForRead(VirtualAddresses, NumberOfEntries * sizeof(MM_VM_RANGE_ENTRY), 1);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+    else
+    {
+        Flags = *(PULONG)VmInformation;
+    }
+
+    /* The flags are reserved: only 0 is valid */
+    if (Flags != 0) return STATUS_INVALID_PARAMETER_5;
+
+    /* The process needs PROCESS_VM_OPERATION */
+    Status = ObReferenceObjectByHandle(ProcessHandle,
+                                       PROCESS_VM_OPERATION,
+                                       PsProcessType,
+                                       PreviousMode,
+                                       (PVOID*)&Process,
+                                       NULL);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    /* Check every range: not empty, not wrapping, inside the user address space */
+    for (i = 0; i < NumberOfEntries; i++)
+    {
+        _SEH2_TRY
+        {
+            Range = ((volatile MM_VM_RANGE_ENTRY *)VirtualAddresses)[i];
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+            _SEH2_YIELD(break);
+        }
+        _SEH2_END;
+
+        if ((Range.NumberOfBytes == 0) ||
+            (((ULONG_PTR)Range.VirtualAddress + Range.NumberOfBytes) < (ULONG_PTR)Range.VirtualAddress) ||
+            (((ULONG_PTR)Range.VirtualAddress + Range.NumberOfBytes) > (ULONG_PTR)MmUserProbeAddress))
+        {
+            Status = STATUS_INVALID_PARAMETER_4;
+            break;
+        }
+    }
+
+    ObDereferenceObject(Process);
+    return Status;
+}
+
 /*
  * @unimplemented
  */

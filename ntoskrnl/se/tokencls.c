@@ -2567,3 +2567,99 @@ Cleanup:
 }
 
 /* EOF */
+
+/* The most attribute names one NtQuerySecurityAttributesToken call takes (the cap is ours) */
+#define SEP_MAX_ATTRIBUTE_NAMES 0x100000
+
+/*
+ * NtQuerySecurityAttributesToken (TOKEN_SECURITY_ATTRIBUTES_INFORMATION of a token, filtered by name).
+ * Tokens here carry no security attributes: a named attribute is not found, the list of all attributes
+ * is not supported. The arguments are checked as Windows 10 does (measured). User pointers: ReturnLength
+ * (probed for write), Attributes (NumberOfAttributes UNICODE_STRING records, each record and its name read
+ * once under SEH). Buffer is not touched.
+ */
+NTSTATUS
+NTAPI
+NtQuerySecurityAttributesToken(
+    _In_ HANDLE TokenHandle,
+    _In_reads_opt_(NumberOfAttributes) PUNICODE_STRING Attributes,
+    _In_ ULONG NumberOfAttributes,
+    _Out_writes_bytes_opt_(Length) PVOID Buffer,
+    _In_ ULONG Length,
+    _Out_ PULONG ReturnLength)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    NTSTATUS Status;
+    PTOKEN Token;
+    UNICODE_STRING Name;
+    ULONG i;
+
+    PAGED_CODE();
+
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWriteUlong(ReturnLength);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+
+    /* Names and their count go together; a buffer needs a length */
+    if ((Attributes != NULL) != (NumberOfAttributes != 0))
+        return STATUS_INVALID_PARAMETER;
+    if (Buffer != NULL && Length == 0)
+        return STATUS_INVALID_PARAMETER;
+    if (NumberOfAttributes > SEP_MAX_ATTRIBUTE_NAMES)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = ObReferenceObjectByHandle(TokenHandle,
+                                       TOKEN_QUERY,
+                                       SeTokenObjectType,
+                                       PreviousMode,
+                                       (PVOID*)&Token,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    ObDereferenceObject(Token);
+
+    /* Read every name once (a bad pointer is an access violation) */
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForRead(Attributes, NumberOfAttributes * sizeof(UNICODE_STRING), sizeof(ULONG));
+            for (i = 0; i < NumberOfAttributes; i++)
+            {
+                Name = ((volatile UNICODE_STRING *)Attributes)[i];
+                ProbeForRead(Name.Buffer, Name.Length, sizeof(WCHAR));
+            }
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+
+    /* No attributes exist: a named one is not found (length 0), all of them is not supported */
+    if (NumberOfAttributes != 0)
+    {
+        _SEH2_TRY
+        {
+            *ReturnLength = 0;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+        return STATUS_NOT_FOUND;
+    }
+
+    return STATUS_NOT_SUPPORTED;
+}

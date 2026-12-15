@@ -333,4 +333,7 @@
     SVC_(CreatePrivateNamespace, 4)
     SVC_(OpenPrivateNamespace, 4)
     SVC_(QueryDirectoryFileEx, 10)
+    SVC_(SetInformationVirtualMemory, 6)
+    SVC_(ConvertBetweenAuxiliaryCounterAndPerformanceCounter, 4)
+    SVC_(QuerySecurityAttributesToken, 6)
 #endif
