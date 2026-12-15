@@ -4050,6 +4050,101 @@ static void test_quota(void)
     g_run_admin = TRUE;
 }
 
+/* ---- a startup task line that does not fit the record (review 17-L3) ---- */
+
+/* the record of a package with one startup task of that TaskId, as a service install from its signed manifest records it */
+static DWORD commit_task_package(const WCHAR *task)
+{
+    struct appx_pkg_commit_info info;
+
+    g_more_n = 0;
+    g_manifest[0] = 0;
+    memset(&g_more[0], 0, sizeof(g_more[0]));
+    g_more[0].application = 0;
+    g_more[0].kind = 5;                                 /* APPXPKG_EXTENSION_STARTUP_TASK */
+    g_more[0].category = (WCHAR *)L"";
+    g_more[0].name = (WCHAR *)task;
+    g_more[0].flags = 1;                                /* APPXPKG_EXT_ENABLED */
+    g_more_n = 1;
+    make_package_record(L"Orm5 Test App", NULL);
+    memset(&info, 0, sizeof(info));
+    info.full_name = FULL_NAME;
+    info.family_name = FAMILY;
+    info.package = &g_pkg;
+    info.manifest_derived = TRUE;
+    info.digest = g_digest;
+    info.digest_length = sizeof(g_digest);
+    info.signer_thumbprint = L"00";
+    info.signer_subject = L"CN=Orm5 Test";
+    return appx_pkg_commit(&g_env, &info);
+}
+
+/* the StartupTasks value of the package record (a heap copy; NULL when there is none) */
+static WCHAR *recorded_tasks(const WCHAR *full, DWORD *bytes)
+{
+    WCHAR path[700];
+    HKEY k;
+    DWORD type, size = 0;
+    WCHAR *buf = NULL;
+
+    *bytes = 0;
+    _snwprintf(path, _countof(path), L"%ls\\Packages\\%ls", g_store, full);
+    path[_countof(path) - 1] = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return NULL;
+    if (RegQueryValueExW(k, L"StartupTasks", NULL, &type, NULL, &size) == ERROR_SUCCESS && type == REG_MULTI_SZ && size)
+    {
+        buf = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size + 2 * sizeof(WCHAR));
+        if (buf && RegQueryValueExW(k, L"StartupTasks", NULL, &type, (BYTE *)buf, &size) == ERROR_SUCCESS) *bytes = size;
+    }
+    RegCloseKey(k);
+    return buf;
+}
+
+static void test_extras_line(void)
+{
+    static WCHAR task[1601];
+    WCHAR expect[300], *tasks;
+    DWORD error, bytes, i;
+
+    /* L1: a TaskId of 255 units (the reader's limit) is recorded whole, with its "|1" */
+    reset_world();
+    for (i = 0; i < 255; i++) task[i] = L'T';
+    task[255] = 0;
+    error = commit_task_package(task);
+    ok(error == ERROR_SUCCESS, "L1: commit %lu\n", error);
+    tasks = recorded_tasks(FULL_NAME, &bytes);
+    _snwprintf(expect, _countof(expect), L"%ls|1", task);
+    expect[_countof(expect) - 1] = 0;
+    ok(tasks && !wcscmp(tasks, expect) && bytes == (wcslen(expect) + 2) * sizeof(WCHAR), "L1: StartupTasks %ls (%lu bytes)\n",
+       tasks ? (wcslen(tasks) > 20 ? L"(other)" : tasks) : L"(none)", bytes);
+    HeapFree(GetProcessHeap(), 0, tasks);
+
+    /* L2: a task id of 1,600 units makes a line longer than the record's line (1,400 units): refused, not cut, no record of
+     * the package */
+    reset_world();
+    for (i = 0; i < 1600; i++) task[i] = L'T';
+    task[1600] = 0;
+    error = commit_task_package(task);
+    ok(error == ERROR_INVALID_PARAMETER, "L2: commit %lu, expected ERROR_INVALID_PARAMETER\n", error);
+    ok(!record_exists(FULL_NAME), "L2: a record of the package was written\n");
+    tasks = recorded_tasks(FULL_NAME, &bytes);
+    ok(!tasks, "L2: a StartupTasks value of %lu bytes was written\n", bytes);
+    HeapFree(GetProcessHeap(), 0, tasks);
+    reset_world();
+}
+
+START_TEST(AppxExtrasLine)
+{
+    if (!setup())
+    {
+        skip("no test environment\n");
+        cleanup();
+        return;
+    }
+    test_extras_line();
+    cleanup();
+}
+
 START_TEST(AppxDeploy)
 {
     if (!setup())
