@@ -276,6 +276,42 @@ NtCreateProfile(OUT PHANDLE ProfileHandle,
     return Status;
 }
 
+/*
+ * NtConvertBetweenAuxiliaryCounterAndPerformanceCounter: the auxiliary counter (a platform clock that
+ * QueryAuxiliaryCounterFrequency reports) is not supported here. The pointers are checked first, as
+ * Windows 10 does (a NULL value or result pointer is an access violation, the error pointer is optional);
+ * nothing is converted. User pointers: PerformanceOrAuxiliaryCounterValue (probed and read once),
+ * ConvertedValue and ConversionError (probed for write, optional), all under SEH; the result pointers are
+ * not written.
+ */
+NTSTATUS
+NTAPI
+NtConvertBetweenAuxiliaryCounterAndPerformanceCounter(IN BOOLEAN ConvertAuxiliaryToPerformanceCounter,
+                                                      IN PULONGLONG PerformanceOrAuxiliaryCounterValue,
+                                                      OUT PULONGLONG ConvertedValue,
+                                                      OUT PULONGLONG ConversionError OPTIONAL)
+{
+    if (ExGetPreviousMode() != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForRead(PerformanceOrAuxiliaryCounterValue, sizeof(ULONGLONG), sizeof(ULONG));
+            /* The value is read (a NULL pointer faults here, as on Windows 10), nothing is done with it */
+            (VOID)*(volatile ULONGLONG *)PerformanceOrAuxiliaryCounterValue;
+            ProbeForWrite(ConvertedValue, sizeof(ULONGLONG), sizeof(ULONG));
+            if (ConversionError)
+                ProbeForWrite(ConversionError, sizeof(ULONGLONG), sizeof(ULONG));
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+
+    return STATUS_NOT_SUPPORTED;
+}
+
 NTSTATUS
 NTAPI
 NtQueryPerformanceCounter(OUT PLARGE_INTEGER PerformanceCounter,

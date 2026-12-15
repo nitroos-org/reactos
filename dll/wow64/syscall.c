@@ -2253,6 +2253,42 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
         }
         return Status;
     }
+    case W64_NtSetInformationVirtualMemory:
+    {
+        /* The array of (address, size) pairs of the guest becomes the native array of the same ranges; a range
+         * that ends beyond 4 GB (wraps in the guest) is invalid; counts the native service would refuse or
+         * that are too large to copy go on without an array (the native checks of the count come first) */
+        const struct { ULONG Address, Size; } *Guest = P(3);
+        MM_VM_RANGE_ENTRY *Ranges = NULL;
+        ULONG i;
+        if (a[2] != 0 && a[2] <= WOW64_MAX_ARRAY_COUNT && a[1] <= 6 && a[4] && Guest)
+        {
+            Ranges = Cleanup->Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, a[2] * sizeof(*Ranges));
+            if (!Ranges) return STATUS_INSUFFICIENT_RESOURCES;
+            for (i = 0; i < a[2]; i++)
+            {
+                ULONG Address = Guest[i].Address, RangeSize = Guest[i].Size;
+                if ((ULONG64)Address + RangeSize > 0x100000000ULL) { Address = 0; RangeSize = 0; }
+                Ranges[i].VirtualAddress = ULongToPtr(Address);
+                Ranges[i].NumberOfBytes = RangeSize;
+            }
+        }
+        return NtSetInformationVirtualMemory(H(0), a[1], a[2], Ranges, P(4), a[5]);
+    }
+    case W64_NtQuerySecurityAttributesToken:
+    {
+        const WOW64_STRING *Guest = P(1);
+        UNICODE_STRING *Names = NULL;
+        ULONG i;
+        if (a[2] != 0 && a[2] <= WOW64_MAX_ARRAY_COUNT && Guest)
+        {
+            Names = Cleanup->Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, a[2] * sizeof(*Names));
+            if (!Names) return STATUS_INSUFFICIENT_RESOURCES;
+            for (i = 0; i < a[2]; i++)
+                String32(&Names[i], &Guest[i]);
+        }
+        return NtQuerySecurityAttributesToken(H(0), Names, a[2], P(3), a[4], P(5));
+    }
     case W64_NtLockVirtualMemory:
     case W64_NtUnlockVirtualMemory:
         /* VirtualLock/VirtualUnlock: the base and size come back rounded to pages, like NtProtectVirtualMemory's */

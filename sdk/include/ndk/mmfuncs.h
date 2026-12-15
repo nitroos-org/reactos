@@ -202,6 +202,24 @@ NtGetWriteWatch(
     _Out_ PULONG Granularity
 );
 
+typedef struct _MM_VM_RANGE_ENTRY
+{
+    PVOID VirtualAddress;
+    SIZE_T NumberOfBytes;
+} MM_VM_RANGE_ENTRY, *PMM_VM_RANGE_ENTRY;
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
+NtSetInformationVirtualMemory(
+    _In_ HANDLE ProcessHandle,
+    _In_ ULONG VmInformationClass,
+    _In_ ULONG_PTR NumberOfEntries,
+    _In_reads_(NumberOfEntries) PMM_VM_RANGE_ENTRY VirtualAddresses,
+    _In_reads_bytes_(VmInformationLength) PVOID VmInformation,
+    _In_ ULONG VmInformationLength
+);
+
 NTSYSCALLAPI
 NTSTATUS
 NTAPI

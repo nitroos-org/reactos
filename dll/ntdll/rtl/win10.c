@@ -907,3 +907,38 @@ NtQueryLicenseValue(
 
     return STATUS_OBJECT_NAME_NOT_FOUND;
 }
+
+/*
+ * RtlCreateProcessReflection: a copy of a process ("clone") that runs StartRoutine. Cloning a process is not
+ * supported here. The arguments are checked in the order and with the statuses measured on Windows 10:
+ * the flag 1 (create suspended) is refused as the second parameter, an unknown flag as the fifth, then
+ * the handle is checked as a process handle; the call then fails with STATUS_NOT_SUPPORTED.
+ */
+NTSTATUS
+NTAPI
+RtlCreateProcessReflection(
+    _In_ HANDLE ProcessHandle,
+    _In_ ULONG Flags,
+    _In_opt_ PVOID StartRoutine,
+    _In_opt_ PVOID StartContext,
+    _In_opt_ HANDLE EventHandle,
+    _Out_opt_ PVOID ReflectionInformation)
+{
+    PROCESS_BASIC_INFORMATION BasicInformation;
+    NTSTATUS Status;
+
+    if (Flags & 1)
+        return STATUS_INVALID_PARAMETER_2;
+    if (Flags & ~7)
+        return STATUS_INVALID_PARAMETER_5;
+
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessBasicInformation,
+                                       &BasicInformation,
+                                       sizeof(BasicInformation),
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    return STATUS_NOT_SUPPORTED;
+}

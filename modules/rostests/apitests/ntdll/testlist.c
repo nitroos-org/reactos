@@ -154,6 +154,10 @@ extern void func_NtQuerySection(void);
 extern void func_NtQuerySystemEnvironmentValue(void);
 extern void func_NtQuerySystemInformation(void);
 extern void func_NtQuerySystemTime(void);
+extern void func_RtlCreateProcessReflection(void);
+extern void func_NtQuerySecurityAttributesToken(void);
+extern void func_NtConvertBetweenAuxiliaryCounterAndPerformanceCounter(void);
+extern void func_NtSetInformationVirtualMemory(void);
 extern void func_NtQuerySystemProcessorPerformance(void);
 extern void func_NtQuerySystemProcessInformationTail(void);
 extern void func_NtQueryValueKey(void);
@@ -475,6 +479,10 @@ const struct test winetest_testlist[] =
     { "NtQuerySystemEnvironmentValue",  func_NtQuerySystemEnvironmentValue },
     { "NtQuerySystemInformation",       func_NtQuerySystemInformation },
     { "NtQuerySystemTime",              func_NtQuerySystemTime },
+    { "RtlCreateProcessReflection", func_RtlCreateProcessReflection },
+    { "NtQuerySecurityAttributesToken", func_NtQuerySecurityAttributesToken },
+    { "NtConvertBetweenAuxiliaryCounterAndPerformanceCounter", func_NtConvertBetweenAuxiliaryCounterAndPerformanceCounter },
+    { "NtSetInformationVirtualMemory", func_NtSetInformationVirtualMemory },
     { "NtQuerySystemProcessorPerformance", func_NtQuerySystemProcessorPerformance },
     { "NtQuerySystemProcessInformationTail", func_NtQuerySystemProcessInformationTail },
     { "NtQueryValueKey",                func_NtQueryValueKey },

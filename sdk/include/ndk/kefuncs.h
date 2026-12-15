@@ -566,6 +566,16 @@ NtQueryPerformanceCounter(
 NTSYSCALLAPI
 NTSTATUS
 NTAPI
+NtConvertBetweenAuxiliaryCounterAndPerformanceCounter(
+    _In_ BOOLEAN ConvertAuxiliaryToPerformanceCounter,
+    _In_ PULONGLONG PerformanceOrAuxiliaryCounterValue,
+    _Out_ PULONGLONG ConvertedValue,
+    _Out_opt_ PULONGLONG ConversionError
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
 NtQuerySystemTime(
     _Out_ PLARGE_INTEGER CurrentTime
 );
