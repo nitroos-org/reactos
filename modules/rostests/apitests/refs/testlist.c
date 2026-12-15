@@ -8,6 +8,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_ReFsControlDevice(void);
 extern void func_ReFsInformation(void);
 extern void func_ReFsMap(void);
 extern void func_ReFsRead(void);
@@ -16,6 +17,7 @@ extern void func_ReFsWalk(void);
 
 const struct test winetest_testlist[] =
 {
+    { "ReFsControlDevice", func_ReFsControlDevice },
     { "ReFsInformation", func_ReFsInformation },
     { "ReFsMap", func_ReFsMap },
     { "ReFsRead", func_ReFsRead },

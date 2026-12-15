@@ -16,6 +16,7 @@
 #include <winioctl.h>
 #include <ndk/ntndk.h>
 #include <stdio.h>
+#include <lm.h>
 
 static WCHAR VolumeRoot[4];
 
@@ -394,4 +395,95 @@ START_TEST(ReFsRefusals)
            "FSCTL_MARK_VOLUME_DIRTY: %lu\n", GetLastError());
         CloseHandle(File);
     }
+}
+
+/* The error of opening the control device (or a name below it) as the user of the token; 0 for success */
+static NTSTATUS OpenControl(HANDLE Token, PCWSTR Name)
+{
+    UNICODE_STRING Path;
+    OBJECT_ATTRIBUTES Attributes;
+    IO_STATUS_BLOCK Status;
+    HANDLE File = NULL;
+    NTSTATUS Result;
+
+    RtlInitUnicodeString(&Path, Name);
+    InitializeObjectAttributes(&Attributes, &Path, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (Token && !ImpersonateLoggedOnUser(Token))
+        return 0xdeadbeef;
+    Result = NtOpenFile(&File, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &Attributes, &Status,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT);
+    if (Token)
+        RevertToSelf();
+    if (NT_SUCCESS(Result))
+        NtClose(File);
+    return Result;
+}
+
+/* Makes sure the driver is loaded: it loads when the first ReFS volume is seen, and a started service loads it too */
+static BOOL DriverLoaded(void)
+{
+    SC_HANDLE Manager, Service;
+    SERVICE_STATUS State;
+    BOOL Loaded = FALSE;
+
+    if (NT_SUCCESS(OpenControl(NULL, L"\\ReFS")))
+        return TRUE;
+    Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (!Manager)
+        return FALSE;
+    Service = OpenServiceW(Manager, L"ReFS", SERVICE_START | SERVICE_QUERY_STATUS);
+    if (Service)
+    {
+        if (StartServiceW(Service, 0, NULL) || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING)
+            Loaded = NT_SUCCESS(OpenControl(NULL, L"\\ReFS"));
+        else if (QueryServiceStatus(Service, &State))
+            trace("ReFS service start failed, %lu\n", GetLastError());
+        CloseServiceHandle(Service);
+    }
+    CloseServiceHandle(Manager);
+    return Loaded;
+}
+
+/* Needs no ReFS disk, only the installed driver: only SYSTEM and the administrators may open the control device */
+START_TEST(ReFsControlDevice)
+{
+    static const WCHAR UserName[] = L"refsapitest1";
+    static const WCHAR Password[] = L"Refs-Api-Test-1!";
+    USER_INFO_1 Info;
+    DWORD Parameter = 0;
+    HANDLE Token = NULL;
+    NTSTATUS Status;
+
+    if (!DriverLoaded())
+    {
+        skip("the ReFS driver is not installed\n");
+        return;
+    }
+    Status = OpenControl(NULL, L"\\ReFS");
+    ok(NT_SUCCESS(Status), "the control device as administrator: 0x%08lx\n", Status);
+    Status = OpenControl(NULL, L"\\ReFS\\x");
+    ok(Status != STATUS_ACCESS_DENIED, "a name below the control device as administrator: 0x%08lx\n", Status);
+
+    NetUserDel(NULL, UserName);
+    ZeroMemory(&Info, sizeof(Info));
+    Info.usri1_name = (PWSTR)UserName;
+    Info.usri1_password = (PWSTR)Password;
+    Info.usri1_priv = USER_PRIV_USER;
+    Info.usri1_flags = UF_SCRIPT | UF_DONT_EXPIRE_PASSWD;
+    if (NetUserAdd(NULL, 1, (PBYTE)&Info, &Parameter) != NERR_Success)
+    {
+        skip("cannot add a standard user\n");
+        return;
+    }
+    if (!LogonUserW((PWSTR)UserName, (PWSTR)L".", (PWSTR)Password, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &Token))
+        skip("cannot log on the standard user, %lu\n", GetLastError());
+    else
+    {
+        Status = OpenControl(Token, L"\\ReFS");
+        ok(Status == STATUS_ACCESS_DENIED, "the control device as a standard user: 0x%08lx\n", Status);
+        Status = OpenControl(Token, L"\\ReFS\\x");
+        ok(Status == STATUS_ACCESS_DENIED, "a name below the control device as a standard user: 0x%08lx\n", Status);
+        CloseHandle(Token);
+    }
+    NetUserDel(NULL, UserName);
 }
