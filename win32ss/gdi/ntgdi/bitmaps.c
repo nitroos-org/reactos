@@ -907,7 +907,8 @@ BITMAP_GetObject(SURFACE *psurf, INT Count, LPVOID buffer)
             pds->dsBmih.biXPelsPerMeter = 0;
             pds->dsBmih.biYPelsPerMeter = 0;
             pds->dsBmih.biClrUsed = psurf->ppal->NumColors;
-            pds->dsBmih.biClrImportant = psurf->biClrImportant;
+            /* Above 8 bits per pixel Windows 10 reports no important colors */
+            pds->dsBmih.biClrImportant = (pds->dsBmih.biBitCount > 8) ? 0 : psurf->biClrImportant;
             pds->dsBitfields[0] = psurf->ppal->RedMask;
             pds->dsBitfields[1] = psurf->ppal->GreenMask;
             pds->dsBitfields[2] = psurf->ppal->BlueMask;

@@ -1957,7 +1957,7 @@ NtGdiSetPixel(
     }
 
     /* Translate the color to the target format */
-    iSolidColor = TranslateCOLORREF(pdc, crColor);
+    iSolidColor = TranslateCOLORREFForSetPixel(pdc, crColor);
 
     /* Use the DC's text brush, which is always a solid brush */
     pebo = &pdc->eboText;

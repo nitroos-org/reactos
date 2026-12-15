@@ -321,8 +321,19 @@ DC_vInitDc(
 	pdc->dcattr.IcmBrushColor = CLR_INVALID;
 	pdc->dcattr.IcmPenColor = CLR_INVALID;
 	pdc->dcattr.pvLIcm = NULL;
-    pdc->dcattr.hColorSpace = NULL; // FIXME: 0189001f
-	pdc->dclevel.pColorSpace = NULL; // FIXME
+    /* The default colour space is the stock one (Windows 10); the DC holds a reference on it like on any other */
+    pdc->dcattr.hColorSpace = NULL;
+    pdc->dclevel.pColorSpace = NULL;
+    if (hStockColorSpace != NULL)
+    {
+        PCOLORSPACE pcsStock = COLORSPACEOBJ_ShareLockCS(hStockColorSpace);
+
+        if (pcsStock != NULL)
+        {
+            DC_vSelectColorSpace(pdc, pcsStock);
+            COLORSPACEOBJ_ShareUnlockCS(pcsStock);
+        }
+    }
     pdc->pClrxFormLnk = NULL;
 //	pdc->dclevel.ca =
 
@@ -385,6 +396,7 @@ DC_vCleanup(PVOID ObjectBody)
     DC_vSelectFillBrush(pdc, NULL);
     DC_vSelectLineBrush(pdc, NULL);
     DC_vSelectPalette(pdc, NULL);
+    DC_vSelectColorSpace(pdc, NULL);
 
     /* Cleanup the dc brushes */
     EBRUSHOBJ_vCleanup(&pdc->eboFill);
@@ -1306,7 +1318,24 @@ NtGdiDeleteObjectApp(HANDLE hobj)
         return FALSE;
 
     if (GDI_HANDLE_GET_TYPE(hobj) != GDI_OBJECT_TYPE_DC)
+    {
+        /* A palette that is selected into a DC cannot be deleted (Windows 10): the call fails and the palette stays */
+        if (GDI_HANDLE_GET_TYPE(hobj) == GDI_OBJECT_TYPE_PALETTE)
+        {
+            PPALETTE ppal = PALETTE_ShareLockPalette(hobj);
+
+            if (ppal != NULL)
+            {
+                BOOL bSelected = (GDIOBJ_ulReferenceCount(&ppal->BaseObject) > 1); /* more than our own lock: selected into a DC */
+
+                PALETTE_ShareUnlockPalette(ppal);
+                if (bSelected)
+                    return FALSE;
+            }
+        }
+
         return GreDeleteObject(hobj);
+    }
 
     // FIXME: Everything should be callback based
     return IntGdiDeleteDC(hobj, FALSE);

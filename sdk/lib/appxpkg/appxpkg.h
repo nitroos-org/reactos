@@ -30,8 +30,17 @@ static const char code_integrity_name[] = "AppxMetadata/CodeIntegrity.cat";
 static const char bundle_manifest_name[] = "AppxMetadata/AppxBundleManifest.xml";
 static const char manifest_name[] = "AppxManifest.xml";
 
-/* What reading one package may take into memory. Every value is a ceiling the library never exceeds; a value above the
- * library's own ceiling (the default below) is taken as that ceiling, 0 as the default. */
+/* What reading one package may take into memory. Each value bounds what the library holds of the structure it names,
+ * at every moment: the file table counts an array that grows at its old and its new size together (the copy of a
+ * growth), so its peak stays within max_table_size. A value above the library's own ceiling (the default below) is
+ * taken as that ceiling, 0 as the default.
+ * Besides these structures a reader holds working memory whose size is fixed or follows from them, never more than:
+ * per part read two 64 KB buffers and zlib's inflate state; the bytes of AppxBlockMap.xml or of [Content_Types].xml
+ * while one of them is walked (each within max_block_map_size, one at a time) and the content-type list made from the
+ * latter (a small multiple of its size: every entry is at least the XML that names it); one pointer per entry for the
+ * name checks; while the table is bound to the entries one byte and one pointer per file and 128 KB, and a copy of
+ * the table's names for the duplicate check; while the manifest is read its bytes and its text (twice
+ * max_manifest_size). */
 struct appxpkg_limits
 {
     DWORD max_directory_size;   /* central directory bytes held (default and ceiling MAX_DIRECTORY_SIZE) */

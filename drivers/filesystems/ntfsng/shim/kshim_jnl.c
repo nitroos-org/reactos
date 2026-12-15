@@ -72,6 +72,7 @@ struct kj_ent {
 	s16 lvl[8];
 	u32 dir[8];
 	u32 stage;		/* an image of a stage (kshim_jnl_stage_end): its number */
+	u8 lrec;		/* the in-place pass now under way: the sectors part 3 writes (kj_late_records), set before it starts */
 	u8 *data;
 };
 
@@ -154,6 +155,13 @@ struct kshim_jnl {
 	u64 mresv_seen;			/* aux_done at the last kj_mresv_refresh */
 	s64 mresv_rel;			/* lowest record released since kshim_mresv_released last asked, S64_MAX when none */
 	unsigned long mresv_same, mresv_held_total, mresv_peak;
+	/* A free was not noted for a reason other than room (the counter it is tagged with is not known): from then on part 3 of
+	 * the in-place pass takes every record whose image is not in use, as without the table (kj_late_records). */
+	int mresv_untracked;
+	unsigned long p3_early, p3_late;	/* records not in use in a pass: written with part 2 / in part 3 (kj_late_records) */
+#if DBG || defined(KJ_P3_VERIFY)
+	unsigned long p3_checked, p3_wrong;	/* records for part 2 compared with the medium / found in use there (must stay 0) */
+#endif
 	/* Records allocated in the open transaction (kshim_mresv_born): a free of one of them is not held. */
 	struct { u32 no; u32 gen; } born[KJ_MRESV_SLOTS];
 	u32 nborn;
@@ -2237,6 +2245,104 @@ static u8 kj_freed_records(const struct kj_ent *e)
 	return late & e->mask;
 }
 
+/*
+ * Whether the record numbers in the headers of @e's MFT records can be trusted: they come from the medium and nothing checks
+ * them on read.  The records of one page of $MFT have consecutive numbers when the page is one piece of the MFT (always at 4 KiB
+ * clusters), so every record header in the page must give the same first number (its own number less its place in the page),
+ * all with the same size, each at a multiple of its size.  A page without such headers, one that mixes pieces of the MFT (small
+ * clusters, a fragmented MFT) or another kind of page answers "no": its records stay in part 3, as before this rule.
+ */
+static int kj_rec_numbers_agree(const struct kj_ent *e)
+{
+	u32 first = 0, size = 0;
+	int have = 0;
+	for (int s = 0; s < 8; s++) {
+		const u8 *r = e->data + s * KJ_SECT;
+		u32 alloc, no;
+		u16 usa;
+		int ns;
+		if (!(e->mask & (1u << s)) || memcmp(r, "FILE", 4))
+			continue;
+		alloc = r[0x1c] | r[0x1d] << 8 | r[0x1e] << 16 | (u32)r[0x1f] << 24;
+		if (alloc < 2 * KJ_SECT || alloc > KJ_PAGE || (alloc & (alloc - 1)) || s * KJ_SECT + alloc > KJ_PAGE)
+			return 0;
+		ns = alloc / KJ_SECT;
+		usa = r[0x04] | r[0x05] << 8;
+		if (usa < 0x30 || (s % ns))
+			return 0;
+		no = r[0x2c] | r[0x2d] << 8 | r[0x2e] << 16 | (u32)r[0x2f] << 24;
+		if (no < (u32)(s / ns))
+			return 0;
+		if (!have) {
+			first = no - (u32)(s / ns);
+			size = alloc;
+			have = 1;
+		} else if (alloc != size || no - (u32)(s / ns) != first) {
+			return 0;
+		}
+		s += ns - 1;
+	}
+	return have;
+}
+
+/*
+ * Of the records kj_freed_records finds in @e, those part 3 of the pass must write after part 2: the ones a transaction that is
+ * not in place yet freed (kshim_mresv_held; the free and the removal of the names that pointed to the record go in the same
+ * pass, so the record waits for part 2).  Any other record whose image says "not in use" is not in use on the medium either: a
+ * record formatted when the MFT grew, one whose free is in place already, one that lived and was freed inside the open
+ * transaction (kshim_mresv_free does not hold it).  No name or attribute list on the medium points to it, so it goes with
+ * part 2, and the pass saves a device flush when nothing else is left for part 3.  Every such record stays in part 3 when the
+ * table cannot say: no journal (@j NULL), a free that was not noted (mresv_untracked; one that did not fit makes
+ * kshim_mresv_held answer "held" for every record), a record header without the record's number (before NTFS 3.1), record
+ * numbers that do not agree within the page (kj_rec_numbers_agree), and the system records 0 to 15, which are never freed.
+ */
+static u8 kj_late_records(struct block_device *b, struct kshim_jnl *j, const struct kj_ent *e)
+{
+	u8 late = kj_freed_records(e);
+	if (!late || !j || j->readonly || __atomic_load_n(&j->mresv_untracked, __ATOMIC_RELAXED) || !kj_rec_numbers_agree(e))
+		return late;
+	for (int s = 0; s < 8; s++) {
+		const u8 *r = e->data + s * KJ_SECT;
+		u32 alloc, no;
+		u16 usa;
+		int ns;
+		if (!(late & (1u << s)))
+			continue;
+		/* the first sector of a record kj_freed_records took: its header (the allocated size was checked there) */
+		alloc = r[0x1c] | r[0x1d] << 8 | r[0x1e] << 16 | (u32)r[0x1f] << 24;
+		ns = alloc / KJ_SECT;
+		usa = r[0x04] | r[0x05] << 8;
+		no = r[0x2c] | r[0x2d] << 8 | r[0x2e] << 16 | (u32)r[0x2f] << 24;
+		if (usa >= 0x30 && no >= 16 && !kshim_mresv_held(b, no)) {
+#if DBG || defined(KJ_P3_VERIFY)
+			{
+				/* checked build (and a verification build): the medium must not have this record in use */
+				u8 *dev = kmalloc(KJ_SECT, GFP_NOFS);
+				int wrong = 0;
+				if (dev && !kj_dev_read(b, e->blk * KJ_PAGE + s * KJ_SECT, dev, KJ_SECT)) {
+					j->p3_checked++;
+					wrong = !memcmp(dev, "FILE", 4) && (dev[0x16] & 1);
+				}
+				kfree(dev);
+				if (wrong) {
+					j->p3_wrong++;
+					printk(KERN_ERR "journal: MFT record %u is in use on the medium but was not held: it stays in part 3\n", no);
+					j->p3_late++;
+					s += ns - 1;
+					continue;
+				}
+			}
+#endif
+			late &= (u8)~(((1u << ns) - 1) << s);
+			j->p3_early++;
+		} else {
+			j->p3_late++;
+		}
+		s += ns - 1;
+	}
+	return late;
+}
+
 /* The sectors of page @blk that hold allocation bitmaps (@bm: kshim_jnl_set_bitmaps, @nbm runs). */
 static u8 kj_bm_mask(const struct kj_brange *bm, int nbm, u64 blk)
 {
@@ -2352,7 +2458,7 @@ static void kj_desc_classes(struct kj_ent *e, const struct kj_desc *d)
  * power cut inside the pass, a record or a cluster in use whose bit is clear (it could hand it out again), nor a name without
  * its record:
  *   1. the allocation bitmap pages with the bits the transaction sets added to what the volume holds (bits it clears stay set);
- *   2. every other page, except sectors of MFT records the transaction frees (kj_freed_records);
+ *   2. every other page, except sectors of MFT records a transaction not in place yet freed (kj_late_records);
  *   3. those freed records;
  *   4. the bitmap pages as the transaction has them (the bits it clears).
  * A cut between parts leaves at worst something marked in use that is not (a leak a check frees).  Each part is written only
@@ -2408,7 +2514,7 @@ static void kj_groups(struct block_device *b, struct kshim_jnl *j, struct kj_bat
 				break;
 		}
 		KJ_EACH(i, x) {
-			u8 o = bm ? bm[i] : 0, f = kj_freed_records(x) & ~o;
+			u8 o = bm ? bm[i] : 0, f = x->lrec & ~o;
 			if (!has)
 				has = (kj_grp_mask(x, grp, at) & x->mask & ~f & ~o) != 0;
 		}
@@ -2420,7 +2526,7 @@ static void kj_groups(struct block_device *b, struct kshim_jnl *j, struct kj_bat
 		}
 		if (has)
 			KJ_EACH(i, x) {
-				u8 o = bm ? bm[i] : 0, f = kj_freed_records(x) & ~o, m = kj_grp_mask(x, grp, at) & x->mask & ~f & ~o;
+				u8 o = bm ? bm[i] : 0, f = x->lrec & ~o, m = kj_grp_mask(x, grp, at) & x->mask & ~f & ~o;
 				if (m && !w->err)
 					kj_apply_ent_m(w, x, m);
 			}
@@ -2455,6 +2561,11 @@ static int kj_apply_part(struct block_device *b, struct kj_ent **v, unsigned lon
 {
 	struct kshim_jnl *j = b->jnl;
 	int keep = j && j->hx_on && stg;
+	/* part 3 of this pass: decided once, before it starts (kj_late_records) */
+	for (unsigned long i = 0; i < n; i++)
+		v[i]->lrec = kj_late_records(b, j, v[i]);
+	for (struct kj_ent *e = stg; e; e = e->next)
+		e->lrec = kj_late_records(b, j, e);
 	/*
 	 * A retry of this pass (kj_tx_apply, after a device error) starts after the last round the header records (they are on the
 	 * medium): never an older round over a newer one.
@@ -2540,7 +2651,7 @@ static int kj_apply_ranges(struct block_device *b, struct kj_ent **v, unsigned l
 	 * cut inside a round finds every earlier round complete: each index changes, round by round, by what one round can order.
 	 */
 	for (unsigned long i = 0; i < stop; i++)
-		late += (kj_freed_records(v[i]) & ~(bm ? bm[i] : 0)) != 0;
+		late += (v[i]->lrec & ~(bm ? bm[i] : 0)) != 0;
 	{
 		int written = 0;
 		u32 r = 0;
@@ -2584,7 +2695,7 @@ static int kj_apply_ranges(struct block_device *b, struct kj_ent **v, unsigned l
 		if (kj_dev_flush(b))
 			w.err = -EIO;
 		for (unsigned long i = 0; i < n && !w.err; i++) {
-			u8 f = kj_freed_records(v[i]) & ~(bm ? bm[i] : 0);
+			u8 f = v[i]->lrec & ~(bm ? bm[i] : 0);
 			if (f)
 				kj_apply_ent_m(&w, v[i], f);
 		}
@@ -2694,6 +2805,11 @@ int kshim_jnl_rp_apply(struct block_device *b, struct kj_rp *rp, const struct kj
 	for (unsigned long i = 1; i < rp->n; i++)
 		if (rp->v[i]->blk <= rp->v[i - 1]->blk)
 			return -EINVAL;	/* not written by a driver's commit (every one sorts its pages): the caller refuses it */
+	/* the replay knows nothing of the frees: every record not in use waits for part 3, as before (kj_late_records) */
+	for (unsigned long i = 0; i < rp->n; i++)
+		rp->v[i]->lrec = kj_freed_records(rp->v[i]);
+	for (struct kj_ent *e = rp->stg; e; e = e->next)
+		e->lrec = kj_freed_records(e);
 	return kj_apply_ranges(b, rp->v, rp->n, rp->n, rp->stg, bm, nbm < 0 ? 0 : nbm, rp->stg ? prog : NULL, pctx, 0, rbase);
 }
 
@@ -3603,6 +3719,12 @@ void kshim_jnl_report(struct block_device *b)
 	       j->order_unsafe);
 	printk(KERN_WARNING "journal: bitmap pages of the in-place passes: %lu read from the device, %lu known without a read\n",
 	       j->bmc_reads, j->bmc_hits);
+	printk(KERN_WARNING "journal: records not in use in in-place passes: %lu with part 2, %lu in part 3%s\n",
+	       j->p3_early, j->p3_late, j->mresv_untracked ? " (a free was not noted: all in part 3 since)" : "");
+#if DBG || defined(KJ_P3_VERIFY)
+	printk(KERN_WARNING "journal: records for part 2 checked against the medium: %lu, in use there: %lu\n",
+	       j->p3_checked, j->p3_wrong);
+#endif
 #if DBG
 	printk(KERN_WARNING "journal: unlocked journal I/O about %lu ms in total\n", j->io_us / 1000);
 #endif
@@ -3873,8 +3995,12 @@ void kshim_mresv_free(struct block_device *b, atomic64_t *watched, u64 no)
 	unsigned char irql;
 	u64 tag;
 	u32 h;
-	if (!j || j->readonly || !kshim_watch_known(watched))
+	if (!j || j->readonly)
 		return;
+	if (!kshim_watch_known(watched)) {
+		__atomic_store_n(&j->mresv_untracked, 1, __ATOMIC_RELAXED);	/* part 3 cannot tell freed records any more */
+		return;
+	}
 	irql = ngos_spin_lock(&j->resv_lock);
 	if (no < 0xffffffffull && kj_mrec_take_born(j, (u32)no)) {
 		j->mresv_same++;

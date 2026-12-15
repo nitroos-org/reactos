@@ -110,6 +110,7 @@ list(APPEND SOURCE
     SetParentCrossProcess.c
     SetParentKillOrder.c
     SetParentLoop.c
+    DragCursorReference.c
     SetCursorParentDestroys.c
     SetWindowPosLastError.c
     WmCancelModeLastError.c

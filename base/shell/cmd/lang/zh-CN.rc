@@ -259,11 +259,10 @@ MKLINK [/D | /H | /J] 链接名 目标\n\n\
     STRING_MOVE_HELP1 "覆盖 %s 吗（Yes/No/All）？"
     STRING_MOVE_HELP2 "移动文件并重命名文件和目录。\n\n\
 移动一个或多个文件：\n\
-MOVE [/N][/Y|/-Y][驱动器:][路径]文件名1[,...] 目标\n\n\
+MOVE [/Y|/-Y][驱动器:][路径]文件名1[,...] 目标\n\n\
 重命名一个目录：\n\
-MOVE [/N][/Y|/-Y][驱动器:][路径]目录名1 目录名2\n\n\
-  [驱动器:][路径]文件名1     指定你想要移动的一个或多个文件的位置和名称。\n\
-  /N                    执行除移动文件或目录之外的所有事情。\n\n\
+MOVE [/Y|/-Y][驱动器:][路径]目录名1 目录名2\n\n\
+  [驱动器:][路径]文件名1     指定你想要移动的一个或多个文件的位置和名称。\n\n\
 当前限制：\n\
   - 你不能把文件或目录从一个驱动器移动到另一个。\n"
     STRING_MSGBOX_HELP "显示一个消息框并返回用户反应。\n\n\
@@ -469,6 +468,9 @@ values they had at the matching SETLOCAL."
     STRING_MOVE_ERROR1 "[成功]\n"
     STRING_MOVE_ERROR2 "[错误]\n"
     STRING_MOVE_ERROR3 "A duplicate file name exists, or the file\ncannot be found.\n"
+    STRING_MOVE_ERROR4 "Cannot move multiple files to a single file.\n"
+    STRING_MOVE_FILES "%9lu file(s) moved.\n"
+    STRING_MOVE_DIRS "%9lu dir(s) moved.\n"
     STRING_REN_ERROR "MoveFile() 失败。错误码：%lu\n"
     STRING_TIME_ERROR "无效时间。\n"
     STRING_TYPE_ERROR "无效选项“/%s”\n"

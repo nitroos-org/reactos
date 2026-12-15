@@ -23,6 +23,7 @@ extern void func_CreateCompatibleDC(void);
 extern void func_CreateDIBitmap(void);
 extern void func_CreateDIBPatternBrush(void);
 extern void func_CreateDIBSection(void);
+extern void func_DeletePalette(void);
 extern void func_CreateFont(void);
 extern void func_CreateFontIndirect(void);
 extern void func_CreateIconIndirect(void);
@@ -74,6 +75,7 @@ extern void func_GetCharABCWidthsI(void);
 extern void func_GetCharWidth(void);
 extern void func_ExtTextOutW(void);
 extern void func_GetClipBox(void);
+extern void func_GetNearestColor(void);
 extern void func_GetClipRgn(void);
 extern void func_GetCurrentObject(void);
 extern void func_GetDIBColorTable(void);
@@ -170,6 +172,7 @@ const struct test winetest_testlist[] =
     { "CreateDIBitmap", func_CreateDIBitmap },
     { "CreateDIBPatternBrush", func_CreateDIBPatternBrush },
     { "CreateDIBSection", func_CreateDIBSection },
+    { "DeletePalette", func_DeletePalette },
     { "CreateFont", func_CreateFont },
     { "CreateFontIndirect", func_CreateFontIndirect },
     { "CreateIconIndirect", func_CreateIconIndirect },
@@ -221,6 +224,7 @@ const struct test winetest_testlist[] =
     { "GetCharWidth", func_GetCharWidth },
     { "ExtTextOutW", func_ExtTextOutW },
     { "GetClipBox", func_GetClipBox },
+    { "GetNearestColor", func_GetNearestColor },
     { "GetClipRgn", func_GetClipRgn },
     { "GetCurrentObject", func_GetCurrentObject },
     { "GetDIBColorTable", func_GetDIBColorTable },

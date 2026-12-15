@@ -271,13 +271,11 @@ MKLINK [/D | /H | /J] link_adi hedef\n\n\
     STRING_MOVE_HELP1 "Üzerine yaz %s (Evet/Hayır/Tümü)? "
     STRING_MOVE_HELP2 "Dosyaları taşır veya dosyaları ve dizinleri yeniden adlandırır.\n\n\
 Bir veya daha fazla dosyayı taşımak için:\n\
-MOVE [/N][/Y|/-Y][sürücü:][yol]dosya_adi[1,2,...] hedef\n\n\
+MOVE [/Y|/-Y][sürücü:][yol]dosya_adi[1,2,...] hedef\n\n\
 Bir dizini yeniden adlandırmak için:\n\
-MOVE [/N][/Y|/-Y][sürücü:][yol]dizin_adi1 dizin_adi2\n\n\
+MOVE [/Y|/-Y][sürücü:][yol]dizin_adi1 dizin_adi2\n\n\
   [sürücü:][yol]dosya1      Taşımak istediğiniz dosya veya dosyaların\n\
-                            konumunu ve adını belirtir.\n\
-  /N                        Hiçbir şey yapmaz. Her şeyi simüle eder ama dosyaları\n\
-                            veya dizinleri taşımaz.\n\n\
+                            konumunu ve adını belirtir.\n\n\
 Mevcut sınırlamalar:\n\
   - Bir dosyayı veya dizini bir sürücüden diğerine taşıyamazsınız.\n"
     STRING_MSGBOX_HELP "bir mesaj kutusu görüntüler ve kullanıcı yanıtını döndürür\n\n\
@@ -491,6 +489,9 @@ values they had at the matching SETLOCAL."
     STRING_MOVE_ERROR1 "[TAMAM]\n"
     STRING_MOVE_ERROR2 "[Hata]\n"
     STRING_MOVE_ERROR3 "A duplicate file name exists, or the file\ncannot be found.\n"
+    STRING_MOVE_ERROR4 "Cannot move multiple files to a single file.\n"
+    STRING_MOVE_FILES "%9lu file(s) moved.\n"
+    STRING_MOVE_DIRS "%9lu dir(s) moved.\n"
     STRING_REN_ERROR "MoveFile() hatayla sonuçlandı. Hata: %lu\n"
     STRING_TIME_ERROR "Yanlış tarih.\n"
     STRING_TYPE_ERROR "Yanlış ayar '/%s'\n"

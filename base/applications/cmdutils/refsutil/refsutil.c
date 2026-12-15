@@ -411,22 +411,35 @@ static BOOL MountedFile(const WCHAR *Full, char *Hex, STREAM_TEXT *Text, BYTE *D
     return TRUE;
 }
 
+/* Directories below the root that could not be listed because of Win32 error 5 (System Volume Information on a volume made
+ * by Windows is one). The class is the error code only: a volume that another handle holds locked fails every listing with
+ * error 5 too, which is why the root directory given on the command line is never counted, it is a failure. */
+static ULONG DeniedDirectories;
+
 static BOOL MountedManifest(WCHAR *Full, size_t Root, BYTE *Data)
 {
     WIN32_FIND_DATAW Found;
     size_t Used = wcslen(Full);
     HANDLE Find;
+    DWORD Error;
     BOOL Ok = TRUE;
     if (Used + 3 > 32768)
         return FALSE;
     wcscpy(Full + Used, L"\\*");
     Find = FindFirstFileW(Full, &Found);
+    Error = GetLastError();
     Full[Used] = 0;
     if (Find == INVALID_HANDLE_VALUE)
     {
-        if (GetLastError() == ERROR_FILE_NOT_FOUND)
+        if (Error == ERROR_FILE_NOT_FOUND)
             return TRUE;
-        fprintf(stderr, "refsutil: cannot list %ls (%lu)\n", Full, GetLastError());
+        fprintf(stderr, "refsutil: cannot list %ls (%lu)\n", Full, Error);
+        if (Error == ERROR_ACCESS_DENIED && Used != Root)
+        {
+            /* counted, and said once at the end: it is not a failed read */
+            DeniedDirectories++;
+            return TRUE;
+        }
         return FALSE;
     }
     do
@@ -498,7 +511,10 @@ int wmain(int Argc, WCHAR **Argv)
         while (wcslen(Full) > 3 && Full[wcslen(Full) - 1] == '\\')
             Full[wcslen(Full) - 1] = 0;
         fputs(ManifestHeader, stdout);
-        return !MountedManifest(Full, wcslen(Full), Data);
+        Kind = !MountedManifest(Full, wcslen(Full), Data);
+        if (DeniedDirectories)
+            fprintf(stderr, "refsutil: %lu directories not listed: access denied\n", DeniedDirectories);
+        return Kind;
     }
 #ifdef REFS_FIXTURE
     refs_vbr_any_container_size = true;

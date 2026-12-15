@@ -286,13 +286,12 @@ Se nem /H ou /J for especificado, um link simbólico será criado."
     STRING_MOVE_HELP1 "Deseja substituir %s ? (Sim/Não/Tudo)"
     STRING_MOVE_HELP2 "Move e altera o nome a ficheiros e directórios.\n\n\
 Para mover um ou mais ficheiros:\n\
-MOVE [/N] [/Y | /-Y] [unidade:] [caminho] arquivo1 [, ...] destino\n\n\
+MOVE [/Y | /-Y] [unidade:] [caminho] arquivo1 [, ...] destino\n\n\
 Para alterar o nome de um directório:\n\
-MOVE [/N] [/Y | /-Y] [unidade:] [caminho] nome dir1 dir2\n\n\
+MOVE [/Y | /-Y] [unidade:] [caminho] nome dir1 dir2\n\n\
   [unidade:] [caminho] nome fich1\n\
                            Especifica a localização e o nome do ficheiro\n\
-                           ou ficheiros que deseja mover.\n\
-  /N Nada.                 Simula o comando MOVE, sem mover ficheiros ou directórios.\n\n\
+                           ou ficheiros que deseja mover.\n\n\
 Limitações actuais:\n\
   - Não pode mover um ficheiro ou directório de uma unidade para outra.\n"
     STRING_MSGBOX_HELP "Apresenta uma caixa de dialogo e retorna a resposta do utilizador\n\n\
@@ -510,6 +509,9 @@ values they had at the matching SETLOCAL."
     STRING_MOVE_ERROR1 "[OK]\n"
     STRING_MOVE_ERROR2 "[Erro]\n"
     STRING_MOVE_ERROR3 "A duplicate file name exists, or the file\ncannot be found.\n"
+    STRING_MOVE_ERROR4 "Cannot move multiple files to a single file.\n"
+    STRING_MOVE_FILES "%9lu file(s) moved.\n"
+    STRING_MOVE_DIRS "%9lu dir(s) moved.\n"
     STRING_REN_ERROR "MoveFile () falhou. Erro: %lu\n"
     STRING_TIME_ERROR "Horário inválido.\n"
     STRING_TYPE_ERROR "Opção inválida '/%s'\n"

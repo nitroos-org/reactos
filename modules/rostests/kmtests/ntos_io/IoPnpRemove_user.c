@@ -13,6 +13,12 @@
  * The driver is started by the service manager. After the PnP manager's unload its driver object must be
  * gone (\Driver\Kmtest-IoPnpRemove) and its image unloaded, as for a driver that the PnP manager loaded,
  * so that the service can be started again: the test runs twice.
+ * A third round has the driver's work item report and attach its devices before DriverEntry returns
+ * (with two processors that happens by chance): DriverEntry created no device itself, so the driver is
+ * still a PnP driver and must be unloaded in the same way.
+ * A fourth round has a work item of the driver create a device before DriverEntry returns, and
+ * DriverEntry delete that device and keep one it created itself: the driver is a legacy driver, which
+ * stays loaded and which the service stop unloads.
  */
 
 #include <kmt_test.h>
@@ -69,6 +75,8 @@ ClearValues(VOID)
     RegDeleteValueW(Key, L"Removed0");
     RegDeleteValueW(Key, L"Removed1");
     RegDeleteValueW(Key, L"Unloaded");
+    RegDeleteValueW(Key, L"ReportedBeforeReturn");
+    RegDeleteValueW(Key, L"KeptOwnDevice");
     RegCloseKey(Key);
 }
 
@@ -228,19 +236,47 @@ DriverImageLoaded(VOID)
     return Found;
 }
 
+#define OPTIONS_KEY L"SOFTWARE\\ReactOS-Kmtest\\IoPnpRemove"
+
+/* Asks the driver to wait in DriverEntry until its work item has reported and attached its devices (1),
+ * or for the legacy case (2) */
+static
+VOID
+SetReportBeforeReturn(
+    _In_ DWORD Value)
+{
+    HKEY Key;
+
+    if (!Value)
+    {
+        RegDeleteKeyW(HKEY_LOCAL_MACHINE, OPTIONS_KEY);
+        return;
+    }
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, OPTIONS_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &Key, NULL) != ERROR_SUCCESS)
+    {
+        ok(0, "Cannot create the options key\n");
+        return;
+    }
+    RegSetValueExW(Key, L"ReportBeforeReturn", 0, REG_DWORD, (PBYTE)&Value, sizeof(Value));
+    RegCloseKey(Key);
+}
+
 static
 VOID
 RunRound(
-    _In_ ULONG Round)
+    _In_ ULONG Round,
+    _In_ BOOLEAN BeforeReturn)
 {
     DWORD Error, Value;
     INT Exists = 1, Loaded = 1;
     ULONG Waited;
 
-    trace("Round %lu\n", Round);
+    trace("Round %lu%s\n", Round, BeforeReturn ? ": devices created before DriverEntry returns" : "");
     ClearValues();
 
+    SetReportBeforeReturn(BeforeReturn ? 1 : 0);
     Error = KmtLoadDriver(L"IoPnpRemove", TRUE);
+    SetReportBeforeReturn(0);
     ok_eq_int(Error, ERROR_SUCCESS);
     if (Error)
         return;
@@ -249,6 +285,9 @@ RunRound(
     ok_eq_ulong(Value, 1UL);
     if (Value != 1)
         goto Cleanup;
+    if (BeforeReturn)
+        ok(ReadValue(L"ReportedBeforeReturn") == 1, "Round %lu: the devices were not created before DriverEntry returned: %lu\n",
+           Round, ReadValue(L"ReportedBeforeReturn"));
 
     /* The first removal leaves the driver a device in the other stack: it stays loaded */
     Value = DisableOneDevice(1);
@@ -263,7 +302,7 @@ RunRound(
 
     /* Unloaded = 1: after the last removal, as the PnP manager does it; 2: inside a removal */
     Value = WaitForValue(L"Unloaded", 10000);
-    ok_eq_ulong(Value, 1UL);
+    ok(Value == 1, "Round %lu: Unloaded = %lu, expected 1\n", Round, Value);
 
     /* The driver object and the image go with the unload */
     for (Waited = 0; Waited <= 5000; Waited += 100)
@@ -282,8 +321,64 @@ Cleanup:
     KmtUnloadDriver();
 }
 
+/*
+ * The legacy case: a work item of the driver creates a device before DriverEntry returns, and
+ * DriverEntry deletes it and keeps a device it created itself. The driver is a legacy driver: it stays
+ * loaded with its device, and the service stop unloads it.
+ */
+static
+VOID
+RunLegacyRound(
+    _In_ ULONG Round)
+{
+    DWORD Error, Value;
+    INT Exists = 1, Loaded = 1;
+    ULONG Waited;
+
+    trace("Round %lu: DriverEntry keeps its own device and deletes the work item's device\n", Round);
+    ClearValues();
+
+    SetReportBeforeReturn(2);
+    Error = KmtLoadDriver(L"IoPnpRemove", TRUE);
+    SetReportBeforeReturn(0);
+    ok_eq_int(Error, ERROR_SUCCESS);
+    if (Error)
+        return;
+
+    Value = WaitForValue(L"KeptOwnDevice", 10000);
+    ok(Value == 1, "Round %lu: KeptOwnDevice = %lu, expected 1\n", Round, Value);
+    if (Value != 1)
+        goto Cleanup;
+
+    /* A legacy driver stays loaded */
+    Sleep(500);
+    ok_eq_ulong(ReadValue(L"Unloaded"), 0UL);
+    ok(DriverObjectExists() == 1, "Round %lu: \\Driver\\Kmtest-IoPnpRemove missing before the service stop\n", Round);
+
+    /* The service stop unloads it */
+    KmtUnloadDriverKeepService();
+    Value = WaitForValue(L"Unloaded", 10000);
+    ok(Value == 1, "Round %lu: Unloaded = %lu after the service stop, expected 1\n", Round, Value);
+
+    for (Waited = 0; Waited <= 5000; Waited += 100)
+    {
+        Exists = DriverObjectExists();
+        Loaded = DriverImageLoaded();
+        if (Exists != 1 && Loaded != 1)
+            break;
+        Sleep(100);
+    }
+    ok(Exists == 0, "Round %lu: \\Driver\\Kmtest-IoPnpRemove after the service stop: %d\n", Round, Exists);
+    ok(Loaded == 0, "Round %lu: iopnpremove_drv.sys loaded after the service stop: %d\n", Round, Loaded);
+
+Cleanup:
+    KmtUnloadDriver();
+}
+
 START_TEST(IoPnpRemove)
 {
-    RunRound(1);
-    RunRound(2);
+    RunRound(1, FALSE);
+    RunRound(2, FALSE);
+    RunRound(3, TRUE);
+    RunLegacyRound(4);
 }

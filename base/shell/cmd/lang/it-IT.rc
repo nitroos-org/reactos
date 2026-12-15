@@ -268,13 +268,11 @@ MEMORY"
     STRING_MOVE_HELP1 "Sovrascrivi %s (Si/No/Tutti)? "
     STRING_MOVE_HELP2 "Sposta i file o cambia il nome a file e cartelle.\n\n\
 Per spostare uno o più file:\n\
-MOVE [/N][/Y|/-Y][disco:][percorso]nomefile1[,...] destinazione\n\n\
+MOVE [/Y|/-Y][disco:][percorso]nomefile1[,...] destinazione\n\n\
 Per rinominare una cartella:\n\
-MOVE [/N][/Y|/-Y][disco:][percorso]]cartella1 cartella2\n\n\
+MOVE [/Y|/-Y][disco:][percorso]]cartella1 cartella2\n\n\
   [disco:][percorso]nomefile1  indica la posizione e il nome del file\n\
-                               o dei file da spostare.\n\
-  /N                           Nulla. Effettua il comando ma senza alterare\n\
-                               file e cartelle.\n\n\
+                               o dei file da spostare.\n\n\
 Limitazioni attuali:\n\
   - Non è possibile spostare file e cartelle da un disco a un altero.\n"
     STRING_MSGBOX_HELP "Visualizza un messaggio e restituisce la risposta\n\
@@ -498,6 +496,9 @@ values they had at the matching SETLOCAL."
     STRING_MOVE_ERROR1 "[OK]\n"
     STRING_MOVE_ERROR2 "[Errore]\n"
     STRING_MOVE_ERROR3 "A duplicate file name exists, or the file\ncannot be found.\n"
+    STRING_MOVE_ERROR4 "Cannot move multiple files to a single file.\n"
+    STRING_MOVE_FILES "%9lu file(s) moved.\n"
+    STRING_MOVE_DIRS "%9lu dir(s) moved.\n"
     STRING_REN_ERROR "MoveFile() fallita. Errore: %lu\n"
     STRING_TIME_ERROR "Ora non valida.\n"
     STRING_TYPE_ERROR "Opzione '/%s' non valida\n"

@@ -366,14 +366,16 @@ static BOOL table_fail(struct table_state *t, DWORD status)
 }
 
 /* Before a growth of the array whose capacity is *CAP (elements of SIZE bytes) to hold NEED: the three arrays together,
- * with that one at the capacity table_grow would give it, stay within the caller's limit */
+ * with that one ALSO at the capacity table_grow would give it (the moment of the copy), stay within the caller's limit */
 static BOOL table_room(struct table_state *t, const DWORD *cap, DWORD need, DWORD size)
 {
     ULONGLONG n = *cap ? *cap : 16, used;
 
     while (n < need) n *= 2;
+    /* during the growth the grown array is held twice, at its old and at its new size, until the copy is made: the peak
+     * is all three arrays plus the new block */
     used = (ULONGLONG)t->cap * sizeof(*t->files) + (ULONGLONG)t->names_cap * sizeof(WCHAR) +
-           (ULONGLONG)t->blocks_cap * t->m.hash_len - (ULONGLONG)*cap * size + n * size;
+           (ULONGLONG)t->blocks_cap * t->m.hash_len + n * size;
     return used <= t->max_table_size || table_fail(t, APPXPKG_E_TABLE_LIMIT);
 }
 

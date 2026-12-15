@@ -269,12 +269,11 @@ If neither /H or /J is specified, a symbolic link is created."
     STRING_MOVE_HELP1 "¿Sobreescribir %s (Si/No/Todos)? "
     STRING_MOVE_HELP2 "Mueve archivos y renombra archivos y directorios.\n\n\
 Para mover uno o más archivos:\n\
-MOVE [/N][/Y|/-Y][unidad:][ruta]archivo1[,...] destino\n\n\
+MOVE [/Y|/-Y][unidad:][ruta]archivo1[,...] destino\n\n\
 Para renombrar un directorio:\n\
-MOVE [/N][/Y|/-Y][unidad:][ruta]directorio1 directorio2\n\n\
+MOVE [/Y|/-Y][unidad:][ruta]directorio1 directorio2\n\n\
   [unidad:][ruta]archivo1  Especifica la localización y el nombre del archivo\n\
-                           o archivos que quieres mover.\n\
-  /N                    Nada. Hace todo menos mover archivos o directorios.\n\n\
+                           o archivos que quieres mover.\n\n\
 Limitaciones actules:\n\
   - No puedes mover un archivo o directorio de una unidad a otra.\n"
     STRING_MSGBOX_HELP "Muestra un cuadro de mensaje y devuelve la respuesta del usuario.\n\n\
@@ -496,6 +495,9 @@ values they had at the matching SETLOCAL."
     STRING_MOVE_ERROR1 "[Correcto]\n"
     STRING_MOVE_ERROR2 "[Error]\n"
     STRING_MOVE_ERROR3 "A duplicate file name exists, or the file\ncannot be found.\n"
+    STRING_MOVE_ERROR4 "Cannot move multiple files to a single file.\n"
+    STRING_MOVE_FILES "%9lu file(s) moved.\n"
+    STRING_MOVE_DIRS "%9lu dir(s) moved.\n"
     STRING_REN_ERROR "MoveFile() falló. Error: %lu\n"
     STRING_TIME_ERROR "Hora incorrecta.\n"
     STRING_TYPE_ERROR "Opción incorrecta '/%s'\n"

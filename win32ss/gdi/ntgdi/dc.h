@@ -259,6 +259,7 @@ UINT FASTCALL IntGdiSetTextAlign(HDC  hDC, UINT  Mode);
 VOID FASTCALL DCU_SetDcUndeletable(HDC);
 BOOL FASTCALL IntSetDefaultRegion(PDC);
 ULONG TranslateCOLORREF(PDC pdc, COLORREF crColor);
+ULONG TranslateCOLORREFForSetPixel(PDC pdc, COLORREF crColor);
 int FASTCALL GreSetStretchBltMode(HDC hdc, int iStretchMode);
 int FASTCALL GreGetBkMode(HDC);
 int FASTCALL GreGetMapMode(HDC);
@@ -537,6 +538,9 @@ DC_vSelectPalette(PDC pdc, PPALETTE ppal)
         GDIOBJ_vReferenceObjectByPointer((POBJ)ppal);
     pdc->dclevel.ppal = ppal;
 }
+
+VOID FASTCALL DC_vRefreshBrushPalettes(PDC pdc);
+VOID FASTCALL DC_vSelectColorSpace(PDC pdc, struct _COLORSPACE *pcs);
 
 extern _Notnull_ PBRUSH pbrDefaultBrush;
 extern _Notnull_ PSURFACE psurfDefaultBitmap;

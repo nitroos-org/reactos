@@ -24,6 +24,13 @@ list(APPEND SOURCE
     copyeof.c
     utf16.c
     missing.c
+    movemsg.c
+    copyjoin.c
+    blanks.c
+    copyself.c
+    dirgroups.c
+    dirwide.c
+    copyprompt.c
     typeperf.c
     testlist.c)
 

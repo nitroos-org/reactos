@@ -4,36 +4,108 @@
 #include <debug.h>
 
 /*
- * @unimplemented
+ * Windows 10: the buffer must hold the whole structure (LOGCOLORSPACEW or LOGCOLORSPACEA), otherwise
+ * ERROR_INSUFFICIENT_BUFFER (also for no buffer at all). Anything that is not a colour space, and a buffer that
+ * cannot be written, fail with ERROR_INVALID_PARAMETER.
+ */
+static
+BOOL
+IntGetLogColorSpace(
+    HCOLORSPACE hColorSpace,
+    LOGCOLORSPACEW *plcsw)
+{
+    if ((GDI_HANDLE_GET_TYPE(hColorSpace) != GDILoObjType_LO_ICMLCS_TYPE) ||
+        (GetObjectW(hColorSpace, sizeof(*plcsw), plcsw) != sizeof(*plcsw)))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/*
+ * @implemented
  */
 BOOL
 WINAPI
 GetLogColorSpaceA(
-    HCOLORSPACE		a0,
-    LPLOGCOLORSPACEA	a1,
-    DWORD			a2
-)
+    HCOLORSPACE hColorSpace,
+    LPLOGCOLORSPACEA lpBuffer,
+    DWORD nSize)
 {
-    UNIMPLEMENTED;
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    LOGCOLORSPACEW lcsw;
+    LOGCOLORSPACEA lcsa;
+    BOOL bOk = TRUE;
+
+    if ((lpBuffer == NULL) || (nSize < sizeof(LOGCOLORSPACEA)))
+    {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+
+    if (!IntGetLogColorSpace(hColorSpace, &lcsw))
+        return FALSE;
+
+    /* Everything up to the file name is the same in both structures */
+    RtlZeroMemory(&lcsa, sizeof(lcsa));
+    RtlCopyMemory(&lcsa, &lcsw, FIELD_OFFSET(LOGCOLORSPACEA, lcsFilename));
+    lcsa.lcsSize = sizeof(LOGCOLORSPACEA);
+    if (!WideCharToMultiByte(CP_ACP, 0, lcsw.lcsFilename, -1, lcsa.lcsFilename, sizeof(lcsa.lcsFilename), NULL, NULL))
+        lcsa.lcsFilename[0] = '\0';
+
+    _SEH2_TRY
+    {
+        *lpBuffer = lcsa;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        bOk = FALSE;
+    }
+    _SEH2_END;
+
+    if (!bOk)
+        SetLastError(ERROR_INVALID_PARAMETER);
+
+    return bOk;
 }
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 BOOL
 WINAPI
 GetLogColorSpaceW(
-    HCOLORSPACE		a0,
-    LPLOGCOLORSPACEW	a1,
-    DWORD			a2
-)
+    HCOLORSPACE hColorSpace,
+    LPLOGCOLORSPACEW lpBuffer,
+    DWORD nSize)
 {
-    UNIMPLEMENTED;
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    LOGCOLORSPACEW lcsw;
+    BOOL bOk = TRUE;
+
+    if ((lpBuffer == NULL) || (nSize < sizeof(LOGCOLORSPACEW)))
+    {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+
+    if (!IntGetLogColorSpace(hColorSpace, &lcsw))
+        return FALSE;
+
+    _SEH2_TRY
+    {
+        *lpBuffer = lcsw;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        bOk = FALSE;
+    }
+    _SEH2_END;
+
+    if (!bOk)
+        SetLastError(ERROR_INVALID_PARAMETER);
+
+    return bOk;
 }
 
 /*

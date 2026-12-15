@@ -261,11 +261,10 @@ Ha sem a /H sem a /J kapcsoló nincs megadva, szimbolikus linket hoz létre."
     STRING_MOVE_HELP1 "Felülírja %s (Igen/Nem/Mind)? "
     STRING_MOVE_HELP2 "Fájlokat mozgat, valamint fájlokat és mappákat nevez át.\n\n\
 Egy vagy több állomány áthelyezéséhez:\n\
-MOVE [/N][/Y|/-Y][meghajtó:][elérési_út]állomány1[,...] cél\n\n\
+MOVE [/Y|/-Y][meghajtó:][elérési_út]állomány1[,...] cél\n\n\
 Mappa átnevezése:\n\
-MOVE [/N][/Y|/-Y][meghajtó:][elérési_út]mappa1 mappa2\n\n\
-  [meghajtó:][elérési_út]állomány1  Áthelyzendő állományok helye és neve.\n\
-  /N                                Nem helyez át semmit.\n\n\
+MOVE [/Y|/-Y][meghajtó:][elérési_út]mappa1 mappa2\n\n\
+  [meghajtó:][elérési_út]állomány1  Áthelyzendő állományok helye és neve.\n\n\
 Hiányosságok:\n\
   - Nem lehet meghajtók között áthelyezni állományokat vagy mappákat.\n"
     STRING_MSGBOX_HELP "Megjelenít egy üzenet ablakot és vár a felhasználó válaszára.\n\n\
@@ -483,6 +482,9 @@ values they had at the matching SETLOCAL."
     STRING_MOVE_ERROR1 "[OK]\n"
     STRING_MOVE_ERROR2 "[HIBA]\n"
     STRING_MOVE_ERROR3 "A duplicate file name exists, or the file\ncannot be found.\n"
+    STRING_MOVE_ERROR4 "Cannot move multiple files to a single file.\n"
+    STRING_MOVE_FILES "%9lu file(s) moved.\n"
+    STRING_MOVE_DIRS "%9lu dir(s) moved.\n"
     STRING_REN_ERROR "MoveFile() sikertelen. Hiba: %lu\n"
     STRING_TIME_ERROR "Érvénytelen idő.\n"
     STRING_TYPE_ERROR "Érvénytelen opció '/%s'\n"

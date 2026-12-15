@@ -2284,9 +2284,9 @@ NtGdiCreateDIBSection(
     if (!NT_SUCCESS(Status) || bBadHeader)
     {
         ExFreePoolWithTag(pbmiSafe, 'imBG');
-        /* A malformed header fails quietly, like before; only a faulting
-           user pointer reports an NT status */
-        if (!NT_SUCCESS(Status)) SetLastNtError(Status);
+        /* A malformed header fails quietly, like before; a faulting
+           user pointer is ERROR_INVALID_PARAMETER (Windows 10) */
+        if (!NT_SUCCESS(Status)) EngSetLastError(ERROR_INVALID_PARAMETER);
         return NULL;
     }
 
@@ -2299,6 +2299,8 @@ NtGdiCreateDIBSection(
         ULONG cjColor = (wSizeUsage == DIB_RGB_COLORS) ? sizeof(RGBQUAD) :
                         (wSizeUsage == DIB_PAL_INDICES) ? 0 : sizeof(WORD);
 
+        /* The caller passes the header size rounded up to 4 (Windows 10; gdi32 does) */
+        cjExpect += (4 - (cjHdr & 3)) & 3;
         if (pbmiSafe->bmiHeader.biBitCount > 8)
         {
             /* Above 8 bits per pixel biClrUsed adds nothing to the size the header must have */

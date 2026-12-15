@@ -426,6 +426,36 @@ IopNormalizeImagePath(
     return STATUS_SUCCESS;
 }
 
+/*
+ * Whether the driver has a device on its list which the thread running its DriverEntry created there. A device
+ * which DriverEntry deleted but which is still referenced is still on the list and still counts, as before.
+ * The devices which other threads (such as the driver's work items) created meanwhile do not count.
+ */
+static
+BOOLEAN
+IopDriverEntryKeptDevice(
+    _In_ PDRIVER_OBJECT DriverObject)
+{
+    PDEVICE_OBJECT DeviceObject;
+    KIRQL OldIrql;
+    BOOLEAN Kept = FALSE;
+
+    /* The devices on the list are referenced by it, and IoCreateDevice created all of them (it is the only
+     * one which adds to the list); the lock keeps the list as it is */
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
+    for (DeviceObject = DriverObject->DeviceObject; DeviceObject; DeviceObject = DeviceObject->NextDevice)
+    {
+        if (IopGetDeviceObjectExtension(DeviceObject)->CreatedByDriverEntry)
+        {
+            Kept = TRUE;
+            break;
+        }
+    }
+    KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, OldIrql);
+
+    return Kept;
+}
+
 /**
  * @brief      Initialize a loaded driver
  *
@@ -532,7 +562,7 @@ IopInitializeDriverModule(
     if (IopCaseInsensitive) ObjectAttributes.Attributes |= OBJ_CASE_INSENSITIVE;
 
     PDRIVER_OBJECT driverObject;
-    ULONG ObjectSize = sizeof(DRIVER_OBJECT) + sizeof(EXTENDED_DRIVER_EXTENSION);
+    ULONG ObjectSize = sizeof(DRIVER_OBJECT) + sizeof(IOP_DRIVER_OBJECT_EXTENSION);
     Status = ObCreateObject(KernelMode,
                             IoDriverObjectType,
                             &ObjectAttributes,
@@ -650,8 +680,10 @@ IopInitializeDriverModule(
     RtlCopyUnicodeString(&driverNamePaged, &DriverName);
     driverObject->DriverName = driverNamePaged;
 
-    /* Finally, call its init function */
+    /* Finally, call its init function. IoCreateDevice marks the devices which this thread creates meanwhile */
+    IopGetDriverObjectExtension(driverObject)->DriverEntryThread = PsGetCurrentThread();
     Status = driverObject->DriverInit(driverObject, &RegistryPath);
+    IopGetDriverObjectExtension(driverObject)->DriverEntryThread = NULL;
     *DriverEntryStatus = Status;
     if (!NT_SUCCESS(Status))
     {
@@ -661,8 +693,10 @@ IopInitializeDriverModule(
     }
 
     /* HACK: We're going to say if we don't have any DOs from DriverEntry, then we're not legacy.
-     * Other parts of the I/O manager depend on this behavior */
-    if (!driverObject->DeviceObject)
+     * Other parts of the I/O manager depend on this behavior.
+     * Only the devices which DriverEntry created itself count: a PnP driver may create its devices from a
+     * work item, which can run on another processor before DriverEntry has returned */
+    if (!IopDriverEntryKeptDevice(driverObject))
     {
         driverObject->Flags &= ~DRVO_LEGACY_DRIVER;
     }
@@ -1635,7 +1669,7 @@ try_again:
     }
 
     /* Initialize the Attributes */
-    ObjectSize = sizeof(DRIVER_OBJECT) + sizeof(EXTENDED_DRIVER_EXTENSION);
+    ObjectSize = sizeof(DRIVER_OBJECT) + sizeof(IOP_DRIVER_OBJECT_EXTENSION);
     InitializeObjectAttributes(&ObjectAttributes,
                                &LocalDriverName,
                                OBJ_PERMANENT | OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,

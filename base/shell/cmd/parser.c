@@ -1993,6 +1993,12 @@ do { \
     if (Out + _tcslen(String) > OutEnd) return NULL; \
     Out = _stpcpy(Out, String); \
 } while (0)
+/* Windows puts a blank before ")" and before "&", "&&", "||" when it writes a command for
+ * the side of a pipe, unless there is one already (measured on Windows 10) */
+#define BLANK() \
+do { \
+    if (Out[-1] != _T(' ')) CHAR(_T(' ')); \
+} while (0)
 #define PRINTF(Format, ...) \
 do { \
     UINT Len = _sntprintf(Out, OutEnd - Out, Format, __VA_ARGS__); \
@@ -2040,8 +2046,12 @@ do { \
         {
             RECURSE(Sub);
             if (Sub->Next)
+            {
+                BLANK();
                 CHAR(_T('&'));
+            }
         }
+        BLANK();
         CHAR(_T(')'));
         break;
     }
@@ -2053,7 +2063,8 @@ do { \
     {
         Sub = Cmd->Subcommands;
         RECURSE(Sub);
-        PRINTF(_T(" %s "), OpString[Cmd->Type - C_OP_LOWEST]);
+        BLANK();
+        PRINTF(_T("%s "), OpString[Cmd->Type - C_OP_LOWEST]);
         RECURSE(Sub->Next);
         break;
     }
@@ -2106,13 +2117,25 @@ do { \
     {
         if (!SubstituteForVars(Redir->Filename, TempBuf))
             return NULL;
-        PRINTF(_T(" %c%s%s"), _T('0') + Redir->Number,
-               RedirString[Redir->Mode], TempBuf);
+        /* Windows 10 puts a blank before a redirection only when the text has none at its end: "echo a >f" and
+         * "echo a>f" differ by one blank, but "echo a >f" is not given two. (The blank that goes before ")" or
+         * before an operator is decided by the last character, which is the one of the name of the file.) */
+        if (Out[-1] == _T(' '))
+        {
+            PRINTF(_T("%c%s%s"), _T('0') + Redir->Number,
+                   RedirString[Redir->Mode], TempBuf);
+        }
+        else
+        {
+            PRINTF(_T(" %c%s%s"), _T('0') + Redir->Number,
+                   RedirString[Redir->Mode], TempBuf);
+        }
     }
     return Out;
 
 #undef CHAR
 #undef STRING
+#undef BLANK
 #undef PRINTF
 #undef RECURSE
 }

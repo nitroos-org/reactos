@@ -23,6 +23,7 @@ list(APPEND SOURCE
     CreateDIBitmap.c
     CreateDIBPatternBrush.c
     CreateDIBSection.c
+    DeletePalette.c
     CreateFont.c
     CreateFontIndirect.c
     CreateHalftonePalette.c
@@ -75,6 +76,7 @@ list(APPEND SOURCE
     GetCharWidth.c
     ExtTextOutW.c
     GetClipBox.c
+    GetNearestColor.c
     GetClipRgn.c
     GetCurrentObject.c
     GetDIBColorTable.c
