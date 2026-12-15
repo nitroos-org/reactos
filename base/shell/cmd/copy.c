@@ -453,6 +453,45 @@ FinishCopy:
 }
 
 
+/* The name that the question about a file that is there shows: the destination as it was typed, with the name of the
+ * file added when the destination is a directory or has a wildcard (measured on Windows 10: copy /-Y a.txt sub asks
+ * about "sub\\a.txt", copy /-Y a.txt .\\b.txt about ".\\b.txt"); with no destination typed it is the full path. */
+static VOID CopyPromptName(LPCTSTR pszTyped, LPCTSTR pszFullDest, LPTSTR pszOut, SIZE_T cchOut)
+{
+    LPCTSTR pszName = _tcsrchr(pszFullDest, _T('\\'));
+    SIZE_T cchTyped;
+    LPCTSTR pszLast;
+
+    pszName = pszName ? pszName + 1 : pszFullDest;
+    if (!pszTyped || !pszTyped[0] || _tcslen(pszTyped) + _tcslen(pszName) + 2 >= cchOut)
+    {
+        _tcsncpy(pszOut, pszFullDest, cchOut - 1);
+        pszOut[cchOut - 1] = _T('\0');
+        return;
+    }
+
+    cchTyped = _tcslen(pszTyped);
+    _tcscpy(pszOut, pszTyped);
+    if (pszTyped[cchTyped - 1] == _T('\\') || pszTyped[cchTyped - 1] == _T(':'))
+    {
+        _tcscat(pszOut, pszName);
+    }
+    else if (_tcschr(pszTyped, _T('*')) || _tcschr(pszTyped, _T('?')))
+    {
+        /* the directory part that was typed, and the name that the wildcard gives */
+        pszLast = _tcsrchr(pszTyped, _T('\\'));
+        if (!pszLast && pszTyped[1] == _T(':'))
+            pszLast = pszTyped + 1;
+        pszOut[pszLast ? (pszLast + 1 - pszTyped) : 0] = _T('\0');
+        _tcscat(pszOut, pszName);
+    }
+    else if (IsExistingDirectory(pszTyped))
+    {
+        _tcscat(pszOut, _T("\\"));
+        _tcscat(pszOut, pszName);
+    }
+}
+
 static INT CopyOverwrite (LPTSTR fn)
 {
     /*ask the user if they want to override*/
@@ -800,6 +839,10 @@ INT cmd_copy(LPTSTR param)
         /* If no destination was entered then just use
         the current directory as the destination */
         GetCurrentDirectory(ARRAYSIZE(szDestPath), szDestPath);
+
+        /* It is a directory: with the backslash at the end the files of the sources are put into it under their names */
+        if (szDestPath[0] && szDestPath[_tcslen(szDestPath) - 1] != _T('\\'))
+            _tcscat(szDestPath, _T("\\"));
     }
     else
     {
@@ -1154,7 +1197,12 @@ INT cmd_copy(LPTSTR param)
             /* Handle any overriding / prompting that needs to be done */
             /* only a file that is there is asked about, with /-Y as well (Windows 10) */
             if (!(dwFlags & COPY_NO_PROMPT) && IsExistingFile (tmpDestPath) && !bTouch)
-                nOverwrite = CopyOverwrite(tmpDestPath);
+            {
+                TCHAR szPromptName[MAX_PATH];
+
+                CopyPromptName(nDes == -1 ? NULL : arg[nDes], tmpDestPath, szPromptName, ARRAYSIZE(szPromptName));
+                nOverwrite = CopyOverwrite(szPromptName);
+            }
             if (nOverwrite == PROMPT_NO || nOverwrite == PROMPT_BREAK)
             {
                 /* The first part of a joined copy is refused: the copy goes on as if that part had not been
