@@ -156,14 +156,23 @@ START_TEST(SetProp)
     }
 
     /* In particular we shouldn't see these from WM_SETICON */
+    /* The message atoms and the global atoms are numbered separately, both from 0xc000, so a message atom can
+       have the same number as one of the two global atoms of this test (seen with SysIC = PropTestAtom1 =
+       0xc015). A property is keyed by the number alone: that number then is the property set above, and
+       there is nothing to compare. */
     SysICAtom = RegisterWindowMessageW(L"SysIC");
     Prop = GetPropW(hWnd, (PCWSTR)MAKEINTATOM(SysICAtom));
-    ros_skip_flaky
-    ok(Prop == NULL, "SysIC prop (0x%04x) is %p\n", SysICAtom, Prop);
+    if (SysICAtom == Atom1 || SysICAtom == Atom2)
+        skip("SysIC atom 0x%04x has the number of a global atom of this test\n", SysICAtom);
+    else
+        ok(Prop == NULL, "SysIC prop (0x%04x) is %p\n", SysICAtom, Prop);
 
     SysICSAtom = RegisterWindowMessageW(L"SysICS");
     Prop = GetPropW(hWnd, (PCWSTR)MAKEINTATOM(SysICSAtom));
-    ok(Prop == NULL, "SysICS prop (0x%04x) is %p\n", SysICSAtom, Prop);
+    if (SysICSAtom == Atom1 || SysICSAtom == Atom2)
+        skip("SysICS atom 0x%04x has the number of a global atom of this test\n", SysICSAtom);
+    else
+        ok(Prop == NULL, "SysICS prop (0x%04x) is %p\n", SysICSAtom, Prop);
 
     GlobalDeleteAtom(Atom1);
     GlobalDeleteAtom(Atom2);

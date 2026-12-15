@@ -22,7 +22,7 @@
 enum
 {
     EV_HOSTUP, EV_BROWSERUP, EV_ADOPTED, EV_BFOCUSED, EV_SETTLED,
-    EV_CHECK_H, EV_CHECK_B, EV_CHECKED_H, EV_CHECKED_B, EV_EXIT_H, EV_EXIT_B,
+    EV_CHECK_H, EV_CHECK_B, EV_CHECKED_H, EV_CHECKED_B, EV_EXIT_H, EV_EXIT_B, EV_BIDLE,
     EV_COUNT
 };
 
@@ -258,7 +258,10 @@ static int BrowserProcess(const char *Tag)
         HANDLE h[2] = { c.Ev[EV_CHECK_B], c.Ev[EV_EXIT_B] };
         DWORD w;
 
-        /* idle in a plain wait, reading no messages: the state right after the parent's process ended is what is checked */
+        /* idle in a plain wait, reading no messages: the state right after the parent's process ended is what is checked.
+           The driver ends the parent only after this is set: until then this thread still reads its messages
+           (WaitPump above) and would run the destruction of its window itself, which is not the state to check */
+        SetEvent(c.Ev[EV_BIDLE]);
         w = WaitForMultipleObjects(2, h, FALSE, 60000);
         if (w == WAIT_OBJECT_0 + 1)
             ExitProcess(0);
@@ -385,6 +388,8 @@ static BOOL RunOnce(int Iter, int Order, SHARED *Tot, LONG *Hangs)
         W = (HWND)Sh->hwndW;
         if (Order == 0)
         {
+            if (WaitForSingleObject(Ev[EV_BIDLE], 20000) != WAIT_OBJECT_0)
+                Ok = FALSE;
             if (!EndHelper(&PiH, Ev[EV_EXIT_H], Terminate))
             {
                 InterlockedIncrement(Hangs);
