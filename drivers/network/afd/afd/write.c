@@ -1292,10 +1292,14 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         return UnlockAndMaybeComplete( FCB, STATUS_SUCCESS, Irp, TotalBytesCopied );
     }
 
-    /* An overlapped send whose bytes all went into the send window is complete at once, with the byte count (Windows:
-     * a send that fits the send buffer does not wait for the transport). The transport takes the bytes of the window
-     * in the background; no request waits for them, so they are ghosts like those of a send that cannot wait */
-    if ((SendReq->AfdFlags & AFD_OVERLAPPED) && TotalBytesCopied == SendLength)
+    /* A send whose bytes all went into the send window is complete at once, with the byte count, overlapped or on a
+     * blocking socket (Windows: a send that fits the send buffer does not wait for the transport). The transport takes
+     * the bytes of the window in the background; no request waits for them, so they are ghosts like those of a send
+     * that cannot wait. A blocking send left queued here waited for the transport in an alertable wait, where the
+     * completion routines of the thread's other requests ran inside the send instead of at its next alertable wait.
+     * A send that asked to complete only once its data is with a peer on this machine (TransmitFile) stays queued:
+     * the transport gets the delivery flag from the queued request (AfdTdiSendFlags) */
+    if (TotalBytesCopied == SendLength && !(SendReq->AfdFlags & AFD_SEND_DELIVERED))
     {
         UnlockBuffers( SendReq->BufferArray, SendReq->BufferCount, FALSE );
 
