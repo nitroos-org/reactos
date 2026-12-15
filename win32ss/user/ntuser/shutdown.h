@@ -12,3 +12,12 @@ UserInitiateShutdown(IN PETHREAD Thread,
 NTSTATUS
 UserEndShutdown(IN PETHREAD Thread,
                 IN NTSTATUS ShutdownStatus);
+
+NTSTATUS
+UserBeginPowerButtonRequest(VOID);
+
+VOID
+UserAbandonPowerButtonRequest(VOID);
+
+BOOLEAN
+UserPowerButtonRequestTaken(VOID);

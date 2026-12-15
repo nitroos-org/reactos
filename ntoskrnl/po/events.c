@@ -32,6 +32,25 @@ PopGetSysButton(
 PKWIN32_POWEREVENT_CALLOUT PopEventCallout;
 extern PCALLBACK_OBJECT SetSystemTimeCallback;
 
+/*
+ * The power button. A press queues the worker, unless the worker is handling one already (PopPowerButtonBusy). The
+ * worker asks Winlogon to shut down (PopPowerButtonCallout); when nobody can take the request it shuts down directly.
+ * When win32k posted the request but Winlogon has not taken it (begun its logoff or shutdown) PO_POWER_BUTTON_WATCHDOG
+ * later, and the kernel shutdown has not started, the watchdog shuts down directly: a hung or missing receiver must
+ * not leave the button without effect. Once Winlogon took the request the kernel does nothing more: what comes of it
+ * (a program that stops the shutdown, or one that never answers) is what comes of Start > Shut down, and a later press
+ * asks again. The time leaves several times the end-of-session limits (5 s for a hung application, 20 s to end one,
+ * 5 s to stop a service) that the normal shutdown waits through.
+ */
+#define PO_POWER_BUTTON_WATCHDOG (-120LL * 10000000LL)
+
+static volatile LONG PopPowerButtonBusy;
+static BOOLEAN PopPowerButtonWatchdogReady;
+static WORK_QUEUE_ITEM PopPowerButtonWorkItem;
+static WORK_QUEUE_ITEM PopPowerButtonWatchdogWorkItem;
+static KTIMER PopPowerButtonTimer;
+static KDPC PopPowerButtonDpc;
+
 /* FUNCTIONS *****************************************************************/
 
 VOID
@@ -72,6 +91,94 @@ PoNotifySystemTimeSet(VOID)
     }
 }
 
+/* The watchdog: the request was posted to Winlogon and the system has not begun to shut down */
+static
+VOID
+NTAPI
+PopPowerButtonWatchdogWorker(
+    _In_ PVOID Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+
+    if (PopAction.Shutdown)
+        return;
+
+    /* Winlogon took it: what came of it is Winlogon's (a program may have stopped the shutdown) */
+    if (NT_SUCCESS(PopPowerButtonCallout(PS_W32_EVENT_CODE_NITRO_POWER_BUTTON_TAKEN)))
+    {
+        DPRINT1("Power button: Winlogon took the request and did not shut down\n");
+        return;
+    }
+
+    DPRINT1("Power button: Winlogon did not take the request, shutting down now\n");
+    ZwShutdownSystem(ShutdownNoReboot);
+}
+
+static
+VOID
+NTAPI
+PopPowerButtonDpcRoutine(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2)
+{
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(DeferredContext);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    ExQueueWorkItem(&PopPowerButtonWatchdogWorkItem, DelayedWorkQueue);
+}
+
+/* The power button was pressed: shut down as Start > Shut down does, or directly when nobody can */
+static
+VOID
+NTAPI
+PopPowerButtonWorker(
+    _In_ PVOID Context)
+{
+    LARGE_INTEGER DueTime;
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    /* A shutdown is already running */
+    if (PopAction.Shutdown)
+        return;
+
+    Status = PopPowerButtonCallout(PS_W32_EVENT_CODE_NITRO_POWER_BUTTON);
+    if (!NT_SUCCESS(Status))
+    {
+        /* Nobody in user mode can shut down (setup, text mode, before Winlogon): do it here, once */
+        DPRINT1("Power button: no Winlogon to ask, shutting down now\n");
+        ZwShutdownSystem(ShutdownNoReboot);
+        return;
+    }
+
+    if (Status == STATUS_SUCCESS)
+    {
+        /* A new request: the watchdog counts from now */
+        DPRINT1("Power button: Winlogon was asked to shut down\n");
+        if (!PopPowerButtonWatchdogReady)
+        {
+            ExInitializeWorkItem(&PopPowerButtonWatchdogWorkItem, PopPowerButtonWatchdogWorker, NULL);
+            KeInitializeDpc(&PopPowerButtonDpc, PopPowerButtonDpcRoutine, NULL);
+            KeInitializeTimer(&PopPowerButtonTimer);
+            PopPowerButtonWatchdogReady = TRUE;
+        }
+        DueTime.QuadPart = PO_POWER_BUTTON_WATCHDOG;
+        KeSetTimer(&PopPowerButtonTimer, DueTime, &PopPowerButtonDpc);
+    }
+    else
+    {
+        DPRINT1("Power button: a shutdown of Winlogon is in hand already\n");
+    }
+
+    /* A later press is handled again */
+    InterlockedExchange(&PopPowerButtonBusy, 0);
+}
+
 static NTSTATUS
 NTAPI
 PopGetSysButtonCompletion(
@@ -95,12 +202,15 @@ PopGetSysButtonCompletion(
         if (SysButton == 0) DbgPrint(" WAKE");
         DbgPrint(" )\n");
 
-        if (SysButton & SYS_BUTTON_POWER)
+        /*
+         * The power button starts the shutdown of the system (no power policy setting is read: that is its default
+         * action). Not from this completion routine: a worker thread asks user mode to do it, one press at a time.
+         */
+        if ((SysButton & SYS_BUTTON_POWER) &&
+            (InterlockedCompareExchange(&PopPowerButtonBusy, 1, 0) == 0))
         {
-            /* FIXME: Read registry for the action we should perform here */
-            DPRINT1("Initiating shutdown after power button event\n");
-
-            ZwShutdownSystem(ShutdownNoReboot);
+            ExInitializeWorkItem(&PopPowerButtonWorkItem, PopPowerButtonWorker, NULL);
+            ExQueueWorkItem(&PopPowerButtonWorkItem, DelayedWorkQueue);
         }
     }
 
