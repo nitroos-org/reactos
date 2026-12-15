@@ -10,6 +10,11 @@
 #include <shlwapi_undoc.h> // AssocCreateElement
 #include "evalcmd/elements.h" // ASSOCQUERY_*
 #include <evalcmd.h> // SHELL32_CAssocElement_Version
+
+// Not visible at the default header level; values as in the Windows 10 SDK
+#define K_ASSOCSTR_DELEGATEEXECUTE ((ASSOCSTR)18)
+#define K_ASSOCSTR_PROGID ((ASSOCSTR)20)
+#define K_ASSOCSTR_APPID ((ASSOCSTR)21)
 #if NTDDI_VERSION < NTDDI_WIN10_RS1
 #define ASSOCF_PER_MACHINE_ONLY 0x00008000
 #endif
@@ -341,6 +346,30 @@ void CQueryAssociations::Reset()
         RegCloseKey(hkeyProgID);
     hkeySource = hkeyProgID = NULL;
     m_InitType = 0;
+    m_szSource[0] = UNICODE_NULL;
+}
+
+// The ProgID that answers for the name the object was initialised with: for an extension the one the user chose, else the
+// default value of the extension key; for a protocol or a ProgID the one the user chose, else the name itself (Windows 10)
+HRESULT CQueryAssociations::GetProgIdName(LPWSTR pszOut, UINT cchOut)
+{
+    if (!m_szSource[0] || m_InitType == 'A' || m_InitType == '{')
+        return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
+
+    if (m_InitType == '.')
+    {
+        if (!(m_InitFlags & ASSOCF_PER_MACHINE_ONLY) && HCR_GetUserChoiceOfExtension(m_szSource, pszOut, cchOut))
+            return S_OK;
+        if (FAILED(SHELL_RegGetString(HKEY_CLASSES_ROOT, m_szSource, NULL, pszOut, cchOut)) || !*pszOut)
+            return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
+        return S_OK;
+    }
+
+    if (!(m_InitFlags & ASSOCF_PER_MACHINE_ONLY) && hkeySource &&
+        RegQueryValueExW(hkeySource, L"URL Protocol", NULL, NULL, NULL, NULL) == ERROR_SUCCESS &&
+        HCR_GetUserChoiceOfUrlProtocol(m_szSource, pszOut, cchOut))
+        return S_OK;
+    return StringCchCopyW(pszOut, cchOut, m_szSource);
 }
 
 HRESULT CQueryAssociations::DuplicateHKey(HKEY hKey, HKEY *phKey)
@@ -469,6 +498,7 @@ HRESULT STDMETHODCALLTYPE CQueryAssociations::Init(
 
         if (!*pszAssoc)
             return E_INVALIDARG;
+        StringCchCopyW(m_szSource, _countof(m_szSource), pszAssoc);
 
         if (m_InitType == '.')
         {
@@ -539,7 +569,7 @@ HRESULT STDMETHODCALLTYPE CQueryAssociations::GetString(
     if (!GetClassHandle())
         goto trybase;
 
-    switch (str)
+    switch ((int)str) // int: some values are not in the enum at the default header level
     {
         case ASSOCSTR_COMMAND:
         {
@@ -671,6 +701,36 @@ HRESULT STDMETHODCALLTYPE CQueryAssociations::GetString(
             if (SUCCEEDED(hr))
                 return ReturnAndFreeString(flags, pszOut, pcchOut, pszResult, hr / sizeof(WCHAR));
             // TODO: On Vista+, if not even the base class nor "*" provides a tip, it returns a default?
+            break;
+        }
+        case K_ASSOCSTR_PROGID:
+        {
+            WCHAR szProgId[MAX_PATH];
+            hr = GetProgIdName(szProgId, _countof(szProgId));
+            if (SUCCEEDED(hr))
+                return this->ReturnString(flags, pszOut, pcchOut, szProgId, lstrlenW(szProgId) + 1);
+            break;
+        }
+        case K_ASSOCSTR_DELEGATEEXECUTE:
+        {
+            RegKeyRef KeyRef;
+            WCHAR szCLSID[MAX_PATH];
+            hr = OpenShellVerbKey(flags, pszExtra, L"command", KeyRef);
+            if (SUCCEEDED(hr))
+                hr = SHELL_RegGetString(KeyRef, NULL, L"DelegateExecute", szCLSID, _countof(szCLSID));
+            if (SUCCEEDED(hr))
+                return this->ReturnString(flags, pszOut, pcchOut, szCLSID, lstrlenW(szCLSID) + 1);
+            hr = HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
+            break;
+        }
+        case K_ASSOCSTR_APPID:
+        {
+            WCHAR szAppId[MAX_PATH];
+            hr = SHELL_RegGetString(GetClassHandle(), L"Application", L"AppUserModelID", szAppId, _countof(szAppId));
+            if (SUCCEEDED(hr))
+                return this->ReturnString(flags, pszOut, pcchOut, szAppId, lstrlenW(szAppId) + 1);
+            // measured on Windows 10: an extension says no association, a protocol says file not found
+            hr = HRESULT_FROM_WIN32(m_InitType == '.' ? ERROR_NO_ASSOCIATION : ERROR_FILE_NOT_FOUND);
             break;
         }
         case ASSOCSTR_SHELLEXTENSION:

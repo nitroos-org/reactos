@@ -29,6 +29,7 @@ list(APPEND SOURCE
     LockServer.cpp
     Int64ToString.cpp
     ApplicationActivationManager.cpp
+    AssocQueryStringProgId.cpp
     IApplicationAssociationRegistration.cpp
     UserChoiceHandlers.cpp
     IDestinationList.cpp
