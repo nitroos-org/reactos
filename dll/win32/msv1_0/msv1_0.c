@@ -851,6 +851,8 @@ MsvpChangePassword(IN PLSA_CLIENT_REQUEST ClientRequest,
     PENCRYPTED_LM_OWF_PASSWORD pOldLmEncryptedWithNewLm = NULL;
     PENCRYPTED_LM_OWF_PASSWORD pNewLmEncryptedWithOldLm = NULL;
     PVOID DpapiChange;
+    ENCRYPTED_NT_OWF_PASSWORD StoredNtPassword;
+    BOOLEAN StoredNtPresent = FALSE, StoredBlank = FALSE, OldPasswordKnown = FALSE;
 
     TRACE("MsvpChangePassword()\n");
 
@@ -1002,6 +1004,15 @@ MsvpChangePassword(IN PLSA_CLIENT_REQUEST ClientRequest,
             goto done;
         }
         Blank = !UserInfo->All.NtPasswordPresent && !UserInfo->All.LmPasswordPresent;
+        /* The stored NT hash: the data protection keys are prepared only for a caller who knows the old password */
+        if (UserInfo->All.NtPasswordPresent &&
+            UserInfo->All.NtOwfPassword.Buffer != NULL &&
+            UserInfo->All.NtOwfPassword.Length >= sizeof(StoredNtPassword))
+        {
+            RtlCopyMemory(&StoredNtPassword, UserInfo->All.NtOwfPassword.Buffer, sizeof(StoredNtPassword));
+            StoredNtPresent = TRUE;
+        }
+        StoredBlank = Blank;
         SamIFree_SAMPR_USER_INFO_BUFFER(UserInfo, UserAllInformation);
 
         if (Blank &&
@@ -1024,6 +1035,23 @@ MsvpChangePassword(IN PLSA_CLIENT_REQUEST ClientRequest,
         TRACE("SystemFunction007 failed (Status 0x%08lx)\n", Status);
         goto done;
     }
+
+    /* Does the old password match the stored one? (compared in constant time; a blank account: the empty password) */
+    if (StoredNtPresent)
+    {
+        const UCHAR *Given = (const UCHAR *)&OldNtPassword, *Stored = (const UCHAR *)&StoredNtPassword;
+        UCHAR Difference = 0;
+        ULONG i;
+
+        for (i = 0; i < sizeof(StoredNtPassword); i++)
+            Difference |= Given[i] ^ Stored[i];
+        OldPasswordKnown = (Difference == 0);
+    }
+    else
+    {
+        OldPasswordKnown = StoredBlank && RequestBuffer->OldPassword.Length == 0;
+    }
+    RtlSecureZeroMemory(&StoredNtPassword, sizeof(StoredNtPassword));
 
     /* Calculate the NT hash for the new password */
     Status = SystemFunction007(&RequestBuffer->NewPassword,
@@ -1121,11 +1149,17 @@ MsvpChangePassword(IN PLSA_CLIENT_REQUEST ClientRequest,
         goto done;
     }
 
-    /* The data protection keys of the user follow the password (prepared while the old one still opens them) */
-    DpapiChange = MsvpDpapiChangeBegin((PSID)DomainSid,
-                                       RelativeIds.Element[0],
-                                       &RequestBuffer->OldPassword,
-                                       &RequestBuffer->NewPassword);
+    /* The data protection keys of the user follow the password (prepared while the old one still opens them).
+       Only for the right old password: SAM checks it only below, and a caller who does not know it must neither
+       make the LSA work on the user's keys nor learn anything from how long that takes */
+    DpapiChange = NULL;
+    if (OldPasswordKnown)
+    {
+        DpapiChange = MsvpDpapiChangeBegin((PSID)DomainSid,
+                                           RelativeIds.Element[0],
+                                           &RequestBuffer->OldPassword,
+                                           &RequestBuffer->NewPassword);
+    }
 
     /* Change the password */
     Status = SamrChangePasswordUser(UserHandle,
