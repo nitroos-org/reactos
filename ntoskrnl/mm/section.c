@@ -2224,6 +2224,33 @@ MiUnlockFileForPageIn(
     FsRtlExitFileSystem();
 }
 
+/* Find the region of a view that holds Address; used again after every drop of the address space lock */
+static
+PMM_REGION
+MiFindViewRegion(MEMORY_AREA* MemoryArea, PVOID Address)
+{
+    PMM_REGION Region;
+
+    Region = MmFindRegion((PVOID)MA_GetStartingAddress(MemoryArea),
+                          &MemoryArea->SectionData.RegionListHead,
+                          Address, NULL);
+    ASSERT(Region != NULL);
+    return Region;
+}
+
+/* The protection a fault on a page of this region maps: copy-on-write sections map writable regions read-only */
+static
+ULONG
+MiViewFaultAttributes(PMM_SECTION_SEGMENT Segment, PMM_REGION Region)
+{
+    if ((Segment->WriteCopy) &&
+        (Region->Protect == PAGE_READWRITE || Region->Protect == PAGE_EXECUTE_READWRITE))
+    {
+        return Region->Protect == PAGE_READWRITE ? PAGE_READONLY : PAGE_EXECUTE_READ;
+    }
+    return Region->Protect;
+}
+
 static
 NTSTATUS
 MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
@@ -2275,10 +2302,7 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
                       + MemoryArea->SectionData.ViewOffset;
 
     Segment = MemoryArea->SectionData.Segment;
-    Region = MmFindRegion((PVOID)MA_GetStartingAddress(MemoryArea),
-                          &MemoryArea->SectionData.RegionListHead,
-                          Address, NULL);
-    ASSERT(Region != NULL);
+    Region = MiFindViewRegion(MemoryArea, Address);
 
     /* Check for a NOACCESS mapping */
     if (Region->Protect & PAGE_NOACCESS)
@@ -2363,6 +2387,9 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         MmDeletePageFileMapping(Process, PAddress, &DummyEntry);
         ASSERT(DummyEntry == MM_WAIT_ENTRY);
 
+        /* The region may have changed while the lock was dropped */
+        Region = MiFindViewRegion(MemoryArea, Address);
+
         Status = MmCreateVirtualMapping(Process,
                                         PAddress,
                                         Region->Protect,
@@ -2428,16 +2455,7 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
     /*
      * Check if this page needs to be mapped COW
      */
-    if ((Segment->WriteCopy) &&
-        (Region->Protect == PAGE_READWRITE || Region->Protect == PAGE_EXECUTE_READWRITE))
-    {
-        Attributes = Region->Protect == PAGE_READWRITE ? PAGE_READONLY : PAGE_EXECUTE_READ;
-    }
-    else
-    {
-        Attributes = Region->Protect;
-    }
-
+    Attributes = MiViewFaultAttributes(Segment, Region);
 
     /*
      * Get the entry corresponding to the offset within the section
@@ -2560,6 +2578,10 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         MmLockAddressSpace(AddressSpace);
         MmLockSectionSegment(Segment);
 
+        /* The region may have changed while the lock was dropped */
+        Region = MiFindViewRegion(MemoryArea, Address);
+        Attributes = MiViewFaultAttributes(Segment, Region);
+
         /*
          * Check the entry. No one should change the status of a page
          * that has a pending page-in.
@@ -2674,10 +2696,7 @@ MiAccessFaultSectionView(PMMSUPPORT AddressSpace,
     DPRINT("MmAccessFaultSectionView(%p, %p, %p)\n", AddressSpace, MemoryArea, Address);
 
     /* Get the region for this address */
-    Region = MmFindRegion((PVOID)MA_GetStartingAddress(MemoryArea),
-                        &MemoryArea->SectionData.RegionListHead,
-                        Address, NULL);
-    ASSERT(Region != NULL);
+    Region = MiFindViewRegion(MemoryArea, Address);
     if (!(Region->Protect & PAGE_IS_WRITABLE))
         return STATUS_ACCESS_VIOLATION;
 
@@ -2690,6 +2709,11 @@ MiAccessFaultSectionView(PMMSUPPORT AddressSpace,
             /* This is invalid access ! */
             return Status;
         }
+
+        /* The address space lock may have been dropped: look again and check the access again */
+        Region = MiFindViewRegion(MemoryArea, Address);
+        if (!(Region->Protect & PAGE_IS_WRITABLE))
+            return STATUS_ACCESS_VIOLATION;
     }
 
     /*
