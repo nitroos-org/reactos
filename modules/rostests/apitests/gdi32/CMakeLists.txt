@@ -21,6 +21,7 @@ list(APPEND SOURCE
     CreateCompatibleBitmap.c
     CreateCompatibleDC.c
     CreateDIBitmap.c
+    ColorSpace.c
     CreateDIBPatternBrush.c
     CreateDIBSection.c
     DeletePalette.c

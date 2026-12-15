@@ -47,6 +47,7 @@ list(APPEND SOURCE
     ntgdi/NtGdiSelectBrush.c
     ntgdi/NtGdiSelectFont.c
     ntgdi/NtGdiSelectPen.c
+    ntgdi/NtGdiSetColorSpace.c
     ntgdi/NtGdiSetBitmapBits.c
     ntgdi/NtGdiSetDIBitsToDeviceInternal.c
     ntgdi/NtGdiSetPixel.c

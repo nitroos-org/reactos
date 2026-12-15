@@ -47,6 +47,7 @@ extern void func_NtGdiSelectBitmap(void);
 extern void func_NtGdiSelectBrush(void);
 extern void func_NtGdiSelectFont(void);
 extern void func_NtGdiSelectPen(void);
+extern void func_NtGdiSetColorSpace(void);
 extern void func_NtGdiSetBitmapBits(void);
 extern void func_NtGdiSetDIBitsToDeviceInternal(void);
 extern void func_NtGdiSetPixel(void);
@@ -153,6 +154,7 @@ const struct test winetest_testlist[] =
     { "NtGdiSelectBrush", func_NtGdiSelectBrush },
     { "NtGdiSelectFont", func_NtGdiSelectFont },
     { "NtGdiSelectPen", func_NtGdiSelectPen },
+    { "NtGdiSetColorSpace", func_NtGdiSetColorSpace },
     { "NtGdiSetBitmapBits", func_NtGdiSetBitmapBits },
     { "NtGdiSetDIBitsToDeviceInternal", func_NtGdiSetDIBitsToDeviceInternal },
     { "NtGdiSetPixel", func_NtGdiSetPixel },
