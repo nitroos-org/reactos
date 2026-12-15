@@ -64,6 +64,7 @@ extern void func_sendroutine(void);
 extern void func_transmitdelivered(void);
 extern void func_sendthreadexit(void);
 extern void func_recvthreadexit(void);
+extern void func_selectresetfull(void);
 extern void func_routinectx(void);
 extern void func_notconn(void);
 extern void func_tcpnodelay(void);
@@ -201,6 +202,7 @@ const struct test winetest_testlist[] =
     { "transmitdelivered", func_transmitdelivered },
     { "sendthreadexit", func_sendthreadexit },
     { "recvthreadexit", func_recvthreadexit },
+    { "selectresetfull", func_selectresetfull },
     { "routinectx", func_routinectx },
     { "notconn", func_notconn },
     { "addresschange", func_addresschange },
