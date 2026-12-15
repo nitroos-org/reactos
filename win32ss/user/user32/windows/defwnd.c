@@ -990,14 +990,14 @@ RealDefWindowProcA(HWND hWnd,
 
         case WM_SETTEXT:
         {
-            DefSetText(hWnd, (PCWSTR)lParam, TRUE);
+            /* FALSE for a text longer than the window keeps (the window is then left without a text) */
+            Result = DefSetText(hWnd, (PCWSTR)lParam, TRUE);
 
             if ((GetWindowLongPtrW(hWnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION)
             {
                 UserPaintCaption(Wnd, DC_TEXT);
                 IntNotifyWinEvent(EVENT_OBJECT_NAMECHANGE, hWnd, OBJID_WINDOW, CHILDID_SELF, 0);
             }
-            Result = 1;
             break;
         }
 
@@ -1210,11 +1210,11 @@ RealDefWindowProcW(HWND hWnd,
 
         case WM_SETTEXT:
         {
-            DefSetText(hWnd, (PCWSTR)lParam, FALSE);
+            /* FALSE for a text longer than the window keeps (the window is then left without a text) */
+            Result = DefSetText(hWnd, (PCWSTR)lParam, FALSE);
 
             if ((GetWindowLongPtrW(hWnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION)
                 UserPaintCaption(Wnd, DC_TEXT);
-            Result = 1;
             break;
         }
 

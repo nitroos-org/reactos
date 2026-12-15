@@ -511,7 +511,9 @@ co_IntCallWindowProc(WNDPROC Proc,
       ProbeForRead(ResultPointer, ArgumentLength, 1);
       /* Simulate old behaviour: copy into our local buffer */
       RtlMoveMemory(Arguments, ResultPointer, ArgumentLength);
-      if (BigBuffer)
+      /* WM_COPYDATA is read-only: nothing of the receiver's block goes back (the 32-bit layer also rebuilt the
+         record in it for a 32-bit procedure) */
+      if (BigBuffer && Message != WM_COPYDATA)
       {
          /* What the window procedure left in the large buffer goes back where the write-back below takes it from:
             the size is ours, never one from user mode, and the block is still read as user memory */
@@ -859,6 +861,41 @@ IntDebugHookPlainLParam(INT HookId, INT Code)
     return FALSE;
 }
 
+/* The message buffer of a CALLWNDPROC or CALLWNDPROCRET hook call that is too large for the stack of the receiving
+   thread (the arguments are copied onto it) goes into a block of this process, which is the receiver's, as for the
+   window procedure in co_IntCallWindowProc; the hook gets its address (lParamSize -2). The block is tied to the
+   callback memory Argument. FALSE: no block, the hook is not called */
+static BOOL
+IntCbHookBlock(PVOID Argument, PVOID Source, SIZE_T Size, PVOID *Block)
+{
+   SIZE_T BlockSize = Size;
+   BOOL Copied = TRUE;
+
+   *Block = NULL;
+   /* A 32-bit process gets the address as a 32-bit value: the block lies below 2 GB there */
+   if (!NT_SUCCESS(ZwAllocateVirtualMemory(NtCurrentProcess(), Block, Win32kUserViewZeroBits(PsGetCurrentProcess()),
+                                           &BlockSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)))
+   {
+      *Block = NULL;
+      return FALSE;
+   }
+   /* freed with the callback memory if the thread ends inside the callback */
+   IntCbSetUserBlock(Argument, *Block);
+   /* the process can change its own memory: a fault here is a hook that is not called */
+   _SEH2_TRY
+   {
+      RtlCopyMemory(*Block, Source, Size);
+   }
+   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   {
+      Copied = FALSE;
+   }
+   _SEH2_END;
+   if (!Copied)
+      IntCbFreeUserBlock(Argument, Block);
+   return Copied;
+}
+
 LRESULT APIENTRY
 co_IntCallHookProc(INT HookId,
                    INT Code,
@@ -869,6 +906,21 @@ co_IntCallHookProc(INT HookId,
                    ULONG_PTR offPfn,
                    BOOLEAN Ansi,
                    PUNICODE_STRING ModuleName)
+{
+   return co_IntCallHookProcEx(HookId, Code, wParam, lParam, Proc, Mod, offPfn, Ansi, ModuleName, FALSE);
+}
+
+LRESULT APIENTRY
+co_IntCallHookProcEx(INT HookId,
+                     INT Code,
+                     WPARAM wParam,
+                     LPARAM lParam,
+                     HOOKPROC Proc,
+                     INT Mod,
+                     ULONG_PTR offPfn,
+                     BOOLEAN Ansi,
+                     PUNICODE_STRING ModuleName,
+                     BOOLEAN FlatDebugRecord)
 {
    ULONG ArgumentLength;
    PVOID Argument = NULL;
@@ -885,6 +937,8 @@ co_IntCallHookProc(INT HookId,
    PMSG pMsg = NULL;
    BOOL Hit = FALSE;
    UINT lParamSize = 0;
+   UINT BlockSize = 0;
+   PVOID Block = NULL;
    CWPSTRUCT* pCWP = NULL;
    CWPRETSTRUCT* pCWPR = NULL;
    PDEBUGHOOKINFO pDebug = NULL;
@@ -969,6 +1023,12 @@ co_IntCallHookProc(INT HookId,
          }
          else
              lParamSize = lParamMemorySize(pCWP->message, pCWP->wParam, pCWP->lParam);
+         /* too large for the stack: in a block (IntCbHookBlock) */
+         if (lParamSize > CB_MAX_STACK_LPARAM)
+         {
+             BlockSize = lParamSize;
+             lParamSize = 0;
+         }
          ArgumentLength += lParamSize;
          break;
       }
@@ -982,6 +1042,11 @@ co_IntCallHookProc(INT HookId,
          }
          else
              lParamSize = lParamMemorySize(pCWPR->message, pCWPR->wParam, pCWPR->lParam);
+         if (lParamSize > CB_MAX_STACK_LPARAM)
+         {
+             BlockSize = lParamSize;
+             lParamSize = 0;
+         }
          ArgumentLength += lParamSize;
          break;
       }
@@ -999,7 +1064,14 @@ co_IntCallHookProc(INT HookId,
          pDebug = (PDEBUGHOOKINFO)lParam;
          if (!pDebug)
             goto Fault_Exit;
-         lParamSize = IntDebugHookRecordSize((INT)wParam, pDebug->code, pDebug->lParam);
+         /* the record of CALLWNDPROC(RET) of a caller in user mode: only the record (IntDebugHookCopyRecord copies
+            no more than the size of the record) */
+         if (FlatDebugRecord && pDebug->lParam && (INT)wParam == WH_CALLWNDPROC)
+            lParamSize = sizeof(CWPSTRUCT);
+         else if (FlatDebugRecord && pDebug->lParam && (INT)wParam == WH_CALLWNDPROCRET)
+            lParamSize = sizeof(CWPRETSTRUCT);
+         else
+            lParamSize = IntDebugHookRecordSize((INT)wParam, pDebug->code, pDebug->lParam);
          ArgumentLength += sizeof(DEBUGHOOKINFO) + lParamSize;
          break;
       default:
@@ -1022,7 +1094,7 @@ co_IntCallHookProc(INT HookId,
    Common->Mod = Mod;
    Common->offPfn = offPfn;
    Common->Ansi = Ansi;
-   Common->lParamSize = lParamSize;
+   Common->lParamSize = BlockSize ? (UINT)-2 : lParamSize;
    if (ModuleName->Buffer && ModuleName->Length)
    {
       /* Defense in depth: never copy more than the fixed array can hold,
@@ -1099,6 +1171,12 @@ co_IntCallHookProc(INT HookId,
              if (Hit)
                 goto Fault_Exit;
          }
+         else if (BlockSize)
+         {
+             if (!IntCbHookBlock(Argument, (PVOID)pCWP->lParam, BlockSize, &Block))
+                goto Fault_Exit;
+             pcwps->cwps.lParam = (LPARAM)Block;
+         }
       }
          break;
       case WH_CALLWNDPROCRET:
@@ -1118,6 +1196,12 @@ co_IntCallHookProc(INT HookId,
              _SEH2_END;
              if (Hit)
                 goto Fault_Exit;
+         }
+         else if (BlockSize)
+         {
+             if (!IntCbHookBlock(Argument, (PVOID)pCWPR->lParam, BlockSize, &Block))
+                goto Fault_Exit;
+             pcwprs->cwprs.lParam = (LPARAM)Block;
          }
       }
          break;
@@ -1201,7 +1285,8 @@ co_IntCallHookProc(INT HookId,
       goto Fault_Exit;
    }
 
-   /* Support write backs... SEH is in UserCallNextHookEx. */
+   /* Support write backs: the records are the kernel's (co_UserCallNextHookEx passes copies of the caller's ones
+      and writes them back under probes) */
    switch (HookId)
    {
       case WH_CBT:
@@ -1243,6 +1328,8 @@ Fault_Exit:
    {
       ERR("Exception CallHookProc HookId %d Code %d\n",HookId,Code);
    }
+   /* nothing of the block goes back: the hook's message buffer is a copy */
+   if (Block) IntCbFreeUserBlock(Argument, &Block);
    if (Argument) IntCbFreeMemory(Argument);
 
    return Result;

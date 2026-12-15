@@ -4118,7 +4118,8 @@ NtUserGetComboBoxInfo(
    COMBOBOXINFO Info;
 
    TRACE("Enter NtUserGetComboBoxInfo\n");
-   UserEnterShared();
+   /* (exclusive: a combo box that is not the system's is sent a message) */
+   UserEnterExclusive();
 
    if (!(Wnd = UserGetWindowObject(hWnd)))
    {
@@ -4147,18 +4148,13 @@ NtUserGetComboBoxInfo(
 
    ppi = PsGetCurrentProcessWin32Process();
 
-   // Pass the user pointer, it was already probed.
+   /* A combo box that is not the system's (the version 6 combo box of comctl32) is asked, with a kernel copy of
+      the caller's record, in this process or another one (measured on Windows 10: answered in another process
+      of either bitness): its window procedure gets the record in its own layout, which for a 32-bit procedure
+      is not the layout of the record of this kernel */
    if ((Wnd->pcls->atomClassName != gpsi->atomSysClass[ICLS_COMBOBOX]) && Wnd->fnid != FNID_COMBOBOX)
    {
-      /* The record of a window of another process is not carried (its layout depends on the receiver's
-         bitness): the caller's address is never sent there */
-      if (ppi != Wnd->head.pti->ppi)
-      {
-         EngSetLastError(ERROR_ACCESS_DENIED);
-         Ret = FALSE;
-         goto Exit;
-      }
-      Ret = (BOOL)co_IntSendMessage(UserHMGetHandle(Wnd), CB_GETCOMBOBOXINFO, 0, (LPARAM)pcbi);
+      Ret = (BOOL)co_IntSendMessageWithRecord(UserHMGetHandle(Wnd), CB_GETCOMBOBOXINFO, 0, (LPARAM)pcbi);
       goto Exit;
    }
 
@@ -5198,26 +5194,43 @@ Exit:
    return Ret;
 }
 
+/* The longest text the default window procedure stores, in characters (Windows 10, measured: 65535 is stored, a
+   longer text is refused and the window text is left empty) */
+#define DEF_TEXT_MAX_CHARS 65535
+
+/* WM_SETTEXT of the default window procedure of the kernel. WindowText is a null-terminated buffer of the kernel
+   (the copy of the caller's text): it belongs to the caller and is not freed here. A text longer than
+   DEF_TEXT_MAX_CHARS is refused as in NtUserDefSetText: FALSE, the window is left without a text */
 BOOL APIENTRY
 DefSetText(PWND Wnd, PCWSTR WindowText)
 {
-   UNICODE_STRING UnicodeString;
+   SIZE_T Chars = 0;
+   ULONG Bytes;
    BOOL Ret = FALSE;
 
-   RtlInitUnicodeString(&UnicodeString, WindowText);
+   if (WindowText)
+      Chars = wcsnlen(WindowText, DEF_TEXT_MAX_CHARS + 1);
+   if (Chars > DEF_TEXT_MAX_CHARS)
+   {
+      Wnd->strName.Length = 0;
+      if (Wnd->strName.Buffer != NULL)
+          Wnd->strName.Buffer[0] = L'\0';
+      return FALSE;
+   }
+   Bytes = (ULONG)(Chars * sizeof(WCHAR));
 
-   if (UnicodeString.Length != 0)
+   if (Bytes != 0)
    {
       if (Wnd->strName.MaximumLength > 0 &&
-          UnicodeString.Length <= Wnd->strName.MaximumLength - sizeof(UNICODE_NULL))
+          Bytes <= Wnd->strName.MaximumLength - sizeof(UNICODE_NULL))
       {
          ASSERT(Wnd->strName.Buffer != NULL);
 
-         Wnd->strName.Length = UnicodeString.Length;
-         Wnd->strName.Buffer[UnicodeString.Length / sizeof(WCHAR)] = L'\0';
+         Wnd->strName.Length = Bytes;
+         Wnd->strName.Buffer[Bytes / sizeof(WCHAR)] = L'\0';
          RtlCopyMemory(Wnd->strName.Buffer,
-                              UnicodeString.Buffer,
-                              UnicodeString.Length);
+                              WindowText,
+                              Bytes);
       }
       else
       {
@@ -5231,15 +5244,15 @@ DefSetText(PWND Wnd, PCWSTR WindowText)
          }
 
          Wnd->strName.Buffer = DesktopHeapAlloc(Wnd->head.rpdesk,
-                                                   UnicodeString.Length + sizeof(UNICODE_NULL));
+                                                   Bytes + sizeof(UNICODE_NULL));
          if (Wnd->strName.Buffer != NULL)
          {
-            Wnd->strName.Buffer[UnicodeString.Length / sizeof(WCHAR)] = L'\0';
+            Wnd->strName.Buffer[Bytes / sizeof(WCHAR)] = L'\0';
             RtlCopyMemory(Wnd->strName.Buffer,
-                                 UnicodeString.Buffer,
-                                 UnicodeString.Length);
-            Wnd->strName.MaximumLength = UnicodeString.Length + sizeof(UNICODE_NULL);
-            Wnd->strName.Length = UnicodeString.Length;
+                                 WindowText,
+                                 Bytes);
+            Wnd->strName.MaximumLength = Bytes + sizeof(UNICODE_NULL);
+            Wnd->strName.Length = Bytes;
          }
          else
          {
@@ -5266,7 +5279,6 @@ DefSetText(PWND Wnd, PCWSTR WindowText)
 
    Ret = TRUE;
 Exit:
-   if (UnicodeString.Buffer) RtlFreeUnicodeString(&UnicodeString);
    return Ret;
 }
 
@@ -5284,7 +5296,9 @@ NtUserDefSetText(HWND hWnd, PLARGE_STRING WindowText)
 {
    PWND Wnd;
    LARGE_STRING SafeText;
-   UNICODE_STRING UnicodeString;
+   PWSTR Text = NULL;
+   ULONG Bytes = 0;
+   BOOL TooLong = FALSE;
    BOOL Ret = TRUE;
 
    TRACE("Enter NtUserDefSetText\n");
@@ -5319,16 +5333,44 @@ NtUserDefSetText(HWND hWnd, PLARGE_STRING WindowText)
    // ReactOS uses Unicode and not mixed. Up/Down converting will take time.
    // Brought to you by: The Wine Project! Dysfunctional Thought Processes!
    // Now we know what the bAnsi is for.
-   RtlInitUnicodeString(&UnicodeString, NULL);
-   if (SafeText.Buffer)
+   /* The text is the Length bytes of the caller's string (user32 counts them up to the terminating null), converted
+      into a buffer of the kernel; its length is not limited to that of a UNICODE_STRING. The caller can change its
+      memory meanwhile: the length is the one that was measured, and the buffer is only read under SEH */
+   if (SafeText.Buffer && SafeText.Length)
    {
       _SEH2_TRY
       {
          if (SafeText.bAnsi)
+         {
             ProbeForRead(SafeText.Buffer, SafeText.Length, sizeof(CHAR));
+            RtlMultiByteToUnicodeSize(&Bytes, SafeText.Buffer, SafeText.Length);
+         }
          else
+         {
             ProbeForRead(SafeText.Buffer, SafeText.Length, sizeof(WCHAR));
-         Ret = RtlLargeStringToUnicodeString(&UnicodeString, &SafeText);
+            Bytes = SafeText.Length & ~(ULONG)(sizeof(WCHAR) - 1);
+         }
+         if (Bytes / sizeof(WCHAR) > DEF_TEXT_MAX_CHARS)
+         {
+            TooLong = TRUE;
+         }
+         else if (Bytes)
+         {
+            Text = ExAllocatePoolWithTag(PagedPool, Bytes, TAG_STRING);
+            if (!Text)
+            {
+               EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+               Ret = FALSE;
+            }
+            else if (SafeText.bAnsi)
+            {
+               RtlMultiByteToUnicodeN(Text, Bytes, &Bytes, SafeText.Buffer, SafeText.Length);
+            }
+            else
+            {
+               RtlCopyMemory(Text, SafeText.Buffer, Bytes);
+            }
+         }
       }
       _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
       {
@@ -5339,18 +5381,28 @@ NtUserDefSetText(HWND hWnd, PLARGE_STRING WindowText)
       if (!Ret) goto Exit;
    }
 
-   if (UnicodeString.Length != 0)
+   /* Too long: refused, and the window is left without a text (the last error stays as it was) */
+   if (TooLong)
+   {
+      Wnd->strName.Length = 0;
+      if (Wnd->strName.Buffer != NULL)
+          Wnd->strName.Buffer[0] = L'\0';
+      Ret = FALSE;
+      goto Exit;
+   }
+
+   if (Bytes != 0)
    {
       if (Wnd->strName.MaximumLength > 0 &&
-          UnicodeString.Length <= Wnd->strName.MaximumLength - sizeof(UNICODE_NULL))
+          Bytes <= Wnd->strName.MaximumLength - sizeof(UNICODE_NULL))
       {
          ASSERT(Wnd->strName.Buffer != NULL);
 
-         Wnd->strName.Length = UnicodeString.Length;
-         Wnd->strName.Buffer[UnicodeString.Length / sizeof(WCHAR)] = L'\0';
+         Wnd->strName.Length = Bytes;
+         Wnd->strName.Buffer[Bytes / sizeof(WCHAR)] = L'\0';
          RtlCopyMemory(Wnd->strName.Buffer,
-                              UnicodeString.Buffer,
-                              UnicodeString.Length);
+                              Text,
+                              Bytes);
       }
       else
       {
@@ -5364,15 +5416,15 @@ NtUserDefSetText(HWND hWnd, PLARGE_STRING WindowText)
          }
 
          Wnd->strName.Buffer = DesktopHeapAlloc(Wnd->head.rpdesk,
-                                                   UnicodeString.Length + sizeof(UNICODE_NULL));
+                                                   Bytes + sizeof(UNICODE_NULL));
          if (Wnd->strName.Buffer != NULL)
          {
-            Wnd->strName.Buffer[UnicodeString.Length / sizeof(WCHAR)] = L'\0';
+            Wnd->strName.Buffer[Bytes / sizeof(WCHAR)] = L'\0';
             RtlCopyMemory(Wnd->strName.Buffer,
-                                 UnicodeString.Buffer,
-                                 UnicodeString.Length);
-            Wnd->strName.MaximumLength = UnicodeString.Length + sizeof(UNICODE_NULL);
-            Wnd->strName.Length = UnicodeString.Length;
+                                 Text,
+                                 Bytes);
+            Wnd->strName.MaximumLength = Bytes + sizeof(UNICODE_NULL);
+            Wnd->strName.Length = Bytes;
          }
          else
          {
@@ -5400,7 +5452,7 @@ NtUserDefSetText(HWND hWnd, PLARGE_STRING WindowText)
 
    Ret = TRUE;
 Exit:
-   if (UnicodeString.Buffer) RtlFreeUnicodeString(&UnicodeString);
+   if (Text) ExFreePoolWithTag(Text, TAG_STRING);
    TRACE("Leave NtUserDefSetText, ret=%i\n", Ret);
    UserLeave();
    return Ret;

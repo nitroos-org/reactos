@@ -54,6 +54,7 @@ list(APPEND SOURCE
     recvcancel.c
     sendwhole.c
     sendorder.c
+    sendthreadexit.c
     routinectx.c
     notconn.c
     tcpnodelay.c

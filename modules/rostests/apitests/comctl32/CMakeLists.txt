@@ -16,6 +16,7 @@ list(APPEND SOURCE
     testlist.c
     toolbar.c
     tooltip.c
+    comboinfov6.c
     version.c)
 
 add_executable(comctl32_apitest

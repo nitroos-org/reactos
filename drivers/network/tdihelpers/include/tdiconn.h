@@ -83,6 +83,20 @@ NTSTATUS TdiSend(
     PIO_COMPLETION_ROUTINE CompletionRoutine,
     PVOID CompletionContext);
 
+/* As TdiSend, but no thread owns the request: the exit of the thread that issues it does not cancel it. The
+ * completion routine must free it with TdiFreeUnownedSendIrp and return STATUS_MORE_PROCESSING_REQUIRED */
+NTSTATUS TdiSendUnowned(
+    PIRP * Irp,
+    PFILE_OBJECT ConnectionObject,
+    USHORT Flags,
+    PCHAR Buffer,
+    UINT BufferLength,
+    PIO_COMPLETION_ROUTINE CompletionRoutine,
+    PVOID CompletionContext);
+
+VOID TdiFreeUnownedSendIrp(
+    PIRP Irp);
+
 NTSTATUS TdiReceiveDatagram(
     PIRP * Irp,
     PFILE_OBJECT TransportObject,

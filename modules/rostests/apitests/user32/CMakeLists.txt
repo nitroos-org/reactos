@@ -25,6 +25,7 @@ list(APPEND SOURCE
     ComboDroppedControlRect.c
     EditGetLine.c
     CloseWindow.c
+    ComboBoxInfo.c
     ConsoleControl.c
     CopyImage.c
     CalculatePopupWindowPosition.c
@@ -152,8 +153,11 @@ list(APPEND SOURCE
     MenuUI.c
     MessageBufferCopy.c
     MessageLargeBlock.c
+    MessageLargeCopyData.c
+    MessageLargeHooked.c
     MessageMarshal.c
     MessageMarshalRecords.c
+    MessageRecordsBitness.c
     MessageStateAnalyzer.c
     MessageWakeBoost.c
     MsgWaitForMultipleObjectsEx.c

@@ -781,6 +781,10 @@ IntDefWindowProc(
 
    if (Msg > WM_USER) return 0;
 
+   /* Every handler below works on the window. Without one the result is 0, as the default window procedure of a
+      NULL window gives (Windows 10, measured) */
+   if (Wnd == NULL) return 0;
+
    switch (Msg)
    {
       case WM_DEVICECHANGE:
@@ -811,7 +815,9 @@ IntDefWindowProc(
             PWSTR buf = NULL;
             PWSTR outbuf = (PWSTR)lParam;
 
-            if (Wnd != NULL && wParam != 0)
+            /* outbuf is the kernel copy of the caller's buffer, or NULL when the caller gave none: then nothing is
+               written and the result is 0 (Windows 10, measured) */
+            if (Wnd != NULL && wParam != 0 && outbuf != NULL)
             {
                 if (Wnd->strName.Buffer != NULL)
                     buf = Wnd->strName.Buffer;
@@ -837,12 +843,12 @@ IntDefWindowProc(
 
       case WM_SETTEXT: // FIXME: Handle Ansi
       {
-            DefSetText(Wnd, (PCWSTR)lParam);
+            /* lParam is a buffer of the kernel: the caller's text was copied before the call */
+            lResult = DefSetText(Wnd, (PCWSTR)lParam);
 
             if ((Wnd->style & WS_CAPTION) == WS_CAPTION)
                 UserPaintCaption(Wnd, DC_TEXT);
             IntNotifyWinEvent(EVENT_OBJECT_NAMECHANGE, Wnd, OBJID_WINDOW, CHILDID_SELF, 0);
-            lResult = 1;
             break;
       }
 
@@ -1345,13 +1351,17 @@ IntDefWindowProc(
           }
           return 0;
 
+      /* lParam is the kernel copy of the caller's WINDOWPOS, or NULL when the caller gave none: the result is then 0
+         (Windows 10, measured), as for WM_NCCALCSIZE */
       case WM_WINDOWPOSCHANGING:
       {
+          if (!lParam) return 0;
           return (DefWndHandleWindowPosChanging(Wnd, (WINDOWPOS*)lParam));
       }
 
       case WM_WINDOWPOSCHANGED:
       {
+          if (!lParam) return 0;
           return (DefWndHandleWindowPosChanged(Wnd, (WINDOWPOS*)lParam));
       }
 

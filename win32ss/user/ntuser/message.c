@@ -950,9 +950,17 @@ IntCaptureUserMsgLParam(_In_ UINT Msg, _In_ WPARAM wParam, _Inout_ LPARAM *plPar
                 break;
 
             case WM_DEVICECHANGE:
+                /* Windows 10 (measured): a record shorter than its header fails with ERROR_INVALID_PARAMETER
+                   (STATUS_INVALID_PARAMETER here, see the caller); a DEV_BROADCAST_HANDLE shorter than
+                   sizeof(DEV_BROADCAST_HANDLE) is not sent, the last error stays (measured on 64-bit: 20 to 55
+                   bytes are not sent, 56 is; a 32-bit sender of such a record is ended there instead) */
                 ProbeForRead((PVOID)lParam, sizeof(DEV_BROADCAST_HDR), 1);
                 Count = ((DEV_BROADCAST_HDR *)lParam)->dbch_size;
-                if (Count < sizeof(DEV_BROADCAST_HDR) || Count > MMS_MAX_COPY)
+                if (Count < sizeof(DEV_BROADCAST_HDR))
+                    Status = STATUS_INVALID_PARAMETER;
+                else if (Count > MMS_MAX_COPY ||
+                         (((DEV_BROADCAST_HDR *)lParam)->dbch_devicetype == DBT_DEVTYP_HANDLE &&
+                          Count < sizeof(DEV_BROADCAST_HANDLE)))
                     Status = STATUS_INVALID_BUFFER_SIZE;
                 else
                     Size = Count;
@@ -3070,6 +3078,21 @@ Fail:
     return Failed;
 }
 
+/* A message of g_MsgMarshal that the kernel itself sends with the caller's record (GetComboBoxInfo of a combo box
+   that is not the system's: CB_GETCOMBOBOXINFO), to a window of this process or of another: always as a kernel copy,
+   so that the window procedure gets the record in its own layout (the 32-bit layer converts it for a 32-bit window
+   procedure) and never the caller's address. lParam is the caller's address. */
+LRESULT FASTCALL
+co_IntSendMessageWithRecord(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    const MSG_MARSHAL_ENTRY *Entry = IntFindMsgMarshal(Msg);
+
+    ASSERT(Entry && Entry->Kind == MMK_FIXED);
+    if (!Entry)
+        return 0;
+    return co_IntSendMarshalledMessage(hWnd, Entry, Msg, wParam, lParam, NULL);
+}
+
 /* The query loop of BroadcastSystemMessage sends to each window itself: a message of g_MsgMarshal with memory goes
    to all of them as one kernel copy when the memory is only read (MMK_FIXED, MMK_STRING), as a HWND_BROADCAST send
    does, and is refused otherwise. Ansi: the string is the caller's ANSI string; the receivers get it in Unicode.
@@ -3841,10 +3864,13 @@ NtUserMessageCall( HWND hWnd,
         if (!NT_SUCCESS(Status))
         {
             /* As Windows: the message is not sent, its result is 0, the last error stays (set to 0 for a text
-               buffer whose size in bytes does not fit in a LONG) */
+               buffer whose size in bytes does not fit in a LONG; ERROR_INVALID_PARAMETER for a WM_DEVICECHANGE
+               record shorter than its header) */
             TRACE("NtUserMessageCall: message 0x%x not sent, its buffer cannot be copied (0x%lx)\n", Msg, Status);
             if (Msg == WM_GETTEXT && wParam > MAXLONG / sizeof(WCHAR))
                 EngSetLastError(ERROR_SUCCESS);
+            else if (Msg == WM_DEVICECHANGE && Status == STATUS_INVALID_PARAMETER)
+                EngSetLastError(ERROR_INVALID_PARAMETER);
             IntMsgCallNotSentResult(dwType, ResultInfo);
             UserLeave();
             return FALSE;
@@ -3918,22 +3944,15 @@ NtUserMessageCall( HWND hWnd,
            break;
        }
     case FNID_DEFWINDOWPROC:
-        /* Validate input */
-        if (hWnd)
-        {
-           Window = UserGetWindowObject(hWnd);
-           if (!Window)
-           {
-               IntReturnUserMsgLParam(Msg, lParamUser, &MsgCopy);
-               UserLeave();
-               return FALSE;
-           }
-           UserRefObjectCo(Window, &Ref);
-        }
+        /* A NULL window or one that is gone: the result is 0, ERROR_INVALID_WINDOW_HANDLE (as the default window
+           procedure of a NULL window, Windows 10, measured) */
+        Window = UserGetWindowObject(hWnd);
+        if (!Window)
+            break;
+        UserRefObjectCo(Window, &Ref);
         lResult = IntDefWindowProc(Window, Msg, wParam, lParam, Ansi);
         Ret = TRUE;
-        if (hWnd)
-            UserDerefObjectCo(Window);
+        UserDerefObjectCo(Window);
         break;
     case FNID_SENDNOTIFYMESSAGE:
         if (IntRefuseXprocMessage(hWnd, Msg, wParam, lParam, XPROC_NOTIFY, &Ret))

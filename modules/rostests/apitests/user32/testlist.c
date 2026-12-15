@@ -53,6 +53,7 @@ extern void func_ClassDCThreadExit(void);
 extern void func_ComboDroppedControlRect(void);
 extern void func_EditGetLine(void);
 extern void func_CloseWindow(void);
+extern void func_ComboBoxInfo(void);
 extern void func_ConsoleControl(void);
 extern void func_CopyImage(void);
 extern void func_CalculatePopupWindowPosition(void);
@@ -180,8 +181,11 @@ extern void func_MenuTwoThreads(void);
 extern void func_MenuUI(void);
 extern void func_MessageBufferCopy(void);
 extern void func_MessageLargeBlock(void);
+extern void func_MessageLargeCopyData(void);
+extern void func_MessageLargeHooked(void);
 extern void func_MessageMarshal(void);
 extern void func_MessageMarshalRecords(void);
+extern void func_MessageRecordsBitness(void);
 extern void func_MessageStateAnalyzer(void);
 extern void func_ForegroundQuantumShare(void);
 extern void func_MessageWakeBoost(void);
@@ -353,6 +357,7 @@ const struct test winetest_testlist[] =
     { "ComboDroppedControlRect", func_ComboDroppedControlRect },
     { "EditGetLine", func_EditGetLine },
     { "CloseWindow", func_CloseWindow },
+    { "ComboBoxInfo", func_ComboBoxInfo },
     { "ConsoleControl", func_ConsoleControl },
     { "CopyImage", func_CopyImage },
     { "CalculatePopupWindowPosition", func_CalculatePopupWindowPosition },
@@ -480,8 +485,11 @@ const struct test winetest_testlist[] =
     { "MenuUI", func_MenuUI },
     { "MessageBufferCopy", func_MessageBufferCopy },
     { "MessageLargeBlock", func_MessageLargeBlock },
+    { "MessageLargeCopyData", func_MessageLargeCopyData },
+    { "MessageLargeHooked", func_MessageLargeHooked },
     { "MessageMarshal", func_MessageMarshal },
     { "MessageMarshalRecords", func_MessageMarshalRecords },
+    { "MessageRecordsBitness", func_MessageRecordsBitness },
     { "MessageStateAnalyzer", func_MessageStateAnalyzer },
     { "ForegroundQuantumShare", func_ForegroundQuantumShare },
     { "MessageWakeBoost", func_MessageWakeBoost },

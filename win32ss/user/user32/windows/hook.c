@@ -783,6 +783,22 @@ User32CallHookProcFatal(HOOKPROC Proc, INT HookId, INT Code, WPARAM wParam, LPAR
   return Result;
 }
 
+/*
+ * The WM_COPYDATA record of a CALLWNDPROC or CALLWNDPROCRET hook call (in this call's copy of Size bytes, or in
+ * win32k's block when InBlock) has its data right behind it, as for the window procedure (MsgiKMToUMMessage): its
+ * lpData still holds the sender's address. The sender's NULL lpData stays NULL.
+ */
+static VOID
+HookCopyDataPointer(UINT Message, LPARAM lParam, UINT Size, BOOL InBlock)
+{
+  PCOPYDATASTRUCT Record = (PCOPYDATASTRUCT)lParam;
+
+  if (Message != WM_COPYDATA || !Record || (!InBlock && Size < sizeof(*Record)))
+     return;
+  if (Record->lpData)
+     Record->lpData = Record + 1;
+}
+
 NTSTATUS WINAPI
 User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
@@ -923,17 +939,21 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
     {
       PCWP_Struct pcwps = (PCWP_Struct)Common;
       CWPSTRUCT *pCWPT = &pcwps->cwps;
-      pCWP = HeapAlloc(GetProcessHeap(), 0, Common->lParamSize + sizeof(CWPSTRUCT));
+      /* lParamSize -2: the buffer is in win32k's block, whose address is in lParam */
+      UINT Size = Common->lParamSize == (UINT)-2 ? 0 : Common->lParamSize;
+      pCWP = HeapAlloc(GetProcessHeap(), 0, Size + sizeof(CWPSTRUCT));
+      if (!pCWP) break;
       RtlCopyMemory(pCWP, pCWPT, sizeof(CWPSTRUCT));
       //ERR("WH_CALLWNDPROC: Code %d, wParam %d hwnd %p msg %d\n",Common->Code,Common->wParam,pCWP->hwnd,pCWP->message);
       /* If more memory is reserved, then lParam is a pointer.
        * Size of the buffer is stocked in the lParam member, and its content
        * is at the end of the argument buffer */
-      if ( Common->lParamSize )
+      if ( Size )
       {
          pCWP->lParam = (LPARAM)((PCHAR)pCWP + sizeof(CWPSTRUCT));
-         RtlCopyMemory( (PCHAR)pCWP + sizeof(CWPSTRUCT), &pcwps->Extra, Common->lParamSize );
+         RtlCopyMemory( (PCHAR)pCWP + sizeof(CWPSTRUCT), &pcwps->Extra, Size );
       }
+      HookCopyDataPointer(pCWP->message, pCWP->lParam, Size, Common->lParamSize == (UINT)-2);
       Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, (LPARAM) pCWP);
       HeapFree(GetProcessHeap(), 0, pCWP);
     }
@@ -943,14 +963,17 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
     {
       PCWPR_Struct pcwprs = (PCWPR_Struct)Common;
       CWPRETSTRUCT *pCWPRT = &pcwprs->cwprs;
-      pCWPR = HeapAlloc(GetProcessHeap(), 0, Common->lParamSize + sizeof(CWPRETSTRUCT));
+      UINT Size = Common->lParamSize == (UINT)-2 ? 0 : Common->lParamSize;
+      pCWPR = HeapAlloc(GetProcessHeap(), 0, Size + sizeof(CWPRETSTRUCT));
+      if (!pCWPR) break;
       RtlCopyMemory(pCWPR, pCWPRT, sizeof(CWPRETSTRUCT));
       //ERR("WH_CALLWNDPROCRET: Code %d, wParam %d hwnd %p msg %d\n",Common->Code,Common->wParam,pCWPRT->hwnd,pCWPRT->message);
-      if ( Common->lParamSize )
+      if ( Size )
       {
          pCWPR->lParam = (LPARAM)((PCHAR)pCWPR + sizeof(CWPRETSTRUCT));
-         RtlCopyMemory( (PCHAR)pCWPR + sizeof(CWPRETSTRUCT), &pcwprs->Extra, Common->lParamSize );
+         RtlCopyMemory( (PCHAR)pCWPR + sizeof(CWPRETSTRUCT), &pcwprs->Extra, Size );
       }
+      HookCopyDataPointer(pCWPR->message, pCWPR->lParam, Size, Common->lParamSize == (UINT)-2);
       Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, (LPARAM) pCWPR);
       HeapFree(GetProcessHeap(), 0, pCWPR);
     }
