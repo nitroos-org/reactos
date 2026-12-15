@@ -227,3 +227,80 @@ START_TEST(AppxStore)
 
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, g_root);
 }
+
+/* HKLM\<path>: a DACL that is not protected and has only inherited entries (what a key made with no descriptor gets) */
+static void check_inherited(PCWSTR path)
+{
+    HKEY key;
+    PSECURITY_DESCRIPTOR sd;
+    PACL dacl;
+    ACL_SIZE_INFORMATION info;
+    SECURITY_DESCRIPTOR_CONTROL control;
+    DWORD error, revision, i, own = 0;
+
+    error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, READ_CONTROL, &key);
+    ok(error == ERROR_SUCCESS, "%ls: RegOpenKeyEx %lu\n", path, error);
+    if (error) return;
+    error = GetSecurityInfo(key, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &sd);
+    ok(error == ERROR_SUCCESS, "%ls: GetSecurityInfo %lu\n", path, error);
+    if (!error)
+    {
+        GetSecurityDescriptorControl(sd, &control, &revision);
+        ok(!(control & SE_DACL_PROTECTED), "%ls: the DACL is protected\n", path);
+        GetAclInformation(dacl, &info, sizeof(info), AclSizeInformation);
+        for (i = 0; i < info.AceCount; i++)
+        {
+            ACE_HEADER *ace;
+
+            if (GetAce(dacl, i, (PVOID *)&ace) && !(ace->AceFlags & INHERITED_ACE)) own++;
+        }
+        ok(info.AceCount > 0 && own == 0, "%ls: %lu entries, %lu not inherited\n", path, info.AceCount, own);
+        /* users read SOFTWARE and what is made below it with no descriptor */
+        ok(has_ace(dacl, L"S-1-5-32-545", KEY_READ, 0), "%ls: users cannot read\n", path);
+        LocalFree(sd);
+    }
+    RegCloseKey(key);
+}
+
+/* A store opened where the keys above it are missing: those are made with the security they inherit, as any program would make
+ * them; only the store's own key (and those below it) have its protected descriptor */
+START_TEST(AppxStoreParent)
+{
+    WCHAR top[96], parent[128], probe[160];
+    HKEY key;
+    DWORD error, disposition;
+
+    _snwprintf(top, _countof(top), L"SOFTWARE\\ReactOS\\AppxParentTest-%lu", GetCurrentProcessId());
+    _snwprintf(parent, _countof(parent), L"%ls\\Nitro", top);
+    _snwprintf(g_root, _countof(g_root), L"%ls\\Appx", parent);
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, top);
+    error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, top, 0, KEY_QUERY_VALUE, &key);
+    ok(error == ERROR_FILE_NOT_FOUND, "%ls is there before the test: %lu\n", top, error);
+    if (!error) RegCloseKey(key);
+
+    error = appx_store_open(g_root);
+    ok(error == ERROR_SUCCESS, "appx_store_open: %lu\n", error);
+    if (error)
+    {
+        skip("no store (not an administrator?)\n");
+        RegDeleteTreeW(HKEY_LOCAL_MACHINE, top);
+        return;
+    }
+    /* P1: the keys made on the way inherit */
+    check_inherited(top);
+    check_inherited(parent);
+    /* P2: an administrator (this test) makes a key next to the store, as other parts of the system do below Nitro */
+    _snwprintf(probe, _countof(probe), L"%ls\\Other", parent);
+    error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, probe, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &key, &disposition);
+    ok(error == ERROR_SUCCESS && disposition == REG_CREATED_NEW_KEY, "a key next to the store: %lu, %lu\n", error, disposition);
+    if (!error) RegCloseKey(key);
+    /* P3: the store's own keys keep their protected descriptor */
+    check_key(L"", FALSE);
+    check_key(L"Packages", TRUE);
+    check_key(L"Journal", FALSE);
+    /* P4: a second open (the keys are all there) changes nothing above the store */
+    ok(appx_store_open(g_root) == ERROR_SUCCESS, "second open\n");
+    check_inherited(parent);
+
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, top);
+}

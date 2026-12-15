@@ -25,6 +25,7 @@
 #include <ole2.h>
 #include <oleauto.h>
 #include <netfw.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include "appxcore.h"
@@ -53,6 +54,20 @@ static BOOL package_path(const struct appx_env *env, const WCHAR *full_name, con
     if (len < 4 || _wcsicmp(relative + len - 4, L".exe")) return FALSE;
     n = _snwprintf(out, units, L"%ls\\%ls\\%ls", env->root, full_name, relative);
     if (n < 0 || (DWORD)n >= units) return FALSE;
+    return TRUE;
+}
+
+/* one line of a list in LINE (UNITS units): FALSE when it does not fit. A line is never cut: the record must say what the manifest says */
+static BOOL format_line(WCHAR *line, DWORD units, const WCHAR *format, ...)
+{
+    va_list args;
+    int n;
+
+    va_start(args, format);
+    n = _vsnwprintf(line, units, format, args);
+    va_end(args);
+    if (n < 0 || (DWORD)n >= units) return FALSE;
+    line[n] = 0;
     return TRUE;
 }
 
@@ -144,22 +159,21 @@ static DWORD build_lists(const struct appx_env *env, const WCHAR *full_name, con
                 ((e->flags & APPXPKG_SVC_LOCAL_SYSTEM) && !(pkg->capability_set & APPXPKG_CAP_LOCAL_SYSTEM_SERVICES)) ||
                 ((e->flags & (APPXPKG_SVC_LOCAL_SERVICE | APPXPKG_SVC_NETWORK_SERVICE)) && !(pkg->capability_set & APPXPKG_CAP_PACKAGED_SERVICES)))
             { error = ERROR_INVALID_PARAMETER; break; }
-            _snwprintf(line, _countof(line), L"%ls|%lx|\"%ls\"", e->name, e->flags, path);
-            line[_countof(line) - 1] = 0;
+            if (!format_line(line, _countof(line), L"%ls|%lx|\"%ls\"", e->name, e->flags, path)) { error = ERROR_INVALID_PARAMETER; break; }
             error = multi_append(&services, &su, &sc, line);
         }
         else if (e->kind == APPXPKG_EXTENSION_FIREWALL_RULE)
         {
             if (!e->name || !package_path(env, full_name, e->name, path, _countof(path))) { error = ERROR_INVALID_PARAMETER; break; }
-            _snwprintf(line, _countof(line), L"NitroAppx %ls %lu|%lx|%lu|%lu|%lu|%lu|%ls", full_name, rule_n++, e->flags,
-                       e->port_min, e->port_max, e->remote_min, e->remote_max, path);
-            line[_countof(line) - 1] = 0;
+            if (!format_line(line, _countof(line), L"NitroAppx %ls %lu|%lx|%lu|%lu|%lu|%lu|%ls", full_name, rule_n++, e->flags,
+                             e->port_min, e->port_max, e->remote_min, e->remote_max, path))
+            { error = ERROR_INVALID_PARAMETER; break; }
             error = multi_append(&rules, &ru, &rc, line);
         }
         else if (e->kind == APPXPKG_EXTENSION_STARTUP_TASK && e->name && manifest_derived)
         {
-            _snwprintf(line, _countof(line), L"%ls|%u", e->name, (e->flags & APPXPKG_EXT_ENABLED) ? 1 : 0);
-            line[_countof(line) - 1] = 0;
+            /* a task whose line does not fit is refused like the other lines, not cut (the "|1" would be lost) */
+            if (!format_line(line, _countof(line), L"%ls|%u", e->name, (e->flags & APPXPKG_EXT_ENABLED) ? 1 : 0)) { error = ERROR_INVALID_PARAMETER; break; }
             error = multi_append(&tasks, &tu, &tc, line);
         }
     }

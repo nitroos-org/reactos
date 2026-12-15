@@ -10,10 +10,12 @@
 
 extern void func_AppxWriter(void);
 extern void func_AppxDeploy(void);
+extern void func_AppxExtrasLine(void);
 
 const struct test winetest_testlist[] =
 {
     { "AppxDeploy", func_AppxDeploy },
+    { "AppxExtrasLine", func_AppxExtrasLine },
     { "AppxWriter", func_AppxWriter },
     { 0, 0 }
 };

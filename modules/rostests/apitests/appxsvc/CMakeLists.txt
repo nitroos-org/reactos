@@ -4,6 +4,7 @@ add_rpc_files(client ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/appxsvc.idl)
 
 list(APPEND SOURCE
     AppxCaller.c
+    AppxEndpoint.c
     AppxQueue.c
     AppxRecords.c
     AppxService.c
