@@ -1885,12 +1885,13 @@ PspSetJobLimitsBasicOrExtended(
 
     if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY)
     {
-        Job->ProcessMemoryLimit = ExtendedLimit->ProcessMemoryLimit >> PAGE_SHIFT;
+        /* The page count is stored in 32 bits: a limit beyond it is a limit nobody can reach, not a small one */
+        Job->ProcessMemoryLimit = (ULONG)min((ULONG64)(ExtendedLimit->ProcessMemoryLimit >> PAGE_SHIFT), MAXULONG);
     }
 
     if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY)
     {
-        Job->JobMemoryLimit = ExtendedLimit->JobMemoryLimit >> PAGE_SHIFT;
+        Job->JobMemoryLimit = (ULONG)min((ULONG64)(ExtendedLimit->JobMemoryLimit >> PAGE_SHIFT), MAXULONG);
     }
 
     /* Update the job's limit flags with the new ones. This includes dealing

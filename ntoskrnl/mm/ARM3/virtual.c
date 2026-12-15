@@ -3870,6 +3870,7 @@ MiChargeViewWriteCopy(IN PEPROCESS Process,
     PMI_VIEW_PROTECTION Table = MiGetViewProtectionTable(Vad);
     PFN_NUMBER ChargePages = 0;
     ULONG_PTR Vpn;
+    NTSTATUS Status;
 
     if (((ProtectionMask & MM_WRITECOPY) != MM_WRITECOPY) ||
         ((Vad->u.VadFlags.Protection & MM_WRITECOPY) == MM_WRITECOPY))
@@ -3888,7 +3889,14 @@ MiChargeViewWriteCopy(IN PEPROCESS Process,
 
     if (!MiChargeCommit(ChargePages, MiCommitUser))
         return STATUS_COMMITMENT_LIMIT;
-    MiAddProcessCommit(Process, ChargePages);
+
+    /* A job memory limit can refuse it: the system-wide charge goes back and nothing changed */
+    Status = MiTryAddProcessCommit(Process, ChargePages, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        MiReturnCommit(ChargePages);
+        return Status;
+    }
     Vad->u.VadFlags.CommitCharge += ChargePages;
 
     /* The table changes with the working set lock held */
@@ -7212,6 +7220,11 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
         {
             Status = STATUS_INVALID_PARAMETER;
         }
+        else if ((AllocationType & MEM_COMMIT) &&
+                 !NT_SUCCESS(Status = MiTryAddProcessCommit(Process, CommitPages, NULL)))
+        {
+            /* A job memory limit refused the commit: nothing changed, CommitPages goes back below */
+        }
         else
         {
             /* The placeholder never had pages: only its flags change */
@@ -7225,7 +7238,6 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
                 FoundVad->u2.VadFlags2.PagerCommit = PagerCommit;
                 FoundVad->u.VadFlags.MemCommit = 1;
                 FoundVad->u.VadFlags.CommitCharge = CommitPages;
-                MiAddProcessCommit(Process, CommitPages);
                 CommitPages = 0;
             }
             MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
@@ -7822,6 +7834,22 @@ RetryCommit:
     }
 
     //
+    // The process (and its jobs) take the whole range now, and the pages that turn out to be
+    // committed already are given back below. A job memory limit refuses here, before any page
+    // changed; this is not a shortage of the system, so there is no growth retry.
+    //
+    Status = MiTryAddProcessCommit(Process, CommitPages, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        if (CommitTier == MiCommitUserPrivate)
+            MiReturnPrivateCommitCredit(CommitPages);
+        MiReturnCommit(CommitPages);
+        MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
+        MmUnlockAddressSpace(AddressSpace);
+        goto FailPathNoLock;
+    }
+
+    //
     // Make the current page table valid, and then loop each page within it
     //
     MiMakePdeExistAndMakeValid(PointerPde, Process, MM_NOIRQL);
@@ -7910,7 +7938,7 @@ RetryCommit:
         MiReturnPrivateCommitCredit(CommitPages - QuotaCharge);
     MiReturnCommit(CommitPages - QuotaCharge);
     FoundVad->u.VadFlags.CommitCharge += QuotaCharge;
-    MiAddProcessCommit(Process, QuotaCharge);
+    MiSubtractProcessCommit(Process, CommitPages - QuotaCharge);
 
     //
     // Release the working set lock, unlock the address space, and detach from

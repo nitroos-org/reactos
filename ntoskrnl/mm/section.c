@@ -4562,6 +4562,29 @@ MmMapViewOfSegment(
         return Status;
     }
 
+    /*
+     * The view owns the charge the caller took for it from now on: account it to the process
+     * (and its jobs) here, the last place this function can fail, so that nothing but the new area
+     * has to be undone. The address space of the process is locked, as the add needs. A job
+     * memory limit can refuse it; the caller returns the system-wide charge.
+     */
+    Process = MmGetAddressSpaceOwner(AddressSpace);
+    if (Process != NULL)
+    {
+        Status = MiTryAddProcessCommit(Process, CommitCharge, NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            /* The region MmInitializeRegion made goes with the area, as MmUnmapViewOfSegment does */
+            while (!IsListEmpty(&MArea->SectionData.RegionListHead))
+            {
+                PLIST_ENTRY Entry = RemoveHeadList(&MArea->SectionData.RegionListHead);
+                ExFreePoolWithTag(CONTAINING_RECORD(Entry, MM_REGION, RegionListEntry), TAG_MM_REGION);
+            }
+            MmFreeMemoryArea(AddressSpace, MArea, NULL, NULL);
+            return Status;
+        }
+    }
+
     InterlockedIncrement64(Segment->ReferenceCount);
 
     /* A file truncation must not cut through a view of a process, even once the section is closed */
@@ -4573,9 +4596,6 @@ MmMapViewOfSegment(
 
     /* The view owns the charge the caller took for it from now on */
     MArea->SectionData.CommitCharge = CommitCharge;
-    Process = MmGetAddressSpaceOwner(AddressSpace);
-    if (Process != NULL)
-        MiAddProcessCommit(Process, CommitCharge);
 
     if (AsImage)
     {

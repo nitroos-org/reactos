@@ -611,6 +611,47 @@ MiAddProcessCommit(
     }
 }
 
+NTSTATUS
+NTAPI
+MiTryAddProcessCommit(
+    _Inout_ PEPROCESS Process,
+    _In_ SIZE_T Pages,
+    _Out_opt_ PMI_JOB_LIMIT_HIT Hit)
+{
+    PEJOB Job;
+    SIZE_T Limit;
+
+    /* A process in no job pays this one branch */
+    if ((Process->MmCommitJob != NULL) && (Pages != 0))
+    {
+        MI_ASSERT_PROCESS_COMMIT_LOCKED(Process);
+
+        /*
+         * The limit of every job of the chain applies to the whole commit of the process. Adds for
+         * this process are serialized by the lock, so the charge cannot change under the check.
+         */
+        for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
+        {
+            if (!(Job->LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY))
+                continue;
+
+            Limit = Job->ProcessMemoryLimit;
+            if ((Pages > Limit) || (Process->CommitCharge > Limit - Pages))
+            {
+                if (Hit != NULL)
+                {
+                    Hit->Job = Job;
+                    Hit->Message = JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT;
+                }
+                return STATUS_COMMITMENT_LIMIT;
+            }
+        }
+    }
+
+    MiAddProcessCommit(Process, Pages);
+    return STATUS_SUCCESS;
+}
+
 VOID
 NTAPI
 MiSubtractProcessCommit(

@@ -1372,6 +1372,28 @@ MiAddProcessCommit(
     _Inout_ PEPROCESS Process,
     _In_ SIZE_T Pages);
 
+/*
+ * The job whose memory limit refused a charge, and the message for its completion port. Filled
+ * by MiTryAddProcessCommit; the caller reports it after it has dropped the Mm locks.
+ */
+typedef struct _MI_JOB_LIMIT_HIT
+{
+    PEJOB Job;
+    ULONG Message;
+} MI_JOB_LIMIT_HIT, *PMI_JOB_LIMIT_HIT;
+
+/*
+ * MiAddProcessCommit for a charge that a job memory limit can refuse: STATUS_COMMITMENT_LIMIT and
+ * nothing charged when the limit of a job of the process is exceeded. Hit can be NULL. The process
+ * address space lock is held.
+ */
+NTSTATUS
+NTAPI
+MiTryAddProcessCommit(
+    _Inout_ PEPROCESS Process,
+    _In_ SIZE_T Pages,
+    _Out_opt_ PMI_JOB_LIMIT_HIT Hit);
+
 VOID
 NTAPI
 MiSubtractProcessCommit(

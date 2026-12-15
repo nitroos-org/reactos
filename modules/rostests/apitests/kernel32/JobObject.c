@@ -1601,15 +1601,37 @@ typedef struct _MEMCHILD
     HANDLE Out;
 } MEMCHILD;
 
+/* The number of regions VirtualQuery finds in the user address space: a view that leaked shows up in it */
+static
+ULONG
+CountRegions(void)
+{
+    SYSTEM_INFO Si;
+    MEMORY_BASIC_INFORMATION Mbi;
+    PUCHAR Address;
+    ULONG Count = 0;
+
+    GetSystemInfo(&Si);
+    for (Address = Si.lpMinimumApplicationAddress;
+         Address < (PUCHAR)Si.lpMaximumApplicationAddress;
+         Address += Mbi.RegionSize)
+    {
+        if (!VirtualQuery(Address, &Mbi, sizeof(Mbi)))
+            break;
+        Count++;
+    }
+    return Count;
+}
+
 static
 int
 MemChildMain(void)
 {
     HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-    PVOID Last = NULL;
-    SIZE_T LastSize = 0;
-    char Line[128], Reply[128];
+    PVOID Last = NULL, Resv = NULL;
+    SIZE_T LastSize = 0, ResvSize = 0;
+    char Line[320], Reply[128];
     DWORD Read, Written, Length;
 
     for (;;)
@@ -1647,6 +1669,102 @@ MemChildMain(void)
                 strcpy(Reply, "ok\n");
             else
                 StringCchPrintfA(Reply, sizeof(Reply), "FAIL %lu\n", GetLastError());
+        }
+        else if (!strncmp(Line, "fill ", 5))
+        {
+            /* Commit in steps of N MB until a call fails; answer how many worked and the error */
+            SIZE_T Size = strtoul(Line + 5, NULL, 10) * MB_;
+            ULONG Count = 0, Error = 0;
+
+            for (;;)
+            {
+                PVOID Base = VirtualAlloc(NULL, Size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+
+                if (Base == NULL)
+                {
+                    Error = GetLastError();
+                    break;
+                }
+                Count++;
+                if (Count == 4096)
+                    break;
+            }
+            StringCchPrintfA(Reply, sizeof(Reply), "n %lu %lu\n", Count, Error);
+        }
+        else if (!strncmp(Line, "resv ", 5))
+        {
+            /* Reserve N MB, to be committed by commitloop */
+            Resv = VirtualAlloc(NULL, strtoul(Line + 5, NULL, 10) * MB_, MEM_RESERVE, PAGE_READWRITE);
+            ResvSize = strtoul(Line + 5, NULL, 10) * MB_;
+            if (Resv != NULL)
+                strcpy(Reply, "ok\n");
+            else
+                StringCchPrintfA(Reply, sizeof(Reply), "FAIL %lu\n", GetLastError());
+        }
+        else if (!strncmp(Line, "commitloop ", 11))
+        {
+            SIZE_T Step = strtoul(Line + 11, NULL, 10) * MB_, Done = 0;
+            ULONG Count = 0, Error = 0;
+
+            while (Resv != NULL && Done + Step <= ResvSize)
+            {
+                if (VirtualAlloc((PUCHAR)Resv + Done, Step, MEM_COMMIT, PAGE_READWRITE) == NULL)
+                {
+                    Error = GetLastError();
+                    break;
+                }
+                Done += Step;
+                Count++;
+            }
+            StringCchPrintfA(Reply, sizeof(Reply), "n %lu %lu\n", Count, Error);
+        }
+        else if (!strncmp(Line, "mapcopy ", 8))
+        {
+            /* Map a copy-on-write view of a file N times, unmapping each success; answer the successes, the
+               refusals, the last error and the handles and regions of the address space before and after */
+            char Path[MAX_PATH];
+            unsigned long Mb, Rounds, i, Ok = 0, Failed = 0, LastError = 0;
+            DWORD HandlesBefore = 0, HandlesAfter = 0;
+            ULONG RegionsBefore, RegionsAfter;
+            HANDLE hFile, hMap;
+
+            if (sscanf(Line + 8, "%259s %lu %lu", Path, &Mb, &Rounds) != 3)
+            {
+                strcpy(Reply, "FAIL args\n");
+            }
+            else
+            {
+                hFile = CreateFileA(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+                hMap = (hFile == INVALID_HANDLE_VALUE) ? NULL : CreateFileMappingW(hFile, NULL, PAGE_WRITECOPY, 0, 0, NULL);
+                if (hMap == NULL)
+                {
+                    StringCchPrintfA(Reply, sizeof(Reply), "FAIL %lu\n", GetLastError());
+                }
+                else
+                {
+                    RegionsBefore = CountRegions();
+                    GetProcessHandleCount(GetCurrentProcess(), &HandlesBefore);
+                    for (i = 0; i < Rounds; i++)
+                    {
+                        PVOID View = MapViewOfFile(hMap, FILE_MAP_COPY, 0, 0, 0);
+
+                        if (View != NULL)
+                        {
+                            Ok++;
+                            UnmapViewOfFile(View);
+                        }
+                        else
+                        {
+                            Failed++;
+                            LastError = GetLastError();
+                        }
+                    }
+                    RegionsAfter = CountRegions();
+                    GetProcessHandleCount(GetCurrentProcess(), &HandlesAfter);
+                    StringCchPrintfA(Reply, sizeof(Reply), "n %lu %lu %lu %lu %lu %lu %lu\n", Ok, Failed, LastError,
+                                     HandlesBefore, HandlesAfter, RegionsBefore, RegionsAfter);
+                }
+            }
         }
         else if (!strcmp(Line, "exit"))
         {
@@ -1874,6 +1992,170 @@ test_JobMemoryCounters(void)
     }
 }
 
+/* The answer of a command that reports "n <count> <error>" */
+static
+BOOL
+MemChildCount(
+    _In_ MEMCHILD *Child,
+    _In_ const char *Cmd,
+    _Out_ ULONG *Count,
+    _Out_ ULONG *Error,
+    _In_ ULONG Line)
+{
+    char Reply[128];
+
+    *Count = 0;
+    *Error = 0xdeadbeef;
+    if (!MemChildCmd(Child, Cmd, Reply, sizeof(Reply)) || sscanf(Reply, "n %lu %lu", Count, Error) != 2)
+    {
+        ok(FALSE, "line %lu: %s answered %s", Line, Cmd, Reply);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static
+HANDLE
+CreateJobWithLimit(
+    _In_ ULONG Flags,
+    _In_ SIZE_T ProcessLimit,
+    _In_ SIZE_T JobLimit)
+{
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION Eli;
+    HANDLE hJob = CreateJobObjectW(NULL, NULL);
+
+    ok(hJob != NULL, "CreateJobObject failed with %lu\n", GetLastError());
+    if (hJob == NULL)
+        return NULL;
+    ZeroMemory(&Eli, sizeof(Eli));
+    Eli.BasicLimitInformation.LimitFlags = Flags;
+    Eli.ProcessMemoryLimit = ProcessLimit;
+    Eli.JobMemoryLimit = JobLimit;
+    ok(SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &Eli, sizeof(Eli)),
+       "SetInformationJobObject failed with %lu\n", GetLastError());
+    return hJob;
+}
+
+/*
+ * JOB_OBJECT_LIMIT_PROCESS_MEMORY. Windows 10 (build 19045) fails a commit that takes the process above its
+ * limit with ERROR_COMMITMENT_LIMIT (1455, STATUS_COMMITMENT_LIMIT), counts what the process committed before it
+ * joined, and lets the next commit succeed after memory was returned. The refused charge is not in the process peak.
+ */
+static
+void
+test_JobProcessMemoryLimit(void)
+{
+    MEMCHILD Child;
+    HANDLE hJob;
+    ULONG Count, Error;
+    char Reply[128], Cmd[320], Path[MAX_PATH], Temp[MAX_PATH];
+    HANDLE hFile;
+    SIZE_T PeakProcess, PeakJob;
+
+    /* R1: 64 MB steps against 256 MB; the process has a little more than nothing already */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 256 * MB_, 0);
+    if (hJob != NULL && MemChildCreate(&Child, hJob))
+    {
+        if (MemChildCount(&Child, "fill 64", &Count, &Error, __LINE__))
+        {
+            ok(Count >= 2 && Count <= 3, "%lu steps of 64 MB succeeded\n", Count);
+            ok(Error == ERROR_COMMITMENT_LIMIT, "error %lu\n", Error);
+        }
+        GetMemoryPeaks(hJob, &PeakProcess, &PeakJob, __LINE__);
+        ok(PeakProcess <= 256 * MB_, "PeakProcessMemoryUsed %Iu KB\n", PeakProcess / 1024);
+        MemChildEnd(&Child);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* R1b: the same for a reservation committed in 1 MB steps */
+    hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 256 * MB_, 0);
+    if (hJob != NULL && MemChildCreate(&Child, hJob))
+    {
+        MemChildOk(&Child, "resv 1024", __LINE__);
+        if (MemChildCount(&Child, "commitloop 1", &Count, &Error, __LINE__))
+        {
+            ok(Count >= 200 && Count <= 255, "%lu steps of 1 MB succeeded\n", Count);
+            ok(Error == ERROR_COMMITMENT_LIMIT, "error %lu\n", Error);
+        }
+        MemChildEnd(&Child);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* R3: a limit set after the process committed 200 MB applies to the next commit, 128 MB is below what it has */
+    hJob = CreateJobObjectW(NULL, NULL);
+    if (hJob != NULL && MemChildCreate(&Child, hJob))
+    {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION Eli;
+
+        MemChildOk(&Child, "alloc 200", __LINE__);
+        ZeroMemory(&Eli, sizeof(Eli));
+        Eli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        Eli.ProcessMemoryLimit = 128 * MB_;
+        ok(SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &Eli, sizeof(Eli)),
+           "lowering the limit under the usage failed with %lu\n", GetLastError());
+        ok(MemChildCmd(&Child, "alloc 1", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
+           "alloc 1 over the limit answered %s", Reply);
+
+        /* R4: what is returned can be committed again */
+        MemChildOk(&Child, "decommit 100", __LINE__);
+        MemChildOk(&Child, "alloc 1", __LINE__);
+        MemChildEnd(&Child);
+    }
+    if (hJob != NULL)
+        CloseHandle(hJob);
+
+    /* Refused views: a copy-on-write view of a file is charged in full when it is mapped. At the limit 1000 maps
+       are refused and leave no handle and no region behind (R1d) */
+    GetTempPathA(sizeof(Temp), Temp);
+    GetTempFileNameA(Temp, "jm", 0, Path);
+    hFile = CreateFileA(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    ok(hFile != INVALID_HANDLE_VALUE, "cannot create %s: %lu\n", Path, GetLastError());
+    if (hFile != INVALID_HANDLE_VALUE)
+    {
+        LARGE_INTEGER Size;
+        ULONG Ok, Failed, LastError, HandlesBefore, HandlesAfter, RegionsBefore, RegionsAfter;
+
+        Size.QuadPart = 100 * MB_;
+        ok(SetFilePointerEx(hFile, Size, NULL, FILE_BEGIN) && SetEndOfFile(hFile),
+           "cannot extend %s: %lu\n", Path, GetLastError());
+        CloseHandle(hFile);
+
+        hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 256 * MB_, 0);
+        if (hJob != NULL && MemChildCreate(&Child, hJob))
+        {
+            /* 192 MB and a little: another 100 MB is over the limit */
+            MemChildCount(&Child, "fill 64", &Count, &Error, __LINE__);
+            StringCchPrintfA(Cmd, sizeof(Cmd), "mapcopy %s 100 1000", Path);
+            if (MemChildCmd(&Child, Cmd, Reply, sizeof(Reply)) &&
+                sscanf(Reply, "n %lu %lu %lu %lu %lu %lu %lu", &Ok, &Failed, &LastError, &HandlesBefore,
+                       &HandlesAfter, &RegionsBefore, &RegionsAfter) == 7)
+            {
+                ok(Ok == 0 && Failed == 1000, "%lu maps worked, %lu were refused\n", Ok, Failed);
+                ok(LastError == ERROR_COMMITMENT_LIMIT, "error %lu\n", LastError);
+                ok(HandlesBefore == HandlesAfter, "handles %lu -> %lu\n", HandlesBefore, HandlesAfter);
+                ok(RegionsBefore == RegionsAfter, "regions %lu -> %lu\n", RegionsBefore, RegionsAfter);
+            }
+            else
+            {
+                ok(FALSE, "mapcopy answered %s", Reply);
+            }
+            MemChildEnd(&Child);
+        }
+        if (hJob != NULL)
+            CloseHandle(hJob);
+        DeleteFileA(Path);
+    }
+
+    /* A process in no job is not limited by any of this */
+    if (MemChildCreate(&Child, NULL))
+    {
+        MemChildOk(&Child, "alloc 300", __LINE__);
+        MemChildEnd(&Child);
+    }
+}
+
 START_TEST(JobObject)
 {
     char **argv;
@@ -1933,4 +2215,5 @@ START_TEST(JobObject)
     test_CrossAssignStress();
     test_GroupAndCpuRate();
     test_JobMemoryCounters();
+    test_JobProcessMemoryLimit();
 }
