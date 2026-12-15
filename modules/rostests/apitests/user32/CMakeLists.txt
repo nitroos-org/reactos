@@ -240,6 +240,7 @@ list(APPEND SOURCE
     WinEventHook.c
     XprocMessages.c
     WinEventInContext.c
+    WinEventQueueLimit.c
     WinEventWow64.c
     WindowStationAtomFailure.c
     WindowStationLeak.c

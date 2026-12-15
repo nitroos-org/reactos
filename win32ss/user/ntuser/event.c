@@ -120,9 +120,12 @@ IntCallLowLevelEvent( PEVENTHOOK pEH,
    Msg.lParam = POSTEVENT_NWE;
    Msg.time = 0;
 
-   /* Once posted the message owns the pack; a dying target thread refuses it */
+   /* Once posted the message owns the pack; a dying target thread, or one that holds the limit of events, refuses it */
    if (!MsqPostMessage(pEH->head.pti, &Msg, FALSE, QS_EVENT, POSTEVENT_NWE, (LONG_PTR)pEP))
+   {
       ExFreePoolWithTag(pEP, TAG_HOOK);
+      return 1;
+   }
    return 0;
 }
 
@@ -214,7 +217,8 @@ IntEventInContextAllowed(PEVENTHOOK pEH, PTHREADINFO ptiCurrent)
    return TRUE;
 }
 
-VOID
+/* TRUE when an event for an out-of-context hook was not queued (its thread holds the limit, or ends) */
+BOOL
 FASTCALL
 IntNotifyWinEvent(
    DWORD Event,
@@ -228,14 +232,15 @@ IntNotifyWinEvent(
    PTHREADINFO pti, ptiCurrent;
    PPROCESSINFO ppi;
    ULONG idProcess, idThread, ulNotification;
+   BOOL Dropped = FALSE;
    HWND hWnd;
    USER_REFERENCE_ENTRY Ref, RefNext;
 
    TRACE("IntNotifyWinEvent GlobalEvents = %p pWnd %p\n", GlobalEvents, pWnd);
 
-   if (!GlobalEvents || !GlobalEvents->Counts) return;
+   if (!GlobalEvents || !GlobalEvents->Counts) return FALSE;
 
-   if (pWnd && pWnd->state & WNDS_DESTROYED) return;
+   if (pWnd && pWnd->state & WNDS_DESTROYED) return FALSE;
 
    ptiCurrent = PsGetCurrentThreadWin32Thread();
 
@@ -324,17 +329,19 @@ IntNotifyWinEvent(
            else
            {
               TRACE("Out      Event 0x%x, idObject %d hwnd %p\n", Event, idObject, hWnd);
-              IntCallLowLevelEvent( pEH,
-                                    Event,
-                                    hWnd,
-                                    idObject,
-                                    idChild,
-                                    PtrToUint(NtCurrentTeb()->ClientId.UniqueThread));
+              if (IntCallLowLevelEvent( pEH,
+                                        Event,
+                                        hWnd,
+                                        idObject,
+                                        idChild,
+                                        PtrToUint(NtCurrentTeb()->ClientId.UniqueThread)))
+                 Dropped = TRUE;
            }
            UserDerefObjectCo(pEH);
         }
      }
    }
+   return Dropped;
 }
 
 VOID
@@ -363,7 +370,9 @@ NtUserNotifyWinEvent(
    if (gpsi->dwInstalledEventHooks & GetMaskFromEvent(Event))
    {
       if (Window) UserRefObjectCo(Window, &Ref);
-      IntNotifyWinEvent( Event, Window, idObject, idChild, WEF_SETBYWNDPTI);
+      /* An event that a hook thread could not take leaves ERROR_NOT_ENOUGH_QUOTA (Windows 10, measured) */
+      if (IntNotifyWinEvent( Event, Window, idObject, idChild, WEF_SETBYWNDPTI))
+         EngSetLastError(ERROR_NOT_ENOUGH_QUOTA);
       if (Window) UserDerefObjectCo(Window);
    }
    UserLeave();
