@@ -312,7 +312,8 @@ START_TEST(movemsg)
     dwExit = RunCmd(szComSpec, szWork, szCmd);
     StringCchPrintfW(szFile, _countof(szFile), L"%s\\so.bin", szBase);
     cbOut = ReadAll(szFile, pOut, 4096);
-    ok(dwExit == 0, "move /?: exit code %lu\n", dwExit);
+    /* NAME /? of a built-in ends with exit code 1, as on Windows 10 */
+    ok(dwExit == 1, "move /?: exit code %lu\n", dwExit);
     ok(cbOut != (DWORD)-1 && cbOut && strstr(pOut, "/Y") != NULL && strstr(pOut, "/N") == NULL,
        "move /?: the text has %lu bytes and %s /N\n", cbOut, (cbOut != (DWORD)-1 && strstr(pOut, "/N")) ? "mentions" : "does not mention");
 
