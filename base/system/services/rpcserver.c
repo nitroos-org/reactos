@@ -2804,7 +2804,8 @@ RChangeServiceConfigW(
     /* A dependency list that leads back to this service is refused, nothing is written */
     dwError = ScmCheckDependencyCycle(lpService->lpServiceName,
                                       lpLoadOrderGroup,
-                                      (LPCWSTR)lpDependencies);
+                                      (LPCWSTR)lpDependencies,
+                                      dwDependSize);
     if (dwError != ERROR_SUCCESS)
         goto done;
 
@@ -3190,7 +3191,8 @@ RCreateServiceW(
 
     dwError = ScmCheckDependencyCycle(lpServiceName,
                                       lpLoadOrderGroup,
-                                      (LPCWSTR)lpDependencies);
+                                      (LPCWSTR)lpDependencies,
+                                      dwDependSize);
     if (dwError != ERROR_SUCCESS)
     {
         /* Unlock the service database */
@@ -4368,7 +4370,7 @@ RChangeServiceConfigA(
                                     lpLoadOrderGroupW,
                                     lpdwTagId,
                                     (LPBYTE)lpDependenciesW,
-                                    dwDependenciesLength,
+                                    dwDependenciesLength * sizeof(WCHAR),
                                     lpServiceStartNameW,
                                     lpPassword,
                                     dwPwSize,
@@ -4518,7 +4520,7 @@ RCreateServiceA(
                               lpLoadOrderGroupW,
                               lpdwTagId,
                               (LPBYTE)lpDependenciesW,
-                              dwDependenciesLength,
+                              dwDependenciesLength * sizeof(WCHAR),
                               lpServiceStartNameW,
                               lpPassword,
                               dwPwSize,

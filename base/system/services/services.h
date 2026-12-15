@@ -156,7 +156,8 @@ DWORD ScmWriteDependencies(HKEY hServiceKey,
 
 DWORD ScmCheckDependencyCycle(LPCWSTR lpServiceName,
                               LPCWSTR lpLoadOrderGroup,
-                              LPCWSTR lpDependencies);
+                              LPCWSTR lpDependencies,
+                              DWORD dwDependenciesLength);
 
 DWORD ScmMarkServiceForDelete(PSERVICE pService);
 BOOL ScmIsDeleteFlagSet(HKEY hServiceKey);

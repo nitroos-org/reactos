@@ -113,6 +113,33 @@ ScmCreateServiceKey(LPCWSTR lpServiceName,
 
 
 
+/*
+ * A list of dependencies is a multi-string of dwDependenciesLength bytes: its strings, and the empty string
+ * that ends it, are all inside the bytes that were given.
+ */
+static BOOL
+ScmIsValidDependencyList(LPCWSTR lpDependencies,
+                         DWORD dwDependenciesLength)
+{
+    SIZE_T cchTotal = dwDependenciesLength / sizeof(WCHAR);
+    SIZE_T i = 0;
+
+    while (i < cchTotal)
+    {
+        if (lpDependencies[i] == UNICODE_NULL)
+            return TRUE;
+
+        while (i < cchTotal && lpDependencies[i] != UNICODE_NULL)
+            i++;
+        if (i >= cchTotal)
+            return FALSE;
+        i++;
+    }
+
+    return FALSE;
+}
+
+
 DWORD
 ScmWriteDependencies(HKEY hServiceKey,
                      LPCWSTR lpDependencies,
@@ -126,6 +153,9 @@ ScmWriteDependencies(HKEY hServiceKey,
     LPWSTR lpServiceDeps;
     LPCWSTR lpSrc;
     LPWSTR lpDst;
+
+    if (!ScmIsValidDependencyList(lpDependencies, dwDependenciesLength))
+        return ERROR_INVALID_PARAMETER;
 
     if (*lpDependencies == 0)
     {
@@ -232,7 +262,8 @@ ScmWriteDependencies(HKEY hServiceKey,
 DWORD
 ScmCheckDependencyCycle(LPCWSTR lpServiceName,
                         LPCWSTR lpLoadOrderGroup,
-                        LPCWSTR lpDependencies)
+                        LPCWSTR lpDependencies,
+                        DWORD dwDependenciesLength)
 {
     LPCWSTR lpNames[SCM_MAX_DEPENDENCY_PATH];
     LPWSTR lpOwned[SCM_MAX_DEPENDENCY_PATH];
@@ -242,7 +273,13 @@ ScmCheckDependencyCycle(LPCWSTR lpServiceName,
     DWORD dwError = ERROR_SUCCESS;
     HKEY hKey;
 
-    if (lpDependencies == NULL || *lpDependencies == UNICODE_NULL)
+    if (lpDependencies == NULL)
+        return ERROR_SUCCESS;
+
+    if (!ScmIsValidDependencyList(lpDependencies, dwDependenciesLength))
+        return ERROR_INVALID_PARAMETER;
+
+    if (*lpDependencies == UNICODE_NULL)
         return ERROR_SUCCESS;
 
     for (lpSrc = lpDependencies; *lpSrc != UNICODE_NULL; lpSrc += wcslen(lpSrc) + 1)
