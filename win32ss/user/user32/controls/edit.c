@@ -2755,17 +2755,36 @@ static INT EDIT_EM_GetLine(EDITSTATE *es, INT line, LPWSTR dst, BOOL unicode)
 	INT line_len, dst_len;
 	INT i;
 
+	dst_len = *(WORD *)dst;
+#ifdef __REACTOS__
+	/* Windows 10 (measured): the ANSI form does nothing below two bytes of room */
+	if (!unicode && dst_len < 2)
+		return 0;
+#endif
 	if (es->style & ES_MULTILINE) {
 		if (line >= es->line_count)
+		{
+#ifdef __REACTOS__
+			/* Windows 10 (measured): a line that is not there gets a NUL byte in the ANSI form, nothing in the wide form */
+			if (!unicode)
+				*(LPSTR)dst = 0;
+#endif
 			return 0;
+		}
 	} else
 		line = 0;
 	i = EDIT_EM_LineIndex(es, line);
 	src = es->text + i;
 	line_len = EDIT_EM_LineLength(es, i);
-	dst_len = *(WORD *)dst;
 	if(unicode)
 	{
+#ifdef __REACTOS__
+	    /* Windows 10 (measured): the wide form never writes a NUL after the line */
+	    if (dst_len > line_len)
+		dst_len = line_len;
+	    memcpy(dst, src, dst_len * sizeof(WCHAR));
+	    return dst_len;
+#else
 	    if(dst_len <= line_len)
 	    {
 		memcpy(dst, src, dst_len * sizeof(WCHAR));
@@ -2777,6 +2796,7 @@ static INT EDIT_EM_GetLine(EDITSTATE *es, INT line, LPWSTR dst, BOOL unicode)
 		dst[line_len] = 0;
 		return line_len;
 	    }
+#endif
 	}
 	else
 	{

@@ -22,6 +22,7 @@ list(APPEND SOURCE
     GuiThreadInfoMenu.c
     ClassDCThreadExit.c
     ComboDroppedControlRect.c
+    EditGetLine.c
     CloseWindow.c
     ConsoleControl.c
     CopyImage.c
