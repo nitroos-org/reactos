@@ -356,6 +356,13 @@ PoNotifySystemTimeSetAllSessions(
     VOID
 );
 
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NTSTATUS
+NTAPI
+PopPowerButtonCallout(
+    _In_ ULONG Code
+);
+
 //
 // Shutdown routines
 //

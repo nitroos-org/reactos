@@ -556,6 +556,15 @@ typedef enum _PSPOWEREVENTTYPE
 } PSPOWEREVENTTYPE;
 
 //
+// Codes of a PsW32EventCode event (NitroOS). POWER_BUTTON: the power button was pressed; win32k asks Winlogon to
+// shut the system down and returns STATUS_SUCCESS when it posted a new request, STATUS_PENDING when a request or a
+// shutdown of Winlogon is in hand already, and an error when no Winlogon is there to do it. POWER_BUTTON_TAKEN:
+// returns STATUS_SUCCESS when Winlogon took the last request (began its logoff or shutdown), whatever came of it.
+//
+#define PS_W32_EVENT_CODE_NITRO_POWER_BUTTON        0x4E500001
+#define PS_W32_EVENT_CODE_NITRO_POWER_BUTTON_TAKEN  0x4E500002
+
+//
 // Power State Tasks for Win32K Power State Callback
 //
 typedef enum _POWERSTATETASK
