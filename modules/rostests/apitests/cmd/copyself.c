@@ -61,6 +61,17 @@ static const struct
     { "copy fred+file1 nodir\\x.txt", 1, "fred\r\n" NONE, PATH, "fred", "ddddd\r\n", "file1", "11111\r\n" },
     { "copy file1 nodir\\", 1, NONE, PATH, "file1", "11111\r\n", "fred", "ddddd\r\n" },
     { "copy file* nodir\\", 1, "file1\r\nfile2\r\nfile3\r\n" NONE, PATH PATH PATH, "file3", "33333333333\r\n", "file1", "11111\r\n" },
+    /* a wildcard in the name of the destination: the parts are joined into that directory, the name is made from the
+       first part (measured on Windows 10) */
+    { "copy fred+file* dir1\\*.txt", 0, "fred\r\nfile1\r\nfile2\r\nfile3\r\n" COPIED, "", "dir1\\fred.txt", "ddddd\r\n11111\r\n22222222\r\n33333333333\r\n" Z, "dir1\\x.txt", "xx\r\n" },
+    { "copy fred+file1 dir1\\?", 0, "fred\r\nfile1\r\n" COPIED, "", "dir1\\f", "ddddd\r\n11111\r\n" Z, "dir1\\fred", "yyyy\r\n" },
+    { "copy /y fred+file1 dir1\\*", 0, "fred\r\nfile1\r\n" COPIED, "", "dir1\\fred", "ddddd\r\n11111\r\n" Z, "file1", "11111\r\n" },
+    { "copy /y fred+file1 dir1\\*.*", 0, "fred\r\nfile1\r\n" COPIED, "", "dir1\\fred", "ddddd\r\n11111\r\n" Z, "file1", "11111\r\n" },
+    { "copy fred+file1 nodir\\*", 1, "fred\r\n" NONE, PATH, "fred", "ddddd\r\n", "file1", "11111\r\n" },
+    /* the destination is the first part and cannot be written: it is listed, and "Access is denied." ends the copy */
+    { "attrib +r fred & copy fred+file1 fred", 1, "fred\r\n" NONE, "Access is denied.\r\n", "fred", "ddddd\r\n", "file1", "11111\r\n" },
+    { "attrib +r fred & copy fred+file1+file2 fred", 1, "fred\r\n" NONE, "Access is denied.\r\n", "fred", "ddddd\r\n", "file2", "22222222\r\n" },
+    { "attrib +r fred & copy /y fred+file1 fred", 1, "fred\r\n" NONE, "Access is denied.\r\n", "fred", "ddddd\r\n", "file1", "11111\r\n" },
 };
 
 
@@ -86,6 +97,14 @@ static const struct
     { "copy /-y fred+file1 dir1\\fred < ..\\yes.txt", 1, "1 file(s) copied", "dir1\\fred", "ddddd\r\n11111\r\n" Z, "file1", "11111\r\n" },
     { "copy /-y file1 dir1\\fred < ..\\no.txt", 1, "0 file(s) copied", "dir1\\fred", "yyyy\r\n", "file1", "11111\r\n" },
     { "copy /-y file1 dir1\\newf < ..\\no.txt", 0, "1 file(s) copied", "dir1\\newf", "11111\r\n", "dir1\\fred", "yyyy\r\n" },
+    /* with the destination as the first part nothing is asked about the parts added to it; when the first part was
+       refused and the one that is left is the destination, it is a join of one part and ends in Ctrl+Z */
+    { "copy /-y fred+file1+file2 fred < ..\\no.txt", 0, "1 file(s) copied", "fred", "ddddd\r\n11111\r\n22222222\r\n" Z, "file1", "11111\r\n" },
+    { "copy /-y fred+file1+file2 fred < ..\\yes.txt", 0, "1 file(s) copied", "fred", "ddddd\r\n11111\r\n22222222\r\n" Z, "file1", "11111\r\n" },
+    { "copy /-y fred+file1+file2 fred < ..\\all.txt", 0, "1 file(s) copied", "fred", "ddddd\r\n11111\r\n22222222\r\n" Z, "file1", "11111\r\n" },
+    { "copy /-y fred+file1 file1 < ..\\no.txt", 1, "1 file(s) copied", "file1", "11111\r\n" Z, "fred", "ddddd\r\n" },
+    { "copy /-y file1+fred fred < ..\\no.txt", 1, "1 file(s) copied", "fred", "ddddd\r\n" Z, "file1", "11111\r\n" },
+    { "copy /-y file1+fred+file2 fred < ..\\no.txt", 1, "1 file(s) copied", "fred", "ddddd\r\n22222222\r\n" Z, "file1", "11111\r\n" },
     /* a batch file asks with /-Y too, and overwrites without a switch */
     { "..\\ask.bat < ..\\no.txt", 1, "0 file(s) copied", "dir1\\fred", "yyyy\r\n", "file1", "11111\r\n" },
     { "..\\plain.bat < ..\\no.txt", 0, "1 file(s) copied", "dir1\\fred", "11111\r\n", "file1", "11111\r\n" },
@@ -159,7 +178,7 @@ static void Prepare(PCWSTR pszComSpec, PCWSTR pszBase, PCWSTR pszWork)
     WCHAR szPath[MAX_PATH], szCmd[MAX_PATH * 2];
     UINT i;
 
-    StringCchPrintfW(szCmd, _countof(szCmd), L"rd /s /q \"%s\" 2>nul", pszWork);
+    StringCchPrintfW(szCmd, _countof(szCmd), L"attrib -r \"%s\\*\" 2>nul & rd /s /q \"%s\" 2>nul", pszWork, pszWork);
     RunCmd(pszComSpec, pszBase, szCmd);
     CreateDirectoryW(pszWork, NULL);
     StringCchPrintfW(szPath, _countof(szPath), L"%s\\dir1", pszWork);
