@@ -2748,7 +2748,7 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
                     while(isspaceW(*p))
                         ++p;
 
-                    strcpyW(wszParameters, p);
+                    StringCchCopyW(wszParameters, parametersLen, p);
                     *space = L'\0';
 
                     break;
