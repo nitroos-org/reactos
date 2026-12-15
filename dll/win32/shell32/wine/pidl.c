@@ -285,6 +285,23 @@ LPITEMIDLIST WINAPI ILCloneFirst(LPCITEMIDLIST pidl)
     return pidlNew;
 }
 
+/* TRUE if the cb chain of the list ends with its terminator inside the first cb bytes: the list does not run out of
+ * the buffer it was loaded into */
+static BOOL ILIsWithinBytes(LPCITEMIDLIST pidl, DWORD cb)
+{
+    DWORD pos = 0;
+    while (pos + sizeof(WORD) <= cb)
+    {
+        WORD itemCb = *(const WORD *)((const BYTE *)pidl + pos);
+        if (!itemCb)
+            return TRUE;
+        if (itemCb < sizeof(WORD) || itemCb > cb - pos)
+            return FALSE;
+        pos += itemCb;
+    }
+    return FALSE;
+}
+
 /*************************************************************************
  * ILLoadFromStream (SHELL32.26)
  *
@@ -311,7 +328,9 @@ HRESULT WINAPI ILLoadFromStream (IStream * pStream, LPITEMIDLIST * ppPidl)
         if (wLen != 0)
         {
             *ppPidl = SHAlloc (wLen);
-            if (SUCCEEDED(IStream_Read(pStream, *ppPidl , wLen, &dwBytesRead)))
+            dwBytesRead = 0;
+            if (SUCCEEDED(IStream_Read(pStream, *ppPidl , wLen, &dwBytesRead)) &&
+                dwBytesRead == wLen && ILIsWithinBytes(*ppPidl, wLen))
             {
                 TRACE("Stream read OK\n");
                 ret = S_OK;
