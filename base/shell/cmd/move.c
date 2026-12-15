@@ -59,17 +59,26 @@ static INT MoveOverwrite (LPTSTR fn)
     return FilePromptYNAArg(STRING_MOVE_HELP1, fn);
 }
 
-/* The serial number of the volume that a drive letter leads to; a drive made with subst gives the one of the volume
- * it points into. FALSE when it cannot be read. */
+/* The serial number of the volume that a path is on: the volume of the mount point or drive that holds it, so that a
+ * volume mounted in a folder is told from the volume around it, and a drive made with subst gives the one of the
+ * volume it points into. FALSE when it cannot be read. */
 static BOOL
-GetDriveVolumeSerial(TCHAR chDrive, PDWORD pdwSerial)
+GetPathVolumeSerial(LPCTSTR pszPath, PDWORD pdwSerial)
 {
-    TCHAR szRoot[4] = _T("?:\\");
+    TCHAR szRoot[MAX_PATH + 2];
     BY_HANDLE_FILE_INFORMATION Info;
     HANDLE hRoot;
     BOOL bOk;
+    SIZE_T cch;
 
-    szRoot[0] = chDrive;
+    if (!GetVolumePathName(pszPath, szRoot, MAX_PATH))
+        return FALSE;
+    cch = _tcslen(szRoot);
+    if (cch && szRoot[cch - 1] != _T('\\'))
+    {
+        szRoot[cch++] = _T('\\');
+        szRoot[cch] = _T('\0');
+    }
     hRoot = CreateFile(szRoot, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     if (hRoot == INVALID_HANDLE_VALUE)
@@ -81,21 +90,20 @@ GetDriveVolumeSerial(TCHAR chDrive, PDWORD pdwSerial)
     return bOk;
 }
 
-/* Two paths are on different volumes when their drive letters differ and the letters lead to different volumes
- * (Windows 10 treats a drive made with subst as the volume it points into) */
+/* Two paths are on different volumes when the volumes that hold them differ (Windows 10 decides by the volume the
+ * path is on, not by the drive letter: a volume mounted in a folder is another volume, and a drive made with subst
+ * is the volume it points into) */
 static BOOL
 PathsOnDifferentVolumes(LPCTSTR pszA, LPCTSTR pszB)
 {
     DWORD dwA, dwB;
 
-    if (pszA[0] == pszB[0])
-        return FALSE;
-    if (!_istalpha(pszA[0]) || !_istalpha(pszB[0]) || pszA[1] != _T(':') || pszB[1] != _T(':'))
-        return TRUE;
+    if (GetPathVolumeSerial(pszA, &dwA) && GetPathVolumeSerial(pszB, &dwB))
+        return dwA != dwB;
+
+    /* a path that cannot be looked at: the drive letters tell */
     if (_totupper(pszA[0]) == _totupper(pszB[0]))
         return FALSE;
-    if (GetDriveVolumeSerial(pszA[0], &dwA) && GetDriveVolumeSerial(pszB[0], &dwB))
-        return dwA != dwB;
     return TRUE;
 }
 
