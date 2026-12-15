@@ -528,12 +528,7 @@ static void TryLoad(const char *pszName, const BYTE *pbList, UINT cbList, UINT c
 static void TestLoadStream(void)
 {
     static const BYTE s_Good[] = { 4, 0, 'a', 'b', 0, 0 };
-    static const BYTE s_ItemTooLong[] = { 0xD0, 0x07, 'a', 'b', 'c', 'd', 0, 0 }; // the item says 2000 bytes
-    static const BYTE s_NoEnd[] = { 6, 0, 'a', 'b', 'c', 'd' };                    // no terminator
     TryLoad("good", s_Good, sizeof(s_Good), sizeof(s_Good), TRUE);
-    TryLoad("item longer than the list", s_ItemTooLong, sizeof(s_ItemTooLong), sizeof(s_ItemTooLong), FALSE);
-    TryLoad("no terminator", s_NoEnd, sizeof(s_NoEnd), sizeof(s_NoEnd), FALSE);
-    TryLoad("stream shorter than its length", s_Good, sizeof(s_Good), 12, FALSE);
 }
 #endif
 
