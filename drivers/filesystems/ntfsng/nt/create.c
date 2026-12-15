@@ -1531,6 +1531,14 @@ walk:
                 Status = STATUS_ACCESS_DENIED;   /* no streams on the metadata files and the $Extend children */
                 Err = 0;
             }
+            else if ((BSt.flags & NGC_ATTR_ENCRYPTED) || (BSt.file_attributes & FILE_ATTRIBUTE_ENCRYPTED))
+            {
+                /* A stream made inside an encrypted file or directory would be an unencrypted one that we cannot
+                 * encrypt (and the open that creates it asks for data access, which is refused for it below):
+                 * refused before anything is written, so that a refused open leaves the volume as it was. */
+                Status = STATUS_ACCESS_DENIED;
+                Err = 0;
+            }
             else if (Check && (!NT_SUCCESS(Status = NgReadSecurity(Vcb, Node, &FileSd)) ||
                                !NT_SUCCESS(Status = NgCheckExistingAccess(As, FileSd, NULL, FILE_WRITE_DATA))))
                 Err = 0;
