@@ -15,6 +15,9 @@
  * the other stack, so it must stay loaded; the PnP manager unloads it after the removal of the second
  * stack has returned. The progress is written to the service key (Reported, Removed0, Removed1,
  * Unloaded) for the user-mode part.
+ * In the legacy case the driver reports nothing: a work item creates a device of the driver before
+ * DriverEntry returns, and DriverEntry deletes that device and keeps one it created itself
+ * (KeptOwnDevice). The driver is a legacy driver, which the service stop unloads.
  */
 
 #include <kmt_test.h>
@@ -39,12 +42,16 @@ static KEVENT ReportedEvent;
 static volatile LONG InRemove;
 static volatile LONG RemovedStacks;
 static volatile LONG UnloadRan;
+static BOOLEAN LegacyCase;
+static PDEVICE_OBJECT WorkerDevice;
+static PDEVICE_OBJECT OwnDevice;
 
 static DRIVER_DISPATCH TestPassDown;
 static DRIVER_DISPATCH TestPnp;
 static DRIVER_DISPATCH TestPower;
 static DRIVER_ADD_DEVICE TestAddDevice;
 static WORKER_THREAD_ROUTINE ReportWorker;
+static WORKER_THREAD_ROUTINE LegacyWorker;
 
 static
 VOID
@@ -149,10 +156,66 @@ ReportWorker(
     KeSetEvent(&ReportedEvent, IO_NO_INCREMENT, FALSE);
 }
 
-/* The user-mode part asks for the devices to be reported and attached before DriverEntry returns
- * (HKLM\SOFTWARE\ReactOS-Kmtest\IoPnpRemove, ReportBeforeReturn = 1) */
+/* Work item of the legacy case: creates a device of the driver, which DriverEntry deletes */
 static
-BOOLEAN
+VOID
+NTAPI
+LegacyWorker(
+    _In_ PVOID Context)
+{
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    Status = IoCreateDevice(TestDriver, 0, NULL, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN, FALSE, &WorkerDevice);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        WorkerDevice = NULL;
+    KeSetEvent(&ReportedEvent, IO_NO_INCREMENT, FALSE);
+}
+
+/*
+ * The legacy case: a work item creates a device of the driver before DriverEntry returns; DriverEntry
+ * deletes that device and keeps a device it created itself. The driver is a legacy driver: it stays
+ * loaded and the service stop unloads it, and its Unload routine deletes its device.
+ */
+static
+VOID
+DriverEntryKeepsOwnDevice(VOID)
+{
+    LARGE_INTEGER Timeout;
+    NTSTATUS Status;
+
+    KeInitializeEvent(&ReportedEvent, NotificationEvent, FALSE);
+    ExInitializeWorkItem(&ReportItem, LegacyWorker, NULL);
+    ExQueueWorkItem(&ReportItem, DelayedWorkQueue);
+
+    Timeout.QuadPart = -10LL * 1000 * 1000 * 10;
+    Status = KeWaitForSingleObject(&ReportedEvent, Executive, KernelMode, FALSE, &Timeout);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (Status != STATUS_SUCCESS || !WorkerDevice)
+    {
+        WriteServiceValue(L"KeptOwnDevice", 2);
+        return;
+    }
+
+    Status = IoCreateDevice(TestDriver, 0, NULL, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN, FALSE, &OwnDevice);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        OwnDevice = NULL;
+    else
+        OwnDevice->Flags &= ~DO_DEVICE_INITIALIZING;
+
+    IoDeleteDevice(WorkerDevice);
+    WorkerDevice = NULL;
+
+    WriteServiceValue(L"KeptOwnDevice", OwnDevice ? 1 : 2);
+}
+
+/* The user-mode part asks for the devices to be reported and attached before DriverEntry returns
+ * (HKLM\SOFTWARE\ReactOS-Kmtest\IoPnpRemove, ReportBeforeReturn = 1), or for the legacy case (= 2) */
+static
+ULONG
 ReportBeforeReturn(VOID)
 {
     UNICODE_STRING KeyName = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SOFTWARE\\ReactOS-Kmtest\\IoPnpRemove");
@@ -167,11 +230,12 @@ ReportBeforeReturn(VOID)
     InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
     Status = ZwOpenKey(&Key, KEY_QUERY_VALUE, &ObjectAttributes);
     if (!NT_SUCCESS(Status))
-        return FALSE;
+        return 0;
     Status = ZwQueryValueKey(Key, &ValueName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length);
     ZwClose(Key);
-    return NT_SUCCESS(Status) && Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG) &&
-           *(PULONG)Info->Data == 1;
+    if (!NT_SUCCESS(Status) || Info->Type != REG_DWORD || Info->DataLength != sizeof(ULONG))
+        return 0;
+    return *(PULONG)Info->Data;
 }
 
 static
@@ -286,7 +350,7 @@ TestEntry(
     _Out_ PCWSTR *DeviceName,
     _Inout_ INT *Flags)
 {
-    ULONG i;
+    ULONG i, Option;
     NTSTATUS Status;
 
     PAGED_CODE();
@@ -309,13 +373,21 @@ TestEntry(
     DriverObject->MajorFunction[IRP_MJ_POWER] = TestPower;
     DriverObject->DriverExtension->AddDevice = TestAddDevice;
 
+    Option = ReportBeforeReturn();
+    if (Option == 2)
+    {
+        LegacyCase = TRUE;
+        DriverEntryKeepsOwnDevice();
+        return STATUS_SUCCESS;
+    }
+
     KeInitializeEvent(&ReportedEvent, NotificationEvent, FALSE);
     ExInitializeWorkItem(&ReportItem, ReportWorker, NULL);
     ExQueueWorkItem(&ReportItem, DelayedWorkQueue);
 
     /* The work item has created the driver's devices before DriverEntry returns (as it can on another
      * processor): the driver is still a PnP driver, since DriverEntry created no device itself */
-    if (ReportBeforeReturn())
+    if (Option == 1)
     {
         LARGE_INTEGER Timeout;
 
@@ -334,6 +406,17 @@ TestUnload(
     PAGED_CODE();
 
     UNREFERENCED_PARAMETER(DriverObject);
+
+    /* The legacy case: the service stop unloads the driver, which deletes its device */
+    if (LegacyCase)
+    {
+        InterlockedExchange(&UnloadRan, 1);
+        if (OwnDevice)
+            IoDeleteDevice(OwnDevice);
+        OwnDevice = NULL;
+        WriteServiceValue(L"Unloaded", 1);
+        return;
+    }
 
     ok(!InRemove, "Unload runs while the driver handles IRP_MN_REMOVE_DEVICE\n");
     ok(RemovedStacks == TEST_STACKS, "Unload runs while the driver has a device in a stack (%ld of %d removed)\n",
