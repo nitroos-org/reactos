@@ -31,6 +31,7 @@ list(APPEND SOURCE
     dirwide.c
     copyprompt.c
     pathquote.c
+    callprog.c
     typeperf.c
     testlist.c)
 
