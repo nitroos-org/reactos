@@ -652,7 +652,10 @@ ConfirmDetachedAnswerFile(PINPUT_RECORD Ir)
                        (CHAR)USetupData.UnattendDetachedDrive);
     CONSOLE_SetTextXY(6, 9, Line);
     CONSOLE_SetTextXY(6, 10, "Setup will install without asking and will erase a disk.");
-    CONSOLE_SetTextXY(6, 12, "ENTER = continue now (it continues by itself in 10 seconds)");
+    if (AutounattendTimeoutContinues())
+        CONSOLE_SetTextXY(6, 12, "ENTER = continue now (it continues by itself in 10 seconds)");
+    else
+        CONSOLE_SetTextXY(6, 12, "ENTER = continue now (without a key it installs interactively: the file names no disk)");
     CONSOLE_SetTextXY(6, 13, "ESC   = do not use the file: install interactively");
     CONSOLE_SetStatusText("   ESC = Install interactively   ENTER = Continue");
     CONSOLE_Flush();
@@ -668,7 +671,8 @@ ConfirmDetachedAnswerFile(PINPUT_RECORD Ir)
         }
         NtDelayExecution(FALSE, &Delay);
     }
-    return TRUE;
+    /* Nobody pressed a key: see AutounattendTimeoutContinues (setuplib), the one condition for an autounattend.xml */
+    return AutounattendTimeoutContinues();
 }
 
 static PAGE_NUMBER
@@ -700,12 +704,39 @@ SetupStartPage(PINPUT_RECORD Ir)
     IsUnattendedSetup = CheckUnattendedSetup(&USetupData);
     if (GetAutounattendError())
     {
-        /* An autounattend.xml that is not well formed (or exceeds a bound): none of it is applied and nobody
-         * answers the questions it was meant to answer, so stop here with the reason. */
-        IsUnattendedSetup = TRUE;
-        UnattendedFatal("autounattend.xml cannot be used", GetAutounattendError(),
-                        "Fix or remove the file (or add a valid unattend.inf).");
-        return QUIT_PAGE;
+        if (USetupData.UnattendDetachedDrive)
+        {
+            /* The file is on a volume that only was attached: show why it cannot be used and install interactively */
+            CHAR Line[100];
+
+            CONSOLE_ClearScreen();
+            CONSOLE_SetTextXY(6, 6, BRAND_PRODUCT_NAME " Setup");
+            RtlStringCbPrintfA(Line, sizeof(Line), "The autounattend.xml on drive %c: cannot be used:",
+                               (CHAR)USetupData.UnattendDetachedDrive);
+            CONSOLE_SetTextXY(6, 9, Line);
+            CONSOLE_SetTextXY(6, 10, GetAutounattendError());
+            CONSOLE_SetTextXY(6, 12, "Nothing of it is used. Setup goes on interactively.");
+            CONSOLE_SetStatusText("   ENTER = Install interactively");
+            CONSOLE_Flush();
+            while (TRUE)
+            {
+                CONSOLE_ConInKey(Ir);
+                if (Ir->Event.KeyEvent.uChar.AsciiChar == 0x0D) /* ENTER */
+                    break;
+            }
+            DisableUnattendedSetup();
+            IsUnattendedSetup = FALSE;
+            MUIDisplayPage(SETUP_INIT_PAGE);
+        }
+        else
+        {
+            /* An autounattend.xml of the installation medium that is not well formed (or exceeds a bound): none of it
+             * is applied and nobody answers the questions it was meant to answer, so stop here with the reason. */
+            IsUnattendedSetup = TRUE;
+            UnattendedFatal("autounattend.xml cannot be used", GetAutounattendError(),
+                            "Fix or remove the file (or add a valid unattend.inf).");
+            return QUIT_PAGE;
+        }
     }
     if (IsUnattendedSetup && USetupData.UnattendDetachedDrive)
     {
@@ -1818,6 +1849,16 @@ SelectPartitionPage(PINPUT_RECORD Ir)
                         xScreen - 3,
                         yScreen - 3);
     DrawPartitionList(&ListUi);
+
+    if (IsUnattendedSetup && AutounattendNoDestination())
+    {
+        /* The file names no disk and partition to install to, and no layout it may build: nothing is partitioned or
+         * formatted because of it, and setup does not choose a disk by itself. */
+        UnattendedFatal("autounattend.xml names no disk and partition to install to",
+                        "Give InstallTo (DiskID and PartitionID), or a layout of one primary",
+                        "partition on a disk with WillWipeDisk true; or install interactively.");
+        return QUIT_PAGE;
+    }
 
     if (IsUnattendedSetup) do
     {

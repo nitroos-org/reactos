@@ -212,6 +212,14 @@ PCSTR
 NTAPI
 GetAutounattendError(VOID);
 
+BOOLEAN
+NTAPI
+AutounattendNoDestination(VOID);
+
+BOOLEAN
+NTAPI
+AutounattendTimeoutContinues(VOID);
+
 /* Setup log of an unattended installation (unattlog.c) */
 VOID
 NTAPI

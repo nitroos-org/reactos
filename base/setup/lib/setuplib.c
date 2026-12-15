@@ -164,6 +164,32 @@ GetAutounattendError(VOID)
     return UnattendXmlError[0] ? UnattendXmlError : NULL;
 }
 
+static BOOLEAN UnattendXmlNoDestination = FALSE;    /* the file names no disk and partition to install to */
+
+/* TRUE: the autounattend.xml in use names no disk to install to (and builds no layout on a disk it may wipe) */
+BOOLEAN
+NTAPI
+AutounattendNoDestination(VOID)
+{
+    return UnattendIsXml && UnattendXmlNoDestination;
+}
+
+/*
+ * What the ten-second notice does when nobody presses a key, for an answer file on another volume. An unattend.inf there:
+ * it continues (it had to opt in). An autounattend.xml there: it continues without a key ONLY IF the file itself chooses
+ * the disk to install to; otherwise nothing is erased without a key and setup installs interactively.
+ * THE ONE CONDITION TO CHANGE if the owner wants "an XML on another volume is always interactive on timeout": make the
+ * XML branch return FALSE.
+ */
+BOOLEAN
+NTAPI
+AutounattendTimeoutContinues(VOID)
+{
+    if (!UnattendIsXml)
+        return TRUE;
+    return !UnattendXmlNoDestination;
+}
+
 /* Reads a whole file of at most UNATTEND_MAX_FILE_SIZE bytes into a heap buffer */
 static NTSTATUS
 ReadAnswerFile(
@@ -238,7 +264,10 @@ LoadAutounattendXml(
     Status = AutounattendTranslate(Data, Size, AUTOUNATTEND_ARCH, NULL,
                                    &UnattendXmlInf, &UnattendXmlInfLength,
                                    UnattendXmlError, sizeof(UnattendXmlError));
+    /* the file may hold passwords: wiped before it is freed */
+    RtlSecureZeroMemory(Data, Size);
     RtlFreeHeap(RtlGetProcessHeap(), 0, Data);
+    UnattendXmlNoDestination = NT_SUCCESS(Status) && UnattendXmlInf && strstr(UnattendXmlInf, "NoDestination = yes") != NULL;
     UnattendIsXml = TRUE;
     if (!NT_SUCCESS(Status))
     {
@@ -445,6 +474,14 @@ DisableUnattendedSetup(VOID)
 {
     UnattendRefused = TRUE;
     IsUnattendedSetup = FALSE;
+    /* an answer file that was refused (or found unusable) is not used any more */
+    UnattendXmlError[0] = ANSI_NULL;
+    if (UnattendXmlInf)
+    {
+        RtlSecureZeroMemory(UnattendXmlInf, UnattendXmlInfLength);
+        AutounattendFree(UnattendXmlInf);
+        UnattendXmlInf = NULL;
+    }
     SetupLogLine("the answer file was refused at the keyboard: interactive installation");
 }
 
@@ -940,6 +977,13 @@ Quit:
     /* Finally, unmap and close the file */
     if (!UnattendIsXml)
         UnMapAndCloseFile(UnattendFileHandle, SectionHandle, ViewBase);
+    else
+    {
+        /* the translation holds the passwords of the file: it is not needed any more */
+        RtlSecureZeroMemory(UnattendXmlInf, UnattendXmlInfLength);
+        AutounattendFree(UnattendXmlInf);
+        UnattendXmlInf = NULL;
+    }
 
     NtClose(FileHandle);
 #endif

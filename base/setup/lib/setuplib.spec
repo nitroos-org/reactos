@@ -66,6 +66,8 @@
 @ stdcall CheckUnattendedSetup(ptr)
 @ stdcall DisableUnattendedSetup()
 @ stdcall GetAutounattendError()
+@ stdcall AutounattendNoDestination()
+@ stdcall AutounattendTimeoutContinues()
 @ stdcall SetupLogLine(str)
 @ varargs SetupLogFormat(str)
 @ stdcall FinishSetup(ptr)

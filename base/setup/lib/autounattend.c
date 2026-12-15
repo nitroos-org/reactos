@@ -261,6 +261,7 @@ AuToUtf8(AU_DOC *Doc, const UCHAR *In, ULONG Size, PULONG OutSize)
     return Out;
 
 Fail:
+    RtlSecureZeroMemory(Out, (SIZE_T)Size * 2 + 8);
     RtlFreeHeap(RtlGetProcessHeap(), 0, Out);
     return NULL;
 }
@@ -821,7 +822,9 @@ AuParseDocument(AU_DOC *Doc)
     Ok = !Doc->Failed;
 
 Done:
+    RtlSecureZeroMemory(TextBuf, (SIZE_T)(AU_MAX_DEPTH + 1) * (AU_MAX_TEXT + 8));
     RtlFreeHeap(RtlGetProcessHeap(), 0, TextBuf);
+    RtlSecureZeroMemory(QName, sizeof(QName));
     return Ok;
 #undef AU_TB
 }
@@ -866,6 +869,7 @@ typedef struct _AU_CTX
     BOOLEAN NetSeen, NetDhcpFalse;
     CHAR NetAddr[40], NetGateway[24], NetDns[AU_VALUE_SIZE];
     ULONG IgnoredLogged, IgnoredTotal;
+    BOOLEAN DiskChosen;
 } AU_CTX;
 
 static VOID
@@ -1059,6 +1063,58 @@ AuLeaf(AU_CTX *C, AU_NODE *Parent, PCSTR Elem, PCSTR Section, PCSTR Key, BOOLEAN
         AuPut(C, Section, Key, T, Bare, FALSE, AuIndex(C->Doc, K));
 }
 
+/* A leaf element that holds a whole number in [Min, Max]; anything else is logged and not used */
+static VOID
+AuLeafNumber(AU_CTX *C, AU_NODE *Parent, PCSTR Elem, PCSTR Section, PCSTR Key, ULONG Min, ULONG Max)
+{
+    AU_NODE *K;
+    PCSTR T = AuKidText(C, Parent, Elem, &K);
+    ULONG v;
+    CHAR Path[200];
+
+    if (!K || !T[0])
+        return;
+    if (AuIsNumber(T, Max, &v) && v >= Min)
+        AuPut(C, Section, Key, T, TRUE, FALSE, AuIndex(C->Doc, K));
+    else
+    {
+        AuPath(C->Doc, AuIndex(C->Doc, K), Path, sizeof(Path));
+        AuLogf(C, "autounattend.xml: %s: \"%.20s\" is not a number from %lu to %lu: ignored", Path, T, Min, Max);
+    }
+}
+
+/* a.b.c.d with four decimal numbers 0..255 (no leading zeros beyond one digit, no blanks) */
+static BOOLEAN
+AuIsIpv4(PCSTR T)
+{
+    ULONG part = 0, v = 0, digits = 0;
+    PCSTR p;
+
+    for (p = T; ; ++p)
+    {
+        if (*p >= '0' && *p <= '9')
+        {
+            if (digits && v == 0)
+                return FALSE;   /* leading zero */
+            v = v * 10 + (*p - '0');
+            if (++digits > 3 || v > 255)
+                return FALSE;
+        }
+        else if (*p == '.' || *p == 0)
+        {
+            if (!digits)
+                return FALSE;
+            ++part;
+            v = digits = 0;
+            if (!*p)
+                break;
+        }
+        else
+            return FALSE;
+    }
+    return part == 4;
+}
+
 /* Base64 (RFC 4648, with padding), strict. Returns the byte count or -1. */
 static LONG
 AuBase64(PCSTR In, PUCHAR Out, ULONG OutMax)
@@ -1094,6 +1150,40 @@ AuBase64(PCSTR In, PUCHAR Out, ULONG OutMax)
     return pad > 2 ? -1 : (LONG)o;
 }
 
+/* The Base64 form of a password (UTF-16 text of the password followed by Suffix) into Out; Raw is the caller's scratch (wiped by it) */
+static BOOLEAN
+AuDecodePassword(AU_CTX *C, PCSTR V, PUCHAR Raw, ULONG RawMax, PCSTR Suffix, PCSTR Path, PSTR Out, ULONG OutChars)
+{
+    LONG n = AuBase64(V, Raw, RawMax);
+    ULONG i, SufLen = (ULONG)strlen(Suffix), Chars;
+
+    if (n < 0 || (n & 1) || (ULONG)n / 2 < SufLen)
+    {
+        AuLogf(C, "autounattend.xml: %s: the encoded password cannot be decoded: not used", Path);
+        return FALSE;
+    }
+    Chars = (ULONG)n / 2;
+    for (i = 0; i < Chars; ++i)
+        if (Raw[2 * i + 1] != 0 || Raw[2 * i] < 0x20 || Raw[2 * i] > 0x7E)
+        {
+            AuLogf(C, "autounattend.xml: %s: the encoded password has a character that cannot be passed on: not used", Path);
+            return FALSE;
+        }
+    for (i = 0; i < SufLen; ++i)
+        if (Raw[2 * (Chars - SufLen + i)] != (UCHAR)Suffix[i])
+        {
+            AuLogf(C, "autounattend.xml: %s: the encoded password does not end with its marker: not used", Path);
+            return FALSE;
+        }
+    Chars -= SufLen;
+    if (Chars >= OutChars)
+        return FALSE;
+    for (i = 0; i < Chars; ++i)
+        Out[i] = (CHAR)Raw[2 * i];
+    Out[Chars] = 0;
+    return TRUE;
+}
+
 /*
  * The text of a <Value> of a password: <Value> and <PlainText> are children of @Pw.  PlainText false: the Base64 of the
  * UTF-16 text of the password followed by @Suffix (the encoding the public reference describes for answer files).
@@ -1113,34 +1203,10 @@ AuPassword(AU_CTX *C, AU_NODE *Pw, PCSTR Suffix, PSTR Out, ULONG OutChars)
     if (PNode && AuIsFalse(P))
     {
         UCHAR Raw[2 * AU_VALUE_SIZE];
-        LONG n = AuBase64(V, Raw, sizeof(Raw));
-        ULONG i, SufLen = (ULONG)strlen(Suffix), Chars;
+        BOOLEAN Ok = AuDecodePassword(C, V, Raw, sizeof(Raw), Suffix, Path, Out, OutChars);
 
-        if (n < 0 || (n & 1) || (ULONG)n / 2 < SufLen)
-        {
-            AuLogf(C, "autounattend.xml: %s: the encoded password cannot be decoded: not used", Path);
-            return FALSE;
-        }
-        Chars = (ULONG)n / 2;
-        for (i = 0; i < Chars; ++i)
-            if (Raw[2 * i + 1] != 0 || Raw[2 * i] < 0x20 || Raw[2 * i] > 0x7E)
-            {
-                AuLogf(C, "autounattend.xml: %s: the encoded password has a character that cannot be passed on: not used", Path);
-                return FALSE;
-            }
-        for (i = 0; i < SufLen; ++i)
-            if (Raw[2 * (Chars - SufLen + i)] != (UCHAR)Suffix[i])
-            {
-                AuLogf(C, "autounattend.xml: %s: the encoded password does not end with its marker: not used", Path);
-                return FALSE;
-            }
-        Chars -= SufLen;
-        if (Chars >= OutChars)
-            return FALSE;
-        for (i = 0; i < Chars; ++i)
-            Out[i] = (CHAR)Raw[2 * i];
-        Out[Chars] = 0;
-        return TRUE;
+        RtlSecureZeroMemory(Raw, sizeof(Raw));
+        return Ok;
     }
     if (PNode && !AuIsTrue(P))
     {
@@ -1255,6 +1321,7 @@ AuMapShell(AU_CTX *C, AU_NODE *Comp)
             Adm->Used = TRUE;
             if (AuPassword(C, Adm, "AdministratorPassword", Pw, sizeof(Pw)) && Pw[0])
                 AuPut(C, "Unattend", "AdminPassword", Pw, FALSE, TRUE, AuIndex(Doc, Adm));
+            RtlSecureZeroMemory(Pw, sizeof(Pw));
         }
         if ((Local = AuKid(Doc, K, "LocalAccounts")) != NULL)
         {
@@ -1284,6 +1351,7 @@ AuMapShell(AU_CTX *C, AU_NODE *Comp)
                         RtlStringCchCopyA(C->AccPassword, sizeof(C->AccPassword), Pw);
                         AuLogf(C, "autounattend.xml: password of the account given");
                     }
+                    RtlSecureZeroMemory(Pw, sizeof(Pw));
                 }
             }
         }
@@ -1310,6 +1378,7 @@ AuMapShell(AU_CTX *C, AU_NODE *Comp)
             Pwd->Used = TRUE;
             if (AuPassword(C, Pwd, "Password", Pw, sizeof(Pw)) && Pw[0])
                 RtlStringCchCopyA(C->AutoLogonPassword, sizeof(C->AutoLogonPassword), Pw);
+            RtlSecureZeroMemory(Pw, sizeof(Pw));
         }
     }
 
@@ -1346,10 +1415,10 @@ AuMapShell(AU_CTX *C, AU_NODE *Comp)
     if ((K = AuKid(Doc, Comp, "Display")) != NULL)
     {
         K->Used = TRUE;
-        AuLeaf(C, K, "ColorDepth", "Display", "BitsPerPel", TRUE);
-        AuLeaf(C, K, "HorizontalResolution", "Display", "XResolution", TRUE);
-        AuLeaf(C, K, "VerticalResolution", "Display", "YResolution", TRUE);
-        AuLeaf(C, K, "RefreshRate", "Display", "VRefresh", TRUE);
+        AuLeafNumber(C, K, "ColorDepth", "Display", "BitsPerPel", 1, 64);
+        AuLeafNumber(C, K, "HorizontalResolution", "Display", "XResolution", 200, 16384);
+        AuLeafNumber(C, K, "VerticalResolution", "Display", "YResolution", 200, 16384);
+        AuLeafNumber(C, K, "RefreshRate", "Display", "VRefresh", 0, 1000);
     }
 }
 
@@ -1546,12 +1615,25 @@ AuResolveLanguage(AU_CTX *C)
         AuPut(C, "Unattend", "LocaleID", Id, TRUE, FALSE, 0);
 }
 
+/*
+ * The file must name where to install: an InstallTo with both a disk and a partition, or a layout that setup can build on
+ * a disk the file says may be wiped (WillWipeDisk true). When it names neither, nothing from it may lead to a partition
+ * being made or a format: the answer text says so (NoDestination) and setup stops with a message instead of choosing.
+ */
+static VOID
+AuFinishDisk(AU_CTX *C, BOOLEAN HaveTarget, BOOLEAN Chosen)
+{
+    C->DiskChosen = HaveTarget || Chosen;
+    if (!C->DiskChosen)
+        AuPut(C, "Unattend", "NoDestination", "yes", TRUE, FALSE, 0);
+}
+
 static VOID
 AuResolveDisk(AU_CTX *C)
 {
     AU_DOC *Doc = C->Doc;
     ULONG DiskId = 0, PartId = 1, Size = 0;
-    BOOLEAN HaveInstallTo = FALSE, PartGiven = FALSE;
+    BOOLEAN HaveInstallTo = FALSE, PartGiven = FALSE, DiskGiven = FALSE, HaveTarget, Wipe = FALSE, Layout = TRUE, Chosen = FALSE;
     AU_NODE *Disk = NULL;
     ULONG d;
 
@@ -1566,7 +1648,10 @@ AuResolveDisk(AU_CTX *C)
         if (N && S[0])
         {
             if (AuIsNumber(S, 255, &DiskId))
+            {
                 AuPut(C, "Unattend", "DestinationDiskNumber", S, TRUE, FALSE, AuIndex(Doc, N));
+                DiskGiven = TRUE;
+            }
             else
                 AuLogf(C, "autounattend.xml: DiskID \"%.20s\" is not a disk number: not used", S);
         }
@@ -1582,13 +1667,11 @@ AuResolveDisk(AU_CTX *C)
                 AuLogf(C, "autounattend.xml: PartitionID \"%.20s\" is not a partition number: not used", S);
         }
     }
+    /* InstallToAvailablePartition would let setup pick a partition of the disk by itself: never mapped (it is left
+     * unmarked, so that the log names it as ignored) */
     if (C->InstallToAvailableNode)
-    {
-        PCSTR S = Doc->Node[C->InstallToAvailableNode - 1].Text;
-
-        if (AuIsTrue(S))
-            AuPut(C, "Unattend", "AutoPartition", "1", TRUE, FALSE, C->InstallToAvailableNode - 1);
-    }
+        AuLogf(C, "autounattend.xml: InstallToAvailablePartition is not used: setup does not choose a partition by itself");
+    HaveTarget = HaveInstallTo && DiskGiven && PartGiven;
 
     /* the Disk element of the disk that is installed to (the first one when InstallTo names none) */
     for (d = 0; d < C->DiskCount; ++d)
@@ -1607,17 +1690,27 @@ AuResolveDisk(AU_CTX *C)
             Disk = D;
     }
     if (!Disk)
+    {
+        AuFinishDisk(C, HaveTarget, FALSE);
         return;
+    }
 
     {
         AU_NODE *Create = AuKid(Doc, Disk, "CreatePartitions");
         AU_NODE *Modify = AuKid(Doc, Disk, "ModifyPartitions");
         ULONG Creates = 0;
-        BOOLEAN Layout = TRUE;
         AU_NODE *Part = NULL;
+        AU_NODE *WipeNode = NULL;
+        PCSTR WipeText;
+        BOOLEAN DiskIdPresent;
+        ULONG DiskIdV = 0;
         LONG i;
 
         Disk->Used = TRUE;
+        {
+            PCSTR IdText = AuKidText(C, Disk, "DiskID", NULL);
+            DiskIdPresent = IdText && AuIsNumber(IdText, 255, &DiskIdV);
+        }
         if (Create)
         {
             for (i = Create->FirstChild; i >= 0; i = Doc->Node[i].NextSibling)
@@ -1644,13 +1737,32 @@ AuResolveDisk(AU_CTX *C)
                 Layout = FALSE;
             }
         }
+        WipeText = AuKidText(C, Disk, "WillWipeDisk", &WipeNode);
+        Wipe = WipeNode && AuIsTrue(WipeText);
         if (!Layout)
+        {
+            AuFinishDisk(C, HaveTarget, FALSE);
             return;
+        }
+        if (Part && !Wipe)
+        {
+            /* A partition is created only on a disk the file says may be wiped (WillWipeDisk true) */
+            AuLogf(C, "autounattend.xml: DiskConfiguration: a partition is to be created but WillWipeDisk is not true: not partitioning");
+            Part = NULL;
+            Create = NULL;
+        }
+        if (Part && !DiskIdPresent)
+        {
+            AuLogf(C, "autounattend.xml: DiskConfiguration: the disk has no DiskID: not partitioning");
+            Part = NULL;
+            Create = NULL;
+        }
         if (Part)
         {
             PCSTR SizeText, Ext;
             AU_NODE *SizeNode, *ExtNode;
 
+            Chosen = TRUE;
             Create->Used = TRUE;
             Part->Used = TRUE;
             SizeText = AuKidText(C, Part, "Size", &SizeNode);
@@ -1661,10 +1773,18 @@ AuResolveDisk(AU_CTX *C)
                 AuPut(C, "Unattend", "PartitionSizeMB", SizeText, TRUE, FALSE, AuIndex(Doc, SizeNode));
             else if (SizeNode && !AuIsNumber(SizeText, 2000000, &Size))
                 AuLogf(C, "autounattend.xml: partition Size \"%.20s\" is not a number of MB: not used", SizeText);
+            if (!DiskGiven)
+            {
+                CHAR Num[12];
+                RtlStringCchPrintfA(Num, sizeof(Num), "%lu", DiskIdV);
+                AuPut(C, "Unattend", "DestinationDiskNumber", Num, TRUE, FALSE, AuIndex(Doc, Part));
+            }
+            /* A partition that is to be CREATED: the engine must not find an existing partition by the number (partition 1
+             * of a disk that has one would be used, and formatted): 0 names none, so the free space of the disk is used. */
             if (!PartGiven)
-                AuPut(C, "Unattend", "DestinationPartitionNumber", "1", TRUE, FALSE, AuIndex(Doc, Part));
+                AuPut(C, "Unattend", "DestinationPartitionNumber", "0", TRUE, FALSE, AuIndex(Doc, Part));
         }
-        if (Modify)
+        if (Modify && (Chosen || HaveTarget))
         {
             for (i = Modify->FirstChild; i >= 0; i = Doc->Node[i].NextSibling)
             {
@@ -1696,6 +1816,7 @@ AuResolveDisk(AU_CTX *C)
         }
         else if (Part)
             AuPut(C, "Unattend", "FormatPartition", "1", TRUE, FALSE, AuIndex(Doc, Part));
+        AuFinishDisk(C, HaveTarget, Chosen);
     }
 }
 
@@ -1923,21 +2044,9 @@ AutounattendTranslate(
                 AuPath(&Doc, c, Path, sizeof(Path));
                 AuLogf(C, "autounattend.xml: ignored %s (processorArchitecture %.20s, this setup is %s)", Path, Arch, Architecture);
                 Comp->Used = TRUE;
-                {
-                    /* mark the whole subtree */
-                    LONG Stack[AU_MAX_DEPTH + 2];
-                    ULONG sp = 0;
-
-                    Stack[sp++] = c;
-                    while (sp)
-                    {
-                        AU_NODE *Cur = &Doc.Node[Stack[--sp]];
-
-                        Cur->Used = TRUE;
-                        for (k = Cur->FirstChild; k >= 0 && sp < RTL_NUMBER_OF(Stack); k = Doc.Node[k].NextSibling)
-                            Stack[sp++] = k;
-                    }
-                }
+                /* mark the whole subtree: nodes are stored in document order, so it is the run of deeper nodes after it */
+                for (k = c + 1; k < (LONG)Doc.NodeCount && Doc.Node[k].Depth > Comp->Depth; ++k)
+                    Doc.Node[k].Used = TRUE;
                 continue;
             }
             if (!strcmp(Name, "Microsoft-Windows-Shell-Setup"))
@@ -2019,7 +2128,9 @@ AutounattendTranslate(
             Slash = strchr(Addr, '/');
             if (Slash)
                 *Slash++ = 0;
-            if (AuPut(C, "Network", "IPAddress", Addr, TRUE, FALSE, 0))
+            if (!AuIsIpv4(Addr))
+                AuLogf(C, "autounattend.xml: the IpAddress \"%.40s\" is not an IPv4 address (a.b.c.d/nn): ignored, DHCP stays", C->NetAddr);
+            else if (AuPut(C, "Network", "IPAddress", Addr, TRUE, FALSE, 0))
             {
                 ULONG Prefix;
 
@@ -2028,10 +2139,36 @@ AutounattendTranslate(
                     AuPut(C, "Network", "PrefixLength", Slash, TRUE, FALSE, 0);
                 else if (Slash)
                     AuLogf(C, "autounattend.xml: the prefix length \"%.10s\" of the address is not 0 to 32: not used", Slash);
-                if (C->NetGateway[0])
+                if (C->NetGateway[0] && !AuIsIpv4(C->NetGateway))
+                    AuLogf(C, "autounattend.xml: the gateway \"%.40s\" is not an IPv4 address: ignored", C->NetGateway);
+                else if (C->NetGateway[0])
                     AuPut(C, "Network", "Gateway", C->NetGateway, TRUE, FALSE, 0);
                 if (C->NetDns[0])
-                    AuPut(C, "Network", "DNS", C->NetDns, FALSE, FALSE, 0);
+                {
+                    /* every server of the list must be an address */
+                    CHAR List[AU_VALUE_SIZE], *Tok, *Ctx;
+                    CHAR Good[AU_VALUE_SIZE];
+
+                    RtlStringCchCopyA(List, sizeof(List), C->NetDns);
+                    Good[0] = 0;
+                    for (Tok = List; Tok && *Tok;)
+                    {
+                        Ctx = strstr(Tok, ", ");
+                        if (Ctx)
+                            *Ctx = 0;
+                        if (AuIsIpv4(Tok))
+                        {
+                            if (Good[0])
+                                RtlStringCchCatA(Good, sizeof(Good), ", ");
+                            RtlStringCchCatA(Good, sizeof(Good), Tok);
+                        }
+                        else
+                            AuLogf(C, "autounattend.xml: the DNS server \"%.40s\" is not an IPv4 address: ignored", Tok);
+                        Tok = Ctx ? Ctx + 2 : NULL;
+                    }
+                    if (Good[0])
+                        AuPut(C, "Network", "DNS", Good, FALSE, FALSE, 0);
+                }
             }
         }
         else
@@ -2093,14 +2230,25 @@ AutounattendTranslate(
 Done:
     if (Out.Buf)
         RtlFreeHeap(Heap, 0, Out.Buf);
+    /* the file may hold passwords: every copy is wiped before it is freed (the context, the pool of strings, the
+     * UTF-8 text); the returned answer text is the caller's */
     if (C)
+    {
+        RtlSecureZeroMemory(C, sizeof(*C));
         RtlFreeHeap(Heap, 0, C);
+    }
     if (Doc.Pool)
+    {
+        RtlSecureZeroMemory(Doc.Pool, Doc.PoolSize);
         RtlFreeHeap(Heap, 0, Doc.Pool);
+    }
     if (Doc.Node)
         RtlFreeHeap(Heap, 0, Doc.Node);
     if (Utf8)
+    {
+        RtlSecureZeroMemory(Utf8, Utf8Size);
         RtlFreeHeap(Heap, 0, Utf8);
+    }
     if (Status == STATUS_INVALID_PARAMETER && ErrorChars && !Error[0])
         RtlStringCchCopyA(Error, ErrorChars, "the file cannot be used");
     return Status;

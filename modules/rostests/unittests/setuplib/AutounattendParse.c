@@ -384,10 +384,150 @@ TestValues(VOID)
     }
 }
 
+
+/* the disk rules: what leads to a partition or a format, and what stops */
+static const CHAR DiskHead[] =
+    "<unattend><settings pass=\"windowsPE\"><component name=\"Microsoft-Windows-Setup\" processorArchitecture=\"amd64\">";
+static const CHAR DiskTail[] = "</component></settings></unattend>";
+
+static VOID
+TestDiskRules(VOID)
+{
+    PSTR Inf;
+    PCSTR Error;
+    CHAR Xml[4096];
+    static const CHAR Two[] =
+        "<DiskConfiguration><Disk><DiskID>0</DiskID><WillWipeDisk>%s</WillWipeDisk><CreatePartitions>"
+        "<CreatePartition><Order>1</Order><Type>Primary</Type><Size>100</Size></CreatePartition>"
+        "<CreatePartition><Order>2</Order><Type>Primary</Type><Extend>true</Extend></CreatePartition>"
+        "</CreatePartitions></Disk></DiskConfiguration>";
+    static const CHAR One[] =
+        "<DiskConfiguration><Disk><DiskID>1</DiskID><WillWipeDisk>%s</WillWipeDisk><CreatePartitions>"
+        "<CreatePartition><Order>1</Order><Type>Primary</Type><Size>2048</Size></CreatePartition>"
+        "</CreatePartitions><ModifyPartitions><ModifyPartition><Order>1</Order><PartitionID>1</PartitionID><Format>NTFS</Format></ModifyPartition></ModifyPartitions></Disk></DiskConfiguration>";
+    CHAR Layout[2048];
+
+    /* (a) two partitions, WillWipeDisk true: the layout cannot be built: no partition, no format, a stop */
+    sprintf(Layout, Two, "true");
+    sprintf(Xml, "%s%s%s", DiskHead, Layout, DiskTail);
+    ok(NT_SUCCESS(TranslateStr(Xml, &Inf, &Error)), "a: %s\n", Error);
+    CheckHasNot(Inf, "AutoPartition", "two partitions and WillWipeDisk true");
+    CheckHasNot(Inf, "FormatPartition", "two partitions and WillWipeDisk true");
+    CheckHas(Inf, "NoDestination = yes", "two partitions and WillWipeDisk true");
+    AutounattendFree(Inf);
+
+    /* (b) one partition, WillWipeDisk false or absent: the same */
+    sprintf(Layout, One, "false");
+    sprintf(Xml, "%s%s%s", DiskHead, Layout, DiskTail);
+    ok(NT_SUCCESS(TranslateStr(Xml, &Inf, &Error)), "b: %s\n", Error);
+    CheckHasNot(Inf, "AutoPartition", "WillWipeDisk false");
+    CheckHasNot(Inf, "FormatPartition", "WillWipeDisk false");
+    CheckHas(Inf, "NoDestination = yes", "WillWipeDisk false");
+    ok(strstr(LogText, "WillWipeDisk is not true") != NULL, "no line says why: %s\n", LogText);
+    AutounattendFree(Inf);
+    sprintf(Xml, "%s<DiskConfiguration><Disk><DiskID>1</DiskID><CreatePartitions><CreatePartition><Type>Primary</Type><Size>5</Size></CreatePartition></CreatePartitions></Disk></DiskConfiguration>%s", DiskHead, DiskTail);
+    ok(NT_SUCCESS(TranslateStr(Xml, &Inf, &Error)), "b2: %s\n", Error);
+    CheckHasNot(Inf, "AutoPartition", "WillWipeDisk absent");
+    CheckHas(Inf, "NoDestination = yes", "WillWipeDisk absent");
+    AutounattendFree(Inf);
+
+    /* one partition and WillWipeDisk true: partitioned on the disk the file names, no stop */
+    sprintf(Layout, One, "true");
+    sprintf(Xml, "%s%s%s", DiskHead, Layout, DiskTail);
+    ok(NT_SUCCESS(TranslateStr(Xml, &Inf, &Error)), "w: %s\n", Error);
+    CheckHas(Inf, "AutoPartition = 1", "usable layout");
+    CheckHas(Inf, "DestinationDiskNumber = 1", "usable layout names its disk");
+    CheckHas(Inf, "DestinationPartitionNumber = 0", "a partition to be created never names an existing one");
+    CheckHas(Inf, "FormatPartition = 1", "usable layout");
+    CheckHasNot(Inf, "NoDestination", "usable layout");
+    AutounattendFree(Inf);
+
+    /* (c) InstallTo an existing partition with a Format: that partition is formatted, nothing is partitioned */
+    sprintf(Xml, "%s<DiskConfiguration><Disk><DiskID>0</DiskID><ModifyPartitions><ModifyPartition><Order>1</Order><PartitionID>2</PartitionID><Format>FAT32</Format></ModifyPartition></ModifyPartitions></Disk></DiskConfiguration>"
+            "<ImageInstall><OSImage><InstallTo><DiskID>0</DiskID><PartitionID>2</PartitionID></InstallTo></OSImage></ImageInstall>%s", DiskHead, DiskTail);
+    ok(NT_SUCCESS(TranslateStr(Xml, &Inf, &Error)), "c: %s\n", Error);
+    CheckHas(Inf, "DestinationPartitionNumber = 2", "InstallTo");
+    CheckHas(Inf, "FormatPartition = 1", "InstallTo with a Format");
+    CheckHasNot(Inf, "AutoPartition", "InstallTo to an existing partition");
+    CheckHasNot(Inf, "NoDestination", "InstallTo names disk and partition");
+    AutounattendFree(Inf);
+
+    /* a Format without InstallTo and without a layout to build is not acted on */
+    sprintf(Xml, "%s<DiskConfiguration><Disk><DiskID>0</DiskID><ModifyPartitions><ModifyPartition><Order>1</Order><PartitionID>1</PartitionID><Format>NTFS</Format></ModifyPartition></ModifyPartitions></Disk></DiskConfiguration>%s", DiskHead, DiskTail);
+    ok(NT_SUCCESS(TranslateStr(Xml, &Inf, &Error)), "f: %s\n", Error);
+    CheckHasNot(Inf, "FormatPartition", "Format without a named target");
+    CheckHas(Inf, "NoDestination = yes", "Format without a named target");
+    AutounattendFree(Inf);
+
+    /* (d) InstallToAvailablePartition alone never partitions */
+    sprintf(Xml, "%s<ImageInstall><OSImage><InstallToAvailablePartition>true</InstallToAvailablePartition></OSImage></ImageInstall>%s", DiskHead, DiskTail);
+    ok(NT_SUCCESS(TranslateStr(Xml, &Inf, &Error)), "d: %s\n", Error);
+    CheckHasNot(Inf, "AutoPartition", "InstallToAvailablePartition");
+    CheckHas(Inf, "NoDestination = yes", "InstallToAvailablePartition");
+    AutounattendFree(Inf);
+
+    /* InstallTo with a disk only does not choose a partition: a stop */
+    sprintf(Xml, "%s<ImageInstall><OSImage><InstallTo><DiskID>0</DiskID></InstallTo></OSImage></ImageInstall>%s", DiskHead, DiskTail);
+    ok(NT_SUCCESS(TranslateStr(Xml, &Inf, &Error)), "e: %s\n", Error);
+    CheckHas(Inf, "NoDestination = yes", "InstallTo without a partition");
+    AutounattendFree(Inf);
+}
+
+static VOID
+TestValueChecks(VOID)
+{
+    PSTR Inf;
+    PCSTR Error;
+    CHAR Xml[10000], Kids[8000];
+    ULONG i, n;
+
+    ok(NT_SUCCESS(TranslateStr("<unattend><settings pass=\"oobeSystem\"><component name=\"Microsoft-Windows-Shell-Setup\">"
+                               "<Display><ColorDepth>abc</ColorDepth><HorizontalResolution>99999</HorizontalResolution>"
+                               "<VerticalResolution>768</VerticalResolution><RefreshRate>-1</RefreshRate></Display>"
+                               "</component></settings></unattend>", &Inf, &Error)), "display: %s\n", Error);
+    CheckHasNot(Inf, "BitsPerPel", "bad ColorDepth");
+    CheckHasNot(Inf, "XResolution", "huge resolution");
+    CheckHas(Inf, "YResolution = 768", "good resolution");
+    CheckHasNot(Inf, "VRefresh", "negative refresh");
+    ok(strstr(LogText, "is not a number from") != NULL, "no line for a bad display value:\n%s\n", LogText);
+    AutounattendFree(Inf);
+
+    ok(NT_SUCCESS(TranslateStr("<unattend><settings pass=\"specialize\"><component name=\"Microsoft-Windows-TCPIP\"><Interfaces><Interface>"
+                               "<UnicastIpAddresses><IpAddress>10.0.2.15/24</IpAddress></UnicastIpAddresses>"
+                               "<Routes><Route><Prefix>0.0.0.0/0</Prefix><NextHopAddress>10.0.2</NextHopAddress></Route></Routes></Interface></Interfaces></component>"
+                               "<component name=\"Microsoft-Windows-DNS-Client\"><Interfaces><Interface><DNSServerSearchOrder>"
+                               "<IpAddress>10.0.2.3</IpAddress><IpAddress>not-an-address</IpAddress></DNSServerSearchOrder></Interface></Interfaces></component>"
+                               "</settings></unattend>", &Inf, &Error)), "address: %s\n", Error);
+    CheckHas(Inf, "IPAddress = 10.0.2.15", "good address");
+    CheckHasNot(Inf, "Gateway", "bad gateway");
+    CheckHas(Inf, "DNS = \"10.0.2.3\"", "only the good DNS server");
+    ok(strstr(LogText, "gateway") != NULL && strstr(LogText, "DNS server") != NULL, "no lines for bad addresses:\n%s\n", LogText);
+    AutounattendFree(Inf);
+    ok(NT_SUCCESS(TranslateStr("<unattend><settings pass=\"specialize\"><component name=\"Microsoft-Windows-TCPIP\"><Interfaces><Interface>"
+                               "<UnicastIpAddresses><IpAddress>10.0.2.300/24</IpAddress></UnicastIpAddresses></Interface></Interfaces></component>"
+                               "</settings></unattend>", &Inf, &Error)), "bad address: %s\n", Error);
+    CheckHasNot(Inf, "IPAddress", "address with 300");
+    CheckHasNot(Inf, "Mode = static", "address with 300");
+    AutounattendFree(Inf);
+
+    /* a component of the other architecture with more children than any fixed walk: all of them are covered by its one line */
+    n = 0;
+    Kids[0] = 0;
+    for (i = 0; i < 200; ++i)
+        n += sprintf(Kids + n, "<E%lu><F/></E%lu>", i, i);
+    sprintf(Xml, "<unattend><settings pass=\"oobeSystem\"><component name=\"Microsoft-Windows-Foo\" processorArchitecture=\"x86\">%s</component></settings></unattend>", Kids);
+    ok(NT_SUCCESS(TranslateStr(Xml, &Inf, &Error)), "other arch: %s\n", Error);
+    ok(strstr(LogText, "processorArchitecture x86") != NULL, "no line for the component\n");
+    ok(strstr(LogText, "/E150") == NULL && strstr(LogText, "/E199/F") == NULL, "the children of the other architecture are listed one by one\n");
+    AutounattendFree(Inf);
+}
+
 START_TEST(AutounattendParse)
 {
     TestMapping();
     TestEncodings();
     TestMalformed();
     TestValues();
+    TestDiskRules();
+    TestValueChecks();
 }
