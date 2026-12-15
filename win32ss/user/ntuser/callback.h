@@ -43,6 +43,20 @@ co_IntCallHookProc(INT HookId,
                 BOOLEAN Ansi,
                 PUNICODE_STRING ModuleName);
 
+/* FlatDebugRecord: a WH_DEBUG call whose record (DEBUGHOOKINFO lParam) is a flat copy of the record of a caller in
+   user mode: it goes on as it is, with its pointers as values, and nothing they point to is read */
+LRESULT APIENTRY
+co_IntCallHookProcEx(INT HookId,
+                     INT Code,
+                     WPARAM wParam,
+                     LPARAM lParam,
+                     HOOKPROC Proc,
+                     INT Mod,
+                     ULONG_PTR offPfn,
+                     BOOLEAN Ansi,
+                     PUNICODE_STRING ModuleName,
+                     BOOLEAN FlatDebugRecord);
+
 LRESULT APIENTRY
 co_IntCallEventProc(HWINEVENTHOOK hook,
                            DWORD event,

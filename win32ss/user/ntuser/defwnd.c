@@ -837,12 +837,12 @@ IntDefWindowProc(
 
       case WM_SETTEXT: // FIXME: Handle Ansi
       {
-            DefSetText(Wnd, (PCWSTR)lParam);
+            /* lParam is a buffer of the kernel: the caller's text was copied before the call */
+            lResult = DefSetText(Wnd, (PCWSTR)lParam);
 
             if ((Wnd->style & WS_CAPTION) == WS_CAPTION)
                 UserPaintCaption(Wnd, DC_TEXT);
             IntNotifyWinEvent(EVENT_OBJECT_NAMECHANGE, Wnd, OBJID_WINDOW, CHILDID_SELF, 0);
-            lResult = 1;
             break;
       }
 
