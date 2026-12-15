@@ -2448,6 +2448,13 @@ static INT EDIT_EM_GetLine(EDITSTATE *es, INT line, LPWSTR dst)
     line_len = EDIT_EM_LineLength(es, i);
     dst_len = *(WORD *)dst;
 
+#ifdef __REACTOS__
+    /* Windows 10 (measured): the line is copied up to the room, and no NUL is written after it */
+    if (dst_len > line_len)
+        dst_len = line_len;
+    memcpy(dst, src, dst_len * sizeof(WCHAR));
+    return dst_len;
+#else
     if (dst_len <= line_len)
     {
         memcpy(dst, src, dst_len * sizeof(WCHAR));
@@ -2459,6 +2466,7 @@ static INT EDIT_EM_GetLine(EDITSTATE *es, INT line, LPWSTR dst)
         dst[line_len] = 0;
         return line_len;
     }
+#endif
 }
 
 
