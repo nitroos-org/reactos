@@ -999,7 +999,7 @@ I_ScSetServiceBitsA(SERVICE_STATUS_HANDLE hServiceStatus,
                     BOOL bUpdateImmediately,
                     LPSTR lpString)
 {
-    BOOL bResult;
+    DWORD dwError;
 
     TRACE("I_ScSetServiceBitsA(%lu %lx %u %u %s)\n",
           hServiceStatus, dwServiceBits, bSetBitsOn, bUpdateImmediately,
@@ -1007,7 +1007,7 @@ I_ScSetServiceBitsA(SERVICE_STATUS_HANDLE hServiceStatus,
 
     RpcTryExcept
     {
-        bResult = RI_ScSetServiceBitsA((RPC_SERVICE_STATUS_HANDLE)(ULONG_PTR)hServiceStatus,
+        dwError = RI_ScSetServiceBitsA((RPC_SERVICE_STATUS_HANDLE)(ULONG_PTR)hServiceStatus,
                                        dwServiceBits,
                                        bSetBitsOn,
                                        bUpdateImmediately,
@@ -1015,12 +1015,17 @@ I_ScSetServiceBitsA(SERVICE_STATUS_HANDLE hServiceStatus,
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
-        SetLastError(ScmRpcStatusToWinError(RpcExceptionCode()));
-        bResult = FALSE;
+        dwError = ScmRpcStatusToWinError(RpcExceptionCode());
     }
     RpcEndExcept;
 
-    return bResult;
+    if (dwError != ERROR_SUCCESS)
+    {
+        SetLastError(dwError);
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
 
@@ -1038,7 +1043,7 @@ I_ScSetServiceBitsW(SERVICE_STATUS_HANDLE hServiceStatus,
                     BOOL bUpdateImmediately,
                     LPWSTR lpString)
 {
-    BOOL bResult;
+    DWORD dwError;
 
     TRACE("I_ScSetServiceBitsW(%lu %lx %u %u %s)\n",
           hServiceStatus, dwServiceBits, bSetBitsOn, bUpdateImmediately,
@@ -1046,7 +1051,7 @@ I_ScSetServiceBitsW(SERVICE_STATUS_HANDLE hServiceStatus,
 
     RpcTryExcept
     {
-        bResult = RI_ScSetServiceBitsW((RPC_SERVICE_STATUS_HANDLE)(ULONG_PTR)hServiceStatus,
+        dwError = RI_ScSetServiceBitsW((RPC_SERVICE_STATUS_HANDLE)(ULONG_PTR)hServiceStatus,
                                        dwServiceBits,
                                        bSetBitsOn,
                                        bUpdateImmediately,
@@ -1054,12 +1059,17 @@ I_ScSetServiceBitsW(SERVICE_STATUS_HANDLE hServiceStatus,
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
     {
-        SetLastError(ScmRpcStatusToWinError(RpcExceptionCode()));
-        bResult = FALSE;
+        dwError = ScmRpcStatusToWinError(RpcExceptionCode());
     }
     RpcEndExcept;
 
-    return bResult;
+    if (dwError != ERROR_SUCCESS)
+    {
+        SetLastError(dwError);
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
 

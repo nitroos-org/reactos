@@ -2377,47 +2377,41 @@ ScmStopThread(PVOID pParam)
     return 0;
 }
 
-/* Function 7 */
-DWORD
-WINAPI
-RSetServiceStatus(
-    RPC_SERVICE_STATUS_HANDLE hServiceStatus,
-    LPSERVICE_STATUS lpServiceStatus)
+/* Gives back the reference that ScmGetServiceByStatusHandle took */
+static VOID
+ScmReleaseStatusHandleService(
+    _In_ PSERVICE lpService)
 {
-    PSERVICE lpService;
+    ScmLockDatabaseExclusive();
+    ScmDereferenceService(lpService);
+    ScmUnlockDatabase();
+}
+
+
+/* The status call of a service found by its status handle; lpService is referenced by the caller */
+static DWORD
+ScmSetServiceStatus(
+    _In_ PSERVICE lpService,
+    _In_ LPSERVICE_STATUS lpServiceStatus)
+{
     DWORD dwPreviousState;
     DWORD dwPreviousType;
     LPCWSTR lpLogStrings[2];
     WCHAR szLogBuffer[80];
     UINT uID;
 
-    DPRINT("RSetServiceStatus() called\n");
-    DPRINT("hServiceStatus = %I64u\n", hServiceStatus);
-    DPRINT("dwServiceType = 0x%lx\n", lpServiceStatus->dwServiceType);
-    DPRINT("dwCurrentState = %lu\n", lpServiceStatus->dwCurrentState);
-    DPRINT("dwControlsAccepted = %lu\n", lpServiceStatus->dwControlsAccepted);
-    DPRINT("dwWin32ExitCode = %lu\n", lpServiceStatus->dwWin32ExitCode);
-    DPRINT("dwServiceSpecificExitCode = %lu\n", lpServiceStatus->dwServiceSpecificExitCode);
-    DPRINT("dwCheckPoint = %lu\n", lpServiceStatus->dwCheckPoint);
-    DPRINT("dwWaitHint = %lu\n", lpServiceStatus->dwWaitHint);
-
-    if (hServiceStatus == 0)
-    {
-        DPRINT("hServiceStatus == NULL\n");
-        return ERROR_INVALID_HANDLE;
-    }
-
-    lpService = ScmGetServiceByStatusHandle(hServiceStatus);
-    if (lpService == NULL)
-        return ERROR_INVALID_HANDLE;
-
     /* Only the service reports its status */
     if (!ScmIsCallerServiceProcess(lpService))
     {
+        BOOL bStoppedAgain;
+
         /* A stopped service that reports STOPPED again changes nothing */
-        if (lpServiceStatus->dwCurrentState == SERVICE_STOPPED &&
-            lpService->Status.dwCurrentState == SERVICE_STOPPED &&
-            lpService->lpImage == NULL)
+        ScmLockDatabaseShared();
+        bStoppedAgain = (lpServiceStatus->dwCurrentState == SERVICE_STOPPED &&
+                         lpService->Status.dwCurrentState == SERVICE_STOPPED &&
+                         lpService->lpImage == NULL);
+        ScmUnlockDatabase();
+        if (bStoppedAgain)
             return ERROR_SUCCESS;
 
         DPRINT1("SetServiceStatus for %S from a process that is not the service's\n", lpService->lpServiceName);
@@ -2578,6 +2572,44 @@ RSetServiceStatus(
 }
 
 
+/* Function 7 */
+DWORD
+WINAPI
+RSetServiceStatus(
+    RPC_SERVICE_STATUS_HANDLE hServiceStatus,
+    LPSERVICE_STATUS lpServiceStatus)
+{
+    PSERVICE lpService;
+    DWORD dwError;
+
+    DPRINT("RSetServiceStatus() called\n");
+    DPRINT("hServiceStatus = %I64u\n", hServiceStatus);
+    DPRINT("dwServiceType = 0x%lx\n", lpServiceStatus->dwServiceType);
+    DPRINT("dwCurrentState = %lu\n", lpServiceStatus->dwCurrentState);
+    DPRINT("dwControlsAccepted = %lu\n", lpServiceStatus->dwControlsAccepted);
+    DPRINT("dwWin32ExitCode = %lu\n", lpServiceStatus->dwWin32ExitCode);
+    DPRINT("dwServiceSpecificExitCode = %lu\n", lpServiceStatus->dwServiceSpecificExitCode);
+    DPRINT("dwCheckPoint = %lu\n", lpServiceStatus->dwCheckPoint);
+    DPRINT("dwWaitHint = %lu\n", lpServiceStatus->dwWaitHint);
+
+    if (hServiceStatus == 0)
+    {
+        DPRINT("hServiceStatus == NULL\n");
+        return ERROR_INVALID_HANDLE;
+    }
+
+    /* The service stays valid until the reference of the lookup is given back, on every way out */
+    lpService = ScmGetServiceByStatusHandle(hServiceStatus);
+    if (lpService == NULL)
+        return ERROR_INVALID_HANDLE;
+
+    dwError = ScmSetServiceStatus(lpService, lpServiceStatus);
+
+    ScmReleaseStatusHandleService(lpService);
+    return dwError;
+}
+
+
 /* Function 8 */
 DWORD
 WINAPI
@@ -2649,8 +2681,13 @@ RI_ScSetServiceBitsW(
 
     /* Only the service sets its service bits */
     if (!ScmIsCallerServiceProcess(pService))
+    {
+        ScmReleaseStatusHandleService(pService);
         return ERROR_INVALID_HANDLE;
+    }
 
+    /* The bits are changed under the lock, which the reference is given back under */
+    ScmLockDatabaseExclusive();
     if (bSetBitsOn)
     {
         DPRINT("Old service bits: %08lx\n", pService->dwServiceBits);
@@ -2669,6 +2706,8 @@ RI_ScSetServiceBitsW(
         DPRINT("New service bits: %08lx\n", pService->dwServiceBits);
         DPRINT("New global service bits: %08lx\n", g_dwServiceBits);
     }
+    ScmDereferenceService(pService);
+    ScmUnlockDatabase();
 
     return ERROR_SUCCESS;
 }
@@ -8398,11 +8437,10 @@ RControlServiceExW(
 }
 
 
-/* Function 52 */
-DWORD
-WINAPI
-RI_ScSendPnPMessage(
-    _In_ RPC_SERVICE_STATUS_HANDLE hServiceStatus,
+/* The message of RI_ScSendPnPMessage for a service found by its status handle; pService is referenced by the caller */
+static DWORD
+ScmSendPnPMessage(
+    _In_ PSERVICE pService,
     _In_ DWORD dwControl,
     _In_ DWORD dwEventType,
     _In_ DWORD dwEventSize,
@@ -8410,23 +8448,11 @@ RI_ScSendPnPMessage(
 {
     PSCM_CONTROL_PACKET ControlPacket;
     DWORD PacketSize;
-    PSERVICE pService;
     PSERVICE_IMAGE pImage;
     HANDLE hControlPipe;
     ULONG_PTR Ptr;
     DWORD dwControlsAccepted, dwCurrentState;
     DWORD dwError = ERROR_SUCCESS;
-
-    DPRINT("RI_ScSendPnPMessage(%p %lx %lu %lu %p)\n",
-           hServiceStatus, dwControl, dwEventType, dwEventSize, pEventData);
-
-    /* The Plug and Play manager (LocalSystem) delivers device events; nobody else sends them to a service */
-    if (!ScmIsCallerLocalSystem())
-        return ERROR_ACCESS_DENIED;
-
-    pService = ScmGetServiceByStatusHandle(hServiceStatus);
-    if (pService == NULL)
-        return ERROR_INVALID_HANDLE;
 
     /* Fail, if the service is a driver */
     if (pService->Status.dwServiceType & SERVICE_DRIVER)
@@ -8515,6 +8541,37 @@ RI_ScSendPnPMessage(
     /* Free the control packet */
     HeapFree(GetProcessHeap(), 0, ControlPacket);
 
+    return dwError;
+}
+
+
+/* Function 52 */
+DWORD
+WINAPI
+RI_ScSendPnPMessage(
+    _In_ RPC_SERVICE_STATUS_HANDLE hServiceStatus,
+    _In_ DWORD dwControl,
+    _In_ DWORD dwEventType,
+    _In_ DWORD dwEventSize,
+    _In_ LPBYTE pEventData)
+{
+    PSERVICE pService;
+    DWORD dwError;
+
+    DPRINT("RI_ScSendPnPMessage(%p %lx %lu %lu %p)\n",
+           hServiceStatus, dwControl, dwEventType, dwEventSize, pEventData);
+
+    /* The Plug and Play manager (LocalSystem) delivers device events; nobody else sends them to a service */
+    if (!ScmIsCallerLocalSystem())
+        return ERROR_ACCESS_DENIED;
+
+    pService = ScmGetServiceByStatusHandle(hServiceStatus);
+    if (pService == NULL)
+        return ERROR_INVALID_HANDLE;
+
+    dwError = ScmSendPnPMessage(pService, dwControl, dwEventType, dwEventSize, pEventData);
+
+    ScmReleaseStatusHandleService(pService);
     return dwError;
 }
 

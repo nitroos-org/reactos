@@ -20,6 +20,9 @@
 
 #include "precomp.h"
 
+/* declared in lmserver.h, which this test does not include */
+BOOL WINAPI SetServiceBits(SERVICE_STATUS_HANDLE hServiceStatus, DWORD dwServiceBits, BOOL bSetBitsOn, BOOL bUpdateImmediately);
+
 static char **argv;
 static int argc;
 
@@ -171,6 +174,13 @@ static VOID WINAPI service_main(DWORD service_argc, WCHAR **service_argv)
     {
         send_msg("HANDLE", "%I64x", (unsigned __int64)(ULONG_PTR)g_status_handle);
         report_running();
+        /* the service's own SetServiceBits: TRUE for setting and for clearing a bit that no server uses */
+        SetLastError(0);
+        service_ok(SetServiceBits(g_status_handle, 0x00100000, TRUE, FALSE),
+                   "%ls: SetServiceBits(set) failed: %lu", role, GetLastError());
+        SetLastError(0);
+        service_ok(SetServiceBits(g_status_handle, 0x00100000, FALSE, FALSE),
+                   "%ls: SetServiceBits(clear) failed: %lu", role, GetLastError());
         /* with the program argument "child": a child process of this service runs its dispatcher; the service itself goes on */
         if (argc > 4 && !strcmp(argv[4], "child"))
         {
@@ -204,6 +214,10 @@ static VOID WINAPI service_main(DWORD service_argc, WCHAR **service_argv)
         res = SetServiceStatus((SERVICE_STATUS_HANDLE)a, &status);
         service_ok(!res && GetLastError() == ERROR_INVALID_HANDLE,
                    "B: SetServiceStatus with the handle of A returned %d, error %lu (expected FALSE, 6)", res, GetLastError());
+        SetLastError(0);
+        res = SetServiceBits((SERVICE_STATUS_HANDLE)a, 0x00100000, TRUE, FALSE);
+        service_ok(!res && GetLastError() == ERROR_INVALID_HANDLE,
+                   "B: SetServiceBits with the handle of A returned %d, error %lu (expected FALSE, 6)", res, GetLastError());
     }
     else if (role[0] == L'S')
     {
