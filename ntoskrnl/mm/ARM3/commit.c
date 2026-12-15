@@ -526,16 +526,69 @@ MiChargeCommitWithGrowthEx(
     return FALSE;
 }
 
+/*
+ * Job accounting. EJOB.CurrentJobMemoryUsed is the sum of CommitCharge of every process whose MmCommitJob
+ * chain contains the job; the peaks are kept whether or not a limit is set. The counters are shared between
+ * processes, each under its own address space lock, so they change only with interlocked operations.
+ */
+static
 VOID
-NTAPI
-MiAddProcessCommit(
+MiRaiseJobPeak(
+    _Inout_ PULONG Peak,
+    _In_ SIZE_T Value)
+{
+    ULONG Old, New;
+
+    New = (Value > MAXULONG) ? MAXULONG : (ULONG)Value;
+    Old = *Peak;
+    while ((New > Old) &&
+           (InterlockedCompareExchange((PLONG)Peak, (LONG)New, (LONG)Old) != (LONG)Old))
+    {
+        Old = *Peak;
+    }
+}
+
+static
+VOID
+MiJobChargePages(
+    _Inout_ PEJOB Job,
+    _In_ SIZE_T Pages,
+    _In_ SIZE_T ProcessCharge)
+{
+    ULONG Used;
+
+    ASSERT(Pages <= MAXLONG);
+    Used = (ULONG)(InterlockedExchangeAdd((PLONG)&Job->CurrentJobMemoryUsed, (LONG)Pages) + (LONG)Pages);
+    MiRaiseJobPeak(&Job->PeakJobMemoryUsed, Used);
+    MiRaiseJobPeak(&Job->PeakProcessMemoryUsed, ProcessCharge);
+}
+
+static
+VOID
+MiJobReturnPages(
+    _Inout_ PEJOB Job,
+    _In_ SIZE_T Pages)
+{
+    ULONG Old;
+
+    ASSERT(Pages <= MAXLONG);
+    Old = (ULONG)InterlockedExchangeAdd((PLONG)&Job->CurrentJobMemoryUsed, -(LONG)Pages);
+    if (Old < Pages)
+    {
+        DPRINT1("MiJobReturnPages: job %p returns %Iu pages, only %lu charged\n", Job, Pages, Old);
+        ASSERT(FALSE);
+        InterlockedExchangeAdd((PLONG)&Job->CurrentJobMemoryUsed, (LONG)(Pages - Old));
+    }
+}
+
+/* The charge and the peak of the process alone; the jobs are the caller's. Returns the new charge. */
+static
+SIZE_T
+MiChargeProcessOnly(
     _Inout_ PEPROCESS Process,
     _In_ SIZE_T Pages)
 {
     SIZE_T NewCharge, Peak;
-
-    if (Pages == 0)
-        return;
 
     NewCharge = InterlockedExchangeAddSizeT(&Process->CommitCharge, Pages) + Pages;
 
@@ -545,6 +598,170 @@ MiAddProcessCommit(
     {
         Peak = Process->CommitChargePeak;
     }
+
+    return NewCharge;
+}
+
+VOID
+NTAPI
+MiAddProcessCommit(
+    _Inout_ PEPROCESS Process,
+    _In_ SIZE_T Pages)
+{
+    SIZE_T NewCharge;
+    PEJOB Job;
+
+    if (Pages == 0)
+        return;
+
+    MI_ASSERT_PROCESS_COMMIT_LOCKED(Process);
+
+    NewCharge = MiChargeProcessOnly(Process, Pages);
+
+    /* The chain starting at MmCommitJob cannot go away while the process is charged */
+    for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
+    {
+        MiJobChargePages(Job, Pages, NewCharge);
+    }
+}
+
+/*
+ * Charge a job when its job memory limit allows it. A refused charge still reaches the peak of the job
+ * (Windows 10, build 19045: the peak of a job that refused a commit shows the commit it refused).
+ */
+static
+BOOLEAN
+MiJobTryChargePages(
+    _Inout_ PEJOB Job,
+    _In_ SIZE_T Pages)
+{
+    ULONG Old, New;
+
+    if (Pages > MAXLONG)
+        return FALSE;
+
+    for (;;)
+    {
+        Old = Job->CurrentJobMemoryUsed;
+        New = Old + (ULONG)Pages;
+        if ((New < Old) || ((Job->LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY) && (New > Job->JobMemoryLimit)))
+        {
+            MiRaiseJobPeak(&Job->PeakJobMemoryUsed, (New < Old) ? MAXULONG : New);
+            return FALSE;
+        }
+
+        if (InterlockedCompareExchange((PLONG)&Job->CurrentJobMemoryUsed, (LONG)New, (LONG)Old) == (LONG)Old)
+        {
+            MiRaiseJobPeak(&Job->PeakJobMemoryUsed, New);
+            return TRUE;
+        }
+    }
+}
+
+/*
+ * Remember the job whose limit refused a charge, for the report once the Mm locks are dropped. The
+ * reference keeps the job alive until then: the last one running PspDeleteJob would take locks that
+ * must not be taken under the address space lock, so it is dropped by MiReportJobMemoryLimit.
+ */
+static
+VOID
+MiSetJobLimitHit(
+    _Out_opt_ PMI_JOB_LIMIT_HIT Hit,
+    _In_ PEJOB Job,
+    _In_ ULONG Message)
+{
+    /* The first refusal of a call is the one reported */
+    if ((Hit != NULL) && (Hit->Job == NULL))
+    {
+        ObReferenceObject(Job);
+        Hit->Job = Job;
+        Hit->Message = Message;
+    }
+}
+
+VOID
+NTAPI
+MiReportJobMemoryLimit(
+    _In_ PEPROCESS Process,
+    _Inout_ PMI_JOB_LIMIT_HIT Hit)
+{
+    PEJOB Job = Hit->Job;
+
+    if (Job == NULL)
+        return;
+
+    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    ASSERT(Process->AddressCreationLock.Owner != KeGetCurrentThread());
+
+    Hit->Job = NULL;
+    PspReportJobMemoryLimit(Job, Hit->Message, Process);
+    ObDereferenceObject(Job);
+}
+
+NTSTATUS
+NTAPI
+MiTryAddProcessCommit(
+    _Inout_ PEPROCESS Process,
+    _In_ SIZE_T Pages,
+    _Out_opt_ PMI_JOB_LIMIT_HIT Hit)
+{
+    PEJOB Job, Undo;
+    SIZE_T Limit, NewCharge;
+
+    /* A process in no job pays this one branch */
+    if ((Process->MmCommitJob == NULL) || (Pages == 0))
+    {
+        MiAddProcessCommit(Process, Pages);
+        return STATUS_SUCCESS;
+    }
+
+    MI_ASSERT_PROCESS_COMMIT_LOCKED(Process);
+
+    /*
+     * The process limit of every job of the chain applies to the whole commit of the process. Adds
+     * for this process are serialized by the lock, so the charge cannot change under the check. It
+     * comes first: when the process limit and a job limit are both exceeded, only the process limit
+     * is reported (Windows 10, build 19045).
+     */
+    for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
+    {
+        if (!(Job->LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY))
+            continue;
+
+        Limit = Job->ProcessMemoryLimit;
+        if ((Pages > Limit) || (Process->CommitCharge > Limit - Pages))
+        {
+            MiSetJobLimitHit(Hit, Job, JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT);
+            return STATUS_COMMITMENT_LIMIT;
+        }
+    }
+
+    /* Then the jobs, from the process's job up: a refusal gives back what the jobs below it took */
+    for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
+    {
+        if (!MiJobTryChargePages(Job, Pages))
+        {
+            for (Undo = Process->MmCommitJob; Undo != Job; Undo = Undo->ParentJob)
+                MiJobReturnPages(Undo, Pages);
+
+            /*
+             * The process peak of the jobs holds the commit the job limit refused (Windows 10, build 19045:
+             * a process of 200 MB in a job limited to 128 MB, refused 1 MB, shows 206792 KB). A refusal by the
+             * process limit above does not touch either peak.
+             */
+            for (Undo = Process->MmCommitJob; Undo != NULL; Undo = Undo->ParentJob)
+                MiRaiseJobPeak(&Undo->PeakProcessMemoryUsed, Process->CommitCharge + Pages);
+
+            MiSetJobLimitHit(Hit, Job, JOB_OBJECT_MSG_JOB_MEMORY_LIMIT);
+            return STATUS_COMMITMENT_LIMIT;
+        }
+    }
+
+    NewCharge = MiChargeProcessOnly(Process, Pages);
+    for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
+        MiRaiseJobPeak(&Job->PeakProcessMemoryUsed, NewCharge);
+
+    return STATUS_SUCCESS;
 }
 
 VOID
@@ -553,19 +770,103 @@ MiSubtractProcessCommit(
     _Inout_ PEPROCESS Process,
     _In_ SIZE_T Pages)
 {
-    SIZE_T OldCharge;
+    SIZE_T OldCharge, Removed;
+    PEJOB Job;
 
     if (Pages == 0)
         return;
 
+    MI_ASSERT_PROCESS_COMMIT_LOCKED(Process);
+
     OldCharge = InterlockedExchangeAddSizeT(&Process->CommitCharge, -(LONG_PTR)Pages);
+    Removed = Pages;
     if (OldCharge < Pages)
     {
         DPRINT1("MiSubtractProcessCommit: process %p returns %Iu pages, only %Iu charged\n",
                 Process, Pages, OldCharge);
         ASSERT(FALSE);
         InterlockedExchangeAddSizeT(&Process->CommitCharge, Pages - OldCharge);
+        Removed = OldCharge;
     }
+
+    for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
+    {
+        MiJobReturnPages(Job, Removed);
+    }
+}
+
+static
+BOOLEAN
+MiJobIsInChain(
+    _In_ PEJOB Chain,
+    _In_ PEJOB Job)
+{
+    for (; Chain != NULL; Chain = Chain->ParentJob)
+    {
+        if (Chain == Job)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+VOID
+NTAPI
+MmAttachProcessCommitToJob(
+    _Inout_ PEPROCESS Process,
+    _In_ PEJOB Leaf)
+{
+    PEJOB Old, Job;
+    SIZE_T Charge;
+
+    KeAcquireGuardedMutex(&Process->AddressCreationLock);
+
+    /* Nothing is accounted for a process whose address space is gone */
+    if (Process->VmDeleted)
+    {
+        KeReleaseGuardedMutex(&Process->AddressCreationLock);
+        return;
+    }
+
+    /* A process joins its first job with its whole commit. When it is nested deeper, only the jobs of the
+       new chain that the old chain lacks take it over. */
+    Old = Process->MmCommitJob;
+    Charge = Process->CommitCharge;
+    for (Job = Leaf; (Job != NULL) && !MiJobIsInChain(Old, Job); Job = Job->ParentJob)
+    {
+        /* Joining is never refused for memory: the commit the process has is counted whatever the limits */
+        MiJobChargePages(Job, Charge, Charge);
+    }
+
+    Process->MmCommitJob = Leaf;
+    KeReleaseGuardedMutex(&Process->AddressCreationLock);
+}
+
+VOID
+NTAPI
+MmDetachProcessCommitFromJob(
+    _Inout_ PEPROCESS Process)
+{
+    PEJOB Job;
+    SIZE_T Charge;
+
+    /* Only a process that was attached has a chain, and attach and detach are serialized by the job locks
+       the caller holds. A process that never joined a job may not even have an initialized lock. */
+    if (Process->MmCommitJob == NULL)
+        return;
+
+    KeAcquireGuardedMutex(&Process->AddressCreationLock);
+    Charge = Process->CommitCharge;
+    if (Charge != 0)
+    {
+        for (Job = Process->MmCommitJob; Job != NULL; Job = Job->ParentJob)
+        {
+            MiJobReturnPages(Job, Charge);
+        }
+    }
+
+    Process->MmCommitJob = NULL;
+    KeReleaseGuardedMutex(&Process->AddressCreationLock);
 }
 
 VOID

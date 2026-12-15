@@ -3864,12 +3864,14 @@ MiChargeViewWriteCopy(IN PEPROCESS Process,
                       IN PMMVAD Vad,
                       IN ULONG_PTR StartingAddress,
                       IN ULONG_PTR EndingAddress,
-                      IN ULONG ProtectionMask)
+                      IN ULONG ProtectionMask,
+                      OUT PMI_JOB_LIMIT_HIT Hit)
 {
     PETHREAD Thread = PsGetCurrentThread();
     PMI_VIEW_PROTECTION Table = MiGetViewProtectionTable(Vad);
     PFN_NUMBER ChargePages = 0;
     ULONG_PTR Vpn;
+    NTSTATUS Status;
 
     if (((ProtectionMask & MM_WRITECOPY) != MM_WRITECOPY) ||
         ((Vad->u.VadFlags.Protection & MM_WRITECOPY) == MM_WRITECOPY))
@@ -3888,7 +3890,14 @@ MiChargeViewWriteCopy(IN PEPROCESS Process,
 
     if (!MiChargeCommit(ChargePages, MiCommitUser))
         return STATUS_COMMITMENT_LIMIT;
-    MiAddProcessCommit(Process, ChargePages);
+
+    /* A job memory limit can refuse it: the system-wide charge goes back and nothing changed */
+    Status = MiTryAddProcessCommit(Process, ChargePages, Hit);
+    if (!NT_SUCCESS(Status))
+    {
+        MiReturnCommit(ChargePages);
+        return Status;
+    }
     Vad->u.VadFlags.CommitCharge += ChargePages;
 
     /* The table changes with the working set lock held */
@@ -3913,7 +3922,8 @@ MiProtectViewPages(IN PEPROCESS Process,
                    IN ULONG_PTR EndingAddress,
                    IN ULONG ProtectionMask,
                    OUT PULONG OldProtect,
-                   OUT PBOOLEAN Unlocked)
+                   OUT PBOOLEAN Unlocked,
+                   OUT PMI_JOB_LIMIT_HIT Hit)
 {
     PETHREAD Thread = PsGetCurrentThread();
     ULONG_PTR Va, Vpn;
@@ -3946,7 +3956,7 @@ MiProtectViewPages(IN PEPROCESS Process,
     }
 
     /* A page made write-copy is charged before anything changes */
-    Status = MiChargeViewWriteCopy(Process, Vad, StartingAddress, EndingAddress, ProtectionMask);
+    Status = MiChargeViewWriteCopy(Process, Vad, StartingAddress, EndingAddress, ProtectionMask, Hit);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -4113,6 +4123,7 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
     MM_TB_FLUSH_LIST FlushList;
     PMMPFN ReleasePfn[32];
     ULONG ReleaseCount = 0;
+    MI_JOB_LIMIT_HIT Hit = { NULL, 0 };
 
     /* We must be attached */
     ASSERT(Process == PsGetCurrentProcess());
@@ -4345,7 +4356,8 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
                                     EndingAddress,
                                     ProtectionMask,
                                     &OldProtect,
-                                    &Unlocked);
+                                    &Unlocked,
+                                    &Hit);
         if (!NT_SUCCESS(Status))
             goto FailPath;
     }
@@ -4541,6 +4553,9 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
 FailPath:
     /* Unlock the address space and return the failure code */
     MmUnlockAddressSpace(AddressSpace);
+
+    /* A job memory limit refused the page made write-copy: tell the job, with no Mm lock held */
+    MiReportJobMemoryLimit(Process, &Hit);
     return Status;
 }
 
@@ -6913,6 +6928,7 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
     PMMPDE PointerPde;
     TABLE_SEARCH_RESULT Result;
     ULONG_PTR Va;
+    MI_JOB_LIMIT_HIT Hit = { NULL, 0 };
     PAGED_CODE();
 
     /* The call target bit goes with an execute protection only, and has no effect here */
@@ -7212,6 +7228,11 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
         {
             Status = STATUS_INVALID_PARAMETER;
         }
+        else if ((AllocationType & MEM_COMMIT) &&
+                 !NT_SUCCESS(Status = MiTryAddProcessCommit(Process, CommitPages, &Hit)))
+        {
+            /* A job memory limit refused the commit: nothing changed, CommitPages goes back below */
+        }
         else
         {
             /* The placeholder never had pages: only its flags change */
@@ -7225,7 +7246,6 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
                 FoundVad->u2.VadFlags2.PagerCommit = PagerCommit;
                 FoundVad->u.VadFlags.MemCommit = 1;
                 FoundVad->u.VadFlags.CommitCharge = CommitPages;
-                MiAddProcessCommit(Process, CommitPages);
                 CommitPages = 0;
             }
             MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
@@ -7400,7 +7420,8 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
                                 HighestAddress,
                                 StartingAddress ? MM_VIRTMEM_GRANULARITY : max(Alignment, MM_VIRTMEM_GRANULARITY),
                                 AllocationType & ~MEM_REPLACE_PLACEHOLDER,
-                                MiIsLegacyVdmReserve(IsEx, StartingAddress));
+                                MiIsLegacyVdmReserve(IsEx, StartingAddress),
+                                &Hit);
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("Failed to insert the VAD!\n");
@@ -7639,7 +7660,7 @@ RetryCommit:
         //
         if (MiIsPrototypeViewVad(FoundVad))
         {
-            Status = MiChargeViewWriteCopy(Process, FoundVad, StartingAddress, EndingAddress, ProtectionMask);
+            Status = MiChargeViewWriteCopy(Process, FoundVad, StartingAddress, EndingAddress, ProtectionMask, &Hit);
             if (!NT_SUCCESS(Status))
                 goto FailPath;
         }
@@ -7745,7 +7766,8 @@ RetryCommit:
                                         EndingAddress,
                                         ProtectionMask,
                                         &OldProtect,
-                                        &Unlocked);
+                                        &Unlocked,
+                                        &Hit);
             goto FailPath;
         }
 
@@ -7818,6 +7840,22 @@ RetryCommit:
 
         DPRINT1("Commit limit reached for %Iu pages\n", CommitPages);
         Status = STATUS_COMMITMENT_LIMIT;
+        goto FailPathNoLock;
+    }
+
+    //
+    // The process (and its jobs) take the whole range now, and the pages that turn out to be
+    // committed already are given back below. A job memory limit refuses here, before any page
+    // changed; this is not a shortage of the system, so there is no growth retry.
+    //
+    Status = MiTryAddProcessCommit(Process, CommitPages, &Hit);
+    if (!NT_SUCCESS(Status))
+    {
+        if (CommitTier == MiCommitUserPrivate)
+            MiReturnPrivateCommitCredit(CommitPages);
+        MiReturnCommit(CommitPages);
+        MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
+        MmUnlockAddressSpace(AddressSpace);
         goto FailPathNoLock;
     }
 
@@ -7910,7 +7948,7 @@ RetryCommit:
         MiReturnPrivateCommitCredit(CommitPages - QuotaCharge);
     MiReturnCommit(CommitPages - QuotaCharge);
     FoundVad->u.VadFlags.CommitCharge += QuotaCharge;
-    MiAddProcessCommit(Process, QuotaCharge);
+    MiSubtractProcessCommit(Process, CommitPages - QuotaCharge);
 
     //
     // Release the working set lock, unlock the address space, and detach from
@@ -7951,6 +7989,9 @@ FailPath:
 
 FailPathNoLock:
     if (Attached) KeUnstackDetachProcess(&ApcState);
+
+    /* A job memory limit refused the commit: tell the job, with no Mm lock held and before the process can go */
+    MiReportJobMemoryLimit(Process, &Hit);
     if (ProcessHandle != NtCurrentProcess()) ObDereferenceObject(Process);
 
     //
