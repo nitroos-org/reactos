@@ -208,6 +208,7 @@ extern void func_RtlFindMessage(void);
 extern void func_RtlGenerate8dot3Name(void);
 extern void func_RtlGenericTable(void);
 extern void func_RtlGetFullPathName_U(void);
+extern void func_RtlGetFullPathName_UEx(void);
 extern void func_RtlGetFullPathName_Ustr(void);
 extern void func_RtlGetFullPathName_UstrEx(void);
 extern void func_RtlGetLengthWithoutLastFullDosOrNtPathElement(void);
@@ -528,6 +529,7 @@ const struct test winetest_testlist[] =
     { "RtlGenerate8dot3Name",           func_RtlGenerate8dot3Name },
     { "RtlGenericTable",                func_RtlGenericTable },
     { "RtlGetFullPathName_U",           func_RtlGetFullPathName_U },
+    { "RtlGetFullPathName_UEx",         func_RtlGetFullPathName_UEx },
     { "RtlGetFullPathName_Ustr",        func_RtlGetFullPathName_Ustr },
     { "RtlGetFullPathName_UstrEx",      func_RtlGetFullPathName_UstrEx },
     { "RtlGetLengthWithoutLastFullDosOrNtPathElement", func_RtlGetLengthWithoutLastFullDosOrNtPathElement },

@@ -58,7 +58,7 @@
 58 stdcall GetThemeFont(ptr ptr long long long ptr)
 59 stdcall GetThemeInt(ptr long long long ptr)
 60 stub -noname CreateThemeDataFromObjects
-61 stdcall -noname OpenThemeDataEx(ptr wstr long)
+61 stdcall OpenThemeDataEx(ptr wstr long)
 62 stub -noname ServerClearStockObjects
 63 stub -noname MarkSelection
 #64 ProcessLoadTheme_RunDLLW
