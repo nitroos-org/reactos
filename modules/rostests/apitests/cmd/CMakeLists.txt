@@ -11,6 +11,7 @@ list(APPEND SOURCE
     ftype.c
     mklink.c
     mkdir.c
+    modecon.c
     dirdenied.c
     dirstreams.c
     dirreparse.c

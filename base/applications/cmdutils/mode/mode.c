@@ -157,9 +157,31 @@ DWORD QueryDosDevice(
  **                      C O N S O L E   H E L P E R S                      **
 \*****************************************************************************/
 
+/*
+ * The console of the process, whatever the standard output is redirected to:
+ * the display settings belong to the console, not to the output stream.
+ * The handle stays open until the process ends.
+ */
+static HANDLE
+GetConsoleOutputHandle(VOID)
+{
+    static HANDLE hConOut = NULL;
+
+    if (!hConOut)
+    {
+        hConOut = CreateFileW(L"CONOUT$",
+                              GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              NULL, OPEN_EXISTING, 0, NULL);
+        if (hConOut == INVALID_HANDLE_VALUE)
+            hConOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    }
+    return hConOut;
+}
+
 int ShowConsoleStatus(VOID)
 {
-    HANDLE hConOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE hConOut = GetConsoleOutputHandle();
     CONSOLE_SCREEN_BUFFER_INFO csbi;
     DWORD dwKbdDelay, dwKbdSpeed;
 
@@ -306,7 +328,7 @@ int SetConsoleStateOld(IN PCWSTR ArgStr)
 {
     PCWSTR argStr = ArgStr;
 
-    HANDLE hConOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE hConOut = GetConsoleOutputHandle();
     CONSOLE_SCREEN_BUFFER_INFO csbi;
     COORD Resolution;
     DWORD value;
@@ -357,7 +379,7 @@ int SetConsoleState(IN PCWSTR ArgStr)
     PCWSTR argStr = ArgStr;
     BOOL dispMode = FALSE, kbdMode = FALSE;
 
-    HANDLE hConOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE hConOut = GetConsoleOutputHandle();
     CONSOLE_SCREEN_BUFFER_INFO csbi;
     COORD Resolution;
     DWORD dwKbdDelay, dwKbdSpeed;
