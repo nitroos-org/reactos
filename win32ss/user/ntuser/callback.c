@@ -722,10 +722,12 @@ static INT iTheId = -2; // Set it out of range.
  * WH_DEBUG: the callback gets the DEBUGHOOKINFO of the hook that is about to run, and with it a copy of the record the
  * lParam of that hook points to, when that is one of the flat records below (the user-mode procedure then gets an
  * lParam that is the offset of the record from the header, as for the other hooks). The lParam of a hook that
- * carries a plain value goes through as it is. The records of CALLWNDPROC(RET) and CBT_CREATEWND go the way they do
- * to the hook itself: the CWPSTRUCT or CWPRETSTRUCT with the data its lParam points to behind it, and the
- * CREATESTRUCT and hwndInsertAfter of the CBT_CREATEWND (the user-mode side builds the CBT_CREATEWND pointing at
- * them). The lParam of the debug record of any other hook is not passed on: zero. wow64win converts the same records.
+ * carries a plain value goes through as it is. A CWPSTRUCT or CWPRETSTRUCT goes alone, without what its lParam
+ * points to: that lParam is 0 for a message whose lParam is a buffer and the value otherwise (Windows 10, measured:
+ * the first debug hook gets 0 for WM_SETTEXT, WM_GETTEXT, WM_CREATE and WM_NCCREATE, and no readable WM_COPYDATA
+ * record). The CBT_CREATEWND goes with the CREATESTRUCT and hwndInsertAfter (the user-mode side builds the
+ * CBT_CREATEWND pointing at them). The lParam of the debug record of any other hook is not passed on: zero.
+ * wow64win converts the same records.
  */
 static UINT
 IntDebugHookRecordSize(INT HookId, INT Code, LPARAM lParam)
@@ -736,38 +738,9 @@ IntDebugHookRecordSize(INT HookId, INT Code, LPARAM lParam)
     switch (HookId)
     {
         case WH_CALLWNDPROC:
+            return sizeof(CWPSTRUCT);
         case WH_CALLWNDPROCRET:
-        {
-            UINT Base = (HookId == WH_CALLWNDPROC) ? sizeof(CWPSTRUCT) : sizeof(CWPRETSTRUCT);
-            UINT Msg = 0, Extra = 0;
-            WPARAM Wp = 0;
-            LPARAM Lp = 0;
-
-            _SEH2_TRY
-            {
-                if (HookId == WH_CALLWNDPROC)
-                {
-                    CWPSTRUCT *pCwp = (CWPSTRUCT *)lParam;
-                    Msg = pCwp->message; Wp = pCwp->wParam; Lp = pCwp->lParam;
-                }
-                else
-                {
-                    CWPRETSTRUCT *pCwpr = (CWPRETSTRUCT *)lParam;
-                    Msg = pCwpr->message; Wp = pCwpr->wParam; Lp = pCwpr->lParam;
-                }
-            }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-            {
-                return 0;
-            }
-            _SEH2_END;
-
-            if (Msg == WM_CREATE || Msg == WM_NCCREATE)
-                Extra = sizeof(CREATESTRUCTW);
-            else
-                Extra = lParamMemorySize(Msg, Wp, Lp);
-            return Base + Extra;
-        }
+            return sizeof(CWPRETSTRUCT);
         case WH_CBT:
             if (Code == HCBT_CREATEWND)
                 return sizeof(HOOKPROC_CBT_CREATEWND_EXTRA_ARGUMENTS);
@@ -799,10 +772,24 @@ IntDebugHookRecordSize(INT HookId, INT Code, LPARAM lParam)
     return 0;
 }
 
+/* TRUE when the lParam of the message in a CWPSTRUCT or CWPRETSTRUCT of win32k is a buffer, not a value */
+static BOOL
+IntDebugHookLParamIsBuffer(UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    if (!lParam)
+        return FALSE;
+    /* lParam of the other WM_DEVICECHANGE events is a number */
+    if (Msg == WM_DEVICECHANGE)
+        return (wParam & 0x8000) != 0;
+    return IntMsgLParamIsBufferPointer(Msg) || IntMsgMarshalSize(Msg, lParam, NULL) != 0;
+}
+
 /* The record a debug call carries for the hook HookId: Size bytes behind the DEBUGHOOKINFO, from the lParam Src of
- * that hook. All zero if Src cannot be read. */
+ * that hook. All zero if Src cannot be read. KernelRecord: Src is the record win32k made for the hook (the first
+ * debug call), whose lParam of a buffer message is an address of the sender or of win32k: it goes as 0. A record a
+ * caller passes to CallNextHookEx goes as it is. */
 static VOID
-IntDebugHookCopyRecord(INT HookId, INT Code, PVOID Dest, UINT Size, PVOID Src)
+IntDebugHookCopyRecord(INT HookId, INT Code, PVOID Dest, UINT Size, PVOID Src, BOOLEAN KernelRecord)
 {
     _SEH2_TRY
     {
@@ -814,15 +801,21 @@ IntDebugHookCopyRecord(INT HookId, INT Code, PVOID Dest, UINT Size, PVOID Src)
             RtlCopyMemory(&pExtra->Cs, pCbt->lpcs, sizeof(CREATESTRUCTW));
             pExtra->WndInsertAfter = pCbt->hwndInsertAfter;
         }
-        else if (HookId == WH_CALLWNDPROC || HookId == WH_CALLWNDPROCRET)
+        else if (HookId == WH_CALLWNDPROC)
         {
-            UINT Base = (HookId == WH_CALLWNDPROC) ? sizeof(CWPSTRUCT) : sizeof(CWPRETSTRUCT);
-            LPARAM Inner = (HookId == WH_CALLWNDPROC) ? ((CWPSTRUCT *)Src)->lParam : ((CWPRETSTRUCT *)Src)->lParam;
+            CWPSTRUCT *pCwp = Dest;
 
-            RtlCopyMemory(Dest, Src, Base);
-            /* what the lParam of the message points to follows the record */
-            if (Size > Base && Inner)
-                RtlCopyMemory((PCHAR)Dest + Base, (PVOID)Inner, Size - Base);
+            RtlCopyMemory(Dest, Src, sizeof(CWPSTRUCT));
+            if (KernelRecord && IntDebugHookLParamIsBuffer(pCwp->message, pCwp->wParam, pCwp->lParam))
+                pCwp->lParam = 0;
+        }
+        else if (HookId == WH_CALLWNDPROCRET)
+        {
+            CWPRETSTRUCT *pCwpr = Dest;
+
+            RtlCopyMemory(Dest, Src, sizeof(CWPRETSTRUCT));
+            if (KernelRecord && IntDebugHookLParamIsBuffer(pCwpr->message, pCwpr->wParam, pCwpr->lParam))
+                pCwpr->lParam = 0;
         }
         else
         {
@@ -1064,14 +1057,7 @@ co_IntCallHookProcEx(INT HookId,
          pDebug = (PDEBUGHOOKINFO)lParam;
          if (!pDebug)
             goto Fault_Exit;
-         /* the record of CALLWNDPROC(RET) of a caller in user mode: only the record (IntDebugHookCopyRecord copies
-            no more than the size of the record) */
-         if (FlatDebugRecord && pDebug->lParam && (INT)wParam == WH_CALLWNDPROC)
-            lParamSize = sizeof(CWPSTRUCT);
-         else if (FlatDebugRecord && pDebug->lParam && (INT)wParam == WH_CALLWNDPROCRET)
-            lParamSize = sizeof(CWPRETSTRUCT);
-         else
-            lParamSize = IntDebugHookRecordSize((INT)wParam, pDebug->code, pDebug->lParam);
+         lParamSize = IntDebugHookRecordSize((INT)wParam, pDebug->code, pDebug->lParam);
          ArgumentLength += sizeof(DEBUGHOOKINFO) + lParamSize;
          break;
       default:
@@ -1224,7 +1210,8 @@ co_IntCallHookProcEx(INT HookId,
          if (lParamSize)
          {
             pOut->lParam = (LPARAM)((PCHAR)(pOut + 1) - (PCHAR)Common);
-            IntDebugHookCopyRecord((INT)wParam, pDebug->code, pOut + 1, lParamSize, (PVOID)pDebug->lParam);
+            IntDebugHookCopyRecord((INT)wParam, pDebug->code, pOut + 1, lParamSize, (PVOID)pDebug->lParam,
+                                   !FlatDebugRecord);
          }
          else if (!IntDebugHookPlainLParam((INT)wParam, pDebug->code))
          {
