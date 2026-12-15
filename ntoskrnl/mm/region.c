@@ -112,6 +112,21 @@ MmSplitRegion(PMM_REGION InitialRegion, PVOID InitialBaseAddress,
     return(NewRegion1);
 }
 
+#if DBG
+/* The regions of a list tile the whole range: their lengths add up to it, whatever changes between them */
+static
+SIZE_T
+MmpRegionListLength(PLIST_ENTRY RegionListHead)
+{
+    PLIST_ENTRY Entry;
+    SIZE_T Length = 0;
+
+    for (Entry = RegionListHead->Flink; Entry != RegionListHead; Entry = Entry->Flink)
+        Length += CONTAINING_RECORD(Entry, MM_REGION, RegionListEntry)->Length;
+    return Length;
+}
+#endif
+
 NTSTATUS
 NTAPI
 MmAlterRegion(PMMSUPPORT AddressSpace, PVOID BaseAddress,
@@ -125,6 +140,9 @@ MmAlterRegion(PMMSUPPORT AddressSpace, PVOID BaseAddress,
     PMM_REGION CurrentRegion = NULL;
     PVOID CurrentBaseAddress;
     SIZE_T RemainingLength;
+#if DBG
+    SIZE_T TotalLength = MmpRegionListLength(RegionListHead);
+#endif
 
     /*
      * Find the first region containing part of the range of addresses to
@@ -142,6 +160,7 @@ MmAlterRegion(PMMSUPPORT AddressSpace, PVOID BaseAddress,
                                   AddressSpace, AlterFunc);
         if (NewRegion == NULL)
         {
+            ASSERT(MmpRegionListLength(RegionListHead) == TotalLength);
             return(STATUS_NO_MEMORY);
         }
         if(NewRegion->Length < Length)
@@ -245,6 +264,7 @@ MmAlterRegion(PMMSUPPORT AddressSpace, PVOID BaseAddress,
         }
     }
 
+    ASSERT(MmpRegionListLength(RegionListHead) == TotalLength);
     return(STATUS_SUCCESS);
 }
 

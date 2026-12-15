@@ -3157,6 +3157,22 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
                            MmAlterViewAttributes);
     MiEndRegionChange(MemoryArea);
 
+#if DBG
+    {
+        /* The regions tile the view: their lengths add up to its size */
+        PLIST_ENTRY Entry;
+        SIZE_T Total = 0;
+
+        for (Entry = MemoryArea->SectionData.RegionListHead.Flink;
+             Entry != &MemoryArea->SectionData.RegionListHead;
+             Entry = Entry->Flink)
+        {
+            Total += CONTAINING_RECORD(Entry, MM_REGION, RegionListEntry)->Length;
+        }
+        ASSERT(Total == MA_GetEndingAddress(MemoryArea) - MA_GetStartingAddress(MemoryArea));
+    }
+#endif
+
     return Status;
 }
 
