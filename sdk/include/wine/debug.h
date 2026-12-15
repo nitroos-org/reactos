@@ -381,6 +381,19 @@ static inline const char *wine_dbgstr_variant( const VARIANT *v )
     static struct __wine_debug_channel __wine_dbch_##ch = { (unsigned char)~0, #ch }; \
     static struct __wine_debug_channel * const __wine_dbch___default = &__wine_dbch_##ch
 
+/*
+ * The same, for a file whose trace lines come so often (several per start of a process or a thread under WoW64) that
+ * on a debug build, with its serial debug port at about a millisecond a line, they cost more than the work itself:
+ * with DBG the trace class is off, errors, fixmes and warnings stay on. Without DBG this is the default channel.
+ */
+#if DBG
+#define WINE_DEFAULT_DEBUG_CHANNEL_NO_TRACE_ON_DBG(ch) \
+    static struct __wine_debug_channel __wine_dbch_##ch = { (unsigned char)~(1 << __WINE_DBCL_TRACE), #ch }; \
+    static struct __wine_debug_channel * const __wine_dbch___default = &__wine_dbch_##ch
+#else
+#define WINE_DEFAULT_DEBUG_CHANNEL_NO_TRACE_ON_DBG(ch) WINE_DEFAULT_DEBUG_CHANNEL(ch)
+#endif
+
 #define WINE_DPRINTF               wine_dbg_printf
 #define WINE_MESSAGE               wine_dbg_printf
 
