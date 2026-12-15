@@ -145,6 +145,7 @@ typedef struct _DPAPI_SESSION
 /* A change of the password in progress (MsvpDpapiChangeBegin to MsvpDpapiChangeEnd) */
 typedef struct _DPAPI_CHANGE
 {
+    LIST_ENTRY Entry;                   /* in DpapiChanges while the change is in progress */
     PSID Sid;
     ULONG AddedType;                    /* the protector added to the current key before the change (0: none) */
     UCHAR AddedSalt[DPAPI_SALT_SIZE];   /* PASSWORD: its salt */
@@ -155,6 +156,7 @@ typedef struct _DPAPI_CHANGE
 static RTL_CRITICAL_SECTION DpapiLock;
 static LIST_ENTRY DpapiUsers;
 static LIST_ENTRY DpapiSessions;
+static LIST_ENTRY DpapiChanges;
 static BOOLEAN DpapiInitialized = FALSE;
 
 
@@ -692,6 +694,23 @@ DpapiFreeUser(
     DpapiFree(User, sizeof(*User));
 }
 
+/* Is a change of the user's password in progress (between MsvpDpapiChangeBegin and MsvpDpapiChangeEnd)? */
+static
+BOOLEAN
+DpapiChangePending(
+    _In_ PSID Sid)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = DpapiChanges.Flink; Entry != &DpapiChanges; Entry = Entry->Flink)
+    {
+        PDPAPI_CHANGE Change = CONTAINING_RECORD(Entry, DPAPI_CHANGE, Entry);
+        if (RtlEqualSid(Change->Sid, Sid))
+            return TRUE;
+    }
+    return FALSE;
+}
+
 /* The key with this id among the cached keys of the user (KeyId NULL: the current key) */
 static
 BOOLEAN
@@ -730,6 +749,7 @@ MsvpDpapiInit(VOID)
     RtlInitializeCriticalSection(&DpapiLock);
     InitializeListHead(&DpapiUsers);
     InitializeListHead(&DpapiSessions);
+    InitializeListHead(&DpapiChanges);
     SymCryptInit();
     DpapiInitialized = TRUE;
 }
@@ -820,11 +840,14 @@ MsvpDpapiLogon(
         Opened[0] = TRUE;
         Write = TRUE;
     }
-    else if (Record->Keys[0].ProtectorCount != 1 || OpenedBy != 0 ||
-             Record->Keys[0].Protectors[0].Type != DPAPI_PROTECTOR_PASSWORD)
+    else if ((Record->Keys[0].ProtectorCount != 1 || OpenedBy != 0 ||
+              Record->Keys[0].Protectors[0].Type != DPAPI_PROTECTOR_PASSWORD) &&
+             !DpapiChangePending(UserSid))
     {
         /* The current key keeps only the protector of this password: a MACHINE protector (a key made before the first
-           logon with a password) and the protector of the password before a change go */
+           logon with a password) and the protector of the password before a change go. Not while a change of the
+           password is in progress: a logon with the old password then would take away the protector the change has
+           just added for the new one, and after the change the new password would no longer open the key */
         if (Record->Keys[0].Protectors[OpenedBy].Type == DPAPI_PROTECTOR_PASSWORD)
         {
             Protector = Record->Keys[0].Protectors[OpenedBy];
@@ -1040,6 +1063,7 @@ MsvpDpapiChangeBegin(
     }
 
     RtlEnterCriticalSection(&DpapiLock);
+    InsertTailList(&DpapiChanges, &Change->Entry);
     if (NT_SUCCESS(DpapiReadRecord(Change->Sid, Record)))
     {
         for (j = 0; j < Record->Keys[0].ProtectorCount; j++)
@@ -1101,11 +1125,10 @@ MsvpDpapiChangeEnd(
         return;
 
     Record = DpapiAlloc(sizeof(*Record));
-    if (Record == NULL)
-        goto done;
 
     RtlEnterCriticalSection(&DpapiLock);
-    if (((Change->AddedType != 0 && !Changed) || (Change->AddAfter && Changed && Change->NewPassword->Length != 0)) &&
+    if (Record != NULL &&
+        ((Change->AddedType != 0 && !Changed) || (Change->AddAfter && Changed && Change->NewPassword->Length != 0)) &&
         NT_SUCCESS(DpapiReadRecord(Change->Sid, Record)))
     {
         Key = &Record->Keys[0];
@@ -1149,9 +1172,9 @@ MsvpDpapiChangeEnd(
         if (Write)
             DpapiWriteRecord(Change->Sid, Record);
     }
+    RemoveEntryList(&Change->Entry);
     RtlLeaveCriticalSection(&DpapiLock);
 
-done:
     DpapiFree(Record, Record ? sizeof(*Record) : 0);
     RtlFreeHeap(RtlGetProcessHeap(), 0, Change->Sid);
     DpapiFree(Change, sizeof(*Change));
