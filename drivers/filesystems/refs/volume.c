@@ -5,6 +5,7 @@
 #include <ntddstor.h>
 #include <mountdev.h>
 #include <ntddvol.h>
+#include <wdmsec.h>
 
 static PDEVICE_OBJECT ControlDevice;
 static UNICODE_STRING ServiceKey;
@@ -569,6 +570,7 @@ static NTSTATUS NTAPI Dispatch(PDEVICE_OBJECT Device, PIRP Irp)
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING RegistryPath)
 {
     UNICODE_STRING Name = RTL_CONSTANT_STRING(L"\\ReFS");
+    UNICODE_STRING Sddl = RTL_CONSTANT_STRING(SDDL_DEVOBJ_SYS_ALL_ADM_ALL);
     ULONG Index;
     NTSTATUS Status;
 #ifdef REFS_FIXTURE
@@ -582,7 +584,14 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING RegistryPath)
         return STATUS_INSUFFICIENT_RESOURCES;
     RtlCopyMemory(ServiceKey.Buffer, RegistryPath->Buffer, RegistryPath->Length);
     ServiceKey.Length = ServiceKey.MaximumLength = RegistryPath->Length;
-    Status = IoCreateDevice(Driver, 0, &Name, FILE_DEVICE_DISK_FILE_SYSTEM, 0, FALSE, &ControlDevice);
+    /*
+     * Nothing is requested on this device from user mode: the mount request comes from the I/O manager and every
+     * file system request goes to a volume device.  So only SYSTEM and the administrators may open it (the same
+     * pattern as the SMB engine device: IoCreateDeviceSecure with an SDDL string, and secure open so that a name
+     * below the device is checked too).
+     */
+    Status = IoCreateDeviceSecure(Driver, 0, &Name, FILE_DEVICE_DISK_FILE_SYSTEM, FILE_DEVICE_SECURE_OPEN, FALSE,
+                                  &Sddl, NULL, &ControlDevice);
     if (!NT_SUCCESS(Status))
         return Status;
     for (Index = 0; Index <= IRP_MJ_MAXIMUM_FUNCTION; Index++)
