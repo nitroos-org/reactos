@@ -724,6 +724,14 @@ co_IntGetScrollBarInfo(PWND Window, LONG idObject, PSCROLLBARINFO psbi)
     if (Bar == SB_CTL && (Window->style & WS_DISABLED))
         psbi->rgstate[0] |= STATE_SYSTEM_UNAVAILABLE;
 
+    /* The page region next to a disabled arrow is as unavailable as the arrow, and the bar is when both arrows are. */
+    if (psbi->rgstate[SBRG_TOPRIGHTBTN] & STATE_SYSTEM_UNAVAILABLE)
+        psbi->rgstate[SBRG_PAGEUPRIGHT] |= STATE_SYSTEM_UNAVAILABLE;
+    if (psbi->rgstate[SBRG_BOTTOMLEFTBTN] & STATE_SYSTEM_UNAVAILABLE)
+        psbi->rgstate[SBRG_PAGEDOWNLEFT] |= STATE_SYSTEM_UNAVAILABLE;
+    if ((psbi->rgstate[SBRG_TOPRIGHTBTN] & psbi->rgstate[SBRG_BOTTOMLEFTBTN]) & STATE_SYSTEM_UNAVAILABLE)
+        psbi->rgstate[SBRG_SCROLLBAR] |= STATE_SYSTEM_UNAVAILABLE;
+
    return TRUE;
 }
 
@@ -836,25 +844,12 @@ IntEnableScrollBar(BOOL Horz, PSCROLLBARINFO Info, UINT wArrows)
          CHANGERGSTATE(SBRG_TOPRIGHTBTN, STATE_SYSTEM_UNAVAILABLE);
          CHANGERGSTATE(SBRG_BOTTOMLEFTBTN, STATE_SYSTEM_UNAVAILABLE);
          break;
+      /* Both bars alike (measured on Windows): the top (left) button is the first one, the bottom (right) the last. */
       case ESB_DISABLE_RTDN:
-         if(Horz)
-         {
-            CHANGERGSTATE(SBRG_BOTTOMLEFTBTN, STATE_SYSTEM_UNAVAILABLE);
-         }
-         else
-         {
-            CHANGERGSTATE(SBRG_TOPRIGHTBTN, STATE_SYSTEM_UNAVAILABLE);
-         }
+         CHANGERGSTATE(SBRG_BOTTOMLEFTBTN, STATE_SYSTEM_UNAVAILABLE);
          break;
       case ESB_DISABLE_LTUP:
-         if(Horz)
-         {
-            CHANGERGSTATE(SBRG_TOPRIGHTBTN, STATE_SYSTEM_UNAVAILABLE);
-         }
-         else
-         {
-            CHANGERGSTATE(SBRG_BOTTOMLEFTBTN, STATE_SYSTEM_UNAVAILABLE);
-         }
+         CHANGERGSTATE(SBRG_TOPRIGHTBTN, STATE_SYSTEM_UNAVAILABLE);
          break;
       case ESB_ENABLE_BOTH:
          CHANGERGSTATE(SBRG_TOPRIGHTBTN, 0);
