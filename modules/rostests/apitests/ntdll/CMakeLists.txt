@@ -326,6 +326,7 @@ list(APPEND SOURCE
     SectionViewGuardTouch.c
     SectionViewProtect.c
     SectionViewProtectModifiers.c
+    SectionViewRegions.c
     SectionVirtualLockLeak.c
     SharedDllPageOut.c
     StackGuardCommitLimit.c

@@ -312,7 +312,10 @@ extern void func_SectionSparseStore(void);
 extern void func_SectionViewGuardTouch(void);
 extern void func_SectionViewProtect(void);
 extern void func_SectionViewProtectModifiers(void);
+extern void func_SectionViewRegionsFile(void);
+extern void func_SectionViewRegionsImage(void);
 extern void func_SectionViewRegionsPagefile(void);
+extern void func_SectionViewRegionsStep(void);
 extern void func_SectionVirtualLockLeak(void);
 extern void func_SharedDllPageOut(void);
 extern void func_StackGuardCommitLimit(void);
@@ -652,7 +655,10 @@ const struct test winetest_testlist[] =
     { "SectionViewGuardTouch",          func_SectionViewGuardTouch },
     { "SectionViewProtect",             func_SectionViewProtect },
     { "SectionViewProtectModifiers",    func_SectionViewProtectModifiers },
+    { "SectionViewRegionsFile",         func_SectionViewRegionsFile },
+    { "SectionViewRegionsImage",        func_SectionViewRegionsImage },
     { "SectionViewRegionsPagefile",     func_SectionViewRegionsPagefile },
+    { "SectionViewRegionsStep",         func_SectionViewRegionsStep },
     { "SectionVirtualLockLeak",         func_SectionVirtualLockLeak },
     { "SharedDllPageOut",               func_SharedDllPageOut },
     { "StackGuardCommitLimit",          func_StackGuardCommitLimit },
