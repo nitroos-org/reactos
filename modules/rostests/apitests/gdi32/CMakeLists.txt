@@ -22,6 +22,7 @@ list(APPEND SOURCE
     CreateCompatibleDC.c
     CreateDIBitmap.c
     CreateDIBPatternBrush.c
+    CreateDIBSection.c
     CreateFont.c
     CreateFontIndirect.c
     CreateHalftonePalette.c
@@ -72,6 +73,7 @@ list(APPEND SOURCE
     GdiSetAttrs.c
     GetCharABCWidthsI.c
     GetCharWidth.c
+    ExtTextOutW.c
     GetClipBox.c
     GetClipRgn.c
     GetCurrentObject.c

@@ -87,14 +87,178 @@ StrStrCase(
     }
 }
 
+/*
+ * A UTF-16 little-endian input (a byte order mark, or text that looks like it)
+ * is converted to the console code page, as Windows' FIND does, and its lines
+ * end in CR LF however they ended in the file. Only a disk file is looked at:
+ * a pipe is read as before. A big-endian input is not recognized.
+ */
+#define UTF16_PROBE_SIZE 4096
+
+typedef struct _LINESRC
+{
+    FILE* fp;           /* The C stream for the 8-bit case, otherwise NULL */
+    HANDLE hFile;       /* The handle for the UTF-16 case */
+    BYTE bRaw[8192];
+    DWORD dwRawLen;
+    DWORD dwRawPos;
+    BOOL bEof;
+    BOOL bHavePending;
+    WCHAR wcPending;
+} LINESRC;
+
+static BOOL
+ProbeUtf16(
+    IN HANDLE hFile)
+{
+    BYTE bProbe[UTF16_PROBE_SIZE];
+    DWORD dwRead = 0;
+    LARGE_INTEGER liStart, liZero;
+    BOOL bResult = FALSE;
+    BOOL bMark = FALSE;
+
+    if ((GetFileType(hFile) & ~FILE_TYPE_REMOTE) != FILE_TYPE_DISK)
+        return FALSE;
+
+    liZero.QuadPart = 0;
+    if (!SetFilePointerEx(hFile, liZero, &liStart, FILE_CURRENT))
+        return FALSE;
+
+    if (ReadFile(hFile, bProbe, sizeof(bProbe), &dwRead, NULL) && dwRead >= 2)
+    {
+        if (bProbe[0] == 0xFF && bProbe[1] == 0xFE)
+        {
+            bResult = bMark = TRUE;
+        }
+        else
+        {
+            INT iFlags = IS_TEXT_UNICODE_UNICODE_MASK;
+
+            bResult = IsTextUnicode(bProbe, dwRead & ~1, &iFlags) &&
+                      (iFlags & IS_TEXT_UNICODE_UNICODE_MASK);
+        }
+    }
+
+    /* Continue after the mark if there is one, otherwise from where we started */
+    if (bMark)
+        liStart.QuadPart += 2;
+    SetFilePointerEx(hFile, liStart, NULL, FILE_BEGIN);
+    return bResult;
+}
+
+static BOOL
+SrcGetWchar(
+    IN OUT LINESRC* pSrc,
+    OUT PWCHAR pwc)
+{
+    if (pSrc->bHavePending)
+    {
+        pSrc->bHavePending = FALSE;
+        *pwc = pSrc->wcPending;
+        return TRUE;
+    }
+
+    if (pSrc->dwRawPos + 2 > pSrc->dwRawLen)
+    {
+        DWORD dwKeep = pSrc->dwRawLen - pSrc->dwRawPos;
+        DWORD dwRead = 0;
+
+        if (pSrc->bEof)
+            return FALSE;
+        if (dwKeep)
+            pSrc->bRaw[0] = pSrc->bRaw[pSrc->dwRawPos];
+        pSrc->dwRawPos = 0;
+        pSrc->dwRawLen = dwKeep;
+        if (!ReadFile(pSrc->hFile, pSrc->bRaw + dwKeep, sizeof(pSrc->bRaw) - dwKeep, &dwRead, NULL) ||
+            dwRead == 0)
+        {
+            pSrc->bEof = TRUE;
+            return FALSE;
+        }
+        pSrc->dwRawLen += dwRead;
+        if (pSrc->dwRawLen < 2)
+            return SrcGetWchar(pSrc, pwc);
+    }
+
+    *pwc = (WCHAR)(pSrc->bRaw[pSrc->dwRawPos] | (pSrc->bRaw[pSrc->dwRawPos + 1] << 8));
+    pSrc->dwRawPos += 2;
+    return TRUE;
+}
+
+/* Reads the next line, ended by a line feed whatever the file has (CR LF is one), like fgetws() */
+static BOOL
+SrcGetLine(
+    IN OUT LINESRC* pSrc,
+    OUT PWSTR pszBuffer,
+    IN SIZE_T cchBuffer)
+{
+    SIZE_T n = 0;
+    WCHAR wc;
+
+    if (pSrc->fp)
+    {
+        /* An 8-bit line goes through as it is: it is read in the code page the output is written in,
+         * so that it comes out with the same bytes (Windows' FIND does not convert it) */
+        CHAR szLine[FIND_LINE_BUFFER_SIZE];
+        UINT uCodePage = GetConsoleOutputCP();
+
+        if (uCodePage == 0)
+            uCodePage = GetOEMCP();
+        if (fgets(szLine, (int)(cchBuffer < sizeof(szLine) ? cchBuffer : sizeof(szLine)), pSrc->fp) == NULL)
+            return FALSE;
+        if (MultiByteToWideChar(uCodePage, 0, szLine, -1, pszBuffer, (int)cchBuffer) == 0)
+        {
+            /* Unmappable: fall back to the bytes themselves */
+            SIZE_T k;
+
+            for (k = 0; szLine[k] && k + 1 < cchBuffer; k++)
+                pszBuffer[k] = (UCHAR)szLine[k];
+            pszBuffer[k] = UNICODE_NULL;
+        }
+        return TRUE;
+    }
+
+    while (n + 2 < cchBuffer)
+    {
+        if (!SrcGetWchar(pSrc, &wc))
+        {
+            if (n == 0)
+                return FALSE;
+            /* An unterminated last line gets its line end */
+            pszBuffer[n++] = L'\n';
+            break;
+        }
+        if (wc == L'\r')
+        {
+            WCHAR wcNext;
+
+            if (SrcGetWchar(pSrc, &wcNext))
+            {
+                if (wcNext == L'\n')
+                {
+                    pszBuffer[n++] = L'\n';
+                    break;
+                }
+                pSrc->bHavePending = TRUE;
+                pSrc->wcPending = wcNext;
+            }
+        }
+        pszBuffer[n++] = wc;
+        if (wc == L'\n')
+            break;
+    }
+    pszBuffer[n] = UNICODE_NULL;
+    return TRUE;
+}
+
 /**
  * @name FindString
  * @implemented
  *
  * Prints all lines of the stream that contain a string.
  *
- * @param[in] pStream
- *     The stream to read from.
+ * @param[in,out] pSrc
+ *     The source to read lines from.
  *
  * @param[in] pszFilePath
  *     The file name to print out. Can be NULL.
@@ -107,7 +271,7 @@ StrStrCase(
  */
 static int
 FindString(
-    IN FILE* pStream,
+    IN OUT LINESRC* pSrc,
     IN PCWSTR pszFilePath OPTIONAL,
     IN PCWSTR pszSearchString)
 {
@@ -126,7 +290,7 @@ FindString(
 
     /* Loop through every line in the file */
     // FIXME: What if the string we search for crosses the boundary of our szLineBuffer ?
-    while (fgetws(szLineBuffer, _countof(szLineBuffer), pStream) != NULL)
+    while (SrcGetLine(pSrc, szLineBuffer, _countof(szLineBuffer)))
     {
         ++lLineNumber;
 
@@ -178,6 +342,8 @@ int wmain(int argc, WCHAR* argv[])
     HANDLE hFindFile;
     WIN32_FIND_DATAW FindData;
     FILE* pOpenedFile;
+    HANDLE hUtf16;
+    LINESRC Src;
     PWCHAR ptr;
     WCHAR szFullFilePath[MAX_PATH];
 
@@ -314,16 +480,33 @@ int wmain(int argc, WCHAR* argv[])
                                    FindData.cFileName);
                 }
 
-                // FIXME: Windows' find.exe supports searching inside binary files.
-                pOpenedFile = _wfopen(szFullFilePath, L"r");
-                if (pOpenedFile == NULL)
+                RtlZeroMemory(&Src, sizeof(Src));
+                hUtf16 = CreateFileW(szFullFilePath, GENERIC_READ,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+                if (hUtf16 != INVALID_HANDLE_VALUE && ProbeUtf16(hUtf16))
                 {
-                    ConResPrintf(StdErr, IDS_CANNOT_OPEN, szFullFilePath);
-                    continue;
+                    Src.hFile = hUtf16;
+                    pOpenedFile = NULL;
+                }
+                else
+                {
+                    if (hUtf16 != INVALID_HANDLE_VALUE)
+                        CloseHandle(hUtf16);
+                    hUtf16 = INVALID_HANDLE_VALUE;
+
+                    // FIXME: Windows' find.exe supports searching inside binary files.
+                    pOpenedFile = _wfopen(szFullFilePath, L"r");
+                    if (pOpenedFile == NULL)
+                    {
+                        ConResPrintf(StdErr, IDS_CANNOT_OPEN, szFullFilePath);
+                        continue;
+                    }
+                    Src.fp = pOpenedFile;
                 }
 
                 /* NOTE: Convert the file path to uppercase for formatting */
-                if (FindString(pOpenedFile, _wcsupr(szFullFilePath), argv[iSearchedStringIndex]) == 0)
+                if (FindString(&Src, _wcsupr(szFullFilePath), argv[iSearchedStringIndex]) == 0)
                 {
                     iReturnValue = 0;
                 }
@@ -332,7 +515,10 @@ int wmain(int argc, WCHAR* argv[])
                     iReturnValue = 1;
                 }
 
-                fclose(pOpenedFile);
+                if (pOpenedFile)
+                    fclose(pOpenedFile);
+                if (hUtf16 != INVALID_HANDLE_VALUE)
+                    CloseHandle(hUtf16);
             } while (FindNextFileW(hFindFile, &FindData));
 
             FindClose(hFindFile);
@@ -340,7 +526,12 @@ int wmain(int argc, WCHAR* argv[])
     }
     else
     {
-        iReturnValue = FindString(stdin, NULL, argv[iSearchedStringIndex]);
+        RtlZeroMemory(&Src, sizeof(Src));
+        if (ProbeUtf16(GetStdHandle(STD_INPUT_HANDLE)))
+            Src.hFile = GetStdHandle(STD_INPUT_HANDLE);
+        else
+            Src.fp = stdin;
+        iReturnValue = FindString(&Src, NULL, argv[iSearchedStringIndex]);
     }
 
     return iReturnValue;

@@ -504,6 +504,9 @@ ExtTextOutW(
     if ( !lpDx && fuOptions & ETO_PDY )
         return FALSE;
 
+    /* ETO_REVERSE_INDEX_MAP is accepted here but not by the kernel call (Windows 10) */
+    fuOptions &= ~0x00010000; /* ETO_REVERSE_INDEX_MAP */
+
     // Now sorting out rectangle.
 
     // Here again, need both.

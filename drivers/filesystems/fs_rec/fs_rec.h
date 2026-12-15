@@ -171,6 +171,7 @@ typedef enum _FILE_SYSTEM_TYPE
     FS_TYPE_UNUSED,
     FS_TYPE_VFAT,
     FS_TYPE_NTFS,
+    FS_TYPE_REFS,
     FS_TYPE_CDFS,
     FS_TYPE_UDFS,
     FS_TYPE_EXT,
@@ -197,6 +198,13 @@ typedef struct _DEVICE_EXTENSION
 } DEVICE_EXTENSION, *PDEVICE_EXTENSION;
 
 /* Prototypes */
+NTSTATUS
+NTAPI
+FsRecRefsFsControl(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp
+);
+
 NTSTATUS
 NTAPI
 FsRecCdfsFsControl(

@@ -45,6 +45,8 @@ enum
     COPY_PROMPT      = 0x040,   /* /-Y */
     COPY_RESTART     = 0x080,   /* /Z  */
     COPY_BINARY      = 0x100,   /* /B  */
+    COPY_NO_EOF      = 0x200,   /* internal: copy() does not append a Ctrl+Z (a joined copy gets one at the very end) */
+    COPY_JOINED      = 0x400,   /* internal: the copy is a part of a joined copy */
 };
 
 static DWORD CALLBACK
@@ -130,6 +132,7 @@ copy(TCHAR source[MAX_PATH],
     HANDLE hFileDest;
     LPBYTE buffer;
     DWORD  dwAttrib;
+    DWORD  dwKeepAttr = 0;
     DWORD  dwRead;
     DWORD  dwWritten;
     BOOL   bEof = FALSE;
@@ -237,6 +240,33 @@ copy(TCHAR source[MAX_PATH],
     }
 
 
+    /* A destination that is read-only is not overwritten: Windows says "Access is denied." and copies nothing.
+       So is one that is hidden or a system file, unless the copy is a joined one or its source is read in ASCII
+       mode (/A in front of it or right behind it); then the copy is made and the file keeps its attributes
+       (all measured). A later part of a joined copy writes to the file its first part made, which is never
+       read-only. */
+    if (!IsDeviceName (dest))
+    {
+        DWORD dwDestAttr = GetFileAttributes (dest);
+
+        if (dwDestAttr != INVALID_FILE_ATTRIBUTES)
+        {
+            DWORD dwRefuse = FILE_ATTRIBUTE_READONLY;
+
+            if (!(lpdwFlags & (COPY_JOINED | COPY_ASCII)))
+                dwRefuse |= FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+            if (!append && (dwDestAttr & dwRefuse))
+            {
+                CloseHandle (hFileSrc);
+                ErrorMessage (ERROR_ACCESS_DENIED, NULL);
+                s_bCopyErrorReported = s_bCopyStopJoin = TRUE;
+                nErrorLevel = 1;
+                return 0;
+            }
+            dwKeepAttr = dwDestAttr & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+        }
+    }
+
     /* A plain copy of one file is left to CopyFileEx: it brings the alternate data streams and the extended
        attributes of the file along, which a loop of reads and writes does not. Devices (copy x con, copy con x)
        and the copies that join or convert files go on in the loop below. */
@@ -267,15 +297,17 @@ copy(TCHAR source[MAX_PATH],
                 ConOutResPuts (STRING_COPY_ERROR3);
             else
                 ErrorMessage (dwCopyError, NULL);
-            /* The text of a locked byte range is all Windows prints; no "Error writing destination" after it */
+            /* The failure is told once, here: the caller adds no "Error writing destination" after it.
+               A locked byte range also stops a joined copy. */
+            s_bCopyErrorReported = TRUE;
             if (dwCopyError == ERROR_LOCK_VIOLATION)
-                s_bCopyErrorReported = s_bCopyStopJoin = TRUE;
+                s_bCopyStopJoin = TRUE;
             nErrorLevel = 1;
             return 0;
         }
 
         /* For MS-DOS backwards-compatibility, always remove the read-only attribute */
-        SetFileAttributes (dest, dwAttrib & ~FILE_ATTRIBUTE_READONLY);
+        SetFileAttributes (dest, (dwAttrib & ~FILE_ATTRIBUTE_READONLY) | dwKeepAttr);
         goto FinishCopy;
     }
 
@@ -354,12 +386,12 @@ copy(TCHAR source[MAX_PATH],
         }
         if (lpdwFlags & COPY_ASCII)
         {
+            /* The data in front of the Ctrl+Z is copied, the Ctrl+Z and what follows it are not */
             LPBYTE pEof = memchr(buffer, 0x1A, dwRead);
             if (pEof != NULL)
             {
                 bEof = TRUE;
-                dwRead = pEof-buffer+1;
-                break;
+                dwRead = pEof-buffer;
             }
         }
 
@@ -383,9 +415,9 @@ copy(TCHAR source[MAX_PATH],
     TRACE ("setting time\n");
     SetFileTime (hFileDest, &srctime, NULL, NULL);
 
-    if ((lpdwFlags & COPY_ASCII) && !bEof)
+    if ((lpdwFlags & COPY_ASCII) && !(lpdwFlags & COPY_NO_EOF))
     {
-        /* we're dealing with ASCII files! */
+        /* we're dealing with ASCII files: one Ctrl+Z ends the copy */
         buffer[0] = 0x1A;
         TRACE ("appending ^Z\n");
         WriteFile (hFileDest, buffer, sizeof(CHAR), &dwWritten, NULL);
@@ -397,7 +429,7 @@ copy(TCHAR source[MAX_PATH],
 
     TRACE ("setting mode\n");
     /* For MS-DOS backwards-compatibility, always remove the read-only attribute */
-    SetFileAttributes (dest, dwAttrib & ~FILE_ATTRIBUTE_READONLY);
+    SetFileAttributes (dest, (dwAttrib & ~FILE_ATTRIBUTE_READONLY) | dwKeepAttr);
 
 FinishCopy:
     /* Now finish off the copy if needed with CopyFileEx */
@@ -498,6 +530,16 @@ INT cmd_copy(LPTSTR param)
     BOOL bCopyFailed = FALSE;
     /* The first part of a joined copy: a part that does not exist is skipped silently, except the first one */
     BOOL bFirstPart = TRUE;
+    /* The mode of each part of the source (0 as the user gave none, 1 ASCII /A, 2 binary /B). A /A or /B in front of
+       the first file is for all of them; behind a file it is for that file and the ones that follow, the destination
+       included: the destination has the mode of the last /A or /B on the line (Windows 10). */
+    BYTE *partMode = NULL;
+    INT nParts = 0, iPart = 0, iCurPart = 0;
+    BYTE curMode = 0;
+    BOOL bPastDest = FALSE, bDestAscii;
+    /* A part of a joined copy was written (or is the destination itself): the next ones are appended */
+    BOOL bJoinStarted = FALSE;
+    DWORD dwPartFlags;
 
 
     /* Show help/usage info */
@@ -582,10 +624,26 @@ INT cmd_copy(LPTSTR param)
     }
     cmd_free(evar);
 
+    /* The /A and /B of COPYCMD are for all the files */
+    if (dwFlags & COPY_ASCII)
+        curMode = 1;
+    else if (dwFlags & COPY_BINARY)
+        curMode = 2;
+    dwFlags &= ~(COPY_ASCII | COPY_BINARY);
 
     /* Split the user input into array */
     arg = split(param, &argc, FALSE, TRUE);
     nFiles = argc;
+
+    partMode = cmd_alloc((argc + 1) * sizeof(BYTE));
+    if (partMode == NULL)
+    {
+        ConErrResPuts(STRING_ERROR_OUT_OF_MEMORY);
+        nErrorLevel = 1;
+        freep(arg);
+        return 1;
+    }
+    memset(partMode, 0, (argc + 1) * sizeof(BYTE));
 
     /* Read switches and count files */
     for (i = 0; i < argc; i++)
@@ -597,11 +655,10 @@ INT cmd_copy(LPTSTR param)
                 switch (_totupper(arg[i][1]))
                 {
                     case _T('A'):
-                        dwFlags |= COPY_ASCII;
-                        break;
-
                     case _T('B'):
-                        dwFlags |= COPY_BINARY;
+                        curMode = (_totupper(arg[i][1]) == _T('A')) ? 1 : 2;
+                        if (!bPastDest && nParts > 0)
+                            partMode[nParts - 1] = curMode;
                         break;
 
                     case _T('D'):
@@ -642,6 +699,7 @@ INT cmd_copy(LPTSTR param)
                         ConOutResPrintf(STRING_ERROR_INVALID_SWITCH, _totupper(arg[i][1]));
                         nErrorLevel = 1;
                         freep (arg);
+                        cmd_free(partMode);
                         return 1;
                         break;
                 }
@@ -655,6 +713,7 @@ INT cmd_copy(LPTSTR param)
             if (nSrc == -1)
             {
                 nSrc = i;
+                partMode[nParts++] = curMode;
             }
             else if (*arg[i] == _T('+'))
             {
@@ -679,12 +738,14 @@ INT cmd_copy(LPTSTR param)
                     arg[nSrc] = ptr;
                     nFiles -= 1;
                 }
+                partMode[nParts++] = curMode;
 
                 bMoreFiles = FALSE;
             }
             else if (nDes == -1)
             {
                 nDes = i;
+                bPastDest = TRUE;
             }
         }
     }
@@ -706,6 +767,7 @@ INT cmd_copy(LPTSTR param)
         /* There are not enough files, there has to be at least 1 */
         ConOutResPuts(STRING_ERROR_REQ_PARAM_MISSING);
         freep(arg);
+        cmd_free(partMode);
         return 1;
     }
 
@@ -715,6 +777,7 @@ INT cmd_copy(LPTSTR param)
         ConErrResPrintf(STRING_ERROR_TOO_MANY_PARAMETERS,_T(""));
         nErrorLevel = 1;
         freep(arg);
+        cmd_free(partMode);
         return 1;
     }
 
@@ -778,6 +841,9 @@ INT cmd_copy(LPTSTR param)
         }
     }
 
+    /* The destination is ASCII when the last /A or /B said so; joining files is ASCII unless told otherwise */
+    bDestAscii = curMode ? (curMode == 1) : bAppend;
+
     /* Save the name the user entered */
     UseThisName = _tcsrchr(szDestPath,_T('\\'));
     if (UseThisName)
@@ -804,6 +870,7 @@ INT cmd_copy(LPTSTR param)
     do
     {
         /* Get the full string of the path to the source file */
+        iCurPart = iPart++;
         if (_tcschr(arg[nSrc], _T('|')) != NULL)
         {
             /* Reset the source path */
@@ -840,6 +907,7 @@ INT cmd_copy(LPTSTR param)
                     ConErrResPrintf(STRING_ERROR_INVALID_PARAM_FORMAT,arg[nSrc]);
                     nErrorLevel = 1;
                     freep (arg);
+                    cmd_free(partMode);
                     return 1;
                 }
                 bTouch = TRUE;
@@ -906,6 +974,7 @@ INT cmd_copy(LPTSTR param)
 
             ConOutFormatMessage(GetLastError(), szSrcPath);
             freep(arg);
+            cmd_free(partMode);
             nErrorLevel = 1;
             return 1;
         }
@@ -928,6 +997,7 @@ INT cmd_copy(LPTSTR param)
             {
                 FindClose(hFile);
                 freep(arg);
+                cmd_free(partMode);
                 return 1;
             }
 
@@ -953,6 +1023,7 @@ INT cmd_copy(LPTSTR param)
                 FindClose(hFile);
                 ConOutFormatMessage(GetLastError(), szSrcPath);
                 freep(arg);
+                cmd_free(partMode);
                 nErrorLevel = 1;
                 return 1;
             }
@@ -992,6 +1063,9 @@ INT cmd_copy(LPTSTR param)
                 ConOutResPrintf(STRING_COPY_ERROR2);
 
                 nErrorLevel = 1;
+                /* A joined copy to its own first part goes on and adds the other parts to that file */
+                if (bAppend)
+                    bJoinStarted = TRUE;
                 break;
             }
 
@@ -1007,12 +1081,29 @@ INT cmd_copy(LPTSTR param)
             if (nOverwrite == PROMPT_ALL || (nOverwrite == PROMPT_YES && bAppend))
                 dwFlags |= COPY_NO_PROMPT;
 
-            /* Tell whether the copy was successful or not */
+            /* The mode of this part: a joined copy is ASCII unless told otherwise, a copy of one file is binary */
+            {
+                BYTE mode = (iCurPart < nParts) ? partMode[iCurPart] : 0;
+
+                if (mode == 0)
+                    mode = bAppend ? 1 : 2;
+                dwPartFlags = (dwFlags & ~(COPY_ASCII | COPY_BINARY)) | (mode == 1 ? COPY_ASCII : COPY_BINARY);
+                /* A Ctrl+Z ends an ASCII copy of one file when the destination is ASCII too; a joined copy has its
+                   one at the very end */
+                if (bAppend || !bDestAscii)
+                    dwPartFlags |= COPY_NO_EOF;
+                if (bAppend)
+                    dwPartFlags |= COPY_JOINED;
+            }
+
+            /* Tell whether the copy was successful or not. The first part of a joined copy makes the file new,
+               the ones that follow are added to it. */
             s_bCopyErrorReported = FALSE;
             s_bCopyStopJoin = FALSE;
-            if (copy(tmpSrcPath,tmpDestPath, bAppend, dwFlags, bTouch))
+            if (copy(tmpSrcPath,tmpDestPath, bAppend && bJoinStarted, dwPartFlags, bTouch))
             {
                 nFiles++;
+                bJoinStarted = TRUE;
             }
             else
             {
@@ -1043,11 +1134,25 @@ INT cmd_copy(LPTSTR param)
     } while (!bDone);
 
 CopyDone:
+    /* A joined copy to an ASCII destination ends in one Ctrl+Z, whatever the parts held (Windows 10) */
+    if (bAppend && bJoinStarted && !bCopyFailed && bDestAscii && !IsDeviceName(tmpDestPath))
+    {
+        HANDLE hDest = CreateFile(tmpDestPath, FILE_APPEND_DATA, 0, NULL, OPEN_EXISTING, 0, NULL);
+        if (hDest != INVALID_HANDLE_VALUE)
+        {
+            CHAR chEof = 0x1A;
+            DWORD dwWr;
+            WriteFile(hDest, &chEof, sizeof(chEof), &dwWr, NULL);
+            CloseHandle(hDest);
+        }
+    }
+
     /* print out the number of files copied (a joined copy that failed copied none) */
     ConOutResPrintf(STRING_COPY_FILE, bAppend ? (bCopyFailed ? 0 : 1) : nFiles);
 
     if (arg != NULL)
         freep(arg);
+    cmd_free(partMode);
 
     /* The error level is also the exit code of "cmd /c copy" */
     return nErrorLevel;

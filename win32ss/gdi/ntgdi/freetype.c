@@ -8542,6 +8542,11 @@ GreExtTextOutW(
 
 #define STACK_TEXT_BUFFER_SIZE 512
 
+/* The option bits Windows 10 accepts: ETO_OPAQUE, ETO_CLIPPED, ETO_GLYPH_INDEX, ETO_RTLREADING, ETO_NUMERICSLOCAL,
+   ETO_NUMERICSLATIN, ETO_IGNORELANGUAGE and ETO_PDY */
+#define NT_ETO_VALID_MASK (ETO_OPAQUE | ETO_CLIPPED | ETO_GLYPH_INDEX | ETO_RTLREADING | \
+                           ETO_NUMERICSLOCAL | ETO_NUMERICSLATIN | ETO_IGNORELANGUAGE | ETO_PDY)
+
 BOOL
 APIENTRY
 NtGdiExtTextOutW(
@@ -8564,10 +8569,24 @@ NtGdiExtTextOutW(
     PINT SafeDx = NULL;
     ULONG BufSize, StringSize, DxSize = 0;
 
-    /* Check if String is valid */
-    if ((Count > 0xFFFF) || (Count > 0 && UnsafeString == NULL))
+    /* A NULL DC is refused without a last error (Windows 10) */
+    if (hDC == NULL)
+        return FALSE;
+
+    /* Option bits Windows 10 does not know are refused without a last error */
+    if (fuOptions & ~NT_ETO_VALID_MASK)
+        return FALSE;
+
+    /* ETO_PDY needs the Dx array (Windows 10) */
+    if ((fuOptions & ETO_PDY) && UnsafeDx == NULL)
     {
         EngSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    /* Check if String is valid: a missing string with a count is refused without a last error (Windows 10) */
+    if ((Count > 0xFFFF) || (Count > 0 && UnsafeString == NULL))
+    {
         return FALSE;
     }
 

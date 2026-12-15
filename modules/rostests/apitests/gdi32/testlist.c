@@ -22,6 +22,7 @@ extern void func_CreateCompatibleBitmap(void);
 extern void func_CreateCompatibleDC(void);
 extern void func_CreateDIBitmap(void);
 extern void func_CreateDIBPatternBrush(void);
+extern void func_CreateDIBSection(void);
 extern void func_CreateFont(void);
 extern void func_CreateFontIndirect(void);
 extern void func_CreateIconIndirect(void);
@@ -71,6 +72,7 @@ extern void func_GdiReleaseLocalDC(void);
 extern void func_GdiSetAttrs(void);
 extern void func_GetCharABCWidthsI(void);
 extern void func_GetCharWidth(void);
+extern void func_ExtTextOutW(void);
 extern void func_GetClipBox(void);
 extern void func_GetClipRgn(void);
 extern void func_GetCurrentObject(void);
@@ -167,6 +169,7 @@ const struct test winetest_testlist[] =
     { "CreateCompatibleDC", func_CreateCompatibleDC },
     { "CreateDIBitmap", func_CreateDIBitmap },
     { "CreateDIBPatternBrush", func_CreateDIBPatternBrush },
+    { "CreateDIBSection", func_CreateDIBSection },
     { "CreateFont", func_CreateFont },
     { "CreateFontIndirect", func_CreateFontIndirect },
     { "CreateIconIndirect", func_CreateIconIndirect },
@@ -216,6 +219,7 @@ const struct test winetest_testlist[] =
     { "GdiSetAttrs", func_GdiSetAttrs },
     { "GetCharABCWidthsI", func_GetCharABCWidthsI },
     { "GetCharWidth", func_GetCharWidth },
+    { "ExtTextOutW", func_ExtTextOutW },
     { "GetClipBox", func_GetClipBox },
     { "GetClipRgn", func_GetClipRgn },
     { "GetCurrentObject", func_GetCurrentObject },

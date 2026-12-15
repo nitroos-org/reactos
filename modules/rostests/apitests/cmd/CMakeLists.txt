@@ -20,6 +20,10 @@ list(APPEND SOURCE
     start.c
     typefail.c
     lockedrange.c
+    moreeol.c
+    copyeof.c
+    utf16.c
+    missing.c
     typeperf.c
     testlist.c)
 

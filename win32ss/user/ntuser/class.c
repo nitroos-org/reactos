@@ -3041,7 +3041,9 @@ NtUserGetClassInfo(
         _SEH2_TRY
         {
             /* Emulate Function. */
+            /* The menu name comes back through ppszMenuName only; the structure carries 0 (Windows 10) */
             if (ppszMenuName) *ppszMenuName = (LPWSTR)Safewcexw.lpszMenuName;
+            Safewcexw.lpszMenuName = NULL;
 
             RtlCopyMemory(lpWndClassEx, &Safewcexw, sizeof(WNDCLASSEXW));
 

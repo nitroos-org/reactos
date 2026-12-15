@@ -39,6 +39,7 @@ extern void func_NtGdiGetStockObject(void);
 extern void func_NtGdiIntersectClipRect(void);
 extern void func_NtGdiLineTo(void);
 extern void func_NtGdiOffsetClipRgn(void);
+extern void func_NtGdiOpenDCW(void);
 extern void func_NtGdiPolyPolyDraw(void);
 extern void func_NtGdiRestoreDC(void);
 extern void func_NtGdiSaveDC(void);
@@ -144,6 +145,7 @@ const struct test winetest_testlist[] =
     { "NtGdiIntersectClipRect", func_NtGdiIntersectClipRect },
     { "NtGdiLineTo", func_NtGdiLineTo },
     { "NtGdiOffsetClipRgn", func_NtGdiOffsetClipRgn },
+    { "NtGdiOpenDCW", func_NtGdiOpenDCW },
     { "NtGdiPolyPolyDraw", func_NtGdiPolyPolyDraw },
     { "NtGdiRestoreDC", func_NtGdiRestoreDC },
     { "NtGdiSaveDC", func_NtGdiSaveDC },

@@ -354,7 +354,8 @@ GetClassInfoExA(
     if (Ret)
     {
         lpwcx->lpszClassName = lpszClass;
-//       lpwcx->lpszMenuName  = pszMenuName;
+        /* win32k returns the menu name separately (Windows 10) */
+        lpwcx->lpszMenuName  = pszMenuName;
     }
 
     if (ConvertedString)
@@ -462,7 +463,8 @@ GetClassInfoExW(
     if (Ret)
     {
         lpwcx->lpszClassName = lpszClass;
-//       lpwcx->lpszMenuName  = pszMenuName;
+        /* win32k returns the menu name separately (Windows 10) */
+        lpwcx->lpszMenuName  = pszMenuName;
     }
     return Ret;
 }

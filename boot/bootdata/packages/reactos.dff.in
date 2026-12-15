@@ -128,6 +128,7 @@ Signature = "$Windows NT$"
 107 = SystemTemp
 108 = system32\WindowsPowerShell\v1.0\Modules\NitroDiag
 109 = bin\testdata\old
+110 = Featmgr\Payload\refs
 
 .InfEnd
 

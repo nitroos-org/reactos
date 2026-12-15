@@ -296,6 +296,11 @@ NtGdiSelectPen(
 
     if (hDC == NULL || hPen == NULL) return NULL;
 
+    /* A handle that is not a pen or an extended pen is refused (measured on Windows 10: NULL, the last error untouched) */
+    if (((GDI_HANDLE_GET_TYPE(hPen) != GDI_OBJECT_TYPE_PEN) &&
+         (GDI_HANDLE_GET_TYPE(hPen) != GDI_OBJECT_TYPE_EXTPEN)) ||
+        !GreIsHandleValidAnyOwner(hPen)) return NULL;
+
     pDC = DC_LockDc(hDC);
     if (!pDC)
     {
