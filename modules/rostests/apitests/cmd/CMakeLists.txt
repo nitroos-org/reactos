@@ -28,6 +28,7 @@ list(APPEND SOURCE
     blanks.c
     copyself.c
     dirgroups.c
+    dirwide.c
     typeperf.c
     testlist.c)
 
