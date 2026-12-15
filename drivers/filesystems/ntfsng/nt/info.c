@@ -957,6 +957,29 @@ static NTSTATUS NgRenameStream(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
     if (Fcb->Orphan || Ccb->Orphaned || Fcb->DeletePending)
         return STATUS_ACCESS_DENIED;
 
+    /* The stream is made again here with a copy of the data of the old one, so the file's data is read and written
+     * by the driver whatever access the handle has: refused for an encrypted file or directory, as the open of its
+     * data is, before anything is flushed, created or removed. */
+    {
+        struct ngc_stat BSt;
+        ngc_node *BaseNode = NULL;
+
+        NgAcquireCore(Vcb);
+        Err = ngc_iget(Vcb->Core, Fcb->MftNo, &BaseNode);
+        if (!Err)
+        {
+            ngc_stat(BaseNode, &BSt);
+            if ((BSt.flags & NGC_ATTR_ENCRYPTED) || (BSt.file_attributes & FILE_ATTRIBUTE_ENCRYPTED))
+                Status = STATUS_ACCESS_DENIED;
+            ngc_put(BaseNode);
+        }
+        NgReleaseCore(Vcb);
+        if (Err)
+            return NgErrnoToStatus(Err);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
     /* The handles' new names and the buffers are allocated first: what is done on disk is not undone. */
     KeAcquireGuardedMutex(&Vcb->FcbListLock);
     for (Entry = Fcb->CcbList.Flink; Entry != &Fcb->CcbList; Entry = Entry->Flink)
