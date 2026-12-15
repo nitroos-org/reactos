@@ -15,6 +15,11 @@
  * is "The system cannot find the drive specified." alone, a directory moved into itself is "The process cannot
  * access the file because it is being used by another process." alone. With /-Y the question is answered
  * by the line that is read from the input; with an input that ends the answer is no.
+ *
+ * To another volume a directory is not moved: the failure text is "Access is denied.", the exit code 1, and the
+ * directory and the destination are as they were. A file that is there is kept with /-Y ("The file exists."). That
+ * needs two volumes, so it is not tried here. A drive made with subst is the volume it points into on Windows 10,
+ * so a move to it is a move on one volume: that is tried with such a drive when subst works.
  */
 
 #include "precomp.h"
@@ -36,7 +41,7 @@
 
 static const struct
 {
-    PCSTR pszCommand;   /* '%' is the drive that is not there */
+    PCSTR pszCommand;   /* '%' is the drive that is not there, '$' a drive made with subst that leads into the test directory */
     DWORD dwExit;
     PCSTR pszWantOut;   /* %D is the directory of the test */
     PCSTR pszWantErr;
@@ -71,6 +76,11 @@ static const struct
     { "move *.txt *.bak", 1, "", NAMEBAD },
     { "move *.txt ex.txt", 1, "", MANY },
     { "move nofile.txt sub", 1, "", FILEN },
+    /* a drive made with subst is the volume it points into, so these are moves on one volume (Windows 10) */
+    { "move d1 $:\\w\\d3", 0, ONEDIR, "" },
+    { "move a.txt $:\\w\\n.txt", 0, ONE, "" },
+    { "move /y a.txt $:\\w\\ex.txt", 0, ONE, "" },
+    { "move d1 $:\\w\\d1", 1, "", SHARING },
     /* the question: the answer is the line of the input, and the end of the input is no */
     { "move /-y a.txt ex.txt < ..\\no.txt", 0, PROMPT "n\r\n" NONE, "" },
     { "move /-y a.txt ex.txt < ..\\yes.txt", 0, PROMPT "y\r\n" ONE, "" },
@@ -182,7 +192,7 @@ START_TEST(movemsg)
     CHAR *pOut, *pErr, szCommandA[256], szWantOut[2048], szWorkA[MAX_PATH];
     DWORD cch, cbOut, cbErr, dwExit, i;
     WCHAR szRoot[4] = L"?:\\";
-    WCHAR wcMissing = 0, wc;
+    WCHAR wcMissing = 0, wcSubst = 0, wc;
 
     cch = GetEnvironmentVariableW(L"ComSpec", szComSpec, _countof(szComSpec));
     if (!cch || cch >= _countof(szComSpec))
@@ -195,8 +205,15 @@ START_TEST(movemsg)
         szRoot[0] = wc;
         if (GetDriveTypeW(szRoot) == DRIVE_NO_ROOT_DIR)
         {
-            wcMissing = wc;
-            break;
+            if (!wcMissing)
+            {
+                wcMissing = wc;
+            }
+            else
+            {
+                wcSubst = wc;
+                break;
+            }
         }
     }
     cch = GetTempPathW(_countof(szBase), szBase);
@@ -223,11 +240,32 @@ START_TEST(movemsg)
     StringCchPrintfW(szFile, _countof(szFile), L"%s\\all.txt", szBase);
     WriteText(szFile, "a\r\n");
 
+    if (wcSubst)
+    {
+        /* The drive leads into the directory of the test, not into the one of a case, which is made new for each case */
+        StringCchPrintfW(szCmd, _countof(szCmd), L"subst %c: \"%s\"", wcSubst, szBase);
+        RunCmd(szComSpec, szBase, szCmd);
+        szRoot[0] = wcSubst;
+        if (GetDriveTypeW(szRoot) == DRIVE_NO_ROOT_DIR)
+            wcSubst = 0;
+    }
+
     for (i = 0; i < _countof(s_Cases); i++)
     {
         PCSTR pDrive = strchr(s_Cases[i].pszCommand, '%');
+        PCSTR pSubst = strchr(s_Cases[i].pszCommand, '$');
 
-        if (pDrive)
+        if (pSubst)
+        {
+            if (!wcSubst)
+            {
+                skip("no drive for subst\n");
+                continue;
+            }
+            StringCchPrintfA(szCommandA, sizeof(szCommandA), "%.*s%c%s", (int)(pSubst - s_Cases[i].pszCommand),
+                             s_Cases[i].pszCommand, (char)wcSubst, pSubst + 1);
+        }
+        else if (pDrive)
         {
             if (!wcMissing)
             {
@@ -279,6 +317,11 @@ START_TEST(movemsg)
        "move /?: the text has %lu bytes and %s /N\n", cbOut, (cbOut != (DWORD)-1 && strstr(pOut, "/N")) ? "mentions" : "does not mention");
 
     /* Clean up what the test made */
+    if (wcSubst)
+    {
+        StringCchPrintfW(szCmd, _countof(szCmd), L"subst %c: /d", wcSubst);
+        RunCmd(szComSpec, szBase, szCmd);
+    }
     StringCchPrintfW(szCmd, _countof(szCmd), L"attrib -r \"%s\\ro.txt\" 2>nul & rd /s /q \"%s\" 2>nul", szWork, szBase);
     RunCmd(szComSpec, NULL, szCmd);
     HeapFree(GetProcessHeap(), 0, pOut);

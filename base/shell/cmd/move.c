@@ -59,6 +59,46 @@ static INT MoveOverwrite (LPTSTR fn)
     return FilePromptYNAArg(STRING_MOVE_HELP1, fn);
 }
 
+/* The serial number of the volume that a drive letter leads to; a drive made with subst gives the one of the volume
+ * it points into. FALSE when it cannot be read. */
+static BOOL
+GetDriveVolumeSerial(TCHAR chDrive, PDWORD pdwSerial)
+{
+    TCHAR szRoot[4] = _T("?:\\");
+    BY_HANDLE_FILE_INFORMATION Info;
+    HANDLE hRoot;
+    BOOL bOk;
+
+    szRoot[0] = chDrive;
+    hRoot = CreateFile(szRoot, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (hRoot == INVALID_HANDLE_VALUE)
+        return FALSE;
+    bOk = GetFileInformationByHandle(hRoot, &Info);
+    CloseHandle(hRoot);
+    if (bOk)
+        *pdwSerial = Info.dwVolumeSerialNumber;
+    return bOk;
+}
+
+/* Two paths are on different volumes when their drive letters differ and the letters lead to different volumes
+ * (Windows 10 treats a drive made with subst as the volume it points into) */
+static BOOL
+PathsOnDifferentVolumes(LPCTSTR pszA, LPCTSTR pszB)
+{
+    DWORD dwA, dwB;
+
+    if (pszA[0] == pszB[0])
+        return FALSE;
+    if (!_istalpha(pszA[0]) || !_istalpha(pszB[0]) || pszA[1] != _T(':') || pszB[1] != _T(':'))
+        return TRUE;
+    if (_totupper(pszA[0]) == _totupper(pszB[0]))
+        return FALSE;
+    if (GetDriveVolumeSerial(pszA[0], &dwA) && GetDriveVolumeSerial(pszB[0], &dwB))
+        return dwA != dwB;
+    return TRUE;
+}
+
 void GetDirectory (LPTSTR wholepath, LPTSTR directory, BOOL CheckExisting)
 {
     /* returns only directory part of path with backslash */
@@ -188,14 +228,7 @@ INT cmd_move (LPTSTR param)
     WIN32_FIND_DATA findBuffer;
     HANDLE hFile;
 
-    /* used only when source and destination  directories are on different volume */
-    HANDLE hDestFile = NULL;
-    WIN32_FIND_DATA findDestBuffer;
-    TCHAR szMoveDest[MAX_PATH];
-    TCHAR szMoveSrc[MAX_PATH];
-    LPTSTR pszDestDirPointer;
-    LPTSTR pszSrcDirPointer;
-    INT nDirLevel = 0;
+    BOOL bNoCount = FALSE;
 
     LPTSTR pszFile;
     BOOL OnlyOneFile;
@@ -403,7 +436,7 @@ INT cmd_move (LPTSTR param)
     }
 
     /* check if source and destination paths are on different volumes */
-    if (szSrcDirPath[0] != szDestPath[0])
+    if (PathsOnDifferentVolumes(szSrcDirPath, szDestPath))
         dwMoveStatusFlags |= MOVE_PATHS_ON_DIF_VOL;
 
     /* move it */
@@ -498,6 +531,55 @@ INT cmd_move (LPTSTR param)
             goto Quit;
         }
 
+        /* To another volume (Windows 10): a directory is not moved, "Access is denied", and when the destination is a directory
+         * that is there no count follows; a file is not asked about with /-Y when it is there, and stays where it is
+         * ("The file exists"). Nothing is changed, and the exit code is 1. */
+        if (dwMoveStatusFlags & MOVE_PATHS_ON_DIF_VOL)
+        {
+            if (dwMoveStatusFlags & MOVE_SOURCE_IS_DIR)
+            {
+                DWORD dwRefuse = ERROR_ACCESS_DENIED;
+
+                /* the place for the destination must be there for this text, else it is the path that is not there */
+                if (IsExistingDirectory(szDestPath))
+                {
+                    bNoCount = TRUE;
+                }
+                else
+                {
+                    TCHAR szParent[MAX_PATH];
+                    LPTSTR pszSlash;
+
+                    _tcscpy(szParent, szDestPath);
+                    if (szParent[_tcslen(szParent) - 1] == _T('\\'))
+                    {
+                        dwRefuse = ERROR_PATH_NOT_FOUND;
+                    }
+                    else
+                    {
+                        pszSlash = _tcsrchr(szParent, _T('\\'));
+                        if (pszSlash)
+                        {
+                            if (pszSlash == szParent + 2)
+                                pszSlash++;     /* the root of the drive keeps its backslash */
+                            *pszSlash = _T('\0');
+                            if (!IsExistingDirectory(szParent))
+                                dwRefuse = ERROR_PATH_NOT_FOUND;
+                        }
+                    }
+                }
+                ErrorMessage(dwRefuse, NULL);
+                nErrorLevel = 1;
+                continue;
+            }
+            if ((dwFlags & MOVE_OVER_NO) && (dwMoveStatusFlags & MOVE_DEST_EXISTS))
+            {
+                ErrorMessage(ERROR_FILE_EXISTS, NULL);
+                nErrorLevel = 1;
+                continue;
+            }
+        }
+
         /*checks to make sure user wanted/wants the override*/
         if (!(dwFlags & MOVE_OVER_YES) &&
             (dwMoveStatusFlags & MOVE_DEST_EXISTS))
@@ -527,118 +609,7 @@ INT cmd_move (LPTSTR param)
             ConOutPrintf(_T("%s\n"), szSrcPath);
 
         /*move the file*/
-        if (!(dwMoveStatusFlags & MOVE_SOURCE_IS_DIR &&
-            dwMoveStatusFlags & MOVE_PATHS_ON_DIF_VOL))
-            /* we aren't moving source folder to different drive */
-            MoveStatus = MoveFileEx (szSrcPath, szFullDestPath, dwMoveFlags);
-        else
-        {	/* we are moving source folder to different drive */
-            _tcscpy(szMoveDest, szFullDestPath);
-            _tcscpy(szMoveSrc, szSrcPath);
-            DeleteFile(szMoveDest);
-            MoveStatus = CreateDirectory(szMoveDest, NULL); /* we use default security settings */
-            if (MoveStatus)
-            {
-                _tcscat(szMoveDest,_T("\\"));
-                _tcscat(szMoveSrc,_T("\\"));
-                nDirLevel = 0;
-                pszDestDirPointer = szMoveDest + _tcslen(szMoveDest);
-                pszSrcDirPointer = szMoveSrc + _tcslen(szMoveSrc);
-                _tcscpy(pszSrcDirPointer,_T("*.*"));
-                hDestFile = FindFirstFile(szMoveSrc, &findDestBuffer);
-                if (hDestFile == INVALID_HANDLE_VALUE)
-                    MoveStatus = FALSE;
-                else
-                {
-                    BOOL FirstTime = TRUE;
-                    FoundFile = TRUE;
-                    MoveStatus = FALSE;
-                    while(FoundFile)
-                    {
-                        if (FirstTime)
-                            FirstTime = FALSE;
-                        else
-                            FoundFile = FindNextFile (hDestFile, &findDestBuffer);
-
-                        if (!FoundFile)
-                        {
-                            /* Nothing to do in this folder so we stop working on it */
-                            FindClose(hDestFile);
-                            (pszSrcDirPointer)--;
-                            (pszDestDirPointer)--;
-                            _tcscpy(pszSrcDirPointer,_T(""));
-                            _tcscpy(pszDestDirPointer,_T(""));
-                            if (nDirLevel > 0)
-                            {
-                                TCHAR szTempPath[MAX_PATH];
-                                INT_PTR nDiff;
-
-                                FoundFile = TRUE; /* we need to continue our seek for files */
-                                nDirLevel--;
-                                RemoveDirectory(szMoveSrc);
-                                GetDirectory(szMoveSrc,szTempPath,0);
-                                nDiff = _tcslen(szMoveSrc) - _tcslen(szTempPath);
-                                pszSrcDirPointer = pszSrcDirPointer - nDiff;
-                                _tcscpy(pszSrcDirPointer,_T(""));
-                                GetDirectory(szMoveDest,szTempPath,0);
-                                nDiff = _tcslen(szMoveDest) - _tcslen(szTempPath);
-                                pszDestDirPointer = pszDestDirPointer - nDiff;
-                                _tcscpy(pszDestDirPointer,_T(""));
-                                if (szMoveSrc[_tcslen(szMoveSrc) -  1] != _T('\\'))
-                                    _tcscat (szMoveSrc, _T("\\"));
-                                if (szMoveDest[_tcslen(szMoveDest) -  1] != _T('\\'))
-                                    _tcscat (szMoveDest, _T("\\"));
-                                pszDestDirPointer = szMoveDest + _tcslen(szMoveDest);
-                                pszSrcDirPointer = szMoveSrc + _tcslen(szMoveSrc);
-                                _tcscpy(pszSrcDirPointer,_T("*.*"));
-                                hDestFile = FindFirstFile(szMoveSrc, &findDestBuffer);
-                                if (hDestFile == INVALID_HANDLE_VALUE)
-                                    continue;
-                                FirstTime = TRUE;
-                            }
-                            else
-                            {
-                                MoveStatus = TRUE; /* we moved everything so lets tell user about it */
-                                RemoveDirectory(szMoveSrc);
-                            }
-                            continue;
-                        }
-
-                        /* if we find "." or ".." we'll skip them */
-                        if (_tcscmp(findDestBuffer.cFileName,_T(".")) == 0 ||
-                            _tcscmp(findDestBuffer.cFileName,_T("..")) == 0)
-                            continue;
-
-                        _tcscpy(pszSrcDirPointer, findDestBuffer.cFileName);
-                        _tcscpy(pszDestDirPointer, findDestBuffer.cFileName);
-                        if (IsExistingFile(szMoveSrc))
-                        {
-                            FoundFile = CopyFile(szMoveSrc, szMoveDest, FALSE);
-                            if (!FoundFile) continue;
-                            DeleteFile(szMoveSrc);
-                        }
-                        else
-                        {
-                            FindClose(hDestFile);
-                            CreateDirectory(szMoveDest, NULL);
-                            _tcscat(szMoveDest,_T("\\"));
-                            _tcscat(szMoveSrc,_T("\\"));
-                            nDirLevel++;
-                            pszDestDirPointer = szMoveDest + _tcslen(szMoveDest);
-                            pszSrcDirPointer = szMoveSrc + _tcslen(szMoveSrc);
-                            _tcscpy(pszSrcDirPointer,_T("*.*"));
-                            hDestFile = FindFirstFile(szMoveSrc, &findDestBuffer);
-                            if (hDestFile == INVALID_HANDLE_VALUE)
-                            {
-                                FoundFile = FALSE;
-                                continue;
-                            }
-                            FirstTime = TRUE;
-                        }
-                    }
-                }
-            }
-        }
+        MoveStatus = MoveFileEx (szSrcPath, szFullDestPath, dwMoveFlags);
 
         if (MoveStatus)
         {
@@ -655,6 +626,9 @@ INT cmd_move (LPTSTR param)
                 dwMoveError = ERROR_PATH_NOT_FOUND;
             ErrorMessage(dwMoveError, NULL);
             nErrorLevel = 1;
+            /* a directory that cannot go to a directory that is there: no count follows (Windows 10) */
+            if ((dwMoveStatusFlags & MOVE_SOURCE_IS_DIR) && IsExistingDirectory(szDestPath))
+                bNoCount = TRUE;
         }
     }
     while ((!OnlyOneFile || dwMoveStatusFlags & MOVE_SRC_CURRENT_IS_DIR ) &&
@@ -662,11 +636,9 @@ INT cmd_move (LPTSTR param)
             FindNextFile (hFile, &findBuffer));
     FindClose (hFile);
 
-    if(hDestFile && hDestFile != INVALID_HANDLE_VALUE)
-        FindClose(hDestFile);
-
     /* "        N file(s) moved." or "dir(s)", also when nothing was moved */
-    ConOutResPrintf((dwMoveStatusFlags & MOVE_SOURCE_IS_DIR) ? STRING_MOVE_DIRS : STRING_MOVE_FILES, nMoved);
+    if (!bNoCount)
+        ConOutResPrintf((dwMoveStatusFlags & MOVE_SOURCE_IS_DIR) ? STRING_MOVE_DIRS : STRING_MOVE_FILES, nMoved);
 
 Quit:
     cmd_free(arg);
