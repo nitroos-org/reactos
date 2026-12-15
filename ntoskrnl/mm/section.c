@@ -2291,7 +2291,7 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         /* Remove it */
         Status = MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
                 &MemoryArea->SectionData.RegionListHead,
-                Address, PAGE_SIZE, Region->Type, Region->Protect & ~PAGE_GUARD,
+                PAddress, PAGE_SIZE, Region->Type, Region->Protect & ~PAGE_GUARD,
                 MmAlterViewAttributes);
 
         if (!NT_SUCCESS(Status))
