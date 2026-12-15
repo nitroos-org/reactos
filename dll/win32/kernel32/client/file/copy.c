@@ -439,11 +439,27 @@ BasepCopyFileExW(IN LPCWSTR lpExistingFileName,
      */
     FileHandleDest = CreateFileW(lpNewFileName,
                                  GENERIC_WRITE | FILE_READ_ATTRIBUTES,
-                                 FILE_SHARE_WRITE,
+                                 0,
                                  NULL,
                                  (dwCopyFlags & COPY_FILE_FAIL_IF_EXISTS) ? CREATE_NEW : OPEN_ALWAYS,
                                  FileBasic.FileAttributes & ~FILE_ATTRIBUTE_READONLY,
                                  NULL);
+    if (INVALID_HANDLE_VALUE == FileHandleDest && GetLastError() == ERROR_SHARING_VIOLATION)
+    {
+        /*
+         * Measured on Windows 10: nobody else may read or write the target while it is copied, unless another
+         * handle that reads or writes it is already there and shares write access with it; then the copy goes on
+         * and shares read and write access in turn. A handle that asks for no more than the attributes never
+         * counts.
+         */
+        FileHandleDest = CreateFileW(lpNewFileName,
+                                     GENERIC_WRITE | FILE_READ_ATTRIBUTES,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                     NULL,
+                                     (dwCopyFlags & COPY_FILE_FAIL_IF_EXISTS) ? CREATE_NEW : OPEN_ALWAYS,
+                                     FileBasic.FileAttributes & ~FILE_ATTRIBUTE_READONLY,
+                                     NULL);
+    }
     if (INVALID_HANDLE_VALUE == FileHandleDest)
     {
         WARN("Error %lu during opening of dest file\n", GetLastError());
