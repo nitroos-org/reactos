@@ -1306,7 +1306,24 @@ NtGdiDeleteObjectApp(HANDLE hobj)
         return FALSE;
 
     if (GDI_HANDLE_GET_TYPE(hobj) != GDI_OBJECT_TYPE_DC)
+    {
+        /* A palette that is selected into a DC cannot be deleted (Windows 10): the call fails and the palette stays */
+        if (GDI_HANDLE_GET_TYPE(hobj) == GDI_OBJECT_TYPE_PALETTE)
+        {
+            PPALETTE ppal = PALETTE_ShareLockPalette(hobj);
+
+            if (ppal != NULL)
+            {
+                BOOL bSelected = (GDIOBJ_ulReferenceCount(&ppal->BaseObject) > 1); /* more than our own lock: selected into a DC */
+
+                PALETTE_ShareUnlockPalette(ppal);
+                if (bSelected)
+                    return FALSE;
+            }
+        }
+
         return GreDeleteObject(hobj);
+    }
 
     // FIXME: Everything should be callback based
     return IntGdiDeleteDC(hobj, FALSE);

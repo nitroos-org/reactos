@@ -146,6 +146,11 @@ NTAPI
 GDIOBJ_vDereferenceObject(
     POBJ pobj);
 
+ULONG
+NTAPI
+GDIOBJ_ulReferenceCount(
+    POBJ pobj);
+
 PGDIOBJ
 NTAPI
 GDIOBJ_LockObject(
