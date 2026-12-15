@@ -1153,6 +1153,19 @@ ULONG_PTR Wow64WinCallNextHook(ULONG *a)
         struct { CBT_CREATEWNDW Cbt; CREATESTRUCTW Cs; } Create;
         CWPSTRUCT Cwp;
         CWPRETSTRUCT Cwpr;
+        struct
+        {
+            DEBUGHOOKINFO Info;
+            union
+            {
+                CWPSTRUCT Cwp;
+                CWPRETSTRUCT Cwpr;
+                MSG Message;
+                MOUSEHOOKSTRUCTEX Mouse;
+                CBTACTIVATESTRUCT Activate;
+                struct { CBT_CREATEWNDW Cbt; CREATESTRUCTW Cs; } Create;
+            } Record;
+        } Debug;
     } Native;
     INT HookId, Code = (INT)a[0];
     LPARAM Lparam = a[2];
@@ -1259,6 +1272,98 @@ ULONG_PTR Wow64WinCallNextHook(ULONG *a)
         Native.Cwpr.hwnd = H32(((const CWPR32 *)P32(a[2]))->Cwp.hwnd);
         Lparam = (LPARAM)&Native.Cwpr;
         break;
+    case WH_DEBUG:
+    {
+        /* The DEBUGHOOKINFO and the record of the hook it describes, as the 64-bit layouts. win32k passes a copy of
+         * both to the next debug hook; nothing goes back. The pointers in a record go on as values. */
+        DEBUGHOOK32 *Guest = P32(a[2]);
+        PVOID Record;
+        if (!a[2]) break;
+        Native.Debug.Info.idThread = Guest->idThread;
+        Native.Debug.Info.idThreadInstaller = Guest->idThreadInstaller;
+        Native.Debug.Info.wParam = (WPARAM)Guest->wParam;
+        Native.Debug.Info.code = Guest->code;
+        Native.Debug.Info.lParam = (LPARAM)(LONG)Guest->lParam;
+        Record = P32(Guest->lParam);
+        if (Guest->lParam)
+        {
+            switch (a[1])
+            {
+            case WH_CALLWNDPROC:
+            {
+                const CWP32 *Cwp = Record;
+                Native.Debug.Record.Cwp.lParam = (LPARAM)(LONG)Cwp->lParam;
+                Native.Debug.Record.Cwp.wParam = Cwp->wParam;
+                Native.Debug.Record.Cwp.message = Cwp->message;
+                Native.Debug.Record.Cwp.hwnd = H32(Cwp->hwnd);
+                Native.Debug.Info.lParam = (LPARAM)&Native.Debug.Record.Cwp;
+                break;
+            }
+            case WH_CALLWNDPROCRET:
+            {
+                const CWPR32 *Cwpr = Record;
+                Native.Debug.Record.Cwpr.lResult = Cwpr->Result;
+                Native.Debug.Record.Cwpr.lParam = (LPARAM)(LONG)Cwpr->Cwp.lParam;
+                Native.Debug.Record.Cwpr.wParam = Cwpr->Cwp.wParam;
+                Native.Debug.Record.Cwpr.message = Cwpr->Cwp.message;
+                Native.Debug.Record.Cwpr.hwnd = H32(Cwpr->Cwp.hwnd);
+                Native.Debug.Info.lParam = (LPARAM)&Native.Debug.Record.Cwpr;
+                break;
+            }
+            case WH_GETMESSAGE: case WH_MSGFILTER: case WH_SYSMSGFILTER:
+                Msg32ToNative(&Native.Debug.Record.Message, Record);
+                Native.Debug.Info.lParam = (LPARAM)&Native.Debug.Record.Message;
+                break;
+            case WH_MOUSE:
+                Mouse32ToNative(&Native.Debug.Record.Mouse.MOUSEHOOKSTRUCT, Record);
+                /* as for WH_MOUSE above: mouseData stays zero when the plain record ends the memory */
+                _SEH2_TRY
+                {
+                    Native.Debug.Record.Mouse.mouseData = ((const MOUSEHOOKEX32 *)Record)->mouseData;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Native.Debug.Record.Mouse.mouseData = 0;
+                }
+                _SEH2_END;
+                Native.Debug.Info.lParam = (LPARAM)&Native.Debug.Record.Mouse;
+                break;
+            case WH_CBT:
+                switch (Guest->code)
+                {
+                case HCBT_CREATEWND:
+                {
+                    const CBTCREATEWND32 *Cbt = Record;
+                    Native.Debug.Record.Create.Cbt.hwndInsertAfter = H32(Cbt->hwndInsertAfter);
+                    if (Cbt->lpcs)
+                    {
+                        Create32ToNative(&Native.Debug.Record.Create.Cs, P32(Cbt->lpcs));
+                        Native.Debug.Record.Create.Cbt.lpcs = &Native.Debug.Record.Create.Cs;
+                    }
+                    Native.Debug.Info.lParam = (LPARAM)&Native.Debug.Record.Create.Cbt;
+                    break;
+                }
+                case HCBT_ACTIVATE:
+                {
+                    const CBTACTIVATE32 *Activate = Record;
+                    Native.Debug.Record.Activate.fMouse = Activate->fMouse;
+                    Native.Debug.Record.Activate.hWndActive = H32(Activate->hWndActive);
+                    Native.Debug.Info.lParam = (LPARAM)&Native.Debug.Record.Activate;
+                    break;
+                }
+                case HCBT_CLICKSKIPPED:
+                    Mouse32ToNative(&Native.Debug.Record.Mouse.MOUSEHOOKSTRUCT, Record);
+                    Native.Debug.Info.lParam = (LPARAM)&Native.Debug.Record.Mouse;
+                    break;
+                /* HCBT_MOVESIZE: a RECT has the same layout. The other codes pass values. */
+                }
+                break;
+            /* WH_KEYBOARD, WH_SHELL, WH_FOREGROUNDIDLE: values */
+            }
+        }
+        Lparam = (LPARAM)&Native.Debug.Info;
+        break;
+    }
     default:
         RtlSetLastWin32Error(ERROR_CALL_NOT_IMPLEMENTED);
         return 0;
