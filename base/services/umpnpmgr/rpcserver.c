@@ -1795,6 +1795,10 @@ PNP_GetDeviceList(
     }
     else if (ulFlags & CM_GETIDLIST_FILTER_ENUMERATOR)
     {
+        /* The filter is split into buffers of MAX_DEVICE_ID_LEN characters */
+        if (wcslen(pszFilter) >= MAX_DEVICE_ID_LEN)
+            return CR_FAILURE;
+
         SplitDeviceInstanceID(pszFilter,
                               szEnumerator,
                               szDevice,
@@ -2165,6 +2169,10 @@ PNP_GetDeviceListSize(
     }
     else if (ulFlags & CM_GETIDLIST_FILTER_ENUMERATOR)
     {
+        /* The filter is split into buffers of MAX_DEVICE_ID_LEN characters */
+        if (wcslen(pszFilter) >= MAX_DEVICE_ID_LEN)
+            return CR_FAILURE;
+
         SplitDeviceInstanceID(pszFilter,
                               szEnumerator,
                               szDevice,
