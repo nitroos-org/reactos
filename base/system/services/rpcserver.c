@@ -4104,6 +4104,18 @@ RStartServiceW(
     if (lpService->bDeleted)
         return ERROR_SERVICE_MARKED_FOR_DELETE;
 
+    /* Every argument is a string */
+    if (argc > 0 && argv != NULL)
+    {
+        DWORD j;
+
+        for (j = 0; j < argc; j++)
+        {
+            if (argv[j].StringPtr == NULL)
+                return ERROR_INVALID_PARAMETER;
+        }
+    }
+
     /* Start the service */
     dwError = ScmStartService(lpService, argc, (PCWSTR*)argv);
 
@@ -5191,6 +5203,19 @@ RStartServiceA(
 
     if (lpService->bDeleted)
         return ERROR_SERVICE_MARKED_FOR_DELETE;
+
+    /* Every argument is a string */
+    if (argc > 0)
+    {
+        if (argv == NULL)
+            return ERROR_INVALID_PARAMETER;
+
+        for (i = 0; i < argc; i++)
+        {
+            if (argv[i].StringPtr == NULL)
+                return ERROR_INVALID_PARAMETER;
+        }
+    }
 
     /* Build a Unicode argument vector */
     if (argc > 0)
