@@ -2,7 +2,9 @@
 #include <apitest.h>
 
 extern void func_buttonv6(void);
+extern void func_combov6(void);
 extern void func_DestroyNotifications(void);
+extern void func_editv6(void);
 extern void func_exports(void);
 extern void func_ImageListApi(void);
 extern void func_ImageListWriteEx(void);
@@ -18,7 +20,9 @@ extern void func_version(void);
 const struct test winetest_testlist[] =
 {
     { "buttonv6", func_buttonv6 },
+    { "combov6", func_combov6 },
     { "DestroyNotifications", func_DestroyNotifications },
+    { "editv6", func_editv6 },
     { "exports", func_exports },
     { "ImageListApi", func_ImageListApi },
     { "ImageListWriteEx", func_ImageListWriteEx },

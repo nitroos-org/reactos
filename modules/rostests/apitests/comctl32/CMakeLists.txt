@@ -2,7 +2,9 @@
 list(APPEND SOURCE
     ../include/msgtrace.c
     button.c
+    combov6.c
     DestroyNotifications.c
+    editv6.c
     exports.c
     ImageListWriteEx.c
     imagelist.c
