@@ -96,6 +96,126 @@ VOID NextMenuNativeTo32(MDINEXTMENU32 *To, const MDINEXTMENU *From)
     To->hmenuIn = HandleToUlong(From->hmenuIn); To->hmenuNext = HandleToUlong(From->hmenuNext);
     To->hwndNext = HandleToUlong(From->hwndNext);
 }
+
+ULONG RecordSize32(UINT Message, ULONG *Native)
+{
+    ULONG N, G;
+    switch (Message)
+    {
+    case WM_DELETEITEM: N = sizeof(DELETEITEMSTRUCT); G = sizeof(DELETEITEM32); break;
+    case WM_COMPAREITEM: N = sizeof(COMPAREITEMSTRUCT); G = sizeof(COMPAREITEM32); break;
+    case WM_MENUGETOBJECT: N = sizeof(MENUGETOBJECTINFO); G = sizeof(MENUGETOBJECT32); break;
+    /* WM_DROPOBJECT, WM_QUERYDROPOBJECT, WM_DRAGLOOP, WM_DRAGSELECT, WM_DRAGMOVE (not WM_BEGINDRAG: win32k refuses
+     * it across processes) */
+    case 0x022a: case 0x022b: case 0x022d: case 0x022e: case 0x022f: N = sizeof(DROPSTRUCT); G = sizeof(DROP32); break;
+    case 0x0164 /* CB_GETCOMBOBOXINFO */: N = sizeof(COMBOBOXINFO); G = sizeof(COMBOBOXINFO32); break;
+    default: return 0;
+    }
+    if (Native) *Native = N;
+    return G;
+}
+
+/* Handles are sign-extended, item data and the pointers of WM_MENUGETOBJECT (meaningless in another process)
+ * zero-extended. CB_GETCOMBOBOXINFO: cbSize as the guest gave it (a 64-bit combo box then refuses a 32-bit size,
+ * as on Windows). */
+VOID Record32ToNative(UINT Message, PVOID To, const VOID *From)
+{
+    switch (Message)
+    {
+    case WM_DELETEITEM:
+    {
+        DELETEITEMSTRUCT *n = To; const DELETEITEM32 *g = From;
+        n->CtlType = g->CtlType; n->CtlID = g->CtlID; n->itemID = g->itemID; n->hwndItem = H32(g->hwndItem);
+        n->itemData = g->itemData;
+        break;
+    }
+    case WM_COMPAREITEM:
+    {
+        COMPAREITEMSTRUCT *n = To; const COMPAREITEM32 *g = From;
+        n->CtlType = g->CtlType; n->CtlID = g->CtlID; n->hwndItem = H32(g->hwndItem);
+        n->itemID1 = g->itemID1; n->itemData1 = g->itemData1; n->itemID2 = g->itemID2; n->itemData2 = g->itemData2;
+        n->dwLocaleId = g->dwLocaleId;
+        break;
+    }
+    case WM_MENUGETOBJECT:
+    {
+        MENUGETOBJECTINFO *n = To; const MENUGETOBJECT32 *g = From;
+        n->dwFlags = g->dwFlags; n->uPos = g->uPos; n->hmenu = H32(g->hmenu); n->riid = P32(g->riid);
+        n->pvObj = P32(g->pvObj);
+        break;
+    }
+    case 0x022a: case 0x022b: case 0x022d: case 0x022e: case 0x022f:
+    {
+        DROPSTRUCT *n = To; const DROP32 *g = From;
+        n->hwndSource = H32(g->hwndSource); n->hwndSink = H32(g->hwndSink); n->wFmt = g->wFmt;
+        n->dwData = g->dwData; n->ptDrop = g->ptDrop; n->dwControlData = g->dwControlData;
+        break;
+    }
+    case 0x0164:
+    {
+        COMBOBOXINFO *n = To; const COMBOBOXINFO32 *g = From;
+        n->cbSize = g->cbSize; n->rcItem = g->rcItem; n->rcButton = g->rcButton; n->stateButton = g->stateButton;
+        n->hwndCombo = H32(g->hwndCombo); n->hwndItem = H32(g->hwndItem); n->hwndList = H32(g->hwndList);
+        break;
+    }
+    }
+}
+
+/* CB_GETCOMBOBOXINFO: cbSize is the guest's own size (a 32-bit window procedure checks it against that) */
+VOID RecordNativeTo32(UINT Message, PVOID To, const VOID *From)
+{
+    switch (Message)
+    {
+    case WM_DELETEITEM:
+    {
+        DELETEITEM32 *g = To; const DELETEITEMSTRUCT *n = From;
+        g->CtlType = n->CtlType; g->CtlID = n->CtlID; g->itemID = n->itemID; g->hwndItem = HandleToUlong(n->hwndItem);
+        g->itemData = (ULONG)n->itemData;
+        break;
+    }
+    case WM_COMPAREITEM:
+    {
+        COMPAREITEM32 *g = To; const COMPAREITEMSTRUCT *n = From;
+        g->CtlType = n->CtlType; g->CtlID = n->CtlID; g->hwndItem = HandleToUlong(n->hwndItem);
+        g->itemID1 = n->itemID1; g->itemData1 = (ULONG)n->itemData1; g->itemID2 = n->itemID2;
+        g->itemData2 = (ULONG)n->itemData2; g->dwLocaleId = n->dwLocaleId;
+        break;
+    }
+    case WM_MENUGETOBJECT:
+    {
+        MENUGETOBJECT32 *g = To; const MENUGETOBJECTINFO *n = From;
+        g->dwFlags = n->dwFlags; g->uPos = n->uPos; g->hmenu = HandleToUlong(n->hmenu);
+        g->riid = PtrToUlong(n->riid); g->pvObj = PtrToUlong(n->pvObj);
+        break;
+    }
+    case 0x022a: case 0x022b: case 0x022d: case 0x022e: case 0x022f:
+    {
+        DROP32 *g = To; const DROPSTRUCT *n = From;
+        g->hwndSource = HandleToUlong(n->hwndSource); g->hwndSink = HandleToUlong(n->hwndSink); g->wFmt = n->wFmt;
+        g->dwData = (ULONG)n->dwData; g->ptDrop = n->ptDrop; g->dwControlData = n->dwControlData;
+        break;
+    }
+    case 0x0164:
+    {
+        COMBOBOXINFO32 *g = To; const COMBOBOXINFO *n = From;
+        g->cbSize = sizeof(COMBOBOXINFO32); g->rcItem = n->rcItem; g->rcButton = n->rcButton;
+        g->stateButton = n->stateButton; g->hwndCombo = HandleToUlong(n->hwndCombo);
+        g->hwndItem = HandleToUlong(n->hwndItem); g->hwndList = HandleToUlong(n->hwndList);
+        break;
+    }
+    }
+}
+
+/* lParam of a record message (RecordSize32) for a window of another process: win32k carries the record in its own
+ * layout, so the guest's record is converted (a window of this process gets the guest pointer, see below) */
+static BOOL RecordForOtherProcess(const ULONG *a)
+{
+    ULONG_PTR Process;
+    if (!a[3] || !RecordSize32(a[1], NULL)) return FALSE;
+    if (!a[0] || a[0] == 0xffff || a[0] == MAXULONG) return FALSE;
+    Process = NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_PROCESS_ID);
+    return Process && Process != (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueProcess;
+}
 static VOID Class32ToNative(WNDCLASSEXW *To, const CLASS32 *From)
 {
     To->cbSize = sizeof(*To); To->style = From->style;
@@ -152,12 +272,25 @@ static BOOL IsGuestPointerMessage(UINT Message, ULONG Wparam)
 }
 
 /* TRUE: send the guest pointer on. Otherwise the last error is set. Async: the message is not in win32k's table of
- * pointer messages (WM_IME_REQUEST), which refuses an unwaited send for them; the record is then only
- * as valid as it is on i386, where the pointer travels raw too. */
+ * pointer messages (WM_IME_CONTROL, WM_BEGINDRAG), which refuses an unwaited send for them; the record is
+ * then only as valid as it is on i386, where the pointer travels raw too. Windows delivers SendNotifyMessage and
+ * SendMessageCallback of WM_BEGINDRAG within the process (measured). */
 static BOOL GuestPointerAllowed(const ULONG *a, BOOL Async)
 {
-    ULONG_PTR Thread;
+    ULONG_PTR Thread, Process;
     BOOL Waits = TRUE;
+    /* WM_BEGINDRAG and WM_IME_REQUEST with a record to a window of another process or to a broadcast: win32k
+     * refuses them on every send path (as a post), so the caller gets win32k's answer */
+    if ((a[1] == 0x022c || a[1] == 0x0288) &&
+        (a[5] == FNID_SENDMESSAGE || a[5] == FNID_SENDMESSAGEFF || a[5] == FNID_SENDMESSAGEWTOOPTION ||
+         a[5] == FNID_SENDNOTIFYMESSAGE || a[5] == FNID_SENDMESSAGECALLBACK))
+    {
+        if (a[0] == 0xffff || a[0] == MAXULONG)
+            return TRUE;
+        Process = a[0] ? NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_PROCESS_ID) : 0;
+        if (Process && Process != (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueProcess)
+            return TRUE;
+    }
     switch (a[5])
     {
     case FNID_DEFWINDOWPROC: case FNID_SCROLLBAR: case FNID_DESKTOP: case FNID_MENU:
@@ -192,6 +325,11 @@ static BOOL GuestPointerAllowed(const ULONG *a, BOOL Async)
     if (NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_PROCESS_ID) == (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueProcess &&
         (!Waits || a[5] == FNID_SENDMESSAGE || a[5] == FNID_SENDMESSAGEFF || a[5] == FNID_SENDMESSAGEWTOOPTION))
         return TRUE;
+    /* A send to a window of another process: win32k carries a WM_IME_CONTROL record itself (one layout for 32-bit
+     * and 64-bit); it reads the guest's record at the guest address */
+    if (a[1] == 0x0283 /* WM_IME_CONTROL */ &&
+        (a[5] == FNID_SENDMESSAGE || a[5] == FNID_SENDMESSAGEFF || a[5] == FNID_SENDMESSAGEWTOOPTION))
+        return TRUE;
     RtlSetLastWin32Error(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
 }
@@ -204,8 +342,11 @@ static ULONG_PTR MessageCall(ULONG *a)
     union
     {
         CREATESTRUCTW Create; WINDOWPOS Pos; struct { NCCALCSIZE_PARAMS Params; WINDOWPOS Pos; } Nc;
-        MEASUREITEMSTRUCT Measure; DRAWITEMSTRUCT Draw; HELPINFO Help; MDINEXTMENU NextMenu;
+        MEASUREITEMSTRUCT Measure; DRAWITEMSTRUCT Draw; HELPINFO Help; MDINEXTMENU NextMenu; MSG Msg;
+        DELETEITEMSTRUCT Delete; COMPAREITEMSTRUCT Compare; MENUGETOBJECTINFO GetObject;
+        DROPSTRUCT Drop; COMBOBOXINFO ComboInfo;
     } Buffer;
+    BOOL Record = FALSE;
     DOSENDMESSAGE Timeout;
     CALL_BACK_INFO Callback;
     BROADCASTPARM Broadcast;
@@ -225,28 +366,46 @@ static ULONG_PTR MessageCall(ULONG *a)
         }
         Param = (LPARAM)P(3);
     }
+    else if (RecordForOtherProcess(a))
+    {
+        /* win32k copies the record in its own layout to the other process (and back for CB_GETCOMBOBOXINFO) */
+        RtlZeroMemory(&Buffer, sizeof(Buffer));
+        Record32ToNative(a[1], &Buffer, P(3));
+        Param = (LPARAM)&Buffer;
+        Record = TRUE;
+    }
     else if (a[1] == WM_GETDLGCODE)
     {
         /* lParam is NULL or the MSG the dialog manager is about to handle. The
          * kernel does not inspect it and the window procedure reads the guest
          * layout, so on the calling thread it travels as the guest pointer
-         * (zero-extended: a pointer above 2 GB is not a negative number). */
+         * (zero-extended: a pointer above 2 GB is not a negative number). A
+         * window of another process gets win32k's copy of the MSG in its own
+         * layout (the 32-bit layer converts it for a 32-bit receiver). */
         if (a[3])
         {
-            if (NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_THREAD_ID) !=
+            if (NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_THREAD_ID) ==
                 (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueThread)
+                Param = (LPARAM)P(3);
+            else if (a[0] && a[0] != 0xffff && a[0] != MAXULONG &&
+                     NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_PROCESS_ID) !=
+                     (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueProcess)
+            {
+                Msg32ToNative(&Buffer.Msg, P(3));
+                Param = (LPARAM)&Buffer.Msg;
+            }
+            else
             {
                 RtlSetLastWin32Error(ERROR_CALL_NOT_IMPLEMENTED);
                 return FALSE;
             }
-            Param = (LPARAM)P(3);
         }
     }
     else if (IsGuestPointerMessage(a[1], a[2]))
     {
         if (a[3])
         {
-            if (!GuestPointerAllowed(a, a[1] == 0x0288 || a[1] == 0x0283)) return FALSE;
+            if (!GuestPointerAllowed(a, a[1] == 0x0283 || a[1] == 0x022c)) return FALSE;
             Param = (LPARAM)P(3);
         }
     }
@@ -400,6 +559,16 @@ static ULONG_PTR MessageCall(ULONG *a)
     }
     Ret = NtUserMessageCall(H(0), a[1], a[2], Param, ResultInfo, a[5], a[6]);
     if (Copy) RtlFreeHeap(RtlGetProcessHeap(), 0, Copy);
+    if (Record && a[1] == 0x0164 /* CB_GETCOMBOBOXINFO */)
+    {
+        /* the fields of the record, cbSize the guest record's size whether the receiver filled it or not (measured on
+         * Windows for a 32-bit sender); written only when something changed (the record may be in read-only
+         * memory) */
+        COMBOBOXINFO32 Back, *To = P(3);
+        RecordNativeTo32(a[1], &Back, &Buffer.ComboInfo);
+        Back.cbSize = sizeof(COMBOBOXINFO32);
+        if (RtlCompareMemory(&Back, To, sizeof(Back)) != sizeof(Back)) *To = Back;
+    }
     if (a[3]) switch (a[1])
     {
     case WM_WINDOWPOSCHANGING: WindowPosNativeTo32(P(3), &Buffer.Pos); break;

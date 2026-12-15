@@ -96,6 +96,9 @@ static LONG PayloadSize(UINT Msg, WPARAM Wparam, LONG Size)
         return Size == sizeof(HELPINFO) ? sizeof(HELPINFO32) : -2;
     case WM_NEXTMENU:
         return Size == sizeof(MDINEXTMENU) ? sizeof(MDINEXTMENU32) : -2;
+    case WM_GETDLGCODE:
+        /* win32k's copy of the MSG of a sender in another process */
+        return Size == sizeof(MSG) ? sizeof(MSG32) : -2;
     case WM_COPYGLOBALDATA:
         /* wParam bytes of the sender's global block, opaque to the kernel and to this layer */
         return Size;
@@ -109,10 +112,19 @@ static LONG PayloadSize(UINT Msg, WPARAM Wparam, LONG Size)
     case LB_DIR: case LB_FINDSTRING: case LB_GETSELITEMS: case LB_SETTABSTOPS: case LB_ADDFILE: case LB_GETITEMRECT:
     case LB_FINDSTRINGEXACT: case WM_MDIGETACTIVE: case 0x02E0 /* WM_DPICHANGED */:
     case 0x02E4 /* WM_GETDPISCALEDSIZE */: case WM_ASKCBFORMATNAME: case WM_GETTITLEBARINFOEX:
+    /* WM_IME_CONTROL from another process: CANDIDATEFORM, LOGFONTW, COMPOSITIONFORM (nothing goes back) */
+    case 0x0283 /* WM_IME_CONTROL */:
         return Size;
     case WM_COPYDATA:
         /* The record is followed by its cbData bytes */
         return Size >= sizeof(COPYDATASTRUCT) ? Size - sizeof(COPYDATASTRUCT) + sizeof(COPYDATA32) : -2;
+    /* records from another process in win32k's layout (RecordSize32) */
+    case WM_DELETEITEM: case WM_COMPAREITEM: case WM_MENUGETOBJECT:
+    case 0x022a: case 0x022b: case 0x022d: case 0x022e: case 0x022f: case CB_GETCOMBOBOXINFO:
+    {
+        ULONG Native, Guest = RecordSize32(Msg, &Native);
+        return Size == Native ? (LONG)Guest : -2;
+    }
     default: return -2;
     }
 }
@@ -166,6 +178,11 @@ static VOID PackPayload(PVOID To, const PVOID From, UINT Msg, WPARAM Wparam, ULO
         HelpNativeTo32(To, From); break;
     case WM_NEXTMENU:
         NextMenuNativeTo32(To, From); break;
+    case WM_GETDLGCODE:
+        MsgNativeTo32(To, From); break;
+    case WM_DELETEITEM: case WM_COMPAREITEM: case WM_MENUGETOBJECT:
+    case 0x022a: case 0x022b: case 0x022d: case 0x022e: case 0x022f: case CB_GETCOMBOBOXINFO:
+        RecordNativeTo32(Msg, To, From); break;
     case WM_COPYDATA:
     {
         const COPYDATASTRUCT *Native = From;
@@ -234,6 +251,15 @@ static VOID UnpackPayload(PVOID To, const PVOID From, UINT Msg, WPARAM Wparam, U
     case WM_NEXTMENU:
         /* win32k copies the record back: the menu loop reads hmenuNext and hwndNext from it */
         NextMenu32ToNative(To, From); break;
+    case CB_GETCOMBOBOXINFO:
+    {
+        /* what the combo box filled, for the sender in another process; its own cbSize stays */
+        COMBOBOXINFO *Native = To;
+        DWORD Size = Native->cbSize;
+        Record32ToNative(Msg, To, From);
+        Native->cbSize = Size;
+        break;
+    }
     case WM_GETMINMAXINFO: case WM_GETTEXT: case WM_STYLECHANGING: case WM_SIZING: case WM_MOVING:
     /* control messages from another process whose buffer the window procedure fills */
     case EM_GETSEL: case EM_GETRECT: case EM_GETLINE: case SBM_GETRANGE: case SBM_GETSCROLLINFO:

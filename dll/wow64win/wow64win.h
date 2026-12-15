@@ -122,6 +122,27 @@ VOID Help32ToNative(HELPINFO *To, const HELPINFO32 *From);
 VOID HelpNativeTo32(HELPINFO32 *To, const HELPINFO *From);
 VOID NextMenu32ToNative(MDINEXTMENU *To, const MDINEXTMENU32 *From);
 VOID NextMenuNativeTo32(MDINEXTMENU32 *To, const MDINEXTMENU *From);
+
+/* Records of messages that win32k carries to a window of another process in its own layout (the 32-bit layer
+ * converts them for a 32-bit sender and a 32-bit receiver) */
+typedef struct { UINT CtlType, CtlID, itemID; ULONG hwndItem, itemData; } DELETEITEM32;
+typedef struct
+{
+    UINT CtlType, CtlID; ULONG hwndItem; UINT itemID1; ULONG itemData1; UINT itemID2; ULONG itemData2;
+    DWORD dwLocaleId;
+} COMPAREITEM32;
+typedef struct { DWORD dwFlags; UINT uPos; ULONG hmenu, riid, pvObj; } MENUGETOBJECT32;
+typedef struct { ULONG hwndSource, hwndSink; DWORD wFmt; ULONG dwData; POINT ptDrop; DWORD dwControlData; } DROP32;
+typedef struct { DWORD cbSize; RECT rcItem, rcButton; DWORD stateButton; ULONG hwndCombo, hwndItem, hwndList; } COMBOBOXINFO32;
+C_ASSERT(sizeof(DELETEITEM32) == 20);
+C_ASSERT(sizeof(COMPAREITEM32) == 32);
+C_ASSERT(sizeof(MENUGETOBJECT32) == 20);
+C_ASSERT(sizeof(DROP32) == 28);
+C_ASSERT(sizeof(COMBOBOXINFO32) == 52);
+/* The guest record size of such a message, 0 when it is not one; Native: the size of win32k's record */
+ULONG RecordSize32(UINT Message, ULONG *Native);
+VOID Record32ToNative(UINT Message, PVOID To, const VOID *From);
+VOID RecordNativeTo32(UINT Message, PVOID To, const VOID *From);
 ULONG_PTR Wow64WinUserService(ULONG Number, ULONG *a);
 ULONG_PTR Wow64WinExtraService(ULONG Number, ULONG *a);
 ULONG_PTR Wow64WinGdiService(ULONG Number, ULONG *a);

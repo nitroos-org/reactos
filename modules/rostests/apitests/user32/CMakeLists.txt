@@ -152,6 +152,7 @@ list(APPEND SOURCE
     MenuUI.c
     MessageBufferCopy.c
     MessageMarshal.c
+    MessageMarshalRecords.c
     MessageStateAnalyzer.c
     MessageWakeBoost.c
     MsgWaitForMultipleObjectsEx.c

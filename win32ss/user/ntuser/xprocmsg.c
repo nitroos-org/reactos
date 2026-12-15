@@ -468,26 +468,20 @@ static const XPROC_RANGE ThreadTab[] =
 
 /* FUNCTIONS *****************************************************************/
 
+/* See xprocmsg.h: EM_SETWORDBREAKPROC, WM_BEGINDRAG and WM_IME_REQUEST with an lParam, to another process */
+BOOL FASTCALL
+IntXprocAddressRefused(PTHREADINFO ptiTarget, UINT Msg, LPARAM lParam)
+{
+    PTHREADINFO ptiCur = PsGetCurrentThreadWin32Thread();
+
+    if ((Msg != EM_SETWORDBREAKPROC && Msg != WM_BEGINDRAG && Msg != WM_IME_REQUEST) || !lParam)
+        return FALSE;
+    return !ptiTarget || !ptiCur || ptiTarget->ppi != ptiCur->ppi;
+}
+
 /* Returns the error Windows reports when the calling process sends (or posts) Msg to a thread of another
    process, XPROC_SILENT (with the result of the call in *pRet) for a message Windows swallows, or 0 when the
    message goes through. Kind is one of the XPROC_* values of the caller. */
-BOOL FASTCALL
-IntXprocCodeAddressRefused(PTHREADINFO ptiTarget, UINT Msg, LPARAM lParam)
-{
-#if XPROC_REFUSE_CODE_ADDRESS
-    PTHREADINFO ptiCur = PsGetCurrentThreadWin32Thread();
-
-    if (Msg != EM_SETWORDBREAKPROC || !lParam)
-        return FALSE;
-    return !ptiTarget || !ptiCur || ptiTarget->ppi != ptiCur->ppi;
-#else
-    UNREFERENCED_PARAMETER(ptiTarget);
-    UNREFERENCED_PARAMETER(Msg);
-    UNREFERENCED_PARAMETER(lParam);
-    return FALSE;
-#endif
-}
-
 DWORD FASTCALL
 IntXprocMsgRefusal(PTHREADINFO ptiTarget, UINT Msg, WPARAM wParam, LPARAM lParam, UINT Kind, PBOOL pRet)
 {
@@ -495,10 +489,8 @@ IntXprocMsgRefusal(PTHREADINFO ptiTarget, UINT Msg, WPARAM wParam, LPARAM lParam
     ULONG Count, i;
     PTHREADINFO ptiCur = PsGetCurrentThreadWin32Thread();
 
-    if (ptiTarget && IntXprocCodeAddressRefused(ptiTarget, Msg, lParam))
-        return ERROR_ACCESS_DENIED;
     if (Msg >= XPROC_SCAN_LIMIT || !ptiTarget || !ptiCur || ptiTarget->ppi == ptiCur->ppi)
-        return 0;
+        goto Address;
 
     switch (Kind)
     {
@@ -507,7 +499,7 @@ IntXprocMsgRefusal(PTHREADINFO ptiTarget, UINT Msg, WPARAM wParam, LPARAM lParam
         case XPROC_NOTIFY:   Tab = NotifyTab;   Count = RTL_NUMBER_OF(NotifyTab);   break;
         case XPROC_CALLBACK: Tab = CallbackTab; Count = RTL_NUMBER_OF(CallbackTab); break;
         case XPROC_THREAD:   Tab = ThreadTab;   Count = RTL_NUMBER_OF(ThreadTab);   break;
-        default: return 0;
+        default: goto Address;
     }
 
     for (i = 0; i < Count && Tab[i].Lo <= Msg; i++)
@@ -517,10 +509,16 @@ IntXprocMsgRefusal(PTHREADINFO ptiTarget, UINT Msg, WPARAM wParam, LPARAM lParam
         if (Tab[i].Error != XE_SILENT)
             return Tab[i].Error;
         if (wParam || lParam)
-            return 0;
+            break;
         if (pRet)
             *pRet = Tab[i].Ret != 0;
         return XPROC_SILENT;
     }
+
+Address:
+    /* where Windows refuses the message itself, its error stands (WM_IME_REQUEST posted: ERROR_MESSAGE_SYNC_ONLY);
+       where it would hand the address on, ours refuses it */
+    if (ptiTarget && IntXprocAddressRefused(ptiTarget, Msg, lParam))
+        return ERROR_ACCESS_DENIED;
     return 0;
 }
