@@ -165,6 +165,7 @@ list(APPEND SOURCE
     RegSecurityQuerySet.c
     RegSharedKeyName.c
     RestrictedWorkerToken.c
+    KnownDllsRestricted.c
     RegGetValue.c
     RtlEncryptMemory.c
     RtlGenRandom.c
@@ -254,3 +255,9 @@ set_module_type(restrictedworker_child win32cui ENTRYPOINT mainCRTStartup)
 add_importlibs(restrictedworker_child advapi32 msvcrt kernel32)
 add_dependencies(advapi32_apitest restrictedworker_child)
 add_rostests_file(TARGET restrictedworker_child)
+
+add_executable(knowndlls_child knowndlls_child.c)
+set_module_type(knowndlls_child win32cui ENTRYPOINT ChildEntry 0)
+add_importlibs(knowndlls_child kernel32)
+add_dependencies(advapi32_apitest knowndlls_child)
+add_rostests_file(TARGET knowndlls_child)

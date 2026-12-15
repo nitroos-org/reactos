@@ -1509,9 +1509,8 @@ SmpProcessModuleImports(IN PVOID Unused,
     UNICODE_STRING ImportUnicodeString;
     NTSTATUS Status;
 
-    /* Skip NTDLL since it's already always mapped */
-    if (!_stricmp(ImportName, "ntdll.dll")) return;
-
+    /* NTDLL is imported by the known DLLs and becomes known too, as on Windows (the loader does not map it again:
+     * every process has it) */
     /* Initialize our strings */
     RtlInitAnsiString(&ImportString, ImportName);
     RtlInitEmptyUnicodeString(&ImportUnicodeString, Buffer, sizeof(Buffer));
