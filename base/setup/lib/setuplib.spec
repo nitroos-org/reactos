@@ -65,6 +65,7 @@
 ;; setuplib
 @ stdcall CheckUnattendedSetup(ptr)
 @ stdcall DisableUnattendedSetup()
+@ stdcall GetAutounattendError()
 @ stdcall SetupLogLine(str)
 @ varargs SetupLogFormat(str)
 @ stdcall FinishSetup(ptr)

@@ -648,7 +648,7 @@ ConfirmDetachedAnswerFile(PINPUT_RECORD Ir)
 
     CONSOLE_ClearScreen();
     CONSOLE_SetTextXY(6, 6, BRAND_PRODUCT_NAME " Setup");
-    RtlStringCbPrintfA(Line, sizeof(Line), "An answer file (unattend.inf) was found on drive %c:.",
+    RtlStringCbPrintfA(Line, sizeof(Line), "An answer file (unattend.inf or autounattend.xml) was found on drive %c:.",
                        (CHAR)USetupData.UnattendDetachedDrive);
     CONSOLE_SetTextXY(6, 9, Line);
     CONSOLE_SetTextXY(6, 10, "Setup will install without asking and will erase a disk.");
@@ -698,6 +698,15 @@ SetupStartPage(PINPUT_RECORD Ir)
         DPRINT1("WaitNoPendingInstallEvents() failed to wait!\n");
 
     IsUnattendedSetup = CheckUnattendedSetup(&USetupData);
+    if (GetAutounattendError())
+    {
+        /* An autounattend.xml that is not well formed (or exceeds a bound): none of it is applied and nobody
+         * answers the questions it was meant to answer, so stop here with the reason. */
+        IsUnattendedSetup = TRUE;
+        UnattendedFatal("autounattend.xml cannot be used", GetAutounattendError(),
+                        "Fix or remove the file (or add a valid unattend.inf).");
+        return QUIT_PAGE;
+    }
     if (IsUnattendedSetup && USetupData.UnattendDetachedDrive)
     {
         /* The answer file is on a disk, CD or stick that was only attached: give the person at the
@@ -4952,7 +4961,7 @@ QuitPage(PINPUT_RECORD Ir)
             if (UnattendedFailureText[i])
                 CONSOLE_SetTextXY(6, 9 + i, UnattendedFailureText[i]);
         }
-        CONSOLE_SetTextXY(6, 16, "Nothing was installed. Fix unattend.inf and start again.");
+        CONSOLE_SetTextXY(6, 16, "Nothing was installed. Fix the answer file and start again.");
         CONSOLE_SetStatusText("   ENTER = Restart computer");
         while (TRUE)
         {
