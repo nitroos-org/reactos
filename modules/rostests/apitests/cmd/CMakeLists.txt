@@ -13,6 +13,7 @@ list(APPEND SOURCE
     mkdir.c
     dirdenied.c
     dirstreams.c
+    dirreparse.c
     direxit.c
     prompt.c
     ren.c
