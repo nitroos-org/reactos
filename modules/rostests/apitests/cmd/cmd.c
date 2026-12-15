@@ -55,6 +55,8 @@ static const TEST_ENTRY s_cd_entries[] =
     { __LINE__, 1234,   "cmd /c cd \"C:\\Program Files\" && exit 1234" },
     { __LINE__, 1234,   "cmd /c cd \"\" && exit 1234", TRUE, FALSE },
     { __LINE__, 1234,   "cmd /c cd \\ && exit 1234" },
+    { __LINE__, 1,      "cmd /c cd /?", TRUE, FALSE },
+    { __LINE__, 1,      "cmd /c chdir /?", TRUE, FALSE },
 };
 
 static const TEST_ENTRY s_pushd_entries[] =
@@ -108,6 +110,7 @@ static const TEST_ENTRY s_pushd_entries[] =
     { __LINE__, 1,      "cmd /c popd \"\"" },
     { __LINE__, 1,      "cmd /c popd" },
     { __LINE__, 1,      "cmd /c pushd ABC", FALSE, TRUE },
+    { __LINE__, 1,      "cmd /c popd /?", TRUE, FALSE },
     { __LINE__, 1,      "cmd /c pushd /?", TRUE, FALSE },
     { __LINE__, 1,      "cmd /c pushd /? /x", TRUE, FALSE },
     { __LINE__, 1,      "cmd /c pushd C:/Program Files && popd && exit 1234", FALSE, TRUE },

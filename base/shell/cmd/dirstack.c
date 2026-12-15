@@ -155,7 +155,9 @@ INT CommandPopd (LPTSTR rest)
     if (!_tcsncmp(rest, _T("/?"), 2))
     {
         ConOutResPuts(STRING_DIRSTACK_HELP2);
-        return 0;
+        /* Windows ends POPD /? with exit code 1 (the help goes to standard output) */
+        nErrorLevel = 1;
+        return 1;
     }
 
     if (nStackDepth == 0)
