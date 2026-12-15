@@ -74,15 +74,14 @@ TranslateRects(RECT_ENUM *RectEnum, POINTL* Translate)
 
 /*
  * Move the dash state on by "count" steps along the line, exactly as the stepping loops below do it: when a
- * segment is used up the next one is taken (backwards the index goes down, from the first to the last),
- * a segment of length 0 is never left again. Whole turns of the pattern are skipped, so the time does not depend
- * on count.
+ * segment is used up the next one is taken (the pattern runs from the first point of the line, whichever way
+ * the line goes, as on Windows), a segment of length 0 is never left again. Whole turns of the pattern are
+ * skipped, so the time does not depend on count.
  */
 static VOID
 AdvanceStyle(
     PULONG pulStyles,
     ULONG cStyles,
-    BOOLEAN bBackwards,
     PULONG piStyle,
     ULONGLONG *pRemain,
     ULONGLONG count)
@@ -103,10 +102,7 @@ AdvanceStyle(
             break;
         }
         count -= remain;
-        if (bBackwards)
-            iStyle = (iStyle + cStyles - 1) % cStyles;
-        else
-            iStyle = (iStyle + 1) % cStyles;
+        iStyle = (iStyle + 1) % cStyles;
         remain = pulStyles[iStyle];
 
         if (!bTurnsSkipped && iStyle < MAX_STEP_STYLES)
@@ -187,20 +183,14 @@ HandleStyles(
             offStyle = 0;
         }
 
-        /* the number of steps until the style changes */
-        if (diStyle > 0)
-        {
-            remain = pulStyles[iStyle] - (ULONG)offStyle;
-        }
-        else
-        {
-            remain = (ULONG)offStyle + 1;
-        }
+        /* the number of steps until the style changes (the pattern starts at the first point of the line and runs
+           forward through its segments, also for a line that goes left or up: measured on Windows 10) */
+        remain = pulStyles[iStyle] - (ULONG)offStyle;
 
         /* A line clipped to its visible part starts iFirst steps into the pattern */
         if (iFirst != 0)
         {
-            AdvanceStyle(pulStyles, cStyles, diStyle < 0, &iStyle, &remain, (ULONGLONG)iFirst);
+            AdvanceStyle(pulStyles, cStyles, &iStyle, &remain, (ULONGLONG)iFirst);
         }
 
         /* The loops compare the coordinate with this value, modulo 2^32 */
@@ -367,7 +357,7 @@ SWtoNE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
                 y--;
                 if (y == lStyleMax && cStyles != 0)
                 {
-                    iStyle = (iStyle + cStyles - 1) % cStyles;
+                    iStyle = (iStyle + 1) % cStyles;
                     lStyleMax = y - pulStyles[iStyle];
                 }
                 error = error + deltax;
@@ -467,7 +457,7 @@ NEtoSW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
                 x--;
                 if (x == lStyleMax && cStyles != 0)
                 {
-                    iStyle = (iStyle + cStyles - 1) % cStyles;
+                    iStyle = (iStyle + 1) % cStyles;
                     lStyleMax = x - pulStyles[iStyle];
                 }
                 error = error + deltay;
@@ -537,7 +527,7 @@ SEtoNW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
                 y--;
                 if (y == lStyleMax && cStyles != 0)
                 {
-                    iStyle = (iStyle + cStyles - 1) % cStyles;
+                    iStyle = (iStyle + 1) % cStyles;
                     lStyleMax = y - pulStyles[iStyle];
                 }
                 error = error + deltax;
@@ -552,7 +542,7 @@ SEtoNW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
                 x--;
                 if (x == lStyleMax && cStyles != 0)
                 {
-                    iStyle = (iStyle + cStyles - 1) % cStyles;
+                    iStyle = (iStyle + 1) % cStyles;
                     lStyleMax = x - pulStyles[iStyle];
                 }
                 error = error + deltay;
