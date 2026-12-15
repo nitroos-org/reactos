@@ -310,6 +310,12 @@ HRESULT STDMETHODCALLTYPE CAddressEditBox::ParseNow(long paramC)
     if (SUCCEEDED(hr))
     {
         m_pidlLastParsed.Attach(ILCombine(pidlCurrent, pidlRelative));
+        if (m_pidlLastParsed && IsInternetUrlItem(m_pidlLastParsed))
+        {
+            /* On the Desktop the relative parse is the absolute one: a URL is run as a command, not browsed to */
+            m_pidlLastParsed.Free();
+            return E_INVALIDARG;
+        }
         return S_OK;
     }
 

@@ -15,6 +15,34 @@ WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
 #define URLITEM_HEADER_SIZE 4
 
+static BOOL IsSchemeChar(WCHAR ch)
+{
+    return (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9') ||
+           ch == L'+' || ch == L'.' || ch == L'-';
+}
+
+// Schemes that this folder does not take: the file system, the shell and FTP have folders of their own
+static BOOL IsOtherFolderScheme(LPCWSTR psz, UINT cchScheme)
+{
+    static const WCHAR *s_Other[] = { L"file", L"shell", L"ftp", L"ms-shell-rooted", L"ms-shell-idlist" };
+    for (UINT i = 0; i < _countof(s_Other); ++i)
+    {
+        if (lstrlenW(s_Other[i]) == (int)cchScheme && !_wcsnicmp(psz, s_Other[i], cchScheme))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* What the parser guarantees about the text of an item: a scheme of two or more scheme characters, then a colon, and
+ * not a scheme that has a folder of its own. An item that is read from a shortcut or a stream is checked again. */
+static BOOL IsUrlText(const WCHAR *psz, UINT cch)
+{
+    UINT cchScheme = 0;
+    while (cchScheme < cch && IsSchemeChar(psz[cchScheme]))
+        ++cchScheme;
+    return cchScheme >= 2 && cchScheme < cch && psz[cchScheme] == L':' && !IsOtherFolderScheme(psz, cchScheme);
+}
+
 /* The URL of a child item: bounded by the cb of the item, which must hold the NUL. */
 static BOOL GetUrlOfItem(LPCITEMIDLIST pidl, const WCHAR **ppsz, UINT *pcch)
 {
@@ -28,6 +56,8 @@ static BOOL GetUrlOfItem(LPCITEMIDLIST pidl, const WCHAR **ppsz, UINT *pcch)
     while (cch < cchMax && psz[cch])
         ++cch;
     if (cch == cchMax || cch > INTERNETURL_MAX_CCH) // no terminator inside the item, or too long
+        return FALSE;
+    if (!IsUrlText(psz, cch)) // the text of an item is a URL, whatever wrote the item
         return FALSE;
 
     *ppsz = psz;
@@ -60,24 +90,6 @@ BOOL SHELL32_GetInternetUrlFromPidl(LPCITEMIDLIST pidl, LPWSTR pszUrl, UINT cchU
     if (!pidlEnd || pidlEnd->mkid.cb) // exactly one item below the folder
         return FALSE;
     return SHELL32_GetInternetUrlFromChild(pidlItem, pszUrl, cchUrl);
-}
-
-static BOOL IsSchemeChar(WCHAR ch)
-{
-    return (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9') ||
-           ch == L'+' || ch == L'.' || ch == L'-';
-}
-
-// Schemes that this folder does not take: the file system, the shell and FTP have folders of their own
-static BOOL IsOtherFolderScheme(LPCWSTR psz, UINT cchScheme)
-{
-    static const WCHAR *s_Other[] = { L"file", L"shell", L"ftp", L"ms-shell-rooted", L"ms-shell-idlist" };
-    for (UINT i = 0; i < _countof(s_Other); ++i)
-    {
-        if (lstrlenW(s_Other[i]) == (int)cchScheme && !_wcsnicmp(psz, s_Other[i], cchScheme))
-            return TRUE;
-    }
-    return FALSE;
 }
 
 static BOOL IsScheme(LPCWSTR psz, UINT cchScheme, LPCWSTR pszName)

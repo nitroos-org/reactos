@@ -12,6 +12,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shellapi.h>
+#include <shlguid.h>
 #include <stdlib.h>
 
 #define SCHEME L"rostesturl31"
@@ -306,6 +307,236 @@ static void TestDamagedItem(void)
 }
 #endif
 
+
+static void RegisterHandler(void)
+{
+    SetStr(CLS, NULL, L"URL:RosTestUrl31");
+    SetStr(CLS, L"URL Protocol", L"");
+    WCHAR szCmd[MAX_PATH + 32], szLine[MAX_PATH * 2];
+    GetSystemDirectoryW(szCmd, _countof(szCmd));
+    lstrcatW(szCmd, L"\\cmd.exe");
+    wsprintfW(szLine, L"\"%ls\" /c exit 7", szCmd);
+    SetStr(CLS L"\\shell\\open\\command", NULL, szLine);
+}
+
+// Runs the item list and returns the exit code of the process that was started, -1 if none was
+static int RunItem(LPITEMIDLIST pidl, ULONG mask, LPCWSTR pszParams)
+{
+    SHELLEXECUTEINFOW sei = { sizeof(sei) };
+    sei.fMask = mask | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    sei.lpIDList = pidl;
+    sei.lpParameters = pszParams;
+    sei.nShow = SW_HIDE;
+    ShellExecuteExW(&sei);
+    if (!sei.hProcess)
+        return -1;
+    DWORD dwExit = 0;
+    WaitForSingleObject(sei.hProcess, 20000);
+    GetExitCodeProcess(sei.hProcess, &dwExit);
+    CloseHandle(sei.hProcess);
+    return (int)dwExit;
+}
+
+// The handler of the scheme is what starts, whatever the text looks like (measured on Windows 10)
+static void TestExecuteForms(void)
+{
+    RegisterHandler();
+    static const LPCWSTR s_Urls[] = {
+        SCHEME L"://host/x.exe",
+        SCHEME L"://host/x.bat",
+        SCHEME L"://host/x.cmd",
+        SCHEME L":C:\\Windows\\System32\\cmd.exe",
+        SCHEME L"://host/%COMSPEC%",
+    };
+    static const ULONG s_Masks[] = { SEE_MASK_INVOKEIDLIST, SEE_MASK_IDLIST, SEE_MASK_INVOKEIDLIST | SEE_MASK_DOENVSUBST };
+    for (UINT i = 0; i < _countof(s_Urls); ++i)
+    {
+        PIDLIST_ABSOLUTE pidl = NULL;
+        HRESULT hr = SHParseDisplayName(s_Urls[i], NULL, &pidl, 0, NULL);
+        ok(hr == S_OK, "<%ls>: parse 0x%lx\n", s_Urls[i], hr);
+        if (hr != S_OK)
+            continue;
+        for (UINT j = 0; j < _countof(s_Masks); ++j)
+        {
+            int exitCode = RunItem(pidl, s_Masks[j], NULL);
+            ok(exitCode == 7, "<%ls> mask 0x%lx: exit %d, expected the handler (7)\n", s_Urls[i], s_Masks[j], exitCode);
+        }
+        ILFree(pidl);
+    }
+
+    // a blank far beyond MAX_PATH, with and without parameters: the whole URL goes to the handler, the process stays up
+    WCHAR *pszLong = (WCHAR *)malloc(1200 * sizeof(WCHAR));
+    if (pszLong)
+    {
+        lstrcpyW(pszLong, SCHEME L"://host/");
+        for (UINT i = 0; i < 400; ++i)
+            lstrcatW(pszLong, L"a");
+        lstrcatW(pszLong, L" tail");
+        PIDLIST_ABSOLUTE pidl = NULL;
+        HRESULT hr = SHParseDisplayName(pszLong, NULL, &pidl, 0, NULL);
+        ok(hr == S_OK, "long: parse 0x%lx\n", hr);
+        if (hr == S_OK)
+        {
+            for (UINT j = 0; j < 2; ++j)
+            {
+                int exitCode = RunItem(pidl, j ? SEE_MASK_IDLIST : SEE_MASK_INVOKEIDLIST, NULL);
+                ok(exitCode == 7, "long url, mask %u: exit %d\n", j, exitCode);
+            }
+            ILFree(pidl);
+        }
+        free(pszLong);
+    }
+    SHDeleteKeyW(HKEY_CURRENT_USER, CLS);
+}
+
+// What a program that has no parse of its own sees: these are not URLs and stay what they were
+static BOOL IsUrlItemList(PCIDLIST_ABSOLUTE pidl)
+{
+    // the folder of an item of a URL is the Internet folder
+    IShellFolder *psf = NULL;
+    PCUITEMID_CHILD child = NULL;
+    if (FAILED(SHBindToParent(pidl, IID_IShellFolder, (void **)&psf, &child)))
+        return FALSE;
+    IPersist *pPersist = NULL;
+    CLSID clsid = GUID_NULL;
+    BOOL bRet = FALSE;
+    if (SUCCEEDED(psf->QueryInterface(IID_IPersist, (void **)&pPersist)))
+    {
+        bRet = SUCCEEDED(pPersist->GetClassID(&clsid)) && IsEqualCLSID(clsid, CLSID_Internet);
+        pPersist->Release();
+    }
+    psf->Release();
+    return bRet;
+}
+
+static void CheckNotUrl(int line, LPCWSTR pszIn, int expect) // expect: 1 parses, 0 fails
+{
+    PIDLIST_ABSOLUTE pidl = NULL;
+    HRESULT hr = SHParseDisplayName(pszIn, NULL, &pidl, 0, NULL);
+    if (expect)
+        ok(SUCCEEDED(hr) && pidl, "line %d: <%ls>: parse 0x%lx\n", line, pszIn, hr);
+    else
+        ok(FAILED(hr), "line %d: <%ls>: parse 0x%lx, expected a failure\n", line, pszIn, hr);
+    if (SUCCEEDED(hr) && pidl)
+    {
+        ok(!IsUrlItemList(pidl), "line %d: <%ls>: parsed as a URL\n", line, pszIn);
+        ILFree(pidl);
+    }
+}
+
+static void TestNotUrls(void)
+{
+    WCHAR szWin[MAX_PATH], szUnc[MAX_PATH + 8];
+    GetWindowsDirectoryW(szWin, _countof(szWin));
+    CheckNotUrl(__LINE__, szWin, 1);
+    CheckNotUrl(__LINE__, L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", 1);
+    CheckNotUrl(__LINE__, L"shell:Windows", 1);
+    wsprintfW(szUnc, L"\\\\%ls\\share", L"rostest31-no-such-host");
+#ifdef __REACTOS__
+    CheckNotUrl(__LINE__, szUnc, 1); // as before: not a URL (Windows fails for an absent host)
+#endif
+    CheckNotUrl(__LINE__, L"C:foo", 0);
+    CheckNotUrl(__LINE__, L"a:b", 0);
+    CheckNotUrl(__LINE__, L"x:", 0);
+    CheckNotUrl(__LINE__, L"Q:\\rostest31\\none", 0);
+    CheckNotUrl(__LINE__, L"rostest31-relative-name-that-does-not-exist.txt", 0);
+    // these have two or more scheme characters before the colon and become URL items, as on Windows 10
+    static const LPCWSTR s_Urls[] = { L"name.txt:stream", L"COM1:", L"nul:", L"x.y:z", L"ab:c" };
+    for (UINT i = 0; i < _countof(s_Urls); ++i)
+    {
+        PIDLIST_ABSOLUTE pidl = NULL;
+        HRESULT hr = SHParseDisplayName(s_Urls[i], NULL, &pidl, 0, NULL);
+        ok(hr == S_OK && pidl && IsUrlItemList(pidl), "<%ls>: parse 0x%lx\n", s_Urls[i], hr);
+        if (pidl)
+            ILFree(pidl);
+    }
+}
+
+#ifdef __REACTOS__
+// An item that holds text which is not a URL (a path, a file: name, no scheme) is refused: nothing starts, nothing is read
+static void TestCraftedItems(void)
+{
+    RegisterHandler();
+    PIDLIST_ABSOLUTE pidl = NULL;
+    if (FAILED(SHParseDisplayName(SCHEME L"://host/x", NULL, &pidl, 0, NULL)))
+        return;
+    LPITEMIDLIST pidlItem = ILGetNext(pidl);
+    UINT ibItem = (UINT)((BYTE *)pidlItem - (BYTE *)pidl);
+
+    WCHAR szCmd[MAX_PATH + 32];
+    GetSystemDirectoryW(szCmd, _countof(szCmd));
+    lstrcatW(szCmd, L"\\cmd.exe");
+    WCHAR szFile[MAX_PATH + 32];
+    wsprintfW(szFile, L"file:///%ls", szCmd);
+    static const WCHAR s_NoScheme[] = L"cmd.exe";
+    static const WCHAR s_OneLetter[] = L"c:\\windows\\system32\\cmd.exe";
+    LPCWSTR texts[] = { szCmd, szFile, s_NoScheme, s_OneLetter, L"file:x", L"shell:Windows", L"ftp://host/x", L":x" };
+
+    for (UINT n = 0; n < _countof(texts); ++n)
+    {
+        UINT cchText = lstrlenW(texts[n]) + 1;
+        UINT cbItem = 4 + cchText * sizeof(WCHAR);
+        BYTE *pb = (BYTE *)malloc(ibItem + cbItem + 2);
+        if (!pb)
+            break;
+        memcpy(pb, pidl, ibItem);
+        BYTE *pbItem = pb + ibItem;
+        *(USHORT *)pbItem = (USHORT)cbItem;
+        pbItem[2] = ((BYTE *)pidlItem)[2]; // the type byte of the item
+        pbItem[3] = 0;
+        memcpy(pbItem + 4, texts[n], cchText * sizeof(WCHAR));
+        *(USHORT *)(pb + ibItem + cbItem) = 0;
+
+        LPWSTR psz = NULL;
+        HRESULT hr = SHGetNameFromIDList((PCIDLIST_ABSOLUTE)pb, SIGDN_NORMALDISPLAY, &psz);
+        ok(FAILED(hr), "<%ls>: name hr 0x%lx\n", texts[n], hr);
+        if (SUCCEEDED(hr))
+            CoTaskMemFree(psz);
+        static const ULONG s_Masks[] = { SEE_MASK_INVOKEIDLIST, SEE_MASK_IDLIST, SEE_MASK_INVOKEIDLIST | SEE_MASK_DOENVSUBST };
+        for (UINT j = 0; j < _countof(s_Masks); ++j)
+        {
+            // the item would be the program cmd.exe /c exit 9 if the text were run as a path
+            int exitCode = RunItem((LPITEMIDLIST)pb, s_Masks[j], L"/c exit 9");
+            ok(exitCode == -1, "<%ls> mask 0x%lx: a process was started, exit %d\n", texts[n], s_Masks[j], exitCode);
+        }
+        free(pb);
+    }
+    ILFree(pidl);
+    SHDeleteKeyW(HKEY_CURRENT_USER, CLS);
+}
+
+// A list loaded from a stream must end inside the bytes that were read
+static void TryLoad(const char *pszName, const BYTE *pbList, UINT cbList, UINT cbDeclared, BOOL bGood)
+{
+    BYTE buf[40];
+    *(USHORT *)buf = (USHORT)cbDeclared; // the stream starts with the length of the list
+    memcpy(buf + 2, pbList, cbList);
+    IStream *pStream = SHCreateMemStream(buf, 2 + cbList);
+    if (!pStream)
+        return;
+    LPITEMIDLIST pidl = NULL;
+    HRESULT hr = ILLoadFromStream(pStream, &pidl);
+    if (bGood)
+        ok(hr == S_OK && pidl != NULL, "%s: hr 0x%lx pidl %p\n", pszName, hr, pidl);
+    else
+        ok(FAILED(hr) && pidl == NULL, "%s: hr 0x%lx pidl %p\n", pszName, hr, pidl);
+    if (pidl)
+        ILFree(pidl);
+    pStream->Release();
+}
+
+static void TestLoadStream(void)
+{
+    static const BYTE s_Good[] = { 4, 0, 'a', 'b', 0, 0 };
+    static const BYTE s_ItemTooLong[] = { 0xD0, 0x07, 'a', 'b', 'c', 'd', 0, 0 }; // the item says 2000 bytes
+    static const BYTE s_NoEnd[] = { 6, 0, 'a', 'b', 'c', 'd' };                    // no terminator
+    TryLoad("good", s_Good, sizeof(s_Good), sizeof(s_Good), TRUE);
+    TryLoad("item longer than the list", s_ItemTooLong, sizeof(s_ItemTooLong), sizeof(s_ItemTooLong), FALSE);
+    TryLoad("no terminator", s_NoEnd, sizeof(s_NoEnd), sizeof(s_NoEnd), FALSE);
+    TryLoad("stream shorter than its length", s_Good, sizeof(s_Good), 12, FALSE);
+}
+#endif
+
 START_TEST(SHParseDisplayNameUrl)
 {
     CoInitialize(NULL);
@@ -314,6 +545,12 @@ START_TEST(SHParseDisplayNameUrl)
     TestExecute();
 #ifdef __REACTOS__
     TestDamagedItem();
+#endif
+    TestExecuteForms();
+    TestNotUrls();
+#ifdef __REACTOS__
+    TestCraftedItems();
+    TestLoadStream();
 #endif
     CoUninitialize();
 }
