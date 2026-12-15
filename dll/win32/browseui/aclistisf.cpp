@@ -20,6 +20,7 @@
  */
 
 #include "precomp.h"
+#include "urlitem.h"
 
 CACListISF::CACListISF()
     : m_dwOptions(ACLO_CURRENTDIR | ACLO_MYCOMPUTER)
@@ -321,17 +322,6 @@ STDMETHODIMP CACListISF::Clone(IEnumString **ppOut)
     return E_NOTIMPL;
 }
 
-static BOOL IsInternetUrlItem(PCIDLIST_ABSOLUTE pidl)
-{
-    CComPtr<IShellFolder> psf;
-    if (FAILED(SHBindToParent(pidl, IID_PPV_ARG(IShellFolder, &psf), NULL)))
-        return FALSE;
-    CComPtr<IPersist> pPersist;
-    CLSID clsid;
-    return SUCCEEDED(psf->QueryInterface(IID_PPV_ARG(IPersist, &pPersist))) &&
-           SUCCEEDED(pPersist->GetClassID(&clsid)) && IsEqualCLSID(clsid, CLSID_Internet);
-}
-
 // *** IACList methods ***
 STDMETHODIMP CACListISF::Expand(LPCOLESTR pszExpand)
 {
@@ -463,7 +453,7 @@ STDMETHODIMP CACListISF::GetDirectory(LPWSTR pwzPath, DWORD cchSize)
 STDMETHODIMP CACListISF::SetDirectory(LPCWSTR pwzPath)
 {
     TRACE("(%p, %ls, %ld)\n", this, pwzPath);
-    LPITEMIDLIST pidl = ILCreateFromPathW(pwzPath);
+    LPITEMIDLIST pidl = ILCreateFromPathNoUrlW(pwzPath);
     if (!pidl)
     {
         ERR("Out of memory\n");

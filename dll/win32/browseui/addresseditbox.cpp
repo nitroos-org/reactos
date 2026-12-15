@@ -7,6 +7,7 @@
  */
 
 #include "precomp.h"
+#include "urlitem.h"
 
 /*
 TODO:
@@ -199,17 +200,6 @@ BOOL CAddressEditBox::ExecuteCommandLine()
 
     RefreshAddress();
     return TRUE;
-}
-
-static BOOL IsInternetUrlItem(PCIDLIST_ABSOLUTE pidl)
-{
-    CComPtr<IShellFolder> psf;
-    if (FAILED(SHBindToParent(pidl, IID_PPV_ARG(IShellFolder, &psf), NULL)))
-        return FALSE;
-    CComPtr<IPersist> pPersist;
-    CLSID clsid;
-    return SUCCEEDED(psf->QueryInterface(IID_PPV_ARG(IPersist, &pPersist))) &&
-           SUCCEEDED(pPersist->GetClassID(&clsid)) && IsEqualCLSID(clsid, CLSID_Internet);
 }
 
 HRESULT STDMETHODCALLTYPE CAddressEditBox::ParseNow(long paramC)
