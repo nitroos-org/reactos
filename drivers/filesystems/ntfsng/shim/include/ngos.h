@@ -49,6 +49,8 @@ int ngos_dev_flush(void *dev);
 
 /* The volume on storage device dev stopped accepting writes after a failed device write: write an event log entry (err: a negative errno). */
 void ngos_volume_failed(void *dev, int err);
+/* The volume on dev is mounted for writing without the journal ($LogFile of @lf_size bytes not usable): an event log entry. */
+void ngos_volume_no_journal(void *dev, unsigned long long lf_size);
 /*
  * Force Unit Access (nobufw2).  ngos_dev_fua: the device's write cache is volatile and the stack reports that it honours
  * FUA (a write that asks for it is on the medium when it completes), so ngos_dev_write_fua / ngos_dev_write_v_fua are durable

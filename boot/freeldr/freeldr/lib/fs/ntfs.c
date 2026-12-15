@@ -1571,13 +1571,21 @@ static BOOLEAN NtfsJournalLoad(PNTFS_VOLUME_INFO Volume)
         if ((LONGLONG)Delta > ((LONGLONG)1 << 41) || (LONGLONG)Delta < -((LONGLONG)1 << 41))
             goto out;   /* out of range anyway; no overflow in the sum */
         Lcn += (LONGLONG)Delta;
-        if (!Count || Count > ((ULONGLONG)1 << 40) || Lcn < 0 || Lcn > ((LONGLONG)1 << 40) ||
-            ((Vcn * Volume->ClusterSize) % NTFSNG_PAGE) || ((Count * Volume->ClusterSize) % NTFSNG_PAGE))
+        if (!Count || Count > ((ULONGLONG)1 << 40) || Lcn < 0 || Lcn > ((LONGLONG)1 << 40))
             goto out;
-        Ext[NumExt].Page = Vcn * Volume->ClusterSize / NTFSNG_PAGE;
-        Ext[NumExt].Count = Count * Volume->ClusterSize / NTFSNG_PAGE;
-        Ext[NumExt].Dev = Lcn * Volume->ClusterSize;
-        NumExt++;
+        /* Whole pages only, as the driver takes them (ngj_probe): a run that starts inside a page ends the journal's part,
+         * one that ends inside a page gives its whole pages and ends it. */
+        if ((Vcn * Volume->ClusterSize) % NTFSNG_PAGE)
+            break;
+        if (Count * Volume->ClusterSize >= NTFSNG_PAGE)
+        {
+            Ext[NumExt].Page = Vcn * Volume->ClusterSize / NTFSNG_PAGE;
+            Ext[NumExt].Count = Count * Volume->ClusterSize / NTFSNG_PAGE;
+            Ext[NumExt].Dev = Lcn * Volume->ClusterSize;
+            NumExt++;
+        }
+        if ((Count * Volume->ClusterSize) % NTFSNG_PAGE)
+            break;
         Vcn += Count;
         p += 1 + lb + ob;
     }
