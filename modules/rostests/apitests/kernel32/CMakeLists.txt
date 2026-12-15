@@ -159,6 +159,7 @@ list(APPEND SOURCE
     EnumUILanguages.c
     ExceptionDispatchContext.c
     ExceptionModuleList.c
+    ExitPendingIo.c
     ExitThread.c
     ThreadReturnClobber.c
     FindActCtxSectionStringW.c

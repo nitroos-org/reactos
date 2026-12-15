@@ -574,6 +574,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
     PKAPC Apc;
     PTOKEN PrimaryToken;
     KIRQL OldIrql;
+    LONGLONG IoBudget = IOP_THREAD_IO_BUDGET;
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
     BOOLEAN FreeNativeStack = TRUE;
 #endif
@@ -911,7 +912,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
 
     /* Cancel I/O for the thread, or leave its port-only requests pending (IopDetachThreadIrp) */
     PspSetCrossThreadFlag(Thread, CT_TERMINATED_BIT);
-    IoCancelThreadIo(Thread);
+    IopCancelThreadIo(Thread, &IoBudget);
 
     /* The last thread also ends the requests that outlived the others, before the address space goes */
     if (Last) IopRundownDetachedIrps(CurrentProcess);
@@ -1089,6 +1090,17 @@ PspExitThread(IN NTSTATUS ExitStatus)
             CurrentProcess->SectionObject = NULL;
         }
     }
+
+    /*
+     * Requests this thread issued since IoCancelThreadIo above (a driver that
+     * builds an IRP while the handles are closed, and does not wait for it)
+     * are still on its list. Once APC queueing is off below, their completion
+     * could not reach the thread, and they would stay linked to it after it is
+     * gone: cancel and wait for them again while the thread still takes APCs,
+     * within what is left of the budget of the first drain. Only this thread
+     * adds to its list, so it stays empty from here on.
+     */
+    if (!IsListEmpty(&Thread->IrpList)) IopCancelThreadIo(Thread, &IoBudget);
 
     /* Disable APCs */
     KeEnterCriticalRegion();

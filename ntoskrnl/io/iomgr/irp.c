@@ -1673,8 +1673,25 @@ VOID
 NTAPI
 IoCancelThreadIo(IN PETHREAD Thread)
 {
+    LONGLONG Budget = IOP_THREAD_IO_BUDGET;
+
+    IopCancelThreadIo(Thread, &Budget);
+}
+
+/*
+ * IoCancelThreadIo with the time it may wait given by the caller (100 ns units) and what is left of it returned
+ * there: an exiting thread drains its list twice (PspExitThread) within one budget, so a driver that never completes
+ * a request holds the thread no longer than one drain did. Once the budget is spent the requests left are
+ * disassociated from the thread one by one (IopDisassociateThreadIrp), 10 ms apart, and *Budget is 0.
+ */
+VOID
+NTAPI
+IopCancelThreadIo(IN PETHREAD Thread,
+                  IN OUT PLONGLONG BudgetLeft)
+{
     KIRQL OldIrql;
-    LONGLONG Budget = 300 * 10000000LL;
+    LONGLONG Budget = *BudgetLeft;
+    BOOLEAN Spent = (Budget <= 0);
     LARGE_INTEGER Interval;
     PLIST_ENTRY ListHead, NextEntry;
     PIRP Irp;
@@ -1738,6 +1755,7 @@ IoCancelThreadIo(IN PETHREAD Thread)
             DPRINT1("Broken driver did not complete!\n");
             IopDisassociateThreadIrp();
             Budget = 100000;
+            Spent = TRUE;
         }
         if (Interval.QuadPart > -1000000)
             Interval.QuadPart *= 2;
@@ -1748,6 +1766,8 @@ IoCancelThreadIo(IN PETHREAD Thread)
 
     /* We're done, lower the IRQL */
     KeLowerIrql(OldIrql);
+
+    *BudgetLeft = Spent ? 0 : Budget;
 }
 
 /*
@@ -1839,6 +1859,38 @@ IopClearStackLocation(IN PIO_STACK_LOCATION IoStackLocation)
     IoStackLocation->Parameters.Others.Argument2 = 0;
     IoStackLocation->Parameters.Others.Argument3 = 0;
     IoStackLocation->FileObject = NULL;
+}
+
+/*
+ * The completion APC of Irp could not be queued to Thread (KeInsertQueueApc failed: the thread is in its last steps
+ * and takes no APC any more). Its own drains (PspExitThread) leave no request on its list by then, so this is a
+ * request that has the thread without being on its list. It is finished here as a request without a thread is
+ * (IopCleanupIrp): taken off the thread's list if it is on it, nothing written to its status block, its event not
+ * signalled (both may be in storage of the issuer that is gone), the references it holds dropped, then freed.
+ * Any IRQL up to DISPATCH_LEVEL; the list lock is a leaf.
+ */
+static
+VOID
+IopCompleteRequestWithoutApc(IN PIRP Irp,
+                             IN PETHREAD Thread,
+                             IN PFILE_OBJECT FileObject)
+{
+    static LONG Reported;
+    KIRQL OldIrql;
+
+    if (InterlockedExchange(&Reported, 1) == 0)
+        DPRINT1("IRP %p completed for thread %p, which takes no APC any more\n", Irp, Thread);
+    ASSERT(FALSE);
+
+    KeAcquireSpinLock(IopGetThreadIrpListLock(Thread), &OldIrql);
+    if (!IsListEmpty(&Irp->ThreadListEntry))
+    {
+        RemoveEntryList(&Irp->ThreadListEntry);
+        InitializeListHead(&Irp->ThreadListEntry);
+    }
+    KeReleaseSpinLock(IopGetThreadIrpListLock(Thread), OldIrql);
+
+    IopCleanupIrp(Irp, FileObject);
 }
 
 /*
@@ -2161,11 +2213,14 @@ IofCompleteRequest(IN PIRP Irp,
                         KernelMode,
                         NULL);
 
-        /* Queue it */
-        KeInsertQueueApc(&Irp->Tail.Apc,
-                         FileObject,
-                         DataBuffer,
-                         PriorityBoost);
+        /* Queue it; a thread that takes no APC any more cannot finish it */
+        if (!KeInsertQueueApc(&Irp->Tail.Apc,
+                              FileObject,
+                              DataBuffer,
+                              PriorityBoost))
+        {
+            IopCompleteRequestWithoutApc(Irp, Thread, FileObject);
+        }
     }
     else
     {
@@ -2182,11 +2237,14 @@ IofCompleteRequest(IN PIRP Irp,
                             KernelMode,
                             NULL);
 
-            /* Queue it */
-            KeInsertQueueApc(&Irp->Tail.Apc,
-                             FileObject,
-                             DataBuffer,
-                             PriorityBoost);
+            /* Queue it; a thread that takes no APC any more cannot finish it */
+            if (!KeInsertQueueApc(&Irp->Tail.Apc,
+                                  FileObject,
+                                  DataBuffer,
+                                  PriorityBoost))
+            {
+                IopCompleteRequestWithoutApc(Irp, Thread, FileObject);
+            }
         }
         else
         {
