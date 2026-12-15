@@ -1389,8 +1389,9 @@ ScrollBarWndProc_common(WNDPROC DefWindowProc, HWND Wnd, UINT Msg, WPARAM wParam
         return pSBWnd->SBCalc.pos;
 
       case SBM_GETRANGE:
-        *(LPINT)wParam = pSBWnd->SBCalc.posMin;
-        *(LPINT)lParam = pSBWnd->SBCalc.posMax;
+        /* Either pointer may be NULL (as on Windows) */
+        if (wParam) *(LPINT)wParam = pSBWnd->SBCalc.posMin;
+        if (lParam) *(LPINT)lParam = pSBWnd->SBCalc.posMax;
         // This message does not return a value.
         return 0;
  

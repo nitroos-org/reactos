@@ -99,6 +99,17 @@ static LONG PayloadSize(UINT Msg, WPARAM Wparam, LONG Size)
     case WM_COPYGLOBALDATA:
         /* wParam bytes of the sender's global block, opaque to the kernel and to this layer */
         return Size;
+    /* Control messages from another process: win32k's copy of a buffer with the same layout for both (strings,
+     * RECT, SCROLLINFO, SCROLLBARINFO, INT arrays, the two DWORDs of EM_GETSEL / SBM_GETRANGE / CB_GETEDITSEL) */
+    case WM_DEVMODECHANGE: case EM_GETSEL: case EM_GETRECT: case EM_SETRECT: case EM_SETRECTNP: case EM_REPLACESEL:
+    case EM_GETLINE: case EM_SETTABSTOPS: case SBM_GETRANGE: case SBM_SETSCROLLINFO: case SBM_GETSCROLLINFO:
+    case SBM_GETSCROLLBARINFO: case CB_GETEDITSEL: case CB_ADDSTRING: case CB_DIR: case CB_GETLBTEXT:
+    case CB_INSERTSTRING: case CB_FINDSTRING: case CB_SELECTSTRING: case CB_GETDROPPEDCONTROLRECT:
+    case CB_FINDSTRINGEXACT: case LB_ADDSTRING: case LB_INSERTSTRING: case LB_GETTEXT: case LB_SELECTSTRING:
+    case LB_DIR: case LB_FINDSTRING: case LB_GETSELITEMS: case LB_SETTABSTOPS: case LB_ADDFILE: case LB_GETITEMRECT:
+    case LB_FINDSTRINGEXACT: case WM_MDIGETACTIVE: case 0x02E0 /* WM_DPICHANGED */:
+    case 0x02E4 /* WM_GETDPISCALEDSIZE */: case WM_ASKCBFORMATNAME: case WM_GETTITLEBARINFOEX:
+        return Size;
     case WM_COPYDATA:
         /* The record is followed by its cbData bytes */
         return Size >= sizeof(COPYDATASTRUCT) ? Size - sizeof(COPYDATASTRUCT) + sizeof(COPYDATA32) : -2;
@@ -224,6 +235,11 @@ static VOID UnpackPayload(PVOID To, const PVOID From, UINT Msg, WPARAM Wparam, U
         /* win32k copies the record back: the menu loop reads hmenuNext and hwndNext from it */
         NextMenu32ToNative(To, From); break;
     case WM_GETMINMAXINFO: case WM_GETTEXT: case WM_STYLECHANGING: case WM_SIZING: case WM_MOVING:
+    /* control messages from another process whose buffer the window procedure fills */
+    case EM_GETSEL: case EM_GETRECT: case EM_GETLINE: case SBM_GETRANGE: case SBM_GETSCROLLINFO:
+    case SBM_GETSCROLLBARINFO: case CB_GETEDITSEL: case CB_GETLBTEXT: case CB_GETDROPPEDCONTROLRECT: case LB_GETTEXT:
+    case LB_GETSELITEMS: case LB_GETITEMRECT: case WM_MDIGETACTIVE: case 0x02E4 /* WM_GETDPISCALEDSIZE */:
+    case WM_ASKCBFORMATNAME: case WM_GETTITLEBARINFOEX:
         RtlCopyMemory(To, From, Size); break;
     }
 }

@@ -31,6 +31,20 @@ typedef struct _WINDOWPROC_CALLBACK_ARGUMENTS
   /* char Buffer[]; */
 } WINDOWPROC_CALLBACK_ARGUMENTS, *PWINDOWPROC_CALLBACK_ARGUMENTS;
 
+/* EM_GETSEL, SBM_GETRANGE and CB_GETEDITSEL sent to a window of another process: wParam and lParam point to a
+   DWORD (or INT) each. The kernel copies both into this record, which the window procedure gets as its buffer
+   (lParamBufferSize == sizeof(MSG_TWO_DWORDS)); the receiver's user32 points wParam at First and lParam at Second,
+   or leaves NULL the one the sender passed as NULL (Present). The same layout for 32-bit and 64-bit processes. */
+typedef struct _MSG_TWO_DWORDS
+{
+  DWORD First;
+  DWORD Second;
+  DWORD Present;
+} MSG_TWO_DWORDS, *PMSG_TWO_DWORDS;
+
+#define MSG_TWO_FIRST  0x1
+#define MSG_TWO_SECOND 0x2
+
 typedef struct _SENDASYNCPROC_CALLBACK_ARGUMENTS
 {
   SENDASYNCPROC Callback;

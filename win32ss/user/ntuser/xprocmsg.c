@@ -471,6 +471,23 @@ static const XPROC_RANGE ThreadTab[] =
 /* Returns the error Windows reports when the calling process sends (or posts) Msg to a thread of another
    process, XPROC_SILENT (with the result of the call in *pRet) for a message Windows swallows, or 0 when the
    message goes through. Kind is one of the XPROC_* values of the caller. */
+BOOL FASTCALL
+IntXprocCodeAddressRefused(PTHREADINFO ptiTarget, UINT Msg, LPARAM lParam)
+{
+#if XPROC_REFUSE_CODE_ADDRESS
+    PTHREADINFO ptiCur = PsGetCurrentThreadWin32Thread();
+
+    if (Msg != EM_SETWORDBREAKPROC || !lParam)
+        return FALSE;
+    return !ptiTarget || !ptiCur || ptiTarget->ppi != ptiCur->ppi;
+#else
+    UNREFERENCED_PARAMETER(ptiTarget);
+    UNREFERENCED_PARAMETER(Msg);
+    UNREFERENCED_PARAMETER(lParam);
+    return FALSE;
+#endif
+}
+
 DWORD FASTCALL
 IntXprocMsgRefusal(PTHREADINFO ptiTarget, UINT Msg, WPARAM wParam, LPARAM lParam, UINT Kind, PBOOL pRet)
 {
@@ -478,6 +495,8 @@ IntXprocMsgRefusal(PTHREADINFO ptiTarget, UINT Msg, WPARAM wParam, LPARAM lParam
     ULONG Count, i;
     PTHREADINFO ptiCur = PsGetCurrentThreadWin32Thread();
 
+    if (ptiTarget && IntXprocCodeAddressRefused(ptiTarget, Msg, lParam))
+        return ERROR_ACCESS_DENIED;
     if (Msg >= XPROC_SCAN_LIMIT || !ptiTarget || !ptiCur || ptiTarget->ppi == ptiCur->ppi)
         return 0;
 

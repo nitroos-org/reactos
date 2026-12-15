@@ -176,6 +176,9 @@ typedef struct _THREADINFO
     /* The hook chain of the call that runs (co_HOOK_CallHooks): TRUE once a hook of the thread's own chain has
        called CallNextHookEx past its last hook, which is how the chain goes on into the global hooks */
     BOOLEAN fHookChainEnded;
+    /* The buffer of a control message this thread sends to a window of another process, or answers for one
+       (message.c, USER_MSG_MARSHAL): innermost send only */
+    struct _USER_MSG_MARSHAL *pMsgMarshal;
 #if DBG
     USHORT acExclusiveLockCount[GDIObjTypeTotal + 1];
     UINT cRefObjectCo;
