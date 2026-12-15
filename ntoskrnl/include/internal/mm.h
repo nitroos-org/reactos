@@ -1356,6 +1356,16 @@ BOOLEAN
 NTAPI
 MiPagerHasSlotFile(VOID);
 
+/*
+ * A process charge changes only under the process address space lock. The
+ * exceptions are a process whose address space is already deleted or was never
+ * initialized: its last returns come from the teardown paths.
+ */
+#define MI_ASSERT_PROCESS_COMMIT_LOCKED(Process)                                  \
+    ASSERT(((Process)->AddressCreationLock.Owner == KeGetCurrentThread()) ||      \
+           ((Process)->VmDeleted) ||                                              \
+           ((Process)->AddressSpaceInitialized < 2))
+
 VOID
 NTAPI
 MiAddProcessCommit(

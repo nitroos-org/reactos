@@ -537,6 +537,8 @@ MiAddProcessCommit(
     if (Pages == 0)
         return;
 
+    MI_ASSERT_PROCESS_COMMIT_LOCKED(Process);
+
     NewCharge = InterlockedExchangeAddSizeT(&Process->CommitCharge, Pages) + Pages;
 
     Peak = Process->CommitChargePeak;
@@ -557,6 +559,8 @@ MiSubtractProcessCommit(
 
     if (Pages == 0)
         return;
+
+    MI_ASSERT_PROCESS_COMMIT_LOCKED(Process);
 
     OldCharge = InterlockedExchangeAddSizeT(&Process->CommitCharge, -(LONG_PTR)Pages);
     if (OldCharge < Pages)
