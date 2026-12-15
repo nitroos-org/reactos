@@ -29,6 +29,7 @@ extern void func_copyeof(void);
 extern void func_utf16(void);
 extern void func_missing(void);
 extern void func_movemsg(void);
+extern void func_copyjoin(void);
 extern void func_typeperf(void);
 
 const struct test winetest_testlist[] =
@@ -61,6 +62,7 @@ const struct test winetest_testlist[] =
     { "utf16", func_utf16 },
     { "missing", func_missing },
     { "movemsg", func_movemsg },
+    { "copyjoin", func_copyjoin },
     { "typeperf", func_typeperf },
     { 0, 0 }
 };

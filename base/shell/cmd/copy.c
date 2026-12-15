@@ -539,6 +539,8 @@ INT cmd_copy(LPTSTR param)
     BOOL bPastDest = FALSE, bDestAscii;
     /* A part of a joined copy was written (or is the destination itself): the next ones are appended */
     BOOL bJoinStarted = FALSE;
+    BOOL bJoinToDir = FALSE;       /* parts joined into one file in a directory */
+    TCHAR szJoinName[MAX_PATH] = _T("");  /* the name of the first part: the name of the joined file */
     DWORD dwPartFlags;
 
 
@@ -840,6 +842,18 @@ INT cmd_copy(LPTSTR param)
         }
     }
 
+    /* Parts joined with '+' onto a directory (or with no destination) make one file in that directory,
+       named like the first part (measured on Windows 10: copy fred+file* dir1 makes dir1\fred) */
+    if (!bAppend && _tcschr(arg[nSrc], _T('|')) != NULL && _tcschr(arg[nSrc], _T(',')) == NULL &&
+        (nDes == -1 || (bMultipleDest && _tcschr(arg[nDes], _T('*')) == NULL && _tcschr(arg[nDes], _T('?')) == NULL)))
+    {
+        bAppend = TRUE;
+        bJoinToDir = TRUE;
+        appendPointer = arg[nSrc];
+        if (nDes == -1 && szDestPath[0] && szDestPath[_tcslen(szDestPath) - 1] != _T('\\'))
+            _tcscat(szDestPath, _T("\\"));
+    }
+
     /* The destination is ASCII when the last /A or /B said so; joining files is ASCII unless told otherwise */
     bDestAscii = curMode ? (curMode == 1) : bAppend;
 
@@ -1028,7 +1042,14 @@ INT cmd_copy(LPTSTR param)
             }
 
             /* Copy over the destination path name */
-            if (bSrcName)
+            if (bJoinToDir)
+            {
+                /* every part goes to the file that the first part names */
+                if (!szJoinName[0])
+                    _tcscpy(szJoinName, findBuffer.cFileName);
+                _tcscat(tmpDestPath, szJoinName);
+            }
+            else if (bSrcName)
                 _tcscat(tmpDestPath, findBuffer.cFileName);
             else
             {
@@ -1059,6 +1080,15 @@ INT cmd_copy(LPTSTR param)
             /* Check to see if the file is the same file */
             if (!bTouch && (!_tcscmp(tmpSrcPath, tmpDestPath) || IsSameFile(tmpSrcPath, tmpDestPath)))
             {
+                /* The first part of a joined copy that is the destination itself needs no copy, the other parts
+                   are added to it, and nothing is said (measured: copy fred+file* . makes fred hold all of them) */
+                if (bAppend && !bJoinStarted)
+                {
+                    ConOutPrintf(_T("%s\n"), tmpSrcPath);
+                    bJoinStarted = TRUE;
+                    continue;
+                }
+
                 ConOutResPrintf(STRING_COPY_ERROR2);
 
                 nErrorLevel = 1;

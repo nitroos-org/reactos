@@ -24,6 +24,7 @@ list(APPEND SOURCE
     utf16.c
     missing.c
     movemsg.c
+    copyjoin.c
     typeperf.c
     testlist.c)
 
