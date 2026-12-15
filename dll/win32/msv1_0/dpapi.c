@@ -1299,6 +1299,17 @@ DpapiCallerSid(
     if (!RtlValidSid(User->User.Sid))
         return STATUS_INVALID_SID;
 
+    /* The anonymous logon has no data protection of its own (nor of the computer) */
+    {
+        SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+        SID Anonymous;  /* room for its one sub-authority */
+
+        RtlInitializeSid(&Anonymous, &NtAuthority, 1);
+        *RtlSubAuthoritySid(&Anonymous, 0) = SECURITY_ANONYMOUS_LOGON_RID;
+        if (RtlEqualSid(User->User.Sid, &Anonymous))
+            return STATUS_ACCESS_DENIED;
+    }
+
     *Sid = DpapiCopySid(User->User.Sid);
     return (*Sid != NULL) ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
 }
