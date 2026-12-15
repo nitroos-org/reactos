@@ -7,7 +7,8 @@
  * The rows: a blob of the calling user is one of the LSA, holds no data in clear and opens for him (with the same
  * entropy) and for nobody else. For two throw-away users (new random passwords every run, never on a command line):
  * another user cannot open a blob of the user; a change of the password with the old one keeps the blobs; a password
- * set by an administrator does not open them (as on Windows) until the old password is set again.
+ * set by an administrator does not open them (as on Windows) until the old password is set again. A virtual account
+ * logged on by a service of this test with a password keeps keys its logons without a password open.
  */
 
 #define WIN32_NO_STATUS
@@ -18,6 +19,8 @@
 #include <windef.h>
 #include <winbase.h>
 #include <winreg.h>
+#include <winnls.h>
+#include <winsvc.h>
 #include <wincrypt.h>
 #include <lm.h>
 #include <ntsecapi.h>
@@ -377,8 +380,236 @@ cleanup:
     DeleteUser(USER_B);
 }
 
+/*
+ * A virtual account (NT SERVICE\<the service of this test>) is logged on without a check of a password: only a caller
+ * with SeTcbPrivilege may do it, and a password it gives proves nothing. A logon given a password must not put the
+ * account's keys under that password: a blob made in it opens in the account's logons without a password (the ones
+ * the service controller makes) also after the first logon has ended. Run in a service of this test (LocalSystem);
+ * the result is one line in a file.
+ */
+static WCHAR ServiceName[64];
+static WCHAR ResultFile[MAX_PATH];
+static SERVICE_STATUS_HANDLE StatusHandle;
+
+/* Removes the data protection record of the account of Token (as SYSTEM) */
+static void DeleteRecordOf(HANDLE Token)
+{
+    BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    WCHAR SecretName[128];
+    LSA_OBJECT_ATTRIBUTES Attributes;
+    LSA_UNICODE_STRING Key;
+    LSA_HANDLE Policy;
+    LPWSTR SidString;
+    DWORD Size;
+
+    if (!GetTokenInformation(Token, TokenUser, Buffer, sizeof(Buffer), &Size) ||
+        !ConvertSidToStringSidW(((TOKEN_USER *)Buffer)->User.Sid, &SidString))
+        return;
+    StringCchPrintfW(SecretName, _countof(SecretName), L"L$NitroDpapi_%s", SidString);
+    LocalFree(SidString);
+    ZeroMemory(&Attributes, sizeof(Attributes));
+    if (LsaOpenPolicy(NULL, &Attributes, POLICY_ALL_ACCESS, &Policy) == STATUS_SUCCESS)
+    {
+        Key.Buffer = SecretName;
+        Key.Length = (USHORT)(wcslen(SecretName) * sizeof(WCHAR));
+        Key.MaximumLength = Key.Length + sizeof(WCHAR);
+        LsaStorePrivateData(Policy, &Key, NULL);
+        LsaClose(Policy);
+    }
+}
+
+static HANDLE LogonService(PCWSTR Password)
+{
+    HANDLE Token = NULL;
+
+    if (!LogonUserW(ServiceName, (LPWSTR)L"NT SERVICE", (LPWSTR)Password, LOGON32_LOGON_SERVICE,
+                    LOGON32_PROVIDER_DEFAULT, &Token))
+        return NULL;
+    return Token;
+}
+
+static void ServiceWork(void)
+{
+    WCHAR Password[32];
+    DATA_BLOB Blob = { 0, NULL };
+    HANDLE Token, File;
+    DWORD Err = ERROR_SUCCESS, Written, Waited;
+    char Line[96];
+    BOOL Ok;
+
+    MakePassword(Password, _countof(Password));
+    File = CreateFileW(ResultFile, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+
+    /* A logon of the virtual account given a password; a blob made in it */
+    Token = LogonService(Password);
+    if (!Token)
+    {
+        _snprintf(Line, sizeof(Line), "NOLOGON %lu\r\n", GetLastError());
+        goto done;
+    }
+    DeleteRecordOf(Token);
+    Ok = ImpersonateLoggedOnUser(Token) && Protect(Secret, sizeof(Secret), NULL, TRUE, 0, &Blob);
+    RevertToSelf();
+    CloseHandle(Token);
+    if (!Ok)
+    {
+        _snprintf(Line, sizeof(Line), "NOPROTECT %lu\r\n", GetLastError());
+        goto done;
+    }
+
+    /* The logons the service controller makes (no password) open it, also once the first logon has ended */
+    for (Waited = 0; Waited <= 20000; Waited += 500)
+    {
+        Token = LogonService(L"");
+        if (!Token)
+        {
+            Err = GetLastError();
+            break;
+        }
+        Err = UnprotectAs(Token, &Blob, Secret, sizeof(Secret));
+        if (Waited + 500 > 20000 || Err != ERROR_SUCCESS)
+            DeleteRecordOf(Token);
+        CloseHandle(Token);
+        if (Err != ERROR_SUCCESS)
+            break;
+        Sleep(500);
+    }
+    _snprintf(Line, sizeof(Line), "RESULT %ld %lu\r\n", (LONG)Err, Waited);
+
+done:
+    WriteFile(File, Line, (DWORD)strlen(Line), &Written, NULL);
+    CloseHandle(File);
+    LocalFree(Blob.pbData);
+    SecureZeroMemory(Password, sizeof(Password));
+}
+
+static void ReportState(DWORD State)
+{
+    SERVICE_STATUS Status;
+
+    ZeroMemory(&Status, sizeof(Status));
+    Status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+    Status.dwCurrentState = State;
+    Status.dwControlsAccepted = 0;
+    Status.dwWaitHint = (State == SERVICE_RUNNING || State == SERVICE_STOPPED) ? 0 : 5000;
+    SetServiceStatus(StatusHandle, &Status);
+}
+
+static DWORD WINAPI ServiceHandler(DWORD Control, DWORD EventType, LPVOID EventData, LPVOID Context)
+{
+    return NO_ERROR;
+}
+
+static VOID WINAPI ServiceMain(DWORD argc, LPWSTR *argv)
+{
+    StatusHandle = RegisterServiceCtrlHandlerExW(ServiceName, ServiceHandler, NULL);
+    if (!StatusHandle)
+        return;
+    ReportState(SERVICE_RUNNING);
+    ServiceWork();
+    ReportState(SERVICE_STOPPED);
+}
+
+static void ServiceProcess(PCSTR Name, PCSTR File)
+{
+    SERVICE_TABLE_ENTRYW Table[2];
+
+    MultiByteToWideChar(CP_ACP, 0, Name, -1, ServiceName, _countof(ServiceName));
+    MultiByteToWideChar(CP_ACP, 0, File, -1, ResultFile, _countof(ResultFile));
+    Table[0].lpServiceName = ServiceName;
+    Table[0].lpServiceProc = ServiceMain;
+    Table[1].lpServiceName = NULL;
+    Table[1].lpServiceProc = NULL;
+    StartServiceCtrlDispatcherW(Table);
+}
+
+static BOOL WaitStopped(SC_HANDLE Service)
+{
+    SERVICE_STATUS_PROCESS Status;
+    DWORD Needed, Waited;
+
+    for (Waited = 0; Waited <= 90000; Waited += 200)
+    {
+        if (QueryServiceStatusEx(Service, SC_STATUS_PROCESS_INFO, (LPBYTE)&Status, sizeof(Status), &Needed) &&
+            Status.dwCurrentState == SERVICE_STOPPED)
+            return TRUE;
+        Sleep(200);
+    }
+    return FALSE;
+}
+
+static void TestServiceAccount(void)
+{
+    CHAR FileName[MAX_PATH], Command[2 * MAX_PATH + 128], Name[64], Result[MAX_PATH], Temp[MAX_PATH], Text[128];
+    WCHAR CommandW[2 * MAX_PATH + 128], NameW[64];
+    SC_HANDLE Scm, Service;
+    HANDLE File;
+    DWORD Read = 0, Waited = 0;
+    LONG Err = -1;
+
+    Scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
+    if (!Scm)
+    {
+        skip("OpenSCManager failed with %lu\n", GetLastError());
+        return;
+    }
+    GetModuleFileNameA(NULL, FileName, _countof(FileName));
+    GetTempPathA(_countof(Temp), Temp);
+    StringCbPrintfA(Name, sizeof(Name), "RosDpapiVa%lu", GetTickCount());
+    StringCbPrintfA(Result, sizeof(Result), "%s%s.txt", Temp, Name);
+    StringCbPrintfA(Command, sizeof(Command), "\"%s\" ProtectDataKeys service %s \"%s\"", FileName, Name, Result);
+    MultiByteToWideChar(CP_ACP, 0, Command, -1, CommandW, _countof(CommandW));
+    MultiByteToWideChar(CP_ACP, 0, Name, -1, NameW, _countof(NameW));
+
+    DeleteFileA(Result);
+    Service = CreateServiceW(Scm, NameW, NameW, SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START,
+                             SERVICE_ERROR_IGNORE, CommandW, NULL, NULL, NULL, NULL, NULL);
+    if (!Service)
+    {
+        skip("CreateService failed with %lu\n", GetLastError());
+        CloseServiceHandle(Scm);
+        return;
+    }
+    ok(StartServiceW(Service, 0, NULL), "StartService failed with %lu\n", GetLastError());
+    ok(WaitStopped(Service), "the service did not finish\n");
+    DeleteService(Service);
+    CloseServiceHandle(Service);
+    CloseServiceHandle(Scm);
+
+    File = CreateFileA(Result, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "the service wrote no result (%lu)\n", GetLastError());
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+    ReadFile(File, Text, sizeof(Text) - 1, &Read, NULL);
+    Text[Read] = 0;
+    CloseHandle(File);
+    DeleteFileA(Result);
+
+    if (!strncmp(Text, "NO", 2))
+    {
+        skip("the virtual account row could not be set up: %.24s\n", Text);
+        return;
+    }
+    ok(sscanf(Text, "RESULT %ld %lu", &Err, &Waited) == 2, "no result line: %.40s\n", Text);
+    ok(Err == ERROR_SUCCESS, "a blob of a virtual account made in a logon given a password does not open in its "
+       "logons without one: %ld (0x%lx) after %lu ms\n", Err, (ULONG)Err, Waited);
+}
+
 START_TEST(ProtectDataKeys)
 {
+    int argc;
+    char **argv;
+
+    argc = winetest_get_mainargs(&argv);
+    if (argc >= 5 && !strcmp(argv[2], "service"))
+    {
+        ServiceProcess(argv[3], argv[4]);
+        return;
+    }
+
     TestCaller();
     TestUsers();
+    TestServiceAccount();
 }
