@@ -1088,6 +1088,17 @@ ParseCommandPart(
             return NULL;
         }
 
+        /*
+         * Help followed by an operator or a block end ("for /? && x"): the token was read with
+         * separators, so go back and let the tail below read it as for any other command.
+         */
+        if (pHelp && (CurrentTokenType != TOK_NORMAL) && (CurrentTokenType != TOK_REDIRECTION) &&
+            (CurrentTokenType != TOK_END))
+        {
+            UnParseToken();
+            ParseToken(0, NULL);
+        }
+
         /* Do actual parsing only if no help is present */
         if (!pHelp)
         {
