@@ -22,10 +22,11 @@
  * At a logon with a password the package unwraps the user's keys and keeps them in memory (encrypted with
  * RtlEncryptMemory) while a logon session of the user that unwrapped them is alive. Such a logon also tidies the
  * record: the current key ends with the one PASSWORD protector of that password (a MACHINE protector or the
- * protector of the password before a change is dropped). When no protector of the current key opens with the
- * password (an administrator set a new password: the old one is not known), the user gets a new current key; the
- * old keys stay in the record, unreadable until a logon with a password that opens them, as on Windows, where an
- * administrative password reset makes the user's protected data unreadable.
+ * protector of the password before a change is dropped). When the password opens an older key but not the current
+ * one (a password that key knows was set again), that key becomes the current one. When it opens no key (an
+ * administrator set a new password: the old one is not known), the user gets a new current key; the old keys stay in
+ * the record, unreadable until a logon with a password that opens them, as on Windows, where an administrative
+ * password reset makes the user's protected data unreadable. No key is ever dropped (see DPAPI_MAX_KEYS).
  *
  * A change of the password with the old one (MsV1_0ChangePassword: the change dialog, NetUserChangePassword) adds
  * the protector of the new password before the account changes, and removes it again if the change fails; the
@@ -48,7 +49,16 @@ SYMCRYPT_ENVIRONMENT_DEFS(WindowsUsermodeWin8_1nLater);
 #define DPAPI_NONCE_SIZE        12
 #define DPAPI_TAG_SIZE          16
 #define DPAPI_ITERATIONS        20000
-#define DPAPI_MAX_KEYS          8       /* master keys of one user kept in the record (the current one first) */
+/*
+ * Master keys of one user kept in the record (the current one first). A key is never dropped: any key may still open
+ * blobs of the user. A user gets a new key only when a logon's password opens none of the user's keys (an administrator
+ * set a password the keys do not know); a password that opens an older key makes that key current again. So the record
+ * grows by at most one key (108 bytes with its one protector, 360 at most) per such password, and its largest size,
+ * DPAPI_RECORD_MAX_LENGTH, stays far below the 65535 bytes the LSA returns of a secret. When the record is full, a
+ * logon whose password opens no key gets no new key (no key is dropped to make room): the logon itself succeeds, the
+ * data protection of the user fails with NTE_BAD_KEY_STATE until a password that opens a key is set again.
+ */
+#define DPAPI_MAX_KEYS          64
 #define DPAPI_MAX_PROTECTORS    4       /* protectors of one master key */
 
 #define DPAPI_PROTECTOR_MACHINE     1
@@ -110,6 +120,11 @@ C_ASSERT(sizeof(DPAPI_PROTECTOR) == 84);
 C_ASSERT(sizeof(DPAPI_BLOB_HEADER) == 28);
 C_ASSERT(sizeof(DPAPI_BLOB_TAIL) == 16);
 
+/* The largest record: every key with every protector. LsarQuerySecret returns the length of a value as 16 bits */
+#define DPAPI_RECORD_MAX_LENGTH (sizeof(DPAPI_RECORD_HEADER) + \
+                                 DPAPI_MAX_KEYS * (sizeof(DPAPI_RECORD_KEY) + DPAPI_MAX_PROTECTORS * sizeof(DPAPI_PROTECTOR)))
+C_ASSERT(DPAPI_RECORD_MAX_LENGTH <= 0xFFFF);
+
 /* The record of one user (or of the computer) in memory */
 typedef struct _DPAPI_KEY_ENTRY
 {
@@ -149,6 +164,7 @@ typedef struct _DPAPI_CHANGE
     PSID Sid;
     ULONG AddedType;                    /* the protector added to the current key before the change (0: none) */
     UCHAR AddedSalt[DPAPI_SALT_SIZE];   /* PASSWORD: its salt */
+    UCHAR KeyId[DPAPI_KEY_ID_SIZE];     /* the current key when the change began */
     BOOLEAN AddAfter;                   /* the old password does not open the current key: add after the change */
     PCUNICODE_STRING NewPassword;
 } DPAPI_CHANGE, *PDPAPI_CHANGE;
@@ -368,15 +384,30 @@ DpapiUnwrap(
     return Ok;
 }
 
-/* Puts a protector in front of the protectors of a key (the oldest other one goes when the key is full) */
+/*
+ * Puts a protector in front of the protectors of a key. When the key has no room, the oldest protector goes, but
+ * never the one at index Keep: the protector that opened the key for the caller (a protector of the password the
+ * account has now), so the key always keeps one the account's password opens.
+ */
 static
 VOID
 DpapiPushProtector(
     _Inout_ PDPAPI_KEY_ENTRY Key,
-    _In_ const DPAPI_PROTECTOR *Protector)
+    _In_ const DPAPI_PROTECTOR *Protector,
+    _In_ ULONG Keep)
 {
+    ULONG Drop;
+
     if (Key->ProtectorCount == DPAPI_MAX_PROTECTORS)
+    {
+        Drop = Key->ProtectorCount - 1;
+        if (Drop == Keep)
+            Drop--;
+        RtlMoveMemory(&Key->Protectors[Drop], &Key->Protectors[Drop + 1],
+                      (Key->ProtectorCount - Drop - 1) * sizeof(DPAPI_PROTECTOR));
         Key->ProtectorCount--;
+        RtlSecureZeroMemory(&Key->Protectors[Key->ProtectorCount], sizeof(DPAPI_PROTECTOR));
+    }
     RtlMoveMemory(&Key->Protectors[1], &Key->Protectors[0], Key->ProtectorCount * sizeof(DPAPI_PROTECTOR));
     Key->Protectors[0] = *Protector;
     Key->ProtectorCount++;
@@ -625,7 +656,8 @@ DpapiWriteRecord(
     return Status;
 }
 
-/* A new master key with one protector (a PASSWORD one with a password, else a MACHINE one), put in front */
+/* A new master key with one protector (a PASSWORD one with a password, else a MACHINE one), put in front. FALSE also
+ * when the record is full: no key is ever dropped to make room (every key may still open blobs) */
 static
 BOOLEAN
 DpapiNewCurrentKey(
@@ -635,6 +667,10 @@ DpapiNewCurrentKey(
     _Out_writes_(DPAPI_KEY_SIZE) PUCHAR MasterKey)
 {
     DPAPI_KEY_ENTRY Entry;
+
+    RtlSecureZeroMemory(MasterKey, DPAPI_KEY_SIZE);
+    if (Record->KeyCount >= DPAPI_MAX_KEYS)
+        return FALSE;
 
     RtlZeroMemory(&Entry, sizeof(Entry));
     if (!DpapiRandom(Entry.KeyId, DPAPI_KEY_ID_SIZE) || !DpapiRandom(MasterKey, DPAPI_KEY_SIZE))
@@ -655,9 +691,6 @@ DpapiNewCurrentKey(
     }
     Entry.ProtectorCount = 1;
 
-    /* The oldest key falls out when the record is full */
-    if (Record->KeyCount == DPAPI_MAX_KEYS)
-        Record->KeyCount--;
     RtlMoveMemory(&Record->Keys[1], &Record->Keys[0], Record->KeyCount * sizeof(DPAPI_KEY_ENTRY));
     Record->Keys[0] = Entry;
     Record->KeyCount++;
@@ -768,13 +801,12 @@ MsvpDpapiLogon(
     PDPAPI_USER User = NULL;
     PDPAPI_SESSION Session;
     UCHAR (*MasterKeys)[DPAPI_KEY_SIZE];
-    UCHAR (*OldIds)[DPAPI_KEY_ID_SIZE] = NULL;
-    UCHAR (*OldHidden)[DPAPI_KEY_SIZE] = NULL;
-    ULONG OldCount;
+    PDPAPI_USER Cache = NULL;
     BOOLEAN Opened[DPAPI_MAX_KEYS];
+    UCHAR OpenedByKey[DPAPI_MAX_KEYS];
     ULONG OpenedBy = 0;
     DPAPI_PROTECTOR Protector;
-    BOOLEAN Write = FALSE, Ok = TRUE;
+    BOOLEAN Write = FALSE, Tidy, Ok = TRUE;
     ULONG i, j, Count = 0;
     NTSTATUS Status;
 
@@ -784,14 +816,17 @@ MsvpDpapiLogon(
     Record = DpapiAlloc(sizeof(*Record));
     Session = DpapiAlloc(sizeof(*Session));
     MasterKeys = DpapiAlloc(DPAPI_MAX_KEYS * DPAPI_KEY_SIZE);
-    if (Record == NULL || Session == NULL || MasterKeys == NULL)
+    Cache = DpapiAlloc(sizeof(*Cache));
+    if (Record == NULL || Session == NULL || MasterKeys == NULL || Cache == NULL)
     {
         DpapiFree(Record, Record ? sizeof(*Record) : 0);
         DpapiFree(Session, Session ? sizeof(*Session) : 0);
         DpapiFree(MasterKeys, MasterKeys ? DPAPI_MAX_KEYS * DPAPI_KEY_SIZE : 0);
+        DpapiFree(Cache, Cache ? sizeof(*Cache) : 0);
         return;
     }
     RtlZeroMemory(Opened, sizeof(Opened));
+    RtlZeroMemory(OpenedByKey, sizeof(OpenedByKey));
 
     RtlEnterCriticalSection(&DpapiLock);
 
@@ -815,6 +850,7 @@ MsvpDpapiLogon(
             if (DpapiUnwrap(&Record->Keys[i].Protectors[j], Password, UserSid, Record->Keys[i].KeyId, MasterKeys[i]))
             {
                 Opened[i] = TRUE;
+                OpenedByKey[i] = (UCHAR)j;
                 if (i == 0)
                     OpenedBy = j;
                 break;
@@ -822,16 +858,57 @@ MsvpDpapiLogon(
         }
     }
 
+    /* The current key does not open with this password, an older one does (a password that key knows was set again):
+       that key is current again; no new key is needed. Only a key this password opens (not one with a MACHINE
+       protector, whose value the LSA's administrators could read). Not while a change of the password is in
+       progress: the change works on the current key */
+    if (Record->KeyCount > 1 && !Opened[0] && !DpapiChangePending(UserSid))
+    {
+        for (i = 1; i < Record->KeyCount; i++)
+        {
+            if (Opened[i] && Record->Keys[i].Protectors[OpenedByKey[i]].Type == DPAPI_PROTECTOR_PASSWORD)
+                break;
+        }
+        if (i < Record->KeyCount)
+        {
+            DPAPI_KEY_ENTRY *Promoted = DpapiAlloc(sizeof(*Promoted));
+            UCHAR PromotedKey[DPAPI_KEY_SIZE];
+
+            if (Promoted == NULL)
+            {
+                Ok = FALSE;
+                goto done;
+            }
+            *Promoted = Record->Keys[i];
+            RtlCopyMemory(PromotedKey, MasterKeys[i], DPAPI_KEY_SIZE);
+            OpenedBy = OpenedByKey[i];
+            RtlMoveMemory(&Record->Keys[1], &Record->Keys[0], i * sizeof(DPAPI_KEY_ENTRY));
+            RtlMoveMemory(MasterKeys[1], MasterKeys[0], i * DPAPI_KEY_SIZE);
+            RtlMoveMemory(&Opened[1], &Opened[0], i * sizeof(BOOLEAN));
+            Record->Keys[0] = *Promoted;
+            RtlCopyMemory(MasterKeys[0], PromotedKey, DPAPI_KEY_SIZE);
+            Opened[0] = TRUE;
+            Write = TRUE;
+            RtlSecureZeroMemory(PromotedKey, sizeof(PromotedKey));
+            DpapiFree(Promoted, sizeof(*Promoted));
+        }
+    }
+
     if (Record->KeyCount == 0 || !Opened[0])
     {
-        /* No key yet, or the current key does not open with this password (a password set by an administrator):
-           a new current key; the old keys stay */
+        /* No key yet, or no key opens with this password (a password set by an administrator): a new current key;
+           the old keys stay. A full record gets none: no key is dropped for it */
+        if (Record->KeyCount >= DPAPI_MAX_KEYS)
+        {
+            ERR("A user's data protection record is full (%lu keys) and no key opens with the password: "
+                "no new key, the user's data protection is not available in this logon\n", Record->KeyCount);
+            Ok = FALSE;
+            goto done;
+        }
         if (Record->KeyCount > 0)
             WARN("A user's data protection key does not open with the password: a new key is made\n");
-        if (Record->KeyCount == DPAPI_MAX_KEYS)
-            Opened[DPAPI_MAX_KEYS - 1] = FALSE;
-        RtlMoveMemory(&Opened[1], &Opened[0], (DPAPI_MAX_KEYS - 1) * sizeof(BOOLEAN));
-        RtlMoveMemory(MasterKeys[1], MasterKeys[0], (DPAPI_MAX_KEYS - 1) * DPAPI_KEY_SIZE);
+        RtlMoveMemory(&Opened[1], &Opened[0], Record->KeyCount * sizeof(BOOLEAN));
+        RtlMoveMemory(MasterKeys[1], MasterKeys[0], Record->KeyCount * DPAPI_KEY_SIZE);
         if (!DpapiNewCurrentKey(Record, Password, UserSid, MasterKeys[0]))
         {
             Ok = FALSE;
@@ -851,17 +928,18 @@ MsvpDpapiLogon(
         if (Record->Keys[0].Protectors[OpenedBy].Type == DPAPI_PROTECTOR_PASSWORD)
         {
             Protector = Record->Keys[0].Protectors[OpenedBy];
-            Write = TRUE;
+            Tidy = TRUE;
         }
         else
         {
-            Write = DpapiWrapPassword(Password, UserSid, Record->Keys[0].KeyId, MasterKeys[0], &Protector);
+            Tidy = DpapiWrapPassword(Password, UserSid, Record->Keys[0].KeyId, MasterKeys[0], &Protector);
         }
-        if (Write)
+        if (Tidy)
         {
             RtlSecureZeroMemory(Record->Keys[0].Protectors, sizeof(Record->Keys[0].Protectors));
             Record->Keys[0].Protectors[0] = Protector;
             Record->Keys[0].ProtectorCount = 1;
+            Write = TRUE;
         }
         RtlSecureZeroMemory(&Protector, sizeof(Protector));
     }
@@ -876,8 +954,48 @@ MsvpDpapiLogon(
         }
     }
 
+    /* The keys to cache, built aside (a failure leaves the cache of the user's other logon sessions as it was): the
+       keys that opened (the current one first), then the keys other logon sessions of the user opened that are not
+       among them: a session that is still alive keeps what it had (an administrator who sets a password while the
+       user is logged on gets nothing he could not read from the LSA's memory anyway) */
+    for (i = 0; i < Record->KeyCount && Count < DPAPI_MAX_KEYS; i++)
+    {
+        if (!Opened[i])
+            continue;
+        if (!NT_SUCCESS(SystemFunction040(MasterKeys[i], DPAPI_KEY_SIZE, 0)))
+        {
+            if (i == 0)
+                break;  /* without the current key the cache would make blobs with an old one */
+            continue;
+        }
+        RtlCopyMemory(Cache->KeyIds[Count], Record->Keys[i].KeyId, DPAPI_KEY_ID_SIZE);
+        RtlCopyMemory(Cache->Hidden[Count], MasterKeys[i], DPAPI_KEY_SIZE);
+        Count++;
+    }
+    if (Count == 0 || RtlCompareMemory(Cache->KeyIds[0], Record->Keys[0].KeyId, DPAPI_KEY_ID_SIZE) != DPAPI_KEY_ID_SIZE)
+    {
+        Ok = FALSE;
+        goto done;
+    }
+
     User = DpapiFindUser(UserSid);
-    if (User == NULL)
+    if (User != NULL)
+    {
+        for (i = 0; i < User->KeyCount && Count < DPAPI_MAX_KEYS; i++)
+        {
+            for (j = 0; j < Count; j++)
+            {
+                if (RtlCompareMemory(Cache->KeyIds[j], User->KeyIds[i], DPAPI_KEY_ID_SIZE) == DPAPI_KEY_ID_SIZE)
+                    break;
+            }
+            if (j < Count)
+                continue;
+            RtlCopyMemory(Cache->KeyIds[Count], User->KeyIds[i], DPAPI_KEY_ID_SIZE);
+            RtlCopyMemory(Cache->Hidden[Count], User->Hidden[i], DPAPI_KEY_SIZE);
+            Count++;
+        }
+    }
+    else
     {
         User = DpapiAlloc(sizeof(*User));
         if (User == NULL || (User->Sid = DpapiCopySid(UserSid)) == NULL)
@@ -889,58 +1007,8 @@ MsvpDpapiLogon(
         }
         InsertTailList(&DpapiUsers, &User->Entry);
     }
-
-    /* Cache the keys that opened (the current one first), then the keys other logon sessions of the user opened that
-       are not among them: a session that is still alive keeps what it had (an administrator who sets a password
-       while the user is logged on gets nothing he could not read from the LSA's memory anyway) */
-    OldCount = User->KeyCount;
-    if (OldCount != 0)
-    {
-        OldIds = DpapiAlloc(sizeof(User->KeyIds));
-        OldHidden = DpapiAlloc(sizeof(User->Hidden));
-        if (OldIds == NULL || OldHidden == NULL)
-        {
-            OldCount = 0;
-        }
-        else
-        {
-            RtlCopyMemory(OldIds, User->KeyIds, sizeof(User->KeyIds));
-            RtlCopyMemory(OldHidden, User->Hidden, sizeof(User->Hidden));
-        }
-    }
-    for (i = 0; i < Record->KeyCount && Count < DPAPI_MAX_KEYS; i++)
-    {
-        if (!Opened[i])
-            continue;
-        if (!NT_SUCCESS(SystemFunction040(MasterKeys[i], DPAPI_KEY_SIZE, 0)))
-        {
-            if (i == 0)
-                break;  /* without the current key the cache would make blobs with an old one */
-            continue;
-        }
-        RtlCopyMemory(User->KeyIds[Count], Record->Keys[i].KeyId, DPAPI_KEY_ID_SIZE);
-        RtlCopyMemory(User->Hidden[Count], MasterKeys[i], DPAPI_KEY_SIZE);
-        Count++;
-    }
-    for (i = 0; i < OldCount && Count < DPAPI_MAX_KEYS; i++)
-    {
-        for (j = 0; j < Count; j++)
-        {
-            if (RtlCompareMemory(User->KeyIds[j], OldIds[i], DPAPI_KEY_ID_SIZE) == DPAPI_KEY_ID_SIZE)
-                break;
-        }
-        if (j < Count)
-            continue;
-        RtlCopyMemory(User->KeyIds[Count], OldIds[i], DPAPI_KEY_ID_SIZE);
-        RtlCopyMemory(User->Hidden[Count], OldHidden[i], DPAPI_KEY_SIZE);
-        Count++;
-    }
-    if (Count == 0 || RtlCompareMemory(User->KeyIds[0], Record->Keys[0].KeyId, DPAPI_KEY_ID_SIZE) != DPAPI_KEY_ID_SIZE)
-    {
-        User->KeyCount = 0;
-        Ok = FALSE;
-        goto done;
-    }
+    RtlCopyMemory(User->KeyIds, Cache->KeyIds, sizeof(User->KeyIds));
+    RtlCopyMemory(User->Hidden, Cache->Hidden, sizeof(User->Hidden));
     User->KeyCount = Count;
 
 done:
@@ -960,8 +1028,7 @@ done:
     }
     RtlLeaveCriticalSection(&DpapiLock);
 
-    DpapiFree(OldIds, OldIds ? sizeof(User->KeyIds) : 0);
-    DpapiFree(OldHidden, OldHidden ? sizeof(User->Hidden) : 0);
+    DpapiFree(Cache, sizeof(*Cache));
     DpapiFree(MasterKeys, DPAPI_MAX_KEYS * DPAPI_KEY_SIZE);
     DpapiFree(Record, sizeof(*Record));
     DpapiFree(Session, sizeof(DPAPI_SESSION));
@@ -1066,6 +1133,7 @@ MsvpDpapiChangeBegin(
     InsertTailList(&DpapiChanges, &Change->Entry);
     if (NT_SUCCESS(DpapiReadRecord(Change->Sid, Record)))
     {
+        RtlCopyMemory(Change->KeyId, Record->Keys[0].KeyId, DPAPI_KEY_ID_SIZE);
         for (j = 0; j < Record->Keys[0].ProtectorCount; j++)
         {
             if (Record->Keys[0].Protectors[j].Type == DPAPI_PROTECTOR_PASSWORD &&
@@ -1094,7 +1162,7 @@ MsvpDpapiChangeBegin(
             if (Change->AddedType != 0)
             {
                 RtlCopyMemory(Change->AddedSalt, Protector.Salt, DPAPI_SALT_SIZE);
-                DpapiPushProtector(&Record->Keys[0], &Protector);
+                DpapiPushProtector(&Record->Keys[0], &Protector, j);
                 if (!NT_SUCCESS(DpapiWriteRecord(Change->Sid, Record)))
                     Change->AddedType = 0;
             }
@@ -1117,9 +1185,9 @@ MsvpDpapiChangeEnd(
     PDPAPI_RECORD Record;
     DPAPI_PROTECTOR Protector;
     UCHAR MasterKey[DPAPI_KEY_SIZE];
-    PDPAPI_KEY_ENTRY Key;
+    PDPAPI_KEY_ENTRY Key = NULL;
     BOOLEAN Write = FALSE;
-    ULONG j;
+    ULONG i, j;
 
     if (Change == NULL)
         return;
@@ -1131,7 +1199,18 @@ MsvpDpapiChangeEnd(
         ((Change->AddedType != 0 && !Changed) || (Change->AddAfter && Changed && Change->NewPassword->Length != 0)) &&
         NT_SUCCESS(DpapiReadRecord(Change->Sid, Record)))
     {
-        Key = &Record->Keys[0];
+        /* The key that was current when the change began (by its id: the order of the keys may have changed) */
+        for (i = 0; i < Record->KeyCount; i++)
+        {
+            if (RtlCompareMemory(Record->Keys[i].KeyId, Change->KeyId, DPAPI_KEY_ID_SIZE) == DPAPI_KEY_ID_SIZE)
+            {
+                Key = &Record->Keys[i];
+                break;
+            }
+        }
+    }
+    if (Key != NULL)
+    {
         if (Change->AddedType != 0)
         {
             /* The change was refused: the protector added for it goes */
@@ -1163,7 +1242,7 @@ MsvpDpapiChangeEnd(
                 DpapiUnwrap(&Key->Protectors[j], NULL, Change->Sid, Key->KeyId, MasterKey) &&
                 DpapiWrapPassword(Change->NewPassword, Change->Sid, Key->KeyId, MasterKey, &Protector))
             {
-                DpapiPushProtector(Key, &Protector);
+                DpapiPushProtector(Key, &Protector, j);
                 Write = TRUE;
             }
             RtlSecureZeroMemory(MasterKey, sizeof(MasterKey));
