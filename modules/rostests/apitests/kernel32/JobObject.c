@@ -1592,6 +1592,12 @@ test_GroupAndCpuRate(void)
  * command from its standard input and answers with one line.
  */
 #define MB_ ((SIZE_T)1024 * 1024)
+/* The longest a child may take to answer (all answers take milliseconds, the slowest rows a second). After the first
+   child that does not answer no other child is started and the other live children get only a short time, so a hang
+   costs 60 s once plus a few seconds for each child that is still alive */
+#define MEMCHILD_ANSWER_TIMEOUT 60000
+#define MEMCHILD_ANSWER_TIMEOUT_AFTER_HANG 5000
+static BOOL g_MemChildHung;
 
 typedef struct _MEMCHILD
 {
@@ -1673,9 +1679,15 @@ MemChildMain(void)
         else if (!strncmp(Line, "fill ", 5))
         {
             /* Commit in steps of N MB until a call fails; answer how many worked and the error */
-            SIZE_T Size = strtoul(Line + 5, NULL, 10) * MB_;
+            SIZE_T Size, Cap = 512;
             ULONG Count = 0, Error = 0;
+            unsigned long StepMb = 0, CapMb = 512;
 
+            /* "fill STEP [CAP]": CAP is the total in MB at which the loop stops without an error, so that an
+               enforcement that no longer works cannot commit all the memory of the guest (default 512 MB) */
+            sscanf(Line + 5, "%lu %lu", &StepMb, &CapMb);
+            Size = StepMb * MB_;
+            Cap = CapMb;
             for (;;)
             {
                 PVOID Base = VirtualAlloc(NULL, Size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -1686,7 +1698,7 @@ MemChildMain(void)
                     break;
                 }
                 Count++;
-                if (Count == 4096)
+                if (Count * Size >= Cap * MB_)
                     break;
             }
             StringCchPrintfA(Reply, sizeof(Reply), "n %lu %lu\n", Count, Error);
@@ -1703,10 +1715,15 @@ MemChildMain(void)
         }
         else if (!strncmp(Line, "commitloop ", 11))
         {
-            SIZE_T Step = strtoul(Line + 11, NULL, 10) * MB_, Done = 0;
+            SIZE_T Step, Done = 0, Cap;
             ULONG Count = 0, Error = 0;
+            unsigned long StepMb = 0, CapMb = 512;
 
-            while (Resv != NULL && Done + Step <= ResvSize)
+            /* "commitloop STEP [CAP]": stops without an error once CAP MB (default 512) are committed */
+            sscanf(Line + 11, "%lu %lu", &StepMb, &CapMb);
+            Step = StepMb * MB_;
+            Cap = CapMb * MB_;
+            while (Resv != NULL && Done + Step <= ResvSize && Done < Cap)
             {
                 if (VirtualAlloc((PUCHAR)Resv + Done, Step, MEM_COMMIT, PAGE_READWRITE) == NULL)
                 {
@@ -1795,6 +1812,8 @@ MemChildCreate(
     DWORD Length;
 
     ZeroMemory(Child, sizeof(*Child));
+    if (g_MemChildHung)
+        return FALSE;
     Length = GetModuleFileNameW(NULL, Self, ARRAYSIZE(Self));
     if (Length == 0 || Length >= ARRAYSIZE(Self))
         return FALSE;
@@ -1840,14 +1859,38 @@ MemChildCmd(
     _In_ DWORD Size)
 {
     char Buffer[128];
-    DWORD Done, Length = 0;
+    DWORD Done, Length = 0, Avail, Start;
 
     Reply[0] = 0;
     StringCchPrintfA(Buffer, sizeof(Buffer), "%s\n", Cmd);
     if (!WriteFile(Child->In, Buffer, (DWORD)strlen(Buffer), &Done, NULL))
         return FALSE;
+    Start = GetTickCount();
     do
     {
+        /* Wait for the answer in bounded time: a child that hangs must not hang the suite */
+        for (;;)
+        {
+            Avail = 0;
+            if (!PeekNamedPipe(Child->Out, NULL, 0, NULL, &Avail, NULL))
+                return FALSE;
+            if (Avail != 0)
+                break;
+            if (WaitForSingleObject(Child->Process, 10) == WAIT_OBJECT_0)
+            {
+                /* It ended: only what is still in the pipe can be read */
+                if (!PeekNamedPipe(Child->Out, NULL, 0, NULL, &Avail, NULL) || Avail == 0)
+                    return FALSE;
+                break;
+            }
+            if (GetTickCount() - Start > (g_MemChildHung ? MEMCHILD_ANSWER_TIMEOUT_AFTER_HANG : MEMCHILD_ANSWER_TIMEOUT))
+            {
+                ok(FALSE, "the child did not answer %s in time, terminated\n", Cmd);
+                TerminateProcess(Child->Process, 1);
+                g_MemChildHung = TRUE;
+                return FALSE;
+            }
+        }
         if (!ReadFile(Child->Out, Reply + Length, 1, &Done, NULL) || Done == 0)
             return FALSE;
     } while (Reply[Length++] != '\n' && Length < Size - 1);
@@ -2056,7 +2099,7 @@ test_JobProcessMemoryLimit(void)
     hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 256 * MB_, 0);
     if (hJob != NULL && MemChildCreate(&Child, hJob))
     {
-        if (MemChildCount(&Child, "fill 64", &Count, &Error, __LINE__))
+        if (MemChildCount(&Child, "fill 64 320", &Count, &Error, __LINE__))
         {
             ok(Count >= 2 && Count <= 3, "%lu steps of 64 MB succeeded\n", Count);
             ok(Error == ERROR_COMMITMENT_LIMIT, "error %lu\n", Error);
@@ -2073,7 +2116,7 @@ test_JobProcessMemoryLimit(void)
     if (hJob != NULL && MemChildCreate(&Child, hJob))
     {
         MemChildOk(&Child, "resv 1024", __LINE__);
-        if (MemChildCount(&Child, "commitloop 1", &Count, &Error, __LINE__))
+        if (MemChildCount(&Child, "commitloop 1 320", &Count, &Error, __LINE__))
         {
             ok(Count >= 200 && Count <= 255, "%lu steps of 1 MB succeeded\n", Count);
             ok(Error == ERROR_COMMITMENT_LIMIT, "error %lu\n", Error);
@@ -2126,7 +2169,7 @@ test_JobProcessMemoryLimit(void)
         if (hJob != NULL && MemChildCreate(&Child, hJob))
         {
             /* 192 MB and a little: another 100 MB is over the limit */
-            MemChildCount(&Child, "fill 64", &Count, &Error, __LINE__);
+            MemChildCount(&Child, "fill 64 320", &Count, &Error, __LINE__);
             StringCchPrintfA(Cmd, sizeof(Cmd), "mapcopy %s 100 1000", Path);
             if (MemChildCmd(&Child, Cmd, Reply, sizeof(Reply)) &&
                 sscanf(Reply, "n %lu %lu %lu %lu %lu %lu %lu", &Ok, &Failed, &LastError, &HandlesBefore,
@@ -2388,7 +2431,7 @@ test_JobMemoryMessages(void)
 
         EXPECT_PACKET(hPort, JOB_OBJECT_MSG_NEW_PROCESS, Pid);
         EXPECT_NO_PACKET(hPort);
-        if (MemChildCount(&First, "fill 64", &Count, &Error, __LINE__))
+        if (MemChildCount(&First, "fill 64 320", &Count, &Error, __LINE__))
             ok(Error == ERROR_COMMITMENT_LIMIT, "error %lu\n", Error);
         EXPECT_PACKET(hPort, JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT, Pid);
         ok(MemChildCmd(&First, "alloc 64", Reply, sizeof(Reply)) && !strcmp(Reply, "FAIL 1455\n"),
@@ -2477,7 +2520,7 @@ test_JobMemoryMessages(void)
     hJob = CreateJobWithLimit(JOB_OBJECT_LIMIT_PROCESS_MEMORY, 128 * MB_, 0);
     if (hJob != NULL && MemChildCreate(&First, hJob))
     {
-        if (MemChildCount(&First, "fill 64", &Count, &Error, __LINE__))
+        if (MemChildCount(&First, "fill 64 192", &Count, &Error, __LINE__))
             ok(Error == ERROR_COMMITMENT_LIMIT, "error %lu\n", Error);
         MemChildEnd(&First);
     }
