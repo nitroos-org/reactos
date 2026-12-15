@@ -390,4 +390,40 @@ LsaApLogonUserEx2(
     _Out_ PSECPKG_PRIMARY_CRED PrimaryCredentials,
     _Out_ PSECPKG_SUPPLEMENTAL_CRED_ARRAY *SupplementalCredentials);
 
+/* dpapi.c */
+VOID
+MsvpDpapiInit(VOID);
+
+VOID
+MsvpDpapiLogon(
+    _In_ PLUID LogonId,
+    _In_ PSID UserSid,
+    _In_ PCUNICODE_STRING Password);
+
+VOID
+MsvpDpapiLogoff(
+    _In_ PLUID LogonId);
+
+PVOID
+MsvpDpapiChangeBegin(
+    _In_ PSID DomainSid,
+    _In_ ULONG Rid,
+    _In_ PCUNICODE_STRING OldPassword,
+    _In_ PCUNICODE_STRING NewPassword);
+
+VOID
+MsvpDpapiChangeEnd(
+    _In_opt_ PVOID Context,
+    _In_ BOOLEAN Changed);
+
+NTSTATUS
+MsvpRosDpapiCall(
+    _In_ PLSA_CLIENT_REQUEST ClientRequest,
+    _In_ ULONG MessageType,
+    _In_ PVOID ProtocolSubmitBuffer,
+    _In_ ULONG SubmitBufferLength,
+    _Out_ PVOID *ProtocolReturnBuffer,
+    _Out_ PULONG ReturnBufferLength,
+    _Out_ PNTSTATUS ProtocolStatus);
+
 /* EOF */

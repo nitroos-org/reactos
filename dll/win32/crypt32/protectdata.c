@@ -39,10 +39,18 @@
 #include <string.h>
 #include <stdlib.h>
 
+#ifdef __REACTOS__
+#include "ntstatus.h"
+#define WIN32_NO_STATUS
+#endif
 #include "windef.h"
 #include "winbase.h"
 #include "wincrypt.h"
 #include "wine/debug.h"
+#ifdef __REACTOS__
+#include "winternl.h"
+#include <dpapiros.h>
+#endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(crypt);
 
@@ -138,6 +146,8 @@ hex_str(const unsigned char *p, int n)
           hex_str((blob)->pbData, (blob)->cbData)); \
 } while (0)
 
+#ifndef __REACTOS__
+/* ReactOS: a new blob is made by the LSA (see CryptProtectData); this format is only read, for blobs made before */
 static
 void serialize_dword(DWORD value,BYTE ** ptr)
 {
@@ -160,6 +170,7 @@ void serialize_string(const BYTE *str, BYTE **ptr, DWORD len, DWORD width,
     memcpy(*ptr,str,len*width);
     *ptr+=len*width;
 }
+#endif /* __REACTOS__ */
 
 static
 BOOL unserialize_dword(const BYTE *ptr, DWORD *index, DWORD size, DWORD *value)
@@ -213,6 +224,7 @@ BOOL unserialize_string(const BYTE *ptr, DWORD *index, DWORD size,
     return TRUE;
 }
 
+#ifndef __REACTOS__
 static
 BOOL serialize(const struct protect_data_t *pInfo, DATA_BLOB *pSerial)
 {
@@ -339,6 +351,7 @@ BOOL serialize(const struct protect_data_t *pInfo, DATA_BLOB *pSerial)
 
     return TRUE;
 }
+#endif /* __REACTOS__ */
 
 static
 BOOL unserialize(const DATA_BLOB *pSerial, struct protect_data_t *pInfo)
@@ -546,6 +559,7 @@ void free_protect_data(struct protect_data_t * pInfo)
     CryptMemFree(pInfo->fingerprint.pbData);
 }
 
+#ifndef __REACTOS__
 /* copies a string into a data blob */
 static
 BYTE *convert_str_to_blob(LPCSTR str, DATA_BLOB *blob)
@@ -640,6 +654,7 @@ BOOL fill_protect_data(struct protect_data_t * pInfo, LPCWSTR szDataDescr,
 
     return TRUE;
 }
+#endif /* __REACTOS__ */
 
 static
 BOOL convert_hash_to_blob(HCRYPTHASH hHash, DATA_BLOB * blob)
@@ -790,6 +805,231 @@ report(const DATA_BLOB* pDataIn, const DATA_BLOB* pOptionalEntropy,
 
 }
 
+#ifdef __REACTOS__
+/*
+ * The keys of the data protection API live in the LSA (the MSV1_0 package, ReactOS private messages of dpapiros.h):
+ * this module sends the data there and gets the blob back, and the other way round. The LSA judges the caller by its
+ * token (the thread's, else the process's), so a blob opens only for the user who made it (a blob made with
+ * CRYPTPROTECT_LOCAL_MACHINE for any user of this computer).
+ */
+
+#define ROSDPAPI_BLOB_MAGIC 0x4250444e  /* "NDPB": the first bytes of a blob of the LSA */
+
+#ifndef NT_SUCCESS
+#define NT_SUCCESS(status) (((NTSTATUS)(status)) >= 0)
+#endif
+
+typedef struct
+{
+    USHORT Length;
+    USHORT MaximumLength;
+    PCHAR Buffer;
+} ROSDPAPI_LSA_STRING;
+
+typedef NTSTATUS (WINAPI *ROSDPAPI_CONNECT)(PHANDLE);
+typedef NTSTATUS (WINAPI *ROSDPAPI_LOOKUP)(HANDLE, ROSDPAPI_LSA_STRING *, PULONG);
+typedef NTSTATUS (WINAPI *ROSDPAPI_CALL)(HANDLE, ULONG, PVOID, ULONG, PVOID *, PULONG, NTSTATUS *);
+typedef NTSTATUS (WINAPI *ROSDPAPI_FREE)(PVOID);
+typedef ULONG (WINAPI *ROSDPAPI_TOWIN)(NTSTATUS);
+
+static CRITICAL_SECTION rosdpapi_cs;
+static CRITICAL_SECTION_DEBUG rosdpapi_cs_debug =
+{
+    0, 0, &rosdpapi_cs,
+    { &rosdpapi_cs_debug.ProcessLocksList, &rosdpapi_cs_debug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": rosdpapi_cs") }
+};
+static CRITICAL_SECTION rosdpapi_cs = { &rosdpapi_cs_debug, -1, 0, 0, 0, 0 };
+static HANDLE rosdpapi_lsa;
+static ULONG rosdpapi_package;
+static ROSDPAPI_CALL rosdpapi_callpackage;
+static ROSDPAPI_FREE rosdpapi_freebuffer;
+
+/* The untrusted connection of this process to the LSA (made once; a failure is tried again at the next call) */
+static NTSTATUS rosdpapi_connect(HANDLE *lsa, ULONG *package)
+{
+    static char package_name[] = "MICROSOFT_AUTHENTICATION_PACKAGE_V1_0";
+    ROSDPAPI_LSA_STRING name;
+    ROSDPAPI_CONNECT connect;
+    ROSDPAPI_LOOKUP lookup;
+    HMODULE secur32;
+    HANDLE handle = NULL;
+    NTSTATUS status = STATUS_SUCCESS;
+
+    EnterCriticalSection(&rosdpapi_cs);
+    if (!rosdpapi_lsa)
+    {
+        secur32 = LoadLibraryW(L"secur32.dll");
+        connect = secur32 ? (ROSDPAPI_CONNECT)GetProcAddress(secur32, "LsaConnectUntrusted") : NULL;
+        lookup = secur32 ? (ROSDPAPI_LOOKUP)GetProcAddress(secur32, "LsaLookupAuthenticationPackage") : NULL;
+        rosdpapi_callpackage = secur32 ? (ROSDPAPI_CALL)GetProcAddress(secur32, "LsaCallAuthenticationPackage") : NULL;
+        rosdpapi_freebuffer = secur32 ? (ROSDPAPI_FREE)GetProcAddress(secur32, "LsaFreeReturnBuffer") : NULL;
+        if (!connect || !lookup || !rosdpapi_callpackage || !rosdpapi_freebuffer)
+        {
+            status = STATUS_NOT_SUPPORTED;
+        }
+        else
+        {
+            status = connect(&handle);
+            if (NT_SUCCESS(status))
+            {
+                name.Buffer = package_name;
+                name.Length = sizeof(package_name) - 1;
+                name.MaximumLength = sizeof(package_name);
+                status = lookup(handle, &name, &rosdpapi_package);
+                if (NT_SUCCESS(status))
+                    rosdpapi_lsa = handle;
+                else
+                    CloseHandle(handle);
+            }
+        }
+        /* secur32 stays loaded while the connection is open; without one it is not needed */
+        if (!rosdpapi_lsa && secur32)
+            FreeLibrary(secur32);
+    }
+    *lsa = rosdpapi_lsa;
+    *package = rosdpapi_package;
+    LeaveCriticalSection(&rosdpapi_cs);
+    return status;
+}
+
+/* The Win32 error of an outcome of the LSA */
+static DWORD rosdpapi_error(NTSTATUS status)
+{
+    HMODULE advapi32;
+    ROSDPAPI_TOWIN towin;
+
+    switch (status)
+    {
+    case STATUS_DECRYPTION_FAILED:          /* the blob was changed, or another entropy was given */
+    case STATUS_INVALID_PARAMETER:
+        return ERROR_INVALID_DATA;
+    case STATUS_ROS_DPAPI_NO_KEY:           /* no key of the caller opens it */
+        return NTE_BAD_KEY_STATE;
+    case STATUS_BAD_IMPERSONATION_LEVEL:
+        return ERROR_BAD_IMPERSONATION_LEVEL;
+    case STATUS_CANT_OPEN_ANONYMOUS:
+        return ERROR_CANT_OPEN_ANONYMOUS;
+    }
+    advapi32 = GetModuleHandleW(L"advapi32.dll");
+    towin = advapi32 ? (ROSDPAPI_TOWIN)GetProcAddress(advapi32, "LsaNtStatusToWinError") : NULL;
+    return towin ? towin(status) : ERROR_INTERNAL_ERROR;
+}
+
+/* MsV1_0RosDpapiProtect (descr: the description) or MsV1_0RosDpapiUnprotect (out_descr: gets the description) */
+static BOOL rosdpapi_call(ULONG message, DWORD flags, const DATA_BLOB *data, const DATA_BLOB *entropy,
+                          LPCWSTR descr, DATA_BLOB *out, LPWSTR *out_descr)
+{
+    MSV1_0_ROS_DPAPI_REQUEST *request;
+    MSV1_0_ROS_DPAPI_RESPONSE *response = NULL;
+    ULONG entropy_len = (entropy && entropy->pbData) ? entropy->cbData : 0;
+    ULONG descr_len = descr ? lstrlenW(descr) * sizeof(WCHAR) : 0;
+    ULONG size, response_len = 0;
+    NTSTATUS status, protocol = STATUS_SUCCESS;
+    HANDLE lsa;
+    ULONG package;
+    BYTE *p;
+
+    out->pbData = NULL;
+    out->cbData = 0;
+    if (out_descr)
+        *out_descr = NULL;
+
+    if ((data->cbData && !data->pbData) || data->cbData > DPAPI_ROS_MAX_DATA || entropy_len > DPAPI_ROS_MAX_DATA ||
+        descr_len > DPAPI_ROS_MAX_DATA || data->cbData + descr_len > DPAPI_ROS_MAX_DATA)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    size = sizeof(*request) + data->cbData + entropy_len + descr_len;
+    request = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size);
+    if (!request)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    request->MessageType = message;
+    request->Flags = (flags & CRYPTPROTECT_LOCAL_MACHINE) ? DPAPI_ROS_LOCAL_MACHINE : 0;
+    p = (BYTE *)(request + 1);
+    request->DataOffset = (ULONG)(p - (BYTE *)request);
+    request->DataLength = data->cbData;
+    if (data->cbData)
+        memcpy(p, data->pbData, data->cbData);
+    p += data->cbData;
+    request->EntropyOffset = (ULONG)(p - (BYTE *)request);
+    request->EntropyLength = entropy_len;
+    if (entropy_len)
+        memcpy(p, entropy->pbData, entropy_len);
+    p += entropy_len;
+    request->DescriptionOffset = (ULONG)(p - (BYTE *)request);
+    request->DescriptionLength = descr_len;
+    if (descr_len)
+        memcpy(p, descr, descr_len);
+
+    status = rosdpapi_connect(&lsa, &package);
+    if (NT_SUCCESS(status))
+        status = rosdpapi_callpackage(lsa, package, request, size, (PVOID *)&response, &response_len, &protocol);
+    SecureZeroMemory(request, size);
+    HeapFree(GetProcessHeap(), 0, request);
+
+    if (NT_SUCCESS(status) && !NT_SUCCESS(protocol))
+        status = protocol;
+    if (NT_SUCCESS(status) &&
+        (!response || response_len < sizeof(*response) || response->MessageType != message ||
+         response->DataOffset > response_len || response->DataLength > response_len - response->DataOffset ||
+         response->DescriptionOffset > response_len ||
+         response->DescriptionLength > response_len - response->DescriptionOffset ||
+         (response->DescriptionLength & 1)))
+    {
+        status = STATUS_INTERNAL_ERROR;
+    }
+
+    if (NT_SUCCESS(status))
+    {
+        out->pbData = LocalAlloc(LMEM_FIXED, response->DataLength ? response->DataLength : 1);
+        if (out_descr)
+            *out_descr = LocalAlloc(LMEM_FIXED, response->DescriptionLength + sizeof(WCHAR));
+        if (!out->pbData || (out_descr && !*out_descr))
+        {
+            LocalFree(out->pbData);
+            out->pbData = NULL;
+            if (out_descr)
+            {
+                LocalFree(*out_descr);
+                *out_descr = NULL;
+            }
+            status = STATUS_NO_MEMORY;
+        }
+        else
+        {
+            out->cbData = response->DataLength;
+            memcpy(out->pbData, (BYTE *)response + response->DataOffset, response->DataLength);
+            if (out_descr)
+            {
+                memcpy(*out_descr, (BYTE *)response + response->DescriptionOffset, response->DescriptionLength);
+                (*out_descr)[response->DescriptionLength / sizeof(WCHAR)] = 0;
+            }
+        }
+    }
+
+    if (response)
+    {
+        SecureZeroMemory(response, response_len);
+        rosdpapi_freebuffer(response);
+    }
+
+    if (!NT_SUCCESS(status))
+    {
+        TRACE("the LSA answered 0x%08lx\n", status);
+        SetLastError(status == STATUS_NO_MEMORY ? ERROR_NOT_ENOUGH_MEMORY : rosdpapi_error(status));
+        return FALSE;
+    }
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
+#endif /* __REACTOS__ */
+
 
 /***************************************************************************
  * CryptProtectData     [CRYPT32.@]
@@ -825,6 +1065,24 @@ BOOL WINAPI CryptProtectData(DATA_BLOB* pDataIn,
                              CRYPTPROTECT_PROMPTSTRUCT* pPromptStruct,
                              DWORD dwFlags,
                              DATA_BLOB* pDataOut)
+#ifdef __REACTOS__
+{
+    TRACE("called\n");
+
+    if (!pDataIn || !pDataOut)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    /* debug: show our arguments */
+    report(pDataIn,pOptionalEntropy,pPromptStruct,dwFlags);
+    TRACE("\tszDataDescr: %p %s\n", szDataDescr,
+          szDataDescr ? debugstr_w(szDataDescr) : "");
+
+    return rosdpapi_call(MsV1_0RosDpapiProtect, dwFlags, pDataIn, pOptionalEntropy, szDataDescr, pDataOut, NULL);
+}
+#else
 {
     BOOL rc = FALSE;
     HCRYPTPROV hProv;
@@ -956,6 +1214,7 @@ finished:
 
     return rc;
 }
+#endif /* __REACTOS__ */
 
 
 /***************************************************************************
@@ -1022,6 +1281,13 @@ BOOL WINAPI CryptUnprotectData(DATA_BLOB* pDataIn,
     /* debug: show our arguments */
     report(pDataIn,pOptionalEntropy,pPromptStruct,dwFlags);
     TRACE("\tppszDataDescr: %p\n", ppszDataDescr);
+
+#ifdef __REACTOS__
+    /* A blob of the LSA; anything else is read as a blob of the format before it (made by this module) */
+    if (pDataIn->cbData >= sizeof(DWORD) && *(const DWORD *)pDataIn->pbData == ROSDPAPI_BLOB_MAGIC)
+        return rosdpapi_call(MsV1_0RosDpapiUnprotect, dwFlags, pDataIn, pOptionalEntropy, NULL, pDataOut,
+                             ppszDataDescr);
+#endif
 
     /* take apart the opaque blob */
     if (!unserialize(pDataIn, &protect_data))
@@ -1124,6 +1390,12 @@ finished:
             TRACE("szDataDescr: %s\n",debugstr_w(*ppszDataDescr));
         }
         TRACE_DATA_BLOB(pDataOut);
+#ifdef __REACTOS__
+        /* A blob of the old format is protected by nothing a user does not know: tell a caller who asks that it
+           should protect the data again (CryptProtectData makes a blob of the LSA) */
+        if (dwFlags & CRYPTPROTECT_VERIFY_PROTECTION)
+            SetLastError(CRYPT_I_NEW_PROTECTION_REQUIRED);
+#endif
     }
 
     TRACE("returning %s\n", rc ? "ok" : "FAIL");
