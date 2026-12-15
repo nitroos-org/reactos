@@ -60,6 +60,9 @@
 #define STRING_MOVE_ERROR1         342
 #define STRING_MOVE_ERROR2         343
 #define STRING_MOVE_ERROR3         344
+#define STRING_MOVE_ERROR4         351
+#define STRING_MOVE_FILES          352
+#define STRING_MOVE_DIRS           353
 #define STRING_SET_ENV_ERROR       345
 #define STRING_REN_ERROR           346
 #define STRING_TIME_ERROR          348
