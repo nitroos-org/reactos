@@ -445,6 +445,19 @@ title         new title\n"
     STRING_ALIAS_ERROR "Command line too long after alias expansion!\n"
     STRING_ASSOC_ERROR "File association not found for extension %s\n"
     STRING_FTYPE_ERROR "File type '%s' not found or no open command associated with it.\n"
+    STRING_SETLOCAL_HELP "Starts localization of environment changes in a batch file.\n\n\
+SETLOCAL [ENABLEEXTENSIONS | DISABLEEXTENSIONS]\n\
+         [ENABLEDELAYEDEXPANSION | DISABLEDELAYEDEXPANSION]\n\n\
+  ENABLEEXTENSIONS         Turns on the command extensions.\n\
+  DISABLEEXTENSIONS        Turns off the command extensions.\n\
+  ENABLEDELAYEDEXPANSION   Turns on delayed environment variable expansion.\n\
+  DISABLEDELAYEDEXPANSION  Turns off delayed environment variable expansion.\n\n\
+Changes made to the environment, the current drive and the current directory after\n\
+SETLOCAL are undone by the matching ENDLOCAL, or when the batch file ends."
+    STRING_ENDLOCAL_HELP "Ends localization of environment changes in a batch file.\n\n\
+ENDLOCAL\n\n\
+The environment, the current drive and the current directory are restored to the\n\
+values they had at the matching SETLOCAL."
     STRING_BATCH_ERROR "Error opening batch file\n"
     STRING_CHOICE_ERROR "Μη έγκυρη επιλογή. Expected format: /C[:]options\n"
     STRING_CHOICE_ERROR_TXT "Μη έγκυρη επιλογή. Expected format: /T[:]c,nn\n"

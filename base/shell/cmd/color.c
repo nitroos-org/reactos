@@ -36,8 +36,9 @@ INT CommandColor(LPTSTR rest)
     /* The user asked for help */
     if (_tcsncmp(rest, _T("/?"), 2) == 0)
     {
+        /* Windows ends this help with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
         ConOutResPaging(TRUE, STRING_COLOR_HELP1);
-        return 0;
+        return 1;
     }
 
     /* Let's prepare %ERRORLEVEL% */

@@ -75,8 +75,9 @@ INT CommandEcho (LPTSTR param)
 
     if (!_tcsncmp (p1, _T("/?"), 2))
     {
+        /* Windows ends this help with exit code 1 (the help goes to standard output); ERRORLEVEL stays as it was */
         ConOutResPaging(TRUE,STRING_ECHO_HELP4);
-        return 0;
+        return 1;
     }
 
     if (!OnOffCommand(p1, &bEcho, STRING_ECHO_HELP5))

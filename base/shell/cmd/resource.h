@@ -231,6 +231,8 @@
 
 #define STRING_FTYPE_HELP  743
 #define STRING_FTYPE_ERROR 744
+#define STRING_SETLOCAL_HELP 745
+#define STRING_ENDLOCAL_HELP 746
 
 /* These strings are language independent (cmd.rc) */
 #define STRING_FREEDOS_DEV 800

@@ -447,6 +447,19 @@ title         nowy tytuł okna\n"
     STRING_ALIAS_ERROR "Linia poleceń zbyt długa po rozszerzeniu aliasa!\n"
     STRING_ASSOC_ERROR "Nie można odnaleźć skojarzenia pliku dla rozszerzenia %s\n"
     STRING_FTYPE_ERROR "File type '%s' not found or no open command associated with it.\n"
+    STRING_SETLOCAL_HELP "Starts localization of environment changes in a batch file.\n\n\
+SETLOCAL [ENABLEEXTENSIONS | DISABLEEXTENSIONS]\n\
+         [ENABLEDELAYEDEXPANSION | DISABLEDELAYEDEXPANSION]\n\n\
+  ENABLEEXTENSIONS         Turns on the command extensions.\n\
+  DISABLEEXTENSIONS        Turns off the command extensions.\n\
+  ENABLEDELAYEDEXPANSION   Turns on delayed environment variable expansion.\n\
+  DISABLEDELAYEDEXPANSION  Turns off delayed environment variable expansion.\n\n\
+Changes made to the environment, the current drive and the current directory after\n\
+SETLOCAL are undone by the matching ENDLOCAL, or when the batch file ends."
+    STRING_ENDLOCAL_HELP "Ends localization of environment changes in a batch file.\n\n\
+ENDLOCAL\n\n\
+The environment, the current drive and the current directory are restored to the\n\
+values they had at the matching SETLOCAL."
     STRING_BATCH_ERROR "Błąd podczas otwierania pliku wsadowego\n"
     STRING_CHOICE_ERROR "Parametr niepoprawny. Poprawna forma: /C[:]opcja\n"
     STRING_CHOICE_ERROR_TXT "Parametr niepoprawny. Poprawna forma: /T[:]c,nn\n"
