@@ -110,6 +110,8 @@ list(APPEND SOURCE
     AccountLockout.c
     SddlSidAliases.c
     LogonUserUserRights.c
+    LsaDomainNameCounted.c
+    LsaLookupNameSplit.c
     LsaLookupLeak.c
     LsaLookupHandles.c
     LsaLookupNamesUnmapped.c
