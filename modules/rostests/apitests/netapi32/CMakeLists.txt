@@ -29,6 +29,7 @@ list(APPEND SOURCE
     NetWkstaUserGetInfo.c
     SamAccessCheck.c
     SamRequestChecks.c
+    SamRequestRefusals.c
     SamSetPasswordClass.c
     SamSetPasswordClassLeftover.c
     SamSetPasswordClassRpc.c
