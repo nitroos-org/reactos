@@ -2567,17 +2567,6 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
         TRACE("-- idlist=%p (%s)\n", sei_tmp.lpIDList, debugstr_w(wszApplicationName));
     }
 
-    /* shell:AppsFolder\<id> of a Start menu shortcut starts that shortcut */
-    if (!(sei_tmp.fMask & SEE_MASK_IDLIST) && StrCmpNIW(sei_tmp.lpFile, L"shell:AppsFolder\\", 17) == 0)
-    {
-        CHeapPtr<WCHAR, CLocalAllocator> lnk;
-        if (lnk.Allocate(dwApplicationNameLen) && SUCCEEDED(SHELL32_AppsFolderIdToLink(sei_tmp.lpFile + 17, lnk, min(dwApplicationNameLen, (DWORD)MAX_PATH))))
-        {
-            wszApplicationName.Attach(lnk.Detach());
-            sei_tmp.lpFile = wszApplicationName;
-        }
-    }
-
     if ((sei_tmp.fMask & SEE_MASK_DOENVSUBST) && !StrIsNullOrEmpty(sei_tmp.lpFile))
     {
         WCHAR *tmp = expand_environment(sei_tmp.lpFile);
