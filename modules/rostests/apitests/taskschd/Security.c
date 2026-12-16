@@ -291,6 +291,78 @@ static void test_paths(void)
     ok(hr == S_OK, "DeleteTask(folder): 0x%lx\n", hr);
 }
 
+/*
+ * The folder enumerations build "<system>\tasks\<path>\*" in a buffer of MAX_PATH characters. A path whose full
+ * name does not leave room for the pattern and the terminator answers ERROR_FILENAME_EXCED_RANGE; one that does
+ * is looked up (the folder is not there: ERROR_FILE_NOT_FOUND).
+ */
+static void free_names(TASK_NAMES names, DWORD count)
+{
+    DWORD i;
+
+    for (i = 0; i < count; i++) free(names[i]);
+    free(names);
+}
+
+static void enum_path_with_full_length(unsigned int full_length, WCHAR *path)
+{
+    WCHAR sysdir[MAX_PATH];
+    unsigned int prefix, i;
+
+    prefix = GetSystemDirectoryW(sysdir, ARRAYSIZE(sysdir)) + wcslen(L"\\tasks\\");
+    path[0] = '\\';
+    for (i = 0; i < full_length - prefix; i++) path[1 + i] = 'e';
+    path[1 + i] = 0;
+}
+
+static void test_enum_path(void)
+{
+    static const struct { unsigned int full_length; BOOL refused; } cases[] =
+    {
+        { 200, FALSE }, { 256, FALSE }, { 257, FALSE }, { 259, TRUE }, { 261, TRUE },
+    };
+    WCHAR path[300];
+    DWORD start, count;
+    TASK_NAMES names;
+    HRESULT hr;
+    unsigned int i;
+
+    if (!bind_local()) return;
+
+    for (i = 0; i < ARRAYSIZE(cases); i++)
+    {
+        enum_path_with_full_length(cases[i].full_length, path);
+        start = count = 0;
+        names = NULL;
+        RPC_CALL(SchRpcEnumTasks(path, 0, &start, 0, &count, &names));
+        if (cases[i].refused)
+            ok(hr == HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE) || hr == HRESULT_FROM_WIN32(ERROR_INVALID_NAME),
+               "EnumTasks(full name of %u characters): 0x%lx\n", cases[i].full_length, hr);
+        else
+            ok(hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),
+               "EnumTasks(full name of %u characters): 0x%lx\n", cases[i].full_length, hr);
+        ok(!count && !names, "EnumTasks(full name of %u characters) returned %lu names\n", cases[i].full_length, count);
+
+        start = count = 0;
+        names = NULL;
+        RPC_CALL(SchRpcEnumFolders(path, 0, &start, 0, &count, &names));
+        if (cases[i].refused)
+            ok(hr == HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE) || hr == HRESULT_FROM_WIN32(ERROR_INVALID_NAME),
+               "EnumFolders(full name of %u characters): 0x%lx\n", cases[i].full_length, hr);
+        else
+            ok(hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),
+               "EnumFolders(full name of %u characters): 0x%lx\n", cases[i].full_length, hr);
+        ok(!count && !names, "EnumFolders(full name of %u characters) returned %lu names\n", cases[i].full_length, count);
+    }
+
+    /* a folder that is there lists its tasks as before */
+    start = count = 0;
+    names = NULL;
+    RPC_CALL(SchRpcEnumTasks(FOLDER, 0, &start, 0, &count, &names));
+    ok(hr == S_OK || hr == S_FALSE, "EnumTasks(folder): 0x%lx\n", hr);
+    if (names) free_names(names, count);
+}
+
 /* ---- XML size, update, Run -------------------------------------------------------------- */
 
 static WCHAR *padded_xml(unsigned int chars)
@@ -1056,6 +1128,7 @@ START_TEST(TaskSchedulerSecurity)
 
     /* "TaskSchedulerSecurity <name>" runs one part only */
     if (section("paths")) test_paths();
+    if (section("enumpath")) test_enum_path();
     if (section("xml")) test_xml_size();
     if (section("failures")) test_registration_failures();
     if (section("overlap")) test_run_overlap();
