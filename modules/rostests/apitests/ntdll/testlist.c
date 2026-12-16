@@ -46,6 +46,7 @@ extern void func_KUserBuildNumber(void);
 extern void func_LdrInitQueueEscape(void);
 extern void func_LdrLoadDllPendingInit(void);
 extern void func_LdrLoadUnloadStress(void);
+extern void func_LdrRelocateNotCached(void);
 extern void func_LdrSharedReadOnlySection(void);
 extern void func_LdrShutdownThread(void);
 extern void func_load_notifications(void);
@@ -374,6 +375,7 @@ const struct test winetest_testlist[] =
     { "LdrInitQueueEscape",            func_LdrInitQueueEscape },
     { "LdrLoadDllPendingInit",          func_LdrLoadDllPendingInit },
     { "LdrLoadUnloadStress",            func_LdrLoadUnloadStress },
+    { "LdrRelocateNotCached",          func_LdrRelocateNotCached },
     { "LdrSharedReadOnlySection",      func_LdrSharedReadOnlySection },
     { "LdrShutdownThread",              func_LdrShutdownThread },
     { "load_notifications",             func_load_notifications },

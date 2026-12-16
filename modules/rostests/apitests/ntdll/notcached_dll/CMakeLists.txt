@@ -1,0 +1,11 @@
+add_library(notcached_dll MODULE notcached_dll.c)
+set_module_type(notcached_dll win32dll ENTRYPOINT DllMain 12 IMAGEBASE default)
+add_importlibs(notcached_dll kernel32 ntdll)
+add_dependencies(notcached_dll psdk)
+if(NOT MSVC)
+    # gas has no flag for IMAGE_SCN_MEM_NOT_CACHED: set it on the read-only section after the link ("!K" adds it)
+    add_custom_command(TARGET notcached_dll POST_BUILD
+        COMMAND native-pefixup --section:.rnc,!K $<TARGET_FILE:notcached_dll>)
+    set_property(TARGET notcached_dll APPEND PROPERTY LINK_DEPENDS $<TARGET_PROPERTY:native-pefixup,IMPORTED_LOCATION>)
+endif()
+add_rostests_file(TARGET notcached_dll)
