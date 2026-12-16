@@ -336,12 +336,8 @@ typedef struct _OBJECT_TYPE_INFORMATION
     ULONG ValidAccessMask;
     BOOLEAN SecurityRequired;
     BOOLEAN MaintainHandleCount;
-#if (NTDDI_VERSION >= NTDDI_WINBLUE)
-    UCHAR TypeIndex;
+    UCHAR TypeIndex; /* in the two bytes that were reserved before Windows 8.1 */
     CHAR ReservedByte;
-#else
-    CHAR Reserved[2];
-#endif
     ULONG PoolType;
     ULONG DefaultPagedPoolCharge;
     ULONG DefaultNonPagedPoolCharge;
