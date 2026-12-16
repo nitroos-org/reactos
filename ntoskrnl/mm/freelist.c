@@ -293,8 +293,10 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
 
             if (Page == 0)
             {
-                /* This is not good... hopefully we have at least SOME pages */
-                ASSERT(PagesFound);
+                /*
+                 * No page is left: the MDL is shorter than asked (ByteCount says how much), and when it has no
+                 * page at all, it is freed below and the caller gets NULL.
+                 */
                 break;
             }
 
