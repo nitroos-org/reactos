@@ -138,9 +138,11 @@ START_TEST(ConsoleHistoryBounds)
     GetConsoleCommandHistoryW(Buffer, sizeof(Buffer), ExeName);
     ok(Bytes == 5 * sizeof(WCHAR) && !wcscmp(Buffer, L"four"), "after a fourth command %lu bytes, \"%ls\"\n", Bytes, Buffer);
 
-    ok(SetConsoleNumberOfCommandsW(0, ExeName), "SetConsoleNumberOfCommandsW(0) failed: %lu\n", GetLastError());
+    /* A history size of 0 holds nothing, also after a command is entered (Windows 10 22H2 measured) */
+    SetHistorySize(0);
+    ok(HistoryBytes() == 0, "history of size 0 holds %lu bytes\n", HistoryBytes());
     TypeLine(L"five");
-    trace("history of no command after a command: %lu bytes\n", HistoryBytes());
+    ok(HistoryBytes() == 0, "history of size 0 holds %lu bytes after a command\n", HistoryBytes());
     ok(SetConsoleNumberOfCommandsW(8, ExeName), "SetConsoleNumberOfCommandsW(8) failed: %lu\n", GetLastError());
     TypeLine(L"six");
     ok(HistoryBytes() == 4 * sizeof(WCHAR), "after growing, %lu bytes\n", HistoryBytes());
