@@ -491,6 +491,43 @@ CsrApiRequestThread(
             continue;
         }
 
+        /*
+         * An API request is as long as its sender made it. The server DLLs
+         * give no request size per API, so what is checked here is that the
+         * request carries the CSR header (the API number is read from it),
+         * and what it did not carry reads as zero: the buffer is the one this
+         * thread received its earlier requests in, and a handler must not see
+         * their fields past the received length.
+         */
+        if (MessageType == LPC_REQUEST || MessageType == LPC_DATAGRAM)
+        {
+            ULONG ReceivedLength = (USHORT)ReceiveMsg.Header.u1.s1.DataLength;
+
+            if (ReceivedLength < FIELD_OFFSET(CSR_API_MESSAGE, Data) - sizeof(PORT_MESSAGE))
+            {
+                if (MessageType == LPC_REQUEST)
+                {
+                    /* Answer with the CSR header: the status is in it */
+                    RtlZeroMemory(&ReceiveMsg.Header + 1, sizeof(ReceiveMsg) - sizeof(PORT_MESSAGE));
+                    ReceiveMsg.Header.u1.s1.DataLength = FIELD_OFFSET(CSR_API_MESSAGE, Data) - sizeof(PORT_MESSAGE);
+                    ReceiveMsg.Header.u1.s1.TotalLength = FIELD_OFFSET(CSR_API_MESSAGE, Data);
+                    ReceiveMsg.Status = STATUS_INFO_LENGTH_MISMATCH;
+                    ReplyMsg = &ReceiveMsg;
+                }
+                else
+                {
+                    ReplyMsg = NULL;
+                }
+                ReplyPort = CsrApiPort;
+                continue;
+            }
+
+            if (ReceivedLength > sizeof(ReceiveMsg) - sizeof(PORT_MESSAGE))
+                ReceivedLength = sizeof(ReceiveMsg) - sizeof(PORT_MESSAGE);
+            RtlZeroMemory((PUCHAR)&ReceiveMsg + sizeof(PORT_MESSAGE) + ReceivedLength,
+                          sizeof(ReceiveMsg) - sizeof(PORT_MESSAGE) - ReceivedLength);
+        }
+
         /* It's some other kind of request. Get the lock for the lookup */
         CsrAcquireProcessLock();
 
