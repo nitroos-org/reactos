@@ -9,6 +9,7 @@ list(APPEND SOURCE
     CM_Get_DevNode_Property_Keys.c
     CM_Register_Notification.c
     CM_Get_Device_Interface_List.c
+    CM_Get_Device_ID_List.c
     RegisterDeviceNotification.c
     devclass.c
     HdaFunctionDevice.c

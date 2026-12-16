@@ -23,6 +23,7 @@ extern void func_CM_Get_Device_Interface_Property(void);
 extern void func_CM_Get_Class_Property(void);
 extern void func_CM_Get_Device_Interface_List(void);
 extern void func_RegisterDeviceNotification(void);
+extern void func_CM_Get_Device_ID_List(void);
 
 const struct test winetest_testlist[] =
 {
@@ -47,5 +48,6 @@ const struct test winetest_testlist[] =
     { "CM_Get_Class_Property", func_CM_Get_Class_Property },
     { "CM_Get_Device_Interface_List", func_CM_Get_Device_Interface_List },
     { "RegisterDeviceNotification", func_RegisterDeviceNotification },
+    { "CM_Get_Device_ID_List", func_CM_Get_Device_ID_List },
     { 0, 0 }
 };
