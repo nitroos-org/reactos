@@ -200,7 +200,8 @@ AutounattendTranslate(
     _Outptr_ PSTR *InfText,
     _Out_ PULONG InfLength,
     _Out_writes_z_(ErrorChars) PSTR Error,
-    _In_ ULONG ErrorChars);
+    _In_ ULONG ErrorChars,
+    _Out_opt_ PBOOLEAN NoDestination);    /* TRUE: the file names no disk and partition to install to */
 
 VOID
 NTAPI

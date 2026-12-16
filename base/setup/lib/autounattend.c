@@ -1667,8 +1667,8 @@ AuResolveDisk(AU_CTX *C)
                 AuLogf(C, "autounattend.xml: PartitionID \"%.20s\" is not a partition number: not used", S);
         }
     }
-    /* InstallToAvailablePartition would let setup pick a partition of the disk by itself: never mapped (it is left
-     * unmarked, so that the log names it as ignored) */
+    /* InstallToAvailablePartition would let setup pick a partition of the disk by itself: never mapped (it is marked
+     * as seen, and the log line below says that it is not used) */
     if (C->InstallToAvailableNode)
         AuLogf(C, "autounattend.xml: InstallToAvailablePartition is not used: setup does not choose a partition by itself");
     HaveTarget = HaveInstallTo && DiskGiven && PartGiven;
@@ -1867,6 +1867,8 @@ AuOut(AU_OUT *O, PCSTR Text)
         if (O->Buf)
         {
             RtlCopyMemory(New, O->Buf, O->Len);
+            /* the text may hold passwords: the old buffer is wiped before it is freed */
+            RtlSecureZeroMemory(O->Buf, O->Len);
             RtlFreeHeap(RtlGetProcessHeap(), 0, O->Buf);
         }
         O->Buf = New;
@@ -1950,7 +1952,8 @@ AutounattendTranslate(
     _Outptr_ PSTR *InfText,
     _Out_ PULONG InfLength,
     _Out_writes_z_(ErrorChars) PSTR Error,
-    _In_ ULONG ErrorChars)
+    _In_ ULONG ErrorChars,
+    _Out_opt_ PBOOLEAN NoDestination)
 {
     AU_DOC Doc;
     AU_CTX *C = NULL;
@@ -1964,6 +1967,8 @@ AutounattendTranslate(
 
     *InfText = NULL;
     *InfLength = 0;
+    if (NoDestination)
+        *NoDestination = FALSE;
     if (ErrorChars)
         Error[0] = 0;
     RtlZeroMemory(&Doc, sizeof(Doc));
@@ -2225,11 +2230,16 @@ AutounattendTranslate(
     *InfText = Out.Buf;
     *InfLength = Out.Len;
     Out.Buf = NULL;
+    if (NoDestination)
+        *NoDestination = !C->DiskChosen;
     Status = STATUS_SUCCESS;
 
 Done:
     if (Out.Buf)
+    {
+        RtlSecureZeroMemory(Out.Buf, Out.Len);
         RtlFreeHeap(Heap, 0, Out.Buf);
+    }
     /* the file may hold passwords: every copy is wiped before it is freed (the context, the pool of strings, the
      * UTF-8 text); the returned answer text is the caller's */
     if (C)

@@ -25,11 +25,16 @@ Translate(const VOID *Data, ULONG Size, PCSTR Arch, PSTR *Inf, PCSTR *Error)
     static CHAR ErrorText[300];
     ULONG Length;
     NTSTATUS Status;
+    BOOLEAN NoDestination = (BOOLEAN)2;
 
     LogText[0] = 0;
     *Inf = NULL;
-    Status = AutounattendTranslate(Data, Size, Arch, LogHook, Inf, &Length, ErrorText, sizeof(ErrorText));
+    Status = AutounattendTranslate(Data, Size, Arch, LogHook, Inf, &Length, ErrorText, sizeof(ErrorText),
+                                   &NoDestination);
     *Error = ErrorText;
+    /* the flag is the one the answer text carries; it is FALSE when the file is refused */
+    ok(NoDestination == (NT_SUCCESS(Status) && *Inf && strstr(*Inf, "NoDestination = yes") != NULL),
+       "NoDestination flag %d does not match the text\n", NoDestination);
     return Status;
 }
 

@@ -249,6 +249,7 @@ LoadAutounattendXml(
     NTSTATUS Status;
     PVOID Data;
     ULONG Size;
+    BOOLEAN NoDestination = FALSE;
 
     Status = ReadAnswerFile(Path, &Data, &Size);
     if (!NT_SUCCESS(Status))
@@ -263,11 +264,11 @@ LoadAutounattendXml(
     SetupLogFormat("autounattend.xml: reading %S", Path);
     Status = AutounattendTranslate(Data, Size, AUTOUNATTEND_ARCH, NULL,
                                    &UnattendXmlInf, &UnattendXmlInfLength,
-                                   UnattendXmlError, sizeof(UnattendXmlError));
+                                   UnattendXmlError, sizeof(UnattendXmlError), &NoDestination);
     /* the file may hold passwords: wiped before it is freed */
     RtlSecureZeroMemory(Data, Size);
     RtlFreeHeap(RtlGetProcessHeap(), 0, Data);
-    UnattendXmlNoDestination = NT_SUCCESS(Status) && UnattendXmlInf && strstr(UnattendXmlInf, "NoDestination = yes") != NULL;
+    UnattendXmlNoDestination = NT_SUCCESS(Status) && NoDestination;
     UnattendIsXml = TRUE;
     if (!NT_SUCCESS(Status))
     {
