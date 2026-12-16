@@ -36,6 +36,7 @@ list(APPEND SOURCE
     NotifyServiceMany.c
     NotifyServiceGiveBack.c
     NotifyServiceScm.c
+    ServiceRequestChecks.c
     TimeZoneKeys.c
     BuildSecurityDescriptor.c
     NamedPipeSD.c
@@ -236,6 +237,7 @@ list(APPEND SOURCE
 
 list(APPEND PCH_SKIP_SOURCE
     NotifyServiceScmRpc.c
+    ServiceRequestChecksRpc.c
     ScmContextHandleKindsRpc.c
     ${CMAKE_CURRENT_BINARY_DIR}/svcctl_c.c
     Saferi.c
