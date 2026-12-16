@@ -1225,8 +1225,8 @@ MmSetDirtyBit(PEPROCESS Process, PVOID Address, BOOLEAN Bit)
 /*
  * Takes the hardware dirty bit of a valid user PTE of the current process that maps Page: clears it and adds the
  * address to FlushList (the caller flushes the list, on the processors running the process, which makes a later
- * write through the mapping set the bit again).  TRUE if it was set.  A PTE that is not valid, or maps another
- * page (a private copy), is left alone.
+ * write through the mapping set the bit again).  TRUE if it was set.  A PTE that holds no frame, or maps another
+ * page (a private copy), is left alone; the PTE of a guard or no-access page holds its frame, not valid.
  * Until the list is flushed a processor may hold a TB entry with Dirty set and write without touching the PTE; that
  * write lands in the page, which the caller's segment flush (after the TB flush) writes, so no write is lost.
  */
@@ -1254,7 +1254,8 @@ MmTakeDirtyBit(
         for (;;)
         {
             OldPte.u.Long = *(volatile ULONG_PTR *)&PointerPte->u.Long;
-            if (!OldPte.u.Hard.Valid || !OldPte.u.Hard.Dirty || (PFN_FROM_PTE(&OldPte) != Page))
+            /* A guard or no-access page holds its frame and dirty bit in an entry that is not valid: taken alike */
+            if (!MI_IS_ROS_MAPPED_PTE(&OldPte) || !OldPte.u.Hard.Dirty || (PFN_FROM_PTE(&OldPte) != Page))
                 break;
             NewPte = OldPte;
             NewPte.u.Hard.Dirty = 0;
