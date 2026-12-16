@@ -14,6 +14,10 @@
 
 /* GLOBALS *****************************************************************/
 
+/* The ranges the protocol gives to the number of names and of SIDs in one lookup request */
+#define LSAP_MAX_LOOKUP_NAMES   1000
+#define LSAP_MAX_LOOKUP_SIDS    20480
+
 typedef wchar_t *PSAMPR_SERVER_NAME;
 typedef void *SAMPR_HANDLE;
 
@@ -2055,6 +2059,9 @@ LsapLookupNames(DWORD Count,
     TranslatedSids->Sids = NULL;
     *ReferencedDomains = NULL;
 
+    if (Count > LSAP_MAX_LOOKUP_NAMES)
+        return STATUS_INVALID_PARAMETER;
+
     SidsBufferLength = Count * sizeof(LSAPR_TRANSLATED_SID_EX2);
     SidsBuffer = MIDL_user_allocate(SidsBufferLength);
     if (SidsBuffer == NULL)
@@ -2664,6 +2671,14 @@ LsapLookupSids(PLSAPR_SID_ENUM_BUFFER SidEnumBuffer,
     ULONG i;
     ULONG Mapped = 0;
     NTSTATUS Status = STATUS_SUCCESS;
+
+    if (SidEnumBuffer->Entries > LSAP_MAX_LOOKUP_SIDS)
+    {
+        TranslatedNames->Entries = 0;
+        TranslatedNames->Names = NULL;
+        *ReferencedDomains = NULL;
+        return STATUS_INVALID_PARAMETER;
+    }
 
     NamesBufferLength = SidEnumBuffer->Entries * sizeof(LSAPR_TRANSLATED_NAME_EX);
     NamesBuffer = MIDL_user_allocate(NamesBufferLength);
