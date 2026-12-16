@@ -171,6 +171,7 @@ static BYTE big[65536 * 2 + 5];
 
 static const char *g_base_manifest;     /* when set, the manifest to start from (instead of pk_default_manifest) */
 static const char *g_lie_mode;          /* when set, the package has the part lie/mode with this text (AppxLyingWorker) */
+static DWORD g_wait_waits, g_wait_early, g_wait_early_ms;   /* the 20000-file row: how many waits, and how many returned a non-final state well before their 60 s */
 static DWORD g_wait_final_ms;           /* when set, Run waits again (60 s at a time) until the state is final, for at most this long (the 20000-file row) */
 static DWORD g_extra_files;             /* when set, the package has this many more one-byte files under many/ (AppxQuotaPost) */
 
@@ -312,6 +313,17 @@ struct result
     DWORD begin, state, error, extended;
 };
 
+/* a wait of the 20000-file row that came back with a state that is not final after much less than its 60 s is the service ending the wait early (not load) */
+static void NoteWait(DWORD Took, DWORD State)
+{
+    g_wait_waits++;
+    if ((State == APPXSVC_STATE_QUEUED || State == APPXSVC_STATE_PROCESSING) && Took < 55000)
+    {
+        g_wait_early++;
+        g_wait_early_ms = Took;
+    }
+}
+
 /* Add (or another kind) of TARGET by the caller whose impersonation token is TOKEN (NULL: this process) */
 static void Run(HANDLE Token, DWORD Kind, PCWSTR Target, struct result *R)
 {
@@ -319,7 +331,7 @@ static void Run(HANDLE Token, DWORD Kind, PCWSTR Target, struct result *R)
     APPXSVC_REQUEST Request = { Kind, 0, (WCHAR *)Target };
     APPXSVC_STATUS Status = { 0 };
     GUID Id;
-    DWORD Extended = 0;
+    DWORD Extended = 0, WaitAt;
 
     memset(R, 0, sizeof(*R));
     if (Token) SetThreadToken(NULL, Token);
@@ -338,6 +350,7 @@ static void Run(HANDLE Token, DWORD Kind, PCWSTR Target, struct result *R)
     if (R->begin) { R->extended = Extended; goto Done; }
     Binding = Bind();
     if (!Binding) { R->begin = 0xB1D00002; goto Done; }
+    WaitAt = GetTickCount();
     RpcTryExcept
     {
         R->begin = AppxWait(Binding, &Id, 60000, &Status);
@@ -348,6 +361,7 @@ static void Run(HANDLE Token, DWORD Kind, PCWSTR Target, struct result *R)
     }
     RpcEndExcept
     RpcBindingFree(&Binding);
+    if (g_wait_final_ms && !R->begin) NoteWait(GetTickCount() - WaitAt, Status.State);
     if (g_wait_final_ms && !R->begin)
     {
         DWORD Begun = GetTickCount();
@@ -357,6 +371,7 @@ static void Run(HANDLE Token, DWORD Kind, PCWSTR Target, struct result *R)
             if (GetTickCount() - Begun >= g_wait_final_ms) break;
             Binding = Bind();
             if (!Binding) { R->begin = 0xB1D00002; goto Done; }
+            WaitAt = GetTickCount();
             RpcTryExcept
             {
                 R->begin = AppxWait(Binding, &Id, 60000, &Status);
@@ -368,6 +383,7 @@ static void Run(HANDLE Token, DWORD Kind, PCWSTR Target, struct result *R)
             RpcEndExcept
             RpcBindingFree(&Binding);
             if (R->begin) break;
+            NoteWait(GetTickCount() - WaitAt, Status.State);
         }
     }
     R->state = Status.State;
@@ -1824,6 +1840,30 @@ static void ClassExtensionsHeal(void)
     }
 }
 
+/* the class of the folder that an item list binds to as its parent */
+static BOOL ParentIsAppsFolder(PIDLIST_ABSOLUTE List)
+{
+    static const GUID AppsFolder = { 0x4234D49B, 0x0245, 0x4DF3, { 0xB7, 0x80, 0x38, 0x93, 0x94, 0x34, 0x56, 0xE1 } };
+    IShellFolder *Folder = NULL;
+    IPersist *Persist = NULL;
+    PCUITEMID_CHILD Child = NULL;
+    HRESULT Init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    CLSID Class = { 0 };
+    BOOL Same = FALSE;
+
+    if (SUCCEEDED(SHBindToParent(List, &IID_IShellFolder, (void **)&Folder, &Child)) && Folder)
+    {
+        if (SUCCEEDED(Folder->lpVtbl->QueryInterface(Folder, &IID_IPersist, (void **)&Persist)) && Persist)
+        {
+            if (SUCCEEDED(Persist->lpVtbl->GetClassID(Persist, &Class))) Same = IsEqualGUID(&Class, &AppsFolder);
+            Persist->lpVtbl->Release(Persist);
+        }
+        Folder->lpVtbl->Release(Folder);
+    }
+    if (SUCCEEDED(Init)) CoUninitialize();
+    return Same;
+}
+
 /* a read-only directory of the test's own directory with a desktop.ini that names the applications folder's class: a file-system folder binds it
  * through that class (the row "a list that reaches the folder without its item"); taken away again here and by the self-heal */
 static void JunctionDirPath(PWSTR Dir, PWSTR Ini)
@@ -2940,9 +2980,10 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
                 SetCurrentDirectoryW(Old);
                 DeleteFileW(Named);
                 DeleteFileW(NamedExe);
-                /* the same list under another root: [My Computer][applications folder][item], and what SHParseDisplayName gives for the
-                 * ::{My Computer}\\::{applications folder}\\<id> form, with the file named like the id still in the current directory: still an item
-                 * of the folder, never a file name */
+                /* the same list under another root: [My Computer][applications folder][item], and the list that SHParseDisplayName gives for the
+                 * ::{My Computer}\\::{applications folder} form with the item of the folder added (the parse of the form with the id fails: the id of
+                 * this row belongs to the REMOVED package, which the folder's parse does not accept; the row said nothing about that until it was
+                 * made to fail), with the file named like the id still in the current directory: still an item of the folder, never a file name */
                 {
                     PIDLIST_ABSOLUTE MyComputer = NULL, Rooted = NULL, Parsed;
                     WCHAR Form[MAX_PATH + 96];
@@ -2953,9 +2994,17 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
                             Rooted = ILCombine(MyComputer, Pidl);
                         if (Rooted) ExpectListRefused(L"the item list rooted at My Computer, with a program named like the id in the current directory", Rooted);
                         else ok(0, "activation: no item list rooted at My Computer\n");
-                        _snwprintf(Form, _countof(Form), L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\::{4234D49B-0245-4DF3-B780-3893943456E1}\\%ls", Aumid + 17);
+                        _snwprintf(Form, _countof(Form), L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\::{4234D49B-0245-4DF3-B780-3893943456E1}");
                         Parsed = ItemListOf(Form);
-                        if (Parsed) { ExpectListRefused(L"the item list parsed from the My Computer form, with a program named like the id in the current directory", Parsed); CoTaskMemFree(Parsed); }
+                        if (Parsed)
+                        {
+                            PIDLIST_ABSOLUTE Joined = ILCombine(Parsed, ILFindLastID(Pidl));
+
+                            if (Joined) { ExpectListRefused(L"the item list parsed from the My Computer form with the item of the folder added, with a program named like the id in the current directory", Joined); ILFree(Joined); }
+                            else ok(0, "activation: no item list of %ls and the item of the folder\n", Form);
+                            CoTaskMemFree(Parsed);
+                        }
+                        else ok(0, "activation: no item list parsed from %ls\n", Form);
                         SetCurrentDirectoryW(Old);
                         DeleteFileW(Named);
                         DeleteFileW(NamedExe);
@@ -2965,9 +3014,10 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
                     if (MyComputer) ILFree(MyComputer);
                 }
                 /* a list that reaches the folder WITHOUT its item: a read-only directory whose desktop.ini names the folder's class binds to the
-                 * folder through the file-system folder (SHParseDisplayName does not give this list: the parse of "<directory>\\<id>" fails, there is
-                 * no file of that name), so the list is made of the parsed directory and the item of the folder; with a file named like the id in the
-                 * current directory it is still the item of the folder (here refused like the same item by id), never a file name */
+                 * folder through the file-system folder. The parse of "<directory>\\<id>" gives this list only for an id that the folder accepts
+                 * (a listed one); the id of this row belongs to the REMOVED package, which the folder's parse refuses, so the list is made by hand: the
+                 * parsed directory and the item of the folder. With a file named like the id in the current directory it is still the item of the
+                 * folder (here refused like the same item by id), never a file name */
                 {
                     WCHAR Dir[MAX_PATH], Ini[MAX_PATH];
                     PIDLIST_ABSOLUTE DirList, Joined;
@@ -2977,6 +3027,8 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
                     {
                         DirList = ItemListOf(Dir);
                         Joined = DirList ? ILCombine(DirList, ILFindLastID(Pidl)) : NULL;
+                        /* the row proves nothing unless the directory really binds to the applications folder: its parent is that folder */
+                        if (Joined) ok(ParentIsAppsFolder(Joined), "activation: the parent of the item list through %ls is not the applications folder\n", Dir);
                         if (Joined) ExpectListRefused(L"the item list of a read-only directory that names the folder's class and the item of the folder, with a program named like the id in the current directory", Joined);
                         else ok(0, "activation: no item list of %ls and the item of the folder\n", Dir);
                         if (Joined) ILFree(Joined);
@@ -4591,13 +4643,15 @@ static void ManyRow(const struct signer *Good, DWORD Files)
         g_extra_files = 0;
         Start = GetTickCount();
         g_wait_final_ms = 300000; /* waits until the state is final, for about 5 minutes: load is not a failure, a wait that ends early is */
+        g_wait_waits = g_wait_early = g_wait_early_ms = 0;
         Run(NULL, APPXSVC_OP_STAGE, Path, &R);
         g_wait_final_ms = 0;
         Took = GetTickCount() - Start;
     }
+    ok(g_wait_early == 0, "M: %lu of %lu waits of the stage returned a state that is not final after only %lu ms of 60000 (total %lu ms)\n", g_wait_early, g_wait_waits, g_wait_early_ms, Took);
     ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "M: stage of %lu files took %lu ms: begin %lx state %lu error %lx extended %lx\n", Files, Took, R.begin, R.state, R.error, R.extended);
     Note("M: %lu files: stage %lu ms\n", Files, Took);
-    trace("M: %lu files: stage %lu ms\n", Files, Took);
+    trace("M: %lu files: stage %lu ms in %lu waits\n", Files, Took, g_wait_waits);
     if (R.state == APPXSVC_STATE_COMPLETED && FirstRootEntry(Full, MAX_PATH))
     {
         WCHAR Path[700];
