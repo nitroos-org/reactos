@@ -43,11 +43,14 @@ ConvertInputUnicodeToAnsi(PCONSRV_CONSOLE Console,
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+/* Limits of ConsolepSetHistory */
+#define CONSRV_HISTORY_SIZE_MAX     32767
+#define CONSRV_HISTORY_BUFFERS_MAX  65535
+
 /*
  * The list of entries of a history buffer takes NumEntries * sizeof(UNICODE_STRING)
  * bytes. The count comes from the client (or from the registry): a count whose
  * byte size does not fit a SIZE_T is refused.
- * The largest count Windows accepts is not documented: VERIFY ON ORACLE.
  */
 static PUNICODE_STRING
 HistoryAllocEntries(IN ULONG NumEntries)
@@ -650,6 +653,17 @@ CON_API_NOCONSOLE(SrvSetConsoleHistory,
 #if (_WIN32_WINNT >= _WIN32_WINNT_VISTA)
     NTSTATUS Status;
     PCONSRV_CONSOLE Console;
+
+    /*
+     * Windows 10 22H2 measured: a history size of 0 to 32767 is taken and 32768 and more is refused,
+     * a number of history buffers of 0 to 32767 is taken and 65536 and more is refused. A number of
+     * buffers from 32768 to 65535 is not measured and is taken.
+     */
+    if (HistoryInfoRequest->HistoryBufferSize > CONSRV_HISTORY_SIZE_MAX ||
+        HistoryInfoRequest->NumberOfHistoryBuffers > CONSRV_HISTORY_BUFFERS_MAX)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
 
     Status = ConSrvGetConsole(ProcessData,
                               &Console, TRUE);

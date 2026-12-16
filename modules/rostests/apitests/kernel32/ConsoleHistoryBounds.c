@@ -13,6 +13,17 @@ typedef DWORD (WINAPI *PGET_HISTORY)(LPWSTR, DWORD, LPCWSTR);
 typedef BOOL (WINAPI *PSET_NUMBER_OF_COMMANDS)(DWORD, LPCWSTR);
 typedef VOID (WINAPI *PEXPUNGE_HISTORY)(LPCWSTR);
 
+/* CONSOLE_HISTORY_INFO and its functions are not declared for the Windows version these tests are built for */
+typedef struct _TEST_HISTORY_INFO
+{
+    ULONG cbSize;
+    UINT HistoryBufferSize;
+    UINT NumberOfHistoryBuffers;
+    DWORD dwFlags;
+} TEST_HISTORY_INFO;
+typedef BOOL (WINAPI *PHISTORY_INFO)(TEST_HISTORY_INFO *);
+static PHISTORY_INFO pGetHistoryInfo, pSetHistoryInfo;
+
 static PGET_HISTORY_LENGTH GetConsoleCommandHistoryLengthW;
 static PGET_HISTORY GetConsoleCommandHistoryW;
 static PSET_NUMBER_OF_COMMANDS SetConsoleNumberOfCommandsW;
@@ -65,8 +76,10 @@ START_TEST(ConsoleHistoryBounds)
     GetConsoleCommandHistoryW = (PGET_HISTORY)GetProcAddress(hKernel, "GetConsoleCommandHistoryW");
     SetConsoleNumberOfCommandsW = (PSET_NUMBER_OF_COMMANDS)GetProcAddress(hKernel, "SetConsoleNumberOfCommandsW");
     ExpungeConsoleCommandHistoryW = (PEXPUNGE_HISTORY)GetProcAddress(hKernel, "ExpungeConsoleCommandHistoryW");
+    pGetHistoryInfo = (PHISTORY_INFO)GetProcAddress(hKernel, "GetConsoleHistoryInfo");
+    pSetHistoryInfo = (PHISTORY_INFO)GetProcAddress(hKernel, "SetConsoleHistoryInfo");
     if (!GetConsoleCommandHistoryLengthW || !GetConsoleCommandHistoryW || !SetConsoleNumberOfCommandsW ||
-        !ExpungeConsoleCommandHistoryW)
+        !ExpungeConsoleCommandHistoryW || !pGetHistoryInfo || !pSetHistoryInfo)
     {
         skip("the history functions are not exported\n");
         return;
@@ -121,6 +134,63 @@ START_TEST(ConsoleHistoryBounds)
     /* Expunge empties the history of the program */
     ExpungeConsoleCommandHistoryW(ExeName);
     ok(HistoryBytes() == 0, "after the expunge %lu bytes\n", HistoryBytes());
+
+    /*
+     * The limits of SetConsoleHistoryInfo. Windows 10 22H2 measured: a history size of 0 to 32767 is taken and
+     * 32768, 65535, 65536, 0x7FFFFFFF, 0x80000000 and 0xFFFFFFFF are refused with error 87 (the history is
+     * left as it was); a number of history buffers of 0 to 32767 is taken and 65536, 0x7FFFFFFF and 0xFFFFFFFF are
+     * refused with error 87. A number of buffers from 32768 to 65535 was not measured and is not asserted.
+     */
+    {
+        TEST_HISTORY_INFO Info, Check, Saved;
+        static const DWORD SizesTaken[] = { 0, 1, 2, 50, 500, 32767 };
+        static const DWORD SizesRefused[] = { 32768, 65535, 65536, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF };
+        static const DWORD BuffersRefused[] = { 65536, 0x7FFFFFFF, 0xFFFFFFFF };
+        UINT i;
+
+        ZeroMemory(&Info, sizeof(Info));
+        Info.cbSize = sizeof(Info);
+        ok(pGetHistoryInfo(&Info), "GetConsoleHistoryInfo failed: %lu\n", GetLastError());
+        Info.dwFlags &= 1;
+        Saved = Info;
+        Info.HistoryBufferSize = 50;
+        Info.NumberOfHistoryBuffers = 4;
+        ok(pSetHistoryInfo(&Info), "pSetHistoryInfo(50, 4) failed: %lu\n", GetLastError());
+
+        for (i = 0; i < _countof(SizesTaken); i++)
+        {
+            Info.HistoryBufferSize = SizesTaken[i];
+            ok(pSetHistoryInfo(&Info), "size %lu: SetConsoleHistoryInfo failed: %lu\n", SizesTaken[i], GetLastError());
+            ZeroMemory(&Check, sizeof(Check));
+            Check.cbSize = sizeof(Check);
+            ok(pGetHistoryInfo(&Check) && Check.HistoryBufferSize == SizesTaken[i],
+               "size %lu: reads back %lu\n", SizesTaken[i], Check.HistoryBufferSize);
+        }
+        Info.HistoryBufferSize = 50;
+        ok(pSetHistoryInfo(&Info), "pSetHistoryInfo(50, 4) failed: %lu\n", GetLastError());
+        for (i = 0; i < _countof(SizesRefused); i++)
+        {
+            Info.HistoryBufferSize = SizesRefused[i];
+            SetLastError(0xDEADBEEF);
+            ok(!pSetHistoryInfo(&Info) && GetLastError() == ERROR_INVALID_PARAMETER,
+               "size 0x%lx: not refused with 87 (error %lu)\n", SizesRefused[i], GetLastError());
+            ZeroMemory(&Check, sizeof(Check));
+            Check.cbSize = sizeof(Check);
+            ok(pGetHistoryInfo(&Check) && Check.HistoryBufferSize == 50,
+               "size 0x%lx: the history size is %lu afterwards\n", SizesRefused[i], Check.HistoryBufferSize);
+        }
+        Info.HistoryBufferSize = 50;
+        Info.NumberOfHistoryBuffers = 32767;
+        ok(pSetHistoryInfo(&Info), "32767 history buffers: SetConsoleHistoryInfo failed: %lu\n", GetLastError());
+        for (i = 0; i < _countof(BuffersRefused); i++)
+        {
+            Info.NumberOfHistoryBuffers = BuffersRefused[i];
+            SetLastError(0xDEADBEEF);
+            ok(!pSetHistoryInfo(&Info) && GetLastError() == ERROR_INVALID_PARAMETER,
+               "buffers 0x%lx: not refused with 87 (error %lu)\n", BuffersRefused[i], GetLastError());
+        }
+        ok(pSetHistoryInfo(&Saved), "restoring the history settings failed: %lu\n", GetLastError());
+    }
 
     SetConsoleNumberOfCommandsW(50, ExeName);
     SetConsoleMode(hIn, OldMode);
