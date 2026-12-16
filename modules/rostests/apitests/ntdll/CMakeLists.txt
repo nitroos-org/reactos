@@ -176,6 +176,7 @@ list(APPEND SOURCE
     NtQuerySecurityObject.c
     NtQuerySection.c
     NtQuerySystemEnvironmentValue.c
+    NtQuerySystemHandleList.c
     NtQuerySystemHandleTypeIndex.c
     NtQuerySystemInformation.c
     NtQuerySystemTime.c

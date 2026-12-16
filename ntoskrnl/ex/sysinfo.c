@@ -1475,10 +1475,26 @@ QSI_DEF(SystemNonPagedPoolInformation)
 }
 
 /*
+ * Whether a handle table on the handle table list holds handles of objects: the tables of processes and the
+ * kernel handle table. The other tables on the list (the Client ID table and the atom tables) keep other data
+ * behind the same entry layout; the system handle lists skip them and no object header is read for them.
+ *
+ * This relies on HANDLE_TABLE::QuotaProcess being set only for the object tables of processes, by
+ * ObInitProcess, when it creates or duplicates the table. A table created for other data must be created
+ * without a quota process, or this test has to be changed with it.
+ */
+static
+BOOLEAN
+ExpIsObjectHandleTable(
+    _In_ PHANDLE_TABLE HandleTable)
+{
+    return (HandleTable == ObpKernelHandleTable) || (HandleTable->QuotaProcess != NULL);
+}
+
+/*
  * The index of the type of the object that a handle table entry points to, as NtQueryObject reports it.
- * Only the tables of the object manager (those of processes and the kernel handle table) hold object headers.
- * The other tables on the list (the Client ID table and the atom tables) hold other data behind the
- * same entry layout, so no object header is read for them.
+ * Only the entries of an object handle table (see ExpIsObjectHandleTable) hold object headers; for any
+ * other table no header is read and the index is 0.
  */
 static
 ULONG
@@ -1486,7 +1502,7 @@ ExpGetHandleObjectTypeIndex(
     _In_ PHANDLE_TABLE HandleTable,
     _In_ POBJECT_HEADER ObjectHeader)
 {
-    if ((HandleTable != ObpKernelHandleTable) && (HandleTable->QuotaProcess == NULL))
+    if (!ExpIsObjectHandleTable(HandleTable))
         return 0;
 
     return ObjectHeader->Type->Index;
@@ -1545,6 +1561,10 @@ QSI_DEF(SystemHandleInformation)
     {
         /* Get current handle table */
         HandleTable = CONTAINING_RECORD(NextTableEntry, HANDLE_TABLE, HandleTableList);
+
+        /* Only the tables of objects are listed; the entries counted and filled below come from the same tables */
+        if (!ExpIsObjectHandleTable(HandleTable))
+            continue;
 
         /* Set the initial value and loop the entries */
         Handle.Value = 0;
@@ -2971,6 +2991,10 @@ QSI_DEF(SystemExtendedHandleInformation)
         /* Get current handle table */
         HandleTable = CONTAINING_RECORD(NextTableEntry, HANDLE_TABLE, HandleTableList);
 
+        /* Only the tables of objects are listed; the entries counted and filled below come from the same tables */
+        if (!ExpIsObjectHandleTable(HandleTable))
+            continue;
+
         /* Set the initial value and loop the entries */
         Handle.Value = 0;
         while ((HandleTableEntry = ExpLookupHandleTableEntry(HandleTable, Handle)))
@@ -2998,8 +3022,9 @@ QSI_DEF(SystemExtendedHandleInformation)
                         POBJECT_HEADER ObjectHeader = ObpGetHandleObject(HandleTableEntry);
 
                         /* Filling handle information */
+                        /* The owner and the handle value are pointer sized in this class: store them whole */
                         HandleInformation->Handles[Index].UniqueProcessId =
-                            (USHORT)(ULONG_PTR) HandleTable->UniqueProcessId;
+                            (ULONG_PTR) HandleTable->UniqueProcessId;
 
                         HandleInformation->Handles[Index].CreatorBackTraceIndex = 0;
 
@@ -3011,7 +3036,7 @@ QSI_DEF(SystemExtendedHandleInformation)
                             HandleTableEntry->ObAttributes & OBJ_HANDLE_ATTRIBUTES;
 
                         HandleInformation->Handles[Index].HandleValue =
-                            (USHORT)(ULONG_PTR) Handle.GenericHandleOverlay;
+                            (ULONG_PTR) Handle.GenericHandleOverlay;
 
                         HandleInformation->Handles[Index].Object = &ObjectHeader->Body;
 
