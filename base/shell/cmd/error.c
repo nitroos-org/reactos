@@ -192,6 +192,18 @@ VOID error_syntax(PCWSTR s)
 }
 
 
+/* A parse error that names the token left over, as Windows prints it ("<token> was unexpected at this time.") */
+VOID error_unexpected(PCWSTR s)
+{
+    if (s)
+        ConErrResPrintf(STRING_ERROR_UNEXPECTED, s);
+    else
+        error_syntax(NULL);
+
+    nErrorLevel = 1;
+}
+
+
 VOID msg_pause(VOID)
 {
     ConOutResPuts(STRING_ERROR_D_PAUSEMSG);

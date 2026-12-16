@@ -1,0 +1,65 @@
+# measured on Windows 10 Enterprise Evaluation 22H2 (19045.2006), 64-bit cmd.exe, lane kwow1, W4-29.txt of the delivery.
+# Per case: a line "@@ <case name>", the exact standard output and error output of cmd.exe /d /c (CR LF) and a last line EXIT=<exit code>.
+@@ D01
+D01-START
+: was unexpected at this time.
+EXIT=255
+@@ D03
+D03-START
+c) was unexpected at this time.
+EXIT=255
+@@ D04
+D04-START
+c) was unexpected at this time.
+EXIT=255
+@@ D05
+D05-START
+D05-SHOW a (b c
+D05-AFTER
+RESULT-D05-END
+EXIT=0
+@@ D07
+D07-START
+D07-SHOW a (b): c
+D07-AFTER
+RESULT-D07-END
+EXIT=0
+@@ D09
+D09-START
+D09-SHOW "a (b): c"
+D09-AFTER
+RESULT-D09-END
+EXIT=0
+@@ D11
+D11-START
+: was unexpected at this time.
+EXIT=255
+@@ D12
+D12-START
+c) was unexpected at this time.
+EXIT=255
+@@ D13
+D13-START
+: was unexpected at this time.
+EXIT=255
+@@ D14
+D14-START
+c was unexpected at this time.
+EXIT=255
+@@ A15
+A15-START
+A15-TWO
+A15-ONE-END
+A15-AFTER
+RESULT-A15-END
+EXIT=0
+@@ B01
+B01-START
+B01-ONE
+B01-AFTER
+RESULT-B01-END
+EXIT=0
+@@ L10-D01
+D01-START
+: was unexpected at this time.
+EXIT=255
