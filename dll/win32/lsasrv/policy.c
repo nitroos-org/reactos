@@ -842,7 +842,7 @@ LsarSetPrimaryDomain(PLSA_DB_OBJECT PolicyObject,
 
     Length = sizeof(UNICODE_STRING) + Info->Name.MaximumLength;
     Buffer = RtlAllocateHeap(RtlGetProcessHeap(),
-                             0,
+                             HEAP_ZERO_MEMORY,
                              Length);
     if (Buffer == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -893,7 +893,7 @@ LsarSetAccountDomain(PLSA_DB_OBJECT PolicyObject,
 
     Length = sizeof(UNICODE_STRING) + Info->DomainName.MaximumLength;
     Buffer = RtlAllocateHeap(RtlGetProcessHeap(),
-                             0,
+                             HEAP_ZERO_MEMORY,
                              Length);
     if (Buffer == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
