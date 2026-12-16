@@ -27,6 +27,7 @@
 #include "wine/debug.h"
 #include "appxsvc_c.h"
 #include "deploy.h"
+#include "reactos/appxclient.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(appx);
 
@@ -2488,4 +2489,142 @@ DWORD WINAPI AppxIsPackageRegisteredForUser(const WCHAR *full_name)
     error = deploy_user_registered(full_name, &registered);
     if (error) return error;
     return registered ? ERROR_SUCCESS : ERROR_NOT_FOUND;
+}
+
+/* ---- the programs list (appwiz.cpl): the packages of the calling user, and their removal for this user ---- */
+
+#define APPX_RECORDS_KEY L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages"
+
+/* the value after "CN=" of a distinguished name, with its quotes taken off ("Contoso, Inc." stays one value) */
+static void publisher_common_name(const WCHAR *dn, WCHAR *out, DWORD units)
+{
+    const WCHAR *p = dn, *end;
+    DWORD n;
+
+    out[0] = 0;
+    while (*p)
+    {
+        if (!_wcsnicmp(p, L"CN=", 3)) { p += 3; break; }
+        p++;
+    }
+    if (!*p) { lstrcpynW(out, dn, units); return; }
+    if (*p == '"')
+    {
+        p++;
+        end = wcschr(p, '"');
+    }
+    else
+        end = wcschr(p, ',');
+    n = end ? (DWORD)(end - p) : lstrlenW(p);
+    if (n >= units) n = units - 1;
+    memcpy(out, p, n * sizeof(WCHAR));
+    out[n] = 0;
+}
+
+/* The display name of the first application that is listed (AppListEntry is 0 for "none"); FALSE when every application is unlisted
+ * (a package of helpers only gets no row) */
+static BOOL package_display_name(const WCHAR *full_name, WCHAR *out, DWORD units)
+{
+    WCHAR path[700], app[260];
+    HKEY apps, key;
+    DWORD i, size, type, entry;
+    BOOL listed = FALSE, any = FALSE;
+
+    out[0] = 0;
+    if (_snwprintf(path, ARRAYSIZE(path), L"%ls\\%ls\\Applications", APPX_RECORDS_KEY, full_name) < 0) return FALSE;
+    path[ARRAYSIZE(path) - 1] = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &apps) != ERROR_SUCCESS)
+        return TRUE;                /* no application records: the package is shown by its name */
+    for (i = 0;; i++)
+    {
+        DWORD len = ARRAYSIZE(app);
+
+        if (RegEnumKeyExW(apps, i, app, &len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+        if (RegOpenKeyExW(apps, app, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) continue;
+        any = TRUE;
+        size = sizeof(entry);
+        if (RegQueryValueExW(key, L"AppListEntry", NULL, &type, (BYTE *)&entry, &size) != ERROR_SUCCESS || type != REG_DWORD || entry)
+        {
+            if (!listed)
+            {
+                WCHAR name[260];
+
+                size = sizeof(name) - sizeof(WCHAR);
+                if (RegQueryValueExW(key, L"DisplayName", NULL, &type, (BYTE *)name, &size) == ERROR_SUCCESS && type == REG_SZ)
+                {
+                    name[size / sizeof(WCHAR)] = 0;
+                    lstrcpynW(out, name, units);
+                }
+            }
+            listed = TRUE;
+        }
+        RegCloseKey(key);
+        if (listed && out[0]) break;
+    }
+    RegCloseKey(apps);
+    return !any || listed;
+}
+
+DWORD WINAPI AppxGetUserPackages(APPX_USER_PACKAGE **list, DWORD *count)
+{
+    APPXSVC_PACKAGE *items;
+    DWORD n, i, error, used = 0;
+    APPX_USER_PACKAGE *rows;
+
+    if (!list || !count) return ERROR_INVALID_PARAMETER;
+    *list = NULL;
+    *count = 0;
+    error = deploy_find(APPXSVC_FIND_USER, NULL, &items, &n);
+    if (error) return error;
+    rows = n ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n * sizeof(*rows)) : NULL;
+    if (n && !rows) { HeapFree(GetProcessHeap(), 0, items); return ERROR_OUTOFMEMORY; }
+    for (i = 0; i < n; i++)
+    {
+        BOOL registered;
+        APPX_USER_PACKAGE *row = &rows[used];
+
+        /* the user's own key must say registered (a key marked for removal or still pending is not an installed program) */
+        if (deploy_user_registered(items[i].FullName, &registered) || !registered) continue;
+        if (!package_display_name(items[i].FullName, row->DisplayName, ARRAYSIZE(row->DisplayName))) continue;
+        lstrcpynW(row->FullName, items[i].FullName, ARRAYSIZE(row->FullName));
+        if (!row->DisplayName[0]) lstrcpynW(row->DisplayName, items[i].Name, ARRAYSIZE(row->DisplayName));
+        publisher_common_name(items[i].Publisher, row->Publisher, ARRAYSIZE(row->Publisher));
+        row->VersionHigh = items[i].VersionHigh;
+        row->VersionLow = items[i].VersionLow;
+        used++;
+    }
+    HeapFree(GetProcessHeap(), 0, items);
+    if (!used) { HeapFree(GetProcessHeap(), 0, rows); rows = NULL; }
+    *list = rows;
+    *count = used;
+    return ERROR_SUCCESS;
+}
+
+/* The removal for the calling user only, done as PackageManager.RemovePackageAsync does it and waited for: the service marks this
+ * user's key, the user's own part (link, protocol keys) is done here, in this process, and the call ends with the operation. What the
+ * service answers (a package that is not the user's, an elevation refusal) comes back as its error code. */
+DWORD WINAPI AppxRemovePackageForUser(const WCHAR *full_name)
+{
+    GUID id;
+    APPXSVC_STATUS status;
+    DWORD error, extended = 0, tries = 0;
+
+    if (!full_name || !*full_name) return ERROR_INVALID_PARAMETER;
+    error = deploy_begin(APPXSVC_OP_REMOVE, 0, full_name, &id, &extended);
+    if (error) return error;
+    for (;;)
+    {
+        memset(&status, 0, sizeof(status));
+        error = deploy_wait(&id, 500, &status);
+        if (error)
+        {
+            if (++tries < 5) { Sleep(200); continue; }
+            deploy_user_part();
+            return error;
+        }
+        tries = 0;
+        if (status.State == APPXSVC_STATE_QUEUED || status.State == APPXSVC_STATE_PROCESSING) continue;
+        if (status.State == APPXSVC_STATE_COMPLETED) return deploy_user_part();
+        return status.ErrorCode ? status.ErrorCode : ERROR_GEN_FAILURE;
+    }
 }

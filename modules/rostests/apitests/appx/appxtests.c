@@ -16,6 +16,7 @@
  */
 
 #include "appxlib.h"
+#include <reactos/appxclient.h>
 
 /* The result codes of the measured rows */
 #define E_UNTRUSTED_ROOT      0x800B0109
@@ -693,6 +694,62 @@ START_TEST(AppxProvision)
      * (coordinator decision MSIX-3): firewall rules only for an install by an elevated administrator; a standard user is refused. Not asserted either way until the owner decides. */
     skip("firewall rules for a standard user (M36-42 F1): OWNER DECISION PENDING, Windows completes and adds machine rules, ours refuses; the elevated install and the rule removal rows wait for the service line\n");
     skip("services and firewall rules from an elevated caller of the vendor shape: P20 measured (completes, service created, removal removes service, rules and folder)\n");
+out:
+    AppxCleanup();
+}
+
+/* ---------------------------------------------------------------------------------------------- the programs list's view of the packages */
+
+/* What appwiz.cpl uses of the deployment client: one row per package registered for the calling user (display name, publisher,
+ * version), and the removal for this user, waited for. Own packages only. */
+START_TEST(AppxUserPackages)
+{
+    PKG t1;
+    PKGSPEC s;
+    HMODULE client;
+    PAPPXGETUSERPACKAGES get;
+    PAPPXREMOVEPACKAGEFORUSER remove;
+    APPX_USER_PACKAGE *list;
+    DWORD count, i, rows, error;
+
+    if (!setup(TRUE, TRUE)) goto out;
+    client = LoadLibraryW(L"appxdeploymentclient.dll");
+    get = client ? (PAPPXGETUSERPACKAGES)GetProcAddress(client, "AppxGetUserPackages") : NULL;
+    remove = client ? (PAPPXREMOVEPACKAGEFORUSER)GetProcAddress(client, "AppxRemovePackageForUser") : NULL;
+    ok(get && remove, "the client has no AppxGetUserPackages / AppxRemovePackageForUser\n");
+    if (!get || !remove) goto out;
+    s = base_spec();
+    if (!build(&t1, &s)) goto out;
+
+    expect_add("U1 setup", CALLER_ADMIN, &t1, S_OK);
+    list = NULL;
+    error = get(&list, &count);
+    ok(error == ERROR_SUCCESS, "U1: AppxGetUserPackages: %lu\n", error);
+    for (i = rows = 0; !error && i < count; i++)
+        if (!lstrcmpiW(list[i].FullName, t1.full))
+        {
+            rows++;
+            ok(list[i].DisplayName[0] && list[i].Publisher[0], "U1: empty display name or publisher: [%ls] [%ls]\n", list[i].DisplayName, list[i].Publisher);
+            ok(list[i].VersionHigh || list[i].VersionLow, "U1: no version\n");
+        }
+    ok(rows == 1, "U1: %lu rows for the package, one expected\n", rows);
+    if (list) HeapFree(GetProcessHeap(), 0, list);
+
+    error = remove(L"Orm5.NoSuch_1.0.0.0_neutral__8wekyb3d8bbwe");
+    ok(error != ERROR_SUCCESS, "U2: the removal of a package that is not the user's completed\n");
+
+    error = remove(t1.full);
+    ok(error == ERROR_SUCCESS, "U3: the removal for this user: %lu\n", error);
+    ok(!AppxRegistered(CALLER_ADMIN, t1.fam), "U3: the package is still registered for the user\n");
+    list = NULL;
+    error = get(&list, &count);
+    for (i = rows = 0; !error && i < count; i++)
+        if (!lstrcmpiW(list[i].FullName, t1.full)) rows++;
+    ok(!rows, "U3: the list still has the removed package\n");
+    if (list) HeapFree(GetProcessHeap(), 0, list);
+    ok(!AppxFolderExists(t1.full), "U3: the package folder of the last holder's removal is still there\n");
+    purge(&t1);
+    FreeLibrary(client);
 out:
     AppxCleanup();
 }
