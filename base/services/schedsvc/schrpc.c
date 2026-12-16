@@ -971,7 +971,8 @@ HRESULT __cdecl SchRpcEnumFolders(const WCHAR *path, DWORD flags, DWORD *start_i
     full_name = get_full_name(path, NULL);
     if (!full_name) return E_OUTOFMEMORY;
 
-    if (lstrlenW(full_name) + 2 > MAX_PATH)
+    /* the name, the two characters of "\*" and the terminator have to fit in pathW */
+    if (lstrlenW(full_name) + 2 + 1 > MAX_PATH)
     {
         free(full_name);
         return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
@@ -1085,7 +1086,8 @@ HRESULT __cdecl SchRpcEnumTasks(const WCHAR *path, DWORD flags, DWORD *start_ind
     full_name = get_full_name(path, NULL);
     if (!full_name) return E_OUTOFMEMORY;
 
-    if (lstrlenW(full_name) + 2 > MAX_PATH)
+    /* the name, the two characters of "\*" and the terminator have to fit in pathW */
+    if (lstrlenW(full_name) + 2 + 1 > MAX_PATH)
     {
         free(full_name);
         return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
