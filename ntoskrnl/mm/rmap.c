@@ -31,6 +31,17 @@ static NPAGED_LOOKASIDE_LIST RmapLookasideList;
 static SLIST_HEADER RmapReserve;
 static volatile LONG RmapReserveCount;
 
+/*
+ * Freed entries kept for reuse, up to one per 16 physical pages. The unmap of a large view frees one entry per page
+ * in one burst, far more than the lookaside list holds, and the next mapping of that many pages would take them all
+ * from the pool again. The count is a bound, not exact (a race can pass it by one entry per processor); the cap keeps
+ * the list depth inside the 16-bit depth field of the SLIST header with room for that.
+ */
+#define RMAP_CACHE_MAX_DEPTH 65280
+static SLIST_HEADER RmapCache;
+static volatile LONG RmapCacheCount;
+static LONG RmapCacheLimit;
+
 /* FUNCTIONS ****************************************************************/
 
 _IRQL_requires_max_(DISPATCH_LEVEL)
@@ -59,6 +70,9 @@ MmInitializeRmapList(VOID)
                                      TAG_RMAP,
                                      50);
 
+    InitializeSListHead(&RmapCache);
+    RmapCacheLimit = (LONG)min(MmNumberOfPhysicalPages / 16, RMAP_CACHE_MAX_DEPTH);
+
     InitializeSListHead(&RmapReserve);
     for (i = 0; i < RMAP_RESERVE_DEPTH; i++)
     {
@@ -81,7 +95,7 @@ MiTakeReservedRmapEntry(VOID)
     return Entry;
 }
 
-/* Every rmap entry is freed here: the reserve is refilled first */
+/* Every rmap entry is freed here: the reserve is refilled first, then the entries kept for reuse */
 static
 VOID
 MiFreeRmapEntry(PVOID Entry)
@@ -90,6 +104,12 @@ MiFreeRmapEntry(PVOID Entry)
     {
         InterlockedIncrement(&RmapReserveCount);
         InterlockedPushEntrySList(&RmapReserve, Entry);
+        return;
+    }
+    if (RmapCacheCount < RmapCacheLimit)
+    {
+        InterlockedIncrement(&RmapCacheCount);
+        InterlockedPushEntrySList(&RmapCache, Entry);
         return;
     }
     ExFreeToNPagedLookasideList(&RmapLookasideList, Entry);
@@ -413,6 +433,16 @@ MmAllocateRmapEntry(VOID)
     if (MiDbgRmapFailThread != NULL && MiDbgRmapFailThread == KeGetCurrentThread())
         return NULL;
 #endif
+    if (RmapCacheCount > 0)
+    {
+        PSLIST_ENTRY Entry = InterlockedPopEntrySList(&RmapCache);
+
+        if (Entry)
+        {
+            InterlockedDecrement(&RmapCacheCount);
+            return Entry;
+        }
+    }
     return ExAllocateFromNPagedLookasideList(&RmapLookasideList);
 }
 
