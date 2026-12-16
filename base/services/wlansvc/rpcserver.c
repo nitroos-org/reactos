@@ -15,6 +15,9 @@
 LIST_ENTRY WlanSvcHandleListHead;
 /* Calls of different clients run on different RPC threads: the list is changed and walked under this lock */
 static CRITICAL_SECTION WlanSvcHandleListLock;
+/* The handles that are open, and the most the service keeps: a client that asks for more is refused */
+static ULONG WlanSvcHandleCount;
+#define WLANSVC_MAX_HANDLES 1024
 
 DWORD WINAPI RpcThreadRoutine(LPVOID lpParameter)
 {
@@ -97,6 +100,13 @@ DWORD _RpcOpenHandle(
     *pdwNegotiatedVersion = dwClientVersion;
 
     EnterCriticalSection(&WlanSvcHandleListLock);
+    if (WlanSvcHandleCount >= WLANSVC_MAX_HANDLES)
+    {
+        LeaveCriticalSection(&WlanSvcHandleListLock);
+        HeapFree(GetProcessHeap(), 0, lpWlanSvcHandle);
+        return ERROR_REMOTE_SESSION_LIMIT_EXCEEDED;
+    }
+    WlanSvcHandleCount++;
     InsertTailList(&WlanSvcHandleListHead, &lpWlanSvcHandle->WlanSvcHandleListEntry);
     LeaveCriticalSection(&WlanSvcHandleListLock);
     *phClientHandle = lpWlanSvcHandle;
@@ -120,6 +130,7 @@ DWORD _RpcCloseHandle(
     }
 
     RemoveEntryList(&lpWlanSvcHandle->WlanSvcHandleListEntry);
+    WlanSvcHandleCount--;
     HeapFree(GetProcessHeap(), 0, lpWlanSvcHandle);
     LeaveCriticalSection(&WlanSvcHandleListLock);
 
@@ -647,7 +658,19 @@ void __RPC_USER midl_user_free(void __RPC_FAR * ptr)
 }
 
 
+/* The client went away without closing its handle: the entry goes with it */
 void __RPC_USER WLANSVC_RPC_HANDLE_rundown(WLANSVC_RPC_HANDLE hClientHandle)
 {
+    PWLANSVCHANDLE lpWlanSvcHandle;
+
+    EnterCriticalSection(&WlanSvcHandleListLock);
+    lpWlanSvcHandle = WlanSvcGetHandleEntry(hClientHandle);
+    if (lpWlanSvcHandle)
+    {
+        RemoveEntryList(&lpWlanSvcHandle->WlanSvcHandleListEntry);
+        WlanSvcHandleCount--;
+        HeapFree(GetProcessHeap(), 0, lpWlanSvcHandle);
+    }
+    LeaveCriticalSection(&WlanSvcHandleListLock);
 }
 
