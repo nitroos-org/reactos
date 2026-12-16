@@ -630,6 +630,7 @@
 @ stdcall -version=0x600+ D3DKMTDestroyDevice(ptr)
 @ stdcall -version=0x600+ D3DKMTDestroyOverlay(ptr) NtGdiDdDDIDestroyOverlay
 @ stdcall -version=0x600+ D3DKMTDestroySynchronizationObject(ptr) NtGdiDdDDIDestroySynchronizationObject
+@ stdcall -version=0x600+ D3DKMTEnumAdapters2(ptr)
 @ stdcall -version=0x600+ D3DKMTEscape(ptr) NtGdiDdDDIEscape
 @ stdcall -version=0x600+ D3DKMTFlipOverlay(ptr) NtGdiDdDDIFlipOverlay
 @ stdcall -version=0x600+ D3DKMTGetContextSchedulingPriority(ptr) NtGdiDdDDIGetContextSchedulingPriority

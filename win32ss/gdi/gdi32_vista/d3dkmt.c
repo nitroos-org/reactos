@@ -23,6 +23,22 @@ typedef struct _D3DKMT_OPENADAPTERFROMLUID
 } D3DKMT_OPENADAPTERFROMLUID;
 #endif
 
+#if (DXGKDDI_INTERFACE_VERSION < DXGKDDI_INTERFACE_VERSION_WIN8)
+typedef struct _D3DKMT_ADAPTERINFO
+{
+    D3DKMT_HANDLE   hAdapter;
+    LUID            AdapterLuid;
+    ULONG           NumOfSources;
+    BOOL            bPrecisePresentRegionsPreferred;
+} D3DKMT_ADAPTERINFO;
+
+typedef struct _D3DKMT_ENUMADAPTERS2
+{
+    ULONG                           NumAdapters;
+    D3DKMT_PTR(D3DKMT_ADAPTERINFO*, pAdapters);
+} D3DKMT_ENUMADAPTERS2;
+#endif
+
 #if (DXGKDDI_INTERFACE_VERSION < DXGKDDI_INTERFACE_VERSION_WDDM2_2)
 typedef struct _D3DKMT_QUERYVIDEOMEMORYINFO
 {
@@ -207,6 +223,78 @@ D3DKMTOpenAdapterFromLuid(_Inout_ CONST D3DKMT_OPENADAPTERFROMLUID* unnamedParam
         return STATUS_INSUFFICIENT_RESOURCES;
 
     Desc->hAdapter = hAdapter;
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * One emulated adapter per GDI display device, with the same LUID and source id that
+ * D3DKMTOpenAdapterFromGdiDisplayName hands out.
+ *
+ * Measured on Windows 10 22H2 (a VM with two adapters): a NULL structure gives
+ * STATUS_INVALID_PARAMETER; with pAdapters NULL the call succeeds and NumAdapters is 32,
+ * whatever the input count was; with a buffer smaller than the adapter count it gives
+ * STATUS_BUFFER_TOO_SMALL and leaves NumAdapters alone; with a big enough buffer it gives
+ * STATUS_SUCCESS and NumAdapters is the adapter count (a huge input count is fine); an
+ * unusable buffer gives STATUS_INVALID_PARAMETER, with NumAdapters already set to the count.
+ * Every handle that is returned has to be closed with D3DKMTCloseAdapter.
+ */
+#define D3DKMT_EMU_ENUM_QUERY_COUNT 32
+
+NTSTATUS
+WINAPI
+D3DKMTEnumAdapters2(_Inout_ CONST D3DKMT_ENUMADAPTERS2* unnamedParam1)
+{
+    D3DKMT_ENUMADAPTERS2* Desc = (D3DKMT_ENUMADAPTERS2*)unnamedParam1;
+    D3DKMT_ADAPTERINFO Info[D3DKMT_EMU_MAX_ADAPTERS];
+    DISPLAY_DEVICEW DisplayDevice;
+    ULONG Count = 0, Index;
+    D3DKMT_ADAPTERINFO* Array;
+    ULONG Capacity;
+
+    if (!Desc || IsBadWritePtr(Desc, sizeof(*Desc)))
+        return STATUS_INVALID_PARAMETER;
+
+    Array = Desc->pAdapters;
+    Capacity = Desc->NumAdapters;
+
+    if (!Array)
+    {
+        Desc->NumAdapters = D3DKMT_EMU_ENUM_QUERY_COUNT;
+        return STATUS_SUCCESS;
+    }
+
+    DisplayDevice.cb = sizeof(DisplayDevice);
+    while (Count < D3DKMT_EMU_MAX_ADAPTERS && EnumDisplayDevicesW(NULL, Count, &DisplayDevice, 0))
+    {
+        Count++;
+        DisplayDevice.cb = sizeof(DisplayDevice);
+    }
+
+    if (Capacity < Count)
+        return STATUS_BUFFER_TOO_SMALL;
+
+    Desc->NumAdapters = Count;
+
+    if (Count != 0 && IsBadWritePtr(Array, Count * sizeof(*Array)))
+        return STATUS_INVALID_PARAMETER;
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        D3DKMTEmuMakeLuid(Index, &Info[Index].AdapterLuid);
+        Info[Index].hAdapter = D3DKMTEmuOpenAdapter(&Info[Index].AdapterLuid, Index);
+        if (!Info[Index].hAdapter)
+        {
+            while (Index--)
+                InterlockedExchange(&D3DKMTEmuGetAdapter(Info[Index].hAdapter)->InUse, 0);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        Info[Index].NumOfSources = 1;
+        Info[Index].bPrecisePresentRegionsPreferred = FALSE;
+    }
+
+    for (Index = 0; Index < Count; Index++)
+        Array[Index] = Info[Index];
 
     return STATUS_SUCCESS;
 }
