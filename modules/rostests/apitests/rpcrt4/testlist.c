@@ -18,6 +18,7 @@ extern void func_SetAuthInfoRows(void);
 extern void func_BindAckBounds(void);
 extern void func_TcpBindWire(void);
 extern void func_TcpNoAuth(void);
+extern void func_TowerEndpointLength(void);
 
 const struct test winetest_testlist[] =
 {
@@ -38,5 +39,6 @@ const struct test winetest_testlist[] =
     { "BindAckBounds", func_BindAckBounds },
     { "TcpBindWire", func_TcpBindWire },
     { "TcpNoAuth", func_TcpNoAuth },
+    { "TowerEndpointLength", func_TowerEndpointLength },
     { 0, 0 }
 };
