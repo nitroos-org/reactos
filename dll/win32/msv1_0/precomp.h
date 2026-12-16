@@ -32,6 +32,7 @@
 
 #include <samsrv/samsrv.h>
 #include <ntlmros.h>
+#include <dpapiros.h>
 //#include <lsass/lsasrv.h>
 
 #include "ntlm/global.h"

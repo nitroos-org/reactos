@@ -15,6 +15,7 @@
 #include <ntsecapi.h>
 #include <lsass/lsass.h>
 #include <ntlmros.h>
+#include <dpapiros.h>
 
 /* The guest's PORT_MESSAGE: CLIENT_ID and the view size are 32 bits wide */
 typedef struct
@@ -1093,18 +1094,19 @@ static NTSTATUS ChangePasswordFrom32(ULONG Guest, ULONG Length, PVOID *Native, U
  * (NetUserChangePassword), which has no reply buffer. The others, and the other packages, are refused. */
 /* MsV1_0RosNtlmV2Response and the local call messages MsV1_0RosNtlmLocal* (ReactOS private, see ntlmros.h): the
  * request and the answer are flat, without pointers, the same for 32-bit and 64-bit callers (the token handle of
- * MsV1_0RosNtlmLocalAccept is one of this process).
+ * MsV1_0RosNtlmLocalAccept is one of this process). The data protection messages MsV1_0RosDpapi* (dpapiros.h) are
+ * flat as well.
  * lsass allocates the answer in this process, maybe above the guest's limit: it is copied into a block below it
  * and the native one is released. */
 static NTSTATUS RequestRosNtlmV2(HANDLE Port, WOW64_LSA_BODY *Body, LSA_API_MSG *Native, ULONG Package, ULONG Buffer,
-                                 ULONG Length)
+                                 ULONG Length, ULONG MaxLength)
 {
     PVOID Submit;
     PVOID Return = NULL;
     ULONG ReturnLength = 0, GuestReturn = 0;
     NTSTATUS Status = STATUS_SUCCESS, Written = STATUS_SUCCESS, Result;
 
-    if (Length > 0x4100)
+    if (Length > MaxLength)
         return STATUS_INVALID_PARAMETER;
     Submit = RtlAllocateHeap(RtlGetProcessHeap(), 0, Length);
     if (!Submit) return STATUS_NO_MEMORY;
@@ -1200,7 +1202,9 @@ static NTSTATUS RequestCallPackage(ULONG Number, HANDLE Port, WOW64_LSA_BODY *Bo
     if (!NT_SUCCESS(Status)) return Status;
     if (Package == Msv1_0 && (MessageType == MsV1_0RosNtlmV2Response ||
                               (MessageType >= MsV1_0RosNtlmLocalIssue && MessageType <= MsV1_0RosNtlmLocalDelete)))
-        return RequestRosNtlmV2(Port, Body, Native, Package, Buffer, Length);
+        return RequestRosNtlmV2(Port, Body, Native, Package, Buffer, Length, 0x4100);
+    if (Package == Msv1_0 && (MessageType == MsV1_0RosDpapiProtect || MessageType == MsV1_0RosDpapiUnprotect))
+        return RequestRosNtlmV2(Port, Body, Native, Package, Buffer, Length, 0x100000);
     if (Package != Msv1_0 || MessageType != MsV1_0ChangePassword)
     {
         /* Reported with the message type, or 0xffffffff for another package */

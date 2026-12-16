@@ -850,6 +850,9 @@ MsvpChangePassword(IN PLSA_CLIENT_REQUEST ClientRequest,
     ENCRYPTED_LM_OWF_PASSWORD NewNtEncryptedWithOldNt;
     PENCRYPTED_LM_OWF_PASSWORD pOldLmEncryptedWithNewLm = NULL;
     PENCRYPTED_LM_OWF_PASSWORD pNewLmEncryptedWithOldLm = NULL;
+    PVOID DpapiChange;
+    ENCRYPTED_NT_OWF_PASSWORD StoredNtPassword;
+    BOOLEAN StoredNtPresent = FALSE, StoredBlank = FALSE, OldPasswordKnown = FALSE;
 
     TRACE("MsvpChangePassword()\n");
 
@@ -1001,6 +1004,15 @@ MsvpChangePassword(IN PLSA_CLIENT_REQUEST ClientRequest,
             goto done;
         }
         Blank = !UserInfo->All.NtPasswordPresent && !UserInfo->All.LmPasswordPresent;
+        /* The stored NT hash: the data protection keys are prepared only for a caller who knows the old password */
+        if (UserInfo->All.NtPasswordPresent &&
+            UserInfo->All.NtOwfPassword.Buffer != NULL &&
+            UserInfo->All.NtOwfPassword.Length >= sizeof(StoredNtPassword))
+        {
+            RtlCopyMemory(&StoredNtPassword, UserInfo->All.NtOwfPassword.Buffer, sizeof(StoredNtPassword));
+            StoredNtPresent = TRUE;
+        }
+        StoredBlank = Blank;
         SamIFree_SAMPR_USER_INFO_BUFFER(UserInfo, UserAllInformation);
 
         if (Blank &&
@@ -1023,6 +1035,23 @@ MsvpChangePassword(IN PLSA_CLIENT_REQUEST ClientRequest,
         TRACE("SystemFunction007 failed (Status 0x%08lx)\n", Status);
         goto done;
     }
+
+    /* Does the old password match the stored one? (compared in constant time; a blank account: the empty password) */
+    if (StoredNtPresent)
+    {
+        const UCHAR *Given = (const UCHAR *)&OldNtPassword, *Stored = (const UCHAR *)&StoredNtPassword;
+        UCHAR Difference = 0;
+        ULONG i;
+
+        for (i = 0; i < sizeof(StoredNtPassword); i++)
+            Difference |= Given[i] ^ Stored[i];
+        OldPasswordKnown = (Difference == 0);
+    }
+    else
+    {
+        OldPasswordKnown = StoredBlank && RequestBuffer->OldPassword.Length == 0;
+    }
+    RtlSecureZeroMemory(&StoredNtPassword, sizeof(StoredNtPassword));
 
     /* Calculate the NT hash for the new password */
     Status = SystemFunction007(&RequestBuffer->NewPassword,
@@ -1120,6 +1149,18 @@ MsvpChangePassword(IN PLSA_CLIENT_REQUEST ClientRequest,
         goto done;
     }
 
+    /* The data protection keys of the user follow the password (prepared while the old one still opens them).
+       Only for the right old password: SAM checks it only below, and a caller who does not know it must neither
+       make the LSA work on the user's keys nor learn anything from how long that takes */
+    DpapiChange = NULL;
+    if (OldPasswordKnown)
+    {
+        DpapiChange = MsvpDpapiChangeBegin((PSID)DomainSid,
+                                           RelativeIds.Element[0],
+                                           &RequestBuffer->OldPassword,
+                                           &RequestBuffer->NewPassword);
+    }
+
     /* Change the password */
     Status = SamrChangePasswordUser(UserHandle,
                                     OldLmPasswordPresent && NewLmPasswordPresent,
@@ -1132,6 +1173,7 @@ MsvpChangePassword(IN PLSA_CLIENT_REQUEST ClientRequest,
                                     NULL,
                                     FALSE,
                                     NULL);
+    MsvpDpapiChangeEnd(DpapiChange, NT_SUCCESS(Status));
     if (!NT_SUCCESS(Status))
     {
         TRACE("SamrChangePasswordUser failed (Status %08lx)\n", Status);
@@ -1661,6 +1703,14 @@ LsaApCallPackage(IN PLSA_CLIENT_REQUEST ClientRequest,
                                     ProtocolReturnBuffer,
                                     ReturnBufferLength,
                                     ProtocolStatus);
+    if ((ULONG)MessageType == MsV1_0RosDpapiProtect || (ULONG)MessageType == MsV1_0RosDpapiUnprotect)
+        return MsvpRosDpapiCall(ClientRequest,
+                                (ULONG)MessageType,
+                                ProtocolSubmitBuffer,
+                                SubmitBufferLength,
+                                ProtocolReturnBuffer,
+                                ReturnBufferLength,
+                                ProtocolStatus);
 
     switch (MessageType)
     {
@@ -1788,6 +1838,14 @@ LsaApCallPackageUntrusted(IN PLSA_CLIENT_REQUEST ClientRequest,
                                       ProtocolReturnBuffer,
                                       ReturnBufferLength,
                                       ProtocolStatus);
+    else if (MessageType == MsV1_0RosDpapiProtect || MessageType == MsV1_0RosDpapiUnprotect)
+        Status = MsvpRosDpapiCall(ClientRequest,
+                                  MessageType,
+                                  ProtocolSubmitBuffer,
+                                  SubmitBufferLength,
+                                  ProtocolReturnBuffer,
+                                  ReturnBufferLength,
+                                  ProtocolStatus);
     else if (MessageType == MsV1_0ChangePassword)
         Status = MsvpChangePassword(ClientRequest,
                                     ProtocolSubmitBuffer,
@@ -1829,6 +1887,7 @@ LsaApInitializePackage(IN ULONG AuthenticationPackageId,
         InitializeListHead(&LogonListHead);
         RtlInitializeResource(&LogonListResource);
         MsvpInitLocalCall();
+        MsvpDpapiInit();
         EnumCounter = 0;
         PackageInitialized = TRUE;
     }
@@ -1883,6 +1942,9 @@ LsaApLogonTerminated(
     PLOGON_LIST_ENTRY LogonEntry;
 
     TRACE("LsaApLogonTerminated()\n");
+
+    /* The data protection keys the logon opened */
+    MsvpDpapiLogoff(LogonId);
 
     /* Find and remove the given logon entry under the lock: the LSA may end the same logon from two threads at
        once (a failed logon request and the notice of its last token closing), only one may free the entry */
@@ -2644,6 +2706,16 @@ LsaApLogonUserEx2(IN PLSA_CLIENT_REQUEST ClientRequest,
     {
         TRACE("BuildTokenInformationBuffer failed (Status %08lx)\n", Status);
         goto done;
+    }
+
+    /* A logon with the password opens the user's data protection keys for the logon session. The special accounts
+       (NT AUTHORITY, NT SERVICE) are logged on without a check of the password: a password given for them proves
+       nothing, and taking it would put the keys of a shared account under a password its other logons do not give */
+    if (!SpecialAccount && LogonPwdData.PlainPwd != NULL && !LogonPwdData.IsNetwork && !LogonPwdData.IsS4U)
+    {
+        MsvpDpapiLogon(LogonId,
+                       ((PLSA_TOKEN_INFORMATION_V1)*TokenInformation)->User.User.Sid,
+                       LogonPwdData.PlainPwd);
     }
 
 done:

@@ -342,7 +342,7 @@ set(baseaddress_mssign32                       0x6e3a0000)
 set(baseaddress_mssip32                        0x6e370000)
 set(baseaddress_mstask                         0x6e330000)
 set(baseaddress_msutb                          0x6e280000)
-set(baseaddress_msv1_0                         0x6e240000)
+set(baseaddress_msv1_0                         0x68600000) # below the table: grew with the data protection keys
 set(baseaddress_msvcp140                       0x6e0c0000)
 set(baseaddress_msvcp140_1                     0x6e090000)
 set(baseaddress_msvcp140_2                     0x6e060000)

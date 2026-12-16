@@ -10,6 +10,7 @@
 
 #include <ndk/sefuncs.h>
 #include <ndk/umfuncs.h>
+#include <dpapiros.h>
 
 typedef enum _LSA_TOKEN_INFORMATION_TYPE
 {
@@ -702,9 +703,76 @@ LsapTerminateLogon(
  * taken, one more is STATUS_INVALID_PARAMETER, for LsaCallAuthenticationPackage and for LsaLogonUser alike) */
 #define LSAP_MAX_SUBMIT_LENGTH 0x100000
 
+/* The messages of the data protection API of the MSV1_0 package (dpapiros.h) */
+static
+BOOLEAN
+LsapIsDataProtectionMessage(
+    _In_ PAUTH_PACKAGE Package,
+    _In_ ULONG MessageType)
+{
+    static const STRING Msv1_0Name = RTL_CONSTANT_STRING("MICROSOFT_AUTHENTICATION_PACKAGE_V1_0");
+
+    return (MessageType == MsV1_0RosDpapiProtect || MessageType == MsV1_0RosDpapiUnprotect) &&
+           Package->Name != NULL && RtlEqualString(Package->Name, &Msv1_0Name, TRUE);
+}
+
+/*
+ * Does this LsaCallAuthenticationPackage request look like a data protection request? Only a hint for where the
+ * request is served: the message type is read from the caller's memory here and read again (with the whole buffer)
+ * when the request is served, and only a data protection message is served there (LsapCallDataProtectionPackage).
+ */
+BOOLEAN
+LsapIsDataProtectionCall(PLSA_API_MSG RequestMsg,
+                         PLSAP_LOGON_CONTEXT LogonContext)
+{
+    PAUTH_PACKAGE Package;
+    ULONG MessageType = 0;
+
+    if (RequestMsg->CallAuthenticationPackage.Request.SubmitBufferLength < sizeof(ULONG) ||
+        RequestMsg->CallAuthenticationPackage.Request.SubmitBufferLength > LSAP_MAX_SUBMIT_LENGTH)
+        return FALSE;
+
+    Package = LsapGetAuthenticationPackage(RequestMsg->CallAuthenticationPackage.Request.AuthenticationPackage);
+    if (Package == NULL)
+        return FALSE;
+
+    if (!NT_SUCCESS(NtReadVirtualMemory(LogonContext->ClientProcessHandle,
+                                        RequestMsg->CallAuthenticationPackage.Request.ProtocolSubmitBuffer,
+                                        &MessageType,
+                                        sizeof(MessageType),
+                                        NULL)))
+        return FALSE;
+
+    return LsapIsDataProtectionMessage(Package, MessageType);
+}
+
+static
+NTSTATUS
+LsapCallPackage(PLSA_API_MSG RequestMsg,
+                PLSAP_LOGON_CONTEXT LogonContext,
+                BOOLEAN DataProtectionOnly);
+
 NTSTATUS
 LsapCallAuthenticationPackage(PLSA_API_MSG RequestMsg,
                               PLSAP_LOGON_CONTEXT LogonContext)
+{
+    return LsapCallPackage(RequestMsg, LogonContext, FALSE);
+}
+
+/* A request served apart from the authentication port's thread: only a data protection message of MSV1_0 is served
+ * (judged by the copy of the buffer the package gets), anything else is refused */
+NTSTATUS
+LsapCallDataProtectionPackage(PLSA_API_MSG RequestMsg,
+                              PLSAP_LOGON_CONTEXT LogonContext)
+{
+    return LsapCallPackage(RequestMsg, LogonContext, TRUE);
+}
+
+static
+NTSTATUS
+LsapCallPackage(PLSA_API_MSG RequestMsg,
+                PLSAP_LOGON_CONTEXT LogonContext,
+                BOOLEAN DataProtectionOnly)
 {
     PAUTH_PACKAGE Package;
     PVOID LocalBuffer = NULL;
@@ -758,6 +826,18 @@ LsapCallAuthenticationPackage(PLSA_API_MSG RequestMsg,
             RtlFreeHeap(RtlGetProcessHeap(), 0, LocalBuffer);
             return Status;
         }
+    }
+
+    /* The caller may have changed its buffer since the request was routed here: the message the package gets decides */
+    if (DataProtectionOnly &&
+        (SubmitBufferLength < sizeof(ULONG) || !LsapIsDataProtectionMessage(Package, *(PULONG)LocalBuffer)))
+    {
+        if (LocalBuffer != NULL)
+        {
+            RtlSecureZeroMemory(LocalBuffer, SubmitBufferLength);
+            RtlFreeHeap(RtlGetProcessHeap(), 0, LocalBuffer);
+        }
+        return STATUS_INVALID_PARAMETER;
     }
 
     if (LogonContext->TrustedCaller)
