@@ -6,6 +6,7 @@ add_rpc_files(client ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/wlansvc.idl)
 
 add_executable(wlanapi_apitest
     WlanSvcCloseHandle.c
+    WlanSvcHandleLimit.c
     WlanSvcRaw.c
     wlanapi.c
     testlist.c
