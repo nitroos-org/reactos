@@ -14,6 +14,10 @@
 
 /* GLOBALS *****************************************************************/
 
+/* The ranges the protocol gives to the number of names and of SIDs in one lookup request */
+#define LSAP_MAX_LOOKUP_NAMES   1000
+#define LSAP_MAX_LOOKUP_SIDS    20480
+
 typedef wchar_t *PSAMPR_SERVER_NAME;
 typedef void *SAMPR_HANDLE;
 
@@ -878,16 +882,36 @@ LsapSplitNames(DWORD Count,
         goto done;
     }
 
+    RtlZeroMemory(DomainsBuffer, Count * sizeof(RPC_UNICODE_STRING));
+    RtlZeroMemory(AccountsBuffer, Count * sizeof(RPC_UNICODE_STRING));
+
     for (i = 0; i < Count; i++)
     {
 //TRACE("Name: %wZ\n", &Names[i]);
 
-        Ptr = wcschr(Names[i].Buffer, L'\\');
+        if (Names[i].Length > 0 && Names[i].Buffer == NULL)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto done;
+        }
+
+        /* Look for the separator only within the counted length */
+        Ptr = NULL;
+        for (DomainLength = 0; DomainLength < Names[i].Length / sizeof(WCHAR); DomainLength++)
+        {
+            if (Names[i].Buffer[DomainLength] == L'\\')
+            {
+                Ptr = &Names[i].Buffer[DomainLength];
+                break;
+            }
+        }
+
         if (Ptr == NULL)
         {
             AccountLength = Names[i].Length / sizeof(WCHAR);
 
-            AccountsBuffer[i].Length = Names[i].Length;
+            /* only the whole characters of the counted name are used */
+            AccountsBuffer[i].Length = (USHORT)(AccountLength * sizeof(WCHAR));
             AccountsBuffer[i].MaximumLength = AccountsBuffer[i].Length + sizeof(WCHAR);
             AccountsBuffer[i].Buffer = MIDL_user_allocate(AccountsBuffer[i].MaximumLength);
             if (AccountsBuffer[i].Buffer == NULL)
@@ -2036,6 +2060,9 @@ LsapLookupNames(DWORD Count,
     TranslatedSids->Sids = NULL;
     *ReferencedDomains = NULL;
 
+    if (Count > LSAP_MAX_LOOKUP_NAMES)
+        return STATUS_INVALID_PARAMETER;
+
     SidsBufferLength = Count * sizeof(LSAPR_TRANSLATED_SID_EX2);
     SidsBuffer = MIDL_user_allocate(SidsBufferLength);
     if (SidsBuffer == NULL)
@@ -2645,6 +2672,31 @@ LsapLookupSids(PLSAPR_SID_ENUM_BUFFER SidEnumBuffer,
     ULONG i;
     ULONG Mapped = 0;
     NTSTATUS Status = STATUS_SUCCESS;
+
+    if (SidEnumBuffer->Entries > LSAP_MAX_LOOKUP_SIDS)
+    {
+        TranslatedNames->Entries = 0;
+        TranslatedNames->Names = NULL;
+        *ReferencedDomains = NULL;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* every SID of the request must be a valid SID before any of them is used */
+    if (SidEnumBuffer->Entries > 0 && SidEnumBuffer->SidInfo == NULL)
+        Status = STATUS_INVALID_PARAMETER;
+    for (i = 0; NT_SUCCESS(Status) && i < SidEnumBuffer->Entries; i++)
+    {
+        if (SidEnumBuffer->SidInfo[i].Sid == NULL ||
+            !RtlValidSid(SidEnumBuffer->SidInfo[i].Sid))
+            Status = STATUS_INVALID_PARAMETER;
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        TranslatedNames->Entries = 0;
+        TranslatedNames->Names = NULL;
+        *ReferencedDomains = NULL;
+        return Status;
+    }
 
     NamesBufferLength = SidEnumBuffer->Entries * sizeof(LSAPR_TRANSLATED_NAME_EX);
     NamesBuffer = MIDL_user_allocate(NamesBufferLength);

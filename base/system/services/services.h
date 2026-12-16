@@ -150,13 +150,18 @@ DWORD ScmCreateServiceKey(LPCWSTR lpServiceName,
                           REGSAM samDesired,
                           PHKEY phKey);
 
+BOOL ScmGetAnsiDependencyLength(LPCSTR lpDependencies,
+                                DWORD cbSize,
+                                PDWORD pcchLength);
+
 DWORD ScmWriteDependencies(HKEY hServiceKey,
                            LPCWSTR lpDependencies,
                            DWORD dwDependenciesLength);
 
 DWORD ScmCheckDependencyCycle(LPCWSTR lpServiceName,
                               LPCWSTR lpLoadOrderGroup,
-                              LPCWSTR lpDependencies);
+                              LPCWSTR lpDependencies,
+                              DWORD dwDependenciesLength);
 
 DWORD ScmMarkServiceForDelete(PSERVICE pService);
 BOOL ScmIsDeleteFlagSet(HKEY hServiceKey);

@@ -10067,7 +10067,6 @@ SamrSetInformationUser2(IN SAMPR_HANDLE UserHandle,
             DesiredAccess = USER_WRITE_PREFERENCES;
             break;
 
-        case UserSetPasswordInformation:
         case UserInternal1Information:
             DesiredAccess = USER_FORCE_PASSWORD_CHANGE;
             break;
@@ -10196,14 +10195,6 @@ SamrSetInformationUser2(IN SAMPR_HANDLE UserHandle,
             Status = SampSetObjectAttributeString(UserObject,
                                                   L"WorkStations",
                                                   &Buffer->WorkStations.WorkStations);
-            break;
-
-        case UserSetPasswordInformation:
-            TRACE("PasswordExpired: %d\n", Buffer->SetPassword.PasswordExpired);
-
-            Status = SampSetObjectAttributeString(UserObject,
-                                                  L"Password",
-                                                  &Buffer->SetPassword.Password);
             break;
 
         case UserControlInformation:

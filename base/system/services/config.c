@@ -113,6 +113,63 @@ ScmCreateServiceKey(LPCWSTR lpServiceName,
 
 
 
+/*
+ * A list of dependencies is a multi-string of dwDependenciesLength bytes: its strings, and the empty string
+ * that ends it, are all inside the bytes that were given.
+ */
+static BOOL
+ScmIsValidDependencyList(LPCWSTR lpDependencies,
+                         DWORD dwDependenciesLength)
+{
+    SIZE_T cchTotal = dwDependenciesLength / sizeof(WCHAR);
+    SIZE_T i = 0;
+
+    while (i < cchTotal)
+    {
+        if (lpDependencies[i] == UNICODE_NULL)
+            return TRUE;
+
+        while (i < cchTotal && lpDependencies[i] != UNICODE_NULL)
+            i++;
+        if (i >= cchTotal)
+            return FALSE;
+        i++;
+    }
+
+    return FALSE;
+}
+
+
+/*
+ * The same rule for the list of the ANSI forms, a multi-string of cbSize bytes: *pcchLength is the number of
+ * characters up to and with the empty string that ends it. FALSE when the end is not inside cbSize.
+ */
+BOOL
+ScmGetAnsiDependencyLength(LPCSTR lpDependencies,
+                           DWORD cbSize,
+                           PDWORD pcchLength)
+{
+    SIZE_T i = 0;
+
+    while (i < cbSize)
+    {
+        if (lpDependencies[i] == ANSI_NULL)
+        {
+            *pcchLength = (DWORD)(i + 1);
+            return TRUE;
+        }
+
+        while (i < cbSize && lpDependencies[i] != ANSI_NULL)
+            i++;
+        if (i >= cbSize)
+            return FALSE;
+        i++;
+    }
+
+    return FALSE;
+}
+
+
 DWORD
 ScmWriteDependencies(HKEY hServiceKey,
                      LPCWSTR lpDependencies,
@@ -127,6 +184,9 @@ ScmWriteDependencies(HKEY hServiceKey,
     LPCWSTR lpSrc;
     LPWSTR lpDst;
 
+    if (!ScmIsValidDependencyList(lpDependencies, dwDependenciesLength))
+        return ERROR_INVALID_PARAMETER;
+
     if (*lpDependencies == 0)
     {
         RegDeleteValueW(hServiceKey,
@@ -138,7 +198,7 @@ ScmWriteDependencies(HKEY hServiceKey,
     {
         lpGroupDeps = HeapAlloc(GetProcessHeap(),
                                 HEAP_ZERO_MEMORY,
-                                (dwDependenciesLength + 2) * sizeof(WCHAR));
+                                (dwDependenciesLength / sizeof(WCHAR) + 2) * sizeof(WCHAR));
         if (lpGroupDeps == NULL)
             return ERROR_NOT_ENOUGH_MEMORY;
 
@@ -151,9 +211,14 @@ ScmWriteDependencies(HKEY hServiceKey,
             {
                 lpSrc++;
                 cchLength--;
-                cchGroupLength += cchLength;
-                wcscpy(lpDst, lpSrc);
-                lpDst = lpDst + cchLength;
+
+                /* a group marker with no name names no group: it is not written */
+                if (cchLength > 1)
+                {
+                    cchGroupLength += cchLength;
+                    wcscpy(lpDst, lpSrc);
+                    lpDst = lpDst + cchLength;
+                }
             }
 
             lpSrc = lpSrc + cchLength;
@@ -232,7 +297,8 @@ ScmWriteDependencies(HKEY hServiceKey,
 DWORD
 ScmCheckDependencyCycle(LPCWSTR lpServiceName,
                         LPCWSTR lpLoadOrderGroup,
-                        LPCWSTR lpDependencies)
+                        LPCWSTR lpDependencies,
+                        DWORD dwDependenciesLength)
 {
     LPCWSTR lpNames[SCM_MAX_DEPENDENCY_PATH];
     LPWSTR lpOwned[SCM_MAX_DEPENDENCY_PATH];
@@ -242,7 +308,13 @@ ScmCheckDependencyCycle(LPCWSTR lpServiceName,
     DWORD dwError = ERROR_SUCCESS;
     HKEY hKey;
 
-    if (lpDependencies == NULL || *lpDependencies == UNICODE_NULL)
+    if (lpDependencies == NULL)
+        return ERROR_SUCCESS;
+
+    if (!ScmIsValidDependencyList(lpDependencies, dwDependenciesLength))
+        return ERROR_INVALID_PARAMETER;
+
+    if (*lpDependencies == UNICODE_NULL)
         return ERROR_SUCCESS;
 
     for (lpSrc = lpDependencies; *lpSrc != UNICODE_NULL; lpSrc += wcslen(lpSrc) + 1)

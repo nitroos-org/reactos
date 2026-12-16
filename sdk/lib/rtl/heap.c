@@ -5867,28 +5867,33 @@ RtlQueryHeapInformation(HANDLE HeapHandle,
                         PSIZE_T ReturnLength OPTIONAL)
 {
     PHEAP Heap = (PHEAP)HeapHandle;
+    ULONG FrontEndHeapType;
 
     /* Only HeapCompatibilityInformation is supported */
-    if (HeapInformationClass == HeapCompatibilityInformation)
+    if (HeapInformationClass != HeapCompatibilityInformation)
+        return STATUS_INVALID_INFO_CLASS;
+
+    /* Check buffer length */
+    if (HeapInformationLength < sizeof(ULONG))
     {
-        /* Set result length */
+        /* It's too small, return needed length */
         if (ReturnLength)
             *ReturnLength = sizeof(ULONG);
-
-        /* Check buffer length */
-        if (HeapInformationLength < sizeof(ULONG))
-        {
-            /* It's too small, return needed length */
-            return STATUS_BUFFER_TOO_SMALL;
-        }
-
-        /* Return front end heap type */
-        *(PULONG)HeapInformation = Heap->FrontEndHeapType;
-
-        return STATUS_SUCCESS;
+        return STATUS_BUFFER_TOO_SMALL;
     }
 
-    return STATUS_UNSUCCESSFUL;
+    /* A heap or a buffer that cannot be used faults in the caller, as on Windows (no handler here); the heap
+       is read before the length is written */
+    FrontEndHeapType = Heap->FrontEndHeapType;
+
+    /* Set result length */
+    if (ReturnLength)
+        *ReturnLength = sizeof(ULONG);
+
+    /* Return front end heap type */
+    *(PULONG)HeapInformation = FrontEndHeapType;
+
+    return STATUS_SUCCESS;
 }
 
 /* @implemented */

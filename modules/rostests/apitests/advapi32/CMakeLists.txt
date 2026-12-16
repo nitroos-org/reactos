@@ -43,6 +43,7 @@ list(APPEND SOURCE
     NotifyServiceMany.c
     NotifyServiceGiveBack.c
     NotifyServiceScm.c
+    ServiceRequestChecks.c
     TimeZoneKeys.c
     BuildSecurityDescriptor.c
     NamedPipeSD.c
@@ -109,6 +110,9 @@ list(APPEND SOURCE
     AccountLockout.c
     SddlSidAliases.c
     LogonUserUserRights.c
+    LsaDomainNameCounted.c
+    LsaLookupCounts.c
+    LsaLookupNameSplit.c
     LsaLookupLeak.c
     LsaLookupHandles.c
     LsaLookupNamesUnmapped.c
@@ -246,6 +250,7 @@ list(APPEND SOURCE
 
 list(APPEND PCH_SKIP_SOURCE
     NotifyServiceScmRpc.c
+    ServiceRequestChecksRpc.c
     ScmContextHandleKindsRpc.c
     EventLogNamesRpc.c
     ${CMAKE_CURRENT_BINARY_DIR}/svcctl_c.c

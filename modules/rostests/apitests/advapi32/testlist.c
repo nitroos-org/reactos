@@ -35,6 +35,7 @@ extern void func_NotifyServiceMany(void);
 extern void func_NotifyServiceManyLong(void);
 extern void func_NotifyServiceGiveBack(void);
 extern void func_NotifyServiceScm(void);
+extern void func_ServiceRequestChecks(void);
 extern void func_NotifyServiceStatusChange(void);
 extern void func_TimeZoneKeys(void);
 extern void func_PerfCounterValues(void);
@@ -100,6 +101,9 @@ extern void func_SddlSidAliases(void);
 extern void func_LogonUserUserRights(void);
 extern void func_LsaLogonSession(void);
 extern void func_LsaTrustedClientToken(void);
+extern void func_LsaDomainNameCounted(void);
+extern void func_LsaLookupCounts(void);
+extern void func_LsaLookupNameSplit(void);
 extern void func_LsaLookupLeak(void);
 extern void func_LsaLookupHandles(void);
 extern void func_LsaLookupNamesUnmapped(void);
@@ -297,6 +301,7 @@ const struct test winetest_testlist[] =
     { "NotifyServiceManyLong", func_NotifyServiceManyLong },
     { "NotifyServiceGiveBack", func_NotifyServiceGiveBack },
     { "NotifyServiceScm", func_NotifyServiceScm },
+    { "ServiceRequestChecks", func_ServiceRequestChecks },
     { "NotifyServiceStatusChange", func_NotifyServiceStatusChange },
     { "TimeZoneKeys", func_TimeZoneKeys },
     { "PerfCounterValues", func_PerfCounterValues },
@@ -371,6 +376,9 @@ const struct test winetest_testlist[] =
     { "SddlSidAliases", func_SddlSidAliases },
     { "LogonUserUserRights", func_LogonUserUserRights },
     { "LsaLogonSession", func_LsaLogonSession },
+    { "LsaDomainNameCounted", func_LsaDomainNameCounted },
+    { "LsaLookupCounts", func_LsaLookupCounts },
+    { "LsaLookupNameSplit", func_LsaLookupNameSplit },
     { "LsaLookupLeak", func_LsaLookupLeak },
     { "LsaLookupHandles", func_LsaLookupHandles },
     { "LsaLookupNamesUnmapped", func_LsaLookupNamesUnmapped },

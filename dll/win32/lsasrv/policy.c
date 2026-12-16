@@ -798,6 +798,11 @@ LsarSetAuditEvents(PLSA_DB_OBJECT PolicyObject,
 
     TRACE("(%p %p)\n", PolicyObject, Info);
 
+    /* the policy keeps one entry for each audit event type; the options must be there for every counted entry */
+    if (Info->MaximumAuditEventCount > POLICY_AUDIT_EVENT_TYPE_COUNT ||
+        (Info->MaximumAuditEventCount > 0 && Info->EventAuditingOptions == NULL))
+        return STATUS_INVALID_PARAMETER;
+
     AttributeSize = sizeof(LSAP_POLICY_AUDIT_EVENTS_DATA) +
                     Info->MaximumAuditEventCount * sizeof(DWORD);
 
@@ -836,9 +841,14 @@ LsarSetPrimaryDomain(PLSA_DB_OBJECT PolicyObject,
 
     TRACE("(%p %p)\n", PolicyObject, Info);
 
+    if (Info->Name.Length > Info->Name.MaximumLength ||
+        (Info->Name.Length > 0 && Info->Name.Buffer == NULL) ||
+        (Info->Sid != NULL && !RtlValidSid(Info->Sid)))
+        return STATUS_INVALID_PARAMETER;
+
     Length = sizeof(UNICODE_STRING) + Info->Name.MaximumLength;
     Buffer = RtlAllocateHeap(RtlGetProcessHeap(),
-                             0,
+                             HEAP_ZERO_MEMORY,
                              Length);
     if (Buffer == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -847,7 +857,7 @@ LsarSetPrimaryDomain(PLSA_DB_OBJECT PolicyObject,
     Buffer->MaximumLength = Info->Name.MaximumLength;
     Buffer->Buffer = (LPWSTR)sizeof(UNICODE_STRING);
     Ptr = (LPWSTR)((ULONG_PTR)Buffer + sizeof(UNICODE_STRING));
-    memcpy(Ptr, Info->Name.Buffer, Info->Name.MaximumLength);
+    memcpy(Ptr, Info->Name.Buffer, Info->Name.Length);
 
     Status = LsapSetObjectAttribute(PolicyObject,
                                     L"PolPrDmN",
@@ -883,9 +893,14 @@ LsarSetAccountDomain(PLSA_DB_OBJECT PolicyObject,
 
     TRACE("(%p %p)\n", PolicyObject, Info);
 
+    if (Info->DomainName.Length > Info->DomainName.MaximumLength ||
+        (Info->DomainName.Length > 0 && Info->DomainName.Buffer == NULL) ||
+        (Info->Sid != NULL && !RtlValidSid(Info->Sid)))
+        return STATUS_INVALID_PARAMETER;
+
     Length = sizeof(UNICODE_STRING) + Info->DomainName.MaximumLength;
     Buffer = RtlAllocateHeap(RtlGetProcessHeap(),
-                             0,
+                             HEAP_ZERO_MEMORY,
                              Length);
     if (Buffer == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -894,7 +909,7 @@ LsarSetAccountDomain(PLSA_DB_OBJECT PolicyObject,
     Buffer->MaximumLength = Info->DomainName.MaximumLength;
     Buffer->Buffer = (LPWSTR)sizeof(UNICODE_STRING);
     Ptr = (LPWSTR)((ULONG_PTR)Buffer + sizeof(UNICODE_STRING));
-    memcpy(Ptr, Info->DomainName.Buffer, Info->DomainName.MaximumLength);
+    memcpy(Ptr, Info->DomainName.Buffer, Info->DomainName.Length);
 
     Status = LsapSetObjectAttribute(PolicyObject,
                                     L"PolAcDmN",

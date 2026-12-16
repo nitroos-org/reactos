@@ -55,6 +55,7 @@ add_dependencies(etwtrace psdk)
 
 list(APPEND SOURCE
     compat/ktm.c
+    compat/nls.c
     dbg/dbgui.c
     etw/event.c
     ldr/ldrapi.c

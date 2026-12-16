@@ -151,6 +151,54 @@ SampRepairDefaultSDs(VOID)
 }
 
 
+/*
+ * An obsolete per-user value "Password" is removed from the keys of the users of the account domain (the keys
+ * named by a RID of 8 hexadecimal digits; the key "Names" holds user names as value names and is left alone).
+ */
+static
+VOID
+SampRemoveStoredPasswordText(VOID)
+{
+    HANDLE UsersKey = NULL, UserKey = NULL;
+    WCHAR KeyName[16];
+    ULONG Index, i;
+    NTSTATUS Status;
+    BOOLEAN IsRid;
+
+    if (!NT_SUCCESS(SampRegOpenKey(SamKeyHandle, L"SAM\\Domains\\Account\\Users", KEY_READ, &UsersKey)))
+        return;
+
+    for (Index = 0; ; Index++)
+    {
+        Status = SampRegEnumerateSubKey(UsersKey, Index, ARRAYSIZE(KeyName), KeyName);
+        if (Status == STATUS_BUFFER_OVERFLOW)
+            continue;
+        if (!NT_SUCCESS(Status))
+            break;
+
+        IsRid = (wcslen(KeyName) == 8);
+        for (i = 0; IsRid && i < 8; i++)
+        {
+            if (!((KeyName[i] >= L'0' && KeyName[i] <= L'9') || (KeyName[i] >= L'A' && KeyName[i] <= L'F') ||
+                  (KeyName[i] >= L'a' && KeyName[i] <= L'f')))
+                IsRid = FALSE;
+        }
+        if (!IsRid)
+            continue;
+
+        if (NT_SUCCESS(SampRegOpenKey(UsersKey, KeyName, KEY_READ | KEY_SET_VALUE, &UserKey)))
+        {
+            Status = SampRegDeleteValue(UserKey, L"Password");
+            if (NT_SUCCESS(Status))
+                WARN("Removed an obsolete value of the user %S\n", KeyName);
+            SampRegCloseKey(&UserKey);
+        }
+    }
+
+    SampRegCloseKey(&UsersKey);
+}
+
+
 NTSTATUS
 SampInitDatabase(VOID)
 {
@@ -169,6 +217,7 @@ SampInitDatabase(VOID)
     }
 
     SampRepairDefaultSDs();
+    SampRemoveStoredPasswordText();
 
     TRACE("SampInitDatabase() done\n");
 

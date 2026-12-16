@@ -268,12 +268,9 @@ GetLogicalProcessorInformation(OUT PSYSTEM_LOGICAL_PROCESSOR_INFORMATION Buffer,
     return TRUE;
 }
 
-/*
- * @implemented
- */
+static
 BOOL
-WINAPI
-QueryIdleProcessorCycleTime(
+BasepQueryIdleProcessorCycleTime(
     _Inout_ PULONG BufferLength,
     _Out_writes_bytes_opt_(*BufferLength) PULONG64 ProcessorIdleCycleTime)
 {
@@ -303,6 +300,39 @@ QueryIdleProcessorCycleTime(
     }
 
     return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+QueryIdleProcessorCycleTime(
+    _Inout_ PULONG BufferLength,
+    _Out_writes_bytes_opt_(*BufferLength) PULONG64 ProcessorIdleCycleTime)
+{
+    return BasepQueryIdleProcessorCycleTime(BufferLength, ProcessorIdleCycleTime);
+}
+
+/*
+ * @implemented
+ *
+ * All processors are in processor group 0. The error for another group is not measured yet (VERIFY ON ORACLE).
+ */
+BOOL
+WINAPI
+QueryIdleProcessorCycleTimeEx(
+    _In_ USHORT Group,
+    _Inout_ PULONG BufferLength,
+    _Out_writes_bytes_opt_(*BufferLength) PULONG64 ProcessorIdleCycleTime)
+{
+    if (Group != 0)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    return BasepQueryIdleProcessorCycleTime(BufferLength, ProcessorIdleCycleTime);
 }
 
 /*
