@@ -14,6 +14,7 @@ extern void func_ComAccessDescriptor(void);
 extern void func_InprocLoadFailure(void);
 extern void func_LocalServerStartup(void);
 extern void func_RoFailFast(void);
+extern void func_RotPerUser(void);
 extern void func_RpcssRegisterObject(void);
 extern void func_RpcssRevoke(void);
 extern void func_StubReleaseInCall(void);
@@ -27,6 +28,7 @@ const struct test winetest_testlist[] =
     { "InprocLoadFailure", func_InprocLoadFailure },
     { "LocalServerStartup", func_LocalServerStartup },
     { "RoFailFast", func_RoFailFast },
+    { "RotPerUser", func_RotPerUser },
     { "RpcssRegisterObject", func_RpcssRegisterObject },
     { "RpcssRevoke", func_RpcssRevoke },
     { "StubReleaseInCall", func_StubReleaseInCall },

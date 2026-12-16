@@ -42,6 +42,9 @@ struct rot_entry
     DWORD              cookie; /* cookie identifying this object */
     FILETIME           last_modified;
     LONG               refs;
+    PSID               owner; /* user of the registering caller (from its token) */
+    ULONG              pid; /* process of the registering caller, 0 if not known */
+    DWORD              flags; /* ROTFLAGS_* of the registration */
 };
 
 static struct list RunningObjectTable = LIST_INIT(RunningObjectTable);
@@ -64,8 +67,71 @@ static inline void rot_entry_release(struct rot_entry *rot_entry)
         free(rot_entry->object);
         free(rot_entry->moniker);
         free(rot_entry->moniker_data);
+        free(rot_entry->owner);
         free(rot_entry);
     }
+}
+
+/*
+ * The caller of the current call: its user SID (a copy, free()), whether it is the system or a service (the identities
+ * that may register for any client), and its process id (0 if not known). The identity comes from impersonating the
+ * caller, never from what it sends.
+ */
+static HRESULT rot_get_caller(handle_t h, PSID *sid, BOOL *service, ULONG *pid)
+{
+    BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    TOKEN_USER *user = (TOKEN_USER *)buffer;
+    SID_IDENTIFIER_AUTHORITY nt = {SECURITY_NT_AUTHORITY};
+    PSID service_sid = NULL;
+    HANDLE token;
+    DWORD size, length;
+    BOOL member = FALSE;
+    HRESULT hr = E_ACCESSDENIED;
+
+    *sid = NULL;
+    *service = FALSE;
+    *pid = 0;
+
+    if (RpcImpersonateClient(h) != RPC_S_OK)
+        return E_ACCESSDENIED;
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
+    {
+        if (GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size) &&
+            (length = GetLengthSid(user->User.Sid)) != 0 &&
+            (*sid = malloc(length)) != NULL &&
+            CopySid(length, *sid, user->User.Sid))
+        {
+            hr = S_OK;
+            if (IsWellKnownSid(user->User.Sid, WinLocalSystemSid) ||
+                IsWellKnownSid(user->User.Sid, WinLocalServiceSid) ||
+                IsWellKnownSid(user->User.Sid, WinNetworkServiceSid))
+                *service = TRUE;
+            else if (AllocateAndInitializeSid(&nt, 1, SECURITY_SERVICE_RID, 0, 0, 0, 0, 0, 0, 0, &service_sid))
+            {
+                if (CheckTokenMembership(token, service_sid, &member) && member)
+                    *service = TRUE;
+                FreeSid(service_sid);
+            }
+        }
+        CloseHandle(token);
+    }
+    RpcRevertToSelf();
+
+    if (FAILED(hr))
+    {
+        free(*sid);
+        *sid = NULL;
+        return hr;
+    }
+    if (I_RpcBindingInqLocalClientPID(h, pid) != RPC_S_OK)
+        *pid = 0;
+    return S_OK;
+}
+
+/* An entry is seen by callers of its owner's user only, unless it was registered for any client */
+static inline BOOL rot_entry_visible(const struct rot_entry *rot_entry, PSID sid)
+{
+    return (rot_entry->flags & ROTFLAGS_ALLOWANYCLIENT) || EqualSid(rot_entry->owner, sid);
 }
 
 HRESULT __cdecl IrotRegister(
@@ -80,6 +146,9 @@ HRESULT __cdecl IrotRegister(
 {
     struct rot_entry *rot_entry;
     struct rot_entry *existing_rot_entry;
+    PSID owner;
+    BOOL service;
+    ULONG pid;
     HRESULT hr;
 
     if (grfFlags & ~(ROTFLAGS_REGISTRATIONKEEPSALIVE|ROTFLAGS_ALLOWANYCLIENT))
@@ -88,10 +157,29 @@ HRESULT __cdecl IrotRegister(
         return E_INVALIDARG;
     }
 
+    *cookie = 0;
+
+    if (FAILED(hr = rot_get_caller(h, &owner, &service, &pid)))
+        return hr;
+
+    /* Any client may connect only to a server that runs as a service identity (LocalService or RunAs servers on
+     * Windows); an activate-as-activator caller, such as a plain interactive user, is refused */
+    if ((grfFlags & ROTFLAGS_ALLOWANYCLIENT) && !service)
+    {
+        free(owner);
+        return CO_E_WRONG_SERVER_IDENTITY;
+    }
+
     if (!(rot_entry = calloc(1, sizeof(*rot_entry))))
+    {
+        free(owner);
         return E_OUTOFMEMORY;
+    }
 
     rot_entry->refs = 1;
+    rot_entry->owner = owner;
+    rot_entry->pid = pid;
+    rot_entry->flags = grfFlags;
     rot_entry->object = malloc(FIELD_OFFSET(InterfaceData, abData[obj->ulCntData]));
     if (!rot_entry->object)
     {
@@ -124,9 +212,11 @@ HRESULT __cdecl IrotRegister(
 
     hr = S_OK;
 
+    /* only the entries the caller can see: another user's monikers are neither revealed nor in the way */
     LIST_FOR_EACH_ENTRY(existing_rot_entry, &RunningObjectTable, struct rot_entry, entry)
     {
-        if ((existing_rot_entry->moniker_data->ulCntData == data->ulCntData) &&
+        if (rot_entry_visible(existing_rot_entry, owner) &&
+            (existing_rot_entry->moniker_data->ulCntData == data->ulCntData) &&
             !memcmp(&data->abData, &existing_rot_entry->moniker_data->abData, data->ulCntData))
         {
             hr = MK_S_MONIKERALREADYREGISTERED;
@@ -202,14 +292,21 @@ HRESULT __cdecl IrotIsRunning(
 {
     const struct rot_entry *rot_entry;
     HRESULT hr = S_FALSE;
+    PSID caller;
+    BOOL service;
+    ULONG pid;
 
     WINE_TRACE("\n");
+
+    if (FAILED(rot_get_caller(h, &caller, &service, &pid)))
+        return S_FALSE;
 
     EnterCriticalSection(&csRunningObjectTable);
 
     LIST_FOR_EACH_ENTRY(rot_entry, &RunningObjectTable, const struct rot_entry, entry)
     {
-        if ((rot_entry->moniker_data->ulCntData == data->ulCntData) &&
+        if (rot_entry_visible(rot_entry, caller) &&
+            (rot_entry->moniker_data->ulCntData == data->ulCntData) &&
             !memcmp(&data->abData, &rot_entry->moniker_data->abData, data->ulCntData))
         {
             hr = S_OK;
@@ -218,6 +315,7 @@ HRESULT __cdecl IrotIsRunning(
     }
     LeaveCriticalSection(&csRunningObjectTable);
 
+    free(caller);
     return hr;
 }
 
@@ -228,17 +326,24 @@ HRESULT __cdecl IrotGetObject(
     IrotCookie *cookie)
 {
     const struct rot_entry *rot_entry;
+    PSID caller;
+    BOOL service;
+    ULONG pid;
 
     WINE_TRACE("%p\n", moniker_data);
 
     *cookie = 0;
+
+    if (FAILED(rot_get_caller(h, &caller, &service, &pid)))
+        return MK_E_UNAVAILABLE;
 
     EnterCriticalSection(&csRunningObjectTable);
 
     LIST_FOR_EACH_ENTRY(rot_entry, &RunningObjectTable, const struct rot_entry, entry)
     {
         HRESULT hr = S_OK;
-        if ((rot_entry->moniker_data->ulCntData == moniker_data->ulCntData) &&
+        if (rot_entry_visible(rot_entry, caller) &&
+            (rot_entry->moniker_data->ulCntData == moniker_data->ulCntData) &&
             !memcmp(&moniker_data->abData, &rot_entry->moniker_data->abData, moniker_data->ulCntData))
         {
             *obj = MIDL_user_allocate(FIELD_OFFSET(InterfaceData, abData[rot_entry->object->ulCntData]));
@@ -254,12 +359,14 @@ HRESULT __cdecl IrotGetObject(
 
             LeaveCriticalSection(&csRunningObjectTable);
 
+            free(caller);
             return hr;
         }
     }
 
     LeaveCriticalSection(&csRunningObjectTable);
 
+    free(caller);
     return MK_E_UNAVAILABLE;
 }
 
@@ -269,21 +376,31 @@ HRESULT __cdecl IrotNoteChangeTime(
     const FILETIME *last_modified_time)
 {
     struct rot_entry *rot_entry;
+    PSID caller;
+    BOOL service;
+    ULONG pid;
 
     WINE_TRACE("%ld %p\n", cookie, last_modified_time);
 
+    if (FAILED(rot_get_caller(h, &caller, &service, &pid)))
+        return E_INVALIDARG;
+
+    /* only the process that registered the entry (its user, its process) changes its time: for anybody else the cookie
+     * is unknown */
     EnterCriticalSection(&csRunningObjectTable);
     LIST_FOR_EACH_ENTRY(rot_entry, &RunningObjectTable, struct rot_entry, entry)
     {
-        if (rot_entry->cookie == cookie)
+        if (rot_entry->cookie == cookie && rot_entry->pid == pid && EqualSid(rot_entry->owner, caller))
         {
             rot_entry->last_modified = *last_modified_time;
             LeaveCriticalSection(&csRunningObjectTable);
+            free(caller);
             return S_OK;
         }
     }
     LeaveCriticalSection(&csRunningObjectTable);
 
+    free(caller);
     return E_INVALIDARG;
 }
 
@@ -294,15 +411,22 @@ HRESULT __cdecl IrotGetTimeOfLastChange(
 {
     const struct rot_entry *rot_entry;
     HRESULT hr = MK_E_UNAVAILABLE;
+    PSID caller;
+    BOOL service;
+    ULONG pid;
 
     WINE_TRACE("%p\n", moniker_data);
 
     memset(time, 0, sizeof(*time));
 
+    if (FAILED(rot_get_caller(h, &caller, &service, &pid)))
+        return MK_E_UNAVAILABLE;
+
     EnterCriticalSection(&csRunningObjectTable);
     LIST_FOR_EACH_ENTRY(rot_entry, &RunningObjectTable, const struct rot_entry, entry)
     {
-        if ((rot_entry->moniker_data->ulCntData == moniker_data->ulCntData) &&
+        if (rot_entry_visible(rot_entry, caller) &&
+            (rot_entry->moniker_data->ulCntData == moniker_data->ulCntData) &&
             !memcmp(&moniker_data->abData, &rot_entry->moniker_data->abData, moniker_data->ulCntData))
         {
             *time = rot_entry->last_modified;
@@ -312,6 +436,7 @@ HRESULT __cdecl IrotGetTimeOfLastChange(
     }
     LeaveCriticalSection(&csRunningObjectTable);
 
+    free(caller);
     return hr;
 }
 
@@ -323,13 +448,22 @@ HRESULT __cdecl IrotEnumRunning(
     HRESULT hr = S_OK;
     ULONG moniker_count = 0;
     ULONG i = 0;
+    PSID caller;
+    BOOL service;
+    ULONG pid;
 
     WINE_TRACE("\n");
 
+    *list = NULL;
+    if (FAILED(hr = rot_get_caller(h, &caller, &service, &pid)))
+        return hr;
+
     EnterCriticalSection(&csRunningObjectTable);
 
+    /* the entries the caller can see */
     LIST_FOR_EACH_ENTRY( rot_entry, &RunningObjectTable, const struct rot_entry, entry )
-        moniker_count++;
+        if (rot_entry_visible(rot_entry, caller))
+            moniker_count++;
 
     *list = MIDL_user_allocate(FIELD_OFFSET(InterfaceList, interfaces[moniker_count]));
     if (*list)
@@ -337,13 +471,17 @@ HRESULT __cdecl IrotEnumRunning(
         (*list)->size = moniker_count;
         LIST_FOR_EACH_ENTRY( rot_entry, &RunningObjectTable, const struct rot_entry, entry )
         {
+            if (!rot_entry_visible(rot_entry, caller))
+                continue;
             (*list)->interfaces[i] = MIDL_user_allocate(FIELD_OFFSET(InterfaceData, abData[rot_entry->moniker->ulCntData]));
             if (!(*list)->interfaces[i])
             {
-                ULONG end = i - 1;
+                /* the entries copied so far, 0 to i - 1 */
+                ULONG end = i;
                 for (i = 0; i < end; i++)
                     MIDL_user_free((*list)->interfaces[i]);
                 MIDL_user_free(*list);
+                *list = NULL;
                 hr = E_OUTOFMEMORY;
                 break;
             }
@@ -357,6 +495,7 @@ HRESULT __cdecl IrotEnumRunning(
 
     LeaveCriticalSection(&csRunningObjectTable);
 
+    free(caller);
     return hr;
 }
 
