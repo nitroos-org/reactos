@@ -1008,9 +1008,13 @@ static void test_ROT(void)
      * or RunAs AppId values */
     hr = IRunningObjectTable_Register(pROT, ROTFLAGS_REGISTRATIONKEEPSALIVE | ROTFLAGS_ALLOWANYCLIENT,
             (IUnknown *)&factory.IClassFactory_iface, pMoniker, &dwCookie);
+#ifdef __REACTOS__
+    ok(hr == CO_E_WRONG_SERVER_IDENTITY, "Unexpected hr %#lx.\n", hr);
+#else
     todo_wine {
     ok(hr == CO_E_WRONG_SERVER_IDENTITY, "Unexpected hr %#lx.\n", hr);
     }
+#endif
     if (SUCCEEDED(hr))
     {
         hr = IRunningObjectTable_Revoke(pROT, dwCookie);
