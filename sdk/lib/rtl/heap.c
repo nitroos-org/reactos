@@ -5867,10 +5867,18 @@ RtlQueryHeapInformation(HANDLE HeapHandle,
                         PSIZE_T ReturnLength OPTIONAL)
 {
     PHEAP Heap = (PHEAP)HeapHandle;
+    NTSTATUS Status;
 
     /* Only HeapCompatibilityInformation is supported */
-    if (HeapInformationClass == HeapCompatibilityInformation)
+    if (HeapInformationClass != HeapCompatibilityInformation)
+        return STATUS_INVALID_INFO_CLASS;
+
+    /* The heap, the buffer and the length pointer are the caller's: a bad one gives its exception code */
+    _SEH2_TRY
     {
+        /* Front end heap type (read first: a bad heap changes nothing) */
+        ULONG FrontEndHeapType = Heap->FrontEndHeapType;
+
         /* Set result length */
         if (ReturnLength)
             *ReturnLength = sizeof(ULONG);
@@ -5879,16 +5887,22 @@ RtlQueryHeapInformation(HANDLE HeapHandle,
         if (HeapInformationLength < sizeof(ULONG))
         {
             /* It's too small, return needed length */
-            return STATUS_BUFFER_TOO_SMALL;
+            Status = STATUS_BUFFER_TOO_SMALL;
         }
-
-        /* Return front end heap type */
-        *(PULONG)HeapInformation = Heap->FrontEndHeapType;
-
-        return STATUS_SUCCESS;
+        else
+        {
+            /* Return front end heap type */
+            *(PULONG)HeapInformation = FrontEndHeapType;
+            Status = STATUS_SUCCESS;
+        }
     }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
 
-    return STATUS_UNSUCCESSFUL;
+    return Status;
 }
 
 /* @implemented */
