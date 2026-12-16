@@ -35,6 +35,9 @@ struct registered_ept_entry
     char *endpoint;
     char *address;
     char annotation[ept_max_annotation_size];
+    PSID owner;    /* user of the registrant, from its token */
+    BOOL service;  /* registered by the system or a service identity */
+    BOOL fresh;    /* added by the ept_insert call in progress */
 };
 
 static struct list registered_ept_entry_list = LIST_INIT(registered_ept_entry_list);
@@ -57,17 +60,94 @@ static void delete_registered_ept_entry(struct registered_ept_entry *entry)
     I_RpcFree(entry->endpoint);
     I_RpcFree(entry->address);
     list_remove(&entry->entry);
+    free(entry->owner);
     free(entry);
 }
 
+/* Identifies the caller by impersonating it: its user and whether that is the system or a service identity */
+static BOOL epm_get_caller(handle_t h, PSID *sid, BOOL *service)
+{
+    BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    TOKEN_USER *user = (TOKEN_USER *)buffer;
+    SID_IDENTIFIER_AUTHORITY nt = {SECURITY_NT_AUTHORITY};
+    PSID service_sid = NULL;
+    HANDLE token;
+    DWORD size, length;
+    BOOL member = FALSE;
+
+    *sid = NULL;
+    *service = FALSE;
+
+    if (RpcImpersonateClient(h) != RPC_S_OK)
+        return FALSE;
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
+    {
+        if (GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size) &&
+            (length = GetLengthSid(user->User.Sid)) != 0 &&
+            (*sid = malloc(length)) != NULL &&
+            !CopySid(length, *sid, user->User.Sid))
+        {
+            free(*sid);
+            *sid = NULL;
+        }
+        if (*sid)
+        {
+            if (IsWellKnownSid(*sid, WinLocalSystemSid) ||
+                IsWellKnownSid(*sid, WinLocalServiceSid) ||
+                IsWellKnownSid(*sid, WinNetworkServiceSid))
+                *service = TRUE;
+            else if (AllocateAndInitializeSid(&nt, 1, SECURITY_SERVICE_RID, 0, 0, 0, 0, 0, 0, 0, &service_sid))
+            {
+                if (CheckTokenMembership(token, service_sid, &member) && member)
+                    *service = TRUE;
+                FreeSid(service_sid);
+            }
+        }
+        CloseHandle(token);
+    }
+    RpcRevertToSelf();
+
+    return *sid != NULL;
+}
+
+/* Adds an entry after the entries it must not displace: a system or service entry goes before the first entry
+ * of other callers, any other entry goes last */
+static void add_ept_entry(struct registered_ept_entry *new_entry)
+{
+    struct registered_ept_entry *entry;
+
+    if (new_entry->service)
+    {
+        LIST_FOR_EACH_ENTRY(entry, &registered_ept_entry_list, struct registered_ept_entry, entry)
+        {
+            if (!entry->service)
+            {
+                list_add_before(&entry->entry, &new_entry->entry);
+                return;
+            }
+        }
+    }
+    list_add_tail(&registered_ept_entry_list, &new_entry->entry);
+}
+
+static inline BOOL same_string(const char *a, const char *b)
+{
+    return (!a || !b) ? (a == b) : !strcmp(a, b);
+}
+
+/* Finds the first matching entry; with an owner, the first matching entry of that owner. With exact, the endpoint
+ * and the address must match too. Entries added by the ept_insert call in progress are not found */
 static struct registered_ept_entry *find_ept_entry(
     const RPC_SYNTAX_IDENTIFIER *iface, const RPC_SYNTAX_IDENTIFIER *syntax,
     const char *protseq, const char *endpoint, const char *address,
-    const UUID *object)
+    const UUID *object, PSID owner, BOOL exact)
 {
     struct registered_ept_entry *entry;
     LIST_FOR_EACH_ENTRY(entry, &registered_ept_entry_list, struct registered_ept_entry, entry)
     {
+        if (entry->fresh) continue;
+        if (owner && !EqualSid(entry->owner, owner)) continue;
+        if (exact && (!same_string(entry->endpoint, endpoint) || !same_string(entry->address, address))) continue;
         if (memcmp(&entry->iface, iface, sizeof(RPC_SYNTAX_IDENTIFIER))) continue;
         if (memcmp(&entry->syntax, syntax, sizeof(RPC_SYNTAX_IDENTIFIER))) continue;
         if (strcmp(entry->protseq, protseq)) continue;
@@ -97,10 +177,22 @@ void __cdecl ept_insert(handle_t h,
 {
     unsigned32 i;
     RPC_STATUS rpc_status;
+    PSID owner;
+    BOOL service;
+    DWORD owner_length;
+    struct registered_ept_entry *added;
 
     WINE_TRACE("(%p, %lu, %p, %lu, %p)\n", h, num_ents, entries, replace, status);
 
     *status = RPC_S_OK;
+
+    /* Every entry belongs to the user who registers it, as told by its token, never by the request */
+    if (!epm_get_caller(h, &owner, &service))
+    {
+        *status = EPT_S_CANT_PERFORM_OP;
+        return;
+    }
+    owner_length = GetLengthSid(owner);
 
     EnterCriticalSection(&csEpm);
 
@@ -113,6 +205,15 @@ void __cdecl ept_insert(handle_t h,
             *status = EPT_S_CANT_PERFORM_OP;
             break;
         }
+        if (!(entry->owner = malloc(owner_length)) || !CopySid(owner_length, entry->owner, owner))
+        {
+            free(entry->owner);
+            free(entry);
+            *status = EPT_S_CANT_PERFORM_OP;
+            break;
+        }
+        entry->service = service;
+        entry->fresh = TRUE;
         memcpy(entry->annotation, entries[i].annotation, sizeof(entries[i].annotation));
         rpc_status = TowerExplode(entries[i].tower, &entry->iface, &entry->syntax,
                                   &entry->protseq, &entry->endpoint,
@@ -121,6 +222,7 @@ void __cdecl ept_insert(handle_t h,
         {
             WINE_WARN("TowerExplode failed %lu\n", rpc_status);
             *status = rpc_status;
+            free(entry->owner);
             free(entry);
             break; /* FIXME: more cleanup? */
         }
@@ -129,14 +231,29 @@ void __cdecl ept_insert(handle_t h,
 
         if (replace)
         {
+            /* Replace only an entry of the same registrant, the same binding first, and keep its place. An entry
+             * of another user stays where it is, and the new one goes after it. The entries of one call do not
+             * replace each other */
             /* FIXME: correct find algorithm */
-            struct registered_ept_entry *old_entry = find_ept_entry(&entry->iface, &entry->syntax, entry->protseq, entry->endpoint, entry->address, &entry->object);
-            if (old_entry) delete_registered_ept_entry(old_entry);
+            struct registered_ept_entry *old_entry = find_ept_entry(&entry->iface, &entry->syntax, entry->protseq, entry->endpoint, entry->address, &entry->object, owner, TRUE);
+            if (!old_entry)
+                old_entry = find_ept_entry(&entry->iface, &entry->syntax, entry->protseq, entry->endpoint, entry->address, &entry->object, owner, FALSE);
+            if (old_entry)
+            {
+                list_add_before(&old_entry->entry, &entry->entry);
+                delete_registered_ept_entry(old_entry);
+                continue;
+            }
         }
-        list_add_tail(&registered_ept_entry_list, &entry->entry);
+        add_ept_entry(entry);
     }
 
+    LIST_FOR_EACH_ENTRY(added, &registered_ept_entry_list, struct registered_ept_entry, entry)
+        added->fresh = FALSE;
+
     LeaveCriticalSection(&csEpm);
+
+    free(owner);
 }
 
 void __cdecl ept_delete(handle_t h,
@@ -146,10 +263,18 @@ void __cdecl ept_delete(handle_t h,
 {
     unsigned32 i;
     RPC_STATUS rpc_status;
+    PSID owner;
+    BOOL service;
 
     *status = RPC_S_OK;
 
     WINE_TRACE("(%p, %lu, %p, %p)\n", h, num_ents, entries, status);
+
+    if (!epm_get_caller(h, &owner, &service))
+    {
+        *status = EPT_S_CANT_PERFORM_OP;
+        return;
+    }
 
     EnterCriticalSection(&csEpm);
 
@@ -164,7 +289,11 @@ void __cdecl ept_delete(handle_t h,
                                   &endpoint, &address);
         if (rpc_status != RPC_S_OK)
             break;
-        entry = find_ept_entry(&iface, &syntax, protseq, endpoint, address, &entries[i].object);
+        /* Only the registrant's user removes an entry, and only the binding it names; the entry of another user is
+         * refused, not removed */
+        entry = find_ept_entry(&iface, &syntax, protseq, endpoint, address, &entries[i].object, owner, TRUE);
+        if (!entry && find_ept_entry(&iface, &syntax, protseq, endpoint, address, &entries[i].object, NULL, TRUE))
+            *status = EPT_S_CANT_PERFORM_OP;
 
         I_RpcFree(protseq);
         I_RpcFree(endpoint);
@@ -174,12 +303,15 @@ void __cdecl ept_delete(handle_t h,
             delete_registered_ept_entry(entry);
         else
         {
-            *status = EPT_S_NOT_REGISTERED;
+            if (*status == RPC_S_OK)
+                *status = EPT_S_NOT_REGISTERED;
             break;
         }
     }
 
     LeaveCriticalSection(&csEpm);
+
+    free(owner);
 }
 
 void __cdecl ept_lookup(handle_t h,
@@ -237,7 +369,8 @@ void __cdecl ept_map(handle_t h,
             !strcmp(entry->protseq, protseq) &&
             ((!object && IsEqualGUID(&entry->object, &nil_object)) || IsEqualGUID(object, &entry->object)))
         {
-            /* Count only the towers returned: a count above max_towers cannot be sent */
+            /* Entries come in list order, so an entry that is already registered is returned before one added
+             * by another user later. Count only the towers returned: a count above max_towers cannot be sent */
             if (*num_towers >= max_towers)
                 break;
             rpc_status = TowerConstruct(&entry->iface, &entry->syntax,
