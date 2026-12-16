@@ -16,6 +16,7 @@ list(APPEND SOURCE
     WriteWatchChunks.c
     ProtectViewRange.c
     ProtectViewShapes.c
+    ViewGuardTiling.c
     MapViewOfFileBase.c
     MapViewCopyExecute.c
     Placeholder.c

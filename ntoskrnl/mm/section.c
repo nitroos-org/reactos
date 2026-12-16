@@ -2049,7 +2049,17 @@ MmAlterViewAttributes(PMMSUPPORT AddressSpace,
 
     if (OldProtect != NewProtect)
     {
-        for (i = 0; i < PAGE_ROUND_UP(RegionSize) / PAGE_SIZE; i++)
+        /* The pages changed are the ones of the memory area: the range is cut at the end of the area */
+        SIZE_T PageCount = PAGE_ROUND_UP(RegionSize) / PAGE_SIZE;
+        SIZE_T AreaPages = 0;
+
+        if ((ULONG_PTR)BaseAddress < MA_GetEndingAddress(MemoryArea))
+            AreaPages = (MA_GetEndingAddress(MemoryArea) - (ULONG_PTR)BaseAddress) / PAGE_SIZE;
+        ASSERT(PageCount <= AreaPages);
+        if (PageCount > AreaPages)
+            PageCount = AreaPages;
+
+        for (i = 0; i < PageCount; i++)
         {
             SWAPENTRY SwapEntry;
             PVOID Address = (char*)BaseAddress + (i * PAGE_SIZE);
@@ -2281,7 +2291,7 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         /* Remove it */
         Status = MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
                 &MemoryArea->SectionData.RegionListHead,
-                Address, PAGE_SIZE, Region->Type, Region->Protect & ~PAGE_GUARD,
+                PAddress, PAGE_SIZE, Region->Type, Region->Protect & ~PAGE_GUARD,
                 MmAlterViewAttributes);
 
         if (!NT_SUCCESS(Status))
