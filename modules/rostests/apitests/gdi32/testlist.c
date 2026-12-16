@@ -31,6 +31,7 @@ extern void func_CreatePen(void);
 extern void func_CreateRectRgn(void);
 extern void func_D3DKMTCheckOcclusion(void);
 extern void func_D3DKMTCreateDCFromMemory(void);
+extern void func_D3DKMTEnumAdapters2(void);
 extern void func_D3DKMTWow64Thunks(void);
 extern void func_DcAttrPool(void);
 extern void func_DevmodeAllocFailure(void);
@@ -180,6 +181,7 @@ const struct test winetest_testlist[] =
     { "CreateRectRgn", func_CreateRectRgn },
     { "D3DKMTCheckOcclusion", func_D3DKMTCheckOcclusion },
     { "D3DKMTCreateDCFromMemory", func_D3DKMTCreateDCFromMemory },
+    { "D3DKMTEnumAdapters2", func_D3DKMTEnumAdapters2 },
     { "D3DKMTWow64Thunks", func_D3DKMTWow64Thunks },
     { "DcAttrPool", func_DcAttrPool },
     { "DevmodeAllocFailure", func_DevmodeAllocFailure },

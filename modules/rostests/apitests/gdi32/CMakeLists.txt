@@ -32,6 +32,7 @@ list(APPEND SOURCE
     CreateRectRgn.c
     D3DKMTCheckOcclusion.c
     D3DKMTCreateDCFromMemory.c
+    D3DKMTEnumAdapters2.c
     D3DKMTWow64Thunks.c
     DcAttrPool.c
     DevmodeAllocFailure.c
