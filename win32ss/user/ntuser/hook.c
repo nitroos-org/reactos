@@ -2381,27 +2381,24 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
              goto Cleanup; // Return NULL
           }
 
-          if ( !Mod &&
-              (HookId == WH_GETMESSAGE ||
-               HookId == WH_CALLWNDPROC ||
-               HookId == WH_CBT ||
-               HookId == WH_HARDWARE ||
-               HookId == WH_DEBUG ||
-               HookId == WH_SHELL ||
-               HookId == WH_FOREGROUNDIDLE ||
-               HookId == WH_CALLWNDPROCRET) )
+          /* Windows 10 (measured for all eleven types that can be set on a thread, a 32-bit and a 64-bit caller, a
+             target of the same or the other bitness): the procedure of a hook of a thread of another process has
+             to live in a DLL. Without a module, and with the image of the program itself as the module, the
+             answer is ERROR_HOOK_NEEDS_HMOD. (The types that can only be global were answered above.) */
+          if ( (!Mod || (PVOID)Mod == PsGetCurrentProcess()->SectionBaseAddress) &&
+               (HookId == WH_MSGFILTER ||
+                HookId == WH_KEYBOARD ||
+                HookId == WH_GETMESSAGE ||
+                HookId == WH_CALLWNDPROC ||
+                HookId == WH_CBT ||
+                HookId == WH_MOUSE ||
+                HookId == WH_HARDWARE ||
+                HookId == WH_DEBUG ||
+                HookId == WH_SHELL ||
+                HookId == WH_FOREGROUNDIDLE ||
+                HookId == WH_CALLWNDPROCRET) )
           {
              ERR("Local hook needs hMod HookId: %d\n",HookId);
-             EngSetLastError(ERROR_HOOK_NEEDS_HMOD);
-             goto Cleanup; // Return NULL
-          }
-
-          /* Windows 10 (measured for WH_CALLWNDPROCRET only): the procedure of a hook of a thread of another
-             process has to live in a DLL; the program's own image does not do. The types not measured keep
-             accepting it. */
-          if ( Mod && HookId == WH_CALLWNDPROCRET &&
-               (PVOID)Mod == PsGetCurrentProcess()->SectionBaseAddress )
-          {
              EngSetLastError(ERROR_HOOK_NEEDS_HMOD);
              goto Cleanup; // Return NULL
           }

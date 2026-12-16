@@ -138,6 +138,223 @@ Quit:
     return Result;
 }
 
+/* autounattend.xml: a subset of Windows' answer file, translated once into the text of an unattend.inf that the
+ * rest of the engine reads (as a buffer in text mode, appended to $winnt$.inf at the install) */
+#ifdef _M_AMD64
+#define AUTOUNATTEND_ARCH "amd64"
+#elif defined(_M_IX86)
+#define AUTOUNATTEND_ARCH "x86"
+#elif defined(_M_ARM64)
+#define AUTOUNATTEND_ARCH "arm64"
+#elif defined(_M_ARM)
+#define AUTOUNATTEND_ARCH "arm"
+#else
+#define AUTOUNATTEND_ARCH "unknown"
+#endif
+
+static BOOLEAN UnattendIsXml = FALSE;       /* the answer file in use is an autounattend.xml */
+static PSTR UnattendXmlInf = NULL;          /* its translation */
+static ULONG UnattendXmlInfLength = 0;
+static CHAR UnattendXmlError[256];          /* set: the file is malformed; nothing of it is used */
+
+PCSTR
+NTAPI
+GetAutounattendError(VOID)
+{
+    return UnattendXmlError[0] ? UnattendXmlError : NULL;
+}
+
+static BOOLEAN UnattendXmlNoDestination = FALSE;    /* the file names no disk and partition to install to */
+
+/* TRUE: the autounattend.xml in use names no disk to install to (and builds no layout on a disk it may wipe) */
+BOOLEAN
+NTAPI
+AutounattendNoDestination(VOID)
+{
+    return UnattendIsXml && UnattendXmlNoDestination;
+}
+
+/* TRUE: the answer file in use is an autounattend.xml (FALSE: an unattend.inf, or none) */
+BOOLEAN
+NTAPI
+AutounattendIsXml(VOID)
+{
+    return UnattendIsXml;
+}
+
+/*
+ * What the ten-second notice does when nobody presses a key, for an answer file on another volume. An unattend.inf there:
+ * it continues (it had to opt in). An autounattend.xml there: it continues without a key ONLY IF the file itself chooses
+ * the disk to install to; otherwise nothing is erased without a key and setup installs interactively.
+ * THE ONE CONDITION TO CHANGE if the owner wants "an XML on another volume is always interactive on timeout": make the
+ * XML branch return FALSE.
+ */
+BOOLEAN
+NTAPI
+AutounattendTimeoutContinues(VOID)
+{
+    if (!UnattendIsXml)
+        return TRUE;
+    return !UnattendXmlNoDestination;
+}
+
+/* Reads a whole file of at most UNATTEND_MAX_FILE_SIZE bytes into a heap buffer */
+static NTSTATUS
+ReadAnswerFile(
+    _In_ PCWSTR Path,
+    _Out_ PVOID *Buffer,
+    _Out_ PULONG Size)
+{
+    NTSTATUS Status;
+    HANDLE FileHandle;
+    UNICODE_STRING FileName;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    FILE_STANDARD_INFORMATION FileInfo;
+    PVOID Data;
+
+    *Buffer = NULL;
+    *Size = 0;
+    RtlInitUnicodeString(&FileName, Path);
+    InitializeObjectAttributes(&ObjectAttributes, &FileName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&FileHandle, FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &ObjectAttributes, &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = NtQueryInformationFile(FileHandle, &IoStatusBlock, &FileInfo, sizeof(FileInfo), FileStandardInformation);
+    if (!NT_SUCCESS(Status) || FileInfo.EndOfFile.QuadPart > UNATTEND_MAX_FILE_SIZE)
+    {
+        NtClose(FileHandle);
+        return NT_SUCCESS(Status) ? STATUS_FILE_TOO_LARGE : Status;
+    }
+    Data = RtlAllocateHeap(RtlGetProcessHeap(), 0, (ULONG)FileInfo.EndOfFile.QuadPart + 1);
+    if (!Data)
+    {
+        NtClose(FileHandle);
+        return STATUS_NO_MEMORY;
+    }
+    Status = NtReadFile(FileHandle, NULL, NULL, NULL, &IoStatusBlock, Data, (ULONG)FileInfo.EndOfFile.QuadPart, NULL, NULL);
+    NtClose(FileHandle);
+    if (!NT_SUCCESS(Status))
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Data);
+        return Status;
+    }
+    *Buffer = Data;
+    *Size = (ULONG)IoStatusBlock.Information;
+    return STATUS_SUCCESS;
+}
+
+/*
+ * Reads and translates the autounattend.xml at @Path.  TRUE when the file is the answer file of this setup: the
+ * translation is ready, or UnattendXmlError says why the file is refused (a malformed file stops the setup with
+ * that message instead of installing with half of it).  FALSE when there is nothing to use (cannot be read).
+ */
+static BOOLEAN
+LoadAutounattendXml(
+    _In_ PCWSTR Path)
+{
+    NTSTATUS Status;
+    PVOID Data;
+    ULONG Size;
+    BOOLEAN NoDestination = FALSE;
+
+    Status = ReadAnswerFile(Path, &Data, &Size);
+    if (!NT_SUCCESS(Status))
+    {
+        if (Status == STATUS_FILE_TOO_LARGE)
+            SetupLogFormat("ignored %S: it is larger than %u bytes, not an answer file", Path, (UINT)UNATTEND_MAX_FILE_SIZE);
+        else
+            SetupLogFormat("ignored %S: it cannot be read (status 0x%08lx)", Path, Status);
+        return FALSE;
+    }
+    UnattendXmlError[0] = ANSI_NULL;
+    SetupLogFormat("autounattend.xml: reading %S", Path);
+    Status = AutounattendTranslate(Data, Size, AUTOUNATTEND_ARCH, NULL,
+                                   &UnattendXmlInf, &UnattendXmlInfLength,
+                                   UnattendXmlError, sizeof(UnattendXmlError), &NoDestination);
+    /* the file may hold passwords: wiped before it is freed */
+    RtlSecureZeroMemory(Data, Size);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Data);
+    UnattendXmlNoDestination = NT_SUCCESS(Status) && NoDestination;
+    UnattendIsXml = TRUE;
+    if (!NT_SUCCESS(Status))
+    {
+        if (!UnattendXmlError[0])
+            RtlStringCchCopyA(UnattendXmlError, sizeof(UnattendXmlError), "the file cannot be used");
+        SetupLogFormat("autounattend.xml %S refused: %s", Path, UnattendXmlError);
+    }
+    return TRUE;
+}
+
+/* Looks for the autounattend.xml in the installation source directory, the root of the installation medium and,
+ * as the "removable media" rule of Windows setup has it, the root of every other CD/DVD and removable volume
+ * (never fixed disks: the XML has no switch like UnattendForDetached, so a file on a data disk must not be able
+ * to start an erase). */
+static BOOLEAN
+FindAutounattendXml(
+    _In_ PUSETUP_DATA pSetupData,
+    _Out_writes_z_(cch) PWSTR XmlPath,
+    _In_ SIZE_T cch)
+{
+    NTSTATUS Status;
+    CHAR Drive;
+
+    if (!SpInfOpenInfBuffer)
+        return FALSE;   /* this front-end cannot read the translation (the graphical first stage) */
+
+    Status = CombinePaths(XmlPath, cch, 2, pSetupData->SourcePath.Buffer, L"autounattend.xml");
+    if (NT_SUCCESS(Status) && DoesFileExist(NULL, XmlPath) && LoadAutounattendXml(XmlPath))
+    {
+        SetupLogFormat("answer file: %S (installation source directory)", XmlPath);
+        return TRUE;
+    }
+    Status = CombinePaths(XmlPath, cch, 2, pSetupData->SourceRootPath.Buffer, L"autounattend.xml");
+    if (NT_SUCCESS(Status) && DoesFileExist(NULL, XmlPath) && LoadAutounattendXml(XmlPath))
+    {
+        SetupLogFormat("answer file: %S (root of the installation medium)", XmlPath);
+        return TRUE;
+    }
+    for (Drive = 'A'; Drive <= 'Z'; ++Drive)
+    {
+        UCHAR DriveType;
+        WCHAR szXml[MAX_PATH];
+        UNICODE_STRING NtDrive;
+
+        RtlInitEmptyUnicodeString(&NtDrive, szXml, sizeof(szXml) - sizeof(L"\\autounattend.xml"));
+        RtlZeroMemory(szXml, sizeof(szXml));
+        DriveType = GetNtDevicePathOfDriveNumber(Drive - 'A', &NtDrive);
+        if (DriveType != DRIVE_REMOVABLE && DriveType != DRIVE_CDROM)
+            continue;
+        szXml[NtDrive.Length / sizeof(WCHAR)] = UNICODE_NULL;
+        Status = ConcatPaths(szXml, _countof(szXml), 1, L"autounattend.xml");
+        if (NT_SUCCESS(Status) && DoesFileExist(NULL, szXml) && LoadAutounattendXml(szXml))
+        {
+            (void)RtlStringCchCopyW(XmlPath, cch, szXml);
+            pSetupData->UnattendDetachedDrive = (WCHAR)Drive;
+            SetupLogFormat("answer file: %S (drive %c:)", szXml, Drive);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+
+/* An autounattend.xml next to the unattend.inf that is used: ours wins, say so */
+static VOID
+NoteXmlIgnored(
+    _In_ PUSETUP_DATA pSetupData)
+{
+    WCHAR XmlPath[MAX_PATH];
+
+    if (NT_SUCCESS(CombinePaths(XmlPath, _countof(XmlPath), 2, pSetupData->SourcePath.Buffer, L"autounattend.xml")) &&
+        DoesFileExist(NULL, XmlPath))
+        SetupLogFormat("ignored %S: an unattend.inf is in use and wins over it", XmlPath);
+    else if (NT_SUCCESS(CombinePaths(XmlPath, _countof(XmlPath), 2, pSetupData->SourceRootPath.Buffer, L"autounattend.xml")) &&
+             DoesFileExist(NULL, XmlPath))
+        SetupLogFormat("ignored %S: an unattend.inf is in use and wins over it", XmlPath);
+}
+
 static BOOLEAN
 GetUnattendInfPath(
     _In_ PUSETUP_DATA pSetupData,
@@ -184,6 +401,7 @@ GetUnattendInfPath(
         IsInfUnattendSetupEnabled(pSetupData, UnattendInfPath, FALSE))
     {
         SetupLogFormat("answer file: %S (installation source directory)", UnattendInfPath);
+        NoteXmlIgnored(pSetupData);
         return NT_SUCCESS(RtlStringCchCopyW(InfPath, cch, UnattendInfPath));
     }
 
@@ -193,6 +411,7 @@ GetUnattendInfPath(
         IsInfUnattendSetupEnabled(pSetupData, UnattendInfPath, FALSE))
     {
         SetupLogFormat("answer file: %S (root of the installation medium)", UnattendInfPath);
+        NoteXmlIgnored(pSetupData);
         return NT_SUCCESS(RtlStringCchCopyW(InfPath, cch, UnattendInfPath));
     }
     /* Nothing found on the medium so far: keep the first candidate for the fall-back below */
@@ -235,6 +454,16 @@ GetUnattendInfPath(
             }
         }
     }
+    /* No unattend.inf enables an unattended setup (it wins when it does): an autounattend.xml, if there is one */
+    {
+        WCHAR XmlPath[MAX_PATH];
+
+        if (FindAutounattendXml(pSetupData, XmlPath, _countof(XmlPath)))
+        {
+            (void)RtlStringCchCopyW(UnattendInfPath, _countof(UnattendInfPath), XmlPath);
+            return NT_SUCCESS(RtlStringCchCopyW(InfPath, cch, XmlPath));
+        }
+    }
     /* Fall back to the default unattend.inf path */
 
 Quit:
@@ -254,6 +483,14 @@ DisableUnattendedSetup(VOID)
 {
     UnattendRefused = TRUE;
     IsUnattendedSetup = FALSE;
+    /* an answer file that was refused (or found unusable) is not used any more */
+    UnattendXmlError[0] = ANSI_NULL;
+    if (UnattendXmlInf)
+    {
+        RtlSecureZeroMemory(UnattendXmlInf, UnattendXmlInfLength);
+        AutounattendFree(UnattendXmlInf);
+        UnattendXmlInf = NULL;
+    }
     SetupLogLine("the answer file was refused at the keyboard: interactive installation");
 }
 
@@ -302,19 +539,37 @@ CheckUnattendedSetup(
     }
     DPRINT1("UnattendInf path: '%S'\n", UnattendInfPath);
 
-    if (!IsUnattendFileUsable(UnattendInfPath))
-        return IsUnattendedSetup;
-
-    /* Load 'unattend.inf' from installation media */
-    UnattendInf = SpInfOpenInfFile(UnattendInfPath,
-                                   NULL,
-                                   INF_STYLE_OLDNT,
-                                   pSetupData->LanguageId,
-                                   &ErrorLine);
-    if (UnattendInf == INVALID_HANDLE_VALUE)
+    if (UnattendIsXml)
     {
-        DPRINT("SpInfOpenInfFile() failed\n");
-        return IsUnattendedSetup;
+        /* autounattend.xml: a malformed one is reported by GetAutounattendError (the caller stops the setup) */
+        if (UnattendXmlError[0] || !UnattendXmlInf)
+            return IsUnattendedSetup;
+        UnattendInf = SpInfOpenInfBuffer(UnattendXmlInf, UnattendXmlInfLength, pSetupData->LanguageId, &ErrorLine);
+        if (UnattendInf == INVALID_HANDLE_VALUE)
+        {
+            /* a command line the text-mode INF reader cannot take: refuse the whole file, apply nothing */
+            RtlStringCchPrintfA(UnattendXmlError, sizeof(UnattendXmlError),
+                                "the translated answer text cannot be read (line %u of it); check the first-logon command lines", ErrorLine);
+            SetupLogFormat("autounattend.xml %S refused: %s", UnattendInfPath, UnattendXmlError);
+            return IsUnattendedSetup;
+        }
+    }
+    else
+    {
+        if (!IsUnattendFileUsable(UnattendInfPath))
+            return IsUnattendedSetup;
+
+        /* Load 'unattend.inf' from installation media */
+        UnattendInf = SpInfOpenInfFile(UnattendInfPath,
+                                       NULL,
+                                       INF_STYLE_OLDNT,
+                                       pSetupData->LanguageId,
+                                       &ErrorLine);
+        if (UnattendInf == INVALID_HANDLE_VALUE)
+        {
+            DPRINT("SpInfOpenInfFile() failed\n");
+            return IsUnattendedSetup;
+        }
     }
 
     /* Open 'Unattend' section */
@@ -672,6 +927,20 @@ Quit:
         FileInfo.EndOfFile.QuadPart = 0ULL;
     }
 
+    if (UnattendIsXml)
+    {
+        /* the translation of the autounattend.xml is what the second stage reads */
+        UnattendFileHandle = SectionHandle = NULL;
+        ViewBase = UnattendXmlInf;
+        FileSize = UnattendXmlInfLength;
+        if (!ViewBase)
+        {
+            NtClose(FileHandle);
+            return;
+        }
+    }
+    else
+    {
     Status = OpenAndMapFile(NULL,
                             UnattendInfPath,
                             &UnattendFileHandle,
@@ -684,6 +953,7 @@ Quit:
         DPRINT1("Cannot load %S !\n", UnattendInfPath);
         NtClose(FileHandle);
         return;
+    }
     }
 
     /* Write to the INI file */
@@ -714,7 +984,15 @@ Quit:
     }
 
     /* Finally, unmap and close the file */
-    UnMapAndCloseFile(UnattendFileHandle, SectionHandle, ViewBase);
+    if (!UnattendIsXml)
+        UnMapAndCloseFile(UnattendFileHandle, SectionHandle, ViewBase);
+    else
+    {
+        /* the translation holds the passwords of the file: it is not needed any more */
+        RtlSecureZeroMemory(UnattendXmlInf, UnattendXmlInfLength);
+        AutounattendFree(UnattendXmlInf);
+        UnattendXmlInf = NULL;
+    }
 
     NtClose(FileHandle);
 #endif

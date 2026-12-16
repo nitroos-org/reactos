@@ -2,11 +2,12 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     SetWindowsHookEx for a thread of another process with the image of the calling program as the
- *              module: a WH_CALLWNDPROCRET hook fails with ERROR_HOOK_NEEDS_HMOD (measured on Windows 10, for a
- *              64-bit and a 32-bit program, against a process of the same program and of the other bitness).
- *              A hook of a thread of the calling program needs no other module.
- *              VERIFY ON ORACLE (not measured, so not tested here): the other hook types for a thread of another
- *              process with the module of the calling program, with no module, and with a module of a DLL.
+ *              module or with no module (measured on Windows 10, for a 64-bit and a 32-bit program, against a
+ *              process of the same program and of the other bitness): the eleven types that can be set on a
+ *              thread fail with ERROR_HOOK_NEEDS_HMOD; the five that can only be global fail with
+ *              ERROR_GLOBAL_ONLY_HOOK, for a thread of the calling program too. A hook of a thread of the calling
+ *              program needs no other module.
+ *              VERIFY ON ORACLE (not measured, so not tested here): a module of a DLL.
  */
 
 #include "precomp.h"
@@ -45,27 +46,55 @@ static void Child(const char *Title)
         DispatchMessageW(&Msg);
 }
 
+static const struct { int Id; const char *Name; BOOL GlobalOnly; } Types[] =
+{
+    { WH_MSGFILTER, "WH_MSGFILTER", FALSE }, { WH_JOURNALRECORD, "WH_JOURNALRECORD", TRUE },
+    { WH_JOURNALPLAYBACK, "WH_JOURNALPLAYBACK", TRUE }, { WH_KEYBOARD, "WH_KEYBOARD", FALSE },
+    { WH_GETMESSAGE, "WH_GETMESSAGE", FALSE }, { WH_CALLWNDPROC, "WH_CALLWNDPROC", FALSE },
+    { WH_CBT, "WH_CBT", FALSE }, { WH_SYSMSGFILTER, "WH_SYSMSGFILTER", TRUE }, { WH_MOUSE, "WH_MOUSE", FALSE },
+    { WH_HARDWARE, "WH_HARDWARE", FALSE }, { WH_DEBUG, "WH_DEBUG", FALSE }, { WH_SHELL, "WH_SHELL", FALSE },
+    { WH_FOREGROUNDIDLE, "WH_FOREGROUNDIDLE", FALSE }, { WH_CALLWNDPROCRET, "WH_CALLWNDPROCRET", FALSE },
+    { WH_KEYBOARD_LL, "WH_KEYBOARD_LL", TRUE }, { WH_MOUSE_LL, "WH_MOUSE_LL", TRUE },
+};
+
+/* Every type, with no module and with the image of the program, for a thread of this program and one of another
+   process. Nothing that succeeds stays installed. */
 static void HookRows(DWORD Thread, const char *Who)
 {
     HINSTANCE Exe = GetModuleHandleW(NULL);
     HHOOK Hook;
     DWORD Error;
+    int i, k;
 
-    SetLastError(0xdeadbeef);
-    Hook = SetWindowsHookExW(WH_CALLWNDPROCRET, HookProc, Exe, Thread);
-    Error = Hook ? 0 : GetLastError();
-    ok(Hook == NULL && Error == ERROR_HOOK_NEEDS_HMOD,
-       "%s: WH_CALLWNDPROCRET, thread of another process, module of the program: %p, %lu\n", Who, Hook, Error);
-    if (Hook)
-        UnhookWindowsHookEx(Hook);
+    for (i = 0; i < (int)ARRAYSIZE(Types); i++)
+    {
+        for (k = 0; k < 2; k++)
+        {
+            HINSTANCE Module = k ? Exe : NULL;
+            const char *With = k ? "module of the program" : "no module";
 
-    /* a hook of a thread of this program keeps working with the module of the program */
-    SetLastError(0xdeadbeef);
-    Hook = SetWindowsHookExW(WH_CALLWNDPROCRET, HookProc, Exe, GetCurrentThreadId());
-    Error = Hook ? 0 : GetLastError();
-    ok(Hook != NULL, "%s: WH_CALLWNDPROCRET, thread of this program, module of the program: error %lu\n", Who, Error);
-    if (Hook)
-        UnhookWindowsHookEx(Hook);
+            /* another process */
+            SetLastError(0xdeadbeef);
+            Hook = SetWindowsHookExW(Types[i].Id, HookProc, Module, Thread);
+            Error = Hook ? 0 : GetLastError();
+            ok(Hook == NULL && Error == (Types[i].GlobalOnly ? ERROR_GLOBAL_ONLY_HOOK : ERROR_HOOK_NEEDS_HMOD),
+               "%s: %s, thread of another process, %s: %p, %lu\n", Who, Types[i].Name, With, Hook, Error);
+            if (Hook)
+                UnhookWindowsHookEx(Hook);
+
+            /* this program: the types that can be set on a thread are set; the others fail the same */
+            SetLastError(0xdeadbeef);
+            Hook = SetWindowsHookExW(Types[i].Id, HookProc, Module, GetCurrentThreadId());
+            Error = Hook ? 0 : GetLastError();
+            if (Types[i].GlobalOnly)
+                ok(Hook == NULL && Error == ERROR_GLOBAL_ONLY_HOOK,
+                   "%s: %s, thread of this program, %s: %p, %lu\n", Who, Types[i].Name, With, Hook, Error);
+            else
+                ok(Hook != NULL, "%s: %s, thread of this program, %s: error %lu\n", Who, Types[i].Name, With, Error);
+            if (Hook)
+                UnhookWindowsHookEx(Hook);
+        }
+    }
 }
 
 static void OtherProcess(const char *Exe, const char *Who)

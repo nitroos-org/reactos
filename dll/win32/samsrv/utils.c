@@ -157,6 +157,12 @@ SampCheckAccountName(IN PRPC_UNICODE_STRING AccountName,
     if (AccountName->Length > MaxLength * sizeof(WCHAR))
         return STATUS_INVALID_ACCOUNT_NAME;
 
+    /* The text has to be there for the length it states, in whole characters, and inside its own buffer size */
+    if ((AccountName->Length & 1) ||
+        AccountName->Length > AccountName->MaximumLength ||
+        (AccountName->Length != 0 && AccountName->Buffer == NULL))
+        return STATUS_INVALID_ACCOUNT_NAME;
+
     return STATUS_SUCCESS;
 }
 

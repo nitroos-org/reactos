@@ -22,7 +22,7 @@
 
 /* GLOBALS ******************************************************************/
 
-#define UNATTEND_LOG_SIZE   16384
+#define UNATTEND_LOG_SIZE   65536
 
 static CHAR LogBuffer[UNATTEND_LOG_SIZE];
 static ULONG LogLength = 0;
