@@ -2341,29 +2341,6 @@ MiViewFaultAttributes(PMM_SECTION_SEGMENT Segment, PMM_REGION Region)
     return Region->Protect;
 }
 
-/*
- * Map the page a fault read in after it dropped the address space lock, with the protection of its region as it is
- * after the relock (MiFindViewRegion). A protection change of the page may have run meanwhile and made it no access
- * or guard, which MmCreateVirtualMapping does not take (it asserts on no access, and a guard page would be mapped
- * accessible): the page gets the entry MmSetPageProtect makes for them, the frame kept and not valid, as a change
- * gives a page that is mapped (MmAlterViewAttributes). It is mapped read-only in between, under the address space
- * lock, so that no write reaches it through the short-lived valid entry.
- */
-static
-NTSTATUS
-MiMapViewPageAfterRelock(PEPROCESS Process, PVOID Address, ULONG Protect, PFN_NUMBER Page)
-{
-    NTSTATUS Status;
-
-    if (!(Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-        return MmCreateVirtualMapping(Process, Address, Protect, Page);
-
-    Status = MmCreateVirtualMapping(Process, Address, PAGE_READONLY, Page);
-    if (NT_SUCCESS(Status))
-        MmSetPageProtect(Process, Address, Protect);
-    return Status;
-}
-
 static
 NTSTATUS
 MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
@@ -2514,7 +2491,20 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         /* The region may have changed while the lock was dropped */
         Region = MiFindViewRegion(MemoryArea, Address);
 
-        Status = MiMapViewPageAfterRelock(Process, PAddress, Region->Protect, Page);
+        /*
+         * A protection change made the page no access or guard meanwhile: map nothing. The entry gets its swap
+         * entry back (the page stays in the paging file) and the fault is taken again, which answers by the region
+         * (the access violation, or the guard page status with the guard removed).
+         */
+        if (Region->Protect & (PAGE_NOACCESS | PAGE_GUARD))
+        {
+            MmCreatePageFileMapping(Process, PAddress, SwapEntry);
+            MiWakePageWaiters(AddressSpace, MI_VA_WAIT_PAGE(PAddress));
+            MmReleasePageMemoryConsumer(MC_USER, Page);
+            return STATUS_MM_RESTART_OPERATION;
+        }
+
+        Status = MmCreateVirtualMapping(Process, PAddress, Region->Protect, Page);
         /* The wait entry is gone: a waiter for this PTE checks again once it has the address space lock */
         MiWakePageWaiters(AddressSpace, MI_VA_WAIT_PAGE(PAddress));
         if (!NT_SUCCESS(Status))
@@ -2734,12 +2724,25 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         Attributes = MiViewFaultAttributes(Segment, Region);
 
         /*
+         * A protection change made the page no access or guard meanwhile: map nothing, as for an unmap above. The
+         * segment entry gets its swap entry back, which wakes the threads waiting for it, and the fault is taken
+         * again, which answers by the region.
+         */
+        if (Attributes & (PAGE_NOACCESS | PAGE_GUARD))
+        {
+            MmSetPageEntrySectionSegment(Segment, &Offset, MAKE_SWAP_SSE(SwapEntry));
+            MmUnlockSectionSegment(Segment);
+            MmReleasePageMemoryConsumer(MC_USER, Page);
+            return STATUS_MM_RESTART_OPERATION;
+        }
+
+        /*
          * Save the swap entry.
          */
         MmSetSavedSwapEntryPage(Page, SwapEntry);
 
         /* Map the page into the process address space, with the protection of its region after the relock */
-        Status = MiMapViewPageAfterRelock(Process, PAddress, Attributes, Page);
+        Status = MmCreateVirtualMapping(Process, PAddress, Attributes, Page);
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("Unable to create virtual mapping\n");
