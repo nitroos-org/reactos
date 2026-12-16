@@ -124,6 +124,27 @@ START_TEST(ServiceRequestChecks)
             CloseServiceHandle(hNew);
         }
     }
+    /* a group marker with no name between two names: the call succeeds and the two names are what is stored */
+    {
+        static const WCHAR Lone[] = L"Tcpip\0+\0Afd\0";
+        static const CHAR LoneA[] = "Tcpip\0+\0Afd\0";
+
+        ok(ChangeServiceConfigW(hService, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, NULL, NULL, NULL,
+                                Lone, NULL, NULL, NULL), "ChangeServiceConfig with a nameless group marker failed: %lu\n", GetLastError());
+        pDeps = QueryDependencies(hService, &cch);
+        ok(pDeps != NULL && cch == 11 && !lstrcmpW(pDeps, L"Tcpip") && !lstrcmpW(pDeps + 6, L"Afd"),
+           "the list after the nameless group marker has %lu characters\n", cch);
+        HeapFree(GetProcessHeap(), 0, pDeps);
+        ok(ChangeServiceConfigW(hService, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, NULL, NULL, NULL,
+                                L"", NULL, NULL, NULL), "ChangeServiceConfig with an empty list failed: %lu\n", GetLastError());
+        ok(ChangeServiceConfigA(hService, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, NULL, NULL, NULL,
+                                LoneA, NULL, NULL, NULL), "ChangeServiceConfigA with a nameless group marker failed: %lu\n", GetLastError());
+        pDeps = QueryDependencies(hService, &cch);
+        ok(pDeps != NULL && cch == 11 && !lstrcmpW(pDeps, L"Tcpip") && !lstrcmpW(pDeps + 6, L"Afd"),
+           "the list after the nameless group marker (ANSI) has %lu characters\n", cch);
+        HeapFree(GetProcessHeap(), 0, pDeps);
+    }
+
     /* the ANSI forms of both calls, which the service controller converts */
     {
         static const CHAR DepsA[] = "Tcpip\0+NitroGroup\0Afd\0";
