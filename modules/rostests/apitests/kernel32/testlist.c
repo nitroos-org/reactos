@@ -297,6 +297,7 @@ extern void func_AdvapiModules(void);
 extern void func_ProcessMitigationPolicy(void);
 extern void func_PssSnapshot(void);
 extern void func_ProcThreadMitigation(void);
+extern void func_GatherScatterOverlapped(void);
 extern void func_QueryCycleTime(void);
 extern void func_QueryUnbiasedInterruptTime(void);
 extern void func_ProcessToken(void);
@@ -677,6 +678,7 @@ const struct test winetest_testlist[] =
     { "ProcessorFeatures",           func_ProcessorFeatures },
     { "ProcessorNumber",             func_ProcessorNumber },
     { "ProcessInformation",         func_ProcessInformation },
+    { "GatherScatterOverlapped",     func_GatherScatterOverlapped },
     { "QueryCycleTime",              func_QueryCycleTime },
     { "QueryUnbiasedInterruptTime",  func_QueryUnbiasedInterruptTime },
     { "ProcessToken",                func_ProcessToken },

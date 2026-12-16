@@ -344,6 +344,31 @@ ReadFileEx(IN HANDLE hFile,
 
 
 /*
+ * The OVERLAPPED is marked as pending before the system call and, as measured on Windows 10 x64, it stays
+ * so when the call fails (Internal 0x103, InternalHigh 0): it is not touched here. A call that is queued
+ * reports ERROR_IO_PENDING. A NULL OVERLAPPED is ERROR_INVALID_PARAMETER.
+ */
+static
+BOOL
+BasepFinishSegmentIo(
+    _In_ NTSTATUS Status)
+{
+    if (Status == STATUS_PENDING)
+    {
+        SetLastError(ERROR_IO_PENDING);
+        return FALSE;
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/*
  * @implemented
  */
 BOOL
@@ -359,6 +384,13 @@ ReadFileScatter(HANDLE hFile,
     NTSTATUS Status;
 
     DPRINT("(%p %p %u %p)\n", hFile, aSegmentArray, nNumberOfBytesToRead, lpOverlapped);
+
+    /* The call is always asynchronous, so it needs an OVERLAPPED */
+    if (!lpOverlapped)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
 
     Offset.LowPart  = lpOverlapped->Offset;
     Offset.HighPart = lpOverlapped->OffsetHigh;
@@ -376,13 +408,7 @@ ReadFileScatter(HANDLE hFile,
                                &Offset,
                                NULL);
 
-    if (!NT_SUCCESS(Status))
-    {
-        SetLastError(RtlNtStatusToDosError(Status));
-        return FALSE;
-    }
-
-    return TRUE;
+    return BasepFinishSegmentIo(Status);
 }
 
 /*
@@ -402,6 +428,13 @@ WriteFileGather(HANDLE hFile,
 
     DPRINT("%p %p %u %p\n", hFile, aSegmentArray, nNumberOfBytesToWrite, lpOverlapped);
 
+    /* The call is always asynchronous, so it needs an OVERLAPPED */
+    if (!lpOverlapped)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
     Offset.LowPart = lpOverlapped->Offset;
     Offset.HighPart = lpOverlapped->OffsetHigh;
     IOStatus = (PIO_STATUS_BLOCK) lpOverlapped;
@@ -418,13 +451,7 @@ WriteFileGather(HANDLE hFile,
                                &Offset,
                                NULL);
 
-    if (!NT_SUCCESS(Status))
-    {
-        SetLastError(RtlNtStatusToDosError(Status));
-        return FALSE;
-    }
-
-    return TRUE;
+    return BasepFinishSegmentIo(Status);
 }
 
 /* EOF */
