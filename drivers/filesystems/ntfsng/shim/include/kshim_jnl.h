@@ -327,6 +327,8 @@ void kshim_jnl_op_begin(struct block_device *b);
 int kshim_jnl_stage_fail(struct block_device *b, int err);
 /* At least @n free hint entries, before an index operation changes anything (kshim_jnl_order then never loses one); -ENOMEM. */
 int kshim_jnl_order_reserve(struct block_device *b, unsigned int n);
+/* @n free hint entries on top of those in the pool (for hints given inside an index operation that reserved its own); -ENOMEM. */
+int kshim_jnl_order_reserve_more(struct block_device *b, unsigned int n);
 /* An index change the order could not serve (counted in the journal report; the rows expect none). */
 void kshim_jnl_order_unsafe(struct block_device *b);
 void kshim_jnl_arm_fault(struct block_device *b, int kind);

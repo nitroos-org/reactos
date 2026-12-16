@@ -785,6 +785,14 @@ int kshim_jnl_order_reserve(struct block_device *b, unsigned int n)
 	return 0;
 }
 
+int kshim_jnl_order_reserve_more(struct block_device *b, unsigned int n)
+{
+	struct kshim_jnl *j = b->jnl;
+	if (!j || j->readonly)
+		return 0;
+	return kshim_jnl_order_reserve(b, (unsigned int)j->npool + n);
+}
+
 void kshim_jnl_order(struct block_device *b, u64 off, u64 len, int ord, int lvl, u32 dir)
 {
 	struct kshim_jnl *j = b->jnl;
