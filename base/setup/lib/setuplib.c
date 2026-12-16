@@ -174,6 +174,14 @@ AutounattendNoDestination(VOID)
     return UnattendIsXml && UnattendXmlNoDestination;
 }
 
+/* TRUE: the answer file in use is an autounattend.xml (FALSE: an unattend.inf, or none) */
+BOOLEAN
+NTAPI
+AutounattendIsXml(VOID)
+{
+    return UnattendIsXml;
+}
+
 /*
  * What the ten-second notice does when nobody presses a key, for an answer file on another volume. An unattend.inf there:
  * it continues (it had to opt in). An autounattend.xml there: it continues without a key ONLY IF the file itself chooses

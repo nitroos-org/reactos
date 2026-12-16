@@ -219,6 +219,10 @@ AutounattendNoDestination(VOID);
 
 BOOLEAN
 NTAPI
+AutounattendIsXml(VOID);
+
+BOOLEAN
+NTAPI
 AutounattendTimeoutContinues(VOID);
 
 /* Setup log of an unattended installation (unattlog.c) */

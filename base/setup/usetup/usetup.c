@@ -1943,8 +1943,12 @@ SelectPartitionPage(PINPUT_RECORD Ir)
         if (CurrentPartition && IsContainerPartition(CurrentPartition->PartitionType))
             UnattendedFatal("the selected partition is an extended partition",
                             "Choose a primary or logical partition (DestinationPartitionNumber)", NULL);
+        else if (AutounattendIsXml())
+            UnattendedFatal("the disk or partition named in autounattend.xml does not exist, is not a fixed disk, or has no room",
+                            "Check DiskID and PartitionID of InstallTo, or name a disk with free space",
+                            "(WillWipeDisk true, one Primary partition in CreatePartitions).");
         else
-            UnattendedFatal("the disk or partition named in unattend.inf does not exist",
+            UnattendedFatal("the disk or partition named in unattend.inf does not exist, is not a fixed disk, or has no room",
                             "Check DestinationDiskNumber and DestinationPartitionNumber, or",
                             "use a disk with free space and AutoPartition = 1.");
         return QUIT_PAGE;
@@ -2712,6 +2716,38 @@ StartPartitionOperationsPage(PINPUT_RECORD Ir)
     // FIXME?? If cannot use any system partition, install FreeLdr on floppy / removable media??
     //
 
+    /* An unattended setup writes only to the disk the answer file names, with one exception: the boot files go to
+     * a partition that already holds a file system, on whatever disk the firmware starts from. Nothing is on disk
+     * yet (the changes are in memory until FsVolCommitOpsQueue): stop when the system partition would have to
+     * be created or formatted on a disk the file does not name, or an existing partition of the named disk
+     * that is not the installation partition would be formatted. */
+    if (IsUnattendedSetup && SystemPartition && SystemPartition != InstallPartition)
+    {
+        BOOLEAN OtherDisk = (SystemPartition->DiskEntry != InstallPartition->DiskEntry);
+        BOOLEAN WouldWrite = SystemPartition->New || !SystemVolume || SystemVolume->FormatState != Formatted;
+
+        if (WouldWrite && (OtherDisk || !SystemPartition->New))
+        {
+            static CHAR StopText[180];
+
+            if (OtherDisk)
+                RtlStringCchPrintfA(StopText, ARRAYSIZE(StopText),
+                                    "the boot files need a new or formatted partition on disk %lu, which the answer file does not name",
+                                    SystemPartition->DiskEntry->DiskNumber);
+            else
+                RtlStringCchPrintfA(StopText, ARRAYSIZE(StopText),
+                                    "the boot files would need partition %lu of disk %lu to be formatted, and it is not the one the answer file names",
+                                    SystemPartition->OnDiskPartitionNumber, SystemPartition->DiskEntry->DiskNumber);
+            UnattendedFatal(StopText,
+                            "Name that disk in the answer file, prepare a formatted partition on it, or",
+                            "install interactively.");
+            return QUIT_PAGE;
+        }
+        if (OtherDisk)
+            SetupLogFormat("Boot files go to disk %lu partition %lu, which the answer file does not name: the BIOS starts from that disk",
+                           SystemPartition->DiskEntry->DiskNumber, SystemPartition->OnDiskPartitionNumber);
+    }
+
     /* Formatting and copying need a volume for both the system and the installation partition: when one has
      * none (another system's partition) stop with the message of a missing system partition, not a crash */
     if (!SystemVolume || !InstallVolume)
@@ -3089,6 +3125,15 @@ FsVolCallback(
         PPARTENTRY SystemPartition = (PPARTENTRY)Param1;
 
         FsVolContext->NextPageOnAbort = SELECT_PARTITION_PAGE;
+        if (IsUnattendedSetup)
+        {
+            /* Nobody is there to press a key: the decision is logged, and what it leads to is checked (and may
+             * stop the setup) in StartPartitionOperationsPage before anything is written */
+            FsVolContext->NextPageOnAbort = QUIT_PAGE;
+            SetupLogFormat("The system partition is partition %lu of disk %lu, not the active one found: using it",
+                           SystemPartition->OnDiskPartitionNumber, SystemPartition->DiskEntry->DiskNumber);
+            return FSVOL_DOIT;
+        }
         if (ChangeSystemPartitionPage(Ir, SystemPartition))
             return FSVOL_DOIT;
         return FSVOL_ABORT;
