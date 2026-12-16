@@ -1492,6 +1492,25 @@ ExpIsObjectHandleTable(
 }
 
 /*
+ * The system handle lists give the address of every object, so a caller below Medium integrity (that includes
+ * the processes in an AppContainer, whose token is limited to Low) is refused. The order of the two tests, as
+ * measured on Windows 10 x64: the size test comes first, the refusal second. A buffer of 0, 4, 8, 16 or 24 bytes
+ * gets STATUS_INFO_LENGTH_MISMATCH with the length of the header and one entry (32 for class 16, 56 for
+ * class 64); a buffer for the whole list gets STATUS_ACCESS_DENIED. Not measured: a low caller with a buffer
+ * between the header and one entry and the full list (the code answers STATUS_ACCESS_DENIED from the size of the
+ * header and one entry on), and a 32-bit caller. A caller in kernel
+ * mode is never refused. The level is that of the primary token of the process, as for the other
+ * integrity decisions of the kernel (SeGetCurrentProcessIntegrityLevel).
+ */
+static
+BOOLEAN
+ExpIsHandleListRefused(VOID)
+{
+    return (ExGetPreviousMode() != KernelMode) &&
+           (SeGetCurrentProcessIntegrityLevel() < SECURITY_MANDATORY_MEDIUM_RID);
+}
+
+/*
  * The index of the type of the object that a handle table entry points to, as NtQueryObject reports it.
  * Only the entries of an object handle table (see ExpIsObjectHandleTable) hold object headers; for any
  * other table no header is read and the index is 0.
@@ -1522,6 +1541,13 @@ QSI_DEF(SystemHandleInformation)
     PAGED_CODE();
 
     DPRINT("NtQuerySystemInformation - SystemHandleInformation\n");
+
+    /* The list shows object addresses: not for a caller below Medium integrity */
+    if (ExpIsHandleListRefused())
+    {
+        *ReqSize = FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION, Handles) + sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO);
+        return (Size < *ReqSize) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_DENIED;
+    }
 
     /* Set initial required buffer size */
     *ReqSize = FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION, Handles);
@@ -2951,6 +2977,13 @@ QSI_DEF(SystemExtendedHandleInformation)
     PAGED_CODE();
 
     DPRINT("NtQuerySystemInformation - SystemExtendedHandleInformation\n");
+
+    /* The list shows object addresses: not for a caller below Medium integrity */
+    if (ExpIsHandleListRefused())
+    {
+        *ReqSize = FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION_EX, Handles) + sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX);
+        return (Size < *ReqSize) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_DENIED;
+    }
 
     /* Set initial required buffer size */
     *ReqSize = FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION_EX, Handles);
