@@ -711,6 +711,36 @@ ElfrReadELW(
 }
 
 
+/* A counted string of a report: a buffer for its length, a length that fits the buffer, whole characters */
+static
+BOOLEAN
+ElfIsValidReportString(
+    PRPC_UNICODE_STRING String)
+{
+    if (String == NULL)
+        return FALSE;
+    if ((String->Length != 0) && (String->Buffer == NULL))
+        return FALSE;
+    if ((String->Length > String->MaximumLength) || (String->Length % sizeof(WCHAR)) != 0)
+        return FALSE;
+    return TRUE;
+}
+
+/* The same for the ANSI strings of ElfrReportEventA */
+static
+BOOLEAN
+ElfIsValidReportStringA(
+    PRPC_STRING String)
+{
+    if (String == NULL)
+        return FALSE;
+    if ((String->Length != 0) && (String->Buffer == NULL))
+        return FALSE;
+    if (String->Length > String->MaximumLength)
+        return FALSE;
+    return TRUE;
+}
+
 /* Helper function for ElfrReportEventW/A and ElfrReportEventAndSourceW */
 NTSTATUS
 ElfrIntReportEventW(
@@ -746,6 +776,21 @@ ElfrIntReportEventW(
 
     /* Flags must be 0 */
     if (Flags)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Every string the record takes, and the data, must be there for its length */
+    if ((NumStrings != 0) && (Strings == NULL))
+        return STATUS_INVALID_PARAMETER;
+    for (i = 0; i < NumStrings; i++)
+    {
+        if (!ElfIsValidReportString(Strings[i]))
+            return STATUS_INVALID_PARAMETER;
+    }
+    if (!ElfIsValidReportString(ComputerName))
+        return STATUS_INVALID_PARAMETER;
+    if ((SourceName != NULL) && !ElfIsValidReportString(SourceName))
+        return STATUS_INVALID_PARAMETER;
+    if ((DataSize != 0) && (Data == NULL))
         return STATUS_INVALID_PARAMETER;
 
     for (i = 0; i < NumStrings; i++)
@@ -1199,6 +1244,17 @@ ElfrReportEventA(
         }
     }
 #endif
+
+    /* The strings are converted below: each must be there for its length (a missing entry is refused later) */
+    if (!ElfIsValidReportStringA(ComputerName))
+        return STATUS_INVALID_PARAMETER;
+    if ((NumStrings != 0) && (Strings == NULL))
+        return STATUS_INVALID_PARAMETER;
+    for (i = 0; i < NumStrings; i++)
+    {
+        if ((Strings[i] != NULL) && !ElfIsValidReportStringA(Strings[i]))
+            return STATUS_INVALID_PARAMETER;
+    }
 
     Status = RtlAnsiStringToUnicodeString((PUNICODE_STRING)&ComputerNameW,
                                           (PANSI_STRING)ComputerName,
