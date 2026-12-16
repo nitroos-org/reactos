@@ -229,37 +229,36 @@ static HRESULT ForwardToShell(DWORD dwShellPid, LPCWSTR pszAumid, LPCWSTR pszArg
     return hrReply;
 }
 
-// Starts the application PackageFamilyName!ApplicationId of an installed package that is registered
-// for the calling user. ACTIVATION_ERR_NOT_REGISTERED: no such application for this user.
-HRESULT SHELL_ActivatePackagedApp(LPCWSTR pszAumid, LPCWSTR pszArguments, HANDLE *phProcess)
+// The package root is below the machine's own 64-bit Program Files, from the machine's registry: not the
+// caller's environment, and not "Program Files (x86)" for a 32-bit caller. szRoot is MAX_PATH wide.
+static void GetPackageRoot(LPWSTR szRoot)
 {
-    WCHAR szFamily[256], szBestExe[MAX_PATH], szBestDir[MAX_PATH], szName[256];
-    HKEY hPackages = NULL;
+    HKEY hCv;
+    WCHAR szDirValue[MAX_PATH];
+    DWORD cb = sizeof(szDirValue) - sizeof(WCHAR), dwType;
+
+    lstrcpyW(szRoot, L"C:\\Program Files");
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", 0,
+                      KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hCv) == ERROR_SUCCESS)
+    {
+        if (RegQueryValueExW(hCv, L"ProgramFilesDir", NULL, &dwType, (LPBYTE)szDirValue, &cb) == ERROR_SUCCESS &&
+            dwType == REG_SZ && cb >= sizeof(WCHAR))
+        {
+            szDirValue[cb / sizeof(WCHAR)] = 0;
+            StringCchCopyW(szRoot, MAX_PATH - 32, szDirValue);
+        }
+        RegCloseKey(hCv);
+    }
+}
+
+// The package that starts PackageFamilyName!AppId: of the staged packages of the family that have the application
+// and are registered for the calling user, the one with the highest version (the first one enumerated on a tie).
+static BOOL FindBestPackagedApp(HKEY hPackages, LPCWSTR szFamily, LPCWSTR pszApp,
+                                LPWSTR szBestExe, LPWSTR szBestDir, LPWSTR szBestPkg)
+{
+    WCHAR szName[256];
     ULONGLONG qwBest = 0;
     BOOL fFound = FALSE;
-    HRESULT hr = ACTIVATION_ERR_NOT_REGISTERED;
-    DWORD dwShellPid;
-
-    if (phProcess)
-        *phProcess = NULL;
-
-    LPCWSTR pszBang = wcschr(pszAumid, L'!');
-    if (!pszBang || pszBang == pszAumid || pszBang - pszAumid >= (int)_countof(szFamily))
-        return hr;
-    LPCWSTR pszApp = pszBang + 1;
-    if (!IsPlainName(pszApp, 128))
-        return hr;
-    StringCchCopyNW(szFamily, _countof(szFamily), pszAumid, pszBang - pszAumid);
-
-    // who starts it: this process, or the running shell with its own token
-    ACTIVATION_ROUTE Route = GetActivationRoute(&dwShellPid);
-    if (Route == ROUTE_REFUSE)
-        return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
-    if (Route == ROUTE_SHELL)
-        return ForwardToShell(dwShellPid, pszAumid, pszArguments);
-
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, APPX_STORE_PACKAGES, 0, KEY_READ | KEY_WOW64_64KEY, &hPackages) != ERROR_SUCCESS)
-        return hr;
 
     for (DWORD i = 0; RegEnumKeyW(hPackages, i, szName, _countof(szName)) == ERROR_SUCCESS; i++)
     {
@@ -292,8 +291,9 @@ HRESULT SHELL_ActivatePackagedApp(LPCWSTR pszAumid, LPCWSTR pszArguments, HANDLE
                 {
                     fFound = TRUE;
                     qwBest = qwVersion;
-                    StringCchCopyW(szBestExe, _countof(szBestExe), szExe);
-                    StringCchCopyW(szBestDir, _countof(szBestDir), szDir);
+                    StringCchCopyW(szBestExe, MAX_PATH, szExe);
+                    StringCchCopyW(szBestDir, MAX_PATH, szDir);
+                    StringCchCopyW(szBestPkg, 256, szName);
                 }
                 RegCloseKey(hOne);
             }
@@ -301,30 +301,347 @@ HRESULT SHELL_ActivatePackagedApp(LPCWSTR pszAumid, LPCWSTR pszArguments, HANDLE
         }
         RegCloseKey(hPkg);
     }
+    return fFound;
+}
+
+// The applications folder and the start of an id Family!App: the machine record decides what an id is, not the shape of
+// the name and not a shortcut that carries it.
+
+// Is there a record of this package family in ANY state, for ANY user (staged, registered for someone else, being removed)?
+// "No" is the answer only when the records could be read and none is of this family, or when there is no Packages key at all
+// (nothing was ever staged). A record that cannot be read for the caller (access denied, a hive that does not answer) is not an
+// absent record: the answer is then "yes", so the id goes to the packaged activation and gets its answer there.
+BOOL SHELL_PackageFamilyKnown(LPCWSTR pszFamily)
+{
+    HKEY hPackages;
+    WCHAR szName[256], szValue[MAX_PATH];
+    BOOL fKnown = FALSE;
+    LONG lRet = RegOpenKeyExW(HKEY_LOCAL_MACHINE, APPX_STORE_PACKAGES, 0, KEY_READ | KEY_WOW64_64KEY, &hPackages);
+
+    if (lRet == ERROR_FILE_NOT_FOUND)
+        return FALSE;
+    if (lRet != ERROR_SUCCESS)
+        return TRUE;
+    for (DWORD i = 0; !fKnown; i++)
+    {
+        HKEY hPkg;
+        DWORD dwType, cb = sizeof(szValue) - sizeof(WCHAR);
+
+        lRet = RegEnumKeyW(hPackages, i, szName, _countof(szName));
+        if (lRet == ERROR_NO_MORE_ITEMS)
+            break;
+        if (lRet == ERROR_MORE_DATA)
+            continue; // longer than any record name
+        if (lRet != ERROR_SUCCESS)
+        {
+            fKnown = TRUE;
+            break;
+        }
+        if (!IsPlainName(szName, 200))
+            continue;
+        lRet = RegOpenKeyExW(hPackages, szName, 0, KEY_QUERY_VALUE, &hPkg);
+        if (lRet == ERROR_FILE_NOT_FOUND)
+            continue; // removed while we look
+        if (lRet != ERROR_SUCCESS)
+        {
+            fKnown = TRUE;
+            break;
+        }
+        lRet = RegQueryValueExW(hPkg, L"Family", NULL, &dwType, (LPBYTE)szValue, &cb);
+        if (lRet == ERROR_SUCCESS && dwType == REG_SZ)
+        {
+            szValue[cb / sizeof(WCHAR)] = 0;
+            fKnown = !lstrcmpiW(szValue, pszFamily);
+        }
+        else if (lRet != ERROR_FILE_NOT_FOUND && lRet != ERROR_MORE_DATA)
+        {
+            fKnown = TRUE; // the record cannot be read: not an absent record
+        }
+        RegCloseKey(hPkg);
+    }
+    RegCloseKey(hPackages);
+    return fKnown;
+}
+
+// An id of the form Family!App whose family has a package record is a packaged id: only the packaged activation starts it.
+BOOL SHELL_IsPackagedId(LPCWSTR pszId)
+{
+    WCHAR szFamily[256];
+    LPCWSTR pszBang = pszId ? wcschr(pszId, L'!') : NULL;
+
+    if (!pszBang || pszBang == pszId || !pszBang[1] || pszBang - pszId >= (int)_countof(szFamily))
+        return FALSE;
+    StringCchCopyNW(szFamily, _countof(szFamily), pszId, pszBang - pszId);
+    return SHELL_PackageFamilyKnown(szFamily);
+}
+
+// Would the packaged activation start this id for the calling user (staged package of the family with the application,
+// registered for the user)? Nothing is started.
+BOOL SHELL_PackagedIdStartable(LPCWSTR pszId)
+{
+    WCHAR szFamily[256], szExe[MAX_PATH], szDir[MAX_PATH], szPkg[256];
+    LPCWSTR pszBang = pszId ? wcschr(pszId, L'!') : NULL;
+    HKEY hPackages;
+    BOOL fFound;
+
+    if (!pszBang || pszBang == pszId || pszBang - pszId >= (int)_countof(szFamily) || !IsPlainName(pszBang + 1, 128))
+        return FALSE;
+    StringCchCopyNW(szFamily, _countof(szFamily), pszId, pszBang - pszId);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, APPX_STORE_PACKAGES, 0, KEY_READ | KEY_WOW64_64KEY, &hPackages) != ERROR_SUCCESS)
+        return FALSE;
+    fFound = FindBestPackagedApp(hPackages, szFamily, pszBang + 1, szExe, szDir, szPkg);
+    RegCloseKey(hPackages);
+    return fFound;
+}
+
+// \\?\C:\x -> C:\x, \\?\UNC\s\x -> \\s\x, \??\C:\x -> C:\x, \\localhost\C$\x (and the machine's own name, 127.0.0.1) -> C:\x.
+// Other \\?\ forms (GLOBALROOT, Volume{guid}) are kept as they are.
+static void CanonicalPrefix(LPWSTR psz)
+{
+    if (!_wcsnicmp(psz, L"\\\\?\\UNC\\", 8))
+    {
+        MoveMemory(psz + 2, psz + 8, (wcslen(psz + 8) + 1) * sizeof(WCHAR));
+        psz[0] = psz[1] = L'\\';
+    }
+    else if ((!_wcsnicmp(psz, L"\\\\?\\", 4) || !_wcsnicmp(psz, L"\\??\\", 4)) && iswalpha(psz[4]) && psz[5] == L':' &&
+             (!psz[6] || psz[6] == L'\\'))
+    {
+        MoveMemory(psz, psz + 4, (wcslen(psz + 4) + 1) * sizeof(WCHAR));
+    }
+    if (psz[0] == L'\\' && psz[1] == L'\\')
+    {
+        WCHAR szServer[MAX_COMPUTERNAME_LENGTH + 2], szMe[MAX_COMPUTERNAME_LENGTH + 1];
+        DWORD cchMe = _countof(szMe);
+        LPWSTR pEnd = wcschr(psz + 2, L'\\');
+
+        if (pEnd && (size_t)(pEnd - (psz + 2)) < _countof(szServer) && iswalpha(pEnd[1]) && pEnd[2] == L'$' && (!pEnd[3] || pEnd[3] == L'\\'))
+        {
+            StringCchCopyNW(szServer, _countof(szServer), psz + 2, pEnd - (psz + 2));
+            if (!_wcsicmp(szServer, L"localhost") || !wcscmp(szServer, L"127.0.0.1") ||
+                (GetComputerNameW(szMe, &cchMe) && !_wcsicmp(szServer, szMe)))
+            {
+                WCHAR chDrive = pEnd[1];
+                LPWSTR pRest = pEnd + 3;
+
+                psz[0] = chDrive;
+                psz[1] = L':';
+                MoveMemory(psz + 2, pRest, (wcslen(pRest) + 1) * sizeof(WCHAR));
+            }
+        }
+    }
+}
+
+extern "C" BOOL WINAPI SetThreadErrorMode(DWORD dwNewMode, LPDWORD lpOldMode);
+
+static BOOL IsDriveLetterPath(LPCWSTR psz)
+{
+    return iswalpha(psz[0]) && psz[1] == L':' && (!psz[2] || psz[2] == L'\\');
+}
+
+// The \\?\ and \\.\ forms that name an object or a volume other than by a drive letter or a share: \\?\GLOBALROOT\..., \\?\Volume{guid}\...,
+// \\.\... and \??\ with anything else. Such a path is not opened (it may be a pipe or a device): see SHELL_IsUnderPackageStore.
+static BOOL IsDeviceNamespacePath(LPCWSTR psz)
+{
+    return (psz[0] == L'\\' && (psz[1] == L'\\' || psz[1] == L'?') && (psz[2] == L'?' || psz[2] == L'.') && psz[3] == L'\\') &&
+           _wcsnicmp(psz, L"\\\\?\\UNC\\", 8) != 0;
+}
+
+// The final path of an existing file or directory (junctions, symbolic links, subst drives and shares followed), canonical form.
+// 0: not there, 1: Out has the final path, 2: it is there and its final path is not known. The path is a drive-letter path (a pipe, a share of
+// another machine or an empty removable drive is not touched: a failed critical-error is an error code, not a message box).
+static int FinalPathOf(LPCWSTR pszPath, LPWSTR pszOut, DWORD cchOut)
+{
+    DWORD dwOldMode;
+    HANDLE hFile;
+    DWORD cch;
+
+    if (!IsDriveLetterPath(pszPath))
+        return 0;
+    {
+        WCHAR szRootDir[4] = { pszPath[0], L':', L'\\', 0 };
+        UINT uType = GetDriveTypeW(szRootDir);
+        if (uType == DRIVE_REMOTE || uType == DRIVE_NO_ROOT_DIR || uType == DRIVE_UNKNOWN)
+            return 0;
+    }
+    SetThreadErrorMode(SEM_FAILCRITICALERRORS, &dwOldMode);
+    hFile = CreateFileW(pszPath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                        FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+    {
+        DWORD err = GetLastError();
+        SetThreadErrorMode(dwOldMode, NULL);
+        return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND || err == ERROR_INVALID_NAME || err == ERROR_BAD_NETPATH ||
+                err == ERROR_NOT_READY || err == ERROR_INVALID_DRIVE) ? 0 : 2;
+    }
+    cch = GetFinalPathNameByHandleW(hFile, pszOut, cchOut, VOLUME_NAME_DOS);
+    CloseHandle(hFile);
+    SetThreadErrorMode(dwOldMode, NULL);
+    if (!cch || cch >= cchOut)
+        return 2;
+    CanonicalPrefix(pszOut);
+    return 1;
+}
+
+static BOOL IsBelow(LPCWSTR pszPath, LPCWSTR pszStore, size_t cchStore)
+{
+    return !_wcsnicmp(pszPath, pszStore, cchStore);
+}
+
+// Does this path lie below the package store (the machine's Program Files\WindowsApps)? The path is the raw string of a
+// shortcut: environment strings, an extended-length or UNC prefix, "..", forward slashes, a short name, and for a target that
+// exists a junction, a subst drive or a share of the local volume are all looked through. A path that cannot be made
+// canonical is not trusted: the answer is yes.
+BOOL SHELL_IsUnderPackageStore(LPCWSTR pszPath)
+{
+    WCHAR szRoot[MAX_PATH], szStore[MAX_PATH], szExp[MAX_PATH * 2], szFull[MAX_PATH * 2], szLong[MAX_PATH * 2], szFinal[MAX_PATH * 2];
+    WCHAR szStoreFinal[MAX_PATH * 2];
+    size_t cch;
+    DWORD dw;
+    int iFinal;
+
+    if (!pszPath || !*pszPath)
+        return FALSE;
+    GetPackageRoot(szRoot);
+    if (FAILED(StringCchPrintfW(szStore, _countof(szStore), L"%s\\WindowsApps\\", szRoot)))
+        return TRUE;
+    cch = wcslen(szStore);
+    dw = ExpandEnvironmentStringsW(pszPath, szExp, _countof(szExp));
+    if (!dw || dw > _countof(szExp))
+        return TRUE;
+    CanonicalPrefix(szExp);
+    dw = GetFullPathNameW(szExp, _countof(szFull), szFull, NULL);
+    if (!dw || dw >= _countof(szFull))
+        return TRUE;
+    CanonicalPrefix(szFull);
+    // \\?\GLOBALROOT, \\?\Volume{guid}, \\.\: the object namespace is not opened here and not trusted
+    if (IsDeviceNamespacePath(szFull) || IsDeviceNamespacePath(szExp))
+        return TRUE;
+    if (IsBelow(szFull, szStore, cch))
+        return TRUE;
+    // the long form of a short name
+    dw = GetLongPathNameW(szFull, szLong, _countof(szLong));
+    if (dw && dw < _countof(szLong) && IsBelow(szLong, szStore, cch))
+        return TRUE;
+    // an existing target: where the file really is
+    iFinal = FinalPathOf(szFull, szFinal, _countof(szFinal));
+    if (iFinal == 2)
+        return TRUE;
+    if (iFinal == 1)
+    {
+        if (IsBelow(szFinal, szStore, cch))
+            return TRUE;
+        // the store directory itself may be reached through a link or a drive substitution
+        szStore[cch - 1] = 0;
+        if (FinalPathOf(szStore, szStoreFinal, _countof(szStoreFinal)) == 1 && SUCCEEDED(StringCchCatW(szStoreFinal, _countof(szStoreFinal), L"\\")) &&
+            IsBelow(szFinal, szStoreFinal, wcslen(szStoreFinal)))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+// The applications of the packages that are staged and registered for the calling user, for the applications
+// folder: callback(ctx, "PackageFamilyName!AppId", display name, full path of the executable); FALSE stops.
+BOOL SHELL32_EnumPackagedApps(BOOL (*pfnCallback)(PVOID, LPCWSTR, LPCWSTR, LPCWSTR), PVOID pCtx)
+{
+    HKEY hPackages;
+    WCHAR szRoot[MAX_PATH], szName[256];
+    BOOL fCont = TRUE;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, APPX_STORE_PACKAGES, 0, KEY_READ | KEY_WOW64_64KEY, &hPackages) != ERROR_SUCCESS)
+        return TRUE;
+    GetPackageRoot(szRoot);
+    for (DWORD i = 0; fCont && RegEnumKeyW(hPackages, i, szName, _countof(szName)) == ERROR_SUCCESS; i++)
+    {
+        HKEY hPkg, hApps;
+        WCHAR szFamily[256], szDir[MAX_PATH];
+        DWORD dwState = 0, cb = sizeof(dwState), dwType;
+
+        if (!IsPlainName(szName, 200) || RegOpenKeyExW(hPackages, szName, 0, KEY_READ, &hPkg) != ERROR_SUCCESS)
+            continue;
+        if (RegQueryValueExW(hPkg, L"State", NULL, &dwType, (LPBYTE)&dwState, &cb) == ERROR_SUCCESS &&
+            dwType == REG_DWORD && dwState == APPX_PKG_STAGED &&
+            GetRegString(hPkg, L"Family", szFamily, _countof(szFamily)) && IsPlainName(szFamily, 100) &&
+            GetRegString(hPkg, L"Directory", szDir, _countof(szDir)) && IsPlainName(szDir, 200) &&
+            RegOpenKeyExW(hPkg, L"Applications", 0, KEY_READ, &hApps) == ERROR_SUCCESS)
+        {
+            WCHAR szApp[256];
+            BOOL fRegistered = FALSE, fChecked = FALSE;
+            for (DWORD j = 0; fCont && RegEnumKeyW(hApps, j, szApp, _countof(szApp)) == ERROR_SUCCESS; j++)
+            {
+                HKEY hOne;
+                WCHAR szExe[MAX_PATH], szTitle[256], szId[400], szPath[MAX_PATH], szBestExe[MAX_PATH], szBestDir[MAX_PATH], szBestPkg[256];
+                DWORD dwListed = 1, cbListed = sizeof(dwListed), dwListType;
+                if (!IsPlainName(szApp, 128) || RegOpenKeyExW(hApps, szApp, 0, KEY_QUERY_VALUE, &hOne) != ERROR_SUCCESS)
+                    continue;
+                // a UWP application has no Executable: not a program, not listed
+                if (GetRegString(hOne, L"Executable", szExe, _countof(szExe)) && IsPlainRelativePath(szExe))
+                {
+                    // AppListEntry "none": the manifest keeps the application out of the app list. It is still started by its id.
+                    if (RegQueryValueExW(hOne, L"AppListEntry", NULL, &dwListType, (LPBYTE)&dwListed, &cbListed) != ERROR_SUCCESS ||
+                        dwListType != REG_DWORD)
+                        dwListed = 1;
+                    if (!fChecked)
+                    {
+                        fChecked = TRUE;
+                        fRegistered = IsRegisteredForUser(szName) == ERROR_SUCCESS;
+                    }
+                    if (!GetRegString(hOne, L"DisplayName", szTitle, _countof(szTitle)) || !szTitle[0])
+                        StringCchCopyW(szTitle, _countof(szTitle), szApp);
+                    // one item per application: the version the activation of the id starts
+                    if (dwListed && fRegistered &&
+                        FindBestPackagedApp(hPackages, szFamily, szApp, szBestExe, szBestDir, szBestPkg) && !lstrcmpW(szBestPkg, szName) &&
+                        SUCCEEDED(StringCchPrintfW(szId, _countof(szId), L"%s!%s", szFamily, szApp)) &&
+                        SUCCEEDED(StringCchPrintfW(szPath, _countof(szPath), L"%s\\WindowsApps\\%s\\%s", szRoot, szDir, szExe)))
+                        fCont = pfnCallback(pCtx, szId, szTitle, szPath);
+                }
+                RegCloseKey(hOne);
+            }
+            RegCloseKey(hApps);
+        }
+        RegCloseKey(hPkg);
+    }
+    RegCloseKey(hPackages);
+    return fCont;
+}
+
+// Starts the application PackageFamilyName!ApplicationId of an installed package that is registered
+// for the calling user. ACTIVATION_ERR_NOT_REGISTERED: no such application for this user.
+HRESULT SHELL_ActivatePackagedApp(LPCWSTR pszAumid, LPCWSTR pszArguments, HANDLE *phProcess)
+{
+    WCHAR szFamily[256], szBestExe[MAX_PATH], szBestDir[MAX_PATH], szBestPkg[256];
+    HKEY hPackages = NULL;
+    BOOL fFound = FALSE;
+    HRESULT hr = ACTIVATION_ERR_NOT_REGISTERED;
+    DWORD dwShellPid;
+
+    if (phProcess)
+        *phProcess = NULL;
+
+    LPCWSTR pszBang = wcschr(pszAumid, L'!');
+    if (!pszBang || pszBang == pszAumid || pszBang - pszAumid >= (int)_countof(szFamily))
+        return hr;
+    LPCWSTR pszApp = pszBang + 1;
+    if (!IsPlainName(pszApp, 128))
+        return hr;
+    StringCchCopyNW(szFamily, _countof(szFamily), pszAumid, pszBang - pszAumid);
+
+    // who starts it: this process, or the running shell with its own token
+    ACTIVATION_ROUTE Route = GetActivationRoute(&dwShellPid);
+    if (Route == ROUTE_REFUSE)
+        return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+    if (Route == ROUTE_SHELL)
+        return ForwardToShell(dwShellPid, pszAumid, pszArguments);
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, APPX_STORE_PACKAGES, 0, KEY_READ | KEY_WOW64_64KEY, &hPackages) != ERROR_SUCCESS)
+        return hr;
+
+    fFound = FindBestPackagedApp(hPackages, szFamily, pszApp, szBestExe, szBestDir, szBestPkg);
     RegCloseKey(hPackages);
     if (!fFound)
         return hr;
 
     WCHAR szRoot[MAX_PATH], szPath[MAX_PATH], szWork[MAX_PATH];
-    // The package root is below the machine's own 64-bit Program Files, from the machine's registry: not the
-    // caller's environment, and not "Program Files (x86)" for a 32-bit caller
-    lstrcpyW(szRoot, L"C:\\Program Files");
-    {
-        HKEY hCv;
-        WCHAR szDirValue[MAX_PATH];
-        DWORD cb = sizeof(szDirValue) - sizeof(WCHAR), dwType;
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", 0,
-                          KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hCv) == ERROR_SUCCESS)
-        {
-            if (RegQueryValueExW(hCv, L"ProgramFilesDir", NULL, &dwType, (LPBYTE)szDirValue, &cb) == ERROR_SUCCESS &&
-                dwType == REG_SZ && cb >= sizeof(WCHAR))
-            {
-                szDirValue[cb / sizeof(WCHAR)] = 0;
-                StringCchCopyW(szRoot, _countof(szRoot) - 32, szDirValue);
-            }
-            RegCloseKey(hCv);
-        }
-    }
+    GetPackageRoot(szRoot);
     if (FAILED(StringCchPrintfW(szWork, _countof(szWork), L"%s\\WindowsApps\\%s", szRoot, szBestDir)) ||
         FAILED(StringCchPrintfW(szPath, _countof(szPath), L"%s\\%s", szWork, szBestExe)))
         return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
