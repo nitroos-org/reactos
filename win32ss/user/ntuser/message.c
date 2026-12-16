@@ -872,6 +872,7 @@ IntCaptureUserMsgLParam(_In_ UINT Msg, _In_ WPARAM wParam, _Inout_ LPARAM *plPar
     LPARAM lParam = *plParam;
     SIZE_T Size = 0;
     ULONG Count;
+    DEV_BROADCAST_HDR DevHdr = { 0 };   /* WM_DEVICECHANGE: the header as read once from the caller */
     BOOL WriteBack;
     PVOID Kernel;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -954,16 +955,20 @@ IntCaptureUserMsgLParam(_In_ UINT Msg, _In_ WPARAM wParam, _Inout_ LPARAM *plPar
                    (STATUS_INVALID_PARAMETER here, see the caller); a DEV_BROADCAST_HANDLE shorter than
                    sizeof(DEV_BROADCAST_HANDLE) is not sent, the last error stays (measured on 64-bit: 20 to 55
                    bytes are not sent, 56 is; a 32-bit sender of such a record is ended there instead) */
-                ProbeForRead((PVOID)lParam, sizeof(DEV_BROADCAST_HDR), 1);
-                Count = ((DEV_BROADCAST_HDR *)lParam)->dbch_size;
-                if (Count < sizeof(DEV_BROADCAST_HDR))
-                    Status = STATUS_INVALID_PARAMETER;
-                else if (Count > MMS_MAX_COPY ||
-                         (((DEV_BROADCAST_HDR *)lParam)->dbch_devicetype == DBT_DEVTYP_HANDLE &&
-                          Count < sizeof(DEV_BROADCAST_HANDLE)))
-                    Status = STATUS_INVALID_BUFFER_SIZE;
-                else
-                    Size = Count;
+                {
+                    /* read the caller's header once; every decision below uses this copy */
+                    ProbeForRead((PVOID)lParam, sizeof(DEV_BROADCAST_HDR), 1);
+                    DevHdr = *(DEV_BROADCAST_HDR *)lParam;
+                    Count = DevHdr.dbch_size;
+                    if (Count < sizeof(DEV_BROADCAST_HDR))
+                        Status = STATUS_INVALID_PARAMETER;
+                    else if (Count > MMS_MAX_COPY ||
+                             (DevHdr.dbch_devicetype == DBT_DEVTYP_HANDLE &&
+                              Count < sizeof(DEV_BROADCAST_HANDLE)))
+                        Status = STATUS_INVALID_BUFFER_SIZE;
+                    else
+                        Size = Count;
+                }
                 break;
 
             default:
@@ -1041,7 +1046,11 @@ IntCaptureUserMsgLParam(_In_ UINT Msg, _In_ WPARAM wParam, _Inout_ LPARAM *plPar
     if (Msg == WM_COPYDATA)
         ((COPYDATASTRUCT *)Kernel)->cbData = (DWORD)(Size - sizeof(COPYDATASTRUCT));
     else if (Msg == WM_DEVICECHANGE)
+    {
+        /* the copy was made after the header was read: its size and type are the ones that were checked */
         ((DEV_BROADCAST_HDR *)Kernel)->dbch_size = (DWORD)Size;
+        ((DEV_BROADCAST_HDR *)Kernel)->dbch_devicetype = DevHdr.dbch_devicetype;
+    }
     else if ((INT)Entry->Size == MMS_SIZE_LPARAMSZ)
         ((PWCHAR)Kernel)[Size / sizeof(WCHAR) - 1] = UNICODE_NULL;
 
