@@ -245,3 +245,5 @@
 @ stdcall -version=0x600+ CM_Set_ActiveScheme(long long) setupapi.CM_Set_ActiveScheme
 @ stdcall -version=0x600+ CM_Write_UserPowerKey(long long long long long long long long) setupapi.CM_Write_UserPowerKey
 @ stdcall -version=0x600+ CMP_RegisterServiceNotification(long long long long) setupapi.CMP_RegisterServiceNotification
+@ stdcall -version=0x601+ SwDeviceClose(ptr)
+@ stdcall -version=0x601+ SwDeviceCreate(wstr wstr ptr long ptr ptr ptr ptr)
