@@ -1154,7 +1154,7 @@ static RPC_STATUS rpcrt4_ncacn_np_parse_top_of_tower(const unsigned char *tower_
     tower_size -= smb_floor->count_rhs;
 
     if (tower_size < sizeof(*nb_floor))
-        return EPT_S_NOT_REGISTERED;
+        goto refused;
 
     nb_floor = (const twr_empty_floor_t *)tower_data;
 
@@ -1166,7 +1166,7 @@ static RPC_STATUS rpcrt4_ncacn_np_parse_top_of_tower(const unsigned char *tower_
         (nb_floor->count_rhs < 1) ||
         (nb_floor->count_rhs > tower_size) ||
         (tower_data[nb_floor->count_rhs - 1] != '\0'))
-        return EPT_S_NOT_REGISTERED;
+        goto refused;
 
     if (networkaddr)
     {
@@ -1184,6 +1184,14 @@ static RPC_STATUS rpcrt4_ncacn_np_parse_top_of_tower(const unsigned char *tower_
     }
 
     return RPC_S_OK;
+
+refused:
+    if (endpoint)
+    {
+        I_RpcFree(*endpoint);
+        *endpoint = NULL;
+    }
+    return EPT_S_NOT_REGISTERED;
 }
 
 static RPC_STATUS rpcrt4_conn_np_impersonate_client(RpcConnection *conn)
