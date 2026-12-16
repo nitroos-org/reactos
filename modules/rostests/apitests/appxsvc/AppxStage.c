@@ -1630,6 +1630,53 @@ static BOOL StoreTaskDelete(void)
     return RunTool(L"schtasks.exe /query /tn NitroStore") != 0;   /* the query of a task that is not there fails */
 }
 
+/* a task of a test is gone (deleted, and the query of it fails) */
+static BOOL TaskGone(PCWSTR Name)
+{
+    WCHAR Command[128];
+
+    _snwprintf(Command, _countof(Command), L"schtasks.exe /delete /tn %ls /f", Name);
+    RunTool(Command);
+    _snwprintf(Command, _countof(Command), L"schtasks.exe /query /tn %ls", Name);
+    return RunTool(Command) != 0;
+}
+
+/* The tasks that run this program as SYSTEM (NitroHandoff, NitroUpgrade) have a start date long past, so they do not fire by themselves, and their
+ * program does nothing unless the file <result>.armed exists: the caller makes it before the run and deletes it after (a task that is left and runs
+ * later finds nothing). */
+static void ArmedName(PCWSTR Result, WCHAR *Out)
+{
+    _snwprintf(Out, MAX_PATH + 8, L"%ls.armed", Result);
+}
+
+static BOOL ArmResult(PCWSTR Result)
+{
+    WCHAR Marker[MAX_PATH + 8];
+    HANDLE File;
+
+    ArmedName(Result, Marker);
+    File = CreateFileW(Marker, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (File == INVALID_HANDLE_VALUE) return FALSE;
+    CloseHandle(File);
+    return TRUE;
+}
+
+static void DisarmResult(PCWSTR Result)
+{
+    WCHAR Marker[MAX_PATH + 8];
+
+    ArmedName(Result, Marker);
+    ok(DeleteFileW(Marker) || GetLastError() == ERROR_FILE_NOT_FOUND, "the marker %ls is still there: %lu\n", Marker, GetLastError());
+}
+
+static BOOL ResultArmed(PCWSTR Result)
+{
+    WCHAR Marker[MAX_PATH + 8];
+
+    ArmedName(Result, Marker);
+    return GetFileAttributesW(Marker) != INVALID_FILE_ATTRIBUTES;
+}
+
 static BOOL StoreProgramTask(PCWSTR What, PCWSTR Full)
 {
     WCHAR Exe[MAX_PATH], Result[MAX_PATH], Command[MAX_PATH * 3];
@@ -1701,8 +1748,9 @@ static void PackagesHealAcl(void)
         {
             ACE_HEADER *Ace;
 
-            if (GetAce(Dacl, i - 1, (void **)&Ace) && Ace->AceType == ACCESS_DENIED_ACE_TYPE &&
-                EqualSid((PSID)&((ACCESS_DENIED_ACE *)Ace)->SidStart, Me))
+            /* the entry of PackagesReadDenied and no other: deny, KEY_READ, no inheritance flags, this user */
+            if (GetAce(Dacl, i - 1, (void **)&Ace) && Ace->AceType == ACCESS_DENIED_ACE_TYPE && Ace->AceFlags == 0 &&
+                ((ACCESS_DENIED_ACE *)Ace)->Mask == KEY_READ && EqualSid((PSID)&((ACCESS_DENIED_ACE *)Ace)->SidStart, Me))
             {
                 DeleteAce(Dacl, i - 1);
                 Removed++;
@@ -1717,6 +1765,40 @@ static void PackagesHealAcl(void)
     }
     if (Sd) LocalFree(Sd);
     RegCloseKey(Key);
+}
+
+/* the extension keys (".App_<publisher id>!App") that point to the class of the rows */
+static void ClassExtensionsHeal(void)
+{
+    HKEY Classes;
+    DWORD Index, Len;
+    WCHAR Name[MAX_PATH], Value[64], Names[8][MAX_PATH];
+    int Count = 0, k;
+
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes", 0, KEY_READ, &Classes) != ERROR_SUCCESS) return;
+    for (Index = 0; ; Index++)
+    {
+        HKEY Sub;
+        DWORD Size = sizeof(Value) - sizeof(WCHAR), Type;
+
+        Len = _countof(Name);
+        if (RegEnumKeyExW(Classes, Index, Name, &Len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+        if (_wcsnicmp(Name, L".App_", 5) || Count >= 8) continue;
+        if (RegOpenKeyExW(Classes, Name, 0, KEY_QUERY_VALUE, &Sub) != ERROR_SUCCESS) continue;
+        Value[0] = 0;
+        if (RegQueryValueExW(Sub, NULL, NULL, &Type, (BYTE *)Value, &Size) == ERROR_SUCCESS && Type == REG_SZ)
+        {
+            Value[Size / sizeof(WCHAR)] = 0;
+            if (!_wcsicmp(Value, L"NitroAppxRowClass")) wcscpy(Names[Count++], Name);
+        }
+        RegCloseKey(Sub);
+    }
+    RegCloseKey(Classes);
+    for (k = 0; k < Count; k++)
+    {
+        trace("self-heal: the extension key %ls is taken away\n", Names[k]);
+        ClassKeysRemove(Names[k]);
+    }
 }
 
 static void SelfHeal(void)
@@ -1743,22 +1825,40 @@ static void SelfHeal(void)
         FindClose(Handle);
         for (k = 0; k < Count; k++)
         {
+            /* only a directory without a package record: the directory of a staged package is not touched */
+            WCHAR Record[MAX_PATH * 2];
+            HKEY Key;
+            LONG Open;
+
+            _snwprintf(Record, _countof(Record), L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages\\%ls", Names[k]);
+            Open = RegOpenKeyExW(HKEY_LOCAL_MACHINE, Record, 0, KEY_READ | KEY_WOW64_64KEY, &Key);
+            if (Open == ERROR_SUCCESS) RegCloseKey(Key);
+            if (Open != ERROR_FILE_NOT_FOUND)
+            {
+                trace("self-heal: the directory %ls has a package record (or it cannot be told: %ld): not touched\n", Names[k], Open);
+                continue;
+            }
             trace("self-heal: the directory %ls below the package store is taken away\n", Names[k]);
             StoreProgramTask(L"remove", Names[k]);
         }
     }
     StoreTaskDelete();
+    ok(TaskGone(L"NitroHandoff"), "self-heal: the task NitroHandoff is still there\n");
+    ok(TaskGone(L"NitroUpgrade"), "self-heal: the task NitroUpgrade is still there\n");
+    ok(TaskGone(L"NitroQuotaPost"), "self-heal: the task NitroQuotaPost is still there\n");
     /* a drive letter that points to the store */
     _snwprintf(Store, MAX_PATH, L"\\??\\%ls\\WindowsApps", Pf);
     for (Form = 'Z'; Form >= 'D'; Form--)
     {
         WCHAR Drive[3] = { (WCHAR)Form, L':', 0 };
 
-        if (QueryDosDeviceW(Drive, Probe, _countof(Probe)) && !_wcsnicmp(Probe, Store, wcslen(Store)))
+        if (QueryDosDeviceW(Drive, Probe, _countof(Probe)) && !_wcsnicmp(Probe, Store, wcslen(Store)) &&
+            (!Probe[wcslen(Store)] || Probe[wcslen(Store)] == L'\\'))
         {
             trace("self-heal: the drive %ls that points to the store is taken away\n", Drive);
             DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_RAW_TARGET_PATH | DDD_EXACT_MATCH_ON_REMOVE, Drive, Probe);
-            if (QueryDosDeviceW(Drive, Probe, _countof(Probe)) && !_wcsnicmp(Probe, Store, wcslen(Store)))
+            if (QueryDosDeviceW(Drive, Probe, _countof(Probe)) && !_wcsnicmp(Probe, Store, wcslen(Store)) &&
+                (!Probe[wcslen(Store)] || Probe[wcslen(Store)] == L'\\'))
                 DefineDosDeviceW(DDD_REMOVE_DEFINITION, Drive, NULL);
         }
     }
@@ -1794,6 +1894,7 @@ static void SelfHeal(void)
         }
     }
     ClassKeysRemove(NULL);
+    ClassExtensionsHeal();
 }
 
 /* the item list of shell:AppsFolder\<id> (what a folder window would hold for the item) */
@@ -2007,17 +2108,18 @@ static BOOL RunAsSystem(DWORD Session, BOOL Interactive, PCWSTR Aumid, char *Tex
     /* a task of an earlier run that was cut short must not be there: a leftover runs again at its time */
     wcscpy(Command, L"schtasks.exe /delete /tn NitroHandoff /f");
     RunWait(Command, 30000);
+    if (!ArmResult(Result)) { ok(0, "handoff: the marker of the task\n"); return FALSE; }
     _snwprintf(Command, _countof(Command),
-               L"schtasks.exe /create /tn NitroHandoff /tr \"%ls AppxStage %ls %ls %ls\" /sc once /st 23:59 /ru SYSTEM /f",
+               L"schtasks.exe /create /tn NitroHandoff /tr \"%ls AppxStage %ls %ls %ls\" /sc once /sd 01/01/2020 /st 00:00 /ru SYSTEM /f",
                Exe, Interactive ? L"handoff-launch" : L"handoff", Aumid, Result);
     if (Interactive)
     {
         /* the session goes in as the first of the arguments: handoff-launch SESSION AUMID RESULT */
         _snwprintf(Command, _countof(Command),
-                   L"schtasks.exe /create /tn NitroHandoff /tr \"%ls AppxStage handoff-launch %lu %ls %ls\" /sc once /st 23:59 /ru SYSTEM /f",
+                   L"schtasks.exe /create /tn NitroHandoff /tr \"%ls AppxStage handoff-launch %lu %ls %ls\" /sc once /sd 01/01/2020 /st 00:00 /ru SYSTEM /f",
                    Exe, Session, Aumid, Result);
     }
-    if (RunWait(Command, 30000) != 0) { ok(0, "handoff: the task was not made\n"); return FALSE; }
+    if (RunWait(Command, 30000) != 0) { ok(0, "handoff: the task was not made\n"); DisarmResult(Result); return FALSE; }
     wcscpy(Command, L"schtasks.exe /run /tn NitroHandoff");
     if (RunWait(Command, 30000) != 0) ok(0, "handoff: the task did not run\n");
     /* the task has started: it is not wanted any more, whatever becomes of the run */
@@ -2044,6 +2146,7 @@ static BOOL RunAsSystem(DWORD Session, BOOL Interactive, PCWSTR Aumid, char *Tex
     }
     wcscpy(Command, L"schtasks.exe /delete /tn NitroHandoff /f");
     RunWait(Command, 30000);
+    DisarmResult(Result);
     return Got;
 }
 
@@ -2837,7 +2940,10 @@ START_TEST(AppxStage)
 
     if (argc >= 5 && !strcmp(argv[2], "handoff"))
     {
-        HandoffChild(argv[3], argv[4]);
+        WCHAR Result[MAX_PATH];
+
+        MultiByteToWideChar(CP_ACP, 0, argv[4], -1, Result, MAX_PATH);
+        if (ResultArmed(Result)) HandoffChild(argv[3], argv[4]);
         return;
     }
     if (argc >= 6 && !strcmp(argv[2], "store"))
@@ -2861,7 +2967,10 @@ START_TEST(AppxStage)
     }
     if (argc >= 6 && !strcmp(argv[2], "handoff-launch"))
     {
-        HandoffLaunch(argv[3], argv[4], argv[5]);
+        WCHAR Result[MAX_PATH];
+
+        MultiByteToWideChar(CP_ACP, 0, argv[5], -1, Result, MAX_PATH);
+        if (ResultArmed(Result)) HandoffLaunch(argv[3], argv[4], argv[5]);
         return;
     }
     pSignerSign = Mssign ? (PFN_SignerSign)GetProcAddress(Mssign, "SignerSign") : NULL;
@@ -3827,7 +3936,8 @@ static BOOL PlantAsSystem(PCWSTR Full)
         WaitForSingleObject(Info.hProcess, 30000);
         CloseHandle(Info.hThread); CloseHandle(Info.hProcess);
     }
-    _snwprintf(Command, _countof(Command), L"schtasks.exe /create /tn NitroUpgrade /tr \"%ls AppxUpgrade plant %ls %ls\" /sc once /st 23:59 /ru SYSTEM /f", Exe, Full, Result);
+    if (!ArmResult(Result)) return FALSE;
+    _snwprintf(Command, _countof(Command), L"schtasks.exe /create /tn NitroUpgrade /tr \"%ls AppxUpgrade plant %ls %ls\" /sc once /sd 01/01/2020 /st 00:00 /ru SYSTEM /f", Exe, Full, Result);
     Startup.dwFlags = STARTF_USESHOWWINDOW;
     Startup.wShowWindow = SW_HIDE;
     if (CreateProcessW(NULL, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Info))
@@ -3851,12 +3961,8 @@ static BOOL PlantAsSystem(PCWSTR Full)
         }
         if (!Done) Sleep(500);
     }
-    wcscpy(Command, L"schtasks.exe /delete /tn NitroUpgrade /f");
-    if (CreateProcessW(NULL, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Info))
-    {
-        WaitForSingleObject(Info.hProcess, 30000);
-        CloseHandle(Info.hThread); CloseHandle(Info.hProcess);
-    }
+    ok(TaskGone(L"NitroUpgrade"), "the task NitroUpgrade is still there\n");
+    DisarmResult(Result);
     return Done && Text[0] == '1';
 }
 
@@ -3955,6 +4061,7 @@ START_TEST(AppxUpgrade)
 
         MultiByteToWideChar(CP_ACP, 0, argv[3], -1, Full, MAX_PATH);
         MultiByteToWideChar(CP_ACP, 0, argv[4], -1, Result, MAX_PATH);
+        if (!ResultArmed(Result)) return;
         Done = PlantOldRecord(Full);
         File = CreateFileW(Result, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
         if (File != INVALID_HANDLE_VALUE) { WriteFile(File, Done ? "1" : "0", 1, &Written, NULL); CloseHandle(File); }
@@ -3980,10 +4087,13 @@ START_TEST(AppxUpgrade)
     if (!make_signer(&Good, L"CN=Appx stage test signer", FALSE, TRUE)) { ok(0, "no certificate: %lu\n", GetLastError()); return; }
     ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
     CleanLie();
+    /* a task of a run that was killed */
+    ok(TaskGone(L"NitroUpgrade"), "self-heal: the task NitroUpgrade is still there\n");
     ok(RootCount() == 0 && StoredPackages() == 0, "the root or the store is not empty before the rows\n");
     StdToken = LogonStandardUser(Std, _countof(Std));
     UpgradeCase("rule with declared remote ports", TRUE, &Good, StdToken, Path);
     UpgradeCase("rule without remote ports", FALSE, &Good, StdToken, Path);
+    ok(TaskGone(L"NitroUpgrade"), "the task NitroUpgrade is still there at the end\n");
     free_signer(&Good);
 }
 
@@ -4081,9 +4191,10 @@ static BOOL PlantAsSystemMode(PCWSTR Mode, PCWSTR Full)
     _snwprintf(Result, _countof(Result), L"%ls\\plantq.txt", g_dir);
     DeleteFileW(Result);
     if (wcschr(Exe, L' ') || wcschr(Result, L' ')) return FALSE;
-    wcscpy(Command, L"schtasks.exe /delete /tn NitroQuotaPost /f");
-    RunWait(Command, 30000);
-    _snwprintf(Command, _countof(Command), L"schtasks.exe /create /tn NitroQuotaPost /tr \"%ls AppxQuotaPost plant %ls %ls %ls\" /sc once /st 23:59 /ru SYSTEM /f", Exe, Mode, Full ? Full : L"-", Result);
+    /* start date long past (the task does not fire by itself), and the program acts only when <result>.armed exists: "oldall" changes every record */
+    ok(TaskGone(L"NitroQuotaPost"), "plant: an earlier task NitroQuotaPost is still there\n");
+    if (!ArmResult(Result)) return FALSE;
+    _snwprintf(Command, _countof(Command), L"schtasks.exe /create /tn NitroQuotaPost /tr \"%ls AppxQuotaPost plant %ls %ls %ls\" /sc once /sd 01/01/2020 /st 00:00 /ru SYSTEM /f", Exe, Mode, Full ? Full : L"-", Result);
     RunWait(Command, 30000);
     wcscpy(Command, L"schtasks.exe /run /tn NitroQuotaPost");
     RunWait(Command, 30000);
@@ -4097,8 +4208,8 @@ static BOOL PlantAsSystemMode(PCWSTR Mode, PCWSTR Full)
         }
         if (!Done) Sleep(500);
     }
-    wcscpy(Command, L"schtasks.exe /delete /tn NitroQuotaPost /f");
-    RunWait(Command, 30000);
+    ok(TaskGone(L"NitroQuotaPost"), "plant: the task NitroQuotaPost is still there\n");
+    DisarmResult(Result);
     return Done && Text[0] == '1';
 }
 
@@ -4547,6 +4658,12 @@ static void HandleRow(SC_HANDLE Service, const struct signer *Good)
     EmptyRoot();
 }
 
+/* most rows end by stopping the service: the next row runs against a running one */
+static void ServiceUp(SC_HANDLE Service, const char *Row)
+{
+    ok(StartIt(Service), "the service did not start before the %s row: %lu\n", Row, GetLastError());
+}
+
 START_TEST(AppxQuotaPost)
 {
     HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
@@ -4574,6 +4691,7 @@ START_TEST(AppxQuotaPost)
         MultiByteToWideChar(CP_ACP, 0, argv[3], -1, Mode, 32);
         MultiByteToWideChar(CP_ACP, 0, argv[4], -1, Full, MAX_PATH);
         MultiByteToWideChar(CP_ACP, 0, argv[5], -1, Result, MAX_PATH);
+        if (!ResultArmed(Result)) return;
         Done = PlantMode(Mode, Full);
         File = CreateFileW(Result, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
         if (File != INVALID_HANDLE_VALUE) { WriteFile(File, Done ? "1" : "0", 1, &Written, NULL); CloseHandle(File); }
@@ -4598,15 +4716,18 @@ START_TEST(AppxQuotaPost)
     LocalFree(Sa.lpSecurityDescriptor);
     if (!make_signer(&Good, L"CN=Appx stage test signer", FALSE, TRUE)) { ok(0, "no certificate: %lu\n", GetLastError()); return; }
     ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
+    /* a task of a run that was killed must not be there */
+    ok(TaskGone(L"NitroQuotaPost"), "the task NitroQuotaPost of an earlier run is still there\n");
     if (argc >= 4) Many = (DWORD)atol(argv[3]);
     if (All || !strcmp(argv[2], "upgrade")) UpgradeRows(Service, &Good);
-    if (All || !strcmp(argv[2], "filtered")) FilteredRow(&Good);
-    if (All || !strcmp(argv[2], "running")) RunningRow(Service, &Good);
-    if (All || !strcmp(argv[2], "held")) HeldRow(Service, &Good, FALSE);
-    if (All || !strcmp(argv[2], "heldd")) HeldRow(Service, &Good, TRUE);
-    if (All || !strcmp(argv[2], "many")) ManyRow(&Good, Many);
-    if (All || !strcmp(argv[2], "time")) SweepTimeRow(Service, &Good, 64);
-    if (All || !strcmp(argv[2], "handles")) { if (argc >= 4 && !strcmp(argv[2], "handles")) { g_variant = (DWORD)atol(argv[3]); if (argc >= 5) g_rounds = (DWORD)atol(argv[4]); } HandleRow(Service, &Good); }
+    if (All || !strcmp(argv[2], "filtered")) { ServiceUp(Service, "filtered"); FilteredRow(&Good); }
+    if (All || !strcmp(argv[2], "running")) { ServiceUp(Service, "running"); RunningRow(Service, &Good); }
+    if (All || !strcmp(argv[2], "held")) { ServiceUp(Service, "held"); HeldRow(Service, &Good, FALSE); }
+    if (All || !strcmp(argv[2], "heldd")) { ServiceUp(Service, "heldd"); HeldRow(Service, &Good, TRUE); }
+    if (All || !strcmp(argv[2], "many")) { ServiceUp(Service, "many"); ManyRow(&Good, Many); }
+    if (All || !strcmp(argv[2], "time")) { ServiceUp(Service, "time"); SweepTimeRow(Service, &Good, 64); }
+    if (All || !strcmp(argv[2], "handles")) { ServiceUp(Service, "handles"); if (argc >= 4 && !strcmp(argv[2], "handles")) { g_variant = (DWORD)atol(argv[3]); if (argc >= 5) g_rounds = (DWORD)atol(argv[4]); } HandleRow(Service, &Good); }
     StartIt(Service);
+    ok(TaskGone(L"NitroQuotaPost"), "the task NitroQuotaPost is still there at the end\n");
     free_signer(&Good);
 }
