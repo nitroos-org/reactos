@@ -71,6 +71,7 @@ list(APPEND SOURCE
     eventlog_full.c
     EventLogSecurityAccess.c
     EventLogCountedNames.c
+    ReportEventNullStrings.c
     AnonymousLocalServers.c
     AnonymousTokenRows.c
     EventRegister.c

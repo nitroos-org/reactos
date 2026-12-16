@@ -1392,6 +1392,13 @@ ReportEventA(IN HANDLE hEventLog,
           hEventLog, wType, wCategory, dwEventID, lpUserSid,
           wNumStrings, dwDataSize, lpStrings, lpRawData);
 
+    /* Strings are announced but there is no array; a NULL entry inside the array is an empty string */
+    if (lpStrings == NULL && wNumStrings > 0)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
     Strings = HeapAlloc(GetProcessHeap(),
                         HEAP_ZERO_MEMORY,
                         wNumStrings * sizeof(PANSI_STRING));
@@ -1530,6 +1537,13 @@ ReportEventW(IN HANDLE hEventLog,
     TRACE("%p, %u, %u, %lu, %p, %u, %lu, %p, %p\n",
           hEventLog, wType, wCategory, dwEventID, lpUserSid,
           wNumStrings, dwDataSize, lpStrings, lpRawData);
+
+    /* Strings are announced but there is no array; a NULL entry inside the array is an empty string */
+    if (lpStrings == NULL && wNumStrings > 0)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
 
     Strings = HeapAlloc(GetProcessHeap(),
                         HEAP_ZERO_MEMORY,
