@@ -1135,26 +1135,40 @@ MiSetPageProtect(PEPROCESS Process, PVOID Address, ULONG flProtect, BOOLEAN Phys
     /* Sanity check */
     ASSERT(PointerPte->u.Hard.Owner == 1);
 
-    TempPte.u.Long = 0;
-    TempPte.u.Hard.PageFrameNumber = PointerPte->u.Hard.PageFrameNumber;
-    TempPte.u.Long |= MmProtectToPteMask[ProtectionMask];
-    TempPte.u.Hard.Owner = 1;
+    /*
+     * The new entry keeps the dirty and accessed bits of the old one. Another processor can set them in the entry while
+     * this one builds the new entry (a write through the old mapping): the entry is replaced only if it is still the one
+     * the bits were taken from, else they are taken again, so that a write made before the change is never lost.
+     */
+    for (;;)
+    {
+        OldPte.u.Long = *(volatile ULONG_PTR *)&PointerPte->u.Long;
 
-    /* A RosMm page keeps the caching type its PFN records, as in MiFlushTbAndCapture.
-       RosMm pages start MiCached, so the MiNotMapped test is defensive */
-    Pfn1 = PhysicalView ? NULL : MiGetPfnEntry(TempPte.u.Hard.PageFrameNumber);
-    if ((Pfn1 != NULL) && MI_IS_ROS_PFN(Pfn1) && (Pfn1->u3.e1.CacheAttribute != MiNotMapped))
-        MiSetPteCaching(&TempPte, Pfn1->u3.e1.CacheAttribute);
+        TempPte.u.Long = 0;
+        TempPte.u.Hard.PageFrameNumber = OldPte.u.Hard.PageFrameNumber;
+        TempPte.u.Long |= MmProtectToPteMask[ProtectionMask];
+        TempPte.u.Hard.Owner = 1;
 
-    /* Only set valid bit if we have to */
-    if ((ProtectionMask != MM_NOACCESS) && !FlagOn(ProtectionMask, MM_GUARDPAGE))
-        TempPte.u.Hard.Valid = 1;
+        /* A RosMm page keeps the caching type its PFN records, as in MiFlushTbAndCapture.
+           RosMm pages start MiCached, so the MiNotMapped test is defensive */
+        Pfn1 = PhysicalView ? NULL : MiGetPfnEntry(TempPte.u.Hard.PageFrameNumber);
+        if ((Pfn1 != NULL) && MI_IS_ROS_PFN(Pfn1) && (Pfn1->u3.e1.CacheAttribute != MiNotMapped))
+            MiSetPteCaching(&TempPte, Pfn1->u3.e1.CacheAttribute);
 
-    /* Keep dirty & accessed bits */
-    TempPte.u.Hard.Accessed = PointerPte->u.Hard.Accessed;
-    TempPte.u.Hard.Dirty = PointerPte->u.Hard.Dirty;
+        /* Only set valid bit if we have to */
+        if ((ProtectionMask != MM_NOACCESS) && !FlagOn(ProtectionMask, MM_GUARDPAGE))
+            TempPte.u.Hard.Valid = 1;
 
-    OldPte.u.Long = InterlockedExchangePte(PointerPte, TempPte.u.Long);
+        /* Keep dirty & accessed bits */
+        TempPte.u.Hard.Accessed = OldPte.u.Hard.Accessed;
+        TempPte.u.Hard.Dirty = OldPte.u.Hard.Dirty;
+
+        if ((ULONG_PTR)InterlockedCompareExchangePte(PointerPte, TempPte.u.Long, OldPte.u.Long) ==
+            (ULONG_PTR)OldPte.u.Long)
+        {
+            break;
+        }
+    }
 
     // We should be able to bring a page back from PAGE_NOACCESS
     if (!OldPte.u.Hard.Valid && (FlagOn(OldPte.u.Long, 0x800) || (OldPte.u.Hard.PageFrameNumber == 0)))
