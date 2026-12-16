@@ -2019,6 +2019,28 @@ AssignPagesToSegment:
     return STATUS_SUCCESS;
 }
 
+/*
+ * The protection a page of a copy-on-write segment is mapped with while the frame is the segment's: a writable access
+ * maps read-only (or execute-read), so that the first write copies the page. The access part decides, whatever modifier
+ * bits (PAGE_GUARD, PAGE_NOCACHE, PAGE_WRITECOMBINE) come with it; the modifier bits are kept.
+ */
+static
+ULONG
+MiCopyOnWriteMapProtect(ULONG Protect)
+{
+    ULONG Modifiers = Protect & (PAGE_GUARD | PAGE_NOCACHE | PAGE_WRITECOMBINE);
+
+    switch (Protect & ~Modifiers)
+    {
+        case PAGE_READWRITE:
+            return PAGE_READONLY | Modifiers;
+        case PAGE_EXECUTE_READWRITE:
+            return PAGE_EXECUTE_READ | Modifiers;
+        default:
+            return Protect;
+    }
+}
+
 static VOID
 MmAlterViewAttributes(PMMSUPPORT AddressSpace,
                       PVOID BaseAddress,
@@ -2041,8 +2063,7 @@ MmAlterViewAttributes(PMMSUPPORT AddressSpace,
     Segment = MemoryArea->SectionData.Segment;
     MmLockSectionSegment(Segment);
 
-    if ((Segment->WriteCopy) &&
-            (NewProtect == PAGE_READWRITE || NewProtect == PAGE_EXECUTE_READWRITE))
+    if ((Segment->WriteCopy) && (MiCopyOnWriteMapProtect(NewProtect) != NewProtect))
     {
         DoCOW = TRUE;
     }
@@ -2113,10 +2134,7 @@ MmAlterViewAttributes(PMMSUPPORT AddressSpace,
                 Page = MmGetPfnForProcess(Process, Address);
 
                 /* Choose protection based on what was requested */
-                if (NewProtect == PAGE_EXECUTE_READWRITE)
-                    Protect = PAGE_EXECUTE_READ;
-                else
-                    Protect = PAGE_READONLY;
+                Protect = MiCopyOnWriteMapProtect(NewProtect);
 
                 if (IS_SWAP_FROM_SSE(Entry) || PFN_FROM_SSE(Entry) != Page)
                 {
@@ -2318,12 +2336,32 @@ static
 ULONG
 MiViewFaultAttributes(PMM_SECTION_SEGMENT Segment, PMM_REGION Region)
 {
-    if ((Segment->WriteCopy) &&
-        (Region->Protect == PAGE_READWRITE || Region->Protect == PAGE_EXECUTE_READWRITE))
-    {
-        return Region->Protect == PAGE_READWRITE ? PAGE_READONLY : PAGE_EXECUTE_READ;
-    }
+    if (Segment->WriteCopy)
+        return MiCopyOnWriteMapProtect(Region->Protect);
     return Region->Protect;
+}
+
+/*
+ * Map the page a fault read in after it dropped the address space lock, with the protection of its region as it is
+ * after the relock (MiFindViewRegion). A protection change of the page may have run meanwhile and made it no access
+ * or guard, which MmCreateVirtualMapping does not take (it asserts on no access, and a guard page would be mapped
+ * accessible): the page gets the entry MmSetPageProtect makes for them, the frame kept and not valid, as a change
+ * gives a page that is mapped (MmAlterViewAttributes). It is mapped read-only in between, under the address space
+ * lock, so that no write reaches it through the short-lived valid entry.
+ */
+static
+NTSTATUS
+MiMapViewPageAfterRelock(PEPROCESS Process, PVOID Address, ULONG Protect, PFN_NUMBER Page)
+{
+    NTSTATUS Status;
+
+    if (!(Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+        return MmCreateVirtualMapping(Process, Address, Protect, Page);
+
+    Status = MmCreateVirtualMapping(Process, Address, PAGE_READONLY, Page);
+    if (NT_SUCCESS(Status))
+        MmSetPageProtect(Process, Address, Protect);
+    return Status;
 }
 
 static
@@ -2470,10 +2508,7 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         /* The region may have changed while the lock was dropped */
         Region = MiFindViewRegion(MemoryArea, Address);
 
-        Status = MmCreateVirtualMapping(Process,
-                                        PAddress,
-                                        Region->Protect,
-                                        Page);
+        Status = MiMapViewPageAfterRelock(Process, PAddress, Region->Protect, Page);
         /* The wait entry is gone: a waiter for this PTE checks again once it has the address space lock */
         MiWakePageWaiters(AddressSpace, MI_VA_WAIT_PAGE(PAddress));
         if (!NT_SUCCESS(Status))
@@ -2697,11 +2732,8 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
          */
         MmSetSavedSwapEntryPage(Page, SwapEntry);
 
-        /* Map the page into the process address space */
-        Status = MmCreateVirtualMapping(Process,
-                                        PAddress,
-                                        Attributes,
-                                        Page);
+        /* Map the page into the process address space, with the protection of its region after the relock */
+        Status = MiMapViewPageAfterRelock(Process, PAddress, Attributes, Page);
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("Unable to create virtual mapping\n");

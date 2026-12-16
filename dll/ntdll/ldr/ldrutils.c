@@ -1002,11 +1002,12 @@ LdrpSetProtection(PVOID ViewBase,
                     NewProtection = PAGE_READONLY;
                 }
 
-                /* Add PAGE_NOCACHE if needed */
-                if (Section->Characteristics & IMAGE_SCN_MEM_NOT_CACHED)
-                {
-                    NewProtection |= PAGE_NOCACHE;
-                }
+                /*
+                 * No PAGE_NOCACHE for a section with IMAGE_SCN_MEM_NOT_CACHED: a protection change of an image view
+                 * refuses the caching modifiers (Windows 10, measured: ERROR_INVALID_PARAMETER for PAGE_READONLY |
+                 * PAGE_NOCACHE on an image page), and the image would fail to load. Whether Windows honours
+                 * IMAGE_SCN_MEM_NOT_CACHED for a user image in another way is not measured (VERIFY ON ORACLE).
+                 */
             }
             else
             {

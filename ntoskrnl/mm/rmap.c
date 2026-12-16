@@ -118,6 +118,27 @@ MiFreeRmapEntry(PVOID Entry)
 /* Pages written back (MiWritePage) or paged out (MmPageOutPhysicalAddress): an activity count */
 volatile LONG MiReclaimProgress;
 
+/*
+ * Map a private page back that could not be written to the paging file, with the protection of its region.
+ * A guard or no-access page gets its entry as MmSetPageProtect makes it (the frame kept, not valid):
+ * MmCreateVirtualMapping does not take those protections. It is mapped read-only first, as the fault does after a
+ * relock: the page needs no write access here, the caller marks it dirty (MmSetDirtyPage) in the entry itself.
+ */
+static
+VOID
+MiMapPageBack(PEPROCESS Process, PVOID Address, ULONG Protect, PFN_NUMBER Page)
+{
+    if (Protect & (PAGE_NOACCESS | PAGE_GUARD))
+    {
+        MmCreateVirtualMapping(Process, Address, PAGE_READONLY, Page);
+        MmSetPageProtect(Process, Address, Protect);
+    }
+    else
+    {
+        MmCreateVirtualMapping(Process, Address, Protect, Page);
+    }
+}
+
 NTSTATUS
 NTAPI
 MmPageOutPhysicalAddress(PFN_NUMBER Page)
@@ -283,7 +304,7 @@ GetEntry:
                             Address, NULL);
 
                     /* We can't, so let this page in the Process VM */
-                    MmCreateVirtualMapping(Process, Address, Region->Protect, Page);
+                    MiMapPageBack(Process, Address, Region->Protect, Page);
                     MmInsertRmap(Page, Process, Address);
                     MmSetDirtyPage(Process, Address);
 
@@ -325,7 +346,7 @@ GetEntry:
                     MmFreeSwapPage(SwapEntry);
 
                     /* We can't, so let this page in the Process VM */
-                    MmCreateVirtualMapping(Process, Address, Region->Protect, Page);
+                    MiMapPageBack(Process, Address, Region->Protect, Page);
                     MmInsertRmap(Page, Process, Address);
                     MmSetDirtyPage(Process, Address);
 
