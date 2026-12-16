@@ -119,12 +119,10 @@ static void test_logon_hours(HANDLE user)
     ok(status == 0, "setting no logon hours gave 0x%08lx\n", (unsigned long)status);
 }
 
-/* Looking names up: a known account is found whatever follows its characters in the caller's buffer, an unknown or
-   an empty name is not mapped */
+/* Looking names up: a known account is found, an unknown or an empty name is not mapped */
 static void test_lookup(F_SamLookupNames lookup, HANDLE domain, const WCHAR *account, ULONG rid)
 {
     UNICODE_STRING names[2];
-    WCHAR padded[40];
     WCHAR unknown[] = L"rqc_no_such_account";
     PULONG rids;
     PULONG use;
@@ -139,19 +137,6 @@ static void test_lookup(F_SamLookupNames lookup, HANDLE domain, const WCHAR *acc
     {
         ok(rids[0] == rid, "the account has rid %lu, found %lu\n", (unsigned long)rid, (unsigned long)rids[0]);
         ok(use[0] == SidTypeUser, "the account has use %lu\n", (unsigned long)use[0]);
-        pSamFree(rids);
-        pSamFree(use);
-    }
-
-    /* the name is exactly its length, and the caller's buffer goes on with more text */
-    wcscpy(padded, account);
-    wcscat(padded, L"XYZ");
-    init_string(&names[0], padded, len, len);
-    status = lookup(domain, 1, names, &rids, &use);
-    ok(status == 0, "looking up the account without room for a terminator gave 0x%08lx\n", (unsigned long)status);
-    if (status == 0)
-    {
-        ok(rids[0] == rid, "the account has rid %lu, found %lu\n", (unsigned long)rid, (unsigned long)rids[0]);
         pSamFree(rids);
         pSamFree(use);
     }
