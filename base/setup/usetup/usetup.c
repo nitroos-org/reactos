@@ -1903,22 +1903,24 @@ SelectPartitionPage(PINPUT_RECORD Ir)
             CurrentPartition = ListUi.CurrentPartition;
             // TODO: Do more checks, and loop until we find a valid partition.
             if (CurrentPartition && !IsContainerPartition(CurrentPartition->PartitionType) &&
-                !CurrentPartition->IsPartitioned)
+                !CurrentPartition->IsPartitioned &&
+                CurrentPartition->DiskEntry->DiskNumber == (ULONG)AutoDisk &&
+                CurrentPartition->DiskEntry->MediaType == FixedMedia)
             {
                 SetupLogFormat("AutoPartition: using the free space at the start of the disk list (disk %lu)",
                                CurrentPartition->DiskEntry->DiskNumber);
                 goto CreateInstallPartition;
             }
-            /* The first entry is a partition that exists (and holds somebody's data): AutoPartition only
-             * creates a partition in free space, it never picks an existing partition the file did not name.
-             * It goes on to the first free space of the disk the file names (a disk that holds another
-             * system's partitions has its free space after them). */
-            if (!CurrentPartition || CurrentPartition->IsPartitioned)
+            /* The first entry is a partition that exists (and holds somebody's data), or it is on another
+             * disk than the file names: AutoPartition only creates a partition in free space of the disk the
+             * file names, it never picks a partition or a disk the file did not name. It goes on to the first
+             * free space of that disk (a disk that holds another system's partitions has its free space
+             * after them). */
             {
                 PPARTENTRY Free;
 
                 SetupLogFormat("AutoPartition: the partition named in the file does not exist and the first entry of the"
-                               " disk list is %s: not used", CurrentPartition ? "a partition in use" : "none");
+                               " disk list is %s: not used", CurrentPartition ? "a partition in use or on another disk" : "none");
                 for (Free = GetNextPartition(PartitionList, NULL); Free; Free = GetNextPartition(PartitionList, Free))
                 {
                     if (Free->IsPartitioned || Free->LogicalPartition ||
