@@ -1474,6 +1474,24 @@ QSI_DEF(SystemNonPagedPoolInformation)
     return STATUS_NOT_IMPLEMENTED;
 }
 
+/*
+ * The index of the type of the object that a handle table entry points to, as NtQueryObject reports it.
+ * Only the tables of the object manager (those of processes and the kernel handle table) hold object headers.
+ * The other tables on the list (the Client ID table and the atom tables) hold other data behind the
+ * same entry layout, so no object header is read for them.
+ */
+static
+ULONG
+ExpGetHandleObjectTypeIndex(
+    _In_ PHANDLE_TABLE HandleTable,
+    _In_ POBJECT_HEADER ObjectHeader)
+{
+    if ((HandleTable != ObpKernelHandleTable) && (HandleTable->QuotaProcess == NULL))
+        return 0;
+
+    return ObjectHeader->Type->Index;
+}
+
 /* Class 16 - Handle Information */
 QSI_DEF(SystemHandleInformation)
 {
@@ -1560,12 +1578,9 @@ QSI_DEF(SystemHandleInformation)
 
                         HandleInformation->Handles[Index].CreatorBackTraceIndex = 0;
 
-#if 0 /* FIXME!!! Type field corrupted */
+                        /* The index of the object's type: the one NtQueryObject reports for it */
                         HandleInformation->Handles[Index].ObjectTypeIndex =
-                            (UCHAR) ObjectHeader->Type->Index;
-#else
-                        HandleInformation->Handles[Index].ObjectTypeIndex = 0;
-#endif
+                            (UCHAR) ExpGetHandleObjectTypeIndex(HandleTable, ObjectHeader);
 
                         HandleInformation->Handles[Index].HandleAttributes =
                             HandleTableEntry->ObAttributes & OBJ_HANDLE_ATTRIBUTES;
@@ -2988,12 +3003,9 @@ QSI_DEF(SystemExtendedHandleInformation)
 
                         HandleInformation->Handles[Index].CreatorBackTraceIndex = 0;
 
-#if 0 /* FIXME!!! Type field corrupted */
+                        /* The index of the object's type: the one NtQueryObject reports for it */
                         HandleInformation->Handles[Index].ObjectTypeIndex =
-                            (UCHAR) ObjectHeader->Type->Index;
-#else
-                        HandleInformation->Handles[Index].ObjectTypeIndex = 0;
-#endif
+                            (USHORT) ExpGetHandleObjectTypeIndex(HandleTable, ObjectHeader);
 
                         HandleInformation->Handles[Index].HandleAttributes =
                             HandleTableEntry->ObAttributes & OBJ_HANDLE_ATTRIBUTES;
