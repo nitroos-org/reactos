@@ -152,6 +152,7 @@ extern void func_NtOpenKeyTransacted(void);
 extern void func_NtQuerySecurityObject(void);
 extern void func_NtQuerySection(void);
 extern void func_NtQuerySystemEnvironmentValue(void);
+extern void func_NtQuerySystemHandleList(void);
 extern void func_NtQuerySystemHandleTypeIndex(void);
 extern void func_NtQuerySystemInformation(void);
 extern void func_NtQuerySystemTime(void);
@@ -478,6 +479,7 @@ const struct test winetest_testlist[] =
     { "NtQuerySecurityObject", func_NtQuerySecurityObject },
     { "NtQuerySection",                 func_NtQuerySection },
     { "NtQuerySystemEnvironmentValue",  func_NtQuerySystemEnvironmentValue },
+    { "NtQuerySystemHandleList",        func_NtQuerySystemHandleList },
     { "NtQuerySystemHandleTypeIndex",   func_NtQuerySystemHandleTypeIndex },
     { "NtQuerySystemInformation",       func_NtQuerySystemInformation },
     { "NtQuerySystemTime",              func_NtQuerySystemTime },
