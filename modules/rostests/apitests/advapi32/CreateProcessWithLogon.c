@@ -724,16 +724,6 @@ START_TEST(CreateProcessWithLogon)
 
     if (!CreateTestUser(User, RTL_NUMBER_OF(User)))
         return;
-
-    /* The environment block of the caller reaches the program, UTF-16 and ANSI */
-    Exit = RunChildEnv(User, TestPassword, TRUE, &Started, &Error);
-    ok(Started, "CreateProcessWithLogonW (UTF-16 environment) failed: %lu\n", Error);
-    if (Started)
-        ok(Exit == 0, "UTF-16 environment child: exit %lu\n", Exit);
-    Exit = RunChildEnv(User, TestPassword, FALSE, &Started, &Error);
-    ok(Started, "CreateProcessWithLogonW (ANSI environment) failed: %lu\n", Error);
-    if (Started)
-        ok(Exit == 0, "ANSI environment child: exit %lu\n", Exit);
     NamespaceAces = NamespaceAceCount(&NamespaceBytes);
 
     hWinSta = GetProcessWindowStation();
@@ -988,6 +978,25 @@ START_TEST(CreateProcessWithLogon)
            "3 desktop) differs after all children\n", Diff);
         ok(AceCount(hWinSta) == WinStaAces, "window station DACL: %lu ACEs, was %lu\n", AceCount(hWinSta), WinStaAces);
         ok(AceCount(hDesktop) == DesktopAces, "desktop DACL: %lu ACEs, was %lu\n", AceCount(hDesktop), DesktopAces);
+    }
+
+    /*
+     * The environment block of the caller reaches the program, UTF-16 and ANSI. After the rows above: each child is
+     * a logon of its own, whose entries are taken back only when it has no process left.
+     */
+    Exit = RunChildEnv(User, TestPassword, TRUE, &Started, &Error);
+    ok(Started, "CreateProcessWithLogonW (UTF-16 environment) failed: %lu\n", Error);
+    if (Started)
+        ok(Exit == 0, "UTF-16 environment child: exit %lu\n", Exit);
+    Exit = RunChildEnv(User, TestPassword, FALSE, &Started, &Error);
+    ok(Started, "CreateProcessWithLogonW (ANSI environment) failed: %lu\n", Error);
+    if (Started)
+        ok(Exit == 0, "ANSI environment child: exit %lu\n", Exit);
+    {
+        DWORD Diff = WaitForSnapshot(&Before, hWinSta, hDesktop);
+
+        ok(Diff == SNAP_COUNT, "descriptor %lu (0 BaseNamedObjects, 1 AppContainerNamedObjects, 2 window station, "
+           "3 desktop) differs after the environment children\n", Diff);
     }
     FreeSnapshot(&Before);
 
