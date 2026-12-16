@@ -245,6 +245,31 @@ HRESULT SHELL32_AppsFolderIdToLink(LPCWSTR id, LPWSTR out, UINT cch)
     return StringCchCopyW(out, cch, f.lnk);
 }
 
+/* a list without the folder's own item can still reach the folder: a file-system folder binds a read-only or system directory whose desktop.ini
+ * (or a file whose extension class) names the class of this folder to the folder itself, so the last item is an item of this folder and the
+ * parent that binds is this folder. Only a list whose LAST item is an item of this folder (the type and the strings) is asked: the parent that it
+ * binds is the parent that the start of a file name binds anyway. S_OK with the id when the parent is this folder, E_INVALIDARG when the last item is
+ * one of ours and the parent is not (or cannot be told), S_FALSE for every other list. */
+static HRESULT SHELL32_AppsFolderIdFromParent(LPCITEMIDLIST pidl, LPWSTR id, UINT cch)
+{
+    LPCITEMIDLIST pidlLast = pidl, pidlNext;
+    LPCWSTR pId, pLnk, pName;
+    CComPtr<IShellFolder> psf;
+    CComPtr<IPersist> pPersist;
+    LPCITEMIDLIST pidlChild = NULL;
+    CLSID clsid;
+
+    while ((pidlNext = ILGetNext(pidlLast)) && pidlNext->mkid.cb)
+        pidlLast = pidlNext;
+    if (!GetAppStrings(pidlLast, &pId, &pLnk, &pName) || !*pId)
+        return S_FALSE;
+    if (FAILED(SHBindToParent(pidl, IID_PPV_ARG(IShellFolder, &psf), &pidlChild)) || !pidlChild || pidlChild != pidlLast ||
+        FAILED(psf->QueryInterface(IID_PPV_ARG(IPersist, &pPersist))) || FAILED(pPersist->GetClassID(&clsid)) ||
+        !IsEqualCLSID(clsid, CLSID_AppsFolder))
+        return E_INVALIDARG;
+    return SUCCEEDED(StringCchCopyW(id, cch, pId)) ? S_OK : E_INVALIDARG;
+}
+
 /* the id of an item of the applications folder given as an absolute item list (S_OK); S_FALSE when the list does not go through that folder or ends
  * at the folder itself; E_INVALIDARG when it goes through that folder and is not exactly one valid item after it (the strings are read, never
  * trusted: only the id is used).
@@ -261,12 +286,13 @@ HRESULT SHELL32_AppsFolderIdFromPidl(LPCITEMIDLIST pidl, LPWSTR id, UINT cch)
         return S_FALSE;
     for (pidlFolder = pidl; pidlFolder && pidlFolder->mkid.cb; pidlFolder = ILGetNext(pidlFolder))
     {
-        piid = _ILGetGUIDPointer(pidlFolder);
+        /* an item shorter than its class id is never read past its size */
+        piid = pidlFolder->mkid.cb >= 4 + sizeof(GUID) ? _ILGetGUIDPointer(pidlFolder) : NULL;
         if (piid && IsEqualIID(*piid, CLSID_AppsFolder))
             break;
     }
     if (!pidlFolder || !pidlFolder->mkid.cb)
-        return S_FALSE;
+        return SHELL32_AppsFolderIdFromParent(pidl, id, cch);
     pidlItem = ILGetNext(pidlFolder);
     if (!pidlItem || !pidlItem->mkid.cb)
         return S_FALSE;
