@@ -6361,8 +6361,6 @@ HRESULT WINAPI SHGetKnownFolderIDList(REFKNOWNFOLDERID rfid, DWORD flags, HANDLE
         *pidl = _ILCreatePrinters();
     else if (IsEqualIID(rfid, &FOLDERID_ControlPanelFolder))
         *pidl = _ILCreateControlPanel();
-    else if (IsEqualIID(rfid, &FOLDERID_AppsFolder))
-        *pidl = _ILCreateAppsFolder();
     else if (IsEqualIID(rfid, &FOLDERID_NetworkFolder))
         *pidl = _ILCreateNetwork();
 #ifdef __REACTOS__

@@ -97,7 +97,6 @@
 #include "folders/CFontsFolder.h"
 #include "folders/CPrinterFolder.h"
 #include "folders/CAdminToolsFolder.h"
-#include "folders/CAppsFolder.h"
 #include "folders/CRecycleBin.h"
 #include "folders/CRecycleBinFolderViewCB.h"
 #include "droptargets/CexeDropHandler.h"
@@ -130,7 +129,6 @@
 #include <wine/unicode.h>
 
 extern const GUID CLSID_AdminFolderShortcut;
-extern const GUID CLSID_AppsFolder;
 extern const GUID CLSID_FontsFolderShortcut;
 extern const GUID CLSID_StartMenu;
 extern const GUID CLSID_MenuBandSite;
