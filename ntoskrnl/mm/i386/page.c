@@ -222,8 +222,13 @@ MmGetPfnForProcess(PEPROCESS Process,
     /* Make sure we can read the PTE */
     MiMakePdeExistAndMakeValid(MiAddressToPde(Address), Process, MM_NOIRQL);
 
+    /*
+     * The frame the mapping holds, also when the entry of a guard or no-access page holds it not valid: the
+     * page-out of that page (MmPageOutPhysicalAddress) and the copy-on-write test of a protection change
+     * (MmAlterViewAttributes) look for the frame, not for an access that would succeed
+     */
     PointerPte = MiAddressToPte(Address);
-    Page = PointerPte->u.Hard.Valid ? PFN_FROM_PTE(PointerPte) : 0;
+    Page = MI_IS_ROS_MAPPED_PTE(PointerPte) ? PFN_FROM_PTE(PointerPte) : 0;
 
     MiUnlockProcessWorkingSetShared(Process, PsGetCurrentThread());
     return Page;
