@@ -182,11 +182,24 @@ ULONG_PTR Wow64WinExtraService(ULONG Number, ULONG *a)
          * thread). Threads of another process need the bitness-aware
          * cross-process path. */
         Error = HookThreadError(a[2]);
-        /* a thread of another process with the program's own image as the module: the answer of win32k (measured
-         * for WH_CALLWNDPROCRET, as for a 64-bit program) */
-        if (Error == ERROR_CALL_NOT_IMPLEMENTED && a[3] == WH_CALLWNDPROCRET && a[0] &&
-            (ULONG_PTR)a[0] == (ULONG_PTR)NtCurrentPeb()->ImageBaseAddress)
-            Error = ERROR_HOOK_NEEDS_HMOD;
+        /* A thread of another process (Windows 10, measured for a 32-bit caller and both bitnesses of the target):
+         * the types that can only be global answer ERROR_GLOBAL_ONLY_HOOK; the others, without a module or with the
+         * program's own image as the module, ERROR_HOOK_NEEDS_HMOD; these are the answers of win32k for a 64-bit
+         * program */
+        if (Error == ERROR_CALL_NOT_IMPLEMENTED)
+        {
+            switch (a[3])
+            {
+            case WH_JOURNALRECORD: case WH_JOURNALPLAYBACK: case WH_SYSMSGFILTER: case WH_KEYBOARD_LL: case WH_MOUSE_LL:
+                Error = ERROR_GLOBAL_ONLY_HOOK;
+                break;
+            case WH_MSGFILTER: case WH_KEYBOARD: case WH_GETMESSAGE: case WH_CALLWNDPROC: case WH_CBT: case WH_MOUSE:
+            case WH_HARDWARE: case WH_DEBUG: case WH_SHELL: case WH_FOREGROUNDIDLE: case WH_CALLWNDPROCRET:
+                if (!a[0] || (ULONG_PTR)a[0] == (ULONG_PTR)NtCurrentPeb()->ImageBaseAddress)
+                    Error = ERROR_HOOK_NEEDS_HMOD;
+                break;
+            }
+        }
         if (Error)
         {
             RtlSetLastWin32Error(Error);
