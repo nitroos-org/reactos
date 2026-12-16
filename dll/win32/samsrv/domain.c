@@ -10,8 +10,7 @@
 
 /* FUNCTIONS ***************************************************************/
 
-/* Copies a counted account name into a NUL-terminated buffer */
-static
+/* Copies a counted account name into a NUL-terminated buffer; the caller frees it with RtlFreeHeap */
 NTSTATUS
 SampTerminateAccountName(IN PCUNICODE_STRING AccountName,
                          OUT LPWSTR *lpAccountName)

@@ -3759,6 +3759,7 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
     PSAM_DB_OBJECT DomainObject;
     HANDLE AccountsKeyHandle = NULL;
     HANDLE NamesKeyHandle = NULL;
+    LPWSTR lpName = NULL;
     ULONG MappedCount = 0;
     ULONG DataLength;
     ULONG i;
@@ -3812,7 +3813,28 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
 
     for (i = 0; i < Count; i++)
     {
-        TRACE("Name: %S\n", Names[i].Buffer);
+        /* A name that is not a whole-character string inside its own buffer cannot be an account: not mapped */
+        if ((Names[i].Length & 1) ||
+            Names[i].Length > Names[i].MaximumLength ||
+            (Names[i].Length != 0 && Names[i].Buffer == NULL))
+        {
+            RelativeIds->Element[i] = 0;
+            Use->Element[i] = SidTypeUnknown;
+            continue;
+        }
+
+        TRACE("Name: %wZ\n", (PCUNICODE_STRING)&Names[i]);
+
+        /* The registry query takes a terminated name: a copy of the Length bytes */
+        if (lpName != NULL)
+        {
+            RtlFreeHeap(RtlGetProcessHeap(), 0, lpName);
+            lpName = NULL;
+        }
+
+        Status = SampTerminateAccountName((PCUNICODE_STRING)&Names[i], &lpName);
+        if (!NT_SUCCESS(Status))
+            break;
 
         RelativeId = 0;
 
@@ -3831,7 +3853,7 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
             {
                 DataLength = sizeof(ULONG);
                 Status = SampRegQueryValue(NamesKeyHandle,
-                                           Names[i].Buffer,
+                                           lpName,
                                            NULL,
                                            &RelativeId,
                                            &DataLength);
@@ -3870,7 +3892,7 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
             {
                 DataLength = sizeof(ULONG);
                 Status = SampRegQueryValue(NamesKeyHandle,
-                                           Names[i].Buffer,
+                                           lpName,
                                            NULL,
                                            &RelativeId,
                                            &DataLength);
@@ -3909,7 +3931,7 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
             {
                 DataLength = sizeof(ULONG);
                 Status = SampRegQueryValue(NamesKeyHandle,
-                                           Names[i].Buffer,
+                                           lpName,
                                            NULL,
                                            &RelativeId,
                                            &DataLength);
@@ -3939,6 +3961,9 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
     }
 
 done:
+    if (lpName != NULL)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, lpName);
+
     if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
         Status = STATUS_SUCCESS;
 
