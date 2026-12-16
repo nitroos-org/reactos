@@ -31,6 +31,7 @@ typedef LONG (WINAPI *F_SamQueryUser)(HANDLE, ULONG, PVOID *);
 typedef LONG (WINAPI *F_SamSetUser)(HANDLE, ULONG, PVOID);
 typedef LONG (WINAPI *F_SamCreateUser)(HANDLE, PUNICODE_STRING, ACCESS_MASK, PHANDLE, PULONG);
 typedef LONG (WINAPI *F_SamDeleteUser)(HANDLE);
+typedef LONG (WINAPI *F_SamLookupNames)(HANDLE, ULONG, PUNICODE_STRING, PULONG *, PULONG *);
 
 static F_SamQueryUser pSamQueryUser;
 static F_SamSetUser pSamSetUser;
@@ -118,6 +119,66 @@ static void test_logon_hours(HANDLE user)
     ok(status == 0, "setting no logon hours gave 0x%08lx\n", (unsigned long)status);
 }
 
+/* Looking names up: a known account is found whatever follows its characters in the caller's buffer, an unknown or
+   an empty name is not mapped */
+static void test_lookup(F_SamLookupNames lookup, HANDLE domain, const WCHAR *account, ULONG rid)
+{
+    UNICODE_STRING names[2];
+    WCHAR padded[40];
+    WCHAR unknown[] = L"rqc_no_such_account";
+    PULONG rids;
+    PULONG use;
+    USHORT len = (USHORT)(wcslen(account) * sizeof(WCHAR));
+    LONG status;
+
+    /* the name, with the usual terminator room */
+    init_string(&names[0], (PWSTR)account, len, (USHORT)(len + sizeof(WCHAR)));
+    status = lookup(domain, 1, names, &rids, &use);
+    ok(status == 0, "looking up the account gave 0x%08lx\n", (unsigned long)status);
+    if (status == 0)
+    {
+        ok(rids[0] == rid, "the account has rid %lu, found %lu\n", (unsigned long)rid, (unsigned long)rids[0]);
+        ok(use[0] == SidTypeUser, "the account has use %lu\n", (unsigned long)use[0]);
+        pSamFree(rids);
+        pSamFree(use);
+    }
+
+    /* the name is exactly its length, and the caller's buffer goes on with more text */
+    wcscpy(padded, account);
+    wcscat(padded, L"XYZ");
+    init_string(&names[0], padded, len, len);
+    status = lookup(domain, 1, names, &rids, &use);
+    ok(status == 0, "looking up the account without room for a terminator gave 0x%08lx\n", (unsigned long)status);
+    if (status == 0)
+    {
+        ok(rids[0] == rid, "the account has rid %lu, found %lu\n", (unsigned long)rid, (unsigned long)rids[0]);
+        pSamFree(rids);
+        pSamFree(use);
+    }
+
+    /* a name that is not an account, and an empty one */
+    init_string(&names[0], unknown, (USHORT)(sizeof(unknown) - sizeof(WCHAR)), (USHORT)sizeof(unknown));
+    status = lookup(domain, 1, names, &rids, &use);
+    ok(status == (LONG)0xC0000073, "looking up an unknown name gave 0x%08lx\n", (unsigned long)status);
+    init_string(&names[0], NULL, 0, 0);
+    status = lookup(domain, 1, names, &rids, &use);
+    ok(status == (LONG)0xC0000073, "looking up an empty name gave 0x%08lx\n", (unsigned long)status);
+
+    /* one known and one unknown */
+    init_string(&names[0], (PWSTR)account, len, (USHORT)(len + sizeof(WCHAR)));
+    init_string(&names[1], unknown, (USHORT)(sizeof(unknown) - sizeof(WCHAR)), (USHORT)sizeof(unknown));
+    status = lookup(domain, 2, names, &rids, &use);
+    ok(status == 0x00000107, "looking up a known and an unknown name gave 0x%08lx\n", (unsigned long)status);
+    if (status == 0x00000107)
+    {
+        ok(rids[0] == rid && rids[1] == 0, "rids %lu and %lu\n", (unsigned long)rids[0], (unsigned long)rids[1]);
+        ok(use[0] == SidTypeUser && use[1] == SidTypeUnknown, "uses %lu and %lu\n",
+           (unsigned long)use[0], (unsigned long)use[1]);
+        pSamFree(rids);
+        pSamFree(use);
+    }
+}
+
 START_TEST(SamRequestChecks)
 {
     HMODULE sam = LoadLibraryW(L"samlib.dll");
@@ -128,6 +189,7 @@ START_TEST(SamRequestChecks)
     F_SamLookupDomain pSamLookupDomain;
     F_SamCreateUser pSamCreateUser;
     F_SamDeleteUser pSamDeleteUser;
+    F_SamLookupNames pSamLookupNames;
     WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1], account[24], renamed[24], toolong[32];
     DWORD size = ARRAYSIZE(computer), rid = 0, parm_err = 0;
     HANDLE server = NULL, domain = NULL, user = NULL, created = NULL;
@@ -159,7 +221,8 @@ START_TEST(SamRequestChecks)
     pSamSetUser = (F_SamSetUser)GetProcAddress(sam, "SamSetInformationUser");
     pSamCreateUser = (F_SamCreateUser)GetProcAddress(sam, "SamCreateUserInDomain");
     pSamDeleteUser = (F_SamDeleteUser)GetProcAddress(sam, "SamDeleteUser");
-    if (!pSamConnect || !pSamOpenDomain || !pSamOpenUser || !pSamClose || !pSamFree || !pSamLookupDomain ||
+    pSamLookupNames = (F_SamLookupNames)GetProcAddress(sam, "SamLookupNamesInDomain");
+    if (!pSamLookupNames ||!pSamConnect || !pSamOpenDomain || !pSamOpenUser || !pSamClose || !pSamFree || !pSamLookupDomain ||
         !pSamQueryUser || !pSamSetUser || !pSamCreateUser || !pSamDeleteUser)
     {
         skip("samlib.dll lacks an entry point\n");
@@ -218,6 +281,7 @@ START_TEST(SamRequestChecks)
 
     test_string_attribute(user, account);
     test_logon_hours(user);
+    test_lookup(pSamLookupNames, domain, account, rid);
 
     /* an account is renamed to a well formed name; the old name no longer exists */
     init_string(&nameinfo.UserName, renamed, (USHORT)(wcslen(renamed) * sizeof(WCHAR)),
