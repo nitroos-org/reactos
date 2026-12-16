@@ -904,6 +904,11 @@ SampSetLogonHoursAttribute(IN PSAM_DB_OBJECT UserObject,
     ULONG Length = 0;
     NTSTATUS Status;
 
+    /* A week has 10080 minutes: the units are at most that many, and the hours are there when there are units */
+    if (LogonHours->UnitsPerWeek > 10080 ||
+        (LogonHours->UnitsPerWeek > 0 && LogonHours->LogonHours == NULL))
+        return STATUS_INVALID_PARAMETER;
+
     if (LogonHours->UnitsPerWeek > 0)
     {
         BufferLength = (((ULONG)LogonHours->UnitsPerWeek) + 7) / 8;
