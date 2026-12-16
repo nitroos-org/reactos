@@ -237,17 +237,17 @@ void __cdecl ept_map(handle_t h,
             !strcmp(entry->protseq, protseq) &&
             ((!object && IsEqualGUID(&entry->object, &nil_object)) || IsEqualGUID(object, &entry->object)))
         {
-            if (*num_towers < max_towers)
+            /* Count only the towers returned: a count above max_towers cannot be sent */
+            if (*num_towers >= max_towers)
+                break;
+            rpc_status = TowerConstruct(&entry->iface, &entry->syntax,
+                                        entry->protseq, entry->endpoint,
+                                        entry->address,
+                                        &towers[*num_towers]);
+            if (rpc_status != RPC_S_OK)
             {
-                rpc_status = TowerConstruct(&entry->iface, &entry->syntax,
-                                            entry->protseq, entry->endpoint,
-                                            entry->address,
-                                            &towers[*num_towers]);
-                if (rpc_status != RPC_S_OK)
-                {
-                    *status = rpc_status;
-                    break; /* FIXME: more cleanup? */
-                }
+                *status = rpc_status;
+                break; /* FIXME: more cleanup? */
             }
             (*num_towers)++;
         }
