@@ -574,7 +574,9 @@ HDA_AllocateDmaBufferWithNotification(
 	UINT32 halfSize = 0;
 	if (NotificationCount == 2) {
 		halfSize = (UINT32)RequestedBufferSize / 2;
-		allocOffset = PAGE_SIZE - (halfSize % PAGE_SIZE);
+		//The buffer starts so that its midpoint is on a page boundary: the offset is within the first page, and
+		//is 0 when half the size is a whole number of pages (the first descriptor entry is then page 0 at offset 0)
+		allocOffset = (PAGE_SIZE - (halfSize % PAGE_SIZE)) % PAGE_SIZE;
 		allocSize = (UINT32)RequestedBufferSize + allocOffset;
 	}
 
