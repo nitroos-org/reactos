@@ -17,8 +17,10 @@ add_rpc_files(client
 
 list(APPEND SOURCE
     misc/auditpol.c
+    misc/credprot.c
     misc/dllmain.c
     misc/efs.c
+    misc/etwaccess.c
     misc/evntrace.c
     misc/evtprov.c
     misc/hwprofiles.c

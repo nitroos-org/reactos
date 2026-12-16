@@ -9,9 +9,14 @@
  * These are lookups in the fixed table of audit categories and subcategories (the GUIDs are documented, the
  * names, their order and the error codes were measured on Windows 10 22H2, build 19045, x64 and x86, as an
  * administrator and with a filtered token: the same). They read nothing from the audit policy and need no
- * privilege. The calls that read or change the policy (AuditQuerySystemPolicy, AuditSetSystemPolicy, the per-user
- * and global SACL calls, AuditQuerySecurity, AuditSetSecurity, AuditComputeEffectivePolicy*) are not here: there is
- * no audit policy store in the local security authority, so they stay absent instead of pretending.
+ * privilege.
+ *
+ * AuditQuerySystemPolicy, AuditComputeEffectivePolicyBySid, AuditEnumeratePerUserPolicy and AuditQueryGlobalSaclW
+ * read the audit policy. There is no audit policy store in the local security authority, so they check their
+ * arguments as Windows does (measured on Windows 10 22H2 as an administrator) and give the answer of a system
+ * that has no policy: no per-user policy and no global SACL are true statements. A system policy for a valid
+ * subcategory cannot be told, so it is ERROR_NOT_SUPPORTED, which is also what Windows answers for the effective
+ * policy of a SID. AuditSetSystemPolicy, AuditQuerySecurity and AuditSetSecurity are still not here.
  */
 
 #include <advapi32.h>
@@ -448,4 +453,144 @@ AuditLookupCategoryGuidFromCategoryId(
     }
     AuditMakeGuid(pAuditCategoryGuid, AUDIT_CATEGORY_DATA1_BASE + AuditCategoryId, 0x797A);
     return TRUE;
+}
+
+/* Windows raises RPC_X_NULL_REF_POINTER (0x6F4) when a pointer that the RPC stub needs is NULL. */
+static
+VOID
+AuditRaiseNullRef(VOID)
+{
+    RaiseException(RPC_X_NULL_REF_POINTER, EXCEPTION_NONCONTINUABLE, 0, NULL);
+}
+
+/* All the subcategory GUIDs must be known ones, and PolicyCount must be at least 1. */
+static
+BOOLEAN
+AuditCheckSubCategoryGuids(
+    _In_ const GUID *SubCategoryGuids,
+    _In_ ULONG PolicyCount)
+{
+    ULONG i;
+
+    for (i = 0; i < PolicyCount; i++)
+    {
+        if (AuditFindSubCategory(&SubCategoryGuids[i]) < 0)
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+/******************************************************************************
+ * AuditQuerySystemPolicy [ADVAPI32.@]
+ *
+ * Measured: a count of 0, a NULL result pointer and a GUID that is not a subcategory are
+ * ERROR_INVALID_PARAMETER; a NULL GUID array raises 0x6F4. The policy of a valid subcategory is not known here.
+ */
+BOOLEAN
+WINAPI
+AuditQuerySystemPolicy(
+    _In_ const GUID *SubCategoryGuids,
+    _In_ ULONG PolicyCount,
+    _Outptr_ PAUDIT_POLICY_INFORMATION *Policy)
+{
+    if (PolicyCount == 0 || !Policy)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!SubCategoryGuids)
+        AuditRaiseNullRef();
+    if (!AuditCheckSubCategoryGuids(SubCategoryGuids, PolicyCount))
+        return FALSE;
+
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
+/******************************************************************************
+ * AuditComputeEffectivePolicyBySid [ADVAPI32.@]
+ *
+ * Measured: a count of 0, a NULL SID and an unknown subcategory are ERROR_INVALID_PARAMETER, a SID that is not
+ * valid is ERROR_INVALID_SID, a NULL GUID array raises 0x6F4, and every valid call is ERROR_NOT_SUPPORTED.
+ */
+BOOLEAN
+WINAPI
+AuditComputeEffectivePolicyBySid(
+    _In_ const PSID Sid,
+    _In_ const GUID *SubCategoryGuids,
+    _In_ ULONG PolicyCount,
+    _Outptr_ PAUDIT_POLICY_INFORMATION *Policy)
+{
+    if (PolicyCount == 0 || !Sid)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!SubCategoryGuids)
+        AuditRaiseNullRef();
+    if (!RtlValidSid(Sid))
+    {
+        SetLastError(ERROR_INVALID_SID);
+        return FALSE;
+    }
+    if (!AuditCheckSubCategoryGuids(SubCategoryGuids, PolicyCount))
+        return FALSE;
+
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
+/******************************************************************************
+ * AuditEnumeratePerUserPolicy [ADVAPI32.@]
+ *
+ * No per-user audit policy exists here. Measured on a system without one: success with an array of 0 users and a
+ * NULL SID list, released with AuditFree. A NULL result pointer raises 0x6F4.
+ */
+BOOLEAN
+WINAPI
+AuditEnumeratePerUserPolicy(
+    _Outptr_ PVOID *SidArray)
+{
+    struct { ULONG UsersCount; PSID *UserSidArray; } *Array;
+
+    if (!SidArray)
+        AuditRaiseNullRef();
+
+    Array = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Array));
+    if (!Array)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    *SidArray = Array;
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
+
+/******************************************************************************
+ * AuditQueryGlobalSaclW [ADVAPI32.@]
+ *
+ * No global SACL is ever set here, so every object type name has none: ERROR_FILE_NOT_FOUND with a NULL ACL, as
+ * measured for "File", "Key" and an unknown name. A NULL or empty name is ERROR_INVALID_PARAMETER; a NULL result
+ * pointer is written to, like Windows.
+ */
+BOOLEAN
+WINAPI
+AuditQueryGlobalSaclW(
+    _In_ PCWSTR ObjectTypeName,
+    _Out_ PACL *Acl)
+{
+    if (!ObjectTypeName || !*ObjectTypeName)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    *Acl = NULL;
+    SetLastError(ERROR_FILE_NOT_FOUND);
+    return FALSE;
 }
