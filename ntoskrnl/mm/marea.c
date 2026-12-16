@@ -48,6 +48,9 @@
 
 #include "ARM3/miarm.h"
 
+/* Pages of a system view released per TB flush; under KxFlushIndividualGlobalPagesMaximum, so the flush stays ranged */
+#define MM_SYSTEM_VIEW_FLUSH_PAGES 64
+
 MEMORY_AREA MiStaticMemoryAreas[MI_STATIC_MEMORY_AREAS];
 ULONG MiStaticMemoryAreaCount;
 
@@ -357,13 +360,14 @@ MmFreeMemoryArea(
     PVOID EndAddress;
     MI_DEFERRED_RELEASE Deferred;
     ULONG Pending;
-    struct
+    ULONG BatchPages;
+    struct _MM_PENDING_FREE
     {
         PVOID Address;
         PFN_NUMBER Page;
         SWAPENTRY SwapEntry;
         BOOLEAN Dirty;
-    } PendingFree[16];
+    } PendingInline[16], *PendingFree, *PendingBig;
 
     /* Make sure we own the address space lock! */
     ASSERT(CONTAINING_RECORD(AddressSpace, EPROCESS, Vm)->AddressCreationLock.Owner == KeGetCurrentThread());
@@ -379,6 +383,30 @@ MmFreeMemoryArea(
         if ((Process != NULL) && (Process != CurrentProcess))
         {
             KeAttachProcess(&Process->Pcb);
+        }
+
+        /*
+         * A system view (a Cache Manager view is 64 pages) is released with one TB flush per
+         * MM_SYSTEM_VIEW_FLUSH_PAGES pages instead of one per 16: one request to every processor
+         * and one invalidation loop per view. The batch stays below the KeFlushRangeTb threshold
+         * for global ranges, so it is still a ranged flush (for a Cache Manager view). User views
+         * are unchanged. When the larger array cannot be had, the 16-page batch is used.
+         * A system view puts only its TB flush on the deferred list (the share releases and the page
+         * table frees are for a process), so that list needs no room of its own.
+         */
+        PendingFree = PendingInline;
+        PendingBig = NULL;
+        BatchPages = RTL_NUMBER_OF(PendingInline);
+        if ((Process == NULL) && (FreePage != NULL))
+        {
+            PendingBig = ExAllocatePoolWithTag(NonPagedPool,
+                                               MM_SYSTEM_VIEW_FLUSH_PAGES * sizeof(*PendingBig),
+                                               TAG_MAREA);
+            if (PendingBig != NULL)
+            {
+                PendingFree = PendingBig;
+                BatchPages = MM_SYSTEM_VIEW_FLUSH_PAGES;
+            }
         }
 
         /* The address space lock keeps faults off the view until the batch is flushed */
@@ -417,7 +445,7 @@ MmFreeMemoryArea(
             }
 
             /* Freeing a page needs every processor's stale translation of it gone */
-            if ((Pending == RTL_NUMBER_OF(PendingFree)) ||
+            if ((Pending == BatchPages) ||
                 (MiDeferredReleaseRoom(&Deferred) < 1 + MI_DEFERRED_PDE_ENTRIES) ||
                 (Address + PAGE_SIZE >= (ULONG_PTR)EndAddress))
             {
@@ -435,6 +463,8 @@ MmFreeMemoryArea(
             }
         }
         MiCleanupDeferredRelease(&Deferred);
+        if (PendingBig != NULL)
+            ExFreePoolWithTag(PendingBig, TAG_MAREA);
 
         if (MemoryArea->VadNode.StartingVpn < (ULONG_PTR)MmSystemRangeStart >> PAGE_SHIFT)
         {
