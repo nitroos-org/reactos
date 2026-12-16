@@ -292,6 +292,9 @@ typedef struct _MEMORY_AREA
         LIST_ENTRY RegionListHead;
         /* Pages of commit charge this view owns (copy-on-write views) */
         SIZE_T CommitCharge;
+        /* A region change of this view is running (MmAlterRegion with its alter function, which may drop the address
+         * space lock): another change of the same view waits for it. Changed and read under the address space lock. */
+        ULONG RegionChangeInFlight;
     } SectionData;
 } MEMORY_AREA, *PMEMORY_AREA;
 
