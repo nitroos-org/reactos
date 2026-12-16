@@ -55,6 +55,7 @@ list(APPEND SOURCE
     ProcessExitThreads.c
     ConsoleCP.c
     ConsoleHistoryBounds.c
+    ConsoleHistoryBoundsPrivate.c
     CopyFile2.c
     CopyFile2Identity.c
     CopyFileStreams.c
