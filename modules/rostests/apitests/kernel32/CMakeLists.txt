@@ -14,6 +14,7 @@ list(APPEND SOURCE
     VirtualAllocLarge.c
     WriteWatch.c
     WriteWatchChunks.c
+    ProtectViewDirtyFlush.c
     ProtectViewRange.c
     ProtectViewShapes.c
     ViewGuardTiling.c

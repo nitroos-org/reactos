@@ -1907,8 +1907,15 @@ MiDereferencePfnAndDropLockCount(IN PMMPFN Pfn1)
     ASSERT(RefCount > 1);
     if (RefCount == 2)
     {
+        /* A ReactOS Mm page is held by its owner, not by its mappings: its lock was counted when its reference count
+           was 1 (MiReferenceProbedPageAndBumpLockCount), mapped or not, and is uncounted the same way */
+        if (MI_IS_ROS_PFN(Pfn1))
+        {
+            ASSERT((Pfn1->u3.e1.PageLocation == ActiveAndValid) || (Pfn1->u3.e1.PageLocation == TransitionPage));
+            InterlockedDecrementSizeT(&MmSystemLockPagesCount);
+        }
         /* Is it still being shared? */
-        if (Pfn1->u2.ShareCount >= 1)
+        else if (Pfn1->u2.ShareCount >= 1)
         {
             /* Then it should be valid */
             ASSERT(Pfn1->u3.e1.PageLocation == ActiveAndValid);
@@ -1943,8 +1950,10 @@ MiReferenceProbedPageAndBumpLockCount(IN PMMPFN Pfn1)
     /* Does ARM3 own the page? */
     if (MI_IS_ROS_PFN(Pfn1))
     {
-        /* ReactOS Mm doesn't track share count */
-        ASSERT(Pfn1->u3.e1.PageLocation == ActiveAndValid);
+        /* ReactOS Mm doesn't track share count. A page its owner holds is mapped (ActiveAndValid) or mapped nowhere
+           (TransitionPage: its last mapping went, see MmDeleteVirtualMapping): a dirty section page is written, and its
+           MDL probed again by the file system, after its last view was unmapped */
+        ASSERT((Pfn1->u3.e1.PageLocation == ActiveAndValid) || (Pfn1->u3.e1.PageLocation == TransitionPage));
     }
     else
     {
