@@ -4301,7 +4301,7 @@ RChangeServiceConfigA(
         lpBinaryPathNameW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, len * sizeof(WCHAR));
         if (!lpBinaryPathNameW)
         {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
             goto cleanup;
         }
         MultiByteToWideChar(CP_ACP, 0, lpBinaryPathName, -1, lpBinaryPathNameW, len);
@@ -4313,7 +4313,7 @@ RChangeServiceConfigA(
         lpLoadOrderGroupW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, len * sizeof(WCHAR));
         if (!lpLoadOrderGroupW)
         {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
             goto cleanup;
         }
         MultiByteToWideChar(CP_ACP, 0, lpLoadOrderGroup, -1, lpLoadOrderGroupW, len);
@@ -4331,7 +4331,7 @@ RChangeServiceConfigA(
         lpDependenciesW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, dwDependenciesLength * sizeof(WCHAR));
         if (!lpDependenciesW)
         {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
             goto cleanup;
         }
         MultiByteToWideChar(CP_ACP, 0, (LPCSTR)lpDependencies, dwDependenciesLength, lpDependenciesW, dwDependenciesLength);
@@ -4343,7 +4343,7 @@ RChangeServiceConfigA(
         lpServiceStartNameW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, len * sizeof(WCHAR));
         if (!lpServiceStartNameW)
         {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
             goto cleanup;
         }
         MultiByteToWideChar(CP_ACP, 0, lpServiceStartName, -1, lpServiceStartNameW, len);
@@ -4355,7 +4355,7 @@ RChangeServiceConfigA(
         lpDisplayNameW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, len * sizeof(WCHAR));
         if (!lpDisplayNameW)
         {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
             goto cleanup;
         }
         MultiByteToWideChar(CP_ACP, 0, lpDisplayName, -1, lpDisplayNameW, len);
@@ -4432,7 +4432,7 @@ RCreateServiceA(
         lpServiceNameW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, len * sizeof(WCHAR));
         if (!lpServiceNameW)
         {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
             goto cleanup;
         }
         MultiByteToWideChar(CP_ACP, 0, lpServiceName, -1, lpServiceNameW, len);
@@ -4444,7 +4444,7 @@ RCreateServiceA(
         lpDisplayNameW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, len * sizeof(WCHAR));
         if (!lpDisplayNameW)
         {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
             goto cleanup;
         }
         MultiByteToWideChar(CP_ACP, 0, lpDisplayName, -1, lpDisplayNameW, len);
@@ -4456,7 +4456,7 @@ RCreateServiceA(
         lpBinaryPathNameW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, len * sizeof(WCHAR));
         if (!lpBinaryPathNameW)
         {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
             goto cleanup;
         }
         MultiByteToWideChar(CP_ACP, 0, lpBinaryPathName, -1, lpBinaryPathNameW, len);
@@ -4468,7 +4468,7 @@ RCreateServiceA(
         lpLoadOrderGroupW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, len * sizeof(WCHAR));
         if (!lpLoadOrderGroupW)
         {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
             goto cleanup;
         }
         MultiByteToWideChar(CP_ACP, 0, lpLoadOrderGroup, -1, lpLoadOrderGroupW, len);
@@ -4486,7 +4486,7 @@ RCreateServiceA(
         lpDependenciesW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, dwDependenciesLength * sizeof(WCHAR));
         if (!lpDependenciesW)
         {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
             goto cleanup;
         }
         MultiByteToWideChar(CP_ACP, 0, (LPCSTR)lpDependencies, dwDependenciesLength, lpDependenciesW, dwDependenciesLength);
@@ -4498,7 +4498,7 @@ RCreateServiceA(
         lpServiceStartNameW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, len * sizeof(WCHAR));
         if (!lpServiceStartNameW)
         {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
             goto cleanup;
         }
         MultiByteToWideChar(CP_ACP, 0, lpServiceStartName, -1, lpServiceStartNameW, len);
