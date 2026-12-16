@@ -17,6 +17,7 @@ list(APPEND SOURCE
     NetUserPassword.c
     NetWkstaUserGetInfo.c
     SamAccessCheck.c
+    SamRequestChecks.c
     testlist.c)
 
 add_executable(netapi32_apitest ${SOURCE})
