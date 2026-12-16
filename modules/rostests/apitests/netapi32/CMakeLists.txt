@@ -24,6 +24,7 @@ list(APPEND SOURCE
     NetUserPassword.c
     NetWkstaUserGetInfo.c
     SamAccessCheck.c
+    SamRequestChecks.c
     SamSetPasswordClass.c
     SamSetPasswordClassRpc.c
     ${CMAKE_CURRENT_BINARY_DIR}/sam_c.c

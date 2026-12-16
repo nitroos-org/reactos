@@ -10,11 +10,35 @@
 
 /* FUNCTIONS ***************************************************************/
 
+/* Copies a counted account name into a NUL-terminated buffer */
+static
 NTSTATUS
-SampSetAccountNameInDomain(IN PSAM_DB_OBJECT DomainObject,
-                           IN LPCWSTR lpContainerName,
-                           IN LPCWSTR lpAccountName,
-                           IN ULONG ulRelativeId)
+SampTerminateAccountName(IN PCUNICODE_STRING AccountName,
+                         OUT LPWSTR *lpAccountName)
+{
+    LPWSTR Buffer;
+
+    Buffer = RtlAllocateHeap(RtlGetProcessHeap(),
+                             0,
+                             AccountName->Length + sizeof(WCHAR));
+    if (Buffer == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    if (AccountName->Length != 0)
+        RtlCopyMemory(Buffer, AccountName->Buffer, AccountName->Length);
+    Buffer[AccountName->Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+    *lpAccountName = Buffer;
+    return STATUS_SUCCESS;
+}
+
+
+static
+NTSTATUS
+SampSetTerminatedAccountNameInDomain(IN PSAM_DB_OBJECT DomainObject,
+                                     IN LPCWSTR lpContainerName,
+                                     IN LPCWSTR lpAccountName,
+                                     IN ULONG ulRelativeId)
 {
     HANDLE ContainerKeyHandle = NULL;
     HANDLE NamesKeyHandle = NULL;
@@ -48,6 +72,30 @@ SampSetAccountNameInDomain(IN PSAM_DB_OBJECT DomainObject,
 done:
     SampRegCloseKey(&NamesKeyHandle);
     SampRegCloseKey(&ContainerKeyHandle);
+
+    return Status;
+}
+
+
+NTSTATUS
+SampSetAccountNameInDomain(IN PSAM_DB_OBJECT DomainObject,
+                           IN LPCWSTR lpContainerName,
+                           IN PCUNICODE_STRING AccountName,
+                           IN ULONG ulRelativeId)
+{
+    LPWSTR lpAccountName;
+    NTSTATUS Status;
+
+    Status = SampTerminateAccountName(AccountName, &lpAccountName);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = SampSetTerminatedAccountNameInDomain(DomainObject,
+                                                  lpContainerName,
+                                                  lpAccountName,
+                                                  ulRelativeId);
+
+    RtlFreeHeap(RtlGetProcessHeap(), 0, lpAccountName);
 
     return Status;
 }
@@ -92,9 +140,10 @@ done:
 }
 
 
+static
 NTSTATUS
-SampCheckAccountNameInDomain(IN PSAM_DB_OBJECT DomainObject,
-                             IN LPCWSTR lpAccountName)
+SampCheckTerminatedAccountNameInDomain(IN PSAM_DB_OBJECT DomainObject,
+                                       IN LPCWSTR lpAccountName)
 {
     HANDLE AccountKey = NULL;
     HANDLE NamesKey = NULL;
@@ -211,6 +260,26 @@ SampCheckAccountNameInDomain(IN PSAM_DB_OBJECT DomainObject,
     {
         TRACE("Checking for user account failed (Status 0x%08lx)\n", Status);
     }
+
+    return Status;
+}
+
+
+NTSTATUS
+SampCheckAccountNameInDomain(IN PSAM_DB_OBJECT DomainObject,
+                             IN PCUNICODE_STRING AccountName)
+{
+    LPWSTR lpAccountName;
+    NTSTATUS Status;
+
+    Status = SampTerminateAccountName(AccountName, &lpAccountName);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = SampCheckTerminatedAccountNameInDomain(DomainObject,
+                                                    lpAccountName);
+
+    RtlFreeHeap(RtlGetProcessHeap(), 0, lpAccountName);
 
     return Status;
 }

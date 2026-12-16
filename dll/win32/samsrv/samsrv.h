@@ -250,7 +250,7 @@ SamIFree_SAMPR_DISPLAY_INFO_BUFFER(
 NTSTATUS
 SampSetAccountNameInDomain(IN PSAM_DB_OBJECT DomainObject,
                            IN LPCWSTR lpContainerName,
-                           IN LPCWSTR lpAccountName,
+                           IN PCUNICODE_STRING AccountName,
                            IN ULONG ulRelativeId);
 
 NTSTATUS
@@ -260,7 +260,7 @@ SampRemoveAccountNameFromDomain(IN PSAM_DB_OBJECT DomainObject,
 
 NTSTATUS
 SampCheckAccountNameInDomain(IN PSAM_DB_OBJECT DomainObject,
-                             IN LPCWSTR lpAccountName);
+                             IN PCUNICODE_STRING AccountName);
 
 NTSTATUS
 SampRemoveMemberFromAllAliases(IN PSAM_DB_OBJECT DomainObject,

@@ -2227,11 +2227,11 @@ SamrCreateGroupInDomain(IN SAMPR_HANDLE DomainHandle,
 
     /* Check if the group name already exists in the domain */
     Status = SampCheckAccountNameInDomain(DomainObject,
-                                          Name->Buffer);
+                                          (PCUNICODE_STRING)Name);
     if (!NT_SUCCESS(Status))
     {
-        TRACE("Group name \'%S\' already exists in domain (Status 0x%08lx)\n",
-              Name->Buffer, Status);
+        TRACE("Group name \'%wZ\' already exists in domain (Status 0x%08lx)\n",
+              Name, Status);
         goto done;
     }
 
@@ -2295,7 +2295,7 @@ SamrCreateGroupInDomain(IN SAMPR_HANDLE DomainHandle,
     /* Add the account name of the user object */
     Status = SampSetAccountNameInDomain(DomainObject,
                                         L"Groups",
-                                        Name->Buffer,
+                                        (PCUNICODE_STRING)Name,
                                         ulRid);
     if (!NT_SUCCESS(Status))
     {
@@ -2639,11 +2639,11 @@ SamrCreateUserInDomain(IN SAMPR_HANDLE DomainHandle,
 
     /* Check if the user name already exists in the domain */
     Status = SampCheckAccountNameInDomain(DomainObject,
-                                          Name->Buffer);
+                                          (PCUNICODE_STRING)Name);
     if (!NT_SUCCESS(Status))
     {
-        TRACE("User name \'%S\' already exists in domain (Status 0x%08lx)\n",
-              Name->Buffer, Status);
+        TRACE("User name \'%wZ\' already exists in domain (Status 0x%08lx)\n",
+              Name, Status);
         goto done;
     }
 
@@ -2718,7 +2718,7 @@ SamrCreateUserInDomain(IN SAMPR_HANDLE DomainHandle,
     /* Add the account name for the user object */
     Status = SampSetAccountNameInDomain(DomainObject,
                                         L"Users",
-                                        Name->Buffer,
+                                        (PCUNICODE_STRING)Name,
                                         ulRid);
     if (!NT_SUCCESS(Status))
     {
@@ -3241,11 +3241,11 @@ SamrCreateAliasInDomain(IN SAMPR_HANDLE DomainHandle,
 
     /* Check if the alias name already exists in the domain */
     Status = SampCheckAccountNameInDomain(DomainObject,
-                                          AccountName->Buffer);
+                                          (PCUNICODE_STRING)AccountName);
     if (!NT_SUCCESS(Status))
     {
-        TRACE("Alias name \'%S\' already exists in domain (Status 0x%08lx)\n",
-              AccountName->Buffer, Status);
+        TRACE("Alias name \'%wZ\' already exists in domain (Status 0x%08lx)\n",
+              AccountName, Status);
         goto done;
     }
 
@@ -3310,7 +3310,7 @@ SamrCreateAliasInDomain(IN SAMPR_HANDLE DomainHandle,
     /* Add the account name for the alias object */
     Status = SampSetAccountNameInDomain(DomainObject,
                                         L"Aliases",
-                                        AccountName->Buffer,
+                                        (PCUNICODE_STRING)AccountName,
                                         ulRid);
     if (!NT_SUCCESS(Status))
     {
@@ -4633,18 +4633,18 @@ SampSetGroupName(PSAM_DB_OBJECT GroupObject,
     if (!RtlEqualUnicodeString(&OldGroupName, &NewGroupName, TRUE))
     {
         Status = SampCheckAccountNameInDomain(GroupObject->ParentObject,
-                                              NewGroupName.Buffer);
+                                              &NewGroupName);
         if (!NT_SUCCESS(Status))
         {
-            TRACE("Group name \'%S\' already exists in domain (Status 0x%08lx)\n",
-                  NewGroupName.Buffer, Status);
+            TRACE("Group name \'%wZ\' already exists in domain (Status 0x%08lx)\n",
+                  &NewGroupName, Status);
             goto done;
         }
     }
 
     Status = SampSetAccountNameInDomain(GroupObject->ParentObject,
                                         L"Groups",
-                                        NewGroupName.Buffer,
+                                        &NewGroupName,
                                         GroupObject->RelativeId);
     if (!NT_SUCCESS(Status))
     {
@@ -5428,18 +5428,18 @@ SampSetAliasName(PSAM_DB_OBJECT AliasObject,
     if (!RtlEqualUnicodeString(&OldAliasName, &NewAliasName, TRUE))
     {
         Status = SampCheckAccountNameInDomain(AliasObject->ParentObject,
-                                              NewAliasName.Buffer);
+                                              &NewAliasName);
         if (!NT_SUCCESS(Status))
         {
-            TRACE("Alias name \'%S\' already exists in domain (Status 0x%08lx)\n",
-                  NewAliasName.Buffer, Status);
+            TRACE("Alias name \'%wZ\' already exists in domain (Status 0x%08lx)\n",
+                  &NewAliasName, Status);
             goto done;
         }
     }
 
     Status = SampSetAccountNameInDomain(AliasObject->ParentObject,
                                         L"Aliases",
-                                        NewAliasName.Buffer,
+                                        &NewAliasName,
                                         AliasObject->RelativeId);
     if (!NT_SUCCESS(Status))
     {
@@ -7598,18 +7598,18 @@ SampSetUserName(PSAM_DB_OBJECT UserObject,
     if (!RtlEqualUnicodeString(&OldUserName, (PCUNICODE_STRING)NewUserName, TRUE))
     {
         Status = SampCheckAccountNameInDomain(UserObject->ParentObject,
-                                              NewUserName->Buffer);
+                                              (PCUNICODE_STRING)NewUserName);
         if (!NT_SUCCESS(Status))
         {
-            TRACE("User name \'%S\' already exists in domain (Status 0x%08lx)\n",
-                  NewUserName->Buffer, Status);
+            TRACE("User name \'%wZ\' already exists in domain (Status 0x%08lx)\n",
+                  NewUserName, Status);
             goto done;
         }
     }
 
     Status = SampSetAccountNameInDomain(UserObject->ParentObject,
                                         L"Users",
-                                        NewUserName->Buffer,
+                                        (PCUNICODE_STRING)NewUserName,
                                         UserObject->RelativeId);
     if (!NT_SUCCESS(Status))
     {
@@ -8163,6 +8163,17 @@ SampSetUserAll(PSAM_DB_OBJECT UserObject,
 
     if (WhichFields & USER_ALL_SECURITYDESCRIPTOR)
     {
+        /* The descriptor is the self-relative one of Length bytes that the client sent, as SamrSetSecurityObject
+           takes it: its parts must lie inside those bytes */
+        if (Buffer->All.SecurityDescriptor.SecurityDescriptor == NULL ||
+            !RtlValidRelativeSecurityDescriptor((PSECURITY_DESCRIPTOR)Buffer->All.SecurityDescriptor.SecurityDescriptor,
+                                                Buffer->All.SecurityDescriptor.Length,
+                                                0))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto done;
+        }
+
         Status = SampSetObjectAttribute(UserObject,
                                         L"SecDesc",
                                         REG_BINARY,
@@ -9447,11 +9458,11 @@ SamrCreateUser2InDomain(IN SAMPR_HANDLE DomainHandle,
 
     /* Check if the user name already exists in the domain */
     Status = SampCheckAccountNameInDomain(DomainObject,
-                                          Name->Buffer);
+                                          (PCUNICODE_STRING)Name);
     if (!NT_SUCCESS(Status))
     {
-        TRACE("User name \'%S\' already exists in domain (Status 0x%08lx)\n",
-              Name->Buffer, Status);
+        TRACE("User name \'%wZ\' already exists in domain (Status 0x%08lx)\n",
+              Name, Status);
         goto done;
     }
 
@@ -9526,7 +9537,7 @@ SamrCreateUser2InDomain(IN SAMPR_HANDLE DomainHandle,
     /* Add the account name for the user object */
     Status = SampSetAccountNameInDomain(DomainObject,
                                         L"Users",
-                                        Name->Buffer,
+                                        (PCUNICODE_STRING)Name,
                                         ulRid);
     if (!NT_SUCCESS(Status))
     {
