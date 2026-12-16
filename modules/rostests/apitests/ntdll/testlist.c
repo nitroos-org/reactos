@@ -312,6 +312,7 @@ extern void func_SectionViewProtect(void);
 extern void func_SectionViewProtectModifiers(void);
 extern void func_SectionViewRegionsPagefile(void);
 extern void func_SectionVirtualLockLeak(void);
+extern void func_SharedDllPageOut(void);
 extern void func_StackGuardCommitLimit(void);
 extern void func_StackDeepRecursion(void);
 extern void func_BadSegmentFault(void);
@@ -649,6 +650,7 @@ const struct test winetest_testlist[] =
     { "SectionViewProtectModifiers",    func_SectionViewProtectModifiers },
     { "SectionViewRegionsPagefile",     func_SectionViewRegionsPagefile },
     { "SectionVirtualLockLeak",         func_SectionVirtualLockLeak },
+    { "SharedDllPageOut",               func_SharedDllPageOut },
     { "StackGuardCommitLimit",          func_StackGuardCommitLimit },
     { "StackDeepRecursion",             func_StackDeepRecursion },
     { "BadSegmentFault",                func_BadSegmentFault },
