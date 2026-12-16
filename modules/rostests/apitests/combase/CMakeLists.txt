@@ -15,6 +15,7 @@ list(APPEND SOURCE
     InprocLoadFailure.c
     LocalServerStartup.c
     RoFailFast.c
+    RpcssRegisterObject.c
     RpcssRevoke.c
     StubReleaseInCall.c
     WireHandles.c
