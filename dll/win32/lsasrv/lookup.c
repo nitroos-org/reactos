@@ -910,7 +910,8 @@ LsapSplitNames(DWORD Count,
         {
             AccountLength = Names[i].Length / sizeof(WCHAR);
 
-            AccountsBuffer[i].Length = Names[i].Length;
+            /* only the whole characters of the counted name are used */
+            AccountsBuffer[i].Length = (USHORT)(AccountLength * sizeof(WCHAR));
             AccountsBuffer[i].MaximumLength = AccountsBuffer[i].Length + sizeof(WCHAR);
             AccountsBuffer[i].Buffer = MIDL_user_allocate(AccountsBuffer[i].MaximumLength);
             if (AccountsBuffer[i].Buffer == NULL)
