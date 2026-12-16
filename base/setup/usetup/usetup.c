@@ -78,7 +78,7 @@ static BOOLEAN RepairUpdateFlag = FALSE;
 static PCSTR UnattendedFailureText[5] = {NULL};
 
 /* Record a fatal problem of an unattended setup: the message stays on the screen
- * (QuitPage) and goes to the debug log. All arguments are string literals. */
+ * (QuitPage) and goes to the debug log. All arguments have static storage. */
 static VOID
 UnattendedFatal(
     _In_ PCSTR Reason,
@@ -2697,12 +2697,16 @@ StartPartitionOperationsPage(PINPUT_RECORD Ir)
 {
     FSVOL_CONTEXT FsVolContext = {Ir, QUIT_PAGE};
     BOOLEAN Success;
+    PPARTENTRY OldSystemPartition;
 
     if (PartitionList == NULL || InstallPartition == NULL)
     {
         /* FIXME: show an error dialog */
         return QUIT_PAGE;
     }
+
+    /* The partition that is the active system partition of its disk now (InitSystemPartition changes it) */
+    OldSystemPartition = PartitionList->SystemPartition;
 
     /* Find or set the active system partition before starting formatting */
     Success = InitSystemPartition(PartitionList,
@@ -2740,6 +2744,20 @@ StartPartitionOperationsPage(PINPUT_RECORD Ir)
                                     SystemPartition->OnDiskPartitionNumber, SystemPartition->DiskEntry->DiskNumber);
             UnattendedFatal(StopText,
                             "Name that disk in the answer file, prepare a formatted partition on it, or",
+                            "install interactively.");
+            return QUIT_PAGE;
+        }
+        /* On another disk the boot files go only to the partition that is already active there: setting or
+         * moving the active partition (and the boot code with it) is a change of a disk the file does not name */
+        if (OtherDisk && SystemPartition != OldSystemPartition)
+        {
+            static CHAR ActiveText[160];
+
+            RtlStringCchPrintfA(ActiveText, ARRAYSIZE(ActiveText),
+                                "the boot files would set or move the active partition of disk %lu, which the answer file does not name",
+                                SystemPartition->DiskEntry->DiskNumber);
+            UnattendedFatal(ActiveText,
+                            "Name that disk in the answer file, make its active partition one the setup supports, or",
                             "install interactively.");
             return QUIT_PAGE;
         }
