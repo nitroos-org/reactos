@@ -523,8 +523,8 @@ static void PowerCallbackHoldRows(void)
 {
     struct { GUID Setting; DWORD Length; DWORD Data; } Rec = { { 0 }, sizeof(DWORD), 1 };
     HANDLE Receiver, Sender;
-    int i, Sent = 0, Try;
-    DWORD Start;
+    int i, Sent = 0;
+    DWORD Start, Deadline;
 
     Rec.Setting = g_Guid;
     g_HoldReady = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -536,15 +536,26 @@ static void PowerCallbackHoldRows(void)
         return;
     }
     WaitForSingleObject(g_HoldReady, 10000);
+    if (!g_HoldWindow)
+    {
+        skip("the receiver window of the callback result rows was not created\n");
+        InterlockedExchange(&g_HoldStop, 1);
+        WaitForSingleObject(Receiver, 10000);
+        CloseHandle(Receiver);
+        DestroyWindow(g_HoldMain);
+        CloseHandle(g_HoldReady);
+        return;
+    }
     InterlockedExchange(&g_HoldCb, 0);
     InterlockedExchange(&g_HoldRecv, 0);
     InterlockedExchange(&g_HoldStop, 0);
     g_HoldRet = 0xbeef;
 
     /* this thread sends 64 callbacks and takes none of the results; the receiver takes its messages */
-    for (i = 0; i < MR_LIMIT_PENDING; i++)
+    Deadline = GetTickCount();
+    for (i = 0; i < MR_LIMIT_PENDING && GetTickCount() - Deadline < 10000; i++)   /* one deadline for all 64 sends */
     {
-        for (Try = 0; Try < 1000; Try++)
+        while (GetTickCount() - Deadline < 10000)
         {
             if (SendMessageCallbackW(g_HoldWindow, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, (LPARAM)&Rec, HoldCallback, 0))
             {
