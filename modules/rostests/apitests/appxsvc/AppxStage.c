@@ -1796,6 +1796,82 @@ static void SelfHeal(void)
     ClassKeysRemove(NULL);
 }
 
+/* the item list of shell:AppsFolder\<id> (what a folder window would hold for the item) */
+static PIDLIST_ABSOLUTE ItemListOf(PCWSTR Name)
+{
+    PIDLIST_ABSOLUTE Pidl = NULL;
+    HRESULT Init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+
+    if (FAILED(SHParseDisplayName(Name, NULL, &Pidl, 0, NULL))) Pidl = NULL;
+    if (SUCCEEDED(Init)) CoUninitialize();
+    return Pidl;
+}
+
+/* an item list made by hand: the folder's own first element of REAL, then one item of the applications folder with these strings (BAD: an item
+ * without the strings) */
+static PIDLIST_ABSOLUTE ForgedItemList(PIDLIST_ABSOLUTE Real, PCWSTR Id, PCWSTR Lnk, PCWSTR Name, PCWSTR Target, BOOL Bad)
+{
+    WORD First = *(WORD *)Real, Item;
+    SIZE_T Bytes = (wcslen(Id) + wcslen(Lnk) + wcslen(Name) + wcslen(Target) + 4) * sizeof(WCHAR);
+    BYTE *Out;
+
+    Item = Bad ? 4 : (WORD)(4 + Bytes);
+    Out = CoTaskMemAlloc(First + Item + sizeof(WORD));
+    if (!Out) return NULL;
+    memset(Out, 0, First + Item + sizeof(WORD));
+    memcpy(Out, Real, First);
+    *(WORD *)(Out + First) = Item;
+    Out[First + 2] = 0x5A;
+    if (!Bad)
+    {
+        BYTE *p = Out + First + 4;
+        PCWSTR Parts[4] = { Id, Lnk, Name, Target };
+        int i;
+
+        for (i = 0; i < 4; i++) { SIZE_T n = (wcslen(Parts[i]) + 1) * sizeof(WCHAR); memcpy(p, Parts[i], n); p += n; }
+    }
+    return (PIDLIST_ABSOLUTE)Out;
+}
+
+/* starting an item by its item list: ShellExecuteEx with SEE_MASK_IDLIST (Mask) or SEE_MASK_INVOKEIDLIST */
+static BOOL ShellStartList(PIDLIST_ABSOLUTE Pidl, ULONG Mask, PCWSTR Parameters, HANDLE *Process, DWORD *Error, DWORD_PTR *InstApp)
+{
+    SHELLEXECUTEINFOW Info;
+    BOOL Ok;
+    HRESULT Init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+
+    memset(&Info, 0, sizeof(Info));
+    Info.cbSize = sizeof(Info);
+    Info.fMask = Mask | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    Info.lpIDList = Pidl;
+    Info.lpParameters = Parameters;
+    Info.nShow = SW_HIDE;
+    SetLastError(0);
+    Ok = ShellExecuteExW(&Info);
+    *Error = GetLastError();
+    *Process = Info.hProcess;
+    *InstApp = (DWORD_PTR)Info.hInstApp;
+    if (SUCCEEDED(Init)) CoUninitialize();
+    return Ok;
+}
+
+/* the start of the item list is refused with either mask: no process, hInstApp 2 */
+static void ExpectListRefused(PCWSTR What, PIDLIST_ABSOLUTE Pidl)
+{
+    static const ULONG Masks[2] = { SEE_MASK_IDLIST, SEE_MASK_INVOKEIDLIST };
+    HANDLE Process;
+    DWORD Error, m;
+    DWORD_PTR InstApp;
+
+    for (m = 0; m < 2; m++)
+    {
+        BOOL Started = ShellStartList(Pidl, Masks[m], L"/c exit 5", &Process, &Error, &InstApp);
+
+        ok(!Started && !Process && InstApp == 2, "activation: %ls by item list (mask %lx): started %d, process %p, hInstApp %lu, error %lu\n", What, Masks[m], Started, Process, (DWORD)InstApp, Error);
+        if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
+    }
+}
+
 /* the start of shell:AppsFolder\Aumid is refused: no process, hInstApp 2 */
 static void ExpectRefused(PCWSTR What, PCWSTR Name, BOOL Strict)
 {
@@ -2338,6 +2414,7 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
     DWORD_PTR InstApp;
     HWND Shell = GetShellWindow();
     PWSTR Under, Tail;
+    PIDLIST_ABSOLUTE Pidl = NULL;
 
     GetSystemDirectoryW(Cmd, MAX_PATH);
     wcscat(Cmd, L"\\cmd.exe");
@@ -2386,6 +2463,28 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
         CloseHandle(Process);
     }
 
+    /* the same item started by its item list (the default verb of the item in a folder window): the same start, with either mask */
+    Pidl = ItemListOf(Aumid);
+    ok(Pidl != NULL, "activation: no item list for the registered application\n");
+    if (Pidl)
+    {
+        static const ULONG Masks[2] = { SEE_MASK_IDLIST, SEE_MASK_INVOKEIDLIST };
+        DWORD m;
+
+        for (m = 0; m < 2; m++)
+        {
+            ok(ShellStartList(Pidl, Masks[m], L"/c exit 7", &Process, &Error, &InstApp), "activation: registered application by item list %lu: %lu\n", m, Error);
+            ok(InstApp == 42, "activation: registered application by item list %lu: hInstApp %lu\n", m, (DWORD)InstApp);
+            if (Process)
+            {
+                Exit = 0xdead;
+                if (WaitForSingleObject(Process, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(Process, &Exit);
+                ok(Exit == 7, "activation: by item list %lu: exit code %lu\n", m, Exit);
+                CloseHandle(Process);
+            }
+        }
+    }
+
     /* a class (SEE_MASK_CLASSNAME) with a command registered for the user does not take the id of a package that has a record: the packaged
      * activation starts it (the program of the package ends with 7, the class command with 5) and its result is final */
     {
@@ -2418,6 +2517,25 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
         {
             ClassKeysRemove(Ext);
             skip("no class key: %lu\n", GetLastError());
+        }
+    }
+
+    /* measured on Windows 10 (W5-15): the id behind the folder GUID without "shell:" starts nothing, also for an application that is installed:
+     * return 0, error 2, hInstApp 2. With "shell:" in front it starts like shell:AppsFolder\<id> (W5-16) */
+    {
+        WCHAR Guid[MAX_PATH + 64];
+
+        _snwprintf(Guid, _countof(Guid), L"::{4234D49B-0245-4DF3-B780-3893943456E1}\\%ls", Aumid + 17);
+        ExpectRefused(L"a registered package, the folder written as its GUID", Guid, TRUE);
+        _snwprintf(Guid, _countof(Guid), L"shell:::{4234D49B-0245-4DF3-B780-3893943456E1}\\%ls", Aumid + 17);
+        ok(ShellStart(Guid, L"/c exit 7", &Process, &Error, &InstApp), "activation: a registered package, the folder written as its GUID after shell:: error %lu\n", Error);
+        ok(InstApp == 42, "activation: the folder written as its GUID after shell:: hInstApp %lu\n", (DWORD)InstApp);
+        if (Process)
+        {
+            Exit = 0xdead;
+            if (WaitForSingleObject(Process, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(Process, &Exit);
+            ok(Exit == 7, "activation: the folder written as its GUID after shell:: exit code %lu\n", Exit);
+            CloseHandle(Process);
         }
     }
 
@@ -2546,6 +2664,16 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
                         }
                         else { ClassKeysRemove(Ext); skip("no class key: %lu\n", GetLastError()); }
                     }
+                    if (Pidl) ExpectListRefused(L"another user's package with a shortcut that carries the id", Pidl);
+                    {
+                        WCHAR Guid[MAX_PATH + 64];
+
+                        /* the folder written as its GUID: the same decision (measured start by this string on Windows 10: W5-16; without "shell:" nothing starts: W5-15) */
+                        _snwprintf(Guid, _countof(Guid), L"shell:::{4234D49B-0245-4DF3-B780-3893943456E1}\\%ls", Aumid + 17);
+                        ExpectRefused(L"another user's package, the folder written as its GUID after shell:", Guid, TRUE);
+                        _snwprintf(Guid, _countof(Guid), L"::{4234D49B-0245-4DF3-B780-3893943456E1}\\%ls", Aumid + 17);
+                        ExpectRefused(L"another user's package, the folder written as its GUID", Guid, TRUE);
+                    }
                     ok(DeleteFileW(Link), "activation: the shortcut of the row is still there: %lu\n", GetLastError());
                 }
                 RegDeleteValueW(User, Full);
@@ -2627,6 +2755,56 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
                 ExpectRefused(What, Aumid, TRUE);
                 ok(DeleteFileW(Link), "activation: the shortcut of the row (%ls) is still there: %lu\n", What, GetLastError());
             }
+            /* the same by item list: the shortcut to the program below the store is present, and so is a file named like the id in the current
+             * directory (an item list is never a file name) */
+            if (Pidl)
+            {
+                WCHAR Here[MAX_PATH], Old[MAX_PATH], Named[MAX_PATH], NamedExe[MAX_PATH];
+                PIDLIST_ABSOLUTE Forged;
+
+                ok(MakeAumidLink(L"NitroAppxRowRemoved.lnk", Aumid + 17, Program, L"/c exit 5", Link), "activation: the shortcut of the item list row\n");
+                ExpectListRefused(L"a removed package with a shortcut to a program below the store", Pidl);
+                GetCurrentDirectoryW(MAX_PATH, Old);
+                wcscpy(Here, g_dir);
+                _snwprintf(Named, MAX_PATH, L"%ls\\%ls", Here, Aumid + 17);
+                _snwprintf(NamedExe, MAX_PATH, L"%ls.exe", Named);
+                if (CopyFileW(Cmd, Named, FALSE) && CopyFileW(Cmd, NamedExe, FALSE) && SetCurrentDirectoryW(Here))
+                    ExpectListRefused(L"a removed package with a program named like its id in the current directory", Pidl);
+                else ok(0, "activation: no program named like the id in the current directory: %lu\n", GetLastError());
+                SetCurrentDirectoryW(Old);
+                DeleteFileW(Named);
+                DeleteFileW(NamedExe);
+                /* the same list under another root: [My Computer][applications folder][item], and what SHParseDisplayName gives for the
+                 * ::{My Computer}\\::{applications folder}\\<id> form, with the file named like the id still in the current directory: still an item
+                 * of the folder, never a file name */
+                {
+                    PIDLIST_ABSOLUTE MyComputer = NULL, Rooted = NULL, Parsed;
+                    WCHAR Form[MAX_PATH + 96];
+
+                    if (CopyFileW(Cmd, Named, FALSE) && CopyFileW(Cmd, NamedExe, FALSE) && SetCurrentDirectoryW(Here))
+                    {
+                        if (SUCCEEDED(SHGetSpecialFolderLocation(NULL, CSIDL_DRIVES, &MyComputer)) && MyComputer)
+                            Rooted = ILCombine(MyComputer, Pidl);
+                        if (Rooted) ExpectListRefused(L"the item list rooted at My Computer, with a program named like the id in the current directory", Rooted);
+                        else ok(0, "activation: no item list rooted at My Computer\n");
+                        _snwprintf(Form, _countof(Form), L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\::{4234D49B-0245-4DF3-B780-3893943456E1}\\%ls", Aumid + 17);
+                        Parsed = ItemListOf(Form);
+                        if (Parsed) { ExpectListRefused(L"the item list parsed from the My Computer form, with a program named like the id in the current directory", Parsed); CoTaskMemFree(Parsed); }
+                        SetCurrentDirectoryW(Old);
+                        DeleteFileW(Named);
+                        DeleteFileW(NamedExe);
+                    }
+                    else ok(0, "activation: no program named like the id in the current directory: %lu\n", GetLastError());
+                    if (Rooted) ILFree(Rooted);
+                    if (MyComputer) ILFree(MyComputer);
+                }
+                /* a forged item of the folder carries the id and strings of its own: only the id is read, and it goes to the same decision */
+                Forged = ForgedItemList(Pidl, Aumid + 17, Link, L"Forged", Cmd, FALSE);
+                if (Forged) { ExpectListRefused(L"a forged item with the shortcut and the program in its strings", Forged); CoTaskMemFree(Forged); }
+                Forged = ForgedItemList(Pidl, Aumid + 17, L"", L"", L"", TRUE);
+                if (Forged) { ExpectListRefused(L"a forged item without strings", Forged); CoTaskMemFree(Forged); }
+                DeleteFileW(Link);
+            }
             if (Letter[0]) { WCHAR Gone[MAX_PATH]; DefineDosDeviceW(DDD_REMOVE_DEFINITION, Letter, NULL); ok(!QueryDosDeviceW(Letter, Gone, MAX_PATH), "activation: the drive %ls is still substituted\n", Letter); }
             if (HaveJunction) ok(RemoveDirectoryW(Junction), "activation: the junction %ls is still there: %lu\n", Junction, GetLastError());
         }
@@ -2636,6 +2814,7 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
             ok(GetFileAttributesW(Dir) == INVALID_FILE_ATTRIBUTES, "activation: the directory %ls below the store is still there\n", Dir);
         }
     }
+    if (Pidl) CoTaskMemFree(Pidl);
     free(Data);
 }
 

@@ -245,6 +245,37 @@ HRESULT SHELL32_AppsFolderIdToLink(LPCWSTR id, LPWSTR out, UINT cch)
     return StringCchCopyW(out, cch, f.lnk);
 }
 
+/* the id of an item of the applications folder given as an absolute item list (S_OK); S_FALSE when the list does not go through that folder or ends
+ * at the folder itself; E_INVALIDARG when it goes through that folder and is not exactly one valid item after it (the strings are read, never
+ * trusted: only the id is used).
+ * The folder is recognised by its own item, the one that names its class (CLSID_AppsFolder), wherever it hangs in the list: a registry folder binds
+ * such an item below any parent ([Desktop], [My Computer], [Control Panel]...), and what follows it is read by this folder and by no other. The
+ * type byte of the last item would not do: an item of another folder can carry the same byte. */
+HRESULT SHELL32_AppsFolderIdFromPidl(LPCITEMIDLIST pidl, LPWSTR id, UINT cch)
+{
+    LPCITEMIDLIST pidlFolder, pidlItem, pidlEnd;
+    const IID *piid;
+    LPCWSTR pId, pLnk, pName;
+
+    if (!pidl || !id || !cch || !pidl->mkid.cb)
+        return S_FALSE;
+    for (pidlFolder = pidl; pidlFolder && pidlFolder->mkid.cb; pidlFolder = ILGetNext(pidlFolder))
+    {
+        piid = _ILGetGUIDPointer(pidlFolder);
+        if (piid && IsEqualIID(*piid, CLSID_AppsFolder))
+            break;
+    }
+    if (!pidlFolder || !pidlFolder->mkid.cb)
+        return S_FALSE;
+    pidlItem = ILGetNext(pidlFolder);
+    if (!pidlItem || !pidlItem->mkid.cb)
+        return S_FALSE;
+    pidlEnd = ILGetNext(pidlItem);
+    if (!pidlEnd || pidlEnd->mkid.cb || !GetAppStrings(pidlItem, &pId, &pLnk, &pName) || !*pId)
+        return E_INVALIDARG;
+    return SUCCEEDED(StringCchCopyW(id, cch, pId)) ? S_OK : E_INVALIDARG;
+}
+
 CAppsFolder::CAppsFolder() : m_pidlRoot(NULL)
 {
 }
