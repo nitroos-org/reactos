@@ -230,6 +230,8 @@ static void cleanup(void)
 /* ---- packages ---- */
 
 static struct appxrec_application g_app;
+static struct appxrec_application g_two[2];       /* g_two_apps: App (listed) and Helper (AppListEntry none) */
+static BOOL g_two_apps;
 static struct appxrec_extension g_ext[8];
 static DWORD g_svc_flags;                        /* the StartupType and account flags of the service a row adds (0: manual, LocalService) */
 static struct appxrec_extension g_more[4];     /* extensions a row adds (services, rules, tasks) */
@@ -261,6 +263,16 @@ static void make_package_record(const WCHAR *display, const WCHAR *protocol)
     g_pkg.architecture = 2;
     g_pkg.applications = &g_app;
     g_pkg.application_count = 1;
+    if (g_two_apps)
+    {
+        g_two[0] = g_app;
+        g_two[1] = g_app;
+        g_two[1].id = (WCHAR *)L"Helper";
+        g_two[1].display_name = (WCHAR *)L"Orm5 Helper";
+        g_two[1].unlisted = TRUE;
+        g_pkg.applications = g_two;
+        g_pkg.application_count = 2;
+    }
     if (protocol)
     {
         g_ext[0].application = 0;
@@ -268,6 +280,13 @@ static void make_package_record(const WCHAR *display, const WCHAR *protocol)
         g_ext[0].name = (WCHAR *)protocol;
         g_pkg.extensions = g_ext;
         g_pkg.extension_count = 1;
+    }
+    if (g_two_apps)
+    {
+        g_ext[g_pkg.extension_count].application = 1;       /* the unlisted application has a protocol of its own */
+        g_ext[g_pkg.extension_count].kind = 1;
+        g_ext[g_pkg.extension_count++].name = (WCHAR *)L"orm5helper";
+        g_pkg.extensions = g_ext;
     }
     if (g_more_n)
     {
@@ -857,6 +876,90 @@ static void test_records(void)
     ok(appx_pkg_in_use(&g_env, FULL_NAME, FAMILY, &in_use) == ERROR_SUCCESS && in_use, "S5: a provisioned entry did not count\n");
     ok(appx_pkg_remove_files(&g_env, FULL_NAME) == ERROR_PACKAGES_IN_USE, "S5: a provisioned package's files went\n");
     ok(dir_exists(FULL_NAME) && record_exists(FULL_NAME), "S5: a refused removal changed something\n");
+}
+
+/* the machine record's value of one application: -1 absent, else the DWORD */
+static int app_list_value(const WCHAR *full, const WCHAR *app)
+{
+    WCHAR path[700];
+    HKEY k;
+    DWORD v = 0, size = sizeof(v), type;
+    int r = -2;
+
+    _snwprintf(path, _countof(path), L"%ls\\Packages\\%ls\\Applications\\%ls", g_store, full, app);
+    path[_countof(path) - 1] = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return -2;
+    if (RegQueryValueExW(k, L"Executable", NULL, NULL, NULL, NULL) != ERROR_SUCCESS) r = -3;
+    else if (RegQueryValueExW(k, L"AppListEntry", NULL, &type, (BYTE *)&v, &size) == ERROR_SUCCESS && type == REG_DWORD) r = (int)v;
+    else r = -1;
+    RegCloseKey(k);
+    return r;
+}
+
+/* K37: an application the manifest keeps out of the app list gets no Start menu link; the record keeps the setting; both start by id and protocol */
+static void test_app_list_entry(void)
+{
+    WCHAR aumid[400], target_path[MAX_PATH * 2];
+    WCHAR *artifacts;
+    GUID op;
+    DWORD error;
+
+    reset_world();
+    g_two_apps = TRUE;
+    ok(install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test"), "L1: install\n");
+    g_two_apps = FALSE;
+    ok(app_list_value(FULL_NAME, L"App") == -1, "L1: App has AppListEntry %d\n", app_list_value(FULL_NAME, L"App"));
+    ok(app_list_value(FULL_NAME, L"Helper") == 0, "L1: Helper has AppListEntry %d\n", app_list_value(FULL_NAME, L"Helper"));
+    op = next_guid();
+    error = reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target);
+    ok(error == ERROR_SUCCESS, "L2: register %lu\n", error);
+    ok(count_entries(g_programs) == 1, "L2: %d entries in the Start menu folder (one expected)\n", count_entries(g_programs));
+    ok(path_exists(g_programs, L"Orm5 Test App.lnk"), "L2: no link for the listed application\n");
+    ok(!path_exists(g_programs, L"Orm5 Helper.lnk"), "L2: a link for the application with AppListEntry none\n");
+    aumid[0] = 0;
+    if (link_aumid(L"Orm5 Test App.lnk", aumid, _countof(aumid), target_path, _countof(target_path)))
+        ok(!wcscmp(aumid, FAMILY L"!App"), "L2: AUMID %ls\n", aumid);
+    ok(proto_key(L"orm5test") && proto_key(L"orm5helper"), "L3: the protocol of an application is missing (both start by protocol)\n");
+    artifacts = user_artifacts(g_sid, FULL_NAME);
+    ok(artifacts && contains_prefix(artifacts, L"lnk:Orm5 Test App.lnk|") && !wcsstr(artifacts, L"Helper"), "L2: the artifacts name a link for the unlisted application\n");
+    HeapFree(GetProcessHeap(), 0, artifacts);
+    op = next_guid();
+    ok(reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS && count_entries(g_programs) == 1, "L4: a second registration changed the links\n");
+    op = next_guid();
+    ok(rem_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, FALSE, &g_target) == ERROR_SUCCESS, "L5: remove\n");
+    ok(count_entries(g_programs) == 0 && !proto_key(L"orm5helper"), "L5: links or protocols are left\n");
+
+    /* L6: a package registered before the setting was kept has a link for every application; once the record says "none" the next
+     * registration of the user makes the links again, without the one */
+    reset_world();
+    g_two_apps = TRUE;
+    ok(install_package(FULL_NAME, FAMILY, 1, L"Orm5 Test App", L"orm5test"), "L6: install\n");
+    g_two_apps = FALSE;
+    {
+        WCHAR path[700];
+        HKEY k;
+        DWORD zero = 0;
+
+        _snwprintf(path, _countof(path), L"%ls\\Packages\\%ls\\Applications\\Helper", g_store, FULL_NAME);
+        path[_countof(path) - 1] = 0;
+        ok(RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS, "L6: no Helper key\n");
+        if (k)
+        {
+            RegDeleteValueW(k, L"AppListEntry");            /* the record as the earlier service wrote it */
+            op = next_guid();
+            ok(reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS, "L6: register\n");
+            ok(count_entries(g_programs) == 2, "L6: %d links for a record without the setting (two expected)\n", count_entries(g_programs));
+            RegSetValueExW(k, L"AppListEntry", 0, REG_DWORD, (BYTE *)&zero, sizeof(zero));
+            RegCloseKey(k);
+            op = next_guid();
+            ok(reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS, "L6: register again\n");
+            ok(count_entries(g_programs) == 1 && path_exists(g_programs, L"Orm5 Test App.lnk"),
+               "L6: %d links after the record said none (one expected)\n", count_entries(g_programs));
+            op = next_guid();
+            ok(reg_both(&g_env, &op, g_admin_token, g_sid, FULL_NAME, &g_target) == ERROR_SUCCESS && count_entries(g_programs) == 1,
+               "L6: the converged state is not stable\n");
+        }
+    }
 }
 
 static void test_register_remove(void)
@@ -4142,6 +4245,18 @@ START_TEST(AppxExtrasLine)
         return;
     }
     test_extras_line();
+    cleanup();
+}
+
+START_TEST(AppxAppListEntry)
+{
+    if (!setup())
+    {
+        skip("no test environment\n");
+        cleanup();
+        return;
+    }
+    test_app_list_entry();
     cleanup();
 }
 

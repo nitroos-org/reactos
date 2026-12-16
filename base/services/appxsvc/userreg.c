@@ -100,6 +100,7 @@ struct app
     DWORD protocol_bytes;
     WCHAR *aliases;                 /* MULTI_SZ "<alias>|<executable>", heap, or NULL */
     DWORD alias_bytes;
+    BOOL unlisted;                  /* AppListEntry 0: the manifest says "none" (absent in the record: listed) */
 };
 
 static void free_apps(struct app *apps, DWORD count)
@@ -175,6 +176,9 @@ static DWORD load_apps(const struct appx_env *env, const WCHAR *full_name, struc
                 a->display[0] = 0;
             else
                 a->display[size / sizeof(WCHAR)] = 0;
+            size = sizeof(state);
+            if (RegQueryValueExW(key, L"AppListEntry", NULL, &type, (BYTE *)&state, &size) == ERROR_SUCCESS && type == REG_DWORD && !state)
+                a->unlisted = TRUE;
             size = 0;
             if (RegQueryValueExW(key, L"Protocols", NULL, &type, NULL, &size) == ERROR_SUCCESS && type == REG_MULTI_SZ && size && size <= 8192)
             {
@@ -598,43 +602,46 @@ static DWORD register_app(const struct appx_env *env, const struct appx_user_tar
     if (_snwprintf(aumid, _countof(aumid), L"%ls!%ls", family, a->id) < 0) return ERROR_FILENAME_EXCED_RANGE;
     aumid[_countof(aumid) - 1] = 0;
 
-    /* the Start menu link: claim a name (a new, empty file), record it, write the link into the claimed name, record its hash */
-    for (n = 0; n < 10; n++)
+    /* the Start menu link (none for an application the manifest keeps out of the app list): claim a name (a new, empty file), record it, write the link into the claimed name, record its hash */
+    if (!a->unlisted)
     {
-        if (!link_name(a, n, name, _countof(name))) return ERROR_FILENAME_EXCED_RANGE;
-        if (_snwprintf(file, _countof(file), L"%ls\\%ls", target->programs, name) < 0) return ERROR_FILENAME_EXCED_RANGE;
-        file[_countof(file) - 1] = 0;
-        claim = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-        error = claim == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
-        if (claim != INVALID_HANDLE_VALUE) CloseHandle(claim);
-        if (error == ERROR_SUCCESS) break;
-        if (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) return error;
-    }
-    if (n == 10) return ERROR_ALREADY_EXISTS;
-    /* the name is in the record before the link is: an empty claim is deleted by anyone who finds it recorded */
-    _snwprintf(entry, _countof(entry), L"lnk:%ls|", name);
-    entry[_countof(entry) - 1] = 0;
-    error = list_add(artifacts, entry);
-    if (!error) error = rec_save(target, full_name, artifacts);
-    if (error) { DeleteFileW(file); return error; }
-    APPX_STEP(env, "link-claimed");
-    hr = write_link(file, image, dir, aumid);
-    hash[0] = 0;
-    if (SUCCEEDED(hr) && !hex_hash_file(file, hash)) hr = HRESULT_FROM_WIN32(ERROR_READ_FAULT);
-    if (FAILED(hr)) return HRESULT_CODE(hr) ? HRESULT_CODE(hr) : ERROR_INSTALL_FAILED;
-    /* the entry just added gets its hash */
-    {
-        SIZE_T tail = wcslen(entry) + 1;
-
-        artifacts->units -= (DWORD)tail;
-        artifacts->data[artifacts->units - 1] = 0;
-        _snwprintf(entry, _countof(entry), L"lnk:%ls|%ls", name, hash);
+        for (n = 0; n < 10; n++)
+        {
+            if (!link_name(a, n, name, _countof(name))) return ERROR_FILENAME_EXCED_RANGE;
+            if (_snwprintf(file, _countof(file), L"%ls\\%ls", target->programs, name) < 0) return ERROR_FILENAME_EXCED_RANGE;
+            file[_countof(file) - 1] = 0;
+            claim = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+            error = claim == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+            if (claim != INVALID_HANDLE_VALUE) CloseHandle(claim);
+            if (error == ERROR_SUCCESS) break;
+            if (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) return error;
+        }
+        if (n == 10) return ERROR_ALREADY_EXISTS;
+        /* the name is in the record before the link is: an empty claim is deleted by anyone who finds it recorded */
+        _snwprintf(entry, _countof(entry), L"lnk:%ls|", name);
         entry[_countof(entry) - 1] = 0;
         error = list_add(artifacts, entry);
         if (!error) error = rec_save(target, full_name, artifacts);
-        if (error) return error;
+        if (error) { DeleteFileW(file); return error; }
+        APPX_STEP(env, "link-claimed");
+        hr = write_link(file, image, dir, aumid);
+        hash[0] = 0;
+        if (SUCCEEDED(hr) && !hex_hash_file(file, hash)) hr = HRESULT_FROM_WIN32(ERROR_READ_FAULT);
+        if (FAILED(hr)) return HRESULT_CODE(hr) ? HRESULT_CODE(hr) : ERROR_INSTALL_FAILED;
+        /* the entry just added gets its hash */
+        {
+            SIZE_T tail = wcslen(entry) + 1;
+
+            artifacts->units -= (DWORD)tail;
+            artifacts->data[artifacts->units - 1] = 0;
+            _snwprintf(entry, _countof(entry), L"lnk:%ls|%ls", name, hash);
+            entry[_countof(entry) - 1] = 0;
+            error = list_add(artifacts, entry);
+            if (!error) error = rec_save(target, full_name, artifacts);
+            if (error) return error;
+        }
+        APPX_STEP(env, "link-written");
     }
-    APPX_STEP(env, "link-written");
 
     /* the protocols */
     if (_snwprintf(cmd, _countof(cmd), L"\"%ls\" \"%%1\"", image) < 0) return ERROR_FILENAME_EXCED_RANGE;
@@ -826,6 +833,27 @@ static DWORD user_remove(const struct appx_env *env, const struct appx_user_targ
     return error == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : error;
 }
 
+/* the links a record holds against the applications the package now lists: a record from before the machine record said "none"
+ * (or after it changed) does not match and is made again */
+static DWORD link_count(const WCHAR *artifacts)
+{
+    const WCHAR *e, *rest;
+    DWORD n = 0;
+
+    for (e = artifacts; e && *e; e += wcslen(e) + 1)
+        if (entry_is(e, L"lnk:", &rest)) n++;
+    return n;
+}
+
+static DWORD listed_count(const struct app *apps, DWORD count)
+{
+    DWORD i, n = 0;
+
+    for (i = 0; i < count; i++)
+        if (!apps[i].unlisted) n++;
+    return n;
+}
+
 /* is everything the record names still there as it was written? (the link by its hash, the protocol by its command line) */
 static BOOL record_intact(const struct appx_user_target *target, const WCHAR *artifacts)
 {
@@ -913,7 +941,7 @@ static DWORD user_register(const struct appx_env *env, const struct appx_user_ta
     error = rec_load(target, full_name, &old);
     if (error == ERROR_SUCCESS)
     {
-        BOOL intact = old && record_intact(target, old);
+        BOOL intact = old && record_intact(target, old) && link_count(old) == listed_count(apps, count);
 
         HeapFree(GetProcessHeap(), 0, old);
         if (intact) { free_apps(apps, count); return ERROR_SUCCESS; }

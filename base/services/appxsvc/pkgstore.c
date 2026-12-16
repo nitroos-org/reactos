@@ -239,6 +239,7 @@ DWORD appx_pkg_commit(const struct appx_env *env, const struct appx_pkg_commit_i
         if (error) break;
         error = put_string(app, L"Executable", pkg->applications[i].executable ? pkg->applications[i].executable : L"");
         if (!error) error = put_string(app, L"DisplayName", pkg->applications[i].display_name ? pkg->applications[i].display_name : L"");
+        if (!error && pkg->applications[i].unlisted) error = put_dword(app, L"AppListEntry", 0);
         if (!error) error = put_multi_protocols(app, pkg, i);
         if (!error) error = put_multi_aliases(app, pkg, i);
         RegCloseKey(app);
