@@ -842,7 +842,8 @@ LsarSetPrimaryDomain(PLSA_DB_OBJECT PolicyObject,
     TRACE("(%p %p)\n", PolicyObject, Info);
 
     if (Info->Name.Length > Info->Name.MaximumLength ||
-        (Info->Name.Length > 0 && Info->Name.Buffer == NULL))
+        (Info->Name.Length > 0 && Info->Name.Buffer == NULL) ||
+        (Info->Sid != NULL && !RtlValidSid(Info->Sid)))
         return STATUS_INVALID_PARAMETER;
 
     Length = sizeof(UNICODE_STRING) + Info->Name.MaximumLength;
@@ -893,7 +894,8 @@ LsarSetAccountDomain(PLSA_DB_OBJECT PolicyObject,
     TRACE("(%p %p)\n", PolicyObject, Info);
 
     if (Info->DomainName.Length > Info->DomainName.MaximumLength ||
-        (Info->DomainName.Length > 0 && Info->DomainName.Buffer == NULL))
+        (Info->DomainName.Length > 0 && Info->DomainName.Buffer == NULL) ||
+        (Info->Sid != NULL && !RtlValidSid(Info->Sid)))
         return STATUS_INVALID_PARAMETER;
 
     Length = sizeof(UNICODE_STRING) + Info->DomainName.MaximumLength;
