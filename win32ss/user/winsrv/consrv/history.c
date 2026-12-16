@@ -43,6 +43,21 @@ ConvertInputUnicodeToAnsi(PCONSRV_CONSOLE Console,
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+/*
+ * The list of entries of a history buffer takes NumEntries * sizeof(UNICODE_STRING)
+ * bytes. The count comes from the client (or from the registry): a count whose
+ * byte size does not fit a SIZE_T is refused.
+ * The largest count Windows accepts is not documented: VERIFY ON ORACLE.
+ */
+static PUNICODE_STRING
+HistoryAllocEntries(IN ULONG NumEntries)
+{
+    if (NumEntries > (~(SIZE_T)0) / sizeof(UNICODE_STRING))
+        return NULL;
+
+    return ConsoleAllocHeap(0, (SIZE_T)NumEntries * sizeof(UNICODE_STRING));
+}
+
 static PHISTORY_BUFFER
 HistoryCurrentBuffer(
     IN PCONSRV_CONSOLE Console,
@@ -68,7 +83,8 @@ HistoryCurrentBuffer(
         if (!Hist) return NULL;
         Hist->MaxEntries = Console->HistoryBufferSize;
         Hist->NumEntries = 0;
-        Hist->Entries = ConsoleAllocHeap(0, Hist->MaxEntries * sizeof(UNICODE_STRING));
+        Hist->Position = 0;
+        Hist->Entries = HistoryAllocEntries(Hist->MaxEntries);
         if (!Hist->Entries)
         {
             ConsoleFreeHeap(Hist);
@@ -140,8 +156,9 @@ HistoryFindBuffer(PCONSRV_CONSOLE Console,
     return NULL;
 }
 
+/* Takes the buffer off the list of the console, frees it and counts it out */
 static VOID
-HistoryDeleteBuffer(PHISTORY_BUFFER Hist)
+HistoryDeleteBuffer(PCONSRV_CONSOLE Console, PHISTORY_BUFFER Hist)
 {
     if (!Hist) return;
 
@@ -151,6 +168,8 @@ HistoryDeleteBuffer(PHISTORY_BUFFER Hist)
     ConsoleFreeHeap(Hist->Entries);
     RemoveEntryList(&Hist->ListEntry);
     ConsoleFreeHeap(Hist);
+    if (Console->NumberOfHistoryBuffers != 0)
+        Console->NumberOfHistoryBuffers--;
 }
 
 static NTSTATUS
@@ -160,8 +179,9 @@ HistoryResizeBuffer(
 {
     PUNICODE_STRING OldEntryList = Hist->Entries;
     PUNICODE_STRING NewEntryList;
+    ULONG Removed = 0;
 
-    NewEntryList = ConsoleAllocHeap(0, NumCommands * sizeof(UNICODE_STRING));
+    NewEntryList = HistoryAllocEntries(NumCommands);
     if (!NewEntryList)
         return STATUS_NO_MEMORY;
 
@@ -169,8 +189,19 @@ HistoryResizeBuffer(
     for (; Hist->NumEntries > NumCommands; Hist->NumEntries--)
     {
         RtlFreeUnicodeString(Hist->Entries++);
-        Hist->Position += (Hist->Position == 0);
+        Removed++;
     }
+
+    /*
+     * The entries moved down by the number of those removed: keep the position on
+     * the same entry, or on the oldest one when it was removed. It always stays
+     * an index of the entries that are left.
+     */
+    Hist->Position = (Hist->Position >= Removed) ? (Hist->Position - Removed) : 0;
+    if (Hist->NumEntries == 0)
+        Hist->Position = 0;
+    else if (Hist->Position >= Hist->NumEntries)
+        Hist->Position = Hist->NumEntries - 1;
 
     Hist->MaxEntries = NumCommands;
     RtlCopyMemory(NewEntryList, Hist->Entries,
@@ -234,7 +265,7 @@ HistoryAddEntry(PCONSRV_CONSOLE Console,
 
     if (NT_SUCCESS(RtlDuplicateUnicodeString(0, Entry, &Hist->Entries[Hist->NumEntries])))
         Hist->NumEntries++;
-    Hist->Position = Hist->NumEntries - 1;
+    Hist->Position = (Hist->NumEntries != 0) ? (Hist->NumEntries - 1) : 0;
 }
 
 VOID
@@ -350,20 +381,18 @@ VOID
 HistoryDeleteCurrentBuffer(PCONSRV_CONSOLE Console,
                            PUNICODE_STRING ExeName)
 {
-    HistoryDeleteBuffer(HistoryCurrentBuffer(Console, ExeName));
+    HistoryDeleteBuffer(Console, HistoryCurrentBuffer(Console, ExeName));
 }
 
 VOID
 HistoryDeleteBuffers(PCONSRV_CONSOLE Console)
 {
-    PLIST_ENTRY CurrentEntry;
     PHISTORY_BUFFER HistoryBuffer;
 
     while (!IsListEmpty(&Console->HistoryBuffers))
     {
-        CurrentEntry = RemoveHeadList(&Console->HistoryBuffers);
-        HistoryBuffer = CONTAINING_RECORD(CurrentEntry, HISTORY_BUFFER, ListEntry);
-        HistoryDeleteBuffer(HistoryBuffer);
+        HistoryBuffer = CONTAINING_RECORD(Console->HistoryBuffers.Flink, HISTORY_BUFFER, ListEntry);
+        HistoryDeleteBuffer(Console, HistoryBuffer);
     }
 }
 
@@ -389,10 +418,8 @@ HistoryReshapeAllBuffers(
         while (!IsListEmpty(&Console->HistoryBuffers) &&
                (Console->NumberOfHistoryBuffers > MaxNumberOfHistoryBuffers))
         {
-            Entry = RemoveTailList(&Console->HistoryBuffers);
-            Hist = CONTAINING_RECORD(Entry, HISTORY_BUFFER, ListEntry);
-            HistoryDeleteBuffer(Hist);
-            Console->NumberOfHistoryBuffers--;
+            Hist = CONTAINING_RECORD(Console->HistoryBuffers.Blink, HISTORY_BUFFER, ListEntry);
+            HistoryDeleteBuffer(Console, Hist);
         }
         ASSERT(Console->NumberOfHistoryBuffers == MaxNumberOfHistoryBuffers);
         ASSERT(((Console->NumberOfHistoryBuffers == 0) &&  IsListEmpty(&Console->HistoryBuffers)) ||
@@ -559,7 +586,7 @@ CON_API(SrvExpungeConsoleCommandHistory,
                              ExpungeCommandHistoryRequest->ExeName,
                              ExpungeCommandHistoryRequest->ExeLength,
                              ExpungeCommandHistoryRequest->Unicode2);
-    HistoryDeleteBuffer(Hist);
+    HistoryDeleteBuffer(Console, Hist);
 
     return STATUS_SUCCESS;
 }

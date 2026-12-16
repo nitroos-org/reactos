@@ -60,6 +60,7 @@ extern void func_CompareStringScriptDigits(void);
 extern void func_ConditionVariableEndedSleeper(void);
 extern void func_ProcessExitThreads(void);
 extern void func_ConsoleCP(void);
+extern void func_ConsoleHistoryBounds(void);
 extern void func_CopyFile2(void);
 extern void func_CopyFile2Identity(void);
 extern void func_CopyFileStreams(void);
@@ -440,6 +441,7 @@ const struct test winetest_testlist[] =
     { "ConditionVariableEndedSleeper", func_ConditionVariableEndedSleeper },
     { "ProcessExitThreads",          func_ProcessExitThreads },
     { "ConsoleCP",                   func_ConsoleCP },
+    { "ConsoleHistoryBounds",        func_ConsoleHistoryBounds },
     { "CopyFile2",                   func_CopyFile2 },
     { "CopyFile2Identity",           func_CopyFile2Identity },
     { "CopyFileStreams",             func_CopyFileStreams },

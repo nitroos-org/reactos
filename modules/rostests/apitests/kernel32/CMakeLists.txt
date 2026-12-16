@@ -52,6 +52,7 @@ list(APPEND SOURCE
     ConditionVariableEndedSleeper.c
     ProcessExitThreads.c
     ConsoleCP.c
+    ConsoleHistoryBounds.c
     CopyFile2.c
     CopyFile2Identity.c
     CopyFileStreams.c
