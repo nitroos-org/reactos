@@ -136,10 +136,12 @@ static RPC_STATUS RPCRT4_CompleteBindingA(RpcBinding* Binding, LPCSTR NetworkAdd
   TRACE("(RpcBinding == ^%p, NetworkAddr == %s, EndPoint == %s, NetworkOptions == %s)\n", Binding,
    debugstr_a(NetworkAddr), debugstr_a(Endpoint), debugstr_a(NetworkOptions));
 
+  /* Either may be NULL. strdup is a compiler builtin whose argument must not be NULL,
+   * so it is only called for a string; the test of Endpoint below relies on that. */
   free(Binding->NetworkAddr);
-  Binding->NetworkAddr = strdup(NetworkAddr);
+  Binding->NetworkAddr = NetworkAddr ? strdup(NetworkAddr) : NULL;
   free(Binding->Endpoint);
-  Binding->Endpoint = strdup(Endpoint);
+  Binding->Endpoint = Endpoint ? strdup(Endpoint) : NULL;
   free(Binding->NetworkOptions);
   Binding->NetworkOptions = RPCRT4_strdupAtoW(NetworkOptions);
 
