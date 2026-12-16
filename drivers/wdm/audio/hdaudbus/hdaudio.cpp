@@ -564,6 +564,11 @@ HDA_AllocateDmaBufferWithNotification(
 	PHYSICAL_ADDRESS maxAddr;
 	maxAddr.QuadPart = devData->FdoContext->is64BitOK ? MAXULONG64 : MAXULONG32;
 
+	//The size and the offset of the first page are worked out in 32 bits: a size that does not fit is refused first
+	if (RequestedBufferSize > (SIZE_T)(MAXULONG32 - PAGE_SIZE)) {
+		return STATUS_INVALID_PARAMETER;
+	}
+
 	UINT32 allocSize = (UINT32)RequestedBufferSize;
 	UINT32 allocOffset = 0;
 	UINT32 halfSize = 0;
