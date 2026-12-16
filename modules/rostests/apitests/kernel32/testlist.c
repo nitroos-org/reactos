@@ -9,6 +9,7 @@ extern void func_VirtualAlloc2(void);
 extern void func_VirtualAllocLarge(void);
 extern void func_WriteWatch(void);
 extern void func_WriteWatchChunks(void);
+extern void func_ProtectViewDirtyFlush(void);
 extern void func_ProtectViewRange(void);
 extern void func_ProtectViewShapes(void);
 extern void func_ViewGuardTiling(void);
@@ -385,6 +386,7 @@ const struct test winetest_testlist[] =
     { "VirtualAllocLarge",           func_VirtualAllocLarge },
     { "WriteWatch",                  func_WriteWatch },
     { "WriteWatchChunks",            func_WriteWatchChunks },
+    { "ProtectViewDirtyFlush",       func_ProtectViewDirtyFlush },
     { "ProtectViewRange",            func_ProtectViewRange },
     { "ProtectViewShapes",           func_ProtectViewShapes },
     { "ViewGuardTiling",             func_ViewGuardTiling },
