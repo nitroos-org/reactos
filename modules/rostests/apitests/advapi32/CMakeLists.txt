@@ -29,6 +29,9 @@ list(APPEND SOURCE
     SddlMandatoryLabel.c
     SddlNullAcl.c
     AuditCategories.c
+    AuditPolicyQuery.c
+    CredProtect.c
+    EventAccessArgs.c
     CveEventWrite.c
     DynamicTimeZone.c
     EnumerateTraceGuidsEx.c

@@ -25,6 +25,9 @@ extern void func_SddlLabelAce(void);
 extern void func_SddlMandatoryLabel(void);
 extern void func_SddlNullAcl(void);
 extern void func_AuditCategories(void);
+extern void func_AuditPolicyQuery(void);
+extern void func_CredProtect(void);
+extern void func_EventAccessArgs(void);
 extern void func_CveEventWrite(void);
 extern void func_DynamicTimeZone(void);
 extern void func_EnumerateTraceGuidsEx(void);
@@ -281,6 +284,9 @@ const struct test winetest_testlist[] =
     { "SddlMandatoryLabel", func_SddlMandatoryLabel },
     { "SddlNullAcl", func_SddlNullAcl },
     { "AuditCategories", func_AuditCategories },
+    { "AuditPolicyQuery", func_AuditPolicyQuery },
+    { "CredProtect", func_CredProtect },
+    { "EventAccessArgs", func_EventAccessArgs },
     { "CveEventWrite", func_CveEventWrite },
     { "DynamicTimeZone", func_DynamicTimeZone },
     { "EnumerateTraceGuidsEx", func_EnumerateTraceGuidsEx },

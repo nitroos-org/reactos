@@ -268,6 +268,13 @@ typedef enum _POLICY_AUDIT_EVENT_TYPE {
   AuditCategoryDirectoryServiceAccess,
   AuditCategoryAccountLogon
 } POLICY_AUDIT_EVENT_TYPE, *PPOLICY_AUDIT_EVENT_TYPE;
+
+typedef struct _AUDIT_POLICY_INFORMATION
+{
+    GUID AuditSubCategoryGuid;
+    ULONG AuditingInformation;
+    GUID AuditCategoryGuid;
+} AUDIT_POLICY_INFORMATION, *PAUDIT_POLICY_INFORMATION;
 typedef enum _POLICY_DOMAIN_INFORMATION_CLASS {
   PolicyDomainIPSecReferenceInformation = 1,
   PolicyDomainQualityOfServiceInformation,
