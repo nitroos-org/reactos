@@ -578,6 +578,13 @@ HDA_AllocateDmaBufferWithNotification(
 		return STATUS_NO_MEMORY;
 	}
 
+	//The call may return fewer pages than asked for
+	if (MmGetMdlByteCount(mdl) < allocSize) {
+		MmFreePagesFromMdl(mdl);
+		ExFreePool(mdl);
+		return STATUS_NO_MEMORY;
+	}
+
 	WdfInterruptAcquireLock(devData->FdoContext->Interrupt);
 	stream->mdlBuf = mdl;
 	stream->bufSz = (UINT32)RequestedBufferSize;
@@ -598,7 +605,7 @@ HDA_AllocateDmaBufferWithNotification(
 		PPFN_NUMBER pfnArray = MmGetMdlPfnArray(mdl);
 		UINT32 offset = allocOffset;
 		while (halfSize > 0) {
-			if (numBlocks > HDA_MAX_BDL_ENTRIES) {
+			if (numBlocks >= HDA_MAX_BDL_ENTRIES) {
 				SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL, "%s Too many BDL entries!\n", __func__);
 				numBlocks = HDA_MAX_BDL_ENTRIES;
 				break;
@@ -630,7 +637,7 @@ HDA_AllocateDmaBufferWithNotification(
 		}
 
 		while (size > 0) {
-			if (numBlocks > HDA_MAX_BDL_ENTRIES) {
+			if (numBlocks >= HDA_MAX_BDL_ENTRIES) {
 				SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_IOCTL, "%s Too many BDL entries!\n", __func__);
 				numBlocks = HDA_MAX_BDL_ENTRIES;
 				break;
