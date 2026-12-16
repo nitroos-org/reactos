@@ -577,6 +577,72 @@ static PWSTR AccountSidString(PCWSTR Account)
 static DWORD RunChildFlags(PCWSTR User, PCWSTR Password, DWORD LogonFlags, PCSTR ModeA, PCWSTR Desktop,
                            BOOL *Started, DWORD *Error);
 
+/* The child of the environment rows: 0 if K18SECLENV has the value the parent put in the block it passed */
+#define ENV_NAME "K18SECLENV"
+#define ENV_VALUE "seclogon-env"
+static DWORD ChildEnv(VOID)
+{
+    CHAR Value[64];
+    DWORD Length;
+
+    Length = GetEnvironmentVariableA(ENV_NAME, Value, sizeof(Value));
+    if (Length == 0 || Length >= sizeof(Value))
+        return 1;
+    return strcmp(Value, ENV_VALUE) ? 2 : 0;
+}
+
+/*
+ * The child with an environment block of the caller: SystemRoot and K18SECLENV, as UTF-16 (CREATE_UNICODE_ENVIRONMENT)
+ * or ANSI. Returns the exit code of the child, MAXDWORD if it did not start.
+ */
+static DWORD RunChildEnv(PCWSTR User, PCWSTR Password, BOOL Unicode, BOOL *Started, DWORD *Error)
+{
+    WCHAR Exe[MAX_PATH], Command[MAX_PATH + 128], SystemRoot[MAX_PATH];
+    WCHAR BlockW[2 * MAX_PATH];
+    CHAR BlockA[2 * MAX_PATH];
+    STARTUPINFOW Si;
+    PROCESS_INFORMATION Pi;
+    DWORD Exit = MAXDWORD, Wait;
+    SIZE_T Used;
+    BOOL Ok;
+
+    if (!GetEnvironmentVariableW(L"SystemRoot", SystemRoot, RTL_NUMBER_OF(SystemRoot)))
+        StringCchCopyW(SystemRoot, RTL_NUMBER_OF(SystemRoot), L"C:\\ReactOS");
+
+    /* "SystemRoot=...\0K18SECLENV=seclogon-env\0\0" */
+    ZeroMemory(BlockW, sizeof(BlockW));
+    StringCchPrintfW(BlockW, RTL_NUMBER_OF(BlockW), L"SystemRoot=%ls", SystemRoot);
+    Used = wcslen(BlockW) + 1;
+    StringCchCopyW(BlockW + Used, RTL_NUMBER_OF(BlockW) - Used, L"" ENV_NAME L"=" ENV_VALUE);
+    ZeroMemory(BlockA, sizeof(BlockA));
+    StringCchPrintfA(BlockA, sizeof(BlockA), "SystemRoot=%ls", SystemRoot);
+    Used = strlen(BlockA) + 1;
+    StringCchCopyA(BlockA + Used, sizeof(BlockA) - Used, ENV_NAME "=" ENV_VALUE);
+
+    GetModuleFileNameW(NULL, Exe, RTL_NUMBER_OF(Exe));
+    StringCchPrintfW(Command, RTL_NUMBER_OF(Command), L"\"%ls\" CreateProcessWithLogon child env", Exe);
+    ZeroMemory(&Si, sizeof(Si));
+    Si.cb = sizeof(Si);
+    SetLastError(0xdeadbeef);
+    Ok = CreateProcessWithLogonW(User, L".", Password, 0, NULL, Command,
+                                 Unicode ? CREATE_UNICODE_ENVIRONMENT : 0,
+                                 Unicode ? (PVOID)BlockW : (PVOID)BlockA,
+                                 NULL, &Si, &Pi);
+    *Error = GetLastError();
+    *Started = Ok;
+    if (!Ok)
+        return MAXDWORD;
+    CloseHandle(Pi.hThread);
+    Wait = WaitForSingleObject(Pi.hProcess, 60000);
+    ok(Wait == WAIT_OBJECT_0, "the env child did not exit: %lu\n", Wait);
+    if (Wait != WAIT_OBJECT_0)
+        TerminateProcess(Pi.hProcess, 1);
+    else if (!GetExitCodeProcess(Pi.hProcess, &Exit))
+        Exit = MAXDWORD;
+    CloseHandle(Pi.hProcess);
+    return Exit;
+}
+
 static DWORD RunChild(PCWSTR User, PCWSTR Password, PCSTR ModeA, PCWSTR Desktop, BOOL *Started, DWORD *Error)
 {
     return RunChildFlags(User, Password, 0, ModeA, Desktop, Started, Error);
@@ -651,11 +717,23 @@ START_TEST(CreateProcessWithLogon)
             ExitProcess(ChildGrand(argv[4]));
         if (!strcmp(argv[3], "winstadir"))
             ExitProcess(ChildWinStaDir());
+        if (!strcmp(argv[3], "env"))
+            ExitProcess(ChildEnv());
         ExitProcess(CONSOLE_EXIT);
     }
 
     if (!CreateTestUser(User, RTL_NUMBER_OF(User)))
         return;
+
+    /* The environment block of the caller reaches the program, UTF-16 and ANSI */
+    Exit = RunChildEnv(User, TestPassword, TRUE, &Started, &Error);
+    ok(Started, "CreateProcessWithLogonW (UTF-16 environment) failed: %lu\n", Error);
+    if (Started)
+        ok(Exit == 0, "UTF-16 environment child: exit %lu\n", Exit);
+    Exit = RunChildEnv(User, TestPassword, FALSE, &Started, &Error);
+    ok(Started, "CreateProcessWithLogonW (ANSI environment) failed: %lu\n", Error);
+    if (Started)
+        ok(Exit == 0, "ANSI environment child: exit %lu\n", Exit);
     NamespaceAces = NamespaceAceCount(&NamespaceBytes);
 
     hWinSta = GetProcessWindowStation();
