@@ -687,6 +687,25 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
     /* 6. Revert impersonation */
     CsrRevertToSelf();
 
+    /*
+     * The sizes come from the registry and from the STARTUPINFO of the caller.
+     * Keep them within what the size-setting calls accept: a positive buffer
+     * whose cells fit in CONIO_BUFFER_MAX_BYTES, and a window of at least one
+     * cell that is not larger than the buffer. Otherwise use the defaults.
+     * (Behaviour of Windows for such sizes: VERIFY ON ORACLE.)
+     */
+    if (ConsoleInfo->ScreenBufferSize.X <= 0 || ConsoleInfo->ScreenBufferSize.Y <= 0 ||
+        (ULONGLONG)ConsoleInfo->ScreenBufferSize.X * ConsoleInfo->ScreenBufferSize.Y *
+            sizeof(CHAR_INFO) > CONIO_BUFFER_MAX_BYTES)
+    {
+        ConsoleInfo->ScreenBufferSize.X = 120;
+        ConsoleInfo->ScreenBufferSize.Y = 9001;
+    }
+    if (ConsoleInfo->WindowSize.X <= 0) ConsoleInfo->WindowSize.X = 120;
+    if (ConsoleInfo->WindowSize.Y <= 0) ConsoleInfo->WindowSize.Y = 30;
+    ConsoleInfo->WindowSize.X = min(ConsoleInfo->WindowSize.X, ConsoleInfo->ScreenBufferSize.X);
+    ConsoleInfo->WindowSize.Y = min(ConsoleInfo->WindowSize.Y, ConsoleInfo->ScreenBufferSize.Y);
+
     /* Set-up the code page */
     ConsoleInfo->CodePage = GetOEMCP();
 

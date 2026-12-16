@@ -80,6 +80,7 @@ list(APPEND SOURCE
     ConsoleResize.c
     ConsoleViewFollow.c
     ConsoleViewWithinLargest.c
+    ConsoleWindowRectBounds.c
     ConsoleFramebufferCommit.c
     ConsoleVirtualTerminal.c
     ConsoleVirtualTerminalInput.c
