@@ -269,7 +269,22 @@ HRESULT WINAPI CAppsFolder::ParseDisplayName(HWND hwndOwner, LPBC pbc, LPOLESTR 
         return E_INVALIDARG;
     ScanStartMenus(FindAppCb, &f);
     if (!f.found)
-        return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    {
+        /* an application that its package keeps out of the list (AppListEntry none) is not an item of the enumeration, but its
+         * id parses (Windows 10 22H2, W4-04b) while the packaged activation would start it */
+        if (!SHELL_IsPackagedId(lpszDisplayName) || !SHELL_PackagedIdStartable(lpszDisplayName))
+            return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+        LPCWSTR app = wcschr(lpszDisplayName, L'!') + 1;
+        LPITEMIDLIST pidlHidden = CreateAppPidl(lpszDisplayName, L"", app, L"");
+        if (!pidlHidden)
+            return E_OUTOFMEMORY;
+        *ppidl = pidlHidden;
+        if (pchEaten)
+            *pchEaten = (ULONG)wcslen(lpszDisplayName);
+        if (pdwAttributes && *pdwAttributes)
+            GetAttributesOf(1, (PCUITEMID_CHILD_ARRAY)&pidlHidden, pdwAttributes);
+        return S_OK;
+    }
 
     LPITEMIDLIST pidl = CreateAppPidl(lpszDisplayName, f.lnk, f.name, f.target);
     if (!pidl)
@@ -364,7 +379,7 @@ HRESULT WINAPI CAppsFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD dwFlags
         return E_INVALIDARG;
     LPCWSTR id, lnk, name, str;
     if (!pidl->mkid.cb) /* the folder itself */
-        str = (dwFlags & SHGDN_FORPARSING) ? L"shell:AppsFolder" : L"Applications";
+        str = (dwFlags & SHGDN_FORPARSING) ? L"::{4234D49B-0245-4DF3-B780-3893943456E1}" : L"Applications";
     else if (GetAppStrings(pidl, &id, &lnk, &name))
         str = (dwFlags & SHGDN_FORPARSING) ? id : name;
     else
@@ -430,8 +445,8 @@ HRESULT WINAPI CAppsFolder::GetDetailsEx(PCUITEMID_CHILD pidl, const SHCOLUMNID 
     {
         WCHAR target[MAX_PATH];
         CComPtr<IShellLinkW> psl;
-        if (!lnk[0]) /* a packaged app: its executable */
-            return exe[0] ? SetBstr(exe, pv) : HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        if (!lnk[0] || SHELL_IsPackagedId(id)) /* a packaged app has no link target (Windows 10: 0x80070490), also when a shortcut carries its id */
+            return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
         CComPtr<IPersistFile> ppf;
         if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARG(IShellLinkW, &psl))) &&
             SUCCEEDED(psl->QueryInterface(IID_PPV_ARG(IPersistFile, &ppf))) &&

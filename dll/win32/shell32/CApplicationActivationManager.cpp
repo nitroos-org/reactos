@@ -407,12 +407,17 @@ BOOL SHELL32_EnumPackagedApps(BOOL (*pfnCallback)(PVOID, LPCWSTR, LPCWSTR, LPCWS
             for (DWORD j = 0; fCont && RegEnumKeyW(hApps, j, szApp, _countof(szApp)) == ERROR_SUCCESS; j++)
             {
                 HKEY hOne;
-                WCHAR szExe[MAX_PATH], szTitle[256], szId[400], szPath[MAX_PATH];
+                WCHAR szExe[MAX_PATH], szTitle[256], szId[400], szPath[MAX_PATH], szBestExe[MAX_PATH], szBestDir[MAX_PATH], szBestPkg[256];
+                DWORD dwListed = 1, cbListed = sizeof(dwListed), dwListType;
                 if (!IsPlainName(szApp, 128) || RegOpenKeyExW(hApps, szApp, 0, KEY_QUERY_VALUE, &hOne) != ERROR_SUCCESS)
                     continue;
                 // a UWP application has no Executable: not a program, not listed
                 if (GetRegString(hOne, L"Executable", szExe, _countof(szExe)) && IsPlainRelativePath(szExe))
                 {
+                    // AppListEntry "none": the manifest keeps the application out of the app list. It is still started by its id.
+                    if (RegQueryValueExW(hOne, L"AppListEntry", NULL, &dwListType, (LPBYTE)&dwListed, &cbListed) != ERROR_SUCCESS ||
+                        dwListType != REG_DWORD)
+                        dwListed = 1;
                     if (!fChecked)
                     {
                         fChecked = TRUE;
@@ -420,7 +425,9 @@ BOOL SHELL32_EnumPackagedApps(BOOL (*pfnCallback)(PVOID, LPCWSTR, LPCWSTR, LPCWS
                     }
                     if (!GetRegString(hOne, L"DisplayName", szTitle, _countof(szTitle)) || !szTitle[0])
                         StringCchCopyW(szTitle, _countof(szTitle), szApp);
-                    if (fRegistered &&
+                    // one item per application: the version the activation of the id starts
+                    if (dwListed && fRegistered &&
+                        FindBestPackagedApp(hPackages, szFamily, szApp, szBestExe, szBestDir, szBestPkg) && !lstrcmpW(szBestPkg, szName) &&
                         SUCCEEDED(StringCchPrintfW(szId, _countof(szId), L"%s!%s", szFamily, szApp)) &&
                         SUCCEEDED(StringCchPrintfW(szPath, _countof(szPath), L"%s\\WindowsApps\\%s\\%s", szRoot, szDir, szExe)))
                         fCont = pfnCallback(pCtx, szId, szTitle, szPath);

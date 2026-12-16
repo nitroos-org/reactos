@@ -47,6 +47,61 @@ static BOOL MakeLink(LPCWSTR path, LPCWSTR aumid)
     return SUCCEEDED(psl->QueryInterface(IID_PPV_ARG(IPersistFile, &ppf))) && SUCCEEDED(ppf->Save(path, TRUE));
 }
 
+#define MAX_LISTED 256
+static WCHAR s_Listed[MAX_LISTED][400];
+static int s_ListedCount;
+
+static BOOL IsListed(LPCWSTR id)
+{
+    for (int i = 0; i < s_ListedCount; i++)
+        if (!wcscmp(s_Listed[i], id))
+            return TRUE;
+    return FALSE;
+}
+
+/* The applications the machine's package records mark AppListEntry 0 ("none": not for the app list) whose package is staged:
+ * their ids PackageFamilyName!AppId, up to max. Returns how many there are. */
+static int GetUnlistedIds(WCHAR ids[][400], int max)
+{
+    HKEY hPackages;
+    WCHAR szName[256];
+    int n = 0;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages", 0, KEY_READ | KEY_WOW64_64KEY, &hPackages) != ERROR_SUCCESS)
+        return 0;
+    for (DWORD i = 0; RegEnumKeyW(hPackages, i, szName, _countof(szName)) == ERROR_SUCCESS; i++)
+    {
+        HKEY hPkg, hApps;
+        WCHAR szFamily[256];
+        DWORD dwState = 0, cb = sizeof(dwState), cbFam = sizeof(szFamily) - sizeof(WCHAR), dwType;
+
+        if (RegOpenKeyExW(hPackages, szName, 0, KEY_READ, &hPkg) != ERROR_SUCCESS)
+            continue;
+        if (RegQueryValueExW(hPkg, L"State", NULL, &dwType, (LPBYTE)&dwState, &cb) == ERROR_SUCCESS && dwType == REG_DWORD && dwState == 1 &&
+            RegQueryValueExW(hPkg, L"Family", NULL, &dwType, (LPBYTE)szFamily, &cbFam) == ERROR_SUCCESS && dwType == REG_SZ &&
+            RegOpenKeyExW(hPkg, L"Applications", 0, KEY_READ, &hApps) == ERROR_SUCCESS)
+        {
+            WCHAR szApp[256];
+            szFamily[cbFam / sizeof(WCHAR)] = 0;
+            for (DWORD j = 0; RegEnumKeyW(hApps, j, szApp, _countof(szApp)) == ERROR_SUCCESS; j++)
+            {
+                HKEY hOne;
+                DWORD dwListed = 1, cbL = sizeof(dwListed);
+                if (RegOpenKeyExW(hApps, szApp, 0, KEY_QUERY_VALUE, &hOne) != ERROR_SUCCESS)
+                    continue;
+                if (RegQueryValueExW(hOne, L"AppListEntry", NULL, &dwType, (LPBYTE)&dwListed, &cbL) == ERROR_SUCCESS &&
+                    dwType == REG_DWORD && dwListed == 0 && n < max)
+                    StringCchPrintfW(ids[n++], 400, L"%s!%s", szFamily, szApp);
+                RegCloseKey(hOne);
+            }
+            RegCloseKey(hApps);
+        }
+        RegCloseKey(hPkg);
+    }
+    RegCloseKey(hPackages);
+    return n;
+}
+
 static void TestLaunch(LPCWSTR id)
 {
     WCHAR url[MAX_PATH + 32];
@@ -124,12 +179,27 @@ START_TEST(AppsFolder)
             withName++;
         if (SUCCEEDED(item->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, &id)) && id && *id)
             withId++;
-        if (SUCCEEDED(item2->GetString(s_TargetParsingPath, &target)) && target && *target)
+        HRESULT hrTarget = item2->GetString(s_TargetParsingPath, &target);
+        if (SUCCEEDED(hrTarget) && target && *target)
             withTarget++;
-        if (id && wcschr(id, L'!')) /* a packaged app: PackageFamilyName!AppId, its executable is the target */
+        if (id && s_ListedCount < MAX_LISTED)
+            StringCchCopyW(s_Listed[s_ListedCount++], 400, id);
+        /* measured on Windows 10 22H2 (W4-01): the relative parsing name is the same bare id, no item has a file system path */
+        {
+            LPWSTR rel = NULL, fs = NULL;
+            HRESULT hrRel = item->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &rel);
+            HRESULT hrFs = item->GetDisplayName(SIGDN_FILESYSPATH, &fs);
+            ok(SUCCEEDED(hrRel) && rel && id && !wcscmp(rel, id), "relative parsing name [%ls], absolute [%ls]\n", rel, id);
+            ok_hex(hrFs, 0x80070057);
+            if (id && !wcsncmp(id, L"shell:", 6))
+                ok(0, "the parsing name [%ls] has a prefix\n", id);
+            CoTaskMemFree(rel);
+            CoTaskMemFree(fs);
+        }
+        if (id && wcschr(id, L'!')) /* a packaged app: PackageFamilyName!AppId; measured (W4-01): no link target, 0x80070490 */
         {
             pkgItems++;
-            if (!target || GetFileAttributesW(target) == INVALID_FILE_ATTRIBUTES)
+            if (hrTarget != HRESULT_FROM_WIN32(ERROR_NOT_FOUND))
                 pkgBad++;
         }
         if (name && id && !wcscmp(name, L"NitroAppsFolderTestPlain"))
@@ -149,8 +219,114 @@ START_TEST(AppsFolder)
     ok(count == withName, "%d items, %d with a name\n", count, withName);
     ok(count == withId, "%d items, %d with a parsing name\n", count, withId);
     ok(withTarget > 0, "no item has a target (%d items)\n", count);
-    ok(pkgBad == 0, "%d of %d packaged apps have no executable as target\n", pkgBad, pkgItems);
+    ok(pkgBad == 0, "%d of %d packaged apps have a target (Windows: 0x80070490)\n", pkgBad, pkgItems);
+
+    /* end of enumeration, measured on Windows 10 22H2 (W4-03) */
+    if (en)
+    {
+        CComPtr<IShellItem> it;
+        ULONG got = 5;
+        HRESULT hrEnd = en->Next(1, &it, &got);
+        ok_hex(hrEnd, S_FALSE);
+        ok(got == 0 && !it, "after the last item: fetched %lu, item %p\n", got, it.p);
+        it.Release();
+        got = 5;
+        hrEnd = en->Next(1, &it, &got);
+        ok_hex(hrEnd, S_FALSE);
+        ok(got == 0 && !it, "a second Next at the end: fetched %lu, item %p\n", got, it.p);
+        ok_hex(en->Reset(), S_OK);
+        if (count >= 3)
+        {
+            IShellItem *five[5] = { (IShellItem *)(SIZE_T)0xdddddddd, (IShellItem *)(SIZE_T)0xdddddddd,
+                                    (IShellItem *)(SIZE_T)0xdddddddd, (IShellItem *)(SIZE_T)0xdddddddd,
+                                    (IShellItem *)(SIZE_T)0xdddddddd };
+            for (int i = 0; i < count - 3; i++)
+            {
+                CComPtr<IShellItem> skipIt;
+                ULONG one = 0;
+                LPWSTR sid = NULL;
+                ok_hex(en->Next(1, &skipIt, &one), S_OK);
+                if (i == 0 && skipIt && SUCCEEDED(skipIt->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, &sid)))
+                {
+                    ok(!wcscmp(sid, s_Listed[0]), "first id after Reset [%ls], before [%ls]\n", sid, s_Listed[0]);
+                    CoTaskMemFree(sid);
+                }
+            }
+            got = 0;
+            hrEnd = en->Next(5, five, &got);
+            ok_hex(hrEnd, S_FALSE);
+            ok(got == 3, "Next(5) with 3 left fetched %lu\n", got);
+            ok(five[0] && five[1] && five[2], "the three fetched entries are not all set\n");
+            ok(five[3] == (IShellItem *)(SIZE_T)0xdddddddd && five[4] == (IShellItem *)(SIZE_T)0xdddddddd,
+               "the entries after the fetched ones were written (%p %p)\n", five[3], five[4]);
+            for (int i = 0; i < 3; i++)
+                if (five[i])
+                    five[i]->Release();
+        }
+    }
+
+    /* the folder item itself (W4-02): the parsing name is its class id, it has no file system path */
+    if (folder)
+    {
+        LPWSTR fa = NULL, fr = NULL, ff = NULL;
+        ok_hex(folder->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, &fa), S_OK);
+        ok_hex(folder->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &fr), S_OK);
+        ok(fa && !wcsicmp(fa, L"::{4234D49B-0245-4DF3-B780-3893943456E1}"), "folder absolute parsing name [%ls]\n", fa);
+        ok(fr && !wcsicmp(fr, L"::{4234D49B-0245-4DF3-B780-3893943456E1}"), "folder relative parsing name [%ls]\n", fr);
+        ok_hex(folder->GetDisplayName(SIGDN_FILESYSPATH, &ff), 0x80070057);
+        CoTaskMemFree(fa);
+        CoTaskMemFree(fr);
+        CoTaskMemFree(ff);
+    }
     trace("%d packaged apps listed\n", pkgItems);
+
+    /* every id once (two registered versions of one package are one application), and none that the manifest keeps out of the app list;
+     * what such an application starts by its id still starts (its package's other applications are listed: the package is registered) */
+    for (int i = 0; i < s_ListedCount; i++)
+        for (int j = i + 1; j < s_ListedCount; j++)
+            ok(wcscmp(s_Listed[i], s_Listed[j]) != 0, "the id %ls is listed twice\n", s_Listed[i]);
+    {
+        static WCHAR unlisted[16][400];
+        int nUnlisted = GetUnlistedIds(unlisted, _countof(unlisted));
+        trace("%d applications are marked AppListEntry none\n", nUnlisted);
+        for (int i = 0; i < nUnlisted; i++)
+        {
+            ok(!IsListed(unlisted[i]), "%ls is marked AppListEntry none and is listed\n", unlisted[i]);
+            {   /* measured (W4-04b): the id of such an application still parses */
+                WCHAR url[500];
+                PIDLIST_ABSOLUTE pidlHidden = NULL;
+                StringCchPrintfW(url, _countof(url), L"shell:AppsFolder\\%s", unlisted[i]);
+                hr = SHParseDisplayName(url, NULL, &pidlHidden, 0, NULL);
+                ok_hex(hr, S_OK);
+                if (pidlHidden)
+                    CoTaskMemFree(pidlHidden);
+            }
+            WCHAR *bang = wcschr(unlisted[i], L'!');
+            BOOL registered = FALSE;
+            if (bang)
+                for (int k = 0; k < s_ListedCount; k++)
+                    if (!wcsncmp(s_Listed[k], unlisted[i], bang - unlisted[i] + 1))
+                        registered = TRUE;
+            if (registered)
+            {
+                WCHAR url[460];
+                SHELLEXECUTEINFOW sei = { sizeof(sei) };
+                StringCchPrintfW(url, _countof(url), L"shell:AppsFolder\\%s", unlisted[i]);
+                sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+                sei.lpFile = url;
+                sei.nShow = SW_HIDE;
+                SetLastError(0xDEADBEEF);
+                BOOL ret = ShellExecuteExW(&sei);
+                ok(ret, "ShellExecuteEx(%ls) of an unlisted application failed, error %lu\n", url, GetLastError());
+                if (ret && sei.hProcess)
+                {
+                    if (WaitForSingleObject(sei.hProcess, 3000) == WAIT_TIMEOUT)
+                        TerminateProcess(sei.hProcess, 0);
+                    CloseHandle(sei.hProcess);
+                }
+            }
+        }
+    }
     ok(sawAumid, "the shortcut with an application id is not listed\n");
     ok(!wcsncmp(plainId, L"Microsoft.AutoGenerated.{", 25), "id of a plain shortcut is [%ls]\n", plainId);
 
