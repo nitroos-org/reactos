@@ -377,6 +377,64 @@ BOOL SHELL_IsUnderPackageStore(LPCWSTR pszPath)
     return GetLongPathNameW(pszPath, szLong, _countof(szLong)) && !_wcsnicmp(szLong, szStore, cch);
 }
 
+// The applications of the packages that are staged and registered for the calling user, for the applications
+// folder: callback(ctx, "PackageFamilyName!AppId", display name, full path of the executable); FALSE stops.
+BOOL SHELL32_EnumPackagedApps(BOOL (*pfnCallback)(PVOID, LPCWSTR, LPCWSTR, LPCWSTR), PVOID pCtx)
+{
+    HKEY hPackages;
+    WCHAR szRoot[MAX_PATH], szName[256];
+    BOOL fCont = TRUE;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, APPX_STORE_PACKAGES, 0, KEY_READ | KEY_WOW64_64KEY, &hPackages) != ERROR_SUCCESS)
+        return TRUE;
+    GetPackageRoot(szRoot);
+    for (DWORD i = 0; fCont && RegEnumKeyW(hPackages, i, szName, _countof(szName)) == ERROR_SUCCESS; i++)
+    {
+        HKEY hPkg, hApps;
+        WCHAR szFamily[256], szDir[MAX_PATH];
+        DWORD dwState = 0, cb = sizeof(dwState), dwType;
+
+        if (!IsPlainName(szName, 200) || RegOpenKeyExW(hPackages, szName, 0, KEY_READ, &hPkg) != ERROR_SUCCESS)
+            continue;
+        if (RegQueryValueExW(hPkg, L"State", NULL, &dwType, (LPBYTE)&dwState, &cb) == ERROR_SUCCESS &&
+            dwType == REG_DWORD && dwState == APPX_PKG_STAGED &&
+            GetRegString(hPkg, L"Family", szFamily, _countof(szFamily)) && IsPlainName(szFamily, 100) &&
+            GetRegString(hPkg, L"Directory", szDir, _countof(szDir)) && IsPlainName(szDir, 200) &&
+            RegOpenKeyExW(hPkg, L"Applications", 0, KEY_READ, &hApps) == ERROR_SUCCESS)
+        {
+            WCHAR szApp[256];
+            BOOL fRegistered = FALSE, fChecked = FALSE;
+            for (DWORD j = 0; fCont && RegEnumKeyW(hApps, j, szApp, _countof(szApp)) == ERROR_SUCCESS; j++)
+            {
+                HKEY hOne;
+                WCHAR szExe[MAX_PATH], szTitle[256], szId[400], szPath[MAX_PATH];
+                if (!IsPlainName(szApp, 128) || RegOpenKeyExW(hApps, szApp, 0, KEY_QUERY_VALUE, &hOne) != ERROR_SUCCESS)
+                    continue;
+                // a UWP application has no Executable: not a program, not listed
+                if (GetRegString(hOne, L"Executable", szExe, _countof(szExe)) && IsPlainRelativePath(szExe))
+                {
+                    if (!fChecked)
+                    {
+                        fChecked = TRUE;
+                        fRegistered = IsRegisteredForUser(szName) == ERROR_SUCCESS;
+                    }
+                    if (!GetRegString(hOne, L"DisplayName", szTitle, _countof(szTitle)) || !szTitle[0])
+                        StringCchCopyW(szTitle, _countof(szTitle), szApp);
+                    if (fRegistered &&
+                        SUCCEEDED(StringCchPrintfW(szId, _countof(szId), L"%s!%s", szFamily, szApp)) &&
+                        SUCCEEDED(StringCchPrintfW(szPath, _countof(szPath), L"%s\\WindowsApps\\%s\\%s", szRoot, szDir, szExe)))
+                        fCont = pfnCallback(pCtx, szId, szTitle, szPath);
+                }
+                RegCloseKey(hOne);
+            }
+            RegCloseKey(hApps);
+        }
+        RegCloseKey(hPkg);
+    }
+    RegCloseKey(hPackages);
+    return fCont;
+}
+
 // Starts the application PackageFamilyName!ApplicationId of an installed package that is registered
 // for the calling user. ACTIVATION_ERR_NOT_REGISTERED: no such application for this user.
 HRESULT SHELL_ActivatePackagedApp(LPCWSTR pszAumid, LPCWSTR pszArguments, HANDLE *phProcess)
