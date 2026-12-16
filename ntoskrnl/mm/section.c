@@ -2397,11 +2397,6 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         return STATUS_SUCCESS;
     }
 
-    if (MmIsDisabledPage(Process, Address))
-    {
-        return STATUS_ACCESS_VIOLATION;
-    }
-
     /*
      * Check for the virtual memory area being deleted.
      */
@@ -2442,6 +2437,17 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         }
 
         return STATUS_GUARD_PAGE_VIOLATION;
+    }
+
+    /*
+     * The entry of a page that is in memory but made guard or no access holds its frame and is not valid
+     * (MiSetPageProtect). The region tests above answer for both, the guard page included: its first touch
+     * removes the guard (MmAlterViewAttributes makes the entry valid) and raises the guard page status. Any
+     * other such entry is no access.
+     */
+    if (MmIsDisabledPage(Process, Address))
+    {
+        return STATUS_ACCESS_VIOLATION;
     }
 
     /* Every path below maps a page or waits for one; physical memory has no rmap */
