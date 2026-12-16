@@ -192,6 +192,57 @@ NetpCheckClientIsAdmin(VOID)
 }
 
 
+/* NERR_Success if the caller's token has the Administrators group or the LOCAL group enabled, else ERROR_ACCESS_DENIED */
+static
+NET_API_STATUS
+NetpCheckClientIsAdminOrLocal(VOID)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    SID_IDENTIFIER_AUTHORITY LocalAuthority = {SECURITY_LOCAL_SID_AUTHORITY};
+    PSID AdministratorsSid = NULL;
+    PSID LocalSid = NULL;
+    BOOL IsMember = FALSE;
+    NET_API_STATUS ApiStatus;
+
+    if (!AllocateAndInitializeSid(&NtAuthority,
+                                  2,
+                                  SECURITY_BUILTIN_DOMAIN_RID,
+                                  DOMAIN_ALIAS_RID_ADMINS,
+                                  0, 0, 0, 0, 0, 0,
+                                  &AdministratorsSid))
+        return GetLastError();
+
+    if (!AllocateAndInitializeSid(&LocalAuthority,
+                                  1,
+                                  SECURITY_LOCAL_RID,
+                                  0, 0, 0, 0, 0, 0, 0,
+                                  &LocalSid))
+    {
+        ApiStatus = GetLastError();
+        FreeSid(AdministratorsSid);
+        return ApiStatus;
+    }
+
+    ApiStatus = RpcImpersonateClient(NULL);
+    if (ApiStatus == NERR_Success)
+    {
+        if (!CheckTokenMembership(NULL, AdministratorsSid, &IsMember) ||
+            (!IsMember && !CheckTokenMembership(NULL, LocalSid, &IsMember)))
+            ApiStatus = GetLastError();
+
+        RpcRevertToSelf();
+    }
+
+    FreeSid(LocalSid);
+    FreeSid(AdministratorsSid);
+
+    if (ApiStatus == NERR_Success && !IsMember)
+        ApiStatus = ERROR_ACCESS_DENIED;
+
+    return ApiStatus;
+}
+
+
 /* Function 0 */
 unsigned long
 __stdcall
@@ -216,10 +267,14 @@ NetrWkstaGetInfo(
 
     TRACE("NetrWkstaGetInfo level %lu\n", Level);
 
-    /* Levels 100 and 101 are open to every caller; the others need an administrator */
+    /* The level is tested before the caller */
+    if (Level != 100 && Level != 101 && Level != 102 && Level != 502)
+        return ERROR_INVALID_LEVEL;
+
+    /* Levels 100 and 101 are open to every caller; the others need an administrator or a local caller */
     if (Level == 102 || Level == 502)
     {
-        dwResult = NetpCheckClientIsAdmin();
+        dwResult = NetpCheckClientIsAdminOrLocal();
         if (dwResult != NERR_Success)
             return dwResult;
     }
@@ -580,8 +635,8 @@ NetrWkstaUserEnum(
         return ERROR_INVALID_LEVEL;
     }
 
-    /* The list of logged-on users is for administrators */
-    dwResult = NetpCheckClientIsAdmin();
+    /* The list of logged-on users is for administrators and local callers */
+    dwResult = NetpCheckClientIsAdminOrLocal();
     if (dwResult != NERR_Success)
         return dwResult;
 
