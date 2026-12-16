@@ -33,6 +33,7 @@ list(APPEND SOURCE
     BindAckBounds.c
     TcpBindWire.c
     TcpNoAuth.c
+    TowerEndpointLength.c
     ${CMAKE_CURRENT_BINARY_DIR}/appcontainer_client_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/appcontainer_client_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_c.c
