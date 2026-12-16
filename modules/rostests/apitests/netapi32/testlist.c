@@ -27,6 +27,7 @@ extern void func_NetShare(void);
 extern void func_NetWkstaSetInfoAccess(void);
 extern void func_NetWkstaUserGetInfo(void);
 extern void func_SamAccessCheck(void);
+extern void func_SamSetPasswordClass(void);
 
 const struct test winetest_testlist[] =
 {
@@ -49,6 +50,7 @@ const struct test winetest_testlist[] =
     { "NetWkstaSetInfoAccess", func_NetWkstaSetInfoAccess },
     { "NetWkstaUserGetInfo", func_NetWkstaUserGetInfo },
     { "SamAccessCheck", func_SamAccessCheck },
+    { "SamSetPasswordClass", func_SamSetPasswordClass },
 
     { 0, 0 }
 };
