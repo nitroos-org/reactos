@@ -288,6 +288,13 @@ START_TEST(MmSessionImage)
     if (!Member0) return;
 
     Status = Load(Member0, &NameA, &A0);
+    if (Status == STATUS_CONFLICTING_ADDRESSES)
+    {
+        /* The range for session images (16 MB on amd64, 8 MB on i386) holds the images loaded before this one;
+           the win32k of a debug build alone is 11 MB on amd64. With no room left there is nothing to test */
+        skip(FALSE, "No room in session image space for the test images\n");
+        goto Out;
+    }
     ok_eq_hex(Status, STATUS_SUCCESS);
     ok(Member1 != NULL, "No process in session 1\n");
     if (!NT_SUCCESS(Status) || !Member1)
