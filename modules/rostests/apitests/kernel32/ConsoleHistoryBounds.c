@@ -77,6 +77,51 @@ SetHistorySize(DWORD Size)
     ok(pSetHistoryInfo(&Info), "pSetHistoryInfo(%lu) failed: %lu\n", Size, GetLastError());
 }
 
+#define TEST_VK_RETURN 0x0D
+#define TEST_VK_PRIOR 0x21
+#define TEST_VK_NEXT  0x22
+#define TEST_VK_UP    0x26
+#define TEST_VK_DOWN  0x28
+
+/* Five commands c1..c5 are in the history; the keys are pressed, then Enter, and the line that comes back is checked */
+static VOID
+RecallCase(const WORD *Keys, UINT Count, PCWSTR Expected, PCSTR What)
+{
+    INPUT_RECORD Records[32];
+    DWORD Written, Read = 0;
+    WCHAR Line[64];
+    UINT i;
+
+    ExpungeConsoleCommandHistoryW(ExeName);
+    TypeLine(L"c1");
+    TypeLine(L"c2");
+    TypeLine(L"c3");
+    TypeLine(L"c4");
+    TypeLine(L"c5");
+
+    RtlZeroMemory(Records, sizeof(Records));
+    for (i = 0; i < Count; i++)
+    {
+        Records[2 * i].EventType = KEY_EVENT;
+        Records[2 * i].Event.KeyEvent.bKeyDown = TRUE;
+        Records[2 * i].Event.KeyEvent.wRepeatCount = 1;
+        Records[2 * i].Event.KeyEvent.wVirtualKeyCode = Keys[i];
+        Records[2 * i + 1] = Records[2 * i];
+        Records[2 * i + 1].Event.KeyEvent.bKeyDown = FALSE;
+    }
+    Records[2 * Count].EventType = KEY_EVENT;
+    Records[2 * Count].Event.KeyEvent.bKeyDown = TRUE;
+    Records[2 * Count].Event.KeyEvent.wRepeatCount = 1;
+    Records[2 * Count].Event.KeyEvent.wVirtualKeyCode = TEST_VK_RETURN;
+    Records[2 * Count].Event.KeyEvent.uChar.UnicodeChar = L'\r';
+    Records[2 * Count + 1] = Records[2 * Count];
+    Records[2 * Count + 1].Event.KeyEvent.bKeyDown = FALSE;
+    WriteConsoleInputW(hIn, Records, 2 * Count + 2, &Written);
+    ZeroMemory(Line, sizeof(Line));
+    ok(ReadConsoleW(hIn, Line, _countof(Line), &Read, NULL), "%s: ReadConsoleW failed: %lu\n", What, GetLastError());
+    ok(Read == 4 && !wcsncmp(Line, Expected, 2), "%s: read %lu characters \"%.2ls\", expected \"%ls\"\n", What, Read, Line, Expected);
+}
+
 START_TEST(ConsoleHistoryBounds)
 {
     DWORD OldMode, Bytes;
@@ -206,6 +251,35 @@ START_TEST(ConsoleHistoryBounds)
                "buffers 0x%lx: not refused with 87 (error %lu)\n", BuffersRefused[i], GetLastError());
         }
         ok(pSetHistoryInfo(&Saved), "restoring the history settings failed: %lu\n", GetLastError());
+    }
+
+    /*
+     * Recalling a command (Windows 10 22H2 measured, five commands c1..c5): Page Up goes to the oldest command whatever
+     * the position was, Page Down to the newest; Up stops at the oldest command and does not wrap.
+     */
+    SetHistorySize(50);
+    {
+        static const WORD PgUp[] = { TEST_VK_PRIOR };
+        static const WORD UpUpUpPgUp[] = { TEST_VK_UP, TEST_VK_UP, TEST_VK_UP, TEST_VK_PRIOR };
+        static const WORD UpX5[] = { TEST_VK_UP, TEST_VK_UP, TEST_VK_UP, TEST_VK_UP, TEST_VK_UP };
+        static const WORD UpX6[] = { TEST_VK_UP, TEST_VK_UP, TEST_VK_UP, TEST_VK_UP, TEST_VK_UP, TEST_VK_UP };
+        static const WORD PgUpPgDn[] = { TEST_VK_PRIOR, TEST_VK_NEXT };
+        static const WORD PgUpUp[] = { TEST_VK_PRIOR, TEST_VK_UP };
+        static const WORD PgUpDown[] = { TEST_VK_PRIOR, TEST_VK_DOWN };
+        static const WORD PgDn[] = { TEST_VK_NEXT };
+        static const WORD UpUpPgUpUp[] = { TEST_VK_UP, TEST_VK_UP, TEST_VK_PRIOR, TEST_VK_UP };
+        static const WORD UpX4PgUpDown[] = { TEST_VK_UP, TEST_VK_UP, TEST_VK_UP, TEST_VK_UP, TEST_VK_PRIOR, TEST_VK_DOWN };
+
+        RecallCase(PgUp, _countof(PgUp), L"c1", "PgUp");
+        RecallCase(UpUpUpPgUp, _countof(UpUpUpPgUp), L"c1", "Up Up Up PgUp");
+        RecallCase(UpX5, _countof(UpX5), L"c1", "Up x5");
+        RecallCase(UpX6, _countof(UpX6), L"c1", "Up x6");
+        RecallCase(PgUpPgDn, _countof(PgUpPgDn), L"c5", "PgUp PgDn");
+        RecallCase(PgUpUp, _countof(PgUpUp), L"c1", "PgUp Up");
+        RecallCase(PgUpDown, _countof(PgUpDown), L"c2", "PgUp Down");
+        RecallCase(PgDn, _countof(PgDn), L"c5", "PgDn");
+        RecallCase(UpUpPgUpUp, _countof(UpUpPgUpUp), L"c1", "Up Up PgUp Up");
+        RecallCase(UpX4PgUpDown, _countof(UpX4PgUpDown), L"c2", "Up x4 PgUp Down");
     }
 
     SetConsoleNumberOfCommandsW(50, ExeName);

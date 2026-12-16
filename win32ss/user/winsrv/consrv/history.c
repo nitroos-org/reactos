@@ -287,13 +287,18 @@ HistoryRecallHistory(PCONSRV_CONSOLE Console,
                      PUNICODE_STRING Entry)
 {
     PHISTORY_BUFFER Hist = HistoryCurrentBuffer(Console, ExeName);
-    ULONG Position = 0;
+    LONGLONG Position;
 
     if (!Hist || Hist->NumEntries == 0) return FALSE;
 
-    Position = Hist->Position + Offset;
-    Position = min(max(Position, 0), Hist->NumEntries - 1);
-    Hist->Position = Position;
+    /*
+     * The position stops at the oldest and at the newest entry: it does not wrap
+     * (Windows 10 22H2 measured: Up at the oldest entry stays on it, Page Up goes
+     * to the oldest and Page Down to the newest entry whatever the position was).
+     */
+    Position = (LONGLONG)Hist->Position + Offset;
+    Position = min(max(Position, 0), (LONGLONG)Hist->NumEntries - 1);
+    Hist->Position = (ULONG)Position;
 
     *Entry = Hist->Entries[Hist->Position];
     return TRUE;
