@@ -286,6 +286,7 @@ list(APPEND SOURCE
     ProcessIdToSessionId.c
     AdvapiModules.c
     ProcThreadMitigation.c
+    GatherScatterOverlapped.c
     QueryCycleTime.c
     QueryIdleCycleTimeEx.c
     QueryUnbiasedInterruptTime.c
