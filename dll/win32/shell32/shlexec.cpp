@@ -2613,9 +2613,10 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
         }
     }
 
-    /* an id Family!App of a package family with a record is started by the packaged activation whatever else is set: no context
-     * menu handler, no class (SEE_MASK_CLASSNAME / CLASSKEY, a class registered for the name) can take it, and its result is final */
-    if (!(sei_tmp.fMask & SEE_MASK_IDLIST) && StrCmpNIW(sei_tmp.lpFile, L"shell:AppsFolder\\", 17) == 0 &&
+    /* an id Family!App of a package family with a record is started by the packaged activation whatever else is set (SEE_MASK_INVOKEIDLIST
+     * included, when there is no item list): no context menu handler, no class (SEE_MASK_CLASSNAME / CLASSKEY, a class registered for the
+     * name or its extension) can take it, and its result is final. An item list is the other route and is decided where it is read. */
+    if (!((sei_tmp.fMask & SEE_MASK_IDLIST) && sei_tmp.lpIDList) && StrCmpNIW(sei_tmp.lpFile, L"shell:AppsFolder\\", 17) == 0 &&
         SHELL_IsPackagedId(sei_tmp.lpFile + 17))
         return ShellExecutePackagedId(sei, sei_tmp);
 

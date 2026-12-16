@@ -394,7 +394,8 @@ BOOL SHELL_PackagedIdStartable(LPCWSTR pszId)
     return fFound;
 }
 
-// \\?\C:\x -> C:\x, \\?\UNC\s\x -> \\s\x, \\localhost\C$\x (and the machine's own name, 127.0.0.1) -> C:\x
+// \\?\C:\x -> C:\x, \\?\UNC\s\x -> \\s\x, \??\C:\x -> C:\x, \\localhost\C$\x (and the machine's own name, 127.0.0.1) -> C:\x.
+// Other \\?\ forms (GLOBALROOT, Volume{guid}) are kept as they are.
 static void CanonicalPrefix(LPWSTR psz)
 {
     if (!_wcsnicmp(psz, L"\\\\?\\UNC\\", 8))
@@ -402,7 +403,8 @@ static void CanonicalPrefix(LPWSTR psz)
         MoveMemory(psz + 2, psz + 8, (wcslen(psz + 8) + 1) * sizeof(WCHAR));
         psz[0] = psz[1] = L'\\';
     }
-    else if (!_wcsnicmp(psz, L"\\\\?\\", 4) || !_wcsnicmp(psz, L"\\??\\", 4))
+    else if ((!_wcsnicmp(psz, L"\\\\?\\", 4) || !_wcsnicmp(psz, L"\\??\\", 4)) && iswalpha(psz[4]) && psz[5] == L':' &&
+             (!psz[6] || psz[6] == L'\\'))
     {
         MoveMemory(psz, psz + 4, (wcslen(psz + 4) + 1) * sizeof(WCHAR));
     }
@@ -429,21 +431,55 @@ static void CanonicalPrefix(LPWSTR psz)
     }
 }
 
-// The final path of an existing file or directory (junctions, symbolic links, subst drives and shares followed), canonical form
-static BOOL FinalPathOf(LPCWSTR pszPath, LPWSTR pszOut, DWORD cchOut)
+extern "C" BOOL WINAPI SetThreadErrorMode(DWORD dwNewMode, LPDWORD lpOldMode);
+
+static BOOL IsDriveLetterPath(LPCWSTR psz)
 {
-    HANDLE hFile = CreateFileW(pszPath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                               FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    return iswalpha(psz[0]) && psz[1] == L':' && (!psz[2] || psz[2] == L'\\');
+}
+
+// The \\?\ and \\.\ forms that name an object or a volume other than by a drive letter or a share: \\?\GLOBALROOT\..., \\?\Volume{guid}\...,
+// \\.\... and \??\ with anything else. Such a path is not opened (it may be a pipe or a device): see SHELL_IsUnderPackageStore.
+static BOOL IsDeviceNamespacePath(LPCWSTR psz)
+{
+    return (psz[0] == L'\\' && (psz[1] == L'\\' || psz[1] == L'?') && (psz[2] == L'?' || psz[2] == L'.') && psz[3] == L'\\') &&
+           _wcsnicmp(psz, L"\\\\?\\UNC\\", 8) != 0;
+}
+
+// The final path of an existing file or directory (junctions, symbolic links, subst drives and shares followed), canonical form.
+// 0: not there, 1: Out has the final path, 2: it is there and its final path is not known. The path is a drive-letter path (a pipe, a share of
+// another machine or an empty removable drive is not touched: a failed critical-error is an error code, not a message box).
+static int FinalPathOf(LPCWSTR pszPath, LPWSTR pszOut, DWORD cchOut)
+{
+    DWORD dwOldMode;
+    HANDLE hFile;
     DWORD cch;
 
+    if (!IsDriveLetterPath(pszPath))
+        return 0;
+    {
+        WCHAR szRootDir[4] = { pszPath[0], L':', L'\\', 0 };
+        UINT uType = GetDriveTypeW(szRootDir);
+        if (uType == DRIVE_REMOTE || uType == DRIVE_NO_ROOT_DIR || uType == DRIVE_UNKNOWN)
+            return 0;
+    }
+    SetThreadErrorMode(SEM_FAILCRITICALERRORS, &dwOldMode);
+    hFile = CreateFileW(pszPath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                        FILE_FLAG_BACKUP_SEMANTICS, NULL);
     if (hFile == INVALID_HANDLE_VALUE)
-        return FALSE;
+    {
+        DWORD err = GetLastError();
+        SetThreadErrorMode(dwOldMode, NULL);
+        return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND || err == ERROR_INVALID_NAME || err == ERROR_BAD_NETPATH ||
+                err == ERROR_NOT_READY || err == ERROR_INVALID_DRIVE) ? 0 : 2;
+    }
     cch = GetFinalPathNameByHandleW(hFile, pszOut, cchOut, VOLUME_NAME_DOS);
     CloseHandle(hFile);
+    SetThreadErrorMode(dwOldMode, NULL);
     if (!cch || cch >= cchOut)
-        return FALSE;
+        return 2;
     CanonicalPrefix(pszOut);
-    return TRUE;
+    return 1;
 }
 
 static BOOL IsBelow(LPCWSTR pszPath, LPCWSTR pszStore, size_t cchStore)
@@ -461,6 +497,7 @@ BOOL SHELL_IsUnderPackageStore(LPCWSTR pszPath)
     WCHAR szStoreFinal[MAX_PATH * 2];
     size_t cch;
     DWORD dw;
+    int iFinal;
 
     if (!pszPath || !*pszPath)
         return FALSE;
@@ -476,6 +513,9 @@ BOOL SHELL_IsUnderPackageStore(LPCWSTR pszPath)
     if (!dw || dw >= _countof(szFull))
         return TRUE;
     CanonicalPrefix(szFull);
+    // \\?\GLOBALROOT, \\?\Volume{guid}, \\.\: the object namespace is not opened here and not trusted
+    if (IsDeviceNamespacePath(szFull) || IsDeviceNamespacePath(szExp))
+        return TRUE;
     if (IsBelow(szFull, szStore, cch))
         return TRUE;
     // the long form of a short name
@@ -483,13 +523,16 @@ BOOL SHELL_IsUnderPackageStore(LPCWSTR pszPath)
     if (dw && dw < _countof(szLong) && IsBelow(szLong, szStore, cch))
         return TRUE;
     // an existing target: where the file really is
-    if (FinalPathOf(szFull, szFinal, _countof(szFinal)))
+    iFinal = FinalPathOf(szFull, szFinal, _countof(szFinal));
+    if (iFinal == 2)
+        return TRUE;
+    if (iFinal == 1)
     {
         if (IsBelow(szFinal, szStore, cch))
             return TRUE;
         // the store directory itself may be reached through a link or a drive substitution
         szStore[cch - 1] = 0;
-        if (FinalPathOf(szStore, szStoreFinal, _countof(szStoreFinal)) && SUCCEEDED(StringCchCatW(szStoreFinal, _countof(szStoreFinal), L"\\")) &&
+        if (FinalPathOf(szStore, szStoreFinal, _countof(szStoreFinal)) == 1 && SUCCEEDED(StringCchCatW(szStoreFinal, _countof(szStoreFinal), L"\\")) &&
             IsBelow(szFinal, szStoreFinal, wcslen(szStoreFinal)))
             return TRUE;
     }
