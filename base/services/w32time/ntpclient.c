@@ -64,9 +64,29 @@ DestroyConnection(VOID)
 }
 
 
+BOOLEAN WINAPI SystemFunction036(PVOID Buffer, ULONG Length); /* RtlGenRandom */
+
+/* Seconds from 1 January 1601 (FILETIME) to 1 January 1900 (NTP) */
+#define NTP_EPOCH_OFFSET 9435484800ULL
+
+/* Our transmit timestamp: the current time with a random fraction, so that only the server that got the request
+ * can know what to put into the originate timestamp of its answer */
 static BOOL
 GetTransmitTime(PTIMEPACKET ptp)
 {
+    FILETIME ft;
+    ULARGE_INTEGER li;
+    DWORD dwFraction;
+
+    if (!SystemFunction036(&dwFraction, sizeof(dwFraction)))
+        return FALSE;
+
+    GetSystemTimeAsFileTime(&ft);
+    li.LowPart = ft.dwLowDateTime;
+    li.HighPart = ft.dwHighDateTime;
+
+    ptp->dwInteger = htonl((DWORD)(li.QuadPart / 10000000 - NTP_EPOCH_OFFSET));
+    ptp->dwFractional = dwFraction;
     return TRUE;
 }
 
@@ -104,33 +124,47 @@ ReceiveData(PINFO pInfo)
     TIMEVAL timeVal;
     FD_SET readFDS;
     INT Ret;
-    ULONG ulTime = 0;
+    SOCKADDR_IN From;
+    INT FromLength;
+    DWORD dwStart = GetTickCount(), dwElapsed;
 
-    /* Monitor socket for incoming connections */
-    FD_ZERO(&readFDS);
-    FD_SET(pInfo->Sock, &readFDS);
-
-    /* Set timeout values */
-    timeVal.tv_sec  = TIMEOUT / 1000;
-    timeVal.tv_usec = TIMEOUT % 1000;
-
-    /* Check for data on the socket for TIMEOUT millisecs */
-    Ret = select(0, &readFDS, NULL, NULL, &timeVal);
-
-    if ((Ret != SOCKET_ERROR) && (Ret != 0))
+    /* Wait up to TIMEOUT millisecs for the server's answer. Datagrams that are not that answer (another sender, too
+     * short, not a synchronised server, not for our request) are dropped and the wait goes on */
+    while ((dwElapsed = GetTickCount() - dwStart) < TIMEOUT)
     {
+        FD_ZERO(&readFDS);
+        FD_SET(pInfo->Sock, &readFDS);
+
+        timeVal.tv_sec  = (TIMEOUT - dwElapsed) / 1000;
+        timeVal.tv_usec = ((TIMEOUT - dwElapsed) % 1000) * 1000;
+
+        Ret = select(0, &readFDS, NULL, NULL, &timeVal);
+        if ((Ret == SOCKET_ERROR) || (Ret == 0))
+            break;
+
+        ZeroMemory(&pInfo->RecvPacket, sizeof(pInfo->RecvPacket));
+        ZeroMemory(&From, sizeof(From));
+        FromLength = sizeof(From);
         Ret = recvfrom(pInfo->Sock,
                        (char *)&pInfo->RecvPacket,
                        sizeof(pInfo->RecvPacket),
                        0,
-                       NULL,
-                       NULL);
+                       (SOCKADDR *)&From,
+                       &FromLength);
+        if (Ret == SOCKET_ERROR)
+        {
+            /* a datagram larger than a packet is cut to the packet and still looked at */
+            if (WSAGetLastError() != WSAEMSGSIZE)
+                continue;
+            Ret = sizeof(pInfo->RecvPacket);
+        }
 
-        if (Ret != SOCKET_ERROR)
-            ulTime = ntohl(pInfo->RecvPacket.TransmitTimestamp.dwInteger);
+        if (NtpIsValidReply(&pInfo->RecvPacket, Ret, &From, FromLength, &pInfo->ntpAddr,
+                            &pInfo->SendPacket.TransmitTimestamp))
+            return ntohl(pInfo->RecvPacket.TransmitTimestamp.dwInteger);
     }
 
-    return ulTime;
+    return 0;
 }
 
 
@@ -143,7 +177,7 @@ GetServerTime(LPWSTR lpAddress)
     ULONG ulTime = 0;
 
     pInfo = (PINFO)HeapAlloc(GetProcessHeap(),
-                             0,
+                             HEAP_ZERO_MEMORY,
                              sizeof(INFO));
     lpAddr = (LPSTR)HeapAlloc(GetProcessHeap(),
                               0,

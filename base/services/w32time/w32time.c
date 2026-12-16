@@ -166,7 +166,8 @@ SetTime(VOID)
     LONG lRet;
     HKEY hKey;
     WCHAR szData[MAX_VALUE_NAME] = L"";
-    DWORD cbName = sizeof(szData);
+    DWORD cbName = sizeof(szData) - sizeof(WCHAR);
+    DWORD dwType;
 
     DPRINT("Entered SetTime.\n");
 
@@ -180,14 +181,29 @@ SetTime(VOID)
         return lRet;
     }
 
-    lRet = RegQueryValueExW(hKey, NULL, NULL, NULL, (LPBYTE)szData, &cbName);
+    /* The default value names the value that holds the server. Both are strings; one WCHAR is kept for the
+     * terminator, which the stored data need not have */
+    lRet = RegQueryValueExW(hKey, NULL, NULL, &dwType, (LPBYTE)szData, &cbName);
+    if (lRet == ERROR_SUCCESS && dwType != REG_SZ)
+        lRet = ERROR_INVALID_DATA;
     if (lRet == ERROR_SUCCESS)
     {
-        cbName = sizeof(szData);
-        lRet = RegQueryValueExW(hKey, szData, NULL, NULL, (LPBYTE)szData, &cbName);
+        szData[cbName / sizeof(WCHAR)] = UNICODE_NULL;
+        cbName = sizeof(szData) - sizeof(WCHAR);
+        lRet = RegQueryValueExW(hKey, szData, NULL, &dwType, (LPBYTE)szData, &cbName);
+        if (lRet == ERROR_SUCCESS && dwType != REG_SZ)
+            lRet = ERROR_INVALID_DATA;
+        if (lRet == ERROR_SUCCESS)
+            szData[cbName / sizeof(WCHAR)] = UNICODE_NULL;
     }
 
     RegCloseKey(hKey);
+
+    if (lRet != ERROR_SUCCESS)
+    {
+        DPRINT("The time NTP server couldn't be read: %ld\n", lRet);
+        return lRet;
+    }
 
     DPRINT("Time Server is '%S'.\n", szData);
 
