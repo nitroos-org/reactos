@@ -149,6 +149,7 @@ typedef NTSTATUS (WINAPI *NtQueryInformationProcessProc)(HANDLE, PROCESSINFOCLAS
                                                           PVOID, ULONG, PULONG);
 typedef NTSTATUS (WINAPI *NtReadVirtualMemoryProc)(HANDLE, PVOID, PVOID, SIZE_T, PSIZE_T);
 
+BOOL bSyntaxStopExit = FALSE; /* A batch file stopped on a parse error while running under /C: exit with 255 */
 BOOL bExit = FALSE;       /* Indicates EXIT was typed */
 BOOL bCanExit = TRUE;     /* Indicates if this shell is exitable */
 BOOL bCtrlBreak = FALSE;  /* Ctrl-Break or Ctrl-C hit */
@@ -176,6 +177,12 @@ static NtReadVirtualMemoryProc       NtReadVirtualMemoryPtr = NULL;
  * do not ask before overwriting a file then (as the interactive default of
  * asking is for a person at the prompt), unless /-Y or COPYCMD=/-Y ask for it.
  */
+/* TRUE while the command line given after /C is being run (not /K) */
+BOOL IsSingleCommandMode(VOID)
+{
+    return fSingleCommand == 1;
+}
+
 BOOL IsNonInteractiveCommand(VOID)
 {
     return (bc != NULL) || (fSingleCommand == 1);
@@ -2657,6 +2664,8 @@ int _tmain(int argc, const TCHAR *argv[])
         /* Do the /C or /K command */
         GetCmdLineCommand(commandline, &pCmdLine[2], bAlwaysStrip);
         nExitCode = ParseCommandLine(commandline);
+        if (bSyntaxStopExit)
+            nExitCode = 255;
         if (fSingleCommand == 1)
         {
             // nErrorLevel = nExitCode;

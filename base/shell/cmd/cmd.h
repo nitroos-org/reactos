@@ -54,6 +54,8 @@ extern BOOL   bCtrlBreak;
 extern BOOL   bIgnoreEcho;
 BOOL IsNonInteractiveCommand(VOID);
 extern BOOL   bExit;
+extern BOOL   bSyntaxStopExit;
+BOOL IsSingleCommandMode(VOID);
 extern BOOL   bDisableBatchEcho;
 extern BOOL   bEnableExtensions;
 extern BOOL   bDelayedExpansion;
@@ -224,6 +226,7 @@ VOID error_out_of_memory(VOID);
 VOID error_cant_exec_program(VOID);
 VOID error_image_not_supported(PCTSTR pszPath);
 VOID error_syntax(PCTSTR s);
+VOID error_unexpected(PCTSTR s);
 
 VOID msg_pause(VOID);
 

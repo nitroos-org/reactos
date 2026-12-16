@@ -228,7 +228,7 @@ VOID ParseErrorEx(IN PCTSTR s)
 {
     /* Only display the first error we encounter */
     if (!bParseError)
-        error_syntax(s);
+        error_unexpected(s);
     bParseError = TRUE;
 }
 
