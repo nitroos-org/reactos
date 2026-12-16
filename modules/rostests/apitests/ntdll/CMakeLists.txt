@@ -184,6 +184,7 @@ list(APPEND SOURCE
     NtQuerySystemHandleList.c
     NtQuerySystemProcessList.c
     NtQuerySystemModuleList.c
+    NtQuerySystemHandleListIdentification.c
     NtQuerySystemHandleTypeIndex.c
     NtQuerySystemInformation.c
     NtQuerySystemTime.c
