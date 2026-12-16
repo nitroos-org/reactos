@@ -101,6 +101,7 @@ extern void func_SddlSidAliases(void);
 extern void func_LogonUserUserRights(void);
 extern void func_LsaLogonSession(void);
 extern void func_LsaTrustedClientToken(void);
+extern void func_LsaCountedRefusals(void);
 extern void func_LsaDomainNameCounted(void);
 extern void func_LsaLookupCounts(void);
 extern void func_LsaLookupNameSplit(void);
@@ -376,6 +377,7 @@ const struct test winetest_testlist[] =
     { "SddlSidAliases", func_SddlSidAliases },
     { "LogonUserUserRights", func_LogonUserUserRights },
     { "LsaLogonSession", func_LsaLogonSession },
+    { "LsaCountedRefusals", func_LsaCountedRefusals },
     { "LsaDomainNameCounted", func_LsaDomainNameCounted },
     { "LsaLookupCounts", func_LsaLookupCounts },
     { "LsaLookupNameSplit", func_LsaLookupNameSplit },
