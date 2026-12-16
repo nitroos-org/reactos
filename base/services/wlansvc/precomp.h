@@ -19,6 +19,8 @@ typedef struct _WLANSVCHANDLE
 {
     LIST_ENTRY WlanSvcHandleListEntry;
     DWORD      dwClientVersion;
+    /* The user that opened the handle, read from the client's token at open */
+    BYTE       UserSid[SECURITY_MAX_SID_SIZE];
 } WLANSVCHANDLE, *PWLANSVCHANDLE;
 
 #endif /* _WLANSVC_PCH_ */

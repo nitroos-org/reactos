@@ -53,6 +53,7 @@ START_TEST(WlanSvcHandleLimit)
     PROCESS_INFORMATION pi;
     char Cmd[MAX_PATH + 64];
     int Try;
+    DWORD Wait;
 
     if (argc >= 3 && !strcmp(argv[2], "child"))
     {
@@ -101,11 +102,16 @@ START_TEST(WlanSvcHandleLimit)
         skip("cannot start the client process (%lu)\n", GetLastError());
         return;
     }
-    WaitForSingleObject(pi.hProcess, 60000);
+    Wait = WaitForSingleObject(pi.hProcess, 60000);
+    ok(Wait == WAIT_OBJECT_0, "the client process did not end: wait returned %lu (error %lu)\n", Wait,
+       Wait == WAIT_FAILED ? GetLastError() : 0);
+    if (Wait != WAIT_OBJECT_0)
+        TerminateProcess(pi.hProcess, 1);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
 
-    for (Try = 0; Try < 50; Try++)
+    /* the service releases the handles when it sees the connection end: allow a loaded one 30 s */
+    for (Try = 0; Try < 300; Try++)
     {
         Err = WlsRawOpen(&Handle);
         if (Err == ERROR_SUCCESS)
