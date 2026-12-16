@@ -333,6 +333,14 @@ LogfCreate(PLOGFILE* LogFile,
                                NULL);
 
     DPRINT("Going to create or open %wZ\n", FileName);
+
+    /* A backup file is named by the RPC caller: it is opened with the caller's access */
+    if (Backup && RpcImpersonateClient(NULL) != RPC_S_OK)
+    {
+        Status = STATUS_ACCESS_DENIED;
+        goto Quit;
+    }
+
     Status = NtCreateFile(&pLogFile->FileHandle,
                           Backup ? (GENERIC_READ | SYNCHRONIZE)
                                  : (GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE),
@@ -345,6 +353,8 @@ LogfCreate(PLOGFILE* LogFile,
                           FILE_SYNCHRONOUS_IO_NONALERT,
                           NULL,
                           0);
+    if (Backup)
+        RpcRevertToSelf();
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Cannot create file `%wZ' (Status 0x%08lx)\n", FileName, Status);
@@ -518,6 +528,13 @@ LogfBackupFile(PLOGFILE LogFile,
                                NULL,
                                NULL);
 
+    /* The backup file is named by the RPC caller: it is created with the caller's access and belongs to the caller */
+    if (RpcImpersonateClient(NULL) != RPC_S_OK)
+    {
+        Status = STATUS_ACCESS_DENIED;
+        goto Quit;
+    }
+
     Status = NtCreateFile(&BackupLogFile.FileHandle,
                           GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
                           &ObjectAttributes,
@@ -529,6 +546,7 @@ LogfBackupFile(PLOGFILE LogFile,
                           FILE_WRITE_THROUGH | FILE_SYNCHRONOUS_IO_NONALERT,
                           NULL,
                           0);
+    RpcRevertToSelf();
     if (!NT_SUCCESS(Status))
     {
         DPRINT("Cannot create backup file `%wZ' (Status 0x%08lx)\n", BackupFileName, Status);

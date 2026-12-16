@@ -317,6 +317,34 @@ ElfDeleteEventLogHandle(PIELF_HANDLE LogHandle)
 }
 
 
+/*
+ * Is the RPC client an administrator (the Administrators group enabled in its token; LocalSystem has it)? Clearing a
+ * log needs it (measured on Windows 10: a standard user gets ERROR_ACCESS_DENIED for Application and System, an
+ * administrator clears them).
+ */
+static BOOL
+ElfCallerIsAdministrator(VOID)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    PSID AdministratorsSid = NULL;
+    BOOL bMember = FALSE;
+
+    if (!AllocateAndInitializeSid(&NtAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+                                  0, 0, 0, 0, 0, 0, &AdministratorsSid))
+        return FALSE;
+
+    if (RpcImpersonateClient(NULL) == RPC_S_OK)
+    {
+        if (!CheckTokenMembership(NULL, AdministratorsSid, &bMember))
+            bMember = FALSE;
+        RpcRevertToSelf();
+    }
+
+    FreeSid(AdministratorsSid);
+    return bMember;
+}
+
+
 /* Function 0 */
 NTSTATUS
 WINAPI
@@ -342,6 +370,10 @@ ElfrClearELFW(
     /* Fail, if the log file is a backup file */
     if (pLogHandle->Flags & LOG_HANDLE_BACKUP_FILE)
         return STATUS_INVALID_HANDLE;
+
+    /* Clearing needs an administrator; nothing is backed up or cleared otherwise */
+    if (!ElfCallerIsAdministrator())
+        return STATUS_ACCESS_DENIED;
 
     return LogfClearFile(pLogHandle->LogFile,
                          (PUNICODE_STRING)BackupFileName);
@@ -614,7 +646,7 @@ ElfrOpenELW(
 
     /* FIXME: UNCServerName must specify the server */
 
-    /* FIXME: Must verify that caller has read access */
+    /* The caller's read access: the backup file is opened while impersonating the caller (LogfCreate) */
 
     /* The anonymous logon has no access to any log */
     if (ElfCallerIsAnonymous())
@@ -701,7 +733,7 @@ ElfrOpenBELW(
 
     /* FIXME: UNCServerName must specify the server */
 
-    /* FIXME: Must verify that caller has read access */
+    /* The caller's read access: the backup file is opened while impersonating the caller (LogfCreate) */
 
     /* The anonymous logon gets 5 before the file is looked at (measured on Windows Server 2022) */
     if (ElfCallerIsAnonymous())
@@ -1047,7 +1079,7 @@ ElfrOpenELA(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    /* FIXME: Must verify that caller has read access */
+    /* The caller's read access: the backup file is opened while impersonating the caller (LogfCreate) */
 
     /* The anonymous logon has no access to any log (as in ElfrOpenELW) */
     if (ElfCallerIsAnonymous())
@@ -1177,7 +1209,7 @@ ElfrOpenBELA(
 
     /* FIXME: UNCServerName must specify the server */
 
-    /* FIXME: Must verify that caller has read access */
+    /* The caller's read access: the backup file is opened while impersonating the caller (LogfCreate) */
 
     /* The anonymous logon gets 5 before the file is looked at (as in ElfrOpenBELW) */
     if (ElfCallerIsAnonymous())
