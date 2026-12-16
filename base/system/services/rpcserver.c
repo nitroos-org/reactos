@@ -4290,9 +4290,7 @@ RChangeServiceConfigA(
     LPWSTR lpServiceStartNameW = NULL;
     LPWSTR lpDisplayNameW = NULL;
     DWORD dwDependenciesLength = 0;
-    SIZE_T cchLength;
     int len;
-    LPCSTR lpStr;
 
     if (lpBinaryPathName)
     {
@@ -4320,14 +4318,12 @@ RChangeServiceConfigA(
 
     if (lpDependencies)
     {
-        lpStr = (LPCSTR)lpDependencies;
-        while (*lpStr)
+        /* the list ends inside the bytes that were given */
+        if (!ScmGetAnsiDependencyLength((LPCSTR)lpDependencies, dwDependSize, &dwDependenciesLength))
         {
-            cchLength = strlen(lpStr) + 1;
-            dwDependenciesLength += (DWORD)cchLength;
-            lpStr = lpStr + cchLength;
+            dwError = ERROR_INVALID_PARAMETER;
+            goto cleanup;
         }
-        dwDependenciesLength++;
 
         lpDependenciesW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, dwDependenciesLength * sizeof(WCHAR));
         if (!lpDependenciesW)
@@ -4425,9 +4421,7 @@ RCreateServiceA(
     LPWSTR lpDependenciesW = NULL;
     LPWSTR lpServiceStartNameW = NULL;
     DWORD dwDependenciesLength = 0;
-    SIZE_T cchLength;
     int len;
-    LPCSTR lpStr;
 
     if (lpServiceName)
     {
@@ -4479,14 +4473,12 @@ RCreateServiceA(
 
     if (lpDependencies)
     {
-        lpStr = (LPCSTR)lpDependencies;
-        while (*lpStr)
+        /* the list ends inside the bytes that were given */
+        if (!ScmGetAnsiDependencyLength((LPCSTR)lpDependencies, dwDependSize, &dwDependenciesLength))
         {
-            cchLength = strlen(lpStr) + 1;
-            dwDependenciesLength += (DWORD)cchLength;
-            lpStr = lpStr + cchLength;
+            dwError = ERROR_INVALID_PARAMETER;
+            goto cleanup;
         }
-        dwDependenciesLength++;
 
         lpDependenciesW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, dwDependenciesLength * sizeof(WCHAR));
         if (!lpDependenciesW)

@@ -144,6 +144,36 @@ ScmIsValidDependencyList(LPCWSTR lpDependencies,
 }
 
 
+/*
+ * The same rule for the list of the ANSI forms, a multi-string of cbSize bytes: *pcchLength is the number of
+ * characters up to and with the empty string that ends it. FALSE when the end is not inside cbSize.
+ */
+BOOL
+ScmGetAnsiDependencyLength(LPCSTR lpDependencies,
+                           DWORD cbSize,
+                           PDWORD pcchLength)
+{
+    SIZE_T i = 0;
+
+    while (i < cbSize)
+    {
+        if (lpDependencies[i] == ANSI_NULL)
+        {
+            *pcchLength = (DWORD)(i + 1);
+            return TRUE;
+        }
+
+        while (i < cbSize && lpDependencies[i] != ANSI_NULL)
+            i++;
+        if (i >= cbSize)
+            return FALSE;
+        i++;
+    }
+
+    return FALSE;
+}
+
+
 DWORD
 ScmWriteDependencies(HKEY hServiceKey,
                      LPCWSTR lpDependencies,

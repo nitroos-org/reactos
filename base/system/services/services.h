@@ -150,6 +150,10 @@ DWORD ScmCreateServiceKey(LPCWSTR lpServiceName,
                           REGSAM samDesired,
                           PHKEY phKey);
 
+BOOL ScmGetAnsiDependencyLength(LPCSTR lpDependencies,
+                                DWORD cbSize,
+                                PDWORD pcchLength);
+
 DWORD ScmWriteDependencies(HKEY hServiceKey,
                            LPCWSTR lpDependencies,
                            DWORD dwDependenciesLength);
