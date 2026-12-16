@@ -2681,6 +2681,23 @@ LsapLookupSids(PLSAPR_SID_ENUM_BUFFER SidEnumBuffer,
         return STATUS_INVALID_PARAMETER;
     }
 
+    /* every SID of the request must be a valid SID before any of them is used */
+    if (SidEnumBuffer->Entries > 0 && SidEnumBuffer->SidInfo == NULL)
+        Status = STATUS_INVALID_PARAMETER;
+    for (i = 0; NT_SUCCESS(Status) && i < SidEnumBuffer->Entries; i++)
+    {
+        if (SidEnumBuffer->SidInfo[i].Sid == NULL ||
+            !RtlValidSid(SidEnumBuffer->SidInfo[i].Sid))
+            Status = STATUS_INVALID_PARAMETER;
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        TranslatedNames->Entries = 0;
+        TranslatedNames->Names = NULL;
+        *ReferencedDomains = NULL;
+        return Status;
+    }
+
     NamesBufferLength = SidEnumBuffer->Entries * sizeof(LSAPR_TRANSLATED_NAME_EX);
     NamesBuffer = MIDL_user_allocate(NamesBufferLength);
     if (NamesBuffer == NULL)
