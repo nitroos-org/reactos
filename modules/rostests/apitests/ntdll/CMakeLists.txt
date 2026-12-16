@@ -314,6 +314,7 @@ list(APPEND SOURCE
     SectionFaultCost.c
     SectionPageLeak.c
     SectionSparseStore.c
+    SectionViewGuardTouch.c
     SectionViewProtect.c
     SectionViewProtectModifiers.c
     SectionVirtualLockLeak.c

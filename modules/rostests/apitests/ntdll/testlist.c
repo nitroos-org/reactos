@@ -297,6 +297,7 @@ extern void func_SectionPageLeak(void);
 extern void func_SectionSparseChild(void);
 extern void func_SectionSparseCommitLimit(void);
 extern void func_SectionSparseStore(void);
+extern void func_SectionViewGuardTouch(void);
 extern void func_SectionViewProtect(void);
 extern void func_SectionViewProtectModifiers(void);
 extern void func_SectionViewRegionsPagefile(void);
@@ -623,6 +624,7 @@ const struct test winetest_testlist[] =
     { "SectionSparseChild",             func_SectionSparseChild },
     { "SectionSparseCommitLimit",       func_SectionSparseCommitLimit },
     { "SectionSparseStore",             func_SectionSparseStore },
+    { "SectionViewGuardTouch",          func_SectionViewGuardTouch },
     { "SectionViewProtect",             func_SectionViewProtect },
     { "SectionViewProtectModifiers",    func_SectionViewProtectModifiers },
     { "SectionViewRegionsPagefile",     func_SectionViewRegionsPagefile },
