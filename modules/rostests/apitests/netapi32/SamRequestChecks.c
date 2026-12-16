@@ -142,6 +142,7 @@ START_TEST(SamRequestChecks)
     LONG status;
     NET_API_STATUS net;
     ULONG created_rid;
+    USHORT len;
 
     if (!sam)
     {
@@ -239,6 +240,19 @@ START_TEST(SamRequestChecks)
     init_string(&name, renamed, (USHORT)(wcslen(renamed) * sizeof(WCHAR)), (USHORT)(sizeof(renamed)));
     status = pSamCreateUser(domain, &name, MAXIMUM_ALLOWED, &created, &created_rid);
     ok(status == 0, "creating an account gave 0x%08lx\n", (unsigned long)status);
+    if (status == 0)
+    {
+        pSamDeleteUser(created);
+        created = NULL;
+    }
+    /* the name is exactly its length (no room for a terminator in the maximum); the text after it in the caller's
+       buffer is not part of the name */
+    swprintf(renamed, ARRAYSIZE(renamed), L"rqc_d%lu", (unsigned long)(GetTickCount() % 100000));
+    len = (USHORT)(wcslen(renamed) * sizeof(WCHAR));
+    wcscat(renamed, L"XYZ");
+    init_string(&name, renamed, len, len);
+    status = pSamCreateUser(domain, &name, MAXIMUM_ALLOWED, &created, &created_rid);
+    ok(status == 0, "creating an account with a name as long as its buffer gave 0x%08lx\n", (unsigned long)status);
     if (status == 0)
     {
         pSamDeleteUser(created);
