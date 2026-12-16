@@ -2387,6 +2387,29 @@ static WCHAR *expand_environment( const WCHAR *str )
 /*************************************************************************
  *    SHELL_execute [Internal]
  */
+/* shell:AppsFolder\<PackageFamilyName>!<ApplicationId> starts that application of an installed package.
+ * It is never a folder: a name that is not registered for this user fails, no window opens. */
+static BOOL ShellExecutePackagedId(LPSHELLEXECUTEINFOW sei, const SHELLEXECUTEINFOW& sei_tmp)
+{
+    HANDLE hProcess;
+    HRESULT hrApp = SHELL_ActivatePackagedApp(sei_tmp.lpFile + 17, sei_tmp.lpParameters, &hProcess);
+    if (FAILED(hrApp))
+    {
+        /* a name that is not installed for this user: 2, ERROR_FILE_NOT_FOUND, no window (measured on Windows 10) */
+        DWORD dwError = hrApp != (HRESULT)0x80073CF1L && HRESULT_FACILITY(hrApp) == FACILITY_WIN32 ? HRESULT_CODE(hrApp) : ERROR_FILE_NOT_FOUND;
+        sei->hInstApp = (HINSTANCE)UlongToHandle(dwError == ERROR_ACCESS_DENIED ? SE_ERR_ACCESSDENIED :
+                                                 dwError == ERROR_PATH_NOT_FOUND ? SE_ERR_PNF : SE_ERR_FNF);
+        SetLastError(dwError);
+        return FALSE;
+    }
+    if ((sei_tmp.fMask & SEE_MASK_NOCLOSEPROCESS) && hProcess)
+        sei->hProcess = hProcess;
+    else if (hProcess)
+        CloseHandle(hProcess);
+    sei->hInstApp = (HINSTANCE)UlongToHandle(42);
+    return TRUE;
+}
+
 static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
 {
     static const DWORD unsupportedFlags =
@@ -2590,6 +2613,12 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
         }
     }
 
+    /* an id Family!App of a package family with a record is started by the packaged activation whatever else is set: no context
+     * menu handler, no class (SEE_MASK_CLASSNAME / CLASSKEY, a class registered for the name) can take it, and its result is final */
+    if (!(sei_tmp.fMask & SEE_MASK_IDLIST) && StrCmpNIW(sei_tmp.lpFile, L"shell:AppsFolder\\", 17) == 0 &&
+        SHELL_IsPackagedId(sei_tmp.lpFile + 17))
+        return ShellExecutePackagedId(sei, sei_tmp);
+
     if ((sei_tmp.fMask & SEE_MASK_INVOKEIDLIST) == SEE_MASK_INVOKEIDLIST)
     {
         {
@@ -2649,28 +2678,9 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
         return retval > 32;
     }
 
-    /* shell:AppsFolder\<PackageFamilyName>!<ApplicationId> starts that application of an installed package.
-     * It is never a folder: a name that is not registered for this user fails, no window opens. */
+    /* the other ids of the folder (no record of the family): the same activation, which refuses them */
     if (!(sei_tmp.fMask & SEE_MASK_IDLIST) && StrCmpNIW(sei_tmp.lpFile, L"shell:AppsFolder\\", 17) == 0)
-    {
-        HANDLE hProcess;
-        HRESULT hrApp = SHELL_ActivatePackagedApp(sei_tmp.lpFile + 17, sei_tmp.lpParameters, &hProcess);
-        if (FAILED(hrApp))
-        {
-            /* a name that is not installed for this user: 2, ERROR_FILE_NOT_FOUND, no window (measured on Windows 10) */
-            DWORD dwError = hrApp != (HRESULT)0x80073CF1L && HRESULT_FACILITY(hrApp) == FACILITY_WIN32 ? HRESULT_CODE(hrApp) : ERROR_FILE_NOT_FOUND;
-            sei->hInstApp = (HINSTANCE)UlongToHandle(dwError == ERROR_ACCESS_DENIED ? SE_ERR_ACCESSDENIED :
-                                                     dwError == ERROR_PATH_NOT_FOUND ? SE_ERR_PNF : SE_ERR_FNF);
-            SetLastError(dwError);
-            return FALSE;
-        }
-        if ((sei_tmp.fMask & SEE_MASK_NOCLOSEPROCESS) && hProcess)
-            sei->hProcess = hProcess;
-        else if (hProcess)
-            CloseHandle(hProcess);
-        sei->hInstApp = (HINSTANCE)UlongToHandle(42);
-        return TRUE;
-    }
+        return ShellExecutePackagedId(sei, sei_tmp);
 
     if (!(sei_tmp.fMask & SEE_MASK_IDLIST) && // Not an ID List
         (StrCmpNIW(sei_tmp.lpFile, L"shell:", 6) == 0 ||

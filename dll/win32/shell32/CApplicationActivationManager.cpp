@@ -308,20 +308,55 @@ static BOOL FindBestPackagedApp(HKEY hPackages, LPCWSTR szFamily, LPCWSTR pszApp
 // the name and not a shortcut that carries it.
 
 // Is there a record of this package family in ANY state, for ANY user (staged, registered for someone else, being removed)?
+// "No" is the answer only when the records could be read and none is of this family, or when there is no Packages key at all
+// (nothing was ever staged). A record that cannot be read for the caller (access denied, a hive that does not answer) is not an
+// absent record: the answer is then "yes", so the id goes to the packaged activation and gets its answer there.
 BOOL SHELL_PackageFamilyKnown(LPCWSTR pszFamily)
 {
     HKEY hPackages;
     WCHAR szName[256], szValue[MAX_PATH];
     BOOL fKnown = FALSE;
+    LONG lRet = RegOpenKeyExW(HKEY_LOCAL_MACHINE, APPX_STORE_PACKAGES, 0, KEY_READ | KEY_WOW64_64KEY, &hPackages);
 
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, APPX_STORE_PACKAGES, 0, KEY_READ | KEY_WOW64_64KEY, &hPackages) != ERROR_SUCCESS)
+    if (lRet == ERROR_FILE_NOT_FOUND)
         return FALSE;
-    for (DWORD i = 0; !fKnown && RegEnumKeyW(hPackages, i, szName, _countof(szName)) == ERROR_SUCCESS; i++)
+    if (lRet != ERROR_SUCCESS)
+        return TRUE;
+    for (DWORD i = 0; !fKnown; i++)
     {
         HKEY hPkg;
-        if (!IsPlainName(szName, 200) || RegOpenKeyExW(hPackages, szName, 0, KEY_QUERY_VALUE, &hPkg) != ERROR_SUCCESS)
+        DWORD dwType, cb = sizeof(szValue) - sizeof(WCHAR);
+
+        lRet = RegEnumKeyW(hPackages, i, szName, _countof(szName));
+        if (lRet == ERROR_NO_MORE_ITEMS)
+            break;
+        if (lRet == ERROR_MORE_DATA)
+            continue; // longer than any record name
+        if (lRet != ERROR_SUCCESS)
+        {
+            fKnown = TRUE;
+            break;
+        }
+        if (!IsPlainName(szName, 200))
             continue;
-        fKnown = GetRegString(hPkg, L"Family", szValue, _countof(szValue)) && !lstrcmpiW(szValue, pszFamily);
+        lRet = RegOpenKeyExW(hPackages, szName, 0, KEY_QUERY_VALUE, &hPkg);
+        if (lRet == ERROR_FILE_NOT_FOUND)
+            continue; // removed while we look
+        if (lRet != ERROR_SUCCESS)
+        {
+            fKnown = TRUE;
+            break;
+        }
+        lRet = RegQueryValueExW(hPkg, L"Family", NULL, &dwType, (LPBYTE)szValue, &cb);
+        if (lRet == ERROR_SUCCESS && dwType == REG_SZ)
+        {
+            szValue[cb / sizeof(WCHAR)] = 0;
+            fKnown = !lstrcmpiW(szValue, pszFamily);
+        }
+        else if (lRet != ERROR_FILE_NOT_FOUND && lRet != ERROR_MORE_DATA)
+        {
+            fKnown = TRUE; // the record cannot be read: not an absent record
+        }
         RegCloseKey(hPkg);
     }
     RegCloseKey(hPackages);
@@ -359,22 +394,106 @@ BOOL SHELL_PackagedIdStartable(LPCWSTR pszId)
     return fFound;
 }
 
-// Does this path lie below the package store (the machine's Program Files\WindowsApps)?
+// \\?\C:\x -> C:\x, \\?\UNC\s\x -> \\s\x, \\localhost\C$\x (and the machine's own name, 127.0.0.1) -> C:\x
+static void CanonicalPrefix(LPWSTR psz)
+{
+    if (!_wcsnicmp(psz, L"\\\\?\\UNC\\", 8))
+    {
+        MoveMemory(psz + 2, psz + 8, (wcslen(psz + 8) + 1) * sizeof(WCHAR));
+        psz[0] = psz[1] = L'\\';
+    }
+    else if (!_wcsnicmp(psz, L"\\\\?\\", 4) || !_wcsnicmp(psz, L"\\??\\", 4))
+    {
+        MoveMemory(psz, psz + 4, (wcslen(psz + 4) + 1) * sizeof(WCHAR));
+    }
+    if (psz[0] == L'\\' && psz[1] == L'\\')
+    {
+        WCHAR szServer[MAX_COMPUTERNAME_LENGTH + 2], szMe[MAX_COMPUTERNAME_LENGTH + 1];
+        DWORD cchMe = _countof(szMe);
+        LPWSTR pEnd = wcschr(psz + 2, L'\\');
+
+        if (pEnd && (size_t)(pEnd - (psz + 2)) < _countof(szServer) && iswalpha(pEnd[1]) && pEnd[2] == L'$' && (!pEnd[3] || pEnd[3] == L'\\'))
+        {
+            StringCchCopyNW(szServer, _countof(szServer), psz + 2, pEnd - (psz + 2));
+            if (!_wcsicmp(szServer, L"localhost") || !wcscmp(szServer, L"127.0.0.1") ||
+                (GetComputerNameW(szMe, &cchMe) && !_wcsicmp(szServer, szMe)))
+            {
+                WCHAR chDrive = pEnd[1];
+                LPWSTR pRest = pEnd + 3;
+
+                psz[0] = chDrive;
+                psz[1] = L':';
+                MoveMemory(psz + 2, pRest, (wcslen(pRest) + 1) * sizeof(WCHAR));
+            }
+        }
+    }
+}
+
+// The final path of an existing file or directory (junctions, symbolic links, subst drives and shares followed), canonical form
+static BOOL FinalPathOf(LPCWSTR pszPath, LPWSTR pszOut, DWORD cchOut)
+{
+    HANDLE hFile = CreateFileW(pszPath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    DWORD cch;
+
+    if (hFile == INVALID_HANDLE_VALUE)
+        return FALSE;
+    cch = GetFinalPathNameByHandleW(hFile, pszOut, cchOut, VOLUME_NAME_DOS);
+    CloseHandle(hFile);
+    if (!cch || cch >= cchOut)
+        return FALSE;
+    CanonicalPrefix(pszOut);
+    return TRUE;
+}
+
+static BOOL IsBelow(LPCWSTR pszPath, LPCWSTR pszStore, size_t cchStore)
+{
+    return !_wcsnicmp(pszPath, pszStore, cchStore);
+}
+
+// Does this path lie below the package store (the machine's Program Files\WindowsApps)? The path is the raw string of a
+// shortcut: environment strings, an extended-length or UNC prefix, "..", forward slashes, a short name, and for a target that
+// exists a junction, a subst drive or a share of the local volume are all looked through. A path that cannot be made
+// canonical is not trusted: the answer is yes.
 BOOL SHELL_IsUnderPackageStore(LPCWSTR pszPath)
 {
-    WCHAR szRoot[MAX_PATH], szStore[MAX_PATH], szLong[MAX_PATH];
+    WCHAR szRoot[MAX_PATH], szStore[MAX_PATH], szExp[MAX_PATH * 2], szFull[MAX_PATH * 2], szLong[MAX_PATH * 2], szFinal[MAX_PATH * 2];
+    WCHAR szStoreFinal[MAX_PATH * 2];
     size_t cch;
+    DWORD dw;
 
     if (!pszPath || !*pszPath)
         return FALSE;
     GetPackageRoot(szRoot);
     if (FAILED(StringCchPrintfW(szStore, _countof(szStore), L"%s\\WindowsApps\\", szRoot)))
-        return FALSE;
-    cch = wcslen(szStore);
-    if (!_wcsnicmp(pszPath, szStore, cch))
         return TRUE;
-    // the short form of the same path
-    return GetLongPathNameW(pszPath, szLong, _countof(szLong)) && !_wcsnicmp(szLong, szStore, cch);
+    cch = wcslen(szStore);
+    dw = ExpandEnvironmentStringsW(pszPath, szExp, _countof(szExp));
+    if (!dw || dw > _countof(szExp))
+        return TRUE;
+    CanonicalPrefix(szExp);
+    dw = GetFullPathNameW(szExp, _countof(szFull), szFull, NULL);
+    if (!dw || dw >= _countof(szFull))
+        return TRUE;
+    CanonicalPrefix(szFull);
+    if (IsBelow(szFull, szStore, cch))
+        return TRUE;
+    // the long form of a short name
+    dw = GetLongPathNameW(szFull, szLong, _countof(szLong));
+    if (dw && dw < _countof(szLong) && IsBelow(szLong, szStore, cch))
+        return TRUE;
+    // an existing target: where the file really is
+    if (FinalPathOf(szFull, szFinal, _countof(szFinal)))
+    {
+        if (IsBelow(szFinal, szStore, cch))
+            return TRUE;
+        // the store directory itself may be reached through a link or a drive substitution
+        szStore[cch - 1] = 0;
+        if (FinalPathOf(szStore, szStoreFinal, _countof(szStoreFinal)) && SUCCEEDED(StringCchCatW(szStoreFinal, _countof(szStoreFinal), L"\\")) &&
+            IsBelow(szFinal, szStoreFinal, wcslen(szStoreFinal)))
+            return TRUE;
+    }
+    return FALSE;
 }
 
 // The applications of the packages that are staged and registered for the calling user, for the applications

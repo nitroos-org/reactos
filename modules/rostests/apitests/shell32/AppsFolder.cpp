@@ -281,7 +281,8 @@ START_TEST(AppsFolder)
     trace("%d packaged apps listed\n", pkgItems);
 
     /* every id once (two registered versions of one package are one application), and none that the manifest keeps out of the app list;
-     * what such an application starts by its id still starts (its package's other applications are listed: the package is registered) */
+     * what such an application starts by its id still starts (its package's other applications are listed: the package is registered):
+     * the start of an AppListEntry none id is ours, not measured on Windows */
     for (int i = 0; i < s_ListedCount; i++)
         for (int j = i + 1; j < s_ListedCount; j++)
             ok(wcscmp(s_Listed[i], s_Listed[j]) != 0, "the id %ls is listed twice\n", s_Listed[i]);
@@ -374,6 +375,7 @@ START_TEST(AppsFolder)
         ok_hex(hr, S_OK);
         if (ppf2)
         {
+            /* ours, not measured on Windows */
             hr = ppf2->GetCurFolder(&pidlCur);
             ok(FAILED(hr) && !pidlCur, "GetCurFolder of an uninitialized folder returned 0x%lx, pidl %p\n", hr, pidlCur);
         }
