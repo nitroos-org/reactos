@@ -690,22 +690,26 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
 
     /*
      * The sizes come from the registry and from the STARTUPINFO of the caller.
-     * Keep them within what the size-setting calls accept: a positive buffer
-     * whose cells fit in CONIO_BUFFER_MAX_BYTES, and a window of at least one
-     * cell that is not larger than the buffer. Otherwise use the defaults.
-     * (Behaviour of Windows for such sizes: VERIFY ON ORACLE.)
+     * Keep them within what the size-setting calls accept: a window of at least
+     * one cell, a buffer that is not smaller than the window (a smaller or not
+     * positive count is raised to the window size: Windows 10 22H2 measured
+     * 120 x 30 for a count of 0, 80 x 25, 10 x 5 and negative ones), and whose
+     * cells fit in CONIO_BUFFER_MAX_BYTES. Otherwise use the defaults.
      */
-    if (ConsoleInfo->ScreenBufferSize.X <= 0 || ConsoleInfo->ScreenBufferSize.Y <= 0 ||
-        (ULONGLONG)ConsoleInfo->ScreenBufferSize.X * ConsoleInfo->ScreenBufferSize.Y *
+    if (ConsoleInfo->WindowSize.X <= 0) ConsoleInfo->WindowSize.X = 120;
+    if (ConsoleInfo->WindowSize.Y <= 0) ConsoleInfo->WindowSize.Y = 30;
+    if (ConsoleInfo->ScreenBufferSize.X < ConsoleInfo->WindowSize.X)
+        ConsoleInfo->ScreenBufferSize.X = ConsoleInfo->WindowSize.X;
+    if (ConsoleInfo->ScreenBufferSize.Y < ConsoleInfo->WindowSize.Y)
+        ConsoleInfo->ScreenBufferSize.Y = ConsoleInfo->WindowSize.Y;
+    if ((ULONGLONG)ConsoleInfo->ScreenBufferSize.X * ConsoleInfo->ScreenBufferSize.Y *
             sizeof(CHAR_INFO) > CONIO_BUFFER_MAX_BYTES)
     {
         ConsoleInfo->ScreenBufferSize.X = 120;
         ConsoleInfo->ScreenBufferSize.Y = 9001;
+        ConsoleInfo->WindowSize.X = min(ConsoleInfo->WindowSize.X, ConsoleInfo->ScreenBufferSize.X);
+        ConsoleInfo->WindowSize.Y = min(ConsoleInfo->WindowSize.Y, ConsoleInfo->ScreenBufferSize.Y);
     }
-    if (ConsoleInfo->WindowSize.X <= 0) ConsoleInfo->WindowSize.X = 120;
-    if (ConsoleInfo->WindowSize.Y <= 0) ConsoleInfo->WindowSize.Y = 30;
-    ConsoleInfo->WindowSize.X = min(ConsoleInfo->WindowSize.X, ConsoleInfo->ScreenBufferSize.X);
-    ConsoleInfo->WindowSize.Y = min(ConsoleInfo->WindowSize.Y, ConsoleInfo->ScreenBufferSize.Y);
 
     /* Set-up the code page */
     ConsoleInfo->CodePage = GetOEMCP();
