@@ -286,6 +286,7 @@ list(APPEND SOURCE
     AdvapiModules.c
     ProcThreadMitigation.c
     QueryCycleTime.c
+    QueryIdleCycleTimeEx.c
     QueryUnbiasedInterruptTime.c
     ProcessToken.c
     ProcessorGroups.c
