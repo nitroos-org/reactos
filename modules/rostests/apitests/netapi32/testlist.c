@@ -30,6 +30,7 @@ extern void func_NetWkstaUserGetInfo(void);
 extern void func_SamAccessCheck(void);
 extern void func_SamRequestChecks(void);
 extern void func_SamSetPasswordClass(void);
+extern void func_SamSetPasswordClassLeftover(void);
 
 const struct test winetest_testlist[] =
 {
@@ -55,6 +56,7 @@ const struct test winetest_testlist[] =
     { "SamAccessCheck", func_SamAccessCheck },
     { "SamRequestChecks", func_SamRequestChecks },
     { "SamSetPasswordClass", func_SamSetPasswordClass },
+    { "SamSetPasswordClassLeftover", func_SamSetPasswordClassLeftover },
 
     { 0, 0 }
 };

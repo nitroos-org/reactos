@@ -29,6 +29,7 @@ list(APPEND SOURCE
     SamAccessCheck.c
     SamRequestChecks.c
     SamSetPasswordClass.c
+    SamSetPasswordClassLeftover.c
     SamSetPasswordClassRpc.c
     ${CMAKE_CURRENT_BINARY_DIR}/sam_c.c
     testlist.c)
