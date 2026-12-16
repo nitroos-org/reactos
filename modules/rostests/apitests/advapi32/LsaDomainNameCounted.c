@@ -20,6 +20,10 @@ static void CheckDomainName(LSA_HANDLE Policy, PCWSTR Expected, ULONG Chars, con
         ok(Info->Name.Length == Chars * sizeof(WCHAR) &&
            RtlEqualMemory(Info->Name.Buffer, Expected, Chars * sizeof(WCHAR)),
            "%s: name length %u, expected %lu characters\n", What, Info->Name.Length, Chars);
+        /* the stored name is followed by a zero */
+        if (Info->Name.MaximumLength >= Info->Name.Length + sizeof(WCHAR))
+            ok(Info->Name.Buffer[Info->Name.Length / sizeof(WCHAR)] == UNICODE_NULL,
+               "%s: the name is not followed by a zero (maximum length %u)\n", What, Info->Name.MaximumLength);
         LsaFreeMemory(Info);
     }
 }
