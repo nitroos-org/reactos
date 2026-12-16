@@ -123,6 +123,8 @@ list(APPEND SOURCE
     MupDeviceDescriptor.c
     DeviceOpenDescriptor.c
     NtFreeVirtualMemory.c
+    NtGetNlsSectionPtr.c
+    RtlQueryHeapInformation.c
     NtGetCurrentProcessorNumberEx.c
     NtGetNextProcess.c
     NtGetNextThread.c

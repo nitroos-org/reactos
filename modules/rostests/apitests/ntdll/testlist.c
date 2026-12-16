@@ -96,6 +96,8 @@ extern void func_NtFilterToken(void);
 extern void func_MupDeviceDescriptor(void);
 extern void func_DeviceOpenDescriptor(void);
 extern void func_NtFreeVirtualMemory(void);
+extern void func_NtGetNlsSectionPtr(void);
+extern void func_RtlQueryHeapInformation(void);
 extern void func_NtImpersonateAnonymousToken(void);
 extern void func_NtKeyedEvent(void);
 extern void func_NtLoadUnloadKey(void);
@@ -421,6 +423,8 @@ const struct test winetest_testlist[] =
     { "MupDeviceDescriptor",            func_MupDeviceDescriptor },
     { "DeviceOpenDescriptor",           func_DeviceOpenDescriptor },
     { "NtFreeVirtualMemory",            func_NtFreeVirtualMemory },
+    { "NtGetNlsSectionPtr",             func_NtGetNlsSectionPtr },
+    { "RtlQueryHeapInformation",        func_RtlQueryHeapInformation },
     { "NtImpersonateAnonymousToken",    func_NtImpersonateAnonymousToken },
     { "NtKeyedEvent",                   func_NtKeyedEvent },
     { "NtLoadUnloadKey",                func_NtLoadUnloadKey },
