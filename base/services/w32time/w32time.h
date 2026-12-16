@@ -15,33 +15,11 @@
 #include <winuser.h>
 
 #define MAX_VALUE_NAME 16383
-#define NTPPORT 123
 #define W32TIME_POLL_INTERVAL (4 * 60 * 60) // 4 hours.
 
 
 /* ntpclient.c */
-// NTP timestamp
-typedef struct _TIMEPACKET
-{
-  DWORD dwInteger;
-  DWORD dwFractional;
-} TIMEPACKET, *PTIMEPACKET;
-
-// NTP packet
-typedef struct _NTPPACKET
-{
-  BYTE LiVnMode;
-  BYTE Stratum;
-  char Poll;
-  char Precision;
-  long RootDelay;
-  long RootDispersion;
-  char ReferenceID[4];
-  TIMEPACKET ReferenceTimestamp;
-  TIMEPACKET OriginateTimestamp;
-  TIMEPACKET ReceiveTimestamp;
-  TIMEPACKET TransmitTimestamp;
-}NTPPACKET, *PNTPPACKET;
+#include "ntp.h"
 
 ULONG GetServerTime(LPWSTR lpAddress);
 
