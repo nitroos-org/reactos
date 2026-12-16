@@ -106,6 +106,57 @@ HRESULT CShellItem::get_property_from_folder(REFPROPERTYKEY key, VARIANT *pvar)
     return hr;
 }
 
+/* IEnumShellItems over the children of a shell folder (BHID_EnumItems) */
+class CEnumShellItemsFromFolder :
+    public CComObjectRootEx<CComMultiThreadModelNoCS>,
+    public IEnumShellItems
+{
+    CComHeapPtr<ITEMIDLIST> m_pidlFolder;
+    CComPtr<IShellFolder> m_psf;
+    CComPtr<IEnumIDList> m_penum;
+public:
+    HRESULT Initialize(PCIDLIST_ABSOLUTE pidlFolder, IShellFolder *psf, IEnumIDList *penum)
+    {
+        m_pidlFolder.Attach(ILClone(pidlFolder));
+        m_psf = psf;
+        m_penum = penum;
+        return m_pidlFolder ? S_OK : E_OUTOFMEMORY;
+    }
+    STDMETHODIMP Next(ULONG celt, IShellItem **rgelt, ULONG *pceltFetched) override
+    {
+        ULONG n = 0;
+        if (!rgelt || (!pceltFetched && celt != 1))
+            return E_INVALIDARG;
+        while (n < celt)
+        {
+            CComHeapPtr<ITEMIDLIST> pidl;
+            ULONG got = 0;
+            if (m_penum->Next(1, &pidl, &got) != S_OK || !got)
+                break;
+            if (FAILED(SHCreateShellItem(m_pidlFolder, m_psf, pidl, &rgelt[n])))
+                break;
+            ++n;
+        }
+        if (pceltFetched)
+            *pceltFetched = n;
+        return n == celt ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP Skip(ULONG celt) override { return m_penum->Skip(celt); }
+    STDMETHODIMP Reset() override { return m_penum->Reset(); }
+    STDMETHODIMP Clone(IEnumShellItems **ppenum) override
+    {
+        CComPtr<IEnumIDList> penum;
+        HRESULT hr = m_penum->Clone(&penum);
+        if (FAILED(hr))
+            return hr;
+        return ShellObjectCreatorInit<CEnumShellItemsFromFolder>(m_pidlFolder, m_psf, penum, IID_PPV_ARG(IEnumShellItems, ppenum));
+    }
+
+    BEGIN_COM_MAP(CEnumShellItemsFromFolder)
+    COM_INTERFACE_ENTRY_IID(IID_IEnumShellItems, IEnumShellItems)
+    END_COM_MAP()
+};
+
 HRESULT WINAPI CShellItem::BindToHandler(IBindCtx *pbc, REFGUID rbhid, REFIID riid, void **ppvOut)
 {
     HRESULT ret;
@@ -141,6 +192,21 @@ HRESULT WINAPI CShellItem::BindToHandler(IBindCtx *pbc, REFGUID rbhid, REFIID ri
             return ret;
 
         return psf->CreateViewObject(NULL, riid, ppvOut);
+    }
+
+    else if (IsEqualGUID(rbhid, BHID_EnumItems))
+    {
+        CComPtr<IShellFolder> psf;
+        CComPtr<IEnumIDList> penum;
+        ret = get_shellfolder(pbc, IID_PPV_ARG(IShellFolder, &psf));
+        if (FAILED_UNEXPECTEDLY(ret))
+            return ret;
+        ret = psf->EnumObjects(NULL, SHCONTF_FOLDERS | SHCONTF_NONFOLDERS, &penum);
+        if (FAILED(ret))
+            return ret;
+        if (ret == S_FALSE || !penum)
+            return E_FAIL;
+        return ShellObjectCreatorInit<CEnumShellItemsFromFolder>(m_pidl, psf, penum, riid, ppvOut);
     }
 
     FIXME("Unsupported BHID %s.\n", debugstr_guid(&rbhid));

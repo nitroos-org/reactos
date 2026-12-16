@@ -80,6 +80,7 @@ list(APPEND SOURCE
     ConsoleResize.c
     ConsoleViewFollow.c
     ConsoleViewWithinLargest.c
+    ConsoleWindowRectBounds.c
     ConsoleFramebufferCommit.c
     ConsoleVirtualTerminal.c
     ConsoleVirtualTerminalInput.c
@@ -286,6 +287,7 @@ list(APPEND SOURCE
     ProcessIdToSessionId.c
     AdvapiModules.c
     ProcThreadMitigation.c
+    GatherScatterOverlapped.c
     QueryCycleTime.c
     QueryIdleCycleTimeEx.c
     QueryUnbiasedInterruptTime.c

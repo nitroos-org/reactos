@@ -116,6 +116,9 @@ typedef struct _CONSOLE_SCREEN_BUFFER
  * internally, I just wrap back to the top of the buffer.               *
  ************************************************************************/
 
+/* The most memory the cells of one text-mode screen buffer take (a resize and a new buffer alike) */
+#define CONIO_BUFFER_MAX_BYTES      (256ULL * 1024 * 1024)
+
 typedef struct _TEXTMODE_BUFFER_INFO
 {
     COORD   ScreenBufferSize;

@@ -23,6 +23,7 @@ list(APPEND SOURCE
     NetShare.c
     NetUserFlags.c
     NetUserPassword.c
+    NetWkstaReadAccess.c
     NetWkstaSetInfoAccess.c
     NetWkstaUserGetInfo.c
     SamAccessCheck.c

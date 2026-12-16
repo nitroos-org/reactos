@@ -88,6 +88,7 @@ extern void func_ConsoleReflow(void);
 extern void func_ConsoleResize(void);
 extern void func_ConsoleViewFollow(void);
 extern void func_ConsoleViewWithinLargest(void);
+extern void func_ConsoleWindowRectBounds(void);
 extern void func_ConsoleFramebufferCommit(void);
 extern void func_ConsoleVirtualTerminal(void);
 extern void func_ConsoleVirtualTerminalInput(void);
@@ -297,6 +298,7 @@ extern void func_AdvapiModules(void);
 extern void func_ProcessMitigationPolicy(void);
 extern void func_PssSnapshot(void);
 extern void func_ProcThreadMitigation(void);
+extern void func_GatherScatterOverlapped(void);
 extern void func_QueryCycleTime(void);
 extern void func_QueryIdleCycleTimeEx(void);
 extern void func_QueryUnbiasedInterruptTime(void);
@@ -469,6 +471,7 @@ const struct test winetest_testlist[] =
     { "ConsoleQuickEdit",            func_ConsoleQuickEdit },
     { "ConsoleViewFollow",           func_ConsoleViewFollow },
     { "ConsoleViewWithinLargest",    func_ConsoleViewWithinLargest },
+    { "ConsoleWindowRectBounds",     func_ConsoleWindowRectBounds },
     { "ConsoleFramebufferCommit",    func_ConsoleFramebufferCommit },
     { "ConsoleVirtualTerminal",      func_ConsoleVirtualTerminal },
     { "ConsoleVirtualTerminalInput", func_ConsoleVirtualTerminalInput },
@@ -678,6 +681,7 @@ const struct test winetest_testlist[] =
     { "ProcessorFeatures",           func_ProcessorFeatures },
     { "ProcessorNumber",             func_ProcessorNumber },
     { "ProcessInformation",         func_ProcessInformation },
+    { "GatherScatterOverlapped",     func_GatherScatterOverlapped },
     { "QueryCycleTime",              func_QueryCycleTime },
     { "QueryIdleCycleTimeEx",        func_QueryIdleCycleTimeEx },
     { "QueryUnbiasedInterruptTime",  func_QueryUnbiasedInterruptTime },

@@ -45,7 +45,6 @@ do { \
 #define CONIO_EXTRA_SERVER_MAX      (256 * 1024 * 1024)
 #define CONIO_EXT_MAX_CELLS         (1024 * 1024)   /* the largest buffer that keeps extended colors */
 #define CONIO_REFLOW_MAX_CELLS      (4UL * 1024 * 1024)             /* the most cells one re-wrap reads or writes */
-#define CONIO_BUFFER_MAX_BYTES      (256ULL * 1024 * 1024)          /* the most a resize allocates for the cells */
 
 static volatile LONG ConioExtraServerBytes = 0;
 
@@ -250,10 +249,16 @@ TEXTMODE_BUFFER_Initialize(OUT PCONSOLE_SCREEN_BUFFER* Buffer,
     if (Console == NULL || Buffer == NULL || TextModeInfo == NULL)
         return STATUS_INVALID_PARAMETER;
 
-    if ((TextModeInfo->ScreenBufferSize.X == 0) ||
-        (TextModeInfo->ScreenBufferSize.Y == 0))
+    /* The same limits as ConioResizeBuffer: a positive size whose cells fit in CONIO_BUFFER_MAX_BYTES */
+    if ((TextModeInfo->ScreenBufferSize.X <= 0) ||
+        (TextModeInfo->ScreenBufferSize.Y <= 0))
     {
         return STATUS_INVALID_PARAMETER;
+    }
+    if ((ULONGLONG)TextModeInfo->ScreenBufferSize.X *
+        TextModeInfo->ScreenBufferSize.Y * sizeof(CHAR_INFO) > CONIO_BUFFER_MAX_BYTES)
+    {
+        return STATUS_NO_MEMORY;
     }
 
     *Buffer = NULL;
@@ -265,7 +270,7 @@ TEXTMODE_BUFFER_Initialize(OUT PCONSOLE_SCREEN_BUFFER* Buffer,
     if (!NT_SUCCESS(Status)) return Status;
 
     NewBuffer->Buffer = ConsoleAllocHeap(HEAP_ZERO_MEMORY,
-                                         TextModeInfo->ScreenBufferSize.X *
+                                         (SIZE_T)TextModeInfo->ScreenBufferSize.X *
                                          TextModeInfo->ScreenBufferSize.Y *
                                             sizeof(CHAR_INFO));
     if (NewBuffer->Buffer == NULL)
@@ -2463,7 +2468,7 @@ ConDrvSetConsoleWindowInfo(IN PCONSOLE Console,
                            IN BOOLEAN Absolute,
                            IN PSMALL_RECT WindowRect)
 {
-    SMALL_RECT CapturedWindowRect;
+    struct { LONG Left, Top, Right, Bottom; } Rect;
     COORD LargestWindowSize;
 
     if (Console == NULL || Buffer == NULL || WindowRect == NULL)
@@ -2472,15 +2477,19 @@ ConDrvSetConsoleWindowInfo(IN PCONSOLE Console,
     /* Validity check */
     ASSERT(Console == Buffer->Header.Console);
 
-    CapturedWindowRect = *WindowRect;
+    /* The arithmetic is done in LONG: the rectangle is made of SHORTs and a sum must not wrap */
+    Rect.Left   = WindowRect->Left;
+    Rect.Top    = WindowRect->Top;
+    Rect.Right  = WindowRect->Right;
+    Rect.Bottom = WindowRect->Bottom;
 
     if (!Absolute)
     {
         /* Relative positions are given, transform them to absolute ones */
-        CapturedWindowRect.Left   += Buffer->ViewOrigin.X;
-        CapturedWindowRect.Top    += Buffer->ViewOrigin.Y;
-        CapturedWindowRect.Right  += Buffer->ViewOrigin.X + Buffer->ViewSize.X - 1;
-        CapturedWindowRect.Bottom += Buffer->ViewOrigin.Y + Buffer->ViewSize.Y - 1;
+        Rect.Left   += Buffer->ViewOrigin.X;
+        Rect.Top    += Buffer->ViewOrigin.Y;
+        Rect.Right  += Buffer->ViewOrigin.X + Buffer->ViewSize.X - 1;
+        Rect.Bottom += Buffer->ViewOrigin.Y + Buffer->ViewSize.Y - 1;
     }
 
     /*
@@ -2491,7 +2500,7 @@ ConDrvSetConsoleWindowInfo(IN PCONSOLE Console,
      * Also, if the 'Left' or 'Top' members are negative, this is automatically
      * corrected for, and the window rectangle coordinates are shifted accordingly.
      */
-    if (ConioIsRectEmpty(&CapturedWindowRect))
+    if (Rect.Left > Rect.Right || Rect.Top > Rect.Bottom)
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -2503,33 +2512,41 @@ ConDrvSetConsoleWindowInfo(IN PCONSOLE Console,
     TermGetLargestConsoleWindowSize(Console, &LargestWindowSize);
     LargestWindowSize.X = min(LargestWindowSize.X, Buffer->ScreenBufferSize.X);
     LargestWindowSize.Y = min(LargestWindowSize.Y, Buffer->ScreenBufferSize.Y);
-    if ((ConioRectWidth(&CapturedWindowRect)  > LargestWindowSize.X) ||
-        (ConioRectHeight(&CapturedWindowRect) > LargestWindowSize.Y))
+    if ((Rect.Right  - Rect.Left + 1 > LargestWindowSize.X) ||
+        (Rect.Bottom - Rect.Top  + 1 > LargestWindowSize.Y))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
     /* Shift the window rectangle coordinates if 'Left' or 'Top' are negative */
-    if (CapturedWindowRect.Left < 0)
+    if (Rect.Left < 0)
     {
-        CapturedWindowRect.Right -= CapturedWindowRect.Left;
-        CapturedWindowRect.Left = 0;
+        Rect.Right -= Rect.Left;
+        Rect.Left = 0;
     }
-    if (CapturedWindowRect.Top < 0)
+    if (Rect.Top < 0)
     {
-        CapturedWindowRect.Bottom -= CapturedWindowRect.Top;
-        CapturedWindowRect.Top = 0;
+        Rect.Bottom -= Rect.Top;
+        Rect.Top = 0;
     }
 
-    /* Clip the window rectangle to the screen buffer */
-    CapturedWindowRect.Right  = min(CapturedWindowRect.Right , Buffer->ScreenBufferSize.X);
-    CapturedWindowRect.Bottom = min(CapturedWindowRect.Bottom, Buffer->ScreenBufferSize.Y);
+    /*
+     * The window cannot extend beyond the screen buffer (documented for
+     * SetConsoleWindowInfo). The error code is not documented precisely:
+     * VERIFY ON ORACLE (ERROR_INVALID_PARAMETER is used here).
+     */
+    if (Rect.Right  > Buffer->ScreenBufferSize.X - 1 ||
+        Rect.Bottom > Buffer->ScreenBufferSize.Y - 1)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
 
-    Buffer->ViewOrigin.X = CapturedWindowRect.Left;
-    Buffer->ViewOrigin.Y = CapturedWindowRect.Top;
+    /* The window is inside the buffer and at least one cell: these are the invariants of the view */
+    Buffer->ViewOrigin.X = (SHORT)Rect.Left;
+    Buffer->ViewOrigin.Y = (SHORT)Rect.Top;
 
-    Buffer->ViewSize.X = ConioRectWidth(&CapturedWindowRect);
-    Buffer->ViewSize.Y = ConioRectHeight(&CapturedWindowRect);
+    Buffer->ViewSize.X = (SHORT)(Rect.Right  - Rect.Left + 1);
+    Buffer->ViewSize.Y = (SHORT)(Rect.Bottom - Rect.Top  + 1);
 
     TermResizeTerminal(Console);
 

@@ -16,7 +16,7 @@ function(add_wow64_apitest library)
     set(testlist "#define STANDALONE\n#include <apitest.h>\n")
     # LsaLogonSession and NetUserChangePassword are in LogonUser.c, which brings their helpers
     foreach(test ${ARGN})
-        if(NOT test MATCHES "^(RegWow64(Unicode|Views|Matrix|LongName|SharedLongName|Volatile|SharedCreate|Aliases)|Wow64ProgramFiles|Wow64EnvironmentBlock|Wow64ChildEnvironment|Wow64Thread(Lifetime|ExitProcess)|StackOverflowThread|StackDeepRecursion|LsaLogonSession|NetUserChangePassword)$")
+        if(NOT test MATCHES "^(RegWow64(Unicode|Views|Matrix|LongName|SharedLongName|Volatile|SharedCreate|Aliases)|Wow64ProgramFiles|Wow64EnvironmentBlock|Wow64ChildEnvironment|Wow64Thread(Lifetime|ExitProcess)|StackOverflowThread|StackDeepRecursion|NtQuerySystemHandleListLow|LsaLogonSession|NetUserChangePassword)$")
             list(APPEND sources ../${library}/${test}.c)
         endif()
         string(APPEND testlist "extern void func_${test}(void);\n")
@@ -53,7 +53,7 @@ add_wow64_apitest(ntdll StackGuardCommitLimit StackOverflowDispatch FaultContext
     Wow64SystemProcessInformation NtSetInformationFile NtQueryInformationFile NtQueryVolumeInformationFile NtQueryDirectoryFile
     NtFlushBuffersFile NtFsControlFilePipe DefineDosDevice
     NtFlushVirtualMemory NtProtectOldProtection NtEaFile VolumeControlCodes IoctlAllowlist ScsiPassThrough NtTokenQueryParity NtCreateLowBoxToken
-    NtSetIoCompletionEx NtQueryObjectHandleFlags NtAllocateReserveObject NtWaitCompletionPacket)
+    NtSetIoCompletionEx NtQueryObjectHandleFlags NtQuerySystemHandleList NtQuerySystemHandleListLow NtAllocateReserveObject NtWaitCompletionPacket)
 add_wow64_apitest(advapi32
     ServiceArgs QueryServiceConfig ServiceStructLayout SetSecurityInfoKey RegCreateKeyEx RegOpenKeyExW RegQueryValueExW RegQueryMultipleValues RegEnumValueW RegWow64 RegWow64Unicode RegWow64Views RegWow64SharedCreate RegWow64Matrix RegWow64LongName RegWow64SharedLongName RegWow64Volatile RegWow64Aliases RegWow64RelativeView TokenLogonSid TokenQueryParity RestrictedSidsCopy TokenDefaultDacl LogonUser LsaLogonSession NetUserChangePassword
     GetSecurityInfoSequence LsaLogonUserS4U LsaLookupNamesUnmapped LsaLookupNameSplit LsaDomainNameCounted LsaLookupCounts RestrictedTokenAccess AccessCheckObjectTypeList TimeZoneKeys)
