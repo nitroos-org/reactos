@@ -424,6 +424,182 @@ Test_FullWidthValues(VOID)
     RtlFreeHeap(RtlGetProcessHeap(), 0, Handles);
 }
 
+/* Measured on Windows 10 x64: both classes refuse a caller below medium integrity (a low integrity process
+   and an app container process) with STATUS_ACCESS_DENIED for the list, and answer a buffer smaller than the
+   header and one entry with STATUS_INFO_LENGTH_MISMATCH first, with the length of the header and one entry.
+   Medium and elevated callers get the list. The order is: the size test first (a buffer smaller than the
+   header and one entry), the refusal second. Not measured: a low caller with a buffer between that size and
+   the full size, a 32-bit low caller (only the full buffer is asserted
+   for a 32-bit test), and a thread that impersonates a low integrity token. */
+#define LOW_WORKER_NAME "NtQuerySystemHandleListLow"
+#define LOW_WORKER_WAIT 20000
+
+static
+ULONG
+LowCheck(
+    _In_ ULONG Class,
+    _In_ ULONG HeaderSize,
+    _In_ ULONG EntrySize)
+{
+    static const ULONG Small[] = { 0, 4, 8, 16, 24 };
+    ULONG Failures = 0, i, Length;
+    ULONG BufSize = 0x10000;
+    PVOID Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, BufSize);
+    NTSTATUS Status;
+
+    if (!Buffer)
+        return 1;
+    Length = 0;
+    Status = NtQuerySystemInformation(Class, Buffer, BufSize, &Length);
+    if (Status != STATUS_ACCESS_DENIED)
+    {
+        printf("LOW: class %lu full buffer: status 0x%lx, expected 0xC0000022\n", Class, (ULONG)Status);
+        Failures++;
+    }
+    for (i = 0; i < RTL_NUMBER_OF(Small); i++)
+    {
+#ifndef _WIN64
+        /* A 32-bit caller of a 64-bit system asks the native call first, with a buffer of its own, so a low
+           caller is refused whatever the size it passed (class 16); not measured on Windows */
+        break;
+#endif
+        Length = 0xDEADBEEF;
+        Status = NtQuerySystemInformation(Class, Buffer, Small[i], &Length);
+        if (Status != STATUS_INFO_LENGTH_MISMATCH)
+        {
+            printf("LOW: class %lu size %lu: status 0x%lx, expected 0xC0000004\n", Class, Small[i], (ULONG)Status);
+            Failures++;
+        }
+#ifdef _WIN64
+        else if (Length != HeaderSize + EntrySize)
+        {
+            printf("LOW: class %lu size %lu: length %lu, expected %lu\n", Class, Small[i], Length, HeaderSize + EntrySize);
+            Failures++;
+        }
+#endif
+    }
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    return Failures;
+}
+
+static
+BOOLEAN
+IsLowIntegrity(VOID)
+{
+    HANDLE Token;
+    UCHAR Buffer[256];
+    PTOKEN_MANDATORY_LABEL Label = (PTOKEN_MANDATORY_LABEL)Buffer;
+    DWORD Length;
+    BOOLEAN Low = FALSE;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return FALSE;
+    if (GetTokenInformation(Token, TokenIntegrityLevel, Label, sizeof(Buffer), &Length))
+    {
+        Low = *GetSidSubAuthority(Label->Label.Sid, *GetSidSubAuthorityCount(Label->Label.Sid) - 1) <=
+              SECURITY_MANDATORY_LOW_RID;
+    }
+    CloseHandle(Token);
+    return Low;
+}
+
+/* The worker: runs with a low integrity primary token; the exit code is the number of failed cells. The
+   parent starts it; when the whole list of tests is run it has nothing to check at medium integrity. */
+START_TEST(NtQuerySystemHandleListLow)
+{
+    ULONG Failures = 0;
+
+    if (!IsLowIntegrity())
+    {
+        char **argv;
+        int argc = winetest_get_mainargs(&argv);
+
+        /* started by the parent but still not low: that is a failure of the parent's token, not a skip */
+        if (argc > 2 && !strcmp(argv[2], "child"))
+            ExitProcess(0x7FFF);
+        skip("not started with a low integrity token by NtQuerySystemHandleList\n");
+        return;
+    }
+
+    Failures += LowCheck(SystemHandleInformation,
+                         FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION, Handles),
+                         sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO));
+    Failures += LowCheck(SystemExtendedHandleInformation,
+                         FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION_EX, Handles),
+                         sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX));
+    ExitProcess(Failures);
+}
+
+static
+void
+Test_LowIntegrity(void)
+{
+    HANDLE Token = NULL, LowToken = NULL;
+    SID_IDENTIFIER_AUTHORITY Authority = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+    PSID LowSid = NULL;
+    TOKEN_MANDATORY_LABEL Label;
+    STARTUPINFOW Si = { sizeof(Si) };
+    PROCESS_INFORMATION Pi;
+    WCHAR Path[MAX_PATH], Command[MAX_PATH + 64];
+    DWORD Wait, ExitCode = 0xDEAD;
+    ULONG Length;
+    PVOID Buffer;
+    NTSTATUS Status;
+
+    /* the medium parent still gets the list */
+    Buffer = QueryInfo(SystemHandleInformation, &Length);
+    ok(Buffer != NULL, "class 16 as the parent failed\n");
+    if (Buffer)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = QueryInfo(SystemExtendedHandleInformation, &Length);
+    ok(Buffer != NULL, "class 64 as the parent failed\n");
+    if (Buffer)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    (void)Status;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT, &Token) ||
+        !DuplicateTokenEx(Token, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &LowToken) ||
+        !AllocateAndInitializeSid(&Authority, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &LowSid))
+    {
+        skip("cannot build a low integrity token, error %lu\n", GetLastError());
+        goto Done;
+    }
+    Label.Label.Sid = LowSid;
+    Label.Label.Attributes = SE_GROUP_INTEGRITY;
+    if (!SetTokenInformation(LowToken, TokenIntegrityLevel, &Label, sizeof(Label) + GetLengthSid(LowSid)))
+    {
+        skip("cannot lower the integrity level, error %lu\n", GetLastError());
+        goto Done;
+    }
+    if (!GetModuleFileNameW(NULL, Path, RTL_NUMBER_OF(Path)))
+    {
+        skip("no module file name\n");
+        goto Done;
+    }
+    StringCbPrintfW(Command, sizeof(Command), L"\"%ls\" " L"" LOW_WORKER_NAME L" child", Path);
+    if (!CreateProcessAsUserW(LowToken, NULL, Command, NULL, NULL, FALSE, 0, NULL, NULL, &Si, &Pi))
+    {
+        skip("cannot start the low integrity worker, error %lu\n", GetLastError());
+        goto Done;
+    }
+    Wait = WaitForSingleObject(Pi.hProcess, LOW_WORKER_WAIT);
+    ok(Wait == WAIT_OBJECT_0, "the low integrity worker did not finish: %lu\n", Wait);
+    if (Wait != WAIT_OBJECT_0)
+        TerminateProcess(Pi.hProcess, 1);
+    else if (GetExitCodeProcess(Pi.hProcess, &ExitCode))
+        ok(ExitCode == 0, "the low integrity worker reported %lu failed cells\n", ExitCode);
+    CloseHandle(Pi.hThread);
+    CloseHandle(Pi.hProcess);
+
+Done:
+    if (LowSid)
+        FreeSid(LowSid);
+    if (LowToken)
+        CloseHandle(LowToken);
+    if (Token)
+        CloseHandle(Token);
+}
+
 START_TEST(NtQuerySystemHandleList)
 {
     ULONG Start = GetTickCount();
@@ -438,5 +614,6 @@ START_TEST(NtQuerySystemHandleList)
                       FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION_EX, Handles),
                       sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX));
     Test_FullWidthValues();
+    Test_LowIntegrity();
     trace("the test took %lu ms\n", GetTickCount() - Start);
 }
