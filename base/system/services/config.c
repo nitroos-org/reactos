@@ -115,7 +115,7 @@ ScmCreateServiceKey(LPCWSTR lpServiceName,
 
 /*
  * A list of dependencies is a multi-string of dwDependenciesLength bytes: its strings, and the empty string
- * that ends it, are all inside the bytes that were given.
+ * that ends it, are all inside the bytes that were given. A group entry (SC_GROUP_IDENTIFIERW) names a group.
  */
 static BOOL
 ScmIsValidDependencyList(LPCWSTR lpDependencies,
@@ -128,6 +128,10 @@ ScmIsValidDependencyList(LPCWSTR lpDependencies,
     {
         if (lpDependencies[i] == UNICODE_NULL)
             return TRUE;
+
+        if (lpDependencies[i] == SC_GROUP_IDENTIFIERW &&
+            (i + 1 >= cchTotal || lpDependencies[i + 1] == UNICODE_NULL))
+            return FALSE;
 
         while (i < cchTotal && lpDependencies[i] != UNICODE_NULL)
             i++;
@@ -168,7 +172,7 @@ ScmWriteDependencies(HKEY hServiceKey,
     {
         lpGroupDeps = HeapAlloc(GetProcessHeap(),
                                 HEAP_ZERO_MEMORY,
-                                (dwDependenciesLength + 2) * sizeof(WCHAR));
+                                (dwDependenciesLength / sizeof(WCHAR) + 2) * sizeof(WCHAR));
         if (lpGroupDeps == NULL)
             return ERROR_NOT_ENOUGH_MEMORY;
 
