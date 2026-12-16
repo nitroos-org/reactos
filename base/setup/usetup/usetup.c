@@ -3130,6 +3130,20 @@ FsVolCallback(
             /* Nobody is there to press a key: the decision is logged, and what it leads to is checked (and may
              * stop the setup) in StartPartitionOperationsPage before anything is written */
             FsVolContext->NextPageOnAbort = QUIT_PAGE;
+
+            /* Using it would move the active partition of a disk that the answer file does not name */
+            if (InstallPartition && SystemPartition->DiskEntry != InstallPartition->DiskEntry)
+            {
+                static CHAR StopText[160];
+
+                RtlStringCchPrintfA(StopText, ARRAYSIZE(StopText),
+                                    "the boot files would move the active partition of disk %lu, which the answer file does not name",
+                                    SystemPartition->DiskEntry->DiskNumber);
+                UnattendedFatal(StopText,
+                                "Name that disk in the answer file, make its active partition one the setup supports, or",
+                                "install interactively.");
+                return FSVOL_ABORT;
+            }
             SetupLogFormat("The system partition is partition %lu of disk %lu, not the active one found: using it",
                            SystemPartition->OnDiskPartitionNumber, SystemPartition->DiskEntry->DiskNumber);
             return FSVOL_DOIT;
