@@ -2,6 +2,7 @@
 spec2def(msv1_0.dll msv1_0.spec)
 
 list(APPEND SOURCE
+    dpapi.c
     lsa.c
     msv1_0.c
     ntlm/global.c
@@ -16,7 +17,7 @@ list(APPEND SOURCE
 
 add_library(msv1_0 MODULE ${SOURCE} msv1_0.rc)
 set_module_type(msv1_0 win32dll UNICODE ENTRYPOINT 0)
-target_link_libraries(msv1_0 wine ${PSEH_LIB})
+target_link_libraries(msv1_0 wine symcrypt ${PSEH_LIB})
 add_delay_importlibs(msv1_0 samsrv lsasrv)
 add_importlibs(msv1_0 advapi32 kernel32 ntdll)
 add_dependencies(msv1_0 psdk)
