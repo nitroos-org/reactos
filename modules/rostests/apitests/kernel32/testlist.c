@@ -298,6 +298,7 @@ extern void func_ProcessMitigationPolicy(void);
 extern void func_PssSnapshot(void);
 extern void func_ProcThreadMitigation(void);
 extern void func_QueryCycleTime(void);
+extern void func_QueryIdleCycleTimeEx(void);
 extern void func_QueryUnbiasedInterruptTime(void);
 extern void func_ProcessToken(void);
 extern void func_ProcessorGroups(void);
@@ -678,6 +679,7 @@ const struct test winetest_testlist[] =
     { "ProcessorNumber",             func_ProcessorNumber },
     { "ProcessInformation",         func_ProcessInformation },
     { "QueryCycleTime",              func_QueryCycleTime },
+    { "QueryIdleCycleTimeEx",        func_QueryIdleCycleTimeEx },
     { "QueryUnbiasedInterruptTime",  func_QueryUnbiasedInterruptTime },
     { "ProcessToken",                func_ProcessToken },
     { "ProcessorGroups",             func_ProcessorGroups },
