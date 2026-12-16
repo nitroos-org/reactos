@@ -878,11 +878,30 @@ LsapSplitNames(DWORD Count,
         goto done;
     }
 
+    RtlZeroMemory(DomainsBuffer, Count * sizeof(RPC_UNICODE_STRING));
+    RtlZeroMemory(AccountsBuffer, Count * sizeof(RPC_UNICODE_STRING));
+
     for (i = 0; i < Count; i++)
     {
 //TRACE("Name: %wZ\n", &Names[i]);
 
-        Ptr = wcschr(Names[i].Buffer, L'\\');
+        if (Names[i].Length > 0 && Names[i].Buffer == NULL)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto done;
+        }
+
+        /* Look for the separator only within the counted length */
+        Ptr = NULL;
+        for (DomainLength = 0; DomainLength < Names[i].Length / sizeof(WCHAR); DomainLength++)
+        {
+            if (Names[i].Buffer[DomainLength] == L'\\')
+            {
+                Ptr = &Names[i].Buffer[DomainLength];
+                break;
+            }
+        }
+
         if (Ptr == NULL)
         {
             AccountLength = Names[i].Length / sizeof(WCHAR);
