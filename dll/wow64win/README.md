@@ -96,7 +96,11 @@ is not known goes as it is, as on Windows; a DEV_BROADCAST_HANDLE too short for
 its fields is not delivered, and a record shorter than its header fails with
 ERROR_INVALID_PARAMETER.
 WM_POWERBROADCAST with PBT_POWERSETTINGCHANGE carries a flat
-POWERBROADCAST_SETTING and travels as the guest pointer.
+POWERBROADCAST_SETTING. A send, a notify or a callback passes it to win32k as the guest pointer; win32k
+captures it, and a receiver of either bitness gets the same record. A notify or a callback to a window of
+another thread keeps the copy (paged pool) until that thread takes the message; win32k refuses with
+ERROR_NOT_ENOUGH_QUOTA a record with more than 4096 bytes of data, and a thread that already has 64 such
+messages waiting.
 
 Regenerate with `python3 dll/wow64win/generate.py`. On the build host, run
 `TMPDIR=<scratch-directory> python3 dll/wow64win/tests/generator.py <source>`

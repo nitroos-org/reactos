@@ -1283,6 +1283,16 @@ co_MsqDispatchOneSentMessage(
          Message->lResult = Result;
          Message->QS_Flags |= QS_SMRESULT;
 
+         /* The callback gets no lParam: free the packed copy now, so that a result the sender has not read yet
+            does not hold it (and does not count against records sent to the sender's thread) */
+         if (Message->HasPackedLParam)
+         {
+            if (Message->Msg.lParam)
+               ExFreePool((PVOID)Message->Msg.lParam);
+            Message->Msg.lParam = 0;
+            Message->HasPackedLParam = FALSE;
+         }
+
          /* insert it in the callers message queue */
          RemoveEntryList(&Message->ListEntry);
          InsertTailList(&Message->ptiCallBackSender->SentMessagesListHead, &Message->ListEntry);
@@ -1339,7 +1349,7 @@ Exit:
    return Ret;
 }
 
-BOOL FASTCALL IntMsgLParamIsBufferPointer(UINT Msg);
+BOOL FASTCALL IntMsgLParamIsBufferPointer(UINT Msg, WPARAM wParam);
 
 BOOL FASTCALL
 co_MsqSendMessageAsync(PTHREADINFO ptiReceiver,
@@ -1514,7 +1524,7 @@ co_MsqSendMessage(PTHREADINFO ptirec,
        // Unless we are dying and need to tell our parents.
        // Not a hook call: the caller frees its hook pack when this fails.
        if (pti->TIF_flags & TIF_INCLEANUP && !(ptirec->TIF_flags & TIF_INCLEANUP) &&
-           HookMessage != MSQ_ISHOOK && !IntMsgLParamIsBufferPointer(Msg))
+           HookMessage != MSQ_ISHOOK && !IntMsgLParamIsBufferPointer(Msg, wParam))
        {
            /* (a message whose lParam points into the dying sender's memory is dropped: the receiver would
               read it after it is freed) */

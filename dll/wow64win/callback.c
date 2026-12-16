@@ -92,6 +92,9 @@ static LONG PayloadSize(UINT Msg, WPARAM Wparam, LONG Size)
     case WM_STYLECHANGING: case WM_STYLECHANGED: case WM_SIZING: case WM_MOVING:
     case WM_ERASEBKGND: case WM_PAINT: case WM_NCPAINT:
         return Size;
+    case WM_POWERBROADCAST:
+        /* PBT_POWERSETTINGCHANGE: GUID, length, data, flat for both layouts (the other events have no buffer) */
+        return Size;
     case WM_MEASUREITEM:
         return Size == sizeof(MEASUREITEMSTRUCT) ? sizeof(MEASUREITEM32) : -2;
     case WM_DRAWITEM:
