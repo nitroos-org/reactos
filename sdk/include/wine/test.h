@@ -1087,6 +1087,9 @@ struct test
 #ifdef STANDALONE
 
 _TESTALLOC(".test$A") const struct test winetest_testlist_start[] = { { "", 0 } };
+/* The list of registered tests ends with an entry that has a NULL name. */
+_PRAGMA_SECTION(".test$Z", long, read)
+_TESTALLOC(".test$Z") const struct test winetest_testlist_end[] = { { 0, 0 } };
 #define winetest_testlist winetest_testlist_dummy
 
 LONG winetest_get_successes(void)

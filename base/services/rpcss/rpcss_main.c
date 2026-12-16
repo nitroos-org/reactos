@@ -85,6 +85,13 @@ HRESULT __cdecl irpcss_server_register(handle_t h, const GUID *clsid, unsigned i
 
     *ctxt_handle = NULL;
 
+    /* The object is a unique pointer: a caller may send none */
+    if (!object)
+    {
+        *cookie = 0;
+        return E_INVALIDARG;
+    }
+
     if (!(entry = calloc(1, sizeof(*entry))))
         return E_OUTOFMEMORY;
     if (!(context = malloc(sizeof(*context))))
