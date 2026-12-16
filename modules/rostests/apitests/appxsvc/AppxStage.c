@@ -171,6 +171,7 @@ static BYTE big[65536 * 2 + 5];
 
 static const char *g_base_manifest;     /* when set, the manifest to start from (instead of pk_default_manifest) */
 static const char *g_lie_mode;          /* when set, the package has the part lie/mode with this text (AppxLyingWorker) */
+static DWORD g_wait_final_ms;           /* when set, Run waits again (60 s at a time) until the state is final, for at most this long (the 20000-file row) */
 static DWORD g_extra_files;             /* when set, the package has this many more one-byte files under many/ (AppxQuotaPost) */
 
 /* Builds a package of the manifest with PUBLISHER, writes it as NAME in the test directory and signs it (SIGNER NULL:
@@ -347,6 +348,28 @@ static void Run(HANDLE Token, DWORD Kind, PCWSTR Target, struct result *R)
     }
     RpcEndExcept
     RpcBindingFree(&Binding);
+    if (g_wait_final_ms && !R->begin)
+    {
+        DWORD Begun = GetTickCount();
+
+        while (Status.State == APPXSVC_STATE_QUEUED || Status.State == APPXSVC_STATE_PROCESSING)
+        {
+            if (GetTickCount() - Begun >= g_wait_final_ms) break;
+            Binding = Bind();
+            if (!Binding) { R->begin = 0xB1D00002; goto Done; }
+            RpcTryExcept
+            {
+                R->begin = AppxWait(Binding, &Id, 60000, &Status);
+            }
+            RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+            {
+                R->begin = RpcExceptionCode();
+            }
+            RpcEndExcept
+            RpcBindingFree(&Binding);
+            if (R->begin) break;
+        }
+    }
     R->state = Status.State;
     R->error = Status.ErrorCode;
     R->extended = Status.ExtendedCode;
@@ -1801,6 +1824,45 @@ static void ClassExtensionsHeal(void)
     }
 }
 
+/* a read-only directory of the test's own directory with a desktop.ini that names the applications folder's class: a file-system folder binds it
+ * through that class (the row "a list that reaches the folder without its item"); taken away again here and by the self-heal */
+static void JunctionDirPath(PWSTR Dir, PWSTR Ini)
+{
+    _snwprintf(Dir, MAX_PATH, L"%ls\\NitroJunctionRow", g_dir);
+    _snwprintf(Ini, MAX_PATH, L"%ls\\desktop.ini", Dir);
+}
+
+static void JunctionDirRemove(void)
+{
+    WCHAR Dir[MAX_PATH], Ini[MAX_PATH];
+
+    JunctionDirPath(Dir, Ini);
+    SetFileAttributesW(Ini, FILE_ATTRIBUTE_NORMAL);
+    DeleteFileW(Ini);
+    SetFileAttributesW(Dir, FILE_ATTRIBUTE_NORMAL);
+    RemoveDirectoryW(Dir);
+}
+
+static BOOL JunctionDirMake(void)
+{
+    WCHAR Dir[MAX_PATH], Ini[MAX_PATH];
+    static const char Text[] = "[.ShellClassInfo]\r\nCLSID={4234D49B-0245-4DF3-B780-3893943456E1}\r\n";
+    HANDLE File;
+    DWORD Written;
+    BOOL Done = FALSE;
+
+    JunctionDirRemove();
+    JunctionDirPath(Dir, Ini);
+    if (!CreateDirectoryW(Dir, NULL)) return FALSE;
+    File = CreateFileW(Ini, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File != INVALID_HANDLE_VALUE)
+    {
+        Done = WriteFile(File, Text, sizeof(Text) - 1, &Written, NULL) && Written == sizeof(Text) - 1;
+        CloseHandle(File);
+    }
+    return Done && SetFileAttributesW(Dir, FILE_ATTRIBUTE_READONLY);
+}
+
 static void SelfHeal(void)
 {
     WCHAR Pf[MAX_PATH], Pattern[MAX_PATH], Dir[MAX_PATH], Probe[MAX_PATH * 2], Store[MAX_PATH];
@@ -1808,6 +1870,7 @@ static void SelfHeal(void)
     HANDLE Handle;
     int Form;
 
+    JunctionDirRemove();
     PackagesHealAcl();
     /* directories of the test package without a record below the store */
     if (!GetEnvironmentVariableW(L"ProgramFiles", Pf, MAX_PATH)) wcscpy(Pf, L"C:\\Program Files");
@@ -2900,6 +2963,31 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
                     else ok(0, "activation: no program named like the id in the current directory: %lu\n", GetLastError());
                     if (Rooted) ILFree(Rooted);
                     if (MyComputer) ILFree(MyComputer);
+                }
+                /* a list that reaches the folder WITHOUT its item: a read-only directory whose desktop.ini names the folder's class binds to the
+                 * folder through the file-system folder (SHParseDisplayName does not give this list: the parse of "<directory>\\<id>" fails, there is
+                 * no file of that name), so the list is made of the parsed directory and the item of the folder; with a file named like the id in the
+                 * current directory it is still the item of the folder (here refused like the same item by id), never a file name */
+                {
+                    WCHAR Dir[MAX_PATH], Ini[MAX_PATH];
+                    PIDLIST_ABSOLUTE DirList, Joined;
+
+                    JunctionDirPath(Dir, Ini);
+                    if (CopyFileW(Cmd, Named, FALSE) && CopyFileW(Cmd, NamedExe, FALSE) && SetCurrentDirectoryW(Here) && JunctionDirMake())
+                    {
+                        DirList = ItemListOf(Dir);
+                        Joined = DirList ? ILCombine(DirList, ILFindLastID(Pidl)) : NULL;
+                        if (Joined) ExpectListRefused(L"the item list of a read-only directory that names the folder's class and the item of the folder, with a program named like the id in the current directory", Joined);
+                        else ok(0, "activation: no item list of %ls and the item of the folder\n", Dir);
+                        if (Joined) ILFree(Joined);
+                        if (DirList) CoTaskMemFree(DirList);
+                    }
+                    else ok(0, "activation: no directory that names the folder's class, or no program named like the id: %lu\n", GetLastError());
+                    SetCurrentDirectoryW(Old);
+                    JunctionDirRemove();
+                    ok(GetFileAttributesW(Dir) == INVALID_FILE_ATTRIBUTES, "activation: the directory %ls is still there\n", Dir);
+                    DeleteFileW(Named);
+                    DeleteFileW(NamedExe);
                 }
                 /* a forged item of the folder carries the id and strings of its own: only the id is read, and it goes to the same decision */
                 Forged = ForgedItemList(Pidl, Aumid + 17, Link, L"Forged", Cmd, FALSE);
@@ -4502,11 +4590,14 @@ static void ManyRow(const struct signer *Good, DWORD Files)
         Note("M: %lu files: make and sign %lu ms\n", Files, GetTickCount() - Start);
         g_extra_files = 0;
         Start = GetTickCount();
+        g_wait_final_ms = 300000; /* waits until the state is final, for about 5 minutes: load is not a failure, a wait that ends early is */
         Run(NULL, APPXSVC_OP_STAGE, Path, &R);
+        g_wait_final_ms = 0;
         Took = GetTickCount() - Start;
     }
-    ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "M: stage of %lu files: begin %lx state %lu error %lx extended %lx\n", Files, R.begin, R.state, R.error, R.extended);
+    ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "M: stage of %lu files took %lu ms: begin %lx state %lu error %lx extended %lx\n", Files, Took, R.begin, R.state, R.error, R.extended);
     Note("M: %lu files: stage %lu ms\n", Files, Took);
+    trace("M: %lu files: stage %lu ms\n", Files, Took);
     if (R.state == APPXSVC_STATE_COMPLETED && FirstRootEntry(Full, MAX_PATH))
     {
         WCHAR Path[700];
