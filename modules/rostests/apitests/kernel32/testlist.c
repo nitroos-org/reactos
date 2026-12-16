@@ -78,6 +78,7 @@ extern void func_ConsoleUtf8CP(void);
 extern void func_ConsoleCreateRace(void);
 extern void func_ConsoleOrphanChild(void);
 extern void func_ConsoleOutputRegion(void);
+extern void func_ConsoleViewMinimized(void);
 extern void func_UnbufferedReadLimit(void);
 extern void func_ConsoleInheritForeign(void);
 extern void func_ConsoleCancelIo(void);
@@ -474,6 +475,7 @@ const struct test winetest_testlist[] =
     { "ConsoleCreateRace",           func_ConsoleCreateRace },
     { "ConsoleOrphanChild",          func_ConsoleOrphanChild },
     { "ConsoleOutputRegion",         func_ConsoleOutputRegion },
+    { "ConsoleViewMinimized",        func_ConsoleViewMinimized },
     { "UnbufferedReadLimit",         func_UnbufferedReadLimit },
     { "ConsoleInheritForeign",       func_ConsoleInheritForeign },
     { "ConsoleCancelIo",            func_ConsoleCancelIo },

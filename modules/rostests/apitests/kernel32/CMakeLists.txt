@@ -70,6 +70,7 @@ list(APPEND SOURCE
     ConsoleCreateRace.c
     ConsoleOrphanChild.c
     ConsoleOutputRegion.c
+    ConsoleViewMinimized.c
     UnbufferedReadLimit.c
     ConsoleInheritForeign.c
     ConsoleCancelIo.c
