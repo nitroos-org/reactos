@@ -4229,10 +4229,12 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
                 goto FailPath;
         }
 
-        /* Not valid on section views, as for the views of pagefile-backed sections below (Windows 10, measured: a data
-           file view, a copy view and an image view refuse PAGE_NOCACHE and PAGE_WRITECOMBINE with
-           ERROR_INVALID_PARAMETER, and the protection stays as it was). Nothing has been changed yet */
-        if (NewAccessProtection & (PAGE_NOCACHE | PAGE_WRITECOMBINE))
+        /* Not valid on file and image views, as for the views of pagefile-backed sections below (Windows 10, measured: a
+           data file view, a copy view and an image view refuse PAGE_NOCACHE and PAGE_WRITECOMBINE with
+           ERROR_INVALID_PARAMETER, and the protection stays as it was). Nothing has been changed yet. A view of
+           \Device\PhysicalMemory is not measured and keeps taking them */
+        if ((NewAccessProtection & (PAGE_NOCACHE | PAGE_WRITECOMBINE)) &&
+            !BooleanFlagOn(*((PMEMORY_AREA)Vad)->SectionData.Segment->Flags, MM_PHYSICALMEMORY_SEGMENT))
         {
             DPRINT("Invalid protection flags 0x%lx for a section view\n", NewAccessProtection);
             Status = STATUS_INVALID_PARAMETER_4;
