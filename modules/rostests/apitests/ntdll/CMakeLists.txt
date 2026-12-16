@@ -312,6 +312,7 @@ list(APPEND SOURCE
     SectionPageLeak.c
     SectionSparseStore.c
     SectionViewProtect.c
+    SectionViewProtectModifiers.c
     SectionVirtualLockLeak.c
     StackGuardCommitLimit.c
     strcpy_s.c
