@@ -24,6 +24,7 @@ extern void func_NetServerGetInfo(void);
 extern void func_NetUserFlags(void);
 extern void func_NetUserPassword(void);
 extern void func_NetShare(void);
+extern void func_NetWkstaSetInfoAccess(void);
 extern void func_NetWkstaUserGetInfo(void);
 extern void func_SamAccessCheck(void);
 
@@ -45,6 +46,7 @@ const struct test winetest_testlist[] =
     { "NetShare", func_NetShare },
     { "NetUserFlags", func_NetUserFlags },
     { "NetUserPassword", func_NetUserPassword },
+    { "NetWkstaSetInfoAccess", func_NetWkstaSetInfoAccess },
     { "NetWkstaUserGetInfo", func_NetWkstaUserGetInfo },
     { "SamAccessCheck", func_SamAccessCheck },
 

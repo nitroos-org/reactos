@@ -947,7 +947,7 @@ NetWkstaSetInfo(
     {
         status = NetrWkstaSetInfo(servername,
                                   level,
-                                  (LPWKSTA_INFO)buffer,
+                                  (LPWKSTA_INFO)&buffer,
                                   parm_err);
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
