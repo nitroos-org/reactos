@@ -148,6 +148,8 @@ HRESULT SHELL32_CoCreateInitSF (LPCITEMIDLIST pidlRoot, const GUID* clsid,
                                 int csidl, REFIID riid, LPVOID *ppvOut);
 #endif
 
+HRESULT SHELL32_AppsFolderIdToLink(LPCWSTR id, LPWSTR out, UINT cch);
+BOOL SHELL32_EnumPackagedApps(BOOL (*pfnCallback)(PVOID, LPCWSTR, LPCWSTR, LPCWSTR), PVOID pCtx);
 HRESULT SHELL32_BindToSF (LPCITEMIDLIST pidlRoot, PERSIST_FOLDER_TARGET_INFO* ppfti,
                 LPCITEMIDLIST pidl, const GUID* clsid, REFIID riid, LPVOID *ppvOut);
 

@@ -67,7 +67,10 @@ START_TEST(MmContiguousExhaust)
     DbgPrint("MmContiguousExhaust: %lu blocks of %u KB, ended %s, available pages %lu -> %lu\n",
              Count, BLOCK_SIZE / 1024, Count == Max ? "at the limit" : "by a failed allocation",
              Before, During);
-    ok(Count > 0, "no contiguous block at all\n");
+    /* With little memory (a 256 MB guest after the session images of win32k) there may be no run of 64 free pages at
+       all: the allocator then rightly answers NULL at once, and what is left to check is that it took nothing */
+    if (Count == 0)
+        skip(FALSE, "no contiguous run of %u KB in %lu available pages\n", BLOCK_SIZE / 1024, Before);
 
     /* Failing again must stay clean and take nothing */
     if (Count < Max)
@@ -93,7 +96,8 @@ START_TEST(MmContiguousExhaust)
 
     /* The memory can be had again */
     Extra = MmAllocateContiguousMemorySpecifyCache(BLOCK_SIZE, Low, High, Boundary, MmNonCached);
-    ok(Extra != NULL, "no block after freeing everything\n");
+    if (Count)
+        ok(Extra != NULL, "no block after freeing everything\n");
     if (Extra)
         MmFreeContiguousMemorySpecifyCache(Extra, BLOCK_SIZE, MmNonCached);
 }

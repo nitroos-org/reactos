@@ -354,7 +354,7 @@ typedef struct _USER_MSG_MARSHAL
 /* The size of the marshalled buffer lParam of Msg on this thread, 0 when lParam is not one */
 SIZE_T FASTCALL IntMsgMarshalSize(UINT Msg, LPARAM lParam, PBOOL pWrite);
 /* TRUE when lParam of Msg is a pointer to a buffer of the sender */
-BOOL FASTCALL IntMsgLParamIsBufferPointer(UINT Msg);
+BOOL FASTCALL IntMsgLParamIsBufferPointer(UINT Msg, WPARAM wParam);
 
 BOOL APIENTRY
 co_IntGetPeekMessage( PMSG pMsg,

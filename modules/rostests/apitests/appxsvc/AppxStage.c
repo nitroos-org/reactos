@@ -15,6 +15,7 @@
 #include <tlhelp32.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <propsys.h>
 #include <apitest.h>
 #include <ole2.h>
 #include <oleauto.h>
@@ -1319,6 +1320,55 @@ static BOOL ProcessLevel(DWORD Pid, DWORD *Elevated, DWORD *Level)
     return Ok;
 }
 
+/* a Start menu shortcut of the calling user that carries the application id Aumid (what the deployment service writes for a package) and
+ * starts Target with Arguments; Path receives its file name. */
+static BOOL MakeAumidLink(PCWSTR Name, PCWSTR Aumid, PCWSTR Target, PCWSTR Arguments, PWSTR Path)
+{
+    static const GUID Clsid = { 0x00021401, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+    static const GUID IidLink = { 0x000214F9, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+    static const GUID IidStore = { 0x886D8EEB, 0x8CF2, 0x4446, { 0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99 } };
+    static const GUID KeyAumid = { 0x9F4C2855, 0x9F79, 0x4B39, { 0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3 } };
+    IShellLinkW *Link = NULL;
+    IPersistFile *File = NULL;
+    IPropertyStore *Store = NULL;
+    WCHAR Dir[MAX_PATH];
+    BOOL Ok = FALSE;
+    HRESULT Init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_PROGRAMS | CSIDL_FLAG_CREATE, NULL, 0, Dir)))
+    {
+        if (SUCCEEDED(Init)) CoUninitialize();
+        return FALSE;
+    }
+    _snwprintf(Path, MAX_PATH, L"%ls\\%ls", Dir, Name);
+    if (SUCCEEDED(CoCreateInstance(&Clsid, NULL, CLSCTX_INPROC_SERVER, &IidLink, (void **)&Link)))
+    {
+        Link->lpVtbl->SetPath(Link, Target);
+        Link->lpVtbl->SetArguments(Link, Arguments);
+        if (SUCCEEDED(Link->lpVtbl->QueryInterface(Link, &IidStore, (void **)&Store)))
+        {
+            PROPERTYKEY Key;
+            PROPVARIANT Value;
+
+            Key.fmtid = KeyAumid;
+            Key.pid = 5;
+            PropVariantInit(&Value);
+            Value.vt = VT_LPWSTR;
+            Value.pwszVal = (PWSTR)Aumid;
+            if (SUCCEEDED(Store->lpVtbl->SetValue(Store, &Key, &Value))) Store->lpVtbl->Commit(Store);
+            Store->lpVtbl->Release(Store);
+        }
+        if (SUCCEEDED(Link->lpVtbl->QueryInterface(Link, &IID_IPersistFile, (void **)&File)))
+        {
+            Ok = SUCCEEDED(File->lpVtbl->Save(File, Path, TRUE));
+            File->lpVtbl->Release(File);
+        }
+        Link->lpVtbl->Release(Link);
+    }
+    if (SUCCEEDED(Init)) CoUninitialize();
+    return Ok;
+}
+
 static BOOL ShellStart(PCWSTR Name, PCWSTR Parameters, HANDLE *Process, DWORD *Error, DWORD_PTR *InstApp)
 {
     SHELLEXECUTEINFOW Info;
@@ -1336,6 +1386,426 @@ static BOOL ShellStart(PCWSTR Name, PCWSTR Parameters, HANDLE *Process, DWORD *E
     *Process = Info.hProcess;
     *InstApp = (DWORD_PTR)Info.hInstApp;
     return Ok;
+}
+
+
+/* ---- rows of the review of the applications folder (54-1 .. 54-4) ---- */
+
+/* deny the read of the machine's package records to the user of this process (Deny TRUE) and give back what was there (FALSE): what a caller sees when
+ * it cannot read the record. The deny entry is for this user only: the service is not affected. */
+static PACL g_pk_old_dacl;
+static PSECURITY_DESCRIPTOR g_pk_old_sd;
+
+static BOOL PackagesReadDenied(BOOL Deny)
+{
+    HANDLE Token;
+    HKEY Key = NULL;
+    BOOL Ok = FALSE;
+
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &Token))
+    {
+        struct { DWORD Count; LUID_AND_ATTRIBUTES P[2]; } Two;
+
+        Two.Count = 2;
+        LookupPrivilegeValueW(NULL, L"SeRestorePrivilege", &Two.P[0].Luid);
+        LookupPrivilegeValueW(NULL, L"SeBackupPrivilege", &Two.P[1].Luid);
+        Two.P[0].Attributes = Two.P[1].Attributes = SE_PRIVILEGE_ENABLED;
+        AdjustTokenPrivileges(Token, FALSE, (PTOKEN_PRIVILEGES)&Two, 0, NULL, NULL);
+        CloseHandle(Token);
+    }
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages", REG_OPTION_BACKUP_RESTORE,
+                      READ_CONTROL | WRITE_DAC | KEY_WOW64_64KEY, &Key) != ERROR_SUCCESS)
+        return FALSE;
+    if (Deny)
+    {
+        BYTE Buffer[256];
+        DWORD Size = sizeof(Buffer);
+        PACL New = NULL;
+        EXPLICIT_ACCESSW Access;
+
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        {
+            if (GetTokenInformation(Token, TokenUser, Buffer, Size, &Size) &&
+                GetSecurityInfo(Key, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION, NULL, NULL, &g_pk_old_dacl, NULL, &g_pk_old_sd) == ERROR_SUCCESS)
+            {
+                memset(&Access, 0, sizeof(Access));
+                Access.grfAccessPermissions = KEY_READ;
+                Access.grfAccessMode = DENY_ACCESS;
+                Access.grfInheritance = NO_INHERITANCE;
+                Access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+                Access.Trustee.TrusteeType = TRUSTEE_IS_USER;
+                Access.Trustee.ptstrName = (LPWSTR)((TOKEN_USER *)Buffer)->User.Sid;
+                if (SetEntriesInAclW(1, &Access, g_pk_old_dacl, &New) == ERROR_SUCCESS)
+                {
+                    Ok = SetSecurityInfo(Key, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION, NULL, NULL, New, NULL) == ERROR_SUCCESS;
+                    LocalFree(New);
+                }
+            }
+            CloseHandle(Token);
+        }
+    }
+    else if (g_pk_old_sd)
+    {
+        Ok = SetSecurityInfo(Key, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION, NULL, NULL, g_pk_old_dacl, NULL) == ERROR_SUCCESS;
+        LocalFree(g_pk_old_sd);
+        g_pk_old_sd = NULL;
+        g_pk_old_dacl = NULL;
+    }
+    RegCloseKey(Key);
+    return Ok;
+}
+
+/* ShellExecuteEx with the given mask bits (and no item list) */
+static BOOL ShellStartMask(PCWSTR Name, PCWSTR Parameters, ULONG Mask, HANDLE *Process, DWORD *Error, DWORD_PTR *InstApp)
+{
+    SHELLEXECUTEINFOW Info;
+    BOOL Ok;
+
+    memset(&Info, 0, sizeof(Info));
+    Info.cbSize = sizeof(Info);
+    Info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | Mask;
+    Info.lpFile = Name;
+    Info.lpParameters = Parameters;
+    Info.nShow = SW_HIDE;
+    SetLastError(0);
+    Ok = ShellExecuteExW(&Info);
+    *Error = GetLastError();
+    *Process = Info.hProcess;
+    *InstApp = (DWORD_PTR)Info.hInstApp;
+    return Ok;
+}
+
+/* a per-user class NitroAppxRowClass whose open command runs cmd.exe with "exit 5", and (Ext) a per-user extension key that points to it */
+static void ClassKeysRemove(PCWSTR Ext)
+{
+    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\NitroAppxRowClass\\shell\\open\\command");
+    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\NitroAppxRowClass\\shell\\open");
+    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\NitroAppxRowClass\\shell");
+    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\NitroAppxRowClass");
+    if (Ext && *Ext)
+    {
+        WCHAR Key[MAX_PATH];
+
+        _snwprintf(Key, _countof(Key), L"Software\\Classes\\%ls", Ext);
+        RegDeleteKeyW(HKEY_CURRENT_USER, Key);
+    }
+}
+
+static BOOL ClassKeysRemoveChecked(PCWSTR Ext)
+{
+    HKEY Key;
+    WCHAR Name[MAX_PATH];
+    BOOL Gone;
+
+    ClassKeysRemove(Ext);
+    Gone = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\NitroAppxRowClass", 0, KEY_READ, &Key) == ERROR_FILE_NOT_FOUND;
+    if (!Gone) RegCloseKey(Key);
+    if (Gone && Ext && *Ext)
+    {
+        _snwprintf(Name, _countof(Name), L"Software\\Classes\\%ls", Ext);
+        Gone = RegOpenKeyExW(HKEY_CURRENT_USER, Name, 0, KEY_READ, &Key) == ERROR_FILE_NOT_FOUND;
+        if (!Gone) RegCloseKey(Key);
+    }
+    return Gone;
+}
+
+static BOOL ClassKeysMake(PCWSTR Ext, PCWSTR Cmd)
+{
+    HKEY Class, Extension;
+    WCHAR Command[MAX_PATH + 32], Key[MAX_PATH];
+    BOOL Ok = FALSE;
+
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\NitroAppxRowClass\\shell\\open\\command", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Class, NULL) != ERROR_SUCCESS)
+        return FALSE;
+    _snwprintf(Command, _countof(Command), L"\"%ls\" /c exit 5", Cmd);
+    RegSetValueExW(Class, NULL, 0, REG_SZ, (const BYTE *)Command, (DWORD)(wcslen(Command) + 1) * sizeof(WCHAR));
+    RegCloseKey(Class);
+    if (Ext && *Ext)
+    {
+        _snwprintf(Key, _countof(Key), L"Software\\Classes\\%ls", Ext);
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, Key, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Extension, NULL) == ERROR_SUCCESS)
+        {
+            RegSetValueExW(Extension, NULL, 0, REG_SZ, (const BYTE *)L"NitroAppxRowClass", 18 * sizeof(WCHAR));
+            RegCloseKey(Extension);
+            Ok = TRUE;
+        }
+    }
+    else Ok = TRUE;
+    if (!Ok) ClassKeysRemove(Ext);
+    return Ok;
+}
+
+/* ShellExecuteEx with a class name (SEE_MASK_CLASSNAME) */
+static BOOL ShellStartClass(PCWSTR Name, PCWSTR Class, PCWSTR Parameters, HANDLE *Process, DWORD *Error, DWORD_PTR *InstApp)
+{
+    SHELLEXECUTEINFOW Info;
+    BOOL Ok;
+
+    memset(&Info, 0, sizeof(Info));
+    Info.cbSize = sizeof(Info);
+    Info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_CLASSNAME;
+    Info.lpFile = Name;
+    Info.lpClass = Class;
+    Info.lpParameters = Parameters;
+    Info.nShow = SW_HIDE;
+    SetLastError(0);
+    Ok = ShellExecuteExW(&Info);
+    *Error = GetLastError();
+    *Process = Info.hProcess;
+    *InstApp = (DWORD_PTR)Info.hInstApp;
+    return Ok;
+}
+
+/* a directory junction Junction -> Target (both existing or creatable by an administrator) */
+static BOOL MakeStoreJunction(PCWSTR Junction, PCWSTR Target)
+{
+    struct { DWORD Tag; WORD DataLength, Reserved, SubOffset, SubLength, PrintOffset, PrintLength; WCHAR Path[2 * MAX_PATH]; } Reparse;
+    WCHAR Substitute[MAX_PATH + 8];
+    HANDLE Handle;
+    DWORD Bytes, Sub;
+    BOOL Ok;
+
+    if (!CreateDirectoryW(Junction, NULL)) return FALSE;
+    Handle = CreateFileW(Junction, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (Handle == INVALID_HANDLE_VALUE) { RemoveDirectoryW(Junction); return FALSE; }
+    _snwprintf(Substitute, _countof(Substitute), L"\\??\\%ls", Target);
+    Sub = (DWORD)wcslen(Substitute) * sizeof(WCHAR);
+    memset(&Reparse, 0, sizeof(Reparse));
+    Reparse.Tag = 0xA0000003;                                   /* IO_REPARSE_TAG_MOUNT_POINT */
+    Reparse.SubOffset = 0;
+    Reparse.SubLength = (WORD)Sub;
+    Reparse.PrintOffset = (WORD)(Sub + sizeof(WCHAR));
+    Reparse.PrintLength = 0;
+    memcpy(Reparse.Path, Substitute, Sub);
+    Reparse.DataLength = (WORD)(8 + Sub + 2 * sizeof(WCHAR));
+    Ok = DeviceIoControl(Handle, 0x900A4, &Reparse, 8 + Reparse.DataLength, NULL, 0, &Bytes, NULL);   /* FSCTL_SET_REPARSE_POINT */
+    CloseHandle(Handle);
+    if (!Ok) RemoveDirectoryW(Junction);
+    return Ok;
+}
+
+/* a program below the package store: the store is owned by SYSTEM (an administrator cannot write there), so a SYSTEM task runs this program
+ * with "store make|remove <full name> <result file>", which puts a copy of cmd.exe at <ProgramFiles>\WindowsApps\<full name>\Tool.exe or takes it away */
+static BOOL StoreProgramDo(PCWSTR What, PCWSTR Full)
+{
+    WCHAR Pf[MAX_PATH], Dir[MAX_PATH], Program[MAX_PATH], Cmd[MAX_PATH];
+
+    if (!GetEnvironmentVariableW(L"ProgramFiles", Pf, MAX_PATH)) wcscpy(Pf, L"C:\\Program Files");
+    _snwprintf(Dir, MAX_PATH, L"%ls\\WindowsApps\\%ls", Pf, Full);
+    _snwprintf(Program, MAX_PATH, L"%ls\\Tool.exe", Dir);
+    if (!wcscmp(What, L"make"))
+    {
+        GetSystemDirectoryW(Cmd, MAX_PATH);
+        wcscat(Cmd, L"\\cmd.exe");
+        return CreateDirectoryW(Dir, NULL) && CopyFileW(Cmd, Program, FALSE);
+    }
+    if (!DeleteFileW(Program) && GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND) return FALSE;
+    return RemoveDirectoryW(Dir) || GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND;
+}
+
+/* run a command line and wait for it; the exit code (0xdead when it did not start or did not end) */
+static DWORD RunTool(PCWSTR CommandLine)
+{
+    WCHAR Command[MAX_PATH * 3];
+    STARTUPINFOW Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Info;
+    DWORD Code = 0xdead;
+
+    Startup.dwFlags = STARTF_USESHOWWINDOW;
+    Startup.wShowWindow = SW_HIDE;
+    wcscpy(Command, CommandLine);
+    if (CreateProcessW(NULL, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Info))
+    {
+        if (WaitForSingleObject(Info.hProcess, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(Info.hProcess, &Code);
+        CloseHandle(Info.hThread); CloseHandle(Info.hProcess);
+    }
+    return Code;
+}
+
+/* the task of the store program: SYSTEM, with a start date long past (it does not fire by itself), and the program does nothing unless the
+ * file Result exists and is empty (the caller makes it before the run and deletes it after: a late run of a task that was left finds nothing) */
+static BOOL StoreTaskDelete(void)
+{
+    RunTool(L"schtasks.exe /delete /tn NitroStore /f");
+    return RunTool(L"schtasks.exe /query /tn NitroStore") != 0;   /* the query of a task that is not there fails */
+}
+
+static BOOL StoreProgramTask(PCWSTR What, PCWSTR Full)
+{
+    WCHAR Exe[MAX_PATH], Result[MAX_PATH], Command[MAX_PATH * 3];
+    HANDLE File;
+    DWORD Tries, Read = 0;
+    char Text[8] = "";
+    BOOL Done = FALSE;
+
+    GetModuleFileNameW(NULL, Exe, MAX_PATH);
+    _snwprintf(Result, _countof(Result), L"%ls\\store.txt", g_dir);
+    DeleteFileW(Result);
+    if (wcschr(Exe, L' ') || wcschr(Result, L' ')) return FALSE;
+    File = CreateFileW(Result, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_NEW, 0, NULL);
+    if (File == INVALID_HANDLE_VALUE) return FALSE;
+    CloseHandle(File);
+    StoreTaskDelete();
+    _snwprintf(Command, _countof(Command), L"schtasks.exe /create /tn NitroStore /tr \"%ls AppxStage store %ls %ls %ls\" /sc once /sd 01/01/2020 /st 00:00 /ru SYSTEM /f", Exe, What, Full, Result);
+    if (RunTool(Command) == 0 && RunTool(L"schtasks.exe /run /tn NitroStore") == 0)
+    {
+        for (Tries = 0; Tries < 120 && !Done; Tries++)
+        {
+            File = CreateFileW(Result, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+            if (File != INVALID_HANDLE_VALUE)
+            {
+                Done = ReadFile(File, Text, sizeof(Text) - 1, &Read, NULL) && Read;
+                CloseHandle(File);
+            }
+            if (!Done) Sleep(500);
+        }
+    }
+    ok(StoreTaskDelete(), "store task: the task NitroStore is still there\n");
+    ok(DeleteFileW(Result), "store task: the result file: %lu\n", GetLastError());
+    return Done && Text[0] == '1';
+}
+
+/* what a run that was killed (or whose undo failed) can leave behind: the deny entry on the package records (it survives a restart and breaks every
+ * later start of a packaged application by this user), a directory made below the package store, the task NitroStore, a substituted drive that
+ * points to the store, a junction in TEMP, the class keys and the two shortcuts of the rows. Done at the start and at the end of AppxStage. */
+static void PackagesHealAcl(void)
+{
+    HANDLE Token;
+    HKEY Key = NULL;
+    BYTE Buffer[256];
+    DWORD Size = sizeof(Buffer);
+    PACL Dacl = NULL;
+    PSECURITY_DESCRIPTOR Sd = NULL;
+    PSID Me = NULL;
+
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &Token))
+    {
+        struct { DWORD Count; LUID_AND_ATTRIBUTES P[2]; } Two;
+
+        Two.Count = 2;
+        LookupPrivilegeValueW(NULL, L"SeRestorePrivilege", &Two.P[0].Luid);
+        LookupPrivilegeValueW(NULL, L"SeBackupPrivilege", &Two.P[1].Luid);
+        Two.P[0].Attributes = Two.P[1].Attributes = SE_PRIVILEGE_ENABLED;
+        AdjustTokenPrivileges(Token, FALSE, (PTOKEN_PRIVILEGES)&Two, 0, NULL, NULL);
+        if (GetTokenInformation(Token, TokenUser, Buffer, Size, &Size)) Me = ((TOKEN_USER *)Buffer)->User.Sid;
+        CloseHandle(Token);
+    }
+    if (!Me || RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages", REG_OPTION_BACKUP_RESTORE,
+                             READ_CONTROL | WRITE_DAC | KEY_WOW64_64KEY, &Key) != ERROR_SUCCESS)
+        return;
+    if (GetSecurityInfo(Key, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION, NULL, NULL, &Dacl, NULL, &Sd) == ERROR_SUCCESS && Dacl)
+    {
+        DWORD i, Removed = 0;
+
+        for (i = Dacl->AceCount; i > 0; i--)
+        {
+            ACE_HEADER *Ace;
+
+            if (GetAce(Dacl, i - 1, (void **)&Ace) && Ace->AceType == ACCESS_DENIED_ACE_TYPE &&
+                EqualSid((PSID)&((ACCESS_DENIED_ACE *)Ace)->SidStart, Me))
+            {
+                DeleteAce(Dacl, i - 1);
+                Removed++;
+            }
+        }
+        if (Removed)
+        {
+            ok(SetSecurityInfo(Key, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION, NULL, NULL, Dacl, NULL) == ERROR_SUCCESS,
+               "self-heal: the deny entry of an earlier run could not be taken from the package records\n");
+            trace("self-heal: %lu deny entries of this user taken from the package records\n", Removed);
+        }
+    }
+    if (Sd) LocalFree(Sd);
+    RegCloseKey(Key);
+}
+
+static void SelfHeal(void)
+{
+    WCHAR Pf[MAX_PATH], Pattern[MAX_PATH], Dir[MAX_PATH], Probe[MAX_PATH * 2], Store[MAX_PATH];
+    WIN32_FIND_DATAW Find;
+    HANDLE Handle;
+    int Form;
+
+    PackagesHealAcl();
+    /* directories of the test package without a record below the store */
+    if (!GetEnvironmentVariableW(L"ProgramFiles", Pf, MAX_PATH)) wcscpy(Pf, L"C:\\Program Files");
+    _snwprintf(Pattern, MAX_PATH, L"%ls\\WindowsApps\\Test.App_*", Pf);
+    Handle = FindFirstFileW(Pattern, &Find);
+    if (Handle != INVALID_HANDLE_VALUE)
+    {
+        WCHAR Names[4][MAX_PATH];
+        int Count = 0, k;
+
+        do
+        {
+            if ((Find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && Count < 4) wcscpy(Names[Count++], Find.cFileName);
+        } while (FindNextFileW(Handle, &Find));
+        FindClose(Handle);
+        for (k = 0; k < Count; k++)
+        {
+            trace("self-heal: the directory %ls below the package store is taken away\n", Names[k]);
+            StoreProgramTask(L"remove", Names[k]);
+        }
+    }
+    StoreTaskDelete();
+    /* a drive letter that points to the store */
+    _snwprintf(Store, MAX_PATH, L"\\??\\%ls\\WindowsApps", Pf);
+    for (Form = 'Z'; Form >= 'D'; Form--)
+    {
+        WCHAR Drive[3] = { (WCHAR)Form, L':', 0 };
+
+        if (QueryDosDeviceW(Drive, Probe, _countof(Probe)) && !_wcsnicmp(Probe, Store, wcslen(Store)))
+        {
+            trace("self-heal: the drive %ls that points to the store is taken away\n", Drive);
+            DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_RAW_TARGET_PATH | DDD_EXACT_MATCH_ON_REMOVE, Drive, Probe);
+            if (QueryDosDeviceW(Drive, Probe, _countof(Probe)) && !_wcsnicmp(Probe, Store, wcslen(Store)))
+                DefineDosDeviceW(DDD_REMOVE_DEFINITION, Drive, NULL);
+        }
+    }
+    /* junctions in TEMP */
+    GetTempPathW(MAX_PATH, Dir);
+    _snwprintf(Pattern, MAX_PATH, L"%ls\\nitrojx-*", Dir);
+    Handle = FindFirstFileW(Pattern, &Find);
+    if (Handle != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (Find.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+            {
+                _snwprintf(Probe, _countof(Probe), L"%ls\\%ls", Dir, Find.cFileName);
+                RemoveDirectoryW(Probe);
+            }
+        } while (FindNextFileW(Handle, &Find));
+        FindClose(Handle);
+    }
+    /* the shortcuts and the class keys of the rows */
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_PROGRAMS, NULL, 0, Dir)))
+    {
+        _snwprintf(Pattern, MAX_PATH, L"%ls\\NitroAppxRow*.lnk", Dir);
+        Handle = FindFirstFileW(Pattern, &Find);
+        if (Handle != INVALID_HANDLE_VALUE)
+        {
+            do
+            {
+                _snwprintf(Probe, _countof(Probe), L"%ls\\%ls", Dir, Find.cFileName);
+                DeleteFileW(Probe);
+            } while (FindNextFileW(Handle, &Find));
+            FindClose(Handle);
+        }
+    }
+    ClassKeysRemove(NULL);
+}
+
+/* the start of shell:AppsFolder\Aumid is refused: no process, hInstApp 2 */
+static void ExpectRefused(PCWSTR What, PCWSTR Name, BOOL Strict)
+{
+    HANDLE Process;
+    DWORD Error;
+    DWORD_PTR InstApp;
+    BOOL Started = ShellStart(Name, NULL, &Process, &Error, &InstApp);
+
+    ok(!Started && !Process && InstApp != 42 && (!Strict || InstApp == 2), "activation: %ls: started %d, process %p, hInstApp %lu, error %lu\n", What, Started, Process, (DWORD)InstApp, Error);
+    if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
 }
 
 /* the program that a SYSTEM task runs: starts the application by its name through ShellExecuteEx, and writes what it saw to a file */
@@ -1916,6 +2386,60 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
         CloseHandle(Process);
     }
 
+    /* a class (SEE_MASK_CLASSNAME) with a command registered for the user does not take the id of a package that has a record: the packaged
+     * activation starts it (the program of the package ends with 7, the class command with 5) and its result is final */
+    {
+        PCWSTR Ext = wcsrchr(Aumid, L'.');
+
+        if (ClassKeysMake(Ext, Cmd))
+        {
+            ok(ShellStartClass(Aumid, L"NitroAppxRowClass", L"/c exit 7", &Process, &Error, &InstApp), "activation: registered application with a class: %lu\n", Error);
+            ok(InstApp == 42, "activation: registered application with a class: hInstApp %lu\n", (DWORD)InstApp);
+            if (Process)
+            {
+                Exit = 0xdead;
+                if (WaitForSingleObject(Process, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(Process, &Exit);
+                ok(Exit == 7, "activation: with a class the program of the package did not run: exit code %lu (the class command gives 5)\n", Exit);
+                CloseHandle(Process);
+            }
+            /* SEE_MASK_INVOKEIDLIST with a name and no item list, and the class of the extension of the name registered for the user: the same */
+            ok(ShellStartMask(Aumid, L"/c exit 7", SEE_MASK_INVOKEIDLIST, &Process, &Error, &InstApp), "activation: registered application, INVOKEIDLIST without an item list and a class for the extension: %lu\n", Error);
+            ok(InstApp == 42, "activation: registered application, INVOKEIDLIST without an item list: hInstApp %lu\n", (DWORD)InstApp);
+            if (Process)
+            {
+                Exit = 0xdead;
+                if (WaitForSingleObject(Process, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(Process, &Exit);
+                ok(Exit == 7, "activation: INVOKEIDLIST without an item list: the program of the package did not run: exit code %lu (the class gives 5)\n", Exit);
+                CloseHandle(Process);
+            }
+            ok(ClassKeysRemoveChecked(Ext), "activation: the class keys are still there\n");
+        }
+        else
+        {
+            ClassKeysRemove(Ext);
+            skip("no class key: %lu\n", GetLastError());
+        }
+    }
+
+    /* the package records cannot be read by this caller (the deny entry is for this user only, and taken away again): a shortcut that carries
+     * the id and starts a program is no way to start the package; the record that cannot be read is not an absent record */
+    {
+        WCHAR Link[MAX_PATH];
+
+        ok(MakeAumidLink(L"NitroAppxRowDenied.lnk", Aumid + 17, Cmd, L"/c exit 5", Link), "activation: the shortcut of the row\n");
+        if (PackagesReadDenied(TRUE))
+        {
+            ExpectRefused(L"a caller that cannot read the package records, with a shortcut that carries the id", Aumid, FALSE);
+            if (!PackagesReadDenied(FALSE))
+            {
+                ok(0, "activation: the package records are still denied\n");
+                PackagesHealAcl();
+            }
+        }
+        else skip("cannot change the access to the package records: %lu\n", GetLastError());
+        ok(DeleteFileW(Link), "activation: the shortcut of the row is still there: %lu\n", GetLastError());
+    }
+
     HandoffRows(Aumid, ShellPid, ShellElevated, ShellLevel, StdToken);
 
     /* the same through a second explorer.exe, which hands the name on (it drops the arguments: the program runs until it is ended) */
@@ -1998,9 +2522,32 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
             if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Nitro\\Appx\\Registrations", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &User, NULL) == ERROR_SUCCESS)
             {
                 RegSetValueExW(User, Full, 0, REG_MULTI_SZ, (const BYTE *)L"\0", 2 * sizeof(WCHAR));
-                ok(!ShellStart(Aumid, L"/c exit 5", &Process, &Error, &InstApp), "activation: another user's package started\n");
-                ok(InstApp == 2 && !Process, "activation: another user's package: hInstApp %lu error %lu\n", (DWORD)InstApp, Error);
-                if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
+                /* a shortcut that carries the id and starts a program is present (a link is no way to start a package that is not
+                 * registered for the caller): the answer is the same as without it */
+                {
+                    WCHAR Link[MAX_PATH], Cmd[MAX_PATH];
+
+                    GetSystemDirectoryW(Cmd, MAX_PATH);
+                    wcscat(Cmd, L"\\cmd.exe");
+                    ok(MakeAumidLink(L"NitroAppxRowOtherUser.lnk", Aumid + 17, Cmd, L"/c exit 5", Link), "activation: the shortcut of the row\n");
+                    ok(!ShellStart(Aumid, L"/c exit 5", &Process, &Error, &InstApp), "activation: another user's package started\n");
+                    ok(InstApp == 2 && !Process, "activation: another user's package: hInstApp %lu error %lu\n", (DWORD)InstApp, Error);
+                    if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
+                    /* SEE_MASK_INVOKEIDLIST with a name and no item list, and a class registered for the extension of the name: nothing starts */
+                    {
+                        PCWSTR Ext = wcsrchr(Aumid, L'.');
+
+                        if (ClassKeysMake(Ext, Cmd))
+                        {
+                            ok(!ShellStartMask(Aumid, L"/c exit 5", SEE_MASK_INVOKEIDLIST, &Process, &Error, &InstApp), "activation: another user's package started with INVOKEIDLIST and no item list\n");
+                            ok(InstApp == 2 && !Process, "activation: another user's package, INVOKEIDLIST and no item list: hInstApp %lu error %lu\n", (DWORD)InstApp, Error);
+                            if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
+                            ok(ClassKeysRemoveChecked(Ext), "activation: the class keys are still there\n");
+                        }
+                        else { ClassKeysRemove(Ext); skip("no class key: %lu\n", GetLastError()); }
+                    }
+                    ok(DeleteFileW(Link), "activation: the shortcut of the row is still there: %lu\n", GetLastError());
+                }
                 RegDeleteValueW(User, Full);
                 RegCloseKey(User);
             }
@@ -2008,9 +2555,87 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
         }
     }
     else skip("no standard user\n");
-    /* after the removal nothing is left to start */
-    ok(!ShellStart(Aumid, NULL, &Process, &Error, &InstApp), "activation: a removed package started\n");
-    if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
+    /* after the removal nothing is left to start. A shortcut that carries the id and points to a program that EXISTS below the package store
+     * (what the service writes: the absolute path, drive letter first; its stale links are the same) is not a way to start it, in whatever
+     * form its path is written. The control: the same shortcut to a program outside the store starts. */
+    {
+        WCHAR Link[MAX_PATH], Pf[MAX_PATH], Dir[MAX_PATH], Program[MAX_PATH], Target[MAX_PATH * 2], Short[MAX_PATH];
+        WCHAR Junction[MAX_PATH], Letter[4] = L"";
+        BOOL HaveProgram = FALSE, HaveJunction = FALSE, Made = FALSE;
+        int Form;
+
+        ok(!ShellStart(Aumid, NULL, &Process, &Error, &InstApp), "activation: a removed package started\n");
+        if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
+        if (!GetEnvironmentVariableW(L"ProgramFiles", Pf, MAX_PATH)) wcscpy(Pf, L"C:\\Program Files");
+        _snwprintf(Dir, MAX_PATH, L"%ls\\WindowsApps\\%ls", Pf, Full);
+        _snwprintf(Program, MAX_PATH, L"%ls\\Tool.exe", Dir);
+        /* the remove runs whatever the make did (it may have made the directory and failed to copy) */
+        Made = TRUE;
+        HaveProgram = StoreProgramTask(L"make", Full) && GetFileAttributesW(Program) != INVALID_FILE_ATTRIBUTES;
+        if (!HaveProgram) ok(0, "activation: no program below the package store for the rows (a SYSTEM task did not make it)\n");
+        else
+        {
+            /* control: a shortcut of a family without a record starts its program */
+            ok(MakeAumidLink(L"NitroAppxRowRemoved.lnk", Aumid + 17, Cmd, L"/c exit 5", Link), "activation: the control shortcut\n");
+            ok(ShellStart(Aumid, NULL, &Process, &Error, &InstApp), "activation: the control shortcut of a removed package did not start: %lu\n", Error);
+            if (Process)
+            {
+                Exit = 0xdead;
+                if (WaitForSingleObject(Process, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(Process, &Exit);
+                ok(Exit == 5, "activation: the control shortcut: exit code %lu\n", Exit);
+                CloseHandle(Process);
+            }
+            ok(DeleteFileW(Link), "activation: the control shortcut is still there: %lu\n", GetLastError());
+            /* a drive letter for the store (a substitution) and a junction to the package directory, for the forms that need them */
+            for (Form = 'Z'; Form >= 'S'; Form--)
+            {
+                WCHAR Drive[3] = { (WCHAR)Form, L':', 0 }, Store[MAX_PATH], Probe[MAX_PATH];
+
+                if (GetFileAttributesW(Drive) != INVALID_FILE_ATTRIBUTES || QueryDosDeviceW(Drive, Probe, MAX_PATH)) continue;
+                _snwprintf(Store, MAX_PATH, L"\\??\\%ls\\WindowsApps", Pf);
+                if (DefineDosDeviceW(0, Drive, Store)) { wcscpy(Letter, Drive); break; }
+            }
+            GetTempPathW(MAX_PATH, Junction);
+            _snwprintf(Junction + wcslen(Junction), 64, L"nitrojx-%lx", GetTickCount());
+            HaveJunction = MakeStoreJunction(Junction, Dir);
+            GetShortPathNameW(Program, Short, MAX_PATH);
+            for (Form = 0; Form < 10; Form++)
+            {
+                PCWSTR What = NULL;
+                BOOL Skip = FALSE;
+                int k;
+
+                switch (Form)
+                {
+                    case 0: What = L"the plain path"; wcscpy(Target, Program); break;
+                    case 1: What = L"an environment string"; _snwprintf(Target, _countof(Target), L"%%ProgramFiles%%\\WindowsApps\\%ls\\Tool.exe", Full); break;
+                    case 2: What = L"the extended-length prefix"; _snwprintf(Target, _countof(Target), L"\\\\?\\%ls", Program); break;
+                    case 3: What = L"dot-dot"; _snwprintf(Target, _countof(Target), L"%ls\\WindowsApps\\%ls\\..\\%ls\\Tool.exe", Pf, Full, Full); break;
+                    case 4: What = L"forward slashes"; wcscpy(Target, Program); for (k = 0; Target[k]; k++) if (Target[k] == L'\\') Target[k] = L'/'; break;
+                    case 5: What = L"a substituted drive"; if (!Letter[0]) Skip = TRUE; else _snwprintf(Target, _countof(Target), L"%ls\\%ls\\Tool.exe", Letter, Full); break;
+                    case 6: What = L"a junction to the package directory"; if (!HaveJunction) Skip = TRUE; else _snwprintf(Target, _countof(Target), L"%ls\\Tool.exe", Junction); break;
+                    case 7:
+                        What = L"a UNC path of the local volume";
+                        _snwprintf(Target, _countof(Target), L"\\\\localhost\\%lc$%ls\\WindowsApps\\%ls\\Tool.exe", Pf[0], Pf + 2, Full);
+                        if (GetFileAttributesW(Target) == INVALID_FILE_ATTRIBUTES) Skip = TRUE;
+                        break;
+                    case 8: What = L"the short name"; if (!Short[0] || !_wcsicmp(Short, Program)) Skip = TRUE; else wcscpy(Target, Short); break;
+                    default: What = L"mixed case"; _snwprintf(Target, _countof(Target), L"%ls\\WINDOWSAPPS\\%ls\\TOOL.EXE", Pf, Full); break;
+                }
+                if (Skip) { skip("no row for %ls on this machine\n", What); continue; }
+                ok(MakeAumidLink(L"NitroAppxRowRemoved.lnk", Aumid + 17, Target, L"/c exit 5", Link), "activation: the shortcut of the row (%ls)\n", What);
+                ExpectRefused(What, Aumid, TRUE);
+                ok(DeleteFileW(Link), "activation: the shortcut of the row (%ls) is still there: %lu\n", What, GetLastError());
+            }
+            if (Letter[0]) { WCHAR Gone[MAX_PATH]; DefineDosDeviceW(DDD_REMOVE_DEFINITION, Letter, NULL); ok(!QueryDosDeviceW(Letter, Gone, MAX_PATH), "activation: the drive %ls is still substituted\n", Letter); }
+            if (HaveJunction) ok(RemoveDirectoryW(Junction), "activation: the junction %ls is still there: %lu\n", Junction, GetLastError());
+        }
+        if (Made)
+        {
+            ok(StoreProgramTask(L"remove", Full), "activation: the program below the package store could not be taken away\n");
+            ok(GetFileAttributesW(Dir) == INVALID_FILE_ATTRIBUTES, "activation: the directory %ls below the store is still there\n", Dir);
+        }
+    }
     free(Data);
 }
 
@@ -2034,6 +2659,25 @@ START_TEST(AppxStage)
     if (argc >= 5 && !strcmp(argv[2], "handoff"))
     {
         HandoffChild(argv[3], argv[4]);
+        return;
+    }
+    if (argc >= 6 && !strcmp(argv[2], "store"))
+    {
+        WCHAR What[16], Full[MAX_PATH], Result[MAX_PATH];
+        HANDLE File;
+        DWORD Written;
+        BOOL Done;
+
+        MultiByteToWideChar(CP_ACP, 0, argv[3], -1, What, 16);
+        MultiByteToWideChar(CP_ACP, 0, argv[4], -1, Full, MAX_PATH);
+        MultiByteToWideChar(CP_ACP, 0, argv[5], -1, Result, MAX_PATH);
+        /* only when the caller has made the (empty) result file: a task that is left and runs later finds nothing and does nothing */
+        File = CreateFileW(Result, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        if (File == INVALID_HANDLE_VALUE) return;
+        if (GetFileSize(File, NULL) != 0) { CloseHandle(File); return; }
+        Done = StoreProgramDo(What, Full);
+        WriteFile(File, Done ? "1" : "0", 1, &Written, NULL);
+        CloseHandle(File);
         return;
     }
     if (argc >= 6 && !strcmp(argv[2], "handoff-launch"))
@@ -2073,6 +2717,9 @@ START_TEST(AppxStage)
 
         for (Tries = 0; Tries < 8 && FirstRootEntry(Left, MAX_PATH); Tries++) Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Left, &Gone);
     }
+    /* and what an earlier run left that is not a package: the deny entry on the package records, a directory below the store, the task,
+     * a drive letter, a junction, the shortcuts and class keys of the rows */
+    SelfHeal();
     StdToken = LogonStandardUser(Std, _countof(Std));
     if (!StdToken) skip("no standard user: %lu\n", GetLastError());
 
@@ -2631,6 +3278,7 @@ START_TEST(AppxStage)
         if (QueryServiceStatus(Service, &ServiceStatus) && ServiceStatus.dwCurrentState == SERVICE_STOPPED) break;
         Sleep(100);
     }
+    SelfHeal();
     free_signer(&Good);
     free_signer(&Eku);
     free_signer(&Untrusted);

@@ -1904,6 +1904,12 @@ LPITEMIDLIST _ILCreateAdminTools(void)
     return _ILCreateGuid(PT_GUID, &CLSID_AdminFolderShortcut, REGITEMORDER_DEFAULT); //FIXME
 }
 
+LPITEMIDLIST _ILCreateAppsFolder(void)
+{
+    TRACE("()\n");
+    return _ILCreateGuid(PT_GUID, &CLSID_AppsFolder, REGITEMORDER_DEFAULT);
+}
+
 LPITEMIDLIST _ILCreateGuid(PIDLTYPE type, REFIID guid, BYTE SortOrder)
 {
     LPITEMIDLIST pidlOut;

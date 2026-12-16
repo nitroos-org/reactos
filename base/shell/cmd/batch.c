@@ -466,6 +466,13 @@ INT Batch(LPTSTR fullname, LPTSTR firstword, LPTSTR param, PARSED_COMMAND *Cmd)
             /* Stop all execution */
             ExitAllBatches();
             ret = 1;
+            if (IsSingleCommandMode())
+            {
+                /* Measured on Windows 10: under cmd /c the whole command line stops (a command after & does not run) and cmd exits with 255 */
+                bExit = TRUE;
+                bSyntaxStopExit = TRUE;
+                nErrorLevel = ret = 255;
+            }
             break;
         }
 

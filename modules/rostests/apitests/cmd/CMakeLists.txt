@@ -34,6 +34,7 @@ list(APPEND SOURCE
     copyprompt.c
     pathquote.c
     callprog.c
+    blockparen.c
     typeperf.c
     testlist.c)
 
@@ -60,3 +61,5 @@ set_module_type(cmd_pipe_probe win32cui UNICODE)
 add_importlibs(cmd_pipe_probe msvcrt kernel32)
 add_rostests_file(TARGET cmd_pipe_probe SUBDIR testdata)
 add_dependencies(cmd_apitest cmd_pipe_probe)
+
+add_rostests_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/blockparen.expected SUBDIR testdata)

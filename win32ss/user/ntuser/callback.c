@@ -781,7 +781,10 @@ IntDebugHookLParamIsBuffer(UINT Msg, WPARAM wParam, LPARAM lParam)
     /* lParam of the other WM_DEVICECHANGE events is a number */
     if (Msg == WM_DEVICECHANGE)
         return (wParam & 0x8000) != 0;
-    return IntMsgLParamIsBufferPointer(Msg) || IntMsgMarshalSize(Msg, lParam, NULL) != 0;
+    /* only PBT_POWERSETTINGCHANGE carries a record; lParam of the other power events is a number */
+    if (Msg == WM_POWERBROADCAST)
+        return wParam == 0x8013;
+    return IntMsgLParamIsBufferPointer(Msg, wParam) || IntMsgMarshalSize(Msg, lParam, NULL) != 0;
 }
 
 /* The record a debug call carries for the hook HookId: Size bytes behind the DEBUGHOOKINFO, from the lParam Src of

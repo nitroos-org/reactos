@@ -9,6 +9,10 @@
 #define _CAPPLICATIONACTIVATIONMANAGER_H_
 
 HRESULT SHELL_ActivatePackagedApp(LPCWSTR pszAumid, LPCWSTR pszArguments, HANDLE *phProcess);
+BOOL SHELL_PackageFamilyKnown(LPCWSTR pszFamily);
+BOOL SHELL_IsPackagedId(LPCWSTR pszId);
+BOOL SHELL_PackagedIdStartable(LPCWSTR pszId);
+BOOL SHELL_IsUnderPackageStore(LPCWSTR pszPath);
 
 class CApplicationActivationManager :
     public CComCoClass<CApplicationActivationManager, &CLSID_ApplicationActivationManager>,
