@@ -3022,8 +3022,9 @@ QSI_DEF(SystemExtendedHandleInformation)
                         POBJECT_HEADER ObjectHeader = ObpGetHandleObject(HandleTableEntry);
 
                         /* Filling handle information */
+                        /* The owner and the handle value are pointer sized in this class: store them whole */
                         HandleInformation->Handles[Index].UniqueProcessId =
-                            (USHORT)(ULONG_PTR) HandleTable->UniqueProcessId;
+                            (ULONG_PTR) HandleTable->UniqueProcessId;
 
                         HandleInformation->Handles[Index].CreatorBackTraceIndex = 0;
 
@@ -3035,7 +3036,7 @@ QSI_DEF(SystemExtendedHandleInformation)
                             HandleTableEntry->ObAttributes & OBJ_HANDLE_ATTRIBUTES;
 
                         HandleInformation->Handles[Index].HandleValue =
-                            (USHORT)(ULONG_PTR) Handle.GenericHandleOverlay;
+                            (ULONG_PTR) Handle.GenericHandleOverlay;
 
                         HandleInformation->Handles[Index].Object = &ObjectHeader->Body;
 
