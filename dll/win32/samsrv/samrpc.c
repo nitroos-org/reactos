@@ -8163,6 +8163,17 @@ SampSetUserAll(PSAM_DB_OBJECT UserObject,
 
     if (WhichFields & USER_ALL_SECURITYDESCRIPTOR)
     {
+        /* The descriptor is the self-relative one of Length bytes that the client sent, as SamrSetSecurityObject
+           takes it: its parts must lie inside those bytes */
+        if (Buffer->All.SecurityDescriptor.SecurityDescriptor == NULL ||
+            !RtlValidRelativeSecurityDescriptor((PSECURITY_DESCRIPTOR)Buffer->All.SecurityDescriptor.SecurityDescriptor,
+                                                Buffer->All.SecurityDescriptor.Length,
+                                                0))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto done;
+        }
+
         Status = SampSetObjectAttribute(UserObject,
                                         L"SecDesc",
                                         REG_BINARY,
