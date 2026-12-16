@@ -64,6 +64,19 @@ HistoryBytes(VOID)
     return GetConsoleCommandHistoryLengthW(ExeName);
 }
 
+static VOID
+SetHistorySize(DWORD Size)
+{
+    TEST_HISTORY_INFO Info;
+
+    ZeroMemory(&Info, sizeof(Info));
+    Info.cbSize = sizeof(Info);
+    ok(pGetHistoryInfo(&Info), "GetConsoleHistoryInfo failed: %lu\n", GetLastError());
+    Info.dwFlags &= 1;
+    Info.HistoryBufferSize = Size;
+    ok(pSetHistoryInfo(&Info), "pSetHistoryInfo(%lu) failed: %lu\n", Size, GetLastError());
+}
+
 START_TEST(ConsoleHistoryBounds)
 {
     DWORD OldMode, Bytes;
@@ -109,20 +122,21 @@ START_TEST(ConsoleHistoryBounds)
     ok(Bytes == (4 + 4 + 6) * sizeof(WCHAR), "three commands take %lu bytes\n", Bytes);
 
     /*
-     * Shrinking: which command is kept, and a count of 0, are not measured on Windows (VERIFY ON ORACLE, WINDOWS-ROWS-NEEDED):
-     * they are reported, not asserted. What is asserted: the call is taken, the history never holds more than it was given
-     * room for, and a command typed afterwards is handled.
+     * Shrinking to one command keeps the first command that was entered (Windows 10 22H2 measured, SetConsoleHistoryInfo with a
+     * size of 1 after three commands: the list holds the first one; after a fourth command, only the fourth).
      */
-    ok(SetConsoleNumberOfCommandsW(1, ExeName), "SetConsoleNumberOfCommandsW(1) failed: %lu\n", GetLastError());
+    SetHistorySize(1);
     Bytes = HistoryBytes();
     ZeroMemory(Buffer, sizeof(Buffer));
     GetConsoleCommandHistoryW(Buffer, sizeof(Buffer), ExeName);
-    trace("history of one command after three: %lu bytes, \"%ls\"\n", Bytes, Buffer);
-    ok(Bytes <= 6 * sizeof(WCHAR), "one command takes %lu bytes\n", Bytes);
+    ok(Bytes == 4 * sizeof(WCHAR) && !wcscmp(Buffer, L"one"),
+       "history of one command after three: %lu bytes, \"%ls\"\n", Bytes, Buffer);
 
     TypeLine(L"four");
     Bytes = HistoryBytes();
-    ok(Bytes <= 5 * sizeof(WCHAR), "after a fourth command %lu bytes\n", Bytes);
+    ZeroMemory(Buffer, sizeof(Buffer));
+    GetConsoleCommandHistoryW(Buffer, sizeof(Buffer), ExeName);
+    ok(Bytes == 5 * sizeof(WCHAR) && !wcscmp(Buffer, L"four"), "after a fourth command %lu bytes, \"%ls\"\n", Bytes, Buffer);
 
     ok(SetConsoleNumberOfCommandsW(0, ExeName), "SetConsoleNumberOfCommandsW(0) failed: %lu\n", GetLastError());
     TypeLine(L"five");

@@ -182,25 +182,21 @@ HistoryResizeBuffer(
 {
     PUNICODE_STRING OldEntryList = Hist->Entries;
     PUNICODE_STRING NewEntryList;
-    ULONG Removed = 0;
 
     NewEntryList = HistoryAllocEntries(NumCommands);
     if (!NewEntryList)
         return STATUS_NO_MEMORY;
 
-    /* If necessary, shrink by removing oldest entries */
+    /*
+     * If necessary, shrink by removing the newest entries: Windows 10 22H2 measured that
+     * after a resize to one entry the history lists the first entry that was entered.
+     */
     for (; Hist->NumEntries > NumCommands; Hist->NumEntries--)
     {
-        RtlFreeUnicodeString(Hist->Entries++);
-        Removed++;
+        RtlFreeUnicodeString(&Hist->Entries[Hist->NumEntries - 1]);
     }
 
-    /*
-     * The entries moved down by the number of those removed: keep the position on
-     * the same entry, or on the oldest one when it was removed. It always stays
-     * an index of the entries that are left.
-     */
-    Hist->Position = (Hist->Position >= Removed) ? (Hist->Position - Removed) : 0;
+    /* The position stays an index of the entries that are left */
     if (Hist->NumEntries == 0)
         Hist->Position = 0;
     else if (Hist->Position >= Hist->NumEntries)
