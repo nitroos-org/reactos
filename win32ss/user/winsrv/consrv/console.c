@@ -659,10 +659,11 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
         {
             ConsoleInfo->ScreenBufferSize = ConsoleInitInfo->ConsoleStartInfo->dwScreenBufferSize;
         }
-        if (ConsoleInitInfo->ConsoleStartInfo->dwStartupFlags & STARTF_USESIZE)
-        {
-            ConsoleInfo->WindowSize = ConsoleInitInfo->ConsoleStartInfo->dwWindowSize;
-        }
+        /*
+         * STARTF_USESIZE (dwWindowSize) is the size of the window of the
+         * process, not of the console window: the console window size comes
+         * from the registry or the defaults.
+         */
 
 #if 0
         /*
