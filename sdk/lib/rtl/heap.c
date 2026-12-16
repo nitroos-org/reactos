@@ -5867,42 +5867,33 @@ RtlQueryHeapInformation(HANDLE HeapHandle,
                         PSIZE_T ReturnLength OPTIONAL)
 {
     PHEAP Heap = (PHEAP)HeapHandle;
-    NTSTATUS Status;
+    ULONG FrontEndHeapType;
 
     /* Only HeapCompatibilityInformation is supported */
     if (HeapInformationClass != HeapCompatibilityInformation)
         return STATUS_INVALID_INFO_CLASS;
 
-    /* The heap, the buffer and the length pointer are the caller's: a bad one gives its exception code */
-    _SEH2_TRY
+    /* Check buffer length */
+    if (HeapInformationLength < sizeof(ULONG))
     {
-        /* Front end heap type (read first: a bad heap changes nothing) */
-        ULONG FrontEndHeapType = Heap->FrontEndHeapType;
-
-        /* Set result length */
+        /* It's too small, return needed length */
         if (ReturnLength)
             *ReturnLength = sizeof(ULONG);
-
-        /* Check buffer length */
-        if (HeapInformationLength < sizeof(ULONG))
-        {
-            /* It's too small, return needed length */
-            Status = STATUS_BUFFER_TOO_SMALL;
-        }
-        else
-        {
-            /* Return front end heap type */
-            *(PULONG)HeapInformation = FrontEndHeapType;
-            Status = STATUS_SUCCESS;
-        }
+        return STATUS_BUFFER_TOO_SMALL;
     }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        Status = _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
 
-    return Status;
+    /* A heap or a buffer that cannot be used faults in the caller, as on Windows (no handler here); the heap
+       is read before the length is written */
+    FrontEndHeapType = Heap->FrontEndHeapType;
+
+    /* Set result length */
+    if (ReturnLength)
+        *ReturnLength = sizeof(ULONG);
+
+    /* Return front end heap type */
+    *(PULONG)HeapInformation = FrontEndHeapType;
+
+    return STATUS_SUCCESS;
 }
 
 /* @implemented */
