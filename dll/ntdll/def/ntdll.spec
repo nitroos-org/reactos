@@ -360,7 +360,7 @@
 @ stdcall -stub -version=0x600+ NtGetMUIRegistryInfo(long ptr ptr)
 @ stdcall -version=0x600+ NtGetNextProcess(ptr long long long ptr)
 @ stdcall -version=0x600+ NtGetNextThread(ptr ptr long long long ptr)
-@ stdcall -stub -version=0x600+ NtGetNlsSectionPtr(long long long ptr ptr)
+@ stdcall -version=0x600+ NtGetNlsSectionPtr(long long ptr ptr ptr)
 @ stdcall -stub -version=0x600+ NtGetNotificationResourceManager(ptr ptr long ptr ptr long long)
 @ stdcall NtGetPlugPlayEvent(long long ptr long)
 @ stdcall NtGetTickCount() RtlGetTickCount
@@ -1649,7 +1649,7 @@
 @ stdcall -stub -version=0x600+ ZwGetMUIRegistryInfo(long ptr ptr)
 @ stdcall -version=0x600+ ZwGetNextProcess(ptr long long long ptr)
 @ stdcall -version=0x600+ ZwGetNextThread(ptr ptr long long long ptr)
-@ stdcall -stub -version=0x600+ ZwGetNlsSectionPtr(long long ptr ptr ptr)
+@ stdcall -version=0x600+ ZwGetNlsSectionPtr(long long ptr ptr ptr) NtGetNlsSectionPtr
 @ stdcall -stub -version=0x600+ ZwGetNotificationResourceManager(ptr ptr long ptr ptr long ptr)
 @ stdcall ZwGetPlugPlayEvent(long long ptr long)
 @ stdcall ZwGetWriteWatch(long long ptr long ptr ptr ptr)
