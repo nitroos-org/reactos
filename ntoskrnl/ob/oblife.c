@@ -1016,6 +1016,10 @@ ObQueryTypeInfo(
         ObjectTypeInfo->MaintainHandleCount =
             ObjectType->TypeInfo.MaintainHandleCount;
 
+        /* The same index the system handle lists report for a handle of this type */
+        ObjectTypeInfo->TypeIndex = (UCHAR)ObjectType->Index;
+        ObjectTypeInfo->ReservedByte = 0;
+
         /* Setup the name buffer */
         InfoBuffer = (PWSTR)(ObjectTypeInfo + 1);
         ObjectTypeInfo->TypeName.Buffer = InfoBuffer;
