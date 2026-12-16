@@ -396,6 +396,11 @@ NetrWkstaSetInfo(
     TRACE("NetrWkstaSetInfo(%lu %p %p)\n",
           Level, WkstaInfo, ErrorParameter);
 
+    /* The workstation settings are changed for administrators (and the system) only */
+    dwResult = NetpCheckClientIsAdmin();
+    if (dwResult != NERR_Success)
+        return dwResult;
+
     switch (Level)
     {
         case 502:

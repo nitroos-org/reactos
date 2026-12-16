@@ -19,6 +19,7 @@ list(APPEND SOURCE
     autolisten.c
     BindServerBounds.c
     conn_reuse.c
+    EpmRegistrant.c
     generic_handle.c
     generic_handle_srv.c
     IdentifyLevelClient.c
