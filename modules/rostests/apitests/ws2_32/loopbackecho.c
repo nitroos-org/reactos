@@ -250,12 +250,18 @@ TestEchoExchange(
     {
         /* What the buffers of the two connected sockets may hold: for each direction the receive buffer of the
          * reader (the staging area of the socket and the receive window it gives the transport: twice the
-         * SO_RCVBUF) and the send buffer of the writer, and the chunk the echo thread holds and the one in hand */
+         * SO_RCVBUF) and the send buffer of the writer, and the chunk the echo thread holds and the one in hand.
+         * The two counters are read a chunk apart in each direction: a blocking send of a chunk is counted as sent
+         * once it is accepted whole, and a chunk is counted as received only after the recv that took it returned,
+         * so a thread that is off the CPU between the two leaves a chunk uncounted. Measured on a ReactOS guest
+         * with 1, 2 and 4 CPUs, idle and with every host core busy: 392 to 568 KB for the 512 KB the buffers
+         * add up to, in steps of a chunk. What the bound has to tell apart is a window that grows without
+         * limit (3 to 9 MB), so it allows these two chunks and not more */
         INT Receive = 0, Send = 0, Size = sizeof(INT);
 
         getsockopt(Client, SOL_SOCKET, SO_RCVBUF, (PCHAR)&Receive, &Size);
         getsockopt(Client, SOL_SOCKET, SO_SNDBUF, (PCHAR)&Send, &Size);
-        MaxUnreadBound = 2 * (2ULL * Receive + Send) + 2 * CHUNK;
+        MaxUnreadBound = 2 * (2ULL * Receive + Send) + 4 * CHUNK;
     }
     ZeroMemory(&Echo, sizeof(Echo));
     Echo.Socket = Server;
