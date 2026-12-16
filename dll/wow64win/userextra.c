@@ -182,6 +182,11 @@ ULONG_PTR Wow64WinExtraService(ULONG Number, ULONG *a)
          * thread). Threads of another process need the bitness-aware
          * cross-process path. */
         Error = HookThreadError(a[2]);
+        /* a thread of another process with the program's own image as the module: the answer of win32k (measured
+         * for WH_CALLWNDPROCRET, as for a 64-bit program) */
+        if (Error == ERROR_CALL_NOT_IMPLEMENTED && a[3] == WH_CALLWNDPROCRET && a[0] &&
+            (ULONG_PTR)a[0] == (ULONG_PTR)NtCurrentPeb()->ImageBaseAddress)
+            Error = ERROR_HOOK_NEEDS_HMOD;
         if (Error)
         {
             RtlSetLastWin32Error(Error);
