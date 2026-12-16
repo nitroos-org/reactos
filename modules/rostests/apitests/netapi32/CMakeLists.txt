@@ -16,6 +16,7 @@ list(APPEND SOURCE
     NetShare.c
     NetUserFlags.c
     NetUserPassword.c
+    NetWkstaSetInfoAccess.c
     NetWkstaUserGetInfo.c
     SamAccessCheck.c
     testlist.c)
