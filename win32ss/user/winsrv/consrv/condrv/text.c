@@ -1319,10 +1319,13 @@ ConDrvReadConsoleOutput(IN PCONSOLE Console,
     if (!ConioGetIntersection(&CapturedReadRegion, &CapturedReadRegion, &ScreenBuffer))
     {
         /*
-         * It is okay to have a ReadRegion completely outside
-         * the screen buffer. No data is read then.
+         * A ReadRegion with no cell in the screen buffer is refused: no data
+         * is read and the region comes back empty (Right = Left - 1,
+         * Bottom = Top - 1).
          */
-        return STATUS_SUCCESS;
+        ReadRegion->Right  = ReadRegion->Left - 1;
+        ReadRegion->Bottom = ReadRegion->Top  - 1;
+        return STATUS_INVALID_PARAMETER;
     }
 
     CurCharInfo = CharInfo;
