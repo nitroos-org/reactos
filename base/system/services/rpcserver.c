@@ -4107,9 +4107,12 @@ RStartServiceW(
         return ERROR_SERVICE_MARKED_FOR_DELETE;
 
     /* Every argument is a string */
-    if (argc > 0 && argv != NULL)
+    if (argc > 0)
     {
         DWORD j;
+
+        if (argv == NULL)
+            return ERROR_INVALID_PARAMETER;
 
         for (j = 0; j < argc; j++)
         {
