@@ -2226,6 +2226,81 @@ static int ntfs_mft_record_format(const struct ntfs_volume *vol, const s64 mft_n
 }
 
 /*
+ * The sectors of $MFT's data [@pos, @end) on the device, cluster by cluster (a record of a small-cluster volume need not be
+ * contiguous), take order class @ord in the journal's in-place pass (kshim_jnl_order; index FILE_MFT, which is no directory).
+ * A position without a mapped cluster is left out.
+ */
+static void ntfs_mft_order_range(struct ntfs_volume *vol, s64 pos, s64 end, int ord)
+{
+	struct ntfs_inode *mft_ni = NTFS_I(vol->mft_ino);
+	struct block_device *b = vol->sb->s_bdev;
+
+	while (pos < end) {
+		u32 n = min_t(s64, vol->cluster_size - (pos & vol->cluster_size_mask), end - pos);
+		s64 lcn;
+
+		down_read(&mft_ni->runlist.lock);
+		lcn = ntfs_attr_vcn_to_lcn_nolock(mft_ni, pos >> vol->cluster_size_bits, false);
+		up_read(&mft_ni->runlist.lock);
+		if (lcn >= 0)
+			kshim_jnl_order(b, NTFS_CLU_TO_B(vol, lcn) + (pos & vol->cluster_size_mask), n, ord, 0, FILE_MFT);
+		pos += n;
+	}
+}
+
+/*
+ * $MFT grew from @old_init to @new_init bytes initialized: the order of the journal's in-place pass for a reader that does not
+ * replay the journal (another system, an offline tool).  First group (KJ_ORD_NEW): the new records, which nothing covers or
+ * names yet.  Second group (KJ_ORD_ALLOC), after a flush: record 0 with the new sizes and run list, $MFT's extension records,
+ * and record 0's $MFTMirr copy.  Then, after another flush, the rest of the transaction: the index entry that names a new
+ * record.  In a transaction without a stage of the root's index (the stages are written before these groups), no flush
+ * boundary leaves record 0 different from its copy, record 0 covering a record that is not on the medium, or a name pointing
+ * past the end of $MFT as the medium has it.  One exception: a new extension record of the root directory in this new space
+ * (ntfs_index_new_mft_record) gives record 0 and $MFT's extension records the root's class KJ_ORD_NEW, which the merge keeps
+ * (kj_ord_merge_s), while the copy keeps KJ_ORD_ALLOC: record 0 then goes with the new records and its copy in the second
+ * group, so the pair can differ at that one flush boundary.  The replay at mount keeps the same order (the classes are in the
+ * transaction's descriptors).  When $MFT has a non-resident attribute list, record 0 and its extension records stay in the
+ * last group (their list has no class here), the new records still go first; the same when the extension records' lock is
+ * taken by someone else.  Without the journal nothing is done here (the mirror copy follows record 0 after a flush:
+ * ntfs_mirror_after_primary).  Without memory for the hint entries the step is written in the pass's plain order (one group).
+ */
+static void ntfs_mft_growth_order(struct ntfs_volume *vol, s64 old_init, s64 new_init)
+{
+	struct ntfs_inode *mft_ni = NTFS_I(vol->mft_ino);
+	struct block_device *b = vol->sb->s_bdev;
+	bool alloc = !(NInoAttrList(mft_ni) && NInoAttrListNonResident(mft_ni));
+	u32 pages;
+
+	if (!b->jnl || new_init <= old_init)
+		return;
+	/* $MFT's extension records' lock is taken: record 0 stays in the last group with them */
+	if (alloc && !mutex_trylock(&mft_ni->extent_lock))
+		alloc = false;
+	/* hint entries: the new records' pages (two more for the ends), record 0, the copy, each extension record */
+	pages = (u32)((new_init - old_init) >> PAGE_SHIFT) + 2;
+	if (alloc)
+		pages += 2 * (2 + (mft_ni->nr_extents > 0 ? mft_ni->nr_extents : 0));
+	/* on top of the entries in the pool: a growth step inside an index operation must not use the entries that operation reserved */
+	if (kshim_jnl_order_reserve_more(b, pages)) {
+		if (alloc)
+			mutex_unlock(&mft_ni->extent_lock);
+		return;
+	}
+	ntfs_mft_order_range(vol, old_init, new_init, KJ_ORD_NEW);
+	if (!alloc)
+		return;
+	ntfs_mft_order_range(vol, 0, vol->mft_record_size, KJ_ORD_ALLOC);
+	for (int i = 0; mft_ni->nr_extents > 0 && i < mft_ni->nr_extents; i++) {
+		s64 p = (s64)mft_ni->ext.extent_ntfs_inos[i]->mft_no << vol->mft_record_size_bits;
+
+		ntfs_mft_order_range(vol, p, p + vol->mft_record_size, KJ_ORD_ALLOC);
+	}
+	mutex_unlock(&mft_ni->extent_lock);
+	/* $MFTMirr is one run from mftmirr_lcn (check_mft_mirror) */
+	kshim_jnl_order(b, NTFS_CLU_TO_B(vol, vol->mftmirr_lcn), vol->mft_record_size, KJ_ORD_ALLOC, 0, FILE_MFT);
+}
+
+/*
  * ntfs_mft_record_alloc - allocate an mft record on an ntfs volume
  * @vol:	[IN]  volume on which to allocate the mft record
  * @mode:	[IN]  mode if want a file or directory, i.e. base inode or 0
@@ -2699,6 +2774,14 @@ have_alloc_rec:
 	mark_mft_record_dirty(ctx->ntfs_ino);
 	ntfs_attr_put_search_ctx(ctx);
 	unmap_mft_record(mft_ni);
+	{
+		s64 new_init;
+
+		read_lock_irqsave(&mft_ni->size_lock, flags);
+		new_init = mft_ni->initialized_size;
+		read_unlock_irqrestore(&mft_ni->size_lock, flags);
+		ntfs_mft_growth_order(vol, old_data_initialized, new_init);
+	}
 	if (reserve_start >= 0 && reserve_end > reserve_start) {
 		vol->mft_record_reserve_pos = reserve_start;
 		vol->mft_record_reserve_end = reserve_end;
