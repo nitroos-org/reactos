@@ -39,6 +39,13 @@ static const WCHAR g_IfName[] = L"\\\\?\\MRBITNESS#Pattern#1";
 
 /* WM_NOTIFY sent without waiting to the other thread: what its window procedure answered */
 static volatile LONG g_AsyncNotify;
+static volatile LONG g_AsyncPower;   /* what the receiver's procedure answered to a power setting that nobody waited for */
+#define MR_APP_POWER_ASK   (WM_APP + 1)  /* the receiver answers with g_AsyncPower */
+#define MR_APP_POWER_RESET (WM_APP + 2)  /* the receiver clears g_AsyncPower and g_PowerLParam */
+#define MR_APP_POWER_LPARAM (WM_APP + 3) /* the receiver answers with the lParam of the last power message */
+static volatile LONG_PTR g_PowerLParam;
+static volatile LONG g_CbDone;
+static volatile ULONG_PTR g_CbResult;
 
 static BOOL Readable(const void *p, SIZE_T n)
 {
@@ -144,6 +151,7 @@ static LRESULT CALLBACK MrWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
         const POWERBROADCAST_SETTING *p = (const POWERBROADCAST_SETTING *)lParam;
         if (wParam != PBT_POWERSETTINGCHANGE)
             break;
+        g_PowerLParam = (LONG_PTR)lParam;
         if (!lParam)
             return MR_NULL;
         if (!Readable(p, sizeof(*p) + sizeof(DWORD)))
@@ -152,8 +160,17 @@ static LRESULT CALLBACK MrWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPa
         if (IsEqualGUID(&p->PowerSetting, &g_Guid)) r |= 0x01;
         if (p->DataLength == sizeof(DWORD)) r |= 0x02;
         if (*(const DWORD *)p->Data == 0x11223344) r |= 0x04;
+        InterlockedExchange(&g_AsyncPower, (LONG)r);
         return r;
     }
+    case MR_APP_POWER_ASK:
+        return g_AsyncPower;
+    case MR_APP_POWER_RESET:
+        InterlockedExchange(&g_AsyncPower, 0);
+        g_PowerLParam = 0;
+        return 0;
+    case MR_APP_POWER_LPARAM:
+        return g_PowerLParam;
     }
     return DefWindowProcW(hWnd, Msg, wParam, lParam);
 }
@@ -256,6 +273,316 @@ static void BadDeviceRows(HWND Window, const char *Who, BOOL ThisThread)
        Who, Ret, (ULONG)Result, Error);
 }
 
+/* The answer of the receiver to a callback send arrives at the thread that sent it */
+static VOID CALLBACK MrCallback(HWND hWnd, UINT Msg, ULONG_PTR Data, LRESULT Result)
+{
+    g_CbResult = (ULONG_PTR)Result;
+    InterlockedExchange(&g_CbDone, 1);
+}
+
+/* WM_POWERBROADCAST PBT_POWERSETTINGCHANGE without waiting for the receiver (Windows 10, measured, 32-bit and
+   64-bit senders, a window of this thread, of another thread, of another process and of a process of the other
+   bitness): SendNotifyMessage and SendMessageCallback succeed and the receiver gets a copy of the record (the
+   callback gets the receiver's answer); PostMessage fails with ERROR_INVALID_MESSAGE and queues nothing. */
+static void PowerAsyncRows(HWND Window, const char *Who, BOOL SameProcess)
+{
+    BOOL Ret;
+    DWORD Error, Start;
+    DWORD_PTR Result = 0;
+    static struct { GUID Setting; DWORD Length; DWORD Data; } s_Power;
+
+    /* the record the caller keeps no copy of: a static one, its address must not matter to the receiver */
+    s_Power.Setting = g_Guid;
+    s_Power.Length = sizeof(DWORD);
+    s_Power.Data = 0x11223344;
+
+    SendMessageTimeoutW(Window, MR_APP_POWER_RESET, 0, 0, SMTO_NORMAL, 5000, &Result);
+    SetLastError(0xbeef);
+    Ret = SendNotifyMessageW(Window, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, (LPARAM)&s_Power);
+    Error = GetLastError();
+    Result = 0;
+    SendMessageTimeoutW(Window, MR_APP_POWER_ASK, 0, 0, SMTO_NORMAL, 5000, &Result);
+    ok(Ret && (ULONG)Result == MR_POWER, "SendNotifyMessage PBT_POWERSETTINGCHANGE, %s: ret %d error %lu, receiver 0x%lx\n",
+       Who, Ret, Error, (ULONG)Result);
+    if (SameProcess)
+    {
+        /* the receiver reads a copy: its lParam is neither NULL nor the address the caller passed */
+        Result = 0;
+        SendMessageTimeoutW(Window, MR_APP_POWER_LPARAM, 0, 0, SMTO_NORMAL, 5000, &Result);
+        ok(Result != 0 && (ULONG_PTR)Result != (ULONG_PTR)&s_Power,
+           "SendNotifyMessage PBT_POWERSETTINGCHANGE, %s: receiver's lParam %p, caller's record %p\n", Who, (PVOID)Result, &s_Power);
+    }
+
+    SendMessageTimeoutW(Window, MR_APP_POWER_RESET, 0, 0, SMTO_NORMAL, 5000, &Result);
+    InterlockedExchange(&g_CbDone, 0);
+    g_CbResult = 0xdead;
+    SetLastError(0xbeef);
+    Ret = SendMessageCallbackW(Window, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, (LPARAM)&s_Power, MrCallback, 0);
+    Error = GetLastError();
+    for (Start = GetTickCount(); !g_CbDone && GetTickCount() - Start < 5000; )
+    {
+        MSG Msg;
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&Msg);
+        Sleep(5);
+    }
+    ok(Ret && g_CbDone && (ULONG)g_CbResult == MR_POWER,
+       "SendMessageCallback PBT_POWERSETTINGCHANGE, %s: ret %d error %lu, callback done %ld result 0x%lx\n",
+       Who, Ret, Error, g_CbDone, (ULONG)g_CbResult);
+    if (SameProcess)
+    {
+        Result = 0;
+        SendMessageTimeoutW(Window, MR_APP_POWER_LPARAM, 0, 0, SMTO_NORMAL, 5000, &Result);
+        ok(Result != 0 && (ULONG_PTR)Result != (ULONG_PTR)&s_Power,
+           "SendMessageCallback PBT_POWERSETTINGCHANGE, %s: receiver's lParam %p, caller's record %p\n", Who, (PVOID)Result, &s_Power);
+    }
+
+    SendMessageTimeoutW(Window, MR_APP_POWER_RESET, 0, 0, SMTO_NORMAL, 5000, &Result);
+    SetLastError(0xbeef);
+    Ret = PostMessageW(Window, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, (LPARAM)&s_Power);
+    Error = GetLastError();
+    Sleep(50);
+    Result = 0xdead;
+    SendMessageTimeoutW(Window, MR_APP_POWER_LPARAM, 0, 0, SMTO_NORMAL, 5000, &Result);
+    /* Windows fails the post and queues nothing; ReactOS queues it (user32's RegisterPowerSettingNotification
+       posts its first value), as a number that win32k never reads */
+    todo_ros ok(!Ret && Error == ERROR_INVALID_MESSAGE && Result == 0,
+                "PostMessage PBT_POWERSETTINGCHANGE, %s: ret %d error %lu, receiver's lParam 0x%lx\n", Who, Ret, Error,
+                (ULONG)Result);
+    /* whatever is queued is the caller's own lParam, never another address (a kernel one) */
+    ok(Result == 0 || (ULONG)Result == (ULONG)(ULONG_PTR)&s_Power, "PostMessage PBT_POWERSETTINGCHANGE, %s: lParam %p of %p\n",
+       Who, (PVOID)Result, &s_Power);
+}
+
+
+/* A power setting record that a thread that does not take its messages is sent without waiting: the copy that
+   waits for the receiver is bounded (MSG_POWER_ASYNC_MAX_DATA / _PENDING in win32k): a record with more than 4096
+   bytes of data, and the 65th message waiting for the same thread, fail with ERROR_NOT_ENOUGH_QUOTA. Windows' own
+   limit is not measured (4 MiB, and fifty 1 MiB records, were queued without a failure); these two rows state
+   this system's bound, not Windows'. */
+#define MR_LIMIT_PENDING 64
+#define MR_LIMIT_DATA    4096
+static volatile LONG g_LimitGot;
+static HANDLE g_LimitReady, g_LimitGo, g_LimitDone;
+static volatile HWND g_LimitWindow;
+
+static LRESULT CALLBACK LimitProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    if (Msg == WM_POWERBROADCAST && wParam == PBT_POWERSETTINGCHANGE && lParam)
+        InterlockedIncrement(&g_LimitGot);
+    return DefWindowProcW(hWnd, Msg, wParam, lParam);
+}
+
+static DWORD WINAPI LimitThread(LPVOID Param)
+{
+    WNDCLASSW wc = { 0 };
+    MSG Msg;
+    DWORD Start;
+
+    wc.lpfnWndProc = LimitProc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"MsgRecordsBitnessLimit";
+    RegisterClassW(&wc);
+    g_LimitWindow = CreateWindowExW(0, L"MsgRecordsBitnessLimit", L"", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL, NULL,
+                                    wc.hInstance, NULL);
+    SetEvent(g_LimitReady);
+    WaitForSingleObject(g_LimitGo, 30000);   /* the thread takes no message until the main thread says so */
+    /* then it takes its messages until the main thread is done (bounded) */
+    for (Start = GetTickCount(); WaitForSingleObject(g_LimitDone, 0) == WAIT_TIMEOUT && GetTickCount() - Start < 20000; )
+    {
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&Msg);
+        Sleep(5);
+    }
+    return 0;
+}
+
+static void PowerLimitRows(void)
+{
+    struct { GUID Setting; DWORD Length; BYTE Data[MR_LIMIT_DATA + 8]; } *Rec;
+    HANDLE Thread;
+    BOOL Ret;
+    DWORD Error;
+    int i, Sent = 0;
+
+    Rec = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Rec));
+    g_LimitReady = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_LimitGo = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_LimitDone = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Thread = CreateThread(NULL, 0, LimitThread, NULL, 0, NULL);
+    if (!Rec || !g_LimitReady || !g_LimitGo || !g_LimitDone || !Thread)
+    {
+        skip("no resources for the limit rows\n");
+        return;
+    }
+    WaitForSingleObject(g_LimitReady, 10000);
+    Rec->Setting = g_Guid;
+
+    /* more data than the bound: refused */
+    Rec->Length = MR_LIMIT_DATA + 1;
+    SetLastError(0xbeef);
+    Ret = SendNotifyMessageW(g_LimitWindow, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, (LPARAM)Rec);
+    Error = GetLastError();
+    ok(!Ret && Error == ERROR_NOT_ENOUGH_QUOTA, "SendNotifyMessage of a record with %d bytes of data: ret %d error %lu\n",
+       MR_LIMIT_DATA + 1, Ret, Error);
+    InterlockedExchange(&g_LimitGot, 0);
+
+    /* exactly the bound, and a small record, up to 64 waiting: accepted; the next one is refused */
+    for (i = 0; i < MR_LIMIT_PENDING + 1; i++)
+    {
+        Rec->Length = i == 0 ? MR_LIMIT_DATA : sizeof(DWORD);
+        SetLastError(0xbeef);
+        Ret = SendNotifyMessageW(g_LimitWindow, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, (LPARAM)Rec);
+        Error = GetLastError();
+        if (Ret)
+            Sent++;
+        else
+            break;
+    }
+    ok(Sent == MR_LIMIT_PENDING && i == MR_LIMIT_PENDING && !Ret && Error == ERROR_NOT_ENOUGH_QUOTA,
+       "SendNotifyMessage to a thread that takes no messages: %d accepted, message %d ret %d error %lu\n", Sent, i + 1, Ret, Error);
+
+    /* the thread takes its messages: all accepted ones arrive, and a new one is accepted again */
+    SetEvent(g_LimitGo);
+    for (i = 0; g_LimitGot < Sent && i < 1000; i++)   /* the 64 accepted records are all delivered (bounded: 5 s) */
+        Sleep(5);
+    Rec->Length = sizeof(DWORD);
+    SetLastError(0xbeef);
+    Ret = SendNotifyMessageW(g_LimitWindow, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, (LPARAM)Rec);
+    Error = GetLastError();
+    ok(Ret, "SendNotifyMessage after the thread took its messages: ret %d error %lu\n", Ret, Error);
+    if (Ret)
+        Sent++;
+    for (i = 0; g_LimitGot < Sent && i < 1000; i++)
+        Sleep(5);
+    SetEvent(g_LimitDone);
+    WaitForSingleObject(Thread, 10000);
+    ok(g_LimitGot == Sent, "the thread got %ld of the %d accepted records\n", g_LimitGot, Sent);
+    CloseHandle(Thread);
+    HeapFree(GetProcessHeap(), 0, Rec);
+    CloseHandle(g_LimitReady);
+    CloseHandle(g_LimitGo);
+    CloseHandle(g_LimitDone);
+}
+
+/* 64 callback results that this thread has not read yet hold no copy of the record: a record sent to this thread by
+   another thread is accepted (the copy that waits for the receiver is freed when the result is handed back, not
+   when the sender reads it) */
+static volatile LONG g_HoldCb, g_HoldRecv, g_HoldStop;
+static volatile HWND g_HoldWindow;
+static HANDLE g_HoldReady;
+static HWND g_HoldMain;
+static volatile LONG g_HoldRet, g_HoldErr;
+
+static LRESULT CALLBACK HoldProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    if (Msg == WM_POWERBROADCAST && wParam == PBT_POWERSETTINGCHANGE && lParam)
+        InterlockedIncrement(&g_HoldRecv);
+    return DefWindowProcW(hWnd, Msg, wParam, lParam);
+}
+
+static VOID CALLBACK HoldCallback(HWND hWnd, UINT Msg, ULONG_PTR Data, LRESULT Result)
+{
+    InterlockedIncrement(&g_HoldCb);
+}
+
+static DWORD WINAPI HoldReceiver(LPVOID Param)
+{
+    WNDCLASSW wc = { 0 };
+    MSG Msg;
+    DWORD Start;
+
+    wc.lpfnWndProc = HoldProc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"MsgRecordsBitnessHold";
+    RegisterClassW(&wc);
+    g_HoldWindow = CreateWindowExW(0, L"MsgRecordsBitnessHold", L"", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL, NULL,
+                                   wc.hInstance, NULL);
+    SetEvent(g_HoldReady);
+    for (Start = GetTickCount(); !g_HoldStop && GetTickCount() - Start < 30000; )
+    {
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&Msg);
+        Sleep(1);
+    }
+    return 0;
+}
+
+static DWORD WINAPI HoldSender(LPVOID Param)
+{
+    struct { GUID Setting; DWORD Length; DWORD Data; } Rec = { { 0 }, sizeof(DWORD), 1 };
+
+    Rec.Setting = g_Guid;
+    SetLastError(0xbeef);
+    g_HoldRet = SendNotifyMessageW(g_HoldMain, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, (LPARAM)&Rec);
+    g_HoldErr = GetLastError();
+    return 0;
+}
+
+static void PowerCallbackHoldRows(void)
+{
+    struct { GUID Setting; DWORD Length; DWORD Data; } Rec = { { 0 }, sizeof(DWORD), 1 };
+    HANDLE Receiver, Sender;
+    int i, Sent = 0, Try;
+    DWORD Start;
+
+    Rec.Setting = g_Guid;
+    g_HoldReady = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_HoldMain = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    Receiver = CreateThread(NULL, 0, HoldReceiver, NULL, 0, NULL);
+    if (!g_HoldReady || !g_HoldMain || !Receiver)
+    {
+        skip("no resources for the callback result rows\n");
+        return;
+    }
+    WaitForSingleObject(g_HoldReady, 10000);
+    InterlockedExchange(&g_HoldCb, 0);
+    InterlockedExchange(&g_HoldRecv, 0);
+    InterlockedExchange(&g_HoldStop, 0);
+    g_HoldRet = 0xbeef;
+
+    /* this thread sends 64 callbacks and takes none of the results; the receiver takes its messages */
+    for (i = 0; i < MR_LIMIT_PENDING; i++)
+    {
+        for (Try = 0; Try < 1000; Try++)
+        {
+            if (SendMessageCallbackW(g_HoldWindow, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, (LPARAM)&Rec, HoldCallback, 0))
+            {
+                Sent++;
+                break;
+            }
+            Sleep(1);
+        }
+    }
+    for (Start = GetTickCount(); g_HoldRecv < Sent && GetTickCount() - Start < 10000; )
+        Sleep(5);
+    ok(Sent == MR_LIMIT_PENDING && g_HoldRecv == Sent, "SendMessageCallback of 64 records: %d accepted, the receiver got %ld\n", Sent, g_HoldRecv);
+
+    /* the 64 results wait on this thread: a record from another thread to this thread is accepted */
+    Sender = CreateThread(NULL, 0, HoldSender, NULL, 0, NULL);
+    if (Sender)
+    {
+        WaitForSingleObject(Sender, 10000);
+        CloseHandle(Sender);
+        ok(g_HoldRet && g_HoldRet != 0xbeef, "SendNotifyMessage to a thread with 64 unread callback results: ret %ld error %ld\n", g_HoldRet, g_HoldErr);
+    }
+
+    /* now this thread reads: the callbacks run */
+    for (Start = GetTickCount(); g_HoldCb < Sent && GetTickCount() - Start < 10000; )
+    {
+        MSG Msg;
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&Msg);
+        Sleep(5);
+    }
+    ok(g_HoldCb == Sent, "the callbacks ran %ld times of %d\n", g_HoldCb, Sent);
+    InterlockedExchange(&g_HoldStop, 1);
+    WaitForSingleObject(Receiver, 10000);
+    CloseHandle(Receiver);
+    DestroyWindow(g_HoldMain);
+    CloseHandle(g_HoldReady);
+}
+
 static void MessageRows(HWND Window, const char *Who, BOOL SameProcess, BOOL OtherThread)
 {
     union
@@ -336,8 +663,8 @@ static void MessageRows(HWND Window, const char *Who, BOOL SameProcess, BOOL Oth
     Power.Length = sizeof(DWORD);
     Power.Data = 0x11223344;
     Ret = Send(Window, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, (LPARAM)&Power, &Result, &Error);
-    todo_ros_if(!SameProcess)
-        Delivered("WM_POWERBROADCAST PBT_POWERSETTINGCHANGE", Who, Ret, Result, Error, MR_POWER);
+    Delivered("WM_POWERBROADCAST PBT_POWERSETTINGCHANGE", Who, Ret, Result, Error, MR_POWER);
+    PowerAsyncRows(Window, Who, SameProcess);
 }
 
 /* A window name over 16 KB: what WM_NCCREATE / WM_CREATE see */
@@ -475,6 +802,8 @@ START_TEST(MessageRecordsBitness)
         DestroyWindow(Own);
     }
     BigNameRows();
+    PowerLimitRows();
+    PowerCallbackHoldRows();
 
     Thread = CreateThread(NULL, 0, MrThread, (LPVOID)&Window, 0, NULL);
     ok(Thread != NULL, "CreateThread failed with %lu\n", GetLastError());

@@ -153,6 +153,42 @@ static inline int is_pointer_message( UINT message, WPARAM wparam )
 }
 #undef SET
 
+#ifndef PBT_POWERSETTINGCHANGE
+#define PBT_POWERSETTINGCHANGE 0x8013
+#endif
+
+/* The record of WM_POWERBROADCAST with PBT_POWERSETTINGCHANGE: the setting, the length of its data, the data. One
+   layout for 32-bit and 64-bit programs. */
+typedef struct _MSG_POWER_SETTING_HDR
+{
+    GUID PowerSetting;
+    ULONG DataLength;
+} MSG_POWER_SETTING_HDR;
+
+/* The copy of the record that an asynchronous send (SendNotifyMessage, SendMessageCallback to a window of another
+   thread) queues for the receiver lives until the receiver dispatches it, so the sender decides how much memory a
+   receiver holds. It is bounded here: a record with more than MSG_POWER_ASYNC_MAX_DATA bytes of data is not sent
+   asynchronously, and a receiver thread holds at most MSG_POWER_ASYNC_MAX_PENDING such copies at a time; both fail
+   with ERROR_NOT_ENOUGH_QUOTA (the error of a full message queue). The cap is not Windows' limit (not measured: a
+   4 MiB record and fifty 1 MiB ones were queued without a failure); real setting data is a few bytes. The copy is
+   paged pool: it is only touched at PASSIVE_LEVEL / APC_LEVEL with the USER lock held (made in PackParam, read by
+   co_IntCallWindowProc and the hook sizers, freed by UnpackParam and the queue code of msgqueue.c, all under the
+   lock). The process quota is not used: the default process quota block is unlimited and a block of a page or more is
+   never charged. */
+#define MSG_POWER_ASYNC_MAX_DATA    4096
+#define MSG_POWER_ASYNC_MAX_PENDING 64
+
+/* WM_POWERBROADCAST with PBT_POWERSETTINGCHANGE: the one power event whose lParam points to a record. Windows
+   (measured, Windows 10) delivers it by SendMessage, SendNotifyMessage and SendMessageCallback as a copy of the
+   record (it refuses a PostMessage of it with ERROR_INVALID_MESSAGE, which ours does not yet: user32's
+   RegisterPowerSettingNotification posts the first value). The copy is made in IntCaptureUserMsgLParam before the
+   message goes anywhere (a send, a notify, a callback, a broadcast). A post queues the caller's lParam as a number
+   and nothing in win32k reads it (a broadcast post is dropped). */
+static inline int IntIsPowerSettingMessage( UINT message, WPARAM wparam )
+{
+    return message == WM_POWERBROADCAST && wparam == PBT_POWERSETTINGCHANGE;
+}
+
 #define MMS_SIZE_WPARAM      -1
 #define MMS_SIZE_WPARAMWCHAR -2
 #define MMS_SIZE_LPARAMSZ    -3
@@ -195,6 +231,8 @@ static MSGMEMORY g_MsgMemory[] =
     { WM_HELP, sizeof(HELPINFO), MMS_FLAG_READWRITE },
     { WM_NEXTMENU, sizeof(MDINEXTMENU), MMS_FLAG_READWRITE },
     { WM_DEVICECHANGE, MMS_SIZE_SPECIAL, MMS_FLAG_READ },
+    /* only with PBT_POWERSETTINGCHANGE; the other events carry a value in lParam */
+    { WM_POWERBROADCAST, MMS_SIZE_SPECIAL, MMS_FLAG_READ },
 };
 
 static PMSGMEMORY FASTCALL
@@ -219,8 +257,11 @@ FindMsgMemory(UINT Msg)
 /* TRUE when lParam of the message is a pointer to a buffer of the sender (kernel or user memory that dies with
    the sender): such a message must not be queued on for a receiver after its sender is gone */
 BOOL FASTCALL
-IntMsgLParamIsBufferPointer(UINT Msg)
+IntMsgLParamIsBufferPointer(UINT Msg, WPARAM wParam)
 {
+    /* the other power events carry a number */
+    if (Msg == WM_POWERBROADCAST)
+        return IntIsPowerSettingMessage(Msg, wParam);
     return FindMsgMemory(Msg) != NULL;
 }
 
@@ -300,6 +341,18 @@ MsgMemorySize(PMSGMEMORY MsgMemoryEntry, WPARAM wParam, LPARAM lParam)
                         DEV_BROADCAST_HDR *header = (DEV_BROADCAST_HDR *)lParam;
                         if (header->dbch_size >= sizeof(DEV_BROADCAST_HDR) && header->dbch_size <= MMS_MAX_COPY)
                             Size = header->dbch_size;
+                    }
+                }
+                break;
+
+            case WM_POWERBROADCAST:
+                {
+                    if (lParam && wParam == PBT_POWERSETTINGCHANGE)
+                    {
+                        MSG_POWER_SETTING_HDR *header = (MSG_POWER_SETTING_HDR *)lParam;
+                        ULONG DataLength = header->DataLength;
+                        if (DataLength <= MMS_MAX_COPY - sizeof(MSG_POWER_SETTING_HDR))
+                            Size = sizeof(MSG_POWER_SETTING_HDR) + DataLength;
                     }
                 }
                 break;
@@ -395,6 +448,23 @@ PackParam(LPARAM *lParamPacked, UINT Msg, WPARAM wParam, LPARAM lParam, BOOL Non
         }
         _SEH2_END;
         *lParamPacked = (LPARAM) PackedNcCalcsize;
+    }
+    else if (IntIsPowerSettingMessage(Msg, wParam) && lParam)
+    {
+        /* the record of the kernel copy (NtUserMessageCall made it): the message keeps its own copy, which goes with
+           it to the receiver (an async notify or callback outlives the call) or is freed by UnpackParam */
+        MSG_POWER_SETTING_HDR *Hdr = (MSG_POWER_SETTING_HDR *)lParam;
+        SIZE_T RecSize;
+        PVOID Rec;
+
+        if (Hdr->DataLength > MMS_MAX_COPY - sizeof(MSG_POWER_SETTING_HDR))
+            return STATUS_INVALID_BUFFER_SIZE;
+        RecSize = sizeof(MSG_POWER_SETTING_HDR) + Hdr->DataLength;
+        Rec = ExAllocatePoolWithTag(PagedPool, RecSize, TAG_MSG);
+        if (!Rec)
+            return STATUS_NO_MEMORY;
+        RtlCopyMemory(Rec, Hdr, RecSize);
+        *lParamPacked = (LPARAM)Rec;
     }
     else if (WM_CREATE == Msg || WM_NCCREATE == Msg)
     {
@@ -493,6 +563,10 @@ PackParam(LPARAM *lParamPacked, UINT Msg, WPARAM wParam, LPARAM lParam, BOOL Non
         PVOID PackedData;
         SIZE_T size;
 
+        /* a number in lParam (a power event other than the setting record): nothing to copy */
+        if (!IntMsgLParamIsBufferPointer(Msg, wParam))
+            return STATUS_SUCCESS;
+
         MsgMemoryEntry = FindMsgMemory(Msg);
 
         if (!MsgMemoryEntry)
@@ -557,7 +631,7 @@ UnpackParam(LPARAM lParamPacked, UINT Msg, WPARAM wParam, LPARAM lParam, BOOL No
 
         return STATUS_SUCCESS;
     }
-    else if (WM_CREATE == Msg || WM_NCCREATE == Msg)
+    else if (WM_CREATE == Msg || WM_NCCREATE == Msg || IntIsPowerSettingMessage(Msg, wParam))
     {
         ExFreePool((PVOID) lParamPacked);
 
@@ -882,6 +956,9 @@ IntCaptureUserMsgLParam(_In_ UINT Msg, _In_ WPARAM wParam, _Inout_ LPARAM *plPar
     /* lParam of the other WM_DEVICECHANGE events is a number */
     if (Msg == WM_DEVICECHANGE && !(wParam & 0x8000))
         return STATUS_SUCCESS;
+    /* lParam of the other power events is a number */
+    if (Msg == WM_POWERBROADCAST && wParam != PBT_POWERSETTINGCHANGE)
+        return STATUS_SUCCESS;
     if ((Msg == WM_CREATE || Msg == WM_NCCREATE) && !(Flags & USER_MSG_COPY_HOOK))
     {
         Status = IntCaptureUserCreateStruct(lParam, Copy);
@@ -966,6 +1043,20 @@ IntCaptureUserMsgLParam(_In_ UINT Msg, _In_ WPARAM wParam, _Inout_ LPARAM *plPar
                     Size = Count;
                 break;
 
+            case WM_POWERBROADCAST:
+                {
+                    MSG_POWER_SETTING_HDR PowerHdr;
+
+                    /* the caller's header is read once; the record is the header and DataLength bytes */
+                    ProbeForRead((PVOID)lParam, sizeof(MSG_POWER_SETTING_HDR), 1);
+                    PowerHdr = *(MSG_POWER_SETTING_HDR *)lParam;
+                    if (PowerHdr.DataLength > MMS_MAX_COPY - sizeof(MSG_POWER_SETTING_HDR))
+                        Status = STATUS_INVALID_BUFFER_SIZE;
+                    else
+                        Size = sizeof(MSG_POWER_SETTING_HDR) + PowerHdr.DataLength;
+                }
+                break;
+
             default:
                 ASSERT(FALSE);
                 break;
@@ -1044,6 +1135,9 @@ IntCaptureUserMsgLParam(_In_ UINT Msg, _In_ WPARAM wParam, _Inout_ LPARAM *plPar
         ((DEV_BROADCAST_HDR *)Kernel)->dbch_size = (DWORD)Size;
     else if ((INT)Entry->Size == MMS_SIZE_LPARAMSZ)
         ((PWCHAR)Kernel)[Size / sizeof(WCHAR) - 1] = UNICODE_NULL;
+    /* (the length of the data of a power-setting record is the one the copy was sized with) */
+    if (Msg == WM_POWERBROADCAST)
+        ((MSG_POWER_SETTING_HDR *)Kernel)->DataLength = (ULONG)(Size - sizeof(MSG_POWER_SETTING_HDR));
 
     Copy->Kernel = Kernel;
     Copy->Size = Size;
@@ -1874,7 +1968,9 @@ co_IntGetPeekMessage( PMSG pMsg,
         }
         if (Present)
         {
-           if ( pMsg->message != WM_DEVICECHANGE || (pMsg->wParam & 0x8000) )
+           /* (a post of PBT_POWERSETTINGCHANGE carries an address of the posting process: it is let through) */
+           if ( pMsg->message != WM_POWERBROADCAST &&
+                (pMsg->message != WM_DEVICECHANGE || (pMsg->wParam & 0x8000)) )
            {
                /* GetMessage or PostMessage must never get messages that contain pointers */
                ASSERT(FindMsgMemory(pMsg->message) == NULL);
@@ -2458,6 +2554,34 @@ co_IntSendMessageWithCallBack(HWND hWnd,
     {
         lParamBufferSize = MsgMemorySize(MsgMemoryEntry, wParam, lParam);
         if (!lParamBufferSize) lParamBufferSize = -1;
+    }
+
+    /* The copy of the setting record that a message for another thread keeps until that thread dispatches it is
+       bounded (MSG_POWER_ASYNC_MAX_DATA, MSG_POWER_ASYNC_MAX_PENDING above); lParam is the kernel copy here */
+    if (ptiSendTo && lParam && IntIsPowerSettingMessage(Msg, wParam))
+    {
+        ULONG Pending = 0;
+        PLIST_ENTRY Entry;
+
+        if (((MSG_POWER_SETTING_HDR *)lParam)->DataLength > MSG_POWER_ASYNC_MAX_DATA)
+        {
+            EngSetLastError(ERROR_NOT_ENOUGH_QUOTA);
+            goto Cleanup; // Return FALSE
+        }
+        for (Entry = ptiSendTo->SentMessagesListHead.Flink;
+             Entry != &ptiSendTo->SentMessagesListHead;
+             Entry = Entry->Flink)
+        {
+            PUSER_SENT_MESSAGE Held = CONTAINING_RECORD(Entry, USER_SENT_MESSAGE, ListEntry);
+
+            if (Held->HasPackedLParam &&
+                IntIsPowerSettingMessage(Held->Msg.message, Held->Msg.wParam) &&
+                ++Pending >= MSG_POWER_ASYNC_MAX_PENDING)
+            {
+                EngSetLastError(ERROR_NOT_ENOUGH_QUOTA);
+                goto Cleanup; // Return FALSE
+            }
+        }
     }
 
     if (!NT_SUCCESS(PackParam(&lParamPacked, Msg, wParam, lParam, !!ptiSendTo)))
@@ -3856,9 +3980,11 @@ NtUserMessageCall( HWND hWnd,
 
     /* A message with a buffer (WM_GETTEXT, WM_WINDOWPOSCHANGING, WM_COPYDATA, ...) goes on with a kernel copy of
        the caller's buffer, whatever the window, the thread or the procedure: below this point lParam is never an
-       address the caller chose. The notify and callback sends refuse such a message (is_pointer_message). */
+       address the caller chose. The notify and callback sends refuse such a message (is_pointer_message), except the
+       record of PBT_POWERSETTINGCHANGE, which they carry as a copy like a send does. */
     RtlZeroMemory(&MsgCopy, sizeof(MsgCopy));
-    if (dwType != FNID_SENDNOTIFYMESSAGE && dwType != FNID_SENDMESSAGECALLBACK)
+    if ((dwType != FNID_SENDNOTIFYMESSAGE && dwType != FNID_SENDMESSAGECALLBACK) ||
+        IntIsPowerSettingMessage(Msg, wParam))
     {
         Status = IntCaptureUserMsgLParam(Msg, wParam, &lParam,
                                          (dwType == FNID_CALLWNDPROC || dwType == FNID_CALLWNDPROCRET) ?
@@ -3991,6 +4117,17 @@ NtUserMessageCall( HWND hWnd,
             {
                 EngSetLastError(ERROR_ACCESS_DENIED);
                 Ret = -1;
+                break;
+            }
+            /* A broadcast post of the power-setting record is dropped: the loops below would queue lParam, which here
+               is the kernel copy made at the top of this call (a direct PostMessage queues the caller's own number;
+               a broadcast must never queue the address of the copy). Nothing is queued. Windows 10 (measured, 32-bit
+               and 64-bit senders, windows of the same and of other threads and processes) returns 1 with the last
+               error ERROR_INVALID_MESSAGE and delivers nothing; so does this. */
+            if ((parm.flags & BSF_POSTMESSAGE) && !(parm.flags & BSF_QUERY) && IntIsPowerSettingMessage(Msg, wParam))
+            {
+                EngSetLastError(ERROR_INVALID_MESSAGE);
+                Ret = TRUE;
                 break;
             }
             /* The query sends: memory of a message of g_MsgMarshal goes as one kernel copy, or the broadcast is
