@@ -107,6 +107,13 @@ ULONG MmProtectToValue[32] =
     PAGE_WRITECOMBINE | PAGE_EXECUTE_WRITECOPY
 };
 
+/*
+ * An entry of a RosMm mapping that holds a frame: a valid one, or the entry of a guard or no-access page, which
+ * MiSetPageProtect leaves not valid with the frame kept (a swap entry, MM_WAIT_ENTRY among them, has bit 0x800)
+ */
+#define MI_IS_ROS_MAPPED_PTE(Pte) \
+    ((Pte)->u.Hard.Valid || (!FlagOn((Pte)->u.Long, 0x800) && ((Pte)->u.Hard.PageFrameNumber != 0)))
+
 /* FUNCTIONS ***************************************************************/
 
 NTSTATUS
@@ -521,7 +528,11 @@ MmDeleteVirtualMappingEx(
             }
         }
 
-        if (!IsPhysical && OldPte.u.Hard.Valid)
+        /*
+         * A guard or no-access page keeps its frame in an entry that is not valid (MiSetPageProtect): it was
+         * counted when it was mapped, and is released alike
+         */
+        if (!IsPhysical && MI_IS_ROS_MAPPED_PTE(&OldPte))
         {
             PMMPFN Pfn1;
             KIRQL OldIrql;
