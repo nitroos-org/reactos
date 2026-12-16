@@ -114,7 +114,7 @@ START_TEST(SetConsoleWindowInfo)
     HANDLE hConOut;
     COORD Resolution;
     CONSOLE_SCREEN_BUFFER_INFO org_csbi, csbi, csbi2;
-    SMALL_RECT ConRect;
+    SMALL_RECT ConRect, Window;
 
     /* First, retrieve a handle to the real console output, even if we are redirected */
     hConOut = CreateFileW(L"CONOUT$", GENERIC_READ|GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, 0);
@@ -151,39 +151,33 @@ START_TEST(SetConsoleWindowInfo)
     ok(dwLastError != ERROR_INVALID_PARAMETER, "GetLastError: %lu\n", dwLastError);
 
     /* Test 2: Set negative Left/Top members, but correct Right/Bottom ones.
-     * The Left/Top members are shifted to zero while the Right/Bottom ones
-     * are shifted too in accordance.
-     * Situation where the Right/Bottom members will be ok after the shift
-     * (succeeds, disagrees with MSDN) */
+     * The call succeeds and the window is left as it is (Windows 10 22H2 measured;
+     * disagrees with MSDN) */
+    Success = GetConsoleScreenBufferInfo(hConOut, &csbi2);
+    ok(Success, "Getting SB info\n");
+    Window = csbi2.srWindow;
     ConRect.Left   = ConRect.Top = -5;
     ConRect.Right  = csbi.dwSize.X - 7;
     ConRect.Bottom = csbi.dwSize.Y - 7;
-    // Expected result: ConRect.Left == ConRect.Top == 0 and
-    // ConRect.Right == csbi.dwSize.X - 2, ConRect.Bottom == csbi.dwSize.Y - 2;
     SetLastError(0xdeadbeef);
     Success = SetConsoleWindowInfo(hConOut, TRUE, &ConRect);
     dwLastError = GetLastError();
     ok(Success, "Setting console wnd info should have succeeded!\n");
     ok(dwLastError != ERROR_INVALID_PARAMETER, "GetLastError: %lu\n", dwLastError);
 
-    /* Check the new reported window size rect */
+    /* Check the reported window size rect: unchanged */
     Success = GetConsoleScreenBufferInfo(hConOut, &csbi2);
     ok(Success, "Getting SB info\n");
     if (Success)
     {
-        ConRect.Right -= ConRect.Left;
-        ConRect.Left = 0;
-        ConRect.Bottom -= ConRect.Top;
-        ConRect.Top = 0;
-
-        ok(csbi2.srWindow.Left == ConRect.Left, "srWindow.Left = %d, expected %d\n",
-           csbi2.srWindow.Left, ConRect.Left);
-        ok(csbi2.srWindow.Top == ConRect.Top, "srWindow.Top = %d, expected %d\n",
-           csbi2.srWindow.Top, ConRect.Top);
-        ok(csbi2.srWindow.Right == ConRect.Right, "srWindow.Right = %d, expected %d\n",
-           csbi2.srWindow.Right, ConRect.Right);
-        ok(csbi2.srWindow.Bottom == ConRect.Bottom, "srWindow.Bottom = %d, expected %d\n",
-           csbi2.srWindow.Bottom, ConRect.Bottom);
+        ok(csbi2.srWindow.Left == Window.Left, "srWindow.Left = %d, expected %d\n",
+           csbi2.srWindow.Left, Window.Left);
+        ok(csbi2.srWindow.Top == Window.Top, "srWindow.Top = %d, expected %d\n",
+           csbi2.srWindow.Top, Window.Top);
+        ok(csbi2.srWindow.Right == Window.Right, "srWindow.Right = %d, expected %d\n",
+           csbi2.srWindow.Right, Window.Right);
+        ok(csbi2.srWindow.Bottom == Window.Bottom, "srWindow.Bottom = %d, expected %d\n",
+           csbi2.srWindow.Bottom, Window.Bottom);
     }
 
     /* Test 3: Similar to Test 2, but set the Right/Bottom members too large
@@ -204,15 +198,15 @@ START_TEST(SetConsoleWindowInfo)
     ok(Success, "Getting SB info\n");
     if (Success)
     {
-        /* NOTE that here we compare against the old csbi data! */
-        ok(csbi2.srWindow.Left == 0, "srWindow.Left = %d, expected %d\n",
-           csbi2.srWindow.Left, 0);
-        ok(csbi2.srWindow.Top == 0, "srWindow.Top = %d, expected %d\n",
-           csbi2.srWindow.Top, 0);
-        ok(csbi2.srWindow.Right == csbi.dwSize.X - 2, "srWindow.Right = %d, expected %d\n",
-           csbi2.srWindow.Right, csbi.dwSize.X - 2);
-        ok(csbi2.srWindow.Bottom == csbi.dwSize.Y - 2, "srWindow.Bottom = %d, expected %d\n",
-           csbi2.srWindow.Bottom, csbi.dwSize.Y - 2);
+        /* NOTE that here we compare against the window of Test 2 */
+        ok(csbi2.srWindow.Left == Window.Left, "srWindow.Left = %d, expected %d\n",
+           csbi2.srWindow.Left, Window.Left);
+        ok(csbi2.srWindow.Top == Window.Top, "srWindow.Top = %d, expected %d\n",
+           csbi2.srWindow.Top, Window.Top);
+        ok(csbi2.srWindow.Right == Window.Right, "srWindow.Right = %d, expected %d\n",
+           csbi2.srWindow.Right, Window.Right);
+        ok(csbi2.srWindow.Bottom == Window.Bottom, "srWindow.Bottom = %d, expected %d\n",
+           csbi2.srWindow.Bottom, Window.Bottom);
     }
 
     /* Test 4: Similar to Tests 2 and 3, but we here just check what happens for
@@ -234,16 +228,15 @@ START_TEST(SetConsoleWindowInfo)
     ok(Success, "Getting SB info\n");
     if (Success)
     {
-        ok(csbi2.srWindow.Left == 0, "srWindow.Left = %d, expected %d\n",
-           csbi2.srWindow.Left, 0);
-        ok(csbi2.srWindow.Top == 0, "srWindow.Top = %d, expected %d\n",
-           csbi2.srWindow.Top, 0);
-
-        /* NOTE that here we compare against the old csbi data! */
-        ok(csbi2.srWindow.Right == csbi.dwSize.X - 2, "srWindow.Right = %d, expected %d\n",
-           csbi2.srWindow.Right, csbi.dwSize.X - 2);
-        ok(csbi2.srWindow.Bottom == csbi.dwSize.Y - 2, "srWindow.Bottom = %d, expected %d\n",
-           csbi2.srWindow.Bottom, csbi.dwSize.Y - 2);
+        /* NOTE that here we compare against the window of Test 2 */
+        ok(csbi2.srWindow.Left == Window.Left, "srWindow.Left = %d, expected %d\n",
+           csbi2.srWindow.Left, Window.Left);
+        ok(csbi2.srWindow.Top == Window.Top, "srWindow.Top = %d, expected %d\n",
+           csbi2.srWindow.Top, Window.Top);
+        ok(csbi2.srWindow.Right == Window.Right, "srWindow.Right = %d, expected %d\n",
+           csbi2.srWindow.Right, Window.Right);
+        ok(csbi2.srWindow.Bottom == Window.Bottom, "srWindow.Bottom = %d, expected %d\n",
+           csbi2.srWindow.Bottom, Window.Bottom);
     }
 
     /* Test 5: Set Right/Bottom members strictly smaller than Left/Top members
