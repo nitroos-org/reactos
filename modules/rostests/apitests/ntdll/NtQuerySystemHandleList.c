@@ -429,8 +429,10 @@ Test_FullWidthValues(VOID)
    header and one entry with STATUS_INFO_LENGTH_MISMATCH first, with the length of the header and one entry.
    Medium and elevated callers get the list. The order is: the size test first (a buffer smaller than the
    header and one entry), the refusal second. Not measured: a low caller with a buffer between that size and
-   the full size, a 32-bit low caller (only the full buffer is asserted
-   for a 32-bit test), and a thread that impersonates a low integrity token. */
+   the full size, and a 32-bit low caller (only the full buffer is asserted for a 32-bit test). A thread that
+   impersonates a low integrity token inside a higher process is refused in the same way (measured on
+   Windows 10 x64, 64-bit and 32-bit caller): the effective token decides, see Test_ImpersonatedLow. Not
+   measured: a low process whose thread impersonates a higher token. */
 #define LOW_WORKER_NAME "NtQuerySystemHandleListLow"
 #define LOW_WORKER_WAIT 20000
 
@@ -449,11 +451,18 @@ LowCheck(
 
     if (!Buffer)
         return 1;
-    Length = 0;
+    RtlFillMemory(Buffer, BufSize, 0x5a);
+    Length = 0xDEADBEEF;
     Status = NtQuerySystemInformation(Class, Buffer, BufSize, &Length);
-    if (Status != STATUS_ACCESS_DENIED)
+    if (Status != STATUS_ACCESS_DENIED || ((PUCHAR)Buffer)[0] != 0x5a
+#ifdef _WIN64
+        /* the length 0 is measured for a 64-bit caller; a 32-bit caller (WoW64) is not asserted */
+        || Length != 0
+#endif
+        )
     {
-        printf("LOW: class %lu full buffer: status 0x%lx, expected 0xC0000022\n", Class, (ULONG)Status);
+        printf("LOW: class %lu full buffer: status 0x%lx length %lu first byte 0x%x, expected 0xC0000022, 0, untouched\n",
+               Class, (ULONG)Status, Length, ((PUCHAR)Buffer)[0]);
         Failures++;
     }
     for (i = 0; i < RTL_NUMBER_OF(Small); i++)
@@ -600,6 +609,62 @@ Done:
         CloseHandle(Token);
 }
 
+static
+void
+Test_ImpersonatedLow(void)
+{
+    HANDLE Token = NULL, LowToken = NULL;
+    SID_IDENTIFIER_AUTHORITY Authority = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+    PSID LowSid = NULL;
+    TOKEN_MANDATORY_LABEL Label;
+    ULONG Failures, Length;
+    PVOID Buffer;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_IMPERSONATE, &Token) ||
+        !DuplicateTokenEx(Token, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenImpersonation, &LowToken) ||
+        !AllocateAndInitializeSid(&Authority, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &LowSid))
+    {
+        skip("cannot build a low impersonation token, error %lu\n", GetLastError());
+        goto Done;
+    }
+    Label.Label.Sid = LowSid;
+    Label.Label.Attributes = SE_GROUP_INTEGRITY;
+    if (!SetTokenInformation(LowToken, TokenIntegrityLevel, &Label, sizeof(Label) + GetLengthSid(LowSid)) ||
+        !SetThreadToken(NULL, LowToken))
+    {
+        skip("cannot impersonate a low integrity token, error %lu\n", GetLastError());
+        goto Done;
+    }
+
+    /* this thread impersonates Low inside the (not low) process: refused like a low process */
+    Failures = LowCheck(SystemHandleInformation,
+                        FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION, Handles),
+                        sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO));
+    Failures += LowCheck(SystemExtendedHandleInformation,
+                         FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION_EX, Handles),
+                         sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX));
+    ok(RevertToSelf(), "RevertToSelf failed: %lu\n", GetLastError());
+    ok(Failures == 0, "%lu cells of the impersonating thread failed\n", Failures);
+
+    /* back on the process token the lists are available again */
+    Buffer = QueryInfo(SystemHandleInformation, &Length);
+    ok(Buffer != NULL, "class 16 after the revert failed\n");
+    if (Buffer)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = QueryInfo(SystemExtendedHandleInformation, &Length);
+    ok(Buffer != NULL, "class 64 after the revert failed\n");
+    if (Buffer)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+
+Done:
+    if (LowSid)
+        FreeSid(LowSid);
+    if (LowToken)
+        CloseHandle(LowToken);
+    if (Token)
+        CloseHandle(Token);
+}
+
 START_TEST(NtQuerySystemHandleList)
 {
     ULONG Start = GetTickCount();
@@ -615,5 +680,6 @@ START_TEST(NtQuerySystemHandleList)
                       sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX));
     Test_FullWidthValues();
     Test_LowIntegrity();
+    Test_ImpersonatedLow();
     trace("the test took %lu ms\n", GetTickCount() - Start);
 }

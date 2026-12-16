@@ -1422,17 +1422,18 @@ QSI_DEF(SystemCallTimeInformation)
 
 /* Class 11 - Module Information */
 /*
- * The module list gives the load address of every driver, so a caller below Medium integrity is refused
- * with STATUS_ACCESS_DENIED and a returned length of 0. Measured on Windows 10 22H2 x64: the refusal comes
- * before any test of the buffer (no buffer, a buffer of 16 bytes and one of 1 MiB all get it), and it
- * follows the effective token: a thread that impersonates a Low token inside a High process is refused,
- * and a High token with every privilege removed is not. A caller in kernel mode is never refused. The
- * handle lists above decide by the primary token of the process (ExpIsHandleListRefused); this class
- * decides by the effective token, so it has its own test.
+ * The module list (class 11) and the handle lists (classes 16 and 64) give the address of kernel objects, so a
+ * caller below Medium integrity is refused with STATUS_ACCESS_DENIED and a returned length of 0. Measured on
+ * Windows 10 22H2 x64, for a Low process and for a High process whose thread impersonates a Low token: the
+ * effective token decides, so the level is that of the calling thread (the impersonation token, bounded by
+ * the primary token, see SeGetCurrentEffectiveIntegrityLevel), and a High token with every privilege removed
+ * is not refused. A caller in kernel mode is never refused. The order of the tests differs by class and is
+ * kept at each call site: the module list refuses before any test of the buffer (no buffer, 16 bytes and
+ * 1 MiB all get the refusal), the handle lists test the size first and refuse a buffer for the whole list.
  */
 static
 BOOLEAN
-ExpIsModuleListRefused(VOID)
+ExpIsCallerBelowMedium(VOID)
 {
     return (ExGetPreviousMode() != KernelMode) &&
            (SeGetCurrentEffectiveIntegrityLevel() < SECURITY_MANDATORY_MEDIUM_RID);
@@ -1443,7 +1444,7 @@ QSI_DEF(SystemModuleInformation)
     NTSTATUS Status;
 
     /* The list shows load addresses: not for a caller below Medium integrity */
-    if (ExpIsModuleListRefused())
+    if (ExpIsCallerBelowMedium())
     {
         *ReqSize = 0;
         return STATUS_ACCESS_DENIED;
@@ -1516,23 +1517,16 @@ ExpIsObjectHandleTable(
 }
 
 /*
- * The system handle lists give the address of every object, so a caller below Medium integrity (that includes
- * the processes in an AppContainer, whose token is limited to Low) is refused. The order of the two tests, as
- * measured on Windows 10 x64: the size test comes first, the refusal second. A buffer of 0, 4, 8, 16 or 24 bytes
- * gets STATUS_INFO_LENGTH_MISMATCH with the length of the header and one entry (32 for class 16, 56 for
- * class 64); a buffer for the whole list gets STATUS_ACCESS_DENIED. Not measured: a low caller with a buffer
- * between the header and one entry and the full list (the code answers STATUS_ACCESS_DENIED from the size of the
- * header and one entry on), and a 32-bit caller. A caller in kernel
- * mode is never refused. The level is that of the primary token of the process, as for the other
- * integrity decisions of the kernel (SeGetCurrentProcessIntegrityLevel).
+ * The handle lists: the order of the two tests, as measured on Windows 10 x64: the size test comes first, the
+ * refusal second. A buffer of 0, 4, 8, 16 or 24 bytes gets STATUS_INFO_LENGTH_MISMATCH with the length of the
+ * header and one entry (32 for class 16, 56 for class 64); a buffer for the whole list gets
+ * STATUS_ACCESS_DENIED with length 0. Not measured: a low caller with a buffer between the header and one entry and the full
+ * list (the code answers STATUS_ACCESS_DENIED from the size of the header and one entry on), and a 32-bit
+ * caller. A caller of the lists in an AppContainer has a Low token and is refused. Measured: a thread that impersonates a Low token inside a High process is refused like a Low process,
+ * with the same status and lengths, and the buffer is not written (ExpIsCallerBelowMedium). Not measured: a
+ * Low process whose thread impersonates a token of a higher level; the level is bounded by that of the
+ * process, so it is refused.
  */
-static
-BOOLEAN
-ExpIsHandleListRefused(VOID)
-{
-    return (ExGetPreviousMode() != KernelMode) &&
-           (SeGetCurrentProcessIntegrityLevel() < SECURITY_MANDATORY_MEDIUM_RID);
-}
 
 /*
  * The index of the type of the object that a handle table entry points to, as NtQueryObject reports it.
@@ -1567,10 +1561,13 @@ QSI_DEF(SystemHandleInformation)
     DPRINT("NtQuerySystemInformation - SystemHandleInformation\n");
 
     /* The list shows object addresses: not for a caller below Medium integrity */
-    if (ExpIsHandleListRefused())
+    if (ExpIsCallerBelowMedium())
     {
-        *ReqSize = FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION, Handles) + sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO);
-        return (Size < *ReqSize) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_DENIED;
+        ULONG Needed = FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION, Handles) + sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO);
+
+        /* A short buffer is told the size of the header and one entry, a big enough one gets length 0 */
+        *ReqSize = (Size < Needed) ? Needed : 0;
+        return (Size < Needed) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_DENIED;
     }
 
     /* Set initial required buffer size */
@@ -3003,10 +3000,13 @@ QSI_DEF(SystemExtendedHandleInformation)
     DPRINT("NtQuerySystemInformation - SystemExtendedHandleInformation\n");
 
     /* The list shows object addresses: not for a caller below Medium integrity */
-    if (ExpIsHandleListRefused())
+    if (ExpIsCallerBelowMedium())
     {
-        *ReqSize = FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION_EX, Handles) + sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX);
-        return (Size < *ReqSize) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_DENIED;
+        ULONG Needed = FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION_EX, Handles) + sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX);
+
+        /* A short buffer is told the size of the header and one entry, a big enough one gets length 0 */
+        *ReqSize = (Size < Needed) ? Needed : 0;
+        return (Size < Needed) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_DENIED;
     }
 
     /* Set initial required buffer size */
