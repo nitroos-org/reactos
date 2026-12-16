@@ -111,6 +111,7 @@ list(APPEND SOURCE
     SddlSidAliases.c
     LogonUserUserRights.c
     LsaDomainNameCounted.c
+    LsaLookupCounts.c
     LsaLookupNameSplit.c
     LsaLookupLeak.c
     LsaLookupHandles.c
