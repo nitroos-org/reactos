@@ -29,6 +29,7 @@ list(APPEND SOURCE
     utils/partlist.c
     utils/regutil.c
     utils/volutil.c
+    autounattend.c
     bootcode.c
     bootsup.c
     components.c

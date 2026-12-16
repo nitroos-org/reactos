@@ -94,7 +94,8 @@ SPINF_EXPORTS SpInfExports =
     SetupGetMultiSzFieldW,
     SetupGetStringFieldW,
     pSetupGetField,
-    SetupOpenInfFileExW
+    SetupOpenInfFileExW,
+    NULL    /* no answer text from memory: the graphical stage does not read autounattend.xml */
 };
 
 

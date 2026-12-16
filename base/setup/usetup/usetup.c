@@ -78,7 +78,7 @@ static BOOLEAN RepairUpdateFlag = FALSE;
 static PCSTR UnattendedFailureText[5] = {NULL};
 
 /* Record a fatal problem of an unattended setup: the message stays on the screen
- * (QuitPage) and goes to the debug log. All arguments are string literals. */
+ * (QuitPage) and goes to the debug log. All arguments have static storage. */
 static VOID
 UnattendedFatal(
     _In_ PCSTR Reason,
@@ -648,11 +648,14 @@ ConfirmDetachedAnswerFile(PINPUT_RECORD Ir)
 
     CONSOLE_ClearScreen();
     CONSOLE_SetTextXY(6, 6, BRAND_PRODUCT_NAME " Setup");
-    RtlStringCbPrintfA(Line, sizeof(Line), "An answer file (unattend.inf) was found on drive %c:.",
+    RtlStringCbPrintfA(Line, sizeof(Line), "An answer file (unattend.inf or autounattend.xml) was found on drive %c:.",
                        (CHAR)USetupData.UnattendDetachedDrive);
     CONSOLE_SetTextXY(6, 9, Line);
     CONSOLE_SetTextXY(6, 10, "Setup will install without asking and will erase a disk.");
-    CONSOLE_SetTextXY(6, 12, "ENTER = continue now (it continues by itself in 10 seconds)");
+    if (AutounattendTimeoutContinues())
+        CONSOLE_SetTextXY(6, 12, "ENTER = continue now (it continues by itself in 10 seconds)");
+    else
+        CONSOLE_SetTextXY(6, 12, "ENTER = continue now (without a key it installs interactively: the file names no disk)");
     CONSOLE_SetTextXY(6, 13, "ESC   = do not use the file: install interactively");
     CONSOLE_SetStatusText("   ESC = Install interactively   ENTER = Continue");
     CONSOLE_Flush();
@@ -668,7 +671,8 @@ ConfirmDetachedAnswerFile(PINPUT_RECORD Ir)
         }
         NtDelayExecution(FALSE, &Delay);
     }
-    return TRUE;
+    /* Nobody pressed a key: see AutounattendTimeoutContinues (setuplib), the one condition for an autounattend.xml */
+    return AutounattendTimeoutContinues();
 }
 
 static PAGE_NUMBER
@@ -698,6 +702,42 @@ SetupStartPage(PINPUT_RECORD Ir)
         DPRINT1("WaitNoPendingInstallEvents() failed to wait!\n");
 
     IsUnattendedSetup = CheckUnattendedSetup(&USetupData);
+    if (GetAutounattendError())
+    {
+        if (USetupData.UnattendDetachedDrive)
+        {
+            /* The file is on a volume that only was attached: show why it cannot be used and install interactively */
+            CHAR Line[100];
+
+            CONSOLE_ClearScreen();
+            CONSOLE_SetTextXY(6, 6, BRAND_PRODUCT_NAME " Setup");
+            RtlStringCbPrintfA(Line, sizeof(Line), "The autounattend.xml on drive %c: cannot be used:",
+                               (CHAR)USetupData.UnattendDetachedDrive);
+            CONSOLE_SetTextXY(6, 9, Line);
+            CONSOLE_SetTextXY(6, 10, GetAutounattendError());
+            CONSOLE_SetTextXY(6, 12, "Nothing of it is used. Setup goes on interactively.");
+            CONSOLE_SetStatusText("   ENTER = Install interactively");
+            CONSOLE_Flush();
+            while (TRUE)
+            {
+                CONSOLE_ConInKey(Ir);
+                if (Ir->Event.KeyEvent.uChar.AsciiChar == 0x0D) /* ENTER */
+                    break;
+            }
+            DisableUnattendedSetup();
+            IsUnattendedSetup = FALSE;
+            MUIDisplayPage(SETUP_INIT_PAGE);
+        }
+        else
+        {
+            /* An autounattend.xml of the installation medium that is not well formed (or exceeds a bound): none of it
+             * is applied and nobody answers the questions it was meant to answer, so stop here with the reason. */
+            IsUnattendedSetup = TRUE;
+            UnattendedFatal("autounattend.xml cannot be used", GetAutounattendError(),
+                            "Fix or remove the file (or add a valid unattend.inf).");
+            return QUIT_PAGE;
+        }
+    }
     if (IsUnattendedSetup && USetupData.UnattendDetachedDrive)
     {
         /* The answer file is on a disk, CD or stick that was only attached: give the person at the
@@ -1810,6 +1850,16 @@ SelectPartitionPage(PINPUT_RECORD Ir)
                         yScreen - 3);
     DrawPartitionList(&ListUi);
 
+    if (IsUnattendedSetup && AutounattendNoDestination())
+    {
+        /* The file names no disk and partition to install to, and no layout it may build: nothing is partitioned or
+         * formatted because of it, and setup does not choose a disk by itself. */
+        UnattendedFatal("autounattend.xml names no disk and partition to install to",
+                        "Give InstallTo (DiskID and PartitionID), or a layout of one primary",
+                        "partition on a disk with WillWipeDisk true; or install interactively.");
+        return QUIT_PAGE;
+    }
+
     if (IsUnattendedSetup) do
     {
         LONG AutoDisk;
@@ -1853,22 +1903,24 @@ SelectPartitionPage(PINPUT_RECORD Ir)
             CurrentPartition = ListUi.CurrentPartition;
             // TODO: Do more checks, and loop until we find a valid partition.
             if (CurrentPartition && !IsContainerPartition(CurrentPartition->PartitionType) &&
-                !CurrentPartition->IsPartitioned)
+                !CurrentPartition->IsPartitioned &&
+                CurrentPartition->DiskEntry->DiskNumber == (ULONG)AutoDisk &&
+                CurrentPartition->DiskEntry->MediaType == FixedMedia)
             {
                 SetupLogFormat("AutoPartition: using the free space at the start of the disk list (disk %lu)",
                                CurrentPartition->DiskEntry->DiskNumber);
                 goto CreateInstallPartition;
             }
-            /* The first entry is a partition that exists (and holds somebody's data): AutoPartition only
-             * creates a partition in free space, it never picks an existing partition the file did not name.
-             * It goes on to the first free space of the disk the file names (a disk that holds another
-             * system's partitions has its free space after them). */
-            if (!CurrentPartition || CurrentPartition->IsPartitioned)
+            /* The first entry is a partition that exists (and holds somebody's data), or it is on another
+             * disk than the file names: AutoPartition only creates a partition in free space of the disk the
+             * file names, it never picks a partition or a disk the file did not name. It goes on to the first
+             * free space of that disk (a disk that holds another system's partitions has its free space
+             * after them). */
             {
                 PPARTENTRY Free;
 
                 SetupLogFormat("AutoPartition: the partition named in the file does not exist and the first entry of the"
-                               " disk list is %s: not used", CurrentPartition ? "a partition in use" : "none");
+                               " disk list is %s: not used", CurrentPartition ? "a partition in use or on another disk" : "none");
                 for (Free = GetNextPartition(PartitionList, NULL); Free; Free = GetNextPartition(PartitionList, Free))
                 {
                     if (Free->IsPartitioned || Free->LogicalPartition ||
@@ -1891,8 +1943,12 @@ SelectPartitionPage(PINPUT_RECORD Ir)
         if (CurrentPartition && IsContainerPartition(CurrentPartition->PartitionType))
             UnattendedFatal("the selected partition is an extended partition",
                             "Choose a primary or logical partition (DestinationPartitionNumber)", NULL);
+        else if (AutounattendIsXml())
+            UnattendedFatal("the disk or partition named in autounattend.xml does not exist, is not a fixed disk, or has no room",
+                            "Check DiskID and PartitionID of InstallTo, or name a disk with free space",
+                            "(WillWipeDisk true, one Primary partition in CreatePartitions).");
         else
-            UnattendedFatal("the disk or partition named in unattend.inf does not exist",
+            UnattendedFatal("the disk or partition named in unattend.inf does not exist, is not a fixed disk, or has no room",
                             "Check DestinationDiskNumber and DestinationPartitionNumber, or",
                             "use a disk with free space and AutoPartition = 1.");
         return QUIT_PAGE;
@@ -2641,12 +2697,16 @@ StartPartitionOperationsPage(PINPUT_RECORD Ir)
 {
     FSVOL_CONTEXT FsVolContext = {Ir, QUIT_PAGE};
     BOOLEAN Success;
+    PPARTENTRY OldSystemPartition;
 
     if (PartitionList == NULL || InstallPartition == NULL)
     {
         /* FIXME: show an error dialog */
         return QUIT_PAGE;
     }
+
+    /* The partition that is the active system partition of its disk now (InitSystemPartition changes it) */
+    OldSystemPartition = PartitionList->SystemPartition;
 
     /* Find or set the active system partition before starting formatting */
     Success = InitSystemPartition(PartitionList,
@@ -2659,6 +2719,52 @@ StartPartitionOperationsPage(PINPUT_RECORD Ir)
     //
     // FIXME?? If cannot use any system partition, install FreeLdr on floppy / removable media??
     //
+
+    /* An unattended setup writes only to the disk the answer file names, with one exception: the boot files go to
+     * a partition that already holds a file system, on whatever disk the firmware starts from. Nothing is on disk
+     * yet (the changes are in memory until FsVolCommitOpsQueue): stop when the system partition would have to
+     * be created or formatted on a disk the file does not name, or an existing partition of the named disk
+     * that is not the installation partition would be formatted. */
+    if (IsUnattendedSetup && SystemPartition && SystemPartition != InstallPartition)
+    {
+        BOOLEAN OtherDisk = (SystemPartition->DiskEntry != InstallPartition->DiskEntry);
+        BOOLEAN WouldWrite = SystemPartition->New || !SystemVolume || SystemVolume->FormatState != Formatted;
+
+        if (WouldWrite && (OtherDisk || !SystemPartition->New))
+        {
+            static CHAR StopText[180];
+
+            if (OtherDisk)
+                RtlStringCchPrintfA(StopText, ARRAYSIZE(StopText),
+                                    "the boot files need a new or formatted partition on disk %lu, which the answer file does not name",
+                                    SystemPartition->DiskEntry->DiskNumber);
+            else
+                RtlStringCchPrintfA(StopText, ARRAYSIZE(StopText),
+                                    "the boot files would need partition %lu of disk %lu to be formatted, and it is not the one the answer file names",
+                                    SystemPartition->OnDiskPartitionNumber, SystemPartition->DiskEntry->DiskNumber);
+            UnattendedFatal(StopText,
+                            "Name that disk in the answer file, prepare a formatted partition on it, or",
+                            "install interactively.");
+            return QUIT_PAGE;
+        }
+        /* On another disk the boot files go only to the partition that is already active there: setting or
+         * moving the active partition (and the boot code with it) is a change of a disk the file does not name */
+        if (OtherDisk && SystemPartition != OldSystemPartition)
+        {
+            static CHAR ActiveText[160];
+
+            RtlStringCchPrintfA(ActiveText, ARRAYSIZE(ActiveText),
+                                "the boot files would set or move the active partition of disk %lu, which the answer file does not name",
+                                SystemPartition->DiskEntry->DiskNumber);
+            UnattendedFatal(ActiveText,
+                            "Name that disk in the answer file, make its active partition one the setup supports, or",
+                            "install interactively.");
+            return QUIT_PAGE;
+        }
+        if (OtherDisk)
+            SetupLogFormat("Boot files go to disk %lu partition %lu, which the answer file does not name: the BIOS starts from that disk",
+                           SystemPartition->DiskEntry->DiskNumber, SystemPartition->OnDiskPartitionNumber);
+    }
 
     /* Formatting and copying need a volume for both the system and the installation partition: when one has
      * none (another system's partition) stop with the message of a missing system partition, not a crash */
@@ -3037,6 +3143,29 @@ FsVolCallback(
         PPARTENTRY SystemPartition = (PPARTENTRY)Param1;
 
         FsVolContext->NextPageOnAbort = SELECT_PARTITION_PAGE;
+        if (IsUnattendedSetup)
+        {
+            /* Nobody is there to press a key: the decision is logged, and what it leads to is checked (and may
+             * stop the setup) in StartPartitionOperationsPage before anything is written */
+            FsVolContext->NextPageOnAbort = QUIT_PAGE;
+
+            /* Using it would move the active partition of a disk that the answer file does not name */
+            if (InstallPartition && SystemPartition->DiskEntry != InstallPartition->DiskEntry)
+            {
+                static CHAR StopText[160];
+
+                RtlStringCchPrintfA(StopText, ARRAYSIZE(StopText),
+                                    "the boot files would move the active partition of disk %lu, which the answer file does not name",
+                                    SystemPartition->DiskEntry->DiskNumber);
+                UnattendedFatal(StopText,
+                                "Name that disk in the answer file, make its active partition one the setup supports, or",
+                                "install interactively.");
+                return FSVOL_ABORT;
+            }
+            SetupLogFormat("The system partition is partition %lu of disk %lu, not the active one found: using it",
+                           SystemPartition->OnDiskPartitionNumber, SystemPartition->DiskEntry->DiskNumber);
+            return FSVOL_DOIT;
+        }
         if (ChangeSystemPartitionPage(Ir, SystemPartition))
             return FSVOL_DOIT;
         return FSVOL_ABORT;
@@ -4952,7 +5081,7 @@ QuitPage(PINPUT_RECORD Ir)
             if (UnattendedFailureText[i])
                 CONSOLE_SetTextXY(6, 9 + i, UnattendedFailureText[i]);
         }
-        CONSOLE_SetTextXY(6, 16, "Nothing was installed. Fix unattend.inf and start again.");
+        CONSOLE_SetTextXY(6, 16, "Nothing was installed. Fix the answer file and start again.");
         CONSOLE_SetStatusText("   ENTER = Restart computer");
         while (TRUE)
         {

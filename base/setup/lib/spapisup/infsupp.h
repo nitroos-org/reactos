@@ -120,6 +120,14 @@ typedef HINF
     IN LCID LocaleId,
     OUT PUINT ErrorLine);
 
+/* Opens an answer text held in memory (the translation of an autounattend.xml); NULL when the front-end cannot */
+typedef HINF
+(WINAPI* pSpInfOpenInfBuffer)(
+    IN PSTR Buffer,
+    IN ULONG Size,
+    IN LCID LocaleId,
+    OUT PUINT ErrorLine);
+
 typedef struct _SPINF_EXPORTS
 {
     pSpInfCloseInfFile    SpInfCloseInfFile;
@@ -132,6 +140,7 @@ typedef struct _SPINF_EXPORTS
     pSpInfGetStringField  SpInfGetStringField;
     pSpInfGetField        SpInfGetField;
     pSpInfOpenInfFile     SpInfOpenInfFile;
+    pSpInfOpenInfBuffer   SpInfOpenInfBuffer;
 } SPINF_EXPORTS, *PSPINF_EXPORTS;
 
 extern /*SPLIBAPI*/ SPINF_EXPORTS SpInfExports;
@@ -146,6 +155,7 @@ extern /*SPLIBAPI*/ SPINF_EXPORTS SpInfExports;
 #define SpInfGetStringField     (SpInfExports.SpInfGetStringField)
 #define SpInfGetField           (SpInfExports.SpInfGetField)
 #define SpInfOpenInfFile        (SpInfExports.SpInfOpenInfFile)
+#define SpInfOpenInfBuffer      (SpInfExports.SpInfOpenInfBuffer)
 
 /* HELPER FUNCTIONS **********************************************************/
 

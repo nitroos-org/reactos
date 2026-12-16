@@ -65,6 +65,10 @@
 ;; setuplib
 @ stdcall CheckUnattendedSetup(ptr)
 @ stdcall DisableUnattendedSetup()
+@ stdcall GetAutounattendError()
+@ stdcall AutounattendNoDestination()
+@ stdcall AutounattendIsXml()
+@ stdcall AutounattendTimeoutContinues()
 @ stdcall SetupLogLine(str)
 @ varargs SetupLogFormat(str)
 @ stdcall FinishSetup(ptr)

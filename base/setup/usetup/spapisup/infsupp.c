@@ -226,6 +226,27 @@ SetupOpenInfFileExW(
 }
 
 
+/* An answer text held in memory */
+static HINF
+WINAPI
+SetupOpenInfBufferExA(
+    IN PSTR Buffer,
+    IN ULONG Size,
+    IN LCID LocaleId,
+    OUT PUINT ErrorLine)
+{
+    HINF hInf = NULL;
+    ULONG ErrorLineUL;
+    NTSTATUS Status;
+
+    Status = InfOpenBufferedFile(&hInf, Buffer, Size, LANGIDFROMLCID(LocaleId), &ErrorLineUL);
+    *ErrorLine = (UINT)ErrorLineUL;
+    if (!NT_SUCCESS(Status))
+        return INVALID_HANDLE_VALUE;
+    return hInf;
+}
+
+
 /* GLOBALS *******************************************************************/
 
 SPINF_EXPORTS SpInfExports =
@@ -239,7 +260,8 @@ SPINF_EXPORTS SpInfExports =
     SetupGetMultiSzFieldW,
     SetupGetStringFieldW,
     pSetupGetField,
-    SetupOpenInfFileExW
+    SetupOpenInfFileExW,
+    SetupOpenInfBufferExA
 };
 
 
