@@ -2019,6 +2019,28 @@ AssignPagesToSegment:
     return STATUS_SUCCESS;
 }
 
+/*
+ * The protection a page of a copy-on-write segment is mapped with while the frame is the segment's: a writable access
+ * maps read-only (or execute-read), so that the first write copies the page. The access part decides, whatever modifier
+ * bits (PAGE_GUARD, PAGE_NOCACHE, PAGE_WRITECOMBINE) come with it; the modifier bits are kept.
+ */
+static
+ULONG
+MiCopyOnWriteMapProtect(ULONG Protect)
+{
+    ULONG Modifiers = Protect & (PAGE_GUARD | PAGE_NOCACHE | PAGE_WRITECOMBINE);
+
+    switch (Protect & ~Modifiers)
+    {
+        case PAGE_READWRITE:
+            return PAGE_READONLY | Modifiers;
+        case PAGE_EXECUTE_READWRITE:
+            return PAGE_EXECUTE_READ | Modifiers;
+        default:
+            return Protect;
+    }
+}
+
 static VOID
 MmAlterViewAttributes(PMMSUPPORT AddressSpace,
                       PVOID BaseAddress,
@@ -2041,8 +2063,7 @@ MmAlterViewAttributes(PMMSUPPORT AddressSpace,
     Segment = MemoryArea->SectionData.Segment;
     MmLockSectionSegment(Segment);
 
-    if ((Segment->WriteCopy) &&
-            (NewProtect == PAGE_READWRITE || NewProtect == PAGE_EXECUTE_READWRITE))
+    if ((Segment->WriteCopy) && (MiCopyOnWriteMapProtect(NewProtect) != NewProtect))
     {
         DoCOW = TRUE;
     }
@@ -2113,10 +2134,7 @@ MmAlterViewAttributes(PMMSUPPORT AddressSpace,
                 Page = MmGetPfnForProcess(Process, Address);
 
                 /* Choose protection based on what was requested */
-                if (NewProtect == PAGE_EXECUTE_READWRITE)
-                    Protect = PAGE_EXECUTE_READ;
-                else
-                    Protect = PAGE_READONLY;
+                Protect = MiCopyOnWriteMapProtect(NewProtect);
 
                 if (IS_SWAP_FROM_SSE(Entry) || PFN_FROM_SSE(Entry) != Page)
                 {
@@ -2318,11 +2336,8 @@ static
 ULONG
 MiViewFaultAttributes(PMM_SECTION_SEGMENT Segment, PMM_REGION Region)
 {
-    if ((Segment->WriteCopy) &&
-        (Region->Protect == PAGE_READWRITE || Region->Protect == PAGE_EXECUTE_READWRITE))
-    {
-        return Region->Protect == PAGE_READWRITE ? PAGE_READONLY : PAGE_EXECUTE_READ;
-    }
+    if (Segment->WriteCopy)
+        return MiCopyOnWriteMapProtect(Region->Protect);
     return Region->Protect;
 }
 
