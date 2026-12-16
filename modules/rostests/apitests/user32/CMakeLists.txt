@@ -93,6 +93,7 @@ list(APPEND SOURCE
     ForegroundIdleHook.c
     HookFamilies.c
     GlobalHookModule.c
+    HookModuleOtherProcess.c
     GlobalHookCrossChain.c
     GlobalHookCrossProcess.c
     HungWindow.c

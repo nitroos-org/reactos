@@ -2396,6 +2396,16 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
              goto Cleanup; // Return NULL
           }
 
+          /* Windows 10 (measured for WH_CALLWNDPROCRET only): the procedure of a hook of a thread of another
+             process has to live in a DLL; the program's own image does not do. The types not measured keep
+             accepting it. */
+          if ( Mod && HookId == WH_CALLWNDPROCRET &&
+               (PVOID)Mod == PsGetCurrentProcess()->SectionBaseAddress )
+          {
+             EngSetLastError(ERROR_HOOK_NEEDS_HMOD);
+             goto Cleanup; // Return NULL
+          }
+
           if ( (ptiHook->TIF_flags & (TIF_CSRSSTHREAD|TIF_SYSTEMTHREAD)) &&
                (HookId == WH_GETMESSAGE ||
                 HookId == WH_CALLWNDPROC ||
