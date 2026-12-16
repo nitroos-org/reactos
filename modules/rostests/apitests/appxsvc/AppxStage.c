@@ -15,6 +15,7 @@
 #include <tlhelp32.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <propsys.h>
 #include <apitest.h>
 #include <ole2.h>
 #include <oleauto.h>
@@ -1319,6 +1320,55 @@ static BOOL ProcessLevel(DWORD Pid, DWORD *Elevated, DWORD *Level)
     return Ok;
 }
 
+/* a Start menu shortcut of the calling user that carries the application id Aumid (what the deployment service writes for a package) and
+ * starts Target with Arguments; Path receives its file name. */
+static BOOL MakeAumidLink(PCWSTR Name, PCWSTR Aumid, PCWSTR Target, PCWSTR Arguments, PWSTR Path)
+{
+    static const GUID Clsid = { 0x00021401, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+    static const GUID IidLink = { 0x000214F9, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+    static const GUID IidStore = { 0x886D8EEB, 0x8CF2, 0x4446, { 0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99 } };
+    static const GUID KeyAumid = { 0x9F4C2855, 0x9F79, 0x4B39, { 0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3 } };
+    IShellLinkW *Link = NULL;
+    IPersistFile *File = NULL;
+    IPropertyStore *Store = NULL;
+    WCHAR Dir[MAX_PATH];
+    BOOL Ok = FALSE;
+    HRESULT Init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_PROGRAMS | CSIDL_FLAG_CREATE, NULL, 0, Dir)))
+    {
+        if (SUCCEEDED(Init)) CoUninitialize();
+        return FALSE;
+    }
+    _snwprintf(Path, MAX_PATH, L"%ls\\%ls", Dir, Name);
+    if (SUCCEEDED(CoCreateInstance(&Clsid, NULL, CLSCTX_INPROC_SERVER, &IidLink, (void **)&Link)))
+    {
+        Link->lpVtbl->SetPath(Link, Target);
+        Link->lpVtbl->SetArguments(Link, Arguments);
+        if (SUCCEEDED(Link->lpVtbl->QueryInterface(Link, &IidStore, (void **)&Store)))
+        {
+            PROPERTYKEY Key;
+            PROPVARIANT Value;
+
+            Key.fmtid = KeyAumid;
+            Key.pid = 5;
+            PropVariantInit(&Value);
+            Value.vt = VT_LPWSTR;
+            Value.pwszVal = (PWSTR)Aumid;
+            if (SUCCEEDED(Store->lpVtbl->SetValue(Store, &Key, &Value))) Store->lpVtbl->Commit(Store);
+            Store->lpVtbl->Release(Store);
+        }
+        if (SUCCEEDED(Link->lpVtbl->QueryInterface(Link, &IID_IPersistFile, (void **)&File)))
+        {
+            Ok = SUCCEEDED(File->lpVtbl->Save(File, Path, TRUE));
+            File->lpVtbl->Release(File);
+        }
+        Link->lpVtbl->Release(Link);
+    }
+    if (SUCCEEDED(Init)) CoUninitialize();
+    return Ok;
+}
+
 static BOOL ShellStart(PCWSTR Name, PCWSTR Parameters, HANDLE *Process, DWORD *Error, DWORD_PTR *InstApp)
 {
     SHELLEXECUTEINFOW Info;
@@ -1998,9 +2048,19 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
             if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Nitro\\Appx\\Registrations", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &User, NULL) == ERROR_SUCCESS)
             {
                 RegSetValueExW(User, Full, 0, REG_MULTI_SZ, (const BYTE *)L"\0", 2 * sizeof(WCHAR));
-                ok(!ShellStart(Aumid, L"/c exit 5", &Process, &Error, &InstApp), "activation: another user's package started\n");
-                ok(InstApp == 2 && !Process, "activation: another user's package: hInstApp %lu error %lu\n", (DWORD)InstApp, Error);
-                if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
+                /* a shortcut that carries the id and starts a program is present (a link is no way to start a package that is not
+                 * registered for the caller): the answer is the same as without it */
+                {
+                    WCHAR Link[MAX_PATH], Cmd[MAX_PATH];
+
+                    GetSystemDirectoryW(Cmd, MAX_PATH);
+                    wcscat(Cmd, L"\\cmd.exe");
+                    ok(MakeAumidLink(L"NitroAppxRowOtherUser.lnk", Aumid + 17, Cmd, L"/c exit 5", Link), "activation: the shortcut of the row\n");
+                    ok(!ShellStart(Aumid, L"/c exit 5", &Process, &Error, &InstApp), "activation: another user's package started\n");
+                    ok(InstApp == 2 && !Process, "activation: another user's package: hInstApp %lu error %lu\n", (DWORD)InstApp, Error);
+                    if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
+                    DeleteFileW(Link);
+                }
                 RegDeleteValueW(User, Full);
                 RegCloseKey(User);
             }
@@ -2008,9 +2068,21 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
         }
     }
     else skip("no standard user\n");
-    /* after the removal nothing is left to start */
-    ok(!ShellStart(Aumid, NULL, &Process, &Error, &InstApp), "activation: a removed package started\n");
-    if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
+    /* after the removal nothing is left to start, with or without a shortcut that the removed package left behind: it carries the id and
+     * points below the package store */
+    {
+        WCHAR Link[MAX_PATH], Stale[MAX_PATH], Pf[MAX_PATH];
+
+        ok(!ShellStart(Aumid, NULL, &Process, &Error, &InstApp), "activation: a removed package started\n");
+        if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
+        SHGetFolderPathW(NULL, CSIDL_PROGRAM_FILES, NULL, 0, Pf);
+        _snwprintf(Stale, MAX_PATH, L"%ls\\WindowsApps\\%ls\\Tool.exe", Pf, Full);
+        ok(MakeAumidLink(L"NitroAppxRowRemoved.lnk", Aumid + 17, Stale, NULL, Link), "activation: the stale shortcut of the row\n");
+        ok(!ShellStart(Aumid, NULL, &Process, &Error, &InstApp), "activation: a removed package started through its stale shortcut\n");
+        ok(InstApp == 2 && !Process, "activation: a removed package with a stale shortcut: hInstApp %lu error %lu\n", (DWORD)InstApp, Error);
+        if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
+        DeleteFileW(Link);
+    }
     free(Data);
 }
 
