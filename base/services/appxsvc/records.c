@@ -261,6 +261,8 @@ static DWORD parse_package(struct appxrec_state *st, const BYTE *data, DWORD len
         a->display_name = get_string(&c, APPXW_MAX_STRING, NULL, &no_memory);
         a->file = get32(&c);
         a->kind = get32(&c);
+        a->unlisted = (a->kind & APPXW_APP_UNLISTED) != 0;
+        a->kind &= ~APPXW_APP_UNLISTED;
         if (c.bad) return no_memory ? ERROR_OUTOFMEMORY : ERROR_INSTALL_FAILED;
     }
     for (i = 0; i < p->extension_count; i++)
@@ -344,6 +346,7 @@ DWORD appx_package_from_manifest(const struct appxpkg_manifest *m, struct appxre
         if (!src->file) failed = TRUE;
         else a->file = src->file->entry;
         a->kind = src->kind;
+        a->unlisted = !src->app_list_entry;
     }
     for (i = 0; !failed && i < m->extension_count; i++)
     {
@@ -392,7 +395,7 @@ BOOL appx_package_same(const struct appxrec_package *a, const struct appxrec_pac
         const struct appxrec_application *x = &a->applications[i], *y = &b->applications[i];
 
         if (!same_text(x->id, y->id) || !same_text(x->executable, y->executable) || !same_text(x->display_name, y->display_name) ||
-            x->file != y->file || x->kind != y->kind)
+            x->file != y->file || x->kind != y->kind || x->unlisted != y->unlisted)
             return FALSE;
     }
     for (i = 0; i < a->extension_count; i++)

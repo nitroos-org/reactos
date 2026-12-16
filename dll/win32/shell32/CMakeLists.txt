@@ -56,7 +56,6 @@ list(APPEND SOURCE
     folders/CMyDocsFolder.cpp
     folders/CPrinterFolder.cpp
     folders/CAdminToolsFolder.cpp
-    folders/CAppsFolder.cpp
     folders/CNetFolder.cpp
     folders/CInternetFolder.cpp
     folders/CFontsFolder.cpp

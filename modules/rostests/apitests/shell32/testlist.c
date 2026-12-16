@@ -3,7 +3,6 @@
 #include <wine/test.h>
 
 extern void func_AddCommas(void);
-extern void func_AppsFolder(void);
 extern void func_AssocCreateElement(void);
 extern void func_Control_RunDLLW(void);
 extern void func_CFSFolder(void);
@@ -105,7 +104,6 @@ extern void func_TaskbarStaleButtons(void);
 const struct test winetest_testlist[] =
 {
     { "AddCommas", func_AddCommas },
-    { "AppsFolder", func_AppsFolder },
     { "AssocCreateElement", func_AssocCreateElement },
     { "Control_RunDLLW", func_Control_RunDLLW },
     { "CFSFolder", func_CFSFolder },

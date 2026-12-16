@@ -356,14 +356,13 @@ TestAccess(
     CheckQuery(Mapping.View, 0, PAGE_READWRITE, PAGE_READWRITE, 0x10000);
     ok_ntstatus(TryWrite(Mapping.View + 0x6000, 0x44), STATUS_SUCCESS);
 
-    /* Caching attributes cannot be given to the pages of a pagefile-backed view (unchanged; data file views accept
-       them, not measured on Windows) */
-    if (Kind == PagefileBacked)
-    {
-        ok(!VirtualProtect(Mapping.View + 0x1000, 0x1000, PAGE_READWRITE | PAGE_NOCACHE, &Old),
-           "PAGE_NOCACHE accepted\n");
-        CheckQuery(Mapping.View, 0, PAGE_READWRITE, PAGE_READWRITE, 0x10000);
-    }
+    /* Caching attributes cannot be given to the pages of a view, pagefile-backed or data file (Windows 10, measured
+       for data file views: ERROR_INVALID_PARAMETER, the protection unchanged) */
+    SetLastError(0xDEADBEEF);
+    ok(!VirtualProtect(Mapping.View + 0x1000, 0x1000, PAGE_READWRITE | PAGE_NOCACHE, &Old),
+       "PAGE_NOCACHE accepted\n");
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "PAGE_NOCACHE: error %lu\n", GetLastError());
+    CheckQuery(Mapping.View, 0, PAGE_READWRITE, PAGE_READWRITE, 0x10000);
 
     CloseMapping(&Mapping);
 }

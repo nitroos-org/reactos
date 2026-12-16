@@ -92,7 +92,8 @@ DWORD appx_staging_clean(const struct appx_env *env);
  *   Packages\<FullName>        Family, Name, PublisherId, Publisher, Version (QWORD), Architecture, ResourceId, Directory,
  *                              SignedDigest (BINARY), SignerThumbprint, SignerSubject, StagedTime, StagedBy (the SID string of the caller
  *                              who staged it), StagedBytes (QWORD: the sum of the file sizes), State (written LAST)
- *     Applications\<AppId>     Executable, DisplayName, Protocols (MULTI_SZ), Aliases (MULTI_SZ "<alias>|<executable>")
+ *     Applications\<AppId>     Executable, DisplayName, Protocols (MULTI_SZ), Aliases (MULTI_SZ "<alias>|<executable>"),
+                              AppListEntry (DWORD, only written as 0: the manifest says "none"; absent: listed)
  *   Users\<SID>\<FullName>     State, RegisteredTime, Artifacts (MULTI_SZ: "lnk:<file name>", "proto:<scheme>", "alias:<name>|<hash>")
  *
  * Every name that becomes a key name is checked here again (appx_valid_name); a display name is only ever a value. A

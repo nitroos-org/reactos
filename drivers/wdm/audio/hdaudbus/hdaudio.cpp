@@ -524,6 +524,30 @@ HDA_GetResourceInformation(
 		*FunctionGroupStartNode = devData->CodecIds.FunctionGroupStartNode;
 }
 
+//The number of entries of the buffer descriptor list for a buffer that starts at offset bytes into its first page,
+//with size bytes in all and the first halfSize of them before the midpoint entry (0 for one notification)
+static UINT32
+HDA_BdlEntriesNeeded(UINT32 offset, UINT32 halfSize, UINT32 size)
+{
+	UINT32 count = 0;
+
+	while (halfSize > 0 || size > 0) {
+		UINT32 pageOff = offset % PAGE_SIZE;
+		UINT32 chunk = (pageOff == 0) ? PAGE_SIZE : (PAGE_SIZE - pageOff);
+		UINT32 left = (halfSize > 0) ? halfSize : size;
+		if (left < chunk)
+			chunk = left;
+
+		if (halfSize > 0)
+			halfSize -= chunk;
+		size -= chunk;
+		offset += chunk;
+		count++;
+	}
+
+	return count;
+}
+
 NTSTATUS
 NTAPI
 HDA_AllocateDmaBufferWithNotification(
@@ -564,13 +588,25 @@ HDA_AllocateDmaBufferWithNotification(
 	PHYSICAL_ADDRESS maxAddr;
 	maxAddr.QuadPart = devData->FdoContext->is64BitOK ? MAXULONG64 : MAXULONG32;
 
+	//The size and the offset of the first page are worked out in 32 bits: a size that does not fit is refused first
+	if (RequestedBufferSize > (SIZE_T)(MAXULONG32 - PAGE_SIZE)) {
+		return STATUS_INVALID_PARAMETER;
+	}
+
 	UINT32 allocSize = (UINT32)RequestedBufferSize;
 	UINT32 allocOffset = 0;
 	UINT32 halfSize = 0;
 	if (NotificationCount == 2) {
 		halfSize = (UINT32)RequestedBufferSize / 2;
-		allocOffset = PAGE_SIZE - (halfSize % PAGE_SIZE);
+		//The buffer starts so that its midpoint is on a page boundary: the offset is within the first page, and
+		//is 0 when half the size is a whole number of pages (the first descriptor entry is then page 0 at offset 0)
+		allocOffset = (PAGE_SIZE - (halfSize % PAGE_SIZE)) % PAGE_SIZE;
 		allocSize = (UINT32)RequestedBufferSize + allocOffset;
+	}
+
+	//A buffer that needs more entries than the descriptor list holds is refused, before anything is allocated
+	if (HDA_BdlEntriesNeeded(allocOffset, halfSize, (UINT32)RequestedBufferSize) > HDA_MAX_BDL_ENTRIES) {
+		return STATUS_INVALID_BUFFER_SIZE;
 	}
 
 	PMDL mdl = MmAllocatePagesForMdl(zeroAddr, maxAddr, zeroAddr, allocSize);

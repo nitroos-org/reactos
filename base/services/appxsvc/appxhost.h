@@ -18,6 +18,7 @@ struct appxrec_application
     WCHAR *id, *executable, *display_name;
     DWORD file;                 /* index of the executable in the table; always a payload file */
     DWORD kind;                 /* APPXPKG_APP_*: a UWP application is kept without a launch record */
+    BOOL unlisted;              /* VisualElements AppListEntry="none": no Start menu link, not in the applications folder */
 };
 
 struct appxrec_extension

@@ -107,6 +107,13 @@ ULONG MmProtectToValue[32] =
     PAGE_WRITECOMBINE | PAGE_EXECUTE_WRITECOPY
 };
 
+/*
+ * An entry of a RosMm mapping that holds a frame: a valid one, or the entry of a guard or no-access page, which
+ * MiSetPageProtect leaves not valid with the frame kept (a swap entry, MM_WAIT_ENTRY among them, has bit 0x800)
+ */
+#define MI_IS_ROS_MAPPED_PTE(Pte) \
+    ((Pte)->u.Hard.Valid || (!FlagOn((Pte)->u.Long, 0x800) && ((Pte)->u.Hard.PageFrameNumber != 0)))
+
 /* FUNCTIONS ***************************************************************/
 
 NTSTATUS
@@ -215,8 +222,13 @@ MmGetPfnForProcess(PEPROCESS Process,
     /* Make sure we can read the PTE */
     MiMakePdeExistAndMakeValid(MiAddressToPde(Address), Process, MM_NOIRQL);
 
+    /*
+     * The frame the mapping holds, also when the entry of a guard or no-access page holds it not valid: the
+     * page-out of that page (MmPageOutPhysicalAddress) and the copy-on-write test of a protection change
+     * (MmAlterViewAttributes) look for the frame, not for an access that would succeed
+     */
     PointerPte = MiAddressToPte(Address);
-    Page = PointerPte->u.Hard.Valid ? PFN_FROM_PTE(PointerPte) : 0;
+    Page = MI_IS_ROS_MAPPED_PTE(PointerPte) ? PFN_FROM_PTE(PointerPte) : 0;
 
     MiUnlockProcessWorkingSetShared(Process, PsGetCurrentThread());
     return Page;
@@ -521,7 +533,11 @@ MmDeleteVirtualMappingEx(
             }
         }
 
-        if (!IsPhysical && OldPte.u.Hard.Valid)
+        /*
+         * A guard or no-access page keeps its frame in an entry that is not valid (MiSetPageProtect): it was
+         * counted when it was mapped, and is released alike
+         */
+        if (!IsPhysical && MI_IS_ROS_MAPPED_PTE(&OldPte))
         {
             PMMPFN Pfn1;
             KIRQL OldIrql;
@@ -1209,8 +1225,8 @@ MmSetDirtyBit(PEPROCESS Process, PVOID Address, BOOLEAN Bit)
 /*
  * Takes the hardware dirty bit of a valid user PTE of the current process that maps Page: clears it and adds the
  * address to FlushList (the caller flushes the list, on the processors running the process, which makes a later
- * write through the mapping set the bit again).  TRUE if it was set.  A PTE that is not valid, or maps another
- * page (a private copy), is left alone.
+ * write through the mapping set the bit again).  TRUE if it was set.  A PTE that holds no frame, or maps another
+ * page (a private copy), is left alone; the PTE of a guard or no-access page holds its frame, not valid.
  * Until the list is flushed a processor may hold a TB entry with Dirty set and write without touching the PTE; that
  * write lands in the page, which the caller's segment flush (after the TB flush) writes, so no write is lost.
  */
@@ -1238,7 +1254,8 @@ MmTakeDirtyBit(
         for (;;)
         {
             OldPte.u.Long = *(volatile ULONG_PTR *)&PointerPte->u.Long;
-            if (!OldPte.u.Hard.Valid || !OldPte.u.Hard.Dirty || (PFN_FROM_PTE(&OldPte) != Page))
+            /* A guard or no-access page holds its frame and dirty bit in an entry that is not valid: taken alike */
+            if (!MI_IS_ROS_MAPPED_PTE(&OldPte) || !OldPte.u.Hard.Dirty || (PFN_FROM_PTE(&OldPte) != Page))
                 break;
             NewPte = OldPte;
             NewPte.u.Hard.Dirty = 0;

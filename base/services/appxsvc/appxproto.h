@@ -25,6 +25,7 @@
  * application: id, executable, display name (strings) and DWORD table index of the executable; then per extension:
  * DWORD application, DWORD kind, category, name and value (strings), DWORD flags, DWORD port_min, DWORD port_max,
  * DWORD remote_min, DWORD remote_max (the local and the remote ports of a firewall rule; 0 and 0 for every other kind).
+ * The application's kind word carries one more bit: APPXW_APP_UNLISTED (the manifest says AppListEntry="none").
  * (Version 3. The service checks every one of these again, parses the signed manifest itself and refuses the package when
  * its own summary differs from this one in any field; "needs elevation" is not sent, the service works it out. A worker of
  * another version is refused at HELLO.)
@@ -33,6 +34,7 @@
 #ifndef APPXPROTO_H
 #define APPXPROTO_H
 
+#define APPXW_APP_UNLISTED  0x100   /* in an application's kind word: AppListEntry="none" */
 #define APPXW_VERSION           3
 
 #define APPXW_HELLO             1

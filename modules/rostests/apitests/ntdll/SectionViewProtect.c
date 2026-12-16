@@ -479,6 +479,193 @@ static void Test_CommitToLimit(void)
 }
 #endif
 
+/* Region coverage: the regions VirtualQuery reports tile the view exactly once and carry the protection last set */
+static void CheckViewCoverage(PUCHAR Base, SIZE_T ViewSize, const ULONG *Model, const char *What, ULONG Step)
+{
+    PUCHAR Address = Base;
+    MEMORY_BASIC_INFORMATION Mbi;
+    SIZE_T Sum = 0, Page;
+
+    while (Address < Base + ViewSize)
+    {
+        if (VirtualQuery(Address, &Mbi, sizeof(Mbi)) != sizeof(Mbi))
+        {
+            ok(0, "%s step %lu: VirtualQuery(%p) failed %lu\n", What, Step, Address, GetLastError());
+            return;
+        }
+        if (Mbi.BaseAddress != Address || Mbi.RegionSize == 0 || (Mbi.RegionSize & (PAGE_SIZE - 1)) ||
+            Address + Mbi.RegionSize > Base + ViewSize)
+        {
+            ok(0, "%s step %lu: region at %p: base %p size 0x%lx, view 0x%lx\n", What, Step, Address,
+               Mbi.BaseAddress, (ULONG)Mbi.RegionSize, (ULONG)ViewSize);
+            return;
+        }
+        for (Page = 0; Page < Mbi.RegionSize; Page += PAGE_SIZE)
+        {
+            ULONG Index = (ULONG)((Address + Page - Base) / PAGE_SIZE);
+            if (Mbi.Protect != Model[Index])
+            {
+                ok(0, "%s step %lu: page %lu protect 0x%lx, expected 0x%lx\n", What, Step, Index, Mbi.Protect, Model[Index]);
+                return;
+            }
+        }
+        Sum += Mbi.RegionSize;
+        Address += Mbi.RegionSize;
+    }
+    ok(Sum == ViewSize, "%s step %lu: regions add up to 0x%lx, view is 0x%lx\n", What, Step, (ULONG)Sum, (ULONG)ViewSize);
+}
+
+static void ReadModel(PUCHAR Base, SIZE_T ViewSize, ULONG *Model)
+{
+    ULONG i;
+    MEMORY_BASIC_INFORMATION Mbi;
+
+    for (i = 0; i < ViewSize / PAGE_SIZE; i++)
+    {
+        if (VirtualQuery(Base + i * PAGE_SIZE, &Mbi, sizeof(Mbi)) != sizeof(Mbi)) Model[i] = 0xFFFFFFFF;
+        else Model[i] = Mbi.Protect;
+    }
+}
+
+static void ProtectSequence(PUCHAR Base, SIZE_T ViewSize,
+                            const ULONG *Choices, ULONG ChoiceCount, BOOLEAN CheckData, const char *What)
+{
+    ULONG Pages = (ULONG)(ViewSize / PAGE_SIZE);
+    ULONG Model[256];
+    ULONG Seed = 12345, Step, i, First, Count, Protect, Old;
+    BOOL Ret;
+
+    ok(Pages <= _countof(Model), "too many pages\n");
+    if (Pages > _countof(Model)) return;
+    if (CheckData)
+    {
+        for (i = 0; i < Pages; i++) Base[i * PAGE_SIZE] = (UCHAR)(i + 1);
+    }
+    ReadModel(Base, ViewSize, Model);
+    CheckViewCoverage(Base, ViewSize, Model, What, 0);
+
+    for (Step = 1; Step <= 300; Step++)
+    {
+        Seed = Seed * 1103515245 + 12345;
+        First = (Seed >> 16) % Pages;
+        Seed = Seed * 1103515245 + 12345;
+        Count = 1 + ((Seed >> 16) % (Pages - First));
+        Seed = Seed * 1103515245 + 12345;
+        Protect = Choices[(Seed >> 16) % ChoiceCount];
+
+        Old = 0;
+        Ret = VirtualProtect(Base + First * PAGE_SIZE, Count * PAGE_SIZE, Protect, &Old);
+        ok(Ret, "%s step %lu: VirtualProtect(%lu pages from %lu, 0x%lx) failed %lu\n", What, Step, Count, First, Protect, GetLastError());
+        if (!Ret) return;
+        ok(Old == Model[First], "%s step %lu: old protection 0x%lx, expected 0x%lx\n", What, Step, Old, Model[First]);
+        for (i = First; i < First + Count; i++)
+            Model[i] = Protect;
+        CheckViewCoverage(Base, ViewSize, Model, What, Step);
+    }
+
+    if (CheckData)
+    {
+        Ret = VirtualProtect(Base, ViewSize, PAGE_READWRITE, &Old);
+        ok(Ret, "%s: restore failed %lu\n", What, GetLastError());
+        for (i = 0; Ret && i < Pages; i++)
+            ok(Base[i * PAGE_SIZE] == (UCHAR)(i + 1), "%s: page %lu holds 0x%x\n", What, i, Base[i * PAGE_SIZE]);
+    }
+}
+
+/* Protection changes in page-file views, and guard pages */
+static void Test_RegionSequences(void)
+{
+    static const ULONG DataChoices[] = { PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE };
+    HANDLE Mapping;
+    PUCHAR View;
+    ULONG Old, Guard;
+    ULONG Model[32];
+    ULONG i;
+
+    /* A page-file view */
+    Mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 32 * PAGE_SIZE, NULL);
+    ok(Mapping != NULL, "CreateFileMapping failed %lu\n", GetLastError());
+    if (Mapping)
+    {
+        View = MapViewOfFile(Mapping, FILE_MAP_WRITE, 0, 0, 0);
+        ok(View != NULL, "MapViewOfFile failed %lu\n", GetLastError());
+        if (View)
+        {
+            ProtectSequence(View, 32 * PAGE_SIZE, DataChoices, _countof(DataChoices), TRUE, "pagefile view");
+            UnmapViewOfFile(View);
+        }
+
+        /* A guard page: the first access raises the exception and the page is a plain page afterwards */
+        View = MapViewOfFile(Mapping, FILE_MAP_WRITE, 0, 0, 0);
+        if (View)
+        {
+            for (i = 0; i < 32; i++) Model[i] = PAGE_READWRITE;
+            ok(VirtualProtect(View + 5 * PAGE_SIZE, PAGE_SIZE, PAGE_READWRITE | PAGE_GUARD, &Old), "guard protect failed\n");
+            Model[5] = PAGE_READWRITE | PAGE_GUARD;
+            CheckViewCoverage(View, 32 * PAGE_SIZE, Model, "guard set", 1);
+            Guard = 0;
+            _SEH2_TRY
+            {
+                View[5 * PAGE_SIZE] = 1;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Guard = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+            ok(Guard == STATUS_GUARD_PAGE_VIOLATION, "first access raised 0x%lx\n", Guard);
+            Model[5] = PAGE_READWRITE;
+            CheckViewCoverage(View, 32 * PAGE_SIZE, Model, "guard hit", 2);
+            Guard = 0;
+            _SEH2_TRY
+            {
+                View[5 * PAGE_SIZE] = 2;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Guard = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+            ok(Guard == 0, "second access raised 0x%lx\n", Guard);
+            ok(View[5 * PAGE_SIZE] == 2, "page holds 0x%x\n", View[5 * PAGE_SIZE]);
+
+            /* The same with the guard on the first and the last page, and a read access */
+            ok(VirtualProtect(View, PAGE_SIZE, PAGE_READONLY | PAGE_GUARD, &Old), "guard protect failed\n");
+            ok(VirtualProtect(View + 31 * PAGE_SIZE, PAGE_SIZE, PAGE_READWRITE | PAGE_GUARD, &Old), "guard protect failed\n");
+            Model[0] = PAGE_READONLY | PAGE_GUARD;
+            Model[31] = PAGE_READWRITE | PAGE_GUARD;
+            CheckViewCoverage(View, 32 * PAGE_SIZE, Model, "guard ends set", 3);
+            Guard = 0;
+            _SEH2_TRY
+            {
+                (void)*(volatile UCHAR *)View;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Guard = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+            ok(Guard == STATUS_GUARD_PAGE_VIOLATION, "read of the first page raised 0x%lx\n", Guard);
+            Guard = 0;
+            _SEH2_TRY
+            {
+                View[31 * PAGE_SIZE] = 1;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Guard = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+            ok(Guard == STATUS_GUARD_PAGE_VIOLATION, "write of the last page raised 0x%lx\n", Guard);
+            Model[0] = PAGE_READONLY;
+            Model[31] = PAGE_READWRITE;
+            CheckViewCoverage(View, 32 * PAGE_SIZE, Model, "guard ends hit", 4);
+            UnmapViewOfFile(View);
+        }
+        CloseHandle(Mapping);
+    }
+}
+
 START_TEST(SectionSparseCommitLimit)
 {
 #ifdef _WIN64
@@ -486,6 +673,11 @@ START_TEST(SectionSparseCommitLimit)
 #else
     skip("64-bit only\n");
 #endif
+}
+
+START_TEST(SectionViewRegionsPagefile)
+{
+    Test_RegionSequences();
 }
 
 START_TEST(SectionViewProtect)

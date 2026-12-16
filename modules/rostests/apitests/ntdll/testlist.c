@@ -46,6 +46,7 @@ extern void func_KUserBuildNumber(void);
 extern void func_LdrInitQueueEscape(void);
 extern void func_LdrLoadDllPendingInit(void);
 extern void func_LdrLoadUnloadStress(void);
+extern void func_LdrRelocateNotCached(void);
 extern void func_LdrSharedReadOnlySection(void);
 extern void func_LdrShutdownThread(void);
 extern void func_load_notifications(void);
@@ -301,6 +302,8 @@ extern void func_SectionSparseChild(void);
 extern void func_SectionSparseCommitLimit(void);
 extern void func_SectionSparseStore(void);
 extern void func_SectionViewProtect(void);
+extern void func_SectionViewProtectModifiers(void);
+extern void func_SectionViewRegionsPagefile(void);
 extern void func_SectionVirtualLockLeak(void);
 extern void func_StackGuardCommitLimit(void);
 extern void func_StackDeepRecursion(void);
@@ -376,6 +379,7 @@ const struct test winetest_testlist[] =
     { "LdrInitQueueEscape",            func_LdrInitQueueEscape },
     { "LdrLoadDllPendingInit",          func_LdrLoadDllPendingInit },
     { "LdrLoadUnloadStress",            func_LdrLoadUnloadStress },
+    { "LdrRelocateNotCached",          func_LdrRelocateNotCached },
     { "LdrSharedReadOnlySection",      func_LdrSharedReadOnlySection },
     { "LdrShutdownThread",              func_LdrShutdownThread },
     { "load_notifications",             func_load_notifications },
@@ -628,6 +632,8 @@ const struct test winetest_testlist[] =
     { "SectionSparseCommitLimit",       func_SectionSparseCommitLimit },
     { "SectionSparseStore",             func_SectionSparseStore },
     { "SectionViewProtect",             func_SectionViewProtect },
+    { "SectionViewProtectModifiers",    func_SectionViewProtectModifiers },
+    { "SectionViewRegionsPagefile",     func_SectionViewRegionsPagefile },
     { "SectionVirtualLockLeak",         func_SectionVirtualLockLeak },
     { "StackGuardCommitLimit",          func_StackGuardCommitLimit },
     { "StackDeepRecursion",             func_StackDeepRecursion },

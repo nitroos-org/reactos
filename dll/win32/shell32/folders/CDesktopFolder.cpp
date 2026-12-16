@@ -83,15 +83,7 @@ CDesktopFolder::ShellUrlParseDisplayName(
     ::ParseURLW(lpszDisplayName, &ParsedURL);
 
     DWORD attrs = (pdwAttributes ? *pdwAttributes : 0) | SFGAO_STREAM;
-    LPCWSTR pszSuffix = ParsedURL.pszSuffix;
-    CStringW strApps;
-    if (!_wcsnicmp(pszSuffix, L"AppsFolder", 10) && (!pszSuffix[10] || pszSuffix[10] == L'\\')) // "AppsFolder[\\id]"
-    {
-        strApps = L"::{4234D49B-0245-4DF3-B780-3893943456E1}"; // the Applications folder
-        strApps += pszSuffix + 10;
-        pszSuffix = strApps;
-    }
-    if (pszSuffix[0] == L':' && pszSuffix[1] == L':') // It begins from "::"
+    if (ParsedURL.pszSuffix[0] == L':' && ParsedURL.pszSuffix[1] == L':') // It begins from "::"
     {
         CComPtr<IShellFolder> psfDesktop;
         hr = SHGetDesktopFolder(&psfDesktop);
@@ -105,7 +97,7 @@ CDesktopFolder::ShellUrlParseDisplayName(
                 BindOps.grfMode = STGM_CREATE;
                 pBindCtx->SetBindOptions(&BindOps);
                 hr = psfDesktop->ParseDisplayName(hwndOwner, pBindCtx,
-                                                  (LPWSTR)pszSuffix,
+                                                  (LPWSTR)ParsedURL.pszSuffix,
                                                   pchEaten, ppidl, &attrs);
             }
         }
