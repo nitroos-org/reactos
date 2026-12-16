@@ -7,6 +7,7 @@ list(APPEND SOURCE
     NetDisplayCollation.c
     NetEnum.c
     NetGetAadJoinInformation.c
+    NetJoinDomainWorkgroup.c
     NetLocalGroup.c
     NetLocalGroupServiceMember.c
     NetLocalGroupUnknownMember.c

@@ -89,6 +89,58 @@ SeclGetCallerSession(
     return ERROR_SUCCESS;
 }
 
+/*
+ * The environment block of a request, as CreateProcessAsUserW reads it (UTF-16 with CREATE_UNICODE_ENVIRONMENT,
+ * ANSI otherwise): every entry ends inside the Size bytes of the block, and so does the empty entry that ends
+ * the block.
+ */
+static
+BOOL
+SeclIsValidEnvironment(
+    _In_ const BYTE *Environment,
+    _In_ DWORD Size,
+    _In_ BOOL Unicode)
+{
+    SIZE_T Count, i = 0;
+
+    if (Unicode)
+    {
+        const WCHAR *p = (const WCHAR *)Environment;
+
+        Count = Size / sizeof(WCHAR);
+        for (;;)
+        {
+            if (i >= Count)
+                return FALSE;
+            if (p[i] == UNICODE_NULL)
+                return TRUE;
+            while (i < Count && p[i] != UNICODE_NULL)
+                i++;
+            if (i >= Count)
+                return FALSE;
+            i++;
+        }
+    }
+    else
+    {
+        const CHAR *p = (const CHAR *)Environment;
+
+        Count = Size;
+        for (;;)
+        {
+            if (i >= Count)
+                return FALSE;
+            if (p[i] == ANSI_NULL)
+                return TRUE;
+            while (i < Count && p[i] != ANSI_NULL)
+                i++;
+            if (i >= Count)
+                return FALSE;
+            i++;
+        }
+    }
+}
+
 VOID
 __stdcall
 SeclCreateProcessWithLogonW(
@@ -105,6 +157,7 @@ SeclCreateProcessWithLogonW(
     PWSTR pszDesktop = NULL;
     PCWSTR ClientDesktop = NULL;
     LPVOID pEnvironment = NULL;
+    PBYTE pEnvironmentCopy = NULL;
     DWORD dwCreationFlags;
     HANDLE hToken = NULL;
     HANDLE hTargetProcessHandle = NULL;
@@ -160,6 +213,16 @@ SeclCreateProcessWithLogonW(
 
     ZeroMemory(&ProfileInfo, sizeof(ProfileInfo));
     ZeroMemory(&ProcessInfo, sizeof(ProcessInfo));
+
+    /* An environment block from the caller ends inside its size */
+    if (pRequest->Environment != NULL &&
+        !SeclIsValidEnvironment(pRequest->Environment,
+                                pRequest->dwEnvironmentSize,
+                                (pRequest->dwCreationFlags & CREATE_UNICODE_ENVIRONMENT) != 0))
+    {
+        dwError = ERROR_INVALID_PARAMETER;
+        goto done;
+    }
 
     /* Logon */
     rc = LogonUser(pRequest->Username,
@@ -237,7 +300,16 @@ SeclCreateProcessWithLogonW(
         dwCreationFlags |= CREATE_SUSPENDED;
     if (pRequest->Environment != NULL)
     {
-        pEnvironment = pRequest->Environment;
+        /* A copy with two more zero characters: an ANSI block is read in pairs of characters */
+        pEnvironmentCopy = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                     (SIZE_T)pRequest->dwEnvironmentSize + 2 * sizeof(WCHAR));
+        if (pEnvironmentCopy == NULL)
+        {
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
+            goto done;
+        }
+        CopyMemory(pEnvironmentCopy, pRequest->Environment, pRequest->dwEnvironmentSize);
+        pEnvironment = pEnvironmentCopy;
     }
     else if (CreateEnvironmentBlock(&pEnvironment, hToken, FALSE))
     {
@@ -261,11 +333,16 @@ SeclCreateProcessWithLogonW(
                               pRequest->CurrentDirectory,
                               &StartupInfo,
                               &ProcessInfo);
-    if (pEnvironment != NULL && pEnvironment != pRequest->Environment)
+    if (pEnvironmentCopy != NULL)
+    {
+        HeapFree(GetProcessHeap(), 0, pEnvironmentCopy);
+        pEnvironmentCopy = NULL;
+    }
+    else if (pEnvironment != NULL)
     {
         DestroyEnvironmentBlock(pEnvironment);
-        pEnvironment = NULL;
     }
+    pEnvironment = NULL;
 
     if (rc == FALSE)
     {

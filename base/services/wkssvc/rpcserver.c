@@ -156,6 +156,42 @@ done:
 }
 
 
+/* NERR_Success if the caller's token has the Administrators group enabled, else ERROR_ACCESS_DENIED */
+static
+NET_API_STATUS
+NetpCheckClientIsAdmin(VOID)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    PSID AdministratorsSid = NULL;
+    BOOL IsMember = FALSE;
+    NET_API_STATUS ApiStatus;
+
+    if (!AllocateAndInitializeSid(&NtAuthority,
+                                  2,
+                                  SECURITY_BUILTIN_DOMAIN_RID,
+                                  DOMAIN_ALIAS_RID_ADMINS,
+                                  0, 0, 0, 0, 0, 0,
+                                  &AdministratorsSid))
+        return GetLastError();
+
+    ApiStatus = RpcImpersonateClient(NULL);
+    if (ApiStatus == NERR_Success)
+    {
+        if (!CheckTokenMembership(NULL, AdministratorsSid, &IsMember))
+            ApiStatus = GetLastError();
+
+        RpcRevertToSelf();
+    }
+
+    FreeSid(AdministratorsSid);
+
+    if (ApiStatus == NERR_Success && !IsMember)
+        ApiStatus = ERROR_ACCESS_DENIED;
+
+    return ApiStatus;
+}
+
+
 /* Function 0 */
 unsigned long
 __stdcall
@@ -363,6 +399,13 @@ NetrWkstaSetInfo(
     switch (Level)
     {
         case 502:
+            /* The arm of the union is a unique pointer: no structure, nothing to set */
+            if (WkstaInfo->WkstaInfo502 == NULL)
+            {
+                dwResult = ERROR_INVALID_PARAMETER;
+                break;
+            }
+
             if (WkstaInfo->WkstaInfo502->wki502_keep_conn >= 1 && WkstaInfo->WkstaInfo502->wki502_keep_conn <= 65535)
             {
                 WkstaInfo502.wki502_keep_conn = WkstaInfo->WkstaInfo502->wki502_keep_conn;
@@ -414,6 +457,12 @@ NetrWkstaSetInfo(
             break;
 
         case 1013:
+            if (WkstaInfo->WkstaInfo1013 == NULL)
+            {
+                dwResult = ERROR_INVALID_PARAMETER;
+                break;
+            }
+
             if (WkstaInfo->WkstaInfo1013->wki1013_keep_conn >= 1 && WkstaInfo->WkstaInfo1013->wki1013_keep_conn <= 65535)
             {
                 WkstaInfo502.wki502_keep_conn = WkstaInfo->WkstaInfo1013->wki1013_keep_conn;
@@ -426,6 +475,12 @@ NetrWkstaSetInfo(
             break;
 
         case 1018:
+            if (WkstaInfo->WkstaInfo1018 == NULL)
+            {
+                dwResult = ERROR_INVALID_PARAMETER;
+                break;
+            }
+
             if (WkstaInfo->WkstaInfo1018->wki1018_sess_timeout >= 60 && WkstaInfo->WkstaInfo1018->wki1018_sess_timeout <= 65535)
             {
                 WkstaInfo502.wki502_sess_timeout = WkstaInfo->WkstaInfo1018->wki1018_sess_timeout;
@@ -438,6 +493,12 @@ NetrWkstaSetInfo(
             break;
 
         case 1046:
+            if (WkstaInfo->WkstaInfo1046 == NULL)
+            {
+                dwResult = ERROR_INVALID_PARAMETER;
+                break;
+            }
+
             if (WkstaInfo->WkstaInfo1046->wki1046_dormant_file_limit != 0)
             {
                 WkstaInfo502.wki502_dormant_file_limit = WkstaInfo->WkstaInfo1046->wki1046_dormant_file_limit;
@@ -1283,7 +1344,10 @@ NetrJoinDomain2(
     }
     else
     {
-        status = NetpJoinWorkgroup(DomainNameParam);
+        /* The workgroup is changed for administrators (and the system) only */
+        status = NetpCheckClientIsAdmin();
+        if (status == NERR_Success)
+            status = NetpJoinWorkgroup(DomainNameParam);
     }
 
     return status;

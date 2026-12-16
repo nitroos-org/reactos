@@ -65,6 +65,38 @@ Quit:
 }
 
 
+/* A received counted string (report strings, log and source names, backup file names): a buffer for its length,
+ * a length that fits the buffer, whole characters */
+static
+BOOLEAN
+ElfIsValidReportString(
+    PRPC_UNICODE_STRING String)
+{
+    if (String == NULL)
+        return FALSE;
+    if ((String->Length != 0) && (String->Buffer == NULL))
+        return FALSE;
+    if ((String->Length > String->MaximumLength) || (String->Length % sizeof(WCHAR)) != 0)
+        return FALSE;
+    return TRUE;
+}
+
+/* The same for the ANSI strings of the A functions */
+static
+BOOLEAN
+ElfIsValidReportStringA(
+    PRPC_STRING String)
+{
+    if (String == NULL)
+        return FALSE;
+    if ((String->Length != 0) && (String->Buffer == NULL))
+        return FALSE;
+    if (String->Length > String->MaximumLength)
+        return FALSE;
+    return TRUE;
+}
+
+
 static NTSTATUS
 ElfCreateEventLogHandle(PLOGHANDLE* LogHandle,
                         PUNICODE_STRING LogName,
@@ -90,7 +122,9 @@ ElfCreateEventLogHandle(PLOGHANDLE* LogHandle,
         return STATUS_NO_MEMORY;
     }
 
-    StringCchCopyW(pLogHandle->szName, i, LogName->Buffer);
+    /* The name is the counted string; szName is zeroed and one character longer, so it stays terminated */
+    if (LogName->Length != 0)
+        RtlCopyMemory(pLogHandle->szName, LogName->Buffer, LogName->Length);
 
     /* Get the number of Log Files the EventLog service found */
     // NOTE: We could just as well loop only once within the list of logs
@@ -106,7 +140,7 @@ ElfCreateEventLogHandle(PLOGHANDLE* LogHandle,
     /* If Creating, default to the Application Log in case we fail, as documented on MSDN */
     if (Create)
     {
-        pEventSource = GetEventSourceByName(LogName->Buffer);
+        pEventSource = GetEventSourceByName(pLogHandle->szName);
         DPRINT("EventSource: %p\n", pEventSource);
         if (pEventSource)
         {
@@ -129,7 +163,7 @@ ElfCreateEventLogHandle(PLOGHANDLE* LogHandle,
         {
             currentLogFile = LogfListItemByIndex(i);
 
-            if (_wcsicmp(LogName->Buffer, currentLogFile->LogName) == 0)
+            if (_wcsicmp(pLogHandle->szName, currentLogFile->LogName) == 0)
             {
                 pLogHandle->LogFile = currentLogFile;
                 break;
@@ -291,8 +325,15 @@ ElfrClearELFW(
     PRPC_UNICODE_STRING BackupFileName)
 {
     PLOGHANDLE pLogHandle;
+    RPC_UNICODE_STRING NoBackupFileName = {0, 0, NULL};
 
     DPRINT("ElfrClearELFW()\n");
+
+    /* No backup file name: the log is cleared without a backup */
+    if (BackupFileName == NULL)
+        BackupFileName = &NoBackupFileName;
+    else if (!ElfIsValidReportString(BackupFileName))
+        return STATUS_INVALID_PARAMETER;
 
     pLogHandle = ElfGetLogHandleEntryByHandle(LogHandle);
     if (!pLogHandle)
@@ -317,6 +358,9 @@ ElfrBackupELFW(
     PLOGHANDLE pLogHandle;
 
     DPRINT("ElfrBackupELFW()\n");
+
+    if (!ElfIsValidReportString(BackupFileName))
+        return STATUS_INVALID_PARAMETER;
 
     pLogHandle = ElfGetLogHandleEntryByHandle(LogHandle);
     if (!pLogHandle)
@@ -558,6 +602,9 @@ ElfrOpenELW(
 {
     NTSTATUS Status;
 
+    if (!ElfIsValidReportString(ModuleName))
+        return STATUS_INVALID_PARAMETER;
+
     if ((MajorVersion != 1) || (MinorVersion != 1))
         return STATUS_INVALID_PARAMETER;
 
@@ -605,6 +652,9 @@ ElfrRegisterEventSourceW(
 {
     DPRINT("ElfrRegisterEventSourceW()\n");
 
+    if (!ElfIsValidReportString(ModuleName))
+        return STATUS_INVALID_PARAMETER;
+
     if ((MajorVersion != 1) || (MinorVersion != 1))
         return STATUS_INVALID_PARAMETER;
 
@@ -641,6 +691,9 @@ ElfrOpenBELW(
     ULONG MinorVersion,
     PIELF_HANDLE LogHandle)
 {
+    if (!ElfIsValidReportString(BackupFileName))
+        return STATUS_INVALID_PARAMETER;
+
     DPRINT("ElfrOpenBELW(%wZ)\n", BackupFileName);
 
     if ((MajorVersion != 1) || (MinorVersion != 1))
@@ -710,36 +763,6 @@ ElfrReadELW(
     return Status;
 }
 
-
-/* A counted string of a report: a buffer for its length, a length that fits the buffer, whole characters */
-static
-BOOLEAN
-ElfIsValidReportString(
-    PRPC_UNICODE_STRING String)
-{
-    if (String == NULL)
-        return FALSE;
-    if ((String->Length != 0) && (String->Buffer == NULL))
-        return FALSE;
-    if ((String->Length > String->MaximumLength) || (String->Length % sizeof(WCHAR)) != 0)
-        return FALSE;
-    return TRUE;
-}
-
-/* The same for the ANSI strings of ElfrReportEventA */
-static
-BOOLEAN
-ElfIsValidReportStringA(
-    PRPC_STRING String)
-{
-    if (String == NULL)
-        return FALSE;
-    if ((String->Length != 0) && (String->Buffer == NULL))
-        return FALSE;
-    if (String->Length > String->MaximumLength)
-        return FALSE;
-    return TRUE;
-}
 
 /* Helper function for ElfrReportEventW/A and ElfrReportEventAndSourceW */
 NTSTATUS
@@ -946,6 +969,13 @@ ElfrClearELFA(
     NTSTATUS Status;
     UNICODE_STRING BackupFileNameW;
 
+    /* No backup file name: the log is cleared without a backup */
+    if (BackupFileName == NULL)
+        return ElfrClearELFW(LogHandle, NULL);
+
+    if (!ElfIsValidReportStringA(BackupFileName))
+        return STATUS_INVALID_PARAMETER;
+
     Status = RtlAnsiStringToUnicodeString(&BackupFileNameW,
                                           (PANSI_STRING)BackupFileName,
                                           TRUE);
@@ -970,6 +1000,9 @@ ElfrBackupELFA(
 {
     NTSTATUS Status;
     UNICODE_STRING BackupFileNameW;
+
+    if (!ElfIsValidReportStringA(BackupFileName))
+        return STATUS_INVALID_PARAMETER;
 
     Status = RtlAnsiStringToUnicodeString(&BackupFileNameW,
                                           (PANSI_STRING)BackupFileName,
@@ -999,6 +1032,9 @@ ElfrOpenELA(
 {
     NTSTATUS Status;
     UNICODE_STRING ModuleNameW;
+
+    if (!ElfIsValidReportStringA(ModuleName))
+        return STATUS_INVALID_PARAMETER;
 
     if ((MajorVersion != 1) || (MinorVersion != 1))
         return STATUS_INVALID_PARAMETER;
@@ -1055,6 +1091,9 @@ ElfrRegisterEventSourceA(
 {
     NTSTATUS Status;
     UNICODE_STRING ModuleNameW;
+
+    if (!ElfIsValidReportStringA(ModuleName))
+        return STATUS_INVALID_PARAMETER;
 
     Status = RtlAnsiStringToUnicodeString(&ModuleNameW,
                                           (PANSI_STRING)ModuleName,
@@ -1115,6 +1154,9 @@ ElfrOpenBELA(
 {
     NTSTATUS Status;
     UNICODE_STRING BackupFileNameW;
+
+    if (!ElfIsValidReportStringA(BackupFileName))
+        return STATUS_INVALID_PARAMETER;
 
     DPRINT("ElfrOpenBELA(%Z)\n", BackupFileName);
 

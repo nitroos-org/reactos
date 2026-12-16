@@ -146,8 +146,8 @@ Cleanup:
     return res;
 }
 
-BOOL WINAPI
-LocalXcvData(HANDLE hXcv, const WCHAR* pszDataName, BYTE* pInputData, DWORD cbInputData, BYTE* pOutputData, DWORD cbOutputData, DWORD* pcbOutputNeeded, DWORD* pdwStatus)
+static BOOL
+_LocalXcvData(HANDLE hXcv, const WCHAR* pszDataName, BYTE* pInputData, DWORD cbInputData, BYTE* pOutputData, DWORD cbOutputData, DWORD* pcbOutputNeeded, DWORD* pdwStatus)
 {
     DWORD res;
     PLOCAL_PRINT_MONITOR pPrintMonitor;
@@ -206,4 +206,72 @@ Cleanup:
     SetLastError(res);
     if (pdwStatus) *pdwStatus = res;
     return res;
+}
+
+// TRUE for the commands of the port monitor that read their input as a port name or a number in text.
+static BOOL
+_IsStringCommand(const WCHAR* pszDataName)
+{
+    static const PCWSTR s_StringCommands[] = {
+        L"AddPort", L"DeletePort", L"PortExists", L"PortIsValid", L"ConfigureLPTPortCommandOK", L"GetDefaultCommConfig"
+    };
+    DWORD i;
+
+    for (i = 0; i < _countof(s_StringCommands); i++)
+    {
+        if (wcscmp(pszDataName, s_StringCommands[i]) == 0)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+BOOL WINAPI
+LocalXcvData(HANDLE hXcv, const WCHAR* pszDataName, BYTE* pInputData, DWORD cbInputData, BYTE* pOutputData, DWORD cbOutputData, DWORD* pcbOutputNeeded, DWORD* pdwStatus)
+{
+    PWSTR pwszCopy;
+    DWORD cch, i;
+    BOOL bRet;
+
+    if (pszDataName && pInputData && _IsStringCommand(pszDataName))
+    {
+        // A name is read up to its terminator: one that has none inside cbInputData is used as a terminated copy
+        // of the characters that were received, so it is answered like any other name.
+        cch = cbInputData / sizeof(WCHAR);
+        for (i = 0; i < cch; i++)
+        {
+            if (((const WCHAR*)pInputData)[i] == UNICODE_NULL)
+                break;
+        }
+
+        if (i == cch)
+        {
+            pwszCopy = DllAllocSplMem((cch + 1) * sizeof(WCHAR));
+            if (!pwszCopy)
+            {
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                if (pdwStatus) *pdwStatus = ERROR_NOT_ENOUGH_MEMORY;
+                return ERROR_NOT_ENOUGH_MEMORY;
+            }
+
+            CopyMemory(pwszCopy, pInputData, cch * sizeof(WCHAR));
+            pwszCopy[cch] = UNICODE_NULL;
+            bRet = _LocalXcvData(hXcv, pszDataName, (BYTE*)pwszCopy, (cch + 1) * sizeof(WCHAR), pOutputData, cbOutputData, pcbOutputNeeded, pdwStatus);
+            DllFreeSplMem(pwszCopy);
+            return bRet;
+        }
+    }
+    else if (pszDataName && wcscmp(pszDataName, L"SetDefaultCommConfig") == 0)
+    {
+        // The handler hands dwSize bytes of the COMMCONFIG on: they must have been received.
+        if (!pInputData || cbInputData < FIELD_OFFSET(COMMCONFIG, wcProviderData) ||
+            ((const COMMCONFIG*)pInputData)->dwSize > cbInputData)
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            if (pdwStatus) *pdwStatus = ERROR_INVALID_PARAMETER;
+            return ERROR_INVALID_PARAMETER;
+        }
+    }
+
+    return _LocalXcvData(hXcv, pszDataName, pInputData, cbInputData, pOutputData, cbOutputData, pcbOutputNeeded, pdwStatus);
 }
