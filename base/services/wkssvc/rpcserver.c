@@ -216,6 +216,14 @@ NetrWkstaGetInfo(
 
     TRACE("NetrWkstaGetInfo level %lu\n", Level);
 
+    /* Levels 100 and 101 are open to every caller; the others need an administrator */
+    if (Level == 102 || Level == 502)
+    {
+        dwResult = NetpCheckClientIsAdmin();
+        if (dwResult != NERR_Success)
+            return dwResult;
+    }
+
     dwComputerNameLength = MAX_COMPUTERNAME_LENGTH + 1;
     GetComputerNameW(szComputerName, &dwComputerNameLength);
     dwComputerNameLength++; /* include NULL terminator */
@@ -571,6 +579,11 @@ NetrWkstaUserEnum(
         ERR("Invalid Level %lu\n", UserInfo->Level);
         return ERROR_INVALID_LEVEL;
     }
+
+    /* The list of logged-on users is for administrators */
+    dwResult = NetpCheckClientIsAdmin();
+    if (dwResult != NERR_Success)
+        return dwResult;
 
     /* Enumerate all currently logged-on users */
     EnumRequest.MessageType = MsV1_0EnumerateUsers;
