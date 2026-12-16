@@ -95,6 +95,7 @@ extern void func_LogonUserUserRights(void);
 extern void func_LsaLogonSession(void);
 extern void func_LsaTrustedClientToken(void);
 extern void func_LsaDomainNameCounted(void);
+extern void func_LsaLookupCounts(void);
 extern void func_LsaLookupNameSplit(void);
 extern void func_LsaLookupLeak(void);
 extern void func_LsaLookupHandles(void);
@@ -362,6 +363,7 @@ const struct test winetest_testlist[] =
     { "LogonUserUserRights", func_LogonUserUserRights },
     { "LsaLogonSession", func_LsaLogonSession },
     { "LsaDomainNameCounted", func_LsaDomainNameCounted },
+    { "LsaLookupCounts", func_LsaLookupCounts },
     { "LsaLookupNameSplit", func_LsaLookupNameSplit },
     { "LsaLookupLeak", func_LsaLookupLeak },
     { "LsaLookupHandles", func_LsaLookupHandles },
