@@ -759,19 +759,32 @@ SampSetObjectAttributeString(PSAM_DB_OBJECT DbObject,
                              PRPC_UNICODE_STRING String)
 {
     PWCHAR Buffer = NULL;
-    USHORT Length = 0;
+    ULONG Length = 0;
+    NTSTATUS Status;
 
     if ((String != NULL) && (String->Buffer != NULL))
     {
-        Buffer = String->Buffer;
-        Length = String->Length + sizeof(WCHAR);
+        /* The Length bytes of the string and a terminator written here: the bytes after Length are not the
+           caller's to give */
+        Length = (ULONG)String->Length + sizeof(WCHAR);
+        Buffer = midl_user_allocate(Length);
+        if (Buffer == NULL)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        RtlCopyMemory(Buffer, String->Buffer, String->Length);
+        Buffer[String->Length / sizeof(WCHAR)] = UNICODE_NULL;
     }
 
-    return SampSetObjectAttribute(DbObject,
-                                  AttributeName,
-                                  REG_SZ,
-                                  Buffer,
-                                  Length);
+    Status = SampSetObjectAttribute(DbObject,
+                                    AttributeName,
+                                    REG_SZ,
+                                    Buffer,
+                                    Length);
+
+    if (Buffer != NULL)
+        midl_user_free(Buffer);
+
+    return Status;
 }
 
 
