@@ -121,20 +121,16 @@ volatile LONG MiReclaimProgress;
 /*
  * Map a private page back that could not be written to the paging file, with the protection of its region.
  * A guard or no-access page gets its entry as MmSetPageProtect makes it (the frame kept, not valid):
- * MmCreateVirtualMapping does not take those protections.
+ * MmCreateVirtualMapping does not take those protections. It is mapped read-only first, as the fault does after a
+ * relock: the page needs no write access here, the caller marks it dirty (MmSetDirtyPage) in the entry itself.
  */
 static
 VOID
 MiMapPageBack(PEPROCESS Process, PVOID Address, ULONG Protect, PFN_NUMBER Page)
 {
-    if (Protect & PAGE_NOACCESS)
+    if (Protect & (PAGE_NOACCESS | PAGE_GUARD))
     {
         MmCreateVirtualMapping(Process, Address, PAGE_READONLY, Page);
-        MmSetPageProtect(Process, Address, Protect);
-    }
-    else if (Protect & PAGE_GUARD)
-    {
-        MmCreateVirtualMapping(Process, Address, Protect & ~PAGE_GUARD, Page);
         MmSetPageProtect(Process, Address, Protect);
     }
     else
