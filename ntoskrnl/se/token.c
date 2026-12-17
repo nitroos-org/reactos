@@ -1682,25 +1682,37 @@ SeIsTokenSibling(
 
 /**
  * @brief
- * Returns the integrity level of the primary token of the current process.
+ * Returns the integrity level of the primary token of a process.
  */
 ULONG
 NTAPI
-SeGetCurrentProcessIntegrityLevel(VOID)
+SeGetProcessIntegrityLevel(
+    _In_ PEPROCESS Process)
 {
     PTOKEN ProcessToken;
     ULONG ProcessLevel;
 
-    ProcessToken = PsReferencePrimaryToken(PsGetCurrentProcess());
+    ProcessToken = PsReferencePrimaryToken(Process);
     if (!ProcessToken)
         return SECURITY_MANDATORY_UNTRUSTED_RID;
 
     SepAcquireTokenLockShared(ProcessToken);
     ProcessLevel = ProcessToken->IntegrityLevel;
     SepReleaseTokenLock(ProcessToken);
-    ObFastDereferenceObject(&PsGetCurrentProcess()->Token, ProcessToken);
+    ObFastDereferenceObject(&Process->Token, ProcessToken);
 
     return ProcessLevel;
+}
+
+/**
+ * @brief
+ * Returns the integrity level of the primary token of the current process.
+ */
+ULONG
+NTAPI
+SeGetCurrentProcessIntegrityLevel(VOID)
+{
+    return SeGetProcessIntegrityLevel(PsGetCurrentProcess());
 }
 
 /**
@@ -1730,6 +1742,7 @@ SeGetCurrentEffectiveIntegrityLevel(VOID)
     TOKEN_TYPE TokenType;
     BOOLEAN EffectiveOnly;
     SECURITY_IMPERSONATION_LEVEL ImpersonationLevel;
+    PEPROCESS Process = PsGetCurrentThread()->ThreadsProcess;
     ULONG Level;
 
     PAGED_CODE();
@@ -1745,13 +1758,13 @@ SeGetCurrentEffectiveIntegrityLevel(VOID)
     Level = Token->IntegrityLevel;
     SepReleaseTokenLock(Token);
     if (TokenType == TokenPrimary)
-        ObFastDereferenceObject(&PsGetCurrentProcess()->Token, Token);
+        ObFastDereferenceObject(&Process->Token, Token);
     else
         ObDereferenceObject(Token);
 
     /* An impersonation token never raises the level above that of the process */
     if (TokenType != TokenPrimary)
-        Level = min(Level, SeGetCurrentProcessIntegrityLevel());
+        Level = min(Level, SeGetProcessIntegrityLevel(Process));
 
     return Level;
 }

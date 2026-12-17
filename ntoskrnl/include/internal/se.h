@@ -714,6 +714,11 @@ SeGetCurrentProcessIntegrityLevel(VOID);
 
 ULONG
 NTAPI
+SeGetProcessIntegrityLevel(
+    _In_ PEPROCESS Process);
+
+ULONG
+NTAPI
 SeGetCurrentEffectiveIntegrityLevel(VOID);
 
 BOOLEAN
