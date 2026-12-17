@@ -824,6 +824,83 @@ out:
     AppxCleanup();
 }
 
+/* a firewall rule of the package: some string value under the firewall's service key names "NitroAppx <full> <n>" */
+static BOOL fw_scan(HKEY key, const WCHAR *needle, int depth)
+{
+    WCHAR name[260], *data;
+    DWORD i, nl, dl, type, size = 1500, maxdata, error, tries;
+    BOOL found = FALSE;
+    HKEY sub;
+
+    data = HeapAlloc(GetProcessHeap(), 0, size * sizeof(WCHAR));
+    if (!data) return FALSE;
+    for (i = 0; !found; i++)
+    {
+        for (tries = 0;; tries++)
+        {
+            nl = _countof(name); dl = (size - 1) * sizeof(WCHAR);
+            error = RegEnumValueW(key, i, name, &nl, NULL, &type, (BYTE *)data, &dl);
+            if (error != ERROR_MORE_DATA || tries == 2) break;
+            /* a value longer than the buffer (or a name longer than 259 units): grow the buffer to the longest value of the key and read it again */
+            if (!RegQueryInfoKeyW(key, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &maxdata, NULL, NULL) && maxdata / sizeof(WCHAR) + 2 > size)
+            {
+                WCHAR *grown;
+
+                size = maxdata / sizeof(WCHAR) + 2;
+                grown = HeapReAlloc(GetProcessHeap(), 0, data, size * sizeof(WCHAR));
+                if (!grown) { HeapFree(GetProcessHeap(), 0, data); return FALSE; }
+                data = grown;
+            }
+        }
+        if (error == ERROR_NO_MORE_ITEMS) break;
+        if (error || type != REG_SZ) continue;              /* a value that could not be read (still too long) is skipped, the scan goes on */
+        data[dl / sizeof(WCHAR)] = 0;
+        if (wcsstr(data, needle)) found = TRUE;
+    }
+    HeapFree(GetProcessHeap(), 0, data);
+    for (i = 0; !found && depth > 0; i++)
+    {
+        nl = _countof(name);
+        if (RegEnumKeyExW(key, i, name, &nl, NULL, NULL, NULL, NULL)) break;
+        if (RegOpenKeyExW(key, name, 0, KEY_READ, &sub)) continue;
+        found = fw_scan(sub, needle, depth - 1);
+        RegCloseKey(sub);
+    }
+    return found;
+}
+
+static BOOL fw_rule_present(const WCHAR *full)
+{
+    WCHAR needle[400];
+    HKEY key;
+    BOOL found = FALSE;
+
+    _snwprintf(needle, _countof(needle), L"NitroAppx %ls ", full);
+    needle[_countof(needle) - 1] = 0;
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\SharedAccess", 0, KEY_READ, &key))
+    {
+        found = fw_scan(key, needle, 4);
+        RegCloseKey(key);
+    }
+    return found;
+}
+
+/* a package with a service and a firewall rule (the vendor shape), for the rows of a standard user's removal */
+static BOOL build_service_package(PKG *p, const char *name, const char *service)
+{
+    static char ext[600];
+    PKGSPEC s = base_spec();
+
+    s.name = name;
+    _snprintf(ext, sizeof(ext), "<desktop6:Extension Category=\"windows.service\" Executable=\"app.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+              "<desktop6:Service Name=\"%s\" StartupType=\"manual\" StartAccount=\"localSystem\"/></desktop6:Extension>", service);
+    s.ext = ext;
+    s.caps = "<rescap:Capability Name=\"runFullTrust\"/><rescap:Capability Name=\"packagedServices\"/><rescap:Capability Name=\"localSystemServices\"/>";
+    s.pkgext = "<desktop2:Extension Category=\"windows.firewallRules\"><desktop2:FirewallRules Executable=\"app.exe\">"
+               "<desktop2:Rule Direction=\"out\" IPProtocol=\"TCP\" Profile=\"all\"/></desktop2:FirewallRules></desktop2:Extension>";
+    return build(p, &s);
+}
+
 /* ---------------------------------------------------------------------------------------------- the last holder's removal */
 
 /* What stays and what goes when the users that hold a package remove it. A package nobody provisioned goes with its last holder at
@@ -899,6 +976,58 @@ START_TEST(AppxLastHolder)
     ok(!AppxRegistered(CALLER_STD2, t1.fam), "H4: the new user still has the package after the removal for all users\n");
     ok(!AppxFolderExists(t1.full), "H4: the package folder is still there after the removal for all users\n");
     purge(&t1);
+
+    /* H5 - H7: a standard user who holds a package that has a service and a firewall rule. The service's rule is the last holder's removal
+     * deleting them; a removal that cannot collect the package (the provisioning keeps it) is the user's to ask for. Windows is not
+     * measured for any of these cells: VERIFY ON ORACLE (NOTE-WINDOWS-CELLS). */
+    if (build_service_package(&svc, "Orm5.LhStd", "Orm5ApitestLhStd"))
+    {
+        AppxDeploy(CALLER_ADMIN, OP_STAGE, svc.path, 0, 0, &d);
+        EXPECT_CODE("H5 stage", CALLER_ADMIN, d, S_OK);
+        ok(service_exists(L"Orm5ApitestLhStd") && fw_rule_present(svc.full), "H5: the staged package has no service or no rule (%d %d)\n", service_exists(L"Orm5ApitestLhStd"), fw_rule_present(svc.full));
+        AppxDeploy(CALLER_ADMIN, OP_PROVISION, svc.fam, 0, 0, &d);
+        EXPECT_CODE("H5 provision", CALLER_ADMIN, d, S_OK);
+        ok(registered_soon(CALLER_ADMIN, svc.fam), "H5: the provisioning user is not registered (waited 15 s)\n");
+        AppxDeploy(CALLER_STD, OP_LOGON, L"", 0, 0, &d);
+        EXPECT_CODE("H5 the standard user's logon", CALLER_STD, d, S_OK);
+        ok(AppxRegistered(CALLER_STD, svc.fam), "H5: the standard user did not get the provisioned package at logon\n");
+
+        /* H5: provisioned + service + rule: the standard user's removal for himself completes; the package, the service and the rule stay;
+         * he does not get it back at logon; the other user keeps it */
+        AppxDeploy(CALLER_STD, OP_REMOVE, svc.full, 0, 0, &d);
+        EXPECT_CODE("H5 removal for oneself of a provisioned package with a service", CALLER_STD, d, S_OK);
+        ok(!AppxRegistered(CALLER_STD, svc.fam), "H5: the standard user still has the package\n");
+        ok(AppxFolderExists(svc.full), "H5: the package folder went with a removal that the provisioning keeps\n");
+        ok(service_exists(L"Orm5ApitestLhStd"), "H5: the service went with a removal that the provisioning keeps\n");
+        ok(fw_rule_present(svc.full), "H5: the firewall rule went with a removal that the provisioning keeps\n");
+        ok(AppxRegistered(CALLER_ADMIN, svc.fam), "H5: the other user lost the package\n");
+        AppxDeploy(CALLER_STD, OP_LOGON, L"", 0, 0, &d);
+        EXPECT_CODE("H5 the standard user's next logon", CALLER_STD, d, S_OK);
+        ok(!AppxRegistered(CALLER_STD, svc.fam), "H5: the standard user got the package back at logon\n");
+
+        /* H6: the same package for a second standard user, asked for ALL users: refused, nothing changes */
+        AppxDeploy(CALLER_STD2, OP_LOGON, L"", 0, 0, &d);
+        EXPECT_CODE("H6 the second standard user's logon", CALLER_STD2, d, S_OK);
+        ok(AppxRegistered(CALLER_STD2, svc.fam), "H6: the second standard user did not get the provisioned package at logon\n");
+        AppxDeploy(CALLER_STD2, OP_REMOVE_ALL, svc.full, 0x80000, 0, &d);
+        ok(FAILED(d.code), "H6: a standard user's removal for all users completed, code 0x%08lx\n", (ULONG)d.code);
+        ok(AppxRegistered(CALLER_STD2, svc.fam) && AppxRegistered(CALLER_ADMIN, svc.fam), "H6: a refused removal for all users changed the registrations\n");
+        ok(AppxFolderExists(svc.full) && service_exists(L"Orm5ApitestLhStd") && fw_rule_present(svc.full), "H6: a refused removal for all users changed the package\n");
+
+        /* H7: not provisioned any more (the registrations stay): the standard user's removal for himself is still refused, whoever else holds it */
+        AppxDeploy(CALLER_ADMIN, OP_DEPROVISION, svc.fam, 0, 0, &d);
+        EXPECT_CODE("H7 deprovision", CALLER_ADMIN, d, S_OK);
+        AppxDeploy(CALLER_STD2, OP_REMOVE, svc.full, 0, 0, &d);
+        EXPECT_CODE("H7 removal of a package that is not provisioned and has a service", CALLER_STD2, d, E_POLICY_STD);
+        ok(AppxRegistered(CALLER_STD2, svc.fam), "H7: the refused removal took the registration\n");
+        ok(AppxFolderExists(svc.full) && service_exists(L"Orm5ApitestLhStd") && fw_rule_present(svc.full), "H7: the refused removal changed the package\n");
+
+        /* the administrator's removal as the last holder takes everything */
+        AppxDeploy(CALLER_ADMIN, OP_REMOVE_ALL, svc.full, 0x80000, 0, &d);
+        EXPECT_CODE("H7 cleanup, removal for all users", CALLER_ADMIN, d, S_OK);
+        ok(!AppxFolderExists(svc.full) && !service_exists(L"Orm5ApitestLhStd") && !fw_rule_present(svc.full), "H7: the removal for all users left the package, the service or the rule\n");
+        purge(&svc);
+    }
 out:
     AppxCleanup();
 }

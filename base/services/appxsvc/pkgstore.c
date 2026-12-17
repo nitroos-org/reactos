@@ -670,10 +670,30 @@ static BOOL found_cb(void *context, const WCHAR *sid, DWORD state)
     return FALSE;
 }
 
-DWORD appx_pkg_in_use(const struct appx_env *env, const WCHAR *full_name, const WCHAR *family, BOOL *in_use)
+/* *PROVISIONED: Provisioned\<Family> = FullName. The one test of "the provisioning keeps this package", shared by appx_pkg_in_use (so the
+ * file phase) and by the removal's decision of who may ask for it: both read it in the same queue step. */
+DWORD appx_pkg_provisioned(const struct appx_env *env, const WCHAR *full_name, const WCHAR *family, BOOL *provisioned)
 {
     HKEY key;
     WCHAR value[260];
+    DWORD error;
+
+    *provisioned = FALSE;
+    if (!appx_valid_name(full_name) || (family && family[0] && !appx_valid_name(family))) return ERROR_INVALID_PARAMETER;
+    if (family && family[0])
+    {
+        error = open_key(env, L"Provisioned", NULL, NULL, KEY_QUERY_VALUE, &key);
+        if (error == ERROR_SUCCESS)
+        {
+            if (get_string(key, family, value, _countof(value)) && !_wcsicmp(value, full_name)) *provisioned = TRUE;
+            RegCloseKey(key);
+        }
+    }
+    return ERROR_SUCCESS;
+}
+
+DWORD appx_pkg_in_use(const struct appx_env *env, const WCHAR *full_name, const WCHAR *family, BOOL *in_use)
+{
     DWORD error;
 
     *in_use = FALSE;
@@ -685,16 +705,7 @@ DWORD appx_pkg_in_use(const struct appx_env *env, const WCHAR *full_name, const 
         if (error && error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return error;
         if (found) { *in_use = TRUE; return ERROR_SUCCESS; }
     }
-    if (family && family[0])
-    {
-        error = open_key(env, L"Provisioned", NULL, NULL, KEY_QUERY_VALUE, &key);
-        if (error == ERROR_SUCCESS)
-        {
-            if (get_string(key, family, value, _countof(value)) && !_wcsicmp(value, full_name)) *in_use = TRUE;
-            RegCloseKey(key);
-        }
-    }
-    return ERROR_SUCCESS;
+    return appx_pkg_provisioned(env, full_name, family, in_use);
 }
 
 /* ---- enumeration, provisioned / deprovisioned families, removed markers (step 3) ---- */
