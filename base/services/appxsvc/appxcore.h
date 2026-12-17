@@ -52,6 +52,7 @@ struct appx_status
 
 const GUID *appx_operation_id(const struct appx_operation *operation);
 DWORD appx_operation_kind(const struct appx_operation *operation);
+DWORD appx_operation_options(const struct appx_operation *operation);
 const WCHAR *appx_operation_target(const struct appx_operation *operation);
 const struct appx_caller *appx_operation_caller(const struct appx_operation *operation);
 void appx_operation_progress(struct appx_operation *operation, DWORD percent);

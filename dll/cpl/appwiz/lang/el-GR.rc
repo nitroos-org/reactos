@@ -105,6 +105,7 @@ BEGIN
     IDS_PROG_CONFIRM "Θέλετε να απεγκαταστήσετε το '%s';"
     IDS_PROG_STARTFAIL "Το πρόγραμμα δεν μπόρεσε να ξεκινήσει (σφάλμα %lu):\n%s"
     IDS_PROG_NEEDADMIN "Για την κατάργηση αυτής της εφαρμογής απαιτείται διαχειριστής:\n%s"
+    IDS_PROG_KEEPSOTHERS "The application stays installed for the other users of this computer."
     IDS_FEATURESNAME "Ενεργοποίηση ή απενεργοποίηση δυνατοτήτων του NitroOS"
     IDS_FEATURESDESCRIPTION "Ενεργοποίηση ή απενεργοποίηση προαιρετικών δυνατοτήτων του NitroOS και πρόσθετου λογισμικού."
 END

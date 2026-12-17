@@ -95,6 +95,7 @@ BEGIN
     IDS_PROG_CONFIRM "Do you want to uninstall '%s'?"
     IDS_PROG_STARTFAIL "The program could not be started (error %lu):\n%s"
     IDS_PROG_NEEDADMIN "An administrator is needed to remove this application:\n%s"
+    IDS_PROG_KEEPSOTHERS "The application stays installed for the other users of this computer."
 END
 
 STRINGTABLE

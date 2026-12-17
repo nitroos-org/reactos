@@ -337,6 +337,21 @@ static void RemovePackage(const PROG *prog)
     Fill();
 }
 
+/* For the confirmation of a packaged application: when another user of the computer still holds it, one more sentence says that it stays installed
+ * for them. The answer is only the text; the service decides what the removal does. A standard user cannot ask (the store is the administrators'): no sentence. */
+static void PackageSharedSentence(WCHAR *text, size_t size, const WCHAR *full)
+{
+    PAPPXPACKAGEHELDBYOTHERS held_by_others;
+    HMODULE client = LoadLibraryW(L"appxdeploymentclient.dll");
+    BOOL held = FALSE;
+
+    if (!client) return;
+    held_by_others = (PAPPXPACKAGEHELDBYOTHERS)GetProcAddress(client, "AppxPackageHeldByOthers");
+    if (held_by_others && held_by_others(full, &held) == ERROR_SUCCESS && held)
+        StringCchPrintfW(text + wcslen(text), size - wcslen(text), L"\n\n%s", Str(IDS_PROG_KEEPSOTHERS));
+    FreeLibrary(client);
+}
+
 static void DoUninstall(BOOL modify)
 {
     int i = Selected();
@@ -349,6 +364,7 @@ static void DoUninstall(BOOL modify)
     {
         WCHAR t[400];
         StringCchPrintfW(t, ARRAYSIZE(t), Str(IDS_PROG_CONFIRM), g_prog[i].name);
+        if (g_prog[i].package) PackageSharedSentence(t, ARRAYSIZE(t), g_prog[i].key);
         if (MessageBoxW(g_hWnd, t, Str(IDS_PROG_TITLE), MB_YESNO | MB_ICONQUESTION) != IDYES) return;
     }
     if (g_prog[i].package)
