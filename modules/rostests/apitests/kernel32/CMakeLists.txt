@@ -99,6 +99,7 @@ list(APPEND SOURCE
     ConsoleWriteLatency.c
     ConsoleBadBuffer.c
     ConsoleAliases.c
+    ConsoleAliasEmpty.c
     ConsoleBigWrite.c
     ConsoleBigCellWrite.c
     ConsoleFillWide.c
