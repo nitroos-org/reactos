@@ -804,47 +804,55 @@ static int ntfs_index_mft_list_pages(struct ntfs_volume *vol, struct inode *lvi)
  * and are equal at every flush boundary, also when the same transaction grows $MFT (kj_ord_merge_s keeps this class over the
  * KJ_ORD_ALLOC ntfs_mft_growth_order gives both); a stage of the root takes the copy from record 0's image.  When $MFT's
  * attribute list is non-resident, its sectors take the class as well (ntfs_index_mft_list): record 0 must not go ahead of its
- * own list (the second reviewer's EARLY-FINDING-9).  The hint entries of record 0, its copy and the list are reserved before
- * any of them is classed: without them (no memory, a sector of the list with no cluster) none of them takes the class, and
- * record 0 and its list stay together in the final group (counted as an index change outside the order).
+ * own list (the second reviewer's EARLY-FINDING-9).  All of these go together or not at all: when the extension records' lock
+ * is taken by someone else (as in ntfs_mft_growth_order), or the hint entries of record 0, its copy, the list and the extension
+ * records cannot be had (no memory, a sector of the list with no cluster), none of them takes the class.  They then stay
+ * together in the final group, record 0's sizes with the extent that matches them (counted as an index change outside the
+ * order).  The entries are reserved before any of them is classed.
  */
 void ntfs_index_new_mft_record(struct ntfs_inode *base, u64 mft_no)
 {
 	struct ntfs_volume *vol = base->vol;
 	struct block_device *b = vol->sb->s_bdev;
 	struct ntfs_inode *mft_ni = NTFS_I(vol->mft_ino);
+	u32 rs = vol->mft_record_size, pages;
 	struct inode *lvi;
 	s64 rec0, mirr;
 	int lpages;
 
 	if (base->mft_no != FILE_root || !b->jnl)
 		return;
-	ntfs_index_new_space(base, ntfs_index_mft_dev(vol, mft_no), vol->mft_record_size);
+	ntfs_index_new_space(base, ntfs_index_mft_dev(vol, mft_no), rs);
 	rec0 = ntfs_index_mft_dev(vol, FILE_MFT);
 	mirr = ntfs_index_mirr_dev(vol, FILE_MFT);
+	/* the list's run list is mapped here, before the extension records' lock is taken */
 	lvi = ntfs_index_list(mft_ni);
 	lpages = lvi ? ntfs_index_mft_list_pages(vol, lvi) : 0;
-	if (lpages < 0 || kshim_jnl_order_reserve_more(b, (u32)lpages + ntfs_index_pages(rec0, vol->mft_record_size) +
-						       ntfs_index_pages(mirr, vol->mft_record_size))) {
+	if (lpages < 0 || !mutex_trylock(&mft_ni->extent_lock)) {
 		if (lvi)
 			iput(lvi);
 		kshim_jnl_order_unsafe(b);
 		return;
 	}
-	ntfs_index_new_space(base, rec0, vol->mft_record_size);
-	ntfs_index_new_space(base, mirr, vol->mft_record_size);
+	pages = (u32)lpages + ntfs_index_pages(rec0, rs) + ntfs_index_pages(mirr, rs);
+	for (int i = 0; mft_ni->nr_extents > 0 && i < mft_ni->nr_extents; i++)
+		pages += ntfs_index_pages(ntfs_index_mft_dev(vol, mft_ni->ext.extent_ntfs_inos[i]->mft_no), rs);
+	if (kshim_jnl_order_reserve_more(b, pages)) {
+		mutex_unlock(&mft_ni->extent_lock);
+		if (lvi)
+			iput(lvi);
+		kshim_jnl_order_unsafe(b);
+		return;
+	}
+	ntfs_index_new_space(base, rec0, rs);
+	ntfs_index_new_space(base, mirr, rs);
+	for (int i = 0; mft_ni->nr_extents > 0 && i < mft_ni->nr_extents; i++)
+		ntfs_index_new_space(base, ntfs_index_mft_dev(vol, mft_ni->ext.extent_ntfs_inos[i]->mft_no), rs);
+	mutex_unlock(&mft_ni->extent_lock);
 	if (lvi) {
 		ntfs_index_mft_list(vol, lvi, true);
 		iput(lvi);
 	}
-	if (!mutex_trylock(&mft_ni->extent_lock)) {
-		kshim_jnl_order_unsafe(vol->sb->s_bdev);
-		return;
-	}
-	for (int i = 0; mft_ni->nr_extents > 0 && i < mft_ni->nr_extents; i++)
-		ntfs_index_new_space(base, ntfs_index_mft_dev(vol, mft_ni->ext.extent_ntfs_inos[i]->mft_no),
-				     vol->mft_record_size);
-	mutex_unlock(&mft_ni->extent_lock);
 }
 
 /*
