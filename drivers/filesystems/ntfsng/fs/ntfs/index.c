@@ -891,9 +891,10 @@ void ntfs_index_mft_list(struct ntfs_volume *vol, struct inode *lvi, bool reserv
 }
 
 /*
- * $MFT's attribute list moved to new clusters (ntfs_attrlist_repack) and gave back the clusters of @old_rl.  ntfs_index_mft_list
- * may have classed them for the root earlier in the period; no source of a stage knows them now, and the root's next stage would
- * fail for want of their image.  They lose that class: freed, they are written as unclassed data.  The list's new clusters are
+ * $MFT's attribute list moved to new clusters (ntfs_attrlist_repack) and is about to give back the clusters of @old_rl (called
+ * before they are freed, so they still belong to the list).  ntfs_index_mft_list may have classed them for the root earlier in
+ * the period; no source of a stage knows them now, and the root's next stage would fail for want of their image.  They lose that
+ * class: freed, they are written as unclassed data.  The list's new clusters are
  * classed after its write (ntfs_attrlist_update_locked), while record 0 carries the class.
  */
 void ntfs_index_mft_list_moved(struct ntfs_volume *vol, const struct runlist_element *old_rl)

@@ -157,6 +157,11 @@ static int ntfs_attrlist_repack(struct inode *attr_vi,
 	if (err)
 		goto restore_old_runlist;
 
+	/*
+	 * The old clusters may carry the root's class from earlier in the period: they lose it (ntfs_index_mft_list_moved) while
+	 * they are still allocated to the list, so no class of a later owner can be cleared.
+	 */
+	ntfs_index_mft_list_moved(vol, old_rl);
 	/* The new mapping is now authoritative; release the old data runs. */
 	if (ntfs_cluster_free_from_rl(vol, old_rl)) {
 		ntfs_error(vol->sb,
@@ -164,8 +169,6 @@ static int ntfs_attrlist_repack(struct inode *attr_vi,
 			   (long long)attr_ni->mft_no);
 		NVolSetErrors(vol);
 	}
-	/* the old clusters may carry the root's class from earlier in the period: they lose it (ntfs_index_mft_list_moved) */
-	ntfs_index_mft_list_moved(vol, old_rl);
 	kvfree(old_rl);
 	kvfree(data);
 	return 0;
