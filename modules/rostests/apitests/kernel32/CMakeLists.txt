@@ -91,6 +91,7 @@ list(APPEND SOURCE
     ConPty.c
     ConsoleWriteLatency.c
     ConsoleBadBuffer.c
+    ConsoleAliases.c
     ConsoleBigWrite.c
     ConsoleBigCellWrite.c
     ConsoleFillWide.c

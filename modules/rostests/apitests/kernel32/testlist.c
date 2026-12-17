@@ -99,6 +99,7 @@ extern void func_ConsoleVirtualTerminalInput(void);
 extern void func_ConPty(void);
 extern void func_ConsoleWriteLatency(void);
 extern void func_ConsoleBadBuffer(void);
+extern void func_ConsoleAliases(void);
 extern void func_ConsoleBigWrite(void);
 extern void func_ConsoleBigCellWrite(void);
 extern void func_ConsoleFillWide(void);
@@ -486,6 +487,7 @@ const struct test winetest_testlist[] =
     { "ConPty",                       func_ConPty },
     { "ConsoleWriteLatency",         func_ConsoleWriteLatency },
     { "ConsoleBadBuffer",            func_ConsoleBadBuffer },
+    { "ConsoleAliases",              func_ConsoleAliases },
     { "ConsoleBigWrite",             func_ConsoleBigWrite },
     { "ConsoleBigCellWrite",         func_ConsoleBigCellWrite },
     { "ConsoleFillWide",             func_ConsoleFillWide },
