@@ -52,6 +52,14 @@ static SFGAOF GetFolderItemBaseType(IShellFolder *psf, LPCITEMIDLIST pidl)
  * PrepareExecuteItem stored. ExecuteItem frees that data when it is done with it. */
 LRESULT CMenuToolbarBase::OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
+    /* The pager is a contained window of this object, so its messages come through this map too. Close destroys
+     * the toolbar first and the pager after it: the WM_DESTROY of the pager finds no toolbar window any more. */
+    if (!m_hWnd || !::IsWindow(m_hWnd))
+    {
+        bHandled = FALSE;
+        return 0;
+    }
+
     INT count = (INT)SendMessageW(TB_BUTTONCOUNT, 0, 0);
 
     for (INT i = 0; i < count; i++)
