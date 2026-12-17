@@ -17,6 +17,7 @@ extern void func_UiaRootAfterDestroy(void);
 extern void func_UiaOwnedWindows(void);
 extern void func_UiaCompareElements(void);
 extern void func_UiaFindConditions(void);
+extern void func_UiaLocalizedControlType(void);
 
 const struct test winetest_testlist[] =
 {
@@ -29,5 +30,6 @@ const struct test winetest_testlist[] =
     { "UiaOwnedWindows", func_UiaOwnedWindows },
     { "UiaCompareElements", func_UiaCompareElements },
     { "UiaFindConditions", func_UiaFindConditions },
+    { "UiaLocalizedControlType", func_UiaLocalizedControlType },
     { 0, 0 }
 };

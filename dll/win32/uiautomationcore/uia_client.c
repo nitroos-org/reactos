@@ -3082,6 +3082,20 @@ static HRESULT get_prop_val_from_node(struct uia_node *node,
     return hr;
 }
 
+/*
+ * The name of a control type, for the elements whose provider does not give a LocalizedControlType of its own.
+ * Window and Pane are the names measured on Windows 10 (en-US).
+ */
+static const WCHAR *uia_localized_control_type_name(int control_type)
+{
+    switch (control_type)
+    {
+    case UIA_WindowControlTypeId: return L"window";
+    case UIA_PaneControlTypeId:   return L"pane";
+    default:                      return NULL;
+    }
+}
+
 /***********************************************************************
  *          UiaGetPropertyValue (uiautomationcore.@)
  */
@@ -3136,6 +3150,24 @@ HRESULT WINAPI UiaGetPropertyValue(HUIANODE huianode, PROPERTYID prop_id, VARIAN
     }
 
     hr = get_prop_val_from_node(node, prop_info, &v);
+    if (prop_id == UIA_LocalizedControlTypePropertyId && SUCCEEDED(hr) && V_VT(&v) == VT_EMPTY)
+    {
+        const struct uia_prop_info *ct_info = uia_prop_info_from_id(UIA_ControlTypePropertyId);
+        const WCHAR *name = NULL;
+        VARIANT ct;
+
+        VariantInit(&ct);
+        if (ct_info && SUCCEEDED(get_prop_val_from_node(node, ct_info, &ct)) && V_VT(&ct) == VT_I4)
+            name = uia_localized_control_type_name(V_I4(&ct));
+        VariantClear(&ct);
+        if (name)
+        {
+            V_VT(&v) = VT_BSTR;
+            if (!(V_BSTR(&v) = SysAllocString(name)))
+                return E_OUTOFMEMORY;
+        }
+    }
+
     if (SUCCEEDED(hr) && V_VT(&v) != VT_EMPTY)
     {
         /*
