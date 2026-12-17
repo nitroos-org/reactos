@@ -927,6 +927,20 @@ QSI_DEF(SystemPathInformation)
     return STATUS_NOT_IMPLEMENTED;
 }
 
+static
+BOOLEAN
+ExpIsCallerBelowMedium(VOID);
+
+/*
+ * The process lists (classes 5, 53 and 57), as measured on Windows 10 22H2 x64 (W6): a caller below Medium
+ * integrity, by its effective token, is not refused. It gets the idle process and the processes whose
+ * primary token is at its level or below and that have a token (a Low caller: its own process, its console host and the other
+ * Low processes; not System, not Medium or High processes; a High process whose thread impersonates a
+ * Low token: not its own process either), and in class 57 the kernel stack limits of the threads are 0.
+ * No kernel address is in the buffer of such a caller: the start address of a thread (of the idle process)
+ * that is a kernel address is reported as 0. Not measured: the same for an AppContainer caller, a Medium
+ * caller of a standard user, and the stack limits of the threads of another Low process (reported as 0).
+ */
 /* Class 5 - Process Information / 57 - SystemExtendedProcessInformation  */
 static
 NTSTATUS
@@ -974,6 +988,11 @@ ExpQuerySystemProcessInformation(
     /* Set only while this function owns Process->ProcessLock, so that the
      * exception handler knows whether it has to drop the lock. */
     _SEH2_VOLATILE BOOLEAN ProcessLockHeld = FALSE;
+    /* A caller below Medium integrity sees the processes of its own level and below, and no kernel address */
+    const BOOLEAN Restricted = ExpIsCallerBelowMedium();
+    const ULONG CallerLevel = Restricted ? SeGetCurrentEffectiveIntegrityLevel() : MAXULONG;
+    BOOLEAN Hidden;
+    ULONG ProcessLevel;
 
     _SEH2_TRY
     {
@@ -1001,6 +1020,12 @@ ExpQuerySystemProcessInformation(
         {
             SpiCurrent = (PSYSTEM_PROCESS_INFORMATION) Current;
 
+            /* A restricted caller does not see a process of a higher level than its own, nor one without a
+               token (the idle process is shown). The level is read before the lock of the process is taken:
+               getting the token takes that lock itself */
+            Hidden = Restricted && (Process != PsIdleProcess) &&
+                     (!SeQueryProcessIntegrityLevel(Process, &ProcessLevel) || (ProcessLevel > CallerLevel));
+
             /* Lock the Process */
             KeEnterCriticalRegion();
             ExAcquirePushLockShared(&Process->ProcessLock);
@@ -1025,8 +1050,9 @@ ExpQuerySystemProcessInformation(
 
             /* SystemSessionProcessInformation: only the processes of one session,
                by the same session id the entries report */
-            if ((SessionFilter != MAXULONG) &&
-                (MmGetSessionId(Process) != SessionFilter))
+            if (Hidden ||
+                ((SessionFilter != MAXULONG) &&
+                 (MmGetSessionId(Process) != SessionFilter)))
             {
                 CurrentSize = 0;
                 ImageNameMaximumLength = 0;
@@ -1196,6 +1222,8 @@ ExpQuerySystemProcessInformation(
                     ThreadInfo->CreateTime.QuadPart = CurrentThread->CreateTime.QuadPart;
                     ThreadInfo->WaitTime = CurrentThread->Tcb.WaitTime;
                     ThreadInfo->StartAddress = (PVOID) CurrentThread->StartAddress;
+                    if (Restricted && ((ULONG_PTR)ThreadInfo->StartAddress > (ULONG_PTR)MmHighestUserAddress))
+                        ThreadInfo->StartAddress = NULL;
                     ThreadInfo->ClientId = CurrentThread->Cid;
                     ThreadInfo->Priority = CurrentThread->Tcb.Priority;
                     ThreadInfo->BasePriority = CurrentThread->Tcb.BasePriority;
@@ -1210,6 +1238,14 @@ ExpQuerySystemProcessInformation(
                         ThreadInfoEx->Win32StartAddress = (CurrentThread->Win32StartAddress ?
                             CurrentThread->Win32StartAddress : CurrentThread->StartAddress);
                         ThreadInfoEx->TebBase = CurrentThread->Tcb.Teb;
+                        if (Restricted)
+                        {
+                            /* The kernel stack of a thread is not for a caller below Medium */
+                            ThreadInfoEx->StackBase = NULL;
+                            ThreadInfoEx->StackLimit = NULL;
+                            if ((ULONG_PTR)ThreadInfoEx->Win32StartAddress > (ULONG_PTR)MmHighestUserAddress)
+                                ThreadInfoEx->Win32StartAddress = NULL;
+                        }
                     }
 
                     ThreadInfo = (PSYSTEM_THREAD_INFORMATION)((PUCHAR)ThreadInfo + ThreadInfoSize);
