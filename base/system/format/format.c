@@ -60,6 +60,7 @@
 
 // Globals
 BOOL    Error = FALSE;
+BOOL    Refused = FALSE;    // the file system library said why it refused
 
 // Switches
 BOOL    QuickFormat = FALSE;
@@ -241,11 +242,20 @@ FormatExCallback(
             ConPrintf(StdOut, L"%S\n", output->Output);
             break;
 
+        case VOLUMETOOSMALL:
+        case CLUSTERSIZETOOBIG:
+            /* The library refused before it wrote anything: say why, in the tool's own words (exit code -1 as for other refused formats) */
+            ConPuts(StdOut, L"\n");
+            ConResPrintf(StdOut, Command == CLUSTERSIZETOOBIG ? STRING_CLUSTER_UNSUPPORTED : STRING_TOO_SMALL, FileSystem);
+            Refused = TRUE;
+            break;
+
         case DONE:
             status = (PBOOLEAN)Argument;
             if (*status == FALSE)
             {
-                ConResPuts(StdOut, STRING_FORMAT_FAIL);
+                if (!Refused)
+                    ConResPuts(StdOut, STRING_FORMAT_FAIL);
                 Error = TRUE;
             }
             break;

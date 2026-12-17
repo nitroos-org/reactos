@@ -356,6 +356,14 @@ ChkdskCallback(
             ConPuts(StdOut, L"CLUSTERSIZETOOSMALL\n");
             break;
 
+        case CLUSTERSIZETOOBIG:
+            ConPuts(StdOut, L"CLUSTERSIZETOOBIG\n");
+            break;
+
+        case VOLUMETOOSMALL:
+            ConPuts(StdOut, L"VOLUMETOOSMALL\n");
+            break;
+
         case PROGRESS:
             percent = (PDWORD)Argument;
             ConResPrintf(StdOut, IDS_PERCENT_COMPL, *percent);

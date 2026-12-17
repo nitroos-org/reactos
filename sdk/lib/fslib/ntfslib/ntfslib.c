@@ -512,6 +512,11 @@ NtfsFormat(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("ComputeLayout() failed with status 0x%.08x\n", Status);
+        /* Nothing was written yet: tell the caller why */
+        if (Callback && Status == STATUS_DISK_FULL)
+            Callback(VOLUMETOOSMALL, 0, NULL);
+        else if (Callback && ClusterSize > 65536)
+            Callback(CLUSTERSIZETOOBIG, 0, NULL);
         goto end;
     }
 

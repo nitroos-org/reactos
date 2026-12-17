@@ -421,6 +421,14 @@ ChkdskCallback(
         DPRINT("CLUSTERSIZETOOSMALL\n");
         break;
 
+    case CLUSTERSIZETOOBIG:
+        DPRINT("CLUSTERSIZETOOBIG\n");
+        break;
+
+    case VOLUMETOOSMALL:
+        DPRINT("VOLUMETOOSMALL\n");
+        break;
+
     case PROGRESS:
         Percent = (PDWORD) Argument;
         PrintString("%d percent completed.\r", *Percent);
