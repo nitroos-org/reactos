@@ -4291,25 +4291,36 @@ static void test_extras_line(void)
     reset_world();
 }
 
-/* Makes a user's key of the test store unreadable for everybody (LOCK) or readable again. The caller owns the key, so WRITE_DAC is always open to it. */
+/* Makes a user's key of the test store unreadable for everybody (LOCK), or puts back the descriptor it had before (not LOCK). The caller owns the
+ * key, so READ_CONTROL and WRITE_DAC are always open to it. */
+static BYTE g_saved_sd[2048];
+static SECURITY_INFORMATION g_saved_info;
+
 static BOOL lock_user_key(const WCHAR *sid, BOOL lock)
 {
     WCHAR path[400];
     HKEY key;
-    SECURITY_DESCRIPTOR open_sd;
     PSECURITY_DESCRIPTOR deny = NULL;
+    SECURITY_DESCRIPTOR_CONTROL control;
+    DWORD length = sizeof(g_saved_sd), revision;
     BOOL done = FALSE;
 
     _snwprintf(path, _countof(path), L"%ls\\Users\\%ls", g_store, sid);
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, WRITE_DAC | READ_CONTROL | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) return FALSE;
     if (lock)
     {
-        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(D;;KA;;;WD)", SDDL_REVISION_1, &deny, NULL))
-            done = RegSetKeySecurity(key, DACL_SECURITY_INFORMATION, deny) == ERROR_SUCCESS;
-        LocalFree(deny);
+        g_saved_info = 0;
+        if (RegGetKeySecurity(key, DACL_SECURITY_INFORMATION, g_saved_sd, &length) == ERROR_SUCCESS)
+        {
+            g_saved_info = DACL_SECURITY_INFORMATION;
+            if (GetSecurityDescriptorControl((PSECURITY_DESCRIPTOR)g_saved_sd, &control, &revision))
+                g_saved_info |= (control & SE_DACL_PROTECTED) ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION;
+            if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(D;;KA;;;WD)", SDDL_REVISION_1, &deny, NULL))
+                done = RegSetKeySecurity(key, DACL_SECURITY_INFORMATION, deny) == ERROR_SUCCESS;
+            LocalFree(deny);
+        }
     }
-    else if (InitializeSecurityDescriptor(&open_sd, SECURITY_DESCRIPTOR_REVISION) && SetSecurityDescriptorDacl(&open_sd, TRUE, NULL, FALSE))
-        done = RegSetKeySecurity(key, DACL_SECURITY_INFORMATION, &open_sd) == ERROR_SUCCESS;
+    else if (g_saved_info) done = RegSetKeySecurity(key, g_saved_info, g_saved_sd) == ERROR_SUCCESS;
     RegCloseKey(key);
     return done;
 }
@@ -4515,6 +4526,33 @@ static void test_uninstall(void)
         op = next_guid();
         rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
         ok(extras_gone(g_afull), "X13g: the clean-up left something\n");
+
+        /* (h) the same on a package that is NOT provisioned: the file phase of the caller's removal counts the unreadable holder too, so the files,
+         * the service and the rule stay */
+        reset_world();
+        delete_service_named(X_SVC);
+        set_extras(TRUE, TRUE, FALSE);
+        make_add_package(1, L"Orm5.DeployTest");
+        rule_name(g_afull, 0, rn, _countof(rn));
+        error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        op = next_guid();
+        ok(error == ERROR_SUCCESS && reg_both(&g_env, &op, g_admin_token, SID2, g_afull, &g_target) == ERROR_SUCCESS, "X13h: add and register B: %lu\n", error);
+        if (lock_user_key(SID2, TRUE))
+        {
+            op = next_guid();
+            error = appx_op_uninstall(&g_env, &op, g_sid, g_afull, TRUE);
+            ok(lock_user_key(SID2, FALSE), "X13h: the key's own descriptor was not put back\n");
+            ok(error == ERROR_SUCCESS && record_exists(g_afull) && dir_exists(g_afull) && service_exists_named(X_SVC) && fw_rule_exists(rn),
+               "X13h: an unreadable holder of an unprovisioned package was not counted: %lu, the files, the service or the rule went\n", error);
+            ok(user_state(SID2, g_afull) == APPX_USER_REGISTERED && user_state(g_sid, g_afull) == APPX_USER_PENDING_UNREG, "X13h: states %lu %lu\n",
+               user_state(g_sid, g_afull), user_state(SID2, g_afull));
+        }
+        else skip("X13h: the key of the second user cannot be locked\n");
+        op = next_guid();
+        rem_both(&g_env, &op, g_admin_token, SID2, g_afull, TRUE, &g_target);
+        op = next_guid();
+        rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
+        ok(extras_gone(g_afull), "X13h: the clean-up left something\n");
     }
 
     g_more_n = 0;

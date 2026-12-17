@@ -723,7 +723,7 @@ DWORD appx_pkg_in_use(const struct appx_env *env, const WCHAR *full_name, const 
     {
         BOOL found = FALSE;
 
-        error = appx_pkg_users(env, full_name, found_cb, &found);
+        error = appx_pkg_users_closed(env, full_name, found_cb, &found);
         if (error && error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return error;
         if (found) { *in_use = TRUE; return ERROR_SUCCESS; }
     }
