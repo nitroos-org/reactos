@@ -4275,6 +4275,149 @@ static void test_extras_line(void)
     reset_world();
 }
 
+static void test_uninstall(void)
+{
+    DWORD error, terr;
+    WCHAR rn[300];
+    GUID op;
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+
+    delete_service_named(X_SVC);
+    g_run_admin = TRUE;
+
+    /* X13: the uninstall (appx_op_uninstall) of the last holder takes the package with it, for an elevated administrator only */
+    {
+        WCHAR cur[300];
+        BOOL marked = FALSE;
+
+        /* (a) an administrator, the only holder, the package provisioned: record, folder, service, rule and the provisioning entry go */
+        reset_world();
+        set_extras(TRUE, TRUE, FALSE);
+        make_add_package(1, L"Orm5.DeployTest");
+        rule_name(g_afull, 0, rn, _countof(rn));
+        error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        ok(error == ERROR_SUCCESS && service_exists_named(X_SVC) && fw_rule_exists(rn), "X13a: add %lu\n", error);
+        ok(appx_provisioned_set(&g_env, g_afamily, g_afull) == ERROR_SUCCESS, "X13a: provision\n");
+        op = next_guid();
+        error = appx_op_uninstall(&g_env, &op, g_sid, g_afull, TRUE);
+        ok(error == ERROR_SUCCESS, "X13a: uninstall %lu\n", error);
+        ok(sync_user_env(&g_env, g_admin_token, g_sid, &g_target) == ERROR_SUCCESS, "X13a: the user part\n");
+        ok(!record_exists(g_afull) && !dir_exists(g_afull) && extras_gone(g_afull), "X13a: the record, the folder, the service or the rule stayed\n");
+        ok(appx_provisioned_get(&g_env, g_afamily, cur, _countof(cur)) != ERROR_SUCCESS, "X13a: the provisioning entry stayed\n");
+        ok(appx_deprovisioned_get(&g_env, g_afamily, &marked) == ERROR_SUCCESS && marked, "X13a: no deprovisioned marker\n");
+        ok(!user_state(g_sid, g_afull) && journal_count() == 0, "X13a: the user's key stayed (%lu) or a journal entry\n", user_state(g_sid, g_afull));
+
+        /* (b) an administrator while a second user holds it: as the removal for the caller only (the package stays, provisioned) */
+        reset_world();
+        set_extras(TRUE, TRUE, FALSE);
+        make_add_package(1, L"Orm5.DeployTest");
+        rule_name(g_afull, 0, rn, _countof(rn));
+        error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        ok(error == ERROR_SUCCESS, "X13b: add %lu\n", error);
+        op = next_guid();
+        ok(reg_both(&g_env, &op, g_admin_token, SID2, g_afull, &g_target) == ERROR_SUCCESS, "X13b: register the second user\n");
+        ok(appx_provisioned_set(&g_env, g_afamily, g_afull) == ERROR_SUCCESS, "X13b: provision\n");
+        op = next_guid();
+        error = appx_op_uninstall(&g_env, &op, g_sid, g_afull, TRUE);
+        ok(error == ERROR_SUCCESS, "X13b: uninstall %lu\n", error);
+        ok(record_exists(g_afull) && dir_exists(g_afull) && service_exists_named(X_SVC) && fw_rule_exists(rn), "X13b: the package, the service or the rule went\n");
+        ok(user_state(g_sid, g_afull) == APPX_USER_PENDING_UNREG && user_state(SID2, g_afull) == APPX_USER_REGISTERED, "X13b: states %lu %lu\n",
+           user_state(g_sid, g_afull), user_state(SID2, g_afull));
+        ok(appx_provisioned_get(&g_env, g_afamily, cur, _countof(cur)) == ERROR_SUCCESS, "X13b: the provisioning entry went\n");
+        op = next_guid();
+        rem_both(&g_env, &op, g_admin_token, SID2, g_afull, TRUE, &g_target);
+        op = next_guid();
+        sync_user_env(&g_env, g_admin_token, g_sid, &g_target);
+        ok(extras_gone(g_afull), "X13b: the clean-up left something\n");
+
+        /* (c) a standard user: as today (provisioned: stays staged; not provisioned: the elevation answer) */
+        reset_world();
+        set_extras(TRUE, TRUE, FALSE);
+        make_add_package(1, L"Orm5.DeployTest");
+        rule_name(g_afull, 0, rn, _countof(rn));
+        error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        ok(error == ERROR_SUCCESS, "X13c: add %lu\n", error);
+        op = next_guid();
+        error = appx_op_uninstall(&g_env, &op, g_sid, g_afull, FALSE);
+        ok(error == APPX_E_ELEVATION_REQUIRED && user_state(g_sid, g_afull) == APPX_USER_REGISTERED && service_exists_named(X_SVC) && fw_rule_exists(rn),
+           "X13c: a standard user, not provisioned: %lu\n", error);
+        ok(appx_provisioned_set(&g_env, g_afamily, g_afull) == ERROR_SUCCESS, "X13c: provision\n");
+        op = next_guid();
+        error = appx_op_uninstall(&g_env, &op, g_sid, g_afull, FALSE);
+        ok(error == ERROR_SUCCESS && record_exists(g_afull) && dir_exists(g_afull) && service_exists_named(X_SVC) && fw_rule_exists(rn) &&
+           user_state(g_sid, g_afull) == APPX_USER_PENDING_UNREG, "X13c: a standard user, provisioned: %lu\n", error);
+        ok(appx_provisioned_get(&g_env, g_afamily, cur, _countof(cur)) == ERROR_SUCCESS, "X13c: the provisioning entry went\n");
+        op = next_guid();
+        rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
+        ok(extras_gone(g_afull), "X13c: the administrator's all-users removal left something\n");
+
+        /* (d) an administrator removed it for himself while B held it; B, a standard user, then removes his: today the package stays staged,
+         * nobody holds it, the provisioning keeps it, and its service and rule stay until an administrator removes it for all users */
+        reset_world();
+        delete_service_named(X_SVC);
+        set_extras(TRUE, TRUE, FALSE);
+        make_add_package(1, L"Orm5.DeployTest");
+        rule_name(g_afull, 0, rn, _countof(rn));
+        error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        ok(error == ERROR_SUCCESS, "X13d: add %lu\n", error);
+        op = next_guid();
+        ok(reg_both(&g_env, &op, g_admin_token, SID2, g_afull, &g_target) == ERROR_SUCCESS, "X13d: register B\n");
+        ok(appx_provisioned_set(&g_env, g_afamily, g_afull) == ERROR_SUCCESS, "X13d: provision\n");
+        op = next_guid();
+        ok(appx_op_uninstall(&g_env, &op, g_sid, g_afull, TRUE) == ERROR_SUCCESS, "X13d: the administrator's uninstall\n");
+        sync_user_env(&g_env, g_admin_token, g_sid, &g_target);
+        ok(user_state(g_sid, g_afull) == 0 && user_state(SID2, g_afull) == APPX_USER_REGISTERED, "X13d: states %lu %lu\n", user_state(g_sid, g_afull), user_state(SID2, g_afull));
+        op = next_guid();
+        error = appx_op_uninstall(&g_env, &op, SID2, g_afull, FALSE);
+        ok(error == ERROR_SUCCESS && record_exists(g_afull) && dir_exists(g_afull) && service_exists_named(X_SVC) && fw_rule_exists(rn),
+           "X13d: B (standard) removes his: %lu, the staged package or its service or rule went\n", error);
+        ok(appx_provisioned_get(&g_env, g_afamily, cur, _countof(cur)) == ERROR_SUCCESS, "X13d: the provisioning entry went\n");
+        op = next_guid();
+        rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
+        ok(extras_gone(g_afull), "X13d: the administrator's all-users removal left something\n");
+        /* the same, B an administrator: no other holder (A's key is gone, his Removed marker holds nothing): everything goes */
+        reset_world();
+        delete_service_named(X_SVC);
+        set_extras(TRUE, TRUE, FALSE);
+        make_add_package(1, L"Orm5.DeployTest");
+        rule_name(g_afull, 0, rn, _countof(rn));
+        error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        op = next_guid();
+        ok(reg_both(&g_env, &op, g_admin_token, SID2, g_afull, &g_target) == ERROR_SUCCESS, "X13d2: register B\n");
+        ok(appx_provisioned_set(&g_env, g_afamily, g_afull) == ERROR_SUCCESS, "X13d2: provision\n");
+        op = next_guid();
+        ok(appx_op_uninstall(&g_env, &op, g_sid, g_afull, TRUE) == ERROR_SUCCESS, "X13d2: A's uninstall\n");
+        sync_user_env(&g_env, g_admin_token, g_sid, &g_target);
+        op = next_guid();
+        error = appx_op_uninstall(&g_env, &op, SID2, g_afull, TRUE);
+        ok(error == ERROR_SUCCESS && !record_exists(g_afull) && !dir_exists(g_afull) && extras_gone(g_afull) &&
+           appx_provisioned_get(&g_env, g_afamily, cur, _countof(cur)) != ERROR_SUCCESS, "X13d2: B (administrator) removes his: %lu\n", error);
+
+        /* (e) a caller with no key of his own finds nothing and changes nothing, administrator or not */
+        reset_world();
+        delete_service_named(X_SVC);
+        set_extras(TRUE, TRUE, FALSE);
+        make_add_package(1, L"Orm5.DeployTest");
+        rule_name(g_afull, 0, rn, _countof(rn));
+        error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        ok(error == ERROR_SUCCESS, "X13e: add %lu\n", error);
+        op = next_guid();
+        error = appx_op_uninstall(&g_env, &op, SID2, g_afull, TRUE);
+        ok(error == ERROR_FILE_NOT_FOUND && record_exists(g_afull) && user_state(g_sid, g_afull) == APPX_USER_REGISTERED && !user_state(SID2, g_afull) &&
+           service_exists_named(X_SVC) && fw_rule_exists(rn), "X13e: %lu\n", error);
+        op = next_guid();
+        rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
+        ok(extras_gone(g_afull), "X13e: the clean-up left something\n");
+    }
+
+    g_more_n = 0;
+    g_manifest[0] = 0;
+    g_run_admin = FALSE;
+    reset_world();
+    delete_service_named(X_SVC);
+    if (SUCCEEDED(hr)) CoUninitialize();
+}
+
 START_TEST(AppxExtrasLine)
 {
     if (!setup())
@@ -4284,6 +4427,18 @@ START_TEST(AppxExtrasLine)
         return;
     }
     test_extras_line();
+    cleanup();
+}
+
+START_TEST(AppxUninstall)
+{
+    if (!setup())
+    {
+        skip("no test environment\n");
+        cleanup();
+        return;
+    }
+    test_uninstall();
     cleanup();
 }
 
