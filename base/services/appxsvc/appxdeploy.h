@@ -134,6 +134,8 @@ DWORD appx_pkg_set_state(const struct appx_env *env, const WCHAR *full_name, DWO
 DWORD appx_pkg_delete(const struct appx_env *env, const WCHAR *full_name);
 /* *IN_USE: a Users\<SID>\<FullName> key in State 1 (registered; a pending or half-made one does not count) or Provisioned\<Family> = FullName names the package */
 DWORD appx_pkg_in_use(const struct appx_env *env, const WCHAR *full_name, const WCHAR *family, BOOL *in_use);
+/* *PROVISIONED: Provisioned\<FAMILY> = FULL_NAME (the part of appx_pkg_in_use that the provisioning is) */
+DWORD appx_pkg_provisioned(const struct appx_env *env, const WCHAR *full_name, const WCHAR *family, BOOL *provisioned);
 
 /* ---- what a standard user may keep staged, and the sweep of what nobody registered (quota.c) ----
  *

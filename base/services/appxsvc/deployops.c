@@ -191,8 +191,18 @@ DWORD appx_op_remove(const struct appx_env *env, const GUID *op, const WCHAR *si
     if (!env || !op || !appx_valid_sid(sid) || !appx_valid_name(full_name)) return ERROR_INVALID_PARAMETER;
     error = appx_pkg_query(env, full_name, &state, NULL, family, _countof(family));
     if (error) return error;
-    /* the last holder's removal deletes the package's service and rules: not for a standard user (review 3c M1) */
-    if (!caller_administrator && appx_extras_present(env, full_name)) return APPX_E_ELEVATION_REQUIRED;
+    /* the last holder's removal deletes the package's service and rules: not for a standard user (review 3c M1), unless this removal
+     * cannot be the one that deletes them: a removal for the caller himself (never all users) of a package the provisioning keeps
+     * (Provisioned\<Family> names it, the test appx_pkg_remove_files makes too) leaves the package staged with its service and rules.
+     * The test and the removal are one queue step: every writer of the Provisioned entry (provision, deprovision, the removal for all
+     * users, the recovery at start) runs under the queue's operation lock, so the entry cannot change between the two. */
+    if (!caller_administrator && appx_extras_present(env, full_name))
+    {
+        BOOL kept = FALSE;
+
+        if (all_users || appx_pkg_provisioned(env, full_name, family, &kept) != ERROR_SUCCESS || !kept)
+            return APPX_E_ELEVATION_REQUIRED;
+    }
     error = appx_user_get(env, sid, full_name, &user_state, NULL, NULL);
     if (error == ERROR_FILE_NOT_FOUND && !all_users) return ERROR_FILE_NOT_FOUND;
     if (error && error != ERROR_FILE_NOT_FOUND) return error;
