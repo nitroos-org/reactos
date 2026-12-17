@@ -762,6 +762,8 @@ void ntfs_index_new_space(struct ntfs_inode *base, s64 dev, u32 len)
 	kshim_jnl_order(b, (u64)dev, len, KJ_ORD_NEW, 0, FILE_root);
 }
 
+static struct inode *ntfs_index_list(struct ntfs_inode *base);
+
 /*
  * A new extension record @mft_no of the root directory @base.  The record itself is new space (ntfs_index_new_space).  It may lie
  * in $MFT space allocated in this same transaction: then a reader can map it only once $MFT's own run list is on the medium,
@@ -770,22 +772,26 @@ void ntfs_index_new_space(struct ntfs_inode *base, s64 dev, u32 len)
  * bad").  So they take the new space's class too and go in the first group: what they add only makes new records mappable,
  * which nothing names yet.  Record 0's copy in $MFTMirr takes the same class, so record 0 and its copy are written in one group
  * and are equal at every flush boundary, also when the same transaction grows $MFT (kj_ord_merge_s keeps this class over the
- * KJ_ORD_ALLOC ntfs_mft_growth_order gives both); a stage of the root takes the copy from record 0's image.  Not when
- * $MFT has a non-resident attribute list: its clusters have no image in a stage, and record 0 must not go ahead of its own list
- * (the second reviewer's EARLY-FINDING-9); then they stay in the final group.
+ * KJ_ORD_ALLOC ntfs_mft_growth_order gives both); a stage of the root takes the copy from record 0's image.  When $MFT's
+ * attribute list is non-resident, its sectors take the class as well (ntfs_index_mft_list): record 0 must not go ahead of its
+ * own list (the second reviewer's EARLY-FINDING-9).
  */
 void ntfs_index_new_mft_record(struct ntfs_inode *base, u64 mft_no)
 {
 	struct ntfs_volume *vol = base->vol;
 	struct ntfs_inode *mft_ni = NTFS_I(vol->mft_ino);
+	struct inode *lvi;
 
 	if (base->mft_no != FILE_root || !vol->sb->s_bdev->jnl)
 		return;
 	ntfs_index_new_space(base, ntfs_index_mft_dev(vol, mft_no), vol->mft_record_size);
-	if (NInoAttrList(mft_ni) && NInoAttrListNonResident(mft_ni))
-		return;
 	ntfs_index_new_space(base, ntfs_index_mft_dev(vol, FILE_MFT), vol->mft_record_size);
 	ntfs_index_new_space(base, ntfs_index_mirr_dev(vol, FILE_MFT), vol->mft_record_size);
+	lvi = ntfs_index_list(mft_ni);
+	if (lvi) {
+		ntfs_index_mft_list(vol, lvi);
+		iput(lvi);
+	}
 	if (!mutex_trylock(&mft_ni->extent_lock)) {
 		kshim_jnl_order_unsafe(vol->sb->s_bdev);
 		return;
@@ -794,6 +800,39 @@ void ntfs_index_new_mft_record(struct ntfs_inode *base, u64 mft_no)
 		ntfs_index_new_space(base, ntfs_index_mft_dev(vol, mft_ni->ext.extent_ntfs_inos[i]->mft_no),
 				     vol->mft_record_size);
 	mutex_unlock(&mft_ni->extent_lock);
+}
+
+/*
+ * $MFT's attribute list is non-resident (@lvi: its attribute inode) while record 0 carries the root's KJ_ORD_NEW class
+ * (ntfs_index_new_mft_record, this period): the list's data, in whole sectors, takes the same class, so a reader never finds
+ * record 0 on the medium ahead of the list it names.  Called when the root gets the record, and after every write of $MFT's
+ * list (ntfs_attrlist_update_locked: the list went non-resident, or moved, later in the same period).  Record 0's place is
+ * the start of $MFT's first run (mft_lcn): a caller may hold $MFT's run list lock.  The list's run list is mapped as needed
+ * (a list inode taken fresh has none mapped); after ntfs_attrlist_update_locked's write of the list it is mapped already, so
+ * nothing reads record 0 there.  A sector of the list with no cluster: an index change outside the order (counted).
+ */
+void ntfs_index_mft_list(struct ntfs_volume *vol, struct inode *lvi)
+{
+	struct block_device *b = vol->sb->s_bdev;
+	struct ntfs_inode *li = NTFS_I(lvi);
+	u64 size;
+
+	if (!b->jnl || !NInoNonResident(li) ||
+	    !(kshim_jnl_order_has(b, NTFS_CLU_TO_B(vol, vol->mft_lcn), vol->mft_record_size, FILE_root) & (1 << KJ_ORD_NEW)))
+		return;
+	size = round_up((u64)i_size_read(lvi), 512);
+	for (u64 pos = 0; pos < size;) {
+		u32 n = min_t(u64, vol->cluster_size - (pos & vol->cluster_size_mask), size - pos);
+		s64 dev = ntfs_index_dev(vol, li, pos);
+
+		/* on top of the pool: inside an index operation or a growth step, not the entries those reserved */
+		if (dev < 0 || kshim_jnl_order_reserve_more(b, (u32)(((u64)dev % KJ_PAGE + n + KJ_PAGE - 1) / KJ_PAGE))) {
+			kshim_jnl_order_unsafe(b);
+			return;
+		}
+		kshim_jnl_order(b, (u64)dev, n, KJ_ORD_NEW, 0, FILE_root);
+		pos += n;
+	}
 }
 
 /* ntfs_index_new_space for every allocated run of @rl. */
@@ -972,7 +1011,7 @@ static int ntfs_index_stage_mirror(struct ntfs_volume *vol, u64 mft_no, u32 rofs
  * they are now, handed over to be written in place in their own round before what follows.  Only between two operations on the
  * index (the B-tree whole).  Sources: the MFT records of ntfs_index_records (their in-memory copies, with the update sequence
  * protection a write gives them), index blocks and pages of a non-resident index $BITMAP and of a non-resident attribute list
- * of the directory (the page cache holds them as written).
+ * of the directory (the page cache holds them as written); for the root also $MFT's records and its non-resident list.
  * Every classed sector of the index gets its image, or there is no stage: 0, or -ENOMEM / -EIO and nothing changed (the caller
  * refuses its operation before it changes anything).
  */
@@ -984,7 +1023,7 @@ static int ntfs_index_stage(struct ntfs_index_context *icx)
 	struct ntfs_inode *recs[NTFS_INDEX_RECORDS];
 	s64 rdev[NTFS_INDEX_RECORDS];
 	u8 *rimg = NULL, sect[512];
-	struct inode *bmp_vi = NULL, *lst_vi = NULL;
+	struct inode *bmp_vi = NULL, *lst_vi = NULL, *mlst_vi = NULL;
 	struct ntfs_attr_search_ctx *ctx = NULL;
 	struct index_root *ir;
 	u64 *off = NULL;
@@ -999,18 +1038,17 @@ static int ntfs_index_stage(struct ntfs_index_context *icx)
 	/*
 	 * $MFT's record 0 and extension records as image sources too, from their in-memory copies: they carry classes when the
 	 * root got a new extension record (ntfs_index_new_mft_record), and $MFT's page cache holds them only as last written,
-	 * without the run list that maps the new record.  Not classed otherwise, and then not used.
+	 * without the run list that maps the new record.  Not classed otherwise, and then not used.  $MFT's non-resident attribute
+	 * list likewise, from its page cache (ntfs_attrlist_update_locked writes the list there; classed by ntfs_index_mft_list).
 	 */
 	if (icx->idx_ni->mft_no == FILE_root) {
 		struct ntfs_inode *mft_ni = NTFS_I(vol->mft_ino);
 
-		if (!(NInoAttrList(mft_ni) && NInoAttrListNonResident(mft_ni))) {
-			recs[nr++] = mft_ni;
-			if (mutex_trylock(&mft_ni->extent_lock)) {
-				for (int i = 0; mft_ni->nr_extents > 0 && i < mft_ni->nr_extents && nr < NTFS_INDEX_RECORDS; i++)
-					recs[nr++] = mft_ni->ext.extent_ntfs_inos[i];
-				mutex_unlock(&mft_ni->extent_lock);
-			}
+		recs[nr++] = mft_ni;
+		if (mutex_trylock(&mft_ni->extent_lock)) {
+			for (int i = 0; mft_ni->nr_extents > 0 && i < mft_ni->nr_extents && nr < NTFS_INDEX_RECORDS; i++)
+				recs[nr++] = mft_ni->ext.extent_ntfs_inos[i];
+			mutex_unlock(&mft_ni->extent_lock);
 		}
 	}
 	rimg = kmalloc_array(nr ? nr : 1, rs, GFP_NOFS);
@@ -1059,6 +1097,10 @@ static int ntfs_index_stage(struct ntfs_index_context *icx)
 	lst_vi = ntfs_index_list(icx->idx_ni);
 	if (lst_vi)
 		ntfs_index_map(vol, lst_vi);
+	if (icx->idx_ni->mft_no == FILE_root)
+		mlst_vi = ntfs_index_list(NTFS_I(vol->mft_ino));
+	if (mlst_vi)
+		ntfs_index_map(vol, mlst_vi);
 	for (int i = 0; i < n && !ret; i++)
 		for (u64 d = off[i]; d < off[i] + len[i] && !ret; d += 512) {
 			bool done = false;
@@ -1126,21 +1168,29 @@ static int ntfs_index_stage(struct ntfs_index_context *icx)
 					continue;
 				}
 			}
-			pos = lst_vi ? ntfs_index_rdev(vol, NTFS_I(lst_vi), d) : -1;
-			if (pos >= 0) {
-				memset(sect, 0, sizeof(sect));
-				if ((pos >= i_size_read(lst_vi) && pos < NTFS_I(lst_vi)->allocated_size) ||
-				    ntfs_inode_attr_pread(lst_vi, pos, 512, sect) > 0) {
-					ret = kshim_jnl_stage_add(b, d, sect, 512);
+			/* the directory's own list, then $MFT's (ntfs_index_mft_list) */
+			for (int l = 0; l < 2 && !done; l++) {
+				struct inode *vi = l ? mlst_vi : lst_vi;
+
+				pos = vi ? ntfs_index_rdev(vol, NTFS_I(vi), d) : -1;
+				if (pos < 0)
 					continue;
+				memset(sect, 0, sizeof(sect));
+				if ((pos >= i_size_read(vi) && pos < NTFS_I(vi)->allocated_size) ||
+				    ntfs_inode_attr_pread(vi, pos, 512, sect) > 0) {
+					ret = kshim_jnl_stage_add(b, d, sect, 512);
+					done = true;
 				}
 			}
-			ret = -EIO;	/* a classed sector of no source this index knows: no stage */
+			if (!done)
+				ret = -EIO;	/* a classed sector of no source this index knows: no stage */
 		}
 	if (bmp_vi)
 		iput(bmp_vi);
 	if (lst_vi)
 		iput(lst_vi);
+	if (mlst_vi)
+		iput(mlst_vi);
 out:
 	if (!ret)
 		ret = kshim_jnl_stage_end(b, dir);
