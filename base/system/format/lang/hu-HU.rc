@@ -51,4 +51,6 @@ BEGIN
     STRING_NO_LABEL "Nem sikerült elnevezni a kötetet"
     STRING_FREE_SPACE "\n%I64d bájt teljes lemezterület.\n%I64d bájt elérhető a köteten.\n"
     STRING_SERIAL_NUMBER "\nA kötet sorozatszáma: %04X-%04X\n"
+    STRING_TOO_SMALL "The volume is too small for the %s file system with this cluster size. Nothing was written to it.\n"
+    STRING_CLUSTER_UNSUPPORTED "The cluster size is not supported by the %s file system. Nothing was written to the volume.\n"
 END
