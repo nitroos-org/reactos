@@ -266,7 +266,7 @@ DWORD appx_op_uninstall(const struct appx_env *env, const GUID *op, const WCHAR 
     {
         h.own = sid;
         h.own_key = h.other = FALSE;
-        error = appx_pkg_users(env, full_name, holders_cb, &h);
+        error = appx_pkg_users_closed(env, full_name, holders_cb, &h);
         if (error && error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return error;
         /* a caller with no key of its own for the package finds nothing, as in appx_op_remove: the all-users path is for a holder */
         all_users = h.own_key && !h.other;

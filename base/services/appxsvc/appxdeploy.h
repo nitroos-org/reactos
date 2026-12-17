@@ -175,6 +175,9 @@ DWORD appx_registered_sync(const struct appx_env *env);
 /* Calls CALLBACK for every SID that has a key for FULL_NAME (all Users\<SID>), with its State */
 typedef BOOL (*appx_user_callback)(void *context, const WCHAR *sid, DWORD state);
 DWORD appx_pkg_users(const struct appx_env *env, const WCHAR *full_name, appx_user_callback callback, void *context);
+/* The same walk for a decision that must not miss a holder: a user key or package key that exists but cannot be opened is reported as a
+ * registered user. */
+DWORD appx_pkg_users_closed(const struct appx_env *env, const WCHAR *full_name, appx_user_callback callback, void *context);
 /* Calls CALLBACK for every package key of SID, with its State (1 registered, 4 registration pending, 2 removal pending) */
 typedef BOOL (*appx_pending_callback)(void *context, const WCHAR *full_name, DWORD state);
 DWORD appx_user_keys(const struct appx_env *env, const WCHAR *sid, appx_pending_callback callback, void *context);
