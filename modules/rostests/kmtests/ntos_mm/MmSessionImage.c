@@ -58,7 +58,7 @@ typedef ULONG TEST_PTE_VALUE;
 
 /* Session image space (the top of session space) */
 #if defined(_M_AMD64)
-#define IS_SESSION_IMAGE(Va) (((ULONG_PTR)(Va) >= 0xFFFFF97FFF000000ULL) && ((ULONG_PTR)(Va) < 0xFFFFF98000000000ULL))
+#define IS_SESSION_IMAGE(Va) (((ULONG_PTR)(Va) >= 0xFFFFF97FFE000000ULL) && ((ULONG_PTR)(Va) < 0xFFFFF98000000000ULL))
 #else
 #define IS_SESSION_IMAGE(Va) (((ULONG_PTR)(Va) >= 0xBF800000UL) && ((ULONG_PTR)(Va) < 0xC0000000UL))
 #endif
@@ -290,7 +290,7 @@ START_TEST(MmSessionImage)
     Status = Load(Member0, &NameA, &A0);
     if (Status == STATUS_CONFLICTING_ADDRESSES)
     {
-        /* The range for session images (16 MB on amd64, 8 MB on i386) holds the images loaded before this one;
+        /* The range for session images (32 MB on amd64, 8 MB on i386) holds the images loaded before this one;
            the win32k of a debug build alone is 11 MB on amd64. With no room left there is nothing to test */
         skip(FALSE, "No room in session image space for the test images\n");
         goto Out;
