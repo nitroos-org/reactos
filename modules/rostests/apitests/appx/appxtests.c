@@ -827,19 +827,37 @@ out:
 /* a firewall rule of the package: some string value under the firewall's service key names "NitroAppx <full> <n>" */
 static BOOL fw_scan(HKEY key, const WCHAR *needle, int depth)
 {
-    WCHAR name[260], data[1500];
-    DWORD i, nl, dl, type;
+    WCHAR name[260], *data;
+    DWORD i, nl, dl, type, size = 1500, maxdata, error, tries;
     BOOL found = FALSE;
     HKEY sub;
 
+    data = HeapAlloc(GetProcessHeap(), 0, size * sizeof(WCHAR));
+    if (!data) return FALSE;
     for (i = 0; !found; i++)
     {
-        nl = _countof(name); dl = sizeof(data) - sizeof(WCHAR);
-        if (RegEnumValueW(key, i, name, &nl, NULL, &type, (BYTE *)data, &dl)) break;
-        if (type != REG_SZ) continue;
+        for (tries = 0;; tries++)
+        {
+            nl = _countof(name); dl = (size - 1) * sizeof(WCHAR);
+            error = RegEnumValueW(key, i, name, &nl, NULL, &type, (BYTE *)data, &dl);
+            if (error != ERROR_MORE_DATA || tries == 2) break;
+            /* a value longer than the buffer (or a name longer than 259 units): grow the buffer to the longest value of the key and read it again */
+            if (!RegQueryInfoKeyW(key, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &maxdata, NULL, NULL) && maxdata / sizeof(WCHAR) + 2 > size)
+            {
+                WCHAR *grown;
+
+                size = maxdata / sizeof(WCHAR) + 2;
+                grown = HeapReAlloc(GetProcessHeap(), 0, data, size * sizeof(WCHAR));
+                if (!grown) { HeapFree(GetProcessHeap(), 0, data); return FALSE; }
+                data = grown;
+            }
+        }
+        if (error == ERROR_NO_MORE_ITEMS) break;
+        if (error || type != REG_SZ) continue;              /* a value that could not be read (still too long) is skipped, the scan goes on */
         data[dl / sizeof(WCHAR)] = 0;
         if (wcsstr(data, needle)) found = TRUE;
     }
+    HeapFree(GetProcessHeap(), 0, data);
     for (i = 0; !found && depth > 0; i++)
     {
         nl = _countof(name);
