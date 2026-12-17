@@ -149,6 +149,9 @@ HRESULT SHELL32_CoCreateInitSF (LPCITEMIDLIST pidlRoot, const GUID* clsid,
 #endif
 
 HRESULT SHELL32_AppsFolderIdToLink(LPCWSTR id, LPWSTR out, UINT cch);
+/* S_OK: PIDL is an item of the applications folder and its id is in ID; S_FALSE: PIDL is not under that folder (or is the folder);
+ * E_INVALIDARG: PIDL is under that folder and is not a valid item */
+HRESULT SHELL32_AppsFolderIdFromPidl(LPCITEMIDLIST pidl, LPWSTR id, UINT cch);
 BOOL SHELL32_EnumPackagedApps(BOOL (*pfnCallback)(PVOID, LPCWSTR, LPCWSTR, LPCWSTR), PVOID pCtx);
 HRESULT SHELL32_BindToSF (LPCITEMIDLIST pidlRoot, PERSIST_FOLDER_TARGET_INFO* ppfti,
                 LPCITEMIDLIST pidl, const GUID* clsid, REFIID riid, LPVOID *ppvOut);

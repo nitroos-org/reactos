@@ -687,8 +687,40 @@ static DWORD register_app(const struct appx_env *env, const struct appx_user_tar
     return register_aliases(env, target, full_name, family, aumid, a, artifacts);
 }
 
-/* removes what the artifacts name, as the user; what is not what was written stays */
-static void remove_artifacts(const struct appx_user_target *target, const WCHAR *artifacts)
+/* Does the program that COMMAND starts live in the directory of package FULL_NAME (a path component, any case)? A protocol key
+ * this code made may be rewritten later by the package's own application (a command line with its own switches); that key still
+ * belongs to the package: the program it starts goes with it. A command that starts a program elsewhere is not ours. */
+static BOOL command_in_package(const WCHAR *command, const WCHAR *full_name)
+{
+    WCHAR program[MAX_PATH * 2 + 16], component[300];
+    const WCHAR *end, *p;
+    size_t len, flen = wcslen(full_name);
+
+    if (flen + 3 >= _countof(component)) return FALSE;
+    while (*command == L' ') command++;
+    if (*command == L'"')
+    {
+        command++;
+        end = wcschr(command, L'"');
+    }
+    else
+        end = wcschr(command, L' ');
+    len = end ? (size_t)(end - command) : wcslen(command);
+    if (!len || len >= _countof(program)) return FALSE;
+    memcpy(program, command, len * sizeof(WCHAR));
+    program[len] = 0;
+    component[0] = L'\\';
+    memcpy(component + 1, full_name, flen * sizeof(WCHAR));
+    component[flen + 1] = L'\\';
+    component[flen + 2] = 0;
+    for (p = program; *p; p++)
+        if (!_wcsnicmp(p, component, flen + 2)) return TRUE;
+    return FALSE;
+}
+
+/* removes what the artifacts name, as the user; what is not what was written stays (a protocol key whose command was rewritten
+ * stays unless the program it starts is inside the package that goes) */
+static void remove_artifacts(const struct appx_user_target *target, const WCHAR *artifacts, const WCHAR *full_name)
 {
     const WCHAR *e, *rest;
 
@@ -779,7 +811,7 @@ static void remove_artifacts(const struct appx_user_target *target, const WCHAR 
                 {
                     have[size / sizeof(WCHAR)] = 0;
                     RegCloseKey(k);
-                    if (!wcscmp(have, cmd))
+                    if (!wcscmp(have, cmd) || command_in_package(have, full_name))
                     {
                         /* bottom up, each only if empty (RegDeleteKey refuses a key with subkeys) */
                         _snwprintf(path, _countof(path), L"%ls\\shell\\open\\command", scheme);
@@ -825,7 +857,7 @@ static DWORD user_remove(const struct appx_env *env, const struct appx_user_targ
     if (error && error != ERROR_FILE_NOT_FOUND) return error;
     error = appx_hook(env, "unregister-marked");
     if (error) { HeapFree(GetProcessHeap(), 0, artifacts); return error; }
-    if (artifacts) { remove_artifacts(target, artifacts); remove_alias_dirs(target, artifacts); }
+    if (artifacts) { remove_artifacts(target, artifacts, full_name); remove_alias_dirs(target, artifacts); }
     HeapFree(GetProcessHeap(), 0, artifacts);
     error = appx_hook(env, "artifacts-removed");
     if (error) return error;

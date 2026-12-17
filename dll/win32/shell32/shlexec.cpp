@@ -2556,6 +2556,58 @@ static BOOL SHELL_execute(LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc)
         FIXME("flags ignored: 0x%08x\n", sei_tmp.fMask & unsupportedFlags);
     }
 
+    /* shell:::{applications folder}\<id> is the same start as shell:AppsFolder\<id> (measured on Windows 10, W5-16): from here on it is that string */
+    {
+        static const WCHAR szAppsGuid[] = L"shell:::{4234D49B-0245-4DF3-B780-3893943456E1}\\";
+        const SIZE_T cchGuid = _countof(szAppsGuid) - 1;
+
+        if (!StrIsNullOrEmpty(sei_tmp.lpFile) && !_wcsnicmp(sei_tmp.lpFile, szAppsGuid, cchGuid) && sei_tmp.lpFile[cchGuid])
+        {
+            CHeapPtr<WCHAR, CLocalAllocator> pszApp;
+            SIZE_T cch = 17 + wcslen(sei_tmp.lpFile + cchGuid) + 1;
+            if (!pszApp.Allocate(cch))
+            {
+                sei->hInstApp = (HINSTANCE)UlongToHandle(SE_ERR_OOM);
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return FALSE;
+            }
+            StringCchPrintfW(pszApp, cch, L"shell:AppsFolder\\%s", sei_tmp.lpFile + cchGuid);
+            wszApplicationName.Attach(pszApp.Detach());
+            sei_tmp.lpFile = wszApplicationName;
+        }
+    }
+
+    /* An item list that is an item of the applications folder is started as shell:AppsFolder\<id>: the one decision below (the record
+     * of the package family, the store root) applies to it and nothing else decides. It is never a file name: an item list under that
+     * folder that is not a valid item (strings missing, something below the item) is refused, 2. */
+    if ((sei_tmp.fMask & SEE_MASK_IDLIST) && sei_tmp.lpIDList)
+    {
+        WCHAR szId[MAX_PATH];
+        HRESULT hrApp = SHELL32_AppsFolderIdFromPidl((LPCITEMIDLIST)sei_tmp.lpIDList, szId, _countof(szId));
+        if (hrApp == S_OK)
+        {
+            CHeapPtr<WCHAR, CLocalAllocator> pszApp;
+            if (!pszApp.Allocate(17 + wcslen(szId) + 1))
+            {
+                sei->hInstApp = (HINSTANCE)UlongToHandle(SE_ERR_OOM);
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return FALSE;
+            }
+            StringCchPrintfW(pszApp, 17 + wcslen(szId) + 1, L"shell:AppsFolder\\%s", szId);
+            wszApplicationName.Attach(pszApp.Detach());
+            sei_tmp.lpFile = wszApplicationName;
+            sei_tmp.lpIDList = NULL;
+            sei_tmp.fMask &= ~(SEE_MASK_INVOKEIDLIST | SEE_MASK_DOENVSUBST);
+            appKnownSingular = TRUE;
+        }
+        else if (FAILED(hrApp))
+        {
+            sei->hInstApp = (HINSTANCE)UlongToHandle(SE_ERR_FNF);
+            SetLastError(ERROR_FILE_NOT_FOUND);
+            return FALSE;
+        }
+    }
+
     /* An item list that is a URL (an item of the Internet folder) is executed as the URL string: the same
      * protocol lookup, so the string and the item list cannot differ. */
     if ((sei_tmp.fMask & SEE_MASK_IDLIST) && sei_tmp.lpIDList)

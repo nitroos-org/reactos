@@ -2255,14 +2255,14 @@ static void ntfs_mft_order_range(struct ntfs_volume *vol, s64 pos, s64 end, int 
  * and record 0's $MFTMirr copy.  Then, after another flush, the rest of the transaction: the index entry that names a new
  * record.  In a transaction without a stage of the root's index (the stages are written before these groups), no flush
  * boundary leaves record 0 different from its copy, record 0 covering a record that is not on the medium, or a name pointing
- * past the end of $MFT as the medium has it.  One exception: a new extension record of the root directory in this new space
- * (ntfs_index_new_mft_record) gives record 0 and $MFT's extension records the root's class KJ_ORD_NEW, which the merge keeps
- * (kj_ord_merge_s), while the copy keeps KJ_ORD_ALLOC: record 0 then goes with the new records and its copy in the second
- * group, so the pair can differ at that one flush boundary.  The replay at mount keeps the same order (the classes are in the
- * transaction's descriptors).  When $MFT has a non-resident attribute list, record 0 and its extension records stay in the
- * last group (their list has no class here), the new records still go first; the same when the extension records' lock is
- * taken by someone else.  Without the journal nothing is done here (the mirror copy follows record 0 after a flush:
- * ntfs_mirror_after_primary).  Without memory for the hint entries the step is written in the pass's plain order (one group).
+ * past the end of $MFT as the medium has it.  When the same transaction gives the root directory a new extension record
+ * (ntfs_index_new_mft_record), record 0, its copy and $MFT's extension records take the root's class KJ_ORD_NEW, which the
+ * merge keeps (kj_ord_merge_s): then they go together in the first group with the new records.  The replay at mount keeps
+ * the same order (the classes are in the transaction's descriptors).  When $MFT has a non-resident attribute list, record 0
+ * and its extension records stay in the last group (their list has no class here), the new records still go first; the same
+ * when the extension records' lock is taken by someone else.  Without the journal nothing is done here (the mirror copy
+ * follows record 0 after a flush: ntfs_mirror_after_primary).  Without memory for the hint entries the step is written in the
+ * pass's plain order (one group).
  */
 static void ntfs_mft_growth_order(struct ntfs_volume *vol, s64 old_init, s64 new_init)
 {

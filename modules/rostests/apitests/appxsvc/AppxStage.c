@@ -171,6 +171,8 @@ static BYTE big[65536 * 2 + 5];
 
 static const char *g_base_manifest;     /* when set, the manifest to start from (instead of pk_default_manifest) */
 static const char *g_lie_mode;          /* when set, the package has the part lie/mode with this text (AppxLyingWorker) */
+static DWORD g_wait_waits, g_wait_early, g_wait_early_ms;   /* the 20000-file row: how many waits, and how many returned a non-final state well before their 60 s */
+static DWORD g_wait_final_ms;           /* when set, Run waits again (60 s at a time) until the state is final, for at most this long (the 20000-file row) */
 static DWORD g_extra_files;             /* when set, the package has this many more one-byte files under many/ (AppxQuotaPost) */
 
 /* Builds a package of the manifest with PUBLISHER, writes it as NAME in the test directory and signs it (SIGNER NULL:
@@ -311,6 +313,17 @@ struct result
     DWORD begin, state, error, extended;
 };
 
+/* a wait of the 20000-file row that came back with a state that is not final after much less than its 60 s is the service ending the wait early (not load) */
+static void NoteWait(DWORD Took, DWORD State)
+{
+    g_wait_waits++;
+    if ((State == APPXSVC_STATE_QUEUED || State == APPXSVC_STATE_PROCESSING) && Took < 55000)
+    {
+        g_wait_early++;
+        g_wait_early_ms = Took;
+    }
+}
+
 /* Add (or another kind) of TARGET by the caller whose impersonation token is TOKEN (NULL: this process) */
 static void Run(HANDLE Token, DWORD Kind, PCWSTR Target, struct result *R)
 {
@@ -318,7 +331,7 @@ static void Run(HANDLE Token, DWORD Kind, PCWSTR Target, struct result *R)
     APPXSVC_REQUEST Request = { Kind, 0, (WCHAR *)Target };
     APPXSVC_STATUS Status = { 0 };
     GUID Id;
-    DWORD Extended = 0;
+    DWORD Extended = 0, WaitAt;
 
     memset(R, 0, sizeof(*R));
     if (Token) SetThreadToken(NULL, Token);
@@ -337,6 +350,7 @@ static void Run(HANDLE Token, DWORD Kind, PCWSTR Target, struct result *R)
     if (R->begin) { R->extended = Extended; goto Done; }
     Binding = Bind();
     if (!Binding) { R->begin = 0xB1D00002; goto Done; }
+    WaitAt = GetTickCount();
     RpcTryExcept
     {
         R->begin = AppxWait(Binding, &Id, 60000, &Status);
@@ -347,6 +361,31 @@ static void Run(HANDLE Token, DWORD Kind, PCWSTR Target, struct result *R)
     }
     RpcEndExcept
     RpcBindingFree(&Binding);
+    if (g_wait_final_ms && !R->begin) NoteWait(GetTickCount() - WaitAt, Status.State);
+    if (g_wait_final_ms && !R->begin)
+    {
+        DWORD Begun = GetTickCount();
+
+        while (Status.State == APPXSVC_STATE_QUEUED || Status.State == APPXSVC_STATE_PROCESSING)
+        {
+            if (GetTickCount() - Begun >= g_wait_final_ms) break;
+            Binding = Bind();
+            if (!Binding) { R->begin = 0xB1D00002; goto Done; }
+            WaitAt = GetTickCount();
+            RpcTryExcept
+            {
+                R->begin = AppxWait(Binding, &Id, 60000, &Status);
+            }
+            RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+            {
+                R->begin = RpcExceptionCode();
+            }
+            RpcEndExcept
+            RpcBindingFree(&Binding);
+            if (R->begin) break;
+            NoteWait(GetTickCount() - WaitAt, Status.State);
+        }
+    }
     R->state = Status.State;
     R->error = Status.ErrorCode;
     R->extended = Status.ExtendedCode;
@@ -368,6 +407,33 @@ static BOOL StartIt(SC_HANDLE Service)
     return FALSE;
 }
 
+/* the package families that these programs stage themselves (AppxStage, AppxUpgrade, AppxQuotaPost, AppxLyingWorker): a package of any other family
+ * (a real one installed on the machine) is not theirs. They count, find, remove and look up the keys of THESE families only: a test must not
+ * remove what it did not install. The prefix is the start of the package's full name (<Name>_<version>_<arch>__<publisher id>); the publisher
+ * ids of the rows differ (the test signer, an extended-validation shaped subject, "Somebody else"), the names do not. */
+static const struct { PCWSTR Prefix; PCSTR Rows; } g_OwnFamilies[] =
+{
+    { L"Test.App_",     "the default name: the add, remove, key, activation, upgrade, publisher, dependency and lying-worker rows" },
+    { L"Test.Sweep_",   "the sweep row" },
+    { L"Test.Keyless_", "the row of a package without a key" },
+    { L"Test.Fa",       "the F rows: Test.Fa00 .. Test.Fa17" },
+    { L"Test.Time",     "the T rows: Test.Time00 .., Test.TimeB, Test.TimeC" },
+    { L"Test.Hd_",      "the H rows" },
+    { L"Test.Up",       "the U rows: Test.Up1, Test.Up2" },
+    { L"Test.Run1_",    "the W row" },
+    { L"Test.Held",     "the handle rows: Test.Held1, Test.Held2" },
+    { L"Test.Many",     "the 20000-file row: Test.Many20000" },
+};
+
+static BOOL IsOwnName(PCWSTR Name)
+{
+    DWORD i;
+
+    for (i = 0; i < ARRAYSIZE(g_OwnFamilies); i++)
+        if (!_wcsnicmp(Name, g_OwnFamilies[i].Prefix, wcslen(g_OwnFamilies[i].Prefix))) return TRUE;
+    return FALSE;
+}
+
 /* counts what is in a directory of the package root (the administrators may list it): the staging directory, or the root itself
  * (without the staging directory) */
 static DWORD CountIn(BOOL Staging)
@@ -383,13 +449,13 @@ static DWORD CountIn(BOOL Staging)
     if (Handle == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND ? 0 : 0xFFFF;
     do
     {
-        if (wcscmp(Find.cFileName, L".") && wcscmp(Find.cFileName, L"..") && (Staging || wcscmp(Find.cFileName, L".nitro-staging"))) Count++;
+        if (wcscmp(Find.cFileName, L".") && wcscmp(Find.cFileName, L"..") && (Staging || (wcscmp(Find.cFileName, L".nitro-staging") && IsOwnName(Find.cFileName)))) Count++;
     } while (FindNextFileW(Handle, &Find));
     FindClose(Handle);
     return Count;
 }
 
-/* the name of the one directory in the package root (a staged package's full name) */
+/* the name of the first directory of the package root that is one of this test's own packages (a staged package's full name) */
 static BOOL FirstRootEntry(PWSTR Name, DWORD Count)
 {
     WCHAR Path[MAX_PATH], Root[MAX_PATH];
@@ -403,7 +469,7 @@ static BOOL FirstRootEntry(PWSTR Name, DWORD Count)
     if (Handle == INVALID_HANDLE_VALUE) return FALSE;
     do
     {
-        if (wcscmp(Find.cFileName, L".") && wcscmp(Find.cFileName, L"..") && wcscmp(Find.cFileName, L".nitro-staging") && !Found)
+        if (wcscmp(Find.cFileName, L".") && wcscmp(Find.cFileName, L"..") && wcscmp(Find.cFileName, L".nitro-staging") && IsOwnName(Find.cFileName) && !Found)
         {
             wcsncpy(Name, Find.cFileName, Count);
             Name[Count - 1] = 0;
@@ -441,6 +507,32 @@ static DWORD KeyAt(HANDLE Token, DWORD Index, APPXSVC_KEY *Key)
     return Error;
 }
 
+/* the caller's key of the package FULL (its own, whatever other keys the caller has), or ERROR_NO_MORE_ITEMS */
+static DWORD KeyNamed(HANDLE Token, PCWSTR Full, APPXSVC_KEY *Key)
+{
+    DWORD i, Error;
+
+    for (i = 0; i < 64; i++)
+    {
+        Error = KeyAt(Token, i, Key);
+        if (Error != ERROR_SUCCESS) return Error;
+        if (!_wcsicmp(Key->FullName, Full)) return ERROR_SUCCESS;
+    }
+    memset(Key, 0, sizeof(*Key));
+    return ERROR_NO_MORE_ITEMS;
+}
+
+/* how many keys of this test's own families the caller has */
+static DWORD OwnKeyCount(HANDLE Token)
+{
+    APPXSVC_KEY Key;
+    DWORD i, Count = 0;
+
+    for (i = 0; i < 64 && KeyAt(Token, i, &Key) == ERROR_SUCCESS; i++)
+        if (IsOwnName(Key.FullName)) Count++;
+    return Count;
+}
+
 static DWORD ReportAs(HANDLE Token, PCWSTR Full, DWORD Outcome)
 {
     handle_t Binding;
@@ -468,19 +560,19 @@ static DWORD ReportAs(HANDLE Token, PCWSTR Full, DWORD Outcome)
 static void KeyRows(const char *What, HANDLE Token, PCWSTR Full)
 {
     APPXSVC_KEY Key;
-    DWORD Error = KeyAt(Token, 0, &Key);
+    DWORD Error = KeyNamed(Token, Full, &Key);
 
     ok(Error == ERROR_SUCCESS && Key.State == 4 && !wcscmp(Key.FullName, Full), "%s: own key: %lu state %lu name %ls (expected State 4, the package)\n", What, Error, Key.State, Key.FullName);
-    ok(KeyAt(Token, 1, &Key) == ERROR_NO_MORE_ITEMS, "%s: a second key\n", What);
+    ok(OwnKeyCount(Token) == 1, "%s: %lu keys of the test's own packages, expected one\n", What, OwnKeyCount(Token));
     ok(ReportAs(Token, Full, 99) == ERROR_INVALID_PARAMETER, "%s: an unknown outcome\n", What);
     ok(ReportAs(Token, L"Nobody.Else_1.0.0.0_x64__0000000000000", APPX_REPORT_REGISTERED) == ERROR_SUCCESS, "%s: a report for a package without a key\n", What);
-    ok(KeyAt(Token, 1, &Key) == ERROR_NO_MORE_ITEMS, "%s: that report made a key\n", What);
+    ok(OwnKeyCount(Token) == 1, "%s: that report made a key (%lu keys of the test's own packages)\n", What, OwnKeyCount(Token));
     ok(ReportAs(Token, Full, APPX_REPORT_REMOVED) == ERROR_SUCCESS, "%s: a REMOVED report for a pending registration\n", What);
-    ok(KeyAt(Token, 0, &Key) == ERROR_SUCCESS && Key.State == 4, "%s: a REMOVED report changed a registration that is pending (State %lu)\n", What, Key.State);
+    ok(KeyNamed(Token, Full, &Key) == ERROR_SUCCESS && Key.State == 4, "%s: a REMOVED report changed a registration that is pending (State %lu)\n", What, Key.State);
     ok(ReportAs(Token, Full, APPX_REPORT_REGISTERED) == ERROR_SUCCESS, "%s: the report\n", What);
-    ok(KeyAt(Token, 0, &Key) == ERROR_SUCCESS && Key.State == 1, "%s: the report did not clear the pending flag (State %lu)\n", What, Key.State);
+    ok(KeyNamed(Token, Full, &Key) == ERROR_SUCCESS && Key.State == 1, "%s: the report did not clear the pending flag (State %lu)\n", What, Key.State);
     ok(ReportAs(Token, Full, APPX_REPORT_REMOVED) == ERROR_SUCCESS, "%s: a REMOVED report for a holder\n", What);
-    ok(KeyAt(Token, 0, &Key) == ERROR_SUCCESS && Key.State == 1, "%s: a false REMOVED report changed a registered key (State %lu)\n", What, Key.State);
+    ok(KeyNamed(Token, Full, &Key) == ERROR_SUCCESS && Key.State == 1, "%s: a false REMOVED report changed a registered key (State %lu)\n", What, Key.State);
 }
 
 /* an Add that completed: the package is staged and the caller has a key (user side pending); the same caller's Remove takes both away */
@@ -1630,6 +1722,53 @@ static BOOL StoreTaskDelete(void)
     return RunTool(L"schtasks.exe /query /tn NitroStore") != 0;   /* the query of a task that is not there fails */
 }
 
+/* a task of a test is gone (deleted, and the query of it fails) */
+static BOOL TaskGone(PCWSTR Name)
+{
+    WCHAR Command[128];
+
+    _snwprintf(Command, _countof(Command), L"schtasks.exe /delete /tn %ls /f", Name);
+    RunTool(Command);
+    _snwprintf(Command, _countof(Command), L"schtasks.exe /query /tn %ls", Name);
+    return RunTool(Command) != 0;
+}
+
+/* The tasks that run this program as SYSTEM (NitroHandoff, NitroUpgrade) have a start date long past, so they do not fire by themselves, and their
+ * program does nothing unless the file <result>.armed exists: the caller makes it before the run and deletes it after (a task that is left and runs
+ * later finds nothing). */
+static void ArmedName(PCWSTR Result, WCHAR *Out)
+{
+    _snwprintf(Out, MAX_PATH + 8, L"%ls.armed", Result);
+}
+
+static BOOL ArmResult(PCWSTR Result)
+{
+    WCHAR Marker[MAX_PATH + 8];
+    HANDLE File;
+
+    ArmedName(Result, Marker);
+    File = CreateFileW(Marker, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (File == INVALID_HANDLE_VALUE) return FALSE;
+    CloseHandle(File);
+    return TRUE;
+}
+
+static void DisarmResult(PCWSTR Result)
+{
+    WCHAR Marker[MAX_PATH + 8];
+
+    ArmedName(Result, Marker);
+    ok(DeleteFileW(Marker) || GetLastError() == ERROR_FILE_NOT_FOUND, "the marker %ls is still there: %lu\n", Marker, GetLastError());
+}
+
+static BOOL ResultArmed(PCWSTR Result)
+{
+    WCHAR Marker[MAX_PATH + 8];
+
+    ArmedName(Result, Marker);
+    return GetFileAttributesW(Marker) != INVALID_FILE_ATTRIBUTES;
+}
+
 static BOOL StoreProgramTask(PCWSTR What, PCWSTR Full)
 {
     WCHAR Exe[MAX_PATH], Result[MAX_PATH], Command[MAX_PATH * 3];
@@ -1701,8 +1840,9 @@ static void PackagesHealAcl(void)
         {
             ACE_HEADER *Ace;
 
-            if (GetAce(Dacl, i - 1, (void **)&Ace) && Ace->AceType == ACCESS_DENIED_ACE_TYPE &&
-                EqualSid((PSID)&((ACCESS_DENIED_ACE *)Ace)->SidStart, Me))
+            /* the entry of PackagesReadDenied and no other: deny, KEY_READ, no inheritance flags, this user */
+            if (GetAce(Dacl, i - 1, (void **)&Ace) && Ace->AceType == ACCESS_DENIED_ACE_TYPE && Ace->AceFlags == 0 &&
+                ((ACCESS_DENIED_ACE *)Ace)->Mask == KEY_READ && EqualSid((PSID)&((ACCESS_DENIED_ACE *)Ace)->SidStart, Me))
             {
                 DeleteAce(Dacl, i - 1);
                 Removed++;
@@ -1719,6 +1859,103 @@ static void PackagesHealAcl(void)
     RegCloseKey(Key);
 }
 
+/* the extension keys (".App_<publisher id>!App") that point to the class of the rows */
+static void ClassExtensionsHeal(void)
+{
+    HKEY Classes;
+    DWORD Index, Len;
+    WCHAR Name[MAX_PATH], Value[64], Names[8][MAX_PATH];
+    int Count = 0, k;
+
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes", 0, KEY_READ, &Classes) != ERROR_SUCCESS) return;
+    for (Index = 0; ; Index++)
+    {
+        HKEY Sub;
+        DWORD Size = sizeof(Value) - sizeof(WCHAR), Type;
+
+        Len = _countof(Name);
+        if (RegEnumKeyExW(Classes, Index, Name, &Len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+        if (_wcsnicmp(Name, L".App_", 5) || Count >= 8) continue;
+        if (RegOpenKeyExW(Classes, Name, 0, KEY_QUERY_VALUE, &Sub) != ERROR_SUCCESS) continue;
+        Value[0] = 0;
+        if (RegQueryValueExW(Sub, NULL, NULL, &Type, (BYTE *)Value, &Size) == ERROR_SUCCESS && Type == REG_SZ)
+        {
+            Value[Size / sizeof(WCHAR)] = 0;
+            if (!_wcsicmp(Value, L"NitroAppxRowClass")) wcscpy(Names[Count++], Name);
+        }
+        RegCloseKey(Sub);
+    }
+    RegCloseKey(Classes);
+    for (k = 0; k < Count; k++)
+    {
+        trace("self-heal: the extension key %ls is taken away\n", Names[k]);
+        ClassKeysRemove(Names[k]);
+    }
+}
+
+/* the class of the folder that an item list binds to as its parent */
+static BOOL ParentIsAppsFolder(PIDLIST_ABSOLUTE List)
+{
+    static const GUID AppsFolder = { 0x4234D49B, 0x0245, 0x4DF3, { 0xB7, 0x80, 0x38, 0x93, 0x94, 0x34, 0x56, 0xE1 } };
+    IShellFolder *Folder = NULL;
+    IPersist *Persist = NULL;
+    PCUITEMID_CHILD Child = NULL;
+    HRESULT Init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    CLSID Class = { 0 };
+    BOOL Same = FALSE;
+
+    if (SUCCEEDED(SHBindToParent(List, &IID_IShellFolder, (void **)&Folder, &Child)) && Folder)
+    {
+        if (SUCCEEDED(Folder->lpVtbl->QueryInterface(Folder, &IID_IPersist, (void **)&Persist)) && Persist)
+        {
+            if (SUCCEEDED(Persist->lpVtbl->GetClassID(Persist, &Class))) Same = IsEqualGUID(&Class, &AppsFolder);
+            Persist->lpVtbl->Release(Persist);
+        }
+        Folder->lpVtbl->Release(Folder);
+    }
+    if (SUCCEEDED(Init)) CoUninitialize();
+    return Same;
+}
+
+/* a read-only directory of the test's own directory with a desktop.ini that names the applications folder's class: a file-system folder binds it
+ * through that class (the row "a list that reaches the folder without its item"); taken away again here and by the self-heal */
+static void JunctionDirPath(PWSTR Dir, PWSTR Ini)
+{
+    _snwprintf(Dir, MAX_PATH, L"%ls\\NitroJunctionRow", g_dir);
+    _snwprintf(Ini, MAX_PATH, L"%ls\\desktop.ini", Dir);
+}
+
+static void JunctionDirRemove(void)
+{
+    WCHAR Dir[MAX_PATH], Ini[MAX_PATH];
+
+    JunctionDirPath(Dir, Ini);
+    SetFileAttributesW(Ini, FILE_ATTRIBUTE_NORMAL);
+    DeleteFileW(Ini);
+    SetFileAttributesW(Dir, FILE_ATTRIBUTE_NORMAL);
+    RemoveDirectoryW(Dir);
+}
+
+static BOOL JunctionDirMake(void)
+{
+    WCHAR Dir[MAX_PATH], Ini[MAX_PATH];
+    static const char Text[] = "[.ShellClassInfo]\r\nCLSID={4234D49B-0245-4DF3-B780-3893943456E1}\r\n";
+    HANDLE File;
+    DWORD Written;
+    BOOL Done = FALSE;
+
+    JunctionDirRemove();
+    JunctionDirPath(Dir, Ini);
+    if (!CreateDirectoryW(Dir, NULL)) return FALSE;
+    File = CreateFileW(Ini, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File != INVALID_HANDLE_VALUE)
+    {
+        Done = WriteFile(File, Text, sizeof(Text) - 1, &Written, NULL) && Written == sizeof(Text) - 1;
+        CloseHandle(File);
+    }
+    return Done && SetFileAttributesW(Dir, FILE_ATTRIBUTE_READONLY);
+}
+
 static void SelfHeal(void)
 {
     WCHAR Pf[MAX_PATH], Pattern[MAX_PATH], Dir[MAX_PATH], Probe[MAX_PATH * 2], Store[MAX_PATH];
@@ -1726,6 +1963,7 @@ static void SelfHeal(void)
     HANDLE Handle;
     int Form;
 
+    JunctionDirRemove();
     PackagesHealAcl();
     /* directories of the test package without a record below the store */
     if (!GetEnvironmentVariableW(L"ProgramFiles", Pf, MAX_PATH)) wcscpy(Pf, L"C:\\Program Files");
@@ -1743,22 +1981,40 @@ static void SelfHeal(void)
         FindClose(Handle);
         for (k = 0; k < Count; k++)
         {
+            /* only a directory without a package record: the directory of a staged package is not touched */
+            WCHAR Record[MAX_PATH * 2];
+            HKEY Key;
+            LONG Open;
+
+            _snwprintf(Record, _countof(Record), L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages\\%ls", Names[k]);
+            Open = RegOpenKeyExW(HKEY_LOCAL_MACHINE, Record, 0, KEY_READ | KEY_WOW64_64KEY, &Key);
+            if (Open == ERROR_SUCCESS) RegCloseKey(Key);
+            if (Open != ERROR_FILE_NOT_FOUND)
+            {
+                trace("self-heal: the directory %ls has a package record (or it cannot be told: %ld): not touched\n", Names[k], Open);
+                continue;
+            }
             trace("self-heal: the directory %ls below the package store is taken away\n", Names[k]);
             StoreProgramTask(L"remove", Names[k]);
         }
     }
     StoreTaskDelete();
+    ok(TaskGone(L"NitroHandoff"), "self-heal: the task NitroHandoff is still there\n");
+    ok(TaskGone(L"NitroUpgrade"), "self-heal: the task NitroUpgrade is still there\n");
+    ok(TaskGone(L"NitroQuotaPost"), "self-heal: the task NitroQuotaPost is still there\n");
     /* a drive letter that points to the store */
     _snwprintf(Store, MAX_PATH, L"\\??\\%ls\\WindowsApps", Pf);
     for (Form = 'Z'; Form >= 'D'; Form--)
     {
         WCHAR Drive[3] = { (WCHAR)Form, L':', 0 };
 
-        if (QueryDosDeviceW(Drive, Probe, _countof(Probe)) && !_wcsnicmp(Probe, Store, wcslen(Store)))
+        if (QueryDosDeviceW(Drive, Probe, _countof(Probe)) && !_wcsnicmp(Probe, Store, wcslen(Store)) &&
+            (!Probe[wcslen(Store)] || Probe[wcslen(Store)] == L'\\'))
         {
             trace("self-heal: the drive %ls that points to the store is taken away\n", Drive);
             DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_RAW_TARGET_PATH | DDD_EXACT_MATCH_ON_REMOVE, Drive, Probe);
-            if (QueryDosDeviceW(Drive, Probe, _countof(Probe)) && !_wcsnicmp(Probe, Store, wcslen(Store)))
+            if (QueryDosDeviceW(Drive, Probe, _countof(Probe)) && !_wcsnicmp(Probe, Store, wcslen(Store)) &&
+                (!Probe[wcslen(Store)] || Probe[wcslen(Store)] == L'\\'))
                 DefineDosDeviceW(DDD_REMOVE_DEFINITION, Drive, NULL);
         }
     }
@@ -1794,6 +2050,83 @@ static void SelfHeal(void)
         }
     }
     ClassKeysRemove(NULL);
+    ClassExtensionsHeal();
+}
+
+/* the item list of shell:AppsFolder\<id> (what a folder window would hold for the item) */
+static PIDLIST_ABSOLUTE ItemListOf(PCWSTR Name)
+{
+    PIDLIST_ABSOLUTE Pidl = NULL;
+    HRESULT Init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+
+    if (FAILED(SHParseDisplayName(Name, NULL, &Pidl, 0, NULL))) Pidl = NULL;
+    if (SUCCEEDED(Init)) CoUninitialize();
+    return Pidl;
+}
+
+/* an item list made by hand: the folder's own first element of REAL, then one item of the applications folder with these strings (BAD: an item
+ * without the strings) */
+static PIDLIST_ABSOLUTE ForgedItemList(PIDLIST_ABSOLUTE Real, PCWSTR Id, PCWSTR Lnk, PCWSTR Name, PCWSTR Target, BOOL Bad)
+{
+    WORD First = *(WORD *)Real, Item;
+    SIZE_T Bytes = (wcslen(Id) + wcslen(Lnk) + wcslen(Name) + wcslen(Target) + 4) * sizeof(WCHAR);
+    BYTE *Out;
+
+    Item = Bad ? 4 : (WORD)(4 + Bytes);
+    Out = CoTaskMemAlloc(First + Item + sizeof(WORD));
+    if (!Out) return NULL;
+    memset(Out, 0, First + Item + sizeof(WORD));
+    memcpy(Out, Real, First);
+    *(WORD *)(Out + First) = Item;
+    Out[First + 2] = 0x5A;
+    if (!Bad)
+    {
+        BYTE *p = Out + First + 4;
+        PCWSTR Parts[4] = { Id, Lnk, Name, Target };
+        int i;
+
+        for (i = 0; i < 4; i++) { SIZE_T n = (wcslen(Parts[i]) + 1) * sizeof(WCHAR); memcpy(p, Parts[i], n); p += n; }
+    }
+    return (PIDLIST_ABSOLUTE)Out;
+}
+
+/* starting an item by its item list: ShellExecuteEx with SEE_MASK_IDLIST (Mask) or SEE_MASK_INVOKEIDLIST */
+static BOOL ShellStartList(PIDLIST_ABSOLUTE Pidl, ULONG Mask, PCWSTR Parameters, HANDLE *Process, DWORD *Error, DWORD_PTR *InstApp)
+{
+    SHELLEXECUTEINFOW Info;
+    BOOL Ok;
+    HRESULT Init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+
+    memset(&Info, 0, sizeof(Info));
+    Info.cbSize = sizeof(Info);
+    Info.fMask = Mask | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    Info.lpIDList = Pidl;
+    Info.lpParameters = Parameters;
+    Info.nShow = SW_HIDE;
+    SetLastError(0);
+    Ok = ShellExecuteExW(&Info);
+    *Error = GetLastError();
+    *Process = Info.hProcess;
+    *InstApp = (DWORD_PTR)Info.hInstApp;
+    if (SUCCEEDED(Init)) CoUninitialize();
+    return Ok;
+}
+
+/* the start of the item list is refused with either mask: no process, hInstApp 2 */
+static void ExpectListRefused(PCWSTR What, PIDLIST_ABSOLUTE Pidl)
+{
+    static const ULONG Masks[2] = { SEE_MASK_IDLIST, SEE_MASK_INVOKEIDLIST };
+    HANDLE Process;
+    DWORD Error, m;
+    DWORD_PTR InstApp;
+
+    for (m = 0; m < 2; m++)
+    {
+        BOOL Started = ShellStartList(Pidl, Masks[m], L"/c exit 5", &Process, &Error, &InstApp);
+
+        ok(!Started && !Process && InstApp == 2, "activation: %ls by item list (mask %lx): started %d, process %p, hInstApp %lu, error %lu\n", What, Masks[m], Started, Process, (DWORD)InstApp, Error);
+        if (Process) { TerminateProcess(Process, 1); CloseHandle(Process); }
+    }
 }
 
 /* the start of shell:AppsFolder\Aumid is refused: no process, hInstApp 2 */
@@ -1931,17 +2264,18 @@ static BOOL RunAsSystem(DWORD Session, BOOL Interactive, PCWSTR Aumid, char *Tex
     /* a task of an earlier run that was cut short must not be there: a leftover runs again at its time */
     wcscpy(Command, L"schtasks.exe /delete /tn NitroHandoff /f");
     RunWait(Command, 30000);
+    if (!ArmResult(Result)) { ok(0, "handoff: the marker of the task\n"); return FALSE; }
     _snwprintf(Command, _countof(Command),
-               L"schtasks.exe /create /tn NitroHandoff /tr \"%ls AppxStage %ls %ls %ls\" /sc once /st 23:59 /ru SYSTEM /f",
+               L"schtasks.exe /create /tn NitroHandoff /tr \"%ls AppxStage %ls %ls %ls\" /sc once /sd 01/01/2020 /st 00:00 /ru SYSTEM /f",
                Exe, Interactive ? L"handoff-launch" : L"handoff", Aumid, Result);
     if (Interactive)
     {
         /* the session goes in as the first of the arguments: handoff-launch SESSION AUMID RESULT */
         _snwprintf(Command, _countof(Command),
-                   L"schtasks.exe /create /tn NitroHandoff /tr \"%ls AppxStage handoff-launch %lu %ls %ls\" /sc once /st 23:59 /ru SYSTEM /f",
+                   L"schtasks.exe /create /tn NitroHandoff /tr \"%ls AppxStage handoff-launch %lu %ls %ls\" /sc once /sd 01/01/2020 /st 00:00 /ru SYSTEM /f",
                    Exe, Session, Aumid, Result);
     }
-    if (RunWait(Command, 30000) != 0) { ok(0, "handoff: the task was not made\n"); return FALSE; }
+    if (RunWait(Command, 30000) != 0) { ok(0, "handoff: the task was not made\n"); DisarmResult(Result); return FALSE; }
     wcscpy(Command, L"schtasks.exe /run /tn NitroHandoff");
     if (RunWait(Command, 30000) != 0) ok(0, "handoff: the task did not run\n");
     /* the task has started: it is not wanted any more, whatever becomes of the run */
@@ -1968,6 +2302,7 @@ static BOOL RunAsSystem(DWORD Session, BOOL Interactive, PCWSTR Aumid, char *Tex
     }
     wcscpy(Command, L"schtasks.exe /delete /tn NitroHandoff /f");
     RunWait(Command, 30000);
+    DisarmResult(Result);
     return Got;
 }
 
@@ -2338,6 +2673,7 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
     DWORD_PTR InstApp;
     HWND Shell = GetShellWindow();
     PWSTR Under, Tail;
+    PIDLIST_ABSOLUTE Pidl = NULL;
 
     GetSystemDirectoryW(Cmd, MAX_PATH);
     wcscat(Cmd, L"\\cmd.exe");
@@ -2386,6 +2722,28 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
         CloseHandle(Process);
     }
 
+    /* the same item started by its item list (the default verb of the item in a folder window): the same start, with either mask */
+    Pidl = ItemListOf(Aumid);
+    ok(Pidl != NULL, "activation: no item list for the registered application\n");
+    if (Pidl)
+    {
+        static const ULONG Masks[2] = { SEE_MASK_IDLIST, SEE_MASK_INVOKEIDLIST };
+        DWORD m;
+
+        for (m = 0; m < 2; m++)
+        {
+            ok(ShellStartList(Pidl, Masks[m], L"/c exit 7", &Process, &Error, &InstApp), "activation: registered application by item list %lu: %lu\n", m, Error);
+            ok(InstApp == 42, "activation: registered application by item list %lu: hInstApp %lu\n", m, (DWORD)InstApp);
+            if (Process)
+            {
+                Exit = 0xdead;
+                if (WaitForSingleObject(Process, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(Process, &Exit);
+                ok(Exit == 7, "activation: by item list %lu: exit code %lu\n", m, Exit);
+                CloseHandle(Process);
+            }
+        }
+    }
+
     /* a class (SEE_MASK_CLASSNAME) with a command registered for the user does not take the id of a package that has a record: the packaged
      * activation starts it (the program of the package ends with 7, the class command with 5) and its result is final */
     {
@@ -2418,6 +2776,25 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
         {
             ClassKeysRemove(Ext);
             skip("no class key: %lu\n", GetLastError());
+        }
+    }
+
+    /* measured on Windows 10 (W5-15): the id behind the folder GUID without "shell:" starts nothing, also for an application that is installed:
+     * return 0, error 2, hInstApp 2. With "shell:" in front it starts like shell:AppsFolder\<id> (W5-16) */
+    {
+        WCHAR Guid[MAX_PATH + 64];
+
+        _snwprintf(Guid, _countof(Guid), L"::{4234D49B-0245-4DF3-B780-3893943456E1}\\%ls", Aumid + 17);
+        ExpectRefused(L"a registered package, the folder written as its GUID", Guid, TRUE);
+        _snwprintf(Guid, _countof(Guid), L"shell:::{4234D49B-0245-4DF3-B780-3893943456E1}\\%ls", Aumid + 17);
+        ok(ShellStart(Guid, L"/c exit 7", &Process, &Error, &InstApp), "activation: a registered package, the folder written as its GUID after shell:: error %lu\n", Error);
+        ok(InstApp == 42, "activation: the folder written as its GUID after shell:: hInstApp %lu\n", (DWORD)InstApp);
+        if (Process)
+        {
+            Exit = 0xdead;
+            if (WaitForSingleObject(Process, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(Process, &Exit);
+            ok(Exit == 7, "activation: the folder written as its GUID after shell:: exit code %lu\n", Exit);
+            CloseHandle(Process);
         }
     }
 
@@ -2546,6 +2923,16 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
                         }
                         else { ClassKeysRemove(Ext); skip("no class key: %lu\n", GetLastError()); }
                     }
+                    if (Pidl) ExpectListRefused(L"another user's package with a shortcut that carries the id", Pidl);
+                    {
+                        WCHAR Guid[MAX_PATH + 64];
+
+                        /* the folder written as its GUID: the same decision (measured start by this string on Windows 10: W5-16; without "shell:" nothing starts: W5-15) */
+                        _snwprintf(Guid, _countof(Guid), L"shell:::{4234D49B-0245-4DF3-B780-3893943456E1}\\%ls", Aumid + 17);
+                        ExpectRefused(L"another user's package, the folder written as its GUID after shell:", Guid, TRUE);
+                        _snwprintf(Guid, _countof(Guid), L"::{4234D49B-0245-4DF3-B780-3893943456E1}\\%ls", Aumid + 17);
+                        ExpectRefused(L"another user's package, the folder written as its GUID", Guid, TRUE);
+                    }
                     ok(DeleteFileW(Link), "activation: the shortcut of the row is still there: %lu\n", GetLastError());
                 }
                 RegDeleteValueW(User, Full);
@@ -2627,6 +3014,93 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
                 ExpectRefused(What, Aumid, TRUE);
                 ok(DeleteFileW(Link), "activation: the shortcut of the row (%ls) is still there: %lu\n", What, GetLastError());
             }
+            /* the same by item list: the shortcut to the program below the store is present, and so is a file named like the id in the current
+             * directory (an item list is never a file name) */
+            if (Pidl)
+            {
+                WCHAR Here[MAX_PATH], Old[MAX_PATH], Named[MAX_PATH], NamedExe[MAX_PATH];
+                PIDLIST_ABSOLUTE Forged;
+
+                ok(MakeAumidLink(L"NitroAppxRowRemoved.lnk", Aumid + 17, Program, L"/c exit 5", Link), "activation: the shortcut of the item list row\n");
+                ExpectListRefused(L"a removed package with a shortcut to a program below the store", Pidl);
+                GetCurrentDirectoryW(MAX_PATH, Old);
+                wcscpy(Here, g_dir);
+                _snwprintf(Named, MAX_PATH, L"%ls\\%ls", Here, Aumid + 17);
+                _snwprintf(NamedExe, MAX_PATH, L"%ls.exe", Named);
+                if (CopyFileW(Cmd, Named, FALSE) && CopyFileW(Cmd, NamedExe, FALSE) && SetCurrentDirectoryW(Here))
+                    ExpectListRefused(L"a removed package with a program named like its id in the current directory", Pidl);
+                else ok(0, "activation: no program named like the id in the current directory: %lu\n", GetLastError());
+                SetCurrentDirectoryW(Old);
+                DeleteFileW(Named);
+                DeleteFileW(NamedExe);
+                /* the same list under another root: [My Computer][applications folder][item], and the list that SHParseDisplayName gives for the
+                 * ::{My Computer}\\::{applications folder} form with the item of the folder added (the parse of the form with the id fails: the id of
+                 * this row belongs to the REMOVED package, which the folder's parse does not accept; the row said nothing about that until it was
+                 * made to fail), with the file named like the id still in the current directory: still an item of the folder, never a file name */
+                {
+                    PIDLIST_ABSOLUTE MyComputer = NULL, Rooted = NULL, Parsed;
+                    WCHAR Form[MAX_PATH + 96];
+
+                    if (CopyFileW(Cmd, Named, FALSE) && CopyFileW(Cmd, NamedExe, FALSE) && SetCurrentDirectoryW(Here))
+                    {
+                        if (SUCCEEDED(SHGetSpecialFolderLocation(NULL, CSIDL_DRIVES, &MyComputer)) && MyComputer)
+                            Rooted = ILCombine(MyComputer, Pidl);
+                        if (Rooted) ExpectListRefused(L"the item list rooted at My Computer, with a program named like the id in the current directory", Rooted);
+                        else ok(0, "activation: no item list rooted at My Computer\n");
+                        _snwprintf(Form, _countof(Form), L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\::{4234D49B-0245-4DF3-B780-3893943456E1}");
+                        Parsed = ItemListOf(Form);
+                        if (Parsed)
+                        {
+                            PIDLIST_ABSOLUTE Joined = ILCombine(Parsed, ILFindLastID(Pidl));
+
+                            if (Joined) { ExpectListRefused(L"the item list parsed from the My Computer form with the item of the folder added, with a program named like the id in the current directory", Joined); ILFree(Joined); }
+                            else ok(0, "activation: no item list of %ls and the item of the folder\n", Form);
+                            CoTaskMemFree(Parsed);
+                        }
+                        else ok(0, "activation: no item list parsed from %ls\n", Form);
+                        SetCurrentDirectoryW(Old);
+                        DeleteFileW(Named);
+                        DeleteFileW(NamedExe);
+                    }
+                    else ok(0, "activation: no program named like the id in the current directory: %lu\n", GetLastError());
+                    if (Rooted) ILFree(Rooted);
+                    if (MyComputer) ILFree(MyComputer);
+                }
+                /* a list that reaches the folder WITHOUT its item: a read-only directory whose desktop.ini names the folder's class binds to the
+                 * folder through the file-system folder. The parse of "<directory>\\<id>" gives this list only for an id that the folder accepts
+                 * (a listed one); the id of this row belongs to the REMOVED package, which the folder's parse refuses, so the list is made by hand: the
+                 * parsed directory and the item of the folder. With a file named like the id in the current directory it is still the item of the
+                 * folder (here refused like the same item by id), never a file name */
+                {
+                    WCHAR Dir[MAX_PATH], Ini[MAX_PATH];
+                    PIDLIST_ABSOLUTE DirList, Joined;
+
+                    JunctionDirPath(Dir, Ini);
+                    if (CopyFileW(Cmd, Named, FALSE) && CopyFileW(Cmd, NamedExe, FALSE) && SetCurrentDirectoryW(Here) && JunctionDirMake())
+                    {
+                        DirList = ItemListOf(Dir);
+                        Joined = DirList ? ILCombine(DirList, ILFindLastID(Pidl)) : NULL;
+                        /* the row proves nothing unless the directory really binds to the applications folder: its parent is that folder */
+                        if (Joined) ok(ParentIsAppsFolder(Joined), "activation: the parent of the item list through %ls is not the applications folder\n", Dir);
+                        if (Joined) ExpectListRefused(L"the item list of a read-only directory that names the folder's class and the item of the folder, with a program named like the id in the current directory", Joined);
+                        else ok(0, "activation: no item list of %ls and the item of the folder\n", Dir);
+                        if (Joined) ILFree(Joined);
+                        if (DirList) CoTaskMemFree(DirList);
+                    }
+                    else ok(0, "activation: no directory that names the folder's class, or no program named like the id: %lu\n", GetLastError());
+                    SetCurrentDirectoryW(Old);
+                    JunctionDirRemove();
+                    ok(GetFileAttributesW(Dir) == INVALID_FILE_ATTRIBUTES, "activation: the directory %ls is still there\n", Dir);
+                    DeleteFileW(Named);
+                    DeleteFileW(NamedExe);
+                }
+                /* a forged item of the folder carries the id and strings of its own: only the id is read, and it goes to the same decision */
+                Forged = ForgedItemList(Pidl, Aumid + 17, Link, L"Forged", Cmd, FALSE);
+                if (Forged) { ExpectListRefused(L"a forged item with the shortcut and the program in its strings", Forged); CoTaskMemFree(Forged); }
+                Forged = ForgedItemList(Pidl, Aumid + 17, L"", L"", L"", TRUE);
+                if (Forged) { ExpectListRefused(L"a forged item without strings", Forged); CoTaskMemFree(Forged); }
+                DeleteFileW(Link);
+            }
             if (Letter[0]) { WCHAR Gone[MAX_PATH]; DefineDosDeviceW(DDD_REMOVE_DEFINITION, Letter, NULL); ok(!QueryDosDeviceW(Letter, Gone, MAX_PATH), "activation: the drive %ls is still substituted\n", Letter); }
             if (HaveJunction) ok(RemoveDirectoryW(Junction), "activation: the junction %ls is still there: %lu\n", Junction, GetLastError());
         }
@@ -2636,6 +3110,7 @@ static void ActivationRows(const struct signer *Signer, HANDLE StdToken, PWSTR P
             ok(GetFileAttributesW(Dir) == INVALID_FILE_ATTRIBUTES, "activation: the directory %ls below the store is still there\n", Dir);
         }
     }
+    if (Pidl) CoTaskMemFree(Pidl);
     free(Data);
 }
 
@@ -2658,7 +3133,10 @@ START_TEST(AppxStage)
 
     if (argc >= 5 && !strcmp(argv[2], "handoff"))
     {
-        HandoffChild(argv[3], argv[4]);
+        WCHAR Result[MAX_PATH];
+
+        MultiByteToWideChar(CP_ACP, 0, argv[4], -1, Result, MAX_PATH);
+        if (ResultArmed(Result)) HandoffChild(argv[3], argv[4]);
         return;
     }
     if (argc >= 6 && !strcmp(argv[2], "store"))
@@ -2682,7 +3160,10 @@ START_TEST(AppxStage)
     }
     if (argc >= 6 && !strcmp(argv[2], "handoff-launch"))
     {
-        HandoffLaunch(argv[3], argv[4], argv[5]);
+        WCHAR Result[MAX_PATH];
+
+        MultiByteToWideChar(CP_ACP, 0, argv[5], -1, Result, MAX_PATH);
+        if (ResultArmed(Result)) HandoffLaunch(argv[3], argv[4], argv[5]);
         return;
     }
     pSignerSign = Mssign ? (PFN_SignerSign)GetProcAddress(Mssign, "SignerSign") : NULL;
@@ -2710,7 +3191,8 @@ START_TEST(AppxStage)
     ok(make_signer(&Untrusted, L"CN=Appx stage test untrusted", FALSE, FALSE), "no untrusted certificate: %lu\n", GetLastError());
     ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
     {
-        /* a run that was killed may have left a staged package: Remove it so that every row starts from an empty root */
+        /* a run that was killed may have left a staged package of this test's own families (g_OwnFamilies): Remove those, and only those, so
+         * that every row starts from a root without a package of the test; a package that the test did not stage is not touched */
         WCHAR Left[MAX_PATH];
         struct result Gone;
         DWORD Tries;
@@ -2776,14 +3258,14 @@ START_TEST(AppxStage)
         DWORD (WINAPI *Logon)(void) = Client ? (DWORD (WINAPI *)(void))GetProcAddress(Client, "AppxLogonSync") : NULL;
 
         ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED && FirstRootEntry(Full, MAX_PATH), "client died: the add: begin %lx state %lu\n", R.begin, R.state);
-        ok(KeyAt(NULL, 0, &Key) == ERROR_SUCCESS && Key.State == 4, "client died: the key is not State 4 (%lu)\n", Key.State);
+        ok(KeyNamed(NULL, Full, &Key) == ERROR_SUCCESS && Key.State == 4, "client died: the key is not State 4 (%lu)\n", Key.State);
         ok(Logon != NULL, "client died: AppxLogonSync is not exported by the client (%lu)\n", GetLastError());
         if (Logon)
         {
             DWORD Error = Logon();
 
             ok(Error == ERROR_SUCCESS, "client died: the per-logon function: %lu\n", Error);
-            ok(KeyAt(NULL, 0, &Key) == ERROR_SUCCESS && Key.State == 1, "client died: the logon function did not finish the registration (State %lu)\n", Key.State);
+            ok(KeyNamed(NULL, Full, &Key) == ERROR_SUCCESS && Key.State == 1, "client died: the logon function did not finish the registration (State %lu)\n", Key.State);
         }
         Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &R);
         ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "client died: remove: begin %lx state %lu\n", R.begin, R.state);
@@ -3441,15 +3923,21 @@ static LONG OurRules(void)
     return Count;
 }
 
-/* the package records of the store: how many */
+/* the package records of the store that belong to this test's own families: how many */
 static DWORD StoredPackages(void)
 {
     HKEY Key;
-    DWORD Count = 0;
+    DWORD Count = 0, i, Length;
+    WCHAR Name[300];
 
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages", 0, KEY_QUERY_VALUE, &Key) == ERROR_SUCCESS)
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages", 0, KEY_ENUMERATE_SUB_KEYS, &Key) == ERROR_SUCCESS)
     {
-        RegQueryInfoKeyW(Key, NULL, NULL, NULL, &Count, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+        for (i = 0; ; i++)
+        {
+            Length = ARRAYSIZE(Name);
+            if (RegEnumKeyExW(Key, i, Name, &Length, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+            if (IsOwnName(Name)) Count++;
+        }
         RegCloseKey(Key);
     }
     return Count;
@@ -3648,7 +4136,8 @@ static BOOL PlantAsSystem(PCWSTR Full)
         WaitForSingleObject(Info.hProcess, 30000);
         CloseHandle(Info.hThread); CloseHandle(Info.hProcess);
     }
-    _snwprintf(Command, _countof(Command), L"schtasks.exe /create /tn NitroUpgrade /tr \"%ls AppxUpgrade plant %ls %ls\" /sc once /st 23:59 /ru SYSTEM /f", Exe, Full, Result);
+    if (!ArmResult(Result)) return FALSE;
+    _snwprintf(Command, _countof(Command), L"schtasks.exe /create /tn NitroUpgrade /tr \"%ls AppxUpgrade plant %ls %ls\" /sc once /sd 01/01/2020 /st 00:00 /ru SYSTEM /f", Exe, Full, Result);
     Startup.dwFlags = STARTF_USESHOWWINDOW;
     Startup.wShowWindow = SW_HIDE;
     if (CreateProcessW(NULL, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Info))
@@ -3672,12 +4161,8 @@ static BOOL PlantAsSystem(PCWSTR Full)
         }
         if (!Done) Sleep(500);
     }
-    wcscpy(Command, L"schtasks.exe /delete /tn NitroUpgrade /f");
-    if (CreateProcessW(NULL, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &Startup, &Info))
-    {
-        WaitForSingleObject(Info.hProcess, 30000);
-        CloseHandle(Info.hThread); CloseHandle(Info.hProcess);
-    }
+    ok(TaskGone(L"NitroUpgrade"), "the task NitroUpgrade is still there\n");
+    DisarmResult(Result);
     return Done && Text[0] == '1';
 }
 
@@ -3776,6 +4261,7 @@ START_TEST(AppxUpgrade)
 
         MultiByteToWideChar(CP_ACP, 0, argv[3], -1, Full, MAX_PATH);
         MultiByteToWideChar(CP_ACP, 0, argv[4], -1, Result, MAX_PATH);
+        if (!ResultArmed(Result)) return;
         Done = PlantOldRecord(Full);
         File = CreateFileW(Result, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
         if (File != INVALID_HANDLE_VALUE) { WriteFile(File, Done ? "1" : "0", 1, &Written, NULL); CloseHandle(File); }
@@ -3801,10 +4287,13 @@ START_TEST(AppxUpgrade)
     if (!make_signer(&Good, L"CN=Appx stage test signer", FALSE, TRUE)) { ok(0, "no certificate: %lu\n", GetLastError()); return; }
     ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
     CleanLie();
+    /* a task of a run that was killed */
+    ok(TaskGone(L"NitroUpgrade"), "self-heal: the task NitroUpgrade is still there\n");
     ok(RootCount() == 0 && StoredPackages() == 0, "the root or the store is not empty before the rows\n");
     StdToken = LogonStandardUser(Std, _countof(Std));
     UpgradeCase("rule with declared remote ports", TRUE, &Good, StdToken, Path);
     UpgradeCase("rule without remote ports", FALSE, &Good, StdToken, Path);
+    ok(TaskGone(L"NitroUpgrade"), "the task NitroUpgrade is still there at the end\n");
     free_signer(&Good);
 }
 
@@ -3902,9 +4391,10 @@ static BOOL PlantAsSystemMode(PCWSTR Mode, PCWSTR Full)
     _snwprintf(Result, _countof(Result), L"%ls\\plantq.txt", g_dir);
     DeleteFileW(Result);
     if (wcschr(Exe, L' ') || wcschr(Result, L' ')) return FALSE;
-    wcscpy(Command, L"schtasks.exe /delete /tn NitroQuotaPost /f");
-    RunWait(Command, 30000);
-    _snwprintf(Command, _countof(Command), L"schtasks.exe /create /tn NitroQuotaPost /tr \"%ls AppxQuotaPost plant %ls %ls %ls\" /sc once /st 23:59 /ru SYSTEM /f", Exe, Mode, Full ? Full : L"-", Result);
+    /* start date long past (the task does not fire by itself), and the program acts only when <result>.armed exists: "oldall" changes every record */
+    ok(TaskGone(L"NitroQuotaPost"), "plant: an earlier task NitroQuotaPost is still there\n");
+    if (!ArmResult(Result)) return FALSE;
+    _snwprintf(Command, _countof(Command), L"schtasks.exe /create /tn NitroQuotaPost /tr \"%ls AppxQuotaPost plant %ls %ls %ls\" /sc once /sd 01/01/2020 /st 00:00 /ru SYSTEM /f", Exe, Mode, Full ? Full : L"-", Result);
     RunWait(Command, 30000);
     wcscpy(Command, L"schtasks.exe /run /tn NitroQuotaPost");
     RunWait(Command, 30000);
@@ -3918,8 +4408,8 @@ static BOOL PlantAsSystemMode(PCWSTR Mode, PCWSTR Full)
         }
         if (!Done) Sleep(500);
     }
-    wcscpy(Command, L"schtasks.exe /delete /tn NitroQuotaPost /f");
-    RunWait(Command, 30000);
+    ok(TaskGone(L"NitroQuotaPost"), "plant: the task NitroQuotaPost is still there\n");
+    DisarmResult(Result);
     return Done && Text[0] == '1';
 }
 
@@ -4212,11 +4702,16 @@ static void ManyRow(const struct signer *Good, DWORD Files)
         Note("M: %lu files: make and sign %lu ms\n", Files, GetTickCount() - Start);
         g_extra_files = 0;
         Start = GetTickCount();
+        g_wait_final_ms = 300000; /* waits until the state is final, for about 5 minutes: load is not a failure, a wait that ends early is */
+        g_wait_waits = g_wait_early = g_wait_early_ms = 0;
         Run(NULL, APPXSVC_OP_STAGE, Path, &R);
+        g_wait_final_ms = 0;
         Took = GetTickCount() - Start;
     }
-    ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "M: stage of %lu files: begin %lx state %lu error %lx extended %lx\n", Files, R.begin, R.state, R.error, R.extended);
+    ok(g_wait_early == 0, "M: %lu of %lu waits of the stage returned a state that is not final after only %lu ms of 60000 (total %lu ms)\n", g_wait_early, g_wait_waits, g_wait_early_ms, Took);
+    ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "M: stage of %lu files took %lu ms: begin %lx state %lu error %lx extended %lx\n", Files, Took, R.begin, R.state, R.error, R.extended);
     Note("M: %lu files: stage %lu ms\n", Files, Took);
+    trace("M: %lu files: stage %lu ms in %lu waits\n", Files, Took, g_wait_waits);
     if (R.state == APPXSVC_STATE_COMPLETED && FirstRootEntry(Full, MAX_PATH))
     {
         WCHAR Path[700];
@@ -4368,6 +4863,12 @@ static void HandleRow(SC_HANDLE Service, const struct signer *Good)
     EmptyRoot();
 }
 
+/* most rows end by stopping the service: the next row runs against a running one */
+static void ServiceUp(SC_HANDLE Service, const char *Row)
+{
+    ok(StartIt(Service), "the service did not start before the %s row: %lu\n", Row, GetLastError());
+}
+
 START_TEST(AppxQuotaPost)
 {
     HMODULE Mssign = LoadLibraryW(L"mssign32.dll");
@@ -4395,6 +4896,7 @@ START_TEST(AppxQuotaPost)
         MultiByteToWideChar(CP_ACP, 0, argv[3], -1, Mode, 32);
         MultiByteToWideChar(CP_ACP, 0, argv[4], -1, Full, MAX_PATH);
         MultiByteToWideChar(CP_ACP, 0, argv[5], -1, Result, MAX_PATH);
+        if (!ResultArmed(Result)) return;
         Done = PlantMode(Mode, Full);
         File = CreateFileW(Result, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
         if (File != INVALID_HANDLE_VALUE) { WriteFile(File, Done ? "1" : "0", 1, &Written, NULL); CloseHandle(File); }
@@ -4419,15 +4921,18 @@ START_TEST(AppxQuotaPost)
     LocalFree(Sa.lpSecurityDescriptor);
     if (!make_signer(&Good, L"CN=Appx stage test signer", FALSE, TRUE)) { ok(0, "no certificate: %lu\n", GetLastError()); return; }
     ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
+    /* a task of a run that was killed must not be there */
+    ok(TaskGone(L"NitroQuotaPost"), "the task NitroQuotaPost of an earlier run is still there\n");
     if (argc >= 4) Many = (DWORD)atol(argv[3]);
     if (All || !strcmp(argv[2], "upgrade")) UpgradeRows(Service, &Good);
-    if (All || !strcmp(argv[2], "filtered")) FilteredRow(&Good);
-    if (All || !strcmp(argv[2], "running")) RunningRow(Service, &Good);
-    if (All || !strcmp(argv[2], "held")) HeldRow(Service, &Good, FALSE);
-    if (All || !strcmp(argv[2], "heldd")) HeldRow(Service, &Good, TRUE);
-    if (All || !strcmp(argv[2], "many")) ManyRow(&Good, Many);
-    if (All || !strcmp(argv[2], "time")) SweepTimeRow(Service, &Good, 64);
-    if (All || !strcmp(argv[2], "handles")) { if (argc >= 4 && !strcmp(argv[2], "handles")) { g_variant = (DWORD)atol(argv[3]); if (argc >= 5) g_rounds = (DWORD)atol(argv[4]); } HandleRow(Service, &Good); }
+    if (All || !strcmp(argv[2], "filtered")) { ServiceUp(Service, "filtered"); FilteredRow(&Good); }
+    if (All || !strcmp(argv[2], "running")) { ServiceUp(Service, "running"); RunningRow(Service, &Good); }
+    if (All || !strcmp(argv[2], "held")) { ServiceUp(Service, "held"); HeldRow(Service, &Good, FALSE); }
+    if (All || !strcmp(argv[2], "heldd")) { ServiceUp(Service, "heldd"); HeldRow(Service, &Good, TRUE); }
+    if (All || !strcmp(argv[2], "many")) { ServiceUp(Service, "many"); ManyRow(&Good, Many); }
+    if (All || !strcmp(argv[2], "time")) { ServiceUp(Service, "time"); SweepTimeRow(Service, &Good, 64); }
+    if (All || !strcmp(argv[2], "handles")) { ServiceUp(Service, "handles"); if (argc >= 4 && !strcmp(argv[2], "handles")) { g_variant = (DWORD)atol(argv[3]); if (argc >= 5) g_rounds = (DWORD)atol(argv[4]); } HandleRow(Service, &Good); }
     StartIt(Service);
+    ok(TaskGone(L"NitroQuotaPost"), "the task NitroQuotaPost is still there at the end\n");
     free_signer(&Good);
 }

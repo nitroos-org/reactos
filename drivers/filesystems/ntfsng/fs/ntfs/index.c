@@ -730,6 +730,14 @@ s64 ntfs_index_mft_dev(struct ntfs_volume *vol, u64 mft_no)
 	return ntfs_index_dev(vol, NTFS_I(vol->mft_ino), mft_no << vol->mft_record_size_bits);
 }
 
+/* The device offset of the $MFTMirr copy of MFT record @mft_no (one run from mftmirr_lcn, check_mft_mirror), or -1: no copy. */
+static s64 ntfs_index_mirr_dev(struct ntfs_volume *vol, u64 mft_no)
+{
+	if (mft_no >= (u64)vol->mftmirr_size)
+		return -1;
+	return NTFS_CLU_TO_B(vol, vol->mftmirr_lcn) + (s64)(mft_no << vol->mft_record_size_bits);
+}
+
 /*
  * Space the root directory @base got in this transaction for its own records: a new extension record, or new clusters of its
  * attribute list.  Nothing on the medium references it yet, so it is written in the pass's first group (KJ_ORD_NEW, the class
@@ -760,8 +768,11 @@ void ntfs_index_new_space(struct ntfs_inode *base, s64 dev, u32 len)
  * which $MFT's base record (record 0) and its extension records hold.  Those are otherwise written in the pass's final group,
  * after the root's record that names the new record (the second reviewer's sysroot rows: "record N in the attribute list of 5
  * bad").  So they take the new space's class too and go in the first group: what they add only makes new records mappable,
- * which nothing names yet.  Not when $MFT has a non-resident attribute list: its clusters have no image in a stage, and record 0
- * must not go ahead of its own list (the second reviewer's EARLY-FINDING-9); then they stay in the final group, as before.
+ * which nothing names yet.  Record 0's copy in $MFTMirr takes the same class, so record 0 and its copy are written in one group
+ * and are equal at every flush boundary, also when the same transaction grows $MFT (kj_ord_merge_s keeps this class over the
+ * KJ_ORD_ALLOC ntfs_mft_growth_order gives both); a stage of the root takes the copy from record 0's image.  Not when
+ * $MFT has a non-resident attribute list: its clusters have no image in a stage, and record 0 must not go ahead of its own list
+ * (the second reviewer's EARLY-FINDING-9); then they stay in the final group.
  */
 void ntfs_index_new_mft_record(struct ntfs_inode *base, u64 mft_no)
 {
@@ -774,6 +785,7 @@ void ntfs_index_new_mft_record(struct ntfs_inode *base, u64 mft_no)
 	if (NInoAttrList(mft_ni) && NInoAttrListNonResident(mft_ni))
 		return;
 	ntfs_index_new_space(base, ntfs_index_mft_dev(vol, FILE_MFT), vol->mft_record_size);
+	ntfs_index_new_space(base, ntfs_index_mirr_dev(vol, FILE_MFT), vol->mft_record_size);
 	if (!mutex_trylock(&mft_ni->extent_lock)) {
 		kshim_jnl_order_unsafe(vol->sb->s_bdev);
 		return;
@@ -1061,6 +1073,15 @@ static int ntfs_index_stage(struct ntfs_index_context *icx)
 						ret = ntfs_index_stage_mirror(vol, recs[k]->mft_no, (u32)(d - (u64)rdev[k]), img);
 					done = true;
 				}
+			/* a sector of a record's $MFTMirr copy (record 0's, ntfs_index_new_mft_record): the bytes of the record's image */
+			for (int k = 0; k < nr && !done; k++) {
+				s64 md = ntfs_index_mirr_dev(vol, recs[k]->mft_no);
+
+				if (rdev[k] >= 0 && md >= 0 && d >= (u64)md && d < (u64)md + rs) {
+					ret = kshim_jnl_stage_add(b, d, rimg + (size_t)k * rs + (d - (u64)md), 512);
+					done = true;
+				}
+			}
 			if (done)
 				continue;
 			/*

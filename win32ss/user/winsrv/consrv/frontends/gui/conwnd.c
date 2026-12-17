@@ -2839,8 +2839,13 @@ OnSize(PGUI_CONSOLE_DATA GuiData, WPARAM wParam, LPARAM lParam)
             GuiData->PendingNarrowChars = 0;
         }
 
-        /* Resize window (the view of a full screen console is set by the switch, see SwitchFullScreen) */
-        if (!GuiData->GuiInfo.FullScreen && !WindowStale && ((charx != Buff->ViewSize.X) || (chary != Buff->ViewSize.Y)))
+        /*
+         * Resize window (the view of a full screen console is set by the switch, see SwitchFullScreen).
+         * A size message whose client area holds no character cell (sent by a program, or a size set
+         * without the size checks) leaves the view as it is: the view is at least one cell.
+         */
+        if (!GuiData->GuiInfo.FullScreen && !WindowStale && charx > 0 && chary > 0 &&
+            ((charx != Buff->ViewSize.X) || (chary != Buff->ViewSize.Y)))
         {
             /* The first message of a shown window may make the view smaller (the screen cannot hold it), never larger */
             if (WindowFirst)
