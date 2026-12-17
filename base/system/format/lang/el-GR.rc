@@ -49,4 +49,6 @@ DRIVE %C: ΘΑ ΧΑΘΟΥΝ!\nΣυνέχεια με τη διαμόρφωση (Y
     STRING_NO_LABEL "Δεν ήταν δυνατή η εισαγωγή ετικέτας του τόμου"
     STRING_FREE_SPACE "\n%I64d bytes συνολικός χώρος δίσκου.\n%I64d bytes διαθέσιμα στο δίσκο.\n"
     STRING_SERIAL_NUMBER "\nΟ σειριακός αριθμός του τόμου είναι ο %04X-%04X\n"
+    STRING_TOO_SMALL "The volume is too small for the %s file system with this cluster size. Nothing was written to it.\n"
+    STRING_CLUSTER_UNSUPPORTED "The cluster size is not supported by the %s file system. Nothing was written to the volume.\n"
 END

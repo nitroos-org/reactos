@@ -51,4 +51,6 @@ BEGIN
     STRING_NO_LABEL "Nu se poate eticheta volumul"
     STRING_FREE_SPACE "\n%I64d octeți pe disc în total.\n%I64d octeți disponibili.\n"
     STRING_SERIAL_NUMBER "\nNumărul de serie al volumului este %04X-%04X\n"
+    STRING_TOO_SMALL "The volume is too small for the %s file system with this cluster size. Nothing was written to it.\n"
+    STRING_CLUSTER_UNSUPPORTED "The cluster size is not supported by the %s file system. Nothing was written to the volume.\n"
 END

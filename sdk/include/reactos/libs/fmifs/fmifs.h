@@ -97,6 +97,8 @@ typedef enum
     OUTPUT,
     STRUCTUREPROGRESS,
     CLUSTERSIZETOOSMALL,
+    CLUSTERSIZETOOBIG,   /* 0x11 */
+    VOLUMETOOSMALL,      /* 0x12 */
 } CALLBACKCOMMAND;
 
 /* FMIFS callback definition */

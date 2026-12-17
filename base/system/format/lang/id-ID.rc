@@ -48,4 +48,6 @@ DRIVE %C: AKAN HILANG!\nLanjutkan Format (Y/T)? "
     STRING_NO_LABEL "Tidak bisa memberi label volume"
     STRING_FREE_SPACE "\n%I64d byte total ruang disk.\n%I64d byte tersedia pada disk.\n"
     STRING_SERIAL_NUMBER "\nNomor Seri Volume adalah %04X-%04X\n"
+    STRING_TOO_SMALL "The volume is too small for the %s file system with this cluster size. Nothing was written to it.\n"
+    STRING_CLUSTER_UNSUPPORTED "The cluster size is not supported by the %s file system. Nothing was written to the volume.\n"
 END

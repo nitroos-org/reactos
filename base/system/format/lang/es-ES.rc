@@ -47,4 +47,6 @@ UNIDAD %C: SE PERDERÁN!\nProceder con el formato (S/N)? "
     STRING_NO_LABEL "Imposible etiquetar el volumen"
     STRING_FREE_SPACE "\n%I64d bytes espacio total del disco.\n%I64d bytes disponibles en el disco.\n"
     STRING_SERIAL_NUMBER "\nNúmero de Serie del Volumen es %04X-%04X\n"
+    STRING_TOO_SMALL "The volume is too small for the %s file system with this cluster size. Nothing was written to it.\n"
+    STRING_CLUSTER_UNSUPPORTED "The cluster size is not supported by the %s file system. Nothing was written to the volume.\n"
 END
