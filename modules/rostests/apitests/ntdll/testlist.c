@@ -157,6 +157,8 @@ extern void func_NtQuerySection(void);
 extern void func_NtQuerySystemEnvironmentValue(void);
 extern void func_NtQuerySystemHandleList(void);
 extern void func_NtQuerySystemHandleListLow(void);
+extern void func_NtQuerySystemModuleList(void);
+extern void func_NtQuerySystemModuleListLow(void);
 extern void func_NtQuerySystemHandleTypeIndex(void);
 extern void func_NtQuerySystemInformation(void);
 extern void func_NtQuerySystemTime(void);
@@ -491,6 +493,8 @@ const struct test winetest_testlist[] =
     { "NtQuerySystemEnvironmentValue",  func_NtQuerySystemEnvironmentValue },
     { "NtQuerySystemHandleList",        func_NtQuerySystemHandleList },
     { "NtQuerySystemHandleListLow", func_NtQuerySystemHandleListLow },
+    { "NtQuerySystemModuleList",        func_NtQuerySystemModuleList },
+    { "NtQuerySystemModuleListLow",     func_NtQuerySystemModuleListLow },
     { "NtQuerySystemHandleTypeIndex",   func_NtQuerySystemHandleTypeIndex },
     { "NtQuerySystemInformation",       func_NtQuerySystemInformation },
     { "NtQuerySystemTime",              func_NtQuerySystemTime },

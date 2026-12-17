@@ -712,6 +712,10 @@ ULONG
 NTAPI
 SeGetCurrentProcessIntegrityLevel(VOID);
 
+ULONG
+NTAPI
+SeGetCurrentEffectiveIntegrityLevel(VOID);
+
 BOOLEAN
 NTAPI
 SeTokenHasEnabledPrivilegeBeyondChangeNotify(

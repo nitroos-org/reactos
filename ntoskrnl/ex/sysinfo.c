@@ -1421,9 +1421,33 @@ QSI_DEF(SystemCallTimeInformation)
 }
 
 /* Class 11 - Module Information */
+/*
+ * The module list gives the load address of every driver, so a caller below Medium integrity is refused
+ * with STATUS_ACCESS_DENIED and a returned length of 0. Measured on Windows 10 22H2 x64: the refusal comes
+ * before any test of the buffer (no buffer, a buffer of 16 bytes and one of 1 MiB all get it), and it
+ * follows the effective token: a thread that impersonates a Low token inside a High process is refused,
+ * and a High token with every privilege removed is not. A caller in kernel mode is never refused. The
+ * handle lists above decide by the primary token of the process (ExpIsHandleListRefused); this class
+ * decides by the effective token, so it has its own test.
+ */
+static
+BOOLEAN
+ExpIsModuleListRefused(VOID)
+{
+    return (ExGetPreviousMode() != KernelMode) &&
+           (SeGetCurrentEffectiveIntegrityLevel() < SECURITY_MANDATORY_MEDIUM_RID);
+}
+
 QSI_DEF(SystemModuleInformation)
 {
     NTSTATUS Status;
+
+    /* The list shows load addresses: not for a caller below Medium integrity */
+    if (ExpIsModuleListRefused())
+    {
+        *ReqSize = 0;
+        return STATUS_ACCESS_DENIED;
+    }
 
     /* Acquire system module list lock */
     KeEnterCriticalRegion();

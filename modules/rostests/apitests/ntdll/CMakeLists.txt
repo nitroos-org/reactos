@@ -180,6 +180,7 @@ list(APPEND SOURCE
     NtQuerySection.c
     NtQuerySystemEnvironmentValue.c
     NtQuerySystemHandleList.c
+    NtQuerySystemModuleList.c
     NtQuerySystemHandleTypeIndex.c
     NtQuerySystemInformation.c
     NtQuerySystemTime.c

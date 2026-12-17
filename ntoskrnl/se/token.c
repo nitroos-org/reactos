@@ -1705,6 +1705,59 @@ SeGetCurrentProcessIntegrityLevel(VOID)
 
 /**
  * @brief
+ * Returns the integrity level of the effective token of the current thread: the
+ * impersonation token while the thread impersonates, the primary token of the
+ * process otherwise; never above the level of the primary token.
+ *
+ * @remarks
+ * Windows 10 22H2, measured: the module list (SystemModuleInformation) is refused
+ * to a thread that impersonates a Low token inside a High process, so the
+ * decision follows the impersonation token and not only the primary token.
+ * The level of an impersonation token is bounded by the primary token: a process
+ * that gets a token of a higher level (a pipe or RPC client, LogonUser) can only
+ * impersonate it at Identification level here, and that copy keeps the higher
+ * level, so taking it as it is would let a Low process raise itself. Not measured
+ * on Windows: what a Low process impersonating a Medium token at Identification
+ * level gets; this function answers the lower of the two levels, the safer answer.
+ * Every measured cell (High, Medium, Low, High without privileges, High process
+ * with a Low thread) gives the same level as the primary or impersonation token.
+ */
+ULONG
+NTAPI
+SeGetCurrentEffectiveIntegrityLevel(VOID)
+{
+    PTOKEN Token;
+    TOKEN_TYPE TokenType;
+    BOOLEAN EffectiveOnly;
+    SECURITY_IMPERSONATION_LEVEL ImpersonationLevel;
+    ULONG Level;
+
+    PAGED_CODE();
+
+    Token = PsReferenceEffectiveToken(PsGetCurrentThread(),
+                                      &TokenType,
+                                      &EffectiveOnly,
+                                      &ImpersonationLevel);
+    if (!Token)
+        return SECURITY_MANDATORY_UNTRUSTED_RID;
+
+    SepAcquireTokenLockShared(Token);
+    Level = Token->IntegrityLevel;
+    SepReleaseTokenLock(Token);
+    if (TokenType == TokenPrimary)
+        ObFastDereferenceObject(&PsGetCurrentProcess()->Token, Token);
+    else
+        ObDereferenceObject(Token);
+
+    /* An impersonation token never raises the level above that of the process */
+    if (TokenType != TokenPrimary)
+        Level = min(Level, SeGetCurrentProcessIntegrityLevel());
+
+    return Level;
+}
+
+/**
+ * @brief
  * Whether a token has an enabled privilege other than SeChangeNotifyPrivilege,
  * that is one that a process below Medium integrity could not enable itself
  * (see SepPrivilegeUsableAtIntegrity).
