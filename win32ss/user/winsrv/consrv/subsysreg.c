@@ -19,6 +19,39 @@
  * VDM Subsystem
  */
 
+/*
+ * The cells of a VDM buffer are limited to what a screen buffer of the
+ * console can hold.
+ */
+#define CONSRV_VDM_CELLS_MAX    (CONIO_BUFFER_MAX_BYTES / sizeof(CHAR_INFO))
+
+/*
+ * Release the VDM registration of a console completely: the client view, our
+ * view, the section and the reference to the client process.
+ */
+VOID
+ConSrvReleaseVDM(IN PCONSRV_CONSOLE Console)
+{
+    if (Console->VDMBuffer)
+    {
+        /*
+         * Uninitialize the graphics screen buffer
+         * in the reverse way we initialized it.
+         */
+        if (Console->VDMClientProcess)
+            NtUnmapViewOfSection(Console->VDMClientProcess, Console->ClientVDMBuffer);
+        NtUnmapViewOfSection(NtCurrentProcess(), Console->VDMBuffer);
+        NtClose(Console->VDMBufferSection);
+    }
+    if (Console->VDMClientProcess)
+        NtClose(Console->VDMClientProcess);
+
+    Console->VDMClientProcess = NULL;
+    Console->VDMBufferSection = NULL;
+    Console->VDMBuffer = Console->ClientVDMBuffer = NULL;
+    Console->VDMBufferSize.X = Console->VDMBufferSize.Y = 0;
+}
+
 /* API_NUMBER: ConsolepRegisterVDM */
 CON_API(SrvRegisterConsoleVDM,
         CONSOLE_REGISTERVDM, RegisterVDMRequest)
@@ -29,38 +62,44 @@ CON_API(SrvRegisterConsoleVDM,
 
     if (RegisterVDMRequest->RegisterFlags != 0)
     {
-        LARGE_INTEGER SectionSize;
-        SIZE_T Size, ViewSize = 0;
-        HANDLE ProcessHandle;
         COORD BufferSize = RegisterVDMRequest->VDMBufferSize;
+        LARGE_INTEGER SectionSize;
+        SIZE_T ViewSize = 0;
+        HANDLE ClientProcess = NULL, Section = NULL;
+        PVOID View = NULL, ClientView = NULL;
 
         /*
          * The size is in cells: a positive size, with no more cells than
          * a screen buffer of the console can hold.
          */
         if (BufferSize.X <= 0 || BufferSize.Y <= 0 ||
-            (ULONGLONG)BufferSize.X * BufferSize.Y > CONIO_BUFFER_MAX_BYTES / sizeof(CHAR_INFO))
+            (ULONGLONG)BufferSize.X * BufferSize.Y > CONSRV_VDM_CELLS_MAX)
         {
             return STATUS_INVALID_PARAMETER;
         }
 
+        /* A registration that is still there is released completely first */
+        ConSrvReleaseVDM(Console);
+
         /*
-         * Remember the handle to the process so that we can close or unmap
-         * correctly the allocated resources when the client releases the
-         * screen buffer.
+         * Keep our own reference to the client process, to unmap the view
+         * correctly when the client releases the VDM buffer (the process
+         * handle of the CSR process lives only as long as the process).
          */
-        ProcessHandle = CsrGetClientThread()->Process->ProcessHandle;
-        Console->VDMClientProcess = ProcessHandle;
-
-        Console->VDMBufferSize = RegisterVDMRequest->VDMBufferSize;
-
-        Size = (SIZE_T)BufferSize.X * BufferSize.Y * sizeof(CHAR_CELL);
+        Status = NtDuplicateObject(NtCurrentProcess(),
+                                   CsrGetClientThread()->Process->ProcessHandle,
+                                   NtCurrentProcess(),
+                                   &ClientProcess,
+                                   PROCESS_VM_OPERATION,
+                                   0, 0);
+        if (!NT_SUCCESS(Status))
+            return Status;
 
         /*
          * Create a memory section for the VDM buffer, to share with the client.
          */
-        SectionSize.QuadPart = Size;
-        Status = NtCreateSection(&Console->VDMBufferSection,
+        SectionSize.QuadPart = (ULONGLONG)BufferSize.X * BufferSize.Y * sizeof(CHAR_CELL);
+        Status = NtCreateSection(&Section,
                                  SECTION_ALL_ACCESS,
                                  NULL,
                                  &SectionSize,
@@ -70,17 +109,16 @@ CON_API(SrvRegisterConsoleVDM,
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("Error: Impossible to create a shared section, Status = 0x%08lx\n", Status);
+            NtClose(ClientProcess);
             return Status;
         }
 
         /*
          * Create a view for our needs.
          */
-        ViewSize = 0;
-        Console->VDMBuffer = NULL;
-        Status = NtMapViewOfSection(Console->VDMBufferSection,
+        Status = NtMapViewOfSection(Section,
                                     NtCurrentProcess(),
-                                    (PVOID*)&Console->VDMBuffer,
+                                    &View,
                                     0,
                                     0,
                                     NULL,
@@ -91,7 +129,8 @@ CON_API(SrvRegisterConsoleVDM,
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("Error: Impossible to map the shared section, Status = 0x%08lx\n", Status);
-            NtClose(Console->VDMBufferSection);
+            NtClose(Section);
+            NtClose(ClientProcess);
             return Status;
         }
 
@@ -100,10 +139,9 @@ CON_API(SrvRegisterConsoleVDM,
          * we can unmap it when the client releases the VDM buffer.
          */
         ViewSize = 0;
-        Console->ClientVDMBuffer = NULL;
-        Status = NtMapViewOfSection(Console->VDMBufferSection,
-                                    ProcessHandle,
-                                    (PVOID*)&Console->ClientVDMBuffer,
+        Status = NtMapViewOfSection(Section,
+                                    ClientProcess,
+                                    &ClientView,
                                     0,
                                     0,
                                     NULL,
@@ -114,14 +152,21 @@ CON_API(SrvRegisterConsoleVDM,
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("Error: Impossible to map the shared section, Status = 0x%08lx\n", Status);
-            NtUnmapViewOfSection(NtCurrentProcess(), Console->VDMBuffer);
-            NtClose(Console->VDMBufferSection);
+            NtUnmapViewOfSection(NtCurrentProcess(), View);
+            NtClose(Section);
+            NtClose(ClientProcess);
             return Status;
         }
 
         // TODO: Duplicate the event handles.
 
-        RegisterVDMRequest->VDMBuffer = Console->ClientVDMBuffer;
+        Console->VDMClientProcess = ClientProcess;
+        Console->VDMBufferSection = Section;
+        Console->VDMBuffer = View;
+        Console->ClientVDMBuffer = ClientView;
+        Console->VDMBufferSize = BufferSize;
+
+        RegisterVDMRequest->VDMBuffer = ClientView;
 
         return STATUS_SUCCESS;
     }
@@ -131,19 +176,7 @@ CON_API(SrvRegisterConsoleVDM,
 
         // TODO: Close the duplicated handles.
 
-        if (Console->VDMBuffer)
-        {
-            /*
-             * Uninitialize the graphics screen buffer
-             * in the reverse way we initialized it.
-             */
-            NtUnmapViewOfSection(Console->VDMClientProcess, Console->ClientVDMBuffer);
-            NtUnmapViewOfSection(NtCurrentProcess(), Console->VDMBuffer);
-            NtClose(Console->VDMBufferSection);
-        }
-        Console->VDMBuffer = Console->ClientVDMBuffer = NULL;
-
-        Console->VDMBufferSize.X = Console->VDMBufferSize.Y = 0;
+        ConSrvReleaseVDM(Console);
 
         return STATUS_SUCCESS;
     }
