@@ -70,7 +70,7 @@
 #define MI_SPARSE_SECTION_MAXIMUM               (8ULL * 1024 * 1024 * 1024 * 1024) // largest such section (Windows 10 x64 accepts 8 TB, oracle)
 #define MI_SESSION_VIEW_SIZE                    (512 * _1MB)
 #define MI_SESSION_POOL_SIZE                    (64 * _1MB)
-#define MI_SESSION_IMAGE_SIZE                   (16 * _1MB)
+#define MI_SESSION_IMAGE_SIZE                   (32 * _1MB)
 #define MI_SESSION_WORKING_SET_SIZE             (16 * _1MB)
 #define MI_SESSION_SIZE                         (MI_SESSION_VIEW_SIZE + \
                                                  MI_SESSION_POOL_SIZE + \
