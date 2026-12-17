@@ -19,6 +19,7 @@
 #include "windef.h"
 #include "winbase.h"
 #include "winerror.h"
+#include "sddl.h"
 #include "objbase.h"
 #include "initguid.h"
 #include "inspectable.h"
@@ -2601,9 +2602,62 @@ DWORD WINAPI AppxGetUserPackages(APPX_USER_PACKAGE **list, DWORD *count)
     return ERROR_SUCCESS;
 }
 
-/* The removal for the calling user only, done as PackageManager.RemovePackageAsync does it and waited for: the service marks this
- * user's key, the user's own part (link, protocol keys) is done here, in this process, and the call ends with the operation. What the
- * service answers (a package that is not the user's, an elevation refusal) comes back as its error code. */
+/* Whether another user than the caller holds the package (a key in State 1 or 4 of the service's store, the test the service makes). Only for the
+ * confirmation text of the uninstall: it is read from the store, which only administrators may read, so a standard user gets
+ * ERROR_ACCESS_DENIED and no sentence; what the removal does is the service's decision, never this answer's. */
+DWORD WINAPI AppxPackageHeldByOthers(const WCHAR *full_name, BOOL *held)
+{
+    HANDLE token;
+    DWORD size = 0, error, index = 0, len;
+    TOKEN_USER *user;
+    WCHAR *own = NULL, sid[200];
+    HKEY users, key, pk;
+
+    if (!full_name || !*full_name || !held) return ERROR_INVALID_PARAMETER;
+    *held = FALSE;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return GetLastError();
+    GetTokenInformation(token, TokenUser, NULL, 0, &size);
+    user = size ? HeapAlloc(GetProcessHeap(), 0, size) : NULL;
+    if (!user || !GetTokenInformation(token, TokenUser, user, size, &size) || !ConvertSidToStringSidW(user->User.Sid, &own))
+    {
+        error = user ? GetLastError() : ERROR_OUTOFMEMORY;
+        HeapFree(GetProcessHeap(), 0, user);
+        CloseHandle(token);
+        return error ? error : ERROR_GEN_FAILURE;
+    }
+    HeapFree(GetProcessHeap(), 0, user);
+    CloseHandle(token);
+    error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Users", 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ | KEY_WOW64_64KEY, &users);
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) { LocalFree(own); return ERROR_SUCCESS; }
+    if (error) { LocalFree(own); return error; }
+    for (;;)
+    {
+        len = ARRAYSIZE(sid);
+        error = RegEnumKeyExW(users, index++, sid, &len, NULL, NULL, NULL, NULL);
+        if (error == ERROR_NO_MORE_ITEMS) { error = ERROR_SUCCESS; break; }
+        if (error) break;
+        if (!_wcsicmp(sid, own) || RegOpenKeyExW(users, sid, 0, KEY_READ | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) continue;
+        if (RegOpenKeyExW(key, full_name, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &pk) == ERROR_SUCCESS)
+        {
+            DWORD state = 0, type, cb = sizeof(state);
+
+            if (!RegQueryValueExW(pk, L"State", NULL, &type, (BYTE *)&state, &cb) && type == REG_DWORD && (state == 1 || state == 4))
+                *held = TRUE;
+            RegCloseKey(pk);
+        }
+        RegCloseKey(key);
+        if (*held) break;
+    }
+    RegCloseKey(users);
+    LocalFree(own);
+    return error;
+}
+
+/* The removal of an uninstall (Programs and Features), waited for: the service marks this user's key, the user's own part (link, protocol
+ * keys) is done here, in this process, and the call ends with the operation. The request says that it is an uninstall; what that means
+ * is the service's decision (for an elevated administrator whom nobody else shares the package with it is the removal for all users, for
+ * anybody else the removal for the calling user only). What the service answers (a package that is not the user's, an elevation
+ * refusal) comes back as its error code. */
 DWORD WINAPI AppxRemovePackageForUser(const WCHAR *full_name)
 {
     GUID id;
@@ -2611,7 +2665,7 @@ DWORD WINAPI AppxRemovePackageForUser(const WCHAR *full_name)
     DWORD error, extended = 0, tries = 0;
 
     if (!full_name || !*full_name) return ERROR_INVALID_PARAMETER;
-    error = deploy_begin(APPXSVC_OP_REMOVE, 0, full_name, &id, &extended);
+    error = deploy_begin(APPXSVC_OP_REMOVE, APPXSVC_REMOVE_AS_UNINSTALL, full_name, &id, &extended);
     if (error) return error;
     for (;;)
     {

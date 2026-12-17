@@ -36,6 +36,7 @@ static appx_runner g_runner;
 
 const GUID *appx_operation_id(const struct appx_operation *operation) { return &operation->id; }
 DWORD appx_operation_kind(const struct appx_operation *operation) { return operation->kind; }
+DWORD appx_operation_options(const struct appx_operation *operation) { return operation->options; }
 const WCHAR *appx_operation_target(const struct appx_operation *operation) { return operation->target; }
 const struct appx_caller *appx_operation_caller(const struct appx_operation *operation) { return &operation->caller; }
 

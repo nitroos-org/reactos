@@ -237,6 +237,43 @@ done:
     return error;
 }
 
+/* ---- the uninstall: the last holder takes the package with it ---- */
+
+struct holders
+{
+    const WCHAR *own;
+    BOOL own_key;
+    BOOL other;
+};
+
+static BOOL holders_cb(void *context, const WCHAR *sid, DWORD state)
+{
+    struct holders *h = context;
+
+    if (!_wcsicmp(sid, h->own)) { h->own_key = TRUE; return TRUE; }
+    if (state == APPX_USER_REGISTERED || state == APPX_USER_PENDING_REG) { h->other = TRUE; return FALSE; }   /* the test appx_pkg_in_use makes */
+    return TRUE;
+}
+
+DWORD appx_op_uninstall(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name, BOOL caller_administrator)
+{
+    struct holders h;
+    BOOL all_users = FALSE;
+    DWORD error;
+
+    if (!env || !op || !appx_valid_sid(sid) || !appx_valid_name(full_name)) return ERROR_INVALID_PARAMETER;
+    if (caller_administrator)
+    {
+        h.own = sid;
+        h.own_key = h.other = FALSE;
+        error = appx_pkg_users(env, full_name, holders_cb, &h);
+        if (error && error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return error;
+        /* a caller with no key of its own for the package finds nothing, as in appx_op_remove: the all-users path is for a holder */
+        all_users = h.own_key && !h.other;
+    }
+    return appx_op_remove(env, op, sid, full_name, all_users, caller_administrator);
+}
+
 /* ---- start-up recovery ---- */
 
 struct recover

@@ -14,6 +14,9 @@ cpp_quote("#define APPXSVC_OP_PROVISION            4")
 cpp_quote("#define APPXSVC_OP_DEPROVISION          5")
 cpp_quote("#define APPXSVC_OP_REMOVE               6")
 cpp_quote("#define APPXSVC_OP_REMOVE_ALL_USERS     7")
+/* Options of APPXSVC_OP_REMOVE: the removal is an uninstall (Programs and Features): an elevated administrator whom nobody else shares the package with
+ * removes it for all users, anybody else as without the option. The service decides; the option only says what the caller is doing. */
+cpp_quote("#define APPXSVC_REMOVE_AS_UNINSTALL     0x20000000")
 
 cpp_quote("#define APPXSVC_FIND_ALL                1")
 cpp_quote("#define APPXSVC_FIND_USER               2")

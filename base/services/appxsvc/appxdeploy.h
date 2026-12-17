@@ -272,6 +272,11 @@ DWORD appx_op_register(const struct appx_env *env, const GUID *op, const WCHAR *
  * are renamed away and deleted at the next start; the result is still ERROR_SUCCESS. */
 DWORD appx_op_remove(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name, BOOL all_users,
                      BOOL caller_administrator);   /* both: a package with extras needs an elevated administrator (APPX_E_ELEVATION_REQUIRED) */
+/* The removal of an uninstall (Programs and Features): for an elevated administrator whom no other user shares the package with (no other key
+ * in State 1 or 4; a key marked for removal and a Removed marker hold nothing) it is the removal for all users, so the Provisioned entry,
+ * the files, the service and the rules go; for anybody else, and for an administrator while another user holds the package, it is
+ * appx_op_remove for the caller only, with every rule of that call. The decision and the removal are one queue step. */
+DWORD appx_op_uninstall(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name, BOOL caller_administrator);
 /* Removes the package files and record of FULL_NAME when nothing uses it (no key, no Provisioned entry): file phase
  * as DESIGN 2.9. ERROR_PACKAGES_IN_USE when something does. */
 DWORD appx_pkg_remove_files(const struct appx_env *env, const WCHAR *full_name);

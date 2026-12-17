@@ -4,3 +4,4 @@
 @ stdcall AppxIsPackageRegisteredForUser(wstr)
 @ stdcall AppxGetUserPackages(ptr ptr)
 @ stdcall AppxRemovePackageForUser(wstr)
+@ stdcall AppxPackageHeldByOthers(wstr ptr)

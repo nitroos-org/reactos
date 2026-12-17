@@ -73,6 +73,8 @@ static DWORD run_operation(struct appx_operation *operation, DWORD *extended)
         /* a caller without a key of its own for the package finds nothing (ERROR_FILE_NOT_FOUND, no state change); only an
          * elevated administrator removes for all users (the queue's gate) */
         if (!appx_valid_name(target)) error = ERROR_INVALID_PARAMETER;
+        else if (kind == APPXSVC_OP_REMOVE && (appx_operation_options(operation) & APPXSVC_REMOVE_AS_UNINSTALL))
+            error = appx_op_uninstall(&g_appx_env, appx_operation_id(operation), sid_text, target, caller->administrator);
         else error = appx_op_remove(&g_appx_env, appx_operation_id(operation), sid_text, target, kind == APPXSVC_OP_REMOVE_ALL_USERS, caller->administrator);
         break;
     case APPXSVC_OP_PROVISION:
