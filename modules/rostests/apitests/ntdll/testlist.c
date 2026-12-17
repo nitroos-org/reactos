@@ -303,6 +303,7 @@ extern void func_FpuStateSwitch(void);
 extern void func_PageFaultAddress(void);
 extern void func_SectionFaultCost(void);
 extern void func_SectionPageLeak(void);
+extern void func_SectionSharedImagePages(void);
 extern void func_SectionSparseChild(void);
 extern void func_SectionSparseCommitLimit(void);
 extern void func_SectionSparseStore(void);
@@ -639,6 +640,7 @@ const struct test winetest_testlist[] =
     { "PageFaultAddress",               func_PageFaultAddress },
     { "SectionFaultCost",               func_SectionFaultCost },
     { "SectionPageLeak",                func_SectionPageLeak },
+    { "SectionSharedImagePages",        func_SectionSharedImagePages },
     { "SectionSparseChild",             func_SectionSparseChild },
     { "SectionSparseCommitLimit",       func_SectionSparseCommitLimit },
     { "SectionSparseStore",             func_SectionSparseStore },

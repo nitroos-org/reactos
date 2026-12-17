@@ -318,6 +318,7 @@ list(APPEND SOURCE
     PageFaultAddress.c
     SectionFaultCost.c
     SectionPageLeak.c
+    SectionSharedImagePages.c
     SectionSparseStore.c
     SectionViewGuardTouch.c
     SectionViewProtect.c
