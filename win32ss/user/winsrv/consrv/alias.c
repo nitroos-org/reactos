@@ -41,18 +41,27 @@ ConvertInputAnsiToUnicode(PCONSRV_CONSOLE Console,
                           PWCHAR*  Target,
                           PUSHORT  TargetLength)
 {
-    ASSERT(Source && Target && TargetLength);
+    if (Target == NULL || TargetLength == NULL)
+        return FALSE;
+
+    /* No source means an empty string */
+    if (Source == NULL)
+        SourceLength = 0;
 
     /* Use the console input CP for the conversion */
-    *TargetLength = MultiByteToWideChar(Console->InputCodePage, 0,
+    *TargetLength = (SourceLength == 0) ? 0 :
+                    MultiByteToWideChar(Console->InputCodePage, 0,
                                         Source, SourceLength,
                                         NULL, 0);
     *Target = ConsoleAllocHeap(0, *TargetLength * sizeof(WCHAR));
     if (*Target == NULL) return FALSE;
 
-    MultiByteToWideChar(Console->InputCodePage, 0,
-                        Source, SourceLength,
-                        *Target, *TargetLength);
+    if (*TargetLength != 0)
+    {
+        MultiByteToWideChar(Console->InputCodePage, 0,
+                            Source, SourceLength,
+                            *Target, *TargetLength);
+    }
 
     /* The returned Length was in number of WCHARs, convert it in bytes */
     *TargetLength *= sizeof(WCHAR);
@@ -68,7 +77,9 @@ ConvertInputUnicodeToAnsi(PCONSRV_CONSOLE Console,
                           PCHAR/* * */   Target,
                           /*P*/USHORT  TargetLength)
 {
-    ASSERT(Source && Target && TargetLength);
+    /* An empty string has nothing to convert */
+    if (Source == NULL || SourceLength == 0 || TargetLength == 0)
+        return TRUE;
 
     /*
      * From MSDN:
@@ -76,7 +87,8 @@ ConvertInputUnicodeToAnsi(PCONSRV_CONSOLE Console,
      *  If they are the same, the function fails, and GetLastError returns
      *  ERROR_INVALID_PARAMETER."
      */
-    ASSERT((ULONG_PTR)Source != (ULONG_PTR)Target);
+    if (Target == NULL || (ULONG_PTR)Source == (ULONG_PTR)Target)
+        return FALSE;
 
     /* Use the console input CP for the conversion */
     // *TargetLength = WideCharToMultiByte(Console->InputCodePage, 0,
