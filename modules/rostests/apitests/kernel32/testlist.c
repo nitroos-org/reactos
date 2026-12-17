@@ -96,6 +96,7 @@ extern void func_ConsoleResize(void);
 extern void func_ConsoleViewFollow(void);
 extern void func_ConsoleViewWithinLargest(void);
 extern void func_ConsoleVdmRegister(void);
+extern void func_ConsoleVdmRegisterChecks(void);
 extern void func_ConsoleWindowRectBounds(void);
 extern void func_ConsoleWindowRectBeyondBuffer(void);
 extern void func_ConsoleStartupSizes(void);
@@ -490,6 +491,7 @@ const struct test winetest_testlist[] =
     { "ConsoleViewFollow",           func_ConsoleViewFollow },
     { "ConsoleViewWithinLargest",    func_ConsoleViewWithinLargest },
     { "ConsoleVdmRegister",          func_ConsoleVdmRegister },
+    { "ConsoleVdmRegisterChecks",    func_ConsoleVdmRegisterChecks },
     { "ConsoleWindowRectBounds",     func_ConsoleWindowRectBounds },
     { "ConsoleWindowRectBeyondBuffer", func_ConsoleWindowRectBeyondBuffer },
     { "ConsoleStartupSizes",         func_ConsoleStartupSizes },

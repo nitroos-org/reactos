@@ -88,6 +88,7 @@ list(APPEND SOURCE
     ConsoleViewFollow.c
     ConsoleViewWithinLargest.c
     ConsoleVdmRegister.c
+    ConsoleVdmRegisterChecks.c
     ConsoleWindowRectBounds.c
     ConsoleWindowRectBeyondBuffer.c
     ConsoleStartupSizes.c
