@@ -50,17 +50,28 @@ static inline VOID LeaveProtectedSection(VOID)
 }
 
 static inline VOID
-PostMessageToMainWnd(UINT Msg, WPARAM wParam, LPARAM lParam)
+PostMessageToMainWnd(PSHARED_DATA pShared, UINT Msg, WPARAM wParam, LPARAM lParam)
 {
-    if (g_pShared->hKbSwitchWnd)
-        PostMessage(g_pShared->hKbSwitchWnd, Msg, wParam, lParam);
+    if (pShared->hKbSwitchWnd)
+        PostMessage(pShared->hKbSwitchWnd, Msg, wParam, lParam);
 }
 
+/*
+ * The hook procedures can still be called after DLL_PROCESS_DETACH of this DLL in a process that it was loaded into
+ * for the hooks: a DLL detached after this one destroys a window during ExitProcess (WH_CBT HCBT_DESTROYWND). The
+ * shared view is gone then (g_pShared is NULL): the call only goes on in the chain. CallNextHookEx ignores its hook
+ * handle, so NULL stands for the handle that was in the view.
+ */
 static LRESULT CALLBACK
 WinHookProc(INT code, WPARAM wParam, LPARAM lParam)
 {
+    PSHARED_DATA pShared = g_pShared;
+
+    if (!pShared)
+        return CallNextHookEx(NULL, code, wParam, lParam);
+
     if (code < 0)
-        return CallNextHookEx(g_pShared->hWinHook, code, wParam, lParam);
+        return CallNextHookEx(pShared->hWinHook, code, wParam, lParam);
 
     switch (code)
     {
@@ -68,36 +79,41 @@ WinHookProc(INT code, WPARAM wParam, LPARAM lParam)
         case HCBT_SETFOCUS:
         {
             HWND hwndFocus = (HWND)wParam;
-            if (hwndFocus && hwndFocus != g_pShared->hKbSwitchWnd)
-                PostMessageToMainWnd(WM_WINDOW_ACTIVATE, (WPARAM)hwndFocus, 0);
+            if (hwndFocus && hwndFocus != pShared->hKbSwitchWnd)
+                PostMessageToMainWnd(pShared, WM_WINDOW_ACTIVATE, (WPARAM)hwndFocus, 0);
             break;
         }
     }
 
-    return CallNextHookEx(g_pShared->hWinHook, code, wParam, lParam);
+    return CallNextHookEx(pShared->hWinHook, code, wParam, lParam);
 }
 
 static LRESULT CALLBACK
 ShellHookProc(INT code, WPARAM wParam, LPARAM lParam)
 {
+    PSHARED_DATA pShared = g_pShared;
+
+    if (!pShared)
+        return CallNextHookEx(NULL, code, wParam, lParam);
+
     if (code < 0)
-        return CallNextHookEx(g_pShared->hShellHook, code, wParam, lParam);
+        return CallNextHookEx(pShared->hShellHook, code, wParam, lParam);
 
     switch (code)
     {
         case HSHELL_WINDOWACTIVATED:
         {
-            PostMessageToMainWnd(WM_WINDOW_ACTIVATE, wParam, 0);
+            PostMessageToMainWnd(pShared, WM_WINDOW_ACTIVATE, wParam, 0);
             break;
         }
         case HSHELL_LANGUAGE:
         {
-            PostMessageToMainWnd(WM_LANG_CHANGED, wParam, lParam);
+            PostMessageToMainWnd(pShared, WM_LANG_CHANGED, wParam, lParam);
             break;
         }
     }
 
-    return CallNextHookEx(g_pShared->hShellHook, code, wParam, lParam);
+    return CallNextHookEx(pShared->hShellHook, code, wParam, lParam);
 }
 
 static inline BOOL
@@ -109,8 +125,13 @@ CheckVirtualKey(UINT vKey, UINT vKey0, UINT vKey1, UINT vKey2)
 static LRESULT CALLBACK
 KeyboardProc(INT code, WPARAM wParam, LPARAM lParam)
 {
+    PSHARED_DATA pShared = g_pShared;
+
+    if (!pShared)
+        return CallNextHookEx(NULL, code, wParam, lParam);
+
     if (code < 0)
-        return CallNextHookEx(g_pShared->hKeyboardHook, code, wParam, lParam);
+        return CallNextHookEx(pShared->hKeyboardHook, code, wParam, lParam);
 
     if (code == HC_ACTION)
     {
@@ -127,12 +148,12 @@ KeyboardProc(INT code, WPARAM wParam, LPARAM lParam)
                 (bCtrlPressed && CheckVirtualKey(vKey, VK_SHIFT, VK_LSHIFT, VK_RSHIFT)) ||
                 (bShiftPressed && CheckVirtualKey(vKey, VK_CONTROL, VK_LCONTROL, VK_RCONTROL)))
             {
-                PostMessageToMainWnd(WM_LANG_CHANGED, 0, 0);
+                PostMessageToMainWnd(pShared, WM_LANG_CHANGED, 0, 0);
             }
         }
     }
 
-    return CallNextHookEx(g_pShared->hKeyboardHook, code, wParam, lParam);
+    return CallNextHookEx(pShared->hKeyboardHook, code, wParam, lParam);
 }
 
 BOOL APIENTRY
@@ -263,11 +284,23 @@ DllMain(IN HINSTANCE hinstDLL,
         }
         case DLL_PROCESS_DETACH:
         {
+            PSHARED_DATA pShared = g_pShared;
+
             TRACE("DLL_PROCESS_DETACH\n");
+            /* The hook procedures can still be called after this (see WinHookProc): nothing left points at what goes */
+            g_pShared = NULL;
             if (g_hMutex)
+            {
                 CloseHandle(g_hMutex);
-            UnmapViewOfFile(g_pShared);
-            CloseHandle(g_hShared);
+                g_hMutex = NULL;
+            }
+            if (pShared)
+                UnmapViewOfFile(pShared);
+            if (g_hShared)
+            {
+                CloseHandle(g_hShared);
+                g_hShared = NULL;
+            }
             break;
         }
     }
