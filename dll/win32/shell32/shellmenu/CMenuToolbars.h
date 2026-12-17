@@ -53,6 +53,8 @@ protected:
     INT m_executeIndex;
     INT m_executeItem;
     DWORD_PTR m_executeData;
+    BOOL m_executePending;   /* PrepareExecuteItem stored m_executeData, ExecuteItem has not run yet */
+    BOOL m_executeDataKept;  /* the toolbar was destroyed in between and left m_executeData to ExecuteItem */
 
     BOOL m_cancelingPopup;
 

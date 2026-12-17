@@ -47,7 +47,9 @@ static SFGAOF GetFolderItemBaseType(IShellFolder *psf, LPCITEMIDLIST pidl)
 }
 
 /* The buttons own their data (OnDeletingButton frees it). A toolbar that is destroyed does not tell its owner
- * of the buttons it still has, so the data is freed while the buttons are there. */
+ * of the buttons it still has, so the data is freed while the buttons are there.
+ * One button is left out: an item is executed after its menu has been closed, with the data that
+ * PrepareExecuteItem stored. ExecuteItem frees that data when it is done with it. */
 LRESULT CMenuToolbarBase::OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
     INT count = (INT)SendMessageW(TB_BUTTONCOUNT, 0, 0);
@@ -58,8 +60,15 @@ LRESULT CMenuToolbarBase::OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOO
         if (!SendMessageW(TB_GETBUTTON, i, (LPARAM)&nm.tbButton) || !nm.tbButton.dwData)
             continue;
 
-        nm.iItem = nm.tbButton.idCommand;
-        OnDeletingButton(&nm);
+        if (m_executePending && nm.tbButton.dwData == m_executeData)
+        {
+            m_executeDataKept = TRUE;
+        }
+        else
+        {
+            nm.iItem = nm.tbButton.idCommand;
+            OnDeletingButton(&nm);
+        }
 
         TBBUTTONINFOW info = { sizeof(info), TBIF_LPARAM | TBIF_BYINDEX };
         info.lParam = 0;
@@ -316,6 +325,11 @@ CMenuToolbarBase::CMenuToolbarBase(CMenuBand *menuBand, BOOL usePager) :
     m_popupBar(NULL),
     m_popupItem(-1),
     m_isTrackingPopup(FALSE),
+    m_executeIndex(-1),
+    m_executeItem(-1),
+    m_executeData(0),
+    m_executePending(FALSE),
+    m_executeDataKept(FALSE),
     m_cancelingPopup(FALSE)
 {
     m_idealSize.cx = 0;
@@ -941,12 +955,30 @@ HRESULT CMenuToolbarBase::PrepareExecuteItem(INT iItem)
     this->m_menuBand->_KillPopupTimers();
 
     m_executeItem = iItem;
-    return GetDataFromId(iItem, &m_executeIndex, &m_executeData);
+    m_executeData = 0;
+    m_executeDataKept = FALSE;
+    HRESULT hr = GetDataFromId(iItem, &m_executeIndex, &m_executeData);
+    m_executePending = SUCCEEDED(hr) && m_executeData;
+    return hr;
 }
 
 HRESULT CMenuToolbarBase::ExecuteItem()
 {
-    return InternalExecuteItem(m_executeItem, m_executeItem, m_executeData);
+    HRESULT hr = InternalExecuteItem(m_executeItem, m_executeItem, m_executeData);
+
+    /* The toolbar was destroyed between PrepareExecuteItem and here: the data is ours to free */
+    if (m_executeDataKept)
+    {
+        NMTOOLBAR nm = { };
+        nm.iItem = m_executeItem;
+        nm.tbButton.idCommand = m_executeItem;
+        nm.tbButton.dwData = m_executeData;
+        OnDeletingButton(&nm);
+    }
+    m_executePending = FALSE;
+    m_executeDataKept = FALSE;
+    m_executeData = 0;
+    return hr;
 }
 
 HRESULT CMenuToolbarBase::KeyboardItemChange(DWORD dwSelectType)
