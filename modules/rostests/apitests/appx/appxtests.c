@@ -114,6 +114,37 @@ static void expect_add(const char *row, CALLER who, const PKG *p, HRESULT expect
 
 /* ---------------------------------------------------------------------------------------------- trust and policy */
 
+/* the command of HKCU\Software\Classes\<scheme>\shell\open\command (FALSE and an empty string when there is none) */
+static BOOL proto_command(const WCHAR *scheme, WCHAR *cmd, DWORD units)
+{
+    WCHAR path[200];
+    DWORD size = units * sizeof(WCHAR);
+    HKEY key;
+    BOOL ok_ = FALSE;
+
+    cmd[0] = 0;
+    swprintf(path, ARRAYSIZE(path), L"Software\\Classes\\%ls\\shell\\open\\command", scheme);
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, KEY_QUERY_VALUE, &key) == ERROR_SUCCESS)
+    {
+        ok_ = RegQueryValueExW(key, NULL, NULL, NULL, (BYTE *)cmd, &size) == ERROR_SUCCESS;
+        RegCloseKey(key);
+    }
+    return ok_;
+}
+
+static void proto_set_command(const WCHAR *scheme, const WCHAR *cmd)
+{
+    WCHAR path[200];
+    HKEY key;
+
+    swprintf(path, ARRAYSIZE(path), L"Software\\Classes\\%ls\\shell\\open\\command", scheme);
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(key, NULL, 0, REG_SZ, (const BYTE *)cmd, (lstrlenW(cmd) + 1) * sizeof(WCHAR));
+        RegCloseKey(key);
+    }
+}
+
 START_TEST(AppxTrust)
 {
     PKG t1, unsigned1;
@@ -498,6 +529,101 @@ START_TEST(AppxPackageRules)
             RegCloseKey(key);
         }
         ok(cmd[0] && wcsstr(cmd, want) && !wcsstr(cmd, L"Orm5Bogus"), "M1: the protocol command names %ls, not the machine's root: %ls\n", want, cmd);
+        purge(&p);
+    }
+
+    /* The protocol key the service wrote goes with the package even when the package's own application has rewritten the command line
+     * (a program of the package, with switches of its own: the Claude application does this); a key whose command starts a program
+     * outside the package is another program's and stays. Own packages only. */
+    s = base_spec();
+    if (build(&p, &s))
+    {
+        WCHAR want[MAX_PATH], cmd[2 * MAX_PATH];
+        HKEY key;
+
+        expect_add("B1 protocol add", CALLER_ADMIN, &p, S_OK);
+        AppxFolderPath(p.full, want);
+        ok(proto_command(L"orm5probe", cmd, ARRAYSIZE(cmd)) && wcsstr(cmd, want), "B1: the service did not write the protocol key: %ls\n", cmd);
+        {
+            WCHAR rewritten[2 * MAX_PATH], *q = wcsstr(cmd, L"\" \"%1\"");
+
+            if (q) { *q = 0; swprintf(rewritten, ARRAYSIZE(rewritten), L"%ls\" -- \"%%1\"", cmd); proto_set_command(L"orm5probe", rewritten); }
+        }
+        ok(proto_command(L"orm5probe", cmd, ARRAYSIZE(cmd)) && wcsstr(cmd, L" -- "), "B1: the test could not rewrite the command: %ls\n", cmd);
+        AppxDeploy(CALLER_ADMIN, OP_REMOVE, p.full, 0, 0, &d);
+        EXPECT_CODE("B1 remove", CALLER_ADMIN, d, S_OK);
+        ok(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe", 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS,
+           "B1: the protocol key of the removed package is still there\n");
+        purge(&p);
+    }
+    /* B3: a program of the SAME NAME as the package outside the package root is not the package's (the match is the package's own image
+     * directory, not any path component), B4: a quoted command with no closing quote is not read as the package's */
+    {
+        static const WCHAR *cmds[2] = { L"\"C:\\Orm5Elsewhere\\%FULL%\\app\\app.exe\" -- \"%1\"", L"\"%ROOT%\\%FULL%\\app\\app.exe -- %1" };
+        static const char *rows_[2] = { "B3 same name outside the root", "B4 quote not closed" };
+        int k;
+
+        for (k = 0; k < 2; k++)
+        {
+            s = base_spec();
+            if (!build(&p, &s)) continue;
+            {
+                WCHAR cmd[2 * MAX_PATH], root[MAX_PATH], *at;
+                HKEY key;
+
+                expect_add(rows_[k], CALLER_ADMIN, &p, S_OK);
+                AppxFolderPath(p.full, root);
+                at = wcsrchr(root, L'\\');
+                if (at) *at = 0;                       /* the package root, without the full name */
+                lstrcpyW(cmd, cmds[k]);
+                {
+                    WCHAR out[2 * MAX_PATH], *w = out;
+                    const WCHAR *r;
+
+                    for (r = cmds[k]; *r && w < out + ARRAYSIZE(out) - MAX_PATH; )
+                    {
+                        if (!wcsncmp(r, L"%FULL%", 6)) { lstrcpyW(w, p.full); w += lstrlenW(w); r += 6; }
+                        else if (!wcsncmp(r, L"%ROOT%", 6)) { lstrcpyW(w, root); w += lstrlenW(w); r += 6; }
+                        else *w++ = *r++;
+                    }
+                    *w = 0;
+                    proto_set_command(L"orm5probe", out);
+                }
+                AppxDeploy(CALLER_ADMIN, OP_REMOVE, p.full, 0, 0, &d);
+                EXPECT_CODE(rows_[k], CALLER_ADMIN, d, S_OK);
+                ok(proto_command(L"orm5probe", cmd, ARRAYSIZE(cmd)) && wcsstr(cmd, L"app.exe"), "%s: the key was removed with the package\n", rows_[k]);
+                if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe", 0, KEY_ALL_ACCESS, &key) == ERROR_SUCCESS)
+                {
+                    RegCloseKey(key);
+                    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe\\shell\\open\\command");
+                    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe\\shell\\open");
+                    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe\\shell");
+                    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe");
+                }
+                purge(&p);
+            }
+        }
+    }
+    s = base_spec();
+    if (build(&p, &s))
+    {
+        WCHAR cmd[2 * MAX_PATH];
+        HKEY key;
+
+        expect_add("B2 protocol add", CALLER_ADMIN, &p, S_OK);
+        proto_set_command(L"orm5probe", L"\"C:\\Windows\\System32\\notepad.exe\" \"%1\"");
+        AppxDeploy(CALLER_ADMIN, OP_REMOVE, p.full, 0, 0, &d);
+        EXPECT_CODE("B2 remove", CALLER_ADMIN, d, S_OK);
+        ok(proto_command(L"orm5probe", cmd, ARRAYSIZE(cmd)) && wcsstr(cmd, L"notepad.exe"),
+           "B2: another program's handler was deleted with the package: %ls\n", cmd);
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe", 0, KEY_ALL_ACCESS, &key) == ERROR_SUCCESS)
+        {
+            RegCloseKey(key);
+            RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe\\shell\\open\\command");
+            RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe\\shell\\open");
+            RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe\\shell");
+            RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe");
+        }
         purge(&p);
     }
     (void)d;
