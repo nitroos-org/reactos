@@ -78,6 +78,7 @@ list(APPEND SOURCE
     ConsoleDisplayMode.c
     ConsoleKeyShortcuts.c
     ConsoleQuickEdit.c
+    ConsoleReadInitialChars.c
     ConsoleReflow.c
     ConsoleResize.c
     ConsoleViewFollow.c
