@@ -2,3 +2,5 @@
 @ stdcall -private DllGetActivationFactory(ptr ptr)
 @ stdcall AppxLogonSync()
 @ stdcall AppxIsPackageRegisteredForUser(wstr)
+@ stdcall AppxGetUserPackages(ptr ptr)
+@ stdcall AppxRemovePackageForUser(wstr)
