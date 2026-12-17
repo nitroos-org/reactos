@@ -4275,6 +4275,29 @@ static void test_extras_line(void)
     reset_world();
 }
 
+/* Makes a user's key of the test store unreadable for everybody (LOCK) or readable again. The caller owns the key, so WRITE_DAC is always open to it. */
+static BOOL lock_user_key(const WCHAR *sid, BOOL lock)
+{
+    WCHAR path[400];
+    HKEY key;
+    SECURITY_DESCRIPTOR open_sd;
+    PSECURITY_DESCRIPTOR deny = NULL;
+    BOOL done = FALSE;
+
+    _snwprintf(path, _countof(path), L"%ls\\Users\\%ls", g_store, sid);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, WRITE_DAC | READ_CONTROL | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) return FALSE;
+    if (lock)
+    {
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(D;;KA;;;WD)", SDDL_REVISION_1, &deny, NULL))
+            done = RegSetKeySecurity(key, DACL_SECURITY_INFORMATION, deny) == ERROR_SUCCESS;
+        LocalFree(deny);
+    }
+    else if (InitializeSecurityDescriptor(&open_sd, SECURITY_DESCRIPTOR_REVISION) && SetSecurityDescriptorDacl(&open_sd, TRUE, NULL, FALSE))
+        done = RegSetKeySecurity(key, DACL_SECURITY_INFORMATION, &open_sd) == ERROR_SUCCESS;
+    RegCloseKey(key);
+    return done;
+}
+
 static void test_uninstall(void)
 {
     DWORD error, terr;
@@ -4408,6 +4431,74 @@ static void test_uninstall(void)
         op = next_guid();
         rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
         ok(extras_gone(g_afull), "X13e: the clean-up left something\n");
+
+        /* (f) a filtered administrator (the administrators group deny-only in the token): sole holder, the uninstall is the removal for the
+         * caller only, as a standard user's; the package is provisioned, so it stays */
+        if (g_std_token)
+        {
+            struct appx_caller caller;
+
+            reset_world();
+            delete_service_named(X_SVC);
+            set_extras(TRUE, TRUE, FALSE);
+            make_add_package(1, L"Orm5.DeployTest");
+            rule_name(g_afull, 0, rn, _countof(rn));
+            error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+            ok(error == ERROR_SUCCESS, "X13f: add %lu\n", error);
+            ok(appx_provisioned_set(&g_env, g_afamily, g_afull) == ERROR_SUCCESS, "X13f: provision\n");
+            error = appx_caller_from_token(g_std_token, &caller);
+            ok(error == ERROR_SUCCESS, "X13f: classify the filtered token: %lu\n", error);
+            if (error == ERROR_SUCCESS)
+            {
+                ok(!caller.administrator && caller.admin_account, "X13f: the filtered token is classified elevated (%d) or not an administrator account (%d)\n",
+                   caller.administrator, caller.admin_account);
+                op = next_guid();
+                error = appx_op_uninstall(&g_env, &op, g_sid, g_afull, caller.administrator);
+                ok(error == ERROR_SUCCESS && record_exists(g_afull) && dir_exists(g_afull) && service_exists_named(X_SVC) && fw_rule_exists(rn) &&
+                   user_state(g_sid, g_afull) == APPX_USER_PENDING_UNREG, "X13f: the filtered administrator's uninstall: %lu\n", error);
+                ok(appx_provisioned_get(&g_env, g_afamily, cur, _countof(cur)) == ERROR_SUCCESS, "X13f: the provisioning entry went\n");
+                appx_caller_free(&caller);
+            }
+            op = next_guid();
+            rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
+            ok(extras_gone(g_afull), "X13f: the clean-up left something\n");
+        }
+        else skip("X13f: no filtered token\n");
+
+        /* (g) another user's key that exists but cannot be opened counts as a holder: the uninstall of an administrator is the removal for himself only */
+        reset_world();
+        delete_service_named(X_SVC);
+        set_extras(TRUE, TRUE, FALSE);
+        make_add_package(1, L"Orm5.DeployTest");
+        rule_name(g_afull, 0, rn, _countof(rn));
+        error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+        op = next_guid();
+        ok(error == ERROR_SUCCESS && reg_both(&g_env, &op, g_admin_token, SID2, g_afull, &g_target) == ERROR_SUCCESS, "X13g: add and register B: %lu\n", error);
+        ok(appx_provisioned_set(&g_env, g_afamily, g_afull) == ERROR_SUCCESS, "X13g: provision\n");
+        if (lock_user_key(SID2, TRUE))
+        {
+            HKEY k;
+            WCHAR kp[400];
+            LONG o;
+
+            _snwprintf(kp, _countof(kp), L"%ls\\Users\\%ls", g_store, SID2);
+            o = RegOpenKeyExW(HKEY_LOCAL_MACHINE, kp, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ | KEY_WOW64_64KEY, &k);
+            if (o == ERROR_SUCCESS) RegCloseKey(k);
+            ok(o == ERROR_ACCESS_DENIED, "X13g: the locked key opens (%ld)\n", o);
+            op = next_guid();
+            error = appx_op_uninstall(&g_env, &op, g_sid, g_afull, TRUE);
+            lock_user_key(SID2, FALSE);
+            ok(error == ERROR_SUCCESS && record_exists(g_afull) && dir_exists(g_afull) && service_exists_named(X_SVC) && fw_rule_exists(rn),
+               "X13g: a holder that cannot be read was not counted: %lu, the package went\n", error);
+            ok(user_state(SID2, g_afull) == APPX_USER_REGISTERED && user_state(g_sid, g_afull) == APPX_USER_PENDING_UNREG, "X13g: states %lu %lu\n",
+               user_state(g_sid, g_afull), user_state(SID2, g_afull));
+        }
+        else skip("X13g: the key of the second user cannot be locked\n");
+        op = next_guid();
+        rem_both(&g_env, &op, g_admin_token, SID2, g_afull, TRUE, &g_target);
+        op = next_guid();
+        rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, TRUE, &g_target);
+        ok(extras_gone(g_afull), "X13g: the clean-up left something\n");
     }
 
     g_more_n = 0;
