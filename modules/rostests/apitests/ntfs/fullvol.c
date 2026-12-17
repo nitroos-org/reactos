@@ -10,7 +10,8 @@
 /*
  * Runs only on a small NTFS volume given for it (NTFS_APITEST_SMALL_VOLUME=X:, at most 128 MB, not the system volume), which
  * it fills completely; what it made is removed again at the end.  The volume should be empty: the rows count on the room
- * being taken by their own files.
+ * being taken by their own files.  Without the variable, a fixed volume labelled NTFSFULLVOL is taken, under the same
+ * conditions (a test runner that cannot set a variable attaches such a disk).
  *
  * Measured on Windows 10 (22H2), twice, on a 64 MB volume formatted by Windows (4096-byte clusters), files filling it until
  * the first ERROR_DISK_FULL, then 500 times: delete one, create one of another name in another directory:
@@ -108,6 +109,33 @@ static ULONG FvPairs(DWORD Size)
     return Refused;
 }
 
+/* The first fixed volume labelled NTFSFULLVOL, as "X:" in Volume; FALSE if there is none. */
+static BOOL FvFindLabelled(PWSTR Volume)
+{
+    WCHAR Root[4], Label[MAX_PATH + 1];
+    DWORD Drives = GetLogicalDrives();
+    int i;
+
+    for (i = 2; i < 26; i++)
+    {
+        if (!(Drives & (1UL << i)))
+            continue;
+        Root[0] = (WCHAR)(L'A' + i);
+        Root[1] = L':';
+        Root[2] = L'\\';
+        Root[3] = 0;
+        if (GetDriveTypeW(Root) != DRIVE_FIXED ||
+            !GetVolumeInformationW(Root, Label, RTL_NUMBER_OF(Label), NULL, NULL, NULL, NULL, 0) ||
+            wcscmp(Label, L"NTFSFULLVOL"))
+            continue;
+        Volume[0] = Root[0];
+        Volume[1] = L':';
+        Volume[2] = 0;
+        return TRUE;
+    }
+    return FALSE;
+}
+
 START_TEST(NtfsFullVolumeReuse)
 {
     WCHAR Volume[8], Root[8], System[MAX_PATH], FsName[32];
@@ -116,9 +144,9 @@ START_TEST(NtfsFullVolumeReuse)
     ULONG Refused;
 
     Len = GetEnvironmentVariableW(L"NTFS_APITEST_SMALL_VOLUME", Volume, RTL_NUMBER_OF(Volume));
-    if (!Len || Len >= RTL_NUMBER_OF(Volume) || Volume[1] != L':')
+    if ((!Len || Len >= RTL_NUMBER_OF(Volume) || Volume[1] != L':') && !FvFindLabelled(Volume))
     {
-        skip("NTFS_APITEST_SMALL_VOLUME (a small NTFS volume to fill, X:) is not set\n");
+        skip("NTFS_APITEST_SMALL_VOLUME (a small NTFS volume to fill, X:) is not set and no volume is labelled NTFSFULLVOL\n");
         return;
     }
     _snwprintf(Root, RTL_NUMBER_OF(Root) - 1, L"%lc:\\", Volume[0]);
