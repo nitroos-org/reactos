@@ -121,6 +121,7 @@ extern void func_NtProtectOldProtection(void);
 extern void func_NtProtectVirtualMemory(void);
 extern void func_ProtectMappedView(void);
 extern void func_ProtectMappedViewRace(void);
+extern void func_ProtectMappedViewReprotect(void);
 extern void func_NtQueryDirectoryFile(void);
 extern void func_NtQueryDirectoryFileEx(void);
 extern void func_DefineDosDevice(void);
@@ -459,6 +460,7 @@ const struct test winetest_testlist[] =
     { "NtProtectVirtualMemory",         func_NtProtectVirtualMemory },
     { "ProtectMappedView",              func_ProtectMappedView },
     { "ProtectMappedViewRace",          func_ProtectMappedViewRace },
+    { "ProtectMappedViewReprotect",     func_ProtectMappedViewReprotect },
     { "NtQueryDirectoryFile",           func_NtQueryDirectoryFile },
     { "NtQueryDirectoryFileEx",         func_NtQueryDirectoryFileEx },
     { "DefineDosDevice",                func_DefineDosDevice },
