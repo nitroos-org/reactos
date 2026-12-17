@@ -122,6 +122,7 @@ s64 ntfs_index_mft_dev(struct ntfs_volume *vol, u64 mft_no);
 void ntfs_index_new_space(struct ntfs_inode *base, s64 dev, u32 len);
 void ntfs_index_new_mft_record(struct ntfs_inode *base, u64 mft_no);
 void ntfs_index_mft_list(struct ntfs_volume *vol, struct inode *lvi, bool reserved);
+void ntfs_index_mft_list_moved(struct ntfs_volume *vol, const struct runlist_element *old_rl);
 void ntfs_index_new_runs(struct ntfs_inode *base, const struct runlist_element *rl);
 int ntfs_index_rm(struct ntfs_index_context *icx);
 void ntfs_index_ctx_reinit(struct ntfs_index_context *icx);

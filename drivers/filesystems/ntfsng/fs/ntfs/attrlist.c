@@ -164,6 +164,8 @@ static int ntfs_attrlist_repack(struct inode *attr_vi,
 			   (long long)attr_ni->mft_no);
 		NVolSetErrors(vol);
 	}
+	/* the old clusters may carry the root's class from earlier in the period: they lose it (ntfs_index_mft_list_moved) */
+	ntfs_index_mft_list_moved(vol, old_rl);
 	kvfree(old_rl);
 	kvfree(data);
 	return 0;

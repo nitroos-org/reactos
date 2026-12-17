@@ -859,7 +859,8 @@ void ntfs_index_new_mft_record(struct ntfs_inode *base, u64 mft_no)
  * $MFT's attribute list is non-resident (@lvi: its attribute inode) while record 0 carries the root's KJ_ORD_NEW class
  * (ntfs_index_new_mft_record, this period): the list's data, in whole sectors, takes the same class, so a reader never finds
  * record 0 on the medium ahead of the list it names.  Called when the root gets the record, and after every write of $MFT's
- * list (ntfs_attrlist_update_locked: the list went non-resident, or moved, later in the same period).  Record 0's place is
+ * list (ntfs_attrlist_update_locked: the list went non-resident, or moved, later in the same period; a move takes the class
+ * off the clusters it gave back, ntfs_index_mft_list_moved, so a stage never looks for their image).  Record 0's place is
  * the start of $MFT's first run (mft_lcn): a caller may hold $MFT's run list lock.  The list's run list is mapped as needed
  * (a list inode taken fresh has none mapped); after ntfs_attrlist_update_locked's write of the list it is mapped already, so
  * nothing reads record 0 there.  A sector of the list with no cluster: an index change outside the order (counted).
@@ -887,6 +888,23 @@ void ntfs_index_mft_list(struct ntfs_volume *vol, struct inode *lvi, bool reserv
 		kshim_jnl_order(b, (u64)dev, n, KJ_ORD_NEW, 0, FILE_root);
 		pos += n;
 	}
+}
+
+/*
+ * $MFT's attribute list moved to new clusters (ntfs_attrlist_repack) and gave back the clusters of @old_rl.  ntfs_index_mft_list
+ * may have classed them for the root earlier in the period; no source of a stage knows them now, and the root's next stage would
+ * fail for want of their image.  They lose that class: freed, they are written as unclassed data.  The list's new clusters are
+ * classed after its write (ntfs_attrlist_update_locked), while record 0 carries the class.
+ */
+void ntfs_index_mft_list_moved(struct ntfs_volume *vol, const struct runlist_element *old_rl)
+{
+	struct block_device *b = vol->sb->s_bdev;
+
+	if (!b->jnl || !old_rl)
+		return;
+	for (; old_rl->length; old_rl++)
+		if (old_rl->lcn >= 0)
+			kshim_jnl_order_drop(b, NTFS_CLU_TO_B(vol, old_rl->lcn), NTFS_CLU_TO_B(vol, old_rl->length), FILE_root);
 }
 
 /* ntfs_index_new_space for every allocated run of @rl. */
