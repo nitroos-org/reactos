@@ -1498,13 +1498,29 @@ static void make_add_package(WORD major, const WCHAR *name)
     appx_package_names(&g_pkg, g_afull, _countof(g_afull), g_afamily, _countof(g_afamily));
 }
 
+/* The writer takes at most APPXW_MAX_DATA bytes per data call (the stream carries the bytes in records of that size): a service image
+ * larger than that, as the image of a Debug build is, goes in pieces. */
+static BOOL feed_data(struct appx_add *a, DWORD index, const BYTE *data, DWORD length, DWORD *e)
+{
+    DWORD part;
+
+    while (length)
+    {
+        part = min(length, APPXW_MAX_DATA);
+        if (!appx_add_data(a, index, data, part, e)) return FALSE;
+        data += part;
+        length -= part;
+    }
+    return TRUE;
+}
+
 static BOOL feed_files(struct appx_add *a)
 {
     DWORD e = 0;
     BYTE data[10] = { 0 };
 
-    return appx_add_file_begin(a, 0, &e) && appx_add_data(a, 0, g_exe ? g_exe : data, g_exe ? g_exe_size : 10, &e) && appx_add_file_end(a, 0, &e) &&
-           appx_add_file_begin(a, 1, &e) && (!g_manifest[0] || appx_add_data(a, 1, (const BYTE *)g_manifest, (DWORD)strlen(g_manifest), &e)) &&
+    return appx_add_file_begin(a, 0, &e) && feed_data(a, 0, g_exe ? g_exe : data, g_exe ? g_exe_size : 10, &e) && appx_add_file_end(a, 0, &e) &&
+           appx_add_file_begin(a, 1, &e) && (!g_manifest[0] || feed_data(a, 1, (const BYTE *)g_manifest, (DWORD)strlen(g_manifest), &e)) &&
            appx_add_file_end(a, 1, &e);
 }
 
