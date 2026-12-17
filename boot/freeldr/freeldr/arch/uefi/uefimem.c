@@ -150,6 +150,41 @@ UefiSetMemoryExceptFramebuffer(
         UefiSetMemory(MemoryMap, OverlapEnd * EFI_PAGE_SIZE, (PFN_COUNT)(End - OverlapEnd), MemoryType);
 }
 
+#ifdef _M_AMD64
+/*
+ * The 64 KiB at 8 MiB + 64 KiB are the start-up scratch memory of OVMF (its SEC/PEI temporary RAM). OVMF builds have
+ * been seen to read a word of this range after a warm reset before they initialise it, while their memory map lists
+ * the page as free; newer builds reserve that page themselves. So the parts of the range that the map lists as free
+ * or boot services memory are handed on as permanent firmware memory: neither the loader nor the kernel uses them.
+ */
+#define UEFI_FIRMWARE_SCRATCH_BASE 0x810000
+#define UEFI_FIRMWARE_SCRATCH_SIZE 0x10000
+
+static
+VOID
+UefiKeepOutOfFirmwareScratch(
+    _Inout_ PFREELDR_MEMORY_DESCRIPTOR MemoryMap,
+    _In_ ULONG_PTR BaseAddress,
+    _In_ PFN_COUNT SizeInPages)
+{
+    ULONG_PTR Start, End, OverlapStart, OverlapEnd;
+
+    Start = BaseAddress / EFI_PAGE_SIZE;
+    End = Start + SizeInPages;
+    OverlapStart = UEFI_FIRMWARE_SCRATCH_BASE / EFI_PAGE_SIZE;
+    OverlapEnd = (UEFI_FIRMWARE_SCRATCH_BASE + UEFI_FIRMWARE_SCRATCH_SIZE) / EFI_PAGE_SIZE;
+
+    if (OverlapStart < Start)
+        OverlapStart = Start;
+    if (OverlapEnd > End)
+        OverlapEnd = End;
+    if (OverlapStart >= OverlapEnd)
+        return;
+
+    UefiSetMemory(MemoryMap, OverlapStart * EFI_PAGE_SIZE, (PFN_COUNT)(OverlapEnd - OverlapStart), LoaderFirmwarePermanent);
+}
+#endif
+
 static
 TYPE_OF_MEMORY
 UefiConvertToFreeldrDesc(EFI_MEMORY_TYPE EfiMemoryType)
@@ -233,7 +268,8 @@ UefiMemGetMemoryMap(ULONG *MemoryMapSize)
 
     EntryCount = (MapSize / DescriptorSize);
 
-    FreeldrMemMapSize = (sizeof(FREELDR_MEMORY_DESCRIPTOR) * EntryCount);
+    /* Room for the two extra ranges when the firmware scratch range is cut out of the middle of a free range */
+    FreeldrMemMapSize = (sizeof(FREELDR_MEMORY_DESCRIPTOR) * (EntryCount + 2));
     Status = GlobalSystemTable->BootServices->AllocatePool(EfiLoaderData,
                                                            FreeldrMemMapSize,
                                                            (void**)&FreeldrMem);
@@ -269,6 +305,14 @@ UefiMemGetMemoryMap(ULONG *MemoryMapSize)
                                            MapEntry->PhysicalStart,
                                            MapEntry->NumberOfPages,
                                            MemoryType);
+#ifdef _M_AMD64
+            if ((MemoryType == LoaderFree) || (MemoryType == LoaderFirmwareTemporary))
+            {
+                UefiKeepOutOfFirmwareScratch(FreeldrMem,
+                                             MapEntry->PhysicalStart,
+                                             (PFN_COUNT)MapEntry->NumberOfPages);
+            }
+#endif
         }
 
         MapEntry = NEXT_MEMORY_DESCRIPTOR(MapEntry, DescriptorSize);
