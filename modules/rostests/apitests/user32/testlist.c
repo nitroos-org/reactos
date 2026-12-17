@@ -127,6 +127,7 @@ extern void func_GlobalHookModule(void);
 extern void func_HookModuleOtherProcess(void);
 extern void func_GlobalHookCrossChain(void);
 extern void func_GlobalHookCrossProcess(void);
+extern void func_HookDetachDestroy(void);
 extern void func_HungWindow(void);
 extern void func_WindowMoveSubtree(void);
 extern void func_WindowNestingLimit(void);
@@ -434,6 +435,7 @@ const struct test winetest_testlist[] =
     { "HookModuleOtherProcess", func_HookModuleOtherProcess },
     { "GlobalHookCrossChain", func_GlobalHookCrossChain },
     { "GlobalHookCrossProcess", func_GlobalHookCrossProcess },
+    { "HookDetachDestroy", func_HookDetachDestroy },
     { "HungWindow", func_HungWindow },
     { "WindowMoveSubtree", func_WindowMoveSubtree },
     { "WindowNestingLimit", func_WindowNestingLimit },
