@@ -491,9 +491,17 @@ START_TEST(AppxPackageRules)
     }
 
 #ifndef _WIN64
-    /* a 32-bit system refuses an x64 package: ERROR_INSTALL_WRONG_PROCESSOR_ARCHITECTURE (VERIFY ON ORACLE: measured on a 32-bit Windows) */
-    s = base_spec(); s.arch = "x64";
-    if (build(&p, &s)) { expect_add("P25 x64 on a 32-bit system", CALLER_ADMIN, &p, HRESULT_FROM_WIN32(15632)); purge(&p); }
+    /* a 32-bit system refuses an x64 package: ERROR_INSTALL_WRONG_PROCESSOR_ARCHITECTURE (VERIFY ON ORACLE: measured on a 32-bit Windows).
+     * A 32-bit program on a 64-bit system is not on a 32-bit system. */
+    {
+        SYSTEM_INFO native;
+        GetNativeSystemInfo(&native);
+        if (native.wProcessorArchitecture != PROCESSOR_ARCHITECTURE_AMD64)
+        {
+            s = base_spec(); s.arch = "x64";
+            if (build(&p, &s)) { expect_add("P25 x64 on a 32-bit system", CALLER_ADMIN, &p, HRESULT_FROM_WIN32(15632)); purge(&p); }
+        }
+    }
 #endif
     /* P25: x86 on x64 and neutral complete */
     s = base_spec(); s.arch = "x86";
@@ -1279,12 +1287,12 @@ START_TEST(AppxAlias)
     ok(d.alStrings == 4, "A3: %lu strings, expected 4\n", d.alStrings);
     if (d.alStrings == 4)
     {
-        WCHAR want[MAX_PATH * 2], pf[MAX_PATH];
+        WCHAR want[MAX_PATH * 2], dir[MAX_PATH];
 
         ok(!lstrcmpW(d.als[0], exp_family), "A3: family name '%ls', expected '%ls'\n", d.als[0], exp_family);
         ok(!lstrcmpW(d.als[1], exp_aumid), "A3: application user model id '%ls', expected '%ls'\n", d.als[1], exp_aumid);
-        if (!GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH)) lstrcpyW(pf, L"C:\\Program Files");
-        _snwprintf(want, _countof(want), L"%ls\\WindowsApps\\%ls\\app.exe", pf, t1.full);
+        AppxFolderPath(t1.full, dir);
+        _snwprintf(want, _countof(want), L"%ls\\app.exe", dir);
         ok(!lstrcmpiW(d.als[2], want), "A3: target '%ls', expected '%ls'\n", d.als[2], want);
         ok(!lstrcmpW(d.als[3], L"0"), "A3: application type '%ls', expected '0'\n", d.als[3]);
     }

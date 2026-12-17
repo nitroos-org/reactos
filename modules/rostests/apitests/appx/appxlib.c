@@ -1087,7 +1087,10 @@ void AppxPurge(const WCHAR *fullName, const WCHAR *family)
 void AppxFolderPath(const WCHAR *fullName, WCHAR *out)
 {
     WCHAR pf[MAX_PATH];
-    if (!GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH)) lstrcpyW(pf, L"C:\\Program Files");
+    /* The package root is the machine's own Program Files: a 32-bit caller has "Program Files (x86)" in %ProgramFiles% and
+     * the machine's directory in %ProgramW6432% */
+    if (!GetEnvironmentVariableW(L"ProgramW6432", pf, MAX_PATH) && !GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH))
+        lstrcpyW(pf, L"C:\\Program Files");
     _snwprintf(out, MAX_PATH, L"%ls\\WindowsApps\\%ls", pf, fullName);
 }
 
