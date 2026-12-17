@@ -730,6 +730,7 @@ START_TEST(AppxUserPackages)
         {
             rows++;
             ok(list[i].DisplayName[0] && list[i].Publisher[0], "U1: empty display name or publisher: [%ls] [%ls]\n", list[i].DisplayName, list[i].Publisher);
+            ok(!lstrcmpW(list[i].DisplayName, L"orm5"), "U1: the display name is not the application's (the package name when the record is not read): [%ls]\n", list[i].DisplayName);
             ok(list[i].VersionHigh || list[i].VersionLow, "U1: no version\n");
         }
     ok(rows == 1, "U1: %lu rows for the package, one expected\n", rows);
