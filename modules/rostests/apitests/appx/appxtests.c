@@ -555,6 +555,54 @@ START_TEST(AppxPackageRules)
            "B1: the protocol key of the removed package is still there\n");
         purge(&p);
     }
+    /* B3: a program of the SAME NAME as the package outside the package root is not the package's (the match is the package's own image
+     * directory, not any path component), B4: a quoted command with no closing quote is not read as the package's */
+    {
+        static const WCHAR *cmds[2] = { L"\"C:\\Orm5Elsewhere\\%FULL%\\app\\app.exe\" -- \"%1\"", L"\"%ROOT%\\%FULL%\\app\\app.exe -- %1" };
+        static const char *rows_[2] = { "B3 same name outside the root", "B4 quote not closed" };
+        int k;
+
+        for (k = 0; k < 2; k++)
+        {
+            s = base_spec();
+            if (!build(&p, &s)) continue;
+            {
+                WCHAR cmd[2 * MAX_PATH], root[MAX_PATH], *at;
+                HKEY key;
+
+                expect_add(rows_[k], CALLER_ADMIN, &p, S_OK);
+                AppxFolderPath(p.full, root);
+                at = wcsrchr(root, L'\\');
+                if (at) *at = 0;                       /* the package root, without the full name */
+                lstrcpyW(cmd, cmds[k]);
+                {
+                    WCHAR out[2 * MAX_PATH], *w = out;
+                    const WCHAR *r;
+
+                    for (r = cmds[k]; *r && w < out + ARRAYSIZE(out) - MAX_PATH; )
+                    {
+                        if (!wcsncmp(r, L"%FULL%", 6)) { lstrcpyW(w, p.full); w += lstrlenW(w); r += 6; }
+                        else if (!wcsncmp(r, L"%ROOT%", 6)) { lstrcpyW(w, root); w += lstrlenW(w); r += 6; }
+                        else *w++ = *r++;
+                    }
+                    *w = 0;
+                    proto_set_command(L"orm5probe", out);
+                }
+                AppxDeploy(CALLER_ADMIN, OP_REMOVE, p.full, 0, 0, &d);
+                EXPECT_CODE(rows_[k], CALLER_ADMIN, d, S_OK);
+                ok(proto_command(L"orm5probe", cmd, ARRAYSIZE(cmd)) && wcsstr(cmd, L"app.exe"), "%s: the key was removed with the package\n", rows_[k]);
+                if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe", 0, KEY_ALL_ACCESS, &key) == ERROR_SUCCESS)
+                {
+                    RegCloseKey(key);
+                    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe\\shell\\open\\command");
+                    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe\\shell\\open");
+                    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe\\shell");
+                    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe");
+                }
+                purge(&p);
+            }
+        }
+    }
     s = base_spec();
     if (build(&p, &s))
     {
