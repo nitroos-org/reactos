@@ -14,6 +14,7 @@ list(APPEND SOURCE
     ../include/msgtrace.c
     CallbackLifetimes.c
     CallNextHookCallWnd.c
+    CallNextHookCbtCreate.c
     CallbackResult.c
     CaretShowAtOnce.c
     LifetimeHeldBlocks.c
