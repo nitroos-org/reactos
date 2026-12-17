@@ -1766,6 +1766,9 @@ MiReleaseSharedImagePages(
 #define MI_SHARED_RELEASE_MAX_REPEATS 8
 #endif
 
+/* Releases that left at the bound, over all images since boot (for the debugger: the line below is said once per image) */
+ULONG MiSharedReleaseBoundHits;
+
 /* The release has nothing to do for an image without a shared segment (the segments do not change after creation) */
 static
 BOOLEAN
@@ -1810,8 +1813,18 @@ MiReleaseSharedImagePagesLast(
 
         if (Repeats == MI_SHARED_RELEASE_MAX_REPEATS)
         {
-            DPRINT1("Image %p: the kept pages of its shared segments stay after %lu repeated passes\n",
-                    ImageSectionObject, Repeats + 1);
+            /*
+             * Counted every time, said once per image section object (the count and SegFlags are changed under the
+             * PFN lock, which is held here)
+             */
+            MiSharedReleaseBoundHits++;
+            if (!(ImageSectionObject->SegFlags & MM_IMAGE_SECTION_RELEASE_BOUND_SEEN))
+            {
+                ImageSectionObject->SegFlags |= MM_IMAGE_SECTION_RELEASE_BOUND_SEEN;
+                DPRINT1("Image %p: the kept pages of its shared segments stay after %lu repeated passes (said once; %lu "
+                        "releases left at the bound so far, MiSharedReleaseBoundHits)\n",
+                        ImageSectionObject, Repeats + 1, MiSharedReleaseBoundHits);
+            }
             break;
         }
         Repeats++;
