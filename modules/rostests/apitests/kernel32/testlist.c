@@ -75,6 +75,7 @@ extern void func_GetProcAddressLoaderLock(void);
 extern void func_ConsoleUtf8CP(void);
 extern void func_ConsoleCreateRace(void);
 extern void func_ConsoleOrphanChild(void);
+extern void func_ConsoleOutputRegion(void);
 extern void func_UnbufferedReadLimit(void);
 extern void func_ConsoleInheritForeign(void);
 extern void func_ConsoleCancelIo(void);
@@ -461,6 +462,7 @@ const struct test winetest_testlist[] =
     { "ConsoleUtf8CP",               func_ConsoleUtf8CP },
     { "ConsoleCreateRace",           func_ConsoleCreateRace },
     { "ConsoleOrphanChild",          func_ConsoleOrphanChild },
+    { "ConsoleOutputRegion",         func_ConsoleOutputRegion },
     { "UnbufferedReadLimit",         func_UnbufferedReadLimit },
     { "ConsoleInheritForeign",       func_ConsoleInheritForeign },
     { "ConsoleCancelIo",            func_ConsoleCancelIo },

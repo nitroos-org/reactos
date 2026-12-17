@@ -95,6 +95,20 @@ START_TEST(ConsoleWindowRectBounds)
     TryWindow(hOut, FALSE, 0, 0, 0, 0, TRUE, "relative, no change");
     CheckWindow(hOut, W - 10, H - 5, W - 1, H - 1, "relative, no change");
 
+    /*
+     * A negative Left or Top: the call succeeds and the window stays (Windows 10 22H2 measured, absolute and relative).
+     * Windows also accepts a window that ends one cell past the buffer and then ends its console host: that is not
+     * matched, such a window is refused above.
+     */
+    TryWindow(hOut, TRUE, -1, 0, 5, 5, TRUE, "negative Left");
+    CheckWindow(hOut, W - 10, H - 5, W - 1, H - 1, "negative Left");
+    TryWindow(hOut, TRUE, 0, -1, 5, 5, TRUE, "negative Top");
+    CheckWindow(hOut, W - 10, H - 5, W - 1, H - 1, "negative Top");
+    TryWindow(hOut, TRUE, -5, -5, 20, 20, TRUE, "negative Left and Top");
+    CheckWindow(hOut, W - 10, H - 5, W - 1, H - 1, "negative Left and Top");
+    TryWindow(hOut, FALSE, -1000, -1000, -1000, -1000, TRUE, "relative, far to the left and up");
+    CheckWindow(hOut, W - 10, H - 5, W - 1, H - 1, "relative, far to the left and up");
+
     /* Restore */
     TryWindow(hOut, TRUE, 0, 0, 0, 0, TRUE, "restore step");
     SetConsoleScreenBufferSize(hOut, Org.dwSize);

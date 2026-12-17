@@ -1319,10 +1319,13 @@ ConDrvReadConsoleOutput(IN PCONSOLE Console,
     if (!ConioGetIntersection(&CapturedReadRegion, &CapturedReadRegion, &ScreenBuffer))
     {
         /*
-         * It is okay to have a ReadRegion completely outside
-         * the screen buffer. No data is read then.
+         * A ReadRegion with no cell in the screen buffer is refused: no data
+         * is read and the region comes back empty (Right = Left - 1,
+         * Bottom = Top - 1).
          */
-        return STATUS_SUCCESS;
+        ReadRegion->Right  = ReadRegion->Left - 1;
+        ReadRegion->Bottom = ReadRegion->Top  - 1;
+        return STATUS_INVALID_PARAMETER;
     }
 
     CurCharInfo = CharInfo;
@@ -2497,8 +2500,6 @@ ConDrvSetConsoleWindowInfo(IN PCONSOLE Console,
      * the performed checks this API performs. While it is correct that the
      * 'Right'/'Bottom' members cannot be strictly smaller than the 'Left'/'Top'
      * members (the rectangle cannot be empty), they can be equal (describe one cell).
-     * Also, if the 'Left' or 'Top' members are negative, this is automatically
-     * corrected for, and the window rectangle coordinates are shifted accordingly.
      */
     if (Rect.Left > Rect.Right || Rect.Top > Rect.Bottom)
     {
@@ -2518,18 +2519,6 @@ ConDrvSetConsoleWindowInfo(IN PCONSOLE Console,
         return STATUS_INVALID_PARAMETER;
     }
 
-    /* Shift the window rectangle coordinates if 'Left' or 'Top' are negative */
-    if (Rect.Left < 0)
-    {
-        Rect.Right -= Rect.Left;
-        Rect.Left = 0;
-    }
-    if (Rect.Top < 0)
-    {
-        Rect.Bottom -= Rect.Top;
-        Rect.Top = 0;
-    }
-
     /*
      * The window cannot extend beyond the screen buffer (documented for
      * SetConsoleWindowInfo). The error code is not documented precisely:
@@ -2540,6 +2529,16 @@ ConDrvSetConsoleWindowInfo(IN PCONSOLE Console,
     {
         return STATUS_INVALID_PARAMETER;
     }
+
+    /*
+     * If the 'Left' or 'Top' member is negative the call succeeds and the window
+     * is left as it is (Windows 10 22H2 measured, also for a relative move that
+     * ends before the first column or row). A window that extends beyond
+     * the screen buffer is refused first (not measured together with a
+     * negative Left or Top).
+     */
+    if (Rect.Left < 0 || Rect.Top < 0)
+        return STATUS_SUCCESS;
 
     /* The window is inside the buffer and at least one cell: these are the invariants of the view */
     Buffer->ViewOrigin.X = (SHORT)Rect.Left;
