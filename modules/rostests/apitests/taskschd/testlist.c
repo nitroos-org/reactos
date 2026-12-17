@@ -14,6 +14,7 @@ extern void func_TaskSchedulerDispatch(void);
 extern void func_TaskScheduler(void);
 extern void func_TaskSchedulerApi(void);
 extern void func_TaskSchedulerSecurity(void);
+extern void func_TaskSchedulerEnumPath(void);
 
 const struct test winetest_testlist[] =
 {
@@ -23,5 +24,6 @@ const struct test winetest_testlist[] =
     { "TaskScheduler", func_TaskScheduler },
     { "TaskSchedulerApi", func_TaskSchedulerApi },
     { "TaskSchedulerSecurity", func_TaskSchedulerSecurity },
+    { "TaskSchedulerEnumPath", func_TaskSchedulerEnumPath },
     { 0, 0 }
 };
