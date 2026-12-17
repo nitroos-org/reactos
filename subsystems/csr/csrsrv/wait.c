@@ -56,10 +56,10 @@ CsrInitializeWait(IN CSR_WAIT_FUNCTION WaitFunction,
     ULONG Size;
     PCSR_WAIT_BLOCK WaitBlock;
 
-    /* Calculate the size of the wait block */
-    Size = sizeof(CSR_WAIT_BLOCK) -
-           sizeof(WaitBlock->WaitApiMessage) +
-           WaitApiMessage->Header.u1.s1.TotalLength;
+    /* The wait block holds a whole API message: the wait function reads it
+     * as one, and what the sender did not send is zero in the message
+     * (see CsrApiRequestThread). */
+    Size = sizeof(CSR_WAIT_BLOCK);
 
     /* Allocate the Wait Block */
     WaitBlock = RtlAllocateHeap(CsrHeap, HEAP_ZERO_MEMORY, Size);
@@ -81,7 +81,7 @@ CsrInitializeWait(IN CSR_WAIT_FUNCTION WaitFunction,
     /* Copy the message */
     RtlCopyMemory(&WaitBlock->WaitApiMessage,
                   WaitApiMessage,
-                  WaitApiMessage->Header.u1.s1.TotalLength);
+                  sizeof(CSR_API_MESSAGE));
 
     /* Return the block */
     *NewWaitBlock = WaitBlock;
