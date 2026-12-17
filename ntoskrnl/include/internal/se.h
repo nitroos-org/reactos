@@ -712,6 +712,12 @@ ULONG
 NTAPI
 SeGetCurrentProcessIntegrityLevel(VOID);
 
+BOOLEAN
+NTAPI
+SeQueryProcessIntegrityLevel(
+    _In_ PEPROCESS Process,
+    _Out_ PULONG Level);
+
 ULONG
 NTAPI
 SeGetProcessIntegrityLevel(
