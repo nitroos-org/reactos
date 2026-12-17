@@ -1021,6 +1021,9 @@ HRESULT CMenuBand::_MenuItemSelect(DWORD changeType)
     {
         CMenuToolbarBase * tb = m_hotBar;
         int item = m_hotItem;
+        /* Enter on a menu with no item selected: there is nothing to execute */
+        if (!tb)
+            break;
         tb->PrepareExecuteItem(item);
         if (m_subMenuParent)
         {
