@@ -17,6 +17,11 @@ typedef struct _APPX_USER_PACKAGE
     DWORD VersionLow;           /* build and revision */
 } APPX_USER_PACKAGE;
 
+/* the removal's answer for a caller that needs to be an administrator (the service's APPX_E_ELEVATION_REQUIRED, 0x80073D19 as an HRESULT) */
+#ifndef APPX_E_ELEVATION_REQUIRED
+#define APPX_E_ELEVATION_REQUIRED   15641L
+#endif
+
 /* appxdeploymentclient.dll, loaded by name */
 typedef DWORD (WINAPI *PAPPXGETUSERPACKAGES)(APPX_USER_PACKAGE **list, DWORD *count);
 typedef DWORD (WINAPI *PAPPXREMOVEPACKAGEFORUSER)(const WCHAR *full_name);

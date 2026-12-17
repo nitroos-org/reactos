@@ -113,6 +113,7 @@ BEGIN
     IDS_PROG_CLOSE "关闭(&C)"
     IDS_PROG_CONFIRM "确定要卸载 '%s' 吗？"
     IDS_PROG_STARTFAIL "无法启动程序（错误 %lu）:\n%s"
+    IDS_PROG_NEEDADMIN "删除此应用程序需要管理员:\n%s"
     IDS_FEATURESNAME "启用或关闭 NitroOS 功能"
     IDS_FEATURESDESCRIPTION "启用或关闭可选的 NitroOS 功能和附加软件。"
 END

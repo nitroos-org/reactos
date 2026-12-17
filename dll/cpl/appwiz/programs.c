@@ -328,7 +328,10 @@ static void RemovePackage(const PROG *prog)
     if (error)
     {
         WCHAR t[300];
-        StringCchPrintfW(t, ARRAYSIZE(t), Str(IDS_PROG_STARTFAIL), error, prog->name);
+        if (error == APPX_E_ELEVATION_REQUIRED)
+            StringCchPrintfW(t, ARRAYSIZE(t), Str(IDS_PROG_NEEDADMIN), prog->name);
+        else
+            StringCchPrintfW(t, ARRAYSIZE(t), Str(IDS_PROG_STARTFAIL), error, prog->name);
         MessageBoxW(g_hWnd, t, Str(IDS_PROG_TITLE), MB_OK | MB_ICONERROR);
     }
     Fill();
