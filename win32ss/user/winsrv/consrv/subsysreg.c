@@ -32,6 +32,17 @@ CON_API(SrvRegisterConsoleVDM,
         LARGE_INTEGER SectionSize;
         SIZE_T Size, ViewSize = 0;
         HANDLE ProcessHandle;
+        COORD BufferSize = RegisterVDMRequest->VDMBufferSize;
+
+        /*
+         * The size is in cells: a positive size, with no more cells than
+         * a screen buffer of the console can hold.
+         */
+        if (BufferSize.X <= 0 || BufferSize.Y <= 0 ||
+            (ULONGLONG)BufferSize.X * BufferSize.Y > CONIO_BUFFER_MAX_BYTES / sizeof(CHAR_INFO))
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
 
         /*
          * Remember the handle to the process so that we can close or unmap
@@ -43,8 +54,7 @@ CON_API(SrvRegisterConsoleVDM,
 
         Console->VDMBufferSize = RegisterVDMRequest->VDMBufferSize;
 
-        Size = Console->VDMBufferSize.X * Console->VDMBufferSize.Y
-                                        * sizeof(CHAR_CELL);
+        Size = (SIZE_T)BufferSize.X * BufferSize.Y * sizeof(CHAR_CELL);
 
         /*
          * Create a memory section for the VDM buffer, to share with the client.

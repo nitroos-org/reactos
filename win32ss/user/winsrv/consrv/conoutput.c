@@ -49,12 +49,23 @@ CON_API(SrvInvalidateBitMapRect,
     if (GetType(Buffer) == TEXTMODE_BUFFER && Console->VDMBuffer)
     {
         PTEXTMODE_SCREEN_BUFFER TextBuffer = (PTEXTMODE_SCREEN_BUFFER)Buffer;
+        SMALL_RECT VdmRegion;
 
-        /*Status =*/ ConDrvWriteConsoleOutputVDM((PCONSOLE)Console,
-                                                 TextBuffer,
-                                                 Console->VDMBuffer,
-                                                 Console->VDMBufferSize,
-                                                 &InvalidateDIBitsRequest->Region);
+        /* Only the cells that are in the VDM buffer are drawn */
+        VdmRegion = InvalidateDIBitsRequest->Region;
+        VdmRegion.Left   = max(VdmRegion.Left, 0);
+        VdmRegion.Top    = max(VdmRegion.Top, 0);
+        VdmRegion.Right  = min(VdmRegion.Right, Console->VDMBufferSize.X - 1);
+        VdmRegion.Bottom = min(VdmRegion.Bottom, Console->VDMBufferSize.Y - 1);
+
+        if (VdmRegion.Left <= VdmRegion.Right && VdmRegion.Top <= VdmRegion.Bottom)
+        {
+            /*Status =*/ ConDrvWriteConsoleOutputVDM((PCONSOLE)Console,
+                                                     TextBuffer,
+                                                     Console->VDMBuffer,
+                                                     Console->VDMBufferSize,
+                                                     &VdmRegion);
+        }
     }
 
     Status = ConDrvInvalidateBitMapRect((PCONSOLE)Console,
