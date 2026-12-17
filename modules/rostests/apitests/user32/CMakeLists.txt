@@ -217,6 +217,7 @@ list(APPEND SOURCE
     SetScrollRange.c
     SetSysColorsWinsta.c
     SetWindowPlacement.c
+    SetWindowPosOtherThread.c
     SetWindowPosOwned.c
     SetWindowPosThreadEnd.c
     BlindDcIsolation.c
