@@ -2522,7 +2522,8 @@ static void publisher_common_name(const WCHAR *dn, WCHAR *out, DWORD units)
 }
 
 /* The display name of the first application that is listed (AppListEntry is 0 for "none"); FALSE when every application is unlisted
- * (a package of helpers only gets no row) */
+ * (a package of helpers only gets no row). The service writes its records in the 64-bit view of the registry: a 32-bit process under
+ * WoW64 asks for that view, else it reads the redirected key, finds no application and would show the package name. */
 static BOOL package_display_name(const WCHAR *full_name, WCHAR *out, DWORD units)
 {
     WCHAR path[700], app[260];
@@ -2533,14 +2534,14 @@ static BOOL package_display_name(const WCHAR *full_name, WCHAR *out, DWORD units
     out[0] = 0;
     if (_snwprintf(path, ARRAYSIZE(path), L"%ls\\%ls\\Applications", APPX_RECORDS_KEY, full_name) < 0) return FALSE;
     path[ARRAYSIZE(path) - 1] = 0;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &apps) != ERROR_SUCCESS)
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ | KEY_WOW64_64KEY, &apps) != ERROR_SUCCESS)
         return TRUE;                /* no application records: the package is shown by its name */
     for (i = 0;; i++)
     {
         DWORD len = ARRAYSIZE(app);
 
         if (RegEnumKeyExW(apps, i, app, &len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
-        if (RegOpenKeyExW(apps, app, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) continue;
+        if (RegOpenKeyExW(apps, app, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) continue;
         any = TRUE;
         size = sizeof(entry);
         if (RegQueryValueExW(key, L"AppListEntry", NULL, &type, (BYTE *)&entry, &size) != ERROR_SUCCESS || type != REG_DWORD || entry)
