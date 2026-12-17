@@ -714,6 +714,21 @@ SeGetCurrentProcessIntegrityLevel(VOID);
 
 BOOLEAN
 NTAPI
+SeQueryProcessIntegrityLevel(
+    _In_ PEPROCESS Process,
+    _Out_ PULONG Level);
+
+ULONG
+NTAPI
+SeGetProcessIntegrityLevel(
+    _In_ PEPROCESS Process);
+
+ULONG
+NTAPI
+SeGetCurrentEffectiveIntegrityLevel(VOID);
+
+BOOLEAN
+NTAPI
 SeTokenHasEnabledPrivilegeBeyondChangeNotify(
     _In_ PTOKEN Token);
 

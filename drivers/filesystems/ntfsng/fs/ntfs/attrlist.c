@@ -13,6 +13,7 @@
 #include "attrib.h"
 #include "attrlist.h"
 #include "lcnalloc.h"
+#include "index.h"
 
 /*
  * ntfs_attrlist_need - check whether inode need attribute list
@@ -163,6 +164,8 @@ static int ntfs_attrlist_repack(struct inode *attr_vi,
 			   (long long)attr_ni->mft_no);
 		NVolSetErrors(vol);
 	}
+	/* the old clusters may carry the root's class from earlier in the period: they lose it (ntfs_index_mft_list_moved) */
+	ntfs_index_mft_list_moved(vol, old_rl);
 	kvfree(old_rl);
 	kvfree(data);
 	return 0;
@@ -301,6 +304,9 @@ int ntfs_attrlist_update_locked(struct ntfs_inode *base_ni,
 	}
 
 	NInoSetAttrListDirty(base_ni);
+	/* $MFT's list, non-resident now, while record 0 is ordered with the root: the list goes with it (ntfs_index_mft_list). */
+	if (base_ni->mft_no == FILE_MFT && NInoNonResident(attr_ni))
+		ntfs_index_mft_list(base_ni->vol, attr_vi, false);
 	iput(attr_vi);
 	return 0;
 }

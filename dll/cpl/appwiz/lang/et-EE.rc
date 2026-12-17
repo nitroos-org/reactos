@@ -111,6 +111,7 @@ BEGIN
     IDS_PROG_CLOSE "&Sulge"
     IDS_PROG_CONFIRM "Kas soovite programmi '%s' desinstallida?"
     IDS_PROG_STARTFAIL "Programmi ei õnnestunud käivitada (viga %lu):\n%s"
+    IDS_PROG_NEEDADMIN "Selle rakenduse eemaldamiseks on vaja administraatorit:\n%s"
     IDS_FEATURESNAME "NitroOS-i funktsioonide sisse või välja lülitamine"
     IDS_FEATURESDESCRIPTION "NitroOS-i valikuliste funktsioonide ja lisatarkvara sisse või välja lülitamine."
 END

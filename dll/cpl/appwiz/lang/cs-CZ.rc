@@ -109,6 +109,7 @@ BEGIN
     IDS_PROG_CLOSE "Za&vřít"
     IDS_PROG_CONFIRM "Opravdu chcete odinstalovat '%s'?"
     IDS_PROG_STARTFAIL "Program nelze spustit (chyba %lu):\n%s"
+    IDS_PROG_NEEDADMIN "K odebrání této aplikace je potřeba správce:\n%s"
     IDS_FEATURESNAME "Zapnout nebo vypnout funkce NitroOS"
     IDS_FEATURESDESCRIPTION "Zapnout nebo vypnout volitelné funkce NitroOS a doplňkový software."
 END

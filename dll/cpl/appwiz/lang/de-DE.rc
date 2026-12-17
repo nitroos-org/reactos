@@ -104,6 +104,7 @@ BEGIN
     IDS_PROG_CLOSE "&Schließen"
     IDS_PROG_CONFIRM "Möchten Sie '%s' deinstallieren?"
     IDS_PROG_STARTFAIL "Das Programm konnte nicht gestartet werden (Fehler %lu):\n%s"
+    IDS_PROG_NEEDADMIN "Zum Entfernen dieser Anwendung ist ein Administrator erforderlich:\n%s"
     IDS_FEATURESNAME "NitroOS-Features aktivieren oder deaktivieren"
     IDS_FEATURESDESCRIPTION "Optionale NitroOS-Features und Zusatzsoftware aktivieren oder deaktivieren."
 END

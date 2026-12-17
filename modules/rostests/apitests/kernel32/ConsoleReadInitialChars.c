@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     ReadConsoleW with initial characters: a count that does not fit the buffer is not used
+ * PURPOSE:     ReadConsoleW with initial characters: a count that does not fit the buffer is refused
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -63,22 +63,25 @@ START_TEST(ConsoleReadInitialChars)
        "read %lu characters, the first is 0x%x\n", Read, Buffer[0]);
 
     /*
-     * More initial characters than the buffer holds: the read control is not used (the client library looks at the
-     * count before it sends the request), the typed line is read as it is.
+     * More initial characters than the buffer holds: the read fails with error 87.
+     * Windows 10 22H2 measured (ReadConsoleW, 3 initial characters, buffer of 2): result 0, error 87.
      */
     Control.nInitialChars = _countof(Buffer) + 1;
     Type(L"cd");
     Read = 0;
+    SetLastError(0xDEADBEEF);
     Success = ReadConsoleW(hIn, Buffer, _countof(Buffer), &Read, &Control);
-    ok(Success, "the read with %u initial characters in a buffer of %u failed: %lu\n",
-       (UINT)Control.nInitialChars, (UINT)_countof(Buffer), GetLastError());
-    ok(Read == 4 && Buffer[0] == L'c' && Buffer[1] == L'd', "read %lu characters, the first is 0x%x\n", Read, Buffer[0]);
+    ok(!Success, "the read with %u initial characters in a buffer of %u succeeded\n",
+       (UINT)Control.nInitialChars, (UINT)_countof(Buffer));
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "error is %lu, expected 87\n", GetLastError());
+    FlushConsoleInputBuffer(hIn);
 
-    Control.nInitialChars = 0xFFFFFFFF;
+    /* A refused read leaves the console usable */
+    Control.nInitialChars = 0;
     Type(L"ef");
     Read = 0;
     Success = ReadConsoleW(hIn, Buffer, _countof(Buffer), &Read, &Control);
-    ok(Success, "the read with 0xFFFFFFFF initial characters failed: %lu\n", GetLastError());
+    ok(Success, "ReadConsoleW after a refused read failed: %lu\n", GetLastError());
     ok(Read == 4 && Buffer[0] == L'e' && Buffer[1] == L'f', "read %lu characters, the first is 0x%x\n", Read, Buffer[0]);
 
     FlushConsoleInputBuffer(hIn);

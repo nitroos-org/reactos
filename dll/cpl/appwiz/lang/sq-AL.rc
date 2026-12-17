@@ -108,6 +108,7 @@ BEGIN
     IDS_PROG_CLOSE "&Mbyll"
     IDS_PROG_CONFIRM "Jeni i sigurt që doni ta çinstaloni '%s'?"
     IDS_PROG_STARTFAIL "Programi nuk mund të nisej (gabim %lu):\n%s"
+    IDS_PROG_NEEDADMIN "Për ta hequr këtë aplikacion nevojitet një administrator:\n%s"
     IDS_FEATURESNAME "Aktivizo ose çaktivizo veçoritë e NitroOS"
     IDS_FEATURESDESCRIPTION "Aktivizo ose çaktivizo veçoritë opsionale të NitroOS dhe softuerin shtesë."
 END

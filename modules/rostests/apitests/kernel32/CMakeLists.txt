@@ -67,6 +67,7 @@ list(APPEND SOURCE
     ConsoleUtf8CP.c
     ConsoleCreateRace.c
     ConsoleOrphanChild.c
+    ConsoleOutputRegion.c
     UnbufferedReadLimit.c
     ConsoleInheritForeign.c
     ConsoleCancelIo.c

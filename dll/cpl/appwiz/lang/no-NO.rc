@@ -104,6 +104,7 @@ BEGIN
     IDS_PROG_CLOSE "&Lukk"
     IDS_PROG_CONFIRM "Vil du avinstallere '%s'?"
     IDS_PROG_STARTFAIL "Programmet kunne ikke startes (feil %lu):\n%s"
+    IDS_PROG_NEEDADMIN "Det kreves en administrator for å fjerne dette programmet:\n%s"
     IDS_FEATURESNAME "Slå NitroOS-funksjoner av eller på"
     IDS_FEATURESDESCRIPTION "Slå valgfrie NitroOS-funksjoner og tilleggsprogramvare av eller på."
 END

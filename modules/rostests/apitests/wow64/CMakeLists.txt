@@ -37,6 +37,16 @@ function(add_wow64_apitest library)
     endif()
 endfunction()
 
+# The sources of ../appx as a PE32 program: a 32-bit caller of the deployment client (the same program as appx_apitest; the guest build of SysWOW64
+# builds this directory, so it is built there too). Run as appx_wow64_apitest AppxUserPackages.
+add_executable(appx_wow64_apitest ${WOW64_APITEST_EXCLUDE} ../appx/appxbuild.c ../appx/appxlib.c ../appx/appxtests.c ../appx/testlist.c)
+target_link_libraries(appx_wow64_apitest wine uuid)
+set_module_type(appx_wow64_apitest win32cui)
+add_importlibs(appx_wow64_apitest ole32 advapi32 crypt32 netapi32 userenv msvcrt kernel32 ntdll)
+if(NOT WOW64_APITEST_EXCLUDE)
+    add_rostests_file(TARGET appx_wow64_apitest RENAME appx_wow64_apitest.exe)
+endif()
+
 add_wow64_apitest(kernel32
     Wow64ReviewThreads Wow64RemoteThread Wow64CreateThreadAccess
     Wow64ThreadApc Wow64ThreadSegments Wow64ThreadInitialContext Wow64ThreadLifetime Wow64ThreadExitProcess Wow64Threads Wow64ThreadAddressCost ThreadReturnClobber PartialContext QueueUserAPC DebugApi

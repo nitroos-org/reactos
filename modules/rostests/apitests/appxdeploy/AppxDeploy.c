@@ -4090,7 +4090,11 @@ static void test_quota(void)
         g_run_admin = FALSE;
         make_old(fulls[7]);
     }
-    else skip("Q4: appxdeploy_svctest.exe is not next to the test: no package with a service\n");
+    else
+    {
+        fulls[7][0] = 0;                /* F is not staged: the name there is an earlier row's, and the count below is for A and E only */
+        skip("Q4: appxdeploy_svctest.exe is not next to the test: no package with a service\n");
+    }
     error = appx_sweep(&g_env, NULL, APPX_SWEEP_BATCH, NULL, &removed);
     ok(error == ERROR_SUCCESS, "Q4: sweep %lu\n", error);
     ok(removed == (fulls[7][0] ? 3UL : 2UL), "Q4: %lu removed\n", removed);

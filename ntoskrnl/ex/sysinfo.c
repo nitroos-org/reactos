@@ -927,6 +927,20 @@ QSI_DEF(SystemPathInformation)
     return STATUS_NOT_IMPLEMENTED;
 }
 
+static
+BOOLEAN
+ExpIsCallerBelowMedium(VOID);
+
+/*
+ * The process lists (classes 5, 53 and 57), as measured on Windows 10 22H2 x64 (W6): a caller below Medium
+ * integrity, by its effective token, is not refused. It gets the idle process and the processes whose
+ * primary token is at its level or below and that have a token (a Low caller: its own process, its console host and the other
+ * Low processes; not System, not Medium or High processes; a High process whose thread impersonates a
+ * Low token: not its own process either), and in class 57 the kernel stack limits of the threads are 0.
+ * No kernel address is in the buffer of such a caller: the start address of a thread (of the idle process)
+ * that is a kernel address is reported as 0. Not measured: the same for an AppContainer caller, a Medium
+ * caller of a standard user, and the stack limits of the threads of another Low process (reported as 0).
+ */
 /* Class 5 - Process Information / 57 - SystemExtendedProcessInformation  */
 static
 NTSTATUS
@@ -974,6 +988,11 @@ ExpQuerySystemProcessInformation(
     /* Set only while this function owns Process->ProcessLock, so that the
      * exception handler knows whether it has to drop the lock. */
     _SEH2_VOLATILE BOOLEAN ProcessLockHeld = FALSE;
+    /* A caller below Medium integrity sees the processes of its own level and below, and no kernel address */
+    const BOOLEAN Restricted = ExpIsCallerBelowMedium();
+    const ULONG CallerLevel = Restricted ? SeGetCurrentEffectiveIntegrityLevel() : MAXULONG;
+    BOOLEAN Hidden;
+    ULONG ProcessLevel;
 
     _SEH2_TRY
     {
@@ -1001,6 +1020,12 @@ ExpQuerySystemProcessInformation(
         {
             SpiCurrent = (PSYSTEM_PROCESS_INFORMATION) Current;
 
+            /* A restricted caller does not see a process of a higher level than its own, nor one without a
+               token (the idle process is shown). The level is read before the lock of the process is taken:
+               getting the token takes that lock itself */
+            Hidden = Restricted && (Process != PsIdleProcess) &&
+                     (!SeQueryProcessIntegrityLevel(Process, &ProcessLevel) || (ProcessLevel > CallerLevel));
+
             /* Lock the Process */
             KeEnterCriticalRegion();
             ExAcquirePushLockShared(&Process->ProcessLock);
@@ -1025,8 +1050,9 @@ ExpQuerySystemProcessInformation(
 
             /* SystemSessionProcessInformation: only the processes of one session,
                by the same session id the entries report */
-            if ((SessionFilter != MAXULONG) &&
-                (MmGetSessionId(Process) != SessionFilter))
+            if (Hidden ||
+                ((SessionFilter != MAXULONG) &&
+                 (MmGetSessionId(Process) != SessionFilter)))
             {
                 CurrentSize = 0;
                 ImageNameMaximumLength = 0;
@@ -1196,6 +1222,8 @@ ExpQuerySystemProcessInformation(
                     ThreadInfo->CreateTime.QuadPart = CurrentThread->CreateTime.QuadPart;
                     ThreadInfo->WaitTime = CurrentThread->Tcb.WaitTime;
                     ThreadInfo->StartAddress = (PVOID) CurrentThread->StartAddress;
+                    if (Restricted && ((ULONG_PTR)ThreadInfo->StartAddress > (ULONG_PTR)MmHighestUserAddress))
+                        ThreadInfo->StartAddress = NULL;
                     ThreadInfo->ClientId = CurrentThread->Cid;
                     ThreadInfo->Priority = CurrentThread->Tcb.Priority;
                     ThreadInfo->BasePriority = CurrentThread->Tcb.BasePriority;
@@ -1210,6 +1238,14 @@ ExpQuerySystemProcessInformation(
                         ThreadInfoEx->Win32StartAddress = (CurrentThread->Win32StartAddress ?
                             CurrentThread->Win32StartAddress : CurrentThread->StartAddress);
                         ThreadInfoEx->TebBase = CurrentThread->Tcb.Teb;
+                        if (Restricted)
+                        {
+                            /* The kernel stack of a thread is not for a caller below Medium */
+                            ThreadInfoEx->StackBase = NULL;
+                            ThreadInfoEx->StackLimit = NULL;
+                            if ((ULONG_PTR)ThreadInfoEx->Win32StartAddress > (ULONG_PTR)MmHighestUserAddress)
+                                ThreadInfoEx->Win32StartAddress = NULL;
+                        }
                     }
 
                     ThreadInfo = (PSYSTEM_THREAD_INFORMATION)((PUCHAR)ThreadInfo + ThreadInfoSize);
@@ -1421,9 +1457,34 @@ QSI_DEF(SystemCallTimeInformation)
 }
 
 /* Class 11 - Module Information */
+/*
+ * The module list (class 11) and the handle lists (classes 16 and 64) give the address of kernel objects, so a
+ * caller below Medium integrity is refused with STATUS_ACCESS_DENIED and a returned length of 0. Measured on
+ * Windows 10 22H2 x64, for a Low process and for a High process whose thread impersonates a Low token: the
+ * effective token decides, so the level is that of the calling thread (the impersonation token, bounded by
+ * the primary token, see SeGetCurrentEffectiveIntegrityLevel), and a High token with every privilege removed
+ * is not refused. A caller in kernel mode is never refused. The order of the tests differs by class and is
+ * kept at each call site: the module list refuses before any test of the buffer (no buffer, 16 bytes and
+ * 1 MiB all get the refusal), the handle lists test the size first and refuse a buffer for the whole list.
+ */
+static
+BOOLEAN
+ExpIsCallerBelowMedium(VOID)
+{
+    return (ExGetPreviousMode() != KernelMode) &&
+           (SeGetCurrentEffectiveIntegrityLevel() < SECURITY_MANDATORY_MEDIUM_RID);
+}
+
 QSI_DEF(SystemModuleInformation)
 {
     NTSTATUS Status;
+
+    /* The list shows load addresses: not for a caller below Medium integrity */
+    if (ExpIsCallerBelowMedium())
+    {
+        *ReqSize = 0;
+        return STATUS_ACCESS_DENIED;
+    }
 
     /* Acquire system module list lock */
     KeEnterCriticalRegion();
@@ -1492,23 +1553,16 @@ ExpIsObjectHandleTable(
 }
 
 /*
- * The system handle lists give the address of every object, so a caller below Medium integrity (that includes
- * the processes in an AppContainer, whose token is limited to Low) is refused. The order of the two tests, as
- * measured on Windows 10 x64: the size test comes first, the refusal second. A buffer of 0, 4, 8, 16 or 24 bytes
- * gets STATUS_INFO_LENGTH_MISMATCH with the length of the header and one entry (32 for class 16, 56 for
- * class 64); a buffer for the whole list gets STATUS_ACCESS_DENIED. Not measured: a low caller with a buffer
- * between the header and one entry and the full list (the code answers STATUS_ACCESS_DENIED from the size of the
- * header and one entry on), and a 32-bit caller. A caller in kernel
- * mode is never refused. The level is that of the primary token of the process, as for the other
- * integrity decisions of the kernel (SeGetCurrentProcessIntegrityLevel).
+ * The handle lists: the order of the two tests, as measured on Windows 10 x64: the size test comes first, the
+ * refusal second. A buffer of 0, 4, 8, 16 or 24 bytes gets STATUS_INFO_LENGTH_MISMATCH with the length of the
+ * header and one entry (32 for class 16, 56 for class 64); a buffer for the whole list gets
+ * STATUS_ACCESS_DENIED with length 0. Not measured: a low caller with a buffer between the header and one entry and the full
+ * list (the code answers STATUS_ACCESS_DENIED from the size of the header and one entry on), and a 32-bit
+ * caller. A caller of the lists in an AppContainer has a Low token and is refused. Measured: a thread that impersonates a Low token inside a High process is refused like a Low process,
+ * with the same status and lengths, and the buffer is not written (ExpIsCallerBelowMedium). Not measured: a
+ * Low process whose thread impersonates a token of a higher level; the level is bounded by that of the
+ * process, so it is refused.
  */
-static
-BOOLEAN
-ExpIsHandleListRefused(VOID)
-{
-    return (ExGetPreviousMode() != KernelMode) &&
-           (SeGetCurrentProcessIntegrityLevel() < SECURITY_MANDATORY_MEDIUM_RID);
-}
 
 /*
  * The index of the type of the object that a handle table entry points to, as NtQueryObject reports it.
@@ -1543,10 +1597,13 @@ QSI_DEF(SystemHandleInformation)
     DPRINT("NtQuerySystemInformation - SystemHandleInformation\n");
 
     /* The list shows object addresses: not for a caller below Medium integrity */
-    if (ExpIsHandleListRefused())
+    if (ExpIsCallerBelowMedium())
     {
-        *ReqSize = FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION, Handles) + sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO);
-        return (Size < *ReqSize) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_DENIED;
+        ULONG Needed = FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION, Handles) + sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO);
+
+        /* A short buffer is told the size of the header and one entry, a big enough one gets length 0 */
+        *ReqSize = (Size < Needed) ? Needed : 0;
+        return (Size < Needed) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_DENIED;
     }
 
     /* Set initial required buffer size */
@@ -2979,10 +3036,13 @@ QSI_DEF(SystemExtendedHandleInformation)
     DPRINT("NtQuerySystemInformation - SystemExtendedHandleInformation\n");
 
     /* The list shows object addresses: not for a caller below Medium integrity */
-    if (ExpIsHandleListRefused())
+    if (ExpIsCallerBelowMedium())
     {
-        *ReqSize = FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION_EX, Handles) + sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX);
-        return (Size < *ReqSize) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_DENIED;
+        ULONG Needed = FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION_EX, Handles) + sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX);
+
+        /* A short buffer is told the size of the header and one entry, a big enough one gets length 0 */
+        *ReqSize = (Size < Needed) ? Needed : 0;
+        return (Size < Needed) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_DENIED;
     }
 
     /* Set initial required buffer size */

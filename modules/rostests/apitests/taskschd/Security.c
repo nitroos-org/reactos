@@ -1144,3 +1144,26 @@ START_TEST(TaskSchedulerSecurity)
         ok(hr == S_OK, "DeleteFolder: 0x%lx\n", hr);
     }
 }
+
+/* The enumeration path checks of TaskSchedulerSecurity ("enumpath") as a test of their own: they take well under a second */
+START_TEST(TaskSchedulerEnumPath)
+{
+    HRESULT hr;
+
+    if (!bind_local()) return;
+    RPC_CALL(SchRpcCreateFolder(FOLDER, NULL, 0));
+    ok(hr == S_OK || hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS), "CreateFolder: 0x%lx\n", hr);
+    if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS))
+    {
+        skip("no Task Scheduler\n");
+        return;
+    }
+
+    test_enum_path();
+
+    if (bind_local())
+    {
+        RPC_CALL(SchRpcDelete(FOLDER, 0));
+        ok(hr == S_OK, "DeleteFolder: 0x%lx\n", hr);
+    }
+}

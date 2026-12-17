@@ -17,6 +17,8 @@
 #include <shellapi.h>
 #include <strsafe.h>
 
+#include <reactos/appxclient.h>
+
 #define UNINSTALL_SUBKEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
 
 #define IDC_PLIST    3001
@@ -39,6 +41,7 @@ typedef struct _PROG
     BOOL  view64;                         /* read through KEY_WOW64_64KEY (this is a 32-bit appwiz) */
     BOOL  msi;
     BOOL  canModify;
+    BOOL  package;                        /* a packaged application of this user: key is its full name, removed through the deployment client */
 } PROG;
 
 static PROG *g_prog;
@@ -157,6 +160,46 @@ static void AddRoot(HKEY root, BOOL user, BOOL wow32, REGSAM view)
     RegCloseKey(hk);
 }
 
+/* The packages registered for this user: one row per package, from the deployment client (its record of this user). */
+static void AddPackages(void)
+{
+    HMODULE client = LoadLibraryW(L"appxdeploymentclient.dll");
+    PAPPXGETUSERPACKAGES get;
+    APPX_USER_PACKAGE *list = NULL;
+    DWORD count = 0, i;
+
+    if (!client) return;
+    get = (PAPPXGETUSERPACKAGES)GetProcAddress(client, "AppxGetUserPackages");
+    if (get && get(&list, &count) == ERROR_SUCCESS)
+    {
+        for (i = 0; i < count; i++)
+        {
+            PROG p;
+
+            ZeroMemory(&p, sizeof(p));
+            p.package = TRUE;
+            p.user = TRUE;
+            if (wcslen(list[i].FullName) >= ARRAYSIZE(p.key)) continue;
+            StringCchCopyW(p.key, ARRAYSIZE(p.key), list[i].FullName);
+            StringCchCopyW(p.name, ARRAYSIZE(p.name), list[i].DisplayName);
+            StringCchCopyW(p.publisher, ARRAYSIZE(p.publisher), list[i].Publisher);
+            StringCchPrintfW(p.version, ARRAYSIZE(p.version), L"%u.%u.%u.%u", (unsigned)(list[i].VersionHigh >> 16),
+                             (unsigned)(list[i].VersionHigh & 0xffff), (unsigned)(list[i].VersionLow >> 16), (unsigned)(list[i].VersionLow & 0xffff));
+            if (g_nprog == g_cprog)
+            {
+                int nc = g_cprog ? g_cprog * 2 : 128;
+                PROG *n = g_prog ? (PROG *)HeapReAlloc(GetProcessHeap(), 0, g_prog, nc * sizeof(PROG))
+                                 : (PROG *)HeapAlloc(GetProcessHeap(), 0, nc * sizeof(PROG));
+                if (!n) break;
+                g_prog = n; g_cprog = nc;
+            }
+            g_prog[g_nprog++] = p;
+        }
+        if (list) HeapFree(GetProcessHeap(), 0, list);
+    }
+    FreeLibrary(client);
+}
+
 static void Fill(void)
 {
     int i;
@@ -172,6 +215,7 @@ static void Fill(void)
      * the same keys again and the duplicate check drops them */
     AddRoot(HKEY_LOCAL_MACHINE, FALSE, FALSE, KEY_WOW64_64KEY);
 #endif
+    AddPackages();
     ListView_DeleteAllItems(g_hList);
     for (i = 0; i < g_nprog; i++)
     {
@@ -234,6 +278,65 @@ static void RunAndRefresh(LPWSTR cmd)
     Fill();
 }
 
+/* The removal of a packaged application for this user, in a thread so that the window keeps painting; the list is read again after it. */
+static DWORD WINAPI RemovePackageThread(LPVOID param)
+{
+    PAPPXREMOVEPACKAGEFORUSER remove;
+    HMODULE client = LoadLibraryW(L"appxdeploymentclient.dll");
+    DWORD error = ERROR_PROC_NOT_FOUND;
+
+    if (client)
+    {
+        remove = (PAPPXREMOVEPACKAGEFORUSER)GetProcAddress(client, "AppxRemovePackageForUser");
+        if (remove) error = remove((const WCHAR *)param);
+        FreeLibrary(client);
+    }
+    return error;
+}
+
+static void RemovePackage(const PROG *prog)
+{
+    WCHAR full[260];
+    HANDLE thread;
+    DWORD error = ERROR_GEN_FAILURE;
+    MSG msg;
+
+    StringCchCopyW(full, ARRAYSIZE(full), prog->key);
+    thread = CreateThread(NULL, 0, RemovePackageThread, full, 0, NULL);
+    if (!thread)
+    {
+        WCHAR t[300];
+        StringCchPrintfW(t, ARRAYSIZE(t), Str(IDS_PROG_STARTFAIL), GetLastError(), full);
+        MessageBoxW(g_hWnd, t, Str(IDS_PROG_TITLE), MB_OK | MB_ICONERROR);
+        return;
+    }
+    EnableWindow(g_hWnd, FALSE);
+    for (;;)
+    {
+        DWORD r = MsgWaitForMultipleObjects(1, &thread, FALSE, INFINITE, QS_ALLINPUT);
+        if (r == WAIT_OBJECT_0) break;
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    GetExitCodeThread(thread, &error);
+    CloseHandle(thread);
+    EnableWindow(g_hWnd, TRUE);
+    SetForegroundWindow(g_hWnd);
+    if (error)
+    {
+        WCHAR t[300];
+        if (error == APPX_E_ELEVATION_REQUIRED)
+            StringCchPrintfW(t, ARRAYSIZE(t), Str(IDS_PROG_NEEDADMIN), prog->name);
+        else
+            StringCchPrintfW(t, ARRAYSIZE(t), Str(IDS_PROG_STARTFAIL), error, prog->name);
+        MessageBoxW(g_hWnd, t, Str(IDS_PROG_TITLE), MB_OK | MB_ICONERROR);
+    }
+    Fill();
+}
+
 static void DoUninstall(BOOL modify)
 {
     int i = Selected();
@@ -247,6 +350,11 @@ static void DoUninstall(BOOL modify)
         WCHAR t[400];
         StringCchPrintfW(t, ARRAYSIZE(t), Str(IDS_PROG_CONFIRM), g_prog[i].name);
         if (MessageBoxW(g_hWnd, t, Str(IDS_PROG_TITLE), MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    }
+    if (g_prog[i].package)
+    {
+        if (!modify) { PROG one = g_prog[i]; RemovePackage(&one); }
+        return;
     }
     if (g_prog[i].msi)
     {

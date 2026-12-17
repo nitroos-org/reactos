@@ -57,7 +57,9 @@ static DWORD open_key(const struct appx_env *env, const WCHAR *a, const WCHAR *b
     WCHAR path[700];
     DWORD error = appx_store_path(env, a, b, c, path, _countof(path));
 
-    return error ? error : RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, access, key);
+    /* the machine's own record, whatever the caller's bitness: a 32-bit caller (the user part of a register or remove runs in the client)
+     * reads the same keys as a 64-bit one, not its Wow6432Node copy (the flag is ignored in a 64-bit process) */
+    return error ? error : RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, access | KEY_WOW64_64KEY, key);
 }
 
 static DWORD put_dword(HKEY key, const WCHAR *name, DWORD v)

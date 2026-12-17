@@ -43,11 +43,14 @@ ConvertInputUnicodeToAnsi(PCONSRV_CONSOLE Console,
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+/* Limits of ConsolepSetHistory */
+#define CONSRV_HISTORY_SIZE_MAX     32767
+#define CONSRV_HISTORY_BUFFERS_MAX  65535
+
 /*
  * The list of entries of a history buffer takes NumEntries * sizeof(UNICODE_STRING)
  * bytes. The count comes from the client (or from the registry): a count whose
  * byte size does not fit a SIZE_T is refused.
- * The largest count Windows accepts is not documented: VERIFY ON ORACLE.
  */
 static PUNICODE_STRING
 HistoryAllocEntries(IN ULONG NumEntries)
@@ -179,25 +182,21 @@ HistoryResizeBuffer(
 {
     PUNICODE_STRING OldEntryList = Hist->Entries;
     PUNICODE_STRING NewEntryList;
-    ULONG Removed = 0;
 
     NewEntryList = HistoryAllocEntries(NumCommands);
     if (!NewEntryList)
         return STATUS_NO_MEMORY;
 
-    /* If necessary, shrink by removing oldest entries */
+    /*
+     * If necessary, shrink by removing the newest entries: Windows 10 22H2 measured that
+     * after a resize to one entry the history lists the first entry that was entered.
+     */
     for (; Hist->NumEntries > NumCommands; Hist->NumEntries--)
     {
-        RtlFreeUnicodeString(Hist->Entries++);
-        Removed++;
+        RtlFreeUnicodeString(&Hist->Entries[Hist->NumEntries - 1]);
     }
 
-    /*
-     * The entries moved down by the number of those removed: keep the position on
-     * the same entry, or on the oldest one when it was removed. It always stays
-     * an index of the entries that are left.
-     */
-    Hist->Position = (Hist->Position >= Removed) ? (Hist->Position - Removed) : 0;
+    /* The position stays an index of the entries that are left */
     if (Hist->NumEntries == 0)
         Hist->Position = 0;
     else if (Hist->Position >= Hist->NumEntries)
@@ -288,13 +287,18 @@ HistoryRecallHistory(PCONSRV_CONSOLE Console,
                      PUNICODE_STRING Entry)
 {
     PHISTORY_BUFFER Hist = HistoryCurrentBuffer(Console, ExeName);
-    ULONG Position = 0;
+    LONGLONG Position;
 
     if (!Hist || Hist->NumEntries == 0) return FALSE;
 
-    Position = Hist->Position + Offset;
-    Position = min(max(Position, 0), Hist->NumEntries - 1);
-    Hist->Position = Position;
+    /*
+     * The position stops at the oldest and at the newest entry: it does not wrap
+     * (Windows 10 22H2 measured: Up at the oldest entry stays on it, Page Up goes
+     * to the oldest and Page Down to the newest entry whatever the position was).
+     */
+    Position = (LONGLONG)Hist->Position + Offset;
+    Position = min(max(Position, 0), (LONGLONG)Hist->NumEntries - 1);
+    Hist->Position = (ULONG)Position;
 
     *Entry = Hist->Entries[Hist->Position];
     return TRUE;
@@ -650,6 +654,17 @@ CON_API_NOCONSOLE(SrvSetConsoleHistory,
 #if (_WIN32_WINNT >= _WIN32_WINNT_VISTA)
     NTSTATUS Status;
     PCONSRV_CONSOLE Console;
+
+    /*
+     * Windows 10 22H2 measured: a history size of 0 to 32767 is taken and 32768 and more is refused,
+     * a number of history buffers of 0 to 32767 is taken and 65536 and more is refused. A number of
+     * buffers from 32768 to 65535 is not measured and is taken.
+     */
+    if (HistoryInfoRequest->HistoryBufferSize > CONSRV_HISTORY_SIZE_MAX ||
+        HistoryInfoRequest->NumberOfHistoryBuffers > CONSRV_HISTORY_BUFFERS_MAX)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
 
     Status = ConSrvGetConsole(ProcessData,
                               &Console, TRUE);

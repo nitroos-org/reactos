@@ -1682,25 +1682,108 @@ SeIsTokenSibling(
 
 /**
  * @brief
+ * Returns the integrity level of the primary token of a process; FALSE (and the
+ * level of an untrusted process) when the process has no primary token. The
+ * process lock is taken to get the token: not to be called with it held.
+ */
+BOOLEAN
+NTAPI
+SeQueryProcessIntegrityLevel(
+    _In_ PEPROCESS Process,
+    _Out_ PULONG Level)
+{
+    PTOKEN ProcessToken;
+
+    ProcessToken = PsReferencePrimaryToken(Process);
+    if (!ProcessToken)
+    {
+        *Level = SECURITY_MANDATORY_UNTRUSTED_RID;
+        return FALSE;
+    }
+
+    SepAcquireTokenLockShared(ProcessToken);
+    *Level = ProcessToken->IntegrityLevel;
+    SepReleaseTokenLock(ProcessToken);
+    ObFastDereferenceObject(&Process->Token, ProcessToken);
+
+    return TRUE;
+}
+
+ULONG
+NTAPI
+SeGetProcessIntegrityLevel(
+    _In_ PEPROCESS Process)
+{
+    ULONG Level;
+
+    /* A process without a token is untrusted */
+    SeQueryProcessIntegrityLevel(Process, &Level);
+    return Level;
+}
+
+/**
+ * @brief
  * Returns the integrity level of the primary token of the current process.
  */
 ULONG
 NTAPI
 SeGetCurrentProcessIntegrityLevel(VOID)
 {
-    PTOKEN ProcessToken;
-    ULONG ProcessLevel;
+    return SeGetProcessIntegrityLevel(PsGetCurrentProcess());
+}
 
-    ProcessToken = PsReferencePrimaryToken(PsGetCurrentProcess());
-    if (!ProcessToken)
+/**
+ * @brief
+ * Returns the integrity level of the effective token of the current thread: the
+ * impersonation token while the thread impersonates, the primary token of the
+ * process otherwise; never above the level of the primary token.
+ *
+ * @remarks
+ * Windows 10 22H2, measured: the module list (SystemModuleInformation) is refused
+ * to a thread that impersonates a Low token inside a High process, so the
+ * decision follows the impersonation token and not only the primary token.
+ * The level of an impersonation token is bounded by the primary token: a process
+ * that gets a token of a higher level (a pipe or RPC client, LogonUser) can only
+ * impersonate it at Identification level here, and that copy keeps the higher
+ * level, so taking it as it is would let a Low process raise itself. Not measured
+ * on Windows: what a Low process impersonating a Medium token at Identification
+ * level gets; this function answers the lower of the two levels, the safer answer.
+ * Every measured cell (High, Medium, Low, High without privileges, High process
+ * with a Low thread) gives the same level as the primary or impersonation token.
+ */
+ULONG
+NTAPI
+SeGetCurrentEffectiveIntegrityLevel(VOID)
+{
+    PTOKEN Token;
+    TOKEN_TYPE TokenType;
+    BOOLEAN EffectiveOnly;
+    SECURITY_IMPERSONATION_LEVEL ImpersonationLevel;
+    PEPROCESS Process = PsGetCurrentThread()->ThreadsProcess;
+    ULONG Level;
+
+    PAGED_CODE();
+
+    Token = PsReferenceEffectiveToken(PsGetCurrentThread(),
+                                      &TokenType,
+                                      &EffectiveOnly,
+                                      &ImpersonationLevel);
+    if (!Token)
         return SECURITY_MANDATORY_UNTRUSTED_RID;
 
-    SepAcquireTokenLockShared(ProcessToken);
-    ProcessLevel = ProcessToken->IntegrityLevel;
-    SepReleaseTokenLock(ProcessToken);
-    ObFastDereferenceObject(&PsGetCurrentProcess()->Token, ProcessToken);
+    SepAcquireTokenLockShared(Token);
+    Level = Token->IntegrityLevel;
+    SepReleaseTokenLock(Token);
+    if (TokenType == TokenPrimary)
+        ObFastDereferenceObject(&Process->Token, Token);
+    else
+        ObDereferenceObject(Token);
 
-    return ProcessLevel;
+    /* An impersonation token never raises the level above that of the process */
+    if (TokenType != TokenPrimary)
+        Level = min(Level, SeGetProcessIntegrityLevel(Process));
+
+    return Level;
 }
 
 /**

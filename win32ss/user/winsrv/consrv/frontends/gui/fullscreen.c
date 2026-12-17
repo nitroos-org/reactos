@@ -153,8 +153,9 @@ FullScreenRestoreBuffer(PGUI_CONSOLE_DATA GuiData, PCONSOLE_SCREEN_BUFFER Buff)
 
     if (Target.X <= 0 || Target.Y <= 0)
         return;
-    View.X = min(View.X, Target.X);
-    View.Y = min(View.Y, Target.Y);
+    /* The saved view is at least one cell and inside the saved buffer */
+    View.X = max(min(View.X, Target.X), 1);
+    View.Y = max(min(View.Y, Target.Y), 1);
     Buff->ViewSize = View;
     if (Target.X != Buff->ScreenBufferSize.X || Target.Y != Buff->ScreenBufferSize.Y)
     {

@@ -2258,9 +2258,10 @@ static void ntfs_mft_order_range(struct ntfs_volume *vol, s64 pos, s64 end, int 
  * past the end of $MFT as the medium has it.  When the same transaction gives the root directory a new extension record
  * (ntfs_index_new_mft_record), record 0, its copy and $MFT's extension records take the root's class KJ_ORD_NEW, which the
  * merge keeps (kj_ord_merge_s): then they go together in the first group with the new records.  The replay at mount keeps
- * the same order (the classes are in the transaction's descriptors).  When $MFT has a non-resident attribute list, record 0
- * and its extension records stay in the last group (their list has no class here), the new records still go first; the same
- * when the extension records' lock is taken by someone else.  Without the journal nothing is done here (the mirror copy
+ * the same order (the classes are in the transaction's descriptors); with a non-resident attribute list of $MFT, the list's
+ * sectors take that class too (ntfs_index_mft_list).  Otherwise, when $MFT has a non-resident attribute list, record 0 and its
+ * extension records stay in the last group (their list has no class here), the new records still go first; the same when the
+ * extension records' lock is taken by someone else.  Without the journal nothing is done here (the mirror copy
  * follows record 0 after a flush: ntfs_mirror_after_primary).  Without memory for the hint entries the step is written in the
  * pass's plain order (one group).
  */

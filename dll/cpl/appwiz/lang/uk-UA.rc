@@ -112,6 +112,7 @@ BEGIN
     IDS_PROG_CLOSE "Зак&рити"
     IDS_PROG_CONFIRM "Ви дійсно бажаєте видалити '%s'?"
     IDS_PROG_STARTFAIL "Не вдалося запустити програму (помилка %lu):\n%s"
+    IDS_PROG_NEEDADMIN "Для видалення цього застосунку потрібен адміністратор:\n%s"
     IDS_FEATURESNAME "Увімкнення або вимкнення компонентів NitroOS"
     IDS_FEATURESDESCRIPTION "Увімкнення або вимкнення додаткових компонентів NitroOS і додаткового програмного забезпечення."
 END

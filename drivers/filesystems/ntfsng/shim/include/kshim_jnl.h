@@ -286,6 +286,11 @@ void kshim_jnl_order_root_moved(struct block_device *b, u32 dir);
 #define KJ_OS_UP 4	/* one of its operations in the current stage moved keys up or into new blocks (kshim_jnl_order_up) */
 int kshim_jnl_order_state(struct block_device *b, u32 dir);
 void kshim_jnl_order_up(struct block_device *b, u32 dir);
+/*
+ * The sectors of [off, off+len) lose the classes index @dir gave them (live overlay and pending hints): space the index no longer
+ * owns (freed in the period) is then written as the pass writes unclassed data, and a stage of @dir does not look for its image.
+ */
+void kshim_jnl_order_drop(struct block_device *b, u64 off, u64 len, u32 dir);
 /* The classes (mask of 1 << KJ_ORD_*) the sectors of [off, off+len) hold for index @dir in the current stage. */
 int kshim_jnl_order_has(struct block_device *b, u64 off, u32 len, u32 dir);
 /* Counted: a move down that shared a stage with the ones before it (ntfs_index_begin). */

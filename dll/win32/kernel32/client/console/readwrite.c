@@ -241,7 +241,10 @@ IntReadConsole(IN HANDLE hConsoleInput,
             }
             else
             {
-                // Status = STATUS_INVALID_PARAMETER;
+                /* More initial characters than the buffer holds: the read is refused */
+                if (CaptureBuffer) CsrFreeCaptureBuffer(CaptureBuffer);
+                SetLastError(ERROR_INVALID_PARAMETER);
+                _SEH2_YIELD(return FALSE);
             }
         }
         else

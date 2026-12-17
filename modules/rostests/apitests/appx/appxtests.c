@@ -16,6 +16,7 @@
  */
 
 #include "appxlib.h"
+#include <reactos/appxclient.h>
 
 /* The result codes of the measured rows */
 #define E_UNTRUSTED_ROOT      0x800B0109
@@ -555,6 +556,54 @@ START_TEST(AppxPackageRules)
            "B1: the protocol key of the removed package is still there\n");
         purge(&p);
     }
+    /* B3: a program of the SAME NAME as the package outside the package root is not the package's (the match is the package's own image
+     * directory, not any path component), B4: a quoted command with no closing quote is not read as the package's */
+    {
+        static const WCHAR *cmds[2] = { L"\"C:\\Orm5Elsewhere\\%FULL%\\app\\app.exe\" -- \"%1\"", L"\"%ROOT%\\%FULL%\\app\\app.exe -- %1" };
+        static const char *rows_[2] = { "B3 same name outside the root", "B4 quote not closed" };
+        int k;
+
+        for (k = 0; k < 2; k++)
+        {
+            s = base_spec();
+            if (!build(&p, &s)) continue;
+            {
+                WCHAR cmd[2 * MAX_PATH], root[MAX_PATH], *at;
+                HKEY key;
+
+                expect_add(rows_[k], CALLER_ADMIN, &p, S_OK);
+                AppxFolderPath(p.full, root);
+                at = wcsrchr(root, L'\\');
+                if (at) *at = 0;                       /* the package root, without the full name */
+                lstrcpyW(cmd, cmds[k]);
+                {
+                    WCHAR out[2 * MAX_PATH], *w = out;
+                    const WCHAR *r;
+
+                    for (r = cmds[k]; *r && w < out + ARRAYSIZE(out) - MAX_PATH; )
+                    {
+                        if (!wcsncmp(r, L"%FULL%", 6)) { lstrcpyW(w, p.full); w += lstrlenW(w); r += 6; }
+                        else if (!wcsncmp(r, L"%ROOT%", 6)) { lstrcpyW(w, root); w += lstrlenW(w); r += 6; }
+                        else *w++ = *r++;
+                    }
+                    *w = 0;
+                    proto_set_command(L"orm5probe", out);
+                }
+                AppxDeploy(CALLER_ADMIN, OP_REMOVE, p.full, 0, 0, &d);
+                EXPECT_CODE(rows_[k], CALLER_ADMIN, d, S_OK);
+                ok(proto_command(L"orm5probe", cmd, ARRAYSIZE(cmd)) && wcsstr(cmd, L"app.exe"), "%s: the key was removed with the package\n", rows_[k]);
+                if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe", 0, KEY_ALL_ACCESS, &key) == ERROR_SUCCESS)
+                {
+                    RegCloseKey(key);
+                    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe\\shell\\open\\command");
+                    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe\\shell\\open");
+                    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe\\shell");
+                    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\orm5probe");
+                }
+                purge(&p);
+            }
+        }
+    }
     s = base_spec();
     if (build(&p, &s))
     {
@@ -771,6 +820,142 @@ START_TEST(AppxProvision)
      * (coordinator decision MSIX-3): firewall rules only for an install by an elevated administrator; a standard user is refused. Not asserted either way until the owner decides. */
     skip("firewall rules for a standard user (M36-42 F1): OWNER DECISION PENDING, Windows completes and adds machine rules, ours refuses; the elevated install and the rule removal rows wait for the service line\n");
     skip("services and firewall rules from an elevated caller of the vendor shape: P20 measured (completes, service created, removal removes service, rules and folder)\n");
+out:
+    AppxCleanup();
+}
+
+/* ---------------------------------------------------------------------------------------------- the last holder's removal */
+
+/* What stays and what goes when the users that hold a package remove it. A package nobody provisioned goes with its last holder at
+ * once (files, service); a PROVISIONED package stays staged when one user removes it for themselves (a new user still gets it at
+ * logon, the removing user does not get it back), and goes with a removal for all users. Windows is not measured for the
+ * provisioned cells: VERIFY ON ORACLE. */
+START_TEST(AppxLastHolder)
+{
+    PKG t1, svc;
+    PKGSPEC s;
+    DEPLOY d;
+
+    if (!setup(TRUE, TRUE)) goto out;
+    s = base_spec();
+    if (!build(&t1, &s)) goto out;
+
+    /* H1: one user holds it and removes it for themselves: the package goes at once */
+    expect_add("H1 setup", CALLER_STD, &t1, S_OK);
+    ok(AppxFolderExists(t1.full), "H1: the package folder is missing after the install\n");
+    AppxDeploy(CALLER_STD, OP_REMOVE, t1.full, 0, 0, &d);
+    EXPECT_CODE("H1 remove by the last holder", CALLER_STD, d, S_OK);
+    ok(!AppxRegistered(CALLER_STD, t1.fam), "H1: the package is still registered for the user\n");
+    ok(!AppxFolderExists(t1.full), "H1: the package folder of the last holder's removal is still there\n");
+    purge(&t1);
+
+    /* H2: two users hold it, the first removes: it stays for the second; then the second removes: it goes */
+    expect_add("H2 setup (first user)", CALLER_STD, &t1, S_OK);
+    expect_add("H2 setup (second user)", CALLER_STD2, &t1, S_OK);
+    AppxDeploy(CALLER_STD, OP_REMOVE, t1.full, 0, 0, &d);
+    EXPECT_CODE("H2 first user removes", CALLER_STD, d, S_OK);
+    ok(!AppxRegistered(CALLER_STD, t1.fam), "H2: the first user still has the package\n");
+    ok(AppxRegistered(CALLER_STD2, t1.fam) && AppxFolderExists(t1.full), "H2: the package went while the second user holds it\n");
+    AppxDeploy(CALLER_STD2, OP_REMOVE, t1.full, 0, 0, &d);
+    EXPECT_CODE("H2 second user removes", CALLER_STD2, d, S_OK);
+    ok(!AppxFolderExists(t1.full), "H2: the package folder is still there after the last holder's removal\n");
+    purge(&t1);
+
+    /* H3: a package with a service: the last holder's removal takes the service as well */
+    s = base_spec(); s.name = "Orm5.LhSvc";
+    s.ext = "<desktop6:Extension Category=\"windows.service\" Executable=\"app.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+            "<desktop6:Service Name=\"Orm5ApitestLhSvc\" StartupType=\"manual\" StartAccount=\"localSystem\"/></desktop6:Extension>";
+    s.caps = "<rescap:Capability Name=\"runFullTrust\"/><rescap:Capability Name=\"packagedServices\"/><rescap:Capability Name=\"localSystemServices\"/>";
+    if (build(&svc, &s))
+    {
+        expect_add("H3 setup", CALLER_ADMIN, &svc, S_OK);
+        ok(service_exists(L"Orm5ApitestLhSvc"), "H3: the package's service was not made\n");
+        AppxDeploy(CALLER_ADMIN, OP_REMOVE, svc.full, 0, 0, &d);
+        EXPECT_CODE("H3 remove by the last holder", CALLER_ADMIN, d, S_OK);
+        ok(!AppxFolderExists(svc.full), "H3: the package folder is still there\n");
+        ok(!service_exists(L"Orm5ApitestLhSvc"), "H3: the last holder's removal left the service behind\n");
+        purge(&svc);
+    }
+
+    /* H4: a provisioned package. The one user who holds it removes it for themselves: it stays staged; they do not get it back at
+     * their next logon; a user who is new gets it at logon; a removal for all users takes it. */
+    AppxDeploy(CALLER_ADMIN, OP_STAGE, t1.path, 0, 0, &d);
+    EXPECT_CODE("H4 stage", CALLER_ADMIN, d, S_OK);
+    AppxDeploy(CALLER_ADMIN, OP_PROVISION, t1.fam, 0, 0, &d);
+    EXPECT_CODE("H4 provision", CALLER_ADMIN, d, S_OK);
+    ok(registered_soon(CALLER_ADMIN, t1.fam), "H4: the provisioning user is not registered (waited 15 s)\n");
+    AppxDeploy(CALLER_ADMIN, OP_REMOVE, t1.full, 0, 0, &d);
+    EXPECT_CODE("H4 the only holder removes a provisioned package", CALLER_ADMIN, d, S_OK);
+    ok(!AppxRegistered(CALLER_ADMIN, t1.fam), "H4: the removing user still has the package\n");
+    ok(AppxFolderExists(t1.full), "H4: a provisioned package went with its only holder's removal for themselves\n");
+    AppxDeploy(CALLER_ADMIN, OP_LOGON, L"", 0, 0, &d);
+    EXPECT_CODE("H4 the removing user's next logon", CALLER_ADMIN, d, S_OK);
+    ok(!AppxRegistered(CALLER_ADMIN, t1.fam), "H4: the removing user got the package back at their logon\n");
+    AppxDeploy(CALLER_STD2, OP_LOGON, L"", 0, 0, &d);
+    EXPECT_CODE("H4 a new user's logon", CALLER_STD2, d, S_OK);
+    ok(AppxRegistered(CALLER_STD2, t1.fam), "H4: a new user did not get the provisioned package at logon\n");
+    AppxDeploy(CALLER_ADMIN, OP_REMOVE_ALL, t1.full, 0x80000, 0, &d);
+    EXPECT_CODE("H4 removal for all users", CALLER_ADMIN, d, S_OK);
+    ok(!AppxRegistered(CALLER_STD2, t1.fam), "H4: the new user still has the package after the removal for all users\n");
+    ok(!AppxFolderExists(t1.full), "H4: the package folder is still there after the removal for all users\n");
+    purge(&t1);
+out:
+    AppxCleanup();
+}
+
+/* ---------------------------------------------------------------------------------------------- the programs list's view of the packages */
+
+/* What appwiz.cpl uses of the deployment client: one row per package registered for the calling user (display name, publisher,
+ * version), and the removal for this user, waited for. Own packages only. */
+START_TEST(AppxUserPackages)
+{
+    PKG t1;
+    PKGSPEC s;
+    HMODULE client;
+    PAPPXGETUSERPACKAGES get;
+    PAPPXREMOVEPACKAGEFORUSER remove;
+    APPX_USER_PACKAGE *list;
+    DWORD count, i, rows, error;
+
+    if (!setup(TRUE, TRUE)) goto out;
+    client = LoadLibraryW(L"appxdeploymentclient.dll");
+    get = client ? (PAPPXGETUSERPACKAGES)GetProcAddress(client, "AppxGetUserPackages") : NULL;
+    remove = client ? (PAPPXREMOVEPACKAGEFORUSER)GetProcAddress(client, "AppxRemovePackageForUser") : NULL;
+    ok(get && remove, "the client has no AppxGetUserPackages / AppxRemovePackageForUser\n");
+    if (!get || !remove) goto out;
+    s = base_spec();
+    if (!build(&t1, &s)) goto out;
+
+    expect_add("U1 setup", CALLER_ADMIN, &t1, S_OK);
+    list = NULL;
+    error = get(&list, &count);
+    ok(error == ERROR_SUCCESS, "U1: AppxGetUserPackages: %lu\n", error);
+    for (i = rows = 0; !error && i < count; i++)
+        if (!lstrcmpiW(list[i].FullName, t1.full))
+        {
+            rows++;
+            ok(list[i].DisplayName[0] && list[i].Publisher[0], "U1: empty display name or publisher: [%ls] [%ls]\n", list[i].DisplayName, list[i].Publisher);
+            ok(!lstrcmpW(list[i].DisplayName, L"orm5"), "U1: the display name is not the application's (the package name when the record is not read): [%ls]\n", list[i].DisplayName);
+            ok(list[i].VersionHigh || list[i].VersionLow, "U1: no version\n");
+        }
+    ok(rows == 1, "U1: %lu rows for the package, one expected\n", rows);
+    if (list) HeapFree(GetProcessHeap(), 0, list);
+
+    error = remove(L"Orm5.NoSuch_1.0.0.0_neutral__8wekyb3d8bbwe");
+    ok(error != ERROR_SUCCESS, "U2: the removal of a package that is not the user's completed\n");
+
+    error = remove(t1.full);
+    ok(error == ERROR_SUCCESS, "U3: the removal for this user: %lu\n", error);
+    ok(!AppxRegistered(CALLER_ADMIN, t1.fam), "U3: the package is still registered for the user\n");
+    list = NULL;
+    error = get(&list, &count);
+    for (i = rows = 0; !error && i < count; i++)
+        if (!lstrcmpiW(list[i].FullName, t1.full)) rows++;
+    ok(!rows, "U3: the list still has the removed package\n");
+    if (list) HeapFree(GetProcessHeap(), 0, list);
+    ok(!AppxFolderExists(t1.full), "U3: the package folder of the last holder's removal is still there\n");
+    purge(&t1);
+    FreeLibrary(client);
 out:
     AppxCleanup();
 }
