@@ -866,6 +866,36 @@ static int kj_classed(const struct kj_ent *e)
 	return 0;
 }
 
+void kshim_jnl_order_drop(struct block_device *b, u64 off, u64 len, u32 dir)
+{
+	struct kshim_jnl *j = b->jnl;
+	if (!j || j->readonly || !len)
+		return;
+	for (u64 blk = off / KJ_PAGE; blk <= (off + len - 1) / KJ_PAGE; blk++) {
+		struct kj_ent *e = kj_find(j, blk), *h = kj_hint_find(j, blk);
+		for (int s = 0; s < 8; s++) {
+			u64 so = blk * KJ_PAGE + s * KJ_SECT;
+			if (so + KJ_SECT <= off || so >= off + len)
+				continue;
+			if (e && e->ord[s] && e->dir[s] == dir) {
+				e->ord[s] = KJ_ORD_NONE;
+				e->lvl[s] = 0;
+				e->dir[s] = 0;
+			}
+			if (h && h->ord[s] && h->dir[s] == dir) {
+				h->ord[s] = KJ_ORD_NONE;
+				h->lvl[s] = 0;
+				h->dir[s] = 0;
+			}
+		}
+		/* a hint left without a class holds nothing: back to the pool */
+		if (h && !kj_classed(h)) {
+			kj_hint_unlink(j, h);
+			kj_hint_put(j, h);
+		}
+	}
+}
+
 /*
  * The live overlay holds classes (its in-place pass orders index moves) or stages.  Called at a seal, after the core wrote back
  * everything: a hint still pending is for a page that did not change (it goes with the period, kj_period_end).
