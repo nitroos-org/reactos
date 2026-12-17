@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    ConsoleWaits.c
     Requests.c
     testlist.c)
 
