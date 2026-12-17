@@ -123,6 +123,59 @@ static void TestLaunch(LPCWSTR id)
     }
 }
 
+/* the item of shell:AppsFolder\<id> started by its item list: the same start as by the id, with either mask */
+static void TestLaunchPidl(LPCWSTR id)
+{
+    WCHAR url[MAX_PATH + 32];
+    PIDLIST_ABSOLUTE pidl = NULL;
+    static const ULONG masks[2] = { SEE_MASK_IDLIST, SEE_MASK_INVOKEIDLIST };
+
+    StringCchPrintfW(url, _countof(url), L"shell:AppsFolder\\%s", id);
+    ok_hex(SHParseDisplayName(url, NULL, &pidl, 0, NULL), S_OK);
+    if (!pidl)
+        return;
+    for (int m = 0; m < 2; m++)
+    {
+        SHELLEXECUTEINFOW sei = { sizeof(sei) };
+        sei.fMask = masks[m] | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+        sei.lpIDList = pidl;
+        sei.nShow = SW_HIDE;
+        SetLastError(0xDEADBEEF);
+        BOOL ret = ShellExecuteExW(&sei);
+        ok(ret, "ShellExecuteEx(item list of %ls, mask %lx) failed, error %lu, hInstApp %p\n", id, masks[m], GetLastError(), sei.hInstApp);
+        if (ret && sei.hProcess)
+        {
+            if (WaitForSingleObject(sei.hProcess, 3000) == WAIT_TIMEOUT)
+                TerminateProcess(sei.hProcess, 0);
+            CloseHandle(sei.hProcess);
+        }
+    }
+    CoTaskMemFree(pidl);
+}
+
+
+#define APPS_FOLDER_CLSID L"{4234D49B-0245-4DF3-B780-3893943456E1}"
+
+/* measured on Windows 10 (W5-15, W5-16): ShellExecuteEx of the id behind the folder GUID without "shell:" fails with no UI: return 0, last error 2, hInstApp 2; with "shell:" in front it starts like shell:AppsFolder\<id> */
+static void TestGuidForms(LPCWSTR id)
+{
+    WCHAR str[MAX_PATH + 64];
+    SHELLEXECUTEINFOW sei = { sizeof(sei) };
+
+    StringCchPrintfW(str, _countof(str), L"::" APPS_FOLDER_CLSID L"\\%s", id);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    sei.lpFile = str;
+    sei.nShow = SW_HIDE;
+    SetLastError(0xDEADBEEF);
+    BOOL ret = ShellExecuteExW(&sei);
+    DWORD err = GetLastError();
+    ok(!ret && !sei.hProcess && err == ERROR_FILE_NOT_FOUND && (DWORD_PTR)sei.hInstApp == 2,
+       "ShellExecuteEx(%ls): ret %d, process %p, error %lu, hInstApp %p\n", str, ret, sei.hProcess, err, sei.hInstApp);
+    if (sei.hProcess) { TerminateProcess(sei.hProcess, 0); CloseHandle(sei.hProcess); }
+    StringCchPrintfW(str, _countof(str), L"shell:::" APPS_FOLDER_CLSID L"\\%s", id);
+    TestLaunch(str);
+}
+
 START_TEST(AppsFolder)
 {
     HRESULT hr;
@@ -325,6 +378,7 @@ START_TEST(AppsFolder)
                         TerminateProcess(sei.hProcess, 0);
                     CloseHandle(sei.hProcess);
                 }
+                TestLaunchPidl(unlisted[i]);
             }
         }
     }
@@ -363,6 +417,8 @@ START_TEST(AppsFolder)
             }
         }
         TestLaunch(plainId);
+        TestLaunchPidl(plainId);
+        TestGuidForms(plainId);
     }
 
     /* a folder object that was never initialized has no current folder: an error and a NULL result */
@@ -382,6 +438,8 @@ START_TEST(AppsFolder)
     }
     if (aumidName[0])
         TestLaunch(aumidName);
+    if (aumidName[0])
+        TestLaunchPidl(aumidName);
 
     pidl = NULL;
     hr = SHParseDisplayName(L"shell:AppsFolder\\No.Such.Application.Id", NULL, &pidl, 0, NULL);
