@@ -92,6 +92,7 @@ extern void func_ConsoleReflow(void);
 extern void func_ConsoleResize(void);
 extern void func_ConsoleViewFollow(void);
 extern void func_ConsoleViewWithinLargest(void);
+extern void func_ConsoleVdmRegister(void);
 extern void func_ConsoleWindowRectBounds(void);
 extern void func_ConsoleFramebufferCommit(void);
 extern void func_ConsoleVirtualTerminal(void);
@@ -479,6 +480,7 @@ const struct test winetest_testlist[] =
     { "ConsoleReadInitialChars",     func_ConsoleReadInitialChars },
     { "ConsoleViewFollow",           func_ConsoleViewFollow },
     { "ConsoleViewWithinLargest",    func_ConsoleViewWithinLargest },
+    { "ConsoleVdmRegister",          func_ConsoleVdmRegister },
     { "ConsoleWindowRectBounds",     func_ConsoleWindowRectBounds },
     { "ConsoleFramebufferCommit",    func_ConsoleFramebufferCommit },
     { "ConsoleVirtualTerminal",      func_ConsoleVirtualTerminal },

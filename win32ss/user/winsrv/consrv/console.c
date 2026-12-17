@@ -936,6 +936,9 @@ ConSrvDeleteConsole(PCONSRV_CONSOLE Console)
     /* Remove the console from the list */
     RemoveConsoleByPointer(Console);
 
+    /* Release the VDM registration, if any */
+    ConSrvReleaseVDM(Console);
+
     /* Destroy the Initialization Events */
     NtClose(Console->InitEvents[INIT_FAILURE]);
     NtClose(Console->InitEvents[INIT_SUCCESS]);
