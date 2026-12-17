@@ -776,6 +776,85 @@ out:
     AppxCleanup();
 }
 
+/* ---------------------------------------------------------------------------------------------- the last holder's removal */
+
+/* What stays and what goes when the users that hold a package remove it. A package nobody provisioned goes with its last holder at
+ * once (files, service); a PROVISIONED package stays staged when one user removes it for themselves (a new user still gets it at
+ * logon, the removing user does not get it back), and goes with a removal for all users. Windows is not measured for the
+ * provisioned cells: VERIFY ON ORACLE. */
+START_TEST(AppxLastHolder)
+{
+    PKG t1, svc;
+    PKGSPEC s;
+    DEPLOY d;
+
+    if (!setup(TRUE, TRUE)) goto out;
+    s = base_spec();
+    if (!build(&t1, &s)) goto out;
+
+    /* H1: one user holds it and removes it for themselves: the package goes at once */
+    expect_add("H1 setup", CALLER_STD, &t1, S_OK);
+    ok(AppxFolderExists(t1.full), "H1: the package folder is missing after the install\n");
+    AppxDeploy(CALLER_STD, OP_REMOVE, t1.full, 0, 0, &d);
+    EXPECT_CODE("H1 remove by the last holder", CALLER_STD, d, S_OK);
+    ok(!AppxRegistered(CALLER_STD, t1.fam), "H1: the package is still registered for the user\n");
+    ok(!AppxFolderExists(t1.full), "H1: the package folder of the last holder's removal is still there\n");
+    purge(&t1);
+
+    /* H2: two users hold it, the first removes: it stays for the second; then the second removes: it goes */
+    expect_add("H2 setup (first user)", CALLER_STD, &t1, S_OK);
+    expect_add("H2 setup (second user)", CALLER_STD2, &t1, S_OK);
+    AppxDeploy(CALLER_STD, OP_REMOVE, t1.full, 0, 0, &d);
+    EXPECT_CODE("H2 first user removes", CALLER_STD, d, S_OK);
+    ok(!AppxRegistered(CALLER_STD, t1.fam), "H2: the first user still has the package\n");
+    ok(AppxRegistered(CALLER_STD2, t1.fam) && AppxFolderExists(t1.full), "H2: the package went while the second user holds it\n");
+    AppxDeploy(CALLER_STD2, OP_REMOVE, t1.full, 0, 0, &d);
+    EXPECT_CODE("H2 second user removes", CALLER_STD2, d, S_OK);
+    ok(!AppxFolderExists(t1.full), "H2: the package folder is still there after the last holder's removal\n");
+    purge(&t1);
+
+    /* H3: a package with a service: the last holder's removal takes the service as well */
+    s = base_spec(); s.name = "Orm5.LhSvc";
+    s.ext = "<desktop6:Extension Category=\"windows.service\" Executable=\"app.exe\" EntryPoint=\"Windows.FullTrustApplication\">"
+            "<desktop6:Service Name=\"Orm5ApitestLhSvc\" StartupType=\"manual\" StartAccount=\"localSystem\"/></desktop6:Extension>";
+    s.caps = "<rescap:Capability Name=\"runFullTrust\"/><rescap:Capability Name=\"packagedServices\"/><rescap:Capability Name=\"localSystemServices\"/>";
+    if (build(&svc, &s))
+    {
+        expect_add("H3 setup", CALLER_ADMIN, &svc, S_OK);
+        ok(service_exists(L"Orm5ApitestLhSvc"), "H3: the package's service was not made\n");
+        AppxDeploy(CALLER_ADMIN, OP_REMOVE, svc.full, 0, 0, &d);
+        EXPECT_CODE("H3 remove by the last holder", CALLER_ADMIN, d, S_OK);
+        ok(!AppxFolderExists(svc.full), "H3: the package folder is still there\n");
+        ok(!service_exists(L"Orm5ApitestLhSvc"), "H3: the last holder's removal left the service behind\n");
+        purge(&svc);
+    }
+
+    /* H4: a provisioned package. The one user who holds it removes it for themselves: it stays staged; they do not get it back at
+     * their next logon; a user who is new gets it at logon; a removal for all users takes it. */
+    AppxDeploy(CALLER_ADMIN, OP_STAGE, t1.path, 0, 0, &d);
+    EXPECT_CODE("H4 stage", CALLER_ADMIN, d, S_OK);
+    AppxDeploy(CALLER_ADMIN, OP_PROVISION, t1.fam, 0, 0, &d);
+    EXPECT_CODE("H4 provision", CALLER_ADMIN, d, S_OK);
+    ok(registered_soon(CALLER_ADMIN, t1.fam), "H4: the provisioning user is not registered (waited 15 s)\n");
+    AppxDeploy(CALLER_ADMIN, OP_REMOVE, t1.full, 0, 0, &d);
+    EXPECT_CODE("H4 the only holder removes a provisioned package", CALLER_ADMIN, d, S_OK);
+    ok(!AppxRegistered(CALLER_ADMIN, t1.fam), "H4: the removing user still has the package\n");
+    ok(AppxFolderExists(t1.full), "H4: a provisioned package went with its only holder's removal for themselves\n");
+    AppxDeploy(CALLER_ADMIN, OP_LOGON, L"", 0, 0, &d);
+    EXPECT_CODE("H4 the removing user's next logon", CALLER_ADMIN, d, S_OK);
+    ok(!AppxRegistered(CALLER_ADMIN, t1.fam), "H4: the removing user got the package back at their logon\n");
+    AppxDeploy(CALLER_STD2, OP_LOGON, L"", 0, 0, &d);
+    EXPECT_CODE("H4 a new user's logon", CALLER_STD2, d, S_OK);
+    ok(AppxRegistered(CALLER_STD2, t1.fam), "H4: a new user did not get the provisioned package at logon\n");
+    AppxDeploy(CALLER_ADMIN, OP_REMOVE_ALL, t1.full, 0x80000, 0, &d);
+    EXPECT_CODE("H4 removal for all users", CALLER_ADMIN, d, S_OK);
+    ok(!AppxRegistered(CALLER_STD2, t1.fam), "H4: the new user still has the package after the removal for all users\n");
+    ok(!AppxFolderExists(t1.full), "H4: the package folder is still there after the removal for all users\n");
+    purge(&t1);
+out:
+    AppxCleanup();
+}
+
 /* ---------------------------------------------------------------------------------------------- the programs list's view of the packages */
 
 /* What appwiz.cpl uses of the deployment client: one row per package registered for the calling user (display name, publisher,
