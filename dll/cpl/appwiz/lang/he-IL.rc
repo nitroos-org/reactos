@@ -106,6 +106,7 @@ BEGIN
     IDS_PROG_CONFIRM "האם ברצונך להסיר את התקנת '%s'?"
     IDS_PROG_STARTFAIL "לא ניתן היה להפעיל את התוכנית (שגיאה %lu):\n%s"
     IDS_PROG_NEEDADMIN "נדרש מנהל כדי להסיר יישום זה:\n%s"
+    IDS_PROG_KEEPSOTHERS "The application stays installed for the other users of this computer."
     IDS_FEATURESNAME "הפעלה או כיבוי של תכונות NitroOS"
     IDS_FEATURESDESCRIPTION "הפעלה או כיבוי של תכונות אופציונליות של NitroOS ותוכנות נוספות."
 END

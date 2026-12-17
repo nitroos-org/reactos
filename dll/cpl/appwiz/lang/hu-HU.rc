@@ -109,6 +109,7 @@ BEGIN
     IDS_PROG_CONFIRM "Biztosan eltávolítja a(z) '%s' programot?"
     IDS_PROG_STARTFAIL "A program nem indítható el (hibakód: %lu):\n%s"
     IDS_PROG_NEEDADMIN "Az alkalmazás eltávolításához rendszergazda szükséges:\n%s"
+    IDS_PROG_KEEPSOTHERS "The application stays installed for the other users of this computer."
     IDS_FEATURESNAME "NitroOS funkcióinak be- vagy kikapcsolása"
     IDS_FEATURESDESCRIPTION "A NitroOS opcionális funkcióinak és a kiegészítő szoftvereknek be- vagy kikapcsolása."
 END

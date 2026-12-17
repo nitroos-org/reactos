@@ -114,6 +114,7 @@ BEGIN
     IDS_PROG_CONFIRM "'%s' programını kaldırmak istediğinizden emin misiniz?"
     IDS_PROG_STARTFAIL "Program başlatılamadı (hata %lu):\n%s"
     IDS_PROG_NEEDADMIN "Bu uygulamayı kaldırmak için bir yönetici gerekir:\n%s"
+    IDS_PROG_KEEPSOTHERS "The application stays installed for the other users of this computer."
     IDS_FEATURESNAME "NitroOS özelliklerini aç veya kapat"
     IDS_FEATURESDESCRIPTION "İsteğe bağlı NitroOS özelliklerini ve ek yazılımları açın veya kapatın."
 END

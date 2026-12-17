@@ -105,6 +105,7 @@ BEGIN
     IDS_PROG_CONFIRM "Вы действительно хотите удалить '%s'?"
     IDS_PROG_STARTFAIL "Не удалось запустить программу (ошибка %lu):\n%s"
     IDS_PROG_NEEDADMIN "Для удаления этого приложения требуется администратор:\n%s"
+    IDS_PROG_KEEPSOTHERS "The application stays installed for the other users of this computer."
     IDS_FEATURESNAME "Включение или отключение компонентов NitroOS"
     IDS_FEATURESDESCRIPTION "Включение или отключение необязательных компонентов NitroOS и дополнительного программного обеспечения."
 END
