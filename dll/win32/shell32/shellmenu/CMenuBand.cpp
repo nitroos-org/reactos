@@ -1019,8 +1019,14 @@ HRESULT CMenuBand::_MenuItemSelect(DWORD changeType)
     {
     case MPOS_EXECUTE:
     {
+        /* Closing the menu releases this band (its site, its parent band and the focus manager let go of it),
+         * and the band deletes its toolbars: keep it until the item has been executed */
+        CComPtr<CMenuBand> keepThis(this);
         CMenuToolbarBase * tb = m_hotBar;
         int item = m_hotItem;
+        /* Enter on a menu with no item selected: there is nothing to execute */
+        if (!tb)
+            break;
         tb->PrepareExecuteItem(item);
         if (m_subMenuParent)
         {
