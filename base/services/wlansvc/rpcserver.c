@@ -15,6 +15,11 @@
 LIST_ENTRY WlanSvcHandleListHead;
 /* Calls of different clients run on different RPC threads: the list is changed and walked under this lock */
 static CRITICAL_SECTION WlanSvcHandleListLock;
+/* The handles that are open, and the most the service keeps: a client that asks for more is refused */
+static ULONG WlanSvcHandleCount;
+#define WLANSVC_MAX_HANDLES 1024
+/* The most one user keeps of those, so that one account cannot use up the whole table */
+#define WLANSVC_MAX_HANDLES_PER_USER 128
 
 DWORD WINAPI RpcThreadRoutine(LPVOID lpParameter)
 {
@@ -47,6 +52,8 @@ DWORD WINAPI RpcThreadRoutine(LPVOID lpParameter)
     return 0;
 }
 
+/* The entry is returned after the lock is dropped. A method that uses the entry must hold WlanSvcHandleListLock
+   (or a reference to the entry) for as long as it uses it. */
 PWLANSVCHANDLE WlanSvcGetHandleEntry(LPWLANSVC_RPC_HANDLE ClientHandle)
 {
     PLIST_ENTRY CurrentEntry;
@@ -79,6 +86,12 @@ DWORD _RpcOpenHandle(
     LPWLANSVC_RPC_HANDLE phClientHandle)
 {
     PWLANSVCHANDLE lpWlanSvcHandle;
+    PLIST_ENTRY CurrentEntry;
+    ULONG UserCount = 0;
+    RPC_STATUS RpcStatus;
+    HANDLE hToken;
+    BYTE TokenBuffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD dwLength;
 
     lpWlanSvcHandle = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(WLANSVCHANDLE));
     if (lpWlanSvcHandle == NULL)
@@ -86,6 +99,34 @@ DWORD _RpcOpenHandle(
         DPRINT1("Failed to allocate Heap!\n");
         return ERROR_NOT_ENOUGH_MEMORY;
     }
+
+    /* Record the user of the caller */
+    RpcStatus = RpcImpersonateClient(NULL);
+    if (RpcStatus != RPC_S_OK)
+    {
+        HeapFree(GetProcessHeap(), 0, lpWlanSvcHandle);
+        return RpcStatus;
+    }
+
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hToken))
+    {
+        RpcStatus = GetLastError();
+        RpcRevertToSelf();
+        HeapFree(GetProcessHeap(), 0, lpWlanSvcHandle);
+        return RpcStatus;
+    }
+
+    RpcRevertToSelf();
+
+    if (!GetTokenInformation(hToken, TokenUser, TokenBuffer, sizeof(TokenBuffer), &dwLength) ||
+        !CopySid(sizeof(lpWlanSvcHandle->UserSid), (PSID)lpWlanSvcHandle->UserSid, ((PTOKEN_USER)TokenBuffer)->User.Sid))
+    {
+        RpcStatus = GetLastError();
+        CloseHandle(hToken);
+        HeapFree(GetProcessHeap(), 0, lpWlanSvcHandle);
+        return RpcStatus;
+    }
+    CloseHandle(hToken);
 
     if (dwClientVersion > 2)
         dwClientVersion = 2;
@@ -97,6 +138,23 @@ DWORD _RpcOpenHandle(
     *pdwNegotiatedVersion = dwClientVersion;
 
     EnterCriticalSection(&WlanSvcHandleListLock);
+    for (CurrentEntry = WlanSvcHandleListHead.Flink;
+         CurrentEntry != &WlanSvcHandleListHead;
+         CurrentEntry = CurrentEntry->Flink)
+    {
+        PWLANSVCHANDLE lpEntry = CONTAINING_RECORD(CurrentEntry, WLANSVCHANDLE, WlanSvcHandleListEntry);
+
+        if (EqualSid((PSID)lpEntry->UserSid, (PSID)lpWlanSvcHandle->UserSid))
+            UserCount++;
+    }
+
+    if (WlanSvcHandleCount >= WLANSVC_MAX_HANDLES || UserCount >= WLANSVC_MAX_HANDLES_PER_USER)
+    {
+        LeaveCriticalSection(&WlanSvcHandleListLock);
+        HeapFree(GetProcessHeap(), 0, lpWlanSvcHandle);
+        return ERROR_REMOTE_SESSION_LIMIT_EXCEEDED;
+    }
+    WlanSvcHandleCount++;
     InsertTailList(&WlanSvcHandleListHead, &lpWlanSvcHandle->WlanSvcHandleListEntry);
     LeaveCriticalSection(&WlanSvcHandleListLock);
     *phClientHandle = lpWlanSvcHandle;
@@ -120,6 +178,7 @@ DWORD _RpcCloseHandle(
     }
 
     RemoveEntryList(&lpWlanSvcHandle->WlanSvcHandleListEntry);
+    WlanSvcHandleCount--;
     HeapFree(GetProcessHeap(), 0, lpWlanSvcHandle);
     LeaveCriticalSection(&WlanSvcHandleListLock);
 
@@ -647,7 +706,19 @@ void __RPC_USER midl_user_free(void __RPC_FAR * ptr)
 }
 
 
+/* The client went away without closing its handle: the entry goes with it */
 void __RPC_USER WLANSVC_RPC_HANDLE_rundown(WLANSVC_RPC_HANDLE hClientHandle)
 {
+    PWLANSVCHANDLE lpWlanSvcHandle;
+
+    EnterCriticalSection(&WlanSvcHandleListLock);
+    lpWlanSvcHandle = WlanSvcGetHandleEntry(hClientHandle);
+    if (lpWlanSvcHandle)
+    {
+        RemoveEntryList(&lpWlanSvcHandle->WlanSvcHandleListEntry);
+        WlanSvcHandleCount--;
+        HeapFree(GetProcessHeap(), 0, lpWlanSvcHandle);
+    }
+    LeaveCriticalSection(&WlanSvcHandleListLock);
 }
 
