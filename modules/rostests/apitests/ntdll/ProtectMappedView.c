@@ -1476,6 +1476,143 @@ TestGuardOnCopy(VOID)
     CloseMapping(&Mapping);
 }
 
+/*
+ * Not measured: what this kernel guarantees. A protection set on a page of a page-file-backed view stays the protection of
+ * that page when the working set is trimmed and the memory is pushed hard enough that the page may go through the page file,
+ * and the value of the page stays what was written. Done for a page of a shared view and for a private copy made by writing
+ * to a copy-on-write view; the sequence changes the protection after each trim.
+ */
+static
+VOID
+TrimAndPush(VOID)
+{
+    MEMORYSTATUSEX Status;
+    PVOID Blocks[128];
+    SIZE_T Piece = 16 * 1024 * 1024, Want, Total = 0;
+    ULONG Count = 0, i;
+
+    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+    Status.dwLength = sizeof(Status);
+    if (!GlobalMemoryStatusEx(&Status))
+        return;
+    /* a little more than the free physical memory, not more than 3/4 of what the commit limit still allows */
+    Want = (SIZE_T)Status.ullAvailPhys + 32 * 1024 * 1024;
+    if (Want > (SIZE_T)(Status.ullAvailPageFile / 4 * 3))
+        Want = (SIZE_T)(Status.ullAvailPageFile / 4 * 3);
+    while (Total < Want && Count < RTL_NUMBER_OF(Blocks))
+    {
+        PUCHAR Block = VirtualAlloc(NULL, Piece, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        SIZE_T Offset;
+
+        if (Block == NULL)
+            break;
+        for (Offset = 0; Offset < Piece; Offset += PAGE_SIZE)
+            Block[Offset] = (UCHAR)(Offset >> 12);
+        Blocks[Count++] = Block;
+        Total += Piece;
+    }
+    for (i = 0; i < Count; i++)
+        VirtualFree(Blocks[i], 0, MEM_RELEASE);
+}
+
+static
+VOID
+CheckReprotectSequence(
+    _In_ PUCHAR View,
+    _In_ PUCHAR Section,
+    _In_ DWORD AllocationProtect,
+    _In_ DWORD Writable,
+    _In_ SIZE_T WritableSize)
+{
+    PUCHAR Page = View + PAGE_SIZE;
+    UCHAR Value;
+    DWORD Old;
+
+    ok_ntstatus(TryWrite(Page, 0x42), STATUS_SUCCESS);
+    ok_ntstatus(TryWrite(Page + PAGE_SIZE - 1, 0x4A), STATUS_SUCCESS);
+
+    TrimAndPush();
+    ok_ntstatus(TryRead(Page, &Value), STATUS_SUCCESS);
+    ok(Value == 0x42, "after the trim the first byte is 0x%x\n", Value);
+
+    ok(VirtualProtect(Page, PAGE_SIZE, PAGE_READONLY, &Old), "VirtualProtect failed: %lu\n", GetLastError());
+    TrimAndPush();
+    CheckQuery(View, PAGE_SIZE, AllocationProtect, PAGE_READONLY, PAGE_SIZE);
+    ok_ntstatus(TryWrite(Page, 0x99), STATUS_ACCESS_VIOLATION);
+    ok_ntstatus(TryRead(Page, &Value), STATUS_SUCCESS);
+    ok(Value == 0x42, "read-only: the first byte is 0x%x\n", Value);
+    ok(SafeRead(Page + PAGE_SIZE - 1) == 0x4A, "read-only: the last byte is 0x%x\n", SafeRead(Page + PAGE_SIZE - 1));
+
+    ok(VirtualProtect(Page, PAGE_SIZE, Writable, &Old), "VirtualProtect failed: %lu\n", GetLastError());
+    ok(Old == PAGE_READONLY, "old 0x%lx\n", Old);
+    TrimAndPush();
+    /* the shared view: the page has the protection of the rest of the view again, so the region is the rest of the view; the private
+       copy: its own region */
+    CheckQuery(View, PAGE_SIZE, AllocationProtect, PAGE_READWRITE, WritableSize);
+    ok_ntstatus(TryWrite(Page, 0x43), STATUS_SUCCESS);
+    TrimAndPush();
+    ok_ntstatus(TryRead(Page, &Value), STATUS_SUCCESS);
+    ok(Value == 0x43, "read-write: the first byte is 0x%x\n", Value);
+
+    ok(VirtualProtect(Page, PAGE_SIZE, PAGE_NOACCESS, &Old), "VirtualProtect failed: %lu\n", GetLastError());
+    TrimAndPush();
+    CheckQuery(View, PAGE_SIZE, AllocationProtect, PAGE_NOACCESS, PAGE_SIZE);
+    ok_ntstatus(TryRead(Page, &Value), STATUS_ACCESS_VIOLATION);
+    ok_ntstatus(TryWrite(Page, 0x98), STATUS_ACCESS_VIOLATION);
+
+    ok(VirtualProtect(Page, PAGE_SIZE, PAGE_READONLY, &Old), "VirtualProtect failed: %lu\n", GetLastError());
+    ok(Old == PAGE_NOACCESS, "old 0x%lx\n", Old);
+    TrimAndPush();
+    ok_ntstatus(TryWrite(Page, 0x97), STATUS_ACCESS_VIOLATION);
+    ok_ntstatus(TryRead(Page, &Value), STATUS_SUCCESS);
+    ok(Value == 0x43, "after no-access and read-only the first byte is 0x%x\n", Value);
+    ok(SafeRead(Page + PAGE_SIZE - 1) == 0x4A, "the last byte is 0x%x\n", SafeRead(Page + PAGE_SIZE - 1));
+
+    /* the neighbours kept the protection of the view */
+    ok_ntstatus(TryWrite(View, 0x11), STATUS_SUCCESS);
+    ok_ntstatus(TryWrite(View + 2 * PAGE_SIZE, 0x12), STATUS_SUCCESS);
+    if (Section != NULL)
+    {
+        /* a private copy never reached the section */
+        ok(Section[PAGE_SIZE] == 0 && Section[2 * PAGE_SIZE] == 0 && Section[0] == 0, "the section was written: 0x%x 0x%x 0x%x\n",
+           Section[0], Section[PAGE_SIZE], Section[2 * PAGE_SIZE]);
+    }
+}
+
+static
+VOID
+TestReprotectKeptAfterTrim(VOID)
+{
+    MAPPING Mapping;
+    PUCHAR Copy;
+
+    if (!OpenMapping(&Mapping, PagefileBacked, PAGE_READWRITE, FILE_MAP_ALL_ACCESS))
+    {
+        skip("no mapping: %lu\n", GetLastError());
+        CloseMapping(&Mapping);
+        return;
+    }
+    /* a page of the shared view */
+    CheckReprotectSequence(Mapping.View, NULL, PAGE_READWRITE, PAGE_READWRITE, VIEW_SIZE - PAGE_SIZE);
+    CloseMapping(&Mapping);
+
+    /* a private copy of a copy-on-write view */
+    if (!OpenMapping(&Mapping, PagefileBacked, PAGE_READWRITE, FILE_MAP_ALL_ACCESS))
+    {
+        skip("no mapping: %lu\n", GetLastError());
+        CloseMapping(&Mapping);
+        return;
+    }
+    Copy = MapViewOfFile(Mapping.Section, FILE_MAP_COPY, 0, 0, 0);
+    ok(Copy != NULL, "MapViewOfFile failed: %lu\n", GetLastError());
+    if (Copy != NULL)
+    {
+        CheckReprotectSequence(Copy, Mapping.View, PAGE_WRITECOPY, PAGE_WRITECOPY, PAGE_SIZE);
+        UnmapViewOfFile(Copy);
+    }
+    CloseMapping(&Mapping);
+}
+
 START_TEST(ProtectMappedView)
 {
     static const DWORD ExecuteRows[] = { PAGE_READONLY, PAGE_EXECUTE_READ, PAGE_EXECUTE, PAGE_READWRITE };
@@ -1536,4 +1673,10 @@ START_TEST(ProtectMappedView)
 START_TEST(ProtectMappedViewRace)
 {
     RunRace(30);
+}
+
+/* The protection of a page set after a copy or a write stays in force through a trim and memory pressure */
+START_TEST(ProtectMappedViewReprotect)
+{
+    TestReprotectKeptAfterTrim();
 }
