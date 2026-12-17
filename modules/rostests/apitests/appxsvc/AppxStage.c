@@ -407,6 +407,33 @@ static BOOL StartIt(SC_HANDLE Service)
     return FALSE;
 }
 
+/* the package families that these programs stage themselves (AppxStage, AppxUpgrade, AppxQuotaPost, AppxLyingWorker): a package of any other family
+ * (a real one installed on the machine) is not theirs. They count, find, remove and look up the keys of THESE families only: a test must not
+ * remove what it did not install. The prefix is the start of the package's full name (<Name>_<version>_<arch>__<publisher id>); the publisher
+ * ids of the rows differ (the test signer, an extended-validation shaped subject, "Somebody else"), the names do not. */
+static const struct { PCWSTR Prefix; PCSTR Rows; } g_OwnFamilies[] =
+{
+    { L"Test.App_",     "the default name: the add, remove, key, activation, upgrade, publisher, dependency and lying-worker rows" },
+    { L"Test.Sweep_",   "the sweep row" },
+    { L"Test.Keyless_", "the row of a package without a key" },
+    { L"Test.Fa",       "the F rows: Test.Fa00 .. Test.Fa17" },
+    { L"Test.Time",     "the T rows: Test.Time00 .., Test.TimeB, Test.TimeC" },
+    { L"Test.Hd_",      "the H rows" },
+    { L"Test.Up",       "the U rows: Test.Up1, Test.Up2" },
+    { L"Test.Run1_",    "the W row" },
+    { L"Test.Held",     "the handle rows: Test.Held1, Test.Held2" },
+    { L"Test.Many",     "the 20000-file row: Test.Many20000" },
+};
+
+static BOOL IsOwnName(PCWSTR Name)
+{
+    DWORD i;
+
+    for (i = 0; i < ARRAYSIZE(g_OwnFamilies); i++)
+        if (!_wcsnicmp(Name, g_OwnFamilies[i].Prefix, wcslen(g_OwnFamilies[i].Prefix))) return TRUE;
+    return FALSE;
+}
+
 /* counts what is in a directory of the package root (the administrators may list it): the staging directory, or the root itself
  * (without the staging directory) */
 static DWORD CountIn(BOOL Staging)
@@ -422,13 +449,13 @@ static DWORD CountIn(BOOL Staging)
     if (Handle == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND ? 0 : 0xFFFF;
     do
     {
-        if (wcscmp(Find.cFileName, L".") && wcscmp(Find.cFileName, L"..") && (Staging || wcscmp(Find.cFileName, L".nitro-staging"))) Count++;
+        if (wcscmp(Find.cFileName, L".") && wcscmp(Find.cFileName, L"..") && (Staging || (wcscmp(Find.cFileName, L".nitro-staging") && IsOwnName(Find.cFileName)))) Count++;
     } while (FindNextFileW(Handle, &Find));
     FindClose(Handle);
     return Count;
 }
 
-/* the name of the one directory in the package root (a staged package's full name) */
+/* the name of the first directory of the package root that is one of this test's own packages (a staged package's full name) */
 static BOOL FirstRootEntry(PWSTR Name, DWORD Count)
 {
     WCHAR Path[MAX_PATH], Root[MAX_PATH];
@@ -442,7 +469,7 @@ static BOOL FirstRootEntry(PWSTR Name, DWORD Count)
     if (Handle == INVALID_HANDLE_VALUE) return FALSE;
     do
     {
-        if (wcscmp(Find.cFileName, L".") && wcscmp(Find.cFileName, L"..") && wcscmp(Find.cFileName, L".nitro-staging") && !Found)
+        if (wcscmp(Find.cFileName, L".") && wcscmp(Find.cFileName, L"..") && wcscmp(Find.cFileName, L".nitro-staging") && IsOwnName(Find.cFileName) && !Found)
         {
             wcsncpy(Name, Find.cFileName, Count);
             Name[Count - 1] = 0;
@@ -480,6 +507,32 @@ static DWORD KeyAt(HANDLE Token, DWORD Index, APPXSVC_KEY *Key)
     return Error;
 }
 
+/* the caller's key of the package FULL (its own, whatever other keys the caller has), or ERROR_NO_MORE_ITEMS */
+static DWORD KeyNamed(HANDLE Token, PCWSTR Full, APPXSVC_KEY *Key)
+{
+    DWORD i, Error;
+
+    for (i = 0; i < 64; i++)
+    {
+        Error = KeyAt(Token, i, Key);
+        if (Error != ERROR_SUCCESS) return Error;
+        if (!_wcsicmp(Key->FullName, Full)) return ERROR_SUCCESS;
+    }
+    memset(Key, 0, sizeof(*Key));
+    return ERROR_NO_MORE_ITEMS;
+}
+
+/* how many keys of this test's own families the caller has */
+static DWORD OwnKeyCount(HANDLE Token)
+{
+    APPXSVC_KEY Key;
+    DWORD i, Count = 0;
+
+    for (i = 0; i < 64 && KeyAt(Token, i, &Key) == ERROR_SUCCESS; i++)
+        if (IsOwnName(Key.FullName)) Count++;
+    return Count;
+}
+
 static DWORD ReportAs(HANDLE Token, PCWSTR Full, DWORD Outcome)
 {
     handle_t Binding;
@@ -507,19 +560,19 @@ static DWORD ReportAs(HANDLE Token, PCWSTR Full, DWORD Outcome)
 static void KeyRows(const char *What, HANDLE Token, PCWSTR Full)
 {
     APPXSVC_KEY Key;
-    DWORD Error = KeyAt(Token, 0, &Key);
+    DWORD Error = KeyNamed(Token, Full, &Key);
 
     ok(Error == ERROR_SUCCESS && Key.State == 4 && !wcscmp(Key.FullName, Full), "%s: own key: %lu state %lu name %ls (expected State 4, the package)\n", What, Error, Key.State, Key.FullName);
-    ok(KeyAt(Token, 1, &Key) == ERROR_NO_MORE_ITEMS, "%s: a second key\n", What);
+    ok(OwnKeyCount(Token) == 1, "%s: %lu keys of the test's own packages, expected one\n", What, OwnKeyCount(Token));
     ok(ReportAs(Token, Full, 99) == ERROR_INVALID_PARAMETER, "%s: an unknown outcome\n", What);
     ok(ReportAs(Token, L"Nobody.Else_1.0.0.0_x64__0000000000000", APPX_REPORT_REGISTERED) == ERROR_SUCCESS, "%s: a report for a package without a key\n", What);
-    ok(KeyAt(Token, 1, &Key) == ERROR_NO_MORE_ITEMS, "%s: that report made a key\n", What);
+    ok(OwnKeyCount(Token) == 1, "%s: that report made a key (%lu keys of the test's own packages)\n", What, OwnKeyCount(Token));
     ok(ReportAs(Token, Full, APPX_REPORT_REMOVED) == ERROR_SUCCESS, "%s: a REMOVED report for a pending registration\n", What);
-    ok(KeyAt(Token, 0, &Key) == ERROR_SUCCESS && Key.State == 4, "%s: a REMOVED report changed a registration that is pending (State %lu)\n", What, Key.State);
+    ok(KeyNamed(Token, Full, &Key) == ERROR_SUCCESS && Key.State == 4, "%s: a REMOVED report changed a registration that is pending (State %lu)\n", What, Key.State);
     ok(ReportAs(Token, Full, APPX_REPORT_REGISTERED) == ERROR_SUCCESS, "%s: the report\n", What);
-    ok(KeyAt(Token, 0, &Key) == ERROR_SUCCESS && Key.State == 1, "%s: the report did not clear the pending flag (State %lu)\n", What, Key.State);
+    ok(KeyNamed(Token, Full, &Key) == ERROR_SUCCESS && Key.State == 1, "%s: the report did not clear the pending flag (State %lu)\n", What, Key.State);
     ok(ReportAs(Token, Full, APPX_REPORT_REMOVED) == ERROR_SUCCESS, "%s: a REMOVED report for a holder\n", What);
-    ok(KeyAt(Token, 0, &Key) == ERROR_SUCCESS && Key.State == 1, "%s: a false REMOVED report changed a registered key (State %lu)\n", What, Key.State);
+    ok(KeyNamed(Token, Full, &Key) == ERROR_SUCCESS && Key.State == 1, "%s: a false REMOVED report changed a registered key (State %lu)\n", What, Key.State);
 }
 
 /* an Add that completed: the package is staged and the caller has a key (user side pending); the same caller's Remove takes both away */
@@ -3138,7 +3191,8 @@ START_TEST(AppxStage)
     ok(make_signer(&Untrusted, L"CN=Appx stage test untrusted", FALSE, FALSE), "no untrusted certificate: %lu\n", GetLastError());
     ok(StartIt(Service), "the service did not start: %lu\n", GetLastError());
     {
-        /* a run that was killed may have left a staged package: Remove it so that every row starts from an empty root */
+        /* a run that was killed may have left a staged package of this test's own families (g_OwnFamilies): Remove those, and only those, so
+         * that every row starts from a root without a package of the test; a package that the test did not stage is not touched */
         WCHAR Left[MAX_PATH];
         struct result Gone;
         DWORD Tries;
@@ -3204,14 +3258,14 @@ START_TEST(AppxStage)
         DWORD (WINAPI *Logon)(void) = Client ? (DWORD (WINAPI *)(void))GetProcAddress(Client, "AppxLogonSync") : NULL;
 
         ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED && FirstRootEntry(Full, MAX_PATH), "client died: the add: begin %lx state %lu\n", R.begin, R.state);
-        ok(KeyAt(NULL, 0, &Key) == ERROR_SUCCESS && Key.State == 4, "client died: the key is not State 4 (%lu)\n", Key.State);
+        ok(KeyNamed(NULL, Full, &Key) == ERROR_SUCCESS && Key.State == 4, "client died: the key is not State 4 (%lu)\n", Key.State);
         ok(Logon != NULL, "client died: AppxLogonSync is not exported by the client (%lu)\n", GetLastError());
         if (Logon)
         {
             DWORD Error = Logon();
 
             ok(Error == ERROR_SUCCESS, "client died: the per-logon function: %lu\n", Error);
-            ok(KeyAt(NULL, 0, &Key) == ERROR_SUCCESS && Key.State == 1, "client died: the logon function did not finish the registration (State %lu)\n", Key.State);
+            ok(KeyNamed(NULL, Full, &Key) == ERROR_SUCCESS && Key.State == 1, "client died: the logon function did not finish the registration (State %lu)\n", Key.State);
         }
         Run(NULL, APPXSVC_OP_REMOVE_ALL_USERS, Full, &R);
         ok(R.begin == 0 && R.state == APPXSVC_STATE_COMPLETED, "client died: remove: begin %lx state %lu\n", R.begin, R.state);
@@ -3869,15 +3923,21 @@ static LONG OurRules(void)
     return Count;
 }
 
-/* the package records of the store: how many */
+/* the package records of the store that belong to this test's own families: how many */
 static DWORD StoredPackages(void)
 {
     HKEY Key;
-    DWORD Count = 0;
+    DWORD Count = 0, i, Length;
+    WCHAR Name[300];
 
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages", 0, KEY_QUERY_VALUE, &Key) == ERROR_SUCCESS)
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\Nitro\\Appx\\Packages", 0, KEY_ENUMERATE_SUB_KEYS, &Key) == ERROR_SUCCESS)
     {
-        RegQueryInfoKeyW(Key, NULL, NULL, NULL, &Count, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+        for (i = 0; ; i++)
+        {
+            Length = ARRAYSIZE(Name);
+            if (RegEnumKeyExW(Key, i, Name, &Length, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+            if (IsOwnName(Name)) Count++;
+        }
         RegCloseKey(Key);
     }
     return Count;
