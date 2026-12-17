@@ -1228,6 +1228,14 @@ ULONG_PTR Wow64WinCallNextHook(ULONG *a)
         {
             CBTCREATEWND32 *Guest = P32(a[2]);
             CREATE32 *GuestCs = P32(Guest->lpcs);
+            if (!GuestCs)
+            {
+                /* A record without a CREATESTRUCT: there is nothing to convert; win32k gets the record as the
+                 * 64-bit program would pass it, with lpcs NULL, and refuses it */
+                Native.Create.Cbt.lpcs = NULL;
+                Native.Create.Cbt.hwndInsertAfter = H32(Guest->hwndInsertAfter);
+                return (LONG_PTR)NtUserCallNextHookEx(Code, a[1], (LPARAM)&Native.Create.Cbt, a[3]);
+            }
             /* win32k reads the strings and writes the position back */
             Create32ToNative(&Native.Create.Cs, GuestCs);
             Native.Create.Cbt.lpcs = &Native.Create.Cs;

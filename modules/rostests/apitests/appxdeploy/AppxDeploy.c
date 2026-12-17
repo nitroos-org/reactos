@@ -3429,6 +3429,41 @@ static void test_extras(void)
     rem_both(&g_env, &op, g_admin_token, SID2, g_afull, FALSE, &g_target);
     ok(extras_gone(g_afull), "X11: the administrator's removal left something\n");
 
+    /* X12: the provisioning holds ANOTHER version of the family than the one a standard user has registered: the provisioned entry does not
+     * keep his package, so his removal for himself is refused with the elevation answer and nothing changes. (The service does not stage a second
+     * version beside the first, so the entry is planted in the test store.) */
+    reset_world();
+    set_extras(TRUE, TRUE, FALSE);
+    make_add_package(1, L"Orm5.DeployTest");
+    rule_name(g_afull, 0, rn, _countof(rn));
+    error = run_add(&g_env, APPXSVC_OP_ADD, g_sid, g_digest, sizeof(g_digest), g_admin_token, &g_target, &terr);
+    ok(error == ERROR_SUCCESS && service_exists_named(X_SVC), "X12: admin add %lu\n", error);
+    op = next_guid();
+    ok(reg_both(&g_env, &op, g_admin_token, SID2, g_afull, &g_target) == ERROR_SUCCESS, "X12: admin registers for the second user\n");
+    {
+        WCHAR family[260], other[300], *v;
+
+        wcscpy(family, g_afamily);
+        wcscpy(other, g_afull);
+        v = wcsstr(other, L"_1.0.0.0_");
+        ok(v != NULL, "X12: no version in %ls\n", g_afull);
+        if (v)
+        {
+            v[5] = L'1';                                    /* 1.0.1.0 */
+            ok(appx_provisioned_set(&g_env, family, other) == ERROR_SUCCESS, "X12: plant the other version\n");
+            op = next_guid();
+            error = appx_op_remove(&g_env, &op, SID2, g_afull, FALSE, FALSE);
+            ok(error == APPX_E_ELEVATION_REQUIRED && service_exists_named(X_SVC) && fw_rule_exists(rn) && user_state(SID2, g_afull) == APPX_USER_REGISTERED && dir_exists(g_afull),
+               "X12: a standard user's removal of a version the provisioning does not hold: %lu\n", error);
+            ok(appx_provisioned_delete(&g_env, family) == ERROR_SUCCESS, "X12: drop the planted entry\n");
+        }
+    }
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, g_sid, g_afull, FALSE, &g_target);
+    op = next_guid();
+    rem_both(&g_env, &op, g_admin_token, SID2, g_afull, FALSE, &g_target);
+    ok(extras_gone(g_afull), "X12: the administrators' removals left something\n");
+
     g_more_n = 0;
     g_manifest[0] = 0;
     g_run_admin = FALSE;

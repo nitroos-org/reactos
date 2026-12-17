@@ -42,23 +42,30 @@ static WCHAR g_service_name[128];
 static void send_msg(const char *type, const char *fmt, ...)
 {
     char text[480], buf[512];
-    DWORD written;
+    DWORD written, start = GetTickCount();
     HANDLE pipe;
     va_list valist;
-    int i;
 
     va_start(valist, fmt);
     StringCbVPrintfA(text, sizeof(text), fmt, valist);
     va_end(valist);
     StringCbPrintfA(buf, sizeof(buf), "%s:%s", type, text);
 
-    for (i = 0; i < 50; i++)
+    /* The test's pipe server has one instance at a time and none for a moment between two clients: a failed attempt
+       waits a little and the sender tries for up to 20 seconds, so that a message is not given up at once */
+    while (GetTickCount() - start < 20000)
     {
         if (!WaitNamedPipeW(g_pipe_name, 2000))
+        {
+            Sleep(10);
             continue;
+        }
         pipe = CreateFileW(g_pipe_name, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
         if (pipe == INVALID_HANDLE_VALUE)
+        {
+            Sleep(10);
             continue;
+        }
         WriteFile(pipe, buf, lstrlenA(buf) + 1, &written, NULL);
         CloseHandle(pipe);
         return;

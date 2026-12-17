@@ -9,6 +9,7 @@ list(APPEND SOURCE
     UiaOwnedWindows.c
     UiaCompareElements.c
     UiaFindConditions.c
+    UiaLocalizedControlType.c
     testlist.c)
 
 add_executable(uiautomationcore_apitest ${SOURCE})

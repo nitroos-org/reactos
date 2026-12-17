@@ -84,6 +84,7 @@ list(APPEND SOURCE
     ConsoleResize.c
     ConsoleViewFollow.c
     ConsoleViewWithinLargest.c
+    ConsoleVdmRegister.c
     ConsoleWindowRectBounds.c
     ConsoleFramebufferCommit.c
     ConsoleVirtualTerminal.c

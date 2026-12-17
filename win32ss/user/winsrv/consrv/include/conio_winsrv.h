@@ -255,6 +255,9 @@ ConioWriteText(PFRONTEND FrontEnd,
                BOOL Attrib,
                BOOLEAN Vt);
 
+/* subsysreg.c */
+VOID ConSrvReleaseVDM(IN PCONSRV_CONSOLE Console);
+
 /* vt.c */
 NTSTATUS
 ConioVtWriteConsole(PFRONTEND FrontEnd,
