@@ -245,6 +245,7 @@ extern void func_SetScrollInfo(void);
 extern void func_SetScrollRange(void);
 extern void func_SetSysColorsWinsta(void);
 extern void func_SetWindowPlacement(void);
+extern void func_SetWindowPosOtherThread(void);
 extern void func_SetWindowPosOwned(void);
 extern void func_SetWindowPosThreadEnd(void);
 extern void func_BlindDcIsolation(void);
@@ -553,6 +554,7 @@ const struct test winetest_testlist[] =
     { "SetScrollRange", func_SetScrollRange },
     { "SetSysColorsWinsta", func_SetSysColorsWinsta },
     { "SetWindowPlacement", func_SetWindowPlacement },
+    { "SetWindowPosOtherThread", func_SetWindowPosOtherThread },
     { "SetWindowPosOwned", func_SetWindowPosOwned },
     { "SetWindowPosThreadEnd", func_SetWindowPosThreadEnd },
     { "BlindDcIsolation", func_BlindDcIsolation },
