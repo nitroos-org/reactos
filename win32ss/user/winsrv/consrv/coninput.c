@@ -671,6 +671,16 @@ CON_API(SrvReadConsole,
         return STATUS_INVALID_PARAMETER;
     }
 
+    /*
+     * An ANSI read has no initial characters. Microsoft Learn (ReadConsole, pInputControl): "This
+     * parameter requires Unicode input by default. For ANSI mode, set this parameter to NULL."
+     * A request that carries some is handled as one without. What Windows does with such a request is not measured.
+     */
+    if (!ReadConsoleRequest->Unicode)
+    {
+        ReadConsoleRequest->InitialNumBytes = 0;
+    }
+
     Status = ConSrvGetInputBufferAndHandleEntry(ProcessData,
                                                 ReadConsoleRequest->InputHandle,
                                                 &InputBuffer,
