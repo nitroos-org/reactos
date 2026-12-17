@@ -175,6 +175,10 @@ DWORD appx_registered_sync(const struct appx_env *env);
 /* Calls CALLBACK for every SID that has a key for FULL_NAME (all Users\<SID>), with its State */
 typedef BOOL (*appx_user_callback)(void *context, const WCHAR *sid, DWORD state);
 DWORD appx_pkg_users(const struct appx_env *env, const WCHAR *full_name, appx_user_callback callback, void *context);
+/* The same walk for a decision that must not miss a holder (the uninstall's choice of all users, and the file phase's "does anyone still use
+ * the package"): a user key or package key that exists but cannot be opened is reported as a registered user. The walks that list, sweep or
+ * mark users keep appx_pkg_users: a user that cannot be read is not listed and cannot be marked. */
+DWORD appx_pkg_users_closed(const struct appx_env *env, const WCHAR *full_name, appx_user_callback callback, void *context);
 /* Calls CALLBACK for every package key of SID, with its State (1 registered, 4 registration pending, 2 removal pending) */
 typedef BOOL (*appx_pending_callback)(void *context, const WCHAR *full_name, DWORD state);
 DWORD appx_user_keys(const struct appx_env *env, const WCHAR *sid, appx_pending_callback callback, void *context);
@@ -272,6 +276,11 @@ DWORD appx_op_register(const struct appx_env *env, const GUID *op, const WCHAR *
  * are renamed away and deleted at the next start; the result is still ERROR_SUCCESS. */
 DWORD appx_op_remove(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name, BOOL all_users,
                      BOOL caller_administrator);   /* both: a package with extras needs an elevated administrator (APPX_E_ELEVATION_REQUIRED) */
+/* The removal of an uninstall (Programs and Features): for an elevated administrator whom no other user shares the package with (no other key
+ * in State 1 or 4; a key marked for removal and a Removed marker hold nothing) it is the removal for all users, so the Provisioned entry,
+ * the files, the service and the rules go; for anybody else, and for an administrator while another user holds the package, it is
+ * appx_op_remove for the caller only, with every rule of that call. The decision and the removal are one queue step. */
+DWORD appx_op_uninstall(const struct appx_env *env, const GUID *op, const WCHAR *sid, const WCHAR *full_name, BOOL caller_administrator);
 /* Removes the package files and record of FULL_NAME when nothing uses it (no key, no Provisioned entry): file phase
  * as DESIGN 2.9. ERROR_PACKAGES_IN_USE when something does. */
 DWORD appx_pkg_remove_files(const struct appx_env *env, const WCHAR *full_name);

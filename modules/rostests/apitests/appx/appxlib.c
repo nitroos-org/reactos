@@ -71,7 +71,9 @@ static DWORD g_pids[16];
 static int g_npids;
 
 #define MAXPOL 12
-#define POLICY_SETTLE_MS 4000
+/* the time the deployment service is given to take up a policy value: the measured rows of Windows ran seconds after the write; this service reads
+ * the value from the registry at every call, so a ReactOS service needs only the restart that follows */
+#define POLICY_SETTLE_MS (is_reactos() ? 500 : 4000)
 static struct { BOOL unlock; WCHAR value[64]; BOOL existed; DWORD old; } g_pol[MAXPOL];
 static int g_npol;
 static BOOL g_polKeyCreated[2];
@@ -1087,7 +1089,10 @@ void AppxPurge(const WCHAR *fullName, const WCHAR *family)
 void AppxFolderPath(const WCHAR *fullName, WCHAR *out)
 {
     WCHAR pf[MAX_PATH];
-    if (!GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH)) lstrcpyW(pf, L"C:\\Program Files");
+    /* The package root is the machine's own Program Files: a 32-bit caller has "Program Files (x86)" in %ProgramFiles% and
+     * the machine's directory in %ProgramW6432% */
+    if (!GetEnvironmentVariableW(L"ProgramW6432", pf, MAX_PATH) && !GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH))
+        lstrcpyW(pf, L"C:\\Program Files");
     _snwprintf(out, MAX_PATH, L"%ls\\WindowsApps\\%ls", pf, fullName);
 }
 

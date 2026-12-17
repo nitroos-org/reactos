@@ -549,7 +549,7 @@ BOOL AppxCreateCert(int idx)
     u.QuadPart -= 2ULL * 3600 * 10000000;                      /* NotBefore two hours ago (clock skew) */
     ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
     FileTimeToSystemTime(&ft, &st);
-    u.QuadPart += (2ULL * 3600 + (idx == 2 ? 80ULL : 8760ULL * 3600)) * 10000000;   /* one year; certificate 2: 80 seconds (the expired signer row) */
+    u.QuadPart += (2ULL * 3600 + (idx == 2 ? (ULONGLONG)APPX_EXPIRED_SIGNER_SECONDS : 8760ULL * 3600)) * 10000000;   /* one year; certificate 2: a few seconds (the expired signer row) */
     ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
     FileTimeToSystemTime(&ft, &en);
     usage.cUsageIdentifier = 1;

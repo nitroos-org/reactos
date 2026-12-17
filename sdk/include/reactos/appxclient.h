@@ -25,5 +25,6 @@ typedef struct _APPX_USER_PACKAGE
 /* appxdeploymentclient.dll, loaded by name */
 typedef DWORD (WINAPI *PAPPXGETUSERPACKAGES)(APPX_USER_PACKAGE **list, DWORD *count);
 typedef DWORD (WINAPI *PAPPXREMOVEPACKAGEFORUSER)(const WCHAR *full_name);
+typedef DWORD (WINAPI *PAPPXPACKAGEHELDBYOTHERS)(const WCHAR *full_name, BOOL *held);
 
 #endif

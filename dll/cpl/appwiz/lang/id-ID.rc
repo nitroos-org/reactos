@@ -105,6 +105,7 @@ BEGIN
     IDS_PROG_CONFIRM "Apakah Anda ingin mencopot pemasangan '%s'?"
     IDS_PROG_STARTFAIL "Program tidak dapat dimulai (galat %lu):\n%s"
     IDS_PROG_NEEDADMIN "Administrator diperlukan untuk menghapus aplikasi ini:\n%s"
+    IDS_PROG_KEEPSOTHERS "The application stays installed for the other users of this computer."
     IDS_FEATURESNAME "Aktifkan atau nonaktifkan fitur NitroOS"
     IDS_FEATURESDESCRIPTION "Aktifkan atau nonaktifkan fitur NitroOS opsional dan perangkat lunak tambahan."
 END

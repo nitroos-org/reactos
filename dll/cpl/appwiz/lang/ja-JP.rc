@@ -105,6 +105,7 @@ BEGIN
     IDS_PROG_CONFIRM "'%s' をアンインストールしますか？"
     IDS_PROG_STARTFAIL "プログラムを開始できませんでした (エラー %lu):\n%s"
     IDS_PROG_NEEDADMIN "このアプリケーションを削除するには管理者が必要です:\n%s"
+    IDS_PROG_KEEPSOTHERS "The application stays installed for the other users of this computer."
     IDS_FEATURESNAME "NitroOS の機能の有効化または無効化"
     IDS_FEATURESDESCRIPTION "オプションの NitroOS 機能や追加のソフトウェアを有効化または無効化します。"
 END

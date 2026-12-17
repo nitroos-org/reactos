@@ -589,7 +589,7 @@ DWORD appx_user_delete(const struct appx_env *env, const WCHAR *sid, const WCHAR
     return registered_put(env, sid, full_name, FALSE);
 }
 
-DWORD appx_pkg_users(const struct appx_env *env, const WCHAR *full_name, appx_user_callback callback, void *context)
+static DWORD pkg_users(const struct appx_env *env, const WCHAR *full_name, appx_user_callback callback, void *context, BOOL fail_closed)
 {
     HKEY users, key;
     WCHAR sid[200];
@@ -605,21 +605,43 @@ DWORD appx_pkg_users(const struct appx_env *env, const WCHAR *full_name, appx_us
         if (error == ERROR_NO_MORE_ITEMS) { error = ERROR_SUCCESS; break; }
         if (error) break;
         if (!appx_valid_sid(sid)) continue;
-        if (RegOpenKeyExW(users, sid, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &key) != ERROR_SUCCESS) continue;
+        error = RegOpenKeyExW(users, sid, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &key);
+        if (error != ERROR_SUCCESS)
+        {
+            /* a key that cannot be opened is skipped, except for a caller that must not miss a holder: it is told the user holds the package */
+            if (fail_closed && error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND && !callback(context, sid, APPX_USER_REGISTERED)) { error = ERROR_SUCCESS; break; }
+            error = ERROR_SUCCESS;
+            continue;
+        }
         {
             HKEY pk;
+            LONG open = RegOpenKeyExW(key, full_name, 0, KEY_QUERY_VALUE, &pk);
 
-            if (RegOpenKeyExW(key, full_name, 0, KEY_QUERY_VALUE, &pk) == ERROR_SUCCESS)
+            if (open == ERROR_SUCCESS)
             {
                 if (!get_dword(pk, L"State", &state)) state = 0;
                 RegCloseKey(pk);
                 if (!callback(context, sid, state)) { RegCloseKey(key); break; }
+            }
+            else if (fail_closed && open != ERROR_FILE_NOT_FOUND && open != ERROR_PATH_NOT_FOUND)
+            {
+                if (!callback(context, sid, APPX_USER_REGISTERED)) { RegCloseKey(key); break; }
             }
         }
         RegCloseKey(key);
     }
     RegCloseKey(users);
     return error;
+}
+
+DWORD appx_pkg_users(const struct appx_env *env, const WCHAR *full_name, appx_user_callback callback, void *context)
+{
+    return pkg_users(env, full_name, callback, context, FALSE);
+}
+
+DWORD appx_pkg_users_closed(const struct appx_env *env, const WCHAR *full_name, appx_user_callback callback, void *context)
+{
+    return pkg_users(env, full_name, callback, context, TRUE);
 }
 
 DWORD appx_user_keys(const struct appx_env *env, const WCHAR *sid, appx_pending_callback callback, void *context)
@@ -701,7 +723,7 @@ DWORD appx_pkg_in_use(const struct appx_env *env, const WCHAR *full_name, const 
     {
         BOOL found = FALSE;
 
-        error = appx_pkg_users(env, full_name, found_cb, &found);
+        error = appx_pkg_users_closed(env, full_name, found_cb, &found);
         if (error && error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return error;
         if (found) { *in_use = TRUE; return ERROR_SUCCESS; }
     }
