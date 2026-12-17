@@ -1580,7 +1580,6 @@ MmUnsharePageEntrySectionSegment(PMEMORY_AREA MemoryArea,
     ULONG_PTR Entry = InEntry ? *InEntry : MmGetPageEntrySectionSegment(Segment, Offset);
     PFN_NUMBER Page = PFN_FROM_SSE(Entry);
     BOOLEAN IsDataMap = BooleanFlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT);
-    SWAPENTRY SwapEntry;
 
     if (Entry == 0)
     {
@@ -1628,25 +1627,195 @@ MmUnsharePageEntrySectionSegment(PMEMORY_AREA MemoryArea,
     }
 
     /*
-     * So this is a page for a shared section of a DLL.
-     * We can keep it if it is not dirty.
+     * So this is a page of a shared section of an image. It is kept with its dirty state and its saved swap entry: what
+     * was written to it stays for the views and sections of the image that remain. The pager writes it to the paging
+     * file and releases it like any unmapped page of the segment; MiReleaseSharedImagePages frees it once the image
+     * has no section and no view left.
      */
-    SwapEntry = MmGetSavedSwapEntryPage(Page);
-    if ((SwapEntry == 0) && !IS_DIRTY_SSE(Entry))
+    MmSetPageEntrySectionSegment(Segment, Offset, Entry);
+    return FALSE;
+}
+
+/*
+ * The last section object or the last view of an image is going away: free what its shared segments kept for them,
+ * the pages nothing maps any more (with their paging file copies) and the paging file entries, so that a section
+ * created later starts from the file again and the segment references these entries hold go away. Called without the
+ * PFN lock, by the owner of that last section (SectionsLeaving 1) or view (ViewsLeaving 1) BEFORE it lowers its count,
+ * so that the image section object stays and MmFlushImageSection does not see it unused meanwhile. A section or view
+ * created meanwhile stops it.
+ */
+static
+BOOLEAN
+MiImageInUse(
+    _In_ PMM_IMAGE_SECTION_OBJECT ImageSectionObject,
+    _In_ ULONG SectionsLeaving,
+    _In_ ULONG ViewsLeaving)
+{
+    KIRQL OldIrql = MiAcquirePfnLock();
+    BOOLEAN InUse = (ImageSectionObject->SectionCount != SectionsLeaving) ||
+                    (ImageSectionObject->MapCount != ViewsLeaving);
+    MiReleasePfnLock(OldIrql);
+    return InUse;
+}
+
+/* Returns FALSE when a section or view of the image appeared and stopped the pass: the caller decides again */
+static
+BOOLEAN
+MiReleaseSharedImagePages(
+    _In_ PMM_IMAGE_SECTION_OBJECT ImageSectionObject,
+    _In_ ULONG SectionsLeaving,
+    _In_ ULONG ViewsLeaving)
+{
+    ULONG i;
+
+    for (i = 0; i < ImageSectionObject->NrSegments; i++)
     {
-        MmSetPageEntrySectionSegment(Segment, Offset, Entry);
-        return FALSE;
+        PMM_SECTION_SEGMENT Segment = &ImageSectionObject->Segments[i];
+        LARGE_INTEGER Offset;
+        ULONG Length;
+
+        if (!(Segment->Image.Characteristics & IMAGE_SCN_MEM_SHARED))
+            continue;
+
+        MmLockSectionSegment(Segment);
+
+        /* Under the segment lock: a view created after this check cannot have a page of the segment yet */
+        if (MiImageInUse(ImageSectionObject, SectionsLeaving, ViewsLeaving))
+        {
+            MmUnlockSectionSegment(Segment);
+            return FALSE;
+        }
+
+        Length = PAGE_ROUND_UP(Segment->Length.QuadPart);
+        for (Offset.QuadPart = 0; Offset.QuadPart < Length; Offset.QuadPart += PAGE_SIZE)
+        {
+            ULONG_PTR Entry = MmGetPageEntrySectionSegment(Segment, &Offset);
+
+            if ((Entry == 0) || MM_IS_WAIT_PTE(Entry))
+                continue;
+
+            if (!IS_SWAP_FROM_SSE(Entry) && IS_WRITE_SSE(Entry))
+            {
+                /*
+                 * The pager is writing this page to the paging file: it holds a share count on the page for the
+                 * write. Wait for the write (its end changes the entry and wakes the waiters of the page), then take
+                 * the page again from its new entry.
+                 */
+                PMI_PAGE_WAIT_SLOT WaitSlot = MiRegisterPageWait(Segment, MI_SEGMENT_WAIT_PAGE(&Offset));
+
+                MmUnlockSectionSegment(Segment);
+                MiWaitForPageWait(WaitSlot);
+                MmLockSectionSegment(Segment);
+                if (MiImageInUse(ImageSectionObject, SectionsLeaving, ViewsLeaving))
+                {
+                    MmUnlockSectionSegment(Segment);
+                    return FALSE;
+                }
+                Offset.QuadPart -= PAGE_SIZE;
+                continue;
+            }
+
+            /*
+             * Nothing else maps a page of the segment now: the leaving owner's view is gone, no other section or view
+             * of the image exists (checked under this lock), and no caller in the tree maps an image section in system
+             * or session space
+             */
+            ASSERT(IS_SWAP_FROM_SSE(Entry) || (SHARE_COUNT_FROM_SSE(Entry) == 0));
+
+            if (IS_SWAP_FROM_SSE(Entry))
+            {
+                MmSetPageEntrySectionSegment(Segment, &Offset, 0);
+                MmFreeSwapPage(SWAPENTRY_FROM_SSE(Entry));
+            }
+            else if (SHARE_COUNT_FROM_SSE(Entry) == 0)
+            {
+                PFN_NUMBER Page = PFN_FROM_SSE(Entry);
+                SWAPENTRY SavedSwapEntry = MmGetSavedSwapEntryPage(Page);
+
+                if (SavedSwapEntry != 0)
+                {
+                    MmSetSavedSwapEntryPage(Page, 0);
+                    MmFreeSwapPage(SavedSwapEntry);
+                }
+                MmSetPageEntrySectionSegment(Segment, &Offset, 0);
+                MmReleasePageMemoryConsumer(MC_USER, Page);
+            }
+        }
+
+        MmUnlockSectionSegment(Segment);
     }
 
-    /* No more processes are referencing this shared dirty page. Ditch it. */
-    if (SwapEntry)
-    {
-        MmSetSavedSwapEntryPage(Page, 0);
-        MmFreeSwapPage(SwapEntry);
-    }
-    MmSetPageEntrySectionSegment(Segment, Offset, 0);
-    MmReleasePageMemoryConsumer(MC_USER, Page);
     return TRUE;
+}
+
+/*
+ * The owner of the last section object (SectionsLeaving 1) or of the last view (ViewsLeaving 1) of an image is about
+ * to lower its count: release what the shared segments kept, and repeat until a pass ran to its end with no view of
+ * the image mapped in the meantime. Called and returns with the PFN lock held (OldIrql); drops it for the passes.
+ *
+ * A pass runs again only when, during the previous one, another owner mapped a view of the image (the generation
+ * changed) or a section or view appeared (the pass stopped), and the counts are back at the caller's own values, i.e.
+ * that owner is gone again. Each repetition is thus one complete map/unmap or create/close by another owner within
+ * one pass. Another owner that keeps doing that must not keep the caller here (on the unmap path it holds its address
+ * space lock), so after MI_SHARED_RELEASE_MAX_REPEATS repetitions the caller leaves without a complete pass: what the
+ * shared segments still keep (pages nothing maps, paging file entries, a page in write) stays in the segments with
+ * their segment references, as while the image is in use, and the next owner that leaves last frees it with its own
+ * pass.
+ */
+#ifndef MI_SHARED_RELEASE_MAX_REPEATS
+#define MI_SHARED_RELEASE_MAX_REPEATS 8
+#endif
+
+/* The release has nothing to do for an image without a shared segment (the segments do not change after creation) */
+static
+BOOLEAN
+MiImageHasSharedSegment(
+    _In_ PMM_IMAGE_SECTION_OBJECT ImageSectionObject)
+{
+    ULONG i;
+
+    for (i = 0; i < ImageSectionObject->NrSegments; i++)
+    {
+        if (ImageSectionObject->Segments[i].Image.Characteristics & IMAGE_SCN_MEM_SHARED)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static
+VOID
+MiReleaseSharedImagePagesLast(
+    _In_ PMM_IMAGE_SECTION_OBJECT ImageSectionObject,
+    _In_ ULONG SectionsLeaving,
+    _In_ ULONG ViewsLeaving,
+    _Inout_ PKIRQL OldIrql)
+{
+    ULONG Repeats = 0;
+
+    if (!MiImageHasSharedSegment(ImageSectionObject))
+        return;
+
+    while ((ImageSectionObject->SectionCount == SectionsLeaving) && (ImageSectionObject->MapCount == (LONG)ViewsLeaving))
+    {
+        ULONG Generation = ImageSectionObject->SharedReleaseGeneration;
+        BOOLEAN Complete;
+
+        MiReleasePfnLock(*OldIrql);
+        Complete = MiReleaseSharedImagePages(ImageSectionObject, SectionsLeaving, ViewsLeaving);
+        *OldIrql = MiAcquirePfnLock();
+
+        /* A view mapped while the lock was dropped may have written pages the pass had already passed: decide again */
+        if (Complete && (Generation == ImageSectionObject->SharedReleaseGeneration))
+            break;
+
+        if (Repeats == MI_SHARED_RELEASE_MAX_REPEATS)
+        {
+            DPRINT1("Image %p: the kept pages of its shared segments stay after %lu repeated passes\n",
+                    ImageSectionObject, Repeats + 1);
+            break;
+        }
+        Repeats++;
+    }
 }
 
 static
@@ -3316,6 +3485,9 @@ MmpDeleteSection(PVOID ObjectBody)
             return;
 
         KIRQL OldIrql = MiAcquirePfnLock();
+
+        /* The last section of an image that no view maps: what its shared segments kept goes now */
+        MiReleaseSharedImagePagesLast(ImageSectionObject, 1, 0, &OldIrql);
         ImageSectionObject->SectionCount--;
 
         /* We just dereference the first segment */
@@ -5176,6 +5348,9 @@ MiRosUnmapViewOfSection(
          * MapCount, so it never sees MapCount == 0 while we hold a reference
          */
         OldIrql = MiAcquirePfnLock();
+
+        /* The last view of an image that no section object holds: what its shared segments kept goes now */
+        MiReleaseSharedImagePagesLast(ImageSectionObject, 0, 1, &OldIrql);
         MapCount = InterlockedDecrement(&ImageSectionObject->MapCount);
         MmDereferenceSegmentWithLock(Segment, OldIrql);
         if (MapCount != 0)
@@ -5754,8 +5929,16 @@ MiMapViewOfSection(
 
         DPRINT("Mapped %p for section pointer %p\n", ImageSectionObject, ImageSectionObject->FileObject->SectionObjectPointer);
 
-        /* One more map */
-        InterlockedIncrement(&ImageSectionObject->MapCount);
+        /*
+         * One more map. Only a view writes pages of the image: a release of the kept pages that runs meanwhile sees
+         * the new generation and runs again (MiReleaseSharedImagePagesLast).
+         */
+        {
+            KIRQL MapIrql = MiAcquirePfnLock();
+            InterlockedIncrement(&ImageSectionObject->MapCount);
+            ImageSectionObject->SharedReleaseGeneration++;
+            MiReleasePfnLock(MapIrql);
+        }
 
         /* The view stays mapped, but the caller learns that the image with
          * code is not for this machine (the loader then unmaps it and fails) */

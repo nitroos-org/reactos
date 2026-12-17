@@ -254,6 +254,7 @@ typedef struct _MM_IMAGE_SECTION_OBJECT
     PFILE_OBJECT FileObject;
     ULONG SectionCount;
     LONG MapCount;
+    ULONG SharedReleaseGeneration; /* raised under the PFN lock with every new view (MiReleaseSharedImagePagesLast) */
     ULONG SegFlags;
 
     SECTION_IMAGE_INFORMATION ImageInformation;
