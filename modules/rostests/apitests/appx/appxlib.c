@@ -71,7 +71,9 @@ static DWORD g_pids[16];
 static int g_npids;
 
 #define MAXPOL 12
-#define POLICY_SETTLE_MS 4000
+/* the time the deployment service is given to take up a policy value: the measured rows of Windows ran seconds after the write; this service reads
+ * the value from the registry at every call, so a ReactOS service needs only the restart that follows */
+#define POLICY_SETTLE_MS (is_reactos() ? 500 : 4000)
 static struct { BOOL unlock; WCHAR value[64]; BOOL existed; DWORD old; } g_pol[MAXPOL];
 static int g_npol;
 static BOOL g_polKeyCreated[2];

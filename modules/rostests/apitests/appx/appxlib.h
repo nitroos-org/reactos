@@ -118,8 +118,10 @@ typedef struct
 BOOL AppxInit(void);              /* work directory, WinRT, cleanup hook; FALSE: the rest cannot run */
 void AppxCleanup(void);           /* removes everything the tests created; safe to call twice */
 
-/* certificates: index 0 = main (code signing), 1 = no code-signing EKU, 2 = code signing, valid for 80 seconds only */
+/* certificates: index 0 = main (code signing), 1 = no code-signing EKU, 2 = code signing, valid for APPX_EXPIRED_SIGNER_SECONDS only */
 BOOL AppxCreateCert(int idx);
+/* how long the short-lived signer certificate (index 2) is valid, in seconds; the expired-signer row waits this long and five seconds more */
+#define APPX_EXPIRED_SIGNER_SECONDS (is_reactos() ? 20 : 80)
 BOOL AppxTrust(int idx, const WCHAR *store);   /* L"Root" or L"TrustedPeople" in LocalMachine */
 void AppxUntrust(int idx);
 const char *AppxCertSubject(int idx);
