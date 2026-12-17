@@ -143,7 +143,7 @@ static DWORD load_apps(const struct appx_env *env, const WCHAR *full_name, struc
     if (state != APPX_PKG_STAGED) return ERROR_PACKAGES_IN_USE;
     error = appx_store_path(env, L"Packages", full_name, L"Applications", path, _countof(path));
     if (error) return error;
-    error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &apps);
+    error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ | KEY_WOW64_64KEY, &apps);
     if (error == ERROR_FILE_NOT_FOUND) return ERROR_SUCCESS;       /* a package without applications */
     if (error) return error;
     for (;;)
@@ -564,7 +564,7 @@ static BOOL machine_scheme_exists(const WCHAR *scheme)
 
     if (_snwprintf(path, _countof(path), L"SOFTWARE\\Classes\\%ls", scheme) < 0) return TRUE;
     path[_countof(path) - 1] = 0;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return FALSE;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &k) != ERROR_SUCCESS) return FALSE;
     RegCloseKey(k);
     return TRUE;
 }
