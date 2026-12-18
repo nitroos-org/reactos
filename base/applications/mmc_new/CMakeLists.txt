@@ -8,6 +8,7 @@ add_definitions(-D_ATL_NO_EXCEPTIONS)
 list(APPEND HOST_SOURCE
     host/Base64.cpp
     host/ConsoleObj.cpp
+    host/ResultPane.cpp
     host/HandleTable.cpp
     host/SafeXml.cpp
     host/ScopeTree.cpp

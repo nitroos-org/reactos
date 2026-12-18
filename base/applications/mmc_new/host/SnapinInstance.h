@@ -9,6 +9,14 @@
 
 class CConsoleObj;
 
+/* Told when a snap-in instance is shut down, before anything of it is released */
+class IInstanceObserver
+{
+public:
+    virtual ~IInstanceObserver() { }
+    virtual void InstanceShutdown(CSnapinInstance *pInstance) = 0;
+};
+
 /*
  * Lifetime: the host owns the instance (plain new / delete). The console objects handed to the snap-in are separate COM
  * objects with their own reference counts; Shutdown() disconnects them, so a snap-in that keeps a pointer past its
@@ -44,6 +52,20 @@ public:
     /* A snap-in that creates components (one per view) hands them over for release in the right order */
     HRESULT AddComponent(IComponent *pComponent);
 
+    /*
+     * One IComponent per view: IComponentData::CreateComponent. The instance keeps a reference of its own and
+     * destroys the component at Shutdown; the caller gets a reference too. RemoveComponent: Destroy(0) and release
+     * the instance's reference (the caller releases its own).
+     */
+    HRESULT CreateComponent(IComponent **ppComponent);
+    HRESULT RemoveComponent(IComponent *pComponent);
+
+    /* View console objects are disconnected with the instance; observers are told first */
+    void RegisterConsole(CConsoleObj *pConsole);
+    void ForgetConsole(CConsoleObj *pConsole);
+    void AddObserver(IInstanceObserver *pObserver);
+    void RemoveObserver(IInstanceObserver *pObserver);
+
     /* The static node the console created for this snap-in */
     void SetStaticNode(LONG_PTR Handle) { m_StaticHandle = Handle; }
     LONG_PTR StaticNode() const { return m_StaticHandle; }
@@ -73,6 +95,8 @@ private:
     IComponentData *m_pComponentData;
     CConsoleObj *m_pConsole;
     CPtrVec<IComponent> m_Components;
+    CPtrVec<CConsoleObj> m_ViewConsoles;
+    CPtrVec<IInstanceObserver> m_Observers;
     LONG_PTR m_StaticHandle;
     BOOL m_bInitialized;
     BOOL m_bShutdown;

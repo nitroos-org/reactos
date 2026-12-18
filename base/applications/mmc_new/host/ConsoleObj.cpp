@@ -19,6 +19,9 @@ CConsoleObj::CConsoleObj(CSnapinInstance *pOwner)
 
 CConsoleObj::~CConsoleObj()
 {
+    if (m_pOwner)
+        m_pOwner->ForgetConsole(this);
+
     if (m_pImageList)
     {
         m_pImageList->Disconnect();

@@ -34,3 +34,4 @@
 #include "ScopeTree.h"
 #include "SnapinInstance.h"
 #include "ConsoleObj.h"
+#include "ResultPane.h"

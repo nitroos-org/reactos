@@ -218,6 +218,80 @@ CSnapinInstance::RemoveChildren(LONG_PTR Handle)
 }
 
 HRESULT
+CSnapinInstance::CreateComponent(IComponent **ppComponent)
+{
+    if (ppComponent == NULL)
+        return E_POINTER;
+
+    *ppComponent = NULL;
+
+    if (m_bShutdown || m_pComponentData == NULL || !m_bInitialized)
+        return E_UNEXPECTED;
+
+    IComponentData *pComponentData = m_pComponentData;
+    pComponentData->AddRef();
+    IComponent *pComponent = NULL;
+    HRESULT hr = pComponentData->CreateComponent(&pComponent);
+    pComponentData->Release();
+
+    if (FAILED(hr))
+        return hr;
+    if (pComponent == NULL)
+        return E_FAIL;
+
+    if (m_bShutdown)
+    {
+        pComponent->Release();
+        return E_UNEXPECTED;
+    }
+
+    hr = AddComponent(pComponent);
+    if (FAILED(hr))
+    {
+        pComponent->Release();
+        return hr;
+    }
+
+    *ppComponent = pComponent;
+    return S_OK;
+}
+
+HRESULT
+CSnapinInstance::RemoveComponent(IComponent *pComponent)
+{
+    if (!m_Components.Remove(pComponent))
+        return S_FALSE;
+
+    pComponent->Destroy(0);
+    pComponent->Release();
+    return S_OK;
+}
+
+void
+CSnapinInstance::RegisterConsole(CConsoleObj *pConsole)
+{
+    m_ViewConsoles.Add(pConsole);
+}
+
+void
+CSnapinInstance::ForgetConsole(CConsoleObj *pConsole)
+{
+    m_ViewConsoles.Remove(pConsole);
+}
+
+void
+CSnapinInstance::AddObserver(IInstanceObserver *pObserver)
+{
+    m_Observers.Add(pObserver);
+}
+
+void
+CSnapinInstance::RemoveObserver(IInstanceObserver *pObserver)
+{
+    m_Observers.Remove(pObserver);
+}
+
+HRESULT
 CSnapinInstance::AddComponent(IComponent *pComponent)
 {
     if (pComponent == NULL)
@@ -241,6 +315,14 @@ CSnapinInstance::Shutdown()
 
     m_bShutdown = TRUE;
 
+    /* The views drop what they hold of this snap-in (no call into the snap-in) before it is released */
+    while (m_Observers.Count() != 0)
+    {
+        IInstanceObserver *pObserver = m_Observers.At(m_Observers.Count() - 1);
+        m_Observers.Remove(pObserver);
+        pObserver->InstanceShutdown(this);
+    }
+
     /* 1. every IComponent: Destroy, then Release */
     for (SIZE_T i = 0; i < m_Components.Count(); i++)
     {
@@ -262,6 +344,13 @@ CSnapinInstance::Shutdown()
     }
 
     /* 3. the console objects stop answering */
+    while (m_ViewConsoles.Count() != 0)
+    {
+        CConsoleObj *pView = m_ViewConsoles.At(m_ViewConsoles.Count() - 1);
+        m_ViewConsoles.Remove(pView);
+        pView->Disconnect();
+    }
+
     if (m_pConsole)
     {
         m_pConsole->Disconnect();

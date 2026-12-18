@@ -58,9 +58,12 @@ public:
     STDMETHODIMP Expand(HSCOPEITEM hItem);
     STDMETHODIMP AddExtension(HSCOPEITEM hItem, LPCLSID lpClsid);
 
-private:
+    CSnapinInstance *Owner() const { return m_pOwner; }
+
+protected:
     virtual ~CConsoleObj();
 
+private:
     LONG m_Ref;
     CSnapinInstance *m_pOwner;      /* NULL after Disconnect */
     CScopeImageList *m_pImageList;

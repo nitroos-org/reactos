@@ -107,6 +107,22 @@ public:
 
     void Clear() { m_Count = 0; }
 
+    /* Removes the first occurrence; keeps the order. FALSE when it is not there. */
+    BOOL Remove(T *p)
+    {
+        for (SIZE_T i = 0; i < m_Count; i++)
+        {
+            if (m_pData[i] == p)
+            {
+                for (SIZE_T j = i + 1; j < m_Count; j++)
+                    m_pData[j - 1] = m_pData[j];
+                m_Count--;
+                return TRUE;
+            }
+        }
+        return FALSE;
+    }
+
 private:
     T **m_pData;
     SIZE_T m_Count;
