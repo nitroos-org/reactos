@@ -4,6 +4,18 @@ PROJECT(mmc)
 include_directories(${REACTOS_SOURCE_DIR}/sdk/lib/atl)
 add_definitions(-D_ATL_NO_EXCEPTIONS)
 
+# The host core: scope tree, snap-in lifetime, console objects. A library of its own so that the tests drive it directly.
+list(APPEND HOST_SOURCE
+    host/Base64.cpp
+    host/ConsoleObj.cpp
+    host/HandleTable.cpp
+    host/SafeXml.cpp
+    host/ScopeTree.cpp
+    host/SnapinInstance.cpp)
+add_library(mmchost STATIC ${HOST_SOURCE})
+add_dependencies(mmchost psdk)
+add_pch(mmchost host/hostpch.h HOST_SOURCE)
+
 list(APPEND CPP_SOURCE
     CAboutSnapinDialog.cpp
     CActionWnd.cpp
@@ -33,7 +45,7 @@ list(APPEND CPP_SOURCE
 add_rc_deps(mmc.rc ${CMAKE_CURRENT_SOURCE_DIR}/resources/mmc.ico)
 add_executable(mmc_new ${CPP_SOURCE} mmc.rc)
 set_module_type(mmc_new win32gui UNICODE)
-target_link_libraries(mmc_new uuid cpprt mmc_uuids)
+target_link_libraries(mmc_new mmchost uuid cpprt mmc_uuids)
 add_importlibs(mmc_new oleaut32 ole32 shlwapi shell32 advapi32 comdlg32 comctl32 user32 gdi32 msvcrt kernel32 ntdll)
 add_pch(mmc_new precomp.h CPP_SOURCE)
 add_dependencies(mmc_new psdk)
