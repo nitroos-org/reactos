@@ -20,6 +20,7 @@ list(APPEND SOURCE
     BindServerBounds.c
     conn_reuse.c
     EpmRegistrant.c
+    EpmRegistrantEnds.c
     generic_handle.c
     generic_handle_srv.c
     IdentifyLevelClient.c
