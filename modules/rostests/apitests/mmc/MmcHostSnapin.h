@@ -33,6 +33,22 @@ struct HOST_TEST_STATE
     BOOL Dirty;
     char Data[64];                  /* the persisted data of the snap-in */
     char LoadedData[64];            /* what Load gave it */
+
+    /* the result pane side (components, one per view) */
+    int ResultMode;                 /* 0 stub component, 1 list view, 2 ActiveX view */
+    BOOL UseComponent2;             /* the component answers IComponent2 (GetResultViewType2) */
+    BOOL NoColumns;                 /* list mode: the snap-in sets no column */
+    int Components;                 /* IComponent objects created */
+    IConsole2 *ViewConsole;         /* what the component got in Initialize */
+    IHeaderCtrl2 *Header;
+    IResultData2 *Result;
+    IConsoleVerb *Verb;
+    IImageList *ResultImages;       /* from QueryResultImageList */
+    HRESULTITEM ItemIds[8];         /* inserted on MMCN_SHOW */
+    IUnknown *Ocx;                  /* the control IUnknown MMCN_INITOCX delivered */
+    HRESULT ImageHr[2];             /* what the icon and the strip calls in MMCN_ADD_IMAGES returned */
+    LPARAM LastViewChangeArg;
+    LONG_PTR LastViewChangeHint;
 };
 
 extern HOST_TEST_STATE g_Test;

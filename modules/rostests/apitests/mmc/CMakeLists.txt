@@ -10,6 +10,8 @@ list(APPEND SOURCE
     MmcHost.cpp
     MmcHostSnapin.cpp
     MmcLib.cpp
+    MmcResult.cpp
+    MmcTestOcx.cpp
     fakeconsole.cpp
     fakeconsole.h
     tvec.h)

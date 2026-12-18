@@ -10,6 +10,7 @@
  */
 
 #include <windows.h>
+#include <commctrl.h>
 #include <objbase.h>
 #include <ocidl.h>
 #include <stdio.h>
@@ -52,6 +53,7 @@ class CHostSnapin : public IComponentData, public IPersistStreamInit
     char m_Data[128];
     BOOL m_bDirty;
 
+public:
     class CObject : public IDataObject
     {
         LONG m_Ref;
@@ -88,7 +90,7 @@ class CHostSnapin : public IComponentData, public IPersistStreamInit
         STDMETHODIMP EnumDAdvise(IEnumSTATDATA **) { return E_NOTIMPL; }
     };
 
-public:
+
     CHostSnapin() : m_Ref(1), m_pConsole(NULL), m_pNameSpace(NULL), m_bDirty(FALSE) { m_Data[0] = 0; }
     virtual ~CHostSnapin() { Log("Release"); }
 
@@ -122,7 +124,7 @@ public:
         return hr;
     }
 
-    STDMETHODIMP CreateComponent(LPCOMPONENT *ppComponent) { *ppComponent = NULL; return E_NOTIMPL; }
+    STDMETHODIMP CreateComponent(LPCOMPONENT *ppComponent);
 
     STDMETHODIMP Notify(LPDATAOBJECT, MMC_NOTIFY_TYPE Event, LPARAM Arg, LPARAM Param)
     {
@@ -142,19 +144,24 @@ public:
         Item.lParam = 2;
         Log("Insert2 %ld", (long)m_pNameSpace->InsertItem(&Item));
 
+        return S_OK;
+    }
+
+    /* the component of a view reports that the pane is shown: change the data, save and close */
+    void ViewShown(IConsole2 *pConsole)
+    {
         /* change the data, so that the console has something new to save */
         strcat(m_Data, "+expanded");
         m_bDirty = TRUE;
 
         HWND hWnd = NULL;
-        HRESULT hr = m_pConsole->GetMainWindow(&hWnd);
+        HRESULT hr = pConsole->GetMainWindow(&hWnd);
         Log("Window %ld", (long)(hr == S_OK && hWnd != NULL));
         if (hWnd)
         {
             PostMessageW(hWnd, WM_COMMAND, COMMAND_FILE_SAVE, 0);
             PostMessageW(hWnd, WM_CLOSE, 0, 0);
         }
-        return S_OK;
     }
 
     STDMETHODIMP Destroy()
@@ -200,6 +207,103 @@ public:
     STDMETHODIMP GetSizeMax(ULARGE_INTEGER *pcbSize) { pcbSize->QuadPart = sizeof(m_Data); return S_OK; }
     STDMETHODIMP InitNew() { Log("InitNew"); return S_OK; }
 };
+
+
+/* The component of a view: puts one item into the result list and reports that it was shown */
+class CHostComponent : public IComponent
+{
+    LONG m_Ref;
+    CHostSnapin *m_pOwner;
+    IConsole2 *m_pConsole;
+    IResultData2 *m_pResult;
+    IHeaderCtrl2 *m_pHeader;
+
+public:
+    CHostComponent(CHostSnapin *pOwner) : m_Ref(1), m_pOwner(pOwner), m_pConsole(NULL), m_pResult(NULL), m_pHeader(NULL)
+    {
+        pOwner->AddRef();
+    }
+    virtual ~CHostComponent()
+    {
+        if (m_pConsole)
+            m_pConsole->Release();
+        if (m_pResult)
+            m_pResult->Release();
+        if (m_pHeader)
+            m_pHeader->Release();
+        m_pOwner->Release();
+    }
+
+    STDMETHODIMP QueryInterface(REFIID riid, void **ppv)
+    {
+        if (riid == IID_IUnknown || riid == IID_IComponent)
+        {
+            *ppv = static_cast<IComponent *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = NULL;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&m_Ref); }
+    STDMETHODIMP_(ULONG) Release()
+    {
+        LONG Ref = InterlockedDecrement(&m_Ref);
+        if (Ref == 0)
+            delete this;
+        return Ref;
+    }
+
+    STDMETHODIMP Initialize(LPCONSOLE pConsole)
+    {
+        Log("Component");
+        HRESULT hr = pConsole->QueryInterface(IID_IConsole2, (void **)&m_pConsole);
+        if (SUCCEEDED(hr))
+            hr = pConsole->QueryInterface(IID_IResultData2, (void **)&m_pResult);
+        if (SUCCEEDED(hr))
+            hr = pConsole->QueryInterface(IID_IHeaderCtrl2, (void **)&m_pHeader);
+        return hr;
+    }
+
+    STDMETHODIMP Notify(LPDATAOBJECT, MMC_NOTIFY_TYPE Event, LPARAM Arg, LPARAM)
+    {
+        if (Event != MMCN_SHOW || !Arg)
+            return S_OK;
+
+        Log("Show");
+        m_pHeader->InsertColumn(0, L"Name", LVCFMT_LEFT, 150);
+        RESULTDATAITEM Item;
+        memset(&Item, 0, sizeof(Item));
+        Item.mask = RDI_STR | RDI_PARAM;
+        Item.str = (LPOLESTR)L"Row";
+        Item.lParam = 7;
+        Log("Row %ld", (long)m_pResult->InsertItem(&Item));
+        m_pOwner->ViewShown(m_pConsole);
+        return S_OK;
+    }
+
+    STDMETHODIMP Destroy(MMC_COOKIE) { Log("ComponentDestroy"); return S_OK; }
+    STDMETHODIMP QueryDataObject(MMC_COOKIE, DATA_OBJECT_TYPES, LPDATAOBJECT *ppDataObject)
+    {
+        *ppDataObject = new CHostSnapin::CObject();
+        return S_OK;
+    }
+    STDMETHODIMP GetResultViewType(MMC_COOKIE, LPOLESTR *ppViewType, LONG *pOptions)
+    {
+        *ppViewType = NULL;
+        *pOptions = 0;
+        return S_FALSE;
+    }
+    STDMETHODIMP GetDisplayInfo(RESULTDATAITEM *) { return S_OK; }
+    STDMETHODIMP CompareObjects(LPDATAOBJECT, LPDATAOBJECT) { return S_FALSE; }
+};
+
+STDMETHODIMP
+CHostSnapin::CreateComponent(LPCOMPONENT *ppComponent)
+{
+    *ppComponent = new CHostComponent(this);
+    return S_OK;
+}
 
 class CFactory : public IClassFactory
 {

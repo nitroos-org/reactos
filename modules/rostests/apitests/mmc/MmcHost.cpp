@@ -1201,8 +1201,9 @@ test_console_program(void)
     HRESULT hr;
     BOOL bOk;
     const char *pPos;
-    static const char *Expected[] = { "Initialize\n", "Load seed\n", "Expand\n", "Insert1 0\n", "Insert2 0\n", "Window 1\n",
-                                      "Save seed+expanded\n", "Destroy\n", "Release\n" };
+    static const char *Expected[] = { "Initialize\n", "Load seed\n", "Component\n", "Show\n", "Row 0\n", "Window 1\n",
+                                      "Expand\n", "Insert1 0\n", "Insert2 0\n",
+                                      "Save seed+expanded\n", "ComponentDestroy\n", "Destroy\n", "Release\n" };
 
     GetSystemDirectoryW(szSystem, _countof(szSystem));
     wcscpy(szProgram, szSystem);

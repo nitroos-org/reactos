@@ -10,8 +10,10 @@
 #include <string.h>
 #include <objbase.h>
 #include <ocidl.h>
+#include <commctrl.h>
 #include <mmc.h>
 #include "MmcHostSnapin.h"
+#include "MmcTestOcx.h"
 
 /* Fixed ids made up for these tests */
 const CLSID CLSID_HostTestSnapin = { 0x6c2b4a10, 0x31f2, 0x4d7c, { 0x9a, 0x50, 0x1e, 0x6f, 0x0b, 0x3a, 0x7c, 0x01 } };
@@ -72,6 +74,18 @@ ResetHostTest(void)
         if (g_Test.ImageList[i])
             g_Test.ImageList[i]->Release();
     }
+    if (g_Test.ViewConsole)
+        g_Test.ViewConsole->Release();
+    if (g_Test.Header)
+        g_Test.Header->Release();
+    if (g_Test.Result)
+        g_Test.Result->Release();
+    if (g_Test.Verb)
+        g_Test.Verb->Release();
+    if (g_Test.ResultImages)
+        g_Test.ResultImages->Release();
+    if (g_Test.Ocx)
+        g_Test.Ocx->Release();
     memset(&g_Test, 0, sizeof(g_Test));
 }
 
@@ -115,23 +129,83 @@ public:
     STDMETHODIMP EnumDAdvise(IEnumSTATDATA **) { return E_NOTIMPL; }
 };
 
-class CTestComponent : public IComponent
+class CTestComponent : public IComponent2
 {
     LONG m_Ref;
+    IConsole2 *m_pConsole;
+    IHeaderCtrl2 *m_pHeader;
+    IResultData2 *m_pResult;
+    IConsoleVerb *m_pVerb;
+
+    static void KeepOne(IUnknown **ppSlot, IUnknown *pNew)
+    {
+        if (*ppSlot)
+            (*ppSlot)->Release();
+        *ppSlot = pNew;
+        if (pNew)
+            pNew->AddRef();
+    }
+
+    void ShowList()
+    {
+        if (!g_Test.NoColumns)
+        {
+            m_pHeader->InsertColumn(0, L"Name", LVCFMT_LEFT, 120);
+            m_pHeader->InsertColumn(1, L"Size", LVCFMT_LEFT, 60);
+        }
+
+        RESULTDATAITEM Item;
+        memset(&Item, 0, sizeof(Item));
+        Item.mask = RDI_STR | RDI_PARAM | RDI_IMAGE;
+        Item.str = (LPOLESTR)L"beta";
+        Item.lParam = 1;
+        Item.nImage = 0;
+        if (SUCCEEDED(m_pResult->InsertItem(&Item)))
+            g_Test.ItemIds[0] = Item.itemID;
+
+        Item.str = (LPOLESTR)L"alpha";
+        Item.lParam = 2;
+        if (SUCCEEDED(m_pResult->InsertItem(&Item)))
+            g_Test.ItemIds[1] = Item.itemID;
+
+        Item.str = MMC_TEXTCALLBACK;
+        Item.lParam = 3;
+        Item.nImage = MMC_IMAGECALLBACK;
+        if (SUCCEEDED(m_pResult->InsertItem(&Item)))
+            g_Test.ItemIds[2] = Item.itemID;
+    }
+
 public:
-    CTestComponent() : m_Ref(1) { }
-    virtual ~CTestComponent() { Log("C.Dtor"); }
+    CTestComponent() : m_Ref(1), m_pConsole(NULL), m_pHeader(NULL), m_pResult(NULL), m_pVerb(NULL)
+    {
+        g_Test.Components++;
+    }
+    virtual ~CTestComponent()
+    {
+        Log("C.Dtor");
+        if (m_pConsole)
+            m_pConsole->Release();
+        if (m_pHeader)
+            m_pHeader->Release();
+        if (m_pResult)
+            m_pResult->Release();
+        if (m_pVerb)
+            m_pVerb->Release();
+    }
 
     STDMETHODIMP QueryInterface(REFIID riid, void **ppv)
     {
         if (riid == IID_IUnknown || riid == IID_IComponent)
-        {
             *ppv = static_cast<IComponent *>(this);
-            AddRef();
-            return S_OK;
+        else if (riid == IID_IComponent2 && g_Test.UseComponent2)
+            *ppv = static_cast<IComponent2 *>(this);
+        else
+        {
+            *ppv = NULL;
+            return E_NOINTERFACE;
         }
-        *ppv = NULL;
-        return E_NOINTERFACE;
+        AddRef();
+        return S_OK;
     }
     STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&m_Ref); }
     STDMETHODIMP_(ULONG) Release()
@@ -141,13 +215,177 @@ public:
             delete this;
         return Ref;
     }
-    STDMETHODIMP Initialize(LPCONSOLE) { return S_OK; }
-    STDMETHODIMP Notify(LPDATAOBJECT, MMC_NOTIFY_TYPE, LPARAM, LPARAM) { return S_OK; }
+
+    STDMETHODIMP Initialize(LPCONSOLE pConsole)
+    {
+        if (g_Test.ResultMode == 0)
+            return S_OK;
+
+        Log("C.Initialize");
+        HRESULT hr = pConsole->QueryInterface(IID_IConsole2, (void **)&m_pConsole);
+        if (FAILED(hr))
+            return hr;
+        hr = pConsole->QueryInterface(IID_IHeaderCtrl2, (void **)&m_pHeader);
+        if (FAILED(hr))
+            return hr;
+        hr = pConsole->QueryInterface(IID_IResultData2, (void **)&m_pResult);
+        if (FAILED(hr))
+            return hr;
+        hr = m_pConsole->QueryConsoleVerb(&m_pVerb);
+        if (FAILED(hr))
+            return hr;
+
+        KeepOne((IUnknown **)&g_Test.ViewConsole, m_pConsole);
+        KeepOne((IUnknown **)&g_Test.Header, m_pHeader);
+        KeepOne((IUnknown **)&g_Test.Result, m_pResult);
+        KeepOne((IUnknown **)&g_Test.Verb, m_pVerb);
+        if (g_Test.ResultImages)
+        {
+            g_Test.ResultImages->Release();
+            g_Test.ResultImages = NULL;
+        }
+        m_pConsole->QueryResultImageList(&g_Test.ResultImages);
+        return S_OK;
+    }
+
+    STDMETHODIMP Notify(LPDATAOBJECT pDataObject, MMC_NOTIFY_TYPE Event, LPARAM Arg, LPARAM Param)
+    {
+        if (g_Test.ResultMode == 0)
+            return S_OK;
+
+        char Text[80];
+        MMC_COOKIE Cookie = pDataObject ? static_cast<CTestDataObject *>(pDataObject)->m_Cookie : -1;
+
+        switch (Event)
+        {
+            case MMCN_ADD_IMAGES:
+            {
+                Log("C.ADD_IMAGES");
+                IImageList *pList = (IImageList *)Arg;
+                BYTE And[32 * 4], Xor[32 * 4 * 4];
+                memset(And, 0xFF, sizeof(And));
+                memset(Xor, 0x80, sizeof(Xor));
+                HICON hIcon = CreateIcon(GetModuleHandleW(NULL), 32, 32, 1, 32, And, Xor);
+                g_Test.ImageHr[0] = pList->ImageListSetIcon((LONG_PTR *)hIcon, 2);
+                if (hIcon)
+                    DestroyIcon(hIcon);
+
+                HBITMAP hStrip = CreateBitmap(48, 16, 1, 32, NULL);
+                g_Test.ImageHr[1] = pList->ImageListSetStrip((LONG_PTR *)hStrip, (LONG_PTR *)hStrip, 5, RGB(255, 0, 255));
+                if (hStrip)
+                    DeleteObject(hStrip);
+                break;
+            }
+            case MMCN_SHOW:
+                sprintf(Text, "C.SHOW:%d", Arg ? 1 : 0);
+                Log(Text);
+                if (Arg && g_Test.ResultMode == 1)
+                    ShowList();
+                break;
+            case MMCN_SELECT:
+                sprintf(Text, "C.SELECT:%s:%d:%ld", LOWORD(Arg) ? "scope" : "item", HIWORD(Arg) ? 1 : 0, (long)Cookie);
+                Log(Text);
+                if (HIWORD(Arg) && !LOWORD(Arg) && m_pVerb)
+                {
+                    m_pVerb->SetVerbState(MMC_VERB_DELETE, ENABLED, TRUE);
+                    m_pVerb->SetVerbState(MMC_VERB_PROPERTIES, ENABLED, TRUE);
+                    m_pVerb->SetDefaultVerb(MMC_VERB_PROPERTIES);
+                }
+                break;
+            case MMCN_DBLCLICK:
+                sprintf(Text, "C.DBLCLICK:%ld", (long)Cookie);
+                Log(Text);
+                return S_FALSE;
+            case MMCN_VIEW_CHANGE:
+                Log("C.VIEW_CHANGE");
+                g_Test.LastViewChangeArg = Arg;
+                g_Test.LastViewChangeHint = (LONG_PTR)Param;
+                break;
+            case MMCN_INITOCX:
+            {
+                Log("C.INITOCX");
+                IHostTestOcx *pOcx = NULL;
+                if (SUCCEEDED(((IUnknown *)Param)->QueryInterface(IID_IHostTestOcx, (void **)&pOcx)))
+                {
+                    Log("C.INITOCX:private");
+                    KeepOne(&g_Test.Ocx, pOcx);
+                    pOcx->Release();
+                }
+                break;
+            }
+            case MMCN_REFRESH:
+                Log("C.REFRESH");
+                break;
+            case MMCN_COLUMN_CLICK:
+                sprintf(Text, "C.COLUMN_CLICK:%ld", (long)Arg);
+                Log(Text);
+                return S_FALSE;
+            default:
+                break;
+        }
+        return S_OK;
+    }
+
     STDMETHODIMP Destroy(MMC_COOKIE) { Log("C.Destroy"); return S_OK; }
-    STDMETHODIMP QueryDataObject(MMC_COOKIE, DATA_OBJECT_TYPES, LPDATAOBJECT *ppDataObject) { *ppDataObject = NULL; return E_NOTIMPL; }
-    STDMETHODIMP GetResultViewType(MMC_COOKIE, LPOLESTR *, LONG *) { return E_NOTIMPL; }
-    STDMETHODIMP GetDisplayInfo(RESULTDATAITEM *) { return E_NOTIMPL; }
+
+    STDMETHODIMP QueryDataObject(MMC_COOKIE Cookie, DATA_OBJECT_TYPES, LPDATAOBJECT *ppDataObject)
+    {
+        if (g_Test.ResultMode == 0)
+        {
+            *ppDataObject = NULL;
+            return E_NOTIMPL;
+        }
+        *ppDataObject = new CTestDataObject(Cookie);
+        return S_OK;
+    }
+
+    STDMETHODIMP GetResultViewType(MMC_COOKIE, LPOLESTR *ppViewType, LONG *pOptions)
+    {
+        if (g_Test.ResultMode == 0)
+            return E_NOTIMPL;
+        *pOptions = 0;
+        if (g_Test.ResultMode == 2)
+            return StringFromCLSID(CLSID_HostTestOcx, ppViewType);
+        *ppViewType = NULL;
+        return S_FALSE;
+    }
+
+    STDMETHODIMP GetDisplayInfo(RESULTDATAITEM *pItem)
+    {
+        static WCHAR Buffer[64];
+        if (pItem->mask & RDI_STR)
+        {
+            Log("C.GetDisplayInfo:str");
+            _snwprintf(Buffer, _countof(Buffer), L"cb%d-%ld", pItem->nCol, (long)pItem->lParam);
+            pItem->str = Buffer;
+        }
+        if (pItem->mask & RDI_IMAGE)
+            pItem->nImage = 7;
+        return S_OK;
+    }
+
     STDMETHODIMP CompareObjects(LPDATAOBJECT, LPDATAOBJECT) { return S_FALSE; }
+
+    /* IComponent2 */
+    STDMETHODIMP QueryDispatch(MMC_COOKIE, DATA_OBJECT_TYPES, IDispatch **) { return E_NOTIMPL; }
+
+    STDMETHODIMP GetResultViewType2(MMC_COOKIE, RESULT_VIEW_TYPE_INFO *pInfo)
+    {
+        Log("C.GetResultViewType2");
+        memset(pInfo, 0, sizeof(*pInfo));
+        if (g_Test.ResultMode == 2)
+        {
+            pInfo->eViewType = MMC_VIEW_TYPE_OCX;
+            StringFromCLSID(CLSID_HostTestOcx, &pInfo->pstrPersistableViewDescription);
+        }
+        else
+        {
+            pInfo->eViewType = MMC_VIEW_TYPE_LIST;
+        }
+        return S_OK;
+    }
+
+    STDMETHODIMP RestoreResultView(MMC_COOKIE, RESULT_VIEW_TYPE_INFO *) { return E_NOTIMPL; }
 };
 
 IComponent *
