@@ -38,6 +38,7 @@ struct registered_ept_entry
     PSID owner;    /* user of the registrant, from its token */
     BOOL service;  /* registered by the system or a service identity */
     BOOL fresh;    /* added by the ept_insert call in progress */
+    HANDLE process; /* the registrant's process (SYNCHRONIZE): the entry ends with it; NULL when not known */
 };
 
 static struct list registered_ept_entry_list = LIST_INIT(registered_ept_entry_list);
@@ -61,7 +62,45 @@ static void delete_registered_ept_entry(struct registered_ept_entry *entry)
     I_RpcFree(entry->address);
     list_remove(&entry->entry);
     free(entry->owner);
+    if (entry->process)
+        CloseHandle(entry->process);
     free(entry);
+}
+
+/* must be called inside csEpm. An entry ends with the process that registered it, as on Windows, where it is gone
+ * a few seconds after the registrant exits without unregistering: here it is dropped at the next call to the map */
+static void delete_ended_ept_entries(void)
+{
+    struct registered_ept_entry *entry, *next;
+
+    LIST_FOR_EACH_ENTRY_SAFE(entry, next, &registered_ept_entry_list, struct registered_ept_entry, entry)
+    {
+        if (entry->process && WaitForSingleObject(entry->process, 0) == WAIT_OBJECT_0)
+        {
+            WINE_TRACE("registrant of the entry for %s %s has ended\n", wine_dbgstr_guid(&entry->iface.SyntaxGUID),
+                       entry->protseq);
+            delete_registered_ept_entry(entry);
+        }
+    }
+}
+
+/* The process of a local caller, opened for SYNCHRONIZE; NULL when the transport does not tell it or the process
+ * cannot be opened (then its entries stay until they are removed, as before), or when it is this process. This
+ * service's own identity may not open the processes of other users: the caller opens its own process */
+static HANDLE epm_open_caller_process(handle_t h)
+{
+    HANDLE process;
+    ULONG pid;
+
+    if (I_RpcBindingInqLocalClientPID(h, &pid) != RPC_S_OK || pid == GetCurrentProcessId())
+        return NULL;
+    process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!process && RpcImpersonateClient(h) == RPC_S_OK)
+    {
+        process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        RpcRevertToSelf();
+    }
+    return process;
 }
 
 /* Identifies the caller by impersonating it: its user and whether that is the system or a service identity */
@@ -180,6 +219,7 @@ void __cdecl ept_insert(handle_t h,
     PSID owner;
     BOOL service;
     DWORD owner_length;
+    HANDLE process;
     struct registered_ept_entry *added;
 
     WINE_TRACE("(%p, %lu, %p, %lu, %p)\n", h, num_ents, entries, replace, status);
@@ -193,8 +233,11 @@ void __cdecl ept_insert(handle_t h,
         return;
     }
     owner_length = GetLengthSid(owner);
+    process = epm_open_caller_process(h);
 
     EnterCriticalSection(&csEpm);
+
+    delete_ended_ept_entries();
 
     for (i = 0; i < num_ents; i++)
     {
@@ -205,8 +248,14 @@ void __cdecl ept_insert(handle_t h,
             *status = EPT_S_CANT_PERFORM_OP;
             break;
         }
+        entry->process = NULL;
+        if (process && !DuplicateHandle(GetCurrentProcess(), process, GetCurrentProcess(), &entry->process, 0, FALSE,
+                                        DUPLICATE_SAME_ACCESS))
+            entry->process = NULL;
         if (!(entry->owner = malloc(owner_length)) || !CopySid(owner_length, entry->owner, owner))
         {
+            if (entry->process)
+                CloseHandle(entry->process);
             free(entry->owner);
             free(entry);
             *status = EPT_S_CANT_PERFORM_OP;
@@ -222,6 +271,8 @@ void __cdecl ept_insert(handle_t h,
         {
             WINE_WARN("TowerExplode failed %lu\n", rpc_status);
             *status = rpc_status;
+            if (entry->process)
+                CloseHandle(entry->process);
             free(entry->owner);
             free(entry);
             break; /* FIXME: more cleanup? */
@@ -253,6 +304,8 @@ void __cdecl ept_insert(handle_t h,
 
     LeaveCriticalSection(&csEpm);
 
+    if (process)
+        CloseHandle(process);
     free(owner);
 }
 
@@ -277,6 +330,8 @@ void __cdecl ept_delete(handle_t h,
     }
 
     EnterCriticalSection(&csEpm);
+
+    delete_ended_ept_entries();
 
     for (i = 0; i < num_ents; i++)
     {
@@ -359,6 +414,8 @@ void __cdecl ept_map(handle_t h,
     }
 
     EnterCriticalSection(&csEpm);
+
+    delete_ended_ept_entries();
 
     LIST_FOR_EACH_ENTRY(entry, &registered_ept_entry_list, struct registered_ept_entry, entry)
     {
