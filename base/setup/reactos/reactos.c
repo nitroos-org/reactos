@@ -1222,8 +1222,24 @@ SummaryDlgProc(
                     }
                     SetDlgItemTextW(hwndDlg, IDC_INSTALLTYPE, CurrentItemText);
 
-                    SetDlgItemTextW(hwndDlg, IDC_INSTALLSOURCE, L"n/a");
-                    SetDlgItemTextW(hwndDlg, IDC_ARCHITECTURE, L"n/a");
+                    /* The place the installation files are read from, and the architecture of the system that is
+                     * installed (the one of this Setup: the medium carries the files of one architecture) */
+                    StringCchPrintfW(CurrentItemText, ARRAYSIZE(CurrentItemText), L"%wZ",
+                                     &pSetupData->USetupData.SourcePath);
+                    SetDlgItemTextW(hwndDlg, IDC_INSTALLSOURCE, CurrentItemText);
+                    SetDlgItemTextW(hwndDlg, IDC_ARCHITECTURE,
+#if defined(_M_AMD64)
+                                    L"x64 (AMD64)"
+#elif defined(_M_IX86)
+                                    L"x86 (32-bit)"
+#elif defined(_M_ARM64)
+                                    L"ARM64"
+#elif defined(_M_ARM)
+                                    L"ARM"
+#else
+                                    L"unknown"
+#endif
+                                    );
 
                     GetSettingDescription(GetCurrentListEntry(pSetupData->USetupData.ComputerList),
                                           CurrentItemText,
