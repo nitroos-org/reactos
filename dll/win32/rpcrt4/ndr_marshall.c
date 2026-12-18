@@ -768,8 +768,22 @@ static inline struct _NDR_CORRELATION_INFO *corr_info(PMIDL_STUB_MESSAGE pStubMs
     return pStubMsg->pCorrInfo;
 }
 
+/* frees the entries moved to the process heap; called when no check waits any more, and before a refusal (a raised
+ * call does not reach NdrCorrelationFree) */
+static void corr_release(struct _NDR_CORRELATION_INFO *info)
+{
+    if (info && info->heap)
+    {
+        HeapFree(GetProcessHeap(), 0, info->entries);
+        info->entries = NULL;
+        info->count = info->capacity = 0;
+        info->heap = FALSE;
+    }
+}
+
 static void corr_refuse(PMIDL_STUB_MESSAGE pStubMsg, RPC_STATUS status)
 {
+    corr_release(corr_info(pStubMsg));
     RpcRaiseException(status);
 }
 
@@ -7728,6 +7742,9 @@ void WINAPI NdrCorrelationPass(PMIDL_STUB_MESSAGE pStubMsg)
     for (i = 0; i < info->count; i++)
         corr_check(pStubMsg, &info->entries[i]);
     info->count = 0;
+    /* nothing waits after the pass: free a heap table here, which also covers the asynchronous server path, where
+     * NdrCorrelationFree is not called */
+    corr_release(info);
 }
 
 /***********************************************************************
