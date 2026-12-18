@@ -146,6 +146,19 @@ static inline void call_freer(PMIDL_STUB_MESSAGE pStubMsg, unsigned char *pMemor
     if (m) m(pStubMsg, pMemory, pFormat);
 }
 
+/* element size times count, refused with RPC_S_INVALID_BOUND when it does not fit in 32 bits */
+static DWORD arg_size_multiply(DWORD size, ULONG_PTR count)
+{
+    ULONGLONG ret = (ULONGLONG)size * count;
+
+    if ((count >> 31 >> 1) || ret > 0xffffffff) /* count above 32 bits (64-bit only), or the product */
+    {
+        ERR("argument size overflow: %lu x %Iu\n", size, count);
+        RpcRaiseException(RPC_S_INVALID_BOUND);
+    }
+    return (DWORD)ret;
+}
+
 static DWORD calc_arg_size(MIDL_STUB_MESSAGE *pStubMsg, PFORMAT_STRING pFormat)
 {
     DWORD size;
@@ -172,7 +185,7 @@ static DWORD calc_arg_size(MIDL_STUB_MESSAGE *pStubMsg, PFORMAT_STRING pFormat)
     case FC_CVARRAY:
         size = *(const WORD*)(pFormat + 2);
         ComputeConformance(pStubMsg, NULL, pFormat + 4, 0);
-        size *= pStubMsg->MaxCount;
+        size = arg_size_multiply(size, pStubMsg->MaxCount);
         break;
     case FC_SMFARRAY:
     case FC_SMVARRAY:
@@ -187,7 +200,7 @@ static DWORD calc_arg_size(MIDL_STUB_MESSAGE *pStubMsg, PFORMAT_STRING pFormat)
         TRACE("conformance = %Id\n", pStubMsg->MaxCount);
         pFormat = ComputeVariance(pStubMsg, NULL, pFormat, pStubMsg->MaxCount);
         size = ComplexStructSize(pStubMsg, pFormat);
-        size *= pStubMsg->MaxCount;
+        size = arg_size_multiply(size, pStubMsg->MaxCount);
         break;
     case FC_USER_MARSHAL:
         size = *(const WORD*)(pFormat + 4);
@@ -208,7 +221,7 @@ static DWORD calc_arg_size(MIDL_STUB_MESSAGE *pStubMsg, PFORMAT_STRING pFormat)
             ComputeConformance(pStubMsg, NULL, pFormat + 2, 0);
         else
             pStubMsg->MaxCount = 0;
-        size *= pStubMsg->MaxCount;
+        size = arg_size_multiply(size, pStubMsg->MaxCount);
         break;
     case FC_NON_ENCAPSULATED_UNION:
     {
