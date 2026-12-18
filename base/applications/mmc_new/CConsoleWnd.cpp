@@ -14,6 +14,7 @@
 CConsoleWnd::CConsoleWnd(CMainWnd *MainWnd, CSnapin *RootNode, CSnapin *SelectedNode)
 {
     m_MainWnd = MainWnd;
+    m_pResult = NULL;
     m_ViewRootNode = RootNode;
     m_ViewSelectedNode = SelectedNode ? SelectedNode : RootNode;
     m_ListViewMode = ListView_Detail;
@@ -78,6 +79,10 @@ CConsoleWnd::OnCreate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandle
     CAtlString Column0Name(MAKEINTRESOURCE(IDS_COLUMN0)); /* FIXME */
     m_ListView.InsertColumn(0, Column0Name.GetString(), LVCFMT_LEFT, DEFAULT_COLUMN0_WIDTH);
 
+    /* what a snap-in shows for the selected node comes into this list (or a control over it) */
+    m_pResult = new CResultPane(m_MainWnd->ScopeTree(), this);
+    m_pResult->Attach(m_ListView.m_hWnd, this->m_hWnd, Column0Name.GetString());
+
     Rect.right = 0;
     Rect.left = 0;
     Rect.top = 0;
@@ -100,6 +105,10 @@ CConsoleWnd::OnCreate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandle
 LRESULT
 CConsoleWnd::OnDestroy(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
+    /* the snap-ins of this view are told before the windows go */
+    delete m_pResult;
+    m_pResult = NULL;
+
     m_MainWnd->UnregisterView(this);
     m_MainWnd->PostMessage(WM_USER_CLOSE_CHILD, 0, 0);
     return 0;
@@ -144,6 +153,7 @@ CConsoleWnd::OnLButtonUp(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHan
 {
     m_iSplitSide = SPLITTER_NONE;
     ReleaseCapture();
+    UpdateLayout();     /* the control of a result pane follows the new split */
     return 0;
 }
 
@@ -309,6 +319,13 @@ CConsoleWnd::OnNotify(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandle
 {
     NMHDR *phdr = (NMHDR *)lParam;
 
+    if (m_pResult && phdr->hwndFrom == m_ListView.m_hWnd)
+    {
+        LRESULT Result = 0;
+        m_pResult->HandleNotify(phdr, &Result);
+        return Result;
+    }
+
     if (phdr->hwndFrom != m_TreeView.m_hWnd)
         return 0;
 
@@ -407,6 +424,9 @@ CConsoleWnd::OnNotify(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandle
                 BOOL bOldIsRoot = (pOldNode != NULL) && (pOldNode->Parent == NULL);
                 pNewNode = pTree->Find(pNmTreeview->itemNew.lParam);
                 BOOL bNewIsRoot = (pNewNode == NULL) || (pNewNode->Parent == NULL);
+
+                if (m_pResult)
+                    m_pResult->ShowNode(pNmTreeview->itemNew.lParam);
 
                 m_MainWnd->UpdateAboutSnapinMenu(bNewIsRoot ? NULL : NewSnapin);
                 if (bOldIsRoot != bNewIsRoot)
@@ -675,6 +695,9 @@ CConsoleWnd::OnScopeNodeChanged(LONG_PTR Handle)
 VOID
 CConsoleWnd::OnScopeNodeDeleting(LONG_PTR Handle)
 {
+    if (m_pResult)
+        m_pResult->NodeDeleting(Handle);
+
     HTREEITEM hItem = FindTreeItem(Handle);
     if (hItem)
         TreeView_DeleteItem(m_TreeView.m_hWnd, hItem);
@@ -694,6 +717,12 @@ CConsoleWnd::SelectScopeNode(LONG_PTR Handle)
     HTREEITEM hItem = FindTreeItem(Handle);
     if (hItem)
         m_TreeView.SelectItem(hItem);
+}
+
+HRESULT
+CConsoleWnd::ViewChange(IDataObject *pDataObject, LPARAM Data, LONG_PTR Hint)
+{
+    return m_pResult ? m_pResult->ViewChange(pDataObject, Data, Hint) : S_FALSE;
 }
 
 BOOL
@@ -805,8 +834,13 @@ CConsoleWnd::UpdateLayout()
     /* Move the tree view */
     m_TreeView.MoveWindow(0, 0, iTreeViewWidth, iTreeViewHeight);
 
-    /* Move the list view */
+    /* Move the list view (and the control that can cover it) */
     m_ListView.MoveWindow(iListViewPosX, iListViewPosY, iListViewWidth, iListViewHeight);
+    if (m_pResult)
+    {
+        RECT rcResult = { iListViewPosX, iListViewPosY, iListViewPosX + iListViewWidth, iListViewPosY + iListViewHeight };
+        m_pResult->SetRect(&rcResult);
+    }
 
     m_DescriptionBar.MoveWindow(iListViewPosX, 0, iListViewWidth, iDescriptionBarHeight);
 

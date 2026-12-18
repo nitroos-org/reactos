@@ -19,7 +19,8 @@ typedef enum
 } SPLITTER_SIDE;
 
 class CConsoleWnd :
-    public CWindowImpl<CConsoleWnd>
+    public CWindowImpl<CConsoleWnd>,
+    public IResultHost
 {
 private:
     CMainWnd* m_MainWnd;
@@ -43,6 +44,7 @@ private:
 
     LISTVIEW_MODE m_ListViewMode;
 
+    CResultPane *m_pResult;
     CSnapin *m_ViewRootNode;
     CSnapin *m_ViewSelectedNode;
 
@@ -155,6 +157,8 @@ public:
     VOID OnScopeNodeChanged(LONG_PTR Handle);
     VOID OnScopeNodeDeleting(LONG_PTR Handle);
     VOID ExpandScopeNode(LONG_PTR Handle, BOOL bExpand);
-    VOID SelectScopeNode(LONG_PTR Handle);
+    VOID SelectScopeNode(LONG_PTR Handle);    /* also IResultHost */
+    HRESULT ViewChange(IDataObject *pDataObject, LPARAM Data, LONG_PTR Hint);
+    CResultPane *ResultPane() { return m_pResult; }
 };
 

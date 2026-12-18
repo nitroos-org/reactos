@@ -281,6 +281,7 @@ public:
     virtual void NodeExpandRequest(CScopeNode *pNode, BOOL bExpand);
     virtual void NodeSelectRequest(CScopeNode *pNode);
     virtual int AddScopeIcon(HICON hIcon);
+    virtual HRESULT UpdateAllViews(IDataObject *pDataObject, LPARAM Data, LONG_PTR Hint);
     virtual HWND GetMainWindow();
     virtual int ShowMessage(PCWSTR pszText, PCWSTR pszTitle, UINT uStyle);
     virtual void SetStatusText(PCWSTR pszText);

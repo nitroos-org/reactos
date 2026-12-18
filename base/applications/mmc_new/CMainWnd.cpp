@@ -855,6 +855,35 @@ CMainWnd::SetStatusText(PCWSTR pszText)
         pView->SetStatusBarText((LPWSTR)pszText);
 }
 
+HRESULT
+CMainWnd::UpdateAllViews(IDataObject *pDataObject, LPARAM Data, LONG_PTR Hint)
+{
+    /* a view can be closed by what the snap-in does: take them one at a time from a copy of the list */
+    CPtrVec<CConsoleWnd> Views;
+    POSITION pos = m_ViewList.GetHeadPosition();
+    while (pos)
+    {
+        CConsoleWnd *console = (CConsoleWnd *)m_ViewList.GetNext(pos);
+        if (console)
+            Views.Add(console);
+    }
+
+    for (SIZE_T i = 0; i < Views.Count(); i++)
+    {
+        CConsoleWnd *console = Views.At(i);
+        BOOL bStillThere = FALSE;
+        pos = m_ViewList.GetHeadPosition();
+        while (pos)
+        {
+            if ((CConsoleWnd *)m_ViewList.GetNext(pos) == console)
+                bStillThere = TRUE;
+        }
+        if (bStillThere)
+            console->ViewChange(pDataObject, Data, Hint);
+    }
+    return S_OK;
+}
+
 VOID
 CMainWnd::UpdateViews()
 {

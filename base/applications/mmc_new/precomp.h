@@ -39,6 +39,8 @@
 #include "host/SafeXml.h"
 #include "host/ScopeTree.h"
 #include "host/SnapinInstance.h"
+#include "host/ConsoleObj.h"
+#include "host/ResultPane.h"
 
 #define WM_USER_CLOSE_CHILD (WM_USER + 1)
 #define WM_USER_LOAD_FILE (WM_USER + 2)
