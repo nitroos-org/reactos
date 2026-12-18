@@ -132,7 +132,7 @@ typedef struct
 } CACHE_STATS;
 enum { CS_EV_COUNT, CS_EV_BYTES, CS_EV_PAGES, CS_EV_PRESSURE, CS_EV_FLUSH, CS_FIRST_SEEN, CS_FIRST_REASON, CS_FIRST_UNUSED,
        CS_FIRST_PAGES, CS_UNUSED, CS_UNUSED_MAX, CS_UNUSED_BYTES, CS_CACHE_PAGES, CS_STC_SLOTS, CS_STC_BYTES, CS_STC_STORES,
-       CS_STC_HITS, CS_STC_VOIDED, CS_STC_LOADS, CS_FIELDS, CS_STC_FULL = CS_FIELDS, CS_STC_GROWS };
+       CS_STC_HITS, CS_STC_VOIDED, CS_STC_LOADS, CS_FIELDS, CS_STC_FULL = CS_FIELDS, CS_STC_GROWS, CS_STC_GROW_FAILS, CS_STC_FAILED };
 static const char *EvictReason[] = { "count", "bytes", "pages", "pressure", "flush" };
 
 /* One line of the cache statistics after workload @wl (absolute values since the driver started; diff two lines) */
@@ -149,13 +149,14 @@ static void CacheReport(const char *wl)
     _snprintf(line, sizeof(line),
               "NGB-CACHE:%s evicted count=%I64u bytes=%I64u pages=%I64u pressure=%I64u flush=%I64u first=%s/%I64u/%I64u "
               "unused=%I64u/%I64u kb=%I64u pages=%I64u stc slots=%I64u kb=%I64u stores=%I64u hits=%I64u voided=%I64u loads=%I64u "
-              "full=%I64u grows=%I64u\n",
+              "full=%I64u grows=%I64u growfails=%I64u failed=%I64u\n",
               wl, f[CS_EV_COUNT], f[CS_EV_BYTES], f[CS_EV_PAGES], f[CS_EV_PRESSURE], f[CS_EV_FLUSH],
               !f[CS_FIRST_SEEN] ? "none" : f[CS_FIRST_REASON] < 5 ? EvictReason[f[CS_FIRST_REASON]] : "?",
               f[CS_FIRST_UNUSED], f[CS_FIRST_PAGES], f[CS_UNUSED], f[CS_UNUSED_MAX], f[CS_UNUSED_BYTES] / 1024,
               f[CS_CACHE_PAGES], f[CS_STC_SLOTS], f[CS_STC_BYTES] / 1024, f[CS_STC_STORES], f[CS_STC_HITS],
               f[CS_STC_VOIDED], f[CS_STC_LOADS], c.Fields > CS_STC_FULL ? f[CS_STC_FULL] : 0,
-              c.Fields > CS_STC_GROWS ? f[CS_STC_GROWS] : 0);
+              c.Fields > CS_STC_GROWS ? f[CS_STC_GROWS] : 0, c.Fields > CS_STC_GROW_FAILS ? f[CS_STC_GROW_FAILS] : 0,
+              c.Fields > CS_STC_FAILED ? f[CS_STC_FAILED] : 0);
     OutputDebugStringA(line);
     fputs(line, stdout);
 }
@@ -486,14 +487,55 @@ static void DirList(int entries, int passes)
  * the cache statistics after it.  With N above the inode cache's limit the listings serve evicted files from the stat
  * cache (stc hits) or read their inodes again (stc loads).  -keep leaves the files for another run.
  */
-static void ListBig(int entries, int passes, BOOL keep)
+/*
+ * -race T: while the files are created (one thread), T threads open and stat files already created in the same
+ * directory (each open looks the name up on the volume), so several threads of the volume reach the stat cache's grow at
+ * once while it outgrows its mount-time table.
+ */
+static char RaceDir[MAX_PATH];
+static volatile LONG RaceCreated, RaceDone, RaceOpens, RaceFails;
+static DWORD WINAPI RaceThread(LPVOID p)
 {
-    char dir[MAX_PATH], path[MAX_PATH], pat[MAX_PATH], wl[64];
+    char path[MAX_PATH];
+    unsigned int x = (unsigned int)(ULONG_PTR)p * 2654435761u + 1;
+    BY_HANDLE_FILE_INFORMATION bi;
+    while (!RaceDone)
+    {
+        LONG n = RaceCreated;
+        HANDLE h;
+        if (n < 1)
+        {
+            Sleep(1);
+            continue;
+        }
+        x = x * 1103515245u + 12345u;
+        _snprintf(path, sizeof(path), "%s\\entry-with-a-longer-name-%07d.txt", RaceDir, (int)((x >> 8) % (unsigned int)n));
+        h = CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                        OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(h, &bi))
+            InterlockedIncrement(&RaceFails);
+        if (h != INVALID_HANDLE_VALUE)
+            CloseHandle(h);
+        InterlockedIncrement(&RaceOpens);
+    }
+    return 0;
+}
+
+static void ListBig(int entries, int passes, BOOL keep, int race)
+{
+    char dir[MAX_PATH], path[MAX_PATH], pat[MAX_PATH], wl[64], line[160];
     WIN32_FIND_DATAA fd;
+    HANDLE th[16];
     double t0, t1;
     int i, p;
     _snprintf(dir, sizeof(dir), "%s\\biglist", Root);
     CreateDirectoryA(dir, NULL);
+    strcpy(RaceDir, dir);
+    RaceCreated = RaceDone = RaceOpens = RaceFails = 0;
+    if (race > 16)
+        race = 16;
+    for (i = 0; i < race; i++)
+        th[i] = CreateThread(NULL, 0, RaceThread, (LPVOID)(ULONG_PTR)(i + 1), 0, NULL);
     t0 = Now();
     for (i = 0; i < entries; i++)
     {
@@ -502,9 +544,23 @@ static void ListBig(int entries, int passes, BOOL keep)
         h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
         if (h != INVALID_HANDLE_VALUE)
             CloseHandle(h);
+        RaceCreated = i + 1;
     }
     t1 = Now();
-    Report("listbig-create", 1, entries, 0, t1 - t0, NULL, NULL, FALSE);
+    RaceDone = 1;
+    for (i = 0; i < race; i++)
+        if (th[i])
+        {
+            WaitForSingleObject(th[i], INFINITE);
+            CloseHandle(th[i]);
+        }
+    if (race > 0)
+    {
+        _snprintf(line, sizeof(line), "NGB-RACE: threads=%d opens=%ld failed=%ld\n", race, RaceOpens, RaceFails);
+        OutputDebugStringA(line);
+        fputs(line, stdout);
+    }
+    Report("listbig-create", 1 + race, entries, 0, t1 - t0, NULL, NULL, FALSE);
     _snprintf(pat, sizeof(pat), "%s\\*", dir);
     for (p = 1; p <= passes; p++)
     {
@@ -594,7 +650,7 @@ static void ParallelReaders(int threads, ULONGLONG size)
 int main(int argc, char **argv)
 {
     char vol[8] = "\\\\.\\C:", line[128];
-    int threads = 4, i, list = 0, passes = 3;
+    int threads = 4, i, list = 0, passes = 3, race = 0, failgrow = 0;
     BOOL keep = FALSE, probe = FALSE;
     ULONGLONG mb = 64;
     SYSTEM_INFO si;
@@ -602,7 +658,7 @@ int main(int argc, char **argv)
 
     if (argc < 2)
     {
-        fprintf(stderr, "usage: ngbench DIR [-threads N] [-mb SIZE] | DIR -list N [-passes P] [-keep 1] | DIR -probe 1; any with [-sample MS]\n");
+        fprintf(stderr, "usage: ngbench DIR [-threads N] [-mb SIZE] | DIR -list N [-passes P] [-keep 1] [-race T] [-failgrow N] | DIR -probe 1; any with [-sample MS]\n");
         return 2;
     }
     strncpy(Root, argv[1], sizeof(Root) - 1);
@@ -614,6 +670,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-passes")) passes = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "-keep")) keep = atoi(argv[i + 1]) != 0;
         else if (!strcmp(argv[i], "-probe")) probe = atoi(argv[i + 1]) != 0;
+        else if (!strcmp(argv[i], "-race")) race = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "-failgrow")) failgrow = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "-sample")) SampleMs = atoi(argv[i + 1]);
     }
     if (SampleMs > 0)
@@ -646,6 +704,18 @@ int main(int argc, char **argv)
     }
     OutputDebugStringA(line);
     fputs(line, stdout);
+    if (failgrow > 0 && Volume != INVALID_HANDLE_VALUE)
+    {
+        /* the test hook of FSCTL_NG_CACHE_STATS: the next N grow allocations of the stat cache fail */
+        struct { ULONG Version, FailGrows; } in = { 1, (ULONG)failgrow };
+        CACHE_STATS c;
+        DWORD n;
+        BOOL ok = DeviceIoControl(Volume, FSCTL_NG_CACHE_STATS, &in, sizeof(in), &c, sizeof(c), &n, NULL);
+        _snprintf(line, sizeof(line), "NGB-FAILGROW: %d armed=%s (error %lu)\n", failgrow, ok ? "yes" : "no",
+                  ok ? 0 : GetLastError());
+        OutputDebugStringA(line);
+        fputs(line, stdout);
+    }
     CacheReport("start");
     PoolReport("start");
 
@@ -659,7 +729,7 @@ int main(int argc, char **argv)
     }
     if (list > 0)
     {
-        ListBig(list, passes < 1 ? 1 : passes, keep);
+        ListBig(list, passes < 1 ? 1 : passes, keep, race);
         OutputDebugStringA("NGB:DONE\n");
         fputs("NGB:DONE\n", stdout);
         if (Volume != INVALID_HANDLE_VALUE)
