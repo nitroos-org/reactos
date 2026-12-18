@@ -391,6 +391,7 @@ cpp_quote("#define MMC_DEFAULT_OPERATION_COPY              (0x00000001)")
 /*
  * Clipboard format names that a snap-in data object answers.
  * The documentation names each format by its identifier; the identifier is used as the registered name.
+ * Unverified: the registered string has not been measured on Windows (the same strings are in the public mingw-w64 mmc.h).
  */
 cpp_quote("#define CCF_NODETYPE                            L\"CCF_NODETYPE\"")
 cpp_quote("#define CCF_SZNODETYPE                          L\"CCF_SZNODETYPE\"")
