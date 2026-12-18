@@ -13,6 +13,7 @@ extern void func_MmcHeaderCpp(void);
 extern void func_MmcHost(void);
 extern void func_MmcLib(void);
 extern void func_MmcResult(void);
+extern void func_MmcMenu(void);
 
 const struct test winetest_testlist[] =
 {
@@ -21,5 +22,6 @@ const struct test winetest_testlist[] =
     { "MmcHost", func_MmcHost },
     { "MmcLib", func_MmcLib },
     { "MmcResult", func_MmcResult },
+    { "MmcMenu", func_MmcMenu },
     { 0, 0 }
 };

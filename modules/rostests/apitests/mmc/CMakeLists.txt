@@ -12,6 +12,7 @@ list(APPEND SOURCE
     MmcLib.cpp
     MmcResult.cpp
     MmcTestOcx.cpp
+    MmcMenu.cpp
     fakeconsole.cpp
     fakeconsole.h
     tvec.h)
