@@ -2023,7 +2023,8 @@ static NTSTATUS NgUserFsRequest(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         }
         case FSCTL_NG_CACHE_STATS:
         {
-            /* Diagnostic: the inode cache and the stat cache of this volume (core/ngapi.h struct ngc_cachestats). */
+            /* Diagnostic: the inode cache and the stat cache (core/ngapi.h struct ngc_cachestats); the eviction counts, the
+             * first eviction and the cache pages are machine-wide, the rest is this volume's. */
             ULONG Out = Stack->Parameters.FileSystemControl.OutputBufferLength;
             struct ngc_cachestats Cs;
             NG_CACHE_STATS *S = Irp->AssociatedIrp.SystemBuffer;

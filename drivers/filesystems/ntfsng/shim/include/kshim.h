@@ -308,6 +308,11 @@ int hex_to_bin(unsigned char ch);
 #define __GFP_RECLAIM 0x1000u
 #define __GFP_MOVABLE 0x2000u
 #define GFP_NOWAIT 0x4000u
+/*
+ * The shim's own flag, no Linux one: an optional allocation the caller can do without (the compact stat cache); its
+ * failure is no shortage of the pool (ngos_alloc_opt).  Imported Linux code never passes it.
+ */
+#define __GFP_KSHIM_OPT 0x40000000u
 #define SLAB_RECLAIM_ACCOUNT 1
 #define SLAB_HWCACHE_ALIGN 2
 #define SLAB_MEM_SPREAD 4

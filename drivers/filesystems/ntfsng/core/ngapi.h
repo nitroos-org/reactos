@@ -91,8 +91,9 @@ void ngc_umount(ngc_vol *v, int discard);
 void ngc_volinfo(ngc_vol *v, struct ngc_volinfo *vi);
 
 /*
- * The inode cache and the compact stat cache (FSCTL_NG_CACHE_STATS).  The evictions are counted over all volumes since
- * the driver started; the rest is this volume's.
+ * The inode cache and the compact stat cache (FSCTL_NG_CACHE_STATS).  Machine-wide, over all volumes since the driver
+ * started: evicted[], first_* and cache_pages (one volume's handle shows eviction caused by files of other volumes);
+ * the rest (unused*, stc_*) is the volume's whose handle asked.
  */
 #define NGC_EVICT_REASONS 5	/* count limit, byte limit, cache pages, memory pressure, flush (unmount, purge) */
 struct ngc_cachestats {
@@ -111,6 +112,8 @@ struct ngc_cachestats {
 	unsigned long long stc_hits;		/* listing entries served from it */
 	unsigned long long stc_voided;		/* kept stats voided by a new inode of the record */
 	unsigned long long stc_loads;		/* listing entries whose inode was read */
+	unsigned long long stc_full;		/* the most slots the table may have (it starts at the volume's record count) */
+	unsigned long long stc_grows;		/* times it was replaced by the full table (the volume outgrew it) */
 };
 void ngc_cache_stats(ngc_vol *v, struct ngc_cachestats *cs);
 ngc_node *ngc_root(ngc_vol *v);

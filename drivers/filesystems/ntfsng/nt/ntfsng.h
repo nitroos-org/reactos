@@ -75,9 +75,11 @@ typedef struct _NG_PROFILE
 extern NG_PROFILE NgProfile;
 
 /*
- * The inode cache and the compact stat cache of a volume (core/ngapi.h struct ngc_cachestats, field by field), every
- * build; an administrator's volume handle, as FSCTL_NG_PROFILE.  Diagnostics: the evictions by reason and the first
- * eviction answer when and why the inode cache started to give inodes back.
+ * The inode cache and the compact stat cache (core/ngapi.h struct ngc_cachestats, field by field), every build; an
+ * administrator's volume handle, as FSCTL_NG_PROFILE.  Diagnostics: the evictions by reason and the first eviction
+ * answer when and why the inode cache started to give inodes back.  Those and the cache pages are counted over all
+ * volumes since the driver started (machine-wide, whichever volume's handle asks); the unused inodes and the stat cache
+ * fields are the volume's.  Counters only: no names, pointers or contents.
  */
 typedef struct _NG_CACHE_STATS
 {

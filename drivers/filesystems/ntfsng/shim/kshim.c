@@ -158,8 +158,8 @@ static long kshim_lru_total;
 static long long kshim_lru_bytes_total;
 static void *kmalloc_site(size_t n, gfp_t g)
 {
-	/* __GFP_NOWARN: optional, a failure is no shortage of the pool (ngos_alloc_opt) */
-	struct khdr *h = (g & __GFP_NOWARN) ? ngos_alloc_opt(sizeof(*h) + (n ? n : 1)) : ngos_alloc(sizeof(*h) + (n ? n : 1));
+	/* __GFP_KSHIM_OPT: optional, a failure is no shortage of the pool (ngos_alloc_opt) */
+	struct khdr *h = (g & __GFP_KSHIM_OPT) ? ngos_alloc_opt(sizeof(*h) + (n ? n : 1)) : ngos_alloc(sizeof(*h) + (n ? n : 1));
 	if (!h)
 		return NULL;
 	h->n = n; h->magic = KMAGIC;
@@ -1389,9 +1389,9 @@ unsigned long kshim_inodes_live, kshim_icache_hits, kshim_icache_evicted;
 /*
  * Evictions by reason (KSHIM_EVICT_*), over all volumes, in every build; and what the cache held when the first one since
  * the driver started came: its reason, the unused inodes of that volume and the cache pages (read by the glue's cache
- * statistics).  Updated under the inode-cache lock.
+ * statistics).  Updated under the inode-cache lock.  64 bits on every build (unsigned long is 32 on Windows).
  */
-unsigned long kshim_evicted_by[KSHIM_EVICT_REASONS];
+unsigned long long kshim_evicted_by[KSHIM_EVICT_REASONS];
 unsigned long kshim_first_evict_reason, kshim_first_evict_unused, kshim_first_evict_pages;
 int kshim_first_evict_seen;
 /* The count limit of unused inodes per volume (what the glue sizes its compact stat cache by). */
