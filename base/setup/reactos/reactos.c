@@ -1208,8 +1208,10 @@ SummaryDlgProc(
                     // FIXME! Localize
                     if (pSetupData->RepairUpdateFlag)
                     {
+                        /* The vendor belongs to the installation found on the disk, not to the place its files
+                         * are taken from: "from" reads as if they came from it */
                         StringCchPrintfW(CurrentItemText, ARRAYSIZE(CurrentItemText),
-                                         L"Upgrading/Repairing \"%s\" from \"%s\"",
+                                         L"Update or repair of \"%s\" (vendor \"%s\")",
                                          pSetupData->CurrentInstallation->InstallationName,
                                          pSetupData->CurrentInstallation->VendorName);
                     }
