@@ -3732,6 +3732,11 @@ unsigned char * WINAPI NdrComplexStructUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
   if (conf_array)
   {
     array_size = array_read_conformance(conf_array[0], pStubMsg, conf_array);
+    if (array_size > ~0u - size) /* integer overflow */
+    {
+        ERR("integer overflow of memory size %u with array size %lu\n", size, array_size);
+        RpcRaiseException(RPC_X_BAD_STUB_DATA);
+    }
     size += array_size;
 
     /* these could be changed in ComplexMarshall so save them for later */
@@ -4991,6 +4996,12 @@ unsigned char *  WINAPI NdrConformantVaryingStructUnmarshall(PMIDL_STUB_MESSAGE 
 
     memsize = array_read_conformance(*pCVArrayFormat, pStubMsg,
                                      pCVArrayFormat);
+    if (memsize > ~0u - pCVStructFormat->memory_size) /* integer overflow */
+    {
+        ERR("integer overflow of memory_size %u with memsize %lu\n",
+            pCVStructFormat->memory_size, memsize);
+        RpcRaiseException(RPC_X_BAD_STUB_DATA);
+    }
 
     align_pointer(&pStubMsg->Buffer, pCVStructFormat->alignment + 1);
 
