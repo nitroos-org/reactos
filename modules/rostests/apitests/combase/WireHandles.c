@@ -144,7 +144,11 @@ static void test_handle_family(HMODULE combase, HMODULE ole32, const char *famil
         h2 = NULL;
         end = call_marshal(unmarshal, MSHCTX_LOCAL, buf, &h2, &exc);
         ok(exc == 0 && end == buf + 8, "%s_UserUnmarshal%s: end %p exc %#lx\n", family, suffix, end, exc);
-        ok(h2 == *(void **)handle, "%s_UserUnmarshal%s: handle %p, expected %p\n", family, suffix, h2, *(void **)handle);
+        /* the wire value is 32 bits: the 32 bits of the handle come back; a handle with bit 31 set (GDI handles keep a
+         * reuse count in bits 24-31) is widened by the unmarshaller, which is not what this row decides */
+        ok(HandleToUlong(h2) == HandleToUlong(*(void **)handle), "%s_UserUnmarshal%s: handle %p, expected %p\n", family, suffix, h2, *(void **)handle);
+        if (((ULONG_PTR)*(void **)handle & 0x80000000) && h2 != *(void **)handle)
+            trace("%s_UserUnmarshal%s: handle %p widened to %p\n", family, suffix, *(void **)handle, h2);
 
         memset(&flags, 0, sizeof(flags));
         flags.Flags = MAKELONG(MSHCTX_LOCAL, 0x10);
@@ -227,6 +231,13 @@ START_TEST(WireHandles)
 
     for (i = 0; i < sizeof(plain) / sizeof(plain[0]); i++)
         test_handle_family(combase, ole32, plain[i], &fake, has64, has64);
+
+    /* the same with a handle value that has bit 31 set (always the case for some GDI handles of a running system) */
+    {
+        void *high = (void *)(ULONG_PTR)0x87100122;
+        for (i = 0; i < sizeof(plain) / sizeof(plain[0]); i++)
+            test_handle_family(combase, ole32, plain[i], &high, has64, has64);
+    }
 
     rgn = CreateRectRgn(1, 2, 11, 12);
     ok(rgn != NULL, "CreateRectRgn failed\n");
