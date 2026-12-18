@@ -1011,6 +1011,48 @@ ProcessDisplayRegistry(
 
     NtClose(KeyHandle);
 
+    /*
+     * The list entries name the VESA miniport ("vga" service), but the display of the installed system is whichever
+     * miniport drives the adapter (bochsmp on QEMU's standard VGA, lfbmp on a UEFI framebuffer, virtgpump on virtio-gpu),
+     * and each of them reads its own DefaultSettings. A mode that was chosen has to reach those too, or the installed
+     * system starts at the miniport's default (800x600 for bochsmp) whatever was chosen. The default entry (800x600x32)
+     * changes nothing: the miniports keep their own defaults then (lfbmp and virtgpump: 1024x768).
+     * Only a 32 bpp choice is written: the framebuffer miniports cannot show any other depth (the 4 bpp entry of
+     * the VgaSave service and the 8, 16 and 24 bpp VESA entries stay with the "vga" service only). The keys of all
+     * three miniports are written whichever adapter is present (they all exist in the installed hive), including
+     * the second head (Device1) of bochsmp.
+     */
+    if (Bpp == 32 && !(Width == 800 && Height == 600))
+    {
+        static const PCWSTR MiniportKeys[] = { L"bochsmp\\Device0", L"bochsmp\\Device1",
+                                               L"lfbmp\\Device0", L"virtgpump\\Device0" };
+        ULONG i;
+
+        for (i = 0; i < RTL_NUMBER_OF(MiniportKeys); ++i)
+        {
+            RtlStringCchPrintfW(RegPath, ARRAYSIZE(RegPath),
+                                L"System\\CurrentControlSet\\Services\\%s",
+                                MiniportKeys[i]);
+            RtlInitUnicodeString(&KeyName, RegPath);
+            InitializeObjectAttributes(&ObjectAttributes,
+                                       &KeyName,
+                                       OBJ_CASE_INSENSITIVE,
+                                       GetRootKeyByPredefKey(HKEY_LOCAL_MACHINE, NULL),
+                                       NULL);
+            /* A miniport that is not in this system has no key: nothing to do */
+            if (!NT_SUCCESS(NtOpenKey(&KeyHandle, KEY_SET_VALUE, &ObjectAttributes)))
+                continue;
+
+            RtlWriteRegistryValue(RTL_REGISTRY_HANDLE, KeyHandle, L"DefaultSettings.XResolution",
+                                  REG_DWORD, &Width, sizeof(Width));
+            RtlWriteRegistryValue(RTL_REGISTRY_HANDLE, KeyHandle, L"DefaultSettings.YResolution",
+                                  REG_DWORD, &Height, sizeof(Height));
+            RtlWriteRegistryValue(RTL_REGISTRY_HANDLE, KeyHandle, L"DefaultSettings.BitsPerPel",
+                                  REG_DWORD, &Bpp, sizeof(Bpp));
+            NtClose(KeyHandle);
+        }
+    }
+
     DPRINT("ProcessDisplayRegistry() done\n");
 
     return TRUE;
