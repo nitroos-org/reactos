@@ -51,6 +51,7 @@
 #define IDC_DISKLIST            302
 #define IDC_VOLLIST             303
 #define IDC_GRAPH               306
+#define IDC_VIEW                307
 
 /* property pages */
 #define IDD_VOL_GENERAL         400
