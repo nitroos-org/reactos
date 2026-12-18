@@ -708,13 +708,15 @@ static inline PFORMAT_STRING SkipVariance(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_S
  * A conformant or varying array, a sized string and a non-encapsulated union carry a count (the conformance
  * MaxCount, the variance ActualCount) or a discriminant in the buffer. The format string says which memory the
  * value belongs to: a field of the enclosing structure, a parameter, or a constant (size_is, length_is,
- * switch_is). The sender computes the value from that memory. The receiving server computes it again from the
+ * switch_is); for an expression such as size_is(AclSize - 4) a routine of the stub computes it from that memory.
+ * The sender computes the value from that memory. The receiving server computes it again from the
  * memory it unmarshalled (the stated value) and refuses the call with RPC_X_BAD_STUB_DATA before the server routine
  * runs when a routine that trusts the stated value would go past what was received:
  *  - a stated size (size_is) above the received conformance: the memory holds fewer elements than stated;
  *  - a stated length (length_is) above the received variance: fewer elements arrived than stated (the tail of the
  *    allocation is zeroed, so this one is not needed for memory safety; it is refused as measured on Windows for
- *    counted strings);
+ *    counted strings; a length computed by an expression routine for an array of constant size is held to the
+ *    allocation instead, as measured on Windows, see corr_length_zeroed_tail);
  *  - a stated length above the stated size of the same array (a length field beyond its buffer size field);
  *  - a discriminant other than the received one: the routine reads the arm the stated value names, which was not
  *    the arm received (its pointers were never unmarshalled: needed for memory safety); compared in the bits of
@@ -831,7 +833,25 @@ static BOOL corr_evaluate(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc, unsi
     case FC_DIV_2:
         ptr += ofs;
         break;
-    default: /* FC_CALLBACK: an expression routine of the stub, not run on received data */
+    case FC_CALLBACK:
+    {
+        /* an expression routine of the stub, run as ComputeConformance runs it: on the memory the descriptor is
+         * relative to, leaving the value in MaxCount */
+        unsigned char *old_stack_top = pStubMsg->StackTop;
+        ULONG_PTR old_max_count = pStubMsg->MaxCount;
+        ULONG old_offset = pStubMsg->Offset;
+
+        if (!pStubMsg->StubDesc->apfnExprEval)
+            return FALSE;
+        pStubMsg->StackTop = ptr;
+        pStubMsg->StubDesc->apfnExprEval[(USHORT)ofs](pStubMsg);
+        data = pStubMsg->MaxCount;
+        pStubMsg->StackTop = old_stack_top;
+        pStubMsg->MaxCount = old_max_count;
+        pStubMsg->Offset = old_offset;
+        goto check_range;
+    }
+    default:
         return FALSE;
     }
 
@@ -872,6 +892,7 @@ static BOOL corr_evaluate(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc, unsi
     case FC_MULT_2: data *= 2; break;
     case FC_DIV_2:  data /= 2; break;
     }
+check_range:
     if (data > 0xffffffff && !low_bits)
         goto out_of_range;
     *value = (ULONG)data;
@@ -919,6 +940,24 @@ static BOOL corr_checked_desc(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc)
     return TRUE;
 }
 
+/* TRUE when the value of desc may be read through a pointer: a dereference, or an expression routine of the stub */
+static inline BOOL corr_waits(PFORMAT_STRING desc)
+{
+    return desc[1] == FC_DEREFERENCE || desc[1] == FC_CALLBACK;
+}
+
+/* TRUE when a stated length above the received one is safe to accept, so that the length is held to the allocation
+ * instead of to the received count. That is the case when the allocation does not depend on the received length
+ * and is zeroed: the array has a constant size (checked against the received conformance, which sizes the
+ * allocation) and was allocated zeroed here, so every element up to the stated length (itself checked against
+ * the constant size) lies in the allocation and is either received or zero. Only for a length computed by an
+ * expression routine of the stub (Windows accepts such a length above the received count, measured with
+ * length_is((UnitsPerWeek + 7) / 8) and size_is(1260)); other lengths keep the received count as their bound. */
+static inline BOOL corr_length_zeroed_tail(PFORMAT_STRING var_desc, PFORMAT_STRING size_desc, BOOL zeroed)
+{
+    return zeroed && var_desc[1] == FC_CALLBACK && (size_desc[0] & 0xf0) == FC_CONSTANT_CONFORMANCE;
+}
+
 /* a value was received for the correlation descriptor desc: check it now if its memory is complete, else keep it.
  * base: for a field descriptor, the memory it is relative to (the array or union); complete: that memory is
  * unmarshalled. A pointer descriptor is relative to pStubMsg->Memory. size_desc: for a CORR_LENGTH value, the size
@@ -932,10 +971,18 @@ static void corr_receive(PMIDL_STUB_MESSAGE pStubMsg, enum corr_kind kind, PFORM
 
     if (!info || !corr_checked_desc(pStubMsg, desc))
         return;
+    /* a length given by the same expression routine as the size of its array: our IDL compiler gives a parameter
+     * or structure one routine for all its expressions, so this routine may compute the size, not the length
+     * (size_is(lpcbData ? *lpcbData : 0), length_is(lpcbLen ? *lpcbLen : 0) in winreg); a sender with other stubs
+     * sends the real length. Not checked: a length above the received one only reads the zeroed tail of the
+     * allocation, whose size is checked */
+    if (kind == CORR_LENGTH && size_desc && desc[1] == FC_CALLBACK && size_desc[1] == FC_CALLBACK &&
+        *(const short *)&desc[2] == *(const short *)&size_desc[2])
+        return;
     if (size_desc && !(corr_checked_desc(pStubMsg, size_desc) &&
                        ((size_desc[0] & 0xf0) == FC_CONSTANT_CONFORMANCE ||
                         ((size_desc[0] & 0xf0) == (desc[0] & 0xf0) &&
-                         (size_desc[1] != FC_DEREFERENCE || desc[1] == FC_DEREFERENCE)))))
+                         (!corr_waits(size_desc) || corr_waits(desc))))))
         size_desc = NULL;
 
     switch (desc[0] & 0xf0)
@@ -969,8 +1016,8 @@ static void corr_receive(PMIDL_STUB_MESSAGE pStubMsg, enum corr_kind kind, PFORM
     {
         if (!base && (desc[0] & 0xf0) != FC_TOP_LEVEL_CONFORMANCE)
             return; /* no structure to compute from */
-        if (desc[1] == FC_DEREFERENCE)
-            complete = FALSE; /* the pointer may not be unmarshalled yet */
+        if (corr_waits(desc))
+            complete = FALSE; /* a pointer it reads may not be unmarshalled yet */
     }
 
     if (complete)
@@ -2566,7 +2613,9 @@ static inline ULONG array_read_variance_and_unmarshall(
         *ppMemory = NdrAllocateZero(pStubMsg, memsize);
 
       corr_receive(pStubMsg, CORR_SIZE, conf_desc, NULL, *ppMemory, pStubMsg->MaxCount, ~0u, TRUE);
-      corr_receive(pStubMsg, CORR_LENGTH, var_desc, conf_desc, *ppMemory, pStubMsg->ActualCount, ~0u, TRUE);
+      corr_receive(pStubMsg, CORR_LENGTH, var_desc, conf_desc, *ppMemory,
+                   corr_length_zeroed_tail(var_desc, conf_desc, fMustAlloc) ? pStubMsg->MaxCount
+                                                                            : pStubMsg->ActualCount, ~0u, TRUE);
 
       saved_buffer = pStubMsg->Buffer;
       safe_buffer_increment(pStubMsg, bufsize);
