@@ -113,9 +113,12 @@ struct ngc_cachestats {
 	unsigned long long stc_voided;		/* kept stats voided by a new inode of the record */
 	unsigned long long stc_loads;		/* listing entries whose inode was read */
 	unsigned long long stc_full;		/* the most slots the table may have (it starts at the volume's record count) */
-	unsigned long long stc_grows;		/* times it was replaced by the full table (the volume outgrew it) */
+	unsigned long long stc_grows;		/* times it was replaced by a larger one (the volume outgrew it) */
+	unsigned long long stc_grow_fails;	/* grows whose allocation failed */
+	unsigned long long stc_failed;		/* slots of the last failed grow, 0: none since the last grow */
 };
 void ngc_cache_stats(ngc_vol *v, struct ngc_cachestats *cs);
+void ngc_cache_fail_grows(ngc_vol *v, unsigned long n);	/* test hook: the next @n grow allocations fail */
 ngc_node *ngc_root(ngc_vol *v);
 /* Looks @name up in @dir; with @real (NTFS_MAX_NAME_LEN units) also returns the name as stored on disk. */
 int ngc_lookup(ngc_vol *v, ngc_node *dir, const unsigned short *name, unsigned int len, ngc_node **out,

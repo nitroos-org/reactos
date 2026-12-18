@@ -156,6 +156,14 @@ struct ngc_vol {
 	unsigned long stc_full;
 	int stc_grow;
 	unsigned long long stc_grows;
+	/*
+	 * ngc_stc_grow: stc_growing, a thread is growing the table (one at a time); stc_failed, the slots of a grow whose
+	 * allocation failed (none is tried again until the records need more); stc_grow_fails, how often; stc_fail_next, the
+	 * test hook.  Inode-cache lock.
+	 */
+	int stc_growing;
+	unsigned long stc_failed, stc_fail_next;
+	unsigned long long stc_grow_fails;
 	unsigned long long stc_hits, stc_stores, stc_voided, stc_loads;	/* 64 bits on every build (ngc_cachestats) */
 	/* Names that ngc_lookup found lately (see ngc_nc_find).  Everything that uses or changes it holds the volume lock. */
 	struct ngc_ncache *nc;
@@ -1680,18 +1688,28 @@ static struct ngc_stat *ngc_stc_new(unsigned long n)
 	return t;
 }
 
-static void ngc_stc_alloc(struct ngc_vol *v)
+/*
+ * The slots the volume's records need now: its MFT records, at least NGC_STC_MIN, rounded up to a power of two, at most
+ * @full (a power of two).  Clamped before the rounding, in 64 bits: the count never reaches the helper's shift limit.
+ */
+static unsigned long ngc_stc_want(struct ngc_vol *v, unsigned long full)
 {
 	struct ntfs_volume *vol = NTFS_SB(v->sb);
+	u64 recs = (u64)i_size_read(vol->mft_ino) >> vol->mft_record_size_bits;
+	if (recs >= full)
+		return full;
+	return ngc_stc_pow2(recs > NGC_STC_MIN ? (unsigned long)recs : NGC_STC_MIN);
+}
+
+static void ngc_stc_alloc(struct ngc_vol *v)
+{
 	unsigned long full = NGC_STC_PER_INODE * kshim_icache_unused_max();
-	unsigned long n, recs = (unsigned long)(i_size_read(vol->mft_ino) >> vol->mft_record_size_bits);
+	unsigned long n;
 	struct ngc_stat *t;
 	if (!full || v->stc)
 		return;
 	full = ngc_stc_pow2(full);
-	n = ngc_stc_pow2(recs > NGC_STC_MIN ? recs : NGC_STC_MIN);
-	if (n > full)
-		n = full;
+	n = ngc_stc_want(v, full);
 	t = ngc_stc_new(n);
 	kshim_icache_lock();
 	v->stc_full = full;
@@ -1704,30 +1722,56 @@ static void ngc_stc_alloc(struct ngc_vol *v)
 
 /*
  * The volume has more records than its table has slots (ngc_stc_evicting saw one beyond them) and the table is below its
- * full size: a table of the records it has now (rounded up to a power of two, at most v->stc_full) replaces it, with
- * what it holds.  Called at the next listing, look-up, inode read or create, with no inode-cache lock held (the
- * allocation is not made under it), so the table follows the records as they grow: each step is at most the records
- * added since the last one (a volume created full grows once).  A failure leaves the smaller table for the volume's life
- * (no further attempt).
+ * full size: a table of the records it has now (ngc_stc_want) replaces it, with what it holds.  Called at the next
+ * listing, look-up, inode read or create, with no inode-cache lock held, so the table follows the records as they grow.
+ *
+ * One grower at a time per volume: the first caller claims the grow under the inode-cache lock (stc_growing) and
+ * allocates with no lock held; every other caller returns at once without allocating, so a step is one new table while
+ * the old one still exists, whatever the number of threads.  The copy into the new table and the switch run under the
+ * inode-cache lock (a reader sees the old table or the new one); the old table is freed after it.
+ *
+ * A failed allocation (the pool is short: optional, not counted as a shortage) keeps the table as it is and remembers
+ * the size that failed (stc_failed): ngc_stc_evicting asks again only once the records need more than that size, i.e.
+ * after the volume has doubled again, so a transient shortage costs one doubling, not the session.  stc_fail_next is a
+ * test hook (FSCTL_NG_CACHE_STATS input): that many grow allocations fail as if the pool were short.
  */
 static void ngc_stc_grow(struct ngc_vol *v)
 {
-	struct ntfs_volume *vol = NTFS_SB(v->sb);
-	unsigned long n = ngc_stc_pow2((unsigned long)(i_size_read(vol->mft_ino) >> vol->mft_record_size_bits)), k, old_n;
+	unsigned long n, k, old_n;
 	struct ngc_stat *t, *old;
-	if (n > v->stc_full)
-		n = v->stc_full;
-	if (n <= (unsigned long)v->stc_mask + 1) {
-		v->stc_grow = 0;	/* raced with another listing's grow */
+	int forced = 0;
+	kshim_icache_lock();
+	n = v->stc_full;
+	if (v->stc_growing || !v->stc || !n) {
+		if (!v->stc_growing)
+			v->stc_grow = 0;	/* the unmount freed the table, or no table */
+		kshim_icache_unlock();
+		return;			/* another thread is growing it: nothing to allocate here */
+	}
+	v->stc_grow = 0;
+	n = ngc_stc_want(v, n);
+	if (n <= (unsigned long)v->stc_mask + 1 || n <= v->stc_failed) {
+		kshim_icache_unlock();	/* grown already, or this size failed: wait for the next doubling */
 		return;
 	}
-	t = ngc_stc_new(n);
+	v->stc_growing = 1;
+	if (v->stc_fail_next) {
+		v->stc_fail_next--;
+		forced = 1;
+	}
+	kshim_icache_unlock();
+	t = forced ? NULL : ngc_stc_new(n);
 	kshim_icache_lock();
-	v->stc_grow = 0;
+	v->stc_growing = 0;
 	old = v->stc;
-	if (!t || !old || (unsigned long)v->stc_mask + 1 >= n) {
-		v->stc_full = old ? (unsigned long)v->stc_mask + 1 : 0;	/* no second attempt */
+	if (!t) {
+		v->stc_failed = n;
+		v->stc_grow_fails++;
 		kshim_icache_unlock();
+		return;
+	}
+	if (!old || (unsigned long)v->stc_mask + 1 >= n) {
+		kshim_icache_unlock();	/* the unmount freed the table meanwhile */
 		kvfree(t);
 		return;
 	}
@@ -1737,6 +1781,7 @@ static void ngc_stc_grow(struct ngc_vol *v)
 			t[(old[k].mft_ref & 0xffffffffffffULL) & (n - 1)] = old[k];
 	v->stc = t;
 	v->stc_mask = n - 1;
+	v->stc_failed = 0;
 	v->stc_grows++;
 	kshim_icache_unlock();
 	kvfree(old);
@@ -1757,8 +1802,9 @@ static void ngc_stc_evicting(struct inode *i)
 	slot = ngc_stc_slot(v, ni->mft_no);
 	*slot = st;
 	v->stc_stores++;
-	/* a record beyond the slots: the volume has outgrown its table (ngc_stc_grow, at the next listing) */
-	if (ni->mft_no > v->stc_mask && (unsigned long)v->stc_mask + 1 < v->stc_full)
+	/* a record beyond the slots (and beyond a size whose allocation failed): the volume has outgrown its table
+	 * (ngc_stc_grow, at the next listing, look-up, inode read or create) */
+	if (ni->mft_no > v->stc_mask && (unsigned long)v->stc_mask + 1 < v->stc_full && ni->mft_no >= v->stc_failed)
 		v->stc_grow = 1;
 }
 
@@ -1812,6 +1858,16 @@ void ngc_cache_stats(ngc_vol *v, struct ngc_cachestats *cs)
 	cs->stc_loads = v->stc_loads;
 	cs->stc_full = v->stc_full;
 	cs->stc_grows = v->stc_grows;
+	cs->stc_grow_fails = v->stc_grow_fails;
+	cs->stc_failed = v->stc_failed;
+	kshim_icache_unlock();
+}
+
+/* Test hook of FSCTL_NG_CACHE_STATS: the next @n grow allocations of the volume's stat cache fail (ngc_stc_grow). */
+void ngc_cache_fail_grows(ngc_vol *v, unsigned long n)
+{
+	kshim_icache_lock();
+	v->stc_fail_next = n;
 	kshim_icache_unlock();
 }
 

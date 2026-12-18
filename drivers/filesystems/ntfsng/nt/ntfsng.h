@@ -87,6 +87,13 @@ typedef struct _NG_CACHE_STATS
     ULONG Fields;                   /* sizeof(struct ngc_cachestats) / sizeof(ULONGLONG) */
     ULONGLONG Field[32];
 } NG_CACHE_STATS;
+/* Optional input of FSCTL_NG_CACHE_STATS, a test hook: with Version 1, the next FailGrows grow allocations of this
+ * volume's stat cache fail as if the pool were short (0 cancels). */
+typedef struct _NG_CACHE_STATS_IN
+{
+    ULONG Version;                  /* 1 */
+    ULONG FailGrows;
+} NG_CACHE_STATS_IN;
 #define FSCTL_NG_CACHE_STATS CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xA44, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 
 #if DBG

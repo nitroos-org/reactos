@@ -2028,6 +2028,7 @@ static NTSTATUS NgUserFsRequest(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             ULONG Out = Stack->Parameters.FileSystemControl.OutputBufferLength;
             struct ngc_cachestats Cs;
             NG_CACHE_STATS *S = Irp->AssociatedIrp.SystemBuffer;
+            NG_CACHE_STATS_IN In;
             C_ASSERT(sizeof(struct ngc_cachestats) % sizeof(ULONGLONG) == 0);
             C_ASSERT(sizeof(struct ngc_cachestats) <= sizeof(S->Field));
             /* A volume handle with manage-volume (administrator) authority only. */
@@ -2035,7 +2036,14 @@ static NTSTATUS NgUserFsRequest(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 return STATUS_ACCESS_DENIED;
             if (!S || Out < sizeof(NG_CACHE_STATS))
                 return STATUS_BUFFER_TOO_SMALL;
+            /* Optional input (test hook): NG_CACHE_STATS_IN version 1 makes the next FailGrows grow allocations of the
+             * volume's stat cache fail, as if the pool were short.  Read before the output overwrites the buffer. */
+            In.Version = In.FailGrows = 0;
+            if (Stack->Parameters.FileSystemControl.InputBufferLength >= sizeof(NG_CACHE_STATS_IN))
+                In = *(NG_CACHE_STATS_IN *)S;
             NgAcquireCore(Vcb);
+            if (In.Version == 1)
+                ngc_cache_fail_grows(Vcb->Core, In.FailGrows);
             ngc_cache_stats(Vcb->Core, &Cs);
             NgReleaseCore(Vcb);
             RtlZeroMemory(S, sizeof(*S));
