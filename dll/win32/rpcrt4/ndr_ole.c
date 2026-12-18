@@ -101,7 +101,13 @@ static HRESULT WINAPI RpcStream_Read(LPSTREAM iface,
 {
   RpcStreamImpl *This = impl_from_IStream(iface);
   HRESULT hr = S_OK;
-  if (This->pos + cb > *This->size)
+  /* never past the end of the stream, also when a seek moved the position beyond it */
+  if (This->pos >= *This->size)
+  {
+    cb = 0;
+    hr = S_FALSE;
+  }
+  else if (cb > *This->size - This->pos)
   {
     cb = *This->size - This->pos;
     hr = S_FALSE;
@@ -322,6 +328,14 @@ unsigned char * WINAPI NdrInterfacePointerUnmarshall(PMIDL_STUB_MESSAGE pStubMsg
   if (pStubMsg->Buffer + sizeof(DWORD) < (unsigned char *)pStubMsg->RpcMsg->Buffer + pStubMsg->BufferLength) {
     ULONG size;
 
+    /* the stream must lie in the received data (the condition above keeps the difference positive) */
+    if (*(const ULONG *)pStubMsg->Buffer >
+        (SIZE_T)((unsigned char *)pStubMsg->RpcMsg->Buffer + pStubMsg->BufferLength - (pStubMsg->Buffer + sizeof(DWORD))))
+    {
+      ERR("interface pointer stream of %lu bytes past the end of the buffer\n", *(const ULONG *)pStubMsg->Buffer);
+      RpcRaiseException(RPC_X_BAD_STUB_DATA);
+    }
+
     hr = RpcStream_Create(pStubMsg, FALSE, &size, &stream);
     if (hr == S_OK) {
       if (size != 0)
@@ -364,10 +378,14 @@ ULONG WINAPI NdrInterfacePointerMemorySize(PMIDL_STUB_MESSAGE pStubMsg,
 
   TRACE("(%p,%p)\n", pStubMsg, pFormat);
 
+  if (pStubMsg->Buffer + 4 > pStubMsg->BufferEnd)
+    RpcRaiseException(RPC_X_BAD_STUB_DATA);
   size = *(ULONG *)pStubMsg->Buffer;
   pStubMsg->Buffer += 4;
   pStubMsg->MemorySize += 4;
 
+  if (size > (SIZE_T)(pStubMsg->BufferEnd - pStubMsg->Buffer))
+    RpcRaiseException(RPC_X_BAD_STUB_DATA);
   pStubMsg->Buffer += size;
 
   return pStubMsg->MemorySize;
