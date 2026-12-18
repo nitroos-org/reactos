@@ -1101,10 +1101,19 @@ VOID CMenuToolbarBase::FindItemsByChar(WCHAR ch, BOOL mnemonic, INT *ids, INT ca
         if (!GetButton(i, &btn) || !btn.dwData || (btn.fsStyle & BTNS_SEP) || !(btn.fsState & TBSTATE_ENABLED))
             continue;
 
+        /* TB_GETBUTTONTEXTW has no buffer size (the whole text is copied): ask with a size. A longer text, such as the
+         * display name of a folder item, is cut at MAX_PATH - 1 characters; only its start and a mnemonic within it matter */
+        TBBUTTONINFOW info = { 0 };
+        info.cbSize = sizeof(info);
+        info.dwMask = TBIF_TEXT;
+        info.pszText = text;
+        info.cchText = _countof(text);
         text[0] = 0;
-        if (SendMessageW(TB_GETBUTTONTEXTW, btn.idCommand, (LPARAM)text) <= 0)
+        if (SendMessageW(TB_GETBUTTONINFOW, btn.idCommand, (LPARAM)&info) < 0)
             continue;
-        text[MAX_PATH - 1] = 0;
+        text[_countof(text) - 1] = 0;
+        if (!text[0])
+            continue;
 
         if (mnemonic)
         {

@@ -96,6 +96,7 @@ list(APPEND SOURCE
     TaskbarFullscreen.cpp
     TaskbarStaleButtons.cpp
     menu.cpp
+    menukeys.cpp
     shelltest.cpp)
 
 list(APPEND PCH_SKIP_SOURCE

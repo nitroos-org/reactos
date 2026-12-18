@@ -1066,7 +1066,8 @@ HRESULT CMenuBand::_MenuItemSelect(DWORD changeType)
 /* A character key in a vertical menu.
  * Items whose mnemonic (the character after a single '&') is the key win; if there is none, items whose text starts with it.
  * One match: highlight it and open its submenu or execute it (as Enter, as the USER menu does). Several: highlight the next
- * one after the current item, wrapping (a second press goes on). No match: nothing happens. */
+ * one after the current item, wrapping (a second press goes on). No match: nothing happens.
+ * At most 64 matches are collected, in menu order: with more matches than that the cycling covers the first 64 only. */
 HRESULT CMenuBand::_SelectByChar(WCHAR ch)
 {
     CComPtr<CMenuBand> safeThis = this;
