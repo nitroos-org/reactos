@@ -2000,6 +2000,28 @@ PrepareAndDoCopyThread(
     SetDlgItemTextW(hwndDlg, IDC_ITEM, L"");
 
     /* Find or set the active system partition before starting formatting */
+    SystemPartition = NULL;
+    if (pSetupData->RepairUpdateFlag && !pSetupData->PartitionList->IsUefi &&
+        InstallPartition->DiskEntry->MediaType == FixedMedia &&
+        (SystemPartition = GetUpdateSystemPartition(pSetupData->CurrentInstallation, InstallPartition)) != NULL)
+    {
+        /*
+         * An update or repair keeps the boot loader where the installation has it: the partition whose boot
+         * store (freeldr.ini) lists the installation (its own, or the system partition of disk 0 for the default
+         * second-disk installation). Looking for a system partition on the BIOS boot disk instead would create
+         * one on an empty first disk (the old system on the second one), and the format of that one is skipped
+         * for a repair (see FSVOLNOTIFY_STARTSUBQUEUE): an active partition without a file system, and the
+         * firmware stops at it instead of going on to the disk that holds the system. When the store is on a
+         * partition that cannot take a boot sector (logical, another file system) the choice of a new
+         * installation is used (the else branch).
+         */
+        Success = TRUE;
+    }
+    else
+    {
+        SystemPartition = NULL;
+    }
+    if (!SystemPartition)
     Success = InitSystemPartition(pSetupData->PartitionList,
                                   InstallPartition,
                                   &SystemPartition,
