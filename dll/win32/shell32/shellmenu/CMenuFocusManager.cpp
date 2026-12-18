@@ -669,6 +669,15 @@ LRESULT CMenuFocusManager::GetMsgHook(INT nCode, WPARAM hookWParam, LPARAM hookL
                 case VK_DOWN:
                     m_current->mb->_MenuItemSelect(VK_DOWN);
                     break;
+                default:
+                    /* a character key selects by mnemonic or first letter; Ctrl/Alt chords are not characters */
+                    if (GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0)
+                    {
+                        UINT ch = MapVirtualKeyW((UINT)msg->wParam, MAPVK_VK_TO_CHAR);
+                        if (ch && !(ch & 0x80000000))
+                            m_current->mb->_SelectByChar((WCHAR)ch);
+                    }
+                    break;
                 }
                 msg->message = WM_NULL;
                 msg->lParam = 0;

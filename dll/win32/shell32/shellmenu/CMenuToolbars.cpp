@@ -1089,6 +1089,48 @@ HRESULT CMenuToolbarBase::KeyboardItemChange(DWORD dwSelectType)
     return S_FALSE;
 }
 
+VOID CMenuToolbarBase::FindItemsByChar(WCHAR ch, BOOL mnemonic, INT *ids, INT cap, INT *count)
+{
+    INT n = GetButtonCount();
+
+    for (INT i = 0; i < n && *count < cap; i++)
+    {
+        TBBUTTON btn = { 0 };
+        WCHAR text[MAX_PATH];
+
+        if (!GetButton(i, &btn) || !btn.dwData || (btn.fsStyle & BTNS_SEP) || !(btn.fsState & TBSTATE_ENABLED))
+            continue;
+
+        text[0] = 0;
+        if (SendMessageW(TB_GETBUTTONTEXTW, btn.idCommand, (LPARAM)text) <= 0)
+            continue;
+        text[MAX_PATH - 1] = 0;
+
+        if (mnemonic)
+        {
+            /* the rule of MENU_FindItemByKey: first single '&', "&&" is a literal ampersand */
+            const WCHAR *p = text - 2;
+            do
+            {
+                const WCHAR *q = p + 2;
+                p = wcschr(q, L'&');
+            } while (p != NULL && p[1] == L'&');
+            if (p && p[1] && towupper(p[1]) == towupper(ch))
+                ids[(*count)++] = btn.idCommand;
+        }
+        else
+        {
+            const WCHAR *p = text;
+            while (*p == L' ')
+                p++;
+            if (*p == L'&' && p[1] != L'&' && p[1])    /* the mnemonic mark in front of the first letter */
+                p++;
+            if (*p && towupper(*p) == towupper(ch))
+                ids[(*count)++] = btn.idCommand;
+        }
+    }
+}
+
 HRESULT CMenuToolbarBase::AddButton(DWORD commandId, LPCWSTR caption, BOOL hasSubMenu, INT iconId, DWORD_PTR buttonData, BOOL last)
 {
     TBBUTTON tbb = { 0 };

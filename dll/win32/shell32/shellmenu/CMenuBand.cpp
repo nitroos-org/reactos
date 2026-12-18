@@ -1063,6 +1063,62 @@ HRESULT CMenuBand::_MenuItemSelect(DWORD changeType)
     return S_OK;
 }
 
+/* A character key in a vertical menu.
+ * Items whose mnemonic (the character after a single '&') is the key win; if there is none, items whose text starts with it.
+ * One match: highlight it and open its submenu or execute it (as Enter, as the USER menu does). Several: highlight the next
+ * one after the current item, wrapping (a second press goes on). No match: nothing happens. */
+HRESULT CMenuBand::_SelectByChar(WCHAR ch)
+{
+    CComPtr<CMenuBand> safeThis = this;
+    CMenuToolbarBase *bars[2];
+    CMenuToolbarBase *ownerOf[64];
+    INT ids[64], count = 0, nbars = 0, pass, i;
+
+    if (!(m_dwFlags & SMINIT_VERTICAL) || ch <= L' ')
+        return S_FALSE;
+
+    /* menu order, as the Up/Down keys walk it */
+    if (m_SFToolbar)
+        bars[nbars++] = m_SFToolbar;
+    if (m_staticToolbar)
+        bars[nbars++] = m_staticToolbar;
+
+    for (pass = 0; pass < 2 && count == 0; pass++)
+    {
+        for (i = 0; i < nbars; i++)
+        {
+            INT first = count;
+            bars[i]->FindItemsByChar(ch, pass == 0, ids, 64, &count);
+            for (INT k = first; k < count; k++)
+                ownerOf[k] = bars[i];
+        }
+    }
+
+    if (count == 0)
+        return S_FALSE;
+
+    INT target = 0;
+    if (count > 1)
+    {
+        for (i = 0; i < count; i++)
+        {
+            if (ownerOf[i] == m_hotBar && ids[i] == m_hotItem)
+            {
+                target = (i + 1) % count;
+                break;
+            }
+        }
+    }
+
+    _ChangeHotItem(ownerOf[target], ids[target], 0);
+    if (count > 1)
+        return S_OK;
+
+    if (ownerOf[target]->PopupItem(ids[target], TRUE) == S_OK)
+        return S_OK;
+    return _MenuItemSelect(MPOS_EXECUTE);
+}
+
 HRESULT CMenuBand::_CancelCurrentPopup()
 {
     if (m_subMenuChild)
