@@ -8,6 +8,7 @@ extern void func_FreeLdrIniUpdate(void);
 extern void func_GptLayout(void);
 extern void func_IsValidInstallDirectory(void);
 extern void func_KeylessEntries(void);
+extern void func_MbrHomeEntries(void);
 extern void func_UnattendParse(void);
 
 const struct test winetest_testlist[] =
@@ -19,6 +20,7 @@ const struct test winetest_testlist[] =
     { "GptLayout", func_GptLayout },
     { "IsValidInstallDirectory", func_IsValidInstallDirectory },
     { "KeylessEntries", func_KeylessEntries },
+    { "MbrHomeEntries", func_MbrHomeEntries },
     { "UnattendParse", func_UnattendParse },
     { 0, 0 }
 };
