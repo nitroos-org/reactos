@@ -1,0 +1,52 @@
+/*
+ * PROJECT:     ReactOS API Tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     A small snap-in for the host tests: it records every call and does what the test asks of it
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+
+#pragma once
+
+/* A snap-in that is registered as a stand-alone snap-in, one that is a COM class only, and one that lacks StandAlone */
+extern const CLSID CLSID_HostTestSnapin;
+extern const CLSID CLSID_HostTestUnregistered;
+extern const CLSID CLSID_HostTestNoStandAlone;
+
+/* What the snap-ins do and what they saw. Reset before each test. */
+struct HOST_TEST_STATE
+{
+    char Log[8192];                 /* "CD.Initialize;CD.Notify:EXPAND;..." */
+    int FactoryCalls;               /* CreateInstance calls, all classes */
+    int Instances;                  /* snap-in objects created since the reset */
+
+    /* console interfaces the snap-ins received (slot = creation order) */
+    IConsole2 *Console[4];
+    IConsoleNameSpace2 *NameSpace[4];
+    IImageList *ImageList[4];
+    HSCOPEITEM Children[8];         /* what the snap-in inserted on MMCN_EXPAND */
+
+    /* knobs */
+    BOOL KeepConsole;               /* keep the console pointers after Destroy */
+    BOOL ReExpandInside;            /* call IConsoleNameSpace2::Expand from inside MMCN_EXPAND */
+    int PersistMode;                /* 0 stream init, 2 storage only, 3 none */
+    BOOL SaveHuge;                  /* Save writes more than the host takes */
+    BOOL Dirty;
+    char Data[64];                  /* the persisted data of the snap-in */
+    char LoadedData[64];            /* what Load gave it */
+};
+
+extern HOST_TEST_STATE g_Test;
+
+void ResetHostTest(void);
+void Log(const char *Text);
+BOOL LogContains(const char *Text);
+int LogCount(const char *Text);
+/* Position of Text in the log, or -1 */
+int LogPos(const char *Text);
+
+/* Class factory registration (CoRegisterClassObject), so nothing needs a DLL or a CLSID key */
+BOOL RegisterHostTestClasses(DWORD *pCookies);
+void RevokeHostTestClasses(DWORD *pCookies);
+
+/* An IComponent that only records Destroy and its destruction */
+IComponent *CreateHostTestComponent(void);

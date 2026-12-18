@@ -1,0 +1,254 @@
+/*
+ * PROJECT:     ReactOS API Tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     A snap-in for the end to end test of the console program
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ *
+ * The snap-in appends a line to the file named by the environment variable MMCHOSTSNAP_LOG for every call the console
+ * makes. When its node is expanded it inserts two items, changes its data, and asks the console window to save and
+ * close, so that one run covers load, expand, save and release.
+ */
+
+#include <windows.h>
+#include <objbase.h>
+#include <ocidl.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include <mmc.h>
+
+/* IDM_FILE_SAVE of the console program */
+#define COMMAND_FILE_SAVE 1012
+
+static void
+Log(const char *Format, ...)
+{
+    char Path[MAX_PATH];
+    char Line[300];
+    va_list Args;
+    DWORD Written;
+
+    if (GetEnvironmentVariableA("MMCHOSTSNAP_LOG", Path, sizeof(Path)) == 0)
+        return;
+
+    HANDLE hFile = CreateFileA(Path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return;
+
+    va_start(Args, Format);
+    _vsnprintf(Line, sizeof(Line) - 2, Format, Args);
+    va_end(Args);
+    Line[sizeof(Line) - 2] = 0;
+    strcat(Line, "\n");
+    WriteFile(hFile, Line, (DWORD)strlen(Line), &Written, NULL);
+    CloseHandle(hFile);
+}
+
+class CHostSnapin : public IComponentData, public IPersistStreamInit
+{
+    LONG m_Ref;
+    IConsole2 *m_pConsole;
+    IConsoleNameSpace2 *m_pNameSpace;
+    char m_Data[128];
+    BOOL m_bDirty;
+
+    class CObject : public IDataObject
+    {
+        LONG m_Ref;
+    public:
+        CObject() : m_Ref(1) { }
+        virtual ~CObject() { }
+        STDMETHODIMP QueryInterface(REFIID riid, void **ppv)
+        {
+            if (riid == IID_IUnknown || riid == IID_IDataObject)
+            {
+                *ppv = static_cast<IDataObject *>(this);
+                AddRef();
+                return S_OK;
+            }
+            *ppv = NULL;
+            return E_NOINTERFACE;
+        }
+        STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&m_Ref); }
+        STDMETHODIMP_(ULONG) Release()
+        {
+            LONG Ref = InterlockedDecrement(&m_Ref);
+            if (Ref == 0)
+                delete this;
+            return Ref;
+        }
+        STDMETHODIMP GetData(FORMATETC *, STGMEDIUM *) { return E_NOTIMPL; }
+        STDMETHODIMP GetDataHere(FORMATETC *, STGMEDIUM *) { return E_NOTIMPL; }
+        STDMETHODIMP QueryGetData(FORMATETC *) { return E_NOTIMPL; }
+        STDMETHODIMP GetCanonicalFormatEtc(FORMATETC *, FORMATETC *) { return E_NOTIMPL; }
+        STDMETHODIMP SetData(FORMATETC *, STGMEDIUM *, BOOL) { return E_NOTIMPL; }
+        STDMETHODIMP EnumFormatEtc(DWORD, IEnumFORMATETC **) { return E_NOTIMPL; }
+        STDMETHODIMP DAdvise(FORMATETC *, DWORD, IAdviseSink *, DWORD *) { return E_NOTIMPL; }
+        STDMETHODIMP DUnadvise(DWORD) { return E_NOTIMPL; }
+        STDMETHODIMP EnumDAdvise(IEnumSTATDATA **) { return E_NOTIMPL; }
+    };
+
+public:
+    CHostSnapin() : m_Ref(1), m_pConsole(NULL), m_pNameSpace(NULL), m_bDirty(FALSE) { m_Data[0] = 0; }
+    virtual ~CHostSnapin() { Log("Release"); }
+
+    STDMETHODIMP QueryInterface(REFIID riid, void **ppv)
+    {
+        *ppv = NULL;
+        if (riid == IID_IUnknown || riid == IID_IComponentData)
+            *ppv = static_cast<IComponentData *>(this);
+        else if (riid == IID_IPersistStreamInit)
+            *ppv = static_cast<IPersistStreamInit *>(this);
+        else
+            return E_NOINTERFACE;
+        AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&m_Ref); }
+    STDMETHODIMP_(ULONG) Release()
+    {
+        LONG Ref = InterlockedDecrement(&m_Ref);
+        if (Ref == 0)
+            delete this;
+        return Ref;
+    }
+
+    STDMETHODIMP Initialize(LPUNKNOWN pUnknown)
+    {
+        Log("Initialize");
+        HRESULT hr = pUnknown->QueryInterface(IID_IConsole2, (void **)&m_pConsole);
+        if (SUCCEEDED(hr))
+            hr = pUnknown->QueryInterface(IID_IConsoleNameSpace2, (void **)&m_pNameSpace);
+        return hr;
+    }
+
+    STDMETHODIMP CreateComponent(LPCOMPONENT *ppComponent) { *ppComponent = NULL; return E_NOTIMPL; }
+
+    STDMETHODIMP Notify(LPDATAOBJECT, MMC_NOTIFY_TYPE Event, LPARAM Arg, LPARAM Param)
+    {
+        if (Event != MMCN_EXPAND || !Arg)
+            return S_OK;
+
+        Log("Expand");
+
+        SCOPEDATAITEM Item;
+        memset(&Item, 0, sizeof(Item));
+        Item.mask = SDI_STR | SDI_PARAM;
+        Item.relativeID = (HSCOPEITEM)Param;
+        Item.displayname = (LPOLESTR)L"First item";
+        Item.lParam = 1;
+        Log("Insert1 %ld", (long)m_pNameSpace->InsertItem(&Item));
+        Item.displayname = (LPOLESTR)L"Second item";
+        Item.lParam = 2;
+        Log("Insert2 %ld", (long)m_pNameSpace->InsertItem(&Item));
+
+        /* change the data, so that the console has something new to save */
+        strcat(m_Data, "+expanded");
+        m_bDirty = TRUE;
+
+        HWND hWnd = NULL;
+        HRESULT hr = m_pConsole->GetMainWindow(&hWnd);
+        Log("Window %ld", (long)(hr == S_OK && hWnd != NULL));
+        if (hWnd)
+        {
+            PostMessageW(hWnd, WM_COMMAND, COMMAND_FILE_SAVE, 0);
+            PostMessageW(hWnd, WM_CLOSE, 0, 0);
+        }
+        return S_OK;
+    }
+
+    STDMETHODIMP Destroy()
+    {
+        Log("Destroy");
+        if (m_pConsole)
+            m_pConsole->Release();
+        if (m_pNameSpace)
+            m_pNameSpace->Release();
+        m_pConsole = NULL;
+        m_pNameSpace = NULL;
+        return S_OK;
+    }
+
+    STDMETHODIMP QueryDataObject(MMC_COOKIE, DATA_OBJECT_TYPES, LPDATAOBJECT *ppDataObject)
+    {
+        *ppDataObject = new CObject();
+        return S_OK;
+    }
+
+    STDMETHODIMP GetDisplayInfo(SCOPEDATAITEM *) { return S_OK; }
+    STDMETHODIMP CompareObjects(LPDATAOBJECT, LPDATAOBJECT) { return S_FALSE; }
+
+    STDMETHODIMP GetClassID(CLSID *pClassID) { memset(pClassID, 0, sizeof(*pClassID)); return S_OK; }
+    STDMETHODIMP IsDirty() { return m_bDirty ? S_OK : S_FALSE; }
+
+    STDMETHODIMP Load(LPSTREAM pStream)
+    {
+        ULONG Read = 0;
+        HRESULT hr = pStream->Read(m_Data, sizeof(m_Data) - 1, &Read);
+        m_Data[Read] = 0;
+        Log("Load %s", m_Data);
+        return hr;
+    }
+
+    STDMETHODIMP Save(LPSTREAM pStream, BOOL fClearDirty)
+    {
+        ULONG Written;
+        Log("Save %s", m_Data);
+        return pStream->Write(m_Data, (ULONG)strlen(m_Data), &Written);
+    }
+
+    STDMETHODIMP GetSizeMax(ULARGE_INTEGER *pcbSize) { pcbSize->QuadPart = sizeof(m_Data); return S_OK; }
+    STDMETHODIMP InitNew() { Log("InitNew"); return S_OK; }
+};
+
+class CFactory : public IClassFactory
+{
+public:
+    STDMETHODIMP QueryInterface(REFIID riid, void **ppv)
+    {
+        if (riid == IID_IUnknown || riid == IID_IClassFactory)
+        {
+            *ppv = static_cast<IClassFactory *>(this);
+            return S_OK;
+        }
+        *ppv = NULL;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() { return 2; }
+    STDMETHODIMP_(ULONG) Release() { return 1; }
+    STDMETHODIMP CreateInstance(IUnknown *pOuter, REFIID riid, void **ppv)
+    {
+        *ppv = NULL;
+        if (pOuter)
+            return CLASS_E_NOAGGREGATION;
+        CHostSnapin *pSnapin = new CHostSnapin();
+        if (pSnapin == NULL)
+            return E_OUTOFMEMORY;
+        HRESULT hr = pSnapin->QueryInterface(riid, ppv);
+        pSnapin->Release();
+        return hr;
+    }
+    STDMETHODIMP LockServer(BOOL) { return S_OK; }
+};
+
+/* the class of the snap-in, made up for this test */
+static const CLSID CLSID_EndToEndSnapin = { 0x6c2b4a10, 0x31f2, 0x4d7c, { 0x9a, 0x50, 0x1e, 0x6f, 0x0b, 0x3a, 0x7c, 0x10 } };
+
+static CFactory g_Factory;
+
+STDAPI
+DllCanUnloadNow(void)
+{
+    return S_FALSE;
+}
+
+STDAPI
+DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID *ppv)
+{
+    if (ppv == NULL)
+        return E_POINTER;
+    *ppv = NULL;
+    if (!IsEqualCLSID(rclsid, CLSID_EndToEndSnapin))
+        return CLASS_E_CLASSNOTAVAILABLE;
+    return g_Factory.QueryInterface(riid, ppv);
+}
