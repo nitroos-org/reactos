@@ -32,7 +32,16 @@
 #include <msxml2.h>
 #include <mmc.h>
 
+#include "host/HostUtil.h"
+#include "host/HostLimits.h"
+#include "host/HandleTable.h"
+#include "host/Base64.h"
+#include "host/SafeXml.h"
+#include "host/ScopeTree.h"
+#include "host/SnapinInstance.h"
+
 #define WM_USER_CLOSE_CHILD (WM_USER + 1)
+#define WM_USER_LOAD_FILE (WM_USER + 2)
 
 
 

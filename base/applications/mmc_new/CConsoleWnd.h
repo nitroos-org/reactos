@@ -19,9 +19,7 @@ typedef enum
 } SPLITTER_SIDE;
 
 class CConsoleWnd :
-    public CWindowImpl<CConsoleWnd>,
-    public IConsole2,
-    public IConsoleNameSpace2
+    public CWindowImpl<CConsoleWnd>
 {
 private:
     CMainWnd* m_MainWnd;
@@ -103,7 +101,12 @@ public:
 
 private:
     VOID UpdateLayout();
-    VOID AddTreeViewItemRecursive(HTREEITEM hParentTreeItem, CSnapin *Node);
+    HTREEITEM FindTreeItem(HTREEITEM hFirst, LONG_PTR Handle);
+    HTREEITEM FindTreeItem(LONG_PTR Handle);
+    HTREEITEM InsertTreeItem(HTREEITEM hParent, HTREEITEM hInsertAfter, CScopeNode *pNode);
+    VOID AddTreeViewItemRecursive(HTREEITEM hParentTreeItem, LONG_PTR Handle);
+    VOID SetTreeItemFromNode(HTREEITEM hItem, CScopeNode *pNode);
+    CSnapin *SnapinFromHandle(LONG_PTR Handle);
     VOID UpdateTreeView();
     static HRESULT ParseViewAttributes(MscFile *mscFile, IXMLDOMElement *pViewElement, UINT *puViewID,
                                        INT *piScopePanelWidth, INT *piActionsPanelWidth);
@@ -147,43 +150,11 @@ public:
     VOID SaveView(MscFile *mscFile, IXMLDOMElement *pParentElement);
     static HRESULT ParseView(CMainWnd *pMainWnd, MscFile *mscFile, IXMLDOMElement *pViewElement);
 
-    // +IConsole
-    STDMETHODIMP QueryInterface(REFIID riid, void **ppvObject);
-    STDMETHODIMP_(ULONG) AddRef();
-    STDMETHODIMP_(ULONG) Release();
-
-    STDMETHODIMP SetHeader(LPHEADERCTRL pHeader);
-    STDMETHODIMP SetToolbar(LPTOOLBAR pToolbar);
-    STDMETHODIMP QueryResultView(LPUNKNOWN *pUnknown);
-    STDMETHODIMP QueryScopeImageList(LPIMAGELIST *ppImageList);
-    STDMETHODIMP QueryResultImageList(LPIMAGELIST *ppImageList);
-    STDMETHODIMP UpdateAllViews(LPDATAOBJECT lpDataObject, LPARAM data, LONG_PTR hint);
-    STDMETHODIMP MessageBox(LPCWSTR lpszText, LPCWSTR lpszTitle, UINT fuStyle, int *piRetval);
-    STDMETHODIMP QueryConsoleVerb(LPCONSOLEVERB *ppConsoleVerb);
-    STDMETHODIMP SelectScopeItem(HSCOPEITEM hScopeItem);
-    STDMETHODIMP GetMainWindow(HWND *phwnd);
-    STDMETHODIMP NewWindow(HSCOPEITEM hScopeItem, ULONG lOptions);
-    // -IConsole
-
-    // +IConsole2
-    STDMETHODIMP Expand(HSCOPEITEM hItem, BOOL bExpand);
-    STDMETHODIMP IsTaskpadViewPreferred();
-    STDMETHODIMP SetStatusText(LPOLESTR pszStatusText);
-    // -IConsole2
-
-    // +IConsoleNameSpace
-    STDMETHODIMP InsertItem(LPSCOPEDATAITEM item);
-    STDMETHODIMP DeleteItem(HSCOPEITEM hItem, LONG fDeleteThis);
-    STDMETHODIMP SetItem(LPSCOPEDATAITEM item);
-    STDMETHODIMP GetItem(LPSCOPEDATAITEM item);
-    STDMETHODIMP GetChildItem(HSCOPEITEM item, HSCOPEITEM *pItemChild, MMC_COOKIE *plCookie);
-    STDMETHODIMP GetNextItem(HSCOPEITEM item, HSCOPEITEM *pItemNext, MMC_COOKIE *plCookie);
-    STDMETHODIMP GetParentItem(HSCOPEITEM item, HSCOPEITEM *pItemParent, MMC_COOKIE *plCookie);
-    // -IConsoleNameSpace
-
-    // +IConsoleNameSpace2
-    STDMETHODIMP Expand(HSCOPEITEM hItem);
-    STDMETHODIMP AddExtension(HSCOPEITEM hItem, LPCLSID lpClsid);
-    // -IConsoleNameSpace2
+    /* Changes of the scope tree, from the host. Items are named by handle, never by pointer. */
+    VOID OnScopeNodeInserted(LONG_PTR Handle);
+    VOID OnScopeNodeChanged(LONG_PTR Handle);
+    VOID OnScopeNodeDeleting(LONG_PTR Handle);
+    VOID ExpandScopeNode(LONG_PTR Handle, BOOL bExpand);
+    VOID SelectScopeNode(LONG_PTR Handle);
 };
 

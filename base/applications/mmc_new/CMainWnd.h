@@ -20,8 +20,16 @@
 
 #define MAX_RECENT_FILES    4
 
+/* What mmc.exe was started with: [file] [/a] */
+typedef struct _MMC_START_PARAMS
+{
+    PCWSTR pszFileName;     /* NULL: a new console */
+    BOOL bAuthorMode;       /* /a */
+} MMC_START_PARAMS, *PMMC_START_PARAMS;
+
 class CMainWnd :
-    public CWindowImpl<CMainWnd>
+    public CWindowImpl<CMainWnd>,
+    public IScopeHost
 {
 private:
     CWndProcThunk m_FrameThunk;
@@ -49,6 +57,9 @@ private:
     CSnapin *m_RootNode;
     UINT m_NextNodeId;
 
+    CScopeTree *m_pScopeTree;
+    UINT m_ParsedNodes;
+
     CAtlList<CRecentFileEntry *> m_RecentFilesList;
 
 public:
@@ -66,6 +77,7 @@ public:
         MESSAGE_HANDLER(WM_CLOSE, OnClose)
         MESSAGE_HANDLER(WM_SIZE, OnSize)
         MESSAGE_HANDLER(WM_USER_CLOSE_CHILD, OnCloseChild)
+        MESSAGE_HANDLER(WM_USER_LOAD_FILE, OnLoadFile)
         MESSAGE_HANDLER(WM_NOTIFY, OnNotify)
         MESSAGE_HANDLER(WM_MENUSELECT, OnMenuSelect)
 
@@ -143,8 +155,7 @@ private:
 
     void InitMain()
     {
-        delete m_RootNode;
-        m_RootNode = NULL;
+        ResetScope();
 
         m_DocumentMode = DocumentMode_Author;
         m_LogicalReadOnly = FALSE;
@@ -189,6 +200,7 @@ public:
     LRESULT OnCreate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnSize(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnCloseChild(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+    LRESULT OnLoadFile(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnDestroy(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnClose(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnNotify(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
@@ -254,6 +266,24 @@ public:
     HIMAGELIST SnapinImageList();
 
     CSnapin *GetRootSnapin();
+
+    /* The scope tree and the snap-ins behind it */
+    CScopeTree *ScopeTree() { return m_pScopeTree; }
+    VOID ResetScope();
+    VOID ActivateScope();
+    VOID ExpandScopeNode(LONG_PTR Handle);
+    BOOL CountParsedNode() { return ++m_ParsedNodes <= MMC_MAX_FILE_NODES; }
+
+    // IScopeHost
+    virtual void NodeInserted(CScopeNode *pNode);
+    virtual void NodeChanged(CScopeNode *pNode);
+    virtual void NodeDeleting(CScopeNode *pNode);
+    virtual void NodeExpandRequest(CScopeNode *pNode, BOOL bExpand);
+    virtual void NodeSelectRequest(CScopeNode *pNode);
+    virtual int AddScopeIcon(HICON hIcon);
+    virtual HWND GetMainWindow();
+    virtual int ShowMessage(PCWSTR pszText, PCWSTR pszTitle, UINT uStyle);
+    virtual void SetStatusText(PCWSTR pszText);
 
     VOID RegisterView(CConsoleWnd *pView);
     VOID UnregisterView(CConsoleWnd *pView);

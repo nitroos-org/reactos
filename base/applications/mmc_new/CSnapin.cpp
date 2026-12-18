@@ -19,8 +19,13 @@
 // The snap-in should then cache the returned pointers and use them for calling IConsoleNamespace and IConsole interface methods.
 
 
+/* A limit of the console file was hit: the whole file is refused, not just the node */
+#define MMC_E_FILE_LIMIT HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE)
+
 CSnapin::CSnapin(CSnapinCacheEntry *CacheEntry, UINT NodeId, PWSTR displayName)
     :m_CacheEntry(CacheEntry)
+    ,m_pInstance(NULL)
+    ,m_StaticHandle(0)
 {
     m_NodeId = NodeId;
     if (displayName)
@@ -32,6 +37,9 @@ CSnapin::CSnapin(CSnapinCacheEntry *CacheEntry, UINT NodeId, PWSTR displayName)
 CSnapin::~CSnapin()
 {
     RemoveAllSubnodes();
+
+    /* The scope tree has to be alive: the snap-in deletes its items while it is shut down */
+    Deactivate();
 }
 
 const CAtlString& CSnapin::Name() const { return m_CacheEntry->Name(); }
@@ -70,52 +78,93 @@ CSnapin::RemoveAllSubnodes()
     m_SubNodes.RemoveAll();
 }
 
-void
-CSnapin::OnAdd(IConsole* console)
+HRESULT
+CSnapin::Activate(CScopeTree *pTree, CScopeNode *pParent)
 {
-#if 0
-    CComPtr<IComponentData> spComponentData;
-    HRESULT hr = CoCreateInstance(m_Guid, NULL, CLSCTX_INPROC, IID_PPV_ARG(IComponentData, &spComponentData));
+    CScopeNode *pNode = NULL;
+    HRESULT hr;
 
-    if (SUCCEEDED(hr))
+    if (pTree == NULL)
+        return E_POINTER;
+
+    if (m_StaticHandle != 0)
+        return S_OK;
+
+    /* The snap-in object. Anything that is not a registered snap-in stays a plain node. */
+    CLSID Clsid;
+    CSnapinInstance *pInstance = NULL;
+    if (SUCCEEDED(CLSIDFromString((LPOLESTR)m_CacheEntry->GuidString().GetString(), &Clsid)))
     {
-        //CComPtr<IExtendPropertySheet> spPropertySheet;
+        hr = CSnapinInstance::Create(Clsid, pTree, &pInstance);
+        if (FAILED(hr))
+            DPRINT1("The snap-in %S was not created: 0x%lx\n", m_CacheEntry->GuidString().GetString(), hr);
     }
-#endif
+
+    hr = pTree->CreateStaticNode(pInstance, pParent, m_DisplayName.GetString(),
+                                 m_CacheEntry->NormalImageIndex(), m_CacheEntry->OpenImageIndex(), &pNode);
+    if (FAILED(hr))
+    {
+        delete pInstance;
+        return hr;
+    }
+
+    pNode->Tag = this;
+    m_StaticHandle = pNode->Handle;
+
+    if (pInstance)
+    {
+        pInstance->SetStaticNode(m_StaticHandle);
+
+        hr = pInstance->Initialize();
+        if (SUCCEEDED(hr))
+        {
+            hr = pInstance->LoadState(m_State.Data(), m_State.Size());
+            if (FAILED(hr))
+                DPRINT1("Loading the data of the snap-in failed: 0x%x\n", hr);
+            m_pInstance = pInstance;
+        }
+        else
+        {
+            DPRINT1("Initializing the snap-in failed: 0x%x\n", hr);
+            delete pInstance;    /* shuts it down; the node stays, without an owner */
+        }
+    }
+
+    /* The nodes below. A failing one does not stop the others. */
+    POSITION pos = m_SubNodes.GetHeadPosition();
+    while (pos != NULL)
+    {
+        CSnapin *SubNode = (CSnapin*)m_SubNodes.GetNext(pos);
+        if (SubNode)
+        {
+            CScopeNode *pCurrent = pTree->Find(m_StaticHandle);
+            if (pCurrent)
+                SubNode->Activate(pTree, pCurrent);
+        }
+    }
+
+    return S_OK;
 }
 
 void
-CSnapin::OnAccept(IConsole* console)
+CSnapin::Deactivate()
 {
-#if 0
-    CComPtr<IComponentData> spComponentData;
-    HRESULT hr = CoCreateInstance(m_Guid, NULL, CLSCTX_INPROC, IID_PPV_ARG(IComponentData, &spComponentData));
-
-    if (SUCCEEDED(hr))
+    POSITION pos = m_SubNodes.GetHeadPosition();
+    while (pos != NULL)
     {
-        hr = spComponentData->Initialize(console);
-        // CComponentData::CreatePropertyPages(
-        if (SUCCEEDED(hr))
-        {
-            SCOPEDATAITEM item = { 0 };
-            item.mask = SDI_STR | SDI_IMAGE | SDI_OPENIMAGE;
-
-            hr = spComponentData->GetDisplayInfo(&item);
-
-            printf("%S\n", item.displayname);
-
-
-            CComPtr<IDataObject> spDataObject;
-
-            hr = spComponentData->QueryDataObject(NULL, CCT_SCOPE, &spDataObject);
-
-            if (SUCCEEDED(hr))
-            {
-                //spDataObject->
-            }
-        }
+        CSnapin *SubNode = (CSnapin*)m_SubNodes.GetNext(pos);
+        if (SubNode)
+            SubNode->Deactivate();
     }
-#endif
+
+    if (m_pInstance)
+    {
+        /* keep what the snap-in would save, for a console that is saved after this */
+        delete m_pInstance;
+        m_pInstance = NULL;
+    }
+
+    m_StaticHandle = 0;
 }
 
 VOID
@@ -169,10 +218,47 @@ CSnapin::SaveNode(MscFile *mscFile, IXMLDOMElement *pParentNode)
     CHK_HR(mscFile->CreateAndAddElementNode(L"ComponentDatas", pNodeElement, &pComponentDatasElement));
     /* <ComponentData> */
     CHK_HR(mscFile->CreateAndAddElementNode(L"ComponentData", pComponentDatasElement, &pComponentDataElement));
-/*
-        <GUID Name="Snapin">{C96401CC-0E17-11D3-885B-00C04F72C717}</GUID>
-        <Stream BinaryRefIndex="5"/>
-*/
+    /* The data of the snap-in, base64 in a Stream element (our own provisional layout) */
+    {
+        CByteBuf Bytes;
+        CAtlStringW Encoded;
+        BOOL bHaveBytes = FALSE;
+
+        if (m_pInstance)
+        {
+            HRESULT hrState = m_pInstance->SaveState(Bytes);
+            if (hrState == S_OK)
+                bHaveBytes = TRUE;
+            else if (FAILED(hrState) && m_State.Size() != 0)
+                bHaveBytes = Bytes.Assign(m_State);    /* keep what was loaded rather than lose it */
+        }
+        else if (m_State.Size() != 0)
+        {
+            /* The snap-in could not be loaded: its data goes back into the file as it came */
+            bHaveBytes = Bytes.Assign(m_State);
+        }
+
+        if (bHaveBytes)
+        {
+            IXMLDOMElement *pGuidElement = NULL;
+            IXMLDOMElement *pStreamElement = NULL;
+
+            CHK_HR(Base64Encode(Bytes.Data(), Bytes.Size(), Encoded));
+
+            CHK_HR(mscFile->CreateAndAddElementNode(L"GUID", pComponentDataElement, &pGuidElement));
+            hr = mscFile->CreateAndAddAttributeNode(L"Name", L"Snapin", pGuidElement);
+            if (SUCCEEDED(hr))
+                hr = mscFile->CreateAndAddTextNode(CacheEntry()->GuidString().GetString(), pGuidElement);
+            SAFE_RELEASE(pGuidElement);
+            CHK_HR(hr);
+
+            CHK_HR(mscFile->CreateAndAddElementNode(L"Stream", pComponentDataElement, &pStreamElement));
+            hr = mscFile->CreateAndAddTextNode(Encoded.GetString(), pStreamElement);
+            SAFE_RELEASE(pStreamElement);
+            CHK_HR(hr);
+        }
+    }
+
     SAFE_RELEASE(pComponentDataElement); /* </ComponentData> */
     SAFE_RELEASE(pComponentDatasElement); /* </ComponentDatas> */
 
@@ -184,8 +270,66 @@ CleanUp:
     SAFE_RELEASE(pNodeElement); /* </Node> */
 }
 
+static BOOL
+IsString(const VARIANT *pVariant)
+{
+    return V_VT(pVariant) == VT_BSTR && V_BSTR(pVariant) != NULL;
+}
+
+/* The data of the snap-in: ComponentDatas/ComponentData/Stream, base64 text */
+static HRESULT
+ParseSnapinState(MscFile *mscFile, IXMLDOMElement *pSnapinNode, CByteBuf &State)
+{
+    IXMLDOMElement *pDatasElement = NULL;
+    IXMLDOMElement *pDataElement = NULL;
+    IXMLDOMElement *pStreamElement = NULL;
+    BSTR bstrText = NULL;
+    HRESULT hr;
+
+    State.Clear();
+
+    hr = mscFile->GetElement(pSnapinNode, (LPWSTR)L"ComponentDatas", &pDatasElement);
+    if (hr != S_OK)
+        return S_OK;    /* no data: fine */
+
+    hr = mscFile->GetElement(pDatasElement, (LPWSTR)L"ComponentData", &pDataElement);
+    if (hr == S_OK)
+        hr = mscFile->GetElement(pDataElement, (LPWSTR)L"Stream", &pStreamElement);
+
+    if (hr == S_OK)
+    {
+        hr = pStreamElement->get_text(&bstrText);
+        if (SUCCEEDED(hr) && bstrText != NULL)
+        {
+            /* Room for line breaks; the decoder enforces the limit on the decoded size */
+            if (SysStringLen(bstrText) > 2 * (UINT)MMC_MAX_PERSIST_CHARS)
+                hr = MMC_E_FILE_LIMIT;
+            else
+                hr = Base64Decode(bstrText, MMC_MAX_PERSIST_BYTES, State);
+
+            if (FAILED(hr))
+                State.Clear();
+        }
+        else
+            hr = S_OK;
+    }
+    else
+        hr = S_OK;
+
+    SysFreeString(bstrText);
+
+    if (pStreamElement)
+        pStreamElement->Release();
+    if (pDataElement)
+        pDataElement->Release();
+    if (pDatasElement)
+        pDatasElement->Release();
+
+    return hr;
+}
+
 HRESULT
-CSnapin::ParseSnapin(CMainWnd *pMainWnd, MscFile *mscFile, IXMLDOMElement *pSnapinNode, CSnapin **ppSnapin)
+CSnapin::ParseSnapin(CMainWnd *pMainWnd, MscFile *mscFile, IXMLDOMElement *pSnapinNode, CSnapin **ppSnapin, UINT Depth)
 {
     VARIANT SnapinID, SnapinCLSID, SnapinDisplayName;
     IXMLDOMElement *pStringElement = NULL;
@@ -197,19 +341,31 @@ CSnapin::ParseSnapin(CMainWnd *pMainWnd, MscFile *mscFile, IXMLDOMElement *pSnap
     UINT uSnapinId;
     HRESULT hr = S_OK;
 
+    *ppSnapin = NULL;
+
     VariantInit(&SnapinID);
     VariantInit(&SnapinCLSID);
     VariantInit(&SnapinDisplayName);
 
+    /* A console file is untrusted: nesting and the number of nodes are limited */
+    if (Depth >= MMC_MAX_SCOPE_DEPTH || !pMainWnd->CountParsedNode())
+        return MMC_E_FILE_LIMIT;
+
     /* Read the ID attribute */
     hr = mscFile->GetAttribute(pSnapinNode, (LPWSTR)L"ID", &SnapinID);
-    if (hr != S_OK)
+    if (hr != S_OK || !IsString(&SnapinID))
+    {
+        hr = E_INVALIDARG;
         goto done;
+    }
 
     /* Read the CLSID attribute */
     hr = mscFile->GetAttribute(pSnapinNode, (LPWSTR)L"CLSID", &SnapinCLSID);
-    if (hr != S_OK)
+    if (hr != S_OK || !IsString(&SnapinCLSID))
+    {
+        hr = E_INVALIDARG;
         goto done;
+    }
 
     /* FIXME: Read the ImageIdx attribute */
     /* FIXME: Read the Preload attribute */
@@ -217,16 +373,22 @@ CSnapin::ParseSnapin(CMainWnd *pMainWnd, MscFile *mscFile, IXMLDOMElement *pSnap
     /* Open the String Element */
     hr = mscFile->GetElement(pSnapinNode, (LPWSTR)L"String", &pStringElement);
     if (hr != S_OK)
+    {
+        hr = E_INVALIDARG;
         goto done;
+    }
 
     /* Read the Name attribute */
     hr = mscFile->GetAttribute(pStringElement, (LPWSTR)L"Name", &SnapinDisplayName);
-    if (hr != S_OK)
+    if (hr != S_OK || !IsString(&SnapinDisplayName))
+    {
+        hr = E_INVALIDARG;
         goto done;
+    }
 
     /* FIXME: Use a string cache and the ID attribute instead of Name later */
 
-    /* Create the Snap-in */
+    /* Only snap-ins that are registered as stand-alone snap-ins are in the cache. A console cannot name any other class. */
     pCacheEntry = pMainWnd->GetSnapinCacheEntryByGuid(V_BSTR(&SnapinCLSID));
     if (pCacheEntry == NULL)
     {
@@ -242,7 +404,7 @@ CSnapin::ParseSnapin(CMainWnd *pMainWnd, MscFile *mscFile, IXMLDOMElement *pSnap
                           V_BSTR(&SnapinDisplayName));
     if (pSnapin == NULL)
     {
-        hr = E_FAIL;
+        hr = E_OUTOFMEMORY;
         goto done;
     }
 
@@ -250,77 +412,86 @@ CSnapin::ParseSnapin(CMainWnd *pMainWnd, MscFile *mscFile, IXMLDOMElement *pSnap
     pMainWnd->m_TempNodeMap->Add(uSnapinId, pSnapin);
 
     /* FIXME: Read the Bitmaps element */
-    /* FIXME: Read the ComponentDatas element */
+
+    /* The data of the snap-in */
+    hr = ParseSnapinState(mscFile, pSnapinNode, pSnapin->m_State);
+    if (FAILED(hr))
+        goto done;
+
     /* FIXME: Read the Component element */
 
     /* Get the Nodes element */
     hr = mscFile->GetElement(pSnapinNode, (LPWSTR)L"Nodes", &pNodesElement);
     if (hr != S_OK)
+    {
+        hr = S_OK;      /* a node without a Nodes element has no sub nodes */
         goto done;
+    }
 
     hr = pNodesElement->get_childNodes(&pChildList);
     if (FAILED(hr))
         goto done;
 
-done:
-    if (pStringElement)
-        pStringElement->Release();
-
-    VariantInit(&SnapinDisplayName);
-    VariantInit(&SnapinCLSID);
-    VariantInit(&SnapinID);
-
     /* Parse Nodes Element and create Sub-Snapins */
-    if (pChildList)
+    for (;;)
     {
-        IXMLDOMNode *nextItem;
+        IXMLDOMNode *nextItem = NULL;
         DOMNodeType NodeType;
         BSTR NodeName = NULL;
 
-        for (;;)
+        hr = pChildList->nextNode(&nextItem);
+        if (hr != S_OK)
         {
-            hr = pChildList->nextNode(&nextItem);
-            if (hr == S_FALSE)
-            {
-                hr = S_OK;
-                break;
-            }
-
-            hr = nextItem->get_nodeType(&NodeType);
-            if (hr == S_OK)
-            {
-                if (NodeType == NODE_ELEMENT)
-                {
-                    NodeName = NULL;
-                    hr = nextItem->get_baseName(&NodeName);
-                    if (hr == S_OK)
-                    {
-                        if (_wcsicmp(NodeName, L"Node") == 0)
-                        {
-                            CSnapin *pSubSnapin;
-                            hr = ParseSnapin(pMainWnd, mscFile, (IXMLDOMElement *)nextItem, &pSubSnapin);
-                            if (hr == S_OK)
-                            {
-                                pSnapin->m_SubNodes.AddTail(pSubSnapin);
-                            }
-                        }
-                        SysFreeString(NodeName);
-                        NodeName = NULL;
-                    }
-                }
-            }
-
-            nextItem->Release();
+            hr = S_OK;
+            break;
         }
 
-        pChildList->Release();
-
-        if (NodeName)
+        if (nextItem->get_nodeType(&NodeType) == S_OK && NodeType == NODE_ELEMENT &&
+            nextItem->get_baseName(&NodeName) == S_OK)
+        {
+            if (_wcsicmp(NodeName, L"Node") == 0)
+            {
+                CSnapin *pSubSnapin = NULL;
+                HRESULT hrSub = ParseSnapin(pMainWnd, mscFile, (IXMLDOMElement *)nextItem, &pSubSnapin, Depth + 1);
+                if (hrSub == MMC_E_FILE_LIMIT)
+                {
+                    hr = hrSub;
+                }
+                else if (hrSub == S_OK && pSubSnapin)
+                {
+                    pSnapin->m_SubNodes.AddTail(pSubSnapin);
+                }
+            }
             SysFreeString(NodeName);
+        }
+
+        nextItem->Release();
+
+        if (hr == MMC_E_FILE_LIMIT)
+            break;
     }
+
+done:
+    if (pChildList)
+        pChildList->Release();
 
     if (pNodesElement)
         pNodesElement->Release();
+
+    if (pStringElement)
+        pStringElement->Release();
+
+    VariantClear(&SnapinDisplayName);
+    VariantClear(&SnapinCLSID);
+    VariantClear(&SnapinID);
+
+    if (FAILED(hr) && pSnapin)
+    {
+        /* Do not leave a dangling entry in the temporary map */
+        pMainWnd->m_TempNodeMap->Remove(pSnapin->GetNodeId());
+        delete pSnapin;
+        pSnapin = NULL;
+    }
 
     *ppSnapin = pSnapin;
 

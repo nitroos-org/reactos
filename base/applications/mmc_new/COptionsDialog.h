@@ -32,7 +32,7 @@ private:
     CWindow m_ConsoleCustom;
 
     CMainWnd *m_MainWnd;
-    CComPtr<CConsoleWnd> m_Console;
+    CConsoleWnd *m_Console;
 
     HICON m_AppIcon;
     DOCUMENT_MODE m_DocumentMode;

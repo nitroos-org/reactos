@@ -32,8 +32,11 @@ CMainWnd::CMainWnd()
     , m_NextViewId(1)
     , m_RootNode(NULL)
     , m_NextNodeId(1)
+    , m_pScopeTree(NULL)
+    , m_ParsedNodes(0)
     , m_TempNodeMap(NULL)
 {
+    m_pScopeTree = new CScopeTree(this);
     m_FrameThunk.Init(XDefFrameProc, this);
     m_pfnSuperWindowProc = m_FrameThunk.GetWNDPROC();
     ::CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -63,6 +66,10 @@ CMainWnd::CMainWnd()
 
 CMainWnd::~CMainWnd()
 {
+    ResetScope();
+    delete m_pScopeTree;
+    m_pScopeTree = NULL;
+
     DestroyMenu(m_hMenuConsoleSmall);
     DestroyMenu(m_hMenuConsoleLarge);
     ImageList_Destroy(m_hSnapinImageList);
@@ -74,7 +81,8 @@ LRESULT
 CMainWnd::OnCreate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
     CLIENTCREATESTRUCT ccs;
-    LPCTSTR lpFileName = (LPCTSTR)(((LPCREATESTRUCT)lParam)->lpCreateParams);
+    PMMC_START_PARAMS pStart = (PMMC_START_PARAMS)(((LPCREATESTRUCT)lParam)->lpCreateParams);
+    PCWSTR lpFileName = pStart ? pStart->pszFileName : NULL;
     RECT rect;
 
     m_bStandardMenusVisible = TRUE;
@@ -109,6 +117,30 @@ CMainWnd::OnCreate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         PostMessage(WM_COMMAND, IDM_FILE_NEW, NULL);
     }
+    else
+    {
+        /* mmc [file] [/a]: the file is loaded once the window exists */
+        m_Filename = lpFileName;
+        PostMessage(WM_USER_LOAD_FILE, pStart->bAuthorMode ? 1 : 0, 0);
+    }
+    return 0;
+}
+
+LRESULT
+CMainWnd::OnLoadFile(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    InitMain();
+    LoadMscFile(m_Filename);
+
+    /* /a opens the console in author mode, whatever mode it was saved in */
+    if (wParam)
+    {
+        m_DocumentMode = DocumentMode_Author;
+        UpdateMenu();
+    }
+
+    AddToRecentFiles(m_Filename);
+    m_ConsoleNumber++;
     return 0;
 }
 
@@ -532,7 +564,7 @@ CMainWnd::OnMDIForward(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
     HWND hChild = (HWND)m_MDIClient.SendMessage(WM_MDIGETACTIVE, 0, 0);
     if (hChild)
     {
-        WPARAM wParam = MAKEWPARAM(wNotifyCode, wID);
+        WPARAM wParam = MAKEWPARAM(wID, wNotifyCode);
         LPARAM lParam = (LPARAM)hWndCtl;
         ::SendMessage(hChild, WM_COMMAND, wParam, lParam);
     }
@@ -544,6 +576,9 @@ CMainWnd::CreateView(CSnapin *RootNode, CSnapin *SelectedNode)
 {
     MDICREATESTRUCT mcs;
     HWND hChild;
+
+    /* The snap-ins of the console are loaded when the first view is created */
+    ActivateScope();
 
     mcs.szTitle = RootNode->DisplayName().GetString();
     mcs.szClass = CConsoleWnd::GetWndClassName();
@@ -705,10 +740,128 @@ CMainWnd::UpdateNextNodeId(UINT NodeId)
 }
 
 VOID
+CMainWnd::ResetScope()
+{
+    /* Snap-ins first, while the tree they delete their items from is alive; then the console nodes; then the tree */
+    if (m_RootNode)
+        m_RootNode->Deactivate();
+
+    delete m_RootNode;
+    m_RootNode = NULL;
+
+    if (m_pScopeTree)
+    {
+        delete m_pScopeTree;
+        m_pScopeTree = new CScopeTree(this);
+    }
+}
+
+VOID
+CMainWnd::ActivateScope()
+{
+    if (m_RootNode && m_pScopeTree)
+        m_RootNode->Activate(m_pScopeTree, NULL);
+}
+
+VOID
+CMainWnd::ExpandScopeNode(LONG_PTR Handle)
+{
+    CScopeNode *pNode = m_pScopeTree->Find(Handle);
+    if (pNode == NULL || pNode->Owner == NULL)
+        return;
+
+    /* The owner finds the node again by handle after each call into the snap-in */
+    pNode->Owner->Expand(Handle);
+}
+
+void
+CMainWnd::NodeInserted(CScopeNode *pNode)
+{
+    LONG_PTR Handle = pNode->Handle;
+    POSITION pos = m_ViewList.GetHeadPosition();
+    while (pos)
+    {
+        CConsoleWnd *pView = m_ViewList.GetNext(pos);
+        pView->OnScopeNodeInserted(Handle);
+    }
+}
+
+void
+CMainWnd::NodeChanged(CScopeNode *pNode)
+{
+    LONG_PTR Handle = pNode->Handle;
+    POSITION pos = m_ViewList.GetHeadPosition();
+    while (pos)
+    {
+        CConsoleWnd *pView = m_ViewList.GetNext(pos);
+        pView->OnScopeNodeChanged(Handle);
+    }
+}
+
+void
+CMainWnd::NodeDeleting(CScopeNode *pNode)
+{
+    LONG_PTR Handle = pNode->Handle;
+    POSITION pos = m_ViewList.GetHeadPosition();
+    while (pos)
+    {
+        CConsoleWnd *pView = m_ViewList.GetNext(pos);
+        pView->OnScopeNodeDeleting(Handle);
+    }
+}
+
+void
+CMainWnd::NodeExpandRequest(CScopeNode *pNode, BOOL bExpand)
+{
+    LONG_PTR Handle = pNode->Handle;
+    CConsoleWnd *pView = GetActiveChildInfo();
+    if (pView)
+        pView->ExpandScopeNode(Handle, bExpand);
+}
+
+void
+CMainWnd::NodeSelectRequest(CScopeNode *pNode)
+{
+    LONG_PTR Handle = pNode->Handle;
+    CConsoleWnd *pView = GetActiveChildInfo();
+    if (pView)
+        pView->SelectScopeNode(Handle);
+}
+
+int
+CMainWnd::AddScopeIcon(HICON hIcon)
+{
+    /* the image list copies the icon */
+    return ImageList_AddIcon(m_hSnapinImageList, hIcon);
+}
+
+HWND
+CMainWnd::GetMainWindow()
+{
+    return m_hWnd;
+}
+
+int
+CMainWnd::ShowMessage(PCWSTR pszText, PCWSTR pszTitle, UINT uStyle)
+{
+    return ::MessageBoxW(m_hWnd, pszText, pszTitle, uStyle);
+}
+
+void
+CMainWnd::SetStatusText(PCWSTR pszText)
+{
+    CConsoleWnd *pView = GetActiveChildInfo();
+    if (pView)
+        pView->SetStatusBarText((LPWSTR)pszText);
+}
+
+VOID
 CMainWnd::UpdateViews()
 {
     CConsoleWnd *console;
     POSITION pos;
+
+    ActivateScope();
 
     pos = m_ViewList.GetHeadPosition();
     while (pos)
@@ -1038,13 +1191,12 @@ CMainWnd::SaveMscFile(const CAtlString &FileName)
     /* <Views> */
     CHK_HR(mscFile->CreateAndAddElementNode(L"Views", pRootNode, &pViewsNode));
     pos = m_ViewList.GetHeadPosition();
-    do
+    while (pos != NULL)
     {
         console = (CConsoleWnd*)m_ViewList.GetNext(pos);
         if (console)
             console->SaveView(mscFile, pViewsNode);
-
-    } while (pos != NULL);
+    }
     SAFE_RELEASE(pViewsNode); /* </Views> */
 
     /* <ScopeTree> */
@@ -1098,6 +1250,7 @@ CMainWnd::LoadMscFile(const CAtlString &FileName)
     HRESULT hr = S_OK;
 
     m_TempNodeMap = new CSimpleMap<UINT, CSnapin*>();
+    m_ParsedNodes = 0;
 
     VariantInit(&ProgramMode);
 
@@ -1181,14 +1334,8 @@ done:
 
     delete mscFile;
 
-    if (hr == S_FALSE)
-    {
-//        ::MessageBox(NULL, L"Invalid file!", FileName.GetString(), MB_OK);
-    }
-    else if (hr != S_OK)
-    {
-//        ::MessageBox(NULL, L"Failure!", FileName.GetString(), MB_OK);
-    }
+    if (hr != S_OK)
+        DPRINT1("The console file %S was not loaded: 0x%lx\n", FileName.GetString(), hr);
 
     return ERROR_SUCCESS;
 }
