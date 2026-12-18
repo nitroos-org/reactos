@@ -1114,12 +1114,13 @@ static void test_marshal_HDC(void)
     ok(buffer_end == buffer + 4 + sizeof(*wirehdc), "got %p buffer %p\n", buffer_end, buffer);
     wirehdc = (wireHDC)(buffer + 4);
     ok(wirehdc->fContext == WDT_INPROC_CALL, "Context should be WDT_INPROC_CALL instead of 0x%08lx\n", wirehdc->fContext);
-    ok(wirehdc->u.hInproc == (LONG_PTR)hdc, "Marshaled value should be %p instead of %lx\n", hdc, wirehdc->u.hRemote);
+    /* A GDI handle of ReactOS keeps a reuse count in bits 24-31: bit 31 can be set, and the wire value is a 32-bit long */
+    ok(wirehdc->u.hInproc == HandleToLong(hdc), "Marshaled value should be %p instead of %lx\n", hdc, wirehdc->u.hRemote);
 
     init_user_marshal_cb(&umcb, &stub_msg, &rpc_msg, buffer, size, MSHCTX_LOCAL);
     buffer_end = HDC_UserUnmarshal(&umcb.Flags, buffer + 1, &hdc2);
     ok(buffer_end == buffer + 4 + sizeof(*wirehdc), "got %p buffer %p\n", buffer_end, buffer);
-    ok(hdc == hdc2, "Didn't unmarshal properly\n");
+    ok(HandleToLong(hdc) == HandleToLong(hdc2), "Didn't unmarshal properly\n");
     free(buffer);
 
     init_user_marshal_cb(&umcb, &stub_msg, &rpc_msg, NULL, 0, MSHCTX_LOCAL);
@@ -1192,12 +1193,13 @@ static void test_marshal_HBRUSH(void)
     ok(buffer_end == buffer + 4 + sizeof(*wirehbrush), "got %p buffer %p\n", buffer_end, buffer);
     wirehbrush = (wireHBRUSH)(buffer + 4);
     ok(wirehbrush->fContext == WDT_INPROC_CALL, "Context should be WDT_INPROC_CALL instead of 0x%08lx\n", wirehbrush->fContext);
-    ok(wirehbrush->u.hInproc == (LONG_PTR)hBrush, "Marshaled value should be %p instead of %lx\n", hBrush, wirehbrush->u.hRemote);
+    /* see test_marshal_HDC: bit 31 of a GDI handle can be set, the wire value is a 32-bit long */
+    ok(wirehbrush->u.hInproc == HandleToLong(hBrush), "Marshaled value should be %p instead of %lx\n", hBrush, wirehbrush->u.hRemote);
 
     init_user_marshal_cb(&umcb, &stub_msg, &rpc_msg, buffer, size, MSHCTX_LOCAL);
     buffer_end = HBRUSH_UserUnmarshal(&umcb.Flags, buffer + 1, &hBrush2);
     ok(buffer_end == buffer + 4 + sizeof(*wirehbrush), "got %p buffer %p\n", buffer_end, buffer);
-    ok(hBrush == hBrush2, "Didn't unmarshal properly\n");
+    ok(HandleToLong(hBrush) == HandleToLong(hBrush2), "Didn't unmarshal properly\n");
     free(buffer);
 
     init_user_marshal_cb(&umcb, &stub_msg, &rpc_msg, NULL, 0, MSHCTX_LOCAL);
