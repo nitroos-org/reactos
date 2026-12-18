@@ -415,8 +415,10 @@ static void free_string( TBUTTON_INFO *btn )
 /*
  * TB_GETBUTTON hands out the pointer of the button's own copy of its text. An application that changes a button by
  * TB_GETBUTTON, TB_DELETEBUTTON and TB_INSERTBUTTON(A) with the button it got (MFC's CToolBar does this) gives that
- * pointer back after the delete. The string of a deleted button is therefore kept (not freed) in a small list; an
- * insert that is given such a pointer takes the string over, as a Unicode string whatever the message.
+ * pointer back after the delete. The string of a deleted button is therefore kept (not freed) in a small list; the
+ * wide insert (TB_INSERTBUTTONW, TB_ADDBUTTONSW) that is given such a pointer takes the string over. The ANSI insert
+ * does not take it: it reads the kept string as an ANSI string, which is one space for a text that starts with a space
+ * (Windows 10, measured: the same, one character).
  */
 static void park_string( TOOLBAR_INFO *infoPtr, TBUTTON_INFO *btn )
 {
@@ -2177,7 +2179,7 @@ TOOLBAR_InternalInsertButtonsT(TOOLBAR_INFO *infoPtr, INT iIndex, UINT nAddButto
         else
             str = lpTbb[iButton].iString;
 #ifdef __REACTOS__
-        if (take_parked_string( infoPtr, str ))
+        if (fUnicode && take_parked_string( infoPtr, str ))
             btnPtr->iString = str;
         else
 #endif
