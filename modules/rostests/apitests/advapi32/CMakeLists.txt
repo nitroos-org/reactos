@@ -44,6 +44,7 @@ list(APPEND SOURCE
     NotifyServiceGiveBack.c
     NotifyServiceScm.c
     ServiceRequestChecks.c
+    ServiceRequestChecksRefused.c
     TimeZoneKeys.c
     BuildSecurityDescriptor.c
     NamedPipeSD.c
@@ -73,6 +74,8 @@ list(APPEND SOURCE
     EventLogSecurityAccess.c
     EventLogCallerAccess.c
     EventLogCountedNames.c
+    EventLogNullNames.c
+    ReportEventNullArray.c
     ReportEventNullStrings.c
     AnonymousLocalServers.c
     AnonymousTokenRows.c
@@ -110,6 +113,7 @@ list(APPEND SOURCE
     AccountLockout.c
     SddlSidAliases.c
     LogonUserUserRights.c
+    LsaCountedRefusals.c
     LsaDomainNameCounted.c
     LsaLookupCounts.c
     LsaLookupNameSplit.c

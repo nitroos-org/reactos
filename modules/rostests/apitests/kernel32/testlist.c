@@ -13,6 +13,7 @@ extern void func_ProtectViewDirtyFlush(void);
 extern void func_ProtectViewRange(void);
 extern void func_ProtectViewShapes(void);
 extern void func_ViewGuardTiling(void);
+extern void func_ViewGuardTilingInterior(void);
 extern void func_MapViewOfFileBase(void);
 extern void func_MapViewCopyExecute(void);
 extern void func_MapViewCopyExecuteRights(void);
@@ -62,6 +63,7 @@ extern void func_ConditionVariableEndedSleeper(void);
 extern void func_ProcessExitThreads(void);
 extern void func_ConsoleCP(void);
 extern void func_ConsoleHistoryBounds(void);
+extern void func_ConsoleHistoryBoundsPrivate(void);
 extern void func_CopyFile2(void);
 extern void func_CopyFile2Identity(void);
 extern void func_CopyFileStreams(void);
@@ -76,6 +78,7 @@ extern void func_ConsoleUtf8CP(void);
 extern void func_ConsoleCreateRace(void);
 extern void func_ConsoleOrphanChild(void);
 extern void func_ConsoleOutputRegion(void);
+extern void func_ConsoleViewMinimized(void);
 extern void func_UnbufferedReadLimit(void);
 extern void func_ConsoleInheritForeign(void);
 extern void func_ConsoleCancelIo(void);
@@ -88,12 +91,17 @@ extern void func_ConsoleDisplayMode(void);
 extern void func_ConsoleKeyShortcuts(void);
 extern void func_ConsoleQuickEdit(void);
 extern void func_ConsoleReadInitialChars(void);
+extern void func_ConsoleReadInitialCharsPrivate(void);
+extern void func_ConsoleStartupCounts(void);
 extern void func_ConsoleReflow(void);
 extern void func_ConsoleResize(void);
 extern void func_ConsoleViewFollow(void);
 extern void func_ConsoleViewWithinLargest(void);
 extern void func_ConsoleVdmRegister(void);
+extern void func_ConsoleVdmRegisterChecks(void);
 extern void func_ConsoleWindowRectBounds(void);
+extern void func_ConsoleWindowRectBeyondBuffer(void);
+extern void func_ConsoleStartupSizes(void);
 extern void func_ConsoleFramebufferCommit(void);
 extern void func_ConsoleVirtualTerminal(void);
 extern void func_ConsoleVirtualTerminalInput(void);
@@ -101,6 +109,7 @@ extern void func_ConPty(void);
 extern void func_ConsoleWriteLatency(void);
 extern void func_ConsoleBadBuffer(void);
 extern void func_ConsoleAliases(void);
+extern void func_ConsoleAliasEmpty(void);
 extern void func_ConsoleBigWrite(void);
 extern void func_ConsoleBigCellWrite(void);
 extern void func_ConsoleFillWide(void);
@@ -398,6 +407,7 @@ const struct test winetest_testlist[] =
     { "ProtectViewRange",            func_ProtectViewRange },
     { "ProtectViewShapes",           func_ProtectViewShapes },
     { "ViewGuardTiling",             func_ViewGuardTiling },
+    { "ViewGuardTilingInterior",     func_ViewGuardTilingInterior },
     { "MapViewOfFileBase",           func_MapViewOfFileBase },
     { "MapViewCopyExecute",         func_MapViewCopyExecute },
     { "MapViewCopyExecuteRights",   func_MapViewCopyExecuteRights },
@@ -451,6 +461,7 @@ const struct test winetest_testlist[] =
     { "ProcessExitThreads",          func_ProcessExitThreads },
     { "ConsoleCP",                   func_ConsoleCP },
     { "ConsoleHistoryBounds",        func_ConsoleHistoryBounds },
+    { "ConsoleHistoryBoundsPrivate", func_ConsoleHistoryBoundsPrivate },
     { "CopyFile2",                   func_CopyFile2 },
     { "CopyFile2Identity",           func_CopyFile2Identity },
     { "CopyFileStreams",             func_CopyFileStreams },
@@ -465,6 +476,7 @@ const struct test winetest_testlist[] =
     { "ConsoleCreateRace",           func_ConsoleCreateRace },
     { "ConsoleOrphanChild",          func_ConsoleOrphanChild },
     { "ConsoleOutputRegion",         func_ConsoleOutputRegion },
+    { "ConsoleViewMinimized",        func_ConsoleViewMinimized },
     { "UnbufferedReadLimit",         func_UnbufferedReadLimit },
     { "ConsoleInheritForeign",       func_ConsoleInheritForeign },
     { "ConsoleCancelIo",            func_ConsoleCancelIo },
@@ -479,10 +491,15 @@ const struct test winetest_testlist[] =
     { "ConsoleResize",               func_ConsoleResize },
     { "ConsoleQuickEdit",            func_ConsoleQuickEdit },
     { "ConsoleReadInitialChars",     func_ConsoleReadInitialChars },
+    { "ConsoleReadInitialCharsPrivate", func_ConsoleReadInitialCharsPrivate },
+    { "ConsoleStartupCounts",        func_ConsoleStartupCounts },
     { "ConsoleViewFollow",           func_ConsoleViewFollow },
     { "ConsoleViewWithinLargest",    func_ConsoleViewWithinLargest },
     { "ConsoleVdmRegister",          func_ConsoleVdmRegister },
+    { "ConsoleVdmRegisterChecks",    func_ConsoleVdmRegisterChecks },
     { "ConsoleWindowRectBounds",     func_ConsoleWindowRectBounds },
+    { "ConsoleWindowRectBeyondBuffer", func_ConsoleWindowRectBeyondBuffer },
+    { "ConsoleStartupSizes",         func_ConsoleStartupSizes },
     { "ConsoleFramebufferCommit",    func_ConsoleFramebufferCommit },
     { "ConsoleVirtualTerminal",      func_ConsoleVirtualTerminal },
     { "ConsoleVirtualTerminalInput", func_ConsoleVirtualTerminalInput },
@@ -490,6 +507,7 @@ const struct test winetest_testlist[] =
     { "ConsoleWriteLatency",         func_ConsoleWriteLatency },
     { "ConsoleBadBuffer",            func_ConsoleBadBuffer },
     { "ConsoleAliases",              func_ConsoleAliases },
+    { "ConsoleAliasEmpty",           func_ConsoleAliasEmpty },
     { "ConsoleBigWrite",             func_ConsoleBigWrite },
     { "ConsoleBigCellWrite",         func_ConsoleBigCellWrite },
     { "ConsoleFillWide",             func_ConsoleFillWide },

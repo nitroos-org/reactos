@@ -3,6 +3,7 @@ add_subdirectory(load_notifications)
 add_subdirectory(empty_dll)
 add_subdirectory(shared_ro_dll)
 add_subdirectory(notcached_dll)
+add_subdirectory(shrpage_dll)
 add_subdirectory(crtkeydtor)
 add_subdirectory(imgplace_nonlaa)
 add_subdirectory(loadinit)
@@ -12,6 +13,7 @@ include_directories($<TARGET_FILE_DIR:load_notifications>)
 include_directories($<TARGET_FILE_DIR:empty_dll>)
 include_directories($<TARGET_FILE_DIR:shared_ro_dll>)
 include_directories($<TARGET_FILE_DIR:notcached_dll>)
+include_directories($<TARGET_FILE_DIR:shrpage_dll>)
 include_directories($<TARGET_FILE_DIR:crtkeydtor>)
 include_directories($<TARGET_FILE_DIR:imgplace_nonlaa>)
 spec2def(ntdll_apitest.exe ntdll_apitest.spec)
@@ -182,6 +184,8 @@ list(APPEND SOURCE
     NtQuerySystemHandleList.c
     NtQuerySystemProcessList.c
     NtQuerySystemModuleList.c
+    NtQuerySystemHandleListIdentification.c
+    NtQuerySystemModuleListIdentification.c
     NtQuerySystemHandleTypeIndex.c
     NtQuerySystemInformation.c
     NtQuerySystemTime.c
@@ -323,7 +327,9 @@ list(APPEND SOURCE
     SectionViewGuardTouch.c
     SectionViewProtect.c
     SectionViewProtectModifiers.c
+    SectionViewRegions.c
     SectionVirtualLockLeak.c
+    SharedDllPageOut.c
     StackGuardCommitLimit.c
     strcpy_s.c
     RtlWaitOnAddress.c
@@ -385,6 +391,7 @@ add_rc_deps(testdata.rc
     ${CMAKE_CURRENT_BINARY_DIR}/empty_dll/empty_dll.dll
     ${CMAKE_CURRENT_BINARY_DIR}/shared_ro_dll/shared_ro_dll.dll
     ${CMAKE_CURRENT_BINARY_DIR}/notcached_dll/notcached_dll.dll
+    ${CMAKE_CURRENT_BINARY_DIR}/shrpage_dll/shrpage_dll.dll
     ${CMAKE_CURRENT_BINARY_DIR}/imgplace_nonlaa/imgplace_nonlaa.exe
     ${CMAKE_CURRENT_BINARY_DIR}/crtkeydtor/crtkeydtor.dll
     ${CMAKE_CURRENT_BINARY_DIR}/crtkeydtor/crtkeydtor_static.exe
@@ -417,7 +424,7 @@ target_link_libraries(ntdll_apitest ntdll_crt_test_lib rtl_test_lib wine uuid ${
 set_module_type(ntdll_apitest win32cui)
 add_delay_importlibs(ntdll_apitest advapi32)
 add_importlibs(ntdll_apitest msvcrt kernel32 ntdll)
-add_dependencies(ntdll_apitest imgplace_nonlaa load_notifications empty_dll shared_ro_dll notcached_dll crtkeydtor crtkeydtor_static crtkeydtor_tls crtkeydtor_tls_static)
+add_dependencies(ntdll_apitest imgplace_nonlaa load_notifications empty_dll shared_ro_dll notcached_dll shrpage_dll crtkeydtor crtkeydtor_static crtkeydtor_tls crtkeydtor_tls_static)
 
 add_rostests_file(TARGET ntdll_apitest)
 add_rostests_file(TARGET ntdll_apitest SUBDIR testdata)

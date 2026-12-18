@@ -18,6 +18,7 @@ list(APPEND SOURCE
     ProtectViewRange.c
     ProtectViewShapes.c
     ViewGuardTiling.c
+    ViewGuardTilingInterior.c
     MapViewOfFileBase.c
     MapViewCopyExecute.c
     Placeholder.c
@@ -54,6 +55,7 @@ list(APPEND SOURCE
     ProcessExitThreads.c
     ConsoleCP.c
     ConsoleHistoryBounds.c
+    ConsoleHistoryBoundsPrivate.c
     CopyFile2.c
     CopyFile2Identity.c
     CopyFileStreams.c
@@ -68,6 +70,7 @@ list(APPEND SOURCE
     ConsoleCreateRace.c
     ConsoleOrphanChild.c
     ConsoleOutputRegion.c
+    ConsoleViewMinimized.c
     UnbufferedReadLimit.c
     ConsoleInheritForeign.c
     ConsoleCancelIo.c
@@ -80,12 +83,17 @@ list(APPEND SOURCE
     ConsoleKeyShortcuts.c
     ConsoleQuickEdit.c
     ConsoleReadInitialChars.c
+    ConsoleReadInitialCharsPrivate.c
+    ConsoleStartupCounts.c
     ConsoleReflow.c
     ConsoleResize.c
     ConsoleViewFollow.c
     ConsoleViewWithinLargest.c
     ConsoleVdmRegister.c
+    ConsoleVdmRegisterChecks.c
     ConsoleWindowRectBounds.c
+    ConsoleWindowRectBeyondBuffer.c
+    ConsoleStartupSizes.c
     ConsoleFramebufferCommit.c
     ConsoleVirtualTerminal.c
     ConsoleVirtualTerminalInput.c
@@ -93,6 +101,7 @@ list(APPEND SOURCE
     ConsoleWriteLatency.c
     ConsoleBadBuffer.c
     ConsoleAliases.c
+    ConsoleAliasEmpty.c
     ConsoleBigWrite.c
     ConsoleBigCellWrite.c
     ConsoleFillWide.c

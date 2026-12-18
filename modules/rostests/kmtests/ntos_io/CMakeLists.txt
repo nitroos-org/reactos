@@ -111,6 +111,20 @@ target_compile_definitions(iopnpgonechild_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET iopnpgonechild_drv)
 
 #
+# IoThreadExitIrp: a request built for a thread during the close of its process's handles
+#
+list(APPEND IOTHREADEXITIRP_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    IoThreadExitIrp_drv.c)
+
+add_library(iothreadexitirp_drv MODULE ${IOTHREADEXITIRP_DRV_SOURCE})
+set_module_type(iothreadexitirp_drv kernelmodedriver)
+target_link_libraries(iothreadexitirp_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(iothreadexitirp_drv ntoskrnl hal)
+target_compile_definitions(iothreadexitirp_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET iothreadexitirp_drv)
+
+#
 # IoPnpVolumeRemove: the removal requests of a disk with a mounted volume
 #
 list(APPEND IOPNPVOLUMEREMOVE_DRV_SOURCE

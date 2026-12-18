@@ -355,6 +355,17 @@ static void test_enum_path(void)
         ok(!count && !names, "EnumFolders(full name of %u characters) returned %lu names\n", cases[i].full_length, count);
     }
 
+    /* the full name that fills the buffer up to the last character: refused */
+    enum_path_with_full_length(258, path);
+    start = count = 0;
+    names = NULL;
+    RPC_CALL(SchRpcEnumTasks(path, 0, &start, 0, &count, &names));
+    ok(hr == HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE), "EnumTasks(full name of 258 characters): 0x%lx\n", hr);
+    start = count = 0;
+    names = NULL;
+    RPC_CALL(SchRpcEnumFolders(path, 0, &start, 0, &count, &names));
+    ok(hr == HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE), "EnumFolders(full name of 258 characters): 0x%lx\n", hr);
+
     /* a folder that is there lists its tasks as before */
     start = count = 0;
     names = NULL;
