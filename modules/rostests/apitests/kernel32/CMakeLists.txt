@@ -50,6 +50,7 @@ list(APPEND SOURCE
     CalendarDayNames.c
     CalendarInfo.c
     CompareStringEqualPrefix.c
+    CompareStringDigitsAsNumbers.c
     CompareStringScriptDigits.c
     ConditionVariableEndedSleeper.c
     ProcessExitThreads.c
