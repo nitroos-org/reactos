@@ -48,6 +48,7 @@
 
 ;; osdetect
 @ stdcall CreateNTOSInstallationsList(ptr)
+@ stdcall GetUpdateSystemPartition(ptr ptr)
 @ stdcall FindSubStrI(wstr wstr)
 
 ;; settings

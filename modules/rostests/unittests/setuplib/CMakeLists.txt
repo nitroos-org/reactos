@@ -15,6 +15,7 @@ list(APPEND SOURCE
     GptLayout.c
     IsValidInstallDirectory.c
     KeylessEntries.c
+    MbrHomeEntries.c
     UnattendParse.c
     testlist.c
     precomp.h)
