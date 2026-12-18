@@ -63,7 +63,7 @@ BOOL ActionsReason(UINT Id, const DM_DISK *Disk, const DM_REGION *Region, PWSTR 
 VOID ActionsBuildMenu(HMENU hMenu, const DM_DISK *Disk, const DM_REGION *Region, BOOL Context);
 BOOL ActionsRun(HWND hOwner, UINT Id, const DM_DISK *Disk, const DM_REGION *Region, PDM_MODEL Model);
 
-/* diskmgmt.c */
+/* dmview.c */
 BOOL LoadStringBuffer(UINT Id, PWSTR Buffer, int Count);
 
 #endif
