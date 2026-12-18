@@ -23,6 +23,7 @@ typedef struct _NTOS_INSTALLATION
     ULONG DiskNumber;
     ULONG PartitionNumber;
     PVOLENTRY Volume; // PVOLINFO
+    PVOLENTRY StoreVolume;          // The volume whose boot store (freeldr.ini) holds the entry this was found by
     WCHAR InstallationName[MAX_PATH];
     WCHAR VendorName[MAX_PATH];
     // CHAR Data[ANYSIZE_ARRAY];
@@ -60,6 +61,122 @@ ResolveKeylessPaths(
     _In_ ULONG PartCount,
     _Inout_updates_(PartCount) PKEYLESS_PART Parts,
     _In_ PKEYLESS_HOLDS_ROUTINE Holds);
+
+/*
+ * A boot entry of an MBR disk that carries no identity of its partition (an installation made before there were
+ * any) names it by its position only: multi(0)disk(0)rdisk(N)partition(M)\path. The position is the one of the
+ * time of the installation; after the disk was moved (another disk 0 in front of it) it names another disk.
+ * The partition number M is the number of the partition on its own disk, which a move does not change: an entry
+ * whose M is the number of the partition that holds the boot store (freeldr.ini) lists the installation on
+ * that same partition, the boot store being written to the system partition of the installation.
+ *
+ * ArcPathPartitionNumber: the M of "partition(M)" in an ARC path, or 0 when the path has none.
+ * EntryNamesHomePartition: the path names the partition number HomePartitionNumber and has a path after it
+ * (the Tail, starting with a backslash, returned in *Tail).
+ */
+/* The path after the ARC name of the entry (starting with a backslash), or NULL when there is none */
+PCWSTR
+NTAPI
+ArcPathTail(
+    _In_ PCWSTR ArcPath);
+
+/*
+ * The same, normalized for comparing: one pair of enclosing quotes of the ARC path taken off (a quoted SystemPath
+ * is tolerated by the boot store code) and trailing backslashes removed. Returns FALSE when no path is left.
+ */
+BOOLEAN
+NTAPI
+ArcPathNormalizedTail(
+    _In_ PCWSTR ArcPath,
+    _Out_writes_(cchTail) PWSTR Tail,
+    _In_ SIZE_T cchTail);
+
+/*
+ * The paths (normalized tails) that the entries of one boot store name by position on the store's own partition.
+ * More distinct paths than the set holds: the set overflows and from then on answers "named" for every path (the
+ * safe direction: an entry may then be left out of the list, but is never given to the wrong installation).
+ */
+#define MAX_NAMED_TAILS 8
+
+typedef struct _NAMED_TAILS
+{
+    ULONG Count;
+    BOOLEAN Overflow;
+    WCHAR Tails[MAX_NAMED_TAILS][MAX_PATH];
+} NAMED_TAILS, *PNAMED_TAILS;
+
+VOID
+NTAPI
+NamedTailsInit(
+    _Out_ PNAMED_TAILS Set);
+
+VOID
+NTAPI
+NamedTailsAdd(
+    _Inout_ PNAMED_TAILS Set,
+    _In_ PCWSTR Tail);
+
+BOOLEAN
+NTAPI
+NamedTailsContains(
+    _In_ PNAMED_TAILS Set,
+    _In_ PCWSTR Tail);
+
+ULONG
+NTAPI
+ArcPathPartitionNumber(
+    _In_ PCWSTR ArcPath);
+
+BOOLEAN
+NTAPI
+EntryNamesHomePartition(
+    _In_ PCWSTR ArcPath,
+    _In_ ULONG HomePartitionNumber,
+    _Out_ PCWSTR* Tail);
+
+/*
+ * Which installation a boot entry of an MBR disk without identity names, from five facts the caller has found:
+ *  PositionHolds   the position the path says (rdisk/partition) holds an installation at the path
+ *  PositionIsHome  ... and that is the partition that holds the boot store the entry is in
+ *  PositionClaimed ... and that is another partition whose OWN boot store lists the installation on it
+ *  HomeHolds       the partition that holds the boot store has an installation at the path and its number is the
+ *                  partition number of the entry (EntryNamesHomePartition)
+ *  HomeNamedByPosition  another entry of the SAME boot store with the SAME path (after the ARC name) already names
+ *                  the installation on the home partition by its position (then this entry is not the home
+ *                  installation's, whatever its position's store says); an entry with another path is not
+ *                  affected: a disk with two installations (\ReactOS, \Nitro) keeps both after one is updated
+ * The position wins (the default second-disk installation has its entry in the boot store of disk 0 and says
+ * rdisk(1)); the home partition is taken only where the position names nothing, or names an installation that
+ * another store already claims for itself (two disks installed one after the other have the same path), and
+ * the store does not already name its home installation by position.
+ */
+typedef enum _ENTRY_OWNER
+{
+    EntryOwnerNone = 0,
+    EntryOwnerPosition,
+    EntryOwnerHome
+} ENTRY_OWNER;
+
+ENTRY_OWNER
+NTAPI
+ChooseEntryOwner(
+    _In_ BOOLEAN PositionHolds,
+    _In_ BOOLEAN PositionIsHome,
+    _In_ BOOLEAN PositionClaimed,
+    _In_ BOOLEAN HomeHolds,
+    _In_ BOOLEAN HomeNamedByPosition);
+
+/*
+ * The system partition of an update or repair of the installation Installation (installed on InstallPartition): the
+ * partition whose boot store listed it (the system partition the machine boots through: disk 0's for the default
+ * second-disk installation, its own for an installation with its own store), when that is a formatted partition;
+ * otherwise the installation's own partition. No partition is created.
+ */
+PPARTENTRY
+NTAPI
+GetUpdateSystemPartition(
+    _In_opt_ PNTOS_INSTALLATION Installation,
+    _In_ PPARTENTRY InstallPartition);
 
 // EnumerateNTOSInstallations
 PGENERIC_LIST
