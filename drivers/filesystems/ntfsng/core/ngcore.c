@@ -72,6 +72,11 @@ extern bool (*kshim_icache_ok)(struct inode *i);
 extern void (*kshim_icache_evicting)(struct inode *i);
 extern void (*kshim_icache_added)(struct inode *i);
 unsigned long kshim_pc_soft_limit(void);
+unsigned long kshim_icache_unused_max(void);
+extern unsigned long kshim_evicted_by[KSHIM_EVICT_REASONS];
+extern unsigned long kshim_first_evict_reason, kshim_first_evict_unused, kshim_first_evict_pages;
+extern int kshim_first_evict_seen;
+extern unsigned long kshim_icache_evicted;
 
 #define NGC_SDC_N 16
 #define NGC_SDC_MAX 2048
@@ -147,7 +152,7 @@ struct ngc_vol {
 	 */
 	struct ngc_stat *stc;
 	unsigned int stc_mask;
-	unsigned long stc_hits, stc_stores;
+	unsigned long stc_hits, stc_stores, stc_voided, stc_loads;
 	/* Names that ngc_lookup found lately (see ngc_nc_find).  Everything that uses or changes it holds the volume lock. */
 	struct ngc_ncache *nc;
 	unsigned long nc_hits, nc_stores;
@@ -191,6 +196,7 @@ static unsigned long ngc_nc_bad;
 static void ngc_sdc_drop(struct ngc_vol *v, unsigned long long mft_no);
 static void ngc_stc_evicting(struct inode *i);
 static void ngc_stc_added(struct inode *i);
+static void ngc_stc_alloc(struct ngc_vol *v);
 static void ngc_stc_free(struct ngc_vol *v);
 static void ngc_nc_free(struct ngc_vol *v);
 static void ngc_nc_dirty(struct ngc_vol *v, struct inode *dir);
@@ -874,6 +880,7 @@ static int ngc_mount_pass(void *osdev, unsigned long long size, unsigned int sec
 	kfree(fc);
 	/* MFT records are read for every lookup and listing: keep up to 16 MB of them cached (less on small machines). */
 	NTFS_SB(v->sb)->mft_ino->i_mapping->kshim_pc_max = min_t(unsigned long, 4096, kshim_pc_soft_limit() / 2);
+	ngc_stc_alloc(v);
 	*out = v;
 	return 0;
 fail_fc:
@@ -1626,10 +1633,46 @@ static bool ngc_stat_lite(struct inode *vi, struct ngc_stat *st)
 	return true;
 }
 
-/* The compact stat cache (struct ngc_vol): slots by record number, a power of two between 16384 and 65536 (262144 on 64 bits) by memory size (one slot per 16 KB, rounded up). */
+/*
+ * The compact stat cache (struct ngc_vol): slots by record number, NGC_STC_PER_INODE slots per unused inode the inode
+ * cache keeps (kshim_icache_unused_max), rounded up to a power of two.  It serves the files of a listing whose inodes
+ * the inode cache no longer holds, so it is sized by that cache, not by memory.  Measured: a listing finds nearly all
+ * of its evicted files again while they are no more than the slots, and hardly any once they are more (a listing in
+ * record order overwrites its own slots): a directory of up to the inode limit times (NGC_STC_PER_INODE + 1) entries
+ * is listed again without reading its records.  8 keeps 60,000 entries at 2 GB (limit 8,192) and 120,000 at 4 GB
+ * (limit 16,384): 5 MB and 10 MB a volume, where one slot per 16 KB of memory made 10 MB and 20 MB.
+ */
+#ifndef NGC_STC_PER_INODE
+#define NGC_STC_PER_INODE 8
+#endif
 static struct ngc_stat *ngc_stc_slot(struct ngc_vol *v, u64 mft_no)
 {
 	return v->stc ? &v->stc[mft_no & v->stc_mask] : NULL;
+}
+
+/*
+ * At the end of a mount pass, before the volume is used: one nonpaged block for the volume's life (freed at unmount).
+ * The allocation is optional (__GFP_NOWARN: its failure is no pool shortage, which would make every cache trim to its
+ * floor): without it the volume mounts with the cache off.  Never allocated later, so eviction allocates nothing.
+ */
+static void ngc_stc_alloc(struct ngc_vol *v)
+{
+	unsigned long n = NGC_STC_PER_INODE * kshim_icache_unused_max();
+	struct ngc_stat *t;
+	if (!n || v->stc)
+		return;
+	if (n & (n - 1))
+		n = 1UL << (ilog2(n) + 1);
+	t = kvzalloc(n * sizeof(*t), GFP_NOFS | __GFP_NOWARN);
+	if (!t) {
+		printk(KERN_WARNING "stat cache of %lu entries (%lu KB) not allocated: listings read evicted inodes again\n",
+		       n, (unsigned long)(n * sizeof(*t) / 1024));
+		return;
+	}
+	kshim_icache_lock();
+	v->stc = t;
+	v->stc_mask = n - 1;
+	kshim_icache_unlock();
 }
 
 /* Inode-cache lock held; the inode was taken off the unused list and nothing references it. */
@@ -1639,24 +1682,8 @@ static void ngc_stc_evicting(struct inode *i)
 	struct ntfs_inode *ni = NTFS_I(i);
 	struct ngc_stat *slot;
 	struct ngc_stat st;
-	if (!v || NInoAttr(ni) || ni->mft_no < FILE_first_user || (i->i_state & I_DIRTY))
+	if (!v || !v->stc || NInoAttr(ni) || ni->mft_no < FILE_first_user || (i->i_state & I_DIRTY))
 		return;
-	if (!v->stc) {
-		unsigned long n = ngos_physical_pages() / 4;
-		/* A listing of a directory with more entries than slots finds hardly any of them again (a second listing reads
-		 * every inode again): one slot per 16 KB of memory, rounded UP to a power of two (a guest of 4 GB has a few pages
-		 * less than 4 GB, which rounded down halved the table), 5 MB at 1 GB, 10 MB at 2 GB, 20 MB (262144 slots) above 2 GB where the
-		 * pointers are 64 bits wide; a 32-bit system keeps 65536 (its nonpaged pool is small). The table is one
-		 * nonpaged block, not shrinkable; when it cannot be allocated the cache stays off. */
-		unsigned long cap = sizeof(void *) > 4 ? 262144 : 65536;
-		n = n > cap ? cap : n < 16384 ? 16384 : n;
-		if (n & (n - 1))
-			n = 1UL << (ilog2(n) + 1);
-		v->stc = kvzalloc(n * sizeof(*v->stc), GFP_NOFS);
-		if (!v->stc)
-			return;
-		v->stc_mask = n - 1;
-	}
 	memset(&st, 0, sizeof(st));
 	if (!ngc_stat_lite(i, &st))
 		return;
@@ -1674,8 +1701,10 @@ static void ngc_stc_added(struct inode *i)
 	if (!v || !v->stc)
 		return;
 	slot = ngc_stc_slot(v, no);
-	if ((slot->mft_ref & 0xffffffffffffULL) == no)
+	if ((slot->mft_ref & 0xffffffffffffULL) == no && slot->mft_ref) {
 		slot->mft_ref = 0;
+		v->stc_voided++;
+	}
 }
 
 /* Inode-cache lock held: the kept stat of the file of an index entry (record number and sequence number as in @mref), or false. */
@@ -1687,6 +1716,31 @@ static bool ngc_stc_lookup(struct ngc_vol *v, u64 mref, struct ngc_stat *st)
 	*st = *slot;
 	v->stc_hits++;
 	return true;
+}
+
+_Static_assert(NGC_EVICT_REASONS == KSHIM_EVICT_REASONS, "one eviction counter per kshim reason");
+void ngc_cache_stats(ngc_vol *v, struct ngc_cachestats *cs)
+{
+	int k;
+	memset(cs, 0, sizeof(*cs));
+	kshim_icache_lock();
+	for (k = 0; k < NGC_EVICT_REASONS && k < KSHIM_EVICT_REASONS; k++)
+		cs->evicted[k] = kshim_evicted_by[k];
+	cs->first_seen = kshim_first_evict_seen;
+	cs->first_reason = kshim_first_evict_reason;
+	cs->first_unused = kshim_first_evict_unused;
+	cs->first_pages = kshim_first_evict_pages;
+	cs->unused = v->sb->kshim_lru_count;
+	cs->unused_max = kshim_icache_unused_max();
+	cs->unused_bytes = v->sb->kshim_lru_bytes;
+	cs->cache_pages = kshim_pc_pages;
+	cs->stc_slots = v->stc ? (unsigned long long)v->stc_mask + 1 : 0;
+	cs->stc_bytes = cs->stc_slots * sizeof(*v->stc);
+	cs->stc_stores = v->stc_stores;
+	cs->stc_hits = v->stc_hits;
+	cs->stc_voided = v->stc_voided;
+	cs->stc_loads = v->stc_loads;
+	kshim_icache_unlock();
 }
 
 static void ngc_stc_free(struct ngc_vol *v)
@@ -2057,6 +2111,8 @@ static int ngc_readdir_full_impl(ngc_vol *v, ngc_node *dirn, ngc_dirent_t fn, vo
 		kshim_icache_lock();
 		child = kshim_icache_peek(dir->i_sb, na.mft_no, ntfs_test_inode, &na);
 		done = child ? ngc_stat_lite(child, &e.st) : ngc_stc_lookup(v, x->mref, &e.st);
+		if (!done)
+			v->stc_loads++;	/* the inode is read for this entry (ngc_cache_stats) */
 		kshim_icache_unlock();
 		gerr = done ? 0 : ngc_iget(v, na.mft_no, &cn);
 		if (!done && !gerr) {

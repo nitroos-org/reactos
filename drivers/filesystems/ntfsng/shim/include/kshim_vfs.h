@@ -494,6 +494,12 @@ struct super_block {
 	struct user_namespace *s_user_ns;
 	u8 s_uuid[16];
 };
+/*
+ * What made the inode cache evict an unused inode (kshim_evicted_by, counted when the inode is evicted): more unused
+ * inodes than the count limit, more bytes than the byte limit, more cache pages than the soft limit, the memory pressure
+ * trim, and an explicit flush (unmount, purge).
+ */
+enum { KSHIM_EVICT_COUNT, KSHIM_EVICT_BYTES, KSHIM_EVICT_PAGES, KSHIM_EVICT_PRESSURE, KSHIM_EVICT_FLUSH, KSHIM_EVICT_REASONS };
 static inline bool sb_rdonly(const struct super_block *sb) { return sb->s_flags & SB_RDONLY; }
 int sb_set_blocksize(struct super_block *sb, int size);
 int sb_min_blocksize(struct super_block *sb, int size);

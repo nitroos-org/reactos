@@ -123,6 +123,41 @@ static void LockReport(const char *wl, const LOCK_STATS *a, const LOCK_STATS *b)
     }
 }
 
+/* The inode cache and the stat cache of the volume (ntfsng FSCTL_NG_CACHE_STATS, nt/ntfsng.h, core/ngapi.h) */
+#define FSCTL_NG_CACHE_STATS CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xA44, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+typedef struct
+{
+    ULONG Version, Fields;
+    ULONGLONG Field[32];
+} CACHE_STATS;
+enum { CS_EV_COUNT, CS_EV_BYTES, CS_EV_PAGES, CS_EV_PRESSURE, CS_EV_FLUSH, CS_FIRST_SEEN, CS_FIRST_REASON, CS_FIRST_UNUSED,
+       CS_FIRST_PAGES, CS_UNUSED, CS_UNUSED_MAX, CS_UNUSED_BYTES, CS_CACHE_PAGES, CS_STC_SLOTS, CS_STC_BYTES, CS_STC_STORES,
+       CS_STC_HITS, CS_STC_VOIDED, CS_STC_LOADS, CS_FIELDS };
+static const char *EvictReason[] = { "count", "bytes", "pages", "pressure", "flush" };
+
+/* One line of the cache statistics after workload @wl (absolute values since the driver started; diff two lines) */
+static void CacheReport(const char *wl)
+{
+    CACHE_STATS c;
+    DWORD n;
+    char line[512];
+    const ULONGLONG *f = c.Field;
+    if (Volume == INVALID_HANDLE_VALUE ||
+        !DeviceIoControl(Volume, FSCTL_NG_CACHE_STATS, NULL, 0, &c, sizeof(c), &n, NULL) || n != sizeof(c) ||
+        c.Version != 1 || c.Fields < CS_FIELDS)
+        return;
+    _snprintf(line, sizeof(line),
+              "NGB-CACHE:%s evicted count=%I64u bytes=%I64u pages=%I64u pressure=%I64u flush=%I64u first=%s/%I64u/%I64u "
+              "unused=%I64u/%I64u kb=%I64u pages=%I64u stc slots=%I64u kb=%I64u stores=%I64u hits=%I64u voided=%I64u loads=%I64u\n",
+              wl, f[CS_EV_COUNT], f[CS_EV_BYTES], f[CS_EV_PAGES], f[CS_EV_PRESSURE], f[CS_EV_FLUSH],
+              !f[CS_FIRST_SEEN] ? "none" : f[CS_FIRST_REASON] < 5 ? EvictReason[f[CS_FIRST_REASON]] : "?",
+              f[CS_FIRST_UNUSED], f[CS_FIRST_PAGES], f[CS_UNUSED], f[CS_UNUSED_MAX], f[CS_UNUSED_BYTES] / 1024,
+              f[CS_CACHE_PAGES], f[CS_STC_SLOTS], f[CS_STC_BYTES] / 1024, f[CS_STC_STORES], f[CS_STC_HITS],
+              f[CS_STC_VOIDED], f[CS_STC_LOADS]);
+    OutputDebugStringA(line);
+    fputs(line, stdout);
+}
+
 static void Report(const char *wl, int threads, double ops, double bytes, double secs, const LOCK_STATS *a,
                    const LOCK_STATS *b, BOOL haveLock)
 {
@@ -133,6 +168,7 @@ static void Report(const char *wl, int threads, double ops, double bytes, double
     fputs(line, stdout);
     if (haveLock)
         LockReport(wl, a, b);
+    CacheReport(wl);
     fflush(stdout);
 }
 
@@ -346,6 +382,58 @@ static void DirList(int entries, int passes)
     RemoveDirectoryA(dir);
 }
 
+/*
+ * ---- a large listing (-list N): N files in one directory, then -passes listings of it, each reported with its time and
+ * the cache statistics after it.  With N above the inode cache's limit the listings serve evicted files from the stat
+ * cache (stc hits) or read their inodes again (stc loads).  -keep leaves the files for another run.
+ */
+static void ListBig(int entries, int passes, BOOL keep)
+{
+    char dir[MAX_PATH], path[MAX_PATH], pat[MAX_PATH], wl[64];
+    WIN32_FIND_DATAA fd;
+    double t0, t1;
+    int i, p;
+    _snprintf(dir, sizeof(dir), "%s\\biglist", Root);
+    CreateDirectoryA(dir, NULL);
+    t0 = Now();
+    for (i = 0; i < entries; i++)
+    {
+        HANDLE h;
+        _snprintf(path, sizeof(path), "%s\\entry-with-a-longer-name-%07d.txt", dir, i);
+        h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE)
+            CloseHandle(h);
+    }
+    t1 = Now();
+    Report("listbig-create", 1, entries, 0, t1 - t0, NULL, NULL, FALSE);
+    _snprintf(pat, sizeof(pat), "%s\\*", dir);
+    for (p = 1; p <= passes; p++)
+    {
+        long seen = 0;
+        HANDLE f;
+        t0 = Now();
+        f = FindFirstFileA(pat, &fd);
+        if (f != INVALID_HANDLE_VALUE)
+        {
+            do
+                seen++;
+            while (FindNextFileA(f, &fd));
+            FindClose(f);
+        }
+        t1 = Now();
+        _snprintf(wl, sizeof(wl), seen >= entries + 2 ? "listbig-pass%d" : "listbig-pass%d-COUNT-MISMATCH", p);
+        Report(wl, 1, (double)seen, 0, t1 - t0, NULL, NULL, FALSE);
+    }
+    if (keep)
+        return;
+    for (i = 0; i < entries; i++)
+    {
+        _snprintf(path, sizeof(path), "%s\\entry-with-a-longer-name-%07d.txt", dir, i);
+        DeleteFileA(path);
+    }
+    RemoveDirectoryA(dir);
+}
+
 /* ---- parallel readers, one file each */
 
 typedef struct
@@ -407,14 +495,15 @@ static void ParallelReaders(int threads, ULONGLONG size)
 int main(int argc, char **argv)
 {
     char vol[8] = "\\\\.\\C:", line[128];
-    int threads = 4, i;
+    int threads = 4, i, list = 0, passes = 3;
+    BOOL keep = FALSE;
     ULONGLONG mb = 64;
     SYSTEM_INFO si;
     LOCK_STATS s;
 
     if (argc < 2)
     {
-        fprintf(stderr, "usage: ngbench DIR [-threads N] [-mb SIZE]\n");
+        fprintf(stderr, "usage: ngbench DIR [-threads N] [-mb SIZE] | DIR -list N [-passes P] [-keep 1]\n");
         return 2;
     }
     strncpy(Root, argv[1], sizeof(Root) - 1);
@@ -422,6 +511,9 @@ int main(int argc, char **argv)
     {
         if (!strcmp(argv[i], "-threads")) threads = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "-mb")) mb = (ULONGLONG)atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "-list")) list = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "-passes")) passes = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "-keep")) keep = atoi(argv[i + 1]) != 0;
     }
     if (threads < 1) threads = 1;
     if (threads > 16) threads = 16;
@@ -445,6 +537,17 @@ int main(int argc, char **argv)
     }
     OutputDebugStringA(line);
     fputs(line, stdout);
+    CacheReport("start");
+
+    if (list > 0)
+    {
+        ListBig(list, passes < 1 ? 1 : passes, keep);
+        OutputDebugStringA("NGB:DONE\n");
+        fputs("NGB:DONE\n", stdout);
+        if (Volume != INVALID_HANDLE_VALUE)
+            CloseHandle(Volume);
+        return 0;
+    }
 
     SmallFiles(1, 1000);
     SmallFiles(threads, 1000);

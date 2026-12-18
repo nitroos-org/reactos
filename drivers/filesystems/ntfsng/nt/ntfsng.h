@@ -74,6 +74,19 @@ typedef struct _NG_PROFILE
 #define FSCTL_NG_PROFILE CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xA42, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 extern NG_PROFILE NgProfile;
 
+/*
+ * The inode cache and the compact stat cache of a volume (core/ngapi.h struct ngc_cachestats, field by field), every
+ * build; an administrator's volume handle, as FSCTL_NG_PROFILE.  Diagnostics: the evictions by reason and the first
+ * eviction answer when and why the inode cache started to give inodes back.
+ */
+typedef struct _NG_CACHE_STATS
+{
+    ULONG Version;                  /* 1 */
+    ULONG Fields;                   /* sizeof(struct ngc_cachestats) / sizeof(ULONGLONG) */
+    ULONGLONG Field[32];
+} NG_CACHE_STATS;
+#define FSCTL_NG_CACHE_STATS CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xA44, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+
 #if DBG
 /*
  * Time inside the core during the current CoreLock hold (zeroed when the outermost holder gets the lock, added to by

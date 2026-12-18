@@ -89,6 +89,30 @@ int ngc_mount(void *osdev, unsigned long long size, unsigned int sector_size, in
 /* Unmounts; with discard nothing of the mounted state is written (the disk was rewritten behind it). */
 void ngc_umount(ngc_vol *v, int discard);
 void ngc_volinfo(ngc_vol *v, struct ngc_volinfo *vi);
+
+/*
+ * The inode cache and the compact stat cache (FSCTL_NG_CACHE_STATS).  The evictions are counted over all volumes since
+ * the driver started; the rest is this volume's.
+ */
+#define NGC_EVICT_REASONS 5	/* count limit, byte limit, cache pages, memory pressure, flush (unmount, purge) */
+struct ngc_cachestats {
+	unsigned long long evicted[NGC_EVICT_REASONS];
+	unsigned long long first_seen;		/* 1: an eviction other than a flush happened; the next three describe the first */
+	unsigned long long first_reason;	/* index into evicted */
+	unsigned long long first_unused;	/* unused inodes of its volume then */
+	unsigned long long first_pages;		/* cache pages (all volumes) then */
+	unsigned long long unused;		/* unused inodes of this volume */
+	unsigned long long unused_max;		/* their count limit */
+	unsigned long long unused_bytes;	/* what they cost */
+	unsigned long long cache_pages;		/* cache pages, all volumes */
+	unsigned long long stc_slots;		/* slots of the stat cache, 0: off */
+	unsigned long long stc_bytes;		/* its size */
+	unsigned long long stc_stores;		/* stats kept at an eviction */
+	unsigned long long stc_hits;		/* listing entries served from it */
+	unsigned long long stc_voided;		/* kept stats voided by a new inode of the record */
+	unsigned long long stc_loads;		/* listing entries whose inode was read */
+};
+void ngc_cache_stats(ngc_vol *v, struct ngc_cachestats *cs);
 ngc_node *ngc_root(ngc_vol *v);
 /* Looks @name up in @dir; with @real (NTFS_MAX_NAME_LEN units) also returns the name as stored on disk. */
 int ngc_lookup(ngc_vol *v, ngc_node *dir, const unsigned short *name, unsigned int len, ngc_node **out,
