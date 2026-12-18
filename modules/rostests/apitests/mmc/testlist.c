@@ -10,10 +10,12 @@
 
 extern void func_MmcHeader(void);
 extern void func_MmcHeaderCpp(void);
+extern void func_MmcLib(void);
 
 const struct test winetest_testlist[] =
 {
     { "MmcHeader", func_MmcHeader },
     { "MmcHeaderCpp", func_MmcHeaderCpp },
+    { "MmcLib", func_MmcLib },
     { 0, 0 }
 };

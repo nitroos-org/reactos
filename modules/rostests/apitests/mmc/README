@@ -1,0 +1,64 @@
+mmc_apitest: MMC tests
+
+Groups (functions in testlist.c; run one with "mmc_apitest MmcLib", all with no argument):
+  MmcHeader, MmcHeaderCpp   the declarations in mmc.h
+  MmcLib                    group "lib": sdk/lib/mmcsnapin and the test snap-in under the mini-host
+
+Files
+  fakeconsole.h/.cpp  the mini-host: a strict in-process host for one IComponentData
+  tvec.h              the growable array both programs use (the tree's CAtlArray has no RemoveAll)
+  testsnap/           mmctestsnap.dll, the scriptable test snap-in (installed with the tests only)
+
+The mini-host (CFakeHost)
+  Written from the public MMC documentation, not from Windows' behaviour. Every call in both directions is
+  recorded (CountCalls, FindCall, WriteLog). A rule the documentation fixes and that a snap-in breaks is
+  recorded as a violation and the call fails; tests assert ViolationCount() == 0. Rules checked: calls after
+  disconnect, calls from another thread, stale or invalid HSCOPEITEMs and result item ids, column and verb
+  ranges, the data object a QueryDataObject returns (CCF_NODETYPE, CCF_SZNODETYPE, CCF_SNAPIN_CLASSID), the
+  arguments of IContextMenuCallback::AddItem.
+  Choices of the mini-host where the documentation leaves room (not claims about Windows):
+    - Open() = IComponentData::Initialize, then Load (bytes) or InitNew (none)
+    - GetChildItem/GetNextItem with no item answer S_OK and 0
+    - IConsole::SelectScopeItem and IConsole2::Expand are queued; RunPendingRequests() carries them out
+      (the host never calls back into the snap-in from inside one of its own methods)
+    - Expand() sends MMCN_EXPAND once per node, later calls return S_FALSE and send nothing
+    - UpdateAllViews sends MMCN_VIEW_CHANGE synchronously
+    - message boxes are never shown; SetMessageBoxResult picks the answer
+    - the static node is slot 0 with cookie 0; handles are (generation << 16 | slot + 1)
+  Not covered: anything about the order in which Windows' mmc.exe calls a snap-in (asserts that depend on
+  it wait for a measured row).
+
+The test snap-in (mmctestsnap.dll, CLSID_MmcTestSnap in testsnap/mmctestsnap.h)
+  It does what a script tells it and writes a log. It is registered by DllRegisterServer (SnapIns key, three
+  node types, three COM classes) and removed by DllUnregisterServer; it is never on the product CD.
+  Persisted bytes (what IPersistStreamInit::Save gives and Load takes): text lines key=value, LF separated:
+    script=<path>   log=<path>   state=<free text>
+  MmcTestSnapMakeState() builds them. After InitNew the environment variables MMCTESTSNAP_SCRIPT and
+  MMCTESTSNAP_LOG name the files instead.
+
+Script format (one command per line, # starts a comment, "double quotes" keep blanks in a value)
+  set key=value ...      name, state, view.type=list|ocx|html, view.options, view.url, view.v2=1
+  on <hook> [filters]    starts a block; the lines that follow run when the hook fires
+        hooks: cd.initialize  cd.notify <MMCN_NAME>  cd.destroy  comp.initialize  comp.notify <MMCN_NAME>
+               comp.destroy  menu.add scope|result  menu.command <id>  persist.save
+        filters: arg=N cookie=N (the block runs only for that argument or cookie)
+  action [key=value ...] [-> $var]
+        ns.insert/set/get/delete/child/next/parent/expand/addextension   (IConsoleNameSpace2)
+        con.expand/select/status/update/msgbox/mainwnd/close/verb/getverb/defaultverb/images
+        hdr.insert/delete/settext/gettext/setwidth/getwidth              (IHeaderCtrl2)
+        res.insert/delete/find/clear/set/get/next/state/viewmode/update/sort/desc/count/rename (IResultData2)
+        menu.item/sep/raw                                                (while a menu hook runs)
+        state text=...   log text=...
+  Variables: $arg $param $cookie $cmd $root and every "-> $name" result. Numbers are decimal or 0x hex.
+  Example: see g_szScript in MmcLib.cpp.
+
+Log format (one line per call, tab separated; file written when the outermost call returns)
+  seq  dir  Interface::Method  args  result
+  dir: H>S the host called the snap-in, S>H the snap-in called the host, -- a note of the snap-in
+  Output arguments are appended to the args as "out: ...". The log also lists the answers of the snap-in's
+  own QueryInterface calls on the console interfaces.
+
+Registry rules of the tests
+  The library tests register into a scratch key under HKCU first. The group registers the test snap-in in
+  HKLM once, checks the documented keys, creates it through COM, unregisters and checks that no key of it
+  remains (the keys are also removed at the start in case an earlier run was aborted).
