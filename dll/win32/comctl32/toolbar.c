@@ -171,6 +171,10 @@ typedef struct
     TBINSERTMARK  tbim;         /* info on insertion mark */
     TBUTTON_INFO *buttons;      /* pointer to button array */
     LPWSTR       *strings;      /* pointer to string array */
+#ifdef __REACTOS__
+    LPWSTR       deadStrings[8]; /* the strings of deleted buttons, kept until destroy or until more than 8 are kept */
+    INT          nDeadStrings;
+#endif
     TBITMAP_INFO *bitmaps;
 #if __WINE_COMCTL32_VERSION == 6
     HTHEME   hTheme;            /* theme */
@@ -406,6 +410,44 @@ static void free_string( TBUTTON_INFO *btn )
     set_string_index( btn, 0, TRUE );
 
 }
+
+#ifdef __REACTOS__
+/*
+ * TB_GETBUTTON hands out the pointer of the button's own copy of its text. An application that changes a button by
+ * TB_GETBUTTON, TB_DELETEBUTTON and TB_INSERTBUTTON(A) with the button it got (MFC's CToolBar does this) gives that
+ * pointer back after the delete. The string of a deleted button is therefore kept (not freed) in a small list; an
+ * insert that is given such a pointer takes the string over, as a Unicode string whatever the message.
+ */
+static void park_string( TOOLBAR_INFO *infoPtr, TBUTTON_INFO *btn )
+{
+    if (!TOOLBAR_ButtonHasString( btn )) return;
+
+    if (infoPtr->nDeadStrings == ARRAY_SIZE(infoPtr->deadStrings))
+    {
+        Free( infoPtr->deadStrings[0] );
+        memmove( infoPtr->deadStrings, infoPtr->deadStrings + 1, (infoPtr->nDeadStrings - 1) * sizeof(LPWSTR) );
+        infoPtr->nDeadStrings--;
+    }
+    infoPtr->deadStrings[infoPtr->nDeadStrings++] = (LPWSTR)btn->iString;
+    btn->iString = 0;
+}
+
+/* TRUE when str is a parked string; it is removed from the list (the caller owns it) */
+static BOOL take_parked_string( TOOLBAR_INFO *infoPtr, INT_PTR str )
+{
+    INT i;
+
+    if (IS_INTRESOURCE( str ) || str == -1) return FALSE;
+    for (i = 0; i < infoPtr->nDeadStrings; i++)
+    {
+        if ((INT_PTR)infoPtr->deadStrings[i] != str) continue;
+        memmove( infoPtr->deadStrings + i, infoPtr->deadStrings + i + 1, (infoPtr->nDeadStrings - i - 1) * sizeof(LPWSTR) );
+        infoPtr->nDeadStrings--;
+        return TRUE;
+    }
+    return FALSE;
+}
+#endif
 
 /***********************************************************************
 * 		TOOLBAR_CheckStyle
@@ -2134,6 +2176,11 @@ TOOLBAR_InternalInsertButtonsT(TOOLBAR_INFO *infoPtr, INT iIndex, UINT nAddButto
             str = -1;
         else
             str = lpTbb[iButton].iString;
+#ifdef __REACTOS__
+        if (take_parked_string( infoPtr, str ))
+            btnPtr->iString = str;
+        else
+#endif
         set_string_index( btnPtr, str, fUnicode );
         fHasString |= TOOLBAR_ButtonHasString( btnPtr );
 
@@ -3516,6 +3563,9 @@ TOOLBAR_DeleteButton (TOOLBAR_INFO *infoPtr, INT nIndex)
     infoPtr->nHotItem = -1;
     if (infoPtr->nNumButtons == 1) {
 	TRACE(" simple delete\n");
+#ifdef __REACTOS__
+        park_string( infoPtr, infoPtr->buttons );
+#endif
         free_string( infoPtr->buttons );
 	Free (infoPtr->buttons);
 	infoPtr->buttons = NULL;
@@ -3537,6 +3587,9 @@ TOOLBAR_DeleteButton (TOOLBAR_INFO *infoPtr, INT nIndex)
                     (infoPtr->nNumButtons - nIndex) * sizeof(TBUTTON_INFO));
         }
 
+#ifdef __REACTOS__
+        park_string( infoPtr, oldButtons + nIndex );
+#endif
         free_string( oldButtons + nIndex );
 	Free (oldButtons);
     }
@@ -5652,6 +5705,10 @@ TOOLBAR_Destroy (TOOLBAR_INFO *infoPtr)
     for (i = 0; i < infoPtr->nNumButtons; i++)
         free_string( infoPtr->buttons + i );
     Free (infoPtr->buttons);
+#ifdef __REACTOS__
+    for (i = 0; i < infoPtr->nDeadStrings; i++)
+        Free (infoPtr->deadStrings[i]);
+#endif
 
     /* delete strings */
     if (infoPtr->strings) {

@@ -627,12 +627,74 @@ static void TestToolbarChildNotify(BOOL v6)
 }
 
 
+/*
+ * MFC's CToolBar changes a button with TB_GETBUTTON, TB_DELETEBUTTON and TB_INSERTBUTTON (the ANSI message) of the
+ * TBBUTTON it got; WinMerge's menu bar (text buttons added with pointers) then showed garbage labels. The strings
+ * must survive the round trip. Windows behaviour is ASSUMED (the application works on Windows): VERIFY ON ORACLE,
+ * see WINDOWS-ROWS-NEEDED-WINMERGE.md.
+ */
+static void TestButtonReinsert(void)
+{
+    static const WCHAR *Names[] = { L" &File ", L" &Edit ", L" &View ", L" &Merge ", L" &Tools ", L" &Plugins ", L" &Help " };
+    UINT Round, i;
+
+    for (Round = 0; Round < 4; Round++)
+    {
+        BOOL Wide = Round & 1;
+        HWND Toolbar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL, WS_CHILD | TBSTYLE_LIST | CCS_NORESIZE,
+                                       0, 0, 500, 24, GetDesktopWindow(), NULL, GetModuleHandleW(NULL), NULL);
+
+        ok(Toolbar != NULL, "no toolbar\n");
+        if (!Toolbar)
+            return;
+        SendMessageW(Toolbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+        for (i = 0; i < RTL_NUMBER_OF(Names); i++)
+        {
+            WCHAR Text[32];
+            TBBUTTON Button = { 0 };
+
+            wcscpy(Text, Names[i]);
+            Button.idCommand = 100 + i;
+            Button.fsState = TBSTATE_ENABLED;
+            Button.fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_DROPDOWN;
+            Button.iString = (INT_PTR)Text;
+            SendMessageW(Toolbar, TB_ADDBUTTONSW, 1, (LPARAM)&Button);
+            memset(Text, 0xAA, sizeof(Text));
+        }
+
+        for (i = 0; i < RTL_NUMBER_OF(Names); i++)
+        {
+            TBBUTTON Button = { 0 };
+            LRESULT Result;
+
+            Result = SendMessageW(Toolbar, TB_GETBUTTON, i, (LPARAM)&Button);
+            ok(Result, "TB_GETBUTTON %u failed\n", i);
+            Result = SendMessageW(Toolbar, TB_DELETEBUTTON, i, 0);
+            ok(Result, "TB_DELETEBUTTON %u failed\n", i);
+            Result = SendMessageW(Toolbar, Wide ? TB_INSERTBUTTONW : TB_INSERTBUTTONA, i, (LPARAM)&Button);
+            ok(Result, "TB_INSERTBUTTON %u failed\n", i);
+        }
+
+        ok(SendMessageW(Toolbar, TB_BUTTONCOUNT, 0, 0) == RTL_NUMBER_OF(Names), "button count\n");
+        for (i = 0; i < RTL_NUMBER_OF(Names); i++)
+        {
+            WCHAR Text[100] = { 0 };
+
+            SendMessageW(Toolbar, TB_GETBUTTONTEXTW, 100 + i, (LPARAM)Text);
+            ok(!wcscmp(Text, Names[i]), "%s round trip, button %u: \"%ls\", expected \"%ls\"\n",
+               Wide ? "wide" : "ANSI", i, Text, Names[i]);
+        }
+        DestroyWindow(Toolbar);
+    }
+}
+
 START_TEST(toolbarv6)
 {
     HANDLE hV5ActCtx;
 
     LoadLibraryW(L"comctl32.dll");
 
+    TestButtonReinsert();
     TestVersionMessage();
     TestSetButtonSize();
     TestPadding();
@@ -648,6 +710,7 @@ START_TEST(toolbarv6)
         if (bActivated)
         {
             TestV5VersionMessage();
+            TestButtonReinsert();
             TestToolbarChildNotify(FALSE);
             DeactivateActCtx(0, cookie);
         }
