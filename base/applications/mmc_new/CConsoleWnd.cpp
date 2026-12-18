@@ -27,6 +27,13 @@ CConsoleWnd::CConsoleWnd(CMainWnd *MainWnd, CSnapin *RootNode, CSnapin *Selected
     m_bTreeViewVisible = TRUE;
     m_bActionsPaneVisible = FALSE;
 
+    m_pSnapinMenu = NULL;
+    m_pSnapinMenuExt = NULL;
+    m_pSnapinMenuData = NULL;
+    m_hActionMenu = NULL;
+    m_ActionMenuStart = 0;
+    m_ActionMenuCount = 0;
+
     m_pfnSuperWindowProc = DefMDIChildProc;
 
     m_hMenuTreeView = LoadMenu(_AtlBaseModule.GetModuleInstance(), MAKEINTRESOURCE(IDM_TREEVIEW_CONTEXT));
@@ -38,6 +45,7 @@ CConsoleWnd::CConsoleWnd(CMainWnd *MainWnd, CSnapin *RootNode, CSnapin *Selected
 
 CConsoleWnd::~CConsoleWnd()
 {
+    ReleaseSnapinMenu();
     DestroyMenu(m_hMenuTreeView);
 }
 
@@ -277,7 +285,20 @@ CConsoleWnd::OnContextMenu(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bH
                                    ViewModeToCmdId(m_ListViewMode),
                                    MF_BYCOMMAND);
             }
+
+            /* the snap-in's items come at the end, after a separator, and go again when the menu is closed */
+            TVITEM tvi;
+            tvi.mask = TVIF_PARAM;
+            tvi.hItem = hti.hItem;
+            tvi.lParam = 0;
+            int Start = GetMenuItemCount(hContextMenu);
+            UINT Added = 0;
+            if (hti.hItem && TreeView_GetItem(m_TreeView.m_hWnd, &tvi))
+                Added = AddSnapinMenu(hContextMenu, tvi.lParam);
+
             TrackPopupMenu(hContextMenu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, this->m_hWnd, NULL);
+
+            RemoveSnapinMenu(hContextMenu, Start, Added);
         }
     }
     return 0;
@@ -1187,4 +1208,156 @@ done:
         SysFreeString(NodeName);
 
     return hr;
+}
+
+VOID
+CConsoleWnd::ReleaseSnapinMenu()
+{
+    if (m_pSnapinMenu)
+        m_pSnapinMenu->Release();
+    if (m_pSnapinMenuExt)
+        m_pSnapinMenuExt->Release();
+    if (m_pSnapinMenuData)
+        m_pSnapinMenuData->Release();
+    m_pSnapinMenu = NULL;
+    m_pSnapinMenuExt = NULL;
+    m_pSnapinMenuData = NULL;
+}
+
+LONG_PTR
+CConsoleWnd::SelectedHandle()
+{
+    HTREEITEM hItem = m_TreeView.GetSelection();
+    if (hItem == NULL)
+        return 0;
+
+    TVITEM tvi;
+    tvi.mask = TVIF_PARAM;
+    tvi.hItem = hItem;
+    tvi.lParam = 0;
+    if (!TreeView_GetItem(m_TreeView.m_hWnd, &tvi))
+        return 0;
+    return tvi.lParam;
+}
+
+/*
+ * The snap-in's menu for the scope item Handle, appended to hMenu. The menu object stays in m_pSnapinMenu so that the
+ * command can be run when it comes back; a new menu replaces the old one.
+ */
+UINT
+CConsoleWnd::AddSnapinMenu(HMENU hMenu, LONG_PTR Handle)
+{
+    ReleaseSnapinMenu();
+
+    CScopeNode *pNode = m_MainWnd->ScopeTree()->Find(Handle);
+    if (pNode == NULL || pNode->Owner == NULL)
+        return 0;
+    CSnapinInstance *pInstance = pNode->Owner;
+
+    IExtendContextMenu *pExtend = NULL;
+    IDataObject *pDataObject = NULL;
+    if (FAILED(pInstance->QueryExtendContextMenu(&pExtend)))
+        return 0;
+    if (FAILED(pInstance->QueryDataObject(Handle, &pDataObject)))
+    {
+        pExtend->Release();
+        return 0;
+    }
+
+    CMenuBuilder *pBuilder = CMenuBuilder::Create();
+    if (pBuilder == NULL)
+    {
+        pExtend->Release();
+        pDataObject->Release();
+        return 0;
+    }
+
+    /* the node may be gone after the call into the snap-in; only the objects held here are used from now on */
+    HRESULT hr = pBuilder->Collect(pExtend, pDataObject,
+                                   CCM_INSERTIONALLOWED_TOP | CCM_INSERTIONALLOWED_NEW | CCM_INSERTIONALLOWED_TASK |
+                                   CCM_INSERTIONALLOWED_VIEW);
+    if (FAILED(hr) || pBuilder->ItemCount() == 0)
+    {
+        pBuilder->Release();
+        pExtend->Release();
+        pDataObject->Release();
+        return 0;
+    }
+
+    CAtlStringW New(MAKEINTRESOURCE(IDS_MENU_NEW)), Task(MAKEINTRESOURCE(IDS_MENU_TASK)), View(MAKEINTRESOURCE(IDS_MENU_VIEW));
+    MENUCAPTIONS Captions = { New.GetString(), Task.GetString(), View.GetString() };
+
+    UINT Added = pBuilder->Populate(hMenu, &Captions, IDM_SNAPIN_FIRST, TRUE);
+    if (Added == 0)
+    {
+        pBuilder->Release();
+        pExtend->Release();
+        pDataObject->Release();
+        return 0;
+    }
+
+    m_pSnapinMenu = pBuilder;
+    m_pSnapinMenuExt = pExtend;
+    m_pSnapinMenuData = pDataObject;
+    return Added;
+}
+
+/* Deletes the entries that AddSnapinMenu appended: Count entries from position Start (DeleteMenu frees the submenus) */
+VOID
+CConsoleWnd::RemoveSnapinMenu(HMENU hMenu, int Start, UINT Count)
+{
+    while (Count--)
+        DeleteMenu(hMenu, (UINT)Start, MF_BYPOSITION);
+}
+
+UINT
+CConsoleWnd::UpdateActionMenu(HMENU hMenu)
+{
+    /* the entries of the last time are removed, wherever that menu was */
+    if (m_hActionMenu && IsMenu(m_hActionMenu))
+        RemoveSnapinMenu(m_hActionMenu, m_ActionMenuStart, m_ActionMenuCount);
+    m_hActionMenu = NULL;
+    m_ActionMenuCount = 0;
+
+    int Start = GetMenuItemCount(hMenu);
+    UINT Added = AddSnapinMenu(hMenu, SelectedHandle());
+    if (Added)
+    {
+        m_hActionMenu = hMenu;
+        m_ActionMenuStart = Start;
+        m_ActionMenuCount = Added;
+    }
+    return Added;
+}
+
+BOOL
+CConsoleWnd::GetSnapinMenuStatusText(UINT Id, CAtlStringW &Text)
+{
+    if (m_pSnapinMenu == NULL)
+        return FALSE;
+    return m_pSnapinMenu->GetStatusText(Id, Text);
+}
+
+LRESULT
+CConsoleWnd::OnSnapinCommand(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
+{
+    if (m_pSnapinMenu == NULL || m_pSnapinMenuExt == NULL)
+        return 0;
+
+    /* kept alive across the command: a snap-in may open another menu or close the window from inside */
+    CMenuBuilder *pBuilder = m_pSnapinMenu;
+    IExtendContextMenu *pExtend = m_pSnapinMenuExt;
+    IDataObject *pDataObject = m_pSnapinMenuData;
+    pBuilder->AddRef();
+    pExtend->AddRef();
+    if (pDataObject)
+        pDataObject->AddRef();
+
+    pBuilder->Execute(wID, pExtend, pDataObject);
+
+    if (pDataObject)
+        pDataObject->Release();
+    pExtend->Release();
+    pBuilder->Release();
+    return 0;
 }

@@ -151,6 +151,20 @@ CSnapinInstance::QueryDataObject(LONG_PTR Handle, IDataObject **ppDataObject)
 }
 
 HRESULT
+CSnapinInstance::QueryExtendContextMenu(IExtendContextMenu **ppExtend)
+{
+    if (ppExtend == NULL)
+        return E_POINTER;
+
+    *ppExtend = NULL;
+
+    if (m_bShutdown || m_pComponentData == NULL)
+        return E_UNEXPECTED;
+
+    return m_pComponentData->QueryInterface(IID_IExtendContextMenu, (void **)ppExtend);
+}
+
+HRESULT
 CSnapinInstance::Expand(LONG_PTR Handle)
 {
     CScopeNode *pNode = m_pTree->Find(Handle);

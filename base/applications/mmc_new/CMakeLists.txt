@@ -10,6 +10,7 @@ list(APPEND HOST_SOURCE
     host/ConsoleObj.cpp
     host/ResultPane.cpp
     host/HandleTable.cpp
+    host/MenuBuilder.cpp
     host/SafeXml.cpp
     host/ScopeTree.cpp
     host/SnapinInstance.cpp)

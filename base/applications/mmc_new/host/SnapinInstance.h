@@ -66,6 +66,9 @@ public:
     void AddObserver(IInstanceObserver *pObserver);
     void RemoveObserver(IInstanceObserver *pObserver);
 
+    /* The snap-in's IExtendContextMenu (of the IComponentData); E_NOINTERFACE when it has none. The caller releases. */
+    HRESULT QueryExtendContextMenu(IExtendContextMenu **ppExtend);
+
     /* The static node the console created for this snap-in */
     void SetStaticNode(LONG_PTR Handle) { m_StaticHandle = Handle; }
     LONG_PTR StaticNode() const { return m_StaticHandle; }

@@ -204,8 +204,36 @@ CMainWnd::OnMenuSelect(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandl
     UINT menuItem = LOWORD(wParam);
 //    UINT flags = HIWORD(wParam);
 //    HMENU hMenu = (HMENU)lParam;
+
+    /* an item of a snap-in's menu: the status text is the snap-in's */
+    if (menuItem >= IDM_SNAPIN_FIRST && menuItem <= IDM_SNAPIN_LAST)
+    {
+        CAtlStringW Text;
+        child->GetSnapinMenuStatusText(menuItem, Text);
+        child->SetStatusBarText((LPWSTR)Text.GetString());
+        return 0;
+    }
+
     CAtlString menuText(MAKEINTRESOURCE(menuItem));
     child->SetStatusBarText(menuText.GetString());
+    return 0;
+}
+
+LRESULT
+CMainWnd::OnInitMenuPopup(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    HMENU hMenu = (HMENU)wParam;
+
+    /* The Action menu (the one that has "New Window from Here"; not a window's system menu) gets the items of the snap-in
+       that owns the selected scope item */
+    if (HIWORD(lParam) == 0 && hMenu != NULL && GetMenuState(hMenu, IDM_ACTION_NEW, MF_BYCOMMAND) != (UINT)-1)
+    {
+        CConsoleWnd *child = GetActiveChildInfo();
+        if (child)
+            child->UpdateActionMenu(hMenu);
+    }
+
+    bHandled = FALSE;
     return 0;
 }
 

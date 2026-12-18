@@ -42,6 +42,15 @@ private:
 
     HMENU m_hMenuTreeView;
 
+    /* The last menu a snap-in made for this window (context menu or Action menu), kept until the next one is made, because
+       the command comes back as WM_COMMAND after the menu is gone */
+    CMenuBuilder *m_pSnapinMenu;
+    IExtendContextMenu *m_pSnapinMenuExt;
+    IDataObject *m_pSnapinMenuData;
+    HMENU m_hActionMenu;
+    int m_ActionMenuStart;
+    UINT m_ActionMenuCount;
+
     LISTVIEW_MODE m_ListViewMode;
 
     CResultPane *m_pResult;
@@ -63,6 +72,7 @@ public:
         MESSAGE_HANDLER(WM_NOTIFY, OnNotify)
         MESSAGE_HANDLER(WM_ACTIVATE, OnActivate)
 
+        COMMAND_RANGE_HANDLER(IDM_SNAPIN_FIRST, IDM_SNAPIN_LAST, OnSnapinCommand)
         COMMAND_ID_HANDLER(IDM_ACTION_NEW, OnActionNewWindow)
         COMMAND_ID_HANDLER(IDM_ACTION_RENAME, OnActionRename)
         COMMAND_ID_HANDLER(IDM_VIEW_LARGE_ICONS, OnViewMode)
@@ -103,6 +113,10 @@ public:
 
 private:
     VOID UpdateLayout();
+    VOID ReleaseSnapinMenu();
+    UINT AddSnapinMenu(HMENU hMenu, LONG_PTR Handle);
+    VOID RemoveSnapinMenu(HMENU hMenu, int Start, UINT Count);
+    LONG_PTR SelectedHandle();
     HTREEITEM FindTreeItem(HTREEITEM hFirst, LONG_PTR Handle);
     HTREEITEM FindTreeItem(LONG_PTR Handle);
     HTREEITEM InsertTreeItem(HTREEITEM hParent, HTREEITEM hInsertAfter, CScopeNode *pNode);
@@ -128,6 +142,7 @@ public:
     LRESULT OnNotify(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnActivate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
 
+    LRESULT OnSnapinCommand(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
     LRESULT OnActionNewWindow(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
     LRESULT OnActionRename(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
     LRESULT OnViewMode(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
@@ -141,6 +156,11 @@ public:
     VOID SetDescriptionBarVisible(BOOL bVisible);
     BOOL IsActionsPaneVisible();
     VOID SetActionsPaneVisible(BOOL bVisible);
+
+    /* Menus of snap-ins. Both add the items of the selected (or given) scope item to the end of hMenu, after a separator,
+       and forget the ones they added before. Returns the number of entries added. */
+    UINT UpdateActionMenu(HMENU hMenu);
+    BOOL GetSnapinMenuStatusText(UINT Id, CAtlStringW &Text);
 
     VOID UpdateView();
     VOID SetStatusBarText(LPWSTR pszStatusText);
