@@ -3,6 +3,7 @@ list(APPEND SOURCE
     ConsoleWaits.c
     Requests.c
     ShortRequest.c
+    ShortWait.c
     testlist.c)
 
 add_executable(csrsrv_apitest ${SOURCE})
