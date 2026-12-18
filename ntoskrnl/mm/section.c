@@ -2777,6 +2777,25 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         }
 
         MmUnlockSectionSegment(Segment);
+
+        /*
+         * The read runs with the address space unlocked, and uses the segment and its file object. They are kept
+         * by a reference of our own, taken while the view still holds its own (so the segment is alive) and
+         * dropped after the read with no lock held; nothing of the segment is used after that.
+         * A view of a process is also counted in LockDropUsers: unmapping it waits until this thread has relocked
+         * (MiWaitForViewLockDropUsers) and only then drops the view's reference, so the reference dropped here is
+         * never the last one and the segment is not deleted in this thread. Deleting a segment writes its dirty
+         * pages and closes its file, which a thread that faults while it holds file system resources (a file
+         * system copying from a caller's buffer that is a view) must not do.
+         * A view in system space is not counted: the one that is unmapped without that wait (lazily, a view Cc maps)
+         * is unmapped only when nobody uses it, and its area goes with the batch's TB flush, not when this thread
+         * relocks. Its reference alone covers it.
+         */
+        BOOLEAN CountDropUser = (AddressSpace != MmGetKernelAddressSpace());
+
+        InterlockedIncrement64(Segment->ReferenceCount);
+        if (CountDropUser)
+            MemoryArea->LockDropUsers++;
         MmUnlockAddressSpace(AddressSpace);
 
         PFSRTL_COMMON_FCB_HEADER FcbHeader = Segment->FileObject->FsContext;
@@ -2797,8 +2816,18 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
 
         MiUnlockFileForPageIn(FileLock);
 
-        /* Lock address space again */
+        /* No lock is held; for a view of a process the view's own reference is still there (see above) */
+        MmDereferenceSegment(Segment);
+        Segment = NULL;
+
+        /* Lock address space again, and let an unmap that waits for this thread go on */
         MmLockAddressSpace(AddressSpace);
+        if (CountDropUser)
+        {
+            ASSERT(MemoryArea->LockDropUsers != 0);
+            if (--MemoryArea->LockDropUsers == 0 && MemoryArea->DeleteInProgress)
+                MiWakePageWaiters(MemoryArea, 0);
+        }
         if (!NT_SUCCESS(Status))
         {
             if (Status == STATUS_NO_MEMORY)
