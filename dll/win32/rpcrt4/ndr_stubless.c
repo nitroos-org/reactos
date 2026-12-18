@@ -1508,6 +1508,11 @@ LONG WINAPI NdrStubCall2(
             }
             break;
         case STUBLESS_UNMARSHAL:
+            retval_ptr = stub_do_args(&stubMsg, pFormat, phase, number_of_params);
+            /* every received count and discriminant against the memory it correlates with, before the call */
+            if (ext_flags.HasNewCorrDesc)
+                NdrCorrelationPass(&stubMsg);
+            break;
         case STUBLESS_INITOUT:
         case STUBLESS_CALCSIZE:
         case STUBLESS_MARSHAL:
@@ -2171,6 +2176,8 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
     /* 1. UNMARSHAL */
     TRACE("UNMARSHAL\n");
     stub_do_args(async_call_data->pStubMsg, pFormat, STUBLESS_UNMARSHAL, async_call_data->number_of_params);
+    if (async_call_data->pStubMsg->fHasNewCorrDesc)
+        NdrCorrelationPass(async_call_data->pStubMsg);
 
     /* 2. INITOUT */
     TRACE("INITOUT\n");
