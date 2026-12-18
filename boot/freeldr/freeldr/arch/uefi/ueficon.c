@@ -117,11 +117,31 @@ ConvertToBiosExtValue(UCHAR KeyIn)
     return 0;
 }
 
+/*
+ * The "key available" event of the UEFI console can be signalled while ReadKeyStroke has no key to give
+ * (EFI_NOT_READY), and the menu cancels its countdown on a key and then reads it. So a key is only reported
+ * once it has been read: it is kept here for UefiConsGetCh.
+ */
+static BOOLEAN KeyBuffered = FALSE;
+static EFI_INPUT_KEY BufferedKey;
+
 BOOLEAN
 UefiConsKbHit(VOID)
 {
-    return (GlobalSystemTable->BootServices->CheckEvent(
-                GlobalSystemTable->ConIn->WaitForKey) == EFI_SUCCESS);
+    EFI_STATUS Status;
+
+    if (KeyBuffered || ExtendedKey)
+        return TRUE;
+
+    if (GlobalSystemTable->BootServices->CheckEvent(GlobalSystemTable->ConIn->WaitForKey) != EFI_SUCCESS)
+        return FALSE;
+
+    Status = GlobalSystemTable->ConIn->ReadKeyStroke(GlobalSystemTable->ConIn, &BufferedKey);
+    if (EFI_ERROR(Status))
+        return FALSE;
+
+    KeyBuffered = TRUE;
+    return TRUE;
 }
 
 int
@@ -139,9 +159,17 @@ UefiConsGetCh(VOID)
         return ExtendedScanCode;
     }
 
-    Status = GlobalSystemTable->ConIn->ReadKeyStroke(GlobalSystemTable->ConIn, &Key);
-    if (EFI_ERROR(Status))
-        return 0;
+    if (KeyBuffered)
+    {
+        Key = BufferedKey;
+        KeyBuffered = FALSE;
+    }
+    else
+    {
+        Status = GlobalSystemTable->ConIn->ReadKeyStroke(GlobalSystemTable->ConIn, &Key);
+        if (EFI_ERROR(Status))
+            return 0;
+    }
 
     if (Key.UnicodeChar != 0)
     {
