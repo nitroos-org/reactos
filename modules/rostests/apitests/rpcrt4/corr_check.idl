@@ -1,0 +1,63 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     An interface with one operation per shape of a received count or discriminant that is tied to other
+ *              data (size_is, length_is, switch_is), for the CorrelationCheck test
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+
+[uuid(5ec0ac10-4321-1234-0000-000000000021), version(1.0)]
+interface corr_check
+{
+    /* a counted string: the two length fields of the structure size its buffer */
+    typedef struct
+    {
+        unsigned short Length;
+        unsigned short MaximumLength;
+        [size_is(MaximumLength / 2), length_is(Length / 2)] wchar_t *Buffer;
+    } CORR_STRING;
+
+    /* a pointer whose size is a field after it */
+    typedef struct
+    {
+        [size_is(Count)] byte *Data;
+        unsigned long Count;
+    } CORR_LATE_FIELD;
+
+    typedef [switch_type(unsigned long)] union
+    {
+        [case(1)] long Number;
+        [case(2)] CORR_STRING String;
+    } CORR_UNION;
+
+    /* structure field pair; returns Length + 1000 * MaximumLength */
+    int corr_string([in] handle_t h, [in] CORR_STRING *s);
+    /* parameter before the array; returns the sum of the bytes */
+    int corr_param([in] handle_t h, [in] unsigned long count, [in, size_is(count)] byte *data);
+    /* parameter after the array; returns the sum of the bytes */
+    int corr_late([in] handle_t h, [in, size_is(count)] byte *data, [in] unsigned long count);
+    /* constant size, length from a parameter; returns the sum of the values */
+    int corr_const([in] handle_t h, [in] unsigned long count, [in, size_is(16), length_is(count)] long *values);
+    /* structure field after the pointer; returns the sum of the bytes */
+    int corr_late_field([in] handle_t h, [in] CORR_LATE_FIELD *s);
+    /* union arm chosen by a parameter; returns the number, or the string's Length */
+    int corr_union([in] handle_t h, [in] unsigned long level, [in, switch_is(level)] CORR_UNION *u);
+    /* an array of counted strings; returns the sum of the Length fields */
+    int corr_strings([in] handle_t h, [in] unsigned long count, [in, size_is(count)] CORR_STRING *s);
+
+    /* unions chosen by a signed narrow parameter; return the number of the arm */
+    typedef [switch_type(small)] union
+    {
+        [case(1)] long One;
+        [default] long Number;
+    } CORR_SMALL_UNION;
+
+    typedef [switch_type(short)] union
+    {
+        [case(1)] long One;
+        [default] long Number;
+    } CORR_SHORT_UNION;
+
+    int corr_union_small([in] handle_t h, [in] small level, [in, switch_is(level)] CORR_SMALL_UNION *u);
+    int corr_union_short([in] handle_t h, [in] short level, [in, switch_is(level)] CORR_SHORT_UNION *u);
+}
