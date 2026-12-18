@@ -11,6 +11,8 @@ add_rpc_files(client generic_handle.idl)
 add_rpc_files(server generic_handle.idl)
 add_rpc_files(client appcontainer_client.idl)
 add_rpc_files(server appcontainer_client.idl)
+add_rpc_files(client call_attributes.idl)
+add_rpc_files(server call_attributes.idl)
 set(IDL_FLAGS ${OLD_IDL_FLAGS})
 
 list(APPEND SOURCE
@@ -18,6 +20,8 @@ list(APPEND SOURCE
     appcontainer_client_srv.c
     autolisten.c
     BindServerBounds.c
+    CallAttributes.c
+    call_attributes_srv.c
     conn_reuse.c
     EpmRegistrant.c
     generic_handle.c
@@ -37,6 +41,8 @@ list(APPEND SOURCE
     TowerEndpointLength.c
     ${CMAKE_CURRENT_BINARY_DIR}/appcontainer_client_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/appcontainer_client_s.c
+    ${CMAKE_CURRENT_BINARY_DIR}/call_attributes_c.c
+    ${CMAKE_CURRENT_BINARY_DIR}/call_attributes_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/interface_access_c.c
@@ -53,5 +59,5 @@ add_executable(rpcrt4_apitest
 set_module_type(rpcrt4_apitest win32cui)
 target_link_libraries(rpcrt4_apitest ${PSEH_LIB})
 target_link_libraries(rpcrt4_apitest ${PSEH_LIB})
-add_importlibs(rpcrt4_apitest rpcrt4 ws2_32 advapi32 netapi32 secur32 msvcrt kernel32 ntdll)
+add_importlibs(rpcrt4_apitest rpcrt4 ws2_32 advapi32 netapi32 secur32 userenv msvcrt kernel32 ntdll)
 add_rostests_file(TARGET rpcrt4_apitest)

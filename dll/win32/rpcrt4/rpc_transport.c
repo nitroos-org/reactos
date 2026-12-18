@@ -1572,6 +1572,182 @@ static RPC_STATUS rpcrt4_ncalrpc_inquire_client_pid(RpcConnection *conn, ULONG *
     return GetNamedPipeClientProcessId(connection->pipe, pid) ? RPC_S_OK : RPC_S_INVALID_BINDING;
 }
 
+/* What npfs answers to FSCTL_PIPE_QUERY_CLIENT_PROCESS (FILE_PIPE_CLIENT_PROCESS_BUFFER_EX) */
+typedef struct
+{
+    void *ClientSession;
+    void *ClientProcess;
+    USHORT ClientComputerNameLength;
+    WCHAR ClientComputerBuffer[16];
+} rpcrt4_pipe_client_process;
+
+/*
+ * Whether the client end of the server's pipe CONN (ncalrpc or ncacn_np) was opened on this machine, and then the id
+ * of the process that opened it. The pipe has a client session (with the client computer's name) only when the client
+ * end was opened on behalf of another machine, so a client without one is local. Everything else is "not known to be
+ * local", with no process id. The id is the process that OPENED the client end: it identifies nothing once that
+ * process has exited, and a handle passed to another process keeps the opener's id.
+ */
+RPC_STATUS rpcrt4_conn_np_client_locality(RpcConnection *conn, BOOL *local, ULONG *pid)
+{
+    RpcConnection_np *npc = (RpcConnection_np *)conn;
+    rpcrt4_pipe_client_process info;
+    IO_STATUS_BLOCK io;
+    NTSTATUS status;
+
+    *local = FALSE;
+    *pid = 0;
+    memset(&info, 0, sizeof(info));
+    status = NtFsControlFile(npc->pipe, NULL, NULL, NULL, &io, FSCTL_PIPE_QUERY_CLIENT_PROCESS, NULL, 0,
+                             &info, sizeof(info));
+    if (status != STATUS_SUCCESS)
+    {
+        WARN("FSCTL_PIPE_QUERY_CLIENT_PROCESS failed with 0x%08lx\n", status);
+        return RPC_S_OK;
+    }
+    if (info.ClientSession || info.ClientComputerNameLength) return RPC_S_OK;
+    *local = TRUE;
+    *pid = HandleToULong(info.ClientProcess);
+    return RPC_S_OK;
+}
+
+/*
+ * Opens the calling thread's token. The access check runs first under the thread's own token (the identity it is
+ * running as), then, if that is refused, under the process's token: a server less privileged than its client can then
+ * still open the client's token, and an identification-level token, which cannot be used for the check, is still
+ * opened. A thread without a token (ERROR_NO_TOKEN) and an anonymous one (ERROR_CANT_OPEN_ANONYMOUS) are reported as
+ * such; nothing else is opened in their place.
+ */
+static BOOL rpcrt4_open_thread_token(DWORD access, HANDLE *token)
+{
+    DWORD error;
+
+    if (OpenThreadToken(GetCurrentThread(), access, FALSE, token)) return TRUE;
+    error = GetLastError();
+    if (error == ERROR_NO_TOKEN || error == ERROR_CANT_OPEN_ANONYMOUS) return FALSE;
+    return OpenThreadToken(GetCurrentThread(), access, TRUE, token);
+}
+
+/*
+ * Puts SAVED (NULL: none) back as the thread token at the end of a client name query. If that fails twice and the
+ * thread had a token, it is left impersonating the anonymous token rather than running as the process: a routine that
+ * ignores the failed query and believes it still impersonates someone must not go on with the server's own identity.
+ * Returns the error of the failed restore, ERROR_SUCCESS when the saved token is back.
+ */
+static DWORD rpcrt4_restore_thread_token(HANDLE saved)
+{
+    DWORD error;
+
+    if (SetThreadToken(NULL, saved) || SetThreadToken(NULL, saved)) return ERROR_SUCCESS;
+    error = GetLastError();
+    ERR("the thread token could not be put back: %lu\n", error);
+    if (saved && !ImpersonateAnonymousToken(GetCurrentThread()))
+        ERR("the thread could not be left anonymous either: %lu\n", GetLastError());
+    return error ? error : RPC_S_NO_CONTEXT_AVAILABLE;
+}
+
+/*
+ * The user at the client end of the server's ncalrpc pipe CONN, "DOMAIN\user" (*PRINCIPAL, malloc'd), read from the
+ * token the pipe gives its server. A client that opened the pipe at the anonymous impersonation level is ANONYMOUS
+ * LOGON. The thread's own token is saved first and put back afterwards, whatever it was (none, the client's, another
+ * one), so a server routine that impersonates its client still does so after the query (if it cannot be put back, see
+ * rpcrt4_restore_thread_token). The account name is looked up
+ * under the process's own identity, not under the client's token, which may be an identification-level one. Fails
+ * (and *PRINCIPAL is NULL) when the client cannot be impersonated, its token not read or its SID not mapped to a name
+ * (ERROR_NONE_MAPPED).
+ */
+RPC_STATUS rpcrt4_conn_np_client_principal(RpcConnection *conn, WCHAR **principal)
+{
+    static SID_IDENTIFIER_AUTHORITY nt_authority = {SECURITY_NT_AUTHORITY};
+    RpcConnection_np *npc = (RpcConnection_np *)conn;
+    WCHAR name[256], domain[256];
+    DWORD name_len = ARRAY_SIZE(name), domain_len = ARRAY_SIZE(domain), size, restore, error = ERROR_SUCCESS;
+    SID_NAME_USE use;
+    HANDLE saved = NULL, token;
+    PSID sid = NULL;
+    union
+    {
+        TOKEN_USER user;
+        BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } info;
+    BYTE sid_buffer[SECURITY_MAX_SID_SIZE];
+
+    *principal = NULL;
+    if (!rpcrt4_open_thread_token(TOKEN_IMPERSONATE, &saved))
+    {
+        error = GetLastError();
+        if (error != ERROR_NO_TOKEN)
+        {
+            /* a thread token that cannot be saved (an anonymous one) cannot be put back either: leave it alone */
+            WARN("the thread token cannot be saved: %lu\n", error);
+            return error;
+        }
+        error = ERROR_SUCCESS;
+        saved = NULL;
+    }
+
+    if (!ImpersonateNamedPipeClient(npc->pipe))
+    {
+        error = GetLastError();
+        WARN("ImpersonateNamedPipeClient failed with error %lu\n", error);
+    }
+    else
+    {
+        if (rpcrt4_open_thread_token(TOKEN_QUERY, &token))
+        {
+            if (GetTokenInformation(token, TokenUser, &info, sizeof(info), &size) &&
+                CopySid(sizeof(sid_buffer), sid_buffer, info.user.User.Sid))
+                sid = sid_buffer;
+            else
+                error = GetLastError();
+            CloseHandle(token);
+        }
+        else if (GetLastError() == ERROR_CANT_OPEN_ANONYMOUS)
+        {
+            /* the client opened the pipe at the anonymous impersonation level */
+            if (InitializeSid(sid_buffer, &nt_authority, 1))
+            {
+                *GetSidSubAuthority(sid_buffer, 0) = SECURITY_ANONYMOUS_LOGON_RID;
+                sid = sid_buffer;
+            }
+            else
+                error = GetLastError();
+        }
+        else
+            error = GetLastError();
+
+        /* the account is looked up under the process's own identity */
+        if (!SetThreadToken(NULL, NULL))
+        {
+            error = GetLastError();
+            ERR("SetThreadToken failed with %lu\n", error);
+            sid = NULL;
+        }
+        else if (sid && !LookupAccountSidW(NULL, sid, name, &name_len, domain, &domain_len, &use))
+        {
+            error = GetLastError();
+            WARN("LookupAccountSidW failed with %lu\n", error);
+            sid = NULL;
+        }
+    }
+
+    restore = rpcrt4_restore_thread_token(saved);
+    if (restore != ERROR_SUCCESS)
+    {
+        error = restore;
+        sid = NULL;
+    }
+    if (saved) CloseHandle(saved);
+
+    if (!sid) return error != ERROR_SUCCESS ? error : RPC_S_NO_CONTEXT_AVAILABLE;
+    *principal = malloc((domain_len + 1 + name_len + 1) * sizeof(WCHAR));
+    if (!*principal) return RPC_S_OUT_OF_MEMORY;
+    lstrcpyW(*principal, domain);
+    lstrcatW(*principal, L"\\");
+    lstrcatW(*principal, name);
+    return RPC_S_OK;
+}
+
 /**** ncacn_ip_tcp support ****/
 
 static size_t rpcrt4_ip_tcp_get_top_of_tower(unsigned char *tower_data,

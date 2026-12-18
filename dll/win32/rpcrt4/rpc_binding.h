@@ -305,6 +305,10 @@ RPC_STATUS RpcTransport_ParseTopOfTower(const unsigned char *tower_data, size_t 
 void RPCRT4_SetThreadCurrentConnection(RpcConnection *Connection);
 void RPCRT4_SetThreadCurrentCallHandle(RpcBinding *Binding);
 RpcBinding *RPCRT4_GetThreadCurrentCallHandle(void);
+void RPCRT4_SetThreadCurrentCallInfo(unsigned short opnum, const UUID *interface_id);
+BOOL RPCRT4_GetThreadCurrentCallInfo(unsigned short *opnum, UUID *interface_id);
+RPC_STATUS rpcrt4_conn_np_client_locality(RpcConnection *conn, BOOL *local, ULONG *pid);
+RPC_STATUS rpcrt4_conn_np_client_principal(RpcConnection *conn, WCHAR **principal);
 void RPCRT4_PushThreadContextHandle(NDR_SCONTEXT SContext);
 void RPCRT4_RemoveThreadContextHandle(NDR_SCONTEXT SContext);
 NDR_SCONTEXT RPCRT4_PopThreadContextHandle(void);

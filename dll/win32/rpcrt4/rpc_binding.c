@@ -1717,6 +1717,197 @@ RpcBindingInqAuthClientExW( RPC_BINDING_HANDLE ClientBinding, RPC_AUTHZ_HANDLE *
                                            AuthnSvc, AuthzSvc, Flags);
 }
 
+/*
+ * Copies NAME (NULL: none, length 0) into the caller's buffer of *LENGTH bytes. *LENGTH gets the bytes needed with the
+ * terminator, also when the buffer is absent or too small; *FITS is then cleared and the buffer is not written (R-47).
+ * The A variant fails a name with a character the ANSI code page does not have rather than return a lossy name.
+ */
+static RPC_STATUS rpcrt4_copy_principal(const WCHAR *name, BOOL ansi, void *buffer, unsigned long *length, BOOL *fits)
+{
+    unsigned long needed;
+    BOOL lossy = FALSE, utf8 = GetACP() == CP_UTF8;
+
+    if (!name)
+    {
+        *length = 0;
+        return RPC_S_OK;
+    }
+    if (ansi)
+    {
+        needed = WideCharToMultiByte(CP_ACP, utf8 ? 0 : WC_NO_BEST_FIT_CHARS, name, -1, NULL, 0, NULL,
+                                     utf8 ? NULL : &lossy);
+        if (!needed || lossy) return ERROR_NO_UNICODE_TRANSLATION;
+    }
+    else needed = (lstrlenW(name) + 1) * sizeof(WCHAR);
+    if (!buffer || *length < needed)
+    {
+        *length = needed;
+        *fits = FALSE;
+        return RPC_S_OK;
+    }
+    if (ansi) WideCharToMultiByte(CP_ACP, utf8 ? 0 : WC_NO_BEST_FIT_CHARS, name, -1, buffer, needed, NULL, NULL);
+    else memcpy(buffer, name, needed);
+    *length = needed;
+    return RPC_S_OK;
+}
+
+static unsigned long rpcrt4_protseq_constant(const char *protseq)
+{
+    if (!protseq) return 0;
+    if (!strcmp(protseq, "ncalrpc")) return RPC_PROTSEQ_LRPC;
+    if (!strcmp(protseq, "ncacn_ip_tcp")) return RPC_PROTSEQ_TCP;
+    if (!strcmp(protseq, "ncacn_np")) return RPC_PROTSEQ_NMP;
+    if (!strcmp(protseq, "ncacn_http")) return RPC_PROTSEQ_HTTP;
+    return 0;
+}
+
+/*
+ * RpcServerInqCallAttributesA/W: the attributes of the call that CLIENTBINDING (NULL: the current call) serves, in an
+ * RPC_CALL_ATTRIBUTES_V1, V2 or V3 structure chosen by its Version, for the Flags given in it. Only the fields of that
+ * version are read or written, whatever the flags ask (a V1 structure with RPC_QUERY_CLIENT_ID faults on Windows,
+ * R-50; here the flag is ignored). The row ids are those of the Windows 10 19045 measurement the values follow.
+ */
+static RPC_STATUS rpcrt4_inq_call_attributes(RPC_BINDING_HANDLE ClientBinding, void *RpcCallAttributes, BOOL ansi)
+{
+    RPC_CALL_ATTRIBUTES_V3_W *attr = RpcCallAttributes;
+    RpcBinding *bind;
+    RpcConnection *conn;
+    RPC_AUTHZ_HANDLE privs = NULL;
+    RPC_WSTR server_principal = NULL;
+    WCHAR *client_principal = NULL;
+    ULONG authn_level = 0, authn_svc = 0, pid = 0;
+    BOOL authenticated = TRUE, fits = TRUE, current, local = FALSE;
+    unsigned long protseq;
+    unsigned short opnum;
+    UUID interface_id;
+    RPC_STATUS status, name_status = RPC_S_OK, address_status = RPC_S_OK;
+
+    TRACE("%p %p\n", ClientBinding, RpcCallAttributes);
+
+    /* R-50: Version 0 and above 3 are ERROR_INVALID_PARAMETER, nothing written */
+    if (!attr || attr->Version < 1 || attr->Version > 3) return ERROR_INVALID_PARAMETER;
+
+    current = !ClientBinding || ClientBinding == I_RpcGetCurrentCallHandle();
+    if (!ClientBinding) ClientBinding = I_RpcGetCurrentCallHandle();
+    if (!ClientBinding) return RPC_S_NO_CALL_ACTIVE;
+    bind = ClientBinding;
+    /* R-55: a client binding is RPC_S_INVALID_BINDING */
+    if (!bind->server || !bind->FromConn) return RPC_S_INVALID_BINDING;
+    conn = bind->FromConn;
+    protseq = rpcrt4_protseq_constant(bind->Protseq);
+
+    TRACE("version %u flags 0x%lx protseq %s\n", attr->Version, attr->Flags, debugstr_a(bind->Protseq));
+
+    /* R-50, R-51: the local address with a Version 1 structure is refused before anything is written (87 over tcp) */
+    if (attr->Version == 1 && (attr->Flags & RPC_QUERY_CALL_LOCAL_ADDRESS))
+        return protseq == RPC_PROTSEQ_TCP ? ERROR_INVALID_PARAMETER : RPC_S_CANNOT_SUPPORT;
+    /* R-54: the client's process id exists for ncalrpc only; elsewhere the flag is refused before anything is
+     * written, also on an unauthenticated call. A Version 1 structure ignores the flag (R-50). */
+    if (attr->Version >= 2 && (attr->Flags & RPC_QUERY_CLIENT_PID) && protseq != RPC_PROTSEQ_LRPC)
+        return RPC_S_CANNOT_SUPPORT;
+
+    /* R-48: an ncalrpc call always answers PKT_PRIVACY and WINNT here, whatever the client set on its binding (none,
+     * any level, any impersonation type), and is never RPC_S_BINDING_HAS_NO_AUTH. R-54: ncacn_np and ncacn_ip_tcp
+     * answer what the client negotiated, and an unauthenticated call is RPC_S_BINDING_HAS_NO_AUTH. */
+    status = rpcrt4_conn_inquire_auth_client(conn, (attr->Flags & RPC_QUERY_CLIENT_PRINCIPAL_NAME) ? &privs : NULL,
+                                             (attr->Flags & RPC_QUERY_SERVER_PRINCIPAL_NAME) ? &server_principal : NULL,
+                                             &authn_level, &authn_svc, NULL, 0);
+    if (status == RPC_S_BINDING_HAS_NO_AUTH)
+    {
+        /* R-54: a call without authentication has attributes only for a caller that says it does not need them */
+        if (attr->Version < 2 || !(attr->Flags & RPC_QUERY_NO_AUTH_REQUIRED)) return status;
+        authenticated = FALSE;
+        authn_level = RPC_C_AUTHN_LEVEL_NONE;
+        authn_svc = RPC_C_AUTHN_NONE;
+    }
+    else if (status != RPC_S_OK) return status;
+
+    if (attr->Flags & RPC_QUERY_SERVER_PRINCIPAL_NAME)
+        name_status = rpcrt4_copy_principal(authenticated ? server_principal : NULL, ansi, attr->ServerPrincipalName,
+                                            &attr->ServerPrincipalNameBufferLength, &fits);
+    if ((attr->Flags & RPC_QUERY_CLIENT_PRINCIPAL_NAME) && name_status == RPC_S_OK)
+    {
+        /* R-52: a client whose name cannot be read is an error (ERROR_NONE_MAPPED for an unmapped SID), its length
+         * is not written and the other fields are filled */
+        if (authenticated)
+        {
+            if (protseq == RPC_PROTSEQ_LRPC) name_status = rpcrt4_conn_np_client_principal(conn, &client_principal);
+            else if (privs && !(client_principal = wcsdup(privs))) name_status = RPC_S_OUT_OF_MEMORY;
+        }
+        if (name_status == RPC_S_OK)
+            name_status = rpcrt4_copy_principal(client_principal, ansi, attr->ClientPrincipalName,
+                                                &attr->ClientPrincipalNameBufferLength, &fits);
+    }
+    attr->AuthenticationLevel = authn_level;
+    attr->AuthenticationService = authn_svc;
+    /* R-48, R-54: FALSE for every ncalrpc client (anonymous ones too) and for an unauthenticated ncacn_np call */
+    attr->NullSession = FALSE;
+
+    if (attr->Version >= 2)
+    {
+        attr->KernelModeCaller = FALSE;
+        attr->ProtocolSequence = protseq;
+        /* R-54: an ncalrpc or ncacn_np client from this machine is local, with ncalrpc its process id; tcp is
+         * unknown even over loopback. Here a pipe client is local when the pipe was opened on this machine. */
+        if ((attr->Flags & (RPC_QUERY_IS_CLIENT_LOCAL | RPC_QUERY_CLIENT_PID)) &&
+            (protseq == RPC_PROTSEQ_LRPC || protseq == RPC_PROTSEQ_NMP))
+            rpcrt4_conn_np_client_locality(conn, &local, &pid);
+        if (attr->Flags & RPC_QUERY_IS_CLIENT_LOCAL)
+            attr->IsClientLocal = local ? rcclLocal : rcclClientUnknownLocality;
+        if (attr->Flags & RPC_QUERY_CLIENT_PID)
+            attr->ClientPID = ULongToHandle(local ? pid : 0);
+        attr->CallStatus = RPC_CALL_STATUS_IN_PROGRESS;
+        attr->CallType = rctNormal;
+        if (attr->Flags & RPC_QUERY_CALL_LOCAL_ADDRESS)
+        {
+            /* R-51: ncalrpc and ncacn_np have no local address: RPC_S_CANNOT_SUPPORT, the caller's structure not
+             * written, the other fields filled. Over tcp Windows gives the address; that is not implemented here. */
+            if (protseq == RPC_PROTSEQ_TCP) FIXME("RPC_QUERY_CALL_LOCAL_ADDRESS not implemented for tcp\n");
+            address_status = RPC_S_CANNOT_SUPPORT;
+        }
+        if (current && RPCRT4_GetThreadCurrentCallInfo(&opnum, &interface_id))
+        {
+            attr->OpNum = opnum;
+            attr->InterfaceUuid = interface_id;
+        }
+        else
+        {
+            attr->OpNum = 0;
+            memset(&attr->InterfaceUuid, 0, sizeof(attr->InterfaceUuid));
+        }
+    }
+    if (attr->Version >= 3 && (attr->Flags & RPC_QUERY_CLIENT_ID))
+    {
+        FIXME("RPC_QUERY_CLIENT_ID not implemented\n");
+        attr->ClientIdentifierBufferLength = 0;
+    }
+
+    RpcStringFreeW(&server_principal);
+    free(client_principal);
+    if (name_status != RPC_S_OK) return name_status;
+    if (address_status != RPC_S_OK) return address_status;
+    /* R-47: a name that does not fit is ERROR_MORE_DATA, with every other field filled */
+    return fits ? RPC_S_OK : ERROR_MORE_DATA;
+}
+
+/***********************************************************************
+ *             RpcServerInqCallAttributesW (RPCRT4.@)
+ */
+RPCRTAPI RPC_STATUS RPC_ENTRY
+RpcServerInqCallAttributesW(RPC_BINDING_HANDLE ClientBinding, void *RpcCallAttributes)
+{
+    return rpcrt4_inq_call_attributes(ClientBinding, RpcCallAttributes, FALSE);
+}
+
+/***********************************************************************
+ *             RpcServerInqCallAttributesA (RPCRT4.@)
+ */
+RPCRTAPI RPC_STATUS RPC_ENTRY
+RpcServerInqCallAttributesA(RPC_BINDING_HANDLE ClientBinding, void *RpcCallAttributes)
+{
+    return rpcrt4_inq_call_attributes(ClientBinding, RpcCallAttributes, TRUE);
+}
+
 /***********************************************************************
  *             RpcBindingServerFromClient (RPCRT4.@)
  */
