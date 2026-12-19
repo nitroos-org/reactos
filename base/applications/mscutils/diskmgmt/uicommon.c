@@ -192,6 +192,38 @@ ConfirmBox(HWND hOwner, UINT CaptionId, UINT TextId, PCWSTR Argument)
 }
 
 VOID
+TargetDescription(const TARGET *Target, BOOL Extended, PWSTR Buffer, SIZE_T Count)
+{
+    WCHAR Format[96], Name[96], Size[32];
+
+    DmFormatSize(Target->Length, Size, ARRAYSIZE(Size));
+    if (Extended)
+    {
+        LoadStringBuffer(IDS_TARGET_EXTENDED, Format, ARRAYSIZE(Format));
+        StringCchPrintfW(Buffer, Count, Format, Target->Disk, Size);
+        return;
+    }
+    if (Target->Label[0] || Target->Letter[0])
+        VolumeDisplayName(Target, Name, ARRAYSIZE(Name));
+    else
+        LoadStringBuffer(IDS_TARGET_NONAME, Name, ARRAYSIZE(Name));
+    LoadStringBuffer(IDS_TARGET_VOLUME, Format, ARRAYSIZE(Format));
+    StringCchPrintfW(Buffer, Count, Format, Target->Disk, Name, Size);
+}
+
+BOOL
+ConfirmTarget(HWND hOwner, UINT CaptionId, UINT TextId, const TARGET *Target, BOOL Extended)
+{
+    WCHAR Title[96], Line[256], Body[400], Text[800];
+
+    LoadStringBuffer(CaptionId, Title, ARRAYSIZE(Title));
+    LoadStringBuffer(TextId, Body, ARRAYSIZE(Body));
+    TargetDescription(Target, Extended, Line, ARRAYSIZE(Line));
+    StringCchPrintfW(Text, ARRAYSIZE(Text), L"%s\n\n%s", Line, Body);
+    return MessageBoxW(hOwner, Text, Title, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+}
+
+VOID
 FormatMessageBox(HWND hOwner, UINT TextId, UINT Icon, PCWSTR Argument)
 {
     WCHAR Title[64], Format[400], Text[512];

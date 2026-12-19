@@ -111,6 +111,7 @@ CheckAction(UINT Id, const DM_DISK *Disk, const DM_REGION *Region)
 {
     BOOL Writable;
     BOOL Partition;
+    UINT NotWritable;
 
     switch (Id)
     {
@@ -132,6 +133,8 @@ CheckAction(UINT Id, const DM_DISK *Disk, const DM_REGION *Region)
         return IDS_WHY_NO_SELECTION;
     Writable = DiskWritable(Disk);
     Partition = RegionIsPartition(Region);
+    /* a disk that was refused to this user is listed, and why it cannot be changed is said plainly */
+    NotWritable = Disk->AccessDenied ? IDS_WHY_NEEDS_ADMIN : IDS_WHY_DISK_STATE;
 
     switch (Id)
     {
@@ -145,7 +148,7 @@ CheckAction(UINT Id, const DM_DISK *Disk, const DM_REGION *Region)
 
         case ID_MARK_ACTIVE:
             if (!Writable)
-                return IDS_WHY_DISK_STATE;
+                return NotWritable;
             if (Disk->Style != DM_STYLE_MBR || !Partition || Region->Kind != DM_KIND_PRIMARY || Region->IsDynamic)
                 return IDS_WHY_NOT_PRIMARY;
             return Region->Active ? IDS_WHY_ALREADY_ACTIVE : 0;
@@ -157,35 +160,35 @@ CheckAction(UINT Id, const DM_DISK *Disk, const DM_REGION *Region)
 
         case ID_FORMAT:
             if (!Writable)
-                return IDS_WHY_DISK_STATE;
+                return NotWritable;
             if (!Partition || !Region->HasVolume || Region->VolumeGuid[0] == 0 || Region->IsDynamic)
                 return IDS_WHY_NO_VOLUME;
             return (RegionProtected(Region) || Region->IsEfi || DmIsBootPartition(Disk->Number, Region->Offset)) ? IDS_WHY_PROTECTED : 0;
 
         case ID_DELETE_VOLUME:
             if (!Writable)
-                return IDS_WHY_DISK_STATE;
+                return NotWritable;
             if (!Partition || Region->IsDynamic)
                 return IDS_WHY_NO_VOLUME;
             return (RegionProtected(Region) || Region->IsEfi || DmIsBootPartition(Disk->Number, Region->Offset)) ? IDS_WHY_PROTECTED : 0;
 
         case ID_DELETE_PARTITION:
             if (!Writable)
-                return IDS_WHY_DISK_STATE;
+                return NotWritable;
             if (Region == NULL || Region->Kind != DM_KIND_FREE || Disk->Style != DM_STYLE_MBR)
                 return IDS_WHY_NO_VOLUME;
             return ExtendedIsEmpty(Disk) ? 0 : IDS_WHY_EXTENDED_USED;
 
         case ID_NEW_VOLUME:
             if (!Writable)
-                return IDS_WHY_DISK_STATE;
+                return NotWritable;
             if (Region == NULL || (Region->Kind != DM_KIND_UNALLOCATED && Region->Kind != DM_KIND_FREE))
                 return IDS_WHY_NO_SPACE;
             return (Disk->Style == DM_STYLE_MBR || Disk->Style == DM_STYLE_GPT) ? 0 : IDS_WHY_DISK_STATE;
 
         case ID_EXTEND_VOLUME:
             if (!Writable)
-                return IDS_WHY_DISK_STATE;
+                return NotWritable;
             if (!Partition || !Region->HasVolume || Region->VolumeGuid[0] == 0 || Region->IsDynamic || Region->IsEfi)
                 return IDS_WHY_NO_VOLUME;
             if (!FileSystemIs(Region, L"NTFS") && !(Region->HasFsInfo && Region->FileSystem[0] == 0))
@@ -196,7 +199,7 @@ CheckAction(UINT Id, const DM_DISK *Disk, const DM_REGION *Region)
 
         case ID_SHRINK_VOLUME:
             if (!Writable)
-                return IDS_WHY_DISK_STATE;
+                return NotWritable;
             if (!Partition || !Region->HasVolume || Region->VolumeGuid[0] == 0 || Region->IsDynamic || Region->IsEfi)
                 return IDS_WHY_NO_VOLUME;
             if (!FileSystemIs(Region, L"NTFS") && !(Region->HasFsInfo && Region->FileSystem[0] == 0))
@@ -205,19 +208,19 @@ CheckAction(UINT Id, const DM_DISK *Disk, const DM_REGION *Region)
 
         case ID_INIT_DISK:
             if (!Writable)
-                return IDS_WHY_DISK_STATE;
+                return NotWritable;
             return (Region == NULL && DiskNeedsInit(Disk)) ? 0 : IDS_WHY_INITIALIZED;
 
         case ID_CONVERT_GPT:
             if (!Writable)
-                return IDS_WHY_DISK_STATE;
+                return NotWritable;
             if (Region != NULL || Disk->Style != DM_STYLE_MBR)
                 return IDS_WHY_INITIALIZED;
             return DiskHasPartitions(Disk) ? IDS_WHY_HAS_PARTITIONS : 0;
 
         case ID_CONVERT_MBR:
             if (!Writable)
-                return IDS_WHY_DISK_STATE;
+                return NotWritable;
             if (Region != NULL || Disk->Style != DM_STYLE_GPT)
                 return IDS_WHY_INITIALIZED;
             return DiskHasPartitions(Disk) ? IDS_WHY_HAS_PARTITIONS : 0;
@@ -229,6 +232,13 @@ BOOL
 ActionsEnabled(UINT Id, const DM_DISK *Disk, const DM_REGION *Region)
 {
     return CheckAction(Id, Disk, Region) == 0;
+}
+
+/* The string id of the reason an action is not available, 0 when it is available. */
+UINT
+ActionsWhy(UINT Id, const DM_DISK *Disk, const DM_REGION *Region)
+{
+    return CheckAction(Id, Disk, Region);
 }
 
 BOOL
@@ -369,8 +379,12 @@ RunDelete(HWND hOwner, const TARGET *Target, BOOL ExtendedPartition, ULONGLONG E
 {
     DWORD Error;
 
-    if (!ConfirmBox(hOwner, ExtendedPartition ? IDS_CONFIRM_DELETE_PART_TITLE : IDS_CONFIRM_DELETE_TITLE,
-                    ExtendedPartition ? IDS_CONFIRM_DELETE_PART : IDS_CONFIRM_DELETE, NULL))
+    TARGET Shown = *Target;
+
+    if (ExtendedPartition)
+        Shown.Length = ExtLength;
+    if (!ConfirmTarget(hOwner, ExtendedPartition ? IDS_CONFIRM_DELETE_PART_TITLE : IDS_CONFIRM_DELETE_TITLE,
+                       ExtendedPartition ? IDS_CONFIRM_DELETE_PART : IDS_CONFIRM_DELETE, &Shown, ExtendedPartition))
         return FALSE;
     SetCursor(LoadCursorW(NULL, IDC_WAIT));
     if (ExtendedPartition)
@@ -383,7 +397,7 @@ RunDelete(HWND hOwner, const TARGET *Target, BOOL ExtendedPartition, ULONGLONG E
         if (Error == DM_ERR_VOLUME_IN_USE)
         {
             SetCursor(LoadCursorW(NULL, IDC_ARROW));
-            if (!ConfirmBox(hOwner, IDS_CONFIRM_TITLE, IDS_CONFIRM_FORCE, NULL))
+            if (!ConfirmTarget(hOwner, IDS_CONFIRM_TITLE, IDS_CONFIRM_FORCE, &Shown, FALSE))
                 return FALSE;
             SetCursor(LoadCursorW(NULL, IDC_WAIT));
             Error = DmDeletePartition(Target->Disk, Target->Offset, Target->Length, Target->Guid, TRUE, &Target->Id);
@@ -406,7 +420,7 @@ RunMarkActive(HWND hOwner, const TARGET *Target, const DM_DISK *Disk)
     for (i = 0; i < Disk->RegionCount; i++)
         if (Disk->Regions[i].Active && Disk->Regions[i].Offset != Target->Offset)
             OtherActive = TRUE;
-    if (OtherActive && !ConfirmBox(hOwner, IDS_CONFIRM_TITLE, IDS_CONFIRM_ACTIVE, NULL))
+    if (OtherActive && !ConfirmTarget(hOwner, IDS_CONFIRM_TITLE, IDS_CONFIRM_ACTIVE, Target, FALSE))
         return FALSE;
     Error = DmMarkActive(Target->Disk, Target->Offset, &Target->Id);
     if (Error != ERROR_SUCCESS)

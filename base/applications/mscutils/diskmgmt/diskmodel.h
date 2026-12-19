@@ -84,6 +84,7 @@ typedef struct _DM_DISK
     ULONGLONG UnallocatedMB;    /* usable size minus the partitions (disk properties) */
     ULONGLONG ReservedMB;       /* hidden reserved partitions */
     BOOL HasMedia;
+    BOOL AccessDenied;          /* the disk could not be opened or read because the caller lacks the right to */
     WCHAR StatusText[32];       /* "Online", "Offline", "Not Initialized", "No Media", "Unknown" */
     WCHAR DeviceName[128];      /* friendly name from the storage descriptor */
     ULONG BusType;              /* STORAGE_BUS_TYPE, 0xFF when unknown */
@@ -220,6 +221,7 @@ int DmCompareRowNames(const DM_ROW *a, const DM_ROW *b);
 
 /* ---- live data (diskcollect.c) ---- */
 PDM_MODEL DmCollect(VOID);
+BOOL DmModelAccessDenied(const DM_MODEL *Model);   /* TRUE when any disk reports AccessDenied */
 
 /* ---- text dump, one line per fact (diskmodel.c) ---- */
 BOOL DmDumpModel(const DM_MODEL *Model, HANDLE File);
