@@ -4120,6 +4120,9 @@ static PMENU MENU_GetSubPopup( PMENU menu )
 
     if ((!menu) || (menu->iItem == NO_SELECTED_ITEM)) return 0;
 
+    /* the selection can name an item that is not there any more (items deleted from a notification of the loop) */
+    if (menu->iItem >= menu->cItems || !menu->rgItems) return 0;
+
     item = &menu->rgItems[menu->iItem];
     if (item && (item->spSubMenu) && (item->fState & MF_MOUSESELECT))
     {
