@@ -1357,6 +1357,16 @@ NtUserSendInput(
         INPUT SafeInput;
         NTSTATUS Status;
 
+        /* The low-level hooks of an input run with the lock released: the access and the desktop that has the
+           input are those of this input, not of the first one */
+        if (!pti->rpdesk ||
+            !ThreadHasInputAccess(pti) ||
+            !IntIsActiveDesktop(pti->rpdesk))
+        {
+            EngSetLastError(ERROR_ACCESS_DENIED);
+            goto cleanup;
+        }
+
         Status = MmCopyFromCaller(&SafeInput, pInput++, sizeof(INPUT));
         if (!NT_SUCCESS(Status))
         {
