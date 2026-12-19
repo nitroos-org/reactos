@@ -269,6 +269,7 @@ typedef struct _MM_IMAGE_SECTION_OBJECT
 #define MM_SEGMENT_INDELETE                 (0x4)
 #define MM_SEGMENT_INCREATE                 (0x8)
 #define MM_IMAGE_SECTION_FLUSH_DELETE       (0x10)
+#define MM_IMAGE_SECTION_RELEASE_BOUND_SEEN (0x20) /* the release bound was reported for this image (said once) */
 
 
 #define MA_GetStartingAddress(_MemoryArea) ((_MemoryArea)->VadNode.StartingVpn << PAGE_SHIFT)

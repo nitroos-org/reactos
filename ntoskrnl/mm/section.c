@@ -1766,6 +1766,9 @@ MiReleaseSharedImagePages(
 #define MI_SHARED_RELEASE_MAX_REPEATS 8
 #endif
 
+/* Releases that left at the bound, over all images since boot (for the debugger: the line below is said once per image) */
+ULONG MiSharedReleaseBoundHits;
+
 /* The release has nothing to do for an image without a shared segment (the segments do not change after creation) */
 static
 BOOLEAN
@@ -1810,8 +1813,18 @@ MiReleaseSharedImagePagesLast(
 
         if (Repeats == MI_SHARED_RELEASE_MAX_REPEATS)
         {
-            DPRINT1("Image %p: the kept pages of its shared segments stay after %lu repeated passes\n",
-                    ImageSectionObject, Repeats + 1);
+            /*
+             * Counted every time, said once per image section object (the count and SegFlags are changed under the
+             * PFN lock, which is held here)
+             */
+            MiSharedReleaseBoundHits++;
+            if (!(ImageSectionObject->SegFlags & MM_IMAGE_SECTION_RELEASE_BOUND_SEEN))
+            {
+                ImageSectionObject->SegFlags |= MM_IMAGE_SECTION_RELEASE_BOUND_SEEN;
+                DPRINT1("Image %p: the kept pages of its shared segments stay after %lu repeated passes (said once; %lu "
+                        "releases left at the bound so far, MiSharedReleaseBoundHits)\n",
+                        ImageSectionObject, Repeats + 1, MiSharedReleaseBoundHits);
+            }
             break;
         }
         Repeats++;
@@ -3946,6 +3959,11 @@ ExeFmtpAllocateSegments(IN ULONG NrSegments)
     /* TODO: check for integer overflow */
     SizeOfSegments = sizeof(MM_SECTION_SEGMENT) * NrSegments;
 
+    /*
+     * Non-paged: the array is read with the PFN lock held, at DISPATCH_LEVEL (MiImageHasSharedSegment), and each
+     * segment holds its lock (a fast mutex, whose event the dispatcher touches). It lives as long as the image section
+     * object.
+     */
     Segments = ExAllocatePoolWithTag(NonPagedPool,
                                      SizeOfSegments,
                                      TAG_MM_SECTION_SEGMENT);
@@ -4563,7 +4581,8 @@ ExeFmtpCreateImageSection(PFILE_OBJECT FileObject,
 
         SizeOfSegments = sizeof(MM_SECTION_SEGMENT) * ImageSectionObject->NrSegments;
 
-        Segments = ExAllocatePoolWithTag(PagedPool,
+        /* Non-paged, as the array it replaces (ExeFmtpAllocateSegments): see there */
+        Segments = ExAllocatePoolWithTag(NonPagedPool,
                                          SizeOfSegments,
                                          TAG_MM_SECTION_SEGMENT);
 
@@ -4586,6 +4605,9 @@ ExeFmtpCreateImageSection(PFILE_OBJECT FileObject,
     }
 
     ASSERT(ImageSectionObject->RefCount > 0);
+    /* Special pool serves the tag from its own range, which MmDeterminePoolType does not know */
+    ASSERT(MmIsSpecialPoolAddress(ImageSectionObject->Segments) ||
+           MmDeterminePoolType(ImageSectionObject->Segments) == NonPagedPool);
 
     ImageSectionObject->FileObject = FileObject;
 
