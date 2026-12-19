@@ -21,6 +21,9 @@ extern void func_AppxPurge(void);
 extern void func_AppxFind(void);
 extern void func_AppxLastHolder(void);
 extern void func_AppxUserPackages(void);
+extern void func_AppxUserPackagesLife(void);
+extern void func_AppxUserPackagesRecord(void);
+extern void func_AppxUserPackagesProvisioned(void);
 
 const struct test winetest_testlist[] =
 {
@@ -37,5 +40,8 @@ const struct test winetest_testlist[] =
     { "AppxFind", func_AppxFind },
     { "AppxLastHolder", func_AppxLastHolder },
     { "AppxUserPackages", func_AppxUserPackages },
+    { "AppxUserPackagesLife", func_AppxUserPackagesLife },
+    { "AppxUserPackagesRecord", func_AppxUserPackagesRecord },
+    { "AppxUserPackagesProvisioned", func_AppxUserPackagesProvisioned },
     { 0, 0 }
 };
