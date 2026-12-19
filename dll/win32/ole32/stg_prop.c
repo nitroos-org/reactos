@@ -563,8 +563,10 @@ static HRESULT PropertyStorage_StringCopy(LPCSTR src, UINT srcCP, LPSTR *dst, UI
         if (dstCP == CP_UNICODE)
         {
             len = MultiByteToWideChar(srcCP, 0, src, -1, NULL, 0);
-            *dst = CoTaskMemAlloc(len * sizeof(WCHAR));
-            if (!*dst)
+            /* 0 means the code page (taken from the file) is unusable. */
+            if (!len)
+                hr = HRESULT_FROM_WIN32(ERROR_NO_UNICODE_TRANSLATION);
+            else if (!(*dst = CoTaskMemAlloc(len * sizeof(WCHAR))))
                 hr = STG_E_INSUFFICIENTMEMORY;
             else
                 MultiByteToWideChar(srcCP, 0, src, -1, (LPWSTR)*dst, len);
@@ -579,8 +581,10 @@ static HRESULT PropertyStorage_StringCopy(LPCSTR src, UINT srcCP, LPSTR *dst, UI
             else
             {
                 len = MultiByteToWideChar(srcCP, 0, src, -1, NULL, 0);
-                wideStr_tmp = HeapAlloc(GetProcessHeap(), 0, len * sizeof(WCHAR));
-                if (wideStr_tmp)
+                wideStr_tmp = len ? HeapAlloc(GetProcessHeap(), 0, len * sizeof(WCHAR)) : NULL;
+                if (!len)
+                    hr = HRESULT_FROM_WIN32(ERROR_NO_UNICODE_TRANSLATION);
+                else if (wideStr_tmp)
                 {
                     MultiByteToWideChar(srcCP, 0, src, -1, wideStr_tmp, len);
                     wideStr = wideStr_tmp;
@@ -1317,12 +1321,18 @@ static HRESULT propertystorage_read_scalar(PROPVARIANT *prop, const struct read_
             WARN("Unicode string has odd number of bytes\n");
             hr = STG_E_INVALIDHEADER;
         }
+        else if (FAILED(hr = buffer_test_offset(buffer, offset, count)))
+            break;
         else
         {
-            prop->pszVal = allocate(allocate_data, count);
+            /* Room for a terminator even when the stored length is 0. */
+            prop->pszVal = allocate(allocate_data, max(count, sizeof(WCHAR)));
             if (prop->pszVal)
             {
+                prop->pszVal[0] = prop->pszVal[1] = 0;
                 if (FAILED(hr = buffer_read_len(buffer, offset, prop->pszVal, count)))
+                    break;
+                if (!count)
                     break;
 
                 /* This is stored in the code page specified in codepage.
@@ -1331,7 +1341,7 @@ static HRESULT propertystorage_read_scalar(PROPVARIANT *prop, const struct read_
                 if (codepage == CP_UNICODE)
                 {
                     /* Make sure it's NULL-terminated */
-                    prop->pszVal[count / sizeof(WCHAR) - 1] = '\0';
+                    ((WCHAR *)prop->pszVal)[count / sizeof(WCHAR) - 1] = 0;
                     TRACE("Read string value %s\n",
                      debugstr_w(prop->pwszVal));
                 }
@@ -1363,12 +1373,12 @@ static HRESULT propertystorage_read_scalar(PROPVARIANT *prop, const struct read_
         }
         else
         {
+            if (FAILED(hr = buffer_test_offset(buffer, offset, count)))
+                break;
             if (codepage == CP_UNICODE)
                 wcount = count / sizeof(WCHAR);
             else
             {
-                if (FAILED(hr = buffer_test_offset(buffer, offset, count)))
-                    break;
                 wcount = MultiByteToWideChar(codepage, 0, (LPCSTR)(buffer->data + offset), count, NULL, 0);
             }
 
@@ -1381,7 +1391,8 @@ static HRESULT propertystorage_read_scalar(PROPVARIANT *prop, const struct read_
                 else
                     MultiByteToWideChar(codepage, 0, (LPCSTR)(buffer->data + offset), count, prop->bstrVal, wcount);
 
-                prop->bstrVal[wcount - 1] = '\0';
+                if (wcount)
+                    prop->bstrVal[wcount - 1] = '\0';
                 TRACE("Read string value %s\n", debugstr_w(prop->bstrVal));
             }
             else
@@ -1397,6 +1408,9 @@ static HRESULT propertystorage_read_scalar(PROPVARIANT *prop, const struct read_
             break;
 
         offset += sizeof(DWORD);
+
+        if (FAILED(hr = buffer_test_offset(buffer, offset, count)))
+            break;
 
         prop->blob.cbSize = count;
         prop->blob.pBlobData = allocate(allocate_data, count);
@@ -1418,10 +1432,20 @@ static HRESULT propertystorage_read_scalar(PROPVARIANT *prop, const struct read_
 
         offset += sizeof(DWORD);
 
-        prop->pwszVal = allocate(allocate_data, count * sizeof(WCHAR));
+        /* Bound before multiplying so the byte count cannot wrap. */
+        if (count > buffer->size / sizeof(WCHAR))
+        {
+            hr = STG_E_READFAULT;
+            break;
+        }
+        if (FAILED(hr = buffer_test_offset(buffer, offset, count * sizeof(WCHAR))))
+            break;
+
+        prop->pwszVal = allocate(allocate_data, max(count, 1) * sizeof(WCHAR));
         if (prop->pwszVal)
         {
-            if (SUCCEEDED(hr = buffer_read_len(buffer, offset, prop->pwszVal, count * sizeof(WCHAR))))
+            prop->pwszVal[0] = 0;
+            if (SUCCEEDED(hr = buffer_read_len(buffer, offset, prop->pwszVal, count * sizeof(WCHAR))) && count)
             {
                 /* make sure string is NULL-terminated */
                 prop->pwszVal[count - 1] = '\0';
@@ -1447,10 +1471,17 @@ static HRESULT propertystorage_read_scalar(PROPVARIANT *prop, const struct read_
 
             offset += 2 * sizeof(DWORD);
 
-            if (len > 8)
+            if (len >= 8 + sizeof(prop->pclipdata->ulClipFmt))
             {
                 len -= 8;
+                if (FAILED(hr = buffer_test_offset(buffer, offset, len - sizeof(prop->pclipdata->ulClipFmt))))
+                    break;
                 prop->pclipdata = allocate(allocate_data, sizeof (CLIPDATA));
+                if (!prop->pclipdata)
+                {
+                    hr = STG_E_INSUFFICIENTMEMORY;
+                    break;
+                }
                 prop->pclipdata->cbSize = len;
                 prop->pclipdata->ulClipFmt = tag;
                 prop->pclipdata->pClipData = allocate(allocate_data, len - sizeof(prop->pclipdata->ulClipFmt));
@@ -1545,6 +1576,12 @@ static HRESULT PropertyStorage_ReadProperty(PROPVARIANT *prop, const struct read
 
             offset += sizeof(DWORD);
 
+            if (!elemsize)
+                return STG_E_INVALIDPARAMETER;
+            /* Every element is stored in the buffer, so the buffer bounds the count. */
+            if (count > (buffer->size - offset) / elemsize)
+                return STG_E_READFAULT;
+
             if ((prop->capropvar.pElems = allocate(allocate_data, elemsize * count)))
             {
                 prop->capropvar.cElems = count;
@@ -1552,11 +1589,18 @@ static HRESULT PropertyStorage_ReadProperty(PROPVARIANT *prop, const struct read
 
                 for (i = 0; i < count; ++i)
                 {
-                    if (SUCCEEDED(hr = propertystorage_read_scalar(&elem, buffer, offset + i * elemsize, codepage,
-                            allocate, allocate_data)))
+                    /* Elements are elemsize apart, not sizeof(PROPVARIANT). */
+                    BYTE *dest = (BYTE *)prop->capropvar.pElems + i * elemsize;
+
+                    if (elem.vt == VT_CLSID)
                     {
-                        memcpy(&prop->capropvar.pElems[i], &elem.lVal, elemsize);
+                        StorageUtl_ReadGUID(buffer->data, offset + i * elemsize, (GUID *)dest);
+                        continue;
                     }
+                    if (FAILED(hr = propertystorage_read_scalar(&elem, buffer, offset + i * elemsize, codepage,
+                            allocate, allocate_data)))
+                        break;
+                    memcpy(dest, &elem.lVal, elemsize);
                 }
             }
             else
@@ -1699,6 +1743,13 @@ static HRESULT PropertyStorage_ReadDictionary(PropertyStorage_impl *This, const 
 
         offset += sizeof(PROPID) + sizeof(DWORD);
 
+        /* A name holds at least its terminator; bound it before scaling so the length cannot wrap. */
+        if (!cbEntry || cbEntry > buffer->size / (This->codePage == CP_UNICODE ? sizeof(WCHAR) : 1))
+        {
+            WARN("Broken name length for entry %ld.\n", i);
+            return STG_E_READFAULT;
+        }
+
         if (FAILED(hr = buffer_test_offset(buffer, offset, This->codePage == CP_UNICODE ?
                 ALIGNED_LENGTH(cbEntry * sizeof(WCHAR), 3) : cbEntry)))
         {
@@ -1708,11 +1759,11 @@ static HRESULT PropertyStorage_ReadDictionary(PropertyStorage_impl *This, const 
 
         /* Make sure the source string is NULL-terminated */
         if (This->codePage != CP_UNICODE)
-            buffer_read_byte(buffer, offset + cbEntry - 1, (BYTE *)&ch);
+            hr = buffer_read_byte(buffer, offset + cbEntry - 1, (BYTE *)&ch);
         else
-            buffer_read_word(buffer, offset + (cbEntry - 1) * sizeof(WCHAR), &ch);
+            hr = buffer_read_word(buffer, offset + (cbEntry - 1) * sizeof(WCHAR), &ch);
 
-        if (ch)
+        if (FAILED(hr) || ch)
         {
             WARN("Dictionary entry name %ld is not null-terminated.\n", i);
             return E_FAIL;
@@ -1826,19 +1877,29 @@ static HRESULT PropertyStorage_ReadFromStream(PropertyStorage_impl *This)
         hr = STG_E_INVALIDHEADER;
         goto end;
     }
-    buf = HeapAlloc(GetProcessHeap(), 0, sectionHdr.cbSection -
-     sizeof(PROPERTYSECTIONHEADER));
+    /* The section cannot extend past the end of the stream. */
+    read_buffer.size = sectionHdr.cbSection - sizeof(sectionHdr);
+    if (read_buffer.size > stat.cbSize.LowPart - fmtOffset.dwOffset)
+        read_buffer.size = stat.cbSize.LowPart - fmtOffset.dwOffset;
+    buf = HeapAlloc(GetProcessHeap(), 0, max(read_buffer.size, 1));
     if (!buf)
     {
         hr = STG_E_INSUFFICIENTMEMORY;
         goto end;
     }
     read_buffer.data = buf;
-    read_buffer.size = sectionHdr.cbSection - sizeof(sectionHdr);
 
     hr = IStream_Read(This->stm, read_buffer.data, read_buffer.size, &count);
     if (FAILED(hr))
         goto end;
+    /* Parse only what was read. */
+    read_buffer.size = count;
+    if (sectionHdr.cProperties > read_buffer.size / sizeof(PROPERTYIDOFFSET))
+    {
+        WARN("too many properties for the section, got %ld\n", sectionHdr.cProperties);
+        hr = STG_E_INVALIDHEADER;
+        goto end;
+    }
     TRACE("Reading %ld properties:\n", sectionHdr.cProperties);
     for (i = 0; SUCCEEDED(hr) && i < sectionHdr.cProperties; i++)
     {
