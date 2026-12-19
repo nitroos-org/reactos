@@ -1313,6 +1313,15 @@ test_console_program(PCWSTR pMode)
             Destroys++;
         ok(strstr(Log, "Pumped alive 1") != NULL, "the window stayed while the call ran\n");
         ok(Destroys == 1, "the snap-in was destroyed %d times\n", Destroys);
+        if (wcscmp(pMode, L"add") == 0)
+        {
+            /* the dialog ran, and it was closed after the call had returned */
+            const char *pPumped = strstr(Log, "Pumped alive");
+            const char *pClosed = strstr(Log, "Dialog closed");
+            ok(pClosed != NULL, "the Add/Remove Snap-in dialog was used\n");
+            ok(pPumped != NULL && pClosed != NULL && pPumped < pClosed,
+               "the Add/Remove Snap-in dialog ran while a call into a snap-in was running\n");
+        }
         goto cleanup;
     }
 
@@ -1388,6 +1397,7 @@ START_TEST(MmcHost)
         test_console_program(NULL);
         test_console_program(L"close");
         test_console_program(L"new");
+        test_console_program(L"add");
     }
     else
         skip("cannot register the test classes\n");

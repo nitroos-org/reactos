@@ -46,6 +46,43 @@ Log(const char *Format, ...)
     CloseHandle(hFile);
 }
 
+/* IDM_FILE_ADD of the console program */
+#define COMMAND_FILE_ADD 1014
+
+/* Plays the user of the Add/Remove Snap-in dialog: waits for the dialog and presses OK, which is where the dialog
+   changes the snap-ins of the console. Then it closes the console. */
+static DWORD WINAPI
+AddDialogUser(LPVOID pArg)
+{
+    HWND hMain = (HWND)pArg;
+    HWND hDialog = NULL;
+    DWORD Start = GetTickCount();
+    DWORD_PTR Result;
+
+    while (hDialog == NULL && GetTickCount() - Start < 8000)
+    {
+        HWND hWnd = NULL;
+        while ((hWnd = FindWindowExW(NULL, hWnd, L"#32770", NULL)) != NULL)
+        {
+            if (GetWindow(hWnd, GW_OWNER) == hMain && IsWindowVisible(hWnd))
+            {
+                hDialog = hWnd;
+                break;
+            }
+        }
+        if (hDialog == NULL)
+            Sleep(20);
+    }
+
+    if (hDialog != NULL)
+    {
+        SendMessageTimeoutW(hDialog, WM_COMMAND, IDOK, 0, SMTO_ABORTIFHUNG, 5000, &Result);
+        Log("Dialog closed");
+    }
+    PostMessageW(hMain, WM_CLOSE, 0, 0);
+    return 0;
+}
+
 class CHostSnapin : public IComponentData, public IPersistStreamInit
 {
     LONG m_Ref;
@@ -149,9 +186,14 @@ public:
     }
 
     /* the component of a view reports that the pane is shown: change the data, save and close */
-    void ViewShown(IConsole2 *pConsole)
+    void ViewShown(IConsole2 *pConsole, BOOL bActivated = FALSE)
     {
         char Mode[16];
+
+        /* the Add/Remove Snap-in test needs a window that is active: it starts with the activation of the pane */
+        BOOL bAddMode = GetEnvironmentVariableA("MMCHOSTSNAP_MODE", Mode, sizeof(Mode)) != 0 && strcmp(Mode, "add") == 0;
+        if (bAddMode != bActivated)
+            return;
 
         /* the modes of the busy tests: ask for the close or File New from inside this call and keep the message loop
            running; the console must wait until this call has returned */
@@ -164,13 +206,35 @@ public:
                 DWORD Start = GetTickCount();
                 MSG Msg;
 
-                if (bNew)
+                BOOL bAdd = strcmp(Mode, "add") == 0;
+
+                BOOL bAddPosted = FALSE;
+
+                if (bAdd)
+                {
+                    /* the dialog changes the snap-ins: that must not happen while this call runs */
+                    HANDLE hThread = CreateThread(NULL, 0, AddDialogUser, hMain, 0, NULL);
+                    if (hThread)
+                        CloseHandle(hThread);
+                }
+                else if (bNew)
                     PostMessageW(hMain, WM_COMMAND, COMMAND_FILE_NEW, 0);
                 else
                     PostMessageW(hMain, WM_CLOSE, 0, 0);
 
-                while (IsWindow(hMain) && GetTickCount() - Start < 1500)
+                while (IsWindow(hMain) && GetTickCount() - Start < (bAdd ? 3000 : 1500))
                 {
+                    /* the console takes the command only when a window of it is active */
+                    if (bAdd && !bAddPosted)
+                    {
+                        HWND hClient = FindWindowExW(hMain, NULL, L"MDICLIENT", NULL);
+                        if (hClient != NULL && SendMessageW(hClient, WM_MDIGETACTIVE, 0, 0) != 0)
+                        {
+                            PostMessageW(hMain, WM_COMMAND, COMMAND_FILE_ADD, 0);
+                            bAddPosted = TRUE;
+                        }
+                    }
+
                     while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
                     {
                         TranslateMessage(&Msg);
@@ -304,6 +368,18 @@ public:
 
     STDMETHODIMP Notify(LPDATAOBJECT, MMC_NOTIFY_TYPE Event, LPARAM Arg, LPARAM)
     {
+        if (Event == MMCN_ACTIVATE && Arg)
+        {
+            static BOOL bDone = FALSE;
+            if (!bDone)
+            {
+                bDone = TRUE;
+                Log("Activate");
+                m_pOwner->ViewShown(m_pConsole, TRUE);
+            }
+            return S_OK;
+        }
+
         if (Event != MMCN_SHOW || !Arg)
             return S_OK;
 
