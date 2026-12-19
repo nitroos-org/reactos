@@ -595,8 +595,19 @@ test_ocx_view(BOOL bComponent2)
     ok(hr == S_OK, "ShowNode: 0x%lx\n", hr);
     ok(LogContains("C.GetResultViewType2") == bComponent2, "which interface asked for the view type\n");
     ok(S.pPane->IsControlView(), "the view is a control\n");
-    ok(LogContains("C.INITOCX:private"), "MMCN_INITOCX came with an IUnknown that answers the private interface: %s\n", g_Test.Log);
-    ok(LogPos("C.INITOCX") < LogPos("C.SHOW:1"), "the control is set up before MMCN_SHOW\n");
+    if (!bComponent2)
+    {
+        ok(LogContains("C.INITOCX:private"), "MMCN_INITOCX came with an IUnknown that answers the private interface: %s\n", g_Test.Log);
+        ok(LogPos("C.INITOCX") < LogPos("C.SHOW:1"), "the control is set up before MMCN_SHOW\n");
+    }
+    else
+    {
+        /* IComponent2: the snap-in made the control and returned it; the console hosts that one, sends no MMCN_INITOCX
+           and does not read the description string as a class id */
+        ok(LogContains("C.MadeControl"), "the snap-in made its control: %s\n", g_Test.Log);
+        ok(!LogContains("C.INITOCX"), "no MMCN_INITOCX for a control the snap-in made: %s\n", g_Test.Log);
+        ok(LogPos("C.MadeControl") < LogPos("C.SHOW:1"), "the control is there before MMCN_SHOW\n");
+    }
     ok(g_Test.Ocx != NULL, "the control was kept\n");
 
     HWND hHost = S.pPane->ControlHostWindow();
@@ -660,6 +671,22 @@ test_ocx_missing(void)
     ok(hr == S_OK, "ShowNode without the control class: 0x%lx\n", hr);
     ok(!S.pPane->IsControlView() && S.pPane->ControlHostWindow() == NULL, "no control\n");
     ok(LogContains("C.SHOW:1"), "the snap-in is still shown\n");
+}
+
+static void
+test_ocx_bad_class_string(void)
+{
+    RESULT_SETUP S;
+
+    /* a view type in braces that is no class id goes nowhere: an empty list, no crash, no control */
+    ok(S.Create(2), "setup\n");
+    if (!S.pPane)
+        return;
+    g_Test.BadViewType = TRUE;
+    HRESULT hr = S.pPane->ShowNode(S.RootHandle);
+    ok(hr == S_OK, "ShowNode: 0x%lx\n", hr);
+    ok(!S.pPane->IsControlView() && S.pPane->ControlHostWindow() == NULL, "no control\n");
+    ok(!LogContains("C.INITOCX"), "no MMCN_INITOCX\n");
 }
 
 static void
@@ -843,6 +870,7 @@ START_TEST(MmcResult)
             test_ocx_view(FALSE);
             test_ocx_view(TRUE);
             test_ocx_missing();
+            test_ocx_bad_class_string();
             test_notifications_of_others();
             test_busy_close_in_notify();
             test_busy_close_in_control();

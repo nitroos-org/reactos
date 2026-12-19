@@ -37,6 +37,7 @@ struct HOST_TEST_STATE
     /* the result pane side (components, one per view) */
     int ResultMode;                 /* 0 stub component, 1 list view, 2 ActiveX view */
     BOOL UseComponent2;             /* the component answers IComponent2 (GetResultViewType2) */
+    BOOL BadViewType;               /* IComponent: GetResultViewType answers a string in braces that is no class id */
     BOOL NoColumns;                 /* list mode: the snap-in sets no column */
     int Components;                 /* IComponent objects created */
     IConsole2 *ViewConsole;         /* what the component got in Initialize */

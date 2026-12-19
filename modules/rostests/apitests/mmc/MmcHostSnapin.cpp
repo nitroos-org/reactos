@@ -350,6 +350,13 @@ public:
         if (g_Test.ResultMode == 0)
             return E_NOTIMPL;
         *pOptions = 0;
+        if (g_Test.BadViewType)
+        {
+            static const WCHAR Bad[] = L"{not a class id}";
+            *ppViewType = (LPOLESTR)CoTaskMemAlloc(sizeof(Bad));
+            memcpy(*ppViewType, Bad, sizeof(Bad));
+            return S_OK;
+        }
         if (g_Test.ResultMode == 2)
             return StringFromCLSID(CLSID_HostTestOcx, ppViewType);
         *ppViewType = NULL;
@@ -381,8 +388,24 @@ public:
         memset(pInfo, 0, sizeof(*pInfo));
         if (g_Test.ResultMode == 2)
         {
+            /* the snap-in makes the control itself; the description is only a name, not a class id */
             pInfo->eViewType = MMC_VIEW_TYPE_OCX;
-            StringFromCLSID(CLSID_HostTestOcx, &pInfo->pstrPersistableViewDescription);
+            static const WCHAR Description[] = L"Test control view (not a class id)";
+            pInfo->pstrPersistableViewDescription = (LPOLESTR)CoTaskMemAlloc(sizeof(Description));
+            if (pInfo->pstrPersistableViewDescription)
+                memcpy(pInfo->pstrPersistableViewDescription, Description, sizeof(Description));
+            IUnknown *pUnk = NULL;
+            if (SUCCEEDED(CoCreateInstance(CLSID_HostTestOcx, NULL, CLSCTX_INPROC_SERVER, IID_IUnknown, (void **)&pUnk)))
+            {
+                IHostTestOcx *pOcx = NULL;
+                if (SUCCEEDED(pUnk->QueryInterface(IID_IHostTestOcx, (void **)&pOcx)))
+                {
+                    KeepOne(&g_Test.Ocx, pOcx);
+                    pOcx->Release();
+                }
+                pInfo->pUnkControl = pUnk;
+            }
+            Log("C.MadeControl");
         }
         else
         {
