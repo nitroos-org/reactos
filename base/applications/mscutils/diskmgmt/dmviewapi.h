@@ -57,7 +57,8 @@ BOOL DmViewCanProperties(HWND hView);
 
 /* For the tests: runs Func as an action of the view, in the same envelope as the actions of the menus (one action per process,
  * the view's state kept until it ends, a refresh afterwards when Func returns TRUE), to see what happens when the window goes
- * away during an action. Not referenced by the programs, so it is not linked into them. */
+ * away during an action. Only the tests call it. It is part of the view library, so it is also in the programs that
+ * link that library (not exported, not called there). */
 typedef BOOL (*DM_TEST_ACTION)(HWND hOwner, PVOID Context);
 BOOL DmViewRunTestAction(HWND hView, DM_TEST_ACTION Func, PVOID Context);
 VOID DmViewShowProperties(HWND hView);
