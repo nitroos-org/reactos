@@ -803,18 +803,23 @@ DWORD
 DmConvertDisk(ULONG Disk, DM_STYLE Style, const DM_DISK_ID *Id)
 {
     PDL_LAYOUT Layout = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DL_LAYOUT));
+    HANDLE Lock = NULL;
     DWORD Error;
 
     if (Layout == NULL)
         return ERROR_NOT_ENOUGH_MEMORY;
-    Error = DmReadDiskLayout(Disk, Layout);
+    /* the style is read under the lock of the disk, and the lock is kept for the conversion (the lock may be taken twice) */
+    Error = DmLockDisk(Disk, &Lock);
+    if (Error == ERROR_SUCCESS)
+        Error = DmReadDiskLayout(Disk, Layout);
     if (Error == ERROR_SUCCESS && Layout->Style == Style)
         Error = ERROR_INVALID_PARAMETER;
     HeapFree(GetProcessHeap(), 0, Layout);
-    if (Error != ERROR_SUCCESS)
-        return Error;
-    /* the table must list no partition but a reserved one */
-    return DmInitializeDisk(Disk, Style, Id);
+    if (Error == ERROR_SUCCESS)
+        /* the table must list no partition but a reserved one */
+        Error = DmInitializeDisk(Disk, Style, Id);
+    DmUnlockDisk(Lock);
+    return Error;
 }
 
 typedef DWORD (WINAPI *DM_CM_LOCATE_FN)(PDWORD Dev, PWSTR Id, ULONG Flags);
