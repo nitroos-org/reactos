@@ -2208,7 +2208,14 @@ UserPostMessage( HWND Wnd,
            Message.lParam = lParam;
         }
 
-        return MsqPostMessage(pti, &Message, FALSE, QS_POSTMESSAGE, 0, ExtraInfo);
+        if (!MsqPostMessage(pti, &Message, FALSE, QS_POSTMESSAGE, 0, ExtraInfo))
+        {
+            /* The queue refused the message (its thread ends, its post limit is reached, no memory): the data the
+               DDE post hook made for it goes */
+            IntDdeFreePostData(ExtraInfo);
+            return FALSE;
+        }
+        return TRUE;
     }
     return TRUE;
 }
