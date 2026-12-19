@@ -4262,9 +4262,11 @@ NtUserGetListBoxInfo(
    PPROCESSINFO ppi;
    BOOL NotSameppi = FALSE;
    DWORD Ret = 0;
+   USER_REFERENCE_ENTRY Ref;
 
    TRACE("Enter NtUserGetListBoxInfo\n");
-   UserEnterShared();
+   /* Exclusive: a message is sent below */
+   UserEnterExclusive();
 
    if (!(Wnd = UserGetWindowObject(hWnd)))
    {
@@ -4273,7 +4275,9 @@ NtUserGetListBoxInfo(
 
    if ((Wnd->pcls->atomClassName != gpsi->atomSysClass[ICLS_LISTBOX]) && Wnd->fnid != FNID_LISTBOX)
    {
+      UserRefObjectCo(Wnd, &Ref);
       Ret = (DWORD)co_IntSendMessage(UserHMGetHandle(Wnd), LB_GETLISTBOXINFO, 0, 0);
+      UserDerefObjectCo(Wnd);
       goto Exit;
    }
 

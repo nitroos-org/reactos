@@ -649,7 +649,8 @@ NtUserGetIconSize(
     BOOL bRet = FALSE;
 
     TRACE("Enter NtUserGetIconSize\n");
-    UserEnterShared();
+    /* Exclusive: the object reference counts are not changed atomically */
+    UserEnterExclusive();
 
     if (!(CurIcon = UserGetCurIconObject(hCurIcon)))
     {
@@ -2218,7 +2219,8 @@ NtUserGetCursorFrameInfo(
     NTSTATUS Status = STATUS_SUCCESS;
 
     TRACE("Enter NtUserGetCursorFrameInfo\n");
-    UserEnterShared();
+    /* Exclusive: the object reference counts are not changed atomically */
+    UserEnterExclusive();
 
     if (!(CurIcon = UserGetCurIconObject(hCursor)))
     {
