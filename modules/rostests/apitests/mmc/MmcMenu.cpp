@@ -1103,6 +1103,22 @@ static void test_two_windows()
             ok(again.count == two.count && again.Duplicates() == 0, "after switching six times: %u items, %u duplicates\n", again.count, again.Duplicates());
             int count2 = GetMenuItemCount(hAction);
 
+            /* an item that is not the snap-in's, put in among its items, stays; the set is made again whole */
+            if (InsertMenuW(hAction, (UINT)fixed, MF_BYPOSITION | MF_STRING, 6990, L"Foreign item"))
+            {
+                SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+                ok(GetMenuState(hAction, 6990, MF_BYCOMMAND) != (UINT)-1, "the item of someone else is still there\n");
+                ok(GetMenuItemCount(hAction) == count2 + 1, "and the set did not change: %d items, expected %d\n", GetMenuItemCount(hAction), count2 + 1);
+                ZeroMemory(&again, sizeof(again));
+                CollectLeaves(hAction, &again);
+                ok(again.count == two.count && again.Has(L"B first") && again.Duplicates() == 0, "the set is whole: %u items, %u duplicates\n", again.count, again.Duplicates());
+                RemoveMenu(hAction, 6990, MF_BYCOMMAND);
+                SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+                ok(GetMenuItemCount(hAction) == count2, "without it the menu is as before: %d, expected %d\n", GetMenuItemCount(hAction), count2);
+            }
+            else
+                skip("cannot put an item into the menu of the console program\n");
+
             /* a command of window 1 reaches window 1's folder */
             SendMessageW(hMdi, WM_MDIACTIVATE, (WPARAM)hView1, 0);
             SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));

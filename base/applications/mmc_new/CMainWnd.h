@@ -65,8 +65,7 @@ private:
     /* The Action menu is one Win32 menu shared by all windows. The snap-in items in it belong to this object: it records
        where they are and which window made them, removes them before it adds a set, and lets only that window run them. */
     HMENU m_hActionMenu = NULL;
-    int m_ActionMenuStart = 0;
-    UINT m_ActionMenuCount = 0;
+    ULONG_PTR m_ActionMenuTag = 0;      /* the mark on the items of the set (their item data) */
     CConsoleWnd *m_pActionMenuOwner = NULL;
     /* While a menu is open the set is not rebuilt: the labels on screen and the window that runs the choice must stay
        the ones the menu was built for. A rebuild that was asked for meanwhile is done when the menu has closed. */
