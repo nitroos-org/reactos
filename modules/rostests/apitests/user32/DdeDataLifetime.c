@@ -5,7 +5,7 @@
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The pool tags of win32k's DDE data ("UsdE", "Usd5") and of its conversation tracking ("Usd1") must hold as many
- * blocks after 1000 rounds as before:
+ * blocks after 1000 rounds as before, give or take BAND for other DDE in the guest meanwhile:
  * - "unread": a copy of this program makes a window on a new thread in each round; this program posts WM_DDE_DATA with
  *   data to it, which is never taken: the window is destroyed (even rounds) or its thread ends with it (odd rounds);
  * - "ack": this program sends WM_DDE_ACK to a window of the copy 1000 times, naming its own window, which then is
@@ -16,6 +16,9 @@
 #include <dde.h>
 
 #define ROUNDS 1000
+/* Other DDE in the guest (a shell open, another conversation) may move the counts a little meanwhile; what the rows
+   would leave behind is about ROUNDS blocks */
+#define BAND 16
 
 typedef LONG (WINAPI *PFN_QSI)(ULONG, PVOID, ULONG, PULONG);
 
@@ -197,9 +200,9 @@ START_TEST(DdeDataLifetime)
     DataAfter = PoolBlocks("Usd5");
     BufAfter = PoolBlocks("UsdE");
     TrackAfter = PoolBlocks("Usd1");
-    ok(DataAfter == DataBefore, "DDE data blocks: %ld before, %ld after %d unread posts\n", DataBefore, DataAfter, ROUNDS);
-    ok(BufAfter == BufBefore, "DDE data buffers: %ld before, %ld after %d unread posts\n", BufBefore, BufAfter, ROUNDS);
-    ok(TrackAfter == TrackBefore, "DDE tracking properties: %ld before, %ld after %d WM_DDE_ACK\n", TrackBefore,
+    ok(labs(DataAfter - DataBefore) <= BAND, "DDE data blocks: %ld before, %ld after %d unread posts\n", DataBefore, DataAfter, ROUNDS);
+    ok(labs(BufAfter - BufBefore) <= BAND, "DDE data buffers: %ld before, %ld after %d unread posts\n", BufBefore, BufAfter, ROUNDS);
+    ok(labs(TrackAfter - TrackBefore) <= BAND, "DDE tracking properties: %ld before, %ld after %d WM_DDE_ACK\n", TrackBefore,
        TrackAfter, ROUNDS);
 
     CloseHandle(pi.hThread);

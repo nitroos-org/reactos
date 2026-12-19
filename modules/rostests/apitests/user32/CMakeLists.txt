@@ -39,6 +39,7 @@ list(APPEND SOURCE
     DdeDataLifetime.c
     DdeDataWithoutHandle.c
     DdePostForeignObject.c
+    DdePostLimit.c
     DdePostWindowGone.c
     DeferWindowPos.c
     DestroyCursorIcon.c
