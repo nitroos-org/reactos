@@ -439,6 +439,25 @@ PopupHas(LONG Id)
     return FALSE;
 }
 
+/* The view posts a message to itself when it starts; a disk without a partition table makes it open the
+   offer to initialize. Let that happen now, outside of the pop-up, where the watcher cancels the offer. */
+static void
+DispatchPending(DWORD Ms)
+{
+    DWORD Start = GetTickCount();
+    MSG Msg;
+
+    while (GetTickCount() - Start < Ms)
+    {
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage(&Msg);
+            DispatchMessageW(&Msg);
+        }
+        Sleep(20);
+    }
+}
+
 /* A volume is selected in the view and its pop-up is opened: this is where the tasks of the item are. */
 static void
 CheckItemMenu(PCWSTR What, HWND hView)
@@ -447,6 +466,7 @@ CheckItemMenu(PCWSTR What, HWND hView)
     LVITEMW Item;
     HANDLE hThread;
 
+    DispatchPending(1500);
     if (hVolumes == NULL || SendMessageW(hVolumes, LVM_GETITEMCOUNT, 0, 0) < 1)
     {
         skip("%ls: no volume to select\n", What);
@@ -815,9 +835,56 @@ RunTwoViews(IComponentData *pData)
 
 /* ---------------------------------------------------------------- the tests */
 
+/*
+ * The view offers to initialize a disk that has no partition table as soon as it is started, and the model reads the disks
+ * of the machine: when the machine has such a disk, the offer is a modal dialog, and the menu loops of the rows below
+ * dispatch the message that opens it. Nothing here answers a dialog, so a thread of the row does: it cancels the offer (the
+ * disk stays as it is). The same thread ends the process with a message when the row does not end in time, so that a
+ * row that waits for something reports it instead of hanging.
+ */
+#define ROW_LIMIT_MS 40000
+
+static DWORD g_RowThread;
+static volatile LONG g_RowDone;
+static volatile LONG g_OfferSeen;
+
+static BOOL CALLBACK
+CancelDialogProc(HWND hWnd, LPARAM lParam)
+{
+    WCHAR Class[16];
+
+    if (GetClassNameW(hWnd, Class, ARRAYSIZE(Class)) && lstrcmpW(Class, L"#32770") == 0 && IsWindowVisible(hWnd))
+    {
+        InterlockedExchange(&g_OfferSeen, 1);
+        PostMessageW(hWnd, WM_COMMAND, IDCANCEL, 0);
+    }
+    return TRUE;
+}
+
+static DWORD WINAPI
+RowWatcher(LPVOID Param)
+{
+    DWORD Start = GetTickCount();
+
+    while (!g_RowDone)
+    {
+        EnumThreadWindows(g_RowThread, CancelDialogProc, 0);
+        if (GetTickCount() - Start > ROW_LIMIT_MS)
+        {
+            printf("DmSnapin.cpp: the row did not end in %u seconds%s\n", ROW_LIMIT_MS / 1000,
+                   g_OfferSeen ? " (a dialog of the view was cancelled on the way)" : "");
+            fflush(stdout);
+            ExitProcess(3);
+        }
+        Sleep(100);
+    }
+    return 0;
+}
+
 START_TEST(DmSnapin)
 {
     CFakeConsole Console;
+    HANDLE hWatcher;
     IClassFactory *pFactory = NULL;
     IComponentData *pData = NULL;
     ISnapinAbout *pAbout = NULL;
@@ -828,6 +895,10 @@ START_TEST(DmSnapin)
 
     hr = CoInitialize(NULL);
     ok(SUCCEEDED(hr), "CoInitialize: 0x%lx\n", (long)hr);
+
+    g_RowThread = GetCurrentThreadId();
+    hWatcher = CreateThread(NULL, 0, RowWatcher, NULL, 0, NULL);
+    ok(hWatcher != NULL, "the watcher of the row: %lu\n", GetLastError());
 
     g_hSnapin = LoadLibraryW(L"dmsnapin.dll");
     ok(g_hSnapin != NULL, "dmsnapin.dll loads: %lu\n", GetLastError());
@@ -1053,4 +1124,13 @@ START_TEST(DmSnapin)
             skip("the library of COM still holds the module\n");
         }
     }
+
+    g_RowDone = 1;
+    if (hWatcher)
+    {
+        WaitForSingleObject(hWatcher, 2000);
+        CloseHandle(hWatcher);
+    }
+    if (g_OfferSeen)
+        trace("the view offered to initialize a disk without a partition table and the row cancelled the offer\n");
 }
