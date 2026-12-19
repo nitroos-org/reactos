@@ -248,7 +248,7 @@ private:
     void HideCurrent();
     void ClearList();
     void AddScopeRows(CScopeNode *pNode);
-    HRESULT CreateControl(PCWSTR pszClsid, IDataObject *pDataObject);
+    HRESULT CreateControl(PCWSTR pszClsid, IUnknown *pUnkControl, IDataObject *pDataObject);
     void DestroyControl();
     void LayoutControl();
     CResultItem *ItemFromLParam(LPARAM lParam) const { return (CResultItem *)m_Items.Lookup((LONG_PTR)lParam); }

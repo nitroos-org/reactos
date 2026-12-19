@@ -13,6 +13,7 @@
 #define MMC_MAX_VIEW_TYPE_CHARS 256
 
 typedef HRESULT (WINAPI *PFN_AtlAxCreateControlEx)(LPCOLESTR, HWND, IStream *, IUnknown **, IUnknown **, REFIID, IUnknown *);
+typedef HRESULT (WINAPI *PFN_AtlAxAttachControl)(IUnknown *, HWND, IUnknown **);
 typedef BOOL (WINAPI *PFN_AtlAxWinInit)(void);
 
 static const WCHAR g_OcxHostClass[] = L"MMCResultControlHost";
@@ -1355,16 +1356,23 @@ CResultPane::DestroyControl()
 }
 
 HRESULT
-CResultPane::CreateControl(PCWSTR pszClsid, IDataObject *pDataObject)
+CResultPane::CreateControl(PCWSTR pszClsid, IUnknown *pUnkControl, IDataObject *pDataObject)
 {
     CBusyScope Busy;
+
+    /* The class id comes from the snap-in: only a string that parses as one is handed on. */
+    CLSID Clsid;
+    if (pUnkControl == NULL && (pszClsid == NULL || FAILED(CLSIDFromString((LPOLESTR)pszClsid, &Clsid))))
+        return E_INVALIDARG;
+
     HMODULE hAtl = LoadLibraryW(L"atl.dll");
     if (hAtl == NULL)
         return HRESULT_FROM_WIN32(GetLastError());
 
     PFN_AtlAxCreateControlEx pCreate = (PFN_AtlAxCreateControlEx)GetProcAddress(hAtl, "AtlAxCreateControlEx");
+    PFN_AtlAxAttachControl pAttach = (PFN_AtlAxAttachControl)GetProcAddress(hAtl, "AtlAxAttachControl");
     PFN_AtlAxWinInit pInit = (PFN_AtlAxWinInit)GetProcAddress(hAtl, "AtlAxWinInit");
-    if (pCreate == NULL || pInit == NULL)
+    if (pCreate == NULL || pAttach == NULL || pInit == NULL)
         return E_NOTIMPL;
     pInit();
 
@@ -1375,7 +1383,16 @@ CResultPane::CreateControl(PCWSTR pszClsid, IDataObject *pDataObject)
         return HRESULT_FROM_WIN32(GetLastError());
 
     IUnknown *pControl = NULL, *pSite = NULL;
-    HRESULT hr = pCreate(pszClsid, m_hOcxHost, NULL, &pSite, &pControl, IID_NULL, NULL);
+    HRESULT hr;
+    if (pUnkControl)
+    {
+        /* the snap-in made the control itself: the console only puts it into a site and shows it */
+        pControl = pUnkControl;
+        pControl->AddRef();
+        hr = pAttach(pControl, m_hOcxHost, &pSite);
+    }
+    else
+        hr = pCreate(pszClsid, m_hOcxHost, NULL, &pSite, &pControl, IID_NULL, NULL);
     if (FAILED(hr) || pControl == NULL)
     {
         if (pSite)
@@ -1392,8 +1409,10 @@ CResultPane::CreateControl(PCWSTR pszClsid, IDataObject *pDataObject)
     GuardControlWindow();
     ShowWindow(m_hOcxHost, SW_SHOW);
 
-    /* the snap-in gets its control to set it up */
-    Notify(pDataObject, MMCN_INITOCX, 0, (LPARAM)m_pControl);
+    /* A control the console created from a class id is handed to the snap-in to set up. A control that the snap-in made
+       itself is already set up, and gets no such message. */
+    if (pUnkControl == NULL)
+        Notify(pDataObject, MMCN_INITOCX, 0, (LPARAM)m_pControl);
     return S_OK;
 }
 
@@ -1523,6 +1542,7 @@ CResultPane::ShowNode(LONG_PTR Handle)
     WCHAR ControlId[MMC_MAX_VIEW_TYPE_CHARS + 1];
     ControlId[0] = 0;
     long ViewOptions = MMC_VIEW_OPTIONS_NONE;
+    IUnknown *pUnkControl = NULL;   /* IComponent2: the control the snap-in made (we own this reference) */
 
     IComponent2 *pComponent2 = NULL;
     if (SUCCEEDED(pComponent->QueryInterface(IID_IComponent2, (void **)&pComponent2)))
@@ -1533,13 +1553,18 @@ CResultPane::ShowNode(LONG_PTR Handle)
         if (hr2 == S_OK)
         {
             ViewOptions = (long)Info.dwMiscOptions;
-            if (Info.eViewType == MMC_VIEW_TYPE_OCX && Info.pstrPersistableViewDescription)
+            /* For a control view of IComponent2 the snap-in creates the control itself and returns it in pUnkControl; the
+               description string is no class id. See the public pages "RESULT_VIEW_TYPE_INFO structure (mmc.h)" and
+               "MMCN_INITOCX message": the latter is for the IComponent view type string only. */
+            if (Info.eViewType == MMC_VIEW_TYPE_OCX && Info.pUnkControl)
             {
-                wcsncpy(ControlId, Info.pstrPersistableViewDescription, MMC_MAX_VIEW_TYPE_CHARS);
-                ControlId[MMC_MAX_VIEW_TYPE_CHARS] = 0;
+                pUnkControl = Info.pUnkControl;
+                Info.pUnkControl = NULL;
                 bControl = TRUE;
             }
         }
+        if (Info.pUnkControl)
+            Info.pUnkControl->Release();
         if (Info.pstrPersistableViewDescription)
             CoTaskMemFree(Info.pstrPersistableViewDescription);
         pComponent2->Release();
@@ -1565,7 +1590,11 @@ CResultPane::ShowNode(LONG_PTR Handle)
 
     /* the node may have gone while the snap-in answered */
     if (m_CurrentNode != Handle || m_pCurOwner != pOwner)
+    {
+        if (pUnkControl)
+            pUnkControl->Release();
         return E_UNEXPECTED;
+    }
 
     ClearList();
     while (Header_GetItemCount(ListView_GetHeader(m_hList)) > 0)
@@ -1583,13 +1612,15 @@ CResultPane::ShowNode(LONG_PTR Handle)
     if (bControl)
     {
         ShowWindow(m_hList, SW_HIDE);
-        hr = CreateControl(ControlId, pDataObject);
+        hr = CreateControl(ControlId, pUnkControl, pDataObject);
         if (FAILED(hr))
         {
             /* the snap-in's control is not there: the pane shows an empty list instead */
             bControl = FALSE;
         }
     }
+    if (pUnkControl)
+        pUnkControl->Release();
 
     if (!bControl)
     {
