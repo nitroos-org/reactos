@@ -383,6 +383,18 @@ IntDdePostMessageHook(
 }
 
 //
+//  Removes and frees the DDE tracking property of a window, if it has one.
+//
+VOID FASTCALL
+IntDdeFreeTrackProp(PWND pWnd)
+{
+   PDDE_PROP pddeProp = (PDDE_PROP)UserRemoveProp(pWnd, AtomDDETrack, TRUE);
+
+   if (pddeProp)
+      ExFreePoolWithTag(pddeProp, USERTAG_DDE1);
+}
+
+//
 //  Frees the data the post hook attached (*ExtraInfo) to a message that is not queued after all.
 //
 VOID FASTCALL
@@ -499,7 +511,13 @@ IntDdeSendMessageHook(PWND pWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
       pddeProp->spwnd        = pWndServer;
       pddeProp->spwndPartner = pWnd;
 
-      UserSetProp(pWndServer, AtomDDETrack, (HANDLE)pddeProp, TRUE);
+      /* The conversation's earlier tracking property, if any, is replaced */
+      IntDdeFreeTrackProp(pWndServer);
+      if (!UserSetProp(pWndServer, AtomDDETrack, (HANDLE)pddeProp, TRUE))
+      {
+         ExFreePoolWithTag(pddeProp, USERTAG_DDE1);
+         return FALSE;
+      }
    }
    return TRUE;
 }
