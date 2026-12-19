@@ -321,10 +321,12 @@ list(APPEND SOURCE
     FpuStateSwitch.c
     PageFaultAddress.c
     SectionFaultCost.c
+    SectionImageProtectCopy.c
     SectionPageLeak.c
     SectionSharedImagePages.c
     SectionSparseStore.c
     SectionViewConcurrent.c
+    SectionViewGuardPageOut.c
     SectionViewGuardTouch.c
     SectionViewProtect.c
     SectionViewProtectModifiers.c

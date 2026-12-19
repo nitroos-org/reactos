@@ -1,16 +1,13 @@
 /*
  * PROJECT:     mspatcha_apitest
  * LICENSE:     GPL-2.0+ (https://spdx.org/licenses/GPL-2.0+)
- * PURPOSE:     Tests for the walk of the code and the relocation table of a 32-bit file in a patch
+ * PURPOSE:     Tests for the header of a patch and for patches that Windows refuses
  * COPYRIGHT:   Copyright 2026 the NitroOS project
  *
- * The rules that these files show were found by comparing the output of ApplyPatchToFileW of Windows
- * with the data the decoder needs to make it; the files themselves are made by the project (see the
- * vectors). Each patch applies only if the walk does what the rules say: a jump whose operand is a
- * relocated field, a jump ending at the end of the code section, a jump from the first bytes of a span
- * to the last bytes of the span before it, and a jump to a target below the first point of the table
- * are not moved; the conditional jump after a short jump 0xEB 0x0F is; the call is (the stream has no
- * E8 translation). The relocation table of the second patch is longer than the raw data of its section.
+ * A header that turns the rebase off (0x40000) must turn the fix of the resource time off (0x400000) too:
+ * ApplyPatchToFileW of Windows refuses the patch with ERROR_PATCH_CORRUPT otherwise, and when both are off,
+ * the patch is accepted at the header and refused at the end if the new file is not what the rules give.
+ * The vectors were made by the project, see the header file of the vectors. No file is written by a refused patch.
  */
 
 #define WIN32_NO_STATUS
@@ -34,24 +31,8 @@ static BOOL write_file(const char *name, const void *data, DWORD size)
     return ret;
 }
 
-static BOOL file_equals(const char *name, const void *data, DWORD size)
-{
-    BYTE buffer[4096];
-    DWORD read;
-    HANDLE file = CreateFileA(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    BOOL ret = FALSE;
-
-    if (file == INVALID_HANDLE_VALUE)
-        return FALSE;
-    if (GetFileSize(file, NULL) == size && size <= sizeof(buffer)
-        && ReadFile(file, buffer, size, &read, NULL) && read == size)
-        ret = !memcmp(buffer, data, size);
-    CloseHandle(file);
-    return ret;
-}
-
-static void test_vector(const char *label, const BYTE *old, DWORD old_size, const BYTE *patch, DWORD patch_size,
-    const BYTE *new, DWORD new_size)
+static void test_reject(const char *label, const BYTE *old, DWORD old_size, const BYTE *patch, DWORD patch_size,
+    DWORD expected_error)
 {
     char dir[MAX_PATH], old_name[MAX_PATH], patch_name[MAX_PATH], new_name[MAX_PATH];
     BOOL ret;
@@ -70,8 +51,10 @@ static void test_vector(const char *label, const BYTE *old, DWORD old_size, cons
 
     SetLastError(0xdeadbeef);
     ret = ApplyPatchToFileA(patch_name, old_name, new_name, 0);
-    ok(ret, "%s: ApplyPatchToFileA failed, error 0x%08lx\n", label, GetLastError());
-    ok(file_equals(new_name, new, new_size), "%s: the new file is not the expected one\n", label);
+    ok(!ret, "%s: ApplyPatchToFileA succeeded\n", label);
+    ok(GetLastError() == expected_error, "%s: error is 0x%08lx, expected 0x%08lx\n", label, GetLastError(),
+        expected_error);
+    ok(GetFileAttributesA(new_name) == INVALID_FILE_ATTRIBUTES, "%s: a new file was written\n", label);
 
     DeleteFileA(new_name);
     DeleteFileA(patch_name);
@@ -80,6 +63,8 @@ static void test_vector(const char *label, const BYTE *old, DWORD old_size, cons
 
 START_TEST(pe32_code)
 {
-    test_vector("jumps", rules_old, sizeof(rules_old), rules_pa, sizeof(rules_pa), rules_new, sizeof(rules_new));
-    test_vector("relocations", reloc_old, sizeof(reloc_old), reloc_pa, sizeof(reloc_pa), reloc_new, sizeof(reloc_new));
+    test_reject("rebase_off_a", rules_old, sizeof(rules_old), rules_pa, sizeof(rules_pa), ERROR_PATCH_CORRUPT);
+    test_reject("rebase_off_b", reloc_old, sizeof(reloc_old), reloc_pa, sizeof(reloc_pa), ERROR_PATCH_CORRUPT);
+    test_reject("both_off_a", rules_old, sizeof(rules_old), rules_T_pa, sizeof(rules_T_pa), ERROR_PATCH_WRONG_FILE);
+    test_reject("both_off_b", reloc_old, sizeof(reloc_old), reloc_T_pa, sizeof(reloc_T_pa), ERROR_PATCH_WRONG_FILE);
 }

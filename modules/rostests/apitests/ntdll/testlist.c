@@ -306,6 +306,7 @@ extern void func_FaultContext(void);
 extern void func_FpuStateSwitch(void);
 extern void func_PageFaultAddress(void);
 extern void func_SectionFaultCost(void);
+extern void func_SectionImageProtectCopy(void);
 extern void func_SectionPageLeak(void);
 extern void func_SectionSharedImagePages(void);
 extern void func_SectionSparseChild(void);
@@ -314,6 +315,7 @@ extern void func_SectionSparseStore(void);
 extern void func_SectionViewConcurrentFile(void);
 extern void func_SectionViewConcurrentCopy(void);
 extern void func_SectionViewConcurrentGuard(void);
+extern void func_SectionViewGuardPageOut(void);
 extern void func_SectionViewGuardTouch(void);
 extern void func_SectionViewProtect(void);
 extern void func_SectionViewProtectModifiers(void);
@@ -654,6 +656,7 @@ const struct test winetest_testlist[] =
     { "FpuStateSwitch",                 func_FpuStateSwitch },
     { "PageFaultAddress",               func_PageFaultAddress },
     { "SectionFaultCost",               func_SectionFaultCost },
+    { "SectionImageProtectCopy",        func_SectionImageProtectCopy },
     { "SectionPageLeak",                func_SectionPageLeak },
     { "SectionSharedImagePages",        func_SectionSharedImagePages },
     { "SectionSparseChild",             func_SectionSparseChild },
@@ -662,6 +665,7 @@ const struct test winetest_testlist[] =
     { "SectionViewConcurrentFile",      func_SectionViewConcurrentFile },
     { "SectionViewConcurrentCopy",      func_SectionViewConcurrentCopy },
     { "SectionViewConcurrentGuard",     func_SectionViewConcurrentGuard },
+    { "SectionViewGuardPageOut",        func_SectionViewGuardPageOut },
     { "SectionViewGuardTouch",          func_SectionViewGuardTouch },
     { "SectionViewProtect",             func_SectionViewProtect },
     { "SectionViewProtectModifiers",    func_SectionViewProtectModifiers },

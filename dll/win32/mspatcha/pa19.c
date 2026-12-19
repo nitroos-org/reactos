@@ -535,29 +535,58 @@ static BOOL pe32_normalize(BYTE *buf, size_t size, ULONG flags, ULONG base, ULON
  *     table can be longer than the old one: it is cut at the end of the raw data of the
  *     section, in the middle of a block if need be (rows: armsvc.exe); if it is shorter
  *     the old bytes stay after it.
- *  Calls and jumps are left alone (rows: the real patches of Adobe Reader, found by the
- *  differences to the output of Windows) when
- *   - the instruction overlaps a relocated field (it is data: a pointer table),
- *   - it ends at the virtual size of its section,
+ *  Calls and jumps are left alone when
+ *   - the instruction overlaps a relocated field (it is data: a pointer table), or its target is
+ *     the first byte of one (rows pe32_synth: jump_reloc_target, pe32_rules: ra),
+ *   - it ends at the virtual size of its section (found by the differences to the output of Windows
+ *     for real patches of Adobe Reader; no synthetic row),
  *   - its end is in the first bytes of a span and the target in the last bytes of the span
- *     before it, and both ranges overlap in the new file by at most 0x1000 bytes,
- *   - the target is below the first point and below the new address of the first point: this
- *     one is only tried after the walk without it did not give the CRC (the rule is a guess
- *     from one file and is wrong for another);
+ *     before it, and both ranges overlap in the new file by at most 0x1000 bytes (same origin as
+ *     the previous rule; the limit is the best fit to the patches that were checked),
+ *   - the file offset of its first byte or of its target is in the range of the certificate table
+ *     entry of the data directories (rift_skip_range; measured for E8, E9 and 0F 8x, rows pe32_synth: *_cert_*,
+ *     rows pe32_rules: c2);
  *  and for the bytes EB 0F 8x the walk goes on at the 0F, so that the conditional jump there is
  *  found (EB 0F is a short jump of two bytes, but the walk of Windows does not skip the 0F
- *  in this case; the other displacements are skipped).
- *  A span of the table (from one point to the next) in which the new file has less room
- *  than the old one by more than a limit is not used for calls and jumps; no limit and a
- *  limit of 4 KiB are tried in this order, the first one for which the CRC of the new file is
- *  right is taken.
- *  That limit is only the best fit to the patches that were checked, the real rule is not
- *  known (it is not a limit on that overlap: Windows does move addresses in some spans with
- *  a larger one and not in others): patches that need the other behaviour fail the CRC
- *  check of the result.
- *  Found by comparing the output of the decoder without it with the output of
- *  ApplyPatchToFile for files made by CreatePatchFile (and for those files with other
- *  tables in the patch), and checked by the CRCs of patches of a real application.
+ *  in this case; the other displacements are skipped; found by the output of Windows for real
+ *  patches, no synthetic row).
+ *  Where the walk of Windows takes other bytes for an instruction than the x86 lengths say (found
+ *  by comparing, byte for byte, the old data the LZX stream copies with the output of
+ *  ApplyPatchToFileW for four files of Adobe Reader whose patches failed; every byte that differed
+ *  was explained by these rules):
+ *   - an instruction that has no 32-bit operand of its own (it is not E8 or E9 with an operand, nor 0F 80 to 0F 8F;
+ *     a short jump such as EB E9 still takes the rule) and whose second byte is E9 (the ModRM byte E9
+ *     of "83 E9 xx xx xx xx", "or ebp, ecx"), or whose last byte before 8B is a ModRM byte 0F (a
+ *     short jump with the displacement 0F before 8B), and that jump has its target in a section with
+ *     code: the walk goes on at the second byte. An instruction that is a call or a jump with E9 as the
+ *     first byte of its operand ("E8 E9 xx xx xx", "E9 E9 ...", "3E E9 ...") is moved once as a whole
+ *     (rows: modrm_e9, jcc_8b, c1). Not for 0F 8D, 0F 81 or 0F 89 (the same files, where Windows left
+ *     them alone);
+ *   - after a return (C3), after a jump (E9) that does not move because its target has the shift of its
+ *     end, and after a call (E8) when the stream translates calls, the bytes from the one after the
+ *     opcode up to the end of the next instruction are searched for E9 (E8 if calls are not translated) or
+ *     0F 80 to 0F 8F with a target in code: the first one found is a jump (moved as any other) and the
+ *     walk goes on after it; if there is none the walk goes on with the next instruction (the adjustor
+ *     thunks "83 E9 xx E9 rel" after a return or a jump, an E9 in the operand of a call: rows of real
+ *     patches only). Measured: a jump that is left alone because of the certificate range does not start
+ *     the search (row c4). Not measured: the same for the other rules that leave a jump alone (a relocated
+ *     field, the end of the section, the small overlap).
+ *  A patch whose second option word has 0x20 (0x10 on all the code patches) does not move the resource
+ *  tree. If the address of the relocation table in the data directories is 0, the raw data of every
+ *  section is scanned byte by byte for 32-bit values that are the image base plus an RVA inside a section,
+ *  each one is moved like a relocated address and the scan goes on after it (a value that is the image base
+ *  itself is not taken, the scan goes on at the next byte; rows: the 907 positions of the old data of
+ *  AcroRd32Res.dll, rows pe32_rules: s_va0). With an address nothing is scanned (measured: a relocated field moves
+ *  once, an unrelocated pointer stays, also with a table size of 0: rows s_rel, s_sz0). Not measured: whether a
+ *  file with 0x20 and a relocation table has its resource tree moved.
+ *  The relocation table is cut when it is longer than the raw data (see pe32_rift_transform): the block that
+ *  the end cuts keeps its whole entries (rows pe32_rules: c_*).
+ *  A header that sets PATCH_OPTION_NO_REBASE without PATCH_OPTION_NO_RESTIMEFIX, or an option bit
+ *  that is not known (the bits 0x8, 0x08000000 and 0x40000000 were measured), is ERROR_PATCH_CORRUPT.
+ *  Found by comparing the output of the decoder with the output of ApplyPatchToFile for files made by
+ *  CreatePatchFile (and for those files with other tables in the patch) and for synthetic patches made by a
+ *  tool of the project, and checked by the CRCs of 459 patches of a real application (the CRC of the result
+ *  decides: a patch whose result is not the new file is ERROR_PATCH_WRONG_FILE; there is no other try).
  */
 
 /* One point of the rift table: from this old address on, addresses of the new file are
@@ -573,15 +602,13 @@ struct rift_ctx
 {
     const struct rift_point *point;
     size_t count;
-    UINT64 max_overlap;     /* see rift_usable() */
     unsigned flags;         /* RIFT_* */
     BYTE *reloc_bits;       /* one bit per RVA: the first byte of a relocated 32-bit field (RIFT_RELOC_SKIP) */
     UINT32 reloc_bits_size;
 };
 
-#define RIFT_RELOC_SKIP 1   /* do not move a call or jump that overlaps a relocated field */
+#define RIFT_RELOC_SKIP 1   /* do not move a call or jump that overlaps a relocated field, or whose target is inside one */
 #define RIFT_EB_JCC     2   /* a short jump EB followed by 0F 8x: the walk goes on at the 0F */
-#define RIFT_P0NEW      4   /* no move of a target below the first point and below its new address */
 #define RIFT_SEC_END    8   /* no move of a call or jump that ends at the end of the virtual size of its section */
 #define RIFT_SMALL_OV   16  /* no move of a jump from the first bytes of a span to the last bytes of the span before it, if
                              * both ranges overlap in the new file by a few bytes */
@@ -621,30 +648,6 @@ static BOOL rift_small_overlap(const struct rift_ctx *r, UINT32 site_end, UINT32
         return FALSE;
     ov = (INT64)r->point[j].new_pos + (INT64)r->point[i].old_pos - r->point[j].old_pos - r->point[i].new_pos;
     return ov > 0 && ov <= 0x1000 && target + ov >= r->point[i].old_pos && site_end - r->point[i].old_pos < ov;
-}
-
-/* Is the span of an old address usable for calls and jumps: it must not overlap the next span in the new
- * file by more than a limit (the limits are tried one after the other, see pe32_rift_transform) */
-static BOOL rift_usable(const struct rift_ctx *r, UINT32 rva)
-{
-    size_t lo = 0, hi = r->count;
-    UINT64 new_start, old_start, old_end;
-
-    while (lo < hi)
-    {
-        size_t mid = lo + (hi - lo) / 2;
-
-        if (r->point[mid].old_pos <= rva)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    if (lo == r->count || r->max_overlap == ~(UINT64)0)
-        return TRUE;
-    old_start = lo ? r->point[lo - 1].old_pos : 0;
-    new_start = lo ? r->point[lo - 1].new_pos : 0;
-    old_end = r->point[lo].old_pos;
-    return new_start + (old_end - old_start) <= (UINT64)r->point[lo].new_pos + r->max_overlap;
 }
 
 /* Distance by which an old address moves */
@@ -1082,9 +1085,53 @@ static BOOL rift_reloc_overlap(const struct rift_ctx *r, UINT32 first, UINT32 co
     return FALSE;
 }
 
+/* Is the 32-bit operand at code + at the operand of a call or jump of the given length into a section with code */
+static BOOL rift_target_in_code(const struct pe32_view *v, const BYTE *code, UINT32 raw_size, UINT32 va, UINT32 at,
+    unsigned rel, unsigned length, UINT32 image_size)
+{
+    UINT32 target;
+
+    if (at + length > raw_size)
+        return FALSE;
+    target = va + at + length + pe_get32(code + at + rel);
+    return target < image_size && pe32_in_code(v, target);
+}
+
+/* The file range that is not touched by the moves of calls and jumps: the certificate table entry of the data
+ * directories is read as if its address was an RVA (it is a file offset). The range starts at the file offset of that
+ * RVA, or at 0 if no section holds it, and is as long as the size of the entry (measured with CreatePatchFileW
+ * and ApplyPatchToFileW, see the note of the lane). A call or jump whose first byte or whose target is in it is left as it is. */
+static void rift_skip_range(const struct pe32_view *v, UINT64 *lo, UINT64 *hi)
+{
+    UINT32 cva, csize;
+    size_t off;
+
+    *lo = *hi = 0;
+    if (v->dd_count <= 4 || v->dd + 8 * 4 + 8 > v->size)
+        return;
+    cva = pe_get32(v->buf + v->dd + 8 * 4);
+    csize = pe_get32(v->buf + v->dd + 8 * 4 + 4);
+    if (!cva || !csize)
+        return;
+    if (!pe32_rva_to_offset(v, cva, 1, &off))
+        off = 0;
+    *lo = off;
+    *hi = (UINT64)off + csize;
+}
+
+static BOOL rift_in_skip_range(const struct pe32_view *v, UINT64 lo, UINT64 hi, UINT32 rva)
+{
+    size_t off;
+
+    return pe32_rva_to_offset(v, rva, 1, &off) && off >= lo && off < hi;
+}
+
 static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT32 image_size, BOOL e8_translated)
 {
     unsigned s;
+    UINT64 skip_lo, skip_hi;
+
+    rift_skip_range(v, &skip_lo, &skip_hi);
 
     for (s = 0; s < v->nsec; ++s)
     {
@@ -1092,6 +1139,8 @@ static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT
         UINT32 va = pe_get32(sh + 12), raw_size = pe_get32(sh + 16), raw_ptr = pe_get32(sh + 20);
         UINT32 flags = pe_get32(sh + 36), i;
         UINT32 vsize_lim = pe_get32(sh + 8);
+        UINT32 search_resume = 0, search_end = 0, search_from = 0;
+        BOOL searching = FALSE;
         BYTE *code;
 
         if (!(flags & 0x20000020) || raw_ptr > v->size || raw_size > v->size - raw_ptr)
@@ -1101,35 +1150,100 @@ static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT
         {
             UINT32 site, target;
             unsigned length, rel;
+            BOOL search_next = FALSE;
 
-            /* the instructions are walked one after the other: a call or jump with a 32-bit operand
-             * is E8, E9, or 0F 80 to 0F 8F */
-            length = x86_length(code + i, raw_size - i, &rel);
-            if (!length)
+            if (searching && i >= search_end)
             {
-                ++i;
+                /* no call or jump in the bytes searched: the walk goes on with the instruction after the transfer */
+                searching = FALSE;
+                i = search_resume;
                 continue;
             }
-            if ((r->flags & RIFT_EB_JCC) && code[i] == 0xeb && length == 2 && raw_size - i >= 4
-                && code[i + 1] == 0x0f && code[i + 2] >= 0x80 && code[i + 2] <= 0x8f)
-                length = 1;
+            if (searching)
+            {
+                /* after a transfer (see below): the first byte E9 (E8 if the stream does not translate calls) or
+                 * 0F 80 to 0F 8F whose operand points into code is taken as a call or jump */
+                rel = 0;
+                if (code[i] == 0xe9 || (code[i] == 0xe8 && !e8_translated))
+                    rel = 1, length = 5;
+                else if (code[i] == 0x0f && i + 1 < raw_size && code[i + 1] >= 0x80 && code[i + 1] <= 0x8f)
+                    rel = 2, length = 6;
+                if (!rel || !rift_target_in_code(v, code, raw_size, va, i, rel, length, image_size))
+                {
+                    ++i;
+                    continue;
+                }
+                searching = FALSE;
+            }
+            else
+            {
+                /* the instructions are walked one after the other: a call or jump with a 32-bit operand
+                 * is E8, E9, or 0F 80 to 0F 8F */
+                length = x86_length(code + i, raw_size - i, &rel);
+                if (!length)
+                {
+                    ++i;
+                    continue;
+                }
+                /* a return, a jump that does not move and (when the stream translates calls) a call are followed by
+                 * a search for a call or jump in their operand and in the next instruction */
+                if (code[i] == 0xc3)
+                    search_next = TRUE;
+                else if (code[i] == 0xe9 && length == 5)
+                {
+                    target = va + i + 5 + pe_get32(code + i + 1);
+                    search_next = !(target < image_size && pe32_in_code(v, target)
+                        && rift_shift(r, target) != rift_shift(r, va + i + 5));
+                }
+                else if (code[i] == 0xe8 && length == 5 && e8_translated)
+                    search_next = TRUE;
+                /* an instruction of two or more bytes that has no 32-bit operand of its own (a short jump such as EB E9 is one
+                 * of these) and whose second byte is E9 (the ModRM byte of 83 E9 04, 2B E9, D1 E9 ...) and whose four
+                 * bytes after it point into code: the walk goes on at the second byte, as a jump. A call or jump ("E8 E9 xx xx xx", "3E E9 ...") is moved once, whole. */
+                if (!rel && length >= 2 && code[i + 1] == 0xe9 && code[i] != 0x0f && code[i] != 0x66 && code[i] != 0x67
+                    && code[i] != 0xf0 && code[i] != 0xf2 && code[i] != 0xf3
+                    && rift_target_in_code(v, code, raw_size, va, i + 1, 1, 5, image_size))
+                    length = 1;
+                if ((r->flags & RIFT_EB_JCC) && code[i] == 0xeb && length == 2 && raw_size - i >= 4
+                    && code[i + 1] == 0x0f && code[i + 2] >= 0x80 && code[i + 2] <= 0x8f)
+                    length = 1;
+                /* the same for 0F 8B (jump if not parity) after an instruction of an opcode byte and a ModRM byte 0F (8B 0F),
+                 * or of 0F, an opcode byte and a ModRM byte 0F without displacement (0F B7 0F) */
+                if ((length == 2 || (length == 3 && code[i] == 0x0f)) && raw_size - i >= length + 3
+                    && code[i + length - 1] == 0x0f && code[i + length] == 0x8b
+                    && rift_target_in_code(v, code, raw_size, va, i + length - 1, 2, 6, image_size))
+                    length--;
+                if (search_next)
+                    search_from = i + 1;
+            }
             if (rel)
             {
                 site = va + i;
                 target = site + length + pe_get32(code + i + rel);
                 if (!(e8_translated && code[i + rel - 1] == 0xe8) && target < image_size && pe32_in_code(v, target)
-                    && rift_usable(r, target) && rift_usable(r, site)
+                    && !((UINT64)raw_ptr + i >= skip_lo && (UINT64)raw_ptr + i < skip_hi)
+                    && !rift_in_skip_range(v, skip_lo, skip_hi, target)
                     && !((r->flags & RIFT_RELOC_SKIP) && rift_reloc_overlap(r, site, length))
+                    && !((r->flags & RIFT_RELOC_SKIP) && rift_reloc_overlap(r, target, 1))   /* target inside a relocated field */
                     && !((r->flags & RIFT_SMALL_OV) && rift_small_overlap(r, site + length, target))
-                    && !((r->flags & RIFT_SEC_END) && i + length >= vsize_lim)
-                    && !((r->flags & RIFT_P0NEW) && r->count && target < r->point[0].old_pos
-                        && target < r->point[0].new_pos))
+                    && !((r->flags & RIFT_SEC_END) && i + length >= vsize_lim))
                 {
                     pe_put32(code + i + rel, pe_get32(code + i + rel) + rift_shift(r, target)
                         - rift_shift(r, site + length));
                 }
             }
             i += length;
+            if (search_next)
+            {
+                unsigned next_rel, next = i < raw_size ? x86_length(code + i, raw_size - i, &next_rel) : 0;
+
+                searching = TRUE;
+                search_resume = i;
+                search_end = i + (next ? next : 1);
+                /* a call or jump is searched from the byte after its opcode, a return from the next instruction */
+                if (code[search_from - 1] == 0xe8 || code[search_from - 1] == 0xe9)
+                    i = search_from;
+            }
         }
     }
 }
@@ -1142,29 +1256,68 @@ static BOOL stream_has_e8(const BYTE *stream, size_t size)
 
 #define RIFT_DEFAULT (RIFT_RELOC_SKIP | RIFT_EB_JCC | RIFT_SEC_END | RIFT_SMALL_OV)
 
-/* The rules of the walk and the limit on the overlap of a span (see rift_usable), tried in this order until
- * the CRC of the result is right */
-static const struct { UINT64 max_overlap; unsigned flags; } rift_variants[] =
+
+/* The second option word of a patch with this bit: the resource tree is left alone and the addresses of the image
+ * are found in the data of the sections by a scan (see rift_address_scan) */
+#define PATCH_OPTION2_RIFT_ADDRESS_SCAN 0x20
+
+/* Is an RVA inside the virtual range of a section */
+static BOOL pe32_rva_in_section(const struct pe32_view *v, UINT32 rva)
 {
-    { ~(UINT64)0, RIFT_DEFAULT },
-    { ~(UINT64)0, 0 },
-    { ~(UINT64)0, RIFT_DEFAULT | RIFT_P0NEW },
-    { 0x1000, RIFT_DEFAULT },
-    { 0x1000, 0 },
-    { 0x1000, RIFT_DEFAULT | RIFT_P0NEW },
-};
-#define RIFT_VARIANTS (sizeof(rift_variants) / sizeof(rift_variants[0]))
+    unsigned s;
+
+    for (s = 0; s < v->nsec; ++s)
+    {
+        const BYTE *sh = v->buf + v->sec + 40 * s;
+        UINT32 va = pe_get32(sh + 12), vsize = max(pe_get32(sh + 8), pe_get32(sh + 16));
+
+        if (rva >= va && rva - va < vsize)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* The raw data of each section is scanned byte by byte for 32-bit values that are the image base plus an RVA inside
+ * a section; each one is moved like a relocated address and the scan goes on after it (the values may overlap and
+ * are not aligned) */
+static void rift_address_scan(const struct pe32_view *v, const struct rift_ctx *r, UINT32 base)
+{
+    unsigned s;
+
+    for (s = 0; s < v->nsec; ++s)
+    {
+        const BYTE *sh = v->buf + v->sec + 40 * s;
+        UINT32 raw_size = pe_get32(sh + 16), raw_ptr = pe_get32(sh + 20), i;
+        BYTE *data;
+
+        if (raw_ptr > v->size || raw_size > v->size - raw_ptr)
+            continue;
+        data = v->buf + raw_ptr;
+        for (i = 0; raw_size >= 4 && i <= raw_size - 4;)
+        {
+            UINT32 value = pe_get32(data + i);
+
+            if (pe32_rva_in_section(v, value - base))
+            {
+                pe_put32(data + i, base + rift_map(r, value - base));
+                i += 4;
+            }
+            else
+                ++i;
+        }
+    }
+}
 
 /* Move the addresses of the (normalized) old file to the new file, see above */
 static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point *points, size_t point_count,
-    BOOL e8_translated, unsigned variant)
+    BOOL e8_translated, UINT32 options_2)
 {
     struct pe32_view v;
     struct rift_ctx r;
     struct rift_pointers p;
     struct rift_collect c;
     UINT32 rva, dsize;
-    size_t dir, i, j, w, room;
+    size_t dir, i, j, w, room, copy;
     BYTE *tmp;
 
     if (!points || !pe32_open(buf, size, &v) || v.opt_size < 60)
@@ -1172,8 +1325,7 @@ static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point 
 
     r.point = points;
     r.count = point_count;
-    r.max_overlap = rift_variants[variant].max_overlap;
-    r.flags = rift_variants[variant].flags;
+    r.flags = RIFT_DEFAULT;
     r.reloc_bits_size = (pe_get32(buf + v.opt + 56) + 7) / 8 + 1;
     r.reloc_bits = calloc(1, r.reloc_bits_size);
     if (r.reloc_bits == NULL)
@@ -1196,7 +1348,17 @@ static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point 
     pe32_walk_relocs(&v, rift_pointer_entry, &p);
     rift_exports(&v, &r);
     rift_imports(&v, &r);
-    rift_resources(&v, &r);
+    if (options_2 & PATCH_OPTION2_RIFT_ADDRESS_SCAN)
+    {
+        /* Measured with ApplyPatchToFileW of Windows 10 19045 on synthetic files: the scan is made only if the address of
+         * the relocation table in the data directories is 0 (size 0 or not); with an address the relocated fields move
+         * once, by the table above, and the other values are left as they are. The resource tree is not moved in either
+         * case (not measured for a file with a relocation table). */
+        if (!pe32_dir(&v, 5, &rva, &dsize) || !rva)
+            rift_address_scan(&v, &r, p.base);
+    }
+    else
+        rift_resources(&v, &r);
 
     /* the relocation table: collect, move, sort and write blocks again */
     if (!pe32_dir(&v, 5, &rva, &dsize) || !rva || !dsize || !pe32_rva_to_offset(&v, rva, dsize, &dir))
@@ -1239,7 +1401,28 @@ static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point 
         pe_put32(tmp + header, page);
         pe_put32(tmp + header + 4, (UINT32)(w - header));
     }
-    memcpy(buf + dir, tmp, w < room ? w : room);
+    copy = w < room ? w : room;
+    if (w > room)
+    {
+        /* The block that the end of the raw data cuts keeps the entries that fit whole: its size word is 8 plus 2 per
+         * entry that fits, and nothing of it is written (the old bytes stay) if not even one entry fits (measured
+         * with ApplyPatchToFileW of Windows 10 19045 for room - header = 4..15 bytes of a block of 12 and of 16
+         * bytes: 4 to 9 leave the old bytes, 10 and 11 give one entry, 12 and 13 two, 14 and 15 three; 1 to 3 bytes
+         * were not measured and are treated like 4 to 9) */
+        size_t header = 0, fit;
+
+        while (header + pe_get32(tmp + header + 4) <= room)
+            header += pe_get32(tmp + header + 4);
+        fit = room - header >= 8 ? (room - header - 8) / 2 : 0;
+        if (fit)
+        {
+            pe_put32(tmp + header + 4, (UINT32)(8 + 2 * fit));
+            copy = header + 8 + 2 * fit;
+        }
+        else
+            copy = header;
+    }
+    memcpy(buf + dir, tmp, copy);
     free(tmp);
     free(c.list);
     return TRUE;
@@ -1315,6 +1498,7 @@ struct patch_file_header {
     DWORD rebase_time;       /* COFF time stamp of the new file */
     BOOL has_rebase;
     INT64 res_time_delta;    /* PATCH_OPTION_NO_RESTIMEFIX not set: the new file's COFF time minus its resource time */
+    DWORD options_2;         /* the second option word (PATCH_OPTION_EXTRA_FLAGS), 0 if there is none */
 #endif
     size_t patched_size;
     DWORD patched_crc32;
@@ -1477,16 +1661,38 @@ static int read_header(struct patch_file_header *ph, const BYTE *buf, size_t siz
     if ((ph->flags & PATCH_OPTION_SUPPORTED_FLAGS) != ph->flags)
     {
         FIXME("unsupported option flag(s): 0x%08lx\n", ph->flags & ~PATCH_OPTION_SUPPORTED_FLAGS);
+#ifdef __REACTOS__
+        /* ApplyPatchToFileW of Windows 10 19045 gives ERROR_PATCH_CORRUPT (also with the combination of the next check)
+         * for the unknown bits 0x8, 0x08000000 and 0x40000000 (the others were not measured) */
+        ph->err = ERROR_PATCH_CORRUPT;
+#else
         ph->err = ERROR_PATCH_PACKAGE_UNSUPPORTED;
+#endif
         return -1;
     }
 
+#ifdef __REACTOS__
+    /* a header that turns off the rebase must also turn off the fix of the resource time (measured: Windows
+     * refuses the other combination with ERROR_PATCH_CORRUPT, also in TestApplyPatchToFile) */
+    if ((ph->flags & PATCH_OPTION_NO_REBASE) && !(ph->flags & PATCH_OPTION_NO_RESTIMEFIX))
+    {
+        ph->err = ERROR_PATCH_CORRUPT;
+        return -1;
+    }
+#endif
+
     /* additional 32-bit flag field */
+#ifdef __REACTOS__
+    ph->options_2 = 0;
+    if (ph->flags & PATCH_OPTION_EXTRA_FLAGS)
+        ph->options_2 = read_raw_uint32(ph);
+#else
     if (ph->flags & PATCH_OPTION_EXTRA_FLAGS)
     {
         TRACE("skipping extra flag field\n");
         (void)read_raw_uint32(ph);
     }
+#endif
 
     /* the meaning of PATCH_OPTION_NO_TIMESTAMP is inverted for decoding */
     if(ph->flags & PATCH_OPTION_NO_TIMESTAMP)
@@ -1888,7 +2094,6 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
     size_t ref_size = 0;
 #ifdef __REACTOS__
     BYTE *norm_buf = NULL;
-    unsigned rift_variant = 0;
 #endif
     const BYTE *old_ref = old_file_view;
 
@@ -2056,7 +2261,6 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
     }
 
 #ifdef __REACTOS__
-retry_rift:
 #endif
     if (old_ref != NULL)
         memcpy(decode_buf, old_ref, file_info->input_size);
@@ -2066,7 +2270,7 @@ retry_rift:
 #ifdef __REACTOS__
     if (norm_buf != NULL && old_ref == norm_buf && file_info->rift != NULL
         && !pe32_rift_transform(decode_buf, file_info->input_size, file_info->rift, file_info->unknown_count,
-            stream_has_e8(file_info->stream_start, file_info->stream_size), rift_variant))
+            stream_has_e8(file_info->stream_start, file_info->stream_size), ph.options_2))
     {
         err = ERROR_OUTOFMEMORY;
         goto free_decode_buf;
@@ -2103,14 +2307,11 @@ retry_rift:
     if (ph.patched_crc32 != compute_target_crc32(file_info, decode_buf + ref_size, ph.patched_size))
     {
 #ifdef __REACTOS__
-        /* The rule for the spans of the rift table is not completely known: try the next one */
-        if (norm_buf != NULL && old_ref == norm_buf && file_info->rift != NULL && rift_variant + 1 < RIFT_VARIANTS)
-        {
-            ++rift_variant;
-            goto retry_rift;
-        }
-#endif
+        /* the data decodes, the result is not the file of the patch: Windows says wrong file, not corrupt */
+        err = ERROR_PATCH_WRONG_FILE;
+#else
         err = ERROR_PATCH_CORRUPT;
+#endif
         goto free_decode_buf;
     }
 

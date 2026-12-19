@@ -1543,10 +1543,10 @@ static void test_patch_files_dacl( void )
         return;
     }
 
-    /* the PA19 patch: no rebase information, new size 5, its CRC, one old file of the same size and CRC, no ranges,
+    /* the PA19 patch (accepted by ApplyPatchToFileW of Windows 10 19045): no rebase information, new size 5, its CRC, one old file of the same size and CRC, no ranges,
        no rift table, no compressed stream */
     memcpy( p, "PA19", 4 ); p += 4;
-    *p++ = 0x00; *p++ = 0x00; *p++ = 0x04; *p++ = 0x00;      /* PATCH_OPTION_NO_REBASE */
+    *p++ = 0x00; *p++ = 0x00; *p++ = 0x44; *p++ = 0x00;      /* PATCH_OPTION_NO_REBASE and NO_RESTIMEFIX (Windows needs both) */
     *p++ = 0x80 | 5;                                         /* new size */
     memcpy( p, &crc, 4 ); p += 4;
     *p++ = 1;                                                /* one old file */
