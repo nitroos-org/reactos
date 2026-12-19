@@ -540,6 +540,13 @@ CMainWnd::OnFileSaveAs(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 LRESULT
 CMainWnd::OnFileAdd(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 {
+    /* the dialog can remove snap-ins: not under a call into one */
+    if (CHostBusy::IsBusy())
+    {
+        CHostBusy::PostWhenIdle(m_hWnd, WM_COMMAND, MAKEWPARAM(wID, wNotifyCode), (LPARAM)hWndCtl);
+        return 0;
+    }
+
     CConsoleWnd* child = GetActiveChildInfo();
     if (child == NULL)
         return 0;
