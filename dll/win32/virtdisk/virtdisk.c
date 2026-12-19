@@ -25,6 +25,7 @@
 #define ISO_MIN_SIZE 34816
 #define ERROR_VIRTDISK_PROVIDER_NOT_FOUND_ ((DWORD)0xC03A0014)
 
+#define SHCNE_MEDIAREMOVED_ 0x00000040
 #define SHCNE_DRIVEREMOVED_ 0x00000080
 #define SHCNE_DRIVEADD_     0x00000100
 #define SHCNF_PATHW_        0x0005
@@ -34,7 +35,6 @@
 #define DBT_DEVICEARRIVAL_          0x8000
 #define DBT_DEVICEREMOVECOMPLETE_   0x8004
 #define DBT_DEVTYP_VOLUME_          0x00000002
-#define DBTF_MEDIA_                 0x0001
 #define SMTO_ABORTIFHUNG_           0x0002
 
 #define MAX_OWNERS 64
@@ -164,8 +164,9 @@ WaitForDriveGone(WCHAR Letter)
  * the unit mask of the letter). The drive letter of a virtual drive is made by the driver, so nothing else sends it.
  * It goes through SendMessageTimeout to HWND_BROADCAST: BroadcastSystemMessage (also with BSF_SENDNOTIFYMESSAGE, as
  * DefineDosDevice sends it) delivers a message with a pointer to no window of this system (measured with a test
- * window: only the HWND_BROADCAST send arrived). The flag DBTF_MEDIA is set because the drive is a CD-ROM drive
- * (assumed, not measured on Windows).
+ * window: only the HWND_BROADCAST send arrived). Windows 10 (measured): dbcv_flags is 0 for
+ * the arrival and for the removal at DetachVirtualDisk, the flag DBTF_MEDIA only comes with the media removal of the
+ * Eject verb of the shell.
  */
 typedef struct _BROADCAST_JOB
 {
@@ -224,7 +225,7 @@ SendDeviceChange(WCHAR Letter, BOOL Arrival)
         Volume.dbcv_devicetype = DBT_DEVTYP_VOLUME_;
         Volume.dbcv_reserved = 0;
         Volume.dbcv_unitmask = 1UL << (Letter - L'A');
-        Volume.dbcv_flags = DBTF_MEDIA_;
+        Volume.dbcv_flags = 0;
         pSend((HWND)(ULONG_PTR)0xffff, WM_DEVICECHANGE_, Arrival ? DBT_DEVICEARRIVAL_ : DBT_DEVICEREMOVECOMPLETE_,
               (LPARAM)&Volume, SMTO_ABORTIFHUNG_, 500, &Result);
     }
@@ -329,6 +330,11 @@ NotifyShell(WCHAR Letter, LONG Event)
             Root[1] = L':';
             Root[2] = L'\\';
             Root[3] = UNICODE_NULL;
+            if (Event == SHCNE_DRIVEREMOVED_)
+            {
+                /* Windows 10: the media goes, then the drive */
+                pNotify(SHCNE_MEDIAREMOVED_, SHCNF_PATHW_, Root, NULL);
+            }
             pNotify(Event, SHCNF_PATHW_, Root, NULL);
         }
         FreeLibrary(hShell);
