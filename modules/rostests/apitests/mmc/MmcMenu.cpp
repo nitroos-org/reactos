@@ -1116,6 +1116,104 @@ static void test_two_windows()
             UINT idB = two.IdOf(L"B first");
             ok(idB != 0 && one.IdOf(L"B first") == 0, "B first is not in window 1's menu\n");
 
+            /* No menu is open (the loop has ended): a command message posted to the frame runs nothing. */
+            SendMessageW(hMain, WM_EXITMENULOOP, FALSE, 0);
+            Sleep(300);
+            if (idA)
+                PostMessageW(hMain, WM_COMMAND, MAKEWPARAM(idA, 0), 0);
+            Sleep(300);
+
+            /* A choice of the open popup runs once: the loop is entered, the popup opens, the choice is posted, the loop
+               ends (the order of the real menu loop). */
+            SendMessageW(hMain, WM_ENTERMENULOOP, FALSE, 0);
+            SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+            if (idA)
+                PostMessageW(hMain, WM_COMMAND, MAKEWPARAM(idA, 0), 0);
+            SendMessageW(hMain, WM_EXITMENULOOP, FALSE, 0);
+            Sleep(300);
+
+            /* The popup is open on window 1 and window 2 is activated: the open menu keeps window 1's items, and what is
+               chosen runs in window 1. Window 2's set comes when the menu has closed. */
+            SendMessageW(hMain, WM_ENTERMENULOOP, FALSE, 0);
+            SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+            SendMessageW(hMdi, WM_MDIACTIVATE, (WPARAM)hView2, 0);
+            ZeroMemory(&again, sizeof(again));
+            CollectLeaves(hAction, &again);
+            ok(again.Has(L"A first") && !again.Has(L"B first"), "the open popup was not rebuilt: A %d B %d\n", again.Has(L"A first"), again.Has(L"B first"));
+            if (idA)
+                SendMessageW(hMain, WM_COMMAND, MAKEWPARAM(idA, 0), 0);
+            SendMessageW(hMain, WM_EXITMENULOOP, FALSE, 0);
+            Sleep(300);
+            ZeroMemory(&again, sizeof(again));
+            CollectLeaves(hAction, &again);
+            ok(again.Has(L"B first") && !again.Has(L"A first"), "after the menu closed the set is window 2's: A %d B %d\n", again.Has(L"A first"), again.Has(L"B first"));
+
+            /* The tree's context menu of window 1 (a real menu loop): choosing the snap-in's item runs it once, at once; a
+               command message of the same kind posted to the window later runs nothing. */
+            {
+                HWND hTree1 = ChildTree(hView1);
+                PostMessageW(hView1, WM_CONTEXTMENU, (WPARAM)hTree1, MAKELPARAM(0xFFFF, 0xFFFF));
+                FINDCLASS popup = { pi.dwProcessId, L"#32768", NULL };
+                for (int i = 0; i < 50 && !popup.hwnd; i++)
+                {
+                    EnumWindows(FindTopByClass, (LPARAM)&popup);
+                    if (!popup.hwnd)
+                        Sleep(100);
+                }
+                ok(popup.hwnd != NULL, "the context menu opens\n");
+                UINT idCtx = 0;
+                int idxCtx = -1;
+                if (popup.hwnd)
+                {
+                    HMENU hPopup = (HMENU)SendMessageW(popup.hwnd, 0x01E1 /* MN_GETHMENU */, 0, 0);
+                    for (int i = 0; hPopup && IsMenu(hPopup) && i < GetMenuItemCount(hPopup); i++)
+                    {
+                        MENUITEMINFO_COPY it;
+                        if (GetItem(hPopup, i, &it) && !lstrcmpW(it.text, L"A first"))
+                        {
+                            idCtx = it.id;
+                            idxCtx = i;
+                        }
+                    }
+                    ok(idxCtx >= 0, "the context menu has the item of folder A\n");
+                    if (idxCtx >= 0)
+                    {
+                        /* the keyboard: Down once per entry that is not a separator, up to the item */
+                        int downs = 0;
+                        for (int i = 0; i <= idxCtx; i++)
+                        {
+                            MENUITEMINFO_COPY it;
+                            if (GetItem(hPopup, i, &it) && !IsSep(it))
+                                downs++;
+                        }
+                        for (int i = 0; i < downs; i++)
+                        {
+                            PostMessageW(popup.hwnd, WM_KEYDOWN, VK_DOWN, 0);
+                            PostMessageW(popup.hwnd, WM_KEYUP, VK_DOWN, 0);
+                            Sleep(100);
+                        }
+                        Sleep(200);
+                        PostMessageW(popup.hwnd, WM_KEYDOWN, VK_RETURN, 0);
+                        PostMessageW(popup.hwnd, WM_KEYUP, VK_RETURN, 0);
+                    }
+                    else
+                    {
+                        PostMessageW(popup.hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+                    }
+                    for (int i = 0; i < 30 && IsWindow(popup.hwnd) && IsWindowVisible(popup.hwnd); i++)
+                        Sleep(100);
+                    if (IsWindow(popup.hwnd) && IsWindowVisible(popup.hwnd))
+                    {
+                        PostMessageW(hView1, WM_CANCELMODE, 0, 0);
+                        Sleep(300);
+                    }
+                }
+                Sleep(300);
+                if (idCtx)
+                    PostMessageW(hView1, WM_COMMAND, MAKEWPARAM(idCtx, 0), 0);
+                Sleep(300);
+            }
+
             /* window 2: its command */
             SendMessageW(hMdi, WM_MDIACTIVATE, (WPARAM)hView2, 0);
             SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
@@ -1177,6 +1275,19 @@ done:
         int c11 = text.Find("ran-11"), c21 = text.Find("ran-21");
         ok(c11 >= 0, "window 1's command reached the snap-in\n");
         ok(c21 > c11, "window 2's command reached the snap-in\n");
+        /* the menu objects of the windows hold the snap-in: when the windows are gone it can be destroyed */
+        ok(text.Find("component data object destroyed") >= 0, "the snap-in object was destroyed, nothing held it back\n");
+        {
+            /* window 1's command ran: once from the first choice, once from the posted choice of an open popup, once from
+               the choice made while the other window was activated. The bare post with no menu ran nothing. */
+            int pos = 0, runs = 0;
+            while ((pos = text.Find("ran-11", pos)) >= 0)
+            {
+                runs++;
+                pos += 6;
+            }
+            ok(runs == 4, "the command of window 1 ran %d times, wanted 4\n", runs);
+        }
         /* the data object of each command is the folder of the window that ran it */
         int a = text.Find("IExtendContextMenu::Command");
         ok(a >= 0 && text.Find("cmd=11") >= 0 && text.Find("cmd=21") >= 0, "Command was called with 11 and 21\n");
