@@ -64,7 +64,8 @@ static BOOL CreatePackage(LPCWSTR pszPath, LPCWSTR pszTemplate, LPCWSTR pszDll)
           RunQuery(hDatabase, L"CREATE TABLE `Binary` (`Name` CHAR(72) NOT NULL, `Data` OBJECT NOT NULL PRIMARY KEY `Name`)", 0) &&
           RunQuery(hDatabase, L"CREATE TABLE `CustomAction` (`Action` CHAR(72) NOT NULL, `Type` SHORT NOT NULL, `Source` CHAR(72), `Target` CHAR(255), `ExtendedType` LONG PRIMARY KEY `Action`)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('LastError', 1, 'cadll', 'LastError')", 0) &&
-          RunQuery(hDatabase, L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('LastErrorOk', 1, 'cadll', 'LastErrorOk')", 0);
+          RunQuery(hDatabase, L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('LastErrorOk', 1, 'cadll', 'LastErrorOk')", 0) &&
+          RunQuery(hDatabase, L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('LastErrorDup', 1, 'cadll', 'LastErrorDup')", 0);
     if (bOk)
     {
         hRecord = MsiCreateRecord(1);
@@ -176,6 +177,31 @@ static void TestDirect(LPCWSTR pszPkg, LPCWSTR pszDll)
     hRecord = MsiCreateRecord(2);
     MsiRecordSetStringW(hRecord, 1, L"ProductCode");
     MsiRecordSetStringW(hRecord, 2, L"duplicate");
+    /* a duplicate key of MSIMODIFY_INSERT_TEMPORARY: measured on Windows (row R-116): 1627, a record of four fields,
+     * field 1 = 2259, fields 2-4 null */
+    {
+        MSIHANDLE hDup = MsiCreateRecord(2), hError;
+        MsiRecordSetStringW(hDup, 1, L"DupTemp");
+        MsiRecordSetStringW(hDup, 2, L"value");
+        r = MsiViewModify(hView, MSIMODIFY_INSERT_TEMPORARY, hDup);
+        ok(r == ERROR_SUCCESS, "MsiViewModify INSERT_TEMPORARY of a new key failed: %u\n", r);
+        ExpectNoRecord("MsiViewModify INSERT_TEMPORARY of a new key");
+        r = MsiViewModify(hView, MSIMODIFY_INSERT_TEMPORARY, hDup);
+        ok(r == ERROR_FUNCTION_FAILED, "MsiViewModify INSERT_TEMPORARY of a duplicate key: %u, expected 1627\n", r);
+        hError = MsiGetLastErrorRecord();
+        ok(hError != 0, "R-116: no record\n");
+        if (hError)
+        {
+            ok(MsiRecordGetFieldCount(hError) == 4, "R-116: %u fields, expected 4\n", MsiRecordGetFieldCount(hError));
+            ok(MsiRecordGetInteger(hError, 1) == 2259, "R-116: field 1 is %d, expected 2259\n", MsiRecordGetInteger(hError, 1));
+            ok(MsiRecordIsNull(hError, 2) && MsiRecordIsNull(hError, 3) && MsiRecordIsNull(hError, 4), "R-116: fields 2-4 are not null\n");
+            MsiCloseHandle(hError);
+        }
+        ExpectNoRecord("R-116, second read");
+        MsiCloseHandle(hDup);
+    }
+
+    /* NOT measured: a duplicate key of MSIMODIFY_INSERT (our record: field 1 the return code, non-zero asserted only) */
     r = MsiViewModify(hView, MSIMODIFY_INSERT, hRecord);
     ok(r != ERROR_SUCCESS, "MsiViewModify with a duplicate key succeeded\n");
     ExpectRecord("MsiViewModify, duplicate key");
@@ -275,6 +301,19 @@ static void TestAction(LPCWSTR pszTemplate, LPCWSTR pszDll, PCSTR pszWhat)
         MsiGetPropertyW(hPackage, L"CA_LOCALCODE", szValue, &cch);
         ok(szValue[0] && wcscmp(szValue, L"0"), "%s: field 1 of the local record is '%S'\n", pszWhat, szValue);
         PROP(L"CA_LOCAL2", L"0");
+        /* Windows row R-116 (measured): a duplicate primary key of MSIMODIFY_INSERT_TEMPORARY in a custom action returns
+         * 1627; the record then has four fields, field 1 = 2259, fields 2-4 null; a second read none; after a successful
+         * insert none */
+        r = MsiDoActionW(hPackage, L"LastErrorDup");
+        ok(r == ERROR_SUCCESS, "%s: the action LastErrorDup failed: %u\n", pszWhat, r);
+        PROP(L"CA_D1", L"0");        /* the first insert of a new key */
+        PROP(L"CA_DREC0", L"0");     /* no record after the successful insert */
+        PROP(L"CA_D2", L"1627");     /* the duplicate */
+        PROP(L"CA_DREC1", L"1");
+        PROP(L"CA_DFC", L"4");
+        PROP(L"CA_DF1", L"2259");
+        PROP(L"CA_DNULL", L"1");     /* fields 2, 3 and 4 are null */
+        PROP(L"CA_DREC2", L"0");     /* the read cleared it */
         /* what the action reads after a failed call that went through the installer is not documented (a Windows row): only reported */
         {
             WCHAR szRec[64] = L"", szCode[64] = L"";

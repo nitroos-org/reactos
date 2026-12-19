@@ -3,3 +3,4 @@
 @ stdcall WaitForRefusal(long)
 @ stdcall LastError(long)
 @ stdcall LastErrorOk(long)
+@ stdcall LastErrorDup(long)

@@ -195,3 +195,62 @@ UINT WINAPI LastErrorOk(MSIHANDLE hInstall)
     MsiCloseHandle(hDatabase);
     return r == ERROR_SUCCESS ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
 }
+
+/*
+ * Immediate custom action of the LastErrorRecord test, the measured Windows row R-116: a first INSERT_TEMPORARY of a new
+ * key, then the same key again (1627), MsiGetLastErrorRecord twice. Results in properties CA_D1, CA_DREC0, CA_D2,
+ * CA_DREC1, CA_DFC, CA_DF1, CA_DNULL, CA_DREC2.
+ */
+UINT WINAPI LastErrorDup(MSIHANDLE hInstall)
+{
+    MSIHANDLE hDatabase, hView = 0, hRecord, hError;
+    WCHAR szText[32];
+    UINT r;
+
+    hDatabase = MsiGetActiveDatabase(hInstall);
+    if (!hDatabase)
+        return ERROR_INSTALL_FAILURE;
+    r = MsiDatabaseOpenViewW(hDatabase, L"SELECT `Property`, `Value` FROM `Property`", &hView);
+    if (r == ERROR_SUCCESS)
+        r = MsiViewExecute(hView, 0);
+    if (r != ERROR_SUCCESS)
+    {
+        MsiCloseHandle(hView);
+        MsiCloseHandle(hDatabase);
+        return ERROR_INSTALL_FAILURE;
+    }
+
+    hRecord = MsiCreateRecord(2);
+    MsiRecordSetStringW(hRecord, 1, L"DupKey");
+    MsiRecordSetStringW(hRecord, 2, L"value");
+    r = MsiViewModify(hView, MSIMODIFY_INSERT_TEMPORARY, hRecord);
+    swprintf(szText, ARRAYSIZE(szText), L"%u", r);
+    MsiSetPropertyW(hInstall, L"CA_D1", szText);
+    hError = MsiGetLastErrorRecord();
+    MsiSetPropertyW(hInstall, L"CA_DREC0", hError ? L"1" : L"0");
+    if (hError) MsiCloseHandle(hError);
+
+    r = MsiViewModify(hView, MSIMODIFY_INSERT_TEMPORARY, hRecord);
+    swprintf(szText, ARRAYSIZE(szText), L"%u", r);
+    MsiSetPropertyW(hInstall, L"CA_D2", szText);
+    hError = MsiGetLastErrorRecord();
+    MsiSetPropertyW(hInstall, L"CA_DREC1", hError ? L"1" : L"0");
+    if (hError)
+    {
+        swprintf(szText, ARRAYSIZE(szText), L"%u", MsiRecordGetFieldCount(hError));
+        MsiSetPropertyW(hInstall, L"CA_DFC", szText);
+        swprintf(szText, ARRAYSIZE(szText), L"%d", MsiRecordGetInteger(hError, 1));
+        MsiSetPropertyW(hInstall, L"CA_DF1", szText);
+        MsiSetPropertyW(hInstall, L"CA_DNULL",
+                        MsiRecordIsNull(hError, 2) && MsiRecordIsNull(hError, 3) && MsiRecordIsNull(hError, 4) ? L"1" : L"0");
+        MsiCloseHandle(hError);
+    }
+    hError = MsiGetLastErrorRecord();
+    MsiSetPropertyW(hInstall, L"CA_DREC2", hError ? L"1" : L"0");
+    if (hError) MsiCloseHandle(hError);
+
+    MsiCloseHandle(hRecord);
+    MsiCloseHandle(hView);
+    MsiCloseHandle(hDatabase);
+    return ERROR_SUCCESS;
+}
