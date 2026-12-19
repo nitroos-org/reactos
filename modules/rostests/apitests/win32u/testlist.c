@@ -7,6 +7,11 @@ extern void func_NtGdiDdCreateDirectDrawObject(void);
 extern void func_NtGdiDdCreateSurface(void);
 extern void func_NtGdiDdDeleteDirectDrawObject(void);
 extern void func_NtGdiDdQueryDirectDrawObject(void);
+extern void func_NtGdiDdUnlockHandle(void);
+extern void func_NtGdiDdCanCreateSurfaceHandle(void);
+extern void func_NtGdiDdCanCreateD3DBufferHandle(void);
+extern void func_NtGdiDdGetDriverInfoHandle(void);
+extern void func_NtGdiDdQueryDirectDrawObjectHandle(void);
 
 extern void func_NtGdiArcInternal(void);
 extern void func_NtGdiBitBlt(void);
@@ -115,6 +120,11 @@ const struct test winetest_testlist[] =
     { "NtGdiDdCreateSurface", func_NtGdiDdCreateSurface },
     { "NtGdiDdDeleteDirectDrawObject", func_NtGdiDdDeleteDirectDrawObject },
     // { "NtGdiDdQueryDirectDrawObject", func_NtGdiDdQueryDirectDrawObject },
+    { "NtGdiDdUnlockHandle", func_NtGdiDdUnlockHandle },
+    { "NtGdiDdCanCreateSurfaceHandle", func_NtGdiDdCanCreateSurfaceHandle },
+    { "NtGdiDdCanCreateD3DBufferHandle", func_NtGdiDdCanCreateD3DBufferHandle },
+    { "NtGdiDdGetDriverInfoHandle", func_NtGdiDdGetDriverInfoHandle },
+    { "NtGdiDdQueryDirectDrawObjectHandle", func_NtGdiDdQueryDirectDrawObjectHandle },
     { "NtGdiArcInternal", func_NtGdiArcInternal },
 
     /* ntgdi */
