@@ -142,7 +142,7 @@ OpenControl(VOID)
 }
 
 /*
- * The driver removes the drive of an ejected image at once, or a moment later when a file system left a volume on
+ * The driver removes the drive when it is deleted at once, or a moment later when a file system left a volume on
  * it that the driver has to take down first (an image the file system rejects). Wait until the letter is gone, so
  * that the drive is gone when DetachVirtualDisk returns; it goes in a few tens of milliseconds, the limit is for a
  * drive that something holds.
@@ -708,10 +708,20 @@ DetachVirtualDisk(
         return Error;
     }
 
-    /* The eject of a drive made by AttachVirtualDisk removes the drive */
-    if (!DeviceIoControl(Volume, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0, NULL, 0, &Bytes, NULL))
+    /*
+     * The eject takes the media out: a drive of an attach whose owner holds its handle stays, empty, with the image
+     * open, and the delete removes it; a drive without an owner is gone with the eject (or a moment after it, when the
+     * volume is locked), and then the delete finds nothing to do
+     */
+    Error = ERROR_SUCCESS;
+    if (!DeviceIoControl(Volume, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0, NULL, 0, &Bytes, NULL) ||
+        (!DeviceIoControl(Volume, IOCTL_VCDROM_DELETE_DRIVE, NULL, 0, NULL, 0, &Bytes, NULL) &&
+         GetLastError() != ERROR_DEV_NOT_EXIST))
     {
         Error = GetLastError();
+    }
+    if (Error != ERROR_SUCCESS)
+    {
         DeviceIoControl(Volume, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL);
         CloseHandle(Volume);
         CloseHandle(Control);
