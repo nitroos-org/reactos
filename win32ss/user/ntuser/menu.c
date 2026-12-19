@@ -5799,7 +5799,9 @@ PopupMenuWndProc(
          {
             if (pPopupMenu->spmenu)
             {
-               IntReleaseMenuObject(pPopupMenu->spmenu);
+               /* A menu that was deleted while its popup was shown is only flagged: the popup window can be
+                  the last holder, which then finishes the destruction */
+               MENU_LetGoOfMenu(pPopupMenu->spmenu, FALSE);
             }
             DesktopHeapFree(Wnd->head.rpdesk, pPopupMenu );
             ((PMENUWND)Wnd)->ppopupmenu = 0;
