@@ -93,6 +93,9 @@ struct threaddata
     DWORD thread_id;
     RpcConnection *connection;
     RpcBinding *server_binding;
+    /* the call that server_binding serves: its opnum and the interface it was dispatched to (RpcServerInqCallAttributes) */
+    unsigned short call_opnum;
+    UUID call_interface;
     struct context_handle_list *context_handle_list;
 };
 
@@ -1016,6 +1019,26 @@ void RPCRT4_SetThreadCurrentCallHandle(RpcBinding *Binding)
     if (!tdata) return;
 
     tdata->server_binding = Binding;
+}
+
+void RPCRT4_SetThreadCurrentCallInfo(unsigned short opnum, const UUID *interface_id)
+{
+    struct threaddata *tdata = get_or_create_threaddata();
+    if (!tdata) return;
+
+    tdata->call_opnum = opnum;
+    if (interface_id) tdata->call_interface = *interface_id;
+    else memset(&tdata->call_interface, 0, sizeof(tdata->call_interface));
+}
+
+BOOL RPCRT4_GetThreadCurrentCallInfo(unsigned short *opnum, UUID *interface_id)
+{
+    struct threaddata *tdata = NtCurrentTeb()->ReservedForNtRpc;
+    if (!tdata || !tdata->server_binding) return FALSE;
+
+    *opnum = tdata->call_opnum;
+    *interface_id = tdata->call_interface;
+    return TRUE;
 }
 
 RpcBinding *RPCRT4_GetThreadCurrentCallHandle(void)
