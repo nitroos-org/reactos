@@ -304,9 +304,19 @@ CConsoleWnd::OnContextMenu(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bH
             if (hti.hItem && TreeView_GetItem(m_TreeView.m_hWnd, &tvi))
                 Added = AddSnapinMenu(MENU_CONTEXT, hContextMenu, tvi.lParam, FALSE);  /* the menu already has the console's own View */
 
-            TrackPopupMenu(hContextMenu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, this->m_hWnd, NULL);
+            /* The choice comes back here and runs at once: a command message posted later to this window has no menu
+               behind it and runs nothing. The Action set stays as it is while the menu is open. */
+            m_MainWnd->BeginMenu();
+            UINT Cmd = (UINT)TrackPopupMenu(hContextMenu, TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, 0, this->m_hWnd, NULL);
+            m_MainWnd->EndMenu();
 
             RemoveSnapinMenu(hContextMenu, Start, Added);
+
+            if (Cmd >= IDM_SNAPIN_FIRST && Cmd <= IDM_SNAPIN_LAST)
+                RunSnapinCommand(MENU_CONTEXT, Cmd);
+            else if (Cmd != 0)
+                SendMessage(WM_COMMAND, MAKEWPARAM(Cmd, 0), 0);
+            ReleaseSnapinMenu(MENU_CONTEXT);
         }
     }
     return 0;
@@ -1421,7 +1431,8 @@ CConsoleWnd::RunSnapinCommand(int Which, UINT Id)
 LRESULT
 CConsoleWnd::OnSnapinCommand(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 {
-    RunSnapinCommand(MENU_CONTEXT, wID);
+    /* The choice of the context menu is taken from TrackPopupMenu and run there; a message that only looks like one,
+       with no menu shown, runs nothing. */
     return 0;
 }
 

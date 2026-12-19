@@ -46,6 +46,7 @@
 
 #define WM_USER_CLOSE_CHILD (WM_USER + 1)
 #define WM_USER_LOAD_FILE (WM_USER + 2)
+#define WM_USER_MENU_CLOSED (WM_USER + 3)
 
 
 

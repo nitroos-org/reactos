@@ -249,8 +249,19 @@ FindActionMenu(HMENU hFrameMenu)
 }
 
 VOID
-CMainWnd::RefreshActionMenu(CConsoleWnd *pWnd)
+CMainWnd::RefreshActionMenu(CConsoleWnd *pWnd, BOOL bPopupOpening)
 {
+    /* Not while a menu is open (the labels on screen and the window that runs the choice must stay the ones the menu was
+       made for), and not from inside the snap-in's own AddMenuItems: the set is then made again afterwards. The popup that
+       is just opening is the one case that rebuilds in the loop. */
+    if (m_bActionBuilding || (m_MenuOpen && !bPopupOpening))
+    {
+        m_bActionDirty = TRUE;
+        return;
+    }
+    m_bActionDirty = FALSE;
+    m_bActionArmed = FALSE;
+
     /* the items of the last set are removed, whoever made them */
     if (m_hActionMenu && IsMenu(m_hActionMenu))
     {
@@ -270,21 +281,87 @@ CMainWnd::RefreshActionMenu(CConsoleWnd *pWnd)
         return;
 
     int Start = GetMenuItemCount(hAction);
+    m_bActionBuilding = TRUE;
     UINT Added = pWnd->AddActionMenu(hAction);
+    m_bActionBuilding = FALSE;
     if (Added)
     {
         m_hActionMenu = hAction;
         m_ActionMenuStart = Start;
         m_ActionMenuCount = Added;
         m_pActionMenuOwner = pWnd;
+        /* the popup that opens is the only place a choice of this set can come from */
+        m_bActionArmed = bPopupOpening;
     }
+
+    /* something asked for another set while the snap-in was building this one */
+    if (m_bActionDirty && !m_MenuOpen)
+        RefreshActionMenu(GetActiveChildInfo());
 }
 
 VOID
 CMainWnd::ForgetActionMenuOwner(CConsoleWnd *pWnd)
 {
-    if (m_pActionMenuOwner == pWnd)
-        RefreshActionMenu(NULL);
+    if (m_pActionMenuOwner != pWnd)
+        return;
+
+    if (m_MenuOpen)
+    {
+        /* the items stay on screen until the menu closes, but nothing runs from them */
+        m_pActionMenuOwner = NULL;
+        m_bActionArmed = FALSE;
+        m_bActionDirty = TRUE;
+        return;
+    }
+    RefreshActionMenu(NULL);
+}
+
+VOID
+CMainWnd::BeginMenu()
+{
+    m_MenuOpen++;
+}
+
+VOID
+CMainWnd::EndMenu()
+{
+    if (m_MenuOpen)
+        m_MenuOpen--;
+    if (m_MenuOpen == 0 && m_bActionDirty)
+        RefreshActionMenu(GetActiveChildInfo());
+}
+
+LRESULT
+CMainWnd::OnEnterMenuLoop(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    BeginMenu();
+    bHandled = FALSE;
+    return 0;
+}
+
+LRESULT
+CMainWnd::OnExitMenuLoop(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    if (m_MenuOpen)
+        m_MenuOpen--;
+
+    /* The choice of the menu is posted before the loop reports its end, so a message posted now comes after it: the
+       set is disarmed and rebuilt behind the choice. */
+    PostMessage(WM_USER_MENU_CLOSED, 0, 0);
+    bHandled = FALSE;
+    return 0;
+}
+
+LRESULT
+CMainWnd::OnMenuClosed(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    if (m_MenuOpen == 0)
+    {
+        m_bActionArmed = FALSE;
+        if (m_bActionDirty)
+            RefreshActionMenu(GetActiveChildInfo());
+    }
+    return 0;
 }
 
 LRESULT
@@ -294,7 +371,7 @@ CMainWnd::OnInitMenuPopup(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHa
 
     /* The Action menu (not a window's system menu) is made again for the active window each time it opens */
     if (HIWORD(lParam) == 0 && hMenu != NULL && GetMenuState(hMenu, IDM_ACTION_NEW, MF_BYCOMMAND) != (UINT)-1)
-        RefreshActionMenu(GetActiveChildInfo());
+        RefreshActionMenu(GetActiveChildInfo(), TRUE);
 
     bHandled = FALSE;
     return 0;
@@ -305,9 +382,10 @@ CMainWnd::OnInitMenuPopup(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHa
 LRESULT
 CMainWnd::OnSnapinMenuCommand(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 {
-    CConsoleWnd *child = GetActiveChildInfo();
-    if (child != NULL && child == m_pActionMenuOwner)
-        child->OnActionMenuCommand(wID);
+    /* Only a choice of the open Action popup runs: a command posted to the frame with no menu shown does nothing. The
+       window is the one the shown set was made for. */
+    if (m_bActionArmed && m_pActionMenuOwner != NULL)
+        m_pActionMenuOwner->OnActionMenuCommand(wID);
     return 0;
 }
 

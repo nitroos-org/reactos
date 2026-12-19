@@ -68,6 +68,13 @@ private:
     int m_ActionMenuStart = 0;
     UINT m_ActionMenuCount = 0;
     CConsoleWnd *m_pActionMenuOwner = NULL;
+    /* While a menu is open the set is not rebuilt: the labels on screen and the window that runs the choice must stay
+       the ones the menu was built for. A rebuild that was asked for meanwhile is done when the menu has closed. */
+    UINT m_MenuOpen = 0;
+    BOOL m_bActionDirty = FALSE;
+    BOOL m_bActionBuilding = FALSE;
+    /* the Action set may run a command only from when its popup opened until its choice has been handled */
+    BOOL m_bActionArmed = FALSE;
 
 public:
     CWindow m_MDIClient;
@@ -88,6 +95,9 @@ public:
         MESSAGE_HANDLER(WM_NOTIFY, OnNotify)
         MESSAGE_HANDLER(WM_MENUSELECT, OnMenuSelect)
         MESSAGE_HANDLER(WM_INITMENUPOPUP, OnInitMenuPopup)
+        MESSAGE_HANDLER(WM_ENTERMENULOOP, OnEnterMenuLoop)
+        MESSAGE_HANDLER(WM_EXITMENULOOP, OnExitMenuLoop)
+        MESSAGE_HANDLER(WM_USER_MENU_CLOSED, OnMenuClosed)
         COMMAND_RANGE_HANDLER(IDM_SNAPIN_FIRST, IDM_SNAPIN_LAST, OnSnapinMenuCommand)
 
         COMMAND_ID_HANDLER(IDM_FILE_NEW, OnFileNew)
@@ -215,6 +225,9 @@ public:
     LRESULT OnNotify(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnMenuSelect(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnInitMenuPopup(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+    LRESULT OnEnterMenuLoop(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+    LRESULT OnExitMenuLoop(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+    LRESULT OnMenuClosed(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnSnapinMenuCommand(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
 
     LRESULT OnFileNew(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
@@ -301,10 +314,13 @@ public:
     VOID UnregisterView(CConsoleWnd *pView);
 
     /* The snap-in items of the Action menu: take the old set out, put the set of pWnd (NULL: none) in. */
-    VOID RefreshActionMenu(CConsoleWnd *pWnd);
+    VOID RefreshActionMenu(CConsoleWnd *pWnd, BOOL bPopupOpening = FALSE);
     BOOL IsActiveChild(CConsoleWnd *pWnd) { return pWnd != NULL && GetActiveChildInfo() == pWnd; }
     /* The window is going away: its items leave the menu */
     VOID ForgetActionMenuOwner(CConsoleWnd *pWnd);
+    /* A menu of a window (its context menu) is open or has closed: the Action set is left alone meanwhile */
+    VOID BeginMenu();
+    VOID EndMenu();
     UINT GetNextNodeId();
     VOID UpdateNextNodeId(UINT NodeId);
     DOCUMENT_MODE GetDocumentMode();
