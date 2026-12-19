@@ -1141,10 +1141,8 @@ static HWND get_current_ole_clip_window(void)
     if(!h) return NULL;
     ptr = GlobalLock(h);
     if(!ptr) return NULL;
-    /* the window as the owner wrote it: a 32-bit owner writes 4 bytes */
-    if(GlobalSize(h) >= sizeof(*ptr))
-        wnd = *ptr;
-    else if(GlobalSize(h) >= sizeof(DWORD))
+    /* window handles carry 32 significant bits (a 32-bit owner writes 4 bytes): read those, whatever the block size */
+    if(GlobalSize(h) >= sizeof(DWORD))
         wnd = LongToHandle(*(const LONG *)ptr);
     else
         wnd = NULL;
@@ -1231,6 +1229,20 @@ static BOOL td_string_valid(const DVTARGETDEVICE *td, WORD off)
     return FALSE;
 }
 
+/* the extended device mode, which the application may follow from the FORMATETC it gets, must lie inside the
+ * target device: its head up to dmDriverExtra, and dmSize + dmDriverExtra bytes */
+static BOOL td_devmode_valid(const DVTARGETDEVICE *td)
+{
+    const DEVMODEW *dm;
+    WORD off = td->tdExtDevmodeOffset;
+    DWORD head = FIELD_OFFSET(DEVMODEW, dmDriverExtra) + sizeof(dm->dmDriverExtra);
+
+    if(!off) return TRUE;
+    if(off >= td->tdSize || td->tdSize - off < head) return FALSE;
+    dm = (const DEVMODEW *)((const char *)td + off);
+    return dm->dmSize >= head && (DWORD)dm->dmSize + dm->dmDriverExtra <= (DWORD)(td->tdSize - off);
+}
+
 /* the block was written by the process that owns the clipboard: the stated size, the entries and every target
  * device must lie inside the block */
 static BOOL priv_data_valid(const ole_priv_data *data, SIZE_T block)
@@ -1252,7 +1264,7 @@ static BOOL priv_data_valid(const ole_priv_data *data, SIZE_T block)
         td = (const DVTARGETDEVICE *)((const char *)data + off);
         if(td->tdSize < FIELD_OFFSET(DVTARGETDEVICE, tdData) || td->tdSize > size - off) return FALSE;
         if(!td_string_valid(td, td->tdDriverNameOffset) || !td_string_valid(td, td->tdDeviceNameOffset) ||
-           !td_string_valid(td, td->tdPortNameOffset))
+           !td_string_valid(td, td->tdPortNameOffset) || !td_devmode_valid(td))
             return FALSE;
     }
     return TRUE;
@@ -1275,30 +1287,38 @@ static HRESULT get_priv_data(ole_priv_data **data)
     if(handle)
     {
         ole_priv_data *src = GlobalLock(handle);
-        if(src && !priv_data_valid(src, GlobalSize(handle)))
-        {
-            /* treated as if there was no Ole Private Data */
-            ERR("Ole Private Data does not fit its block of %Iu bytes\n", GlobalSize(handle));
-            GlobalUnlock(handle);
-            src = NULL;
-        }
         if(src)
         {
-            DWORD i;
+            SIZE_T block = GlobalSize(handle);
+            DWORD i, size = block >= FIELD_OFFSET(ole_priv_data, entries) ? src->size : 0;
 
-            ret = HeapAlloc(GetProcessHeap(), 0, src->size);
-            if(!ret)
+            /* copy the stated size when it fits the block, then check the copy: what is checked is what is used */
+            if(size >= FIELD_OFFSET(ole_priv_data, entries) && size <= block)
             {
-                GlobalUnlock(handle);
-                return E_OUTOFMEMORY;
+                ret = HeapAlloc(GetProcessHeap(), 0, size);
+                if(!ret)
+                {
+                    GlobalUnlock(handle);
+                    return E_OUTOFMEMORY;
+                }
+                memcpy(ret, src, size);
             }
-            memcpy(ret, src, src->size);
             GlobalUnlock(handle);
-
-            /* Fixup any target device offsets to ptrs */
-            for(i = 0; i < ret->count; i++)
-                ret->entries[i].fmtetc.ptd =
-                    td_offs_to_ptr(ret, (DWORD_PTR) ret->entries[i].fmtetc.ptd);
+            if(ret && !priv_data_valid(ret, size))
+            {
+                HeapFree(GetProcessHeap(), 0, ret);
+                ret = NULL;
+            }
+            if(!ret)
+                /* treated as if there was no Ole Private Data */
+                ERR("Ole Private Data does not fit its block of %Iu bytes\n", block);
+            else
+            {
+                /* Fixup any target device offsets to ptrs */
+                for(i = 0; i < ret->count; i++)
+                    ret->entries[i].fmtetc.ptd =
+                        td_offs_to_ptr(ret, (DWORD_PTR) ret->entries[i].fmtetc.ptd);
+            }
         }
     }
 
