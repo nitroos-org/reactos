@@ -2106,6 +2106,7 @@ UserPostMessage( HWND Wnd,
     PTHREADINFO pti;
     MSG Message;
     LONG_PTR ExtraInfo = 0;
+    HGDIOBJ DdeObject = NULL;
 
     Message.hwnd = Wnd;
     Message.message = Msg;
@@ -2190,7 +2191,7 @@ UserPostMessage( HWND Wnd,
            /* The hook may call back into this process with the lock released: the window is held across it, and the
               window and its thread are checked again afterwards; the thread is taken from the window again */
            UserRefObjectCo(Window, &Ref);
-           Posted = IntDdePostMessageHook(Window, Msg, wParam, &lParam, &ExtraInfo);
+           Posted = IntDdePostMessageHook(Window, Msg, wParam, &lParam, &ExtraInfo, &DdeObject);
            if (Posted && ((Window->state & WNDS_DESTROYED) || (Window->head.pti->TIF_flags & TIF_INCLEANUP)))
            {
               IntDdeFreePostData(ExtraInfo);
@@ -2215,6 +2216,11 @@ UserPostMessage( HWND Wnd,
             IntDdeFreePostData(ExtraInfo);
             return FALSE;
         }
+        /* A GDI object named in posted DDE data goes to the receiving process, once the message is queued, and only
+           from its owner: the handle comes from the poster's data, and an object of another owner, a public or a
+           stock object keeps its owner */
+        if (DdeObject && GreGetObjectOwner(DdeObject) == GDI_OBJ_HMGR_POWNED)
+            GreSetObjectOwner(DdeObject, pti->ppi->W32Pid);
         return TRUE;
     }
     return TRUE;

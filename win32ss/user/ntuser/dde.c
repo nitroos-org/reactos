@@ -210,7 +210,8 @@ IntDdePostMessageHook(
    IN UINT Msg,
    IN WPARAM wParam,
    IN OUT LPARAM *lParam,
-   IN OUT LONG_PTR *ExtraInfo)
+   IN OUT LONG_PTR *ExtraInfo,
+   OUT HGDIOBJ *GdiObject)
 {
    PWND pWndClient;
    PDDE_DATA pddeData;
@@ -220,6 +221,7 @@ IntDdePostMessageHook(
    PVOID Buffer = NULL;
    LPARAM lp = *lParam;
 
+   *GdiObject = NULL;
    if (pWnd->head.pti->ppi != gptiCurrent->ppi)
    {
       TRACE("Posting long DDE 0x%x\n",Msg);
@@ -354,12 +356,9 @@ IntDdePostMessageHook(
               break;
       }
 
-      /* A bitmap or palette the posting process owns goes to the receiving process. The handle comes from the
-         poster's data: an object of another owner, or a public one, keeps its owner */
-      if (Object && GreGetObjectOwner(Object) == GDI_OBJ_HMGR_POWNED)
-      {
-         GreSetObjectOwner(Object, pWnd->head.pti->ppi->W32Pid);
-      }
+      /* A bitmap or palette named in the data goes to the receiving process once the message is queued
+         (UserPostMessage) */
+      *GdiObject = Object;
 
       pddeData = ExAllocatePoolWithTag(PagedPool, sizeof(DDE_DATA), USERTAG_DDE5);
       if (pddeData == NULL)
