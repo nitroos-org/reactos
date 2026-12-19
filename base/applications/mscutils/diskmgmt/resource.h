@@ -51,6 +51,7 @@
 #define IDC_DISKLIST            302
 #define IDC_VOLLIST             303
 #define IDC_GRAPH               306
+#define IDC_BANNER              308
 #define IDC_VIEW                307
 
 /* property pages */
@@ -398,5 +399,28 @@
 #define IDS_EX_DISK             879
 #define IDS_ERR_EXTEND_PARTIAL  880
 #define IDS_ERR_SHRINK_PARTIAL  881
+
+/* the snap-in (dmsnapin.dll) */
+#define IDS_SNAP_DESCRIPTION    1000
+#define IDS_SNAP_PROVIDER       1001
+#define IDS_SNAP_VERSION        1002
+#define IDS_SNAP_REFRESH        1003
+#define IDS_SNAP_TOP_DISKLIST   1004
+#define IDS_SNAP_TOP_VOLLIST    1005
+#define IDS_SNAP_TOP_GRAPH      1006
+#define IDS_SNAP_BOT_DISKLIST   1007
+#define IDS_SNAP_BOT_VOLLIST    1008
+#define IDS_SNAP_BOT_GRAPH      1009
+#define IDS_SNAP_BOT_HIDDEN     1010
+#define IDS_SNAP_PROPERTIES     1011
+
+/* a disk that this user may not open */
+#define IDS_WHY_NEEDS_ADMIN     1012
+#define IDS_NEEDS_ADMIN_BANNER  1013
+
+/* what a confirmation says it will act on */
+#define IDS_TARGET_VOLUME       1014
+#define IDS_TARGET_NONAME       1015
+#define IDS_TARGET_EXTENDED     1016
 
 #endif

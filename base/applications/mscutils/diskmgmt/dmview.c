@@ -9,6 +9,7 @@
 #include "dmview.h"
 
 #define SPLITTER_H      4
+#define BANNER_H        22
 #define MIN_PANE_H      60
 #define REFRESH_TIMER   1
 #define REFRESH_RETRY   100
@@ -29,6 +30,7 @@ typedef struct _VIEW
 {
     HWND hWnd;
     HWND hDiskList, hVolList, hGraph;
+    HWND hBanner;               /* "some disks need an administrator", shown only while a disk was refused */
     HIMAGELIST hImages;
     PDM_MODEL Model;
     PDM_ROW Rows;
@@ -42,9 +44,11 @@ typedef struct _VIEW
     int SortColumn;
     BOOL SortAscending;
     BOOL RefreshPending;
-    LONG Busy;          /* actions running in this view: its state stays until they have ended */
-    BOOL Dead;          /* the window went away while an action ran */
+    LONG Busy;                  /* actions of this view that are running (they hold pointers into this structure) */
+    BOOL Dead;                  /* the window is gone while an action runs: the structure goes when the last action ends */
 } VIEW;
+
+static VIEW *GetView(HWND hWnd);
 
 BOOL
 LoadStringBuffer(UINT Id, PWSTR Buffer, int Count)
@@ -413,7 +417,7 @@ static VOID
 LayoutView(VIEW *V)
 {
     RECT Client;
-    int Avail, TopH, i;
+    int Avail, TopH, i, Base = 0;
     HWND hViews[3];
     RECT Pane[2];
 
@@ -421,13 +425,23 @@ LayoutView(VIEW *V)
     hViews[1] = V->hVolList;
     hViews[2] = V->hGraph;
     GetClientRect(V->hWnd, &Client);
-    Avail = Client.bottom;
+    if (V->hBanner)
+    {
+        if (DmModelAccessDenied(V->Model))
+        {
+            SetWindowPos(V->hBanner, HWND_TOP, 0, 0, Client.right, BANNER_H, SWP_SHOWWINDOW);
+            Base = BANNER_H;
+        }
+        else
+            ShowWindow(V->hBanner, SW_HIDE);
+    }
+    Avail = Client.bottom - Base;
     if (Avail < 0)
         Avail = 0;
 
     if (V->BottomPane == DM_PANE_HIDDEN)
     {
-        SetRect(&Pane[0], 0, 0, Client.right, Client.bottom);
+        SetRect(&Pane[0], 0, Base, Client.right, Client.bottom);
         SetRectEmpty(&Pane[1]);
     }
     else
@@ -440,8 +454,8 @@ LayoutView(VIEW *V)
             TopH = Avail - MIN_PANE_H - SPLITTER_H;
         if (TopH < MIN_PANE_H)
             TopH = MIN_PANE_H;
-        SetRect(&Pane[0], 0, 0, Client.right, TopH);
-        SetRect(&Pane[1], 0, TopH + SPLITTER_H, Client.right, Client.bottom);
+        SetRect(&Pane[0], 0, Base, Client.right, Base + TopH);
+        SetRect(&Pane[1], 0, Base + TopH + SPLITTER_H, Client.right, Client.bottom);
     }
 
     for (i = 0; i < 3; i++)
@@ -475,18 +489,10 @@ GetSplitterRect(VIEW *V, LPRECT Rect)
 
 /* -------------------------------------------------------------- refreshing */
 
+/* Shows a model (the view owns it from now on). */
 static VOID
-RefreshNow(VIEW *V)
+ApplyModel(VIEW *V, PDM_MODEL Model)
 {
-    PDM_MODEL Model;
-    HCURSOR OldCursor;
-
-    if (V->Dead)
-        return;         /* the window went away during an action: there is nothing to show it in */
-    OldCursor = SetCursor(LoadCursorW(NULL, IDC_WAIT));
-    V->RefreshPending = FALSE;
-    KillTimer(V->hWnd, REFRESH_TIMER);
-    Model = DmCollect();
     V->Syncing = TRUE;
     if (V->Model)
         DmFreeModel(V->Model);
@@ -495,9 +501,36 @@ RefreshNow(VIEW *V)
     PopulateDiskList(V);
     GraphSetModel(V->hGraph, V->Model);
     V->Syncing = FALSE;
+    LayoutView(V);          /* the banner for a disk that needs an administrator comes and goes with the model */
     Notify(V, DMN_COUNTS);
     ShowSelection(V, NULL);
+}
+
+static VOID
+RefreshNow(VIEW *V)
+{
+    HCURSOR OldCursor;
+
+    if (V->Dead)
+        return;         /* the window went away during an action: there is nothing to show it in */
+    OldCursor = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    V->RefreshPending = FALSE;
+    KillTimer(V->hWnd, REFRESH_TIMER);
+    ApplyModel(V, DmCollect());
     SetCursor(OldCursor);
+}
+
+VOID
+DmViewSetModel(HWND hView, PDM_MODEL Model)
+{
+    VIEW *V = GetView(hView);
+
+    if (V == NULL)
+    {
+        DmFreeModel(Model);
+        return;
+    }
+    ApplyModel(V, Model);
 }
 
 /* ------------------------------------------------------- views and commands */
@@ -548,8 +581,11 @@ FreeViewMemory(VIEW *V)
     HeapFree(GetProcessHeap(), 0, V);
 }
 
-/* Starts an action: FALSE (with a beep) when another one is running in this process. The state of the view stays until the
- * action has ended, even if the window is destroyed meanwhile. */
+/*
+ * Starts an action of the view V: FALSE (with a beep) when another one is running in this process. An action runs
+ * modal loops inside the view's own window procedure and holds pointers into V, so V stays until the action has ended
+ * even if the window is destroyed in the meantime (see WM_NCDESTROY, and V->Dead in the code that follows an action).
+ */
 static BOOL
 BeginAction(VIEW *V)
 {
@@ -734,6 +770,16 @@ CreateChildren(VIEW *V)
     V->hGraph = GraphCreate(V->hWnd, IDC_GRAPH);
     if (V->hVolList == NULL || V->hDiskList == NULL || V->hGraph == NULL)
         return FALSE;
+    {
+        WCHAR Text[256];
+
+        LoadStringBuffer(IDS_NEEDS_ADMIN_BANNER, Text, ARRAYSIZE(Text));
+        V->hBanner = CreateWindowExW(0, L"STATIC", Text, WS_CHILD | SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX,
+                                     0, 0, 0, 0, V->hWnd, (HMENU)(UINT_PTR)IDC_BANNER, g_hInst, NULL);
+        if (V->hBanner == NULL)
+            return FALSE;
+        SendMessageW(V->hBanner, WM_SETFONT, (WPARAM)g_hFontBold, FALSE);
+    }
 
     AddColumn(V->hVolList, 0, IDS_COL_VOLUME, 130);
     AddColumn(V->hVolList, 1, IDS_COL_LAYOUT, 70);
@@ -884,6 +930,14 @@ ViewWndProc(HWND hWnd, UINT Message, WPARAM wParam, LPARAM lParam)
             OnMenuSelect(V, wParam, lParam);
             return 0;
 
+        case WM_DM_STARTED:
+            if (BeginAction(V))
+            {
+                PromptInitializeNow(V);
+                EndAction(V);
+            }
+            return 0;
+
         case WM_COMMAND:
             switch (LOWORD(wParam))
             {
@@ -973,7 +1027,7 @@ ViewWndProc(HWND hWnd, UINT Message, WPARAM wParam, LPARAM lParam)
             {
                 int Y = (short)HIWORD(lParam);
 
-                V->SplitPos = Y - SPLITTER_H / 2;
+                V->SplitPos = Y - SPLITTER_H / 2 - (DmModelAccessDenied(V->Model) ? BANNER_H : 0);
                 LayoutView(V);
             }
             return 0;
@@ -988,8 +1042,8 @@ ViewWndProc(HWND hWnd, UINT Message, WPARAM wParam, LPARAM lParam)
 
         case WM_NCDESTROY:
             SetWindowLongPtrW(hWnd, GWLP_USERDATA, 0);
-            if (V->Busy != 0)
-                V->Dead = TRUE;     /* an action is running: the last one to end frees it */
+            if (V->Busy)
+                V->Dead = TRUE;     /* an action is running in this window: the last EndAction frees V */
             else
                 FreeViewMemory(V);
             return DefWindowProcW(hWnd, Message, wParam, lParam);
@@ -1027,6 +1081,22 @@ DmUiInit(HINSTANCE hInstance)
         return FALSE;
     g_UiReady = TRUE;
     return TRUE;
+}
+
+VOID
+DmUiShutdown(VOID)
+{
+    /* a module that can be unloaded takes its window classes and fonts away with it */
+    if (!g_UiReady)
+        return;
+    UnregisterClassW(DMVIEW_CLASS, g_hInst);
+    GraphUnregisterClass(g_hInst);
+    if (g_hFontBold && g_hFontBold != g_hFont)
+        DeleteObject(g_hFontBold);
+    if (g_hFont && g_hFont != GetStockObject(DEFAULT_GUI_FONT))
+        DeleteObject(g_hFont);
+    g_hFont = g_hFontBold = NULL;
+    g_UiReady = FALSE;
 }
 
 HWND
@@ -1095,6 +1165,12 @@ DmViewShowProperties(HWND hView)
 
     if (V)
         ShowProperties(V);
+}
+
+VOID
+DmViewStart(HWND hView)
+{
+    PostMessageW(hView, WM_DM_STARTED, 0, 0);
 }
 
 VOID

@@ -191,9 +191,11 @@ FormatProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam)
                 GetWindowTextW(hDlg, Caption, ARRAYSIZE(Caption));
 
                 {
-                    WCHAR Text[512];
+                    WCHAR Line[256], Body[400], Text[800];
 
-                    LoadStringBuffer(IDS_CONFIRM_FORMAT, Text, ARRAYSIZE(Text));
+                    LoadStringBuffer(IDS_CONFIRM_FORMAT, Body, ARRAYSIZE(Body));
+                    TargetDescription(&Data->Target, FALSE, Line, ARRAYSIZE(Line));
+                    StringCchPrintfW(Text, ARRAYSIZE(Text), L"%s\n\n%s", Line, Body);
                     /* Windows offers OK and Cancel here, not Yes and No */
                     if (MessageBoxW(hDlg, Text, Caption, MB_OKCANCEL | MB_ICONWARNING) != IDOK)
                         return TRUE;
@@ -481,7 +483,7 @@ LetterProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam)
                         SendMessageW(hList, LB_GETTEXT, Sel, (LPARAM)Data->Current);
                     if (DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_PICKLETTER), hDlg, PickProc, (LPARAM)Data) != IDOK)
                         return TRUE;
-                    if (Change && !ConfirmBox(hDlg, IDS_CONFIRM_TITLE, IDS_CONFIRM_LETTER, NULL))
+                    if (Change && !ConfirmTarget(hDlg, IDS_CONFIRM_TITLE, IDS_CONFIRM_LETTER, &Data->Target, FALSE))
                         return TRUE;
                     CurrentPaths(Data->Target.Guid, Paths, ARRAYSIZE(Paths));
                     if (Change)
@@ -538,7 +540,7 @@ LetterProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam)
                     if (SendMessageW(hList, LB_GETTEXTLEN, Sel, 0) >= PATHBUF - 2 ||
                         SendMessageW(hList, LB_GETTEXT, Sel, (LPARAM)Path) == LB_ERR)
                         return TRUE;
-                    if (!ConfirmBox(hDlg, IDS_CONFIRM_TITLE, IDS_CONFIRM_REMOVE_PATH, NULL))
+                    if (!ConfirmTarget(hDlg, IDS_CONFIRM_TITLE, IDS_CONFIRM_REMOVE_PATH, &Data->Target, FALSE))
                         return TRUE;
                     if (FAILED(StringCchCatW(Path, ARRAYSIZE(Path), L"\\")))
                         return TRUE;

@@ -71,6 +71,17 @@ add_wow64_apitest(wintrust WTHelperGetFileHash)
 add_wow64_apitest(iphlpapi NeighborEntry2)
 add_wow64_apitest(secur32 SetCredentialsAttributes)
 
+# Local RPC of a 32-bit client and server: the first calls of two clients to one endpoint (the interface of
+# primitive_handle.c, its server written by hand)
+set(OLD_IDL_FLAGS ${IDL_FLAGS})
+set(IDL_FLAGS ${IDL_FLAGS} -Oif --prefix-client=)
+add_rpc_files(client ${CMAKE_CURRENT_SOURCE_DIR}/../rpcrt4/primitive_handle.idl)
+set(IDL_FLAGS ${OLD_IDL_FLAGS})
+add_wow64_apitest(rpcrt4 FirstConnectBusy)
+target_sources(rpcrt4_wow64_apitest PRIVATE RpcAllocators.c ../rpcrt4/primitive_handle.c ${CMAKE_CURRENT_BINARY_DIR}/primitive_handle_c.c)
+target_include_directories(rpcrt4_wow64_apitest PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+add_importlibs(rpcrt4_wow64_apitest rpcrt4)
+
 # The audio devices of a 32-bit program (the audio driver and the ACM codecs of the 32-bit view)
 add_wow64_apitest(winmm WaveDevices AcmStreamHeader)
 add_importlibs(winmm_wow64_apitest winmm)

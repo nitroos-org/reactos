@@ -663,8 +663,26 @@ Test_Fit(VOID)
     DmFitBlockWidths(Lengths, 0, 400, 24, Widths);
 }
 
+static VOID
+Test_AccessDenied(VOID)
+{
+    PDM_DISK Denied = BuildDisk(DM_DEV_DISK, 5, 1024 * 1024 * 1024ULL, NULL, FALSE, TRUE, ERROR_ACCESS_DENIED);
+    PDM_DISK NotReady = BuildDisk(DM_DEV_DISK, 6, 1024 * 1024 * 1024ULL, NULL, FALSE, TRUE, ERROR_NOT_READY);
+    PDM_MODEL Model;
+
+    ok(Denied && Denied->AccessDenied, "a disk that was refused is marked\n");
+    ok(NotReady && !NotReady->AccessDenied, "another read error does not mark the disk\n");
+    ok(!DmModelAccessDenied(NULL), "no model, nothing refused\n");
+    Model = ModelOf(NotReady);
+    ok(!DmModelAccessDenied(Model), "a model without a refused disk\n");
+    ok(DmAddDisk(Model, Denied), "DmAddDisk failed\n");
+    ok(DmModelAccessDenied(Model), "a model with a refused disk\n");
+    DmFreeModel(Model);
+}
+
 START_TEST(DiskModel)
 {
+    Test_AccessDenied();
     Test_Format();
     Test_BusText();
     Test_Fit();

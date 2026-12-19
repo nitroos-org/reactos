@@ -47,6 +47,10 @@ PCWSTR VolumeDisplayName(const TARGET *Target, PWSTR Buffer, SIZE_T Count);
 /* messages */
 VOID ShowError(HWND hOwner, DWORD Error, PCWSTR Extra);
 BOOL ConfirmBox(HWND hOwner, UINT CaptionId, UINT TextId, PCWSTR Argument);
+/* what a question about a volume says it acts on: "Disk 1, volume E: (DataOne), 120 MB" (or the extended partition when Extended) */
+VOID TargetDescription(const TARGET *Target, BOOL Extended, PWSTR Buffer, SIZE_T Count);
+/* the question, with that line above the text; the answer is no unless the user says yes */
+BOOL ConfirmTarget(HWND hOwner, UINT CaptionId, UINT TextId, const TARGET *Target, BOOL Extended);
 VOID FormatMessageBox(HWND hOwner, UINT TextId, UINT Icon, PCWSTR Argument);
 
 /* work on a thread behind a dialog the user cannot close */

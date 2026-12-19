@@ -401,7 +401,6 @@ IntUpdateLayeredWindowI( PWND pWnd,
    else if (info->hdcSrc)
    {
       HDC hdc, hdcBuffer;
-      BOOL bOwnDc;
       RECT Rect;
       BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, 0 };
       COLORREF color_key = (info->dwFlags & ULW_COLORKEY) ? info->crKey : CLR_INVALID;
@@ -422,10 +421,9 @@ IntUpdateLayeredWindowI( PWND pWnd,
 
       TRACE("H %d W %d\n",Rect.bottom - Rect.top,Rect.right - Rect.left);
 
-      /* hdcDst is the screen DC, for palette matching only: with a snapshot the window's own DC is drawn */
-      bOwnDc = !info->hdcDst || UseBackdrop;
-      if (bOwnDc) hdc = UserGetDCEx(pWnd, NULL, DCX_USESTYLE);
-      else hdc = info->hdcDst;
+      /* hdcDst is the screen DC, for palette matching only: the content is always drawn through the window's own DC
+         (the screen DC would put it at 0,0 of the screen, a child window's place included) */
+      hdc = UserGetDCEx(pWnd, NULL, DCX_USESTYLE);
 
       hbmSrc = NtGdiCreateCompatibleBitmap(info->hdcSrc, Rect.right - Rect.left, Rect.bottom - Rect.top);
       hbmDst = NtGdiCreateCompatibleBitmap(info->hdcSrc, Rect.right - Rect.left, Rect.bottom - Rect.top);
@@ -487,7 +485,7 @@ IntUpdateLayeredWindowI( PWND pWnd,
       if (hbmSrc) GreDeleteObject(hbmSrc);
       if (hbmDst) GreDeleteObject(hbmDst);
       if (hdcBuffer) IntGdiDeleteDC(hdcBuffer, FALSE);
-      if (bOwnDc) UserReleaseDC(pWnd, hdc, FALSE);
+      UserReleaseDC(pWnd, hdc, FALSE);
    }
    else
       ret = TRUE;

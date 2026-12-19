@@ -272,6 +272,7 @@ list(APPEND SOURCE
     CreateDesktopEx.c
     DesktopHeapLeak.c
     LayeredPropLeak.c
+    UpdateLayeredChild.c
     DesktopChildStart.c
     DesktopLabels.c
     DesktopViewNoAddressSpace.c

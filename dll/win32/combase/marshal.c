@@ -2149,6 +2149,12 @@ static HRESULT unmarshal_object(const STDOBJREF *stdobjref, struct apartment *ap
                 {
                     chan_context = stub_context;
                     chan_context_data = stub_context_data;
+                    /* a local marshal used within its own process is an in-process call (the stub side agrees) */
+                    if (chan_context == MSHCTX_LOCAL)
+                    {
+                        chan_context = MSHCTX_INPROC;
+                        chan_context_data = NULL;
+                    }
                 }
                 apartment_release(stub_apt);
             }

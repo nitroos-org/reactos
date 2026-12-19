@@ -318,6 +318,47 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetDevice(IDXGISwapChain4 *ifac
 
 /* IDXGISwapChain1 methods */
 
+/* A layered child window that has had no SetLayeredWindowAttributes is not drawn by the window system here until
+ * it has attributes or content, and what is shown in it is drawn through its DC. Windows shows what a composition
+ * is committed to such a window (measured on Windows 10; Chromium commits to a layered child) and
+ * GetLayeredWindowAttributes keeps failing. Mark the window as having content, once per swap chain and window,
+ * with an UpdateLayeredWindow of constant alpha 0 that draws no pixel and gives the window no attributes: a
+ * later UpdateLayeredWindow or SetLayeredWindowAttributes by the application still works. */
+static void d3d11_swapchain_show_layered_child(struct d3d11_swapchain *swapchain, HWND window)
+{
+    BLENDFUNCTION blend = {AC_SRC_OVER, 0, 0, 0};
+    BITMAPINFO bmi = {{sizeof(BITMAPINFOHEADER), 1, -1, 1, 32, BI_RGB}};
+    POINT origin = {0, 0};
+    COLORREF key;
+    HBITMAP bitmap, old;
+    DWORD flags;
+    void *bits;
+    BYTE alpha;
+    HDC dc;
+
+    if (!window || window == swapchain->composition_marked || !IsWindow(window))
+        return;
+    if (!(GetWindowLongW(window, GWL_STYLE) & WS_CHILD) || !(GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_LAYERED))
+        return;
+    if (GetLayeredWindowAttributes(window, &key, &alpha, &flags))
+        return;
+
+    if ((dc = CreateCompatibleDC(NULL)))
+    {
+        if ((bitmap = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0)))
+        {
+            old = SelectObject(dc, bitmap);
+            if (UpdateLayeredWindow(window, NULL, NULL, NULL, dc, &origin, 0, &blend, ULW_ALPHA))
+                swapchain->composition_marked = window;
+            else
+                WARN("Cannot mark window %p, error %lu.\n", window, GetLastError());
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+        }
+        DeleteDC(dc);
+    }
+}
+
 /* Show back buffer 0 of a composition swap chain in the window it is committed to. The buffers are not
  * flipped: the caller draws into buffer 0 again for the next frame, as it reads back what it presented. */
 static void d3d11_swapchain_composition_show(struct d3d11_swapchain *swapchain)
@@ -327,6 +368,12 @@ static void d3d11_swapchain_composition_show(struct d3d11_swapchain *swapchain)
     HWND window;
     POINT offset;
     HDC src, dst;
+
+    /* Before the lock: it can send messages to the window's thread */
+    wined3d_mutex_lock();
+    window = swapchain->composition_target;
+    wined3d_mutex_unlock();
+    d3d11_swapchain_show_layered_child(swapchain, window);
 
     wined3d_mutex_lock();
     window = swapchain->composition_target;
