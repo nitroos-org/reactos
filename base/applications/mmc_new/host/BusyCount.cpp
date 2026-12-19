@@ -91,12 +91,15 @@ CHostBusy::WhenIdle(void (*pfn)(void *), void *pArg)
     Item.pfn = pfn;
     Item.pArg = pArg;
 
-    /* not even room to remember it: run it now, the lesser harm is a leak that does not happen */
-    if (g_Busy == 0 || !AddItem(Item))
+    if (g_Busy == 0)
     {
         pfn(pArg);
         return;
     }
+
+    /* Not even room to remember it: it is not run. What it frees stays (a leak), and that is the lesser harm than
+       freeing it under the call that still uses it. */
+    AddItem(Item);
 }
 
 void
@@ -114,6 +117,22 @@ CHostBusy::PostWhenIdle(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
     Item.Msg = Msg;
     Item.wParam = wParam;
     Item.lParam = lParam;
-    if (!AddItem(Item))
-        PostMessageW(hWnd, Msg, wParam, lParam);
+
+    /* no room to remember it: it is dropped (the user asks again), not sent under the call that is still running */
+    AddItem(Item);
+}
+
+void
+CHostBusy::PostWhenIdleOnce(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    if (g_Busy != 0)
+    {
+        for (SIZE_T i = 0; i < g_ItemCount; i++)
+        {
+            const IDLE_ITEM &Item = g_pItems[i];
+            if (Item.pfn == NULL && Item.hWnd == hWnd && Item.Msg == Msg && Item.wParam == wParam && Item.lParam == lParam)
+                return;
+        }
+    }
+    PostWhenIdle(hWnd, Msg, wParam, lParam);
 }

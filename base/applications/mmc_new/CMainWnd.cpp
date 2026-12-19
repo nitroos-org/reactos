@@ -181,7 +181,8 @@ CMainWnd::OnClose(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     /* not while a snap-in call is on the stack: it may run a modal loop and the windows it uses go with the frame */
     if (CHostBusy::IsBusy())
     {
-        CHostBusy::PostWhenIdle(m_hWnd, WM_CLOSE, wParam, lParam);
+        /* only one close is kept */
+        CHostBusy::PostWhenIdleOnce(m_hWnd, WM_CLOSE, wParam, lParam);
         return 0;
     }
 
@@ -262,15 +263,18 @@ CMainWnd::RefreshActionMenu(CConsoleWnd *pWnd, BOOL bPopupOpening)
     m_bActionDirty = FALSE;
     m_bActionArmed = FALSE;
 
-    /* the items of the last set are removed, whoever made them */
-    if (m_hActionMenu && IsMenu(m_hActionMenu))
+    /* the items of the last set are removed, whoever made them, and nothing else */
+    if (m_hActionMenu && IsMenu(m_hActionMenu) && m_ActionMenuTag != 0)
     {
-        UINT Count = m_ActionMenuCount;
-        while (Count-- && GetMenuItemCount(m_hActionMenu) > m_ActionMenuStart)
-            DeleteMenu(m_hActionMenu, (UINT)m_ActionMenuStart, MF_BYPOSITION);
+        for (int i = GetMenuItemCount(m_hActionMenu) - 1; i >= 0; i--)
+        {
+            MENUITEMINFOW Info = { sizeof(Info), MIIM_DATA };
+            if (GetMenuItemInfoW(m_hActionMenu, (UINT)i, TRUE, &Info) && Info.dwItemData == m_ActionMenuTag)
+                DeleteMenu(m_hActionMenu, (UINT)i, MF_BYPOSITION);
+        }
     }
     m_hActionMenu = NULL;
-    m_ActionMenuCount = 0;
+    m_ActionMenuTag = 0;
     m_pActionMenuOwner = NULL;
 
     if (pWnd == NULL)
@@ -286,17 +290,30 @@ CMainWnd::RefreshActionMenu(CConsoleWnd *pWnd, BOOL bPopupOpening)
     m_bActionBuilding = FALSE;
     if (Added)
     {
+        /* the items are marked, so that they are found again by what they are and not by where they were */
+        static ULONG_PTR s_NextTag = 0x4D4D0000;
+        m_ActionMenuTag = ++s_NextTag;
+        for (UINT i = 0; i < Added; i++)
+        {
+            MENUITEMINFOW Info = { sizeof(Info), MIIM_DATA };
+            Info.dwItemData = m_ActionMenuTag;
+            SetMenuItemInfoW(hAction, (UINT)Start + i, TRUE, &Info);
+        }
         m_hActionMenu = hAction;
-        m_ActionMenuStart = Start;
-        m_ActionMenuCount = Added;
         m_pActionMenuOwner = pWnd;
         /* the popup that opens is the only place a choice of this set can come from */
         m_bActionArmed = bPopupOpening;
     }
 
-    /* something asked for another set while the snap-in was building this one */
-    if (m_bActionDirty && !m_MenuOpen)
+    /* Something asked for another set while the snap-in was building this one: one more try. A snap-in that asks again
+       every time it is asked (its own menu code changes the selection) does not make this go on: the request stays, and
+       the next event takes it. */
+    if (m_bActionDirty && !m_MenuOpen && !m_bActionRetrying)
+    {
+        m_bActionRetrying = TRUE;
         RefreshActionMenu(GetActiveChildInfo());
+        m_bActionRetrying = FALSE;
+    }
 }
 
 VOID

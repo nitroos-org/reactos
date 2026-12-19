@@ -132,6 +132,7 @@ public:
 class CTestComponent : public IComponent2
 {
     LONG m_Ref;
+    int m_Id;                       /* the order the components were made in, from 1 */
     IConsole2 *m_pConsole;
     IHeaderCtrl2 *m_pHeader;
     IResultData2 *m_pResult;
@@ -179,6 +180,7 @@ public:
     CTestComponent() : m_Ref(1), m_pConsole(NULL), m_pHeader(NULL), m_pResult(NULL), m_pVerb(NULL)
     {
         g_Test.Components++;
+        m_Id = g_Test.Components;
     }
     virtual ~CTestComponent()
     {
@@ -322,6 +324,10 @@ public:
             case MMCN_REFRESH:
                 Log("C.REFRESH");
                 break;
+            case MMCN_ACTIVATE:
+                sprintf(Text, "C%d.ACTIVATE:%ld", m_Id, (long)Arg);
+                Log(Text);
+                break;
             case MMCN_COLUMN_CLICK:
                 sprintf(Text, "C.COLUMN_CLICK:%ld", (long)Arg);
                 Log(Text);
@@ -358,7 +364,12 @@ public:
             return S_OK;
         }
         if (g_Test.ResultMode == 2)
-            return StringFromCLSID(CLSID_HostTestOcx, ppViewType);
+        {
+            HRESULT hr = StringFromCLSID(CLSID_HostTestOcx, ppViewType);
+            if (SUCCEEDED(hr) && g_Test.LowerViewType)
+                _wcslwr(*ppViewType);
+            return hr;
+        }
         *ppViewType = NULL;
         return S_FALSE;
     }
@@ -452,6 +463,8 @@ public:
     STDMETHODIMP QueryInterface(REFIID riid, void **ppv)
     {
         *ppv = NULL;
+        if (g_Test.QueryHook)
+            g_Test.QueryHook(riid);
         if (riid == IID_IUnknown || riid == IID_IComponentData)
             *ppv = static_cast<IComponentData *>(this);
         else if (riid == IID_IPersistStreamInit && g_Test.PersistMode == 0)
