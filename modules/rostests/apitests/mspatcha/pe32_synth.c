@@ -12,6 +12,7 @@
  *  - 83 E9 xx xx xx xx (sub ecx,imm8) is moved as a jump of five bytes that starts at the ModRM byte E9;
  *  - the same jump to a relocated field is left as it is;
  *  - 0F B7 0F 8B xx xx xx xx (movzx ecx,word [edi]; ...) is moved as the jump 0F 8B that starts at the ModRM byte 0F.
+ * The patches with a certificate table entry are described in their header file.
  * The rejected patches fail with ERROR_PATCH_WRONG_FILE and leave no new file.
  */
 
@@ -22,6 +23,7 @@
 #include <patchapi.h>
 
 #include "pe32_synth_vectors.h"
+#include "pe32_cert_vectors.h"
 
 static BOOL write_file(const char *name, const void *data, DWORD size)
 {
@@ -112,6 +114,9 @@ static void test_vector(const char *label, const BYTE *old, DWORD old_size, cons
 }
 
 #define ACCEPT(n) test_vector(#n, n##_old, sizeof(n##_old), n##_pa, sizeof(n##_pa), n##_new_size, n##_new_crc, 0)
+#define ACCEPT_ON(n, old) test_vector(#n, old##_old, sizeof(old##_old), n##_pa, sizeof(n##_pa), 5, n##_new_crc, 0)
+#define REJECT_ON(n, old) test_vector(#n, old##_old, sizeof(old##_old), n##_pa, sizeof(n##_pa), 5, n##_new_crc, \
+    ERROR_PATCH_WRONG_FILE)
 #define REJECT(n, old, e) test_vector(#n, old##_old, sizeof(old##_old), n##_pa, sizeof(n##_pa), 0, 0, e)
 
 START_TEST(pe32_synth)
@@ -125,4 +130,12 @@ START_TEST(pe32_synth)
     REJECT(rej_jump_moves, jump_moves, ERROR_PATCH_WRONG_FILE);
     REJECT(rej_jump_reloc_target, jump_reloc_target, ERROR_PATCH_WRONG_FILE);
     REJECT(rej_modrm_reloc_target, modrm_reloc_target, ERROR_PATCH_WRONG_FILE);
+
+    /* a call or a jump is left as it is when its first byte or its target is in the range of the certificate table */
+    ACCEPT_ON(u_cert_site, cert_site);
+    ACCEPT_ON(u_cert_target, cert_target);
+    ACCEPT_ON(m_cert_small, cert_small);
+    REJECT_ON(m_cert_site, cert_site);
+    REJECT_ON(m_cert_target, cert_target);
+    REJECT_ON(u_cert_small, cert_small);
 }
