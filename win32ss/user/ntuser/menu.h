@@ -131,6 +131,7 @@ IntGetMenuObject(HMENU hMenu);
   UserDereferenceObject(MenuObj)
 
 VOID FASTCALL IntReleaseHeldMenu(PMENU Menu);
+VOID FASTCALL IntRundownMenuTrackers(PTHREADINFO pti);
 
 BOOLEAN
 UserDestroyMenuObject(PVOID Object);

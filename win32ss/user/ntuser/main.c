@@ -931,6 +931,9 @@ ExitThreadCallback(PETHREAD Thread)
        thread of the queue) can be activated again */
     IntRundownActivations(ptiCurrent);
 
+    /* Menu loops that called out and never came back: their trackers are on this thread's stack */
+    IntRundownMenuTrackers(ptiCurrent);
+
     MsqWithdrawSentMessagesOf(ptiCurrent);
 
     IsRemoveAttachThread(ptiCurrent);

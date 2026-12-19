@@ -122,7 +122,7 @@ static UINT MenuDestroyDepth;
 #define SEPARATOR_HEIGHT (5)
 #define MENU_TAB_SPACE (8)
 
-typedef struct
+typedef struct _MTRACKER
 {
   UINT  TrackFlags;
   PMENU CurrentMenu; /* current submenu (can be equal to hTopMenu)*/
@@ -133,7 +133,15 @@ typedef struct
      dispatch or a callback frees its menus otherwise */
   USER_REFERENCE_ENTRY TopRef, CurRef, OwnerRef;
   BOOL Held;
+  /* The trackers that are running (the entries live on the stack of the loop): a menu bar that is replaced while it is
+     tracked is told from here */
+  struct _MTRACKER *Next;
+  BOOL Linked;
+  PTHREADINFO pti;
+  HMENU hReplaced;   /* the bar that was replaced while it was tracked (it keeps its window until the loop ends) */
 } MTRACKER;
+
+static MTRACKER *gpTrackers = NULL;
 
 /*
  * Lifetime of what the tracker points to. The loop dispatches messages and calls the owner window, which may destroy
@@ -360,6 +368,99 @@ PMENU FASTCALL VerifyMenu(PMENU pMenu)
    }
    EngSetLastError(Error);
    return pMenu;
+}
+
+/*
+ * A menu bar that a loop tracks can be replaced (SetMenu, WM_MDISETMENU) from inside the loop: from WM_INITMENUPOPUP, a
+ * timer, a hook. Windows goes on with the OLD bar (its keys open the old bar's popups, Escape ends as usual). Everything
+ * the loop does with a bar needs the window the bar is in (the window it draws in and measures from: Menu->hWnd), and
+ * IntSetMenu takes that away from the old bar. So a bar that is tracked keeps its window while it is tracked: IntSetMenu
+ * asks here, and the tracker lets the window go when it ends (if the window has another bar by then).
+ */
+static VOID FASTCALL MENU_TrackLink(MTRACKER *pmt)
+{
+    pmt->Next = gpTrackers;
+    gpTrackers = pmt;
+    pmt->Linked = TRUE;
+    pmt->pti = PsGetCurrentThreadWin32Thread();
+    pmt->hReplaced = NULL;
+}
+
+/* The loop is over (or its thread is): the bar that was replaced while it was tracked lets go of the window, unless the
+   window has it as its bar again. By handle: the bar can be gone. No callback. */
+static VOID FASTCALL MENU_TrackReleaseReplaced(MTRACKER *pmt)
+{
+    PMENU Bar;
+
+    if (!pmt->hReplaced)
+        return;
+    Bar = UserGetMenuObject(pmt->hReplaced);
+    if (Bar && !(Bar->fFlags & MNF_POPUP))
+    {
+        PWND pwndBar = ValidateHwndNoErr(Bar->hWnd);
+
+        if (!pwndBar || UlongToHandle(pwndBar->IDMenu) != UserHMGetHandle(Bar))
+            Bar->hWnd = NULL;
+    }
+    pmt->hReplaced = NULL;
+}
+
+static VOID FASTCALL MENU_TrackUnlink(MTRACKER *pmt)
+{
+    MTRACKER **Link;
+
+    if (!pmt->Linked)
+        return;
+    pmt->Linked = FALSE;
+    for (Link = &gpTrackers; *Link != NULL; Link = &(*Link)->Next)
+    {
+        if (*Link == pmt)
+        {
+            *Link = pmt->Next;
+            break;
+        }
+    }
+    MENU_TrackReleaseReplaced(pmt);
+}
+
+/* TRUE when a loop tracks Menu as its bar: the caller (IntSetMenu) leaves its window alone, the loop takes it away */
+static BOOL FASTCALL MENU_TrackedBarReplaced(PMENU Menu)
+{
+    MTRACKER *pmt;
+    BOOL Tracked = FALSE;
+
+    if (Menu->fFlags & MNF_POPUP)
+        return FALSE;
+    for (pmt = gpTrackers; pmt != NULL; pmt = pmt->Next)
+    {
+        if (pmt->TopMenu == Menu)
+        {
+            pmt->hReplaced = UserHMGetHandle(Menu);
+            Tracked = TRUE;
+        }
+    }
+    return Tracked;
+}
+
+/* The thread ends inside a loop (a callback that never came back): its trackers live on a stack that is going away */
+VOID FASTCALL IntRundownMenuTrackers(PTHREADINFO pti)
+{
+    MTRACKER **Link = &gpTrackers;
+
+    while (*Link != NULL)
+    {
+        if ((*Link)->pti == pti)
+        {
+            MTRACKER *pmt = *Link;
+
+            pmt->Linked = FALSE;
+            *Link = pmt->Next;
+            /* the replaced bar lets go of its window as at the end of a loop (a handle lookup, no callback) */
+            MENU_TrackReleaseReplaced(pmt);
+        }
+        else
+            Link = &(*Link)->Next;
+    }
 }
 
 BOOL
@@ -4600,6 +4701,7 @@ static INT FASTCALL MENU_TrackMenu(PMENU pmenu, UINT wFlags, INT x, INT y,
     PMENU pmMouse;
     BOOL enterIdleSent = FALSE;
     BOOL firstClick = TRUE;
+    BOOL BarWasReplaced;
     PWND pWnd;
     PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
 
@@ -4613,7 +4715,11 @@ static INT FASTCALL MENU_TrackMenu(PMENU pmenu, UINT wFlags, INT x, INT y,
     mt.CurrentMenu = NULL;
     mt.TopMenu = NULL;
     mt.OwnerWnd = NULL;
+    mt.Next = NULL;
+    mt.Linked = FALSE;
+    mt.hReplaced = NULL;
     MENU_TrackSet(&mt, pmenu, pmenu, pwnd);
+    MENU_TrackLink(&mt);
     mt.Pt.x = x;
     mt.Pt.y = y;
 
@@ -4636,6 +4742,7 @@ static INT FASTCALL MENU_TrackMenu(PMENU pmenu, UINT wFlags, INT x, INT y,
        MsqSetStateWindow(pti, MSQ_STATE_MENUOWNER, NULL);
        pti->MessageQueue->QF_flags &= ~QF_CAPTURELOCKED;
        co_UserSetCapture(NULL); /* release the capture */
+       MENU_TrackUnlink(&mt);
        MENU_TrackLetGo(&mt);
        return 0;
     }
@@ -4940,6 +5047,15 @@ static INT FASTCALL MENU_TrackMenu(PMENU pmenu, UINT wFlags, INT x, INT y,
        /* Reset the variable for hiding menu */
        mt.TopMenu->TimeToHide = FALSE;
     }
+
+    BarWasReplaced = (mt.hReplaced != NULL);
+    MENU_TrackUnlink(&mt);
+
+    /* The loop drew the items of the bar it tracked in the bar area of the window, which now belongs to another bar:
+       draw the frame again, as DrawMenuBar does, so that nothing of the old bar is left there */
+    if (BarWasReplaced && VerifyWnd(mt.OwnerWnd) && (mt.OwnerWnd->style & (WS_CHILD | WS_POPUP)) != WS_CHILD)
+        co_WinPosSetWindowPos(mt.OwnerWnd, HWND_DESKTOP, 0, 0, 0, 0,
+                              SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
     MENU_TrackLetGo(&mt);
 
@@ -6179,7 +6295,9 @@ IntSetMenu(
          EngSetLastError(ERROR_INVALID_MENU_HANDLE);
          return FALSE;
       }
-      if (NULL != NewMenu->hWnd)
+      /* A bar that a loop still tracks after the window got another one keeps this window (see MENU_TrackLink): putting it
+         back as the window's bar is allowed; for any other window it is a menu in use */
+      if (NULL != NewMenu->hWnd && NewMenu->hWnd != UserHMGetHandle(Wnd))
       {
          /* Can't use the same menu for two windows */
          if (NULL != OldMenu)
@@ -6200,7 +6318,9 @@ IntSetMenu(
    }
    if (NULL != OldMenu)
    {
-      OldMenu->hWnd = NULL;
+      /* a loop that tracks the old bar goes on with it: it needs the window, and lets it go when it ends */
+      if (!MENU_TrackedBarReplaced(OldMenu))
+         OldMenu->hWnd = NULL;
       IntReleaseMenuObject(OldMenu);
    }
 
