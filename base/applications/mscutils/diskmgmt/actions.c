@@ -369,8 +369,12 @@ RunDelete(HWND hOwner, const TARGET *Target, BOOL ExtendedPartition, ULONGLONG E
 {
     DWORD Error;
 
-    if (!ConfirmBox(hOwner, ExtendedPartition ? IDS_CONFIRM_DELETE_PART_TITLE : IDS_CONFIRM_DELETE_TITLE,
-                    ExtendedPartition ? IDS_CONFIRM_DELETE_PART : IDS_CONFIRM_DELETE, NULL))
+    TARGET Shown = *Target;
+
+    if (ExtendedPartition)
+        Shown.Length = ExtLength;
+    if (!ConfirmTarget(hOwner, ExtendedPartition ? IDS_CONFIRM_DELETE_PART_TITLE : IDS_CONFIRM_DELETE_TITLE,
+                       ExtendedPartition ? IDS_CONFIRM_DELETE_PART : IDS_CONFIRM_DELETE, &Shown, ExtendedPartition))
         return FALSE;
     SetCursor(LoadCursorW(NULL, IDC_WAIT));
     if (ExtendedPartition)
@@ -383,7 +387,7 @@ RunDelete(HWND hOwner, const TARGET *Target, BOOL ExtendedPartition, ULONGLONG E
         if (Error == DM_ERR_VOLUME_IN_USE)
         {
             SetCursor(LoadCursorW(NULL, IDC_ARROW));
-            if (!ConfirmBox(hOwner, IDS_CONFIRM_TITLE, IDS_CONFIRM_FORCE, NULL))
+            if (!ConfirmTarget(hOwner, IDS_CONFIRM_TITLE, IDS_CONFIRM_FORCE, &Shown, FALSE))
                 return FALSE;
             SetCursor(LoadCursorW(NULL, IDC_WAIT));
             Error = DmDeletePartition(Target->Disk, Target->Offset, Target->Length, Target->Guid, TRUE, &Target->Id);
@@ -406,7 +410,7 @@ RunMarkActive(HWND hOwner, const TARGET *Target, const DM_DISK *Disk)
     for (i = 0; i < Disk->RegionCount; i++)
         if (Disk->Regions[i].Active && Disk->Regions[i].Offset != Target->Offset)
             OtherActive = TRUE;
-    if (OtherActive && !ConfirmBox(hOwner, IDS_CONFIRM_TITLE, IDS_CONFIRM_ACTIVE, NULL))
+    if (OtherActive && !ConfirmTarget(hOwner, IDS_CONFIRM_TITLE, IDS_CONFIRM_ACTIVE, Target, FALSE))
         return FALSE;
     Error = DmMarkActive(Target->Disk, Target->Offset, &Target->Id);
     if (Error != ERROR_SUCCESS)

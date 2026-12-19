@@ -533,3 +533,10 @@ BEGIN
     LTEXT "", IDC_PR_TEXT, 10, 8, 200, 10, SS_NOPREFIX
     CONTROL "", IDC_PR_BAR, "msctls_progress32", WS_BORDER, 10, 24, 200, 12
 END
+
+STRINGTABLE
+BEGIN
+    IDS_TARGET_VOLUME       "Disk %lu, volume %s, %s"
+    IDS_TARGET_NONAME       "(no drive letter or label)"
+    IDS_TARGET_EXTENDED     "Disk %lu, extended partition, %s"
+END
