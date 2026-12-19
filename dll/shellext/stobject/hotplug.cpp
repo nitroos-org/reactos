@@ -341,9 +341,26 @@ HRESULT STDMETHODCALLTYPE Hotplug_Message(_In_ CSysTray * pSysTray, UINT uMsg, W
                 case DBT_DEVICEQUERYREMOVEFAILED:
                     break;
                 case DBT_DEVICEREMOVECOMPLETE:
-                    WCHAR strInfo[128];
-                    _swprintf(strInfo, L"The %wS can now be safely removed from the system.", g_strMenuSel);
-                    NotifyBalloon(pSysTray, L"Safe to Remove Hardware", strInfo);
+                    /* Only the removal of the device the user chose in this menu is "safe to remove": the removal of
+                       a drive letter (a disc image that was ejected, a network drive) is broadcast with the same
+                       message and has no device name here */
+                    /* The volume of a disc (DBTF_MEDIA: a disc image that went, a disc taken out) is not a device of this
+                       menu: it must neither show the balloon of the device the user picked nor use up that choice */
+                    if (lParam &&
+                        ((PDEV_BROADCAST_HDR)lParam)->dbch_size >= sizeof(DEV_BROADCAST_VOLUME) &&
+                        ((PDEV_BROADCAST_HDR)lParam)->dbch_devicetype == DBT_DEVTYP_VOLUME &&
+                        (((PDEV_BROADCAST_VOLUME)lParam)->dbcv_flags & DBTF_MEDIA))
+                    {
+                        lResult = true;
+                        break;
+                    }
+                    if (g_strMenuSel[0] != UNICODE_NULL)
+                    {
+                        WCHAR strInfo[128];
+                        _swprintf(strInfo, L"The %wS can now be safely removed from the system.", g_strMenuSel);
+                        NotifyBalloon(pSysTray, L"Safe to Remove Hardware", strInfo);
+                        g_strMenuSel[0] = UNICODE_NULL;
+                    }
 
                     lResult = true;
                     break;

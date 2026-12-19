@@ -44,11 +44,18 @@ NTKERNELAPI NTSTATUS NTAPI ObSetSecurityObjectByPointer(PVOID Object, SECURITY_I
 typedef struct _DEVICE_EXTENSION
 {
     PDEVICE_OBJECT DeviceObject;
-    /* Protects VolumeObject, ImageHandle, VolumeSize, ChangeCount, ImageName, Dying */
+    /* Protects VolumeObject, ImageHandle, HeldObject, HeldHandle, VolumeSize, ChangeCount, ImageName, Dying */
     FAST_MUTEX Lock;
     /* The ISO: a counted reference and a kernel handle that keeps the file open (no cleanup IRP) */
     PFILE_OBJECT VolumeObject;
     HANDLE ImageHandle;
+    /*
+     * The image of an ejected drive that IOCTL_VCDROM_ATTACH_IMAGE made for an owner (Owner): the drive stays, empty, and keeps the image
+     * file open (nothing reads it) until the drive is deleted: the file is still the attached disk of its owner and
+     * ViFindLetter (with Held) finds the drive through it
+     */
+    PFILE_OBJECT HeldObject;
+    HANDLE HeldHandle;
     LARGE_INTEGER VolumeSize;
     ULONG ChangeCount;
     /* The drive letter link name, \GLOBAL??\X: */
@@ -56,7 +63,8 @@ typedef struct _DEVICE_EXTENSION
     UNICODE_STRING ImageName;
     ULONG Flags;
     BOOLEAN IsControl;
-    /* Created by IOCTL_VCDROM_ATTACH_IMAGE: ejecting removes the drive */
+    /* Created by IOCTL_VCDROM_ATTACH_IMAGE: ejecting removes the drive; with an owner (Owner) it empties the drive, which goes
+     * when it is deleted or its owner is gone */
     BOOLEAN AutoRemove;
     BOOLEAN Dying;
     /* The owner's handle went while a file system had the volume mounted: the sweep removes the drive (under ViMutex) */
@@ -517,22 +525,10 @@ ViCaptureCallerDescriptor(PIRP Irp, PSECURITY_DESCRIPTOR *Descriptor)
     return STATUS_SUCCESS;
 }
 
-/* Drops the media: the image reference and handle go, the drive stays */
+/* Closes an image reference and its handle, at once, or a little later when ViMutex is held (ViReleaseDrives) */
 static VOID
-ViReleaseImage(PDEVICE_EXTENSION DeviceExtension)
+ViDisposeImage(PFILE_OBJECT File, HANDLE Handle)
 {
-    PFILE_OBJECT File;
-    HANDLE Handle;
-
-    ExAcquireFastMutex(&DeviceExtension->Lock);
-    File = DeviceExtension->VolumeObject;
-    Handle = DeviceExtension->ImageHandle;
-    DeviceExtension->VolumeObject = NULL;
-    DeviceExtension->ImageHandle = NULL;
-    DeviceExtension->VolumeSize.QuadPart = 0;
-    ++DeviceExtension->ChangeCount;
-    ExReleaseFastMutex(&DeviceExtension->Lock);
-
     if (File == NULL && Handle == NULL)
     {
         return;
@@ -555,6 +551,50 @@ ViReleaseImage(PDEVICE_EXTENSION DeviceExtension)
         }
     }
     ViCloseImage(File, Handle);
+}
+
+/* Drops the media: the image reference and handle go (the held ones of an ejected drive too), the drive stays */
+static VOID
+ViReleaseImage(PDEVICE_EXTENSION DeviceExtension)
+{
+    PFILE_OBJECT File, Held;
+    HANDLE Handle, HeldHandle;
+
+    ExAcquireFastMutex(&DeviceExtension->Lock);
+    File = DeviceExtension->VolumeObject;
+    Handle = DeviceExtension->ImageHandle;
+    Held = DeviceExtension->HeldObject;
+    HeldHandle = DeviceExtension->HeldHandle;
+    DeviceExtension->VolumeObject = NULL;
+    DeviceExtension->ImageHandle = NULL;
+    DeviceExtension->HeldObject = NULL;
+    DeviceExtension->HeldHandle = NULL;
+    DeviceExtension->VolumeSize.QuadPart = 0;
+    ++DeviceExtension->ChangeCount;
+    ExReleaseFastMutex(&DeviceExtension->Lock);
+
+    ViDisposeImage(File, Handle);
+    ViDisposeImage(Held, HeldHandle);
+}
+
+/*
+ * The media goes, the image stays open: from here the drive reports no media (the data path sees VolumeObject NULL,
+ * as after any eject). Only the removal of the drive lets go of the image (ViReleaseImage).
+ */
+static VOID
+ViHoldImage(PDEVICE_EXTENSION DeviceExtension)
+{
+    ExAcquireFastMutex(&DeviceExtension->Lock);
+    if (DeviceExtension->VolumeObject != NULL && DeviceExtension->HeldObject == NULL)
+    {
+        DeviceExtension->HeldObject = DeviceExtension->VolumeObject;
+        DeviceExtension->HeldHandle = DeviceExtension->ImageHandle;
+        DeviceExtension->VolumeObject = NULL;
+        DeviceExtension->ImageHandle = NULL;
+        DeviceExtension->VolumeSize.QuadPart = 0;
+        ++DeviceExtension->ChangeCount;
+    }
+    ExReleaseFastMutex(&DeviceExtension->Lock);
 }
 
 /*
@@ -1202,7 +1242,8 @@ ViInstallImage(PDEVICE_OBJECT DeviceObject, PFILE_OBJECT File, HANDLE KernelHand
 
     ExAcquireFastMutex(&DeviceExtension->Lock);
     /* A drive on its way out (the sweep removes it) takes no new media either */
-    if (DeviceExtension->Dying || DeviceExtension->RemovePending || DeviceExtension->VolumeObject != NULL)
+    if (DeviceExtension->Dying || DeviceExtension->RemovePending || DeviceExtension->VolumeObject != NULL ||
+        DeviceExtension->HeldObject != NULL)
     {
         ExReleaseFastMutex(&DeviceExtension->Lock);
         return (DeviceExtension->Dying || DeviceExtension->RemovePending) ? STATUS_DEVICE_DOES_NOT_EXIST :
@@ -1684,34 +1725,50 @@ ViCreateDevice(PDEVICE_OBJECT ControlObject, PIRP Irp)
 /*
  * The letter of the drive that serves File: the same file object, or another open of the same
  * file (same FCB on the same volume). 0 if none. Caller holds ViMutex.
+ * With Held, a drive that was ejected and keeps the image (HeldObject) is found too: the file is still the attached
+ * disk of its owner (detach, query), but it is not in use for another attach (Windows 10: a second
+ * attach of the image gets another letter, the emptied drive stays).
+ * The exact file object is looked for first, in the served images and then in the held ones, and only then the same
+ * file through another open: a handle that is held on one drive must not find the drive of a second attach of the
+ * same image.
  */
 static WCHAR
-ViFindLetter(PDRIVER_OBJECT DriverObject, PFILE_OBJECT File)
+ViFindLetter(PDRIVER_OBJECT DriverObject, PFILE_OBJECT File, BOOLEAN Held)
 {
     PLIST_ENTRY Entry;
     PDEVICE_EXTENSION DeviceExtension;
+    PFILE_OBJECT Image;
+    ULONG Pass;
     WCHAR Letter = 0;
 
     UNREFERENCED_PARAMETER(DriverObject);
 
-    for (Entry = ViDrives.Flink; Entry != &ViDrives && Letter == 0; Entry = Entry->Flink)
+    /* Pass 0: served, exact object. 1: held, exact object. 2: served, same file. 3: held, same file. */
+    for (Pass = 0; Pass < 4 && Letter == 0; Pass++)
     {
-        DeviceExtension = CONTAINING_RECORD(Entry, DEVICE_EXTENSION, DriveLink);
-        if (DeviceExtension->GlobalName.Buffer == NULL)
+        if ((Pass & 1) != 0 && !Held)
         {
             continue;
         }
-
-        ExAcquireFastMutex(&DeviceExtension->Lock);
-        if (DeviceExtension->VolumeObject == File ||
-            (DeviceExtension->VolumeObject != NULL &&
-             DeviceExtension->VolumeObject->FsContext != NULL &&
-             DeviceExtension->VolumeObject->FsContext == File->FsContext &&
-             DeviceExtension->VolumeObject->Vpb == File->Vpb))
+        for (Entry = ViDrives.Flink; Entry != &ViDrives && Letter == 0; Entry = Entry->Flink)
         {
-            Letter = DeviceExtension->GlobalName.Buffer[VCD_LETTER_INDEX];
+            DeviceExtension = CONTAINING_RECORD(Entry, DEVICE_EXTENSION, DriveLink);
+            if (DeviceExtension->GlobalName.Buffer == NULL)
+            {
+                continue;
+            }
+
+            ExAcquireFastMutex(&DeviceExtension->Lock);
+            Image = (Pass & 1) ? DeviceExtension->HeldObject : DeviceExtension->VolumeObject;
+            if (Image != NULL &&
+                (Pass < 2 ? Image == File
+                          : (Image->FsContext != NULL && Image->FsContext == File->FsContext &&
+                             Image->Vpb == File->Vpb)))
+            {
+                Letter = DeviceExtension->GlobalName.Buffer[VCD_LETTER_INDEX];
+            }
+            ExReleaseFastMutex(&DeviceExtension->Lock);
         }
-        ExReleaseFastMutex(&DeviceExtension->Lock);
     }
 
     return Letter;
@@ -1844,7 +1901,7 @@ ViAttachImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
         ViAcquireDrives();
     }
     /* One image is one drive: the file is in use already */
-    if (NT_SUCCESS(Status) && ViFindLetter(ControlObject->DriverObject, File) != 0)
+    if (NT_SUCCESS(Status) && ViFindLetter(ControlObject->DriverObject, File, FALSE) != 0)
     {
         Status = STATUS_SHARING_VIOLATION;
     }
@@ -1930,7 +1987,7 @@ ViQueryImage(PDEVICE_OBJECT ControlObject, PIRP Irp)
     }
 
     ViAcquireDrives();
-    Letter = ViFindLetter(ControlObject->DriverObject, File);
+    Letter = ViFindLetter(ControlObject->DriverObject, File, TRUE);
     ViReleaseDrives();
     ObDereferenceObject(File);
 
@@ -2282,6 +2339,20 @@ ViEjectMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         return ViSetIoStatus(STATUS_INVALID_DEVICE_REQUEST, 0, Irp);
     }
 
+    if (DeviceExtension->AutoRemove)
+    {
+        BOOLEAN Ejected;
+
+        /* An eject of a drive that is empty already (ejected before) is done: the drive stays as it is */
+        ExAcquireFastMutex(&DeviceExtension->Lock);
+        Ejected = (DeviceExtension->VolumeObject == NULL && DeviceExtension->HeldObject != NULL);
+        ExReleaseFastMutex(&DeviceExtension->Lock);
+        if (Ejected)
+        {
+            return ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
+        }
+    }
+
     if (DeviceExtension->AutoRemove && ViLiveVolume(DeviceObject, FALSE))
     {
         /* Lock and dismount the volume first (the shell and DetachVirtualDisk do) */
@@ -2292,7 +2363,7 @@ ViEjectMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
     if (DeviceExtension->AutoRemove)
     {
-        /* A mounted image goes away with its drive letter */
+        /* The media of an attached image goes, the drive letter does not */
         ViAcquireDrives();
         if (DeviceExtension->Dying)
         {
@@ -2310,8 +2381,22 @@ ViEjectMedia(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             ViReleaseDrives();
             return ViSetIoStatus(STATUS_DEVICE_BUSY, 0, Irp);
         }
-        /* At once, or by the sweep when a RAW volume is left or the volume is locked (by the handle that ejects) */
-        ViRemoveDrive(DeviceObject);
+        if (DeviceExtension->RemovePending || DeviceExtension->Owner == NULL)
+        {
+            /* A drive without an owner (a permanent attach), or one that is on its way out already, goes with its
+             * media: at once, or by the sweep when the volume is locked (by the handle that ejects) or a RAW volume
+             * is left. The image is let go with it. */
+            ViRemoveDrive(DeviceObject);
+        }
+        else
+        {
+            /* A drive whose owner still holds the handle of the attach keeps its letter, empty, and the image stays
+             * open (the file is still the attached disk of its owner: a query finds it; another attach of the file
+             * is not refused by it and gets another letter) until the drive is deleted (DetachVirtualDisk,
+             * the owner's handle closing, a delete request) */
+            ViHoldImage(DeviceExtension);
+            ViAllowMounts(DeviceObject);
+        }
         ViReleaseDrives();
         return ViSetIoStatus(STATUS_SUCCESS, 0, Irp);
     }

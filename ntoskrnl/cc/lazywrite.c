@@ -548,13 +548,11 @@ CcWaitForCurrentLazyWriterActivity (
 
     /* Inform the lazy writer it will have to handle the post tick queue */
     LazyWriter.OtherWork = TRUE;
-    /* And if it's not running, queue a lazy writer run
-     * And start it NOW, we want the response now
+    /* Start a scan NOW, we want the response now. Also when the lazy writer is active already (it is while it has
+     * dirty data left): its next scan is a full idle delay away, and a volume lock or a dismount waited for it
+     * (measured: a second at every lock, with nothing to write)
      */
-    if (!LazyWriter.ScanActive)
-    {
-        CcScheduleLazyWriteScan(TRUE);
-    }
+    CcScheduleLazyWriteScan(TRUE);
 
     KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
 

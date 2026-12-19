@@ -23,6 +23,7 @@
 
 #include <precomp.h>
 #include <process.h>
+#include <dbt.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -286,6 +287,58 @@ static BOOL DoEjectDrive(const WCHAR *physical, UINT nDriveType, INT *pnStringID
     return bResult;
 }
 
+/*
+ * What the shell tells after the Eject verb of a CD-ROM drive, in the order Windows 10 does:
+ *  - a drive that goes with its media (a disc image mounted with no owner process: it is detached at the eject):
+ *    SHCNE_MEDIAREMOVED, WM_DEVICECHANGE DBT_DEVICEREMOVECOMPLETE for the volume (dbcv_flags 0), SHCNE_DRIVEREMOVED;
+ *  - a drive that stays, empty (a disc image whose owner still holds its handle, a disc taken out of a drive):
+ *    WM_DEVICECHANGE DBT_DEVICEREMOVECOMPLETE for the volume with DBTF_MEDIA, then SHCNE_MEDIAREMOVED.
+ * Which of the two it is shows only in the drive itself: a drive that goes is gone a few tens of milliseconds after the
+ * eject (the driver removes it when the volume lock of the eject goes), so the drive is looked at until it is gone, for
+ * EJECT_GONE_WAIT_MS at most. This is not done on the thread of the menu: a window that does not take messages holds the
+ * broadcast for its timeout.
+ * A drive that is removed after that (EJECT_LATE_WAIT_MS more) is told as gone too: SHCNE_DRIVEREMOVED.
+ */
+#define EJECT_GONE_WAIT_MS 500
+#define EJECT_LATE_WAIT_MS 1500
+
+static DWORD CALLBACK EjectNotifyThread(LPVOID args)
+{
+    WCHAR szRoot[4] = { LOWORD(PtrToUlong(args)), L':', L'\\', UNICODE_NULL };
+    DEV_BROADCAST_VOLUME dbv = { sizeof(dbv), DBT_DEVTYP_VOLUME, 0, 0, 0 };
+    DWORD_PTR dwResult;
+    UINT i;
+
+    for (i = 0; i < EJECT_GONE_WAIT_MS / 10 && GetDriveTypeW(szRoot) != DRIVE_NO_ROOT_DIR; i++)
+        Sleep(10);
+
+    BOOL bGone = (GetDriveTypeW(szRoot) == DRIVE_NO_ROOT_DIR);
+    dbv.dbcv_unitmask = 1UL << (szRoot[0] - L'A');
+    dbv.dbcv_flags = bGone ? 0 : DBTF_MEDIA;
+
+    if (bGone)
+        SHChangeNotify(SHCNE_MEDIAREMOVED, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, szRoot, NULL);
+    SendMessageTimeoutW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVICEREMOVECOMPLETE, (LPARAM)&dbv,
+                        SMTO_ABORTIFHUNG, 500, &dwResult);
+    SHChangeNotify(bGone ? SHCNE_DRIVEREMOVED : SHCNE_MEDIAREMOVED, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, szRoot, NULL);
+
+    /* A drive that the driver removes late (its sweep runs once a second when the first quick passes found the volume
+       still locked) was told as a drive that stays: tell its going too, so that its icon does not stay */
+    if (!bGone)
+    {
+        for (i = 0; i < EJECT_LATE_WAIT_MS / 50; i++)
+        {
+            Sleep(50);
+            if (GetDriveTypeW(szRoot) == DRIVE_NO_ROOT_DIR)
+            {
+                SHChangeNotify(SHCNE_DRIVEREMOVED, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, szRoot, NULL);
+                break;
+            }
+        }
+    }
+    return 0;
+}
+
 static DWORD CALLBACK DoFormatDriveThread(LPVOID args)
 {
     UINT nDrive = PtrToUlong(args);
@@ -410,11 +463,15 @@ HRESULT CALLBACK DrivesContextMenuCallback(IShellFolder *psf,
 
                 if (DoEjectDrive(physical, nDriveType, &nStringID))
                 {
-                    SHChangeNotify(SHCNE_MEDIAREMOVED, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, wszBuf, NULL);
-                    /* A mounted disc image goes with its drive: the drive itself is gone then */
-                    if (nDriveType == DRIVE_CDROM && GetDriveTypeW(szDrive) == DRIVE_NO_ROOT_DIR)
+                    if (nDriveType != DRIVE_CDROM ||
+                        !SHCreateThread(EjectNotifyThread, UlongToPtr(szDrive[0]), CTF_PROCESS_REF, NULL))
                     {
-                        SHChangeNotify(SHCNE_DRIVEREMOVED, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, wszBuf, NULL);
+                        SHChangeNotify(SHCNE_MEDIAREMOVED, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, wszBuf, NULL);
+                        /* A mounted disc image goes with its drive: the drive itself is gone then */
+                        if (nDriveType == DRIVE_CDROM && GetDriveTypeW(szDrive) == DRIVE_NO_ROOT_DIR)
+                        {
+                            SHChangeNotify(SHCNE_DRIVEREMOVED, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, wszBuf, NULL);
+                        }
                     }
                 }
                 else
