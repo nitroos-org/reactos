@@ -1769,8 +1769,10 @@ Cleanup:
 }
 
 DWORD
-DmMarkActive(ULONG Disk, ULONGLONG Offset, const DM_DISK_ID *DiskIdentity)
+DmMarkActive(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, const DM_DISK_ID *DiskIdentity)
 {
+    WCHAR Current[MAX_PATH];
+    PDL_ENTRY Entry;
     PDL_LAYOUT Layout = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DL_LAYOUT));
     PDL_LAYOUT Base = HeapAlloc(GetProcessHeap(), 0, sizeof(DL_LAYOUT));
     HANDLE Lock = NULL;
@@ -1786,6 +1788,23 @@ DmMarkActive(ULONG Disk, ULONGLONG Offset, const DM_DISK_ID *DiskIdentity)
         Error = DmVerifyDiskId(Disk, DiskIdentity);
     if (Error == ERROR_SUCCESS)
         Error = DmReadDiskLayout(Disk, Layout);
+    if (Error == ERROR_SUCCESS)
+    {
+        /* The partition at the offset must be the one that was shown: the same length and the same volume. The same refusal
+           rule as for Format; for Mark Active it is not measured on Windows (the item is disabled on a data disk there). */
+        Entry = DlFindEntry(Layout, Offset);
+        if (Entry == NULL)
+            Error = DM_ERR_LAYOUT_BASE + DL_E_NOT_FOUND;
+        else if (Entry->Length != Length)
+            Error = DM_ERR_CHANGED;
+        else
+        {
+            if (DmFindVolume(Disk, Offset, 0, Current, ARRAYSIZE(Current)) != ERROR_SUCCESS)
+                Current[0] = 0;
+            if ((VolumeGuid && VolumeGuid[0]) ? (_wcsicmp(Current, VolumeGuid) != 0) : (Current[0] != 0))
+                Error = DM_ERR_CHANGED;
+        }
+    }
     if (Error == ERROR_SUCCESS)
     {
         memcpy(Base, Layout, sizeof(DL_LAYOUT));

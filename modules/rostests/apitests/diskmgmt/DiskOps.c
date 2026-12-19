@@ -468,7 +468,7 @@ Test_Safety(VOID)
     Wrong = Right;
     Wrong.Signature ^= 0x5A5A5A5A;
     ok_int(DmCreatePartition(g_Disk, 1 * MiB, FALSE, 50 * MiB, NULL, &Wrong, &Junk), DM_ERR_CHANGED);
-    ok_int(DmMarkActive(g_Disk, 1 * MiB, &Wrong), DM_ERR_CHANGED);
+    ok_int(DmMarkActive(g_Disk, 1 * MiB, 50 * MiB, NULL, &Wrong), DM_ERR_CHANGED);
     ok_int(DmDeletePartition(g_Disk, 1 * MiB, 50 * MiB, NULL, FALSE, &Wrong), DM_ERR_CHANGED);
     ok_int(DmInitializeDisk(g_Disk, DM_STYLE_GPT, &Wrong), DM_ERR_CHANGED);
     ok_int(DmConvertDisk(g_Disk, DM_STYLE_GPT, &Wrong), DM_ERR_CHANGED);
@@ -696,7 +696,7 @@ Test_Mbr(VOID)
     DmFreeModel(Model);
 
     /* active */
-    ok_int(DmMarkActive(g_Disk, 1 * MiB, NULL), ERROR_SUCCESS);
+    ok_int(DmMarkActive(g_Disk, 1 * MiB, P1.Length, P1.VolumeGuid, NULL), ERROR_SUCCESS);
     Layout = ReadLayout(&Error);
     ok(Layout->Count == 1 && Layout->Entry[0].Active, "partition not active\n");
     HeapFree(GetProcessHeap(), 0, Layout);
@@ -962,6 +962,25 @@ Test_Revalidate(VOID)
     Fmt.Quick = TRUE;
     Error = DmFormatVolume(&Fmt);
     ok_int(Error, ERROR_SUCCESS);
+
+    {
+        PDL_LAYOUT Layout;
+
+        /* Mark Active asked for the old partition does not mark the new one */
+        ok_int(DmMarkActive(g_Disk, Old.Offset, Old.Length, New.VolumeGuid, &Id), DM_ERR_CHANGED);
+        ok_int(DmMarkActive(g_Disk, Old.Offset, New.Length, Old.VolumeGuid[0] && _wcsicmp(Old.VolumeGuid, New.VolumeGuid) ?
+                            Old.VolumeGuid : L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\", &Id), DM_ERR_CHANGED);
+        ok_int(DmMarkActive(g_Disk, New.Offset, New.Length, New.VolumeGuid, &Wrong), DM_ERR_CHANGED);
+        ok(ReadRawHead(HeadAfter) && memcmp(HeadBefore, HeadAfter, RAW_HEAD_BYTES) == 0,
+           "the first sectors of the disk changed although Mark Active was refused\n");
+        Layout = ReadLayout(&Error);
+        ok(Error == ERROR_SUCCESS && Layout->Count == 1 && !Layout->Entry[0].Active, "the new partition was marked active\n");
+        HeapFree(GetProcessHeap(), 0, Layout);
+        ok_int(DmMarkActive(g_Disk, New.Offset, New.Length, New.VolumeGuid, &Id), ERROR_SUCCESS);
+        Layout = ReadLayout(&Error);
+        ok(Error == ERROR_SUCCESS && Layout->Count == 1 && Layout->Entry[0].Active, "the partition is not active after Mark Active\n");
+        HeapFree(GetProcessHeap(), 0, Layout);
+    }
 
     ok_int(Del(New.Offset, New.VolumeGuid, TRUE), ERROR_SUCCESS);
     VirtualFree(Before, 0, MEM_RELEASE);

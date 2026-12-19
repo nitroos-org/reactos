@@ -123,7 +123,9 @@ DWORD DmCreatePartition(ULONG Disk, ULONGLONG FreeOffset, BOOL InExtended, ULONG
                         const DM_DISK_ID *Id, PDM_CREATED Created);
 DWORD DmDeletePartition(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, BOOL Force, const DM_DISK_ID *Id);
 BOOL DmIsBootPartition(ULONG Disk, ULONGLONG Offset);   /* the system partition the kernel recorded at start up */
-DWORD DmMarkActive(ULONG Disk, ULONGLONG Offset, const DM_DISK_ID *Id);
+/* Length and VolumeGuid (empty or NULL for a partition without a volume) are what the user saw: refused with DM_ERR_CHANGED when
+ * the partition at Offset is not the one that was shown (another length, another volume). */
+DWORD DmMarkActive(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, const DM_DISK_ID *Id);
 DWORD DmFixPartitionType(ULONG Disk, ULONGLONG Offset, PCWSTR VolumeGuid);
 
 /* ---- growing and shrinking ----
