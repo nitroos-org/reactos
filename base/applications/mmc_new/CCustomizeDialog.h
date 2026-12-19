@@ -28,7 +28,7 @@ public:
 
 private:
     CMainWnd *m_MainWnd;
-    CComPtr<CConsoleWnd> m_Console;
+    CConsoleWnd *m_Console;
 
 public:
 

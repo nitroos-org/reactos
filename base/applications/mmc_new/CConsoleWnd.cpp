@@ -14,6 +14,7 @@
 CConsoleWnd::CConsoleWnd(CMainWnd *MainWnd, CSnapin *RootNode, CSnapin *SelectedNode)
 {
     m_MainWnd = MainWnd;
+    m_pResult = NULL;
     m_ViewRootNode = RootNode;
     m_ViewSelectedNode = SelectedNode ? SelectedNode : RootNode;
     m_ListViewMode = ListView_Detail;
@@ -26,6 +27,10 @@ CConsoleWnd::CConsoleWnd(CMainWnd *MainWnd, CSnapin *RootNode, CSnapin *Selected
     m_bTreeViewVisible = TRUE;
     m_bActionsPaneVisible = FALSE;
 
+    ZeroMemory(m_Menus, sizeof(m_Menus));
+    m_Busy = 0;
+    m_bResultDeferred = FALSE;
+
     m_pfnSuperWindowProc = DefMDIChildProc;
 
     m_hMenuTreeView = LoadMenu(_AtlBaseModule.GetModuleInstance(), MAKEINTRESOURCE(IDM_TREEVIEW_CONTEXT));
@@ -37,6 +42,8 @@ CConsoleWnd::CConsoleWnd(CMainWnd *MainWnd, CSnapin *RootNode, CSnapin *Selected
 
 CConsoleWnd::~CConsoleWnd()
 {
+    ReleaseSnapinMenu(MENU_CONTEXT);
+    ReleaseSnapinMenu(MENU_ACTION);
     DestroyMenu(m_hMenuTreeView);
 }
 
@@ -78,6 +85,10 @@ CConsoleWnd::OnCreate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandle
     CAtlString Column0Name(MAKEINTRESOURCE(IDS_COLUMN0)); /* FIXME */
     m_ListView.InsertColumn(0, Column0Name.GetString(), LVCFMT_LEFT, DEFAULT_COLUMN0_WIDTH);
 
+    /* what a snap-in shows for the selected node comes into this list (or a control over it) */
+    m_pResult = new CResultPane(m_MainWnd->ScopeTree(), this);
+    m_pResult->Attach(m_ListView.m_hWnd, this->m_hWnd, Column0Name.GetString());
+
     Rect.right = 0;
     Rect.left = 0;
     Rect.top = 0;
@@ -100,6 +111,20 @@ CConsoleWnd::OnCreate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandle
 LRESULT
 CConsoleWnd::OnDestroy(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
+    /* The snap-ins of this view are told before the windows go. Not while one of their commands is running (it may have
+       closed this window itself): that waits until the command returns. */
+    /* the menu objects of this window hold the snap-in: they go before the pane. A command that is running holds its own
+       references. */
+    ReleaseSnapinMenu(MENU_CONTEXT);
+    ReleaseSnapinMenu(MENU_ACTION);
+
+    CResultPane *pResult = m_pResult;
+    m_pResult = NULL;
+    if (pResult)
+        CResultPane::DeleteSafely(pResult);
+
+    /* the shared Action menu must not keep items of this window */
+    m_MainWnd->ForgetActionMenuOwner(this);
     m_MainWnd->UnregisterView(this);
     m_MainWnd->PostMessage(WM_USER_CLOSE_CHILD, 0, 0);
     return 0;
@@ -144,6 +169,7 @@ CConsoleWnd::OnLButtonUp(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHan
 {
     m_iSplitSide = SPLITTER_NONE;
     ReleaseCapture();
+    UpdateLayout();     /* the control of a result pane follows the new split */
     return 0;
 }
 
@@ -267,7 +293,30 @@ CConsoleWnd::OnContextMenu(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bH
                                    ViewModeToCmdId(m_ListViewMode),
                                    MF_BYCOMMAND);
             }
-            TrackPopupMenu(hContextMenu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, this->m_hWnd, NULL);
+
+            /* the snap-in's items come at the end, after a separator, and go again when the menu is closed */
+            TVITEM tvi;
+            tvi.mask = TVIF_PARAM;
+            tvi.hItem = hti.hItem;
+            tvi.lParam = 0;
+            int Start = GetMenuItemCount(hContextMenu);
+            UINT Added = 0;
+            if (hti.hItem && TreeView_GetItem(m_TreeView.m_hWnd, &tvi))
+                Added = AddSnapinMenu(MENU_CONTEXT, hContextMenu, tvi.lParam, FALSE);  /* the menu already has the console's own View */
+
+            /* The choice comes back here and runs at once: a command message posted later to this window has no menu
+               behind it and runs nothing. The Action set stays as it is while the menu is open. */
+            m_MainWnd->BeginMenu();
+            UINT Cmd = (UINT)TrackPopupMenu(hContextMenu, TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, 0, this->m_hWnd, NULL);
+            m_MainWnd->EndMenu();
+
+            RemoveSnapinMenu(hContextMenu, Start, Added);
+
+            if (Cmd >= IDM_SNAPIN_FIRST && Cmd <= IDM_SNAPIN_LAST)
+                RunSnapinCommand(MENU_CONTEXT, Cmd);
+            else if (Cmd != 0)
+                SendMessage(WM_COMMAND, MAKEWPARAM(Cmd, 0), 0);
+            ReleaseSnapinMenu(MENU_CONTEXT);
         }
     }
     return 0;
@@ -294,37 +343,137 @@ CConsoleWnd::OnDrawItem(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHand
     return TRUE;
 }
 
+CSnapin *
+CConsoleWnd::SnapinFromHandle(LONG_PTR Handle)
+{
+    CScopeNode *pNode = m_MainWnd->ScopeTree()->Find(Handle);
+    if (pNode == NULL || !pNode->IsStatic)
+        return NULL;
+
+    return (CSnapin *)pNode->Tag;
+}
+
 LRESULT
 CConsoleWnd::OnNotify(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
-
     NMHDR *phdr = (NMHDR *)lParam;
+
+    if (m_pResult && phdr->hwndFrom == m_ListView.m_hWnd)
+    {
+        LRESULT Result = 0;
+        m_pResult->HandleNotify(phdr, &Result);
+        return Result;
+    }
+
+    if (phdr->hwndFrom != m_TreeView.m_hWnd)
+        return 0;
+
     switch (phdr->code)
     {
-        case TVN_BEGINLABELEDIT:
-            return FALSE;
-
-        case TVN_ENDLABELEDIT:
+        case TVN_GETDISPINFOW:
             {
-                TV_DISPINFO *pNM = (TV_DISPINFO *)lParam;
-                LPWSTR pszText = pNM->item.pszText;
-                CSnapin *Snapin = (CSnapin *)pNM->item.lParam;
-                Snapin->SetDisplayName(pszText);
-                TreeView_SetItem(pNM->hdr.hwndFrom, &pNM->item);
-                m_DescriptionBar.SetWindowText(Snapin->DisplayName());
+                /* Names and images that a snap-in supplies on request are asked for here, not when the item is added */
+                NMTVDISPINFOW *pDispInfo = (NMTVDISPINFOW *)lParam;
+                CScopeTree *pTree = m_MainWnd->ScopeTree();
+                CScopeNode *pNode = pTree->Find(pDispInfo->item.lParam);
+
+                if (pNode)
+                {
+                    if ((pDispInfo->item.mask & TVIF_TEXT) && pDispInfo->item.pszText && pDispInfo->item.cchTextMax > 0)
+                    {
+                        CAtlStringW Name;
+                        pTree->GetDisplayName(pNode, Name);
+                        wcsncpy(pDispInfo->item.pszText, Name.GetString(), pDispInfo->item.cchTextMax - 1);
+                        pDispInfo->item.pszText[pDispInfo->item.cchTextMax - 1] = 0;
+                        pNode = pTree->Find(pDispInfo->item.lParam);
+                    }
+                    if (pNode && (pDispInfo->item.mask & TVIF_IMAGE))
+                        pDispInfo->item.iImage = pTree->GetImageIndex(pNode, FALSE);
+                    pNode = pTree->Find(pDispInfo->item.lParam);
+                    if (pNode && (pDispInfo->item.mask & TVIF_SELECTEDIMAGE))
+                        pDispInfo->item.iSelectedImage = pTree->GetImageIndex(pNode, TRUE);
+                }
+            }
+            return 0;
+
+        case TVN_ITEMEXPANDINGW:
+            {
+                LPNMTREEVIEW pNmTreeview = (LPNMTREEVIEW)lParam;
+                if (pNmTreeview->action == TVE_EXPAND)
+                {
+                    /* The snap-in inserts its items while this runs; they arrive through OnScopeNodeInserted */
+                    m_MainWnd->ExpandScopeNode(pNmTreeview->itemNew.lParam);
+
+                    CScopeNode *pNode = m_MainWnd->ScopeTree()->Find(pNmTreeview->itemNew.lParam);
+                    if (pNode && pNode->FirstChild == NULL)
+                    {
+                        /* Nothing was inserted: no expansion button any more */
+                        TVITEMW Item;
+                        memset(&Item, 0, sizeof(Item));
+                        Item.mask = TVIF_CHILDREN;
+                        Item.hItem = pNmTreeview->itemNew.hItem;
+                        Item.cChildren = 0;
+                        TreeView_SetItem(m_TreeView.m_hWnd, &Item);
+                    }
+                }
             }
             return FALSE;
 
-        case TVN_SELCHANGED:
+        case TVN_BEGINLABELEDITW:
+            {
+                /* Only the nodes of the console file can be renamed here */
+                NMTVDISPINFOW *pNM = (NMTVDISPINFOW *)lParam;
+                return (SnapinFromHandle(pNM->item.lParam) == NULL) ? TRUE : FALSE;
+            }
+
+        case TVN_ENDLABELEDITW:
+            {
+                NMTVDISPINFOW *pNM = (NMTVDISPINFOW *)lParam;
+                CSnapin *Snapin = SnapinFromHandle(pNM->item.lParam);
+                if (Snapin && pNM->item.pszText && pNM->item.pszText[0] != 0)
+                {
+                    Snapin->SetDisplayName(pNM->item.pszText);
+
+                    /* all views of the console show the new name */
+                    CScopeNode *pNode = m_MainWnd->ScopeTree()->Find(pNM->item.lParam);
+                    if (pNode)
+                        m_MainWnd->ScopeTree()->RenameStaticNode(pNode, pNM->item.pszText);
+
+                    m_DescriptionBar.SetWindowText(Snapin->DisplayName());
+                }
+            }
+            return FALSE;
+
+        case TVN_SELCHANGEDW:
             {
                 LPNMTREEVIEW pNmTreeview = (LPNMTREEVIEW)lParam;
-                CSnapin *OldSnapin = (CSnapin *)pNmTreeview->itemOld.lParam;
-                CSnapin *NewSnapin = (CSnapin *)pNmTreeview->itemNew.lParam;
+                CScopeTree *pTree = m_MainWnd->ScopeTree();
+                CScopeNode *pOldNode = pTree->Find(pNmTreeview->itemOld.lParam);
+                CScopeNode *pNewNode = pTree->Find(pNmTreeview->itemNew.lParam);
+                CSnapin *NewSnapin = SnapinFromHandle(pNmTreeview->itemNew.lParam);
 
-                m_DescriptionBar.SetWindowText(NewSnapin->DisplayName());
-                m_MainWnd->UpdateAboutSnapinMenu((NewSnapin == m_MainWnd->GetRootSnapin()) ? NULL : NewSnapin);
-                if ((OldSnapin == m_MainWnd->GetRootSnapin()) != (NewSnapin == m_MainWnd->GetRootSnapin()))
-                    m_MainWnd->UpdateUpToolButton((NewSnapin == m_MainWnd->GetRootSnapin()) ? FALSE : TRUE);
+                if (pNewNode)
+                {
+                    CAtlStringW Name;
+                    pTree->GetDisplayName(pNewNode, Name);
+                    m_DescriptionBar.SetWindowText(Name.GetString());
+                }
+
+                /* the old node may have been deleted by now: it is only compared, never used */
+                BOOL bOldIsRoot = (pOldNode != NULL) && (pOldNode->Parent == NULL);
+                pNewNode = pTree->Find(pNmTreeview->itemNew.lParam);
+                BOOL bNewIsRoot = (pNewNode == NULL) || (pNewNode->Parent == NULL);
+
+                if (m_pResult)
+                    m_pResult->ShowNode(pNmTreeview->itemNew.lParam);
+
+                /* the Action menu follows the selection of the window the user is in */
+                if (m_MainWnd->IsActiveChild(this))
+                    m_MainWnd->RefreshActionMenu(this);
+
+                m_MainWnd->UpdateAboutSnapinMenu(bNewIsRoot ? NULL : NewSnapin);
+                if (bOldIsRoot != bNewIsRoot)
+                    m_MainWnd->UpdateUpToolButton(bNewIsRoot ? FALSE : TRUE);
             }
             return FALSE;
     }
@@ -337,6 +486,27 @@ CConsoleWnd::OnActivate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHand
 {
     m_MainWnd->UpdateToolbuttons(m_bTreeViewVisible, m_bActionsPaneVisible);
     m_MainWnd->UpdateViewMenu(m_ListViewMode);
+    if (LOWORD(wParam) != WA_INACTIVE)
+        m_MainWnd->RefreshActionMenu(this);
+    return 0;
+}
+
+/* This window becomes the active MDI window: the shared Action menu shows its items */
+LRESULT
+CConsoleWnd::OnMdiActivate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    /* wParam is the window that loses the activation, lParam the one that gains it */
+    if ((HWND)wParam == m_hWnd && m_pResult)
+        m_pResult->Activate(FALSE);
+
+    if ((HWND)lParam == m_hWnd)
+    {
+        if (m_pResult)
+            m_pResult->Activate(TRUE);
+        m_MainWnd->RefreshActionMenu(this);
+    }
+
+    bHandled = FALSE;   /* the default procedure of MDI children still has to see it */
     return 0;
 }
 
@@ -347,7 +517,8 @@ CConsoleWnd::OnActionNewWindow(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& b
     if (!hTreeItem)
         return 0;
 
-    CSnapin *Snapin = (CSnapin *)m_TreeView.GetItemData(hTreeItem);
+    /* A new window can be opened on the nodes of the console file */
+    CSnapin *Snapin = SnapinFromHandle(m_TreeView.GetItemData(hTreeItem));
     if (!Snapin)
         return 0;
 
@@ -399,38 +570,223 @@ CConsoleWnd::OnViewCustomize(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHa
     return m_MainWnd->OnViewCustomize(wNotifyCode, wID, hWndCtl, bHandled);
 }
 
-VOID
-CConsoleWnd::AddTreeViewItemRecursive(HTREEITEM hParentTreeItem, CSnapin *Node)
+HTREEITEM
+CConsoleWnd::FindTreeItem(HTREEITEM hFirst, LONG_PTR Handle)
 {
-    HTREEITEM hTreeItem;
-
-    hTreeItem = m_TreeView.AddItem(hParentTreeItem,
-                                    (LPWSTR)Node->DisplayName().GetString(),
-                                    Node->CacheEntry()->NormalImageIndex(),
-                                    Node->CacheEntry()->OpenImageIndex(),
-                                    (LPARAM)Node);
-    if (hTreeItem)
+    for (HTREEITEM hItem = hFirst; hItem; hItem = TreeView_GetNextSibling(m_TreeView.m_hWnd, hItem))
     {
-        POSITION pos = Node->m_SubNodes.GetHeadPosition();
-        while (pos)
+        TVITEMW Item;
+        memset(&Item, 0, sizeof(Item));
+        Item.mask = TVIF_PARAM | TVIF_HANDLE;
+        Item.hItem = hItem;
+        if (TreeView_GetItem(m_TreeView.m_hWnd, &Item) && Item.lParam == Handle)
+            return hItem;
+
+        HTREEITEM hChild = TreeView_GetChild(m_TreeView.m_hWnd, hItem);
+        if (hChild)
         {
-            CSnapin *ChildNode = (CSnapin*)Node->m_SubNodes.GetNext(pos);
-            if (ChildNode)
-                AddTreeViewItemRecursive(hTreeItem, ChildNode);
+            HTREEITEM hFound = FindTreeItem(hChild, Handle);
+            if (hFound)
+                return hFound;
         }
+    }
 
-        m_TreeView.Expand(hTreeItem, TVE_EXPAND);
+    return NULL;
+}
 
-        if (Node == m_ViewSelectedNode)
-            m_TreeView.SelectItem(hTreeItem);
+HTREEITEM
+CConsoleWnd::FindTreeItem(LONG_PTR Handle)
+{
+    if (m_TreeView.m_hWnd == NULL)
+        return NULL;
+
+    return FindTreeItem(TreeView_GetRoot(m_TreeView.m_hWnd), Handle);
+}
+
+/* The tree view shows what the scope node says. Callback names and images are asked for when they are drawn. */
+VOID
+CConsoleWnd::SetTreeItemFromNode(HTREEITEM hItem, CScopeNode *pNode)
+{
+    CScopeTree *pTree = m_MainWnd->ScopeTree();
+    TVITEMW Item;
+
+    memset(&Item, 0, sizeof(Item));
+    Item.hItem = hItem;
+    Item.mask = TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_CHILDREN;
+    Item.pszText = pNode->NameIsCallback ? LPSTR_TEXTCALLBACKW : (LPWSTR)pNode->Name.GetString();
+
+    if (!pNode->ImagesAreHostIndexes && (pNode->Image == MMC_IMAGECALLBACK))
+        Item.iImage = I_IMAGECALLBACK;
+    else
+        Item.iImage = pTree->GetImageIndex(pNode, FALSE);
+
+    if (!pNode->ImagesAreHostIndexes && (pNode->OpenImage == MMC_IMAGECALLBACK))
+        Item.iSelectedImage = I_IMAGECALLBACK;
+    else
+        Item.iSelectedImage = pTree->GetImageIndex(pNode, TRUE);
+
+    Item.cChildren = (pNode->FirstChild != NULL || pNode->cChildren) ? 1 : 0;
+
+    TreeView_SetItem(m_TreeView.m_hWnd, &Item);
+}
+
+HTREEITEM
+CConsoleWnd::InsertTreeItem(HTREEITEM hParent, HTREEITEM hInsertAfter, CScopeNode *pNode)
+{
+    TVINSERTSTRUCTW Insert;
+
+    memset(&Insert, 0, sizeof(Insert));
+    Insert.hParent = hParent;
+    Insert.hInsertAfter = hInsertAfter;
+    Insert.item.mask = TVIF_PARAM | TVIF_TEXT;
+    Insert.item.lParam = pNode->Handle;
+    Insert.item.pszText = LPSTR_TEXTCALLBACKW;
+
+    HTREEITEM hItem = (HTREEITEM)::SendMessageW(m_TreeView.m_hWnd, TVM_INSERTITEMW, 0, (LPARAM)&Insert);
+    if (hItem)
+        SetTreeItemFromNode(hItem, pNode);
+
+    return hItem;
+}
+
+VOID
+CConsoleWnd::AddTreeViewItemRecursive(HTREEITEM hParentTreeItem, LONG_PTR Handle)
+{
+    CScopeTree *pTree = m_MainWnd->ScopeTree();
+    CScopeNode *pNode = pTree->Find(Handle);
+    if (pNode == NULL)
+        return;
+
+    HTREEITEM hTreeItem = InsertTreeItem(hParentTreeItem, TVI_LAST, pNode);
+    if (hTreeItem == NULL)
+        return;
+
+    if (m_ViewSelectedNode && Handle == m_ViewSelectedNode->StaticHandle())
+        m_TreeView.SelectItem(hTreeItem);
+
+    /* The children, by handle: nothing of the tree is kept across a call that can reach a snap-in */
+    pNode = pTree->Find(Handle);
+    LONG_PTR ChildHandle = (pNode && pNode->FirstChild) ? pNode->FirstChild->Handle : 0;
+    while (ChildHandle != 0)
+    {
+        AddTreeViewItemRecursive(hTreeItem, ChildHandle);
+
+        CScopeNode *pChild = pTree->Find(ChildHandle);
+        ChildHandle = (pChild && pChild->Next) ? pChild->Next->Handle : 0;
     }
 }
 
 VOID
 CConsoleWnd::UpdateTreeView()
 {
+    CScopeTree *pTree = m_MainWnd->ScopeTree();
+    CAtlList<LONG_PTR> StaticHandles;
+
     m_TreeView.DeleteItem(TVI_ROOT);
-    AddTreeViewItemRecursive(TVI_ROOT, m_ViewRootNode);
+
+    if (m_ViewRootNode == NULL || m_ViewRootNode->StaticHandle() == 0)
+        return;
+
+    AddTreeViewItemRecursive(TVI_ROOT, m_ViewRootNode->StaticHandle());
+
+    /* Expand the nodes of the console file. A snap-in gets MMCN_EXPAND for its node and inserts its items. */
+    CScopeNode *pRoot = pTree->Find(m_ViewRootNode->StaticHandle());
+    CScopeNode *pNode = pRoot;
+    while (pNode)
+    {
+        if (pNode->IsStatic)
+            StaticHandles.AddTail(pNode->Handle);
+
+        if (pNode->FirstChild)
+            pNode = pNode->FirstChild;
+        else
+        {
+            while (pNode && pNode != pRoot && pNode->Next == NULL)
+                pNode = pNode->Parent;
+            pNode = (pNode && pNode != pRoot) ? pNode->Next : NULL;
+        }
+    }
+
+    POSITION pos = StaticHandles.GetHeadPosition();
+    while (pos)
+    {
+        HTREEITEM hItem = FindTreeItem(StaticHandles.GetNext(pos));
+        if (hItem)
+            m_TreeView.Expand(hItem, TVE_EXPAND);
+    }
+}
+
+VOID
+CConsoleWnd::OnScopeNodeInserted(LONG_PTR Handle)
+{
+    CScopeTree *pTree = m_MainWnd->ScopeTree();
+    CScopeNode *pNode = pTree->Find(Handle);
+
+    if (pNode == NULL || pNode->Parent == NULL || m_TreeView.m_hWnd == NULL)
+        return;
+
+    if (FindTreeItem(Handle) != NULL)
+        return;
+
+    HTREEITEM hParent = FindTreeItem(pNode->Parent->Handle);
+    if (hParent == NULL)
+        return;     /* this view does not show the parent */
+
+    HTREEITEM hAfter = TVI_FIRST;
+    if (pNode->Prev)
+    {
+        hAfter = FindTreeItem(pNode->Prev->Handle);
+        if (hAfter == NULL)
+            hAfter = TVI_LAST;
+    }
+
+    InsertTreeItem(hParent, hAfter, pNode);
+
+    /* the parent has a child now */
+    SetTreeItemFromNode(hParent, pNode->Parent);
+}
+
+VOID
+CConsoleWnd::OnScopeNodeChanged(LONG_PTR Handle)
+{
+    CScopeNode *pNode = m_MainWnd->ScopeTree()->Find(Handle);
+    HTREEITEM hItem = FindTreeItem(Handle);
+
+    if (pNode && hItem)
+        SetTreeItemFromNode(hItem, pNode);
+}
+
+VOID
+CConsoleWnd::OnScopeNodeDeleting(LONG_PTR Handle)
+{
+    if (m_pResult)
+        m_pResult->NodeDeleting(Handle);
+
+    HTREEITEM hItem = FindTreeItem(Handle);
+    if (hItem)
+        TreeView_DeleteItem(m_TreeView.m_hWnd, hItem);
+}
+
+VOID
+CConsoleWnd::ExpandScopeNode(LONG_PTR Handle, BOOL bExpand)
+{
+    HTREEITEM hItem = FindTreeItem(Handle);
+    if (hItem)
+        m_TreeView.Expand(hItem, bExpand ? TVE_EXPAND : TVE_COLLAPSE);
+}
+
+VOID
+CConsoleWnd::SelectScopeNode(LONG_PTR Handle)
+{
+    HTREEITEM hItem = FindTreeItem(Handle);
+    if (hItem)
+        m_TreeView.SelectItem(hItem);
+}
+
+HRESULT
+CConsoleWnd::ViewChange(IDataObject *pDataObject, LPARAM Data, LONG_PTR Hint)
+{
+    return m_pResult ? m_pResult->ViewChange(pDataObject, Data, Hint) : S_FALSE;
 }
 
 BOOL
@@ -542,8 +898,13 @@ CConsoleWnd::UpdateLayout()
     /* Move the tree view */
     m_TreeView.MoveWindow(0, 0, iTreeViewWidth, iTreeViewHeight);
 
-    /* Move the list view */
+    /* Move the list view (and the control that can cover it) */
     m_ListView.MoveWindow(iListViewPosX, iListViewPosY, iListViewWidth, iListViewHeight);
+    if (m_pResult)
+    {
+        RECT rcResult = { iListViewPosX, iListViewPosY, iListViewPosX + iListViewWidth, iListViewPosY + iListViewHeight };
+        m_pResult->SetRect(&rcResult);
+    }
 
     m_DescriptionBar.MoveWindow(iListViewPosX, 0, iListViewWidth, iDescriptionBarHeight);
 
@@ -760,7 +1121,7 @@ CConsoleWnd::ParseView(
                                         if (_wcsicmp(V_BSTR(&Name), L"RootNode") == 0)
                                             pRootSnapin = pSnapin;
                                         else if (_wcsicmp(V_BSTR(&Name), L"SelectedNode") == 0)
-                                            pRootSnapin = pSnapin;
+                                            pSelectedSnapin = pSnapin;
                                     }
                                 }
                             }
@@ -836,7 +1197,15 @@ CConsoleWnd::ParseView(
     if (FAILED(hr))
         goto done;
 
-    /* Create the view */
+    /* A view without a root node (a file can leave it out) is not shown */
+    if (pRootSnapin == NULL)
+    {
+        hr = E_INVALIDARG;
+        goto done;
+    }
+
+    /* Create the view. The snap-ins are loaded before the first view shows them. */
+    pMainWnd->ActivateScope();
 
     mcs.szTitle = pRootSnapin->DisplayName();
     mcs.szClass = CConsoleWnd::GetWndClassName();
@@ -884,258 +1253,191 @@ done:
     return hr;
 }
 
-// +IConsole
-STDMETHODIMP
-CConsoleWnd::QueryInterface(REFIID riid, void **ppvObject)
+VOID
+CConsoleWnd::ReleaseSnapinMenu(int Which)
 {
-    if (riid == IID_IUnknown || riid == IID_IConsole)
+    CBusyScope Busy;
+    SNAPINMENU Old = m_Menus[Which];
+    ZeroMemory(&m_Menus[Which], sizeof(SNAPINMENU));
+
+    /* the members are cleared first: a snap-in's Release may build a menu again */
+    if (Old.pBuilder)
+        Old.pBuilder->Release();
+    if (Old.pExtend)
+        Old.pExtend->Release();
+    if (Old.pData)
+        Old.pData->Release();
+}
+
+LONG_PTR
+CConsoleWnd::SelectedHandle()
+{
+    HTREEITEM hItem = m_TreeView.GetSelection();
+    if (hItem == NULL)
+        return 0;
+
+    TVITEM tvi;
+    tvi.mask = TVIF_PARAM;
+    tvi.hItem = hItem;
+    tvi.lParam = 0;
+    if (!TreeView_GetItem(m_TreeView.m_hWnd, &tvi))
+        return 0;
+    return tvi.lParam;
+}
+
+/*
+ * The snap-in's menu for the scope item Handle, appended to hMenu. The menu object is kept in m_Menus[Which] so that the
+ * command can be run when it comes back; a new menu replaces the old one of the same kind.
+ */
+UINT
+CConsoleWnd::AddSnapinMenu(int Which, HMENU hMenu, LONG_PTR Handle, BOOL bViewItems)
+{
+    CScopeNode *pNode = m_MainWnd->ScopeTree()->Find(Handle);
+    if (pNode == NULL || pNode->Owner == NULL)
     {
-        *ppvObject = static_cast<IConsole*>(this);
-        AddRef();
-        return S_OK;
+        ReleaseSnapinMenu(Which);
+        return 0;
     }
-    else if (riid == IID_IConsole2)
+    CSnapinInstance *pInstance = pNode->Owner;
+
+    IExtendContextMenu *pExtend = NULL;
+    IDataObject *pDataObject = NULL;
+    if (FAILED(pInstance->QueryExtendContextMenu(&pExtend)))
     {
-        *ppvObject = static_cast<IConsole2*>(this);
-        AddRef();
-        return S_OK;
+        ReleaseSnapinMenu(Which);
+        return 0;
     }
-    else if (riid == IID_IConsoleNameSpace)
+    if (FAILED(pInstance->QueryDataObject(Handle, &pDataObject)))
     {
-        *ppvObject = static_cast<IConsoleNameSpace*>(this);
-        AddRef();
-        return S_OK;
+        pExtend->Release();
+        ReleaseSnapinMenu(Which);
+        return 0;
     }
-    else if (riid == IID_IConsoleNameSpace2)
+
+    CMenuBuilder *pBuilder = CMenuBuilder::Create();
+    if (pBuilder == NULL)
     {
-        *ppvObject = static_cast<IConsoleNameSpace2*>(this);
-        AddRef();
-        return S_OK;
+        pExtend->Release();
+        pDataObject->Release();
+        ReleaseSnapinMenu(Which);
+        return 0;
     }
-    else
+
+    /* the node may be gone after the call into the snap-in; only the objects held here are used from now on */
+    HRESULT hr = pBuilder->Collect(pExtend, pDataObject,
+                                   CCM_INSERTIONALLOWED_TOP | CCM_INSERTIONALLOWED_NEW | CCM_INSERTIONALLOWED_TASK |
+                                   (bViewItems ? CCM_INSERTIONALLOWED_VIEW : 0));
+    UINT Added = 0;
+    if (SUCCEEDED(hr) && pBuilder->ItemCount() != 0)
     {
-        CComHeapPtr<OLECHAR> guidstr;
-        HRESULT hr = StringFromCLSID(riid, &guidstr);
-        if (SUCCEEDED(hr))
-            DPRINT1("Unhandled riid: %S\n", (PCWSTR)guidstr);
-        else
-            DPRINT1("Unhandled riid\n");
+        CAtlStringW New(MAKEINTRESOURCE(IDS_MENU_NEW)), Task(MAKEINTRESOURCE(IDS_MENU_TASK)), View(MAKEINTRESOURCE(IDS_MENU_VIEW));
+        MENUCAPTIONS Captions = { New.GetString(), Task.GetString(), View.GetString() };
+        Added = pBuilder->Populate(hMenu, &Captions, IDM_SNAPIN_FIRST, TRUE);
     }
 
+    /* Replace the old menu only now: a snap-in that ran messages inside AddMenuItems may have made one meanwhile, and that
+       one is released here instead of being overwritten */
+    ReleaseSnapinMenu(Which);
+    if (Added == 0)
+    {
+        pBuilder->Release();
+        pExtend->Release();
+        pDataObject->Release();
+        return 0;
+    }
 
-    *ppvObject = NULL;
-    return E_NOINTERFACE;
+    m_Menus[Which].pBuilder = pBuilder;
+    m_Menus[Which].pExtend = pExtend;
+    m_Menus[Which].pData = pDataObject;
+    m_Menus[Which].Handle = Handle;
+    return Added;
 }
 
-STDMETHODIMP_(ULONG)
-CConsoleWnd::AddRef()
+/* Deletes the entries that AddSnapinMenu appended: Count entries from position Start (DeleteMenu frees the submenus) */
+VOID
+CConsoleWnd::RemoveSnapinMenu(HMENU hMenu, int Start, UINT Count)
 {
-    DPRINT("%s()\n", __FUNCTION__);
-    return 2;
+    while (Count--)
+        DeleteMenu(hMenu, (UINT)Start, MF_BYPOSITION);
 }
 
-STDMETHODIMP_(ULONG)
-CConsoleWnd::Release()
+UINT
+CConsoleWnd::AddActionMenu(HMENU hMenu)
 {
-    DPRINT("%s()\n", __FUNCTION__);
-    return 1;
+    return AddSnapinMenu(MENU_ACTION, hMenu, SelectedHandle(), TRUE);
 }
 
-
-STDMETHODIMP
-CConsoleWnd::SetHeader(LPHEADERCTRL pHeader)
+BOOL
+CConsoleWnd::GetSnapinMenuStatusText(UINT Id, CAtlStringW &Text)
 {
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
+    if (m_Menus[MENU_ACTION].pBuilder == NULL)
+        return FALSE;
+    return m_Menus[MENU_ACTION].pBuilder->GetStatusText(Id, Text);
 }
 
-STDMETHODIMP
-CConsoleWnd::SetToolbar(LPTOOLBAR pToolbar)
+VOID
+CConsoleWnd::ReleaseDeferred()
 {
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
+    /* the pane is freed by OnDestroy, or later by the host when no call into a snap-in is on the stack */
 }
 
-STDMETHODIMP
-CConsoleWnd::QueryResultView(LPUNKNOWN *pUnknown)
+LRESULT
+CConsoleWnd::OnClose(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
+    /* Closing frees the pane and the components of this window. Not under a snap-in call that is still running
+       (it may be in a modal loop): the close is done again when the last call has returned. */
+    if (m_Busy || CHostBusy::IsBusy())
+    {
+        CHostBusy::PostWhenIdle(m_hWnd, WM_CLOSE, wParam, lParam);
+        return 0;
+    }
+
+    bHandled = FALSE;
+    return 0;
 }
 
-STDMETHODIMP
-CConsoleWnd::QueryScopeImageList(LPIMAGELIST *ppImageList)
+/*
+ * Runs a command of the menu made last. The command may run a modal loop and may close this window from inside, so the
+ * window counts it as busy (what OnDestroy would free waits for the end) and the menu objects are held by reference.
+ * The snap-in must still be there: a snap-in that has been shut down gets nothing.
+ */
+VOID
+CConsoleWnd::RunSnapinCommand(int Which, UINT Id)
 {
-    DPRINT("%s(%p)\n", __FUNCTION__);
-    if (!ppImageList)
-        return E_INVALIDARG;
+    SNAPINMENU Menu = m_Menus[Which];
+    if (Menu.pBuilder == NULL || Menu.pExtend == NULL)
+        return;
 
-    __debugbreak();
-    //*ppImageList = m_ScopeImageList;
-    return S_OK;
+    CScopeNode *pNode = m_MainWnd->ScopeTree()->Find(Menu.Handle);
+    if (pNode == NULL || pNode->Owner == NULL || pNode->Owner->IsShutdown())
+        return;
+
+    Menu.pBuilder->AddRef();
+    Menu.pExtend->AddRef();
+    if (Menu.pData)
+        Menu.pData->AddRef();
+    m_Busy++;
+
+    Menu.pBuilder->Execute(Id, Menu.pExtend, Menu.pData);
+
+    m_Busy--;
+    if (Menu.pData)
+        Menu.pData->Release();
+    Menu.pExtend->Release();
+    Menu.pBuilder->Release();
+    ReleaseDeferred();
 }
 
-STDMETHODIMP
-CConsoleWnd::QueryResultImageList(LPIMAGELIST *ppImageList)
+LRESULT
+CConsoleWnd::OnSnapinCommand(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 {
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
+    /* The choice of the context menu is taken from TrackPopupMenu and run there; a message that only looks like one,
+       with no menu shown, runs nothing. */
+    return 0;
 }
 
-STDMETHODIMP
-CConsoleWnd::UpdateAllViews(LPDATAOBJECT lpDataObject, LPARAM data, LONG_PTR hint)
+VOID
+CConsoleWnd::OnActionMenuCommand(UINT Id)
 {
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
+    RunSnapinCommand(MENU_ACTION, Id);
 }
-
-STDMETHODIMP
-CConsoleWnd::MessageBox(LPCWSTR lpszText, LPCWSTR lpszTitle, UINT fuStyle, int *piRetval)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP
-CConsoleWnd::QueryConsoleVerb(LPCONSOLEVERB *ppConsoleVerb)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP
-CConsoleWnd::SelectScopeItem(HSCOPEITEM hScopeItem)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP
-CConsoleWnd::GetMainWindow(HWND *phwnd)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP
-CConsoleWnd::NewWindow(HSCOPEITEM hScopeItem, ULONG lOptions)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-// -IConsole
-
-// +IConsole2
-STDMETHODIMP
-CConsoleWnd::Expand(HSCOPEITEM hItem, BOOL bExpand)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP
-CConsoleWnd::IsTaskpadViewPreferred()
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-
-
-STDMETHODIMP
-CConsoleWnd::SetStatusText(LPOLESTR pszStatusText)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-// -IConsole2
-
-// +IConsoleNameSpace
-STDMETHODIMP
-CConsoleWnd::InsertItem(LPSCOPEDATAITEM item)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP
-CConsoleWnd::DeleteItem(HSCOPEITEM hItem, LONG fDeleteThis)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP
-CConsoleWnd::SetItem(LPSCOPEDATAITEM item)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP
-CConsoleWnd::GetItem(LPSCOPEDATAITEM item)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP
-CConsoleWnd::GetChildItem(HSCOPEITEM item, HSCOPEITEM *pItemChild, MMC_COOKIE *plCookie)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP
-CConsoleWnd::GetNextItem(HSCOPEITEM item, HSCOPEITEM *pItemNext, MMC_COOKIE *plCookie)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP
-CConsoleWnd::GetParentItem(HSCOPEITEM item, HSCOPEITEM *pItemParent, MMC_COOKIE *plCookie)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-// -IConsoleNameSpace
-
-
-
-// +IConsoleNameSpace2
-STDMETHODIMP
-CConsoleWnd::Expand(HSCOPEITEM hItem)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP
-CConsoleWnd::AddExtension(HSCOPEITEM hItem, LPCLSID lpClsid)
-{
-    DPRINT("%s()\n", __FUNCTION__);
-    __debugbreak();
-    return E_NOTIMPL;
-}
-// -IConsoleNameSpace2

@@ -386,7 +386,7 @@ cpp_quote("#define IS_SPECIAL_DATAOBJECT(d)                (((LONG_PTR)(d) >= SP
 cpp_quote("#define MMC_NODEID_SLOW_RETRIEVAL               (0x00000001)")
 cpp_quote("#define MMC_DEFAULT_OPERATION_COPY              (0x00000001)")
 
-/* MMC_SNAPIN_PROPERTY flags are not declared: the structure is part of the stage 3 interfaces */
+/* MMC_SNAPIN_PROPERTY flags are not declared: the structure belongs to interfaces that are not declared yet */
 
 /*
  * Clipboard format names that a snap-in data object answers.

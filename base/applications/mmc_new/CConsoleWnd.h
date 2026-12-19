@@ -20,8 +20,7 @@ typedef enum
 
 class CConsoleWnd :
     public CWindowImpl<CConsoleWnd>,
-    public IConsole2,
-    public IConsoleNameSpace2
+    public IResultHost
 {
 private:
     CMainWnd* m_MainWnd;
@@ -43,8 +42,28 @@ private:
 
     HMENU m_hMenuTreeView;
 
+    /*
+     * The last menu a snap-in made for this window, one for the context menu of the tree and one for the Action menu, kept
+     * until the next one is made, because the command comes back as WM_COMMAND after the menu is gone. The Action menu is
+     * one Win32 menu shared by all windows: CMainWnd owns the items in it and asks the active window for its set.
+     */
+    struct SNAPINMENU
+    {
+        CMenuBuilder *pBuilder;
+        IExtendContextMenu *pExtend;
+        IDataObject *pData;
+        LONG_PTR Handle;        /* the scope item the menu was made for */
+    };
+    enum { MENU_CONTEXT = 0, MENU_ACTION = 1 };
+    SNAPINMENU m_Menus[2];
+
+    /* Commands of snap-ins that are running (they may run a modal loop); what must outlive them is released after the last one */
+    UINT m_Busy;
+    BOOL m_bResultDeferred;
+
     LISTVIEW_MODE m_ListViewMode;
 
+    CResultPane *m_pResult;
     CSnapin *m_ViewRootNode;
     CSnapin *m_ViewSelectedNode;
 
@@ -54,6 +73,7 @@ public:
     BEGIN_MSG_MAP(CConsoleWnd)
         MESSAGE_HANDLER(WM_CREATE, OnCreate)
         MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
+        MESSAGE_HANDLER(WM_CLOSE, OnClose)
         MESSAGE_HANDLER(WM_SIZE, OnSize)
         MESSAGE_HANDLER(WM_LBUTTONDOWN, OnLButtonDown)
         MESSAGE_HANDLER(WM_LBUTTONUP, OnLButtonUp)
@@ -62,7 +82,9 @@ public:
         MESSAGE_HANDLER(WM_DRAWITEM, OnDrawItem)
         MESSAGE_HANDLER(WM_NOTIFY, OnNotify)
         MESSAGE_HANDLER(WM_ACTIVATE, OnActivate)
+        MESSAGE_HANDLER(WM_MDIACTIVATE, OnMdiActivate)
 
+        COMMAND_RANGE_HANDLER(IDM_SNAPIN_FIRST, IDM_SNAPIN_LAST, OnSnapinCommand)
         COMMAND_ID_HANDLER(IDM_ACTION_NEW, OnActionNewWindow)
         COMMAND_ID_HANDLER(IDM_ACTION_RENAME, OnActionRename)
         COMMAND_ID_HANDLER(IDM_VIEW_LARGE_ICONS, OnViewMode)
@@ -103,7 +125,18 @@ public:
 
 private:
     VOID UpdateLayout();
-    VOID AddTreeViewItemRecursive(HTREEITEM hParentTreeItem, CSnapin *Node);
+    VOID ReleaseSnapinMenu(int Which);
+    UINT AddSnapinMenu(int Which, HMENU hMenu, LONG_PTR Handle, BOOL bViewItems);
+    VOID RunSnapinCommand(int Which, UINT Id);
+    VOID ReleaseDeferred();
+    VOID RemoveSnapinMenu(HMENU hMenu, int Start, UINT Count);
+    LONG_PTR SelectedHandle();
+    HTREEITEM FindTreeItem(HTREEITEM hFirst, LONG_PTR Handle);
+    HTREEITEM FindTreeItem(LONG_PTR Handle);
+    HTREEITEM InsertTreeItem(HTREEITEM hParent, HTREEITEM hInsertAfter, CScopeNode *pNode);
+    VOID AddTreeViewItemRecursive(HTREEITEM hParentTreeItem, LONG_PTR Handle);
+    VOID SetTreeItemFromNode(HTREEITEM hItem, CScopeNode *pNode);
+    CSnapin *SnapinFromHandle(LONG_PTR Handle);
     VOID UpdateTreeView();
     static HRESULT ParseViewAttributes(MscFile *mscFile, IXMLDOMElement *pViewElement, UINT *puViewID,
                                        INT *piScopePanelWidth, INT *piActionsPanelWidth);
@@ -114,6 +147,7 @@ public:
 
     LRESULT OnCreate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnDestroy(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+    LRESULT OnClose(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnSize(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnLButtonDown(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnLButtonUp(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
@@ -122,7 +156,9 @@ public:
     LRESULT OnDrawItem(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnNotify(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnActivate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+    LRESULT OnMdiActivate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
 
+    LRESULT OnSnapinCommand(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
     LRESULT OnActionNewWindow(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
     LRESULT OnActionRename(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
     LRESULT OnViewMode(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
@@ -137,6 +173,13 @@ public:
     BOOL IsActionsPaneVisible();
     VOID SetActionsPaneVisible(BOOL bVisible);
 
+    /* The snap-in's items for the selected scope item, appended to the shared Action menu (after a separator). Returns the
+       number of entries added. CMainWnd calls this for the active window only and removes the items again. */
+    UINT AddActionMenu(HMENU hMenu);
+    /* A command of the Action menu, from CMainWnd, for the items this window added last */
+    VOID OnActionMenuCommand(UINT Id);
+    BOOL GetSnapinMenuStatusText(UINT Id, CAtlStringW &Text);
+
     VOID UpdateView();
     VOID SetStatusBarText(LPWSTR pszStatusText);
     VOID SelectParent();
@@ -147,43 +190,13 @@ public:
     VOID SaveView(MscFile *mscFile, IXMLDOMElement *pParentElement);
     static HRESULT ParseView(CMainWnd *pMainWnd, MscFile *mscFile, IXMLDOMElement *pViewElement);
 
-    // +IConsole
-    STDMETHODIMP QueryInterface(REFIID riid, void **ppvObject);
-    STDMETHODIMP_(ULONG) AddRef();
-    STDMETHODIMP_(ULONG) Release();
-
-    STDMETHODIMP SetHeader(LPHEADERCTRL pHeader);
-    STDMETHODIMP SetToolbar(LPTOOLBAR pToolbar);
-    STDMETHODIMP QueryResultView(LPUNKNOWN *pUnknown);
-    STDMETHODIMP QueryScopeImageList(LPIMAGELIST *ppImageList);
-    STDMETHODIMP QueryResultImageList(LPIMAGELIST *ppImageList);
-    STDMETHODIMP UpdateAllViews(LPDATAOBJECT lpDataObject, LPARAM data, LONG_PTR hint);
-    STDMETHODIMP MessageBox(LPCWSTR lpszText, LPCWSTR lpszTitle, UINT fuStyle, int *piRetval);
-    STDMETHODIMP QueryConsoleVerb(LPCONSOLEVERB *ppConsoleVerb);
-    STDMETHODIMP SelectScopeItem(HSCOPEITEM hScopeItem);
-    STDMETHODIMP GetMainWindow(HWND *phwnd);
-    STDMETHODIMP NewWindow(HSCOPEITEM hScopeItem, ULONG lOptions);
-    // -IConsole
-
-    // +IConsole2
-    STDMETHODIMP Expand(HSCOPEITEM hItem, BOOL bExpand);
-    STDMETHODIMP IsTaskpadViewPreferred();
-    STDMETHODIMP SetStatusText(LPOLESTR pszStatusText);
-    // -IConsole2
-
-    // +IConsoleNameSpace
-    STDMETHODIMP InsertItem(LPSCOPEDATAITEM item);
-    STDMETHODIMP DeleteItem(HSCOPEITEM hItem, LONG fDeleteThis);
-    STDMETHODIMP SetItem(LPSCOPEDATAITEM item);
-    STDMETHODIMP GetItem(LPSCOPEDATAITEM item);
-    STDMETHODIMP GetChildItem(HSCOPEITEM item, HSCOPEITEM *pItemChild, MMC_COOKIE *plCookie);
-    STDMETHODIMP GetNextItem(HSCOPEITEM item, HSCOPEITEM *pItemNext, MMC_COOKIE *plCookie);
-    STDMETHODIMP GetParentItem(HSCOPEITEM item, HSCOPEITEM *pItemParent, MMC_COOKIE *plCookie);
-    // -IConsoleNameSpace
-
-    // +IConsoleNameSpace2
-    STDMETHODIMP Expand(HSCOPEITEM hItem);
-    STDMETHODIMP AddExtension(HSCOPEITEM hItem, LPCLSID lpClsid);
-    // -IConsoleNameSpace2
+    /* Changes of the scope tree, from the host. Items are named by handle, never by pointer. */
+    VOID OnScopeNodeInserted(LONG_PTR Handle);
+    VOID OnScopeNodeChanged(LONG_PTR Handle);
+    VOID OnScopeNodeDeleting(LONG_PTR Handle);
+    VOID ExpandScopeNode(LONG_PTR Handle, BOOL bExpand);
+    VOID SelectScopeNode(LONG_PTR Handle);    /* also IResultHost */
+    HRESULT ViewChange(IDataObject *pDataObject, LPARAM Data, LONG_PTR Hint);
+    CResultPane *ResultPane() { return m_pResult; }
 };
 

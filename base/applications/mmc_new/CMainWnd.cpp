@@ -32,8 +32,11 @@ CMainWnd::CMainWnd()
     , m_NextViewId(1)
     , m_RootNode(NULL)
     , m_NextNodeId(1)
+    , m_pScopeTree(NULL)
+    , m_ParsedNodes(0)
     , m_TempNodeMap(NULL)
 {
+    m_pScopeTree = new CScopeTree(this);
     m_FrameThunk.Init(XDefFrameProc, this);
     m_pfnSuperWindowProc = m_FrameThunk.GetWNDPROC();
     ::CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -63,6 +66,10 @@ CMainWnd::CMainWnd()
 
 CMainWnd::~CMainWnd()
 {
+    ResetScope();
+    delete m_pScopeTree;
+    m_pScopeTree = NULL;
+
     DestroyMenu(m_hMenuConsoleSmall);
     DestroyMenu(m_hMenuConsoleLarge);
     ImageList_Destroy(m_hSnapinImageList);
@@ -74,7 +81,8 @@ LRESULT
 CMainWnd::OnCreate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
     CLIENTCREATESTRUCT ccs;
-    LPCTSTR lpFileName = (LPCTSTR)(((LPCREATESTRUCT)lParam)->lpCreateParams);
+    PMMC_START_PARAMS pStart = (PMMC_START_PARAMS)(((LPCREATESTRUCT)lParam)->lpCreateParams);
+    PCWSTR lpFileName = pStart ? pStart->pszFileName : NULL;
     RECT rect;
 
     m_bStandardMenusVisible = TRUE;
@@ -109,6 +117,37 @@ CMainWnd::OnCreate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
         PostMessage(WM_COMMAND, IDM_FILE_NEW, NULL);
     }
+    else
+    {
+        /* mmc [file] [/a]: the file is loaded once the window exists */
+        m_Filename = lpFileName;
+        PostMessage(WM_USER_LOAD_FILE, pStart->bAuthorMode ? 1 : 0, 0);
+    }
+    return 0;
+}
+
+LRESULT
+CMainWnd::OnLoadFile(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    /* InitMain frees the snap-ins: not under a call into one */
+    if (CHostBusy::IsBusy())
+    {
+        CHostBusy::PostWhenIdle(m_hWnd, nMessage, wParam, lParam);
+        return 0;
+    }
+
+    InitMain();
+    LoadMscFile(m_Filename);
+
+    /* /a opens the console in author mode, whatever mode it was saved in */
+    if (wParam)
+    {
+        m_DocumentMode = DocumentMode_Author;
+        UpdateMenu();
+    }
+
+    AddToRecentFiles(m_Filename);
+    m_ConsoleNumber++;
     return 0;
 }
 
@@ -139,6 +178,13 @@ CMainWnd::OnDestroy(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 LRESULT
 CMainWnd::OnClose(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
+    /* not while a snap-in call is on the stack: it may run a modal loop and the windows it uses go with the frame */
+    if (CHostBusy::IsBusy())
+    {
+        CHostBusy::PostWhenIdle(m_hWnd, WM_CLOSE, wParam, lParam);
+        return 0;
+    }
+
     DestroyWindow();
     return 0;
 }
@@ -172,14 +218,187 @@ CMainWnd::OnMenuSelect(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandl
     UINT menuItem = LOWORD(wParam);
 //    UINT flags = HIWORD(wParam);
 //    HMENU hMenu = (HMENU)lParam;
+
+    /* an item of a snap-in's menu: the status text is the snap-in's */
+    if (menuItem >= IDM_SNAPIN_FIRST && menuItem <= IDM_SNAPIN_LAST)
+    {
+        CAtlStringW Text;
+        child->GetSnapinMenuStatusText(menuItem, Text);
+        child->SetStatusBarText((LPWSTR)Text.GetString());
+        return 0;
+    }
+
     CAtlString menuText(MAKEINTRESOURCE(menuItem));
     child->SetStatusBarText(menuText.GetString());
+    return 0;
+}
+
+/* The Action popup of the frame's menu: the one that has "New Window from Here" */
+static HMENU
+FindActionMenu(HMENU hFrameMenu)
+{
+    if (hFrameMenu == NULL)
+        return NULL;
+    for (int i = 0; i < GetMenuItemCount(hFrameMenu); i++)
+    {
+        HMENU hSub = GetSubMenu(hFrameMenu, i);
+        if (hSub && GetMenuState(hSub, IDM_ACTION_NEW, MF_BYCOMMAND) != (UINT)-1)
+            return hSub;
+    }
+    return NULL;
+}
+
+VOID
+CMainWnd::RefreshActionMenu(CConsoleWnd *pWnd, BOOL bPopupOpening)
+{
+    /* Not while a menu is open (the labels on screen and the window that runs the choice must stay the ones the menu was
+       made for), and not from inside the snap-in's own AddMenuItems: the set is then made again afterwards. The popup that
+       is just opening is the one case that rebuilds in the loop. */
+    if (m_bActionBuilding || (m_MenuOpen && !bPopupOpening))
+    {
+        m_bActionDirty = TRUE;
+        return;
+    }
+    m_bActionDirty = FALSE;
+    m_bActionArmed = FALSE;
+
+    /* the items of the last set are removed, whoever made them */
+    if (m_hActionMenu && IsMenu(m_hActionMenu))
+    {
+        UINT Count = m_ActionMenuCount;
+        while (Count-- && GetMenuItemCount(m_hActionMenu) > m_ActionMenuStart)
+            DeleteMenu(m_hActionMenu, (UINT)m_ActionMenuStart, MF_BYPOSITION);
+    }
+    m_hActionMenu = NULL;
+    m_ActionMenuCount = 0;
+    m_pActionMenuOwner = NULL;
+
+    if (pWnd == NULL)
+        return;
+
+    HMENU hAction = FindActionMenu(GetMenu());
+    if (hAction == NULL)
+        return;
+
+    int Start = GetMenuItemCount(hAction);
+    m_bActionBuilding = TRUE;
+    UINT Added = pWnd->AddActionMenu(hAction);
+    m_bActionBuilding = FALSE;
+    if (Added)
+    {
+        m_hActionMenu = hAction;
+        m_ActionMenuStart = Start;
+        m_ActionMenuCount = Added;
+        m_pActionMenuOwner = pWnd;
+        /* the popup that opens is the only place a choice of this set can come from */
+        m_bActionArmed = bPopupOpening;
+    }
+
+    /* something asked for another set while the snap-in was building this one */
+    if (m_bActionDirty && !m_MenuOpen)
+        RefreshActionMenu(GetActiveChildInfo());
+}
+
+VOID
+CMainWnd::ForgetActionMenuOwner(CConsoleWnd *pWnd)
+{
+    if (m_pActionMenuOwner != pWnd)
+        return;
+
+    if (m_MenuOpen)
+    {
+        /* the items stay on screen until the menu closes, but nothing runs from them */
+        m_pActionMenuOwner = NULL;
+        m_bActionArmed = FALSE;
+        m_bActionDirty = TRUE;
+        return;
+    }
+    RefreshActionMenu(NULL);
+}
+
+VOID
+CMainWnd::BeginMenu()
+{
+    m_MenuOpen++;
+}
+
+VOID
+CMainWnd::EndMenu()
+{
+    if (m_MenuOpen)
+        m_MenuOpen--;
+    if (m_MenuOpen == 0 && m_bActionDirty)
+        RefreshActionMenu(GetActiveChildInfo());
+}
+
+LRESULT
+CMainWnd::OnEnterMenuLoop(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    BeginMenu();
+    bHandled = FALSE;
+    return 0;
+}
+
+LRESULT
+CMainWnd::OnExitMenuLoop(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    if (m_MenuOpen)
+        m_MenuOpen--;
+
+    /* The choice of the menu is posted before the loop reports its end, so a message posted now comes after it: the
+       set is disarmed and rebuilt behind the choice. */
+    PostMessage(WM_USER_MENU_CLOSED, 0, 0);
+    bHandled = FALSE;
+    return 0;
+}
+
+LRESULT
+CMainWnd::OnMenuClosed(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    if (m_MenuOpen == 0)
+    {
+        m_bActionArmed = FALSE;
+        if (m_bActionDirty)
+            RefreshActionMenu(GetActiveChildInfo());
+    }
+    return 0;
+}
+
+LRESULT
+CMainWnd::OnInitMenuPopup(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    HMENU hMenu = (HMENU)wParam;
+
+    /* The Action menu (not a window's system menu) is made again for the active window each time it opens */
+    if (HIWORD(lParam) == 0 && hMenu != NULL && GetMenuState(hMenu, IDM_ACTION_NEW, MF_BYCOMMAND) != (UINT)-1)
+        RefreshActionMenu(GetActiveChildInfo(), TRUE);
+
+    bHandled = FALSE;
+    return 0;
+}
+
+/* A command of a snap-in's item in the Action menu: it runs in the window that made the item, and only when that window is
+   the active one. Anything else (a leftover item) does nothing. */
+LRESULT
+CMainWnd::OnSnapinMenuCommand(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
+{
+    /* Only a choice of the open Action popup runs: a command posted to the frame with no menu shown does nothing. The
+       window is the one the shown set was made for. */
+    if (m_bActionArmed && m_pActionMenuOwner != NULL)
+        m_pActionMenuOwner->OnActionMenuCommand(wID);
     return 0;
 }
 
 LRESULT
 CMainWnd::OnFileNew(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 {
+    /* the views and the snap-ins go: not under a call into one */
+    if (CHostBusy::IsBusy())
+    {
+        CHostBusy::PostWhenIdle(m_hWnd, WM_COMMAND, MAKEWPARAM(wID, wNotifyCode), (LPARAM)hWndCtl);
+        return 0;
+    }
+
     CAtlString rootName(MAKEINTRESOURCE(IDS_CONSOLEROOT));
 //    CAtlString nodeGuid(L"{C96401CC-0E17-11D3-885B-00C04F72C717}");
 
@@ -217,6 +436,12 @@ CMainWnd::OnFileNew(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 LRESULT
 CMainWnd::OnFileOpen(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 {
+    if (CHostBusy::IsBusy())
+    {
+        CHostBusy::PostWhenIdle(m_hWnd, WM_COMMAND, MAKEWPARAM(wID, wNotifyCode), (LPARAM)hWndCtl);
+        return 0;
+    }
+
     OPENFILENAME openas;
     WCHAR szPath[MAX_PATH];
 
@@ -315,6 +540,13 @@ CMainWnd::OnFileSaveAs(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 LRESULT
 CMainWnd::OnFileAdd(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 {
+    /* the dialog can remove snap-ins: not under a call into one */
+    if (CHostBusy::IsBusy())
+    {
+        CHostBusy::PostWhenIdle(m_hWnd, WM_COMMAND, MAKEWPARAM(wID, wNotifyCode), (LPARAM)hWndCtl);
+        return 0;
+    }
+
     CConsoleWnd* child = GetActiveChildInfo();
     if (child == NULL)
         return 0;
@@ -342,6 +574,12 @@ LRESULT
 CMainWnd::OnFileRecent(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 {
     MENUITEMINFOW mi;
+
+    if (CHostBusy::IsBusy())
+    {
+        CHostBusy::PostWhenIdle(m_hWnd, WM_COMMAND, MAKEWPARAM(wID, wNotifyCode), (LPARAM)hWndCtl);
+        return 0;
+    }
 
     mi.cbSize = sizeof(MENUITEMINFOW);
     mi.fMask = MIIM_DATA;
@@ -532,7 +770,7 @@ CMainWnd::OnMDIForward(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
     HWND hChild = (HWND)m_MDIClient.SendMessage(WM_MDIGETACTIVE, 0, 0);
     if (hChild)
     {
-        WPARAM wParam = MAKEWPARAM(wNotifyCode, wID);
+        WPARAM wParam = MAKEWPARAM(wID, wNotifyCode);
         LPARAM lParam = (LPARAM)hWndCtl;
         ::SendMessage(hChild, WM_COMMAND, wParam, lParam);
     }
@@ -544,6 +782,9 @@ CMainWnd::CreateView(CSnapin *RootNode, CSnapin *SelectedNode)
 {
     MDICREATESTRUCT mcs;
     HWND hChild;
+
+    /* The snap-ins of the console are loaded when the first view is created */
+    ActivateScope();
 
     mcs.szTitle = RootNode->DisplayName().GetString();
     mcs.szClass = CConsoleWnd::GetWndClassName();
@@ -705,10 +946,157 @@ CMainWnd::UpdateNextNodeId(UINT NodeId)
 }
 
 VOID
+CMainWnd::ResetScope()
+{
+    /* Snap-ins first, while the tree they delete their items from is alive; then the console nodes; then the tree */
+    if (m_RootNode)
+        m_RootNode->Deactivate();
+
+    delete m_RootNode;
+    m_RootNode = NULL;
+
+    if (m_pScopeTree)
+    {
+        delete m_pScopeTree;
+        m_pScopeTree = new CScopeTree(this);
+    }
+}
+
+VOID
+CMainWnd::ActivateScope()
+{
+    if (m_RootNode && m_pScopeTree)
+        m_RootNode->Activate(m_pScopeTree, NULL);
+}
+
+VOID
+CMainWnd::ExpandScopeNode(LONG_PTR Handle)
+{
+    CScopeNode *pNode = m_pScopeTree->Find(Handle);
+    if (pNode == NULL || pNode->Owner == NULL)
+        return;
+
+    /* The owner finds the node again by handle after each call into the snap-in */
+    pNode->Owner->Expand(Handle);
+}
+
+void
+CMainWnd::NodeInserted(CScopeNode *pNode)
+{
+    LONG_PTR Handle = pNode->Handle;
+    POSITION pos = m_ViewList.GetHeadPosition();
+    while (pos)
+    {
+        CConsoleWnd *pView = m_ViewList.GetNext(pos);
+        pView->OnScopeNodeInserted(Handle);
+    }
+}
+
+void
+CMainWnd::NodeChanged(CScopeNode *pNode)
+{
+    LONG_PTR Handle = pNode->Handle;
+    POSITION pos = m_ViewList.GetHeadPosition();
+    while (pos)
+    {
+        CConsoleWnd *pView = m_ViewList.GetNext(pos);
+        pView->OnScopeNodeChanged(Handle);
+    }
+}
+
+void
+CMainWnd::NodeDeleting(CScopeNode *pNode)
+{
+    LONG_PTR Handle = pNode->Handle;
+    POSITION pos = m_ViewList.GetHeadPosition();
+    while (pos)
+    {
+        CConsoleWnd *pView = m_ViewList.GetNext(pos);
+        pView->OnScopeNodeDeleting(Handle);
+    }
+}
+
+void
+CMainWnd::NodeExpandRequest(CScopeNode *pNode, BOOL bExpand)
+{
+    LONG_PTR Handle = pNode->Handle;
+    CConsoleWnd *pView = GetActiveChildInfo();
+    if (pView)
+        pView->ExpandScopeNode(Handle, bExpand);
+}
+
+void
+CMainWnd::NodeSelectRequest(CScopeNode *pNode)
+{
+    LONG_PTR Handle = pNode->Handle;
+    CConsoleWnd *pView = GetActiveChildInfo();
+    if (pView)
+        pView->SelectScopeNode(Handle);
+}
+
+int
+CMainWnd::AddScopeIcon(HICON hIcon)
+{
+    /* the image list copies the icon */
+    return ImageList_AddIcon(m_hSnapinImageList, hIcon);
+}
+
+HWND
+CMainWnd::GetMainWindow()
+{
+    return m_hWnd;
+}
+
+int
+CMainWnd::ShowMessage(PCWSTR pszText, PCWSTR pszTitle, UINT uStyle)
+{
+    return ::MessageBoxW(m_hWnd, pszText, pszTitle, uStyle);
+}
+
+void
+CMainWnd::SetStatusText(PCWSTR pszText)
+{
+    CConsoleWnd *pView = GetActiveChildInfo();
+    if (pView)
+        pView->SetStatusBarText((LPWSTR)pszText);
+}
+
+HRESULT
+CMainWnd::UpdateAllViews(IDataObject *pDataObject, LPARAM Data, LONG_PTR Hint)
+{
+    /* a view can be closed by what the snap-in does: take them one at a time from a copy of the list */
+    CPtrVec<CConsoleWnd> Views;
+    POSITION pos = m_ViewList.GetHeadPosition();
+    while (pos)
+    {
+        CConsoleWnd *console = (CConsoleWnd *)m_ViewList.GetNext(pos);
+        if (console)
+            Views.Add(console);
+    }
+
+    for (SIZE_T i = 0; i < Views.Count(); i++)
+    {
+        CConsoleWnd *console = Views.At(i);
+        BOOL bStillThere = FALSE;
+        pos = m_ViewList.GetHeadPosition();
+        while (pos)
+        {
+            if ((CConsoleWnd *)m_ViewList.GetNext(pos) == console)
+                bStillThere = TRUE;
+        }
+        if (bStillThere)
+            console->ViewChange(pDataObject, Data, Hint);
+    }
+    return S_OK;
+}
+
+VOID
 CMainWnd::UpdateViews()
 {
     CConsoleWnd *console;
     POSITION pos;
+
+    ActivateScope();
 
     pos = m_ViewList.GetHeadPosition();
     while (pos)
@@ -1038,13 +1426,12 @@ CMainWnd::SaveMscFile(const CAtlString &FileName)
     /* <Views> */
     CHK_HR(mscFile->CreateAndAddElementNode(L"Views", pRootNode, &pViewsNode));
     pos = m_ViewList.GetHeadPosition();
-    do
+    while (pos != NULL)
     {
         console = (CConsoleWnd*)m_ViewList.GetNext(pos);
         if (console)
             console->SaveView(mscFile, pViewsNode);
-
-    } while (pos != NULL);
+    }
     SAFE_RELEASE(pViewsNode); /* </Views> */
 
     /* <ScopeTree> */
@@ -1098,6 +1485,7 @@ CMainWnd::LoadMscFile(const CAtlString &FileName)
     HRESULT hr = S_OK;
 
     m_TempNodeMap = new CSimpleMap<UINT, CSnapin*>();
+    m_ParsedNodes = 0;
 
     VariantInit(&ProgramMode);
 
@@ -1181,14 +1569,8 @@ done:
 
     delete mscFile;
 
-    if (hr == S_FALSE)
-    {
-//        ::MessageBox(NULL, L"Invalid file!", FileName.GetString(), MB_OK);
-    }
-    else if (hr != S_OK)
-    {
-//        ::MessageBox(NULL, L"Failure!", FileName.GetString(), MB_OK);
-    }
+    if (hr != S_OK)
+        DPRINT1("The console file %S was not loaded: 0x%lx\n", FileName.GetString(), hr);
 
     return ERROR_SUCCESS;
 }

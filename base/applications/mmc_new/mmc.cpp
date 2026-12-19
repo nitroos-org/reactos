@@ -41,11 +41,28 @@ public:
             return E_FAIL;
         }
 
-        LPCWSTR Filename = NULL;
+        /* mmc [file] [/a] */
+        MMC_START_PARAMS Start = { NULL, FALSE };
+        int argc = 0;
+        PWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        if (argv)
+        {
+            for (int i = 1; i < argc; i++)
+            {
+                if (_wcsicmp(argv[i], L"/a") == 0)
+                    Start.bAuthorMode = TRUE;
+                else if (argv[i][0] != L'/' && Start.pszFileName == NULL)
+                    Start.pszFileName = argv[i];
+            }
+        }
 
-        if (!m_MainWnd.Create(NULL, NULL, L"",
-                                WS_OVERLAPPEDWINDOW | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, WS_EX_WINDOWEDGE,
-                                0U, (LPVOID)Filename))
+        BOOL bCreated = m_MainWnd.Create(NULL, NULL, L"",
+                                         WS_OVERLAPPEDWINDOW | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, WS_EX_WINDOWEDGE,
+                                         0U, (LPVOID)&Start) != NULL;
+        if (argv)
+            LocalFree(argv);
+
+        if (!bCreated)
         {
             DPRINT1("ERROR: Failed to create m_MainWnd\n");
             return E_FAIL;

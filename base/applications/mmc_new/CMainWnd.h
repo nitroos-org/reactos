@@ -20,8 +20,16 @@
 
 #define MAX_RECENT_FILES    4
 
+/* What mmc.exe was started with: [file] [/a] */
+typedef struct _MMC_START_PARAMS
+{
+    PCWSTR pszFileName;     /* NULL: a new console */
+    BOOL bAuthorMode;       /* /a */
+} MMC_START_PARAMS, *PMMC_START_PARAMS;
+
 class CMainWnd :
-    public CWindowImpl<CMainWnd>
+    public CWindowImpl<CMainWnd>,
+    public IScopeHost
 {
 private:
     CWndProcThunk m_FrameThunk;
@@ -49,7 +57,24 @@ private:
     CSnapin *m_RootNode;
     UINT m_NextNodeId;
 
+    CScopeTree *m_pScopeTree;
+    UINT m_ParsedNodes;
+
     CAtlList<CRecentFileEntry *> m_RecentFilesList;
+
+    /* The Action menu is one Win32 menu shared by all windows. The snap-in items in it belong to this object: it records
+       where they are and which window made them, removes them before it adds a set, and lets only that window run them. */
+    HMENU m_hActionMenu = NULL;
+    int m_ActionMenuStart = 0;
+    UINT m_ActionMenuCount = 0;
+    CConsoleWnd *m_pActionMenuOwner = NULL;
+    /* While a menu is open the set is not rebuilt: the labels on screen and the window that runs the choice must stay
+       the ones the menu was built for. A rebuild that was asked for meanwhile is done when the menu has closed. */
+    UINT m_MenuOpen = 0;
+    BOOL m_bActionDirty = FALSE;
+    BOOL m_bActionBuilding = FALSE;
+    /* the Action set may run a command only from when its popup opened until its choice has been handled */
+    BOOL m_bActionArmed = FALSE;
 
 public:
     CWindow m_MDIClient;
@@ -66,8 +91,14 @@ public:
         MESSAGE_HANDLER(WM_CLOSE, OnClose)
         MESSAGE_HANDLER(WM_SIZE, OnSize)
         MESSAGE_HANDLER(WM_USER_CLOSE_CHILD, OnCloseChild)
+        MESSAGE_HANDLER(WM_USER_LOAD_FILE, OnLoadFile)
         MESSAGE_HANDLER(WM_NOTIFY, OnNotify)
         MESSAGE_HANDLER(WM_MENUSELECT, OnMenuSelect)
+        MESSAGE_HANDLER(WM_INITMENUPOPUP, OnInitMenuPopup)
+        MESSAGE_HANDLER(WM_ENTERMENULOOP, OnEnterMenuLoop)
+        MESSAGE_HANDLER(WM_EXITMENULOOP, OnExitMenuLoop)
+        MESSAGE_HANDLER(WM_USER_MENU_CLOSED, OnMenuClosed)
+        COMMAND_RANGE_HANDLER(IDM_SNAPIN_FIRST, IDM_SNAPIN_LAST, OnSnapinMenuCommand)
 
         COMMAND_ID_HANDLER(IDM_FILE_NEW, OnFileNew)
         COMMAND_ID_HANDLER(IDM_FILE_OPEN, OnFileOpen)
@@ -143,8 +174,7 @@ private:
 
     void InitMain()
     {
-        delete m_RootNode;
-        m_RootNode = NULL;
+        ResetScope();
 
         m_DocumentMode = DocumentMode_Author;
         m_LogicalReadOnly = FALSE;
@@ -189,10 +219,16 @@ public:
     LRESULT OnCreate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnSize(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnCloseChild(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+    LRESULT OnLoadFile(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnDestroy(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnClose(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnNotify(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnMenuSelect(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+    LRESULT OnInitMenuPopup(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+    LRESULT OnEnterMenuLoop(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+    LRESULT OnExitMenuLoop(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+    LRESULT OnMenuClosed(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+    LRESULT OnSnapinMenuCommand(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
 
     LRESULT OnFileNew(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
     LRESULT OnFileOpen(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
@@ -255,8 +291,36 @@ public:
 
     CSnapin *GetRootSnapin();
 
+    /* The scope tree and the snap-ins behind it */
+    CScopeTree *ScopeTree() { return m_pScopeTree; }
+    VOID ResetScope();
+    VOID ActivateScope();
+    VOID ExpandScopeNode(LONG_PTR Handle);
+    BOOL CountParsedNode() { return ++m_ParsedNodes <= MMC_MAX_FILE_NODES; }
+
+    // IScopeHost
+    virtual void NodeInserted(CScopeNode *pNode);
+    virtual void NodeChanged(CScopeNode *pNode);
+    virtual void NodeDeleting(CScopeNode *pNode);
+    virtual void NodeExpandRequest(CScopeNode *pNode, BOOL bExpand);
+    virtual void NodeSelectRequest(CScopeNode *pNode);
+    virtual int AddScopeIcon(HICON hIcon);
+    virtual HRESULT UpdateAllViews(IDataObject *pDataObject, LPARAM Data, LONG_PTR Hint);
+    virtual HWND GetMainWindow();
+    virtual int ShowMessage(PCWSTR pszText, PCWSTR pszTitle, UINT uStyle);
+    virtual void SetStatusText(PCWSTR pszText);
+
     VOID RegisterView(CConsoleWnd *pView);
     VOID UnregisterView(CConsoleWnd *pView);
+
+    /* The snap-in items of the Action menu: take the old set out, put the set of pWnd (NULL: none) in. */
+    VOID RefreshActionMenu(CConsoleWnd *pWnd, BOOL bPopupOpening = FALSE);
+    BOOL IsActiveChild(CConsoleWnd *pWnd) { return pWnd != NULL && GetActiveChildInfo() == pWnd; }
+    /* The window is going away: its items leave the menu */
+    VOID ForgetActionMenuOwner(CConsoleWnd *pWnd);
+    /* A menu of a window (its context menu) is open or has closed: the Action set is left alone meanwhile */
+    VOID BeginMenu();
+    VOID EndMenu();
     UINT GetNextNodeId();
     VOID UpdateNextNodeId(UINT NodeId);
     DOCUMENT_MODE GetDocumentMode();
