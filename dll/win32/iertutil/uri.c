@@ -4877,6 +4877,7 @@ static HRESULT WINAPI PersistStream_Load(IPersistStream *iface, IStream *pStm)
     parse.uri = This->raw_uri;
     if(!parse_uri(&parse, This->create_flags)) {
         SysFreeString(This->raw_uri);
+        This->raw_uri = NULL;
         This->create_flags = 0;
         return E_UNEXPECTED;
     }
@@ -4884,6 +4885,7 @@ static HRESULT WINAPI PersistStream_Load(IPersistStream *iface, IStream *pStm)
     hr = canonicalize_uri(&parse, This, This->create_flags);
     if(FAILED(hr)) {
         SysFreeString(This->raw_uri);
+        This->raw_uri = NULL;
         This->create_flags = 0;
         return hr;
     }
