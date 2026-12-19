@@ -49,6 +49,29 @@ static HRESULT unmarshal_object(const STDOBJREF *stdobjref, struct apartment *ap
 /* private flag indicating that the caller does not want to notify the stub
  * when the proxy disconnects or is destroyed */
 #define SORFP_NOLIFETIMEMGMT SORF_OXRES2
+/* private flag: the data was written for MSHCTX_CROSSCTX (not table-weak) for an object of this process; it is
+ * refused when another process unmarshals it */
+#define SORFP_CROSSCTX SORF_OXRES3
+
+static BOOL crossctx_refused_elsewhere(DWORD dest_context, DWORD mshlflags)
+{
+    return dest_context == MSHCTX_CROSSCTX && !(mshlflags & MSHLFLAGS_TABLEWEAK);
+}
+
+/* the flags of data a proxy writes: the flag above describes only the data written now, and only for an object of
+ * this process (a proxy to an object of another process passes it on unmarked) */
+static ULONG proxy_marshal_flags(OXID oxid, ULONG flags, DWORD dest_context, DWORD mshlflags)
+{
+    struct apartment *apt;
+
+    flags &= ~SORFP_CROSSCTX;
+    if (crossctx_refused_elsewhere(dest_context, mshlflags) && (apt = apartment_findfromoxid(oxid)))
+    {
+        flags |= SORFP_CROSSCTX;
+        apartment_release(apt);
+    }
+    return flags;
+}
 
 /* imported interface proxy */
 struct ifproxy
@@ -276,6 +299,54 @@ union ftmarshaler_data
     IUnknown *object;
 };
 
+/* The data written for an in-process destination holds a pointer valid only in this process. Its GUID field carries
+ * a secret made once per process, with Data1 bound to the destination context, so that data this process did not
+ * write is refused before the pointer is used. */
+static INIT_ONCE ftmarshaler_secret_once = INIT_ONCE_STATIC_INIT;
+static GUID ftmarshaler_secret;
+
+static BOOL WINAPI ftmarshaler_make_secret(INIT_ONCE *once, void *param, void **context)
+{
+    RPC_STATUS status = UuidCreate(&ftmarshaler_secret);
+    return status == RPC_S_OK || status == RPC_S_UUID_LOCAL_ONLY;
+}
+
+static BOOL ftmarshaler_get_tag(DWORD dest_context, GUID *tag)
+{
+    if (!InitOnceExecuteOnce(&ftmarshaler_secret_once, ftmarshaler_make_secret, NULL, NULL))
+        return FALSE;
+    *tag = ftmarshaler_secret;
+    tag->Data1 ^= dest_context;
+    return TRUE;
+}
+
+/* reads the data of an in-process marshal; S_OK only for complete data this process wrote */
+static HRESULT ftmarshaler_read_data(IStream *stream, DWORD *mshlflags, union ftmarshaler_data *data)
+{
+    GUID tag, secret;
+    DWORD context;
+    ULONG read;
+
+    if (IStream_Read(stream, mshlflags, sizeof(*mshlflags), &read) != S_OK || read != sizeof(*mshlflags))
+        return STG_E_READFAULT;
+    if (IStream_Read(stream, data, sizeof(*data), &read) != S_OK || read != sizeof(*data))
+        return STG_E_READFAULT;
+    if (IStream_Read(stream, &tag, sizeof(tag), &read) != S_OK || read != sizeof(tag))
+        return STG_E_READFAULT;
+
+    if (!ftmarshaler_get_tag(0, &secret))
+        return E_UNEXPECTED;
+    context = tag.Data1 ^ secret.Data1;
+    if (memcmp(&tag.Data2, &secret.Data2, sizeof(tag) - FIELD_OFFSET(GUID, Data2)) ||
+        (context != MSHCTX_INPROC && context != MSHCTX_CROSSCTX) ||
+        (sizeof(void *) < sizeof(data->value) && (data->value >> 32)))
+    {
+        WARN("marshal data not written by this process\n");
+        return E_INVALIDARG;
+    }
+    return S_OK;
+}
+
 static HRESULT WINAPI ftmarshaler_GetMarshalSizeMax(IMarshal *iface, REFIID riid, void *pv,
         DWORD dest_context, void *pvDestContext, DWORD mshlflags, DWORD *size)
 {
@@ -313,7 +384,10 @@ static HRESULT WINAPI ftmarshaler_MarshalInterface(IMarshal *iface, IStream *str
     if (dest_context == MSHCTX_INPROC || dest_context == MSHCTX_CROSSCTX)
     {
         union ftmarshaler_data data;
-        GUID unknown_guid = { 0 };
+        GUID unknown_guid;
+
+        if (!ftmarshaler_get_tag(dest_context, &unknown_guid))
+            return E_UNEXPECTED;
 
         data.value = 0;
         hr = IUnknown_QueryInterface((IUnknown *)pv, riid, (void **)&data.object);
@@ -347,19 +421,13 @@ static HRESULT WINAPI ftmarshaler_UnmarshalInterface(IMarshal *iface, IStream *s
 {
     union ftmarshaler_data data;
     DWORD mshlflags;
-    GUID unknown_guid;
     HRESULT hr;
 
     TRACE("%p, %s, %p\n", stream, debugstr_guid(riid), ppv);
 
-    hr = IStream_Read(stream, &mshlflags, sizeof(mshlflags), NULL);
-    if (hr != S_OK) return STG_E_READFAULT;
-
-    hr = IStream_Read(stream, &data, sizeof(data), NULL);
-    if (hr != S_OK) return STG_E_READFAULT;
-
-    hr = IStream_Read(stream, &unknown_guid, sizeof(unknown_guid), NULL);
-    if (hr != S_OK) return STG_E_READFAULT;
+    *ppv = NULL;
+    hr = ftmarshaler_read_data(stream, &mshlflags, &data);
+    if (hr != S_OK) return hr;
 
     hr = IUnknown_QueryInterface(data.object, riid, ppv);
     if (!(mshlflags & (MSHLFLAGS_TABLEWEAK | MSHLFLAGS_TABLESTRONG)))
@@ -372,19 +440,12 @@ static HRESULT WINAPI ftmarshaler_ReleaseMarshalData(IMarshal *iface, IStream *s
 {
     union ftmarshaler_data data;
     DWORD mshlflags;
-    GUID unknown_guid;
     HRESULT hr;
 
     TRACE("%p\n", stream);
 
-    hr = IStream_Read(stream, &mshlflags, sizeof(mshlflags), NULL);
-    if (hr != S_OK) return STG_E_READFAULT;
-
-    hr = IStream_Read(stream, &data, sizeof(data), NULL);
-    if (hr != S_OK) return STG_E_READFAULT;
-
-    hr = IStream_Read(stream, &unknown_guid, sizeof(unknown_guid), NULL);
-    if (hr != S_OK) return STG_E_READFAULT;
+    hr = ftmarshaler_read_data(stream, &mshlflags, &data);
+    if (hr != S_OK) return hr;
 
     IUnknown_Release(data.object);
     return S_OK;
@@ -768,6 +829,12 @@ static HRESULT std_unmarshal_interface(MSHCTX dest_context, void *dest_context_d
             hres = CO_E_OBJNOTCONNECTED;
         }
     }
+    else if (obj.std.flags & SORFP_CROSSCTX)
+    {
+        /* data written for a cross-context destination is refused here when used by another process */
+        WARN("cross-context marshal of OXID %s used in another process\n", wine_dbgstr_longlong(obj.std.oxid));
+        hres = E_INVALIDARG;
+    }
     else
         TRACE("Treating unmarshal from OXID %s as inter-process\n",
             wine_dbgstr_longlong(obj.std.oxid));
@@ -889,6 +956,8 @@ HRESULT marshal_object(struct apartment *apt, STDOBJREF *stdobjref, REFIID riid,
         stdobjref->flags |= SORFP_TABLEWEAK;
     if (mshlflags & MSHLFLAGS_NOPING)
         stdobjref->flags |= SORF_NOPING;
+    if (crossctx_refused_elsewhere(dest_context, mshlflags))
+        stdobjref->flags |= SORFP_CROSSCTX;
     stdobjref->oid = manager->oid;
 
     tablemarshal = ((mshlflags & MSHLFLAGS_TABLESTRONG) || (mshlflags & MSHLFLAGS_TABLEWEAK));
@@ -1170,6 +1239,7 @@ static HRESULT WINAPI Proxy_MarshalInterface(
         STDOBJREF stdobjref = ifproxy->stdobjref;
 
         stdobjref.cPublicRefs = 0;
+        stdobjref.flags = proxy_marshal_flags(This->oxid, stdobjref.flags, dwDestContext, mshlflags);
 
         if ((mshlflags != MSHLFLAGS_TABLEWEAK) &&
             (mshlflags != MSHLFLAGS_TABLESTRONG))
@@ -1254,6 +1324,8 @@ static HRESULT WINAPI Proxy_MarshalInterface(
             {
                 OBJREF objref;
 
+                qiresults->std.flags = proxy_marshal_flags(This->oxid, qiresults->std.flags, dwDestContext,
+                                                           mshlflags);
                 fill_std_objref(&objref, riid, &qiresults->std);
                 hr = IStream_Write(pStm, &objref, FIELD_OFFSET(OBJREF,
                             u_objref.u_standard.saResAddr.aStringArray), NULL);
