@@ -396,6 +396,15 @@ test_list_view(void)
     ok(S.TextAt(0, 0) == L"gamma" && S.TextAt(2, 0) == L"alpha", "sorted descending\n");
     ok(g_Test.Result->Sort(7, 0, 0) == E_INVALIDARG, "a column that is not there\n");
 
+    /* GetColumnFilter: not supported, and the out values are defined */
+    DWORD FilterType = 0x1234;
+    MMC_FILTERDATA FilterData;
+    memset(&FilterData, 0xAA, sizeof(FilterData));
+    HRESULT hrFilter = g_Test.Header->GetColumnFilter(0, &FilterType, &FilterData);
+    ok(hrFilter == E_NOTIMPL, "GetColumnFilter: 0x%lx\n", hrFilter);
+    ok(FilterType == 0 && FilterData.pszText == NULL && FilterData.cchTextMax == 0 && FilterData.lValue == 0,
+       "the out values were cleared: %lu\n", FilterType);
+
     /* view modes */
     long Mode = -1;
     long Modes[4] = { MMCLV_VIEWSTYLE_ICON, MMCLV_VIEWSTYLE_SMALLICON, MMCLV_VIEWSTYLE_LIST, MMCLV_VIEWSTYLE_REPORT };
