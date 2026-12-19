@@ -354,11 +354,69 @@ static BOOL GetProductPackageName(const struct TestIds *t, WCHAR *pszName, DWORD
     return bOk;
 }
 
+/* What the registration of the product says (ReactOS's own contract: the layout is the Installer's, what Windows
+   leaves after a failed reinstall is not measured) */
+struct Registration
+{
+    WCHAR szDisplayName[100];   /* InstallProperties */
+    WCHAR szUninstallName[100]; /* the Uninstall key */
+    WCHAR szProductName[100];   /* Installer\Products */
+    WCHAR szPackageName[100];
+    WCHAR szFeature[200];       /* Installer\Features, the value of the feature Main */
+};
+
+static void ReadRegistryString(LPCWSTR pszKey, LPCWSTR pszValue, WCHAR *psz, DWORD cch)
+{
+    HKEY hKey;
+    DWORD cb = cch * sizeof(WCHAR), dwType;
+
+    psz[0] = UNICODE_NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, pszKey, 0, KEY_QUERY_VALUE | TEST_VIEW, &hKey))
+        return;
+    if (RegQueryValueExW(hKey, pszValue, NULL, &dwType, (LPBYTE)psz, &cb))
+        psz[0] = UNICODE_NULL;
+    RegCloseKey(hKey);
+}
+
+static void ReadRegistration(const struct TestIds *t, struct Registration *p)
+{
+    WCHAR szSquashed[40], szKey[300];
+
+    SquashGuid(t->szProduct, szSquashed);
+    StringCchPrintfW(szKey, ARRAYSIZE(szKey),
+                     L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData\\S-1-5-18\\Products\\%s\\InstallProperties", szSquashed);
+    ReadRegistryString(szKey, L"DisplayName", p->szDisplayName, ARRAYSIZE(p->szDisplayName));
+    StringCchPrintfW(szKey, ARRAYSIZE(szKey), L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\%s", t->szProduct);
+    ReadRegistryString(szKey, L"DisplayName", p->szUninstallName, ARRAYSIZE(p->szUninstallName));
+    StringCchPrintfW(szKey, ARRAYSIZE(szKey), L"SOFTWARE\\Classes\\Installer\\Products\\%s", szSquashed);
+    ReadRegistryString(szKey, L"ProductName", p->szProductName, ARRAYSIZE(p->szProductName));
+    ReadRegistryString(szKey, L"PackageName", p->szPackageName, ARRAYSIZE(p->szPackageName));
+    StringCchPrintfW(szKey, ARRAYSIZE(szKey), L"SOFTWARE\\Classes\\Installer\\Features\\%s", szSquashed);
+    ReadRegistryString(szKey, L"Main", p->szFeature, ARRAYSIZE(p->szFeature));
+}
+
+/* Has the component a registration key (the clients of the component are its values) */
+static BOOL HasComponentRegistration(LPCWSTR pszComponent)
+{
+    WCHAR szSquashed[40], szKey[300];
+    HKEY hKey;
+
+    SquashGuid(pszComponent, szSquashed);
+    StringCchPrintfW(szKey, ARRAYSIZE(szKey),
+                     L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData\\S-1-5-18\\Components\\%s", szSquashed);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, szKey, 0, KEY_QUERY_VALUE | TEST_VIEW, &hKey))
+        return FALSE;
+    RegCloseKey(hKey);
+    return TRUE;
+}
+
 /* The installed v1 is reinstalled with v2 and the installation fails: the product has v1 still, the installed
-   file and value are there, and a removal takes out v1's file and value (not v2's, which were never there) */
+   file and value are there, and a removal takes out v1's file and value (not v2's, which were never there); the
+   registration is as before the reinstall (ReactOS's contract) */
 START_TEST(MsiReinstallFailed)
 {
     struct TestIds Ids;
+    struct Registration Before, After;
     WCHAR szName[100];
     UINT r;
 
@@ -373,11 +431,29 @@ START_TEST(MsiReinstallFailed)
         {
             ok(IsFileInstalled(&Ids, Ids.szComponent1), "the file of v1 is not installed\n");
             ok(IsValueSet(&Ids, Ids.szName1), "the value of v1 is not set\n");
+            ReadRegistration(&Ids, &Before);
 
             if (CreatePackage(&Ids, L"v2fail.msi", 2, 2, TRUE))
             {
                 r = Install(&Ids, L"v2fail.msi", L"REINSTALL=ALL REINSTALLMODE=vomus");
                 ok(r == ERROR_INSTALL_FAILURE, "failing reinstall with v2: %u, expected %u\n", r, ERROR_INSTALL_FAILURE);
+                if (IsReactOS())
+                {
+                    ReadRegistration(&Ids, &After);
+                    ok(!wcscmp(Before.szDisplayName, L"Reinstall test v1"), "the display name before: \"%S\"\n", Before.szDisplayName);
+                    ok(!wcscmp(After.szDisplayName, Before.szDisplayName), "display name after: \"%S\", before: \"%S\"\n",
+                       After.szDisplayName, Before.szDisplayName);
+                    ok(!wcscmp(After.szUninstallName, Before.szUninstallName), "uninstall name after: \"%S\", before: \"%S\"\n",
+                       After.szUninstallName, Before.szUninstallName);
+                    ok(!wcscmp(After.szProductName, Before.szProductName), "product name after: \"%S\", before: \"%S\"\n",
+                       After.szProductName, Before.szProductName);
+                    ok(!wcscmp(After.szPackageName, Before.szPackageName), "package name after: \"%S\", before: \"%S\"\n",
+                       After.szPackageName, Before.szPackageName);
+                    ok(!wcscmp(After.szFeature, Before.szFeature), "feature after: \"%S\", before: \"%S\"\n",
+                       After.szFeature, Before.szFeature);
+                    ok(HasComponentRegistration(Ids.szComponent1), "the component of v1 lost its registration\n");
+                    ok(!HasComponentRegistration(Ids.szComponent2), "the component of v2 is registered after the failed reinstall\n");
+                }
                 ok(IsFileInstalled(&Ids, Ids.szComponent1), "the file of v1 is gone after the failed reinstall\n");
                 ok(IsValueSet(&Ids, Ids.szName1), "the value of v1 is gone after the failed reinstall\n");
                 ok(!IsFileInstalled(&Ids, Ids.szComponent2), "the file of v2 is there after the failed reinstall\n");
@@ -392,6 +468,11 @@ START_TEST(MsiReinstallFailed)
             ok(r == ERROR_SUCCESS, "removal of the product: %u\n", r);
             ok(MsiQueryProductStateW(Ids.szProduct) != INSTALLSTATE_DEFAULT, "the product is installed after its removal\n");
             ok(!IsValueSet(&Ids, Ids.szName1), "the value of v1 is still set after the removal\n");
+            if (IsReactOS())
+            {
+                ok(!HasComponentRegistration(Ids.szComponent1), "the component of v1 is registered after the removal\n");
+                ok(!HasComponentRegistration(Ids.szComponent2), "the component of v2 is registered after the removal\n");
+            }
         }
     }
 
