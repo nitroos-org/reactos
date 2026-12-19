@@ -532,6 +532,7 @@ static DirRef findElement(StorageBaseImpl *storage, DirRef storageEntry,
     const OLECHAR *name, DirEntry *data)
 {
   DirRef currentEntry;
+  ULONG steps = 0, limit = StorageBaseImpl_GetDirEntryCount(storage);
 
   /* Read the storage entry to find the root of the tree. */
   StorageBaseImpl_ReadDirEntry(storage, storageEntry, data);
@@ -541,6 +542,10 @@ static DirRef findElement(StorageBaseImpl *storage, DirRef storageEntry,
   while (currentEntry != DIRENTRY_NULL)
   {
     LONG cmp;
+
+    /* A loop in the tree is not a walk of the entries: refuse it (not found, as for an unreadable entry). */
+    if (++steps > limit)
+      return DIRENTRY_NULL;
 
     /* An unreadable child id would leave data unchanged and repeat this step forever. */
     if (FAILED(StorageBaseImpl_ReadDirEntry(storage, currentEntry, data)))
@@ -577,6 +582,7 @@ static HRESULT findTreeParent(StorageBaseImpl *storage, DirRef storageEntry,
 {
   DirRef childEntry;
   DirEntry childData;
+  ULONG steps = 0, limit = StorageBaseImpl_GetDirEntryCount(storage);
 
   /* Read the storage entry to find the root of the tree. */
   StorageBaseImpl_ReadDirEntry(storage, storageEntry, parentData);
@@ -590,6 +596,11 @@ static HRESULT findTreeParent(StorageBaseImpl *storage, DirRef storageEntry,
   {
     LONG cmp;
     HRESULT hr;
+
+    /* No walk of a valid tree visits more entries than there are. */
+    if (++steps > limit)
+      /* The code is the neighbouring path's; not measured on Windows. */
+      return STG_E_DOCFILECORRUPT;
 
     if (FAILED(hr = StorageBaseImpl_ReadDirEntry(storage, childEntry, &childData)))
       return hr;
@@ -679,6 +690,7 @@ static HRESULT insertIntoTree(
      */
     BOOL found = FALSE;
     DirRef current, next, previous, currentEntryId;
+    ULONG steps = 1, limit = StorageBaseImpl_GetDirEntryCount(This);
 
     /*
      * Keep a reference to the root of the storage's element tree
@@ -701,6 +713,11 @@ static HRESULT insertIntoTree(
     while (!found)
     {
       LONG diff = entryNameCmp( newEntry.name, currentEntry.name);
+
+      /* No descent of a valid tree visits more entries than there are. */
+      if (++steps > limit)
+        /* The code is the neighbouring path's; not measured on Windows. */
+        return STG_E_DOCFILECORRUPT;
 
       if (diff < 0)
       {
@@ -968,6 +985,7 @@ static HRESULT IEnumSTATSTGImpl_GetNextRef(
   DirEntry entry;
   HRESULT hr;
   WCHAR result_name[DIRENTRY_NAME_MAX_LEN];
+  ULONG steps = 0, limit = StorageBaseImpl_GetDirEntryCount(This->parentStorage);
 
   TRACE("%p,%p\n", This, ref);
 
@@ -977,6 +995,14 @@ static HRESULT IEnumSTATSTGImpl_GetNextRef(
 
   while (SUCCEEDED(hr) && searchNode != DIRENTRY_NULL)
   {
+    /* No search of a valid tree visits more entries than there are. */
+    if (++steps > limit)
+    {
+      /* The code is the neighbouring path's; not measured on Windows. */
+      hr = STG_E_DOCFILECORRUPT;
+      break;
+    }
+
     hr = StorageBaseImpl_ReadDirEntry(This->parentStorage, searchNode, &entry);
 
     if (SUCCEEDED(hr))
@@ -5284,6 +5310,17 @@ static void StorageImpl_Destroy(StorageBaseImpl* iface)
 }
 
 
+static ULONG StorageImpl_GetDirEntryCount(StorageBaseImpl *base)
+{
+  StorageImpl *This = (StorageImpl*)base;
+  ULONGLONG count;
+
+  if (!This->rootBlockChain)
+    return 0;
+  count = (ULONGLONG)BlockChainStream_GetCount(This->rootBlockChain) * (This->bigBlockSize / RAW_DIRENTRY_SIZE);
+  return count > 0xfffffffe ? 0xfffffffe : (ULONG)count;
+}
+
 static const StorageBaseImplVtbl StorageImpl_BaseVtbl =
 {
   StorageImpl_Destroy,
@@ -5301,7 +5338,8 @@ static const StorageBaseImplVtbl StorageImpl_BaseVtbl =
   StorageImpl_GetTransactionSig,
   StorageImpl_SetTransactionSig,
   StorageImpl_LockTransaction,
-  StorageImpl_UnlockTransaction
+  StorageImpl_UnlockTransaction,
+  StorageImpl_GetDirEntryCount
 };
 
 
@@ -5608,6 +5646,13 @@ static const IStorageVtbl StorageInternalImpl_Vtbl =
     StorageBaseImpl_Stat
 };
 
+static ULONG StorageInternalImpl_GetDirEntryCount(StorageBaseImpl *base)
+{
+  StorageInternalImpl* This = (StorageInternalImpl*) base;
+
+  return StorageBaseImpl_GetDirEntryCount(This->parentStorage);
+}
+
 static const StorageBaseImplVtbl StorageInternalImpl_BaseVtbl =
 {
   StorageInternalImpl_Destroy,
@@ -5625,7 +5670,8 @@ static const StorageBaseImplVtbl StorageInternalImpl_BaseVtbl =
   StorageInternalImpl_GetTransactionSig,
   StorageInternalImpl_SetTransactionSig,
   StorageInternalImpl_LockTransaction,
-  StorageInternalImpl_UnlockTransaction
+  StorageInternalImpl_UnlockTransaction,
+  StorageInternalImpl_GetDirEntryCount
 };
 
 static StorageInternalImpl* StorageInternalImpl_Construct(
@@ -6518,6 +6564,21 @@ static const IStorageVtbl TransactedSnapshotImpl_Vtbl =
     StorageBaseImpl_Stat
 };
 
+/* The entries of the parent, and those that exist only here. */
+static ULONG TransactedSnapshotImpl_GetDirEntryCount(StorageBaseImpl *base)
+{
+  TransactedSnapshotImpl* This = (TransactedSnapshotImpl*) base;
+  ULONG count = StorageBaseImpl_GetDirEntryCount(This->transactedParent);
+  ULONG i;
+
+  for (i = 0; i < This->entries_size && count != 0xfffffffe; i++)
+  {
+    if (This->entries[i].inuse && This->entries[i].transactedParentEntry == DIRENTRY_NULL)
+      count++;
+  }
+  return count;
+}
+
 static const StorageBaseImplVtbl TransactedSnapshotImpl_BaseVtbl =
 {
   TransactedSnapshotImpl_Destroy,
@@ -6535,7 +6596,8 @@ static const StorageBaseImplVtbl TransactedSnapshotImpl_BaseVtbl =
   TransactedSnapshotImpl_GetTransactionSig,
   TransactedSnapshotImpl_SetTransactionSig,
   TransactedSnapshotImpl_LockTransaction,
-  TransactedSnapshotImpl_UnlockTransaction
+  TransactedSnapshotImpl_UnlockTransaction,
+  TransactedSnapshotImpl_GetDirEntryCount
 };
 
 static HRESULT TransactedSnapshotImpl_Construct(StorageBaseImpl *parentStorage,
@@ -6854,6 +6916,13 @@ static const IStorageVtbl TransactedSharedImpl_Vtbl =
     StorageBaseImpl_Stat
 };
 
+static ULONG TransactedSharedImpl_GetDirEntryCount(StorageBaseImpl *base)
+{
+  TransactedSharedImpl* This = (TransactedSharedImpl*) base;
+
+  return StorageBaseImpl_GetDirEntryCount(&This->scratch->base);
+}
+
 static const StorageBaseImplVtbl TransactedSharedImpl_BaseVtbl =
 {
   TransactedSharedImpl_Destroy,
@@ -6871,7 +6940,8 @@ static const StorageBaseImplVtbl TransactedSharedImpl_BaseVtbl =
   TransactedSharedImpl_GetTransactionSig,
   TransactedSharedImpl_SetTransactionSig,
   TransactedSharedImpl_LockTransaction,
-  TransactedSharedImpl_UnlockTransaction
+  TransactedSharedImpl_UnlockTransaction,
+  TransactedSharedImpl_GetDirEntryCount
 };
 
 static HRESULT TransactedSharedImpl_Construct(StorageBaseImpl *parentStorage,

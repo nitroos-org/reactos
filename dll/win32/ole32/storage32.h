@@ -253,6 +253,7 @@ struct StorageBaseImplVtbl {
   HRESULT (*SetTransactionSig)(StorageBaseImpl*,ULONG);
   HRESULT (*LockTransaction)(StorageBaseImpl*,BOOL);
   HRESULT (*UnlockTransaction)(StorageBaseImpl*,BOOL);
+  ULONG (*GetDirEntryCount)(StorageBaseImpl*);
 };
 
 static inline void StorageBaseImpl_Destroy(StorageBaseImpl *This)
@@ -350,6 +351,12 @@ static inline HRESULT StorageBaseImpl_LockTransaction(StorageBaseImpl *This, BOO
 static inline HRESULT StorageBaseImpl_UnlockTransaction(StorageBaseImpl *This, BOOL write)
 {
   return This->baseVtbl->UnlockTransaction(This, write);
+}
+
+/* The number of directory entries there are: no walk of a valid tree visits more. */
+static inline ULONG StorageBaseImpl_GetDirEntryCount(StorageBaseImpl *This)
+{
+  return This->baseVtbl->GetDirEntryCount(This);
 }
 
 /****************************************************************************
