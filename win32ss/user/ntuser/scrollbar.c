@@ -457,6 +457,20 @@ static BOOL SCROLL_GetScrollBarInfo(HWND hwnd, LONG idObject, LPSCROLLBARINFO in
     return TRUE;
 }
 #endif
+/* After a callout: whether the scroll bar data of the window is still there, and the pointers to it
+   fetched again (the blocks they point into are freed when the window is destroyed) */
+static BOOL
+IntRefetchScrollData(PWND Window, INT nBar, PSCROLLBARINFO *ppsbi, LPSCROLLINFO *ppInfo, PSBDATA *ppSBData)
+{
+   if ((Window->state & WNDS_DESTROYED) || !Window->pSBInfo || !Window->pSBInfoex)
+      return FALSE;
+
+   *ppsbi = IntGetScrollbarInfoFromWindow(Window, nBar);
+   *ppInfo = IntGetScrollInfoFromWindow(Window, nBar);
+   *ppSBData = IntGetSBData(Window, nBar);
+   return *ppSBData != NULL;
+}
+
 static DWORD FASTCALL
 co_IntSetScrollInfo(PWND Window, INT nBar, LPCSCROLLINFO lpsi, BOOL bRedraw)
 {
@@ -607,15 +621,25 @@ co_IntSetScrollInfo(PWND Window, INT nBar, LPCSCROLLINFO lpsi, BOOL bRedraw)
       }
    }
 
+   /* Showing or hiding the bar and redrawing it send messages to the window: its scroll bar
+      data can be gone afterwards (the window destroyed), so it is looked at again each time */
    if (action & SA_SSI_HIDE)
    {
       co_UserShowScrollBar(Window, nBar, FALSE, FALSE);
+      if (!IntRefetchScrollData(Window, nBar, &psbi, &Info, &pSBData))
+         return 0;
    }
    else
    {
       if (action & SA_SSI_SHOW)
-         if (co_UserShowScrollBar(Window, nBar, TRUE, TRUE))
+      {
+         BOOL bPainted = co_UserShowScrollBar(Window, nBar, TRUE, TRUE);
+
+         if (!IntRefetchScrollData(Window, nBar, &psbi, &Info, &pSBData))
+            return 0;
+         if (bPainted)
             return lpsi->fMask & SIF_PREVIOUSPOS ? OldPos : pSBData->pos; // SetWindowPos() already did the painting
+      }
 
       switch (nBar)
       {
@@ -665,6 +689,10 @@ co_IntSetScrollInfo(PWND Window, INT nBar, LPCSCROLLINFO lpsi, BOOL bRedraw)
          }
       }
    }
+
+   /* The redraw above sent messages too */
+   if (!IntRefetchScrollData(Window, nBar, &psbi, &Info, &pSBData))
+      return 0;
 
    if (bChangeParams && (nBar == SB_HORZ || nBar == SB_VERT) && (lpsi->fMask & SIF_DISABLENOSCROLL))
       IntEnableScrollBar(nBar == SB_HORZ, psbi, Window->pSBInfo->WSBflags);
@@ -802,6 +830,10 @@ co_IntCreateScrollBars(PWND Window)
    Window->pSBInfo->Horz.posMax = 100;
 
    co_WinPosGetNonClientSize(Window, &Window->rcWindow, &Window->rcClient);
+
+   /* That sent WM_NCCALCSIZE: the window can have been destroyed, and the blocks freed, meanwhile */
+   if ((Window->state & WNDS_DESTROYED) || !Window->pSBInfo || !Window->pSBInfoex)
+      return FALSE;
 
    for(s = SB_HORZ; s <= SB_VERT; s++)
    {
