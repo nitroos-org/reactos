@@ -92,7 +92,14 @@ target_include_directories(gdi32_wow64_apitest PRIVATE ${REACTOS_SOURCE_DIR}/win
 add_importlibs(gdi32_wow64_apitest gdi32 user32)
 
 # WM_GETDLGCODE, the pointer messages (WM_HELP, WM_COMPAREITEM, ...) and friends reach win32k through the 32-bit message thunk
-add_wow64_apitest(user32 CallNextHookCallWnd ComboDroppedControlRect EditGetLine WmGetDlgCode WmPointerMessages WmMenuDragIme WmDde WmDdeml ScreenDesktopReads WinEventWow64)
+set(USER32_MEMORY_ROWS)
+# The rows of the window manager that take memory of the caller, as PE32 programs (each is there with its own change)
+foreach(row UserMemorySpi UserMemoryWinsta UserMemoryIcon UserMemoryMisc)
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../user32/${row}.c)
+        list(APPEND USER32_MEMORY_ROWS ${row})
+    endif()
+endforeach()
+add_wow64_apitest(user32 ${USER32_MEMORY_ROWS} CallNextHookCallWnd ComboDroppedControlRect EditGetLine WmGetDlgCode WmPointerMessages WmMenuDragIme WmDde WmDdeml ScreenDesktopReads WinEventWow64)
 add_importlibs(user32_wow64_apitest imm32 user32 gdi32)
 
 target_sources(advapi32_wow64_apitest PRIVATE ../advapi32/RegWow64Review.c)
