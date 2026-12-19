@@ -104,6 +104,17 @@ static void user_buffer_check(ULONG *pFlags, const unsigned char *buffer, ULONG 
     }
 }
 
+/* The in-process forms carry a handle that is only valid in the process that marshalled it, and the marshal routines
+ * write them only for MSHCTX_INPROC: refuse one received for another context, as a marker the routine does not know. */
+static void user_inproc_check(ULONG *pFlags, ULONG context)
+{
+    if ((context == WDT_INPROC_CALL || context == WDT_INPROC64_CALL) && LOWORD(*pFlags) != MSHCTX_INPROC)
+    {
+        ERR("in-process form %#lx received for context %#x\n", context, LOWORD(*pFlags));
+        RaiseException(RPC_S_INVALID_TAG, 0, 0, NULL);
+    }
+}
+
 /******************************************************************************
  *           HMETAFILE_UserSize [OLE32.@]
  *
@@ -240,6 +251,7 @@ unsigned char * __RPC_USER HMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned char 
     user_buffer_check(pFlags, pBuffer, 1, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
+    user_inproc_check(pFlags, fContext);
 
     if (((fContext == WDT_INPROC_CALL) && (sizeof(*phmf) < 8)) ||
         ((fContext == WDT_INPROC64_CALL) && (sizeof(*phmf) == 8)))
@@ -442,6 +454,7 @@ unsigned char * __RPC_USER HENHMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned ch
     user_buffer_check(pFlags, pBuffer, 1, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
+    user_inproc_check(pFlags, fContext);
 
     if (((fContext == WDT_INPROC_CALL) && (sizeof(*phEmf) < 8)) ||
         ((fContext == WDT_INPROC64_CALL) && (sizeof(*phEmf) == 8)))
@@ -654,6 +667,7 @@ unsigned char * __RPC_USER HMETAFILEPICT_UserUnmarshal(ULONG *pFlags, unsigned c
     user_buffer_check(pFlags, pBuffer, 1, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
+    user_inproc_check(pFlags, fContext);
 
     if ((fContext == WDT_INPROC_CALL) || fContext == WDT_INPROC64_CALL)
     {

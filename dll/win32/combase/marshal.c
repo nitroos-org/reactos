@@ -894,7 +894,7 @@ HRESULT marshal_object(struct apartment *apt, STDOBJREF *stdobjref, REFIID riid,
     tablemarshal = ((mshlflags & MSHLFLAGS_TABLESTRONG) || (mshlflags & MSHLFLAGS_TABLEWEAK));
 
     /* make sure ifstub that we are creating is unique */
-    ifstub = stub_manager_find_ifstub(manager, riid, mshlflags);
+    ifstub = stub_manager_find_ifstub(manager, riid, mshlflags, dest_context);
     if (!ifstub) {
         IRpcStubBuffer *stub = NULL;
 
@@ -2133,9 +2133,29 @@ static HRESULT unmarshal_object(const STDOBJREF *stdobjref, struct apartment *ap
         if (hr == E_NOINTERFACE)
         {
             IRpcChannelBuffer *chanbuf;
+            MSHCTX chan_context = proxy_manager->dest_context;
+            void *chan_context_data = proxy_manager->dest_context_data;
+            struct apartment *stub_apt;
+
+            /* For an object of this process the channel takes the context of the ifstub it calls, so that both
+             * ends of a call agree on it; the proxy manager keeps the strongest context seen for marshalling the
+             * proxy on. */
+            if ((stub_apt = apartment_findfromoxid(stdobjref->oxid)))
+            {
+                MSHCTX stub_context;
+                void *stub_context_data;
+
+                if (ipid_get_dest_context(&stdobjref->ipid, &stub_context, &stub_context_data) == S_OK)
+                {
+                    chan_context = stub_context;
+                    chan_context_data = stub_context_data;
+                }
+                apartment_release(stub_apt);
+            }
+
             hr = rpc_create_clientchannel(&stdobjref->oxid, &stdobjref->ipid,
-                    &proxy_manager->oxid_info, riid, proxy_manager->dest_context,
-                    proxy_manager->dest_context_data, &chanbuf, apt);
+                    &proxy_manager->oxid_info, riid, chan_context,
+                    chan_context_data, &chanbuf, apt);
             if (hr == S_OK)
                 hr = proxy_manager_create_ifproxy(proxy_manager, stdobjref, riid, chanbuf, &ifproxy);
         }
