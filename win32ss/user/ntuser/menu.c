@@ -4227,6 +4227,57 @@ static BOOL FASTCALL MENU_SuspendPopup(MTRACKER* pmt, UINT uMsg)
 }
 
 /***********************************************************************
+ *           MenuGetPopupBefore
+ *
+ * The menu whose selected sub-popup is the current menu (the parent in the chain of selected sub-popups that starts
+ * at the top menu). NULL when that chain does not reach the current menu any more: the selection of a menu of the
+ * chain was reset while the popup stayed open (for example the menu bar's selection, by a window activation that
+ * is processed inside the loop). The walk is bounded, so it cannot spin with the USER lock held.
+ */
+static PMENU FASTCALL MENU_GetPopupBefore(MTRACKER *pmt)
+{
+    PMENU MenuPrev, MenuTmp;
+    UINT Depth;
+
+    MenuPrev = MenuTmp = pmt->TopMenu;
+    for (Depth = 0; MenuTmp != pmt->CurrentMenu; Depth++)
+    {
+        MenuPrev = MenuTmp;
+        MenuTmp = MENU_GetSubPopup(MenuPrev);
+        if (!MenuTmp || Depth > 256)
+            return NULL;
+    }
+    return MenuPrev;
+}
+
+/***********************************************************************
+ *           MenuCloseOrphanPopup
+ *
+ * The chain of selected sub-popups no longer reaches the current menu, so MENU_HideSubPopups cannot find its popup
+ * window from the top menu any more. Make the top menu the current one (before any callback), destroy the window of
+ * the orphan popup and tell the owner; the caller ends the tracking.
+ */
+static void FASTCALL MENU_CloseOrphanPopup(MTRACKER *pmt, UINT Flags)
+{
+    PMENU Orphan = pmt->CurrentMenu;
+    PWND pWnd;
+
+    pmt->CurrentMenu = pmt->TopMenu;
+    if (!Orphan || Orphan == pmt->TopMenu || !VerifyMenu(Orphan))
+        return;
+
+    pWnd = ValidateHwndNoErr(Orphan->hWnd);
+    Orphan->hWnd = NULL;
+    if (pWnd)
+        co_UserDestroyWindow(pWnd);
+    if (!(Flags & TPM_NONOTIFY) && VerifyWnd(pmt->OwnerWnd))
+    {
+        co_IntSendMessage(UserHMGetHandle(pmt->OwnerWnd), WM_UNINITMENUPOPUP, (WPARAM)UserHMGetHandle(Orphan),
+                          MAKELPARAM(0, IS_SYSTEM_MENU(Orphan) ? MF_SYSMENU : 0));
+    }
+}
+
+/***********************************************************************
  *           MenuKeyEscape
  *
  * Handle a VK_ESCAPE key event in a menu.
@@ -4239,15 +4290,15 @@ static BOOL FASTCALL MENU_KeyEscape(MTRACKER *pmt, UINT Flags)
   {
       if (pmt->CurrentMenu && (pmt->CurrentMenu->fFlags & MNF_POPUP))
       {
-          PMENU MenuPrev, MenuTmp;
-
-          MenuPrev = MenuTmp = pmt->TopMenu;
+          PMENU MenuPrev;
 
           /* close topmost popup */
-          while (MenuTmp != pmt->CurrentMenu)
+          MenuPrev = MENU_GetPopupBefore(pmt);
+          if (!MenuPrev)
           {
-              MenuPrev = MenuTmp;
-              MenuTmp = MENU_GetSubPopup(MenuPrev);
+              /* the chain is broken: close the orphan popup and end the tracking, as escape from the top menu does */
+              MENU_CloseOrphanPopup(pmt, Flags);
+              return TRUE;
           }
 
           MENU_HideSubPopups(pmt->OwnerWnd, MenuPrev, TRUE, Flags);
@@ -4264,26 +4315,29 @@ static BOOL FASTCALL MENU_KeyEscape(MTRACKER *pmt, UINT Flags)
  *
  * Handle a VK_LEFT key event in a menu.
  */
-static void FASTCALL MENU_KeyLeft(MTRACKER* pmt, UINT Flags, UINT msg)
+static BOOL FASTCALL MENU_KeyLeft(MTRACKER* pmt, UINT Flags, UINT msg)
 {
   PMENU MenuTmp, MenuPrev;
   UINT PrevCol;
 
-  MenuPrev = MenuTmp = pmt->TopMenu;
+  MenuTmp = pmt->TopMenu;
 
   /* Try to move 1 column left (if possible) */
   if ( (PrevCol = MENU_GetStartOfPrevColumn(pmt->CurrentMenu)) != NO_SELECTED_ITEM)
   {
      MENU_SelectItem(pmt->OwnerWnd, pmt->CurrentMenu, PrevCol, TRUE, 0);
-     return;
+     return FALSE;
   }
 
   /* close topmost popup */
-  while (MenuTmp != pmt->CurrentMenu)
+  MenuPrev = MENU_GetPopupBefore(pmt);
+  if (!MenuPrev)
   {
-      MenuPrev = MenuTmp;
-      MenuTmp = MENU_GetSubPopup(MenuPrev);
+      /* the chain of selected sub-popups is broken: close the orphan popup and end the tracking */
+      MENU_CloseOrphanPopup(pmt, Flags);
+      return TRUE;
   }
+  MenuTmp = pmt->CurrentMenu; /* as the end of the walk: the menu that is being closed */
 
   MENU_HideSubPopups(pmt->OwnerWnd, MenuPrev, TRUE, Flags);
   pmt->CurrentMenu = MenuPrev;
@@ -4305,6 +4359,7 @@ static void FASTCALL MENU_KeyLeft(MTRACKER* pmt, UINT Flags, UINT msg)
                                                  TRUE, Flags);
       }
   }
+  return FALSE;
 }
 
 /***********************************************************************
@@ -4591,7 +4646,9 @@ static INT FASTCALL MENU_TrackMenu(PMENU pmenu, UINT wFlags, INT x, INT y,
                         break;
 
                     case VK_LEFT:
-                        MENU_KeyLeft( &mt, wFlags, msg.message );
+                        /* a callback of the key handling may have ended the tracking (EndMenu): keep that */
+                        if (MENU_KeyLeft( &mt, wFlags, msg.message ))
+                            fInsideMenuLoop = FALSE;
                         break;
 
                     case VK_RIGHT:
