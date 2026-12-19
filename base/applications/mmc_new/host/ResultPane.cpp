@@ -950,7 +950,7 @@ CViewConsoleObj::CResult::Sort(int nColumn, DWORD dwSortOptions, LPARAM lUserPar
     pPane->m_SortColumn = nColumn;
     pPane->m_bSortDescending = (dwSortOptions & RSI_DESCENDING) ? TRUE : FALSE;
     /* Sorting by the text of the column; a snap-in specific comparison (IResultDataCompare) is not used */
-    SendMessageW(pPane->m_hList, LVM_SORTITEMSEX, (WPARAM)pPane, (LPARAM)CResultPane::CompareText);
+    pPane->SortList();
     return S_OK;
 }
 
@@ -1767,28 +1767,96 @@ CResultPane::GetItemText(LONG_PTR ItemHandle, int nCol, CAtlStringW &Text)
     return ItemText(pItem, nCol, Text);
 }
 
+/* The texts of the sort column, collected before the list is sorted: the snap-in is asked for them one by one, and
+   never from inside the comparison that the list view runs. */
+struct SORT_ENTRY
+{
+    LPARAM Handle;
+    WCHAR *Text;
+};
+
+struct SORT_CONTEXT
+{
+    SORT_ENTRY *Entries;
+    int Count;
+    BOOL Descending;
+};
+
+static int __cdecl
+CompareSortHandle(const void *pA, const void *pB)
+{
+    LPARAM A = ((const SORT_ENTRY *)pA)->Handle, B = ((const SORT_ENTRY *)pB)->Handle;
+    return A < B ? -1 : (A > B ? 1 : 0);
+}
+
+static const WCHAR *
+SortTextOf(const SORT_CONTEXT *pCtx, LPARAM Handle)
+{
+    SORT_ENTRY Key;
+    Key.Handle = Handle;
+    Key.Text = NULL;
+    SORT_ENTRY *pFound = (SORT_ENTRY *)bsearch(&Key, pCtx->Entries, pCtx->Count, sizeof(SORT_ENTRY), CompareSortHandle);
+    return (pFound && pFound->Text) ? pFound->Text : L"";
+}
+
 int CALLBACK
 CResultPane::CompareText(LPARAM lParam1, LPARAM lParam2, LPARAM lParamSort)
 {
-    /* LVM_SORTITEMSEX: the lParams are item indexes */
-    CResultPane *pPane = (CResultPane *)lParamSort;
-    CAtlStringW A, B;
+    /* LVM_SORTITEMS: the lParams are the item handles; the texts are in the context */
+    const SORT_CONTEXT *pCtx = (const SORT_CONTEXT *)lParamSort;
+    int Result = CompareStringW(LOCALE_USER_DEFAULT, NORM_IGNORECASE, SortTextOf(pCtx, lParam1), -1,
+                                SortTextOf(pCtx, lParam2), -1) - CSTR_EQUAL;
+    return pCtx->Descending ? -Result : Result;
+}
 
-    for (int i = 0; i < 2; i++)
+void
+CResultPane::SortList()
+{
+    CBusyScope Busy;
+    SORT_CONTEXT Ctx;
+    int Capacity = 0;
+    Ctx.Entries = NULL;
+    Ctx.Count = 0;
+    Ctx.Descending = m_bSortDescending;
+
+    /* the snap-in may add or remove items while it is asked: the count is read again each time */
+    for (int i = 0; i < ListView_GetItemCount(m_hList); i++)
     {
         LVITEMW Lv;
         memset(&Lv, 0, sizeof(Lv));
         Lv.mask = LVIF_PARAM;
-        Lv.iItem = (int)(i == 0 ? lParam1 : lParam2);
-        CResultItem *pItem = NULL;
-        if (SendMessageW(pPane->m_hList, LVM_GETITEMW, 0, (LPARAM)&Lv))
-            pItem = pPane->ItemFromLParam(Lv.lParam);
+        Lv.iItem = i;
+        if (!SendMessageW(m_hList, LVM_GETITEMW, 0, (LPARAM)&Lv))
+            continue;
+
+        if (Ctx.Count == Capacity)
+        {
+            int NewCapacity = Capacity ? Capacity * 2 : 64;
+            SORT_ENTRY *pNew = (SORT_ENTRY *)realloc(Ctx.Entries, NewCapacity * sizeof(SORT_ENTRY));
+            if (pNew == NULL)
+                break;
+            Ctx.Entries = pNew;
+            Capacity = NewCapacity;
+        }
+        SORT_ENTRY &Entry = Ctx.Entries[Ctx.Count++];
+        Entry.Handle = Lv.lParam;
+        Entry.Text = NULL;
+
+        CResultItem *pItem = ItemFromLParam(Lv.lParam);
         if (pItem)
-            pPane->ItemText(pItem, pPane->m_SortColumn, i == 0 ? A : B);
+        {
+            CAtlStringW Text;
+            ItemText(pItem, m_SortColumn, Text);
+            Entry.Text = _wcsdup(Text.GetString());
+        }
     }
 
-    int Result = CompareStringW(LOCALE_USER_DEFAULT, NORM_IGNORECASE, A.GetString(), -1, B.GetString(), -1) - CSTR_EQUAL;
-    return pPane->m_bSortDescending ? -Result : Result;
+    qsort(Ctx.Entries, Ctx.Count, sizeof(SORT_ENTRY), CompareSortHandle);
+    SendMessageW(m_hList, LVM_SORTITEMS, (WPARAM)&Ctx, (LPARAM)CompareText);
+
+    for (int i = 0; i < Ctx.Count; i++)
+        free(Ctx.Entries[i].Text);
+    free(Ctx.Entries);
 }
 
 BOOL
@@ -1927,7 +1995,7 @@ CResultPane::HandleNotify(NMHDR *pHdr, LRESULT *pResult)
                 else
                     m_bSortDescending = FALSE;
                 m_SortColumn = pNm->iSubItem;
-                SendMessageW(m_hList, LVM_SORTITEMSEX, (WPARAM)this, (LPARAM)CompareText);
+                SortList();
             }
             return TRUE;
         }

@@ -257,8 +257,10 @@ private:
     HRESULT ItemText(CResultItem *pItem, int nCol, CAtlStringW &Text);
     void FreeItem(CResultItem *pItem);
     static int CALLBACK CompareText(LPARAM lParam1, LPARAM lParam2, LPARAM lParamSort);
+    void SortList();
     static void DeleteThunk(void *pArg);
     void GuardControlWindow();
     void UnguardControlWindow();
     HWND m_hControlWnd;
+    BOOL m_bActive;                  /* the snap-in was told that the window is active */
 };
