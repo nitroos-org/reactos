@@ -542,7 +542,9 @@ static DirRef findElement(StorageBaseImpl *storage, DirRef storageEntry,
   {
     LONG cmp;
 
-    StorageBaseImpl_ReadDirEntry(storage, currentEntry, data);
+    /* An unreadable child id would leave data unchanged and repeat this step forever. */
+    if (FAILED(StorageBaseImpl_ReadDirEntry(storage, currentEntry, data)))
+      return DIRENTRY_NULL;
 
     cmp = entryNameCmp(name, data->name);
 
@@ -587,8 +589,10 @@ static HRESULT findTreeParent(StorageBaseImpl *storage, DirRef storageEntry,
   while (childEntry != DIRENTRY_NULL)
   {
     LONG cmp;
+    HRESULT hr;
 
-    StorageBaseImpl_ReadDirEntry(storage, childEntry, &childData);
+    if (FAILED(hr = StorageBaseImpl_ReadDirEntry(storage, childEntry, &childData)))
+      return hr;
 
     cmp = entryNameCmp(childName, childData.name);
 
@@ -684,9 +688,11 @@ static HRESULT insertIntoTree(
     /*
      * Read
      */
-    StorageBaseImpl_ReadDirEntry(This,
+    if (FAILED(StorageBaseImpl_ReadDirEntry(This,
                                  currentEntry.dirRootEntry,
-                                 &currentEntry);
+                                 &currentEntry)))
+      /* The code is the neighbouring path's; not measured on Windows. */
+      return STG_E_DOCFILECORRUPT;
 
     previous = currentEntry.leftChild;
     next     = currentEntry.rightChild;
@@ -700,9 +706,11 @@ static HRESULT insertIntoTree(
       {
         if (previous != DIRENTRY_NULL)
         {
-          StorageBaseImpl_ReadDirEntry(This,
+          HRESULT hr = StorageBaseImpl_ReadDirEntry(This,
                                        previous,
                                        &currentEntry);
+          if (FAILED(hr))
+            return hr;
           current = previous;
         }
         else
@@ -718,9 +726,11 @@ static HRESULT insertIntoTree(
       {
         if (next != DIRENTRY_NULL)
         {
-          StorageBaseImpl_ReadDirEntry(This,
+          HRESULT hr = StorageBaseImpl_ReadDirEntry(This,
                                        next,
                                        &currentEntry);
+          if (FAILED(hr))
+            return hr;
           current = next;
         }
         else
@@ -2969,6 +2979,21 @@ static HRESULT StorageImpl_LoadFileHeader(
         &(This->bigBlockDepotStart[index]));
     }
 
+    /* Only the two sector shifts and the one mini sector shift of the format; a shift of 32 or more is undefined. */
+    if ((This->bigBlockSizeBits != MIN_BIG_BLOCK_SIZE_BITS && This->bigBlockSizeBits != MAX_BIG_BLOCK_SIZE_BITS) ||
+        This->smallBlockSizeBits != DEF_SMALL_BLOCK_SIZE_BITS)
+    {
+      WARN("Broken OLE storage file: sector shift %#x, mini sector shift %#x\n",
+           This->bigBlockSizeBits, This->smallBlockSizeBits);
+      /* The code is the neighbouring path's; not measured on Windows. */
+      return STG_E_INVALIDHEADER;
+    }
+
+    /* Header depot slots past the depot count are unused. */
+    for (index = 0; index < COUNT_BBDEPOTINHEADER; index++)
+      if ((ULONG)index >= This->bigBlockDepotCount)
+        This->bigBlockDepotStart[index] = BLOCK_UNUSED;
+
     /*
      * Make the bitwise arithmetic to get the size of the blocks in bytes.
      */
@@ -3405,6 +3430,8 @@ static HRESULT StorageImpl_ReadDirEntry(
       buffer->name,
       (WCHAR *)currentEntry+OFFSET_PS_NAME,
       DIRENTRY_NAME_BUFFER_LEN );
+    /* The 32 characters of the entry need not be terminated in the file. */
+    buffer->name[DIRENTRY_NAME_MAX_LEN - 1] = 0;
     TRACE("storage name: %s\n", debugstr_w(buffer->name));
 
     memcpy(&buffer->stgType, currentEntry + OFFSET_PS_STGTYPE, 1);
@@ -3516,6 +3543,15 @@ static HRESULT StorageImpl_ReadBigBlock(
   DWORD  read=0;
   HRESULT hr;
 
+  if (blockIndex >= BLOCK_FIRST_SPECIAL)
+  {
+    /* A free or special marker is not a sector; (index + 1) would wrap to the header. */
+    memset(buffer, 0xff, This->bigBlockSize);
+    if (out_read) *out_read = 0;
+    /* The code is the neighbouring path's; not measured on Windows. */
+    return STG_E_DOCFILECORRUPT;
+  }
+
   ulOffset.QuadPart = StorageImpl_GetBigBlockOffset(This, blockIndex);
 
   hr = StorageImpl_ReadAt(This, ulOffset, buffer, This->bigBlockSize, &read);
@@ -3538,15 +3574,20 @@ static BOOL StorageImpl_ReadDWordFromBigBlock(
   DWORD*        value)
 {
   ULARGE_INTEGER ulOffset;
-  DWORD  read;
+  DWORD  read = 0;
   DWORD  tmp;
+
+  *value = BLOCK_END_OF_CHAIN;
+  if (blockIndex >= BLOCK_FIRST_SPECIAL)
+    return FALSE;
 
   ulOffset.QuadPart = StorageImpl_GetBigBlockOffset(This, blockIndex);
   ulOffset.QuadPart += offset;
 
-  StorageImpl_ReadAt(This, ulOffset, &tmp, sizeof(DWORD), &read);
+  if (FAILED(StorageImpl_ReadAt(This, ulOffset, &tmp, sizeof(DWORD), &read)) || read != sizeof(DWORD))
+    return FALSE;
   *value = lendian32toh(tmp);
-  return (read == sizeof(DWORD));
+  return TRUE;
 }
 
 static BOOL StorageImpl_WriteBigBlock(
@@ -3878,7 +3919,12 @@ static void Storage32Impl_SetExtDepotBlock(StorageImpl* This, ULONG depotIndex, 
 
   assert(depotIndex >= COUNT_BBDEPOTINHEADER);
 
-  assert(extBlockCount < This->extBigBlockDepotCount);
+  /* The growth path can reach an extension block that the file does not have. */
+  if (extBlockCount >= This->extBigBlockDepotCount)
+  {
+    WARN("extension depot block %lu does not exist\n", extBlockCount);
+    return;
+  }
 
   extBlockIndex = This->extBigBlockDepotLocations[extBlockCount];
 
@@ -3986,9 +4032,10 @@ static HRESULT StorageImpl_GetNextBlockInChain(
   ULONG        blockIndex,
   ULONG*       nextBlockIndex)
 {
-  ULONG offsetInDepot    = blockIndex * sizeof (ULONG);
-  ULONG depotBlockCount  = offsetInDepot / This->bigBlockSize;
-  ULONG depotBlockOffset = offsetInDepot % This->bigBlockSize;
+  /* 64-bit: blockIndex * 4 must not wrap onto a low depot entry. */
+  ULONGLONG offsetInDepot = (ULONGLONG)blockIndex * sizeof (ULONG);
+  ULONG depotBlockCount  = (ULONG)(offsetInDepot / This->bigBlockSize);
+  ULONG depotBlockOffset = (ULONG)(offsetInDepot % This->bigBlockSize);
   BYTE depotBuffer[MAX_BIG_BLOCK_SIZE];
   ULONG read;
   ULONG depotBlockIndexPos;
@@ -4007,7 +4054,8 @@ static HRESULT StorageImpl_GetNextBlockInChain(
    */
   if (depotBlockCount != This->indexBlockDepotCached)
   {
-    This->indexBlockDepotCached = depotBlockCount;
+    /* Mark the cache empty until the depot sector has been read. */
+    This->indexBlockDepotCached = 0xFFFFFFFF;
 
     if (depotBlockCount < COUNT_BBDEPOTINHEADER)
     {
@@ -4033,6 +4081,8 @@ static HRESULT StorageImpl_GetNextBlockInChain(
       StorageUtl_ReadDWord(depotBuffer, index*sizeof(ULONG), nextBlockIndex);
       This->blockDepotCached[index] = *nextBlockIndex;
     }
+
+    This->indexBlockDepotCached = depotBlockCount;
   }
 
   *nextBlockIndex = This->blockDepotCached[depotBlockOffset/sizeof(ULONG)];
@@ -4085,13 +4135,23 @@ static void StorageImpl_SetNextBlockInChain(
           ULONG          blockIndex,
           ULONG          nextBlock)
 {
-  ULONG offsetInDepot    = blockIndex * sizeof (ULONG);
-  ULONG depotBlockCount  = offsetInDepot / This->bigBlockSize;
-  ULONG depotBlockOffset = offsetInDepot % This->bigBlockSize;
+  /* 64-bit: blockIndex * 4 must not wrap onto a low depot entry. */
+  ULONGLONG offsetInDepot = (ULONGLONG)blockIndex * sizeof (ULONG);
+  ULONG depotBlockCount  = (ULONG)(offsetInDepot / This->bigBlockSize);
+  ULONG depotBlockOffset = (ULONG)(offsetInDepot % This->bigBlockSize);
   ULONG depotBlockIndexPos;
 
-  assert(depotBlockCount < This->bigBlockDepotCount);
-  assert(blockIndex != nextBlock);
+  /* A chain read from a file can name a block that has no depot sector, or link a block to itself. */
+  if (depotBlockCount >= This->bigBlockDepotCount)
+  {
+    WARN("block %#lx is past the depot\n", blockIndex);
+    return;
+  }
+  if (blockIndex == nextBlock)
+  {
+    WARN("block %#lx linked to itself\n", blockIndex);
+    return;
+  }
 
   if (blockIndex == (RANGELOCK_FIRST / This->bigBlockSize) - 1)
     /* This should never happen (storage file format spec forbids it), but
@@ -4110,6 +4170,13 @@ static void StorageImpl_SetNextBlockInChain(
      * We have to look in the extended depot.
      */
     depotBlockIndexPos = Storage32Impl_GetExtDepotBlock(This, depotBlockCount);
+  }
+
+  /* No depot sector for this index (corrupt chain): never write through a marker. */
+  if (depotBlockCount >= This->bigBlockDepotCount || depotBlockIndexPos >= BLOCK_FIRST_SPECIAL)
+  {
+    WARN("no depot sector for block %#lx\n", blockIndex);
+    return;
   }
 
   StorageImpl_WriteDWordToBigBlock(This, depotBlockIndexPos, depotBlockOffset,
@@ -4384,6 +4451,8 @@ static HRESULT StorageImpl_StreamReadAt(StorageBaseImpl *base, DirRef index,
   HRESULT hr;
   ULONG bytesToRead;
 
+  *bytesRead = 0;
+
   hr = StorageImpl_ReadDirEntry(This, index, &data);
   if (FAILED(hr)) return hr;
 
@@ -4497,8 +4566,13 @@ static HRESULT StorageImpl_StreamSetSize(StorageBaseImpl *base, DirRef index,
   /* Set the size of the block chain. */
   if (smallblock)
   {
-    SmallBlockChainStream_SetSize(smallblock, newsize);
+    BOOL done = SmallBlockChainStream_SetSize(smallblock, newsize);
+
     SmallBlockChainStream_Destroy(smallblock);
+    /* As for big chains: do not record a size the chain does not have. */
+    if (!done)
+      /* The code is the neighbouring path's; not measured on Windows. */
+      return STG_E_DOCFILECORRUPT;
   }
   else
   {
@@ -4671,6 +4745,26 @@ static HRESULT StorageImpl_Refresh(StorageImpl *This, BOOL new_object, BOOL crea
   This->prevFreeBlock = 0;
 
   This->firstFreeSmallBlock = 0;
+
+  if (!create)
+  {
+    STATSTG stat;
+    ULONGLONG file_blocks;
+
+    /* Every depot sector and every extended depot sector is a sector of the file. */
+    hr = ILockBytes_Stat(This->lockBytes, &stat, STATFLAG_NONAME);
+    if (FAILED(hr))
+      return hr;
+    file_blocks = stat.cbSize.QuadPart / This->bigBlockSize;
+    if (This->bigBlockDepotCount > file_blocks || This->extBigBlockDepotCount > file_blocks ||
+        This->extBigBlockDepotCount >= 0x10000000)
+    {
+      WARN("depot count %lu / extended depot count %lu for %s sectors\n", This->bigBlockDepotCount,
+           This->extBigBlockDepotCount, wine_dbgstr_longlong(file_blocks));
+      /* The code is the neighbouring path's; not measured on Windows. */
+      return STG_E_DOCFILECORRUPT;
+    }
+  }
 
   /* Read the extended big block depot locations. */
   if (This->extBigBlockDepotCount != 0)
@@ -7099,6 +7193,17 @@ static HRESULT BlockChainStream_UpdateIndexCache(BlockChainStream* This)
 
   while (next_sector != BLOCK_END_OF_CHAIN)
   {
+    /* A chain holds each sector of the depot at most once: a longer chain or a
+     * marker inside the chain means a loop or a corrupt depot. */
+    if (next_sector >= BLOCK_FIRST_SPECIAL ||
+        (ULONGLONG)next_offset >= (ULONGLONG)This->parentStorage->bigBlockDepotCount *
+                                  (This->parentStorage->bigBlockSize / sizeof(ULONG)))
+    {
+      WARN("corrupt chain: sector %#lx at position %lu\n", next_sector, next_offset);
+      /* The code is the neighbouring path's; not measured on Windows. */
+      return STG_E_DOCFILECORRUPT;
+    }
+
     if (!last_run || next_sector != last_run->firstSector + next_offset - last_run->firstOffset)
     {
       /* Add the current block to the cache. */
@@ -7811,6 +7916,15 @@ static ULONG SmallBlockChainStream_GetHeadOfChain(
   return BLOCK_END_OF_CHAIN;
 }
 
+/* The number of entries of the mini depot: no mini chain can be longer. */
+static ULONG SmallBlockChainStream_MaxBlocks(SmallBlockChainStream* This)
+{
+  ULONGLONG entries = (ULONGLONG)BlockChainStream_GetCount(This->parentStorage->smallBlockDepotChain) *
+                      (This->parentStorage->bigBlockSize / sizeof(ULONG));
+
+  return entries > 0xFFFFFFFF ? 0xFFFFFFFF : (ULONG)entries;
+}
+
 /******************************************************************************
  *      SmallBlockChainStream_GetNextBlockInChain
  *
@@ -8345,6 +8459,8 @@ static BOOL SmallBlockChainStream_Enlarge(
    */
   while (blockIndex != BLOCK_END_OF_CHAIN)
   {
+    if (oldNumBlocks >= SmallBlockChainStream_MaxBlocks(This))
+      return FALSE;
     oldNumBlocks++;
     currentBlock = blockIndex;
     if(FAILED(SmallBlockChainStream_GetNextBlockInChain(This, currentBlock, &blockIndex)))
@@ -8396,7 +8512,8 @@ BOOL SmallBlockChainStream_SetSize(
   }
   else
   {
-    SmallBlockChainStream_Enlarge(This, newSize);
+    /* FALSE when the existing chain cannot be walked (corrupt or looping). */
+    return SmallBlockChainStream_Enlarge(This, newSize);
   }
 
   return TRUE;
@@ -8418,6 +8535,10 @@ static ULONG SmallBlockChainStream_GetCount(SmallBlockChainStream* This)
 
     while(blockIndex != BLOCK_END_OF_CHAIN)
     {
+        /* Longer than the mini depot has entries: a loop. */
+        if (count >= SmallBlockChainStream_MaxBlocks(This))
+            return 0;
+
         count++;
 
         if(FAILED(SmallBlockChainStream_GetNextBlockInChain(This,
@@ -9463,7 +9584,13 @@ static HRESULT OLECONVERT_LoadOLE10(LPOLESTREAM pOleStream, OLECONVERT_OLESTREAM
 
 			if(hRes == S_OK)
 			{
-				if(pData->dwOleTypeNameLength > 0)
+				/* The name goes into a fixed array of OLESTREAM_MAX_STR_LEN bytes. */
+				if(pData->dwOleTypeNameLength > OLESTREAM_MAX_STR_LEN)
+				{
+					/* The code is the neighbouring path's; not measured on Windows. */
+					hRes = CONVERT10_E_OLESTREAM_GET;
+				}
+				else if(pData->dwOleTypeNameLength > 0)
 				{
 					/* Get the OleTypeName */
 					dwSize = pOleStream->lpstbl->Get(pOleStream, pData->strOleTypeName, pData->dwOleTypeNameLength);
@@ -9471,6 +9598,8 @@ static HRESULT OLECONVERT_LoadOLE10(LPOLESTREAM pOleStream, OLECONVERT_OLESTREAM
 					{
 						hRes = CONVERT10_E_OLESTREAM_GET;
 					}
+					/* Later users treat it as a C string. */
+					pData->strOleTypeName[pData->dwOleTypeNameLength - 1] = '\0';
 				}
 			}
 			if(bStream1)
@@ -10026,6 +10155,7 @@ static HRESULT OLECONVERT_GetOLE10ProgID(LPSTORAGE pStorage, char *strProgID, DW
     IStream *pStream;
     LARGE_INTEGER iSeekPos;
     OLECONVERT_ISTORAGE_COMPOBJ CompObj;
+    DWORD capacity = *dwSize;
 
     /* Open the CompObj Stream */
     hRes = IStorage_OpenStream(pStorage, L"\1CompObj", NULL,
@@ -10046,7 +10176,14 @@ static HRESULT OLECONVERT_GetOLE10ProgID(LPSTORAGE pStorage, char *strProgID, DW
         IStream_Seek(pStream, iSeekPos, STREAM_SEEK_CUR , NULL);
 
         IStream_Read(pStream, dwSize, sizeof(*dwSize), NULL);
-        if(*dwSize > 0)
+        /* On entry *dwSize held the capacity of strProgID. */
+        if(*dwSize > capacity)
+        {
+            *dwSize = 0;
+            /* The code is the neighbouring path's; not measured on Windows. */
+            hRes = STG_E_DOCFILECORRUPT;
+        }
+        else if(*dwSize > 0)
         {
             IStream_Read(pStream, strProgID, *dwSize, NULL);
         }
@@ -10117,7 +10254,10 @@ static void OLECONVERT_GetOle10PresData(LPSTORAGE pStorage, OLECONVERT_OLESTREAM
         if(pOleStreamData->dwDataLength > 0)
         {
             pOleStreamData->pData = HeapAlloc(GetProcessHeap(),0,pOleStreamData->dwDataLength);
-            IStream_Read(pStream, pOleStreamData->pData, pOleStreamData->dwDataLength, NULL);
+            if(pOleStreamData->pData)
+                IStream_Read(pStream, pOleStreamData->pData, pOleStreamData->dwDataLength, NULL);
+            else
+                pOleStreamData->dwDataLength = 0;
         }
         IStream_Release(pStream);
     }
@@ -10192,7 +10332,8 @@ static void OLECONVERT_GetOle20PresData(LPSTORAGE pStorage, OLECONVERT_OLESTREAM
         /*Set width and Height */
         pOleStreamData[1].dwMetaFileWidth = olePress.dwExtentX;
         pOleStreamData[1].dwMetaFileHeight = -olePress.dwExtentY;
-        if(olePress.dwSize > 0)
+        /* The length is stored with a METAFILEPICT16 in front; do not let the sum wrap. */
+        if(olePress.dwSize > 0 && olePress.dwSize <= ~0u - sizeof(METAFILEPICT16))
         {
             /* Set Length */
             pOleStreamData[1].dwDataLength  = olePress.dwSize + sizeof(METAFILEPICT16);
@@ -10205,6 +10346,12 @@ static void OLECONVERT_GetOle20PresData(LPSTORAGE pStorage, OLECONVERT_OLESTREAM
 
             /* Get Metafile Data */
             pOleStreamData[1].pData = HeapAlloc(GetProcessHeap(),0,pOleStreamData[1].dwDataLength);
+            if(!pOleStreamData[1].pData)
+            {
+                pOleStreamData[1].dwDataLength = 0;
+                IStream_Release(pStream);
+                return;
+            }
             memcpy(pOleStreamData[1].pData, &MetaFilePict, sizeof(MetaFilePict));
             IStream_Read(pStream, &(pOleStreamData[1].pData[sizeof(MetaFilePict)]), pOleStreamData[1].dwDataLength-sizeof(METAFILEPICT16), NULL);
         }

@@ -420,7 +420,13 @@ static HRESULT WINAPI StgStreamImpl_CopyTo(
     else
       copySize = cb.LowPart;
 
-    IStream_Read(iface, tmpBuffer, copySize, &bytesRead);
+    bytesRead = 0;
+    hr = IStream_Read(iface, tmpBuffer, copySize, &bytesRead);
+    if (FAILED(hr))
+      break;
+    /* Never pass on more than the buffer holds. */
+    if (bytesRead > copySize)
+      bytesRead = copySize;
 
     totalBytesRead.QuadPart += bytesRead;
 
