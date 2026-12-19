@@ -27,12 +27,9 @@ CConsoleWnd::CConsoleWnd(CMainWnd *MainWnd, CSnapin *RootNode, CSnapin *Selected
     m_bTreeViewVisible = TRUE;
     m_bActionsPaneVisible = FALSE;
 
-    m_pSnapinMenu = NULL;
-    m_pSnapinMenuExt = NULL;
-    m_pSnapinMenuData = NULL;
-    m_hActionMenu = NULL;
-    m_ActionMenuStart = 0;
-    m_ActionMenuCount = 0;
+    ZeroMemory(m_Menus, sizeof(m_Menus));
+    m_Busy = 0;
+    m_bResultDeferred = FALSE;
 
     m_pfnSuperWindowProc = DefMDIChildProc;
 
@@ -45,7 +42,8 @@ CConsoleWnd::CConsoleWnd(CMainWnd *MainWnd, CSnapin *RootNode, CSnapin *Selected
 
 CConsoleWnd::~CConsoleWnd()
 {
-    ReleaseSnapinMenu();
+    ReleaseSnapinMenu(MENU_CONTEXT);
+    ReleaseSnapinMenu(MENU_ACTION);
     DestroyMenu(m_hMenuTreeView);
 }
 
@@ -113,10 +111,18 @@ CConsoleWnd::OnCreate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandle
 LRESULT
 CConsoleWnd::OnDestroy(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
-    /* the snap-ins of this view are told before the windows go */
-    delete m_pResult;
-    m_pResult = NULL;
+    /* The snap-ins of this view are told before the windows go. Not while one of their commands is running (it may have
+       closed this window itself): that waits until the command returns. */
+    if (m_Busy)
+        m_bResultDeferred = TRUE;
+    else
+    {
+        delete m_pResult;
+        m_pResult = NULL;
+    }
 
+    /* the shared Action menu must not keep items of this window */
+    m_MainWnd->ForgetActionMenuOwner(this);
     m_MainWnd->UnregisterView(this);
     m_MainWnd->PostMessage(WM_USER_CLOSE_CHILD, 0, 0);
     return 0;
@@ -294,7 +300,7 @@ CConsoleWnd::OnContextMenu(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bH
             int Start = GetMenuItemCount(hContextMenu);
             UINT Added = 0;
             if (hti.hItem && TreeView_GetItem(m_TreeView.m_hWnd, &tvi))
-                Added = AddSnapinMenu(hContextMenu, tvi.lParam, FALSE);  /* the menu already has the console's own View */
+                Added = AddSnapinMenu(MENU_CONTEXT, hContextMenu, tvi.lParam, FALSE);  /* the menu already has the console's own View */
 
             TrackPopupMenu(hContextMenu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, this->m_hWnd, NULL);
 
@@ -449,6 +455,10 @@ CConsoleWnd::OnNotify(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandle
                 if (m_pResult)
                     m_pResult->ShowNode(pNmTreeview->itemNew.lParam);
 
+                /* the Action menu follows the selection of the window the user is in */
+                if (m_MainWnd->IsActiveChild(this))
+                    m_MainWnd->RefreshActionMenu(this);
+
                 m_MainWnd->UpdateAboutSnapinMenu(bNewIsRoot ? NULL : NewSnapin);
                 if (bOldIsRoot != bNewIsRoot)
                     m_MainWnd->UpdateUpToolButton(bNewIsRoot ? FALSE : TRUE);
@@ -464,6 +474,19 @@ CConsoleWnd::OnActivate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHand
 {
     m_MainWnd->UpdateToolbuttons(m_bTreeViewVisible, m_bActionsPaneVisible);
     m_MainWnd->UpdateViewMenu(m_ListViewMode);
+    if (LOWORD(wParam) != WA_INACTIVE)
+        m_MainWnd->RefreshActionMenu(this);
+    return 0;
+}
+
+/* This window becomes the active MDI window: the shared Action menu shows its items */
+LRESULT
+CConsoleWnd::OnMdiActivate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    if ((HWND)lParam == m_hWnd)
+        m_MainWnd->RefreshActionMenu(this);
+
+    bHandled = FALSE;   /* the default procedure of MDI children still has to see it */
     return 0;
 }
 
@@ -1211,17 +1234,18 @@ done:
 }
 
 VOID
-CConsoleWnd::ReleaseSnapinMenu()
+CConsoleWnd::ReleaseSnapinMenu(int Which)
 {
-    if (m_pSnapinMenu)
-        m_pSnapinMenu->Release();
-    if (m_pSnapinMenuExt)
-        m_pSnapinMenuExt->Release();
-    if (m_pSnapinMenuData)
-        m_pSnapinMenuData->Release();
-    m_pSnapinMenu = NULL;
-    m_pSnapinMenuExt = NULL;
-    m_pSnapinMenuData = NULL;
+    SNAPINMENU Old = m_Menus[Which];
+    ZeroMemory(&m_Menus[Which], sizeof(SNAPINMENU));
+
+    /* the members are cleared first: a snap-in's Release may build a menu again */
+    if (Old.pBuilder)
+        Old.pBuilder->Release();
+    if (Old.pExtend)
+        Old.pExtend->Release();
+    if (Old.pData)
+        Old.pData->Release();
 }
 
 LONG_PTR
@@ -1241,26 +1265,31 @@ CConsoleWnd::SelectedHandle()
 }
 
 /*
- * The snap-in's menu for the scope item Handle, appended to hMenu. The menu object stays in m_pSnapinMenu so that the
- * command can be run when it comes back; a new menu replaces the old one.
+ * The snap-in's menu for the scope item Handle, appended to hMenu. The menu object is kept in m_Menus[Which] so that the
+ * command can be run when it comes back; a new menu replaces the old one of the same kind.
  */
 UINT
-CConsoleWnd::AddSnapinMenu(HMENU hMenu, LONG_PTR Handle, BOOL bViewItems)
+CConsoleWnd::AddSnapinMenu(int Which, HMENU hMenu, LONG_PTR Handle, BOOL bViewItems)
 {
-    ReleaseSnapinMenu();
-
     CScopeNode *pNode = m_MainWnd->ScopeTree()->Find(Handle);
     if (pNode == NULL || pNode->Owner == NULL)
+    {
+        ReleaseSnapinMenu(Which);
         return 0;
+    }
     CSnapinInstance *pInstance = pNode->Owner;
 
     IExtendContextMenu *pExtend = NULL;
     IDataObject *pDataObject = NULL;
     if (FAILED(pInstance->QueryExtendContextMenu(&pExtend)))
+    {
+        ReleaseSnapinMenu(Which);
         return 0;
+    }
     if (FAILED(pInstance->QueryDataObject(Handle, &pDataObject)))
     {
         pExtend->Release();
+        ReleaseSnapinMenu(Which);
         return 0;
     }
 
@@ -1269,6 +1298,7 @@ CConsoleWnd::AddSnapinMenu(HMENU hMenu, LONG_PTR Handle, BOOL bViewItems)
     {
         pExtend->Release();
         pDataObject->Release();
+        ReleaseSnapinMenu(Which);
         return 0;
     }
 
@@ -1276,18 +1306,17 @@ CConsoleWnd::AddSnapinMenu(HMENU hMenu, LONG_PTR Handle, BOOL bViewItems)
     HRESULT hr = pBuilder->Collect(pExtend, pDataObject,
                                    CCM_INSERTIONALLOWED_TOP | CCM_INSERTIONALLOWED_NEW | CCM_INSERTIONALLOWED_TASK |
                                    (bViewItems ? CCM_INSERTIONALLOWED_VIEW : 0));
-    if (FAILED(hr) || pBuilder->ItemCount() == 0)
+    UINT Added = 0;
+    if (SUCCEEDED(hr) && pBuilder->ItemCount() != 0)
     {
-        pBuilder->Release();
-        pExtend->Release();
-        pDataObject->Release();
-        return 0;
+        CAtlStringW New(MAKEINTRESOURCE(IDS_MENU_NEW)), Task(MAKEINTRESOURCE(IDS_MENU_TASK)), View(MAKEINTRESOURCE(IDS_MENU_VIEW));
+        MENUCAPTIONS Captions = { New.GetString(), Task.GetString(), View.GetString() };
+        Added = pBuilder->Populate(hMenu, &Captions, IDM_SNAPIN_FIRST, TRUE);
     }
 
-    CAtlStringW New(MAKEINTRESOURCE(IDS_MENU_NEW)), Task(MAKEINTRESOURCE(IDS_MENU_TASK)), View(MAKEINTRESOURCE(IDS_MENU_VIEW));
-    MENUCAPTIONS Captions = { New.GetString(), Task.GetString(), View.GetString() };
-
-    UINT Added = pBuilder->Populate(hMenu, &Captions, IDM_SNAPIN_FIRST, TRUE);
+    /* Replace the old menu only now: a snap-in that ran messages inside AddMenuItems may have made one meanwhile, and that
+       one is released here instead of being overwritten */
+    ReleaseSnapinMenu(Which);
     if (Added == 0)
     {
         pBuilder->Release();
@@ -1296,9 +1325,10 @@ CConsoleWnd::AddSnapinMenu(HMENU hMenu, LONG_PTR Handle, BOOL bViewItems)
         return 0;
     }
 
-    m_pSnapinMenu = pBuilder;
-    m_pSnapinMenuExt = pExtend;
-    m_pSnapinMenuData = pDataObject;
+    m_Menus[Which].pBuilder = pBuilder;
+    m_Menus[Which].pExtend = pExtend;
+    m_Menus[Which].pData = pDataObject;
+    m_Menus[Which].Handle = Handle;
     return Added;
 }
 
@@ -1311,53 +1341,71 @@ CConsoleWnd::RemoveSnapinMenu(HMENU hMenu, int Start, UINT Count)
 }
 
 UINT
-CConsoleWnd::UpdateActionMenu(HMENU hMenu)
+CConsoleWnd::AddActionMenu(HMENU hMenu)
 {
-    /* the entries of the last time are removed, wherever that menu was */
-    if (m_hActionMenu && IsMenu(m_hActionMenu))
-        RemoveSnapinMenu(m_hActionMenu, m_ActionMenuStart, m_ActionMenuCount);
-    m_hActionMenu = NULL;
-    m_ActionMenuCount = 0;
-
-    int Start = GetMenuItemCount(hMenu);
-    UINT Added = AddSnapinMenu(hMenu, SelectedHandle());
-    if (Added)
-    {
-        m_hActionMenu = hMenu;
-        m_ActionMenuStart = Start;
-        m_ActionMenuCount = Added;
-    }
-    return Added;
+    return AddSnapinMenu(MENU_ACTION, hMenu, SelectedHandle(), TRUE);
 }
 
 BOOL
 CConsoleWnd::GetSnapinMenuStatusText(UINT Id, CAtlStringW &Text)
 {
-    if (m_pSnapinMenu == NULL)
+    if (m_Menus[MENU_ACTION].pBuilder == NULL)
         return FALSE;
-    return m_pSnapinMenu->GetStatusText(Id, Text);
+    return m_Menus[MENU_ACTION].pBuilder->GetStatusText(Id, Text);
+}
+
+VOID
+CConsoleWnd::ReleaseDeferred()
+{
+    if (m_Busy == 0 && m_bResultDeferred)
+    {
+        m_bResultDeferred = FALSE;
+        delete m_pResult;
+        m_pResult = NULL;
+    }
+}
+
+/*
+ * Runs a command of the menu made last. The command may run a modal loop and may close this window from inside, so the
+ * window counts it as busy (what OnDestroy would free waits for the end) and the menu objects are held by reference.
+ * The snap-in must still be there: a snap-in that has been shut down gets nothing.
+ */
+VOID
+CConsoleWnd::RunSnapinCommand(int Which, UINT Id)
+{
+    SNAPINMENU Menu = m_Menus[Which];
+    if (Menu.pBuilder == NULL || Menu.pExtend == NULL)
+        return;
+
+    CScopeNode *pNode = m_MainWnd->ScopeTree()->Find(Menu.Handle);
+    if (pNode == NULL || pNode->Owner == NULL || pNode->Owner->IsShutdown())
+        return;
+
+    Menu.pBuilder->AddRef();
+    Menu.pExtend->AddRef();
+    if (Menu.pData)
+        Menu.pData->AddRef();
+    m_Busy++;
+
+    Menu.pBuilder->Execute(Id, Menu.pExtend, Menu.pData);
+
+    m_Busy--;
+    if (Menu.pData)
+        Menu.pData->Release();
+    Menu.pExtend->Release();
+    Menu.pBuilder->Release();
+    ReleaseDeferred();
 }
 
 LRESULT
 CConsoleWnd::OnSnapinCommand(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 {
-    if (m_pSnapinMenu == NULL || m_pSnapinMenuExt == NULL)
-        return 0;
-
-    /* kept alive across the command: a snap-in may open another menu or close the window from inside */
-    CMenuBuilder *pBuilder = m_pSnapinMenu;
-    IExtendContextMenu *pExtend = m_pSnapinMenuExt;
-    IDataObject *pDataObject = m_pSnapinMenuData;
-    pBuilder->AddRef();
-    pExtend->AddRef();
-    if (pDataObject)
-        pDataObject->AddRef();
-
-    pBuilder->Execute(wID, pExtend, pDataObject);
-
-    if (pDataObject)
-        pDataObject->Release();
-    pExtend->Release();
-    pBuilder->Release();
+    RunSnapinCommand(MENU_CONTEXT, wID);
     return 0;
+}
+
+VOID
+CConsoleWnd::OnActionMenuCommand(UINT Id)
+{
+    RunSnapinCommand(MENU_ACTION, Id);
 }

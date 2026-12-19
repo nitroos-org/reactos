@@ -62,6 +62,13 @@ private:
 
     CAtlList<CRecentFileEntry *> m_RecentFilesList;
 
+    /* The Action menu is one Win32 menu shared by all windows. The snap-in items in it belong to this object: it records
+       where they are and which window made them, removes them before it adds a set, and lets only that window run them. */
+    HMENU m_hActionMenu = NULL;
+    int m_ActionMenuStart = 0;
+    UINT m_ActionMenuCount = 0;
+    CConsoleWnd *m_pActionMenuOwner = NULL;
+
 public:
     CWindow m_MDIClient;
     CAtlString m_Filename;
@@ -81,6 +88,7 @@ public:
         MESSAGE_HANDLER(WM_NOTIFY, OnNotify)
         MESSAGE_HANDLER(WM_MENUSELECT, OnMenuSelect)
         MESSAGE_HANDLER(WM_INITMENUPOPUP, OnInitMenuPopup)
+        COMMAND_RANGE_HANDLER(IDM_SNAPIN_FIRST, IDM_SNAPIN_LAST, OnSnapinMenuCommand)
 
         COMMAND_ID_HANDLER(IDM_FILE_NEW, OnFileNew)
         COMMAND_ID_HANDLER(IDM_FILE_OPEN, OnFileOpen)
@@ -207,6 +215,7 @@ public:
     LRESULT OnNotify(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnMenuSelect(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnInitMenuPopup(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+    LRESULT OnSnapinMenuCommand(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
 
     LRESULT OnFileNew(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
     LRESULT OnFileOpen(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
@@ -290,6 +299,12 @@ public:
 
     VOID RegisterView(CConsoleWnd *pView);
     VOID UnregisterView(CConsoleWnd *pView);
+
+    /* The snap-in items of the Action menu: take the old set out, put the set of pWnd (NULL: none) in. */
+    VOID RefreshActionMenu(CConsoleWnd *pWnd);
+    BOOL IsActiveChild(CConsoleWnd *pWnd) { return pWnd != NULL && GetActiveChildInfo() == pWnd; }
+    /* The window is going away: its items leave the menu */
+    VOID ForgetActionMenuOwner(CConsoleWnd *pWnd);
     UINT GetNextNodeId();
     VOID UpdateNextNodeId(UINT NodeId);
     DOCUMENT_MODE GetDocumentMode();

@@ -42,14 +42,24 @@ private:
 
     HMENU m_hMenuTreeView;
 
-    /* The last menu a snap-in made for this window (context menu or Action menu), kept until the next one is made, because
-       the command comes back as WM_COMMAND after the menu is gone */
-    CMenuBuilder *m_pSnapinMenu;
-    IExtendContextMenu *m_pSnapinMenuExt;
-    IDataObject *m_pSnapinMenuData;
-    HMENU m_hActionMenu;
-    int m_ActionMenuStart;
-    UINT m_ActionMenuCount;
+    /*
+     * The last menu a snap-in made for this window, one for the context menu of the tree and one for the Action menu, kept
+     * until the next one is made, because the command comes back as WM_COMMAND after the menu is gone. The Action menu is
+     * one Win32 menu shared by all windows: CMainWnd owns the items in it and asks the active window for its set.
+     */
+    struct SNAPINMENU
+    {
+        CMenuBuilder *pBuilder;
+        IExtendContextMenu *pExtend;
+        IDataObject *pData;
+        LONG_PTR Handle;        /* the scope item the menu was made for */
+    };
+    enum { MENU_CONTEXT = 0, MENU_ACTION = 1 };
+    SNAPINMENU m_Menus[2];
+
+    /* Commands of snap-ins that are running (they may run a modal loop); what must outlive them is released after the last one */
+    UINT m_Busy;
+    BOOL m_bResultDeferred;
 
     LISTVIEW_MODE m_ListViewMode;
 
@@ -71,6 +81,7 @@ public:
         MESSAGE_HANDLER(WM_DRAWITEM, OnDrawItem)
         MESSAGE_HANDLER(WM_NOTIFY, OnNotify)
         MESSAGE_HANDLER(WM_ACTIVATE, OnActivate)
+        MESSAGE_HANDLER(WM_MDIACTIVATE, OnMdiActivate)
 
         COMMAND_RANGE_HANDLER(IDM_SNAPIN_FIRST, IDM_SNAPIN_LAST, OnSnapinCommand)
         COMMAND_ID_HANDLER(IDM_ACTION_NEW, OnActionNewWindow)
@@ -113,8 +124,10 @@ public:
 
 private:
     VOID UpdateLayout();
-    VOID ReleaseSnapinMenu();
-    UINT AddSnapinMenu(HMENU hMenu, LONG_PTR Handle, BOOL bViewItems = TRUE);
+    VOID ReleaseSnapinMenu(int Which);
+    UINT AddSnapinMenu(int Which, HMENU hMenu, LONG_PTR Handle, BOOL bViewItems);
+    VOID RunSnapinCommand(int Which, UINT Id);
+    VOID ReleaseDeferred();
     VOID RemoveSnapinMenu(HMENU hMenu, int Start, UINT Count);
     LONG_PTR SelectedHandle();
     HTREEITEM FindTreeItem(HTREEITEM hFirst, LONG_PTR Handle);
@@ -141,6 +154,7 @@ public:
     LRESULT OnDrawItem(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnNotify(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnActivate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
+    LRESULT OnMdiActivate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
 
     LRESULT OnSnapinCommand(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
     LRESULT OnActionNewWindow(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled);
@@ -157,9 +171,11 @@ public:
     BOOL IsActionsPaneVisible();
     VOID SetActionsPaneVisible(BOOL bVisible);
 
-    /* Menus of snap-ins. Both add the items of the selected (or given) scope item to the end of hMenu, after a separator,
-       and forget the ones they added before. Returns the number of entries added. */
-    UINT UpdateActionMenu(HMENU hMenu);
+    /* The snap-in's items for the selected scope item, appended to the shared Action menu (after a separator). Returns the
+       number of entries added. CMainWnd calls this for the active window only and removes the items again. */
+    UINT AddActionMenu(HMENU hMenu);
+    /* A command of the Action menu, from CMainWnd, for the items this window added last */
+    VOID OnActionMenuCommand(UINT Id);
     BOOL GetSnapinMenuStatusText(UINT Id, CAtlStringW &Text);
 
     VOID UpdateView();

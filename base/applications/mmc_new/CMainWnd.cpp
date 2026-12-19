@@ -219,21 +219,81 @@ CMainWnd::OnMenuSelect(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandl
     return 0;
 }
 
+/* The Action popup of the frame's menu: the one that has "New Window from Here" */
+static HMENU
+FindActionMenu(HMENU hFrameMenu)
+{
+    if (hFrameMenu == NULL)
+        return NULL;
+    for (int i = 0; i < GetMenuItemCount(hFrameMenu); i++)
+    {
+        HMENU hSub = GetSubMenu(hFrameMenu, i);
+        if (hSub && GetMenuState(hSub, IDM_ACTION_NEW, MF_BYCOMMAND) != (UINT)-1)
+            return hSub;
+    }
+    return NULL;
+}
+
+VOID
+CMainWnd::RefreshActionMenu(CConsoleWnd *pWnd)
+{
+    /* the items of the last set are removed, whoever made them */
+    if (m_hActionMenu && IsMenu(m_hActionMenu))
+    {
+        UINT Count = m_ActionMenuCount;
+        while (Count-- && GetMenuItemCount(m_hActionMenu) > m_ActionMenuStart)
+            DeleteMenu(m_hActionMenu, (UINT)m_ActionMenuStart, MF_BYPOSITION);
+    }
+    m_hActionMenu = NULL;
+    m_ActionMenuCount = 0;
+    m_pActionMenuOwner = NULL;
+
+    if (pWnd == NULL)
+        return;
+
+    HMENU hAction = FindActionMenu(GetMenu());
+    if (hAction == NULL)
+        return;
+
+    int Start = GetMenuItemCount(hAction);
+    UINT Added = pWnd->AddActionMenu(hAction);
+    if (Added)
+    {
+        m_hActionMenu = hAction;
+        m_ActionMenuStart = Start;
+        m_ActionMenuCount = Added;
+        m_pActionMenuOwner = pWnd;
+    }
+}
+
+VOID
+CMainWnd::ForgetActionMenuOwner(CConsoleWnd *pWnd)
+{
+    if (m_pActionMenuOwner == pWnd)
+        RefreshActionMenu(NULL);
+}
+
 LRESULT
 CMainWnd::OnInitMenuPopup(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
     HMENU hMenu = (HMENU)wParam;
 
-    /* The Action menu (the one that has "New Window from Here"; not a window's system menu) gets the items of the snap-in
-       that owns the selected scope item */
+    /* The Action menu (not a window's system menu) is made again for the active window each time it opens */
     if (HIWORD(lParam) == 0 && hMenu != NULL && GetMenuState(hMenu, IDM_ACTION_NEW, MF_BYCOMMAND) != (UINT)-1)
-    {
-        CConsoleWnd *child = GetActiveChildInfo();
-        if (child)
-            child->UpdateActionMenu(hMenu);
-    }
+        RefreshActionMenu(GetActiveChildInfo());
 
     bHandled = FALSE;
+    return 0;
+}
+
+/* A command of a snap-in's item in the Action menu: it runs in the window that made the item, and only when that window is
+   the active one. Anything else (a leftover item) does nothing. */
+LRESULT
+CMainWnd::OnSnapinMenuCommand(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
+{
+    CConsoleWnd *child = GetActiveChildInfo();
+    if (child != NULL && child == m_pActionMenuOwner)
+        child->OnActionMenuCommand(wID);
     return 0;
 }
 
