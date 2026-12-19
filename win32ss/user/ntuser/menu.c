@@ -150,24 +150,93 @@ static MTRACKER *gpTrackers = NULL;
  * whole, and whoever lets go last has to finish the destruction (nothing else does it).
  */
 
+/* Letting go of the one hold that is left of a menu that was destroyed meanwhile ends the menu */
+static BOOL FASTCALL MENU_LetGoEndsMenu(PMENU Menu)
+{
+    BOOL Doomed = UserObjectDestroyPending(Menu) && !UserObjectInDestroy(UserHMGetHandle(Menu));
+    BOOL Last = (Menu->head.cLockObj == 2); /* the handle's reference and this one */
+
+    return Doomed && Last;
+}
+
 /* The holder lets go of a menu it held with UserRefObjectCo (Co set) or with UserReferenceObject (cleanup of a thread
    that ended). The last holder of a menu that was destroyed meanwhile destroys it, as the window destroy would have. */
 static VOID FASTCALL MENU_LetGoOfMenu(PMENU Menu, BOOL Co)
 {
-    BOOL Doomed = UserObjectDestroyPending(Menu) && !UserObjectInDestroy(UserHMGetHandle(Menu));
-    BOOL Last = (Menu->head.cLockObj == 2); /* the handle's reference and this one */
+    BOOL Ends = MENU_LetGoEndsMenu(Menu);
 
     if (Co)
         UserDerefObjectCo(Menu);
     else
         UserDereferenceObject(Menu);
-    if (Doomed && Last)
+    if (Ends)
         IntDestroyMenuObject(Menu, TRUE);
 }
 
 VOID FASTCALL IntReleaseHeldMenu(PMENU Menu)
 {
     MENU_LetGoOfMenu(Menu, FALSE);
+}
+
+/* A menu that only its popup window holds (a menu between the top menu and the current one) is held while the owner
+   is sent messages that can destroy the popup and delete the item that holds the menu. A plain reference, not an
+   entry of the Co list: the tracker's own entries have to stay on top of that list. The hold is on the stack of the
+   caller and in a list: a thread that ends inside the messages lets go of its holds from there (IntReleaseMenuHolds). */
+typedef struct _MENUHOLD
+{
+    struct _MENUHOLD *Next;
+    PMENU Menu;
+    PTHREADINFO pti;
+} MENUHOLD;
+
+static MENUHOLD *gpMenuHolds = NULL;
+
+static VOID FASTCALL MENU_HoldMenu(MENUHOLD *Hold, PMENU Menu)
+{
+    UserReferenceObject(Menu);
+    Hold->Menu = Menu;
+    Hold->pti = PsGetCurrentThreadWin32Thread();
+    Hold->Next = gpMenuHolds;
+    gpMenuHolds = Hold;
+}
+
+static VOID FASTCALL MENU_ReleaseMenu(MENUHOLD *Hold)
+{
+    MENUHOLD **Link = &gpMenuHolds;
+
+    while (*Link != NULL && *Link != Hold)
+        Link = &(*Link)->Next;
+    if (*Link == NULL)
+        return; /* the thread ended in a message and its holds were let go */
+    *Link = Hold->Next;
+    MENU_LetGoOfMenu(Hold->Menu, FALSE);
+}
+
+/* The thread ends inside a message to the owner: the holds are on a stack that is going away */
+VOID FASTCALL IntReleaseMenuHolds(PTHREADINFO pti)
+{
+    MENUHOLD **Link = &gpMenuHolds;
+
+    while (*Link != NULL)
+    {
+        MENUHOLD *Hold = *Link;
+
+        if (Hold->pti == pti)
+        {
+            *Link = Hold->Next;
+            MENU_LetGoOfMenu(Hold->Menu, FALSE);
+            Link = &gpMenuHolds; /* letting go can end a menu and so on: look again from the start */
+        }
+        else
+            Link = &Hold->Next;
+    }
+}
+
+/* The destruction of the menu has begun while it was held: it is not to be used any more. A menu that is only
+   flagged for destruction is whole and is used as before: whoever lets go of it last destroys it. */
+static BOOL FASTCALL MENU_IsGone(PMENU Menu)
+{
+    return UserObjectInDestroy(UserHMGetHandle(Menu));
 }
 
 static VOID FASTCALL MENU_TrackLetGo(MTRACKER *pmt)
@@ -3906,7 +3975,7 @@ static void FASTCALL MENU_HideSubPopups(PWND pWndOwner, PMENU Menu,
           //
           SubMenu->hWnd = NULL;
           ////
-          UserDerefObjectCo(SubMenu);
+          MENU_LetGoOfMenu(SubMenu, TRUE);
       }
   }
 }
@@ -4075,7 +4144,7 @@ static PMENU FASTCALL MENU_ShowSubPopup(PWND WndOwner, PMENU Menu, BOOL SelectFi
 
   if (!MENU_InitPopup( WndOwner, SubMenu, Flags ))
   {
-      UserDerefObjectCo(SubMenu);
+      MENU_LetGoOfMenu(SubMenu, TRUE);
       return Menu;
   }
 
@@ -4085,9 +4154,10 @@ static PMENU FASTCALL MENU_ShowSubPopup(PWND WndOwner, PMENU Menu, BOOL SelectFi
   {
       MENU_MoveSelection(WndOwner, SubMenu, ITEM_NEXT);
   }
-  /* a sub-menu that was destroyed meanwhile is not shown */
-  Result = UserObjectInDestroy(UserHMGetHandle(SubMenu)) ? Menu : SubMenu;
-  UserDerefObjectCo(SubMenu);
+  /* a sub-menu that was destroyed meanwhile is not shown; the answer is taken before this hold is let go, which ends
+     the menu when it is the last one */
+  Result = (MENU_IsGone(SubMenu) || MENU_LetGoEndsMenu(SubMenu)) ? Menu : SubMenu;
+  MENU_LetGoOfMenu(SubMenu, TRUE);
   return Result;
 }
 
@@ -4156,9 +4226,13 @@ static INT FASTCALL MENU_ExecFocusedItem(MTRACKER *pmt, PMENU Menu, UINT Flags)
  *
  * Helper function for menu navigation routines.
  */
-static void FASTCALL MENU_SwitchTracking(MTRACKER* pmt, PMENU PtMenu, UINT Index, UINT wFlags)
+static BOOL FASTCALL MENU_SwitchTracking(MTRACKER* pmt, PMENU PtMenu, UINT Index, UINT wFlags)
 {
+  MENUHOLD Hold;
   TRACE("%x menu=%x 0x%04x\n", pmt, PtMenu, Index);
+
+  /* the messages to the owner can destroy the menu: it is held here, and not used when it is gone */
+  MENU_HoldMenu(&Hold, PtMenu);
 
   if ( pmt->TopMenu != PtMenu &&
       !((PtMenu->fFlags | pmt->TopMenu->fFlags) & MNF_POPUP) )
@@ -4166,14 +4240,26 @@ static void FASTCALL MENU_SwitchTracking(MTRACKER* pmt, PMENU PtMenu, UINT Index
       /* both are top level menus (system and menu-bar) */
       MENU_HideSubPopups(pmt->OwnerWnd, pmt->TopMenu, FALSE, wFlags);
       MENU_SelectItem(pmt->OwnerWnd, pmt->TopMenu, NO_SELECTED_ITEM, FALSE, NULL);
+      if (MENU_IsGone(PtMenu))
+      {
+          MENU_ReleaseMenu(&Hold);
+          return FALSE;
+      }
       MENU_TrackSet(pmt, PtMenu, pmt->CurrentMenu, pmt->OwnerWnd);
   }
   else
   {
       MENU_HideSubPopups(pmt->OwnerWnd, PtMenu, FALSE, wFlags);
+      if (MENU_IsGone(PtMenu))
+      {
+          MENU_ReleaseMenu(&Hold);
+          return FALSE;
+      }
   }
 
   MENU_SelectItem(pmt->OwnerWnd, PtMenu, Index, TRUE, NULL);
+  MENU_ReleaseMenu(&Hold);
+  return TRUE;
 }
 
 /***********************************************************************
@@ -4183,6 +4269,7 @@ static void FASTCALL MENU_SwitchTracking(MTRACKER* pmt, PMENU PtMenu, UINT Index
  */
 static BOOL FASTCALL MENU_ButtonDown(MTRACKER* pmt, PMENU PtMenu, UINT Flags)
 {
+  MENUHOLD Hold;
   TRACE("%x PtMenu=%p\n", pmt, PtMenu);
 
   if (PtMenu)
@@ -4202,13 +4289,16 @@ static BOOL FASTCALL MENU_ButtonDown(MTRACKER* pmt, PMENU PtMenu, UINT Flags)
 
       if (item)
       {
+          MENU_HoldMenu(&Hold, PtMenu);
           if (PtMenu->iItem != id)
           {
-              MENU_SwitchTracking(pmt, PtMenu, id, Flags);
-
-              /* the owner can change the items while the selection is told to it */
-              item = MENU_RetakeItem(PtMenu, id);
-              if (!item) return FALSE;
+              /* the owner can destroy the menu or change its items while the selection is told to it */
+              if (!MENU_SwitchTracking(pmt, PtMenu, id, Flags) ||
+                  !(item = MENU_RetakeItem(PtMenu, id)))
+              {
+                  MENU_ReleaseMenu(&Hold);
+                  return FALSE;
+              }
           }
 
           /* If the popup menu is not already "popped" */
@@ -4217,6 +4307,7 @@ static BOOL FASTCALL MENU_ButtonDown(MTRACKER* pmt, PMENU PtMenu, UINT Flags)
               MENU_TrackSetCurrent(pmt, MENU_ShowSubPopup(pmt->OwnerWnd, PtMenu, FALSE, Flags));
           }
 
+          MENU_ReleaseMenu(&Hold);
           return TRUE;
       }
       /* Else the click was on the menu bar, finish the tracking */
@@ -4331,6 +4422,7 @@ static PMENU MENU_PtMenuWalk(PMENU menu, POINT pt, UINT Depth)
  */
 static BOOL FASTCALL MENU_MouseMove(MTRACKER *pmt, PMENU PtMenu, UINT Flags)
 {
+  MENUHOLD Hold;
   UINT Index = NO_SELECTED_ITEM;
 
   if ( PtMenu )
@@ -4342,8 +4434,10 @@ static BOOL FASTCALL MENU_MouseMove(MTRACKER *pmt, PMENU PtMenu, UINT Flags)
   }
   else if (PtMenu->iItem != Index)
   {
-      MENU_SwitchTracking(pmt, PtMenu, Index, Flags);
-      MENU_TrackSetCurrent(pmt, MENU_ShowSubPopup(pmt->OwnerWnd, PtMenu, FALSE, Flags));
+      MENU_HoldMenu(&Hold, PtMenu);
+      if (MENU_SwitchTracking(pmt, PtMenu, Index, Flags))
+          MENU_TrackSetCurrent(pmt, MENU_ShowSubPopup(pmt->OwnerWnd, PtMenu, FALSE, Flags));
+      MENU_ReleaseMenu(&Hold);
   }
   return TRUE;
 }
@@ -4679,6 +4773,7 @@ static void FASTCALL MENU_CloseOrphanChain(MTRACKER *pmt, UINT Flags, PMENU Stop
 static BOOL FASTCALL MENU_KeyEscape(MTRACKER *pmt, UINT Flags)
 {
   BOOL EndMenu = TRUE;
+  MENUHOLD Hold;
 
   if (pmt->CurrentMenu != pmt->TopMenu)
   {
@@ -4695,8 +4790,16 @@ static BOOL FASTCALL MENU_KeyEscape(MTRACKER *pmt, UINT Flags)
               return TRUE;
           }
 
+          /* MenuPrev is held by its popup window only: the messages of the hide can destroy it */
+          MENU_HoldMenu(&Hold, MenuPrev);
           MENU_HideSubPopups(pmt->OwnerWnd, MenuPrev, TRUE, Flags);
+          if (MENU_IsGone(MenuPrev))
+          {
+              MENU_ReleaseMenu(&Hold);
+              return TRUE;
+          }
           MENU_TrackSetCurrent(pmt, MenuPrev);
+          MENU_ReleaseMenu(&Hold);
           EndMenu = FALSE;
       }
   }
@@ -4711,6 +4814,7 @@ static BOOL FASTCALL MENU_KeyEscape(MTRACKER *pmt, UINT Flags)
  */
 static BOOL FASTCALL MENU_KeyLeft(MTRACKER* pmt, UINT Flags, UINT msg)
 {
+  MENUHOLD Hold;
   PMENU MenuTmp, MenuPrev, Stop = NULL;
   UINT PrevCol;
 
@@ -4733,8 +4837,16 @@ static BOOL FASTCALL MENU_KeyLeft(MTRACKER* pmt, UINT Flags, UINT msg)
   }
   MenuTmp = pmt->CurrentMenu; /* as the end of the walk: the menu that is being closed */
 
+  /* MenuPrev is held by its popup window only: the messages of the hide can destroy it */
+  MENU_HoldMenu(&Hold, MenuPrev);
   MENU_HideSubPopups(pmt->OwnerWnd, MenuPrev, TRUE, Flags);
+  if (MENU_IsGone(MenuPrev))
+  {
+      MENU_ReleaseMenu(&Hold);
+      return TRUE;
+  }
   MENU_TrackSetCurrent(pmt, MenuPrev);
+  MENU_ReleaseMenu(&Hold);
 
   if ((MenuPrev == pmt->TopMenu) && !(pmt->TopMenu->fFlags & MNF_POPUP))
   {
