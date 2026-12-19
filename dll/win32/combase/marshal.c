@@ -276,6 +276,54 @@ union ftmarshaler_data
     IUnknown *object;
 };
 
+/* The data written for an in-process destination holds a pointer valid only in this process. Its GUID field carries
+ * a secret made once per process, with Data1 bound to the destination context, so that data this process did not
+ * write is refused before the pointer is used. */
+static INIT_ONCE ftmarshaler_secret_once = INIT_ONCE_STATIC_INIT;
+static GUID ftmarshaler_secret;
+
+static BOOL WINAPI ftmarshaler_make_secret(INIT_ONCE *once, void *param, void **context)
+{
+    RPC_STATUS status = UuidCreate(&ftmarshaler_secret);
+    return status == RPC_S_OK || status == RPC_S_UUID_LOCAL_ONLY;
+}
+
+static BOOL ftmarshaler_get_tag(DWORD dest_context, GUID *tag)
+{
+    if (!InitOnceExecuteOnce(&ftmarshaler_secret_once, ftmarshaler_make_secret, NULL, NULL))
+        return FALSE;
+    *tag = ftmarshaler_secret;
+    tag->Data1 ^= dest_context;
+    return TRUE;
+}
+
+/* reads the data of an in-process marshal; S_OK only for complete data this process wrote */
+static HRESULT ftmarshaler_read_data(IStream *stream, DWORD *mshlflags, union ftmarshaler_data *data)
+{
+    GUID tag, secret;
+    DWORD context;
+    ULONG read;
+
+    if (IStream_Read(stream, mshlflags, sizeof(*mshlflags), &read) != S_OK || read != sizeof(*mshlflags))
+        return STG_E_READFAULT;
+    if (IStream_Read(stream, data, sizeof(*data), &read) != S_OK || read != sizeof(*data))
+        return STG_E_READFAULT;
+    if (IStream_Read(stream, &tag, sizeof(tag), &read) != S_OK || read != sizeof(tag))
+        return STG_E_READFAULT;
+
+    if (!ftmarshaler_get_tag(0, &secret))
+        return E_UNEXPECTED;
+    context = tag.Data1 ^ secret.Data1;
+    if (memcmp(&tag.Data2, &secret.Data2, sizeof(tag) - FIELD_OFFSET(GUID, Data2)) ||
+        (context != MSHCTX_INPROC && context != MSHCTX_CROSSCTX) ||
+        (sizeof(void *) < sizeof(data->value) && (data->value >> 32)))
+    {
+        WARN("marshal data not written by this process\n");
+        return E_INVALIDARG;
+    }
+    return S_OK;
+}
+
 static HRESULT WINAPI ftmarshaler_GetMarshalSizeMax(IMarshal *iface, REFIID riid, void *pv,
         DWORD dest_context, void *pvDestContext, DWORD mshlflags, DWORD *size)
 {
@@ -313,7 +361,10 @@ static HRESULT WINAPI ftmarshaler_MarshalInterface(IMarshal *iface, IStream *str
     if (dest_context == MSHCTX_INPROC || dest_context == MSHCTX_CROSSCTX)
     {
         union ftmarshaler_data data;
-        GUID unknown_guid = { 0 };
+        GUID unknown_guid;
+
+        if (!ftmarshaler_get_tag(dest_context, &unknown_guid))
+            return E_UNEXPECTED;
 
         data.value = 0;
         hr = IUnknown_QueryInterface((IUnknown *)pv, riid, (void **)&data.object);
@@ -347,19 +398,13 @@ static HRESULT WINAPI ftmarshaler_UnmarshalInterface(IMarshal *iface, IStream *s
 {
     union ftmarshaler_data data;
     DWORD mshlflags;
-    GUID unknown_guid;
     HRESULT hr;
 
     TRACE("%p, %s, %p\n", stream, debugstr_guid(riid), ppv);
 
-    hr = IStream_Read(stream, &mshlflags, sizeof(mshlflags), NULL);
-    if (hr != S_OK) return STG_E_READFAULT;
-
-    hr = IStream_Read(stream, &data, sizeof(data), NULL);
-    if (hr != S_OK) return STG_E_READFAULT;
-
-    hr = IStream_Read(stream, &unknown_guid, sizeof(unknown_guid), NULL);
-    if (hr != S_OK) return STG_E_READFAULT;
+    *ppv = NULL;
+    hr = ftmarshaler_read_data(stream, &mshlflags, &data);
+    if (hr != S_OK) return hr;
 
     hr = IUnknown_QueryInterface(data.object, riid, ppv);
     if (!(mshlflags & (MSHLFLAGS_TABLEWEAK | MSHLFLAGS_TABLESTRONG)))
@@ -372,19 +417,12 @@ static HRESULT WINAPI ftmarshaler_ReleaseMarshalData(IMarshal *iface, IStream *s
 {
     union ftmarshaler_data data;
     DWORD mshlflags;
-    GUID unknown_guid;
     HRESULT hr;
 
     TRACE("%p\n", stream);
 
-    hr = IStream_Read(stream, &mshlflags, sizeof(mshlflags), NULL);
-    if (hr != S_OK) return STG_E_READFAULT;
-
-    hr = IStream_Read(stream, &data, sizeof(data), NULL);
-    if (hr != S_OK) return STG_E_READFAULT;
-
-    hr = IStream_Read(stream, &unknown_guid, sizeof(unknown_guid), NULL);
-    if (hr != S_OK) return STG_E_READFAULT;
+    hr = ftmarshaler_read_data(stream, &mshlflags, &data);
+    if (hr != S_OK) return hr;
 
     IUnknown_Release(data.object);
     return S_OK;
