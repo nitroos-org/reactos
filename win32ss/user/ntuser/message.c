@@ -1985,7 +1985,9 @@ co_IntGetPeekMessage( PMSG pMsg,
                ASSERT(FindMsgMemory(pMsg->message) == NULL);
            }
 
-           if ( pMsg->message >= WM_DDE_FIRST && pMsg->message <= WM_DDE_LAST )
+           /* The get hook unpacks the data the post attached to a DDE message for the receiving process. It runs when
+              the message leaves the queue; a peek that leaves the message queued returns it as posted */
+           if ( pMsg->message >= WM_DDE_FIRST && pMsg->message <= WM_DDE_LAST && (RemoveMsg & PM_REMOVE) )
            {
               if (!IntDdeGetMessageHook(pMsg, ExtraInfo))
               {
