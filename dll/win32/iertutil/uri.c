@@ -5397,6 +5397,10 @@ static HRESULT WINAPI Marshal_ReleaseMarshalData(IMarshal *iface, IStream *pStm)
         return S_OK;
     }
 
+    /* The saved form is the header, its body and a two-byte end */
+    if(header[0] < sizeof(header)+2)
+        return STG_E_READFAULT;
+
     off.u.LowPart = header[0]-sizeof(header)-2;
     off.u.HighPart = 0;
     return IStream_Seek(pStm, off, STREAM_SEEK_CUR, NULL);
