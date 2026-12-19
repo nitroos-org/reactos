@@ -1327,6 +1327,95 @@ done:
     DeleteFileW(console);
 }
 
+/* The console with the Disk Management snap-in (when it is installed) in two windows; nothing is written. With
+ * MMCMENU_HOLD=<seconds> in the environment the program waits before it closes the console, for a look at the screen. */
+static const GUID CLSID_DiskMgmtSnapin =
+    { 0xAE50D7A3, 0x1691, 0x4A03, { 0xA2, 0xF6, 0x6D, 0x87, 0xDF, 0xE4, 0xBB, 0x83 } };
+
+static void test_two_windows_diskmgmt()
+{
+    WCHAR szKey[160], szGuid[64];
+    StringFromGUID2(CLSID_DiskMgmtSnapin, szGuid, _countof(szGuid));
+    lstrcpyW(szKey, L"SOFTWARE\\Microsoft\\MMC\\SnapIns\\");
+    lstrcatW(szKey, szGuid);
+    lstrcatW(szKey, L"\\StandAlone");
+    HKEY hKey;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, szKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+    {
+        skip("the Disk Management snap-in is not registered\n");
+        return;
+    }
+    RegCloseKey(hKey);
+
+    CAtlStringW script = TempFile(L"mmcmenu-dm-script.txt"), log = TempFile(L"mmcmenu-dm.log"), console = TempFile(L"mmcmenu-dm.msc");
+    PROCESS_INFORMATION pi;
+    if (!LaunchConsole("", script, log, console, &pi, &CLSID_DiskMgmtSnapin))
+    {
+        ok(0, "cannot start the console program: %lu\n", GetLastError());
+        return;
+    }
+    FINDWND f = { pi.dwProcessId, NULL };
+    for (int i = 0; i < 300 && !f.hwnd; i++)
+    {
+        EnumWindows(FindMainWindow, (LPARAM)&f);
+        if (!f.hwnd)
+            Sleep(100);
+    }
+    ok(f.hwnd != NULL, "the console program shows its window\n");
+    if (f.hwnd)
+    {
+        HWND hMdi = FindWindowExW(f.hwnd, NULL, L"MDIClient", NULL);
+        HWND hView1 = (HWND)SendMessageW(hMdi, WM_MDIGETACTIVE, 0, 0);
+        HMENU hAction = FindActionPopup(f.hwnd);
+        ok(hView1 && hAction, "window and Action menu\n");
+        if (hView1 && hAction)
+        {
+            Sleep(1500);    /* the snap-in's view collects the disks */
+            SendMessageW(f.hwnd, WM_COMMAND, MAKEWPARAM(1050 /* IDM_ACTION_NEW */, 0), 0);
+            HWND hView2 = (HWND)SendMessageW(hMdi, WM_MDIGETACTIVE, 0, 0);
+            ok(hView2 && hView2 != hView1, "the second window\n");
+            SNAPINLEAVES a, b;
+            for (int round = 0; round < 3; round++)
+            {
+                SendMessageW(hMdi, WM_MDIACTIVATE, (WPARAM)hView1, 0);
+                SendMessageW(f.hwnd, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+                ZeroMemory(&a, sizeof(a));
+                CollectLeaves(hAction, &a);
+                SendMessageW(hMdi, WM_MDIACTIVATE, (WPARAM)hView2, 0);
+                SendMessageW(f.hwnd, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+                ZeroMemory(&b, sizeof(b));
+                CollectLeaves(hAction, &b);
+            }
+            ok(a.count == b.count && a.Duplicates() == 0 && b.Duplicates() == 0,
+               "the same menu in both windows, no duplicate ids: %u / %u items\n", a.count, b.count);
+            trace("Disk Management Action menu: %u snap-in items\n", b.count);
+            WCHAR szHold[16];
+            if (GetEnvironmentVariableW(L"MMCMENU_HOLD", szHold, _countof(szHold)))
+                Sleep(_wtoi(szHold) * 1000);
+        }
+        PostMessageW(f.hwnd, WM_CLOSE, 0, 0);
+    }
+    if (WaitForSingleObject(pi.hProcess, 20000) != WAIT_OBJECT_0)
+    {
+        ok(0, "the console program did not close\n");
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 5000);
+    }
+    DWORD exitCode = 0;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    ok(exitCode == 0, "exit code 0x%lx\n", exitCode);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    DeleteFileW(console);
+}
+
+START_TEST(MmcMenuDm)
+{
+    CoInitialize(NULL);
+    test_two_windows_diskmgmt();
+    CoUninitialize();
+}
+
 START_TEST(MmcMenu)
 {
     HRESULT hr = CoInitialize(NULL);
