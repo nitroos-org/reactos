@@ -500,6 +500,11 @@ NtUserNotifyProcessCreate(
 
     UserEnterExclusive();
     IntPinStartupDesktop(Process);
+    /* Whether it is a GUI image (bit 2 of the flags, as basesrv reads them): WaitForInputIdle waits for a GUI image
+       from now on, also before it has called win32k, and answers a console image as one. The flags come from the
+       creating process's request; a wrong bit only changes whether a waiter on this child waits (bounded by its own
+       timeout) or is answered at once as for a console process. */
+    UserAddStartingProcess(Process, (CreateFlags & 2) != 0);
     UserLeave();
 
     ObDereferenceObject(Process);

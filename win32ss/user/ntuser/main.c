@@ -132,6 +132,126 @@ UserDeleteW32Process(
     ExFreePoolWithTag(ppiCurrent, USERTAG_PROCESSINFO);
 }
 
+/*
+ * Processes that csrss announced while creating them (NtUserNotifyProcessCreate), with whether the image is a GUI
+ * one, and that have not reached the win32k process callout yet. Right after CreateProcess the new process has no
+ * PROCESSINFO: NtUserWaitForInputIdle waits for a GUI image to connect instead of failing, and answers a console
+ * image as Windows 10 does (measured). When the process callout runs (InitProcessCallback) the entry goes and a console
+ * image's PROCESSINFO is marked W32PF_CONSOLEAPPLICATION. An entry holds a reference on the process; the entry of a
+ * process that exited without ever calling win32k is kept for USER_STARTING_PROCESS_KEEP_EXITED after a prune first
+ * sees the exit (a GUI image that exited that way is answered as idle), then goes at the next add or lookup. All of it
+ * under the exclusive USER lock.
+ */
+typedef struct _USER_STARTING_PROCESS
+{
+    LIST_ENTRY ListEntry;
+    PEPROCESS Process;
+    BOOLEAN IsGui;
+    ULONGLONG ExitSeen;     /* KeQueryInterruptTime when a prune first saw the process exited, 0 before */
+} USER_STARTING_PROCESS, *PUSER_STARTING_PROCESS;
+
+/* How long the entry of a process that exited without connecting is kept: a WaitForInputIdle on it right after
+   CreateProcess still finds it (100 ns units) */
+#define USER_STARTING_PROCESS_KEEP_EXITED (5ULL * 10000000)
+
+#define USER_STARTING_PROCESS_MAX 1024
+
+static LIST_ENTRY gUserStartingProcesses = { &gUserStartingProcesses, &gUserStartingProcesses };
+static ULONG gUserStartingProcessCount;
+
+static VOID
+UserFreeStartingProcess(PUSER_STARTING_PROCESS Entry)
+{
+    RemoveEntryList(&Entry->ListEntry);
+    gUserStartingProcessCount--;
+    ObDereferenceObject(Entry->Process);
+    ExFreePoolWithTag(Entry, USERTAG_PROCESSINFO);
+}
+
+/* Forgets the entries of processes that exited (or are exiting) without connecting, a while after their exit */
+static VOID
+UserPruneStartingProcesses(VOID)
+{
+    PLIST_ENTRY Current = gUserStartingProcesses.Flink;
+    ULONGLONG Now = KeQueryInterruptTime();
+
+    while (Current != &gUserStartingProcesses)
+    {
+        PUSER_STARTING_PROCESS Entry = CONTAINING_RECORD(Current, USER_STARTING_PROCESS, ListEntry);
+        Current = Current->Flink;
+        if (!PsGetProcessExitProcessCalled(Entry->Process))
+            continue;
+        if (!Entry->ExitSeen)
+            Entry->ExitSeen = Now;
+        else if (Now - Entry->ExitSeen > USER_STARTING_PROCESS_KEEP_EXITED)
+            UserFreeStartingProcess(Entry);
+    }
+}
+
+static PUSER_STARTING_PROCESS
+UserFindStartingProcess(PEPROCESS Process)
+{
+    PLIST_ENTRY Current;
+
+    for (Current = gUserStartingProcesses.Flink; Current != &gUserStartingProcesses; Current = Current->Flink)
+    {
+        PUSER_STARTING_PROCESS Entry = CONTAINING_RECORD(Current, USER_STARTING_PROCESS, ListEntry);
+        if (Entry->Process == Process)
+            return Entry;
+    }
+    return NULL;
+}
+
+/* csrss creates PROCESS, a GUI image or not (NtUserNotifyProcessCreate) */
+VOID
+UserAddStartingProcess(PEPROCESS Process, BOOLEAN IsGui)
+{
+    PUSER_STARTING_PROCESS Entry;
+
+    UserPruneStartingProcesses();
+    if (PsGetProcessWin32Process(Process) || UserFindStartingProcess(Process) ||
+        gUserStartingProcessCount >= USER_STARTING_PROCESS_MAX)
+        return;
+    Entry = ExAllocatePoolWithTag(PagedPool, sizeof(*Entry), USERTAG_PROCESSINFO);
+    if (!Entry)
+        return;
+    ObReferenceObject(Process);
+    Entry->Process = Process;
+    Entry->IsGui = IsGui;
+    Entry->ExitSeen = 0;
+    InsertTailList(&gUserStartingProcesses, &Entry->ListEntry);
+    gUserStartingProcessCount++;
+}
+
+/* Takes the entry of PROCESS away; TRUE if there was one, and then whether it is a GUI image */
+BOOLEAN
+UserTakeStartingProcess(PEPROCESS Process, PBOOLEAN IsGui)
+{
+    PUSER_STARTING_PROCESS Entry = UserFindStartingProcess(Process);
+
+    if (!Entry)
+        return FALSE;
+    *IsGui = Entry->IsGui;
+    UserFreeStartingProcess(Entry);
+    return TRUE;
+}
+
+/* PROCESS was announced by csrss, has not reached the process callout and has not exited; then whether it is GUI */
+BOOLEAN
+UserGetStartingProcess(PEPROCESS Process, PBOOLEAN IsGui)
+{
+    PUSER_STARTING_PROCESS Entry = UserFindStartingProcess(Process);
+    BOOLEAN Found = FALSE;
+
+    if (Entry)
+    {
+        *IsGui = Entry->IsGui;
+        Found = TRUE;
+    }
+    UserPruneStartingProcesses();
+    return Found;
+}
+
 NTSTATUS
 UserProcessCreate(PEPROCESS Process)
 {
@@ -347,7 +467,11 @@ InitProcessCallback(PEPROCESS Process)
 {
     NTSTATUS Status;
     PPROCESSINFO ppiCurrent;
+    BOOLEAN bAnnounced, bGui = FALSE;
     PVOID KernelMapping = NULL, UserMapping = NULL;
+
+    /* It is not starting any more: a waiter (NtUserWaitForInputIdle) now sees its PROCESSINFO, or none if this fails */
+    bAnnounced = UserTakeStartingProcess(Process, &bGui);
 
     /* We might be called with an already allocated win32 process */
     ppiCurrent = PsGetProcessWin32Process(Process);
@@ -397,6 +521,10 @@ InitProcessCallback(PEPROCESS Process)
         ERR_CH(UserProcess, "UserProcessCreate failed, Status 0x%08lx\n", Status);
         goto error;
     }
+
+    /* csrss created it from a console image */
+    if (bAnnounced && !bGui)
+        ppiCurrent->W32PF_flags |= W32PF_CONSOLEAPPLICATION;
 
     /* Initialize GDI process info */
     Status = GdiProcessCreate(Process);
