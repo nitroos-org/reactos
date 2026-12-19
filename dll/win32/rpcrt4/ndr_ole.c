@@ -82,13 +82,28 @@ static ULONG WINAPI RpcStream_AddRef(LPSTREAM iface)
   return InterlockedIncrement( &This->RefCount );
 }
 
+/* the bytes of the message buffer from the start of the stream data to the end of the buffer */
+static SIZE_T RpcStream_Room(const RpcStreamImpl *This)
+{
+  unsigned char *end = (unsigned char *)This->pMsg->RpcMsg->Buffer + This->pMsg->BufferLength;
+  return This->data > end ? 0 : (SIZE_T)(end - This->data);
+}
+
 static ULONG WINAPI RpcStream_Release(LPSTREAM iface)
 {
   RpcStreamImpl *This = impl_from_IStream(iface);
   ULONG ref = InterlockedDecrement( &This->RefCount );
   if (!ref) {
+    SIZE_T room = RpcStream_Room(This);
     TRACE("size=%ld\n", *This->size);
-    This->pMsg->Buffer = This->data + *This->size;
+    /* never move the buffer past its end; NdrInterfacePointerMarshall fails such a stream */
+    if (*This->size > room)
+    {
+      ERR("stream of %lu bytes past the end of the buffer (%lu bytes)\n", *This->size, (ULONG)room);
+      This->pMsg->Buffer = This->data + room;
+    }
+    else
+      This->pMsg->Buffer = This->data + *This->size;
     free(This);
   }
   return ref;
@@ -126,7 +141,9 @@ static HRESULT WINAPI RpcStream_Write(LPSTREAM iface,
                                      ULONG *pcbWritten)
 {
   RpcStreamImpl *This = impl_from_IStream(iface);
-  if (This->data + cb > (unsigned char *)This->pMsg->RpcMsg->Buffer + This->pMsg->BufferLength)
+  SIZE_T room = RpcStream_Room(This);
+  /* the write starts at the current position, which a seek may have moved */
+  if (This->pos > room || cb > room - This->pos)
     return STG_E_MEDIUMFULL;
   memcpy(This->data + This->pos, pv, cb);
   This->pos += cb;
@@ -165,7 +182,10 @@ static HRESULT WINAPI RpcStream_SetSize(LPSTREAM iface,
                                        ULARGE_INTEGER newSize)
 {
   RpcStreamImpl *This = impl_from_IStream(iface);
-  *This->size = newSize.LowPart;
+  /* the stream lives in the message buffer and cannot grow past its end */
+  if (newSize.u.HighPart || newSize.u.LowPart > RpcStream_Room(This))
+    return STG_E_MEDIUMFULL;
+  *This->size = newSize.u.LowPart;
   return S_OK;
 }
 
@@ -291,6 +311,8 @@ unsigned char * WINAPI NdrInterfacePointerMarshall(PMIDL_STUB_MESSAGE pStubMsg,
   TRACE("(%p,%p,%p)\n", pStubMsg, pMemory, pFormat);
   pStubMsg->MaxCount = 0;
   if (pStubMsg->Buffer + sizeof(DWORD) <= (unsigned char *)pStubMsg->RpcMsg->Buffer + pStubMsg->BufferLength) {
+    const ULONG *size = (const ULONG *)pStubMsg->Buffer;
+
     hr = RpcStream_Create(pStubMsg, TRUE, NULL, &stream);
     if (hr == S_OK) {
       if (pMemory)
@@ -298,6 +320,13 @@ unsigned char * WINAPI NdrInterfacePointerMarshall(PMIDL_STUB_MESSAGE pStubMsg,
                                 pStubMsg->dwDestContext, pStubMsg->pvDestContext,
                                 MSHLFLAGS_NORMAL);
       IStream_Release(stream);
+      /* the stream that was written must lie in the buffer */
+      if (SUCCEEDED(hr) && *size > (SIZE_T)((unsigned char *)pStubMsg->RpcMsg->Buffer + pStubMsg->BufferLength -
+                                            ((const unsigned char *)size + sizeof(DWORD))))
+      {
+        ERR("interface pointer stream of %lu bytes past the end of the buffer\n", *size);
+        RpcRaiseException(RPC_X_BAD_STUB_DATA);
+      }
     }
 
     if (FAILED(hr))
