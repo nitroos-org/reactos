@@ -14,6 +14,7 @@ CHandleTable::CHandleTable()
     , m_Capacity(0)
     , m_Used(0)
     , m_FreeHead(0)
+    , m_FreeTail(0)
 {
 }
 
@@ -55,11 +56,14 @@ CHandleTable::Allocate(void *pObject)
         }
 
         m_FreeHead = m_Capacity + 1;
+        m_FreeTail = NewCapacity;
         m_Capacity = NewCapacity;
     }
 
     Index = m_FreeHead - 1;
     m_FreeHead = m_Slots[Index].NextFree;
+    if (m_FreeHead == 0)
+        m_FreeTail = 0;
     m_Slots[Index].NextFree = 0;
     m_Slots[Index].Object = pObject;
     m_Used++;
@@ -107,8 +111,14 @@ CHandleTable::Free(LONG_PTR Handle)
 
     pSlot->Object = NULL;
     pSlot->Generation = (pSlot->Generation % GENERATION_MASK) + 1;
-    pSlot->NextFree = m_FreeHead;
-    m_FreeHead = Index + 1;
+    /* A freed slot goes to the end of the line: the slot that was freed last is the last one to be used again, so a stale
+       handle meets the same generation as late as possible. */
+    pSlot->NextFree = 0;
+    if (m_FreeTail != 0)
+        m_Slots[m_FreeTail - 1].NextFree = Index + 1;
+    else
+        m_FreeHead = Index + 1;
+    m_FreeTail = Index + 1;
     m_Used--;
 
     return TRUE;

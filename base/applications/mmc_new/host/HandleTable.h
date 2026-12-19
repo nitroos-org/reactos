@@ -49,6 +49,7 @@ private:
     ULONG m_Capacity;
     ULONG m_Used;
     ULONG m_FreeHead;       /* index + 1 of the first free slot, 0 = none */
+    ULONG m_FreeTail;       /* index + 1 of the last free slot, 0 = none (free slots are used first in, first out) */
 
     SLOT *Find(LONG_PTR Handle) const;
 };
