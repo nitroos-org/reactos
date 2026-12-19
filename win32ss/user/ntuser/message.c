@@ -2184,7 +2184,23 @@ UserPostMessage( HWND Wnd,
 
         if ( Msg >= WM_DDE_FIRST && Msg <= WM_DDE_LAST )
         {
-           if (!IntDdePostMessageHook(Window, Msg, wParam, &lParam, &ExtraInfo))
+           USER_REFERENCE_ENTRY Ref;
+           BOOL Posted;
+
+           /* The hook may call back into this process with the lock released: the window is held across it, and the
+              window and its thread are checked again afterwards; the thread is taken from the window again */
+           UserRefObjectCo(Window, &Ref);
+           Posted = IntDdePostMessageHook(Window, Msg, wParam, &lParam, &ExtraInfo);
+           if (Posted && ((Window->state & WNDS_DESTROYED) || (Window->head.pti->TIF_flags & TIF_INCLEANUP)))
+           {
+              IntDdeFreePostData(ExtraInfo);
+              ExtraInfo = 0;
+              Posted = FALSE;
+           }
+           if (Posted)
+              pti = Window->head.pti;
+           UserDerefObjectCo(Window);
+           if (!Posted)
            {
               TRACE("Posting Exit DDE 0x%x\n",Msg);
               return FALSE;

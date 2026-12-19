@@ -270,6 +270,15 @@ IntDdePostMessageHook(
          return FALSE;
       }
 
+      /* The callback ran in the posting process with the lock released (the caller holds the window): the window
+         may have been destroyed and its thread may be ending meanwhile. The thread is looked at only while the
+         window is not destroyed */
+      if ((pWnd->state & WNDS_DESTROYED) || (pWnd->head.pti->TIF_flags & TIF_INCLEANUP))
+      {
+         TRACE("DDE Post: the receiving window went away during the callback\n");
+         return FALSE;
+      }
+
       // No error HACK.
       if (size == -1)
       {
@@ -370,6 +379,21 @@ IntDdePostMessageHook(
       *ExtraInfo = (LONG_PTR)pddeData;
    }
    return TRUE;
+}
+
+//
+//  Frees the data the post hook attached (*ExtraInfo) to a message that is not queued after all.
+//
+VOID FASTCALL
+IntDdeFreePostData(LONG_PTR ExtraInfo)
+{
+   PDDE_DATA pddeData = (PDDE_DATA)ExtraInfo;
+
+   if (!pddeData)
+      return;
+   if (pddeData->pvBuffer)
+      ExFreePoolWithTag(pddeData->pvBuffer, USERTAG_DDE);
+   ExFreePoolWithTag(pddeData, USERTAG_DDE5);
 }
 
 //

@@ -50,6 +50,7 @@ PWND FASTCALL IntGetWindowObject(HWND hWnd);
 BOOL FASTCALL IntDdeSendMessageHook(PWND,UINT,WPARAM,LPARAM);
 BOOL APIENTRY IntDdePostMessageHook(IN PWND,IN UINT,IN WPARAM,IN OUT LPARAM*,IN OUT LONG_PTR*);
 BOOL APIENTRY IntDdeGetMessageHook(PMSG,LONG_PTR);
+VOID FASTCALL IntDdeFreePostData(LONG_PTR);
 
 /*************** MAIN.C ***************/
 
