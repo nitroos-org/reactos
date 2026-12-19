@@ -1773,6 +1773,14 @@ static HRESULT WINAPI ServerRpcChannelBuffer_GetDestCtx(LPRPCCHANNELBUFFER iface
         *dest_context_data = NULL;
         return S_OK;
     }
+    /* A caller of this process (by the transport's process id) through a local marshal makes an in-process call */
+    if (tlsdata && !tlsdata->call_from_other_process && tlsdata->call_chan == iface &&
+        This->dest_context == MSHCTX_LOCAL)
+    {
+        *dest_context = MSHCTX_INPROC;
+        *dest_context_data = NULL;
+        return S_OK;
+    }
 
     *dest_context = This->dest_context;
     *dest_context_data = This->dest_context_data;
