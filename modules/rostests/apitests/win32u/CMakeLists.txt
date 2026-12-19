@@ -13,6 +13,7 @@ list(APPEND SOURCE
     ntdd/NtGdiDdHandles.c
     #ntdd/NtGdiDdQueryDirectDrawObject.c
 
+    ntgdi/NtGdiAddFontResourceAccess.c
     ntgdi/NtGdiArcInternal.c
     ntgdi/NtGdiBitBlt.c
     ntgdi/NtGdiCombineRgn.c
