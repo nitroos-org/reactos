@@ -156,11 +156,16 @@ enum internal_event_message
     WM_ASYNC_SETACTIVEWINDOW,
     WM_ASYNC_DESTROYWINDOW,
     WM_ASYNC_PRINTWINDOW,
-    WM_ASYNC_WINARROWSNAP   /* wParam = VK_LEFT/RIGHT/UP/DOWN, lParam = TRUE when Shift is held */
+    WM_ASYNC_WINARROWSNAP,  /* wParam = VK_LEFT/RIGHT/UP/DOWN, lParam = TRUE when Shift is held */
+    WM_ASYNC_REFITMAXIMIZED, /* a maximized window is placed again for the monitor (display mode, work area) */
+    WM_ASYNC_REFITNORMAL    /* a window that is not maximized follows a new display mode (the sizes are those of the
+                               latest mode change). These two are only the ids of a POSTEVENT_REFIT event (winpos.c):
+                               they are not sent */
 };
 
 #define POSTEVENT_DAW 4
 #define POSTEVENT_SAW 5
+#define POSTEVENT_REFIT 6  /* a window is placed again after a display mode or work area change (winpos.c) */
 #define POSTEVENT_NWE 14
 #define POSTEVENT_NONE 0xFFFF
 

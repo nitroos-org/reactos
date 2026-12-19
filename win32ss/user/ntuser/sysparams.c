@@ -2404,6 +2404,7 @@ UserSystemParametersInfo(
     UINT fWinIni)
 {
     ULONG_PTR ulResult;
+    ULONG stampBefore;
     PPROCESSINFO ppi = PsGetCurrentProcessWin32Process();
 
     ASSERT(ppi);
@@ -2429,6 +2430,9 @@ UserSystemParametersInfo(
         return FALSE;
     }
 
+    /* The work areas before: the windows are placed again only when the work area of the monitor that was set changed */
+    stampBefore = (uiAction == SPI_SETWORKAREA) ? UserGetWorkAreasStamp() : 0;
+
     /* Do the actual operation */
     ulResult = SpiGetSet(uiAction, uiParam, pvParam, fWinIni);
 
@@ -2444,7 +2448,8 @@ UserSystemParametersInfo(
         if (uiAction == SPI_SETWORKAREA)
         {
             PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
-            if (pti != NULL)
+
+            if (pti != NULL && stampBefore != UserGetWorkAreasStamp())
                 co_WinPosRefitMaximized(pti->rpdesk);
         }
 

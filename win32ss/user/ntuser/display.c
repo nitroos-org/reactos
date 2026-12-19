@@ -1058,13 +1058,18 @@ UserChangeDisplaySettings(
         if (lResult == DISP_CHANGE_SUCCESSFUL)
         {
             UserRemakeWallpaper();
-            /* The windows that are maximized follow the new monitor (and the work area the shell has set by now) */
-            co_WinPosRefitMaximized(IntGetActiveDesktop());
-            /* The other windows keep their size and move with the new mode */
-            co_WinPosRefitNormal(IntGetActiveDesktop(), OrigCx, OrigCy, gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN]);
         }
 
         UserRedrawDesktop();
+
+        /* Last, so that nothing in the call reads the queue of this thread before it returns (the refit is queued to the
+           thread of each window, this one's too): the windows that are maximized follow the new monitor (and the work
+           area the shell has set by now), the other windows keep their size and move with the new mode */
+        if (lResult == DISP_CHANGE_SUCCESSFUL)
+        {
+            co_WinPosRefitMaximized(IntGetActiveDesktop());
+            co_WinPosRefitNormal(IntGetActiveDesktop(), OrigCx, OrigCy, gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN]);
+        }
     }
 
 leave:

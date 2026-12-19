@@ -1119,13 +1119,117 @@ co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
 }
 
 /*
+ * The refit after a display mode or work area change is queued to the thread that owns each window (also for the windows
+ * of the thread that made the change: Windows places those only after the caller reads its queue, with no message inside
+ * the call, as measured). The state is kept on the window and on the thread, nothing on a stack is linked from global
+ * data:
+ * - WNDS2_REFITQUEUED on the window: a refit message is queued and not yet handled; a new request does not queue another
+ *   (the handler takes the latest sizes, below);
+ * - TIF_REFITRUNNING on the thread: the thread is placing one of its windows. A request made from inside the messages of
+ *   that refit for a window of the same thread (a work area or mode change from WM_GETMINMAXINFO) is dropped: the window
+ *   is placed once (2 WM_GETMINMAXINFO, depth 1, as measured on Windows 10), there is no second pass and no nesting.
+ * The screen sizes of the latest mode change are kept here for the handlers of the windows that are not maximized.
+ */
+static LONG gRefitOldCx, gRefitOldCy, gRefitNewCx, gRefitNewCy;
+
+static VOID
+IntRefitQueue(PWND pwnd, UINT Msg)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    HWND hwnd = UserHMGetHandle(pwnd);
+    MSG Post;
+
+    if (pwnd->state2 & WNDS2_REFITQUEUED)
+        return;
+    if (pti != NULL && pwnd->head.pti == pti && (pti->TIF_flags & TIF_REFITRUNNING))
+        return;
+
+    /* An internal event of the thread of the window (the kind that carries an activation): it is taken when that thread
+       reads its queue with GetMessage / PeekMessage, not while it waits inside a send. Nothing points into it; it goes
+       with the queue of the thread. */
+    Post.hwnd = hwnd;
+    Post.message = Msg;
+    Post.wParam = 0;
+    Post.lParam = 0;
+    Post.time = 0;
+    pwnd->state2 |= WNDS2_REFITQUEUED;
+    if (!MsqPostMessage(pwnd->head.pti, &Post, FALSE, QS_EVENT, POSTEVENT_REFIT, 0))
+        pwnd->state2 &= ~WNDS2_REFITQUEUED;
+}
+
+/* One pass for a maximized window: the order measured on Windows 10 is WM_WINDOWPOSCHANGING (flags NOZORDER | NOACTIVATE,
+   the new size) first, then WM_GETMINMAXINFO, then WM_WINDOWPOSCHANGED and WM_SIZE. The size for the first message is the
+   one the system would give the window; the window's answer to WM_GETMINMAXINFO decides the final rectangle. The answer
+   to the first message is not read back (what Windows does with a changed WINDOWPOS there is not measured). */
+static VOID
+IntRefitMaximizedPass(PWND pwnd)
+{
+    POINT Size, Pos;
+
+    IntWinPosGetMinMaxInfo(pwnd, &Size, &Pos, NULL, NULL, FALSE);
+    {
+        WINDOWPOS WinPos;
+
+        WinPos.hwnd = UserHMGetHandle(pwnd);
+        WinPos.hwndInsertAfter = NULL;
+        WinPos.x = Pos.x;
+        WinPos.y = Pos.y;
+        WinPos.cx = Size.x;
+        WinPos.cy = Size.y;
+        WinPos.flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        co_IntSendMessage(WinPos.hwnd, WM_WINDOWPOSCHANGING, 0, (LPARAM)&WinPos);
+    }
+    if (!(pwnd->state & WNDS_DESTROYED) && (pwnd->style & WS_MAXIMIZE))
+    {
+        co_WinPosGetMinMaxInfo(pwnd, &Size, &Pos, NULL, NULL);
+        if (!(pwnd->state & WNDS_DESTROYED) && (pwnd->style & WS_MAXIMIZE) &&
+            (pwnd->rcWindow.left != Pos.x || pwnd->rcWindow.top != Pos.y ||
+             pwnd->rcWindow.right - pwnd->rcWindow.left != Size.x ||
+             pwnd->rcWindow.bottom - pwnd->rcWindow.top != Size.y))
+        {
+            /* WM_WINDOWPOSCHANGING has been sent above */
+            co_WinPosSetWindowPos(pwnd, NULL, Pos.x, Pos.y, Size.x, Size.y,
+                                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+        }
+    }
+}
+
+/*
+ * co_WinPosRefitMaximizedWindow
+ *
+ * Runs in the thread of pwnd when it reads its queue (WM_ASYNC_REFITMAXIMIZED). One pass.
+ */
+VOID FASTCALL
+co_WinPosRefitMaximizedWindow(PWND pwnd)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    USER_REFERENCE_ENTRY Ref;
+    BOOL Was;
+
+    pwnd->state2 &= ~WNDS2_REFITQUEUED;
+    if ((pwnd->style & (WS_MAXIMIZE | WS_MINIMIZE | WS_CHILD)) != WS_MAXIMIZE)
+        return;
+
+    Was = !!(pti->TIF_flags & TIF_REFITRUNNING);
+    pti->TIF_flags |= TIF_REFITRUNNING;
+    UserRefObjectCo(pwnd, &Ref);
+    IntRefitMaximizedPass(pwnd);
+    UserDerefObjectCo(pwnd);
+    if (!Was)
+        pti->TIF_flags &= ~TIF_REFITRUNNING;
+}
+
+/*
  * co_WinPosRefitMaximized
  *
  * The monitor or its work area has changed (a new display mode, SPI_SETWORKAREA): the maximized top-level windows of the
- * desktop are placed again at their maximized position and size for the new area. This goes through
- * co_WinPosGetMinMaxInfo (so WM_GETMINMAXINFO is asked again) and co_WinPosSetWindowPos (so the usual WM_WINDOWPOSCHANGING,
- * WM_WINDOWPOSCHANGED, WM_SIZE and WM_MOVE follow). Windows that are not maximized (and minimized ones, which are placed
- * when they are restored) are not touched. The handles are taken first: the messages can destroy or create windows.
+ * desktop are placed again at their maximized position and size for the new area, each in the thread that owns it. The
+ * refit of a window goes through WM_GETMINMAXINFO and co_WinPosSetWindowPos (see IntRefitMaximizedPass), so the usual
+ * WM_WINDOWPOSCHANGED, WM_SIZE and WM_MOVE follow. This function does not wait for any thread and calls no window: every
+ * window gets a queued internal message (the mechanism of SWP_ASYNCWINDOWPOS and ShowWindowAsync, also for the windows
+ * of the caller's own thread), so a thread that does not read its queue keeps its window as it was until it does, and
+ * does not delay the caller. Windows that are not maximized (and minimized ones, which are placed when they are
+ * restored) are not touched.
  */
 VOID FASTCALL
 co_WinPosRefitMaximized(PDESKTOP pdesk)
@@ -1133,8 +1237,6 @@ co_WinPosRefitMaximized(PDESKTOP pdesk)
     PWND pwndDesktop, pwnd;
     HWND *List;
     UINT i;
-    POINT Size, Pos;
-    USER_REFERENCE_ENTRY Ref;
 
     if (pdesk == NULL || pdesk->pDeskInfo == NULL)
         return;
@@ -1154,37 +1256,7 @@ co_WinPosRefitMaximized(PDESKTOP pdesk)
         if (!(pwnd->style & WS_MAXIMIZE) || (pwnd->style & (WS_MINIMIZE | WS_CHILD)))
             continue;
 
-        UserRefObjectCo(pwnd, &Ref);
-        /* The order measured on Windows 10: WM_WINDOWPOSCHANGING (flags NOZORDER | NOACTIVATE, the new size) first, then
-           WM_GETMINMAXINFO, then WM_WINDOWPOSCHANGED and WM_SIZE. The size for the first message is the one the system
-           would give the window; the window's answer to WM_GETMINMAXINFO decides the final rectangle. */
-        IntWinPosGetMinMaxInfo(pwnd, &Size, &Pos, NULL, NULL, FALSE);
-        {
-            WINDOWPOS WinPos;
-
-            WinPos.hwnd = UserHMGetHandle(pwnd);
-            WinPos.hwndInsertAfter = NULL;
-            WinPos.x = Pos.x;
-            WinPos.y = Pos.y;
-            WinPos.cx = Size.x;
-            WinPos.cy = Size.y;
-            WinPos.flags = SWP_NOZORDER | SWP_NOACTIVATE;
-            co_IntSendMessage(WinPos.hwnd, WM_WINDOWPOSCHANGING, 0, (LPARAM)&WinPos);
-        }
-        if (!(pwnd->state & WNDS_DESTROYED) && (pwnd->style & WS_MAXIMIZE))
-        {
-            co_WinPosGetMinMaxInfo(pwnd, &Size, &Pos, NULL, NULL);
-            if (!(pwnd->state & WNDS_DESTROYED) && (pwnd->style & WS_MAXIMIZE) &&
-                (pwnd->rcWindow.left != Pos.x || pwnd->rcWindow.top != Pos.y ||
-                 pwnd->rcWindow.right - pwnd->rcWindow.left != Size.x ||
-                 pwnd->rcWindow.bottom - pwnd->rcWindow.top != Size.y))
-            {
-                /* WM_WINDOWPOSCHANGING has been sent above */
-                co_WinPosSetWindowPos(pwnd, NULL, Pos.x, Pos.y, Size.x, Size.y,
-                                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
-            }
-        }
-        UserDerefObjectCo(pwnd);
+        IntRefitQueue(pwnd, WM_ASYNC_REFITMAXIMIZED);
     }
     ExFreePoolWithTag(List, USERTAG_WINDOWLIST);
 }
@@ -1287,6 +1359,53 @@ IntRefitNormalRect(BOOL Maximized, const RECTL *In, LONG OldCx, LONG OldCy, LONG
  * referenced around the callbacks and checked again after them. Windows without a caption (the shell's, popups, tool
  * windows) and hidden windows are left to their owners; minimized windows are not measured.
  */
+static VOID
+IntRefitNormalPass(PWND pwnd, LONG OldCx, LONG OldCy, LONG NewCx, LONG NewCy)
+{
+    PMONITOR monitor = UserGetPrimaryMonitor();
+    RECTL New;
+
+    if (monitor == NULL)
+        return;
+
+    /* the work area of now: a window that answers late is placed for the mode that is current when it does */
+    IntRefitNormalRect(FALSE, &pwnd->rcWindow, OldCx, OldCy, NewCx, NewCy, &monitor->rcWork, &New);
+    if (RtlEqualMemory(&New, &pwnd->rcWindow, sizeof(New)))
+        return;
+
+    /* The window is moved after the mode has changed and the desktop has been painted again: the pixels at its old place
+       are not its pixels any more, so they are not copied (the window is painted again at the new place) */
+    co_WinPosSetWindowPos(pwnd, NULL, New.left, New.top, New.right - New.left, New.bottom - New.top,
+                          SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+}
+
+/*
+ * co_WinPosRefitNormalWindow
+ *
+ * Runs in the thread of pwnd when it reads its queue (WM_ASYNC_REFITNORMAL). One pass, with the screen sizes of the latest
+ * mode change (a window that did not read its queue through two changes is placed once, for the latest one).
+ */
+VOID FASTCALL
+co_WinPosRefitNormalWindow(PWND pwnd)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    USER_REFERENCE_ENTRY Ref;
+    BOOL Was;
+
+    pwnd->state2 &= ~WNDS2_REFITQUEUED;
+    if (!(pwnd->style & WS_VISIBLE) || (pwnd->style & (WS_MINIMIZE | WS_CHILD | WS_MAXIMIZE)) ||
+        (pwnd->style & WS_CAPTION) != WS_CAPTION || (gRefitOldCx == gRefitNewCx && gRefitOldCy == gRefitNewCy))
+        return;
+
+    Was = !!(pti->TIF_flags & TIF_REFITRUNNING);
+    pti->TIF_flags |= TIF_REFITRUNNING;
+    UserRefObjectCo(pwnd, &Ref);
+    IntRefitNormalPass(pwnd, gRefitOldCx, gRefitOldCy, gRefitNewCx, gRefitNewCy);
+    UserDerefObjectCo(pwnd);
+    if (!Was)
+        pti->TIF_flags &= ~TIF_REFITRUNNING;
+}
+
 VOID FASTCALL
 co_WinPosRefitNormal(PDESKTOP pdesk, LONG OldCx, LONG OldCy, LONG NewCx, LONG NewCy)
 {
@@ -1294,8 +1413,6 @@ co_WinPosRefitNormal(PDESKTOP pdesk, LONG OldCx, LONG OldCy, LONG NewCx, LONG Ne
     PMONITOR monitor;
     HWND *List;
     UINT i;
-    RECTL Work;
-    USER_REFERENCE_ENTRY Ref;
 
     if (pdesk == NULL || pdesk->pDeskInfo == NULL || (OldCx == NewCx && OldCy == NewCy))
         return;
@@ -1303,7 +1420,12 @@ co_WinPosRefitNormal(PDESKTOP pdesk, LONG OldCx, LONG OldCy, LONG NewCx, LONG Ne
     monitor = UserGetPrimaryMonitor();
     if (pwndDesktop == NULL || monitor == NULL)
         return;
-    Work = monitor->rcWork;
+    if (OldCx <= 0 || OldCy <= 0 || NewCx <= 0 || NewCy <= 0)
+        return;
+    gRefitOldCx = OldCx;
+    gRefitOldCy = OldCy;
+    gRefitNewCx = NewCx;
+    gRefitNewCy = NewCy;
 
     List = IntWinListChildren(pwndDesktop);
     if (List == NULL)
@@ -1311,8 +1433,6 @@ co_WinPosRefitNormal(PDESKTOP pdesk, LONG OldCx, LONG OldCy, LONG NewCx, LONG Ne
 
     for (i = 0; List[i]; i++)
     {
-        RECTL New;
-
         pwnd = ValidateHwndNoErr(List[i]);
         if (pwnd == NULL || pwnd->spwndParent != pwndDesktop)
             continue;
@@ -1321,23 +1441,18 @@ co_WinPosRefitNormal(PDESKTOP pdesk, LONG OldCx, LONG OldCy, LONG NewCx, LONG Ne
             continue;
         if (pwnd->style & WS_MAXIMIZE)
         {
-            /* the rectangle the window returns to follows the mode too (no callback here) */
+            /* the rectangle the window returns to follows the mode too (no callback here, so no wait either) */
             if (pwnd->InternalPosInitialized)
             {
-                IntRefitNormalRect(TRUE, &pwnd->InternalPos.NormalRect, OldCx, OldCy, NewCx, NewCy, &Work, &New);
+                RECTL New;
+
+                IntRefitNormalRect(TRUE, &pwnd->InternalPos.NormalRect, OldCx, OldCy, NewCx, NewCy, &monitor->rcWork, &New);
                 pwnd->InternalPos.NormalRect = New;
             }
             continue;
         }
 
-        IntRefitNormalRect(FALSE, &pwnd->rcWindow, OldCx, OldCy, NewCx, NewCy, &Work, &New);
-        if (RtlEqualMemory(&New, &pwnd->rcWindow, sizeof(New)))
-            continue;
-
-        UserRefObjectCo(pwnd, &Ref);
-        co_WinPosSetWindowPos(pwnd, NULL, New.left, New.top, New.right - New.left, New.bottom - New.top,
-                              SWP_NOZORDER | SWP_NOACTIVATE);
-        UserDerefObjectCo(pwnd);
+        IntRefitQueue(pwnd, WM_ASYNC_REFITNORMAL);
     }
     ExFreePoolWithTag(List, USERTAG_WINDOWLIST);
 }
