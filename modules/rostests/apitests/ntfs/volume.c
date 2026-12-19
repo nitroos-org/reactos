@@ -1307,3 +1307,144 @@ START_TEST(NtfsVolumeDismountCycles)
     ok(DevAfter <= DevBefore + 3, "%d dismounts left %ld device objects allocated\n", DISMOUNT_CYCLES, DevAfter - DevBefore);
     NtCleanup();
 }
+
+/* ntfsng's cache statistics (drivers/filesystems/ntfsng/nt/ntfsng.h NG_CACHE_STATS, core/ngapi.h struct ngc_cachestats) */
+#define FSCTL_NG_CACHE_STATS CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xA44, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+typedef struct
+{
+    ULONG Version;
+    ULONG Fields;
+    ULONGLONG Field[32];
+} NG_CACHE_STATS;
+enum { CS_EV_COUNT, CS_EV_FLUSH = 4, CS_FIRST_SEEN, CS_FIRST_REASON, CS_UNUSED_MAX = 10, CS_STC_SLOTS = 13, CS_STC_BYTES,
+       CS_FIELDS_V1 = 19, CS_STC_FULL = 19, CS_STC_GROWS };
+
+static NTSTATUS CacheStats(HANDLE Handle, PVOID Out, ULONG Length, ULONG_PTR *Information)
+{
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status;
+
+    Iosb.Information = 0;
+    Status = NtFsControlFile(Handle, NULL, NULL, NULL, &Iosb, FSCTL_NG_CACHE_STATS, NULL, 0, Out, Length);
+    *Information = Iosb.Information;
+    return Status;
+}
+
+/*
+ * FSCTL_NG_CACHE_STATS: an administrator's volume handle gets the counters (version 1, at least the 19 fields of the first
+ * version, consistent with each other); a short output buffer is refused; a file handle and a volume handle without write
+ * data access are refused (the latter by the I/O manager: the code asks for FILE_WRITE_ACCESS); so is a non-administrator
+ * whose volume handle has write data access without the right to manage the volume.  Skipped where the volume is not an
+ * NTFS-NG volume (Windows does not know the code).
+ */
+START_TEST(NtfsCacheStats)
+{
+    NG_CACHE_STATS S, S2;
+    WCHAR Path[MAX_PATH];
+    ULONG_PTR Info;
+    HANDLE Handle, File;
+    NTSTATUS Status;
+    ULONG i;
+
+    if (!LabelInit("NtfsCacheStats"))
+        return;
+    Status = OpenVolume(FILE_READ_DATA | FILE_WRITE_DATA, &Handle);
+    if (!NT_SUCCESS(Status))
+    {
+        skip("Opening %ls failed: 0x%08lx\n", VolumePath, Status);
+        NtCleanup();
+        return;
+    }
+    RtlFillMemory(&S, sizeof(S), 0xcc);
+    Status = CacheStats(Handle, &S, sizeof(S), &Info);
+    if (Status == STATUS_INVALID_DEVICE_REQUEST || Status == STATUS_NOT_SUPPORTED)
+    {
+        skip("%ls is not an NTFS-NG volume with cache statistics: 0x%08lx\n", VolumePath, Status);
+        NtClose(Handle);
+        NtCleanup();
+        return;
+    }
+    ok(Status == STATUS_SUCCESS, "FSCTL_NG_CACHE_STATS 0x%08lx\n", Status);
+    if (NT_SUCCESS(Status))
+    {
+        ok(Info == sizeof(S), "Information %Iu\n", Info);
+        ok(S.Version == 1, "Version %lu\n", S.Version);
+        ok(S.Fields >= CS_FIELDS_V1 && S.Fields <= RTL_NUMBER_OF(S.Field), "Fields %lu\n", S.Fields);
+        for (i = S.Fields; i < RTL_NUMBER_OF(S.Field) && S.Fields <= RTL_NUMBER_OF(S.Field); i++)
+            ok(S.Field[i] == 0, "Field %lu beyond Fields is 0x%I64x, not zero\n", i, S.Field[i]);
+        ok(S.Field[CS_UNUSED_MAX] > 0, "No limit of unused inodes\n");
+        ok(S.Field[CS_FIRST_SEEN] <= 1, "first_seen %I64u\n", S.Field[CS_FIRST_SEEN]);
+        if (S.Field[CS_FIRST_SEEN])
+            ok(S.Field[CS_FIRST_REASON] < CS_EV_FLUSH, "First eviction's reason %I64u\n", S.Field[CS_FIRST_REASON]);
+        if (S.Field[CS_STC_SLOTS])
+        {
+            ok(!(S.Field[CS_STC_SLOTS] & (S.Field[CS_STC_SLOTS] - 1)), "%I64u slots: no power of two\n", S.Field[CS_STC_SLOTS]);
+            ok(S.Field[CS_STC_BYTES] % S.Field[CS_STC_SLOTS] == 0, "%I64u bytes for %I64u slots\n", S.Field[CS_STC_BYTES],
+               S.Field[CS_STC_SLOTS]);
+        }
+        if (S.Fields > CS_STC_GROWS)
+            ok(S.Field[CS_STC_SLOTS] <= S.Field[CS_STC_FULL], "%I64u slots, at most %I64u\n", S.Field[CS_STC_SLOTS],
+               S.Field[CS_STC_FULL]);
+        trace("unused limit %I64u, stat cache %I64u slots (%I64u KB)\n", S.Field[CS_UNUSED_MAX], S.Field[CS_STC_SLOTS],
+              S.Field[CS_STC_BYTES] / 1024);
+        /* The eviction counters only grow. */
+        Status = CacheStats(Handle, &S2, sizeof(S2), &Info);
+        ok(Status == STATUS_SUCCESS, "Second FSCTL_NG_CACHE_STATS 0x%08lx\n", Status);
+        for (i = CS_EV_COUNT; NT_SUCCESS(Status) && i <= CS_EV_FLUSH; i++)
+            ok(S2.Field[i] >= S.Field[i], "Eviction counter %lu went from %I64u to %I64u\n", i, S.Field[i], S2.Field[i]);
+    }
+    /* A short output buffer, and none */
+    Status = CacheStats(Handle, &S, sizeof(S) - 1, &Info);
+    ok(Status == STATUS_BUFFER_TOO_SMALL, "Short buffer: 0x%08lx\n", Status);
+    ok(Info == 0, "Short buffer: Information %Iu\n", Info);
+    Status = CacheStats(Handle, NULL, 0, &Info);
+    ok(Status == STATUS_BUFFER_TOO_SMALL, "No buffer: 0x%08lx\n", Status);
+    NtClose(Handle);
+
+    /* A volume handle without write data access: the I/O manager refuses the code's FILE_WRITE_ACCESS */
+    Status = OpenVolume(FILE_READ_DATA, &Handle);
+    ok(Status == STATUS_SUCCESS, "Volume open for read data 0x%08lx\n", Status);
+    if (NT_SUCCESS(Status))
+    {
+        Status = CacheStats(Handle, &S, sizeof(S), &Info);
+        ok(Status == STATUS_ACCESS_DENIED, "Volume handle without write data access: 0x%08lx\n", Status);
+        NtClose(Handle);
+    }
+
+    /* A file's handle, with write data access: not a volume handle */
+    NtPath(Path, L"cachestats.txt");
+    Status = NtOpen(Path, GENERIC_READ | GENERIC_WRITE | DELETE | SYNCHRONIZE, 0, FILE_CREATE, FILE_SYNCHRONOUS_IO_NONALERT | FILE_DELETE_ON_CLOSE,
+                    NULL, &File);
+    ok(Status == STATUS_SUCCESS, "Creating %ls: 0x%08lx\n", Path, Status);
+    if (NT_SUCCESS(Status))
+    {
+        Status = CacheStats(File, &S, sizeof(S), &Info);
+        ok(Status == STATUS_ACCESS_DENIED, "File handle: 0x%08lx\n", Status);
+        NtClose(File);
+    }
+
+    /* A non-administrator: refused, whatever handle the volume's ACL lets it open */
+    if (NtHaveUser())
+    {
+        static const ACCESS_MASK Access[] = { FILE_EXECUTE | FILE_READ_ATTRIBUTES, FILE_WRITE_DATA, FILE_READ_DATA | FILE_WRITE_DATA };
+        BOOLEAN UserManage = AclGrants(UserToken, FILE_READ_DATA | FILE_WRITE_DATA);
+        for (i = 0; i < RTL_NUMBER_OF(Access); i++)
+        {
+            if (!AclGrants(UserToken, Access[i]))
+                continue;
+            NtBeginUser();
+            Status = OpenVolume(Access[i], &Handle);
+            if (NT_SUCCESS(Status))
+            {
+                Status = CacheStats(Handle, &S, sizeof(S), &Info);
+                NtClose(Handle);
+                ok(Status == ((UserManage && (Access[i] & FILE_WRITE_DATA)) ? STATUS_SUCCESS : STATUS_ACCESS_DENIED),
+                   "Non-administrator, access 0x%lx: 0x%08lx\n", Access[i], Status);
+            }
+            else
+                trace("Non-administrator, access 0x%lx: volume open 0x%08lx\n", Access[i], Status);
+            NtEndUser();
+        }
+    }
+    NtCleanup();
+}

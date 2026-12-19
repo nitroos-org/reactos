@@ -64,6 +64,12 @@ void *ngos_alloc(size_t n)
     return p;
 }
 
+/* A large block the caller can do without (the compact stat cache): failing it says nothing about the pool as a whole. */
+void *ngos_alloc_opt(size_t n)
+{
+    return ExAllocatePoolWithTag(NonPagedPool, n, TAG_NTFSNG_CORE);
+}
+
 void ngos_free(void *p)
 {
     if (p)

@@ -146,6 +146,111 @@ START_TEST(NtfsBigDirectory)
     trace("Removing the directory took %lu ms\n", GetTickCount() - Tick);
 }
 
+#define STAT_FILES 40000
+
+/* What the stat test gives file @Index: a size (every 97th file) and the hidden attribute (every 101st). */
+static ULONG StatSize(ULONG Index)
+{
+    return Index % 97 ? 0 : Index % 13 + 1;
+}
+
+static BOOLEAN StatHidden(ULONG Index)
+{
+    return !(Index % 101);
+}
+
+/*
+ * A listing takes the size, times and attributes of an entry from the inode when the file system still has it, and
+ * otherwise from a compact cache of the files whose inodes it gave back (more files than its inode cache keeps).
+ * 40,000 empty files (more than the inode cache keeps on any machine) are created; then every 97th gets a size and
+ * every 101st the hidden attribute, which takes inodes that were given back and gives them back again changed.  Three
+ * listings must each return every entry with its own size and attributes: a stale entry of the compact cache would
+ * show a size of 0 or a file without the hidden attribute.
+ */
+START_TEST(NtfsBigDirectoryStat)
+{
+    WCHAR Dir[MAX_PATH], Path[MAX_PATH], Spec[MAX_PATH];
+    WIN32_FIND_DATAW Find;
+    HANDLE File, Search;
+    ULONG i, Pass, Seen, Wrong, Index, Written;
+    DWORD Tick;
+    BYTE Data[16];
+
+    if (!NtInit("NtfsBigDirectoryStat"))
+        return;
+    NtPath(Dir, L"stat");
+    ok(CreateDirectoryW(Dir, NULL), "CreateDirectory: %lu\n", GetLastError());
+    Tick = GetTickCount();
+    for (i = 0; i < STAT_FILES; i++)
+    {
+        _snwprintf(Path, MAX_PATH - 1, L"%ls\\stat_%06lu.txt", Dir, i);
+        Path[MAX_PATH - 1] = UNICODE_NULL;
+        File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (File == INVALID_HANDLE_VALUE)
+        {
+            skip("Creating file %lu: error %lu\n", i, GetLastError());
+            NtCleanup();
+            return;
+        }
+        CloseHandle(File);
+    }
+    trace("%d files created in %lu ms\n", STAT_FILES, GetTickCount() - Tick);
+
+    FillMemory(Data, sizeof(Data), 'x');
+    for (i = 0; i < STAT_FILES; i++)
+    {
+        _snwprintf(Path, MAX_PATH - 1, L"%ls\\stat_%06lu.txt", Dir, i);
+        Path[MAX_PATH - 1] = UNICODE_NULL;
+        if (StatSize(i))
+        {
+            File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            ok(File != INVALID_HANDLE_VALUE, "Opening file %lu: error %lu\n", i, GetLastError());
+            if (File == INVALID_HANDLE_VALUE)
+                continue;
+            Written = 0;
+            ok(WriteFile(File, Data, StatSize(i), &Written, NULL) && Written == StatSize(i),
+               "Writing file %lu: error %lu\n", i, GetLastError());
+            CloseHandle(File);
+        }
+        if (StatHidden(i))
+            ok(SetFileAttributesW(Path, FILE_ATTRIBUTE_HIDDEN), "Hiding file %lu: error %lu\n", i, GetLastError());
+    }
+
+    _snwprintf(Spec, MAX_PATH - 1, L"%ls\\*", Dir);
+    Spec[MAX_PATH - 1] = UNICODE_NULL;
+    for (Pass = 0; Pass < 3; Pass++)
+    {
+        Seen = Wrong = 0;
+        Tick = GetTickCount();
+        Search = FindFirstFileW(Spec, &Find);
+        ok(Search != INVALID_HANDLE_VALUE, "Pass %lu: FindFirstFile: error %lu\n", Pass, GetLastError());
+        if (Search == INVALID_HANDLE_VALUE)
+            break;
+        do
+        {
+            if (swscanf(Find.cFileName, L"stat_%06lu.txt", &Index) != 1 || Index >= STAT_FILES)
+                continue;
+            Seen++;
+            if (Find.nFileSizeHigh || Find.nFileSizeLow != StatSize(Index) ||
+                !(Find.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != !StatHidden(Index))
+            {
+                if (Wrong++ < 5)
+                    ok(0, "Pass %lu: %ls has size %lu, attributes 0x%lx (expected %lu, %s)\n", Pass, Find.cFileName,
+                       Find.nFileSizeLow, Find.dwFileAttributes, StatSize(Index), StatHidden(Index) ? "hidden" : "not hidden");
+            }
+        } while (FindNextFileW(Search, &Find));
+        ok(GetLastError() == ERROR_NO_MORE_FILES, "Pass %lu: FindNextFile ended with error %lu\n", Pass, GetLastError());
+        FindClose(Search);
+        ok(Seen == STAT_FILES, "Pass %lu: %lu of %d files listed\n", Pass, Seen, STAT_FILES);
+        ok(Wrong == 0, "Pass %lu: %lu entries with a wrong size or attributes\n", Pass, Wrong);
+        trace("Pass %lu took %lu ms\n", Pass, GetTickCount() - Tick);
+    }
+
+    Tick = GetTickCount();
+    NtCleanup();
+    trace("Removing the directory took %lu ms\n", GetTickCount() - Tick);
+}
+
 #define SEARCH_FILES 80000
 
 /* Searches for "Dir\Name" (no wildcard): TRUE and the entry when one is found; FALSE with the error otherwise. */

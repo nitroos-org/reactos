@@ -2021,6 +2021,38 @@ static NTSTATUS NgUserFsRequest(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             Irp->IoStatus.Information = sizeof(NG_PROFILE);
             return STATUS_SUCCESS;
         }
+        case FSCTL_NG_CACHE_STATS:
+        {
+            /* Diagnostic: the inode cache and the stat cache (core/ngapi.h struct ngc_cachestats); the eviction counts, the
+             * first eviction and the cache pages are machine-wide, the rest is this volume's. */
+            ULONG Out = Stack->Parameters.FileSystemControl.OutputBufferLength;
+            struct ngc_cachestats Cs;
+            NG_CACHE_STATS *S = Irp->AssociatedIrp.SystemBuffer;
+            NG_CACHE_STATS_IN In;
+            C_ASSERT(sizeof(struct ngc_cachestats) % sizeof(ULONGLONG) == 0);
+            C_ASSERT(sizeof(struct ngc_cachestats) <= sizeof(S->Field));
+            /* A volume handle with manage-volume (administrator) authority only. */
+            if (!Fcb || !Fcb->IsVolume || !((PNG_CCB)FileObject->FsContext2)->ManageVolume)
+                return STATUS_ACCESS_DENIED;
+            if (!S || Out < sizeof(NG_CACHE_STATS))
+                return STATUS_BUFFER_TOO_SMALL;
+            /* Optional input (test hook): NG_CACHE_STATS_IN version 1 makes the next FailGrows grow allocations of the
+             * volume's stat cache fail, as if the pool were short.  Read before the output overwrites the buffer. */
+            In.Version = In.FailGrows = 0;
+            if (Stack->Parameters.FileSystemControl.InputBufferLength >= sizeof(NG_CACHE_STATS_IN))
+                In = *(NG_CACHE_STATS_IN *)S;
+            NgAcquireCore(Vcb);
+            if (In.Version == 1)
+                ngc_cache_fail_grows(Vcb->Core, In.FailGrows);
+            ngc_cache_stats(Vcb->Core, &Cs);
+            NgReleaseCore(Vcb);
+            RtlZeroMemory(S, sizeof(*S));
+            S->Version = 1;
+            S->Fields = sizeof(Cs) / sizeof(ULONGLONG);
+            RtlCopyMemory(S->Field, &Cs, sizeof(Cs));
+            Irp->IoStatus.Information = sizeof(NG_CACHE_STATS);
+            return STATUS_SUCCESS;
+        }
         case FSCTL_QUERY_ALLOCATED_RANGES:
             return NgQueryAllocatedRanges(Fcb, FileObject ? FileObject->FsContext2 : NULL, Irp, Stack);
         case FSCTL_SET_ZERO_DATA:
