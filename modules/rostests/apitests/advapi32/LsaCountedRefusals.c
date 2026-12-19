@@ -42,7 +42,8 @@ START_TEST(LsaCountedRefusals)
     NTSTATUS Status;
 
     Status = LsaOpenPolicy(NULL, &Attributes,
-                           POLICY_LOOKUP_NAMES | POLICY_VIEW_LOCAL_INFORMATION | POLICY_TRUST_ADMIN, &Policy);
+                           POLICY_LOOKUP_NAMES | POLICY_VIEW_LOCAL_INFORMATION | POLICY_TRUST_ADMIN |
+                           POLICY_VIEW_AUDIT_INFORMATION | POLICY_SET_AUDIT_REQUIREMENTS, &Policy);
     ok(Status == STATUS_SUCCESS, "LsaOpenPolicy returned %08lx\n", Status);
     if (!NT_SUCCESS(Status))
         return;
@@ -67,6 +68,24 @@ START_TEST(LsaCountedRefusals)
     if (Sids != NULL)
         LsaFreeMemory(Sids);
     ServerStillAnswers(Policy, "after NULL buffer");
+
+    /* A SID that is not a valid SID (revision 2) in a SID lookup */
+    {
+        static const struct { BYTE Revision, Count; BYTE Authority[6]; DWORD Sub; } Bad =
+            { 2, 1, {0, 0, 0, 0, 0, 1}, 0 };
+        PSID BadSid = (PSID)&Bad;
+        PLSA_REFERENCED_DOMAIN_LIST D2 = NULL;
+        PLSA_TRANSLATED_NAME N2 = NULL;
+
+        Status = LsaLookupSids(Policy, 1, &BadSid, &D2, &N2);
+        trace("lookup SID, revision 2: %08lx\n", Status);
+        ok(Status == STATUS_INVALID_PARAMETER, "lookup of an invalid SID returned %08lx\n", Status);
+        if (D2 != NULL)
+            LsaFreeMemory(D2);
+        if (N2 != NULL)
+            LsaFreeMemory(N2);
+        ServerStillAnswers(Policy, "after the invalid SID");
+    }
 
     /* The primary domain: a name with a length and no buffer, and a length above the maximum length */
     Status = LsaQueryInformationPolicy(Policy, PolicyPrimaryDomainInformation, (PVOID *)&Saved);
@@ -107,6 +126,56 @@ START_TEST(LsaCountedRefusals)
     _SEH2_END;
     trace("set primary domain, length 16 above maximum 8: %08lx\n", Status);
     ok(!NT_SUCCESS(Status), "set with length above the maximum returned %08lx\n", Status);
+
+    /* The domain SID is not a valid SID (revision 2) */
+    {
+        static const struct { BYTE Revision, Count; BYTE Authority[6]; DWORD Sub; } BadDomain =
+            { 2, 1, {0, 0, 0, 0, 0, 5}, 21 };
+
+        Info.Name.Buffer = Wide;
+        Info.Name.Length = 8;
+        Info.Name.MaximumLength = 8;
+        Info.Sid = (PSID)&BadDomain;
+        _SEH2_TRY
+        {
+            Status = LsaSetInformationPolicy(Policy, PolicyPrimaryDomainInformation, &Info);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+        trace("set primary domain, invalid SID: %08lx\n", Status);
+        ok(Status == STATUS_INVALID_PARAMETER, "set with an invalid SID returned %08lx\n", Status);
+    }
+
+    /* The audit event count is above the number of event types */
+    {
+        POLICY_AUDIT_EVENTS_INFO Audit;
+        PPOLICY_AUDIT_EVENTS_INFO CurrentAudit = NULL;
+        static ULONG Options[16];
+
+        Status = LsaQueryInformationPolicy(Policy, PolicyAuditEventsInformation, (PVOID *)&CurrentAudit);
+        ok(Status == STATUS_SUCCESS, "audit query returned %08lx\n", Status);
+        if (CurrentAudit != NULL)
+        {
+            Audit.AuditingMode = CurrentAudit->AuditingMode;
+            Audit.EventAuditingOptions = Options;
+            Audit.MaximumAuditEventCount = CurrentAudit->MaximumAuditEventCount + 1;
+            _SEH2_TRY
+            {
+                Status = LsaSetInformationPolicy(Policy, PolicyAuditEventsInformation, &Audit);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+            trace("set audit events, count %lu: %08lx\n", Audit.MaximumAuditEventCount, Status);
+            ok(Status == STATUS_INVALID_PARAMETER, "set with a too large count returned %08lx\n", Status);
+            LsaFreeMemory(CurrentAudit);
+        }
+    }
 
     /* Nothing was stored */
     Status = LsaQueryInformationPolicy(Policy, PolicyPrimaryDomainInformation, (PVOID *)&After);

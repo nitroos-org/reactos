@@ -324,6 +324,7 @@ list(APPEND SOURCE
     SectionPageLeak.c
     SectionSharedImagePages.c
     SectionSparseStore.c
+    SectionViewConcurrent.c
     SectionViewGuardTouch.c
     SectionViewProtect.c
     SectionViewProtectModifiers.c
