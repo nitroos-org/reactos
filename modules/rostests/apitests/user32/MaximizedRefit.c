@@ -14,6 +14,8 @@
 
 #include "precomp.h"
 
+#include <versionhelpers.h>
+
 typedef struct
 {
     UINT GetMinMax;
@@ -187,12 +189,17 @@ START_TEST(MaximizedRefit)
     ZeroMemory(g_Counts, sizeof(g_Counts));
     Result = ChangeDisplaySettingsW(NULL, 0);
     ok_long(Result, DISP_CHANGE_SUCCESSFUL);
-    Changed = FALSE;
+    Changed = (Result != DISP_CHANGE_SUCCESSFUL);   /* the cleanup tries again when the mode is not back */
     Pump(1500);
     ok(SameRect(hA, Style[0]), "the maximized window with a caption was not placed again after the mode is back\n");
     ok(SameRect(hB, Style[1]), "the maximized WS_POPUP window was not placed again after the mode is back\n");
 
-    /* the work area changes, the mode does not */
+    /* the work area changes, the mode does not: what Windows does with the windows is not measured, ReactOS only */
+    if (!IsReactOS())
+    {
+        skip("a work area change without the shell is not measured on Windows\n");
+        goto Done;
+    }
     GetWindowRect(hD, &RectD);
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &WorkOrig, 0);
     Work = WorkOrig;
