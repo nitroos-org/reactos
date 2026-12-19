@@ -827,6 +827,7 @@ UserChangeDisplaySettings(
     NTSTATUS Status;
     PPDEVOBJ ppdev;
     WORD OrigBC;
+    LONG OrigCx, OrigCy;
     //PDESKTOP pdesk;
     PDEVMODEW newDevMode = NULL;
 
@@ -852,6 +853,8 @@ UserChangeDisplaySettings(
 
     /* Save original bit count */
     OrigBC = gpsi->BitCount;
+    OrigCx = gpsi->aiSysMet[SM_CXSCREEN];
+    OrigCy = gpsi->aiSysMet[SM_CYSCREEN];
 
     /* Check params */
     if ((dm.dmFields & (DM_PELSWIDTH | DM_PELSHEIGHT)) != (DM_PELSWIDTH | DM_PELSHEIGHT))
@@ -1057,6 +1060,8 @@ UserChangeDisplaySettings(
             UserRemakeWallpaper();
             /* The windows that are maximized follow the new monitor (and the work area the shell has set by now) */
             co_WinPosRefitMaximized(IntGetActiveDesktop());
+            /* The other windows keep their size and move with the new mode */
+            co_WinPosRefitNormal(IntGetActiveDesktop(), OrigCx, OrigCy, gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN]);
         }
 
         UserRedrawDesktop();

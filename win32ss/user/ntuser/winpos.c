@@ -1159,6 +1159,149 @@ co_WinPosRefitMaximized(PDESKTOP pdesk)
     ExFreePoolWithTag(List, USERTAG_WINDOWLIST);
 }
 
+/*
+ * IntRefitScale
+ *
+ * The position of a window along one axis (p >= 0) after the screen went from Old to New pixels: the screen grew: the
+ * position scaled by New/Old and rounded half up; the screen shrank: 0 stays 0, else the same value rounded up
+ * (ceil(p*New/Old + 1/2)). Integer arithmetic only.
+ */
+static LONG
+IntRefitScale(LONG p, LONG Old, LONG New)
+{
+    LONGLONG Num, Den;
+
+    if (Old <= 0 || New <= 0 || Old == New)
+        return p;
+    Num = 2LL * p * New + Old;
+    Den = 2LL * Old;
+    if (New >= Old)
+        return (LONG)(Num / Den);
+    if (p == 0)
+        return 0;
+    return (LONG)((Num + Den - 1) / Den);
+}
+
+/*
+ * IntRefitNormalRect
+ *
+ * Where the rectangle of a window that is not maximized (Maximized FALSE: the window rectangle) or the restore rectangle
+ * of a maximized one (Maximized TRUE) goes when the screen changes from OldCx x OldCy to NewCx x NewCy pixels and the
+ * work area is Work. These expressions reproduce every point measured on Windows 10 (576 points: four pairs of modes
+ * between 800x600, 1024x768, 1280x800 and 1440x900 in both directions, the taskbar shown and auto-hide): the size is
+ * kept except for a window that does not fit at all, and
+ *  - a window that covers the old screen from its corner becomes (-8,-8,NewCx+8,NewCy+8) (not for a restore rectangle);
+ *  - a window larger than the work area by more than 14 on both axes becomes (-6,1,right+6,bottom+6), a restore
+ *    rectangle (-7,-7,right+7,bottom+7), of the work area;
+ *  - otherwise per axis: a negative start goes to -7 (x) and 0 (y), for a restore rectangle to -8; a start that is not
+ *    negative is scaled (IntRefitScale) and then kept so that the far edge is at most 7 beyond the work area (a restore
+ *    rectangle: an edge that reaches 7 beyond it ends 8 beyond).
+ * Not measured: other mode pairs and a second monitor (the rule is a fit, not an explanation), windows with a negative
+ * start on one axis only, a work area that does not start at 0,0.
+ */
+static VOID
+IntRefitNormalRect(BOOL Maximized, const RECTL *In, LONG OldCx, LONG OldCy, LONG NewCx, LONG NewCy,
+                   const RECTL *Work, RECTL *Out)
+{
+    LONG w = In->right - In->left, h = In->bottom - In->top, x, y;
+
+    if (!Maximized && In->left <= 0 && In->top <= 0 && In->right >= OldCx && In->bottom >= OldCy)
+    {
+        Out->left = Out->top = -8;
+        Out->right = NewCx + 8;
+        Out->bottom = NewCy + 8;
+        return;
+    }
+    if (w > (Work->right - Work->left) + 14 && h > (Work->bottom - Work->top) + 14)
+    {
+        if (Maximized)
+        {
+            Out->left = Out->top = -7;
+            Out->right = Work->right + 7;
+            Out->bottom = Work->bottom + 7;
+        }
+        else
+        {
+            Out->left = -6;
+            Out->top = 1;
+            Out->right = Work->right + 6;
+            Out->bottom = Work->bottom + 6;
+        }
+        return;
+    }
+
+    x = (In->left >= 0) ? IntRefitScale(In->left, OldCx, NewCx) : (Maximized ? -8 : -7);
+    y = (In->top >= 0) ? IntRefitScale(In->top, OldCy, NewCy) : (Maximized ? -8 : 0);
+    if (!Maximized)
+    {
+        if (x > Work->right + 7 - w) x = Work->right + 7 - w;
+        if (y > Work->bottom + 7 - h) y = Work->bottom + 7 - h;
+    }
+    else
+    {
+        if (x + w >= Work->right + 7) x = Work->right + 8 - w;
+        if (y + h >= Work->bottom + 7) y = Work->bottom + 8 - h;
+    }
+    Out->left = x;
+    Out->top = y;
+    Out->right = x + w;
+    Out->bottom = y + h;
+}
+
+/*
+ * co_WinPosRefitNormal
+ *
+ * The screen has gone from OldCx x OldCy to NewCx x NewCy pixels: the visible top-level windows with a caption that are
+ * not maximized or minimized are placed by IntRefitNormalRect (a window that does not fit the work area at all is resized,
+ * every other one keeps its size). Same shape as co_WinPosRefitMaximized: the handles are taken first, every window is
+ * referenced around the callbacks and checked again after them. Windows without a caption (the shell's, popups, tool
+ * windows) and hidden windows are left to their owners; minimized windows are not measured.
+ */
+VOID FASTCALL
+co_WinPosRefitNormal(PDESKTOP pdesk, LONG OldCx, LONG OldCy, LONG NewCx, LONG NewCy)
+{
+    PWND pwndDesktop, pwnd;
+    PMONITOR monitor;
+    HWND *List;
+    UINT i;
+    RECTL Work;
+    USER_REFERENCE_ENTRY Ref;
+
+    if (pdesk == NULL || pdesk->pDeskInfo == NULL || (OldCx == NewCx && OldCy == NewCy))
+        return;
+    pwndDesktop = pdesk->pDeskInfo->spwnd;
+    monitor = UserGetPrimaryMonitor();
+    if (pwndDesktop == NULL || monitor == NULL)
+        return;
+    Work = monitor->rcWork;
+
+    List = IntWinListChildren(pwndDesktop);
+    if (List == NULL)
+        return;
+
+    for (i = 0; List[i]; i++)
+    {
+        RECTL New;
+
+        pwnd = ValidateHwndNoErr(List[i]);
+        if (pwnd == NULL || pwnd->spwndParent != pwndDesktop)
+            continue;
+        if (!(pwnd->style & WS_VISIBLE) || (pwnd->style & (WS_MAXIMIZE | WS_MINIMIZE | WS_CHILD)) ||
+            (pwnd->style & WS_CAPTION) != WS_CAPTION)
+            continue;
+
+        IntRefitNormalRect(FALSE, &pwnd->rcWindow, OldCx, OldCy, NewCx, NewCy, &Work, &New);
+        if (RtlEqualMemory(&New, &pwnd->rcWindow, sizeof(New)))
+            continue;
+
+        UserRefObjectCo(pwnd, &Ref);
+        co_WinPosSetWindowPos(pwnd, NULL, New.left, New.top, New.right - New.left, New.bottom - New.top,
+                              SWP_NOZORDER | SWP_NOACTIVATE);
+        UserDerefObjectCo(pwnd);
+    }
+    ExFreePoolWithTag(List, USERTAG_WINDOWLIST);
+}
+
 static
 BOOL
 IntValidateParent(PWND Child, PREGION ValidateRgn)
