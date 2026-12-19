@@ -117,6 +117,7 @@ HRESULT WINAPI ObjectFromLresult( LRESULT result, REFIID riid, WPARAM wParam, vo
 {
     WCHAR atom_str[ARRAY_SIZE(lresult_atom_prefix)+3*8+3];
     HANDLE server_proc, server_mapping, mapping;
+    MEMORY_BASIC_INFORMATION info;
     DWORD proc_id, size;
     IStream *stream;
     HGLOBAL data;
@@ -165,6 +166,13 @@ HRESULT WINAPI ObjectFromLresult( LRESULT result, REFIID riid, WPARAM wParam, vo
     CloseHandle(mapping);
     if(!view)
         return E_FAIL;
+
+    /* the size comes from the atom: the data must lie within the mapped view */
+    if(!VirtualQuery(view, &info, sizeof(info)) || size > info.RegionSize) {
+        WARN("marshal data of %lu bytes past the end of its mapping\n", size);
+        UnmapViewOfFile(view);
+        return E_FAIL;
+    }
 
     data = GlobalAlloc(GMEM_FIXED, size);
     if(!data) {
