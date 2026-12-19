@@ -1212,12 +1212,15 @@ DmBestPath(PCWSTR Guid, PWSTR Path, SIZE_T Count)
     return Found;
 }
 
+static DWORD DmCheckTarget(PDL_LAYOUT Layout, ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, PDL_ENTRY *Entry);
+
 DWORD
 DmFormatVolume(PDM_FORMAT Format)
 {
     WCHAR Best[MAX_PATH], Guid[MAX_PATH];
     BOOL IsGuid;
     DWORD Error;
+    HANDLE DiskLock = NULL;
 
     if (Format->Root[0] == 0 || Format->FileSystem[0] == 0)
         return ERROR_INVALID_PARAMETER;
@@ -1233,11 +1236,42 @@ DmFormatVolume(PDM_FORMAT Format)
     if (DmIsSystemVolume(Guid))
         return DM_ERR_PROTECTED;
 
+    /* The volume must still be the volume of the partition the user chose: another program may have deleted that partition
+     * and made another at the same offset (on an MBR disk such a volume has the same name). The table is read again under the
+     * lock of the disk, and the lock is kept until the volume is locked and dismounted. */
+    if (Format->Length == 0)
+        return ERROR_INVALID_PARAMETER;
+    Error = DmLockDisk(Format->Disk, &DiskLock);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = DmVerifyDiskId(Format->Disk, Format->DiskIdentity);
+    if (Error == ERROR_SUCCESS)
+    {
+        PDL_LAYOUT Layout = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DL_LAYOUT));
+        PDL_ENTRY Entry;
+
+        if (Layout == NULL)
+            Error = ERROR_NOT_ENOUGH_MEMORY;
+        else
+        {
+            Error = DmReadDiskLayout(Format->Disk, Layout);
+            if (Error == ERROR_SUCCESS)
+                Error = DmCheckTarget(Layout, Format->Disk, Format->Offset, Format->Length, Guid, &Entry);
+            HeapFree(GetProcessHeap(), 0, Layout);
+        }
+    }
+    if (Error != ERROR_SUCCESS)
+    {
+        DmUnlockDisk(DiskLock);
+        return Error;
+    }
+
     /* The providers of file systems do not all stop when they cannot lock the volume: some go on writing. So the volume is
      * locked and dismounted once here, and a volume that cannot be is refused before any provider is called, whatever the
      * reason is (in use, not opened, not dismounted); only the user's decision lets a volume that is in use be dismounted. The
      * providers are asked the same question by their callback and get the same answer. */
     Error = DmLockDismount(Guid, Format->Force);
+    DmUnlockDisk(DiskLock);
     if (Error != ERROR_SUCCESS)
         return Error;
 

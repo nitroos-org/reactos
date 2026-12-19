@@ -369,7 +369,8 @@ FormatThread(PVOID Arg)
 }
 
 DWORD
-RunFormat(HWND hOwner, PCWSTR Guid, PCWSTR FileSystem, PCWSTR Label, BOOL Quick, ULONG Cluster, BOOL Removable)
+RunFormat(HWND hOwner, PCWSTR Guid, PCWSTR FileSystem, PCWSTR Label, BOOL Quick, ULONG Cluster, BOOL Removable,
+          ULONG Disk, const DM_DISK_ID *Id, ULONGLONG Offset, ULONGLONG Length)
 {
     FORMAT_JOB Job;
     WCHAR Format[64], Text[160];
@@ -382,6 +383,10 @@ RunFormat(HWND hOwner, PCWSTR Guid, PCWSTR FileSystem, PCWSTR Label, BOOL Quick,
     Job.Format.Quick = Quick;
     Job.Format.ClusterSize = Cluster;
     Job.Format.Removable = Removable;
+    Job.Format.Disk = Disk;
+    Job.Format.DiskIdentity = Id;
+    Job.Format.Offset = Offset;
+    Job.Format.Length = Length;
     Job.Format.Progress = FormatProgress;
     LoadStringBuffer(IDS_FORMATTING, Format, ARRAYSIZE(Format));
     StringCchPrintfW(Text, ARRAYSIZE(Text), Format, FileSystem);

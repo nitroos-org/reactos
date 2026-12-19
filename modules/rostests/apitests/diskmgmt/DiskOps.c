@@ -146,6 +146,34 @@ WriteReadFile(PCWSTR Root, PCSTR Text)  /* Root is the volume name, so that the 
     return Ok;
 }
 
+/* The partition the volume is on, as the program knows it when it asks the question: disk, offset and length. */
+static BOOL
+TargetOfVolume(PCWSTR Guid, PDM_FORMAT Fmt)
+{
+    DWORD Error;
+    PDL_LAYOUT Layout = ReadLayout(&Error);
+    ULONG i;
+    BOOL Found = FALSE;
+
+    for (i = 0; Error == ERROR_SUCCESS && i < Layout->Count && !Found; i++)
+    {
+        WCHAR Current[MAX_PATH];
+
+        if (Layout->Entry[i].Container)
+            continue;
+        if (DmFindVolume(g_Disk, Layout->Entry[i].Offset, 0, Current, ARRAYSIZE(Current)) == ERROR_SUCCESS &&
+            _wcsicmp(Current, Guid) == 0)
+        {
+            Fmt->Disk = g_Disk;
+            Fmt->Offset = Layout->Entry[i].Offset;
+            Fmt->Length = Layout->Entry[i].Length;
+            Found = TRUE;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, Layout);
+    return Found;
+}
+
 static BOOL
 Format(PCWSTR Guid, PCWSTR Fs, PCWSTR Label, BOOL Quick)
 {
@@ -157,6 +185,8 @@ Format(PCWSTR Guid, PCWSTR Fs, PCWSTR Label, BOOL Quick)
     StringCchCopyW(Fmt.FileSystem, ARRAYSIZE(Fmt.FileSystem), Fs);
     StringCchCopyW(Fmt.Label, ARRAYSIZE(Fmt.Label), Label);
     Fmt.Quick = Quick;
+    if (!TargetOfVolume(Guid, &Fmt))
+        return FALSE;
     Error = DmFormatVolume(&Fmt);
     if (Error == DM_ERR_VOLUME_IN_USE)
     {
@@ -525,6 +555,9 @@ Test_Safety(VOID)
                 ZeroMemory(&Fmt, sizeof(Fmt));
                 StringCchCopyW(Fmt.Root, ARRAYSIZE(Fmt.Root), P.VolumeGuid);
                 StringCchCopyW(Fmt.FileSystem, ARRAYSIZE(Fmt.FileSystem), L"FAT32");
+                Fmt.Disk = g_Disk;
+                Fmt.Offset = P.Offset;
+                Fmt.Length = P.Length;
                 /* ReactOS refuses the open of a volume that is locked, Windows opens it and the lock fails */
                 Returned = DmFormatVolume(&Fmt);
                 ok(Returned == DM_ERR_VOLUME_IN_USE || Returned == ERROR_ACCESS_DENIED || Returned == ERROR_SHARING_VIOLATION,
@@ -833,6 +866,110 @@ KeepFile(PCWSTR Root, BOOL Write)
 }
 
 /* Growing and shrinking go through requests that a driver may not have yet; the test skips then. */
+/* Sectors of the disk as they are on it, from a byte offset (a multiple of the sector size). */
+static BOOL
+ReadRawAt(ULONG Disk, ULONGLONG Offset, PBYTE Buffer, ULONG Bytes)
+{
+    WCHAR Path[64];
+    HANDLE Device;
+    DWORD Done = 0;
+    LARGE_INTEGER Position;
+    BOOL Ok;
+
+    StringCchPrintfW(Path, ARRAYSIZE(Path), L"\\\\.\\PhysicalDrive%lu", Disk);
+    Device = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, NULL);
+    if (Device == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Position.QuadPart = (LONGLONG)Offset;
+    Ok = SetFilePointerEx(Device, Position, NULL, FILE_BEGIN) && ReadFile(Device, Buffer, Bytes, &Done, NULL) && Done == Bytes;
+    CloseHandle(Device);
+    return Ok;
+}
+
+#define REVAL_BYTES (128 * 512)
+
+/* The layout changes between the question and the run: another tool deletes the partition the user chose and makes another one
+ * at the same offset. The operation is refused and nothing is written: the sectors of the new partition and the first sectors
+ * of the disk read back as they were. */
+static VOID
+Test_Revalidate(VOID)
+{
+    DM_CREATED Old, New;
+    DM_DISK_ID Id, Wrong;
+    DM_FORMAT Fmt;
+    PBYTE Before = VirtualAlloc(NULL, REVAL_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    PBYTE After = VirtualAlloc(NULL, REVAL_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    PBYTE HeadBefore = VirtualAlloc(NULL, RAW_HEAD_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    PBYTE HeadAfter = VirtualAlloc(NULL, RAW_HEAD_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    DWORD Error;
+
+    if (!Before || !After || !HeadBefore || !HeadAfter)
+    {
+        skip("no memory for the sector buffers\n");
+        return;
+    }
+
+    /* the partition the user chose: 100 MiB at 1 MiB */
+    ok_int(Create(1 * MiB, FALSE, 100, &Old), ERROR_SUCCESS);
+    if (!Old.VolumeGuid[0])
+        return;
+    GetId(&Id);
+    ok(Format(Old.VolumeGuid, L"FAT32", L"OLD", TRUE), "FAT32 format failed\n");
+
+    /* another tool deletes it and makes one of another size at the same offset */
+    ok_int(Del(Old.Offset, Old.VolumeGuid, TRUE), ERROR_SUCCESS);
+    ok_int(Create(1 * MiB, FALSE, 150, &New), ERROR_SUCCESS);
+    if (!New.VolumeGuid[0])
+        return;
+    trace("old volume %ls, new volume %ls\n", Old.VolumeGuid, New.VolumeGuid);
+    ok(Format(New.VolumeGuid, L"FAT32", L"NEW", TRUE), "FAT32 format of the new partition failed\n");
+    ok(ReadRawAt(g_Disk, New.Offset, Before, REVAL_BYTES), "the sectors of the new partition cannot be read\n");
+    ok(ReadRawHead(HeadBefore), "the first sectors of the disk cannot be read\n");
+
+    /* the Format dialog that was open for the old partition: its length is not the length of the partition any more */
+    ZeroMemory(&Fmt, sizeof(Fmt));
+    StringCchCopyW(Fmt.Root, ARRAYSIZE(Fmt.Root), New.VolumeGuid);
+    StringCchCopyW(Fmt.FileSystem, ARRAYSIZE(Fmt.FileSystem), L"FAT32");
+    StringCchCopyW(Fmt.Label, ARRAYSIZE(Fmt.Label), L"STALE");
+    Fmt.Quick = FALSE;
+    Fmt.Force = TRUE;
+    Fmt.Disk = g_Disk;
+    Fmt.Offset = Old.Offset;
+    Fmt.Length = Old.Length;
+    Fmt.DiskIdentity = &Id;
+    ok_int(DmFormatVolume(&Fmt), DM_ERR_CHANGED);
+    ok(ReadRawAt(g_Disk, New.Offset, After, REVAL_BYTES) && memcmp(Before, After, REVAL_BYTES) == 0,
+       "the sectors of the new partition changed although the format was refused\n");
+
+    /* another offset, and no target at all */
+    Fmt.Offset = Old.Offset + 100 * MiB;
+    Fmt.Length = New.Length;
+    ok_int(DmFormatVolume(&Fmt), DM_ERR_LAYOUT_BASE + DL_E_NOT_FOUND);
+    Fmt.Offset = New.Offset;
+    Fmt.Length = 0;
+    ok_int(DmFormatVolume(&Fmt), ERROR_INVALID_PARAMETER);
+    /* another disk behind the number */
+    Fmt.Length = New.Length;
+    Wrong = Id;
+    Wrong.Signature ^= 0x5A5A5A5A;
+    Fmt.DiskIdentity = &Wrong;
+    ok_int(DmFormatVolume(&Fmt), DM_ERR_CHANGED);
+    ok(ReadRawAt(g_Disk, New.Offset, After, REVAL_BYTES) && memcmp(Before, After, REVAL_BYTES) == 0,
+       "the sectors of the partition changed although the format was refused\n");
+
+    /* the same Format with what the partition is now is carried out (the check is not a refusal of everything) */
+    Fmt.DiskIdentity = &Id;
+    Fmt.Quick = TRUE;
+    Error = DmFormatVolume(&Fmt);
+    ok_int(Error, ERROR_SUCCESS);
+
+    ok_int(Del(New.Offset, New.VolumeGuid, TRUE), ERROR_SUCCESS);
+    VirtualFree(Before, 0, MEM_RELEASE);
+    VirtualFree(After, 0, MEM_RELEASE);
+    VirtualFree(HeadBefore, 0, MEM_RELEASE);
+    VirtualFree(HeadAfter, 0, MEM_RELEASE);
+}
+
 static VOID
 Test_Resize(VOID)
 {
@@ -1170,6 +1307,7 @@ START_TEST(DiskOps)
     Test_Mbr();
     if (!g_Keep)
     {
+        Test_Revalidate();
         Test_Resize();
         Test_Gpt();
     }

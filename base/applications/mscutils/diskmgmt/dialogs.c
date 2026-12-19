@@ -200,7 +200,8 @@ FormatProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam)
                     if (MessageBoxW(hDlg, Text, Caption, MB_OKCANCEL | MB_ICONWARNING) != IDOK)
                         return TRUE;
                 }
-                Error = RunFormat(hDlg, Data->Target.Guid, Fs, Label, Quick, Cluster, Data->Target.Removable);
+                Error = RunFormat(hDlg, Data->Target.Guid, Fs, Label, Quick, Cluster, Data->Target.Removable,
+                                  Data->Target.Disk, &Data->Target.Id, Data->Target.Offset, Data->Target.Length);
                 if (Error == ERROR_SUCCESS && Data->Target.Style == DM_STYLE_MBR)
                     TypeFix(hDlg, Data->Target.Disk, Data->Target.Offset, Data->Target.Guid);
                 Data->Changed = TRUE;

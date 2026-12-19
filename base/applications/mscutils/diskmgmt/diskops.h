@@ -50,6 +50,12 @@ typedef struct _DM_FORMAT
     ULONG ClusterSize;          /* bytes; 0 is the default */
     BOOL Removable;
     BOOL Force;                 /* dismount a volume that is in use; without it such a volume is refused */
+    /* The partition the user chose: the volume is formatted only while it is still the volume of the partition at Offset
+     * with Length on Disk (and the disk is the one DiskIdentity describes; NULL where the caller has none). Required. */
+    ULONG Disk;
+    ULONGLONG Offset;
+    ULONGLONG Length;
+    const struct _DM_DISK_ID *DiskIdentity;
     DM_PROGRESS_FN Progress;
     PVOID Context;
     WCHAR Output[160];          /* first text line the provider printed, for the error box */
