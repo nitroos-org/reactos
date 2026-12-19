@@ -49,6 +49,7 @@ extern int wine_get_sortkey(int flags, const WCHAR *src, int srclen, char *dst, 
 extern int wine_compare_string(int flags, const WCHAR *str1, int len1, const WCHAR *str2, int len2);
 #ifdef __REACTOS__
 extern int wine_compare_string_digits(int flags, const WCHAR *str1, int len1, const WCHAR *str2, int len2);
+extern int wine_get_sortkey_digits(int flags, const WCHAR *src, int srclen, char *dst, int dstlen);
 extern UINT GetLocalisedText(IN UINT uID, IN LPWSTR lpszDest, IN UINT cchDest, IN LANGID lang);
 #else
 extern UINT GetLocalisedText(IN UINT uID, IN LPWSTR lpszDest, IN UINT cchDest);
@@ -4030,17 +4031,15 @@ INT WINAPI LCMapStringEx(LPCWSTR locale, DWORD flags, LPCWSTR src, INT srclen, L
     {
         INT ret;
 
-#ifdef __REACTOS__
-        /* The key has no encoding of the numbers: refused, so that the key and CompareStringEx do not order differently */
-        if (flags & SORT_DIGITSASNUMBERS)
-        {
-            SetLastError(ERROR_INVALID_FLAGS);
-            return 0;
-        }
-#endif
         if (srclen < 0)
             srclen = strlenW(src);
 
+#ifdef __REACTOS__
+        /* Windows 10 takes the flag here and gives keys with the numbers coded; LCMapStringA refuses it */
+        if (flags & SORT_DIGITSASNUMBERS)
+            ret = wine_get_sortkey_digits(flags, src, srclen, (char *)dst, dstlen);
+        else
+#endif
         ret = wine_get_sortkey(flags, src, srclen, (char *)dst, dstlen);
         if (ret == 0)
             SetLastError(ERROR_INSUFFICIENT_BUFFER);
