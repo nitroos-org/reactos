@@ -822,6 +822,375 @@ static void test_console_program()
     DeleteFileW(console);
 }
 
+/* ---- two windows on one console ------------------------------------------------------------------- */
+
+#define SNAPIN_ID_FIRST 7000
+#define SNAPIN_ID_LAST  8111
+
+struct SNAPINLEAF
+{
+    UINT  id;
+    WCHAR text[64];
+};
+
+struct SNAPINLEAVES
+{
+    UINT count;
+    SNAPINLEAF leaf[64];
+
+    BOOL Has(LPCWSTR text) const
+    {
+        for (UINT i = 0; i < count; i++)
+            if (!lstrcmpW(leaf[i].text, text))
+                return TRUE;
+        return FALSE;
+    }
+    UINT IdOf(LPCWSTR text) const
+    {
+        for (UINT i = 0; i < count; i++)
+            if (!lstrcmpW(leaf[i].text, text))
+                return leaf[i].id;
+        return 0;
+    }
+    UINT Duplicates() const
+    {
+        UINT d = 0;
+        for (UINT i = 0; i < count; i++)
+            for (UINT j = i + 1; j < count; j++)
+                if (leaf[i].id == leaf[j].id)
+                    d++;
+        return d;
+    }
+};
+
+/* the command items with a console-given id (7000 and up), in every submenu */
+static void CollectLeaves(HMENU hMenu, SNAPINLEAVES *pOut)
+{
+    for (int i = 0; i < GetMenuItemCount(hMenu); i++)
+    {
+        MENUITEMINFO_COPY it;
+        if (!GetItem(hMenu, i, &it))
+            continue;
+        if (it.sub)
+            CollectLeaves(it.sub, pOut);
+        else if (!IsSep(it) && it.id >= SNAPIN_ID_FIRST && it.id <= SNAPIN_ID_LAST && pOut->count < _countof(pOut->leaf))
+        {
+            pOut->leaf[pOut->count].id = it.id;
+            lstrcpynW(pOut->leaf[pOut->count].text, it.text, _countof(pOut->leaf[0].text));
+            pOut->count++;
+        }
+    }
+}
+
+static HMENU FindActionPopup(HWND hMain)
+{
+    HMENU hMain2 = GetMenu(hMain);
+    for (int i = 0; hMain2 && i < GetMenuItemCount(hMain2); i++)
+    {
+        HMENU hSub = GetSubMenu(hMain2, i);
+        if (hSub && GetMenuState(hSub, 1050 /* IDM_ACTION_NEW */, MF_BYCOMMAND) != (UINT)-1)
+            return hSub;
+    }
+    return NULL;
+}
+
+static BOOL LaunchConsole(const char *pszScript, const CAtlStringW &script, const CAtlStringW &log, const CAtlStringW &console,
+                          PROCESS_INFORMATION *pi, const CLSID *pOtherSnapin = NULL)
+{
+    WCHAR szProgram[MAX_PATH];
+    GetSystemDirectoryW(szProgram, _countof(szProgram));
+    lstrcatW(szProgram, L"\\mmc_new.exe");
+    char state[600];
+    UINT cbState;
+    if (pOtherSnapin == NULL)
+    {
+        ok(WriteTextFile(script, pszScript), "write the script\n");
+        DeleteFileW(log);
+        CAtlStringA s = Narrow(script), l = Narrow(log);
+        cbState = MmcTestSnapMakeState(state, sizeof(state), s, l, NULL);
+    }
+    else
+    {
+        lstrcpyA(state, "x");
+        cbState = 1;
+    }
+    CAtlStringW b64;
+    Base64Encode((const BYTE *)state, cbState, b64);
+    WCHAR szClsid[64];
+    StringFromGUID2(pOtherSnapin ? *pOtherSnapin : CLSID_MmcTestSnap, szClsid, _countof(szClsid));
+    CAtlStringA clsid = Narrow(CAtlStringW(szClsid));
+
+    CAtlStringA xml =
+        "<?xml version=\"1.0\"?>\r\n"
+        "<MMC_ConsoleFile ConsoleVersion=\"2.0\" ProgramMode=\"Author\">\r\n"
+        "<ConsoleFileID>{00000000-0000-0000-0000-000000000000}</ConsoleFileID>\r\n"
+        "<FrameState ShowStatusBar=\"true\"><WindowPlacement ShowCommand=\"SW_SHOWNORMAL\">"
+        "<Point Name=\"MinPosition\" X=\"-1\" Y=\"-1\"/><Point Name=\"MaxPosition\" X=\"-1\" Y=\"-1\"/>"
+        "<Rectangle Name=\"NormalPosition\" Top=\"0\" Bottom=\"500\" Left=\"0\" Right=\"800\"/></WindowPlacement></FrameState>\r\n"
+        "<Views><View ID=\"1\" ScopePaneWidth=\"150\" ActionsPaneWidth=\"-1\">"
+        "<BookMark Name=\"RootNode\" NodeID=\"1\"/><BookMark Name=\"SelectedNode\" NodeID=\"1\"/>"
+        "<ViewOptions ViewMode=\"Report\" ScopePaneVisible=\"true\" ActionsPaneVisible=\"false\" DescriptionBarVisible=\"false\""
+        " DefaultColumn0Width=\"200\" DefaultColumn1Width=\"0\"/></View></Views>\r\n"
+        "<ScopeTree><SnapinCache/><Nodes>";
+    xml += "<Node ID=\"1\" ImageIdx=\"0\" CLSID=\"" + clsid;
+    xml += "\" Preload=\"true\"><Nodes/><String Name=\"Menu test\"/><Bitmaps/><ComponentDatas><ComponentData><GUID Name=\"Snapin\">" + clsid;
+    xml += "</GUID><Stream>" + Narrow(b64);
+    xml += "</Stream></ComponentData></ComponentDatas><Components/></Node></Nodes></ScopeTree></MMC_ConsoleFile>\r\n";
+    if (!WriteTextFile(console, xml))
+        return FALSE;
+
+    STARTUPINFOW si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    WCHAR szCommand[3 * MAX_PATH];
+    wsprintfW(szCommand, L"\"%ls\" \"%ls\"", szProgram, (LPCWSTR)console);
+    return CreateProcessW(szProgram, szCommand, NULL, NULL, FALSE, 0, NULL, NULL, &si, pi);
+}
+
+static const char g_szTwoScript[] =
+    "on cd.notify MMCN_EXPAND\n"
+    "  ns.insert name=FolderA cookie=1 children=0 parent=$param\n"
+    "  ns.insert name=FolderB cookie=2 children=0 parent=$param\n"
+    "on menu.add scope cookie=1\n"
+    "  menu.item name=\"A first\" status=\"a1\" cmd=11 ip=top\n"
+    "  menu.item name=\"A task\" cmd=12 ip=task\n"
+    "on menu.add scope cookie=2\n"
+    "  menu.item name=\"B first\" cmd=21 ip=top\n"
+    "  menu.item name=\"B task\" cmd=22 ip=task\n"
+    "  menu.item name=\"B close\" cmd=23 ip=task\n"
+    "  menu.item name=\"B quit\" cmd=24 ip=task\n"
+    "on menu.command 11\n"
+    "  log text=ran-11\n"
+    "on menu.command 21\n"
+    "  log text=ran-21\n"
+    "on menu.command 23\n"
+    "  log text=closing-own-window\n"
+    "  con.closeview pump=400\n"
+    "  log text=after-close\n"
+    "on menu.command 24\n"
+    "  log text=quit\n"
+    "  con.close\n";
+
+static HWND ChildTree(HWND hView)
+{
+    FINDCLASS f = { 0, L"SysTreeView32", NULL };
+    EnumChildWindows(hView, FindChildByClass, (LPARAM)&f);
+    return f.hwnd;
+}
+
+/* select the child of the root named by position (0 = first) in a view */
+static void SelectFolder(HWND hView, int index)
+{
+    HWND hTree = ChildTree(hView);
+    if (!hTree)
+        return;
+    LRESULT hRoot = SendMessageW(hTree, TVM_GETNEXTITEM, TVGN_ROOT, 0);
+    SendMessageW(hTree, TVM_EXPAND, TVE_EXPAND, hRoot);
+    LRESULT h = SendMessageW(hTree, TVM_GETNEXTITEM, TVGN_CHILD, hRoot);
+    while (index-- > 0 && h)
+        h = SendMessageW(hTree, TVM_GETNEXTITEM, TVGN_NEXT, h);
+    if (h)
+        SendMessageW(hTree, TVM_SELECTITEM, TVGN_CARET, h);
+}
+
+static void SelectRoot(HWND hView)
+{
+    HWND hTree = ChildTree(hView);
+    if (!hTree)
+        return;
+    LRESULT hRoot = SendMessageW(hTree, TVM_GETNEXTITEM, TVGN_ROOT, 0);
+    SendMessageW(hTree, TVM_SELECTITEM, TVGN_CARET, hRoot);
+}
+
+static void test_two_windows()
+{
+    WCHAR szProgram[MAX_PATH];
+    GetSystemDirectoryW(szProgram, _countof(szProgram));
+    lstrcatW(szProgram, L"\\mmc_new.exe");
+    CAtlStringW dll = TestDir() + L"\\" + MMCTESTSNAP_DLL;
+    if (GetFileAttributesW(szProgram) == INVALID_FILE_ATTRIBUTES || GetFileAttributesW(dll) == INVALID_FILE_ATTRIBUTES)
+    {
+        skip("the console program or the test snap-in is not installed\n");
+        return;
+    }
+    HMODULE hMod = LoadLibraryW(dll);
+    typedef HRESULT (WINAPI *PFN)();
+    PFN pfnReg = hMod ? (PFN)GetProcAddress(hMod, "DllRegisterServer") : NULL;
+    PFN pfnUnreg = hMod ? (PFN)GetProcAddress(hMod, "DllUnregisterServer") : NULL;
+    if (!pfnReg || !pfnUnreg)
+    {
+        ok(0, "the test snap-in has no registration\n");
+        return;
+    }
+    pfnUnreg();
+    if (FAILED(pfnReg()))
+    {
+        skip("cannot register the test snap-in (needs an administrator)\n");
+        FreeLibrary(hMod);
+        return;
+    }
+
+    CAtlStringW script = TempFile(L"mmcmenu-two-script.txt"), log = TempFile(L"mmcmenu-two.log"), console = TempFile(L"mmcmenu-two.msc");
+    PROCESS_INFORMATION pi;
+    if (!LaunchConsole(g_szTwoScript, script, log, console, &pi))
+    {
+        ok(0, "cannot start the console program: %lu\n", GetLastError());
+    }
+    else
+    {
+        FINDWND f = { pi.dwProcessId, NULL };
+        for (int i = 0; i < 200 && !f.hwnd; i++)
+        {
+            EnumWindows(FindMainWindow, (LPARAM)&f);
+            if (!f.hwnd)
+                Sleep(100);
+        }
+        ok(f.hwnd != NULL, "the console program shows its window\n");
+        HWND hMain = f.hwnd;
+        HWND hMdi = hMain ? FindWindowExW(hMain, NULL, L"MDIClient", NULL) : NULL;
+        HWND hView1 = hMdi ? (HWND)SendMessageW(hMdi, WM_MDIGETACTIVE, 0, 0) : NULL;
+        ok(hView1 != NULL, "the first window\n");
+        HMENU hAction = hMain ? FindActionPopup(hMain) : NULL;
+        ok(hAction != NULL, "the Action menu\n");
+        if (hAction && hView1)
+        {
+            int fixed = GetMenuItemCount(hAction);
+
+            /* the second window, on the root again; then a folder each */
+            SelectRoot(hView1);
+            SendMessageW(hMain, WM_COMMAND, MAKEWPARAM(1050 /* IDM_ACTION_NEW */, 0), 0);
+            HWND hView2 = (HWND)SendMessageW(hMdi, WM_MDIGETACTIVE, 0, 0);
+            ok(hView2 != NULL && hView2 != hView1, "the second window\n");
+            if (!hView2 || hView2 == hView1)
+                goto done;
+            SelectFolder(hView1, 0);        /* FolderA */
+            SelectFolder(hView2, 1);        /* FolderB */
+
+            SNAPINLEAVES one, two, again;
+
+            /* window 1 active: its items, once */
+            SendMessageW(hMdi, WM_MDIACTIVATE, (WPARAM)hView1, 0);
+            SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+            ZeroMemory(&one, sizeof(one));
+            CollectLeaves(hAction, &one);
+            ok(one.count == 2 && one.Has(L"A first") && one.Has(L"A task") && !one.Has(L"B first"), "window 1 shows its items: %u\n", one.count);
+            ok(one.Duplicates() == 0, "no duplicate ids\n");
+            int count1 = GetMenuItemCount(hAction);
+
+            /* switching: only the items of window 2; the menu has not grown */
+            SendMessageW(hMdi, WM_MDIACTIVATE, (WPARAM)hView2, 0);
+            ZeroMemory(&again, sizeof(again));
+            CollectLeaves(hAction, &again);
+            ok(again.Has(L"B first") && !again.Has(L"A first"), "after switching, without opening the menu: %u items, B %d A %d\n",
+               again.count, again.Has(L"B first"), again.Has(L"A first"));
+            SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+            ZeroMemory(&two, sizeof(two));
+            CollectLeaves(hAction, &two);
+            ok(two.count == 4 && two.Has(L"B first") && two.Has(L"B close") && !two.Has(L"A first"), "window 2 shows its items: %u\n", two.count);
+            ok(two.Duplicates() == 0, "no duplicate ids in window 2's set\n");
+            ok(GetMenuItemCount(hAction) >= fixed, "the menu keeps its own items\n");
+
+            /* back and forth: the number of items does not drift */
+            for (int i = 0; i < 3; i++)
+            {
+                SendMessageW(hMdi, WM_MDIACTIVATE, (WPARAM)hView1, 0);
+                SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+                SendMessageW(hMdi, WM_MDIACTIVATE, (WPARAM)hView2, 0);
+                SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+            }
+            ZeroMemory(&again, sizeof(again));
+            CollectLeaves(hAction, &again);
+            ok(again.count == two.count && again.Duplicates() == 0, "after switching six times: %u items, %u duplicates\n", again.count, again.Duplicates());
+            int count2 = GetMenuItemCount(hAction);
+
+            /* a command of window 1 reaches window 1's folder */
+            SendMessageW(hMdi, WM_MDIACTIVATE, (WPARAM)hView1, 0);
+            SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+            ZeroMemory(&one, sizeof(one));
+            CollectLeaves(hAction, &one);
+            UINT idA = one.IdOf(L"A first");
+            ok(idA != 0, "A first has an id\n");
+            if (idA)
+                SendMessageW(hMain, WM_COMMAND, MAKEWPARAM(idA, 0), 0);
+            /* ... and an id that the other window's menu had is not run by this one */
+            UINT idB = two.IdOf(L"B first");
+            ok(idB != 0 && one.IdOf(L"B first") == 0, "B first is not in window 1's menu\n");
+
+            /* window 2: its command */
+            SendMessageW(hMdi, WM_MDIACTIVATE, (WPARAM)hView2, 0);
+            SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+            ZeroMemory(&two, sizeof(two));
+            CollectLeaves(hAction, &two);
+            UINT idBfirst = two.IdOf(L"B first"), idClose = two.IdOf(L"B close"), idQuit = two.IdOf(L"B quit");
+            ok(idBfirst && idClose && idQuit, "window 2's ids\n");
+            if (idBfirst)
+                SendMessageW(hMain, WM_COMMAND, MAKEWPARAM(idBfirst, 0), 0);
+
+            /* closing window 1: its items do not stay, window 2's set is intact */
+            SendMessageW(hMdi, WM_MDIACTIVATE, (WPARAM)hView1, 0);
+            SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+            SendMessageW(hView1, WM_CLOSE, 0, 0);
+            for (int i = 0; i < 20 && IsWindow(hView1); i++)
+                Sleep(50);
+            ok(!IsWindow(hView1), "window 1 is closed\n");
+            ZeroMemory(&again, sizeof(again));
+            CollectLeaves(hAction, &again);
+            ok(!again.Has(L"A first") && !again.Has(L"A task"), "no item of the closed window is left (%u items)\n", again.count);
+            SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+            ZeroMemory(&again, sizeof(again));
+            CollectLeaves(hAction, &again);
+            ok(again.count == 4 && again.Has(L"B first") && again.Duplicates() == 0, "window 2's set after the close: %u items\n", again.count);
+            (void)count1;
+            (void)count2;
+
+            /* a command that closes its own window from inside: the console must survive and go on */
+            SendMessageW(hMain, WM_INITMENUPOPUP, (WPARAM)hAction, MAKELPARAM(1, FALSE));
+            ZeroMemory(&two, sizeof(two));
+            CollectLeaves(hAction, &two);
+            idClose = two.IdOf(L"B close");
+            idQuit = two.IdOf(L"B quit");
+            if (idClose)
+                SendMessageW(hMain, WM_COMMAND, MAKEWPARAM(idClose, 0), 0);
+            for (int i = 0; i < 40 && IsWindow(hView2); i++)
+                Sleep(50);
+            ok(!IsWindow(hView2), "the window that ran the command closed\n");
+            ok(WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT, "the console is still running\n");
+            ok(IsWindow(hMain), "the main window is still there\n");
+            (void)idQuit;
+        }
+done:
+        if (IsWindow(f.hwnd))
+            PostMessageW(f.hwnd, WM_CLOSE, 0, 0);
+        if (WaitForSingleObject(pi.hProcess, 20000) != WAIT_OBJECT_0)
+        {
+            ok(0, "the console program did not close\n");
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 5000);
+        }
+        DWORD exitCode = 0;
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+        ok(exitCode == 0, "exit code 0x%lx\n", exitCode);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+
+        CAtlStringA text = ReadTextFile(log);
+        int c11 = text.Find("ran-11"), c21 = text.Find("ran-21");
+        ok(c11 >= 0, "window 1's command reached the snap-in\n");
+        ok(c21 > c11, "window 2's command reached the snap-in\n");
+        /* the data object of each command is the folder of the window that ran it */
+        int a = text.Find("IExtendContextMenu::Command");
+        ok(a >= 0 && text.Find("cmd=11") >= 0 && text.Find("cmd=21") >= 0, "Command was called with 11 and 21\n");
+        ok(text.Find("closing-own-window") >= 0 && text.Find("after-close") > text.Find("closing-own-window"),
+           "the command that closed its window ran to its end\n");
+    }
+
+    pfnUnreg();
+    FreeLibrary(hMod);
+    DeleteFileW(script);
+    DeleteFileW(log);
+    DeleteFileW(console);
+}
+
 START_TEST(MmcMenu)
 {
     HRESULT hr = CoInitialize(NULL);
@@ -833,6 +1202,7 @@ START_TEST(MmcMenu)
     test_limits();
     test_snapin_menu_in_host();
     test_console_program();
+    test_two_windows();
 
     CoUninitialize();
 }
