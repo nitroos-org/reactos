@@ -1,0 +1,47 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     A dual interface with a type library, served by the 32-bit and the 64-bit wow64com_apitest
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+
+import "oaidl.idl";
+
+[
+    uuid(3f59571f-4f4a-46f5-b5ae-7fb533c50ccb),
+    version(1.0)
+]
+library Wow64ComXbit
+{
+    importlib("stdole2.tlb");
+
+    [
+        uuid(bb7cd090-ce04-453a-a19c-55ab1f953aa1),
+        dual,
+        oleautomation,
+        object
+    ]
+    interface IXbTest : IDispatch
+    {
+        [propget, id(1)] HRESULT Name([out, retval] BSTR *name);
+        [id(2)] HRESULT Echo([in] BSTR in, [out, retval] BSTR *out);
+        [id(3)] HRESULT EchoVar([in] VARIANT in, [out, retval] VARIANT *out);
+        [id(4)] HRESULT TakeObj([in] IDispatch *obj, [out, retval] LONG *count);
+        [id(5)] HRESULT Bitness([out, retval] LONG *bits);
+        [id(6)] HRESULT Quit(void);
+        [id(7)] HRESULT Fail(void);
+        [id(8)] HRESULT LastSeen([out, retval] BSTR *seen);
+    }
+
+    [uuid(565a035f-33e8-45e3-9b9a-586a2df04fee)]
+    coclass Xb32
+    {
+        [default] interface IXbTest;
+    }
+
+    [uuid(939b15d6-1458-40f1-9576-6f8f7259d6d5)]
+    coclass Xb64
+    {
+        [default] interface IXbTest;
+    }
+}
