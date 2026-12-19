@@ -1286,9 +1286,19 @@ co_WinPosRefitNormal(PDESKTOP pdesk, LONG OldCx, LONG OldCy, LONG NewCx, LONG Ne
         pwnd = ValidateHwndNoErr(List[i]);
         if (pwnd == NULL || pwnd->spwndParent != pwndDesktop)
             continue;
-        if (!(pwnd->style & WS_VISIBLE) || (pwnd->style & (WS_MAXIMIZE | WS_MINIMIZE | WS_CHILD)) ||
+        if (!(pwnd->style & WS_VISIBLE) || (pwnd->style & (WS_MINIMIZE | WS_CHILD)) ||
             (pwnd->style & WS_CAPTION) != WS_CAPTION)
             continue;
+        if (pwnd->style & WS_MAXIMIZE)
+        {
+            /* the rectangle the window returns to follows the mode too (no callback here) */
+            if (pwnd->InternalPosInitialized)
+            {
+                IntRefitNormalRect(TRUE, &pwnd->InternalPos.NormalRect, OldCx, OldCy, NewCx, NewCy, &Work, &New);
+                pwnd->InternalPos.NormalRect = New;
+            }
+            continue;
+        }
 
         IntRefitNormalRect(FALSE, &pwnd->rcWindow, OldCx, OldCy, NewCx, NewCy, &Work, &New);
         if (RtlEqualMemory(&New, &pwnd->rcWindow, sizeof(New)))
