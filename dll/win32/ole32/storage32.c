@@ -1351,135 +1351,204 @@ static ULONG WINAPI StorageBaseImpl_Release(
   return ref;
 }
 
-static HRESULT StorageBaseImpl_CopyStorageEntryTo(StorageBaseImpl *This,
-    DirRef srcEntry, BOOL skip_storage, BOOL skip_stream,
-    SNB snbExclude, IStorage *pstgDest);
+/* A work list that grows on the heap: a tree of directory entries can be as deep as it has entries. */
+static BOOL grow_work_list(void **list, ULONG *capacity, ULONG size, SIZE_T item_size)
+{
+  ULONG new_capacity;
+  void *new_list;
 
+  if (size < *capacity)
+    return TRUE;
+  if (*capacity >= 0x01000000)
+    return FALSE;
+  new_capacity = *capacity ? *capacity * 2 : 16;
+  if (*list)
+    new_list = HeapReAlloc(GetProcessHeap(), 0, *list, new_capacity * item_size);
+  else
+    new_list = HeapAlloc(GetProcessHeap(), 0, new_capacity * item_size);
+  if (!new_list)
+    return FALSE;
+  *list = new_list;
+  *capacity = new_capacity;
+  return TRUE;
+}
+
+struct copy_item
+{
+  DirRef entry;
+  IStorage *dest;
+  SNB snb;
+};
+
+/* Remember an entry to copy into dest; the list holds a reference to dest. */
+static BOOL push_copy_item(struct copy_item **list, ULONG *size, ULONG *capacity, DirRef entry, IStorage *dest, SNB snb)
+{
+  if (!grow_work_list((void **)list, capacity, *size, sizeof(**list)))
+    return FALSE;
+  IStorage_AddRef(dest);
+  (*list)[*size].entry = entry;
+  (*list)[*size].dest = dest;
+  (*list)[*size].snb = snb;
+  (*size)++;
+  return TRUE;
+}
+
+/* The entries are copied one after the other, in the order of a walk that goes to the children of an entry, then
+   to its left and right siblings. The walk keeps its own list: a tree of N entries made in name order is N deep. */
 static HRESULT StorageBaseImpl_CopyChildEntryTo(StorageBaseImpl *This,
     DirRef srcEntry, BOOL skip_storage, BOOL skip_stream,
     SNB snbExclude, IStorage *pstgDest)
 {
-  DirEntry data;
-  HRESULT hr;
-  BOOL skip = FALSE;
-  IStorage *pstgTmp;
-  IStream *pstrChild, *pstrTmp;
-  STATSTG strStat;
+  struct copy_item *list = NULL, item;
+  ULONG size = 0, capacity = 0, visited = 0;
+  ULONG limit = StorageBaseImpl_GetDirEntryCount(This);
+  HRESULT hr = S_OK;
 
   if (srcEntry == DIRENTRY_NULL)
     return S_OK;
 
-  hr = StorageBaseImpl_ReadDirEntry( This, srcEntry, &data );
+  if (!push_copy_item(&list, &size, &capacity, srcEntry, pstgDest, snbExclude))
+    return E_OUTOFMEMORY;
 
-  if (FAILED(hr))
-    return hr;
-
-  if ( snbExclude )
+  while (size && SUCCEEDED(hr))
   {
-    WCHAR **snb = snbExclude;
+    DirEntry data;
+    BOOL skip = FALSE;
+    IStorage *pstgTmp = NULL, *pstgChild = NULL;
+    IStream *pstrChild, *pstrTmp;
+    STATSTG strStat;
 
-    while ( *snb != NULL && !skip )
+    item = list[--size];
+
+    /* No walk of a valid tree visits more entries than there are. */
+    if (++visited > limit)
+      /* The code is the neighbouring path's; not measured on Windows. */
+      hr = STG_E_DOCFILECORRUPT;
+    else
+      hr = StorageBaseImpl_ReadDirEntry( This, item.entry, &data );
+
+    if (SUCCEEDED(hr) && item.snb)
     {
-      if ( wcscmp(data.name, *snb) == 0 )
-        skip = TRUE;
-      ++snb;
-    }
-  }
+      WCHAR **snb = item.snb;
 
-  if (!skip)
-  {
-    if (data.stgType == STGTY_STORAGE && !skip_storage)
-    {
-      /*
-       * create a new storage in destination storage
-       */
-      hr = IStorage_CreateStorage( pstgDest, data.name,
-                                   STGM_FAILIFTHERE|STGM_WRITE|STGM_SHARE_EXCLUSIVE,
-                                   0, 0,
-                                   &pstgTmp );
-
-      /*
-       * if it already exist, don't create a new one use this one
-       */
-      if (hr == STG_E_FILEALREADYEXISTS)
+      while ( *snb != NULL && !skip )
       {
-        hr = IStorage_OpenStorage( pstgDest, data.name, NULL,
-                                   STGM_WRITE|STGM_SHARE_EXCLUSIVE,
-                                   NULL, 0, &pstgTmp );
-      }
-
-      if (SUCCEEDED(hr))
-      {
-        hr = StorageBaseImpl_CopyStorageEntryTo( This, srcEntry, skip_storage,
-                                                 skip_stream, NULL, pstgTmp );
-
-        IStorage_Release(pstgTmp);
+        if ( wcscmp(data.name, *snb) == 0 )
+          skip = TRUE;
+        ++snb;
       }
     }
-    else if (data.stgType == STGTY_STREAM && !skip_stream)
+
+    if (SUCCEEDED(hr) && !skip)
     {
-      /*
-       * create a new stream in destination storage. If the stream already
-       * exist, it will be deleted and a new one will be created.
-       */
-      hr = IStorage_CreateStream( pstgDest, data.name,
-                                  STGM_CREATE|STGM_WRITE|STGM_SHARE_EXCLUSIVE,
-                                  0, 0, &pstrTmp );
-
-      /*
-       * open child stream storage. This operation must succeed even if the
-       * stream is already open, so we use internal functions to do it.
-       */
-      if (hr == S_OK)
+      if (data.stgType == STGTY_STORAGE && !skip_storage)
       {
-        StgStreamImpl *streamimpl = StgStreamImpl_Construct(This, STGM_READ|STGM_SHARE_EXCLUSIVE, srcEntry);
+        /*
+         * create a new storage in destination storage
+         */
+        hr = IStorage_CreateStorage( item.dest, data.name,
+                                     STGM_FAILIFTHERE|STGM_WRITE|STGM_SHARE_EXCLUSIVE,
+                                     0, 0,
+                                     &pstgTmp );
 
-        if (streamimpl)
+        /*
+         * if it already exist, don't create a new one use this one
+         */
+        if (hr == STG_E_FILEALREADYEXISTS)
         {
-          pstrChild = &streamimpl->IStream_iface;
-          if (pstrChild)
-            IStream_AddRef(pstrChild);
+          hr = IStorage_OpenStorage( item.dest, data.name, NULL,
+                                     STGM_WRITE|STGM_SHARE_EXCLUSIVE,
+                                     NULL, 0, &pstgTmp );
         }
-        else
+
+        if (SUCCEEDED(hr))
         {
-          pstrChild = NULL;
-          hr = E_OUTOFMEMORY;
+          hr = IStorage_SetClass( pstgTmp, &data.clsid );
+
+          /* The children of this storage are copied into the new one, after this entry and before its siblings. */
+          if (SUCCEEDED(hr))
+            pstgChild = pstgTmp;
+          else
+            IStorage_Release(pstgTmp);
         }
       }
-
-      if (hr == S_OK)
+      else if (data.stgType == STGTY_STREAM && !skip_stream)
       {
         /*
-         * Get the size of the source stream
+         * create a new stream in destination storage. If the stream already
+         * exist, it will be deleted and a new one will be created.
          */
-        IStream_Stat( pstrChild, &strStat, STATFLAG_NONAME );
+        hr = IStorage_CreateStream( item.dest, data.name,
+                                    STGM_CREATE|STGM_WRITE|STGM_SHARE_EXCLUSIVE,
+                                    0, 0, &pstrTmp );
 
         /*
-         * Set the size of the destination stream.
+         * open child stream storage. This operation must succeed even if the
+         * stream is already open, so we use internal functions to do it.
          */
-        IStream_SetSize(pstrTmp, strStat.cbSize);
+        if (hr == S_OK)
+        {
+          StgStreamImpl *streamimpl = StgStreamImpl_Construct(This, STGM_READ|STGM_SHARE_EXCLUSIVE, item.entry);
 
-        /*
-         * do the copy
-         */
-        hr = IStream_CopyTo( pstrChild, pstrTmp, strStat.cbSize,
-                             NULL, NULL );
+          if (streamimpl)
+          {
+            pstrChild = &streamimpl->IStream_iface;
+            if (pstrChild)
+              IStream_AddRef(pstrChild);
+          }
+          else
+          {
+            pstrChild = NULL;
+            hr = E_OUTOFMEMORY;
+          }
+        }
 
-        IStream_Release( pstrChild );
+        if (hr == S_OK)
+        {
+          /*
+           * Get the size of the source stream
+           */
+          IStream_Stat( pstrChild, &strStat, STATFLAG_NONAME );
+
+          /*
+           * Set the size of the destination stream.
+           */
+          IStream_SetSize(pstrTmp, strStat.cbSize);
+
+          /*
+           * do the copy
+           */
+          hr = IStream_CopyTo( pstrChild, pstrTmp, strStat.cbSize,
+                               NULL, NULL );
+
+          IStream_Release( pstrChild );
+        }
+
+        IStream_Release( pstrTmp );
       }
-
-      IStream_Release( pstrTmp );
     }
+
+    /* copy siblings: the right one is pushed first, so the left one is copied first */
+    if (SUCCEEDED(hr) && data.rightChild != DIRENTRY_NULL &&
+        !push_copy_item(&list, &size, &capacity, data.rightChild, item.dest, item.snb))
+      hr = E_OUTOFMEMORY;
+
+    if (SUCCEEDED(hr) && data.leftChild != DIRENTRY_NULL &&
+        !push_copy_item(&list, &size, &capacity, data.leftChild, item.dest, item.snb))
+      hr = E_OUTOFMEMORY;
+
+    if (SUCCEEDED(hr) && pstgChild && data.dirRootEntry != DIRENTRY_NULL &&
+        !push_copy_item(&list, &size, &capacity, data.dirRootEntry, pstgChild, NULL))
+      hr = E_OUTOFMEMORY;
+
+    if (pstgChild)
+      IStorage_Release(pstgChild);
+    IStorage_Release(item.dest);
   }
 
-  /* copy siblings */
-  if (SUCCEEDED(hr))
-    hr = StorageBaseImpl_CopyChildEntryTo( This, data.leftChild, skip_storage,
-                                           skip_stream, snbExclude, pstgDest );
-
-  if (SUCCEEDED(hr))
-    hr = StorageBaseImpl_CopyChildEntryTo( This, data.rightChild, skip_storage,
-                                           skip_stream, snbExclude, pstgDest );
+  while (size)
+    IStorage_Release(list[--size].dest);
+  HeapFree(GetProcessHeap(), 0, list);
 
   TRACE("<-- %#lx\n", hr);
   return hr;
@@ -2786,13 +2855,24 @@ static HRESULT StorageBaseImpl_CopyStream(
   return hr;
 }
 
+struct dup_frame
+{
+  DirRef src;
+  DirEntry data;
+  BOOL has_stream;
+  UINT state;   /* 0: not read; 1..3: next is the left, right or first child; 4: children done */
+};
+
+/* The copy is made as the walk of a tree that creates an entry after its children, with the frames on the heap:
+   a tree of N entries made in name order is N deep. */
 static HRESULT StorageBaseImpl_DupStorageTree(
   StorageBaseImpl *dst, DirRef *dst_entry,
   StorageBaseImpl *src, DirRef src_entry)
 {
-  HRESULT hr;
-  DirEntry data;
-  BOOL has_stream=FALSE;
+  struct dup_frame *frames = NULL;
+  ULONG size = 0, capacity = 0, visited = 0, limit;
+  DirRef result = DIRENTRY_NULL;
+  HRESULT hr = S_OK;
 
   if (src_entry == DIRENTRY_NULL)
   {
@@ -2800,28 +2880,83 @@ static HRESULT StorageBaseImpl_DupStorageTree(
     return S_OK;
   }
 
-  hr = StorageBaseImpl_ReadDirEntry(src, src_entry, &data);
-  if (SUCCEEDED(hr))
-  {
-    has_stream = (data.stgType == STGTY_STREAM && data.size.QuadPart != 0);
-    data.startingBlock = BLOCK_END_OF_CHAIN;
-    data.size.QuadPart = 0;
+  limit = StorageBaseImpl_GetDirEntryCount(src);
+  if (!grow_work_list((void **)&frames, &capacity, size, sizeof(*frames)))
+    return E_OUTOFMEMORY;
+  frames[size].src = src_entry;
+  frames[size].state = 0;
+  size++;
 
-    hr = StorageBaseImpl_DupStorageTree(dst, &data.leftChild, src, data.leftChild);
+  while (size && SUCCEEDED(hr))
+  {
+    struct dup_frame *frame = &frames[size - 1];
+    DirRef child = DIRENTRY_NULL;
+    BOOL done = FALSE;
+
+    if (frame->state == 0)
+    {
+      /* No walk of a valid tree visits more entries than there are. */
+      if (++visited > limit)
+      {
+        /* The code is the neighbouring path's; not measured on Windows. */
+        hr = STG_E_DOCFILECORRUPT;
+        break;
+      }
+      hr = StorageBaseImpl_ReadDirEntry(src, frame->src, &frame->data);
+      if (FAILED(hr))
+        break;
+      frame->has_stream = (frame->data.stgType == STGTY_STREAM && frame->data.size.QuadPart != 0);
+      frame->data.startingBlock = BLOCK_END_OF_CHAIN;
+      frame->data.size.QuadPart = 0;
+      frame->state = 1;
+    }
+    else if (frame->state < 4)
+    {
+      child = frame->state == 1 ? frame->data.leftChild :
+              frame->state == 2 ? frame->data.rightChild : frame->data.dirRootEntry;
+      frame->state++;
+      if (child != DIRENTRY_NULL)
+      {
+        /* The new entry of the child is stored in its place when the child is done. */
+        if (!grow_work_list((void **)&frames, &capacity, size, sizeof(*frames)))
+        {
+          hr = E_OUTOFMEMORY;
+          break;
+        }
+        frames[size].src = child;
+        frames[size].state = 0;
+        size++;
+      }
+    }
+    else
+    {
+      hr = StorageBaseImpl_CreateDirEntry(dst, &frame->data, &result);
+      if (SUCCEEDED(hr) && frame->has_stream)
+        hr = StorageBaseImpl_CopyStream(dst, result, src, frame->src);
+      done = TRUE;
+    }
+
+    if (done && SUCCEEDED(hr))
+    {
+      size--;
+      if (size)
+      {
+        struct dup_frame *parent = &frames[size - 1];
+
+        /* state is the one after the field that was being made */
+        if (parent->state == 2)
+          parent->data.leftChild = result;
+        else if (parent->state == 3)
+          parent->data.rightChild = result;
+        else
+          parent->data.dirRootEntry = result;
+      }
+      else
+        *dst_entry = result;
+    }
   }
 
-  if (SUCCEEDED(hr))
-    hr = StorageBaseImpl_DupStorageTree(dst, &data.rightChild, src, data.rightChild);
-
-  if (SUCCEEDED(hr))
-    hr = StorageBaseImpl_DupStorageTree(dst, &data.dirRootEntry, src, data.dirRootEntry);
-
-  if (SUCCEEDED(hr))
-    hr = StorageBaseImpl_CreateDirEntry(dst, &data, dst_entry);
-
-  if (SUCCEEDED(hr) && has_stream)
-    hr = StorageBaseImpl_CopyStream(dst, *dst_entry, src, src_entry);
-
+  HeapFree(GetProcessHeap(), 0, frames);
   return hr;
 }
 
@@ -2855,10 +2990,15 @@ static HRESULT StorageBaseImpl_CopyStorageTree(
   return hr;
 }
 
+/* The entries are freed one after the other, each before the entries below it that were read from it; the entries still
+   to do are kept on the heap: a tree of N entries made in name order is N deep. */
 static HRESULT StorageBaseImpl_DeleteStorageTree(StorageBaseImpl *This, DirRef entry, BOOL include_siblings)
 {
-  HRESULT hr;
-  DirEntry data;
+  DirRef *list = NULL;
+  ULONG size = 0, capacity = 0, visited = 0;
+  ULONG limit = StorageBaseImpl_GetDirEntryCount(This);
+  BOOL first = TRUE;
+  HRESULT hr = S_OK;
   ULARGE_INTEGER zero;
 
   if (entry == DIRENTRY_NULL)
@@ -2866,23 +3006,58 @@ static HRESULT StorageBaseImpl_DeleteStorageTree(StorageBaseImpl *This, DirRef e
 
   zero.QuadPart = 0;
 
-  hr = StorageBaseImpl_ReadDirEntry(This, entry, &data);
+  if (!grow_work_list((void **)&list, &capacity, size, sizeof(*list)))
+    return E_OUTOFMEMORY;
+  list[size++] = entry;
 
-  if (SUCCEEDED(hr) && include_siblings)
-    hr = StorageBaseImpl_DeleteStorageTree(This, data.leftChild, TRUE);
+  while (size && SUCCEEDED(hr))
+  {
+    DirEntry data;
+    DirRef current = list[--size];
+    DirRef children[3];
+    UINT i, count = 0;
 
-  if (SUCCEEDED(hr) && include_siblings)
-    hr = StorageBaseImpl_DeleteStorageTree(This, data.rightChild, TRUE);
+    /* No walk of a valid tree visits more entries than there are. */
+    if (++visited > limit)
+    {
+      /* The code is the neighbouring path's; not measured on Windows. */
+      hr = STG_E_DOCFILECORRUPT;
+      break;
+    }
 
-  if (SUCCEEDED(hr))
-    hr = StorageBaseImpl_DeleteStorageTree(This, data.dirRootEntry, TRUE);
+    hr = StorageBaseImpl_ReadDirEntry(This, current, &data);
+    if (FAILED(hr))
+      break;
 
-  if (SUCCEEDED(hr) && data.stgType == STGTY_STREAM)
-    hr = StorageBaseImpl_StreamSetSize(This, entry, zero);
+    if (first && !include_siblings)
+      data.leftChild = data.rightChild = DIRENTRY_NULL;
+    first = FALSE;
 
-  if (SUCCEEDED(hr))
-    hr = StorageBaseImpl_DestroyDirEntry(This, entry);
+    if (data.leftChild != DIRENTRY_NULL)
+      children[count++] = data.leftChild;
+    if (data.rightChild != DIRENTRY_NULL)
+      children[count++] = data.rightChild;
+    if (data.dirRootEntry != DIRENTRY_NULL)
+      children[count++] = data.dirRootEntry;
 
+    for (i = 0; i < count; i++)
+    {
+      if (!grow_work_list((void **)&list, &capacity, size, sizeof(*list)))
+      {
+        hr = E_OUTOFMEMORY;
+        break;
+      }
+      list[size++] = children[i];
+    }
+
+    if (SUCCEEDED(hr) && data.stgType == STGTY_STREAM)
+      hr = StorageBaseImpl_StreamSetSize(This, current, zero);
+
+    if (SUCCEEDED(hr))
+      hr = StorageBaseImpl_DestroyDirEntry(This, current);
+  }
+
+  HeapFree(GetProcessHeap(), 0, list);
   return hr;
 }
 
