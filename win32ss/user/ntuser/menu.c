@@ -3294,9 +3294,10 @@ void MENU_EndMenu( PWND pwnd )
 DWORD WINAPI
 IntDrawMenuBarTemp(PWND pWnd, HDC hDC, LPRECT Rect, PMENU pMenu, HFONT Font)
 {
-  UINT i;
+  UINT i, cyMenu;
   HFONT FontOld = NULL;
   BOOL flat_menu = FALSE;
+  USER_REFERENCE_ENTRY MenuRef, WndRef;
 
   UserSystemParametersInfo(SPI_GETFLATMENU, 0, &flat_menu, 0);
 
@@ -3317,6 +3318,11 @@ IntDrawMenuBarTemp(PWND pWnd, HDC hDC, LPRECT Rect, PMENU pMenu, HFONT Font)
 
   TRACE("(%x, %x, %p, %x, %x)\n", pWnd, hDC, Rect, pMenu, Font);
 
+  /* the window does not hold its menu, and the owner is sent WM_MEASUREITEM and WM_DRAWITEM below, which can destroy
+     the window too */
+  UserRefObjectCo(pMenu, &MenuRef);
+  UserRefObjectCo(pWnd, &WndRef);
+
   FontOld = NtGdiSelectFont(hDC, Font);
 
   if (pMenu->cyMenu == 0)
@@ -3336,6 +3342,8 @@ IntDrawMenuBarTemp(PWND pWnd, HDC hDC, LPRECT Rect, PMENU pMenu, HFONT Font)
   if (pMenu->cItems == 0)
   {
       NtGdiSelectFont(hDC, FontOld);
+      UserDerefObjectCo(pWnd);
+      MENU_LetGoOfMenu(pMenu, TRUE);
       return UserGetSystemMetrics(SM_CYMENU);
   }
 
@@ -3346,13 +3354,18 @@ IntDrawMenuBarTemp(PWND pWnd, HDC hDC, LPRECT Rect, PMENU pMenu, HFONT Font)
 
   NtGdiSelectFont(hDC, FontOld);
 
-  return pMenu->cyMenu;
+  cyMenu = pMenu->cyMenu;
+  UserDerefObjectCo(pWnd);
+  MENU_LetGoOfMenu(pMenu, TRUE);
+  return cyMenu;
 }
 
 UINT MENU_DrawMenuBar( HDC hDC, LPRECT lprect, PWND pWnd, BOOL suppress_draw )
 {
     HFONT hfontOld = 0;
     PMENU lppop = UserGetMenuObject(UlongToHandle(pWnd->IDMenu));
+    USER_REFERENCE_ENTRY MenuRef, WndRef;
+    UINT cyMenu;
 
     if (lppop == NULL)
     {
@@ -3367,6 +3380,10 @@ UINT MENU_DrawMenuBar( HDC hDC, LPRECT lprect, PWND pWnd, BOOL suppress_draw )
 
     if (suppress_draw)
     {
+       /* the window does not hold its menu, and the owner is sent WM_MEASUREITEM, which can destroy the window too */
+       UserRefObjectCo(lppop, &MenuRef);
+       UserRefObjectCo(pWnd, &WndRef);
+
        hfontOld = NtGdiSelectFont(hDC, ghMenuFont);
 
        MENU_MenuBarCalcSize(hDC, lprect, lppop, pWnd);
@@ -3375,7 +3392,10 @@ UINT MENU_DrawMenuBar( HDC hDC, LPRECT lprect, PWND pWnd, BOOL suppress_draw )
 
        if (hfontOld) NtGdiSelectFont( hDC, hfontOld);
 
-       return lppop->cyMenu;
+       cyMenu = lppop->cyMenu;
+       UserDerefObjectCo(pWnd);
+       MENU_LetGoOfMenu(lppop, TRUE);
+       return cyMenu;
     }   
     else
     {
