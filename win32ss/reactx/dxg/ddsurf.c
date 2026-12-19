@@ -7,6 +7,7 @@
  */
 
 #include <dxg_int.h>
+#include <pseh/pseh2.h>
 
 /*++
 * @name DxDdLock
@@ -29,7 +30,7 @@
 * Returns DDHAL_DRIVER_HANDLED or DDHAL_DRIVER_NOTHANDLED. 
 *
 * @remarks.
-* Missing lock data and error handling.
+* Missing lock data. The only field written to the caller is ddRVal.
 *--*/
 DWORD
 NTAPI
@@ -41,13 +42,35 @@ DxDdLock(HANDLE hSurface,
     PEDD_DIRECTDRAW_LOCAL peDdL;
     PEDD_DIRECTDRAW_GLOBAL peDdGl;
     DD_MAPMEMORYDATA mapMemoryData;
+    DWORD RetVal = DDHAL_DRIVER_NOTHANDLED;
 
-    pSurface = (PEDD_SURFACE)DdHmgLock(hSurface, ObjType_DDSURFACE_TYPE, TRUE);
+    /* The result goes to caller memory: check it before anything is changed */
+    _SEH2_TRY
+    {
+        ProbeForWrite(&puLockData->ddRVal, sizeof(puLockData->ddRVal), 1);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return DDHAL_DRIVER_NOTHANDLED);
+    }
+    _SEH2_END;
+
+    pSurface = (PEDD_SURFACE)DdHmgLock(hSurface, ObjType_DDSURFACE_TYPE, FALSE);
+    if (!pSurface)
+        return DDHAL_DRIVER_NOTHANDLED;
+
     peDdL = pSurface->peDirectDrawLocal;
-    peDdGl = peDdL->peDirectDrawGlobal2;
+    peDdGl = peDdL ? peDdL->peDirectDrawGlobal2 : NULL;
+    if (!peDdGl)
+    {
+        DdHmgUnlockObject(pSurface);
+        return DDHAL_DRIVER_NOTHANDLED;
+    }
 
     // Map memory if it's not already mapped and driver function is provided
-    if (!peDdL->isMemoryMapped && (peDdGl->ddCallbacks.dwFlags & DDHAL_CB32_MAPMEMORY))
+    if (!peDdL->isMemoryMapped &&
+        (peDdGl->ddCallbacks.dwFlags & DDHAL_CB32_MAPMEMORY) &&
+        peDdGl->ddCallbacks.MapMemory)
     {
         mapMemoryData.bMap = 1;
         mapMemoryData.hProcess = (HANDLE)-1;
@@ -63,14 +86,20 @@ DxDdLock(HANDLE hSurface,
         }
     }
 
-    if (pSurface)
+    DdHmgUnlockObject(pSurface);
+
+    _SEH2_TRY
     {
-        InterlockedExchangeAdd((LONG*)&pSurface->pobj.cExclusiveLock, 0xFFFFFFFF);
+        puLockData->ddRVal = DD_OK;
+        RetVal = DDHAL_DRIVER_HANDLED;
     }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        RetVal = DDHAL_DRIVER_NOTHANDLED;
+    }
+    _SEH2_END;
 
-    puLockData->ddRVal = DD_OK;
-
-    return DDHAL_DRIVER_HANDLED;
+    return RetVal;
 }
 
 /*++
@@ -89,14 +118,33 @@ DxDdLock(HANDLE hSurface,
 * Returns DDHAL_DRIVER_HANDLED or DDHAL_DRIVER_NOTHANDLED. 
 *
 * @remarks.
-* Stub
+* Stub. It checks the handle and writes ddRVal, nothing else.
 *--*/
 DWORD
 NTAPI
 DxDdUnlock(HANDLE hSurface,
            PDD_UNLOCKDATA puUnlockData)
 {
-    puUnlockData->ddRVal = DD_OK;
+    PEDD_SURFACE pSurface;
+    DWORD RetVal = DDHAL_DRIVER_NOTHANDLED;
 
-    return DDHAL_DRIVER_HANDLED;
+    pSurface = (PEDD_SURFACE)DdHmgLock(hSurface, ObjType_DDSURFACE_TYPE, FALSE);
+    if (!pSurface)
+        return DDHAL_DRIVER_NOTHANDLED;
+
+    _SEH2_TRY
+    {
+        ProbeForWrite(&puUnlockData->ddRVal, sizeof(puUnlockData->ddRVal), 1);
+        puUnlockData->ddRVal = DD_OK;
+        RetVal = DDHAL_DRIVER_HANDLED;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        RetVal = DDHAL_DRIVER_NOTHANDLED;
+    }
+    _SEH2_END;
+
+    DdHmgUnlockObject(pSurface);
+
+    return RetVal;
 }

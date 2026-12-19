@@ -10,6 +10,7 @@ list(APPEND SOURCE
     ntdd/NtGdiDdCreateDirectDrawObject.c
     ntdd/NtGdiDdCreateSurface.c
     ntdd/NtGdiDdDeleteDirectDrawObject.c
+    ntdd/NtGdiDdHandles.c
     #ntdd/NtGdiDdQueryDirectDrawObject.c
 
     ntgdi/NtGdiArcInternal.c
