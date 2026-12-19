@@ -9,6 +9,14 @@
 #include <apitest.h>
 
 extern void func_CustomActionDir(void);
+extern void func_CustomActionServerCrash(void);
+extern void func_CustomActionServerDeferred(void);
+extern void func_CustomActionServerExit(void);
+extern void func_CustomActionServerMany(void);
+extern void func_CustomActionServerPackages(void);
+extern void func_CustomActionServerTerminate(void);
+extern void func_CustomActionServerThread(void);
+extern void func_CustomActionServerThreadEnd(void);
 extern void func_LastErrorRecord(void);
 extern void func_LaunchPipe(void);
 extern void func_MsiExecVersion(void);
@@ -25,6 +33,14 @@ extern void func_Wow64Folders(void);
 const struct test winetest_testlist[] =
 {
     { "CustomActionDir", func_CustomActionDir },
+    { "CustomActionServerCrash", func_CustomActionServerCrash },
+    { "CustomActionServerDeferred", func_CustomActionServerDeferred },
+    { "CustomActionServerExit", func_CustomActionServerExit },
+    { "CustomActionServerMany", func_CustomActionServerMany },
+    { "CustomActionServerPackages", func_CustomActionServerPackages },
+    { "CustomActionServerTerminate", func_CustomActionServerTerminate },
+    { "CustomActionServerThread", func_CustomActionServerThread },
+    { "CustomActionServerThreadEnd", func_CustomActionServerThreadEnd },
     { "LastErrorRecord", func_LastErrorRecord },
     { "LaunchPipe", func_LaunchPipe },
     { "MsiExecVersion", func_MsiExecVersion },
