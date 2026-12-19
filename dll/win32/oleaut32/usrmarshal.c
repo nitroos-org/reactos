@@ -1146,11 +1146,24 @@ static BOOL features_match_sftype(USHORT features, SF_TYPE sftype)
 }
 
 /* copies count pointer-sized cells of the sender's width into the local width: widened with sign extension for
- * VT_INT_PTR and zero extension for VT_UINT_PTR, narrowed by truncation */
-static void convert_ptr_cells(VARTYPE vt, unsigned char *dst, ULONG dst_size, const unsigned char *src, ULONG src_size,
+ * VT_INT_PTR and zero extension for VT_UINT_PTR; narrowed only when every value fits the local width (VT_INT_PTR:
+ * the high half extends the sign of the low half, VT_UINT_PTR: it is 0), else nothing is written and FALSE returned */
+static BOOL convert_ptr_cells(VARTYPE vt, unsigned char *dst, ULONG dst_size, const unsigned char *src, ULONG src_size,
                               ULONG count)
 {
     ULONG i;
+
+    if (src_size == 8 && dst_size == 4)
+    {
+        for (i = 0; i < count; i++)
+        {
+            ULONGLONG wide;
+
+            memcpy(&wide, src + i * 8, 8);
+            if (vt == VT_INT_PTR ? (LONGLONG)(LONG)wide != (LONGLONG)wide : (wide >> 32) != 0)
+                return FALSE;
+        }
+    }
 
     for (i = 0; i < count; i++, dst += dst_size, src += src_size)
     {
@@ -1173,6 +1186,7 @@ static void convert_ptr_cells(VARTYPE vt, unsigned char *dst, ULONG dst_size, co
             memcpy(dst, &narrow, 4);
         }
     }
+    return TRUE;
 }
 
 unsigned char * WINAPI LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *Buffer, LPSAFEARRAY *ppsa)
@@ -1434,8 +1448,11 @@ unsigned char * WINAPI LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *B
                 user_buffer_check(pFlags, Buffer, cell_count, elem_size, RPC_X_BAD_STUB_DATA);
                 if (local_size == elem_size)
                     memcpy((*ppsa)->pvData, Buffer, cell_count * elem_size);
-                else
-                    convert_ptr_cells(vt, (*ppsa)->pvData, local_size, Buffer, elem_size, cell_count);
+                else if (!convert_ptr_cells(vt, (*ppsa)->pvData, local_size, Buffer, elem_size, cell_count))
+                {
+                    ERR("pointer-sized value does not fit in %lu bytes\n", local_size);
+                    RaiseException(RPC_X_BAD_STUB_DATA, 0, 0, NULL);
+                }
                 Buffer += cell_count * elem_size;
                 break;
             default:
