@@ -2270,7 +2270,8 @@ retry_rift:
             goto retry_rift;
         }
 #endif
-        err = ERROR_PATCH_CORRUPT;
+        /* the data decodes, the result is not the file of the patch: Windows says wrong file, not corrupt */
+        err = ERROR_PATCH_WRONG_FILE;
         goto free_decode_buf;
     }
 
