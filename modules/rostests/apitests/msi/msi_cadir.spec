@@ -14,3 +14,4 @@
 @ stdcall EndByExitThread(long)
 @ stdcall CheckSxsDependency(long)
 @ stdcall FailInstall(long)
+@ stdcall ReplaceSource(long)

@@ -191,11 +191,13 @@ static BOOL CreatePackage(const struct TestIds *t, LPCWSTR pszFile, int which, i
           RunQuery(hDatabase, L"CREATE TABLE `Binary` (`Name` CHAR(72) NOT NULL, `Data` OBJECT NOT NULL PRIMARY KEY `Name`)", 0) &&
           RunQuery(hDatabase, L"CREATE TABLE `CustomAction` (`Action` CHAR(72) NOT NULL, `Type` SHORT NOT NULL, `Source` CHAR(72), `Target` CHAR(255), `ExtendedType` LONG PRIMARY KEY `Action`)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('FailNow', 1025, 'cadir', 'FailInstall')", 0) &&
+          RunQuery(hDatabase, L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('SwapSource', 1, 'cadir', 'ReplaceSource')", 0) &&
           RunQuery(hDatabase, L"CREATE TABLE `InstallExecuteSequence` (`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('CostInitialize', 800)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('FileCost', 900)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('CostFinalize', 1000)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('InstallValidate', 1400)", 0) &&
+          RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('SwapSource', 'CA_PLANT', 1450)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('InstallInitialize', 1500)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('ProcessComponents', 1600)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('RemoveRegistryValues', 2600)", 0) &&
@@ -237,7 +239,7 @@ static BOOL CreatePackage(const struct TestIds *t, LPCWSTR pszFile, int which, i
 
 static void DeletePackages(const struct TestIds *t)
 {
-    static const LPCWSTR apszFiles[] = { L"v1.msi", L"v2.msi", L"v2fail.msi" };
+    static const LPCWSTR apszFiles[] = { L"v1.msi", L"v2.msi", L"v2fail.msi", L"v3.msi" };
     WCHAR szPath[MAX_PATH];
     UINT i;
 
@@ -309,13 +311,11 @@ static void SquashGuid(LPCWSTR pszGuid, WCHAR *pszOut)
     pszOut[k] = UNICODE_NULL;
 }
 
-/* The ProductName of the package the product has (the registered local package of InstallProperties) */
-static BOOL GetProductPackageName(const struct TestIds *t, WCHAR *pszName, DWORD cch)
+/* The registered local package of the product (InstallProperties) */
+static BOOL GetLocalPackagePath(const struct TestIds *t, WCHAR *pszPath, DWORD cb)
 {
-    WCHAR szPath[MAX_PATH], szSquashed[40], szKey[300];
-    DWORD cchPath = sizeof(szPath), dwType;
-    MSIHANDLE hDatabase, hView, hRecord;
-    BOOL bOk = FALSE;
+    WCHAR szSquashed[40], szKey[300];
+    DWORD dwType;
     HKEY hKey;
     LONG res;
 
@@ -325,9 +325,19 @@ static BOOL GetProductPackageName(const struct TestIds *t, WCHAR *pszName, DWORD
                      szSquashed);
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, szKey, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hKey))
         return FALSE;
-    res = RegQueryValueExW(hKey, L"LocalPackage", NULL, &dwType, (LPBYTE)szPath, &cchPath);
+    res = RegQueryValueExW(hKey, L"LocalPackage", NULL, &dwType, (LPBYTE)pszPath, &cb);
     RegCloseKey(hKey);
-    if (res != ERROR_SUCCESS)
+    return res == ERROR_SUCCESS;
+}
+
+/* The ProductName of the package the product has (the registered local package of InstallProperties) */
+static BOOL GetProductPackageName(const struct TestIds *t, WCHAR *pszName, DWORD cch)
+{
+    WCHAR szPath[MAX_PATH];
+    MSIHANDLE hDatabase, hView, hRecord;
+    BOOL bOk = FALSE;
+
+    if (!GetLocalPackagePath(t, szPath, sizeof(szPath)))
         return FALSE;
     if (MsiOpenDatabaseW(szPath, (LPCWSTR)MSIDBOPEN_READONLY, &hDatabase) != ERROR_SUCCESS)
         return FALSE;
@@ -420,6 +430,130 @@ START_TEST(MsiReinstallGood)
             ok(MsiQueryProductStateW(Ids.szProduct) != INSTALLSTATE_DEFAULT, "the product is installed after its removal\n");
             ok(!IsValueSet(&Ids, Ids.szName1), "the value is still set after the removal\n");
         }
+    }
+
+    DeletePackages(&Ids);
+}
+
+/* A 64 bit FNV-1a hash of a file (0 when it cannot be read) */
+static ULONGLONG FileHash(LPCWSTR pszPath)
+{
+    ULONGLONG ullHash = 0xcbf29ce484222325ULL;
+    HANDLE hFile = CreateFileW(pszPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    BYTE abBuf[4096];
+    DWORD cb, i;
+
+    if (hFile == INVALID_HANDLE_VALUE)
+        return 0;
+    while (ReadFile(hFile, abBuf, sizeof(abBuf), &cb, NULL) && cb)
+    {
+        for (i = 0; i < cb; i++)
+            ullHash = (ullHash ^ abBuf[i]) * 0x100000001b3ULL;
+    }
+    CloseHandle(hFile);
+    return ullHash;
+}
+
+/* The package the reinstall was started with is replaced by another valid package while the install runs: the
+   package the product registers is the one that ran (the bytes the engine opened), not the one at the path at the
+   end */
+START_TEST(MsiReinstallSourceChanged)
+{
+    struct TestIds Ids;
+    WCHAR szName[100], szLocal[MAX_PATH], szProps[2 * MAX_PATH + 100];
+    ULONGLONG ullRan, ullPlanted, ullAfter, ullRegistered;
+    UINT r;
+
+    if (!IsReactOS())
+    {
+        skip("which package a reinstall registers when the source changes is not measured on Windows\n");
+        return;
+    }
+    if (!InitIds(&Ids))
+        return;
+
+    if (CreatePackage(&Ids, L"v1.msi", 1, 1, FALSE))
+    {
+        r = Install(&Ids, L"v1.msi", L"");
+        ok(r == ERROR_SUCCESS, "install of v1: %u\n", r);
+        if (r == ERROR_SUCCESS && CreatePackage(&Ids, L"v2.msi", 2, 1, FALSE) && CreatePackage(&Ids, L"v3.msi", 3, 1, FALSE))
+        {
+            WCHAR szV2[MAX_PATH], szV3[MAX_PATH];
+
+            StringCchPrintfW(szV2, ARRAYSIZE(szV2), L"%s\\v2.msi", Ids.szDir);
+            StringCchPrintfW(szV3, ARRAYSIZE(szV3), L"%s\\v3.msi", Ids.szDir);
+            ullRan = FileHash(szV2);
+            ullPlanted = FileHash(szV3);
+            ok(ullRan && ullPlanted && ullRan != ullPlanted, "the two packages of the row are the same file\n");
+
+            StringCchPrintfW(szProps, ARRAYSIZE(szProps), L"REINSTALL=ALL REINSTALLMODE=vomus CA_SOURCE=\"%s\" CA_PLANT=\"%s\"", szV2, szV3);
+            r = Install(&Ids, L"v2.msi", szProps);
+            ok(r == ERROR_SUCCESS, "reinstall with v2: %u\n", r);
+
+            ullAfter = FileHash(szV2);
+            ok(ullAfter == ullPlanted, "the package at the source path was not replaced during the install\n");
+            szLocal[0] = UNICODE_NULL;
+            ok(GetLocalPackagePath(&Ids, szLocal, sizeof(szLocal)), "the registered package cannot be read\n");
+            ullRegistered = FileHash(szLocal);
+            ok(ullRegistered == ullRan, "the registered package is not the package the install ran (hash %I64x, ran %I64x, replaced by %I64x)\n",
+               ullRegistered, ullRan, ullPlanted);
+            szName[0] = UNICODE_NULL;
+            ok(GetProductPackageName(&Ids, szName, ARRAYSIZE(szName)), "the package of the product cannot be read\n");
+            ok(!wcscmp(szName, L"Reinstall test v2"), "the product's package is \"%S\", expected the one that ran (v2)\n", szName);
+        }
+        r = Install(&Ids, L"v1.msi", L"REMOVE=ALL");
+        ok(r == ERROR_SUCCESS, "removal of the product: %u\n", r);
+        ok(MsiQueryProductStateW(Ids.szProduct) != INSTALLSTATE_DEFAULT, "the product is installed after its removal\n");
+        ok(!IsValueSet(&Ids, Ids.szName1), "the value is still set after the removal\n");
+    }
+
+    DeletePackages(&Ids);
+}
+
+/* The registered package cannot be replaced (another process holds it without allowing it to be deleted or renamed):
+   the reinstall fails, and the installation is as before: the old package is the product's package, the files and
+   values of the old package are there and those of the new one are not */
+START_TEST(MsiReinstallCopyFails)
+{
+    struct TestIds Ids;
+    WCHAR szName[100], szLocal[MAX_PATH];
+    HANDLE hHold;
+    UINT r;
+
+    if (!IsReactOS())
+    {
+        skip("a reinstall whose cached package cannot be replaced is not measured on Windows\n");
+        return;
+    }
+    if (!InitIds(&Ids))
+        return;
+
+    if (CreatePackage(&Ids, L"v1.msi", 1, 1, FALSE))
+    {
+        r = Install(&Ids, L"v1.msi", L"");
+        ok(r == ERROR_SUCCESS, "install of v1: %u\n", r);
+        szLocal[0] = UNICODE_NULL;
+        if (r == ERROR_SUCCESS && GetLocalPackagePath(&Ids, szLocal, sizeof(szLocal)) &&
+            CreatePackage(&Ids, L"v2.msi", 2, 2, FALSE))
+        {
+            hHold = CreateFileW(szLocal, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            ok(hHold != INVALID_HANDLE_VALUE, "the registered package cannot be opened: %lu\n", GetLastError());
+
+            r = Install(&Ids, L"v2.msi", L"REINSTALL=ALL REINSTALLMODE=vomus");
+            ok(r != ERROR_SUCCESS, "the reinstall succeeded, with the old package still registered\n");
+            if (hHold != INVALID_HANDLE_VALUE)
+                CloseHandle(hHold);
+            ok(IsFileInstalled(&Ids, Ids.szComponent1), "the file of v1 is gone after the failed reinstall\n");
+            ok(IsValueSet(&Ids, Ids.szName1), "the value of v1 is gone after the failed reinstall\n");
+            ok(!IsFileInstalled(&Ids, Ids.szComponent2), "the file of v2 is there after the failed reinstall\n");
+            ok(!IsValueSet(&Ids, Ids.szName2), "the value of v2 is set after the failed reinstall\n");
+            szName[0] = UNICODE_NULL;
+            ok(GetProductPackageName(&Ids, szName, ARRAYSIZE(szName)), "the package of the product cannot be read\n");
+            ok(!wcscmp(szName, L"Reinstall test v1"), "the product's package is \"%S\", expected the installed one (v1)\n", szName);
+        }
+        r = Install(&Ids, L"v1.msi", L"REMOVE=ALL");
+        ok(r == ERROR_SUCCESS, "removal of the product: %u\n", r);
+        ok(!IsValueSet(&Ids, Ids.szName1), "the value of v1 is still set after the removal\n");
     }
 
     DeletePackages(&Ids);

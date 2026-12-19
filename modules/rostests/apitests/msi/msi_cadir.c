@@ -408,3 +408,18 @@ UINT WINAPI FailInstall(MSIHANDLE hInstall)
 {
     return ERROR_INSTALL_FAILURE;
 }
+
+/*
+ * Immediate custom action of the MsiReinstall tests: puts another package over the file the install was started with
+ * (the property CA_PLANT is the file to copy, CA_SOURCE the file it replaces) while the install is running.
+ */
+UINT WINAPI ReplaceSource(MSIHANDLE hInstall)
+{
+    WCHAR szPlant[MAX_PATH], szSource[MAX_PATH];
+    DWORD cchPlant = ARRAYSIZE(szPlant), cchSource = ARRAYSIZE(szSource);
+
+    if (MsiGetPropertyW(hInstall, L"CA_PLANT", szPlant, &cchPlant) != ERROR_SUCCESS ||
+        MsiGetPropertyW(hInstall, L"CA_SOURCE", szSource, &cchSource) != ERROR_SUCCESS)
+        return ERROR_INSTALL_FAILURE;
+    return CopyFileW(szPlant, szSource, FALSE) ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
+}
