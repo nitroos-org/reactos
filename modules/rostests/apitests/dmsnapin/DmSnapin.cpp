@@ -591,6 +591,8 @@ RunSession(PCWSTR What, IComponentData *pData, BOOL CheckSize)
             hr = pComponent->QueryDataObject(0, CCT_RESULT, &pObject);
             ok(hr == S_OK && pObject, "%ls: QueryDataObject: 0x%lx\n", What, (long)hr);
             hr = pComponent->Notify(pObject, MMCN_INITOCX, (LPARAM)pControl, 0);
+            ok(hr == E_INVALIDARG, "%ls: the control is in param, not in arg: 0x%lx\n", What, (long)hr);
+            hr = pComponent->Notify(pObject, MMCN_INITOCX, 0, (LPARAM)pControl);
             ok(hr == S_OK, "%ls: MMCN_INITOCX: 0x%lx\n", What, (long)hr);
             hr = pComponent->Notify(pObject, MMCN_SHOW, TRUE, 0);
             ok(hr == S_OK, "%ls: MMCN_SHOW: 0x%lx\n", What, (long)hr);

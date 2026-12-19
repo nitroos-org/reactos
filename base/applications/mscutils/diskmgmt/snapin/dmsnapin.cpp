@@ -554,7 +554,8 @@ CComponent::Notify(LPDATAOBJECT pData, MMC_NOTIFY_TYPE Event, LPARAM Arg, LPARAM
     {
         case MMCN_INITOCX:
         {
-            IUnknown *pUnknown = (IUnknown *)Arg;
+            /* the control comes in param (arg is not used) */
+            IUnknown *pUnknown = (IUnknown *)Param;
 
             if (pUnknown == NULL)
                 return E_INVALIDARG;
