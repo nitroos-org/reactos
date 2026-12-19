@@ -1138,6 +1138,8 @@ ExitThreadCallback(PETHREAD Thread)
             ASSERT(FALSE);
             return STATUS_UNSUCCESSFUL;
         }
+        /* The events queued for the hooks of this thread name them, and the hooks hold this THREADINFO */
+        MsqFreeEventPacks(ptiCurrent);
         UserAssignmentUnlock((PVOID*)&ptiCurrent->spDefaultImc);
 
         if (bCsrssLast)
