@@ -28,6 +28,7 @@ KsecQueryFileInformation(
     /* Only FileStandardInformation is supported */
     if (FileInformationClass != FileStandardInformation)
     {
+        *BufferLength = 0;
         return STATUS_INVALID_INFO_CLASS;
     }
 
@@ -38,8 +39,9 @@ KsecQueryFileInformation(
         return STATUS_INFO_LENGTH_MISMATCH;
     }
 
-    /* Fill the structure */
+    /* Fill the structure; the buffer is not zeroed by the I/O manager, the padding is returned too */
     StandardInformation = (PFILE_STANDARD_INFORMATION)InfoBuffer;
+    RtlZeroMemory(StandardInformation, sizeof(FILE_STANDARD_INFORMATION));
     StandardInformation->AllocationSize.QuadPart = 0;
     StandardInformation->EndOfFile.QuadPart = 0;
     StandardInformation->NumberOfLinks = 1;
@@ -62,6 +64,7 @@ KsecQueryVolumeInformation(
     /* Only FileFsDeviceInformation is supported */
     if (FsInformationClass != FileFsDeviceInformation)
     {
+        *BufferLength = 0;
         return STATUS_INVALID_INFO_CLASS;
     }
 
@@ -74,6 +77,7 @@ KsecQueryVolumeInformation(
 
     /* Fill the structure */
     DeviceInformation = (PFILE_FS_DEVICE_INFORMATION)InfoBuffer;
+    RtlZeroMemory(DeviceInformation, sizeof(FILE_FS_DEVICE_INFORMATION));
     DeviceInformation->DeviceType = FILE_DEVICE_NULL;
     DeviceInformation->Characteristics = 0;
     *BufferLength = sizeof(FILE_FS_DEVICE_INFORMATION);
@@ -119,6 +123,8 @@ KsecDeviceControl(
     {
         case IOCTL_KSEC_REGISTER_LSA_PROCESS:
 
+            /* Nothing is written: no output bytes */
+            *OutputLength = 0;
             Status = STATUS_SUCCESS;
             break;
 
@@ -175,6 +181,10 @@ KsecDeviceControl(
             *OutputLength = 0;
             return STATUS_INVALID_DEVICE_REQUEST;
     }
+
+    /* A failed request returns no output bytes */
+    if (!NT_SUCCESS(Status))
+        *OutputLength = 0;
 
     return Status;
 }
