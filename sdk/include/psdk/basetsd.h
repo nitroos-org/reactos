@@ -56,9 +56,16 @@
 #define UPOINTER_32 POINTER_UNSIGNED POINTER_32
 
 #if defined(_WIN64)
+#if defined(__midl) || defined(__WIDL__)
+/* For the IDL compiler __int3264 stays its own type: pointer-sized in memory, 4 bytes on the wire from either
+ * bitness, so that a 64-bit and a 32-bit side agree on the pointer-sized integers they exchange. */
+typedef __int3264 SHANDLE_PTR;
+typedef unsigned __int3264 HANDLE_PTR;
+#else
 #define __int3264   __int64
 typedef __int64 SHANDLE_PTR;
 typedef unsigned __int64 HANDLE_PTR;
+#endif
 typedef unsigned int UHALF_PTR, *PUHALF_PTR;
 typedef int HALF_PTR, *PHALF_PTR;
 #define ADDRESS_TAG_BIT 0x40000000000UI64
@@ -119,10 +126,17 @@ typedef unsigned int DWORD32, *PDWORD32;
 typedef unsigned int UINT32, *PUINT32;
 
 #if defined(_WIN64)
+#if defined(__midl) || defined(__WIDL__)
+typedef __int3264 INT_PTR, *PINT_PTR;
+typedef unsigned __int3264 UINT_PTR, *PUINT_PTR;
+typedef __int3264 LONG_PTR, *PLONG_PTR;
+typedef unsigned __int3264 ULONG_PTR, *PULONG_PTR;
+#else
 typedef __int64 INT_PTR, *PINT_PTR;
 typedef unsigned __int64 UINT_PTR, *PUINT_PTR;
 typedef __int64 LONG_PTR, *PLONG_PTR;
 typedef unsigned __int64 ULONG_PTR, *PULONG_PTR;
+#endif
 
 #if !defined(__midl) && !defined(__WIDL__)
 static inline unsigned long HandleToUlong(const void* h )
