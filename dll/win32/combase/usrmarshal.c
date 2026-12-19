@@ -130,6 +130,7 @@ static unsigned char * handle_UserUnmarshal(ULONG *pFlags, unsigned char *pBuffe
     RemotableHandle *remhandle;
 
     ALIGN_POINTER(pBuffer, 3);
+    user_buffer_check(pFlags, pBuffer, 1, sizeof(RemotableHandle), RPC_X_BAD_STUB_DATA);
     remhandle = (RemotableHandle *)pBuffer;
     if (remhandle->fContext != WDT_INPROC_CALL)
         RaiseException(RPC_X_BAD_STUB_DATA, 0, 0, NULL);
@@ -317,6 +318,8 @@ unsigned char * __RPC_USER CLIPFORMAT_UserUnmarshal(ULONG *pFlags, unsigned char
 
     if (fContext == WDT_INPROC_CALL)
     {
+        /* the marshaller writes this form for MSHCTX_LOCAL too, so it can come from another process */
+        user_buffer_check(pFlags, pBuffer, 1, sizeof(DWORD), RPC_S_INVALID_BOUND);
         *pCF = *(CLIPFORMAT *)pBuffer;
         pBuffer += 4;
     }
