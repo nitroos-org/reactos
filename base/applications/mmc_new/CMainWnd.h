@@ -72,6 +72,7 @@ private:
     UINT m_MenuOpen = 0;
     BOOL m_bActionDirty = FALSE;
     BOOL m_bActionBuilding = FALSE;
+    BOOL m_bActionRetrying = FALSE;
     /* the Action set may run a command only from when its popup opened until its choice has been handled */
     BOOL m_bActionArmed = FALSE;
 

@@ -304,9 +304,15 @@ CMainWnd::RefreshActionMenu(CConsoleWnd *pWnd, BOOL bPopupOpening)
         m_bActionArmed = bPopupOpening;
     }
 
-    /* something asked for another set while the snap-in was building this one */
-    if (m_bActionDirty && !m_MenuOpen)
+    /* Something asked for another set while the snap-in was building this one: one more try. A snap-in that asks again
+       every time it is asked (its own menu code changes the selection) does not make this go on: the request stays, and
+       the next event takes it. */
+    if (m_bActionDirty && !m_MenuOpen && !m_bActionRetrying)
+    {
+        m_bActionRetrying = TRUE;
         RefreshActionMenu(GetActiveChildInfo());
+        m_bActionRetrying = FALSE;
+    }
 }
 
 VOID
