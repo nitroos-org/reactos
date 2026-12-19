@@ -735,7 +735,11 @@ Test_Mbr(VOID)
                 trace("  volume information failed: %lu\n", GetLastError());
             }
         }
-        ok(DmFixPartitionType(g_Disk, 101 * MiB, P2.VolumeGuid) == ERROR_SUCCESS, "type fix failed\n");
+        /* the last file system of the loop may be one that is not mounted; the type fix reads the volume, so give it one that is */
+        ok(Format(P2.VolumeGuid, L"NTFS", L"FSTEST", TRUE), "format NTFS before the type fix failed\n");
+        Error = DmFixPartitionType(g_Disk, 101 * MiB, P2.VolumeGuid);
+        ok(Error == ERROR_SUCCESS, "type fix failed: 0x%lx (the last file system formatted was %ls)\n", Error,
+           Fs.Count ? Fs.Name[Fs.Count - 1] : L"none");
     }
 
     /* a third primary, then the fourth volume becomes a logical drive in a new extended partition */
@@ -980,6 +984,24 @@ Test_Revalidate(VOID)
         Layout = ReadLayout(&Error);
         ok(Error == ERROR_SUCCESS && Layout->Count == 1 && Layout->Entry[0].Active, "the partition is not active after Mark Active\n");
         HeapFree(GetProcessHeap(), 0, Layout);
+    }
+
+    {
+        WCHAR System[MAX_PATH], SystemGuid[MAX_PATH];
+
+        /* the type of a partition follows the file system of a volume that is on it, not of any volume */
+        ok(ReadRawHead(HeadBefore), "the first sectors of the disk cannot be read\n");
+        if (GetWindowsDirectoryW(System, ARRAYSIZE(System)) >= 3)
+        {
+            System[3] = 0;
+            if (GetVolumeNameForVolumeMountPointW(System, SystemGuid, ARRAYSIZE(SystemGuid)))
+            {
+                ok_int(DmFixPartitionType(g_Disk, New.Offset, SystemGuid), DM_ERR_CHANGED);
+                ok(ReadRawHead(HeadAfter) && memcmp(HeadBefore, HeadAfter, RAW_HEAD_BYTES) == 0,
+                   "the table changed although the type fix was refused\n");
+            }
+        }
+        ok_int(DmFixPartitionType(g_Disk, New.Offset, New.VolumeGuid), ERROR_SUCCESS);
     }
 
     ok_int(Del(New.Offset, New.VolumeGuid, TRUE), ERROR_SUCCESS);

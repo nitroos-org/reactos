@@ -1355,6 +1355,12 @@ DmFixPartitionType(ULONG Disk, ULONGLONG Offset, PCWSTR VolumeGuid)
     Error = DmReadDiskLayout(Disk, Layout);
     if (Error != ERROR_SUCCESS || Layout->Style != DM_STYLE_MBR)
         goto Done;
+    /* the type is that of the file system of this volume: it must be the volume of the partition at the offset */
+    if (!DmVolumeOnDisk(VolumeGuid, Disk, Offset))
+    {
+        Error = DM_ERR_CHANGED;
+        goto Done;
+    }
     memcpy(Base, Layout, sizeof(DL_LAYOUT));
     Entry = DlFindEntry(Layout, Offset);
     if (Entry == NULL || Entry->Container)
