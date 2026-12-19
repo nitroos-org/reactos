@@ -551,6 +551,19 @@ PVOID UserGetObjectNoErr(PUSER_HANDLE_TABLE ht, HANDLE handle, HANDLE_TYPE type 
    return entry->ptr;
 }
 
+/* Same without the job handle limit of the calling process: for the system's own walks of
+   the window tree (input routing), which are not the calling process looking at the objects */
+PVOID UserGetObjectNoJob(PUSER_HANDLE_TABLE ht, HANDLE handle, HANDLE_TYPE type )
+{
+   PUSER_HANDLE_ENTRY entry;
+
+   ASSERT(ht);
+
+   if (!(entry = handle_to_entry(ht, handle )) || entry->type != type)
+      return NULL;
+   return entry->ptr;
+}
+
 /* return a pointer to a user object from its handle */
 PVOID UserGetObject(PUSER_HANDLE_TABLE ht, HANDLE handle, HANDLE_TYPE type )
 {
