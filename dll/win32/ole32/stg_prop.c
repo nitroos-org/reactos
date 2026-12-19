@@ -231,11 +231,14 @@ static ULONG WINAPI enum_stat_prop_stg_Release(IEnumSTATPROPSTG *iface)
     return refcount;
 }
 
+/* A name as the dictionary keeps it is in the code page of the set: give it back as a wide string. */
+static WCHAR *PropertyStorage_NameToWide(PropertyStorage_impl *This, const void *name);
+
 static HRESULT WINAPI enum_stat_prop_stg_Next(IEnumSTATPROPSTG *iface, ULONG celt, STATPROPSTG *ret, ULONG *fetched)
 {
     struct enum_stat_prop_stg *penum = impl_from_IEnumSTATPROPSTG(iface);
     ULONG count = 0;
-    WCHAR *name;
+    void *name;
 
     TRACE("%p, %lu, %p, %p.\n", iface, celt, ret, fetched);
 
@@ -247,12 +250,7 @@ static HRESULT WINAPI enum_stat_prop_stg_Next(IEnumSTATPROPSTG *iface, ULONG cel
         *ret = penum->stats[penum->current++];
 
         if (dictionary_find(penum->storage->propid_to_name, UlongToPtr(ret->propid), (void **)&name))
-        {
-            SIZE_T size = (lstrlenW(name) + 1) * sizeof(WCHAR);
-            ret->lpwstrName = CoTaskMemAlloc(size);
-            if (ret->lpwstrName)
-                memcpy(ret->lpwstrName, name, size);
-        }
+            ret->lpwstrName = PropertyStorage_NameToWide(penum->storage, name);
         ret++;
         count++;
     }
@@ -469,6 +467,26 @@ static LPWSTR PropertyStorage_FindPropertyNameById(PropertyStorage_impl *This,
     dictionary_find(This->propid_to_name, UlongToPtr(propid), (void **)&ret);
     TRACE("returning %p\n", ret);
     return ret;
+}
+
+static WCHAR *PropertyStorage_NameToWide(PropertyStorage_impl *This, const void *name)
+{
+    WCHAR *wide;
+
+    if (This->codePage != CP_UNICODE)
+    {
+        LPSTR converted;
+
+        /* The name is a string of the code page of the set, ended by its terminator. */
+        if (FAILED(PropertyStorage_StringCopy((LPCSTR)name, This->codePage, &converted, CP_UNICODE)))
+            return NULL;
+        return (WCHAR *)converted;
+    }
+
+    wide = CoTaskMemAlloc((lstrlenW(name) + 1) * sizeof(WCHAR));
+    if (wide)
+        memcpy(wide, name, (lstrlenW(name) + 1) * sizeof(WCHAR));
+    return wide;
 }
 
 /************************************************************************
@@ -910,13 +928,9 @@ static HRESULT WINAPI IPropertyStorage_fnReadPropertyNames(
 
         if (name)
         {
-            size_t len = lstrlenW(name);
-
             hr = S_OK;
-            rglpwstrName[i] = CoTaskMemAlloc((len + 1) * sizeof(WCHAR));
-            if (rglpwstrName[i])
-                memcpy(rglpwstrName[i], name, (len + 1) * sizeof(WCHAR));
-            else
+            rglpwstrName[i] = PropertyStorage_NameToWide(This, name);
+            if (!rglpwstrName[i])
                 hr = STG_E_INSUFFICIENTMEMORY;
         }
         else
@@ -1441,6 +1455,13 @@ static HRESULT propertystorage_read_scalar(PROPVARIANT *prop, const struct read_
             hr = STG_E_READFAULT;
             break;
         }
+        /* The allocator takes 32 bits: a size that does not fit would be allocated short and then filled whole. */
+        if ((ULONGLONG)count * sizeof(WCHAR) > ~(ULONG)0)
+        {
+            /* The code is the neighbouring path's; not measured on Windows. */
+            hr = STG_E_READFAULT;
+            break;
+        }
         if (FAILED(hr = buffer_test_offset(buffer, offset, count * sizeof(WCHAR))))
             break;
 
@@ -1489,6 +1510,12 @@ static HRESULT propertystorage_read_scalar(PROPVARIANT *prop, const struct read_
                 prop->pclipdata->cbSize = len;
                 prop->pclipdata->ulClipFmt = tag;
                 prop->pclipdata->pClipData = allocate(allocate_data, len - sizeof(prop->pclipdata->ulClipFmt));
+                if (!prop->pclipdata->pClipData)
+                {
+                    /* The code is the neighbouring path's; not measured on Windows. */
+                    hr = STG_E_INSUFFICIENTMEMORY;
+                    break;
+                }
                 hr = buffer_read_len(buffer, offset, prop->pclipdata->pClipData, len - sizeof(prop->pclipdata->ulClipFmt));
             }
             else
@@ -1585,6 +1612,10 @@ static HRESULT PropertyStorage_ReadProperty(PROPVARIANT *prop, const struct read
                 return STG_E_INVALIDPARAMETER;
             /* Every element is stored in the buffer, so the buffer bounds the count. */
             if (count > (buffer->size - offset) / elemsize)
+                /* The code is the neighbouring path's; not measured on Windows. */
+                return STG_E_READFAULT;
+            /* The allocator takes 32 bits: a size that does not fit would be allocated short and then filled whole. */
+            if ((ULONGLONG)elemsize * count > ~(ULONG)0)
                 /* The code is the neighbouring path's; not measured on Windows. */
                 return STG_E_READFAULT;
 
