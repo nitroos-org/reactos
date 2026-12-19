@@ -1047,6 +1047,22 @@ DmViewRunAction(HWND hView, UINT Id)
 }
 
 BOOL
+DmViewRunTestAction(HWND hView, DM_TEST_ACTION Func, PVOID Context)
+{
+    VIEW *V = GetView(hView);
+
+    if (V == NULL || !BeginAction())
+        return FALSE;
+    if (Func(DialogOwner(V), Context))
+    {
+        RefreshNow(V);
+        PromptInitializeNow(V);
+    }
+    EndAction();
+    return TRUE;
+}
+
+BOOL
 DmViewCanProperties(HWND hView)
 {
     VIEW *V = GetView(hView);

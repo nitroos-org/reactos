@@ -44,6 +44,12 @@ HWND DmViewCreate(HWND hParent, UINT Id);
 VOID DmViewRefresh(HWND hView);
 BOOL DmViewRunAction(HWND hView, UINT Id);             /* ID_RESCAN or an ID in ID_ACT_FIRST..ID_ACT_LAST */
 BOOL DmViewCanProperties(HWND hView);
+
+/* For the tests: runs Func as an action of the view, in the same envelope as the actions of the menus (one action per process,
+ * a refresh afterwards when Func returns TRUE), to see what happens when the window goes away during an action. Not referenced
+ * by the programs, so it is not linked into them. */
+typedef BOOL (*DM_TEST_ACTION)(HWND hOwner, PVOID Context);
+BOOL DmViewRunTestAction(HWND hView, DM_TEST_ACTION Func, PVOID Context);
 VOID DmViewShowProperties(HWND hView);
 VOID DmViewPromptInitialize(HWND hView);               /* offers to initialize the disks that have no table */
 
