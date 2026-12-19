@@ -5,6 +5,7 @@ extern void func_AppContainerClient(void);
 extern void func_autolisten(void);
 extern void func_BindServerBounds(void);
 extern void func_conn_reuse(void);
+extern void func_AnsiBindingNoEndpoint(void);
 extern void func_EpmRegistrant(void);
 extern void func_EpmRegistrantEnds(void);
 extern void func_generic_handle(void);
@@ -28,6 +29,7 @@ const struct test winetest_testlist[] =
     { "autolisten", func_autolisten },
     { "BindServerBounds", func_BindServerBounds },
     { "conn_reuse", func_conn_reuse },
+    { "AnsiBindingNoEndpoint", func_AnsiBindingNoEndpoint },
     { "EpmRegistrant", func_EpmRegistrant },
     { "EpmRegistrantEnds", func_EpmRegistrantEnds },
     { "generic_handle", func_generic_handle },

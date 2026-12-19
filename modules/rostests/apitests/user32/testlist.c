@@ -124,6 +124,8 @@ extern void func_UserLowsBatch(void);
 extern void func_HookChainUnhookUaf(void);
 extern void func_ForegroundIdleHook(void);
 extern void func_HookFamilies(void);
+extern void func_HookChainRecords(void);
+extern void func_KernelProcWindowText(void);
 extern void func_GlobalHookModule(void);
 extern void func_HookModuleOtherProcess(void);
 extern void func_GlobalHookCrossChain(void);
@@ -163,6 +165,7 @@ extern void func_IsServerSideWindow(void);
 extern void func_IsWindowArranged(void);
 extern void func_JobUIRestrictions(void);
 extern void func_KbdLayout(void);
+extern void func_KernelProcNullParam(void);
 extern void func_keybd_event(void);
 extern void func_MouseHookTransport(void);
 extern void func_MouseWheel(void);
@@ -184,6 +187,7 @@ extern void func_MenuTwoProcesses(void);
 extern void func_MenuTwoThreads(void);
 extern void func_MenuUI(void);
 extern void func_MessageBufferCopy(void);
+extern void func_MessageBufferCopyHooked(void);
 extern void func_MessageLargeBlock(void);
 extern void func_MessageLargeCopyData(void);
 extern void func_MessageLargeHooked(void);
@@ -434,6 +438,8 @@ const struct test winetest_testlist[] =
     { "HookChainUnhookUaf", func_HookChainUnhookUaf },
     { "ForegroundIdleHook", func_ForegroundIdleHook },
     { "HookFamilies", func_HookFamilies },
+    { "HookChainRecords", func_HookChainRecords },
+    { "KernelProcWindowText", func_KernelProcWindowText },
     { "GlobalHookModule", func_GlobalHookModule },
     { "HookModuleOtherProcess", func_HookModuleOtherProcess },
     { "GlobalHookCrossChain", func_GlobalHookCrossChain },
@@ -473,6 +479,7 @@ const struct test winetest_testlist[] =
     { "IsWindowArranged", func_IsWindowArranged },
     { "JobUIRestrictions", func_JobUIRestrictions },
     { "KbdLayout", func_KbdLayout },
+    { "KernelProcNullParam", func_KernelProcNullParam },
     { "keybd_event", func_keybd_event },
     { "MouseHookTransport", func_MouseHookTransport },
     { "MouseWheel", func_MouseWheel },
@@ -494,6 +501,7 @@ const struct test winetest_testlist[] =
     { "MenuTwoThreads", func_MenuTwoThreads },
     { "MenuUI", func_MenuUI },
     { "MessageBufferCopy", func_MessageBufferCopy },
+    { "MessageBufferCopyHooked", func_MessageBufferCopyHooked },
     { "MessageLargeBlock", func_MessageLargeBlock },
     { "MessageLargeCopyData", func_MessageLargeCopyData },
     { "MessageLargeHooked", func_MessageLargeHooked },

@@ -21,4 +21,10 @@ DWORD SrcRawChangeDependencies(HANDLE hService, const void *pDeps, DWORD cbDeps)
 /* CreateService with the dependency list; *phService is the context handle that was made (NULL if none) */
 DWORD SrcRawCreate(HANDLE hScm, LPCWSTR lpName, LPCWSTR lpPath, const void *pDeps, DWORD cbDeps, PVOID *phService);
 
+/* a start with argc > 0 and no vector at all, W form */
+DWORD SrcRawStartWNoVector(HANDLE hService, DWORD argc);
+/* the ANSI forms of the two dependency calls (the size is in bytes of the ANSI list) */
+DWORD SrcRawChangeDependenciesA(HANDLE hService, const void *pDeps, DWORD cbDeps);
+DWORD SrcRawCreateA(HANDLE hScm, LPSTR lpName, LPSTR lpPath, const void *pDeps, DWORD cbDeps, PVOID *phService);
+
 #endif

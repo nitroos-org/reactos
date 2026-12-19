@@ -1,0 +1,5 @@
+add_library(shrpage_dll MODULE shrpage_dll.c)
+set_module_type(shrpage_dll win32dll ENTRYPOINT DllMain 12 IMAGEBASE default)
+add_importlibs(shrpage_dll kernel32 ntdll)
+add_dependencies(shrpage_dll psdk)
+add_rostests_file(TARGET shrpage_dll)

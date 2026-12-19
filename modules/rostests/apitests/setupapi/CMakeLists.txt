@@ -10,6 +10,7 @@ list(APPEND SOURCE
     CM_Register_Notification.c
     CM_Get_Device_Interface_List.c
     CM_Get_Device_ID_List.c
+    CM_Device_ID_Length.c
     RegisterDeviceNotification.c
     devclass.c
     HdaFunctionDevice.c

@@ -67,6 +67,8 @@ extern void func_failedwindowsend(void);
 extern void func_sendthreadexit(void);
 extern void func_recvthreadexit(void);
 extern void func_selectresetfull(void);
+extern void func_sendprocessexit(void);
+extern void func_sendprocessexitchild(void);
 extern void func_routinectx(void);
 extern void func_notconn(void);
 extern void func_tcpnodelay(void);
@@ -207,6 +209,8 @@ const struct test winetest_testlist[] =
     { "sendthreadexit", func_sendthreadexit },
     { "recvthreadexit", func_recvthreadexit },
     { "selectresetfull", func_selectresetfull },
+    { "sendprocessexit", func_sendprocessexit },
+    { "sendprocessexitchild", func_sendprocessexitchild },
     { "routinectx", func_routinectx },
     { "notconn", func_notconn },
     { "addresschange", func_addresschange },

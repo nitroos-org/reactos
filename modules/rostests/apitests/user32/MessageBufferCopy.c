@@ -1,10 +1,11 @@
 /*
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     The buffer of a message sent through the kernel to a window of another process
+ * PURPOSE:     The buffer of a message sent through the kernel: a hooked send to a window of the calling thread, and a
+ *              send to a window of another process
  *
  * Expected results were measured on Windows 10 22H2 (19045) with a probe of our own, the same for a 64-bit and a
- * 32-bit caller:
+ * 32-bit caller and for both kinds of send:
  * - the whole buffer the message describes must be readable (and writable when the window procedure fills it):
  *   WM_GETTEXT for 33 characters into 64 bytes that end where a no-access page starts gives 0 and touches nothing;
  * - a buffer that is not one of user mode, or cannot be read, fails the message: result 0, last error unchanged;
@@ -14,6 +15,7 @@
  */
 
 #include "precomp.h"
+#include <versionhelpers.h>
 
 #define CHILD_CLASS L"MsgBufCopyChild"
 #define MY_ERR      0xdead0000UL
@@ -37,6 +39,11 @@ static LRESULT CALLBACK TestProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPar
             return g_CopyDataLast;
     }
     return DefWindowProcW(hWnd, Msg, wParam, lParam);
+}
+
+static LRESULT CALLBACK CallWndHook(int Code, WPARAM wParam, LPARAM lParam)
+{
+    return CallNextHookEx(NULL, Code, wParam, lParam);
 }
 
 /* n bytes that end where a no-access page starts */
@@ -201,6 +208,32 @@ static void Cases(HWND hWnd, const char *Who)
     SetWindowTextW(hWnd, L"boundary title");
 }
 
+/* An address of the kernel is never passed on Windows (nothing to learn there). Only a message whose buffer is
+   read (WM_SETTEXT) is used, so that the row changes nothing whatever the kernel does with it. */
+static void KernelRangeCases(HWND hWnd)
+{
+#ifdef _WIN64
+    const LPARAM KernelAddress = (LPARAM)0xFFFFF78000000000ULL;
+#else
+    const LPARAM KernelAddress = (LPARAM)0xFFDF0000UL;
+#endif
+    WCHAR Title[40];
+    LRESULT Ret;
+
+    if (!IsReactOS())
+    {
+        skip("an address of the kernel is passed on ReactOS only\n");
+        return;
+    }
+    SetWindowTextW(hWnd, L"kernel row");
+    SetLastError(MY_ERR);
+    Ret = SendMessageW(hWnd, WM_SETTEXT, 0, KernelAddress);
+    ok(Ret == 0, "WM_SETTEXT from an address of the kernel returned %Id\n", Ret);
+    ok(GetLastError() == MY_ERR, "WM_SETTEXT from an address of the kernel: the last error is %lu\n", GetLastError());
+    GetWindowTextW(hWnd, Title, ARRAYSIZE(Title));
+    ok(!wcscmp(Title, L"kernel row"), "the title is %S\n", Title);
+}
+
 static void ChildProcess(const char *Title)
 {
     WNDCLASSW wc = { 0 };
@@ -271,4 +304,46 @@ START_TEST(MessageBufferCopy)
         return;
     }
     CrossProcess();
+}
+
+START_TEST(MessageBufferCopyHooked)
+{
+    WNDCLASSW wc = { 0 };
+    HWND hWnd;
+    HHOOK Hook;
+    WCHAR Title[40];
+    RECT Rect;
+
+    wc.lpfnWndProc = TestProc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"MsgBufCopyTest";
+    RegisterClassW(&wc);
+    hWnd = CreateWindowExW(0, L"MsgBufCopyTest", L"boundary title", WS_OVERLAPPEDWINDOW, 0, 0, 200, 200, NULL, NULL,
+                           wc.hInstance, NULL);
+    ok(hWnd != NULL, "CreateWindowExW failed with %lu\n", GetLastError());
+    if (!hWnd)
+        return;
+
+    /* a WH_CALLWNDPROC hook of this thread: a send to its own window goes through the kernel */
+    Hook = SetWindowsHookExW(WH_CALLWNDPROC, CallWndHook, NULL, GetCurrentThreadId());
+    ok(Hook != NULL, "SetWindowsHookExW failed with %lu\n", GetLastError());
+    if (Hook)
+    {
+        Cases(hWnd, "this thread, hooked");
+        KernelRangeCases(hWnd);
+
+        /* ordinary sends still work on that path */
+        ok(SendMessageW(hWnd, WM_SETTEXT, 0, (LPARAM)L"hooked text") == 1, "WM_SETTEXT failed\n");
+        ok(SendMessageW(hWnd, WM_GETTEXT, ARRAYSIZE(Title), (LPARAM)Title) == 11, "WM_GETTEXT failed\n");
+        ok(!wcscmp(Title, L"hooked text"), "the title is %S\n", Title);
+        ok(SetWindowPos(hWnd, NULL, 10, 20, 150, 120, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED),
+           "SetWindowPos failed\n");
+        GetWindowRect(hWnd, &Rect);
+        ok(Rect.right - Rect.left == 150 && Rect.bottom - Rect.top == 120, "the window is %ld x %ld\n",
+           Rect.right - Rect.left, Rect.bottom - Rect.top);
+        UnhookWindowsHookEx(Hook);
+    }
+
+    DestroyWindow(hWnd);
+    UnregisterClassW(L"MsgBufCopyTest", wc.hInstance);
 }

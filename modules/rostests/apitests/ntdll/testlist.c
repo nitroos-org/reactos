@@ -162,6 +162,10 @@ extern void func_NtQuerySystemProcessList(void);
 extern void func_NtQuerySystemProcessListLow(void);
 extern void func_NtQuerySystemModuleList(void);
 extern void func_NtQuerySystemModuleListLow(void);
+extern void func_NtQuerySystemHandleListIdentification(void);
+extern void func_NtQuerySystemHandleListIdentificationWorker(void);
+extern void func_NtQuerySystemModuleListIdentification(void);
+extern void func_NtQuerySystemModuleListIdentificationWorker(void);
 extern void func_NtQuerySystemHandleTypeIndex(void);
 extern void func_NtQuerySystemInformation(void);
 extern void func_NtQuerySystemTime(void);
@@ -310,8 +314,12 @@ extern void func_SectionSparseStore(void);
 extern void func_SectionViewGuardTouch(void);
 extern void func_SectionViewProtect(void);
 extern void func_SectionViewProtectModifiers(void);
+extern void func_SectionViewRegionsFile(void);
+extern void func_SectionViewRegionsImage(void);
 extern void func_SectionViewRegionsPagefile(void);
+extern void func_SectionViewRegionsStep(void);
 extern void func_SectionVirtualLockLeak(void);
+extern void func_SharedDllPageOut(void);
 extern void func_StackGuardCommitLimit(void);
 extern void func_StackDeepRecursion(void);
 extern void func_BadSegmentFault(void);
@@ -502,6 +510,10 @@ const struct test winetest_testlist[] =
     { "NtQuerySystemProcessListLow",    func_NtQuerySystemProcessListLow },
     { "NtQuerySystemModuleList",        func_NtQuerySystemModuleList },
     { "NtQuerySystemModuleListLow",     func_NtQuerySystemModuleListLow },
+    { "NtQuerySystemHandleListIdentification", func_NtQuerySystemHandleListIdentification },
+    { "NtQuerySystemHandleListIdentificationWorker", func_NtQuerySystemHandleListIdentificationWorker },
+    { "NtQuerySystemModuleListIdentification", func_NtQuerySystemModuleListIdentification },
+    { "NtQuerySystemModuleListIdentificationWorker", func_NtQuerySystemModuleListIdentificationWorker },
     { "NtQuerySystemHandleTypeIndex",   func_NtQuerySystemHandleTypeIndex },
     { "NtQuerySystemInformation",       func_NtQuerySystemInformation },
     { "NtQuerySystemTime",              func_NtQuerySystemTime },
@@ -647,8 +659,12 @@ const struct test winetest_testlist[] =
     { "SectionViewGuardTouch",          func_SectionViewGuardTouch },
     { "SectionViewProtect",             func_SectionViewProtect },
     { "SectionViewProtectModifiers",    func_SectionViewProtectModifiers },
+    { "SectionViewRegionsFile",         func_SectionViewRegionsFile },
+    { "SectionViewRegionsImage",        func_SectionViewRegionsImage },
     { "SectionViewRegionsPagefile",     func_SectionViewRegionsPagefile },
+    { "SectionViewRegionsStep",         func_SectionViewRegionsStep },
     { "SectionVirtualLockLeak",         func_SectionVirtualLockLeak },
+    { "SharedDllPageOut",               func_SharedDllPageOut },
     { "StackGuardCommitLimit",          func_StackGuardCommitLimit },
     { "StackDeepRecursion",             func_StackDeepRecursion },
     { "BadSegmentFault",                func_BadSegmentFault },

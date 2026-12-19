@@ -37,6 +37,7 @@ KMT_TESTFUNC Test_IoDriverEntryFail;
 KMT_TESTFUNC Test_IoFileAttached;
 KMT_TESTFUNC Test_IoIs32bitProcess;
 KMT_TESTFUNC Test_IoPnpGoneChild;
+KMT_TESTFUNC Test_IoThreadExitIrp;
 KMT_TESTFUNC Test_IoPnpRemove;
 KMT_TESTFUNC Test_IoPnpVolumeRemove;
 KMT_TESTFUNC Test_IoReadWrite;
@@ -108,6 +109,7 @@ const KMT_TEST TestList[] =
     { "IoFileAttached",               Test_IoFileAttached },
     { "IoIs32bitProcess",             Test_IoIs32bitProcess },
     { "IoPnpGoneChild",               Test_IoPnpGoneChild },
+    { "IoThreadExitIrp",              Test_IoThreadExitIrp },
     { "IoPnpRemove",                  Test_IoPnpRemove },
     { "IoPnpVolumeRemove",            Test_IoPnpVolumeRemove },
     { "IoReadWrite",                  Test_IoReadWrite },

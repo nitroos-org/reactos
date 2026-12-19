@@ -15,6 +15,7 @@ list(APPEND SOURCE
     NetEnum.c
     NetGetAadJoinInformation.c
     NetJoinDomainWorkgroup.c
+    NetWkstaSetInfoNull.c
     NetLocalGroup.c
     NetLocalGroupServiceMember.c
     NetLocalGroupUnknownMember.c
@@ -28,7 +29,9 @@ list(APPEND SOURCE
     NetWkstaUserGetInfo.c
     SamAccessCheck.c
     SamRequestChecks.c
+    SamRequestRefusals.c
     SamSetPasswordClass.c
+    SamSetPasswordClassLeftover.c
     SamSetPasswordClassRpc.c
     ${CMAKE_CURRENT_BINARY_DIR}/sam_c.c
     testlist.c)
