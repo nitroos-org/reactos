@@ -6,6 +6,7 @@ include_directories(
 list(APPEND SOURCE
     AfdHelpers.c
     select.c
+    eventselectsize.c
     send.c
     sendcancel.c
     sendtounbound.c
