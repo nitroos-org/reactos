@@ -1114,9 +1114,41 @@ static BOOL rift_target_in_code(const struct pe32_view *v, const BYTE *code, UIN
     return target < image_size && pe32_in_code(v, target);
 }
 
+/* The file range that is not touched by the moves of calls and jumps: the certificate table entry of the data
+ * directories is read as if its address was an RVA (it is a file offset). The range starts at the file offset of that
+ * RVA, or at 0 if no section holds it, and is as long as the size of the entry (measured with CreatePatchFileW
+ * and ApplyPatchToFileW, see the note of the lane). A call or jump whose first byte or whose target is in it is left as it is. */
+static void rift_skip_range(const struct pe32_view *v, UINT64 *lo, UINT64 *hi)
+{
+    UINT32 cva, csize;
+    size_t off;
+
+    *lo = *hi = 0;
+    if (v->dd_count <= 4 || v->dd + 8 * 4 + 8 > v->size)
+        return;
+    cva = pe_get32(v->buf + v->dd + 8 * 4);
+    csize = pe_get32(v->buf + v->dd + 8 * 4 + 4);
+    if (!cva || !csize)
+        return;
+    if (!pe32_rva_to_offset(v, cva, 1, &off))
+        off = 0;
+    *lo = off;
+    *hi = (UINT64)off + csize;
+}
+
+static BOOL rift_in_skip_range(const struct pe32_view *v, UINT64 lo, UINT64 hi, UINT32 rva)
+{
+    size_t off;
+
+    return pe32_rva_to_offset(v, rva, 1, &off) && off >= lo && off < hi;
+}
+
 static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT32 image_size, BOOL e8_translated)
 {
     unsigned s;
+    UINT64 skip_lo, skip_hi;
+
+    rift_skip_range(v, &skip_lo, &skip_hi);
 
     for (s = 0; s < v->nsec; ++s)
     {
@@ -1205,6 +1237,8 @@ static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT
                 site = va + i;
                 target = site + length + pe_get32(code + i + rel);
                 if (!(e8_translated && code[i + rel - 1] == 0xe8) && target < image_size && pe32_in_code(v, target)
+                    && !((UINT64)raw_ptr + i >= skip_lo && (UINT64)raw_ptr + i < skip_hi)
+                    && !rift_in_skip_range(v, skip_lo, skip_hi, target)
                     && rift_usable(r, target) && rift_usable(r, site)
                     && !((r->flags & RIFT_RELOC_SKIP) && rift_reloc_overlap(r, site, length))
                     && !((r->flags & RIFT_RELOC_SKIP) && rift_reloc_overlap(r, target, 1))   /* target inside a relocated field */
