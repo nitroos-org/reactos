@@ -49,6 +49,29 @@ static HRESULT unmarshal_object(const STDOBJREF *stdobjref, struct apartment *ap
 /* private flag indicating that the caller does not want to notify the stub
  * when the proxy disconnects or is destroyed */
 #define SORFP_NOLIFETIMEMGMT SORF_OXRES2
+/* private flag: the data was written for MSHCTX_CROSSCTX (not table-weak) for an object of this process; it is
+ * refused when another process unmarshals it */
+#define SORFP_CROSSCTX SORF_OXRES3
+
+static BOOL crossctx_refused_elsewhere(DWORD dest_context, DWORD mshlflags)
+{
+    return dest_context == MSHCTX_CROSSCTX && !(mshlflags & MSHLFLAGS_TABLEWEAK);
+}
+
+/* the flags of data a proxy writes: the flag above describes only the data written now, and only for an object of
+ * this process (a proxy to an object of another process passes it on unmarked) */
+static ULONG proxy_marshal_flags(OXID oxid, ULONG flags, DWORD dest_context, DWORD mshlflags)
+{
+    struct apartment *apt;
+
+    flags &= ~SORFP_CROSSCTX;
+    if (crossctx_refused_elsewhere(dest_context, mshlflags) && (apt = apartment_findfromoxid(oxid)))
+    {
+        flags |= SORFP_CROSSCTX;
+        apartment_release(apt);
+    }
+    return flags;
+}
 
 /* imported interface proxy */
 struct ifproxy
@@ -768,6 +791,12 @@ static HRESULT std_unmarshal_interface(MSHCTX dest_context, void *dest_context_d
             hres = CO_E_OBJNOTCONNECTED;
         }
     }
+    else if (obj.std.flags & SORFP_CROSSCTX)
+    {
+        /* data written for a cross-context destination is refused here when used by another process */
+        WARN("cross-context marshal of OXID %s used in another process\n", wine_dbgstr_longlong(obj.std.oxid));
+        hres = E_INVALIDARG;
+    }
     else
         TRACE("Treating unmarshal from OXID %s as inter-process\n",
             wine_dbgstr_longlong(obj.std.oxid));
@@ -889,6 +918,8 @@ HRESULT marshal_object(struct apartment *apt, STDOBJREF *stdobjref, REFIID riid,
         stdobjref->flags |= SORFP_TABLEWEAK;
     if (mshlflags & MSHLFLAGS_NOPING)
         stdobjref->flags |= SORF_NOPING;
+    if (crossctx_refused_elsewhere(dest_context, mshlflags))
+        stdobjref->flags |= SORFP_CROSSCTX;
     stdobjref->oid = manager->oid;
 
     tablemarshal = ((mshlflags & MSHLFLAGS_TABLESTRONG) || (mshlflags & MSHLFLAGS_TABLEWEAK));
@@ -1170,6 +1201,7 @@ static HRESULT WINAPI Proxy_MarshalInterface(
         STDOBJREF stdobjref = ifproxy->stdobjref;
 
         stdobjref.cPublicRefs = 0;
+        stdobjref.flags = proxy_marshal_flags(This->oxid, stdobjref.flags, dwDestContext, mshlflags);
 
         if ((mshlflags != MSHLFLAGS_TABLEWEAK) &&
             (mshlflags != MSHLFLAGS_TABLESTRONG))
@@ -1254,6 +1286,8 @@ static HRESULT WINAPI Proxy_MarshalInterface(
             {
                 OBJREF objref;
 
+                qiresults->std.flags = proxy_marshal_flags(This->oxid, qiresults->std.flags, dwDestContext,
+                                                           mshlflags);
                 fill_std_objref(&objref, riid, &qiresults->std);
                 hr = IStream_Write(pStm, &objref, FIELD_OFFSET(OBJREF,
                             u_objref.u_standard.saResAddr.aStringArray), NULL);
