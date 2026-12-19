@@ -1340,7 +1340,14 @@ static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point 
     rift_exports(&v, &r);
     rift_imports(&v, &r);
     if (options_2 & PATCH_OPTION2_RIFT_ADDRESS_SCAN)
-        rift_address_scan(&v, &r, p.base);
+    {
+        /* Measured with ApplyPatchToFileW of Windows 10 19045 on synthetic files: the scan is made only if the address of
+         * the relocation table in the data directories is 0 (size 0 or not); with an address the relocated fields move
+         * once, by the table above, and the other values are left as they are. The resource tree is not moved in either
+         * case (not measured for a file with a relocation table). */
+        if (!pe32_dir(&v, 5, &rva, &dsize) || !rva)
+            rift_address_scan(&v, &r, p.base);
+    }
     else
         rift_resources(&v, &r);
 
