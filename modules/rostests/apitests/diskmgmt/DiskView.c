@@ -46,6 +46,74 @@ SameSelection(const DM_SELECTION *a, const DM_SELECTION *b)
            a->Number == b->Number && a->Offset == b->Offset;
 }
 
+/* ---------------------------------------------------------------- the window goes away during an action */
+
+typedef struct _GONE
+{
+    HWND hFrame;
+    BOOL Destroy;
+    BOOL Result;
+} GONE;
+
+/* An action that is slow: it lets messages through for a while, and the window of the view is destroyed in the middle of it
+ * (the console closing, or the host taking the control down). */
+static BOOL
+SlowAction(HWND hOwner, PVOID Context)
+{
+    GONE *Gone = Context;
+    DWORD Start;
+    MSG Msg;
+
+    if (Gone->Destroy)
+        DestroyWindow(Gone->hFrame);
+    for (Start = GetTickCount(); GetTickCount() - Start < 300; Sleep(10))
+    {
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage(&Msg);
+            DispatchMessageW(&Msg);
+        }
+    }
+    return Gone->Result;
+}
+
+static VOID
+Test_WindowGoneDuringAction(VOID)
+{
+    GONE Gone;
+    HWND hFrame, hView;
+
+    /* the window is destroyed while the action runs, and the action asks for a refresh when it ends */
+    hFrame = MakeFrame();
+    hView = MakeView(hFrame);
+    ok(hView != NULL, "no view\n");
+    if (hView == NULL)
+        return;
+    Gone.hFrame = hFrame;
+    Gone.Destroy = TRUE;
+    Gone.Result = TRUE;
+    ok(DmViewRunTestAction(hView, SlowAction, &Gone), "the action ran\n");
+    ok(!IsWindow(hView) && !IsWindow(hFrame), "the window is gone\n");
+
+    /* the same, the action asks for nothing after it */
+    hFrame = MakeFrame();
+    hView = MakeView(hFrame);
+    Gone.hFrame = hFrame;
+    Gone.Result = FALSE;
+    ok(DmViewRunTestAction(hView, SlowAction, &Gone), "the second action ran\n");
+    ok(!IsWindow(hView), "the window is gone again\n");
+
+    /* a view that stays works as before, and its own action can run */
+    hFrame = MakeFrame();
+    hView = MakeView(hFrame);
+    Gone.hFrame = hFrame;
+    Gone.Destroy = FALSE;
+    Gone.Result = TRUE;
+    ok(DmViewRunTestAction(hView, SlowAction, &Gone), "an action of a view that stays\n");
+    ok(IsWindow(hView), "the view is still there\n");
+    DestroyWindow(hFrame);
+}
+
 START_TEST(DiskView)
 {
     HWND hFrame1, hFrame2, hView1, hView2;
@@ -60,6 +128,7 @@ START_TEST(DiskView)
     ok(DmUiInit(GetModuleHandleW(NULL)), "DmUiInit failed, %lu\n", GetLastError());
     ok(DmUiInit(GetModuleHandleW(NULL)), "DmUiInit a second time failed\n");
     ok(GetClassInfoW(GetModuleHandleW(NULL), DMVIEW_CLASS, &Class), "the view class is not registered\n");
+    Test_WindowGoneDuringAction();
 
     hFrame1 = MakeFrame();
     hFrame2 = MakeFrame();

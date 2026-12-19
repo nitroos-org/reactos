@@ -42,6 +42,8 @@ typedef struct _VIEW
     int SortColumn;
     BOOL SortAscending;
     BOOL RefreshPending;
+    LONG Busy;          /* actions running in this view: its state stays until they have ended */
+    BOOL Dead;          /* the window went away while an action ran */
 } VIEW;
 
 BOOL
@@ -477,8 +479,11 @@ static VOID
 RefreshNow(VIEW *V)
 {
     PDM_MODEL Model;
-    HCURSOR OldCursor = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    HCURSOR OldCursor;
 
+    if (V->Dead)
+        return;         /* the window went away during an action: there is nothing to show it in */
+    OldCursor = SetCursor(LoadCursorW(NULL, IDC_WAIT));
     V->RefreshPending = FALSE;
     KillTimer(V->hWnd, REFRESH_TIMER);
     Model = DmCollect();
@@ -531,9 +536,22 @@ ChooseBottom(VIEW *V, DM_PANE Pane)
     SetPanes(V, Top, Pane);
 }
 
-/* Starts an action: FALSE (with a beep) when another one is running in this process. */
+static VOID
+FreeViewMemory(VIEW *V)
+{
+    if (V->Model)
+        DmFreeModel(V->Model);
+    if (V->Rows)
+        HeapFree(GetProcessHeap(), 0, V->Rows);
+    if (V->hImages)
+        ImageList_Destroy(V->hImages);
+    HeapFree(GetProcessHeap(), 0, V);
+}
+
+/* Starts an action: FALSE (with a beep) when another one is running in this process. The state of the view stays until the
+ * action has ended, even if the window is destroyed meanwhile. */
 static BOOL
-BeginAction(VOID)
+BeginAction(VIEW *V)
 {
     if (g_ActionDepth != 0)
     {
@@ -541,13 +559,16 @@ BeginAction(VOID)
         return FALSE;
     }
     InterlockedIncrement(&g_ActionDepth);
+    V->Busy++;
     return TRUE;
 }
 
 static VOID
-EndAction(VOID)
+EndAction(VIEW *V)
 {
     InterlockedDecrement(&g_ActionDepth);
+    if (--V->Busy == 0 && V->Dead)
+        FreeViewMemory(V);
 }
 
 static VOID
@@ -574,10 +595,10 @@ ShowPropertiesNow(VIEW *V)
 static VOID
 ShowProperties(VIEW *V)
 {
-    if (!BeginAction())
+    if (!BeginAction(V))
         return;
     ShowPropertiesNow(V);
-    EndAction();
+    EndAction(V);
 }
 
 static VOID
@@ -603,7 +624,7 @@ PromptInitializeNow(VIEW *V)
     ULONG i;
     BOOL Any = FALSE;
 
-    if (V->Model == NULL)
+    if (V->Dead || V->Model == NULL)
         return;
     for (i = 0; i < V->Model->DiskCount; i++)
         if (DiskNeedsInit(V->Model->Disks[i]))
@@ -618,7 +639,7 @@ DoAction(VIEW *V, UINT Id)
     PDM_DISK Disk = NULL;
     PDM_REGION Region = NULL;
 
-    if (!BeginAction())
+    if (!BeginAction(V))
         return;
     ResolveSelection(V, &Disk, &Region);
     if (ActionsRun(DialogOwner(V), Id, Disk, Region, V->Model))
@@ -627,7 +648,7 @@ DoAction(VIEW *V, UINT Id)
         if (Id == ID_RESCAN)
             PromptInitializeNow(V);
     }
-    EndAction();
+    EndAction(V);
 }
 
 /* A greyed item says in the status bar why it is greyed. */
@@ -967,13 +988,10 @@ ViewWndProc(HWND hWnd, UINT Message, WPARAM wParam, LPARAM lParam)
 
         case WM_NCDESTROY:
             SetWindowLongPtrW(hWnd, GWLP_USERDATA, 0);
-            if (V->Model)
-                DmFreeModel(V->Model);
-            if (V->Rows)
-                HeapFree(GetProcessHeap(), 0, V->Rows);
-            if (V->hImages)
-                ImageList_Destroy(V->hImages);
-            HeapFree(GetProcessHeap(), 0, V);
+            if (V->Busy != 0)
+                V->Dead = TRUE;     /* an action is running: the last one to end frees it */
+            else
+                FreeViewMemory(V);
             return DefWindowProcW(hWnd, Message, wParam, lParam);
     }
     return DefWindowProcW(hWnd, Message, wParam, lParam);
@@ -1047,6 +1065,22 @@ DmViewRunAction(HWND hView, UINT Id)
 }
 
 BOOL
+DmViewRunTestAction(HWND hView, DM_TEST_ACTION Func, PVOID Context)
+{
+    VIEW *V = GetView(hView);
+
+    if (V == NULL || !BeginAction(V))
+        return FALSE;
+    if (Func(DialogOwner(V), Context))
+    {
+        RefreshNow(V);
+        PromptInitializeNow(V);
+    }
+    EndAction(V);
+    return TRUE;
+}
+
+BOOL
 DmViewCanProperties(HWND hView)
 {
     VIEW *V = GetView(hView);
@@ -1068,10 +1102,10 @@ DmViewPromptInitialize(HWND hView)
 {
     VIEW *V = GetView(hView);
 
-    if (V == NULL || !BeginAction())
+    if (V == NULL || !BeginAction(V))
         return;
     PromptInitializeNow(V);
-    EndAction();
+    EndAction(V);
 }
 
 VOID
