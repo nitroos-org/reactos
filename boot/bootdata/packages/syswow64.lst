@@ -709,4 +709,5 @@ SysWOW64/wow64_local.dll
 SysWOW64/wow64_localhello.exe
 SysWOW64/wow64_procnum.exe
 SysWOW64/wow64_thread.dll
+SysWOW64/wine.combase.test.dll
 SysWOW64/kernel32_tlsdyn.dll
