@@ -29,6 +29,14 @@
 #define SHCNE_DRIVEADD_     0x00000100
 #define SHCNF_PATHW_        0x0005
 
+/* WM_DEVICECHANGE of a drive letter that appeared or went (the values of dbt.h) */
+#define WM_DEVICECHANGE_            0x0219
+#define DBT_DEVICEARRIVAL_          0x8000
+#define DBT_DEVICEREMOVECOMPLETE_   0x8004
+#define DBT_DEVTYP_VOLUME_          0x00000002
+#define DBTF_MEDIA_                 0x0001
+#define SMTO_ABORTIFHUNG_           0x0002
+
 #define MAX_OWNERS 64
 
 typedef struct _OWNER_ENTRY
@@ -151,6 +159,157 @@ WaitForDriveGone(WCHAR Letter)
     }
 }
 
+/*
+ * A drive letter appeared or went: tell every top-level window with WM_DEVICECHANGE (a DBT_DEVTYP_VOLUME structure with
+ * the unit mask of the letter). The drive letter of a virtual drive is made by the driver, so nothing else sends it.
+ * It goes through SendMessageTimeout to HWND_BROADCAST: BroadcastSystemMessage (also with BSF_SENDNOTIFYMESSAGE, as
+ * DefineDosDevice sends it) delivers a message with a pointer to no window of this system (measured with a test
+ * window: only the HWND_BROADCAST send arrived). The flag DBTF_MEDIA is set because the drive is a CD-ROM drive
+ * (assumed, not measured on Windows).
+ */
+typedef struct _BROADCAST_JOB
+{
+    LONG References;        /* the caller and the worker thread */
+    HANDLE Done;            /* signalled when the broadcast has been sent to every window */
+    HMODULE Self;           /* this DLL, held until the worker thread is gone */
+    WCHAR Letter;
+    BOOL Arrival;
+    LONG Ticket;            /* the place in the line of broadcasts of this process */
+} BROADCAST_JOB;
+
+/* The broadcasts of one process go out in the order of the calls: an arrival and a removal of one letter must not
+   overtake each other at a window that is slow to take the first one */
+static volatile LONG BroadcastNext;
+static volatile LONG BroadcastServing;
+
+static VOID
+SendInOrder(LONG Ticket, WCHAR Letter, BOOL Arrival);
+
+static VOID
+ReleaseBroadcastJob(BROADCAST_JOB *Job)
+{
+    if (InterlockedDecrement(&Job->References) == 0)
+    {
+        CloseHandle(Job->Done);
+        HeapFree(GetProcessHeap(), 0, Job);
+    }
+}
+
+/* The send itself: SendMessageTimeout waits up to the timeout for EACH top-level window */
+static VOID
+SendDeviceChange(WCHAR Letter, BOOL Arrival)
+{
+    typedef LRESULT (WINAPI *PFN_SMT)(HWND, UINT, WPARAM, LPARAM, UINT, UINT, PDWORD_PTR);
+    struct
+    {
+        DWORD dbcv_size;
+        DWORD dbcv_devicetype;
+        DWORD dbcv_reserved;
+        DWORD dbcv_unitmask;
+        WORD dbcv_flags;
+    } Volume;
+    PFN_SMT pSend;
+    HMODULE hUser;
+    DWORD_PTR Result;
+
+    hUser = LoadLibraryW(L"user32.dll");
+    if (hUser == NULL)
+    {
+        return;
+    }
+    pSend = (PFN_SMT)GetProcAddress(hUser, "SendMessageTimeoutW");
+    if (pSend != NULL)
+    {
+        Volume.dbcv_size = sizeof(Volume);
+        Volume.dbcv_devicetype = DBT_DEVTYP_VOLUME_;
+        Volume.dbcv_reserved = 0;
+        Volume.dbcv_unitmask = 1UL << (Letter - L'A');
+        Volume.dbcv_flags = DBTF_MEDIA_;
+        pSend((HWND)(ULONG_PTR)0xffff, WM_DEVICECHANGE_, Arrival ? DBT_DEVICEARRIVAL_ : DBT_DEVICEREMOVECOMPLETE_,
+              (LPARAM)&Volume, SMTO_ABORTIFHUNG_, 500, &Result);
+    }
+    /* user32 stays loaded for the life of the process: a load and an unload of it for every broadcast (in a console
+       tool, on a thread that becomes a GUI thread) is the less safe way */
+}
+
+/* Waits for the broadcasts that were asked for before this one, sends, and lets the next one go */
+static VOID
+SendInOrder(LONG Ticket, WCHAR Letter, BOOL Arrival)
+{
+    while (BroadcastServing != Ticket)
+    {
+        Sleep(1);
+    }
+    SendDeviceChange(Letter, Arrival);
+    InterlockedIncrement((volatile LONG *)&BroadcastServing);
+}
+
+static DWORD WINAPI
+BroadcastThread(PVOID Param)
+{
+    BROADCAST_JOB *Job = Param;
+    HMODULE Self = Job->Self;
+
+    SendInOrder(Job->Ticket, Job->Letter, Job->Arrival);
+    SetEvent(Job->Done);
+    ReleaseBroadcastJob(Job);
+    FreeLibraryAndExitThread(Self, 0);
+    return 0;
+}
+
+/* How long the API call waits for the windows at most: the rest of the broadcast goes on without it */
+#define BROADCAST_WAIT_MS 150
+
+static VOID
+BroadcastDeviceChange(WCHAR Letter, BOOL Arrival)
+{
+    BROADCAST_JOB *Job;
+    HANDLE Thread;
+
+    if (Letter < L'A' || Letter > L'Z')
+    {
+        return;
+    }
+    Job = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Job));
+    if (Job == NULL)
+    {
+        return;
+    }
+    Job->Done = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (Job->Done == NULL ||
+        !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)BroadcastThread, &Job->Self))
+    {
+        if (Job->Done != NULL)
+        {
+            CloseHandle(Job->Done);
+        }
+        HeapFree(GetProcessHeap(), 0, Job);
+        return;
+    }
+    Job->References = 2;
+    Job->Letter = Letter;
+    Job->Arrival = Arrival;
+    Job->Ticket = InterlockedIncrement((volatile LONG *)&BroadcastNext) - 1;
+
+    Thread = CreateThread(NULL, 0, BroadcastThread, Job, 0, NULL);
+    if (Thread == NULL)
+    {
+        /* no thread: the send is made here, in its place in the line */
+        FreeLibrary(Job->Self);
+        SendInOrder(Job->Ticket, Letter, Arrival);
+        ReleaseBroadcastJob(Job);
+        ReleaseBroadcastJob(Job);
+        return;
+    }
+    CloseHandle(Thread);
+
+    /* The windows are told in the order they are found: a window that does not take messages makes the send wait for
+       its timeout, so the caller is not held for it (a caller that is waited for by such a window would be a deadlock
+       of half a second per window); a short-lived caller that exits at once may end the thread before it is done */
+    WaitForSingleObject(Job->Done, BROADCAST_WAIT_MS);
+    ReleaseBroadcastJob(Job);
+}
+
 /* A drive letter appeared or went: tell the shell, when it is there to be told */
 static VOID
 NotifyShell(WCHAR Letter, LONG Event)
@@ -161,20 +320,23 @@ NotifyShell(WCHAR Letter, LONG Event)
     WCHAR Root[4];
 
     hShell = LoadLibraryW(L"shell32.dll");
-    if (hShell == NULL)
+    if (hShell != NULL)
     {
-        return;
+        pNotify = (PFN_SHCHANGENOTIFY)GetProcAddress(hShell, "SHChangeNotify");
+        if (pNotify != NULL)
+        {
+            Root[0] = Letter;
+            Root[1] = L':';
+            Root[2] = L'\\';
+            Root[3] = UNICODE_NULL;
+            pNotify(Event, SHCNF_PATHW_, Root, NULL);
+        }
+        FreeLibrary(hShell);
     }
-    pNotify = (PFN_SHCHANGENOTIFY)GetProcAddress(hShell, "SHChangeNotify");
-    if (pNotify != NULL)
-    {
-        Root[0] = Letter;
-        Root[1] = L':';
-        Root[2] = L'\\';
-        Root[3] = UNICODE_NULL;
-        pNotify(Event, SHCNF_PATHW_, Root, NULL);
-    }
-    FreeLibrary(hShell);
+
+    /* after the shell call: Explorer takes the message while it is busy with the broadcast, and the shell call waits
+       for it */
+    BroadcastDeviceChange(Letter, Event == SHCNE_DRIVEADD_);
 }
 
 static DWORD
