@@ -394,13 +394,12 @@ NtUserEnumDisplayDevices(
     PDISPLAY_DEVICEW pDisplayDevice,
     DWORD dwFlags)
 {
-    UNICODE_STRING ustrDevice;
+    UNICODE_STRING ustrDevice, ustrSource;
     WCHAR awcDevice[CCHDEVICENAME];
     DISPLAY_DEVICEW dispdev;
     NTSTATUS Status;
 
-    TRACE("Enter NtUserEnumDisplayDevices(%wZ, %lu)\n",
-          pustrDevice, iDevNum);
+    TRACE("Enter NtUserEnumDisplayDevices(%lu)\n", iDevNum);
 
     dispdev.cb = sizeof(dispdev);
 
@@ -411,12 +410,13 @@ NtUserEnumDisplayDevices(
 
         _SEH2_TRY
         {
-            /* Probe the UNICODE_STRING and the buffer */
+            /* Probe the UNICODE_STRING and capture it once, then probe the buffer */
             ProbeForRead(pustrDevice, sizeof(UNICODE_STRING), 1);
-            ProbeForRead(pustrDevice->Buffer, pustrDevice->Length, 1);
+            ustrSource = *pustrDevice;
+            ProbeForRead(ustrSource.Buffer, ustrSource.Length, 1);
 
-            /* Copy the string */
-            RtlCopyUnicodeString(&ustrDevice, pustrDevice);
+            /* Copy the string, from the captured header */
+            RtlCopyUnicodeString(&ustrDevice, &ustrSource);
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -1089,7 +1089,7 @@ NtUserChangeDisplaySettings(
     LPVOID lParam)
 {
     WCHAR awcDevice[CCHDEVICENAME];
-    UNICODE_STRING ustrDevice;
+    UNICODE_STRING ustrDevice, ustrSource;
     DEVMODEW dmLocal;
     LONG lRet;
 
@@ -1119,12 +1119,13 @@ NtUserChangeDisplaySettings(
 
         _SEH2_TRY
         {
-            /* Probe the UNICODE_STRING and the buffer */
+            /* Probe the UNICODE_STRING and capture it once, then probe the buffer */
             ProbeForRead(pustrDevice, sizeof(UNICODE_STRING), 1);
-            ProbeForRead(pustrDevice->Buffer, pustrDevice->Length, 1);
+            ustrSource = *pustrDevice;
+            ProbeForRead(ustrSource.Buffer, ustrSource.Length, 1);
 
-            /* Copy the string */
-            RtlCopyUnicodeString(&ustrDevice, pustrDevice);
+            /* Copy the string, from the captured header */
+            RtlCopyUnicodeString(&ustrDevice, &ustrSource);
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {

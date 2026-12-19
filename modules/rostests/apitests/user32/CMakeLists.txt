@@ -86,6 +86,7 @@ list(APPEND SOURCE
     GetSetWindowInt.c
     OwnerDuringDestroy.c
     GetSystemMetrics.c
+    UserMemoryMisc.c
     GetUpdatedClipboardFormats.c
     GetUserObjectInformation.c
     GetWindowPlacement.c

@@ -83,6 +83,7 @@ list(APPEND SOURCE
     ntuser/NtUserLoadKeyboardLayoutEx.c
     ntuser/NtUserLoadKeyboardLayoutExDamaged.c
     ntuser/NtUserGetThreadState.c
+    ntuser/NtUserUserMemoryMisc.c
     ntuser/NtUserGetTitleBarInfo.c
     ntuser/NtUserMessageCallAsync.c
     ntuser/NtUserMessageCallPackParam.c
