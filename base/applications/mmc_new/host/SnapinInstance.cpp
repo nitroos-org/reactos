@@ -327,6 +327,12 @@ CSnapinInstance::AddComponent(IComponent *pComponent)
     return S_OK;
 }
 
+static void
+FreeUnusedLibrariesThunk(void *)
+{
+    CoFreeUnusedLibraries();
+}
+
 void
 CSnapinInstance::Shutdown()
 {
@@ -382,6 +388,10 @@ CSnapinInstance::Shutdown()
     /* The items of the snap-in go; static nodes stay without an owner */
     m_pTree->DetachOwner(this);
     m_StaticHandle = 0;
+
+    /* Everything the console held of the snap-in is released: the library of a snap-in that nothing else uses can go. Not
+       while any call into a snap-in is on the stack, so after the last one has returned. */
+    CHostBusy::WhenIdle(FreeUnusedLibrariesThunk, NULL);
 }
 
 HRESULT
