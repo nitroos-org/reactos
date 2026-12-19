@@ -143,6 +143,7 @@ list(APPEND SOURCE
     MouseWheel.c
     WmCharAnsi.c
     KeyboardLLHook.c
+    LayoutToggleSingle.c
     WallpaperAccess.c
     WallpaperBitmaps.c
     WallpaperModeChange.c
