@@ -1142,8 +1142,8 @@ test_failed_initialize(void)
 }
 
 /* The console program with a console file that names a snap-in: load, expand, save, close, release */
-static const WCHAR g_E2eClsid[] = L"{6C2B4A10-31F2-4D7C-9A50-1E6F0B3A7C10}";
-static const WCHAR g_E2eAbout[] = L"{6C2B4A10-31F2-4D7C-9A50-1E6F0B3A7C11}";
+static const WCHAR g_E2eClsid[] = L"{0EECDFDE-1153-423E-9071-0DFD2D883880}";
+static const WCHAR g_E2eAbout[] = L"{ECBD1753-9939-4367-A54C-899D7EF05320}";
 
 static BOOL
 set_reg_string(HKEY hRoot, PCWSTR pszKey, PCWSTR pszName, PCWSTR pszValue)
@@ -1203,9 +1203,9 @@ static const char g_E2eConsole[] =
     "<ViewOptions ViewMode=\"Report\" ScopePaneVisible=\"true\" ActionsPaneVisible=\"false\" DescriptionBarVisible=\"false\""
     " DefaultColumn0Width=\"200\" DefaultColumn1Width=\"0\"/></View></Views>\r\n"
     "<ScopeTree><SnapinCache/><Nodes>"
-    "<Node ID=\"1\" ImageIdx=\"0\" CLSID=\"{6C2B4A10-31F2-4D7C-9A50-1E6F0B3A7C10}\" Preload=\"true\"><Nodes/>"
+    "<Node ID=\"1\" ImageIdx=\"0\" CLSID=\"{0EECDFDE-1153-423E-9071-0DFD2D883880}\" Preload=\"true\"><Nodes/>"
     "<String Name=\"Host test\"/><Bitmaps/>"
-    "<ComponentDatas><ComponentData><GUID Name=\"Snapin\">{6C2B4A10-31F2-4D7C-9A50-1E6F0B3A7C10}</GUID>"
+    "<ComponentDatas><ComponentData><GUID Name=\"Snapin\">{0EECDFDE-1153-423E-9071-0DFD2D883880}</GUID>"
     "<Stream>c2VlZA==</Stream></ComponentData></ComponentDatas><Components/></Node>"
     "</Nodes></ScopeTree></MMC_ConsoleFile>\r\n";
 
