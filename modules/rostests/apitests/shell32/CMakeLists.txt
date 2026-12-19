@@ -80,6 +80,7 @@ list(APPEND SOURCE
     ShellExecuteEx.cpp
     ShellExecuteExLnk.cpp
     ShellExecuteLinkDir.cpp
+    ShellExecCmdLineAppPaths.cpp
     ShellExecuteLongName.cpp
     ShellExecuteRunAs.cpp
     #ShellExecuteW.cpp # Broke on Windows
