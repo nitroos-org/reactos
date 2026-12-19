@@ -154,6 +154,7 @@ list(APPEND SOURCE
     LookupIconIdFromDirectoryEx.c
     MenuItemData.c
     MenuPopupCallbackFailure.c
+    MenuPopupScroll.c
     ModeChangeDdGlobalFailure.c
     MenuProcessExit.c
     MenuTwoProcesses.c
