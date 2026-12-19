@@ -27,6 +27,8 @@ public:
     static void WhenIdle(void (*pfn)(void *), void *pArg);
     /* Posts the message when no call is on the stack: now if there is none. */
     static void PostWhenIdle(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
+    /* The same, but not when the same message for the same window is waiting already (a second ask to close). */
+    static void PostWhenIdleOnce(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 };
 
 /* Put one on the stack of every function that calls into a snap-in or into its control */

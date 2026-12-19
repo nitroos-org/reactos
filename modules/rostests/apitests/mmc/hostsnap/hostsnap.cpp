@@ -83,6 +83,52 @@ AddDialogUser(LPVOID pArg)
     return 0;
 }
 
+/* Plays the user while the snap-in's prompt is up and the frame is a button on the task bar: asks the frame to close
+   (three times, once as the system menu does), looks at the frame, answers the prompt. */
+static DWORD WINAPI
+PromptUser(LPVOID pArg)
+{
+    HWND hMain = (HWND)pArg;
+    HWND hPrompt = NULL;
+    DWORD Start = GetTickCount();
+
+    /* a prompt of a minimized frame may be hidden: it is found by its owner and class, visible or not */
+    while (hPrompt == NULL && GetTickCount() - Start < 8000)
+    {
+        HWND hWnd = NULL;
+        while ((hWnd = FindWindowExW(NULL, hWnd, L"#32770", NULL)) != NULL)
+        {
+            if (GetWindow(hWnd, GW_OWNER) == hMain)
+            {
+                hPrompt = hWnd;
+                break;
+            }
+        }
+        if (hPrompt == NULL)
+            Sleep(20);
+    }
+    if (hPrompt == NULL)
+    {
+        Log("No prompt");
+        PostMessageW(hMain, WM_CLOSE, 0, 0);
+        return 0;
+    }
+
+    PostMessageW(hMain, WM_CLOSE, 0, 0);
+    PostMessageW(hMain, WM_CLOSE, 0, 0);
+    PostMessageW(hMain, WM_SYSCOMMAND, SC_CLOSE, 0);
+    Sleep(500);
+
+    Log("Prompt frame enabled %d iconic %d prompt enabled %d", IsWindowEnabled(hMain) != 0, IsIconic(hMain) != 0,
+        IsWindowEnabled(hPrompt) != 0);
+
+    /* logged first: the console may be gone as soon as the prompt has its answer */
+    Log("Prompt answered");
+    DWORD_PTR Result;
+    SendMessageTimeoutW(hPrompt, WM_COMMAND, IDOK, 0, SMTO_ABORTIFHUNG, 5000, &Result);
+    return 0;
+}
+
 class CHostSnapin : public IComponentData, public IPersistStreamInit
 {
     LONG m_Ref;
@@ -207,6 +253,21 @@ public:
                 MSG Msg;
 
                 BOOL bAdd = strcmp(Mode, "add") == 0;
+                BOOL bPrompt = strcmp(Mode, "prompt") == 0;
+
+                if (bPrompt)
+                {
+                    /* a modal prompt of the snap-in, owned by the frame, while the frame is minimized and is asked to
+                       close: the console waits for the call, and the user has to be able to answer */
+                    HANDLE hThread = CreateThread(NULL, 0, PromptUser, hMain, 0, NULL);
+                    if (hThread)
+                        CloseHandle(hThread);
+                    ShowWindow(hMain, SW_MINIMIZE);
+                    MessageBoxW(hMain, L"The snap-in asks something.", L"Snap-in", MB_OK);
+                    Log("Prompt returned");
+                    Log("Pumped alive %ld", (long)IsWindow(hMain));
+                    return;
+                }
 
                 BOOL bAddPosted = FALSE;
 

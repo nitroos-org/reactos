@@ -181,7 +181,8 @@ CMainWnd::OnClose(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     /* not while a snap-in call is on the stack: it may run a modal loop and the windows it uses go with the frame */
     if (CHostBusy::IsBusy())
     {
-        CHostBusy::PostWhenIdle(m_hWnd, WM_CLOSE, wParam, lParam);
+        /* only one close is kept */
+        CHostBusy::PostWhenIdleOnce(m_hWnd, WM_CLOSE, wParam, lParam);
         return 0;
     }
 

@@ -1322,6 +1322,18 @@ test_console_program(PCWSTR pMode)
             ok(pPumped != NULL && pClosed != NULL && pPumped < pClosed,
                "the Add/Remove Snap-in dialog ran while a call into a snap-in was running\n");
         }
+        if (wcscmp(pMode, L"prompt") == 0)
+        {
+            /* The frame was a button on the task bar and was asked to close three times from outside while the prompt was up.
+               Measured on Windows 10 (Disk Management's Format dialog): the frame is disabled while the prompt is up, the
+               close requests change nothing visible, the minimized frame is not restored, and the console closes once the
+               prompt is answered. */
+            ok(strstr(Log, "Prompt frame enabled 0 iconic 1 prompt enabled 1") != NULL,
+               "while the prompt was up the frame was disabled and stayed minimized, the prompt could be answered\n");
+            const char *pAnswered = strstr(Log, "Prompt answered");
+            const char *pPumped = strstr(Log, "Pumped alive");
+            ok(pAnswered != NULL && strstr(Log, "Prompt returned") != NULL && pPumped != NULL, "the prompt was answered and the call returned\n");
+        }
         goto cleanup;
     }
 
@@ -1445,6 +1457,56 @@ test_idle_queue(void)
     ok(!CHostBusy::IsBusy(), "the count is back at zero\n");
 }
 
+static int g_CloseMessages;
+
+static LRESULT CALLBACK
+count_close_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    if (Msg == WM_USER + 7)
+        g_CloseMessages++;
+    return DefWindowProcW(hWnd, Msg, wParam, lParam);
+}
+
+/* a second ask to close, while the first one waits, is not kept */
+static void
+test_post_once(void)
+{
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = count_close_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"MmcHostPostOnce";
+    RegisterClassW(&wc);
+    HWND hWnd = CreateWindowW(wc.lpszClassName, L"", WS_OVERLAPPED, 0, 0, 10, 10, NULL, NULL, wc.hInstance, NULL);
+    ok(hWnd != NULL, "the window\n");
+    if (!hWnd)
+        return;
+
+    g_CloseMessages = 0;
+    {
+        CBusyScope Busy;
+        CHostBusy::PostWhenIdleOnce(hWnd, WM_USER + 7, 0, 0);
+        CHostBusy::PostWhenIdleOnce(hWnd, WM_USER + 7, 0, 0);
+        CHostBusy::PostWhenIdleOnce(hWnd, WM_USER + 7, 1, 0);       /* another message is kept */
+        CHostBusy::PostWhenIdleOnce(hWnd, WM_USER + 7, 0, 0);
+    }
+    MSG Msg;
+    while (PeekMessageW(&Msg, hWnd, 0, 0, PM_REMOVE))
+        DispatchMessageW(&Msg);
+    ok(g_CloseMessages == 2, "one for each different message: %d\n", g_CloseMessages);
+
+    /* with no call on the stack it is sent as it comes, every time */
+    g_CloseMessages = 0;
+    CHostBusy::PostWhenIdleOnce(hWnd, WM_USER + 7, 0, 0);
+    CHostBusy::PostWhenIdleOnce(hWnd, WM_USER + 7, 0, 0);
+    while (PeekMessageW(&Msg, hWnd, 0, 0, PM_REMOVE))
+        DispatchMessageW(&Msg);
+    ok(g_CloseMessages == 2, "not busy: %d\n", g_CloseMessages);
+
+    DestroyWindow(hWnd);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+}
+
 START_TEST(MmcHost)
 {
     DWORD Cookies[3] = { 0, 0, 0 };
@@ -1456,6 +1518,7 @@ START_TEST(MmcHost)
     test_handle_table_limits();
     test_base64();
     test_idle_queue();
+    test_post_once();
     test_console_file_reading();
 
     if (!register_snapin_key(CLSID_HostTestSnapin, TRUE) || !register_snapin_key(CLSID_HostTestNoStandAlone, FALSE))
@@ -1484,6 +1547,7 @@ START_TEST(MmcHost)
         test_console_program(L"close");
         test_console_program(L"new");
         test_console_program(L"add");
+        test_console_program(L"prompt");
     }
     else
         skip("cannot register the test classes\n");

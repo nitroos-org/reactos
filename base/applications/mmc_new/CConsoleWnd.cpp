@@ -1381,7 +1381,7 @@ CConsoleWnd::OnClose(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled
        (it may be in a modal loop): the close is done again when the last call has returned. */
     if (CHostBusy::IsBusy())
     {
-        CHostBusy::PostWhenIdle(m_hWnd, WM_CLOSE, wParam, lParam);
+        CHostBusy::PostWhenIdleOnce(m_hWnd, WM_CLOSE, wParam, lParam);
         return 0;
     }
 
