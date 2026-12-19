@@ -565,6 +565,7 @@ static HRESULT PropertyStorage_StringCopy(LPCSTR src, UINT srcCP, LPSTR *dst, UI
             len = MultiByteToWideChar(srcCP, 0, src, -1, NULL, 0);
             /* 0 means the code page (taken from the file) is unusable. */
             if (!len)
+                /* The code is the neighbouring path's; not measured on Windows. */
                 hr = HRESULT_FROM_WIN32(ERROR_NO_UNICODE_TRANSLATION);
             else if (!(*dst = CoTaskMemAlloc(len * sizeof(WCHAR))))
                 hr = STG_E_INSUFFICIENTMEMORY;
@@ -583,6 +584,7 @@ static HRESULT PropertyStorage_StringCopy(LPCSTR src, UINT srcCP, LPSTR *dst, UI
                 len = MultiByteToWideChar(srcCP, 0, src, -1, NULL, 0);
                 wideStr_tmp = len ? HeapAlloc(GetProcessHeap(), 0, len * sizeof(WCHAR)) : NULL;
                 if (!len)
+                    /* The code is the neighbouring path's; not measured on Windows. */
                     hr = HRESULT_FROM_WIN32(ERROR_NO_UNICODE_TRANSLATION);
                 else if (wideStr_tmp)
                 {
@@ -1435,6 +1437,7 @@ static HRESULT propertystorage_read_scalar(PROPVARIANT *prop, const struct read_
         /* Bound before multiplying so the byte count cannot wrap. */
         if (count > buffer->size / sizeof(WCHAR))
         {
+            /* The code is the neighbouring path's; not measured on Windows. */
             hr = STG_E_READFAULT;
             break;
         }
@@ -1479,6 +1482,7 @@ static HRESULT propertystorage_read_scalar(PROPVARIANT *prop, const struct read_
                 prop->pclipdata = allocate(allocate_data, sizeof (CLIPDATA));
                 if (!prop->pclipdata)
                 {
+                    /* The code is the neighbouring path's; not measured on Windows. */
                     hr = STG_E_INSUFFICIENTMEMORY;
                     break;
                 }
@@ -1577,9 +1581,11 @@ static HRESULT PropertyStorage_ReadProperty(PROPVARIANT *prop, const struct read
             offset += sizeof(DWORD);
 
             if (!elemsize)
+                /* The code is the neighbouring path's; not measured on Windows. */
                 return STG_E_INVALIDPARAMETER;
             /* Every element is stored in the buffer, so the buffer bounds the count. */
             if (count > (buffer->size - offset) / elemsize)
+                /* The code is the neighbouring path's; not measured on Windows. */
                 return STG_E_READFAULT;
 
             if ((prop->capropvar.pElems = allocate(allocate_data, elemsize * count)))
@@ -1747,6 +1753,7 @@ static HRESULT PropertyStorage_ReadDictionary(PropertyStorage_impl *This, const 
         if (!cbEntry || cbEntry > buffer->size / (This->codePage == CP_UNICODE ? sizeof(WCHAR) : 1))
         {
             WARN("Broken name length for entry %ld.\n", i);
+            /* The code is the neighbouring path's; not measured on Windows. */
             return STG_E_READFAULT;
         }
 
@@ -1897,6 +1904,7 @@ static HRESULT PropertyStorage_ReadFromStream(PropertyStorage_impl *This)
     if (sectionHdr.cProperties > read_buffer.size / sizeof(PROPERTYIDOFFSET))
     {
         WARN("too many properties for the section, got %ld\n", sectionHdr.cProperties);
+        /* The code is the neighbouring path's; not measured on Windows. */
         hr = STG_E_INVALIDHEADER;
         goto end;
     }

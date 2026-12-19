@@ -691,6 +691,7 @@ static HRESULT insertIntoTree(
     if (FAILED(StorageBaseImpl_ReadDirEntry(This,
                                  currentEntry.dirRootEntry,
                                  &currentEntry)))
+      /* The code is the neighbouring path's; not measured on Windows. */
       return STG_E_DOCFILECORRUPT;
 
     previous = currentEntry.leftChild;
@@ -2984,6 +2985,7 @@ static HRESULT StorageImpl_LoadFileHeader(
     {
       WARN("Broken OLE storage file: sector shift %#x, mini sector shift %#x\n",
            This->bigBlockSizeBits, This->smallBlockSizeBits);
+      /* The code is the neighbouring path's; not measured on Windows. */
       return STG_E_INVALIDHEADER;
     }
 
@@ -3546,6 +3548,7 @@ static HRESULT StorageImpl_ReadBigBlock(
     /* A free or special marker is not a sector; (index + 1) would wrap to the header. */
     memset(buffer, 0xff, This->bigBlockSize);
     if (out_read) *out_read = 0;
+    /* The code is the neighbouring path's; not measured on Windows. */
     return STG_E_DOCFILECORRUPT;
   }
 
@@ -4568,6 +4571,7 @@ static HRESULT StorageImpl_StreamSetSize(StorageBaseImpl *base, DirRef index,
     SmallBlockChainStream_Destroy(smallblock);
     /* As for big chains: do not record a size the chain does not have. */
     if (!done)
+      /* The code is the neighbouring path's; not measured on Windows. */
       return STG_E_DOCFILECORRUPT;
   }
   else
@@ -4757,6 +4761,7 @@ static HRESULT StorageImpl_Refresh(StorageImpl *This, BOOL new_object, BOOL crea
     {
       WARN("depot count %lu / extended depot count %lu for %s sectors\n", This->bigBlockDepotCount,
            This->extBigBlockDepotCount, wine_dbgstr_longlong(file_blocks));
+      /* The code is the neighbouring path's; not measured on Windows. */
       return STG_E_DOCFILECORRUPT;
     }
   }
@@ -7195,6 +7200,7 @@ static HRESULT BlockChainStream_UpdateIndexCache(BlockChainStream* This)
                                   (This->parentStorage->bigBlockSize / sizeof(ULONG)))
     {
       WARN("corrupt chain: sector %#lx at position %lu\n", next_sector, next_offset);
+      /* The code is the neighbouring path's; not measured on Windows. */
       return STG_E_DOCFILECORRUPT;
     }
 
@@ -9581,6 +9587,7 @@ static HRESULT OLECONVERT_LoadOLE10(LPOLESTREAM pOleStream, OLECONVERT_OLESTREAM
 				/* The name goes into a fixed array of OLESTREAM_MAX_STR_LEN bytes. */
 				if(pData->dwOleTypeNameLength > OLESTREAM_MAX_STR_LEN)
 				{
+					/* The code is the neighbouring path's; not measured on Windows. */
 					hRes = CONVERT10_E_OLESTREAM_GET;
 				}
 				else if(pData->dwOleTypeNameLength > 0)
@@ -10173,6 +10180,7 @@ static HRESULT OLECONVERT_GetOLE10ProgID(LPSTORAGE pStorage, char *strProgID, DW
         if(*dwSize > capacity)
         {
             *dwSize = 0;
+            /* The code is the neighbouring path's; not measured on Windows. */
             hRes = STG_E_DOCFILECORRUPT;
         }
         else if(*dwSize > 0)

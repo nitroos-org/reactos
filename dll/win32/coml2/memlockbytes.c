@@ -353,6 +353,7 @@ static HRESULT WINAPI HGLOBALLockBytesImpl_WriteAt(
   {
     /* The array is 32-bit sized; refuse an end past 4 GB. */
     if (ulOffset.HighPart != 0 || ulOffset.LowPart + cb < ulOffset.LowPart)
+      /* The code is the neighbouring path's; not measured on Windows. */
       return STG_E_MEDIUMFULL;
     newSize.HighPart = 0;
     newSize.LowPart = ulOffset.LowPart + cb;
