@@ -442,6 +442,21 @@ AfdEventSelect( PDEVICE_OBJECT DeviceObject, PIRP Irp,
             Irp, 0);
     }
 #endif
+    /* Native path: the handle and the event mask are read from the captured input, which has the caller's
+     * InputBufferLength; a shorter input is refused as the 32-bit path above refuses one */
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    if (!Guest)
+#endif
+    {
+        if (!IrpSp->Parameters.DeviceIoControl.Type3InputBuffer ||
+            IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof(AFD_EVENT_SELECT_INFO))
+        {
+            if (!SocketAcquireStateLock(FCB)) return LostSocket(Irp);
+            return UnlockAndMaybeComplete(FCB,
+                IrpSp->Parameters.DeviceIoControl.Type3InputBuffer ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER,
+                Irp, 0);
+        }
+    }
     EventSelectInfo = LockRequest(Irp, IrpSp, FALSE, NULL);
     if( !SocketAcquireStateLock( FCB ) ) {
         return LostSocket( Irp );
