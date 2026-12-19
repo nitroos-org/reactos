@@ -1,3 +1,5 @@
 @ stdcall CheckDir(long)
 @ stdcall ReportIdentity(long)
 @ stdcall WaitForRefusal(long)
+@ stdcall LastError(long)
+@ stdcall LastErrorOk(long)

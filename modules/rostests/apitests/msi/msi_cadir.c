@@ -107,3 +107,91 @@ UINT WINAPI WaitForRefusal(MSIHANDLE hInstall)
         Sleep(100);
     return ERROR_SUCCESS;
 }
+
+/*
+ * Immediate custom action of the LastErrorRecord test: a duplicate key in MsiViewModify, then MsiGetLastErrorRecord
+ * twice. The results are reported through properties of the package: CA_MODIFY (the result of MsiViewModify),
+ * CA_REC1 ("1" when the first call returned a record), CA_CODE (field 1 of that record), CA_FIELDS (its field
+ * count) and CA_REC2 ("1" when a second call returned a record again).
+ */
+UINT WINAPI LastError(MSIHANDLE hInstall)
+{
+    MSIHANDLE hDatabase, hView = 0, hRecord, hError;
+    WCHAR szText[32];
+    UINT r;
+
+    {   /* a call of this process's own (a missing file is opened locally): the record is this process's */
+        MSIHANDLE hBad = 0, hErr;
+        MsiOpenDatabaseW(L"C:\\nonexistent-dir\\none.msi", (LPCWSTR)MSIDBOPEN_READONLY, &hBad);
+        hErr = MsiGetLastErrorRecord();
+        MsiSetPropertyW(hInstall, L"CA_LOCAL1", hErr ? L"1" : L"0");
+        if (hErr)
+        {
+            swprintf(szText, ARRAYSIZE(szText), L"%u", MsiRecordGetInteger(hErr, 1));
+            MsiSetPropertyW(hInstall, L"CA_LOCALCODE", szText);
+            MsiCloseHandle(hErr);
+        }
+        hErr = MsiGetLastErrorRecord();
+        MsiSetPropertyW(hInstall, L"CA_LOCAL2", hErr ? L"1" : L"0");
+        if (hErr) MsiCloseHandle(hErr);
+        if (hBad) MsiCloseHandle(hBad);
+    }
+
+    hDatabase = MsiGetActiveDatabase(hInstall);
+    if (!hDatabase)
+        return ERROR_INSTALL_FAILURE;
+
+    r = MsiDatabaseOpenViewW(hDatabase, L"SELECT `Property`, `Value` FROM `Property`", &hView);
+    if (r == ERROR_SUCCESS)
+        r = MsiViewExecute(hView, 0);
+    if (r != ERROR_SUCCESS)
+    {
+        MsiCloseHandle(hView);
+        MsiCloseHandle(hDatabase);
+        return ERROR_INSTALL_FAILURE;
+    }
+
+    hRecord = MsiCreateRecord(2);
+    MsiRecordSetStringW(hRecord, 1, L"ProductCode");
+    MsiRecordSetStringW(hRecord, 2, L"duplicate");
+    r = MsiViewModify(hView, MSIMODIFY_INSERT, hRecord);
+    swprintf(szText, ARRAYSIZE(szText), L"%u", r);
+    MsiSetPropertyW(hInstall, L"CA_MODIFY", szText);
+    MsiCloseHandle(hRecord);
+
+    hError = MsiGetLastErrorRecord();
+    MsiSetPropertyW(hInstall, L"CA_REC1", hError ? L"1" : L"0");
+    if (hError)
+    {
+        swprintf(szText, ARRAYSIZE(szText), L"%u", MsiRecordGetInteger(hError, 1));
+        MsiSetPropertyW(hInstall, L"CA_CODE", szText);
+        swprintf(szText, ARRAYSIZE(szText), L"%u", MsiRecordGetFieldCount(hError));
+        MsiSetPropertyW(hInstall, L"CA_FIELDS", szText);
+        MsiCloseHandle(hError);
+    }
+    hError = MsiGetLastErrorRecord();
+    MsiSetPropertyW(hInstall, L"CA_REC2", hError ? L"1" : L"0");
+    if (hError)
+        MsiCloseHandle(hError);
+
+    MsiCloseHandle(hView);
+    MsiCloseHandle(hDatabase);
+    return ERROR_SUCCESS;
+}
+
+/* Immediate custom action of the LastErrorRecord test: only successful database calls (through the installer process) */
+UINT WINAPI LastErrorOk(MSIHANDLE hInstall)
+{
+    MSIHANDLE hDatabase, hView = 0;
+    UINT r;
+
+    hDatabase = MsiGetActiveDatabase(hInstall);
+    if (!hDatabase)
+        return ERROR_INSTALL_FAILURE;
+    r = MsiDatabaseOpenViewW(hDatabase, L"SELECT `Property`, `Value` FROM `Property`", &hView);
+    if (r == ERROR_SUCCESS)
+        r = MsiViewExecute(hView, 0);
+    MsiCloseHandle(hView);
+    MsiCloseHandle(hDatabase);
+    return r == ERROR_SUCCESS ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
+}
