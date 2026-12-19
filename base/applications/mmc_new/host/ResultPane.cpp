@@ -1009,6 +1009,7 @@ CResultPane::CResultPane(CScopeTree *pTree, IResultHost *pHost)
     , m_SortColumn(0)
     , m_bSortDescending(FALSE)
     , m_hControlWnd(NULL)
+    , m_bActive(FALSE)
 {
     SetRectEmpty(&m_Rect);
 }
@@ -1211,6 +1212,23 @@ CResultPane::Notify(IDataObject *pDataObject, MMC_NOTIFY_TYPE Event, LPARAM Arg,
     HRESULT hr = pComponent->Notify(pDataObject, Event, Arg, Param);
     pComponent->Release();
     return hr;
+}
+
+void
+CResultPane::Activate(BOOL bActivate)
+{
+    CBusyScope Busy;
+
+    /* The window procedure can get WM_MDIACTIVATE twice for one change (measured here: two FALSE and two TRUE for one
+       switch of windows). The snap-in hears each change once. */
+    if (m_CurrentNode == 0 || m_pCurDataObject == NULL || m_bActive == bActivate)
+        return;
+    m_bActive = bActivate;
+
+    IDataObject *pDataObject = m_pCurDataObject;
+    pDataObject->AddRef();
+    Notify(pDataObject, MMCN_ACTIVATE, bActivate ? TRUE : FALSE, 0);
+    pDataObject->Release();
 }
 
 int

@@ -194,6 +194,9 @@ public:
 
     /* WM_NOTIFY of the list view. Returns TRUE if handled; the answer goes to *pResult. */
     BOOL HandleNotify(NMHDR *pHdr, LRESULT *pResult);
+    /* The window of this pane gains or loses the activation: MMCN_ACTIVATE to the component, with the data object of the
+       selected scope item */
+    void Activate(BOOL bActivate);
 
     /* What a view menu needs */
     CVerbObj *Verbs() const { return m_pVerb; }

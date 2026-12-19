@@ -480,8 +480,16 @@ CConsoleWnd::OnActivate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHand
 LRESULT
 CConsoleWnd::OnMdiActivate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
+    /* wParam is the window that loses the activation, lParam the one that gains it */
+    if ((HWND)wParam == m_hWnd && m_pResult)
+        m_pResult->Activate(FALSE);
+
     if ((HWND)lParam == m_hWnd)
+    {
+        if (m_pResult)
+            m_pResult->Activate(TRUE);
         m_MainWnd->RefreshActionMenu(this);
+    }
 
     bHandled = FALSE;   /* the default procedure of MDI children still has to see it */
     return 0;
