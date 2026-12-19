@@ -36,6 +36,7 @@ list(APPEND SOURCE
     CreateIconFromResourceEx.c
     CreateWindowEx.c
     CreateWindowAtomNotRegistered.c
+    DdeDataLifetime.c
     DdeDataWithoutHandle.c
     DdePostForeignObject.c
     DdePostWindowGone.c
