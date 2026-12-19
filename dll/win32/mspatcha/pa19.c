@@ -599,7 +599,7 @@ struct rift_ctx
     UINT32 reloc_bits_size;
 };
 
-#define RIFT_RELOC_SKIP 1   /* do not move a call or jump that overlaps a relocated field */
+#define RIFT_RELOC_SKIP 1   /* do not move a call or jump that overlaps a relocated field, or whose target is inside one */
 #define RIFT_EB_JCC     2   /* a short jump EB followed by 0F 8x: the walk goes on at the 0F */
 #define RIFT_P0NEW      4   /* no move of a target below the first point and below its new address */
 #define RIFT_SEC_END    8   /* no move of a call or jump that ends at the end of the virtual size of its section */
@@ -1182,16 +1182,21 @@ static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT
                 }
                 else if (code[i] == 0xe8 && length == 5 && e8_translated)
                     search_next = TRUE;
-                /* an instruction of two bytes whose second byte starts a jump into code (E9, or 0F 8B): the walk
-                 * goes on at the second byte */
-                if (length == 2 && code[i + 1] == 0xe9 && rift_target_in_code(v, code, raw_size, va, i + 1, 1, 5, image_size))
+                /* an instruction whose second byte is E9 (the ModRM byte of 83 E9 04, 2B E9, D1 E9 ...) and whose
+                 * four bytes after it point into code: the walk goes on at the second byte, as a jump */
+                if (length >= 2 && code[i + 1] == 0xe9 && code[i] != 0x0f && code[i] != 0x66 && code[i] != 0x67
+                    && code[i] != 0xf0 && code[i] != 0xf2 && code[i] != 0xf3
+                    && rift_target_in_code(v, code, raw_size, va, i + 1, 1, 5, image_size))
                     length = 1;
                 if ((r->flags & RIFT_EB_JCC) && code[i] == 0xeb && length == 2 && raw_size - i >= 4
                     && code[i + 1] == 0x0f && code[i + 2] >= 0x80 && code[i + 2] <= 0x8f)
                     length = 1;
-                if (length == 2 && raw_size - i >= 4 && code[i + 1] == 0x0f && code[i + 2] == 0x8b
-                    && rift_target_in_code(v, code, raw_size, va, i + 1, 2, 6, image_size))
-                    length = 1;
+                /* the same for 0F 8B (jump if not parity) after an instruction of an opcode byte and a ModRM byte 0F (8B 0F),
+                 * or of 0F, an opcode byte and a ModRM byte 0F without displacement (0F B7 0F) */
+                if ((length == 2 || (length == 3 && code[i] == 0x0f)) && raw_size - i >= length + 3
+                    && code[i + length - 1] == 0x0f && code[i + length] == 0x8b
+                    && rift_target_in_code(v, code, raw_size, va, i + length - 1, 2, 6, image_size))
+                    length--;
                 if (search_next)
                     search_from = i + 1;
             }
@@ -1202,6 +1207,7 @@ static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT
                 if (!(e8_translated && code[i + rel - 1] == 0xe8) && target < image_size && pe32_in_code(v, target)
                     && rift_usable(r, target) && rift_usable(r, site)
                     && !((r->flags & RIFT_RELOC_SKIP) && rift_reloc_overlap(r, site, length))
+                    && !((r->flags & RIFT_RELOC_SKIP) && rift_reloc_overlap(r, target, 1))   /* target inside a relocated field */
                     && !((r->flags & RIFT_SMALL_OV) && rift_small_overlap(r, site + length, target))
                     && !((r->flags & RIFT_SEC_END) && i + length >= vsize_lim)
                     && !((r->flags & RIFT_P0NEW) && r->count && target < r->point[0].old_pos
