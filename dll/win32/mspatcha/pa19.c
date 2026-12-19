@@ -1188,9 +1188,10 @@ static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT
                 }
                 else if (code[i] == 0xe8 && length == 5 && e8_translated)
                     search_next = TRUE;
-                /* an instruction whose second byte is E9 (the ModRM byte of 83 E9 04, 2B E9, D1 E9 ...) and whose
-                 * four bytes after it point into code: the walk goes on at the second byte, as a jump */
-                if (length >= 2 && code[i + 1] == 0xe9 && code[i] != 0x0f && code[i] != 0x66 && code[i] != 0x67
+                /* an instruction of two or more bytes that is not itself a call or jump and whose second byte is E9 (the
+                 * ModRM byte of 83 E9 04, 2B E9, D1 E9 ...) and whose four bytes after it point into code: the walk goes
+                 * on at the second byte, as a jump. A call or jump ("E8 E9 xx xx xx", "3E E9 ...") is moved once, whole. */
+                if (!rel && length >= 2 && code[i + 1] == 0xe9 && code[i] != 0x0f && code[i] != 0x66 && code[i] != 0x67
                     && code[i] != 0xf0 && code[i] != 0xf2 && code[i] != 0xf3
                     && rift_target_in_code(v, code, raw_size, va, i + 1, 1, 5, image_size))
                     length = 1;
