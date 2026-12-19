@@ -10,6 +10,35 @@
  */
 
 #include <dxg_int.h>
+#include <pseh/pseh2.h>
+
+/* Upper bounds for the driver supplied arrays copied to the caller */
+#define DD_MAX_TEXTURE_FORMATS 1024
+#define DD_MAX_FOURCC_CODES    1024
+
+/* A caller sees a function pointer of a driver table only as "set" */
+#define DD_POINTER_MARKER ((ULONG_PTR)1)
+
+/*
+ * Replace every non-NULL pointer slot of cbData bytes of pData, from byte
+ * offset ibFirst on, with DD_POINTER_MARKER. The caller then learns which
+ * entries of a driver table are set, not where they point to.
+ */
+static
+VOID
+intDdHidePointers(PVOID pData, ULONG cbData, ULONG ibFirst)
+{
+    ULONG ib;
+    ULONG_PTR *pSlot;
+
+    ib = (ibFirst + sizeof(ULONG_PTR) - 1) & ~(ULONG)(sizeof(ULONG_PTR) - 1);
+    for (; ib + sizeof(ULONG_PTR) <= cbData; ib += sizeof(ULONG_PTR))
+    {
+        pSlot = (ULONG_PTR *)((PUCHAR)pData + ib);
+        if (*pSlot)
+            *pSlot = DD_POINTER_MARKER;
+    }
+}
 
 /*++
 * @name intDdGetDriverInfo
@@ -254,15 +283,13 @@ intDdCreateDirectDrawLocal(HDEV hDev)
 {
     PEDD_DIRECTDRAW_GLOBAL peDdGl = NULL;
     PEDD_DIRECTDRAW_LOCAL peDdL = NULL;
-    PDD_ENTRY AllocRet;
 
     peDdGl = (PEDD_DIRECTDRAW_GLOBAL)gpEngFuncs.DxEngGetHdevData(hDev, DxEGShDevData_eddg);
 
-    AllocRet = DdHmgAlloc(sizeof(EDD_DIRECTDRAW_LOCAL), ObjType_DDLOCAL_TYPE, TRUE);
-    if (!AllocRet) 
+    /* DdHmgAlloc returns the locked object itself */
+    peDdL = (PEDD_DIRECTDRAW_LOCAL)DdHmgAlloc(sizeof(EDD_DIRECTDRAW_LOCAL), ObjType_DDLOCAL_TYPE, TRUE);
+    if (!peDdL)
         return NULL;
-
-    peDdL = (PEDD_DIRECTDRAW_LOCAL)AllocRet->pobj;
 
     /* initialize DIRECTDRAW_LOCAL */
     peDdL->peDirectDrawLocal_prev = peDdGl->peDirectDrawLocalList;
@@ -276,7 +303,7 @@ intDdCreateDirectDrawLocal(HDEV hDev)
 
     gpEngFuncs.DxEngReferenceHdev(hDev);
 
-    InterlockedDecrement((VOID*)&peDdL->pobj.cExclusiveLock);
+    DdHmgUnlockObject(peDdL);
 
     return peDdL->pobj.hHmgr;
 }
@@ -355,8 +382,28 @@ DxDdGetDriverInfo(HANDLE DdHandle, PDD_GETDRIVERINFODATA drvInfoData)
     PEDD_DIRECTDRAW_GLOBAL peDdGl;
     PVOID pInfo = NULL;
     DWORD dwInfoSize = 0;
-    BYTE callbackStruct[1024];
+    DWORD dwActualSize = 0;
+    DWORD dwExpectedSize;
+    PVOID lpvData;
+    GUID guidInfo;
+    BOOLEAN bTable = FALSE;
+    ULONG_PTR callbackBuffer[1024 / sizeof(ULONG_PTR)];
+    PBYTE callbackStruct = (PBYTE)callbackBuffer;
     DWORD RetVal = FALSE;
+
+    /* Read what we need from the caller's structure once */
+    _SEH2_TRY
+    {
+        ProbeForRead(drvInfoData, sizeof(*drvInfoData), 1);
+        RtlCopyMemory(&guidInfo, &drvInfoData->guidInfo, sizeof(guidInfo));
+        dwExpectedSize = drvInfoData->dwExpectedSize;
+        lpvData = drvInfoData->lpvData;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return FALSE);
+    }
+    _SEH2_END;
 
     peDdL = (PEDD_DIRECTDRAW_LOCAL)DdHmgLock(DdHandle, ObjType_DDLOCAL_TYPE, FALSE);
     if (!peDdL)
@@ -367,90 +414,137 @@ DxDdGetDriverInfo(HANDLE DdHandle, PDD_GETDRIVERINFODATA drvInfoData)
     // check VideoPort related callbacks
     if (peDdGl->dwCallbackFlags & EDDDGBL_VIDEOPORTCALLBACKS)
     {
-        if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_VideoPortCallbacks))
+        if (InlineIsEqualGUID(&guidInfo, &GUID_VideoPortCallbacks))
         {
             dwInfoSize = sizeof(DD_VIDEOPORTCALLBACKS);
             pInfo = (VOID*)&peDdGl->ddVideoPortCallback;
+            bTable = TRUE;
         }
-        if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_VideoPortCaps))
+        if (InlineIsEqualGUID(&guidInfo, &GUID_VideoPortCaps))
         {
             pInfo = (VOID*)peDdGl->lpDDVideoPortCaps;
             dwInfoSize = 72 * peDdGl->ddHalInfo.ddCaps.dwMaxVideoPorts;
+            bTable = FALSE;
         }
-        if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_D3DCallbacks3))
+        if (InlineIsEqualGUID(&guidInfo, &GUID_D3DCallbacks3))
         {
             dwInfoSize = sizeof(D3DNTHAL_CALLBACKS3);
             pInfo = (VOID*)&peDdGl->d3dNtHalCallbacks3;
+            bTable = TRUE;
         }
     }
 
     // check ColorControl related callbacks
     if (peDdGl->dwCallbackFlags & EDDDGBL_COLORCONTROLCALLBACKS)
     {
-        if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_ColorControlCallbacks))
+        if (InlineIsEqualGUID(&guidInfo, &GUID_ColorControlCallbacks))
         {
             dwInfoSize = sizeof(DD_COLORCONTROLCALLBACKS);
             pInfo = (VOID*)&peDdGl->ddColorControlCallbacks;
+            bTable = TRUE;
         }
-        if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_NTCallbacks))
+        if (InlineIsEqualGUID(&guidInfo, &GUID_NTCallbacks))
         {
             dwInfoSize = sizeof(DD_NTCALLBACKS);
             pInfo = (VOID*)&peDdGl->ddNtCallbacks;
+            bTable = TRUE;
         }      
     }
 
     // check Miscellaneous callbacks
     if (peDdGl->dwCallbackFlags & EDDDGBL_MISCCALLBACKS)
     {
-        if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_MiscellaneousCallbacks))
+        if (InlineIsEqualGUID(&guidInfo, &GUID_MiscellaneousCallbacks))
         {
             dwInfoSize = sizeof(DD_MISCELLANEOUSCALLBACKS);
             pInfo = (VOID*)&peDdGl->ddMiscellanousCallbacks;
+            bTable = TRUE;
         }
-        if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_DDMoreCaps))
+        if (InlineIsEqualGUID(&guidInfo, &GUID_DDMoreCaps))
         {
             dwInfoSize = sizeof(DD_MORECAPS);
             pInfo = &peDdGl->ddMoreCaps;
+            bTable = FALSE;
         }
     }
 
     if (peDdGl->dwCallbackFlags & EDDDGBL_MISC2CALLBACKS && 
-        InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_Miscellaneous2Callbacks))
+        InlineIsEqualGUID(&guidInfo, &GUID_Miscellaneous2Callbacks))
     {
         dwInfoSize = sizeof(DD_MISCELLANEOUS2CALLBACKS);
         pInfo = (VOID*)&peDdGl->ddMiscellanous2Callbacks;
+        bTable = TRUE;
     }
 
     if (peDdGl->dwCallbackFlags & EDDDGBL_MOTIONCOMPCALLBACKS && 
-        InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_MotionCompCallbacks))
+        InlineIsEqualGUID(&guidInfo, &GUID_MotionCompCallbacks))
     {
         dwInfoSize = sizeof(DD_MOTIONCOMPCALLBACKS);
         pInfo = (VOID*)&peDdGl->ddMotionCompCallbacks;
+        bTable = TRUE;
     }
 
-    if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_KernelCaps) )
+    if (InlineIsEqualGUID(&guidInfo, &GUID_KernelCaps) )
     {
         dwInfoSize = sizeof(DD_KERNELCALLBACKS);
         pInfo = &peDdGl->ddKernelCaps;
+        bTable = FALSE;
     }
 
-    if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_DDMoreSurfaceCaps))
+    if (InlineIsEqualGUID(&guidInfo, &GUID_DDMoreSurfaceCaps))
     {
         dwInfoSize = sizeof(DDMORESURFACECAPS);
         pInfo = &peDdGl->ddMoreSurfaceCaps;
+        bTable = FALSE;
     }
 
-    if (dwInfoSize && pInfo)
+    RetVal = TRUE;
+
+    // the answer is built in a buffer of fixed size
+    if (dwInfoSize && pInfo && dwInfoSize <= sizeof(callbackBuffer))
     {
+        DWORD cjCopy;
+
+        RtlZeroMemory(callbackBuffer, sizeof(callbackBuffer));
+
         gpEngFuncs.DxEngLockHdev(peDdGl->hDev);
-        intDdGetDriverInfo(peDdGl, drvInfoData->guidInfo, &callbackStruct, dwInfoSize, &dwInfoSize);
+        intDdGetDriverInfo(peDdGl, guidInfo, callbackStruct, dwInfoSize, &dwActualSize);
         gpEngFuncs.DxEngUnlockHdev(peDdGl->hDev);
-        memcpy(drvInfoData->lpvData, callbackStruct, dwInfoSize);
+
+        // never more than the driver filled and the table size
+        cjCopy = min(dwActualSize, dwInfoSize);
+
+        // a driver table is reported to the caller as "set" or "not set";
+        // this is done over everything the driver filled, before the
+        // caller's size cuts the answer, so no part of a pointer goes out
+        if (bTable)
+            intDdHidePointers(callbackStruct, cjCopy, 2 * sizeof(DWORD));
+
+        cjCopy = min(cjCopy, dwExpectedSize);
+
+        if (cjCopy)
+        {
+            _SEH2_TRY
+            {
+                ProbeForWrite(lpvData, cjCopy, 1);
+                RtlCopyMemory(lpvData, callbackStruct, cjCopy);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                RetVal = FALSE;
+            }
+            _SEH2_END;
+        }
+    }
+    else if (dwInfoSize && pInfo)
+    {
+        // the information does not fit the buffer: say so, do not report success
+        RetVal = FALSE;
     }
 
-    InterlockedDecrement((VOID*)&peDdL->pobj.cExclusiveLock);
+    DdHmgUnlockObject(peDdL);
 
-    return TRUE;
+    return RetVal;
 }
 
 /*++
@@ -479,6 +573,14 @@ DxDdQueryDirectDrawObject(
 {
     PEDD_DIRECTDRAW_LOCAL peDdL;
     PEDD_DIRECTDRAW_GLOBAL peDdGl;
+    DD_HALINFO HalInfo;
+    DWORD CallbackFlags[3];
+    D3DNTHAL_CALLBACKS D3dCallbacks;
+    D3DNTHAL_GLOBALDRIVERDATA D3dDriverData;
+    DD_D3DBUFCALLBACKS D3dBufCallbacks;
+    DDSURFACEDESC *pTexturesCopy = NULL;
+    PDWORD pFourCCCopy = NULL;
+    ULONG cTextures = 0, cFourCC = 0, NumFourCC;
     BOOL RetVal = FALSE;
 
     if (!DdHandle)
@@ -491,44 +593,132 @@ DxDdQueryDirectDrawObject(
         return RetVal;
 
     peDdL = (PEDD_DIRECTDRAW_LOCAL)DdHmgLock(DdHandle, ObjType_DDLOCAL_TYPE, FALSE);
-    if (peDdL)
-    {
-        peDdGl = peDdL->peDirectDrawGlobal2;
-        gpEngFuncs.DxEngLockHdev(peDdGl->hDev);
+    if (!peDdL)
+        return RetVal;
 
-        memcpy(pDdHalInfo, &peDdGl->ddHalInfo, sizeof(DD_HALINFO));
+    peDdGl = peDdL->peDirectDrawGlobal2;
+
+    /*
+     * Take a copy of everything under the device lock. The copy is what the
+     * caller gets: it holds no pointer of ours, and a driver table only tells
+     * which entries are set.
+     */
+    gpEngFuncs.DxEngLockHdev(peDdGl->hDev);
+
+    RtlCopyMemory(&HalInfo, &peDdGl->ddHalInfo, sizeof(HalInfo));
+    HalInfo.vmiData.fpPrimary = 0;
+    HalInfo.vmiData.pvPrimary = NULL;
+    if (HalInfo.GetDriverInfo)
+        HalInfo.GetDriverInfo = (PDD_GETDRIVERINFO)DD_POINTER_MARKER;
+    HalInfo.lpD3DGlobalDriverData = NULL;
+    HalInfo.lpD3DHALCallbacks = NULL;
+    HalInfo.lpD3DBufCallbacks = NULL;
+
+    CallbackFlags[0] = peDdGl->ddCallbacks.dwFlags;
+    CallbackFlags[1] = peDdGl->ddSurfaceCallbacks.dwFlags;
+    CallbackFlags[2] = peDdGl->ddPaletteCallbacks.dwFlags;
+
+    RtlCopyMemory(&D3dCallbacks, &peDdGl->d3dNtHalCallbacks, sizeof(D3dCallbacks));
+    intDdHidePointers(&D3dCallbacks, sizeof(D3dCallbacks), FIELD_OFFSET(D3DNTHAL_CALLBACKS, ContextCreate));
+
+    RtlCopyMemory(&D3dDriverData, &peDdGl->d3dNtGlobalDriverData, sizeof(D3dDriverData));
+    D3dDriverData.lpTextureFormats = NULL;
+
+    RtlCopyMemory(&D3dBufCallbacks, &peDdGl->d3dBufCallbacks, sizeof(D3dBufCallbacks));
+    intDdHidePointers(&D3dBufCallbacks, sizeof(D3dBufCallbacks), 2 * sizeof(DWORD));
+
+    NumFourCC = peDdGl->dwNumFourCC;
+
+    // the arrays are copied by their counts, from the arrays themselves
+    if (pTextureFormats && peDdGl->d3dNtGlobalDriverData.lpTextureFormats)
+    {
+        cTextures = min(peDdGl->d3dNtGlobalDriverData.dwNumTextureFormats, DD_MAX_TEXTURE_FORMATS);
+        if (cTextures)
+        {
+            pTexturesCopy = EngAllocMem(0, cTextures * sizeof(DDSURFACEDESC), TAG_GDDP);
+            if (pTexturesCopy)
+                RtlCopyMemory(pTexturesCopy, peDdGl->d3dNtGlobalDriverData.lpTextureFormats, cTextures * sizeof(DDSURFACEDESC));
+            else
+                cTextures = 0;
+        }
+    }
+
+    if (pdwFourCC && peDdGl->pdwFourCC)
+    {
+        cFourCC = min(peDdGl->dwNumFourCC, DD_MAX_FOURCC_CODES);
+        if (cFourCC)
+        {
+            pFourCCCopy = EngAllocMem(0, cFourCC * sizeof(DWORD), TAG_GDDP);
+            if (pFourCCCopy)
+                RtlCopyMemory(pFourCCCopy, peDdGl->pdwFourCC, cFourCC * sizeof(DWORD));
+            else
+                cFourCC = 0;
+        }
+    }
+
+    gpEngFuncs.DxEngUnlockHdev(peDdGl->hDev);
+    DdHmgUnlockObject(peDdL);
+
+    // only now the caller's memory is written, every output probed
+    _SEH2_TRY
+    {
+        ProbeForWrite(pDdHalInfo, sizeof(HalInfo), 1);
+        RtlCopyMemory(pDdHalInfo, &HalInfo, sizeof(HalInfo));
 
         if (pCallBackFlags)
         {
-            *(DWORD*)pCallBackFlags = peDdGl->ddCallbacks.dwFlags;
-            *(DWORD*)((ULONG_PTR)pCallBackFlags + 4) = peDdGl->ddSurfaceCallbacks.dwFlags;
-            *(DWORD*)((ULONG_PTR)pCallBackFlags + 8) = peDdGl->ddPaletteCallbacks.dwFlags;
+            ProbeForWrite(pCallBackFlags, sizeof(CallbackFlags), 1);
+            RtlCopyMemory(pCallBackFlags, CallbackFlags, sizeof(CallbackFlags));
         }
 
         if (pd3dNtHalCallbacks)
-            memcpy(pd3dNtHalCallbacks, &peDdGl->d3dNtHalCallbacks, sizeof(peDdGl->d3dNtHalCallbacks));
+        {
+            ProbeForWrite(pd3dNtHalCallbacks, sizeof(D3dCallbacks), 1);
+            RtlCopyMemory(pd3dNtHalCallbacks, &D3dCallbacks, sizeof(D3dCallbacks));
+        }
 
         if (pd3dNtGlobalDriverData)
-            memcpy(pd3dNtGlobalDriverData, &peDdGl->d3dNtGlobalDriverData, sizeof(peDdGl->d3dNtGlobalDriverData));
+        {
+            ProbeForWrite(pd3dNtGlobalDriverData, sizeof(D3dDriverData), 1);
+            RtlCopyMemory(pd3dNtGlobalDriverData, &D3dDriverData, sizeof(D3dDriverData));
+        }
 
         if (pd3dBufCallbacks)
-            memcpy(pd3dBufCallbacks, &peDdGl->d3dBufCallbacks, sizeof(peDdGl->d3dBufCallbacks));
+        {
+            ProbeForWrite(pd3dBufCallbacks, sizeof(D3dBufCallbacks), 1);
+            RtlCopyMemory(pd3dBufCallbacks, &D3dBufCallbacks, sizeof(D3dBufCallbacks));
+        }
 
-        if (pTextureFormats)
-            memcpy(pTextureFormats, &peDdGl->d3dNtGlobalDriverData.lpTextureFormats, peDdGl->d3dNtGlobalDriverData.dwNumTextureFormats * sizeof(DDSURFACEDESC2));
+        if (pTexturesCopy)
+        {
+            ProbeForWrite(pTextureFormats, cTextures * sizeof(DDSURFACEDESC), 1);
+            RtlCopyMemory(pTextureFormats, pTexturesCopy, cTextures * sizeof(DDSURFACEDESC));
+        }
 
         if (pdwNumFourCC)
-            *pdwNumFourCC = peDdGl->dwNumFourCC;
+        {
+            ProbeForWrite(pdwNumFourCC, sizeof(DWORD), 1);
+            *pdwNumFourCC = NumFourCC;
+        }
 
-        if (pdwFourCC)
-            memcpy(pdwFourCC, &peDdGl->pdwFourCC, 4 * peDdGl->dwNumFourCC);
+        if (pFourCCCopy)
+        {
+            ProbeForWrite(pdwFourCC, cFourCC * sizeof(DWORD), 1);
+            RtlCopyMemory(pdwFourCC, pFourCCCopy, cFourCC * sizeof(DWORD));
+        }
 
         RetVal = TRUE;
-
-        gpEngFuncs.DxEngUnlockHdev(peDdGl->hDev);
-  
-        InterlockedDecrement((VOID*)&peDdL->pobj.cExclusiveLock);
     }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        RetVal = FALSE;
+    }
+    _SEH2_END;
+
+    if (pTexturesCopy)
+        EngFreeMem(pTexturesCopy);
+    if (pFourCCCopy)
+        EngFreeMem(pFourCCCopy);
 
     return RetVal;
 }
@@ -621,7 +811,7 @@ DxDdReenableDirectDrawObject(
     gpEngFuncs.DxEngUnlockHdev(peDdGl->hDev);
     gpEngFuncs.DxEngUnlockShareSem();
 
-    InterlockedDecrement((VOID*)&peDdL->pobj.cExclusiveLock);
+    DdHmgUnlockObject(peDdL);
 
     return RetVal;
 }
@@ -639,7 +829,8 @@ intDdCreateNewSurfaceObject(PEDD_DIRECTDRAW_LOCAL peDdL, HANDLE hDirectDrawLocal
         // check if surface is locked and belongs to correct DirectDrawLocal
         if ((pSurface)&&((pSurface->peDirectDrawLocal != peDdL)||(!pSurface->hSecure)))
         {
-            InterlockedDecrement((VOID*)&peDdL->pobj.cExclusiveLock);
+            // drop the lock of the surface, the caller drops the one of peDdL
+            DdHmgUnlockObject(pSurface);
             return NULL;
         }
     }
@@ -647,7 +838,7 @@ intDdCreateNewSurfaceObject(PEDD_DIRECTDRAW_LOCAL peDdL, HANDLE hDirectDrawLocal
     // if surface not found from ddHandle or ddHandle not provided
     if (!pSurface)
     {
-        // create new surface object
+        // create new surface object (DdHmgAlloc returns the locked object itself)
         pSurface = (PEDD_SURFACE)DdHmgAlloc(sizeof(EDD_SURFACE), ObjType_DDSURFACE_TYPE, TRUE);
         if (pSurface)
         {
@@ -685,6 +876,10 @@ intDdCreateNewSurfaceObject(PEDD_DIRECTDRAW_LOCAL peDdL, HANDLE hDirectDrawLocal
     return pSurface;
 }
 
+/*
+ * The three structures are caller memory. They are copied once under an
+ * exception frame and the kernel object is built from the copies.
+ */
 HANDLE
 NTAPI
 DxDdCreateSurfaceObject(HANDLE hDirectDrawLocal,
@@ -697,23 +892,41 @@ DxDdCreateSurfaceObject(HANDLE hDirectDrawLocal,
     HANDLE RetVal = FALSE;
     PEDD_DIRECTDRAW_LOCAL peDdL = NULL;
     PEDD_SURFACE pDdSurface = NULL;
+    DD_SURFACE_LOCAL SurfaceLocal;
+    DD_SURFACE_MORE SurfaceMore;
+    DD_SURFACE_GLOBAL SurfaceGlobal;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(puSurfaceLocal, sizeof(SurfaceLocal), 1);
+        RtlCopyMemory(&SurfaceLocal, puSurfaceLocal, sizeof(SurfaceLocal));
+        ProbeForRead(puSurfaceMore, sizeof(SurfaceMore), 1);
+        RtlCopyMemory(&SurfaceMore, puSurfaceMore, sizeof(SurfaceMore));
+        ProbeForRead(puSurfaceGlobal, sizeof(SurfaceGlobal), 1);
+        RtlCopyMemory(&SurfaceGlobal, puSurfaceGlobal, sizeof(SurfaceGlobal));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return RetVal);
+    }
+    _SEH2_END;
 
     peDdL = (PEDD_DIRECTDRAW_LOCAL)DdHmgLock(hDirectDrawLocal, ObjType_DDLOCAL_TYPE, FALSE);
 
     if (!peDdL)
         return RetVal;
 
-    pDdSurface = intDdCreateNewSurfaceObject(peDdL, hSurface, puSurfaceGlobal, puSurfaceLocal, puSurfaceMore);
+    pDdSurface = intDdCreateNewSurfaceObject(peDdL, hSurface, &SurfaceGlobal, &SurfaceLocal, &SurfaceMore);
     if (!pDdSurface)
     {
-        InterlockedDecrement((VOID*)&peDdL->pobj.cExclusiveLock);
+        DdHmgUnlockObject(peDdL);
         return RetVal;
     }
 
     RetVal = pDdSurface->pobj.hHmgr;
 
-    InterlockedDecrement((VOID*)&pDdSurface->pobj.cExclusiveLock);
-    InterlockedDecrement((VOID*)&peDdL->pobj.cExclusiveLock);
+    DdHmgUnlockObject(pDdSurface);
+    DdHmgUnlockObject(peDdL);
 
     return RetVal;
 }

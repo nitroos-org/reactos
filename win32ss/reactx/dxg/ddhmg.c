@@ -166,7 +166,7 @@ DdHmgLock(HANDLE DdHandle, UCHAR ObjectType, BOOLEAN LockOwned)
                  ( pEntry->FullUnique == (((ULONG_PTR)DdHandle >> 21) & 0x7FF) ) &&
                  ( !pEntry->pobj->cExclusiveLock ) )
             {
-                InterlockedIncrement((VOID*)&pEntry->pobj->cExclusiveLock);
+                InterlockedIncrement16((SHORT volatile *)&pEntry->pobj->cExclusiveLock);
                 pEntry->pobj->Tid = KeGetCurrentThread();
                 Object = pEntry->pobj;
             }
@@ -179,6 +179,33 @@ DdHmgLock(HANDLE DdHandle, UCHAR ObjectType, BOOLEAN LockOwned)
     }
 
     return Object;
+}
+
+/*++
+* @name DdHmgUnlockObject
+* @implemented
+*
+* The function DdHmgUnlockObject is used internally in dxg.sys
+* It drops the exclusive lock that DdHmgLock or DdHmgAlloc took
+*
+* @param PVOID pObject
+* The locked object. NULL is ignored.
+*
+* @remarks.
+* Only used internally in dxg.sys. A count that is already zero is
+* left alone, so an unbalanced call cannot wrap it.
+*--*/
+VOID
+FASTCALL
+DdHmgUnlockObject(PVOID pObject)
+{
+    PDD_BASEOBJECT pobj = (PDD_BASEOBJECT)pObject;
+
+    /* An unlock of an object that is not locked is a caller error */
+    ASSERT(!pobj || pobj->cExclusiveLock);
+
+    if (pobj && pobj->cExclusiveLock)
+        InterlockedDecrement16((SHORT volatile *)&pobj->cExclusiveLock);
 }
 
 /*++
@@ -296,7 +323,7 @@ DdGetFreeHandle(UCHAR objType)
         if (!mAllocMem)
             return 0;
 
-        memmove(&mAllocMem, gpentDdHmgr, sizeof(DD_ENTRY) * gcSizeDdHmgr);
+        memcpy(mAllocMem, gpentDdHmgr, sizeof(DD_ENTRY) * gcSizeDdHmgr);
         gcSizeDdHmgr = mAllocEntries;
         gpentDdHmgrLast = gpentDdHmgr;
         EngFreeMem(gpentDdHmgr);
@@ -329,7 +356,8 @@ DdGetFreeHandle(UCHAR objType)
 *
 * @return
 * Handle if object is not locked by objLock
-* Object if lock is set in objLock
+* Pointer to the locked object (not to its handle table entry) if lock is
+* set in objLock; its handle is in the hHmgr member
 * 0 if it fails.
 *
 * @remarks.
@@ -366,7 +394,7 @@ DdHmgAlloc(ULONG objSize, CHAR objType, BOOLEAN objLock)
 
         if (objLock)
         {
-            InterlockedIncrement((VOID*)&pEntry->pobj->cExclusiveLock);
+            InterlockedIncrement16((SHORT volatile *)&pEntry->pobj->cExclusiveLock);
             pEntry->pobj->Tid = KeGetCurrentThread();
         }
         pEntry->pobj->hHmgr = DdHandle;
@@ -377,7 +405,8 @@ DdHmgAlloc(ULONG objSize, CHAR objType, BOOLEAN objLock)
         if (!objLock)
            return DdHandle;
 
-        return (HANDLE)pEntry;
+        /* The object, not the table entry: the table can move once the semaphore is released */
+        return (HANDLE)pObject;
     }
 
     EngReleaseSemaphore(ghsemHmgr);
