@@ -18,6 +18,7 @@
 #include <sddl.h>
 #include <aclapi.h>
 #include <vcdioctl.h>
+#include <dbt.h>
 
 #define SECTOR 2048
 #define LBA_PT_L 18
@@ -863,6 +864,241 @@ START_TEST(ShellEject)
     CloseHandle(Disk);
 
 Cleanup:
+    DeleteFileW(Path);
+    HeapFree(GetProcessHeap(), 0, Iso);
+}
+
+/*
+ * A mounted disc image is a drive that appears and goes: WM_DEVICECHANGE with DBT_DEVICEARRIVAL and
+ * DBT_DEVICEREMOVECOMPLETE of a DBT_DEVTYP_VOLUME, the unit mask of the letter. The driver makes the drive letter
+ * itself, so the virtual disk API sends the message (DefineDosDevice does it for the letters it defines).
+ * Windows behaviour is ASSUMED (the same two messages for a virtual disc drive; the flag DBTF_MEDIA is not tested):
+ * VERIFY ON ORACLE, see WINDOWS-ROWS-NEEDED-EJBCAST.md.
+ */
+/*
+ * No time is asserted for the calls themselves: DetachVirtualDisk on Windows 10 takes 38-42 ms (mean) and 109 ms at most,
+ * ours takes about as long as the lock of the volume (a few tens of milliseconds; it was a second or more while
+ * the lock waited for the next scan of the lazy writer, see CcWaitForCurrentLazyWriterActivity), and the broadcast of
+ * the call waits for the windows for BROADCAST_WAIT_MS (150 ms, virtdisk.dll) at most. That wait is a design limit
+ * of ours, not a Windows number, and a test of the call that has this thread's own window to wait for (it does not
+ * take messages while it is in the call) would measure that limit. The time is only traced (WINETEST_DEBUG=2).
+ * What is asserted below is the reason for the limit: a window that does not take messages does not hold the call for
+ * the time SendMessageTimeout of the broadcast would wait for it, SEND_TIMEOUT_MS (500 ms, virtdisk.dll).
+ */
+#define SEND_TIMEOUT_MS 500
+static DWORD s_ArrivalMask, s_RemovalMask, s_OtherCount, s_Seq, s_ArrivalSeq, s_RemovalSeq;
+
+static LRESULT CALLBACK DeviceChangeProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    if (Msg == WM_DEVICECHANGE && (wParam == DBT_DEVICEARRIVAL || wParam == DBT_DEVICEREMOVECOMPLETE) && lParam)
+    {
+        DEV_BROADCAST_HDR *Hdr = (DEV_BROADCAST_HDR *)lParam;
+
+        if (Hdr->dbch_devicetype == DBT_DEVTYP_VOLUME)
+        {
+            DWORD Mask = ((DEV_BROADCAST_VOLUME *)lParam)->dbcv_unitmask;
+
+            if (wParam == DBT_DEVICEARRIVAL)
+            {
+                if (!s_ArrivalMask)
+                    s_ArrivalSeq = ++s_Seq;
+                s_ArrivalMask |= Mask;
+            }
+            else
+            {
+                if (!s_RemovalMask)
+                    s_RemovalSeq = ++s_Seq;
+                s_RemovalMask |= Mask;
+            }
+        }
+        else
+        {
+            s_OtherCount++;
+        }
+        return TRUE;
+    }
+    return DefWindowProcW(hWnd, Msg, wParam, lParam);
+}
+
+static BOOL PumpUntil(DWORD *pMask, DWORD Bit)
+{
+    DWORD Start = GetTickCount();
+    MSG Msg;
+
+    while (!(*pMask & Bit) && GetTickCount() - Start < 5000)
+    {
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage(&Msg);
+            DispatchMessageW(&Msg);
+        }
+        Sleep(20);
+    }
+    return (*pMask & Bit) != 0;
+}
+
+START_TEST(DeviceChange)
+{
+    BYTE *Iso;
+    DWORD Size, Error, Start, Elapsed;
+    WCHAR Path[MAX_PATH];
+    HANDLE Disk = NULL;
+    WCHAR Letter;
+    WNDCLASSW Class = { 0 };
+    HWND hWnd;
+
+    Class.lpfnWndProc = DeviceChangeProc;
+    Class.hInstance = GetModuleHandleW(NULL);
+    Class.lpszClassName = L"VirtDiskDeviceChange";
+    RegisterClassW(&Class);
+    hWnd = CreateWindowW(Class.lpszClassName, L"vdk", WS_OVERLAPPED, 0, 0, 10, 10, NULL, NULL, Class.hInstance, NULL);
+    if (hWnd == NULL)
+    {
+        skip("no window\n");
+        return;
+    }
+
+    Iso = BuildIso(&Size);
+    if (Iso == NULL || !WriteImage(Iso, Size, Path))
+    {
+        skip("cannot write the image\n");
+        DestroyWindow(hWnd);
+        return;
+    }
+
+    Error = OpenIso(Path, &Disk);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS)
+        goto Cleanup;
+    Error = AttachPermanent(Disk);
+    ok_dec(Error, ERROR_SUCCESS);
+    Letter = (Error == ERROR_SUCCESS) ? DriveOf(Disk) : 0;
+    if (Letter == 0)
+    {
+        CloseHandle(Disk);
+        goto Cleanup;
+    }
+
+    ok(PumpUntil(&s_ArrivalMask, 1UL << (Letter - L'A')), "no DBT_DEVICEARRIVAL for %c: (mask %08lx)\n", Letter, s_ArrivalMask);
+
+    /* at once after the attach, no wait: the detach has to succeed, and as fast as without the broadcast */
+    Start = GetTickCount();
+    Error = DetachVirtualDisk(Disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+    Elapsed = GetTickCount() - Start;
+    ok_dec(Error, ERROR_SUCCESS);
+    trace("DetachVirtualDisk right after the attach took %lu ms\n", Elapsed);
+    ok(PumpUntil(&s_RemovalMask, 1UL << (Letter - L'A')), "no DBT_DEVICEREMOVECOMPLETE for %c: (mask %08lx)\n", Letter, s_RemovalMask);
+    ok(s_ArrivalSeq && s_RemovalSeq && s_ArrivalSeq < s_RemovalSeq, "the removal came before the arrival: %lu %lu\n", s_ArrivalSeq, s_RemovalSeq);
+    CloseHandle(Disk);
+
+Cleanup:
+    DestroyWindow(hWnd);
+    DeleteFileW(Path);
+    HeapFree(GetProcessHeap(), 0, Iso);
+}
+
+/*
+ * The broadcast must not make AttachVirtualDisk / DetachVirtualDisk wait for windows: one top-level window whose
+ * thread does not pump messages for two seconds (a thread that waits for the very caller of the API, in a real
+ * application) is a window that only times out after the whole send timeout. The calls have to return well before
+ * that, and a second window that does pump still gets the arrival and the removal.
+ */
+static HANDLE s_StuckReady;
+
+static DWORD WINAPI StuckWindowThread(PVOID Param)
+{
+    WNDCLASSW Class = { 0 };
+    HWND hWnd;
+    MSG Msg;
+    DWORD End;
+
+    Class.lpfnWndProc = DefWindowProcW;
+    Class.hInstance = GetModuleHandleW(NULL);
+    Class.lpszClassName = L"VirtDiskStuckWindow";
+    RegisterClassW(&Class);
+    hWnd = CreateWindowW(Class.lpszClassName, L"stuck", WS_OVERLAPPED, 0, 0, 10, 10, NULL, NULL, Class.hInstance, NULL);
+    SetEvent(s_StuckReady);
+    /* no message is taken for a while */
+    Sleep(PtrToUlong(Param));
+    End = GetTickCount() + 1000;
+    while (GetTickCount() < End)
+    {
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&Msg);
+        Sleep(10);
+    }
+    DestroyWindow(hWnd);
+    return 0;
+}
+
+START_TEST(DeviceChangeStuckWindow)
+{
+    BYTE *Iso;
+    DWORD Size, Error, Start, AttachMs, DetachMs;
+    WCHAR Path[MAX_PATH];
+    HANDLE Disk = NULL, Thread;
+    WCHAR Letter;
+    WNDCLASSW Class = { 0 };
+    HWND hWnd;
+
+    s_ArrivalMask = s_RemovalMask = 0;
+    Class.lpfnWndProc = DeviceChangeProc;
+    Class.hInstance = GetModuleHandleW(NULL);
+    Class.lpszClassName = L"VirtDiskDeviceChange2";
+    RegisterClassW(&Class);
+    hWnd = CreateWindowW(Class.lpszClassName, L"vdk", WS_OVERLAPPED, 0, 0, 10, 10, NULL, NULL, Class.hInstance, NULL);
+    s_StuckReady = CreateEventW(NULL, FALSE, FALSE, NULL);
+    Iso = BuildIso(&Size);
+    if (hWnd == NULL || s_StuckReady == NULL || Iso == NULL || !WriteImage(Iso, Size, Path))
+    {
+        skip("cannot set the test up\n");
+        return;
+    }
+
+    /* stuck for 2.5 s: the attach and the detach each find it, one after the other */
+    Thread = CreateThread(NULL, 0, StuckWindowThread, UlongToPtr(2500), 0, NULL);
+    WaitForSingleObject(s_StuckReady, 5000);
+
+    Error = OpenIso(Path, &Disk);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS)
+        goto Cleanup;
+    Start = GetTickCount();
+    Error = AttachPermanent(Disk);
+    AttachMs = GetTickCount() - Start;
+    ok_dec(Error, ERROR_SUCCESS);
+    Letter = (Error == ERROR_SUCCESS) ? DriveOf(Disk) : 0;
+    if (Letter == 0)
+    {
+        CloseHandle(Disk);
+        goto Cleanup;
+    }
+    trace("AttachVirtualDisk took %lu ms with one window that does not take messages\n", AttachMs);
+    ok(AttachMs < SEND_TIMEOUT_MS, "AttachVirtualDisk took %lu ms with one window that does not take messages\n", AttachMs);
+    ok(PumpUntil(&s_ArrivalMask, 1UL << (Letter - L'A')), "no DBT_DEVICEARRIVAL for %c: (mask %08lx)\n", Letter, s_ArrivalMask);
+
+    /* Whoever reads the new drive on the arrival (Explorer does) keeps the volume in use for a few seconds, and the
+       detach waits for the lock: let that pass, and give the detach its own window that does not take messages */
+    WaitForSingleObject(Thread, 6000);
+    CloseHandle(Thread);
+    Sleep(5000);
+    Thread = CreateThread(NULL, 0, StuckWindowThread, UlongToPtr(2500), 0, NULL);
+    WaitForSingleObject(s_StuckReady, 5000);
+
+    Start = GetTickCount();
+    Error = DetachVirtualDisk(Disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+    DetachMs = GetTickCount() - Start;
+    ok_dec(Error, ERROR_SUCCESS);
+    trace("DetachVirtualDisk took %lu ms with one window that does not take messages\n", DetachMs);
+    ok(DetachMs < SEND_TIMEOUT_MS, "DetachVirtualDisk took %lu ms with one window that does not take messages\n", DetachMs);
+    ok(PumpUntil(&s_RemovalMask, 1UL << (Letter - L'A')), "no DBT_DEVICEREMOVECOMPLETE for %c: (mask %08lx)\n", Letter, s_RemovalMask);
+    CloseHandle(Disk);
+
+Cleanup:
+    WaitForSingleObject(Thread, 6000);
+    CloseHandle(Thread);
+    CloseHandle(s_StuckReady);
+    DestroyWindow(hWnd);
     DeleteFileW(Path);
     HeapFree(GetProcessHeap(), 0, Iso);
 }
