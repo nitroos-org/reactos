@@ -354,9 +354,10 @@ IntDdePostMessageHook(
               break;
       }
 
-      if (Object)
+      /* A bitmap or palette the posting process owns goes to the receiving process. The handle comes from the
+         poster's data: an object of another owner, or a public one, keeps its owner */
+      if (Object && GreGetObjectOwner(Object) == GDI_OBJ_HMGR_POWNED)
       {
-         // Give gdi object to the other process.
          GreSetObjectOwner(Object, pWnd->head.pti->ppi->W32Pid);
       }
 
