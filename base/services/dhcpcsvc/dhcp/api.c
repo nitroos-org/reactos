@@ -110,6 +110,17 @@ GetVendorOption(
     return NULL;
 }
 
+/* What a call of RequestParams may ask and get: the ids of the options of a lease are one byte, one stored option is not
+   longer than what the parser can join from one received datagram (the receive buffer after the fixed part and the cookie,
+   plus file and sname when they carry options), and the reply is bounded as a whole. The bound caps the reply; the storage
+   of an option is exact. A renewal that a caller starts is not started again within that many milliseconds while the
+   adapter is not bound. */
+#define DHCP_RPC_MAX_OPTION_ID  255
+#define DHCP_RPC_MAX_OPTION_LEN (DHCP_RECEIVE_MAX - DHCP_FIXED_NON_UDP - 4 + DHCP_FILE_LEN + DHCP_SNAME_LEN)
+#define DHCP_RPC_RENEW_INTERVAL 10000
+#define DHCP_RPC_MAX_PARAMS     1024
+#define DHCP_RPC_MAX_REPLY      0x100000
+
 /* This represents the service portion of the DHCP client API */
 
 /* Function 0 */
@@ -401,6 +412,7 @@ Server_RequestParams(
     PDHCP_ADAPTER Adapter;
     DHCPCAPI_RESULT_ARRAY *Results = NULL;
     DWORD i, dwReturnCount, dwReturnLength;
+    ULONGLONG ReturnLength = 0;
     DWORD OptionId, DataSize, Offset, Index;
     PBYTE Data, OptionPtr;
     struct option_data *Options;
@@ -428,6 +440,21 @@ Server_RequestParams(
         }
     }
 #endif
+
+    /* the caller's block of options: it may be missing, its array may be missing, and every id must name one of the 256
+       options of a lease (a vendor id is one byte of the vendor options) */
+    if (RecdParams == NULL || RecdResults == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    if (RecdParams->nParams > DHCP_RPC_MAX_PARAMS ||
+        (RecdParams->nParams != 0 && RecdParams->Params == NULL))
+        return ERROR_INVALID_PARAMETER;
+
+    for (i = 0; i < RecdParams->nParams; i++)
+    {
+        if (RecdParams->Params[i].OptionId > DHCP_RPC_MAX_OPTION_ID)
+            return ERROR_INVALID_PARAMETER;
+    }
 
     ApiLock();
 
@@ -461,15 +488,22 @@ Server_RequestParams(
             if (RecdParams->Params[i].IsVendor == FALSE)
             {
                 DPRINT("Option %u: Length %d \n", OptionId, Options[OptionId].len);
-                if (Options[OptionId].len != 0)
+                if (Options[OptionId].len < 0 || Options[OptionId].len > DHCP_RPC_MAX_OPTION_LEN)
                 {
-                    dwReturnLength += Options[OptionId].len;
+                    ret = ERROR_INVALID_DATA;
+                    goto done;
+                }
+                if (Options[OptionId].len != 0 && Options[OptionId].data != NULL)
+                {
+                    ReturnLength += Options[OptionId].len;
                     dwReturnCount++;
                 }
             }
             else
             {
-                if (Options[DHO_VENDOR_ENCAPSULATED_OPTIONS].len != 0)
+                if (Options[DHO_VENDOR_ENCAPSULATED_OPTIONS].len > 0 &&
+                    Options[DHO_VENDOR_ENCAPSULATED_OPTIONS].len <= DHCP_RPC_MAX_OPTION_LEN &&
+                    Options[DHO_VENDOR_ENCAPSULATED_OPTIONS].data != NULL)
                 {
                     DPRINT("Have vendor options!\n");
                     OptionPtr = GetVendorOption(Options[DHO_VENDOR_ENCAPSULATED_OPTIONS].data,
@@ -478,13 +512,21 @@ Server_RequestParams(
                     if (OptionPtr)
                     {
                         DPRINT("Vendor option %lu: Length %lu\n", OptionId, (DWORD)*(OptionPtr + 1));
-                        dwReturnLength += (DWORD)*(OptionPtr + 1);
+                        ReturnLength += (DWORD)*(OptionPtr + 1);
                         dwReturnCount++;
                     }
                 }
             }
+
+            /* summed in 64 bits, so that the sum cannot wrap */
+            if (ReturnLength > DHCP_RPC_MAX_REPLY)
+            {
+                ret = ERROR_INVALID_PARAMETER;
+                goto done;
+            }
         }
 
+        dwReturnLength = (DWORD)ReturnLength;
         DPRINT("Return count: %lu  Return length: %lu\n", dwReturnCount, dwReturnLength);
 
         Results = MIDL_user_allocate(sizeof(DHCPCAPI_RESULT_ARRAY));
@@ -526,7 +568,7 @@ Server_RequestParams(
 
                 DPRINT("Option %u: Length %d \n", OptionId, DataSize);
 
-                if (DataSize != 0)
+                if (DataSize != 0 && Data != NULL)
                 {
                     Results->Results[Index].OptionId = OptionId;
                     Results->Results[Index].IsVendor = FALSE;
@@ -541,7 +583,9 @@ Server_RequestParams(
             }
             else
             {
-                if (Options[DHO_VENDOR_ENCAPSULATED_OPTIONS].len != 0)
+                if (Options[DHO_VENDOR_ENCAPSULATED_OPTIONS].len > 0 &&
+                    Options[DHO_VENDOR_ENCAPSULATED_OPTIONS].len <= DHCP_RPC_MAX_OPTION_LEN &&
+                    Options[DHO_VENDOR_ENCAPSULATED_OPTIONS].data != NULL)
                 {
                     DPRINT1("Have vendor options!\n");
                     OptionPtr = GetVendorOption(Options[DHO_VENDOR_ENCAPSULATED_OPTIONS].data,
@@ -569,9 +613,20 @@ Server_RequestParams(
         }
 
         *RecdResults = Results;
+        Results = NULL;
     }
 
 done:
+    /* a reply that was not given to the caller is not kept */
+    if (Results != NULL)
+    {
+        if (Results->Results)
+            MIDL_user_free(Results->Results);
+        if (Results->Data)
+            MIDL_user_free(Results->Data);
+        MIDL_user_free(Results);
+    }
+
     ApiUnlock();
 
     return ret;
