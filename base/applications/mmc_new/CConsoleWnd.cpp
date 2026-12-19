@@ -113,6 +113,11 @@ CConsoleWnd::OnDestroy(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandl
 {
     /* The snap-ins of this view are told before the windows go. Not while one of their commands is running (it may have
        closed this window itself): that waits until the command returns. */
+    /* the menu objects of this window hold the snap-in: they go before the pane. A command that is running holds its own
+       references. */
+    ReleaseSnapinMenu(MENU_CONTEXT);
+    ReleaseSnapinMenu(MENU_ACTION);
+
     CResultPane *pResult = m_pResult;
     m_pResult = NULL;
     if (pResult)
@@ -1241,6 +1246,7 @@ done:
 VOID
 CConsoleWnd::ReleaseSnapinMenu(int Which)
 {
+    CBusyScope Busy;
     SNAPINMENU Old = m_Menus[Which];
     ZeroMemory(&m_Menus[Which], sizeof(SNAPINMENU));
 
