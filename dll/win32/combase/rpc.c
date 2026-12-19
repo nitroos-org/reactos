@@ -2059,6 +2059,25 @@ BOOL rpc_call_from_other_process(void)
     return tlsdata && tlsdata->call_from_other_process;
 }
 
+/* the thread's state of the calls it executes, saved around a stub's Invoke */
+struct call_state
+{
+    struct tlsdata *tlsdata;
+    GUID causality_id;
+    IRpcChannelBuffer *call_chan;
+    BOOL from_other_process;
+};
+
+static void restore_call_state(BOOL normal, void *arg)
+{
+    struct call_state *saved = arg;
+
+    saved->tlsdata->pending_call_count_server--;
+    saved->tlsdata->call_from_other_process = saved->from_other_process;
+    saved->tlsdata->call_chan = saved->call_chan;
+    saved->tlsdata->causality_id = saved->causality_id;
+}
+
 void rpc_execute_call(struct dispatch_params *params)
 {
     struct message_state *message_state = NULL;
@@ -2067,9 +2086,7 @@ void rpc_execute_call(struct dispatch_params *params)
     ORPCTHIS orpcthis;
     ORPC_EXTENT_ARRAY orpc_ext_array;
     WIRE_ORPC_EXTENT *first_wire_orpc_extent;
-    GUID old_causality_id;
-    IRpcChannelBuffer *old_call_chan;
-    BOOL old_from_other_process;
+    struct call_state saved;
     struct tlsdata *tlsdata;
     struct apartment *apt;
 
@@ -2162,18 +2179,20 @@ void rpc_execute_call(struct dispatch_params *params)
     /* save the old causality ID - note: any calls executed while processing
      * messages received during the SendReceive will appear to originate from
      * this call - this should be checked with what Windows does */
-    old_causality_id = tlsdata->causality_id;
-    old_call_chan = tlsdata->call_chan;
-    old_from_other_process = tlsdata->call_from_other_process;
+    saved.tlsdata = tlsdata;
+    saved.causality_id = tlsdata->causality_id;
+    saved.call_chan = tlsdata->call_chan;
+    saved.from_other_process = tlsdata->call_from_other_process;
     tlsdata->causality_id = orpcthis.cid;
     tlsdata->call_chan = params->chan;
     tlsdata->call_from_other_process = params->from_other_process;
     tlsdata->pending_call_count_server++;
-    params->hr = IRpcStubBuffer_Invoke(params->stub, params->msg, params->chan);
-    tlsdata->pending_call_count_server--;
-    tlsdata->call_from_other_process = old_from_other_process;
-    tlsdata->call_chan = old_call_chan;
-    tlsdata->causality_id = old_causality_id;
+    /* the thread's call state is put back also when a stub lets an exception through */
+    __TRY
+    {
+        params->hr = IRpcStubBuffer_Invoke(params->stub, params->msg, params->chan);
+    }
+    __FINALLY_CTX(restore_call_state, &saved)
 
     /* the invoke allocated a new buffer, so free the old one */
     if (message_state->bypass_rpcrt && original_buffer != msg->Buffer)
