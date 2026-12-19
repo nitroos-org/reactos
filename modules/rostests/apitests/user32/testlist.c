@@ -303,6 +303,7 @@ extern void func_CallbackFault(void);
 extern void func_CreateDesktopEx(void);
 extern void func_DesktopHeapLeak(void);
 extern void func_LayeredPropLeak(void);
+extern void func_UpdateLayeredChild(void);
 extern void func_DesktopChildStart(void);
 extern void func_DesktopLabels(void);
 extern void func_DesktopViewNoAddressSpace(void);
@@ -606,6 +607,7 @@ const struct test winetest_testlist[] =
     { "CreateDesktopEx", func_CreateDesktopEx },
     { "DesktopHeapLeak", func_DesktopHeapLeak },
     { "LayeredPropLeak", func_LayeredPropLeak },
+    { "UpdateLayeredChild", func_UpdateLayeredChild },
     { "DesktopChildStart", func_DesktopChildStart },
     { "DesktopLabels", func_DesktopLabels },
     { "DesktopViewNoAddressSpace", func_DesktopViewNoAddressSpace },

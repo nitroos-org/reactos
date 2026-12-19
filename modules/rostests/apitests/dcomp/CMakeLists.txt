@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     Composition.c
     DCompositionCreateDevice.c
+    LayeredChildTarget.c
     testlist.c)
 
 add_executable(dcomp_apitest ${SOURCE})
