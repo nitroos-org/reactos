@@ -46,6 +46,89 @@ SameSelection(const DM_SELECTION *a, const DM_SELECTION *b)
            a->Number == b->Number && a->Offset == b->Offset;
 }
 
+static PDM_MODEL
+OneDiskModel(ULONG LayoutError)
+{
+    DM_DISK_INPUT Input;
+    PDM_DISK Disk = NULL;
+    PDM_MODEL Model = DmCreateModel();
+
+    ZeroMemory(&Input, sizeof(Input));
+    Input.Device = DM_DEV_DISK;
+    Input.Number = 9;
+    Input.BytesPerSector = 512;
+    Input.DiskLength = 1024ULL * 1024 * 1024;
+    Input.HasMedia = TRUE;
+    Input.LayoutError = LayoutError;
+    Input.BusType = 0xFF;
+    Input.ScsiPath = Input.ScsiTarget = Input.ScsiLun = -1;
+    ok(Model && DmBuildDisk(&Input, &Disk) && DmAddDisk(Model, Disk), "could not make a model\n");
+    return Model;
+}
+
+/* a disk the user may not open: listed, the actions that change it unavailable, the reason said, a banner shown */
+static VOID
+Test_NeedsAdmin(VOID)
+{
+    HWND hFrame = MakeFrame(), hView, hBanner, hDisks;
+    PDM_MODEL Model;
+    PDM_DISK Disk;
+    HMENU hMenu;
+    int Item, Count, Grayed = 0;
+
+    hView = DmViewCreate(hFrame, IDC_VIEW);
+    ok(hView != NULL, "no view\n");
+    if (hView == NULL)
+        return;
+    MoveWindow(hView, 0, 0, 640, 480, TRUE);
+    hBanner = GetDlgItem(hView, IDC_BANNER);
+    hDisks = GetDlgItem(hView, IDC_DISKLIST);
+    ok(hBanner != NULL, "the view has no banner\n");
+
+    /* an ordinary model: no banner */
+    DmViewSetModel(hView, OneDiskModel(ERROR_NOT_READY));
+    ok(!IsWindowVisible(hBanner) && !(GetWindowLongW(hBanner, GWL_STYLE) & WS_VISIBLE), "banner without a refused disk\n");
+
+    /* a refused disk */
+    Model = OneDiskModel(ERROR_ACCESS_DENIED);
+    Disk = Model->Disks[0];
+    DmViewSetModel(hView, Model);
+    ok(GetWindowLongW(hBanner, GWL_STYLE) & WS_VISIBLE, "no banner for a refused disk\n");
+    ok(ListView_GetItemCount(hDisks) == 1, "the refused disk is listed\n");
+    SelectItem(hDisks, 0);
+
+    hMenu = CreatePopupMenu();
+    ok(DmViewBuildMenu(hView, hMenu, TRUE), "the refused disk is not selected\n");
+    Count = GetMenuItemCount(hMenu);
+    for (Item = 0; Item < Count; Item++)
+    {
+        UINT Id = GetMenuItemID(hMenu, Item);
+
+        if (Id >= ID_ACT_FIRST && Id <= ID_ACT_LAST && Id != ID_RESCAN && (GetMenuState(hMenu, Id, MF_BYCOMMAND) & MF_GRAYED))
+            Grayed++;
+    }
+    ok(Grayed >= 3, "the actions that change the disk are grayed: %d\n", Grayed);
+    ok((GetMenuState(hMenu, ID_INIT_DISK, MF_BYCOMMAND) & MF_GRAYED) || GetMenuState(hMenu, ID_INIT_DISK, MF_BYCOMMAND) == (UINT)-1,
+       "Initialize Disk is not available\n");
+    {
+        UINT State = GetMenuState(hMenu, ID_RESCAN, MF_BYCOMMAND);
+
+        ok(State == (UINT)-1 || !(State & MF_GRAYED), "Rescan stays available when it is offered\n");
+    }
+    DestroyMenu(hMenu);
+
+    ok(ActionsWhy(ID_INIT_DISK, Disk, NULL) == IDS_WHY_NEEDS_ADMIN, "Initialize Disk: the reason is the administrator\n");
+    ok(ActionsWhy(ID_NEW_VOLUME, Disk, NULL) == IDS_WHY_NEEDS_ADMIN, "New Volume: the same\n");
+    ok(ActionsWhy(ID_RESCAN, Disk, NULL) == 0, "Rescan has no reason\n");
+
+    /* a disk that is unreadable for another reason keeps its old reason */
+    Model = OneDiskModel(ERROR_NOT_READY);
+    Disk = Model->Disks[0];
+    DmViewSetModel(hView, Model);
+    ok(ActionsWhy(ID_INIT_DISK, Disk, NULL) == IDS_WHY_DISK_STATE, "another error: the old reason\n");
+    DestroyWindow(hFrame);
+}
+
 /* ---------------------------------------------------------------- the window goes away during an action */
 
 typedef struct _GONE
@@ -53,6 +136,7 @@ typedef struct _GONE
     HWND hFrame;
     BOOL Destroy;
     BOOL Result;
+    int Pumped;
 } GONE;
 
 /* An action that is slow: it lets messages through for a while, and the window of the view is destroyed in the middle of it
@@ -70,6 +154,7 @@ SlowAction(HWND hOwner, PVOID Context)
     {
         while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
         {
+            Gone->Pumped++;
             TranslateMessage(&Msg);
             DispatchMessageW(&Msg);
         }
@@ -82,30 +167,37 @@ Test_WindowGoneDuringAction(VOID)
 {
     GONE Gone;
     HWND hFrame, hView;
+    BOOL Ran;
 
     /* the window is destroyed while the action runs, and the action asks for a refresh when it ends */
     hFrame = MakeFrame();
-    hView = MakeView(hFrame);
+    hView = DmViewCreate(hFrame, IDC_VIEW);
     ok(hView != NULL, "no view\n");
     if (hView == NULL)
         return;
+    MoveWindow(hView, 0, 0, 640, 480, TRUE);
+    DmViewSetModel(hView, OneDiskModel(ERROR_NOT_READY));
     Gone.hFrame = hFrame;
     Gone.Destroy = TRUE;
     Gone.Result = TRUE;
-    ok(DmViewRunTestAction(hView, SlowAction, &Gone), "the action ran\n");
+    Gone.Pumped = 0;
+    Ran = DmViewRunTestAction(hView, SlowAction, &Gone);
+    ok(Ran, "the action ran\n");
     ok(!IsWindow(hView) && !IsWindow(hFrame), "the window is gone\n");
 
     /* the same, the action asks for nothing after it */
     hFrame = MakeFrame();
-    hView = MakeView(hFrame);
+    hView = DmViewCreate(hFrame, IDC_VIEW);
+    DmViewSetModel(hView, OneDiskModel(ERROR_NOT_READY));
     Gone.hFrame = hFrame;
     Gone.Result = FALSE;
     ok(DmViewRunTestAction(hView, SlowAction, &Gone), "the second action ran\n");
     ok(!IsWindow(hView), "the window is gone again\n");
 
-    /* a view that stays works as before, and its own action can run */
+    /* nothing is left running: a view that stays works as before, and its own action can run */
     hFrame = MakeFrame();
-    hView = MakeView(hFrame);
+    hView = DmViewCreate(hFrame, IDC_VIEW);
+    DmViewSetModel(hView, OneDiskModel(ERROR_NOT_READY));
     Gone.hFrame = hFrame;
     Gone.Destroy = FALSE;
     Gone.Result = TRUE;
@@ -127,8 +219,9 @@ START_TEST(DiskView)
 
     ok(DmUiInit(GetModuleHandleW(NULL)), "DmUiInit failed, %lu\n", GetLastError());
     ok(DmUiInit(GetModuleHandleW(NULL)), "DmUiInit a second time failed\n");
-    ok(GetClassInfoW(GetModuleHandleW(NULL), DMVIEW_CLASS, &Class), "the view class is not registered\n");
+    Test_NeedsAdmin();
     Test_WindowGoneDuringAction();
+    ok(GetClassInfoW(GetModuleHandleW(NULL), DMVIEW_CLASS, &Class), "the view class is not registered\n");
 
     hFrame1 = MakeFrame();
     hFrame2 = MakeFrame();

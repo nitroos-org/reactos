@@ -69,6 +69,7 @@ AddReg=Classes
 11,,dmime.dll,1
 11,,dmloader.dll,1
 11,,dmscript.dll,1
+11,,dmsnapin.dll,1
 11,,dmstyle.dll,1
 11,,dmusic.dll,1
 11,,dplayx.dll,1

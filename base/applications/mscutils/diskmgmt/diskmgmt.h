@@ -47,6 +47,7 @@ extern HFONT g_hFontBold;
 
 /* graphview.c */
 BOOL GraphRegisterClass(HINSTANCE hInstance);
+VOID GraphUnregisterClass(HINSTANCE hInstance);
 HWND GraphCreate(HWND hParent, UINT Id);
 VOID GraphSetModel(HWND hWnd, PDM_MODEL Model);
 VOID GraphSetSelection(HWND hWnd, const DM_SELECTION *Selection);
@@ -59,6 +60,7 @@ BOOL ShowDiskProperties(HWND hOwner, const DM_DISK *Disk);
 
 /* actions.c */
 BOOL ActionsEnabled(UINT Id, const DM_DISK *Disk, const DM_REGION *Region);
+UINT ActionsWhy(UINT Id, const DM_DISK *Disk, const DM_REGION *Region);
 BOOL ActionsReason(UINT Id, const DM_DISK *Disk, const DM_REGION *Region, PWSTR Buffer, int Count);
 VOID ActionsBuildMenu(HMENU hMenu, const DM_DISK *Disk, const DM_REGION *Region, BOOL Context);
 BOOL ActionsRun(HWND hOwner, UINT Id, const DM_DISK *Disk, const DM_REGION *Region, PDM_MODEL Model);

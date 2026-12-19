@@ -805,6 +805,12 @@ GraphRegisterClass(HINSTANCE hInstance)
     return RegisterClassExW(&wc) != 0;
 }
 
+VOID
+GraphUnregisterClass(HINSTANCE hInstance)
+{
+    UnregisterClassW(GRAPH_CLASS, hInstance);
+}
+
 HWND
 GraphCreate(HWND hParent, UINT Id)
 {

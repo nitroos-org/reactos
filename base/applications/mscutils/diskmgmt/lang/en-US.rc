@@ -536,6 +536,20 @@ END
 
 STRINGTABLE
 BEGIN
+    IDS_SNAP_DESCRIPTION    "Shows the disks, partitions and volumes of this computer and lets you create, format and delete volumes."
+    IDS_SNAP_PROVIDER       "NitroOS"
+    IDS_SNAP_VERSION        "1.0"
+    IDS_SNAP_REFRESH        "&Refresh"
+    IDS_SNAP_TOP_DISKLIST   "Top: &Disk List"
+    IDS_SNAP_TOP_VOLLIST    "Top: &Volume List"
+    IDS_SNAP_TOP_GRAPH      "Top: &Graphical View"
+    IDS_SNAP_BOT_DISKLIST   "Bottom: D&isk List"
+    IDS_SNAP_BOT_VOLLIST    "Bottom: V&olume List"
+    IDS_SNAP_BOT_GRAPH      "Bottom: G&raphical View"
+    IDS_SNAP_BOT_HIDDEN     "Bottom: &Hidden"
+    IDS_SNAP_PROPERTIES     "P&roperties"
+    IDS_WHY_NEEDS_ADMIN     "Not available: this disk needs an administrator to change it."
+    IDS_NEEDS_ADMIN_BANNER  "Some disks need an administrator: they are listed, and the actions that change them are not available."
     IDS_TARGET_VOLUME       "Disk %lu, volume %s, %s"
     IDS_TARGET_NONAME       "(no drive letter or label)"
     IDS_TARGET_EXTENDED     "Disk %lu, extended partition, %s"

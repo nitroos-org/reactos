@@ -235,6 +235,19 @@ DmSetStatusText(PDM_DISK Disk, PCWSTR Text)
 }
 
 BOOL
+DmModelAccessDenied(const DM_MODEL *Model)
+{
+    ULONG i;
+
+    if (Model == NULL)
+        return FALSE;
+    for (i = 0; i < Model->DiskCount; i++)
+        if (Model->Disks[i]->AccessDenied)
+            return TRUE;
+    return FALSE;
+}
+
+BOOL
 DmBuildDisk(const DM_DISK_INPUT *Input, PDM_DISK *Result)
 {
     PDM_DISK Disk;
@@ -264,6 +277,7 @@ DmBuildDisk(const DM_DISK_INPUT *Input, PDM_DISK *Result)
 
     if (Layout == NULL || Input->LayoutError != 0)
     {
+        Disk->AccessDenied = (Input->LayoutError == ERROR_ACCESS_DENIED);
         if (Input->Removable && !Input->HasMedia)
             DmSetStatusText(Disk, L"No Media");
         else if (Input->LayoutError == ERROR_NOT_READY)
