@@ -651,6 +651,13 @@ static char *ncalrpc_pipe_name(const char *endpoint)
 
   /* protseq=ncalrpc: supposed to use NT LPC ports,
    * but we'll implement it with named pipes for now */
+#ifdef __REACTOS__
+  /* An endpoint that starts with a backslash (an endpoint made like a pipe name, as COM does) would put two in a row
+   * after the prefix. Opening and creating the pipe take such a name as one backslash, WaitNamedPipe looks for the
+   * name as written and does not find the pipe: a client that meets all instances busy would fail at once. */
+  while (*endpoint == '\\')
+    endpoint++;
+#endif
   pipe_name = I_RpcAllocate(sizeof(prefix) + strlen(endpoint));
   strcat(strcpy(pipe_name, prefix), endpoint);
   return pipe_name;
