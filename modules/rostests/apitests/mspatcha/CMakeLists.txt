@@ -3,6 +3,8 @@ list(APPEND SOURCE
     mspatcha.c
     pe32.c
     pe32_code.c
+    pe32_rules.c
+    pe32_synth.c
     window.c
     testlist.c)
 
