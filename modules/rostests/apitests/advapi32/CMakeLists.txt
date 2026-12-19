@@ -167,6 +167,7 @@ list(APPEND SOURCE
     RegRestoreKey.c
     RegQueryInfoKey.c
     RegQueryValueExW.c
+    RegViewIEVersion.c
     RegQueryMultipleValues.c
     RegKeyNameCase.c
     RegLoadAppKey.c

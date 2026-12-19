@@ -163,6 +163,7 @@ extern void func_RegHiveFiles(void);
 extern void func_RegRestoreKey(void);
 extern void func_RegQueryInfoKey(void);
 extern void func_RegQueryValueExW(void);
+extern void func_RegViewIEVersion(void);
 extern void func_RegQueryMultipleValues(void);
 extern void func_RegKeyNameCase(void);
 extern void func_RegLoadAppKey(void);
@@ -443,6 +444,7 @@ const struct test winetest_testlist[] =
     { "RegPerformanceData", func_RegPerformanceData },
     { "InitiateShutdown", func_InitiateShutdown },
     { "RegQueryValueExW", func_RegQueryValueExW },
+    { "RegViewIEVersion", func_RegViewIEVersion },
     { "RegQueryMultipleValues", func_RegQueryMultipleValues },
     { "RegKeyNameCase", func_RegKeyNameCase },
     { "RegLoadAppKey", func_RegLoadAppKey },
