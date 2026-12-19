@@ -95,6 +95,7 @@ struct ifstub * stub_manager_new_ifstub(struct stub_manager *m, IRpcStubBuffer *
         return NULL;
     }
 
+    stub->dest_context = dest_context;
     stub->stubbuffer = sb;
     if (sb) IRpcStubBuffer_AddRef(sb);
 
@@ -159,7 +160,15 @@ static struct ifstub *stub_manager_ipid_to_ifstub(struct stub_manager *m, const 
     return result;
 }
 
-struct ifstub * stub_manager_find_ifstub(struct stub_manager *m, REFIID iid, MSHLFLAGS flags)
+static inline BOOL is_inproc_context(DWORD dest_context)
+{
+    return dest_context == MSHCTX_INPROC || dest_context == MSHCTX_CROSSCTX;
+}
+
+/* An ifstub is reused only for a marshal of the same context class: its channel tells the stub (and the user
+ * marshal routines it calls) whether the caller shares this process, so a stub made for an in-process marshal
+ * must not be named by an OBJREF that goes to another process, nor the reverse. */
+struct ifstub * stub_manager_find_ifstub(struct stub_manager *m, REFIID iid, MSHLFLAGS flags, DWORD dest_context)
 {
     struct ifstub  *result = NULL;
     struct ifstub  *ifstub;
@@ -167,7 +176,8 @@ struct ifstub * stub_manager_find_ifstub(struct stub_manager *m, REFIID iid, MSH
     EnterCriticalSection(&m->lock);
     LIST_FOR_EACH_ENTRY( ifstub, &m->ifstubs, struct ifstub, entry )
     {
-        if (IsEqualIID(iid, &ifstub->iid) && (ifstub->flags == flags))
+        if (IsEqualIID(iid, &ifstub->iid) && (ifstub->flags == flags) &&
+            is_inproc_context(ifstub->dest_context) == is_inproc_context(dest_context))
         {
             result = ifstub;
             break;

@@ -7,6 +7,7 @@ extern void func_BindServerBounds(void);
 extern void func_CallAttributes(void);
 extern void func_conn_reuse(void);
 extern void func_AnsiBindingNoEndpoint(void);
+extern void func_CorrelationCheck(void);
 extern void func_EpmRegistrant(void);
 extern void func_EpmRegistrantEnds(void);
 extern void func_generic_handle(void);
@@ -32,6 +33,7 @@ const struct test winetest_testlist[] =
     { "CallAttributes", func_CallAttributes },
     { "conn_reuse", func_conn_reuse },
     { "AnsiBindingNoEndpoint", func_AnsiBindingNoEndpoint },
+    { "CorrelationCheck", func_CorrelationCheck },
     { "EpmRegistrant", func_EpmRegistrant },
     { "EpmRegistrantEnds", func_EpmRegistrantEnds },
     { "generic_handle", func_generic_handle },

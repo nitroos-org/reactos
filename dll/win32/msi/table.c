@@ -1604,6 +1604,8 @@ static UINT TABLE_get_column_info( struct tagMSIVIEW *view,
 
 static UINT table_find_row( struct table_view *, MSIRECORD *, UINT *, UINT * );
 
+DWORD msi_duplicate_key_tls = TLS_OUT_OF_INDEXES;
+
 static UINT table_validate_new( struct table_view *tv, MSIRECORD *rec, UINT *column )
 {
     UINT r, row, i;
@@ -1643,7 +1645,11 @@ static UINT table_validate_new( struct table_view *tv, MSIRECORD *rec, UINT *col
     /* check there are no duplicate keys */
     r = table_find_row( tv, rec, &row, column );
     if (r == ERROR_SUCCESS)
+    {
+        /* seen by msi_view_modify (same thread, synchronously) for the error record */
+        if (msi_duplicate_key_tls != TLS_OUT_OF_INDEXES) TlsSetValue( msi_duplicate_key_tls, (void *)1 );
         return ERROR_FUNCTION_FAILED;
+    }
 
     return ERROR_SUCCESS;
 }
