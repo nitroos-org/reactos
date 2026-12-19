@@ -92,10 +92,17 @@ GetVendorOption(
     Offset = 0;
     while (Offset < Length)
     {
+        /* the header and the body of an entry must lie in the data; the data come from the DHCP server */
+        if (Length - Offset < 2)
+            return NULL;
+
+        OptionLength = (DWORD)*(Ptr + 1);
+        if (OptionLength > Length - Offset - 2)
+            return NULL;
+
         if ((DWORD)*Ptr == OptionId)
             return Ptr;
 
-        OptionLength = (DWORD)*(Ptr + 1);
         Offset += (OptionLength + 2);
         Ptr += (OptionLength + 2);
     }
