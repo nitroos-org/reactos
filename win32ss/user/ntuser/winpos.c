@@ -987,9 +987,10 @@ DWORD IntGetWindowBorders(DWORD Style, DWORD ExStyle)
     return adjust;
 }
 
-UINT FASTCALL
-co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
-                       POINT* MinTrack, POINT* MaxTrack)
+/* SendMsg FALSE: the values the system would give the window, without asking the window (WM_GETMINMAXINFO) */
+static UINT FASTCALL
+IntWinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
+                       POINT* MinTrack, POINT* MaxTrack, BOOL SendMsg)
 {
     MINMAXINFO MinMax;
     PMONITOR monitor;
@@ -1056,7 +1057,8 @@ co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
 
     if (!EMPTYPOINT(Window->InternalPos.MaxPos)) MinMax.ptMaxPosition = Window->InternalPos.MaxPos;
 
-    co_IntSendMessage(UserHMGetHandle(Window), WM_GETMINMAXINFO, 0, (LPARAM)&MinMax);
+    if (SendMsg)
+        co_IntSendMessage(UserHMGetHandle(Window), WM_GETMINMAXINFO, 0, (LPARAM)&MinMax);
 
     /* if the app didn't change the values, adapt them for the current monitor */
     if ((monitor = UserGetPrimaryMonitor()))
@@ -1109,6 +1111,13 @@ co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
     return 0; // FIXME: What does it return? Wine returns MINMAXINFO.
 }
 
+UINT FASTCALL
+co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
+                       POINT* MinTrack, POINT* MaxTrack)
+{
+    return IntWinPosGetMinMaxInfo(Window, MaxSize, MaxPos, MinTrack, MaxTrack, TRUE);
+}
+
 /*
  * co_WinPosRefitMaximized
  *
@@ -1146,13 +1155,34 @@ co_WinPosRefitMaximized(PDESKTOP pdesk)
             continue;
 
         UserRefObjectCo(pwnd, &Ref);
-        co_WinPosGetMinMaxInfo(pwnd, &Size, &Pos, NULL, NULL);
-        if (!(pwnd->state & WNDS_DESTROYED) && (pwnd->style & WS_MAXIMIZE) &&
-            (pwnd->rcWindow.left != Pos.x || pwnd->rcWindow.top != Pos.y ||
-             pwnd->rcWindow.right - pwnd->rcWindow.left != Size.x ||
-             pwnd->rcWindow.bottom - pwnd->rcWindow.top != Size.y))
+        /* The order measured on Windows 10: WM_WINDOWPOSCHANGING (flags NOZORDER | NOACTIVATE, the new size) first, then
+           WM_GETMINMAXINFO, then WM_WINDOWPOSCHANGED and WM_SIZE. The size for the first message is the one the system
+           would give the window; the window's answer to WM_GETMINMAXINFO decides the final rectangle. */
+        IntWinPosGetMinMaxInfo(pwnd, &Size, &Pos, NULL, NULL, FALSE);
         {
-            co_WinPosSetWindowPos(pwnd, NULL, Pos.x, Pos.y, Size.x, Size.y, SWP_NOZORDER | SWP_NOACTIVATE);
+            WINDOWPOS WinPos;
+
+            WinPos.hwnd = UserHMGetHandle(pwnd);
+            WinPos.hwndInsertAfter = NULL;
+            WinPos.x = Pos.x;
+            WinPos.y = Pos.y;
+            WinPos.cx = Size.x;
+            WinPos.cy = Size.y;
+            WinPos.flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            co_IntSendMessage(WinPos.hwnd, WM_WINDOWPOSCHANGING, 0, (LPARAM)&WinPos);
+        }
+        if (!(pwnd->state & WNDS_DESTROYED) && (pwnd->style & WS_MAXIMIZE))
+        {
+            co_WinPosGetMinMaxInfo(pwnd, &Size, &Pos, NULL, NULL);
+            if (!(pwnd->state & WNDS_DESTROYED) && (pwnd->style & WS_MAXIMIZE) &&
+                (pwnd->rcWindow.left != Pos.x || pwnd->rcWindow.top != Pos.y ||
+                 pwnd->rcWindow.right - pwnd->rcWindow.left != Size.x ||
+                 pwnd->rcWindow.bottom - pwnd->rcWindow.top != Size.y))
+            {
+                /* WM_WINDOWPOSCHANGING has been sent above */
+                co_WinPosSetWindowPos(pwnd, NULL, Pos.x, Pos.y, Size.x, Size.y,
+                                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+            }
         }
         UserDerefObjectCo(pwnd);
     }
