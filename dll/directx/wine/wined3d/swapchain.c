@@ -218,6 +218,53 @@ void CDECL wined3d_swapchain_set_window(struct wined3d_swapchain *swapchain, HWN
     swapchain->win_handle = window;
 }
 
+/* A flip-model swap chain presented to a layered child window that has had no SetLayeredWindowAttributes is
+ * shown (Windows shows it, and GetLayeredWindowAttributes keeps failing; the window system here does not draw a
+ * layered window until it has attributes or content). Mark the window as having content, once per swap chain
+ * and window, with an UpdateLayeredWindow of constant alpha 0 that draws no pixel and gives the window no
+ * attributes: a later UpdateLayeredWindow or SetLayeredWindowAttributes by the application still works. Discard
+ * and copy models, windows that are not layered children and windows that already have attributes are left
+ * alone. */
+static void swapchain_show_layered_child(struct wined3d_swapchain *swapchain)
+{
+    enum wined3d_swap_effect swap_effect = swapchain->state.desc.swap_effect;
+    HWND window = swapchain->win_handle;
+    BLENDFUNCTION blend = {AC_SRC_OVER, 0, 0, 0};
+    BITMAPINFO bmi = {{sizeof(BITMAPINFOHEADER), 1, -1, 1, 32, BI_RGB}};
+    POINT origin = {0, 0};
+    COLORREF key;
+    HBITMAP bitmap, old;
+    DWORD flags;
+    void *bits;
+    BYTE alpha;
+    HDC dc;
+
+    if (swap_effect != WINED3D_SWAP_EFFECT_FLIP_SEQUENTIAL && swap_effect != WINED3D_SWAP_EFFECT_FLIP_DISCARD)
+        return;
+    if (!swapchain->state.desc.windowed || !window || swapchain->layered_marked == window)
+        return;
+    if (!(GetWindowLongW(window, GWL_STYLE) & WS_CHILD) || !(GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_LAYERED))
+        return;
+    if (GetLayeredWindowAttributes(window, &key, &alpha, &flags))
+        return;
+
+    TRACE("Marking layered child window %p as having content.\n", window);
+    if ((dc = CreateCompatibleDC(NULL)))
+    {
+        if ((bitmap = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0)))
+        {
+            old = SelectObject(dc, bitmap);
+            if (UpdateLayeredWindow(window, NULL, NULL, NULL, dc, &origin, 0, &blend, ULW_ALPHA))
+                swapchain->layered_marked = window;
+            else
+                WARN("Cannot mark window %p, error %lu.\n", window, GetLastError());
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+        }
+        DeleteDC(dc);
+    }
+}
+
 HRESULT CDECL wined3d_swapchain_present(struct wined3d_swapchain *swapchain,
         const RECT *src_rect, const RECT *dst_rect, HWND dst_window_override,
         unsigned int swap_interval, uint32_t flags)
@@ -231,6 +278,9 @@ HRESULT CDECL wined3d_swapchain_present(struct wined3d_swapchain *swapchain,
 
     if (flags)
         FIXME("Ignoring flags %#x.\n", flags);
+
+    /* Before the lock: it can send messages to the window's thread */
+    swapchain_show_layered_child(swapchain);
 
     wined3d_mutex_lock();
 

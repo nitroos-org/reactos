@@ -4106,6 +4106,7 @@ struct wined3d_swapchain
     unsigned int swap_interval;
     unsigned int max_frame_latency;
     bool first_present_done;
+    HWND layered_marked; /* the layered child window that was marked as having content (swapchain_show_layered_child) */
 
     /* Performance tracking */
     LARGE_INTEGER last_present_time;
