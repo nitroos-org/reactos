@@ -234,8 +234,9 @@ static char *build_manifest(const PKGSPEC *s)
     n += sprintf(x + n, "<Applications><Application Id=\"App0\" Executable=\"app.exe\"%s%s%s%s>",
         entry ? " EntryPoint=\"" : "", entry ? entry : "", entry ? "\"" : "", s->appAttr ? s->appAttr : "");
     n += sprintf(x + n,
-        "<uap:VisualElements DisplayName=\"orm5\" Description=\"orm5\" BackgroundColor=\"transparent\""
-        " Square150x150Logo=\"logo.png\" Square44x44Logo=\"logo.png\"/>");
+        "<uap:VisualElements DisplayName=\"%s\" Description=\"orm5\" BackgroundColor=\"transparent\""
+        " Square150x150Logo=\"logo.png\" Square44x44Logo=\"logo.png\"%s/>",
+        s->appName ? s->appName : "orm5", s->visualAttr ? s->visualAttr : "");
     if (s->ext) n += sprintf(x + n, "<Extensions>%s</Extensions>", s->ext);
     n += sprintf(x + n, "</Application></Applications><Capabilities>%s</Capabilities>",
         s->caps ? s->caps : "<rescap:Capability Name=\"runFullTrust\"/>");

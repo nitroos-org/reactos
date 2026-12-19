@@ -1668,3 +1668,190 @@ START_TEST(AppxFind)
 out:
     AppxCleanup();
 }
+
+/* ---------------------------------------------------------------------------------------- the programs list's packages */
+
+/* The rows the programs list shows for the package with this full name: how many, and the first one */
+static DWORD user_package_rows(const WCHAR *full, APPX_USER_PACKAGE *row)
+{
+    PAPPXGETUSERPACKAGES get;
+    HMODULE client = LoadLibraryW(L"appxdeploymentclient.dll");
+    APPX_USER_PACKAGE *list = NULL;
+    DWORD count = 0, i, rows = 0;
+
+    get = client ? (PAPPXGETUSERPACKAGES)GetProcAddress(client, "AppxGetUserPackages") : NULL;
+    if (get && get(&list, &count) == ERROR_SUCCESS)
+    {
+        for (i = 0; i < count; i++)
+        {
+            if (lstrcmpiW(list[i].FullName, full)) continue;
+            if (!rows && row) *row = list[i];
+            rows++;
+        }
+        if (list) HeapFree(GetProcessHeap(), 0, list);
+    }
+    if (client) FreeLibrary(client);
+    return rows;
+}
+
+/* the removal the Uninstall button makes */
+static DWORD remove_for_user(const WCHAR *full)
+{
+    PAPPXREMOVEPACKAGEFORUSER remove;
+    HMODULE client = LoadLibraryW(L"appxdeploymentclient.dll");
+    DWORD error = ERROR_PROC_NOT_FOUND;
+
+    remove = client ? (PAPPXREMOVEPACKAGEFORUSER)GetProcAddress(client, "AppxRemovePackageForUser") : NULL;
+    if (remove) error = remove(full);
+    if (client) FreeLibrary(client);
+    return error;
+}
+
+/* The three fields of a row are the package's own: the name of its application, the common name of the publisher
+   (the subject of the test certificate), the version of the identity */
+static void check_row_fields(const char *what, const APPX_USER_PACKAGE *row, DWORD high, DWORD low)
+{
+    WCHAR publisher[64];
+
+    swprintf(publisher, ARRAYSIZE(publisher), L"AppxApitest%lu", GetCurrentProcessId());
+    ok(!lstrcmpW(row->DisplayName, L"orm5"), "%s: display name [%ls]\n", what, row->DisplayName);
+    ok(!lstrcmpW(row->Publisher, publisher), "%s: publisher [%ls], expected [%ls]\n", what, row->Publisher, publisher);
+    ok(row->VersionHigh == high && row->VersionLow == low, "%s: version %lu.%lu.%lu.%lu\n", what,
+       row->VersionHigh >> 16, row->VersionHigh & 0xffff, row->VersionLow >> 16, row->VersionLow & 0xffff);
+}
+
+/* A package registered for this user is in the list with its three fields; the removal the Uninstall button makes takes it
+   out of the list and out of the registration; the same package installed again is listed again */
+START_TEST(AppxUserPackagesLife)
+{
+    PKG t1;
+    PKGSPEC s;
+    APPX_USER_PACKAGE row;
+    DWORD error, round;
+
+    if (!setup(TRUE, TRUE)) goto out;
+    s = base_spec();
+    s.version = "2.3.4.5";
+    if (!build(&t1, &s)) goto out;
+
+    ok(!user_package_rows(t1.full, NULL), "L0: the package is listed before it is installed\n");
+    for (round = 1; round <= 2; round++)
+    {
+        expect_add(round == 1 ? "L1 install" : "L4 install again", CALLER_ADMIN, &t1, S_OK);
+        memset(&row, 0, sizeof(row));
+        ok(user_package_rows(t1.full, &row) == 1, "L%lu: the list does not have exactly one row for the package\n", round == 1 ? 1UL : 4UL);
+        check_row_fields(round == 1 ? "L2 fields" : "L4 fields", &row, (2 << 16) | 3, (4 << 16) | 5);
+
+        error = remove_for_user(t1.full);
+        ok(error == ERROR_SUCCESS, "L3: the removal for this user: %lu\n", error);
+        ok(!AppxRegistered(CALLER_ADMIN, t1.fam), "L3: the package is still registered for the user\n");
+        ok(!user_package_rows(t1.full, NULL), "L3: the list still has the removed package\n");
+        ok(!AppxFolderExists(t1.full), "L3: the package folder is still there after the last holder's removal\n");
+    }
+    purge(&t1);
+out:
+    AppxCleanup();
+}
+
+/* A package whose application has no display name is listed by its package name; one whose only application is marked in its
+   manifest for no entry in the application list has no row (it is registered for the user all the same) */
+START_TEST(AppxUserPackagesRecord)
+{
+    PKG t1, t2;
+    PKGSPEC s;
+    APPX_USER_PACKAGE row;
+    DWORD error;
+
+    if (!setup(TRUE, TRUE)) goto out;
+
+    s = base_spec();
+    s.name = "Orm5.Records";
+    s.appName = "";
+    if (build(&t1, &s))
+    {
+        expect_add("R1 install, no display name", CALLER_ADMIN, &t1, S_OK);
+        memset(&row, 0, sizeof(row));
+        ok(user_package_rows(t1.full, &row) == 1, "R1: a package without a display name is not listed once\n");
+        ok(!lstrcmpW(row.DisplayName, L"Orm5.Records"), "R1: the row has the display name [%ls], the package name expected\n", row.DisplayName);
+        error = remove_for_user(t1.full);
+        ok(error == ERROR_SUCCESS, "R1: the removal for this user: %lu\n", error);
+        ok(!user_package_rows(t1.full, NULL), "R1: the list still has the removed package\n");
+        purge(&t1);
+    }
+
+    s = base_spec();
+    s.name = "Orm5.Unlisted";
+    s.visualAttr = " AppListEntry=\"none\"";
+    if (build(&t2, &s))
+    {
+        expect_add("R2 install, not for the list", CALLER_ADMIN, &t2, S_OK);
+        ok(AppxRegistered(CALLER_ADMIN, t2.fam), "R2: the package is not registered for the user\n");
+        ok(!user_package_rows(t2.full, NULL), "R2: a package whose only application is not for the list has a row\n");
+        purge(&t2);
+    }
+out:
+    AppxCleanup();
+}
+
+/* A provisioned package, removed by the uninstall of the programs list. When another user holds it, the removal is for this user only:
+   the row is gone, the package stays installed and provisioned, and the user's logon does not give it back. When this user is the
+   only holder (an elevated administrator), the uninstall is the removal for all users: the package is gone from the computer and a
+   new user does not get it at logon. */
+START_TEST(AppxUserPackagesProvisioned)
+{
+    PKG t1;
+    PKGSPEC s;
+    DEPLOY d;
+    DWORD error;
+
+    if (!setup(TRUE, TRUE)) goto out;
+    s = base_spec();
+    if (!build(&t1, &s)) goto out;
+
+    /* two holders */
+    AppxDeploy(CALLER_ADMIN, OP_STAGE, t1.path, 0, 0, &d);
+    EXPECT_CODE("V1 stage", CALLER_ADMIN, d, S_OK);
+    AppxDeploy(CALLER_ADMIN, OP_PROVISION, t1.fam, 0, 0, &d);
+    EXPECT_CODE("V1 provision", CALLER_ADMIN, d, S_OK);
+    ok(registered_soon(CALLER_ADMIN, t1.fam), "V1: the provisioning user is not registered (waited 15 s)\n");
+    AppxDeploy(CALLER_STD2, OP_LOGON, L"", 0, 0, &d);
+    EXPECT_CODE("V1 the second user's logon", CALLER_STD2, d, S_OK);
+    ok(AppxRegistered(CALLER_STD2, t1.fam), "V1: the second user did not get the provisioned package at logon\n");
+    ok(user_package_rows(t1.full, NULL) == 1, "V1: the provisioned package is not listed once\n");
+
+    error = remove_for_user(t1.full);
+    ok(error == ERROR_SUCCESS, "V2: the removal for this user: %lu\n", error);
+    ok(!AppxRegistered(CALLER_ADMIN, t1.fam), "V2: the package is still registered for the user\n");
+    ok(!user_package_rows(t1.full, NULL), "V2: the list still has the package after the user removed it\n");
+    ok(AppxRegistered(CALLER_STD2, t1.fam), "V2: the other user lost the package\n");
+    ok(AppxFolderExists(t1.full), "V2: the package was taken from the computer by a removal for one user\n");
+
+    /* what a restart does for the user */
+    AppxDeploy(CALLER_ADMIN, OP_LOGON, L"", 0, 0, &d);
+    EXPECT_CODE("V3 the user's logon function", CALLER_ADMIN, d, S_OK);
+    ok(!AppxRegistered(CALLER_ADMIN, t1.fam), "V3: the logon function registered the removed package again\n");
+    ok(!user_package_rows(t1.full, NULL), "V3: the package is listed again after the logon function\n");
+
+    AppxDeploy(CALLER_ADMIN, OP_DEPROVISION, t1.fam, 0, 0, &d);
+    purge(&t1);
+
+    /* the only holder */
+    AppxDeploy(CALLER_ADMIN, OP_STAGE, t1.path, 0, 0, &d);
+    EXPECT_CODE("V4 stage", CALLER_ADMIN, d, S_OK);
+    AppxDeploy(CALLER_ADMIN, OP_PROVISION, t1.fam, 0, 0, &d);
+    EXPECT_CODE("V4 provision", CALLER_ADMIN, d, S_OK);
+    ok(registered_soon(CALLER_ADMIN, t1.fam), "V4: the provisioning user is not registered (waited 15 s)\n");
+    error = remove_for_user(t1.full);
+    ok(error == ERROR_SUCCESS, "V4: the removal of the only holder: %lu\n", error);
+    ok(!AppxRegistered(CALLER_ADMIN, t1.fam), "V4: the package is still registered for the user\n");
+    ok(!user_package_rows(t1.full, NULL), "V4: the list still has the package\n");
+    AppxDeploy(CALLER_ADMIN, OP_LOGON, L"", 0, 0, &d);
+    ok(!AppxRegistered(CALLER_ADMIN, t1.fam), "V4: the logon function registered the removed package again\n");
+    AppxDeploy(CALLER_STD2, OP_LOGON, L"", 0, 0, &d);
+    ok(!AppxRegistered(CALLER_STD2, t1.fam), "V4: a user's logon registered the package the only holder removed\n");
+
+    AppxDeploy(CALLER_ADMIN, OP_DEPROVISION, t1.fam, 0, 0, &d);
+    purge(&t1);
+out:
+    AppxCleanup();
+}

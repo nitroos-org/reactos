@@ -100,6 +100,8 @@ typedef struct
     const char *entry;       /* EntryPoint; (const char *)1 = none; default Windows.FullTrustApplication */
     const char *ext;         /* <Extensions> body of the first application, default none */
     const char *appAttr;     /* extra attributes of <Application>, e.g. uap10:RuntimeBehavior */
+    const char *appName;     /* DisplayName of the first application's VisualElements, default orm5 */
+    const char *visualAttr;  /* extra attributes of its <uap:VisualElements>, e.g. AppListEntry="none" (with a leading space) */
     const char *caps;        /* <Capabilities> body, default runFullTrust */
     const char *pkgext;      /* <Extensions> body at package level (windows.firewallRules ...), default none */
     const char *payload;     /* byte pattern of data\a.txt: one char, default 'x' */
