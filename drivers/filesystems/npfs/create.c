@@ -660,6 +660,7 @@ Granted:
     if (!NT_SUCCESS(IoStatus.Status)) return IoStatus;
 
     Ccb->ServerProcessId = PsGetProcessId(Process);
+    Ccb->ServerSessionId = PsGetProcessSessionId(Process);
     Ccb->ServerProcessCreateTime = PsGetProcessCreateTimeQuadPart(Process);
 
     IoStatus.Status = NpCancelWaiter(&NpVcb->WaitQueue,
@@ -912,6 +913,7 @@ NpCreateNewNamedPipe(IN PNP_DCB Dcb,
     }
 
     Ccb->ServerProcessId = PsGetProcessId(Process);
+    Ccb->ServerSessionId = PsGetProcessSessionId(Process);
     Ccb->ServerProcessCreateTime = PsGetProcessCreateTimeQuadPart(Process);
 
     SecurityContext = &AccessState->SubjectSecurityContext;
