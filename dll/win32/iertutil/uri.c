@@ -5339,20 +5339,26 @@ static HRESULT WINAPI Marshal_UnmarshalInterface(IMarshal *iface,
         if(FAILED(hres))
             return hres;
 
+        /* From here on the data is checked: its marshal reference is released on every path */
         This->raw_uri = SysAllocString(data.uri->raw_uri);
         if(!This->raw_uri) {
+            IUri_Release(&data.uri->IUri_iface);
             return E_OUTOFMEMORY;
         }
 
         memset(&parse, 0, sizeof(parse_data));
         parse.uri = This->raw_uri;
 
-        if(!parse_uri(&parse, data.uri->create_flags))
+        if(!parse_uri(&parse, data.uri->create_flags)) {
+            IUri_Release(&data.uri->IUri_iface);
             return E_INVALIDARG;
+        }
 
         hres = canonicalize_uri(&parse, This, data.uri->create_flags);
-        if(FAILED(hres))
+        if(FAILED(hres)) {
+            IUri_Release(&data.uri->IUri_iface);
             return hres;
+        }
 
         This->create_flags = data.uri->create_flags;
         IUri_Release(&data.uri->IUri_iface);
