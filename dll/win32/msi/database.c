@@ -311,6 +311,7 @@ UINT WINAPI MsiOpenDatabaseW(LPCWSTR szDBPath, LPCWSTR szPersist, MSIHANDLE *phD
         msiobj_release( &db->hdr );
     }
 
+    msi_set_last_error( ret, szDBPath );
     return ret;
 }
 
@@ -1956,5 +1957,5 @@ UINT __cdecl s_remote_DatabaseGetSummaryInformation(MSIHANDLE db, UINT updatecou
 
 UINT __cdecl s_remote_DatabaseOpenView(MSIHANDLE db, LPCWSTR query, MSIHANDLE *view)
 {
-    return MsiDatabaseOpenViewW(db, query, view);
+    return msi_database_open_view(db, query, view);
 }

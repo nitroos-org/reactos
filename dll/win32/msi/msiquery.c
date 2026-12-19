@@ -233,7 +233,7 @@ MSIRECORD * WINAPIV MSI_QueryGetRecord( MSIDATABASE *db, LPCWSTR fmt, ... )
     return rec;
 }
 
-UINT WINAPI MsiDatabaseOpenViewW(MSIHANDLE hdb,
+UINT msi_database_open_view(MSIHANDLE hdb,
               LPCWSTR szQuery, MSIHANDLE *phView)
 {
     MSIDATABASE *db;
@@ -511,7 +511,7 @@ UINT MSI_ViewExecute(MSIQUERY *query, MSIRECORD *rec )
     return view->ops->execute( view, rec );
 }
 
-UINT WINAPI MsiViewExecute( MSIHANDLE hView, MSIHANDLE hRec )
+UINT msi_view_execute( MSIHANDLE hView, MSIHANDLE hRec )
 {
     MSIQUERY *query;
     MSIRECORD *rec = NULL;
@@ -712,7 +712,7 @@ UINT MSI_ViewModify( MSIQUERY *query, MSIMODIFY mode, MSIRECORD *rec )
     return r;
 }
 
-UINT WINAPI MsiViewModify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord )
+UINT msi_view_modify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord )
 {
     MSIQUERY *query = NULL;
     MSIRECORD *rec = NULL;
@@ -873,10 +873,74 @@ MSIDBERROR WINAPI MsiViewGetErrorA( MSIHANDLE handle, char *buffer, DWORD *bufle
     return r;
 }
 
+/*
+ * The error record of MsiGetLastErrorRecord. The documentation makes it a per-process record ("the error record
+ * that was last returned for the calling process"): the functions that support it set it when they fail and reset
+ * it to null when they succeed, and reading it clears it. Field 1 is the installer error code, field 2 the
+ * database (see "Windows Installer Error Messages": the database errors start with "Database: [2]").
+ */
+static MSIRECORD * volatile last_error_record;
+
+void msi_set_last_error( UINT ret, const WCHAR *db_path )
+{
+    MSIRECORD *rec = NULL, *old;
+
+    if (ret != ERROR_SUCCESS && (rec = MSI_CreateRecord( 2 )))
+    {
+        MSI_RecordSetInteger( rec, 1, ret );
+        if (db_path) MSI_RecordSetStringW( rec, 2, db_path );
+    }
+    old = InterlockedExchangePointer( (void * volatile *)&last_error_record, rec );
+    if (old) msiobj_release( &old->hdr );
+}
+
+void msi_free_last_error( void )
+{
+    MSIRECORD *old = InterlockedExchangePointer( (void * volatile *)&last_error_record, NULL );
+    if (old) msiobj_release( &old->hdr );
+}
+
+static const WCHAR *msi_handle_db_path( MSIHANDLE handle, UINT type, WCHAR **copy )
+{
+    MSIDATABASE *db = NULL;
+    MSIQUERY *query;
+    const WCHAR *path = NULL;
+
+    *copy = NULL;
+    if (type == MSIHANDLETYPE_DATABASE)
+        db = msihandle2msiinfo( handle, MSIHANDLETYPE_DATABASE );
+    else if ((query = msihandle2msiinfo( handle, MSIHANDLETYPE_VIEW )))
+    {
+        db = query->db;
+        msiobj_addref( &db->hdr );
+        msiobj_release( &query->hdr );
+    }
+    if (!db) return NULL;
+    if (db->path) path = *copy = wcsdup( db->path );
+    msiobj_release( &db->hdr );
+    return path;
+}
+
+static void msi_set_last_error_handle( UINT ret, MSIHANDLE handle, UINT type )
+{
+    WCHAR *copy;
+    const WCHAR *path = ret ? msi_handle_db_path( handle, type, &copy ) : NULL;
+
+    msi_set_last_error( ret, path );
+    if (path) free( copy );
+}
+
 MSIHANDLE WINAPI MsiGetLastErrorRecord( void )
 {
-    FIXME("\n");
-    return 0;
+    MSIRECORD *rec;
+    MSIHANDLE handle;
+
+    TRACE("\n");
+
+    if (!(rec = InterlockedExchangePointer( (void * volatile *)&last_error_record, NULL ))) return 0;
+    handle = alloc_msihandle( &rec->hdr );
+    msiobj_release( &rec->hdr );
+    return handle;
 }
 
 UINT MSI_DatabaseApplyTransformW( MSIDATABASE *db, const WCHAR *transform, int error_cond )
@@ -978,7 +1042,7 @@ UINT WINAPI MsiDatabaseGenerateTransformW( MSIHANDLE hdb, MSIHANDLE hdbref, cons
     return msi_transform_handles_valid( hdb, hdbref ) ? ERROR_CALL_NOT_IMPLEMENTED : ERROR_INVALID_HANDLE;
 }
 
-UINT WINAPI MsiDatabaseCommit( MSIHANDLE hdb )
+static UINT msi_database_commit( MSIHANDLE hdb )
 {
     MSIDATABASE *db;
     UINT r;
@@ -1024,6 +1088,36 @@ UINT WINAPI MsiDatabaseCommit( MSIHANDLE hdb )
         db->deletefile = NULL;
     }
 
+    return r;
+}
+
+/* The functions of the documented list that set the error record of MsiGetLastErrorRecord (see there) */
+
+UINT WINAPI MsiDatabaseOpenViewW( MSIHANDLE hdb, LPCWSTR szQuery, MSIHANDLE *phView )
+{
+    UINT r = msi_database_open_view( hdb, szQuery, phView );
+    msi_set_last_error_handle( r, hdb, MSIHANDLETYPE_DATABASE );
+    return r;
+}
+
+UINT WINAPI MsiViewExecute( MSIHANDLE hView, MSIHANDLE hRec )
+{
+    UINT r = msi_view_execute( hView, hRec );
+    msi_set_last_error_handle( r, hView, MSIHANDLETYPE_VIEW );
+    return r;
+}
+
+UINT WINAPI MsiViewModify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord )
+{
+    UINT r = msi_view_modify( hView, eModifyMode, hRecord );
+    msi_set_last_error_handle( r, hView, MSIHANDLETYPE_VIEW );
+    return r;
+}
+
+UINT WINAPI MsiDatabaseCommit( MSIHANDLE hdb )
+{
+    UINT r = msi_database_commit( hdb );
+    msi_set_last_error_handle( r, hdb, MSIHANDLETYPE_DATABASE );
     return r;
 }
 
@@ -1229,7 +1323,8 @@ UINT __cdecl s_remote_ViewExecute(MSIHANDLE view, struct wire_record *remote_rec
     if ((r = unmarshal_record(remote_rec, &rec)))
         return r;
 
-    r = MsiViewExecute(view, rec);
+    /* the installer process serves a custom action: its own error record is not touched */
+    r = msi_view_execute(view, rec);
 
     MsiCloseHandle(rec);
     return r;
@@ -1290,7 +1385,7 @@ UINT __cdecl s_remote_ViewModify(MSIHANDLE view, MSIMODIFY mode,
     if ((r = unmarshal_record(remote_rec, &handle)))
         return r;
 
-    r = MsiViewModify(view, mode, handle);
+    r = msi_view_modify(view, mode, handle);
     *remote_refreshed = NULL;
     if (!r && (mode == MSIMODIFY_REFRESH || mode == MSIMODIFY_SEEK))
         *remote_refreshed = marshal_record(handle);

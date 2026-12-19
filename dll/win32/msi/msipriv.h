@@ -46,6 +46,11 @@ extern BOOL is_wow64;
 #ifdef __REACTOS__
 extern BOOL msi_in_custom_action_process;
 #endif
+extern void msi_set_last_error( UINT ret, const WCHAR *db_path );
+extern void msi_free_last_error( void );
+extern UINT msi_database_open_view( MSIHANDLE hdb, LPCWSTR szQuery, MSIHANDLE *phView );
+extern UINT msi_view_execute( MSIHANDLE hView, MSIHANDLE hRec );
+extern UINT msi_view_modify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord );
 
 #define MSI_DATASIZEMASK 0x00ff
 #define MSITYPE_VALID    0x0100

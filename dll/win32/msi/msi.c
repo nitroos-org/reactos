@@ -324,9 +324,18 @@ static UINT get_patch_product_codes( LPCWSTR szPatchPackage, WCHAR ***product_co
     static WCHAR empty[] = L"";
     WCHAR *codes = NULL;
 
-    r = MsiOpenDatabaseW( szPatchPackage, MSIDBOPEN_READONLY, &patch );
-    if (r != ERROR_SUCCESS)
-        return r;
+    /* the internal open: the function is not in the documented list of MsiGetLastErrorRecord */
+    {
+        MSIDATABASE *patchdb;
+
+        r = MSI_OpenDatabaseW( szPatchPackage, MSIDBOPEN_READONLY, &patchdb );
+        if (r != ERROR_SUCCESS)
+            return r;
+        patch = alloc_msihandle( &patchdb->hdr );
+        msiobj_release( &patchdb->hdr );
+        if (!patch)
+            return ERROR_NOT_ENOUGH_MEMORY;
+    }
 
     r = MsiGetSummaryInformationW( patch, NULL, 0, &info );
     if (r != ERROR_SUCCESS)
@@ -2787,13 +2796,15 @@ UINT WINAPI MsiVerifyPackageA( LPCSTR szPackage )
 
 UINT WINAPI MsiVerifyPackageW( LPCWSTR szPackage )
 {
-    MSIHANDLE handle;
+    MSIDATABASE *db;
     UINT r;
 
     TRACE("%s\n", debugstr_w(szPackage) );
 
-    r = MsiOpenDatabaseW( szPackage, MSIDBOPEN_READONLY, &handle );
-    MsiCloseHandle( handle );
+    /* the internal open: the function is not in the documented list of MsiGetLastErrorRecord */
+    r = MSI_OpenDatabaseW( szPackage, MSIDBOPEN_READONLY, &db );
+    if (r == ERROR_SUCCESS)
+        msiobj_release( &db->hdr );
 
     return r;
 }
