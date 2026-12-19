@@ -218,6 +218,7 @@ struct ifstub
     IUnknown         *iface;      /* RO */
     MSHLFLAGS         flags;      /* so we can enforce process-local marshalling rules (RO) */
     IRpcChannelBuffer*chan;       /* channel passed to IRpcStubBuffer::Invoke (RO) */
+    DWORD             dest_context; /* context of the marshal that created it, also in chan (RO) */
 };
 
 /* stub managers hold refs on the object and each interface stub */
@@ -261,7 +262,7 @@ struct stub_manager * get_stub_manager(struct apartment *apt, OID oid);
 void stub_manager_release_marshal_data(struct stub_manager *m, ULONG refs, const IPID *ipid, BOOL tableweak);
 BOOL stub_manager_is_table_marshaled(struct stub_manager *m, const IPID *ipid);
 BOOL stub_manager_notify_unmarshal(struct stub_manager *m, const IPID *ipid);
-struct ifstub * stub_manager_find_ifstub(struct stub_manager *m, REFIID iid, MSHLFLAGS flags);
+struct ifstub * stub_manager_find_ifstub(struct stub_manager *m, REFIID iid, MSHLFLAGS flags, DWORD dest_context);
 struct ifstub * stub_manager_new_ifstub(struct stub_manager *m, IRpcStubBuffer *sb, REFIID iid, DWORD dest_context,
     void *dest_context_data, MSHLFLAGS flags);
 HRESULT ipid_get_dispatch_params(const IPID *ipid, struct apartment **stub_apt,
