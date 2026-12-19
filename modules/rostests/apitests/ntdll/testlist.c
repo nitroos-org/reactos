@@ -113,6 +113,7 @@ extern void func_NtOpenKeyEx(void);
 extern void func_NtOpenProcess(void);
 extern void func_NtOpenProcessImplied(void);
 extern void func_NtOpenProcessProtected(void);
+extern void func_PerflibTextKeyOpen(void);
 extern void func_NtOpenProcessToken(void);
 extern void func_NtOpenSection(void);
 extern void func_NtOpenThread(void);
@@ -466,6 +467,7 @@ const struct test winetest_testlist[] =
     { "NtOpenProcess",                  func_NtOpenProcess },
     { "NtOpenProcessImplied",           func_NtOpenProcessImplied },
     { "NtOpenProcessProtected",         func_NtOpenProcessProtected },
+    { "PerflibTextKeyOpen", func_PerflibTextKeyOpen },
     { "NtOpenProcessToken",             func_NtOpenProcessToken },
     { "NtOpenSection",                  func_NtOpenSection },
     { "NtOpenThread",                   func_NtOpenThread },
