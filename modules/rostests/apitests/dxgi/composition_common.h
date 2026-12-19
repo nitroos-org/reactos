@@ -8,7 +8,7 @@
 #pragma once
 
 /* a Direct3D 11 device: hardware, else WARP; NULL when neither exists */
-static ID3D11Device *CreateD3D11Device(void)
+static inline ID3D11Device *CreateD3D11Device(void)
 {
     static const D3D_DRIVER_TYPE Types[] = { D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP };
     ID3D11Device *Device = NULL;
@@ -23,7 +23,7 @@ static ID3D11Device *CreateD3D11Device(void)
     return NULL;
 }
 
-static void FillCompositionDesc(DXGI_SWAP_CHAIN_DESC1 *Desc, UINT Width, UINT Height)
+static inline void FillCompositionDesc(DXGI_SWAP_CHAIN_DESC1 *Desc, UINT Width, UINT Height)
 {
     ZeroMemory(Desc, sizeof(*Desc));
     Desc->Width = Width;
@@ -39,7 +39,7 @@ static void FillCompositionDesc(DXGI_SWAP_CHAIN_DESC1 *Desc, UINT Width, UINT He
 
 /* The helper window of a composition swap chain lives until the swap chain is released, whichever thread
  * does it. On Windows there is no such window, so the count stays the same. */
-static BOOL CALLBACK CountCompositionWindowProc(HWND Window, LPARAM Param)
+static inline BOOL CALLBACK CountCompositionWindowProc(HWND Window, LPARAM Param)
 {
     WCHAR Class[64];
 
@@ -48,7 +48,7 @@ static BOOL CALLBACK CountCompositionWindowProc(HWND Window, LPARAM Param)
     return TRUE;
 }
 
-static int CountCompositionWindows(void)
+static inline int CountCompositionWindows(void)
 {
     int Count = 0;
 
@@ -57,7 +57,7 @@ static int CountCompositionWindows(void)
 }
 
 /* no message is pumped here: the window must go without help from this thread */
-static BOOL WaitForCompositionWindows(int Expected)
+static inline BOOL WaitForCompositionWindows(int Expected)
 {
     DWORD Start = GetTickCount();
 
@@ -70,13 +70,13 @@ static BOOL WaitForCompositionWindows(int Expected)
     return TRUE;
 }
 
-static DWORD WINAPI ReleaseThreadProc(void *Param)
+static inline DWORD WINAPI ReleaseThreadProc(void *Param)
 {
     IUnknown_Release((IUnknown *)Param);
     return 0;
 }
 
-static void ReleaseOnOtherThread(IUnknown *Object)
+static inline void ReleaseOnOtherThread(IUnknown *Object)
 {
     HANDLE Thread = CreateThread(NULL, 0, ReleaseThreadProc, Object, 0, NULL);
 
