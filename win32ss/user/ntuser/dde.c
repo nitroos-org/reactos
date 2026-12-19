@@ -412,6 +412,8 @@ IntDdeGetMessageHook(PMSG pMsg, LONG_PTR ExtraInfo)
    if (pWnd == NULL)
    {
       ERR("DDE Get Window is dead. %p\n", pMsg->hwnd);
+      /* The message was removed: its data is not unpacked and goes with it */
+      IntDdeFreePostData(ExtraInfo);
       return TRUE;
    }
 

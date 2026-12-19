@@ -9,6 +9,7 @@
  */
 
 #include <win32k.h>
+#include <dde.h>
 DBG_DEFAULT_CHANNEL(UserMsgQ);
 
 /* GLOBALS *******************************************************************/
@@ -931,6 +932,14 @@ MsqCreateMessage(LPMSG Msg)
    return Message;
 }
 
+/* A posted DDE message carrying the data the post hook made for the receiving process (dde.c) */
+static BOOLEAN
+MsqHasDdeData(PUSER_MESSAGE Message)
+{
+   return Message->ExtraInfo && !Message->dwQEvent && (Message->QS_Flags & QS_POSTMESSAGE) &&
+          Message->Msg.message >= WM_DDE_FIRST && Message->Msg.message <= WM_DDE_LAST;
+}
+
 VOID FASTCALL
 MsqDestroyMessage(PUSER_MESSAGE Message)
 {
@@ -960,6 +969,13 @@ MsqDestroyMessage(PUSER_MESSAGE Message)
    if (Message->dwQEvent == POSTEVENT_NWE && Message->ExtraInfo)
    {
       ExFreePoolWithTag((PVOID)Message->ExtraInfo, TAG_HOOK);
+      Message->ExtraInfo = 0;
+   }
+
+   /* A DDE message that is not taken (its window was destroyed, its thread exits): its data goes with it */
+   if (MsqHasDdeData(Message))
+   {
+      IntDdeFreePostData(Message->ExtraInfo);
       Message->ExtraInfo = 0;
    }
 
@@ -2737,6 +2753,9 @@ MsqPeekMessage(IN PTHREADINFO pti,
              {
                 /* The event dispatch takes over (and frees) the win event pack */
                 if (CurrentMessage->dwQEvent == POSTEVENT_NWE)
+                   CurrentMessage->ExtraInfo = 0;
+                /* The caller's DDE get hook takes over (and frees) the DDE data */
+                else if (MsqHasDdeData(CurrentMessage))
                    CurrentMessage->ExtraInfo = 0;
                 MsqDestroyMessage(CurrentMessage);
              }
