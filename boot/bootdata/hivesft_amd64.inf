@@ -204,6 +204,15 @@ HKLM,"SOFTWARE\Classes\htmlfile\shell\open\command","",0x00020000,"""%ProgramW64
 HKLM,"SOFTWARE\Clients\StartMenuInternet\IEXPLORE.EXE\DefaultIcon","",0x00020000,"%ProgramW6432%\Internet Explorer\iexplore.exe,-7"
 HKLM,"SOFTWARE\Clients\StartMenuInternet\IEXPLORE.EXE\shell\open\command","",0x00020000,"%ProgramW6432%\Internet Explorer\iexplore.exe"
 
+; The 32-bit view of the Internet Explorer version values. iexplore.inf ([IE.Reg]) writes them when the 64-bit
+; iexplore.exe registers, which reaches the native view only; 32-bit programs read Wow6432Node, and without them Outlook
+; 2010 and Access 2010 stop at start ("You need Windows Internet Explorer 4.01 or later to use this feature", 3.00 for
+; Access). Keep these lines equal to [IE.Reg] in base/applications/iexplore/iexplore.inf: apitests advapi32
+; RegViewIEVersion compares the views.
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Internet Explorer","Build",2,"86001"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Internet Explorer","Version",2,"8.0.6001.18702"
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Internet Explorer","W2kVersion",2,"8.0.6001.18702"
+
 ; The 32-bit view of the BITS (Background Intelligent Transfer Service) manager class. CLSID and Interface are
 ; redirected per view (AppID is shared), so without this a 32-bit client got REGDB_E_CLASSNOTREG from
 ; CoCreateInstance(CLSID_BackgroundCopyManager): qmgr.rgs registers the native view only. As on Windows the class is
