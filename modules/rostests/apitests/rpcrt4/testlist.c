@@ -10,6 +10,7 @@ extern void func_AnsiBindingNoEndpoint(void);
 extern void func_CorrelationCheck(void);
 extern void func_EpmRegistrant(void);
 extern void func_EpmRegistrantEnds(void);
+extern void func_FirstConnectBusy(void);
 extern void func_generic_handle(void);
 extern void func_IdentifyLevelClient(void);
 extern void func_interface_access(void);
@@ -36,6 +37,7 @@ const struct test winetest_testlist[] =
     { "CorrelationCheck", func_CorrelationCheck },
     { "EpmRegistrant", func_EpmRegistrant },
     { "EpmRegistrantEnds", func_EpmRegistrantEnds },
+    { "FirstConnectBusy", func_FirstConnectBusy },
     { "generic_handle", func_generic_handle },
     { "IdentifyLevelClient", func_IdentifyLevelClient },
     { "interface_access", func_interface_access },
