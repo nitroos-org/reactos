@@ -484,6 +484,8 @@ typedef struct tagMSIPACKAGE
     LPWSTR PackagePath;
     LPWSTR ProductCode;
     LPWSTR localfile;
+    LPWSTR recache_target; /* the registered package this reinstall replaces when it registers the product (RECACHE) */
+    LPWSTR recache_source; /* a copy of the bytes this reinstall runs, made at open; RegisterProduct moves it over the registered package */
     BOOL delete_on_close;
 
     INSTALLUILEVEL ui_level;
