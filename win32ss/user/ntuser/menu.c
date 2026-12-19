@@ -2368,17 +2368,19 @@ static void FASTCALL MENU_CalcItemSize( HDC hdc, PITEM lpitem, PMENU Menu, PWND 
 
 /***********************************************************************
  *           MENU_GetMaxPopupHeight
+ *
+ * The height of the client of a popup that is shown with scroll arrows: the one the application set (cyMax), or
+ * DefaultHeight, the height of the monitor of the popup less its frame.
  */
 static UINT
-MENU_GetMaxPopupHeight(PMENU lppop)
+MENU_GetMaxPopupHeight(PMENU lppop, UINT DefaultHeight)
 {
     if (lppop->cyMax)
     {
        //ERR("MGMaxPH cyMax %d\n",lppop->cyMax);
        return lppop->cyMax;
     }
-    //ERR("MGMaxPH SyMax %d\n",UserGetSystemMetrics(SM_CYSCREEN) - UserGetSystemMetrics(SM_CYBORDER));
-    return UserGetSystemMetrics(SM_CYSCREEN) - UserGetSystemMetrics(SM_CYBORDER);
+    return DefaultHeight;
 }
 
 /***********************************************************************
@@ -2386,7 +2388,7 @@ MENU_GetMaxPopupHeight(PMENU lppop)
  *
  * Calculate the size of a popup menu.
  */
-static void FASTCALL MENU_PopupMenuCalcSize(PMENU Menu, PWND WndOwner)
+static void FASTCALL MENU_PopupMenuCalcSize(PMENU Menu, PWND WndOwner, UINT DefaultMaxHeight)
 {
     PITEM lpitem;
     HDC hdc;
@@ -2452,7 +2454,7 @@ static void FASTCALL MENU_PopupMenuCalcSize(PMENU Menu, PWND WndOwner)
     if( !textandbmp) Menu->cxTextAlign = 0;
 
     /* Adjust popup height if it exceeds maximum */
-    maxHeight = MENU_GetMaxPopupHeight(Menu);
+    maxHeight = MENU_GetMaxPopupHeight(Menu, DefaultMaxHeight);
     Menu->iMaxTop = Menu->cyMenu;
     if (Menu->cyMenu >= maxHeight)
     {
@@ -2568,7 +2570,7 @@ static void MENU_DrawScrollArrows(PMENU lppop, HDC hdc)
     rect.top = lppop->cyMenu - arrow_bitmap_height;
     rect.bottom = lppop->cyMenu;
     FillRect(hdc, &rect, IntGetSysColorBrush(COLOR_MENU));
-    if (!(lppop->iTop < lppop->iMaxTop - (MENU_GetMaxPopupHeight(lppop) - 2 * arrow_bitmap_height)))
+    if (!(lppop->iTop < lppop->iMaxTop - (lppop->cyMenu - 2 * arrow_bitmap_height)))
        Flags = DFCS_INACTIVE;
     UITOOLS95_DrawFrameMenu(hdc, &rect, Flags | DFCS_MENUARROWDOWN);
 }
@@ -3353,7 +3355,12 @@ static BOOL FASTCALL MENU_ShowPopup(PWND pwndOwner, PMENU menu, UINT id, UINT fl
 #endif
 
     menu->dwArrowsOn = 0;
-    MENU_PopupMenuCalcSize(menu, pwndOwner);
+    /* The height of a popup that scrolls is the height of the monitor it is asked on, less its frame */
+    ptx.x = x;
+    ptx.y = y;
+    monitor = UserMonitorFromPoint(ptx, MONITOR_DEFAULTTONEAREST);
+    MENU_PopupMenuCalcSize(menu, pwndOwner,
+                           (monitor->rcMonitor.bottom - monitor->rcMonitor.top) - 2 * UserGetSystemMetrics(SM_CYDLGFRAME));
 
     /* adjust popup menu pos so that it fits within the desktop */
 
@@ -3422,6 +3429,13 @@ static BOOL FASTCALL MENU_ShowPopup(PWND pwndOwner, PMENU menu, UINT id, UINT fl
                 y = adjHgt - height;
         }
     }
+
+    /* The window ends on the monitor and, if it is as high as the monitor, starts at its top, so that the top scroll
+       arrow is not out of the screen */
+    if (y + height > monitor->rcMonitor.bottom)
+        y = monitor->rcMonitor.bottom - height;
+    if (y < monitor->rcMonitor.top)
+        y = monitor->rcMonitor.top;
 
     if (pExclude)
     {
@@ -3497,7 +3511,7 @@ void MENU_EnsureMenuItemVisible(PMENU lppop, UINT wIndex, HDC hdc)
     if (lppop->dwArrowsOn)
     {
         ITEM *item = &lppop->rgItems[wIndex];
-        UINT nMaxHeight = MENU_GetMaxPopupHeight(lppop);
+        UINT nMaxHeight = lppop->cyMenu; /* the height the menu was given while it has arrows */
         UINT nOldPos = lppop->iTop;
         RECT rc;
         UINT arrow_bitmap_height;
