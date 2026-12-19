@@ -17,6 +17,7 @@ list(APPEND SOURCE
     tcpnonadmin.c
     tcpsetinfoex.c
     tcpaoowner.c
+    tcpqueryoutput.c
     tcpaccept.c
     outputprobe.c
     acceptstate.c

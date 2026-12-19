@@ -17,6 +17,7 @@ extern void func_dgramlate(void);
 extern void func_tcpnonadmin(void);
 extern void func_tcpsetinfoex(void);
 extern void func_tcpaoowner(void);
+extern void func_tcpqueryoutput(void);
 extern void func_tcpaccept(void);
 extern void func_outputprobe(void);
 extern void func_connectoptions(void);
@@ -61,6 +62,7 @@ const struct test winetest_testlist[] =
     { "tcpnonadmin", func_tcpnonadmin },
     { "tcpsetinfoex", func_tcpsetinfoex },
     { "tcpaoowner", func_tcpaoowner },
+    { "tcpqueryoutput", func_tcpqueryoutput },
     { "tcpaccept", func_tcpaccept },
     { "outputprobe", func_outputprobe },
     { "connectoptions", func_connectoptions },
