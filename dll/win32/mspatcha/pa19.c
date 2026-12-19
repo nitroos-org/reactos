@@ -1652,7 +1652,13 @@ static int read_header(struct patch_file_header *ph, const BYTE *buf, size_t siz
     if ((ph->flags & PATCH_OPTION_SUPPORTED_FLAGS) != ph->flags)
     {
         FIXME("unsupported option flag(s): 0x%08lx\n", ph->flags & ~PATCH_OPTION_SUPPORTED_FLAGS);
+#ifdef __REACTOS__
+        /* ApplyPatchToFileW of Windows 10 19045 gives ERROR_PATCH_CORRUPT (also with the combination of the next check)
+         * for the unknown bits 0x8, 0x08000000 and 0x40000000 (the others were not measured) */
+        ph->err = ERROR_PATCH_CORRUPT;
+#else
         ph->err = ERROR_PATCH_PACKAGE_UNSUPPORTED;
+#endif
         return -1;
     }
 
