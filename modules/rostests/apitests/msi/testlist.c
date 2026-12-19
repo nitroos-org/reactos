@@ -30,6 +30,9 @@ extern void func_RollbackBackupProbe(void);
 extern void func_RollbackRedirect(void);
 extern void func_RollbackUserProbe(void);
 extern void func_SxsBeforeDeferred(void);
+extern void func_SxsRollbackFresh(void);
+extern void func_SxsRollbackUninstall(void);
+extern void func_SxsRollbackUpgrade(void);
 extern void func_Wow64Folders(void);
 
 const struct test winetest_testlist[] =
@@ -56,6 +59,9 @@ const struct test winetest_testlist[] =
     { "RollbackRedirect", func_RollbackRedirect },
     { "RollbackUserProbe", func_RollbackUserProbe },
     { "SxsBeforeDeferred", func_SxsBeforeDeferred },
+    { "SxsRollbackFresh", func_SxsRollbackFresh },
+    { "SxsRollbackUninstall", func_SxsRollbackUninstall },
+    { "SxsRollbackUpgrade", func_SxsRollbackUpgrade },
     { "Wow64Folders", func_Wow64Folders },
     { 0, 0 }
 };

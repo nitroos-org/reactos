@@ -402,3 +402,9 @@ UINT WINAPI CheckSxsDependency(MSIHANDLE hInstall)
     }
     return dwError == ERROR_SUCCESS ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
 }
+
+/* Custom action of the SxsRollback tests: fails, so that the installation (or the removal) is rolled back */
+UINT WINAPI FailInstall(MSIHANDLE hInstall)
+{
+    return ERROR_INSTALL_FAILURE;
+}

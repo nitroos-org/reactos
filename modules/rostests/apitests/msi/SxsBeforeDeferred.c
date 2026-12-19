@@ -36,6 +36,10 @@
 #endif
 #define TEST_TOKEN L"0123456789abcdef"
 
+/* The product and component codes are made from the process id and the tick count: a run that crashed and left its
+   product installed cannot make the next one fail with "another version is installed" */
+static WCHAR g_szProduct[40], g_szComponent[40];
+
 static BOOL RunQuery(MSIHANDLE hDatabase, LPCWSTR pszQuery, MSIHANDLE hRecord)
 {
     MSIHANDLE hView;
@@ -117,7 +121,7 @@ static BOOL CreatePackage(LPCWSTR pszPath, LPCWSTR pszDir, LPCWSTR pszDll, LPCWS
         return FALSE;
 
     bOk = RunQuery(hDatabase, L"CREATE TABLE `Property` (`Property` CHAR(72) NOT NULL, `Value` CHAR(0) NOT NULL PRIMARY KEY `Property`)", 0) &&
-          RunQuery(hDatabase, L"INSERT INTO `Property` (`Property`, `Value`) VALUES ('ProductCode', '{6F0C2B7E-5D3A-4E91-8B4C-2A7D9E1F3C65}')", 0) &&
+          RunQueryF(hDatabase, L"INSERT INTO `Property` (`Property`, `Value`) VALUES ('ProductCode', '%s')", g_szProduct) &&
           RunQuery(hDatabase, L"INSERT INTO `Property` (`Property`, `Value`) VALUES ('ProductName', 'Side-by-side before deferred test')", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `Property` (`Property`, `Value`) VALUES ('ProductVersion', '1.0.0')", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `Property` (`Property`, `Value`) VALUES ('ProductLanguage', '1033')", 0) &&
@@ -128,7 +132,7 @@ static BOOL CreatePackage(LPCWSTR pszPath, LPCWSTR pszDir, LPCWSTR pszDll, LPCWS
           RunQuery(hDatabase, L"INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('ProgramFilesFolder', 'TARGETDIR', '.')", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('INSTALLDIR', 'ProgramFilesFolder', 'os2sxs:.')", 0) &&
           RunQuery(hDatabase, L"CREATE TABLE `Component` (`Component` CHAR(72) NOT NULL, `ComponentId` CHAR(38), `Directory_` CHAR(72) NOT NULL, `Attributes` SHORT NOT NULL, `Condition` CHAR(255), `KeyPath` CHAR(72) PRIMARY KEY `Component`)", 0) &&
-          RunQueryF(hDatabase, L"INSERT INTO `Component` (`Component`, `ComponentId`, `Directory_`, `Attributes`, `KeyPath`) VALUES ('AsmComp', '{9B2E4C71-3A6D-4F08-B5E2-7C1D8A4F9E36}', 'INSTALLDIR', %s, 'os2asm.dll')", TEST_COMPONENT_ATTRIBUTES) &&
+          RunQueryF(hDatabase, L"INSERT INTO `Component` (`Component`, `ComponentId`, `Directory_`, `Attributes`, `KeyPath`) VALUES ('AsmComp', '%s', 'INSTALLDIR', %s, 'os2asm.dll')", g_szComponent, TEST_COMPONENT_ATTRIBUTES) &&
           RunQuery(hDatabase, L"CREATE TABLE `Feature` (`Feature` CHAR(38) NOT NULL, `Feature_Parent` CHAR(38), `Title` CHAR(64), `Description` CHAR(255), `Display` SHORT, `Level` SHORT NOT NULL, `Directory_` CHAR(72), `Attributes` SHORT NOT NULL PRIMARY KEY `Feature`)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `Feature` (`Feature`, `Level`, `Attributes`) VALUES ('Main', 1, 0)", 0) &&
           RunQuery(hDatabase, L"CREATE TABLE `FeatureComponents` (`Feature_` CHAR(38) NOT NULL, `Component_` CHAR(72) NOT NULL PRIMARY KEY `Feature_`, `Component_`)", 0) &&
@@ -245,6 +249,10 @@ START_TEST(SxsBeforeDeferred)
     StringCchCatW(szDir, ARRAYSIZE(szDir), L"msi_sxsdeferred");
     CreateDirectoryW(szDir, NULL);
     StringCchPrintfW(szAssembly, ARRAYSIZE(szAssembly), L"Os2.SxsDeferred.Test%lu", GetCurrentProcessId());
+    StringCchPrintfW(g_szProduct, ARRAYSIZE(g_szProduct), L"{6F0C2B7E-%04lX-4E91-8B4C-%012lX}",
+                     GetCurrentProcessId() & 0xFFFF, GetTickCount());
+    StringCchPrintfW(g_szComponent, ARRAYSIZE(g_szComponent), L"{9B2E4C71-%04lX-4F08-B5E2-%012lX}",
+                     GetCurrentProcessId() & 0xFFFF, GetTickCount());
 
     /* the assembly: a manifest and one file (any file: nothing loads it) */
     StringCchPrintfW(szPath, ARRAYSIZE(szPath), L"%s\\os2asm.dll", szDir);
