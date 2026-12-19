@@ -13,6 +13,7 @@
 #include <undocuser.h>
 #include <msgtrace.h>
 #include <user32testhelpers.h>
+#include <versionhelpers.h>
 
 HANDLE _CreateV5ActCtx(void)
 {
@@ -627,12 +628,117 @@ static void TestToolbarChildNotify(BOOL v6)
 }
 
 
+/*
+ * MFC's CToolBar changes a button with TB_GETBUTTON, TB_DELETEBUTTON and TB_INSERTBUTTON of the TBBUTTON it got;
+ * WinMerge's menu bar (text buttons added with pointers) then showed garbage labels, because TB_GETBUTTON hands out
+ * the pointer of the button's own text and TB_DELETEBUTTON frees that text.
+ *
+ * Windows 10 19045 (row R-42, cells W1-W3, probe m4tb.c; confirmed by R-43), the sequence below: seven text buttons
+ * added with TB_ADDBUTTONSW, TB_GETBUTTON of all seven, seven times TB_DELETEBUTTON of index 0, then
+ * TB_INSERTBUTTON at index i of the saved TBBUTTON i:
+ *  - W1 (v5 and v6): iString of TB_GETBUTTON is a pointer (high bits set).
+ *  - W2 TB_INSERTBUTTONW, v5: the text reads back as the original, 7 of 7.
+ *  - W2 TB_INSERTBUTTONW, v6: 5 of 7 (the others empty or another button's text): Windows reads freed memory,
+ *    the result is not stable. Not asserted on Windows.
+ *  - W3 TB_INSERTBUTTONA, v5 and v6: the text reads back as ONE character, a space (length 1), 7 of 7.
+ * That the wide insert on v6 gives the original text is OUR guarantee (the freed text is kept for the insert that
+ * follows); it is only tested on ReactOS.
+ */
+static const WCHAR *ReinsertNames[] = { L" &A ", L" &B ", L" &C ", L" &D ", L" &E ", L" &F ", L" &G " };
+#define REINSERT_COUNT RTL_NUMBER_OF(ReinsertNames)
+
+static HWND CreateReinsertToolbar(void)
+{
+    UINT i;
+    HWND Toolbar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL, WS_CHILD | TBSTYLE_LIST | CCS_NORESIZE,
+                                   0, 0, 500, 24, GetDesktopWindow(), NULL, GetModuleHandleW(NULL), NULL);
+
+    ok(Toolbar != NULL, "no toolbar\n");
+    if (!Toolbar)
+        return NULL;
+    SendMessageW(Toolbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+    for (i = 0; i < REINSERT_COUNT; i++)
+    {
+        WCHAR Text[32];
+        TBBUTTON Button = { 0 };
+
+        wcscpy(Text, ReinsertNames[i]);
+        Button.idCommand = 100 + i;
+        Button.fsState = TBSTATE_ENABLED;
+        Button.fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE;
+        Button.iString = (INT_PTR)Text;
+        SendMessageW(Toolbar, TB_ADDBUTTONSW, 1, (LPARAM)&Button);
+        memset(Text, 0xAA, sizeof(Text));
+    }
+    return Toolbar;
+}
+
+static void TestButtonReinsert(BOOL v6)
+{
+    UINT Round, i;
+    const char *Version = v6 ? "v6" : "v5";
+
+    for (Round = 0; Round < 2; Round++)
+    {
+        BOOL Wide = Round == 0;
+        TBBUTTON Saved[REINSERT_COUNT];
+        HWND Toolbar = CreateReinsertToolbar();
+
+        if (!Toolbar)
+            return;
+
+        for (i = 0; i < REINSERT_COUNT; i++)
+        {
+            memset(&Saved[i], 0, sizeof(Saved[i]));
+            SendMessageW(Toolbar, TB_GETBUTTON, i, (LPARAM)&Saved[i]);
+            /* R-42 W1, v5 and v6 */
+            ok(!IS_INTRESOURCE(Saved[i].iString), "%s: TB_GETBUTTON %u: iString 0x%Ix is not a pointer\n",
+               Version, i, (ULONG_PTR)Saved[i].iString);
+        }
+        for (i = 0; i < REINSERT_COUNT; i++)
+            SendMessageW(Toolbar, TB_DELETEBUTTON, 0, 0);
+        for (i = 0; i < REINSERT_COUNT; i++)
+            SendMessageW(Toolbar, Wide ? TB_INSERTBUTTONW : TB_INSERTBUTTONA, i, (LPARAM)&Saved[i]);
+
+        for (i = 0; i < REINSERT_COUNT; i++)
+        {
+            WCHAR Text[100] = { 0 };
+            LRESULT Length = SendMessageW(Toolbar, TB_GETBUTTONTEXTW, 100 + i, (LPARAM)Text);
+
+            if (!Wide)
+            {
+                /* R-42 W3, v5 and v6: one space, length 1, 7 of 7 */
+                ok(Length == 1 && !wcscmp(Text, L" "), "%s ANSI insert, button %u: length %Id \"%ls\", expected one space\n",
+                   Version, i, Length, Text);
+            }
+            else if (!v6)
+            {
+                /* R-42 W2, v5: the original text, 7 of 7 */
+                ok(!wcscmp(Text, ReinsertNames[i]), "%s wide insert, button %u: \"%ls\", expected \"%ls\"\n",
+                   Version, i, Text, ReinsertNames[i]);
+            }
+            else if (IsReactOS())
+            {
+                /* our own guarantee, Windows reads freed memory here (R-42 W2, v6) */
+                ok(!wcscmp(Text, ReinsertNames[i]), "%s wide insert, button %u: \"%ls\", expected \"%ls\"\n",
+                   Version, i, Text, ReinsertNames[i]);
+            }
+            else
+            {
+                skip("v6 wide insert of a deleted button's text: Windows reads freed memory (R-42 W2)\n");
+            }
+        }
+        DestroyWindow(Toolbar);
+    }
+}
+
 START_TEST(toolbarv6)
 {
     HANDLE hV5ActCtx;
 
     LoadLibraryW(L"comctl32.dll");
 
+    TestButtonReinsert(TRUE);
     TestVersionMessage();
     TestSetButtonSize();
     TestPadding();
@@ -648,6 +754,7 @@ START_TEST(toolbarv6)
         if (bActivated)
         {
             TestV5VersionMessage();
+            TestButtonReinsert(FALSE);
             TestToolbarChildNotify(FALSE);
             DeactivateActCtx(0, cookie);
         }
