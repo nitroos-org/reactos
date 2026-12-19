@@ -81,6 +81,7 @@ list(APPEND SOURCE
     ShellExecuteExLnk.cpp
     ShellExecuteLinkDir.cpp
     ShellExecCmdLineAppPaths.cpp
+    ShellExecuteDdeFirstTry.cpp
     ShellExecuteLongName.cpp
     ShellExecuteRunAs.cpp
     #ShellExecuteW.cpp # Broke on Windows

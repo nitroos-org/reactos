@@ -703,6 +703,7 @@ SysWOW64/win32k_wow64_apitest.exe
 SysWOW64/winmm_wow64_apitest.exe
 SysWOW64/wintrust_wow64_apitest.exe
 SysWOW64/wow64com_apitest.exe
+SysWOW64/user32_wfii_child32.exe
 SysWOW64/wow64_hello.exe
 SysWOW64/wow64_dbgbp.exe
 SysWOW64/wow64_errors.exe
