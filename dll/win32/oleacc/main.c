@@ -156,8 +156,10 @@ HRESULT WINAPI ObjectFromLresult( LRESULT result, REFIID riid, WPARAM wParam, vo
         return E_FAIL;
 
     if(!DuplicateHandle(server_proc, server_mapping, GetCurrentProcess(), &mapping,
-                0, FALSE, DUPLICATE_CLOSE_SOURCE|DUPLICATE_SAME_ACCESS))
+                0, FALSE, DUPLICATE_CLOSE_SOURCE|DUPLICATE_SAME_ACCESS)) {
+        CloseHandle(server_proc);
         return E_FAIL;
+    }
     CloseHandle(server_proc);
     GlobalDeleteAtom(result);
 
