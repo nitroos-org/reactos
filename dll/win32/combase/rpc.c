@@ -137,6 +137,7 @@ struct dispatch_params
     IUnknown          *iface; /* interface being called */
     HANDLE             handle; /* handle that will become signaled when call finishes */
     BOOL               bypass_rpcrt; /* bypass RPC runtime? */
+    BOOL               from_other_process; /* the caller is not known to be this process */
     RPC_STATUS         status; /* status (out) */
     HRESULT            hr; /* hresult (out) */
 };
@@ -1758,8 +1759,20 @@ static HRESULT WINAPI ClientRpcChannelBuffer_GetDestCtx(LPRPCCHANNELBUFFER iface
 static HRESULT WINAPI ServerRpcChannelBuffer_GetDestCtx(LPRPCCHANNELBUFFER iface, DWORD* dest_context, void** dest_context_data)
 {
     RpcChannelBuffer *This = (RpcChannelBuffer *)iface;
+    struct tlsdata *tlsdata = NtCurrentTeb()->ReservedForOle;
 
     TRACE("(%p,%p)\n", dest_context, dest_context_data);
+
+    /* A call from another process through a stub made for an in-process marshal is served, but for that call (not
+     * for the stub) the context is not in-process: the user marshal routines then write and accept only the forms
+     * that are valid between processes. The same stub still serves callers of this process as in-process. */
+    if (tlsdata && tlsdata->call_from_other_process && tlsdata->call_chan == iface &&
+        (This->dest_context == MSHCTX_INPROC || This->dest_context == MSHCTX_CROSSCTX))
+    {
+        *dest_context = MSHCTX_LOCAL;
+        *dest_context_data = NULL;
+        return S_OK;
+    }
 
     *dest_context = This->dest_context;
     *dest_context_data = This->dest_context_data;
@@ -2030,6 +2043,14 @@ static HRESULT unmarshal_ORPCTHAT(RPC_MESSAGE *msg, ORPCTHAT *orpcthat,
     return S_OK;
 }
 
+/* whether the call this thread is executing came through the RPC runtime from a caller not known to be this process */
+BOOL rpc_call_from_other_process(void)
+{
+    struct tlsdata *tlsdata = NtCurrentTeb()->ReservedForOle;
+
+    return tlsdata && tlsdata->call_from_other_process;
+}
+
 void rpc_execute_call(struct dispatch_params *params)
 {
     struct message_state *message_state = NULL;
@@ -2039,6 +2060,8 @@ void rpc_execute_call(struct dispatch_params *params)
     ORPC_EXTENT_ARRAY orpc_ext_array;
     WIRE_ORPC_EXTENT *first_wire_orpc_extent;
     GUID old_causality_id;
+    IRpcChannelBuffer *old_call_chan;
+    BOOL old_from_other_process;
     struct tlsdata *tlsdata;
     struct apartment *apt;
 
@@ -2132,10 +2155,16 @@ void rpc_execute_call(struct dispatch_params *params)
      * messages received during the SendReceive will appear to originate from
      * this call - this should be checked with what Windows does */
     old_causality_id = tlsdata->causality_id;
+    old_call_chan = tlsdata->call_chan;
+    old_from_other_process = tlsdata->call_from_other_process;
     tlsdata->causality_id = orpcthis.cid;
+    tlsdata->call_chan = params->chan;
+    tlsdata->call_from_other_process = params->from_other_process;
     tlsdata->pending_call_count_server++;
     params->hr = IRpcStubBuffer_Invoke(params->stub, params->msg, params->chan);
     tlsdata->pending_call_count_server--;
+    tlsdata->call_from_other_process = old_from_other_process;
+    tlsdata->call_chan = old_call_chan;
     tlsdata->causality_id = old_causality_id;
 
     /* the invoke allocated a new buffer, so free the old one */
@@ -2158,6 +2187,7 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
     struct dispatch_params *params;
     struct stub_manager *stub_manager;
     struct apartment *apt;
+    ULONG pid = 0;
     IPID ipid;
     HRESULT hr;
 
@@ -2196,6 +2226,10 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
     params->hr = S_OK;
     params->handle = NULL;
     params->bypass_rpcrt = FALSE;
+    /* The process of the caller comes from the transport (the kernel records the process that opened the pipe), not
+     * from the request; a transport that does not know it counts as another process. */
+    params->from_other_process = !(I_RpcBindingInqLocalClientPID(msg->Handle, &pid) == RPC_S_OK &&
+                                   pid == GetCurrentProcessId());
 
     /* Note: this is the important difference between STAs and MTAs - we
      * always execute RPCs to STAs in the thread that originally created the

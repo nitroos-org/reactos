@@ -93,6 +93,8 @@ struct tlsdata
     DWORD             spies_lock;
     DWORD             cancelcount;
     CO_MTA_USAGE_COOKIE implicit_mta_cookie; /* mta referenced by roapi from sta thread */
+    IRpcChannelBuffer *call_chan;          /* server channel of the call being executed */
+    BOOL              call_from_other_process; /* and whether it came from another process */
 };
 
 extern HRESULT WINAPI InternalTlsAllocData(struct tlsdata **data);
@@ -139,6 +141,7 @@ void rpc_unregister_channel_hooks(void);
 
 struct dispatch_params;
 void rpc_execute_call(struct dispatch_params *params);
+BOOL rpc_call_from_other_process(void);
 
 enum class_reg_data_origin
 {

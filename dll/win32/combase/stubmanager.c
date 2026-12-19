@@ -849,6 +849,12 @@ static HRESULT WINAPI RemUnknown_RemQueryInterface(IRemUnknown *iface,
     if (hr != S_OK) return hr;
 
     IRpcChannelBuffer_GetDestCtx(ifstub->chan, &dest_context, &dest_context_data);
+    /* The interfaces asked for by another process are marshalled for another process, also from an in-process stub */
+    if (is_inproc_context(dest_context) && rpc_call_from_other_process())
+    {
+        dest_context = MSHCTX_LOCAL;
+        dest_context_data = NULL;
+    }
 
     *ppQIResults = CoTaskMemAlloc(sizeof(REMQIRESULT) * cIids);
 
