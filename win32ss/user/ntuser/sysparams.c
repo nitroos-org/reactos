@@ -2440,6 +2440,14 @@ UserSystemParametersInfo(
         /* Update system metrics */
         InitMetrics();
 
+        /* The maximized windows of the desktop of the caller follow the new work area */
+        if (uiAction == SPI_SETWORKAREA)
+        {
+            PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+            if (pti != NULL)
+                co_WinPosRefitMaximized(pti->rpdesk);
+        }
+
         /* Send notification to toplevel windows, if requested */
         if (fWinIni & SPIF_SENDCHANGE)
         {

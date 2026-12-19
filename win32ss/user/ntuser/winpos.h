@@ -60,6 +60,7 @@ BOOL FASTCALL IntGetClientOrigin(PWND Window, LPPOINT Point);
 LRESULT FASTCALL co_WinPosGetNonClientSize(PWND Window, RECTL* WindowRect, RECTL* ClientRect);
 UINT FASTCALL co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos, POINT* MinTrack, POINT* MaxTrack);
 UINT FASTCALL co_WinPosMinMaximize(PWND WindowObject, UINT ShowFlag, RECTL* NewPos);
+VOID FASTCALL co_WinPosRefitMaximized(PDESKTOP pdesk);
 BOOLEAN FASTCALL co_WinPosSetWindowPos(PWND Wnd, HWND WndInsertAfter, INT x, INT y, INT cx, INT cy, UINT flags);
 BOOLEAN FASTCALL co_WinPosSetWindowPosEx(PWND Wnd, HWND WndInsertAfter, INT x, INT y, INT cx, INT cy, UINT flags, BOOL NoMessages);
 VOID FASTCALL co_WinPosNoMessagesNotify(PWND Window, BOOL PointerCrossed);

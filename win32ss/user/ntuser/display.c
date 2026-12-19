@@ -1053,7 +1053,11 @@ UserChangeDisplaySettings(
 
         /* The desktop window has its new size now (WM_DISPLAYCHANGE): a stretched wallpaper is made for it */
         if (lResult == DISP_CHANGE_SUCCESSFUL)
+        {
             UserRemakeWallpaper();
+            /* The windows that are maximized follow the new monitor (and the work area the shell has set by now) */
+            co_WinPosRefitMaximized(IntGetActiveDesktop());
+        }
 
         UserRedrawDesktop();
     }

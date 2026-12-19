@@ -1109,6 +1109,56 @@ co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
     return 0; // FIXME: What does it return? Wine returns MINMAXINFO.
 }
 
+/*
+ * co_WinPosRefitMaximized
+ *
+ * The monitor or its work area has changed (a new display mode, SPI_SETWORKAREA): the maximized top-level windows of the
+ * desktop are placed again at their maximized position and size for the new area. This goes through
+ * co_WinPosGetMinMaxInfo (so WM_GETMINMAXINFO is asked again) and co_WinPosSetWindowPos (so the usual WM_WINDOWPOSCHANGING,
+ * WM_WINDOWPOSCHANGED, WM_SIZE and WM_MOVE follow). Windows that are not maximized (and minimized ones, which are placed
+ * when they are restored) are not touched. The handles are taken first: the messages can destroy or create windows.
+ */
+VOID FASTCALL
+co_WinPosRefitMaximized(PDESKTOP pdesk)
+{
+    PWND pwndDesktop, pwnd;
+    HWND *List;
+    UINT i;
+    POINT Size, Pos;
+    USER_REFERENCE_ENTRY Ref;
+
+    if (pdesk == NULL || pdesk->pDeskInfo == NULL)
+        return;
+    pwndDesktop = pdesk->pDeskInfo->spwnd;
+    if (pwndDesktop == NULL)
+        return;
+
+    List = IntWinListChildren(pwndDesktop);
+    if (List == NULL)
+        return;
+
+    for (i = 0; List[i]; i++)
+    {
+        pwnd = ValidateHwndNoErr(List[i]);
+        if (pwnd == NULL || pwnd->spwndParent != pwndDesktop)
+            continue;
+        if (!(pwnd->style & WS_MAXIMIZE) || (pwnd->style & (WS_MINIMIZE | WS_CHILD)))
+            continue;
+
+        UserRefObjectCo(pwnd, &Ref);
+        co_WinPosGetMinMaxInfo(pwnd, &Size, &Pos, NULL, NULL);
+        if (!(pwnd->state & WNDS_DESTROYED) && (pwnd->style & WS_MAXIMIZE) &&
+            (pwnd->rcWindow.left != Pos.x || pwnd->rcWindow.top != Pos.y ||
+             pwnd->rcWindow.right - pwnd->rcWindow.left != Size.x ||
+             pwnd->rcWindow.bottom - pwnd->rcWindow.top != Size.y))
+        {
+            co_WinPosSetWindowPos(pwnd, NULL, Pos.x, Pos.y, Size.x, Size.y, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        UserDerefObjectCo(pwnd);
+    }
+    ExFreePoolWithTag(List, USERTAG_WINDOWLIST);
+}
+
 static
 BOOL
 IntValidateParent(PWND Child, PREGION ValidateRgn)
