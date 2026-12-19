@@ -283,15 +283,13 @@ intDdCreateDirectDrawLocal(HDEV hDev)
 {
     PEDD_DIRECTDRAW_GLOBAL peDdGl = NULL;
     PEDD_DIRECTDRAW_LOCAL peDdL = NULL;
-    PDD_ENTRY AllocRet;
 
     peDdGl = (PEDD_DIRECTDRAW_GLOBAL)gpEngFuncs.DxEngGetHdevData(hDev, DxEGShDevData_eddg);
 
-    AllocRet = DdHmgAlloc(sizeof(EDD_DIRECTDRAW_LOCAL), ObjType_DDLOCAL_TYPE, TRUE);
-    if (!AllocRet) 
+    /* DdHmgAlloc returns the locked object itself */
+    peDdL = (PEDD_DIRECTDRAW_LOCAL)DdHmgAlloc(sizeof(EDD_DIRECTDRAW_LOCAL), ObjType_DDLOCAL_TYPE, TRUE);
+    if (!peDdL)
         return NULL;
-
-    peDdL = (PEDD_DIRECTDRAW_LOCAL)AllocRet->pobj;
 
     /* initialize DIRECTDRAW_LOCAL */
     peDdL->peDirectDrawLocal_prev = peDdGl->peDirectDrawLocalList;
@@ -823,7 +821,6 @@ NTAPI
 intDdCreateNewSurfaceObject(PEDD_DIRECTDRAW_LOCAL peDdL, HANDLE hDirectDrawLocal, PDD_SURFACE_GLOBAL pDdSurfGlob, PDD_SURFACE_LOCAL pDdSurfLoc, PDD_SURFACE_MORE pDdSurfMore)
 {
     PEDD_SURFACE pSurface = NULL;
-    PDD_ENTRY pEntry;
 
     // first check if we can assign it from current ddHandle
     if (hDirectDrawLocal)
@@ -841,10 +838,8 @@ intDdCreateNewSurfaceObject(PEDD_DIRECTDRAW_LOCAL peDdL, HANDLE hDirectDrawLocal
     // if surface not found from ddHandle or ddHandle not provided
     if (!pSurface)
     {
-        // create new surface object (DdHmgAlloc returns the handle table entry of a locked object)
-        pEntry = (PDD_ENTRY)DdHmgAlloc(sizeof(EDD_SURFACE), ObjType_DDSURFACE_TYPE, TRUE);
-        if (pEntry)
-            pSurface = (PEDD_SURFACE)pEntry->pobj;
+        // create new surface object (DdHmgAlloc returns the locked object itself)
+        pSurface = (PEDD_SURFACE)DdHmgAlloc(sizeof(EDD_SURFACE), ObjType_DDSURFACE_TYPE, TRUE);
         if (pSurface)
         {
             pSurface->ddsSurfaceLocal.lpGbl = &pSurface->ddsSurfaceGlobal;

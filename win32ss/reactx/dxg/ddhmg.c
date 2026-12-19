@@ -353,7 +353,8 @@ DdGetFreeHandle(UCHAR objType)
 *
 * @return
 * Handle if object is not locked by objLock
-* Object if lock is set in objLock
+* Pointer to the locked object (not to its handle table entry) if lock is
+* set in objLock; its handle is in the hHmgr member
 * 0 if it fails.
 *
 * @remarks.
@@ -401,7 +402,8 @@ DdHmgAlloc(ULONG objSize, CHAR objType, BOOLEAN objLock)
         if (!objLock)
            return DdHandle;
 
-        return (HANDLE)pEntry;
+        /* The object, not the table entry: the table can move once the semaphore is released */
+        return (HANDLE)pObject;
     }
 
     EngReleaseSemaphore(ghsemHmgr);
