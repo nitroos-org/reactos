@@ -513,12 +513,16 @@ DxDdGetDriverInfo(HANDLE DdHandle, PDD_GETDRIVERINFODATA drvInfoData)
         intDdGetDriverInfo(peDdGl, guidInfo, callbackStruct, dwInfoSize, &dwActualSize);
         gpEngFuncs.DxEngUnlockHdev(peDdGl->hDev);
 
-        // never more than the driver filled, the table size and the caller's size
-        cjCopy = min(min(dwActualSize, dwInfoSize), dwExpectedSize);
+        // never more than the driver filled and the table size
+        cjCopy = min(dwActualSize, dwInfoSize);
 
-        // a driver table is reported to the caller as "set" or "not set"
+        // a driver table is reported to the caller as "set" or "not set";
+        // this is done over everything the driver filled, before the
+        // caller's size cuts the answer, so no part of a pointer goes out
         if (bTable)
             intDdHidePointers(callbackStruct, cjCopy, 2 * sizeof(DWORD));
+
+        cjCopy = min(cjCopy, dwExpectedSize);
 
         if (cjCopy)
         {
@@ -533,6 +537,11 @@ DxDdGetDriverInfo(HANDLE DdHandle, PDD_GETDRIVERINFODATA drvInfoData)
             }
             _SEH2_END;
         }
+    }
+    else if (dwInfoSize && pInfo)
+    {
+        // the information does not fit the buffer: say so, do not report success
+        RetVal = FALSE;
     }
 
     DdHmgUnlockObject(peDdL);
