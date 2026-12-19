@@ -1473,10 +1473,11 @@ RegisterDns(VOID)
     INT Result = 0;
     ULONG adaptOutBufLen = 0;
     SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
-    PSID pAdminSid = NULL;
-    BOOL bIsAdmin = FALSE;
+    PSID pAdminSid = NULL, pOperatorSid = NULL;
+    BOOL bIsAdmin = FALSE, bIsOperator = FALSE;
 
-    /* Windows Server 2022 answers a standard user "The requested operation requires elevation." and exits with 1 */
+    /* Measured on Windows 10: a standard user is refused with the message for ERROR_ELEVATION_REQUIRED and exit code 1;
+       an administrator and a network configuration operator may register */
     if (AllocateAndInitializeSid(&NtAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
                                  0, 0, 0, 0, 0, 0, &pAdminSid))
     {
@@ -1484,7 +1485,14 @@ RegisterDns(VOID)
             bIsAdmin = FALSE;
         FreeSid(pAdminSid);
     }
-    if (!bIsAdmin)
+    if (AllocateAndInitializeSid(&NtAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_NETWORK_CONFIGURATION_OPS,
+                                 0, 0, 0, 0, 0, 0, &pOperatorSid))
+    {
+        if (!CheckTokenMembership(NULL, pOperatorSid, &bIsOperator))
+            bIsOperator = FALSE;
+        FreeSid(pOperatorSid);
+    }
+    if (!bIsAdmin && !bIsOperator)
     {
         DoFormatMessage(ERROR_ELEVATION_REQUIRED);
         return 1;

@@ -7,6 +7,7 @@
  */
 
 #include <rosdhcp.h>
+#include <sddl.h>
 
 #define NDEBUG
 #include <reactos/debug.h>
@@ -39,6 +40,107 @@ VOID ApiFree() {
 
 static BOOL RpcRegistered = FALSE;
 
+/* The endpoint: SYSTEM and the administrators have all access; every other caller may read and write the pipe and may not
+   create one more instance of it (the service on the other side must be this one). The rights are the ones a client of an
+   RPC pipe needs: read and write data, extended attributes and attributes, synchronize, read the descriptor. Anonymous and
+   Everyone are not in it: a caller must have logged on. The service accounts of the other services are named, as their
+   tokens are not required to hold Authenticated Users. The mandatory label is the one that the default descriptor of an RPC pipe
+   has (Untrusted, no write up), so that the DACL decides who may connect, as before. The descriptor is a second line of
+   defence: the interface can also be reached over the other endpoints of the process it runs in, so the security callback of the
+   interface and the check in each method decide who may do what. */
+#define DHCP_PIPE_CLIENT_RIGHTS L"0x1201bb"
+#define DHCP_ENDPOINT_SDDL \
+    L"D:(A;;GA;;;SY)(A;;GA;;;BA)" \
+    L"(A;;" DHCP_PIPE_CLIENT_RIGHTS L";;;AU)" \
+    L"(A;;" DHCP_PIPE_CLIENT_RIGHTS L";;;LS)" \
+    L"(A;;" DHCP_PIPE_CLIENT_RIGHTS L";;;NS)" \
+    L"S:(ML;;NW;;;S-1-16-0)"
+
+/* Who the caller of the call in progress is, found by taking the caller's token. Binding is the handle of the call, or NULL
+   inside a method. Anyone who logged on may ask for the options of a lease and renew it (measured on Windows 10); registering
+   the names in the DNS is for SYSTEM, the administrators and the network configuration operators (measured on Windows 10), and
+   so are the other methods that change the configuration of the machine (not measured). A caller that cannot be impersonated, or that is anonymous,
+   is none of them. */
+static
+BOOL
+ApiCallerAllowed(
+    _In_opt_ RPC_BINDING_HANDLE Binding,
+    _In_ BOOL ChangesState)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    PSID AnonymousSid = NULL, SystemSid = NULL, AdminsSid = NULL, OperatorsSid = NULL;
+    HANDLE Token = NULL;
+    PTOKEN_USER User = NULL;
+    DWORD Size = 0;
+    BOOL Impersonating = FALSE, Allowed = FALSE, Member;
+
+    if (RpcImpersonateClient(Binding) != RPC_S_OK)
+        return FALSE;
+    Impersonating = TRUE;
+
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token))
+        goto done;
+
+    GetTokenInformation(Token, TokenUser, NULL, 0, &Size);
+    if (Size == 0)
+        goto done;
+    User = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (User == NULL || !GetTokenInformation(Token, TokenUser, User, Size, &Size))
+        goto done;
+
+    if (!AllocateAndInitializeSid(&NtAuthority, 1, SECURITY_ANONYMOUS_LOGON_RID, 0, 0, 0, 0, 0, 0, 0, &AnonymousSid))
+        goto done;
+    if (EqualSid(User->User.Sid, AnonymousSid))
+        goto done;
+
+    if (!ChangesState)
+    {
+        Allowed = TRUE;
+        goto done;
+    }
+
+    if (!AllocateAndInitializeSid(&NtAuthority, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &SystemSid) ||
+        !AllocateAndInitializeSid(&NtAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+                                  0, 0, 0, 0, 0, 0, &AdminsSid) ||
+        !AllocateAndInitializeSid(&NtAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_NETWORK_CONFIGURATION_OPS,
+                                  0, 0, 0, 0, 0, 0, &OperatorsSid))
+        goto done;
+
+    if ((CheckTokenMembership(Token, SystemSid, &Member) && Member) ||
+        (CheckTokenMembership(Token, AdminsSid, &Member) && Member) ||
+        (CheckTokenMembership(Token, OperatorsSid, &Member) && Member))
+        Allowed = TRUE;
+
+done:
+    if (Impersonating)
+        RpcRevertToSelfEx(Binding);
+    if (Token)
+        CloseHandle(Token);
+    if (User)
+        HeapFree(GetProcessHeap(), 0, User);
+    if (AnonymousSid)
+        FreeSid(AnonymousSid);
+    if (SystemSid)
+        FreeSid(SystemSid);
+    if (AdminsSid)
+        FreeSid(AdminsSid);
+    if (OperatorsSid)
+        FreeSid(OperatorsSid);
+
+    return Allowed;
+}
+
+/* The security callback of the interface: no call from a caller that is anonymous or cannot be told. */
+static
+RPC_STATUS
+RPC_ENTRY
+ApiSecurityCallback(
+    _In_ RPC_IF_HANDLE Interface,
+    _In_ void *Context)
+{
+    return ApiCallerAllowed((RPC_BINDING_HANDLE)Context, FALSE) ? RPC_S_OK : RPC_S_ACCESS_DENIED;
+}
+
 /* The service shares its process (svchost -k netsvcs) with other services. Its interface listens on its own
    (auto-listen), so no service of the process starts or stops the listening of the others, and it is registered
    before the service reports that it runs (no thread to race a stop). The service runs without its API when the
@@ -47,16 +149,27 @@ VOID
 InitRpc(VOID)
 {
     RPC_STATUS Status;
+    PSECURITY_DESCRIPTOR EndpointSd = NULL;
 
-    Status = RpcServerUseProtseqEpW(L"ncacn_np", 20, L"\\pipe\\dhcpcsvc", NULL);
+    /* without its descriptor the endpoint is not made (the service then runs without its API) */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(DHCP_ENDPOINT_SDDL, SDDL_REVISION_1, &EndpointSd, NULL))
+    {
+        DPRINT1("The descriptor of the endpoint failed (error %lu)\n", GetLastError());
+        return;
+    }
+
+    Status = RpcServerUseProtseqEpW(L"ncacn_np", 20, L"\\pipe\\dhcpcsvc", EndpointSd);
+    LocalFree(EndpointSd);
     if (Status != RPC_S_OK && Status != RPC_S_DUPLICATE_ENDPOINT)
     {
         DPRINT1("RpcServerUseProtseqEpW() failed (Status %lx)\n", Status);
         return;
     }
 
-    Status = RpcServerRegisterIfEx(Server_dhcpcsvc_v0_0_s_ifspec, NULL, NULL, RPC_IF_AUTOLISTEN,
-                                   RPC_C_LISTEN_MAX_CALLS_DEFAULT, NULL);
+    /* local callers only; the callback refuses a caller that is anonymous or cannot be told */
+    Status = RpcServerRegisterIfEx(Server_dhcpcsvc_v0_0_s_ifspec, NULL, NULL,
+                                   RPC_IF_AUTOLISTEN | RPC_IF_ALLOW_LOCAL_ONLY,
+                                   RPC_C_LISTEN_MAX_CALLS_DEFAULT, ApiSecurityCallback);
     if (Status != RPC_S_OK)
     {
         DPRINT1("RpcServerRegisterIfEx() failed (Status %lx)\n", Status);
@@ -137,6 +250,9 @@ Server_EnableDhcp(
 
     DPRINT1("Server_EnableDhcp(%S %u)\n", AdapterName, Enable);
 
+    if (!ApiCallerAllowed(NULL, TRUE))
+        return ERROR_ACCESS_DENIED;
+
     ApiLock();
 
     Adapter = AdapterFindName(AdapterName);
@@ -203,6 +319,10 @@ Server_AcquireParameters(
 
     DPRINT("Server_AcquireParameters(%S)\n", AdapterName);
 
+    /* a renewal is open to anyone who logged on: measured on Windows 10 */
+    if (!ApiCallerAllowed(NULL, FALSE))
+        return ERROR_ACCESS_DENIED;
+
     ApiLock();
 
     Adapter = AdapterFindName(AdapterName);
@@ -215,6 +335,22 @@ Server_AcquireParameters(
     DPRINT("Adapter: %p\n", Adapter);
 
     proto = find_protocol_by_adapter(&Adapter->DhclientInfo);
+
+    /* A renewal that is still being answered (a request is out and the adapter listens for the answer) is not started again
+       within a few seconds: the request in flight keeps its timers, and a caller that renews in a loop cannot hold the adapter
+       out of the bound state. An adapter whose lease was released, or that does not listen, starts at once. */
+    if (proto != NULL &&
+        (Adapter->DhclientState.state == S_REBOOTING ||
+         Adapter->DhclientState.state == S_SELECTING ||
+         Adapter->DhclientState.state == S_REQUESTING) &&
+        Adapter->RenewTickSet &&
+        (GetTickCount() - Adapter->RenewTick) < DHCP_RPC_RENEW_INTERVAL)
+    {
+        goto done;
+    }
+    Adapter->RenewTick = GetTickCount();
+    Adapter->RenewTickSet = TRUE;
+
     if (proto)
         remove_protocol(proto);
 
@@ -242,6 +378,10 @@ Server_AcquireParametersByBroadcast(
     _In_ LPWSTR AdapterName)
 {
     DPRINT1("Server_AcquireParametersByBroadcast(%S) is unimplemented!\n", AdapterName);
+
+    if (!ApiCallerAllowed(NULL, TRUE))
+        return ERROR_ACCESS_DENIED;
+
     return ERROR_SUCCESS;
 }
 
@@ -257,6 +397,9 @@ Server_ReleaseParameters(
     DWORD ret = ERROR_SUCCESS;
 
     DPRINT("Server_ReleaseParameters(%S)\n", AdapterName);
+
+    if (!ApiCallerAllowed(NULL, TRUE))
+        return ERROR_ACCESS_DENIED;
 
     ApiLock();
 
@@ -296,6 +439,9 @@ Server_FallbackRefreshParams(
     DWORD ret = ERROR_SUCCESS;
 
     DPRINT("Server_FallbackRefreshParams(%S)\n", AdapterName);
+
+    if (!ApiCallerAllowed(NULL, TRUE))
+        return ERROR_ACCESS_DENIED;
 
     ApiLock();
 
@@ -342,6 +488,9 @@ Server_StaticRefreshParams(
     DWORD ret = ERROR_SUCCESS;
 
     DPRINT("Server_StaticRefreshParams()\n");
+
+    if (!ApiCallerAllowed(NULL, TRUE))
+        return ERROR_ACCESS_DENIED;
 
     ApiLock();
 
@@ -394,6 +543,10 @@ Server_RemoveDNSRegistrations(
     _In_ PDHCP_SERVER_NAME ServerName)
 {
     DPRINT1("Server_RemoveDNSRegistrations()\n");
+
+    if (!ApiCallerAllowed(NULL, TRUE))
+        return ERROR_ACCESS_DENIED;
+
     /* FIXME: Call dnsapi.DnsRemoveRegistrations() */
     return ERROR_SUCCESS;
 }
