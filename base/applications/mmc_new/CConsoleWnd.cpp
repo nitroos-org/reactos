@@ -28,7 +28,6 @@ CConsoleWnd::CConsoleWnd(CMainWnd *MainWnd, CSnapin *RootNode, CSnapin *Selected
     m_bActionsPaneVisible = FALSE;
 
     ZeroMemory(m_Menus, sizeof(m_Menus));
-    m_Busy = 0;
     m_bResultDeferred = FALSE;
 
     m_pfnSuperWindowProc = DefMDIChildProc;
@@ -1375,18 +1374,12 @@ CConsoleWnd::GetSnapinMenuStatusText(UINT Id, CAtlStringW &Text)
     return m_Menus[MENU_ACTION].pBuilder->GetStatusText(Id, Text);
 }
 
-VOID
-CConsoleWnd::ReleaseDeferred()
-{
-    /* the pane is freed by OnDestroy, or later by the host when no call into a snap-in is on the stack */
-}
-
 LRESULT
 CConsoleWnd::OnClose(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
     /* Closing frees the pane and the components of this window. Not under a snap-in call that is still running
        (it may be in a modal loop): the close is done again when the last call has returned. */
-    if (m_Busy || CHostBusy::IsBusy())
+    if (CHostBusy::IsBusy())
     {
         CHostBusy::PostWhenIdle(m_hWnd, WM_CLOSE, wParam, lParam);
         return 0;
@@ -1416,16 +1409,15 @@ CConsoleWnd::RunSnapinCommand(int Which, UINT Id)
     Menu.pExtend->AddRef();
     if (Menu.pData)
         Menu.pData->AddRef();
-    m_Busy++;
 
+    /* the last thing to go out of scope: what waits for the end of the call is done after the objects are released */
+    CBusyScope Busy;
     Menu.pBuilder->Execute(Id, Menu.pExtend, Menu.pData);
 
-    m_Busy--;
     if (Menu.pData)
         Menu.pData->Release();
     Menu.pExtend->Release();
     Menu.pBuilder->Release();
-    ReleaseDeferred();
 }
 
 LRESULT
