@@ -717,11 +717,11 @@ UINT msi_view_modify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord,
     MSIQUERY *query = NULL;
     MSIRECORD *rec = NULL;
     UINT r = ERROR_FUNCTION_FAILED;
-    LONG dup_before = msi_duplicate_key_count;
 
     TRACE( "%lu, %#x, %lu\n", hView, eModifyMode, hRecord );
 
     *record_code = 0;
+    if (msi_duplicate_key_tls != TLS_OUT_OF_INDEXES) TlsSetValue( msi_duplicate_key_tls, NULL );
     rec = msihandle2msiinfo( hRecord, MSIHANDLETYPE_RECORD );
 
     if (!rec)
@@ -758,8 +758,10 @@ UINT msi_view_modify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord,
     }
 
     r = MSI_ViewModify( query, eModifyMode, rec );
-    /* the one measured failure: a duplicate primary key of an INSERT_TEMPORARY (Windows row R-116) */
-    if (r == ERROR_FUNCTION_FAILED && eModifyMode == MSIMODIFY_INSERT_TEMPORARY && msi_duplicate_key_count != dup_before)
+    /* the one measured failure: a duplicate primary key of an INSERT_TEMPORARY; the thread flag was set by the
+       validation of this very call */
+    if (r == ERROR_FUNCTION_FAILED && eModifyMode == MSIMODIFY_INSERT_TEMPORARY &&
+        msi_duplicate_key_tls != TLS_OUT_OF_INDEXES && TlsGetValue( msi_duplicate_key_tls ))
         *record_code = 2259;
 
     msiobj_release( &query->hdr );
@@ -887,7 +889,7 @@ MSIDBERROR WINAPI MsiViewGetErrorA( MSIHANDLE handle, char *buffer, DWORD *bufle
 static MSIRECORD * volatile last_error_record;
 
 /*
- * What is MEASURED on Windows (row R-116): after a failed MsiViewModify(MSIMODIFY_INSERT_TEMPORARY) of a duplicate
+ * What is MEASURED on Windows: after a failed MsiViewModify(MSIMODIFY_INSERT_TEMPORARY) of a duplicate
  * primary key (return 1627) the record has four fields, field 1 the integer 2259, fields 2-4 null; a second read
  * returns none; a successful insert leaves none. That is msi_set_last_error_2259.
  * NOT MEASURED (the shape below is ours: field 1 = the return code of the failed function, field 2 = the database

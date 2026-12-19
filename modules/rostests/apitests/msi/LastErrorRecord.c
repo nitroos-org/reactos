@@ -177,7 +177,7 @@ static void TestDirect(LPCWSTR pszPkg, LPCWSTR pszDll)
     hRecord = MsiCreateRecord(2);
     MsiRecordSetStringW(hRecord, 1, L"ProductCode");
     MsiRecordSetStringW(hRecord, 2, L"duplicate");
-    /* a duplicate key of MSIMODIFY_INSERT_TEMPORARY: measured on Windows (row R-116): 1627, a record of four fields,
+    /* a duplicate key of MSIMODIFY_INSERT_TEMPORARY: measured on Windows: 1627, a record of four fields,
      * field 1 = 2259, fields 2-4 null */
     {
         MSIHANDLE hDup = MsiCreateRecord(2), hError;
@@ -189,15 +189,15 @@ static void TestDirect(LPCWSTR pszPkg, LPCWSTR pszDll)
         r = MsiViewModify(hView, MSIMODIFY_INSERT_TEMPORARY, hDup);
         ok(r == ERROR_FUNCTION_FAILED, "MsiViewModify INSERT_TEMPORARY of a duplicate key: %u, expected 1627\n", r);
         hError = MsiGetLastErrorRecord();
-        ok(hError != 0, "R-116: no record\n");
+        ok(hError != 0, "duplicate key: no record\n");
         if (hError)
         {
-            ok(MsiRecordGetFieldCount(hError) == 4, "R-116: %u fields, expected 4\n", MsiRecordGetFieldCount(hError));
-            ok(MsiRecordGetInteger(hError, 1) == 2259, "R-116: field 1 is %d, expected 2259\n", MsiRecordGetInteger(hError, 1));
-            ok(MsiRecordIsNull(hError, 2) && MsiRecordIsNull(hError, 3) && MsiRecordIsNull(hError, 4), "R-116: fields 2-4 are not null\n");
+            ok(MsiRecordGetFieldCount(hError) == 4, "duplicate key: %u fields, expected 4\n", MsiRecordGetFieldCount(hError));
+            ok(MsiRecordGetInteger(hError, 1) == 2259, "duplicate key: field 1 is %d, expected 2259\n", MsiRecordGetInteger(hError, 1));
+            ok(MsiRecordIsNull(hError, 2) && MsiRecordIsNull(hError, 3) && MsiRecordIsNull(hError, 4), "duplicate key: fields 2-4 are not null\n");
             MsiCloseHandle(hError);
         }
-        ExpectNoRecord("R-116, second read");
+        ExpectNoRecord("duplicate key, second read");
         MsiCloseHandle(hDup);
     }
 
@@ -301,7 +301,7 @@ static void TestAction(LPCWSTR pszTemplate, LPCWSTR pszDll, PCSTR pszWhat)
         MsiGetPropertyW(hPackage, L"CA_LOCALCODE", szValue, &cch);
         ok(szValue[0] && wcscmp(szValue, L"0"), "%s: field 1 of the local record is '%S'\n", pszWhat, szValue);
         PROP(L"CA_LOCAL2", L"0");
-        /* Windows row R-116 (measured): a duplicate primary key of MSIMODIFY_INSERT_TEMPORARY in a custom action returns
+        /* measured on Windows: a duplicate primary key of MSIMODIFY_INSERT_TEMPORARY in a custom action returns
          * 1627; the record then has four fields, field 1 = 2259, fields 2-4 null; a second read none; after a successful
          * insert none */
         r = MsiDoActionW(hPackage, L"LastErrorDup");

@@ -78,9 +78,11 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
         msi_hInstance = hinstDLL;
         DisableThreadLibraryCalls(hinstDLL);
         IsWow64Process( GetCurrentProcess(), &is_wow64 );
+        msi_duplicate_key_tls = TlsAlloc();
         break;
     case DLL_PROCESS_DETACH:
         if (lpvReserved) break;
+        if (msi_duplicate_key_tls != TLS_OUT_OF_INDEXES) TlsFree( msi_duplicate_key_tls );
         msi_dialog_unregister_class();
         msi_free_handle_table();
         msi_free_last_error();

@@ -1604,7 +1604,7 @@ static UINT TABLE_get_column_info( struct tagMSIVIEW *view,
 
 static UINT table_find_row( struct table_view *, MSIRECORD *, UINT *, UINT * );
 
-volatile LONG msi_duplicate_key_count;
+DWORD msi_duplicate_key_tls = TLS_OUT_OF_INDEXES;
 
 static UINT table_validate_new( struct table_view *tv, MSIRECORD *rec, UINT *column )
 {
@@ -1646,7 +1646,8 @@ static UINT table_validate_new( struct table_view *tv, MSIRECORD *rec, UINT *col
     r = table_find_row( tv, rec, &row, column );
     if (r == ERROR_SUCCESS)
     {
-        InterlockedIncrement( &msi_duplicate_key_count ); /* seen by msi_view_modify for the error record */
+        /* seen by msi_view_modify (same thread, synchronously) for the error record */
+        if (msi_duplicate_key_tls != TLS_OUT_OF_INDEXES) TlsSetValue( msi_duplicate_key_tls, (void *)1 );
         return ERROR_FUNCTION_FAILED;
     }
 

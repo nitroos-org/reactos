@@ -51,7 +51,7 @@ extern void msi_free_last_error( void );
 extern UINT msi_database_open_view( MSIHANDLE hdb, LPCWSTR szQuery, MSIHANDLE *phView );
 extern UINT msi_view_execute( MSIHANDLE hView, MSIHANDLE hRec );
 extern UINT msi_view_modify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord, UINT *record_code );
-extern volatile LONG msi_duplicate_key_count;
+extern DWORD msi_duplicate_key_tls; /* per thread: a duplicate primary key was found by the modify in progress */
 
 #define MSI_DATASIZEMASK 0x00ff
 #define MSITYPE_VALID    0x0100

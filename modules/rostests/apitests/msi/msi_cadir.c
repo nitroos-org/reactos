@@ -197,7 +197,7 @@ UINT WINAPI LastErrorOk(MSIHANDLE hInstall)
 }
 
 /*
- * Immediate custom action of the LastErrorRecord test, the measured Windows row R-116: a first INSERT_TEMPORARY of a new
+ * Immediate custom action of the LastErrorRecord test, the row measured on Windows: a first INSERT_TEMPORARY of a new
  * key, then the same key again (1627), MsiGetLastErrorRecord twice. Results in properties CA_D1, CA_DREC0, CA_D2,
  * CA_DREC1, CA_DFC, CA_DF1, CA_DNULL, CA_DREC2.
  */
