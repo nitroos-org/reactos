@@ -96,6 +96,28 @@ test_handle_table(void)
 }
 
 static void
+test_handle_table_reuse_order(void)
+{
+    CHandleTable Table;
+    static int Object;
+    LONG_PTR h[16], hNew;
+
+    /* 16 slots, all taken; two are freed: the one freed first is the first to be used again */
+    for (int i = 0; i < 16; i++)
+    {
+        h[i] = Table.Allocate(&Object);
+        ok(h[i] != 0, "allocate %d\n", i);
+    }
+    Table.Free(h[3]);
+    Table.Free(h[9]);
+    hNew = Table.Allocate(&Object);
+    ok((hNew & 0xFFFF) == (h[3] & 0xFFFF), "the slot freed first comes back first: %lx, first freed %lx\n", (long)hNew, (long)h[3]);
+    ok(Table.Lookup(h[3]) == NULL && Table.Lookup(hNew) == &Object, "the old handle of that slot is refused\n");
+    LONG_PTR hNext = Table.Allocate(&Object);
+    ok((hNext & 0xFFFF) == (h[9] & 0xFFFF), "then the second one: %lx\n", (long)hNext);
+}
+
+static void
 test_handle_table_limits(void)
 {
     CHandleTable Table;
@@ -1337,6 +1359,7 @@ START_TEST(MmcHost)
     ok(hr == S_OK, "CoInitializeEx: 0x%lx\n", hr);
 
     test_handle_table();
+    test_handle_table_reuse_order();
     test_handle_table_limits();
     test_base64();
     test_console_file_reading();
