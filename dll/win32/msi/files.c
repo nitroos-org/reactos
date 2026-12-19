@@ -1921,6 +1921,9 @@ UINT ACTION_InstallFiles(MSIPACKAGE *package)
         }
     }
 
+    /* the global assemblies whose files are now in place, before the deferred actions sequenced after this one */
+    rc = msi_install_global_assemblies( package );
+
 done:
     msi_free_media_info(mi);
     return rc;

@@ -399,6 +399,33 @@ UINT msi_install_assembly( MSIPACKAGE *package, MSICOMPONENT *comp )
     return ERROR_SUCCESS;
 }
 
+/*
+ * Installs the global assemblies (side-by-side Win32 assemblies and .NET assemblies of the global cache) whose files
+ * are in place and not installed yet. InstallFiles calls this as soon as it has put the files in place, inside the
+ * install script, so that the deferred custom actions sequenced after it (a program that depends on such an assembly
+ * and registers itself) find them; InstallFinalize calls it again for a package without InstallFiles.
+ */
+UINT msi_install_global_assemblies( MSIPACKAGE *package )
+{
+    MSIFILE *file;
+
+    LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
+    {
+        MSICOMPONENT *comp = file->Component;
+
+        if (!msi_is_global_assembly( comp ) || (file->state != msifs_missing && file->state != msifs_overwrite))
+            continue;
+
+        if (msi_install_assembly( package, comp ) != ERROR_SUCCESS)
+        {
+            ERR("Failed to install assembly\n");
+            return ERROR_INSTALL_FAILURE;
+        }
+        file->state = msifs_installed;
+    }
+    return ERROR_SUCCESS;
+}
+
 UINT msi_uninstall_assembly( MSIPACKAGE *package, MSICOMPONENT *comp )
 {
     HRESULT hr;

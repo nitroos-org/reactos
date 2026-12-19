@@ -1137,6 +1137,7 @@ extern UINT msi_create_empty_local_file(LPWSTR path, LPCWSTR suffix);
 extern UINT msi_set_sourcedir_props(MSIPACKAGE *package, BOOL replace);
 extern MSIASSEMBLY *msi_load_assembly(MSIPACKAGE *, MSICOMPONENT *);
 extern UINT msi_install_assembly(MSIPACKAGE *, MSICOMPONENT *);
+extern UINT msi_install_global_assemblies(MSIPACKAGE *);
 extern UINT msi_uninstall_assembly(MSIPACKAGE *, MSICOMPONENT *);
 extern void msi_destroy_assembly_caches(MSIPACKAGE *);
 extern BOOL msi_is_global_assembly(MSICOMPONENT *);
