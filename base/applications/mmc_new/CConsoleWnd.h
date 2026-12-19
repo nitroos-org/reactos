@@ -114,7 +114,7 @@ public:
 private:
     VOID UpdateLayout();
     VOID ReleaseSnapinMenu();
-    UINT AddSnapinMenu(HMENU hMenu, LONG_PTR Handle);
+    UINT AddSnapinMenu(HMENU hMenu, LONG_PTR Handle, BOOL bViewItems = TRUE);
     VOID RemoveSnapinMenu(HMENU hMenu, int Start, UINT Count);
     LONG_PTR SelectedHandle();
     HTREEITEM FindTreeItem(HTREEITEM hFirst, LONG_PTR Handle);

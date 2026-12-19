@@ -294,7 +294,7 @@ CConsoleWnd::OnContextMenu(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bH
             int Start = GetMenuItemCount(hContextMenu);
             UINT Added = 0;
             if (hti.hItem && TreeView_GetItem(m_TreeView.m_hWnd, &tvi))
-                Added = AddSnapinMenu(hContextMenu, tvi.lParam);
+                Added = AddSnapinMenu(hContextMenu, tvi.lParam, FALSE);  /* the menu already has the console's own View */
 
             TrackPopupMenu(hContextMenu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, this->m_hWnd, NULL);
 
@@ -1245,7 +1245,7 @@ CConsoleWnd::SelectedHandle()
  * command can be run when it comes back; a new menu replaces the old one.
  */
 UINT
-CConsoleWnd::AddSnapinMenu(HMENU hMenu, LONG_PTR Handle)
+CConsoleWnd::AddSnapinMenu(HMENU hMenu, LONG_PTR Handle, BOOL bViewItems)
 {
     ReleaseSnapinMenu();
 
@@ -1275,7 +1275,7 @@ CConsoleWnd::AddSnapinMenu(HMENU hMenu, LONG_PTR Handle)
     /* the node may be gone after the call into the snap-in; only the objects held here are used from now on */
     HRESULT hr = pBuilder->Collect(pExtend, pDataObject,
                                    CCM_INSERTIONALLOWED_TOP | CCM_INSERTIONALLOWED_NEW | CCM_INSERTIONALLOWED_TASK |
-                                   CCM_INSERTIONALLOWED_VIEW);
+                                   (bViewItems ? CCM_INSERTIONALLOWED_VIEW : 0));
     if (FAILED(hr) || pBuilder->ItemCount() == 0)
     {
         pBuilder->Release();
