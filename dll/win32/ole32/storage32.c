@@ -3916,7 +3916,12 @@ static void Storage32Impl_SetExtDepotBlock(StorageImpl* This, ULONG depotIndex, 
 
   assert(depotIndex >= COUNT_BBDEPOTINHEADER);
 
-  assert(extBlockCount < This->extBigBlockDepotCount);
+  /* The growth path can reach an extension block that the file does not have. */
+  if (extBlockCount >= This->extBigBlockDepotCount)
+  {
+    WARN("extension depot block %lu does not exist\n", extBlockCount);
+    return;
+  }
 
   extBlockIndex = This->extBigBlockDepotLocations[extBlockCount];
 
@@ -4133,8 +4138,17 @@ static void StorageImpl_SetNextBlockInChain(
   ULONG depotBlockOffset = (ULONG)(offsetInDepot % This->bigBlockSize);
   ULONG depotBlockIndexPos;
 
-  assert(depotBlockCount < This->bigBlockDepotCount);
-  assert(blockIndex != nextBlock);
+  /* A chain read from a file can name a block that has no depot sector, or link a block to itself. */
+  if (depotBlockCount >= This->bigBlockDepotCount)
+  {
+    WARN("block %#lx is past the depot\n", blockIndex);
+    return;
+  }
+  if (blockIndex == nextBlock)
+  {
+    WARN("block %#lx linked to itself\n", blockIndex);
+    return;
+  }
 
   if (blockIndex == (RANGELOCK_FIRST / This->bigBlockSize) - 1)
     /* This should never happen (storage file format spec forbids it), but
