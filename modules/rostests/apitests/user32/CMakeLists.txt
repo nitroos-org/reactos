@@ -38,6 +38,7 @@ list(APPEND SOURCE
     CreateWindowAtomNotRegistered.c
     DdeDataLifetime.c
     DdeDataWithoutHandle.c
+    DdePeekReceiverData.c
     DdePostForeignObject.c
     DdePostLimit.c
     DdePostWindowGone.c
