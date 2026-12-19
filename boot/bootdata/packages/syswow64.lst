@@ -695,6 +695,7 @@ SysWOW64/advapi32_wow64_apitest.exe
 SysWOW64/gdi32_wow64_apitest.exe
 SysWOW64/iphlpapi_wow64_apitest.exe
 SysWOW64/kernel32_wow64_apitest.exe
+SysWOW64/npfs_wow64_apitest.exe
 SysWOW64/ntdll_wow64_apitest.exe
 SysWOW64/rpcrt4_wow64_apitest.exe
 SysWOW64/secur32_wow64_apitest.exe
