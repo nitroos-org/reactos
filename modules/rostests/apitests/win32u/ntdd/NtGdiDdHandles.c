@@ -67,6 +67,60 @@ CheckDriverInfoWorks(HANDLE hDirectDraw)
     ok(ret != 0, "NtGdiDdGetDriverInfo() failed after the bad calls\n");
 }
 
+/* The miscellaneous and the NT callback tables */
+static const GUID GuidMiscellaneousCallbacks =
+    { 0xefd60cc0, 0x49e7, 0x11d0, { 0x88, 0x9d, 0x00, 0xaa, 0x00, 0xbb, 0xb7, 0x6a } };
+static const GUID GuidNTCallbacks =
+    { 0x6fe9ecde, 0xdf89, 0x11d1, { 0x9d, 0xb0, 0x00, 0x60, 0x08, 0x27, 0x71, 0xba } };
+static const GUID GuidMiscellaneous2Callbacks =
+    { 0x406b2f00, 0x3e5a, 0x11d1, { 0xb6, 0x40, 0x00, 0xaa, 0x00, 0xa1, 0xf9, 0x6a } };
+static const GUID GuidVideoPortCallbacks =
+    { 0xefd60cc1, 0x49e7, 0x11d0, { 0x88, 0x9d, 0x00, 0xaa, 0x00, 0xbb, 0xb7, 0x6a } };
+static const GUID GuidColorControlCallbacks =
+    { 0xefd60cc2, 0x49e7, 0x11d0, { 0x88, 0x9d, 0x00, 0xaa, 0x00, 0xbb, 0xb7, 0x6a } };
+
+static
+VOID
+CheckTableAnswers(HANDLE hDirectDraw, const GUID *pGuid)
+{
+    DD_GETDRIVERINFODATA Info;
+    BYTE Buffer[256];
+    DWORD Size, i, Written = 0;
+    BOOL bBad;
+
+    for (Size = 0; Size <= 80; Size++)
+    {
+        FillMemory(Buffer, sizeof(Buffer), 0xCC);
+        ZeroMemory(&Info, sizeof(Info));
+        Info.dwSize = sizeof(Info);
+        Info.guidInfo = *pGuid;
+        Info.dwExpectedSize = Size;
+        Info.lpvData = Buffer;
+        NtGdiDdGetDriverInfo(hDirectDraw, &Info);
+
+        /* Bytes that were not written are still 0xCC; a written byte of a
+           pointer slot (from offset 8 on) is the low byte 0 or 1, or a zero */
+        bBad = FALSE;
+        for (i = 2 * sizeof(DWORD); i < Size; i++)
+        {
+            BOOL bLow = ((i - 2 * sizeof(DWORD)) % sizeof(PVOID)) == 0;
+
+            if (Buffer[i] == 0xCC)
+                continue;
+            if (Buffer[i] > (bLow ? 1 : 0))
+                bBad = TRUE;
+        }
+        for (i = 0; i < Size; i++)
+            if (Buffer[i] != 0xCC)
+                Written++;
+        ok(!bBad, "Size %lu: a slot holds more than set/not set\n", Size);
+        if (bBad)
+            break;
+    }
+
+    trace("table %08lx: %lu bytes written over all sizes\n", pGuid->Data1, Written);
+}
+
 START_TEST(NtGdiDdUnlockHandle)
 {
     HDC hdc;
@@ -196,6 +250,15 @@ START_TEST(NtGdiDdGetDriverInfoHandle)
     ok(ret != 0, "NtGdiDdGetDriverInfo() failed\n");
     ok_int(Buffer[0], 0xCC);
 
+    /* A table of driver functions is answered as set (1) or not set (0) per
+       slot, whatever size the caller asks for: no byte of a slot holds
+       anything else, also when the size cuts a slot */
+    CheckTableAnswers(hDirectDraw, &GuidMiscellaneousCallbacks);
+    CheckTableAnswers(hDirectDraw, &GuidNTCallbacks);
+    CheckTableAnswers(hDirectDraw, &GuidMiscellaneous2Callbacks);
+    CheckTableAnswers(hDirectDraw, &GuidVideoPortCallbacks);
+    CheckTableAnswers(hDirectDraw, &GuidColorControlCallbacks);
+
     ReleaseDirectDraw(hdc, hDirectDraw);
 }
 
@@ -205,7 +268,6 @@ START_TEST(NtGdiDdQueryDirectDrawObjectHandle)
     HANDLE hDirectDraw;
     DD_HALINFO HalInfo;
     DWORD Flags[3], NumHeaps, NumFourCC;
-    DWORD FourCC[64];
     BOOL ret;
 
     if (!GetDirectDraw(&hdc, &hDirectDraw))
@@ -227,7 +289,8 @@ START_TEST(NtGdiDdQueryDirectDrawObjectHandle)
     ok_long(HalInfo.dwSize, MARKER);
 
     /* A valid query after the bad ones: the answer holds no kernel pointer of the object */
-    ret = NtGdiDdQueryDirectDrawObject(hDirectDraw, &HalInfo, Flags, NULL, NULL, NULL, NULL, &NumHeaps, NULL, &NumFourCC, FourCC);
+    /* No array for the FourCC codes: only their number is asked for */
+    ret = NtGdiDdQueryDirectDrawObject(hDirectDraw, &HalInfo, Flags, NULL, NULL, NULL, NULL, &NumHeaps, NULL, &NumFourCC, NULL);
     ok_int(ret, TRUE);
     ok(HalInfo.vmiData.pvPrimary == NULL, "pvPrimary is %p\n", HalInfo.vmiData.pvPrimary);
     ok(HalInfo.lpD3DGlobalDriverData == NULL, "lpD3DGlobalDriverData is %p\n", HalInfo.lpD3DGlobalDriverData);
