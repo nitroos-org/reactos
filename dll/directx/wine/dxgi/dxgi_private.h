@@ -194,6 +194,7 @@ struct d3d11_swapchain
     HWND composition_target;
     POINT composition_offset;
     BOOL composition_gdi_flag;
+    HWND composition_marked; /* the layered child window marked as having content (d3d11_swapchain_show_layered_child) */
 };
 
 HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_device *device,
