@@ -189,11 +189,12 @@ DefWndHandleSysCommand(PWND pWnd, WPARAM wParam, LPARAM lParam)
               }
               UserRefObjectCo(pWnd, &Ref);
               co_IntSetForegroundWindow(pWnd);
-              UserDerefObjectCo(pWnd);
+              /* still referenced: the window is used below, and can have been destroyed meanwhile */
               if (pWnd->style & WS_MINIMIZE)
               {
                  UserPostMessage(UserHMGetHandle(pWnd), WM_SYSCOMMAND, SC_RESTORE, 0);
               }
+              UserDerefObjectCo(pWnd);
            }
         }
         break;
@@ -277,18 +278,30 @@ DefWndHandleSetCursor(PWND pWnd, WPARAM wParam, LPARAM lParam)
                // Not a child pop up from desktop.
                if ( pwndPopUP != pwndDesk->spwndChild )
                {
+                  // The pop up and the active window are kept as handles: the calls below run
+                  // window procedures that can destroy windows or change the foreground queue.
+                  HWND hwndPopUP = UserHMGetHandle(pwndPopUP);
                   // Get original active window.
-                  PWND pwndOrigActive = gpqForeground->spwndActive;
+                  HWND hwndOrigActive = (gpqForeground && gpqForeground->spwndActive) ?
+                                        UserHMGetHandle(gpqForeground->spwndActive) : NULL;
+                  HWND hwndNewActive;
 
                   co_WinPosSetWindowPos(pWnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
-                  UserRefObjectCo(pwndPopUP, &Ref);
-                  //UserSetActiveWindow(pwndPopUP);
-                  co_IntSetForegroundWindow(pwndPopUP); // HACK
-                  UserDerefObjectCo(pwndPopUP);
+                  pwndPopUP = ValidateHwndNoErr(hwndPopUP);
+                  if (pwndPopUP)
+                  {
+                     UserRefObjectCo(pwndPopUP, &Ref);
+                     //UserSetActiveWindow(pwndPopUP);
+                     co_IntSetForegroundWindow(pwndPopUP); // HACK
+                     UserDerefObjectCo(pwndPopUP);
+                     pwndPopUP = ValidateHwndNoErr(hwndPopUP);
+                  }
 
                   // If the change was made, break out.
-                  if (pwndOrigActive != gpqForeground->spwndActive)
+                  hwndNewActive = (gpqForeground && gpqForeground->spwndActive) ?
+                                  UserHMGetHandle(gpqForeground->spwndActive) : NULL;
+                  if (hwndOrigActive != hwndNewActive)
                      break;
                }
             }
