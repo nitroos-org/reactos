@@ -66,6 +66,7 @@ extern void func_RecycleBinLazy(void);
 extern void func_SHEmptyRecycleBin(void);
 extern void func_SHEvaluateSystemCommandTemplate(void);
 extern void func_She(void);
+extern void func_ShellEjectDiscImage(void);
 extern void func_ShellExec_RunDLL(void);
 extern void func_ShellExecCmdLine(void);
 extern void func_ShellExecuteEx(void);
@@ -170,6 +171,7 @@ const struct test winetest_testlist[] =
     { "She", func_She },
     //{ "ShellExec_RunDLL", func_ShellExec_RunDLL }, Broke on Windows
     //{ "ShellExecCmdLine", func_ShellExecCmdLine }, Broke on Windows
+    { "ShellEjectDiscImage", func_ShellEjectDiscImage },
     { "ShellExecuteEx", func_ShellExecuteEx }, // Mostly broken on Windows, only simple tests enabled
     { "ShellExecuteExLnk", func_ShellExecuteExLnk },
     { "ShellExecuteLongName", func_ShellExecuteLongName },

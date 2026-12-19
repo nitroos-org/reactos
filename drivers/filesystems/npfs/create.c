@@ -120,6 +120,7 @@ NpCreateClientEnd(IN PNP_FCB Fcb,
     USHORT NamedPipeConfiguration;
     PLIST_ENTRY NextEntry, ListHead;
     PNP_CCB Ccb = NULL;
+    PEPROCESS Process;
     TRACE("Entered\n");
 
     IoStatus.Information = 0;
@@ -206,7 +207,12 @@ NpCreateClientEnd(IN PNP_FCB Fcb,
     }
 
     Ccb->ClientSession = NULL;
-    Ccb->Process = IoThreadToProcess(Thread);
+
+    /* Record the opener by value: the client end can outlive the process that
+     * opened it (inherited or duplicated handle), so no pointer to it is kept */
+    Process = IoThreadToProcess(Thread);
+    Ccb->ClientProcessId = PsGetProcessId(Process);
+    Ccb->ClientSessionId = PsGetProcessSessionId(Process);
 
     IoStatus.Information = FILE_OPENED;
     IoStatus.Status = STATUS_SUCCESS;

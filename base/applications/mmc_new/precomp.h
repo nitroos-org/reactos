@@ -32,7 +32,21 @@
 #include <msxml2.h>
 #include <mmc.h>
 
+#include "host/HostUtil.h"
+#include "host/HostLimits.h"
+#include "host/HandleTable.h"
+#include "host/Base64.h"
+#include "host/SafeXml.h"
+#include "host/ScopeTree.h"
+#include "host/BusyCount.h"
+#include "host/SnapinInstance.h"
+#include "host/ConsoleObj.h"
+#include "host/ResultPane.h"
+#include "host/MenuBuilder.h"
+
 #define WM_USER_CLOSE_CHILD (WM_USER + 1)
+#define WM_USER_LOAD_FILE (WM_USER + 2)
+#define WM_USER_MENU_CLOSED (WM_USER + 3)
 
 
 

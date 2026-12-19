@@ -192,6 +192,9 @@ BEGIN
     IDS_MODULE "Module"
     IDS_VENDOR "Vendor"
     IDS_ABOUTTITLE "About"
+    IDS_MENU_NEW "New"
+    IDS_MENU_TASK "All Tasks"
+    IDS_MENU_VIEW "View"
 
     IDS_CONSOLEROOT "Console Root"
 

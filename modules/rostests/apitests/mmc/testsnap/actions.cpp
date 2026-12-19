@@ -327,6 +327,33 @@ void CTestSnapState::ExecAction(const SCRIPTACTION &a, HOOKCTX &ctx)
                 ls2.Done(PostMessageW(hwnd, WM_CLOSE, 0, 0) ? S_OK : E_FAIL);
             }
         }
+        else if (v == "con.closeview")
+        {
+            /* closes the active MDI window of the console from inside the call, then runs the message loop for pump ms
+               (a modal dialog would do the same): what the host destroys while this command runs is tested by this */
+            HWND hwnd = NULL;
+            if (SUCCEEDED(pCon->GetMainWindow(&hwnd)) && hwnd)
+            {
+                HWND hMdi = FindWindowExW(hwnd, NULL, L"MDIClient", NULL);
+                HWND hView = hMdi ? (HWND)SendMessageW(hMdi, WM_MDIGETACTIVE, 0, 0) : NULL;
+                CLogScope ls(1, "WM_CLOSE", Fmt("sent to the active view %s", hView ? "window" : "(none)"));
+                if (hView)
+                    SendMessageW(hView, WM_CLOSE, 0, 0);
+                ls.Done(S_OK);
+                DWORD end = GetTickCount() + (DWORD)A.Num("pump", 300);
+                while ((LONG)(end - GetTickCount()) > 0)
+                {
+                    MSG msg;
+                    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+                    {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    Sleep(10);
+                }
+                g_Log.Note(CAtlStringA("message loop done"));
+            }
+        }
         else if (v == "con.verb" || v == "con.getverb" || v == "con.defaultverb")
         {
             IConsoleVerb *pVerb = ctx.comp ? (IConsoleVerb *)ctx.comp->pVerb : NULL;

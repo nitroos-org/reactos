@@ -274,7 +274,8 @@ typedef struct _NP_CCB
     LIST_ENTRY CcbEntry;
     PNP_FCB Fcb;
     PFILE_OBJECT FileObject[2];
-    PEPROCESS Process;
+    HANDLE ClientProcessId; /* Process that opened the client end (NULL: no client yet), recorded by value */
+    ULONG ClientSessionId; /* and its session: the opener may exit while the client end stays open */
     HANDLE ServerProcessId; /* Process that created the server end (CreateNamedPipe) */
     LONGLONG ServerProcessCreateTime; /* and its creation time: a later process may get the same id */
     PVOID ClientSession;

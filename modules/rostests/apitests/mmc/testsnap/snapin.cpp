@@ -443,6 +443,7 @@ public:
     }
     virtual ~CTestComponentData()
     {
+        g_Log.Note(CAtlStringA("component data object destroyed"));
         CTestComponent::ReleaseState(m_pState);
         MmcModuleRelease();
     }

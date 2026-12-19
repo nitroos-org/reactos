@@ -27,6 +27,13 @@ private:
     CSnapinCacheEntry *m_CacheEntry;
     CAtlString m_DisplayName;
 
+    /* The running snap-in behind this node (NULL: not a snap-in we can load, or not activated yet) and its static scope node */
+    CSnapinInstance *m_pInstance;
+    LONG_PTR m_StaticHandle;
+
+    /* The persisted bytes of the snap-in as read from the console file; kept for a node whose snap-in cannot be loaded */
+    CByteBuf m_State;
+
     void RemoveAllSubnodes();
 
 
@@ -47,10 +54,17 @@ public:
 
     CSnapinCacheEntry *CacheEntry();
 
-    void OnAdd(IConsole* console);
-    void OnAccept(IConsole* console);
+    /*
+     * Creates the static scope node for this console node and its sub nodes, and loads the snap-in behind each when it
+     * is a registered snap-in. Does nothing for a node that is active already.
+     */
+    HRESULT Activate(CScopeTree *pTree, CScopeNode *pParent);
+    /* Releases the snap-ins of this node and its sub nodes. The scope tree must still exist. */
+    void Deactivate();
+    LONG_PTR StaticHandle() const { return m_StaticHandle; }
+    CSnapinInstance *Instance() const { return m_pInstance; }
 
     VOID SaveNode(MscFile *mscFile, IXMLDOMElement *pParentNode);
 
-    static HRESULT ParseSnapin(CMainWnd *pMainWnd, MscFile *mscFile, IXMLDOMElement *pSnapinNode, CSnapin **ppSnapin);
+    static HRESULT ParseSnapin(CMainWnd *pMainWnd, MscFile *mscFile, IXMLDOMElement *pSnapinNode, CSnapin **ppSnapin, UINT Depth = 0);
 };

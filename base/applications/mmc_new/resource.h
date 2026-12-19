@@ -61,6 +61,10 @@
 #define IDM_HELP_ABOUT_SNAPIN  1252
 #define IDM_MDI_FIRSTCHILD     9500
 
+/* commands of the menus that snap-ins add; the console hands these out, never a snap-in */
+#define IDM_SNAPIN_FIRST       7000
+#define IDM_SNAPIN_LAST        7999
+
 #define IDM_TB_UNDO            1500
 #define IDM_TB_REDO            1501
 #define IDM_TB_UP              1502
@@ -126,6 +130,10 @@
 #define IDS_ABOUT_SNAPIN              5502
 
 #define IDS_COLUMN0                   5505
+
+#define IDS_MENU_NEW                  5510
+#define IDS_MENU_TASK                 5511
+#define IDS_MENU_VIEW                 5512
 
 #ifndef IDC_STATIC
 #define IDC_STATIC  -1

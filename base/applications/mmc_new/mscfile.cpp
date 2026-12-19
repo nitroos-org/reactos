@@ -45,19 +45,8 @@ CleanUp:
 HRESULT
 MscFile::CreateAndInitDOM()
 {
-    HRESULT hr = CoCreateInstance(CLSID_DOMDocument30,
-                                  NULL,
-                                  CLSCTX_INPROC_SERVER,
-                                  IID_IXMLDOMDocument,
-                                  (void**)&m_pDocument);
-    if (SUCCEEDED(hr))
-    {
-        m_pDocument->put_async(VARIANT_FALSE);  
-        m_pDocument->put_validateOnParse(VARIANT_FALSE);
-        m_pDocument->put_resolveExternals(VARIANT_FALSE);
-        m_pDocument->put_preserveWhiteSpace(VARIANT_TRUE);
-    }
-    return hr;
+    /* Console files are untrusted: no DTD, no external entities, no resolving of external references */
+    return CreateHardenedDom(&m_pDocument);
 }
 
 // Helper that allocates the BSTR param for the caller.
@@ -402,15 +391,20 @@ MscFile::LoadDOM()
     VARIANT_BOOL varStatus;
     HRESULT hr = S_OK;
 
-    hr = m_pDocument->load(m_varFileName, &varStatus);
-    if (varStatus != VARIANT_TRUE)
+    varStatus = VARIANT_FALSE;
+    if (V_VT(&m_varFileName) == VT_BSTR)
+        hr = LoadDomFromFile(m_pDocument, V_BSTR(&m_varFileName), &varStatus);
+    else
+        hr = m_pDocument->load(m_varFileName, &varStatus);
+    if (FAILED(hr) || varStatus != VARIANT_TRUE)
     {
         // Failed to load xml, get last parsing error
-        CHK_HR(m_pDocument->get_parseError(&pXMLErr));
-        CHK_HR(pXMLErr->get_reason(&bstrErr));
+        HRESULT hrLoad = FAILED(hr) ? hr : E_FAIL;
+        if (SUCCEEDED(m_pDocument->get_parseError(&pXMLErr)))
+            pXMLErr->get_reason(&bstrErr);
+        hr = hrLoad;
     }
 
-CleanUp:
     SAFE_RELEASE(pXMLErr);
     SysFreeString(bstrErr);
 

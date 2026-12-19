@@ -46,7 +46,7 @@ private:
     BOOL m_Advanced;
 
     CMainWnd *m_MainWnd;
-    CComPtr<CConsoleWnd> m_Console;
+    CConsoleWnd *m_Console;
 
     CSnapin *m_RootSnapin;
     CSnapinAlias *m_RootAlias;
