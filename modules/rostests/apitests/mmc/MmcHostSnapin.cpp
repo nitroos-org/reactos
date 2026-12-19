@@ -452,6 +452,8 @@ public:
     STDMETHODIMP QueryInterface(REFIID riid, void **ppv)
     {
         *ppv = NULL;
+        if (g_Test.QueryHook)
+            g_Test.QueryHook(riid);
         if (riid == IID_IUnknown || riid == IID_IComponentData)
             *ppv = static_cast<IComponentData *>(this);
         else if (riid == IID_IPersistStreamInit && g_Test.PersistMode == 0)

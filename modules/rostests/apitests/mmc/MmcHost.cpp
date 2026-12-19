@@ -1361,6 +1361,50 @@ cleanup:
     DeleteFileW(szLog);
 }
 
+static BOOL g_QueryHookBusy;
+static int g_QueryHookCalls;
+
+static void
+query_hook(REFIID riid)
+{
+    if (IsEqualIID(riid, IID_IExtendContextMenu))
+    {
+        g_QueryHookCalls++;
+        g_QueryHookBusy = CHostBusy::IsBusy();
+    }
+}
+
+/* asking the snap-in for its menu interface is a call into it */
+static void
+test_extend_menu_is_a_call(void)
+{
+    ResetHostTest();
+
+    CTestHost Host;
+    CScopeTree Tree(&Host);
+    CSnapinInstance *pInstance = NULL;
+    CScopeNode *pRoot = NULL;
+
+    ok(CSnapinInstance::Create(CLSID_HostTestSnapin, &Tree, &pInstance) == S_OK, "create\n");
+    ok(Tree.CreateStaticNode(pInstance, NULL, L"Root", 0, 0, &pRoot) == S_OK, "static node\n");
+    pInstance->SetStaticNode(pRoot->Handle);
+    ok(pInstance->Initialize() == S_OK, "initialize\n");
+
+    g_QueryHookCalls = 0;
+    g_QueryHookBusy = FALSE;
+    g_Test.QueryHook = query_hook;
+    IExtendContextMenu *pExtend = NULL;
+    HRESULT hr = pInstance->QueryExtendContextMenu(&pExtend);
+    g_Test.QueryHook = NULL;
+    ok(hr == E_NOINTERFACE && pExtend == NULL, "the test snap-in has no menu: 0x%lx\n", hr);
+    ok(g_QueryHookCalls == 1, "the snap-in was asked once: %d\n", g_QueryHookCalls);
+    ok(g_QueryHookBusy, "the question counted as a call into the snap-in\n");
+    ok(!CHostBusy::IsBusy(), "and the count is back at zero\n");
+
+    pInstance->Shutdown();
+    delete pInstance;
+}
+
 START_TEST(MmcHost)
 {
     DWORD Cookies[3] = { 0, 0, 0 };
@@ -1394,6 +1438,7 @@ START_TEST(MmcHost)
         test_persistence();
         test_shutdown_order();
         test_failed_initialize();
+        test_extend_menu_is_a_call();
         test_console_program(NULL);
         test_console_program(L"close");
         test_console_program(L"new");

@@ -165,6 +165,8 @@ CSnapinInstance::QueryExtendContextMenu(IExtendContextMenu **ppExtend)
     if (m_bShutdown || m_pComponentData == NULL)
         return E_UNEXPECTED;
 
+    /* the snap-in code runs in the question */
+    CBusyScope Busy;
     return m_pComponentData->QueryInterface(IID_IExtendContextMenu, (void **)ppExtend);
 }
 
