@@ -1,0 +1,15 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     A two-operation interface for the CallAttributes test: the server routines call RpcServerInqCallAttributes
+ */
+
+[uuid(5ec0ac10-4321-1234-0000-000000000031), version(1.0)]
+interface call_attributes
+{
+    int ca_query([in] handle_t binding, [in] int what);
+    int ca_query_again([in] handle_t binding, [in] int what);
+    /* the server of another user: the status and the client name it got (W, Version 2), then stop it */
+    int ca_query_name([in] handle_t binding, [out] int *status, [out] unsigned short name[128]);
+    void ca_stop([in] handle_t binding);
+}

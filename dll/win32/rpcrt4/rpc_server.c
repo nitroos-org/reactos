@@ -702,6 +702,8 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
   exception = FALSE;
 
   /* dispatch */
+  RPCRT4_SetThreadCurrentCallInfo(msg->ProcNum, msg->RpcInterfaceInformation ?
+      &((PRPC_SERVER_INTERFACE)msg->RpcInterfaceInformation)->InterfaceId.SyntaxGUID : NULL);
   RPCRT4_SetThreadCurrentCallHandle(msg->Handle);
   __TRY {
     if (func) func(msg);

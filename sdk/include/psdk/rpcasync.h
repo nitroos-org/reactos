@@ -166,6 +166,189 @@ typedef struct _RPC_ASYNC_STATE
 
 #define RpcAsyncGetCallHandle(async) (((PRPC_ASYNC_STATE)async)->RuntimeInfo)
 
+/* RpcServerInqCallAttributes */
+#define RPC_QUERY_SERVER_PRINCIPAL_NAME 0x00000002
+#define RPC_QUERY_CLIENT_PRINCIPAL_NAME 0x00000004
+#define RPC_QUERY_CALL_LOCAL_ADDRESS    0x00000008
+#define RPC_QUERY_CLIENT_PID            0x00000010
+#define RPC_QUERY_IS_CLIENT_LOCAL       0x00000020
+#define RPC_QUERY_NO_AUTH_REQUIRED      0x00000040
+#define RPC_QUERY_CLIENT_ID             0x00000080
+
+#define RPC_CALL_STATUS_IN_PROGRESS     0x01
+#define RPC_CALL_STATUS_CANCELLED       0x02
+#define RPC_CALL_STATUS_DISCONNECTED    0x03
+
+#ifndef RPC_PROTSEQ_TCP
+#define RPC_PROTSEQ_TCP                 0x1
+#define RPC_PROTSEQ_NMP                 0x2
+#define RPC_PROTSEQ_LRPC                0x3
+#define RPC_PROTSEQ_HTTP                0x4
+#endif
+
+typedef enum tagRpcCallType
+{
+    rctInvalid = 0,
+    rctNormal,
+    rctTraining,
+    rctGuaranteed
+} RpcCallType;
+
+typedef enum tagRpcCallClientLocality
+{
+    rcclInvalid = 0,
+    rcclLocal,
+    rcclRemote,
+    rcclClientUnknownLocality
+} RpcCallClientLocality;
+
+typedef enum tagRpcLocalAddressFormat
+{
+    rlafInvalid = 0,
+    rlafIPv4,
+    rlafIPv6
+} RpcLocalAddressFormat;
+
+typedef struct _RPC_CALL_LOCAL_ADDRESS_V1
+{
+    unsigned int Version;
+    void *Buffer;
+    unsigned long BufferSize;
+    RpcLocalAddressFormat AddressFormat;
+} RPC_CALL_LOCAL_ADDRESS_V1, *RPC_CALL_LOCAL_ADDRESS;
+
+typedef struct tagRPC_CALL_ATTRIBUTES_V1_W
+{
+    unsigned int Version;
+    unsigned long Flags;
+    unsigned long ServerPrincipalNameBufferLength;
+    unsigned short *ServerPrincipalName;
+    unsigned long ClientPrincipalNameBufferLength;
+    unsigned short *ClientPrincipalName;
+    unsigned long AuthenticationLevel;
+    unsigned long AuthenticationService;
+    BOOL NullSession;
+} RPC_CALL_ATTRIBUTES_V1_W;
+
+typedef struct tagRPC_CALL_ATTRIBUTES_V1_A
+{
+    unsigned int Version;
+    unsigned long Flags;
+    unsigned long ServerPrincipalNameBufferLength;
+    unsigned char *ServerPrincipalName;
+    unsigned long ClientPrincipalNameBufferLength;
+    unsigned char *ClientPrincipalName;
+    unsigned long AuthenticationLevel;
+    unsigned long AuthenticationService;
+    BOOL NullSession;
+} RPC_CALL_ATTRIBUTES_V1_A;
+
+typedef struct tagRPC_CALL_ATTRIBUTES_V2_W
+{
+    unsigned int Version;
+    unsigned long Flags;
+    unsigned long ServerPrincipalNameBufferLength;
+    unsigned short *ServerPrincipalName;
+    unsigned long ClientPrincipalNameBufferLength;
+    unsigned short *ClientPrincipalName;
+    unsigned long AuthenticationLevel;
+    unsigned long AuthenticationService;
+    BOOL NullSession;
+    BOOL KernelModeCaller;
+    unsigned long ProtocolSequence;
+    RpcCallClientLocality IsClientLocal;
+    HANDLE ClientPID;
+    unsigned long CallStatus;
+    RpcCallType CallType;
+    RPC_CALL_LOCAL_ADDRESS_V1 *CallLocalAddress;
+    unsigned short OpNum;
+    UUID InterfaceUuid;
+} RPC_CALL_ATTRIBUTES_V2_W;
+
+typedef struct tagRPC_CALL_ATTRIBUTES_V2_A
+{
+    unsigned int Version;
+    unsigned long Flags;
+    unsigned long ServerPrincipalNameBufferLength;
+    unsigned char *ServerPrincipalName;
+    unsigned long ClientPrincipalNameBufferLength;
+    unsigned char *ClientPrincipalName;
+    unsigned long AuthenticationLevel;
+    unsigned long AuthenticationService;
+    BOOL NullSession;
+    BOOL KernelModeCaller;
+    unsigned long ProtocolSequence;
+    unsigned long IsClientLocal;
+    HANDLE ClientPID;
+    unsigned long CallStatus;
+    RpcCallType CallType;
+    RPC_CALL_LOCAL_ADDRESS_V1 *CallLocalAddress;
+    unsigned short OpNum;
+    UUID InterfaceUuid;
+} RPC_CALL_ATTRIBUTES_V2_A;
+
+typedef struct tagRPC_CALL_ATTRIBUTES_V3_W
+{
+    unsigned int Version;
+    unsigned long Flags;
+    unsigned long ServerPrincipalNameBufferLength;
+    unsigned short *ServerPrincipalName;
+    unsigned long ClientPrincipalNameBufferLength;
+    unsigned short *ClientPrincipalName;
+    unsigned long AuthenticationLevel;
+    unsigned long AuthenticationService;
+    BOOL NullSession;
+    BOOL KernelModeCaller;
+    unsigned long ProtocolSequence;
+    RpcCallClientLocality IsClientLocal;
+    HANDLE ClientPID;
+    unsigned long CallStatus;
+    RpcCallType CallType;
+    RPC_CALL_LOCAL_ADDRESS_V1 *CallLocalAddress;
+    unsigned short OpNum;
+    UUID InterfaceUuid;
+    unsigned long ClientIdentifierBufferLength;
+    unsigned char *ClientIdentifier;
+} RPC_CALL_ATTRIBUTES_V3_W;
+
+typedef struct tagRPC_CALL_ATTRIBUTES_V3_A
+{
+    unsigned int Version;
+    unsigned long Flags;
+    unsigned long ServerPrincipalNameBufferLength;
+    unsigned char *ServerPrincipalName;
+    unsigned long ClientPrincipalNameBufferLength;
+    unsigned char *ClientPrincipalName;
+    unsigned long AuthenticationLevel;
+    unsigned long AuthenticationService;
+    BOOL NullSession;
+    BOOL KernelModeCaller;
+    unsigned long ProtocolSequence;
+    unsigned long IsClientLocal;
+    HANDLE ClientPID;
+    unsigned long CallStatus;
+    RpcCallType CallType;
+    RPC_CALL_LOCAL_ADDRESS_V1 *CallLocalAddress;
+    unsigned short OpNum;
+    UUID InterfaceUuid;
+    unsigned long ClientIdentifierBufferLength;
+    unsigned char *ClientIdentifier;
+} RPC_CALL_ATTRIBUTES_V3_A;
+
+#ifdef UNICODE
+# define RPC_CALL_ATTRIBUTES_V1 RPC_CALL_ATTRIBUTES_V1_W
+# define RPC_CALL_ATTRIBUTES_V2 RPC_CALL_ATTRIBUTES_V2_W
+# define RPC_CALL_ATTRIBUTES_V3 RPC_CALL_ATTRIBUTES_V3_W
+# define RpcServerInqCallAttributes RpcServerInqCallAttributesW
+#else
+# define RPC_CALL_ATTRIBUTES_V1 RPC_CALL_ATTRIBUTES_V1_A
+# define RPC_CALL_ATTRIBUTES_V2 RPC_CALL_ATTRIBUTES_V2_A
+# define RPC_CALL_ATTRIBUTES_V3 RPC_CALL_ATTRIBUTES_V3_A
+# define RpcServerInqCallAttributes RpcServerInqCallAttributesA
+#endif
+typedef RPC_CALL_ATTRIBUTES_V2 RPC_CALL_ATTRIBUTES;
+#define RPC_CALL_ATTRIBUTES_VERSION 2
+
 #ifdef __RPC_WIN64__
 # include <poppack.h>
 #endif
@@ -194,6 +377,8 @@ RPCRTAPI RPC_STATUS RPC_ENTRY RpcGetAuthorizationContextForClient(RPC_BINDING_HA
 RPCRTAPI RPC_STATUS RPC_ENTRY RpcFreeAuthorizationContext(PVOID*);
 RPCRTAPI RPC_STATUS RPC_ENTRY RpcSsContextLockExclusive(RPC_BINDING_HANDLE,PVOID);
 RPCRTAPI RPC_STATUS RPC_ENTRY RpcSsContextLockShared(RPC_BINDING_HANDLE,PVOID);
+RPCRTAPI RPC_STATUS RPC_ENTRY RpcServerInqCallAttributesA(RPC_BINDING_HANDLE,void*);
+RPCRTAPI RPC_STATUS RPC_ENTRY RpcServerInqCallAttributesW(RPC_BINDING_HANDLE,void*);
 
 RPCRTAPI RPC_STATUS RPC_ENTRY I_RpcAsyncSetHandle(PRPC_MESSAGE,PRPC_ASYNC_STATE);
 RPCRTAPI RPC_STATUS RPC_ENTRY I_RpcAsyncAbortCall(PRPC_ASYNC_STATE,ULONG);
