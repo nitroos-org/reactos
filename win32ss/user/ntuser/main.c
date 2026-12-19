@@ -1030,7 +1030,10 @@ ExitThreadCallback(PETHREAD Thread)
         {
             PUSER_REFERENCE_ENTRY ref = CONTAINING_RECORD(psle, USER_REFERENCE_ENTRY, Entry);
             TRACE_CH(UserThread, "thread clean: remove reference obj 0x%p\n",ref->obj);
-            UserDereferenceObject(ref->obj);
+            if (UserObjectType(ref->obj) == TYPE_MENU)
+                IntReleaseHeldMenu(ref->obj); /* finishes a destruction asked for while the thread held it */
+            else
+                UserDereferenceObject(ref->obj);
 
             psle = PopEntryList(&ptiCurrent->ReferencesList);
 #if DBG

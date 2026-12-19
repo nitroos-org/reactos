@@ -767,6 +767,29 @@ UserFreeHandle(PUSER_HANDLE_TABLE ht,  HANDLE handle )
   return UserDereferenceObject(entry->ptr);
 }
 
+/* An object whose destruction was asked for while someone still held it (UserMarkObjectDestroy refused): it is
+   whole, and its holder has to finish the destruction when it lets go */
+BOOL
+FASTCALL
+UserObjectDestroyPending(PVOID Object)
+{
+  PHEAD ObjHead = Object;
+  PUSER_HANDLE_ENTRY entry = handle_to_entry(gHandleTable, ObjHead->h);
+
+  return entry && (entry->flags & (HANDLEENTRY_DESTROY | HANDLEENTRY_INDESTROY)) != 0;
+}
+
+/* The handle type of an object (TYPE_FREE for an object without a handle entry) */
+HANDLE_TYPE
+FASTCALL
+UserObjectType(PVOID Object)
+{
+  PHEAD ObjHead = Object;
+  PUSER_HANDLE_ENTRY entry = handle_to_entry(gHandleTable, ObjHead->h);
+
+  return entry ? entry->type : TYPE_FREE;
+}
+
 BOOL
 FASTCALL
 UserObjectInDestroy(HANDLE h)

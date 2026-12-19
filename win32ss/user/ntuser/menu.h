@@ -130,6 +130,8 @@ IntGetMenuObject(HMENU hMenu);
 #define IntReleaseMenuObject(MenuObj) \
   UserDereferenceObject(MenuObj)
 
+VOID FASTCALL IntReleaseHeldMenu(PMENU Menu);
+
 BOOLEAN
 UserDestroyMenuObject(PVOID Object);
 
