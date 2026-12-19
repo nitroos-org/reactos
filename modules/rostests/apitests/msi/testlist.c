@@ -22,6 +22,8 @@ extern void func_LaunchPipe(void);
 extern void func_MediaLastSequence(void);
 extern void func_MsiExecVersion(void);
 extern void func_MsiPasswordEdit(void);
+extern void func_MsiReinstallFailed(void);
+extern void func_MsiReinstallGood(void);
 extern void func_NoImpersonateAction(void);
 extern void func_RefusedPackageLog(void);
 extern void func_RemoteRefusal(void);
@@ -51,6 +53,8 @@ const struct test winetest_testlist[] =
     { "MediaLastSequence", func_MediaLastSequence },
     { "MsiExecVersion", func_MsiExecVersion },
     { "MsiPasswordEdit", func_MsiPasswordEdit },
+    { "MsiReinstallFailed", func_MsiReinstallFailed },
+    { "MsiReinstallGood", func_MsiReinstallGood },
     { "NoImpersonateAction", func_NoImpersonateAction },
     { "RefusedPackageLog", func_RefusedPackageLog },
     { "RemoteRefusal", func_RemoteRefusal },
