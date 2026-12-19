@@ -2037,12 +2037,36 @@ IntGetSetClassLongPtr(PCLS Class, ULONG Index, ULONG_PTR NewValue, ULONG Size)
     return OldValue;
 }
 
+/* Whether the window (referenced by the caller) still has its class after a callout */
+static BOOL
+IntClassWindowAlive(IN PWND Window)
+{
+    return !(Window->state & WNDS_DESTROYED) && Window->pcls != NULL;
+}
+
+/* Destroys a small icon that was copied for a class and is not going to be used */
+static VOID
+IntDiscardIconHandle(IN HICON hIcon)
+{
+    PCURICON_OBJECT Icon;
+
+    if (!hIcon)
+        return;
+    Icon = UserGetCurIconObject(hIcon);
+    if (Icon)
+    {
+        UserDereferenceObject(Icon);
+        IntDestroyCurIconObject(Icon);
+    }
+}
+
 ULONG_PTR
 UserSetClassLongPtr(IN PCLS Class,
                     IN INT Index,
                     IN ULONG_PTR NewLong,
                     IN BOOL Ansi,
-                    IN ULONG Size)
+                    IN ULONG Size,
+                    IN PWND Window)
 {
     ULONG_PTR Ret = 0;
 
@@ -2175,10 +2199,11 @@ UserSetClassLongPtr(IN PCLS Class,
                 }
             }
 
+            /* The old icon is released after the copy below: that is a callout, and
+               what the class holds can change while it runs */
             if (Class->spicn)
             {
                 Ret = (ULONG_PTR)UserHMGetHandle(Class->spicn);
-                UserDereferenceObject(Class->spicn);
             }
             else
             {
@@ -2188,6 +2213,8 @@ UserSetClassLongPtr(IN PCLS Class,
             if (Ret == NewLong)
             {
                 /* It's a nop */
+                if (Class->spicn)
+                    UserDereferenceObject(Class->spicn);
                 return Ret;
             }
 
@@ -2224,12 +2251,45 @@ UserSetClassLongPtr(IN PCLS Class,
                         UserGetSystemMetrics( SM_CYSMICON ),
                         0);
                 }
+
+                /* The callbacks above ran with the lock released: the window may be gone
+                   and with it the class this function started from */
+                if (!IntClassWindowAlive(Window))
+                {
+                    IntDiscardIconHandle(SmallIconHandle);
+                    UserDereferenceObject(NewIcon);
+                    return 0;
+                }
+                Class = Window->pcls->pclsBase;
+
                 if (SmallIconHandle)
                 {
-                    /* So use it */
-                    NewSmallIcon = Class->spicnSm = UserGetCurIconObject(SmallIconHandle);
-                    Class->CSF_flags |= CSF_CACHEDSMICON;
+                    PCURICON_OBJECT SmallIcon = UserGetCurIconObject(SmallIconHandle);
+
+                    if (SmallIcon && Class->spicnSm)
+                    {
+                        /* Another call set a small icon meanwhile: keep that one */
+                        UserDereferenceObject(SmallIcon);
+                        IntDestroyCurIconObject(SmallIcon);
+                    }
+                    else if (SmallIcon)
+                    {
+                        /* So use it */
+                        NewSmallIcon = Class->spicnSm = SmallIcon;
+                        Class->CSF_flags |= CSF_CACHEDSMICON;
+                    }
                 }
+            }
+
+            /* Release the old icon (read again: it can have been replaced meanwhile) */
+            if (Class->spicn)
+            {
+                Ret = (ULONG_PTR)UserHMGetHandle(Class->spicn);
+                UserDereferenceObject(Class->spicn);
+            }
+            else
+            {
+                Ret = 0;
             }
 
             Class->spicn = NewIcon;
@@ -2270,15 +2330,19 @@ UserSetClassLongPtr(IN PCLS Class,
                     return 0;
                 }
             }
-            else
+            else if (Class->spicn)
             {
-                /* Create the new small icon from the large one */
+                /* Create the new small icon from the large one. The copies are callouts:
+                   only the handle and the flags of the large icon are kept across them. */
                 HICON SmallIconHandle = NULL;
-                if((Class->spicn->CURSORF_flags & (CURSORF_LRSHARED | CURSORF_FROMRESOURCE))
-                        == (CURSORF_LRSHARED | CURSORF_FROMRESOURCE))
+                HICON LargeHandle = UserHMGetHandle(Class->spicn);
+                BOOL FromResource = (Class->spicn->CURSORF_flags & (CURSORF_LRSHARED | CURSORF_FROMRESOURCE))
+                                    == (CURSORF_LRSHARED | CURSORF_FROMRESOURCE);
+
+                if (FromResource)
                 {
                     SmallIconHandle = co_IntCopyImage(
-                        UserHMGetHandle(Class->spicn),
+                        LargeHandle,
                         IMAGE_ICON,
                         UserGetSystemMetrics( SM_CXSMICON ),
                         UserGetSystemMetrics( SM_CYSMICON ),
@@ -2288,12 +2352,21 @@ UserSetClassLongPtr(IN PCLS Class,
                 {
                     /* Retry without copying from resource */
                     SmallIconHandle = co_IntCopyImage(
-                        UserHMGetHandle(Class->spicn),
+                        LargeHandle,
                         IMAGE_ICON,
                         UserGetSystemMetrics( SM_CXSMICON ),
                         UserGetSystemMetrics( SM_CYSMICON ),
                         0);
                 }
+
+                /* The window, and with it the class, can be gone after the callbacks */
+                if (!IntClassWindowAlive(Window))
+                {
+                    IntDiscardIconHandle(SmallIconHandle);
+                    return 0;
+                }
+                Class = Window->pcls->pclsBase;
+
                 if (SmallIconHandle)
                 {
                     /* So use it */
@@ -2800,6 +2873,7 @@ IntNtUserSetClassLongPtr(HWND hWnd,
     PPROCESSINFO pi;
     PWND Window;
     ULONG_PTR Ret = 0;
+    USER_REFERENCE_ENTRY Ref;
 
     UserEnterExclusive();
 
@@ -2813,6 +2887,9 @@ IntNtUserSetClassLongPtr(HWND hWnd,
             EngSetLastError(ERROR_ACCESS_DENIED);
             goto Cleanup;
         }
+
+        /* Setting an icon calls back into the process: keep the window allocated */
+        UserRefObjectCo(Window, &Ref);
 
         _SEH2_TRY
         {
@@ -2865,13 +2942,14 @@ InvalidParameter:
                                       Offset,
                                       dwNewLong,
                                       Ansi,
-                                      Size);
+                                      Size,
+                                      Window);
             switch(Offset)
             {
                case GCLP_HICONSM:
                case GCLP_HICON:
                {
-                  if (Ret && Ret != dwNewLong)
+                  if (Ret && Ret != dwNewLong && !(Window->state & WNDS_DESTROYED))
                      UserPaintCaption(Window, DC_ICON);
                }
             }
@@ -2881,6 +2959,8 @@ InvalidParameter:
             SetLastNtError(_SEH2_GetExceptionCode());
         }
         _SEH2_END;
+
+        UserDerefObjectCo(Window);
     }
 
 Cleanup:
