@@ -14,6 +14,7 @@
 #include <winioctl.h>
 #include <ntddstor.h>
 #include <strsafe.h>
+#include <sddl.h>
 
 #include "diskops.h"
 
@@ -1299,11 +1300,62 @@ Test_BootPartition(VOID)
     HeapFree(GetProcessHeap(), 0, Layout);
 }
 
+/* The lock that disk changes wait on: made with a descriptor of the system and the administrators only, and a lock that someone
+ * else made first, with a way in for others, is not waited on. No disk is touched (the numbers are of disks that do not exist). */
+static VOID
+Test_DiskLock(VOID)
+{
+    PSECURITY_DESCRIPTOR Open = NULL;
+    SECURITY_ATTRIBUTES Attributes;
+    HANDLE Foreign, Lock = NULL, Again = NULL, Peek;
+    DWORD Start, Error;
+
+    ok(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;WD)", SDDL_REVISION_1, &Open, NULL), "descriptor\n");
+    if (!Open)
+        return;
+    Attributes.nLength = sizeof(Attributes);
+    Attributes.lpSecurityDescriptor = Open;
+    Attributes.bInheritHandle = FALSE;
+    Foreign = CreateMutexW(&Attributes, TRUE, L"Global\\ReactOSDiskMgmtDisk4242");
+    ok(Foreign != NULL, "the foreign lock: %lu\n", GetLastError());
+    if (Foreign)
+    {
+        Start = GetTickCount();
+        Error = DmLockDisk(4242, &Lock);
+        ok_int(Error, DM_ERR_LOCK_FOREIGN);
+        ok(Lock == NULL, "a handle for a lock that is refused\n");
+        ok(GetTickCount() - Start < 5000, "the refusal waited %lu ms\n", GetTickCount() - Start);
+        CloseHandle(Foreign);
+    }
+    LocalFree(Open);
+
+    /* the lock that this module makes: only the system and the administrators are in its DACL, and it is taken again by the same thread */
+    ok_int(DmLockDisk(4243, &Lock), ERROR_SUCCESS);
+    ok_int(DmLockDisk(4243, &Again), ERROR_SUCCESS);
+    Peek = OpenMutexW(READ_CONTROL, FALSE, L"Global\\ReactOSDiskMgmtDisk4243");
+    ok(Peek != NULL, "the lock cannot be opened to read its DACL: %lu\n", GetLastError());
+    if (Peek)
+    {
+        BYTE Buffer[512];
+        DWORD Needed;
+        BOOL Present = FALSE, Defaulted = FALSE;
+        PACL Acl = NULL;
+
+        ok(GetKernelObjectSecurity(Peek, DACL_SECURITY_INFORMATION, (PSECURITY_DESCRIPTOR)Buffer, sizeof(Buffer), &Needed), "no DACL: %lu\n", GetLastError());
+        ok(GetSecurityDescriptorDacl((PSECURITY_DESCRIPTOR)Buffer, &Present, &Acl, &Defaulted) && Present && Acl != NULL, "no DACL present\n");
+        ok(Acl && Acl->AceCount == 2, "ACEs: %u\n", Acl ? Acl->AceCount : 0);
+        CloseHandle(Peek);
+    }
+    DmUnlockDisk(Again);
+    DmUnlockDisk(Lock);
+}
+
 START_TEST(DiskOps)
 {
     WCHAR Value[16];
 
     Test_BootPartition();
+    Test_DiskLock();
 
     DWORD Got = GetEnvironmentVariableW(L"DISKMGMT_TEST_DISK", Value, ARRAYSIZE(Value));
 

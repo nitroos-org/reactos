@@ -28,6 +28,7 @@
 #define DM_ERR_SHRINK_PARTIAL   (DM_ERR_BASE + 15)  /* the file system shrank, the partition did not follow */
 #define DM_ERR_EXTEND_PARTIAL   (DM_ERR_BASE + 14)  /* the partition grew, the file system did not follow */
 #define DM_ERR_RESTORE_FAILED   (DM_ERR_BASE + 13)  /* a write failed and the table that was there could not be put back */
+#define DM_ERR_LOCK_FOREIGN     (DM_ERR_BASE + 17)  /* the lock of the disk was made by someone else: it is not waited on */
 #define DM_ERR_PATHS_NOT_RESTORED (DM_ERR_BASE + 16) /* an operation failed and the drive letters or paths it had taken away could not all be put back */
 
 #define DM_MAX_FS       16

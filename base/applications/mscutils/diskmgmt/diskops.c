@@ -15,6 +15,7 @@
 #include <winbase.h>
 #include <winnls.h>
 #include <winioctl.h>
+#include <sddl.h>
 #include <winreg.h>
 #include <ntddstor.h>
 #include <rpc.h>
@@ -154,19 +155,73 @@ DmNewGuid(GUID *Guid)
 }
 
 /* One writer at a time per disk among the programs that use this module. The mutex is recursive, so the operation that holds it
- * and the table write inside it may both take it. */
+ * and the table write inside it may both take it.
+ *
+ * The name is global, so any program of any user can make the object first and hold it. The object is therefore made with a
+ * descriptor that lets only the system and the administrators in, and an object that exists already is waited on only when its
+ * DACL grants nothing to anyone else. */
+static BOOL
+DmLockIsTrusted(HANDLE Mutex)
+{
+    BYTE Buffer[512];
+    BYTE SidSystem[SECURITY_MAX_SID_SIZE], SidAdmins[SECURITY_MAX_SID_SIZE];
+    DWORD Needed, SizeSystem = sizeof(SidSystem), SizeAdmins = sizeof(SidAdmins);
+    PSECURITY_DESCRIPTOR Descriptor = (PSECURITY_DESCRIPTOR)Buffer;
+    BOOL Present = FALSE, Defaulted = FALSE;
+    PACL Acl = NULL;
+    ULONG i;
+
+    if (!CreateWellKnownSid(WinLocalSystemSid, NULL, SidSystem, &SizeSystem) ||
+        !CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, SidAdmins, &SizeAdmins))
+        return FALSE;
+    if (!GetKernelObjectSecurity(Mutex, DACL_SECURITY_INFORMATION, Descriptor, sizeof(Buffer), &Needed))
+        return FALSE;
+    if (!GetSecurityDescriptorDacl(Descriptor, &Present, &Acl, &Defaulted) || !Present || Acl == NULL)
+        return FALSE;
+    for (i = 0; i < Acl->AceCount; i++)
+    {
+        PACE_HEADER Ace;
+
+        if (!GetAce(Acl, i, (PVOID *)&Ace))
+            return FALSE;
+        if (Ace->AceType == ACCESS_ALLOWED_ACE_TYPE)
+        {
+            PSID Sid = &((PACCESS_ALLOWED_ACE)Ace)->SidStart;
+
+            if (!EqualSid(Sid, SidSystem) && !EqualSid(Sid, SidAdmins))
+                return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 DWORD
 DmLockDisk(ULONG Disk, PHANDLE Lock)
 {
     WCHAR Name[64];
     HANDLE Mutex;
-    DWORD Wait;
+    DWORD Wait, Error;
+    SECURITY_ATTRIBUTES Attributes;
+    PSECURITY_DESCRIPTOR Descriptor = NULL;
 
     *Lock = NULL;
     StringCchPrintfW(Name, ARRAYSIZE(Name), L"Global\\ReactOSDiskMgmtDisk%u", Disk);
-    Mutex = CreateMutexW(NULL, FALSE, Name);
-    if (Mutex == NULL)
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &Descriptor, NULL))
         return GetLastError() ? GetLastError() : ERROR_GEN_FAILURE;
+    Attributes.nLength = sizeof(Attributes);
+    Attributes.lpSecurityDescriptor = Descriptor;
+    Attributes.bInheritHandle = FALSE;
+    SetLastError(ERROR_SUCCESS);
+    Mutex = CreateMutexW(&Attributes, FALSE, Name);
+    Error = GetLastError();
+    LocalFree(Descriptor);
+    if (Mutex == NULL)
+        return Error ? Error : ERROR_GEN_FAILURE;
+    if (Error == ERROR_ALREADY_EXISTS && !DmLockIsTrusted(Mutex))
+    {
+        CloseHandle(Mutex);
+        return DM_ERR_LOCK_FOREIGN;
+    }
     Wait = WaitForSingleObject(Mutex, 60000);
     if (Wait != WAIT_OBJECT_0 && Wait != WAIT_ABANDONED)
     {

@@ -141,6 +141,7 @@ ShowError(HWND hOwner, DWORD Error, PCWSTR Extra)
         case DM_ERR_PATHS_NOT_RESTORED: Id = IDS_ERR_PATHS_NOT_RESTORED; break;
         case DM_ERR_EXTEND_PARTIAL: Id = IDS_ERR_EXTEND_PARTIAL; break;
         case DM_ERR_SHRINK_PARTIAL: Id = IDS_ERR_SHRINK_PARTIAL; break;
+        case DM_ERR_LOCK_FOREIGN:   Id = IDS_ERR_LOCK_FOREIGN; break;
         case DM_ERR_FORMAT_FAILED:  break;
         default:
             if (Error >= DM_ERR_LAYOUT_BASE && Error < DM_ERR_LAYOUT_BASE + 0x100)
