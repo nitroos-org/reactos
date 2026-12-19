@@ -570,7 +570,8 @@ static void IntSendDestroyMsg(HWND hWnd)
    Window = UserGetWindowObject(hWnd);
 
    /* Held for the whole function: the calls below leave the lock, and the children are sent through here
-      without a hold of their own */
+      without a hold of their own. The activation, the focus and the caret run window procedures and hooks:
+      the window is looked for again after each of them */
    if (Window)
       UserRefObjectCo(Window, &Ref);
 
@@ -586,6 +587,8 @@ static void IntSendDestroyMsg(HWND hWnd)
            ti->MessageQueue == Window->head.rpdesk->ActiveMessageQueue) )
       {
          co_WinPosActivateOtherWindow(Window);
+         if (!IntIsWindow(hWnd))
+            goto Done;
       }
 
       /* Fixes CMD properties closing and returning focus to CMD */
@@ -599,11 +602,15 @@ static void IntSendDestroyMsg(HWND hWnd)
          {
             co_UserSetFocus(NULL);
          }
+         if (!IntIsWindow(hWnd))
+            goto Done;
       }
 
       if (ti->MessageQueue->CaretInfo.hWnd == UserHMGetHandle(Window))
       {
          co_IntDestroyCaret(ti);
+         if (!IntIsWindow(hWnd))
+            goto Done;
       }
 
       /* If the window being destroyed is currently tracked... */
@@ -633,12 +640,7 @@ static void IntSendDestroyMsg(HWND hWnd)
       USER_HELD_POOL_ENTRY HeldList;
       int i;
 
-      if (!(pWndArray = IntWinListChildren( Window )))
-      {
-         if (Window)
-            UserDerefObjectCo(Window);
-         return;
-      }
+      if (!(pWndArray = IntWinListChildren( Window ))) goto Done;
 
       /* The children's WM_DESTROY: the list goes with the thread if it ends in one */
       UserHoldPoolCo(pWndArray, USERTAG_WINDOWLIST, &HeldList);
@@ -653,6 +655,7 @@ static void IntSendDestroyMsg(HWND hWnd)
       TRACE("destroyed itself while in WM_DESTROY!\n");
    }
 
+Done:
    if (Window)
       UserDerefObjectCo(Window);
 }
