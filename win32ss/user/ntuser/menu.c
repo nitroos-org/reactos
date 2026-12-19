@@ -3925,7 +3925,8 @@ static PMENU FASTCALL MENU_ShowSubPopup(PWND WndOwner, PMENU Menu, BOOL SelectFi
   PWND pWnd;
   PMENU SubMenu, Result;
   UINT Index;
-  USER_REFERENCE_ENTRY SubRef;
+  USER_REFERENCE_ENTRY SubRef, WndRef;
+  BOOL WndSame;
 
   TRACE("owner=%x menu=%p 0x%04x\n", WndOwner, Menu, SelectFirst);
 
@@ -3982,6 +3983,9 @@ static PMENU FASTCALL MENU_ShowSubPopup(PWND WndOwner, PMENU Menu, BOOL SelectFi
   /* correct item if modified as a reaction to WM_INITMENUPOPUP message */
   if (!(Item->fState & MF_HILITE))
   {
+      /* WM_DRAWITEM can destroy the popup window of the menu: hold it */
+      if (pWnd) UserRefObjectCo(pWnd, &WndRef);
+
       if (Menu->fFlags & MNF_POPUP) Dc = UserGetDCEx(pWnd, NULL, DCX_USESTYLE);
       else Dc = UserGetDCEx(pWnd, 0, DCX_CACHE | DCX_WINDOW);
 
@@ -3992,8 +3996,11 @@ static PMENU FASTCALL MENU_ShowSubPopup(PWND WndOwner, PMENU Menu, BOOL SelectFi
                        !(Menu->fFlags & MNF_POPUP), ODA_DRAWENTIRE);
 
       UserReleaseDC(pWnd, Dc, FALSE);
+      /* WM_DRAWITEM can have destroyed the window or changed the items: the window is still held when it is looked up */
+      WndSame = !pWnd || ValidateHwndNoErr(Menu->hWnd) == pWnd;
+      if (pWnd) UserDerefObjectCo(pWnd);
 
-      /* WM_DRAWITEM can have changed the items */
+      if (!WndSame) return Menu;
       Item = MENU_RetakeItem(Menu, Index);
       if (!Item || !(Item->spSubMenu)) return Menu;
   }
