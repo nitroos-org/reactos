@@ -593,7 +593,6 @@ struct rift_ctx
 {
     const struct rift_point *point;
     size_t count;
-    UINT64 max_overlap;     /* see rift_usable() */
     unsigned flags;         /* RIFT_* */
     BYTE *reloc_bits;       /* one bit per RVA: the first byte of a relocated 32-bit field (RIFT_RELOC_SKIP) */
     UINT32 reloc_bits_size;
@@ -601,7 +600,6 @@ struct rift_ctx
 
 #define RIFT_RELOC_SKIP 1   /* do not move a call or jump that overlaps a relocated field, or whose target is inside one */
 #define RIFT_EB_JCC     2   /* a short jump EB followed by 0F 8x: the walk goes on at the 0F */
-#define RIFT_P0NEW      4   /* no move of a target below the first point and below its new address */
 #define RIFT_SEC_END    8   /* no move of a call or jump that ends at the end of the virtual size of its section */
 #define RIFT_SMALL_OV   16  /* no move of a jump from the first bytes of a span to the last bytes of the span before it, if
                              * both ranges overlap in the new file by a few bytes */
@@ -641,30 +639,6 @@ static BOOL rift_small_overlap(const struct rift_ctx *r, UINT32 site_end, UINT32
         return FALSE;
     ov = (INT64)r->point[j].new_pos + (INT64)r->point[i].old_pos - r->point[j].old_pos - r->point[i].new_pos;
     return ov > 0 && ov <= 0x1000 && target + ov >= r->point[i].old_pos && site_end - r->point[i].old_pos < ov;
-}
-
-/* Is the span of an old address usable for calls and jumps: it must not overlap the next span in the new
- * file by more than a limit (the limits are tried one after the other, see pe32_rift_transform) */
-static BOOL rift_usable(const struct rift_ctx *r, UINT32 rva)
-{
-    size_t lo = 0, hi = r->count;
-    UINT64 new_start, old_start, old_end;
-
-    while (lo < hi)
-    {
-        size_t mid = lo + (hi - lo) / 2;
-
-        if (r->point[mid].old_pos <= rva)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    if (lo == r->count || r->max_overlap == ~(UINT64)0)
-        return TRUE;
-    old_start = lo ? r->point[lo - 1].old_pos : 0;
-    new_start = lo ? r->point[lo - 1].new_pos : 0;
-    old_end = r->point[lo].old_pos;
-    return new_start + (old_end - old_start) <= (UINT64)r->point[lo].new_pos + r->max_overlap;
 }
 
 /* Distance by which an old address moves */
@@ -1239,13 +1213,10 @@ static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT
                 if (!(e8_translated && code[i + rel - 1] == 0xe8) && target < image_size && pe32_in_code(v, target)
                     && !((UINT64)raw_ptr + i >= skip_lo && (UINT64)raw_ptr + i < skip_hi)
                     && !rift_in_skip_range(v, skip_lo, skip_hi, target)
-                    && rift_usable(r, target) && rift_usable(r, site)
                     && !((r->flags & RIFT_RELOC_SKIP) && rift_reloc_overlap(r, site, length))
                     && !((r->flags & RIFT_RELOC_SKIP) && rift_reloc_overlap(r, target, 1))   /* target inside a relocated field */
                     && !((r->flags & RIFT_SMALL_OV) && rift_small_overlap(r, site + length, target))
-                    && !((r->flags & RIFT_SEC_END) && i + length >= vsize_lim)
-                    && !((r->flags & RIFT_P0NEW) && r->count && target < r->point[0].old_pos
-                        && target < r->point[0].new_pos))
+                    && !((r->flags & RIFT_SEC_END) && i + length >= vsize_lim))
                 {
                     pe_put32(code + i + rel, pe_get32(code + i + rel) + rift_shift(r, target)
                         - rift_shift(r, site + length));
@@ -1275,18 +1246,6 @@ static BOOL stream_has_e8(const BYTE *stream, size_t size)
 
 #define RIFT_DEFAULT (RIFT_RELOC_SKIP | RIFT_EB_JCC | RIFT_SEC_END | RIFT_SMALL_OV)
 
-/* The rules of the walk and the limit on the overlap of a span (see rift_usable), tried in this order until
- * the CRC of the result is right */
-static const struct { UINT64 max_overlap; unsigned flags; } rift_variants[] =
-{
-    { ~(UINT64)0, RIFT_DEFAULT },
-    { ~(UINT64)0, 0 },
-    { ~(UINT64)0, RIFT_DEFAULT | RIFT_P0NEW },
-    { 0x1000, RIFT_DEFAULT },
-    { 0x1000, 0 },
-    { 0x1000, RIFT_DEFAULT | RIFT_P0NEW },
-};
-#define RIFT_VARIANTS (sizeof(rift_variants) / sizeof(rift_variants[0]))
 
 /* The second option word of a patch with this bit: the resource tree is left alone and the addresses of the image
  * are found in the data of the sections by a scan (see rift_address_scan) */
@@ -1341,7 +1300,7 @@ static void rift_address_scan(const struct pe32_view *v, const struct rift_ctx *
 
 /* Move the addresses of the (normalized) old file to the new file, see above */
 static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point *points, size_t point_count,
-    BOOL e8_translated, UINT32 options_2, unsigned variant)
+    BOOL e8_translated, UINT32 options_2)
 {
     struct pe32_view v;
     struct rift_ctx r;
@@ -1356,8 +1315,7 @@ static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point 
 
     r.point = points;
     r.count = point_count;
-    r.max_overlap = rift_variants[variant].max_overlap;
-    r.flags = rift_variants[variant].flags;
+    r.flags = RIFT_DEFAULT;
     r.reloc_bits_size = (pe_get32(buf + v.opt + 56) + 7) / 8 + 1;
     r.reloc_bits = calloc(1, r.reloc_bits_size);
     if (r.reloc_bits == NULL)
@@ -1425,6 +1383,16 @@ static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point 
         }
         pe_put32(tmp + header, page);
         pe_put32(tmp + header + 4, (UINT32)(w - header));
+    }
+    if (w > room)
+    {
+        /* the block that the end of the raw data cuts has the length that is written (measured) */
+        size_t header = 0;
+
+        while (header + pe_get32(tmp + header + 4) <= room)
+            header += pe_get32(tmp + header + 4);
+        if (header + 8 <= room)
+            pe_put32(tmp + header + 4, (UINT32)(room - header));
     }
     memcpy(buf + dir, tmp, w < room ? w : room);
     free(tmp);
@@ -1668,6 +1636,16 @@ static int read_header(struct patch_file_header *ph, const BYTE *buf, size_t siz
         ph->err = ERROR_PATCH_PACKAGE_UNSUPPORTED;
         return -1;
     }
+
+#ifdef __REACTOS__
+    /* a header that turns off the rebase must also turn off the fix of the resource time (measured: Windows
+     * refuses the other combination with ERROR_PATCH_CORRUPT, also in TestApplyPatchToFile) */
+    if ((ph->flags & PATCH_OPTION_NO_REBASE) && !(ph->flags & PATCH_OPTION_NO_RESTIMEFIX))
+    {
+        ph->err = ERROR_PATCH_CORRUPT;
+        return -1;
+    }
+#endif
 
     /* additional 32-bit flag field */
 #ifdef __REACTOS__
@@ -2082,7 +2060,6 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
     size_t ref_size = 0;
 #ifdef __REACTOS__
     BYTE *norm_buf = NULL;
-    unsigned rift_variant = 0;
 #endif
     const BYTE *old_ref = old_file_view;
 
@@ -2250,7 +2227,6 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
     }
 
 #ifdef __REACTOS__
-retry_rift:
 #endif
     if (old_ref != NULL)
         memcpy(decode_buf, old_ref, file_info->input_size);
@@ -2260,7 +2236,7 @@ retry_rift:
 #ifdef __REACTOS__
     if (norm_buf != NULL && old_ref == norm_buf && file_info->rift != NULL
         && !pe32_rift_transform(decode_buf, file_info->input_size, file_info->rift, file_info->unknown_count,
-            stream_has_e8(file_info->stream_start, file_info->stream_size), ph.options_2, rift_variant))
+            stream_has_e8(file_info->stream_start, file_info->stream_size), ph.options_2))
     {
         err = ERROR_OUTOFMEMORY;
         goto free_decode_buf;
@@ -2296,14 +2272,6 @@ retry_rift:
 
     if (ph.patched_crc32 != compute_target_crc32(file_info, decode_buf + ref_size, ph.patched_size))
     {
-#ifdef __REACTOS__
-        /* The rule for the spans of the rift table is not completely known: try the next one */
-        if (norm_buf != NULL && old_ref == norm_buf && file_info->rift != NULL && rift_variant + 1 < RIFT_VARIANTS)
-        {
-            ++rift_variant;
-            goto retry_rift;
-        }
-#endif
         /* the data decodes, the result is not the file of the patch: Windows says wrong file, not corrupt */
         err = ERROR_PATCH_WRONG_FILE;
         goto free_decode_buf;
