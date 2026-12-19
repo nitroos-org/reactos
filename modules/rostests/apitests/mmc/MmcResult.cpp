@@ -695,6 +695,125 @@ test_notifications_of_others(void)
     ok(S.pPane->ViewChange(NULL, 0, 0) == S_FALSE && S.pPane->Refresh() == S_FALSE, "nothing shown, nothing to update\n");
 }
 
+/* The busy tests: a call of the snap-in (or its control) closes the view, and runs a message loop; the view may only
+   go when the call has returned */
+struct BUSY_CTX
+{
+    RESULT_SETUP *pSetup;
+    HWND hControl;
+    int DestroysInside;
+    int AliveInside;
+    int Called;
+};
+
+static BUSY_CTX g_Busy;
+
+static void
+pump_messages(DWORD Ms)
+{
+    DWORD Start = GetTickCount();
+    MSG Msg;
+    while (GetTickCount() - Start < Ms)
+    {
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage(&Msg);
+            DispatchMessageW(&Msg);
+        }
+        Sleep(5);
+    }
+}
+
+static void
+close_view_inside(void)
+{
+    g_Busy.Called++;
+    CResultPane *pPane = g_Busy.pSetup->pPane;
+    g_Busy.pSetup->pPane = NULL;
+    CResultPane::DeleteSafely(pPane);
+    pump_messages(100);
+    g_Busy.DestroysInside = LogCount("C.Destroy");
+    g_Busy.AliveInside = g_Busy.hControl ? IsWindow(g_Busy.hControl) : 1;
+}
+
+static void
+select_hook(void *)
+{
+    close_view_inside();
+}
+
+static void
+ocx_hook(HWND)
+{
+    close_view_inside();
+}
+
+static void
+test_busy_close_in_notify(void)
+{
+    RESULT_SETUP S;
+
+    ok(S.Create(1), "setup\n");
+    if (!S.pPane)
+        return;
+    ok(S.pPane->ShowNode(S.RootHandle) == S_OK, "show\n");
+
+    memset(&g_Busy, 0, sizeof(g_Busy));
+    g_Busy.pSetup = &S;
+    g_Test.SelectHook = select_hook;
+    S.Select(0, TRUE);
+
+    ok(g_Busy.Called == 1, "the snap-in was called and closed the view\n");
+    ok(g_Busy.DestroysInside == 0, "the component stayed while its call ran: %d\n", g_Busy.DestroysInside);
+    ok(S.pPane == NULL, "the view was taken\n");
+    ok(LogCount("C.Destroy") == 1, "the component was destroyed once when the call had returned: %d\n", LogCount("C.Destroy"));
+}
+
+static void
+test_busy_close_in_control(void)
+{
+    RESULT_SETUP S;
+    DWORD dwCookie;
+
+    ResetHostTest();
+    ok(RegisterHostTestOcx(&dwCookie), "the control class\n");
+    ok(S.Create(2), "setup\n");
+    if (!S.pPane)
+    {
+        RevokeHostTestOcx(&dwCookie);
+        return;
+    }
+    ok(S.pPane->ShowNode(S.RootHandle) == S_OK, "show\n");
+
+    IHostTestOcx *pOcx = NULL;
+    HWND hControl = NULL;
+    if (g_Test.Ocx)
+        g_Test.Ocx->QueryInterface(IID_IHostTestOcx, (void **)&pOcx);
+    ok(pOcx != NULL, "the control\n");
+    if (pOcx)
+    {
+        hControl = pOcx->GetControlWindow();
+        pOcx->Release();
+    }
+
+    if (hControl)
+    {
+        memset(&g_Busy, 0, sizeof(g_Busy));
+        g_Busy.pSetup = &S;
+        g_Busy.hControl = hControl;
+        g_OcxMessageHook = ocx_hook;
+        /* the control, in its own window procedure, has the view closed and runs a modal loop */
+        SendMessageW(hControl, HOST_TEST_OCX_HOOK_MSG, 0, 0);
+
+        ok(g_Busy.Called == 1, "the control called\n");
+        ok(g_Busy.AliveInside == 1, "the control window stayed while its procedure ran\n");
+        ok(g_Busy.DestroysInside == 0, "the component stayed too: %d\n", g_Busy.DestroysInside);
+        ok(!IsWindow(hControl), "the control went when the call returned\n");
+        ok(LogCount("C.Destroy") == 1, "the component was destroyed once: %d\n", LogCount("C.Destroy"));
+    }
+    RevokeHostTestOcx(&dwCookie);
+}
+
 START_TEST(MmcResult)
 {
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -725,6 +844,8 @@ START_TEST(MmcResult)
             test_ocx_view(TRUE);
             test_ocx_missing();
             test_notifications_of_others();
+            test_busy_close_in_notify();
+            test_busy_close_in_control();
         }
         else
             skip("cannot register the test classes\n");

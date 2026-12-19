@@ -1188,7 +1188,7 @@ static const char g_E2eConsole[] =
     "</Nodes></ScopeTree></MMC_ConsoleFile>\r\n";
 
 static void
-test_console_program(void)
+test_console_program(PCWSTR pMode)
 {
     WCHAR szSystem[MAX_PATH], szProgram[MAX_PATH], szDir[MAX_PATH], szDll[MAX_PATH], szConsole[MAX_PATH], szLog[MAX_PATH];
     WCHAR szCommand[3 * MAX_PATH];
@@ -1246,6 +1246,7 @@ test_console_program(void)
 
     ok(write_file(szConsole, g_E2eConsole), "write the console file\n");
     SetEnvironmentVariableW(L"MMCHOSTSNAP_LOG", szLog);
+    SetEnvironmentVariableW(L"MMCHOSTSNAP_MODE", pMode);
 
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
@@ -1272,7 +1273,7 @@ test_console_program(void)
 
     /* what the snap-in saw, in order */
     pPos = Log;
-    for (int i = 0; i < (int)_countof(Expected); i++)
+    for (int i = 0; i < (pMode ? 0 : (int)_countof(Expected)); i++)
     {
         const char *pFound = strstr(pPos, Expected[i]);
         ok(pFound != NULL, "log line %d: %s", i, Expected[i]);
@@ -1281,6 +1282,17 @@ test_console_program(void)
         pPos = pFound + strlen(Expected[i]);
     }
     trace("log:\n%s", Log);
+
+    if (pMode != NULL)
+    {
+        /* the close or File New was asked for from inside a call of the snap-in: it waited, then happened once */
+        int Destroys = 0;
+        for (pPos = Log; (pPos = strstr(pPos, "\nDestroy\n")) != NULL; pPos += 8)
+            Destroys++;
+        ok(strstr(Log, "Pumped alive 1") != NULL, "the window stayed while the call ran\n");
+        ok(Destroys == 1, "the snap-in was destroyed %d times\n", Destroys);
+        goto cleanup;
+    }
 
     /* the file was saved, with the new data of the snap-in */
     hr = LoadHardenedDom(szConsole, &pDocument);
@@ -1307,6 +1319,7 @@ test_console_program(void)
 
 cleanup:
     SetEnvironmentVariableW(L"MMCHOSTSNAP_LOG", NULL);
+    SetEnvironmentVariableW(L"MMCHOSTSNAP_MODE", NULL);
     wcscpy(szKey, L"SOFTWARE\\Classes\\CLSID\\");
     wcscat(szKey, g_E2eClsid);
     delete_tree(HKEY_LOCAL_MACHINE, szKey);
@@ -1349,7 +1362,9 @@ START_TEST(MmcHost)
         test_persistence();
         test_shutdown_order();
         test_failed_initialize();
-        test_console_program();
+        test_console_program(NULL);
+        test_console_program(L"close");
+        test_console_program(L"new");
     }
     else
         skip("cannot register the test classes\n");

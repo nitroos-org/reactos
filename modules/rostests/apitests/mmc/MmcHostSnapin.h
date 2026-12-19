@@ -49,6 +49,8 @@ struct HOST_TEST_STATE
     HRESULT ImageHr[2];             /* what the icon and the strip calls in MMCN_ADD_IMAGES returned */
     LPARAM LastViewChangeArg;
     LONG_PTR LastViewChangeHint;
+    void (*SelectHook)(void *);     /* called from inside MMCN_SELECT of a component */
+    void *HookArg;
 };
 
 extern HOST_TEST_STATE g_Test;

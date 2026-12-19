@@ -19,6 +19,10 @@ struct IHostTestOcx : public IUnknown
     virtual int STDMETHODCALLTYPE GetRectCount() = 0;
 };
 
+/* A message the control's window answers by calling this function (once), from inside the window procedure */
+#define HOST_TEST_OCX_HOOK_MSG (WM_APP + 0x31)
+extern void (*g_OcxMessageHook)(HWND);
+
 #define HOST_TEST_OCX_CLASS L"MmcHostTestOcx"
 
 BOOL RegisterHostTestOcx(DWORD *pCookie);

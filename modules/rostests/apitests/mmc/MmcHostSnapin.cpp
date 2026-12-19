@@ -291,6 +291,12 @@ public:
                     m_pVerb->SetVerbState(MMC_VERB_PROPERTIES, ENABLED, TRUE);
                     m_pVerb->SetDefaultVerb(MMC_VERB_PROPERTIES);
                 }
+                if (g_Test.SelectHook)
+                {
+                    void (*Hook)(void *) = g_Test.SelectHook;
+                    g_Test.SelectHook = NULL;
+                    Hook(g_Test.HookArg);
+                }
                 break;
             case MMCN_DBLCLICK:
                 sprintf(Text, "C.DBLCLICK:%ld", (long)Cookie);

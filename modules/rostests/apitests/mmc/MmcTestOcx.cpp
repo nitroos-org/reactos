@@ -18,6 +18,8 @@
 const CLSID CLSID_HostTestOcx = { 0x6C2B4A10, 0x31F2, 0x4D7C, { 0x9A, 0x50, 0x1E, 0x6F, 0x0B, 0x3A, 0x7C, 0x30 } };
 const IID IID_IHostTestOcx = { 0x6C2B4A10, 0x31F2, 0x4D7C, { 0x9A, 0x50, 0x1E, 0x6F, 0x0B, 0x3A, 0x7C, 0x31 } };
 
+void (*g_OcxMessageHook)(HWND) = NULL;
+
 class CTestOcx : public IOleObject, public IOleInPlaceObject, public IHostTestOcx
 {
     LONG m_Ref;
@@ -29,6 +31,13 @@ class CTestOcx : public IOleObject, public IOleInPlaceObject, public IHostTestOc
 
     static LRESULT CALLBACK WndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
     {
+        if (Msg == HOST_TEST_OCX_HOOK_MSG && g_OcxMessageHook)
+        {
+            void (*Hook)(HWND) = g_OcxMessageHook;
+            g_OcxMessageHook = NULL;
+            Hook(hWnd);
+            return 0;
+        }
         return DefWindowProcW(hWnd, Msg, wParam, lParam);
     }
 

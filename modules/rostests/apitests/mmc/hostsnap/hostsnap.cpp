@@ -20,6 +20,7 @@
 
 /* IDM_FILE_SAVE of the console program */
 #define COMMAND_FILE_SAVE 1012
+#define COMMAND_FILE_NEW 1010
 
 static void
 Log(const char *Format, ...)
@@ -150,6 +151,42 @@ public:
     /* the component of a view reports that the pane is shown: change the data, save and close */
     void ViewShown(IConsole2 *pConsole)
     {
+        char Mode[16];
+
+        /* the modes of the busy tests: ask for the close or File New from inside this call and keep the message loop
+           running; the console must wait until this call has returned */
+        if (GetEnvironmentVariableA("MMCHOSTSNAP_MODE", Mode, sizeof(Mode)) != 0)
+        {
+            HWND hMain = NULL;
+            if (pConsole->GetMainWindow(&hMain) == S_OK && hMain != NULL)
+            {
+                BOOL bNew = strcmp(Mode, "new") == 0;
+                DWORD Start = GetTickCount();
+                MSG Msg;
+
+                if (bNew)
+                    PostMessageW(hMain, WM_COMMAND, COMMAND_FILE_NEW, 0);
+                else
+                    PostMessageW(hMain, WM_CLOSE, 0, 0);
+
+                while (IsWindow(hMain) && GetTickCount() - Start < 1500)
+                {
+                    while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+                    {
+                        TranslateMessage(&Msg);
+                        DispatchMessageW(&Msg);
+                    }
+                    Sleep(10);
+                }
+                Log("Pumped alive %ld", (long)IsWindow(hMain));
+
+                /* File New leaves the console open: close it afterwards */
+                if (bNew)
+                    PostMessageW(hMain, WM_CLOSE, 0, 0);
+            }
+            return;
+        }
+
         /* change the data, so that the console has something new to save */
         strcat(m_Data, "+expanded");
         m_bDirty = TRUE;
