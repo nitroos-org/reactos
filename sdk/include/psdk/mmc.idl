@@ -3,10 +3,14 @@
  * LICENSE:     GPL-2.0+ (https://spdx.org/licenses/GPL-2.0+)
  * PURPOSE:     Define MMC interfaces
  * COPYRIGHT:   Copyright 2017-2019 Mark Jansen (mark.jansen@reactos.org)
+ *              Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ *
+ * The declarations are written from the public MMC reference documentation.
  */
 
 
 import "objidl.idl";
+import "oaidl.idl";
 
 interface IComponent;
 interface IComponentData;
@@ -24,6 +28,24 @@ interface IToolbar;
 interface IImageList;
 interface IConsoleVerb;
 interface ISnapinAbout;
+interface IResultData;
+interface IResultData2;
+interface IHeaderCtrl2;
+interface IConsole3;
+interface IComponentData2;
+interface IComponent2;
+interface IExtendContextMenu;
+interface IContextMenuCallback;
+interface IContextMenuCallback2;
+interface IContextMenuProvider;
+interface IControlbar;
+interface IExtendControlbar;
+interface IMenuButton;
+interface IResultOwnerData;
+interface IResultDataCompare;
+interface IResultDataCompareEx;
+interface IEnumTASK;
+interface IViewExtensionCallback;
 
 
 typedef IComponent *LPCOMPONENT;
@@ -168,6 +190,395 @@ typedef struct _MMCBUTTON {
 
 typedef LONG_PTR MMC_COOKIE;
 
+typedef enum _MMC_SCOPE_ITEM_STATE {
+    MMC_SCOPE_ITEM_STATE_NORMAL       = 0x1,
+    MMC_SCOPE_ITEM_STATE_BOLD         = 0x2,
+    MMC_SCOPE_ITEM_STATE_EXPANDEDONCE = 0x3
+} MMC_SCOPE_ITEM_STATE;
+
+typedef enum _MMC_VIEW_TYPE {
+    MMC_VIEW_TYPE_LIST = 0,
+    MMC_VIEW_TYPE_HTML = 1,
+    MMC_VIEW_TYPE_OCX  = 2
+} MMC_VIEW_TYPE;
+
+typedef enum _MMC_RESULT_VIEW_STYLE {
+    MMC_SINGLESEL           = 0x1,
+    MMC_SHOWSELALWAYS       = 0x2,
+    MMC_NOSORTHEADER        = 0x4,
+    MMC_ENSUREFOCUSVISIBLE  = 0x8
+} MMC_RESULT_VIEW_STYLE;
+
+typedef enum _MMC_CONTROL_TYPE {
+    TOOLBAR     = 0,
+    MENUBUTTON  = 1,
+    COMBOBOXBAR = 2
+} MMC_CONTROL_TYPE;
+
+typedef enum _MMC_FILTER_TYPE {
+    MMC_STRING_FILTER   = 0,
+    MMC_INT_FILTER      = 1,
+    MMC_FILTER_NOVALUE  = 0x8000
+} MMC_FILTER_TYPE;
+
+typedef enum _MMC_FILTER_CHANGE_CODE {
+    MFCC_DISABLE      = 0,
+    MFCC_ENABLE       = 1,
+    MFCC_VALUE_CHANGE = 2
+} MMC_FILTER_CHANGE_CODE;
+
+typedef enum _MMC_MENU_COMMAND_IDS {
+    MMCC_STANDARD_VIEW_SELECT = -1
+} MMC_MENU_COMMAND_IDS;
+
+typedef enum _MMC_TASK_DISPLAY_TYPE {
+    MMC_TASK_DISPLAY_UNINITIALIZED   = 0,
+    MMC_TASK_DISPLAY_TYPE_SYMBOL     = 1,
+    MMC_TASK_DISPLAY_TYPE_VANILLA_GIF = 2,
+    MMC_TASK_DISPLAY_TYPE_CHOCOLATE_GIF = 3,
+    MMC_TASK_DISPLAY_TYPE_BITMAP     = 4
+} MMC_TASK_DISPLAY_TYPE;
+
+typedef enum _MMC_ACTION_TYPE {
+    MMC_ACTION_UNINITIALIZED = -1,
+    MMC_ACTION_ID            = 0,
+    MMC_ACTION_LINK          = 1,
+    MMC_ACTION_SCRIPT        = 2
+} MMC_ACTION_TYPE;
+
+typedef enum _IconIdentifier {
+    Icon_None        = 0,
+    Icon_Error       = 32513,
+    Icon_Question    = 32514,
+    Icon_Warning     = 32515,
+    Icon_Information = 32516,
+    Icon_First       = Icon_Error,
+    Icon_Last        = Icon_Information
+} IconIdentifier;
+
+typedef enum _CCM_INSERTIONPOINTID {
+    CCM_INSERTIONPOINTID_MASK_SPECIAL        = 0xFFFF0000,
+    CCM_INSERTIONPOINTID_MASK_SHARED         = 0x80000000,
+    CCM_INSERTIONPOINTID_MASK_CREATE_PRIMARY = 0x40000000,
+    CCM_INSERTIONPOINTID_MASK_ADD_PRIMARY    = 0x20000000,
+    CCM_INSERTIONPOINTID_MASK_ADD_3RDPARTY   = 0x10000000,
+    CCM_INSERTIONPOINTID_MASK_RESERVED       = 0x0FFF0000,
+    CCM_INSERTIONPOINTID_MASK_FLAGINDEX      = 0x0000001F,
+    CCM_INSERTIONPOINTID_PRIMARY_TOP         = 0xA0000000,
+    CCM_INSERTIONPOINTID_PRIMARY_NEW         = 0xA0000001,
+    CCM_INSERTIONPOINTID_PRIMARY_TASK        = 0xA0000002,
+    CCM_INSERTIONPOINTID_PRIMARY_VIEW        = 0xA0000003,
+    CCM_INSERTIONPOINTID_PRIMARY_HELP        = 0xA0000004,
+    CCM_INSERTIONPOINTID_3RDPARTY_NEW        = 0x90000001,
+    CCM_INSERTIONPOINTID_3RDPARTY_TASK       = 0x90000002,
+    CCM_INSERTIONPOINTID_ROOT_MENU           = 0x80000000
+} CCM_INSERTIONPOINTID;
+
+typedef enum _CCM_INSERTIONALLOWED {
+    CCM_INSERTIONALLOWED_TOP  = 1,
+    CCM_INSERTIONALLOWED_NEW  = 2,
+    CCM_INSERTIONALLOWED_TASK = 4,
+    CCM_INSERTIONALLOWED_VIEW = 8
+} CCM_INSERTIONALLOWED;
+
+typedef enum _CCM_COMMANDID_MASK_CONSTANTS {
+    CCM_COMMANDID_MASK_RESERVED = 0xFFFF0000
+} CCM_COMMANDID_MASK_CONSTANTS;
+
+typedef enum _CCM_SPECIAL {
+    CCM_SPECIAL_SEPARATOR       = 0x01,
+    CCM_SPECIAL_SUBMENU         = 0x02,
+    CCM_SPECIAL_DEFAULT_ITEM    = 0x04,
+    CCM_SPECIAL_INSERTION_POINT = 0x08,
+    CCM_SPECIAL_TESTONLY        = 0x10
+} CCM_SPECIAL;
+
+cpp_quote("#define MMC_VER                                 0x0200")
+
+/* RESULTDATAITEM mask (RDI_*), RDCOMPARE flags (RDCI_*), MMC_ITEM state masks */
+cpp_quote("#define RDI_STR                                 (0x00000002)")
+cpp_quote("#define RDI_IMAGE                               (0x00000004)")
+cpp_quote("#define RDI_STATE                               (0x00000008)")
+cpp_quote("#define RDI_PARAM                               (0x00000010)")
+cpp_quote("#define RDI_INDEX                               (0x00000020)")
+cpp_quote("#define RDI_INDENT                              (0x00000040)")
+cpp_quote("#define RDCI_ScopeItem                          (0x80000000)")
+cpp_quote("#define MMC_ITEM_OVERLAY_STATE_MASK             (0x00000F00)")
+cpp_quote("#define MMC_ITEM_OVERLAY_STATE_SHIFT            (8)")
+cpp_quote("#define MMC_ITEM_STATE_MASK                     (0x000000FF)")
+
+/* Callback values for result item text and images (MMC_CALLBACK is the older spelling of MMC_TEXTCALLBACK) */
+cpp_quote("#define MMC_CALLBACK                            ((LPWSTR)-1)")
+cpp_quote("#define MMC_TEXTCALLBACK                        ((LPOLESTR)-1)")
+cpp_quote("#define MMC_IMAGECALLBACK                       (-1)")
+
+/* IResultData, IHeaderCtrl, IImageList */
+cpp_quote("#define MMCLV_AUTO                              (-1)")
+cpp_quote("#define MMCLV_NOPARAM                           (-2)")
+cpp_quote("#define MMCLV_NOICON                            (-1)")
+cpp_quote("#define MMCLV_NOPTR                             (0)")
+cpp_quote("#define MMCLV_UPDATE_NOINVALIDATEALL            (0x00000001)")
+cpp_quote("#define MMCLV_UPDATE_NOSCROLL                   (0x00000002)")
+cpp_quote("#define MMCLV_VIEWSTYLE_ICON                    (0x0000)")
+cpp_quote("#define MMCLV_VIEWSTYLE_REPORT                  (0x0001)")
+cpp_quote("#define MMCLV_VIEWSTYLE_SMALLICON               (0x0002)")
+cpp_quote("#define MMCLV_VIEWSTYLE_LIST                    (0x0003)")
+cpp_quote("#define MMCLV_VIEWSTYLE_FILTERED                (0x0004)")
+cpp_quote("#define AUTO_WIDTH                              (-1)")
+cpp_quote("#define HIDE_COLUMN                             (-4)")
+cpp_quote("#define HDI_HIDDEN                              (0x0001)")
+cpp_quote("#define RSI_DESCENDING                          (0x0001)")
+cpp_quote("#define RSI_NOSORTICON                          (0x0002)")
+cpp_quote("#define RFI_PARTIAL                             (0x00000001)")
+cpp_quote("#define RFI_WRAP                                (0x00000002)")
+cpp_quote("#define ILSIF_LEAVE_LARGE_ICON                  (0x40000000)")
+cpp_quote("#define ILSIF_LEAVE_SMALL_ICON                  (0x20000000)")
+
+/* IComponent::GetResultViewType view options, RESULT_VIEW_TYPE_INFO options */
+cpp_quote("#define MMC_VIEW_OPTIONS_NONE                   (0x00000000)")
+cpp_quote("#define MMC_VIEW_OPTIONS_NOLISTVIEWS            (0x00000001)")
+cpp_quote("#define MMC_VIEW_OPTIONS_MULTISELECT            (0x00000002)")
+cpp_quote("#define MMC_VIEW_OPTIONS_OWNERDATALIST          (0x00000004)")
+cpp_quote("#define MMC_VIEW_OPTIONS_FILTERED               (0x00000008)")
+cpp_quote("#define MMC_VIEW_OPTIONS_CREATENEW              (0x00000010)")
+cpp_quote("#define MMC_VIEW_OPTIONS_USEFONTLINKING         (0x00000020)")
+cpp_quote("#define MMC_VIEW_OPTIONS_EXCLUDE_SCOPE_ITEMS_FROM_LIST (0x00000040)")
+cpp_quote("#define MMC_VIEW_OPTIONS_LEXICAL_SORT           (0x00000080)")
+cpp_quote("#define RVTI_MISC_OPTIONS_NOLISTVIEWS           (0x00000001)")
+cpp_quote("#define RVTI_LIST_OPTIONS_NONE                  (0x00000000)")
+cpp_quote("#define RVTI_LIST_OPTIONS_OWNERDATALIST         (0x00000002)")
+cpp_quote("#define RVTI_LIST_OPTIONS_MULTISELECT           (0x00000004)")
+cpp_quote("#define RVTI_LIST_OPTIONS_FILTERED              (0x00000008)")
+cpp_quote("#define RVTI_LIST_OPTIONS_USEFONTLINKING        (0x00000020)")
+cpp_quote("#define RVTI_LIST_OPTIONS_EXCLUDE_SCOPE_ITEMS_FROM_LIST (0x00000040)")
+cpp_quote("#define RVTI_LIST_OPTIONS_LEXICAL_SORT          (0x00000080)")
+cpp_quote("#define RVTI_LIST_OPTIONS_ALLOWPASTE            (0x00000100)")
+cpp_quote("#define RVTI_HTML_OPTIONS_NONE                  (0x00000000)")
+cpp_quote("#define RVTI_HTML_OPTIONS_NOLISTVIEW            (0x00000001)")
+cpp_quote("#define RVTI_OCX_OPTIONS_NONE                   (0x00000000)")
+cpp_quote("#define RVTI_OCX_OPTIONS_NOLISTVIEW             (0x00000001)")
+cpp_quote("#define RVTI_OCX_OPTIONS_CACHE_OCX              (0x00000002)")
+
+/* IConsole::NewWindow options */
+cpp_quote("#define MMC_NW_OPTION_NONE                      (0x00000000)")
+cpp_quote("#define MMC_NW_OPTION_NOSCOPEPANE               (0x00000001)")
+cpp_quote("#define MMC_NW_OPTION_NOTOOLBARS                (0x00000002)")
+cpp_quote("#define MMC_NW_OPTION_SHORTTITLE                (0x00000004)")
+cpp_quote("#define MMC_NW_OPTION_CUSTOMTITLE               (0x00000008)")
+cpp_quote("#define MMC_NW_OPTION_NOPERSIST                 (0x00000010)")
+cpp_quote("#define MMC_NW_OPTION_NOACTIONPANE              (0x00000020)")
+
+/* IPropertySheetProvider::CreatePropertySheet options */
+cpp_quote("#define MMC_PSO_NOAPPLYNOW                      (0x00000001)")
+cpp_quote("#define MMC_PSO_HASHELP                         (0x00000002)")
+cpp_quote("#define MMC_PSO_NEWWIZARDTYPE                   (0x00000004)")
+cpp_quote("#define MMC_PSO_NO_PROPTITLE                    (0x00000008)")
+
+/* Special cookies handed to IComponent::QueryDataObject, node id flags, drag and drop */
+cpp_quote("#define MMC_MULTI_SELECT_COOKIE                 ((MMC_COOKIE)-2)")
+cpp_quote("#define MMC_WINDOW_COOKIE                       ((MMC_COOKIE)-3)")
+cpp_quote("#define SPECIAL_COOKIE_MIN                      ((MMC_COOKIE)-10)")
+cpp_quote("#define SPECIAL_COOKIE_MAX                      ((MMC_COOKIE)-1)")
+cpp_quote("#define IS_SPECIAL_COOKIE(c)                    (((MMC_COOKIE)(c) >= SPECIAL_COOKIE_MIN) && ((MMC_COOKIE)(c) <= SPECIAL_COOKIE_MAX))")
+cpp_quote("#define SPECIAL_DOBJ_MIN                        ((LONG_PTR)-10)")
+cpp_quote("#define SPECIAL_DOBJ_MAX                        ((LONG_PTR)0)")
+cpp_quote("#define IS_SPECIAL_DATAOBJECT(d)                (((LONG_PTR)(d) >= SPECIAL_DOBJ_MIN) && ((LONG_PTR)(d) <= SPECIAL_DOBJ_MAX))")
+cpp_quote("#define MMC_NODEID_SLOW_RETRIEVAL               (0x00000001)")
+cpp_quote("#define MMC_DEFAULT_OPERATION_COPY              (0x00000001)")
+
+/* MMC_SNAPIN_PROPERTY flags are not declared: the structure is part of the stage 3 interfaces */
+
+/*
+ * Clipboard format names that a snap-in data object answers.
+ * The documentation names each format by its identifier; the identifier is used as the registered name.
+ * Unverified: the registered string has not been measured on Windows (the same strings are in the public mingw-w64 mmc.h).
+ */
+cpp_quote("#define CCF_NODETYPE                            L\"CCF_NODETYPE\"")
+cpp_quote("#define CCF_SZNODETYPE                          L\"CCF_SZNODETYPE\"")
+cpp_quote("#define CCF_DISPLAY_NAME                        L\"CCF_DISPLAY_NAME\"")
+cpp_quote("#define CCF_SNAPIN_CLASSID                      L\"CCF_SNAPIN_CLASSID\"")
+cpp_quote("#define CCF_DESCRIPTION                         L\"CCF_DESCRIPTION\"")
+cpp_quote("#define CCF_HTML_DETAILS                        L\"CCF_HTML_DETAILS\"")
+cpp_quote("#define CCF_NODEID                              L\"CCF_NODEID\"")
+cpp_quote("#define CCF_NODEID2                             L\"CCF_NODEID2\"")
+cpp_quote("#define CCF_COLUMN_SET_ID                       L\"CCF_COLUMN_SET_ID\"")
+cpp_quote("#define CCF_SNAPIN_PRELOADS                     L\"CCF_SNAPIN_PRELOADS\"")
+cpp_quote("#define CCF_MULTI_SELECT_SNAPINS                L\"CCF_MULTI_SELECT_SNAPINS\"")
+cpp_quote("#define CCF_OBJECT_TYPES_IN_MULTI_SELECT        L\"CCF_OBJECT_TYPES_IN_MULTI_SELECT\"")
+cpp_quote("#define CCF_MMC_DYNAMIC_EXTENSIONS              L\"CCF_MMC_DYNAMIC_EXTENSIONS\"")
+
+typedef struct _RDITEMHDR {
+    DWORD      dwFlags;
+    MMC_COOKIE cookie;
+    LPARAM     lpReserved;
+} RDITEMHDR;
+
+typedef struct _RDCOMPARE {
+    DWORD       cbSize;
+    DWORD       dwFlags;
+    int         nColumn;
+    LPARAM      lUserParam;
+    RDITEMHDR  *prdch1;
+    RDITEMHDR  *prdch2;
+} RDCOMPARE;
+
+typedef struct _RESULTFINDINFO {
+    LPOLESTR psz;
+    int      nStart;
+    DWORD    dwOptions;
+} RESULTFINDINFO, *LPRESULTFINDINFO;
+
+typedef struct _MMC_FILTERDATA {
+    LPOLESTR pszText;
+    int      cchTextMax;
+    LONG     lValue;
+} MMC_FILTERDATA;
+
+typedef struct _MENUBUTTONDATA {
+    int idCommand;
+    int x;
+    int y;
+} MENUBUTTONDATA, *LPMENUBUTTONDATA;
+
+typedef struct _MMC_EXPANDSYNC_STRUCT {
+    BOOL       bHandled;
+    BOOL       bExpanding;
+    HSCOPEITEM hItem;
+} MMC_EXPANDSYNC_STRUCT;
+
+typedef struct _MMC_RESTORE_VIEW {
+    DWORD      dwSize;
+    MMC_COOKIE cookie;
+    LPOLESTR   pViewType;
+    long       lViewOptions;
+} MMC_RESTORE_VIEW;
+
+typedef struct _MMC_LISTPAD_INFO {
+    LPOLESTR   szTitle;
+    LPOLESTR   szButtonText;
+    MMC_COOKIE nCommandID;
+} MMC_LISTPAD_INFO;
+
+typedef struct _MMC_EXT_VIEW_DATA {
+    GUID    viewID;
+    LPCWSTR pszURL;
+    LPCWSTR pszViewTitle;
+    LPCWSTR pszTooltipText;
+    BOOL    bReplacesDefaultView;
+} MMC_EXT_VIEW_DATA, *PMMC_EXT_VIEW_DATA;
+
+typedef struct _MMC_COLUMN_DATA {
+    int       nColIndex;
+    DWORD     dwFlags;
+    int       nWidth;
+    ULONG_PTR ulReserved;
+} MMC_COLUMN_DATA;
+
+typedef struct _MMC_COLUMN_SET_DATA {
+    int              cbSize;
+    int              nNumCols;
+    MMC_COLUMN_DATA *pColData;
+} MMC_COLUMN_SET_DATA;
+
+typedef struct _MMC_SORT_DATA {
+    int       nColIndex;
+    DWORD     dwSortOptions;
+    ULONG_PTR ulReserved;
+} MMC_SORT_DATA;
+
+typedef struct _MMC_SORT_SET_DATA {
+    int            cbSize;
+    int            nNumItems;
+    MMC_SORT_DATA *pSortData;
+} MMC_SORT_SET_DATA;
+
+typedef struct _SColumnSetID {
+    DWORD dwFlags;
+    DWORD cBytes;
+    BYTE  id[1];
+} SColumnSetID;
+
+typedef struct _SNodeID {
+    DWORD cBytes;
+    BYTE  id[1];
+} SNodeID;
+
+typedef struct _SNodeID2 {
+    DWORD dwFlags;
+    DWORD cBytes;
+    BYTE  id[1];
+} SNodeID2;
+
+/*
+ * Structures with anonymous unions are written in C below; the IDL only needs the names.
+ */
+cpp_quote("#if 0")
+typedef struct { int dummy; } CONTEXTMENUITEM;
+typedef struct { int dummy; } CONTEXTMENUITEM2;
+typedef struct { int dummy; } RESULT_VIEW_TYPE_INFO;
+typedef struct { int dummy; } MMC_TASK_DISPLAY_OBJECT;
+typedef struct { int dummy; } MMC_TASK;
+cpp_quote("#else")
+cpp_quote("typedef struct _CONTEXTMENUITEM {")
+cpp_quote("    LPWSTR strName;")
+cpp_quote("    LPWSTR strStatusBarText;")
+cpp_quote("    LONG   lCommandID;")
+cpp_quote("    LONG   lInsertionPointID;")
+cpp_quote("    LONG   fFlags;")
+cpp_quote("    LONG   fSpecialFlags;")
+cpp_quote("} CONTEXTMENUITEM, *LPCONTEXTMENUITEM;")
+cpp_quote("typedef struct _CONTEXTMENUITEM2 {")
+cpp_quote("    LPWSTR strName;")
+cpp_quote("    LPWSTR strStatusBarText;")
+cpp_quote("    LONG   lCommandID;")
+cpp_quote("    LONG   lInsertionPointID;")
+cpp_quote("    LONG   fFlags;")
+cpp_quote("    LONG   fSpecialFlags;")
+cpp_quote("    LPWSTR strLanguageIndependentName;")
+cpp_quote("} CONTEXTMENUITEM2, *LPCONTEXTMENUITEM2;")
+cpp_quote("typedef struct _RESULT_VIEW_TYPE_INFO {")
+cpp_quote("    LPOLESTR      pstrPersistableViewDescription;")
+cpp_quote("    MMC_VIEW_TYPE eViewType;")
+cpp_quote("    DWORD         dwMiscOptions;")
+cpp_quote("    union {")
+cpp_quote("        DWORD dwListOptions;")
+cpp_quote("        struct {")
+cpp_quote("            DWORD    dwHTMLOptions;")
+cpp_quote("            LPOLESTR pstrURL;")
+cpp_quote("        };")
+cpp_quote("        struct {")
+cpp_quote("            DWORD     dwOCXOptions;")
+cpp_quote("            IUnknown *pUnkControl;")
+cpp_quote("        };")
+cpp_quote("    };")
+cpp_quote("} RESULT_VIEW_TYPE_INFO, *PRESULT_VIEW_TYPE_INFO;")
+cpp_quote("typedef struct _MMC_TASK_DISPLAY_OBJECT {")
+cpp_quote("    MMC_TASK_DISPLAY_TYPE eDisplayType;")
+cpp_quote("    union {")
+cpp_quote("        struct {")
+cpp_quote("            LPOLESTR szMouseOverBitmap;")
+cpp_quote("            LPOLESTR szMouseOffBitmap;")
+cpp_quote("        } uBitmap;")
+cpp_quote("        struct {")
+cpp_quote("            LPOLESTR szFontFamilyName;")
+cpp_quote("            LPOLESTR szURLtoEOT;")
+cpp_quote("            LPOLESTR szSymbolString;")
+cpp_quote("        } uSymbol;")
+cpp_quote("    };")
+cpp_quote("} MMC_TASK_DISPLAY_OBJECT;")
+cpp_quote("typedef struct _MMC_TASK {")
+cpp_quote("    MMC_TASK_DISPLAY_OBJECT sDisplayObject;")
+cpp_quote("    LPOLESTR                szText;")
+cpp_quote("    LPOLESTR                szHelpString;")
+cpp_quote("    MMC_ACTION_TYPE         eActionType;")
+cpp_quote("    union {")
+cpp_quote("        LONG_PTR nCommandID;")
+cpp_quote("        LPOLESTR szActionURL;")
+cpp_quote("        LPOLESTR szScript;")
+cpp_quote("    };")
+cpp_quote("} MMC_TASK;")
+cpp_quote("#endif")
+
 
 [
     object,
@@ -193,7 +604,7 @@ interface IComponentData : IUnknown
     HRESULT Destroy();
 
     HRESULT QueryDataObject(
-        [in]  long              cookie,
+        [in]  MMC_COOKIE        cookie,
         [in]  DATA_OBJECT_TYPES type,
         [out] LPDATAOBJECT      *ppDataObject
     );
@@ -226,17 +637,17 @@ interface IComponent : IUnknown
     );
 
     HRESULT Destroy(
-        LONG cookie
+        MMC_COOKIE cookie
     );
 
     HRESULT QueryDataObject(
-        [in]  long              cookie,
+        [in]  MMC_COOKIE        cookie,
         [in]  DATA_OBJECT_TYPES type,
         [out] LPDATAOBJECT      *ppDataObject
     );
 
     HRESULT GetResultViewType(
-        [in]  long     cookie,
+        [in]  MMC_COOKIE cookie,
         [out] LPOLESTR *ppViewType,
         [out] long     *pViewOptions
     );
@@ -355,19 +766,19 @@ interface IConsoleNameSpace : IUnknown
     HRESULT GetChildItem(
         [in]  HSCOPEITEM item,
         [out] HSCOPEITEM *pItemChild,
-        [out] long       *plCookie
+        [out] MMC_COOKIE *plCookie
     );
 
     HRESULT GetNextItem(
         [in]  HSCOPEITEM item,
         [out] HSCOPEITEM *pItemNext,
-        [out] long       *plCookie
+        [out] MMC_COOKIE *plCookie
     );
 
     HRESULT GetParentItem(
         [in]  HSCOPEITEM item,
         [out] HSCOPEITEM *pItemParent,
-        [out] long       *plCookie
+        [out] MMC_COOKIE *plCookie
     );
 }
 
@@ -409,7 +820,7 @@ interface IPropertySheetProvider : IUnknown
         [in] LPCWSTR title,
         [in] boolean type,
         [in] MMC_COOKIE cookie,
-        [in] LPDATAOBJECT pIDataObjectm,
+        [in] LPDATAOBJECT pIDataObject,
         [in] DWORD dwOptions
     );
 
@@ -645,5 +1056,615 @@ interface ISnapinAbout : IUnknown
 }
 
 
+[
+    object,
+    uuid(31da5fa0-e0eb-11cf-9f21-00aa003ca9f6)
+]
+interface IResultData : IUnknown
+{
+    HRESULT InsertItem(
+        [in, out] RESULTDATAITEM *item
+    );
 
+    HRESULT DeleteItem(
+        [in] HRESULTITEM itemID,
+        [in] int         nCol
+    );
+
+    HRESULT FindItemByLParam(
+        [in]  LPARAM      lParam,
+        [out] HRESULTITEM *pItemID
+    );
+
+    HRESULT DeleteAllRsltItems();
+
+    HRESULT SetItem(
+        [in] RESULTDATAITEM *item
+    );
+
+    HRESULT GetItem(
+        [in, out] RESULTDATAITEM *item
+    );
+
+    HRESULT GetNextItem(
+        [in, out] RESULTDATAITEM *item
+    );
+
+    HRESULT ModifyItemState(
+        [in] int         nIndex,
+        [in] HRESULTITEM itemID,
+        [in] UINT        uAdd,
+        [in] UINT        uRemove
+    );
+
+    HRESULT ModifyViewStyle(
+        [in] MMC_RESULT_VIEW_STYLE add,
+        [in] MMC_RESULT_VIEW_STYLE remove
+    );
+
+    HRESULT SetViewMode(
+        [in] long lViewMode
+    );
+
+    HRESULT GetViewMode(
+        [out] long *lViewMode
+    );
+
+    HRESULT UpdateItem(
+        [in] HRESULTITEM itemID
+    );
+
+    HRESULT Sort(
+        [in] int    nColumn,
+        [in] DWORD  dwSortOptions,
+        [in] LPARAM lUserParam
+    );
+
+    HRESULT SetDescBarText(
+        [in] LPOLESTR DescText
+    );
+
+    HRESULT SetItemCount(
+        [in] int   nItemCount,
+        [in] DWORD dwOptions
+    );
+}
+
+
+[
+    object,
+    uuid(0f36e0eb-a7f1-4a81-be5a-9247f7de4b1b)
+]
+interface IResultData2 : IResultData
+{
+    HRESULT RenameResultItem(
+        [in] HRESULTITEM itemID
+    );
+}
+
+
+[
+    object,
+    uuid(9757abb8-1b32-11d1-a7ce-00c04fd8d565)
+]
+interface IHeaderCtrl2 : IHeaderCtrl
+{
+    HRESULT SetChangeTimeOut(
+        [in] ULONG uTimeout
+    );
+
+    HRESULT SetColumnFilter(
+        [in] UINT            nColumn,
+        [in] DWORD           dwType,
+        [in] MMC_FILTERDATA  *pFilterData
+    );
+
+    HRESULT GetColumnFilter(
+        [in]      UINT            nColumn,
+        [in, out] DWORD           *pdwType,
+        [in, out] MMC_FILTERDATA  *pFilterData
+    );
+}
+
+
+[
+    object,
+    uuid(4f85efdb-d0e1-498c-8d4a-d010dfdd404f)
+]
+interface IConsole3 : IConsole2
+{
+    HRESULT RenameScopeItem(
+        [in] HSCOPEITEM hScopeItem
+    );
+}
+
+
+[
+    object,
+    uuid(cca0f2d2-82de-41b5-bf47-3b2076273d5c)
+]
+interface IComponentData2 : IComponentData
+{
+    HRESULT QueryDispatch(
+        [in]  MMC_COOKIE        cookie,
+        [in]  DATA_OBJECT_TYPES type,
+        [out] IDispatch         **ppDispatch
+    );
+}
+
+
+[
+    object,
+    uuid(79a2d615-4a10-4ed4-8c65-8633f9335095)
+]
+interface IComponent2 : IComponent
+{
+    HRESULT QueryDispatch(
+        [in]  MMC_COOKIE        cookie,
+        [in]  DATA_OBJECT_TYPES type,
+        [out] IDispatch         **ppDispatch
+    );
+
+    HRESULT GetResultViewType2(
+        [in]      MMC_COOKIE            cookie,
+        [in, out] RESULT_VIEW_TYPE_INFO *pResultViewType
+    );
+
+    HRESULT RestoreResultView(
+        [in] MMC_COOKIE            cookie,
+        [in] RESULT_VIEW_TYPE_INFO *pResultViewType
+    );
+}
+
+
+[
+    object,
+    uuid(4f3b7a4f-cfac-11cf-b8e3-00c04fd8d5b0)
+]
+interface IExtendContextMenu : IUnknown
+{
+    HRESULT AddMenuItems(
+        [in]      LPDATAOBJECT         piDataObject,
+        [in]      IContextMenuCallback *piCallback,
+        [in, out] long                 *pInsertionAllowed
+    );
+
+    HRESULT Command(
+        [in] long        lCommandID,
+        [in] LPDATAOBJECT piDataObject
+    );
+}
+
+
+[
+    object,
+    uuid(43136eb7-d36c-11cf-adbc-00aa00a80033)
+]
+interface IContextMenuCallback : IUnknown
+{
+    HRESULT AddItem(
+        [in] CONTEXTMENUITEM *pItem
+    );
+}
+
+
+[
+    object,
+    uuid(e178bc0e-2ed0-4b5e-8097-42c9087e8b33)
+]
+interface IContextMenuCallback2 : IUnknown
+{
+    HRESULT AddItem(
+        [in] CONTEXTMENUITEM2 *pItem
+    );
+}
+
+
+[
+    object,
+    uuid(43136eb6-d36c-11cf-adbc-00aa00a80033)
+]
+interface IContextMenuProvider : IContextMenuCallback
+{
+    HRESULT EmptyMenuList();
+
+    HRESULT AddPrimaryExtensionItems(
+        [in] IUnknown     *piExtension,
+        [in] LPDATAOBJECT piDataObject
+    );
+
+    HRESULT AddThirdPartyExtensionItems(
+        [in] LPDATAOBJECT piDataObject
+    );
+
+    HRESULT ShowContextMenu(
+        [in]  HWND hwndParent,
+        [in]  long xPos,
+        [in]  long yPos,
+        [out] long *plSelected
+    );
+}
+
+
+[
+    object,
+    uuid(69fb811e-6c1c-11d0-a2cb-00c04fd909dd)
+]
+interface IControlbar : IUnknown
+{
+    HRESULT Create(
+        [in]  MMC_CONTROL_TYPE   nType,
+        [in]  IExtendControlbar *pExtendControlbar,
+        [out] IUnknown          **ppUnknown
+    );
+
+    HRESULT Attach(
+        [in] MMC_CONTROL_TYPE nType,
+        [in] IUnknown         *lpUnknown
+    );
+
+    HRESULT Detach(
+        [in] IUnknown *lpUnknown
+    );
+}
+
+
+[
+    object,
+    uuid(49506520-6f40-11d0-a98b-00c04fd8d565)
+]
+interface IExtendControlbar : IUnknown
+{
+    HRESULT SetControlbar(
+        [in] IControlbar *pControlbar
+    );
+
+    HRESULT ControlbarNotify(
+        [in] MMC_NOTIFY_TYPE event,
+        [in] LPARAM          arg,
+        [in] LPARAM          param
+    );
+}
+
+
+[
+    object,
+    uuid(951ed750-d080-11d0-b197-000000000000)
+]
+interface IMenuButton : IUnknown
+{
+    HRESULT AddButton(
+        [in] int      idCommand,
+        [in] LPOLESTR lpButtonText,
+        [in] LPOLESTR lpTooltipText
+    );
+
+    HRESULT SetButton(
+        [in] int      idCommand,
+        [in] LPOLESTR lpButtonText,
+        [in] LPOLESTR lpTooltipText
+    );
+
+    HRESULT SetButtonState(
+        [in] int              idCommand,
+        [in] MMC_BUTTON_STATE nState,
+        [in] BOOL             bState
+    );
+}
+
+
+[
+    object,
+    uuid(9cb396d8-ea83-11d0-aef1-00c04fb6dd2c)
+]
+interface IResultOwnerData : IUnknown
+{
+    HRESULT FindItem(
+        [in]  LPRESULTFINDINFO pFindInfo,
+        [out] int              *pnFoundIndex
+    );
+
+    HRESULT CacheHint(
+        [in] int nStartIndex,
+        [in] int nEndIndex
+    );
+
+    HRESULT SortItems(
+        [in] int    nColumn,
+        [in] DWORD  dwSortOptions,
+        [in] LPARAM lUserParam
+    );
+}
+
+
+[
+    object,
+    uuid(e8315a52-7a1a-11d0-a2d2-00c04fd909dd)
+]
+interface IResultDataCompare : IUnknown
+{
+    HRESULT Compare(
+        [in]      LPARAM     lUserParam,
+        [in]      MMC_COOKIE cookieA,
+        [in]      MMC_COOKIE cookieB,
+        [in, out] int        *pnResult
+    );
+}
+
+
+[
+    object,
+    uuid(96933476-0251-11d3-aeb0-00c04f8ecd78)
+]
+interface IResultDataCompareEx : IUnknown
+{
+    HRESULT Compare(
+        [in]  RDCOMPARE *prdc,
+        [out] int       *pnResult
+    );
+}
+
+
+[
+    object,
+    uuid(a6b15ace-df59-11d0-a7dd-00c04fd909dd)
+]
+interface ISnapinHelp : IUnknown
+{
+    HRESULT GetHelpTopic(
+        [out] LPOLESTR *lpCompiledHelpFile
+    );
+}
+
+
+[
+    object,
+    uuid(4861a010-20f9-11d2-a510-00c04fb6dd2c)
+]
+interface ISnapinHelp2 : ISnapinHelp
+{
+    HRESULT GetLinkedTopics(
+        [out] LPOLESTR *lpCompiledHelpFiles
+    );
+}
+
+
+[
+    object,
+    uuid(cc593830-b926-11d1-8063-0000f875a9ce)
+]
+interface IDisplayHelp : IUnknown
+{
+    HRESULT ShowTopic(
+        [in] LPOLESTR pszHelpTopic
+    );
+}
+
+
+[
+    object,
+    uuid(72782d7a-a4a0-11d1-af0f-00c04fb6dd2c)
+]
+interface IRequiredExtensions : IUnknown
+{
+    HRESULT EnableAllExtensions();
+
+    HRESULT GetFirstExtension(
+        [out] LPCLSID pExtCLSID
+    );
+
+    HRESULT GetNextExtension(
+        [out] LPCLSID pExtCLSID
+    );
+}
+
+
+[
+    object,
+    uuid(de40b7a4-0f65-11d2-8e25-00c04f8ecd78)
+]
+interface IStringTable : IUnknown
+{
+    HRESULT AddString(
+        [in]  LPCOLESTR pszAdd,
+        [out] ULONG     *pStringID
+    );
+
+    HRESULT GetString(
+        [in]  ULONG    StringID,
+        [in]  ULONG    cchBuffer,
+        [out, size_is(cchBuffer)] OLECHAR *lpBuffer,
+        [out] ULONG    *pcchOut
+    );
+
+    HRESULT GetStringLength(
+        [in]  ULONG StringID,
+        [out] ULONG *pcchString
+    );
+
+    HRESULT DeleteString(
+        [in] ULONG StringID
+    );
+
+    HRESULT DeleteAllStrings();
+
+    HRESULT FindString(
+        [in]  LPCOLESTR pszFind,
+        [out] ULONG     *pStringID
+    );
+
+    HRESULT Enumerate(
+        [out] IEnumString **ppEnum
+    );
+}
+
+
+[
+    object,
+    uuid(547c1354-024d-11d3-a707-00c04f8ef4cb)
+]
+interface IColumnData : IUnknown
+{
+    HRESULT SetColumnConfigData(
+        [in] SColumnSetID        *pColID,
+        [in] MMC_COLUMN_SET_DATA *pColSetData
+    );
+
+    HRESULT GetColumnConfigData(
+        [in]  SColumnSetID        *pColID,
+        [out] MMC_COLUMN_SET_DATA **ppColSetData
+    );
+
+    HRESULT SetColumnSortData(
+        [in] SColumnSetID      *pColID,
+        [in] MMC_SORT_SET_DATA *pColSortData
+    );
+
+    HRESULT GetColumnSortData(
+        [in]  SColumnSetID      *pColID,
+        [out] MMC_SORT_SET_DATA **ppColSortData
+    );
+}
+
+
+[
+    object,
+    uuid(80f94174-fccc-11d2-b991-00c04f8ecd78)
+]
+interface IMessageView : IUnknown
+{
+    HRESULT SetTitleText(
+        [in] LPCOLESTR pszTitleText
+    );
+
+    HRESULT SetBodyText(
+        [in] LPCOLESTR pszBodyText
+    );
+
+    HRESULT SetIcon(
+        [in] IconIdentifier id
+    );
+
+    HRESULT Clear();
+}
+
+
+[
+    object,
+    uuid(8dee6511-554d-11d1-9fea-00600832db4a)
+]
+interface IExtendTaskPad : IUnknown
+{
+    HRESULT TaskNotify(
+        [in] IDataObject *pdo,
+        [in] VARIANT     *arg,
+        [in] VARIANT     *param
+    );
+
+    HRESULT EnumTasks(
+        [in]  IDataObject *pdo,
+        [in]  LPOLESTR    szTaskGroup,
+        [out] IEnumTASK   **ppEnumTASK
+    );
+
+    HRESULT GetTitle(
+        [in]  LPOLESTR pszGroup,
+        [out] LPOLESTR *pszTitle
+    );
+
+    HRESULT GetDescriptiveText(
+        [in]  LPOLESTR pszGroup,
+        [out] LPOLESTR *pszDescriptiveText
+    );
+
+    HRESULT GetBackground(
+        [in]  LPOLESTR                pszGroup,
+        [out] MMC_TASK_DISPLAY_OBJECT *pTDO
+    );
+
+    HRESULT GetListPadInfo(
+        [in]  LPOLESTR         pszGroup,
+        [out] MMC_LISTPAD_INFO *lpListPadInfo
+    );
+}
+
+
+[
+    object,
+    uuid(338698b1-5a02-11d1-9fec-00600832db4a)
+]
+interface IEnumTASK : IUnknown
+{
+    HRESULT Next(
+        [in]  ULONG    celt,
+        [out] MMC_TASK *rgelt,
+        [out] ULONG    *pceltFetched
+    );
+
+    HRESULT Skip(
+        [in] ULONG celt
+    );
+
+    HRESULT Reset();
+
+    HRESULT Clone(
+        [out] IEnumTASK **ppenum
+    );
+}
+
+
+[
+    object,
+    uuid(1cfbdd0e-62ca-49ce-a3af-dbb2de61b068)
+]
+interface IConsolePower : IUnknown
+{
+    HRESULT SetExecutionState(
+        [in] DWORD dwAdd,
+        [in] DWORD dwRemove
+    );
+
+    HRESULT ResetIdleTimer(
+        [in] DWORD dwFlags
+    );
+}
+
+
+[
+    object,
+    uuid(3333759f-fe4f-4975-b143-fec0a5dd6d65)
+]
+interface IConsolePowerSink : IUnknown
+{
+    HRESULT OnPowerBroadcast(
+        [in]  UINT    nEvent,
+        [in]  LPARAM  lParam,
+        [out] LRESULT *plReturn
+    );
+}
+
+
+[
+    object,
+    uuid(89995cee-d2ed-4c0e-ae5e-df7e76f3fa53)
+]
+interface IExtendView : IUnknown
+{
+    HRESULT GetViews(
+        [in] LPDATAOBJECT           pDataObject,
+        [in] IViewExtensionCallback *pViewExtensionCallback
+    );
+}
+
+
+[
+    object,
+    uuid(34dd928a-7599-41e5-9f5e-d6bc3062c2da)
+]
+interface IViewExtensionCallback : IUnknown
+{
+    HRESULT AddView(
+        [in] MMC_EXT_VIEW_DATA *pExtViewData
+    );
+}
 
