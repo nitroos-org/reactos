@@ -391,11 +391,11 @@ MscFile::LoadDOM()
     VARIANT_BOOL varStatus;
     HRESULT hr = S_OK;
 
-    if (V_VT(&m_varFileName) == VT_BSTR)
-        CHK_HR(CheckConsoleFileSize(V_BSTR(&m_varFileName)));
-
     varStatus = VARIANT_FALSE;
-    hr = m_pDocument->load(m_varFileName, &varStatus);
+    if (V_VT(&m_varFileName) == VT_BSTR)
+        hr = LoadDomFromFile(m_pDocument, V_BSTR(&m_varFileName), &varStatus);
+    else
+        hr = m_pDocument->load(m_varFileName, &varStatus);
     if (FAILED(hr) || varStatus != VARIANT_TRUE)
     {
         // Failed to load xml, get last parsing error
@@ -405,7 +405,6 @@ MscFile::LoadDOM()
         hr = hrLoad;
     }
 
-CleanUp:
     SAFE_RELEASE(pXMLErr);
     SysFreeString(bstrErr);
 

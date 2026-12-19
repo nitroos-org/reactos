@@ -18,4 +18,6 @@ HRESULT CreateHardenedDom(IXMLDOMDocument **ppDocument);
 HRESULT CheckConsoleFileSize(PCWSTR pszFileName);
 
 /* Size check, hardened document, load. A document with a DTD fails to load. */
+/* Loads the file into pDocument from the bytes read from one open handle (size limit checked on that handle) */
+HRESULT LoadDomFromFile(IXMLDOMDocument *pDocument, PCWSTR pszFileName, VARIANT_BOOL *pSuccess);
 HRESULT LoadHardenedDom(PCWSTR pszFileName, IXMLDOMDocument **ppDocument);
