@@ -265,5 +265,6 @@ private:
     void GuardControlWindow();
     void UnguardControlWindow();
     HWND m_hControlWnd;
+    HWND m_hGuardedHost;
     BOOL m_bActive;                  /* the snap-in was told that the window is active */
 };

@@ -854,6 +854,95 @@ test_busy_close_in_control(void)
     RevokeHostTestOcx(&dwCookie);
 }
 
+static void
+rects_hook(void)
+{
+    close_view_inside();
+}
+
+/* the window that holds the control passes a new size on to the control: the control runs inside it */
+static void
+test_busy_close_in_host_window(void)
+{
+    RESULT_SETUP S;
+    DWORD dwCookie;
+
+    ResetHostTest();
+    ok(RegisterHostTestOcx(&dwCookie), "the control class\n");
+    ok(S.Create(2), "setup\n");
+    if (!S.pPane)
+    {
+        RevokeHostTestOcx(&dwCookie);
+        return;
+    }
+    ok(S.pPane->ShowNode(S.RootHandle) == S_OK, "show\n");
+
+    HWND hHost = S.pPane->ControlHostWindow();
+    ok(hHost != NULL, "the window that holds the control\n");
+    if (hHost)
+    {
+        RECT Rect;
+        GetWindowRect(hHost, &Rect);
+        memset(&g_Busy, 0, sizeof(g_Busy));
+        g_Busy.pSetup = &S;
+        g_Busy.hControl = hHost;
+        g_OcxRectsHook = rects_hook;
+        MoveWindow(hHost, 0, 0, Rect.right - Rect.left + 7, Rect.bottom - Rect.top + 5, TRUE);
+
+        ok(g_Busy.Called == 1, "the control was given a new rectangle\n");
+        ok(g_Busy.AliveInside == 1, "the window stayed while the control ran\n");
+        ok(g_Busy.DestroysInside == 0, "the component stayed too: %d\n", g_Busy.DestroysInside);
+        ok(!IsWindow(hHost), "the window went when the call returned\n");
+        ok(LogCount("C.Destroy") == 1, "the component was destroyed once: %d\n", LogCount("C.Destroy"));
+    }
+    g_OcxRectsHook = NULL;
+    RevokeHostTestOcx(&dwCookie);
+}
+
+static WNDPROC g_BelowTop;
+static int g_SiteClearedInDestroy;
+
+static LRESULT CALLBACK
+top_subclass_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    LRESULT Res = CallWindowProcW(g_BelowTop, hWnd, Msg, wParam, lParam);
+    if (Msg == WM_DESTROY)
+        g_SiteClearedInDestroy = g_OcxSiteCleared;
+    return Res;
+}
+
+/* Someone else puts a window procedure on top of the guard of the window that holds the control. The guard cannot be
+   taken out then; it must still pass every message on to the procedure of ATL below it (ATL lets go of the control when
+   the window is destroyed). */
+static void
+test_guard_with_foreign_subclass(void)
+{
+    RESULT_SETUP S;
+    DWORD dwCookie;
+
+    ResetHostTest();
+    ok(RegisterHostTestOcx(&dwCookie), "the control class\n");
+    ok(S.Create(2), "setup\n");
+    if (!S.pPane)
+    {
+        RevokeHostTestOcx(&dwCookie);
+        return;
+    }
+    ok(S.pPane->ShowNode(S.RootHandle) == S_OK, "show\n");
+    HWND hHost = S.pPane->ControlHostWindow();
+    ok(hHost != NULL, "the window that holds the control\n");
+    if (hHost)
+    {
+        g_BelowTop = (WNDPROC)SetWindowLongPtrW(hHost, GWLP_WNDPROC, (LONG_PTR)top_subclass_proc);
+        g_OcxSiteCleared = 0;
+        g_SiteClearedInDestroy = -1;
+        ok(S.pPane->ShowNode(0) == S_OK, "hide the node: the control and its window go\n");
+        ok(!IsWindow(hHost), "the window is gone\n");
+        ok(g_SiteClearedInDestroy == 1, "ATL's procedure still got WM_DESTROY through the guard: %d\n", g_SiteClearedInDestroy);
+    }
+    RevokeHostTestOcx(&dwCookie);
+}
+
 START_TEST(MmcResult)
 {
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -887,6 +976,8 @@ START_TEST(MmcResult)
             test_notifications_of_others();
             test_busy_close_in_notify();
             test_busy_close_in_control();
+            test_busy_close_in_host_window();
+            test_guard_with_foreign_subclass();
         }
         else
             skip("cannot register the test classes\n");

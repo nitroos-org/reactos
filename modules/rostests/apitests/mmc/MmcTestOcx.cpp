@@ -19,6 +19,8 @@ const CLSID CLSID_HostTestOcx = { 0x6EFF80F5, 0x578C, 0x49FA, { 0xA0, 0x03, 0x11
 const IID IID_IHostTestOcx = { 0xC255A9B2, 0xDB25, 0x46B4, { 0xAF, 0x2A, 0xF9, 0xDD, 0x09, 0x7C, 0x6A, 0xE1 } };
 
 void (*g_OcxMessageHook)(HWND) = NULL;
+void (*g_OcxRectsHook)(void) = NULL;
+int g_OcxSiteCleared = 0;
 
 class CTestOcx : public IOleObject, public IOleInPlaceObject, public IHostTestOcx
 {
@@ -100,6 +102,8 @@ public:
     {
         if (pSite)
             pSite->AddRef();
+        if (pSite == NULL)
+            g_OcxSiteCleared++;
         if (m_pSite)
             m_pSite->Release();
         m_pSite = pSite;
@@ -195,6 +199,12 @@ public:
     STDMETHODIMP SetObjectRects(LPCRECT pPos, LPCRECT)
     {
         m_RectCount++;
+        if (g_OcxRectsHook)
+        {
+            void (*Hook)(void) = g_OcxRectsHook;
+            g_OcxRectsHook = NULL;
+            Hook();
+        }
         if (m_hWnd)
             MoveWindow(m_hWnd, pPos->left, pPos->top, pPos->right - pPos->left, pPos->bottom - pPos->top, TRUE);
         return S_OK;

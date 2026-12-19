@@ -1009,6 +1009,7 @@ CResultPane::CResultPane(CScopeTree *pTree, IResultHost *pHost)
     , m_SortColumn(0)
     , m_bSortDescending(FALSE)
     , m_hControlWnd(NULL)
+    , m_hGuardedHost(NULL)
     , m_bActive(FALSE)
 {
     SetRectEmpty(&m_Rect);
@@ -1305,39 +1306,60 @@ ControlGuardProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
     return CallWindowProcW(pOrig, hWnd, Msg, wParam, lParam);
 }
 
+static BOOL
+GuardWindow(HWND hWnd)
+{
+    if (hWnd == NULL || !IsWindow(hWnd) || GetPropW(hWnd, g_GuardProp) != NULL)
+        return FALSE;
+    WNDPROC pOrig = (WNDPROC)GetWindowLongPtrW(hWnd, GWLP_WNDPROC);
+    if (!SetPropW(hWnd, g_GuardProp, (HANDLE)pOrig))
+        return FALSE;
+    SetWindowLongPtrW(hWnd, GWLP_WNDPROC, (LONG_PTR)ControlGuardProc);
+    return TRUE;
+}
+
+/* A window procedure put on top of ours in the meantime (or taken away again) is left alone. */
+static void
+UnguardWindow(HWND hWnd)
+{
+    if (hWnd == NULL || !IsWindow(hWnd))
+        return;
+    WNDPROC pOrig = (WNDPROC)GetPropW(hWnd, g_GuardProp);
+    if (pOrig == NULL)
+        return;
+    if ((WNDPROC)GetWindowLongPtrW(hWnd, GWLP_WNDPROC) == ControlGuardProc)
+    {
+        SetWindowLongPtrW(hWnd, GWLP_WNDPROC, (LONG_PTR)pOrig);
+        RemovePropW(hWnd, g_GuardProp);
+    }
+    /* else: another procedure sits on top of the wrapper and the wrapper stays in the chain; it needs its property to
+       find the procedure below it, so both stay until the window goes (the wrapper takes the property off then) */
+}
+
 void
 CResultPane::GuardControlWindow()
 {
     IOleInPlaceObject *pInPlace = NULL;
     HWND hWnd = NULL;
 
+    /* the window that holds the control: the layout of it reaches the control, and so do its other messages */
+    if (GuardWindow(m_hOcxHost))
+        m_hGuardedHost = m_hOcxHost;
+
     if (m_pControl == NULL || FAILED(m_pControl->QueryInterface(IID_IOleInPlaceObject, (void **)&pInPlace)))
         return;
-    if (SUCCEEDED(pInPlace->GetWindow(&hWnd)) && hWnd && IsWindow(hWnd) && GetPropW(hWnd, g_GuardProp) == NULL)
-    {
-        WNDPROC pOrig = (WNDPROC)GetWindowLongPtrW(hWnd, GWLP_WNDPROC);
-        if (SetPropW(hWnd, g_GuardProp, (HANDLE)pOrig))
-        {
-            SetWindowLongPtrW(hWnd, GWLP_WNDPROC, (LONG_PTR)ControlGuardProc);
-            m_hControlWnd = hWnd;
-        }
-    }
+    if (SUCCEEDED(pInPlace->GetWindow(&hWnd)) && GuardWindow(hWnd))
+        m_hControlWnd = hWnd;
     pInPlace->Release();
 }
 
 void
 CResultPane::UnguardControlWindow()
 {
-    if (m_hControlWnd && IsWindow(m_hControlWnd))
-    {
-        WNDPROC pOrig = (WNDPROC)GetPropW(m_hControlWnd, g_GuardProp);
-        if (pOrig && (WNDPROC)GetWindowLongPtrW(m_hControlWnd, GWLP_WNDPROC) == ControlGuardProc)
-        {
-            SetWindowLongPtrW(m_hControlWnd, GWLP_WNDPROC, (LONG_PTR)pOrig);
-            RemovePropW(m_hControlWnd, g_GuardProp);
-        }
-    }
+    UnguardWindow(m_hControlWnd);
     m_hControlWnd = NULL;
+    UnguardWindow(m_hGuardedHost);
+    m_hGuardedHost = NULL;
 }
 
 void
