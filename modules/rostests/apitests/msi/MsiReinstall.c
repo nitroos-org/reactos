@@ -43,6 +43,8 @@ struct TestIds
     WCHAR szProduct[40];
     WCHAR szComponent1[40];
     WCHAR szComponent2[40];
+    WCHAR szComponent3[40]; /* a component of no feature (never installed), in the packages made while bNever is set */
+    BOOL bNever;
     WCHAR szKey[80];
     WCHAR szName1[40];  /* the file and the registry value of the package v1 */
     WCHAR szName2[40];  /* those of the package v2 */
@@ -130,6 +132,8 @@ static BOOL InitIds(struct TestIds *t)
     StringCchPrintfW(t->szProduct, ARRAYSIZE(t->szProduct), L"{3C9A5E10-%04lX-4B7D-A2F8-%012lX}", dwId & 0xFFFF, dwTick);
     StringCchPrintfW(t->szComponent1, ARRAYSIZE(t->szComponent1), L"{3C9A5E11-%04lX-4B7D-A2F8-%012lX}", dwId & 0xFFFF, dwTick);
     StringCchPrintfW(t->szComponent2, ARRAYSIZE(t->szComponent2), L"{3C9A5E12-%04lX-4B7D-A2F8-%012lX}", dwId & 0xFFFF, dwTick);
+    StringCchPrintfW(t->szComponent3, ARRAYSIZE(t->szComponent3), L"{3C9A5E13-%04lX-4B7D-A2F8-%012lX}", dwId & 0xFFFF, dwTick);
+    t->bNever = FALSE;
     StringCchPrintfW(t->szKey, ARRAYSIZE(t->szKey), L"Software\\Os2Reinstall%lu", dwId);
     StringCchPrintfW(t->szName1, ARRAYSIZE(t->szName1), L"os2r%lua", dwId);
     StringCchPrintfW(t->szName2, ARRAYSIZE(t->szName2), L"os2r%lub", dwId);
@@ -178,6 +182,7 @@ static BOOL CreatePackage(const struct TestIds *t, LPCWSTR pszFile, int which, i
           RunQuery(hDatabase, L"INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('INSTALLDIR', 'ProgramFilesFolder', 'os2reinst:.')", 0) &&
           RunQuery(hDatabase, L"CREATE TABLE `Component` (`Component` CHAR(72) NOT NULL, `ComponentId` CHAR(38), `Directory_` CHAR(72) NOT NULL, `Attributes` SHORT NOT NULL, `Condition` CHAR(255), `KeyPath` CHAR(72) PRIMARY KEY `Component`)", 0) &&
           RunQueryF(hDatabase, L"INSERT INTO `Component` (`Component`, `ComponentId`, `Directory_`, `Attributes`, `KeyPath`) VALUES ('FileComp', '%s', 'INSTALLDIR', %s, 'TheFile')", pszComponent, TEST_COMPONENT_ATTRIBUTES) &&
+          (!t->bNever || RunQueryF(hDatabase, L"INSERT INTO `Component` (`Component`, `ComponentId`, `Directory_`, `Attributes`) VALUES ('NeverComp', '%s', 'INSTALLDIR', %s)", t->szComponent3, TEST_COMPONENT_ATTRIBUTES)) &&
           RunQuery(hDatabase, L"CREATE TABLE `Feature` (`Feature` CHAR(38) NOT NULL, `Feature_Parent` CHAR(38), `Title` CHAR(64), `Description` CHAR(255), `Display` SHORT, `Level` SHORT NOT NULL, `Directory_` CHAR(72), `Attributes` SHORT NOT NULL PRIMARY KEY `Feature`)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `Feature` (`Feature`, `Level`, `Attributes`) VALUES ('Main', 1, 0)", 0) &&
           RunQuery(hDatabase, L"CREATE TABLE `FeatureComponents` (`Feature_` CHAR(38) NOT NULL, `Component_` CHAR(72) NOT NULL PRIMARY KEY `Feature_`, `Component_`)", 0) &&
@@ -192,12 +197,16 @@ static BOOL CreatePackage(const struct TestIds *t, LPCWSTR pszFile, int which, i
           RunQuery(hDatabase, L"CREATE TABLE `CustomAction` (`Action` CHAR(72) NOT NULL, `Type` SHORT NOT NULL, `Source` CHAR(72), `Target` CHAR(255), `ExtendedType` LONG PRIMARY KEY `Action`)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('FailNow', 1025, 'cadir', 'FailInstall')", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('SwapSource', 1, 'cadir', 'ReplaceSource')", 0) &&
+          RunQuery(hDatabase, L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('SetOtherValue', 51, 'OtherValue', '[CA_COMPKEY]')", 0) &&
+          RunQuery(hDatabase, L"INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('OtherValue', 1025, 'cadir', 'AddOtherValue')", 0) &&
           RunQuery(hDatabase, L"CREATE TABLE `InstallExecuteSequence` (`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('CostInitialize', 800)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('FileCost', 900)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('CostFinalize', 1000)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('InstallValidate', 1400)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('SwapSource', 'CA_PLANT', 1450)", 0) &&
+          RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('SetOtherValue', 'CA_COMPKEY', 1460)", 0) &&
+          RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('OtherValue', 'CA_COMPKEY', 6000)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('InstallInitialize', 1500)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('ProcessComponents', 1600)", 0) &&
           RunQuery(hDatabase, L"INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('RemoveRegistryValues', 2600)", 0) &&
@@ -635,6 +644,112 @@ START_TEST(MsiReinstallCopyFails)
         r = Install(&Ids, L"v1.msi", L"REMOVE=ALL");
         ok(r == ERROR_SUCCESS, "removal of the product: %u\n", r);
         ok(!IsValueSet(&Ids, Ids.szName1), "the value of v1 is still set after the removal\n");
+    }
+
+    DeletePackages(&Ids);
+}
+
+static const WCHAR szComponents[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData\\S-1-5-18\\Components\\";
+
+/* The registration key of a component of the product: HKLM\...\UserData\S-1-5-18\Components\<squashed id> */
+static void GetComponentKeyPath(LPCWSTR pszComponent, WCHAR *pszPath, DWORD cch)
+{
+    WCHAR szSquashed[40];
+
+    SquashGuid(pszComponent, szSquashed);
+    StringCchPrintfW(pszPath, cch, L"%s%s", szComponents, szSquashed);
+}
+
+static BOOL KeyExists(LPCWSTR pszPath)
+{
+    HKEY hKey;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, pszPath, 0, READ_CONTROL | KEY_WOW64_64KEY, &hKey))
+        return FALSE;
+    RegCloseKey(hKey);
+    return TRUE;
+}
+
+/* With DISABLEROLLBACK the install keeps no undo log: it leaves no registration key of a component that is not
+   installed, not after the reinstall and not after the removal (a reinstall of an installed product is the case
+   that gives back the registration; the rollback script's own actions are not involved) */
+START_TEST(MsiReinstallNoRollbackKeys)
+{
+    struct TestIds Ids;
+    WCHAR szKey[300];
+    UINT r;
+
+    if (!IsReactOS())
+    {
+        skip("the registration after a reinstall is not measured on Windows\n");
+        return;
+    }
+    if (!InitIds(&Ids))
+        return;
+    GetComponentKeyPath(Ids.szComponent3, szKey, ARRAYSIZE(szKey));
+
+    if (CreatePackage(&Ids, L"v1.msi", 1, 1, FALSE))
+    {
+        r = Install(&Ids, L"v1.msi", L"");
+        ok(r == ERROR_SUCCESS, "install of v1: %u\n", r);
+        Ids.bNever = TRUE;
+        if (r == ERROR_SUCCESS && CreatePackage(&Ids, L"v2.msi", 2, 1, FALSE))
+        {
+            r = Install(&Ids, L"v2.msi", L"REINSTALL=ALL REINSTALLMODE=vomus DISABLEROLLBACK=1");
+            ok(r == ERROR_SUCCESS, "reinstall with v2: %u\n", r);
+            ok(!KeyExists(szKey), "a registration key was made for a component that is not installed\n");
+        }
+        r = Install(&Ids, L"v1.msi", L"REMOVE=ALL");
+        ok(r == ERROR_SUCCESS, "removal of the product: %u\n", r);
+        ok(!KeyExists(szKey), "the registration key of a component that was never installed is there after the removal\n");
+        RegDeleteKeyExW(HKEY_LOCAL_MACHINE, szKey, KEY_WOW64_64KEY, 0);
+    }
+
+    DeletePackages(&Ids);
+}
+
+/* Another product writes a value into the registration key of a component this product shares, while this
+   product's reinstall runs, and the reinstall fails: the undo gives back the values of this product, not the key,
+   so the other product's value stays */
+START_TEST(MsiReinstallSharedValue)
+{
+    struct TestIds Ids;
+    WCHAR szKey[300], szProps[600];
+    HKEY hKey;
+    UINT r;
+
+    if (!IsReactOS())
+    {
+        skip("the registration after a failed reinstall is not measured on Windows\n");
+        return;
+    }
+    if (!InitIds(&Ids))
+        return;
+    GetComponentKeyPath(Ids.szComponent1, szKey, ARRAYSIZE(szKey));
+
+    if (CreatePackage(&Ids, L"v1.msi", 1, 1, FALSE))
+    {
+        r = Install(&Ids, L"v1.msi", L"");
+        ok(r == ERROR_SUCCESS, "install of v1: %u\n", r);
+        if (r == ERROR_SUCCESS && CreatePackage(&Ids, L"v2fail.msi", 2, 1, TRUE))
+        {
+            StringCchPrintfW(szProps, ARRAYSIZE(szProps), L"REINSTALL=ALL REINSTALLMODE=vomus CA_COMPKEY=\"%s\"", szKey);
+            r = Install(&Ids, L"v2fail.msi", szProps);
+            ok(r == ERROR_INSTALL_FAILURE, "failing reinstall with v2: %u, expected %u\n", r, ERROR_INSTALL_FAILURE);
+            hKey = NULL;
+            ok(RegOpenKeyExW(HKEY_LOCAL_MACHINE, szKey, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hKey) == ERROR_SUCCESS,
+               "the component's registration key is gone after the failed reinstall\n");
+            if (hKey)
+            {
+                ok(RegQueryValueExW(hKey, L"Os2OtherProduct", NULL, NULL, NULL, NULL) == ERROR_SUCCESS,
+                   "the value another product wrote during the failed reinstall is gone\n");
+                RegCloseKey(hKey);
+            }
+        }
+        r = Install(&Ids, L"v1.msi", L"REMOVE=ALL");
+        ok(r == ERROR_SUCCESS, "removal of the product: %u\n", r);
+        /* the other product's value kept the key; the test removes it */
+        RegDeleteKeyExW(HKEY_LOCAL_MACHINE, szKey, KEY_WOW64_64KEY, 0);
     }
 
     DeletePackages(&Ids);

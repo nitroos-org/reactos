@@ -15,3 +15,4 @@
 @ stdcall CheckSxsDependency(long)
 @ stdcall FailInstall(long)
 @ stdcall ReplaceSource(long)
+@ stdcall AddOtherValue(long)
