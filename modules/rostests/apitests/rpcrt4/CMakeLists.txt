@@ -13,6 +13,8 @@ add_rpc_files(client appcontainer_client.idl)
 add_rpc_files(server appcontainer_client.idl)
 add_rpc_files(client call_attributes.idl)
 add_rpc_files(server call_attributes.idl)
+add_rpc_files(client corr_check.idl)
+add_rpc_files(server corr_check.idl)
 set(IDL_FLAGS ${OLD_IDL_FLAGS})
 
 list(APPEND SOURCE
@@ -24,6 +26,8 @@ list(APPEND SOURCE
     call_attributes_srv.c
     conn_reuse.c
     AnsiBindingNoEndpoint.c
+    corr_check_srv.c
+    CorrelationCheck.c
     EpmRegistrant.c
     EpmRegistrantEnds.c
     generic_handle.c
@@ -45,6 +49,8 @@ list(APPEND SOURCE
     ${CMAKE_CURRENT_BINARY_DIR}/appcontainer_client_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/call_attributes_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/call_attributes_s.c
+    ${CMAKE_CURRENT_BINARY_DIR}/corr_check_c.c
+    ${CMAKE_CURRENT_BINARY_DIR}/corr_check_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/interface_access_c.c

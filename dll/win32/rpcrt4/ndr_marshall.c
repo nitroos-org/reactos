@@ -593,7 +593,7 @@ PFORMAT_STRING ComputeConformanceOrVariance(
     }
     break;
   case FC_CONSTANT_CONFORMANCE:
-    data = ofs | ((DWORD)pFormat[1] << 16);
+    data = (USHORT)ofs | ((DWORD)pFormat[1] << 16);
     TRACE("constant conformance, val=%Id\n", data);
     *pCount = data;
     goto finish_conf;
@@ -700,6 +700,347 @@ finish_conf:
 static inline PFORMAT_STRING SkipVariance(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat)
 {
     return SkipConformance( pStubMsg, pFormat );
+}
+
+/*
+ * Correlation checks on receive.
+ *
+ * A conformant or varying array, a sized string and a non-encapsulated union carry a count (the conformance
+ * MaxCount, the variance ActualCount) or a discriminant in the buffer. The format string says which memory the
+ * value belongs to: a field of the enclosing structure, a parameter, or a constant (size_is, length_is,
+ * switch_is). The sender computes the value from that memory. The receiving server computes it again from the
+ * memory it unmarshalled (the stated value) and refuses the call with RPC_X_BAD_STUB_DATA before the server routine
+ * runs when a routine that trusts the stated value would go past what was received:
+ *  - a stated size (size_is) above the received conformance: the memory holds fewer elements than stated;
+ *  - a stated length (length_is) above the received variance: fewer elements arrived than stated (the tail of the
+ *    allocation is zeroed, so this one is not needed for memory safety; it is refused as measured on Windows for
+ *    counted strings);
+ *  - a stated length above the stated size of the same array (a length field beyond its buffer size field);
+ *  - a discriminant other than the received one: the routine reads the arm the stated value names, which was not
+ *    the arm received (its pointers were never unmarshalled: needed for memory safety); compared in the bits of
+ *    the switch type;
+ *  - a stated value that does not fit in 32 bits.
+ * A stated size or length below the received one is accepted: the routine then uses less than arrived. A byte length
+ * halved for a wide string (FC_DIV_2) is bound only to within one byte, as an odd byte length is not refused here.
+ *
+ * Only stubs with the robust correlation descriptors (HasNewCorrDesc, NdrCorrelationInitialize) are checked. A
+ * value can be computed only once the memory it is read from is unmarshalled: a check whose memory is complete
+ * runs at once; the others wait until the structure that holds the memory is complete, or until all [in]
+ * parameters are unmarshalled (NdrCorrelationPass).
+ */
+
+/* flags of the robust correlation descriptor */
+#define NDR_CORR_FLAG_IS_IID_IS  0x0004
+#define NDR_CORR_FLAG_DONT_CHECK 0x0008
+
+/* what a received value is */
+enum corr_kind
+{
+    CORR_SIZE,      /* conformance: the stated value must not exceed it */
+    CORR_LENGTH,    /* variance: the stated value must not exceed it, nor the stated size */
+    CORR_SWITCH     /* union discriminant: the stated value must equal it */
+};
+
+typedef struct
+{
+    PFORMAT_STRING desc;      /* correlation descriptor */
+    PFORMAT_STRING size_desc; /* CORR_LENGTH: the descriptor of the same array's size, NULL if none to compare */
+    unsigned char *base;      /* memory a field or pointer descriptor is relative to; NULL for a parameter */
+    ULONG received;           /* count or discriminant as received */
+    ULONG mask;               /* CORR_SWITCH: bits that are compared */
+    enum corr_kind kind;
+} NDR_CORR_ENTRY;
+
+/* lives at the start of the cache given to NdrCorrelationInitialize */
+struct _NDR_CORRELATION_INFO
+{
+    NDR_CORR_ENTRY *entries;   /* checks that wait for their memory */
+    ULONG count;
+    ULONG capacity;
+    BOOL heap;                 /* entries were moved to the process heap */
+    BOOL memory_complete;      /* pStubMsg->Memory points to a complete copy of its structure */
+};
+
+static inline struct _NDR_CORRELATION_INFO *corr_info(PMIDL_STUB_MESSAGE pStubMsg)
+{
+    if (pStubMsg->IsClient || !pStubMsg->fHasNewCorrDesc)
+        return NULL;
+    return pStubMsg->pCorrInfo;
+}
+
+/* frees the entries moved to the process heap; called when no check waits any more, and before a refusal (a raised
+ * call does not reach NdrCorrelationFree) */
+static void corr_release(struct _NDR_CORRELATION_INFO *info)
+{
+    if (info && info->heap)
+    {
+        HeapFree(GetProcessHeap(), 0, info->entries);
+        info->entries = NULL;
+        info->count = info->capacity = 0;
+        info->heap = FALSE;
+    }
+}
+
+static void corr_refuse(PMIDL_STUB_MESSAGE pStubMsg, RPC_STATUS status)
+{
+    corr_release(corr_info(pStubMsg));
+    RpcRaiseException(status);
+}
+
+/* computes the value a correlation descriptor gives for the memory at base, the way the sender did; FALSE if it
+ * cannot be computed here (then nothing is checked). The arithmetic is done in 64 bits: a value that does not fit
+ * in the 32-bit count of the wire cannot be the count that was sent, and the call is refused. low_bits: a switch
+ * value, sent at the width of its switch type and compared in those bits only; it is never refused here (a signed
+ * char or short with the top bit set is a valid discriminant) */
+static BOOL corr_evaluate(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc, unsigned char *base, BOOL low_bits,
+                          ULONG *value)
+{
+    short ofs = *(const short *)&desc[2];
+    unsigned char *ptr;
+    ULONGLONG data;
+
+    switch (desc[0] & 0xf0)
+    {
+    case FC_NORMAL_CONFORMANCE:
+    case FC_POINTER_CONFORMANCE:
+        ptr = base;
+        break;
+    case FC_TOP_LEVEL_CONFORMANCE:
+        ptr = pStubMsg->StackTop;
+        break;
+    case FC_CONSTANT_CONFORMANCE:
+        *value = (ULONG)((USHORT)ofs | ((DWORD)desc[1] << 16));
+        return TRUE;
+    default:
+        return FALSE;
+    }
+    if (!ptr)
+        return FALSE;
+
+    switch (desc[1])
+    {
+    case FC_DEREFERENCE:
+        ptr = *(unsigned char **)(ptr + ofs);
+        if (!ptr)
+            return FALSE;
+        break;
+    case 0:
+    case FC_ADD_1:
+    case FC_SUB_1:
+    case FC_MULT_2:
+    case FC_DIV_2:
+        ptr += ofs;
+        break;
+    default: /* FC_CALLBACK: an expression routine of the stub, not run on received data */
+        return FALSE;
+    }
+
+    switch (desc[0] & 0xf)
+    {
+    case FC_LONG:
+    case FC_ULONG:
+        data = *(DWORD *)ptr;
+        break;
+    case FC_SHORT:
+        data = (ULONGLONG)(LONGLONG)*(SHORT *)ptr;
+        break;
+    case FC_USHORT:
+        data = *(USHORT *)ptr;
+        break;
+    case FC_CHAR:
+    case FC_SMALL:
+        data = (ULONGLONG)(LONGLONG)*(CHAR *)ptr;
+        break;
+    case FC_BYTE:
+    case FC_USMALL:
+        data = *(UCHAR *)ptr;
+        break;
+    case FC_HYPER:
+        data = *(ULONGLONG *)ptr;
+        break;
+    default:
+        return FALSE;
+    }
+
+    /* a negative or 64-bit field, or an operation that leaves 32 bits, gives a value above 0xffffffff */
+    if (data > 0xffffffff && !low_bits)
+        goto out_of_range;
+    switch (desc[1])
+    {
+    case FC_ADD_1:  data += 1; break;
+    case FC_SUB_1:  data -= 1; break;
+    case FC_MULT_2: data *= 2; break;
+    case FC_DIV_2:  data /= 2; break;
+    }
+    if (data > 0xffffffff && !low_bits)
+        goto out_of_range;
+    *value = (ULONG)data;
+    return TRUE;
+
+out_of_range:
+    ERR("correlated value out of range (descriptor %02x %02x)\n", desc[0], desc[1]);
+    corr_refuse(pStubMsg, RPC_X_BAD_STUB_DATA);
+    return FALSE;
+}
+
+static void corr_check(PMIDL_STUB_MESSAGE pStubMsg, const NDR_CORR_ENTRY *entry)
+{
+    ULONG stated, size;
+    BOOL bad;
+
+    if (!corr_evaluate(pStubMsg, entry->desc, entry->base, entry->kind == CORR_SWITCH, &stated))
+        return;
+    if (entry->kind == CORR_SWITCH)
+        bad = ((stated ^ entry->received) & entry->mask) != 0;
+    else
+        bad = stated > entry->received;
+    if (bad)
+    {
+        ERR("received value %lu, stated value %lu (descriptor %02x %02x)\n",
+            entry->received, stated, entry->desc[0], entry->desc[1]);
+        corr_refuse(pStubMsg, RPC_X_BAD_STUB_DATA);
+    }
+    if (entry->size_desc && corr_evaluate(pStubMsg, entry->size_desc, entry->base, FALSE, &size) && stated > size)
+    {
+        ERR("stated length %lu above the stated size %lu (descriptor %02x %02x)\n",
+            stated, size, entry->desc[0], entry->desc[1]);
+        corr_refuse(pStubMsg, RPC_X_BAD_STUB_DATA);
+    }
+}
+
+/* TRUE when desc is a descriptor the check evaluates (not IID_IS, not marked "do not check") */
+static BOOL corr_checked_desc(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc)
+{
+    if (!IsConformanceOrVariancePresent(desc))
+        return FALSE;
+    if (pStubMsg->CorrDespIncrement >= 2 &&
+        (*(const WORD *)&desc[4] & (NDR_CORR_FLAG_IS_IID_IS | NDR_CORR_FLAG_DONT_CHECK)))
+        return FALSE;
+    return TRUE;
+}
+
+/* a value was received for the correlation descriptor desc: check it now if its memory is complete, else keep it.
+ * base: for a field descriptor, the memory it is relative to (the array or union); complete: that memory is
+ * unmarshalled. A pointer descriptor is relative to pStubMsg->Memory. size_desc: for a CORR_LENGTH value, the size
+ * descriptor of the same array (or NULL); it is compared only when it can be computed at the same time. */
+static void corr_receive(PMIDL_STUB_MESSAGE pStubMsg, enum corr_kind kind, PFORMAT_STRING desc,
+                         PFORMAT_STRING size_desc, unsigned char *base, ULONG received, ULONG mask, BOOL complete)
+{
+    struct _NDR_CORRELATION_INFO *info = corr_info(pStubMsg);
+    NDR_CORR_ENTRY entry;
+    ULONG i;
+
+    if (!info || !corr_checked_desc(pStubMsg, desc))
+        return;
+    if (size_desc && !(corr_checked_desc(pStubMsg, size_desc) &&
+                       ((size_desc[0] & 0xf0) == FC_CONSTANT_CONFORMANCE ||
+                        ((size_desc[0] & 0xf0) == (desc[0] & 0xf0) &&
+                         (size_desc[1] != FC_DEREFERENCE || desc[1] == FC_DEREFERENCE)))))
+        size_desc = NULL;
+
+    switch (desc[0] & 0xf0)
+    {
+    case FC_NORMAL_CONFORMANCE:
+        break;
+    case FC_POINTER_CONFORMANCE:
+        base = pStubMsg->Memory;
+        complete = info->memory_complete;
+        break;
+    case FC_TOP_LEVEL_CONFORMANCE:
+        base = NULL;
+        complete = FALSE;
+        break;
+    case FC_CONSTANT_CONFORMANCE:
+        base = NULL;
+        complete = TRUE;
+        break;
+    default:
+        return;
+    }
+
+    entry.desc = desc;
+    entry.size_desc = size_desc;
+    entry.base = base;
+    entry.received = received;
+    entry.mask = mask;
+    entry.kind = kind;
+
+    if ((desc[0] & 0xf0) != FC_CONSTANT_CONFORMANCE)
+    {
+        if (!base && (desc[0] & 0xf0) != FC_TOP_LEVEL_CONFORMANCE)
+            return; /* no structure to compute from */
+        if (desc[1] == FC_DEREFERENCE)
+            complete = FALSE; /* the pointer may not be unmarshalled yet */
+    }
+
+    if (complete)
+    {
+        corr_check(pStubMsg, &entry);
+        return;
+    }
+
+    /* one stated value per descriptor and memory: it must not exceed any count it gives, and must equal every
+     * discriminant it gives */
+    for (i = info->count; i > 0; i--)
+    {
+        NDR_CORR_ENTRY *e = &info->entries[i - 1];
+        if (e->desc == desc && e->base == base && e->kind == kind)
+        {
+            if (kind != CORR_SWITCH)
+            {
+                if (received < e->received)
+                    e->received = received;
+                if (size_desc && !e->size_desc)
+                    e->size_desc = size_desc;
+            }
+            else if ((e->received ^ received) & mask)
+            {
+                ERR("unions of one stated discriminant received %lu and %lu\n", e->received, received);
+                corr_refuse(pStubMsg, RPC_X_BAD_STUB_DATA);
+            }
+            return;
+        }
+    }
+
+    if (info->count == info->capacity)
+    {
+        ULONG capacity = info->capacity ? info->capacity * 2 : 16;
+        NDR_CORR_ENTRY *entries;
+
+        if (capacity > ULONG_MAX / sizeof(NDR_CORR_ENTRY))
+            corr_refuse(pStubMsg, RPC_X_NO_MEMORY);
+        entries = HeapAlloc(GetProcessHeap(), 0, capacity * sizeof(NDR_CORR_ENTRY));
+        if (!entries)
+            corr_refuse(pStubMsg, RPC_X_NO_MEMORY);
+        memcpy(entries, info->entries, info->count * sizeof(NDR_CORR_ENTRY));
+        if (info->heap)
+            HeapFree(GetProcessHeap(), 0, info->entries);
+        info->entries = entries;
+        info->capacity = capacity;
+        info->heap = TRUE;
+    }
+    info->entries[info->count++] = entry;
+}
+
+/* the structure in [start, end) is unmarshalled: run the kept checks of entries from 'first' on whose memory lies in
+ * it, and forget them */
+static void corr_structure_complete(PMIDL_STUB_MESSAGE pStubMsg, ULONG first, unsigned char *start,
+                                    unsigned char *end)
+{
+    struct _NDR_CORRELATION_INFO *info = corr_info(pStubMsg);
+    ULONG i, kept;
+
+    if (!info)
+        return;
+    for (i = kept = first; i < info->count; i++)
+    {
+        NDR_CORR_ENTRY *e = &info->entries[i];
+        if (e->base && e->base >= start && e->base < end)
+            corr_check(pStubMsg, e);
+        else
+            info->entries[kept++] = *e;
+    }
+    info->count = kept;
 }
 
 /* multiply two numbers together, raising an RPC_S_INVALID_BOUND exception if
@@ -1321,7 +1662,17 @@ static unsigned char * EmbeddedPointerUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
         unsigned char **bufdstptr = (unsigned char **)(bufdstbase + *(const SHORT*)&info[2]);
         unsigned char **memsrcptr = (unsigned char **)(memsrcbase + *(const SHORT*)&info[0]);
         unsigned char *bufptr = bufbase + *(const SHORT*)&info[2];
+        struct _NDR_CORRELATION_INFO *corr = corr_info(pStubMsg);
+        unsigned char *saved_memory = pStubMsg->Memory;
+        BOOL saved_complete = corr ? corr->memory_complete : FALSE;
+
+        /* as in EmbeddedPointerMarshall, a pointee is correlated with the structure around the pointer; its
+         * flat copy in the buffer is complete (the structure is copied to memory after its pointers) */
+        pStubMsg->Memory = bufdstbase;
+        if (corr) corr->memory_complete = TRUE;
         PointerUnmarshall(pStubMsg, bufptr, bufdstptr, *memsrcptr, info+4, fMustAlloc);
+        pStubMsg->Memory = saved_memory;
+        if (corr) corr->memory_complete = saved_complete;
       }
     }
     pFormat += 8 * count;
@@ -2153,6 +2504,8 @@ static inline ULONG array_read_variance_and_unmarshall(
   unsigned char alignment;
   unsigned char *saved_buffer, *pMemory;
   ULONG i, offset, count;
+  /* correlation descriptors of the conformance and the variance (strings: see below) */
+  PFORMAT_STRING conf_desc = pFormat + 4, var_desc;
 
   switch (fc)
   {
@@ -2177,6 +2530,8 @@ static inline ULONG array_read_variance_and_unmarshall(
           *ppMemory = pStubMsg->Buffer;
       }
 
+      corr_receive(pStubMsg, CORR_SIZE, conf_desc, NULL, *ppMemory, pStubMsg->MaxCount, ~0u, TRUE);
+
       saved_buffer = pStubMsg->Buffer;
       safe_buffer_increment(pStubMsg, bufsize);
 
@@ -2192,7 +2547,7 @@ static inline ULONG array_read_variance_and_unmarshall(
     esize = *(const WORD*)(pFormat+2);
     alignment = pFormat[1] + 1;
 
-    pFormat = SkipConformance(pStubMsg, pFormat + 4);
+    var_desc = pFormat = SkipConformance(pStubMsg, pFormat + 4);
 
     pFormat = ReadVariance(pStubMsg, pFormat, pStubMsg->MaxCount);
 
@@ -2209,6 +2564,10 @@ static inline ULONG array_read_variance_and_unmarshall(
         fMustAlloc = TRUE;
       if (fMustAlloc)
         *ppMemory = NdrAllocateZero(pStubMsg, memsize);
+
+      corr_receive(pStubMsg, CORR_SIZE, conf_desc, NULL, *ppMemory, pStubMsg->MaxCount, ~0u, TRUE);
+      corr_receive(pStubMsg, CORR_LENGTH, var_desc, conf_desc, *ppMemory, pStubMsg->ActualCount, ~0u, TRUE);
+
       saved_buffer = pStubMsg->Buffer;
       safe_buffer_increment(pStubMsg, bufsize);
 
@@ -2260,6 +2619,10 @@ static inline ULONG array_read_variance_and_unmarshall(
           *ppMemory = NdrAllocate(pStubMsg, memsize);
       }
 
+      /* size_is of a sized string; its variance is the string itself */
+      if (pFormat[1] == FC_STRING_SIZED)
+        corr_receive(pStubMsg, CORR_SIZE, pFormat + 2, NULL, *ppMemory, pStubMsg->MaxCount, ~0u, TRUE);
+
       if (*ppMemory == pStubMsg->Buffer)
         safe_buffer_increment(pStubMsg, bufsize);
       else
@@ -2274,7 +2637,7 @@ static inline ULONG array_read_variance_and_unmarshall(
 
   case FC_BOGUS_ARRAY:
     alignment = pFormat[1] + 1;
-    pFormat = SkipConformance(pStubMsg, pFormat + 4);
+    var_desc = pFormat = SkipConformance(pStubMsg, pFormat + 4);
     pFormat = ReadVariance(pStubMsg, pFormat, pStubMsg->MaxCount);
 
     esize = ComplexStructSize(pStubMsg, pFormat);
@@ -2286,6 +2649,9 @@ static inline ULONG array_read_variance_and_unmarshall(
       fMustAlloc = TRUE;
     if (fMustAlloc)
       *ppMemory = NdrAllocateZero(pStubMsg, memsize);
+
+    corr_receive(pStubMsg, CORR_SIZE, conf_desc, NULL, *ppMemory, pStubMsg->MaxCount, ~0u, TRUE);
+    corr_receive(pStubMsg, CORR_LENGTH, var_desc, conf_desc, *ppMemory, pStubMsg->ActualCount, ~0u, TRUE);
 
     align_pointer(&pStubMsg->Buffer, alignment);
     saved_buffer = pStubMsg->Buffer;
@@ -3703,6 +4069,10 @@ unsigned char * WINAPI NdrComplexStructUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
   ULONG max_count = 0;
   ULONG offset = 0;
   ULONG array_size = 0;
+  unsigned char *OldMemory = pStubMsg->Memory;
+  struct _NDR_CORRELATION_INFO *corr;
+  ULONG corr_first;
+  BOOL saved_complete;
 
   TRACE("(%p,%p,%p,%d)\n", pStubMsg, ppMemory, pFormat, fMustAlloc);
 
@@ -3756,6 +4126,14 @@ unsigned char * WINAPI NdrComplexStructUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
   if (fMustAlloc)
     *ppMemory = NdrAllocateZero(pStubMsg, size);
 
+  /* as in NdrComplexStructMarshall, pointees are correlated with this structure; its fields are unmarshalled in
+   * order, so checks of pointees wait until the structure is complete */
+  corr = corr_info(pStubMsg);
+  corr_first = corr ? corr->count : 0;
+  saved_complete = corr ? corr->memory_complete : FALSE;
+  pStubMsg->Memory = *ppMemory;
+  if (corr) corr->memory_complete = FALSE;
+
   pMemory = ComplexUnmarshall(pStubMsg, *ppMemory, pFormat, pointer_desc, fMustAlloc);
 
   if (conf_array)
@@ -3770,6 +4148,10 @@ unsigned char * WINAPI NdrComplexStructUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
                                        FALSE /* fUseBufferMemoryServer */,
                                        TRUE /* fUnmarshall */);
   }
+
+  corr_structure_complete(pStubMsg, corr_first, *ppMemory, *ppMemory + size);
+  pStubMsg->Memory = OldMemory;
+  if (corr) corr->memory_complete = saved_complete;
 
   if (pointer_buffer_mark_set)
   {
@@ -4772,7 +5154,7 @@ unsigned char *  WINAPI NdrConformantStructUnmarshall(PMIDL_STUB_MESSAGE pStubMs
                                 unsigned char fMustAlloc)
 {
     const NDR_CSTRUCT_FORMAT *pCStructFormat = (const NDR_CSTRUCT_FORMAT *)pFormat;
-    PFORMAT_STRING pCArrayFormat;
+    PFORMAT_STRING pCArrayFormat, conf_desc;
     ULONG esize, bufsize;
     unsigned char *saved_buffer;
 
@@ -4795,6 +5177,7 @@ unsigned char *  WINAPI NdrConformantStructUnmarshall(PMIDL_STUB_MESSAGE pStubMs
     }
     esize = *(const WORD*)(pCArrayFormat+2);
 
+    conf_desc = pCArrayFormat + 4;
     pCArrayFormat = ReadConformance(pStubMsg, pCArrayFormat + 4);
 
     align_pointer(&pStubMsg->Buffer, pCStructFormat->alignment + 1);
@@ -4823,6 +5206,9 @@ unsigned char *  WINAPI NdrConformantStructUnmarshall(PMIDL_STUB_MESSAGE pStubMs
 
     saved_buffer = pStubMsg->BufferMark = pStubMsg->Buffer;
     safe_buffer_increment(pStubMsg, pCStructFormat->memory_size + bufsize);
+    /* size_is of the array names a field of the structure, complete in the buffer */
+    corr_receive(pStubMsg, CORR_SIZE, conf_desc, NULL, saved_buffer + pCStructFormat->memory_size,
+                 pStubMsg->MaxCount, ~0u, TRUE);
     if (pCStructFormat->type == FC_CPSTRUCT)
         EmbeddedPointerUnmarshall(pStubMsg, saved_buffer, *ppMemory, pFormat, fMustAlloc);
 
@@ -4982,7 +5368,7 @@ unsigned char *  WINAPI NdrConformantVaryingStructUnmarshall(PMIDL_STUB_MESSAGE 
 {
     const NDR_CVSTRUCT_FORMAT *pCVStructFormat = (const NDR_CVSTRUCT_FORMAT *)pFormat;
     PFORMAT_STRING pCVArrayFormat;
-    ULONG memsize, bufsize;
+    ULONG memsize, bufsize, received_max;
     unsigned char *saved_buffer, *saved_array_buffer;
     ULONG offset;
     unsigned char *array_memory;
@@ -5027,11 +5413,24 @@ unsigned char *  WINAPI NdrConformantVaryingStructUnmarshall(PMIDL_STUB_MESSAGE 
     safe_buffer_increment(pStubMsg, pCVStructFormat->memory_size);
 
     array_memory = *ppMemory + pCVStructFormat->memory_size;
+    received_max = pStubMsg->MaxCount;
     bufsize = array_read_variance_and_unmarshall(*pCVArrayFormat, pStubMsg,
                                                  &array_memory, pCVArrayFormat,
                                                  FALSE /* fMustAlloc */,
                                                  FALSE /* fUseServerBufferMemory */,
                                                  FALSE /* fUnmarshall */);
+
+    /* size_is and length_is of the array name fields of the structure, complete in the buffer */
+    if (*pCVArrayFormat == FC_CVARRAY)
+    {
+        corr_receive(pStubMsg, CORR_SIZE, pCVArrayFormat + 4, NULL, saved_buffer + pCVStructFormat->memory_size,
+                     received_max, ~0u, TRUE);
+        corr_receive(pStubMsg, CORR_LENGTH, SkipConformance(pStubMsg, pCVArrayFormat + 4), pCVArrayFormat + 4,
+                     saved_buffer + pCVStructFormat->memory_size, pStubMsg->ActualCount, ~0u, TRUE);
+    }
+    else if (pCVArrayFormat[1] == FC_STRING_SIZED)
+        corr_receive(pStubMsg, CORR_SIZE, pCVArrayFormat + 2, NULL, saved_buffer + pCVStructFormat->memory_size,
+                     received_max, ~0u, TRUE);
 
     /* save offset in case unmarshalling pointers changes it */
     offset = pStubMsg->Offset;
@@ -5462,6 +5861,7 @@ unsigned char *  WINAPI NdrVaryingArrayUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
     ULONG bufsize;
     unsigned char *saved_buffer;
     ULONG offset;
+    PFORMAT_STRING var_desc;
 
     TRACE("(%p, %p, %p, %d)\n", pStubMsg, ppMemory, pFormat, fMustAlloc);
 
@@ -5495,6 +5895,7 @@ unsigned char *  WINAPI NdrVaryingArrayUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
     esize = *(const WORD*)pFormat;
     pFormat += sizeof(WORD);
 
+    var_desc = pFormat;
     pFormat = ReadVariance(pStubMsg, pFormat, elements);
 
     align_pointer(&pStubMsg->Buffer, alignment);
@@ -5506,6 +5907,11 @@ unsigned char *  WINAPI NdrVaryingArrayUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
         fMustAlloc = TRUE;
     if (fMustAlloc)
         *ppMemory = NdrAllocateZero(pStubMsg, size);
+
+    /* length_is of an array inside a structure may name a field after the array: check when the structure is
+     * complete */
+    corr_receive(pStubMsg, CORR_LENGTH, var_desc, NULL, *ppMemory, pStubMsg->ActualCount, ~0u, FALSE);
+
     saved_buffer = pStubMsg->BufferMark = pStubMsg->Buffer;
     safe_buffer_increment(pStubMsg, bufsize);
 
@@ -6259,9 +6665,15 @@ unsigned char *  WINAPI NdrNonEncapsulatedUnionUnmarshall(PMIDL_STUB_MESSAGE pSt
 {
     LONG discriminant;
     unsigned short size;
+    unsigned char switch_type;
+    PFORMAT_STRING switch_desc;
+    ULONG mask;
 
     TRACE("(%p, %p, %p, %d)\n", pStubMsg, ppMemory, pFormat, fMustAlloc);
     pFormat++;
+
+    switch_type = *pFormat;
+    switch_desc = pFormat + 1;
 
     /* Unmarshall discriminant */
     discriminant = unmarshall_discriminant(pStubMsg, &pFormat);
@@ -6275,6 +6687,22 @@ unsigned char *  WINAPI NdrNonEncapsulatedUnionUnmarshall(PMIDL_STUB_MESSAGE pSt
         fMustAlloc = TRUE;
     if (fMustAlloc)
         *ppMemory = NdrAllocate(pStubMsg, size);
+
+    /* the arm is chosen by the received discriminant; switch_is names the memory the server routine selects by.
+     * The field may follow the union in its structure: check when the structure is complete */
+    switch (switch_type)
+    {
+    case FC_BYTE: case FC_CHAR: case FC_SMALL: case FC_USMALL:
+        mask = 0xff;
+        break;
+    case FC_WCHAR: case FC_SHORT: case FC_USHORT: case FC_ENUM16:
+        mask = 0xffff;
+        break;
+    default:
+        mask = ~0u;
+        break;
+    }
+    corr_receive(pStubMsg, CORR_SWITCH, switch_desc, NULL, *ppMemory, discriminant, mask, FALSE);
 
     /* we can't pass fMustAlloc=TRUE into the marshaller for the arm
      * since the arm is part of the memory block that is encompassed by
@@ -7283,7 +7711,21 @@ void WINAPI NdrCorrelationInitialize(PMIDL_STUB_MESSAGE pStubMsg, void *pMemory,
         pStubMsg->CorrDespIncrement = 2; /* size of the normal (non-range) /robust payload */
 
     pStubMsg->fHasNewCorrDesc = TRUE;
-    pStubMsg->pCorrInfo = pMemory;
+    pStubMsg->pCorrInfo = NULL;
+
+    /* the cache holds the checks that wait for their memory (see corr_receive); a receiving server only */
+    if (!pStubMsg->IsClient && pMemory && CacheSize >= sizeof(struct _NDR_CORRELATION_INFO))
+    {
+        struct _NDR_CORRELATION_INFO *info = pMemory;
+
+        info->entries = (NDR_CORR_ENTRY *)(info + 1);
+        info->count = 0;
+        info->capacity = (CacheSize - sizeof(*info)) / sizeof(NDR_CORR_ENTRY);
+        info->heap = FALSE;
+        info->memory_complete = FALSE;
+        pStubMsg->pCorrInfo = info;
+        pStubMsg->Memory = NULL;
+    }
 }
 
 /***********************************************************************
@@ -7299,7 +7741,21 @@ void WINAPI NdrCorrelationInitialize(PMIDL_STUB_MESSAGE pStubMsg, void *pMemory,
  */
 void WINAPI NdrCorrelationPass(PMIDL_STUB_MESSAGE pStubMsg)
 {
-    FIXME("(%p): stub\n", pStubMsg);
+    struct _NDR_CORRELATION_INFO *info = corr_info(pStubMsg);
+    ULONG i;
+
+    TRACE("(%p)\n", pStubMsg);
+
+    if (!info)
+        return;
+
+    /* all [in] data is unmarshalled: every remaining check has its memory */
+    for (i = 0; i < info->count; i++)
+        corr_check(pStubMsg, &info->entries[i]);
+    info->count = 0;
+    /* nothing waits after the pass: free a heap table here, which also covers the asynchronous server path, where
+     * NdrCorrelationFree is not called */
+    corr_release(info);
 }
 
 /***********************************************************************
@@ -7316,5 +7772,14 @@ void WINAPI NdrCorrelationPass(PMIDL_STUB_MESSAGE pStubMsg)
  */
 void WINAPI NdrCorrelationFree(PMIDL_STUB_MESSAGE pStubMsg)
 {
-    /* FIXME: free memory  */
+    struct _NDR_CORRELATION_INFO *info = corr_info(pStubMsg);
+
+    if (!info)
+        return;
+    if (info->heap)
+        HeapFree(GetProcessHeap(), 0, info->entries);
+    info->entries = NULL;
+    info->count = info->capacity = 0;
+    info->heap = FALSE;
+    pStubMsg->pCorrInfo = NULL;
 }
