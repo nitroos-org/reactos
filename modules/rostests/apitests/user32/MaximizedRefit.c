@@ -179,7 +179,9 @@ START_TEST(MaximizedRefit)
        g_Counts[1].GetMinMax, g_Counts[1].SizeMax);
     ok(IsZoomed(hA) && IsZoomed(hB), "a window is no longer maximized\n");
     GetWindowRect(hD, &RectD2);
-    ok(EqualRect(&RectD, &RectD2), "the window that is not maximized was moved or resized\n");
+    /* a window that is not maximized moves with the mode (see MaximizedRefitNormal) but keeps its size */
+    ok(RectD2.right - RectD2.left == RectD.right - RectD.left && RectD2.bottom - RectD2.top == RectD.bottom - RectD.top,
+       "the window that is not maximized was resized\n");
 
     /* back to the first mode */
     ZeroMemory(g_Counts, sizeof(g_Counts));
@@ -191,6 +193,7 @@ START_TEST(MaximizedRefit)
     ok(SameRect(hB, Style[1]), "the maximized WS_POPUP window was not placed again after the mode is back\n");
 
     /* the work area changes, the mode does not */
+    GetWindowRect(hD, &RectD);
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &WorkOrig, 0);
     Work = WorkOrig;
     Work.bottom -= 60;
