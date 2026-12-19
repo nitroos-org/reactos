@@ -277,7 +277,7 @@ static HRESULT WINAPI HGLOBALLockBytesImpl_ReadAt(
   /*
    * Make sure the offset is valid.
    */
-  if (ulOffset.LowPart > This->byteArraySize.LowPart)
+  if (ulOffset.HighPart != 0 || ulOffset.LowPart > This->byteArraySize.LowPart)
     return E_FAIL;
 
   /*
@@ -351,6 +351,10 @@ static HRESULT WINAPI HGLOBALLockBytesImpl_WriteAt(
   }
   else
   {
+    /* The array is 32-bit sized; refuse an end past 4 GB. */
+    if (ulOffset.HighPart != 0 || ulOffset.LowPart + cb < ulOffset.LowPart)
+      /* The code is the neighbouring path's; not measured on Windows. */
+      return STG_E_MEDIUMFULL;
     newSize.HighPart = 0;
     newSize.LowPart = ulOffset.LowPart + cb;
   }
@@ -361,7 +365,7 @@ static HRESULT WINAPI HGLOBALLockBytesImpl_WriteAt(
   if (newSize.LowPart > This->byteArraySize.LowPart)
   {
     /* grow stream */
-    if (ILockBytes_SetSize(iface, newSize) == STG_E_MEDIUMFULL)
+    if (FAILED(ILockBytes_SetSize(iface, newSize)))
       return STG_E_MEDIUMFULL;
   }
 

@@ -158,7 +158,8 @@ static long kshim_lru_total;
 static long long kshim_lru_bytes_total;
 static void *kmalloc_site(size_t n, gfp_t g)
 {
-	struct khdr *h = ngos_alloc(sizeof(*h) + (n ? n : 1));
+	/* __GFP_KSHIM_OPT: optional, a failure is no shortage of the pool (ngos_alloc_opt) */
+	struct khdr *h = (g & __GFP_KSHIM_OPT) ? ngos_alloc_opt(sizeof(*h) + (n ? n : 1)) : ngos_alloc(sizeof(*h) + (n ? n : 1));
 	if (!h)
 		return NULL;
 	h->n = n; h->magic = KMAGIC;
@@ -1385,6 +1386,16 @@ unsigned long kshim_pc_soft_limit(void)
 	return lim;
 }
 unsigned long kshim_inodes_live, kshim_icache_hits, kshim_icache_evicted;
+/*
+ * Evictions by reason (KSHIM_EVICT_*), over all volumes, in every build; and what the cache held when the first one since
+ * the driver started came: its reason, the unused inodes of that volume and the cache pages (read by the glue's cache
+ * statistics).  Updated under the inode-cache lock.  64 bits on every build (unsigned long is 32 on Windows).
+ */
+unsigned long long kshim_evicted_by[KSHIM_EVICT_REASONS];
+unsigned long kshim_first_evict_reason, kshim_first_evict_unused, kshim_first_evict_pages;
+int kshim_first_evict_seen;
+/* The count limit of unused inodes per volume (what the glue sizes its compact stat cache by). */
+unsigned long kshim_icache_unused_max(void) { return KSHIM_ICACHE_UNUSED; }
 extern bool (*kshim_is_data_inode)(struct inode *i);
 bool (*kshim_icache_ok)(struct inode *i);
 /*
@@ -1395,7 +1406,7 @@ bool (*kshim_icache_ok)(struct inode *i);
 void (*kshim_icache_evicting)(struct inode *i);
 void (*kshim_icache_added)(struct inode *i);
 static struct inode *kshim_lru_take(struct super_block *sb, bool more);
-static void kshim_lru_evict(struct inode *v);
+static void kshim_lru_evict(struct inode *v, int why);
 static void kshim_icache_trim_pressure(struct super_block *sb);
 unsigned long kshim_icache_pressure_evicted, kshim_icache_byte_evicted;
 static void ihash_add_locked(struct inode *i)
@@ -1835,7 +1846,7 @@ static void kshim_icache_trim_pressure(struct super_block *sb)
 	while (tries-- > 0 && budget-- > 0 && (n++ % 32 || ngos_low_memory()) &&
 	       (v = kshim_lru_take(sb, (unsigned long)sb->kshim_lru_count > inode_floor ||
 				   (sb->kshim_lru_count && kshim_pc_pages > page_floor)))) {
-		kshim_lru_evict(v);
+		kshim_lru_evict(v, KSHIM_EVICT_PRESSURE);
 		kshim_icache_pressure_evicted++;
 	}
 }
@@ -1848,11 +1859,22 @@ void kshim_icache_trim(struct super_block *sb)
 	long tries = sb->kshim_lru_count + 64;	/* an inode whose writeback fails goes back on the list */
 	/* Over the byte limit: the oldest go, down to a quarter of the count limit (never below 1024) so a few heavy inodes cannot empty the list. */
 	unsigned long byte_floor = KSHIM_ICACHE_UNUSED / 4;
+	int why;
 	if (byte_floor < 1024) byte_floor = 1024;
-	while (tries-- > 0 && (v = kshim_lru_take(sb, sb->kshim_lru_count > KSHIM_ICACHE_UNUSED ||
-				   (sb->kshim_lru_bytes > KSHIM_ICACHE_BYTES && sb->kshim_lru_count > byte_floor && ++kshim_icache_byte_evicted) ||
-				   (sb->kshim_lru_count && kshim_pc_pages > KSHIM_PC_PAGES_SOFT && budget-- > 0))))
-		kshim_lru_evict(v);
+	while (tries-- > 0) {
+		/* the first limit that holds is the reason */
+		if (sb->kshim_lru_count > KSHIM_ICACHE_UNUSED)
+			why = KSHIM_EVICT_COUNT;
+		else if (sb->kshim_lru_bytes > KSHIM_ICACHE_BYTES && sb->kshim_lru_count > byte_floor && ++kshim_icache_byte_evicted)
+			why = KSHIM_EVICT_BYTES;
+		else if (sb->kshim_lru_count && kshim_pc_pages > KSHIM_PC_PAGES_SOFT && budget-- > 0)
+			why = KSHIM_EVICT_PAGES;
+		else
+			break;
+		if (!(v = kshim_lru_take(sb, true)))
+			break;
+		kshim_lru_evict(v, why);
+	}
 	kshim_icache_trim_pressure(sb);
 }
 
@@ -1926,7 +1948,7 @@ static struct inode *kshim_lru_take(struct super_block *sb, bool more)
 }
 
 /* Writes back and evicts a pinned unused inode unless it was taken into use meanwhile. */
-static void kshim_lru_evict(struct inode *v)
+static void kshim_lru_evict(struct inode *v, int why)
 {
 	if (kshim_writeback_last(v))
 		return;
@@ -1936,6 +1958,13 @@ static void kshim_lru_evict(struct inode *v)
 		return;
 	}
 	v->i_state |= I_FREEING;
+	kshim_evicted_by[why]++;
+	if (!kshim_first_evict_seen && why != KSHIM_EVICT_FLUSH) {
+		kshim_first_evict_seen = 1;
+		kshim_first_evict_reason = why;
+		kshim_first_evict_unused = v->i_sb->kshim_lru_count + 1;	/* with this one, which lru_take took off */
+		kshim_first_evict_pages = kshim_pc_pages;
+	}
 	if (kshim_icache_evicting && v->i_nlink)
 		kshim_icache_evicting(v);
 	mutex_unlock(&kshim_inode_lock);
@@ -1990,7 +2019,7 @@ void kshim_icache_flush(struct super_block *sb, int all)
 	if (all)
 		sb->kshim_no_icache = 1;
 	while (tries-- > 0 && (v = kshim_lru_take(sb, true)))
-		kshim_lru_evict(v);
+		kshim_lru_evict(v, KSHIM_EVICT_FLUSH);
 }
 void clear_inode(struct inode *i) { i->i_state |= I_CLEAR; }
 int generic_delete_inode(struct inode *i) { (void)i; return 1; }

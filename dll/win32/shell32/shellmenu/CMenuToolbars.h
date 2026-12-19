@@ -81,6 +81,10 @@ public:
 
     HRESULT KeyboardItemChange(DWORD changeType);
 
+    /* Append the command ids of the selectable items that match ch (mnemonic: the character after a single '&',
+     * as MENU_FindItemByKey; otherwise first letter of the item text) to ids[*count], up to cap */
+    VOID FindItemsByChar(WCHAR ch, BOOL mnemonic, INT *ids, INT cap, INT *count);
+
     HRESULT PrepareExecuteItem(INT iItem);
     HRESULT ExecuteItem();
 

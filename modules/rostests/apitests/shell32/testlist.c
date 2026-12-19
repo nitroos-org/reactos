@@ -41,6 +41,7 @@ extern void func_IQueryAssociations(void);
 extern void func_IShellFolderViewCB(void);
 extern void func_LockServer(void);
 extern void func_menu(void);
+extern void func_menukeys(void);
 extern void func_OpenAs_RunDLL(void);
 extern void func_PathIsEqualOrSubFolder(void);
 extern void func_PathIsSlow(void);
@@ -74,6 +75,7 @@ extern void func_ShellExecuteExLnk(void);
 extern void func_ShellExecuteLongName(void);
 extern void func_ShellExecuteRunAs(void);
 extern void func_ShellExecuteLinkDir(void);
+extern void func_ShellExecCmdLineAppPaths(void);
 extern void func_ShellExecuteW(void);
 extern void func_ShellFolder(void);
 extern void func_ShellAboutVersion(void);
@@ -144,6 +146,7 @@ const struct test winetest_testlist[] =
     { "IShellFolderViewCB", func_IShellFolderViewCB },
     { "LockServer", func_LockServer },
     { "menu", func_menu },
+    { "menukeys", func_menukeys },
     //{ "OpenAs_RunDLL", func_OpenAs_RunDLL }, // Test hangs on Win 2003
     { "PathIsEqualOrSubFolder", func_PathIsEqualOrSubFolder },
     { "PathIsSlow", func_PathIsSlow },
@@ -178,6 +181,7 @@ const struct test winetest_testlist[] =
     { "ShellExecuteRunAs", func_ShellExecuteRunAs },
     //{ "ShellExecuteW", func_ShellExecuteW }, Broke on Windows
     { "ShellExecuteLinkDir", func_ShellExecuteLinkDir },
+    { "ShellExecCmdLineAppPaths", func_ShellExecCmdLineAppPaths },
     { "ShellFolder", func_ShellFolder },
     { "ShellAboutVersion", func_ShellAboutVersion },
     { "ShellHook", func_ShellHook },

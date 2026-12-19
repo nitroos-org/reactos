@@ -48,6 +48,8 @@ extern int wine_fold_string(int flags, const WCHAR *src, int srclen, WCHAR *dst,
 extern int wine_get_sortkey(int flags, const WCHAR *src, int srclen, char *dst, int dstlen);
 extern int wine_compare_string(int flags, const WCHAR *str1, int len1, const WCHAR *str2, int len2);
 #ifdef __REACTOS__
+extern int wine_compare_string_digits(int flags, const WCHAR *str1, int len1, const WCHAR *str2, int len2);
+extern int wine_get_sortkey_digits(int flags, const WCHAR *src, int srclen, char *dst, int dstlen);
 extern UINT GetLocalisedText(IN UINT uID, IN LPWSTR lpszDest, IN UINT cchDest, IN LANGID lang);
 #else
 extern UINT GetLocalisedText(IN UINT uID, IN LPWSTR lpszDest, IN UINT cchDest);
@@ -4032,6 +4034,12 @@ INT WINAPI LCMapStringEx(LPCWSTR locale, DWORD flags, LPCWSTR src, INT srclen, L
         if (srclen < 0)
             srclen = strlenW(src);
 
+#ifdef __REACTOS__
+        /* Windows 10 takes the flag here and gives keys with the numbers coded; LCMapStringA refuses it */
+        if (flags & SORT_DIGITSASNUMBERS)
+            ret = wine_get_sortkey_digits(flags, src, srclen, (char *)dst, dstlen);
+        else
+#endif
         ret = wine_get_sortkey(flags, src, srclen, (char *)dst, dstlen);
         if (ret == 0)
             SetLastError(ERROR_INSUFFICIENT_BUFFER);
@@ -4114,7 +4122,7 @@ INT WINAPI LCMapStringA(LCID lcid, DWORD flags, LPCSTR src, INT srclen,
 
     if (flags & LCMAP_SORTKEY)
     {
-        if (src == dst)
+        if (src == dst || (flags & SORT_DIGITSASNUMBERS)) /* see LCMapStringEx for the flag */
         {
             SetLastError(ERROR_INVALID_FLAGS);
             goto map_string_exit;
@@ -4218,7 +4226,11 @@ BASEP_INLINE BOOL
 PrepareCompareFlags(DWORD flags, int *wine_flags)
 {
     DWORD supported_flags = NORM_IGNORECASE|NORM_IGNORENONSPACE|NORM_IGNORESYMBOLS|SORT_STRINGSORT
-                           |NORM_IGNOREKANATYPE|NORM_IGNOREWIDTH|LOCALE_USE_CP_ACP;
+                           |NORM_IGNOREKANATYPE|NORM_IGNOREWIDTH|LOCALE_USE_CP_ACP
+#ifdef __REACTOS__
+                           |SORT_DIGITSASNUMBERS
+#endif
+                           ;
     DWORD semistub_flags = NORM_LINGUISTIC_CASING|LINGUISTIC_IGNORECASE|LINGUISTIC_IGNOREDIACRITIC|0x10000000;
     /* 0x10000000 is related to diacritics in Arabic, Japanese, and Hebrew */
     static int once;
@@ -4306,6 +4318,11 @@ INT WINAPI CompareStringEx(LPCWSTR locale, DWORD flags, LPCWSTR str1, INT len1,
     if (len1 < 0) len1 = strlenW(str1);
     if (len2 < 0) len2 = strlenW(str2);
 
+#ifdef __REACTOS__
+    if (wine_flags & SORT_DIGITSASNUMBERS)
+        ret = wine_compare_string_digits(wine_flags & ~SORT_DIGITSASNUMBERS, str1, len1, str2, len2);
+    else
+#endif
     ret = wine_compare_string(wine_flags, str1, len1, str2, len2);
 
     if (ret) /* need to translate result */
@@ -4345,6 +4362,15 @@ INT WINAPI CompareStringA(LCID lcid, DWORD flags,
         SetLastError(ERROR_INVALID_PARAMETER);
         return 0;
     }
+#ifdef __REACTOS__
+    /* The wide functions take SORT_DIGITSASNUMBERS, this one does not (upstream test table comparestringa_data, which
+       passes on Windows: ERROR_INVALID_FLAGS) */
+    if (flags & SORT_DIGITSASNUMBERS)
+    {
+        SetLastError(ERROR_INVALID_FLAGS);
+        return 0;
+    }
+#endif
     if (len1 < 0) len1 = strlen(str1);
     if (len2 < 0) len2 = strlen(str2);
 

@@ -14,6 +14,7 @@
 struct ngos_ev { long long w[4]; };
 
 void *ngos_alloc(size_t n);
+void *ngos_alloc_opt(size_t n);	/* an optional allocation: its failure does not count as low memory (ngos_low_memory) */
 void ngos_free(void *p);
 void ngos_print(const char *s);
 void ngos_bugcheck(const char *what, const char *file, int line) __attribute__((noreturn));
