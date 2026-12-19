@@ -18,6 +18,7 @@ CSnapinCacheEntry::CSnapinCacheEntry(const CAtlString& guidString, const CAtlStr
     ::CLSIDFromString(m_GuidString, &m_Guid);
     ::CLSIDFromString(m_AboutGuidString, &m_AboutGuid);
 
+    CBusyScope Busy;    /* the about object of the snap-in runs its own code */
     CComPtr<ISnapinAbout> pSnapinAbout;
     HRESULT hr = CoCreateInstance(m_AboutGuid, NULL, CLSCTX_INPROC, IID_PPV_ARG(ISnapinAbout, &pSnapinAbout));
     DPRINT("CoCreateInstance %lx\n", hr);

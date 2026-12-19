@@ -38,6 +38,7 @@
 #include "host/Base64.h"
 #include "host/SafeXml.h"
 #include "host/ScopeTree.h"
+#include "host/BusyCount.h"
 #include "host/SnapinInstance.h"
 #include "host/ConsoleObj.h"
 #include "host/ResultPane.h"

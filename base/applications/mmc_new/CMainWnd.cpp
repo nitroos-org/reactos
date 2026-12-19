@@ -129,6 +129,13 @@ CMainWnd::OnCreate(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 LRESULT
 CMainWnd::OnLoadFile(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
+    /* InitMain frees the snap-ins: not under a call into one */
+    if (CHostBusy::IsBusy())
+    {
+        CHostBusy::PostWhenIdle(m_hWnd, nMessage, wParam, lParam);
+        return 0;
+    }
+
     InitMain();
     LoadMscFile(m_Filename);
 
@@ -171,6 +178,13 @@ CMainWnd::OnDestroy(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 LRESULT
 CMainWnd::OnClose(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
+    /* not while a snap-in call is on the stack: it may run a modal loop and the windows it uses go with the frame */
+    if (CHostBusy::IsBusy())
+    {
+        CHostBusy::PostWhenIdle(m_hWnd, WM_CLOSE, wParam, lParam);
+        return 0;
+    }
+
     DestroyWindow();
     return 0;
 }
@@ -300,6 +314,13 @@ CMainWnd::OnSnapinMenuCommand(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bH
 LRESULT
 CMainWnd::OnFileNew(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 {
+    /* the views and the snap-ins go: not under a call into one */
+    if (CHostBusy::IsBusy())
+    {
+        CHostBusy::PostWhenIdle(m_hWnd, WM_COMMAND, MAKEWPARAM(wID, wNotifyCode), (LPARAM)hWndCtl);
+        return 0;
+    }
+
     CAtlString rootName(MAKEINTRESOURCE(IDS_CONSOLEROOT));
 //    CAtlString nodeGuid(L"{C96401CC-0E17-11D3-885B-00C04F72C717}");
 
@@ -337,6 +358,12 @@ CMainWnd::OnFileNew(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 LRESULT
 CMainWnd::OnFileOpen(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 {
+    if (CHostBusy::IsBusy())
+    {
+        CHostBusy::PostWhenIdle(m_hWnd, WM_COMMAND, MAKEWPARAM(wID, wNotifyCode), (LPARAM)hWndCtl);
+        return 0;
+    }
+
     OPENFILENAME openas;
     WCHAR szPath[MAX_PATH];
 
@@ -462,6 +489,12 @@ LRESULT
 CMainWnd::OnFileRecent(WORD wNotifyCode, WORD wID, HWND hWndCtl, BOOL& bHandled)
 {
     MENUITEMINFOW mi;
+
+    if (CHostBusy::IsBusy())
+    {
+        CHostBusy::PostWhenIdle(m_hWnd, WM_COMMAND, MAKEWPARAM(wID, wNotifyCode), (LPARAM)hWndCtl);
+        return 0;
+    }
 
     mi.cbSize = sizeof(MENUITEMINFOW);
     mi.fMask = MIIM_DATA;

@@ -52,6 +52,7 @@ CSnapinInstance::~CSnapinInstance()
 HRESULT
 CSnapinInstance::Create(REFCLSID Clsid, CScopeTree *pTree, CSnapinInstance **ppInstance)
 {
+    CBusyScope Busy;
     if (ppInstance == NULL)
         return E_POINTER;
 
@@ -83,6 +84,7 @@ CSnapinInstance::Create(REFCLSID Clsid, CScopeTree *pTree, CSnapinInstance **ppI
 HRESULT
 CSnapinInstance::Initialize()
 {
+    CBusyScope Busy;
     if (m_bShutdown || m_pComponentData == NULL)
         return E_UNEXPECTED;
 
@@ -110,6 +112,7 @@ CSnapinInstance::Initialize()
 HRESULT
 CSnapinInstance::Notify(IDataObject *pDataObject, MMC_NOTIFY_TYPE Event, LPARAM Arg, LPARAM Param)
 {
+    CBusyScope Busy;
     if (m_bShutdown || m_pComponentData == NULL)
         return E_UNEXPECTED;
 
@@ -124,6 +127,7 @@ CSnapinInstance::Notify(IDataObject *pDataObject, MMC_NOTIFY_TYPE Event, LPARAM 
 HRESULT
 CSnapinInstance::QueryDataObject(LONG_PTR Handle, IDataObject **ppDataObject)
 {
+    CBusyScope Busy;
     if (ppDataObject == NULL)
         return E_POINTER;
 
@@ -234,6 +238,7 @@ CSnapinInstance::RemoveChildren(LONG_PTR Handle)
 HRESULT
 CSnapinInstance::CreateComponent(IComponent **ppComponent)
 {
+    CBusyScope Busy;
     if (ppComponent == NULL)
         return E_POINTER;
 
@@ -273,6 +278,7 @@ CSnapinInstance::CreateComponent(IComponent **ppComponent)
 HRESULT
 CSnapinInstance::RemoveComponent(IComponent *pComponent)
 {
+    CBusyScope Busy;
     if (!m_Components.Remove(pComponent))
         return S_FALSE;
 
@@ -324,6 +330,7 @@ CSnapinInstance::AddComponent(IComponent *pComponent)
 void
 CSnapinInstance::Shutdown()
 {
+    CBusyScope Busy;
     if (m_bShutdown)
         return;
 
@@ -380,6 +387,7 @@ CSnapinInstance::Shutdown()
 HRESULT
 CSnapinInstance::QueryDisplayName(LONG_PTR Handle, CAtlStringW &Name)
 {
+    CBusyScope Busy;
     Name.Empty();
 
     if (m_bShutdown || m_pComponentData == NULL)
@@ -417,6 +425,7 @@ CSnapinInstance::QueryDisplayName(LONG_PTR Handle, CAtlStringW &Name)
 HRESULT
 CSnapinInstance::QueryImage(LONG_PTR Handle, BOOL bOpen, int *pIndex)
 {
+    CBusyScope Busy;
     if (pIndex == NULL)
         return E_POINTER;
 
@@ -633,6 +642,7 @@ SaveToStream(T *pPersist, const CByteBuf &Cache, BOOL bHaveCache, CByteBuf &Byte
 HRESULT
 CSnapinInstance::LoadState(const BYTE *pbData, SIZE_T cbData)
 {
+    CBusyScope Busy;
     if (m_bShutdown || m_pComponentData == NULL || !m_bInitialized)
         return E_UNEXPECTED;
 
@@ -719,6 +729,7 @@ CSnapinInstance::LoadState(const BYTE *pbData, SIZE_T cbData)
 HRESULT
 CSnapinInstance::SaveState(CByteBuf &Bytes)
 {
+    CBusyScope Busy;
     Bytes.Clear();
 
     if (m_bShutdown || m_pComponentData == NULL)

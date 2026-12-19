@@ -102,6 +102,7 @@ CMenuBuilder::Collect(IExtendContextMenu *pExtend, IDataObject *pDataObject, lon
     if (pExtend == NULL)
         return E_POINTER;
 
+    CBusyScope Busy;
     m_Allowed = Allowed;
     m_bCollecting = TRUE;
     AddRef();   /* the snap-in may drop its last reference to the callback inside the call */
@@ -377,6 +378,7 @@ CMenuBuilder::Execute(UINT Id, IExtendContextMenu *pExtend, IDataObject *pDataOb
         return E_INVALIDARG;
 
     LONG CommandID = pEntry->CommandID;     /* copied: nothing of this object is used after the call */
+    CBusyScope Busy;
     AddRef();
     HRESULT hr = pExtend->Command(CommandID, pDataObject);
     Release();

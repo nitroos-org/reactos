@@ -182,6 +182,12 @@ public:
     CSnapinInstance *CurrentOwner() const { return m_pCurOwner; }
     BOOL IsControlView() const { return m_pControl != NULL; }
 
+    /*
+     * Frees a pane that the window of a view has finished with. When a call into a snap-in is on the stack (it may be
+     * the pane's own, in a modal loop), the pane is freed when the last such call has returned.
+     */
+    static void DeleteSafely(CResultPane *pPane);
+
     /* IConsole::UpdateAllViews and F5 */
     HRESULT ViewChange(IDataObject *pDataObject, LPARAM Data, LONG_PTR Hint);
     HRESULT Refresh();
@@ -251,4 +257,8 @@ private:
     HRESULT ItemText(CResultItem *pItem, int nCol, CAtlStringW &Text);
     void FreeItem(CResultItem *pItem);
     static int CALLBACK CompareText(LPARAM lParam1, LPARAM lParam2, LPARAM lParamSort);
+    static void DeleteThunk(void *pArg);
+    void GuardControlWindow();
+    void UnguardControlWindow();
+    HWND m_hControlWnd;
 };

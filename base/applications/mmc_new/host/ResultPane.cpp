@@ -1002,6 +1002,7 @@ CResultPane::CResultPane(CScopeTree *pTree, IResultHost *pHost)
     , m_bShowing(FALSE)
     , m_SortColumn(0)
     , m_bSortDescending(FALSE)
+    , m_hControlWnd(NULL)
 {
     SetRectEmpty(&m_Rect);
 }
@@ -1045,6 +1046,7 @@ CResultPane::Attach(HWND hList, HWND hOcxParent, PCWSTR pszDefaultColumn)
 void
 CResultPane::Detach()
 {
+    CBusyScope Busy;
     HideCurrent();
 
     /* every component of this view goes, in the order of the design: Destroy first */
@@ -1097,6 +1099,7 @@ CResultPane::FindSlot(CSnapinInstance *pInstance)
 HRESULT
 CResultPane::GetComponent(CSnapinInstance *pInstance, SLOT **ppSlot)
 {
+    CBusyScope Busy;
     *ppSlot = FindSlot(pInstance);
     if (*ppSlot)
         return S_OK;
@@ -1192,6 +1195,7 @@ CResultPane::InstanceShutdown(CSnapinInstance *pInstance)
 HRESULT
 CResultPane::Notify(IDataObject *pDataObject, MMC_NOTIFY_TYPE Event, LPARAM Arg, LPARAM Param)
 {
+    CBusyScope Busy;
     if (m_pCurOwner == NULL || m_pCurComponent == NULL || m_pCurOwner->IsShutdown())
         return E_UNEXPECTED;
 
@@ -1253,9 +1257,85 @@ CResultPane::ClearList()
         FreeItem(Items.At(i));
 }
 
+/*
+ * The window of the control gets its messages from the message loop, not from the host: a handler of the control can
+ * run a modal loop (a dialog, a popup menu). Its window procedure is wrapped, so that the time it runs counts as a
+ * call into the snap-in's code.
+ */
+static const WCHAR g_GuardProp[] = L"MmcHostControlProc";
+
+static LRESULT CALLBACK
+ControlGuardProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    WNDPROC pOrig = (WNDPROC)GetPropW(hWnd, g_GuardProp);
+    if (pOrig == NULL)
+        return DefWindowProcW(hWnd, Msg, wParam, lParam);
+
+    if (Msg == WM_NCDESTROY)
+    {
+        SetWindowLongPtrW(hWnd, GWLP_WNDPROC, (LONG_PTR)pOrig);
+        RemovePropW(hWnd, g_GuardProp);
+    }
+
+    CBusyScope Busy;
+    return CallWindowProcW(pOrig, hWnd, Msg, wParam, lParam);
+}
+
+void
+CResultPane::GuardControlWindow()
+{
+    IOleInPlaceObject *pInPlace = NULL;
+    HWND hWnd = NULL;
+
+    if (m_pControl == NULL || FAILED(m_pControl->QueryInterface(IID_IOleInPlaceObject, (void **)&pInPlace)))
+        return;
+    if (SUCCEEDED(pInPlace->GetWindow(&hWnd)) && hWnd && IsWindow(hWnd) && GetPropW(hWnd, g_GuardProp) == NULL)
+    {
+        WNDPROC pOrig = (WNDPROC)GetWindowLongPtrW(hWnd, GWLP_WNDPROC);
+        if (SetPropW(hWnd, g_GuardProp, (HANDLE)pOrig))
+        {
+            SetWindowLongPtrW(hWnd, GWLP_WNDPROC, (LONG_PTR)ControlGuardProc);
+            m_hControlWnd = hWnd;
+        }
+    }
+    pInPlace->Release();
+}
+
+void
+CResultPane::UnguardControlWindow()
+{
+    if (m_hControlWnd && IsWindow(m_hControlWnd))
+    {
+        WNDPROC pOrig = (WNDPROC)GetPropW(m_hControlWnd, g_GuardProp);
+        if (pOrig && (WNDPROC)GetWindowLongPtrW(m_hControlWnd, GWLP_WNDPROC) == ControlGuardProc)
+        {
+            SetWindowLongPtrW(m_hControlWnd, GWLP_WNDPROC, (LONG_PTR)pOrig);
+            RemovePropW(m_hControlWnd, g_GuardProp);
+        }
+    }
+    m_hControlWnd = NULL;
+}
+
+void
+CResultPane::DeleteSafely(CResultPane *pPane)
+{
+    if (pPane == NULL)
+        return;
+    /* a pane whose window is closed under a call that it made is freed when the call has returned */
+    CHostBusy::WhenIdle(DeleteThunk, pPane);
+}
+
+void
+CResultPane::DeleteThunk(void *pArg)
+{
+    delete (CResultPane *)pArg;
+}
+
 void
 CResultPane::DestroyControl()
 {
+    CBusyScope Busy;
+    UnguardControlWindow();
     if (m_hOcxHost)
     {
         if (IsWindow(m_hOcxHost))
@@ -1277,6 +1357,7 @@ CResultPane::DestroyControl()
 HRESULT
 CResultPane::CreateControl(PCWSTR pszClsid, IDataObject *pDataObject)
 {
+    CBusyScope Busy;
     HMODULE hAtl = LoadLibraryW(L"atl.dll");
     if (hAtl == NULL)
         return HRESULT_FROM_WIN32(GetLastError());
@@ -1308,6 +1389,7 @@ CResultPane::CreateControl(PCWSTR pszClsid, IDataObject *pDataObject)
 
     m_pControl = pControl;
     m_pControlSite = pSite;
+    GuardControlWindow();
     ShowWindow(m_hOcxHost, SW_SHOW);
 
     /* the snap-in gets its control to set it up */
@@ -1318,6 +1400,7 @@ CResultPane::CreateControl(PCWSTR pszClsid, IDataObject *pDataObject)
 void
 CResultPane::HideCurrent()
 {
+    CBusyScope Busy;
     if (m_CurrentNode == 0)
         return;
 
@@ -1385,6 +1468,7 @@ CResultPane::AddScopeRows(CScopeNode *pNode)
 HRESULT
 CResultPane::ShowNode(LONG_PTR Handle)
 {
+    CBusyScope Busy;
     if (m_hList == NULL)
         return E_UNEXPECTED;
 
@@ -1554,6 +1638,7 @@ CResultPane::NodeDeleting(LONG_PTR Handle)
 HRESULT
 CResultPane::ViewChange(IDataObject *pDataObject, LPARAM Data, LONG_PTR Hint)
 {
+    CBusyScope Busy;
     if (m_CurrentNode == 0 || m_pCurOwner == NULL)
         return S_FALSE;
     return Notify(pDataObject, MMCN_VIEW_CHANGE, Data, (LPARAM)Hint);
@@ -1562,6 +1647,7 @@ CResultPane::ViewChange(IDataObject *pDataObject, LPARAM Data, LONG_PTR Hint)
 HRESULT
 CResultPane::Refresh()
 {
+    CBusyScope Busy;
     if (m_CurrentNode == 0 || m_pCurOwner == NULL || m_pCurDataObject == NULL)
         return S_FALSE;
     return Notify(m_pCurDataObject, MMCN_REFRESH, 0, 0);
@@ -1570,6 +1656,7 @@ CResultPane::Refresh()
 HRESULT
 CResultPane::SendSelect(CResultItem *pItem, BOOL bSelect)
 {
+    CBusyScope Busy;
     if (m_pCurOwner == NULL || m_pCurComponent == NULL)
         return E_UNEXPECTED;
 
@@ -1596,6 +1683,7 @@ CResultPane::SendSelect(CResultItem *pItem, BOOL bSelect)
 HRESULT
 CResultPane::ItemText(CResultItem *pItem, int nCol, CAtlStringW &Text)
 {
+    CBusyScope Busy;
     Text.Empty();
 
     if (pItem->IsScope)
@@ -1670,6 +1758,7 @@ CResultPane::CompareText(LPARAM lParam1, LPARAM lParam2, LPARAM lParamSort)
 BOOL
 CResultPane::HandleNotify(NMHDR *pHdr, LRESULT *pResult)
 {
+    CBusyScope Busy;
     *pResult = 0;
     if (pHdr == NULL || m_hList == NULL || pHdr->hwndFrom != m_hList)
         return FALSE;

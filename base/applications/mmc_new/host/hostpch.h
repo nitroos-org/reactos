@@ -33,5 +33,6 @@
 #include "SafeXml.h"
 #include "ScopeTree.h"
 #include "SnapinInstance.h"
+#include "BusyCount.h"
 #include "ConsoleObj.h"
 #include "ResultPane.h"

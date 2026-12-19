@@ -7,6 +7,7 @@ add_definitions(-D_ATL_NO_EXCEPTIONS)
 # The host core: scope tree, snap-in lifetime, console objects. A library of its own so that the tests drive it directly.
 list(APPEND HOST_SOURCE
     host/Base64.cpp
+    host/BusyCount.cpp
     host/ConsoleObj.cpp
     host/ResultPane.cpp
     host/HandleTable.cpp

@@ -113,13 +113,10 @@ CConsoleWnd::OnDestroy(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandl
 {
     /* The snap-ins of this view are told before the windows go. Not while one of their commands is running (it may have
        closed this window itself): that waits until the command returns. */
-    if (m_Busy)
-        m_bResultDeferred = TRUE;
-    else
-    {
-        delete m_pResult;
-        m_pResult = NULL;
-    }
+    CResultPane *pResult = m_pResult;
+    m_pResult = NULL;
+    if (pResult)
+        CResultPane::DeleteSafely(pResult);
 
     /* the shared Action menu must not keep items of this window */
     m_MainWnd->ForgetActionMenuOwner(this);
@@ -1357,12 +1354,22 @@ CConsoleWnd::GetSnapinMenuStatusText(UINT Id, CAtlStringW &Text)
 VOID
 CConsoleWnd::ReleaseDeferred()
 {
-    if (m_Busy == 0 && m_bResultDeferred)
+    /* the pane is freed by OnDestroy, or later by the host when no call into a snap-in is on the stack */
+}
+
+LRESULT
+CConsoleWnd::OnClose(UINT nMessage, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
+{
+    /* Closing frees the pane and the components of this window. Not under a snap-in call that is still running
+       (it may be in a modal loop): the close is done again when the last call has returned. */
+    if (m_Busy || CHostBusy::IsBusy())
     {
-        m_bResultDeferred = FALSE;
-        delete m_pResult;
-        m_pResult = NULL;
+        CHostBusy::PostWhenIdle(m_hWnd, WM_CLOSE, wParam, lParam);
+        return 0;
     }
+
+    bHandled = FALSE;
+    return 0;
 }
 
 /*
