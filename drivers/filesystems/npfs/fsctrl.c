@@ -102,8 +102,7 @@ NpQueryClientProcess(IN PDEVICE_OBJECT DeviceObject,
         /* Return the process ID of the creator, never the kernel PEPROCESS
            pointer, which must not be disclosed to user mode */
         QueryBuffer->Unknown = NULL;
-        QueryBuffer->Process = (Ccb->Process != NULL) ?
-                               (PVOID)PsGetProcessId(Ccb->Process) : NULL;
+        QueryBuffer->Process = (PVOID)Ccb->ClientProcessId;
     }
 
     /* Does the caller provide a large enough buffer for the full data? */
@@ -206,8 +205,9 @@ NpSetClientProcess(IN PDEVICE_OBJECT DeviceObject,
     OldClientSession = Ccb->ClientSession;
     Ccb->ClientSession = ClientSession;
 
-    /* Copy the process to the CCB */
-    Ccb->Process = ClientSession->Process;
+    /* The process value is an id (it is returned as such by the query), not
+     * a process object; the session recorded at open is kept */
+    Ccb->ClientProcessId = (HANDLE)ClientSession->Process;
 
     /* Unlock the Ccb */
     ExReleaseResourceLite(&Ccb->NonPagedCcb->Lock);
@@ -848,7 +848,7 @@ NpGetConnectionAttribute(
     /* HACK: This should be set as an extended attribute by NpCreateClientEnd,
      * and we should query the EA instead of returning PID directly. */
 
-    if (Ccb->Process == NULL ||
+    if (Ccb->ClientProcessId == NULL ||
         Ccb->NamedPipeState == FILE_PIPE_DISCONNECTED_STATE ||
         Ccb->NamedPipeState == FILE_PIPE_LISTENING_STATE)
     {
@@ -866,12 +866,12 @@ NpGetConnectionAttribute(
 
     if (strncmp(SystemBuffer, "ClientProcessId", InputBufferLength) == 0)
     {
-        *(PULONG)SystemBuffer = (ULONG)(ULONG_PTR)PsGetProcessId(Ccb->Process);
+        *(PULONG)SystemBuffer = (ULONG)(ULONG_PTR)Ccb->ClientProcessId;
         Irp->IoStatus.Information = sizeof(ULONG);
     }
     else if (strncmp(SystemBuffer, "ClientSessionId", InputBufferLength) == 0)
     {
-        *(PULONG)SystemBuffer = (ULONG)(ULONG_PTR)PsGetProcessSessionId(Ccb->Process);
+        *(PULONG)SystemBuffer = Ccb->ClientSessionId;
         Irp->IoStatus.Information = sizeof(ULONG);
     }
     else
