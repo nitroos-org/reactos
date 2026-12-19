@@ -60,6 +60,30 @@ static const char* debugstr_user_flags(ULONG *pFlags)
         return wine_dbg_sprintf("MAKELONG(%s, 0x%04x)", loword, HIWORD(*pFlags));
 }
 
+/* The routines get no buffer end in their arguments. Called by the RPC runtime, pFlags points into a
+ * USER_MARSHAL_CB, and NdrGetUserMarshalInfo gives the end of the message buffer of its stub message. A caller that
+ * passes no USER_MARSHAL_CB (or one without a message buffer) gets no bound here. */
+static const unsigned char *user_buffer_end(ULONG *pFlags)
+{
+    NDR_USER_MARSHAL_INFO umi;
+
+    if (NdrGetUserMarshalInfo(pFlags, 1, &umi) != RPC_S_OK || !umi.Level1.Buffer)
+        return NULL;
+    return (const unsigned char *)umi.Level1.Buffer + umi.Level1.BufferSize;
+}
+
+/* raises status when count elements of size bytes at buffer go past the end of the buffer, if the end is known */
+static void user_buffer_check(ULONG *pFlags, const unsigned char *buffer, ULONG count, ULONG size, DWORD status)
+{
+    const unsigned char *end = user_buffer_end(pFlags);
+
+    if (end && (buffer > end || count > (SIZE_T)(end - buffer) / size))
+    {
+        ERR("%lu x %lu bytes at %p past the end of the buffer %p\n", count, size, buffer, end);
+        RaiseException(status, 0, 0, NULL);
+    }
+}
+
 static ULONG handle_UserSize(ULONG *pFlags, ULONG StartingSize, HANDLE *handle)
 {
     if (LOWORD(*pFlags) == MSHCTX_DIFFERENTMACHINE)
@@ -276,6 +300,7 @@ unsigned char * __RPC_USER CLIPFORMAT_UserUnmarshal(ULONG *pFlags, unsigned char
 
     ALIGN_POINTER(pBuffer, 3);
 
+    user_buffer_check(pFlags, pBuffer, 1, sizeof(DWORD), RPC_S_INVALID_BOUND);
     fContext = *(DWORD *)pBuffer;
     pBuffer += 4;
 
@@ -289,6 +314,8 @@ unsigned char * __RPC_USER CLIPFORMAT_UserUnmarshal(ULONG *pFlags, unsigned char
         CLIPFORMAT cf;
         UINT len;
 
+        /* pointer ID, length, offset and length again */
+        user_buffer_check(pFlags, pBuffer, 4, sizeof(DWORD), RPC_S_INVALID_BOUND);
         /* pointer ID for registered clip format string */
         if (*(DWORD *)pBuffer == 0)
             RaiseException(RPC_S_INVALID_BOUND, 0, 0, NULL);
@@ -302,6 +329,10 @@ unsigned char * __RPC_USER CLIPFORMAT_UserUnmarshal(ULONG *pFlags, unsigned char
         if (*(UINT *)pBuffer != len)
             RaiseException(RPC_S_INVALID_BOUND, 0, 0, NULL);
         pBuffer += sizeof(UINT);
+        /* the name and its terminator lie in the received data */
+        if (!len)
+            RaiseException(RPC_S_INVALID_BOUND, 0, 0, NULL);
+        user_buffer_check(pFlags, pBuffer, len, sizeof(WCHAR), RPC_S_INVALID_BOUND);
         if (((WCHAR *)pBuffer)[len - 1] != '\0')
             RaiseException(RPC_S_INVALID_BOUND, 0, 0, NULL);
         TRACE("unmarshaling clip format %s\n", debugstr_w((LPCWSTR)pBuffer));
@@ -472,6 +503,7 @@ unsigned char * __RPC_USER HBITMAP_UserUnmarshal(ULONG *flags, unsigned char *bu
 
     ALIGN_POINTER(buffer, 3);
 
+    user_buffer_check(flags, buffer, 1, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
     context = *(ULONG *)buffer;
     buffer += sizeof(ULONG);
 
@@ -482,7 +514,10 @@ unsigned char * __RPC_USER HBITMAP_UserUnmarshal(ULONG *flags, unsigned char *bu
     }
     else if (context == WDT_REMOTE_CALL)
     {
-        ULONG handle = *(ULONG *)buffer;
+        ULONG handle;
+
+        user_buffer_check(flags, buffer, 1, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
+        handle = *(ULONG *)buffer;
         buffer += sizeof(ULONG);
 
         if (handle)
@@ -492,9 +527,15 @@ unsigned char * __RPC_USER HBITMAP_UserUnmarshal(ULONG *flags, unsigned char *bu
             ULONG bitmap_size;
             unsigned char *bits;
 
+            user_buffer_check(flags, buffer, 1, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
             bitmap_size = *(ULONG *)buffer;
             buffer += sizeof(ULONG);
+            /* the header and the bits lie in the received data */
+            user_buffer_check(flags, buffer, header_size, 1, RPC_X_BAD_STUB_DATA);
+            user_buffer_check(flags, buffer + header_size, bitmap_size, 1, RPC_X_BAD_STUB_DATA);
             bits = malloc(bitmap_size);
+            if (!bits && bitmap_size)
+                RaiseException(RPC_X_NO_MEMORY, 0, 0, NULL);
 
             memcpy(&bitmap, buffer, header_size);
             buffer += header_size;
@@ -754,6 +795,7 @@ unsigned char * __RPC_USER HGLOBAL_UserUnmarshal(ULONG *pFlags, unsigned char *p
 
     ALIGN_POINTER(pBuffer, 3);
 
+    user_buffer_check(pFlags, pBuffer, 1, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
 
@@ -767,6 +809,7 @@ unsigned char * __RPC_USER HGLOBAL_UserUnmarshal(ULONG *pFlags, unsigned char *p
     {
         ULONG handle;
 
+        user_buffer_check(pFlags, pBuffer, 1, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
         handle = *(ULONG *)pBuffer;
         pBuffer += sizeof(ULONG);
 
@@ -775,6 +818,8 @@ unsigned char * __RPC_USER HGLOBAL_UserUnmarshal(ULONG *pFlags, unsigned char *p
             ULONG size;
             void *memory;
 
+            /* size, handle and size again */
+            user_buffer_check(pFlags, pBuffer, 3, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
             size = *(ULONG *)pBuffer;
             pBuffer += sizeof(ULONG);
             /* redundancy is bad - it means you have to check consistency like
@@ -794,7 +839,8 @@ unsigned char * __RPC_USER HGLOBAL_UserUnmarshal(ULONG *pFlags, unsigned char *p
             }
             pBuffer += sizeof(ULONG);
 
-            /* FIXME: check size is not too big */
+            /* the memory lies in the received data */
+            user_buffer_check(pFlags, pBuffer, size, 1, RPC_X_BAD_STUB_DATA);
 
             *phGlobal = GlobalAlloc(GMEM_MOVEABLE, size);
             memory = GlobalLock(*phGlobal);
@@ -919,6 +965,7 @@ ULONG __RPC_USER WdtpInterfacePointer_UserSize(ULONG *pFlags, ULONG RealFlags, U
 unsigned char * WINAPI WdtpInterfacePointer_UserMarshal(ULONG *pFlags, ULONG RealFlags, unsigned char *pBuffer, IUnknown *punk, REFIID riid)
 {
     HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, 0);
+    const unsigned char *end;
     IStream *stm;
     DWORD size;
     void *ptr;
@@ -940,6 +987,16 @@ unsigned char * WINAPI WdtpInterfacePointer_UserMarshal(ULONG *pFlags, ULONG Rea
 
     ALIGN_POINTER(pBuffer, 3);
     size = GlobalSize(h);
+
+    /* the marshaler may have written more than CoGetMarshalSizeMax gave the buffer: keep the copy in the buffer */
+    end = user_buffer_end(pFlags);
+    if (end && (pBuffer > end || (SIZE_T)(end - pBuffer) < 2 * sizeof(DWORD) ||
+                size > (SIZE_T)(end - pBuffer) - 2 * sizeof(DWORD)))
+    {
+        ERR("marshalled interface of %lu bytes past the end of the buffer\n", size);
+        IStream_Release(stm);
+        RaiseException(RPC_X_BAD_STUB_DATA, 0, 0, NULL);
+    }
 
     *(DWORD *)pBuffer = size;
     pBuffer += sizeof(DWORD);
@@ -986,6 +1043,8 @@ unsigned char * WINAPI WdtpInterfacePointer_UserUnmarshal(ULONG *pFlags, unsigne
 
     ALIGN_POINTER(pBuffer, 3);
 
+    /* the size twice */
+    user_buffer_check(pFlags, pBuffer, 2, sizeof(DWORD), RPC_X_BAD_STUB_DATA);
     size = *(DWORD *)pBuffer;
     pBuffer += sizeof(DWORD);
     if (size != *(DWORD *)pBuffer)
@@ -993,7 +1052,8 @@ unsigned char * WINAPI WdtpInterfacePointer_UserUnmarshal(ULONG *pFlags, unsigne
 
     pBuffer += sizeof(DWORD);
 
-    /* FIXME: sanity check on size */
+    /* the marshalled interface lies in the received data */
+    user_buffer_check(pFlags, pBuffer, size, 1, RPC_X_BAD_STUB_DATA);
 
     h = GlobalAlloc(GMEM_MOVEABLE, size);
     if (!h) RaiseException(RPC_X_NO_MEMORY, 0, 0, NULL);

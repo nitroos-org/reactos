@@ -80,6 +80,30 @@ static const char* debugstr_user_flags(ULONG *pFlags)
         return wine_dbg_sprintf("MAKELONG(%s, 0x%04x)", loword, HIWORD(*pFlags));
 }
 
+/* The routines get no buffer end in their arguments. Called by the RPC runtime, pFlags points into a
+ * USER_MARSHAL_CB, and NdrGetUserMarshalInfo gives the end of the message buffer of its stub message. A caller that
+ * passes no USER_MARSHAL_CB (or one without a message buffer) gets no bound here. */
+static const unsigned char *user_buffer_end(ULONG *pFlags)
+{
+    NDR_USER_MARSHAL_INFO umi;
+
+    if (NdrGetUserMarshalInfo(pFlags, 1, &umi) != RPC_S_OK || !umi.Level1.Buffer)
+        return NULL;
+    return (const unsigned char *)umi.Level1.Buffer + umi.Level1.BufferSize;
+}
+
+/* raises status when count elements of size bytes at buffer go past the end of the buffer, if the end is known */
+static void user_buffer_check(ULONG *pFlags, const unsigned char *buffer, ULONG count, ULONG size, DWORD status)
+{
+    const unsigned char *end = user_buffer_end(pFlags);
+
+    if (end && (buffer > end || count > (SIZE_T)(end - buffer) / size))
+    {
+        ERR("%lu x %lu bytes at %p past the end of the buffer %p\n", count, size, buffer, end);
+        RaiseException(status, 0, 0, NULL);
+    }
+}
+
 /******************************************************************************
  *           HMETAFILE_UserSize [OLE32.@]
  *
@@ -213,6 +237,7 @@ unsigned char * __RPC_USER HMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned char 
 
     ALIGN_POINTER(pBuffer, 3);
 
+    user_buffer_check(pFlags, pBuffer, 1, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
 
@@ -226,12 +251,15 @@ unsigned char * __RPC_USER HMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned char 
     {
         ULONG handle;
 
+        user_buffer_check(pFlags, pBuffer, 1, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
         handle = *(ULONG *)pBuffer;
         pBuffer += sizeof(ULONG);
 
         if (handle)
         {
             ULONG size;
+            /* the size twice */
+            user_buffer_check(pFlags, pBuffer, 2, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
             size = *(ULONG *)pBuffer;
             pBuffer += sizeof(ULONG);
             if (size != *(ULONG *)pBuffer)
@@ -240,6 +268,8 @@ unsigned char * __RPC_USER HMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned char 
                 return pBuffer;
             }
             pBuffer += sizeof(ULONG);
+            /* the metafile bits lie in the received data */
+            user_buffer_check(pFlags, pBuffer, size, 1, RPC_X_BAD_STUB_DATA);
             *phmf = SetMetaFileBitsEx(size, pBuffer);
             pBuffer += size;
         }
@@ -409,6 +439,7 @@ unsigned char * __RPC_USER HENHMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned ch
 
     ALIGN_POINTER(pBuffer, 3);
 
+    user_buffer_check(pFlags, pBuffer, 1, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
 
@@ -422,12 +453,15 @@ unsigned char * __RPC_USER HENHMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned ch
     {
         ULONG handle;
 
+        user_buffer_check(pFlags, pBuffer, 1, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
         handle = *(ULONG *)pBuffer;
         pBuffer += sizeof(ULONG);
 
         if (handle)
         {
             ULONG size;
+            /* the size twice */
+            user_buffer_check(pFlags, pBuffer, 2, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
             size = *(ULONG *)pBuffer;
             pBuffer += sizeof(ULONG);
             if (size != *(ULONG *)pBuffer)
@@ -436,6 +470,8 @@ unsigned char * __RPC_USER HENHMETAFILE_UserUnmarshal(ULONG *pFlags, unsigned ch
                 return pBuffer;
             }
             pBuffer += sizeof(ULONG);
+            /* the metafile bits lie in the received data */
+            user_buffer_check(pFlags, pBuffer, size, 1, RPC_X_BAD_STUB_DATA);
             *phEmf = SetEnhMetaFileBits(size, pBuffer);
             pBuffer += size;
         }
@@ -615,6 +651,7 @@ unsigned char * __RPC_USER HMETAFILEPICT_UserUnmarshal(ULONG *pFlags, unsigned c
 
     ALIGN_POINTER(pBuffer, 3);
 
+    user_buffer_check(pFlags, pBuffer, 1, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
     fContext = *(ULONG *)pBuffer;
     pBuffer += sizeof(ULONG);
 
@@ -625,7 +662,10 @@ unsigned char * __RPC_USER HMETAFILEPICT_UserUnmarshal(ULONG *pFlags, unsigned c
     }
     else
     {
-        ULONG handle = *(ULONG *)pBuffer;
+        ULONG handle;
+
+        user_buffer_check(pFlags, pBuffer, 1, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
+        handle = *(ULONG *)pBuffer;
         pBuffer += sizeof(ULONG);
         *phMfp = NULL;
 
@@ -635,6 +675,8 @@ unsigned char * __RPC_USER HMETAFILEPICT_UserUnmarshal(ULONG *pFlags, unsigned c
             const remoteMETAFILEPICT *remmfpict;
             ULONG user_marshal_prefix;
 
+            /* mm, xExt, yExt and the pointer prefix of the metafile */
+            user_buffer_check(pFlags, pBuffer, 4, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
             remmfpict = (const remoteMETAFILEPICT *)pBuffer;
 
             *phMfp = GlobalAlloc(GMEM_MOVEABLE, sizeof(METAFILEPICT));
@@ -929,13 +971,16 @@ unsigned char * __RPC_USER STGMEDIUM_UserUnmarshal(ULONG *pFlags, unsigned char 
 
     TRACE("(%s, %p, %p\n", debugstr_user_flags(pFlags), pBuffer, pStgMedium);
 
+    user_buffer_check(pFlags, pBuffer, 1, sizeof(DWORD), RPC_S_INVALID_BOUND);
     pStgMedium->tymed = *(DWORD *)pBuffer;
     pBuffer += sizeof(DWORD);
     if (pStgMedium->tymed != TYMED_NULL)
     {
+        user_buffer_check(pFlags, pBuffer, 1, sizeof(DWORD), RPC_S_INVALID_BOUND);
         content = *(DWORD *)pBuffer;
         pBuffer += sizeof(DWORD);
     }
+    user_buffer_check(pFlags, pBuffer, 1, sizeof(DWORD), RPC_S_INVALID_BOUND);
     releaseunk = *(DWORD *)pBuffer;
     pBuffer += sizeof(DWORD);
 
@@ -955,6 +1000,8 @@ unsigned char * __RPC_USER STGMEDIUM_UserUnmarshal(ULONG *pFlags, unsigned char 
         {
             DWORD conformance;
             DWORD variance;
+            /* conformance, offset and variance */
+            user_buffer_check(pFlags, pBuffer, 3, sizeof(DWORD), RPC_S_INVALID_BOUND);
             conformance = *(DWORD *)pBuffer;
             pBuffer += sizeof(DWORD);
             if (*(DWORD *)pBuffer != 0)
@@ -978,6 +1025,8 @@ unsigned char * __RPC_USER STGMEDIUM_UserUnmarshal(ULONG *pFlags, unsigned char 
                 RpcRaiseException(RPC_S_INVALID_BOUND);
                 return NULL;
             }
+            /* the file name lies in the received data */
+            user_buffer_check(pFlags, pBuffer, variance, sizeof(WCHAR), RPC_S_INVALID_BOUND);
             pStgMedium->lpszFileName = CoTaskMemAlloc(conformance * sizeof(WCHAR));
             if (!pStgMedium->lpszFileName) RpcRaiseException(ERROR_OUTOFMEMORY);
             TRACE("unmarshalled file name is %s\n", debugstr_wn((const WCHAR *)pBuffer, variance));
@@ -1211,6 +1260,11 @@ unsigned char * __RPC_USER SNB_UserUnmarshal(ULONG *pFlags, unsigned char *pBuff
     TRACE("(%s, %p, %p)\n", debugstr_user_flags(pFlags), pBuffer, pSnb);
 
     wire = (struct SNB_wire*)pBuffer;
+    /* the counts, then datalen characters, lie in the received data */
+    user_buffer_check(pFlags, pBuffer, 3, sizeof(ULONG), RPC_X_BAD_STUB_DATA);
+    if (wire->datalen)
+        user_buffer_check(pFlags, (const unsigned char *)wire->data, wire->datalen, sizeof(WCHAR),
+                          RPC_X_BAD_STUB_DATA);
 
     if (*pSnb)
         umcb->pStubMsg->pfnFree(*pSnb);
@@ -1221,14 +1275,32 @@ unsigned char * __RPC_USER SNB_UserUnmarshal(ULONG *pFlags, unsigned char *pBuff
     {
         WCHAR *src = wire->data, *dest;
         WCHAR **ptrW;
-        ULONG i;
+        ULONG i, left = wire->datalen;
 
+        /* every string has its terminator inside the data, so there are at most datalen of them */
+        if (wire->strcnt > wire->datalen ||
+            wire->datalen > (~(SIZE_T)0 - sizeof(WCHAR*)) / (sizeof(WCHAR*) + sizeof(WCHAR)))
+        {
+            *pSnb = NULL;
+            RaiseException(RPC_X_BAD_STUB_DATA, 0, 0, NULL);
+        }
         ptrW = *pSnb = umcb->pStubMsg->pfnAllocate((wire->strcnt+1)*sizeof(WCHAR*) + wire->datalen*sizeof(WCHAR));
+        if (!ptrW)
+            RaiseException(RPC_X_NO_MEMORY, 0, 0, NULL);
         dest = (WCHAR*)(*pSnb + wire->strcnt + 1);
 
         for (i = 0; i < wire->strcnt; i++)
         {
-            ULONG len = lstrlenW(src);
+            ULONG len = 0;
+            while (len < left && src[len])
+                len++;
+            if (len == left)
+            {
+                umcb->pStubMsg->pfnFree(*pSnb);
+                *pSnb = NULL;
+                RaiseException(RPC_X_BAD_STUB_DATA, 0, 0, NULL);
+            }
+            left -= len + 1;
             memcpy(dest, src, (len + 1)*sizeof(WCHAR));
             *ptrW = dest;
             src += len + 1;

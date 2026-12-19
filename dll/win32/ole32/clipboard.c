@@ -1141,7 +1141,13 @@ static HWND get_current_ole_clip_window(void)
     if(!h) return NULL;
     ptr = GlobalLock(h);
     if(!ptr) return NULL;
-    wnd = *ptr;
+    /* the window as the owner wrote it: a 32-bit owner writes 4 bytes */
+    if(GlobalSize(h) >= sizeof(*ptr))
+        wnd = *ptr;
+    else if(GlobalSize(h) >= sizeof(DWORD))
+        wnd = LongToHandle(*(const LONG *)ptr);
+    else
+        wnd = NULL;
     GlobalUnlock(h);
     return wnd;
 }
@@ -1210,6 +1216,48 @@ static DWORD get_tymed_from_nonole_cf(UINT cf)
     }
 }
 
+/* a target device string must start inside the target device and end there */
+static BOOL td_string_valid(const DVTARGETDEVICE *td, WORD off)
+{
+    const WCHAR *str;
+    DWORD i, count;
+
+    if(!off) return TRUE;
+    if(off >= td->tdSize) return FALSE;
+    str = (const WCHAR *)((const char *)td + off);
+    count = (td->tdSize - off) / sizeof(WCHAR);
+    for(i = 0; i < count; i++)
+        if(!str[i]) return TRUE;
+    return FALSE;
+}
+
+/* the block was written by the process that owns the clipboard: the stated size, the entries and every target
+ * device must lie inside the block */
+static BOOL priv_data_valid(const ole_priv_data *data, SIZE_T block)
+{
+    DWORD i, size;
+
+    if(block < FIELD_OFFSET(ole_priv_data, entries)) return FALSE;
+    size = data->size;
+    if(size < FIELD_OFFSET(ole_priv_data, entries) || size > block) return FALSE;
+    if(data->count > (size - FIELD_OFFSET(ole_priv_data, entries)) / sizeof(data->entries[0])) return FALSE;
+
+    for(i = 0; i < data->count; i++)
+    {
+        DWORD_PTR off = (DWORD_PTR)data->entries[i].fmtetc.ptd;
+        const DVTARGETDEVICE *td;
+
+        if(!off) continue;
+        if(off > size || size - off < FIELD_OFFSET(DVTARGETDEVICE, tdData)) return FALSE;
+        td = (const DVTARGETDEVICE *)((const char *)data + off);
+        if(td->tdSize < FIELD_OFFSET(DVTARGETDEVICE, tdData) || td->tdSize > size - off) return FALSE;
+        if(!td_string_valid(td, td->tdDriverNameOffset) || !td_string_valid(td, td->tdDeviceNameOffset) ||
+           !td_string_valid(td, td->tdPortNameOffset))
+            return FALSE;
+    }
+    return TRUE;
+}
+
 /***********************************************************
  *     get_priv_data
  *
@@ -1227,11 +1275,17 @@ static HRESULT get_priv_data(ole_priv_data **data)
     if(handle)
     {
         ole_priv_data *src = GlobalLock(handle);
+        if(src && !priv_data_valid(src, GlobalSize(handle)))
+        {
+            /* treated as if there was no Ole Private Data */
+            ERR("Ole Private Data does not fit its block of %Iu bytes\n", GlobalSize(handle));
+            GlobalUnlock(handle);
+            src = NULL;
+        }
         if(src)
         {
             DWORD i;
 
-            /* FIXME: sanity check on size */
             ret = HeapAlloc(GetProcessHeap(), 0, src->size);
             if(!ret)
             {
