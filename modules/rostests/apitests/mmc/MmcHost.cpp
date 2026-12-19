@@ -1405,6 +1405,46 @@ test_extend_menu_is_a_call(void)
     delete pInstance;
 }
 
+static int g_IdleRuns;
+static int g_IdleOrder[300];
+
+static void
+idle_thunk(void *pArg)
+{
+    if (g_IdleRuns < 300)
+        g_IdleOrder[g_IdleRuns] = (int)(INT_PTR)pArg;
+    g_IdleRuns++;
+}
+
+/* what waits for the end of a call is run once, in order, and only when the count is back at zero.
+   This row does not fail without the change it goes with: that change is only in the branch for "no memory to queue
+   it", which the row cannot reach. It guards the queue as it is. */
+static void
+test_idle_queue(void)
+{
+    g_IdleRuns = 0;
+    CHostBusy::WhenIdle(idle_thunk, (void *)(INT_PTR)-1);
+    ok(g_IdleRuns == 1 && g_IdleOrder[0] == -1, "with no call on the stack it runs at once\n");
+
+    g_IdleRuns = 0;
+    {
+        CBusyScope Outer;
+        for (int i = 0; i < 200; i++)
+            CHostBusy::WhenIdle(idle_thunk, (void *)(INT_PTR)i);
+        {
+            CBusyScope Inner;
+        }
+        ok(g_IdleRuns == 0, "nothing runs while a call is still on the stack: %d\n", g_IdleRuns);
+    }
+    ok(g_IdleRuns == 200, "all of them ran: %d\n", g_IdleRuns);
+    BOOL bOrder = TRUE;
+    for (int i = 0; i < 200 && i < g_IdleRuns; i++)
+        if (g_IdleOrder[i] != i)
+            bOrder = FALSE;
+    ok(bOrder, "in the order they came\n");
+    ok(!CHostBusy::IsBusy(), "the count is back at zero\n");
+}
+
 START_TEST(MmcHost)
 {
     DWORD Cookies[3] = { 0, 0, 0 };
@@ -1415,6 +1455,7 @@ START_TEST(MmcHost)
     test_handle_table_reuse_order();
     test_handle_table_limits();
     test_base64();
+    test_idle_queue();
     test_console_file_reading();
 
     if (!register_snapin_key(CLSID_HostTestSnapin, TRUE) || !register_snapin_key(CLSID_HostTestNoStandAlone, FALSE))
