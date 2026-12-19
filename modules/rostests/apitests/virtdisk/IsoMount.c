@@ -806,15 +806,81 @@ Cleanup:
 /*
  * The sequence the shell runs for "Eject" on a drive: lock, dismount, allow removal, eject. It stops at the
  * first request that fails; the "allow removal" request was refused by the driver, so no eject from Explorer worked.
+ * Returns whether the eject went through.
+ */
+static BOOL ShellEjectSequence(WCHAR Letter, BOOL CheckGeometry, DWORD Size)
+{
+    WCHAR Dev[8];
+    HANDLE Volume;
+    DWORD Bytes;
+    BOOL Ejected = FALSE;
+    PREVENT_MEDIA_REMOVAL Removal;
+
+    wsprintfW(Dev, L"\\\\.\\%c:", Letter);
+    Volume = CreateFileW(Dev, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    ok(Volume != INVALID_HANDLE_VALUE, "open %S: %lu\n", Dev, GetLastError());
+    if (Volume == INVALID_HANDLE_VALUE)
+        return FALSE;
+    if (CheckGeometry)
+    {
+        /* The file systems take the size of the disc from here when the table of contents wraps (a disc over 2.3 GB) */
+        DISK_GEOMETRY_EX Geometry;
+
+        ZeroMemory(&Geometry, sizeof(Geometry));
+        ok(DeviceIoControl(Volume, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, NULL, 0, &Geometry, sizeof(Geometry), &Bytes, NULL),
+           "geometry ex: %lu\n", GetLastError());
+        ok_dec(Geometry.Geometry.BytesPerSector, SECTOR);
+        ok(Geometry.DiskSize.QuadPart == (LONGLONG)(Size & ~(SECTOR - 1)), "disk size %I64d, image %lu\n",
+           Geometry.DiskSize.QuadPart, Size);
+    }
+    ok(DeviceIoControl(Volume, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL), "lock: %lu\n", GetLastError());
+    ok(DeviceIoControl(Volume, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL), "dismount: %lu\n", GetLastError());
+    Removal.PreventMediaRemoval = FALSE;
+    ok(DeviceIoControl(Volume, IOCTL_STORAGE_MEDIA_REMOVAL, &Removal, sizeof(Removal), NULL, 0, &Bytes, NULL),
+       "allow removal: %lu\n", GetLastError());
+    Ejected = DeviceIoControl(Volume, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0, NULL, 0, &Bytes, NULL);
+    ok(Ejected, "eject: %lu\n", GetLastError());
+    CloseHandle(Volume);
+    return Ejected;
+}
+
+/* Whether the file can be renamed (and back) and opened for delete: it is not held by anybody */
+static DWORD FileLockState(PCWSTR Path, BOOL *Renamed, BOOL *DeleteOpen)
+{
+    WCHAR Other[MAX_PATH + 8];
+    HANDLE File;
+    DWORD Error = ERROR_SUCCESS;
+
+    lstrcpyW(Other, Path);
+    lstrcatW(Other, L".moved");
+    *Renamed = MoveFileW(Path, Other);
+    if (*Renamed)
+        MoveFileW(Other, Path);
+    else
+        Error = GetLastError();
+    SetLastError(0);
+    File = CreateFileW(Path, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    *DeleteOpen = (File != INVALID_HANDLE_VALUE);
+    if (File != INVALID_HANDLE_VALUE)
+        CloseHandle(File);
+    else if (Error == ERROR_SUCCESS)
+        Error = GetLastError();
+    return Error;
+}
+
+/*
+ * Eject of a disc image that nobody owns (the shell's Mount verb: the image is attached for good and the program
+ * that attached it holds nothing): Windows 10 detaches it with the eject. The letter is gone
+ * within a second, the .iso is not locked, and mounting it again gives the same letter.
  */
 START_TEST(ShellEject)
 {
     BYTE *Iso;
-    DWORD Size, Error, Bytes, Tries;
-    WCHAR Path[MAX_PATH], Dev[8];
-    HANDLE Disk = NULL, Volume;
-    WCHAR Letter;
-    PREVENT_MEDIA_REMOVAL Removal;
+    DWORD Size, Error, Tries, Start, Elapsed;
+    WCHAR Path[MAX_PATH];
+    HANDLE Disk = NULL;
+    WCHAR Letter, Again;
+    BOOL Renamed, DeleteOpen;
 
     Iso = BuildIso(&Size);
     if (Iso == NULL || !WriteImage(Iso, Size, Path))
@@ -830,42 +896,260 @@ START_TEST(ShellEject)
     Error = AttachPermanent(Disk);
     ok_dec(Error, ERROR_SUCCESS);
     Letter = (Error == ERROR_SUCCESS) ? DriveOf(Disk) : 0;
+    /* Nobody holds the attach: the handle of the file goes, as the shell's Mount verb lets go of it */
+    CloseHandle(Disk);
+    Disk = NULL;
+    if (Letter == 0)
+        goto Cleanup;
+
+    ok_dec(ReadAndCheck(Letter), FILE_SIZE);
+    if (!ShellEjectSequence(Letter, TRUE, Size))
+        goto Cleanup;
+
+    /* The letter is gone with the eject (a moment later when the lock of the eject goes: Windows 10 1 s at most) */
+    Start = GetTickCount();
+    for (Tries = 0; Tries < 100 && DriveExists(Letter); Tries++)
+        Sleep(10);
+    Elapsed = GetTickCount() - Start;
+    ok(!DriveExists(Letter), "drive %c: is still there %lu ms after the eject\n", Letter, Elapsed);
+    trace("the drive went %lu ms after the eject\n", Elapsed);
+
+    /* The file is not locked: rename and delete access work */
+    Error = FileLockState(Path, &Renamed, &DeleteOpen);
+    ok(Renamed, "rename of the ejected image: %lu\n", Error);
+    ok(DeleteOpen, "open for delete of the ejected image: %lu\n", Error);
+
+    /* The image mounts again, on the same letter */
+    Error = OpenIso(Path, &Disk);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = AttachPermanent(Disk);
+        ok_dec(Error, ERROR_SUCCESS);
+        Again = (Error == ERROR_SUCCESS) ? DriveOf(Disk) : 0;
+        ok(Again == Letter, "mounted again on %c:, first time on %c:\n", Again ? Again : L'?', Letter);
+        ok_dec(ReadAndCheck(Again), FILE_SIZE);
+        Error = DetachVirtualDisk(Disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+        ok_dec(Error, ERROR_SUCCESS);
+        for (Tries = 0; Tries < 30 && DriveExists(Letter); Tries++)
+            Sleep(100);
+        ok(!DriveExists(Letter), "drive %c: is still there after the detach\n", Letter);
+        CloseHandle(Disk);
+    }
+
+Cleanup:
+    ok(DeleteFileW(Path), "the image cannot be deleted: %lu\n", GetLastError());
+    HeapFree(GetProcessHeap(), 0, Iso);
+}
+
+/*
+ * Eject of a disc image whose owner still holds the attach (AttachVirtualDisk without the permanent lifetime, the
+ * handle kept): Windows 10 takes the media out and keeps the drive, an empty CD-ROM drive. The file
+ * stays locked, a second eject succeeds again, and a second attach of the image gets another letter while the first
+ * stays. The detach removes the drive.
+ */
+START_TEST(ShellEjectOwner)
+{
+    BYTE *Iso;
+    DWORD Size, Error, Bytes, Tries;
+    WCHAR Path[MAX_PATH], Dev[MAX_PATH];
+    HANDLE Disk = NULL, Disk2 = NULL, Volume;
+    WCHAR Letter = 0, Second = 0;
+    BOOL Renamed, DeleteOpen;
+
+    Iso = BuildIso(&Size);
+    if (Iso == NULL || !WriteImage(Iso, Size, Path))
+    {
+        skip("cannot write the image\n");
+        return;
+    }
+
+    Error = OpenIso(Path, &Disk);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS)
+        goto Cleanup;
+    Error = AttachVirtualDisk(Disk, NULL, ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY, 0, NULL, NULL);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error == ERROR_SUCCESS)
+        Letter = DriveOf(Disk);
     if (Letter == 0)
     {
         CloseHandle(Disk);
         goto Cleanup;
     }
 
+    ok_dec(ReadAndCheck(Letter), FILE_SIZE);
+    if (!ShellEjectSequence(Letter, FALSE, Size))
+        goto Detach;
+
+    /* The media goes, the drive stays: nothing is read any more, GetDriveType still says CD-ROM */
+    Sleep(600);
+    ok(DriveExists(Letter), "drive %c: is gone after the eject\n", Letter);
+    wsprintfW(Dev, L"%c:\\", Letter);
+    ok_dec(GetDriveTypeW(Dev), DRIVE_CDROM);
+    SetLastError(0xdeadbeef);
+    ok(!GetVolumeInformationW(Dev, NULL, 0, NULL, NULL, NULL, NULL, 0), "the ejected drive %c: has a volume\n", Letter);
+    ok(GetLastError() == ERROR_NOT_READY || GetLastError() == ERROR_NO_MEDIA_IN_DRIVE, "volume information: %lu\n",
+       GetLastError());
+    ok_dec(ReadAndCheck(Letter), -1);
+
+    /* The file stays locked: rename, delete access and delete give a sharing violation */
+    Error = FileLockState(Path, &Renamed, &DeleteOpen);
+    ok(!Renamed, "the held image was renamed\n");
+    ok(!DeleteOpen, "the held image was opened for delete\n");
+    ok_dec(Error, ERROR_SHARING_VIOLATION);
+    SetLastError(0);
+    ok(!DeleteFileW(Path), "the held image was deleted\n");
+    ok_dec(GetLastError(), ERROR_SHARING_VIOLATION);
+
+    /* A second eject of the empty drive is done: it succeeds and changes nothing */
     wsprintfW(Dev, L"\\\\.\\%c:", Letter);
     Volume = CreateFileW(Dev, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-    ok(Volume != INVALID_HANDLE_VALUE, "open %S: %lu\n", Dev, GetLastError());
     if (Volume != INVALID_HANDLE_VALUE)
     {
-        /* The file systems take the size of the disc from here when the table of contents wraps (a disc over 2.3 GB) */
-        DISK_GEOMETRY_EX Geometry;
+        DISK_GEOMETRY Geometry;
 
-        ZeroMemory(&Geometry, sizeof(Geometry));
-        ok(DeviceIoControl(Volume, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, NULL, 0, &Geometry, sizeof(Geometry), &Bytes, NULL),
-           "geometry ex: %lu\n", GetLastError());
-        ok_dec(Geometry.Geometry.BytesPerSector, SECTOR);
-        ok(Geometry.DiskSize.QuadPart == (LONGLONG)(Size & ~(SECTOR - 1)), "disk size %I64d, image %lu\n",
-           Geometry.DiskSize.QuadPart, Size);
-        ok(DeviceIoControl(Volume, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL), "lock: %lu\n", GetLastError());
-        ok(DeviceIoControl(Volume, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL), "dismount: %lu\n", GetLastError());
-        Removal.PreventMediaRemoval = FALSE;
-        ok(DeviceIoControl(Volume, IOCTL_STORAGE_MEDIA_REMOVAL, &Removal, sizeof(Removal), NULL, 0, &Bytes, NULL),
-           "allow removal: %lu\n", GetLastError());
-        ok(DeviceIoControl(Volume, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0, NULL, 0, &Bytes, NULL), "eject: %lu\n", GetLastError());
+        ok(DeviceIoControl(Volume, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0, NULL, 0, &Bytes, NULL), "second eject: %lu\n",
+           GetLastError());
+        SetLastError(0xdeadbeef);
+        ok(!DeviceIoControl(Volume, IOCTL_DISK_GET_DRIVE_GEOMETRY, NULL, 0, &Geometry, sizeof(Geometry), &Bytes, NULL),
+           "the empty drive has a geometry\n");
+        ok(GetLastError() == ERROR_NOT_READY || GetLastError() == ERROR_NO_MEDIA_IN_DRIVE, "geometry: %lu\n", GetLastError());
         CloseHandle(Volume);
     }
-    /* The volume is locked when the eject comes (the lock goes with the handle): the drive goes a moment later */
+    else
+    {
+        ok(0, "open of the empty drive: %lu\n", GetLastError());
+    }
+    ok(DriveExists(Letter), "drive %c: is gone after the second eject\n", Letter);
+    ok_dec(DriveOf(Disk), Letter);
+
+    /* A second attach of the image gets another letter, the emptied drive stays */
+    Error = OpenIso(Path, &Disk2);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = AttachVirtualDisk(Disk2, NULL, ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY, 0, NULL, NULL);
+        ok_dec(Error, ERROR_SUCCESS);
+        Second = (Error == ERROR_SUCCESS) ? DriveOf(Disk2) : 0;
+        ok(Second != 0 && Second != Letter, "second attach: %c:, first %c:\n", Second ? Second : L'?', Letter);
+        if (Second != 0 && Second != Letter)
+        {
+            ok_dec(ReadAndCheck(Second), FILE_SIZE);
+            ok(DriveExists(Letter), "drive %c: is gone after the second attach\n", Letter);
+            Error = DetachVirtualDisk(Disk2, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+            ok_dec(Error, ERROR_SUCCESS);
+            ok(!DriveExists(Second), "drive %c: is still there after its detach\n", Second);
+            ok(DriveExists(Letter), "drive %c: went with the detach of %c:\n", Letter, Second);
+        }
+        CloseHandle(Disk2);
+    }
+
+Detach:
+    /* The detach removes the emptied drive, and lets go of the file */
+    Error = DetachVirtualDisk(Disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+    ok_dec(Error, ERROR_SUCCESS);
     for (Tries = 0; Tries < 30 && DriveExists(Letter); Tries++)
         Sleep(100);
-    ok(!DriveExists(Letter), "drive %c: is still there after the eject\n", Letter);
+    ok(!DriveExists(Letter), "drive %c: is still there after the detach\n", Letter);
     CloseHandle(Disk);
+    Error = FileLockState(Path, &Renamed, &DeleteOpen);
+    ok(Renamed && DeleteOpen, "the image is still locked after the detach: %lu\n", Error);
 
 Cleanup:
-    DeleteFileW(Path);
+    ok(DeleteFileW(Path), "the image cannot be deleted: %lu\n", GetLastError());
+    HeapFree(GetProcessHeap(), 0, Iso);
+}
+
+/*
+ * The detach of the first attach of an image when the image was attached a second time (the first attach was ejected by
+ * its owner's eject and keeps its empty drive): every call that takes the handle of the first attach acts on the first
+ * drive, not on the drive of the second attach. DetachVirtualDisk and GetVirtualDiskPhysicalPath of the handle A
+ * must leave the drive of the handle B alone, and B's own detach must succeed afterwards.
+ */
+START_TEST(ShellEjectOwnerSecond)
+{
+    BYTE *Iso;
+    DWORD Size, Error, Tries;
+    WCHAR Path[MAX_PATH];
+    HANDLE DiskA = NULL, DiskB = NULL;
+    WCHAR LetterA = 0, LetterB = 0;
+    BOOL Renamed, DeleteOpen;
+
+    Iso = BuildIso(&Size);
+    if (Iso == NULL || !WriteImage(Iso, Size, Path))
+    {
+        skip("cannot write the image\n");
+        return;
+    }
+
+    Error = OpenIso(Path, &DiskA);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS)
+        goto Cleanup;
+    Error = AttachVirtualDisk(DiskA, NULL, ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY, 0, NULL, NULL);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error == ERROR_SUCCESS)
+        LetterA = DriveOf(DiskA);
+    if (LetterA == 0)
+    {
+        CloseHandle(DiskA);
+        goto Cleanup;
+    }
+    if (!ShellEjectSequence(LetterA, FALSE, Size))
+    {
+        DetachVirtualDisk(DiskA, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+        CloseHandle(DiskA);
+        goto Cleanup;
+    }
+
+    /* B: the same image through a second open, attached while A's drive is empty */
+    Error = OpenIso(Path, &DiskB);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = AttachVirtualDisk(DiskB, NULL, ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY, 0, NULL, NULL);
+        ok_dec(Error, ERROR_SUCCESS);
+        LetterB = (Error == ERROR_SUCCESS) ? DriveOf(DiskB) : 0;
+    }
+    ok(LetterB != 0 && LetterB != LetterA, "second attach: %c:, first %c:\n", LetterB ? LetterB : L'?', LetterA);
+    if (LetterB != 0 && LetterB != LetterA)
+    {
+        /* each handle finds its own drive */
+        ok_dec(DriveOf(DiskA), LetterA);
+        ok_dec(DriveOf(DiskB), LetterB);
+
+        /* the detach of A removes A's drive and leaves B's drive alone */
+        Error = DetachVirtualDisk(DiskA, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+        ok_dec(Error, ERROR_SUCCESS);
+        for (Tries = 0; Tries < 30 && DriveExists(LetterA); Tries++)
+            Sleep(100);
+        ok(!DriveExists(LetterA), "drive %c: is still there after its detach\n", LetterA);
+        ok(DriveExists(LetterB), "drive %c: went with the detach of %c:\n", LetterB, LetterA);
+        ok_dec(ReadAndCheck(LetterB), FILE_SIZE);
+        ok_dec(DriveOf(DiskB), LetterB);
+
+        /* and B's own detach still works */
+        Error = DetachVirtualDisk(DiskB, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+        ok_dec(Error, ERROR_SUCCESS);
+        for (Tries = 0; Tries < 30 && DriveExists(LetterB); Tries++)
+            Sleep(100);
+        ok(!DriveExists(LetterB), "drive %c: is still there after its detach\n", LetterB);
+    }
+    else
+    {
+        DetachVirtualDisk(DiskA, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+        if (DiskB != NULL)
+            DetachVirtualDisk(DiskB, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+    }
+    CloseHandle(DiskA);
+    if (DiskB != NULL)
+        CloseHandle(DiskB);
+    Error = FileLockState(Path, &Renamed, &DeleteOpen);
+    ok(Renamed && DeleteOpen, "the image is still locked after both detaches: %lu\n", Error);
+
+Cleanup:
+    ok(DeleteFileW(Path), "the image cannot be deleted: %lu\n", GetLastError());
     HeapFree(GetProcessHeap(), 0, Iso);
 }
 
@@ -878,9 +1162,11 @@ Cleanup:
  *    the shell gets SHCNE_DRIVEADD.
  *  - DetachVirtualDisk: DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_VOLUME, dbcv_flags 0; the shell gets SHCNE_MEDIAREMOVED and
  *    SHCNE_DRIVEREMOVED; the letter is gone 15-47 ms after the call.
- * Not done by this implementation, and so not tested (differs from Windows): the Eject verb keeps the letter there
- * (DBT_DEVICEREMOVECOMPLETE with DBTF_MEDIA, SHCNE_MEDIAREMOVED, the letter stays until the image is detached; R-19 E3);
- * the end of the owner process, windows of another session.
+ * The Eject verb: an image with an owner keeps its letter, an empty drive, until it is detached, an
+ * image with no owner is detached by the eject: ShellEject and ShellEjectOwner test that. The events of
+ * the Eject verb are sent by the shell (CDrivesFolder), not by the virtual disk API: shell32_apitest tests those.
+ * Not done by this implementation, and so not tested (differs from Windows): the end of the owner process,
+ * windows of another session, DBT_DEVNODES_CHANGED, the extended shell event 0x04000000.
  */
 /*
  * No time is asserted for the calls themselves: DetachVirtualDisk on Windows 10 takes 38-42 ms (mean) and 109 ms at most,

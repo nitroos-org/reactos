@@ -8,6 +8,8 @@ extern void func_DamagedIso(void);
 extern void func_AttachDetach(void);
 extern void func_MountCycles(void);
 extern void func_ShellEject(void);
+extern void func_ShellEjectOwner(void);
+extern void func_ShellEjectOwnerSecond(void);
 extern void func_DriveRemoval(void);
 extern void func_UdfRemoval(void);
 extern void func_UdfRemount(void);
@@ -23,6 +25,8 @@ const struct test winetest_testlist[] =
     { "AttachDetach", func_AttachDetach },
     { "MountCycles", func_MountCycles },
     { "ShellEject", func_ShellEject },
+    { "ShellEjectOwner", func_ShellEjectOwner },
+    { "ShellEjectOwnerSecond", func_ShellEjectOwnerSecond },
     { "DriveRemoval", func_DriveRemoval },
     { "UdfRemoval", func_UdfRemoval },
     { "UdfRemount", func_UdfRemount },
