@@ -535,49 +535,58 @@ static BOOL pe32_normalize(BYTE *buf, size_t size, ULONG flags, ULONG base, ULON
  *     table can be longer than the old one: it is cut at the end of the raw data of the
  *     section, in the middle of a block if need be (rows: armsvc.exe); if it is shorter
  *     the old bytes stay after it.
- *  Calls and jumps are left alone (rows: the real patches of Adobe Reader, found by the
- *  differences to the output of Windows) when
- *   - the instruction overlaps a relocated field (it is data: a pointer table),
- *   - it ends at the virtual size of its section,
+ *  Calls and jumps are left alone when
+ *   - the instruction overlaps a relocated field (it is data: a pointer table), or its target is
+ *     the first byte of one (rows pe32_synth: jump_reloc_target, pe32_rules: ra),
+ *   - it ends at the virtual size of its section (found by the differences to the output of Windows
+ *     for real patches of Adobe Reader; no synthetic row),
  *   - its end is in the first bytes of a span and the target in the last bytes of the span
- *     before it, and both ranges overlap in the new file by at most 0x1000 bytes,
- *   - the target is below the first point and below the new address of the first point: this
- *     one is only tried after the walk without it did not give the CRC (the rule is a guess
- *     from one file and is wrong for another);
+ *     before it, and both ranges overlap in the new file by at most 0x1000 bytes (same origin as
+ *     the previous rule; the limit is the best fit to the patches that were checked),
+ *   - the file offset of its first byte or of its target is in the range of the certificate table
+ *     entry of the data directories (rift_skip_range; measured for E8, E9 and 0F 8x, rows pe32_synth: *_cert_*,
+ *     rows pe32_rules: c2);
  *  and for the bytes EB 0F 8x the walk goes on at the 0F, so that the conditional jump there is
  *  found (EB 0F is a short jump of two bytes, but the walk of Windows does not skip the 0F
- *  in this case; the other displacements are skipped).
+ *  in this case; the other displacements are skipped; found by the output of Windows for real
+ *  patches, no synthetic row).
  *  Where the walk of Windows takes other bytes for an instruction than the x86 lengths say (found
  *  by comparing, byte for byte, the old data the LZX stream copies with the output of
- *  ApplyPatchToFileW for four files of Adobe Reader whose patches failed: every byte that differed
- *  was explained by these rules, see the tests pe32_rules):
- *   - an instruction of two bytes whose second byte is E9, or whose second and third bytes are 0F 8B,
- *     and that jump has its target in a section with code: the walk goes on at the second byte (the
- *     ModRM byte E9 of "or ebp, ecx"; a short jump with the displacement 0F before 8B). Not for
- *     0F 8D, 0F 81 or 0F 89 (rows: the same files, where Windows left them alone);
- *   - after a return (C3), after a jump (E9) that does not move, and after a call (E8) when the
- *     stream translates calls, the bytes from the one after the opcode up to the end of the next
- *     instruction are searched for E9 (E8 if calls are not translated) or 0F 80 to 0F 8F with a
- *     target in code: the first one found is a jump (moved as any other) and the walk goes on
- *     after it; if there is none the walk goes on with the next instruction (rows: the adjustor
- *     thunks "83 E9 xx E9 rel" after a return or a jump, an E9 in the operand of a call).
- *  A patch whose second option word has 0x20 (a file with resources only and no relocation table
- *  in the rows; 0x10 on all the code patches) does not move the resource tree; instead the raw
- *  data of every section is scanned byte by byte for 32-bit values that are the image base plus
- *  an RVA inside a section, each one is moved like a relocated address and the scan goes on after
- *  it (rows: the 907 positions of the old data of AcroRd32Res.dll that differed; a value that is
- *  the image base itself is not taken, the scan goes on at the next byte).
- *  A span of the table (from one point to the next) in which the new file has less room
- *  than the old one by more than a limit is not used for calls and jumps; no limit and a
- *  limit of 4 KiB are tried in this order, the first one for which the CRC of the new file is
- *  right is taken.
- *  That limit is only the best fit to the patches that were checked, the real rule is not
- *  known (it is not a limit on that overlap: Windows does move addresses in some spans with
- *  a larger one and not in others): patches that need the other behaviour fail the CRC
- *  check of the result.
- *  Found by comparing the output of the decoder without it with the output of
- *  ApplyPatchToFile for files made by CreatePatchFile (and for those files with other
- *  tables in the patch), and checked by the CRCs of patches of a real application.
+ *  ApplyPatchToFileW for four files of Adobe Reader whose patches failed; every byte that differed
+ *  was explained by these rules):
+ *   - an instruction that has no 32-bit operand of its own (it is not E8 or E9 with an operand, nor 0F 80 to 0F 8F;
+ *     a short jump such as EB E9 still takes the rule) and whose second byte is E9 (the ModRM byte E9
+ *     of "83 E9 xx xx xx xx", "or ebp, ecx"), or whose last byte before 8B is a ModRM byte 0F (a
+ *     short jump with the displacement 0F before 8B), and that jump has its target in a section with
+ *     code: the walk goes on at the second byte. An instruction that is a call or a jump with E9 as the
+ *     first byte of its operand ("E8 E9 xx xx xx", "E9 E9 ...", "3E E9 ...") is moved once as a whole
+ *     (rows: modrm_e9, jcc_8b, c1). Not for 0F 8D, 0F 81 or 0F 89 (the same files, where Windows left
+ *     them alone);
+ *   - after a return (C3), after a jump (E9) that does not move because its target has the shift of its
+ *     end, and after a call (E8) when the stream translates calls, the bytes from the one after the
+ *     opcode up to the end of the next instruction are searched for E9 (E8 if calls are not translated) or
+ *     0F 80 to 0F 8F with a target in code: the first one found is a jump (moved as any other) and the
+ *     walk goes on after it; if there is none the walk goes on with the next instruction (the adjustor
+ *     thunks "83 E9 xx E9 rel" after a return or a jump, an E9 in the operand of a call: rows of real
+ *     patches only). Measured: a jump that is left alone because of the certificate range does not start
+ *     the search (row c4). Not measured: the same for the other rules that leave a jump alone (a relocated
+ *     field, the end of the section, the small overlap).
+ *  A patch whose second option word has 0x20 (0x10 on all the code patches) does not move the resource
+ *  tree. If the address of the relocation table in the data directories is 0, the raw data of every
+ *  section is scanned byte by byte for 32-bit values that are the image base plus an RVA inside a section,
+ *  each one is moved like a relocated address and the scan goes on after it (a value that is the image base
+ *  itself is not taken, the scan goes on at the next byte; rows: the 907 positions of the old data of
+ *  AcroRd32Res.dll, rows pe32_rules: s_va0). With an address nothing is scanned (measured: a relocated field moves
+ *  once, an unrelocated pointer stays, also with a table size of 0: rows s_rel, s_sz0). Not measured: whether a
+ *  file with 0x20 and a relocation table has its resource tree moved.
+ *  The relocation table is cut when it is longer than the raw data (see pe32_rift_transform): the block that
+ *  the end cuts keeps its whole entries (rows pe32_rules: c_*).
+ *  A header that sets PATCH_OPTION_NO_REBASE without PATCH_OPTION_NO_RESTIMEFIX, or an option bit
+ *  that is not known (the bits 0x8, 0x08000000 and 0x40000000 were measured), is ERROR_PATCH_CORRUPT.
+ *  Found by comparing the output of the decoder with the output of ApplyPatchToFile for files made by
+ *  CreatePatchFile (and for those files with other tables in the patch) and for synthetic patches made by a
+ *  tool of the project, and checked by the CRCs of 459 patches of a real application (the CRC of the result
+ *  decides: a patch whose result is not the new file is ERROR_PATCH_WRONG_FILE; there is no other try).
  */
 
 /* One point of the rift table: from this old address on, addresses of the new file are
@@ -1188,9 +1197,9 @@ static void rift_calls(const struct pe32_view *v, const struct rift_ctx *r, UINT
                 }
                 else if (code[i] == 0xe8 && length == 5 && e8_translated)
                     search_next = TRUE;
-                /* an instruction of two or more bytes that is not itself a call or jump and whose second byte is E9 (the
-                 * ModRM byte of 83 E9 04, 2B E9, D1 E9 ...) and whose four bytes after it point into code: the walk goes
-                 * on at the second byte, as a jump. A call or jump ("E8 E9 xx xx xx", "3E E9 ...") is moved once, whole. */
+                /* an instruction of two or more bytes that has no 32-bit operand of its own (a short jump such as EB E9 is one
+                 * of these) and whose second byte is E9 (the ModRM byte of 83 E9 04, 2B E9, D1 E9 ...) and whose four
+                 * bytes after it point into code: the walk goes on at the second byte, as a jump. A call or jump ("E8 E9 xx xx xx", "3E E9 ...") is moved once, whole. */
                 if (!rel && length >= 2 && code[i + 1] == 0xe9 && code[i] != 0x0f && code[i] != 0x66 && code[i] != 0x67
                     && code[i] != 0xf0 && code[i] != 0xf2 && code[i] != 0xf3
                     && rift_target_in_code(v, code, raw_size, va, i + 1, 1, 5, image_size))
@@ -2297,8 +2306,12 @@ DWORD apply_patch_to_file_by_buffers(const BYTE *patch_file_view, const ULONG pa
 
     if (ph.patched_crc32 != compute_target_crc32(file_info, decode_buf + ref_size, ph.patched_size))
     {
+#ifdef __REACTOS__
         /* the data decodes, the result is not the file of the patch: Windows says wrong file, not corrupt */
         err = ERROR_PATCH_WRONG_FILE;
+#else
+        err = ERROR_PATCH_CORRUPT;
+#endif
         goto free_decode_buf;
     }
 
