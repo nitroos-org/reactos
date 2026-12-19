@@ -277,8 +277,9 @@ union ftmarshaler_data
 };
 
 /* The data written for an in-process destination holds a pointer valid only in this process. Its GUID field carries
- * a secret made once per process, with Data1 bound to the destination context, so that data this process did not
- * write is refused before the pointer is used. */
+ * a tag: a keyed hash of the destination context, the marshal flags and the pointer, keyed with a secret made once
+ * per process that never leaves it. Data this process did not write for that very pointer is refused before the
+ * pointer is used. */
 static INIT_ONCE ftmarshaler_secret_once = INIT_ONCE_STATIC_INIT;
 static GUID ftmarshaler_secret;
 
@@ -288,21 +289,97 @@ static BOOL WINAPI ftmarshaler_make_secret(INIT_ONCE *once, void *param, void **
     return status == RPC_S_OK || status == RPC_S_UUID_LOCAL_ONLY;
 }
 
-static BOOL ftmarshaler_get_tag(DWORD dest_context, GUID *tag)
+/* SipHash-2-4 with a 128-bit result (Aumasson and Bernstein): a keyed hash made for short messages */
+static UINT64 sip_rotl(UINT64 x, int b)
 {
+    return (x << b) | (x >> (64 - b));
+}
+
+static UINT64 sip_load(const BYTE *p)
+{
+    UINT64 v = 0;
+    int i;
+
+    for (i = 7; i >= 0; i--)
+        v = (v << 8) | p[i];
+    return v;
+}
+
+#define SIP_ROUND(v0, v1, v2, v3) do { \
+    v0 += v1; v1 = sip_rotl(v1, 13); v1 ^= v0; v0 = sip_rotl(v0, 32); \
+    v2 += v3; v3 = sip_rotl(v3, 16); v3 ^= v2; \
+    v0 += v3; v3 = sip_rotl(v3, 21); v3 ^= v0; \
+    v2 += v1; v1 = sip_rotl(v1, 17); v1 ^= v2; v2 = sip_rotl(v2, 32); } while (0)
+
+static void siphash128(const BYTE key[16], const BYTE *in, SIZE_T len, BYTE out[16])
+{
+    UINT64 k0 = sip_load(key), k1 = sip_load(key + 8), m, b;
+    UINT64 v0 = 0x736f6d6570736575ull ^ k0, v1 = 0x646f72616e646f6dull ^ k1;
+    UINT64 v2 = 0x6c7967656e657261ull ^ k0, v3 = 0x7465646279746573ull ^ k1;
+    SIZE_T i, left = len & 7;
+    int r;
+
+    v1 ^= 0xee;
+    for (i = 0; i + 8 <= len; i += 8)
+    {
+        m = sip_load(in + i);
+        v3 ^= m;
+        SIP_ROUND(v0, v1, v2, v3);
+        SIP_ROUND(v0, v1, v2, v3);
+        v0 ^= m;
+    }
+    b = (UINT64)len << 56;
+    while (left--)
+        b |= (UINT64)in[i + left] << (8 * left);
+    v3 ^= b;
+    SIP_ROUND(v0, v1, v2, v3);
+    SIP_ROUND(v0, v1, v2, v3);
+    v0 ^= b;
+    v2 ^= 0xee;
+    for (r = 0; r < 4; r++)
+        SIP_ROUND(v0, v1, v2, v3);
+    b = v0 ^ v1 ^ v2 ^ v3;
+    for (r = 0; r < 8; r++)
+        out[r] = (BYTE)(b >> (8 * r));
+    v1 ^= 0xdd;
+    for (r = 0; r < 4; r++)
+        SIP_ROUND(v0, v1, v2, v3);
+    b = v0 ^ v1 ^ v2 ^ v3;
+    for (r = 0; r < 8; r++)
+        out[8 + r] = (BYTE)(b >> (8 * r));
+}
+
+static BOOL ftmarshaler_make_tag(DWORD dest_context, DWORD mshlflags, UINT64 value, GUID *tag)
+{
+    BYTE msg[16];
+
     if (!InitOnceExecuteOnce(&ftmarshaler_secret_once, ftmarshaler_make_secret, NULL, NULL))
         return FALSE;
-    *tag = ftmarshaler_secret;
-    tag->Data1 ^= dest_context;
+    memcpy(msg, &dest_context, sizeof(dest_context));
+    memcpy(msg + 4, &mshlflags, sizeof(mshlflags));
+    memcpy(msg + 8, &value, sizeof(value));
+    siphash128((const BYTE *)&ftmarshaler_secret, msg, sizeof(msg), (BYTE *)tag);
     return TRUE;
+}
+
+/* compares in a time that does not depend on where the tags differ */
+static BOOL ftmarshaler_same_tag(const GUID *a, const GUID *b)
+{
+    const BYTE *pa = (const BYTE *)a, *pb = (const BYTE *)b;
+    BYTE diff = 0;
+    unsigned int i;
+
+    for (i = 0; i < sizeof(GUID); i++)
+        diff |= pa[i] ^ pb[i];
+    return !diff;
 }
 
 /* reads the data of an in-process marshal; S_OK only for complete data this process wrote */
 static HRESULT ftmarshaler_read_data(IStream *stream, DWORD *mshlflags, union ftmarshaler_data *data)
 {
-    GUID tag, secret;
-    DWORD context;
+    GUID tag, inproc, crossctx;
     ULONG read;
+    BOOL match;
 
     if (IStream_Read(stream, mshlflags, sizeof(*mshlflags), &read) != S_OK || read != sizeof(*mshlflags))
         return STG_E_READFAULT;
@@ -311,12 +388,11 @@ static HRESULT ftmarshaler_read_data(IStream *stream, DWORD *mshlflags, union ft
     if (IStream_Read(stream, &tag, sizeof(tag), &read) != S_OK || read != sizeof(tag))
         return STG_E_READFAULT;
 
-    if (!ftmarshaler_get_tag(0, &secret))
+    if (!ftmarshaler_make_tag(MSHCTX_INPROC, *mshlflags, data->value, &inproc) ||
+        !ftmarshaler_make_tag(MSHCTX_CROSSCTX, *mshlflags, data->value, &crossctx))
         return E_UNEXPECTED;
-    context = tag.Data1 ^ secret.Data1;
-    if (memcmp(&tag.Data2, &secret.Data2, sizeof(tag) - FIELD_OFFSET(GUID, Data2)) ||
-        (context != MSHCTX_INPROC && context != MSHCTX_CROSSCTX) ||
-        (sizeof(void *) < sizeof(data->value) && (data->value >> 32)))
+    match = ftmarshaler_same_tag(&tag, &inproc) | ftmarshaler_same_tag(&tag, &crossctx);
+    if (!match || (sizeof(void *) < sizeof(data->value) && (data->value >> 32)))
     {
         WARN("marshal data not written by this process\n");
         return E_INVALIDARG;
@@ -363,13 +439,16 @@ static HRESULT WINAPI ftmarshaler_MarshalInterface(IMarshal *iface, IStream *str
         union ftmarshaler_data data;
         GUID unknown_guid;
 
-        if (!ftmarshaler_get_tag(dest_context, &unknown_guid))
-            return E_UNEXPECTED;
-
         data.value = 0;
         hr = IUnknown_QueryInterface((IUnknown *)pv, riid, (void **)&data.object);
         if (FAILED(hr))
             return hr;
+
+        if (!ftmarshaler_make_tag(dest_context, mshlflags, data.value, &unknown_guid))
+        {
+            IUnknown_Release(data.object);
+            return E_UNEXPECTED;
+        }
 
         /* don't hold a reference to table-weak marshaled interfaces */
         if (mshlflags & MSHLFLAGS_TABLEWEAK)
