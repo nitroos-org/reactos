@@ -389,7 +389,11 @@ test_list_view(void)
     ok(LogContains("C.DBLCLICK:2"), "MMCN_DBLCLICK reached the snap-in\n");
 
     /* sorting by the text of a column */
+    /* the texts come from the snap-in once per item, before the sort: not from inside the comparison */
+    int AsksBefore = LogCount("C.GetDisplayInfo:str");
     ok(g_Test.Result->Sort(0, 0, 0) == S_OK, "Sort\n");
+    ok(LogCount("C.GetDisplayInfo:str") - AsksBefore == 1, "the snap-in was asked for the text of its one callback item once: %d\n",
+       LogCount("C.GetDisplayInfo:str") - AsksBefore);
     ok(S.TextAt(0, 0) == L"alpha" && S.TextAt(1, 0) == L"cb0-3" && S.TextAt(2, 0) == L"gamma",
        "sorted ascending: %S %S %S\n", (PCWSTR)S.TextAt(0, 0), (PCWSTR)S.TextAt(1, 0), (PCWSTR)S.TextAt(2, 0));
     ok(g_Test.Result->Sort(0, RSI_DESCENDING, 0) == S_OK, "Sort descending\n");
