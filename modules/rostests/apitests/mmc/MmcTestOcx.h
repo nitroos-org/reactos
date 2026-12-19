@@ -23,6 +23,12 @@ struct IHostTestOcx : public IUnknown
 #define HOST_TEST_OCX_HOOK_MSG (WM_APP + 0x31)
 extern void (*g_OcxMessageHook)(HWND);
 
+/* Called (once) from inside the control's SetObjectRects, that is, when the host gave the control a new rectangle */
+extern void (*g_OcxRectsHook)(void);
+
+/* How many times the host side took the control's client site away (ATL does that when its window goes) */
+extern int g_OcxSiteCleared;
+
 #define HOST_TEST_OCX_CLASS L"MmcHostTestOcx"
 
 BOOL RegisterHostTestOcx(DWORD *pCookie);

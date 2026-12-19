@@ -72,11 +72,16 @@ CSnapinCacheEntry::CSnapinCacheEntry(const CAtlString& guidString, const CAtlStr
             DeleteObject(hLargeImage);
         }
 
-        hr = pSnapinAbout->GetSnapinImage(&m_hIcon);
+        /* the icon is copied: the entry outlives the about object, and what the object gave is its own */
+        HICON hIcon = NULL;
+        hr = pSnapinAbout->GetSnapinImage(&hIcon);
+        if (SUCCEEDED(hr) && hIcon != NULL)
+            m_hIcon = CopyIcon(hIcon);
     }
 }
 
 CSnapinCacheEntry::~CSnapinCacheEntry()
 {
-    DeleteObject(m_hIcon);
+    if (m_hIcon)
+        DestroyIcon(m_hIcon);
 }

@@ -57,8 +57,6 @@ private:
     enum { MENU_CONTEXT = 0, MENU_ACTION = 1 };
     SNAPINMENU m_Menus[2];
 
-    /* Commands of snap-ins that are running (they may run a modal loop); what must outlive them is released after the last one */
-    UINT m_Busy;
     BOOL m_bResultDeferred;
 
     LISTVIEW_MODE m_ListViewMode;
@@ -128,7 +126,6 @@ private:
     VOID ReleaseSnapinMenu(int Which);
     UINT AddSnapinMenu(int Which, HMENU hMenu, LONG_PTR Handle, BOOL bViewItems);
     VOID RunSnapinCommand(int Which, UINT Id);
-    VOID ReleaseDeferred();
     VOID RemoveSnapinMenu(HMENU hMenu, int Start, UINT Count);
     LONG_PTR SelectedHandle();
     HTREEITEM FindTreeItem(HTREEITEM hFirst, LONG_PTR Handle);

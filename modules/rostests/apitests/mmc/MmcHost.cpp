@@ -1322,6 +1322,18 @@ test_console_program(PCWSTR pMode)
             ok(pPumped != NULL && pClosed != NULL && pPumped < pClosed,
                "the Add/Remove Snap-in dialog ran while a call into a snap-in was running\n");
         }
+        if (wcscmp(pMode, L"prompt") == 0)
+        {
+            /* The frame was a button on the task bar and was asked to close three times from outside while the prompt was up.
+               Measured on Windows 10 (Disk Management's Format dialog): the frame is disabled while the prompt is up, the
+               close requests change nothing visible, the minimized frame is not restored, and the console closes once the
+               prompt is answered. */
+            ok(strstr(Log, "Prompt frame enabled 0 iconic 1 prompt enabled 1") != NULL,
+               "while the prompt was up the frame was disabled and stayed minimized, the prompt could be answered\n");
+            const char *pAnswered = strstr(Log, "Prompt answered");
+            const char *pPumped = strstr(Log, "Pumped alive");
+            ok(pAnswered != NULL && strstr(Log, "Prompt returned") != NULL && pPumped != NULL, "the prompt was answered and the call returned\n");
+        }
         goto cleanup;
     }
 
@@ -1361,6 +1373,140 @@ cleanup:
     DeleteFileW(szLog);
 }
 
+static BOOL g_QueryHookBusy;
+static int g_QueryHookCalls;
+
+static void
+query_hook(REFIID riid)
+{
+    if (IsEqualIID(riid, IID_IExtendContextMenu))
+    {
+        g_QueryHookCalls++;
+        g_QueryHookBusy = CHostBusy::IsBusy();
+    }
+}
+
+/* asking the snap-in for its menu interface is a call into it */
+static void
+test_extend_menu_is_a_call(void)
+{
+    ResetHostTest();
+
+    CTestHost Host;
+    CScopeTree Tree(&Host);
+    CSnapinInstance *pInstance = NULL;
+    CScopeNode *pRoot = NULL;
+
+    ok(CSnapinInstance::Create(CLSID_HostTestSnapin, &Tree, &pInstance) == S_OK, "create\n");
+    ok(Tree.CreateStaticNode(pInstance, NULL, L"Root", 0, 0, &pRoot) == S_OK, "static node\n");
+    pInstance->SetStaticNode(pRoot->Handle);
+    ok(pInstance->Initialize() == S_OK, "initialize\n");
+
+    g_QueryHookCalls = 0;
+    g_QueryHookBusy = FALSE;
+    g_Test.QueryHook = query_hook;
+    IExtendContextMenu *pExtend = NULL;
+    HRESULT hr = pInstance->QueryExtendContextMenu(&pExtend);
+    g_Test.QueryHook = NULL;
+    ok(hr == E_NOINTERFACE && pExtend == NULL, "the test snap-in has no menu: 0x%lx\n", hr);
+    ok(g_QueryHookCalls == 1, "the snap-in was asked once: %d\n", g_QueryHookCalls);
+    ok(g_QueryHookBusy, "the question counted as a call into the snap-in\n");
+    ok(!CHostBusy::IsBusy(), "and the count is back at zero\n");
+
+    pInstance->Shutdown();
+    delete pInstance;
+}
+
+static int g_IdleRuns;
+static int g_IdleOrder[300];
+
+static void
+idle_thunk(void *pArg)
+{
+    if (g_IdleRuns < 300)
+        g_IdleOrder[g_IdleRuns] = (int)(INT_PTR)pArg;
+    g_IdleRuns++;
+}
+
+/* what waits for the end of a call is run once, in order, and only when the count is back at zero.
+   This row does not fail without the change it goes with: that change is only in the branch for "no memory to queue
+   it", which the row cannot reach. It guards the queue as it is. */
+static void
+test_idle_queue(void)
+{
+    g_IdleRuns = 0;
+    CHostBusy::WhenIdle(idle_thunk, (void *)(INT_PTR)-1);
+    ok(g_IdleRuns == 1 && g_IdleOrder[0] == -1, "with no call on the stack it runs at once\n");
+
+    g_IdleRuns = 0;
+    {
+        CBusyScope Outer;
+        for (int i = 0; i < 200; i++)
+            CHostBusy::WhenIdle(idle_thunk, (void *)(INT_PTR)i);
+        {
+            CBusyScope Inner;
+        }
+        ok(g_IdleRuns == 0, "nothing runs while a call is still on the stack: %d\n", g_IdleRuns);
+    }
+    ok(g_IdleRuns == 200, "all of them ran: %d\n", g_IdleRuns);
+    BOOL bOrder = TRUE;
+    for (int i = 0; i < 200 && i < g_IdleRuns; i++)
+        if (g_IdleOrder[i] != i)
+            bOrder = FALSE;
+    ok(bOrder, "in the order they came\n");
+    ok(!CHostBusy::IsBusy(), "the count is back at zero\n");
+}
+
+static int g_CloseMessages;
+
+static LRESULT CALLBACK
+count_close_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    if (Msg == WM_USER + 7)
+        g_CloseMessages++;
+    return DefWindowProcW(hWnd, Msg, wParam, lParam);
+}
+
+/* a second ask to close, while the first one waits, is not kept */
+static void
+test_post_once(void)
+{
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = count_close_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"MmcHostPostOnce";
+    RegisterClassW(&wc);
+    HWND hWnd = CreateWindowW(wc.lpszClassName, L"", WS_OVERLAPPED, 0, 0, 10, 10, NULL, NULL, wc.hInstance, NULL);
+    ok(hWnd != NULL, "the window\n");
+    if (!hWnd)
+        return;
+
+    g_CloseMessages = 0;
+    {
+        CBusyScope Busy;
+        CHostBusy::PostWhenIdleOnce(hWnd, WM_USER + 7, 0, 0);
+        CHostBusy::PostWhenIdleOnce(hWnd, WM_USER + 7, 0, 0);
+        CHostBusy::PostWhenIdleOnce(hWnd, WM_USER + 7, 1, 0);       /* another message is kept */
+        CHostBusy::PostWhenIdleOnce(hWnd, WM_USER + 7, 0, 0);
+    }
+    MSG Msg;
+    while (PeekMessageW(&Msg, hWnd, 0, 0, PM_REMOVE))
+        DispatchMessageW(&Msg);
+    ok(g_CloseMessages == 2, "one for each different message: %d\n", g_CloseMessages);
+
+    /* with no call on the stack it is sent as it comes, every time */
+    g_CloseMessages = 0;
+    CHostBusy::PostWhenIdleOnce(hWnd, WM_USER + 7, 0, 0);
+    CHostBusy::PostWhenIdleOnce(hWnd, WM_USER + 7, 0, 0);
+    while (PeekMessageW(&Msg, hWnd, 0, 0, PM_REMOVE))
+        DispatchMessageW(&Msg);
+    ok(g_CloseMessages == 2, "not busy: %d\n", g_CloseMessages);
+
+    DestroyWindow(hWnd);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+}
+
 START_TEST(MmcHost)
 {
     DWORD Cookies[3] = { 0, 0, 0 };
@@ -1371,6 +1517,8 @@ START_TEST(MmcHost)
     test_handle_table_reuse_order();
     test_handle_table_limits();
     test_base64();
+    test_idle_queue();
+    test_post_once();
     test_console_file_reading();
 
     if (!register_snapin_key(CLSID_HostTestSnapin, TRUE) || !register_snapin_key(CLSID_HostTestNoStandAlone, FALSE))
@@ -1394,10 +1542,12 @@ START_TEST(MmcHost)
         test_persistence();
         test_shutdown_order();
         test_failed_initialize();
+        test_extend_menu_is_a_call();
         test_console_program(NULL);
         test_console_program(L"close");
         test_console_program(L"new");
         test_console_program(L"add");
+        test_console_program(L"prompt");
     }
     else
         skip("cannot register the test classes\n");

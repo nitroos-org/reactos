@@ -38,6 +38,7 @@ struct HOST_TEST_STATE
     int ResultMode;                 /* 0 stub component, 1 list view, 2 ActiveX view */
     BOOL UseComponent2;             /* the component answers IComponent2 (GetResultViewType2) */
     BOOL BadViewType;               /* IComponent: GetResultViewType answers a string in braces that is no class id */
+    BOOL LowerViewType;             /* ActiveX mode: the class id comes in lower case */
     BOOL NoColumns;                 /* list mode: the snap-in sets no column */
     int Components;                 /* IComponent objects created */
     IConsole2 *ViewConsole;         /* what the component got in Initialize */
@@ -50,6 +51,7 @@ struct HOST_TEST_STATE
     HRESULT ImageHr[2];             /* what the icon and the strip calls in MMCN_ADD_IMAGES returned */
     LPARAM LastViewChangeArg;
     LONG_PTR LastViewChangeHint;
+    void (*QueryHook)(REFIID);      /* called from inside QueryInterface of the component data */
     void (*SelectHook)(void *);     /* called from inside MMCN_SELECT of a component */
     void *HookArg;
 };

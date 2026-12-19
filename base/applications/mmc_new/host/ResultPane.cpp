@@ -1009,7 +1009,7 @@ CResultPane::CResultPane(CScopeTree *pTree, IResultHost *pHost)
     , m_SortColumn(0)
     , m_bSortDescending(FALSE)
     , m_hControlWnd(NULL)
-    , m_bActive(FALSE)
+    , m_hGuardedHost(NULL)
 {
     SetRectEmpty(&m_Rect);
 }
@@ -1133,6 +1133,7 @@ CResultPane::GetComponent(CSnapinInstance *pInstance, SLOT **ppSlot)
     Slot.pInstance = pInstance;
     Slot.pComponent = pComponent;
     Slot.pConsole = pConsole;
+    Slot.bActive = FALSE;
     m_SlotCount++;
     pInstance->AddObserver(this);
 
@@ -1220,10 +1221,14 @@ CResultPane::Activate(BOOL bActivate)
     CBusyScope Busy;
 
     /* The window procedure can get WM_MDIACTIVATE twice for one change (measured here: two FALSE and two TRUE for one
-       switch of windows). The snap-in hears each change once. */
-    if (m_CurrentNode == 0 || m_pCurDataObject == NULL || m_bActive == bActivate)
+       switch of windows). The snap-in hears each change once, and hears that the window is not active only after it was
+       told that it is: what was told is kept for each component, not for the pane. */
+    if (m_CurrentNode == 0 || m_pCurDataObject == NULL || m_pCurOwner == NULL)
         return;
-    m_bActive = bActivate;
+    SLOT *pSlot = FindSlot(m_pCurOwner);
+    if (pSlot == NULL || pSlot->bActive == bActivate)
+        return;
+    pSlot->bActive = bActivate;
 
     IDataObject *pDataObject = m_pCurDataObject;
     pDataObject->AddRef();
@@ -1305,39 +1310,60 @@ ControlGuardProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
     return CallWindowProcW(pOrig, hWnd, Msg, wParam, lParam);
 }
 
+static BOOL
+GuardWindow(HWND hWnd)
+{
+    if (hWnd == NULL || !IsWindow(hWnd) || GetPropW(hWnd, g_GuardProp) != NULL)
+        return FALSE;
+    WNDPROC pOrig = (WNDPROC)GetWindowLongPtrW(hWnd, GWLP_WNDPROC);
+    if (!SetPropW(hWnd, g_GuardProp, (HANDLE)pOrig))
+        return FALSE;
+    SetWindowLongPtrW(hWnd, GWLP_WNDPROC, (LONG_PTR)ControlGuardProc);
+    return TRUE;
+}
+
+/* A window procedure put on top of ours in the meantime (or taken away again) is left alone. */
+static void
+UnguardWindow(HWND hWnd)
+{
+    if (hWnd == NULL || !IsWindow(hWnd))
+        return;
+    WNDPROC pOrig = (WNDPROC)GetPropW(hWnd, g_GuardProp);
+    if (pOrig == NULL)
+        return;
+    if ((WNDPROC)GetWindowLongPtrW(hWnd, GWLP_WNDPROC) == ControlGuardProc)
+    {
+        SetWindowLongPtrW(hWnd, GWLP_WNDPROC, (LONG_PTR)pOrig);
+        RemovePropW(hWnd, g_GuardProp);
+    }
+    /* else: another procedure sits on top of the wrapper and the wrapper stays in the chain; it needs its property to
+       find the procedure below it, so both stay until the window goes (the wrapper takes the property off then) */
+}
+
 void
 CResultPane::GuardControlWindow()
 {
     IOleInPlaceObject *pInPlace = NULL;
     HWND hWnd = NULL;
 
+    /* the window that holds the control: the layout of it reaches the control, and so do its other messages */
+    if (GuardWindow(m_hOcxHost))
+        m_hGuardedHost = m_hOcxHost;
+
     if (m_pControl == NULL || FAILED(m_pControl->QueryInterface(IID_IOleInPlaceObject, (void **)&pInPlace)))
         return;
-    if (SUCCEEDED(pInPlace->GetWindow(&hWnd)) && hWnd && IsWindow(hWnd) && GetPropW(hWnd, g_GuardProp) == NULL)
-    {
-        WNDPROC pOrig = (WNDPROC)GetWindowLongPtrW(hWnd, GWLP_WNDPROC);
-        if (SetPropW(hWnd, g_GuardProp, (HANDLE)pOrig))
-        {
-            SetWindowLongPtrW(hWnd, GWLP_WNDPROC, (LONG_PTR)ControlGuardProc);
-            m_hControlWnd = hWnd;
-        }
-    }
+    if (SUCCEEDED(pInPlace->GetWindow(&hWnd)) && GuardWindow(hWnd))
+        m_hControlWnd = hWnd;
     pInPlace->Release();
 }
 
 void
 CResultPane::UnguardControlWindow()
 {
-    if (m_hControlWnd && IsWindow(m_hControlWnd))
-    {
-        WNDPROC pOrig = (WNDPROC)GetPropW(m_hControlWnd, g_GuardProp);
-        if (pOrig && (WNDPROC)GetWindowLongPtrW(m_hControlWnd, GWLP_WNDPROC) == ControlGuardProc)
-        {
-            SetWindowLongPtrW(m_hControlWnd, GWLP_WNDPROC, (LONG_PTR)pOrig);
-            RemovePropW(m_hControlWnd, g_GuardProp);
-        }
-    }
+    UnguardWindow(m_hControlWnd);
     m_hControlWnd = NULL;
+    UnguardWindow(m_hGuardedHost);
+    m_hGuardedHost = NULL;
 }
 
 void
@@ -1385,8 +1411,16 @@ CResultPane::CreateControl(PCWSTR pszClsid, IUnknown *pUnkControl, IDataObject *
 
     /* The class id comes from the snap-in: only a string that parses as one is handed on. */
     CLSID Clsid;
-    if (pUnkControl == NULL && (pszClsid == NULL || FAILED(CLSIDFromString((LPOLESTR)pszClsid, &Clsid))))
-        return E_INVALIDARG;
+    WCHAR szCanonical[40];
+    if (pUnkControl == NULL)
+    {
+        if (pszClsid == NULL || FAILED(CLSIDFromString((LPOLESTR)pszClsid, &Clsid)))
+            return E_INVALIDARG;
+        /* what ATL gets is the class id in the one written form, not the text the snap-in wrote (a program id, say) */
+        if (StringFromGUID2(Clsid, szCanonical, ARRAYSIZE(szCanonical)) == 0)
+            return E_INVALIDARG;
+        pszClsid = szCanonical;
+    }
 
     HMODULE hAtl = LoadLibraryW(L"atl.dll");
     if (hAtl == NULL)
