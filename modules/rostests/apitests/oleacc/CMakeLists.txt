@@ -1,4 +1,5 @@
 list(APPEND SOURCE
+    OleaccLresultObject.c
     OleaccStandardControls.c
     OleaccWindowObject.c
     OleaccWindowParts.c
