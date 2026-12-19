@@ -1182,6 +1182,31 @@ done:
         ok(a >= 0 && text.Find("cmd=11") >= 0 && text.Find("cmd=21") >= 0, "Command was called with 11 and 21\n");
         ok(text.Find("closing-own-window") >= 0 && text.Find("after-close") > text.Find("closing-own-window"),
            "the command that closed its window ran to its end\n");
+
+        /* MMCN_ACTIVATE: the window that loses the activation is told first (FALSE), then the one that gains it (TRUE) */
+        {
+            int pos = 0, n = 0, falses = 0, trues = 0, bad = 0, last = -1;
+            char seq[66] = "";
+            static const char Key[] = "event=MMCN_ACTIVATE arg=0x";
+            while ((pos = text.Find(Key, pos)) >= 0)
+            {
+                pos += (int)strlen(Key);
+                int arg = text[pos] == '1' ? 1 : 0;
+                if (arg)
+                    trues++;
+                else
+                    falses++;
+                if (last == 0 && arg != 1)
+                    bad++;          /* a FALSE must be followed by the TRUE of the window that gains */
+                last = arg;
+                seq[n < 63 ? n : 63] = arg ? 'T' : 'F';
+                seq[n < 63 ? n + 1 : 64] = 0;
+                n++;
+            }
+            trace("MMCN_ACTIVATE order: %s\n", seq);
+            ok(trues >= 2 && falses >= 1, "MMCN_ACTIVATE arrived: %d times (%d TRUE, %d FALSE)\n", n, trues, falses);
+            ok(bad == 0, "every FALSE is followed by a TRUE: %d broken\n", bad);
+        }
     }
 
     pfnUnreg();
