@@ -287,6 +287,7 @@ extern void func_RtlSRWLockWait(void);
 extern void func_RtlUnhandledExceptionFilter(void);
 extern void func_RtlUnwindExConsolidate(void);
 extern void func_RtlUnicodeStringToAnsiString(void);
+extern void func_SectionMapExArguments(void);
 extern void func_RtlUnicodeStringToCountedOemString(void);
 extern void func_RtlUnicodeToOemN(void);
 extern void func_RtlUnwindIndirect(void);
@@ -641,6 +642,7 @@ const struct test winetest_testlist[] =
     { "RtlUnwindExConsolidate",         func_RtlUnwindExConsolidate },
     { "RtlUnicodeStringToAnsiSize",     func_RtlxUnicodeStringToAnsiSize }, /* For some reason, starting test name with Rtlx hides it */
     { "RtlUnicodeStringToAnsiString",   func_RtlUnicodeStringToAnsiString },
+    { "SectionMapExArguments", func_SectionMapExArguments },
     { "RtlUnicodeStringToCountedOemString", func_RtlUnicodeStringToCountedOemString },
     { "RtlUnicodeStringToOemSize",      func_RtlxUnicodeStringToOemSize },
     { "RtlUTF8",                        func_RtlUTF8 },
