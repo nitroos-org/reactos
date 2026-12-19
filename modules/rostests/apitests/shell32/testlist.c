@@ -73,6 +73,7 @@ extern void func_ShellExecuteExLnk(void);
 extern void func_ShellExecuteLongName(void);
 extern void func_ShellExecuteRunAs(void);
 extern void func_ShellExecuteLinkDir(void);
+extern void func_ShellExecCmdLineAppPaths(void);
 extern void func_ShellExecuteW(void);
 extern void func_ShellFolder(void);
 extern void func_ShellAboutVersion(void);
@@ -176,6 +177,7 @@ const struct test winetest_testlist[] =
     { "ShellExecuteRunAs", func_ShellExecuteRunAs },
     //{ "ShellExecuteW", func_ShellExecuteW }, Broke on Windows
     { "ShellExecuteLinkDir", func_ShellExecuteLinkDir },
+    { "ShellExecCmdLineAppPaths", func_ShellExecCmdLineAppPaths },
     { "ShellFolder", func_ShellFolder },
     { "ShellAboutVersion", func_ShellAboutVersion },
     { "ShellHook", func_ShellHook },

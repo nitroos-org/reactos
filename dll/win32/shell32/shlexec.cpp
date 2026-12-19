@@ -3334,7 +3334,11 @@ HRESULT WINAPI ShellExecCmdLine(
         }
         else
         {
-            if (GetFileAttributesW(szFile) == INVALID_FILE_ATTRIBUTES)
+            /* A name without a directory that App Paths knows is not a missing file: ShellExecuteEx finds the program */
+            WCHAR szAppPath[MAX_PATH];
+            BOOL bAppPathsName = PathIsFileSpecW(szFile) && SHELL_TryAppPathW(szFile, szAppPath, NULL);
+
+            if (!bAppPathsName && GetFileAttributesW(szFile) == INVALID_FILE_ATTRIBUTES)
             {
                 SHFree(lpCommand);
 
