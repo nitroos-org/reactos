@@ -68,6 +68,7 @@ list(APPEND SOURCE
     RtlWin10Helpers.c
     RtlConvertDeviceFamilyInfo.c
     ZeroBits.c
+    JobObjectInfoPadding.c
     ImagePlacement.c
     CommitCharge.c
     CommitStress.c
