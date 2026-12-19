@@ -1010,7 +1010,6 @@ CResultPane::CResultPane(CScopeTree *pTree, IResultHost *pHost)
     , m_bSortDescending(FALSE)
     , m_hControlWnd(NULL)
     , m_hGuardedHost(NULL)
-    , m_bActive(FALSE)
 {
     SetRectEmpty(&m_Rect);
 }
@@ -1134,6 +1133,7 @@ CResultPane::GetComponent(CSnapinInstance *pInstance, SLOT **ppSlot)
     Slot.pInstance = pInstance;
     Slot.pComponent = pComponent;
     Slot.pConsole = pConsole;
+    Slot.bActive = FALSE;
     m_SlotCount++;
     pInstance->AddObserver(this);
 
@@ -1221,10 +1221,14 @@ CResultPane::Activate(BOOL bActivate)
     CBusyScope Busy;
 
     /* The window procedure can get WM_MDIACTIVATE twice for one change (measured here: two FALSE and two TRUE for one
-       switch of windows). The snap-in hears each change once. */
-    if (m_CurrentNode == 0 || m_pCurDataObject == NULL || m_bActive == bActivate)
+       switch of windows). The snap-in hears each change once, and hears that the window is not active only after it was
+       told that it is: what was told is kept for each component, not for the pane. */
+    if (m_CurrentNode == 0 || m_pCurDataObject == NULL || m_pCurOwner == NULL)
         return;
-    m_bActive = bActivate;
+    SLOT *pSlot = FindSlot(m_pCurOwner);
+    if (pSlot == NULL || pSlot->bActive == bActivate)
+        return;
+    pSlot->bActive = bActivate;
 
     IDataObject *pDataObject = m_pCurDataObject;
     pDataObject->AddRef();

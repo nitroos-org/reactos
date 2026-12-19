@@ -217,6 +217,7 @@ private:
         CSnapinInstance *pInstance;
         IComponent *pComponent;
         CViewConsoleObj *pConsole;
+        BOOL bActive;                   /* the snap-in was told that the window is active */
     };
 
     CScopeTree *m_pTree;
@@ -266,5 +267,4 @@ private:
     void UnguardControlWindow();
     HWND m_hControlWnd;
     HWND m_hGuardedHost;
-    BOOL m_bActive;                  /* the snap-in was told that the window is active */
 };

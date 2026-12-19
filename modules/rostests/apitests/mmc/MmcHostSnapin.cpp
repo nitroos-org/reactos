@@ -132,6 +132,7 @@ public:
 class CTestComponent : public IComponent2
 {
     LONG m_Ref;
+    int m_Id;                       /* the order the components were made in, from 1 */
     IConsole2 *m_pConsole;
     IHeaderCtrl2 *m_pHeader;
     IResultData2 *m_pResult;
@@ -179,6 +180,7 @@ public:
     CTestComponent() : m_Ref(1), m_pConsole(NULL), m_pHeader(NULL), m_pResult(NULL), m_pVerb(NULL)
     {
         g_Test.Components++;
+        m_Id = g_Test.Components;
     }
     virtual ~CTestComponent()
     {
@@ -321,6 +323,10 @@ public:
             }
             case MMCN_REFRESH:
                 Log("C.REFRESH");
+                break;
+            case MMCN_ACTIVATE:
+                sprintf(Text, "C%d.ACTIVATE:%ld", m_Id, (long)Arg);
+                Log(Text);
                 break;
             case MMCN_COLUMN_CLICK:
                 sprintf(Text, "C.COLUMN_CLICK:%ld", (long)Arg);

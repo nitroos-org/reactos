@@ -943,6 +943,43 @@ test_guard_with_foreign_subclass(void)
     RevokeHostTestOcx(&dwCookie);
 }
 
+/* what the snap-in is told about the window being active is kept for each component, not for the pane */
+static void
+test_activate_per_component(void)
+{
+    RESULT_SETUP S;
+    CSnapinInstance *pOther = NULL;
+    CScopeNode *pOtherRoot = NULL;
+
+    ok(S.Create(1), "setup\n");
+    if (!S.pPane)
+        return;
+    ok(CSnapinInstance::Create(CLSID_HostTestSnapin, &S.Tree, &pOther) == S_OK, "second snap-in\n");
+    ok(S.Tree.CreateStaticNode(pOther, S.pRoot, L"Other", 0, 0, &pOtherRoot) == S_OK, "its node below the first\n");
+    pOther->SetStaticNode(pOtherRoot->Handle);
+    ok(pOther->Initialize() == S_OK, "initialize\n");
+
+    ok(S.pPane->ShowNode(S.RootHandle) == S_OK, "show the first\n");
+    S.pPane->Activate(FALSE);
+    ok(LogCount("ACTIVATE") == 0, "a window that was never active is not told it is not\n");
+    S.pPane->Activate(TRUE);
+    S.pPane->Activate(TRUE);
+    ok(LogCount("C1.ACTIVATE:1") == 1 && LogCount("ACTIVATE") == 1, "the first component hears it once: %d\n", LogCount("ACTIVATE"));
+
+    ok(S.pPane->ShowNode(pOtherRoot->Handle) == S_OK, "show the second snap-in's node\n");
+    ok(g_Test.Components == 2, "a component of its own: %d\n", g_Test.Components);
+    S.pPane->Activate(FALSE);
+    ok(LogCount("C2.ACTIVATE") == 0, "the second component was not told it was active, so it is not told it is not\n");
+    S.pPane->Activate(TRUE);
+    ok(LogCount("C2.ACTIVATE:1") == 1, "it is told when the window is activated\n");
+    S.pPane->Activate(FALSE);
+    ok(LogCount("C2.ACTIVATE:0") == 1, "and then that it is not\n");
+
+    delete S.pPane;
+    S.pPane = NULL;
+    delete pOther;
+}
+
 START_TEST(MmcResult)
 {
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -978,6 +1015,7 @@ START_TEST(MmcResult)
             test_busy_close_in_control();
             test_busy_close_in_host_window();
             test_guard_with_foreign_subclass();
+            test_activate_per_component();
         }
         else
             skip("cannot register the test classes\n");
