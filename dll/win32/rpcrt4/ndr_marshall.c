@@ -480,6 +480,13 @@ static PFORMAT_STRING ReadConformance(MIDL_STUB_MESSAGE *pStubMsg, PFORMAT_STRIN
   return SkipConformance(pStubMsg, pFormat);
 }
 
+/* TRUE when the elements from offset to offset + count do not all lie below max; the sum is taken in 64 bits so
+ * that it cannot wrap */
+static inline BOOL variance_out_of_range(ULONG offset, ULONG count, ULONG max)
+{
+  return (ULONGLONG)offset + count > max;
+}
+
 static inline PFORMAT_STRING ReadVariance(MIDL_STUB_MESSAGE *pStubMsg, PFORMAT_STRING pFormat, ULONG MaxValue)
 {
   if (pFormat && !IsConformanceOrVariancePresent(pFormat))
@@ -499,8 +506,7 @@ static inline PFORMAT_STRING ReadVariance(MIDL_STUB_MESSAGE *pStubMsg, PFORMAT_S
   pStubMsg->Buffer += 4;
   TRACE("variance is %ld\n", pStubMsg->ActualCount);
 
-  if ((pStubMsg->ActualCount > MaxValue) ||
-      (pStubMsg->ActualCount + pStubMsg->Offset > MaxValue))
+  if (variance_out_of_range(pStubMsg->Offset, pStubMsg->ActualCount, MaxValue))
   {
     ERR("invalid array bound(s): ActualCount = %ld, Offset = %ld, MaxValue = %ld\n",
         pStubMsg->ActualCount, pStubMsg->Offset, MaxValue);
@@ -5413,8 +5419,7 @@ unsigned char *  WINAPI NdrVaryingArrayMarshall(PMIDL_STUB_MESSAGE pStubMsg,
     pFormat += sizeof(WORD);
 
     pFormat = ComputeVariance(pStubMsg, pMemory, pFormat, 0);
-    if ((pStubMsg->ActualCount > elements) ||
-        (pStubMsg->ActualCount + pStubMsg->Offset > elements))
+    if (variance_out_of_range(pStubMsg->Offset, pStubMsg->ActualCount, elements))
     {
         RpcRaiseException(RPC_S_INVALID_BOUND);
         return NULL;
@@ -5541,8 +5546,7 @@ void WINAPI NdrVaryingArrayBufferSize(PMIDL_STUB_MESSAGE pStubMsg,
     pFormat += sizeof(WORD);
 
     pFormat = ComputeVariance(pStubMsg, pMemory, pFormat, 0);
-    if ((pStubMsg->ActualCount > elements) ||
-        (pStubMsg->ActualCount + pStubMsg->Offset > elements))
+    if (variance_out_of_range(pStubMsg->Offset, pStubMsg->ActualCount, elements))
     {
         RpcRaiseException(RPC_S_INVALID_BOUND);
         return;
@@ -5647,8 +5651,7 @@ void WINAPI NdrVaryingArrayFree(PMIDL_STUB_MESSAGE pStubMsg,
     pFormat += sizeof(WORD);
 
     pFormat = ComputeVariance(pStubMsg, pMemory, pFormat, 0);
-    if ((pStubMsg->ActualCount > elements) ||
-        (pStubMsg->ActualCount + pStubMsg->Offset > elements))
+    if (variance_out_of_range(pStubMsg->Offset, pStubMsg->ActualCount, elements))
     {
         RpcRaiseException(RPC_S_INVALID_BOUND);
         return;
