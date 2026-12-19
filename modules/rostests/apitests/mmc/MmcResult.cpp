@@ -702,6 +702,29 @@ test_ocx_bad_class_string(void)
     ok(!LogContains("C.INITOCX"), "no MMCN_INITOCX\n");
 }
 
+/* the class id of the control comes as the snap-in wrote it; the control is made all the same.
+   This row does not fail without the change it goes with (ATL reads both written forms); it guards the new path. */
+static void
+test_ocx_class_string_forms(void)
+{
+    RESULT_SETUP S;
+    DWORD dwCookie;
+
+    ResetHostTest();
+    ok(RegisterHostTestOcx(&dwCookie), "the control class\n");
+    ok(S.Create(2), "setup\n");
+    if (!S.pPane)
+    {
+        RevokeHostTestOcx(&dwCookie);
+        return;
+    }
+    g_Test.LowerViewType = TRUE;
+    ok(S.pPane->ShowNode(S.RootHandle) == S_OK, "show\n");
+    ok(S.pPane->IsControlView() && S.pPane->ControlHostWindow() != NULL, "the control, from a class id in lower case\n");
+    ok(LogContains("C.INITOCX"), "and it was given to the snap-in\n");
+    RevokeHostTestOcx(&dwCookie);
+}
+
 static void
 test_notifications_of_others(void)
 {
@@ -1010,6 +1033,7 @@ START_TEST(MmcResult)
             test_ocx_view(TRUE);
             test_ocx_missing();
             test_ocx_bad_class_string();
+            test_ocx_class_string_forms();
             test_notifications_of_others();
             test_busy_close_in_notify();
             test_busy_close_in_control();

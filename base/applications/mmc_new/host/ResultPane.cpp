@@ -1411,8 +1411,16 @@ CResultPane::CreateControl(PCWSTR pszClsid, IUnknown *pUnkControl, IDataObject *
 
     /* The class id comes from the snap-in: only a string that parses as one is handed on. */
     CLSID Clsid;
-    if (pUnkControl == NULL && (pszClsid == NULL || FAILED(CLSIDFromString((LPOLESTR)pszClsid, &Clsid))))
-        return E_INVALIDARG;
+    WCHAR szCanonical[40];
+    if (pUnkControl == NULL)
+    {
+        if (pszClsid == NULL || FAILED(CLSIDFromString((LPOLESTR)pszClsid, &Clsid)))
+            return E_INVALIDARG;
+        /* what ATL gets is the class id in the one written form, not the text the snap-in wrote (a program id, say) */
+        if (StringFromGUID2(Clsid, szCanonical, ARRAYSIZE(szCanonical)) == 0)
+            return E_INVALIDARG;
+        pszClsid = szCanonical;
+    }
 
     HMODULE hAtl = LoadLibraryW(L"atl.dll");
     if (hAtl == NULL)

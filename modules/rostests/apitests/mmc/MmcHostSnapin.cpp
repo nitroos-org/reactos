@@ -364,7 +364,12 @@ public:
             return S_OK;
         }
         if (g_Test.ResultMode == 2)
-            return StringFromCLSID(CLSID_HostTestOcx, ppViewType);
+        {
+            HRESULT hr = StringFromCLSID(CLSID_HostTestOcx, ppViewType);
+            if (SUCCEEDED(hr) && g_Test.LowerViewType)
+                _wcslwr(*ppViewType);
+            return hr;
+        }
         *ppViewType = NULL;
         return S_FALSE;
     }
