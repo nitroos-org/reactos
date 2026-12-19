@@ -166,7 +166,7 @@ DdHmgLock(HANDLE DdHandle, UCHAR ObjectType, BOOLEAN LockOwned)
                  ( pEntry->FullUnique == (((ULONG_PTR)DdHandle >> 21) & 0x7FF) ) &&
                  ( !pEntry->pobj->cExclusiveLock ) )
             {
-                InterlockedIncrement((VOID*)&pEntry->pobj->cExclusiveLock);
+                InterlockedIncrement16((SHORT volatile *)&pEntry->pobj->cExclusiveLock);
                 pEntry->pobj->Tid = KeGetCurrentThread();
                 Object = pEntry->pobj;
             }
@@ -200,6 +200,9 @@ FASTCALL
 DdHmgUnlockObject(PVOID pObject)
 {
     PDD_BASEOBJECT pobj = (PDD_BASEOBJECT)pObject;
+
+    /* An unlock of an object that is not locked is a caller error */
+    ASSERT(!pobj || pobj->cExclusiveLock);
 
     if (pobj && pobj->cExclusiveLock)
         InterlockedDecrement16((SHORT volatile *)&pobj->cExclusiveLock);
@@ -391,7 +394,7 @@ DdHmgAlloc(ULONG objSize, CHAR objType, BOOLEAN objLock)
 
         if (objLock)
         {
-            InterlockedIncrement((VOID*)&pEntry->pobj->cExclusiveLock);
+            InterlockedIncrement16((SHORT volatile *)&pEntry->pobj->cExclusiveLock);
             pEntry->pobj->Tid = KeGetCurrentThread();
         }
         pEntry->pobj->hHmgr = DdHandle;

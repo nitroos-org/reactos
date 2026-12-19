@@ -73,6 +73,8 @@ intDdCanCreateSurfaceOrBuffer(
 
     /* The driver sees the kernel copies, never the caller's pointers */
     Data.lpDD = (PDD_DIRECTDRAW_GLOBAL)peDdGl;
+    Data.CanCreateSurface = NULL;
+    Desc.lpSurface = NULL;
     if (Data.lpDDSurfaceDesc)
         Data.lpDDSurfaceDesc = (DDSURFACEDESC *)&Desc;
 
