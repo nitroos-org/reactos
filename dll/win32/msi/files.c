@@ -109,7 +109,8 @@ enum rollback_type
     ROLLBACK_DIR_CREATED,
     ROLLBACK_FILE_MOVED,    /* path = source, backup = destination */
     ROLLBACK_KEY_CREATED,   /* root, path = subkey, view */
-    ROLLBACK_VALUE_SET      /* root, path = subkey, view, name, previous value */
+    ROLLBACK_VALUE_SET,     /* root, path = subkey, view, name, previous value */
+    ROLLBACK_ASSEMBLY_INSTALLED /* path = display name, comp: a side-by-side assembly the store did not have */
 };
 
 /* A directory as the file system knows it (volume and file index), whatever path leads to it */
@@ -138,6 +139,7 @@ struct rollback_entry
     BOOL in_config;         /* ROLLBACK_FILE_REPLACED: the backup is a name in the protected backup folder */
     DWORD attrs;            /* in_config: the attributes the file had */
     PSECURITY_DESCRIPTOR sd; /* in_config: the access list the file had, given back with it */
+    MSICOMPONENT *comp;     /* ROLLBACK_ASSEMBLY_INSTALLED */
 };
 
 /* The undo and the clean-up of stale backups act in directories that a user may be able to change (an install target
@@ -1126,6 +1128,17 @@ void msi_rollback_record_value( MSIPACKAGE *package, HKEY root, const WCHAR *pat
     }
 }
 
+/* Call before the install script puts a side-by-side assembly in the store, when the store does not have that
+   identity yet: the undo takes it out again. An assembly that was there before stays. */
+void msi_rollback_record_assembly( MSIPACKAGE *package, MSICOMPONENT *comp )
+{
+    struct rollback_entry *e;
+
+    if (!rollback_is_recording( package )) return;
+    if ((e = rollback_add( package, ROLLBACK_ASSEMBLY_INSTALLED, comp->assembly->display_name, NULL )))
+        e->comp = comp;
+}
+
 static BOOL create_directory( MSIPACKAGE *package, const WCHAR *path )
 {
     BOOL ret;
@@ -1340,6 +1353,14 @@ void msi_rollback_finish( MSIPACKAGE *package, BOOL undo )
             break;
         case ROLLBACK_VALUE_SET:
             if (undo) rollback_undo_value( e );
+            break;
+        case ROLLBACK_ASSEMBLY_INSTALLED:
+            /* the rollback script of a component that was absent has taken it out already */
+            if (undo && msi_win32_assembly_in_store( package, e->comp ) == 1)
+            {
+                TRACE("rollback: removing assembly %s\n", debugstr_w(e->path));
+                msi_uninstall_assembly( package, e->comp );
+            }
             break;
         }
         free( e->path );

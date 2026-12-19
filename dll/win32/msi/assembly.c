@@ -405,6 +405,24 @@ UINT msi_install_assembly( MSIPACKAGE *package, MSICOMPONENT *comp )
  * install script, so that the deferred custom actions sequenced after it (a program that depends on such an assembly
  * and registers itself) find them; InstallFinalize calls it again for a package without InstallFiles.
  */
+/* 1: the side-by-side store has this assembly identity (name, version, architecture, key token), 0: it has not,
+   -1: not known (a .NET assembly, or the store could not tell) */
+int msi_win32_assembly_in_store( MSIPACKAGE *package, MSICOMPONENT *comp )
+{
+    ASSEMBLY_INFO info;
+    HRESULT hr;
+
+    if (!comp->assembly || comp->assembly->application || comp->assembly->attributes != msidbAssemblyAttributesWin32)
+        return -1;
+    if (!init_assembly_caches( package ) || !package->cache_sxs) return -1;
+
+    memset( &info, 0, sizeof(info) );
+    info.cbAssemblyInfo = sizeof(info);
+    hr = IAssemblyCache_QueryAssemblyInfo( package->cache_sxs, 0, comp->assembly->display_name, &info );
+    if (hr != S_OK) return -1;
+    return (info.dwAssemblyFlags & 1 /* ASSEMBLYINFO_FLAG_INSTALLED */) ? 1 : 0;
+}
+
 UINT msi_install_global_assemblies( MSIPACKAGE *package )
 {
     MSIFILE *file;
@@ -415,6 +433,15 @@ UINT msi_install_global_assemblies( MSIPACKAGE *package )
 
         if (!msi_is_global_assembly( comp ) || (file->state != msifs_missing && file->state != msifs_overwrite))
             continue;
+
+        /* The rollback script removes an assembly of a component that was absent. One the install adds to a
+           component that was installed before (an upgrade or a repair that fails later) it would keep: the undo
+           log takes it out when the store did not have that identity before this install. */
+        if (!comp->assembly->store_checked)
+        {
+            comp->assembly->store_checked = TRUE;
+            if (!msi_win32_assembly_in_store( package, comp )) msi_rollback_record_assembly( package, comp );
+        }
 
         if (msi_install_assembly( package, comp ) != ERROR_SUCCESS)
         {
@@ -546,10 +573,14 @@ static LONG delete_local_assembly_key( UINT context, BOOL win32, const WCHAR *fi
     return res;
 }
 
-static LONG open_global_assembly_key( UINT context, BOOL win32, HKEY *hkey )
+/* root_out, path_out and created are optional: the caller that logs the key and the value it writes for the undo */
+static LONG open_global_assembly_key( UINT context, BOOL win32, HKEY *hkey, HKEY *root_out, const WCHAR **path_out,
+                                      BOOL *created )
 {
     HKEY root;
     const WCHAR *path;
+    DWORD disposition = 0;
+    LONG res;
 
     if (context == MSIINSTALLCONTEXT_MACHINE)
     {
@@ -563,7 +594,11 @@ static LONG open_global_assembly_key( UINT context, BOOL win32, HKEY *hkey )
         if (win32) path = L"Software\\Microsoft\\Installer\\Win32Assemblies\\Global";
         else path = L"Software\\Microsoft\\Installer\\Assemblies\\Global";
     }
-    return RegCreateKeyW( root, path, hkey );
+    res = RegCreateKeyExW( root, path, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, hkey, &disposition );
+    if (root_out) *root_out = root;
+    if (path_out) *path_out = path;
+    if (created) *created = (res == ERROR_SUCCESS && disposition == REG_CREATED_NEW_KEY);
+    return res;
 }
 
 UINT ACTION_MsiPublishAssemblies( MSIPACKAGE *package )
@@ -583,6 +618,8 @@ UINT ACTION_MsiPublishAssemblies( MSIPACKAGE *package )
         MSIRECORD *uirow;
         MSIASSEMBLY *assembly = comp->assembly;
         BOOL win32;
+        HKEY log_root = NULL;
+        const WCHAR *log_path = NULL;
 
         if (!assembly || !comp->ComponentId) continue;
 
@@ -618,13 +655,39 @@ UINT ACTION_MsiPublishAssemblies( MSIPACKAGE *package )
         }
         else
         {
-            if ((res = open_global_assembly_key( package->Context, win32, &hkey )))
+            BOOL created;
+
+            if ((res = open_global_assembly_key( package->Context, win32, &hkey, &log_root, &log_path, &created )))
             {
                 WARN( "failed to open global assembly key %ld\n", res );
                 return ERROR_FUNCTION_FAILED;
             }
+            /* the undo gives the key and the value back as they were (the rollback script of a component that was
+               installed before does not unpublish) */
+            if (created) msi_rollback_record_key( package, log_root, log_path, 0 );
         }
         size = sizeof(buffer);
+        if (log_path)
+        {
+            DWORD old_size = 0, old_type = 0;
+            BYTE *old = NULL;
+            LONG query = RegQueryValueExW( hkey, assembly->display_name, NULL, &old_type, NULL, &old_size );
+
+            /* a value that exists but cannot be read is not recorded as absent: the undo would delete it */
+            if (query == ERROR_SUCCESS)
+            {
+                if ((old = malloc( old_size ? old_size : 1 )) &&
+                    RegQueryValueExW( hkey, assembly->display_name, NULL, &old_type, old, &old_size ) != ERROR_SUCCESS)
+                {
+                    free( old );
+                    old = NULL;
+                }
+                if (old) msi_rollback_record_value( package, log_root, log_path, 0, assembly->display_name, old, old_size, old_type );
+            }
+            else if (query == ERROR_FILE_NOT_FOUND)
+                msi_rollback_record_value( package, log_root, log_path, 0, assembly->display_name, NULL, 0, 0 );
+            free( old );
+        }
         if ((res = RegSetValueExW( hkey, assembly->display_name, 0, REG_MULTI_SZ, (const BYTE *)buffer, size )))
         {
             WARN( "failed to set assembly value %ld\n", res );
@@ -678,7 +741,7 @@ UINT ACTION_MsiUnpublishAssemblies( MSIPACKAGE *package )
         else
         {
             HKEY hkey;
-            if ((res = open_global_assembly_key( package->Context, win32, &hkey )))
+            if ((res = open_global_assembly_key( package->Context, win32, &hkey, NULL, NULL, NULL )))
                 WARN( "failed to delete global assembly key %ld\n", res );
             else
             {
