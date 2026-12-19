@@ -1459,6 +1459,13 @@ UserEmptyClipboard(VOID)
         TRACE("Clipboard: WM_DESTROYCLIPBOARD to %p\n", UserHMGetHandle(pWinStaObj->spwndClipOwner));
         // For 32-bit applications this message is sent as a notification
         co_IntSendMessage(UserHMGetHandle(pWinStaObj->spwndClipOwner), WM_DESTROYCLIPBOARD, 0, 0);
+
+        /* The window procedure can have closed the clipboard (or opened it again) meanwhile */
+        if (!IntIsClipboardOpenByMe(pWinStaObj))
+        {
+            EngSetLastError(ERROR_CLIPBOARD_NOT_OPEN);
+            goto cleanup;
+        }
     }
 
     UserEmptyClipboardData(pWinStaObj);
