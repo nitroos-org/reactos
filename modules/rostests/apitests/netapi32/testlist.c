@@ -20,6 +20,7 @@ extern void func_NetLocalGroupServiceMember(void);
 extern void func_NetLocalGroupUnknownMember(void);
 extern void func_NetScheduleJob(void);
 extern void func_NetJoinDomainWorkgroup(void);
+extern void func_NetWkstaSetInfoNull(void);
 extern void func_NetServerGetInfo(void);
 extern void func_NetUserFlags(void);
 extern void func_NetUserPassword(void);
@@ -29,7 +30,9 @@ extern void func_NetWkstaSetInfoAccess(void);
 extern void func_NetWkstaUserGetInfo(void);
 extern void func_SamAccessCheck(void);
 extern void func_SamRequestChecks(void);
+extern void func_SamRequestRefusals(void);
 extern void func_SamSetPasswordClass(void);
+extern void func_SamSetPasswordClassLeftover(void);
 
 const struct test winetest_testlist[] =
 {
@@ -45,6 +48,7 @@ const struct test winetest_testlist[] =
     { "NetLocalGroupUnknownMember", func_NetLocalGroupUnknownMember },
     { "NetScheduleJob", func_NetScheduleJob },
     { "NetJoinDomainWorkgroup", func_NetJoinDomainWorkgroup },
+    { "NetWkstaSetInfoNull", func_NetWkstaSetInfoNull },
     { "NetServerGetInfo", func_NetServerGetInfo },
     { "NetShare", func_NetShare },
     { "NetUserFlags", func_NetUserFlags },
@@ -54,7 +58,9 @@ const struct test winetest_testlist[] =
     { "NetWkstaUserGetInfo", func_NetWkstaUserGetInfo },
     { "SamAccessCheck", func_SamAccessCheck },
     { "SamRequestChecks", func_SamRequestChecks },
+    { "SamRequestRefusals", func_SamRequestRefusals },
     { "SamSetPasswordClass", func_SamSetPasswordClass },
+    { "SamSetPasswordClassLeftover", func_SamSetPasswordClassLeftover },
 
     { 0, 0 }
 };

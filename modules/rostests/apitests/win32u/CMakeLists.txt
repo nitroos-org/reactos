@@ -47,6 +47,7 @@ list(APPEND SOURCE
     ntgdi/NtGdiSelectBrush.c
     ntgdi/NtGdiSelectFont.c
     ntgdi/NtGdiSelectPen.c
+    ntgdi/NtGdiSetColorSpace.c
     ntgdi/NtGdiSetBitmapBits.c
     ntgdi/NtGdiSetDIBitsToDeviceInternal.c
     ntgdi/NtGdiSetPixel.c
@@ -63,6 +64,7 @@ list(APPEND SOURCE
 #    ntuser/NtUserCallOneParam.c
     ntuser/NtUserClipboardHandles.c
     ntuser/NtUserLowsBatch.c
+    ntuser/NtUserDefSetText.c
     ntuser/NtUserConvertMemHandle.c
     ntuser/NtUserCountClipboardFormats.c
     ntuser/NtUserCreateAcceleratorTable.c
@@ -97,6 +99,7 @@ list(APPEND SOURCE
     ntuser/NtUserMenuStaleIndexAfterRemove.c
     ntuser/NtUserPopupMenuClassExtra.c
     ntuser/NtUserDesktopWindowPosProbe.c
+    ntuser/NtUserDefProcNullWindow.c
     ntuser/NtUserServerSideFnidForge.c
     ntuser/NtUserRegisterUserApiHookGate.c
     ntuser/NtUserGetWOWClassPtr.c

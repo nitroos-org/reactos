@@ -16,6 +16,7 @@ list(APPEND SOURCE
     LocalServerStartup.c
     RoFailFast.c
     RotPerUser.c
+    RpcssRegisterNull.c
     RpcssRegisterObject.c
     RpcssRevoke.c
     StubReleaseInCall.c

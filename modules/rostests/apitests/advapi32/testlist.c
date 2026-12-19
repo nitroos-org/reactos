@@ -36,6 +36,7 @@ extern void func_NotifyServiceManyLong(void);
 extern void func_NotifyServiceGiveBack(void);
 extern void func_NotifyServiceScm(void);
 extern void func_ServiceRequestChecks(void);
+extern void func_ServiceRequestChecksRefused(void);
 extern void func_NotifyServiceStatusChange(void);
 extern void func_TimeZoneKeys(void);
 extern void func_PerfCounterValues(void);
@@ -60,6 +61,8 @@ extern void func_eventlog_full(void);
 extern void func_EventLogSecurityAccess(void);
 extern void func_EventLogCallerAccess(void);
 extern void func_EventLogCountedNames(void);
+extern void func_EventLogNullNames(void);
+extern void func_ReportEventNullArray(void);
 extern void func_ReportEventNullStrings(void);
 extern void func_AnonymousLocalServers(void);
 extern void func_AnonymousTokenRows(void);
@@ -101,6 +104,7 @@ extern void func_SddlSidAliases(void);
 extern void func_LogonUserUserRights(void);
 extern void func_LsaLogonSession(void);
 extern void func_LsaTrustedClientToken(void);
+extern void func_LsaCountedRefusals(void);
 extern void func_LsaDomainNameCounted(void);
 extern void func_LsaLookupCounts(void);
 extern void func_LsaLookupNameSplit(void);
@@ -302,6 +306,7 @@ const struct test winetest_testlist[] =
     { "NotifyServiceGiveBack", func_NotifyServiceGiveBack },
     { "NotifyServiceScm", func_NotifyServiceScm },
     { "ServiceRequestChecks", func_ServiceRequestChecks },
+    { "ServiceRequestChecksRefused", func_ServiceRequestChecksRefused },
     { "NotifyServiceStatusChange", func_NotifyServiceStatusChange },
     { "TimeZoneKeys", func_TimeZoneKeys },
     { "PerfCounterValues", func_PerfCounterValues },
@@ -336,6 +341,8 @@ const struct test winetest_testlist[] =
     { "EventLogSecurityAccess", func_EventLogSecurityAccess },
     { "EventLogCallerAccess", func_EventLogCallerAccess },
     { "EventLogCountedNames", func_EventLogCountedNames },
+    { "EventLogNullNames", func_EventLogNullNames },
+    { "ReportEventNullArray", func_ReportEventNullArray },
     { "ReportEventNullStrings", func_ReportEventNullStrings },
     { "AnonymousLocalServers", func_AnonymousLocalServers },
     { "AnonymousTokenRows", func_AnonymousTokenRows },
@@ -376,6 +383,7 @@ const struct test winetest_testlist[] =
     { "SddlSidAliases", func_SddlSidAliases },
     { "LogonUserUserRights", func_LogonUserUserRights },
     { "LsaLogonSession", func_LsaLogonSession },
+    { "LsaCountedRefusals", func_LsaCountedRefusals },
     { "LsaDomainNameCounted", func_LsaDomainNameCounted },
     { "LsaLookupCounts", func_LsaLookupCounts },
     { "LsaLookupNameSplit", func_LsaLookupNameSplit },

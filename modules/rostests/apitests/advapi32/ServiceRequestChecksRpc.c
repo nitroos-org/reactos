@@ -118,3 +118,58 @@ DWORD SrcRawCreate(HANDLE hScm, LPCWSTR lpName, LPCWSTR lpPath, const void *pDep
     *phService = hNew;
     return dwError;
 }
+
+DWORD SrcRawStartWNoVector(HANDLE hService, DWORD argc)
+{
+    DWORD dwError;
+
+    RpcTryExcept
+    {
+        dwError = RStartServiceW((SC_RPC_HANDLE)hService, argc, NULL);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwError = SRC_RPC_EXCEPTION + RpcExceptionCode();
+    }
+    RpcEndExcept;
+    return dwError;
+}
+
+DWORD SrcRawChangeDependenciesA(HANDLE hService, const void *pDeps, DWORD cbDeps)
+{
+    DWORD dwError;
+
+    RpcTryExcept
+    {
+        dwError = RChangeServiceConfigA((SC_RPC_HANDLE)hService, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE,
+                                        SERVICE_NO_CHANGE, NULL, NULL, NULL, (LPBYTE)pDeps, cbDeps,
+                                        NULL, NULL, 0, NULL);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwError = SRC_RPC_EXCEPTION + RpcExceptionCode();
+    }
+    RpcEndExcept;
+    return dwError;
+}
+
+DWORD SrcRawCreateA(HANDLE hScm, LPSTR lpName, LPSTR lpPath, const void *pDeps, DWORD cbDeps, PVOID *phService)
+{
+    SC_RPC_HANDLE hNew = NULL;
+    DWORD dwError;
+
+    RpcTryExcept
+    {
+        dwError = RCreateServiceA((SC_RPC_HANDLE)hScm, lpName, NULL, SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
+                                  SERVICE_DEMAND_START, SERVICE_ERROR_IGNORE, lpPath, NULL, NULL,
+                                  (LPBYTE)pDeps, cbDeps, NULL, NULL, 0, &hNew);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        dwError = SRC_RPC_EXCEPTION + RpcExceptionCode();
+        hNew = NULL;
+    }
+    RpcEndExcept;
+    *phService = hNew;
+    return dwError;
+}

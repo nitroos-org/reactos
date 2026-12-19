@@ -8,6 +8,7 @@
 107 10 "shared_ro_dll.dll"
 108 10 "imgplace_nonlaa.exe"
 109 10 "notcached_dll.dll"
+110 10 "shrpage_dll.dll"
 
 NORMAL_FRAMECAPTIONMIN BITMAP "bmp1.bmp"
 NORMAL_FRAMECAPTIONMIN_BMP BITMAP "bmp1.bmp"

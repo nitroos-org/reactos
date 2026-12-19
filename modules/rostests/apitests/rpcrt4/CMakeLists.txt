@@ -19,6 +19,7 @@ list(APPEND SOURCE
     autolisten.c
     BindServerBounds.c
     conn_reuse.c
+    AnsiBindingNoEndpoint.c
     EpmRegistrant.c
     EpmRegistrantEnds.c
     generic_handle.c

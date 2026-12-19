@@ -47,6 +47,7 @@ extern void func_NtGdiSelectBitmap(void);
 extern void func_NtGdiSelectBrush(void);
 extern void func_NtGdiSelectFont(void);
 extern void func_NtGdiSelectPen(void);
+extern void func_NtGdiSetColorSpace(void);
 extern void func_NtGdiSetBitmapBits(void);
 extern void func_NtGdiSetDIBitsToDeviceInternal(void);
 extern void func_NtGdiSetPixel(void);
@@ -62,6 +63,7 @@ extern void func_NtUserBuildHwndList(void);
 //extern void func_NtUserCallOneParam(void);
 extern void func_NtUserClipboardHandles(void);
 extern void func_NtUserLowsBatch(void);
+extern void func_NtUserDefSetText(void);
 extern void func_NtUserConvertMemHandle(void);
 extern void func_NtUserCountClipboardFormats(void);
 extern void func_NtUserCreateAcceleratorTable(void);
@@ -98,6 +100,7 @@ extern void func_NtUserMenuInfoItemBound(void);
 extern void func_NtUserMenuStaleIndexAfterRemove(void);
 extern void func_NtUserPopupMenuClassExtra(void);
 extern void func_NtUserDesktopWindowPosProbe(void);
+extern void func_NtUserDefProcNullWindow(void);
 extern void func_NtUserServerSideFnidForge(void);
 extern void func_NtUserRegisterUserApiHookGate(void);
 extern void func_NtUserGetWOWClassPtr(void);
@@ -153,6 +156,7 @@ const struct test winetest_testlist[] =
     { "NtGdiSelectBrush", func_NtGdiSelectBrush },
     { "NtGdiSelectFont", func_NtGdiSelectFont },
     { "NtGdiSelectPen", func_NtGdiSelectPen },
+    { "NtGdiSetColorSpace", func_NtGdiSetColorSpace },
     { "NtGdiSetBitmapBits", func_NtGdiSetBitmapBits },
     { "NtGdiSetDIBitsToDeviceInternal", func_NtGdiSetDIBitsToDeviceInternal },
     { "NtGdiSetPixel", func_NtGdiSetPixel },
@@ -170,6 +174,7 @@ const struct test winetest_testlist[] =
     //{ "NtUserCallOneParam", func_NtUserCallOneParam },
     { "NtUserClipboardHandles", func_NtUserClipboardHandles },
     { "NtUserLowsBatch", func_NtUserLowsBatch },
+    { "NtUserDefSetText", func_NtUserDefSetText },
     { "NtUserConvertMemHandle", func_NtUserConvertMemHandle },
     { "NtUserCountClipboardFormats", func_NtUserCountClipboardFormats },
     { "NtUserCreateAcceleratorTable", func_NtUserCreateAcceleratorTable },
@@ -206,6 +211,7 @@ const struct test winetest_testlist[] =
     { "NtUserMenuStaleIndexAfterRemove", func_NtUserMenuStaleIndexAfterRemove },
     { "NtUserPopupMenuClassExtra", func_NtUserPopupMenuClassExtra },
     { "NtUserDesktopWindowPosProbe", func_NtUserDesktopWindowPosProbe },
+    { "NtUserDefProcNullWindow", func_NtUserDefProcNullWindow },
     { "NtUserServerSideFnidForge", func_NtUserServerSideFnidForge },
     { "NtUserRegisterUserApiHookGate", func_NtUserRegisterUserApiHookGate },
     { "NtUserGetWOWClassPtr", func_NtUserGetWOWClassPtr },
