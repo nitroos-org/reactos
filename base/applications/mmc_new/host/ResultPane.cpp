@@ -527,6 +527,11 @@ CViewConsoleObj::CHeader::SetColumnFilter(UINT nColumn, DWORD dwType, MMC_FILTER
 STDMETHODIMP
 CViewConsoleObj::CHeader::GetColumnFilter(UINT nColumn, LPDWORD pdwType, MMC_FILTERDATA *pFilterData)
 {
+    /* no filter: the caller gets defined values, not what its variables held */
+    if (pdwType)
+        *pdwType = 0;
+    if (pFilterData)
+        memset(pFilterData, 0, sizeof(*pFilterData));
     return m_pView->Pane() ? E_NOTIMPL : E_UNEXPECTED;
 }
 
