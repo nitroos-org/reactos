@@ -18,8 +18,8 @@
 #include <apitest.h>
 #include <windef.h>
 #include <winbase.h>
-#include <winuser.h>
 #include <wingdi.h>
+#include <winuser.h>
 #define COBJMACROS
 #include <d3d11.h>
 #include <dxgi1_6.h>
