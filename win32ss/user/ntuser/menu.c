@@ -2456,9 +2456,33 @@ static void FASTCALL MENU_PopupMenuCalcSize(PMENU Menu, PWND WndOwner, UINT Defa
     /* Adjust popup height if it exceeds maximum */
     maxHeight = MENU_GetMaxPopupHeight(Menu, DefaultMaxHeight);
     Menu->iMaxTop = Menu->cyMenu;
-    if (Menu->cyMenu >= maxHeight)
+    if (Menu->cyMenu > maxHeight || (Menu->cyMenu == maxHeight && Menu->cyMax))
     {
-       Menu->cyMenu = maxHeight;
+       if (!Menu->cyMax)
+       {
+           /* A popup that scrolls shows a whole number of items between its two arrows (measured on Windows 10:
+              the largest number that fits in the height of the monitor). The height of the border is added because
+              MENU_EnsureMenuItemVisible takes it from the height of the items. */
+           UINT arrow_height = gpsi->oembmi[OBI_DNARROW].cy;
+           UINT avail = (maxHeight > 2 * arrow_height) ? maxHeight - 2 * arrow_height : 0;
+           UINT best = 0;
+           INT k;
+
+           for (k = 0; k < Menu->cItems; k++)
+           {
+               if (Menu->rgItems[k].cyItem <= avail && Menu->rgItems[k].cyItem > best)
+                   best = Menu->rgItems[k].cyItem;
+           }
+           if (best == 0)
+               best = avail;
+           Menu->cyMenu = best + 2 * arrow_height + UserGetSystemMetrics(SM_CYBORDER);
+           if (Menu->cyMenu > maxHeight)
+               Menu->cyMenu = maxHeight;
+       }
+       else
+       {
+           Menu->cyMenu = maxHeight;
+       }
        Menu->dwArrowsOn = 1;
     }
     else
@@ -3414,24 +3438,27 @@ static BOOL FASTCALL MENU_ShowPopup(PWND pwndOwner, PMENU menu, UINT id, UINT fl
             y = monitor->rcMonitor.top;
     }
 
-    /* And the bottom */
-    if (y + height > monitor->rcMonitor.bottom)
+    /* And the bottom: a popup stays inside the work area (measured on Windows 10: a popup that fits there and
+       would end below it is moved up to end at the bottom of the work area, not of the monitor) */
+    if (y + height > monitor->rcWork.bottom)
     {
-        if ((y - height) < monitor->rcMonitor.top || y >= monitor->rcMonitor.bottom)
-            y = monitor->rcMonitor.bottom - height;
+        if ((y - height) < monitor->rcMonitor.top || y >= monitor->rcWork.bottom)
+            y = monitor->rcWork.bottom - height;
         else
         {
             INT adjHgt = y + UserGetSystemMetrics(SM_CYMENUSIZE) +
                          2 * UserGetSystemMetrics(SM_CYDLGFRAME);
-            if (adjHgt >= monitor->rcMonitor.bottom)
+            if (adjHgt >= monitor->rcWork.bottom)
                 y -= height;
             else
                 y = adjHgt - height;
         }
     }
 
-    /* The window ends on the monitor and, if it is as high as the monitor, starts at its top, so that the top scroll
-       arrow is not out of the screen */
+    /* A popup that does not fit in the work area (one that scrolls, or one as high as the monitor) starts at the top of
+       the monitor, over the taskbar if need be (measured on Windows 10); no popup starts above the monitor */
+    if (height > monitor->rcWork.bottom - monitor->rcWork.top)
+        y = monitor->rcMonitor.top;
     if (y + height > monitor->rcMonitor.bottom)
         y = monitor->rcMonitor.bottom - height;
     if (y < monitor->rcMonitor.top)
@@ -4818,6 +4845,9 @@ static INT FASTCALL MENU_TrackMenu(PMENU pmenu, UINT wFlags, INT x, INT y,
 
                     case VK_HOME:
                     case VK_END:
+                        /* A popup menu of TrackPopupMenu ignores these keys (measured on Windows 10) */
+                        if ((wFlags & TPM_POPUPMENU) && mt.CurrentMenu == mt.TopMenu)
+                            break;
                         MENU_SelectItem(mt.OwnerWnd, mt.CurrentMenu, NO_SELECTED_ITEM, FALSE, 0 );
                         MENU_MoveSelection(mt.OwnerWnd, mt.CurrentMenu, VK_HOME == msg.wParam ? ITEM_NEXT : ITEM_PREV);
                         break;
