@@ -31,12 +31,12 @@ NTAPI
 DxDdUnlockDirectDrawSurface(PDD_SURFACE_LOCAL pSurface)
 {
     BOOL retVal = FALSE;
-    //PEDD_SURFACE pEDDSurface  = NULL;
 
+    /* The pointer is the one DxDdLockDirectDrawSurface returned: a kernel
+       pointer to the local data inside the surface object */
     if (pSurface)
     {
-        // pEDDSurface = (PEDD_SURFACE)( ((PBYTE)pSurface) - sizeof(DD_BASEOBJECT));
-        // InterlockedDecrement(&pEDDSurface->pobj.cExclusiveLock);
+        DdHmgUnlockObject(CONTAINING_RECORD(pSurface, EDD_SURFACE, ddsSurfaceLocal));
         retVal = TRUE;
     }
 

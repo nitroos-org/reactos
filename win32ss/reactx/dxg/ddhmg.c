@@ -182,6 +182,30 @@ DdHmgLock(HANDLE DdHandle, UCHAR ObjectType, BOOLEAN LockOwned)
 }
 
 /*++
+* @name DdHmgUnlockObject
+* @implemented
+*
+* The function DdHmgUnlockObject is used internally in dxg.sys
+* It drops the exclusive lock that DdHmgLock or DdHmgAlloc took
+*
+* @param PVOID pObject
+* The locked object. NULL is ignored.
+*
+* @remarks.
+* Only used internally in dxg.sys. A count that is already zero is
+* left alone, so an unbalanced call cannot wrap it.
+*--*/
+VOID
+FASTCALL
+DdHmgUnlockObject(PVOID pObject)
+{
+    PDD_BASEOBJECT pobj = (PDD_BASEOBJECT)pObject;
+
+    if (pobj && pobj->cExclusiveLock)
+        InterlockedDecrement16((SHORT volatile *)&pobj->cExclusiveLock);
+}
+
+/*++
 * @name DdAllocateObject
 * @implemented
 *
@@ -296,7 +320,7 @@ DdGetFreeHandle(UCHAR objType)
         if (!mAllocMem)
             return 0;
 
-        memmove(&mAllocMem, gpentDdHmgr, sizeof(DD_ENTRY) * gcSizeDdHmgr);
+        memcpy(mAllocMem, gpentDdHmgr, sizeof(DD_ENTRY) * gcSizeDdHmgr);
         gcSizeDdHmgr = mAllocEntries;
         gpentDdHmgrLast = gpentDdHmgr;
         EngFreeMem(gpentDdHmgr);
