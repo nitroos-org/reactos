@@ -106,34 +106,42 @@ NtGdiExtEscape(
    }
 
 #if DBG
-   if (Escape == GDI_DBG_ESCAPE_FAIL_REGION_ALLOC)
-      return REGION_iDbgArmAllocFailure(UnsafeInData, InSize);
-   if (Escape == GDI_DBG_ESCAPE_FAIL_REGION_BUFFER)
-      return REGION_iDbgArmBufferFailure(UnsafeInData, InSize);
-   if (Escape == GDI_DBG_ESCAPE_FAIL_PATH_ALLOC)
-      return PATH_iDbgArmAllocFailure(UnsafeInData, InSize);
-   if (Escape == GDI_DBG_ESCAPE_FAIL_PROCESS_SETUP)
-      return UserDbgArmProcessSetupFailure(UnsafeInData, InSize);
-   if (Escape == GDI_DBG_ESCAPE_REGION_COUNT)
-      return (INT)glDbgRegionCount;
-   if (Escape == GDI_DBG_ESCAPE_FAIL_DEVMODE_ALLOC)
-      return LDEVOBJ_iDbgArmDevmodeFailure(UnsafeInData, InSize);
-   if (Escape == USER_DBG_ESCAPE_FAIL_SENT_LPARAM_COPY)
-      return IntDbgArmSentLParamCopyFailure(UnsafeInData, InSize);
-   if (Escape == GDI_DBG_ESCAPE_FAIL_FREETYPE_ALLOC)
-      return EngDbgArmFreeTypeAllocFailure(UnsafeInData, InSize);
-   if (Escape == USER_DBG_ESCAPE_FAIL_WNDPROC_CALLBACK)
-      return IntDbgArmWndProcCallbackFailure(UnsafeInData, InSize);
-   if (Escape == GDI_DBG_ESCAPE_SHELL_HOOK_CHECK)
-      return UserDbgCheckShellHookLists();
-   if (Escape == GDI_DBG_ESCAPE_FAIL_PDEV_DDGLOBAL)
-      return PDEVOBJ_iDbgArmDdGlobalFailure(UnsafeInData, InSize);
-   if (Escape == GDI_DBG_ESCAPE_FAIL_PDEV_DDENABLE)
-      return PDEVOBJ_iDbgArmDdEnableFailure(UnsafeInData, InSize);
-   if (Escape == GDI_DBG_ESCAPE_LDEV_REFS)
-      return LDEVOBJ_iDbgRefCount();
-   if (Escape == GDI_DBG_ESCAPE_FAIL_BRUSH_REALIZE)
-      return EngDbgArmBrushRealizeFailure(UnsafeInData, InSize);
+   /* The Debug build's fault injection hooks and counters act on the whole
+    * system (the next allocation of any thread fails): only a caller whose
+    * token has SeDebugPrivilege enabled may use them. Anyone else gets the
+    * ordinary handling of an escape code. */
+   if ((Escape >= 0x7FFE0000) && (Escape <= 0x7FFEFFFF) &&
+       SeSinglePrivilegeCheck(SeExports->SeDebugPrivilege, UserMode))
+   {
+      if (Escape == GDI_DBG_ESCAPE_FAIL_REGION_ALLOC)
+         return REGION_iDbgArmAllocFailure(UnsafeInData, InSize);
+      if (Escape == GDI_DBG_ESCAPE_FAIL_REGION_BUFFER)
+         return REGION_iDbgArmBufferFailure(UnsafeInData, InSize);
+      if (Escape == GDI_DBG_ESCAPE_FAIL_PATH_ALLOC)
+         return PATH_iDbgArmAllocFailure(UnsafeInData, InSize);
+      if (Escape == GDI_DBG_ESCAPE_FAIL_PROCESS_SETUP)
+         return UserDbgArmProcessSetupFailure(UnsafeInData, InSize);
+      if (Escape == GDI_DBG_ESCAPE_REGION_COUNT)
+         return (INT)glDbgRegionCount;
+      if (Escape == GDI_DBG_ESCAPE_FAIL_DEVMODE_ALLOC)
+         return LDEVOBJ_iDbgArmDevmodeFailure(UnsafeInData, InSize);
+      if (Escape == USER_DBG_ESCAPE_FAIL_SENT_LPARAM_COPY)
+         return IntDbgArmSentLParamCopyFailure(UnsafeInData, InSize);
+      if (Escape == GDI_DBG_ESCAPE_FAIL_FREETYPE_ALLOC)
+         return EngDbgArmFreeTypeAllocFailure(UnsafeInData, InSize);
+      if (Escape == USER_DBG_ESCAPE_FAIL_WNDPROC_CALLBACK)
+         return IntDbgArmWndProcCallbackFailure(UnsafeInData, InSize);
+      if (Escape == GDI_DBG_ESCAPE_SHELL_HOOK_CHECK)
+         return UserDbgCheckShellHookLists();
+      if (Escape == GDI_DBG_ESCAPE_FAIL_PDEV_DDGLOBAL)
+         return PDEVOBJ_iDbgArmDdGlobalFailure(UnsafeInData, InSize);
+      if (Escape == GDI_DBG_ESCAPE_FAIL_PDEV_DDENABLE)
+         return PDEVOBJ_iDbgArmDdEnableFailure(UnsafeInData, InSize);
+      if (Escape == GDI_DBG_ESCAPE_LDEV_REFS)
+         return LDEVOBJ_iDbgRefCount();
+      if (Escape == GDI_DBG_ESCAPE_FAIL_BRUSH_REALIZE)
+         return EngDbgArmBrushRealizeFailure(UnsafeInData, InSize);
+   }
 #endif
 
    if (hDC == NULL)

@@ -2450,33 +2450,36 @@ REGION_vSyncRegion(
 
     NT_ASSERT(prgn != NULL);
     NT_ASSERT(prgn->prgnattr != NULL);
-    NT_ASSERT((prgn->prgnattr == &prgn->rgnattr) ||
-              (prgn->prgnattr->AttrFlags & ATTR_RGN_VALID));
 
-    /* Get the region attribute and check if it's dirty (modified) */
+    /* Get the region attribute and check if it's dirty (modified). The
+     * attribute of a user mode region is memory that user mode writes, so
+     * its flags and values are data to check, never something to assert on:
+     * an attribute that is not marked valid is not dirty. */
     prgnattr = prgn->prgnattr;
-    if (prgnattr->AttrFlags & ATTR_RGN_DIRTY)
+    if ((prgnattr == &prgn->rgnattr) || (prgnattr->AttrFlags & ATTR_RGN_VALID))
     {
-        NT_ASSERT(GreGetObjectOwner(prgn->BaseObject.hHmgr) == GDI_OBJ_HMGR_POWNED);
-        NT_ASSERT(prgnattr != &prgn->rgnattr);
+        if (prgnattr->AttrFlags & ATTR_RGN_DIRTY)
+        {
+            NT_ASSERT(GreGetObjectOwner(prgn->BaseObject.hHmgr) == GDI_OBJ_HMGR_POWNED);
+            NT_ASSERT(prgnattr != &prgn->rgnattr);
 
-        if (prgnattr->iComplexity == NULLREGION)
-        {
-            EMPTY_REGION(prgn);
-        }
-        else if (prgnattr->iComplexity == SIMPLEREGION)
-        {
-            REGION_SetRectRgn(prgn,
-                              prgnattr->Rect.left,
-                              prgnattr->Rect.top,
-                              prgnattr->Rect.right,
-                              prgnattr->Rect.bottom);
-        }
-        else
-        {
-            /* Should not happen, region attribute is corrupted! */
-            DPRINT1("Region attribute is corrupted, ignoring\n");
-            NT_ASSERT(FALSE);
+            if (prgnattr->iComplexity == NULLREGION)
+            {
+                EMPTY_REGION(prgn);
+            }
+            else if (prgnattr->iComplexity == SIMPLEREGION)
+            {
+                REGION_SetRectRgn(prgn,
+                                  prgnattr->Rect.left,
+                                  prgnattr->Rect.top,
+                                  prgnattr->Rect.right,
+                                  prgnattr->Rect.bottom);
+            }
+            else
+            {
+                /* Region attribute is corrupted, ignoring */
+                DPRINT1("Region attribute is corrupted, ignoring\n");
+            }
         }
     }
 
