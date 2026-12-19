@@ -12,6 +12,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 /* Debug builds of win32k only, see GDI_DBG_ESCAPE_FAIL_PDEV_DDGLOBAL in win32ss/gdi/eng/pdevobj.h */
 #define ESCAPE_FAIL_PDEV_DDGLOBAL 0x7FFE4444
@@ -60,6 +61,7 @@ SetMode(const DEVMODEW *Mode)
 
 START_TEST(ModeChangeDdGlobalFailure)
 {
+    EnableDebugEscapePrivilege();
     DEVMODEW Cur = { 0 }, Other = { 0 }, dm;
     DWORD i;
     BOOL Found = FALSE;

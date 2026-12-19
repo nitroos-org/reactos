@@ -10,6 +10,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 /* Debug builds of win32k only, see GDI_DBG_ESCAPE_FAIL_PATH_ALLOC in win32ss/gdi/ntgdi/path.h */
 #define ESCAPE_FAIL_PATH_ALLOC 0x7FFE5048
@@ -87,6 +88,7 @@ TestDrawPath(HDC hdc, PDRAWPATH pfn, PCSTR Name)
 
 START_TEST(PathAllocFailure)
 {
+    EnableDebugEscapePrivilege();
     HDC hdc;
     HBITMAP hbmp, hbmpOld;
     HPEN hpen, hpenOld;

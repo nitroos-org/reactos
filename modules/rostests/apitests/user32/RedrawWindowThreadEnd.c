@@ -10,6 +10,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 #define ESCAPE_REGION_COUNT 0x7FFE5243
 #define CHILD_ENDED_IN_PAINT 7
@@ -81,6 +82,7 @@ RegionCount(void)
 
 START_TEST(RedrawWindowThreadEnd)
 {
+    EnableDebugEscapePrivilege();
     char **argv;
     int argc = winetest_get_mainargs(&argv);
     char Path[MAX_PATH], CmdLine[MAX_PATH + 80];

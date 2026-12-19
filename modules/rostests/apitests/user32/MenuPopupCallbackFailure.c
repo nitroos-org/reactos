@@ -12,6 +12,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 /* Debug builds of win32k only, see USER_DBG_ESCAPE_FAIL_WNDPROC_CALLBACK in win32ss/user/ntuser/callback.h */
 #define ESCAPE_FAIL_WNDPROC_CALLBACK 0x7FFE4342
@@ -53,6 +54,7 @@ Track(HWND hwnd, HMENU hMenu)
 
 START_TEST(MenuPopupCallbackFailure)
 {
+    EnableDebugEscapePrivilege();
     WNDCLASSW wc = { 0 };
     HWND hwnd;
     HMENU hMenu;
