@@ -712,14 +712,16 @@ UINT MSI_ViewModify( MSIQUERY *query, MSIMODIFY mode, MSIRECORD *rec )
     return r;
 }
 
-UINT msi_view_modify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord )
+UINT msi_view_modify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord, UINT *record_code )
 {
     MSIQUERY *query = NULL;
     MSIRECORD *rec = NULL;
     UINT r = ERROR_FUNCTION_FAILED;
+    LONG dup_before = msi_duplicate_key_count;
 
     TRACE( "%lu, %#x, %lu\n", hView, eModifyMode, hRecord );
 
+    *record_code = 0;
     rec = msihandle2msiinfo( hRecord, MSIHANDLETYPE_RECORD );
 
     if (!rec)
@@ -737,7 +739,7 @@ UINT msi_view_modify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord 
         __TRY
         {
             r = remote_ViewModify(remote, eModifyMode,
-                (struct wire_record *)&rec->count, &wire_refreshed);
+                (struct wire_record *)&rec->count, &wire_refreshed, record_code);
         }
         __EXCEPT(rpc_filter)
         {
@@ -756,6 +758,9 @@ UINT msi_view_modify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord 
     }
 
     r = MSI_ViewModify( query, eModifyMode, rec );
+    /* the one measured failure: a duplicate primary key of an INSERT_TEMPORARY (Windows row R-116) */
+    if (r == ERROR_FUNCTION_FAILED && eModifyMode == MSIMODIFY_INSERT_TEMPORARY && msi_duplicate_key_count != dup_before)
+        *record_code = 2259;
 
     msiobj_release( &query->hdr );
     msiobj_release(&rec->hdr);
@@ -880,6 +885,28 @@ MSIDBERROR WINAPI MsiViewGetErrorA( MSIHANDLE handle, char *buffer, DWORD *bufle
  * database (see "Windows Installer Error Messages": the database errors start with "Database: [2]").
  */
 static MSIRECORD * volatile last_error_record;
+
+/*
+ * What is MEASURED on Windows (row R-116): after a failed MsiViewModify(MSIMODIFY_INSERT_TEMPORARY) of a duplicate
+ * primary key (return 1627) the record has four fields, field 1 the integer 2259, fields 2-4 null; a second read
+ * returns none; a successful insert leaves none. That is msi_set_last_error_2259.
+ * NOT MEASURED (the shape below is ours: field 1 = the return code of the failed function, field 2 = the database
+ * path where known; see WINDOWS-ROWS-NEEDED-MSIERR.md): every other failure of the five functions, a duplicate key
+ * of MSIMODIFY_INSERT, deferred and impersonated custom actions, other threads.
+ */
+static void msi_replace_last_error( MSIRECORD *rec )
+{
+    MSIRECORD *old = InterlockedExchangePointer( (void * volatile *)&last_error_record, rec );
+    if (old) msiobj_release( &old->hdr );
+}
+
+static void msi_set_last_error_2259( void )
+{
+    MSIRECORD *rec = MSI_CreateRecord( 4 );
+
+    if (rec) MSI_RecordSetInteger( rec, 1, 2259 );
+    msi_replace_last_error( rec );
+}
 
 void msi_set_last_error( UINT ret, const WCHAR *db_path )
 {
@@ -1109,8 +1136,13 @@ UINT WINAPI MsiViewExecute( MSIHANDLE hView, MSIHANDLE hRec )
 
 UINT WINAPI MsiViewModify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord )
 {
-    UINT r = msi_view_modify( hView, eModifyMode, hRecord );
-    msi_set_last_error_handle( r, hView, MSIHANDLETYPE_VIEW );
+    UINT record_code;
+    UINT r = msi_view_modify( hView, eModifyMode, hRecord, &record_code );
+
+    if (record_code == 2259)
+        msi_set_last_error_2259();
+    else
+        msi_set_last_error_handle( r, hView, MSIHANDLETYPE_VIEW );
     return r;
 }
 
@@ -1377,15 +1409,16 @@ MSIDBERROR __cdecl s_remote_ViewGetError(MSIHANDLE view, LPWSTR *column)
 }
 
 UINT __cdecl s_remote_ViewModify(MSIHANDLE view, MSIMODIFY mode,
-    struct wire_record *remote_rec, struct wire_record **remote_refreshed)
+    struct wire_record *remote_rec, struct wire_record **remote_refreshed, UINT *record_code)
 {
     MSIHANDLE handle = 0;
     UINT r;
 
+    *record_code = 0;
     if ((r = unmarshal_record(remote_rec, &handle)))
         return r;
 
-    r = msi_view_modify(view, mode, handle);
+    r = msi_view_modify(view, mode, handle, record_code);
     *remote_refreshed = NULL;
     if (!r && (mode == MSIMODIFY_REFRESH || mode == MSIMODIFY_SEEK))
         *remote_refreshed = marshal_record(handle);
