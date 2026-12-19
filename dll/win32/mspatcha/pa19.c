@@ -1308,7 +1308,7 @@ static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point 
     struct rift_pointers p;
     struct rift_collect c;
     UINT32 rva, dsize;
-    size_t dir, i, j, w, room;
+    size_t dir, i, j, w, room, copy;
     BYTE *tmp;
 
     if (!points || !pe32_open(buf, size, &v) || v.opt_size < 60)
@@ -1385,17 +1385,28 @@ static BOOL pe32_rift_transform(BYTE *buf, size_t size, const struct rift_point 
         pe_put32(tmp + header, page);
         pe_put32(tmp + header + 4, (UINT32)(w - header));
     }
+    copy = w < room ? w : room;
     if (w > room)
     {
-        /* the block that the end of the raw data cuts has the length that is written (measured) */
-        size_t header = 0;
+        /* The block that the end of the raw data cuts keeps the entries that fit whole: its size word is 8 plus 2 per
+         * entry that fits, and nothing of it is written (the old bytes stay) if not even one entry fits (measured
+         * with ApplyPatchToFileW of Windows 10 19045 for room - header = 4..15 bytes of a block of 12 and of 16
+         * bytes: 4 to 9 leave the old bytes, 10 and 11 give one entry, 12 and 13 two, 14 and 15 three; 1 to 3 bytes
+         * were not measured and are treated like 4 to 9) */
+        size_t header = 0, fit;
 
         while (header + pe_get32(tmp + header + 4) <= room)
             header += pe_get32(tmp + header + 4);
-        if (header + 8 <= room)
-            pe_put32(tmp + header + 4, (UINT32)(room - header));
+        fit = room - header >= 8 ? (room - header - 8) / 2 : 0;
+        if (fit)
+        {
+            pe_put32(tmp + header + 4, (UINT32)(8 + 2 * fit));
+            copy = header + 8 + 2 * fit;
+        }
+        else
+            copy = header;
     }
-    memcpy(buf + dir, tmp, w < room ? w : room);
+    memcpy(buf + dir, tmp, copy);
     free(tmp);
     free(c.list);
     return TRUE;
