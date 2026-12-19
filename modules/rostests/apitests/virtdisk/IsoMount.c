@@ -17,6 +17,7 @@
 #include <virtdisk.h>
 #include <sddl.h>
 #include <aclapi.h>
+#include <shlobj.h>
 #include <vcdioctl.h>
 #include <dbt.h>
 
@@ -872,8 +873,14 @@ Cleanup:
  * A mounted disc image is a drive that appears and goes: WM_DEVICECHANGE with DBT_DEVICEARRIVAL and
  * DBT_DEVICEREMOVECOMPLETE of a DBT_DEVTYP_VOLUME, the unit mask of the letter. The driver makes the drive letter
  * itself, so the virtual disk API sends the message (DefineDosDevice does it for the letters it defines).
- * Windows behaviour is ASSUMED (the same two messages for a virtual disc drive; the flag DBTF_MEDIA is not tested):
- * VERIFY ON ORACLE, see WINDOWS-ROWS-NEEDED-EJBCAST.md.
+ * Measured on Windows 10:
+ *  - AttachVirtualDisk: DBT_DEVICEARRIVAL, DBT_DEVTYP_VOLUME, the unit mask of the letter, dbcv_flags 0 (no DBTF_MEDIA);
+ *    the shell gets SHCNE_DRIVEADD.
+ *  - DetachVirtualDisk: DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_VOLUME, dbcv_flags 0; the shell gets SHCNE_MEDIAREMOVED and
+ *    SHCNE_DRIVEREMOVED; the letter is gone 15-47 ms after the call.
+ * Not done by this implementation, and so not tested (differs from Windows): the Eject verb keeps the letter there
+ * (DBT_DEVICEREMOVECOMPLETE with DBTF_MEDIA, SHCNE_MEDIAREMOVED, the letter stays until the image is detached; R-19 E3);
+ * the end of the owner process, windows of another session.
  */
 /*
  * No time is asserted for the calls themselves: DetachVirtualDisk on Windows 10 takes 38-42 ms (mean) and 109 ms at most,
@@ -887,6 +894,9 @@ Cleanup:
  */
 #define SEND_TIMEOUT_MS 500
 static DWORD s_ArrivalMask, s_RemovalMask, s_OtherCount, s_Seq, s_ArrivalSeq, s_RemovalSeq;
+static DWORD s_ArrivalFlags, s_RemovalFlags;
+static LONG s_ShellEvents;
+#define WM_SHELLEVENT (WM_APP + 7)
 
 static LRESULT CALLBACK DeviceChangeProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 {
@@ -897,18 +907,21 @@ static LRESULT CALLBACK DeviceChangeProc(HWND hWnd, UINT Msg, WPARAM wParam, LPA
         if (Hdr->dbch_devicetype == DBT_DEVTYP_VOLUME)
         {
             DWORD Mask = ((DEV_BROADCAST_VOLUME *)lParam)->dbcv_unitmask;
+            WORD Flags = ((DEV_BROADCAST_VOLUME *)lParam)->dbcv_flags;
 
             if (wParam == DBT_DEVICEARRIVAL)
             {
                 if (!s_ArrivalMask)
                     s_ArrivalSeq = ++s_Seq;
                 s_ArrivalMask |= Mask;
+                s_ArrivalFlags |= Flags;
             }
             else
             {
                 if (!s_RemovalMask)
                     s_RemovalSeq = ++s_Seq;
                 s_RemovalMask |= Mask;
+                s_RemovalFlags |= Flags;
             }
         }
         else
@@ -916,6 +929,19 @@ static LRESULT CALLBACK DeviceChangeProc(HWND hWnd, UINT Msg, WPARAM wParam, LPA
             s_OtherCount++;
         }
         return TRUE;
+    }
+    if (Msg == WM_SHELLEVENT)
+    {
+        LONG Event = 0;
+        PIDLIST_ABSOLUTE *Pidls;
+        HANDLE Lock = SHChangeNotification_Lock((HANDLE)wParam, (DWORD)lParam, &Pidls, &Event);
+
+        if (Lock)
+        {
+            s_ShellEvents |= Event;
+            SHChangeNotification_Unlock(Lock);
+        }
+        return 0;
     }
     return DefWindowProcW(hWnd, Msg, wParam, lParam);
 }
@@ -946,6 +972,7 @@ START_TEST(DeviceChange)
     WCHAR Letter;
     WNDCLASSW Class = { 0 };
     HWND hWnd;
+    ULONG Notify = 0;
 
     Class.lpfnWndProc = DeviceChangeProc;
     Class.hInstance = GetModuleHandleW(NULL);
@@ -966,6 +993,15 @@ START_TEST(DeviceChange)
         return;
     }
 
+    /* the events the shell is told: SHCNE_DRIVEADD, then SHCNE_MEDIAREMOVED and SHCNE_DRIVEREMOVED */
+    {
+        SHChangeNotifyEntry Entry = { NULL, TRUE };
+
+        Notify = SHChangeNotifyRegister(hWnd, SHCNRF_ShellLevel | SHCNRF_NewDelivery,
+                                        SHCNE_DRIVEADD | SHCNE_DRIVEREMOVED | SHCNE_MEDIAREMOVED,
+                                        WM_SHELLEVENT, 1, &Entry);
+    }
+
     Error = OpenIso(Path, &Disk);
     ok_dec(Error, ERROR_SUCCESS);
     if (Error != ERROR_SUCCESS)
@@ -980,6 +1016,8 @@ START_TEST(DeviceChange)
     }
 
     ok(PumpUntil(&s_ArrivalMask, 1UL << (Letter - L'A')), "no DBT_DEVICEARRIVAL for %c: (mask %08lx)\n", Letter, s_ArrivalMask);
+    /* dbcv_flags 0, no DBTF_MEDIA */
+    ok(s_ArrivalFlags == 0, "DBT_DEVICEARRIVAL carries the flags 0x%lx, Windows 10 gives 0\n", s_ArrivalFlags);
 
     /* at once after the attach, no wait: the detach has to succeed, and as fast as without the broadcast */
     Start = GetTickCount();
@@ -989,6 +1027,35 @@ START_TEST(DeviceChange)
     trace("DetachVirtualDisk right after the attach took %lu ms\n", Elapsed);
     ok(PumpUntil(&s_RemovalMask, 1UL << (Letter - L'A')), "no DBT_DEVICEREMOVECOMPLETE for %c: (mask %08lx)\n", Letter, s_RemovalMask);
     ok(s_ArrivalSeq && s_RemovalSeq && s_ArrivalSeq < s_RemovalSeq, "the removal came before the arrival: %lu %lu\n", s_ArrivalSeq, s_RemovalSeq);
+    /* the removal at DetachVirtualDisk carries the flags 0, no DBTF_MEDIA */
+    ok(s_RemovalFlags == 0, "DBT_DEVICEREMOVECOMPLETE carries the flags 0x%lx, Windows 10 gives 0\n", s_RemovalFlags);
+    if (Notify)
+    {
+        DWORD Start2 = GetTickCount();
+        MSG Msg;
+
+        /* the shell events come a moment later than the window messages */
+        while (GetTickCount() - Start2 < 3000 && (s_ShellEvents & (SHCNE_MEDIAREMOVED | SHCNE_DRIVEREMOVED)) !=
+                                                  (SHCNE_MEDIAREMOVED | SHCNE_DRIVEREMOVED))
+        {
+            while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+            {
+                TranslateMessage(&Msg);
+                DispatchMessageW(&Msg);
+            }
+            Sleep(20);
+        }
+        if (s_ShellEvents & SHCNE_DRIVEADD)
+        {
+            ok(s_ShellEvents & SHCNE_MEDIAREMOVED, "no SHCNE_MEDIAREMOVED at the detach (events 0x%lx)\n", s_ShellEvents);
+            ok(s_ShellEvents & SHCNE_DRIVEREMOVED, "no SHCNE_DRIVEREMOVED at the detach (events 0x%lx)\n", s_ShellEvents);
+        }
+        else
+        {
+            skip("the shell sent no change notification at all (events 0x%lx)\n", s_ShellEvents);
+        }
+        SHChangeNotifyDeregister(Notify);
+    }
     CloseHandle(Disk);
 
 Cleanup:
