@@ -210,7 +210,8 @@ IntDdePostMessageHook(
    IN UINT Msg,
    IN WPARAM wParam,
    IN OUT LPARAM *lParam,
-   IN OUT LONG_PTR *ExtraInfo)
+   IN OUT LONG_PTR *ExtraInfo,
+   OUT HGDIOBJ *GdiObject)
 {
    PWND pWndClient;
    PDDE_DATA pddeData;
@@ -220,6 +221,7 @@ IntDdePostMessageHook(
    PVOID Buffer = NULL;
    LPARAM lp = *lParam;
 
+   *GdiObject = NULL;
    if (pWnd->head.pti->ppi != gptiCurrent->ppi)
    {
       TRACE("Posting long DDE 0x%x\n",Msg);
@@ -354,12 +356,9 @@ IntDdePostMessageHook(
               break;
       }
 
-      /* A bitmap or palette the posting process owns goes to the receiving process. The handle comes from the
-         poster's data: an object of another owner, or a public one, keeps its owner */
-      if (Object && GreGetObjectOwner(Object) == GDI_OBJ_HMGR_POWNED)
-      {
-         GreSetObjectOwner(Object, pWnd->head.pti->ppi->W32Pid);
-      }
+      /* A bitmap or palette named in the data goes to the receiving process once the message is queued
+         (UserPostMessage) */
+      *GdiObject = Object;
 
       pddeData = ExAllocatePoolWithTag(PagedPool, sizeof(DDE_DATA), USERTAG_DDE5);
       if (pddeData == NULL)
@@ -380,6 +379,18 @@ IntDdePostMessageHook(
       *ExtraInfo = (LONG_PTR)pddeData;
    }
    return TRUE;
+}
+
+//
+//  Removes and frees the DDE tracking property of a window, if it has one.
+//
+VOID FASTCALL
+IntDdeFreeTrackProp(PWND pWnd)
+{
+   PDDE_PROP pddeProp = (PDDE_PROP)UserRemoveProp(pWnd, AtomDDETrack, TRUE);
+
+   if (pddeProp)
+      ExFreePoolWithTag(pddeProp, USERTAG_DDE1);
 }
 
 //
@@ -412,6 +423,8 @@ IntDdeGetMessageHook(PMSG pMsg, LONG_PTR ExtraInfo)
    if (pWnd == NULL)
    {
       ERR("DDE Get Window is dead. %p\n", pMsg->hwnd);
+      /* The message was removed: its data is not unpacked and goes with it */
+      IntDdeFreePostData(ExtraInfo);
       return TRUE;
    }
 
@@ -497,7 +510,13 @@ IntDdeSendMessageHook(PWND pWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
       pddeProp->spwnd        = pWndServer;
       pddeProp->spwndPartner = pWnd;
 
-      UserSetProp(pWndServer, AtomDDETrack, (HANDLE)pddeProp, TRUE);
+      /* The conversation's earlier tracking property, if any, is replaced */
+      IntDdeFreeTrackProp(pWndServer);
+      if (!UserSetProp(pWndServer, AtomDDETrack, (HANDLE)pddeProp, TRUE))
+      {
+         ExFreePoolWithTag(pddeProp, USERTAG_DDE1);
+         return FALSE;
+      }
    }
    return TRUE;
 }
