@@ -3763,7 +3763,16 @@ IntDeferWindowPos( HDWP hdwp,
     }
     if (pDWP->ccvr >= pDWP->ccvrAlloc)
     {
-        PCVR newpos = ExAllocatePoolWithTag(PagedPool, pDWP->ccvrAlloc * 2 * sizeof(CVR), USERTAG_SWP);
+        PCVR newpos;
+
+        /* The array is in use by the walk of an ending call: it is not grown meanwhile */
+        if (pDWP->bEnding)
+        {
+            EngSetLastError(ERROR_INVALID_DWP_HANDLE);
+            retvalue = NULL;
+            goto END;
+        }
+        newpos = ExAllocatePoolWithTag(PagedPool, pDWP->ccvrAlloc * 2 * sizeof(CVR), USERTAG_SWP);
         if (!newpos)
         {
             retvalue = NULL;
@@ -3803,6 +3812,14 @@ BOOL FASTCALL IntEndDeferWindowPosEx(HDWP hdwp, BOOL bAsync)
        EngSetLastError(ERROR_INVALID_DWP_HANDLE);
        return FALSE;
     }
+
+    /* Already being ended by a call further up (from a window procedure run by its walk) */
+    if (pDWP->bEnding)
+    {
+       EngSetLastError(ERROR_INVALID_DWP_HANDLE);
+       return FALSE;
+    }
+    pDWP->bEnding = 1;
 
     for (i = 0, winpos = pDWP->acvr; res && i < pDWP->ccvr; i++, winpos++)
     {
