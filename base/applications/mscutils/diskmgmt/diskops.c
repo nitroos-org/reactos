@@ -159,38 +159,48 @@ DmNewGuid(GUID *Guid)
  *
  * The name is global, so any program of any user can make the object first and hold it. The object is therefore made with a
  * descriptor that lets only the system and the administrators in, and an object that exists already is waited on only when its
- * DACL grants nothing to anyone else. */
+ * DACL grants nothing to anyone else and its owner is the system or the administrators (measured on this system: a lock made by
+ * the system or by an administrator is owned by the Administrators group, one made by a standard user by that user). The DACL may
+ * hold nothing but plain allow entries that name the system or the administrators, and deny entries, which only take rights away. */
 static BOOL
 DmLockIsTrusted(HANDLE Mutex)
 {
-    BYTE Buffer[512];
+    BYTE Buffer[1024];
     BYTE SidSystem[SECURITY_MAX_SID_SIZE], SidAdmins[SECURITY_MAX_SID_SIZE];
     DWORD Needed, SizeSystem = sizeof(SidSystem), SizeAdmins = sizeof(SidAdmins);
     PSECURITY_DESCRIPTOR Descriptor = (PSECURITY_DESCRIPTOR)Buffer;
     BOOL Present = FALSE, Defaulted = FALSE;
     PACL Acl = NULL;
+    PSID Owner = NULL;
     ULONG i;
 
     if (!CreateWellKnownSid(WinLocalSystemSid, NULL, SidSystem, &SizeSystem) ||
         !CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, SidAdmins, &SizeAdmins))
         return FALSE;
-    if (!GetKernelObjectSecurity(Mutex, DACL_SECURITY_INFORMATION, Descriptor, sizeof(Buffer), &Needed))
+    if (!GetKernelObjectSecurity(Mutex, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, Descriptor, sizeof(Buffer), &Needed))
+        return FALSE;
+    if (!GetSecurityDescriptorOwner(Descriptor, &Owner, &Defaulted) || Owner == NULL)
+        return FALSE;
+    if (!EqualSid(Owner, SidSystem) && !EqualSid(Owner, SidAdmins))
         return FALSE;
     if (!GetSecurityDescriptorDacl(Descriptor, &Present, &Acl, &Defaulted) || !Present || Acl == NULL)
         return FALSE;
     for (i = 0; i < Acl->AceCount; i++)
     {
         PACE_HEADER Ace;
+        PSID Sid;
 
         if (!GetAce(Acl, i, (PVOID *)&Ace))
             return FALSE;
+        /* only plain allow and deny entries are understood; anything else is refused */
         if (Ace->AceType == ACCESS_ALLOWED_ACE_TYPE)
-        {
-            PSID Sid = &((PACCESS_ALLOWED_ACE)Ace)->SidStart;
-
-            if (!EqualSid(Sid, SidSystem) && !EqualSid(Sid, SidAdmins))
-                return FALSE;
-        }
+            Sid = &((PACCESS_ALLOWED_ACE)Ace)->SidStart;
+        else if (Ace->AceType == ACCESS_DENIED_ACE_TYPE)
+            continue;
+        else
+            return FALSE;
+        if (!EqualSid(Sid, SidSystem) && !EqualSid(Sid, SidAdmins))
+            return FALSE;
     }
     return TRUE;
 }
@@ -1307,11 +1317,12 @@ DmBestPath(PCWSTR Guid, PWSTR Path, SIZE_T Count)
 }
 
 static DWORD DmCheckTarget(PDL_LAYOUT Layout, ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, PDL_ENTRY *Entry);
+static DWORD DmFormatVolumeLocked(PDM_FORMAT Format, PCWSTR Guid, BOOL IsGuid);
 
 DWORD
 DmFormatVolume(PDM_FORMAT Format)
 {
-    WCHAR Best[MAX_PATH], Guid[MAX_PATH];
+    WCHAR Guid[MAX_PATH];
     BOOL IsGuid;
     DWORD Error;
     HANDLE DiskLock = NULL;
@@ -1367,9 +1378,19 @@ DmFormatVolume(PDM_FORMAT Format)
      * reason is (in use, not opened, not dismounted); only the user's decision lets a volume that is in use be dismounted. The
      * providers are asked the same question by their callback and get the same answer. */
     Error = DmLockDismount(Guid, Format->Force);
+    if (Error == ERROR_SUCCESS)
+        Error = DmFormatVolumeLocked(Format, Guid, IsGuid);
+    /* the lock of the disk is held until the format has run, so that no other instance changes the table meanwhile */
     DmUnlockDisk(DiskLock);
-    if (Error != ERROR_SUCCESS)
-        return Error;
+    return Error;
+}
+
+/* The format itself, run with the lock of the disk held by the caller. */
+static DWORD
+DmFormatVolumeLocked(PDM_FORMAT Format, PCWSTR Guid, BOOL IsGuid)
+{
+    WCHAR Best[MAX_PATH];
+    DWORD Error;
 
     /* Windows formats only a volume that has a drive letter or a folder; ReactOS takes the volume name too */
     if (IsGuid && DmBestPath(Guid, Best, ARRAYSIZE(Best)))

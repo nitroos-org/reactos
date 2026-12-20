@@ -15,6 +15,7 @@
 #include <ntddstor.h>
 #include <strsafe.h>
 #include <sddl.h>
+#include <lm.h>
 
 #include "diskops.h"
 
@@ -1369,12 +1370,298 @@ Test_DiskLock(VOID)
     DmUnlockDisk(Lock);
 }
 
+#define ROW_USER     L"DiskRowUser"
+#define ROW_ADMIN    L"DiskRowAdmin"
+#define ROW_PASSWORD L"Disk-Row-Test-2026!"
+#define ROW_GROUP_ADMINS 544        /* DOMAIN_ALIAS_RID_ADMINS */
+
+static BOOL
+AddAccount(PCWSTR User, BOOL Administrator)
+{
+    USER_INFO_1 Info;
+    DWORD ParmErr;
+    NET_API_STATUS Net;
+
+    NetUserDel(NULL, User);
+    ZeroMemory(&Info, sizeof(Info));
+    Info.usri1_name = (PWSTR)User;
+    Info.usri1_password = (PWSTR)ROW_PASSWORD;
+    Info.usri1_priv = USER_PRIV_USER;
+    Info.usri1_flags = UF_SCRIPT | UF_DONT_EXPIRE_PASSWD;
+    Net = NetUserAdd(NULL, 1, (PBYTE)&Info, &ParmErr);
+    if (Net != NERR_Success)
+        return FALSE;
+    if (Administrator)
+    {
+        SID_IDENTIFIER_AUTHORITY Nt = {SECURITY_NT_AUTHORITY};
+        PSID Sid = NULL;
+        WCHAR Group[256], Domain[256];
+        DWORD GroupCch = ARRAYSIZE(Group), DomainCch = ARRAYSIZE(Domain);
+        SID_NAME_USE Use;
+        LOCALGROUP_MEMBERS_INFO_3 Member;
+        BOOL Named = FALSE;
+
+        if (AllocateAndInitializeSid(&Nt, 2, SECURITY_BUILTIN_DOMAIN_RID, ROW_GROUP_ADMINS, 0, 0, 0, 0, 0, 0, &Sid))
+        {
+            Named = LookupAccountSidW(NULL, Sid, Group, &GroupCch, Domain, &DomainCch, &Use);
+            FreeSid(Sid);
+        }
+        Member.lgrmi3_domainandname = (PWSTR)User;
+        if (!Named || NetLocalGroupAddMembers(NULL, Group, 3, (PBYTE)&Member, 1) != NERR_Success)
+        {
+            NetUserDel(NULL, User);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+/* The owner of an object, as text. */
+static VOID
+OwnerText(HANDLE Object, PWSTR Text, DWORD Count)
+{
+    BYTE Buffer[512];
+    DWORD Needed;
+    PSID Owner = NULL;
+    BOOL Defaulted;
+    PWSTR String = NULL;
+
+    StringCchCopyW(Text, Count, L"?");
+    if (GetKernelObjectSecurity(Object, OWNER_SECURITY_INFORMATION, (PSECURITY_DESCRIPTOR)Buffer, sizeof(Buffer), &Needed) &&
+        GetSecurityDescriptorOwner((PSECURITY_DESCRIPTOR)Buffer, &Owner, &Defaulted) && Owner &&
+        ConvertSidToStringSidW(Owner, &String))
+    {
+        StringCchCopyW(Text, Count, String);
+        LocalFree(String);
+    }
+}
+
+/* Makes the lock of a disk as another account (NULL: as the test is), with the module (Module) or with the same descriptor by hand.
+ * The lock is not held when this returns; Keep is a second handle that keeps the object, or NULL when it was not made. */
+static DWORD
+MakeLockAs(PCWSTR Account, ULONG Disk, BOOL Module, HANDLE *Keep)
+{
+    HANDLE Token = NULL, Lock = NULL;
+    DWORD Error = ERROR_SUCCESS;
+
+    *Keep = NULL;
+    if (Account)
+    {
+        if (!LogonUserW((PWSTR)Account, L".", (PWSTR)ROW_PASSWORD, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &Token))
+            return GetLastError();
+        if (!ImpersonateLoggedOnUser(Token))
+        {
+            Error = GetLastError();
+            CloseHandle(Token);
+            return Error;
+        }
+    }
+    if (Module)
+    {
+        Error = DmLockDisk(Disk, &Lock);
+        if (Error == ERROR_SUCCESS)
+            DuplicateHandle(GetCurrentProcess(), Lock, GetCurrentProcess(), Keep, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    }
+    else
+    {
+        WCHAR Name[64];
+        PSECURITY_DESCRIPTOR Descriptor = NULL;
+        SECURITY_ATTRIBUTES Attributes;
+
+        StringCchPrintfW(Name, ARRAYSIZE(Name), L"Global\\ReactOSDiskMgmtDisk%u", Disk);
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &Descriptor, NULL))
+            Error = GetLastError();
+        else
+        {
+            Attributes.nLength = sizeof(Attributes);
+            Attributes.lpSecurityDescriptor = Descriptor;
+            Attributes.bInheritHandle = FALSE;
+            *Keep = CreateMutexW(&Attributes, TRUE, Name);
+            if (*Keep == NULL)
+                Error = GetLastError();
+            LocalFree(Descriptor);
+        }
+    }
+    if (Account)
+    {
+        RevertToSelf();
+        CloseHandle(Token);
+    }
+    if (Lock)
+        DmUnlockDisk(Lock);
+    return Error;
+}
+
+/* Who may own the lock: the one the disk changes wait on is trusted by the module only when its owner is the system, the administrators or
+ * the one who asks, and a standard user who made it first, with the descriptor that the module uses itself, does not get it trusted. */
+static VOID
+Test_LockOwner(VOID)
+{
+    HANDLE Keep = NULL, Lock = NULL;
+    WCHAR Owner[128];
+    BOOL HaveAdmin, HaveUser;
+    DWORD Error, Start;
+
+    /* what the owner is on this system, for each kind of caller */
+    if (MakeLockAs(NULL, 4250, TRUE, &Keep) == ERROR_SUCCESS && Keep)
+    {
+        OwnerText(Keep, Owner, ARRAYSIZE(Owner));
+        trace("owner of the lock, made by the test itself: %ls\n", Owner);
+        CloseHandle(Keep);
+    }
+    HaveAdmin = AddAccount(ROW_ADMIN, TRUE);
+    HaveUser = AddAccount(ROW_USER, FALSE);
+    if (!HaveAdmin || !HaveUser)
+        skip("accounts for the rows: %d %d\n", HaveAdmin, HaveUser);
+
+    if (HaveAdmin)
+    {
+        Error = MakeLockAs(ROW_ADMIN, 4251, TRUE, &Keep);
+        ok_int(Error, ERROR_SUCCESS);
+        if (Keep)
+        {
+            OwnerText(Keep, Owner, ARRAYSIZE(Owner));
+            trace("owner of the lock, made by an administrator: %ls\n", Owner);
+            /* an instance of the same administrator takes the lock that the first one made (the first has let go of it) */
+            ok_int(MakeLockAs(ROW_ADMIN, 4251, TRUE, &Lock), ERROR_SUCCESS);
+            if (Lock)
+                CloseHandle(Lock);
+            /* the same lock, asked for by the test itself (the system) */
+            Error = DmLockDisk(4251, &Lock);
+            trace("the lock of an administrator, taken by the system: %lu\n", Error);
+            DmUnlockDisk(Lock);
+            CloseHandle(Keep);
+        }
+    }
+    if (HaveUser)
+    {
+        /* a standard user makes the lock first, with the descriptor of the module, and keeps it */
+        Error = MakeLockAs(ROW_USER, 4252, FALSE, &Keep);
+        if (Error != ERROR_SUCCESS || !Keep)
+            skip("a standard user cannot make the object: %lu\n", Error);
+        else
+        {
+            OwnerText(Keep, Owner, ARRAYSIZE(Owner));
+            trace("owner of the lock, made by a standard user by hand: %ls\n", Owner);
+            Start = GetTickCount();
+            Lock = NULL;
+            ok_int(DmLockDisk(4252, &Lock), DM_ERR_LOCK_FOREIGN);
+            ok(Lock == NULL, "a handle for a lock that a standard user made\n");
+            ok(GetTickCount() - Start < 5000, "the refusal waited %lu ms\n", GetTickCount() - Start);
+            if (HaveAdmin)
+            {
+                HANDLE Other = NULL;
+
+                ok_int(MakeLockAs(ROW_ADMIN, 4252, TRUE, &Other), DM_ERR_LOCK_FOREIGN);
+                if (Other)
+                    CloseHandle(Other);
+            }
+            CloseHandle(Keep);
+        }
+        /* what the module's own lock gets as owner when a standard user asks (it cannot write a table, but it may ask) */
+        Error = MakeLockAs(ROW_USER, 4253, TRUE, &Keep);
+        if (Error == ERROR_SUCCESS && Keep)
+        {
+            OwnerText(Keep, Owner, ARRAYSIZE(Owner));
+            trace("owner of the lock, made by the module for a standard user: %ls\n", Owner);
+            CloseHandle(Keep);
+        }
+    }
+    if (HaveAdmin)
+        NetUserDel(NULL, ROW_ADMIN);
+    if (HaveUser)
+        NetUserDel(NULL, ROW_USER);
+}
+
+/* The format runs with the lock of the disk held: another instance that wants the disk during the format waits for it. */
+typedef struct
+{
+    HANDLE Thread;
+    volatile LONG Got;
+    volatile LONG Started;
+} CONTENDER;
+
+static DWORD WINAPI
+ContenderThread(LPVOID Param)
+{
+    CONTENDER *C = Param;
+    HANDLE Lock = NULL;
+
+    if (DmLockDisk(g_Disk, &Lock) == ERROR_SUCCESS)
+        InterlockedExchange(&C->Got, 1);
+    DmUnlockDisk(Lock);
+    return 0;
+}
+
+static CONTENDER g_Contender;
+static LONG g_ProgressCalls;
+static LONG g_GotDuringFormat;
+
+static VOID
+ContenderProgress(PVOID Context, ULONG Percent)
+{
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(Percent);
+    if (InterlockedIncrement(&g_ProgressCalls) == 1)
+    {
+        g_Contender.Thread = CreateThread(NULL, 0, ContenderThread, &g_Contender, 0, NULL);
+        Sleep(1500);
+        g_GotDuringFormat = g_Contender.Got;
+    }
+}
+
+static VOID
+Test_LockAcrossFormat(VOID)
+{
+    DM_CREATED P;
+    DM_FORMAT Fmt;
+    DM_DISK_ID Id;
+    DWORD Error, Start, Elapsed;
+
+    ok_int(Create(1 * MiB, FALSE, 16, &P), ERROR_SUCCESS);
+    if (!P.VolumeGuid[0])
+        return;
+    GetId(&Id);
+    ZeroMemory(&Fmt, sizeof(Fmt));
+    StringCchCopyW(Fmt.Root, ARRAYSIZE(Fmt.Root), P.VolumeGuid);
+    StringCchCopyW(Fmt.FileSystem, ARRAYSIZE(Fmt.FileSystem), L"FAT");
+    StringCchCopyW(Fmt.Label, ARRAYSIZE(Fmt.Label), L"LOCKED");
+    StringCchCopyW(Fmt.VolumeStamp, ARRAYSIZE(Fmt.VolumeStamp), P.VolumeStamp);
+    Fmt.Quick = FALSE;
+    Fmt.Force = TRUE;
+    Fmt.Disk = g_Disk;
+    Fmt.Offset = P.Offset;
+    Fmt.Length = P.Length;
+    Fmt.DiskIdentity = &Id;
+    Fmt.Progress = ContenderProgress;
+    Start = GetTickCount();
+    Error = DmFormatVolume(&Fmt);
+    Elapsed = GetTickCount() - Start;
+    ok_int(Error, ERROR_SUCCESS);
+    if (g_ProgressCalls == 0)
+        skip("the format of this file system reports no progress\n");
+    else if (Elapsed > 50000)
+        skip("the format took %lu ms: longer than the other instance waits for the lock\n", Elapsed);
+    else
+    {
+        ok(g_GotDuringFormat == 0, "another instance got the lock of the disk while the format ran\n");
+        if (g_Contender.Thread)
+        {
+            ok(WaitForSingleObject(g_Contender.Thread, 20000) == WAIT_OBJECT_0, "the other instance never got the lock after the format\n");
+            CloseHandle(g_Contender.Thread);
+        }
+        ok(g_Contender.Got == 1, "the other instance did not get the lock after the format\n");
+    }
+    ok_int(Del(P.Offset, P.VolumeGuid, TRUE), ERROR_SUCCESS);
+}
+
 START_TEST(DiskOps)
 {
     WCHAR Value[16];
 
     Test_BootPartition();
     Test_DiskLock();
+    Test_LockOwner();
 
     DWORD Got = GetEnvironmentVariableW(L"DISKMGMT_TEST_DISK", Value, ARRAYSIZE(Value));
 
@@ -1422,6 +1709,7 @@ START_TEST(DiskOps)
         Test_Revalidate(150);
         Test_Revalidate(100);
         Test_Resize();
+        Test_LockAcrossFormat();
         Test_Gpt();
     }
 }
