@@ -84,6 +84,7 @@ list(APPEND SOURCE
     ReportEventNullStrings.c
     AnonymousLocalServers.c
     AnonymousTokenRows.c
+    ShutdownCallsPrivilege.c
     EventRegister.c
     EventProvider.c
     EventSetInformation.c
