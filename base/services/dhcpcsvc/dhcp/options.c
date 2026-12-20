@@ -652,8 +652,9 @@ pretty_print_option(unsigned int code, unsigned char *data, int len,
 				opleft -= opcount;
 				break;
 			case 'f':
-				opcount = (size_t) strncpy(op, *dp++ ? "true" : "false", opleft - 1);
+				strncpy(op, *dp++ ? "true" : "false", opleft - 1);
 				op[opleft - 1] = ANSI_NULL;
+				opcount = strlen(op);
 				if (opcount >= opleft)
 					goto toobig;
 				opleft -= opcount;
