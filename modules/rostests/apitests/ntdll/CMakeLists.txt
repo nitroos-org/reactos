@@ -310,6 +310,7 @@ list(APPEND SOURCE
     RtlUnwindExConsolidate.c
     RtlVerifyVersionInfo.c
     RtlUnicodeStringToAnsiString.c
+    SectionMapExArguments.c
     RtlUnicodeStringToCountedOemString.c
     RtlUnicodeToOemN.c
     RtlUnwindIndirect.c

@@ -4022,7 +4022,9 @@ MiMapViewOfSectionCommon(
     _In_ ULONG Win32Protect,
     _In_ BOOLEAN IsEx,
     _In_ ULONG_PTR LowestAddress,
-    _In_ ULONG_PTR HighestBound)
+    _In_ ULONG_PTR HighestBound,
+    _In_opt_ PVOID *CapturedBaseAddress,
+    _In_opt_ PSIZE_T CapturedViewSize)
 {
     PVOID SafeBaseAddress;
     LARGE_INTEGER SafeSectionOffset;
@@ -4108,9 +4110,9 @@ MiMapViewOfSectionCommon(
             SafeSectionOffset = *SectionOffset;
         }
 
-        /* Capture the other parameters */
-        SafeBaseAddress = *BaseAddress;
-        SafeViewSize = *ViewSize;
+        /* Capture the other parameters (unless the caller has done it: they are read once) */
+        SafeBaseAddress = CapturedBaseAddress ? *CapturedBaseAddress : *BaseAddress;
+        SafeViewSize = CapturedViewSize ? *CapturedViewSize : *ViewSize;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -4280,7 +4282,9 @@ NtMapViewOfSection(
                                     Win32Protect,
                                     FALSE,
                                     0,
-                                    0);
+                                    0,
+                                    NULL,
+                                    NULL);
 }
 
 /*
@@ -4304,6 +4308,8 @@ NtMapViewOfSectionEx(
     ULONG_PTR LowestAddress, HighestAddress, Alignment, ZeroBits = 0;
     /* ZeroBits stays 0: the requirement's bounds go down as they are */
     PVOID SafeBaseAddress;
+    SIZE_T SafeViewSize = 0;
+    BOOLEAN ViewSizeCaptured = FALSE;
     NTSTATUS Status;
 
     Status = MiCaptureExtendedParameters(ExtendedParameters,
@@ -4331,30 +4337,6 @@ NtMapViewOfSectionEx(
     /* A view that cannot fit between the bounds fails before anything is looked up */
     if (HighestAddress)
     {
-        SIZE_T RequestedSize = 0;
-        _SEH2_TRY
-        {
-            if (PreviousMode != KernelMode) ProbeForWriteSize_t(ViewSize);
-            RequestedSize = *ViewSize;
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            _SEH2_YIELD(return _SEH2_GetExceptionCode());
-        }
-        _SEH2_END;
-        if (RequestedSize && (ROUND_TO_PAGES(RequestedSize) == 0 ||
-                              ROUND_TO_PAGES(RequestedSize) - 1 > HighestAddress - LowestAddress))
-        {
-            return STATUS_INVALID_PARAMETER;
-        }
-    }
-
-#ifndef _WIN64
-    /* A 32-bit system: a view that starts in user space and runs past it conflicts; one that starts
-       above it is an invalid parameter, as NtMapViewOfSection has it (Wine's tests) */
-    if ((ULONG_PTR)SafeBaseAddress <= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
-    {
-        SIZE_T SafeViewSize = 0;
         _SEH2_TRY
         {
             if (PreviousMode != KernelMode) ProbeForWriteSize_t(ViewSize);
@@ -4365,6 +4347,33 @@ NtMapViewOfSectionEx(
             _SEH2_YIELD(return _SEH2_GetExceptionCode());
         }
         _SEH2_END;
+        ViewSizeCaptured = TRUE;
+        if (SafeViewSize && (ROUND_TO_PAGES(SafeViewSize) == 0 ||
+                             ROUND_TO_PAGES(SafeViewSize) - 1 > HighestAddress - LowestAddress))
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+    }
+
+#ifndef _WIN64
+    /* A 32-bit system: a view that starts in user space and runs past it conflicts; one that starts
+       above it is an invalid parameter, as NtMapViewOfSection has it (Wine's tests) */
+    if ((ULONG_PTR)SafeBaseAddress <= (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
+    {
+        if (!ViewSizeCaptured)
+        {
+            _SEH2_TRY
+            {
+                if (PreviousMode != KernelMode) ProbeForWriteSize_t(ViewSize);
+                SafeViewSize = *ViewSize;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                _SEH2_YIELD(return _SEH2_GetExceptionCode());
+            }
+            _SEH2_END;
+            ViewSizeCaptured = TRUE;
+        }
         if (SafeBaseAddress && SafeViewSize &&
             (SafeViewSize - 1 > (ULONG_PTR)MM_HIGHEST_USER_ADDRESS - (ULONG_PTR)SafeBaseAddress))
         {
@@ -4386,7 +4395,9 @@ NtMapViewOfSectionEx(
                                       PageProtection,
                                       TRUE,
                                       LowestAddress,
-                                      HighestAddress);
+                                      HighestAddress,
+                                      &SafeBaseAddress,
+                                      ViewSizeCaptured ? &SafeViewSize : NULL);
     if ((Status >= STATUS_INVALID_PARAMETER_1) && (Status <= STATUS_INVALID_PARAMETER_12))
         Status = STATUS_INVALID_PARAMETER;
     return Status;
