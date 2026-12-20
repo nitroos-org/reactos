@@ -346,8 +346,6 @@ static void CleanupPackage(const struct TestPackage *p)
     DeleteFileW(szPath);
     StringCchPrintfW(szPath, ARRAYSIZE(szPath), L"%s\\v2fail.msi", p->szDir);
     DeleteFileW(szPath);
-    StringCchPrintfW(szPath, ARRAYSIZE(szPath), L"%s\\helper.msi", p->szDir);
-    DeleteFileW(szPath);
     StringCchPrintfW(szPath, ARRAYSIZE(szPath), L"%s\\removefail.msi", p->szDir);
     DeleteFileW(szPath);
     RemoveDirectoryW(p->szDir);
@@ -448,26 +446,12 @@ START_TEST(SxsRollbackUpgrade)
                 }
             }
 
-            /* The removal after a failed reinstall takes out the assembly of the package that failed (2.0.0.0, which
-               is not in the store), not the installed one: the installed 1.0.0.0 stays behind. That is how the
-               installation has behaved before this change too (the failed reinstall leaves the new package as the
-               product's package), and it is not what the rows here are about; so the test removes 1.0.0.0 with a
-               second product that has the same assembly, to leave nothing of its own behind. */
+            /* the failed reinstall left the installed package as the product's package: the removal takes out 1.0.0.0 */
             r = Install(&Pkg, L"v1.msi", L"REMOVE=ALL");
             ok(r == ERROR_SUCCESS, "removal of the product: %u\n", r);
-            if (IsAssemblyInStore(&Pkg, L"1.0.0.0"))
-            {
-                Pkg.szProduct[1] = L'6';
-                Pkg.szComponent[1] = L'6';
-                if (CreatePackage(&Pkg, L"helper.msi", L"1.0.0.0", 0))
-                {
-                    r = Install(&Pkg, L"helper.msi", L"");
-                    ok(r == ERROR_SUCCESS, "install of the helper product: %u\n", r);
-                    r = Install(&Pkg, L"helper.msi", L"REMOVE=ALL");
-                    ok(r == ERROR_SUCCESS, "removal of the helper product: %u\n", r);
-                }
-            }
-            ok(!IsAssemblyInStore(&Pkg, L"1.0.0.0"), "1.0.0.0 is in the store after the cleanup\n");
+            ok(!IsAssemblyInStore(&Pkg, L"1.0.0.0"), "1.0.0.0 is in the store after the product was removed\n");
+            if (IsReactOS())
+                ok(!IsAssemblyPublished(&Pkg, L"1.0.0.0"), "1.0.0.0 is published after the product was removed\n");
         }
     }
 

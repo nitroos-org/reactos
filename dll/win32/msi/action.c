@@ -5559,8 +5559,34 @@ static UINT ACTION_RegisterProduct(MSIPACKAGE *package)
         }
         free( upgrade_code );
     }
-    msi_reg_set_val_str( props, INSTALLPROPERTY_LOCALPACKAGEW, package->localfile );
-    package->delete_on_close = FALSE;
+    if (package->recache_target)
+    {
+        /* A reinstall (REINSTALLMODE with v): the registered package becomes the new one now, inside the install
+           script, with the old one in the undo log: when the install fails, the rollback gives it back, and a
+           removal after it runs the package that was installed. The copy this install opened is deleted at the end. */
+        msi_rollback_record_file( package, package->recache_target );
+        SetFileAttributesW( package->recache_target, FILE_ATTRIBUTE_NORMAL );
+        /* put in place from the second copy made when the package was opened (the bytes this install runs), not from
+           the caller's path */
+        if (!MoveFileExW( package->recache_source, package->recache_target, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED ))
+        {
+            DWORD err = GetLastError();
+
+            ERR("failed to replace the registered package %s (%lu)\n", debugstr_w(package->recache_target), err);
+            RegCloseKey( props );
+            RegCloseKey( hkey );
+            return err ? err : ERROR_INSTALL_FAILURE;
+        }
+        /* the file is the registered package now: it is not this install's copy to delete */
+        free( package->recache_source );
+        package->recache_source = NULL;
+        msi_reg_set_val_str( props, INSTALLPROPERTY_LOCALPACKAGEW, package->recache_target );
+    }
+    else
+    {
+        msi_reg_set_val_str( props, INSTALLPROPERTY_LOCALPACKAGEW, package->localfile );
+        package->delete_on_close = FALSE;
+    }
 
     /* Windows creates the (initially empty) Usage key next to InstallProperties */
     if (MSIREG_OpenUserDataProductKey( package->ProductCode, package->Context, NULL, &usage_parent, TRUE ) == ERROR_SUCCESS)
@@ -5698,6 +5724,7 @@ static UINT ACTION_UnpublishProduct(MSIPACKAGE *package)
         /* FIXME: remove local patch package if this is the last product */
     }
     TRACE("removing local package %s\n", debugstr_w(package->localfile));
+    if (package->recache_target) DeleteFileW( package->recache_target ); /* the registered one: this install runs from a copy */
     package->delete_on_close = TRUE;
 
     unpublish_icons( package );
