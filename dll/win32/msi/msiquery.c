@@ -712,6 +712,23 @@ UINT MSI_ViewModify( MSIQUERY *query, MSIMODIFY mode, MSIRECORD *rec )
     return r;
 }
 
+/* A temporary-row insert that a custom action makes through its remote handle takes at least this long, as such a call
+   does on Windows 10 (measured: about 2 ms each); custom actions that number their rows by the tick count rely on it */
+#define REMOTE_TEMPORARY_INSERT_MIN_US 2000
+
+static void wait_remote_temporary_insert( const LARGE_INTEGER *start )
+{
+    LARGE_INTEGER freq, now;
+
+    QueryPerformanceFrequency( &freq );
+    for (;;)
+    {
+        QueryPerformanceCounter( &now );
+        if ((now.QuadPart - start->QuadPart) * 1000000 / freq.QuadPart >= REMOTE_TEMPORARY_INSERT_MIN_US) break;
+        SwitchToThread();
+    }
+}
+
 UINT msi_view_modify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord, UINT *record_code )
 {
     MSIQUERY *query = NULL;
@@ -733,9 +750,12 @@ UINT msi_view_modify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord,
         struct wire_record *wire_refreshed = NULL;
         MSIHANDLE remote;
 
+        LARGE_INTEGER start;
+
         if (!(remote = msi_get_remote(hView)))
             return ERROR_INVALID_HANDLE;
 
+        QueryPerformanceCounter( &start );
         __TRY
         {
             r = remote_ViewModify(remote, eModifyMode,
@@ -746,6 +766,8 @@ UINT msi_view_modify( MSIHANDLE hView, MSIMODIFY eModifyMode, MSIHANDLE hRecord,
             r = GetExceptionCode();
         }
         __ENDTRY
+        if (eModifyMode == MSIMODIFY_INSERT_TEMPORARY)
+            wait_remote_temporary_insert( &start );
 
         if (!r && (eModifyMode == MSIMODIFY_REFRESH || eModifyMode == MSIMODIFY_SEEK))
         {
