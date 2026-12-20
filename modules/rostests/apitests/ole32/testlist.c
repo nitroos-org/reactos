@@ -6,6 +6,7 @@ extern void func_DragDropProcesses(void);
 extern void func_initializespy(void);
 extern void func_ScmCreatedEvent(void);
 extern void func_StorageBounds(void);
+extern void func_StoragePropertyBounds(void);
 extern void func_SystemWow64Directory(void);
 
 const struct test winetest_testlist[] =
@@ -14,6 +15,7 @@ const struct test winetest_testlist[] =
     { "initializespy", func_initializespy },
     { "ScmCreatedEvent", func_ScmCreatedEvent },
     { "StorageBounds", func_StorageBounds },
+    { "StoragePropertyBounds", func_StoragePropertyBounds },
     { "SystemWow64Directory", func_SystemWow64Directory },
 
     { 0, 0 }
