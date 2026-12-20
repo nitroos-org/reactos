@@ -255,6 +255,7 @@ list(APPEND SOURCE
     Wow64WinArguments.c
     WinEventHook.c
     MouseCrossProcess.c
+    MouseHitTestChains.c
     XprocMessages.c
     WinEventInContext.c
     WinEventQueueLimit.c
