@@ -2469,12 +2469,16 @@ IntGdiAddFontResourceSingle(
             return 0;   /* failure */
     }
 
-    /* Open the font file */
+    /* Open the font file; a file named by a caller is opened with the rights of the calling thread */
     InitializeObjectAttributes(&ObjectAttributes, &PathName,
-                               OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+                               OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE |
+                               ((dwFlags & AFRX_CHECK_ACCESS) ? OBJ_FORCE_ACCESS_CHECK : 0),
+                               NULL, NULL);
+    /* A caller needs the right to read the data of the file and nothing else (measured on Windows 10: a file
+       that refuses only its attributes loads, one that refuses its data does not) */
     Status = ZwOpenFile(
                  &FileHandle,
-                 FILE_GENERIC_READ | SYNCHRONIZE,
+                 ((dwFlags & AFRX_CHECK_ACCESS) ? FILE_READ_DATA : FILE_GENERIC_READ) | SYNCHRONIZE,
                  &ObjectAttributes,
                  &Iosb,
                  FILE_SHARE_READ,
@@ -2762,6 +2766,34 @@ IntGdiRemoveFontResourceSingle(
     {
         RtlFreeUnicodeString(&PathName);
         return FALSE; /* Failure */
+    }
+
+    /* A font whose file the calling thread may not read is not removed by it (measured on Windows 10). A font
+       whose file is gone (deleted, moved, delete pending) is removed by its name. Any other failure to open the
+       file, including a thread token too weak to be used for the check, refuses the removal. */
+    if (dwFlags & AFRX_CHECK_ACCESS)
+    {
+        OBJECT_ATTRIBUTES ObjectAttributes;
+        IO_STATUS_BLOCK Iosb;
+        HANDLE FileHandle;
+
+        InitializeObjectAttributes(&ObjectAttributes, &PathName,
+                                   OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_FORCE_ACCESS_CHECK, NULL, NULL);
+        Status = ZwOpenFile(&FileHandle, FILE_READ_DATA | SYNCHRONIZE, &ObjectAttributes, &Iosb,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            FILE_SYNCHRONOUS_IO_NONALERT);
+        if (NT_SUCCESS(Status))
+        {
+            ZwClose(FileHandle);
+        }
+        else if (Status != STATUS_OBJECT_NAME_NOT_FOUND &&
+                 Status != STATUS_OBJECT_PATH_NOT_FOUND &&
+                 Status != STATUS_NO_SUCH_FILE &&
+                 Status != STATUS_DELETE_PENDING)
+        {
+            RtlFreeUnicodeString(&PathName);
+            return FALSE;
+        }
     }
 
     /* Unlink the font entries of the file. A private font is removed only with
@@ -6819,7 +6851,8 @@ FASTCALL
 IntGetFullFileName(
     POBJECT_NAME_INFORMATION NameInfo,
     ULONG Size,
-    PUNICODE_STRING FileName)
+    PUNICODE_STRING FileName,
+    BOOLEAN bAsCaller)
 {
     NTSTATUS Status;
     OBJECT_ATTRIBUTES ObjectAttributes;
@@ -6827,15 +6860,18 @@ IntGetFullFileName(
     IO_STATUS_BLOCK IoStatusBlock;
     ULONG Desired;
 
+    /* A name given by the caller is resolved with the rights of the calling thread. The names of the fonts
+       that are already loaded were recorded by the system and are only compared. */
     InitializeObjectAttributes(&ObjectAttributes,
                                FileName,
-                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE |
+                               (bAsCaller ? OBJ_FORCE_ACCESS_CHECK : 0),
                                NULL,
                                NULL);
 
     Status = ZwOpenFile(
                  &hFile,
-                 0, // FILE_READ_ATTRIBUTES,
+                 bAsCaller ? FILE_READ_DATA : 0, /* the right to read the file, not only its attributes */
                  &ObjectAttributes,
                  &IoStatusBlock,
                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -7077,7 +7113,7 @@ IntGdiGetFontResourceInfo(
             break;
 
         /* Get the full path name */
-        if (!IntGetFullFileName(NameInfo1, NAMEINFO_SIZE, FileName))
+        if (!IntGetFullFileName(NameInfo1, NAMEINFO_SIZE, FileName, TRUE))
             break;
 
         /* Create a buffer for the entries' names */
@@ -7112,7 +7148,7 @@ IntGdiGetFontResourceInfo(
             continue;
 
         RtlInitUnicodeString(&EntryFileName , FontEntry->Font->Filename);
-        if (!IntGetFullFileName(NameInfo2, NAMEINFO_SIZE, &EntryFileName))
+        if (!IntGetFullFileName(NameInfo2, NAMEINFO_SIZE, &EntryFileName, FALSE))
             continue;
 
         if (!RtlEqualUnicodeString(&NameInfo1->Name, &NameInfo2->Name, FALSE))
@@ -7469,7 +7505,9 @@ IntQueryFontFileWriteTime(_In_ PCWSTR NtName, _Out_ PFILETIME WriteTime)
     WriteTime->dwHighDateTime = 0;
 
     RtlInitUnicodeString(&Name, NtName);
-    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    /* Only reached from a system call: the time is given if the calling thread may read the file's attributes */
+    InitializeObjectAttributes(&ObjectAttributes, &Name,
+                               OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_FORCE_ACCESS_CHECK, NULL, NULL);
     Status = ZwOpenFile(&FileHandle, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &ObjectAttributes, &Iosb,
                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                         FILE_SYNCHRONOUS_IO_NONALERT);

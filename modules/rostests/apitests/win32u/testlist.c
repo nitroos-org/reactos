@@ -13,6 +13,7 @@ extern void func_NtGdiDdCanCreateD3DBufferHandle(void);
 extern void func_NtGdiDdGetDriverInfoHandle(void);
 extern void func_NtGdiDdQueryDirectDrawObjectHandle(void);
 
+extern void func_NtGdiAddFontResourceAccess(void);
 extern void func_NtGdiArcInternal(void);
 extern void func_NtGdiBitBlt(void);
 extern void func_NtGdiCombineRgn(void);
@@ -126,6 +127,7 @@ const struct test winetest_testlist[] =
     { "NtGdiDdCanCreateD3DBufferHandle", func_NtGdiDdCanCreateD3DBufferHandle },
     { "NtGdiDdGetDriverInfoHandle", func_NtGdiDdGetDriverInfoHandle },
     { "NtGdiDdQueryDirectDrawObjectHandle", func_NtGdiDdQueryDirectDrawObjectHandle },
+    { "NtGdiAddFontResourceAccess", func_NtGdiAddFontResourceAccess },
     { "NtGdiArcInternal", func_NtGdiArcInternal },
 
     /* ntgdi */

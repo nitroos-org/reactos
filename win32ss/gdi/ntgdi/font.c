@@ -521,7 +521,8 @@ NtGdiAddFontResourceW(
         return 0;
     }
 
-    Ret = IntGdiAddFontResourceEx(&SafeFileName, cFiles, fl, 0);
+    /* The files are named by the caller: open them with the caller's rights */
+    Ret = IntGdiAddFontResourceEx(&SafeFileName, cFiles, fl, AFRX_CHECK_ACCESS);
 
     ExFreePoolWithTag(SafeFileName.Buffer, TAG_STRING);
     return Ret;
@@ -577,7 +578,8 @@ NtGdiRemoveFontResourceW(
         return FALSE;
     }
 
-    Ret = IntGdiRemoveFontResource(&SafeFileName, cFiles, fl);
+    /* The files are named by the caller: the check of their rights is the caller's */
+    Ret = IntGdiRemoveFontResource(&SafeFileName, cFiles, fl | AFRX_CHECK_ACCESS);
 
     ExFreePoolWithTag(SafeFileName.Buffer, TAG_STRING);
     return Ret;
