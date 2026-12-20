@@ -1626,6 +1626,7 @@
 @ stdcall ZwUnloadDriver(ptr)
 @ stdcall ZwUnloadKey(ptr)
 @ stdcall ZwUnmapViewOfSection(ptr ptr)
+@ stdcall ZwVdmControl(long ptr)
 @ stdcall ZwWaitForMultipleObjects(long ptr long long ptr)
 @ stdcall ZwWaitForSingleObject(ptr long ptr)
 @ stdcall ZwWriteFile(ptr ptr ptr ptr ptr ptr long ptr ptr)
