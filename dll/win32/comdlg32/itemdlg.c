@@ -2509,7 +2509,12 @@ static LRESULT on_wm_initdialog(HWND hwnd, LPARAM lParam)
         events_OnTypeChange(This);
 
     if ((hitem = GetDlgItem(This->dlg_hwnd, IDC_FILENAME)))
+    {
         SetFocus(hitem);
+        /* SetFocus does not select the text as the dialog manager does: a suggested name stays selected so that
+           typing replaces it, not goes in front of it */
+        SendMessageW(hitem, EM_SETSEL, 0, -1);
+    }
 
     return FALSE;
 }
