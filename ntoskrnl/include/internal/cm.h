@@ -490,6 +490,8 @@ typedef struct _CM_PARSE_CONTEXT
     BOOLEAN CreateLink;
     BOOLEAN CreateOperation;
     PCMHIVE OriginatingPoint;
+    BOOLEAN CheckPerflibText;
+    BOOLEAN PerflibText;
 } CM_PARSE_CONTEXT, *PCM_PARSE_CONTEXT;
 
 //
@@ -788,6 +790,11 @@ VOID
 NTAPI
 CmpDeleteKeyObject(
     IN PVOID Object
+);
+
+BOOLEAN
+CmpIsPerflibTextKey(
+    IN PCM_KEY_CONTROL_BLOCK Kcb
 );
 
 NTSTATUS

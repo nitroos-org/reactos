@@ -149,6 +149,7 @@ list(APPEND SOURCE
     NtOpenProcess.c
     NtOpenProcessImplied.c
     NtOpenProcessProtected.c
+    PerflibTextKeyOpen.c
     NtOpenProcessToken.c
     NtOpenSection.c
     NtOpenThread.c

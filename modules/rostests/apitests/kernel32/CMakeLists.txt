@@ -308,6 +308,7 @@ list(APPEND SOURCE
     QueryIdleCycleTimeEx.c
     QueryUnbiasedInterruptTime.c
     ProcessToken.c
+    PrivateNamespaceHandleOut.c
     ProcessorGroups.c
     PssSnapshot.c
     QueueUserAPC.c

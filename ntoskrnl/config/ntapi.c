@@ -484,7 +484,6 @@ CmpKcbNameIs(IN PCM_KEY_CONTROL_BLOCK Kcb,
     return TRUE;
 }
 
-static
 BOOLEAN
 CmpIsPerflibTextKey(IN PCM_KEY_CONTROL_BLOCK Kcb)
 {
@@ -552,6 +551,9 @@ CmpOpenKeyInternal(OUT PHANDLE KeyHandle,
      */
     ParseContext.CreateOptions = OpenOptions & REG_OPTION_BACKUP_RESTORE;
 
+    /* A user-mode open of a Perflib language key is flagged in the parse routine, on the key it found */
+    ParseContext.CheckPerflibText = (PreviousMode != KernelMode && !(OpenOptions & CMP_OPEN_PLAIN_PERFLIB));
+
     /* Check for user-mode caller */
     if (PreviousMode != KernelMode)
     {
@@ -590,21 +592,9 @@ CmpOpenKeyInternal(OUT PHANDLE KeyHandle,
     /* Only do this if we succeeded */
     if (NT_SUCCESS(Status))
     {
-        /* A Perflib language key is flagged and answered with STATUS_PREDEFINED_HANDLE (see CmpRejectPerflibText) */
-        if (Status == STATUS_SUCCESS && PreviousMode != KernelMode && !(OpenOptions & CMP_OPEN_PLAIN_PERFLIB))
-        {
-            PCM_KEY_BODY KeyBody;
-
-            if (NT_SUCCESS(ObReferenceObjectByHandle(Handle, 0, CmpKeyObjectType, KernelMode, (PVOID*)&KeyBody, NULL)))
-            {
-                if (KeyBody->KeyControlBlock && CmpIsPerflibTextKey(KeyBody->KeyControlBlock))
-                {
-                    KeyBody->PerflibText = TRUE;
-                    Status = STATUS_PREDEFINED_HANDLE;
-                }
-                ObDereferenceObject(KeyBody);
-            }
-        }
+        /* A Perflib language key was flagged by the parse routine: answer STATUS_PREDEFINED_HANDLE (see CmpRejectPerflibText) */
+        if (Status == STATUS_SUCCESS && ParseContext.PerflibText)
+            Status = STATUS_PREDEFINED_HANDLE;
 
         _SEH2_TRY
         {

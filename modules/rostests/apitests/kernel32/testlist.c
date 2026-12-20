@@ -319,6 +319,7 @@ extern void func_QueryCycleTime(void);
 extern void func_QueryIdleCycleTimeEx(void);
 extern void func_QueryUnbiasedInterruptTime(void);
 extern void func_ProcessToken(void);
+extern void func_PrivateNamespaceHandleOut(void);
 extern void func_ProcessorGroups(void);
 extern void func_QueueUserAPC(void);
 extern void func_QueueUserWorkItem(void);
@@ -718,6 +719,7 @@ const struct test winetest_testlist[] =
     { "QueryIdleCycleTimeEx",        func_QueryIdleCycleTimeEx },
     { "QueryUnbiasedInterruptTime",  func_QueryUnbiasedInterruptTime },
     { "ProcessToken",                func_ProcessToken },
+    { "PrivateNamespaceHandleOut", func_PrivateNamespaceHandleOut },
     { "ProcessorGroups",             func_ProcessorGroups },
     { "QueueUserAPC",                func_QueueUserAPC },
     { "QueueUserWorkItem",           func_QueueUserWorkItem },
