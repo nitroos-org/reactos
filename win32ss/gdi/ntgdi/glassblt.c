@@ -40,6 +40,9 @@
 #define GLASS_TAG 'gsLG'
 #define GLASS_MAX_ENTRIES 8
 #define GLASS_MAX_PIXELS (16 * 1024 * 1024)
+#define GLASS_MAX_DECORS 32
+/* The picture under a strip: 1M pixels (4 MB) is far above any caption strip (an 8K wide screen by 128) */
+#define GLASS_MAX_DECOR_PIXELS (1024 * 1024)
 
 /* The colour that the strip of a window's frame has, opaque BGRX: the colour dwmapi answers from DwmGetColorizationColor */
 #define GLASS_FRAME_COLOR 0xFF006FC7
@@ -52,6 +55,19 @@ typedef struct _GLASS_BACKDROP
     HBITMAP hbm;        /* BMF_32BPP, the size of rcWnd, top-down; NULL for a mark that the window is hidden */
 } GLASS_BACKDROP, *PGLASS_BACKDROP;
 
+/*
+ * What a program has put under the strip of its frame: the buttons of the caption (dwmapi draws them, see
+ * DwmDefWindowProc), at the size of the strip, from its top left corner.
+ */
+typedef struct _GLASS_DECOR
+{
+    LIST_ENTRY Entry;
+    HWND hwnd;
+    LONG cx, cy;
+    ULONG Pixels[1];
+} GLASS_DECOR, *PGLASS_DECOR;
+
+static LIST_ENTRY gDecorList = { &gDecorList, &gDecorList };
 static LIST_ENTRY gGlassList = { &gGlassList, &gGlassList };
 static FAST_MUTEX gGlassLock;
 static BOOLEAN gGlassInit;
@@ -251,6 +267,23 @@ GlassGetBackdrop(
 
             for (xs = 0; xs < sizl.cx; xs++)
                 pul[xs] = GLASS_FRAME_COLOR;
+        }
+        for (pe = gDecorList.Flink; pe != &gDecorList; pe = pe->Flink)
+        {
+            PGLASS_DECOR pd = CONTAINING_RECORD(pe, GLASS_DECOR, Entry);
+
+            if (pd->hwnd == hwnd)
+            {
+                LONG cyCopy = min(sizl.cy, pd->cy), cxCopy = min(sizl.cx, pd->cx);
+
+                for (ys = 0; ys < cyCopy; ys++)
+                {
+                    ULONG *pul = (ULONG *)((PBYTE)psurfBk->SurfObj.pvScan0 + ys * psurfBk->SurfObj.lDelta);
+
+                    RtlCopyMemory(pul, &pd->Pixels[(SIZE_T)ys * pd->cx], cxCopy * sizeof(ULONG));
+                }
+                break;
+            }
         }
         SURFACE_ShareUnlockSurface(psurfBk);
         goto have_bitmap;
@@ -684,4 +717,139 @@ GlassBackdropCopyTo(
     }
     ExReleaseFastMutex(&gGlassLock);
     return bRet;
+}
+
+/* The decor of a window is dropped: it is destroyed or not a window with a frame strip any more */
+VOID
+NTAPI
+GlassDecorDrop(HWND hwnd)
+{
+    PLIST_ENTRY pe;
+
+    if (!gGlassInit)
+        return;
+
+    ExAcquireFastMutex(&gGlassLock);
+    for (pe = gDecorList.Flink; pe != &gDecorList; pe = pe->Flink)
+    {
+        PGLASS_DECOR pd = CONTAINING_RECORD(pe, GLASS_DECOR, Entry);
+
+        if (pd->hwnd == hwnd)
+        {
+            RemoveEntryList(&pd->Entry);
+            ExFreePoolWithTag(pd, GLASS_TAG);
+            break;
+        }
+    }
+    ExReleaseFastMutex(&gGlassLock);
+}
+
+/*
+ * The picture under the strip of the frame of the window: the pixels of a 32 bpp DIB section of the calling process
+ * (hbm NULL: none). The strip is filled with the colour of the frame first, and the picture is put over it from
+ * the top left corner; the next blend onto the strip takes the new picture.
+ */
+BOOL
+NTAPI
+GlassDecorSet(HWND hwnd, HBITMAP hbm, LONG cxMax, LONG cyMax)
+{
+    ULONG cDecor = 0;
+    PGLASS_DECOR pd = NULL, pdOld = NULL;
+    PLIST_ENTRY pe;
+    SURFACE *psurf;
+    LONG cx, cy, y, x;
+    BOOL bOk = TRUE;
+
+    if (!gGlassInit)
+        return FALSE;
+    if (hbm)
+    {
+        if (GreGetObjectOwner(hbm) != GDI_OBJ_HMGR_POWNED)
+            return FALSE;
+        psurf = SURFACE_ShareLockSurface(hbm);
+        if (!psurf)
+            return FALSE;
+        /* Only what the strip shows is kept: the size of the strip bounds the copy and the pool that holds it */
+        cx = min(psurf->SurfObj.sizlBitmap.cx, cxMax);
+        cy = min(psurf->SurfObj.sizlBitmap.cy, cyMax);
+        if (!psurf->hSecure || !GlassIsBgr32(psurf, TRUE) || cx <= 0 || cy <= 0 || cx > 0x7FFF || cy > 0x7FFF ||
+            (ULONGLONG)cx * cy > GLASS_MAX_DECOR_PIXELS)
+        {
+            SURFACE_ShareUnlockSurface(psurf);
+            return FALSE;
+        }
+        /* charged to the quota of the calling process: a program cannot take the paged pool of the system */
+        pd = ExAllocatePoolWithQuotaTag(PagedPool | POOL_QUOTA_FAIL_INSTEAD_OF_RAISE,
+                                        FIELD_OFFSET(GLASS_DECOR, Pixels) + (SIZE_T)cx * cy * sizeof(ULONG), GLASS_TAG);
+        if (!pd)
+        {
+            SURFACE_ShareUnlockSurface(psurf);
+            return FALSE;
+        }
+        pd->hwnd = hwnd;
+        pd->cx = cx;
+        pd->cy = cy;
+        _SEH2_TRY
+        {
+            for (y = 0; y < cy; y++)
+            {
+                /* the DIB section is top-down in memory or bottom-up: pvScan0 and lDelta say where the row is */
+                const ULONG *pul = (const ULONG *)((const BYTE *)psurf->SurfObj.pvScan0 + y * psurf->SurfObj.lDelta);
+
+                for (x = 0; x < cx; x++)
+                    pd->Pixels[(SIZE_T)y * cx + x] = pul[x] | 0xFF000000;
+            }
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            bOk = FALSE;
+        }
+        _SEH2_END;
+        SURFACE_ShareUnlockSurface(psurf);
+        if (!bOk)
+        {
+            ExFreePoolWithTag(pd, GLASS_TAG);
+            return FALSE;
+        }
+    }
+
+    ExAcquireFastMutex(&gGlassLock);
+    for (pe = gDecorList.Flink; pe != &gDecorList; pe = pe->Flink)
+    {
+        PGLASS_DECOR p = CONTAINING_RECORD(pe, GLASS_DECOR, Entry);
+
+        cDecor++;
+        if (p->hwnd == hwnd)
+        {
+            pdOld = p;
+            break;
+        }
+    }
+    /* A window that has none yet gets one only while the list is short: the pictures are paged pool of the system */
+    if (pd && !pdOld && cDecor >= GLASS_MAX_DECORS)
+    {
+        ExReleaseFastMutex(&gGlassLock);
+        ExFreePoolWithTag(pd, GLASS_TAG);
+        return FALSE;
+    }
+    if (pdOld)
+    {
+        RemoveEntryList(&pdOld->Entry);
+        ExFreePoolWithTag(pdOld, GLASS_TAG);
+    }
+    if (pd)
+        InsertHeadList(&gDecorList, &pd->Entry);
+    /* The strip is made again from the colour and the new picture at the next blend */
+    for (pe = gGlassList.Flink; pe != &gGlassList; pe = pe->Flink)
+    {
+        PGLASS_BACKDROP pbk = CONTAINING_RECORD(pe, GLASS_BACKDROP, Entry);
+
+        if (pbk->hwnd == hwnd)
+        {
+            GlassFreeEntry(pbk);
+            break;
+        }
+    }
+    ExReleaseFastMutex(&gGlassLock);
+    return TRUE;
 }

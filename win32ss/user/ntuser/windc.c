@@ -1127,13 +1127,15 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
                if (hGlass != (HANDLE)1)
                {
                   /* The top strip of the client area, over a backdrop of one colour (glassblt.c) */
-                  LONG cy = (LONG)((ULONG_PTR)hGlass - 1);
+                  LONG cy = (LONG)min((ULONG_PTR)hGlass - 1, (ULONG_PTR)0x7FFF);
 
                   pdcGlass->bGlassStrip = TRUE;
                   pdcGlass->rclGlass.left = max(GlassWnd->rcClient.left, GlassWnd->rcWindow.left);
                   pdcGlass->rclGlass.right = min(GlassWnd->rcClient.right, GlassWnd->rcWindow.right);
                   pdcGlass->rclGlass.top = max(GlassWnd->rcClient.top, GlassWnd->rcWindow.top);
-                  pdcGlass->rclGlass.bottom = min(GlassWnd->rcClient.top + cy, GlassWnd->rcClient.bottom);
+                  /* cy is at most 0x7FFF (simplecall.c): the sum cannot overflow unless the window is at the very edge */
+                  pdcGlass->rclGlass.bottom = (GlassWnd->rcClient.top > MAXLONG - cy) ? GlassWnd->rcClient.bottom :
+                                              min(GlassWnd->rcClient.top + cy, GlassWnd->rcClient.bottom);
                   if (pdcGlass->rclGlass.right <= pdcGlass->rclGlass.left ||
                       pdcGlass->rclGlass.bottom <= pdcGlass->rclGlass.top ||
                       (GlassWnd != Wnd &&

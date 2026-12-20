@@ -970,6 +970,7 @@ ResumeFree:
    }
 
    GlassBackdropDrop(UserHMGetHandle(Window));
+   GlassDecorDrop(UserHMGetHandle(Window));
    UserSpbDrop(Window);
    UserRedirDetachWindow(Window);
    DceFreeWindowDCE(Window);    /* Always do this to catch orphaned DCs */

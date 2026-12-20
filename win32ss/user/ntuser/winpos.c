@@ -2605,7 +2605,7 @@ co_WinPosSetWindowPosEx(
       }
       /* A glass window that is hidden takes no snapshot until it is shown */
       else if ((WinPos.flags & SWP_HIDEWINDOW) && !(WinPos.flags & SWP_SHOWWINDOW) &&
-               UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE))
+               UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE) == (HANDLE)1)
       {
          GlassBackdropHide(UserHMGetHandle(Window));
       }
