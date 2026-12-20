@@ -215,6 +215,7 @@ list(APPEND SOURCE
     NtSetInformationProcess.c
     NtSetInformationThread.c
     NtSetInformationToken.c
+    SeSidCapture.c
     NtTokenPseudoHandles.c
     NtTokenQueryParity.c
     NtSetLdtEntries.c

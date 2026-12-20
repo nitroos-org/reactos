@@ -1925,6 +1925,7 @@ NtOpenObjectAuditAlarm(
 
             /* Copy the privileges */
             RtlCopyMemory(CapturedPrivilegeSet, PrivilegeSet, PrivilegeSetSize);
+            CapturedPrivilegeSet->PrivilegeCount = PrivilegeCount;
         }
 
         if (HandleId != NULL)
@@ -2178,6 +2179,7 @@ NtPrivilegedServiceAuditAlarm(
 
         /* Copy the privileges */
         RtlCopyMemory(CapturedPrivileges, Privileges, PrivilegesSize);
+        CapturedPrivileges->PrivilegeCount = PrivilegeCount;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
