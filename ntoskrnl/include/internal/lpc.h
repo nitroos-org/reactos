@@ -119,6 +119,14 @@ LpcpMoveMessage(
 
 VOID
 NTAPI
+LpcpProbeMessageBody(
+    IN PPORT_MESSAGE UserMessage,
+    IN ULONG DataLength,
+    IN BOOLEAN Write
+);
+
+VOID
+NTAPI
 LpcpSaveDataInfoMessage(
     IN PLPCP_PORT_OBJECT Port,
     IN PLPCP_MESSAGE Message,
