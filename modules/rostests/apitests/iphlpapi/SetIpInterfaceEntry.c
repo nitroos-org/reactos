@@ -183,6 +183,39 @@ static void DeleteStored(USHORT Family, const char *Name)
     }
 }
 
+/*
+ * The IPv4 routes of the interface (the default route and the route of its subnet) have the metric the interface
+ * reports while its metric is automatic: the routing table and GetIpInterfaceEntry agree, before the first
+ * SetIpInterfaceEntry as well as after the metric was put back.
+ */
+static void CheckRouteMetrics(ULONG Index, ULONG Metric, const char *When)
+{
+    PMIB_IPFORWARDTABLE Table;
+    ULONG Size = 0, i, Seen = 0;
+
+    GetIpForwardTable(NULL, &Size, FALSE);
+    Table = HeapAlloc(GetProcessHeap(), 0, Size ? Size : 1);
+    if (!Table || GetIpForwardTable(Table, &Size, FALSE) != NO_ERROR)
+    {
+        skip("no IPv4 route table\n");
+        HeapFree(GetProcessHeap(), 0, Table);
+        return;
+    }
+    for (i = 0; i < Table->dwNumEntries; i++)
+    {
+        MIB_IPFORWARDROW *Route = &Table->table[i];
+
+        if (Route->dwForwardIfIndex != Index || Route->dwForwardMask == 0xffffffff || (Route->dwForwardDest & 0xf0) == 0xe0)
+            continue;
+        Seen++;
+        ok(Route->dwForwardMetric1 == Metric, "%s: route %08lx/%08lx has metric %lu, the interface %lu\n", When,
+           Route->dwForwardDest, Route->dwForwardMask, Route->dwForwardMetric1, Metric);
+    }
+    if (!Seen)
+        skip("the interface has no IPv4 route\n");
+    HeapFree(GetProcessHeap(), 0, Table);
+}
+
 static void TestArguments(ULONG Index)
 {
     SIPIF_ROW Row;
@@ -508,6 +541,7 @@ static void TestLoopback(void)
 START_TEST(SetIpInterfaceEntry)
 {
     WSADATA Data;
+    SIPIF_ROW Before;
     ULONG Index;
 
     pGet = (PFN_ROW)Ipv6Proc("GetIpInterfaceEntry");
@@ -530,6 +564,11 @@ START_TEST(SetIpInterfaceEntry)
         return;
     }
     trace("interface %lu adapter %s IPv6 %d\n", Index, Guid, V6On);
+
+    GetRow(AF_INET, Index, &Before);
+    trace("before: metric %lu automatic %d\n", Before.Metric, Before.UseAutomaticMetric);
+    if (Before.UseAutomaticMetric)
+        CheckRouteMetrics(Index, Before.Metric, "before");
 
     TestArguments(Index);
     TestFamily(AF_INET, Index);
@@ -556,6 +595,18 @@ START_TEST(SetIpInterfaceEntry)
         Row.Family = AF_INET6;
         Row.InterfaceIndex = Index;
         ok(pSet(&Row) == ERROR_NOT_FOUND, "IPv6 off: SetIpInterfaceEntry(AF_INET6)\n");
+    }
+
+    /* everything is put back: the interface reports what it did before and so do its routes */
+    {
+        SIPIF_ROW After;
+
+        ok(GetRow(AF_INET, Index, &After) && After.UseAutomaticMetric == Before.UseAutomaticMetric &&
+           After.Metric == Before.Metric, "after: metric %lu automatic %d, before %lu and %d\n", After.Metric,
+           After.UseAutomaticMetric, Before.Metric, Before.UseAutomaticMetric);
+        trace("after: metric %lu automatic %d\n", After.Metric, After.UseAutomaticMetric);
+        if (Before.UseAutomaticMetric)
+            CheckRouteMetrics(Index, Before.Metric, "after");
     }
     WSACleanup();
 }
