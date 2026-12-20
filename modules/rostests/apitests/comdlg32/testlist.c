@@ -10,6 +10,7 @@
 
 extern void func_ItemDialog(void);
 extern void func_ItemDialogNameSelected(void);
+extern void func_ItemDialogLinkFilter(void);
 extern void func_PageSetupDlg(void);
 extern void func_PickFolders(void);
 extern void func_PrintDlg(void);
@@ -21,6 +22,7 @@ const struct test winetest_testlist[] =
 {
     { "ItemDialog", func_ItemDialog },
     { "ItemDialogNameSelected", func_ItemDialogNameSelected },
+    { "ItemDialogLinkFilter", func_ItemDialogLinkFilter },
     { "PageSetupDlg", func_PageSetupDlg },
     { "PickFolders", func_PickFolders },
     { "PrintDlg", func_PrintDlg },
