@@ -2384,10 +2384,15 @@ NtGdiCreateDIBSection(
  * both read and write mapping access to a read-write section: a handle with read-only or
  * write-only mapping access is refused, and so is a read-only or copy-on-write section
  * (the read-write view below cannot be made of it).
+ * An image section is refused before it is mapped (as measured on Windows 10: NULL and
+ * ERROR_INVALID_PARAMETER).
  * The bitmap is drawn into by the engine, so the view must also hold the whole range the
- * bitmap claims, and every page of it must be committed read-write: an image section, for
- * one, is mapped at its own size with its own page protections. A view that does not
- * satisfy this is unmapped and refused.
+ * bitmap claims, and every page of it must be committed read-write. Pages of a SEC_RESERVE
+ * section that are not committed yet are committed read-write through the view first, in the
+ * calling process (Windows 10 makes a bitmap of such a section, measured at offsets 0 and
+ * 65536); the caller could commit them itself through its own read-write view. The engine
+ * thus never touches a page the caller could not write. A view that still does not satisfy
+ * this is unmapped and refused.
  */
 static
 NTSTATUS
@@ -2410,6 +2415,10 @@ DIB_CheckViewReadWrite(
                                       NULL);
         if (!NT_SUCCESS(Status))
             return Status;
+
+        /* A page that is only reserved (a SEC_RESERVE section): the caller may commit it */
+        if (Info.State == MEM_RESERVE && Info.RegionSize != 0)
+            return STATUS_NOT_COMMITTED;
 
         /* Committed, read-write; not read-only, copy-on-write, executable or guarded */
         if (Info.State != MEM_COMMIT ||
@@ -2438,6 +2447,9 @@ DIB_MapCallerSection(
     const SIZE_T Needed = *ViewSize;
     PVOID SectionObject;
     HANDLE hKernelSection;
+    SECTION_BASIC_INFORMATION BasicInfo;
+    PVOID CommitBase;
+    SIZE_T CommitSize;
     NTSTATUS Status;
 
     *ViewBase = NULL;
@@ -2465,6 +2477,16 @@ DIB_MapCallerSection(
     if (!NT_SUCCESS(Status))
         return Status;
 
+    /* No bitmap of an image section */
+    Status = ZwQuerySection(hKernelSection, SectionBasicInformation, &BasicInfo, sizeof(BasicInfo), NULL);
+    if (NT_SUCCESS(Status) && (BasicInfo.Attributes & SEC_IMAGE))
+        Status = STATUS_INVALID_IMAGE_FORMAT;
+    if (!NT_SUCCESS(Status))
+    {
+        ZwClose(hKernelSection);
+        return Status;
+    }
+
     Status = ZwMapViewOfSection(hKernelSection,
                                 NtCurrentProcess(),
                                 ViewBase,
@@ -2481,9 +2503,29 @@ DIB_MapCallerSection(
 
     /* The range the bitmap claims (from the start of the view: the offset part and the bits) */
     if (*ViewSize < Needed)
+    {
         Status = STATUS_INVALID_VIEW_SIZE;
+    }
     else
+    {
         Status = DIB_CheckViewReadWrite(*ViewBase, Needed);
+        if (Status == STATUS_NOT_COMMITTED)
+        {
+            /* Commit the reserved pages of the range read-write through the view, then check again */
+            CommitBase = *ViewBase;
+            CommitSize = Needed;
+            Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
+                                             &CommitBase,
+                                             0,
+                                             &CommitSize,
+                                             MEM_COMMIT,
+                                             PAGE_READWRITE);
+            if (NT_SUCCESS(Status))
+                Status = DIB_CheckViewReadWrite(*ViewBase, Needed);
+            if (Status == STATUS_NOT_COMMITTED)
+                Status = STATUS_SECTION_PROTECTION;
+        }
+    }
 
     if (!NT_SUCCESS(Status))
     {
