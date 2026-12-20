@@ -5724,7 +5724,7 @@ IntGetRealGlyph(
     FT_BitmapGlyph realglyph;
     FT_Render_Mode RenderMode = (FT_Render_Mode)Cache->Hashed.Aspect.RenderMode;
     FT_Int32 LoadFlags = FT_LOAD_DEFAULT;
-    FT_Pos AdvanceX = 0, AdvanceY = 0;
+    FT_Pos AdvanceX = 0, AdvanceY = 0, InkRight = 0;
     BOOL bKeepAdvance = FALSE;
 
     ASSERT_FREETYPE_LOCK_HELD();
@@ -5750,6 +5750,12 @@ IntGetRealGlyph(
         /* Layout must not depend on how the glyph is drawn: take the advance from the regular hinted load, which
            for a font with embedded strikes can differ from the outline's */
         bKeepAdvance = (IntLoadGlyphAdvance(Cache, &AdvanceX, &AdvanceY) == FT_Err_Ok);
+        if (bKeepAdvance && Cache->Hashed.Face->glyph->format == FT_GLYPH_FORMAT_BITMAP)
+        {
+            /* Right edge of the strike's ink, the extent the layout was made for */
+            InkRight = (FT_Pos)(Cache->Hashed.Face->glyph->bitmap_left +
+                                (FT_Int)Cache->Hashed.Face->glyph->bitmap.width) * 64;
+        }
 
         /* Embedded bitmaps are bilevel; smoothed text uses the outlines */
         if (RenderMode == FT_RENDER_MODE_LCD)
@@ -5773,6 +5779,35 @@ IntGetRealGlyph(
     }
 
     glyph = Cache->Hashed.Face->glyph;
+
+    /* The outline can be hinted wider than the embedded strike the advance came from (Tahoma's "m" at 11 ppem:
+       9 px against 8). The ink then runs into the cell of the next glyph, and a following narrow glyph such as the
+       dot merges with it. Bring the ink of such an outline inside the ink extent of the strike: move it left as far
+       as its left bearing allows, then narrow what is still outside. */
+    if (bKeepAdvance && InkRight > 0 && !Cache->Hashed.Aspect.Emu.Bold && !Cache->Hashed.Aspect.Emu.Italic &&
+        glyph->format == FT_GLYPH_FORMAT_OUTLINE && glyph->advance.x > AdvanceX &&
+        memcmp(&Cache->Hashed.matTransform, &identityMat, sizeof(identityMat)) == 0)
+    {
+        FT_BBox bbox;
+        FT_Outline_Get_CBox(&glyph->outline, &bbox);
+        if (bbox.xMax > InkRight)
+        {
+            FT_Pos shift = min(max(bbox.xMin, 0), bbox.xMax - InkRight);
+
+            if (shift)
+            {
+                FT_Outline_Translate(&glyph->outline, -shift, 0);
+                bbox.xMin -= shift;
+                bbox.xMax -= shift;
+            }
+            if (bbox.xMax > InkRight)
+            {
+                FT_Matrix mat = identityMat;
+                mat.xx = FT_DivFix(InkRight, bbox.xMax);
+                FT_Outline_Transform(&glyph->outline, &mat);
+            }
+        }
+    }
 
     if (Cache->Hashed.Aspect.Emu.Bold)
         FT_GlyphSlot_Embolden(glyph); /* Emulate Bold */
