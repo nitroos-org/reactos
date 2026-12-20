@@ -423,7 +423,7 @@ static ULONG_PTR MessageCallNative(ULONG *a)
         CREATESTRUCTW Create; WINDOWPOS Pos; struct { NCCALCSIZE_PARAMS Params; WINDOWPOS Pos; } Nc;
         MEASUREITEMSTRUCT Measure; DRAWITEMSTRUCT Draw; HELPINFO Help; MDINEXTMENU NextMenu; MSG Msg;
         DELETEITEMSTRUCT Delete; COMPAREITEMSTRUCT Compare; MENUGETOBJECTINFO GetObject;
-        DROPSTRUCT Drop; COMBOBOXINFO ComboInfo;
+        DROPSTRUCT Drop; COMBOBOXINFO ComboInfo; MDICREATESTRUCTW Mdi;
     } Buffer;
     BOOL Record = FALSE;
     DOSENDMESSAGE Timeout;
@@ -446,6 +446,22 @@ static ULONG_PTR MessageCallNative(ULONG *a)
         RtlZeroMemory(&Buffer, sizeof(Buffer));
         Record32ToNative(a[1], &Buffer, P(3));
         Param = (LPARAM)&Buffer;
+        Record = TRUE;
+    }
+    else if (a[1] == WM_MDICREATE && a[3] && a[0] && a[0] != 0xffff && a[0] != MAXULONG &&
+             NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_PROCESS_ID) != (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueProcess &&
+             NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_THREAD_ID))
+    {
+        /* A window of another process: win32k copies the record and the two strings in its own layout (and refuses the
+         * other bitness itself). The strings are read where the guest has them. */
+        const MDICREATE32 *g = P(3);
+
+        if (!GuestPointerAllowed(a, FALSE)) return FALSE;
+        RtlZeroMemory(&Buffer, sizeof(Buffer));
+        Buffer.Mdi.szClass = P32(g->szClass); Buffer.Mdi.szTitle = P32(g->szTitle); Buffer.Mdi.hOwner = P32(g->hOwner);
+        Buffer.Mdi.x = g->x; Buffer.Mdi.y = g->y; Buffer.Mdi.cx = g->cx; Buffer.Mdi.cy = g->cy;
+        Buffer.Mdi.style = g->style; Buffer.Mdi.lParam = (LPARAM)g->lParam;
+        Param = (LPARAM)&Buffer.Mdi;
         Record = TRUE;
     }
     else if (a[1] == WM_GETDLGCODE)
