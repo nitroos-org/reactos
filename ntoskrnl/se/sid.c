@@ -355,8 +355,9 @@ SepCaptureSid(
         }
         _SEH2_END;
 
-        /* The copy must be the SID the block was sized for */
-        if (RtlLengthRequiredSid(NewSid->SubAuthorityCount) != SidSize)
+        /* The copy must be the SID the block was sized for, and a valid one (revision, number of sub-authorities) */
+        if (RtlLengthRequiredSid(NewSid->SubAuthorityCount) != SidSize ||
+            !RtlValidSid(NewSid))
         {
             ExFreePoolWithTag(NewSid, TAG_SID);
             return STATUS_INVALID_SID;
