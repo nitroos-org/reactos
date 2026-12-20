@@ -28,6 +28,7 @@
 #define DM_ERR_SHRINK_PARTIAL   (DM_ERR_BASE + 15)  /* the file system shrank, the partition did not follow */
 #define DM_ERR_EXTEND_PARTIAL   (DM_ERR_BASE + 14)  /* the partition grew, the file system did not follow */
 #define DM_ERR_RESTORE_FAILED   (DM_ERR_BASE + 13)  /* a write failed and the table that was there could not be put back */
+#define DM_ERR_LOCK_FOREIGN     (DM_ERR_BASE + 17)  /* the lock of the disk was made by someone else: it is not waited on */
 #define DM_ERR_PATHS_NOT_RESTORED (DM_ERR_BASE + 16) /* an operation failed and the drive letters or paths it had taken away could not all be put back */
 
 #define DM_MAX_FS       16
@@ -50,6 +51,15 @@ typedef struct _DM_FORMAT
     ULONG ClusterSize;          /* bytes; 0 is the default */
     BOOL Removable;
     BOOL Force;                 /* dismount a volume that is in use; without it such a volume is refused */
+    /* The partition the user chose: the volume is formatted only while it is still the volume of the partition at Offset
+     * with Length on Disk (and the disk is the one DiskIdentity describes; NULL where the caller has none). Required. */
+    ULONG Disk;
+    ULONGLONG Offset;
+    ULONGLONG Length;
+    const struct _DM_DISK_ID *DiskIdentity;
+    /* What DmVolumeStamp said about the volume when the user looked at it. A partition deleted and made again at the same offset
+     * with the same length has the same name on an MBR disk, but another stamp. Required. */
+    WCHAR VolumeStamp[DM_STAMP_LEN];
     DM_PROGRESS_FN Progress;
     PVOID Context;
     WCHAR Output[160];          /* first text line the provider printed, for the error box */
@@ -64,7 +74,12 @@ typedef struct _DM_CREATED
     BOOL MadeExtended;          /* the extended partition was made for it */
     BOOL MadeReserved;          /* the reserved partition of a GPT disk was made first */
     WCHAR VolumeGuid[64];       /* \\?\Volume{...}\ ; empty when the system gave none in time */
+    WCHAR VolumeStamp[DM_STAMP_LEN]; /* DmVolumeStamp of that volume */
 } DM_CREATED, *PDM_CREATED;
+
+/* The device that the volume name leads to now (\Device\HarddiskVolumeN): a partition made again gets another one. The empty string
+ * when the system cannot say. */
+DWORD DmVolumeStamp(PCWSTR VolumeGuid, PWSTR Stamp, SIZE_T Count);
 
 /* Which disk the user looked at: an operation refuses a disk that is not this one any more (the number may name another disk
  * after a disk was taken out and another put in). Style is DM_STYLE_RAW for a disk without a table. */
@@ -117,7 +132,10 @@ DWORD DmCreatePartition(ULONG Disk, ULONGLONG FreeOffset, BOOL InExtended, ULONG
                         const DM_DISK_ID *Id, PDM_CREATED Created);
 DWORD DmDeletePartition(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, BOOL Force, const DM_DISK_ID *Id);
 BOOL DmIsBootPartition(ULONG Disk, ULONGLONG Offset);   /* the system partition the kernel recorded at start up */
-DWORD DmMarkActive(ULONG Disk, ULONGLONG Offset, const DM_DISK_ID *Id);
+/* Length and VolumeGuid (empty or NULL for a partition without a volume) are what the user saw: refused with DM_ERR_CHANGED when
+ * the partition at Offset is not the one that was shown (another length, another volume). VolumeStamp is what DmVolumeStamp said of
+ * the volume then; required when there is a volume, ignored when there is none. */
+DWORD DmMarkActive(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, PCWSTR VolumeStamp, const DM_DISK_ID *Id);
 DWORD DmFixPartitionType(ULONG Disk, ULONGLONG Offset, PCWSTR VolumeGuid);
 
 /* ---- growing and shrinking ----

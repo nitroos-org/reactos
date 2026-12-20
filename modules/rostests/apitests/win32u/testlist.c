@@ -13,6 +13,7 @@ extern void func_NtGdiDdCanCreateD3DBufferHandle(void);
 extern void func_NtGdiDdGetDriverInfoHandle(void);
 extern void func_NtGdiDdQueryDirectDrawObjectHandle(void);
 
+extern void func_NtGdiAddFontResourceAccess(void);
 extern void func_NtGdiArcInternal(void);
 extern void func_NtGdiBitBlt(void);
 extern void func_NtGdiCombineRgn(void);
@@ -26,6 +27,7 @@ extern void func_NtGdiCreateDIBSectionCaptureStraddle(void);
 extern void func_NtGdiCreateDIBSectionCaptureBitsPtr(void);
 extern void func_NtGdiCreateDIBSectionSizeMath(void);
 extern void func_NtGdiCreateDIBitmapInternal(void);
+extern void func_NtGdiCreateServerMetaFile(void);
 extern void func_NtGdiDeleteObjectApp(void);
 extern void func_NtGdiDoPalette(void);
 extern void func_NtGdiEngCreatePalette(void);
@@ -125,6 +127,7 @@ const struct test winetest_testlist[] =
     { "NtGdiDdCanCreateD3DBufferHandle", func_NtGdiDdCanCreateD3DBufferHandle },
     { "NtGdiDdGetDriverInfoHandle", func_NtGdiDdGetDriverInfoHandle },
     { "NtGdiDdQueryDirectDrawObjectHandle", func_NtGdiDdQueryDirectDrawObjectHandle },
+    { "NtGdiAddFontResourceAccess", func_NtGdiAddFontResourceAccess },
     { "NtGdiArcInternal", func_NtGdiArcInternal },
 
     /* ntgdi */
@@ -140,6 +143,7 @@ const struct test winetest_testlist[] =
     { "NtGdiCreateDIBSectionCaptureBitsPtr", func_NtGdiCreateDIBSectionCaptureBitsPtr },
     { "NtGdiCreateDIBSectionSizeMath", func_NtGdiCreateDIBSectionSizeMath },
     { "NtGdiCreateDIBitmapInternal", func_NtGdiCreateDIBitmapInternal },
+    { "NtGdiCreateServerMetaFile", func_NtGdiCreateServerMetaFile },
     { "NtGdiDeleteObjectApp", func_NtGdiDeleteObjectApp },
     { "NtGdiDoPalette", func_NtGdiDoPalette },
     { "NtGdiEngCreatePalette", func_NtGdiEngCreatePalette },

@@ -23,8 +23,71 @@ typedef struct _METATYPEOBJ
     DWORD xExt;
     DWORD yExt;
     ULONG cjData;
+    SIZE_T cbCharged;       /* what this object holds of the metafile budget */
+    PVOID pvClipTag;        /* the window station of the clipboard that holds it, or NULL (only compared) */
     PBYTE pjData[4];
 } METATYPEOBJ, *PMETATYPEOBJ;
+
+/* The largest metafile the syscall accepts, and the bytes of all server metafiles together. A metafile is
+   freed with its process unless the clipboard took it, so the budget is returned however an object dies. */
+/* The size limit is the largest enhanced metafile SetClipboardData accepts, measured on Windows 10. The budget is
+   six such metafiles on a 64-bit system; a 32-bit system has at most 256 MB of paged pool, so it is two
+   metafiles of the largest size, each with its object header (about a third of that at the most). */
+#define METAFILE_MAX_BYTES   ((ULONG)40959952)
+#ifdef _WIN64
+#define METAFILE_POOL_LIMIT  ((SIZE_T)256 * 1024 * 1024)
+#else
+#define METAFILE_POOL_LIMIT  ((SIZE_T)2 * (sizeof(METATYPEOBJ) + METAFILE_MAX_BYTES))
+#endif
+
+static volatile SIZE_T gcbMetaCharged;
+
+static
+BOOLEAN
+IntMetaCharge(SIZE_T cb)
+{
+    SIZE_T cbNew = InterlockedExchangeAddSizeT(&gcbMetaCharged, cb) + cb;
+
+    if (cbNew < cb || cbNew > METAFILE_POOL_LIMIT)
+    {
+        InterlockedExchangeAddSizeT(&gcbMetaCharged, (SIZE_T)0 - cb);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+VOID
+NTAPI
+METATYPE_vCleanup(PVOID ObjectBody)
+{
+    PMETATYPEOBJ pmto = ObjectBody;
+
+    if (pmto->cbCharged)
+    {
+        InterlockedExchangeAddSizeT(&gcbMetaCharged, (SIZE_T)0 - pmto->cbCharged);
+        pmto->cbCharged = 0;
+    }
+}
+
+/* The clipboard of window station pvClipTag takes the metafile: it becomes public (it outlives its creator) and
+   is readable by the processes of that window station */
+BOOL
+NTAPI
+GreSetMetaFileClipboard(
+    _In_ HGDIOBJ hmo,
+    _In_ PVOID pvClipTag)
+{
+    PMETATYPEOBJ pmto;
+
+    pmto = (PMETATYPEOBJ)GDIOBJ_LockObject(hmo, GDIObjType_META_TYPE);
+    if (!pmto)
+        return FALSE;
+
+    pmto->pvClipTag = pvClipTag;
+    GDIOBJ_vSetObjectOwner(&pmto->BaseObject, GDI_OBJ_HMGR_PUBLIC);
+    GDIOBJ_vUnlockObject(&pmto->BaseObject);
+    return TRUE;
+}
 
 
 /* System Service Calls ******************************************************/
@@ -63,13 +126,20 @@ NtGdiCreateServerMetaFile(
 
     if ( ( iType == GDITAG_TYPE_EMF || iType == GDITAG_TYPE_MFP ) &&
         cjData &&
+        cjData <= METAFILE_MAX_BYTES &&
         pjData &&
         /* The object size is a ULONG: it has to hold the header and all of the data */
         NT_SUCCESS(RtlULongAdd(sizeof(METATYPEOBJ), cjData, &cjObject)) )
     {
         pmto = (PMETATYPEOBJ)GDIOBJ_AllocObjWithHandle(GDILoObjType_LO_META_TYPE, cjObject);
+        if ( pmto && !IntMetaCharge(cjObject) )
+        {
+            GDIOBJ_vDeleteObject(&pmto->BaseObject);
+            pmto = NULL;
+        }
         if ( pmto )
         {
+            pmto->cbCharged = cjObject;
             pmto->iType  = iType;
             pmto->mm     = mm;
             pmto->xExt   = xExt;
@@ -89,9 +159,10 @@ NtGdiCreateServerMetaFile(
 
             if (Pass)
             {
-               GDIOBJ_vSetObjectOwner(&pmto->BaseObject, GDI_OBJ_HMGR_PUBLIC);
+               /* The creator owns it, and it is freed with the creator, until a clipboard takes it */
+               HANDLE hmo = pmto->BaseObject.hHmgr;
                GDIOBJ_vUnlockObject(&pmto->BaseObject);
-               return pmto->BaseObject.hHmgr;
+               return hmo;
             }
             else
             {
@@ -124,6 +195,19 @@ NtGdiGetServerMetaFileBits(
 
     if (!pmto)
         return 0;
+
+    /* The handle table lets only the owning process reach an object that is owned. A public one is on a
+       clipboard: it is read by the processes of the window station of that clipboard */
+    if (GreGetObjectOwner(hmo) == GDI_OBJ_HMGR_PUBLIC)
+    {
+        PPROCESSINFO ppi = PsGetCurrentProcessWin32Process();
+
+        if (!ppi || !pmto->pvClipTag || ppi->prpwinsta != pmto->pvClipTag)
+        {
+            GDIOBJ_vUnlockObject(&pmto->BaseObject);
+            return 0;
+        }
+    }
 
     if ( pmto->iType == GDITAG_TYPE_EMF || pmto->iType == GDITAG_TYPE_MFP )
     {

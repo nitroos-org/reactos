@@ -527,7 +527,8 @@ NsvPerform(HWND hOwner, PNSV Data)
         ShowError(hOwner, Error, NULL);
     if (Data->DoFormat)
     {
-        Error = RunFormat(hOwner, Created.VolumeGuid, Data->Fs, Data->Label, Data->Quick, Data->Cluster, Data->Target.Removable);
+        Error = RunFormat(hOwner, Created.VolumeGuid, Created.VolumeStamp, Data->Fs, Data->Label, Data->Quick, Data->Cluster, Data->Target.Removable,
+                          Data->Target.Disk, &Data->Target.Id, Created.Offset, Created.Length);
         if (Error == ERROR_SUCCESS && Data->Target.Style == DM_STYLE_MBR)
             TypeFix(hOwner, Data->Target.Disk, Created.Offset, Created.VolumeGuid);
     }

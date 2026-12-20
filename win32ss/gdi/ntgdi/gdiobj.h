@@ -106,6 +106,10 @@ GreSetObjectOwnerEx(
     ULONG ulOwner,
     ULONG Flags);
 
+/* Server metafiles (metafile.c) */
+VOID NTAPI METATYPE_vCleanup(PVOID ObjectBody);
+BOOL NTAPI GreSetMetaFileClipboard(HGDIOBJ hmo, PVOID pvClipTag);
+
 INT
 NTAPI
 GreGetObject(

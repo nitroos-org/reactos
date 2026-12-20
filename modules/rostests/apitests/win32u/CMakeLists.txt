@@ -13,6 +13,7 @@ list(APPEND SOURCE
     ntdd/NtGdiDdHandles.c
     #ntdd/NtGdiDdQueryDirectDrawObject.c
 
+    ntgdi/NtGdiAddFontResourceAccess.c
     ntgdi/NtGdiArcInternal.c
     ntgdi/NtGdiBitBlt.c
     ntgdi/NtGdiCombineRgn.c
@@ -22,6 +23,7 @@ list(APPEND SOURCE
     ntgdi/NtGdiCreateDIBSection.c
     ntgdi/NtGdiCreateDIBSectionCapture.c
     ntgdi/NtGdiCreateDIBitmapInternal.c
+    ntgdi/NtGdiCreateServerMetaFile.c
     ntgdi/NtGdiDeleteObjectApp.c
     ntgdi/NtGdiDoPalette.c
     ntgdi/NtGdiEngCreatePalette.c

@@ -82,6 +82,7 @@ FillTarget(PTARGET Target, const DM_DISK *Disk, const DM_REGION *Region)
     if (Region->HasVolume)
     {
         StringCchCopyW(Target->Guid, ARRAYSIZE(Target->Guid), Region->VolumeGuid);
+        StringCchCopyW(Target->Stamp, ARRAYSIZE(Target->Stamp), Region->VolumeStamp);
         StringCchCopyW(Target->Letter, ARRAYSIZE(Target->Letter), Region->Letter);
         memcpy(Target->Paths, Region->MountPaths, sizeof(Target->Paths));
         StringCchCopyW(Target->Label, ARRAYSIZE(Target->Label), Region->Label);
@@ -141,6 +142,7 @@ ShowError(HWND hOwner, DWORD Error, PCWSTR Extra)
         case DM_ERR_PATHS_NOT_RESTORED: Id = IDS_ERR_PATHS_NOT_RESTORED; break;
         case DM_ERR_EXTEND_PARTIAL: Id = IDS_ERR_EXTEND_PARTIAL; break;
         case DM_ERR_SHRINK_PARTIAL: Id = IDS_ERR_SHRINK_PARTIAL; break;
+        case DM_ERR_LOCK_FOREIGN:   Id = IDS_ERR_LOCK_FOREIGN; break;
         case DM_ERR_FORMAT_FAILED:  break;
         default:
             if (Error >= DM_ERR_LAYOUT_BASE && Error < DM_ERR_LAYOUT_BASE + 0x100)
@@ -369,7 +371,8 @@ FormatThread(PVOID Arg)
 }
 
 DWORD
-RunFormat(HWND hOwner, PCWSTR Guid, PCWSTR FileSystem, PCWSTR Label, BOOL Quick, ULONG Cluster, BOOL Removable)
+RunFormat(HWND hOwner, PCWSTR Guid, PCWSTR Stamp, PCWSTR FileSystem, PCWSTR Label, BOOL Quick, ULONG Cluster, BOOL Removable,
+          ULONG Disk, const DM_DISK_ID *Id, ULONGLONG Offset, ULONGLONG Length)
 {
     FORMAT_JOB Job;
     WCHAR Format[64], Text[160];
@@ -382,6 +385,11 @@ RunFormat(HWND hOwner, PCWSTR Guid, PCWSTR FileSystem, PCWSTR Label, BOOL Quick,
     Job.Format.Quick = Quick;
     Job.Format.ClusterSize = Cluster;
     Job.Format.Removable = Removable;
+    Job.Format.Disk = Disk;
+    Job.Format.DiskIdentity = Id;
+    StringCchCopyW(Job.Format.VolumeStamp, ARRAYSIZE(Job.Format.VolumeStamp), Stamp);
+    Job.Format.Offset = Offset;
+    Job.Format.Length = Length;
     Job.Format.Progress = FormatProgress;
     LoadStringBuffer(IDS_FORMATTING, Format, ARRAYSIZE(Format));
     StringCchPrintfW(Text, ARRAYSIZE(Text), Format, FileSystem);

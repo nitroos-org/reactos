@@ -60,7 +60,10 @@ list(APPEND SOURCE
     ClipboardInteractiveRows.c
     ClipboardSetData.c
     ClipboardMedBatch.c
+    ClipboardMetafileCrossProcess.c
     ClipboardMetafileLifetime.c
+    ClipboardMetafileSizeLimit.c
+    ClipboardMetafileRefused.c
     ClipboardPoolCharge.c
     ClipboardSynthBitmap.c
     ConsoleClipText.c

@@ -15,6 +15,7 @@
 #include <winbase.h>
 #include <winnls.h>
 #include <winioctl.h>
+#include <sddl.h>
 #include <winreg.h>
 #include <ntddstor.h>
 #include <rpc.h>
@@ -154,19 +155,83 @@ DmNewGuid(GUID *Guid)
 }
 
 /* One writer at a time per disk among the programs that use this module. The mutex is recursive, so the operation that holds it
- * and the table write inside it may both take it. */
+ * and the table write inside it may both take it.
+ *
+ * The name is global, so any program of any user can make the object first and hold it. The object is therefore made with a
+ * descriptor that lets only the system and the administrators in, and an object that exists already is waited on only when its
+ * DACL grants nothing to anyone else and its owner is the system or the administrators (measured on this system: a lock made by
+ * the system or by an administrator is owned by the Administrators group, one made by a standard user by that user). The DACL may
+ * hold nothing but plain allow entries that name the system or the administrators, and deny entries, which only take rights away. */
+static BOOL
+DmLockIsTrusted(HANDLE Mutex)
+{
+    BYTE Buffer[1024];
+    BYTE SidSystem[SECURITY_MAX_SID_SIZE], SidAdmins[SECURITY_MAX_SID_SIZE];
+    DWORD Needed, SizeSystem = sizeof(SidSystem), SizeAdmins = sizeof(SidAdmins);
+    PSECURITY_DESCRIPTOR Descriptor = (PSECURITY_DESCRIPTOR)Buffer;
+    BOOL Present = FALSE, Defaulted = FALSE;
+    PACL Acl = NULL;
+    PSID Owner = NULL;
+    ULONG i;
+
+    if (!CreateWellKnownSid(WinLocalSystemSid, NULL, SidSystem, &SizeSystem) ||
+        !CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, SidAdmins, &SizeAdmins))
+        return FALSE;
+    if (!GetKernelObjectSecurity(Mutex, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, Descriptor, sizeof(Buffer), &Needed))
+        return FALSE;
+    if (!GetSecurityDescriptorOwner(Descriptor, &Owner, &Defaulted) || Owner == NULL)
+        return FALSE;
+    if (!EqualSid(Owner, SidSystem) && !EqualSid(Owner, SidAdmins))
+        return FALSE;
+    if (!GetSecurityDescriptorDacl(Descriptor, &Present, &Acl, &Defaulted) || !Present || Acl == NULL)
+        return FALSE;
+    for (i = 0; i < Acl->AceCount; i++)
+    {
+        PACE_HEADER Ace;
+        PSID Sid;
+
+        if (!GetAce(Acl, i, (PVOID *)&Ace))
+            return FALSE;
+        /* only plain allow and deny entries are understood; anything else is refused */
+        if (Ace->AceType == ACCESS_ALLOWED_ACE_TYPE)
+            Sid = &((PACCESS_ALLOWED_ACE)Ace)->SidStart;
+        else if (Ace->AceType == ACCESS_DENIED_ACE_TYPE)
+            continue;
+        else
+            return FALSE;
+        if (!EqualSid(Sid, SidSystem) && !EqualSid(Sid, SidAdmins))
+            return FALSE;
+    }
+    return TRUE;
+}
+
 DWORD
 DmLockDisk(ULONG Disk, PHANDLE Lock)
 {
     WCHAR Name[64];
     HANDLE Mutex;
-    DWORD Wait;
+    DWORD Wait, Error;
+    SECURITY_ATTRIBUTES Attributes;
+    PSECURITY_DESCRIPTOR Descriptor = NULL;
 
     *Lock = NULL;
     StringCchPrintfW(Name, ARRAYSIZE(Name), L"Global\\ReactOSDiskMgmtDisk%u", Disk);
-    Mutex = CreateMutexW(NULL, FALSE, Name);
-    if (Mutex == NULL)
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &Descriptor, NULL))
         return GetLastError() ? GetLastError() : ERROR_GEN_FAILURE;
+    Attributes.nLength = sizeof(Attributes);
+    Attributes.lpSecurityDescriptor = Descriptor;
+    Attributes.bInheritHandle = FALSE;
+    SetLastError(ERROR_SUCCESS);
+    Mutex = CreateMutexW(&Attributes, FALSE, Name);
+    Error = GetLastError();
+    LocalFree(Descriptor);
+    if (Mutex == NULL)
+        return Error ? Error : ERROR_GEN_FAILURE;
+    if (Error == ERROR_ALREADY_EXISTS && !DmLockIsTrusted(Mutex))
+    {
+        CloseHandle(Mutex);
+        return DM_ERR_LOCK_FOREIGN;
+    }
     Wait = WaitForSingleObject(Mutex, 60000);
     if (Wait != WAIT_OBJECT_0 && Wait != WAIT_ABANDONED)
     {
@@ -803,18 +868,23 @@ DWORD
 DmConvertDisk(ULONG Disk, DM_STYLE Style, const DM_DISK_ID *Id)
 {
     PDL_LAYOUT Layout = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DL_LAYOUT));
+    HANDLE Lock = NULL;
     DWORD Error;
 
     if (Layout == NULL)
         return ERROR_NOT_ENOUGH_MEMORY;
-    Error = DmReadDiskLayout(Disk, Layout);
+    /* the style is read under the lock of the disk, and the lock is kept for the conversion (the lock may be taken twice) */
+    Error = DmLockDisk(Disk, &Lock);
+    if (Error == ERROR_SUCCESS)
+        Error = DmReadDiskLayout(Disk, Layout);
     if (Error == ERROR_SUCCESS && Layout->Style == Style)
         Error = ERROR_INVALID_PARAMETER;
     HeapFree(GetProcessHeap(), 0, Layout);
-    if (Error != ERROR_SUCCESS)
-        return Error;
-    /* the table must list no partition but a reserved one */
-    return DmInitializeDisk(Disk, Style, Id);
+    if (Error == ERROR_SUCCESS)
+        /* the table must list no partition but a reserved one */
+        Error = DmInitializeDisk(Disk, Style, Id);
+    DmUnlockDisk(Lock);
+    return Error;
 }
 
 typedef DWORD (WINAPI *DM_CM_LOCATE_FN)(PDWORD Dev, PWSTR Id, ULONG Flags);
@@ -894,6 +964,40 @@ DmVolumeOnDisk(PCWSTR Guid, ULONG Disk, ULONGLONG Offset)
     }
     CloseHandle(Handle);
     return Found;
+}
+
+DWORD
+DmVolumeStamp(PCWSTR VolumeGuid, PWSTR Stamp, SIZE_T Count)
+{
+    WCHAR Name[MAX_PATH];
+    PCWSTR Volume;
+
+    if (Count > 0)
+        Stamp[0] = 0;
+    /* "\\?\Volume{...}\" is the name "Volume{...}" in the namespace of the devices */
+    if (!DmTrimGuid(VolumeGuid, Name, ARRAYSIZE(Name)) || wcsncmp(Name, L"\\\\?\\Volume{", 11) != 0)
+        return ERROR_BAD_PATHNAME;
+    Volume = Name + 4;
+    if (QueryDosDeviceW(Volume, Stamp, (DWORD)Count) == 0)
+    {
+        if (Count > 0)
+            Stamp[0] = 0;
+        return GetLastError() ? GetLastError() : ERROR_GEN_FAILURE;
+    }
+    return ERROR_SUCCESS;
+}
+
+/* The volume must be the one that had this stamp when the user looked at it. */
+static DWORD
+DmCheckStamp(PCWSTR VolumeGuid, PCWSTR Stamp)
+{
+    WCHAR Now[DM_STAMP_LEN];
+
+    if (Stamp == NULL || Stamp[0] == 0)
+        return DM_ERR_CHANGED;
+    if (DmVolumeStamp(VolumeGuid, Now, ARRAYSIZE(Now)) != ERROR_SUCCESS || _wcsicmp(Now, Stamp) != 0)
+        return DM_ERR_CHANGED;
+    return ERROR_SUCCESS;
 }
 
 DWORD
@@ -1212,12 +1316,16 @@ DmBestPath(PCWSTR Guid, PWSTR Path, SIZE_T Count)
     return Found;
 }
 
+static DWORD DmCheckTarget(PDL_LAYOUT Layout, ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, PDL_ENTRY *Entry);
+static DWORD DmFormatVolumeLocked(PDM_FORMAT Format, PCWSTR Guid, BOOL IsGuid);
+
 DWORD
 DmFormatVolume(PDM_FORMAT Format)
 {
-    WCHAR Best[MAX_PATH], Guid[MAX_PATH];
+    WCHAR Guid[MAX_PATH];
     BOOL IsGuid;
     DWORD Error;
+    HANDLE DiskLock = NULL;
 
     if (Format->Root[0] == 0 || Format->FileSystem[0] == 0)
         return ERROR_INVALID_PARAMETER;
@@ -1233,13 +1341,56 @@ DmFormatVolume(PDM_FORMAT Format)
     if (DmIsSystemVolume(Guid))
         return DM_ERR_PROTECTED;
 
+    /* The volume must still be the volume of the partition the user chose: another program may have deleted that partition
+     * and made another at the same offset (on an MBR disk such a volume has the same name). The table is read again under the
+     * lock of the disk, and the lock is kept until the volume is locked and dismounted. */
+    if (Format->Length == 0)
+        return ERROR_INVALID_PARAMETER;
+    Error = DmLockDisk(Format->Disk, &DiskLock);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = DmVerifyDiskId(Format->Disk, Format->DiskIdentity);
+    if (Error == ERROR_SUCCESS)
+    {
+        PDL_LAYOUT Layout = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DL_LAYOUT));
+        PDL_ENTRY Entry;
+
+        if (Layout == NULL)
+            Error = ERROR_NOT_ENOUGH_MEMORY;
+        else
+        {
+            Error = DmReadDiskLayout(Format->Disk, Layout);
+            if (Error == ERROR_SUCCESS)
+                Error = DmCheckTarget(Layout, Format->Disk, Format->Offset, Format->Length, Guid, &Entry);
+            if (Error == ERROR_SUCCESS)
+                Error = DmCheckStamp(Guid, Format->VolumeStamp);
+            HeapFree(GetProcessHeap(), 0, Layout);
+        }
+    }
+    if (Error != ERROR_SUCCESS)
+    {
+        DmUnlockDisk(DiskLock);
+        return Error;
+    }
+
     /* The providers of file systems do not all stop when they cannot lock the volume: some go on writing. So the volume is
      * locked and dismounted once here, and a volume that cannot be is refused before any provider is called, whatever the
      * reason is (in use, not opened, not dismounted); only the user's decision lets a volume that is in use be dismounted. The
      * providers are asked the same question by their callback and get the same answer. */
     Error = DmLockDismount(Guid, Format->Force);
-    if (Error != ERROR_SUCCESS)
-        return Error;
+    if (Error == ERROR_SUCCESS)
+        Error = DmFormatVolumeLocked(Format, Guid, IsGuid);
+    /* the lock of the disk is held until the format has run, so that no other instance changes the table meanwhile */
+    DmUnlockDisk(DiskLock);
+    return Error;
+}
+
+/* The format itself, run with the lock of the disk held by the caller. */
+static DWORD
+DmFormatVolumeLocked(PDM_FORMAT Format, PCWSTR Guid, BOOL IsGuid)
+{
+    WCHAR Best[MAX_PATH];
+    DWORD Error;
 
     /* Windows formats only a volume that has a drive letter or a folder; ReactOS takes the volume name too */
     if (IsGuid && DmBestPath(Guid, Best, ARRAYSIZE(Best)))
@@ -1321,6 +1472,12 @@ DmFixPartitionType(ULONG Disk, ULONGLONG Offset, PCWSTR VolumeGuid)
     Error = DmReadDiskLayout(Disk, Layout);
     if (Error != ERROR_SUCCESS || Layout->Style != DM_STYLE_MBR)
         goto Done;
+    /* the type is that of the file system of this volume: it must be the volume of the partition at the offset */
+    if (!DmVolumeOnDisk(VolumeGuid, Disk, Offset))
+    {
+        Error = DM_ERR_CHANGED;
+        goto Done;
+    }
     memcpy(Base, Layout, sizeof(DL_LAYOUT));
     Entry = DlFindEntry(Layout, Offset);
     if (Entry == NULL || Entry->Container)
@@ -1500,6 +1657,9 @@ DmCreatePartition(ULONG Disk, ULONGLONG FreeOffset, BOOL InExtended, ULONGLONG L
     /* the volume manager adds the volume a moment after the table is written */
     if (DmFindVolume(Disk, Created->Offset, 15000, Created->VolumeGuid, ARRAYSIZE(Created->VolumeGuid)) != ERROR_SUCCESS)
         Created->VolumeGuid[0] = 0;
+    Created->VolumeStamp[0] = 0;
+    if (Created->VolumeGuid[0])
+        DmVolumeStamp(Created->VolumeGuid, Created->VolumeStamp, ARRAYSIZE(Created->VolumeStamp));
     if (Created->MadeReserved)
         DmHideReserved(Disk, Layout);
 Done:
@@ -1735,8 +1895,10 @@ Cleanup:
 }
 
 DWORD
-DmMarkActive(ULONG Disk, ULONGLONG Offset, const DM_DISK_ID *DiskIdentity)
+DmMarkActive(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, PCWSTR VolumeStamp, const DM_DISK_ID *DiskIdentity)
 {
+    WCHAR Current[MAX_PATH];
+    PDL_ENTRY Entry;
     PDL_LAYOUT Layout = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DL_LAYOUT));
     PDL_LAYOUT Base = HeapAlloc(GetProcessHeap(), 0, sizeof(DL_LAYOUT));
     HANDLE Lock = NULL;
@@ -1752,6 +1914,25 @@ DmMarkActive(ULONG Disk, ULONGLONG Offset, const DM_DISK_ID *DiskIdentity)
         Error = DmVerifyDiskId(Disk, DiskIdentity);
     if (Error == ERROR_SUCCESS)
         Error = DmReadDiskLayout(Disk, Layout);
+    if (Error == ERROR_SUCCESS)
+    {
+        /* The partition at the offset must be the one that was shown: the same length and the same volume. The same refusal
+           rule as for Format; for Mark Active it is not measured on Windows (the item is disabled on a data disk there). */
+        Entry = DlFindEntry(Layout, Offset);
+        if (Entry == NULL)
+            Error = DM_ERR_LAYOUT_BASE + DL_E_NOT_FOUND;
+        else if (Entry->Length != Length)
+            Error = DM_ERR_CHANGED;
+        else
+        {
+            if (DmFindVolume(Disk, Offset, 0, Current, ARRAYSIZE(Current)) != ERROR_SUCCESS)
+                Current[0] = 0;
+            if ((VolumeGuid && VolumeGuid[0]) ? (_wcsicmp(Current, VolumeGuid) != 0) : (Current[0] != 0))
+                Error = DM_ERR_CHANGED;
+            else if (Current[0])
+                Error = DmCheckStamp(Current, VolumeStamp);
+        }
+    }
     if (Error == ERROR_SUCCESS)
     {
         memcpy(Base, Layout, sizeof(DL_LAYOUT));

@@ -248,8 +248,8 @@ IntClipboardGdiType(UINT fmt)
 /* The clipboard deletes the GDI object of these formats when it drops them (IntFreeElementData).
    Windows accepts any handle in SetClipboardData and a DC or a pen given as a bitmap stays alive
    when the clipboard is emptied, so the handle is stored as given, but only an object that is
-   what the format carries and that the caller handed over (its own, or a server metafile, which
-   is public from its creation) is the clipboard's to delete. Anything else (a DC, a brush, a stale
+   what the format carries and that the caller handed over (its own, which includes a server metafile
+   until the clipboard takes it) is the clipboard's to delete. Anything else (a DC, a brush, a stale
    or foreign handle, a public object of another process) is never owner-changed or deleted here.
    The handle the format already holds keeps the state it was stored with. */
 static BOOL FASTCALL
@@ -269,11 +269,9 @@ IntClipboardTakesObject(PWINSTATION_OBJECT pWinStaObj, UINT fmt, HANDLE hData)
     if ((GDI_HANDLE_GET_TYPE(hData) & 0x1f0000) != ulType)
         return FALSE;
 
+    /* A server metafile belongs to its creator until the clipboard takes it (then it is public) */
     ulOwner = GreGetObjectOwner(hData);
-    if (ulOwner == GDI_OBJ_HMGR_POWNED)
-        return TRUE;
-
-    return ulOwner == GDI_OBJ_HMGR_PUBLIC && ulType == GDILoObjType_LO_META_TYPE;
+    return ulOwner == GDI_OBJ_HMGR_POWNED;
 }
 
 /* Adds a new format and data to the clipboard */
@@ -1916,6 +1914,11 @@ UserSetClipboardData(UINT fmt, HANDLE hData, PSETCLIPBDATA scd)
         {
             pElement->fOwned = fOwned || hStore != hData;
             pElement->cbCharge = cbCopy;
+            if (fOwned && hStore == hData && IntClipboardGdiType(fmt) == GDILoObjType_LO_META_TYPE)
+            {
+                /* The clipboard holds the metafile now: public, and readable on this window station */
+                GreSetMetaFileClipboard(hData, pWinStaObj);
+            }
             if (scd->fGlobalHandle)
             {
                 /* the data object is the clipboard's now */

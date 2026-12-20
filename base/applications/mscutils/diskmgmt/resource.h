@@ -399,6 +399,7 @@
 #define IDS_EX_DISK             879
 #define IDS_ERR_EXTEND_PARTIAL  880
 #define IDS_ERR_SHRINK_PARTIAL  881
+#define IDS_ERR_LOCK_FOREIGN    882
 
 /* the snap-in (dmsnapin.dll) */
 #define IDS_SNAP_DESCRIPTION    1000

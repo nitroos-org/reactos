@@ -555,6 +555,7 @@ DmCopyVolume(PDM_REGION Region, const DM_VOLUME_INFO *Volume)
 {
     Region->HasVolume = TRUE;
     StringCchCopyW(Region->VolumeGuid, ARRAYSIZE(Region->VolumeGuid), Volume->Guid);
+    StringCchCopyW(Region->VolumeStamp, ARRAYSIZE(Region->VolumeStamp), Volume->Stamp);
     StringCchCopyW(Region->Letter, ARRAYSIZE(Region->Letter), Volume->Letter);
     memcpy(Region->MountPaths, Volume->MountPaths, sizeof(Region->MountPaths));
     Region->HasFsInfo = Volume->HasFsInfo;
