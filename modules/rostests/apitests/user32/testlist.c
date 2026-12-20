@@ -64,6 +64,8 @@ extern void func_CreateIconFromResourceEx(void);
 extern void func_CreateWindowEx(void);
 extern void func_CreateWindowAtomNotRegistered(void);
 extern void func_DdeDataWithoutHandle(void);
+extern void func_DdePostForeignObject(void);
+extern void func_DdePostWindowGone(void);
 extern void func_DeferWindowPos(void);
 extern void func_DestroyCursorIcon(void);
 extern void func_DragCursorReference(void);
@@ -380,6 +382,8 @@ const struct test winetest_testlist[] =
     { "CreateWindowEx", func_CreateWindowEx },
     { "CreateWindowAtomNotRegistered", func_CreateWindowAtomNotRegistered },
     { "DdeDataWithoutHandle", func_DdeDataWithoutHandle },
+    { "DdePostForeignObject", func_DdePostForeignObject },
+    { "DdePostWindowGone", func_DdePostWindowGone },
     { "DeferWindowPos", func_DeferWindowPos },
     { "DestroyCursorIcon", func_DestroyCursorIcon },
     { "DragCursorReference", func_DragCursorReference },

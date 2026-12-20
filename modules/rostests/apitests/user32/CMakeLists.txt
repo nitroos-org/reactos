@@ -37,6 +37,8 @@ list(APPEND SOURCE
     CreateWindowEx.c
     CreateWindowAtomNotRegistered.c
     DdeDataWithoutHandle.c
+    DdePostForeignObject.c
+    DdePostWindowGone.c
     DeferWindowPos.c
     DestroyCursorIcon.c
     DestroyCurrentCursor.c
