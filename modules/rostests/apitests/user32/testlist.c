@@ -176,6 +176,7 @@ extern void func_MouseHookTransport(void);
 extern void func_MouseWheel(void);
 extern void func_WmCharAnsi(void);
 extern void func_KeyboardLLHook(void);
+extern void func_LayoutToggleSingle(void);
 extern void func_WallpaperAccess(void);
 extern void func_WallpaperBitmaps(void);
 extern void func_WallpaperModeChange(void);
@@ -496,6 +497,7 @@ const struct test winetest_testlist[] =
     { "MouseWheel", func_MouseWheel },
     { "WmCharAnsi", func_WmCharAnsi },
     { "KeyboardLLHook", func_KeyboardLLHook },
+    { "LayoutToggleSingle", func_LayoutToggleSingle },
     { "LoadImage", func_LoadImage },
     { "LoadImageGCC", func_LoadImageGCC },
     { "WallpaperAccess", func_WallpaperAccess },
