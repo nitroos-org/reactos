@@ -37,6 +37,7 @@ extern void func_NotifyServiceGiveBack(void);
 extern void func_NotifyServiceScm(void);
 extern void func_ServiceRequestChecks(void);
 extern void func_ServiceRequestChecksRefused(void);
+extern void func_ServicePasswordSize(void);
 extern void func_NotifyServiceStatusChange(void);
 extern void func_TimeZoneKeys(void);
 extern void func_PerfCounterValues(void);
@@ -311,6 +312,7 @@ const struct test winetest_testlist[] =
     { "NotifyServiceScm", func_NotifyServiceScm },
     { "ServiceRequestChecks", func_ServiceRequestChecks },
     { "ServiceRequestChecksRefused", func_ServiceRequestChecksRefused },
+    { "ServicePasswordSize", func_ServicePasswordSize },
     { "NotifyServiceStatusChange", func_NotifyServiceStatusChange },
     { "TimeZoneKeys", func_TimeZoneKeys },
     { "PerfCounterValues", func_PerfCounterValues },
