@@ -148,6 +148,7 @@ list(APPEND SOURCE
     MouseWheel.c
     WmCharAnsi.c
     KeyboardLLHook.c
+    LayoutToggleSingle.c
     WallpaperAccess.c
     WallpaperBitmaps.c
     WallpaperModeChange.c
@@ -162,6 +163,9 @@ list(APPEND SOURCE
     MenuProcessExit.c
     MenuTwoProcesses.c
     MenuTreeDepth.c
+    MaximizedRefit.c
+    MaximizedRefitBlock.c
+    MaximizedRefitNormal.c
     MenuTwoThreads.c
     MenuUI.c
     MessageBufferCopy.c

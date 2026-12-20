@@ -1004,11 +1004,19 @@ IntLanguageToggle(
 
     pti = pWnd->head.pti;
     pkl = pti->KeyboardLayout;
+    if (!pkl)
+        return;
 
     if (nKeyState == INPUTLANGCHANGE_FORWARD)
         pkl = IntGetNextKL(pkl, TRUE, bSameLang);
     else if (nKeyState == INPUTLANGCHANGE_BACKWARD)
         pkl = IntGetNextKL(pkl, FALSE, bSameLang);
+
+    /* Nothing to switch to: with a single layout (or no other layout of the kind asked for) the
+       toggle would request the layout that is already active. Programs answer such a request by
+       activating that layout, which sends WM_INPUTLANGCHANGE back to them. */
+    if (pkl == pti->KeyboardLayout)
+        return;
 
     if (gSystemFS & pkl->dwFontSigs)
         wParam |= INPUTLANGCHANGE_SYSCHARSET;
