@@ -71,6 +71,7 @@ list(APPEND SOURCE
     ConsoleClipText.c
     DisplayModeCycle.c
     EmptyClipboard.c
+    CbStateShell.c
     EndTask.c
     EnumDisplayDevices.c
     EnumDisplaySettings.c

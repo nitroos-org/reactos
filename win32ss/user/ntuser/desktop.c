@@ -2547,6 +2547,7 @@ co_IntShowDesktop(PDESKTOP Desktop, ULONG Width, ULONG Height, BOOL bRedraw)
 {
     PWND pwnd = Desktop->pDeskInfo->spwnd;
     UINT flags = SWP_NOACTIVATE|SWP_NOZORDER|SWP_SHOWWINDOW;
+    USER_REFERENCE_ENTRY Ref;
 
     /* The desktop window is gone when CSRSS exited (IntDesktopThreadProcessExit) */
     if (!pwnd)
@@ -2555,10 +2556,15 @@ co_IntShowDesktop(PDESKTOP Desktop, ULONG Width, ULONG Height, BOOL bRedraw)
     if (!bRedraw)
         flags |= SWP_NOREDRAW;
 
+    /* Positioning the window sends messages: keep it allocated, and do not redraw it if it was destroyed */
+    UserRefObjectCo(pwnd, &Ref);
+
     co_WinPosSetWindowPos(pwnd, NULL, 0, 0, Width, Height, flags);
 
-    if (bRedraw)
+    if (bRedraw && !(pwnd->state & WNDS_DESTROYED) && !(pwnd->state2 & WNDS2_INDESTROY))
         co_UserRedrawWindow( pwnd, NULL, 0, RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_INVALIDATE );
+
+    UserDerefObjectCo(pwnd);
 
     return STATUS_SUCCESS;
 }
