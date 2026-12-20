@@ -3182,6 +3182,14 @@ NtUserGetClassName (IN HWND hWnd,
                              sizeof(WCHAR));
             }
 
+            /* The name is written into the caller's buffer, as long as the buffer says */
+            if (CapturedClassName.MaximumLength != 0)
+            {
+                ProbeForWrite(CapturedClassName.Buffer,
+                              CapturedClassName.MaximumLength,
+                              sizeof(WCHAR));
+            }
+
             /* Get the class name */
             Ret = UserGetClassName(Window->pcls,
                                    &CapturedClassName,
