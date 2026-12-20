@@ -2107,7 +2107,6 @@ IntFixWindowCoordinates(CREATESTRUCTW* Cs, PWND ParentWindow, DWORD* dwShowMode)
     if(!(Cs->style & (WS_POPUP | WS_CHILD)))
    {
       PMONITOR pMonitor = NULL;
-      PRTL_USER_PROCESS_PARAMETERS ProcessParams;
       PPROCESSINFO ppi = PsGetCurrentProcessWin32Process();
 
       if (ppi && ppi->hMonitor)
@@ -2124,16 +2123,15 @@ IntFixWindowCoordinates(CREATESTRUCTW* Cs, PWND ParentWindow, DWORD* dwShowMode)
           return;
       }
 
-      ProcessParams = PsGetCurrentProcess()->Peb->ProcessParameters;
-
       if (IS_DEFAULT(Cs->x))
       {
           if (!IS_DEFAULT(Cs->y)) *dwShowMode = Cs->y;
 
-          if(ProcessParams->WindowFlags & STARTF_USEPOSITION)
+          /* The startup values were copied from the process parameters when the process connected */
+          if(ppi && (ppi->usiDefault.dwFlags & STARTF_USEPOSITION))
           {
-              Cs->x = ProcessParams->StartingX;
-              Cs->y = ProcessParams->StartingY;
+              Cs->x = ppi->usiDefault.dwX;
+              Cs->y = ppi->usiDefault.dwY;
           }
           else
           {
@@ -2153,10 +2151,10 @@ IntFixWindowCoordinates(CREATESTRUCTW* Cs, PWND ParentWindow, DWORD* dwShowMode)
 
       if (IS_DEFAULT(Cs->cx))
       {
-          if (ProcessParams->WindowFlags & STARTF_USEPOSITION)
+          if (ppi && (ppi->usiDefault.dwFlags & STARTF_USEPOSITION))
           {
-              Cs->cx = ProcessParams->CountX;
-              Cs->cy = ProcessParams->CountY;
+              Cs->cx = ppi->usiDefault.dwXSize;
+              Cs->cy = ppi->usiDefault.dwYSize;
           }
           else
           {
