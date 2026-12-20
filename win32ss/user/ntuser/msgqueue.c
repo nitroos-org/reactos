@@ -1933,6 +1933,35 @@ MsqPostQuitMessage(PTHREADINFO pti, ULONG ExitCode)
  * Send a WM_PARENTNOTIFY to all ancestors of the given window, unless
  * the window has the WS_EX_NOPARENTNOTIFY style.
  */
+static void MsqSendParentNotifyWalk( PWND pwnd, PWND pwndDesktop, WORD event, WORD idChild, POINT pt )
+{
+    PWND pwndParent;
+    USER_REFERENCE_ENTRY Ref;
+
+    if (!(pwnd->style & WS_CHILD)) return;
+    if (pwnd->ExStyle & WS_EX_NOPARENTNOTIFY) return;
+    if (!(pwndParent = IntGetParent(pwnd))) return;
+    if (pwndParent == pwndDesktop) return;
+    pt.x += pwnd->rcClient.left - pwndParent->rcClient.left;
+    pt.y += pwnd->rcClient.top - pwndParent->rcClient.top;
+
+    /* The parent is held across its own notification and the walk above it: the window procedures that run can
+       destroy it, its parents, or the window the walk came from */
+    UserRefObjectCo(pwndParent, &Ref);
+    co_IntSendMessage( UserHMGetHandle(pwndParent), WM_PARENTNOTIFY,
+                  MAKEWPARAM( event, idChild ), MAKELPARAM( pt.x, pt.y ) );
+
+    /* Go on only if the parent and the window below it are still there and still related as they were */
+    if (!(pwndParent->state & WNDS_DESTROYED) &&
+        !(pwnd->state & WNDS_DESTROYED) &&
+        IntGetParent(pwnd) == pwndParent)
+    {
+        MsqSendParentNotifyWalk( pwndParent, pwndDesktop, event, idChild, pt );
+    }
+    UserDerefObjectCo(pwndParent);
+}
+
+/* pwnd is held by the caller */
 static void MsqSendParentNotify( PWND pwnd, WORD event, WORD idChild, POINT pt )
 {
     /* The desktop window of pwnd's own desktop (the input desktop can change while
@@ -1945,21 +1974,7 @@ static void MsqSendParentNotify( PWND pwnd, WORD event, WORD idChild, POINT pt )
     pt.x += pwndDesktop->rcClient.left - pwnd->rcClient.left;
     pt.y += pwndDesktop->rcClient.top - pwnd->rcClient.top;
 
-    for (;;)
-    {
-        PWND pwndParent;
-
-        if (!(pwnd->style & WS_CHILD)) break;
-        if (pwnd->ExStyle & WS_EX_NOPARENTNOTIFY) break;
-        if (!(pwndParent = IntGetParent(pwnd))) break;
-        if (pwndParent == pwndDesktop) break;
-        pt.x += pwnd->rcClient.left - pwndParent->rcClient.left;
-        pt.y += pwnd->rcClient.top - pwndParent->rcClient.top;
-
-        pwnd = pwndParent;
-        co_IntSendMessage( UserHMGetHandle(pwnd), WM_PARENTNOTIFY,
-                      MAKEWPARAM( event, idChild ), MAKELPARAM( pt.x, pt.y ) );
-    }
+    MsqSendParentNotifyWalk( pwnd, pwndDesktop, event, idChild, pt );
 }
 
 VOID
@@ -2023,7 +2038,8 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
     USHORT hittest;
     EVENTMSG event;
     MOUSEHOOKSTRUCTEX hook;
-    BOOL eatMsg = FALSE;
+    BOOL eatMsg = FALSE, bRet;
+    USER_REFERENCE_ENTRY RefMsg;
 
     PWND pwndMsg, pwndDesktop;
     PUSER_MESSAGE_QUEUE MessageQueue;
@@ -2085,6 +2101,9 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
         MsqWakeHardwareTarget(pwndMsg->head.pti, msg->message == WM_MOUSEMOVE ? QS_MOUSEMOVE : QS_MOUSEBUTTON);
         return FALSE;
     }
+
+    /* The window is used until the message is routed, across hooks and window procedures that can destroy it */
+    UserRefObjectCo(pwndMsg, &RefMsg);
 
     if ( MessageQueue == gpqCursor ) // Cursor must use the same Queue!
     {
@@ -2158,7 +2177,7 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
         if (!((first ==  0 && last == 0) || (message >= first || message <= last)))
         {
             TRACE("Message out of range!!!\n");
-            return FALSE;
+            { bRet = FALSE; goto Exit; }
         }
 
         /* update static double-click conditions */
@@ -2169,7 +2188,7 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
         if (!((first ==  0 && last == 0) || (message >= first || message <= last)))
         {
             TRACE("Message out of range!!!\n");
-            return FALSE;
+            { bRet = FALSE; goto Exit; }
         }
 
         // Update mouse move down keys.
@@ -2207,7 +2226,7 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
             /* Remove and ignore the message */
             *RemoveMessages = TRUE;
             TRACE("Remove and ignore the message\n");
-            return FALSE;
+            { bRet = FALSE; goto Exit; }
         }
     }
 
@@ -2225,6 +2244,14 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
     event.paramL  = msg->pt.x;
     event.paramH  = msg->pt.y;
     co_HOOK_CallHooks( WH_JOURNALRECORD, HC_ACTION, 0, (LPARAM)&event );
+
+    if (pwndMsg->state & WNDS_DESTROYED)
+    {
+        /* destroyed by a hook or a window procedure: the message is for nobody */
+        *RemoveMessages = TRUE;
+        bRet = FALSE;
+        goto Exit;
+    }
 
     RtlZeroMemory(&hook, sizeof(hook));
     hook.MOUSEHOOKSTRUCT.pt           = msg->pt;
@@ -2256,7 +2283,15 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
 
         /* Remove and skip message */
         *RemoveMessages = TRUE;
-        return FALSE;
+        { bRet = FALSE; goto Exit; }
+    }
+
+    if (pwndMsg->state & WNDS_DESTROYED)
+    {
+        /* destroyed by a hook or a window procedure: the message is for nobody */
+        *RemoveMessages = TRUE;
+        bRet = FALSE;
+        goto Exit;
     }
 
     if ((hittest == (USHORT)HTERROR) || (hittest == (USHORT)HTNOWHERE))
@@ -2265,14 +2300,14 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
 
         /* Remove and skip message */
         *RemoveMessages = TRUE;
-        return FALSE;
+        { bRet = FALSE; goto Exit; }
     }
 
     if ((*RemoveMessages == FALSE) || MessageQueue->spwndCapture)
     {
         /* Accept the message */
         msg->message = message;
-        return TRUE;
+        { bRet = TRUE; goto Exit; }
     }
 
     if ((msg->message == WM_LBUTTONDOWN) ||
@@ -2285,6 +2320,12 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
          * notification message is still WM_L/M/RBUTTONDOWN.
          */
         MsqSendParentNotify(pwndMsg, msg->message, 0, msg->pt );
+        if (pwndMsg->state & WNDS_DESTROYED)
+        {
+            *RemoveMessages = TRUE;
+            bRet = FALSE;
+            goto Exit;
+        }
 
         /* Activate the window if needed */
 
@@ -2299,10 +2340,23 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
 
             if (pwndTop && pwndTop != pwndDesktop)
             {
-                LONG ret = co_IntSendMessage( msg->hwnd,
-                                              WM_MOUSEACTIVATE,
-                                              (WPARAM)UserHMGetHandle(pwndTop),
-                                              MAKELONG( hittest, msg->message));
+                USER_REFERENCE_ENTRY RefTop;
+                LONG ret;
+
+                /* held across the window procedure that answers WM_MOUSEACTIVATE and the activation */
+                UserRefObjectCo(pwndTop, &RefTop);
+                ret = co_IntSendMessage( msg->hwnd,
+                                         WM_MOUSEACTIVATE,
+                                         (WPARAM)UserHMGetHandle(pwndTop),
+                                         MAKELONG( hittest, msg->message));
+                if ((pwndMsg->state & WNDS_DESTROYED) || (pwndTop->state & WNDS_DESTROYED))
+                {
+                    /* the window or its top-level window is gone: nothing to activate, the click is for nobody */
+                    UserDerefObjectCo(pwndTop);
+                    *RemoveMessages = TRUE;
+                    bRet = FALSE;
+                    goto Exit;
+                }
                 switch(ret)
                 {
                 case MA_NOACTIVATEANDEAT:
@@ -2321,8 +2375,16 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
                     ERR( "unknown WM_MOUSEACTIVATE code %d\n", ret );
                     break;
                 }
+                UserDerefObjectCo(pwndTop);
             }
         }
+    }
+
+    if (pwndMsg->state & WNDS_DESTROYED)
+    {
+        *RemoveMessages = TRUE;
+        bRet = FALSE;
+        goto Exit;
     }
 
     /* send the WM_SETCURSOR message */
@@ -2332,7 +2394,11 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
     co_IntSendMessage( msg->hwnd, WM_SETCURSOR, (WPARAM)msg->hwnd, MAKELONG( hittest, msg->message ));
 
     msg->message = message;
-    return !eatMsg;
+    bRet = !eatMsg;
+
+Exit:
+    UserDerefObjectCo(pwndMsg);
+    return bRet;
 }
 
 BOOL co_IntProcessKeyboardMessage(MSG* Msg, BOOL* RemoveMessages)
