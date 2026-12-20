@@ -1063,6 +1063,15 @@ FdoIoctlDiskSetDriveLayout(
         return STATUS_INFO_LENGTH_MISMATCH;
     }
 
+    // bound the count by the input first: the size computed from it cannot wrap then
+    if (layoutInfo->PartitionCount >
+        (IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.InputBufferLength -
+         FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION, PartitionEntry[0])) / sizeof(PARTITION_INFORMATION))
+    {
+        Irp->IoStatus.Information = 0;
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+
     size_t layoutSize = FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION, PartitionEntry[0]);
     layoutSize += layoutInfo->PartitionCount * sizeof(PARTITION_INFORMATION);
 
@@ -1157,6 +1166,15 @@ FdoIoctlDiskSetDriveLayoutEx(
 
     if (!VerifyIrpInBufferSize(Irp, sizeof(*layoutUser)))
     {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+
+    // bound the count by the input first: the size computed from it cannot wrap then
+    if (layoutUser->PartitionCount >
+        (IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.InputBufferLength -
+         FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry[0])) / sizeof(PARTITION_INFORMATION_EX))
+    {
+        Irp->IoStatus.Information = 0;
         return STATUS_INFO_LENGTH_MISMATCH;
     }
 
