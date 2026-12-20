@@ -417,6 +417,9 @@ BOOL
 RunSetup(VOID);
 
 /* shutdown.h */
+BOOL
+IsSystemShutdownPending(VOID);
+
 DWORD
 TerminateSystemShutdown(VOID);
 
