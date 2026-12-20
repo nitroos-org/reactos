@@ -616,7 +616,7 @@ User32DefWindowProc(HWND hWnd,
 
         case WM_INPUTLANGCHANGEREQUEST:
         {
-            HKL hNewKL;
+            HKL hNewKL, hCurKL = GetKeyboardLayout(0);
             HWND hwndFocus;
 
             if ((wParam & INPUTLANGCHANGE_BACKWARD) && (wParam & INPUTLANGCHANGE_FORWARD))
@@ -637,7 +637,7 @@ User32DefWindowProc(HWND hWnd,
                 hNewKL = (HKL)lParam;
 
             NtUserActivateKeyboardLayout(hNewKL, KLF_SETFORPROCESS);
-            return TRUE;
+            return (hNewKL == hCurKL) ? 0 : TRUE;
         }
 
         case WM_INPUTLANGCHANGE:

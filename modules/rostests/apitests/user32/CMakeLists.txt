@@ -5,6 +5,7 @@ add_subdirectory(ghook)
 add_subdirectory(detwnd)
 
 list(APPEND SOURCE
+    ActivateCurrentLayout.c
     AttachThreadInput.c
     AttachThreadInputQueue.c
     AniEmpty.c
