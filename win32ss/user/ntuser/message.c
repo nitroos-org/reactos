@@ -2986,6 +2986,18 @@ co_IntSendMarshalledMessage(HWND hWnd,
     {
         /* As Windows does with the records it does not carry across processes (WM_NOTIFY, WM_CREATE) */
         TRACE("Message 0x%x with a record refused for a window of another process\n", Msg);
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+        /* WM_MDICREATE to a program of the other bitness: 0 and no error (measured on Windows 10) */
+        if (Msg == WM_MDICREATE)
+        {
+            PWND Receiver = ValidateHwndNoErr(hWnd);
+
+            if (Receiver && Receiver->head.pti->ppi->peProcess &&
+                (Receiver->head.pti->ppi->peProcess->Wow64Process != NULL) !=
+                (PsGetCurrentProcess()->Wow64Process != NULL))
+                goto Fail;
+        }
+#endif
         EngSetLastError(ERROR_ACCESS_DENIED);
         goto Fail;
     }

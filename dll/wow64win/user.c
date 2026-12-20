@@ -330,6 +330,9 @@ static BOOL GuestPointerAllowed(const ULONG *a, BOOL Async)
     if (a[1] == 0x0283 /* WM_IME_CONTROL */ &&
         (a[5] == FNID_SENDMESSAGE || a[5] == FNID_SENDMESSAGEFF || a[5] == FNID_SENDMESSAGEWTOOPTION))
         return TRUE;
+    /* WM_MDICREATE to a window of another process: win32k decides on the bitness of the receiver and refuses the send
+     * without reading the record, so the guest pointer travels on */
+    if (a[1] == WM_MDICREATE && Waits) return TRUE;
     RtlSetLastWin32Error(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
 }
@@ -410,7 +413,7 @@ VOID DeviceChangeConvert(PVOID To, const VOID *From, DWORD DeviceType, ULONG Siz
     ((DEV_BROADCAST_HDR *)To)->dbch_size = OtherSize;
 }
 
-static ULONG_PTR MessageCall(ULONG *a)
+static ULONG_PTR MessageCallNative(ULONG *a)
 {
     LRESULT Result = 0;
     BOOL Ret;
@@ -747,6 +750,31 @@ static ULONG_PTR MessageCall(ULONG *a)
         else if (a[5] != FNID_SENDMESSAGECALLBACK) *(ULONG *)P(4) = Result;
     }
     return Ret;
+}
+
+/* The result the caller reads when the call does not complete (an early refusal here or in win32k) is 0, not what its
+ * variable held before: it is written first for the calls that return one, and written again when the call completes. */
+static ULONG_PTR MessageCall(ULONG *a)
+{
+    switch (a[5])
+    {
+    case FNID_SENDMESSAGEFF: case FNID_SENDMESSAGEWTOOPTION: case FNID_SENDMESSAGECALLBACK:
+    case FNID_BROADCASTSYSTEMMESSAGE:
+        break;
+    default:
+        if (a[4])
+        {
+            _SEH2_TRY
+            {
+                *(ULONG *)P(4) = 0;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+            _SEH2_END;
+        }
+    }
+    return MessageCallNative(a);
 }
 
 ULONG_PTR Wow64WinUserService(ULONG Number, ULONG *a)

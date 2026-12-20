@@ -47,7 +47,7 @@ DesktopWndProcW(HWND Wnd,
       case WM_PAINT:
       case WM_SYSCOLORCHANGE:
         {
-          LRESULT lResult;
+          LRESULT lResult = 0;
           NtUserMessageCall( Wnd, Msg, wParam, lParam, (ULONG_PTR)&lResult, FNID_DESKTOP, FALSE);
           TRACE("Desktop lResult %d\n", lResult);
           return lResult;

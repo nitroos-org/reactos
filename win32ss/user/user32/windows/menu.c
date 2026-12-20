@@ -296,7 +296,7 @@ static BOOL GetMenuItemInfo_common ( HMENU hmenu,
 LRESULT WINAPI
 PopupMenuWndProcW(HWND Wnd, UINT Message, WPARAM wParam, LPARAM lParam)
 {
-  LRESULT lResult;
+  LRESULT lResult = 0;
   PWND pWnd;
 
   TRACE("PMWPW : hwnd=%x msg=0x%04x wp=0x%04lx lp=0x%08lx\n", Wnd, Message, wParam, lParam);
