@@ -1348,6 +1348,81 @@ FindExistingAddress(DWORD IfIndex, IPAddr Want, IPAddr *Address, ULONG *Context)
 }
 
 /*
+ * The configuration an adapter has while DHCP is off: its addresses and its default routes (the ones this service added for a
+ * static address, and the ones another program set). DHCP on takes them away, so that the lease is the only configuration of the
+ * adapter; the control panel does the same when it switches an adapter from a static address to DHCP.
+ */
+VOID
+RemoveStaticConfiguration(PDHCP_ADAPTER Adapter)
+{
+    PIP_ADAPTER_INFO Info = NULL, Cur;
+    PIP_ADDR_STRING Entry;
+    PMIB_IPFORWARDTABLE Routes = NULL;
+    ULONG Size = 0, Err = ERROR_BUFFER_OVERFLOW, i;
+    DWORD IfIndex = Adapter->IfMib.dwIndex;
+    int Try;
+
+    /* the addresses: the context of each is what DeleteIPAddress takes */
+    for (Try = 0; Try < 4 && Err == ERROR_BUFFER_OVERFLOW; Try++)
+    {
+        Err = GetAdaptersInfo(Info, &Size);
+        if (Err == ERROR_BUFFER_OVERFLOW)
+        {
+            PIP_ADAPTER_INFO New = realloc(Info, Size);
+
+            if (New == NULL)
+            {
+                free(Info);
+                Info = NULL;
+                break;
+            }
+            Info = New;
+        }
+    }
+    if (Err == NO_ERROR && Info != NULL)
+    {
+        for (Cur = Info; Cur != NULL; Cur = Cur->Next)
+        {
+            if (Cur->Index != IfIndex)
+                continue;
+            for (Entry = &Cur->IpAddressList; Entry != NULL; Entry = Entry->Next)
+            {
+                IPAddr Addr = inet_addr(Entry->IpAddress.String);
+
+                if (Addr != INADDR_ANY && Addr != INADDR_NONE)
+                    DeleteIPAddress(Entry->Context);
+            }
+        }
+    }
+    else if (Adapter->NteContext != 0)
+    {
+        /* the listing failed: the address that this service added itself is still deleted by its context */
+        DeleteIPAddress(Adapter->NteContext);
+    }
+    free(Info);
+    Adapter->NteContext = 0;
+    Adapter->NteMask = 0;
+
+    /* the default routes of the adapter */
+    Size = 0;
+    if (GetIpForwardTable(NULL, &Size, FALSE) == ERROR_INSUFFICIENT_BUFFER)
+    {
+        Routes = malloc(Size);
+        if (Routes != NULL && GetIpForwardTable(Routes, &Size, FALSE) == NO_ERROR)
+        {
+            for (i = 0; i < Routes->dwNumEntries; i++)
+            {
+                if (Routes->table[i].dwForwardIfIndex == IfIndex && Routes->table[i].dwForwardDest == 0 &&
+                    Routes->table[i].dwForwardMask == 0)
+                    DeleteIpForwardEntry(&Routes->table[i]);
+            }
+        }
+        free(Routes);
+    }
+    Adapter->RouterMib.dwForwardNextHop = 0;
+}
+
+/*
  * The configuration a lease brought, when the client may not use the lease any more (a DHCPNAK, a lease that expired while
  * no server answered): the address this service added for it, the default route and the name servers and domain. An
  * address that is not a lease's (automatic private, alternate configuration: NteMask 0) stays.
