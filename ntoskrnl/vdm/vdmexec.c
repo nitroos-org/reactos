@@ -207,34 +207,41 @@ VdmpStartExecution(VOID)
     /* The TIB is user memory: any fault while using it fails the call */
     _SEH2_TRY
     {
+        /* Take one copy of the context: everything below works on the copy */
+        VdmContext = VdmTib->VdmContext;
+
+        /* The context has to be a virtual-8086 one, and an edited frame */
+        if (!(VdmContext.EFlags & EFLAGS_V86_MASK) ||
+            !(VdmContext.SegCs & FRAME_EDITED))
+        {
+            /* Fail */
+            Status = STATUS_INVALID_SYSTEM_SERVICE;
+            _SEH2_LEAVE;
+        }
+
         /* Check if interrupts are enabled */
-        Interrupts = (BOOLEAN)(VdmTib->VdmContext.EFlags & EFLAGS_INTERRUPT_MASK);
+        Interrupts = (BOOLEAN)(VdmContext.EFlags & EFLAGS_INTERRUPT_MASK);
 
-        /* We don't support full VDM yet, this shouldn't happen */
-        ASSERT(*KiNtVdmState == 0);
-        ASSERT(VdmTib->VdmContext.EFlags & EFLAGS_V86_MASK);
-
-        /* Check if VME is supported and V86 mode was enabled */
-        if ((KeI386VirtualIntExtensions) &&
-            (VdmTib->VdmContext.EFlags & EFLAGS_V86_MASK))
+        /* Check if VME is supported */
+        if (KeI386VirtualIntExtensions)
         {
             /* Check if interrupts are enabled */
             if (Interrupts)
             {
                 /* Set fake IF flag */
-                VdmTib->VdmContext.EFlags |= EFLAGS_VIF;
+                VdmContext.EFlags |= EFLAGS_VIF;
             }
             else
             {
                 /* Remove fake IF flag, turn on real IF flag */
-                VdmTib->VdmContext.EFlags &= ~EFLAGS_VIF;
-                VdmTib->VdmContext.EFlags |= EFLAGS_INTERRUPT_MASK;
+                VdmContext.EFlags &= ~EFLAGS_VIF;
+                VdmContext.EFlags |= EFLAGS_INTERRUPT_MASK;
             }
         }
         else
         {
             /* Set interrupt state in the VDM State */
-            if (VdmTib->VdmContext.EFlags & EFLAGS_INTERRUPT_MASK)
+            if (Interrupts)
             {
                 /* Enable them as well */
                 InterlockedOr((PLONG)KiNtVdmState, EFLAGS_INTERRUPT_MASK);
@@ -246,17 +253,11 @@ VdmpStartExecution(VOID)
             }
 
             /* Enable the interrupt flag */
-            VdmTib->VdmContext.EFlags |= EFLAGS_INTERRUPT_MASK;
+            VdmContext.EFlags |= EFLAGS_INTERRUPT_MASK;
         }
 
-        /*  Get the VDM context and make sure it's not an edited frame */
-        VdmContext = VdmTib->VdmContext;
-        if (!(VdmContext.SegCs & FRAME_EDITED))
-        {
-            /* Fail */
-            Status = STATUS_INVALID_SYSTEM_SERVICE;
-            _SEH2_LEAVE;
-        }
+        /* The data area shows the flags that were set */
+        VdmTib->VdmContext.EFlags = VdmContext.EFlags;
 
         /* Now do the VDM Swap */
         VdmSwapContext(VdmFrame, &VdmTib->MonitorContext, &VdmContext);
