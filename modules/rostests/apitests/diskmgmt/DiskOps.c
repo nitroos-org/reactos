@@ -35,7 +35,22 @@ ReadLayout(DWORD *Error)
     return Layout;
 }
 
-/* Deletes the partition the way the program does: with the length it saw. */
+/* The stamp of a volume as it is now; NULL for no volume. */
+static PCWSTR
+StampNow(PCWSTR Guid)
+{
+    static WCHAR Buffer[4][DM_STAMP_LEN];
+    static ULONG Next;
+    PWSTR Out = Buffer[Next++ % 4];
+
+    Out[0] = 0;
+    if (Guid == NULL || Guid[0] == 0)
+        return NULL;
+    DmVolumeStamp(Guid, Out, DM_STAMP_LEN);
+    return Out;
+}
+
+/* Deletes the partition the way the program does: with the length and the volume it saw. */
 static DWORD
 Del(ULONGLONG Offset, PCWSTR Guid, BOOL Force)
 {
@@ -45,7 +60,7 @@ Del(ULONGLONG Offset, PCWSTR Guid, BOOL Force)
     ULONGLONG Length = Entry ? Entry->Length : 0;
 
     HeapFree(GetProcessHeap(), 0, Layout);
-    return DmDeletePartition(g_Disk, Offset, Length, Guid, Force, NULL);
+    return DmDeletePartition(g_Disk, Offset, Length, Guid, StampNow(Guid), Force, NULL);
 }
 
 static ULONG
@@ -472,7 +487,7 @@ Test_Safety(VOID)
     Wrong.Signature ^= 0x5A5A5A5A;
     ok_int(DmCreatePartition(g_Disk, 1 * MiB, FALSE, 50 * MiB, NULL, &Wrong, &Junk), DM_ERR_CHANGED);
     ok_int(DmMarkActive(g_Disk, 1 * MiB, 50 * MiB, NULL, NULL, &Wrong), DM_ERR_CHANGED);
-    ok_int(DmDeletePartition(g_Disk, 1 * MiB, 50 * MiB, NULL, FALSE, &Wrong), DM_ERR_CHANGED);
+    ok_int(DmDeletePartition(g_Disk, 1 * MiB, 50 * MiB, NULL, NULL, FALSE, &Wrong), DM_ERR_CHANGED);
     ok_int(DmInitializeDisk(g_Disk, DM_STYLE_GPT, &Wrong), DM_ERR_CHANGED);
     ok_int(DmConvertDisk(g_Disk, DM_STYLE_GPT, &Wrong), DM_ERR_CHANGED);
     {
@@ -525,13 +540,14 @@ Test_Safety(VOID)
     ok_int(CountEntries(NULL), 1);
     /* the rewrites took the volume away and brought one back: it is looked up again */
     ok_int(DmFindVolume(g_Disk, P.Offset, 15000, P.VolumeGuid, ARRAYSIZE(P.VolumeGuid)), ERROR_SUCCESS);
+    DmVolumeStamp(P.VolumeGuid, P.VolumeStamp, ARRAYSIZE(P.VolumeStamp));
 
     /* a drive letter or a path is taken away only from the volume it leads to; one that cannot be resolved is left alone */
     Free1 = FreeLetter();
     if (Free1 && P.VolumeGuid[0])
     {
         StringCchPrintfW(Root, ARRAYSIZE(Root), L"%c:\\", Free1);
-        ok_int(DmRemoveMountPathOf(P.VolumeGuid, Root), DM_ERR_CHANGED);
+        ok_int(DmRemoveMountPathOf(P.VolumeGuid, StampNow(P.VolumeGuid), Root), DM_ERR_CHANGED);
         /* a format of a root that names no volume is refused before anything is written */
         {
             DM_FORMAT Fmt;
@@ -573,7 +589,7 @@ Test_Safety(VOID)
     }
 
     /* a table that is made and does not come out right: the sectors that were there are put back */
-    ok_int(DmDeletePartition(g_Disk, P.Offset, P.Length, P.VolumeGuid[0] ? P.VolumeGuid : NULL, FALSE, &Right), ERROR_SUCCESS);
+    ok_int(DmDeletePartition(g_Disk, P.Offset, P.Length, P.VolumeGuid[0] ? P.VolumeGuid : NULL, P.VolumeGuid[0] ? P.VolumeStamp : NULL, FALSE, &Right), ERROR_SUCCESS);
     ok_int(CountEntries(NULL), 0);
     if (Head1 && Head2 && ReadRawHead(Head1))
     {
@@ -663,7 +679,7 @@ Test_Mbr(VOID)
     L1 = FreeLetter();
     ok(L1 != 0, "no free drive letter\n");
     PathsOf(P1.VolumeGuid, Paths, ARRAYSIZE(Paths));
-    ok_int(DmChangeDriveLetter(P1.VolumeGuid, Paths, L1), ERROR_SUCCESS);
+    ok_int(DmChangeDriveLetter(P1.VolumeGuid, StampNow(P1.VolumeGuid), Paths, L1), ERROR_SUCCESS);
     Letter[0] = L1; Letter[1] = L':'; Letter[2] = 0;
     StringCchPrintfW(Root, ARRAYSIZE(Root), L"%c:\\", L1);
     ok(HasPath(P1.VolumeGuid, Root), "the volume has no path %ls\n", Root);
@@ -674,7 +690,7 @@ Test_Mbr(VOID)
     ok(VolumeInfo(P1.VolumeGuid, Label, Name), "no volume information after the format\n");
     ok(_wcsicmp(Name, L"FAT32") == 0, "file system %ls\n", Name);
     ok(wcscmp(Label, L"T1FAT32") == 0, "label %ls\n", Label);
-    ok_int(DmFixPartitionType(g_Disk, 1 * MiB, P1.VolumeGuid), ERROR_SUCCESS);
+    ok_int(DmFixPartitionType(g_Disk, 1 * MiB, P1.VolumeGuid, StampNow(P1.VolumeGuid)), ERROR_SUCCESS);
     Layout = ReadLayout(&Error);
     ok_int(Error, ERROR_SUCCESS);
     ok(Layout->Count == 1 && Layout->Entry[0].MbrType == 0x0B, "type 0x%02x\n", Layout->Count ? Layout->Entry[0].MbrType : 0);
@@ -684,9 +700,9 @@ Test_Mbr(VOID)
     ok(WriteReadFile(P1.VolumeGuid, "disk management writer test"), "writing and reading a file on %ls failed\n", P1.VolumeGuid);
 
     /* the label */
-    ok_int(DmSetVolumeLabel(P1.VolumeGuid, L"RENAMED"), ERROR_SUCCESS);
+    ok_int(DmSetVolumeLabel(P1.VolumeGuid, StampNow(P1.VolumeGuid), L"RENAMED"), ERROR_SUCCESS);
     ok(VolumeInfo(P1.VolumeGuid, Label, Name) && wcscmp(Label, L"RENAMED") == 0, "label after rename: %ls\n", Label);
-    ok_int(DmSetVolumeLabel(P1.VolumeGuid, L""), ERROR_SUCCESS);
+    ok_int(DmSetVolumeLabel(P1.VolumeGuid, StampNow(P1.VolumeGuid), L""), ERROR_SUCCESS);
     ok(VolumeInfo(P1.VolumeGuid, Label, Name) && Label[0] == 0, "label after clearing: %ls\n", Label);
 
     /* the program's view */
@@ -720,7 +736,7 @@ Test_Mbr(VOID)
         WCHAR L2 = FreeLetter(), Root2[8];
 
         PathsOf(P2.VolumeGuid, Paths, ARRAYSIZE(Paths));
-        ok_int(DmChangeDriveLetter(P2.VolumeGuid, Paths, L2), ERROR_SUCCESS);
+        ok_int(DmChangeDriveLetter(P2.VolumeGuid, StampNow(P2.VolumeGuid), Paths, L2), ERROR_SUCCESS);
         StringCchPrintfW(Root2, ARRAYSIZE(Root2), L"%c:\\", L2);
         for (i = 0; i < Fs.Count; i++)
         {
@@ -746,7 +762,7 @@ Test_Mbr(VOID)
         }
         /* the last file system of the loop may be one that is not mounted; the type fix reads the volume, so give it one that is */
         ok(Format(P2.VolumeGuid, L"NTFS", L"FSTEST", TRUE), "format NTFS before the type fix failed\n");
-        Error = DmFixPartitionType(g_Disk, 101 * MiB, P2.VolumeGuid);
+        Error = DmFixPartitionType(g_Disk, 101 * MiB, P2.VolumeGuid, StampNow(P2.VolumeGuid));
         ok(Error == ERROR_SUCCESS, "type fix failed: 0x%lx (the last file system formatted was %ls)\n", Error,
            Fs.Count ? Fs.Name[Fs.Count - 1] : L"none");
     }
@@ -779,11 +795,11 @@ Test_Mbr(VOID)
         WCHAR L5 = FreeLetter(), Root5[8];
 
         PathsOf(P5.VolumeGuid, Paths, ARRAYSIZE(Paths));
-        ok_int(DmChangeDriveLetter(P5.VolumeGuid, Paths, L5), ERROR_SUCCESS);
+        ok_int(DmChangeDriveLetter(P5.VolumeGuid, StampNow(P5.VolumeGuid), Paths, L5), ERROR_SUCCESS);
         StringCchPrintfW(Root5, ARRAYSIZE(Root5), L"%c:\\", L5);
         ok(Format(P5.VolumeGuid, L"FAT32", L"LOGICAL", TRUE), "format of the logical drive failed\n");
         ok(WriteReadFile(P5.VolumeGuid, "logical drive"), "file on the logical drive failed\n");
-        ok_int(DmFixPartitionType(g_Disk, P5.Offset, P5.VolumeGuid), ERROR_SUCCESS);
+        ok_int(DmFixPartitionType(g_Disk, P5.Offset, P5.VolumeGuid, StampNow(P5.VolumeGuid)), ERROR_SUCCESS);
     }
 
     /* a second logical drive in the free space of the extended partition: 100 MB at 503 MB */
@@ -807,12 +823,13 @@ Test_Mbr(VOID)
 
     /* a delete that is not about the partition the user confirmed changes nothing */
     PathsOf(P1.VolumeGuid, Paths, ARRAYSIZE(Paths));
-    ok_int(DmDeletePartition(g_Disk, P1.Offset, P1.Length + MiB, P1.VolumeGuid, FALSE, NULL), DM_ERR_CHANGED);
-    ok_int(DmDeletePartition(g_Disk, P1.Offset, P1.Length, L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\", FALSE, NULL),
+    ok_int(DmDeletePartition(g_Disk, P1.Offset, P1.Length + MiB, P1.VolumeGuid, P1.VolumeStamp, FALSE, NULL), DM_ERR_CHANGED);
+    ok_int(DmDeletePartition(g_Disk, P1.Offset, P1.Length, L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\", P1.VolumeStamp,
+                             FALSE, NULL),
            DM_ERR_CHANGED);
-    ok_int(DmDeletePartition(g_Disk, P1.Offset, P1.Length, NULL, FALSE, NULL), DM_ERR_CHANGED);
+    ok_int(DmDeletePartition(g_Disk, P1.Offset, P1.Length, NULL, NULL, FALSE, NULL), DM_ERR_CHANGED);
     ok_int(CountEntries(NULL), 6);
-    ok_int(DmDeletePartition(g_Disk, 777 * MiB, P1.Length, NULL, FALSE, NULL), DM_ERR_LAYOUT_BASE + DL_E_NOT_FOUND);
+    ok_int(DmDeletePartition(g_Disk, 777 * MiB, P1.Length, NULL, NULL, FALSE, NULL), DM_ERR_LAYOUT_BASE + DL_E_NOT_FOUND);
     ok_int(CountEntries(NULL), 6);
 
     /* delete everything again: logical drives, extended, primaries; the paths go with them */
@@ -1017,12 +1034,65 @@ Test_Revalidate(ULONGLONG NewMiB)
             System[3] = 0;
             if (GetVolumeNameForVolumeMountPointW(System, SystemGuid, ARRAYSIZE(SystemGuid)))
             {
-                ok_int(DmFixPartitionType(g_Disk, New.Offset, SystemGuid), DM_ERR_CHANGED);
+                ok_int(DmFixPartitionType(g_Disk, New.Offset, SystemGuid, StampNow(SystemGuid)), DM_ERR_CHANGED);
                 ok(ReadRawHead(HeadAfter) && memcmp(HeadBefore, HeadAfter, RAW_HEAD_BYTES) == 0,
                    "the table changed although the type fix was refused\n");
             }
         }
-        ok_int(DmFixPartitionType(g_Disk, New.Offset, New.VolumeGuid), ERROR_SUCCESS);
+        ok_int(DmFixPartitionType(g_Disk, New.Offset, New.VolumeGuid, New.VolumeStamp), ERROR_SUCCESS);
+        /* the stamp of the volume that was there is not the stamp of this one */
+        ok_int(DmFixPartitionType(g_Disk, New.Offset, New.VolumeGuid, Old.VolumeStamp), DM_ERR_CHANGED);
+        ok_int(DmFixPartitionType(g_Disk, New.Offset, New.VolumeGuid, NULL), DM_ERR_CHANGED);
+    }
+
+    /* Delete, Extend, Shrink, the label and the paths, asked for the volume that was there: refused, and nothing is changed */
+    {
+        WCHAR Paths[512], Root[8], Label[64], Name[32];
+        WCHAR Free1 = FreeLetter();
+
+        ok(ReadRawAt(g_Disk, New.Offset, Before, REVAL_BYTES), "the sectors of the partition cannot be read\n");
+        ok(ReadRawHead(HeadBefore), "the first sectors of the disk cannot be read\n");
+        ok(VolumeInfo(New.VolumeGuid, Label, Name), "no volume information\n");
+        ok_int(DmDeletePartition(g_Disk, New.Offset, New.Length, New.VolumeGuid, Old.VolumeStamp, FALSE, &Id), DM_ERR_CHANGED);
+        ok_int(DmDeletePartition(g_Disk, New.Offset, New.Length, New.VolumeGuid, NULL, FALSE, &Id), DM_ERR_CHANGED);
+        ok_int(DmExtendVolume(g_Disk, New.Offset, New.Length, New.VolumeGuid, Old.VolumeStamp, 10 * MiB, &Id), DM_ERR_CHANGED);
+        ok_int(DmExtendVolume(g_Disk, New.Offset, New.Length, New.VolumeGuid, NULL, 10 * MiB, &Id), DM_ERR_CHANGED);
+        ok_int(DmShrinkVolume(g_Disk, New.Offset, New.Length, New.VolumeGuid, Old.VolumeStamp, 10 * MiB, &Id), DM_ERR_CHANGED);
+        ok_int(DmShrinkVolume(g_Disk, New.Offset, New.Length, New.VolumeGuid, NULL, 10 * MiB, &Id), DM_ERR_CHANGED);
+        ok_int(DmSetVolumeLabel(New.VolumeGuid, Old.VolumeStamp, L"OLDSTAMP"), DM_ERR_CHANGED);
+        ok_int(DmSetVolumeLabel(New.VolumeGuid, NULL, L"NOSTAMP"), DM_ERR_CHANGED);
+        PathsOf(New.VolumeGuid, Paths, ARRAYSIZE(Paths));
+        ok_int(DmChangeDriveLetter(New.VolumeGuid, Old.VolumeStamp, Paths, Free1), DM_ERR_CHANGED);
+        if (Free1)
+        {
+            StringCchPrintfW(Root, ARRAYSIZE(Root), L"%c:\\", Free1);
+            ok_int(DmAddMountPath(New.VolumeGuid, Old.VolumeStamp, Root), DM_ERR_CHANGED);
+            ok_int(DmReplaceMountPath(New.VolumeGuid, Old.VolumeStamp, Root, Root), DM_ERR_CHANGED);
+            ok_int(DmRemoveMountPathOf(New.VolumeGuid, Old.VolumeStamp, Root), DM_ERR_CHANGED);
+            ok(!HasPath(New.VolumeGuid, Root), "the volume got the path %ls although the call was refused\n", Root);
+        }
+        ok_int(CountEntries(NULL), 1);
+        ok(ReadRawAt(g_Disk, New.Offset, After, REVAL_BYTES) && memcmp(Before, After, REVAL_BYTES) == 0,
+           "the sectors of the partition changed although the calls were refused\n");
+        ok(ReadRawHead(HeadAfter) && memcmp(HeadBefore, HeadAfter, RAW_HEAD_BYTES) == 0,
+           "the first sectors of the disk changed although the calls were refused\n");
+        {
+            WCHAR LabelNow[64], NameNow[32];
+
+            ok(VolumeInfo(New.VolumeGuid, LabelNow, NameNow) && wcscmp(Label, LabelNow) == 0, "the label changed: '%ls' to '%ls'\n", Label, LabelNow);
+        }
+
+        /* with the stamp that the volume has, the label and the letter are served */
+        ok_int(DmSetVolumeLabel(New.VolumeGuid, New.VolumeStamp, L"FRESH"), ERROR_SUCCESS);
+        ok(VolumeInfo(New.VolumeGuid, Label, Name) && wcscmp(Label, L"FRESH") == 0, "label %ls\n", Label);
+        if (Free1)
+        {
+            ok_int(DmChangeDriveLetter(New.VolumeGuid, New.VolumeStamp, Paths, Free1), ERROR_SUCCESS);
+            ok(HasPath(New.VolumeGuid, Root), "the volume has no path %ls\n", Root);
+            PathsOf(New.VolumeGuid, Paths, ARRAYSIZE(Paths));
+            ok_int(DmChangeDriveLetter(New.VolumeGuid, New.VolumeStamp, Paths, 0), ERROR_SUCCESS);
+            ok(!HasPath(New.VolumeGuid, Root), "the path %ls is still there\n", Root);
+        }
     }
 
     ok_int(Del(New.Offset, New.VolumeGuid, TRUE), ERROR_SUCCESS);
@@ -1050,8 +1120,8 @@ Test_Resize(VOID)
     GetId(&Id);
     Other = Id;
     Other.Signature ^= 0x5A5A5A5A;
-    ok_int(DmExtendVolume(g_Disk, P1.Offset, P1.Length, P1.VolumeGuid, 100 * MiB, &Other), DM_ERR_CHANGED);
-    ok_int(DmShrinkVolume(g_Disk, P1.Offset, P1.Length, P1.VolumeGuid, 100 * MiB, &Other), DM_ERR_CHANGED);
+    ok_int(DmExtendVolume(g_Disk, P1.Offset, P1.Length, P1.VolumeGuid, P1.VolumeStamp, 100 * MiB, &Other), DM_ERR_CHANGED);
+    ok_int(DmShrinkVolume(g_Disk, P1.Offset, P1.Length, P1.VolumeGuid, P1.VolumeStamp, 100 * MiB, &Other), DM_ERR_CHANGED);
     if (DmProbeExtend(g_Disk, P1.VolumeGuid) == DM_ERR_NOT_SUPPORTED || DmProbeShrink(P1.VolumeGuid) == DM_ERR_NOT_SUPPORTED)
     {
         skip("the system cannot grow partitions, or extend or shrink NTFS volumes, yet\n");
@@ -1064,7 +1134,7 @@ Test_Resize(VOID)
     /* the room behind the volume is what the wizard offers, 1 MiB less than the free gap */
     ok_int(DmQueryExtend(g_Disk, P1.Offset, &Max), ERROR_SUCCESS);
     ok(Max == 3893 * MiB, "room to grow %I64u MiB\n", Max / MiB);
-    ok_int(DmExtendVolume(g_Disk, P1.Offset, P1.Length, P1.VolumeGuid, 100 * MiB, &Id), ERROR_SUCCESS);
+    ok_int(DmExtendVolume(g_Disk, P1.Offset, P1.Length, P1.VolumeGuid, P1.VolumeStamp, 100 * MiB, &Id), ERROR_SUCCESS);
     Layout = ReadLayout(&Error);
     Entry = Error == ERROR_SUCCESS ? DlFindEntry(Layout, P1.Offset) : NULL;
     ok(Entry && Entry->Length == 300 * MiB, "partition after growing: %I64u MiB\n", Entry ? Entry->Length / MiB : 0);
@@ -1074,7 +1144,7 @@ Test_Resize(VOID)
 
     ok_int(DmQueryShrink(g_Disk, P1.Offset, P1.VolumeGuid, &Total, &Max), ERROR_SUCCESS);
     ok(Total == 300 * MiB && Max >= 100 * MiB, "shrink query: total %I64u MiB, can give %I64u MiB\n", Total / MiB, Max / MiB);
-    ok_int(DmShrinkVolume(g_Disk, P1.Offset, 300 * MiB, P1.VolumeGuid, 100 * MiB, &Id), ERROR_SUCCESS);
+    ok_int(DmShrinkVolume(g_Disk, P1.Offset, 300 * MiB, P1.VolumeGuid, StampNow(P1.VolumeGuid), 100 * MiB, &Id), ERROR_SUCCESS);
     /* the table is written again to cut the partition, and the volume manager may make the volume anew */
     ok_int(DmFindVolume(g_Disk, P1.Offset, 15000, P1.VolumeGuid, ARRAYSIZE(P1.VolumeGuid)), ERROR_SUCCESS);
     Layout = ReadLayout(&Error);
@@ -1159,7 +1229,7 @@ Test_Gpt(VOID)
     {
         L1 = FreeLetter();
         PathsOf(P1.VolumeGuid, Paths, ARRAYSIZE(Paths));
-        ok_int(DmChangeDriveLetter(P1.VolumeGuid, Paths, L1), ERROR_SUCCESS);
+        ok_int(DmChangeDriveLetter(P1.VolumeGuid, StampNow(P1.VolumeGuid), Paths, L1), ERROR_SUCCESS);
         StringCchPrintfW(Root, ARRAYSIZE(Root), L"%c:\\", L1);
         ok(Format(P1.VolumeGuid, L"NTFS", L"GPTNTFS", TRUE), "NTFS format failed on GPT\n");
         ok(VolumeInfo(P1.VolumeGuid, Label, Name) && _wcsicmp(Name, L"NTFS") == 0, "file system %ls\n", Name);
