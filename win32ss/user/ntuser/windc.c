@@ -1086,7 +1086,32 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
       Not when it draws into a surface at level 2: the copies keep their alpha there and the compositor blends a glass
       top-level window; a glass child of an opaque top-level is drawn opaque (DWM glass is for top-level windows: verify). */
    {
-      BOOL bGlass = Wnd && !(gRedirCompose && Dce->pRedir) && UserGetProp(Wnd, gpsi->atomFrostedWindowProp, TRUE) != NULL;
+      PWND GlassWnd = Wnd;
+      HANDLE hGlass = (Wnd && !(gRedirCompose && Dce->pRedir)) ? UserGetProp(Wnd, gpsi->atomFrostedWindowProp, TRUE) : NULL;
+      BOOL bGlass;
+
+      /*
+       * A child window that draws over the strip of its top-level window's frame (the ribbon of a program that
+       * extends the frame into the client area): the strip is glass for it too, it is one surface.
+       */
+      if (!hGlass && Wnd && (Wnd->style & WS_CHILD) && !(gRedirCompose && Dce->pRedir))
+      {
+         PWND Top = Wnd;
+
+         while (Top->spwndParent && !UserIsDesktopWindow(Top->spwndParent))
+            Top = Top->spwndParent;
+         if (Top != Wnd && Top->head.pti->ppi == Wnd->head.pti->ppi)
+         {
+            HANDLE hTop = UserGetProp(Top, gpsi->atomFrostedWindowProp, TRUE);
+
+            if (hTop != NULL && hTop != (HANDLE)1)
+            {
+               hGlass = hTop;
+               GlassWnd = Top;
+            }
+         }
+      }
+      bGlass = hGlass != NULL;
 
       if (bGlass || Dce->bGlass)
       {
@@ -1094,9 +1119,28 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
 
          if (pdcGlass)
          {
-            pdcGlass->hwndGlass = bGlass ? UserHMGetHandle(Wnd) : NULL;
+            pdcGlass->hwndGlass = bGlass ? UserHMGetHandle(GlassWnd) : NULL;
+            pdcGlass->bGlassStrip = FALSE;
             if (bGlass)
-               pdcGlass->rclGlass = *(PRECTL)&Wnd->rcWindow;
+            {
+               pdcGlass->rclGlass = *(PRECTL)&GlassWnd->rcWindow;
+               if (hGlass != (HANDLE)1)
+               {
+                  /* The top strip of the client area, over a backdrop of one colour (glassblt.c) */
+                  LONG cy = (LONG)((ULONG_PTR)hGlass - 1);
+
+                  pdcGlass->bGlassStrip = TRUE;
+                  pdcGlass->rclGlass.left = max(GlassWnd->rcClient.left, GlassWnd->rcWindow.left);
+                  pdcGlass->rclGlass.right = min(GlassWnd->rcClient.right, GlassWnd->rcWindow.right);
+                  pdcGlass->rclGlass.top = max(GlassWnd->rcClient.top, GlassWnd->rcWindow.top);
+                  pdcGlass->rclGlass.bottom = min(GlassWnd->rcClient.top + cy, GlassWnd->rcClient.bottom);
+                  if (pdcGlass->rclGlass.right <= pdcGlass->rclGlass.left ||
+                      pdcGlass->rclGlass.bottom <= pdcGlass->rclGlass.top ||
+                      (GlassWnd != Wnd &&
+                       (Wnd->rcWindow.bottom <= pdcGlass->rclGlass.top || Wnd->rcWindow.top >= pdcGlass->rclGlass.bottom)))
+                     pdcGlass->hwndGlass = NULL;
+               }
+            }
             DC_UnlockDc(pdcGlass);
          }
          Dce->bGlass = bGlass;
