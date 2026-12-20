@@ -450,13 +450,17 @@ NtUserGetIconInfo(
     _Out_opt_ LPDWORD pbpp,
     _In_ BOOL bInternal)
 {
-    ICONINFO ii;
+    ICONINFO ii = {0};
+    UNICODE_STRING ustrCaller;
     PCURICON_OBJECT CurIcon;
     NTSTATUS Status = STATUS_SUCCESS;
     BOOL Ret = FALSE;
     DWORD colorBpp = 0;
 
     TRACE("Enter NtUserGetIconInfo\n");
+
+    /* The padding goes to the caller as well */
+    RtlZeroMemory(&ii, sizeof(ii));
 
     /* Check if something was actually asked */
     if (!IconInfo && !lpModule && !lpResName)
@@ -554,17 +558,19 @@ NtUserGetIconInfo(
              * pointer to be written. The sibling lpResName path probes the
              * descriptor first; match it here. */
             ProbeForWrite(lpModule, sizeof(UNICODE_STRING), 1);
+            /* The header is read once: the size, the probe and the write all use this copy */
+            ustrCaller = *lpModule;
             BufLen += sizeof(WCHAR);
-            if (BufLen > (lpModule->MaximumLength))
+            if (BufLen > ustrCaller.MaximumLength)
             {
                 lpModule->Length = 0;
                 lpModule->MaximumLength = BufLen;
             }
             else
             {
-                ProbeForWrite(lpModule->Buffer, lpModule->MaximumLength, 1);
-                BufLen = lpModule->MaximumLength;
-                RtlQueryAtomInAtomTable(gAtomTable, CurIcon->atomModName, NULL, NULL, lpModule->Buffer, &BufLen);
+                ProbeForWrite(ustrCaller.Buffer, ustrCaller.MaximumLength, 1);
+                BufLen = ustrCaller.MaximumLength;
+                RtlQueryAtomInAtomTable(gAtomTable, CurIcon->atomModName, NULL, NULL, ustrCaller.Buffer, &BufLen);
                 lpModule->Length = BufLen;
             }
         }
@@ -590,21 +596,23 @@ NtUserGetIconInfo(
         _SEH2_TRY
         {
             ProbeForWrite(lpResName, sizeof(UNICODE_STRING), 1);
+            /* The header is read once: the size, the probe and the write all use this copy */
+            ustrCaller = *lpResName;
             if (IS_INTRESOURCE(CurIcon->strName.Buffer))
             {
                 lpResName->Buffer = CurIcon->strName.Buffer;
                 lpResName->Length = 0;
                 lpResName->MaximumLength = 0;
             }
-            else if (lpResName->MaximumLength < CurIcon->strName.MaximumLength)
+            else if (ustrCaller.MaximumLength < CurIcon->strName.MaximumLength)
             {
                 lpResName->Length = 0;
                 lpResName->MaximumLength = CurIcon->strName.MaximumLength;
             }
             else
             {
-                ProbeForWrite(lpResName->Buffer, lpResName->MaximumLength, 1);
-                RtlCopyMemory(lpResName->Buffer, CurIcon->strName.Buffer, CurIcon->strName.Length);
+                ProbeForWrite(ustrCaller.Buffer, ustrCaller.MaximumLength, 1);
+                RtlCopyMemory(ustrCaller.Buffer, CurIcon->strName.Buffer, CurIcon->strName.Length);
                 lpResName->Length = CurIcon->strName.Length;
             }
         }

@@ -110,6 +110,7 @@ extern void func_FramelessCaptionDrag(void);
 extern void func_GetClassInfo(void);
 extern void func_GlassMove(void);
 extern void func_GetDCEx(void);
+extern void func_UserMemoryIcon(void);
 extern void func_GetIconInfo(void);
 extern void func_GetKeyState(void);
 extern void func_GetMessageTime(void);
@@ -435,6 +436,7 @@ const struct test winetest_testlist[] =
     { "GetClassInfo", func_GetClassInfo },
     { "GlassMove", func_GlassMove },
     { "GetDCEx", func_GetDCEx },
+    { "UserMemoryIcon", func_UserMemoryIcon },
     { "GetIconInfo", func_GetIconInfo },
     { "GetKeyState", func_GetKeyState },
     { "GetMessageTime", func_GetMessageTime },

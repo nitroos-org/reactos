@@ -81,6 +81,7 @@ list(APPEND SOURCE
     GetClassInfo.c
     GlassMove.c
     GetDCEx.c
+    UserMemoryIcon.c
     GetIconInfo.c
     GetKeyState.c
     GetMessageTime.c
