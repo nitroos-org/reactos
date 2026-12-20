@@ -88,10 +88,21 @@ static void TestString(HDC hdc, PCWSTR pszStr, INT nHeight, UINT uQuality)
 START_TEST(TextGlyphGap)
 {
     HDC hdc = CreateCompatibleDC(NULL);
-    HBITMAP hbm = CreateBitmap(BM_WIDTH, BM_HEIGHT, 1, 32, NULL);
-    HBITMAP hbmOld = SelectObject(hdc, hbm);
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), BM_WIDTH, -BM_HEIGHT, 1, 32, BI_RGB } };
+    PVOID pvBits;
+    HBITMAP hbm, hbmOld;
     UINT iQuality, iString;
     INT nHeight;
+
+    /* A 32 bpp surface whatever the display is */
+    hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &pvBits, NULL, 0);
+    if (!hbm)
+    {
+        skip("No 32 bpp DIB section (%lu)\n", GetLastError());
+        DeleteDC(hdc);
+        return;
+    }
+    hbmOld = SelectObject(hdc, hbm);
 
     for (nHeight = -11; nHeight >= -12; nHeight--)
         for (iQuality = 0; iQuality < ARRAYSIZE(g_qualities); iQuality++)
