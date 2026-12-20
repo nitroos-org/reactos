@@ -2108,6 +2108,12 @@ UserSetClassLongPtr(IN PCLS Class,
     switch (Index)
     {
         case GCL_CBWNDEXTRA:
+            /* As the registration: a size is not negative */
+            if ((INT)NewLong < 0)
+            {
+                EngSetLastError(ERROR_INVALID_PARAMETER);
+                break;
+            }
             Ret = (ULONG_PTR)Class->cbwndExtra;
             Class->cbwndExtra = (INT)NewLong;
 
