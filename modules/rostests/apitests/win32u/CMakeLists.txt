@@ -22,6 +22,7 @@ list(APPEND SOURCE
     ntgdi/NtGdiCreateDIBSection.c
     ntgdi/NtGdiCreateDIBSectionCapture.c
     ntgdi/NtGdiCreateDIBitmapInternal.c
+    ntgdi/NtGdiCreateServerMetaFile.c
     ntgdi/NtGdiDeleteObjectApp.c
     ntgdi/NtGdiDoPalette.c
     ntgdi/NtGdiEngCreatePalette.c

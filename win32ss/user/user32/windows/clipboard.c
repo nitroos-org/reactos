@@ -167,6 +167,10 @@ RegisterClipboardFormatW(LPCWSTR lpszFormat)
    returns the same copy instead of making a new one, and the copy is freed when the clipboard's data of that
    format is another one at a later call, and when the process empties the clipboard. */
 #define MAX_OWN_DATA 48
+
+/* The largest enhanced metafile SetClipboardData accepts (measured on Windows 10); the system keeps the same
+   limit for the metafiles it holds for the clipboard */
+#define CLIPBOARD_MAX_METAFILE_BYTES 40959952
 static struct { UINT fmt; HANDLE hKernel; HANDLE hLocal; } g_OwnData[MAX_OWN_DATA];
 static LONG g_OwnLock;
 
@@ -837,10 +841,19 @@ SetClipboardData(UINT uFormat, HANDLE hMem)
             IntOwnMetaRecord(uFormat, hTemp, hMem);
             hRet = hMem;
         }
+        else
+        {
+            /* The clipboard did not take the converted metafile: it is the caller's process's, and freed now */
+            DeleteObject(hTemp);
+        }
     }
     else if (uFormat == CF_DSPENHMETAFILE || uFormat == CF_ENHMETAFILE)
     {
         SetLastError(NO_ERROR);
+        /* A metafile over the size limit is refused, before the clipboard is looked at, without an error code
+           and without taking the handle (measured on Windows 10) */
+        if (GetEnhMetaFileBits(hMem, 0, NULL) > CLIPBOARD_MAX_METAFILE_BYTES)
+            return NULL;
         hTemp = GdiConvertEnhMetaFile( hMem );
         if (!hTemp)
         {
@@ -853,6 +866,11 @@ SetClipboardData(UINT uFormat, HANDLE hMem)
         {
             IntOwnMetaRecord(uFormat, hTemp, hMem);
             hRet = hMem;
+        }
+        else
+        {
+            /* The clipboard did not take the converted metafile: it is the caller's process's, and freed now */
+            DeleteObject(hTemp);
         }
     }
     else

@@ -26,6 +26,7 @@ extern void func_NtGdiCreateDIBSectionCaptureStraddle(void);
 extern void func_NtGdiCreateDIBSectionCaptureBitsPtr(void);
 extern void func_NtGdiCreateDIBSectionSizeMath(void);
 extern void func_NtGdiCreateDIBitmapInternal(void);
+extern void func_NtGdiCreateServerMetaFile(void);
 extern void func_NtGdiDeleteObjectApp(void);
 extern void func_NtGdiDoPalette(void);
 extern void func_NtGdiEngCreatePalette(void);
@@ -140,6 +141,7 @@ const struct test winetest_testlist[] =
     { "NtGdiCreateDIBSectionCaptureBitsPtr", func_NtGdiCreateDIBSectionCaptureBitsPtr },
     { "NtGdiCreateDIBSectionSizeMath", func_NtGdiCreateDIBSectionSizeMath },
     { "NtGdiCreateDIBitmapInternal", func_NtGdiCreateDIBitmapInternal },
+    { "NtGdiCreateServerMetaFile", func_NtGdiCreateServerMetaFile },
     { "NtGdiDeleteObjectApp", func_NtGdiDeleteObjectApp },
     { "NtGdiDoPalette", func_NtGdiDoPalette },
     { "NtGdiEngCreatePalette", func_NtGdiEngCreatePalette },

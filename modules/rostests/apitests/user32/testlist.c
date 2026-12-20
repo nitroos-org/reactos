@@ -89,7 +89,10 @@ extern void func_ClipboardFormatListener(void);
 extern void func_ClipboardInteractiveRows(void);
 extern void func_ClipboardSetData(void);
 extern void func_ClipboardMedBatch(void);
+extern void func_ClipboardMetafileCrossProcess(void);
 extern void func_ClipboardMetafileLifetime(void);
+extern void func_ClipboardMetafileSizeLimit(void);
+extern void func_ClipboardMetafileRefused(void);
 extern void func_ClipboardPoolCharge(void);
 extern void func_ClipboardSynthBitmap(void);
 extern void func_ConsoleClipText(void);
@@ -410,7 +413,10 @@ const struct test winetest_testlist[] =
     { "ClipboardInteractiveRows", func_ClipboardInteractiveRows },
     { "ClipboardSetData", func_ClipboardSetData },
     { "ClipboardMedBatch", func_ClipboardMedBatch },
+    { "ClipboardMetafileCrossProcess", func_ClipboardMetafileCrossProcess },
     { "ClipboardMetafileLifetime", func_ClipboardMetafileLifetime },
+    { "ClipboardMetafileSizeLimit", func_ClipboardMetafileSizeLimit },
+    { "ClipboardMetafileRefused", func_ClipboardMetafileRefused },
     { "ClipboardPoolCharge", func_ClipboardPoolCharge },
     { "ClipboardSynthBitmap", func_ClipboardSynthBitmap },
     { "ConsoleClipText", func_ConsoleClipText },
