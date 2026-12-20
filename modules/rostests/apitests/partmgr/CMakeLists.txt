@@ -6,6 +6,7 @@ list(APPEND SOURCE
     GrowPartition.c
     PartitionBounds.c
     StorDeviceNumber.c
+    SetLayoutFailure.c
     VolumeOffline.c)
 
 list(APPEND PCH_SKIP_SOURCE
