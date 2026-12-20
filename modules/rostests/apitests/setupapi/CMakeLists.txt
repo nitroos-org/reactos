@@ -23,6 +23,7 @@ list(APPEND SOURCE
     SetupDiGetDeviceProperty.c
     SetupDiGetDeviceRegistryProperty.c
     SetupInstallServicesFromInfSectionEx.c
+    SetupOpenInfFileClass.c
     testlist.c)
 
 include_directories(${REACTOS_SOURCE_DIR}/modules/rostests/drivers/fakemp)

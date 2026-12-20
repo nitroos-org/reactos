@@ -1156,9 +1156,10 @@ FdoIoctlDiskSetDriveLayout(
         return status;
     }
 
-    // the I/O manager copies Information bytes to the caller's output buffer:
-    // report the layout only to a caller that gave room for it
-    Irp->IoStatus.Information = VerifyIrpOutBufferSize(Irp, layoutSize) ? layoutSize : 0;
+    // the I/O manager copies Information bytes to the caller's output buffer: as much of the
+    // MBR layout as fits in it (as measured on Windows 10: 0, 4, size - 1 or the whole layout)
+    Irp->IoStatus.Information = min(layoutSize,
+        IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.OutputBufferLength);
     return STATUS_SUCCESS;
 }
 
@@ -1322,9 +1323,10 @@ FdoIoctlDiskSetDriveLayoutEx(
         return status;
     }
 
-    // the I/O manager copies Information bytes to the caller's output buffer:
-    // report the layout only to a caller that gave room for it
-    Irp->IoStatus.Information = VerifyIrpOutBufferSize(Irp, layoutSize) ? layoutSize : 0;
+    // the I/O manager copies Information bytes to the caller's output buffer: as much of the
+    // MBR layout as fits in it (as measured on Windows 10: 0, 4, size - 1 or the whole layout)
+    Irp->IoStatus.Information = min(layoutSize,
+        IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.OutputBufferLength);
     return STATUS_SUCCESS;
 }
 
