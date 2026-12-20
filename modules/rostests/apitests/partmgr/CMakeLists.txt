@@ -7,6 +7,7 @@ list(APPEND SOURCE
     PartitionBounds.c
     StorDeviceNumber.c
     SetLayoutFailure.c
+    SuperFloppyRefusal.c
     VolumeOffline.c)
 
 list(APPEND PCH_SKIP_SOURCE
