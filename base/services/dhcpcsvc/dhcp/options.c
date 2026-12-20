@@ -206,9 +206,12 @@ parse_option_buffer(struct packet *packet,
 		 * space for it and copy it there.
 		 */
 		if (!packet->options[code].data) {
-			if (!(t = calloc(1, len + 1)))
+			if (!(t = calloc(1, len + 1))) {
 				error("Can't allocate storage for option %s.",
 				    dhcp_options[code].name);
+				packet->options_valid = 0;
+				return;
+			}
 			/*
 			 * Copy and NUL-terminate the option (in case
 			 * it's an ASCII string.
@@ -227,8 +230,9 @@ parse_option_buffer(struct packet *packet,
 			if (!t) {
 				error("Can't expand storage for option %s.",
 				    dhcp_options[code].name);
-                                return;
-                        }
+				packet->options_valid = 0;
+				return;
+			}
 			memcpy(t, packet->options[code].data,
 				packet->options[code].len);
 			memcpy(t + packet->options[code].len,
