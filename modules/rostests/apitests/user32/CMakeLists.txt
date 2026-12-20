@@ -76,6 +76,7 @@ list(APPEND SOURCE
     NestedShellWindow.c
     EndTask.c
     EnumDisplayDevices.c
+    UserMemorySpi.c
     EnumDisplaySettings.c
     EnumDisplaySettingsThreads.c
     ExitWindowsEx.c
