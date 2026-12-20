@@ -232,7 +232,7 @@ static ULONG WINAPI enum_stat_prop_stg_Release(IEnumSTATPROPSTG *iface)
 }
 
 /* A name as the dictionary keeps it is in the code page of the set: give it back as a wide string. */
-static WCHAR *PropertyStorage_NameToWide(PropertyStorage_impl *This, const void *name);
+static HRESULT PropertyStorage_NameToWide(PropertyStorage_impl *This, const void *name, WCHAR **wide);
 
 static HRESULT WINAPI enum_stat_prop_stg_Next(IEnumSTATPROPSTG *iface, ULONG celt, STATPROPSTG *ret, ULONG *fetched)
 {
@@ -250,7 +250,7 @@ static HRESULT WINAPI enum_stat_prop_stg_Next(IEnumSTATPROPSTG *iface, ULONG cel
         *ret = penum->stats[penum->current++];
 
         if (dictionary_find(penum->storage->propid_to_name, UlongToPtr(ret->propid), (void **)&name))
-            ret->lpwstrName = PropertyStorage_NameToWide(penum->storage, name);
+            PropertyStorage_NameToWide(penum->storage, name, &ret->lpwstrName);
         ret++;
         count++;
     }
@@ -469,24 +469,27 @@ static LPWSTR PropertyStorage_FindPropertyNameById(PropertyStorage_impl *This,
     return ret;
 }
 
-static WCHAR *PropertyStorage_NameToWide(PropertyStorage_impl *This, const void *name)
+static HRESULT PropertyStorage_NameToWide(PropertyStorage_impl *This, const void *name, WCHAR **wide)
 {
-    WCHAR *wide;
+    *wide = NULL;
 
     if (This->codePage != CP_UNICODE)
     {
         LPSTR converted;
+        HRESULT hr;
 
         /* The name is a string of the code page of the set, ended by its terminator. */
-        if (FAILED(PropertyStorage_StringCopy((LPCSTR)name, This->codePage, &converted, CP_UNICODE)))
-            return NULL;
-        return (WCHAR *)converted;
+        hr = PropertyStorage_StringCopy((LPCSTR)name, This->codePage, &converted, CP_UNICODE);
+        if (SUCCEEDED(hr))
+            *wide = (WCHAR *)converted;
+        return hr;
     }
 
-    wide = CoTaskMemAlloc((lstrlenW(name) + 1) * sizeof(WCHAR));
-    if (wide)
-        memcpy(wide, name, (lstrlenW(name) + 1) * sizeof(WCHAR));
-    return wide;
+    *wide = CoTaskMemAlloc((lstrlenW(name) + 1) * sizeof(WCHAR));
+    if (!*wide)
+        return STG_E_INSUFFICIENTMEMORY;
+    memcpy(*wide, name, (lstrlenW(name) + 1) * sizeof(WCHAR));
+    return S_OK;
 }
 
 /************************************************************************
@@ -928,10 +931,7 @@ static HRESULT WINAPI IPropertyStorage_fnReadPropertyNames(
 
         if (name)
         {
-            hr = S_OK;
-            rglpwstrName[i] = PropertyStorage_NameToWide(This, name);
-            if (!rglpwstrName[i])
-                hr = STG_E_INSUFFICIENTMEMORY;
+            hr = PropertyStorage_NameToWide(This, name, &rglpwstrName[i]);
         }
         else
             rglpwstrName[i] = NULL;
