@@ -256,6 +256,7 @@ list(APPEND SOURCE
     WinEventHook.c
     MouseCrossProcess.c
     MouseHitTestChains.c
+    WindowWalkValid.c
     XprocMessages.c
     WinEventInContext.c
     WinEventQueueLimit.c
