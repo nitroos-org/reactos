@@ -329,11 +329,11 @@ typedef struct tagCLIPBOARDDATA
 #define TIF_DOSEMULATOR             0x00020000
 #define TIF_GLOBALHOOKER            0x00040000
 #define TIF_DELAYEDEVENT            0x00080000
-#define TIF_REFITRUNNING            0x01000000 /* ReactOS: the thread is placing one of its windows after a mode change */
 #define TIF_MSGPOSCHANGED           0x00100000
 #define TIF_SHUTDOWNCOMPLETE        0x00200000
 #define TIF_IGNOREPLAYBACKDELAY     0x00400000
 #define TIF_ALLOWOTHERACCOUNTHOOK   0x00800000
+#define TIF_REFITRUNNING            0x01000000 /* ReactOS: the thread is placing one of its windows after a mode change */
 #define TIF_GUITHREADINITIALIZED    0x02000000
 #define TIF_DISABLEIME              0x04000000
 #define TIF_INGETTEXTLENGTH         0x08000000
