@@ -38,8 +38,10 @@ LsapSecretMapping = {SECRET_READ,
 
 /*
  * The name of a secret as the key name of its object: the Length bytes of the counted name and a terminator,
- * in a copy the caller frees with LsapFreeObjectName. The name is never read beyond Length. A name in odd
- * bytes, or a NULL buffer with a length, is refused.
+ * in a copy the caller frees with LsapFreeObjectName. The name is never read beyond Length. The name must be
+ * exactly one key name directly below the container: a name in odd bytes, a NULL buffer, an empty name (it
+ * would name the container itself), a name with a path separator (a key deeper down) or with a NUL inside
+ * (the key name would end there) is refused.
  */
 static
 NTSTATUS
@@ -48,20 +50,27 @@ LsapCaptureObjectName(
     OUT LPWSTR *CapturedName)
 {
     LPWSTR Buffer;
+    ULONG i;
 
     *CapturedName = NULL;
 
     if (Name == NULL ||
+        Name->Length == 0 ||
         (Name->Length & 1) ||
-        (Name->Length != 0 && Name->Buffer == NULL))
+        Name->Buffer == NULL)
         return STATUS_INVALID_PARAMETER;
+
+    for (i = 0; i < Name->Length / sizeof(WCHAR); i++)
+    {
+        if (Name->Buffer[i] == L'\\' || Name->Buffer[i] == UNICODE_NULL)
+            return STATUS_INVALID_PARAMETER;
+    }
 
     Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, Name->Length + sizeof(WCHAR));
     if (Buffer == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
 
-    if (Name->Length != 0)
-        RtlCopyMemory(Buffer, Name->Buffer, Name->Length);
+    RtlCopyMemory(Buffer, Name->Buffer, Name->Length);
     Buffer[Name->Length / sizeof(WCHAR)] = UNICODE_NULL;
 
     *CapturedName = Buffer;
