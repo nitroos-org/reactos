@@ -2,6 +2,7 @@
 #include <apitest.h>
 
 extern void func_select(void);
+extern void func_eventselectsize(void);
 extern void func_send(void);
 extern void func_sendcancel(void);
 extern void func_sendtounbound(void);
@@ -47,6 +48,7 @@ extern void func_nitrofw(void);
 const struct test winetest_testlist[] =
 {
     { "select", func_select },
+    { "eventselectsize", func_eventselectsize },
     { "send", func_send },
     { "sendcancel", func_sendcancel },
     { "sendtounbound", func_sendtounbound },
