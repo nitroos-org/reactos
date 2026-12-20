@@ -45,7 +45,7 @@ Pump(DWORD Ms)
     MSG Msg;
     DWORD End = GetTickCount() + Ms;
 
-    while ((LONG)(End - GetTickCount()) > 0)
+    while (GetTickCount() < End)
     {
         while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
         {
@@ -163,7 +163,7 @@ START_TEST(MaximizedRefit)
     ZeroMemory(g_Counts, sizeof(g_Counts));
     Test = Other;
     Test.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
-    Result = ChangeDisplaySettingsW(&Test, CDS_FULLSCREEN);
+    Result = ChangeDisplaySettingsW(&Test, 0);
     if (Result != DISP_CHANGE_SUCCESSFUL)
     {
         skip("the mode change to %lux%lu was refused: %ld\n", Other.dmPelsWidth, Other.dmPelsHeight, Result);

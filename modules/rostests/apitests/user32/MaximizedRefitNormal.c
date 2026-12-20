@@ -76,9 +76,7 @@ static BOOL g_Logging;
 static LRESULT CALLBACK
 NormalRefitProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 {
-    /* only the windows that are maximized are logged: the changes of the others carry other flags */
-    if (g_Logging && hWnd == (HWND)GetWindowLongPtrW(hWnd, GWLP_USERDATA) && IsZoomed(hWnd) &&
-        g_Log.Count < ARRAYSIZE(g_Log.Events))
+    if (g_Logging && hWnd == (HWND)GetWindowLongPtrW(hWnd, GWLP_USERDATA) && g_Log.Count < ARRAYSIZE(g_Log.Events))
     {
         if (Msg == WM_WINDOWPOSCHANGING)
         {
@@ -99,7 +97,7 @@ Pump(DWORD Ms)
     MSG Msg;
     DWORD End = GetTickCount() + Ms;
 
-    while ((LONG)(End - GetTickCount()) > 0)
+    while (GetTickCount() < End)
     {
         while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
         {
@@ -137,7 +135,7 @@ SetMode(const DEVMODEW *Mode)
     DEVMODEW Test = *Mode;
 
     Test.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
-    return ChangeDisplaySettingsW(&Test, CDS_FULLSCREEN) == DISP_CHANGE_SUCCESSFUL;
+    return ChangeDisplaySettingsW(&Test, 0) == DISP_CHANGE_SUCCESSFUL;
 }
 
 static HWND

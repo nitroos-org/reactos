@@ -1182,11 +1182,7 @@ IntRefitMaximizedPass(PWND pwnd)
     if (!(pwnd->state & WNDS_DESTROYED) && (pwnd->style & WS_MAXIMIZE))
     {
         co_WinPosGetMinMaxInfo(pwnd, &Size, &Pos, NULL, NULL);
-        /* the callbacks can have made the window a child (SetParent) or minimized it: it is placed only while it is still
-           a maximized top-level window of the desktop */
-        if (!(pwnd->state & WNDS_DESTROYED) && (pwnd->style & (WS_MAXIMIZE | WS_MINIMIZE | WS_CHILD)) == WS_MAXIMIZE &&
-            pwnd->head.rpdesk != NULL && pwnd->head.rpdesk->pDeskInfo != NULL &&
-            pwnd->spwndParent == pwnd->head.rpdesk->pDeskInfo->spwnd &&
+        if (!(pwnd->state & WNDS_DESTROYED) && (pwnd->style & WS_MAXIMIZE) &&
             (pwnd->rcWindow.left != Pos.x || pwnd->rcWindow.top != Pos.y ||
              pwnd->rcWindow.right - pwnd->rcWindow.left != Size.x ||
              pwnd->rcWindow.bottom - pwnd->rcWindow.top != Size.y))
