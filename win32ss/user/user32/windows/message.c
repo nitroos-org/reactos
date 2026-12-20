@@ -2677,7 +2677,7 @@ SendMessageW(HWND Wnd,
 	     LPARAM lParam)
 {
   MSG UMMsg, KMMsg;
-  LRESULT Result;
+  LRESULT Result = 0;
   BOOL Ret;
   PWND Window;
   KPTRTYPE(PTHREADINFO) ti = GetW32ThreadInfoK();
@@ -2749,7 +2749,7 @@ LRESULT WINAPI
 SendMessageA(HWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 {
   MSG AnsiMsg, UcMsg, KMMsg;
-  LRESULT Result;
+  LRESULT Result = 0;
   BOOL Ret;
   PWND Window;
   KPTRTYPE(PTHREADINFO) ti = GetW32ThreadInfoK();
