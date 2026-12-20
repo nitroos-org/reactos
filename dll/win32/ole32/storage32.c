@@ -1373,6 +1373,46 @@ static BOOL grow_work_list(void **list, ULONG *capacity, ULONG size, SIZE_T item
   return TRUE;
 }
 
+/* The entries a walk has been to: one bit per entry that can exist. A valid tree has no entry twice; an entry named by
+   two others (a shared child) or by itself (a loop) is a damaged file, and the walk stops before it is used again. */
+struct visit_map
+{
+  BYTE *bits;
+  ULONG limit;
+};
+
+static BOOL visit_map_init(struct visit_map *map, ULONG limit)
+{
+  map->limit = limit;
+  map->bits = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, ((SIZE_T)limit + 7) / 8);
+  return map->bits != NULL || !limit;
+}
+
+/* Marks the entry; FALSE when it was marked before. An id the map has no bit for is not an entry of the file: reading it
+   fails, and the count of entries bounds the walk anyway. */
+static BOOL visit_map_mark(struct visit_map *map, DirRef entry)
+{
+  if (entry >= map->limit)
+    return TRUE;
+  if (map->bits[entry / 8] & (1 << (entry % 8)))
+    return FALSE;
+  map->bits[entry / 8] |= 1 << (entry % 8);
+  return TRUE;
+}
+
+static void visit_map_free(struct visit_map *map)
+{
+  HeapFree(GetProcessHeap(), 0, map->bits);
+  map->bits = NULL;
+}
+
+/* The allocator of entries (StorageImpl_CreateDirEntry) takes a slot whose name length is 0 as free. A walk uses the
+   same rule: an entry that reads as free is not part of a tree, and a walk that reaches one stops before it steps from it. */
+static BOOL dir_entry_reads_free(const DirEntry *data)
+{
+  return data->sizeOfNameString == 0;
+}
+
 struct copy_item
 {
   DirRef entry;
@@ -1402,13 +1442,19 @@ static HRESULT StorageBaseImpl_CopyChildEntryTo(StorageBaseImpl *This,
   struct copy_item *list = NULL, item;
   ULONG size = 0, capacity = 0, visited = 0;
   ULONG limit = StorageBaseImpl_GetDirEntryCount(This);
+  struct visit_map seen;
   HRESULT hr = S_OK;
 
   if (srcEntry == DIRENTRY_NULL)
     return S_OK;
 
-  if (!push_copy_item(&list, &size, &capacity, srcEntry, pstgDest, snbExclude))
+  if (!visit_map_init(&seen, limit))
     return E_OUTOFMEMORY;
+  if (!push_copy_item(&list, &size, &capacity, srcEntry, pstgDest, snbExclude))
+  {
+    visit_map_free(&seen);
+    return E_OUTOFMEMORY;
+  }
 
   while (size && SUCCEEDED(hr))
   {
@@ -1421,11 +1467,15 @@ static HRESULT StorageBaseImpl_CopyChildEntryTo(StorageBaseImpl *This,
     item = list[--size];
 
     /* No walk of a valid tree visits more entries than there are. */
-    if (++visited > limit)
+    if (++visited > limit || !visit_map_mark(&seen, item.entry))
       /* The code is the neighbouring path's; not measured on Windows. */
       hr = STG_E_DOCFILECORRUPT;
     else
+    {
       hr = StorageBaseImpl_ReadDirEntry( This, item.entry, &data );
+      if (SUCCEEDED(hr) && dir_entry_reads_free(&data))
+        hr = STG_E_DOCFILECORRUPT;
+    }
 
     if (SUCCEEDED(hr) && item.snb)
     {
@@ -1549,6 +1599,7 @@ static HRESULT StorageBaseImpl_CopyChildEntryTo(StorageBaseImpl *This,
   while (size)
     IStorage_Release(list[--size].dest);
   HeapFree(GetProcessHeap(), 0, list);
+  visit_map_free(&seen);
 
   TRACE("<-- %#lx\n", hr);
   return hr;
@@ -2871,6 +2922,7 @@ static HRESULT StorageBaseImpl_DupStorageTree(
 {
   struct dup_frame *frames = NULL;
   ULONG size = 0, capacity = 0, visited = 0, limit;
+  struct visit_map seen;
   DirRef result = DIRENTRY_NULL;
   HRESULT hr = S_OK;
 
@@ -2881,8 +2933,13 @@ static HRESULT StorageBaseImpl_DupStorageTree(
   }
 
   limit = StorageBaseImpl_GetDirEntryCount(src);
-  if (!grow_work_list((void **)&frames, &capacity, size, sizeof(*frames)))
+  if (!visit_map_init(&seen, limit))
     return E_OUTOFMEMORY;
+  if (!grow_work_list((void **)&frames, &capacity, size, sizeof(*frames)))
+  {
+    visit_map_free(&seen);
+    return E_OUTOFMEMORY;
+  }
   frames[size].src = src_entry;
   frames[size].state = 0;
   size++;
@@ -2896,13 +2953,15 @@ static HRESULT StorageBaseImpl_DupStorageTree(
     if (frame->state == 0)
     {
       /* No walk of a valid tree visits more entries than there are. */
-      if (++visited > limit)
+      if (++visited > limit || !visit_map_mark(&seen, frame->src))
       {
         /* The code is the neighbouring path's; not measured on Windows. */
         hr = STG_E_DOCFILECORRUPT;
         break;
       }
       hr = StorageBaseImpl_ReadDirEntry(src, frame->src, &frame->data);
+      if (SUCCEEDED(hr) && dir_entry_reads_free(&frame->data))
+        hr = STG_E_DOCFILECORRUPT;
       if (FAILED(hr))
         break;
       frame->has_stream = (frame->data.stgType == STGTY_STREAM && frame->data.size.QuadPart != 0);
@@ -2957,6 +3016,7 @@ static HRESULT StorageBaseImpl_DupStorageTree(
   }
 
   HeapFree(GetProcessHeap(), 0, frames);
+  visit_map_free(&seen);
   return hr;
 }
 
@@ -2997,6 +3057,7 @@ static HRESULT StorageBaseImpl_DeleteStorageTree(StorageBaseImpl *This, DirRef e
   DirRef *list = NULL;
   ULONG size = 0, capacity = 0, visited = 0;
   ULONG limit = StorageBaseImpl_GetDirEntryCount(This);
+  struct visit_map seen;
   BOOL first = TRUE;
   HRESULT hr = S_OK;
   ULARGE_INTEGER zero;
@@ -3006,8 +3067,13 @@ static HRESULT StorageBaseImpl_DeleteStorageTree(StorageBaseImpl *This, DirRef e
 
   zero.QuadPart = 0;
 
-  if (!grow_work_list((void **)&list, &capacity, size, sizeof(*list)))
+  if (!visit_map_init(&seen, limit))
     return E_OUTOFMEMORY;
+  if (!grow_work_list((void **)&list, &capacity, size, sizeof(*list)))
+  {
+    visit_map_free(&seen);
+    return E_OUTOFMEMORY;
+  }
   list[size++] = entry;
 
   while (size && SUCCEEDED(hr))
@@ -3018,7 +3084,7 @@ static HRESULT StorageBaseImpl_DeleteStorageTree(StorageBaseImpl *This, DirRef e
     UINT i, count = 0;
 
     /* No walk of a valid tree visits more entries than there are. */
-    if (++visited > limit)
+    if (++visited > limit || !visit_map_mark(&seen, current))
     {
       /* The code is the neighbouring path's; not measured on Windows. */
       hr = STG_E_DOCFILECORRUPT;
@@ -3028,6 +3094,13 @@ static HRESULT StorageBaseImpl_DeleteStorageTree(StorageBaseImpl *This, DirRef e
     hr = StorageBaseImpl_ReadDirEntry(This, current, &data);
     if (FAILED(hr))
       break;
+
+    /* A free entry is not part of a tree: its children read as the root entry. */
+    if (dir_entry_reads_free(&data))
+    {
+      hr = STG_E_DOCFILECORRUPT;
+      break;
+    }
 
     if (first && !include_siblings)
       data.leftChild = data.rightChild = DIRENTRY_NULL;
@@ -3058,6 +3131,7 @@ static HRESULT StorageBaseImpl_DeleteStorageTree(StorageBaseImpl *This, DirRef e
   }
 
   HeapFree(GetProcessHeap(), 0, list);
+  visit_map_free(&seen);
   return hr;
 }
 
