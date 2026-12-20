@@ -1846,6 +1846,7 @@ NtCreateToken(
     LUID LocalAuthenticationId;
     TOKEN_SOURCE LocalTokenSource;
     SECURITY_QUALITY_OF_SERVICE LocalSecurityQos;
+    PSECURITY_QUALITY_OF_SERVICE UserSecurityQos;
     PLUID_AND_ATTRIBUTES CapturedPrivileges = NULL;
     PSID_AND_ATTRIBUTES CapturedUser = NULL;
     PSID_AND_ATTRIBUTES CapturedGroups = NULL;
@@ -1859,6 +1860,12 @@ NtCreateToken(
 
     PreviousMode = ExGetPreviousMode();
 
+    /* Only a caller with the token creation privilege gets any further */
+    if (!SeSinglePrivilegeCheck(SeCreateTokenPrivilege, PreviousMode))
+    {
+        return STATUS_PRIVILEGE_NOT_HELD;
+    }
+
     if (PreviousMode != KernelMode)
     {
         _SEH2_TRY
@@ -1870,7 +1877,11 @@ NtCreateToken(
                 ProbeForRead(ObjectAttributes,
                              sizeof(OBJECT_ATTRIBUTES),
                              sizeof(ULONG));
-                LocalSecurityQos = *(SECURITY_QUALITY_OF_SERVICE*)ObjectAttributes->SecurityQualityOfService;
+                UserSecurityQos = *(SECURITY_QUALITY_OF_SERVICE * volatile *)&ObjectAttributes->SecurityQualityOfService;
+                ProbeForRead(UserSecurityQos,
+                             sizeof(SECURITY_QUALITY_OF_SERVICE),
+                             sizeof(ULONG));
+                LocalSecurityQos = *(volatile SECURITY_QUALITY_OF_SERVICE *)UserSecurityQos;
             }
 
             ProbeForRead(AuthenticationId,
@@ -1954,12 +1965,6 @@ NtCreateToken(
         (TokenType > TokenImpersonation))
     {
         return STATUS_BAD_TOKEN_TYPE;
-    }
-
-    /* Check for token creation privilege */
-    if (!SeSinglePrivilegeCheck(SeCreateTokenPrivilege, PreviousMode))
-    {
-        return STATUS_PRIVILEGE_NOT_HELD;
     }
 
     /* Capture the user SID and attributes */

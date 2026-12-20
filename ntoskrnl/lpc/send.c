@@ -609,6 +609,14 @@ NtRequestPort(IN HANDLE PortHandle,
     /* No callback, just copy the message */
     _SEH2_TRY
     {
+        /* The header and data to copy must be readable */
+        if (PreviousMode != KernelMode)
+        {
+            LpcpProbeMessageBody(LpcRequest,
+                                 CapturedLpcRequest.u1.s1.DataLength,
+                                 FALSE);
+        }
+
         /* Copy it */
         LpcpMoveMessage(&Message->Request,
                         &CapturedLpcRequest,
@@ -739,40 +747,46 @@ NTSTATUS
 NTAPI
 LpcpVerifyMessageDataInfo(
     _In_ PPORT_MESSAGE Message,
+    _In_ PPORT_MESSAGE CapturedMessage,
+    _In_ KPROCESSOR_MODE PreviousMode,
     _Out_ PULONG NumberOfDataEntries)
 {
     PLPCP_DATA_INFO DataInfo;
     PUCHAR EndOfEntries;
+    ULONG Entries;
 
     /* Check if we have no data info at all */
-    if (Message->u2.s2.DataInfoOffset == 0)
+    if (CapturedMessage->u2.s2.DataInfoOffset == 0)
     {
         *NumberOfDataEntries = 0;
         return STATUS_SUCCESS;
     }
 
-    /* Make sure the data info structure is within the message */
-    if (((ULONG)Message->u1.s1.TotalLength <
+    /* Make sure the data info structure is within the message (by the captured header) */
+    if (((ULONG)CapturedMessage->u1.s1.TotalLength <
             sizeof(PORT_MESSAGE) + sizeof(LPCP_DATA_INFO)) ||
-        ((ULONG)Message->u2.s2.DataInfoOffset < sizeof(PORT_MESSAGE)) ||
-        ((ULONG)Message->u2.s2.DataInfoOffset >
-            ((ULONG)Message->u1.s1.TotalLength - sizeof(LPCP_DATA_INFO))))
+        ((ULONG)CapturedMessage->u2.s2.DataInfoOffset < sizeof(PORT_MESSAGE)) ||
+        ((ULONG)CapturedMessage->u2.s2.DataInfoOffset >
+            ((ULONG)CapturedMessage->u1.s1.TotalLength - sizeof(LPCP_DATA_INFO))))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
-    /* Get a pointer to the data info */
-    DataInfo = LpcpGetDataInfoFromMessage(Message);
+    /* Get a pointer to the data info and read its count once */
+    DataInfo = (PLPCP_DATA_INFO)((PUCHAR)Message + CapturedMessage->u2.s2.DataInfoOffset);
+    if (PreviousMode != KernelMode)
+        ProbeForRead(DataInfo, sizeof(*DataInfo), sizeof(UCHAR));
+    Entries = *(volatile ULONG*)&DataInfo->NumberOfEntries;
 
     /* Make sure the full data info with all entries is within the message */
-    EndOfEntries = (PUCHAR)&DataInfo->Entries[DataInfo->NumberOfEntries];
-    if ((EndOfEntries > ((PUCHAR)Message + (ULONG)Message->u1.s1.TotalLength)) ||
+    EndOfEntries = (PUCHAR)&DataInfo->Entries[Entries];
+    if ((EndOfEntries > ((PUCHAR)Message + (ULONG)CapturedMessage->u1.s1.TotalLength)) ||
         (EndOfEntries < (PUCHAR)Message))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
-    *NumberOfDataEntries = DataInfo->NumberOfEntries;
+    *NumberOfDataEntries = Entries;
     return STATUS_SUCCESS;
 }
 
@@ -817,7 +831,10 @@ NtRequestWaitReplyPort(IN HANDLE PortHandle,
             ProbeForWrite(LpcReply, sizeof(*LpcReply), sizeof(ULONG));
 
             /* Make sure the data entries in the request message are valid */
-            Status = LpcpVerifyMessageDataInfo(LpcRequest, &NumberOfDataEntries);
+            Status = LpcpVerifyMessageDataInfo(LpcRequest,
+                                               &CapturedLpcRequest,
+                                               PreviousMode,
+                                               &NumberOfDataEntries);
             if (!NT_SUCCESS(Status))
             {
                 DPRINT1("LpcpVerifyMessageDataInfo failed\n");
@@ -834,7 +851,10 @@ NtRequestWaitReplyPort(IN HANDLE PortHandle,
     else
     {
         CapturedLpcRequest = *LpcRequest;
-        Status = LpcpVerifyMessageDataInfo(LpcRequest, &NumberOfDataEntries);
+        Status = LpcpVerifyMessageDataInfo(LpcRequest,
+                                           &CapturedLpcRequest,
+                                           PreviousMode,
+                                           &NumberOfDataEntries);
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("LpcpVerifyMessageDataInfo failed\n");
@@ -931,12 +951,15 @@ NtRequestWaitReplyPort(IN HANDLE PortHandle,
         _SEH2_TRY
         {
             /* Check if we have data info entries */
-            if (LpcRequest->u2.s2.DataInfoOffset != 0)
+            if (CapturedLpcRequest.u2.s2.DataInfoOffset != 0)
             {
                 /* Get the data info and check if the number of entries matches
                    what we expect */
-                DataInfo = LpcpGetDataInfoFromMessage(LpcRequest);
-                if (DataInfo->NumberOfEntries != NumberOfDataEntries)
+                DataInfo = (PLPCP_DATA_INFO)((PUCHAR)LpcRequest +
+                                             CapturedLpcRequest.u2.s2.DataInfoOffset);
+                if (PreviousMode != KernelMode)
+                    ProbeForRead(DataInfo, sizeof(*DataInfo), sizeof(UCHAR));
+                if (*(volatile ULONG*)&DataInfo->NumberOfEntries != NumberOfDataEntries)
                 {
                     LpcpFreeToPortZone(Message, 0);
                     ObDereferenceObject(Port);
@@ -944,6 +967,14 @@ NtRequestWaitReplyPort(IN HANDLE PortHandle,
                             DataInfo->NumberOfEntries, NumberOfDataEntries);
                     _SEH2_YIELD(return STATUS_INVALID_PARAMETER);
                 }
+            }
+
+            /* The header and data to copy must be readable */
+            if (PreviousMode != KernelMode)
+            {
+                LpcpProbeMessageBody(LpcRequest,
+                                     CapturedLpcRequest.u1.s1.DataLength,
+                                     FALSE);
             }
 
             /* Copy it */
@@ -1102,6 +1133,14 @@ NtRequestWaitReplyPort(IN HANDLE PortHandle,
             /* Move the message */
             _SEH2_TRY
             {
+                /* The caller's buffer must hold the reply that is written */
+                if (PreviousMode != KernelMode)
+                {
+                    LpcpProbeMessageBody(LpcReply,
+                                         Message->Request.u1.s1.DataLength,
+                                         TRUE);
+                }
+
                 LpcpMoveMessage(LpcReply,
                                 &Message->Request,
                                 (&Message->Request) + 1,

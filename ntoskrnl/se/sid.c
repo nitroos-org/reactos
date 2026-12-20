@@ -346,8 +346,6 @@ SepCaptureSid(
         _SEH2_TRY
         {
             RtlCopyMemory(NewSid, Sid, SidSize);
-
-            *CapturedSid = NewSid;
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -356,6 +354,15 @@ SepCaptureSid(
             _SEH2_YIELD(return _SEH2_GetExceptionCode());
         }
         _SEH2_END;
+
+        /* The copy must be the SID the block was sized for */
+        if (RtlLengthRequiredSid(NewSid->SubAuthorityCount) != SidSize)
+        {
+            ExFreePoolWithTag(NewSid, TAG_SID);
+            return STATUS_INVALID_SID;
+        }
+
+        *CapturedSid = NewSid;
     }
     else if (!CaptureIfKernel)
     {

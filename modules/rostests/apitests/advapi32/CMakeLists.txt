@@ -140,6 +140,8 @@ list(APPEND SOURCE
     LsaTrustedClientToken.c
     LsaManageSidNameMapping.c
     LsaSecretStorage.c
+    LsaSecretNameCounted.c
+    ServiceAccountPassword.c
     MandatoryLabelOpen.c
     TokenDuplicateLimit.c
     ProcessThreadLabel.c

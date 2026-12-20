@@ -190,9 +190,6 @@ extern void func_ModeChangeDdGlobalFailure(void);
 extern void func_MenuProcessExit(void);
 extern void func_MenuTreeDepth(void);
 extern void func_MenuTwoProcesses(void);
-extern void func_MaximizedRefit(void);
-extern void func_MaximizedRefitBlock(void);
-extern void func_MaximizedRefitNormal(void);
 extern void func_MenuTwoThreads(void);
 extern void func_MenuUI(void);
 extern void func_MessageBufferCopy(void);
@@ -514,9 +511,6 @@ const struct test winetest_testlist[] =
     { "MenuProcessExit", func_MenuProcessExit },
     { "MenuTreeDepth", func_MenuTreeDepth },
     { "MenuTwoProcesses", func_MenuTwoProcesses },
-    { "MaximizedRefit", func_MaximizedRefit },
-    { "MaximizedRefitBlock", func_MaximizedRefitBlock },
-    { "MaximizedRefitNormal", func_MaximizedRefitNormal },
     { "MenuTwoThreads", func_MenuTwoThreads },
     { "MenuUI", func_MenuUI },
     { "MessageBufferCopy", func_MessageBufferCopy },

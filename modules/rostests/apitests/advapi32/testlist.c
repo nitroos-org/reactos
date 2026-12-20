@@ -127,6 +127,8 @@ extern void func_LsaSubmitLength(void);
 extern void func_LsaLogonUserS4U(void);
 extern void func_LsaManageSidNameMapping(void);
 extern void func_LsaSecretStorage(void);
+extern void func_LsaSecretNameCounted(void);
+extern void func_ServiceAccountPassword(void);
 extern void func_NetUserChangePassword(void);
 extern void func_MandatoryLabelOpen(void);
 extern void func_TokenDuplicateLimit(void);
@@ -411,6 +413,8 @@ const struct test winetest_testlist[] =
     { "LsaTrustedClientToken", func_LsaTrustedClientToken },
     { "LsaManageSidNameMapping", func_LsaManageSidNameMapping },
     { "LsaSecretStorage", func_LsaSecretStorage },
+    { "LsaSecretNameCounted", func_LsaSecretNameCounted },
+    { "ServiceAccountPassword", func_ServiceAccountPassword },
     { "NetUserChangePassword", func_NetUserChangePassword },
     { "MandatoryLabelOpen", func_MandatoryLabelOpen },
     { "TokenDuplicateLimit", func_TokenDuplicateLimit },

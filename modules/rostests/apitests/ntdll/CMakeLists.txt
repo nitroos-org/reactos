@@ -68,6 +68,7 @@ list(APPEND SOURCE
     RtlWin10Helpers.c
     RtlConvertDeviceFamilyInfo.c
     ZeroBits.c
+    JobObjectInfoPadding.c
     ImagePlacement.c
     CommitCharge.c
     CommitStress.c
@@ -90,6 +91,7 @@ list(APPEND SOURCE
     load_notifications.c
     locale.c
     LpcCallbackRequest.c
+    LpcMessageSizes.c
     MxCsrMask.c
     NtAcceptConnectPort.c
     NtAccessCheck.c
@@ -148,6 +150,7 @@ list(APPEND SOURCE
     NtOpenProcess.c
     NtOpenProcessImplied.c
     NtOpenProcessProtected.c
+    PerflibTextKeyOpen.c
     NtOpenProcessToken.c
     NtOpenSection.c
     NtOpenThread.c
@@ -212,6 +215,7 @@ list(APPEND SOURCE
     NtSetInformationProcess.c
     NtSetInformationThread.c
     NtSetInformationToken.c
+    SeSidCapture.c
     NtTokenPseudoHandles.c
     NtTokenQueryParity.c
     NtSetLdtEntries.c
@@ -309,6 +313,7 @@ list(APPEND SOURCE
     RtlUnwindExConsolidate.c
     RtlVerifyVersionInfo.c
     RtlUnicodeStringToAnsiString.c
+    SectionMapExArguments.c
     RtlUnicodeStringToCountedOemString.c
     RtlUnicodeToOemN.c
     RtlUnwindIndirect.c

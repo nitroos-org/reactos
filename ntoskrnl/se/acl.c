@@ -414,6 +414,13 @@ SepCaptureAcl(
             _SEH2_YIELD(return _SEH2_GetExceptionCode());
         }
         _SEH2_END;
+
+        /* The copy must be the ACL the block was sized for */
+        if (NewAcl->AclSize != AclSize)
+        {
+            ExFreePoolWithTag(NewAcl, TAG_ACL);
+            return STATUS_INVALID_ACL;
+        }
     }
     else
     {

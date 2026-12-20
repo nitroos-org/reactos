@@ -5,6 +5,7 @@
 extern void func_PortableOperatingSystem(void);
 extern void func_RtlCreateUserStack(void);
 extern void func_ZeroBits(void);
+extern void func_JobObjectInfoPadding(void);
 extern void func_ImagePlacement(void);
 
 extern void func__snprintf(void);
@@ -51,6 +52,7 @@ extern void func_LdrSharedReadOnlySection(void);
 extern void func_LdrShutdownThread(void);
 extern void func_load_notifications(void);
 extern void func_LpcCallbackRequest(void);
+extern void func_LpcMessageSizes(void);
 extern void func_MxCsrMask(void);
 extern void func_NtAcceptConnectPort(void);
 extern void func_NtAccessCheck(void);
@@ -113,6 +115,7 @@ extern void func_NtOpenKeyEx(void);
 extern void func_NtOpenProcess(void);
 extern void func_NtOpenProcessImplied(void);
 extern void func_NtOpenProcessProtected(void);
+extern void func_PerflibTextKeyOpen(void);
 extern void func_NtOpenProcessToken(void);
 extern void func_NtOpenSection(void);
 extern void func_NtOpenThread(void);
@@ -202,6 +205,7 @@ extern void func_NtSystemInformation(void);
 extern void func_NtUnloadDriver(void);
 extern void func_NtUnloadKeyBuffer(void);
 extern void func_NtWriteFile(void);
+extern void func_SeSidCapture(void);
 extern void func_PagerBasic(void);
 extern void func_RtlAllocateHeap(void);
 extern void func_RtlBitmapApi(void);
@@ -287,6 +291,7 @@ extern void func_RtlSRWLockWait(void);
 extern void func_RtlUnhandledExceptionFilter(void);
 extern void func_RtlUnwindExConsolidate(void);
 extern void func_RtlUnicodeStringToAnsiString(void);
+extern void func_SectionMapExArguments(void);
 extern void func_RtlUnicodeStringToCountedOemString(void);
 extern void func_RtlUnicodeToOemN(void);
 extern void func_RtlUnwindIndirect(void);
@@ -358,6 +363,7 @@ const struct test winetest_testlist[] =
     { "PortableOperatingSystem", func_PortableOperatingSystem },
     { "RtlCreateUserStack", func_RtlCreateUserStack },
     { "ZeroBits", func_ZeroBits },
+    { "JobObjectInfoPadding", func_JobObjectInfoPadding },
     { "ImagePlacement", func_ImagePlacement },
     // CRT tests from ../crt
     { "_snprintf", func__snprintf },
@@ -404,6 +410,7 @@ const struct test winetest_testlist[] =
     { "LdrShutdownThread",              func_LdrShutdownThread },
     { "load_notifications",             func_load_notifications },
     { "LpcCallbackRequest",             func_LpcCallbackRequest },
+    { "LpcMessageSizes",                func_LpcMessageSizes },
     { "MxCsrMask",                      func_MxCsrMask },
     { "NtAcceptConnectPort",            func_NtAcceptConnectPort },
     { "NtAccessCheck",                  func_NtAccessCheck },
@@ -466,6 +473,7 @@ const struct test winetest_testlist[] =
     { "NtOpenProcess",                  func_NtOpenProcess },
     { "NtOpenProcessImplied",           func_NtOpenProcessImplied },
     { "NtOpenProcessProtected",         func_NtOpenProcessProtected },
+    { "PerflibTextKeyOpen", func_PerflibTextKeyOpen },
     { "NtOpenProcessToken",             func_NtOpenProcessToken },
     { "NtOpenSection",                  func_NtOpenSection },
     { "NtOpenThread",                   func_NtOpenThread },
@@ -555,6 +563,7 @@ const struct test winetest_testlist[] =
     { "NtUnloadDriver",                 func_NtUnloadDriver },
     { "NtUnloadKeyBuffer",              func_NtUnloadKeyBuffer },
     { "NtWriteFile",                    func_NtWriteFile },
+    { "SeSidCapture",                   func_SeSidCapture },
     { "PagerBasic",                     func_PagerBasic },
     { "RtlAllocateHeap",                func_RtlAllocateHeap },
     { "RtlBitmapApi",                   func_RtlBitmapApi },
@@ -641,6 +650,7 @@ const struct test winetest_testlist[] =
     { "RtlUnwindExConsolidate",         func_RtlUnwindExConsolidate },
     { "RtlUnicodeStringToAnsiSize",     func_RtlxUnicodeStringToAnsiSize }, /* For some reason, starting test name with Rtlx hides it */
     { "RtlUnicodeStringToAnsiString",   func_RtlUnicodeStringToAnsiString },
+    { "SectionMapExArguments", func_SectionMapExArguments },
     { "RtlUnicodeStringToCountedOemString", func_RtlUnicodeStringToCountedOemString },
     { "RtlUnicodeStringToOemSize",      func_RtlxUnicodeStringToOemSize },
     { "RtlUTF8",                        func_RtlUTF8 },

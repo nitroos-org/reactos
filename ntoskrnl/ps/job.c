@@ -2186,8 +2186,8 @@ PspQueryJobBasicAccountingInfo(
     _Out_ PJOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION BasicAndIo
 )
 {
-    /* Zero the basic accounting information */
-    RtlZeroMemory(&BasicAndIo->BasicInfo, sizeof(BasicAndIo->BasicInfo));
+    /* Zero the whole structure: it is copied out as it is */
+    RtlZeroMemory(BasicAndIo, sizeof(*BasicAndIo));
 
     /* Lock the job object */
     ExEnterCriticalRegionAndAcquireResourceShared(&Job->JobLock);
@@ -2246,6 +2246,9 @@ PspQueryJobLimitInformation(
 )
 {
     PKTHREAD CurrentThread = KeGetCurrentThread();
+
+    /* The alignment holes of the structure go to the caller with it */
+    RtlZeroMemory(ExtendedLimit, sizeof(*ExtendedLimit));
 
     /* Lock the job object */
     KeEnterGuardedRegionThread(CurrentThread);

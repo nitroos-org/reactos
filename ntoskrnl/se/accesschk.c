@@ -2356,7 +2356,7 @@ SepAccessCheck(
     {
         /* Probe all pointers */
         ProbeForRead(GenericMapping, sizeof(GENERIC_MAPPING), sizeof(ULONG));
-        ProbeForRead(PrivilegeSetLength, sizeof(ULONG), sizeof(ULONG));
+        ProbeForWrite(PrivilegeSetLength, sizeof(ULONG), sizeof(ULONG));
         CapturedPrivilegeSetLength = *PrivilegeSetLength;
         ProbeForWrite(PrivilegeSet, CapturedPrivilegeSetLength, sizeof(ULONG));
 

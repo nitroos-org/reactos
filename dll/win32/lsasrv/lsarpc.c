@@ -37,6 +37,49 @@ LsapSecretMapping = {SECRET_READ,
 /* FUNCTIONS ***************************************************************/
 
 /*
+ * The name of a secret as the key name of its object: the Length bytes of the counted name and a terminator,
+ * in a copy the caller frees with LsapFreeObjectName. The name is never read beyond Length. A name in odd
+ * bytes, or a NULL buffer with a length, is refused.
+ */
+static
+NTSTATUS
+LsapCaptureObjectName(
+    IN PRPC_UNICODE_STRING Name,
+    OUT LPWSTR *CapturedName)
+{
+    LPWSTR Buffer;
+
+    *CapturedName = NULL;
+
+    if (Name == NULL ||
+        (Name->Length & 1) ||
+        (Name->Length != 0 && Name->Buffer == NULL))
+        return STATUS_INVALID_PARAMETER;
+
+    Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, Name->Length + sizeof(WCHAR));
+    if (Buffer == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    if (Name->Length != 0)
+        RtlCopyMemory(Buffer, Name->Buffer, Name->Length);
+    Buffer[Name->Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+    *CapturedName = Buffer;
+    return STATUS_SUCCESS;
+}
+
+
+static
+VOID
+LsapFreeObjectName(
+    IN LPWSTR CapturedName)
+{
+    if (CapturedName != NULL)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, CapturedName);
+}
+
+
+/*
  * Access check at the open of a policy, account or secret handle: the requested access is checked
  * against the security descriptor of the object with the token of the RPC client, and the handle
  * keeps the access that was GRANTED. Opening with no access always succeeds (as on Windows, measured
@@ -1641,6 +1684,7 @@ LsarCreateSecret(
     LARGE_INTEGER Time;
     PSECURITY_DESCRIPTOR SecretSd = NULL;
     ULONG SecretSdSize;
+    LPWSTR Name = NULL;
     NTSTATUS Status = STATUS_SUCCESS;
 
     TRACE("LsarCreateSecret(%p %wZ %lx %p)\n",
@@ -1657,6 +1701,11 @@ LsarCreateSecret(
         return Status;
     }
 
+    /* The key name is the counted name, never read beyond its Length */
+    Status = LsapCaptureObjectName(SecretName, &Name);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     /* Get the current time */
     Status = NtQuerySystemTime(&Time);
     if (!NT_SUCCESS(Status))
@@ -1671,13 +1720,14 @@ LsarCreateSecret(
     if (!NT_SUCCESS(Status))
     {
         ERR("LsapCreateAccountSd returned 0x%08lx\n", Status);
+        LsapFreeObjectName(Name);
         return Status;
     }
 
     /* Create the Secret object */
     Status = LsapCreateDbObject(PolicyObject,
                                 L"Secrets",
-                                SecretName->Buffer,
+                                Name,
                                 LsaDbSecretObject,
                                 DesiredAccess,
                                 PolicyObject->Trusted,
@@ -1719,6 +1769,8 @@ LsarCreateSecret(
 done:
     if (SecretSd != NULL)
         RtlFreeHeap(RtlGetProcessHeap(), 0, SecretSd);
+
+    LsapFreeObjectName(Name);
 
     if (!NT_SUCCESS(Status))
     {
@@ -2459,6 +2511,7 @@ LsarOpenSecret(
 {
     PLSA_DB_OBJECT PolicyObject;
     PLSA_DB_OBJECT SecretObject = NULL;
+    LPWSTR Name = NULL;
     NTSTATUS Status = STATUS_SUCCESS;
 
     TRACE("LsarOpenSecret(%p %wZ %lx %p)\n",
@@ -2475,10 +2528,15 @@ LsarOpenSecret(
         return Status;
     }
 
-    /* Create the secret object */
+    /* The key name is the counted name, never read beyond its Length */
+    Status = LsapCaptureObjectName(SecretName, &Name);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* Open the secret object */
     Status = LsapOpenDbObject(PolicyObject,
                               L"Secrets",
-                              SecretName->Buffer,
+                              Name,
                               LsaDbSecretObject,
                               DesiredAccess,
                               PolicyObject->Trusted,
@@ -2495,6 +2553,8 @@ LsarOpenSecret(
                                    &LsapSecretMapping);
 
 done:
+    LsapFreeObjectName(Name);
+
     if (!NT_SUCCESS(Status))
     {
         if (SecretObject != NULL)
@@ -3951,6 +4011,7 @@ LsarStorePrivateData(
     LARGE_INTEGER Time;
     PBYTE Value = NULL;
     ULONG ValueLength = 0;
+    LPWSTR Name = NULL;
     NTSTATUS Status;
 
     TRACE("LsarStorePrivateData(%p %p %p)\n",
@@ -3977,6 +4038,11 @@ LsarStorePrivateData(
         return Status;
     }
 
+    /* The key name is the counted name, never read beyond its Length */
+    Status = LsapCaptureObjectName(KeyName, &Name);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     /* Open the 'Secrets' object */
     Status = LsapOpenDbObject(PolicyObject,
                               NULL,
@@ -3996,7 +4062,7 @@ LsarStorePrivateData(
         /* Open the Secret object */
         Status = LsapOpenDbObject(SecretsObject,
                                   NULL,
-                                  KeyName->Buffer,
+                                  Name,
                                   LsaDbSecretObject,
                                   0,
                                   PolicyObject->Trusted,
@@ -4017,7 +4083,7 @@ LsarStorePrivateData(
         /* Create the Secret object */
         Status = LsapCreateDbObject(SecretsObject,
                                     NULL,
-                                    KeyName->Buffer,
+                                    Name,
                                     LsaDbSecretObject,
                                     0,
                                     PolicyObject->Trusted,
@@ -4106,6 +4172,8 @@ done:
     if (SecretsObject != NULL)
         LsapCloseDbObject(SecretsObject);
 
+    LsapFreeObjectName(Name);
+
     /* No copy of the value in the request outlives the call */
     LsapWipeCipherValue(EncryptedData);
 
@@ -4128,6 +4196,7 @@ LsarRetrievePrivateData(
     PLSAPR_CR_CIPHER_VALUE EncCurrentValue = NULL;
     ULONG CurrentValueLength = 0;
     PBYTE CurrentValue = NULL;
+    LPWSTR Name = NULL;
     NTSTATUS Status;
 
     TRACE("LsarRetrievePrivateData(%p %wZ %p)\n",
@@ -4158,10 +4227,15 @@ LsarRetrievePrivateData(
     if (!PolicyObject->Trusted && LsapIsMachineSecretName(KeyName))
         return STATUS_ACCESS_DENIED;
 
+    /* The key name is the counted name, never read beyond its Length */
+    Status = LsapCaptureObjectName(KeyName, &Name);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     /* Open the secret object */
     Status = LsapOpenDbObject(PolicyObject,
                               L"Secrets",
-                              KeyName->Buffer,
+                              Name,
                               LsaDbSecretObject,
                               0,
                               PolicyObject->Trusted,
@@ -4221,6 +4295,8 @@ done:
             midl_user_free(EncCurrentValue);
         }
     }
+
+    LsapFreeObjectName(Name);
 
     if (CurrentValue != NULL)
         LsapFreeSecretValue(CurrentValue, CurrentValueLength);

@@ -3062,6 +3062,22 @@ CmpParseKey(IN PVOID ParseObject,
 
     Status = CmpParseKeyWorker(ParseObject, ObjectType, AccessState, AccessMode, Attributes,
                                CompleteName, RemainingName, Context, SecurityQos, Object);
+
+    /* A user-mode open of a Perflib language key: flag the key that was found (the open path tells the
+       caller; it does not look the key up again by its handle) */
+    if (Status == STATUS_SUCCESS && *Object && Context)
+    {
+        PCM_PARSE_CONTEXT PerflibContext = Context;
+        PCM_KEY_BODY PerflibBody = *Object;
+
+        if (PerflibContext->CheckPerflibText &&
+            PerflibBody->KeyControlBlock &&
+            CmpIsPerflibTextKey(PerflibBody->KeyControlBlock))
+        {
+            PerflibBody->PerflibText = TRUE;
+            PerflibContext->PerflibText = TRUE;
+        }
+    }
 #ifdef BUILD_WOW64_ENABLED
     /* Remember the view of every key that was opened or created, for the
      * relative opens that start from its handle. The view was settled

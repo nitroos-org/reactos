@@ -98,24 +98,6 @@ UserGetMonitorObject(IN HMONITOR hMonitor)
  * Return value
  *   PMONITOR
  */
-/* A number that changes when the work area of any monitor changes (every monitor's work area folded in): a caller that
-   wants to know whether SPI_SETWORKAREA changed something compares it before and after, for whichever monitor it set */
-ULONG FASTCALL
-UserGetWorkAreasStamp(VOID)
-{
-    PMONITOR pMonitor;
-    ULONG Stamp = 0;
-
-    for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pMonitor->pMonitorNext)
-    {
-        Stamp = Stamp * 31 + (ULONG)pMonitor->rcWork.left;
-        Stamp = Stamp * 31 + (ULONG)pMonitor->rcWork.top;
-        Stamp = Stamp * 31 + (ULONG)pMonitor->rcWork.right;
-        Stamp = Stamp * 31 + (ULONG)pMonitor->rcWork.bottom;
-    }
-    return Stamp;
-}
-
 PMONITOR NTAPI
 UserGetPrimaryMonitor(VOID)
 {
