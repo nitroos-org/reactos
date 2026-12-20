@@ -269,6 +269,7 @@ extern void func_SecurityAccessMask(void);
 extern void func_Win10Exports(void);
 extern void func_TreeSetNamedSecurityInfo(void);
 extern void func_ControlServiceEx(void);
+extern void func_WinregStubs(void);
 extern void func_ServiceLoadedDriverStatus(void);
 extern void func_LsaLookupSids2(void);
 
@@ -540,6 +541,7 @@ const struct test winetest_testlist[] =
     { "Win10Exports", func_Win10Exports },
     { "TreeSetNamedSecurityInfo", func_TreeSetNamedSecurityInfo },
     { "ControlServiceEx", func_ControlServiceEx },
+    { "WinregStubs", func_WinregStubs },
     { "ServiceLoadedDriverStatus", func_ServiceLoadedDriverStatus },
     { "LsaLookupSids2", func_LsaLookupSids2 },
     { 0, 0 }

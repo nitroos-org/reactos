@@ -9,6 +9,9 @@ add_rpc_files(client
     ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/eventlogrpc.idl
     ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/eventlogrpc.acf)
 
+# The client side of the winreg interface, for the raw calls of WinregStubs
+add_rpc_files(client ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/winreg.idl)
+
 list(APPEND SOURCE
     AccessCheckAuditAlarm.c
     AccessCheckAuditAlarmArgs.c
@@ -75,6 +78,7 @@ list(APPEND SOURCE
     EventLogCallerAccess.c
     EventLogCountedNames.c
     EventLogNullNames.c
+    WinregStubs.c
     ReportEventNullArray.c
     ReportEventNullStrings.c
     AnonymousLocalServers.c
@@ -259,6 +263,8 @@ list(APPEND PCH_SKIP_SOURCE
     ServiceRequestChecksRpc.c
     ScmContextHandleKindsRpc.c
     EventLogNamesRpc.c
+    WinregStubsRpc.c
+    ${CMAKE_CURRENT_BINARY_DIR}/winreg_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/svcctl_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/eventlogrpc_c.c
     Saferi.c
