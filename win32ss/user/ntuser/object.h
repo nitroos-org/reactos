@@ -14,6 +14,7 @@ PVOID FASTCALL UserCreateObject(PUSER_HANDLE_TABLE ht, struct _DESKTOP* pDesktop
 BOOL FASTCALL UserDeleteObject(HANDLE h, HANDLE_TYPE type );
 PVOID UserGetObject(PUSER_HANDLE_TABLE ht, HANDLE handle, HANDLE_TYPE type );
 PVOID UserGetObjectNoErr(PUSER_HANDLE_TABLE, HANDLE, HANDLE_TYPE);
+PVOID UserGetObjectNoJob(PUSER_HANDLE_TABLE, HANDLE, HANDLE_TYPE);
 /* Entries of the user handle table of a session: what the low word of a handle can address (index << 1 from
    FIRST_USER_HANDLE; 32744), as many as one block of the global USER heap holds (the heap takes a block of 0x7F000
    bytes at most: 21162 entries of 24 bytes on amd64, all 32744 of 12 bytes on i386), opened in steps of

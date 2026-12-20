@@ -3454,7 +3454,8 @@ co_WinPosSearchChildren(
    IN PWND ScopeWin,
    IN POINT *Point,
    IN OUT USHORT *HitTest,
-   IN BOOL Ignore
+   IN BOOL Ignore,
+   IN BOOL Routing
    )
 {
     HWND *List, *phWnd;
@@ -3503,12 +3504,12 @@ co_WinPosSearchChildren(
             UserHoldPoolCo(List, USERTAG_WINDOWLIST, &HeldList);
             for (phWnd = List; *phWnd; ++phWnd)
             {
-                if (!(pwndChild = ValidateHwndNoErr(*phWnd)))
+                if (!(pwndChild = Routing ? ValidateHwndNoJob(*phWnd) : ValidateHwndNoErr(*phWnd)))
                 {
                     continue;
                 }
 
-                pwndChild = co_WinPosSearchChildren(pwndChild, Point, HitTest, Ignore);
+                pwndChild = co_WinPosSearchChildren(pwndChild, Point, HitTest, Ignore, Routing);
 
                 if (pwndChild != NULL)
                 {
@@ -3558,7 +3559,8 @@ co_WinPosWindowFromPoint(
    IN PWND ScopeWin,
    IN POINT *WinPoint,
    IN OUT USHORT* HitTest,
-   IN BOOL Ignore)
+   IN BOOL Ignore,
+   IN BOOL Routing)
 {
    PWND Window;
    POINT Point = *WinPoint;
@@ -3577,7 +3579,7 @@ co_WinPosWindowFromPoint(
    ASSERT_REFS_CO(ScopeWin);
    UserRefObjectCo(ScopeWin, &Ref);
 
-   Window = co_WinPosSearchChildren(ScopeWin, &Point, HitTest, Ignore);
+   Window = co_WinPosSearchChildren(ScopeWin, &Point, HitTest, Ignore, Routing);
 
    UserDerefObjectCo(ScopeWin);
    if (Window)
@@ -4544,7 +4546,7 @@ NtUserWindowFromPoint(LONG X, LONG Y)
       UserRefObjectCo(DesktopWindow, &Ref);
 
       //pti = PsGetCurrentThreadWin32Thread();
-      Window = co_WinPosWindowFromPoint(DesktopWindow, &pt, &hittest, FALSE);
+      Window = co_WinPosWindowFromPoint(DesktopWindow, &pt, &hittest, FALSE, FALSE);
       if (Window)
       {
          Ret = UserHMGetHandle(Window);

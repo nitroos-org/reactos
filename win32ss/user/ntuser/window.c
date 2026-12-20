@@ -168,6 +168,22 @@ PWND FASTCALL ValidateHwndNoErr(HWND hWnd)
     return Window;
 }
 
+/* ValidateHwndNoErr for the system walking the window tree on its own account (input routing):
+   the job handle limit of the process whose thread runs the walk does not hide windows from it */
+PWND FASTCALL ValidateHwndNoJob(HWND hWnd)
+{
+    PWND Window;
+
+    if (!hWnd)
+        return NULL;
+
+    Window = (PWND)UserGetObjectNoJob(gHandleTable, hWnd, TYPE_WINDOW);
+    if (!Window || (Window->state & WNDS_DESTROYED))
+        return NULL;
+
+    return Window;
+}
+
 /* Temp HACK */
 PWND FASTCALL UserGetWindowObject(HWND hWnd)
 {

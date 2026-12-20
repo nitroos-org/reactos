@@ -55,6 +55,7 @@ extern BOOL g_bWindowSnapEnabled;
   PsGetProcessId(WndObj->head.pti->ppi->peProcess)
 
 PWND FASTCALL ValidateHwndNoErr(HWND);
+PWND FASTCALL ValidateHwndNoJob(HWND);
 BOOL FASTCALL UserUpdateUiState(PWND Wnd, WPARAM wParam);
 BOOL FASTCALL IntIsWindow(HWND hWnd);
 HWND* FASTCALL IntWinListChildren(PWND Window);

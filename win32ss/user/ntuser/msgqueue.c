@@ -579,6 +579,28 @@ MsqWakeQueue(PTHREADINFO pti, DWORD MessageBits, BOOL KeyEvent)
    }
 }
 
+/*
+ * A hardware message of a queue that several threads share is posted to the thread that created the queue (ptiMouse),
+ * which is woken for it. The window it is for can be one of another thread (a child window made by another process
+ * has its thread attached to the queue): that thread sleeps until something else wakes it, and the thread that was woken
+ * leaves the message for it. Wake the thread of the window. Its wake count is raised only if its bit is not set yet: the
+ * thread that takes the message gives one count back, and the woken thread can leave the message more than once.
+ */
+static VOID FASTCALL
+MsqWakeHardwareTarget(PTHREADINFO ptiTarget, DWORD MessageBits)
+{
+   if (ptiTarget->TIF_flags & TIF_INCLEANUP || !ptiTarget->pcti || !ptiTarget->pEventQueueServer)
+      return;
+
+   if (!(ptiTarget->pcti->fsWakeBits & MessageBits))
+   {
+      MsqWakeQueue(ptiTarget, MessageBits, TRUE);
+      return;
+   }
+   ptiTarget->pcti->fsChangeBits |= MessageBits;
+   KeSetEvent(ptiTarget->pEventQueueServer, IO_MOUSE_INCREMENT, FALSE);
+}
+
 /* A count that is already zero stays zero, so an extra clear cannot wrap it and leave the bit set for good */
 static BOOL FASTCALL
 DropQBitCount(DWORD *pCount)
@@ -2037,7 +2059,7 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
         /*
            Start with null window. See wine win.c:test_mouse_input:WM_COMMAND tests.
         */
-        pwndMsg = co_WinPosWindowFromPoint( NULL, &msg->pt, &hittest, FALSE);
+        pwndMsg = co_WinPosWindowFromPoint( NULL, &msg->pt, &hittest, FALSE, TRUE);
     }
 
     TRACE("Got mouse message for %p, hittest: 0x%x\n", msg->hwnd, hittest);
@@ -2059,6 +2081,8 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
         // This is not for us and we should leave so the other thread can check for messages!!!
         *NotForUs = TRUE;
         *RemoveMessages = FALSE;
+        /* ... which sleeps, if nothing else wakes it: the message was posted to (and woke) another thread of the queue */
+        MsqWakeHardwareTarget(pwndMsg->head.pti, msg->message == WM_MOUSEMOVE ? QS_MOUSEMOVE : QS_MOUSEBUTTON);
         return FALSE;
     }
 

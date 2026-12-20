@@ -296,6 +296,7 @@ extern void func_WinEventHook(void);
 extern void func_WinEventInContext(void);
 extern void func_WinEventQueueLimit(void);
 extern void func_WinEventWow64(void);
+extern void func_MouseCrossProcess(void);
 extern void func_XprocMessages(void);
 extern void func_WindowStationAtomFailure(void);
 extern void func_WindowStationLeak(void);
@@ -640,6 +641,7 @@ const struct test winetest_testlist[] =
     { "WinEventInContext", func_WinEventInContext },
     { "WinEventQueueLimit", func_WinEventQueueLimit },
     { "WinEventWow64", func_WinEventWow64 },
+    { "MouseCrossProcess", func_MouseCrossProcess },
     { "XprocMessages", func_XprocMessages },
     { "WindowStationAtomFailure", func_WindowStationAtomFailure },
     { "WindowStationLeak", func_WindowStationLeak },
