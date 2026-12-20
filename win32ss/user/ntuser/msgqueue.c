@@ -940,6 +940,70 @@ MsqHasDdeData(PUSER_MESSAGE Message)
           Message->Msg.message >= WM_DDE_FIRST && Message->Msg.message <= WM_DDE_LAST;
 }
 
+/*
+ * The first PM_NOREMOVE peek of a posted DDE message unpacks its data for this thread, so that every later look and
+ * the removal see the same lParam. Before the unpack (which calls back with the lock released) the data leaves the
+ * queued message: its ExtraInfo goes to DdeUnpacking, so that nothing in the queue frees or unpacks it meanwhile.
+ * FALSE: no queued message of this thread carries that data.
+ */
+BOOLEAN FASTCALL
+MsqDdeTakeData(PTHREADINFO pti, LONG_PTR ExtraInfo)
+{
+   PLIST_ENTRY Entry;
+
+   for (Entry = pti->PostedMessagesListHead.Flink; Entry != &pti->PostedMessagesListHead; Entry = Entry->Flink)
+   {
+      PUSER_MESSAGE Message = CONTAINING_RECORD(Entry, USER_MESSAGE, ListEntry);
+      if (Message->ExtraInfo == ExtraInfo && MsqHasDdeData(Message))
+      {
+         Message->DdeUnpacking = ExtraInfo;
+         Message->ExtraInfo = 0;
+         return TRUE;
+      }
+   }
+   return FALSE;
+}
+
+/* After the unpack: the message, if it is still queued, carries the unpacked lParam from now on */
+VOID FASTCALL
+MsqDdeSetUnpacked(PTHREADINFO pti, LONG_PTR Data, LPARAM lParam)
+{
+   PLIST_ENTRY Entry;
+
+   for (Entry = pti->PostedMessagesListHead.Flink; Entry != &pti->PostedMessagesListHead; Entry = Entry->Flink)
+   {
+      PUSER_MESSAGE Message = CONTAINING_RECORD(Entry, USER_MESSAGE, ListEntry);
+      if (Message->DdeUnpacking == Data)
+      {
+         Message->Msg.lParam = lParam;
+         Message->DdeUnpacking = 0;
+         return;
+      }
+   }
+}
+
+/* After an unpack that failed: the message, if it is still queued, leaves the queue undelivered, as it does when the
+   unpack fails at its removal */
+VOID FASTCALL
+MsqDdeDropUnpacking(PTHREADINFO pti, LONG_PTR Data)
+{
+   PLIST_ENTRY Entry;
+
+   for (Entry = pti->PostedMessagesListHead.Flink; Entry != &pti->PostedMessagesListHead; Entry = Entry->Flink)
+   {
+      PUSER_MESSAGE Message = CONTAINING_RECORD(Entry, USER_MESSAGE, ListEntry);
+      if (Message->DdeUnpacking == Data)
+      {
+         DWORD QS_Flags = Message->QS_Flags;
+
+         Message->DdeUnpacking = 0;
+         MsqDestroyMessage(Message);
+         ClearMsgBitsMask(pti, QS_Flags);
+         return;
+      }
+   }
+}
+
 VOID FASTCALL
 MsqDestroyMessage(PUSER_MESSAGE Message)
 {

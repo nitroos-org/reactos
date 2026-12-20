@@ -1985,15 +1985,33 @@ co_IntGetPeekMessage( PMSG pMsg,
                ASSERT(FindMsgMemory(pMsg->message) == NULL);
            }
 
-           /* The get hook unpacks the data the post attached to a DDE message for the receiving process. It runs when
-              the message leaves the queue; a peek that leaves the message queued returns it as posted */
+           /* The get hook unpacks the data the post attached to a DDE message for the receiving process, once: at the
+              first look at the message. A removal runs it (the data left the queue with the message); the first
+              PM_NOREMOVE peek takes the data out of the queued message, unpacks it, and leaves the unpacked lParam in
+              the message, so that every later look and the removal return the same lParam. A message whose data
+              cannot be unpacked is not returned, at a peek as at the removal: it leaves the queue, a PeekMessage
+              returns no message for this call, and a GetMessage goes on */
            if ( pMsg->message >= WM_DDE_FIRST && pMsg->message <= WM_DDE_LAST && (RemoveMsg & PM_REMOVE) )
            {
               if (!IntDdeGetMessageHook(pMsg, ExtraInfo))
               {
                  TRACE("DDE Get return ERROR\n");
+                 Present = FALSE;
                  continue;
               }
+           }
+           else if ( pMsg->message >= WM_DDE_FIRST && pMsg->message <= WM_DDE_LAST && pMsg->message != WM_DDE_TERMINATE &&
+                     ExtraInfo && MsqDdeTakeData(pti, ExtraInfo) )
+           {
+              /* the hook frees the data in every case */
+              if (!IntDdeGetMessageHook(pMsg, ExtraInfo))
+              {
+                 TRACE("DDE Get return ERROR\n");
+                 MsqDdeDropUnpacking(pti, ExtraInfo);
+                 Present = FALSE;
+                 continue;
+              }
+              MsqDdeSetUnpacked(pti, ExtraInfo, pMsg->lParam);
            }
 
            if (pMsg->message != WM_PAINT && pMsg->message != WM_QUIT)
