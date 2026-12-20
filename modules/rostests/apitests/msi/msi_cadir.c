@@ -364,3 +364,47 @@ UINT WINAPI Pause(MSIHANDLE hInstall)
     Sleep(1000 * wcstoul(szSeconds, NULL, 10));
     return ERROR_SUCCESS;
 }
+
+/*
+ * Deferred custom action of the SxsBeforeDeferred test: builds an activation context from the manifest named by
+ * CustomActionData, which depends on the side-by-side assembly the same package installs. It fails the action
+ * (ERROR_INSTALL_FAILURE) when that assembly cannot be found, and writes the result ("ok" or the error number) to the
+ * manifest's path with ".result" appended.
+ */
+UINT WINAPI CheckSxsDependency(MSIHANDLE hInstall)
+{
+    WCHAR szManifest[MAX_PATH], szResult[MAX_PATH + 8];
+    char szText[32];
+    DWORD cch = ARRAYSIZE(szManifest), dwError = ERROR_SUCCESS, cbWritten;
+    ACTCTXW ActCtx = { sizeof(ActCtx) };
+    HANDLE hActCtx, hFile;
+
+    szManifest[0] = UNICODE_NULL;
+    MsiGetPropertyW(hInstall, L"CustomActionData", szManifest, &cch);
+    ActCtx.lpSource = szManifest;
+    hActCtx = CreateActCtxW(&ActCtx);
+    if (hActCtx == INVALID_HANDLE_VALUE)
+        dwError = GetLastError();
+    else
+        ReleaseActCtx(hActCtx);
+
+    lstrcpyW(szResult, szManifest);
+    lstrcatW(szResult, L".result");
+    if (dwError == ERROR_SUCCESS)
+        lstrcpyA(szText, "ok");
+    else
+        sprintf(szText, "%lu", dwError);
+    hFile = CreateFileW(szResult, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile != INVALID_HANDLE_VALUE)
+    {
+        WriteFile(hFile, szText, lstrlenA(szText), &cbWritten, NULL);
+        CloseHandle(hFile);
+    }
+    return dwError == ERROR_SUCCESS ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
+}
+
+/* Custom action of the SxsRollback tests: fails, so that the installation (or the removal) is rolled back */
+UINT WINAPI FailInstall(MSIHANDLE hInstall)
+{
+    return ERROR_INSTALL_FAILURE;
+}

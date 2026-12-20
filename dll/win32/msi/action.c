@@ -5721,7 +5721,6 @@ static BOOL is_full_uninstall( MSIPACKAGE *package )
 static UINT ACTION_InstallFinalize(MSIPACKAGE *package)
 {
     UINT rc;
-    MSIFILE *file;
     MSIFILEPATCH *patch;
 
     /* first do the same as an InstallExecute */
@@ -5729,22 +5728,9 @@ static UINT ACTION_InstallFinalize(MSIPACKAGE *package)
     if (rc != ERROR_SUCCESS)
         return rc;
 
-    /* install global assemblies */
-    LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
-    {
-        MSICOMPONENT *comp = file->Component;
-
-        if (!msi_is_global_assembly( comp ) || (file->state != msifs_missing && file->state != msifs_overwrite))
-            continue;
-
-        rc = msi_install_assembly( package, comp );
-        if (rc != ERROR_SUCCESS)
-        {
-            ERR("Failed to install assembly\n");
-            return ERROR_INSTALL_FAILURE;
-        }
-        file->state = msifs_installed;
-    }
+    /* global assemblies that InstallFiles did not install (a package without it) */
+    if ((rc = msi_install_global_assemblies( package )) != ERROR_SUCCESS)
+        return rc;
 
     /* patch global assemblies */
     LIST_FOR_EACH_ENTRY( patch, &package->filepatches, MSIFILEPATCH, entry )

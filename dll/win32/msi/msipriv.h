@@ -559,6 +559,7 @@ typedef struct tagMSIASSEMBLY
     LPWSTR display_name;
     LPWSTR tempdir;
     BOOL clr_version[CLR_VERSION_MAX];
+    BOOL store_checked; /* msi_install_global_assemblies looked whether the store had it before this install */
 } MSIASSEMBLY;
 
 typedef struct tagMSICOMPONENT
@@ -1137,7 +1138,9 @@ extern UINT msi_create_empty_local_file(LPWSTR path, LPCWSTR suffix);
 extern UINT msi_set_sourcedir_props(MSIPACKAGE *package, BOOL replace);
 extern MSIASSEMBLY *msi_load_assembly(MSIPACKAGE *, MSICOMPONENT *);
 extern UINT msi_install_assembly(MSIPACKAGE *, MSICOMPONENT *);
+extern UINT msi_install_global_assemblies(MSIPACKAGE *);
 extern UINT msi_uninstall_assembly(MSIPACKAGE *, MSICOMPONENT *);
+extern int msi_win32_assembly_in_store(MSIPACKAGE *, MSICOMPONENT *);
 extern void msi_destroy_assembly_caches(MSIPACKAGE *);
 extern BOOL msi_is_global_assembly(MSICOMPONENT *);
 extern IAssemblyEnum *msi_create_assembly_enum(MSIPACKAGE *, const WCHAR *);
@@ -1190,6 +1193,7 @@ extern DWORD msi_get_file_version_info( MSIPACKAGE *, const WCHAR *, DWORD, BYTE
 extern BOOL msi_create_full_path( MSIPACKAGE *, const WCHAR * );
 extern void msi_rollback_record_file( MSIPACKAGE *, const WCHAR * );
 extern void msi_rollback_record_move( MSIPACKAGE *, const WCHAR *, const WCHAR * );
+extern void msi_rollback_record_assembly( MSIPACKAGE *, MSICOMPONENT * );
 extern void msi_rollback_record_key( MSIPACKAGE *, HKEY, const WCHAR *, REGSAM );
 extern void msi_rollback_record_value( MSIPACKAGE *, HKEY, const WCHAR *, REGSAM, const WCHAR *, const BYTE *, DWORD, DWORD );
 extern void msi_rollback_cleanup_stale( MSIPACKAGE * );
