@@ -674,18 +674,12 @@ static BOOL create_user(NET_CALL *call, WCHAR *name, const WCHAR *prefix, DWORD 
 static HRESULT as_user_ex(char **argv, const char *op, const WCHAR *user, const char *name, int count, DWORD flags,
                           const char *extra);
 
-/*
- * The users are left in place unless TASKSCHD_TEST_DELETE_USERS is set: NetUserDel fails on this system for
- * a user that logged on (SAM: no Members key) and heap errors follow in the processes around it.
- */
+/* The user is deleted in a process of its own, after the calls the user made have ended */
 static void delete_user(const WCHAR *name)
 {
-    if (getenv("TASKSCHD_TEST_DELETE_USERS"))
-    {
-        HRESULT status = as_user_ex(main_argv, "deluser", name, "-", 0, 0, "");
+    HRESULT status = as_user_ex(main_argv, "deluser", name, "-", 0, 0, "");
 
-        if (status != NERR_Success) trace("NetUserDel(%ls) failed: %lu\n", name, (DWORD)status);
-    }
+    ok(status == NERR_Success, "NetUserDel(%ls) failed: %lu\n", name, (DWORD)status);
 }
 
 /* the child: log the user on, impersonate it, make one kind of call, exit with its HRESULT or count */
@@ -981,8 +975,66 @@ static NET_API_STATUS admins_member(PSID sid, BOOL add)
 }
 
 /*
+ * The accounts of an earlier run that did not get to delete them (it was ended by a time limit, or the system
+ * went down): "ts", one of the letters the parts use, and hexadecimal digits. An account that is left over from
+ * the principals part may still be an administrator.
+ */
+static void remove_stale_users(void)
+{
+    LPUSER_INFO_0 users = NULL;
+    DWORD read = 0, total = 0, resume = 0, i;
+
+    if (NetUserEnum(NULL, 0, 0, (BYTE **)&users, MAX_PREFERRED_LENGTH, &read, &total, &resume) != NERR_Success)
+        return;
+    for (i = 0; i < read; i++)
+    {
+        const WCHAR *name = users[i].usri0_name, *c;
+        PSID sid;
+
+        if (wcsncmp(name, L"ts", 2) || !name[2] || !wcschr(L"ABCDP", name[2]) || !name[3])
+            continue;
+        for (c = name + 3; (*c >= L'0' && *c <= L'9') || (*c >= L'a' && *c <= L'f'); c++)
+            ;
+        if (*c)
+            continue;
+        sid = account_sid(name);
+        if (sid)
+        {
+            admins_member(sid, FALSE);
+            free(sid);
+        }
+        trace("removing the account %ls of an earlier run\n", name);
+        NetUserDel(NULL, name);
+    }
+    NetApiBufferFree(users);
+}
+
+/* the tasks of the principals part and the files they write when they run */
+static const WCHAR *principal_tasks[] = { L"\\CtlSys", L"\\CtlAdm", L"\\PatSys", L"\\PatAdm", L"\\CarSys", L"\\CarAdm" };
+static const WCHAR *principal_markers[] = { L"ctlsys", L"ctladm", L"patsys", L"patadm", L"carsys", L"caradm", L"carrun" };
+
+static void principals_cleanup(void)
+{
+    WCHAR path[100];
+    unsigned int i;
+
+    if (bind_local())
+        for (i = 0; i < ARRAYSIZE(principal_tasks); i++)
+        {
+            _snwprintf(path, ARRAYSIZE(path), FOLDER L"%s", principal_tasks[i]);
+            delete_task(path);
+        }
+    for (i = 0; i < ARRAYSIZE(principal_markers); i++) marker_delete(principal_markers[i]);
+}
+
+/* every task of the principals part fires this many seconds after the first one was made */
+#define PRINCIPALS_DELAY 20
+
+/*
  * Nobody makes the service run a task as an account that is not theirs unless they are an administrator
- * right now. Markers (C:\ts_<tag>.txt) show what ran at the start time of the tasks.
+ * right now. Markers (C:\ts_<tag>.txt) show what ran at the start time of the tasks. Whatever the checks find,
+ * the tasks, the markers, the administrator and the two accounts are gone at the end (and what an earlier run
+ * that was ended left is removed at the start).
  */
 static void test_principals(char **argv)
 {
@@ -994,16 +1046,14 @@ static void test_principals(char **argv)
     WCHAR xml[1500], start[50];
     SYSTEMTIME st;
     FILETIME ft;
-    ULARGE_INTEGER t;
-    DWORD len = ARRAYSIZE(self), wait;
-    PSID carol_sid;
+    ULARGE_INTEGER t, end;
+    DWORD len = ARRAYSIZE(self), wait, began = GetTickCount();
+    PSID carol_sid = NULL;
     HRESULT hr;
     unsigned int i;
 
     GetUserNameW(self, &len);
-    for (i = 0; i < ARRAYSIZE(never); i++) marker_delete(never[i]);
-    for (i = 0; i < ARRAYSIZE(always); i++) marker_delete(always[i]);
-    marker_delete(L"carrun");
+    principals_cleanup();
 
     if (!create_user(&pat_call, pat, L"tsP", 0)) return;
     if (!create_user(&carol_call, carol, L"tsC", 7919))
@@ -1019,17 +1069,20 @@ static void test_principals(char **argv)
     ok(hr == NERR_Success, "adding %ls to the administrators: %lu\n", carol, hr);
     if (hr != NERR_Success) goto done;
 
-    /* every task fires 100 s from now */
     GetSystemTimeAsFileTime(&ft);
     t.LowPart = ft.dwLowDateTime;
     t.HighPart = ft.dwHighDateTime;
-    t.QuadPart += 100 * 10000000ULL;
+    t.QuadPart += PRINCIPALS_DELAY * 10000000ULL;
     ft.dwLowDateTime = t.LowPart;
     ft.dwHighDateTime = t.HighPart;
     FileTimeToSystemTime(&ft, &st);
     _snwprintf(start, 50, L"%04u-%02u-%02uT%02u:%02u:%02uZ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     WideCharToMultiByte(CP_ACP, 0, start, -1, startA, sizeof(startA), NULL, NULL);
     WideCharToMultiByte(CP_ACP, 0, self, -1, principal, sizeof(principal), NULL, NULL);
+    /* the start time as it was written: the seconds are cut off */
+    SystemTimeToFileTime(&st, &ft);
+    end.LowPart = ft.dwLowDateTime;
+    end.HighPart = ft.dwHighDateTime;
 
     /* controls: an administrator's tasks, as LocalSystem and as the user that is logged on, run */
     prin_xml(xml, L"S-1-5-18", L"ctlsys", start);
@@ -1070,35 +1123,32 @@ static void test_principals(char **argv)
     ok(FAILED(hr), "demoted: Run of the LocalSystem task succeeded: 0x%lx\n", hr);
     hr = as_user(argv, "run", carol, "CarAdm", 0, 0);
     ok(FAILED(hr), "demoted: Run of the task of another account succeeded: 0x%lx\n", hr);
+    trace("the tasks were made and tried %lu ms after the start, %d s before their start time\n", GetTickCount() - began,
+          PRINCIPALS_DELAY);
 
-    /* the start time and a margin for the tasks to run */
+    /* the start time has to be ahead: a task whose start time has passed does not run */
     GetSystemTimeAsFileTime(&ft);
     t.LowPart = ft.dwLowDateTime;
     t.HighPart = ft.dwHighDateTime;
+    if (t.QuadPart + 2 * 10000000ULL > end.QuadPart)
     {
-        ULARGE_INTEGER end;
-        SystemTimeToFileTime(&st, &ft);
-        end.LowPart = ft.dwLowDateTime;
-        end.HighPart = ft.dwHighDateTime;
-        end.QuadPart += 25 * 10000000ULL;
-        if (end.QuadPart > t.QuadPart) Sleep((DWORD)((end.QuadPart - t.QuadPart) / 10000));
+        skip("the tasks took too long to make: their start time has passed\n");
+        goto done;
     }
+
+    /* wait for the start time, then for the controls (the tasks fire together), then a little for the others */
+    Sleep((DWORD)((end.QuadPart - t.QuadPart) / 10000));
+    for (wait = 0; wait < 25 && !(marker_exists(L"ctlsys") && marker_exists(L"ctladm")); wait++) Sleep(1000);
+    trace("the controls ran %lu s after the start time\n", wait);
+    Sleep(3000);
 
     for (i = 0; i < ARRAYSIZE(always); i++)
         ok(marker_exists(always[i]), "the task %ls of an administrator did not run\n", always[i]);
     for (i = 0; i < ARRAYSIZE(never); i++)
         ok(!marker_exists(never[i]), "the task %ls ran as an account that is not its registrant's\n", never[i]);
 
-    delete_task(FOLDER L"\\CtlSys");
-    delete_task(FOLDER L"\\CtlAdm");
-    delete_task(FOLDER L"\\PatSys");
-    delete_task(FOLDER L"\\PatAdm");
-    delete_task(FOLDER L"\\CarSys");
-    delete_task(FOLDER L"\\CarAdm");
-    for (i = 0; i < ARRAYSIZE(never); i++) marker_delete(never[i]);
-    for (i = 0; i < ARRAYSIZE(always); i++) marker_delete(always[i]);
-
 done:
+    principals_cleanup();
     if (carol_sid)
     {
         admins_member(carol_sid, FALSE);
@@ -1136,6 +1186,8 @@ START_TEST(TaskSchedulerSecurity)
         skip("no Task Scheduler\n");
         return;
     }
+
+    if (section("connect") || section("users") || section("principals")) remove_stale_users();
 
     /* "TaskSchedulerSecurity <name>" runs one part only */
     if (section("paths")) test_paths();
