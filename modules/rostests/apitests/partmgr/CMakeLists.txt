@@ -4,6 +4,7 @@ list(APPEND SOURCE
     GptVolumes.c
     ExtendVolume.c
     GrowPartition.c
+    MbrLayoutReadBack.c
     PartitionBounds.c
     StorDeviceNumber.c
     SetLayoutFailure.c
