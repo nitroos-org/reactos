@@ -3493,9 +3493,12 @@ co_WinPosSearchChildren(
     {
         USER_REFERENCE_ENTRY ScopeRef;
         USER_HELD_POOL_ENTRY HeldList;
+        BOOL bDestroyed;
 
-        /* The children's WM_NCHITTEST runs window procedures: the window and the list are held so that the thread
-           cleanup gives them back if the thread ends in one of them */
+        /* The children's WM_NCHITTEST runs window procedures, during which other threads destroy windows: the window
+           and the list are held so that the thread cleanup gives them back if the thread ends in one of them. The window
+           is held to the end of the walk and is not the window at the point once it is destroyed: it is not returned,
+           its thread is not looked at, and the windows after it in the list are not tested */
         UserRefObjectCo(ScopeWin, &ScopeRef);
 
         List = IntWinListChildren(ScopeWin);
@@ -3511,6 +3514,14 @@ co_WinPosSearchChildren(
 
                 pwndChild = co_WinPosSearchChildren(pwndChild, Point, HitTest, Ignore, Routing);
 
+                if (ScopeWin->state & WNDS_DESTROYED)
+                {
+                    UserFreePoolCo(&HeldList);
+                    UserDerefObjectCo(ScopeWin);
+                    *HitTest = HTNOWHERE;
+                    return NULL;
+                }
+
                 if (pwndChild != NULL)
                 {
                     /* We found a window. Don't send any more WM_NCHITTEST messages */
@@ -3521,7 +3532,13 @@ co_WinPosSearchChildren(
             }
             UserFreePoolCo(&HeldList);
         }
+        bDestroyed = !!(ScopeWin->state & WNDS_DESTROYED);
         UserDerefObjectCo(ScopeWin);
+        if (bDestroyed)
+        {
+            *HitTest = HTNOWHERE;
+            return NULL;
+        }
     }
 
     if (ScopeWin->head.pti == PsGetCurrentThreadWin32Thread())
