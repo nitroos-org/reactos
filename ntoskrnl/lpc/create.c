@@ -200,8 +200,8 @@ LpcpCreatePort(OUT PHANDLE PortHandle,
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
-            /* An exception happened, close the opened handle */
-            ObCloseHandle(Handle, PreviousMode);
+            /* The handle is in the caller's table: another thread of it may have closed the value and had it
+               reused by now, so it is not closed by its value here. The caller gets the exception code. */
             Status = _SEH2_GetExceptionCode();
         }
         _SEH2_END;
