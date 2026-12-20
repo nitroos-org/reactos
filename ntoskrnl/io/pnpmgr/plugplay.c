@@ -563,10 +563,10 @@ IopGetDeviceProperty(PPLUGPLAY_CONTROL_PROPERTY_DATA PropertyData)
     ULONG Property;
     DEVICE_REGISTRY_PROPERTY DeviceProperty;
     PVOID Buffer;
+    PVOID UserBuffer;
     NTSTATUS Status;
 
     DPRINT("IopGetDeviceProperty() called\n");
-    DPRINT("Device name: %wZ\n", &PropertyData->DeviceInstance);
 
     Status = IopCaptureUnicodeString(&DeviceInstance, &PropertyData->DeviceInstance);
     if (!NT_SUCCESS(Status))
@@ -574,11 +574,14 @@ IopGetDeviceProperty(PPLUGPLAY_CONTROL_PROPERTY_DATA PropertyData)
         return Status;
     }
 
+    DPRINT("Device name: %wZ\n", &DeviceInstance);
+
     _SEH2_TRY
     {
         Property = PropertyData->Property;
         BufferSize = PropertyData->BufferSize;
-        ProbeForWrite(PropertyData->Buffer,
+        UserBuffer = PropertyData->Buffer;
+        ProbeForWrite(UserBuffer,
                       BufferSize,
                       sizeof(UCHAR));
     }
@@ -799,7 +802,7 @@ IopGetDeviceProperty(PPLUGPLAY_CONTROL_PROPERTY_DATA PropertyData)
     {
         _SEH2_TRY
         {
-            RtlCopyMemory(PropertyData->Buffer, Buffer, BufferSize);
+            RtlCopyMemory(UserBuffer, Buffer, BufferSize);
             PropertyData->BufferSize = BufferSize;
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -826,9 +829,9 @@ IopGetRelatedDevice(PPLUGPLAY_CONTROL_RELATED_DEVICE_DATA RelatedDeviceData)
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG Relation = 0;
     ULONG MaximumLength = 0;
+    PWCHAR UserInstance = NULL;
 
     DPRINT("IopGetRelatedDevice() called\n");
-    DPRINT("Device name: %wZ\n", &RelatedDeviceData->TargetDeviceInstance);
 
     Status = IopCaptureUnicodeString(&TargetDeviceInstance, &RelatedDeviceData->TargetDeviceInstance);
     if (!NT_SUCCESS(Status))
@@ -836,11 +839,14 @@ IopGetRelatedDevice(PPLUGPLAY_CONTROL_RELATED_DEVICE_DATA RelatedDeviceData)
         return Status;
     }
 
+    DPRINT("Device name: %wZ\n", &TargetDeviceInstance);
+
     _SEH2_TRY
     {
         Relation = RelatedDeviceData->Relation;
         MaximumLength = RelatedDeviceData->RelatedDeviceInstanceLength;
-        ProbeForWrite(RelatedDeviceData->RelatedDeviceInstance,
+        UserInstance = RelatedDeviceData->RelatedDeviceInstance;
+        ProbeForWrite(UserInstance,
                       MaximumLength,
                       sizeof(WCHAR));
     }
@@ -939,7 +945,7 @@ IopGetRelatedDevice(PPLUGPLAY_CONTROL_RELATED_DEVICE_DATA RelatedDeviceData)
     /* Copy related device instance name */
     _SEH2_TRY
     {
-        RtlCopyMemory(RelatedDeviceData->RelatedDeviceInstance,
+        RtlCopyMemory(UserInstance,
                       RelatedInstancePath.Buffer,
                       RelatedInstancePath.Length);
         RelatedDeviceData->RelatedDeviceInstanceLength = RelatedInstancePath.Length;
@@ -1151,10 +1157,6 @@ IopGetDeviceRelations(PPLUGPLAY_CONTROL_DEVICE_RELATIONS_DATA RelationsData)
     NTSTATUS Status = STATUS_SUCCESS;
 
     DPRINT1("IopGetDeviceRelations() called\n");
-    DPRINT1("Device name: %wZ\n", &RelationsData->DeviceInstance);
-    DPRINT("Relations: %lu\n", RelationsData->Relations);
-    DPRINT("BufferSize: %lu\n", RelationsData->BufferSize);
-    DPRINT("Buffer: %p\n", RelationsData->Buffer);
 
     _SEH2_TRY
     {
@@ -1176,6 +1178,11 @@ IopGetDeviceRelations(PPLUGPLAY_CONTROL_DEVICE_RELATIONS_DATA RelationsData)
         DPRINT1("IopCaptureUnicodeString() failed (Status 0x%08lx)\n", Status);
         return Status;
     }
+
+    DPRINT1("Device name: %wZ\n", &DeviceInstance);
+    DPRINT("Relations: %lu\n", Relations);
+    DPRINT("BufferSize: %lu\n", BufferSize);
+    DPRINT("Buffer: %p\n", Buffer);
 
     /* Get the device object */
     DeviceObject = IopGetDeviceObjectFromDeviceInstance(&DeviceInstance);
@@ -1267,7 +1274,7 @@ IopGetDeviceRelations(PPLUGPLAY_CONTROL_DEVICE_RELATIONS_DATA RelationsData)
         if (RequiredSize > 0)
             RequiredSize += sizeof(WCHAR);
 
-        DPRINT("BufferSize: %lu  RequiredSize: %lu\n", RelationsData->BufferSize, RequiredSize);
+        DPRINT("BufferSize: %lu  RequiredSize: %lu\n", BufferSize, RequiredSize);
 
         RelationsData->BufferSize = RequiredSize;
     }
@@ -1299,13 +1306,14 @@ IopGetDeviceDepth(PPLUGPLAY_CONTROL_DEPTH_DATA DepthData)
     NTSTATUS Status = STATUS_SUCCESS;
 
     DPRINT("IopGetDeviceDepth() called\n");
-    DPRINT("Device name: %wZ\n", &DepthData->DeviceInstance);
 
     Status = IopCaptureUnicodeString(&DeviceInstance, &DepthData->DeviceInstance);
     if (!NT_SUCCESS(Status))
     {
         return Status;
     }
+
+    DPRINT("Device name: %wZ\n", &DeviceInstance);
 
     /* Get the device object */
     DeviceObject = IopGetDeviceObjectFromDeviceInstance(&DeviceInstance);
@@ -1441,24 +1449,28 @@ PiControlQueryRemoveDevice(
     {
         _SEH2_TRY
         {
+            /* The name buffer and its length are read once; the probe and the writes use those */
+            PWCHAR UserVetoName = *(PWCHAR volatile *)&ControlData->VetoName;
+            ULONG UserNameLength = *(volatile ULONG *)&ControlData->NameLength;
+
             ControlData->VetoType = VetoContext.VetoType;
 
-            if (ControlData->VetoName != NULL && ControlData->NameLength > 0)
+            if (UserVetoName != NULL && UserNameLength > 0)
             {
                 SIZE_T VetoNameChars = wcslen(VetoContext.VetoName) + 1;
 
-                if (VetoNameChars > ControlData->NameLength)
-                    VetoNameChars = ControlData->NameLength;
+                if (VetoNameChars > UserNameLength)
+                    VetoNameChars = UserNameLength;
 
-                ProbeForWrite(ControlData->VetoName,
+                ProbeForWrite(UserVetoName,
                               VetoNameChars * sizeof(WCHAR),
                               sizeof(WCHAR));
 
-                RtlCopyMemory(ControlData->VetoName,
+                RtlCopyMemory(UserVetoName,
                               VetoContext.VetoName,
                               VetoNameChars * sizeof(WCHAR));
 
-                ControlData->VetoName[VetoNameChars - 1] = UNICODE_NULL;
+                UserVetoName[VetoNameChars - 1] = UNICODE_NULL;
             }
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
