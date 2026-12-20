@@ -188,6 +188,14 @@ NtVdmControl(IN ULONG ControlCode,
 
         case VdmInitialize:
 
+            /* Only kernel-mode callers set up the VDM address space (the previous mode is
+               kept by the system, no caller memory is read) */
+            if (ExGetPreviousMode() != KernelMode)
+            {
+                Status = STATUS_INVALID_SYSTEM_SERVICE;
+                break;
+            }
+
             /* Call the init sub-function */
             Status = VdmpInitialize(ControlData);
             break;
