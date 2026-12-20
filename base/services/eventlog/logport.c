@@ -22,7 +22,77 @@ static HANDLE ConnectPortHandle = NULL;
 static HANDLE MessagePortHandle = NULL;
 extern BOOL onLiveCD;
 
+/* The kernel sends its error log packets from a system worker thread. */
+#define SYSTEM_PROCESS_ID   4
+
 /* FUNCTIONS ****************************************************************/
+
+/*
+ * Check that every offset, length and count in an error log datagram lies
+ * inside the data that was received. DataLength is the number of bytes that
+ * follow the PORT_MESSAGE header.
+ */
+static BOOLEAN
+IsValidErrorMessage(
+    _In_ PELF_API_MSG Message,
+    _In_ ULONG DataLength,
+    _Out_ PULONG NumberOfStrings)
+{
+    const ULONG Prefix = FIELD_OFFSET(ELF_API_MSG, IoErrorMessage) -
+                         FIELD_OFFSET(ELF_API_MSG, Unknown[0]);
+    const ULONG HeaderLength = FIELD_OFFSET(IO_ERROR_LOG_MESSAGE, EntryData.DumpData);
+    PIO_ERROR_LOG_MESSAGE ErrorMessage = &Message->IoErrorMessage;
+    ULONG MsgLength, Offset, Length, i;
+    PWCHAR Chars;
+
+    if (DataLength > PORT_MAXIMUM_MESSAGE_LENGTH - sizeof(PORT_MESSAGE))
+        return FALSE;
+    if (DataLength < Prefix + HeaderLength)
+        return FALSE;
+    MsgLength = DataLength - Prefix;
+
+    /* Dump data */
+    if (ErrorMessage->EntryData.DumpDataSize > MsgLength - HeaderLength)
+        return FALSE;
+
+    /* Driver name (the length counts the terminating NULL) */
+    Length = ErrorMessage->DriverNameLength;
+    if (Length > sizeof(UNICODE_NULL))
+    {
+        Offset = ErrorMessage->DriverNameOffset;
+        if ((Length & 1) || (Offset & 1) || Offset > MsgLength || Length > MsgLength - Offset)
+            return FALSE;
+        Chars = (PWCHAR)((ULONG_PTR)ErrorMessage + Offset);
+        if (Chars[Length / sizeof(WCHAR) - 1] != UNICODE_NULL)
+            return FALSE;
+    }
+
+    /* Strings: the kernel cuts the strings of a packet that does not fit, so only the strings that end with a
+       NULL inside the message are counted */
+    *NumberOfStrings = 0;
+    if (ErrorMessage->EntryData.NumberOfStrings != 0)
+    {
+        Offset = ErrorMessage->EntryData.StringOffset;
+        if ((Offset & 1) || Offset > MsgLength)
+            return FALSE;
+        Length = (MsgLength - Offset) / sizeof(WCHAR); /* characters left */
+        Chars = (PWCHAR)((ULONG_PTR)ErrorMessage + Offset);
+        for (i = 0; i < ErrorMessage->EntryData.NumberOfStrings; i++)
+        {
+            ULONG n = 0;
+            while (n < Length && Chars[n] != UNICODE_NULL)
+                n++;
+            if (n == Length)
+                break;
+            n++;
+            Chars += n;
+            Length -= n;
+            (*NumberOfStrings)++;
+        }
+    }
+
+    return TRUE;
+}
 
 NTSTATUS WINAPI PortThreadRoutine(PVOID Param)
 {
@@ -50,6 +120,7 @@ NTSTATUS InitLogPort(VOID)
     UNICODE_STRING PortName = RTL_CONSTANT_STRING(ELF_PORT_NAME);
     OBJECT_ATTRIBUTES ObjectAttributes;
     PORT_MESSAGE Request;
+    HANDLE RefusedPortHandle;
 
     ConnectPortHandle = NULL;
     MessagePortHandle = NULL;
@@ -67,11 +138,27 @@ NTSTATUS InitLogPort(VOID)
         goto ByeBye;
     }
 
-    Status = NtListenPort(ConnectPortHandle, &Request);
-    if (!NT_SUCCESS(Status))
+    for (;;)
     {
-        DPRINT1("NtListenPort() failed (Status %lx)\n", Status);
-        goto ByeBye;
+        Status = NtListenPort(ConnectPortHandle, &Request);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("NtListenPort() failed (Status %lx)\n", Status);
+            goto ByeBye;
+        }
+
+        /* Only the kernel (System process) reports driver errors on this port */
+        if (Request.ClientId.UniqueProcess == (HANDLE)(ULONG_PTR)SYSTEM_PROCESS_ID)
+            break;
+
+        DPRINT1("Refusing a connection from process %p\n", Request.ClientId.UniqueProcess);
+        Status = NtAcceptConnectPort(&RefusedPortHandle, ConnectPortHandle,
+                                     &Request, FALSE, NULL, NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            /* The client is gone already; the port stays open for the kernel */
+            DPRINT1("NtAcceptConnectPort(FALSE) failed (Status %lx)\n", Status);
+        }
     }
 
     Status = NtAcceptConnectPort(&MessagePortHandle, ConnectPortHandle,
@@ -110,7 +197,7 @@ NTSTATUS ProcessPortMessage(VOID)
     PIO_ERROR_LOG_MESSAGE ErrorMessage;
     PEVENTLOGRECORD LogBuffer;
     SIZE_T RecSize;
-    ULONG Time;
+    ULONG Time, NumberOfStrings;
     USHORT EventType;
     UNICODE_STRING SourceName, ComputerName;
     DWORD dwComputerNameLength;
@@ -152,6 +239,13 @@ NTSTATUS ProcessPortMessage(VOID)
             ErrorMessage = &Message->IoErrorMessage;
 
             // ASSERT(ErrorMessage->Type == IO_TYPE_ERROR_MESSAGE);
+
+            /* Ignore a datagram whose fields do not fit what was received */
+            if (!IsValidErrorMessage(Message, Message->Header.u1.s1.DataLength, &NumberOfStrings))
+            {
+                DPRINT1("Dropping a malformed error log datagram\n");
+                continue;
+            }
 
             RtlInitEmptyUnicodeString(&SourceName, NULL, 0);
             if (ErrorMessage->DriverNameLength > sizeof(UNICODE_NULL)) // DriverNameLength counts NULL-terminator
@@ -207,9 +301,11 @@ NTSTATUS ProcessPortMessage(VOID)
                             &ComputerName,
                             0,
                             NULL,
-                            ErrorMessage->EntryData.NumberOfStrings,
-                            (PWSTR)((ULONG_PTR)ErrorMessage +
-                                ErrorMessage->EntryData.StringOffset),
+                            NumberOfStrings,
+                            (NumberOfStrings != 0)
+                                ? (PWSTR)((ULONG_PTR)ErrorMessage +
+                                          ErrorMessage->EntryData.StringOffset)
+                                : NULL,
                             FIELD_OFFSET(IO_ERROR_LOG_PACKET, DumpData) +
                                 ErrorMessage->EntryData.DumpDataSize,
                             (PVOID)&ErrorMessage->EntryData);

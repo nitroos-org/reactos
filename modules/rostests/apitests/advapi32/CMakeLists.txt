@@ -77,6 +77,7 @@ list(APPEND SOURCE
     EventLogSecurityAccess.c
     EventLogCallerAccess.c
     EventLogCountedNames.c
+    EventLogErrorPort.c
     EventLogNullNames.c
     WinregStubs.c
     ReportEventNullArray.c
