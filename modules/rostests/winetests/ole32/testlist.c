@@ -4,6 +4,7 @@
 #include <wine/test.h>
 
 extern void func_clipboard(void);
+extern void func_clipboard_dib_ros(void);
 extern void func_compobj(void);
 extern void func_defaulthandler(void);
 extern void func_dragdrop(void);
@@ -21,6 +22,7 @@ extern void func_usrmarshal(void);
 const struct test winetest_testlist[] =
 {
     { "clipboard", func_clipboard },
+    { "clipboard_dib_ros", func_clipboard_dib_ros },
     { "compobj", func_compobj },
     { "defaulthandler", func_defaulthandler },
     { "dragdrop", func_dragdrop },
