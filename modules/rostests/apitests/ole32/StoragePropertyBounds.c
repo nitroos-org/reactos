@@ -143,6 +143,131 @@ static void test_fmtid_names(void)
     ok(IsEqualGUID(&fmtid, &sb_fmtid), "fmtid %s\n", wine_dbgstr_guid(&fmtid));
 }
 
+/* The code page of an ANSI set comes from the file: one that cannot convert is a failure of the conversion, and not
+   a lack of memory. */
+static void test_unusable_code_page(void)
+{
+    ILockBytes *lb = NULL;
+    IStorage *stg = NULL;
+    IPropertySetStorage *pss = NULL;
+    IPropertyStorage *ps = NULL;
+    IEnumSTATPROPSTG *en = NULL;
+    IStream *stm = NULL;
+    STATPROPSTG st;
+    PROPSPEC spec;
+    PROPVARIANT var;
+    IEnumSTATSTG *elements = NULL;
+    STATSTG stat;
+    PROPID id = 0x10;
+    LPOLESTR name = (LPOLESTR)(ULONG_PTR)1;
+    ULONG got = 0, i, size = 0;
+    BYTE data[2048];
+    LARGE_INTEGER zero;
+    DWORD cp_marker[2];
+    BOOL patched = FALSE;
+    HRESULT hr;
+
+    hr = CreateILockBytesOnHGlobal(NULL, TRUE, &lb);
+    ok_hr(hr, S_OK);
+    if (FAILED(hr))
+        return;
+    hr = StgCreateDocfileOnILockBytes(lb, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &stg);
+    ok_hr(hr, S_OK);
+    if (SUCCEEDED(hr))
+        hr = IStorage_QueryInterface(stg, &IID_IPropertySetStorage, (void **)&pss);
+    if (SUCCEEDED(hr))
+        hr = IPropertySetStorage_Create(pss, &sb_fmtid, NULL, PROPSETFLAG_ANSI,
+                                        STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &ps);
+    ok_hr(hr, S_OK);
+    if (ps)
+    {
+        spec.ulKind = PRSPEC_LPWSTR;
+        spec.lpwstr = (LPOLESTR)L"abcdef";
+        PropVariantInit(&var);
+        var.vt = VT_I4;
+        var.lVal = 7;
+        hr = IPropertyStorage_WriteMultiple(ps, 1, &spec, &var, id);
+        ok_hr(hr, S_OK);
+        hr = IPropertyStorage_Commit(ps, STGC_DEFAULT);
+        ok_hr(hr, S_OK);
+        IPropertyStorage_Release(ps);
+        ps = NULL;
+
+        /* Change the code page of the stored set (VT_I2, the one it was written with) to UTF-16BE, which does not
+           convert. */
+        memset(&stat, 0, sizeof(stat));
+        hr = IStorage_EnumElements(stg, 0, NULL, 0, &elements);
+        ok_hr(hr, S_OK);
+        if (SUCCEEDED(hr))
+        {
+            hr = IEnumSTATSTG_Next(elements, 1, &stat, NULL);
+            IEnumSTATSTG_Release(elements);
+        }
+        if (hr == S_OK)
+        {
+            hr = IStorage_OpenStream(stg, stat.pwcsName, NULL, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &stm);
+            CoTaskMemFree(stat.pwcsName);
+        }
+        if (hr == S_OK)
+        {
+            zero.QuadPart = 0;
+            hr = IStream_Read(stm, data, sizeof(data), &size);
+            ok_hr(hr, S_OK);
+            cp_marker[0] = VT_I2;
+            cp_marker[1] = 0;
+            for (i = 0; i + 6 <= size && !patched; i++)
+            {
+                if (!memcmp(data + i, &cp_marker[0], 4) && *(USHORT *)(data + i + 4) == GetACP())
+                {
+                    *(USHORT *)(data + i + 4) = 1201;
+                    patched = TRUE;
+                }
+            }
+            if (patched)
+            {
+                IStream_Seek(stm, zero, STREAM_SEEK_SET, NULL);
+                hr = IStream_Write(stm, data, size, NULL);
+                ok_hr(hr, S_OK);
+            }
+            IStream_Release(stm);
+        }
+        if (!patched)
+            skip("the code page of the stored set was not found\n");
+        else
+        {
+            hr = IPropertySetStorage_Open(pss, &sb_fmtid, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &ps);
+            if (FAILED(hr))
+                skip("the set with that code page is not opened (%#lx)\n", hr);
+            else
+            {
+                hr = IPropertyStorage_ReadPropertyNames(ps, 1, &id, &name);
+                ok(hr != STG_E_INSUFFICIENTMEMORY, "ReadPropertyNames returned %#lx\n", hr);
+                if (FAILED(hr))
+                    ok(name == NULL || name == (LPOLESTR)(ULONG_PTR)1, "name %p\n", name);
+                else
+                    CoTaskMemFree(name);
+
+                hr = IPropertyStorage_Enum(ps, &en);
+                ok_hr(hr, S_OK);
+                if (en)
+                {
+                    memset(&st, 0, sizeof(st));
+                    hr = IEnumSTATPROPSTG_Next(en, 1, &st, &got);
+                    ok(got == 1, "got %lu\n", got);
+                    CoTaskMemFree(st.lpwstrName);
+                    IEnumSTATPROPSTG_Release(en);
+                }
+                IPropertyStorage_Release(ps);
+            }
+        }
+    }
+    if (pss)
+        IPropertySetStorage_Release(pss);
+    if (stg)
+        IStorage_Release(stg);
+    ILockBytes_Release(lb);
+}
+
 START_TEST(StoragePropertyBounds)
 {
     CoInitialize(NULL);
@@ -150,5 +275,6 @@ START_TEST(StoragePropertyBounds)
     test_names(PROPSETFLAG_DEFAULT, "unicode");
     test_convert();
     test_fmtid_names();
+    test_unusable_code_page();
     CoUninitialize();
 }
