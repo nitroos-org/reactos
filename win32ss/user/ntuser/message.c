@@ -823,22 +823,32 @@ typedef struct _USER_MSG_COPY
 /* For a hook (CallNextHookEx): the record as it is (a CREATESTRUCT keeps its pointers), never written back */
 #define USER_MSG_COPY_HOOK 0x1
 
-/* The size of a string of user mode with its terminating null; 0 when it has no null within MMS_MAX_COPY bytes.
+/* The size of a string of user mode with its terminating null; 0 when it has no null within MaxSize bytes (the
+   terminating null included).
    Raises on an address that is not one of user mode or cannot be read. */
 static SIZE_T
-IntUserStringSize(_In_ PCWSTR String)
+IntUserStringSizeMax(_In_ PCWSTR String, _In_ SIZE_T MaxSize)
 {
     SIZE_T Length;
 
     /* The scan starts in user mode and stops at the end of it: no address of user mode is followed by one of
        the kernel without unmapped memory in between */
     ProbeForRead(String, sizeof(WCHAR), 1);
-    Length = wcsnlen(String, MMS_MAX_COPY / sizeof(WCHAR));
-    if (Length >= MMS_MAX_COPY / sizeof(WCHAR))
+    if (MaxSize < sizeof(WCHAR))
+        return 0;
+    Length = wcsnlen(String, MaxSize / sizeof(WCHAR));
+    if (Length >= MaxSize / sizeof(WCHAR))
         return 0;
     Length = (Length + 1) * sizeof(WCHAR);
     ProbeForRead(String, Length, 1);
     return Length;
+}
+
+/* The size of a string of user mode with its terminating null; 0 when it has no null within MMS_MAX_COPY bytes. */
+static SIZE_T
+IntUserStringSize(_In_ PCWSTR String)
+{
+    return IntUserStringSizeMax(String, MMS_MAX_COPY);
 }
 
 /* WM_CREATE / WM_NCCREATE from user mode carry a CREATESTRUCTW with plain strings; win32k's copy of the message
@@ -3112,13 +3122,16 @@ co_IntSendMarshalledMessage(HWND hWnd,
             MdiCs = *(MDICREATESTRUCTW *)User;
             if (!IS_INTRESOURCE(MdiCs.szClass))
             {
-                MdiClassSize = IntUserStringSize(MdiCs.szClass);
-                if (!MdiClassSize || MdiClassSize > MDICREATE_MAX_CLASS)
+                /* each string is measured against what is left of the copy: no scan runs past the cap, and a string
+                   that does not fit fails (it is not cut) */
+                MdiClassSize = IntUserStringSizeMax(MdiCs.szClass, MDICREATE_MAX_CLASS);
+                if (!MdiClassSize)
                     Status = STATUS_INVALID_BUFFER_SIZE;
             }
             if (NT_SUCCESS(Status) && MdiCs.szTitle)
             {
-                MdiTitleSize = IntUserStringSize(MdiCs.szTitle);
+                MdiTitleSize = IntUserStringSizeMax(MdiCs.szTitle,
+                                                    MDICREATE_MAX_COPY - sizeof(MDICREATESTRUCTW) - MdiClassSize);
                 if (!MdiTitleSize)
                     Status = STATUS_INVALID_BUFFER_SIZE;
             }
