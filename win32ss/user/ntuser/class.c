@@ -1875,14 +1875,16 @@ UserGetClassName(IN PCLS Class,
         }
         else /* !ANSI */
         {
-            BufLen = ClassName->MaximumLength;
+            WCHAR awcName[256]; /* atom names have at most 255 characters */
 
-            /* Query the atom name */
+            /* Query the atom name into a buffer of the kernel, as long as the buffer of the caller says */
+            BufLen = min((ULONG)ClassName->MaximumLength, sizeof(awcName));
+
             Status = RtlQueryAtomInAtomTable(gAtomTable,
                                              Atom ? Atom : Class->atomNVClassName,
                                              NULL,
                                              NULL,
-                                             ClassName->Buffer,
+                                             awcName,
                                              &BufLen);
 
             if (!NT_SUCCESS(Status))
@@ -1890,6 +1892,8 @@ UserGetClassName(IN PCLS Class,
                 SetLastNtError(Status);
                 _SEH2_LEAVE;
             }
+
+            RtlCopyMemory(ClassName->Buffer, awcName, BufLen + sizeof(WCHAR));
 
             Ret = BufLen / sizeof(WCHAR);
         }
