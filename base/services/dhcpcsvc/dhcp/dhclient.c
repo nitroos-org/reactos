@@ -466,7 +466,8 @@ void set_name_servers( PDHCP_ADAPTER Adapter, struct client_lease *new_lease ) {
         return;
 
 
-    if( new_lease->options[DHO_DOMAIN_NAME_SERVERS].len ) {
+    /* a list has an entry of 4 bytes at least; the entries are len / 4 */
+    if( new_lease->options[DHO_DOMAIN_NAME_SERVERS].len >= (int)sizeof(ULONG) ) {
 
         struct iaddr nameserver;
         char *nsbuf;
@@ -2552,6 +2553,11 @@ check_option(struct client_lease *l, int option)
 	case DHO_NETBIOS_DD_SERVER:
 	case DHO_FONT_SERVERS:
 	case DHO_DHCP_SERVER_IDENTIFIER:
+		if (l->options[option].len % (int)sizeof(ULONG))
+		{
+			warning("Invalid IP address list length in option(%d): %d", option, l->options[option].len);
+			return (0);
+		}
 		if (!ipv4addrs(opbuf)) {
                         warning("Invalid IP address in option(%d): %s", option, opbuf);
 			return (0);
