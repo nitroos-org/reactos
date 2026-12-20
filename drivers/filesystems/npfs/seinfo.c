@@ -15,10 +15,17 @@
 
 /* FUNCTIONS ******************************************************************/
 
+/*
+ * The answer is built in a pool buffer while the Vcb is held. The buffer of the request (Irp->UserBuffer) is either a buffer of
+ * the object manager in kernel memory, or the buffer of a user mode caller that the system service probed once; nothing maps
+ * it. It is written by NpFsdQuerySecurityInfo after the Vcb is released.
+ */
 NTSTATUS
 NTAPI
 NpCommonQuerySecurityInfo(IN PDEVICE_OBJECT DeviceObject,
-                          IN PIRP Irp)
+                          IN PIRP Irp,
+                          OUT PVOID *Answer,
+                          OUT PULONG AnswerLength)
 {
     NODE_TYPE_CODE NodeTypeCode;
     PIO_STACK_LOCATION IoStack;
@@ -26,8 +33,13 @@ NpCommonQuerySecurityInfo(IN PDEVICE_OBJECT DeviceObject,
     PNP_FCB Fcb;
     PNP_CCB Ccb;
     ULONG NamedPipeEnd;
+    ULONG CallerLength, Needed = 0, Built;
+    SECURITY_INFORMATION Information;
+    PVOID Buffer;
     PAGED_CODE();
 
+    *Answer = NULL;
+    *AnswerLength = 0;
     IoStack = IoGetCurrentIrpStackLocation(Irp);
 
     NodeTypeCode = NpDecodeFileObject(IoStack->FileObject,
@@ -37,17 +49,36 @@ NpCommonQuerySecurityInfo(IN PDEVICE_OBJECT DeviceObject,
     if (!NodeTypeCode) return STATUS_PIPE_DISCONNECTED;
     if (NodeTypeCode != NPFS_NTC_CCB) return STATUS_INVALID_PARAMETER;
 
-    Status = SeQuerySecurityDescriptorInfo(&IoStack->Parameters.QuerySecurity.SecurityInformation,
-                                           Irp->UserBuffer,
-                                           &IoStack->Parameters.QuerySecurity.Length,
-                                           &Fcb->SecurityDescriptor);
-    if (Status == STATUS_BUFFER_TOO_SMALL)
+    /* The caller's length and the information are read once */
+    CallerLength = IoStack->Parameters.QuerySecurity.Length;
+    Information = IoStack->Parameters.QuerySecurity.SecurityInformation;
+
+    /* The length the answer needs */
+    Status = SeQuerySecurityDescriptorInfo(&Information, NULL, &Needed, &Fcb->SecurityDescriptor);
+    if (Status != STATUS_BUFFER_TOO_SMALL) return Status;
+
+    IoStack->Parameters.QuerySecurity.Length = Needed;
+    if (CallerLength < Needed)
     {
-        Irp->IoStatus.Information = IoStack->Parameters.QuerySecurity.Length;
-        Status = STATUS_BUFFER_OVERFLOW;
+        Irp->IoStatus.Information = Needed;
+        return STATUS_BUFFER_OVERFLOW;
     }
 
-    return Status;
+    Buffer = ExAllocatePoolWithTag(PagedPool, Needed, NPFS_GLOBAL_TAG);
+    if (!Buffer) return STATUS_INSUFFICIENT_RESOURCES;
+
+    Built = Needed;
+    Status = SeQuerySecurityDescriptorInfo(&Information, Buffer, &Built, &Fcb->SecurityDescriptor);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Buffer, NPFS_GLOBAL_TAG);
+        return Status;
+    }
+
+    IoStack->Parameters.QuerySecurity.Length = Built;
+    *Answer = Buffer;
+    *AnswerLength = Built;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -101,15 +132,34 @@ NpFsdQuerySecurityInfo(IN PDEVICE_OBJECT DeviceObject,
                        IN PIRP Irp)
 {
     NTSTATUS Status;
+    PVOID Answer;
+    ULONG AnswerLength;
     PAGED_CODE();
 
     FsRtlEnterFileSystem();
     NpAcquireExclusiveVcb();
 
-    Status = NpCommonQuerySecurityInfo(DeviceObject, Irp);
+    Status = NpCommonQuerySecurityInfo(DeviceObject, Irp, &Answer, &AnswerLength);
 
     NpReleaseVcb();
     FsRtlExitFileSystem();
+
+    /* The caller's buffer is written with no lock held, inside an exception frame */
+    if (Answer != NULL)
+    {
+        _SEH2_TRY
+        {
+            RtlCopyMemory(Irp->UserBuffer, Answer, AnswerLength);
+            Irp->IoStatus.Information = AnswerLength;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+
+        ExFreePoolWithTag(Answer, NPFS_GLOBAL_TAG);
+    }
 
     if (Status != STATUS_PENDING)
     {
