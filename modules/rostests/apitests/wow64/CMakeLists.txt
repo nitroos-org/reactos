@@ -360,3 +360,12 @@ add_executable(wow64_wbem_locator EXCLUDE_FROM_ALL wbem_locator.c)
 set_module_type(wow64_wbem_locator win32cui UNICODE)
 target_link_libraries(wow64_wbem_locator uuid)
 add_importlibs(wow64_wbem_locator ole32 oleaut32 advapi32 msvcrt kernel32)
+
+# The PE32 child of user32_apitest WaitForInputIdleStart, here the 32-bit DDE server of shell32_apitest
+# ShellExecuteDdeFirstTry (SysWOW64\user32_wfii_child32.exe on an amd64 image)
+if(ARCH STREQUAL "i386")
+    add_executable(user32_wfii_child32 ../user32/user32_wfii_child.c)
+    set_module_type(user32_wfii_child32 win32gui UNICODE)
+    add_importlibs(user32_wfii_child32 msvcrt kernel32)
+    add_rostests_file(TARGET user32_wfii_child32 RENAME user32_wfii_child32.exe)
+endif()

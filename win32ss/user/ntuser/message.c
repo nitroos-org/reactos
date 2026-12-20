@@ -4744,6 +4744,85 @@ NtUserMessageCall( HWND hWnd,
 #define INFINITE 0xFFFFFFFF
 #define WAIT_FAILED ((DWORD)0xFFFFFFFF)
 
+/*
+ * The results of WaitForInputIdle in the cells where the target is not (yet) a connected GUI process, as measured on
+ * Windows 10 where measured: a GUI image that becomes idle late returns 0 once it is idle, one that never becomes
+ * idle returns WAIT_TIMEOUT, a console image returns WAIT_FAILED with ERROR_NOT_GUI_PROCESS, a GUI image that has
+ * exited before it connected returns 0 (idle) at once.
+ */
+#define WFII_RESULT_CONSOLE_TARGET          WAIT_FAILED     /* measured: cmd.exe, a console image still running */
+#define WFII_ERROR_CONSOLE_TARGET           ERROR_NOT_GUI_PROCESS
+#define WFII_RESULT_EXITED_BEFORE_CONNECT   0               /* measured: a GUI image that has already exited */
+#define WFII_ERROR_EXITED_BEFORE_CONNECT    0
+#define WFII_RESULT_TIMEOUT_BEFORE_CONNECT  WAIT_TIMEOUT    /* measured: a GUI image that never becomes idle */
+#define WFII_CONNECT_POLL_MS                50
+
+/*
+ * Waits (USER lock held exclusive on entry and on return) until PROCESS, a GUI image csrss announced, reaches the
+ * win32k process callout, exits, or the time until DEADLINE (KeQueryInterruptTime units; 0: no limit) has passed.
+ * Messages sent to the waiting thread are handled meanwhile, as in the wait for the idle event. The caller holds a
+ * reference on PROCESS throughout. Returns the PROCESSINFO the process got, or NULL with *Result set.
+ */
+static PPROCESSINFO
+IntWaitForProcessConnect(PEPROCESS Process, PTHREADINFO pti, ULONGLONG Deadline, PDWORD Result, PDWORD Error)
+{
+    PVOID Objects[2];
+    LARGE_INTEGER Timeout;
+    ULONGLONG Now;
+    NTSTATUS Status;
+    BOOLEAN IsGui;
+
+    for (;;)
+    {
+        PPROCESSINFO W32Process = (PPROCESSINFO)Process->Win32Process;
+
+        if (W32Process)
+            return W32Process;
+        if (PsGetProcessExitProcessCalled(Process))
+        {
+            /* it exited without connecting (also while this waited) */
+            *Result = WFII_RESULT_EXITED_BEFORE_CONNECT;
+            *Error = WFII_ERROR_EXITED_BEFORE_CONNECT;
+            return NULL;
+        }
+        if (!UserGetStartingProcess(Process, &IsGui))
+        {
+            /* its process callout ran and failed */
+            *Result = WAIT_FAILED;
+            *Error = ERROR_INVALID_PARAMETER;
+            return NULL;
+        }
+        Now = KeQueryInterruptTime();
+        if (Deadline && Now >= Deadline)
+        {
+            *Result = WFII_RESULT_TIMEOUT_BEFORE_CONNECT;
+            *Error = 0;
+            return NULL;
+        }
+        Timeout.QuadPart = -(LONGLONG)WFII_CONNECT_POLL_MS * 10000;
+        if (Deadline && (LONGLONG)(Deadline - Now) < -Timeout.QuadPart)
+            Timeout.QuadPart = -(LONGLONG)(Deadline - Now);
+
+        Objects[0] = Process;
+        Objects[1] = pti->pEventQueueServer;
+        UserLeave();
+        Status = KeWaitForMultipleObjects(2, Objects, WaitAny, UserRequest, UserMode, FALSE, &Timeout, NULL);
+        UserEnterExclusive();
+        if (Status == STATUS_WAIT_1)
+        {
+            MSG Msg;
+            co_IntGetPeekMessage(&Msg, 0, 0, 0, PM_REMOVE | PM_QS_SENDMESSAGE, FALSE);
+        }
+        else if (!NT_SUCCESS(Status))
+        {
+            *Result = WAIT_FAILED;
+            *Error = RtlNtStatusToDosError(Status);
+            return NULL;
+        }
+        /* STATUS_WAIT_0 (exited) and STATUS_TIMEOUT are decided at the top */
+    }
+}
+
 DWORD
 APIENTRY
 NtUserWaitForInputIdle( IN HANDLE hProcess,
@@ -4757,6 +4836,8 @@ NtUserWaitForInputIdle( IN HANDLE hProcess,
     HANDLE Handles[3];
     LARGE_INTEGER Timeout;
     KAPC_STATE ApcState;
+    ULONGLONG Deadline = 0;
+    BOOLEAN IsGui = FALSE, Announced = FALSE;
 
     UserEnterExclusive();
 
@@ -4776,10 +4857,51 @@ NtUserWaitForInputIdle( IN HANDLE hProcess,
 
     pti = PsGetCurrentThreadWin32Thread();
 
+    if (dwMilliseconds != INFINITE)
+        Deadline = KeQueryInterruptTime() + (ULONGLONG)dwMilliseconds * 10000;
+
     W32Process = (PPROCESSINFO)Process->Win32Process;
 
+    /* A process that csrss created has no PROCESSINFO until its first call into win32k; the list keeps it a while
+       after it exits */
+    if (!W32Process)
+        Announced = UserGetStartingProcess(Process, &IsGui);
+
+    /* A GUI image that has not connected yet: wait for it (one that has exited is answered at once) */
+    if (!W32Process && Announced && IsGui)
+    {
+        DWORD Result = 0, Error = 0;
+
+        W32Process = IntWaitForProcessConnect(Process, pti, Deadline ? Deadline : 0, &Result, &Error);
+        if (!W32Process)
+        {
+            ObDereferenceObject(Process);
+            UserLeave();
+            if (Error)
+                EngSetLastError(Error);
+            return Result;
+        }
+    }
+    else if (!W32Process && !Announced)
+    {
+        /* Not connected and not on csrss's list (it was created without csrss, the list was full, or it exited a
+           while ago): ERROR_INVALID_PARAMETER */
+        ObDereferenceObject(Process);
+        UserLeave();
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return WAIT_FAILED;
+    }
+    if (!W32Process || (W32Process->W32PF_flags & W32PF_CONSOLEAPPLICATION))
+    {
+        /* a console image that csrss created, connected or not (this is checked before the caller's own process: a
+           console process asking about itself gets this answer too) */
+        ObDereferenceObject(Process);
+        UserLeave();
+        EngSetLastError(WFII_ERROR_CONSOLE_TARGET);
+        return WFII_RESULT_CONSOLE_TARGET;
+    }
+
     if ( PsGetProcessExitProcessCalled(Process) ||
-         !W32Process ||
          pti->ppi == W32Process)
     {
         ObDereferenceObject(Process);
@@ -4799,8 +4921,12 @@ NtUserWaitForInputIdle( IN HANDLE hProcess,
         return STATUS_SUCCESS;  /* no event to wait on */
     }
 
+    /* what is left of the caller's time after the wait for the process to connect */
     if (dwMilliseconds != INFINITE)
-       Timeout.QuadPart = (LONGLONG) dwMilliseconds * (LONGLONG) -10000;
+    {
+        ULONGLONG Now = KeQueryInterruptTime();
+        Timeout.QuadPart = -(LONGLONG)(Deadline > Now ? Deadline - Now : 0);
+    }
 
     KeStackAttachProcess(&Process->Pcb, &ApcState);
     W32Process->W32PF_flags |= W32PF_WAITFORINPUTIDLE;
