@@ -1627,25 +1627,33 @@ NTSTATUS DispTdiQueryInformationEx(
 				     RequestSize,
 				     FALSE, TRUE, NULL);
 
-	    MmProbeAndLockPages(InputMdl, Irp->RequestorMode,
-				IoModifyAccess);
+	    if (InputMdl) {
+	        MmProbeAndLockPages(InputMdl, Irp->RequestorMode,
+				    IoModifyAccess);
 
-	    InputMdlLocked = TRUE;
-	    Status = STATUS_SUCCESS;
+	        InputMdlLocked = TRUE;
+
+	        /* The caller's address can lose its pages even while they are locked: read it here, under the
+	         * exception handler, as the branch above does */
+	        RtlCopyMemory(&QueryContext->QueryInfo.ID, InputBuffer, sizeof(TDIObjectID));
+	        RtlCopyMemory(QueryContext->QueryInfo.Context,
+	                      (PUCHAR)InputBuffer + ContextOffset, CONTEXT_SIZE);
+	        Status = STATUS_SUCCESS;
+	    } else
+	        Status = STATUS_INSUFFICIENT_RESOURCES;
 	} _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
 	    TI_DbgPrint(MAX_TRACE, ("Failed to acquire client buffer\n"));
 	    Status = _SEH2_GetExceptionCode();
 	} _SEH2_END;
 
 	if( !NT_SUCCESS(Status) || !InputMdl ) {
-	    if( InputMdl ) IoFreeMdl( InputMdl );
+	    if( InputMdl ) {
+	        if( InputMdlLocked ) MmUnlockPages( InputMdl );
+	        IoFreeMdl( InputMdl );
+	    }
 	    ExFreePoolWithTag(QueryContext, QUERY_CONTEXT_TAG);
 	    return Status;
 	}
-
-	RtlCopyMemory(&QueryContext->QueryInfo.ID, InputBuffer, sizeof(TDIObjectID));
-        RtlCopyMemory(QueryContext->QueryInfo.Context,
-                      (PUCHAR)InputBuffer + ContextOffset, CONTEXT_SIZE);
 
 	QueryContext->Irp       = Irp;
 	QueryContext->InputMdl  = InputMdl;
