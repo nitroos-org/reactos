@@ -8,6 +8,7 @@
 
 #include <rosdhcp.h>
 #include <sddl.h>
+#include <pseh/pseh2.h>
 
 #define NDEBUG
 #include <reactos/debug.h>
@@ -253,7 +254,10 @@ Server_EnableDhcp(
     if (!ApiCallerAllowed(NULL, TRUE))
         return ERROR_ACCESS_DENIED;
 
+    /* the lock is let go when the body ends and when it faults, so that a fault of a method cannot leave the service locked */
     ApiLock();
+    _SEH2_TRY
+    {
 
     Adapter = AdapterFindName(AdapterName);
     if (Adapter == NULL)
@@ -301,7 +305,13 @@ Server_EnableDhcp(
         SetEvent(hAdapterStateChangedEvent);
 
 done:
-    ApiUnlock();
+        ;
+    }
+    _SEH2_FINALLY
+    {
+        ApiUnlock();
+    }
+    _SEH2_END;
 
     return ret;
 }
@@ -323,7 +333,10 @@ Server_AcquireParameters(
     if (!ApiCallerAllowed(NULL, FALSE))
         return ERROR_ACCESS_DENIED;
 
+    /* the lock is let go when the body ends and when it faults, so that a fault of a method cannot leave the service locked */
     ApiLock();
+    _SEH2_TRY
+    {
 
     Adapter = AdapterFindName(AdapterName);
     if (Adapter == NULL || Adapter->DhclientState.state == S_STATIC)
@@ -365,7 +378,13 @@ Server_AcquireParameters(
         SetEvent(hAdapterStateChangedEvent);
 
 done:
-    ApiUnlock();
+        ;
+    }
+    _SEH2_FINALLY
+    {
+        ApiUnlock();
+    }
+    _SEH2_END;
 
     return ret;
 }
@@ -401,7 +420,10 @@ Server_ReleaseParameters(
     if (!ApiCallerAllowed(NULL, TRUE))
         return ERROR_ACCESS_DENIED;
 
+    /* the lock is let go when the body ends and when it faults, so that a fault of a method cannot leave the service locked */
     ApiLock();
+    _SEH2_TRY
+    {
 
     Adapter = AdapterFindName(AdapterName);
     if (Adapter == NULL)
@@ -411,6 +433,12 @@ Server_ReleaseParameters(
     }
 
     DPRINT("Adapter: %p\n", Adapter);
+
+    /* an adapter with a static address has nothing to release, whatever lease it had before the address was set, and neither
+       has an adapter whose lease was released already */
+    if (Adapter->DhclientState.state == S_STATIC ||
+        Adapter->DhclientInfo.client == NULL || Adapter->DhclientInfo.client->active == NULL)
+        goto done;
 
     state_release(&Adapter->DhclientInfo);
 
@@ -422,7 +450,13 @@ Server_ReleaseParameters(
         SetEvent(hAdapterStateChangedEvent);
 
 done:
-    ApiUnlock();
+        ;
+    }
+    _SEH2_FINALLY
+    {
+        ApiUnlock();
+    }
+    _SEH2_END;
 
     return ret;
 }
@@ -443,7 +477,10 @@ Server_FallbackRefreshParams(
     if (!ApiCallerAllowed(NULL, TRUE))
         return ERROR_ACCESS_DENIED;
 
+    /* the lock is let go when the body ends and when it faults, so that a fault of a method cannot leave the service locked */
     ApiLock();
+    _SEH2_TRY
+    {
 
     Adapter = AdapterFindName(AdapterName);
     if (Adapter == NULL)
@@ -468,7 +505,13 @@ Server_FallbackRefreshParams(
     }
 
 done:
-    ApiUnlock();
+        ;
+    }
+    _SEH2_FINALLY
+    {
+        ApiUnlock();
+    }
+    _SEH2_END;
 
     return ret;
 }
@@ -492,7 +535,10 @@ Server_StaticRefreshParams(
     if (!ApiCallerAllowed(NULL, TRUE))
         return ERROR_ACCESS_DENIED;
 
+    /* the lock is let go when the body ends and when it faults, so that a fault of a method cannot leave the service locked */
     ApiLock();
+    _SEH2_TRY
+    {
 
     Adapter = AdapterFindIndex(AdapterIndex);
     if (Adapter == NULL)
@@ -531,7 +577,13 @@ Server_StaticRefreshParams(
         SetEvent(hAdapterStateChangedEvent);
 
 done:
-    ApiUnlock();
+        ;
+    }
+    _SEH2_FINALLY
+    {
+        ApiUnlock();
+    }
+    _SEH2_END;
 
     return ret;
 }
@@ -609,7 +661,10 @@ Server_RequestParams(
             return ERROR_INVALID_PARAMETER;
     }
 
+    /* the lock is let go when the body ends and when it faults, so that a fault of a method cannot leave the service locked */
     ApiLock();
+    _SEH2_TRY
+    {
 
     Adapter = AdapterFindName(AdapterName);
     if (Adapter == NULL)
@@ -780,7 +835,12 @@ done:
         MIDL_user_free(Results);
     }
 
-    ApiUnlock();
+    }
+    _SEH2_FINALLY
+    {
+        ApiUnlock();
+    }
+    _SEH2_END;
 
     return ret;
 }
