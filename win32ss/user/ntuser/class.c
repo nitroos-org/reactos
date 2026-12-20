@@ -2262,9 +2262,9 @@ UserSetClassLongPtr(IN PCLS Class,
                 }
                 Class = Window->pcls->pclsBase;
 
-                if (SmallIconHandle)
+                /* The copy must be an icon of this process that is not the source icon */
                 {
-                    PCURICON_OBJECT SmallIcon = UserGetCurIconObject(SmallIconHandle);
+                    PCURICON_OBJECT SmallIcon = IntReferenceSmallIconCopy(SmallIconHandle, (HANDLE)NewLong);
 
                     if (SmallIcon && Class->spicnSm)
                     {
@@ -2367,10 +2367,11 @@ UserSetClassLongPtr(IN PCLS Class,
                 }
                 Class = Window->pcls->pclsBase;
 
-                if (SmallIconHandle)
+                /* The copy must be an icon of this process that is not the source icon (taken by handle) */
+                NewSmallIcon = IntReferenceSmallIconCopy(SmallIconHandle, LargeHandle);
+                if (NewSmallIcon)
                 {
                     /* So use it */
-                    NewSmallIcon = UserGetCurIconObject(SmallIconHandle);
                     NewIconFromCache = TRUE;
                 }
                 else

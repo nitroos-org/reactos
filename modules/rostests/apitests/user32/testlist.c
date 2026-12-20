@@ -53,6 +53,7 @@ extern void func_CallbackResult(void);
 extern void func_CaretShowAtOnce(void);
 extern void func_CharFuncs(void);
 extern void func_ClassDCThreadExit(void);
+extern void func_ClassSmallIconCopy(void);
 extern void func_ComboDroppedControlRect(void);
 extern void func_EditGetLine(void);
 extern void func_CloseWindow(void);
@@ -385,6 +386,7 @@ const struct test winetest_testlist[] =
     { "CaretShowAtOnce", func_CaretShowAtOnce },
     { "CharFuncs", func_CharFuncs },
     { "ClassDCThreadExit", func_ClassDCThreadExit },
+    { "ClassSmallIconCopy", func_ClassSmallIconCopy },
     { "ComboDroppedControlRect", func_ComboDroppedControlRect },
     { "EditGetLine", func_EditGetLine },
     { "CloseWindow", func_CloseWindow },
