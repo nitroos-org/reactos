@@ -4487,6 +4487,40 @@ HWND FASTCALL UserGetShellWindow(VOID)
 }
 
 /*
+ * A NtUserSetShellWindowEx call marks its window station (ShellWindowSetter) while it positions its window,
+ * which sends messages. A thread that ends inside one of those messages never comes back to clear the mark,
+ * and no other call could register a shell window on that window station again. Each call lists a frame in
+ * its thread, on the stack, and the exit cleanup of the thread gives back what its frames still hold
+ * (IntRundownShellWindowSetting).
+ */
+typedef struct _USER_SHELL_SET_FRAME
+{
+   struct _USER_SHELL_SET_FRAME *Next;
+   PWINSTATION_OBJECT pwinsta; /* referenced by the call */
+   PWND pwndShell;             /* held by the call with a Co reference */
+   BOOL WasBottomMost;
+} USER_SHELL_SET_FRAME, *PUSER_SHELL_SET_FRAME;
+
+/* Thread cleanup: calls the thread never came back to. Called before the Co references of the thread are
+   given back: the windows of the frames are still held */
+VOID FASTCALL
+IntRundownShellWindowSetting(PTHREADINFO pti)
+{
+   PUSER_SHELL_SET_FRAME Frame;
+
+   for (Frame = pti->pShellSetFrames; Frame; Frame = Frame->Next)
+   {
+      TRACE("Thread %p ended in the positioning of shell window %p\n", pti, Frame->pwndShell);
+      if (Frame->pwinsta->ShellWindowSetter == pti)
+         Frame->pwinsta->ShellWindowSetter = NULL;
+      if (!Frame->WasBottomMost && Frame->pwinsta->ShellWindow != UserHMGetHandle(Frame->pwndShell))
+         Frame->pwndShell->state2 &= ~WNDS2_BOTTOMMOST;
+      ObDereferenceObject(Frame->pwinsta);
+   }
+   pti->pShellSetFrames = NULL;
+}
+
+/*
  * NtUserSetShellWindowEx
  *
  * This is undocumented function to set global shell window. The global
@@ -4505,6 +4539,7 @@ NtUserSetShellWindowEx(HWND hwndShell, HWND hwndListView)
    NTSTATUS Status;
    PTHREADINFO ti;
    BOOL WasBottomMost;
+   USER_SHELL_SET_FRAME SetFrame;
 
    TRACE("Enter NtUserSetShellWindowEx\n");
    UserEnterExclusive();
@@ -4535,7 +4570,7 @@ NtUserSetShellWindowEx(HWND hwndShell, HWND hwndListView)
     * A call made while another call positions its window (from a window procedure
     * that runs during that call) is refused.
     */
-   if (WinStaObject->ShellWindowBeingSet)
+   if (WinStaObject->ShellWindowSetter)
    {
       ObDereferenceObject(WinStaObject);
       EngSetLastError(ERROR_ACCESS_DENIED);
@@ -4581,9 +4616,17 @@ NtUserSetShellWindowEx(HWND hwndShell, HWND hwndListView)
    UserRefObjectCo(WndListView, &RefListView);
    WasBottomMost = (WndShell->state2 & WNDS2_BOTTOMMOST) != 0;
    WndShell->state2 |= WNDS2_BOTTOMMOST;
-   WinStaObject->ShellWindowBeingSet = TRUE;
+   ti = GetW32ThreadInfo();
+   SetFrame.pwinsta = WinStaObject;
+   SetFrame.pwndShell = WndShell;
+   SetFrame.WasBottomMost = WasBottomMost;
+   SetFrame.Next = ti->pShellSetFrames;
+   ti->pShellSetFrames = &SetFrame;
+   WinStaObject->ShellWindowSetter = ti;
    co_WinPosSetWindowPos(WndShell, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
-   WinStaObject->ShellWindowBeingSet = FALSE;
+   WinStaObject->ShellWindowSetter = NULL;
+   ASSERT(ti->pShellSetFrames == &SetFrame);
+   ti->pShellSetFrames = SetFrame.Next;
 
    /* That sent messages: either window can have been destroyed, or the shell window set by another thread */
    if ((WndShell->state & WNDS_DESTROYED) || (WndShell->state2 & WNDS2_INDESTROY) ||
