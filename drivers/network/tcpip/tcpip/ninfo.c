@@ -490,16 +490,15 @@ TDI_STATUS InfoTdiQueryGetConnectionUdpTable(PADDRESS_FILE AddrFile,
     if (AddrFile->Family == TDI_ADDRESS_TYPE_IP6)
         return TDI_INVALID_REQUEST;
 
+    /* The row is copied out as a whole: its padding too */
+    RtlZeroMemory(&UdpRow, sizeof(UdpRow));
     UdpRow.dwLocalAddr = AddrFile->Address.Address.IPv4Address;
     UdpRow.dwLocalPort = AddrFile->Port;
     UdpRow.dwOwningPid = HandleToUlong(AddrFile->ProcessId);
     UdpRow.liCreateTimestamp = AddrFile->CreationTime;
     UdpRow.dwFlags = 0; /* FIXME */
     if (Class == TcpUdpClassOwner)
-    {
-        RtlZeroMemory(&UdpRow.OwningModuleInfo[0], sizeof(UdpRow.OwningModuleInfo));
         UdpRow.OwningModuleInfo[0] = (ULONG_PTR)AddrFile->SubProcessTag;
-    }
 
     Status = InfoCopyOut( (PCHAR)&UdpRow,
 			  Size, Buffer, BufferSize );

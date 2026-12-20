@@ -6,6 +6,7 @@ include_directories(
 list(APPEND SOURCE
     AfdHelpers.c
     select.c
+    eventselectsize.c
     send.c
     sendcancel.c
     sendtounbound.c
@@ -17,6 +18,7 @@ list(APPEND SOURCE
     tcpnonadmin.c
     tcpsetinfoex.c
     tcpaoowner.c
+    tcpqueryoutput.c
     tcpaccept.c
     outputprobe.c
     acceptstate.c

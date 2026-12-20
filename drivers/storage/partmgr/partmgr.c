@@ -1063,6 +1063,15 @@ FdoIoctlDiskSetDriveLayout(
         return STATUS_INFO_LENGTH_MISMATCH;
     }
 
+    // bound the count by the input first: the size computed from it cannot wrap then
+    if (layoutInfo->PartitionCount >
+        (IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.InputBufferLength -
+         FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION, PartitionEntry[0])) / sizeof(PARTITION_INFORMATION))
+    {
+        Irp->IoStatus.Information = 0;
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+
     size_t layoutSize = FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION, PartitionEntry[0]);
     layoutSize += layoutInfo->PartitionCount * sizeof(PARTITION_INFORMATION);
 
@@ -1086,6 +1095,7 @@ FdoIoctlDiskSetDriveLayout(
     if (FdoExtension->IsSuperFloppy && (layoutEx->PartitionCount > 1))
     {
         PartMgrReleaseLayoutLock(FdoExtension);
+        ExFreePool(layoutEx);
         return STATUS_INVALID_DEVICE_REQUEST;
     }
 
@@ -1118,6 +1128,7 @@ FdoIoctlDiskSetDriveLayout(
     else
     {
         FdoExtension->LayoutValid = FALSE;
+        ExFreePool(layoutEx);
     }
 
     PartMgrReleaseLayoutLock(FdoExtension);
@@ -1138,7 +1149,16 @@ FdoIoctlDiskSetDriveLayout(
                                            NULL,
                                            NULL);
 
-    Irp->IoStatus.Information = layoutSize;
+    // a failed write is reported
+    if (!NT_SUCCESS(status))
+    {
+        Irp->IoStatus.Information = 0;
+        return status;
+    }
+
+    // the I/O manager copies Information bytes to the caller's output buffer:
+    // report the layout only to a caller that gave room for it
+    Irp->IoStatus.Information = VerifyIrpOutBufferSize(Irp, layoutSize) ? layoutSize : 0;
     return STATUS_SUCCESS;
 }
 
@@ -1157,6 +1177,15 @@ FdoIoctlDiskSetDriveLayoutEx(
 
     if (!VerifyIrpInBufferSize(Irp, sizeof(*layoutUser)))
     {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+
+    // bound the count by the input first: the size computed from it cannot wrap then
+    if (layoutUser->PartitionCount >
+        (IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.InputBufferLength -
+         FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry[0])) / sizeof(PARTITION_INFORMATION_EX))
+    {
+        Irp->IoStatus.Information = 0;
         return STATUS_INFO_LENGTH_MISMATCH;
     }
 
@@ -1280,14 +1309,22 @@ FdoIoctlDiskSetDriveLayoutEx(
                                            NULL,
                                            NULL);
 
+    // a failed write is reported, for either partition style
+    if (!NT_SUCCESS(status))
+    {
+        Irp->IoStatus.Information = 0;
+        return status;
+    }
+
     if (isGpt)
     {
-        // a failed write is reported
         Irp->IoStatus.Information = returnLayout ? layoutSize : 0;
         return status;
     }
 
-    Irp->IoStatus.Information = layoutSize;
+    // the I/O manager copies Information bytes to the caller's output buffer:
+    // report the layout only to a caller that gave room for it
+    Irp->IoStatus.Information = VerifyIrpOutBufferSize(Irp, layoutSize) ? layoutSize : 0;
     return STATUS_SUCCESS;
 }
 

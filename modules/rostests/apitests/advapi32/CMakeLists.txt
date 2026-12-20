@@ -188,6 +188,7 @@ list(APPEND SOURCE
     RegGetValue.c
     RtlEncryptMemory.c
     RtlGenRandom.c
+    KsecDeviceOutput.c
     RngCallersFailure.c
     RngKnownAnswer.c
     SaferIdentifyLevel.c
