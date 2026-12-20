@@ -127,6 +127,7 @@ extern void func_OwnerDuringDestroy(void);
 extern void func_GetSystemMetrics(void);
 extern void func_UserMemoryMisc(void);
 extern void func_ProbeFollowups(void);
+extern void func_ProbeFollowupsB(void);
 extern void func_GetUpdatedClipboardFormats(void);
 extern void func_GetUserObjectInformation(void);
 extern void func_GetWindowPlacement(void);
@@ -468,6 +469,7 @@ const struct test winetest_testlist[] =
     { "GetSystemMetrics", func_GetSystemMetrics },
     { "UserMemoryMisc", func_UserMemoryMisc },
     { "ProbeFollowups", func_ProbeFollowups },
+    { "ProbeFollowupsB", func_ProbeFollowupsB },
     { "GetUpdatedClipboardFormats", func_GetUpdatedClipboardFormats },
     { "GetUserObjectInformation", func_GetUserObjectInformation },
     { "GetWindowPlacement", func_GetWindowPlacement },

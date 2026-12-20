@@ -98,6 +98,7 @@ list(APPEND SOURCE
     GetSystemMetrics.c
     UserMemoryMisc.c
     ProbeFollowups.c
+    ProbeFollowupsB.c
     GetUpdatedClipboardFormats.c
     GetUserObjectInformation.c
     GetWindowPlacement.c
