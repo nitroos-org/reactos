@@ -1361,7 +1361,7 @@ static HDDEDATA CALLBACK dde_cb(UINT uType, UINT uFmt, HCONV hConv,
  * launching an application and trying (#2) to connect to it
  *
  */
-static unsigned dde_connect(const WCHAR* key, const WCHAR* start, WCHAR* ddeexec,
+static unsigned dde_connect(HKEY hkRoot, const WCHAR* key, const WCHAR* start, WCHAR* ddeexec,
                             const WCHAR* lpFile, WCHAR *env,
                             LPCWSTR szCommandline, LPITEMIDLIST pidl, SHELL_ExecuteW32 execfunc,
                             const SHELLEXECUTEINFOW *psei, LPSHELLEXECUTEINFOW psei_out)
@@ -1396,7 +1396,7 @@ static unsigned dde_connect(const WCHAR* key, const WCHAR* start, WCHAR* ddeexec
     }
     wcscpy(endkey, L"\\application");
     applen = sizeof(app);
-    if (RegQueryValueW(HKEY_CLASSES_ROOT, regkey, app, &applen) != ERROR_SUCCESS)
+    if (RegQueryValueW(hkRoot, regkey, app, &applen) != ERROR_SUCCESS)
     {
         WCHAR command[1024], fullpath[MAX_PATH];
         LPWSTR ptr = NULL;
@@ -1461,7 +1461,7 @@ static unsigned dde_connect(const WCHAR* key, const WCHAR* start, WCHAR* ddeexec
     }
     wcscpy(endkey, L"\\topic");
     topiclen = sizeof(topic);
-    if (RegQueryValueW(HKEY_CLASSES_ROOT, regkey, topic, &topiclen) != ERROR_SUCCESS)
+    if (RegQueryValueW(hkRoot, regkey, topic, &topiclen) != ERROR_SUCCESS)
     {
         wcscpy(topic, L"System");
     }
@@ -1522,7 +1522,7 @@ static unsigned dde_connect(const WCHAR* key, const WCHAR* start, WCHAR* ddeexec
         }
         strcpyW(endkey, L"\\ifexec");
         ifexeclen = sizeof(ifexec);
-        if (RegQueryValueW(HKEY_CLASSES_ROOT, regkey, ifexec, &ifexeclen) == ERROR_SUCCESS)
+        if (RegQueryValueW(hkRoot, regkey, ifexec, &ifexeclen) == ERROR_SUCCESS)
         {
             exec = ifexec;
         }
@@ -1570,7 +1570,7 @@ error:
 /*************************************************************************
  *    execute_from_key [Internal]
  */
-static UINT_PTR execute_from_key(LPCWSTR key, LPCWSTR lpFile, WCHAR *env,
+static UINT_PTR execute_from_key(HKEY hkRoot, LPCWSTR key, LPCWSTR lpFile, WCHAR *env,
                                  LPCWSTR szCommandline, LPCWSTR executable_name,
                                  SHELL_ExecuteW32 execfunc,
                                  LPSHELLEXECUTEINFOW psei, LPSHELLEXECUTEINFOW psei_out)
@@ -1590,7 +1590,7 @@ static UINT_PTR execute_from_key(LPCWSTR key, LPCWSTR lpFile, WCHAR *env,
     param[0] = '\0';
 
     /* Get the application from the registry */
-    if (RegQueryValueW(HKEY_CLASSES_ROOT, key, cmd, (LONG *)&cmdlen) == ERROR_SUCCESS)
+    if (RegQueryValueW(hkRoot, key, cmd, (LONG *)&cmdlen) == ERROR_SUCCESS)
     {
         TRACE("got cmd: %s\n", debugstr_w(cmd));
 
@@ -1621,11 +1621,11 @@ static UINT_PTR execute_from_key(LPCWSTR key, LPCWSTR lpFile, WCHAR *env,
     assert(tmp);
     wcscpy(tmp, L"ddeexec");
 
-    if (RegQueryValueW(HKEY_CLASSES_ROOT, key, ddeexec, (LONG *)&ddeexeclen) == ERROR_SUCCESS)
+    if (RegQueryValueW(hkRoot, key, ddeexec, (LONG *)&ddeexeclen) == ERROR_SUCCESS)
     {
         TRACE("Got ddeexec %s => %s\n", debugstr_w(key), debugstr_w(ddeexec));
         if (!param[0]) strcpyW(param, executable_name);
-        retval = dde_connect(key, param, ddeexec, lpFile, env, szCommandline, (LPITEMIDLIST)psei->lpIDList, execfunc, psei, psei_out);
+        retval = dde_connect(hkRoot, key, param, ddeexec, lpFile, env, szCommandline, (LPITEMIDLIST)psei->lpIDList, execfunc, psei, psei_out);
     }
     else if (param[0])
     {
@@ -2047,6 +2047,20 @@ static LONG ShellExecute_FromContextMenuHandlers( LPSHELLEXECUTEINFOW sei )
 
 static UINT_PTR SHELL_quote_and_execute(LPCWSTR wcmd, LPCWSTR wszParameters, LPCWSTR wszKeyname, LPCWSTR wszApplicationName, LPWSTR env, LPSHELLEXECUTEINFOW psei, LPSHELLEXECUTEINFOW psei_out, SHELL_ExecuteW32 execfunc);
 
+/* The verb of a class key that has a ddeexec value: szKey gets "shell\<verb>\command", relative to hkClass */
+static BOOL SHELL_ClassKeyVerbHasDde(HKEY hkClass, LPCWSTR lpVerb, LPWSTR szKey, SIZE_T cchKey)
+{
+    WCHAR szVerb[MAX_PATH], szDdeKey[MAX_PATH + 32];
+    LONG cb = 0;
+
+    if (!HCR_GetDefaultVerbW(hkClass, lpVerb, szVerb, ARRAY_SIZE(szVerb)))
+        return FALSE;
+    if (FAILED(StringCchPrintfW(szDdeKey, ARRAY_SIZE(szDdeKey), L"shell\\%s\\ddeexec", szVerb)) ||
+        FAILED(StringCchPrintfW(szKey, cchKey, L"shell\\%s\\command", szVerb)))
+        return FALSE;
+    return RegQueryValueW(hkClass, szDdeKey, NULL, &cb) == ERROR_SUCCESS;
+}
+
 static UINT_PTR SHELL_execute_class(LPCWSTR wszApplicationName, LPSHELLEXECUTEINFOW psei, LPSHELLEXECUTEINFOW psei_out, SHELL_ExecuteW32 execfunc)
 {
     WCHAR execCmd[1024], classname[1024];
@@ -2069,6 +2083,17 @@ static UINT_PTR SHELL_execute_class(LPCWSTR wszApplicationName, LPSHELLEXECUTEIN
 
         /* FIXME: get the extension of lpFile, check if it fits to the lpClass */
         TRACE("SEE_MASK_CLASSNAME->%s, doc->%s\n", debugstr_w(execCmd), debugstr_w(wszApplicationName));
+
+        /* A verb of the class key the caller passes (Explorer opening a file) that has a ddeexec value is run through
+           DDE like the same verb found by class name: the command line alone (Excel's "/dde") starts the program
+           but sends it nothing to open */
+        WCHAR szDdeVerbKey[MAX_PATH + 32];
+        if (cmask == SEE_MASK_CLASSKEY && psei->hkeyClass &&
+            SHELL_ClassKeyVerbHasDde(psei->hkeyClass, psei->lpVerb, szDdeVerbKey, ARRAY_SIZE(szDdeVerbKey)))
+        {
+            return execute_from_key(psei->hkeyClass, szDdeVerbKey, wszApplicationName, NULL, psei->lpParameters,
+                                    execCmd, execfunc, psei, psei_out);
+        }
 
         wcmd[0] = '\0';
         done = SHELL_ArgifyW(wcmd, ARRAY_SIZE(wcmd), execCmd, wszApplicationName, (LPITEMIDLIST)psei->lpIDList, psei->lpParameters,
@@ -2243,7 +2268,7 @@ static UINT_PTR SHELL_quote_and_execute(LPCWSTR wcmd, LPCWSTR wszParameters, LPC
     TRACE("%s/%s => %s/%s\n", debugstr_w(wszApplicationName), debugstr_w(psei->lpVerb), debugstr_w(wszQuotedCmd), debugstr_w(wszKeyname));
 
     if (*wszKeyname)
-        retval = execute_from_key(wszKeyname, wszApplicationName, env, psei->lpParameters, wcmd, execfunc, psei, psei_out);
+        retval = execute_from_key(HKEY_CLASSES_ROOT, wszKeyname, wszApplicationName, env, psei->lpParameters, wcmd, execfunc, psei, psei_out);
     else
         retval = execfunc(wszQuotedCmd, env, FALSE, psei, psei_out);
 
@@ -2308,7 +2333,7 @@ static UINT_PTR SHELL_execute_url(LPCWSTR lpFile, LPCWSTR wcmd, LPSHELLEXECUTEIN
             }
             RegCloseKey(hKeyCmd);
         }
-        return execute_from_key(lpstrKey, lpFile, NULL, psei->lpParameters,
+        return execute_from_key(HKEY_CLASSES_ROOT, lpstrKey, lpFile, NULL, psei->lpParameters,
                                 wcmd, execfunc, psei, psei_out);
     }
     return 0;
