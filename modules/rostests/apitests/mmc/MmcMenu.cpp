@@ -1343,6 +1343,30 @@ done:
     DeleteFileW(console);
 }
 
+/* Cancels the dialogs that a process shows; the answer is the number of dialogs found. */
+static BOOL CALLBACK CancelDialogOfProcess(HWND hwnd, LPARAM lParam)
+{
+    PDWORD p = (PDWORD)lParam;     /* [0] process id, [1] count */
+    DWORD pid = 0;
+    WCHAR szClass[32];
+
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == p[0] && IsWindowVisible(hwnd) && GetClassNameW(hwnd, szClass, _countof(szClass)) && !lstrcmpW(szClass, L"#32770"))
+    {
+        PostMessageW(hwnd, WM_COMMAND, IDCANCEL, 0);
+        p[1]++;
+    }
+    return TRUE;
+}
+
+static DWORD DismissDialogs(DWORD dwProcessId)
+{
+    DWORD state[2] = { dwProcessId, 0 };
+
+    EnumWindows(CancelDialogOfProcess, (LPARAM)state);
+    return state[1];
+}
+
 /* The console with the Disk Management snap-in (when it is installed) in two windows; nothing is written. With
  * MMCMENU_HOLD=<seconds> in the environment the program waits before it closes the console, for a look at the screen. */
 static const GUID CLSID_DiskMgmtSnapin =
@@ -1410,6 +1434,16 @@ static void test_two_windows_diskmgmt()
                 Sleep(_wtoi(szHold) * 1000);
         }
         PostMessageW(f.hwnd, WM_CLOSE, 0, 0);
+        /* the view offers to initialize a disk that has no partition table, and that dialog is modal: a machine with a blank disk
+         * shows it, and the console closes after it is answered (cancelled here: nothing is written) */
+        if (WaitForSingleObject(pi.hProcess, 3000) != WAIT_OBJECT_0)
+        {
+            if (DismissDialogs(pi.dwProcessId))
+            {
+                trace("a dialog of the snap-in was cancelled before the console closed\n");
+                PostMessageW(f.hwnd, WM_CLOSE, 0, 0);
+            }
+        }
     }
     if (WaitForSingleObject(pi.hProcess, 20000) != WAIT_OBJECT_0)
     {
