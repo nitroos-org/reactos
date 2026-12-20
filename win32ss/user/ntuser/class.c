@@ -2716,6 +2716,8 @@ NtUserRegisterClassExWOW(
     PPROCESSINFO ppi = GetW32ProcessInfo();
     BOOL Exception = FALSE;
     PWSTR _SEH2_VOLATILE pMenuNameCopy = NULL;
+    PWSTR _SEH2_VOLATILE pNameCopy = NULL;
+    PWSTR _SEH2_VOLATILE pVersionCopy = NULL;
 
     if (Flags & ~(CSF_ANSIPROC))
     {
@@ -2741,8 +2743,6 @@ NtUserRegisterClassExWOW(
     }
 
     UserEnterExclusive();
-
-    TRACE("NtUserRegisterClassExWOW ClsN %wZ\n",ClassName);
 
     if ( !(ppi->W32PF_flags & W32PF_CLASSESREGISTERED ))
     {
@@ -2792,6 +2792,14 @@ NtUserRegisterClassExWOW(
             ProbeForRead(CapturedName.Buffer,
                          CapturedName.Length,
                          sizeof(WCHAR));
+
+            /* The class name is read from this copy from here on */
+            pNameCopy = ExAllocatePoolWithTag(PagedPool | POOL_RAISE_IF_ALLOCATION_FAILURE,
+                                              CapturedName.Length,
+                                              USERTAG_CLASS);
+            RtlCopyMemory(pNameCopy, CapturedName.Buffer, CapturedName.Length);
+            CapturedName.Buffer = pNameCopy;
+            CapturedName.MaximumLength = CapturedName.Length;
         }
         else
         {
@@ -2807,6 +2815,14 @@ NtUserRegisterClassExWOW(
             ProbeForRead(CapturedVersion.Buffer,
                          CapturedVersion.Length,
                          sizeof(WCHAR));
+
+            /* The class version name is read from this copy from here on */
+            pVersionCopy = ExAllocatePoolWithTag(PagedPool | POOL_RAISE_IF_ALLOCATION_FAILURE,
+                                                 CapturedVersion.Length,
+                                                 USERTAG_CLASS);
+            RtlCopyMemory(pVersionCopy, CapturedVersion.Buffer, CapturedVersion.Length);
+            CapturedVersion.Buffer = pVersionCopy;
+            CapturedVersion.MaximumLength = CapturedVersion.Length;
         }
         else
         {
@@ -2840,7 +2856,7 @@ InvalidParameter:
             _SEH2_LEAVE;
         }
 
-        if (IsCallProcHandle(lpwcx->lpfnWndProc))
+        if (IsCallProcHandle(CapturedClassInfo.lpfnWndProc))
         {  // Never seen this yet, but I'm sure it's a little haxxy trick!
            // If this pops up we know what todo!
            ERR("NtUserRegisterClassExWOW WndProc is CallProc!!\n");
@@ -2870,6 +2886,14 @@ InvalidParameter:
     if (pMenuNameCopy != NULL)
     {
         ExFreePoolWithTag(pMenuNameCopy, USERTAG_CLASS);
+    }
+    if (pNameCopy != NULL)
+    {
+        ExFreePoolWithTag(pNameCopy, USERTAG_CLASS);
+    }
+    if (pVersionCopy != NULL)
+    {
+        ExFreePoolWithTag(pVersionCopy, USERTAG_CLASS);
     }
 
     if (!Ret)
