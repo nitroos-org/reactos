@@ -61,6 +61,12 @@ parse_options(struct packet *packet)
 	/* Initially, zero all option pointers. */
 	memset(packet->options, 0, sizeof(packet->options));
 
+	/* Without the room of the cookie in the received data there's nothing to parse. */
+	if (packet->packet_length < DHCP_FIXED_NON_UDP + 4) {
+		packet->options_valid = 0;
+		return;
+	}
+
 	/* If we don't see the magic cookie, there's nothing to parse. */
 	if (memcmp(packet->raw->options, DHCP_OPTIONS_COOKIE, 4)) {
 		packet->options_valid = 0;

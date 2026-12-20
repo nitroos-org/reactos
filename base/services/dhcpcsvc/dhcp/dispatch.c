@@ -237,6 +237,13 @@ got_one(struct protocol *l)
         return;
     ip->errors = 0;
 
+    /* A datagram has the fixed part and the magic cookie before any field is read, and the hardware address in it has
+       the room of its field */
+    if (result < DHCP_FIXED_NON_UDP + 4 || u.packet.hlen > sizeof(u.packet.chaddr)) {
+        note("Discarding a packet that is too short or has an invalid hlen.");
+        return;
+    }
+
     if (bootp_packet_handler) {
         ifrom.len = 4;
         memcpy(ifrom.iabuf, &from.sin_addr, ifrom.len);
