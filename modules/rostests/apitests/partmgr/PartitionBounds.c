@@ -8,7 +8,9 @@
 /*
  * DESTRUCTIVE: repartitions the disk whose number is in the environment
  * variable PARTMGR_TEST_DISK (at least 512 MB, nothing on it that matters).
- * Without that variable the test is skipped.  Two partitions lie next to each
+ * The test is skipped unless that variable names a scratch disk (see
+ * DiskGuard.h: not the Windows or the system partition disk, and empty or
+ * carrying the signature of these tests).  Two partitions lie next to each
  * other; a transfer through the first one that reaches past its end must fail
  * and must not touch the second one, and one that ends at the first one's last
  * sector must succeed.  The status (ERROR_INVALID_PARAMETER) is the one the disk
@@ -17,6 +19,7 @@
  */
 
 #include "precomp.h"
+#include "DiskGuard.h"
 #include <winioctl.h>
 #include <ntddstor.h>
 #include <stdio.h>
@@ -200,17 +203,12 @@ out:
 
 START_TEST(PartitionBounds)
 {
-    CHAR Value[16];
     DISK_GEOMETRY_EX Geometry;
     DWORD Returned;
     HANDLE Disk;
 
-    if (!GetEnvironmentVariableA("PARTMGR_TEST_DISK", Value, sizeof(Value)))
-    {
-        skip("PARTMGR_TEST_DISK is not set: no scratch disk to repartition\n");
+    if (!PartmgrGetScratchDisk(&DiskNumber))
         return;
-    }
-    DiskNumber = strtoul(Value, NULL, 10);
 
     Disk = OpenDisk(GENERIC_READ);
     if (Disk == INVALID_HANDLE_VALUE ||
