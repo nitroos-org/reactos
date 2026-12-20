@@ -90,6 +90,7 @@ list(APPEND SOURCE
     load_notifications.c
     locale.c
     LpcCallbackRequest.c
+    LpcMessageSizes.c
     MxCsrMask.c
     NtAcceptConnectPort.c
     NtAccessCheck.c
