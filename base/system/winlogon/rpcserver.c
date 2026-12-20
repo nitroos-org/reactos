@@ -502,6 +502,10 @@ BaseAbortSystemShutdown(
 
     TRACE("BaseAbortSystemShutdown()\n");
 
+    /* With nothing pending there is nothing to abort, whatever the state of the privilege */
+    if (!IsSystemShutdownPending())
+        return ERROR_NO_SHUTDOWN_IN_PROGRESS;
+
     Error = CheckShutdownPrivilege();
     if (Error != ERROR_SUCCESS)
         return Error;
