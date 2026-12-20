@@ -1737,7 +1737,7 @@ NtUserGetObjectInformation(
     PDESKTOP DesktopObject = NULL;
     POBJECT_HEADER ObjectHeader;
     POBJECT_HEADER_NAME_INFO NameInfo;
-    OBJECT_HANDLE_INFORMATION HandleInfo;
+    OBJECT_HANDLE_INFORMATION HandleInfo = {0};
     USEROBJECTFLAGS ObjectFlags;
     PUNICODE_STRING pStrNameU = NULL;
     PVOID pvData = NULL;
