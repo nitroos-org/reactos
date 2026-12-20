@@ -664,6 +664,16 @@ IntGetWndProc(PWND pWnd, BOOL Ansi)
     return (gcpd ? gcpd : Ret);
 }
 
+/* The class keeps its menu name in the shared heap of the window manager; the program gets the address of the
+   name in its own view of that heap. A resource id is returned as it is. */
+static ULONG_PTR FASTCALL
+IntClassMenuNameToUser(ULONG_PTR Name)
+{
+    if (Name == 0 || IS_INTRESOURCE(Name))
+        return Name;
+    return (ULONG_PTR)SharedPtrToUser((PVOID)Name);
+}
+
 static ULONG_PTR FASTCALL
 IntGetClassLongA(PWND Wnd, PCLS Class, int nIndex)
 {
@@ -703,7 +713,7 @@ IntGetClassLongA(PWND Wnd, PCLS Class, int nIndex)
                 break;
 
             case GCL_MENUNAME:
-                Ret = (ULONG_PTR)Class->lpszClientAnsiMenuName;
+                Ret = IntClassMenuNameToUser((ULONG_PTR)Class->lpszClientAnsiMenuName);
                 break;
 
             case GCL_STYLE:
@@ -777,7 +787,7 @@ IntGetClassLongW(PWND Wnd, PCLS Class, int nIndex)
                 break;
 
             case GCLP_MENUNAME:
-                Ret = (ULONG_PTR)Class->lpszClientUnicodeMenuName;
+                Ret = IntClassMenuNameToUser((ULONG_PTR)Class->lpszClientUnicodeMenuName);
                 break;
 
             case GCL_STYLE:
