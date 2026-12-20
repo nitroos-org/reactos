@@ -70,6 +70,7 @@ SepCaptureSecurityQualityOfService(
         if (AccessMode != KernelMode)
         {
             SECURITY_QUALITY_OF_SERVICE SafeQos;
+            PSECURITY_QUALITY_OF_SERVICE UserQos;
 
             _SEH2_TRY
             {
@@ -78,14 +79,15 @@ SepCaptureSecurityQualityOfService(
                              sizeof(ULONG));
                 if (ObjectAttributes->Length == sizeof(OBJECT_ATTRIBUTES))
                 {
-                    if (ObjectAttributes->SecurityQualityOfService != NULL)
+                    /* Read the pointer once and use that value for the probe and the copy */
+                    UserQos = *(PSECURITY_QUALITY_OF_SERVICE volatile *)&ObjectAttributes->SecurityQualityOfService;
+                    if (UserQos != NULL)
                     {
-                        ProbeForRead(ObjectAttributes->SecurityQualityOfService,
+                        ProbeForRead(UserQos,
                                      sizeof(SECURITY_QUALITY_OF_SERVICE),
                                      sizeof(ULONG));
 
-                        if (((PSECURITY_QUALITY_OF_SERVICE)ObjectAttributes->SecurityQualityOfService)->Length ==
-                            sizeof(SECURITY_QUALITY_OF_SERVICE))
+                        if (UserQos->Length == sizeof(SECURITY_QUALITY_OF_SERVICE))
                         {
                             /*
                              * Don't allocate memory here because ExAllocate should bugcheck
@@ -93,7 +95,7 @@ SepCaptureSecurityQualityOfService(
                              * copy of the qos structure.
                              */
                             RtlCopyMemory(&SafeQos,
-                                          ObjectAttributes->SecurityQualityOfService,
+                                          UserQos,
                                           sizeof(SECURITY_QUALITY_OF_SERVICE));
                             *Present = TRUE;
                         }
