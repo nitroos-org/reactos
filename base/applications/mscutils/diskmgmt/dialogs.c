@@ -203,7 +203,7 @@ FormatProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam)
                 Error = RunFormat(hDlg, Data->Target.Guid, Data->Target.Stamp, Fs, Label, Quick, Cluster, Data->Target.Removable,
                                   Data->Target.Disk, &Data->Target.Id, Data->Target.Offset, Data->Target.Length);
                 if (Error == ERROR_SUCCESS && Data->Target.Style == DM_STYLE_MBR)
-                    TypeFix(hDlg, Data->Target.Disk, Data->Target.Offset, Data->Target.Guid);
+                    TypeFix(hDlg, Data->Target.Disk, Data->Target.Offset, Data->Target.Guid, Data->Target.Stamp);
                 Data->Changed = TRUE;
                 EndDialog(hDlg, IDOK);
                 return TRUE;
@@ -496,9 +496,9 @@ LetterProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam)
                     {
                         /* the old path is taken away and put back when the new one cannot be made */
                         if (Change)
-                            Error = DmReplaceMountPath(Data->Target.Guid, OldRoot, Data->Folder);
+                            Error = DmReplaceMountPath(Data->Target.Guid, Data->Target.Stamp, OldRoot, Data->Folder);
                         else
-                            Error = DmAddMountPath(Data->Target.Guid, Data->Folder);
+                            Error = DmAddMountPath(Data->Target.Guid, Data->Target.Stamp, Data->Folder);
                     }
                     else if (Change)
                     {
@@ -506,12 +506,12 @@ LetterProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam)
                         WCHAR NewRoot[4];
 
                         NewRoot[0] = Data->Letter; NewRoot[1] = L':'; NewRoot[2] = L'\\'; NewRoot[3] = 0;
-                        Error = DmReplaceMountPath(Data->Target.Guid, OldRoot, NewRoot);
+                        Error = DmReplaceMountPath(Data->Target.Guid, Data->Target.Stamp, OldRoot, NewRoot);
                     }
                     else
                     {
                         New[0] = Data->Letter; New[1] = L':'; New[2] = L'\\'; New[3] = 0;
-                        Error = DmAddMountPath(Data->Target.Guid, New);
+                        Error = DmAddMountPath(Data->Target.Guid, Data->Target.Stamp, New);
                     }
                     if (Error == ERROR_INVALID_FUNCTION && Data->IsFolder)
                     {
@@ -545,7 +545,7 @@ LetterProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam)
                         return TRUE;
                     if (FAILED(StringCchCatW(Path, ARRAYSIZE(Path), L"\\")))
                         return TRUE;
-                    Error = DmRemoveMountPathOf(Data->Target.Guid, Path);
+                    Error = DmRemoveMountPathOf(Data->Target.Guid, Data->Target.Stamp, Path);
                     if (Error != ERROR_SUCCESS)
                         ShowError(hDlg, Error, NULL);
                     Data->Changed = TRUE;
@@ -654,7 +654,7 @@ ShrinkProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam)
                 if (!ParseNumber(Text, 1, Data->MaxMB, &Amount))
                     return TRUE;
                 SetCursor(LoadCursorW(NULL, IDC_WAIT));
-                Error = DmShrinkVolume(Data->Target.Disk, Data->Target.Offset, Data->Target.Length, Data->Target.Guid, Amount * DM_MIB, &Data->Target.Id);
+                Error = DmShrinkVolume(Data->Target.Disk, Data->Target.Offset, Data->Target.Length, Data->Target.Guid, Data->Target.Stamp, Amount * DM_MIB, &Data->Target.Id);
                 SetCursor(LoadCursorW(NULL, IDC_ARROW));
                 if (Error != ERROR_SUCCESS)
                     ShowError(hDlg, Error, NULL);

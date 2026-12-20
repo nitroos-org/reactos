@@ -389,18 +389,18 @@ RunDelete(HWND hOwner, const TARGET *Target, BOOL ExtendedPartition, ULONGLONG E
     SetCursor(LoadCursorW(NULL, IDC_WAIT));
     if (ExtendedPartition)
     {
-        Error = DmDeletePartition(Target->Disk, ExtOffset, ExtLength, NULL, FALSE, &Target->Id);
+        Error = DmDeletePartition(Target->Disk, ExtOffset, ExtLength, NULL, NULL, FALSE, &Target->Id);
     }
     else
     {
-        Error = DmDeletePartition(Target->Disk, Target->Offset, Target->Length, Target->Guid, FALSE, &Target->Id);
+        Error = DmDeletePartition(Target->Disk, Target->Offset, Target->Length, Target->Guid, Target->Stamp, FALSE, &Target->Id);
         if (Error == DM_ERR_VOLUME_IN_USE)
         {
             SetCursor(LoadCursorW(NULL, IDC_ARROW));
             if (!ConfirmTarget(hOwner, IDS_CONFIRM_TITLE, IDS_CONFIRM_FORCE, &Shown, FALSE))
                 return FALSE;
             SetCursor(LoadCursorW(NULL, IDC_WAIT));
-            Error = DmDeletePartition(Target->Disk, Target->Offset, Target->Length, Target->Guid, TRUE, &Target->Id);
+            Error = DmDeletePartition(Target->Disk, Target->Offset, Target->Length, Target->Guid, Target->Stamp, TRUE, &Target->Id);
         }
     }
     SetCursor(LoadCursorW(NULL, IDC_ARROW));

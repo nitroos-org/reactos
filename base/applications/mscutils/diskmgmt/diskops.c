@@ -1079,10 +1079,19 @@ DmNextPath(PCWSTR Paths)
     return (Paths && *Paths) ? Paths + wcslen(Paths) + 1 : NULL;
 }
 
-DWORD
-DmAddMountPath(PCWSTR VolumeGuid, PCWSTR Path)
+static DWORD
+DmAddMountPathRaw(PCWSTR VolumeGuid, PCWSTR Path)
 {
     return SetVolumeMountPointW(Path, VolumeGuid) ? ERROR_SUCCESS : (GetLastError() ? GetLastError() : DM_ERR_NOT_SUPPORTED);
+}
+
+/* The volume must still be the one that had this stamp when the user looked at it, as in the calls that write the table. */
+DWORD
+DmAddMountPath(PCWSTR VolumeGuid, PCWSTR VolumeStamp, PCWSTR Path)
+{
+    DWORD Error = DmCheckStamp(VolumeGuid, VolumeStamp);
+
+    return Error != ERROR_SUCCESS ? Error : DmAddMountPathRaw(VolumeGuid, Path);
 }
 
 /* The volume a path leads to now, or an empty string when the system cannot say. */
@@ -1096,8 +1105,8 @@ DmPathTarget(PCWSTR Path, PWSTR Guid, SIZE_T Count)
 
 /* Takes a path away from a volume, but only while the path still leads to that volume: another program may have given the
  * letter to another volume since the user looked. */
-DWORD
-DmRemoveMountPathOf(PCWSTR VolumeGuid, PCWSTR Path)
+static DWORD
+DmRemoveMountPathOfRaw(PCWSTR VolumeGuid, PCWSTR Path)
 {
     WCHAR Target[MAX_PATH];
 
@@ -1114,6 +1123,14 @@ DmRemoveMountPath(PCWSTR Path)
     return DeleteVolumeMountPointW(Path) ? ERROR_SUCCESS : (GetLastError() ? GetLastError() : DM_ERR_NOT_SUPPORTED);
 }
 
+DWORD
+DmRemoveMountPathOf(PCWSTR VolumeGuid, PCWSTR VolumeStamp, PCWSTR Path)
+{
+    DWORD Error = DmCheckStamp(VolumeGuid, VolumeStamp);
+
+    return Error != ERROR_SUCCESS ? Error : DmRemoveMountPathOfRaw(VolumeGuid, Path);
+}
+
 static BOOL
 DmIsLetterPath(PCWSTR Path)
 {
@@ -1121,13 +1138,16 @@ DmIsLetterPath(PCWSTR Path)
 }
 
 DWORD
-DmChangeDriveLetter(PCWSTR VolumeGuid, PCWSTR MountPaths, WCHAR NewLetter)
+DmChangeDriveLetter(PCWSTR VolumeGuid, PCWSTR VolumeStamp, PCWSTR MountPaths, WCHAR NewLetter)
 {
     PCWSTR Path;
     WCHAR Old[4][4];
     ULONG OldCount = 0, Removed, i;
     WCHAR Target[4];
-    DWORD Error = ERROR_SUCCESS;
+    DWORD Error = DmCheckStamp(VolumeGuid, VolumeStamp);
+
+    if (Error != ERROR_SUCCESS)
+        return Error;
 
     if (NewLetter)
     {
@@ -1145,13 +1165,13 @@ DmChangeDriveLetter(PCWSTR VolumeGuid, PCWSTR MountPaths, WCHAR NewLetter)
     }
     for (Removed = 0; Removed < OldCount; Removed++)
     {
-        Error = DmRemoveMountPathOf(VolumeGuid, Old[Removed]);
+        Error = DmRemoveMountPathOfRaw(VolumeGuid, Old[Removed]);
         if (Error != ERROR_SUCCESS)
             goto Restore;
     }
     if (NewLetter)
     {
-        Error = DmAddMountPath(VolumeGuid, Target);
+        Error = DmAddMountPathRaw(VolumeGuid, Target);
         if (Error != ERROR_SUCCESS)
             goto Restore;
     }
@@ -1159,31 +1179,37 @@ DmChangeDriveLetter(PCWSTR VolumeGuid, PCWSTR MountPaths, WCHAR NewLetter)
 Restore:
     /* put back the letters that were taken away, and say so when one of them cannot be put back */
     for (i = 0; i < Removed; i++)
-        if (DmAddMountPath(VolumeGuid, Old[i]) != ERROR_SUCCESS)
+        if (DmAddMountPathRaw(VolumeGuid, Old[i]) != ERROR_SUCCESS)
             Error = DM_ERR_PATHS_NOT_RESTORED;
     return Error;
 }
 
 /* Replaces one path of a volume by another, and puts the old one back when the new one cannot be made. */
 DWORD
-DmReplaceMountPath(PCWSTR VolumeGuid, PCWSTR OldPath, PCWSTR NewPath)
+DmReplaceMountPath(PCWSTR VolumeGuid, PCWSTR VolumeStamp, PCWSTR OldPath, PCWSTR NewPath)
 {
-    DWORD Error;
+    DWORD Error = DmCheckStamp(VolumeGuid, VolumeStamp);
 
-    if (_wcsicmp(OldPath, NewPath) == 0)
-        return ERROR_SUCCESS;
-    Error = DmRemoveMountPathOf(VolumeGuid, OldPath);
     if (Error != ERROR_SUCCESS)
         return Error;
-    Error = DmAddMountPath(VolumeGuid, NewPath);
-    if (Error != ERROR_SUCCESS && DmAddMountPath(VolumeGuid, OldPath) != ERROR_SUCCESS)
+    if (_wcsicmp(OldPath, NewPath) == 0)
+        return ERROR_SUCCESS;
+    Error = DmRemoveMountPathOfRaw(VolumeGuid, OldPath);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+    Error = DmAddMountPathRaw(VolumeGuid, NewPath);
+    if (Error != ERROR_SUCCESS && DmAddMountPathRaw(VolumeGuid, OldPath) != ERROR_SUCCESS)
         Error = DM_ERR_PATHS_NOT_RESTORED;
     return Error;
 }
 
 DWORD
-DmSetVolumeLabel(PCWSTR VolumeGuid, PCWSTR Label)
+DmSetVolumeLabel(PCWSTR VolumeGuid, PCWSTR VolumeStamp, PCWSTR Label)
 {
+    DWORD Error = DmCheckStamp(VolumeGuid, VolumeStamp);
+
+    if (Error != ERROR_SUCCESS)
+        return Error;
     return SetVolumeLabelW(VolumeGuid, (Label && Label[0]) ? Label : NULL) ? ERROR_SUCCESS : GetLastError();
 }
 
@@ -1450,7 +1476,7 @@ DmProbeFat(PCWSTR VolumeGuid, PBOOL Fat12, PBOOL Fat16)
 }
 
 DWORD
-DmFixPartitionType(ULONG Disk, ULONGLONG Offset, PCWSTR VolumeGuid)
+DmFixPartitionType(ULONG Disk, ULONGLONG Offset, PCWSTR VolumeGuid, PCWSTR VolumeStamp)
 {
     PDL_LAYOUT Layout = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DL_LAYOUT));
     PDL_LAYOUT Base = HeapAlloc(GetProcessHeap(), 0, sizeof(DL_LAYOUT));
@@ -1478,6 +1504,9 @@ DmFixPartitionType(ULONG Disk, ULONGLONG Offset, PCWSTR VolumeGuid)
         Error = DM_ERR_CHANGED;
         goto Done;
     }
+    Error = DmCheckStamp(VolumeGuid, VolumeStamp);
+    if (Error != ERROR_SUCCESS)
+        goto Done;
     memcpy(Base, Layout, sizeof(DL_LAYOUT));
     Entry = DlFindEntry(Layout, Offset);
     if (Entry == NULL || Entry->Container)
@@ -1781,7 +1810,8 @@ DmCurrentPaths(PCWSTR VolumeGuid, PWSTR *Paths)
 
 /* Deletes the partition at Offset, which must still be the one the caller saw: Length and the volume are what it had then. */
 DWORD
-DmDeletePartition(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, BOOL Force, const DM_DISK_ID *DiskIdentity)
+DmDeletePartition(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, PCWSTR VolumeStamp, BOOL Force,
+                  const DM_DISK_ID *DiskIdentity)
 {
     PDL_LAYOUT Layout = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DL_LAYOUT));
     PDL_LAYOUT Base = HeapAlloc(GetProcessHeap(), 0, sizeof(DL_LAYOUT));
@@ -1830,6 +1860,13 @@ DmDeletePartition(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeG
         Error = DM_ERR_CHANGED;
         goto Cleanup;
     }
+    if (Current[0])
+    {
+        /* the same name for a volume made again with the same size: the device is not the same */
+        Error = DmCheckStamp(Current, VolumeStamp);
+        if (Error != ERROR_SUCCESS)
+            goto Cleanup;
+    }
     if (DmIsProtectedPartition(Disk, Layout, Entry, Current))
     {
         Error = DM_ERR_PROTECTED;
@@ -1864,7 +1901,7 @@ DmDeletePartition(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeG
             if (Error != ERROR_SUCCESS)
             {
                 for (i = 0; i < Removed; i++)
-                    if (DmAddMountPath(Current, Todo[i]) != ERROR_SUCCESS)
+                    if (DmAddMountPathRaw(Current, Todo[i]) != ERROR_SUCCESS)
                         NotRestored = TRUE;
                 goto Cleanup;
             }
@@ -1877,7 +1914,7 @@ DmDeletePartition(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeG
     {
         /* the table did not change (or was put back): give the paths back */
         for (i = 0; i < TodoCount; i++)
-            if (DmAddMountPath(Current, Todo[i]) != ERROR_SUCCESS)
+            if (DmAddMountPathRaw(Current, Todo[i]) != ERROR_SUCCESS)
                 NotRestored = TRUE;
     }
 Cleanup:
@@ -2067,7 +2104,8 @@ DmCheckTarget(PDL_LAYOUT Layout, ULONG Disk, ULONGLONG Offset, ULONGLONG Length,
 }
 
 DWORD
-DmExtendVolume(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, ULONGLONG AddBytes, const DM_DISK_ID *DiskIdentity)
+DmExtendVolume(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, PCWSTR VolumeStamp, ULONGLONG AddBytes,
+               const DM_DISK_ID *DiskIdentity)
 {
     PDL_LAYOUT Layout = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DL_LAYOUT));
     HANDLE Lock = NULL;
@@ -2090,6 +2128,8 @@ DmExtendVolume(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid
     if (Error != ERROR_SUCCESS)
         goto Done;
     Error = DmCheckTarget(Layout, Disk, Offset, Length, VolumeGuid, &Entry);
+    if (Error == ERROR_SUCCESS)
+        Error = DmCheckStamp(VolumeGuid, VolumeStamp);
     if (Error != ERROR_SUCCESS)
         goto Done;
     if (AddBytes == 0 || (AddBytes % DL_ALIGN) != 0 || AddBytes > DlMaxGrow(Layout, Offset))
@@ -2249,7 +2289,8 @@ Done:
 }
 
 DWORD
-DmShrinkVolume(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, ULONGLONG ShrinkBytes, const DM_DISK_ID *DiskIdentity)
+DmShrinkVolume(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, PCWSTR VolumeStamp, ULONGLONG ShrinkBytes,
+               const DM_DISK_ID *DiskIdentity)
 {
     PDL_LAYOUT Layout = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DL_LAYOUT));
     PDL_LAYOUT Planned = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DL_LAYOUT));
@@ -2276,6 +2317,8 @@ DmShrinkVolume(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid
     if (Error != ERROR_SUCCESS)
         goto Done;
     Error = DmCheckTarget(Layout, Disk, Offset, Length, VolumeGuid, &Entry);
+    if (Error == ERROR_SUCCESS)
+        Error = DmCheckStamp(VolumeGuid, VolumeStamp);
     if (Error != ERROR_SUCCESS)
         goto Done;
     if (ShrinkBytes == 0 || (ShrinkBytes % DL_ALIGN) != 0 || ShrinkBytes >= Entry->Length)
