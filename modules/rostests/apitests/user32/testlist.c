@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_ActivateCurrentLayout(void);
 extern void func_AttachThreadInput(void);
 extern void func_AttachThreadInputQueue(void);
 extern void func_AniEmpty(void);
@@ -318,6 +319,7 @@ extern void func_wsprintfApi(void);
 
 const struct test winetest_testlist[] =
 {
+    { "ActivateCurrentLayout", func_ActivateCurrentLayout },
     { "AttachThreadInput", func_AttachThreadInput },
     { "AttachThreadInputQueue", func_AttachThreadInputQueue },
     { "AutoRotation", func_AutoRotation },
