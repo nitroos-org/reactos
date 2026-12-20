@@ -14,7 +14,10 @@
 
 #define MAX_REC 0x10000
 
-static DWORD g_Total, g_Kernel, g_Nitro;
+#define OWN_SOURCE L"ErrorPortTest"
+#define OWN_EVENT_ID 0x1234
+
+static DWORD g_Total, g_Kernel, g_Nitro, g_Own;
 
 static BOOL
 IsServiceSource(PCWSTR Source)
@@ -33,15 +36,15 @@ IsServiceSource(PCWSTR Source)
 }
 
 static void
-CountSystemLog(PCSTR Phase)
+CountLog(PCWSTR LogName, PCSTR Phase)
 {
     HANDLE Log;
     PBYTE Buf;
     DWORD Read, Needed;
 
-    g_Total = g_Kernel = g_Nitro = 0;
-    Log = OpenEventLogW(NULL, L"System");
-    ok(Log != NULL, "OpenEventLogW(System) failed: %lu\n", GetLastError());
+    g_Total = g_Kernel = g_Nitro = g_Own = 0;
+    Log = OpenEventLogW(NULL, LogName);
+    ok(Log != NULL, "OpenEventLogW(%ls) failed: %lu\n", LogName, GetLastError());
     if (!Log)
         return;
 
@@ -64,6 +67,8 @@ CountSystemLog(PCSTR Phase)
             if (Rec->Length == 0 || Rec->Length > Read)
                 break;
             g_Total++;
+            if (!_wcsicmp(Source, OWN_SOURCE) && Rec->EventID == OWN_EVENT_ID)
+                g_Own++;
             if (!IsServiceSource(Source))
             {
                 g_Kernel++;
@@ -77,10 +82,11 @@ CountSystemLog(PCSTR Phase)
     }
     CloseEventLog(Log);
     HeapFree(GetProcessHeap(), 0, Buf);
-    trace("ERRPORT %s total=%lu kernel=%lu nitro=%lu\n", Phase, g_Total, g_Kernel, g_Nitro);
+    trace("ERRPORT %s total=%lu kernel=%lu nitro=%lu own=%lu\n", Phase, g_Total, g_Kernel, g_Nitro, g_Own);
 }
 
-/* The service takes an event from a program and the System log holds it afterwards */
+/* The service takes an event from a program: the log of an unregistered source is the Application log, which
+   holds one more event of this source and id afterwards */
 static void
 ReportAnEvent(void)
 {
@@ -88,20 +94,23 @@ ReportAnEvent(void)
     PCWSTR Msg[1] = { L"error port test" };
     DWORD Before;
 
-    CountSystemLog("before-report");
-    Before = g_Total;
+    CountLog(L"Application", "before-report");
+    Before = g_Own;
 
-    Source = RegisterEventSourceW(NULL, L"ErrorPortTest");
+    Source = RegisterEventSourceW(NULL, OWN_SOURCE);
     ok(Source != NULL, "RegisterEventSourceW failed: %lu\n", GetLastError());
     if (Source)
     {
-        ok(ReportEventW(Source, EVENTLOG_INFORMATION_TYPE, 0, 0x1234, NULL, 1, 0, Msg, NULL),
+        ok(ReportEventW(Source, EVENTLOG_INFORMATION_TYPE, 0, OWN_EVENT_ID, NULL, 1, 0, Msg, NULL),
            "ReportEventW failed: %lu\n", GetLastError());
         DeregisterEventSource(Source);
     }
 
-    CountSystemLog("after-report");
-    ok(g_Total >= Before, "System log has fewer entries after the report (%lu < %lu)\n", g_Total, Before);
+    CountLog(L"Application", "after-report");
+    ok(g_Own == Before + 1, "Application log has %lu events of the test source, expected %lu\n", g_Own, Before + 1);
+
+    /* The System log still reads, with the kernel's entries counted for the check below */
+    CountLog(L"System", "system");
 }
 
 /*
