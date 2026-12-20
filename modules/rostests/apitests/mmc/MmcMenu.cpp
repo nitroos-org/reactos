@@ -1348,6 +1348,21 @@ done:
 static const GUID CLSID_DiskMgmtSnapin =
     { 0xAE50D7A3, 0x1691, 0x4A03, { 0xA2, 0xF6, 0x6D, 0x87, 0xDF, 0xE4, 0xBB, 0x83 } };
 
+/* The view of Disk Management offers to initialize a disk that has no partition table as soon as it starts, and it reads the
+ * disks of the machine: when there is such a disk the offer is a modal dialog of the console program, and nothing here would
+ * answer it. It is cancelled (the disk stays as it is). */
+static BOOL CALLBACK CancelOfferProc(HWND hWnd, LPARAM lParam)
+{
+    DWORD pid = 0;
+    WCHAR szClass[16];
+
+    GetWindowThreadProcessId(hWnd, &pid);
+    if (pid == (DWORD)lParam && GetClassNameW(hWnd, szClass, _countof(szClass)) && lstrcmpW(szClass, L"#32770") == 0 &&
+        IsWindowVisible(hWnd))
+        PostMessageW(hWnd, WM_COMMAND, IDCANCEL, 0);
+    return TRUE;
+}
+
 static void test_two_windows_diskmgmt()
 {
     WCHAR szKey[160], szGuid[64];
@@ -1386,7 +1401,11 @@ static void test_two_windows_diskmgmt()
         ok(hView1 && hAction, "window and Action menu\n");
         if (hView1 && hAction)
         {
-            Sleep(1500);    /* the snap-in's view collects the disks */
+            for (int i = 0; i < 15; i++)    /* the snap-in's view collects the disks */
+            {
+                EnumWindows(CancelOfferProc, (LPARAM)pi.dwProcessId);
+                Sleep(100);
+            }
             SendMessageW(f.hwnd, WM_COMMAND, MAKEWPARAM(1050 /* IDM_ACTION_NEW */, 0), 0);
             HWND hView2 = (HWND)SendMessageW(hMdi, WM_MDIGETACTIVE, 0, 0);
             ok(hView2 && hView2 != hView1, "the second window\n");
@@ -1411,7 +1430,13 @@ static void test_two_windows_diskmgmt()
         }
         PostMessageW(f.hwnd, WM_CLOSE, 0, 0);
     }
-    if (WaitForSingleObject(pi.hProcess, 20000) != WAIT_OBJECT_0)
+    DWORD waitResult = WAIT_TIMEOUT;
+    for (int i = 0; i < 200 && waitResult != WAIT_OBJECT_0; i++)
+    {
+        EnumWindows(CancelOfferProc, (LPARAM)pi.dwProcessId);
+        waitResult = WaitForSingleObject(pi.hProcess, 100);
+    }
+    if (waitResult != WAIT_OBJECT_0)
     {
         ok(0, "the console program did not close\n");
         TerminateProcess(pi.hProcess, 1);
