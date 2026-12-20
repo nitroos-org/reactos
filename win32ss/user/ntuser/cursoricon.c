@@ -1196,7 +1196,7 @@ NtUserSetCursorContents(
 
 static
 BOOL
-IntSetCursorData(
+IntSetCursorDataOwned(
     _Inout_ PCURICON_OBJECT pcur,
     _In_opt_ PUNICODE_STRING pustrName,
     _In_ ATOM atomModName,
@@ -1300,6 +1300,67 @@ IntSetCursorData(
     }
 
     return TRUE;
+}
+
+/* A cursor keeps its bitmaps for every process that draws it. A bitmap whose bits are memory of the caller (a DIB
+   section) is replaced by a copy of its own, and the caller's bitmap is deleted once the cursor has taken the copy */
+static
+BOOL
+IntSetCursorData(
+    _Inout_ PCURICON_OBJECT pcur,
+    _In_opt_ PUNICODE_STRING pustrName,
+    _In_ ATOM atomModName,
+    _In_ const CURSORDATA* pcursordata)
+{
+    CURSORDATA data;
+    HBITMAP ahbmOrig[3], *aphbm[3];
+    BOOL abCopied[3] = { FALSE, FALSE, FALSE };
+    BOOL bResult;
+    UINT i;
+
+    data = *pcursordata;
+    aphbm[0] = &data.hbmMask;
+    aphbm[1] = &data.hbmColor;
+    aphbm[2] = &data.hbmAlpha;
+
+    for (i = 0; i < 3; i++)
+    {
+        ahbmOrig[i] = *aphbm[i];
+        if (ahbmOrig[i] && GreBitmapHasUserBits(ahbmOrig[i]))
+        {
+            *aphbm[i] = BITMAP_CopyBitmap(ahbmOrig[i]);
+            if (*aphbm[i] == NULL)
+            {
+                ERR("Failed to copy bitmap %p.\n", ahbmOrig[i]);
+                while (i--)
+                {
+                    if (abCopied[i])
+                        GreDeleteObject(*aphbm[i]);
+                }
+                return FALSE;
+            }
+            abCopied[i] = TRUE;
+        }
+    }
+
+    bResult = IntSetCursorDataOwned(pcur, pustrName, atomModName, &data);
+
+    for (i = 0; i < 3; i++)
+    {
+        if (!abCopied[i])
+            continue;
+        if (bResult)
+        {
+            /* The cursor has its copy; the bitmap given in is no longer the caller's to keep */
+            GreDeleteObject(ahbmOrig[i]);
+        }
+        else
+        {
+            GreDeleteObject(*aphbm[i]);
+        }
+    }
+
+    return bResult;
 }
 
 static
