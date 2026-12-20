@@ -2,7 +2,9 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     WM_MDICREATE sent to the MDI client of this thread and of another thread of this process: the
- *              child is made with the title, class and size that were sent (values as measured on Windows 10)
+ *              child is made with the title, class and size that were sent (values as measured on Windows 10).
+ *              EM_SETWORDBREAKPROC with a NULL procedure sent to an edit control of another process, of the same and
+ *              of the other bitness, returns 1 and leaves the last error alone; EM_GETWORDBREAKPROC returns 0.
  */
 
 #include "precomp.h"
@@ -100,13 +102,103 @@ static DWORD WINAPI MxThread(LPVOID Param)
     return 0;
 }
 
+static void ChildMain(const char *Title)
+{
+    WCHAR wTitle[64];
+    HWND Frame, Client;
+    MSG Msg;
+    int i;
+
+    for (i = 0; Title[i] && i < 63; i++)
+        wTitle[i] = (WCHAR)Title[i];
+    wTitle[i] = 0;
+    Register();
+    Client = MakeFrame(wTitle, &Frame);
+    if (Frame)
+        CreateWindowExW(0, L"EDIT", L"MdiXprocEdit", WS_CHILD | WS_VISIBLE, 0, 0, 50, 20, Frame, NULL, GetModuleHandleW(NULL), NULL);
+    while (Client && GetMessageW(&Msg, NULL, 0, 0) > 0)
+        DispatchMessageW(&Msg);
+}
+
+/* The program of another process: a frame with its MDI client and an edit control; the edit control gets
+   EM_SETWORDBREAKPROC with a NULL procedure */
+static void PeerRow(const char *Exe)
+{
+    CHAR CmdLine[MAX_PATH + 100], Title[64];
+    WCHAR wTitle[64];
+    STARTUPINFOA si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    HWND Frame = NULL, Client, Edit = NULL;
+    DWORD Start, Error;
+    LRESULT Result;
+    int i;
+
+    sprintf(Title, "MdiXprocChild_%lu", GetCurrentProcessId());
+    sprintf(CmdLine, "\"%s\" MdiCreateXproc child %s", Exe, Title);
+    for (i = 0; Title[i]; i++)
+        wTitle[i] = (WCHAR)Title[i];
+    wTitle[i] = 0;
+    if (!CreateProcessA(NULL, CmdLine, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+    {
+        skip("CreateProcess failed with %lu\n", GetLastError());
+        return;
+    }
+    Client = NULL;
+    for (Start = GetTickCount(); !Client && GetTickCount() - Start < 15000; )
+    {
+        /* the frame is there before its client is */
+        Frame = FindWindowW(MX_FRAME, wTitle);
+        if (Frame)
+            Client = FindWindowExW(Frame, NULL, L"MDICLIENT", NULL);
+        if (!Client)
+            Sleep(20);
+    }
+    ok(Client != NULL, "the MDI client of the other process was not found\n");
+    if (Client)
+    {
+        /* the edit control is made after the client */
+        for (Start = GetTickCount(); !Edit && GetTickCount() - Start < 15000; )
+        {
+            Edit = FindWindowExW(Frame, NULL, L"EDIT", NULL);
+            if (!Edit)
+                Sleep(20);
+        }
+        ok(Edit != NULL, "the edit control of the other process was not found\n");
+        if (Edit)
+        {
+            SetLastError(0xdeadbeef);
+            Result = SendMessageW(Edit, EM_SETWORDBREAKPROC, 0, 0);
+            Error = GetLastError();
+            ok(Result == 1, "EM_SETWORDBREAKPROC returned %Ix\n", (LONG_PTR)Result);
+            ok(Error == 0xdeadbeef, "the last error is %lu\n", Error);
+            Result = SendMessageW(Edit, EM_GETWORDBREAKPROC, 0, 0);
+            ok(Result == 0, "EM_GETWORDBREAKPROC returned %Ix\n", (LONG_PTR)Result);
+        }
+    }
+    TerminateProcess(pi.hProcess, 0);
+    WaitForSingleObject(pi.hProcess, 10000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
 START_TEST(MdiCreateXproc)
 {
+    CHAR Path[MAX_PATH + 40], Root[MAX_PATH];
     volatile HWND Remote = NULL;
     HWND Frame = NULL, Client;
     HANDLE Thread;
+    char **argv;
+    int argc;
 
+    argc = winetest_get_mainargs(&argv);
+    if (argc >= 4 && !strcmp(argv[2], "child"))
+    {
+        ChildMain(argv[3]);
+        return;
+    }
     Register();
+    if (GetModuleFileNameA(NULL, Path, ARRAYSIZE(Path)))
+        PeerRow(Path);
     Client = MakeFrame(L"MdiXproc", &Frame);
     ok(Client != NULL, "the MDI client was not created\n");
     if (Client)
@@ -133,4 +225,31 @@ START_TEST(MdiCreateXproc)
         WaitForSingleObject(Thread, 10000);
         CloseHandle(Thread);
     }
+
+    /* the program of the other bitness: the 32-bit user32_wow64_apitest of SysWOW64 for this 64-bit program, the
+       64-bit user32_apitest (bin) for a 32-bit program under WoW64 */
+    if (!GetEnvironmentVariableA("SystemRoot", Root, ARRAYSIZE(Root)))
+    {
+        skip("no SystemRoot\n");
+        return;
+    }
+    if (sizeof(void *) == 8)
+    {
+        sprintf(Path, "%s\\SysWOW64\\user32_wow64_apitest.exe", Root);
+    }
+    else
+    {
+        BOOL Wow64 = FALSE;
+
+        if (!IsWow64Process(GetCurrentProcess(), &Wow64) || !Wow64)
+        {
+            skip("no program of the other bitness: native 32-bit system\n");
+            return;
+        }
+        sprintf(Path, "%s\\bin\\user32_apitest.exe", Root);
+    }
+    if (GetFileAttributesA(Path) != INVALID_FILE_ATTRIBUTES)
+        PeerRow(Path);
+    else
+        skip("no %s: one bitness only\n", Path);
 }
