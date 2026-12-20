@@ -1095,6 +1095,7 @@ FdoIoctlDiskSetDriveLayout(
     if (FdoExtension->IsSuperFloppy && (layoutEx->PartitionCount > 1))
     {
         PartMgrReleaseLayoutLock(FdoExtension);
+        ExFreePool(layoutEx);
         return STATUS_INVALID_DEVICE_REQUEST;
     }
 
