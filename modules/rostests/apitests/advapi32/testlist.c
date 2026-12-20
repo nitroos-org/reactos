@@ -67,6 +67,7 @@ extern void func_ReportEventNullArray(void);
 extern void func_ReportEventNullStrings(void);
 extern void func_AnonymousLocalServers(void);
 extern void func_AnonymousTokenRows(void);
+extern void func_LookupPrivilegeImpersonated(void);
 extern void func_EventRegister(void);
 extern void func_EventProvider(void);
 extern void func_EventSetInformation(void);
@@ -349,6 +350,7 @@ const struct test winetest_testlist[] =
     { "ReportEventNullStrings", func_ReportEventNullStrings },
     { "AnonymousLocalServers", func_AnonymousLocalServers },
     { "AnonymousTokenRows", func_AnonymousTokenRows },
+    { "LookupPrivilegeImpersonated", func_LookupPrivilegeImpersonated },
     { "EventRegister", func_EventRegister },
     { "EventProvider", func_EventProvider },
     { "EventSetInformation", func_EventSetInformation },
