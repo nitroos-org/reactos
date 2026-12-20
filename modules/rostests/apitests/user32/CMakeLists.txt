@@ -255,6 +255,7 @@ list(APPEND SOURCE
     SysTimerDispatch.c
     SystemMenu.c
     SystemParametersInfo.c
+    TaskButtonNotify.c
     TimerLifetime.c
     TimerPublishRace.c
     TimerRate.c
