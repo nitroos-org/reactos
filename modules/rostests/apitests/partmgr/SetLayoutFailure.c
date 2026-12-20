@@ -17,6 +17,9 @@
  * partition (the form of a disk without a partition table). Both forms of
  * the request must report that refusal, leave the output buffer alone, and
  * the disk must keep the layout it had.
+ *
+ * A table that is set with no output buffer or one too short for the new
+ * layout succeeds and returns the bytes that fit (as on Windows 10).
  */
 
 #include "precomp.h"
@@ -193,6 +196,43 @@ static void TestRefusedTable(HANDLE Disk)
     ExpectLayout(Disk, "after the good EX table", 56 * MiB);
 }
 
+/* A table that is set returns as much of the new layout as fits in the caller's buffer, and no more */
+static void TestShortOutput(HANDLE Disk)
+{
+    BYTE InBuffer[1024], Out[1024];
+    PDRIVE_LAYOUT_INFORMATION_EX LayoutEx = (PVOID)InBuffer;
+    PDRIVE_LAYOUT_INFORMATION Layout = (PVOID)InBuffer;
+    DWORD Size, OutSize, Returned, Sizes[3];
+    ULONG Form, i;
+    BOOL Ok;
+
+    for (Form = 0; Form < 2; Form++)
+    {
+        Size = Form ? MakeLayoutEx(LayoutEx, 4, 1 * MiB, 44 * MiB, (DWORD)(1 * MiB / 512))
+                    : MakeLayout(Layout, 4, 1 * MiB, 44 * MiB, (DWORD)(1 * MiB / 512));
+        Sizes[0] = 0;
+        Sizes[1] = 4;
+        Sizes[2] = Size - 1;
+        for (i = 0; i < 3; i++)
+        {
+            OutSize = Sizes[i];
+            memset(Out, GUARD, sizeof(Out));
+            Returned = 0xDEADBEEF;
+            Ok = DeviceIoControl(Disk, Form ? IOCTL_DISK_SET_DRIVE_LAYOUT_EX : IOCTL_DISK_SET_DRIVE_LAYOUT,
+                                 InBuffer, Size, OutSize ? Out : NULL, OutSize, &Returned, NULL);
+            ok(Ok, "%s, %lu-byte output: the table was not set: %lu\n", Form ? "EX" : "plain", OutSize, GetLastError());
+            ok(Returned == OutSize, "%s, %lu-byte output: %lu bytes returned\n", Form ? "EX" : "plain", OutSize, Returned);
+            ok(Out[OutSize] == GUARD, "%s, %lu-byte output: a byte past the buffer was written\n", Form ? "EX" : "plain", OutSize);
+            /* The first field: the partition count of the first form, the partition style of the second */
+            if (OutSize >= sizeof(DWORD))
+                ok(*(PDWORD)Out == (Form ? (DWORD)PARTITION_STYLE_MBR : 4), "%s, %lu-byte output: the layout starts with %lu\n",
+                   Form ? "EX" : "plain", OutSize, *(PDWORD)Out);
+        }
+        Refresh(Disk);
+        ExpectLayout(Disk, Form ? "after the EX tables with a short output" : "after the plain tables with a short output", 44 * MiB);
+    }
+}
+
 START_TEST(SetLayoutFailure)
 {
     DISK_GEOMETRY_EX Geometry;
@@ -221,5 +261,6 @@ START_TEST(SetLayoutFailure)
     }
 
     TestRefusedTable(Disk);
+    TestShortOutput(Disk);
     CloseHandle(Disk);
 }
