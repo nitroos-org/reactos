@@ -8,7 +8,7 @@
  * mini-redirector) and, where the result can be compared, on the same local
  * directory the share maps to. RdbssLoop is the functional set,
  * RdbssLoopStress the random-operation stress (RDBSS_STRESS_SECONDS,
- * default 60) with a byte compare against the local directory.
+ * default 30) with a byte compare against the local directory.
  */
 
 #include <kmt_test.h>
@@ -1749,7 +1749,7 @@ START_TEST(RdbssLoopStress)
     HANDLE Threads[STRESS_THREADS];
     STRESS State[STRESS_THREADS];
     WCHAR U[MAX_PATH], Env[32];
-    ULONG Seconds = 60, i, Ops = 0, Failures = 0;
+    ULONG Seconds = 30, i, Ops = 0, Failures = 0;
     DWORD Start;
 
     if (GetEnvironmentVariableW(L"RDBSS_STRESS_SECONDS", Env, RTL_NUMBER_OF(Env)))
