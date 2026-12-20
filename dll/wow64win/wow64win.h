@@ -68,6 +68,7 @@ typedef struct {
     ULONG lpCreateParams, hInstance, hMenu, hwndParent;
     INT cy, cx, y, x; LONG style; ULONG lpszName, lpszClass; DWORD dwExStyle;
 } CREATE32;
+typedef struct { ULONG szClass, szTitle, hOwner; INT x, y, cx, cy; DWORD style; LONG lParam; } MDICREATE32;
 typedef struct { ULONG hwnd, hwndInsertAfter; INT x, y, cx, cy; UINT flags; } WINDOWPOS32;
 typedef struct { RECT rgrc[3]; ULONG lppos; } NCCALCSIZE32;
 typedef struct { ULONG Proc; BOOL IsAnsiProc; ULONG Wnd, Msg, wParam, lParam; INT lParamBufferSize; LONG Result; } WINDOWPROC32;

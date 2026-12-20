@@ -823,22 +823,32 @@ typedef struct _USER_MSG_COPY
 /* For a hook (CallNextHookEx): the record as it is (a CREATESTRUCT keeps its pointers), never written back */
 #define USER_MSG_COPY_HOOK 0x1
 
-/* The size of a string of user mode with its terminating null; 0 when it has no null within MMS_MAX_COPY bytes.
+/* The size of a string of user mode with its terminating null; 0 when it has no null within MaxSize bytes (the
+   terminating null included).
    Raises on an address that is not one of user mode or cannot be read. */
 static SIZE_T
-IntUserStringSize(_In_ PCWSTR String)
+IntUserStringSizeMax(_In_ PCWSTR String, _In_ SIZE_T MaxSize)
 {
     SIZE_T Length;
 
     /* The scan starts in user mode and stops at the end of it: no address of user mode is followed by one of
        the kernel without unmapped memory in between */
     ProbeForRead(String, sizeof(WCHAR), 1);
-    Length = wcsnlen(String, MMS_MAX_COPY / sizeof(WCHAR));
-    if (Length >= MMS_MAX_COPY / sizeof(WCHAR))
+    if (MaxSize < sizeof(WCHAR))
+        return 0;
+    Length = wcsnlen(String, MaxSize / sizeof(WCHAR));
+    if (Length >= MaxSize / sizeof(WCHAR))
         return 0;
     Length = (Length + 1) * sizeof(WCHAR);
     ProbeForRead(String, Length, 1);
     return Length;
+}
+
+/* The size of a string of user mode with its terminating null; 0 when it has no null within MMS_MAX_COPY bytes. */
+static SIZE_T
+IntUserStringSize(_In_ PCWSTR String)
+{
+    return IntUserStringSizeMax(String, MMS_MAX_COPY);
 }
 
 /* WM_CREATE / WM_NCCREATE from user mode carry a CREATESTRUCTW with plain strings; win32k's copy of the message
@@ -2819,6 +2829,7 @@ co_IntPostOrSendMessage( HWND hWnd,
 #define MMK_TWO      7   /* EM_GETSEL / SBM_GETRANGE / CB_GETEDITSEL: a DWORD at wParam and one at lParam */
 #define MMK_REFUSE   8   /* an address the receiving process cannot use */
 #define MMK_IMECONTROL 9 /* WM_IME_CONTROL: a record by wParam (IntImeControlSize), or none */
+#define MMK_MDICREATE 10 /* WM_MDICREATE: an MDICREATESTRUCTW and its two strings (see IntMdiCreateOffset) */
 
 #define MMF_LBERR    0x10 /* a failure gives LB_ERR (CB_ERR) */
 #define MMF_KEEPSIZE 0x20 /* the record begins with its cbSize: it goes back as the record's size when the receiver
@@ -2877,7 +2888,8 @@ static const MSG_MARSHAL_ENTRY g_MsgMarshal[] =
     { LB_ADDFILE, MMK_STRING, MMS_FLAG_READ, 0 },
     { LB_GETITEMRECT, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(RECT) },
     { LB_FINDSTRINGEXACT, MMK_LBSTRING, MMS_FLAG_READ, 0 },
-    { WM_MDICREATE, MMK_REFUSE, 0, 0 },
+    /* a program of the same bitness only (measured on Windows 10); the other bitness gets 0 and no error */
+    { WM_MDICREATE, MMK_MDICREATE, MMS_FLAG_READ | MMF_NULLDROP, 0 },
     { WM_MDIGETACTIVE, MMK_FIXED, MMS_FLAG_READWRITE, sizeof(BOOL) },
     { WM_DROPOBJECT, MMK_FIXED, MMS_FLAG_READ | MMF_NULLDROP, sizeof(DROPSTRUCT) },
     { WM_QUERYDROPOBJECT, MMK_FIXED, MMS_FLAG_READ | MMF_NULLDROP, sizeof(DROPSTRUCT) },
@@ -2959,6 +2971,30 @@ IntMsgMarshalHasPointer(const MSG_MARSHAL_ENTRY *Entry, PWND Window, WPARAM wPar
     }
 }
 
+/* The strings of a WM_MDICREATE record go behind it in the copy; szClass and szTitle of the copy are the offset
+   of the string from the start of the copy with this bit set (a class given as an atom, and a NULL title, stay as
+   they are). The receiver's user32 turns the offsets into addresses of its own copy. */
+#define MDICREATE_OFFSET_FLAG 0x40000000
+#define MDICREATE_MAX_CLASS   (256 * sizeof(WCHAR))
+/* the whole copy stays within what a callback carries on the stack of the receiver (no offsets in a larger block are turned into
+   addresses) */
+#define MDICREATE_MAX_COPY    16384
+
+/* TRUE when the window belongs to a program of the other bitness than the caller (a 32-bit program of a 64-bit system
+   and a 64-bit one never share a record layout) */
+static BOOL
+IntOtherBitness(HWND hWnd)
+{
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    PWND Receiver = ValidateHwndNoErr(hWnd);
+
+    return Receiver && Receiver->head.pti && Receiver->head.pti->ppi->peProcess &&
+           (Receiver->head.pti->ppi->peProcess->Wow64Process != NULL) != (PsGetCurrentProcess()->Wow64Process != NULL);
+#else
+    return FALSE;
+#endif
+}
+
 /* A message of g_MsgMarshal with memory, from the caller of NtUserMessageCall to a window of another process, or a
    broadcast of one whose memory is only read. lParam / wParam are the caller's addresses. */
 static LRESULT FASTCALL
@@ -2981,12 +3017,20 @@ co_IntSendMarshalledMessage(HWND hWnd,
     USER_HELD_POOL_ENTRY Held;
     USER_MSG_MARSHAL Marshal;
     PMSG_TWO_DWORDS Two;
+    MDICREATESTRUCTW MdiCs = { 0 };
+    SIZE_T MdiClassSize = 0, MdiTitleSize = 0;
 
     if (Entry->Kind == MMK_REFUSE)
     {
         /* As Windows does with the records it does not carry across processes (WM_NOTIFY, WM_CREATE) */
         TRACE("Message 0x%x with a record refused for a window of another process\n", Msg);
         EngSetLastError(ERROR_ACCESS_DENIED);
+        goto Fail;
+    }
+    if (Entry->Kind == MMK_MDICREATE && IntOtherBitness(hWnd))
+    {
+        /* 0 and the last error as it was (measured on Windows 10) */
+        TRACE("WM_MDICREATE to a program of the other bitness not sent\n");
         goto Fail;
     }
     if ((Entry->Flags & MMF_NULLDROP) && !lParam)
@@ -3072,6 +3116,29 @@ co_IntSendMarshalledMessage(HWND hWnd,
             if (ImeSet)
                 ProbeForRead(User, Size, 1);
             break;
+        case MMK_MDICREATE:
+            /* the record and each string are read once here; the copy below uses these values */
+            ProbeForRead(User, sizeof(MDICREATESTRUCTW), 1);
+            MdiCs = *(MDICREATESTRUCTW *)User;
+            if (!IS_INTRESOURCE(MdiCs.szClass))
+            {
+                /* each string is measured against what is left of the copy: no scan runs past the cap, and a string
+                   that does not fit fails (it is not cut) */
+                MdiClassSize = IntUserStringSizeMax(MdiCs.szClass, MDICREATE_MAX_CLASS);
+                if (!MdiClassSize)
+                    Status = STATUS_INVALID_BUFFER_SIZE;
+            }
+            if (NT_SUCCESS(Status) && MdiCs.szTitle)
+            {
+                MdiTitleSize = IntUserStringSizeMax(MdiCs.szTitle,
+                                                    MDICREATE_MAX_COPY - sizeof(MDICREATESTRUCTW) - MdiClassSize);
+                if (!MdiTitleSize)
+                    Status = STATUS_INVALID_BUFFER_SIZE;
+            }
+            Size = sizeof(MDICREATESTRUCTW) + MdiClassSize + MdiTitleSize;
+            if (NT_SUCCESS(Status) && Size > MDICREATE_MAX_COPY)
+                Status = STATUS_INVALID_BUFFER_SIZE;
+            break;
         case MMK_TWO:
             Size = sizeof(MSG_TWO_DWORDS);
             if (wParam)
@@ -3131,6 +3198,26 @@ co_IntSendMarshalledMessage(HWND hWnd,
             break;
         case MMK_ITEMTEXT:
             break;
+        case MMK_MDICREATE:
+        {
+            PUCHAR Tail = (PUCHAR)Buffer + sizeof(MDICREATESTRUCTW);
+
+            *(MDICREATESTRUCTW *)Buffer = MdiCs;
+            if (MdiClassSize)
+            {
+                RtlCopyMemory(Tail, MdiCs.szClass, MdiClassSize);
+                ((PWCHAR)Tail)[MdiClassSize / sizeof(WCHAR) - 1] = UNICODE_NULL;
+                ((MDICREATESTRUCTW *)Buffer)->szClass = (LPCWSTR)(ULONG_PTR)(MDICREATE_OFFSET_FLAG | (Tail - (PUCHAR)Buffer));
+                Tail += MdiClassSize;
+            }
+            if (MdiTitleSize)
+            {
+                RtlCopyMemory(Tail, MdiCs.szTitle, MdiTitleSize);
+                ((PWCHAR)Tail)[MdiTitleSize / sizeof(WCHAR) - 1] = UNICODE_NULL;
+                ((MDICREATESTRUCTW *)Buffer)->szTitle = (LPCWSTR)(ULONG_PTR)(MDICREATE_OFFSET_FLAG | (Tail - (PUCHAR)Buffer));
+            }
+            break;
+        }
         case MMK_IMECONTROL:
             if (ImeSet)
                 RtlCopyMemory(Buffer, User, Size);

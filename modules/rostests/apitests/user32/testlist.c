@@ -217,6 +217,7 @@ extern void func_MessageMarshalRecords(void);
 extern void func_MessageRecordsBitness(void);
 extern void func_MessageStateAnalyzer(void);
 extern void func_ForegroundQuantumShare(void);
+extern void func_MdiCreateXproc(void);
 extern void func_MessageWakeBoost(void);
 extern void func_MsgWaitForMultipleObjectsEx(void);
 extern void func_NCRButtonDown(void);
@@ -557,6 +558,7 @@ const struct test winetest_testlist[] =
     { "MessageRecordsBitness", func_MessageRecordsBitness },
     { "MessageStateAnalyzer", func_MessageStateAnalyzer },
     { "ForegroundQuantumShare", func_ForegroundQuantumShare },
+    { "MdiCreateXproc", func_MdiCreateXproc },
     { "MessageWakeBoost", func_MessageWakeBoost },
     { "MsgWaitForMultipleObjectsEx", func_MsgWaitForMultipleObjectsEx },
     { "NCRButtonDown", func_NCRButtonDown },

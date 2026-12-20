@@ -144,7 +144,7 @@ LRESULT
 DefWndHandleSysCommand(HWND hWnd, WPARAM wParam, LPARAM lParam)
 {
   POINT Pt;
-  LRESULT lResult;
+  LRESULT lResult = 0;
 
   if (!IsWindowEnabled( hWnd )) return 0;
 
@@ -875,7 +875,7 @@ User32DefWindowProc(HWND hWnd,
         case WM_POPUPSYSTEMMENU:
 GoSS:
         {
-            LRESULT lResult;
+            LRESULT lResult = 0;
             NtUserMessageCall(hWnd, Msg, wParam, lParam, (ULONG_PTR)&lResult, FNID_DEFWINDOWPROC, !bUnicode);
             return lResult;
         }

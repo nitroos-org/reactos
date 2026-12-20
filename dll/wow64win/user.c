@@ -330,6 +330,9 @@ static BOOL GuestPointerAllowed(const ULONG *a, BOOL Async)
     if (a[1] == 0x0283 /* WM_IME_CONTROL */ &&
         (a[5] == FNID_SENDMESSAGE || a[5] == FNID_SENDMESSAGEFF || a[5] == FNID_SENDMESSAGEWTOOPTION))
         return TRUE;
+    /* WM_MDICREATE to a window of another process: win32k decides on the bitness of the receiver and refuses the send
+     * without reading the record, so the guest pointer travels on */
+    if (a[1] == WM_MDICREATE && Waits) return TRUE;
     RtlSetLastWin32Error(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
 }
@@ -410,7 +413,7 @@ VOID DeviceChangeConvert(PVOID To, const VOID *From, DWORD DeviceType, ULONG Siz
     ((DEV_BROADCAST_HDR *)To)->dbch_size = OtherSize;
 }
 
-static ULONG_PTR MessageCall(ULONG *a)
+static ULONG_PTR MessageCallNative(ULONG *a)
 {
     LRESULT Result = 0;
     BOOL Ret;
@@ -420,7 +423,7 @@ static ULONG_PTR MessageCall(ULONG *a)
         CREATESTRUCTW Create; WINDOWPOS Pos; struct { NCCALCSIZE_PARAMS Params; WINDOWPOS Pos; } Nc;
         MEASUREITEMSTRUCT Measure; DRAWITEMSTRUCT Draw; HELPINFO Help; MDINEXTMENU NextMenu; MSG Msg;
         DELETEITEMSTRUCT Delete; COMPAREITEMSTRUCT Compare; MENUGETOBJECTINFO GetObject;
-        DROPSTRUCT Drop; COMBOBOXINFO ComboInfo;
+        DROPSTRUCT Drop; COMBOBOXINFO ComboInfo; MDICREATESTRUCTW Mdi;
     } Buffer;
     BOOL Record = FALSE;
     DOSENDMESSAGE Timeout;
@@ -443,6 +446,22 @@ static ULONG_PTR MessageCall(ULONG *a)
         RtlZeroMemory(&Buffer, sizeof(Buffer));
         Record32ToNative(a[1], &Buffer, P(3));
         Param = (LPARAM)&Buffer;
+        Record = TRUE;
+    }
+    else if (a[1] == WM_MDICREATE && a[3] && a[0] && a[0] != 0xffff && a[0] != MAXULONG &&
+             NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_PROCESS_ID) != (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueProcess &&
+             NtUserQueryWindow(H(0), QUERY_WINDOW_UNIQUE_THREAD_ID))
+    {
+        /* A window of another process: win32k copies the record and the two strings in its own layout (and refuses the
+         * other bitness itself). The strings are read where the guest has them. */
+        const MDICREATE32 *g = P(3);
+
+        if (!GuestPointerAllowed(a, FALSE)) return FALSE;
+        RtlZeroMemory(&Buffer, sizeof(Buffer));
+        Buffer.Mdi.szClass = P32(g->szClass); Buffer.Mdi.szTitle = P32(g->szTitle); Buffer.Mdi.hOwner = P32(g->hOwner);
+        Buffer.Mdi.x = g->x; Buffer.Mdi.y = g->y; Buffer.Mdi.cx = g->cx; Buffer.Mdi.cy = g->cy;
+        Buffer.Mdi.style = g->style; Buffer.Mdi.lParam = (LPARAM)g->lParam;
+        Param = (LPARAM)&Buffer.Mdi;
         Record = TRUE;
     }
     else if (a[1] == WM_GETDLGCODE)
@@ -747,6 +766,31 @@ static ULONG_PTR MessageCall(ULONG *a)
         else if (a[5] != FNID_SENDMESSAGECALLBACK) *(ULONG *)P(4) = Result;
     }
     return Ret;
+}
+
+/* The result the caller reads when the call does not complete (an early refusal here or in win32k) is 0, not what its
+ * variable held before: it is written first for the calls that return one, and written again when the call completes. */
+static ULONG_PTR MessageCall(ULONG *a)
+{
+    switch (a[5])
+    {
+    case FNID_SENDMESSAGEFF: case FNID_SENDMESSAGEWTOOPTION: case FNID_SENDMESSAGECALLBACK:
+    case FNID_BROADCASTSYSTEMMESSAGE:
+        break;
+    default:
+        if (a[4])
+        {
+            _SEH2_TRY
+            {
+                *(ULONG *)P(4) = 0;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+            _SEH2_END;
+        }
+    }
+    return MessageCallNative(a);
 }
 
 ULONG_PTR Wow64WinUserService(ULONG Number, ULONG *a)
