@@ -50,6 +50,7 @@
 						/* Everything but options. */
 #define DHCP_MTU_MAX		1500
 #define DHCP_OPTION_LEN		(DHCP_MTU_MAX - DHCP_FIXED_LEN)
+#define DHCP_RECEIVE_MAX	4095	/* the largest datagram that is received */
 
 #define BOOTP_MIN_LEN		300
 #define DHCP_MIN_LEN		548

@@ -204,7 +204,7 @@ got_one(struct protocol *l)
          * Packet input buffer.  Must be as large as largest
          * possible MTU.
          */
-        unsigned char packbuf[4095];
+        unsigned char packbuf[DHCP_RECEIVE_MAX];
         struct dhcp_packet packet;
     } u;
     struct interface_info *ip = l->local;
