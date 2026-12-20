@@ -31,6 +31,7 @@ extern void func_CreateFontIndirect(void);
 extern void func_CreateIconIndirect(void);
 extern void func_CreatePen(void);
 extern void func_CreateRectRgn(void);
+extern void func_DIBSectionReserveImage(void);
 extern void func_D3DKMTCheckOcclusion(void);
 extern void func_D3DKMTCreateDCFromMemory(void);
 extern void func_D3DKMTEnumAdapters2(void);
@@ -186,6 +187,7 @@ const struct test winetest_testlist[] =
     { "CreateIconIndirect", func_CreateIconIndirect },
     { "CreatePen", func_CreatePen },
     { "CreateRectRgn", func_CreateRectRgn },
+    { "DIBSectionReserveImage", func_DIBSectionReserveImage },
     { "D3DKMTCheckOcclusion", func_D3DKMTCheckOcclusion },
     { "D3DKMTCreateDCFromMemory", func_D3DKMTCreateDCFromMemory },
     { "D3DKMTEnumAdapters2", func_D3DKMTEnumAdapters2 },
