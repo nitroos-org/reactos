@@ -135,6 +135,8 @@ list(APPEND SOURCE
     LsaPortClients.c
     LsaRemoveAccountRights.c
     LsaPrivateDataCaller.c
+    LsaCreateSecretResult.c
+    LsaPrivilegeNameCounted.c
     LsaSubmitLength.c
     LsaLogonUserS4U.c
     LsaTrustedClientToken.c

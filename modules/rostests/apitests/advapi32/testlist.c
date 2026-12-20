@@ -123,6 +123,8 @@ extern void func_LsaDeleteHandle(void);
 extern void func_LsaPortClients(void);
 extern void func_LsaRemoveAccountRights(void);
 extern void func_LsaPrivateDataCaller(void);
+extern void func_LsaCreateSecretResult(void);
+extern void func_LsaPrivilegeNameCounted(void);
 extern void func_LsaSubmitLength(void);
 extern void func_LsaLogonUserS4U(void);
 extern void func_LsaManageSidNameMapping(void);
@@ -406,6 +408,8 @@ const struct test winetest_testlist[] =
     { "LsaPortClients", func_LsaPortClients },
     { "LsaRemoveAccountRights", func_LsaRemoveAccountRights },
     { "LsaPrivateDataCaller", func_LsaPrivateDataCaller },
+    { "LsaCreateSecretResult", func_LsaCreateSecretResult },
+    { "LsaPrivilegeNameCounted", func_LsaPrivilegeNameCounted },
     { "LsaSubmitLength", func_LsaSubmitLength },
     { "LsaLogonUserS4U", func_LsaLogonUserS4U },
     { "LsaTrustedClientToken", func_LsaTrustedClientToken },
