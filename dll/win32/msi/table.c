@@ -1388,6 +1388,27 @@ static UINT get_table_value_from_record( struct table_view *tv, MSIRECORD *rec, 
     return ERROR_SUCCESS;
 }
 
+/* Check every integer of the record that goes into a column of the mask before any column of a row is written:
+ * a value that does not fit its column fails the whole write and leaves the table as it was (a row that was
+ * created for it would stay with the columns written before the bad one) */
+static UINT table_check_int_ranges( struct table_view *tv, MSIRECORD *rec, UINT mask )
+{
+    UINT i, val, r;
+
+    for ( i = 0; i < tv->num_cols && i < 32; i++ )
+    {
+        if ( !(mask & (1u << i)) )
+            continue;
+        if ( MSITYPE_IS_BINARY(tv->columns[i].type) || (tv->columns[i].type & MSITYPE_STRING) )
+            continue;
+        if ( MSI_RecordIsNull( rec, i + 1 ) )
+            continue;
+        if ((r = int_to_table_storage( tv, i + 1, MSI_RecordGetInteger( rec, i + 1 ), &val )))
+            return r;
+    }
+    return ERROR_SUCCESS;
+}
+
 static UINT TABLE_set_row( struct tagMSIVIEW *view, UINT row, MSIRECORD *rec, UINT mask )
 {
     struct table_view *tv = (struct table_view *)view;
@@ -1399,6 +1420,9 @@ static UINT TABLE_set_row( struct tagMSIVIEW *view, UINT row, MSIRECORD *rec, UI
     /* test if any of the mask bits are invalid */
     if ( mask >= (1<<tv->num_cols) )
         return ERROR_INVALID_PARAMETER;
+
+    if ((r = table_check_int_ranges( tv, rec, mask )))
+        return r;
 
     for ( i = 0; i < tv->num_cols; i++ )
     {
@@ -1740,6 +1764,10 @@ static UINT TABLE_insert_row( struct tagMSIVIEW *view, MSIRECORD *rec, UINT row,
     r = table_validate_new( tv, rec, NULL );
     if( r != ERROR_SUCCESS )
         return ERROR_FUNCTION_FAILED;
+
+    /* no row is created for a value that does not fit its column */
+    if ((r = table_check_int_ranges( tv, rec, (1 << tv->num_cols) - 1 )))
+        return r;
 
     if (row == -1)
         row = find_insert_index( tv, rec, temporary );

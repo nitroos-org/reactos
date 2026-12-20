@@ -706,6 +706,7 @@ SysWOW64/wow64com_apitest.exe
 SysWOW64/wow64_hello.exe
 SysWOW64/wow64_dbgbp.exe
 SysWOW64/wow64_errors.exe
+SysWOW64/msi_cadir.dll
 SysWOW64/wow64_local.dll
 SysWOW64/wow64_localhello.exe
 SysWOW64/wow64_procnum.exe

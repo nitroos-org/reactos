@@ -395,6 +395,7 @@ typedef struct
     GUID guid;
     DWORD arch;
     BOOL system;    /* served by the custom action server that the Installer service started as LocalSystem */
+    MSIHANDLE hinst; /* the handle of the package the server got for the action, 0 once the server closed it */
 } custom_action_info;
 
 static void free_custom_action_data( custom_action_info *info )
@@ -1004,8 +1005,28 @@ static DWORD custom_start_server(MSIPACKAGE *package, DWORD arch, BOOL system)
         server_process = (arch == SCS_32BIT_BINARY) ? &package->custom_server_32_process : &package->custom_server_64_process;
         server_pipe = (arch == SCS_32BIT_BINARY) ? &package->custom_server_32_pipe : &package->custom_server_64_pipe;
     }
+#ifdef __REACTOS__
+    if (*server_process)
+    {
+        if (WaitForSingleObject(*server_process, 0) == WAIT_TIMEOUT)
+            return ERROR_SUCCESS;
+
+        /* The server has ended (an action ended the process, or crashed it). Its pipe is closed: the next action
+         * would find it so and not run. Replace the server. A client thread reads the handles under the same lock,
+         * so none uses the old ones afterwards. */
+        WARN("the %d-bit custom action server has ended, starting a new one\n", arch == SCS_32BIT_BINARY ? 32 : 64);
+        EnterCriticalSection(&custom_action_cs);
+        custom_server_forget(*server_process);
+        CloseHandle(*server_process);
+        CloseHandle(*server_pipe);
+        *server_process = NULL;
+        *server_pipe = NULL;
+        LeaveCriticalSection(&custom_action_cs);
+    }
+#else
     if (*server_process)
         return ERROR_SUCCESS;
+#endif
 
 #ifdef __REACTOS__
     swprintf(buffer, ARRAY_SIZE(buffer), L"\\\\.\\pipe\\msica_%x_%d%s",
@@ -1182,6 +1203,13 @@ void custom_stop_server(HANDLE process, HANDLE pipe)
     CloseHandle(pipe);
 }
 
+/* The exit code of the thread of an action in the server has this value in its high word and the result of the
+ * action in its low word (base/system/msiexec/msiexec.c). A thread that ended without it did not return from the
+ * action: the server's process ended it (ExitProcess, TerminateProcess; a crash: the exit code is then the exception
+ * code, an NTSTATUS whose high word is never this one) */
+#define CUSTOM_ACTION_DONE 0x4D530000
+#define CUSTOM_ACTION_DONE_MASK 0xFFFF0000
+
 static DWORD WINAPI custom_client_thread(void *arg)
 {
     custom_action_info *info = arg;
@@ -1189,11 +1217,17 @@ static DWORD WINAPI custom_client_thread(void *arg)
     HANDLE process;
     HANDLE thread;
     HANDLE pipe;
+#ifdef __REACTOS__
+    HANDLE server = NULL;
+#endif
     DWORD size;
     DWORD rc;
 
     CoInitializeEx(NULL, COINIT_MULTITHREADED); /* needed to marshal streams */
 
+    /* The server may be replaced (custom_start_server, when an action has ended it): the handles are read, and the
+     * thread handle taken from the server, under the lock the replacement takes */
+    EnterCriticalSection(&custom_action_cs);
 #ifdef __REACTOS__
     if (info->system)
     {
@@ -1221,8 +1255,82 @@ static DWORD WINAPI custom_client_thread(void *arg)
         pipe = info->package->custom_server_64_pipe;
     }
 
-    EnterCriticalSection(&custom_action_cs);
+#ifdef __REACTOS__
+    if (!process || !pipe ||
+        !WriteFile(pipe, &info->guid, sizeof(info->guid), &size, NULL) ||
+        size != sizeof(info->guid))
+    {
+        /* the server ended after it was checked: the action did not run */
+        ERR("action %s did not run: the %d-bit custom action server ended (write to its pipe: %lu), the action fails\n",
+            debugstr_w(info->action), info->arch == SCS_32BIT_BINARY ? 32 : 64, GetLastError());
+        LeaveCriticalSection(&custom_action_cs);
+        return ERROR_INSTALL_FAILURE;
+    }
+    if (!ReadFile(pipe, &thread64, sizeof(thread64), &size, NULL) || size != sizeof(thread64))
+    {
+        ERR("action %s did not run: the %d-bit custom action server ended (read from its pipe: %lu), the action fails\n",
+            debugstr_w(info->action), info->arch == SCS_32BIT_BINARY ? 32 : 64, GetLastError());
+        LeaveCriticalSection(&custom_action_cs);
+        return ERROR_INSTALL_FAILURE;
+    }
 
+    if (!DuplicateHandle(process, (HANDLE)(DWORD_PTR)thread64, GetCurrentProcess(),
+        &thread, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE))
+    {
+        rc = GetLastError();
+        ERR("action %s: the thread of the action could not be taken from the custom action server: %lu, the action fails\n",
+            debugstr_w(info->action), rc);
+        LeaveCriticalSection(&custom_action_cs);
+        return ERROR_INSTALL_FAILURE;
+    }
+    /* a handle of the server of our own: it is waited on below after the server was replaced or freed */
+    if (!DuplicateHandle(GetCurrentProcess(), process, GetCurrentProcess(), &server, SYNCHRONIZE, FALSE, 0))
+        server = NULL;
+    LeaveCriticalSection(&custom_action_cs);
+
+    WaitForSingleObject(thread, INFINITE);
+    if (!GetExitCodeThread(thread, &rc))
+        rc = 0;
+    CloseHandle(thread);
+
+    if ((rc & CUSTOM_ACTION_DONE_MASK) != CUSTOM_ACTION_DONE &&
+        !(server && WaitForSingleObject(server, 5000) == WAIT_OBJECT_0))
+    {
+        /* No result of the action in the exit code of the thread, and the server's process has not ended: the
+         * thread ended on its own (a server of another build, which returns the plain result of the action, or
+         * an action that ends its own thread). The exit code is the result, as it was before the server's
+         * process was looked at */
+        TRACE("action %s: the thread ended without the result of the action while the %d-bit custom action server runs (exit code %lu)\n",
+              debugstr_w(info->action), info->arch == SCS_32BIT_BINARY ? 32 : 64, rc);
+    }
+    else if ((rc & CUSTOM_ACTION_DONE_MASK) != CUSTOM_ACTION_DONE)
+    {
+        MSIHANDLE hinst;
+
+        /* The thread did not return from the action: the process was ended under it (it has ended: waited for
+         * above, so that the next action finds it so and gets a new server). The package handle the
+         * action held in the server is never closed by it (closed below).
+         * Measured on Windows 10: an action that ends its server by a process exit (ExitProcess(0),
+         * TerminateProcess with code 3; 32-bit and 64-bit packages, immediate and deferred) is reported as
+         * success (MsiDoAction 0, MsiInstallProduct 0, no rollback), the next action runs in a new server.
+         * An exit by an exception (the exit code of the thread is then an NTSTATUS of the error class) is NOT
+         * measured: it fails here (ERROR_INSTALL_FAILURE); that case is ours. */
+        BOOL exception = (rc & 0xC0000000) == 0xC0000000;
+
+        ERR("action %s: the %d-bit custom action server ended while the action ran (exit code of its thread %lu), the action %s\n",
+            debugstr_w(info->action), info->arch == SCS_32BIT_BINARY ? 32 : 64, rc,
+            exception ? "fails" : "is reported as done");
+        EnterCriticalSection(&custom_action_cs);
+        hinst = info->hinst;
+        info->hinst = 0;
+        LeaveCriticalSection(&custom_action_cs);
+        if (hinst) MsiCloseHandle(hinst);
+        rc = exception ? ERROR_INSTALL_FAILURE : ERROR_SUCCESS;
+    }
+    else
+        rc &= ~CUSTOM_ACTION_DONE_MASK;
+    if (server) CloseHandle(server);
+#else
     if (!WriteFile(pipe, &info->guid, sizeof(info->guid), &size, NULL) ||
         size != sizeof(info->guid))
     {
@@ -1248,6 +1356,7 @@ static DWORD WINAPI custom_client_thread(void *arg)
     }
     else
         rc = GetLastError();
+#endif
 
     CoUninitialize();
     return rc;
@@ -1316,6 +1425,7 @@ static custom_action_info *do_msidbCustomActionTypeDll(
     info->source = wcsdup( source );
     info->action = wcsdup( action );
     info->system = FALSE;
+    info->hinst = 0;
     CoCreateGuid( &info->guid );
 
     EnterCriticalSection( &custom_action_cs );
@@ -1375,6 +1485,8 @@ static custom_action_info *do_msidbCustomActionTypeDll(
     }
     if (!info->system && custom_start_server(package, info->arch, FALSE) != ERROR_SUCCESS)
     {
+        ERR("action %s: no %d-bit custom action server, the action fails\n", debugstr_w(action),
+            info->arch == SCS_32BIT_BINARY ? 32 : 64);
         free_custom_action_data( info );
         return NULL;
     }
@@ -2353,6 +2465,22 @@ void ACTION_FinishCustomActions(const MSIPACKAGE* package)
     LeaveCriticalSection( &custom_action_cs );
 }
 
+#ifdef __REACTOS__
+/* The server closed a handle: when it is the one it got for an action, the action ended its work in it */
+void custom_action_handle_closed(MSIHANDLE handle)
+{
+    custom_action_info *info;
+
+    EnterCriticalSection(&custom_action_cs);
+    LIST_FOR_EACH_ENTRY( info, &pending_custom_actions, custom_action_info, entry )
+    {
+        if (info->hinst == handle)
+            info->hinst = 0;
+    }
+    LeaveCriticalSection(&custom_action_cs);
+}
+#endif
+
 UINT __cdecl s_remote_GetActionInfo(const GUID *guid, WCHAR **name, int *type, WCHAR **dll, char **func, MSIHANDLE *hinst)
 {
     custom_action_info *info;
@@ -2364,6 +2492,11 @@ UINT __cdecl s_remote_GetActionInfo(const GUID *guid, WCHAR **name, int *type, W
     *name = wcsdup(info->action);
     *type = info->type;
     *hinst = alloc_msihandle(&info->package->hdr);
+#ifdef __REACTOS__
+    EnterCriticalSection(&custom_action_cs);
+    info->hinst = *hinst;
+    LeaveCriticalSection(&custom_action_cs);
+#endif
     *dll = wcsdup(info->source);
     *func = strdupWtoA(info->target);
 
