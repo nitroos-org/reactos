@@ -250,7 +250,7 @@ VolGeneralProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam)
                     GetDlgItemTextW(hDlg, IDC_VOL_NAME, Label, ARRAYSIZE(Label));
                     if (wcscmp(Label, Data->Region->Label) != 0)
                     {
-                        DWORD Error = DmSetVolumeLabel(Data->Region->VolumeGuid, Label);
+                        DWORD Error = DmSetVolumeLabel(Data->Region->VolumeGuid, Data->Region->VolumeStamp, Label);
 
                         if (Error == ERROR_SUCCESS)
                         {

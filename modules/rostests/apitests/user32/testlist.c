@@ -193,6 +193,7 @@ extern void func_LoadImagePngIcon(void);
 extern void func_LookupIconIdFromDirectoryEx(void);
 extern void func_MenuItemData(void);
 extern void func_MenuPopupCallbackFailure(void);
+extern void func_MenuPopupScroll(void);
 extern void func_ModeChangeDdGlobalFailure(void);
 extern void func_MenuProcessExit(void);
 extern void func_MenuTreeDepth(void);
@@ -522,6 +523,7 @@ const struct test winetest_testlist[] =
     { "LookupIconIdFromDirectoryEx", func_LookupIconIdFromDirectoryEx },
     { "MenuItemData", func_MenuItemData },
     { "MenuPopupCallbackFailure", func_MenuPopupCallbackFailure },
+    { "MenuPopupScroll", func_MenuPopupScroll },
     { "ModeChangeDdGlobalFailure", func_ModeChangeDdGlobalFailure },
     { "MenuProcessExit", func_MenuProcessExit },
     { "MenuTreeDepth", func_MenuTreeDepth },

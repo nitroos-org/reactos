@@ -520,7 +520,7 @@ NsvPerform(HWND hOwner, PNSV Data)
         FormatMessageBox(hOwner, IDS_NV_CREATED_NO_VOLUME, MB_ICONWARNING, NULL);
         return TRUE;
     }
-    Error = ApplyPathChoice(Created.VolumeGuid, Data->Choice, Data->Letter, Data->Folder);
+    Error = ApplyPathChoice(Created.VolumeGuid, Created.VolumeStamp, Data->Choice, Data->Letter, Data->Folder);
     if (Error == ERROR_INVALID_FUNCTION && Data->Choice == PATH_FOLDER)
         FormatMessageBox(hOwner, IDS_PL_NO_REPARSE, MB_ICONERROR, NULL);
     else if (Error != ERROR_SUCCESS)
@@ -530,7 +530,7 @@ NsvPerform(HWND hOwner, PNSV Data)
         Error = RunFormat(hOwner, Created.VolumeGuid, Created.VolumeStamp, Data->Fs, Data->Label, Data->Quick, Data->Cluster, Data->Target.Removable,
                           Data->Target.Disk, &Data->Target.Id, Created.Offset, Created.Length);
         if (Error == ERROR_SUCCESS && Data->Target.Style == DM_STYLE_MBR)
-            TypeFix(hOwner, Data->Target.Disk, Created.Offset, Created.VolumeGuid);
+            TypeFix(hOwner, Data->Target.Disk, Created.Offset, Created.VolumeGuid, Created.VolumeStamp);
     }
     return TRUE;
 }
@@ -756,7 +756,7 @@ ExvFinishProc(HWND hDlg, UINT Message, WPARAM wParam, LPARAM lParam)
                     DWORD Error;
 
                     SetCursor(LoadCursorW(NULL, IDC_WAIT));
-                    Error = DmExtendVolume(Data->Target.Disk, Data->Target.Offset, Data->Target.Length, Data->Target.Guid, Data->AddMB * DM_MIB, &Data->Target.Id);
+                    Error = DmExtendVolume(Data->Target.Disk, Data->Target.Offset, Data->Target.Length, Data->Target.Guid, Data->Target.Stamp, Data->AddMB * DM_MIB, &Data->Target.Id);
                     SetCursor(LoadCursorW(NULL, IDC_ARROW));
                     Data->Changed = TRUE;
                     if (Error != ERROR_SUCCESS)

@@ -346,9 +346,9 @@ RunBusy(HWND hOwner, PCWSTR Text, BOOL Bar, DWORD (*Func)(PVOID), PVOID Arg, VOI
 
 /* the partition type follows the file system, as in Windows; a failure is told apart from a failed format */
 VOID
-TypeFix(HWND hOwner, ULONG Disk, ULONGLONG Offset, PCWSTR Guid)
+TypeFix(HWND hOwner, ULONG Disk, ULONGLONG Offset, PCWSTR Guid, PCWSTR Stamp)
 {
-    if (DmFixPartitionType(Disk, Offset, Guid) != ERROR_SUCCESS)
+    if (DmFixPartitionType(Disk, Offset, Guid, Stamp) != ERROR_SUCCESS)
         ShowError(hOwner, DM_ERR_TYPE_NOT_UPDATED, NULL);
 }
 
@@ -579,7 +579,7 @@ IsLetterPath(PCWSTR Path)
 /* only a volume that keeps reparse points can hold a mount point */
 
 DWORD
-ApplyPathChoice(PCWSTR Guid, PATH_CHOICE Choice, WCHAR Letter, PCWSTR Folder)
+ApplyPathChoice(PCWSTR Guid, PCWSTR Stamp, PATH_CHOICE Choice, WCHAR Letter, PCWSTR Folder)
 {
     WCHAR Paths[512];
     DWORD Error = ERROR_SUCCESS;
@@ -588,16 +588,16 @@ ApplyPathChoice(PCWSTR Guid, PATH_CHOICE Choice, WCHAR Letter, PCWSTR Folder)
     switch (Choice)
     {
         case PATH_LETTER:
-            Error = DmChangeDriveLetter(Guid, Paths, Letter);
+            Error = DmChangeDriveLetter(Guid, Stamp, Paths, Letter);
             break;
         case PATH_FOLDER:
             /* the system may have given a letter on its own: the user chose a folder only */
-            Error = DmChangeDriveLetter(Guid, Paths, 0);
+            Error = DmChangeDriveLetter(Guid, Stamp, Paths, 0);
             if (Error == ERROR_SUCCESS)
-                Error = DmAddMountPath(Guid, Folder);
+                Error = DmAddMountPath(Guid, Stamp, Folder);
             break;
         case PATH_NONE:
-            Error = DmChangeDriveLetter(Guid, Paths, 0);
+            Error = DmChangeDriveLetter(Guid, Stamp, Paths, 0);
             break;
     }
     return Error;

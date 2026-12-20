@@ -130,13 +130,16 @@ DWORD DmPlanPartition(ULONG Disk, ULONGLONG FreeOffset, BOOL InExtended, PDL_FRE
 /* Planned is the table that DmPlanPartition returned to the caller: DM_ERR_CHANGED when the disk holds another one now. */
 DWORD DmCreatePartition(ULONG Disk, ULONGLONG FreeOffset, BOOL InExtended, ULONGLONG Length, const DL_LAYOUT *Planned,
                         const DM_DISK_ID *Id, PDM_CREATED Created);
-DWORD DmDeletePartition(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, BOOL Force, const DM_DISK_ID *Id);
+/* Every call that takes a VolumeStamp (what DmVolumeStamp said of the volume when the user looked) is refused with DM_ERR_CHANGED
+ * when the volume has another device now or the stamp is empty; DmDeletePartition ignores it for a partition without a volume. */
+DWORD DmDeletePartition(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, PCWSTR VolumeStamp, BOOL Force,
+                        const DM_DISK_ID *Id);
 BOOL DmIsBootPartition(ULONG Disk, ULONGLONG Offset);   /* the system partition the kernel recorded at start up */
 /* Length and VolumeGuid (empty or NULL for a partition without a volume) are what the user saw: refused with DM_ERR_CHANGED when
  * the partition at Offset is not the one that was shown (another length, another volume). VolumeStamp is what DmVolumeStamp said of
  * the volume then; required when there is a volume, ignored when there is none. */
 DWORD DmMarkActive(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, PCWSTR VolumeStamp, const DM_DISK_ID *Id);
-DWORD DmFixPartitionType(ULONG Disk, ULONGLONG Offset, PCWSTR VolumeGuid);
+DWORD DmFixPartitionType(ULONG Disk, ULONGLONG Offset, PCWSTR VolumeGuid, PCWSTR VolumeStamp);
 
 /* ---- growing and shrinking ----
  * The requests are the documented ones (IOCTL_DISK_GROW_PARTITION on the disk, FSCTL_EXTEND_VOLUME and
@@ -145,19 +148,22 @@ DWORD DmFixPartitionType(ULONG Disk, ULONGLONG Offset, PCWSTR VolumeGuid);
 DWORD DmProbeExtend(ULONG Disk, PCWSTR VolumeGuid);
 DWORD DmProbeShrink(PCWSTR VolumeGuid);
 DWORD DmQueryExtend(ULONG Disk, ULONGLONG Offset, PULONGLONG MaxBytes);
-DWORD DmExtendVolume(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, ULONGLONG AddBytes, const DM_DISK_ID *Id);
+DWORD DmExtendVolume(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, PCWSTR VolumeStamp, ULONGLONG AddBytes,
+                     const DM_DISK_ID *Id);
 DWORD DmQueryShrink(ULONG Disk, ULONGLONG Offset, PCWSTR VolumeGuid, PULONGLONG TotalBytes, PULONGLONG MaxBytes);
-DWORD DmShrinkVolume(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, ULONGLONG ShrinkBytes, const DM_DISK_ID *Id);
+DWORD DmShrinkVolume(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, PCWSTR VolumeStamp, ULONGLONG ShrinkBytes,
+                     const DM_DISK_ID *Id);
 
 /* ---- volumes ---- */
 DWORD DmFindVolume(ULONG Disk, ULONGLONG Offset, ULONG TimeoutMs, PWSTR VolumeGuid, SIZE_T Count);
 DWORD DmFormatVolume(PDM_FORMAT Format);
-DWORD DmSetVolumeLabel(PCWSTR VolumeGuid, PCWSTR Label);
-DWORD DmAddMountPath(PCWSTR VolumeGuid, PCWSTR Path);
+/* The calls on a volume that write no table check the stamp of the volume first (DM_ERR_CHANGED for another device or an empty stamp). */
+DWORD DmSetVolumeLabel(PCWSTR VolumeGuid, PCWSTR VolumeStamp, PCWSTR Label);
+DWORD DmAddMountPath(PCWSTR VolumeGuid, PCWSTR VolumeStamp, PCWSTR Path);
 DWORD DmRemoveMountPath(PCWSTR Path);
-DWORD DmRemoveMountPathOf(PCWSTR VolumeGuid, PCWSTR Path);   /* DM_ERR_CHANGED when the path leads to another volume now */
-DWORD DmChangeDriveLetter(PCWSTR VolumeGuid, PCWSTR MountPaths, WCHAR NewLetter);
-DWORD DmReplaceMountPath(PCWSTR VolumeGuid, PCWSTR OldPath, PCWSTR NewPath);
+DWORD DmRemoveMountPathOf(PCWSTR VolumeGuid, PCWSTR VolumeStamp, PCWSTR Path);   /* also DM_ERR_CHANGED when the path leads to another volume now */
+DWORD DmChangeDriveLetter(PCWSTR VolumeGuid, PCWSTR VolumeStamp, PCWSTR MountPaths, WCHAR NewLetter);
+DWORD DmReplaceMountPath(PCWSTR VolumeGuid, PCWSTR VolumeStamp, PCWSTR OldPath, PCWSTR NewPath);
 PCWSTR DmDosError(DWORD Error, PWSTR Buffer, SIZE_T Count);
 
 #endif /* _DISKOPS_H_ */
