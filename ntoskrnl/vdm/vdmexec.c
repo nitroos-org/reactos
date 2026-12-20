@@ -32,8 +32,18 @@ VdmpGetVdmTib(OUT PVDM_TIB *VdmTib)
     Tib = NtCurrentTeb()->Vdm;
     if (!Tib) return STATUS_INVALID_SYSTEM_SERVICE;
 
-    /* Validate the size */
-    if (Tib->Size != sizeof(VDM_TIB)) return STATUS_INVALID_SYSTEM_SERVICE;
+    /* The TIB must be writable user memory of the right size */
+    _SEH2_TRY
+    {
+        ProbeForWrite(Tib, sizeof(VDM_TIB), sizeof(ULONG));
+        if (Tib->Size != sizeof(VDM_TIB))
+            _SEH2_YIELD(return STATUS_INVALID_SYSTEM_SERVICE);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return STATUS_INVALID_SYSTEM_SERVICE);
+    }
+    _SEH2_END;
 
     /* Return it */
     *VdmTib = Tib;
@@ -189,63 +199,73 @@ VdmpStartExecution(VOID)
     /* Go to APC level */
     KeRaiseIrql(APC_LEVEL, &OldIrql);
 
-    /* Check if interrupts are enabled */
-    Interrupts = (BOOLEAN)(VdmTib->VdmContext.EFlags & EFLAGS_INTERRUPT_MASK);
-
-    /* We don't support full VDM yet, this shouldn't happen */
-    ASSERT(*KiNtVdmState == 0);
-    ASSERT(VdmTib->VdmContext.EFlags & EFLAGS_V86_MASK);
-
-    /* Check if VME is supported and V86 mode was enabled */
-    if ((KeI386VirtualIntExtensions) &&
-        (VdmTib->VdmContext.EFlags & EFLAGS_V86_MASK))
+    /* The TIB is user memory: any fault while using it fails the call */
+    _SEH2_TRY
     {
         /* Check if interrupts are enabled */
-        if (Interrupts)
+        Interrupts = (BOOLEAN)(VdmTib->VdmContext.EFlags & EFLAGS_INTERRUPT_MASK);
+
+        /* We don't support full VDM yet, this shouldn't happen */
+        ASSERT(*KiNtVdmState == 0);
+        ASSERT(VdmTib->VdmContext.EFlags & EFLAGS_V86_MASK);
+
+        /* Check if VME is supported and V86 mode was enabled */
+        if ((KeI386VirtualIntExtensions) &&
+            (VdmTib->VdmContext.EFlags & EFLAGS_V86_MASK))
         {
-            /* Set fake IF flag */
-            VdmTib->VdmContext.EFlags |= EFLAGS_VIF;
+            /* Check if interrupts are enabled */
+            if (Interrupts)
+            {
+                /* Set fake IF flag */
+                VdmTib->VdmContext.EFlags |= EFLAGS_VIF;
+            }
+            else
+            {
+                /* Remove fake IF flag, turn on real IF flag */
+                VdmTib->VdmContext.EFlags &= ~EFLAGS_VIF;
+                VdmTib->VdmContext.EFlags |= EFLAGS_INTERRUPT_MASK;
+            }
         }
         else
         {
-            /* Remove fake IF flag, turn on real IF flag */
-            VdmTib->VdmContext.EFlags &= ~EFLAGS_VIF;
+            /* Set interrupt state in the VDM State */
+            if (VdmTib->VdmContext.EFlags & EFLAGS_INTERRUPT_MASK)
+            {
+                /* Enable them as well */
+                InterlockedOr((PLONG)KiNtVdmState, EFLAGS_INTERRUPT_MASK);
+            }
+            else
+            {
+                /* Disable them */
+                InterlockedAnd((PLONG)KiNtVdmState, ~EFLAGS_INTERRUPT_MASK);
+            }
+
+            /* Enable the interrupt flag */
             VdmTib->VdmContext.EFlags |= EFLAGS_INTERRUPT_MASK;
         }
-    }
-    else
-    {
-        /* Set interrupt state in the VDM State */
-        if (VdmTib->VdmContext.EFlags & EFLAGS_INTERRUPT_MASK)
+
+        /*  Get the VDM context and make sure it's not an edited frame */
+        VdmContext = VdmTib->VdmContext;
+        if (!(VdmContext.SegCs & FRAME_EDITED))
         {
-            /* Enable them as well */
-            InterlockedOr((PLONG)KiNtVdmState, EFLAGS_INTERRUPT_MASK);
-        }
-        else
-        {
-            /* Disable them */
-            InterlockedAnd((PLONG)KiNtVdmState, ~EFLAGS_INTERRUPT_MASK);
+            /* Fail */
+            Status = STATUS_INVALID_SYSTEM_SERVICE;
+            _SEH2_LEAVE;
         }
 
-        /* Enable the interrupt flag */
-        VdmTib->VdmContext.EFlags |= EFLAGS_INTERRUPT_MASK;
+        /* Now do the VDM Swap */
+        VdmSwapContext(VdmFrame, &VdmTib->MonitorContext, &VdmContext);
+        Status = VdmFrame->Eax;
     }
-
-    /*  Get the VDM context and make sure it's not an edited frame */
-    VdmContext = VdmTib->VdmContext;
-    if (!(VdmContext.SegCs & FRAME_EDITED))
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        /* Fail */
-        KeLowerIrql(OldIrql);
-        return STATUS_INVALID_SYSTEM_SERVICE;
+        Status = _SEH2_GetExceptionCode();
     }
-
-    /* Now do the VDM Swap */
-    VdmSwapContext(VdmFrame, &VdmTib->MonitorContext, &VdmContext);
+    _SEH2_END;
 
     /* Lower the IRQL and return EAX */
     KeLowerIrql(OldIrql);
-    return VdmFrame->Eax;
+    return Status;
 }
 
 VOID
