@@ -5,6 +5,7 @@
 extern void func_PortableOperatingSystem(void);
 extern void func_RtlCreateUserStack(void);
 extern void func_ZeroBits(void);
+extern void func_JobObjectInfoPadding(void);
 extern void func_ImagePlacement(void);
 
 extern void func__snprintf(void);
@@ -358,6 +359,7 @@ const struct test winetest_testlist[] =
     { "PortableOperatingSystem", func_PortableOperatingSystem },
     { "RtlCreateUserStack", func_RtlCreateUserStack },
     { "ZeroBits", func_ZeroBits },
+    { "JobObjectInfoPadding", func_JobObjectInfoPadding },
     { "ImagePlacement", func_ImagePlacement },
     // CRT tests from ../crt
     { "_snprintf", func__snprintf },
