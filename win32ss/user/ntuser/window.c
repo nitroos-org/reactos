@@ -4239,7 +4239,7 @@ NtUserGetComboBoxInfo(
       the caller's record, in this process or another one (measured on Windows 10: answered in another process
       of either bitness): its window procedure gets the record in its own layout, which for a 32-bit procedure
       is not the layout of the record of this kernel */
-   if ((Wnd->pcls->atomClassName != gpsi->atomSysClass[ICLS_COMBOBOX]) && Wnd->fnid != FNID_COMBOBOX)
+   if (Wnd->fnid != FNID_COMBOBOX || Wnd->cbwndExtra < sizeof(PVOID))
    {
       Ret = (BOOL)co_IntSendMessageWithRecord(UserHMGetHandle(Wnd), CB_GETCOMBOBOXINFO, 0, (LPARAM)pcbi);
       goto Exit;
@@ -4361,7 +4361,7 @@ NtUserGetListBoxInfo(
       goto Exit; // Return 0
    }
 
-   if ((Wnd->pcls->atomClassName != gpsi->atomSysClass[ICLS_LISTBOX]) && Wnd->fnid != FNID_LISTBOX)
+   if (Wnd->fnid != FNID_LISTBOX || Wnd->cbwndExtra < sizeof(PVOID))
    {
       UserRefObjectCo(Wnd, &Ref);
       Ret = (DWORD)co_IntSendMessage(UserHMGetHandle(Wnd), LB_GETLISTBOXINFO, 0, 0);
