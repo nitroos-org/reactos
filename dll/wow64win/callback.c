@@ -83,6 +83,9 @@ static LONG PayloadSize(UINT Msg, WPARAM Wparam, LONG Size)
     {
     case WM_CREATE: case WM_NCCREATE:
         return Size >= sizeof(CREATESTRUCTW) ? Size - sizeof(CREATESTRUCTW) + sizeof(CREATE32) : -2;
+    case WM_MDICREATE:
+        /* from another process: win32k's record, then the class and the title */
+        return Size >= sizeof(MDICREATESTRUCTW) ? Size - sizeof(MDICREATESTRUCTW) + sizeof(MDICREATE32) : -2;
     case WM_WINDOWPOSCHANGING: case WM_WINDOWPOSCHANGED:
         return Size == sizeof(WINDOWPOS) ? sizeof(WINDOWPOS32) : -2;
     case WM_NCCALCSIZE:
@@ -155,6 +158,23 @@ static VOID PackPayload(PVOID To, const PVOID From, UINT Msg, WPARAM Wparam, ULO
         Guest->lpszName -= sizeof(*Native) - sizeof(*Guest);
         Guest->lpszClass -= sizeof(*Native) - sizeof(*Guest);
         RtlCopyMemory(Guest + 1, Native + 1, Tail);
+        break;
+    }
+    case WM_MDICREATE:
+    {
+        const MDICREATESTRUCTW *Native = From;
+        MDICREATE32 *Guest = To;
+        ULONG_PTR Shift = sizeof(*Native) - sizeof(*Guest);
+        ULONG_PTR Class = (ULONG_PTR)Native->szClass, Title = (ULONG_PTR)Native->szTitle;
+        /* The strings are offsets into this block (bit 30 set) or an atom / NULL: the offsets follow the smaller record. */
+        if ((Class & 0x40000000) && (Class & ~(ULONG_PTR)0x40000000) < sizeof(*Native)) RtlRaiseStatus(STATUS_INVALID_PARAMETER);
+        if ((Title & 0x40000000) && (Title & ~(ULONG_PTR)0x40000000) < sizeof(*Native)) RtlRaiseStatus(STATUS_INVALID_PARAMETER);
+        Guest->szClass = (Class & 0x40000000) ? (ULONG)(Class - Shift) : (ULONG)Class;
+        Guest->szTitle = (Title & 0x40000000) ? (ULONG)(Title - Shift) : (ULONG)Title;
+        Guest->hOwner = (ULONG)(ULONG_PTR)Native->hOwner;
+        Guest->x = Native->x; Guest->y = Native->y; Guest->cx = Native->cx; Guest->cy = Native->cy;
+        Guest->style = Native->style; Guest->lParam = (LONG)Native->lParam;
+        RtlCopyMemory(Guest + 1, Native + 1, Size - sizeof(*Native));
         break;
     }
     case WM_WINDOWPOSCHANGING: case WM_WINDOWPOSCHANGED:

@@ -799,6 +799,32 @@ HookCopyDataPointer(UINT Message, LPARAM lParam, UINT Size, BOOL InBlock)
      Record->lpData = Record + 1;
 }
 
+/*
+ * WM_MDICREATE sent from another process: win32k's copy of the record has the class and the title as offsets into
+ * the copy (bit 30 set); a class given as an atom and a NULL title stay as they are.
+ */
+static VOID
+HookMdiCreatePointers(UINT Message, LPARAM lParam, UINT Size)
+{
+  MDICREATESTRUCTW *Cs = (MDICREATESTRUCTW *)lParam;
+  ULONG_PTR Class, Title;
+
+  if (Message != WM_MDICREATE || !Cs || Size < sizeof(*Cs))
+     return;
+  Class = (ULONG_PTR)Cs->szClass;
+  Title = (ULONG_PTR)Cs->szTitle;
+  if (Class & 0x40000000)
+  {
+     Class &= ~(ULONG_PTR)0x40000000;
+     Cs->szClass = (Class >= sizeof(*Cs) && Class < Size) ? (LPCWSTR)((PCHAR)Cs + Class) : NULL;
+  }
+  if (Title & 0x40000000)
+  {
+     Title &= ~(ULONG_PTR)0x40000000;
+     Cs->szTitle = (Title >= sizeof(*Cs) && Title < Size) ? (LPCWSTR)((PCHAR)Cs + Title) : NULL;
+  }
+}
+
 NTSTATUS WINAPI
 User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
@@ -954,6 +980,7 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
          RtlCopyMemory( (PCHAR)pCWP + sizeof(CWPSTRUCT), &pcwps->Extra, Size );
       }
       HookCopyDataPointer(pCWP->message, pCWP->lParam, Size, Common->lParamSize == (UINT)-2);
+      HookMdiCreatePointers(pCWP->message, pCWP->lParam, Size);
       Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, (LPARAM) pCWP);
       HeapFree(GetProcessHeap(), 0, pCWP);
     }
@@ -974,6 +1001,7 @@ User32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
          RtlCopyMemory( (PCHAR)pCWPR + sizeof(CWPRETSTRUCT), &pcwprs->Extra, Size );
       }
       HookCopyDataPointer(pCWPR->message, pCWPR->lParam, Size, Common->lParamSize == (UINT)-2);
+      HookMdiCreatePointers(pCWPR->message, pCWPR->lParam, Size);
       Result = User32CallHookProcFatal(Proc, Common->HookId, Common->Code, Common->wParam, (LPARAM) pCWPR);
       HeapFree(GetProcessHeap(), 0, pCWPR);
     }

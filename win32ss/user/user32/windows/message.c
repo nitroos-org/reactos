@@ -3298,6 +3298,30 @@ User32CallWindowProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
            TRACE("WM_SIZING 1 t %d l %d r %d b %d\n",prect->top,prect->left,prect->right,prect->bottom);
            break;
         }
+        case WM_MDICREATE:
+        {
+           /* From another process: win32k's copy of the record, the class and the title are offsets into it
+              (bit 30 set), a class given as an atom and a NULL title stay as they are */
+           if ((ULONG)CallbackArgs->lParamBufferSize >= sizeof(MDICREATESTRUCTW))
+           {
+              MDICREATESTRUCTW *Cs = (MDICREATESTRUCTW *) KMMsg.lParam;
+              ULONG_PTR Class = (ULONG_PTR) Cs->szClass, Title = (ULONG_PTR) Cs->szTitle;
+
+              if (Class & 0x40000000)
+              {
+                 Class &= ~(ULONG_PTR)0x40000000;
+                 Cs->szClass = (Class >= sizeof(*Cs) && Class < (ULONG)CallbackArgs->lParamBufferSize) ?
+                               (LPCWSTR)((char *)Cs + Class) : NULL;
+              }
+              if (Title & 0x40000000)
+              {
+                 Title &= ~(ULONG_PTR)0x40000000;
+                 Cs->szTitle = (Title >= sizeof(*Cs) && Title < (ULONG)CallbackArgs->lParamBufferSize) ?
+                               (LPCWSTR)((char *)Cs + Title) : NULL;
+              }
+           }
+           break;
+        }
         case EM_GETSEL:
         case SBM_GETRANGE:
         case CB_GETEDITSEL:
