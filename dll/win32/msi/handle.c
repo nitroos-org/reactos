@@ -346,5 +346,8 @@ UINT WINAPI MsiCloseAllHandles(void)
 
 UINT __cdecl s_remote_CloseHandle(MSIHANDLE handle)
 {
+#ifdef __REACTOS__
+    custom_action_handle_closed(handle);
+#endif
     return MsiCloseHandle(handle);
 }

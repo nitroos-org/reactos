@@ -439,11 +439,25 @@ extern UINT CDECL __wine_msi_call_dll_function(DWORD client_pid, const GUID *gui
 
 static DWORD client_pid;
 
+#ifdef __REACTOS__
+/* The exit code of the thread of an action has this value in its high word when the thread returned from the
+ * action, and the result in its low word (the client, dll/win32/msi/custom.c, takes a thread that ended without it
+ * for one that the end of the process stopped). A result above 0xFFFF is no result a custom action may return */
+#define CUSTOM_ACTION_DONE 0x4D530000
+#endif
+
 static DWORD CALLBACK custom_action_thread(void *arg)
 {
     GUID guid = *(GUID *)arg;
     free(arg);
+#ifdef __REACTOS__
+    {
+        UINT r = __wine_msi_call_dll_function(client_pid, &guid);
+        return CUSTOM_ACTION_DONE | (r > 0xFFFF ? 0xFFFF : r);
+    }
+#else
     return __wine_msi_call_dll_function(client_pid, &guid);
+#endif
 }
 
 static int custom_action_server(const WCHAR *arg)

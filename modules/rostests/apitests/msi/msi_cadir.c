@@ -254,3 +254,113 @@ UINT WINAPI LastErrorDup(MSIHANDLE hInstall)
     MsiCloseHandle(hDatabase);
     return ERROR_SUCCESS;
 }
+
+/*
+ * Actions of the CustomActionServer test. Mark appends the text of the property MARK (immediate action) or the part
+ * of CustomActionData after the bar (deferred action; the part before it is the file) to the file of the property
+ * MARKFILE. The others end the process that runs them, or leave it as it is.
+ */
+UINT WINAPI Mark(MSIHANDLE hInstall)
+{
+    WCHAR szFile[MAX_PATH], szMark[64], szData[MAX_PATH + 64];
+    DWORD cch = ARRAYSIZE(szData), cb;
+    WCHAR *pBar;
+    char szLine[80];
+    HANDLE hFile;
+
+    szData[0] = UNICODE_NULL;
+    MsiGetPropertyW(hInstall, L"CustomActionData", szData, &cch);
+    pBar = wcschr(szData, L'|');
+    if (pBar)
+    {
+        *pBar = UNICODE_NULL;
+        lstrcpynW(szFile, szData, ARRAYSIZE(szFile));
+        lstrcpynW(szMark, pBar + 1, ARRAYSIZE(szMark));
+    }
+    else
+    {
+        szFile[0] = szMark[0] = UNICODE_NULL;
+        cch = ARRAYSIZE(szFile);
+        MsiGetPropertyW(hInstall, L"MARKFILE", szFile, &cch);
+        cch = ARRAYSIZE(szMark);
+        MsiGetPropertyW(hInstall, L"MARK", szMark, &cch);
+    }
+    hFile = CreateFileW(szFile, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
+                        FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return ERROR_INSTALL_FAILURE;
+    sprintf(szLine, "%ls %lu\r\n", szMark, GetCurrentProcessId());
+    WriteFile(hFile, szLine, lstrlenA(szLine), &cb, NULL);
+    CloseHandle(hFile);
+    return ERROR_SUCCESS;
+}
+
+UINT WINAPI EndByExitProcess(MSIHANDLE hInstall)
+{
+    ExitProcess(0);
+    return ERROR_SUCCESS;
+}
+
+UINT WINAPI EndByTerminateProcess(MSIHANDLE hInstall)
+{
+    TerminateProcess(GetCurrentProcess(), 3);
+    return ERROR_SUCCESS;
+}
+
+UINT WINAPI EndByDivideByZero(MSIHANDLE hInstall)
+{
+    volatile int zero = (int)GetCurrentProcessId() - (int)GetCurrentProcessId();
+
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    return (UINT)(1 / zero);
+}
+
+/* Ends the thread of the action, not the process: the server goes on, the thread has no result of the action */
+UINT WINAPI EndByExitThread(MSIHANDLE hInstall)
+{
+    ExitThread(ERROR_INSTALL_FAILURE);
+    return ERROR_SUCCESS;
+}
+
+UINT WINAPI EndByAccessViolation(MSIHANDLE hInstall)
+{
+    /* no crash dialog: nobody is there to close it */
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    *(volatile int *)0 = 1;
+    return ERROR_SUCCESS;
+}
+
+/* Runs after this DLL is unloaded: the server frees the DLL when the action returns, so the code after the Sleep is gone */
+static volatile LONG g_ThreadRuns;
+
+static DWORD WINAPI SleepThread(void *arg)
+{
+    InterlockedExchange(&g_ThreadRuns, 1);
+    Sleep(1000);
+    return 0;
+}
+
+UINT WINAPI LeaveThread(MSIHANDLE hInstall)
+{
+    HANDLE hThread = CreateThread(NULL, 0, SleepThread, NULL, 0, NULL);
+    DWORD i;
+
+    if (hThread)
+        CloseHandle(hThread);
+    /* the thread has started (a thread that has not would crash the server on its first instruction, while the
+     * action is still on its way out) */
+    for (i = 0; i < 100 && !g_ThreadRuns; i++)
+        Sleep(50);
+    return ERROR_SUCCESS;
+}
+
+UINT WINAPI Pause(MSIHANDLE hInstall)
+{
+    WCHAR szSeconds[16];
+    DWORD cch = ARRAYSIZE(szSeconds);
+
+    szSeconds[0] = UNICODE_NULL;
+    MsiGetPropertyW(hInstall, L"PAUSE", szSeconds, &cch);
+    Sleep(1000 * wcstoul(szSeconds, NULL, 10));
+    return ERROR_SUCCESS;
+}
