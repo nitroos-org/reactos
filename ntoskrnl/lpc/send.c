@@ -994,6 +994,27 @@ NtRequestWaitReplyPort(IN HANDLE PortHandle,
         }
         _SEH2_END;
 
+        /* The copy the system keeps must carry the data information that was validated */
+        if (CapturedLpcRequest.u2.s2.DataInfoOffset != 0)
+        {
+            /* Only the bytes that were copied can be looked at */
+            ULONG CopiedLength = sizeof(PORT_MESSAGE) +
+                                 ALIGN_UP_BY((ULONG)CapturedLpcRequest.u1.s1.DataLength, sizeof(ULONG));
+            ULONG InfoOffset = CapturedLpcRequest.u2.s2.DataInfoOffset;
+
+            DataInfo = (PLPCP_DATA_INFO)((PUCHAR)&Message->Request + InfoOffset);
+            if ((InfoOffset + sizeof(LPCP_DATA_INFO) > CopiedLength) ||
+                (DataInfo->NumberOfEntries != NumberOfDataEntries) ||
+                (InfoOffset + FIELD_OFFSET(LPCP_DATA_INFO, Entries) +
+                 NumberOfDataEntries * sizeof(DataInfo->Entries[0]) > CopiedLength))
+            {
+                LpcpFreeToPortZone(Message, 0);
+                ObDereferenceObject(Port);
+                DPRINT1("The copied data information differs from the validated one\n");
+                return STATUS_INVALID_PARAMETER;
+            }
+        }
+
         /* Start the request with no stale count on the reply semaphore */
         LpcpResetReplySemaphore(Thread);
 

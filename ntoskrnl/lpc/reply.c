@@ -411,6 +411,8 @@ NtReplyWaitReceivePortEx(IN HANDLE PortHandle,
     PLPCP_MESSAGE Message;
     PETHREAD Thread = PsGetCurrentThread(), WakeupThread;
     PLPCP_CONNECTION_MESSAGE ConnectMessage;
+    PLPCP_MESSAGE ConnectionRequest = NULL;
+    BOOLEAN RequeueRequest = FALSE;
     ULONG ConnectionInfoLength;
 
     PAGED_CODE();
@@ -711,15 +713,23 @@ NtReplyWaitReceivePortEx(IN HANDLE PortHandle,
         /* Check if this was a connection request */
         if (LpcpGetMessageType(&Message->Request) == LPC_CONNECTION_REQUEST)
         {
+            /*
+             * The connection message belongs to the connecting thread, which
+             * collects and frees it. Give up our pointer to it before the
+             * caller's memory is touched, so that no exit path frees it.
+             */
+            ConnectionRequest = Message;
+            Message = NULL;
+
             /* Get the connection message */
-            ConnectMessage = (PLPCP_CONNECTION_MESSAGE)(Message + 1);
+            ConnectMessage = (PLPCP_CONNECTION_MESSAGE)(ConnectionRequest + 1);
             LPCTRACE(LPC_REPLY_DEBUG,
                      "Request Messages: %p/%p\n",
-                     Message,
+                     ConnectionRequest,
                      ConnectMessage);
 
             /* Get its length */
-            ConnectionInfoLength = Message->Request.u1.s1.DataLength -
+            ConnectionInfoLength = ConnectionRequest->Request.u1.s1.DataLength -
                                    sizeof(LPCP_CONNECTION_MESSAGE);
 
             /* The caller's buffer must hold what is written below */
@@ -731,10 +741,7 @@ NtReplyWaitReceivePortEx(IN HANDLE PortHandle,
             }
 
             /* Return it as the receive message */
-            *ReceiveMessage = Message->Request;
-
-            /* Clear our stack variable so the message doesn't get freed */
-            Message = NULL;
+            *ReceiveMessage = ConnectionRequest->Request;
 
             /* Setup the receive message */
             ReceiveMessage->u1.s1.TotalLength = (CSHORT)(sizeof(PORT_MESSAGE) +
@@ -790,11 +797,29 @@ NtReplyWaitReceivePortEx(IN HANDLE PortHandle,
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
         Status = _SEH2_GetExceptionCode();
+
+        /* A connection request that did not reach the caller goes back to the queue */
+        if (ConnectionRequest != NULL)
+            RequeueRequest = TRUE;
     }
     _SEH2_END;
 
+    if (RequeueRequest)
+    {
+        /* The caller has not seen the request: the next receive gets it */
+        Thread->LpcReceivedMessageId = 0;
+        Thread->LpcReceivedMsgIdValid = FALSE;
+        InsertHeadList(&ReceivePort->MsgQueue.ReceiveHead, &ConnectionRequest->Entry);
+        KeEnterCriticalRegion();
+        KeReleaseGuardedMutex(&LpcpLock);
+
+        if (ReceivePort->Flags & LPCP_WAITABLE_PORT)
+            KeSetEvent(&ReceivePort->WaitEvent, IO_NO_INCREMENT, FALSE);
+        LpcpCompleteWait(ReceivePort->MsgQueue.Semaphore);
+        KeLeaveCriticalRegion();
+    }
     /* Check if we have a message pointer here */
-    if (Message)
+    else if (Message)
     {
         /* Free it and release the lock */
         LpcpFreeToPortZone(Message, LPCP_LOCK_HELD | LPCP_LOCK_RELEASE);
@@ -1012,7 +1037,9 @@ LpcpCopyRequestData(
     {
         _SEH2_TRY
         {
-            *ReturnLength = LocalReturnLength;
+            if (PreviousMode != KernelMode)
+                ProbeForWriteUlong(ReturnLength);
+            *ReturnLength = (ULONG)LocalReturnLength;
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
