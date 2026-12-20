@@ -180,6 +180,25 @@ LpcpMoveMessage(IN PPORT_MESSAGE Destination,
                   ALIGN_UP_BY(Destination->u1.s1.DataLength, sizeof(ULONG)));
 }
 
+/*
+ * Checks that a user-mode message buffer holds the header and the data bytes that
+ * LpcpMoveMessage reads from it (or writes to it), for a message of DataLength data bytes.
+ * Raises an exception when it does not; call it inside an exception frame.
+ */
+VOID
+NTAPI
+LpcpProbeMessageBody(IN PPORT_MESSAGE UserMessage,
+                     IN ULONG DataLength,
+                     IN BOOLEAN Write)
+{
+    ULONG Size = sizeof(PORT_MESSAGE) + ALIGN_UP_BY(DataLength, sizeof(ULONG));
+
+    if (Write)
+        ProbeForWrite(UserMessage, Size, sizeof(UCHAR));
+    else
+        ProbeForRead(UserMessage, Size, sizeof(UCHAR));
+}
+
 /* PUBLIC FUNCTIONS **********************************************************/
 
 /*
@@ -302,6 +321,13 @@ NtReplyPort(IN HANDLE PortHandle,
     /* Copy the message */
     _SEH2_TRY
     {
+        if (PreviousMode != KernelMode)
+        {
+            LpcpProbeMessageBody(ReplyMessage,
+                                 CapturedReplyMessage.u1.s1.DataLength,
+                                 FALSE);
+        }
+
         LpcpMoveMessage(&Message->Request,
                         &CapturedReplyMessage,
                         ReplyMessage + 1,
@@ -402,6 +428,9 @@ NtReplyWaitReceivePortEx(IN HANDLE PortHandle,
         {
             if (PortContext != NULL)
                 ProbeForWritePointer(PortContext);
+
+            /* The received message is written here: the header now, the data once its length is known */
+            ProbeForWrite(ReceiveMessage, sizeof(*ReceiveMessage), sizeof(UCHAR));
 
             if (ReplyMessage != NULL)
             {
@@ -562,6 +591,13 @@ NtReplyWaitReceivePortEx(IN HANDLE PortHandle,
         /* Copy the message */
         _SEH2_TRY
         {
+            if (PreviousMode != KernelMode)
+            {
+                LpcpProbeMessageBody(ReplyMessage,
+                                     CapturedReplyMessage.u1.s1.DataLength,
+                                     FALSE);
+            }
+
             LpcpMoveMessage(&Message->Request,
                             &CapturedReplyMessage,
                             ReplyMessage + 1,
@@ -686,6 +722,14 @@ NtReplyWaitReceivePortEx(IN HANDLE PortHandle,
             ConnectionInfoLength = Message->Request.u1.s1.DataLength -
                                    sizeof(LPCP_CONNECTION_MESSAGE);
 
+            /* The caller's buffer must hold what is written below */
+            if (PreviousMode != KernelMode)
+            {
+                ProbeForWrite(ReceiveMessage,
+                              sizeof(PORT_MESSAGE) + ConnectionInfoLength,
+                              sizeof(UCHAR));
+            }
+
             /* Return it as the receive message */
             *ReceiveMessage = Message->Request;
 
@@ -710,6 +754,14 @@ NtReplyWaitReceivePortEx(IN HANDLE PortHandle,
                      "Non-Reply Messages: %p/%p\n",
                      &Message->Request,
                      (&Message->Request) + 1);
+
+            /* The caller's buffer must hold what is written below */
+            if (PreviousMode != KernelMode)
+            {
+                LpcpProbeMessageBody(ReceiveMessage,
+                                     Message->Request.u1.s1.DataLength,
+                                     TRUE);
+            }
 
             /* Copy it */
             LpcpMoveMessage(ReceiveMessage,
