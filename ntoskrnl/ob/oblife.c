@@ -1835,6 +1835,8 @@ NtQueryObject(IN HANDLE ObjectHandle,
                 if (BooleanFlagOn(HandleInfo.GrantedAccess, READ_CONTROL) &&
                     ObjectHeader->SecurityDescriptor != NULL)
                 {
+                    ULONG SecurityDescriptorSize = 0;
+
                     SecurityInformation = OWNER_SECURITY_INFORMATION |
                                           GROUP_SECURITY_INFORMATION |
                                           DACL_SECURITY_INFORMATION |
@@ -1844,11 +1846,12 @@ NtQueryObject(IN HANDLE ObjectHandle,
                                                            QuerySecurityDescriptor,
                                                            &SecurityInformation,
                                                            NULL,
-                                                           &BasicInfo->SecurityDescriptorSize,
+                                                           &SecurityDescriptorSize,
                                                            &ObjectHeader->SecurityDescriptor,
                                                            ObjectType->TypeInfo.PoolType,
                                                            &ObjectType->TypeInfo.GenericMapping,
                                                            ExGetPreviousMode());
+                    BasicInfo->SecurityDescriptorSize = SecurityDescriptorSize;
                 }
 
                 /* Break out with success */
