@@ -254,6 +254,16 @@ PFIB_ENTRY RouterAddRoute(
     PIP_ADDRESS Netmask,
     PNEIGHBOR_CACHE_ENTRY Router,
     UINT Metric)
+{
+    return RouterAddRouteEx(NetworkAddress, Netmask, Router, Metric, FALSE);
+}
+
+PFIB_ENTRY RouterAddRouteEx(
+    PIP_ADDRESS NetworkAddress,
+    PIP_ADDRESS Netmask,
+    PNEIGHBOR_CACHE_ENTRY Router,
+    UINT Metric,
+    BOOLEAN Fixed)
 /*
  * FUNCTION: Adds a route to the Forward Information Base (FIB)
  * ARGUMENTS:
@@ -261,6 +271,7 @@ PFIB_ENTRY RouterAddRoute(
  *     Netmask        = Pointer to netmask of network
  *     Router         = Pointer to NCE of router to use
  *     Metric         = Cost of this route
+ *     Fixed          = The cost was given with the route and stays when the metric of the interface changes
  * RETURNS:
  *     Pointer to FIB entry if the route was added, NULL if not
  * NOTES:
@@ -292,6 +303,7 @@ PFIB_ENTRY RouterAddRoute(
 		   sizeof(FIBE->Netmask) );
     FIBE->Router         = Router;
     FIBE->Metric         = Metric;
+    FIBE->Fixed          = Fixed;
 
     /* Add FIB to the forward information base. RouterRemoveRoutesForInterface takes the lock
        after the interface was unregistered: it finds the route if the flag was clear here */
@@ -565,7 +577,7 @@ VOID RouterUpdateMetricsForInterface(PIP_INTERFACE Interface)
     for (CurrentEntry = FIBListHead.Flink; CurrentEntry != &FIBListHead; CurrentEntry = CurrentEntry->Flink)
     {
         Current = CONTAINING_RECORD(CurrentEntry, FIB_ENTRY, ListEntry);
-        if (Interface == Current->Router->Interface && Current->Metric != Metric)
+        if (Interface == Current->Router->Interface && !Current->Fixed && Current->Metric != Metric)
         {
             Current->Metric = Metric;
             Changed = TRUE;
@@ -641,7 +653,8 @@ PFIB_ENTRY RouterCreateRoute(
     PIP_ADDRESS NetworkAddress,
     PIP_ADDRESS Netmask,
     PIP_ADDRESS RouterAddress,
-    PIP_INTERFACE Interface)
+    PIP_INTERFACE Interface,
+    UINT Metric)
 /*
  * FUNCTION: Creates a route with IPv4 addresses as parameters
  * ARGUMENTS:
@@ -649,6 +662,7 @@ PFIB_ENTRY RouterCreateRoute(
  *     Netmask        = Netmask of network
  *     RouterAddress  = Address of router to use
  *     Interface      = Network interface
+ *     Metric         = Cost of the route, 0: the metric of the interface (automatic by link speed unless set)
  * RETURNS:
  *     Pointer to FIB entry if the route was created, NULL if not.
  *     The FIB entry references the NTE. The caller is responsible
@@ -694,7 +708,7 @@ PFIB_ENTRY RouterCreateRoute(
 
     /* The FIB entry takes its own reference. The result is only tested by the callers:
        it is not used after the lock is released */
-    Current = RouterAddRoute(NetworkAddress, Netmask, NCE, ProcessAutoMetric(Interface));
+    Current = RouterAddRouteEx(NetworkAddress, Netmask, NCE, Metric ? Metric : ProcessAutoMetric(Interface), Metric != 0);
     NBDereferenceNeighbor(NCE);
 
     return Current;

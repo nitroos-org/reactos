@@ -520,6 +520,149 @@ static void TestTable(ULONG Index)
     ok(pSet(&Start) == NO_ERROR, "restore\n");
 }
 
+/* The IPv4 route table of the interface, as rows of metrics: [destination, mask, next hop] -> metric */
+typedef struct
+{
+    ULONG Count;
+    MIB_IPFORWARDROW Rows[32];
+} ROUTE_SET;
+
+static BOOL ReadRoutes(ULONG Index, ROUTE_SET *Set)
+{
+    PMIB_IPFORWARDTABLE Table;
+    ULONG Size = 0, i;
+
+    Set->Count = 0;
+    GetIpForwardTable(NULL, &Size, FALSE);
+    Table = HeapAlloc(GetProcessHeap(), 0, Size ? Size : 1);
+    if (!Table || GetIpForwardTable(Table, &Size, FALSE) != NO_ERROR)
+    {
+        HeapFree(GetProcessHeap(), 0, Table);
+        return FALSE;
+    }
+    for (i = 0; i < Table->dwNumEntries && Set->Count < RTL_NUMBER_OF(Set->Rows); i++)
+        if (Table->table[i].dwForwardIfIndex == Index)
+            Set->Rows[Set->Count++] = Table->table[i];
+    HeapFree(GetProcessHeap(), 0, Table);
+    return TRUE;
+}
+
+static const MIB_IPFORWARDROW *FindRoute(const ROUTE_SET *Set, DWORD Dest, DWORD Mask)
+{
+    ULONG i;
+
+    for (i = 0; i < Set->Count; i++)
+        if (Set->Rows[i].dwForwardDest == Dest && Set->Rows[i].dwForwardMask == Mask)
+            return &Set->Rows[i];
+    return NULL;
+}
+
+/*
+ * A route made with CreateIpForwardEntry has the metric it was given, and the metric of its interface when it is given
+ * 0; a route the interface made itself (the default route, the route of its subnet) follows the interface and a route
+ * that has a metric does not; deleting the routes gives back the table as it was.
+ */
+static void TestRouteMetrics(ULONG Index)
+{
+    static const DWORD DestA = 0x000200c0 /* 192.0.2.0 */, DestB = 0x006433c6 /* 198.51.100.0 */, Mask24 = 0x00ffffff;
+    ROUTE_SET Before, Now, After;
+    SIPIF_ROW Start, Row;
+    MIB_IPFORWARDROW Route;
+    const MIB_IPFORWARDROW *Found, *Default;
+    DWORD Error;
+    ULONG i;
+    BOOL Made[2] = { FALSE, FALSE };
+
+    if (!GetRow(AF_INET, Index, &Start) || !ReadRoutes(Index, &Before))
+    {
+        skip("no interface row or route table\n");
+        return;
+    }
+    Default = FindRoute(&Before, 0, 0);
+    if (!Default || !Default->dwForwardNextHop || !Start.UseAutomaticMetric)
+    {
+        skip("the interface has no default gateway or a metric set by hand\n");
+        return;
+    }
+
+    memset(&Route, 0, sizeof(Route));
+    Route.dwForwardMask = Mask24;
+    Route.dwForwardNextHop = Default->dwForwardNextHop;
+    Route.dwForwardIfIndex = Index;
+    Route.dwForwardType = MIB_IPROUTE_TYPE_INDIRECT;
+    Route.dwForwardProto = MIB_IPPROTO_NETMGMT;
+    Route.dwForwardAge = INFINITE;
+    Route.dwForwardMetric2 = Route.dwForwardMetric3 = Route.dwForwardMetric4 = Route.dwForwardMetric5 = (DWORD)-1;
+
+    Route.dwForwardDest = DestA;
+    Route.dwForwardMetric1 = 7;
+    Error = CreateIpForwardEntry(&Route);
+    if (Error == ERROR_ACCESS_DENIED)
+    {
+        skip("CreateIpForwardEntry needs an administrator\n");
+        return;
+    }
+    ok(Error == NO_ERROR, "route with metric 7: %lu\n", Error);
+    Made[0] = Error == NO_ERROR;
+    Route.dwForwardDest = DestB;
+    Route.dwForwardMetric1 = 0;
+    Error = CreateIpForwardEntry(&Route);
+    ok(Error == NO_ERROR, "route with metric 0: %lu\n", Error);
+    Made[1] = Error == NO_ERROR;
+
+    ok(ReadRoutes(Index, &Now), "table\n");
+    Found = FindRoute(&Now, DestA, Mask24);
+    ok(Found && Found->dwForwardMetric1 == 7, "the route with metric 7 shows %lu\n", Found ? Found->dwForwardMetric1 : 0);
+    Found = FindRoute(&Now, DestB, Mask24);
+    ok(Found && Found->dwForwardMetric1 == Start.Metric, "the route with metric 0 shows %lu, the interface has %lu\n",
+       Found ? Found->dwForwardMetric1 : 0, Start.Metric);
+    Found = FindRoute(&Now, 0, 0);
+    ok(Found && Found->dwForwardMetric1 == Default->dwForwardMetric1, "the default route changed to %lu from %lu\n",
+       Found ? Found->dwForwardMetric1 : 0, Default->dwForwardMetric1);
+    ok(GetRow(AF_INET, Index, &Row) && Row.UseAutomaticMetric && Row.Metric == Start.Metric, "interface metric %lu auto %d\n",
+       Row.Metric, Row.UseAutomaticMetric);
+
+    /* a metric of the interface set by hand moves the routes that follow it, not the one with a metric */
+    Row = Start;
+    Row.UseAutomaticMetric = FALSE;
+    Row.Metric = 33;
+    ok(pSet(&Row) == NO_ERROR, "metric 33\n");
+    ok(ReadRoutes(Index, &Now), "table\n");
+    Found = FindRoute(&Now, DestA, Mask24);
+    ok(Found && Found->dwForwardMetric1 == 7, "metric 33: the route with metric 7 shows %lu\n", Found ? Found->dwForwardMetric1 : 0);
+    Found = FindRoute(&Now, DestB, Mask24);
+    ok(Found && Found->dwForwardMetric1 == 33, "metric 33: the route with metric 0 shows %lu\n", Found ? Found->dwForwardMetric1 : 0);
+    Found = FindRoute(&Now, 0, 0);
+    ok(Found && Found->dwForwardMetric1 == 33, "metric 33: the default route shows %lu\n", Found ? Found->dwForwardMetric1 : 0);
+    ok(pSet(&Start) == NO_ERROR, "automatic metric\n");
+    ok(ReadRoutes(Index, &Now), "table\n");
+    Found = FindRoute(&Now, DestA, Mask24);
+    ok(Found && Found->dwForwardMetric1 == 7, "automatic: the route with metric 7 shows %lu\n", Found ? Found->dwForwardMetric1 : 0);
+    Found = FindRoute(&Now, DestB, Mask24);
+    ok(Found && Found->dwForwardMetric1 == Start.Metric, "automatic: the route with metric 0 shows %lu\n", Found ? Found->dwForwardMetric1 : 0);
+
+    Route.dwForwardDest = DestA;
+    Route.dwForwardMetric1 = 7;
+    if (Made[0])
+        ok(DeleteIpForwardEntry(&Route) == NO_ERROR, "delete\n");
+    Route.dwForwardDest = DestB;
+    Route.dwForwardMetric1 = Start.Metric;
+    if (Made[1])
+        ok(DeleteIpForwardEntry(&Route) == NO_ERROR, "delete\n");
+
+    ok(ReadRoutes(Index, &After), "table\n");
+    ok(After.Count == Before.Count, "%lu routes after, %lu before\n", After.Count, Before.Count);
+    for (i = 0; i < Before.Count; i++)
+    {
+        Found = FindRoute(&After, Before.Rows[i].dwForwardDest, Before.Rows[i].dwForwardMask);
+        ok(Found && Found->dwForwardMetric1 == Before.Rows[i].dwForwardMetric1 &&
+           Found->dwForwardNextHop == Before.Rows[i].dwForwardNextHop,
+           "route %08lx/%08lx is %lu via %08lx after, was %lu via %08lx\n", Before.Rows[i].dwForwardDest,
+           Before.Rows[i].dwForwardMask, Found ? Found->dwForwardMetric1 : 0, Found ? Found->dwForwardNextHop : 0,
+           Before.Rows[i].dwForwardMetric1, Before.Rows[i].dwForwardNextHop);
+    }
+}
+
 static void TestLoopback(void)
 {
     SIPIF_ROW Row;
@@ -574,6 +717,7 @@ START_TEST(SetIpInterfaceEntry)
     TestFamily(AF_INET, Index);
     TestStores(AF_INET, Index);
     TestTable(Index);
+    TestRouteMetrics(Index);
     TestLoopback();
     if (V6On)
     {

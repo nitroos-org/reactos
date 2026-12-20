@@ -1172,7 +1172,7 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
                     AddrInitIPv4(&Router, inet_addr(RegistryDataA.Buffer));
 
                     if (!AddrIsUnspecified(&Router))
-                        RouterCreateRoute(&DefaultMask, &DefaultMask, &Router, Interface);
+                        RouterCreateRoute(&DefaultMask, &DefaultMask, &Router, Interface, 0);
 
                     RtlFreeAnsiString(&RegistryDataA);
                 }

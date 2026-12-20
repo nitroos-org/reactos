@@ -18,6 +18,7 @@ typedef struct _FIB_ENTRY {
     IP_ADDRESS Netmask;           /* Netmask of network */
     PNEIGHBOR_CACHE_ENTRY Router; /* Pointer to NCE of router to use */
     UINT Metric;                  /* Cost of this route */
+    BOOLEAN Fixed;                /* The metric was given with the route: a change of the interface's leaves it */
 } FIB_ENTRY, *PFIB_ENTRY;
 
 PFIB_ENTRY RouterAddRoute(
@@ -25,6 +26,13 @@ PFIB_ENTRY RouterAddRoute(
     PIP_ADDRESS Netmask,
     PNEIGHBOR_CACHE_ENTRY Router,
     UINT Metric);
+
+PFIB_ENTRY RouterAddRouteEx(
+    PIP_ADDRESS NetworkAddress,
+    PIP_ADDRESS Netmask,
+    PNEIGHBOR_CACHE_ENTRY Router,
+    UINT Metric,
+    BOOLEAN Fixed);
 
 PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination);
 
@@ -38,7 +46,8 @@ PFIB_ENTRY RouterCreateRoute(
     PIP_ADDRESS NetworkAddress,
     PIP_ADDRESS Netmask,
     PIP_ADDRESS RouterAddress,
-    PIP_INTERFACE Interface);
+    PIP_INTERFACE Interface,
+    UINT Metric);
 
 NTSTATUS RouterStartup(
     VOID);
