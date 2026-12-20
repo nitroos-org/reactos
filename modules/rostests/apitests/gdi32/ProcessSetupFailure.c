@@ -15,6 +15,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 #define ESCAPE_FAIL_PROCESS_SETUP 0x7FFE5053
 
@@ -106,6 +107,12 @@ START_TEST(ProcessSetupFailure)
     DWORD Code;
     BOOL Fired;
     INT Ret;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     if (argc >= 3 && !strcmp(argv[2], "child"))
     {

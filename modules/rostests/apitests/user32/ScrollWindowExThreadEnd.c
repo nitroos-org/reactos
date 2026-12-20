@@ -10,6 +10,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 #define ESCAPE_REGION_COUNT 0x7FFE5243
 #define CHILD_ENDED_IN_CALLBACK 7
@@ -70,6 +71,12 @@ START_TEST(ScrollWindowExThreadEnd)
     char Path[MAX_PATH], CmdLine[MAX_PATH + 80];
     INT Before, After, First, Round, i;
     DWORD ExitCode, Ended = 0;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     if (argc >= 3 && !strcmp(argv[2], "child"))
     {

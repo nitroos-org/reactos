@@ -14,6 +14,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 /* Debug builds of win32k only, see USER_DBG_ESCAPE_FAIL_WNDPROC_CALLBACK in win32ss/user/ntuser/callback.h */
 #define ESCAPE_FAIL_WNDPROC_CALLBACK 0x7FFE4342
@@ -164,6 +165,12 @@ START_TEST(WndProcCallbackFailure)
     WNDCLASSW wc = { 0 };
     HWND hwnd;
     INT iRet;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     wc.hInstance = GetModuleHandleW(NULL);
     wc.lpfnWndProc = CreateProc;

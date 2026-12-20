@@ -10,6 +10,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 /* Debug builds of win32k only, see GDI_DBG_ESCAPE_FAIL_PATH_ALLOC in win32ss/gdi/ntgdi/path.h */
 #define ESCAPE_FAIL_PATH_ALLOC 0x7FFE5048
@@ -94,6 +95,12 @@ START_TEST(PathAllocFailure)
     LONG n;
     INT ret, cFired;
     BOOL bRet, bFired;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     ret = ArmPathAllocFailure(-1);
     if (ret != 1 && ret != 2)

@@ -13,6 +13,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 /* Debug builds of win32k only, see USER_DBG_ESCAPE_FAIL_SENT_LPARAM_COPY in win32ss/user/ntuser/msgqueue.h */
 #define ESCAPE_FAIL_SENT_LPARAM_COPY 0x7FFE4D43
@@ -90,6 +91,12 @@ START_TEST(SentMessageCopyFailure)
     WNDCLASSW wc = { 0 };
     SEND_RESULT Res;
     INT iRet;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     wc.lpfnWndProc = TestWndProc;
     wc.hInstance = GetModuleHandleW(NULL);

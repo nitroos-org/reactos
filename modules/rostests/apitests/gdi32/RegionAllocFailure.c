@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 /* Debug builds of win32k only, see GDI_DBG_ESCAPE_FAIL_REGION_ALLOC in win32ss/gdi/ntgdi/region.h */
 #define ESCAPE_FAIL_REGION_ALLOC 0x7FFE5247
@@ -74,6 +75,11 @@ START_TEST(RegionAllocFailClip)
     INT ret, cFired = 0;
     BOOL bFired;
 
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
     if (!HaveInjection())
         return;
 
@@ -183,6 +189,11 @@ START_TEST(RegionAllocFailVis)
     LONG n;
     INT cFired = 0;
 
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
     if (!HaveInjection())
         return;
 
@@ -282,6 +293,12 @@ START_TEST(RegionAllocFailCombine)
     INT ret, iMode, cFired = 0;
     LONG n;
     BOOL bFired;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     ret = ArmRegionBufferFailure(-1);
     if (ret != 1 && ret != 2)

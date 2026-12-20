@@ -70,6 +70,12 @@ void __RPC_USER RPC_HKEY_rundown(RPC_HKEY hSCObject)
 }
 
 
+/*
+ * Only the shutdown calls of this interface are implemented. Every call that
+ * would give access to the registry fails with ERROR_CALL_NOT_IMPLEMENTED,
+ * and the context handles it would return are set to NULL.
+ */
+
 /* Function 0 */
 error_status_t
 WINAPI
@@ -79,7 +85,9 @@ OpenClassesRoot(
     PRPC_HKEY phKey)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    if (phKey)
+        *phKey = NULL;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -92,7 +100,9 @@ OpenCurrentUser(
     PRPC_HKEY phKey)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    if (phKey)
+        *phKey = NULL;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -105,7 +115,9 @@ OpenLocalMachine(
     PRPC_HKEY phKey)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    if (phKey)
+        *phKey = NULL;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -118,7 +130,9 @@ OpenPerformanceData(
     PRPC_HKEY phKey)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    if (phKey)
+        *phKey = NULL;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -131,7 +145,9 @@ OpenUsers(
     PRPC_HKEY phKey)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    if (phKey)
+        *phKey = NULL;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -142,7 +158,9 @@ BaseRegCloseKey(
     PRPC_HKEY hKey)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    if (hKey)
+        *hKey = NULL;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -160,7 +178,11 @@ BaseRegCreateKey(
     LPDWORD lpdwDisposition)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    if (phkResult)
+        *phkResult = NULL;
+    if (lpdwDisposition)
+        *lpdwDisposition = 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -172,7 +194,7 @@ BaseRegDeleteKey(
     PRPC_UNICODE_STRING lpSubKey)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -184,7 +206,7 @@ BaseRegDeleteValue(
     PRPC_UNICODE_STRING lpValueName)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -201,7 +223,7 @@ BaseRegEnumKey(
     PFILETIME lpftLastWriteTime)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -219,7 +241,7 @@ BaseRegEnumValue(
     LPDWORD lpcbLen)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -230,7 +252,7 @@ BaseRegFlushKey(
     RPC_HKEY hKey)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -244,7 +266,7 @@ BaseRegGetKeySecurity(
     PRPC_SECURITY_DESCRIPTOR pRpcSecurityDescriptorOut)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -257,7 +279,7 @@ BaseRegLoadKey(
     PRPC_UNICODE_STRING lpFile)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -282,7 +304,9 @@ BaseRegOpenKey(
     PRPC_HKEY phkResult)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    if (phkResult)
+        *phkResult = NULL;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -303,7 +327,7 @@ BaseRegQueryInfoKey(
     PFILETIME lpftLastWriteTime)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -319,7 +343,7 @@ BaseRegQueryValue(
     LPDWORD lpcbLen)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -333,7 +357,7 @@ BaseRegReplaceKey(
     PRPC_UNICODE_STRING lpOldFile)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -346,7 +370,7 @@ BaseRegRestoreKey(
     DWORD Flags)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -359,7 +383,7 @@ BaseRegSaveKey(
     PRPC_SECURITY_ATTRIBUTES pSecurityAttributes)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -372,7 +396,7 @@ BaseRegSetKeySecurity(
     PRPC_SECURITY_DESCRIPTOR pRpcSecurityDescriptor)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -387,7 +411,7 @@ BaseRegSetValue(
     DWORD cbData)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -399,7 +423,7 @@ BaseRegUnLoadKey(
     PRPC_UNICODE_STRING lpSubKey)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -445,7 +469,9 @@ BaseRegGetVersion(
     LPDWORD lpdwVersion)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    if (lpdwVersion)
+        *lpdwVersion = 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -458,7 +484,9 @@ OpenCurrentConfig(
     PRPC_HKEY phKey)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    if (phKey)
+        *phKey = NULL;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -484,7 +512,7 @@ BaseRegQueryMultipleValues(
     LPDWORD ldwTotsize)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -526,7 +554,7 @@ BaseRegSaveKeyEx(
     DWORD Flags)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -539,7 +567,9 @@ OpenPerformanceText(
     PRPC_HKEY phKey)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    if (phKey)
+        *phKey = NULL;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -552,7 +582,9 @@ OpenPerformanceNlsText(
     PRPC_HKEY phKey)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    if (phKey)
+        *phKey = NULL;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -569,7 +601,7 @@ BaseRegQueryMultipleValues2(
     LPDWORD ldwRequiredSize)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -583,7 +615,7 @@ BaseRegDeleteKeyEx(
     DWORD Reserved)
 {
     TRACE("\n");
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 /* EOF */

@@ -14,6 +14,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 /* Debug builds of win32k only, see GDI_DBG_ESCAPE_FAIL_FREETYPE_ALLOC in win32ss/gdi/eng/engobjects.h */
 #define ESCAPE_FAIL_FREETYPE_ALLOC 0x7FFE4654
@@ -186,6 +187,12 @@ START_TEST(FreeTypeAllocFailure)
     HDC hdc;
     LONG Fired = 0, Bad = 0, f;
     INT i, iRet;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     hdc = CreateCompatibleDC(NULL);
     ok(hdc != NULL, "CreateCompatibleDC failed\n");

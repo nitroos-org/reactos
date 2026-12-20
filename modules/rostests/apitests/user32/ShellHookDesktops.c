@@ -11,6 +11,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 #define ESCAPE_REGION_COUNT     0x7FFE5243
 #define ESCAPE_SHELL_HOOK_CHECK 0x7FFE5348
@@ -137,6 +138,12 @@ START_TEST(ShellHookDesktops)
     HANDLE hThread;
     INT First, Before, After;
     ULONG i;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     if (ExtEscape(NULL, ESCAPE_REGION_COUNT, 0, NULL, 0, NULL) <= 0)
     {

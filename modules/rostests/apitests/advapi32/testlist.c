@@ -61,6 +61,7 @@ extern void func_eventlog_full(void);
 extern void func_EventLogSecurityAccess(void);
 extern void func_EventLogCallerAccess(void);
 extern void func_EventLogCountedNames(void);
+extern void func_EventLogErrorPort(void);
 extern void func_EventLogNullNames(void);
 extern void func_ReportEventNullArray(void);
 extern void func_ReportEventNullStrings(void);
@@ -269,6 +270,7 @@ extern void func_SecurityAccessMask(void);
 extern void func_Win10Exports(void);
 extern void func_TreeSetNamedSecurityInfo(void);
 extern void func_ControlServiceEx(void);
+extern void func_WinregStubs(void);
 extern void func_ServiceLoadedDriverStatus(void);
 extern void func_LsaLookupSids2(void);
 
@@ -343,6 +345,7 @@ const struct test winetest_testlist[] =
     { "EventLogSecurityAccess", func_EventLogSecurityAccess },
     { "EventLogCallerAccess", func_EventLogCallerAccess },
     { "EventLogCountedNames", func_EventLogCountedNames },
+    { "EventLogErrorPort", func_EventLogErrorPort },
     { "EventLogNullNames", func_EventLogNullNames },
     { "ReportEventNullArray", func_ReportEventNullArray },
     { "ReportEventNullStrings", func_ReportEventNullStrings },
@@ -540,6 +543,7 @@ const struct test winetest_testlist[] =
     { "Win10Exports", func_Win10Exports },
     { "TreeSetNamedSecurityInfo", func_TreeSetNamedSecurityInfo },
     { "ControlServiceEx", func_ControlServiceEx },
+    { "WinregStubs", func_WinregStubs },
     { "ServiceLoadedDriverStatus", func_ServiceLoadedDriverStatus },
     { "LsaLookupSids2", func_LsaLookupSids2 },
     { 0, 0 }

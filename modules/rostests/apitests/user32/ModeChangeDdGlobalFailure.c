@@ -12,6 +12,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 /* Debug builds of win32k only, see GDI_DBG_ESCAPE_FAIL_PDEV_DDGLOBAL in win32ss/gdi/eng/pdevobj.h */
 #define ESCAPE_FAIL_PDEV_DDGLOBAL 0x7FFE4444
@@ -71,6 +72,12 @@ START_TEST(ModeChangeDdGlobalFailure)
     /* "global" or "enable" as the second argument runs only the rounds of that failure */
     ULONG RoundsGlobal = (argc >= 3 && !strcmp(argv[2], "enable")) ? 0 : ROUNDS;
     ULONG RoundsEnable = (argc >= 3 && !strcmp(argv[2], "global")) ? 0 : ROUNDS;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     Cur.dmSize = sizeof(Cur);
     ok(EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &Cur), "EnumDisplaySettingsW failed: %lu\n", GetLastError());

@@ -12,6 +12,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 /* Debug builds of win32k only, see USER_DBG_ESCAPE_FAIL_WNDPROC_CALLBACK in win32ss/user/ntuser/callback.h */
 #define ESCAPE_FAIL_WNDPROC_CALLBACK 0x7FFE4342
@@ -59,6 +60,12 @@ START_TEST(MenuPopupCallbackFailure)
     LONG n, Fired = 0, NotFired = 0, Shown;
     INT iRet;
     MSG msg;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     wc.lpfnWndProc = OwnerProc;
     wc.hInstance = GetModuleHandleW(NULL);
