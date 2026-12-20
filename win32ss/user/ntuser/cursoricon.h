@@ -146,6 +146,7 @@ HANDLE IntCreateCurIconHandle(BOOLEAN Anim);
 BOOL UserDrawIconEx(HDC hDc, INT xLeft, INT yTop, PCURICON_OBJECT pIcon, INT cxWidth,
    INT cyHeight, UINT istepIfAniCur, HBRUSH hbrFlickerFreeDraw, UINT diFlags);
 PCURICON_OBJECT FASTCALL UserGetCurIconObject(HCURSOR hCurIcon);
+PCURICON_OBJECT FASTCALL IntReferenceSmallIconCopy(HANDLE hCopy, HANDLE hSource);
 BOOL UserSetCursorPos( INT x, INT y, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook);
 BOOL UserSetCursorPosEx( INT x, INT y, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook, DWORD dwHookTime);
 BOOL APIENTRY UserClipCursor(RECTL *prcl);

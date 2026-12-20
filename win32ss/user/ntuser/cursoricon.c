@@ -226,6 +226,36 @@ PCURICON_OBJECT FASTCALL UserGetCurIconObject(HCURSOR hCurIcon)
     return CurIcon;
 }
 
+/*
+ * The small icon a class caches is a copy that the calling process made of the class icon (the user-mode
+ * CopyImage callback returns its handle). Only an icon that belongs to the calling process and is neither the
+ * source icon, nor shared, global, animated, linked into a resource list or the current cursor is taken.
+ * Anything else counts as a failed copy: NULL, and the handle is left alone. The returned icon is referenced
+ * for the class that stores it, in the same lock hold as the lookup.
+ */
+PCURICON_OBJECT FASTCALL
+IntReferenceSmallIconCopy(HANDLE hCopy, HANDLE hSource)
+{
+    PCURICON_OBJECT pCopy;
+
+    /* The source is given by handle: after the callout the icon object it named may be gone */
+    if (!hCopy || hCopy == hSource)
+        return NULL;
+
+    pCopy = UserGetCurIconObject(hCopy);
+    if (!pCopy)
+        return NULL;
+
+    if (pCopy->head.ppi != PsGetCurrentProcessWin32Process() ||
+        (pCopy->CURSORF_flags & (CURSORF_LRSHARED | CURSORF_GLOBAL | CURSORF_ACON | CURSORF_LINKED | CURSORF_CURRENT)))
+    {
+        UserDereferenceObject(pCopy);
+        return NULL;
+    }
+
+    return pCopy;
+}
+
 PCURICON_OBJECT
 IntSystemSetCursor(PCURICON_OBJECT pcurNew)
 {

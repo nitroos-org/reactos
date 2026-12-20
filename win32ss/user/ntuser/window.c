@@ -2280,11 +2280,13 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
    if (Class->spicn && !Class->spicnSm)
    {
        HICON IconSmHandle = NULL;
+       /* The copies are callouts: only the handle of the large icon is kept across them */
+       HICON LargeHandle = UserHMGetHandle(Class->spicn);
        if((Class->spicn->CURSORF_flags & (CURSORF_LRSHARED | CURSORF_FROMRESOURCE))
                == (CURSORF_LRSHARED | CURSORF_FROMRESOURCE))
        {
            IconSmHandle = co_IntCopyImage(
-               UserHMGetHandle(Class->spicn),
+               LargeHandle,
                IMAGE_ICON,
                UserGetSystemMetrics( SM_CXSMICON ),
                UserGetSystemMetrics( SM_CYSMICON ),
@@ -2294,17 +2296,28 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
        {
            /* Retry without copying from resource */
            IconSmHandle = co_IntCopyImage(
-               UserHMGetHandle(Class->spicn),
+               LargeHandle,
                IMAGE_ICON,
                UserGetSystemMetrics( SM_CXSMICON ),
                UserGetSystemMetrics( SM_CYSMICON ),
                0);
        }
 
-       if (IconSmHandle)
+       /* The class is held by the window being created, but its icons can change during the callouts:
+          the copy is taken only if it is a valid copy and no small icon was set meanwhile */
        {
-           Class->spicnSm = UserGetCurIconObject(IconSmHandle);
-           Class->CSF_flags |= CSF_CACHEDSMICON;
+           PCURICON_OBJECT SmallIcon = IntReferenceSmallIconCopy(IconSmHandle, LargeHandle);
+
+           if (SmallIcon && Class->spicnSm)
+           {
+               UserDereferenceObject(SmallIcon);
+               IntDestroyCurIconObject(SmallIcon);
+           }
+           else if (SmallIcon)
+           {
+               Class->spicnSm = SmallIcon;
+               Class->CSF_flags |= CSF_CACHEDSMICON;
+           }
        }
    }
 
