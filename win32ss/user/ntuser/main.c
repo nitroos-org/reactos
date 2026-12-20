@@ -1059,6 +1059,9 @@ ExitThreadCallback(PETHREAD Thread)
        thread of the queue) can be activated again */
     IntRundownActivations(ptiCurrent);
 
+    /* Shell window registrations that called out and never came back: their window station can take another */
+    IntRundownShellWindowSetting(ptiCurrent);
+
     /* Menu loops that called out and never came back: their trackers are on this thread's stack */
     IntRundownMenuTrackers(ptiCurrent);
 

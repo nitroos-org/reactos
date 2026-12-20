@@ -42,7 +42,8 @@ typedef struct _WINSTATION_OBJECT
     struct _DESKTOP* ActiveDesktop;
     HANDLE         ShellWindow;
     HANDLE         ShellListView;
-    BOOL           ShellWindowBeingSet;
+    /* The thread whose NtUserSetShellWindowEx call is positioning its window, or NULL (window.c) */
+    struct _THREADINFO *ShellWindowSetter;
 } WINSTATION_OBJECT, *PWINSTATION_OBJECT;
 
 #ifndef _WIN64
