@@ -329,7 +329,6 @@ typedef struct tagCLIPBOARDDATA
 #define TIF_DOSEMULATOR             0x00020000
 #define TIF_GLOBALHOOKER            0x00040000
 #define TIF_DELAYEDEVENT            0x00080000
-#define TIF_REFITRUNNING            0x01000000 /* ReactOS: the thread is placing one of its windows after a mode change */
 #define TIF_MSGPOSCHANGED           0x00100000
 #define TIF_SHUTDOWNCOMPLETE        0x00200000
 #define TIF_IGNOREPLAYBACKDELAY     0x00400000
@@ -717,7 +716,6 @@ typedef struct _SBINFOEX
 #define WNDS2_FORCENCPAINT              0X00400000
 #define WNDS2_FORCEFULLNCPAINTCLIPRGN   0X00800000
 #define WNDS2_FULLSCREENMODE            0X01000000
-#define WNDS2_REFITQUEUED               0X02000000 /* ReactOS: a refit after a display mode or work area change is queued */
 #define WNDS2_CAPTIONTEXTTRUNCATED      0X08000000
 #define WNDS2_NOMINMAXANIMATERECTS      0X10000000
 #define WNDS2_SMALLICONFROMWMQUERYDRAG  0X20000000

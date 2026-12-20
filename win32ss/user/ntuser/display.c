@@ -827,7 +827,6 @@ UserChangeDisplaySettings(
     NTSTATUS Status;
     PPDEVOBJ ppdev;
     WORD OrigBC;
-    LONG OrigCx, OrigCy;
     //PDESKTOP pdesk;
     PDEVMODEW newDevMode = NULL;
 
@@ -853,8 +852,6 @@ UserChangeDisplaySettings(
 
     /* Save original bit count */
     OrigBC = gpsi->BitCount;
-    OrigCx = gpsi->aiSysMet[SM_CXSCREEN];
-    OrigCy = gpsi->aiSysMet[SM_CYSCREEN];
 
     /* Check params */
     if ((dm.dmFields & (DM_PELSWIDTH | DM_PELSHEIGHT)) != (DM_PELSWIDTH | DM_PELSHEIGHT))
@@ -1056,20 +1053,9 @@ UserChangeDisplaySettings(
 
         /* The desktop window has its new size now (WM_DISPLAYCHANGE): a stretched wallpaper is made for it */
         if (lResult == DISP_CHANGE_SUCCESSFUL)
-        {
             UserRemakeWallpaper();
-        }
 
         UserRedrawDesktop();
-
-        /* Last, so that nothing in the call reads the queue of this thread before it returns (the refit is queued to the
-           thread of each window, this one's too): the windows that are maximized follow the new monitor (and the work
-           area the shell has set by now), the other windows keep their size and move with the new mode */
-        if (lResult == DISP_CHANGE_SUCCESSFUL)
-        {
-            co_WinPosRefitMaximized(IntGetActiveDesktop());
-            co_WinPosRefitNormal(IntGetActiveDesktop(), OrigCx, OrigCy, gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN]);
-        }
     }
 
 leave:
