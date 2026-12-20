@@ -3102,6 +3102,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
           (!(Window->ExStyle & WS_EX_TOOLWINDOW) ||
            (Window->ExStyle & WS_EX_APPWINDOW)))
       {
+         Window->ShellCreated = TRUE;
          co_IntShellHookNotify(HSHELL_WINDOWCREATED, (WPARAM)hWnd, 0);
       }
    }
@@ -3553,8 +3554,12 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
       IntSendParentNotify(Window, WM_DESTROY);
    }
 
-   if (!Window->spwndOwner && !IntGetParent(Window))
+   /* A window the shell was told about (an owned or a child window too: an owned window
+      with WS_EX_APPWINDOW, for one, whose WS_VISIBLE was taken away without hiding it)
+      is reported gone, so that its task bar button goes with it */
+   if ((!Window->spwndOwner && !IntGetParent(Window)) || Window->ShellCreated)
    {
+      Window->ShellCreated = FALSE;
       co_IntShellHookNotify(HSHELL_WINDOWDESTROYED, (WPARAM) hWnd, 0);
    }
 
