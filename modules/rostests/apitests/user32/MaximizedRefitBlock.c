@@ -56,7 +56,7 @@ SetMode(const DEVMODEW *Mode)
     DEVMODEW Test = *Mode;
 
     Test.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
-    return ChangeDisplaySettingsW(&Test, 0);
+    return ChangeDisplaySettingsW(&Test, CDS_FULLSCREEN);
 }
 
 static void

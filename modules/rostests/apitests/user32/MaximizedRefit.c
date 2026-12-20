@@ -163,7 +163,7 @@ START_TEST(MaximizedRefit)
     ZeroMemory(g_Counts, sizeof(g_Counts));
     Test = Other;
     Test.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
-    Result = ChangeDisplaySettingsW(&Test, 0);
+    Result = ChangeDisplaySettingsW(&Test, CDS_FULLSCREEN);
     if (Result != DISP_CHANGE_SUCCESSFUL)
     {
         skip("the mode change to %lux%lu was refused: %ld\n", Other.dmPelsWidth, Other.dmPelsHeight, Result);
