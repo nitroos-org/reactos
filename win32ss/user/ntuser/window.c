@@ -4875,7 +4875,18 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
             Parent = Window->spwndParent;
             /* A top-level window (child of the desktop window of ITS desktop): set the owner */
             if (UserIsDesktopWindow(Parent))
+            {
                OldValue = (LONG_PTR)IntSetOwner(UserHMGetHandle(Window), (HWND)NewValue);
+
+               /* A window the shell was told about that now has an owner is reported gone: an owned
+                  window has no task bar button of its own (as on Windows). Clearing the owner again
+                  does not report it created (as on Windows). A WS_EX_APPWINDOW window is left as it was. */
+               if (Window->spwndOwner && Window->ShellCreated && !(Window->ExStyle & WS_EX_APPWINDOW))
+               {
+                  Window->ShellCreated = FALSE;
+                  co_IntShellHookNotify(HSHELL_WINDOWDESTROYED, (WPARAM)UserHMGetHandle(Window), 0);
+               }
+            }
             else
                OldValue = (LONG_PTR)co_UserSetParent(UserHMGetHandle(Window), (HWND)NewValue);
             break;
