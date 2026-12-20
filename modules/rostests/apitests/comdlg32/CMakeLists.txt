@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     ItemDialog.c
+    ItemDialogNameSelected.c
     PageSetupDlg.c
     PickFolders.c
     PrintDlg.c
