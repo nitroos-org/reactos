@@ -105,6 +105,7 @@ void AdapterInit(VOID);
 HANDLE StartAdapterDiscovery(HANDLE hStopEvent);
 void AdapterStop(VOID);
 void dispatch_reset(void);
+VOID RemoveStaticConfiguration(PDHCP_ADAPTER Adapter);
 HKEY FindAdapterKey(PDHCP_ADAPTER Adapter);
 DWORD LoadAlternateConfiguration(PDHCP_ADAPTER Adapter, HKEY AdapterKey);
 extern PDHCP_ADAPTER AdapterGetFirst(VOID);

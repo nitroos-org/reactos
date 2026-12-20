@@ -278,6 +278,9 @@ Server_EnableDhcp(
             goto done;
         }
 
+        /* the static addresses and routes go, and the lease is the only configuration of the adapter */
+        RemoveStaticConfiguration(Adapter);
+
         add_protocol(Adapter->DhclientInfo.name,
                      Adapter->DhclientInfo.rfdesc, got_one,
                      &Adapter->DhclientInfo);
