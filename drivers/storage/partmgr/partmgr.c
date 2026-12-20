@@ -1147,7 +1147,9 @@ FdoIoctlDiskSetDriveLayout(
                                            NULL,
                                            NULL);
 
-    Irp->IoStatus.Information = layoutSize;
+    // the I/O manager copies Information bytes to the caller's output buffer:
+    // report the layout only to a caller that gave room for it
+    Irp->IoStatus.Information = VerifyIrpOutBufferSize(Irp, layoutSize) ? layoutSize : 0;
     return STATUS_SUCCESS;
 }
 
@@ -1305,7 +1307,9 @@ FdoIoctlDiskSetDriveLayoutEx(
         return status;
     }
 
-    Irp->IoStatus.Information = layoutSize;
+    // the I/O manager copies Information bytes to the caller's output buffer:
+    // report the layout only to a caller that gave room for it
+    Irp->IoStatus.Information = VerifyIrpOutBufferSize(Irp, layoutSize) ? layoutSize : 0;
     return STATUS_SUCCESS;
 }
 
