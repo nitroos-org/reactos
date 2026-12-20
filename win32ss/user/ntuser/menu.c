@@ -5974,12 +5974,15 @@ UserMenuItemInfo(
       EngSetLastError(ERROR_INVALID_PARAMETER);
       return FALSE;
    }
+   RtlZeroMemory(&ItemInfo, sizeof(ItemInfo));
    Status = MmCopyFromCaller(&ItemInfo, UnsafeItemInfo, Size);
    if (! NT_SUCCESS(Status))
    {
       SetLastNtError(Status);
       return FALSE;
    }
+   /* The size that was checked is the size of the record, not the one the copy holds */
+   ItemInfo.cbSize = Size;
    /* If this is a pre-0x0500 _WIN32_WINNT MENUITEMINFOW, you can't
       set/get hbmpItem */
    if (FIELD_OFFSET(MENUITEMINFOW, hbmpItem) == Size
@@ -6037,17 +6040,20 @@ UserMenuInfo(
       SetLastNtError(Status);
       return FALSE;
    }
-   if ( Size < sizeof(MENUINFO) || Size > sizeof(ROSMENUINFO) )
+   if ( Size != sizeof(MENUINFO) && Size != sizeof(ROSMENUINFO) )
    {
       EngSetLastError(ERROR_INVALID_PARAMETER);
       return FALSE;
    }
+   RtlZeroMemory(&MenuInfo, sizeof(MenuInfo));
    Status = MmCopyFromCaller(&MenuInfo, UnsafeMenuInfo, Size);
    if (! NT_SUCCESS(Status))
    {
       SetLastNtError(Status);
       return FALSE;
    }
+   /* The size that was checked is the size of the record, not the one the copy holds */
+   MenuInfo.cbSize = Size;
 
    if(SetOrGet)
    {
