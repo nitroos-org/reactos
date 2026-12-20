@@ -365,8 +365,15 @@ NtGdiSaveDC(
       //pdcSrc->dclevel.ppal = NULL;
 
     /* Make it a kernel handle
-       (FIXME: Windows handles this differently, see Wiki) */
-    GDIOBJ_vSetObjectOwner(&pdcSave->BaseObject, GDI_OBJ_HMGR_PUBLIC);
+       (FIXME: Windows handles this differently, see Wiki).
+       A saved state that holds a surface with bits of the process stays the process's: another process can
+       not lock it and reach the bits */
+    if (pdc->dctype != DCTYPE_MEMORY ||
+        pdc->dclevel.pSurface == NULL ||
+        !SURFACE_bHasUserBits(pdc->dclevel.pSurface))
+    {
+        GDIOBJ_vSetObjectOwner(&pdcSave->BaseObject, GDI_OBJ_HMGR_PUBLIC);
+    }
 
     /* Copy the current state */
     DC_vCopyState(pdc, pdcSave, FALSE);

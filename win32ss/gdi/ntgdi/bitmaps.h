@@ -3,6 +3,12 @@
 INT     APIENTRY  BITMAP_GetObject(SURFACE * bmp, INT count, LPVOID buffer);
 HBITMAP FASTCALL BITMAP_CopyBitmap (HBITMAP  hBitmap);
 
+/* TRUE for a DIB section or a bitmap made over memory of the caller */
+BOOL
+NTAPI
+GreBitmapHasUserBits(
+    _In_ HBITMAP hbmp);
+
 BOOL
 NTAPI
 GreSetBitmapOwner(

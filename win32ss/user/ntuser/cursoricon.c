@@ -450,13 +450,17 @@ NtUserGetIconInfo(
     _Out_opt_ LPDWORD pbpp,
     _In_ BOOL bInternal)
 {
-    ICONINFO ii;
+    ICONINFO ii = {0};
+    UNICODE_STRING ustrCaller;
     PCURICON_OBJECT CurIcon;
     NTSTATUS Status = STATUS_SUCCESS;
     BOOL Ret = FALSE;
     DWORD colorBpp = 0;
 
     TRACE("Enter NtUserGetIconInfo\n");
+
+    /* The padding goes to the caller as well */
+    RtlZeroMemory(&ii, sizeof(ii));
 
     /* Check if something was actually asked */
     if (!IconInfo && !lpModule && !lpResName)
@@ -554,17 +558,19 @@ NtUserGetIconInfo(
              * pointer to be written. The sibling lpResName path probes the
              * descriptor first; match it here. */
             ProbeForWrite(lpModule, sizeof(UNICODE_STRING), 1);
+            /* The header is read once: the size, the probe and the write all use this copy */
+            ustrCaller = *lpModule;
             BufLen += sizeof(WCHAR);
-            if (BufLen > (lpModule->MaximumLength))
+            if (BufLen > ustrCaller.MaximumLength)
             {
                 lpModule->Length = 0;
                 lpModule->MaximumLength = BufLen;
             }
             else
             {
-                ProbeForWrite(lpModule->Buffer, lpModule->MaximumLength, 1);
-                BufLen = lpModule->MaximumLength;
-                RtlQueryAtomInAtomTable(gAtomTable, CurIcon->atomModName, NULL, NULL, lpModule->Buffer, &BufLen);
+                ProbeForWrite(ustrCaller.Buffer, ustrCaller.MaximumLength, 1);
+                BufLen = ustrCaller.MaximumLength;
+                RtlQueryAtomInAtomTable(gAtomTable, CurIcon->atomModName, NULL, NULL, ustrCaller.Buffer, &BufLen);
                 lpModule->Length = BufLen;
             }
         }
@@ -590,21 +596,23 @@ NtUserGetIconInfo(
         _SEH2_TRY
         {
             ProbeForWrite(lpResName, sizeof(UNICODE_STRING), 1);
+            /* The header is read once: the size, the probe and the write all use this copy */
+            ustrCaller = *lpResName;
             if (IS_INTRESOURCE(CurIcon->strName.Buffer))
             {
                 lpResName->Buffer = CurIcon->strName.Buffer;
                 lpResName->Length = 0;
                 lpResName->MaximumLength = 0;
             }
-            else if (lpResName->MaximumLength < CurIcon->strName.MaximumLength)
+            else if (ustrCaller.MaximumLength < CurIcon->strName.MaximumLength)
             {
                 lpResName->Length = 0;
                 lpResName->MaximumLength = CurIcon->strName.MaximumLength;
             }
             else
             {
-                ProbeForWrite(lpResName->Buffer, lpResName->MaximumLength, 1);
-                RtlCopyMemory(lpResName->Buffer, CurIcon->strName.Buffer, CurIcon->strName.Length);
+                ProbeForWrite(ustrCaller.Buffer, ustrCaller.MaximumLength, 1);
+                RtlCopyMemory(ustrCaller.Buffer, CurIcon->strName.Buffer, CurIcon->strName.Length);
                 lpResName->Length = CurIcon->strName.Length;
             }
         }
@@ -1196,7 +1204,7 @@ NtUserSetCursorContents(
 
 static
 BOOL
-IntSetCursorData(
+IntSetCursorDataOwned(
     _Inout_ PCURICON_OBJECT pcur,
     _In_opt_ PUNICODE_STRING pustrName,
     _In_ ATOM atomModName,
@@ -1300,6 +1308,67 @@ IntSetCursorData(
     }
 
     return TRUE;
+}
+
+/* A cursor keeps its bitmaps for every process that draws it. A bitmap whose bits are memory of the caller (a DIB
+   section) is replaced by a copy of its own, and the caller's bitmap is deleted once the cursor has taken the copy */
+static
+BOOL
+IntSetCursorData(
+    _Inout_ PCURICON_OBJECT pcur,
+    _In_opt_ PUNICODE_STRING pustrName,
+    _In_ ATOM atomModName,
+    _In_ const CURSORDATA* pcursordata)
+{
+    CURSORDATA data;
+    HBITMAP ahbmOrig[3], *aphbm[3];
+    BOOL abCopied[3] = { FALSE, FALSE, FALSE };
+    BOOL bResult;
+    UINT i;
+
+    data = *pcursordata;
+    aphbm[0] = &data.hbmMask;
+    aphbm[1] = &data.hbmColor;
+    aphbm[2] = &data.hbmAlpha;
+
+    for (i = 0; i < 3; i++)
+    {
+        ahbmOrig[i] = *aphbm[i];
+        if (ahbmOrig[i] && GreBitmapHasUserBits(ahbmOrig[i]))
+        {
+            *aphbm[i] = BITMAP_CopyBitmap(ahbmOrig[i]);
+            if (*aphbm[i] == NULL)
+            {
+                ERR("Failed to copy bitmap %p.\n", ahbmOrig[i]);
+                while (i--)
+                {
+                    if (abCopied[i])
+                        GreDeleteObject(*aphbm[i]);
+                }
+                return FALSE;
+            }
+            abCopied[i] = TRUE;
+        }
+    }
+
+    bResult = IntSetCursorDataOwned(pcur, pustrName, atomModName, &data);
+
+    for (i = 0; i < 3; i++)
+    {
+        if (!abCopied[i])
+            continue;
+        if (bResult)
+        {
+            /* The cursor has its copy; the bitmap given in is no longer the caller's to keep */
+            GreDeleteObject(ahbmOrig[i]);
+        }
+        else
+        {
+            GreDeleteObject(*aphbm[i]);
+        }
+    }
+
+    return bResult;
 }
 
 static

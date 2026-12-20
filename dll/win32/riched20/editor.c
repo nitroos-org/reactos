@@ -2253,6 +2253,34 @@ static HRESULT paste_emf(ME_TextEditor *editor, FORMATETC *fmt, STGMEDIUM *med)
     return hr;
 }
 
+static HRESULT paste_bitmap(ME_TextEditor *editor, FORMATETC *fmt, STGMEDIUM *med)
+{
+    HRESULT hr;
+    BITMAP bm;
+    SIZEL sz = {0, 0};
+
+    if (GetObjectW( med->hBitmap, sizeof(bm), &bm ))
+    {
+        HDC hdc = GetDC( NULL );
+
+        /* the size of a static object is given in twips */
+        sz.cx = MulDiv( bm.bmWidth, 1440, GetDeviceCaps( hdc, LOGPIXELSX ) );
+        sz.cy = MulDiv( bm.bmHeight, 1440, GetDeviceCaps( hdc, LOGPIXELSY ) );
+        ReleaseDC( NULL, hdc );
+    }
+
+    hr = insert_static_object( editor, NULL, med->hBitmap, &sz );
+    if (SUCCEEDED(hr))
+    {
+        ME_CommitUndo( editor );
+        ME_UpdateRepaint( editor, FALSE );
+    }
+    else
+        ReleaseStgMedium( med );
+
+    return hr;
+}
+
 static struct paste_format
 {
     FORMATETC fmt;
@@ -2263,6 +2291,7 @@ static struct paste_format
     {{ -1,             NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL }, paste_rtf, L"Rich Text Format" },
     {{ CF_UNICODETEXT, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL }, paste_text },
     {{ CF_ENHMETAFILE, NULL, DVASPECT_CONTENT, -1, TYMED_ENHMF },   paste_emf },
+    {{ CF_BITMAP,      NULL, DVASPECT_CONTENT, -1, TYMED_GDI },     paste_bitmap },
     {{ 0 }}
 };
 

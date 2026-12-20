@@ -81,10 +81,12 @@ list(APPEND SOURCE
     ntuser/NtUserGetCursorInfo.c
 #    ntuser/NtUserGetIconInfo.c
     ntuser/NtUserGetIconInfoProbe.c
+    ntuser/NtUserUserMemoryIcon.c
     ntuser/NtUserGetKeyboardLayoutName.c
     ntuser/NtUserLoadKeyboardLayoutEx.c
     ntuser/NtUserLoadKeyboardLayoutExDamaged.c
     ntuser/NtUserGetThreadState.c
+    ntuser/NtUserUserMemoryMisc.c
     ntuser/NtUserGetTitleBarInfo.c
     ntuser/NtUserMessageCallAsync.c
     ntuser/NtUserMessageCallPackParam.c

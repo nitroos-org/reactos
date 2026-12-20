@@ -543,6 +543,13 @@ NtUserProcessConnect(
 
     /* Get Win32 process information */
     W32Process = PsGetProcessWin32Process(Process);
+    if (W32Process == NULL)
+    {
+        /* A process that has no Win32 state (yet) has nothing to connect */
+        UserLeave();
+        ObDereferenceObject(Process);
+        return STATUS_UNSUCCESSFUL;
+    }
 
     _SEH2_TRY
     {

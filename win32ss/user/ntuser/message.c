@@ -2219,8 +2219,13 @@ UserPostMessage( HWND Wnd,
         /* A GDI object named in posted DDE data goes to the receiving process, once the message is queued, and only
            from its owner: the handle comes from the poster's data, and an object of another owner, a public or a
            stock object keeps its owner */
-        if (DdeObject && GreGetObjectOwner(DdeObject) == GDI_OBJ_HMGR_POWNED)
-            GreSetObjectOwner(DdeObject, pti->ppi->W32Pid);
+        if (DdeObject && GreGetObjectOwner(DdeObject) == GDI_OBJ_HMGR_POWNED &&
+            !GreSetObjectOwner(DdeObject, pti->ppi->W32Pid))
+        {
+            /* A bitmap with bits of the poster (a DIB section) is not handed over: it stays the poster's, and the
+               receiver gets a handle it cannot use */
+            TRACE("DDE object %p stays with its owner\n", DdeObject);
+        }
         return TRUE;
     }
     return TRUE;
@@ -3765,7 +3770,7 @@ NtUserGetMessage(PMSG pMsg,
     }
 
     if ((INT)Ret != -1)
-       Ret = Ret ? (WM_QUIT != pMsg->message) : FALSE;
+       Ret = Ret ? (WM_QUIT != Msg.message) : FALSE;
 
     return Ret;
 }

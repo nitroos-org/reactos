@@ -5,6 +5,7 @@ add_subdirectory(ghook)
 add_subdirectory(detwnd)
 
 list(APPEND SOURCE
+    ActivateCurrentLayout.c
     AttachThreadInput.c
     AttachThreadInputQueue.c
     AniEmpty.c
@@ -14,6 +15,7 @@ list(APPEND SOURCE
     ../include/msgtrace.c
     CallbackLifetimes.c
     CallNextHookCallWnd.c
+    DibSectionStaysWithProcess.c
     CallNextHookCbtCreate.c
     CallbackResult.c
     CaretShowAtOnce.c
@@ -81,6 +83,7 @@ list(APPEND SOURCE
     GetClassInfo.c
     GlassMove.c
     GetDCEx.c
+    UserMemoryIcon.c
     GetIconInfo.c
     GetKeyState.c
     GetMessageTime.c
@@ -89,6 +92,7 @@ list(APPEND SOURCE
     GetSetWindowInt.c
     OwnerDuringDestroy.c
     GetSystemMetrics.c
+    UserMemoryMisc.c
     GetUpdatedClipboardFormats.c
     GetUserObjectInformation.c
     GetWindowPlacement.c
@@ -263,6 +267,7 @@ list(APPEND SOURCE
     Win8User.c
     Wow64WinArguments.c
     WinEventHook.c
+    MouseCrossProcess.c
     XprocMessages.c
     WinEventInContext.c
     WinEventQueueLimit.c

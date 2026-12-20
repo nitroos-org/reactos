@@ -1718,8 +1718,12 @@ co_UserActivateKeyboardLayout(
         FIXME("KLF_RESET\n");
     }
 
-    if (!bSetForProcess && pKL == pti->KeyboardLayout)
+    /* The layout is the thread's already: nothing changes and nobody is told. For the whole process the
+       other threads still take it. */
+    if (pKL == pti->KeyboardLayout)
     {
+        if (bSetForProcess && !(pti->TIF_flags & TIF_CSRSSTHREAD))
+            co_IntSetKeyboardLayoutForProcess(pti->ppi, pKL);
         return hOldKL;
     }
 

@@ -3454,7 +3454,8 @@ co_WinPosSearchChildren(
    IN PWND ScopeWin,
    IN POINT *Point,
    IN OUT USHORT *HitTest,
-   IN BOOL Ignore
+   IN BOOL Ignore,
+   IN BOOL Routing
    )
 {
     HWND *List, *phWnd;
@@ -3492,9 +3493,12 @@ co_WinPosSearchChildren(
     {
         USER_REFERENCE_ENTRY ScopeRef;
         USER_HELD_POOL_ENTRY HeldList;
+        BOOL bDestroyed;
 
-        /* The children's WM_NCHITTEST runs window procedures: the window and the list are held so that the thread
-           cleanup gives them back if the thread ends in one of them */
+        /* The children's WM_NCHITTEST runs window procedures, during which other threads destroy windows: the window
+           and the list are held so that the thread cleanup gives them back if the thread ends in one of them. The window
+           is held to the end of the walk and is not the window at the point once it is destroyed: it is not returned,
+           its thread is not looked at, and the windows after it in the list are not tested */
         UserRefObjectCo(ScopeWin, &ScopeRef);
 
         List = IntWinListChildren(ScopeWin);
@@ -3503,12 +3507,20 @@ co_WinPosSearchChildren(
             UserHoldPoolCo(List, USERTAG_WINDOWLIST, &HeldList);
             for (phWnd = List; *phWnd; ++phWnd)
             {
-                if (!(pwndChild = ValidateHwndNoErr(*phWnd)))
+                if (!(pwndChild = Routing ? ValidateHwndNoJob(*phWnd) : ValidateHwndNoErr(*phWnd)))
                 {
                     continue;
                 }
 
-                pwndChild = co_WinPosSearchChildren(pwndChild, Point, HitTest, Ignore);
+                pwndChild = co_WinPosSearchChildren(pwndChild, Point, HitTest, Ignore, Routing);
+
+                if (ScopeWin->state & WNDS_DESTROYED)
+                {
+                    UserFreePoolCo(&HeldList);
+                    UserDerefObjectCo(ScopeWin);
+                    *HitTest = HTNOWHERE;
+                    return NULL;
+                }
 
                 if (pwndChild != NULL)
                 {
@@ -3520,7 +3532,13 @@ co_WinPosSearchChildren(
             }
             UserFreePoolCo(&HeldList);
         }
+        bDestroyed = !!(ScopeWin->state & WNDS_DESTROYED);
         UserDerefObjectCo(ScopeWin);
+        if (bDestroyed)
+        {
+            *HitTest = HTNOWHERE;
+            return NULL;
+        }
     }
 
     if (ScopeWin->head.pti == PsGetCurrentThreadWin32Thread())
@@ -3558,7 +3576,8 @@ co_WinPosWindowFromPoint(
    IN PWND ScopeWin,
    IN POINT *WinPoint,
    IN OUT USHORT* HitTest,
-   IN BOOL Ignore)
+   IN BOOL Ignore,
+   IN BOOL Routing)
 {
    PWND Window;
    POINT Point = *WinPoint;
@@ -3577,7 +3596,7 @@ co_WinPosWindowFromPoint(
    ASSERT_REFS_CO(ScopeWin);
    UserRefObjectCo(ScopeWin, &Ref);
 
-   Window = co_WinPosSearchChildren(ScopeWin, &Point, HitTest, Ignore);
+   Window = co_WinPosSearchChildren(ScopeWin, &Point, HitTest, Ignore, Routing);
 
    UserDerefObjectCo(ScopeWin);
    if (Window)
@@ -4544,7 +4563,7 @@ NtUserWindowFromPoint(LONG X, LONG Y)
       UserRefObjectCo(DesktopWindow, &Ref);
 
       //pti = PsGetCurrentThreadWin32Thread();
-      Window = co_WinPosWindowFromPoint(DesktopWindow, &pt, &hittest, FALSE);
+      Window = co_WinPosWindowFromPoint(DesktopWindow, &pt, &hittest, FALSE, FALSE);
       if (Window)
       {
          Ret = UserHMGetHandle(Window);

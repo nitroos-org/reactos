@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_ActivateCurrentLayout(void);
 extern void func_AttachThreadInput(void);
 extern void func_AttachThreadInputQueue(void);
 extern void func_AniEmpty(void);
@@ -46,6 +47,7 @@ extern void func_LifetimeSetFocusTopDestroy(void);
 extern void func_LifetimeWinEventUnhook(void);
 extern void func_LifetimeWindowListExitLeak(void);
 extern void func_CallNextHookCallWnd(void);
+extern void func_DibSectionStaysWithProcess(void);
 extern void func_CallNextHookCbtCreate(void);
 extern void func_CallbackResult(void);
 extern void func_CaretShowAtOnce(void);
@@ -110,6 +112,7 @@ extern void func_FramelessCaptionDrag(void);
 extern void func_GetClassInfo(void);
 extern void func_GlassMove(void);
 extern void func_GetDCEx(void);
+extern void func_UserMemoryIcon(void);
 extern void func_GetIconInfo(void);
 extern void func_GetKeyState(void);
 extern void func_GetMessageTime(void);
@@ -118,6 +121,7 @@ extern void func_PostMessageLimit(void);
 extern void func_GetSetWindowInt(void);
 extern void func_OwnerDuringDestroy(void);
 extern void func_GetSystemMetrics(void);
+extern void func_UserMemoryMisc(void);
 extern void func_GetUpdatedClipboardFormats(void);
 extern void func_GetUserObjectInformation(void);
 extern void func_GetWindowPlacement(void);
@@ -296,6 +300,7 @@ extern void func_WinEventHook(void);
 extern void func_WinEventInContext(void);
 extern void func_WinEventQueueLimit(void);
 extern void func_WinEventWow64(void);
+extern void func_MouseCrossProcess(void);
 extern void func_XprocMessages(void);
 extern void func_WindowStationAtomFailure(void);
 extern void func_WindowStationLeak(void);
@@ -326,6 +331,7 @@ extern void func_wsprintfApi(void);
 
 const struct test winetest_testlist[] =
 {
+    { "ActivateCurrentLayout", func_ActivateCurrentLayout },
     { "AttachThreadInput", func_AttachThreadInput },
     { "AttachThreadInputQueue", func_AttachThreadInputQueue },
     { "AutoRotation", func_AutoRotation },
@@ -370,6 +376,7 @@ const struct test winetest_testlist[] =
     { "LifetimeWinEventUnhook", func_LifetimeWinEventUnhook },
     { "LifetimeWindowListExitLeak", func_LifetimeWindowListExitLeak },
     { "CallNextHookCallWnd", func_CallNextHookCallWnd },
+    { "DibSectionStaysWithProcess", func_DibSectionStaysWithProcess },
     { "CallNextHookCbtCreate", func_CallNextHookCbtCreate },
     { "CallbackResult", func_CallbackResult },
     { "CaretShowAtOnce", func_CaretShowAtOnce },
@@ -434,6 +441,7 @@ const struct test winetest_testlist[] =
     { "GetClassInfo", func_GetClassInfo },
     { "GlassMove", func_GlassMove },
     { "GetDCEx", func_GetDCEx },
+    { "UserMemoryIcon", func_UserMemoryIcon },
     { "GetIconInfo", func_GetIconInfo },
     { "GetKeyState", func_GetKeyState },
     { "GetMessageTime", func_GetMessageTime },
@@ -442,6 +450,7 @@ const struct test winetest_testlist[] =
     { "GetSetWindowInt", func_GetSetWindowInt },
     { "OwnerDuringDestroy", func_OwnerDuringDestroy },
     { "GetSystemMetrics", func_GetSystemMetrics },
+    { "UserMemoryMisc", func_UserMemoryMisc },
     { "GetUpdatedClipboardFormats", func_GetUpdatedClipboardFormats },
     { "GetUserObjectInformation", func_GetUserObjectInformation },
     { "GetWindowPlacement", func_GetWindowPlacement },
@@ -640,6 +649,7 @@ const struct test winetest_testlist[] =
     { "WinEventInContext", func_WinEventInContext },
     { "WinEventQueueLimit", func_WinEventQueueLimit },
     { "WinEventWow64", func_WinEventWow64 },
+    { "MouseCrossProcess", func_MouseCrossProcess },
     { "XprocMessages", func_XprocMessages },
     { "WindowStationAtomFailure", func_WindowStationAtomFailure },
     { "WindowStationLeak", func_WindowStationLeak },

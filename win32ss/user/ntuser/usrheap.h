@@ -44,8 +44,19 @@ UserHeapAlloc(SIZE_T Bytes)
 static __inline BOOL
 UserHeapFree(PVOID lpMem)
 {
+    SIZE_T Size;
+
     /* User heap has no lock, using global user lock instead. */
     ASSERT(UserIsEnteredExclusive());
+
+    /* The heap is mapped (read-only) into the other processes: what a caller put in a block, such as the
+       window and class names handed to a hook, does not stay in it once it is free */
+    if (lpMem)
+    {
+        Size = RtlSizeHeap(GlobalUserHeap, HEAP_NO_SERIALIZE, lpMem);
+        if (Size != (SIZE_T)-1)
+            RtlZeroMemory(lpMem, Size);
+    }
     return RtlFreeHeap(GlobalUserHeap,
                        HEAP_NO_SERIALIZE,
                        lpMem);
