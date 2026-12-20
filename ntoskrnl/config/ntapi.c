@@ -1364,7 +1364,7 @@ NtDeleteValueKey(IN HANDLE KeyHandle,
 
     /* Do the callback */
     DeleteValueKeyInfo.Object = (PVOID)KeyObject;
-    DeleteValueKeyInfo.ValueName = ValueName;
+    DeleteValueKeyInfo.ValueName = &ValueNameCopy;
     Status = CmiCallRegisteredCallbacks(RegNtPreDeleteValueKey,
                                         &DeleteValueKeyInfo);
     if (NT_SUCCESS(Status))
