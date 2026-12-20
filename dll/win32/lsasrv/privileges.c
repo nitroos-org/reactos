@@ -82,6 +82,25 @@ static const RIGHT_DATA WellKnownRights[] =
 
 /* FUNCTIONS ***************************************************************/
 
+/*
+ * A received name is the known name when its Length characters are the known name's characters, compared without
+ * regard to case. The received buffer is never read beyond Length (it need not hold a terminator); a name without a
+ * buffer is no known name.
+ */
+static
+BOOLEAN
+LsapIsCountedName(
+    IN PRPC_UNICODE_STRING Name,
+    IN PCWSTR KnownName)
+{
+    SIZE_T Length = wcslen(KnownName);
+
+    return Name->Buffer != NULL &&
+           Name->Length == Length * sizeof(WCHAR) &&
+           _wcsnicmp(Name->Buffer, KnownName, Length) == 0;
+}
+
+
 NTSTATUS
 LsarpLookupPrivilegeName(PLUID Value,
                          PRPC_UNICODE_STRING *Name)
@@ -149,7 +168,7 @@ LsarpLookupPrivilegeDisplayName(PRPC_UNICODE_STRING Name,
 
     for (Index = 0; Index < ARRAYSIZE(WellKnownPrivileges); Index++)
     {
-        if (_wcsicmp(Name->Buffer, WellKnownPrivileges[Index].Name) == 0)
+        if (LsapIsCountedName(Name, WellKnownPrivileges[Index].Name))
         {
             TRACE("Index: %u\n", Index);
             nLength = LsapGetResourceStringLengthEx(hInstance,
@@ -240,7 +259,7 @@ LsarpLookupPrivilegeValue(
 
     for (Priv = 0; Priv < ARRAYSIZE(WellKnownPrivileges); Priv++)
     {
-        if (_wcsicmp(Name->Buffer, WellKnownPrivileges[Priv].Name) == 0)
+        if (LsapIsCountedName(Name, WellKnownPrivileges[Priv].Name))
             return (PLUID)&(WellKnownPrivileges[Priv].Luid);
     }
 
@@ -393,7 +412,7 @@ LsapLookupAccountRightValue(
 
     for (i = 0; i < ARRAYSIZE(WellKnownRights); i++)
     {
-        if (_wcsicmp(Name->Buffer, WellKnownRights[i].Name) == 0)
+        if (LsapIsCountedName(Name, WellKnownRights[i].Name))
             return WellKnownRights[i].Flag;
     }
 

@@ -776,12 +776,35 @@ LsapCreateDbObject(IN PLSA_DB_OBJECT ParentObject,
                    IN BOOLEAN Trusted,
                    OUT PLSA_DB_OBJECT *DbObject)
 {
+    return LsapCreateDbObjectEx(ParentObject,
+                                ContainerName,
+                                ObjectName,
+                                ObjectType,
+                                DesiredAccess,
+                                Trusted,
+                                DbObject,
+                                NULL);
+}
+
+
+/* As LsapCreateDbObject; Disposition (optional) receives REG_CREATED_NEW_KEY or REG_OPENED_EXISTING_KEY */
+NTSTATUS
+LsapCreateDbObjectEx(IN PLSA_DB_OBJECT ParentObject,
+                     IN LPWSTR ContainerName,
+                     IN LPWSTR ObjectName,
+                     IN LSA_DB_OBJECT_TYPE ObjectType,
+                     IN ACCESS_MASK DesiredAccess,
+                     IN BOOLEAN Trusted,
+                     OUT PLSA_DB_OBJECT *DbObject,
+                     OUT PULONG Disposition OPTIONAL)
+{
     PLSA_DB_OBJECT NewObject;
     OBJECT_ATTRIBUTES ObjectAttributes;
     UNICODE_STRING KeyName;
     HANDLE ParentKeyHandle;
     HANDLE ContainerKeyHandle = NULL;
     HANDLE ObjectKeyHandle = NULL;
+    ULONG KeyDisposition = 0;
     NTSTATUS Status;
 
     if (DbObject == NULL)
@@ -828,7 +851,7 @@ LsapCreateDbObject(IN PLSA_DB_OBJECT ParentObject,
                              0,
                              NULL,
                              0,
-                             NULL);
+                             &KeyDisposition);
 
         NtClose(ContainerKeyHandle);
 
@@ -854,7 +877,7 @@ LsapCreateDbObject(IN PLSA_DB_OBJECT ParentObject,
                              0,
                              NULL,
                              0,
-                             NULL);
+                             &KeyDisposition);
         if (!NT_SUCCESS(Status))
         {
             return Status;
@@ -866,6 +889,9 @@ LsapCreateDbObject(IN PLSA_DB_OBJECT ParentObject,
                                 sizeof(LSA_DB_OBJECT));
     if (NewObject == NULL)
     {
+        /* A key made by this call does not stay behind without its object */
+        if (KeyDisposition == REG_CREATED_NEW_KEY)
+            NtDeleteKey(ObjectKeyHandle);
         NtClose(ObjectKeyHandle);
         return STATUS_NO_MEMORY;
     }
@@ -882,6 +908,8 @@ LsapCreateDbObject(IN PLSA_DB_OBJECT ParentObject,
         InterlockedIncrement((PLONG)&ParentObject->RefCount);
 
     *DbObject = NewObject;
+    if (Disposition != NULL)
+        *Disposition = KeyDisposition;
 
     return STATUS_SUCCESS;
 }

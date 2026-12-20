@@ -171,6 +171,16 @@ LsapCreateDbObject(IN PLSA_DB_OBJECT ParentObject,
                    OUT PLSA_DB_OBJECT *DbObject);
 
 NTSTATUS
+LsapCreateDbObjectEx(IN PLSA_DB_OBJECT ParentObject,
+                     IN LPWSTR ContainerName,
+                     IN LPWSTR ObjectName,
+                     IN LSA_DB_OBJECT_TYPE HandleType,
+                     IN ACCESS_MASK DesiredAccess,
+                     IN BOOLEAN Trusted,
+                     OUT PLSA_DB_OBJECT *DbObject,
+                     OUT PULONG Disposition OPTIONAL);
+
+NTSTATUS
 LsapOpenDbObject(IN PLSA_DB_OBJECT ParentObject,
                  IN LPWSTR ContainerName,
                  IN LPWSTR ObjectName,
