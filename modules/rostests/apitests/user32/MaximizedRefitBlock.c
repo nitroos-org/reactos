@@ -18,6 +18,8 @@
 
 #include "precomp.h"
 
+#include <versionhelpers.h>
+
 #define HANG_MS     12000   /* how long the thread of the child does not read its queue */
 #define BOUND_MS    1000    /* the call must be back far sooner than the child answers (a blocked call takes about HANG_MS);
                                Windows 10: 110 ms at most, this guest without the refit: 470 ms at most */
@@ -262,10 +264,22 @@ Cleanup:
 static HWND g_hCounted;
 static LONG g_Depth, g_MaxDepth, g_Calls;
 static BOOL g_Reenter;
+/* a window that is made the child of another one from the WM_WINDOWPOSCHANGING of its refit */
+static HWND g_hReparent, g_hHolder;
+static BOOL g_Reparented;
+static RECT g_AfterSetParent;
 
 static LRESULT CALLBACK
 OwnProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 {
+    if (Msg == WM_WINDOWPOSCHANGING && hWnd == g_hReparent && g_hHolder &&
+        ((WINDOWPOS *)lParam)->flags == (SWP_NOZORDER | SWP_NOACTIVATE))
+    {
+        g_hReparent = NULL;
+        SetParent(hWnd, g_hHolder);
+        GetWindowRect(hWnd, &g_AfterSetParent);
+        g_Reparented = TRUE;
+    }
     if (Msg == WM_GETMINMAXINFO && hWnd == g_hCounted)
     {
         g_Depth++;
@@ -359,6 +373,46 @@ TestOwn(const DEVMODEW *To)
     trace("re-entry: %ld calls, depth %ld\n", g_Calls, g_MaxDepth);
     ok(g_MaxDepth == 1, "WM_GETMINMAXINFO was nested %ld deep\n", g_MaxDepth);
     ok(g_Calls == 2, "%ld WM_GETMINMAXINFO in total, expected 2\n", g_Calls);
+    CheckModeBack("re-entry");
+    Pump(300);
+
+    /* (3) a window that is made the child of another one from the WM_WINDOWPOSCHANGING of its refit is not placed as a
+       top-level window afterwards (what Windows does is not measured: ReactOS only) */
+    if (IsReactOS())
+    {
+        HWND hHolder, hChild;
+        RECT Now;
+
+        hHolder = CreateWindowW(Class.lpszClassName, L"holder", WS_OVERLAPPEDWINDOW, 20, 20, 300, 200, NULL, NULL,
+                                Class.hInstance, NULL);
+        hChild = CreateWindowW(Class.lpszClassName, L"reparented", WS_OVERLAPPEDWINDOW, 50, 50, 200, 150, NULL, NULL,
+                               Class.hInstance, NULL);
+        if (hHolder && hChild)
+        {
+            ShowWindow(hHolder, SW_SHOWNORMAL);
+            ShowWindow(hChild, SW_SHOWMAXIMIZED);
+            Pump(500);
+            g_Reparented = FALSE;
+            g_hHolder = hHolder;
+            g_hReparent = hChild;
+            Result = SetMode(To);
+            ok(Result == DISP_CHANGE_SUCCESSFUL, "the mode change failed: %ld\n", Result);
+            Pump(1000);
+            ok(g_Reparented, "the refit did not send WM_WINDOWPOSCHANGING to the maximized window\n");
+            GetWindowRect(hChild, &Now);
+            ok(GetAncestor(hChild, GA_PARENT) == hHolder, "the window is not the child of the holder\n");
+            /* placed as a maximized top-level window it would be as large as the work area: the size is what it was */
+            ok(Now.right - Now.left == g_AfterSetParent.right - g_AfterSetParent.left &&
+               Now.bottom - Now.top == g_AfterSetParent.bottom - g_AfterSetParent.top,
+               "the window was placed after it was made a child: %ld,%ld,%ld,%ld, it was %ld,%ld,%ld,%ld\n",
+               Now.left, Now.top, Now.right, Now.bottom, g_AfterSetParent.left, g_AfterSetParent.top,
+               g_AfterSetParent.right, g_AfterSetParent.bottom);
+        }
+        g_hReparent = NULL;
+        g_hHolder = NULL;
+        if (hChild) DestroyWindow(hChild);
+        if (hHolder) DestroyWindow(hHolder);
+    }
 
 Done:
     g_Reenter = FALSE;
