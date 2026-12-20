@@ -627,7 +627,7 @@ static void IntSendDestroyMsg(HWND hWnd)
     * This WM_DESTROY message can trigger re-entrant calls to DestroyWindow
     * make sure that the window still exists when we come back.
     */
-   if (IntIsWindow(hWnd) && (!Window || !(Window->state & WNDS_DESTROYED)))
+   if (Window && IntIsWindow(hWnd) && !(Window->state & WNDS_DESTROYED))
    {
       HWND* pWndArray;
       USER_HELD_POOL_ENTRY HeldList;
