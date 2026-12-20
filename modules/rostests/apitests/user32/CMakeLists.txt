@@ -175,6 +175,9 @@ list(APPEND SOURCE
     MenuProcessExit.c
     MenuTwoProcesses.c
     MenuTreeDepth.c
+    MaximizedRefit.c
+    MaximizedRefitBlock.c
+    MaximizedRefitNormal.c
     MenuTwoThreads.c
     MenuUI.c
     MessageBufferCopy.c

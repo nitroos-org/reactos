@@ -1555,6 +1555,20 @@ static LRESULT handle_internal_events( PTHREADINFO pti, PWND pWnd, DWORD dwQEven
           IntDeactivateWindow(pti, (HANDLE)ExtraInfo);
        }
        break;
+       case POSTEVENT_REFIT:
+       {
+          /* A display mode or work area change: the window is placed in its own thread, when it reads its queue.
+             The event names the window by its handle; it holds nothing. */
+          PWND pwndRefit = ValidateHwndNoErr(pMsg->hwnd);
+
+          if (pwndRefit == NULL || pwndRefit->head.pti != pti)
+             break;
+          if (pMsg->message == WM_ASYNC_REFITMAXIMIZED)
+             co_WinPosRefitMaximizedWindow(pwndRefit);
+          else if (pMsg->message == WM_ASYNC_REFITNORMAL)
+             co_WinPosRefitNormalWindow(pwndRefit);
+       }
+       break;
     }
     return Result;
 }
