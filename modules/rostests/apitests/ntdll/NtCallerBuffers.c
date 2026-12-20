@@ -239,8 +239,42 @@ static void TestFree(void)
     ok(Size == 0x2000, "released %Iu\n", Size);
 }
 
+static void TestPnp(void)
+{
+    PLUGPLAY_CONTROL_CLASS_ASSOCIATION_DATA Assoc;
+    WCHAR Instance[] = L"ROOT\\NOSUCHDEVICE\\0000";
+    WCHAR Link[128];
+    GUID Guid = {0x12345678, 0x1234, 0x5678, {1, 2, 3, 4, 5, 6, 7, 8}};
+    NTSTATUS Status;
+
+    BOOLEAN WasEnabled;
+
+    RtlAdjustPrivilege(SE_TCB_PRIVILEGE, TRUE, FALSE, &WasEnabled);
+    RtlZeroMemory(&Assoc, sizeof(Assoc));
+    Assoc.Register = TRUE;
+    Status = NtPlugPlayControl(PlugPlayControlDeviceClassAssociation, &Assoc, sizeof(Assoc));
+    if (Status == STATUS_PRIVILEGE_NOT_HELD)
+    {
+        skip("no privilege\n");
+        return;
+    }
+    ok_hex(Status, STATUS_INVALID_PARAMETER);
+
+    RtlInitUnicodeString(&Assoc.DeviceInstance, Instance);
+    Assoc.InterfaceGuid = NULL;
+    Status = NtPlugPlayControl(PlugPlayControlDeviceClassAssociation, &Assoc, sizeof(Assoc));
+    ok_hex(Status, STATUS_INVALID_PARAMETER);
+
+    Assoc.InterfaceGuid = &Guid;
+    Assoc.SymbolicLinkName = Link;
+    Assoc.SymbolicLinkNameLength = sizeof(Link);
+    Status = NtPlugPlayControl(PlugPlayControlDeviceClassAssociation, &Assoc, sizeof(Assoc));
+    ok_hex(Status, STATUS_NO_SUCH_DEVICE);
+}
+
 START_TEST(NtCallerBuffers)
 {
+    TestPnp();
     TestLuid();
     TestSecurityObjects();
     TestSecurityFsObjects();
