@@ -1820,8 +1820,8 @@ NtQueryInformationProcess(
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
-                if (DebugPort)
-                    ObCloseHandle(DebugPort, PreviousMode);
+                /* The handle is in the caller's table: another thread of it may have closed the value and had
+                   it reused by now, so it is not closed by its value here. */
 
                 /* Get the exception code.
                  * Note: This overwrites any previous failure status. */
