@@ -28,6 +28,7 @@ typedef struct _TARGET
     BOOL Removable;
     BOOL IsEfi;
     WCHAR Guid[64];
+    WCHAR Stamp[DM_STAMP_LEN];
     WCHAR Letter[4];
     WCHAR Paths[256];
     WCHAR Label[64];
@@ -56,7 +57,10 @@ VOID FormatMessageBox(HWND hOwner, UINT TextId, UINT Icon, PCWSTR Argument);
 /* work on a thread behind a dialog the user cannot close */
 DWORD RunBusy(HWND hOwner, PCWSTR Text, BOOL Bar, DWORD (*Func)(PVOID), PVOID Arg, VOID (**Progress)(ULONG));
 VOID TypeFix(HWND hOwner, ULONG Disk, ULONGLONG Offset, PCWSTR Guid);
-DWORD RunFormat(HWND hOwner, PCWSTR Guid, PCWSTR FileSystem, PCWSTR Label, BOOL Quick, ULONG Cluster, BOOL Removable);
+/* Disk, Id, Offset and Length name the partition the user chose; the format is refused (DM_ERR_CHANGED) when the volume is not its
+ * volume any more. */
+DWORD RunFormat(HWND hOwner, PCWSTR Guid, PCWSTR Stamp, PCWSTR FileSystem, PCWSTR Label, BOOL Quick, ULONG Cluster, BOOL Removable,
+                ULONG Disk, const DM_DISK_ID *Id, ULONGLONG Offset, ULONGLONG Length);
 
 /* drive letters, file systems, paths */
 BOOL ParseNumber(PCWSTR Text, ULONGLONG Min, ULONGLONG Max, PULONGLONG Value);

@@ -522,6 +522,7 @@ BEGIN
     IDS_EXW_DISKS_SUB       "You can use space on one or more disks to extend the volume."
     IDS_EX_DISK             "Disk selected: Disk %u (%I64u MB)"
     IDS_ERR_EXTEND_PARTIAL  "The partition was made larger, but the file system could not be extended into the new space."
+    IDS_ERR_LOCK_FOREIGN    "Another program holds the lock that disk changes wait on, and it is not one that Disk Management can trust. Nothing was done."
     IDS_ERR_SHRINK_PARTIAL  "The file system was made smaller, but the partition could not be cut to match. The volume works as before; try again."
 END
 

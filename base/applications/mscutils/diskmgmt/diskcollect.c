@@ -21,6 +21,7 @@
 #include <strsafe.h>
 
 #include "diskmodel.h"
+#include "diskops.h"
 
 #define DM_MAX_PHYSICAL_DRIVES 128
 
@@ -342,6 +343,7 @@ DmCollectVolumes(PDM_MODEL Model)
             if (Info == NULL)
                 break;
             StringCchCopyW(Info->Guid, ARRAYSIZE(Info->Guid), Guid);
+            DmVolumeStamp(Guid, Info->Stamp, ARRAYSIZE(Info->Stamp));
             StringCchCopyW(Device, ARRAYSIZE(Device), Guid);
             Len = wcslen(Device);
             if (Len > 0 && Device[Len - 1] == L'\\')
