@@ -24,6 +24,7 @@ extern void func_CreateDIBitmap(void);
 extern void func_ColorSpace(void);
 extern void func_CreateDIBPatternBrush(void);
 extern void func_CreateDIBSection(void);
+extern void func_DIBSectionCallerSection(void);
 extern void func_DeletePalette(void);
 extern void func_CreateFont(void);
 extern void func_CreateFontIndirect(void);
@@ -175,6 +176,7 @@ const struct test winetest_testlist[] =
     { "ColorSpace", func_ColorSpace },
     { "CreateDIBPatternBrush", func_CreateDIBPatternBrush },
     { "CreateDIBSection", func_CreateDIBSection },
+    { "DIBSectionCallerSection", func_DIBSectionCallerSection },
     { "DeletePalette", func_DeletePalette },
     { "CreateFont", func_CreateFont },
     { "CreateFontIndirect", func_CreateFontIndirect },
