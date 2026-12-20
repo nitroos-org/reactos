@@ -78,6 +78,7 @@ list(APPEND SOURCE
     EnumDisplaySettings.c
     EnumDisplaySettingsThreads.c
     ExitWindowsEx.c
+    NestedDeferWalk.c
     FlashWindowDestroyRace.c
     FrameChangedClient.c
     FrameMetrics.c
