@@ -104,6 +104,15 @@ SURFACE_ShareLockByPointer(PSURFACE psurf)
     GDIOBJ_vReferenceObjectByPointer(&psurf->BaseObject);
 }
 
+/* The bits of a DIB section, or of a bitmap made over memory of the caller, are memory of the process that
+   made it */
+FORCEINLINE
+BOOL
+SURFACE_bHasUserBits(PSURFACE psurf)
+{
+    return (psurf->hDIBSection != NULL) || ((psurf->SurfObj.fjBitmap & BMF_USERMEM) != 0);
+}
+
 #define  SURFACE_UnlockSurface(pBMObj)  \
   GDIOBJ_vUnlockObject ((POBJ)pBMObj)
 #define  SURFACE_ShareUnlockSurface(pBMObj)  \

@@ -1497,6 +1497,26 @@ GreSetObjectOwnerEx(
         return FALSE;
     }
 
+    /* A bitmap whose bits are memory of its process (a DIB section, a bitmap over memory of the caller) stays with
+       that process: the address of the bits means something only there */
+    if (GDI_HANDLE_GET_TYPE(hobj) == GDILoObjType_LO_BITMAP_TYPE)
+    {
+        ULONG ulNewOwner = ulOwner;
+
+        if (ulNewOwner == GDI_OBJ_HMGR_POWNED)
+            ulNewOwner = HandleToUlong(PsGetCurrentProcessId());
+        else if (ulNewOwner == GDI_OBJ_HMGR_NONE)
+            ulNewOwner = GDI_OBJ_HMGR_PUBLIC;
+
+        if (ulNewOwner != pentry->ObjectOwner.ulObj &&
+            SURFACE_bHasUserBits((PSURFACE)pentry->einfo.pobj))
+        {
+            DPRINT("GreSetObjectOwner: Bitmap %p has bits of its process\n", hobj);
+            GDIOBJ_vDereferenceObject(pentry->einfo.pobj);
+            return FALSE;
+        }
+    }
+
     /* Call internal function */
     GDIOBJ_vSetObjectOwner(pentry->einfo.pobj, ulOwner);
 

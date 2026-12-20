@@ -68,6 +68,7 @@ list(APPEND SOURCE
     GdiDeleteLocalDC.c
     GdiDrawStream.c
     GdiInputContracts.c
+    SaveDcDibSection.c
     GdiPrinterFile.c
     GdiGetCharDimensions.c
     GdiGetLocalBrush.c
