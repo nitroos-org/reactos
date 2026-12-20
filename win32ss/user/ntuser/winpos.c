@@ -789,6 +789,8 @@ co_WinPosArrangeIconicWindows(PWND parent)
    RECTL rectParent;
    PWND Child;
    INT x, y, xspacing, yspacing, sx, sy;
+   HWND *List, *phWnd;
+   USER_HELD_POOL_ENTRY HeldList;
 
    ASSERT_REFS_CO(parent);
 
@@ -801,9 +803,20 @@ co_WinPosArrangeIconicWindows(PWND parent)
    xspacing = UserGetSystemMetrics(SM_CXMINIMIZED);
    yspacing = UserGetSystemMetrics(SM_CYMINIMIZED);
 
-   Child = parent->spwndChild;
-   while(Child)
+   /* co_WinPosSetWindowPos calls out and any child can be destroyed or moved meanwhile: the walk goes over the
+      children as they were, by handle, each one found again and tested to be still a child of parent, instead
+      of reading spwndNext of a child that may be gone */
+   List = IntWinListChildren(parent);
+   if (!List)
+      return yspacing;
+   UserHoldPoolCo(List, USERTAG_WINDOWLIST, &HeldList);
+
+   for (phWnd = List; *phWnd; ++phWnd)
    {
+      Child = ValidateHwndNoErr(*phWnd);
+      if (!Child || Child->spwndParent != parent)
+         continue;
+
       if((Child->style & WS_MINIMIZE) != 0 )
       {
          USER_REFERENCE_ENTRY Ref;
@@ -828,8 +841,8 @@ co_WinPosArrangeIconicWindows(PWND parent)
             y -= yspacing;
          }
       }
-      Child = Child->spwndNext;
    }
+   UserFreePoolCo(&HeldList);
    return yspacing;
 }
 

@@ -1192,12 +1192,17 @@ UpdateTheadChildren(PWND pWnd, HRGN hRgn)
 VOID FASTCALL
 UpdateThreadWindows(PWND pWnd, PTHREADINFO pti, HRGN hRgn)
 {
-   PWND pwndTemp;
+   PWND pwndTemp, pwndNext;
 
    for ( pwndTemp = pWnd;
          pwndTemp;
-         pwndTemp = pwndTemp->spwndNext )
+         pwndTemp = pwndNext )
    {
+      USER_REFERENCE_ENTRY Ref;
+
+      /* UserUpdateWindows sends WM_PAINT: the window is held across it and its next sibling is read
+         before it is given back (a destroyed window has none: the walk then ends there) */
+      UserRefObjectCo(pwndTemp, &Ref);
       if (pwndTemp->head.pti == pti)
       {
           UserUpdateWindows(pwndTemp, RDW_ALLCHILDREN);
@@ -1211,6 +1216,8 @@ UpdateThreadWindows(PWND pWnd, PTHREADINFO pti, HRGN hRgn)
           else
              UserUpdateWindows(pwndTemp, RDW_ALLCHILDREN);
       }
+      pwndNext = pwndTemp->spwndNext;
+      UserDerefObjectCo(pwndTemp);
    }
 }
 
