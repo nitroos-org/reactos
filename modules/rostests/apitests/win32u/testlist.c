@@ -68,6 +68,7 @@ extern void func_NtUserBuildHwndList(void);
 //extern void func_NtUserCallHwndParamLock(void);
 //extern void func_NtUserCallNoParam(void);
 //extern void func_NtUserCallOneParam(void);
+extern void func_NtUserUmClass(void);
 extern void func_NtUserClipboardHandles(void);
 extern void func_NtUserLowsBatch(void);
 extern void func_NtUserDefSetText(void);
@@ -188,6 +189,7 @@ const struct test winetest_testlist[] =
     //{ "NtUserCallHwndParamLock", func_NtUserCallHwndParamLock },
     //{ "NtUserCallNoParam", func_NtUserCallNoParam },
     //{ "NtUserCallOneParam", func_NtUserCallOneParam },
+    { "NtUserUmClass", func_NtUserUmClass },
     { "NtUserClipboardHandles", func_NtUserClipboardHandles },
     { "NtUserLowsBatch", func_NtUserLowsBatch },
     { "NtUserDefSetText", func_NtUserDefSetText },
