@@ -10,6 +10,7 @@ add_importlibs(ole32_testlib msvcrt kernel32)
 
 list(APPEND SOURCE
     clipboard.c
+    clipboard_dib_ros.c
     compobj.c
     defaulthandler.c
     dragdrop.c

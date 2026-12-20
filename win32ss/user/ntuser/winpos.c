@@ -2253,8 +2253,12 @@ co_WinPosSetWindowPosEx(
                            0,
                            RDW_VALIDATE | RDW_NOFRAME | RDW_NOERASE | RDW_NOINTERNALPAINT | RDW_ALLCHILDREN);
 
-      if (UserIsDesktopWindow(Window->spwndParent))
+      /* Also a child window the shell was told was created (WS_POPUP with WS_EX_APPWINDOW) */
+      if (UserIsDesktopWindow(Window->spwndParent) || Window->ShellCreated)
+      {
+         Window->ShellCreated = FALSE;
          co_IntShellHookNotify(HSHELL_WINDOWDESTROYED, (WPARAM)UserHMGetHandle(Window), 0);
+      }
 
       Window->style &= ~WS_VISIBLE; //IntSetStyle( Window, 0, WS_VISIBLE );
       Window->head.pti->cVisWindows--;
@@ -2269,6 +2273,7 @@ co_WinPosSetWindowPosEx(
       {
          if ((Window->style & WS_POPUP) && (Window->ExStyle & WS_EX_APPWINDOW))
          {
+            Window->ShellCreated = TRUE;
             co_IntShellHookNotify(HSHELL_WINDOWCREATED, (WPARAM)UserHMGetHandle(Window), 0);
             if (!(WinPos.flags & SWP_NOACTIVATE))
                UpdateShellHook(Window);
@@ -2280,6 +2285,7 @@ co_WinPosSetWindowPosEx(
       {
          if (!UserIsDesktopWindow(Window))
          {
+            Window->ShellCreated = TRUE;
             co_IntShellHookNotify(HSHELL_WINDOWCREATED, (WPARAM)UserHMGetHandle(Window), 0);
             if (!(WinPos.flags & SWP_NOACTIVATE))
                UpdateShellHook(Window);

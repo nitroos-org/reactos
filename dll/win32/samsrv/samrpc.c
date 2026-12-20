@@ -786,6 +786,10 @@ SamrLookupDomainInSamServer(IN SAMPR_HANDLE ServerHandle,
     TRACE("SamrLookupDomainInSamServer(%p %p %p)\n",
           ServerHandle, Name, DomainId);
 
+    /* The name is compared through its buffer: a name with a length but no buffer is refused */
+    if (Name == NULL || (Name->Length != 0 && Name->Buffer == NULL))
+        return STATUS_INVALID_PARAMETER;
+
     RtlAcquireResourceShared(&SampResource,
                              TRUE);
 
@@ -7987,6 +7991,22 @@ SampSetUserAll(PSAM_DB_OBJECT UserObject,
 
     WhichFields = Buffer->All.WhichFields;
 
+    /*
+     * A password hash that is present and has a buffer is read as a whole hash (16 bytes): a shorter one is
+     * refused before any field is written
+     */
+    if ((WhichFields & USER_ALL_NTPASSWORDPRESENT) &&
+        Buffer->All.NtPasswordPresent &&
+        Buffer->All.NtOwfPassword.Buffer != NULL &&
+        Buffer->All.NtOwfPassword.Length < sizeof(ENCRYPTED_NT_OWF_PASSWORD))
+        return STATUS_INVALID_PARAMETER;
+
+    if ((WhichFields & USER_ALL_LMPASSWORDPRESENT) &&
+        Buffer->All.LmPasswordPresent &&
+        Buffer->All.LmOwfPassword.Buffer != NULL &&
+        Buffer->All.LmOwfPassword.Length < sizeof(ENCRYPTED_LM_OWF_PASSWORD))
+        return STATUS_INVALID_PARAMETER;
+
     /* Get the fixed size attributes */
     Length = sizeof(SAM_USER_FIXED_DATA);
     Status = SampGetObjectAttribute(UserObject,
@@ -9379,7 +9399,9 @@ SamrGetDisplayEnumerationIndex2(IN SAMPR_HANDLE DomainHandle,
     TRACE("SamrGetDisplayEnumerationIndex2(%p %lu %p %p)\n",
           DomainHandle, DisplayInformationClass, Prefix, Index);
 
-    if (Prefix == NULL || Index == NULL)
+    /* The prefix is compared through its buffer: a prefix with a length but no buffer is refused */
+    if (Prefix == NULL || Index == NULL ||
+        (Prefix->Length != 0 && Prefix->Buffer == NULL))
         return STATUS_INVALID_PARAMETER;
 
     *Index = 0;

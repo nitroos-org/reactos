@@ -48,6 +48,7 @@ list(APPEND SOURCE
     NotifyServiceScm.c
     ServiceRequestChecks.c
     ServiceRequestChecksRefused.c
+    ServicePasswordSize.c
     TimeZoneKeys.c
     BuildSecurityDescriptor.c
     NamedPipeSD.c

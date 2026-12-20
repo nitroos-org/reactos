@@ -33,6 +33,7 @@ list(APPEND SOURCE
     SamSetPasswordClass.c
     SamSetPasswordClassLeftover.c
     SamSetPasswordClassRpc.c
+    SamStringBounds.c
     ${CMAKE_CURRENT_BINARY_DIR}/sam_c.c
     testlist.c)
 

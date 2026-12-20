@@ -2509,7 +2509,12 @@ static LRESULT on_wm_initdialog(HWND hwnd, LPARAM lParam)
         events_OnTypeChange(This);
 
     if ((hitem = GetDlgItem(This->dlg_hwnd, IDC_FILENAME)))
+    {
         SetFocus(hitem);
+        /* SetFocus does not select the text as the dialog manager does: a suggested name stays selected so that
+           typing replaces it, not goes in front of it */
+        SendMessageW(hitem, EM_SETSEL, 0, -1);
+    }
 
     return FALSE;
 }
@@ -4004,6 +4009,41 @@ static HRESULT WINAPI ICommDlgBrowser3_fnOnStateChange(ICommDlgBrowser3 *iface,
     return S_OK;
 }
 
+/* S_FALSE when the shortcut file points to an existing file that does not match the filter spec */
+static HRESULT link_target_matches_filter(LPCWSTR link_path, LPCWSTR filter)
+{
+    IShellLinkW *link;
+    IPersistFile *file;
+    WCHAR target[MAX_PATH];
+    HRESULT hr, result = S_OK;
+    DWORD attrs;
+
+    hr = CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void**)&link);
+    if(FAILED(hr))
+        return S_OK;
+
+    hr = IShellLinkW_QueryInterface(link, &IID_IPersistFile, (void**)&file);
+    if(SUCCEEDED(hr))
+    {
+        hr = IPersistFile_Load(file, link_path, STGM_READ);
+        if(SUCCEEDED(hr))
+        {
+            target[0] = 0;
+            hr = IShellLinkW_GetPath(link, target, ARRAY_SIZE(target), NULL, 0);
+            if(hr == S_OK && target[0])
+            {
+                attrs = GetFileAttributesW(target);
+                if(attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+                   !PathMatchSpecW(PathFindFileNameW(target), filter))
+                    result = S_FALSE;
+            }
+        }
+        IPersistFile_Release(file);
+    }
+    IShellLinkW_Release(link);
+    return result;
+}
+
 static HRESULT WINAPI ICommDlgBrowser3_fnIncludeObject(ICommDlgBrowser3 *iface,
                                                        IShellView *shv, LPCITEMIDLIST pidl)
 {
@@ -4033,10 +4073,24 @@ static HRESULT WINAPI ICommDlgBrowser3_fnIncludeObject(ICommDlgBrowser3 *iface,
     }
 
     hr = IShellItem_GetAttributes(psi, SFGAO_FOLDER|SFGAO_LINK, &attr);
-    if(FAILED(hr) || (attr & (SFGAO_FOLDER | SFGAO_LINK)))
+    if(FAILED(hr) || (attr & SFGAO_FOLDER))
     {
         IShellItem_Release(psi);
         return S_OK;
+    }
+
+    if(attr & SFGAO_LINK)
+    {
+        /* A shortcut is listed when it points to a folder (or to something that has no file name) and, when it points
+           to a file, when that file matches the file type like a file in the folder would */
+        hr = S_OK;
+        if(!(This->options & FOS_PICKFOLDERS) && SUCCEEDED(IShellItem_GetDisplayName(psi, SIGDN_FILESYSPATH, &filename)))
+        {
+            hr = link_target_matches_filter(filename, This->current_filter);
+            CoTaskMemFree(filename);
+        }
+        IShellItem_Release(psi);
+        return hr;
     }
 
     if((This->options & FOS_PICKFOLDERS) && !(attr & (SFGAO_FOLDER | SFGAO_LINK)))

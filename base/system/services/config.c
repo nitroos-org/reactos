@@ -886,6 +886,16 @@ ScmDecryptPassword(
     BYTE SessionKey[16];
     PWSTR pBuffer;
     NTSTATUS Status;
+    DWORD cchText, i;
+
+    /*
+     * The encrypted form is an 8-byte block that holds the clear text length, then the clear text in 8-byte
+     * blocks. SystemFunction005 reads the first block and then as many blocks as that length asks for, without
+     * looking at the size of its input: the size is checked here, so nothing is read beyond the dwPasswordSize
+     * bytes that were received.
+     */
+    if (dwPasswordSize < 8)
+        return ERROR_INVALID_PARAMETER;
 
     /* Get the session key */
     Status = SystemFunction028(ContextHandle,
@@ -912,10 +922,22 @@ ScmDecryptPassword(
     Status = SystemFunction005(&inData,
                                &keyData,
                                &outData);
+    if (Status == STATUS_SUCCESS)
+    {
+        /* An empty clear text holds no terminator */
+        return ERROR_INVALID_PARAMETER;
+    }
     if (Status != STATUS_BUFFER_TOO_SMALL)
     {
         DPRINT1("SystemFunction005 failed (Status 0x%08lx)\n", Status);
         return RtlNtStatusToDosError(Status);
+    }
+
+    /* The clear text is whole characters, and its blocks lie inside what was received */
+    if ((outData.Length % sizeof(WCHAR)) != 0 ||
+        outData.Length > ((dwPasswordSize - 8) & ~7UL))
+    {
+        return ERROR_INVALID_PARAMETER;
     }
 
     /* Allocate a buffer for the clear text password */
@@ -935,6 +957,20 @@ ScmDecryptPassword(
         DPRINT1("SystemFunction005 failed (Status 0x%08lx)\n", Status);
         HeapFree(GetProcessHeap(), 0, pBuffer);
         return RtlNtStatusToDosError(Status);
+    }
+
+    /* The password is used as a string: its terminator must lie inside the decrypted length */
+    cchText = outData.Length / sizeof(WCHAR);
+    for (i = 0; i < cchText; i++)
+    {
+        if (pBuffer[i] == UNICODE_NULL)
+            break;
+    }
+    if (i == cchText)
+    {
+        SecureZeroMemory(pBuffer, outData.Length);
+        HeapFree(GetProcessHeap(), 0, pBuffer);
+        return ERROR_INVALID_PARAMETER;
     }
 
     *pClearTextPassword = pBuffer;

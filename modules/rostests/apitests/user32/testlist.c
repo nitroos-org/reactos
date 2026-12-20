@@ -100,6 +100,7 @@ extern void func_ClipboardSynthBitmap(void);
 extern void func_ConsoleClipText(void);
 extern void func_DisplayModeCycle(void);
 extern void func_EmptyClipboard(void);
+extern void func_CbStateShell(void);
 extern void func_EnumDisplayDevices(void);
 extern void func_EnumDisplaySettings(void);
 extern void func_EnumDisplaySettingsThreads(void);
@@ -288,6 +289,7 @@ extern void func_SystemMenu(void);
 extern void func_TimerLifetime(void);
 extern void func_TimerPublishRace(void);
 extern void func_TimerRate(void);
+extern void func_TaskButtonNotify(void);
 extern void func_TrackMouseEvent(void);
 extern void func_TrackPopupMenuEx(void);
 extern void func_UnicodeToAnsiMessage(void);
@@ -430,6 +432,7 @@ const struct test winetest_testlist[] =
     { "ConsoleClipText", func_ConsoleClipText },
     { "DisplayModeCycle", func_DisplayModeCycle },
     { "EmptyClipboard", func_EmptyClipboard },
+    { "CbStateShell", func_CbStateShell },
     { "EnumDisplayDevices", func_EnumDisplayDevices },
     { "EnumDisplaySettings", func_EnumDisplaySettings },
     { "EnumDisplaySettingsThreads", func_EnumDisplaySettingsThreads },
@@ -618,6 +621,7 @@ const struct test winetest_testlist[] =
     { "TimerLifetime", func_TimerLifetime },
     { "TimerPublishRace", func_TimerPublishRace },
     { "TimerRate", func_TimerRate },
+    { "TaskButtonNotify", func_TaskButtonNotify },
     { "TrackMouseEvent", func_TrackMouseEvent },
     { "TrackPopupMenuEx", func_TrackPopupMenuEx },
     { "UnicodeToAnsiMessage", func_UnicodeToAnsiMessage },

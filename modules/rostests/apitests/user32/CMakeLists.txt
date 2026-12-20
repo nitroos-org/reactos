@@ -71,6 +71,7 @@ list(APPEND SOURCE
     ConsoleClipText.c
     DisplayModeCycle.c
     EmptyClipboard.c
+    CbStateShell.c
     EndTask.c
     EnumDisplayDevices.c
     EnumDisplaySettings.c
@@ -255,6 +256,7 @@ list(APPEND SOURCE
     SysTimerDispatch.c
     SystemMenu.c
     SystemParametersInfo.c
+    TaskButtonNotify.c
     TimerLifetime.c
     TimerPublishRace.c
     TimerRate.c

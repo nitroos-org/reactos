@@ -4386,7 +4386,7 @@ NtUserMessageCall( HWND hWnd,
             }
             else if (parm.recipients & BSM_APPLICATIONS)
             {
-               HWND *List, hwndDenied = NULL;
+               HWND *List, hwndDenied = NULL, hwndDesk;
                HDESK hDesk = NULL;
                PWND pwnd, pwndDesk;
                ULONG i;
@@ -4394,6 +4394,7 @@ NtUserMessageCall( HWND hWnd,
                USER_HELD_POOL_ENTRY HeldList;
 
                pwndDesk = UserGetThreadDesktopWindow();
+               hwndDesk = pwndDesk ? UserHMGetHandle(pwndDesk) : NULL;
                List = IntWinListChildren(pwndDesk);
                /* As for every desktop above */
                if (List)
@@ -4453,7 +4454,7 @@ NtUserMessageCall( HWND hWnd,
                         if (RetVal == BROADCAST_QUERY_DENY)
                         {
                            hwndDenied = List[i];
-                           hDesk = UserHMGetHandle(pwndDesk);
+                           hDesk = (HDESK)hwndDesk; // pwndDesk is not referenced: the sends above run window procedures
                            Ret = FALSE;
                         }
                      }

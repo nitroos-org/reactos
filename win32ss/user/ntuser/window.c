@@ -3118,6 +3118,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
           (!(Window->ExStyle & WS_EX_TOOLWINDOW) ||
            (Window->ExStyle & WS_EX_APPWINDOW)))
       {
+         Window->ShellCreated = TRUE;
          co_IntShellHookNotify(HSHELL_WINDOWCREATED, (WPARAM)hWnd, 0);
       }
    }
@@ -3569,8 +3570,12 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
       IntSendParentNotify(Window, WM_DESTROY);
    }
 
-   if (!Window->spwndOwner && !IntGetParent(Window))
+   /* A window the shell was told about (an owned or a child window too: an owned window
+      with WS_EX_APPWINDOW, for one, whose WS_VISIBLE was taken away without hiding it)
+      is reported gone, so that its task bar button goes with it */
+   if ((!Window->spwndOwner && !IntGetParent(Window)) || Window->ShellCreated)
    {
+      Window->ShellCreated = FALSE;
       co_IntShellHookNotify(HSHELL_WINDOWDESTROYED, (WPARAM) hWnd, 0);
    }
 
@@ -4431,9 +4436,10 @@ NtUserSetShellWindowEx(HWND hwndShell, HWND hwndListView)
    PWINSTATION_OBJECT WinStaObject;
    PWND WndShell, WndListView;
    BOOL Ret = FALSE;
-   USER_REFERENCE_ENTRY Ref;
+   USER_REFERENCE_ENTRY Ref, RefListView;
    NTSTATUS Status;
    PTHREADINFO ti;
+   BOOL WasBottomMost;
 
    TRACE("Enter NtUserSetShellWindowEx\n");
    UserEnterExclusive();
@@ -4496,8 +4502,25 @@ NtUserSetShellWindowEx(HWND hwndShell, HWND hwndListView)
    }
 
    UserRefObjectCo(WndShell, &Ref);
+   UserRefObjectCo(WndListView, &RefListView);
+   WasBottomMost = (WndShell->state2 & WNDS2_BOTTOMMOST) != 0;
    WndShell->state2 |= WNDS2_BOTTOMMOST;
    co_WinPosSetWindowPos(WndShell, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+
+   /* That sent messages: either window can have been destroyed, or the shell window set by another thread */
+   if ((WndShell->state & WNDS_DESTROYED) || (WndShell->state2 & WNDS2_INDESTROY) ||
+       (WndListView->state & WNDS_DESTROYED) || (WndListView->state2 & WNDS2_INDESTROY) ||
+       WinStaObject->ShellWindow)
+   {
+      /* The window is not the shell window: it does not stay bottom-most. When it is the shell window,
+         a nested call for the same window has set it and the mark stays. */
+      if (!WasBottomMost && WinStaObject->ShellWindow != hwndShell)
+         WndShell->state2 &= ~WNDS2_BOTTOMMOST;
+      UserDerefObjectCo(WndListView);
+      UserDerefObjectCo(WndShell);
+      ObDereferenceObject(WinStaObject);
+      goto Exit; // Return FALSE
+   }
 
    WinStaObject->ShellWindow = hwndShell;
    WinStaObject->ShellListView = hwndListView;
@@ -4513,6 +4536,7 @@ NtUserSetShellWindowEx(HWND hwndShell, HWND hwndListView)
 
    UserRegisterHotKey(WndShell, SC_TASKLIST, MOD_CONTROL, VK_ESCAPE);
 
+   UserDerefObjectCo(WndListView);
    UserDerefObjectCo(WndShell);
 
    ObDereferenceObject(WinStaObject);

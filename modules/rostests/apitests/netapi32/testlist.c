@@ -33,6 +33,7 @@ extern void func_SamRequestChecks(void);
 extern void func_SamRequestRefusals(void);
 extern void func_SamSetPasswordClass(void);
 extern void func_SamSetPasswordClassLeftover(void);
+extern void func_SamStringBounds(void);
 
 const struct test winetest_testlist[] =
 {
@@ -61,6 +62,7 @@ const struct test winetest_testlist[] =
     { "SamRequestRefusals", func_SamRequestRefusals },
     { "SamSetPasswordClass", func_SamSetPasswordClass },
     { "SamSetPasswordClassLeftover", func_SamSetPasswordClassLeftover },
+    { "SamStringBounds", func_SamStringBounds },
 
     { 0, 0 }
 };

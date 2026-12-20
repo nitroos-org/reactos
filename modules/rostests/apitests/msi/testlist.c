@@ -39,6 +39,7 @@ extern void func_SxsBeforeDeferred(void);
 extern void func_SxsRollbackFresh(void);
 extern void func_SxsRollbackUninstall(void);
 extern void func_SxsRollbackUpgrade(void);
+extern void func_TemporaryInsertTime(void);
 extern void func_Wow64Folders(void);
 
 const struct test winetest_testlist[] =
@@ -74,6 +75,7 @@ const struct test winetest_testlist[] =
     { "SxsRollbackFresh", func_SxsRollbackFresh },
     { "SxsRollbackUninstall", func_SxsRollbackUninstall },
     { "SxsRollbackUpgrade", func_SxsRollbackUpgrade },
+    { "TemporaryInsertTime", func_TemporaryInsertTime },
     { "Wow64Folders", func_Wow64Folders },
     { 0, 0 }
 };

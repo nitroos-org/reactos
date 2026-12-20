@@ -24,6 +24,7 @@ list(APPEND SOURCE
     ColorSpace.c
     CreateDIBPatternBrush.c
     CreateDIBSection.c
+    DIBSectionCallerSection.c
     DeletePalette.c
     CreateFont.c
     CreateFontIndirect.c

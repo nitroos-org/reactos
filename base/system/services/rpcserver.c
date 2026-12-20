@@ -2771,6 +2771,10 @@ RChangeServiceConfigW(
     if (dwError != ERROR_SUCCESS)
         return dwError;
 
+    /* The password is read from its first character on: a password smaller than a character is refused */
+    if (lpPassword != NULL && dwPwSize < sizeof(WCHAR))
+        return ERROR_INVALID_PARAMETER;
+
     /* Check for invalid service type value */
     if ((dwServiceType != SERVICE_NO_CHANGE) &&
         (dwServiceType != SERVICE_KERNEL_DRIVER) &&
@@ -3140,6 +3144,10 @@ RCreateServiceW(
         return ERROR_INVALID_NAME;
 
     if (*lpBinaryPathName == 0)
+        return ERROR_INVALID_PARAMETER;
+
+    /* The password is read from its first character on: a password smaller than a character is refused */
+    if (lpPassword != NULL && dwPwSize < sizeof(WCHAR))
         return ERROR_INVALID_PARAMETER;
 
     /* Check for invalid service type value */

@@ -81,6 +81,7 @@ list(APPEND SOURCE
     ShellExecuteExLnk.cpp
     ShellExecuteLinkDir.cpp
     ShellExecCmdLineAppPaths.cpp
+    ShellExecuteDdeClassKey.cpp
     ShellExecuteDdeFirstTry.cpp
     ShellExecuteLongName.cpp
     ShellExecuteRunAs.cpp
