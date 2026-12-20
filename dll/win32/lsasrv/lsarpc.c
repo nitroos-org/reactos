@@ -1694,6 +1694,7 @@ LsarCreateSecret(
     PSECURITY_DESCRIPTOR SecretSd = NULL;
     ULONG SecretSdSize;
     LPWSTR Name = NULL;
+    ULONG Disposition = 0;
     NTSTATUS Status = STATUS_SUCCESS;
 
     TRACE("LsarCreateSecret(%p %wZ %lx %p)\n",
@@ -1734,16 +1735,24 @@ LsarCreateSecret(
     }
 
     /* Create the Secret object */
-    Status = LsapCreateDbObject(PolicyObject,
-                                L"Secrets",
-                                Name,
-                                LsaDbSecretObject,
-                                DesiredAccess,
-                                PolicyObject->Trusted,
-                                &SecretObject);
+    Status = LsapCreateDbObjectEx(PolicyObject,
+                                  L"Secrets",
+                                  Name,
+                                  LsaDbSecretObject,
+                                  DesiredAccess,
+                                  PolicyObject->Trusted,
+                                  &SecretObject,
+                                  &Disposition);
     if (!NT_SUCCESS(Status))
     {
         ERR("LsapCreateDbObject failed (Status 0x%08lx)\n", Status);
+        goto done;
+    }
+
+    /* A secret that exists already is not made again: nothing of it (times, descriptor) is written */
+    if (Disposition != REG_CREATED_NEW_KEY)
+    {
+        Status = STATUS_OBJECT_NAME_COLLISION;
         goto done;
     }
 
@@ -1783,15 +1792,23 @@ done:
 
     if (!NT_SUCCESS(Status))
     {
+        /*
+         * A failure after the object was made: a key this call created goes again with the object (a key that
+         * could not be deleted stays, and the object is closed); a secret that existed before is only closed.
+         * No handle is returned, and the failure is.
+         */
         if (SecretObject != NULL)
-            LsapCloseDbObject(SecretObject);
+        {
+            if (Disposition != REG_CREATED_NEW_KEY || !NT_SUCCESS(LsapDeleteDbObject(SecretObject)))
+                LsapCloseDbObject(SecretObject);
+        }
     }
     else
     {
         *SecretHandle = (LSAPR_HANDLE)SecretObject;
     }
 
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 
