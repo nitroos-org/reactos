@@ -324,6 +324,12 @@ InitiateSystemShutdownThread(
 }
 
 
+BOOL
+IsSystemShutdownPending(VOID)
+{
+    return *(volatile BOOLEAN*)&g_ShutdownParams.bShuttingDown != FALSE;
+}
+
 DWORD
 TerminateSystemShutdown(VOID)
 {

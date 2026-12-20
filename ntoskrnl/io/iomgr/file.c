@@ -2169,10 +2169,21 @@ IopGetSetSecurityObject(IN PVOID ObjectBody,
         /* Check what kind of request this was */
         if (OperationCode == QuerySecurityDescriptor)
         {
-            return SeQuerySecurityDescriptorInfo(SecurityInformation,
-                                                 SecurityDescriptor,
-                                                 BufferLength,
-                                                 &DeviceObject->SecurityDescriptor);
+            /* No lock is held; the descriptor is written to the caller's buffer */
+            _SEH2_TRY
+            {
+                Status = SeQuerySecurityDescriptorInfo(SecurityInformation,
+                                                       SecurityDescriptor,
+                                                       BufferLength,
+                                                       &DeviceObject->SecurityDescriptor);
+            }
+            _SEH2_EXCEPT(ExSystemExceptionFilter())
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            return Status;
         }
         else if (OperationCode == DeleteSecurityDescriptor)
         {
@@ -2361,10 +2372,18 @@ IopGetSetSecurityObject(IN PVOID ObjectBody,
         /* Was this a query? */
         if (OperationCode == QuerySecurityDescriptor)
         {
-            /* Set a World Security Descriptor */
-            Status = SeSetWorldSecurityDescriptor(*SecurityInformation,
-                                                  SecurityDescriptor,
-                                                  BufferLength);
+            /* Set a World Security Descriptor; nothing is held here */
+            _SEH2_TRY
+            {
+                Status = SeSetWorldSecurityDescriptor(*SecurityInformation,
+                                                      SecurityDescriptor,
+                                                      BufferLength);
+            }
+            _SEH2_EXCEPT(ExSystemExceptionFilter())
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
         }
         else
         {
@@ -2970,6 +2989,7 @@ IopQueryAttributesFile(IN POBJECT_ATTRIBUTES ObjectAttributes,
     KPROCESSOR_MODE AccessMode = ExGetPreviousMode();
     DUMMY_FILE_OBJECT LocalFileObject;
     FILE_NETWORK_OPEN_INFORMATION NetworkOpenInfo;
+    FILE_BASIC_INFORMATION BasicInfo;
     HANDLE Handle;
     OPEN_PACKET OpenPacket;
     BOOLEAN IsBasic;
@@ -2995,6 +3015,7 @@ IopQueryAttributesFile(IN POBJECT_ATTRIBUTES ObjectAttributes,
 
     /* Check if this is a basic or full request */
     IsBasic = (FileInformationSize == sizeof(FILE_BASIC_INFORMATION));
+    RtlZeroMemory(&BasicInfo, sizeof(BasicInfo));
 
     /* Setup the Open Packet */
     RtlZeroMemory(&OpenPacket, sizeof(OPEN_PACKET));
@@ -3003,7 +3024,8 @@ IopQueryAttributesFile(IN POBJECT_ATTRIBUTES ObjectAttributes,
     OpenPacket.CreateOptions = FILE_OPEN_REPARSE_POINT;
     OpenPacket.ShareAccess = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     OpenPacket.Disposition = FILE_OPEN;
-    OpenPacket.BasicInformation = IsBasic ? FileInformation : NULL;
+    OpenPacket.BasicInformation = IsBasic ?
+                                  ((AccessMode != KernelMode) ? &BasicInfo : FileInformation) : NULL;
     OpenPacket.NetworkInformation = IsBasic ? &NetworkOpenInfo :
                                     (AccessMode != KernelMode) ?
                                     &NetworkOpenInfo : FileInformation;
@@ -3050,15 +3072,15 @@ IopQueryAttributesFile(IN POBJECT_ATTRIBUTES ObjectAttributes,
         Status = OpenPacket.FinalStatus;
     }
 
-    /* Check if we were succesful and this was user mode and a full query */
-    if ((NT_SUCCESS(Status)) && (AccessMode != KernelMode) && !(IsBasic))
+    /* Check if we were succesful and this was user mode */
+    if ((NT_SUCCESS(Status)) && (AccessMode != KernelMode))
     {
         /* Enter SEH for copy */
         _SEH2_TRY
         {
             /* Copy the buffer back */
             RtlCopyMemory(FileInformation,
-                          &NetworkOpenInfo,
+                          IsBasic ? (PVOID)&BasicInfo : (PVOID)&NetworkOpenInfo,
                           FileInformationSize);
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)

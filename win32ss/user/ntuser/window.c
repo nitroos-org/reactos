@@ -564,9 +564,15 @@ static void IntSendDestroyMsg(HWND hWnd)
 {
    PTHREADINFO ti;
    PWND Window;
+   USER_REFERENCE_ENTRY Ref;
 
    ti = PsGetCurrentThreadWin32Thread();
    Window = UserGetWindowObject(hWnd);
+
+   /* Held for the whole function: the calls below leave the lock, and the children are sent through here
+      without a hold of their own */
+   if (Window)
+      UserRefObjectCo(Window, &Ref);
 
    if (Window)
    {
@@ -621,13 +627,18 @@ static void IntSendDestroyMsg(HWND hWnd)
     * This WM_DESTROY message can trigger re-entrant calls to DestroyWindow
     * make sure that the window still exists when we come back.
     */
-   if (IntIsWindow(hWnd))
+   if (IntIsWindow(hWnd) && (!Window || !(Window->state & WNDS_DESTROYED)))
    {
       HWND* pWndArray;
       USER_HELD_POOL_ENTRY HeldList;
       int i;
 
-      if (!(pWndArray = IntWinListChildren( Window ))) return;
+      if (!(pWndArray = IntWinListChildren( Window )))
+      {
+         if (Window)
+            UserDerefObjectCo(Window);
+         return;
+      }
 
       /* The children's WM_DESTROY: the list goes with the thread if it ends in one */
       UserHoldPoolCo(pWndArray, USERTAG_WINDOWLIST, &HeldList);
@@ -641,6 +652,9 @@ static void IntSendDestroyMsg(HWND hWnd)
    {
       TRACE("destroyed itself while in WM_DESTROY!\n");
    }
+
+   if (Window)
+      UserDerefObjectCo(Window);
 }
 
 static VOID
@@ -2296,11 +2310,13 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
    if (Class->spicn && !Class->spicnSm)
    {
        HICON IconSmHandle = NULL;
+       /* The copies are callouts: only the handle of the large icon is kept across them */
+       HICON LargeHandle = UserHMGetHandle(Class->spicn);
        if((Class->spicn->CURSORF_flags & (CURSORF_LRSHARED | CURSORF_FROMRESOURCE))
                == (CURSORF_LRSHARED | CURSORF_FROMRESOURCE))
        {
            IconSmHandle = co_IntCopyImage(
-               UserHMGetHandle(Class->spicn),
+               LargeHandle,
                IMAGE_ICON,
                UserGetSystemMetrics( SM_CXSMICON ),
                UserGetSystemMetrics( SM_CYSMICON ),
@@ -2310,17 +2326,28 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
        {
            /* Retry without copying from resource */
            IconSmHandle = co_IntCopyImage(
-               UserHMGetHandle(Class->spicn),
+               LargeHandle,
                IMAGE_ICON,
                UserGetSystemMetrics( SM_CXSMICON ),
                UserGetSystemMetrics( SM_CYSMICON ),
                0);
        }
 
-       if (IconSmHandle)
+       /* The class is held by the window being created, but its icons can change during the callouts:
+          the copy is taken only if it is a valid copy and no small icon was set meanwhile */
        {
-           Class->spicnSm = UserGetCurIconObject(IconSmHandle);
-           Class->CSF_flags |= CSF_CACHEDSMICON;
+           PCURICON_OBJECT SmallIcon = IntReferenceSmallIconCopy(IconSmHandle, LargeHandle);
+
+           if (SmallIcon && Class->spicnSm)
+           {
+               UserDereferenceObject(SmallIcon);
+               IntDestroyCurIconObject(SmallIcon);
+           }
+           else if (SmallIcon)
+           {
+               Class->spicnSm = SmallIcon;
+               Class->CSF_flags |= CSF_CACHEDSMICON;
+           }
        }
    }
 
@@ -2642,6 +2669,19 @@ IntDwmNcResolve(PWND Window, PMSG Msg)
    return TRUE;
 }
 
+/* The parent of a window being created was destroyed, or went into its destroy, while the creation called out
+   (the CBT hook, WM_NCCREATE): its child list is gone or being taken down, so nothing is linked under it.
+   A parent that was already in its destroy when the creation began is not counted (as before). */
+static BOOL
+IntCreateParentLost(_In_opt_ PWND ParentWindow, _In_ BOOL ParentDyingAtStart)
+{
+   if (!ParentWindow)
+      return FALSE;
+   if (ParentWindow->state & WNDS_DESTROYED)
+      return TRUE;
+   return !ParentDyingAtStart && (ParentWindow->state2 & WNDS2_INDESTROY);
+}
+
 /*
  * @implemented
  */
@@ -2654,6 +2694,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
 {
    ULONG style;
    PWND Window = NULL, ParentWindow = NULL, OwnerWindow;
+   BOOL ParentDyingAtStart = FALSE;
    HWND hWnd, hWndParent, hWndOwner, hwndInsertAfter;
    PWINSTATION_OBJECT WinSta;
    PCLS Class = NULL;
@@ -2811,6 +2852,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    if (ParentWindow)
    {
        UserRefObjectCo(ParentWindow, &ParentRef);
+       ParentDyingAtStart = !!(ParentWindow->state2 & WNDS2_INDESTROY);
        IntFixWindowCoordinates(Cs, ParentWindow, &dwShowMode);
    }
 
@@ -2901,6 +2943,12 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       }
    }
 
+   if (IntCreateParentLost(ParentWindow, ParentDyingAtStart))
+   {
+      ERR("co_UserCreateWindowEx(%wZ): the parent was destroyed meanwhile (hook)\n", ClassName);
+      goto cleanup;
+   }
+
    if ((Cs->style & (WS_CHILD|WS_POPUP)) == WS_CHILD)
    {
       if (ParentWindow != co_GetDesktopWindow(Window))
@@ -2988,6 +3036,14 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    {
       ERR("co_UserCreateWindowEx(%wZ): the owner was destroyed meanwhile\n", ClassName);
       WndSetOwner(Window, NULL);
+   }
+
+   /* The parent can have been destroyed during the callbacks above too (WM_NCCREATE): the window is not
+      linked yet, and a destroyed parent has no child list to take it */
+   if (IntCreateParentLost(ParentWindow, ParentDyingAtStart))
+   {
+      ERR("co_UserCreateWindowEx(%wZ): the parent was destroyed meanwhile\n", ClassName);
+      goto cleanup;
    }
 
    /* Link the window */
@@ -3487,7 +3543,9 @@ VOID FASTCALL IntDestroyOwnedWindows(PWND Window)
         pWnd = ValidateHwndNoErr(*phWnd);
         if (pWnd == NULL)
             continue;
-        ASSERT(pWnd->spwndOwner == Window);
+        /* A window the earlier destroys gave another owner (or none) is not owned by this one any more */
+        if (pWnd->spwndOwner != Window)
+            continue;
         ASSERT(pWnd != Window);
 
         /* The owned window keeps its owner while it is destroyed: it is destroyed before the owner is. An owned
@@ -3549,6 +3607,13 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
       {
          ERR("Destroy Window WH_CBT Call Hook return!\n");
          return FALSE;
+      }
+
+      /* The hook procedure can destroy the window itself: nothing of it is read any more then (pcls is gone) */
+      if (!IntIsWindow(hWnd) || (Window->state & WNDS_DESTROYED))
+      {
+         TRACE("Window destroyed while in the CBT hook\n");
+         return TRUE;
       }
    }
 
@@ -4467,6 +4532,17 @@ NtUserSetShellWindowEx(HWND hwndShell, HWND hwndListView)
    }
 
    /*
+    * A call made while another call positions its window (from a window procedure
+    * that runs during that call) is refused.
+    */
+   if (WinStaObject->ShellWindowBeingSet)
+   {
+      ObDereferenceObject(WinStaObject);
+      EngSetLastError(ERROR_ACCESS_DENIED);
+      goto Exit; // Return FALSE
+   }
+
+   /*
     * Test if we are permitted to change the shell window.
     */
    if (WinStaObject->ShellWindow)
@@ -4505,7 +4581,9 @@ NtUserSetShellWindowEx(HWND hwndShell, HWND hwndListView)
    UserRefObjectCo(WndListView, &RefListView);
    WasBottomMost = (WndShell->state2 & WNDS2_BOTTOMMOST) != 0;
    WndShell->state2 |= WNDS2_BOTTOMMOST;
+   WinStaObject->ShellWindowBeingSet = TRUE;
    co_WinPosSetWindowPos(WndShell, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+   WinStaObject->ShellWindowBeingSet = FALSE;
 
    /* That sent messages: either window can have been destroyed, or the shell window set by another thread */
    if ((WndShell->state & WNDS_DESTROYED) || (WndShell->state2 & WNDS2_INDESTROY) ||

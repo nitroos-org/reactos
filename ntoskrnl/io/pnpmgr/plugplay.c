@@ -284,12 +284,14 @@ IopCaptureUnicodeString(PUNICODE_STRING DstName, PUNICODE_STRING SrcName)
 {
     NTSTATUS Status = STATUS_SUCCESS;
     volatile UNICODE_STRING Name;
+    PWCHAR SrcBuffer;
 
     Name.Buffer = NULL;
     _SEH2_TRY
     {
         Name.Length = SrcName->Length;
         Name.MaximumLength = SrcName->MaximumLength;
+        SrcBuffer = *(PWCHAR volatile *)&SrcName->Buffer;
         if (Name.Length > Name.MaximumLength)
         {
             Status = STATUS_INVALID_PARAMETER;
@@ -298,7 +300,7 @@ IopCaptureUnicodeString(PUNICODE_STRING DstName, PUNICODE_STRING SrcName)
 
         if (Name.MaximumLength)
         {
-            ProbeForRead(SrcName->Buffer,
+            ProbeForRead(SrcBuffer,
                          Name.MaximumLength,
                          sizeof(WCHAR));
             Name.Buffer = ExAllocatePool(NonPagedPool, Name.MaximumLength);
@@ -308,7 +310,7 @@ IopCaptureUnicodeString(PUNICODE_STRING DstName, PUNICODE_STRING SrcName)
                 _SEH2_LEAVE;
             }
 
-            memcpy(Name.Buffer, SrcName->Buffer, Name.MaximumLength);
+            memcpy(Name.Buffer, SrcBuffer, Name.MaximumLength);
         }
 
         *DstName = Name;
@@ -1475,19 +1477,52 @@ PiControlGetInterfaceDeviceAlias(
     _In_ PPLUGPLAY_CONTROL_INTERFACE_ALIAS_DATA ControlData)
 {
     UNICODE_STRING AliasSymbolicLinkName;
+    UNICODE_STRING SymbolicLinkName;
+    GUID AliasInterfaceClassGuid;
+    GUID *UserGuid;
+    NTSTATUS Status;
 
     DPRINT("PiControlGetInterfaceDeviceAlias()\n");
-    DPRINT("SymbolicLinkName: %wZ\n", &ControlData->SymbolicLinkName);
-    DPRINT("AliasInterfaceClassGuid: %p\n", ControlData->AliasInterfaceClassGuid);
-    DPRINT("AliasSymbolicLinkName: %p\n", ControlData->AliasSymbolicLinkName);
-    DPRINT("AliasSymbolicLinkNameLength: %lu\n", ControlData->AliasSymbolicLinkNameLength);
 
-    AliasSymbolicLinkName.Length = 0;
-    AliasSymbolicLinkName.MaximumLength = ControlData->AliasSymbolicLinkNameLength;
-    AliasSymbolicLinkName.Buffer = ControlData->AliasSymbolicLinkName;
-    return IoGetDeviceInterfaceAlias(&ControlData->SymbolicLinkName,
-                                     ControlData->AliasInterfaceClassGuid,
-                                     &AliasSymbolicLinkName);
+    RtlZeroMemory(&AliasInterfaceClassGuid, sizeof(AliasInterfaceClassGuid));
+
+    /* Capture the caller's string and GUID */
+    Status = IopCaptureUnicodeString(&SymbolicLinkName, &ControlData->SymbolicLinkName);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    _SEH2_TRY
+    {
+        UserGuid = *(GUID * volatile *)&ControlData->AliasInterfaceClassGuid;
+        ProbeForRead(UserGuid,
+                     sizeof(GUID),
+                     sizeof(ULONG));
+        AliasInterfaceClassGuid = *(volatile GUID *)UserGuid;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (NT_SUCCESS(Status))
+    {
+        /* The alias is built by the call itself; no caller memory is handed to it */
+        AliasSymbolicLinkName.Length = 0;
+        AliasSymbolicLinkName.MaximumLength = 0;
+        AliasSymbolicLinkName.Buffer = NULL;
+        Status = IoGetDeviceInterfaceAlias(&SymbolicLinkName,
+                                           &AliasInterfaceClassGuid,
+                                           &AliasSymbolicLinkName);
+
+        /* The alias string the call built is not handed to the caller */
+        if (NT_SUCCESS(Status) && AliasSymbolicLinkName.Buffer)
+            RtlFreeUnicodeString(&AliasSymbolicLinkName);
+    }
+
+    if (SymbolicLinkName.Buffer)
+        ExFreePool(SymbolicLinkName.Buffer);
+    return Status;
 }
 
 static
@@ -1497,46 +1532,106 @@ PiControlDeviceClassAssociation(
 {
     PDEVICE_OBJECT DeviceObject = NULL;
     UNICODE_STRING SymbolicLink;
+    UNICODE_STRING DeviceInstance = {0, 0, NULL};
+    UNICODE_STRING Reference = {0, 0, NULL};
+    GUID InterfaceGuid;
+    GUID *UserGuid;
+    PWCHAR UserLinkName = NULL;
+    ULONG UserLinkNameLength = 0;
     NTSTATUS Status;
 
     DPRINT("PiControlDeviceClassAssociation()\n");
-    DPRINT("DeviceInstance: %wZ\n", &ControlData->DeviceInstance);
+
+    RtlZeroMemory(&InterfaceGuid, sizeof(InterfaceGuid));
 
     if (ControlData->Register)
     {
-        if ((ControlData->DeviceInstance.Buffer == NULL) ||
-            (ControlData->DeviceInstance.Length == 0))
-            return STATUS_INVALID_PARAMETER;
+        /* Capture what the caller gave */
+        Status = IopCaptureUnicodeString(&DeviceInstance, &ControlData->DeviceInstance);
+        if (!NT_SUCCESS(Status))
+            return Status;
 
-        if (ControlData->InterfaceGuid == NULL)
-            return STATUS_INVALID_PARAMETER;
+        if ((DeviceInstance.Buffer == NULL) || (DeviceInstance.Length == 0))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto Quit;
+        }
 
-        DeviceObject = IopGetDeviceObjectFromDeviceInstance(&ControlData->DeviceInstance);
+        Status = STATUS_SUCCESS;
+        UserGuid = NULL;
+        _SEH2_TRY
+        {
+            UserGuid = *(GUID * volatile *)&ControlData->InterfaceGuid;
+            if (UserGuid != NULL)
+            {
+                ProbeForRead(UserGuid, sizeof(GUID), sizeof(ULONG));
+                InterfaceGuid = *(volatile GUID *)UserGuid;
+            }
+            UserLinkName = *(PWCHAR volatile *)&ControlData->SymbolicLinkName;
+            UserLinkNameLength = *(volatile ULONG *)&ControlData->SymbolicLinkNameLength;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+        if (!NT_SUCCESS(Status))
+            goto Quit;
+
+        if (UserGuid == NULL)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto Quit;
+        }
+
+        Status = IopCaptureUnicodeString(&Reference, &ControlData->Reference);
+        if (!NT_SUCCESS(Status))
+            goto Quit;
+
+        DeviceObject = IopGetDeviceObjectFromDeviceInstance(&DeviceInstance);
         if (DeviceObject == NULL)
-            return STATUS_NO_SUCH_DEVICE;
+        {
+            Status = STATUS_NO_SUCH_DEVICE;
+            goto Quit;
+        }
 
         Status = IoRegisterDeviceInterface(DeviceObject,
-                                           ControlData->InterfaceGuid,
-                                           &ControlData->Reference,
+                                           &InterfaceGuid,
+                                           &Reference,
                                            &SymbolicLink);
         if (NT_SUCCESS(Status))
         {
-            if (SymbolicLink.Length + sizeof(WCHAR) <= ControlData->SymbolicLinkNameLength)
+            _SEH2_TRY
             {
-                RtlCopyMemory(ControlData->SymbolicLinkName, SymbolicLink.Buffer, SymbolicLink.Length);
-                ControlData->SymbolicLinkName[SymbolicLink.Length / sizeof(WCHAR)] = UNICODE_NULL;
-                ControlData->SymbolicLinkNameLength = SymbolicLink.Length + sizeof(WCHAR);
+                if (SymbolicLink.Length + sizeof(WCHAR) <= UserLinkNameLength)
+                {
+                    ProbeForWrite(UserLinkName, SymbolicLink.Length + sizeof(WCHAR), sizeof(WCHAR));
+                    RtlCopyMemory(UserLinkName, SymbolicLink.Buffer, SymbolicLink.Length);
+                    UserLinkName[SymbolicLink.Length / sizeof(WCHAR)] = UNICODE_NULL;
+                    ControlData->SymbolicLinkNameLength = SymbolicLink.Length + sizeof(WCHAR);
+                }
+                else
+                {
+                    ControlData->SymbolicLinkNameLength = SymbolicLink.Length + sizeof(WCHAR);
+                    Status = STATUS_BUFFER_TOO_SMALL;
+                }
             }
-            else
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
-                ControlData->SymbolicLinkNameLength = SymbolicLink.Length + sizeof(WCHAR);
-                Status = STATUS_BUFFER_TOO_SMALL;
+                Status = _SEH2_GetExceptionCode();
             }
+            _SEH2_END;
 
             ExFreePool(SymbolicLink.Buffer);
         }
 
         ObDereferenceObject(DeviceObject);
+
+Quit:
+        if (DeviceInstance.Buffer)
+            ExFreePool(DeviceInstance.Buffer);
+        if (Reference.Buffer)
+            ExFreePool(Reference.Buffer);
     }
     else
     {

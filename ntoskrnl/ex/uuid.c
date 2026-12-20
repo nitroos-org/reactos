@@ -363,6 +363,7 @@ NTAPI
 NtAllocateLocallyUniqueId(OUT LUID *LocallyUniqueId)
 {
     KPROCESSOR_MODE PreviousMode;
+    LUID Luid;
     PAGED_CODE();
 
     /* Probe if user mode */
@@ -383,7 +384,19 @@ NtAllocateLocallyUniqueId(OUT LUID *LocallyUniqueId)
     }
 
     /* Do the allocation */
-    ExAllocateLocallyUniqueId(LocallyUniqueId);
+    ExAllocateLocallyUniqueId(&Luid);
+
+    /* Hand it to the caller */
+    _SEH2_TRY
+    {
+        *LocallyUniqueId = Luid;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
     return STATUS_SUCCESS;
 }
 

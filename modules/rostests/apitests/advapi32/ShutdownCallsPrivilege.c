@@ -3,21 +3,21 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     AbortSystemShutdown and InitiateSystemShutdown on this machine, called with
  *              SeShutdownPrivilege enabled: the calls are served. With no shutdown pending the abort
- *              answers ERROR_NO_SHUTDOWN_IN_PROGRESS; a shutdown started with a long timeout is aborted
- *              at once, so the machine is never shut down.
+ *              answers ERROR_NO_SHUTDOWN_IN_PROGRESS, also with the privilege disabled or removed; a
+ *              shutdown started with a long timeout is aborted at once, so the machine is never shut down.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
 #include "precomp.h"
 
-static BOOL EnableShutdownPrivilege(VOID)
+static BOOL SetShutdownPrivilege(DWORD Attributes)
 {
     TOKEN_PRIVILEGES Privileges;
     HANDLE Token;
     BOOL Ret;
 
     Privileges.PrivilegeCount = 1;
-    Privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    Privileges.Privileges[0].Attributes = Attributes;
     if (!LookupPrivilegeValueW(NULL, L"SeShutdownPrivilege", &Privileges.Privileges[0].Luid))
         return FALSE;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &Token))
@@ -27,6 +27,11 @@ static BOOL EnableShutdownPrivilege(VOID)
           GetLastError() != ERROR_NOT_ALL_ASSIGNED;
     CloseHandle(Token);
     return Ret;
+}
+
+static BOOL EnableShutdownPrivilege(VOID)
+{
+    return SetShutdownPrivilege(SE_PRIVILEGE_ENABLED);
 }
 
 static BOOL IsServerAvailable(DWORD Error)
@@ -81,4 +86,25 @@ START_TEST(ShutdownCallsPrivilege)
     ok(!Ret, "AbortSystemShutdownW succeeded with nothing pending\n");
     ok(Error == ERROR_NO_SHUTDOWN_IN_PROGRESS, "AbortSystemShutdownW error %lu, expected %u\n",
        Error, ERROR_NO_SHUTDOWN_IN_PROGRESS);
+
+    /* With nothing pending the abort answers the same when the privilege is disabled, and when it is removed
+       from the token (the last cell: a removed privilege does not come back) */
+    if (SetShutdownPrivilege(0))
+    {
+        SetLastError(0xdeadbeef);
+        Ret = AbortSystemShutdownW(NULL);
+        Error = GetLastError();
+        ok(!Ret, "AbortSystemShutdownW succeeded with nothing pending\n");
+        ok(Error == ERROR_NO_SHUTDOWN_IN_PROGRESS, "disabled: AbortSystemShutdownW error %lu, expected %u\n",
+           Error, ERROR_NO_SHUTDOWN_IN_PROGRESS);
+    }
+    if (SetShutdownPrivilege(SE_PRIVILEGE_REMOVED))
+    {
+        SetLastError(0xdeadbeef);
+        Ret = AbortSystemShutdownW(NULL);
+        Error = GetLastError();
+        ok(!Ret, "AbortSystemShutdownW succeeded with nothing pending\n");
+        ok(Error == ERROR_NO_SHUTDOWN_IN_PROGRESS, "removed: AbortSystemShutdownW error %lu, expected %u\n",
+           Error, ERROR_NO_SHUTDOWN_IN_PROGRESS);
+    }
 }

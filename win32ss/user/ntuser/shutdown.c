@@ -96,14 +96,18 @@ IntClientShutdown(IN PWND pWindow,
         for (i = 0; List[i]; i++)
         {
             PWND WndChild;
+            USER_REFERENCE_ENTRY Ref;
 
             if (!(WndChild = UserGetWindowObject(List[i])))
                 continue;
 
+            /* The window procedure can destroy the window: it stays valid memory until the end of the loop body */
+            UserRefObjectCo(WndChild, &Ref);
             if (wParam & MCS_QUERYENDSESSION)
             {
                 if (!co_IntSendMessage(UserHMGetHandle(WndChild), WM_QUERYENDSESSION, 0, lParams))
                 {
+                    UserDerefObjectCo(WndChild);
                     lResult = MCSR_DONOTSHUTDOWN;
                     break;
                 }
@@ -117,6 +121,7 @@ IntClientShutdown(IN PWND pWindow,
                 }
                 lResult = MCSR_SHUTDOWNFINISHED;
             }
+            UserDerefObjectCo(WndChild);
         }
         UserFreePoolCo(&HeldList);
         if (lResult == MCSR_DONOTSHUTDOWN)

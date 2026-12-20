@@ -216,6 +216,11 @@ got_one(struct protocol *l)
            wakes: the first one reads the datagram, the others find nothing to read. That is no error */
         if (WSAGetLastError() == WSAEWOULDBLOCK)
             return;
+        /* a datagram that is larger than the buffer is a datagram that is dropped, no error of the interface */
+        if (WSAGetLastError() == WSAEMSGSIZE) {
+            note("Discarding a packet that is larger than the receive buffer.");
+            return;
+        }
         warning("receive_packet failed on %s: %d", ip->name,
                 WSAGetLastError());
         ip->errors++;
@@ -236,6 +241,13 @@ got_one(struct protocol *l)
     if (result == 0)
         return;
     ip->errors = 0;
+
+    /* A datagram has the fixed part and the magic cookie before any field is read, and the hardware address in it has
+       the room of its field */
+    if (result < DHCP_FIXED_NON_UDP + 4 || u.packet.hlen > sizeof(u.packet.chaddr)) {
+        note("Discarding a packet that is too short or has an invalid hlen.");
+        return;
+    }
 
     if (bootp_packet_handler) {
         ifrom.len = 4;

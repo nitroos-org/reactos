@@ -258,7 +258,7 @@ IntInitializeVideoAddressSpace(VOID)
     }
 
     /* Get the real mode IVT and BDA from the kernel */
-    Status = NtVdmControl(VdmInitialize, IVTAndBda);
+    Status = ZwVdmControl(VdmInitialize, IVTAndBda);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtVdmControl failed (status %x)\n", Status);

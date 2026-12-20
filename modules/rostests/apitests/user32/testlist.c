@@ -53,6 +53,7 @@ extern void func_CallbackResult(void);
 extern void func_CaretShowAtOnce(void);
 extern void func_CharFuncs(void);
 extern void func_ClassDCThreadExit(void);
+extern void func_ClassSmallIconCopy(void);
 extern void func_ComboDroppedControlRect(void);
 extern void func_EditGetLine(void);
 extern void func_CloseWindow(void);
@@ -101,11 +102,13 @@ extern void func_ConsoleClipText(void);
 extern void func_DisplayModeCycle(void);
 extern void func_EmptyClipboard(void);
 extern void func_CbStateShell(void);
+extern void func_NestedShellWindow(void);
 extern void func_EnumDisplayDevices(void);
 extern void func_EnumDisplaySettings(void);
 extern void func_EnumDisplaySettingsThreads(void);
 extern void func_EndTask(void);
 extern void func_ExitWindowsEx(void);
+extern void func_NestedDeferWalk(void);
 extern void func_FlashWindowDestroyRace(void);
 extern void func_FrameChangedClient(void);
 extern void func_FrameMetrics(void);
@@ -304,6 +307,8 @@ extern void func_WinEventInContext(void);
 extern void func_WinEventQueueLimit(void);
 extern void func_WinEventWow64(void);
 extern void func_MouseCrossProcess(void);
+extern void func_MouseHitTestChains(void);
+extern void func_WindowWalkValid(void);
 extern void func_XprocMessages(void);
 extern void func_WindowStationAtomFailure(void);
 extern void func_WindowStationLeak(void);
@@ -385,6 +390,7 @@ const struct test winetest_testlist[] =
     { "CaretShowAtOnce", func_CaretShowAtOnce },
     { "CharFuncs", func_CharFuncs },
     { "ClassDCThreadExit", func_ClassDCThreadExit },
+    { "ClassSmallIconCopy", func_ClassSmallIconCopy },
     { "ComboDroppedControlRect", func_ComboDroppedControlRect },
     { "EditGetLine", func_EditGetLine },
     { "CloseWindow", func_CloseWindow },
@@ -433,11 +439,13 @@ const struct test winetest_testlist[] =
     { "DisplayModeCycle", func_DisplayModeCycle },
     { "EmptyClipboard", func_EmptyClipboard },
     { "CbStateShell", func_CbStateShell },
+    { "NestedShellWindow", func_NestedShellWindow },
     { "EnumDisplayDevices", func_EnumDisplayDevices },
     { "EnumDisplaySettings", func_EnumDisplaySettings },
     { "EnumDisplaySettingsThreads", func_EnumDisplaySettingsThreads },
     { "EndTask", func_EndTask },
     { "ExitWindowsEx", func_ExitWindowsEx },
+    { "NestedDeferWalk", func_NestedDeferWalk },
     { "FlashWindowDestroyRace", func_FlashWindowDestroyRace },
     { "FrameChangedClient", func_FrameChangedClient },
     { "FrameMetrics", func_FrameMetrics },
@@ -656,6 +664,8 @@ const struct test winetest_testlist[] =
     { "WinEventQueueLimit", func_WinEventQueueLimit },
     { "WinEventWow64", func_WinEventWow64 },
     { "MouseCrossProcess", func_MouseCrossProcess },
+    { "MouseHitTestChains", func_MouseHitTestChains },
+    { "WindowWalkValid", func_WindowWalkValid },
     { "XprocMessages", func_XprocMessages },
     { "WindowStationAtomFailure", func_WindowStationAtomFailure },
     { "WindowStationLeak", func_WindowStationLeak },

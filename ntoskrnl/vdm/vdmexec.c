@@ -32,8 +32,18 @@ VdmpGetVdmTib(OUT PVDM_TIB *VdmTib)
     Tib = NtCurrentTeb()->Vdm;
     if (!Tib) return STATUS_INVALID_SYSTEM_SERVICE;
 
-    /* Validate the size */
-    if (Tib->Size != sizeof(VDM_TIB)) return STATUS_INVALID_SYSTEM_SERVICE;
+    /* The TIB must be writable user memory of the right size */
+    _SEH2_TRY
+    {
+        ProbeForWrite(Tib, sizeof(VDM_TIB), sizeof(ULONG));
+        if (Tib->Size != sizeof(VDM_TIB))
+            _SEH2_YIELD(return STATUS_INVALID_SYSTEM_SERVICE);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return STATUS_INVALID_SYSTEM_SERVICE);
+    }
+    _SEH2_END;
 
     /* Return it */
     *VdmTib = Tib;
@@ -179,6 +189,11 @@ VdmpStartExecution(VOID)
     CONTEXT VdmContext;
     PAGED_CODE();
 
+    /* The control is served only while the kernel runs a BIOS call for this thread: then
+       the thread's TEB is the trampoline TEB (kernel state, no user memory is read) */
+    if (KeGetCurrentThread()->Teb != (PVOID)TRAMPOLINE_TEB)
+        return STATUS_INVALID_SYSTEM_SERVICE;
+
     /* Get the thread's VDM frame and TIB */
     VdmFrame = (PVOID)((ULONG_PTR)Thread->Tcb.InitialStack -
                                   sizeof(FX_SAVE_AREA) -
@@ -189,72 +204,85 @@ VdmpStartExecution(VOID)
     /* Go to APC level */
     KeRaiseIrql(APC_LEVEL, &OldIrql);
 
-    /* Check if interrupts are enabled */
-    Interrupts = (BOOLEAN)(VdmTib->VdmContext.EFlags & EFLAGS_INTERRUPT_MASK);
-
-    /* We don't support full VDM yet, this shouldn't happen */
-    ASSERT(*KiNtVdmState == 0);
-    ASSERT(VdmTib->VdmContext.EFlags & EFLAGS_V86_MASK);
-
-    /* Check if VME is supported and V86 mode was enabled */
-    if ((KeI386VirtualIntExtensions) &&
-        (VdmTib->VdmContext.EFlags & EFLAGS_V86_MASK))
+    /* The TIB is user memory: any fault while using it fails the call */
+    _SEH2_TRY
     {
+        /* Take one copy of the context: everything below works on the copy */
+        VdmContext = VdmTib->VdmContext;
+
+        /* The context has to be a virtual-8086 one, and an edited frame */
+        if (!(VdmContext.EFlags & EFLAGS_V86_MASK) ||
+            !(VdmContext.SegCs & FRAME_EDITED))
+        {
+            /* Fail */
+            Status = STATUS_INVALID_SYSTEM_SERVICE;
+            _SEH2_LEAVE;
+        }
+
         /* Check if interrupts are enabled */
-        if (Interrupts)
+        Interrupts = (BOOLEAN)(VdmContext.EFlags & EFLAGS_INTERRUPT_MASK);
+
+        /* Check if VME is supported */
+        if (KeI386VirtualIntExtensions)
         {
-            /* Set fake IF flag */
-            VdmTib->VdmContext.EFlags |= EFLAGS_VIF;
+            /* Check if interrupts are enabled */
+            if (Interrupts)
+            {
+                /* Set fake IF flag */
+                VdmContext.EFlags |= EFLAGS_VIF;
+            }
+            else
+            {
+                /* Remove fake IF flag, turn on real IF flag */
+                VdmContext.EFlags &= ~EFLAGS_VIF;
+                VdmContext.EFlags |= EFLAGS_INTERRUPT_MASK;
+            }
         }
         else
         {
-            /* Remove fake IF flag, turn on real IF flag */
-            VdmTib->VdmContext.EFlags &= ~EFLAGS_VIF;
-            VdmTib->VdmContext.EFlags |= EFLAGS_INTERRUPT_MASK;
+            /* Set interrupt state in the VDM State */
+            if (Interrupts)
+            {
+                /* Enable them as well */
+                InterlockedOr((PLONG)KiNtVdmState, EFLAGS_INTERRUPT_MASK);
+            }
+            else
+            {
+                /* Disable them */
+                InterlockedAnd((PLONG)KiNtVdmState, ~EFLAGS_INTERRUPT_MASK);
+            }
+
+            /* Enable the interrupt flag */
+            VdmContext.EFlags |= EFLAGS_INTERRUPT_MASK;
         }
+
+        /* The data area shows the flags that were set */
+        VdmTib->VdmContext.EFlags = VdmContext.EFlags;
+
+        /* Now do the VDM Swap */
+        VdmSwapContext(VdmFrame, &VdmTib->MonitorContext, &VdmContext);
+        Status = VdmFrame->Eax;
     }
-    else
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        /* Set interrupt state in the VDM State */
-        if (VdmTib->VdmContext.EFlags & EFLAGS_INTERRUPT_MASK)
-        {
-            /* Enable them as well */
-            InterlockedOr((PLONG)KiNtVdmState, EFLAGS_INTERRUPT_MASK);
-        }
-        else
-        {
-            /* Disable them */
-            InterlockedAnd((PLONG)KiNtVdmState, ~EFLAGS_INTERRUPT_MASK);
-        }
-
-        /* Enable the interrupt flag */
-        VdmTib->VdmContext.EFlags |= EFLAGS_INTERRUPT_MASK;
+        Status = _SEH2_GetExceptionCode();
     }
-
-    /*  Get the VDM context and make sure it's not an edited frame */
-    VdmContext = VdmTib->VdmContext;
-    if (!(VdmContext.SegCs & FRAME_EDITED))
-    {
-        /* Fail */
-        KeLowerIrql(OldIrql);
-        return STATUS_INVALID_SYSTEM_SERVICE;
-    }
-
-    /* Now do the VDM Swap */
-    VdmSwapContext(VdmFrame, &VdmTib->MonitorContext, &VdmContext);
+    _SEH2_END;
 
     /* Lower the IRQL and return EAX */
     KeLowerIrql(OldIrql);
-    return VdmFrame->Eax;
+    return Status;
 }
 
-VOID
+NTSTATUS
 NTAPI
 VdmEndExecution(IN PKTRAP_FRAME TrapFrame,
                 IN PVDM_TIB VdmTib)
 {
     KIRQL OldIrql;
     CONTEXT Context;
+    ULONG Flags;
+    NTSTATUS Status = STATUS_SUCCESS;
     PAGED_CODE();
 
     /* Sanity check */
@@ -264,48 +292,63 @@ VdmEndExecution(IN PKTRAP_FRAME TrapFrame,
     /* Raise to APC_LEVEL */
     KeRaiseIrql(APC_LEVEL, &OldIrql);
 
-    /* Set success */
-    VdmTib->MonitorContext.Eax = STATUS_SUCCESS;
-
-    /* Make a copy of the monitor context */
-    Context = VdmTib->MonitorContext;
-
-    /* Check if V86 mode was enabled or the trap was edited */
-    if ((Context.EFlags & EFLAGS_V86_MASK) || (Context.SegCs & FRAME_EDITED))
+    /* The data area is user memory: a fault while using it fails the call */
+    _SEH2_TRY
     {
-        /* Switch contexts */
-        VdmSwapContext(TrapFrame, &VdmTib->VdmContext, &Context);
+        /* Set success */
+        VdmTib->MonitorContext.Eax = STATUS_SUCCESS;
 
-        /* Check if VME is supported and V86 mode was enabled */
-        if ((KeI386VirtualIntExtensions) &&
-            (VdmTib->VdmContext.EFlags & EFLAGS_V86_MASK))
+        /* Make a copy of the monitor context */
+        Context = VdmTib->MonitorContext;
+
+        /* Check if V86 mode was enabled or the trap was edited */
+        if ((Context.EFlags & EFLAGS_V86_MASK) || (Context.SegCs & FRAME_EDITED))
         {
-            /* Check for VIF (virtual interrupt) flag state */
-            if (VdmTib->VdmContext.EFlags & EFLAGS_VIF)
+            /* Switch contexts */
+            VdmSwapContext(TrapFrame, &VdmTib->VdmContext, &Context);
+
+            /* Work on one read of the flags */
+            Flags = VdmTib->VdmContext.EFlags;
+
+            /* Check if VME is supported and V86 mode was enabled */
+            if ((KeI386VirtualIntExtensions) &&
+                (Flags & EFLAGS_V86_MASK))
             {
-                /* Set real IF flag */
-                VdmTib->VdmContext.EFlags |= EFLAGS_INTERRUPT_MASK;
+                /* Check for VIF (virtual interrupt) flag state */
+                if (Flags & EFLAGS_VIF)
+                {
+                    /* Set real IF flag */
+                    Flags |= EFLAGS_INTERRUPT_MASK;
+                }
+                else
+                {
+                    /* Remove real IF flag */
+                    Flags &= ~EFLAGS_INTERRUPT_MASK;
+                }
+
+                /* Turn off VIP and VIF */
+                TrapFrame->EFlags &= ~(EFLAGS_VIP | EFLAGS_VIF);
+                Flags &= ~(EFLAGS_VIP | EFLAGS_VIF);
             }
             else
             {
-                /* Remove real IF flag */
-                VdmTib->VdmContext.EFlags &= ~EFLAGS_INTERRUPT_MASK;
+                /* Set the EFLAGS based on our software copy of EFLAGS */
+                Flags = (Flags & ~EFLAGS_INTERRUPT_MASK) |
+                        (*KiNtVdmState & EFLAGS_INTERRUPT_MASK);
             }
 
-            /* Turn off VIP and VIF */
-            TrapFrame->EFlags &= ~(EFLAGS_VIP | EFLAGS_VIF);
-            VdmTib->VdmContext.EFlags &= ~(EFLAGS_VIP | EFLAGS_VIF);
-        }
-        else
-        {
-            /* Set the EFLAGS based on our software copy of EFLAGS */
-            VdmTib->VdmContext.EFlags = (VdmTib->VdmContext.EFlags & ~EFLAGS_INTERRUPT_MASK) |
-                                        (*KiNtVdmState & EFLAGS_INTERRUPT_MASK);
+            VdmTib->VdmContext.EFlags = Flags;
         }
     }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
 
-    /* Lower IRQL and reutrn */
+    /* Lower IRQL and return */
     KeLowerIrql(OldIrql);
+    return Status;
 }
 
 BOOLEAN
@@ -314,6 +357,8 @@ VdmDispatchBop(IN PKTRAP_FRAME TrapFrame)
 {
     PUCHAR Eip;
     PVDM_TIB VdmTib;
+    USHORT Opcode;
+    UCHAR BopNumber;
 
     /* Check if this is from V86 mode */
     if (TrapFrame->EFlags & EFLAGS_V86_MASK)
@@ -322,11 +367,23 @@ VdmDispatchBop(IN PKTRAP_FRAME TrapFrame)
         Eip = (PUCHAR)((TrapFrame->Eip & 0xFFFF) +
                       ((TrapFrame->SegCs & 0xFFFF) << 4));
 
+        /* Read the instruction once; the memory is the process's own */
+        _SEH2_TRY
+        {
+            Opcode = *(PUSHORT)Eip;
+            BopNumber = Eip[2];
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return FALSE);
+        }
+        _SEH2_END;
+
         /* Check if this is a BOP */
-        if (*(PUSHORT)Eip == 0xC4C4)
+        if (Opcode == 0xC4C4)
         {
             /* Check sure its the DOS Bop */
-            if (Eip[2] == 0x50)
+            if (BopNumber == 0x50)
             {
                 /* FIXME: No VDM Support */
                 ASSERT(FALSE);
@@ -335,16 +392,26 @@ VdmDispatchBop(IN PKTRAP_FRAME TrapFrame)
             /* Increase the number of BOP operations */
             VdmBopCount++;
 
-            /* Get the TIB */
-            VdmTib = NtCurrentTeb()->Vdm;
+            /* Get the TIB: it has to be a usable data area */
+            if (!NT_SUCCESS(VdmpGetVdmTib(&VdmTib)))
+                return FALSE;
 
-            /* Fill out a VDM Event */
-            VdmTib->EventInfo.InstructionSize = 3;
-            VdmTib->EventInfo.BopNumber = Eip[2];
-            VdmTib->EventInfo.Event = VdmBop;
+            _SEH2_TRY
+            {
+                /* Fill out a VDM Event */
+                VdmTib->EventInfo.InstructionSize = 3;
+                VdmTib->EventInfo.BopNumber = BopNumber;
+                VdmTib->EventInfo.Event = VdmBop;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                _SEH2_YIELD(return FALSE);
+            }
+            _SEH2_END;
 
             /* End VDM Execution */
-            VdmEndExecution(TrapFrame, VdmTib);
+            if (!NT_SUCCESS(VdmEndExecution(TrapFrame, VdmTib)))
+                return FALSE;
         }
         else
         {
@@ -391,7 +458,7 @@ VdmDispatchPageFault(
         VdmTib->EventInfo.InstructionSize = 0;
 
         /* End VDM Execution */
-        VdmEndExecution(TrapFrame, VdmTib);
+        Status = VdmEndExecution(TrapFrame, VdmTib);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {

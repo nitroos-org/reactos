@@ -26,6 +26,7 @@ list(APPEND SOURCE
     EnableScrollBarArrows.c
     GuiThreadInfoMenu.c
     ClassDCThreadExit.c
+    ClassSmallIconCopy.c
     ComboDroppedControlRect.c
     EditGetLine.c
     CloseWindow.c
@@ -72,11 +73,13 @@ list(APPEND SOURCE
     DisplayModeCycle.c
     EmptyClipboard.c
     CbStateShell.c
+    NestedShellWindow.c
     EndTask.c
     EnumDisplayDevices.c
     EnumDisplaySettings.c
     EnumDisplaySettingsThreads.c
     ExitWindowsEx.c
+    NestedDeferWalk.c
     FlashWindowDestroyRace.c
     FrameChangedClient.c
     FrameMetrics.c
@@ -271,6 +274,8 @@ list(APPEND SOURCE
     Wow64WinArguments.c
     WinEventHook.c
     MouseCrossProcess.c
+    MouseHitTestChains.c
+    WindowWalkValid.c
     XprocMessages.c
     WinEventInContext.c
     WinEventQueueLimit.c

@@ -466,7 +466,8 @@ void set_name_servers( PDHCP_ADAPTER Adapter, struct client_lease *new_lease ) {
         return;
 
 
-    if( new_lease->options[DHO_DOMAIN_NAME_SERVERS].len ) {
+    /* a list has an entry of 4 bytes at least; the entries are len / 4 */
+    if( new_lease->options[DHO_DOMAIN_NAME_SERVERS].len >= (int)sizeof(ULONG) ) {
 
         struct iaddr nameserver;
         char *nsbuf;
@@ -539,23 +540,30 @@ set_domain(PDHCP_ADAPTER Adapter,
         return;
     }
 
-    if (new_lease->options[DHO_DOMAIN_NAME].len)
+    /* the stored option has a NUL after its length: the name is the text up to the first NUL. It is used only when it is a
+       host name (letters, digits, hyphen, underscore, dots) of at most 253 characters; anything else is no domain */
+    if (new_lease->options[DHO_DOMAIN_NAME].len &&
+        new_lease->options[DHO_DOMAIN_NAME].data[0] != '\0' &&
+        strlen((const char *)new_lease->options[DHO_DOMAIN_NAME].data) <= 253 &&
+        res_hnok((const char *)new_lease->options[DHO_DOMAIN_NAME].data))
     {
         DH_DbgPrint(MID_TRACE, ("Setting DhcpDomain: %s\n", new_lease->options[DHO_DOMAIN_NAME].data));
+
+        DWORD DomainSize = (DWORD)strlen((const char *)new_lease->options[DHO_DOMAIN_NAME].data) + 1;
 
         RegSetValueExA(RegKey1,
                        "DhcpDomain",
                        0,
                        REG_SZ,
                        (LPBYTE)new_lease->options[DHO_DOMAIN_NAME].data,
-                       new_lease->options[DHO_DOMAIN_NAME].len);
+                       DomainSize);
 
         RegSetValueExA(RegKey2,
                        "DhcpDomain",
                        0,
                        REG_SZ,
                        (LPBYTE)new_lease->options[DHO_DOMAIN_NAME].data,
-                       new_lease->options[DHO_DOMAIN_NAME].len);
+                       DomainSize);
     }
     else
     {
@@ -1337,6 +1345,81 @@ FindExistingAddress(DWORD IfIndex, IPAddr Want, IPAddr *Address, ULONG *Context)
 
     free(Info);
     return Found;
+}
+
+/*
+ * The configuration an adapter has while DHCP is off: its addresses and its default routes (the ones this service added for a
+ * static address, and the ones another program set). DHCP on takes them away, so that the lease is the only configuration of the
+ * adapter; the control panel does the same when it switches an adapter from a static address to DHCP.
+ */
+VOID
+RemoveStaticConfiguration(PDHCP_ADAPTER Adapter)
+{
+    PIP_ADAPTER_INFO Info = NULL, Cur;
+    PIP_ADDR_STRING Entry;
+    PMIB_IPFORWARDTABLE Routes = NULL;
+    ULONG Size = 0, Err = ERROR_BUFFER_OVERFLOW, i;
+    DWORD IfIndex = Adapter->IfMib.dwIndex;
+    int Try;
+
+    /* the addresses: the context of each is what DeleteIPAddress takes */
+    for (Try = 0; Try < 4 && Err == ERROR_BUFFER_OVERFLOW; Try++)
+    {
+        Err = GetAdaptersInfo(Info, &Size);
+        if (Err == ERROR_BUFFER_OVERFLOW)
+        {
+            PIP_ADAPTER_INFO New = realloc(Info, Size);
+
+            if (New == NULL)
+            {
+                free(Info);
+                Info = NULL;
+                break;
+            }
+            Info = New;
+        }
+    }
+    if (Err == NO_ERROR && Info != NULL)
+    {
+        for (Cur = Info; Cur != NULL; Cur = Cur->Next)
+        {
+            if (Cur->Index != IfIndex)
+                continue;
+            for (Entry = &Cur->IpAddressList; Entry != NULL; Entry = Entry->Next)
+            {
+                IPAddr Addr = inet_addr(Entry->IpAddress.String);
+
+                if (Addr != INADDR_ANY && Addr != INADDR_NONE)
+                    DeleteIPAddress(Entry->Context);
+            }
+        }
+    }
+    else if (Adapter->NteContext != 0)
+    {
+        /* the listing failed: the address that this service added itself is still deleted by its context */
+        DeleteIPAddress(Adapter->NteContext);
+    }
+    free(Info);
+    Adapter->NteContext = 0;
+    Adapter->NteMask = 0;
+
+    /* the default routes of the adapter */
+    Size = 0;
+    if (GetIpForwardTable(NULL, &Size, FALSE) == ERROR_INSUFFICIENT_BUFFER)
+    {
+        Routes = malloc(Size);
+        if (Routes != NULL && GetIpForwardTable(Routes, &Size, FALSE) == NO_ERROR)
+        {
+            for (i = 0; i < Routes->dwNumEntries; i++)
+            {
+                if (Routes->table[i].dwForwardIfIndex == IfIndex && Routes->table[i].dwForwardDest == 0 &&
+                    Routes->table[i].dwForwardMask == 0)
+                    DeleteIpForwardEntry(&Routes->table[i]);
+            }
+        }
+        free(Routes);
+    }
+    Adapter->RouterMib.dwForwardNextHop = 0;
 }
 
 /*
@@ -2552,6 +2635,11 @@ check_option(struct client_lease *l, int option)
 	case DHO_NETBIOS_DD_SERVER:
 	case DHO_FONT_SERVERS:
 	case DHO_DHCP_SERVER_IDENTIFIER:
+		if (l->options[option].len % (int)sizeof(ULONG))
+		{
+			warning("Invalid IP address list length in option(%d): %d", option, l->options[option].len);
+			return (0);
+		}
 		if (!ipv4addrs(opbuf)) {
                         warning("Invalid IP address in option(%d): %s", option, opbuf);
 			return (0);

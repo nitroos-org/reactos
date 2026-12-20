@@ -43,11 +43,9 @@
 #define DHCP_OPTION_DATA
 #include <rosdhcp.h>
 
-int bad_options = 0;
-int bad_options_max = 5;
-
 void	parse_options(struct packet *);
 void	parse_option_buffer(struct packet *, unsigned char *, int);
+static void	drop_misfit_options(struct packet *);
 int	store_options(unsigned char *, int, struct tree_cache **,
 	    unsigned char *, int, int, int);
 
@@ -60,6 +58,12 @@ parse_options(struct packet *packet)
 {
 	/* Initially, zero all option pointers. */
 	memset(packet->options, 0, sizeof(packet->options));
+
+	/* Without the room of the cookie in the received data there's nothing to parse. */
+	if (packet->packet_length < DHCP_FIXED_NON_UDP + 4) {
+		packet->options_valid = 0;
+		return;
+	}
 
 	/* If we don't see the magic cookie, there's nothing to parse. */
 	if (memcmp(packet->raw->options, DHCP_OPTIONS_COOKIE, 4)) {
@@ -78,6 +82,7 @@ parse_options(struct packet *packet)
 	 * If we parsed a DHCP Option Overload option, parse more
 	 * options out of the buffer(s) containing them.
 	 */
+	drop_misfit_options(packet);
 	if (packet->options_valid &&
 	    packet->options[DHO_DHCP_OPTION_OVERLOAD].data) {
 		if (packet->options[DHO_DHCP_OPTION_OVERLOAD].data[0] & 1)
@@ -88,6 +93,51 @@ parse_options(struct packet *packet)
 			parse_option_buffer(packet,
 			    (unsigned char *)packet->raw->sname,
 			    sizeof(packet->raw->sname));
+		drop_misfit_options(packet);
+	}
+}
+
+/*
+ * The width in bytes that the client reads of an option that has a fixed size,
+ * 0 for an option that has none.
+ */
+static int
+option_width(int code)
+{
+	switch (code) {
+	case DHO_DHCP_OPTION_OVERLOAD:
+		return (1);
+	case DHO_INTERFACE_MTU:
+	case DHO_DHCP_MAX_MESSAGE_SIZE:
+		return (2);
+	case DHO_DHCP_REQUESTED_ADDRESS:
+	case DHO_DHCP_LEASE_TIME:
+	case DHO_DHCP_SERVER_IDENTIFIER:
+	case DHO_DHCP_RENEWAL_TIME:
+	case DHO_DHCP_REBINDING_TIME:
+		return (4);
+	}
+	return (0);
+}
+
+/*
+ * An option of a fixed size is used only when its stored length is exactly that
+ * size; any other is dropped as if the server had not sent it.
+ */
+static void
+drop_misfit_options(struct packet *packet)
+{
+	int code, width;
+
+	for (code = 0; code < 256; code++) {
+		if (!packet->options[code].data)
+			continue;
+		width = option_width(code);
+		if (width && packet->options[code].len != width) {
+			free(packet->options[code].data);
+			packet->options[code].data = NULL;
+			packet->options[code].len = 0;
+		}
 	}
 }
 
@@ -103,7 +153,7 @@ parse_option_buffer(struct packet *packet,
 	unsigned char *s, *t, *end = buffer + length;
 	int len, code;
 
-	for (s = buffer; *s != DHO_END && s < end; ) {
+	for (s = buffer; s < end && *s != DHO_END; ) {
 		code = s[0];
 
 		/* Pad options don't have a length - just skip them. */
@@ -132,20 +182,11 @@ parse_option_buffer(struct packet *packet,
 		 */
 		if (s + len + 2 > end) {
 		    bogus:
-			bad_options++;
 			warning("option %s (%d) %s.",
 			    dhcp_options[code].name, len,
 			    "larger than buffer");
-			if (bad_options == bad_options_max) {
-				packet->options_valid = 1;
-				bad_options = 0;
-				warning("Many bogus options seen in offers. "
-				    "Taking this offer in spite of bogus "
-				    "options - hope for the best!");
-			} else {
-				warning("rejecting bogus offer.");
-				packet->options_valid = 0;
-			}
+			warning("rejecting bogus offer.");
+			packet->options_valid = 0;
 			return;
 		}
 		/*
@@ -153,9 +194,12 @@ parse_option_buffer(struct packet *packet,
 		 * space for it and copy it there.
 		 */
 		if (!packet->options[code].data) {
-			if (!(t = calloc(1, len + 1)))
+			if (!(t = calloc(1, len + 1))) {
 				error("Can't allocate storage for option %s.",
 				    dhcp_options[code].name);
+				packet->options_valid = 0;
+				return;
+			}
 			/*
 			 * Copy and NUL-terminate the option (in case
 			 * it's an ASCII string.
@@ -174,8 +218,9 @@ parse_option_buffer(struct packet *packet,
 			if (!t) {
 				error("Can't expand storage for option %s.",
 				    dhcp_options[code].name);
-                                return;
-                        }
+				packet->options_valid = 0;
+				return;
+			}
 			memcpy(t, packet->options[code].data,
 				packet->options[code].len);
 			memcpy(t + packet->options[code].len,
@@ -599,8 +644,9 @@ pretty_print_option(unsigned int code, unsigned char *data, int len,
 				opleft -= opcount;
 				break;
 			case 'f':
-				opcount = (size_t) strncpy(op, *dp++ ? "true" : "false", opleft - 1);
+				strncpy(op, *dp++ ? "true" : "false", opleft - 1);
 				op[opleft - 1] = ANSI_NULL;
+				opcount = strlen(op);
 				if (opcount >= opleft)
 					goto toobig;
 				opleft -= opcount;
@@ -652,6 +698,18 @@ do_packet(struct interface_info *interface, struct dhcp_packet *packet,
 	tp.haddr = hfrom;
 
 	parse_options(&tp);
+	/* A packet that has the cookie and whose options cannot be walked is dropped; only a packet without the cookie is
+	   a BOOTP reply */
+	if (!tp.options_valid && !memcmp(packet->options, DHCP_OPTIONS_COOKIE, 4)) {
+		note("Discarding packet with invalid options.");
+		goto done;
+	}
+	/* The message type is one byte: a packet that gives another size is no DHCP message and no BOOTP reply */
+	if (tp.options[DHO_DHCP_MESSAGE_TYPE].data &&
+	    tp.options[DHO_DHCP_MESSAGE_TYPE].len != 1) {
+		note("Discarding packet with an invalid message type option.");
+		goto done;
+	}
 	if (tp.options_valid &&
 	    tp.options[DHO_DHCP_MESSAGE_TYPE].data)
 		tp.packet_type = tp.options[DHO_DHCP_MESSAGE_TYPE].data[0];
@@ -660,8 +718,10 @@ do_packet(struct interface_info *interface, struct dhcp_packet *packet,
 	else
 		bootp(&tp);
 
+done:
+
 	/* Free the data associated with the options. */
 	for (i = 0; i < 256; i++)
-		if (tp.options[i].len && tp.options[i].data)
+		if (tp.options[i].data)
 			free(tp.options[i].data);
 }
