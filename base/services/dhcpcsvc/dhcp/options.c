@@ -43,9 +43,6 @@
 #define DHCP_OPTION_DATA
 #include <rosdhcp.h>
 
-int bad_options = 0;
-int bad_options_max = 5;
-
 void	parse_options(struct packet *);
 void	parse_option_buffer(struct packet *, unsigned char *, int);
 static void	drop_misfit_options(struct packet *);
@@ -185,20 +182,11 @@ parse_option_buffer(struct packet *packet,
 		 */
 		if (s + len + 2 > end) {
 		    bogus:
-			bad_options++;
 			warning("option %s (%d) %s.",
 			    dhcp_options[code].name, len,
 			    "larger than buffer");
-			if (bad_options == bad_options_max) {
-				packet->options_valid = 1;
-				bad_options = 0;
-				warning("Many bogus options seen in offers. "
-				    "Taking this offer in spite of bogus "
-				    "options - hope for the best!");
-			} else {
-				warning("rejecting bogus offer.");
-				packet->options_valid = 0;
-			}
+			warning("rejecting bogus offer.");
+			packet->options_valid = 0;
 			return;
 		}
 		/*
@@ -710,6 +698,12 @@ do_packet(struct interface_info *interface, struct dhcp_packet *packet,
 	tp.haddr = hfrom;
 
 	parse_options(&tp);
+	/* A packet that has the cookie and whose options cannot be walked is dropped; only a packet without the cookie is
+	   a BOOTP reply */
+	if (!tp.options_valid && !memcmp(packet->options, DHCP_OPTIONS_COOKIE, 4)) {
+		note("Discarding packet with invalid options.");
+		goto done;
+	}
 	/* The message type is one byte: a packet that gives another size is no DHCP message and no BOOTP reply */
 	if (tp.options[DHO_DHCP_MESSAGE_TYPE].data &&
 	    tp.options[DHO_DHCP_MESSAGE_TYPE].len != 1) {
