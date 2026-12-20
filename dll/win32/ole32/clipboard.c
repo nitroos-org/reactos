@@ -1208,6 +1208,9 @@ static DWORD get_tymed_from_nonole_cf(UINT cf)
         return TYMED_MFPICT;
     case CF_BITMAP:
         return TYMED_GDI;
+    case CF_DIB:
+    case CF_DIBV5:
+        return TYMED_HGLOBAL;
     default:
         FIXME("returning TYMED_NULL for cf %04x\n", cf);
         return TYMED_NULL;
