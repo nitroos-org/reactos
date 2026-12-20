@@ -4257,6 +4257,8 @@ NtUserGetComboBoxInfo(
    _SEH2_TRY
    {
       LPHEADCOMBO lphc = ((PWND2CBOX)Wnd)->pCBox;
+      /* The pointer is kept in the extra bytes of the window, which its owner can set */
+      ProbeForRead(lphc, sizeof(*lphc), 1);
       Info.rcItem = lphc->textRect;
       Info.rcButton = lphc->buttonRect;
       Info.stateButton = 0;
@@ -4378,6 +4380,8 @@ NtUserGetListBoxInfo(
    _SEH2_TRY
    {
       LB_DESCR *descr = ((PWND2LB)Wnd)->pLBiv;
+      /* The pointer is kept in the extra bytes of the window, which its owner can set */
+      ProbeForRead(&descr->page_size, sizeof(descr->page_size), 1);
       // See Controls ListBox.c:LB_GETLISTBOXINFO must match...
       Ret = descr->page_size;
    }
