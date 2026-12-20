@@ -1538,13 +1538,27 @@ PiControlDeviceClassAssociation(
     GUID *UserGuid;
     PWCHAR UserLinkName = NULL;
     ULONG UserLinkNameLength = 0;
-    NTSTATUS Status;
+    BOOLEAN Register = FALSE;
+    NTSTATUS Status = STATUS_SUCCESS;
 
     DPRINT("PiControlDeviceClassAssociation()\n");
 
     RtlZeroMemory(&InterfaceGuid, sizeof(InterfaceGuid));
 
-    if (ControlData->Register)
+    /* The flag is read once, in the caller's buffer, under a frame */
+    _SEH2_TRY
+    {
+        Register = *(volatile BOOLEAN *)&ControlData->Register;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Register)
     {
         /* Capture what the caller gave */
         Status = IopCaptureUnicodeString(&DeviceInstance, &ControlData->DeviceInstance);
