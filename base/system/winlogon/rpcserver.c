@@ -12,8 +12,53 @@
 
 #include <rpc.h>
 #include <winreg_s.h>
+#include <ndk/setypes.h>
 
 /* FUNCTIONS *****************************************************************/
+
+/*
+ * Checks that the client of the current call holds SeShutdownPrivilege enabled, or SeRemoteShutdownPrivilege
+ * enabled when the transport reports the client as not local.
+ * Returns ERROR_SUCCESS or ERROR_ACCESS_DENIED. The calling thread is back to its own token on return.
+ */
+static
+ULONG
+CheckShutdownPrivilege(VOID)
+{
+    RPC_CALL_ATTRIBUTES_V2_W Attributes;
+    PRIVILEGE_SET Privileges;
+    HANDLE Token = NULL;
+    BOOL bLocal = TRUE, bHeld = FALSE;
+
+    /* A client that the transport does not report as local needs the remote privilege. When the transport
+       cannot answer, the client is held to the local one. */
+    ZeroMemory(&Attributes, sizeof(Attributes));
+    Attributes.Version = 2;
+    Attributes.Flags = RPC_QUERY_IS_CLIENT_LOCAL | RPC_QUERY_NO_AUTH_REQUIRED;
+    if (RpcServerInqCallAttributesW(NULL, &Attributes) == RPC_S_OK)
+        bLocal = (Attributes.IsClientLocal == rcclLocal);
+
+    /* The privilege values are fixed, so the local security authority is not asked for them */
+    Privileges.PrivilegeCount = 1;
+    Privileges.Control = PRIVILEGE_SET_ALL_NECESSARY;
+    Privileges.Privilege[0].Attributes = SE_PRIVILEGE_ENABLED;
+    Privileges.Privilege[0].Luid = RtlConvertUlongToLuid(bLocal ? SE_SHUTDOWN_PRIVILEGE : SE_REMOTE_SHUTDOWN_PRIVILEGE);
+
+    if (RpcImpersonateClient(NULL) != RPC_S_OK)
+        return ERROR_ACCESS_DENIED;
+
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token))
+    {
+        if (!PrivilegeCheck(Token, &Privileges, &bHeld))
+            bHeld = FALSE;
+        CloseHandle(Token);
+    }
+
+    RpcRevertToSelf();
+
+    return bHeld ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
+}
+
 
 BOOL
 StartRpcServer(VOID)
@@ -429,9 +474,13 @@ __stdcall
 BaseAbortSystemShutdown(
     PREGISTRY_SERVER_NAME ServerName)
 {
+    ULONG Error;
+
     TRACE("BaseAbortSystemShutdown()\n");
 
-    //FIXME: Verify that the caller actually has the correct privileges
+    Error = CheckShutdownPrivilege();
+    if (Error != ERROR_SUCCESS)
+        return Error;
 
     return TerminateSystemShutdown();
 }
@@ -499,6 +548,8 @@ BaseInitiateSystemShutdownEx(
     BOOLEAN bRebootAfterShutdown,
     ULONG dwReason)
 {
+    ULONG Error;
+
     TRACE("BaseInitiateSystemShutdownEx()\n");
     TRACE("  Message: %wZ\n", lpMessage);
     TRACE("  Timeout: %lu\n", dwTimeout);
@@ -506,7 +557,9 @@ BaseInitiateSystemShutdownEx(
     TRACE("  Reboot: %d\n", bRebootAfterShutdown);
     TRACE("  Reason: %lu\n", dwReason);
 
-    //FIXME: Verify that the caller actually has the correct privileges
+    Error = CheckShutdownPrivilege();
+    if (Error != ERROR_SUCCESS)
+        return Error;
 
     return StartSystemShutdown((PUNICODE_STRING)lpMessage,
                                dwTimeout,
