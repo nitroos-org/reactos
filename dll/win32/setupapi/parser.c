@@ -1299,6 +1299,8 @@ HINF WINAPI SetupOpenInfFileW( PCWSTR name, PCWSTR class, DWORD style, UINT *err
     if (class)
     {
         GUID ClassGuid;
+        WCHAR InfClass[256];
+        BOOL match;
         LPWSTR ClassName = HeapAlloc(GetProcessHeap(), 0, (strlenW(class) + 1) * sizeof(WCHAR));
         if (!ClassName)
         {
@@ -1307,23 +1309,25 @@ HINF WINAPI SetupOpenInfFileW( PCWSTR name, PCWSTR class, DWORD style, UINT *err
             SetupCloseInfFile((HINF)file);
             return INVALID_HANDLE_VALUE;
         }
-        else if (!PARSER_GetInfClassW((HINF)file, &ClassGuid, ClassName, strlenW(class) + 1, NULL))
-        {
-            /* Unable to get class name in .inf file */
-            HeapFree(GetProcessHeap(), 0, ClassName);
-            SetLastError(ERROR_CLASS_MISMATCH);
-            SetupCloseInfFile((HINF)file);
-            return INVALID_HANDLE_VALUE;
-        }
-        else if (strcmpW(class, ClassName) != 0)
-        {
-            /* Provided name name is not the expected one */
-            HeapFree(GetProcessHeap(), 0, ClassName);
-            SetLastError(ERROR_CLASS_MISMATCH);
-            SetupCloseInfFile((HINF)file);
-            return INVALID_HANDLE_VALUE;
-        }
+
+        /* The class of the ClassGUID decides first */
+        match = PARSER_GetInfClassW((HINF)file, &ClassGuid, ClassName, strlenW(class) + 1, NULL) &&
+                strcmpW(class, ClassName) == 0;
         HeapFree(GetProcessHeap(), 0, ClassName);
+
+        if (!match)
+        {
+            /* An INF need not have a ClassGUID to name its class: accept the Class line, compared
+             * the same way as the class name above */
+            if (!SetupGetLineTextW(NULL, (HINF)file, Version, Class, InfClass,
+                                   (DWORD)(sizeof(InfClass) / sizeof(WCHAR)), NULL) ||
+                strcmpW(class, InfClass) != 0)
+            {
+                SetLastError(ERROR_CLASS_MISMATCH);
+                SetupCloseInfFile((HINF)file);
+                return INVALID_HANDLE_VALUE;
+            }
+        }
     }
 
     SetLastError( 0 );
