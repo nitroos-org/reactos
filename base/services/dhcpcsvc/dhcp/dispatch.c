@@ -216,6 +216,11 @@ got_one(struct protocol *l)
            wakes: the first one reads the datagram, the others find nothing to read. That is no error */
         if (WSAGetLastError() == WSAEWOULDBLOCK)
             return;
+        /* a datagram that is larger than the buffer is a datagram that is dropped, no error of the interface */
+        if (WSAGetLastError() == WSAEMSGSIZE) {
+            note("Discarding a packet that is larger than the receive buffer.");
+            return;
+        }
         warning("receive_packet failed on %s: %d", ip->name,
                 WSAGetLastError());
         ip->errors++;
