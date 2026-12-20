@@ -189,6 +189,11 @@ VdmpStartExecution(VOID)
     CONTEXT VdmContext;
     PAGED_CODE();
 
+    /* The control is served only while the kernel runs a BIOS call for this thread: then
+       the thread's TEB is the trampoline TEB (kernel state, no user memory is read) */
+    if (KeGetCurrentThread()->Teb != (PVOID)TRAMPOLINE_TEB)
+        return STATUS_INVALID_SYSTEM_SERVICE;
+
     /* Get the thread's VDM frame and TIB */
     VdmFrame = (PVOID)((ULONG_PTR)Thread->Tcb.InitialStack -
                                   sizeof(FX_SAVE_AREA) -
