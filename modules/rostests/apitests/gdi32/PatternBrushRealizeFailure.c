@@ -97,10 +97,15 @@ TestFormat(WORD Bpp)
 
 START_TEST(PatternBrushRealizeFailure)
 {
-    EnableDebugEscapePrivilege();
     static const WORD Formats[] = { 1, 4, 8, 16, 24, 32 };
     ULONG i;
     INT iRet;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     iRet = ArmFailure(-1);
     if (iRet != 1 && iRet != 2)

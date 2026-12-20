@@ -88,7 +88,6 @@ TestDrawPath(HDC hdc, PDRAWPATH pfn, PCSTR Name)
 
 START_TEST(PathAllocFailure)
 {
-    EnableDebugEscapePrivilege();
     HDC hdc;
     HBITMAP hbmp, hbmpOld;
     HPEN hpen, hpenOld;
@@ -96,6 +95,12 @@ START_TEST(PathAllocFailure)
     LONG n;
     INT ret, cFired;
     BOOL bRet, bFired;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     ret = ArmPathAllocFailure(-1);
     if (ret != 1 && ret != 2)

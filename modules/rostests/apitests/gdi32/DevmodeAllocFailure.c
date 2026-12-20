@@ -40,12 +40,17 @@ CountModes(void)
 
 START_TEST(DevmodeAllocFailure)
 {
-    EnableDebugEscapePrivilege();
     DEVMODEW dm;
     DWORD cModes, cAfter;
     LONG n;
     INT iRet;
     BOOL ret;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     cModes = CountModes();
     ok(cModes > 0, "no display modes\n");

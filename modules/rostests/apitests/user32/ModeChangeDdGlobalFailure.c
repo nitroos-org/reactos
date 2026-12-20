@@ -61,7 +61,6 @@ SetMode(const DEVMODEW *Mode)
 
 START_TEST(ModeChangeDdGlobalFailure)
 {
-    EnableDebugEscapePrivilege();
     DEVMODEW Cur = { 0 }, Other = { 0 }, dm;
     DWORD i;
     BOOL Found = FALSE;
@@ -73,6 +72,12 @@ START_TEST(ModeChangeDdGlobalFailure)
     /* "global" or "enable" as the second argument runs only the rounds of that failure */
     ULONG RoundsGlobal = (argc >= 3 && !strcmp(argv[2], "enable")) ? 0 : ROUNDS;
     ULONG RoundsEnable = (argc >= 3 && !strcmp(argv[2], "global")) ? 0 : ROUNDS;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     Cur.dmSize = sizeof(Cur);
     ok(EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &Cur), "EnumDisplaySettingsW failed: %lu\n", GetLastError());

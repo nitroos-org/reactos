@@ -162,10 +162,15 @@ TestGetText(VOID)
 
 START_TEST(WndProcCallbackFailure)
 {
-    EnableDebugEscapePrivilege();
     WNDCLASSW wc = { 0 };
     HWND hwnd;
     INT iRet;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     wc.hInstance = GetModuleHandleW(NULL);
     wc.lpfnWndProc = CreateProc;
