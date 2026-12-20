@@ -260,6 +260,12 @@ static void TestPnp(void)
     }
     ok_hex(Status, STATUS_INVALID_PARAMETER);
 
+    /* The unregister form is not implemented */
+    Assoc.Register = FALSE;
+    Status = NtPlugPlayControl(PlugPlayControlDeviceClassAssociation, &Assoc, sizeof(Assoc));
+    ok_hex(Status, STATUS_NOT_IMPLEMENTED);
+    Assoc.Register = TRUE;
+
     RtlInitUnicodeString(&Assoc.DeviceInstance, Instance);
     Assoc.InterfaceGuid = NULL;
     Status = NtPlugPlayControl(PlugPlayControlDeviceClassAssociation, &Assoc, sizeof(Assoc));
