@@ -16,3 +16,4 @@
 @ stdcall FailInstall(long)
 @ stdcall ReplaceSource(long)
 @ stdcall AddOtherValue(long)
+@ stdcall TimeTempInserts(long)
