@@ -57,6 +57,9 @@ typedef struct _DM_FORMAT
     ULONGLONG Offset;
     ULONGLONG Length;
     const struct _DM_DISK_ID *DiskIdentity;
+    /* What DmVolumeStamp said about the volume when the user looked at it. A partition deleted and made again at the same offset
+     * with the same length has the same name on an MBR disk, but another stamp. Required. */
+    WCHAR VolumeStamp[DM_STAMP_LEN];
     DM_PROGRESS_FN Progress;
     PVOID Context;
     WCHAR Output[160];          /* first text line the provider printed, for the error box */
@@ -71,7 +74,12 @@ typedef struct _DM_CREATED
     BOOL MadeExtended;          /* the extended partition was made for it */
     BOOL MadeReserved;          /* the reserved partition of a GPT disk was made first */
     WCHAR VolumeGuid[64];       /* \\?\Volume{...}\ ; empty when the system gave none in time */
+    WCHAR VolumeStamp[DM_STAMP_LEN]; /* DmVolumeStamp of that volume */
 } DM_CREATED, *PDM_CREATED;
+
+/* The device that the volume name leads to now (\Device\HarddiskVolumeN): a partition made again gets another one. The empty string
+ * when the system cannot say. */
+DWORD DmVolumeStamp(PCWSTR VolumeGuid, PWSTR Stamp, SIZE_T Count);
 
 /* Which disk the user looked at: an operation refuses a disk that is not this one any more (the number may name another disk
  * after a disk was taken out and another put in). Style is DM_STYLE_RAW for a disk without a table. */
@@ -125,8 +133,9 @@ DWORD DmCreatePartition(ULONG Disk, ULONGLONG FreeOffset, BOOL InExtended, ULONG
 DWORD DmDeletePartition(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, BOOL Force, const DM_DISK_ID *Id);
 BOOL DmIsBootPartition(ULONG Disk, ULONGLONG Offset);   /* the system partition the kernel recorded at start up */
 /* Length and VolumeGuid (empty or NULL for a partition without a volume) are what the user saw: refused with DM_ERR_CHANGED when
- * the partition at Offset is not the one that was shown (another length, another volume). */
-DWORD DmMarkActive(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, const DM_DISK_ID *Id);
+ * the partition at Offset is not the one that was shown (another length, another volume). VolumeStamp is what DmVolumeStamp said of
+ * the volume then; required when there is a volume, ignored when there is none. */
+DWORD DmMarkActive(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, PCWSTR VolumeStamp, const DM_DISK_ID *Id);
 DWORD DmFixPartitionType(ULONG Disk, ULONGLONG Offset, PCWSTR VolumeGuid);
 
 /* ---- growing and shrinking ----

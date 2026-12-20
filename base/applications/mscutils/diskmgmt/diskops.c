@@ -957,6 +957,40 @@ DmVolumeOnDisk(PCWSTR Guid, ULONG Disk, ULONGLONG Offset)
 }
 
 DWORD
+DmVolumeStamp(PCWSTR VolumeGuid, PWSTR Stamp, SIZE_T Count)
+{
+    WCHAR Name[MAX_PATH];
+    PCWSTR Volume;
+
+    if (Count > 0)
+        Stamp[0] = 0;
+    /* "\\?\Volume{...}\" is the name "Volume{...}" in the namespace of the devices */
+    if (!DmTrimGuid(VolumeGuid, Name, ARRAYSIZE(Name)) || wcsncmp(Name, L"\\\\?\\Volume{", 11) != 0)
+        return ERROR_BAD_PATHNAME;
+    Volume = Name + 4;
+    if (QueryDosDeviceW(Volume, Stamp, (DWORD)Count) == 0)
+    {
+        if (Count > 0)
+            Stamp[0] = 0;
+        return GetLastError() ? GetLastError() : ERROR_GEN_FAILURE;
+    }
+    return ERROR_SUCCESS;
+}
+
+/* The volume must be the one that had this stamp when the user looked at it. */
+static DWORD
+DmCheckStamp(PCWSTR VolumeGuid, PCWSTR Stamp)
+{
+    WCHAR Now[DM_STAMP_LEN];
+
+    if (Stamp == NULL || Stamp[0] == 0)
+        return DM_ERR_CHANGED;
+    if (DmVolumeStamp(VolumeGuid, Now, ARRAYSIZE(Now)) != ERROR_SUCCESS || _wcsicmp(Now, Stamp) != 0)
+        return DM_ERR_CHANGED;
+    return ERROR_SUCCESS;
+}
+
+DWORD
 DmFindVolume(ULONG Disk, ULONGLONG Offset, ULONG TimeoutMs, PWSTR VolumeGuid, SIZE_T Count)
 {
     DWORD Start = GetTickCount();
@@ -1317,6 +1351,8 @@ DmFormatVolume(PDM_FORMAT Format)
             Error = DmReadDiskLayout(Format->Disk, Layout);
             if (Error == ERROR_SUCCESS)
                 Error = DmCheckTarget(Layout, Format->Disk, Format->Offset, Format->Length, Guid, &Entry);
+            if (Error == ERROR_SUCCESS)
+                Error = DmCheckStamp(Guid, Format->VolumeStamp);
             HeapFree(GetProcessHeap(), 0, Layout);
         }
     }
@@ -1600,6 +1636,9 @@ DmCreatePartition(ULONG Disk, ULONGLONG FreeOffset, BOOL InExtended, ULONGLONG L
     /* the volume manager adds the volume a moment after the table is written */
     if (DmFindVolume(Disk, Created->Offset, 15000, Created->VolumeGuid, ARRAYSIZE(Created->VolumeGuid)) != ERROR_SUCCESS)
         Created->VolumeGuid[0] = 0;
+    Created->VolumeStamp[0] = 0;
+    if (Created->VolumeGuid[0])
+        DmVolumeStamp(Created->VolumeGuid, Created->VolumeStamp, ARRAYSIZE(Created->VolumeStamp));
     if (Created->MadeReserved)
         DmHideReserved(Disk, Layout);
 Done:
@@ -1835,7 +1874,7 @@ Cleanup:
 }
 
 DWORD
-DmMarkActive(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, const DM_DISK_ID *DiskIdentity)
+DmMarkActive(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, PCWSTR VolumeStamp, const DM_DISK_ID *DiskIdentity)
 {
     WCHAR Current[MAX_PATH];
     PDL_ENTRY Entry;
@@ -1869,6 +1908,8 @@ DmMarkActive(ULONG Disk, ULONGLONG Offset, ULONGLONG Length, PCWSTR VolumeGuid, 
                 Current[0] = 0;
             if ((VolumeGuid && VolumeGuid[0]) ? (_wcsicmp(Current, VolumeGuid) != 0) : (Current[0] != 0))
                 Error = DM_ERR_CHANGED;
+            else if (Current[0])
+                Error = DmCheckStamp(Current, VolumeStamp);
         }
     }
     if (Error == ERROR_SUCCESS)

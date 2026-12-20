@@ -168,6 +168,7 @@ TargetOfVolume(PCWSTR Guid, PDM_FORMAT Fmt)
             Fmt->Disk = g_Disk;
             Fmt->Offset = Layout->Entry[i].Offset;
             Fmt->Length = Layout->Entry[i].Length;
+            DmVolumeStamp(Guid, Fmt->VolumeStamp, ARRAYSIZE(Fmt->VolumeStamp));
             Found = TRUE;
         }
     }
@@ -469,7 +470,7 @@ Test_Safety(VOID)
     Wrong = Right;
     Wrong.Signature ^= 0x5A5A5A5A;
     ok_int(DmCreatePartition(g_Disk, 1 * MiB, FALSE, 50 * MiB, NULL, &Wrong, &Junk), DM_ERR_CHANGED);
-    ok_int(DmMarkActive(g_Disk, 1 * MiB, 50 * MiB, NULL, &Wrong), DM_ERR_CHANGED);
+    ok_int(DmMarkActive(g_Disk, 1 * MiB, 50 * MiB, NULL, NULL, &Wrong), DM_ERR_CHANGED);
     ok_int(DmDeletePartition(g_Disk, 1 * MiB, 50 * MiB, NULL, FALSE, &Wrong), DM_ERR_CHANGED);
     ok_int(DmInitializeDisk(g_Disk, DM_STYLE_GPT, &Wrong), DM_ERR_CHANGED);
     ok_int(DmConvertDisk(g_Disk, DM_STYLE_GPT, &Wrong), DM_ERR_CHANGED);
@@ -559,6 +560,7 @@ Test_Safety(VOID)
                 Fmt.Disk = g_Disk;
                 Fmt.Offset = P.Offset;
                 Fmt.Length = P.Length;
+                DmVolumeStamp(P.VolumeGuid, Fmt.VolumeStamp, ARRAYSIZE(Fmt.VolumeStamp));
                 /* ReactOS refuses the open of a volume that is locked, Windows opens it and the lock fails */
                 Returned = DmFormatVolume(&Fmt);
                 ok(Returned == DM_ERR_VOLUME_IN_USE || Returned == ERROR_ACCESS_DENIED || Returned == ERROR_SHARING_VIOLATION,
@@ -697,7 +699,12 @@ Test_Mbr(VOID)
     DmFreeModel(Model);
 
     /* active */
-    ok_int(DmMarkActive(g_Disk, 1 * MiB, P1.Length, P1.VolumeGuid, NULL), ERROR_SUCCESS);
+    {
+        WCHAR Stamp[DM_STAMP_LEN];
+
+        ok_int(DmVolumeStamp(P1.VolumeGuid, Stamp, ARRAYSIZE(Stamp)), ERROR_SUCCESS);
+        ok_int(DmMarkActive(g_Disk, 1 * MiB, P1.Length, P1.VolumeGuid, Stamp, NULL), ERROR_SUCCESS);
+    }
     Layout = ReadLayout(&Error);
     ok(Layout->Count == 1 && Layout->Entry[0].Active, "partition not active\n");
     HeapFree(GetProcessHeap(), 0, Layout);
@@ -897,7 +904,7 @@ ReadRawAt(ULONG Disk, ULONGLONG Offset, PBYTE Buffer, ULONG Bytes)
  * at the same offset. The operation is refused and nothing is written: the sectors of the new partition and the first sectors
  * of the disk read back as they were. */
 static VOID
-Test_Revalidate(VOID)
+Test_Revalidate(ULONGLONG NewMiB)
 {
     DM_CREATED Old, New;
     DM_DISK_ID Id, Wrong;
@@ -921,12 +928,15 @@ Test_Revalidate(VOID)
     GetId(&Id);
     ok(Format(Old.VolumeGuid, L"FAT32", L"OLD", TRUE), "FAT32 format failed\n");
 
-    /* another tool deletes it and makes one of another size at the same offset */
+    /* another tool deletes it and makes one at the same offset, of another size or of the same size */
     ok_int(Del(Old.Offset, Old.VolumeGuid, TRUE), ERROR_SUCCESS);
-    ok_int(Create(1 * MiB, FALSE, 150, &New), ERROR_SUCCESS);
+    ok_int(Create(1 * MiB, FALSE, NewMiB, &New), ERROR_SUCCESS);
     if (!New.VolumeGuid[0])
         return;
-    trace("old volume %ls, new volume %ls\n", Old.VolumeGuid, New.VolumeGuid);
+    trace("%I64u MiB: old volume %ls (%ls), new volume %ls (%ls)\n", NewMiB, Old.VolumeGuid, Old.VolumeStamp, New.VolumeGuid,
+          New.VolumeStamp);
+    ok(Old.VolumeStamp[0] && New.VolumeStamp[0] && _wcsicmp(Old.VolumeStamp, New.VolumeStamp) != 0,
+       "the stamp of the volume did not change: '%ls' and '%ls'\n", Old.VolumeStamp, New.VolumeStamp);
     ok(Format(New.VolumeGuid, L"FAT32", L"NEW", TRUE), "FAT32 format of the new partition failed\n");
     ok(ReadRawAt(g_Disk, New.Offset, Before, REVAL_BYTES), "the sectors of the new partition cannot be read\n");
     ok(ReadRawHead(HeadBefore), "the first sectors of the disk cannot be read\n");
@@ -942,6 +952,7 @@ Test_Revalidate(VOID)
     Fmt.Offset = Old.Offset;
     Fmt.Length = Old.Length;
     Fmt.DiskIdentity = &Id;
+    StringCchCopyW(Fmt.VolumeStamp, ARRAYSIZE(Fmt.VolumeStamp), Old.VolumeStamp);
     ok_int(DmFormatVolume(&Fmt), DM_ERR_CHANGED);
     ok(ReadRawAt(g_Disk, New.Offset, After, REVAL_BYTES) && memcmp(Before, After, REVAL_BYTES) == 0,
        "the sectors of the new partition changed although the format was refused\n");
@@ -965,6 +976,12 @@ Test_Revalidate(VOID)
     /* the same Format with what the partition is now is carried out (the check is not a refusal of everything) */
     Fmt.DiskIdentity = &Id;
     Fmt.Quick = TRUE;
+    /* a call without the stamp of the volume is refused as well */
+    Fmt.VolumeStamp[0] = 0;
+    ok_int(DmFormatVolume(&Fmt), DM_ERR_CHANGED);
+    ok(ReadRawAt(g_Disk, New.Offset, After, REVAL_BYTES) && memcmp(Before, After, REVAL_BYTES) == 0,
+       "the sectors of the partition changed although the format was refused\n");
+    StringCchCopyW(Fmt.VolumeStamp, ARRAYSIZE(Fmt.VolumeStamp), New.VolumeStamp);
     Error = DmFormatVolume(&Fmt);
     ok_int(Error, ERROR_SUCCESS);
 
@@ -972,16 +989,18 @@ Test_Revalidate(VOID)
         PDL_LAYOUT Layout;
 
         /* Mark Active asked for the old partition does not mark the new one */
-        ok_int(DmMarkActive(g_Disk, Old.Offset, Old.Length, New.VolumeGuid, &Id), DM_ERR_CHANGED);
+        ok_int(DmMarkActive(g_Disk, Old.Offset, Old.Length, New.VolumeGuid, Old.VolumeStamp, &Id), DM_ERR_CHANGED);
         ok_int(DmMarkActive(g_Disk, Old.Offset, New.Length, Old.VolumeGuid[0] && _wcsicmp(Old.VolumeGuid, New.VolumeGuid) ?
-                            Old.VolumeGuid : L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\", &Id), DM_ERR_CHANGED);
-        ok_int(DmMarkActive(g_Disk, New.Offset, New.Length, New.VolumeGuid, &Wrong), DM_ERR_CHANGED);
+                            Old.VolumeGuid : L"\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\", Old.VolumeStamp, &Id),
+                   DM_ERR_CHANGED);
+        ok_int(DmMarkActive(g_Disk, New.Offset, New.Length, New.VolumeGuid, New.VolumeStamp, &Wrong), DM_ERR_CHANGED);
+        ok_int(DmMarkActive(g_Disk, New.Offset, New.Length, New.VolumeGuid, NULL, &Id), DM_ERR_CHANGED);
         ok(ReadRawHead(HeadAfter) && memcmp(HeadBefore, HeadAfter, RAW_HEAD_BYTES) == 0,
            "the first sectors of the disk changed although Mark Active was refused\n");
         Layout = ReadLayout(&Error);
         ok(Error == ERROR_SUCCESS && Layout->Count == 1 && !Layout->Entry[0].Active, "the new partition was marked active\n");
         HeapFree(GetProcessHeap(), 0, Layout);
-        ok_int(DmMarkActive(g_Disk, New.Offset, New.Length, New.VolumeGuid, &Id), ERROR_SUCCESS);
+        ok_int(DmMarkActive(g_Disk, New.Offset, New.Length, New.VolumeGuid, New.VolumeStamp, &Id), ERROR_SUCCESS);
         Layout = ReadLayout(&Error);
         ok(Error == ERROR_SUCCESS && Layout->Count == 1 && Layout->Entry[0].Active, "the partition is not active after Mark Active\n");
         HeapFree(GetProcessHeap(), 0, Layout);
@@ -1400,7 +1419,8 @@ START_TEST(DiskOps)
     Test_Mbr();
     if (!g_Keep)
     {
-        Test_Revalidate();
+        Test_Revalidate(150);
+        Test_Revalidate(100);
         Test_Resize();
         Test_Gpt();
     }

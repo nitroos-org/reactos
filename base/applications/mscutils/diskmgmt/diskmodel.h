@@ -10,6 +10,7 @@
 
 #define DM_MIB ((ULONGLONG)1024 * 1024)
 #define DM_GIB (DM_MIB * 1024)
+#define DM_STAMP_LEN 64
 
 typedef enum _DM_STYLE
 {
@@ -53,6 +54,7 @@ typedef struct _DM_REGION
     /* the volume that lives in this partition, when there is one */
     BOOL HasVolume;
     WCHAR VolumeGuid[64];       /* \\?\Volume{...}\ */
+    WCHAR VolumeStamp[DM_STAMP_LEN]; /* the device the volume name led to when the model was made; empty when it could not be read */
     WCHAR Letter[4];            /* "F:" or empty */
     WCHAR MountPaths[256];      /* every path, double-NUL terminated; empty when there are none */
     WCHAR Label[64];
@@ -146,6 +148,7 @@ typedef struct _DM_VOLUME_INFO
     ULONG PartitionNumber;
     UINT DriveType;
     WCHAR Guid[64];
+    WCHAR Stamp[DM_STAMP_LEN];
     WCHAR Letter[4];
     WCHAR MountPaths[256];
     BOOL HasFsInfo;

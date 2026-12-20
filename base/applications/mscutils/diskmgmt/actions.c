@@ -422,7 +422,7 @@ RunMarkActive(HWND hOwner, const TARGET *Target, const DM_DISK *Disk)
             OtherActive = TRUE;
     if (OtherActive && !ConfirmTarget(hOwner, IDS_CONFIRM_TITLE, IDS_CONFIRM_ACTIVE, Target, FALSE))
         return FALSE;
-    Error = DmMarkActive(Target->Disk, Target->Offset, Target->Length, Target->Guid, &Target->Id);
+    Error = DmMarkActive(Target->Disk, Target->Offset, Target->Length, Target->Guid, Target->Stamp, &Target->Id);
     if (Error != ERROR_SUCCESS)
         ShowError(hOwner, Error, NULL);
     return TRUE;
