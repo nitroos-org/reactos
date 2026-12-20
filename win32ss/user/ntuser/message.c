@@ -2106,6 +2106,7 @@ UserPostMessage( HWND Wnd,
     PTHREADINFO pti;
     MSG Message;
     LONG_PTR ExtraInfo = 0;
+    HGDIOBJ DdeObject = NULL;
 
     Message.hwnd = Wnd;
     Message.message = Msg;
@@ -2184,7 +2185,23 @@ UserPostMessage( HWND Wnd,
 
         if ( Msg >= WM_DDE_FIRST && Msg <= WM_DDE_LAST )
         {
-           if (!IntDdePostMessageHook(Window, Msg, wParam, &lParam, &ExtraInfo))
+           USER_REFERENCE_ENTRY Ref;
+           BOOL Posted;
+
+           /* The hook may call back into this process with the lock released: the window is held across it, and the
+              window and its thread are checked again afterwards; the thread is taken from the window again */
+           UserRefObjectCo(Window, &Ref);
+           Posted = IntDdePostMessageHook(Window, Msg, wParam, &lParam, &ExtraInfo, &DdeObject);
+           if (Posted && ((Window->state & WNDS_DESTROYED) || (Window->head.pti->TIF_flags & TIF_INCLEANUP)))
+           {
+              IntDdeFreePostData(ExtraInfo);
+              ExtraInfo = 0;
+              Posted = FALSE;
+           }
+           if (Posted)
+              pti = Window->head.pti;
+           UserDerefObjectCo(Window);
+           if (!Posted)
            {
               TRACE("Posting Exit DDE 0x%x\n",Msg);
               return FALSE;
@@ -2192,7 +2209,19 @@ UserPostMessage( HWND Wnd,
            Message.lParam = lParam;
         }
 
-        return MsqPostMessage(pti, &Message, FALSE, QS_POSTMESSAGE, 0, ExtraInfo);
+        if (!MsqPostMessage(pti, &Message, FALSE, QS_POSTMESSAGE, 0, ExtraInfo))
+        {
+            /* The queue refused the message (its thread ends, its post limit is reached, no memory): the data the
+               DDE post hook made for it goes */
+            IntDdeFreePostData(ExtraInfo);
+            return FALSE;
+        }
+        /* A GDI object named in posted DDE data goes to the receiving process, once the message is queued, and only
+           from its owner: the handle comes from the poster's data, and an object of another owner, a public or a
+           stock object keeps its owner */
+        if (DdeObject && GreGetObjectOwner(DdeObject) == GDI_OBJ_HMGR_POWNED)
+            GreSetObjectOwner(DdeObject, pti->ppi->W32Pid);
+        return TRUE;
     }
     return TRUE;
 }

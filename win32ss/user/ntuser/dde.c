@@ -210,7 +210,8 @@ IntDdePostMessageHook(
    IN UINT Msg,
    IN WPARAM wParam,
    IN OUT LPARAM *lParam,
-   IN OUT LONG_PTR *ExtraInfo)
+   IN OUT LONG_PTR *ExtraInfo,
+   OUT HGDIOBJ *GdiObject)
 {
    PWND pWndClient;
    PDDE_DATA pddeData;
@@ -220,6 +221,7 @@ IntDdePostMessageHook(
    PVOID Buffer = NULL;
    LPARAM lp = *lParam;
 
+   *GdiObject = NULL;
    if (pWnd->head.pti->ppi != gptiCurrent->ppi)
    {
       TRACE("Posting long DDE 0x%x\n",Msg);
@@ -267,6 +269,15 @@ IntDdePostMessageHook(
       if ((size = IntDDEPostCallback(pWnd, Msg, wParam, &lp, &userBuf)) == 0)
       {
          ERR("DDE Post Callback return 0 0x%x\n", Msg);
+         return FALSE;
+      }
+
+      /* The callback ran in the posting process with the lock released (the caller holds the window): the window
+         may have been destroyed and its thread may be ending meanwhile. The thread is looked at only while the
+         window is not destroyed */
+      if ((pWnd->state & WNDS_DESTROYED) || (pWnd->head.pti->TIF_flags & TIF_INCLEANUP))
+      {
+         TRACE("DDE Post: the receiving window went away during the callback\n");
          return FALSE;
       }
 
@@ -345,11 +356,9 @@ IntDdePostMessageHook(
               break;
       }
 
-      if (Object)
-      {
-         // Give gdi object to the other process.
-         GreSetObjectOwner(Object, pWnd->head.pti->ppi->W32Pid);
-      }
+      /* A bitmap or palette named in the data goes to the receiving process once the message is queued
+         (UserPostMessage) */
+      *GdiObject = Object;
 
       pddeData = ExAllocatePoolWithTag(PagedPool, sizeof(DDE_DATA), USERTAG_DDE5);
       if (pddeData == NULL)
@@ -373,6 +382,33 @@ IntDdePostMessageHook(
 }
 
 //
+//  Removes and frees the DDE tracking property of a window, if it has one.
+//
+VOID FASTCALL
+IntDdeFreeTrackProp(PWND pWnd)
+{
+   PDDE_PROP pddeProp = (PDDE_PROP)UserRemoveProp(pWnd, AtomDDETrack, TRUE);
+
+   if (pddeProp)
+      ExFreePoolWithTag(pddeProp, USERTAG_DDE1);
+}
+
+//
+//  Frees the data the post hook attached (*ExtraInfo) to a message that is not queued after all.
+//
+VOID FASTCALL
+IntDdeFreePostData(LONG_PTR ExtraInfo)
+{
+   PDDE_DATA pddeData = (PDDE_DATA)ExtraInfo;
+
+   if (!pddeData)
+      return;
+   if (pddeData->pvBuffer)
+      ExFreePoolWithTag(pddeData->pvBuffer, USERTAG_DDE);
+   ExFreePoolWithTag(pddeData, USERTAG_DDE5);
+}
+
+//
 //  DDE Get/Peek message hook, take preprocessed information and recombined it for the current Process Thread.
 //
 BOOL APIENTRY
@@ -387,6 +423,8 @@ IntDdeGetMessageHook(PMSG pMsg, LONG_PTR ExtraInfo)
    if (pWnd == NULL)
    {
       ERR("DDE Get Window is dead. %p\n", pMsg->hwnd);
+      /* The message was removed: its data is not unpacked and goes with it */
+      IntDdeFreePostData(ExtraInfo);
       return TRUE;
    }
 
@@ -472,7 +510,13 @@ IntDdeSendMessageHook(PWND pWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
       pddeProp->spwnd        = pWndServer;
       pddeProp->spwndPartner = pWnd;
 
-      UserSetProp(pWndServer, AtomDDETrack, (HANDLE)pddeProp, TRUE);
+      /* The conversation's earlier tracking property, if any, is replaced */
+      IntDdeFreeTrackProp(pWndServer);
+      if (!UserSetProp(pWndServer, AtomDDETrack, (HANDLE)pddeProp, TRUE))
+      {
+         ExFreePoolWithTag(pddeProp, USERTAG_DDE1);
+         return FALSE;
+      }
    }
    return TRUE;
 }
