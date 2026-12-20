@@ -3725,12 +3725,66 @@ static WCHAR *build_full_keypath( MSIPACKAGE *package, MSICOMPONENT *comp )
     return resolve_keypath( package, comp );
 }
 
+/* Puts the key that the call opens (create: the call makes it when it is not there) in the undo log as it is now */
+#define SNAPSHOT_KEY( open ) \
+    do { \
+        HKEY key = NULL; \
+        BOOL create = FALSE; \
+        if ((open) != ERROR_SUCCESS) { create = TRUE; if ((open) != ERROR_SUCCESS) break; } \
+        msi_rollback_snapshot_key( package, key, !create ); \
+        RegCloseKey( key ); \
+    } while (0)
+
+/* The same for a key that other products write too: only the named values of this product go in the undo log */
+#define SNAPSHOT_VALUES( open, names, count ) \
+    do { \
+        HKEY key = NULL; \
+        BOOL create = FALSE; \
+        if ((open) != ERROR_SUCCESS) { create = TRUE; if ((open) != ERROR_SUCCESS) break; } \
+        msi_rollback_snapshot_values( package, key, !create, names, count ); \
+        RegCloseKey( key ); \
+    } while (0)
+
+/* The keys the registration actions (ProcessComponents, RegisterProduct, PublishProduct, PublishFeatures,
+   RegisterUser) write, in the undo log before the first of them runs: when the install fails, the rollback script
+   gives back only what the product had registered by its own rollback actions, and a reinstall of a registered
+   product has none for the values the new package wrote. The undo gives the keys of the product back as they were;
+   in the keys that other products write too (upgrade codes, components) only this product's values. */
+static void snapshot_registration( MSIPACKAGE *package )
+{
+    WCHAR *upgrade, squashed_pc[SQUASHED_GUID_SIZE];
+    const WCHAR *names[1];
+
+    if (package->registration_snapshot || package->script != SCRIPT_INSTALL || package->need_rollback ||
+        !msi_rollback_recording( package ) || !msi_get_property_int( package->db, L"Installed", 0 ))
+        return;
+    package->registration_snapshot = TRUE;
+
+    SNAPSHOT_KEY( MSIREG_OpenUninstallKey( package->ProductCode, package->platform, package->Context, &key, create ) );
+    SNAPSHOT_KEY( MSIREG_OpenUserDataProductKey( package->ProductCode, package->Context, NULL, &key, create ) );
+    SNAPSHOT_KEY( MSIREG_OpenProductKey( package->ProductCode, NULL, package->Context, &key, create ) );
+    SNAPSHOT_KEY( MSIREG_OpenFeaturesKey( package->ProductCode, NULL, package->Context, &key, create ) );
+    if ((upgrade = msi_dup_property( package->db, L"UpgradeCode" )))
+    {
+        squash_guid( package->ProductCode, squashed_pc );
+        names[0] = squashed_pc;
+        if (package->Context == MSIINSTALLCONTEXT_MACHINE)
+        {
+            SNAPSHOT_VALUES( MSIREG_OpenUpgradeCodesKey( upgrade, &key, create ), names, 1 );
+            SNAPSHOT_VALUES( MSIREG_OpenClassesUpgradeCodesKey( upgrade, &key, create ), names, 1 );
+        }
+        else SNAPSHOT_VALUES( MSIREG_OpenUserUpgradeCodesKey( upgrade, &key, create ), names, 1 );
+        free( upgrade );
+    }
+}
+
 static UINT ACTION_ProcessComponents(MSIPACKAGE *package)
 {
     WCHAR squashed_pc[SQUASHED_GUID_SIZE], squashed_cc[SQUASHED_GUID_SIZE];
     UINT rc;
     MSICOMPONENT *comp;
     HKEY hkey;
+    BOOL snapshot;
 
     TRACE("\n");
 
@@ -3740,6 +3794,11 @@ static UINT ACTION_ProcessComponents(MSIPACKAGE *package)
         return msi_schedule_action(package, SCRIPT_INSTALL, L"ProcessComponents");
 
     squash_guid( package->ProductCode, squashed_pc );
+    /* a product that was not installed has its rollback actions: the log is for a reinstall or a repair */
+    snapshot = !package->need_rollback && msi_rollback_recording( package ) && msi_get_property_int( package->db, L"Installed", 0 );
+    /* the first action of the script that changes the registration: the keys of the product as they are now (the
+       feature registration is taken out by an uninstall after this action) */
+    snapshot_registration( package );
 
     LIST_FOR_EACH_ENTRY( comp, &package->components, MSICOMPONENT, entry )
     {
@@ -3754,6 +3813,16 @@ static UINT ACTION_ProcessComponents(MSIPACKAGE *package)
         free( comp->FullKeypath );
         comp->FullKeypath = build_full_keypath( package, comp );
 
+        if (snapshot)
+        {
+            /* this product's two values of the component's key: its product code and the permanent one */
+            static const WCHAR permanent[] = L"00000000000000000000000000000000";
+            const WCHAR *names[2] = { squashed_pc, permanent };
+
+            SNAPSHOT_VALUES( MSIREG_OpenUserDataComponentKey( comp->ComponentId,
+                                                              package->Context == MSIINSTALLCONTEXT_MACHINE ? L"S-1-5-18" : NULL,
+                                                              &key, create ), names, 2 );
+        }
         refcount_component( package, comp );
 
         if (package->need_rollback) action = comp->Installed;
@@ -4681,6 +4750,8 @@ static UINT ACTION_PublishProduct(MSIPACKAGE *package)
     if (package->script == SCRIPT_NONE)
         return msi_schedule_action(package, SCRIPT_INSTALL, L"PublishProduct");
 
+    snapshot_registration( package );
+
     if (!list_empty(&package->patches))
     {
         rc = publish_patches(package);
@@ -5233,6 +5304,8 @@ static UINT ACTION_PublishFeatures(MSIPACKAGE *package)
     if (package->script == SCRIPT_NONE)
         return msi_schedule_action(package, SCRIPT_INSTALL, L"PublishFeatures");
 
+    snapshot_registration( package );
+
     if (!check_publish(package))
         return ERROR_SUCCESS;
 
@@ -5517,6 +5590,8 @@ static UINT ACTION_RegisterProduct(MSIPACKAGE *package)
     if (package->script == SCRIPT_NONE)
         return msi_schedule_action(package, SCRIPT_INSTALL, L"RegisterProduct");
 
+    snapshot_registration( package );
+
     /* FIXME: also need to publish if the product is in advertise mode */
     if (!msi_get_property_int( package->db, L"ProductToBeRegistered", 0 ) && !check_publish(package))
         return ERROR_SUCCESS;
@@ -5559,8 +5634,34 @@ static UINT ACTION_RegisterProduct(MSIPACKAGE *package)
         }
         free( upgrade_code );
     }
-    msi_reg_set_val_str( props, INSTALLPROPERTY_LOCALPACKAGEW, package->localfile );
-    package->delete_on_close = FALSE;
+    if (package->recache_target)
+    {
+        /* A reinstall (REINSTALLMODE with v): the registered package becomes the new one now, inside the install
+           script, with the old one in the undo log: when the install fails, the rollback gives it back, and a
+           removal after it runs the package that was installed. The copy this install opened is deleted at the end. */
+        msi_rollback_record_file( package, package->recache_target );
+        SetFileAttributesW( package->recache_target, FILE_ATTRIBUTE_NORMAL );
+        /* put in place from the second copy made when the package was opened (the bytes this install runs), not from
+           the caller's path */
+        if (!MoveFileExW( package->recache_source, package->recache_target, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED ))
+        {
+            DWORD err = GetLastError();
+
+            ERR("failed to replace the registered package %s (%lu)\n", debugstr_w(package->recache_target), err);
+            RegCloseKey( props );
+            RegCloseKey( hkey );
+            return err ? err : ERROR_INSTALL_FAILURE;
+        }
+        /* the file is the registered package now: it is not this install's copy to delete */
+        free( package->recache_source );
+        package->recache_source = NULL;
+        msi_reg_set_val_str( props, INSTALLPROPERTY_LOCALPACKAGEW, package->recache_target );
+    }
+    else
+    {
+        msi_reg_set_val_str( props, INSTALLPROPERTY_LOCALPACKAGEW, package->localfile );
+        package->delete_on_close = FALSE;
+    }
 
     /* Windows creates the (initially empty) Usage key next to InstallProperties */
     if (MSIREG_OpenUserDataProductKey( package->ProductCode, package->Context, NULL, &usage_parent, TRUE ) == ERROR_SUCCESS)
@@ -5698,6 +5799,7 @@ static UINT ACTION_UnpublishProduct(MSIPACKAGE *package)
         /* FIXME: remove local patch package if this is the last product */
     }
     TRACE("removing local package %s\n", debugstr_w(package->localfile));
+    if (package->recache_target) DeleteFileW( package->recache_target ); /* the registered one: this install runs from a copy */
     package->delete_on_close = TRUE;
 
     unpublish_icons( package );
@@ -5721,7 +5823,6 @@ static BOOL is_full_uninstall( MSIPACKAGE *package )
 static UINT ACTION_InstallFinalize(MSIPACKAGE *package)
 {
     UINT rc;
-    MSIFILE *file;
     MSIFILEPATCH *patch;
 
     /* first do the same as an InstallExecute */
@@ -5729,22 +5830,9 @@ static UINT ACTION_InstallFinalize(MSIPACKAGE *package)
     if (rc != ERROR_SUCCESS)
         return rc;
 
-    /* install global assemblies */
-    LIST_FOR_EACH_ENTRY( file, &package->files, MSIFILE, entry )
-    {
-        MSICOMPONENT *comp = file->Component;
-
-        if (!msi_is_global_assembly( comp ) || (file->state != msifs_missing && file->state != msifs_overwrite))
-            continue;
-
-        rc = msi_install_assembly( package, comp );
-        if (rc != ERROR_SUCCESS)
-        {
-            ERR("Failed to install assembly\n");
-            return ERROR_INSTALL_FAILURE;
-        }
-        file->state = msifs_installed;
-    }
+    /* global assemblies that InstallFiles did not install (a package without it) */
+    if ((rc = msi_install_global_assemblies( package )) != ERROR_SUCCESS)
+        return rc;
 
     /* patch global assemblies */
     LIST_FOR_EACH_ENTRY( patch, &package->filepatches, MSIFILEPATCH, entry )
@@ -5886,6 +5974,8 @@ static UINT ACTION_RegisterUser(MSIPACKAGE *package)
 
     if (package->script == SCRIPT_NONE)
         return msi_schedule_action(package, SCRIPT_INSTALL, L"RegisterUser");
+
+    snapshot_registration( package );
 
     if (check_unpublish(package))
     {

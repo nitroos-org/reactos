@@ -364,3 +364,83 @@ UINT WINAPI Pause(MSIHANDLE hInstall)
     Sleep(1000 * wcstoul(szSeconds, NULL, 10));
     return ERROR_SUCCESS;
 }
+
+/*
+ * Deferred custom action of the SxsBeforeDeferred test: builds an activation context from the manifest named by
+ * CustomActionData, which depends on the side-by-side assembly the same package installs. It fails the action
+ * (ERROR_INSTALL_FAILURE) when that assembly cannot be found, and writes the result ("ok" or the error number) to the
+ * manifest's path with ".result" appended.
+ */
+UINT WINAPI CheckSxsDependency(MSIHANDLE hInstall)
+{
+    WCHAR szManifest[MAX_PATH], szResult[MAX_PATH + 8];
+    char szText[32];
+    DWORD cch = ARRAYSIZE(szManifest), dwError = ERROR_SUCCESS, cbWritten;
+    ACTCTXW ActCtx = { sizeof(ActCtx) };
+    HANDLE hActCtx, hFile;
+
+    szManifest[0] = UNICODE_NULL;
+    MsiGetPropertyW(hInstall, L"CustomActionData", szManifest, &cch);
+    ActCtx.lpSource = szManifest;
+    hActCtx = CreateActCtxW(&ActCtx);
+    if (hActCtx == INVALID_HANDLE_VALUE)
+        dwError = GetLastError();
+    else
+        ReleaseActCtx(hActCtx);
+
+    lstrcpyW(szResult, szManifest);
+    lstrcatW(szResult, L".result");
+    if (dwError == ERROR_SUCCESS)
+        lstrcpyA(szText, "ok");
+    else
+        sprintf(szText, "%lu", dwError);
+    hFile = CreateFileW(szResult, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile != INVALID_HANDLE_VALUE)
+    {
+        WriteFile(hFile, szText, lstrlenA(szText), &cbWritten, NULL);
+        CloseHandle(hFile);
+    }
+    return dwError == ERROR_SUCCESS ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
+}
+
+/* Custom action of the SxsRollback tests: fails, so that the installation (or the removal) is rolled back */
+UINT WINAPI FailInstall(MSIHANDLE hInstall)
+{
+    return ERROR_INSTALL_FAILURE;
+}
+
+/*
+ * Deferred custom action of the MsiReinstall tests: another product writes a value (named Os2OtherProduct) into a key
+ * of HKLM while the install runs; CustomActionData is the path of the key (the 64-bit view).
+ */
+UINT WINAPI AddOtherValue(MSIHANDLE hInstall)
+{
+    WCHAR szKey[512];
+    DWORD cch = ARRAYSIZE(szKey);
+    HKEY hKey;
+    LONG res;
+
+    if (MsiGetPropertyW(hInstall, L"CustomActionData", szKey, &cch) != ERROR_SUCCESS)
+        return ERROR_INSTALL_FAILURE;
+    res = RegCreateKeyExW(HKEY_LOCAL_MACHINE, szKey, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &hKey, NULL);
+    if (res != ERROR_SUCCESS)
+        return ERROR_INSTALL_FAILURE;
+    res = RegSetValueExW(hKey, L"Os2OtherProduct", 0, REG_SZ, (const BYTE *)L"x", 2 * sizeof(WCHAR));
+    RegCloseKey(hKey);
+    return res == ERROR_SUCCESS ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
+}
+
+/*
+ * Immediate custom action of the MsiReinstall tests: puts another package over the file the install was started with
+ * (the property CA_PLANT is the file to copy, CA_SOURCE the file it replaces) while the install is running.
+ */
+UINT WINAPI ReplaceSource(MSIHANDLE hInstall)
+{
+    WCHAR szPlant[MAX_PATH], szSource[MAX_PATH];
+    DWORD cchPlant = ARRAYSIZE(szPlant), cchSource = ARRAYSIZE(szSource);
+
+    if (MsiGetPropertyW(hInstall, L"CA_PLANT", szPlant, &cchPlant) != ERROR_SUCCESS ||
+        MsiGetPropertyW(hInstall, L"CA_SOURCE", szSource, &cchSource) != ERROR_SUCCESS)
+        return ERROR_INSTALL_FAILURE;
+    return CopyFileW(szPlant, szSource, FALSE) ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
+}

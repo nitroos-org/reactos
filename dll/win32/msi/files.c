@@ -53,6 +53,7 @@
 #include <ndk/iofuncs.h>
 #include <ndk/obfuncs.h>
 #include <ndk/rtlfuncs.h>
+#include <ndk/cmfuncs.h>
 #else
 #include "winternl.h"
 #endif
@@ -109,7 +110,27 @@ enum rollback_type
     ROLLBACK_DIR_CREATED,
     ROLLBACK_FILE_MOVED,    /* path = source, backup = destination */
     ROLLBACK_KEY_CREATED,   /* root, path = subkey, view */
-    ROLLBACK_VALUE_SET      /* root, path = subkey, view, name, previous value */
+    ROLLBACK_VALUE_SET,     /* root, path = subkey, view, name, previous value */
+    ROLLBACK_ASSEMBLY_INSTALLED, /* path = display name, comp: a side-by-side assembly the store did not have */
+    ROLLBACK_KEY_SNAPSHOT   /* root, path = subkey, view, had_value = the key existed, tree: its values and subkeys */
+};
+
+/* A registry key as it was: its values and its subkeys, the subkeys the same way */
+struct reg_value
+{
+    WCHAR *name;
+    DWORD type;
+    BYTE *data;
+    DWORD size;
+};
+
+struct reg_node
+{
+    struct reg_value *values;
+    DWORD nvalues;
+    WCHAR **names;
+    struct reg_node **subs;
+    DWORD nsubs;
 };
 
 /* A directory as the file system knows it (volume and file index), whatever path leads to it */
@@ -138,6 +159,8 @@ struct rollback_entry
     BOOL in_config;         /* ROLLBACK_FILE_REPLACED: the backup is a name in the protected backup folder */
     DWORD attrs;            /* in_config: the attributes the file had */
     PSECURITY_DESCRIPTOR sd; /* in_config: the access list the file had, given back with it */
+    MSICOMPONENT *comp;     /* ROLLBACK_ASSEMBLY_INSTALLED */
+    struct reg_node *tree;  /* ROLLBACK_KEY_SNAPSHOT */
 };
 
 /* The undo and the clean-up of stale backups act in directories that a user may be able to change (an install target
@@ -1122,8 +1145,327 @@ void msi_rollback_record_value( MSIPACKAGE *package, HKEY root, const WCHAR *pat
         e->data_size = old_size;
         e->data = malloc( old_size ? old_size : 1 );
         if (e->data) memcpy( e->data, old, old_size );
-        else e->had_value = FALSE;
+        else
+        {
+            /* not "no value before": the undo would delete the value that was there */
+            WARN("rollback: no memory for the previous value of %s\n", debugstr_w(name));
+            list_remove( &e->entry );
+            free( e->path );
+            free( e->name );
+            free( e );
+        }
     }
+}
+
+/* Call before the install script puts a side-by-side assembly in the store, when the store does not have that
+   identity yet: the undo takes it out again. An assembly that was there before stays. */
+void msi_rollback_record_assembly( MSIPACKAGE *package, MSICOMPONENT *comp )
+{
+    struct rollback_entry *e;
+
+    if (!rollback_is_recording( package )) return;
+    if ((e = rollback_add( package, ROLLBACK_ASSEMBLY_INSTALLED, comp->assembly->display_name, NULL )))
+        e->comp = comp;
+}
+
+static void free_reg_node( struct reg_node *node )
+{
+    DWORD i;
+
+    if (!node) return;
+    for (i = 0; i < node->nvalues; i++)
+    {
+        free( node->values[i].name );
+        free( node->values[i].data );
+    }
+    for (i = 0; i < node->nsubs; i++)
+    {
+        free( node->names[i] );
+        free_reg_node( node->subs[i] );
+    }
+    free( node->values );
+    free( node->names );
+    free( node->subs );
+    free( node );
+}
+
+/* The values and the subkeys (recursively) of an open key. All or nothing: when any value or subkey cannot be read,
+   or memory runs out, the result is NULL (a partial snapshot would be restored as if it were complete, and the undo
+   would delete what it missed) */
+static struct reg_node *snapshot_reg_node( HKEY key )
+{
+    DWORD i, nsubs, nvalues, maxsub, maxname, maxdata, len, size;
+    struct reg_node *node;
+    WCHAR *name = NULL;
+    BYTE *data = NULL;
+
+    if (!(node = calloc( 1, sizeof(*node) ))) return NULL;
+    if (RegQueryInfoKeyW( key, NULL, NULL, NULL, &nsubs, &maxsub, NULL, &nvalues, &maxname, &maxdata, NULL, NULL ))
+        goto fail;
+    name = malloc( (max( maxsub, maxname ) + 1) * sizeof(WCHAR) );
+    data = malloc( maxdata + 1 );
+    node->values = calloc( nvalues + 1, sizeof(*node->values) );
+    node->names = calloc( nsubs + 1, sizeof(*node->names) );
+    node->subs = calloc( nsubs + 1, sizeof(*node->subs) );
+    if (!name || !data || !node->values || !node->names || !node->subs) goto fail;
+
+    for (i = 0; i < nvalues; i++)
+    {
+        struct reg_value *v = &node->values[node->nvalues];
+
+        len = maxname + 1;
+        size = maxdata;
+        if (RegEnumValueW( key, i, name, &len, NULL, &v->type, data, &size )) goto fail;
+        v->name = wcsdup( name );
+        v->data = malloc( size + 1 );
+        if (!v->name || !v->data) { free( v->name ); free( v->data ); v->name = NULL; v->data = NULL; goto fail; }
+        memcpy( v->data, data, size );
+        v->size = size;
+        node->nvalues++;
+    }
+    for (i = 0; i < nsubs; i++)
+    {
+        HKEY sub;
+
+        len = maxsub + 1;
+        if (RegEnumKeyExW( key, i, name, &len, NULL, NULL, NULL, NULL )) goto fail;
+        if (RegOpenKeyExW( key, name, 0, KEY_READ, &sub )) goto fail;
+        node->names[node->nsubs] = wcsdup( name );
+        node->subs[node->nsubs] = node->names[node->nsubs] ? snapshot_reg_node( sub ) : NULL;
+        RegCloseKey( sub );
+        if (!node->subs[node->nsubs]) { free( node->names[node->nsubs] ); node->names[node->nsubs] = NULL; goto fail; }
+        node->nsubs++;
+    }
+    free( name );
+    free( data );
+    return node;
+
+fail:
+    free( name );
+    free( data );
+    free_reg_node( node );
+    return NULL;
+}
+
+/* What the restore of a key does: read its values and subkeys, write and delete values, make and delete subkeys, delete the key */
+#define REG_RESTORE_ACCESS (KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_ENUMERATE_SUB_KEYS | KEY_CREATE_SUB_KEY | DELETE)
+
+/* Puts an open key back as the snapshot has it: values and subkeys the install added go, the others are written
+   in place (a key that existed is never deleted and made again, so its access list stays) */
+static void restore_reg_node( HKEY key, const struct reg_node *node )
+{
+    DWORD i, j, count, len, maxlen;
+    WCHAR **extra, *name;
+
+    if (RegQueryInfoKeyW( key, NULL, NULL, NULL, &count, &maxlen, NULL, NULL, NULL, NULL, NULL, NULL )) return;
+    name = malloc( (maxlen + 1) * sizeof(WCHAR) );
+    extra = calloc( count + 1, sizeof(*extra) );
+    if (name && extra)
+    {
+        for (i = 0, j = 0; i < count; i++)
+        {
+            DWORD k;
+
+            len = maxlen + 1;
+            if (RegEnumKeyExW( key, i, name, &len, NULL, NULL, NULL, NULL )) continue;
+            for (k = 0; k < node->nsubs; k++) if (!wcsicmp( name, node->names[k] )) break;
+            if (k == node->nsubs) extra[j++] = wcsdup( name );
+        }
+        for (i = 0; i < j; i++)
+        {
+            LONG res;
+
+            if (extra[i] && (res = RegDeleteTreeW( key, extra[i] )))
+                WARN("rollback: failed to delete subkey %s (%ld)\n", debugstr_w(extra[i]), res);
+        }
+    }
+    for (i = 0; extra && i < count; i++) free( extra[i] );
+    free( extra );
+    free( name );
+
+    if (!RegQueryInfoKeyW( key, NULL, NULL, NULL, NULL, NULL, NULL, &count, &maxlen, NULL, NULL, NULL ))
+    {
+        name = malloc( (maxlen + 1) * sizeof(WCHAR) );
+        extra = calloc( count + 1, sizeof(*extra) );
+        for (i = 0, j = 0; name && extra && i < count; i++)
+        {
+            DWORD k;
+
+            len = maxlen + 1;
+            if (RegEnumValueW( key, i, name, &len, NULL, NULL, NULL, NULL )) continue;
+            for (k = 0; k < node->nvalues; k++) if (!wcsicmp( name, node->values[k].name )) break;
+            if (k == node->nvalues) extra[j++] = wcsdup( name );
+        }
+        for (i = 0; extra && i < count; i++)
+        {
+            LONG res;
+
+            if (extra[i] && (res = RegDeleteValueW( key, extra[i] )))
+                WARN("rollback: failed to delete value %s (%ld)\n", debugstr_w(extra[i]), res);
+            free( extra[i] );
+        }
+        free( extra );
+        free( name );
+    }
+    for (i = 0; i < node->nvalues; i++)
+    {
+        LONG res = RegSetValueExW( key, node->values[i].name, 0, node->values[i].type, node->values[i].data, node->values[i].size );
+        if (res) WARN("rollback: failed to restore value %s (%ld)\n", debugstr_w(node->values[i].name), res);
+    }
+    for (i = 0; i < node->nsubs; i++)
+    {
+        HKEY sub;
+        LONG res;
+
+        if ((res = RegCreateKeyExW( key, node->names[i], 0, NULL, 0, REG_RESTORE_ACCESS, NULL, &sub, NULL )))
+        {
+            WARN("rollback: failed to restore subkey %s (%ld)\n", debugstr_w(node->names[i]), res);
+            continue;
+        }
+        restore_reg_node( sub, node->subs[i] );
+        RegCloseKey( sub );
+    }
+}
+
+/* Where an open key is: HKLM or HKU and the path under it, from the name the system gives the key */
+static BOOL get_key_location( HKEY key, HKEY *root, WCHAR **path )
+{
+    static const WCHAR machine[] = L"\\REGISTRY\\MACHINE\\", user[] = L"\\REGISTRY\\USER\\";
+    BYTE buffer[sizeof(KEY_NAME_INFORMATION) + 1024 * sizeof(WCHAR)];
+    KEY_NAME_INFORMATION *info = (KEY_NAME_INFORMATION *)buffer;
+    WCHAR *name;
+    ULONG len;
+
+    if (NtQueryKey( key, KeyNameInformation, buffer, sizeof(buffer) - sizeof(WCHAR), &len )) return FALSE;
+    name = info->Name;
+    name[info->NameLength / sizeof(WCHAR)] = 0;
+    if (!wcsnicmp( name, machine, ARRAY_SIZE(machine) - 1 ))
+    {
+        *root = HKEY_LOCAL_MACHINE;
+        name += ARRAY_SIZE(machine) - 1;
+    }
+    else if (!wcsnicmp( name, user, ARRAY_SIZE(user) - 1 ))
+    {
+        *root = HKEY_USERS;
+        name += ARRAY_SIZE(user) - 1;
+    }
+    else return FALSE;
+    return (*path = wcsdup( name )) != NULL;
+}
+
+/* Call with a key the registration actions are about to write (open, or just created: existed says which), before
+   they write it: the undo gives its values and subkeys back as they are now, or removes the key when it did not
+   exist. A key that did not exist is deleted again here (the caller made it only to get a handle to it). */
+void msi_rollback_snapshot_key( MSIPACKAGE *package, HKEY key, BOOL existed )
+{
+    struct rollback_entry *e;
+    HKEY root;
+    WCHAR *path;
+
+    if (!get_key_location( key, &root, &path ))
+    {
+        if (!existed) NtDeleteKey( key ); /* made only for this handle: not left behind */
+        if (rollback_is_recording( package )) WARN("rollback: the location of a registration key is not known, it is not given back\n");
+        return;
+    }
+    if (rollback_is_recording( package ))
+    {
+        if ((e = rollback_add( package, ROLLBACK_KEY_SNAPSHOT, path, NULL )))
+        {
+            e->root = root;
+            e->view = KEY_WOW64_64KEY; /* the location is the physical one: the 32-bit view's keys are named under Wow6432Node */
+            e->had_value = existed;
+            if (existed) e->tree = snapshot_reg_node( key );
+            if (existed && !e->tree)
+            {
+                /* all or nothing: no entry rather than a partial one */
+                WARN("rollback: the registration key %s cannot be read completely, it is not given back\n", debugstr_w(path));
+                list_remove( &e->entry );
+                free( e->path );
+                free( e );
+            }
+        }
+    }
+    if (!existed) RegDeleteKeyExW( root, path, KEY_WOW64_64KEY, 0 );
+    free( path );
+}
+
+/* The same for a key that other products write too (a component's key, an upgrade code's key): only the named values
+   of this product are recorded, each as it is now, and a key that did not exist is removed again by the undo when it
+   is empty. A value another product writes into the key meanwhile is not touched by the undo. All or nothing: when a
+   value cannot be read, nothing is recorded. */
+void msi_rollback_snapshot_values( MSIPACKAGE *package, HKEY key, BOOL existed, const WCHAR * const *names, DWORD count )
+{
+    struct { BYTE *data; DWORD size, type; BOOL had; } old[4] = {{0}};
+    HKEY root;
+    WCHAR *path;
+    DWORD i;
+    BOOL ok = TRUE;
+
+    if (count > ARRAY_SIZE(old) || !get_key_location( key, &root, &path ))
+    {
+        if (!existed) NtDeleteKey( key );
+        if (rollback_is_recording( package )) WARN("rollback: the location of a registration key is not known, it is not given back\n");
+        return;
+    }
+    if (rollback_is_recording( package ))
+    {
+        for (i = 0; ok && i < count; i++)
+        {
+            LONG res = RegQueryValueExW( key, names[i], NULL, &old[i].type, NULL, &old[i].size );
+
+            if (res == ERROR_FILE_NOT_FOUND) continue;
+            if (res || !(old[i].data = malloc( old[i].size ? old[i].size : 1 )) ||
+                RegQueryValueExW( key, names[i], NULL, &old[i].type, old[i].data, &old[i].size ))
+            {
+                WARN("rollback: value %s of %s cannot be read, the key is not given back\n", debugstr_w(names[i]), debugstr_w(path));
+                ok = FALSE;
+                break;
+            }
+            old[i].had = TRUE;
+        }
+        if (ok)
+        {
+            /* the key first: it is undone last, after its values, and goes only when it is empty */
+            if (!existed) msi_rollback_record_key( package, root, path, KEY_WOW64_64KEY );
+            for (i = 0; i < count; i++)
+                msi_rollback_record_value( package, root, path, KEY_WOW64_64KEY, names[i], old[i].had ? old[i].data : NULL,
+                                           old[i].size, old[i].type );
+        }
+    }
+    for (i = 0; i < count; i++) free( old[i].data );
+    if (!existed) RegDeleteKeyExW( root, path, KEY_WOW64_64KEY, 0 );
+    free( path );
+}
+
+BOOL msi_rollback_recording( MSIPACKAGE *package )
+{
+    return rollback_is_recording( package );
+}
+
+static void rollback_undo_snapshot( const struct rollback_entry *e )
+{
+    HKEY key;
+
+    if (!e->had_value)
+    {
+        if (!RegOpenKeyExW( e->root, e->path, 0, REG_RESTORE_ACCESS | e->view, &key ))
+        {
+            TRACE("rollback: removing key %s\n", debugstr_w(e->path));
+            RegDeleteTreeW( key, NULL );
+            RegCloseKey( key );
+            RegDeleteKeyExW( e->root, e->path, e->view, 0 );
+        }
+        return;
+    }
+    if (RegCreateKeyExW( e->root, e->path, 0, NULL, 0, REG_RESTORE_ACCESS | e->view, NULL, &key, NULL ))
+    {
+        WARN("rollback: cannot open key %s to give it back\n", debugstr_w(e->path));
+        return;
+    }
+    TRACE("rollback: restoring key %s\n", debugstr_w(e->path));
+    restore_reg_node( key, e->tree );
+    RegCloseKey( key );
 }
 
 static BOOL create_directory( MSIPACKAGE *package, const WCHAR *path )
@@ -1341,11 +1683,23 @@ void msi_rollback_finish( MSIPACKAGE *package, BOOL undo )
         case ROLLBACK_VALUE_SET:
             if (undo) rollback_undo_value( e );
             break;
+        case ROLLBACK_KEY_SNAPSHOT:
+            if (undo) rollback_undo_snapshot( e );
+            break;
+        case ROLLBACK_ASSEMBLY_INSTALLED:
+            /* the rollback script of a component that was absent has taken it out already */
+            if (undo && msi_win32_assembly_in_store( package, e->comp ) == 1)
+            {
+                TRACE("rollback: removing assembly %s\n", debugstr_w(e->path));
+                msi_uninstall_assembly( package, e->comp );
+            }
+            break;
         }
         free( e->path );
         free( e->backup );
         free( e->name );
         free( e->data );
+        free_reg_node( e->tree );
         LocalFree( e->sd );
         free( e );
     }
@@ -1920,6 +2274,9 @@ UINT ACTION_InstallFiles(MSIPACKAGE *package)
             goto done;
         }
     }
+
+    /* the global assemblies whose files are now in place, before the deferred actions sequenced after this one */
+    rc = msi_install_global_assemblies( package );
 
 done:
     msi_free_media_info(mi);

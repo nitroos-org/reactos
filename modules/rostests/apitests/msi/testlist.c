@@ -22,6 +22,12 @@ extern void func_LaunchPipe(void);
 extern void func_MediaLastSequence(void);
 extern void func_MsiExecVersion(void);
 extern void func_MsiPasswordEdit(void);
+extern void func_MsiReinstallFailed(void);
+extern void func_MsiReinstallGood(void);
+extern void func_MsiReinstallSourceChanged(void);
+extern void func_MsiReinstallCopyFails(void);
+extern void func_MsiReinstallNoRollbackKeys(void);
+extern void func_MsiReinstallSharedValue(void);
 extern void func_NoImpersonateAction(void);
 extern void func_RefusedPackageLog(void);
 extern void func_RemoteRefusal(void);
@@ -29,6 +35,10 @@ extern void func_RemoveUnknownProduct(void);
 extern void func_RollbackBackupProbe(void);
 extern void func_RollbackRedirect(void);
 extern void func_RollbackUserProbe(void);
+extern void func_SxsBeforeDeferred(void);
+extern void func_SxsRollbackFresh(void);
+extern void func_SxsRollbackUninstall(void);
+extern void func_SxsRollbackUpgrade(void);
 extern void func_Wow64Folders(void);
 
 const struct test winetest_testlist[] =
@@ -47,6 +57,12 @@ const struct test winetest_testlist[] =
     { "MediaLastSequence", func_MediaLastSequence },
     { "MsiExecVersion", func_MsiExecVersion },
     { "MsiPasswordEdit", func_MsiPasswordEdit },
+    { "MsiReinstallFailed", func_MsiReinstallFailed },
+    { "MsiReinstallGood", func_MsiReinstallGood },
+    { "MsiReinstallSourceChanged", func_MsiReinstallSourceChanged },
+    { "MsiReinstallCopyFails", func_MsiReinstallCopyFails },
+    { "MsiReinstallNoRollbackKeys", func_MsiReinstallNoRollbackKeys },
+    { "MsiReinstallSharedValue", func_MsiReinstallSharedValue },
     { "NoImpersonateAction", func_NoImpersonateAction },
     { "RefusedPackageLog", func_RefusedPackageLog },
     { "RemoteRefusal", func_RemoteRefusal },
@@ -54,6 +70,10 @@ const struct test winetest_testlist[] =
     { "RollbackBackupProbe", func_RollbackBackupProbe },
     { "RollbackRedirect", func_RollbackRedirect },
     { "RollbackUserProbe", func_RollbackUserProbe },
+    { "SxsBeforeDeferred", func_SxsBeforeDeferred },
+    { "SxsRollbackFresh", func_SxsRollbackFresh },
+    { "SxsRollbackUninstall", func_SxsRollbackUninstall },
+    { "SxsRollbackUpgrade", func_SxsRollbackUpgrade },
     { "Wow64Folders", func_Wow64Folders },
     { 0, 0 }
 };

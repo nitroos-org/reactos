@@ -364,6 +364,10 @@ static void MSI_FreePackage( MSIOBJECTHDR *arg)
 
     if (package->delete_on_close) DeleteFileW( package->localfile );
     free( package->localfile );
+    /* the second copy of the reinstall: gone when it was not moved over the registered package */
+    if (package->recache_source) DeleteFileW( package->recache_source );
+    free( package->recache_target );
+    free( package->recache_source );
     MSI_ProcessMessage(NULL, INSTALLMESSAGE_TERMINATE, 0);
 }
 
@@ -1773,6 +1777,7 @@ UINT MSI_OpenPackageW(LPCWSTR szPackage, DWORD dwOptions, MSIPACKAGE **pPackage)
     DWORD index = 0;
     MSISUMMARYINFO *si;
     BOOL delete_on_close = FALSE;
+    WCHAR *recache_target = NULL, *recache_source = NULL;
     WCHAR *info_template, *productname, *product_code;
     MSIINSTALLCONTEXT context;
 
@@ -1843,6 +1848,43 @@ UINT MSI_OpenPackageW(LPCWSTR szPackage, DWORD dwOptions, MSIPACKAGE **pPackage)
         }
         else if (dwOptions & WINE_OPENPACKAGEFLAGS_RECACHE)
         {
+#ifdef __REACTOS__
+            /* The install runs from a temporary copy of the new package. The registered package is replaced when
+               the install registers the product (RegisterProduct), with the old one backed up in the undo log: an
+               install that fails must give it back, and nothing could at this point (no script, no undo log). */
+            WCHAR registered[MAX_PATH], registered_copy[MAX_PATH];
+
+            lstrcpyW( registered, localfile );
+            r = msi_create_empty_local_file( localfile, L".msi" );
+            if (r == ERROR_SUCCESS && !CopyFileW( file, localfile, FALSE ))
+            {
+                r = GetLastError();
+                DeleteFileW( localfile );
+            }
+            if (r == ERROR_SUCCESS)
+            {
+                /* What RegisterProduct puts in place is a second copy of the bytes this install runs, made before
+                   the database is opened on them: not the caller's path, which may have other bytes by then. */
+                r = msi_create_empty_local_file( registered_copy, L".msi" );
+                if (r == ERROR_SUCCESS && !CopyFileW( localfile, registered_copy, FALSE ))
+                {
+                    r = GetLastError();
+                    DeleteFileW( registered_copy );
+                }
+                if (r != ERROR_SUCCESS) DeleteFileW( localfile );
+            }
+            if (r != ERROR_SUCCESS)
+            {
+                WARN("unable to copy package %s for the reinstall (%u)\n", debugstr_w(file), r);
+                msiobj_release( &db->hdr );
+                return r;
+            }
+            delete_on_close = TRUE;
+            recache_target = wcsdup( registered );
+            recache_source = wcsdup( registered_copy );
+            SetFileAttributesW( localfile, FILE_ATTRIBUTE_NORMAL );
+            SetFileAttributesW( registered_copy, FILE_ATTRIBUTE_NORMAL );
+#else
             if (!CopyFileW( file, localfile, FALSE ))
             {
                 r = GetLastError();
@@ -1850,6 +1892,7 @@ UINT MSI_OpenPackageW(LPCWSTR szPackage, DWORD dwOptions, MSIPACKAGE **pPackage)
                 msiobj_release( &db->hdr );
                 return r;
             }
+#endif
         }
         else
             product_version = get_product_version( db );
@@ -1880,6 +1923,13 @@ UINT MSI_OpenPackageW(LPCWSTR szPackage, DWORD dwOptions, MSIPACKAGE **pPackage)
         if (r != ERROR_SUCCESS)
         {
             free( product_version );
+            if (recache_target)
+            {
+                DeleteFileW( localfile );
+                DeleteFileW( recache_source );
+                free( recache_target );
+                free( recache_source );
+            }
             return r;
         }
 
@@ -1900,8 +1950,20 @@ UINT MSI_OpenPackageW(LPCWSTR szPackage, DWORD dwOptions, MSIPACKAGE **pPackage)
     }
     package = MSI_CreatePackage( db );
     msiobj_release( &db->hdr );
-    if (!package) return ERROR_INSTALL_PACKAGE_INVALID;
+    if (!package)
+    {
+        if (recache_target)
+        {
+            DeleteFileW( localfile );
+            DeleteFileW( recache_source );
+            free( recache_target );
+            free( recache_source );
+        }
+        return ERROR_INSTALL_PACKAGE_INVALID;
+    }
     package->localfile = wcsdup( localfile );
+    package->recache_target = recache_target;
+    package->recache_source = recache_source;
     package->delete_on_close = delete_on_close;
 
     r = msi_get_suminfo( db->storage, 0, &si );

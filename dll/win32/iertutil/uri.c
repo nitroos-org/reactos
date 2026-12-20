@@ -4809,7 +4809,9 @@ static HRESULT WINAPI PersistStream_Load(IPersistStream *iface, IStream *pStm)
     Uri *This = impl_from_IPersistStream(iface);
     struct persist_uri *data;
     parse_data parse;
-    DWORD size;
+    DWORD size, end, prop_len, raw_len;
+    const WCHAR *raw;
+    ULONG read = 0;
     HRESULT hr;
 
     TRACE("(%p)->(%p)\n", This, pStm);
@@ -4819,16 +4821,25 @@ static HRESULT WINAPI PersistStream_Load(IPersistStream *iface, IStream *pStm)
     if(!pStm)
         return E_INVALIDARG;
 
-    hr = IStream_Read(pStm, &size, sizeof(DWORD), NULL);
+    hr = IStream_Read(pStm, &size, sizeof(DWORD), &read);
     if(FAILED(hr))
         return hr;
+    if(read != sizeof(DWORD))
+        return STG_E_READFAULT;
+    /* the size counts itself and 2 bytes that are not stored */
+    if(size < sizeof(DWORD)+2)
+        return S_OK;
     data = malloc(size);
     if(!data)
         return E_OUTOFMEMORY;
-    hr = IStream_Read(pStm, data->unk1, size-sizeof(DWORD)-2, NULL);
+    hr = IStream_Read(pStm, data->unk1, size-sizeof(DWORD)-2, &read);
     if(FAILED(hr)) {
         free(data);
         return hr;
+    }
+    if(read != size-sizeof(DWORD)-2) {
+        free(data);
+        return STG_E_READFAULT;
     }
 
     if(size < sizeof(struct persist_uri)) {
@@ -4836,13 +4847,24 @@ static HRESULT WINAPI PersistStream_Load(IPersistStream *iface, IStream *pStm)
         return S_OK;
     }
 
-    if(*(DWORD*)data->data != Uri_PROPERTY_RAW_URI) {
+    /* bytes of data that were read: the raw URI property (type, byte length, string) must lie within them */
+    end = size-2;
+    if(end < FIELD_OFFSET(struct persist_uri, data[2*sizeof(DWORD)])
+            || *(DWORD*)data->data != Uri_PROPERTY_RAW_URI) {
         free(data);
         ERR("Can't find raw_uri\n");
         return E_UNEXPECTED;
     }
+    prop_len = *(DWORD*)(data->data+sizeof(DWORD));
+    if(prop_len > end-FIELD_OFFSET(struct persist_uri, data[2*sizeof(DWORD)])) {
+        free(data);
+        ERR("raw_uri past the end of the data\n");
+        return E_UNEXPECTED;
+    }
 
-    This->raw_uri = SysAllocString((WCHAR*)(data->data+sizeof(DWORD)*2));
+    raw = (const WCHAR*)(data->data+sizeof(DWORD)*2);
+    for(raw_len = 0; raw_len < prop_len/sizeof(WCHAR) && raw[raw_len]; raw_len++);
+    This->raw_uri = SysAllocStringLen(raw, raw_len);
     if(!This->raw_uri) {
         free(data);
         return E_OUTOFMEMORY;
@@ -4855,6 +4877,7 @@ static HRESULT WINAPI PersistStream_Load(IPersistStream *iface, IStream *pStm)
     parse.uri = This->raw_uri;
     if(!parse_uri(&parse, This->create_flags)) {
         SysFreeString(This->raw_uri);
+        This->raw_uri = NULL;
         This->create_flags = 0;
         return E_UNEXPECTED;
     }
@@ -4862,6 +4885,7 @@ static HRESULT WINAPI PersistStream_Load(IPersistStream *iface, IStream *pStm)
     hr = canonicalize_uri(&parse, This, This->create_flags);
     if(FAILED(hr)) {
         SysFreeString(This->raw_uri);
+        This->raw_uri = NULL;
         This->create_flags = 0;
         return hr;
     }
@@ -5087,9 +5111,120 @@ static HRESULT WINAPI Marshal_GetUnmarshalClass(IMarshal *iface, REFIID riid, vo
 struct inproc_marshal_uri {
     DWORD size;
     DWORD mshlflags;
-    DWORD unk[4]; /* process identifier? */
+    DWORD unk[4]; /* the tag: a keyed hash of size, context and pointer with a secret of this process */
     Uri *uri;
 };
+
+/* made once per process; it is only ever used as the key of the tag and never leaves the process */
+static INIT_ONCE inproc_marshal_secret_once = INIT_ONCE_STATIC_INIT;
+static GUID inproc_marshal_secret;
+
+static BOOL WINAPI inproc_marshal_make_secret(INIT_ONCE *once, void *param, void **context)
+{
+    RPC_STATUS status = UuidCreate(&inproc_marshal_secret);
+    return status == RPC_S_OK || status == RPC_S_UUID_LOCAL_ONLY;
+}
+
+/* SipHash-2-4 with a 128-bit result (Aumasson and Bernstein): a keyed hash made for short messages */
+static UINT64 sip_rotl(UINT64 x, int b)
+{
+    return (x << b) | (x >> (64 - b));
+}
+
+static UINT64 sip_load(const BYTE *p)
+{
+    UINT64 v = 0;
+    int i;
+
+    for(i = 7; i >= 0; i--)
+        v = (v << 8) | p[i];
+    return v;
+}
+
+#define SIP_ROUND(v0, v1, v2, v3) do { \
+    v0 += v1; v1 = sip_rotl(v1, 13); v1 ^= v0; v0 = sip_rotl(v0, 32); \
+    v2 += v3; v3 = sip_rotl(v3, 16); v3 ^= v2; \
+    v0 += v3; v3 = sip_rotl(v3, 21); v3 ^= v0; \
+    v2 += v1; v1 = sip_rotl(v1, 17); v1 ^= v2; v2 = sip_rotl(v2, 32); } while(0)
+
+static void siphash128(const BYTE key[16], const BYTE *in, SIZE_T len, BYTE out[16])
+{
+    UINT64 k0 = sip_load(key), k1 = sip_load(key + 8), m, b;
+    UINT64 v0 = 0x736f6d6570736575ull ^ k0, v1 = 0x646f72616e646f6dull ^ k1;
+    UINT64 v2 = 0x6c7967656e657261ull ^ k0, v3 = 0x7465646279746573ull ^ k1;
+    SIZE_T i, left = len & 7;
+    int r;
+
+    v1 ^= 0xee;
+    for(i = 0; i + 8 <= len; i += 8) {
+        m = sip_load(in + i);
+        v3 ^= m;
+        SIP_ROUND(v0, v1, v2, v3);
+        SIP_ROUND(v0, v1, v2, v3);
+        v0 ^= m;
+    }
+    b = (UINT64)len << 56;
+    while(left--)
+        b |= (UINT64)in[i + left] << (8 * left);
+    v3 ^= b;
+    SIP_ROUND(v0, v1, v2, v3);
+    SIP_ROUND(v0, v1, v2, v3);
+    v0 ^= b;
+    v2 ^= 0xee;
+    for(r = 0; r < 4; r++)
+        SIP_ROUND(v0, v1, v2, v3);
+    b = v0 ^ v1 ^ v2 ^ v3;
+    for(r = 0; r < 8; r++)
+        out[r] = (BYTE)(b >> (8 * r));
+    v1 ^= 0xdd;
+    for(r = 0; r < 4; r++)
+        SIP_ROUND(v0, v1, v2, v3);
+    b = v0 ^ v1 ^ v2 ^ v3;
+    for(r = 0; r < 8; r++)
+        out[8 + r] = (BYTE)(b >> (8 * r));
+}
+
+/* the tag of in-process data: binds its size, destination context and pointer to this process */
+static BOOL inproc_marshal_make_tag(DWORD size, DWORD dest_context, const Uri *uri, DWORD tag[4])
+{
+    BYTE msg[16];
+    UINT64 ptr = (UINT64)(ULONG_PTR)uri;
+
+    if(!InitOnceExecuteOnce(&inproc_marshal_secret_once, inproc_marshal_make_secret, NULL, NULL))
+        return FALSE;
+    memcpy(msg, &size, sizeof(size));
+    memcpy(msg + 4, &dest_context, sizeof(dest_context));
+    memcpy(msg + 8, &ptr, sizeof(ptr));
+    siphash128((const BYTE *)&inproc_marshal_secret, msg, sizeof(msg), (BYTE *)tag);
+    return TRUE;
+}
+
+/* reads the rest of in-process marshal data after its two header words; the pointer in it may be used only on S_OK */
+static HRESULT inproc_marshal_read(IStream *stream, const DWORD header[2], struct inproc_marshal_uri *data)
+{
+    DWORD tag[4], diff = 0;
+    ULONG read = 0;
+    HRESULT hres;
+    int i;
+
+    data->uri = NULL;
+    hres = IStream_Read(stream, data->unk, sizeof(*data)-2*sizeof(DWORD), &read);
+    if(FAILED(hres))
+        return hres;
+    if(read != sizeof(*data)-2*sizeof(DWORD))
+        return STG_E_READFAULT;
+    if(header[0] != sizeof(*data) || !inproc_marshal_make_tag(header[0], header[1], data->uri, tag)) {
+        WARN("in-process marshal data not written by this process\n");
+        return E_INVALIDARG;
+    }
+    for(i = 0; i < 4; i++)
+        diff |= tag[i] ^ data->unk[i];
+    if(diff) {
+        WARN("in-process marshal data not written by this process\n");
+        return E_INVALIDARG;
+    }
+    return S_OK;
+}
 
 static HRESULT WINAPI Marshal_GetMarshalSizeMax(IMarshal *iface, REFIID riid, void *pv,
         DWORD dwDestContext, void *pvDestContext, DWORD mshlflags, DWORD *pSize)
@@ -5140,11 +5275,9 @@ static HRESULT WINAPI Marshal_MarshalInterface(IMarshal *iface, IStream *pStm, R
 
         data.size = sizeof(data);
         data.mshlflags = MSHCTX_INPROC;
-        data.unk[0] = 0;
-        data.unk[1] = 0;
-        data.unk[2] = 0;
-        data.unk[3] = 0;
         data.uri = This;
+        if(!inproc_marshal_make_tag(data.size, data.mshlflags, data.uri, data.unk))
+            return E_FAIL;
 
         hres = IStream_Write(pStm, &data, data.size, NULL);
         if(FAILED(hres))
@@ -5178,6 +5311,7 @@ static HRESULT WINAPI Marshal_UnmarshalInterface(IMarshal *iface,
 {
     Uri *This = impl_from_IMarshal(iface);
     DWORD header[2];
+    ULONG read = 0;
     HRESULT hres;
 
     TRACE("(%p)->(%p %s %p)\n", This, pStm, debugstr_guid(riid), ppv);
@@ -5187,9 +5321,11 @@ static HRESULT WINAPI Marshal_UnmarshalInterface(IMarshal *iface,
     if(!pStm || !riid || !ppv)
         return E_INVALIDARG;
 
-    hres = IStream_Read(pStm, header, sizeof(header), NULL);
+    hres = IStream_Read(pStm, header, sizeof(header), &read);
     if(FAILED(hres))
         return hres;
+    if(read != sizeof(header))
+        return STG_E_READFAULT;
 
     if(header[1]!=MSHCTX_LOCAL && header[1]!=MSHCTX_NOSHAREDMEM
             && header[1]!=MSHCTX_INPROC)
@@ -5199,24 +5335,30 @@ static HRESULT WINAPI Marshal_UnmarshalInterface(IMarshal *iface,
         struct inproc_marshal_uri data;
         parse_data parse;
 
-        hres = IStream_Read(pStm, data.unk, sizeof(data)-2*sizeof(DWORD), NULL);
+        hres = inproc_marshal_read(pStm, header, &data);
         if(FAILED(hres))
             return hres;
 
+        /* From here on the data is checked: its marshal reference is released on every path */
         This->raw_uri = SysAllocString(data.uri->raw_uri);
         if(!This->raw_uri) {
+            IUri_Release(&data.uri->IUri_iface);
             return E_OUTOFMEMORY;
         }
 
         memset(&parse, 0, sizeof(parse_data));
         parse.uri = This->raw_uri;
 
-        if(!parse_uri(&parse, data.uri->create_flags))
+        if(!parse_uri(&parse, data.uri->create_flags)) {
+            IUri_Release(&data.uri->IUri_iface);
             return E_INVALIDARG;
+        }
 
         hres = canonicalize_uri(&parse, This, data.uri->create_flags);
-        if(FAILED(hres))
+        if(FAILED(hres)) {
+            IUri_Release(&data.uri->IUri_iface);
             return hres;
+        }
 
         This->create_flags = data.uri->create_flags;
         IUri_Release(&data.uri->IUri_iface);
@@ -5236,6 +5378,7 @@ static HRESULT WINAPI Marshal_ReleaseMarshalData(IMarshal *iface, IStream *pStm)
     Uri *This = impl_from_IMarshal(iface);
     LARGE_INTEGER off;
     DWORD header[2];
+    ULONG read = 0;
     HRESULT hres;
 
     TRACE("(%p)->(%p)\n", This, pStm);
@@ -5243,20 +5386,26 @@ static HRESULT WINAPI Marshal_ReleaseMarshalData(IMarshal *iface, IStream *pStm)
     if(!pStm)
         return E_INVALIDARG;
 
-    hres = IStream_Read(pStm, header, 2*sizeof(DWORD), NULL);
+    hres = IStream_Read(pStm, header, 2*sizeof(DWORD), &read);
     if(FAILED(hres))
         return hres;
+    if(read != 2*sizeof(DWORD))
+        return STG_E_READFAULT;
 
     if(header[1] == MSHCTX_INPROC) {
         struct inproc_marshal_uri data;
 
-        hres = IStream_Read(pStm, data.unk, sizeof(data)-2*sizeof(DWORD), NULL);
+        hres = inproc_marshal_read(pStm, header, &data);
         if(FAILED(hres))
             return hres;
 
         IUri_Release(&data.uri->IUri_iface);
         return S_OK;
     }
+
+    /* The saved form is the header, its body and a two-byte end */
+    if(header[0] < sizeof(header)+2)
+        return STG_E_READFAULT;
 
     off.u.LowPart = header[0]-sizeof(header)-2;
     off.u.HighPart = 0;

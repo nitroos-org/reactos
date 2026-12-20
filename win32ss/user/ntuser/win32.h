@@ -244,6 +244,10 @@ do { \
 } while(0)
 
 
+VOID UserAddStartingProcess(PEPROCESS Process, BOOLEAN IsGui);
+BOOLEAN UserTakeStartingProcess(PEPROCESS Process, PBOOLEAN IsGui);
+BOOLEAN UserGetStartingProcess(PEPROCESS Process, PBOOLEAN IsGui);
+
 #define IntReferenceProcessInfo(ppi) \
     InterlockedIncrement((volatile LONG*)(&(ppi)->RefCount))
 

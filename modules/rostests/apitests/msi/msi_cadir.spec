@@ -12,3 +12,7 @@
 @ stdcall Pause(long)
 @ stdcall EndByDivideByZero(long)
 @ stdcall EndByExitThread(long)
+@ stdcall CheckSxsDependency(long)
+@ stdcall FailInstall(long)
+@ stdcall ReplaceSource(long)
+@ stdcall AddOtherValue(long)
