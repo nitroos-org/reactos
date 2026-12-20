@@ -182,6 +182,7 @@ list(APPEND SOURCE
     MenuUI.c
     MessageBufferCopy.c
     MessageLargeBlock.c
+    MessageCopyDataQuota.c
     MessageLargeCopyData.c
     MessageLargeHooked.c
     MessageMarshal.c
