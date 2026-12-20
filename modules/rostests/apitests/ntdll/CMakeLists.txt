@@ -218,6 +218,7 @@ list(APPEND SOURCE
     NtSetValueKey.c
     NtSetVolumeInformationFile.c
     NtStartProfile.c
+    NtCallerBuffers.c
     NtUnloadDriver.c
     NtUnloadKeyBuffer.c
     NtWriteFile.c

@@ -199,6 +199,7 @@ extern void func_NtSetValueKey(void);
 extern void func_NtSetVolumeInformationFile(void);
 extern void func_NtStartProfile(void);
 extern void func_NtSystemInformation(void);
+extern void func_NtCallerBuffers(void);
 extern void func_NtUnloadDriver(void);
 extern void func_NtUnloadKeyBuffer(void);
 extern void func_NtWriteFile(void);
@@ -552,6 +553,7 @@ const struct test winetest_testlist[] =
     { "NtSetVolumeInformationFile",     func_NtSetVolumeInformationFile },
     { "NtStartProfile",                 func_NtStartProfile },
     { "NtSystemInformation",            func_NtSystemInformation },
+    { "NtCallerBuffers",                func_NtCallerBuffers },
     { "NtUnloadDriver",                 func_NtUnloadDriver },
     { "NtUnloadKeyBuffer",              func_NtUnloadKeyBuffer },
     { "NtWriteFile",                    func_NtWriteFile },
