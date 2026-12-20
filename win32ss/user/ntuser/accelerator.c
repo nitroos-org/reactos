@@ -11,6 +11,9 @@
  */
 
 #include <win32k.h>
+/* The number of entries from which a table is refused */
+#define MAX_ACCEL_ENTRIES 0xFFFF
+
 DBG_DEFAULT_CHANNEL(UserAccel);
 
 #define FVIRT_TBL_END 0x80
@@ -260,6 +263,13 @@ NtUserCreateAcceleratorTable(
     if (Entries == NULL || EntriesCount == 0 ||
         EntriesCount > MAXULONG / sizeof(*Entries))
     {
+        goto Exit; // Return NULL
+    }
+
+    /* A table of 65535 entries or more is refused (measured on Windows 10: 65535 entries, error 87) */
+    if (EntriesCount >= MAX_ACCEL_ENTRIES)
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
         goto Exit; // Return NULL
     }
 
