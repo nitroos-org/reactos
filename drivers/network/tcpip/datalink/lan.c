@@ -1236,6 +1236,10 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
 
         Adapter->Speed = Interface->Speed * 100L;
 
+        /* The routes read from the configuration above were added before the speed was known:
+           their automatic metric follows the speed of the link */
+        RouterUpdateMetricsForInterface(Interface);
+
         /* Get maximum frame size */
         NdisStatus = NDISCall(Adapter,
                               NdisRequestQueryInformation,

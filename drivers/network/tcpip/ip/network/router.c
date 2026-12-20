@@ -377,7 +377,8 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
     PLIST_ENTRY NextEntry;
     PFIB_ENTRY Current;
     UCHAR State;
-    UINT Length, BestLength = 0, MaskLength;
+    UINT Length, BestLength = 0, MaskLength, BestMaskLength = 0, BestMetric = 0;
+    BOOLEAN Better;
     PNEIGHBOR_CACHE_ENTRY NCE, BestNCE = NULL;
 
     TI_DbgPrint(DEBUG_ROUTER, ("Called. Destination (0x%X)\n", Destination));
@@ -400,11 +401,17 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
 	TI_DbgPrint(DEBUG_ROUTER,("This-Route: %s (Sharing %d bits)\n",
 				  A2S(&NCE->Address), Length));
 
-	if(Length >= MaskLength && (Length > BestLength || !BestNCE) &&
+	/* The longer prefix wins. Among routes with the same prefix the lowest metric wins and,
+	   on an equal metric, the route that was added first (as GetBestRoute2 chooses). */
+	Better = !BestNCE || Length > BestLength ||
+	         (Length == BestLength && MaskLength == BestMaskLength && Current->Metric < BestMetric);
+	if(Length >= MaskLength && Better &&
            ((!(State & NUD_STALE) && !(State & NUD_INCOMPLETE)) || !BestNCE)) {
 	    /* This seems to be a better router */
 	    BestNCE    = NCE;
 	    BestLength = Length;
+	    BestMaskLength = MaskLength;
+	    BestMetric = Current->Metric;
 	    TI_DbgPrint(DEBUG_ROUTER,("Route selected\n"));
 	}
 

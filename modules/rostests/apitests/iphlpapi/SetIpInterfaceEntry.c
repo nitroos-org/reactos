@@ -205,7 +205,9 @@ static void CheckRouteMetrics(ULONG Index, ULONG Metric, const char *When)
     {
         MIB_IPFORWARDROW *Route = &Table->table[i];
 
-        if (Route->dwForwardIfIndex != Index || Route->dwForwardMask == 0xffffffff || (Route->dwForwardDest & 0xf0) == 0xe0)
+        /* the default route only: the table of Windows Server 2022 shows an on-link route as 256 plus the
+           interface metric (route2.c), which the legacy table here does not model */
+        if (Route->dwForwardIfIndex != Index || Route->dwForwardDest != 0 || Route->dwForwardMask != 0)
             continue;
         Seen++;
         ok(Route->dwForwardMetric1 == Metric, "%s: route %08lx/%08lx has metric %lu, the interface %lu\n", When,
