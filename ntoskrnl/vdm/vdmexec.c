@@ -274,13 +274,15 @@ VdmpStartExecution(VOID)
     return Status;
 }
 
-VOID
+NTSTATUS
 NTAPI
 VdmEndExecution(IN PKTRAP_FRAME TrapFrame,
                 IN PVDM_TIB VdmTib)
 {
     KIRQL OldIrql;
     CONTEXT Context;
+    ULONG Flags;
+    NTSTATUS Status = STATUS_SUCCESS;
     PAGED_CODE();
 
     /* Sanity check */
@@ -290,48 +292,63 @@ VdmEndExecution(IN PKTRAP_FRAME TrapFrame,
     /* Raise to APC_LEVEL */
     KeRaiseIrql(APC_LEVEL, &OldIrql);
 
-    /* Set success */
-    VdmTib->MonitorContext.Eax = STATUS_SUCCESS;
-
-    /* Make a copy of the monitor context */
-    Context = VdmTib->MonitorContext;
-
-    /* Check if V86 mode was enabled or the trap was edited */
-    if ((Context.EFlags & EFLAGS_V86_MASK) || (Context.SegCs & FRAME_EDITED))
+    /* The data area is user memory: a fault while using it fails the call */
+    _SEH2_TRY
     {
-        /* Switch contexts */
-        VdmSwapContext(TrapFrame, &VdmTib->VdmContext, &Context);
+        /* Set success */
+        VdmTib->MonitorContext.Eax = STATUS_SUCCESS;
 
-        /* Check if VME is supported and V86 mode was enabled */
-        if ((KeI386VirtualIntExtensions) &&
-            (VdmTib->VdmContext.EFlags & EFLAGS_V86_MASK))
+        /* Make a copy of the monitor context */
+        Context = VdmTib->MonitorContext;
+
+        /* Check if V86 mode was enabled or the trap was edited */
+        if ((Context.EFlags & EFLAGS_V86_MASK) || (Context.SegCs & FRAME_EDITED))
         {
-            /* Check for VIF (virtual interrupt) flag state */
-            if (VdmTib->VdmContext.EFlags & EFLAGS_VIF)
+            /* Switch contexts */
+            VdmSwapContext(TrapFrame, &VdmTib->VdmContext, &Context);
+
+            /* Work on one read of the flags */
+            Flags = VdmTib->VdmContext.EFlags;
+
+            /* Check if VME is supported and V86 mode was enabled */
+            if ((KeI386VirtualIntExtensions) &&
+                (Flags & EFLAGS_V86_MASK))
             {
-                /* Set real IF flag */
-                VdmTib->VdmContext.EFlags |= EFLAGS_INTERRUPT_MASK;
+                /* Check for VIF (virtual interrupt) flag state */
+                if (Flags & EFLAGS_VIF)
+                {
+                    /* Set real IF flag */
+                    Flags |= EFLAGS_INTERRUPT_MASK;
+                }
+                else
+                {
+                    /* Remove real IF flag */
+                    Flags &= ~EFLAGS_INTERRUPT_MASK;
+                }
+
+                /* Turn off VIP and VIF */
+                TrapFrame->EFlags &= ~(EFLAGS_VIP | EFLAGS_VIF);
+                Flags &= ~(EFLAGS_VIP | EFLAGS_VIF);
             }
             else
             {
-                /* Remove real IF flag */
-                VdmTib->VdmContext.EFlags &= ~EFLAGS_INTERRUPT_MASK;
+                /* Set the EFLAGS based on our software copy of EFLAGS */
+                Flags = (Flags & ~EFLAGS_INTERRUPT_MASK) |
+                        (*KiNtVdmState & EFLAGS_INTERRUPT_MASK);
             }
 
-            /* Turn off VIP and VIF */
-            TrapFrame->EFlags &= ~(EFLAGS_VIP | EFLAGS_VIF);
-            VdmTib->VdmContext.EFlags &= ~(EFLAGS_VIP | EFLAGS_VIF);
-        }
-        else
-        {
-            /* Set the EFLAGS based on our software copy of EFLAGS */
-            VdmTib->VdmContext.EFlags = (VdmTib->VdmContext.EFlags & ~EFLAGS_INTERRUPT_MASK) |
-                                        (*KiNtVdmState & EFLAGS_INTERRUPT_MASK);
+            VdmTib->VdmContext.EFlags = Flags;
         }
     }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
 
-    /* Lower IRQL and reutrn */
+    /* Lower IRQL and return */
     KeLowerIrql(OldIrql);
+    return Status;
 }
 
 BOOLEAN
@@ -340,6 +357,8 @@ VdmDispatchBop(IN PKTRAP_FRAME TrapFrame)
 {
     PUCHAR Eip;
     PVDM_TIB VdmTib;
+    USHORT Opcode;
+    UCHAR BopNumber;
 
     /* Check if this is from V86 mode */
     if (TrapFrame->EFlags & EFLAGS_V86_MASK)
@@ -348,11 +367,23 @@ VdmDispatchBop(IN PKTRAP_FRAME TrapFrame)
         Eip = (PUCHAR)((TrapFrame->Eip & 0xFFFF) +
                       ((TrapFrame->SegCs & 0xFFFF) << 4));
 
+        /* Read the instruction once; the memory is the process's own */
+        _SEH2_TRY
+        {
+            Opcode = *(PUSHORT)Eip;
+            BopNumber = Eip[2];
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return FALSE);
+        }
+        _SEH2_END;
+
         /* Check if this is a BOP */
-        if (*(PUSHORT)Eip == 0xC4C4)
+        if (Opcode == 0xC4C4)
         {
             /* Check sure its the DOS Bop */
-            if (Eip[2] == 0x50)
+            if (BopNumber == 0x50)
             {
                 /* FIXME: No VDM Support */
                 ASSERT(FALSE);
@@ -361,16 +392,26 @@ VdmDispatchBop(IN PKTRAP_FRAME TrapFrame)
             /* Increase the number of BOP operations */
             VdmBopCount++;
 
-            /* Get the TIB */
-            VdmTib = NtCurrentTeb()->Vdm;
+            /* Get the TIB: it has to be a usable data area */
+            if (!NT_SUCCESS(VdmpGetVdmTib(&VdmTib)))
+                return FALSE;
 
-            /* Fill out a VDM Event */
-            VdmTib->EventInfo.InstructionSize = 3;
-            VdmTib->EventInfo.BopNumber = Eip[2];
-            VdmTib->EventInfo.Event = VdmBop;
+            _SEH2_TRY
+            {
+                /* Fill out a VDM Event */
+                VdmTib->EventInfo.InstructionSize = 3;
+                VdmTib->EventInfo.BopNumber = BopNumber;
+                VdmTib->EventInfo.Event = VdmBop;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                _SEH2_YIELD(return FALSE);
+            }
+            _SEH2_END;
 
             /* End VDM Execution */
-            VdmEndExecution(TrapFrame, VdmTib);
+            if (!NT_SUCCESS(VdmEndExecution(TrapFrame, VdmTib)))
+                return FALSE;
         }
         else
         {
@@ -417,7 +458,7 @@ VdmDispatchPageFault(
         VdmTib->EventInfo.InstructionSize = 0;
 
         /* End VDM Execution */
-        VdmEndExecution(TrapFrame, VdmTib);
+        Status = VdmEndExecution(TrapFrame, VdmTib);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
