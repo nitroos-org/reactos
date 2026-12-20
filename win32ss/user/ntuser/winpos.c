@@ -3708,8 +3708,9 @@ IntDeferWindowPos( HDWP hdwp,
        return NULL;
     }
 
-    if (!(pDWP = (PSMWP)UserGetObject(gHandleTable, hdwp, TYPE_SETWINDOWPOS)))
+    if (!(pDWP = (PSMWP)UserGetObject(gHandleTable, hdwp, TYPE_SETWINDOWPOS)) || pDWP->bEnding)
     {
+       /* not usable while the call that ends it walks the list (window procedures run there) */
        EngSetLastError(ERROR_INVALID_DWP_HANDLE);
        return NULL;
     }
@@ -3746,13 +3747,6 @@ IntDeferWindowPos( HDWP hdwp,
     {
         PCVR newpos;
 
-        /* The array is in use by the walk of an ending call: it is not grown meanwhile */
-        if (pDWP->bEnding)
-        {
-            EngSetLastError(ERROR_INVALID_DWP_HANDLE);
-            retvalue = NULL;
-            goto END;
-        }
         newpos = ExAllocatePoolWithTag(PagedPool, pDWP->ccvrAlloc * 2 * sizeof(CVR), USERTAG_SWP);
         if (!newpos)
         {
