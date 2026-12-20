@@ -11,6 +11,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 #define ESCAPE_REGION_COUNT     0x7FFE5243
 #define ESCAPE_SHELL_HOOK_CHECK 0x7FFE5348
@@ -133,6 +134,7 @@ RegisterLoopThread(LPVOID Param)
 
 START_TEST(ShellHookDesktops)
 {
+    EnableDebugEscapePrivilege();
     HDESK hdeskInput, hdeskThread = GetThreadDesktop(GetCurrentThreadId());
     HANDLE hThread;
     INT First, Before, After;

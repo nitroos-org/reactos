@@ -96,10 +96,15 @@ DC_vFixIsotropicMapping(PDC pdc)
     LONG64 fx, fy;
     LONG s;
     SIZEL szlWindowExt, szlViewportExt;
-    ASSERT(pdc->pdcattr->iMapMode == MM_ISOTROPIC);
 
     /* Get a pointer to the DC_ATTR */
     pdcattr = pdc->pdcattr;
+
+    /* The map mode is written by user mode: read it once and check the copy */
+    if (pdcattr->iMapMode != MM_ISOTROPIC)
+    {
+        return;
+    }
 
     /* Read the extents, we rely on non-null values */
     szlWindowExt = pdcattr->szlWindowExt;

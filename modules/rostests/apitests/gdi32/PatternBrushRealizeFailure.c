@@ -13,6 +13,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 /* Debug builds of win32k only, see GDI_DBG_ESCAPE_FAIL_BRUSH_REALIZE in win32ss/gdi/eng/engobjects.h */
 #define ESCAPE_FAIL_BRUSH_REALIZE 0x7FFE4252
@@ -96,6 +97,7 @@ TestFormat(WORD Bpp)
 
 START_TEST(PatternBrushRealizeFailure)
 {
+    EnableDebugEscapePrivilege();
     static const WORD Formats[] = { 1, 4, 8, 16, 24, 32 };
     ULONG i;
     INT iRet;

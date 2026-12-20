@@ -14,6 +14,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 /* Debug builds of win32k only, see GDI_DBG_ESCAPE_FAIL_FREETYPE_ALLOC in win32ss/gdi/eng/engobjects.h */
 #define ESCAPE_FAIL_FREETYPE_ALLOC 0x7FFE4654
@@ -182,6 +183,7 @@ TestFreshFaces(HDC hdc, PCWSTR File, PCWSTR Family, LONG *pBad)
 
 START_TEST(FreeTypeAllocFailure)
 {
+    EnableDebugEscapePrivilege();
     LOGFONTW lf = { 0 };
     HDC hdc;
     LONG Fired = 0, Bad = 0, f;

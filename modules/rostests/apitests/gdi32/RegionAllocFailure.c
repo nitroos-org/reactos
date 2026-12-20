@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 /* Debug builds of win32k only, see GDI_DBG_ESCAPE_FAIL_REGION_ALLOC in win32ss/gdi/ntgdi/region.h */
 #define ESCAPE_FAIL_REGION_ALLOC 0x7FFE5247
@@ -66,6 +67,7 @@ ArmingThread(LPVOID pv)
 
 START_TEST(RegionAllocFailClip)
 {
+    EnableDebugEscapePrivilege();
     HDC hdc;
     HBITMAP hbmp, hbmpOld;
     HRGN hrgn;
@@ -177,6 +179,7 @@ PumpMessages(void)
 
 START_TEST(RegionAllocFailVis)
 {
+    EnableDebugEscapePrivilege();
     HWND hwnd, hwndChild1, hwndChild2;
     HDC hdc;
     HRGN hrgn;
@@ -277,6 +280,7 @@ SameRegion(HRGN hrgn1, HRGN hrgn2)
 /* A region operation that cannot get its rectangle buffer fails and leaves the destination as it was */
 START_TEST(RegionAllocFailCombine)
 {
+    EnableDebugEscapePrivilege();
     static const INT Modes[] = { RGN_AND, RGN_OR, RGN_XOR, RGN_DIFF };
     HRGN hrgnDst, hrgnSrc, hrgnBefore, hrgnExpected, hrgnOther;
     INT ret, iMode, cFired = 0;

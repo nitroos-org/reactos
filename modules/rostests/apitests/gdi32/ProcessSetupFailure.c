@@ -15,6 +15,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 #define ESCAPE_FAIL_PROCESS_SETUP 0x7FFE5053
 
@@ -99,6 +100,7 @@ RunChild(PCSTR Self, BOOL Armed, ULONG Stage, BOOL InheritDesktop, PBOOL pFired)
 
 START_TEST(ProcessSetupFailure)
 {
+    EnableDebugEscapePrivilege();
     char **argv;
     int argc = winetest_get_mainargs(&argv);
     CHAR Self[MAX_PATH];

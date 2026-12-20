@@ -11,6 +11,7 @@
  */
 
 #include "precomp.h"
+#include <dbgescape.h>
 
 /* Debug builds of win32k only, see GDI_DBG_ESCAPE_FAIL_DEVMODE_ALLOC in win32ss/gdi/eng/ldevobj.h */
 #define ESCAPE_FAIL_DEVMODE_ALLOC 0x7FFE444D
@@ -39,6 +40,7 @@ CountModes(void)
 
 START_TEST(DevmodeAllocFailure)
 {
+    EnableDebugEscapePrivilege();
     DEVMODEW dm;
     DWORD cModes, cAfter;
     LONG n;
