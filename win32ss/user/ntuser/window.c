@@ -4532,6 +4532,17 @@ NtUserSetShellWindowEx(HWND hwndShell, HWND hwndListView)
    }
 
    /*
+    * A call made while another call positions its window (from a window procedure
+    * that runs during that call) is refused.
+    */
+   if (WinStaObject->ShellWindowBeingSet)
+   {
+      ObDereferenceObject(WinStaObject);
+      EngSetLastError(ERROR_ACCESS_DENIED);
+      goto Exit; // Return FALSE
+   }
+
+   /*
     * Test if we are permitted to change the shell window.
     */
    if (WinStaObject->ShellWindow)
@@ -4570,7 +4581,9 @@ NtUserSetShellWindowEx(HWND hwndShell, HWND hwndListView)
    UserRefObjectCo(WndListView, &RefListView);
    WasBottomMost = (WndShell->state2 & WNDS2_BOTTOMMOST) != 0;
    WndShell->state2 |= WNDS2_BOTTOMMOST;
+   WinStaObject->ShellWindowBeingSet = TRUE;
    co_WinPosSetWindowPos(WndShell, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+   WinStaObject->ShellWindowBeingSet = FALSE;
 
    /* That sent messages: either window can have been destroyed, or the shell window set by another thread */
    if ((WndShell->state & WNDS_DESTROYED) || (WndShell->state2 & WNDS2_INDESTROY) ||
