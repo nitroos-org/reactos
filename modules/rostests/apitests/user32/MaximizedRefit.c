@@ -45,7 +45,7 @@ Pump(DWORD Ms)
     MSG Msg;
     DWORD End = GetTickCount() + Ms;
 
-    while (GetTickCount() < End)
+    while ((LONG)(End - GetTickCount()) > 0)
     {
         while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
         {

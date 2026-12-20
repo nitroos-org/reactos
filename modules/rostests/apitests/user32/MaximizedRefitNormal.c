@@ -76,7 +76,9 @@ static BOOL g_Logging;
 static LRESULT CALLBACK
 NormalRefitProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 {
-    if (g_Logging && hWnd == (HWND)GetWindowLongPtrW(hWnd, GWLP_USERDATA) && g_Log.Count < ARRAYSIZE(g_Log.Events))
+    /* only the windows that are maximized are logged: the changes of the others carry other flags */
+    if (g_Logging && hWnd == (HWND)GetWindowLongPtrW(hWnd, GWLP_USERDATA) && IsZoomed(hWnd) &&
+        g_Log.Count < ARRAYSIZE(g_Log.Events))
     {
         if (Msg == WM_WINDOWPOSCHANGING)
         {
@@ -97,7 +99,7 @@ Pump(DWORD Ms)
     MSG Msg;
     DWORD End = GetTickCount() + Ms;
 
-    while (GetTickCount() < End)
+    while ((LONG)(End - GetTickCount()) > 0)
     {
         while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
         {
