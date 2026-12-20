@@ -11,6 +11,7 @@
 extern void func_CustomActionDir(void);
 extern void func_LastErrorRecord(void);
 extern void func_LaunchPipe(void);
+extern void func_MediaLastSequence(void);
 extern void func_MsiExecVersion(void);
 extern void func_MsiPasswordEdit(void);
 extern void func_NoImpersonateAction(void);
@@ -27,6 +28,7 @@ const struct test winetest_testlist[] =
     { "CustomActionDir", func_CustomActionDir },
     { "LastErrorRecord", func_LastErrorRecord },
     { "LaunchPipe", func_LaunchPipe },
+    { "MediaLastSequence", func_MediaLastSequence },
     { "MsiExecVersion", func_MsiExecVersion },
     { "MsiPasswordEdit", func_MsiPasswordEdit },
     { "NoImpersonateAction", func_NoImpersonateAction },
