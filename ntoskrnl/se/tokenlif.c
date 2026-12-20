@@ -1860,6 +1860,11 @@ NtCreateToken(
 
     PreviousMode = ExGetPreviousMode();
 
+    /* Without object attributes the token gets the anonymous impersonation level, as a duplicate made without
+       a quality of service does */
+    RtlZeroMemory(&LocalSecurityQos, sizeof(LocalSecurityQos));
+    LocalSecurityQos.ImpersonationLevel = SecurityAnonymous;
+
     /* Only a caller with the token creation privilege gets any further */
     if (!SeSinglePrivilegeCheck(SeCreateTokenPrivilege, PreviousMode))
     {
