@@ -2377,6 +2377,122 @@ NtGdiCreateDIBSection(
     return hbitmap;
 }
 
+/*
+ * Maps a view of the section a DIB section's bits come from into the current process.
+ * The handle is looked up in the caller's mode: it must name a section in the caller's
+ * own handle table. As measured on Windows 10, the bitmap is made only from a handle with
+ * both read and write mapping access to a read-write section: a handle with read-only or
+ * write-only mapping access is refused, and so is a read-only or copy-on-write section
+ * (the read-write view below cannot be made of it).
+ * The bitmap is drawn into by the engine, so the view must also hold the whole range the
+ * bitmap claims, and every page of it must be committed read-write: an image section, for
+ * one, is mapped at its own size with its own page protections. A view that does not
+ * satisfy this is unmapped and refused.
+ */
+static
+NTSTATUS
+DIB_CheckViewReadWrite(
+    _In_ PVOID Base,
+    _In_ SIZE_T Size)
+{
+    ULONG_PTR Address = (ULONG_PTR)Base;
+    ULONG_PTR End = Address + Size;
+    MEMORY_BASIC_INFORMATION Info;
+    NTSTATUS Status;
+
+    while (Address < End)
+    {
+        Status = ZwQueryVirtualMemory(NtCurrentProcess(),
+                                      (PVOID)Address,
+                                      MemoryBasicInformation,
+                                      &Info,
+                                      sizeof(Info),
+                                      NULL);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        /* Committed, read-write; not read-only, copy-on-write, executable or guarded */
+        if (Info.State != MEM_COMMIT ||
+            (Info.Protect & ~(PAGE_NOCACHE | PAGE_WRITECOMBINE)) != PAGE_READWRITE ||
+            Info.RegionSize == 0)
+        {
+            return STATUS_SECTION_PROTECTION;
+        }
+
+        Address = (ULONG_PTR)Info.BaseAddress + Info.RegionSize;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+DIB_MapCallerSection(
+    _In_ HANDLE hSection,
+    _Inout_ PLARGE_INTEGER SectionOffset,
+    _Inout_ PSIZE_T ViewSize,
+    _Out_ PVOID *ViewBase)
+{
+    const ACCESS_MASK Access = SECTION_MAP_READ | SECTION_MAP_WRITE;
+    const ULONG Protect = PAGE_READWRITE;
+    const SIZE_T Needed = *ViewSize;
+    PVOID SectionObject;
+    HANDLE hKernelSection;
+    NTSTATUS Status;
+
+    *ViewBase = NULL;
+
+    Status = ObReferenceObjectByHandle(hSection,
+                                       Access,
+                                       MmSectionObjectType,
+                                       ExGetPreviousMode(),
+                                       &SectionObject,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* The view is made through a kernel handle to the object that was just
+       checked, so the handle value cannot be replaced meanwhile and the view
+       is created exactly as before */
+    Status = ObOpenObjectByPointer(SectionObject,
+                                   OBJ_KERNEL_HANDLE,
+                                   NULL,
+                                   Access,
+                                   MmSectionObjectType,
+                                   KernelMode,
+                                   &hKernelSection);
+    ObDereferenceObject(SectionObject);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = ZwMapViewOfSection(hKernelSection,
+                                NtCurrentProcess(),
+                                ViewBase,
+                                0,
+                                0,
+                                SectionOffset,
+                                ViewSize,
+                                ViewShare,
+                                0,
+                                Protect);
+    ZwClose(hKernelSection);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* The range the bitmap claims (from the start of the view: the offset part and the bits) */
+    if (*ViewSize < Needed)
+        Status = STATUS_INVALID_VIEW_SIZE;
+    else
+        Status = DIB_CheckViewReadWrite(*ViewBase, Needed);
+
+    if (!NT_SUCCESS(Status))
+    {
+        ZwUnmapViewOfSection(NtCurrentProcess(), *ViewBase);
+        *ViewBase = NULL;
+    }
+    return Status;
+}
+
 HBITMAP
 APIENTRY
 DIB_CreateDIBSection(
@@ -2527,19 +2643,10 @@ DIB_CreateDIBSection(
         SectionOffset.LowPart  = mapOffset;
         SectionOffset.HighPart = 0;
 
-        Status = ZwMapViewOfSection(section,
-                                    NtCurrentProcess(),
-                                    &mapBits,
-                                    0,
-                                    0,
-                                    &SectionOffset,
-                                    &mapSize,
-                                    ViewShare,
-                                    0,
-                                    PAGE_READWRITE);
+        Status = DIB_MapCallerSection(section, &SectionOffset, &mapSize, &mapBits);
         if (!NT_SUCCESS(Status))
         {
-            DPRINT1("ZwMapViewOfSection failed (0x%lx)\n", Status);
+            DPRINT("The caller's section was not mapped (0x%lx)\n", Status);
             EngSetLastError(ERROR_INVALID_PARAMETER);
             return NULL;
         }
