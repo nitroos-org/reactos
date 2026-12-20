@@ -486,6 +486,7 @@ typedef struct tagMSIPACKAGE
     LPWSTR localfile;
     LPWSTR recache_target; /* the registered package this reinstall replaces when it registers the product (RECACHE) */
     LPWSTR recache_source; /* a copy of the bytes this reinstall runs, made at open; RegisterProduct moves it over the registered package */
+    BOOL registration_snapshot; /* the keys of the registration actions are in the undo log */
     BOOL delete_on_close;
 
     INSTALLUILEVEL ui_level;
@@ -1196,6 +1197,9 @@ extern BOOL msi_create_full_path( MSIPACKAGE *, const WCHAR * );
 extern void msi_rollback_record_file( MSIPACKAGE *, const WCHAR * );
 extern void msi_rollback_record_move( MSIPACKAGE *, const WCHAR *, const WCHAR * );
 extern void msi_rollback_record_assembly( MSIPACKAGE *, MSICOMPONENT * );
+extern void msi_rollback_snapshot_key( MSIPACKAGE *, HKEY, BOOL );
+extern void msi_rollback_snapshot_values( MSIPACKAGE *, HKEY, BOOL, const WCHAR * const *, DWORD );
+extern BOOL msi_rollback_recording( MSIPACKAGE * );
 extern void msi_rollback_record_key( MSIPACKAGE *, HKEY, const WCHAR *, REGSAM );
 extern void msi_rollback_record_value( MSIPACKAGE *, HKEY, const WCHAR *, REGSAM, const WCHAR *, const BYTE *, DWORD, DWORD );
 extern void msi_rollback_cleanup_stale( MSIPACKAGE * );

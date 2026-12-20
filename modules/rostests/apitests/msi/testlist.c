@@ -26,6 +26,8 @@ extern void func_MsiReinstallFailed(void);
 extern void func_MsiReinstallGood(void);
 extern void func_MsiReinstallSourceChanged(void);
 extern void func_MsiReinstallCopyFails(void);
+extern void func_MsiReinstallNoRollbackKeys(void);
+extern void func_MsiReinstallSharedValue(void);
 extern void func_NoImpersonateAction(void);
 extern void func_RefusedPackageLog(void);
 extern void func_RemoteRefusal(void);
@@ -59,6 +61,8 @@ const struct test winetest_testlist[] =
     { "MsiReinstallGood", func_MsiReinstallGood },
     { "MsiReinstallSourceChanged", func_MsiReinstallSourceChanged },
     { "MsiReinstallCopyFails", func_MsiReinstallCopyFails },
+    { "MsiReinstallNoRollbackKeys", func_MsiReinstallNoRollbackKeys },
+    { "MsiReinstallSharedValue", func_MsiReinstallSharedValue },
     { "NoImpersonateAction", func_NoImpersonateAction },
     { "RefusedPackageLog", func_RefusedPackageLog },
     { "RemoteRefusal", func_RemoteRefusal },

@@ -410,6 +410,27 @@ UINT WINAPI FailInstall(MSIHANDLE hInstall)
 }
 
 /*
+ * Deferred custom action of the MsiReinstall tests: another product writes a value (named Os2OtherProduct) into a key
+ * of HKLM while the install runs; CustomActionData is the path of the key (the 64-bit view).
+ */
+UINT WINAPI AddOtherValue(MSIHANDLE hInstall)
+{
+    WCHAR szKey[512];
+    DWORD cch = ARRAYSIZE(szKey);
+    HKEY hKey;
+    LONG res;
+
+    if (MsiGetPropertyW(hInstall, L"CustomActionData", szKey, &cch) != ERROR_SUCCESS)
+        return ERROR_INSTALL_FAILURE;
+    res = RegCreateKeyExW(HKEY_LOCAL_MACHINE, szKey, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &hKey, NULL);
+    if (res != ERROR_SUCCESS)
+        return ERROR_INSTALL_FAILURE;
+    res = RegSetValueExW(hKey, L"Os2OtherProduct", 0, REG_SZ, (const BYTE *)L"x", 2 * sizeof(WCHAR));
+    RegCloseKey(hKey);
+    return res == ERROR_SUCCESS ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
+}
+
+/*
  * Immediate custom action of the MsiReinstall tests: puts another package over the file the install was started with
  * (the property CA_PLANT is the file to copy, CA_SOURCE the file it replaces) while the install is running.
  */
