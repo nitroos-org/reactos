@@ -1825,7 +1825,7 @@ cleanup:
 /* A DIB section keeps its bits in the memory of the process that made it: a program that pastes it reads another
    address space there, and after the owner has ended there is nothing to read. The clipboard keeps a bitmap of
    its own for it, made from the packed image, which is what the other formats are made from too. NULL when
-   the handle is no DIB section or the copy cannot be made (the DIB section is then stored as it is). */
+   the handle is no DIB section or the copy cannot be made (a DIB section is then not stored). */
 static HBITMAP FASTCALL
 IntClipCopyDibSection(HANDLE hData, PSIZE_T pcbCharge)
 {
@@ -1898,10 +1898,11 @@ UserSetClipboardData(UINT fmt, HANDLE hData, PSETCLIPBDATA scd)
                 /* The clipboard holds the copy (public already); the DIB section stays the caller's */
                 hStore = hCopy;
             }
-            else
+            else if (!GreSetObjectOwner(hData, GDI_OBJ_HMGR_PUBLIC) && GreBitmapHasUserBits(hData))
             {
-                /* Make bitmap public */
-                GreSetObjectOwner(hData, GDI_OBJ_HMGR_PUBLIC);
+                /* A DIB section stays with its process: when the copy cannot be made nothing is stored */
+                EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                goto cleanup;
             }
         }
 
