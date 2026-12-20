@@ -466,7 +466,8 @@ void set_name_servers( PDHCP_ADAPTER Adapter, struct client_lease *new_lease ) {
         return;
 
 
-    if( new_lease->options[DHO_DOMAIN_NAME_SERVERS].len ) {
+    /* a list has an entry of 4 bytes at least; the entries are len / 4 */
+    if( new_lease->options[DHO_DOMAIN_NAME_SERVERS].len >= (int)sizeof(ULONG) ) {
 
         struct iaddr nameserver;
         char *nsbuf;
@@ -539,23 +540,30 @@ set_domain(PDHCP_ADAPTER Adapter,
         return;
     }
 
-    if (new_lease->options[DHO_DOMAIN_NAME].len)
+    /* the stored option has a NUL after its length: the name is the text up to the first NUL. It is used only when it is a
+       host name (letters, digits, hyphen, underscore, dots) of at most 253 characters; anything else is no domain */
+    if (new_lease->options[DHO_DOMAIN_NAME].len &&
+        new_lease->options[DHO_DOMAIN_NAME].data[0] != '\0' &&
+        strlen((const char *)new_lease->options[DHO_DOMAIN_NAME].data) <= 253 &&
+        res_hnok((const char *)new_lease->options[DHO_DOMAIN_NAME].data))
     {
         DH_DbgPrint(MID_TRACE, ("Setting DhcpDomain: %s\n", new_lease->options[DHO_DOMAIN_NAME].data));
+
+        DWORD DomainSize = (DWORD)strlen((const char *)new_lease->options[DHO_DOMAIN_NAME].data) + 1;
 
         RegSetValueExA(RegKey1,
                        "DhcpDomain",
                        0,
                        REG_SZ,
                        (LPBYTE)new_lease->options[DHO_DOMAIN_NAME].data,
-                       new_lease->options[DHO_DOMAIN_NAME].len);
+                       DomainSize);
 
         RegSetValueExA(RegKey2,
                        "DhcpDomain",
                        0,
                        REG_SZ,
                        (LPBYTE)new_lease->options[DHO_DOMAIN_NAME].data,
-                       new_lease->options[DHO_DOMAIN_NAME].len);
+                       DomainSize);
     }
     else
     {
@@ -2552,6 +2560,11 @@ check_option(struct client_lease *l, int option)
 	case DHO_NETBIOS_DD_SERVER:
 	case DHO_FONT_SERVERS:
 	case DHO_DHCP_SERVER_IDENTIFIER:
+		if (l->options[option].len % (int)sizeof(ULONG))
+		{
+			warning("Invalid IP address list length in option(%d): %d", option, l->options[option].len);
+			return (0);
+		}
 		if (!ipv4addrs(opbuf)) {
                         warning("Invalid IP address in option(%d): %s", option, opbuf);
 			return (0);
