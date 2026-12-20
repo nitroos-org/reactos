@@ -2875,6 +2875,7 @@ NtUserDrawCaptionTemp(
 {
    PWND pWnd = NULL;
    UNICODE_STRING SafeStr = {0};
+   PWCHAR pwszText = NULL;
    NTSTATUS Status = STATUS_SUCCESS;
    RECTL SafeRect;
    BOOL Ret;
@@ -2902,12 +2903,23 @@ NtUserDrawCaptionTemp(
              ProbeForRead( SafeStr.Buffer,
                            SafeStr.Length,
                             sizeof(WCHAR));
+             /* The text is drawn after other calls and is measured and drawn more than once: draw a copy */
+             pwszText = ExAllocatePoolWithTag(PagedPool, SafeStr.Length, TAG_STRING);
+             if (!pwszText)
+                ExRaiseStatus(STATUS_NO_MEMORY);
+             RtlCopyMemory(pwszText, SafeStr.Buffer, SafeStr.Length);
+             SafeStr.Buffer = pwszText;
          }
       }
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
    {
       Status = _SEH2_GetExceptionCode();
+      if (pwszText)
+      {
+         ExFreePoolWithTag(pwszText, TAG_STRING);
+         pwszText = NULL;
+      }
    }
    _SEH2_END;
 
@@ -2941,6 +2953,8 @@ NtUserDrawCaptionTemp(
       Ret = UserDrawCaption(pWnd, hDC, &SafeRect, hFont, hIcon, NULL, uFlags);
    }
 Exit:
+   if (pwszText)
+      ExFreePoolWithTag(pwszText, TAG_STRING);
    UserLeave();
    return Ret;
 }

@@ -328,13 +328,18 @@ VOID FASTCALL
 IntSetSysColors(UINT nColors, CONST INT *Elements, CONST COLORREF *Colors)
 {
     UINT i;
+    INT Index;
+    COLORREF Color;
 
     for (i = 0; i < nColors; i++)
     {
-        if ((UINT)(*Elements) < NUM_SYSCOLORS)
+        /* The arrays are in user memory: each value is read once, the checked index is the one used */
+        Index = *(volatile CONST INT *)Elements;
+        Color = *(volatile CONST COLORREF *)Colors;
+        if ((UINT)Index < NUM_SYSCOLORS)
         {
-            gpsi->argbSystem[*Elements] = *Colors;
-            IntGdiSetSolidBrushColor(gpsi->ahbrSystem[*Elements], *Colors);
+            gpsi->argbSystem[Index] = Color;
+            IntGdiSetSolidBrushColor(gpsi->ahbrSystem[Index], Color);
         }
         Elements++;
         Colors++;

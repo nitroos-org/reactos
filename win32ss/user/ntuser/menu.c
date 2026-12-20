@@ -6711,7 +6711,7 @@ NtUserGetMenuBarInfo(
 {
    PWND pWnd;
    HMENU hMenu;
-   MENUBARINFO kmbi;
+   MENUBARINFO kmbi = {0};
    BOOL Ret = FALSE;
    PPOPUPMENU pPopupMenu;
    USER_REFERENCE_ENTRY Ref;
@@ -6719,6 +6719,8 @@ NtUserGetMenuBarInfo(
    PMENU Menu = NULL;
 
    TRACE("Enter NtUserGetMenuBarInfo\n");
+   /* The padding and the unused bits go to the caller as well */
+   RtlZeroMemory(&kmbi, sizeof(kmbi));
    /* Not shared: the system menu of the window is created here when it has none yet, and a popup menu window is sent a message. */
    UserEnterExclusive();
 
