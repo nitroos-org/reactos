@@ -2711,6 +2711,7 @@ NtUserRegisterClassExWOW(
     RTL_ATOM Ret = (RTL_ATOM)0;
     PPROCESSINFO ppi = GetW32ProcessInfo();
     BOOL Exception = FALSE;
+    PWSTR _SEH2_VOLATILE pMenuNameCopy = NULL;
 
     if (Flags & ~(CSF_ANSIPROC))
     {
@@ -2817,6 +2818,14 @@ NtUserRegisterClassExWOW(
             ProbeForRead(CapturedMenuName.Buffer,
                          CapturedMenuName.Length,
                          sizeof(WCHAR));
+
+            /* The class is built from this copy: the string of the caller is read only here, once */
+            pMenuNameCopy = ExAllocatePoolWithTag(PagedPool | POOL_RAISE_IF_ALLOCATION_FAILURE,
+                                                  CapturedMenuName.Length,
+                                                  USERTAG_CLASS);
+            RtlCopyMemory(pMenuNameCopy, CapturedMenuName.Buffer, CapturedMenuName.Length);
+            CapturedMenuName.Buffer = pMenuNameCopy;
+            CapturedMenuName.MaximumLength = CapturedMenuName.Length;
         }
         else if (CapturedMenuName.Buffer != NULL &&
                  !IS_INTRESOURCE(CapturedMenuName.Buffer))
@@ -2854,6 +2863,11 @@ InvalidParameter:
                                 Flags);
     }
 
+    if (pMenuNameCopy != NULL)
+    {
+        ExFreePoolWithTag(pMenuNameCopy, USERTAG_CLASS);
+    }
+
     if (!Ret)
     {
        TRACE("NtUserRegisterClassExWOW Null Return!\n");
@@ -2875,6 +2889,7 @@ IntNtUserSetClassLongPtr(HWND hWnd,
     PWND Window;
     ULONG_PTR Ret = 0;
     USER_REFERENCE_ENTRY Ref;
+    PWSTR _SEH2_VOLATILE pValueCopy = NULL;
 
     UserEnterExclusive();
 
@@ -2921,6 +2936,14 @@ IntNtUserSetClassLongPtr(HWND hWnd,
                     ProbeForRead(Value.Buffer,
                                  Value.Length,
                                  sizeof(WCHAR));
+
+                    /* The string of the caller is read only here, once; the class is changed from the copy */
+                    pValueCopy = ExAllocatePoolWithTag(PagedPool | POOL_RAISE_IF_ALLOCATION_FAILURE,
+                                                       Value.Length,
+                                                       USERTAG_CLASS);
+                    RtlCopyMemory(pValueCopy, Value.Buffer, Value.Length);
+                    Value.Buffer = pValueCopy;
+                    Value.MaximumLength = Value.Length;
                 }
                 else
                 {
@@ -2960,6 +2983,11 @@ InvalidParameter:
             SetLastNtError(_SEH2_GetExceptionCode());
         }
         _SEH2_END;
+
+        if (pValueCopy != NULL)
+        {
+            ExFreePoolWithTag(pValueCopy, USERTAG_CLASS);
+        }
 
         UserDerefObjectCo(Window);
     }
