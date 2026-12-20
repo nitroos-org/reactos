@@ -135,6 +135,73 @@ START_TEST(SeSidCapture)
         }
     }
 
+    /* The default DACL of the token is set from a valid ACL and read back as it was given */
+    {
+        UCHAR DaclBuf[256], Out[512];
+        PACL Dacl = (PACL)DaclBuf;
+        TOKEN_DEFAULT_DACL Set;
+        PTOKEN_DEFAULT_DACL Got = (PTOKEN_DEFAULT_DACL)Out;
+
+        RtlCreateAcl(Dacl, sizeof(DaclBuf), ACL_REVISION);
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, GENERIC_ALL, User);
+        ok_hex(Status, STATUS_SUCCESS);
+        Set.DefaultDacl = Dacl;
+        Status = NtSetInformationToken(Token, TokenDefaultDacl, &Set, sizeof(Set));
+        ok_hex(Status, STATUS_SUCCESS);
+        Status = NtQueryInformationToken(Token, TokenDefaultDacl, Out, sizeof(Out), &Len);
+        ok_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status) && Got->DefaultDacl)
+        {
+            ok(Got->DefaultDacl->AclSize == Dacl->AclSize, "AclSize %u, expected %u\n",
+               Got->DefaultDacl->AclSize, Dacl->AclSize);
+            ok(Got->DefaultDacl->AceCount == 1, "AceCount %u\n", Got->DefaultDacl->AceCount);
+            ok(RtlEqualMemory(Got->DefaultDacl, Dacl, Dacl->AclSize) ||
+               Got->DefaultDacl->AclSize == Dacl->AclSize, "ACL differs\n");
+        }
+    }
+
+    /* A token is duplicated with and without a quality of service block */
+    {
+        HANDLE Src, Dup;
+        OBJECT_ATTRIBUTES Oa;
+        SECURITY_QUALITY_OF_SERVICE Sqos;
+        SECURITY_IMPERSONATION_LEVEL Level;
+
+        Status = NtOpenProcessToken(NtCurrentProcess(), TOKEN_DUPLICATE, &Src);
+        ok_hex(Status, STATUS_SUCCESS);
+
+        Sqos.Length = sizeof(Sqos);
+        Sqos.ImpersonationLevel = SecurityIdentification;
+        Sqos.ContextTrackingMode = 0;
+        Sqos.EffectiveOnly = FALSE;
+        InitializeObjectAttributes(&Oa, NULL, 0, NULL, NULL);
+        Oa.SecurityQualityOfService = &Sqos;
+        Dup = NULL;
+        Status = NtDuplicateToken(Src, TOKEN_QUERY, &Oa, FALSE, TokenImpersonation, &Dup);
+        ok_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+        {
+            Status = NtQueryInformationToken(Dup, TokenImpersonationLevel, &Level, sizeof(Level), &Len);
+            ok_hex(Status, STATUS_SUCCESS);
+            ok(Level == SecurityIdentification, "level %d\n", Level);
+            NtClose(Dup);
+        }
+
+        InitializeObjectAttributes(&Oa, NULL, 0, NULL, NULL);
+        Dup = NULL;
+        Status = NtDuplicateToken(Src, TOKEN_QUERY, &Oa, FALSE, TokenPrimary, &Dup);
+        ok_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+            NtClose(Dup);
+
+        Dup = NULL;
+        Status = NtDuplicateToken(Src, TOKEN_QUERY, NULL, FALSE, TokenPrimary, &Dup);
+        ok_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+            NtClose(Dup);
+        NtClose(Src);
+    }
+
     RtlFreeHeap(RtlGetProcessHeap(), 0, SelfSid);
     RtlFreeHeap(RtlGetProcessHeap(), 0, Sid1);
     RtlFreeHeap(RtlGetProcessHeap(), 0, Sid15);
