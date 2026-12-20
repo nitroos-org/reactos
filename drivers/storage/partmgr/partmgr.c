@@ -1127,6 +1127,7 @@ FdoIoctlDiskSetDriveLayout(
     else
     {
         FdoExtension->LayoutValid = FALSE;
+        ExFreePool(layoutEx);
     }
 
     PartMgrReleaseLayoutLock(FdoExtension);
@@ -1146,6 +1147,13 @@ FdoIoctlDiskSetDriveLayout(
                                            &notification,
                                            NULL,
                                            NULL);
+
+    // a failed write is reported
+    if (!NT_SUCCESS(status))
+    {
+        Irp->IoStatus.Information = 0;
+        return status;
+    }
 
     // the I/O manager copies Information bytes to the caller's output buffer:
     // report the layout only to a caller that gave room for it
@@ -1300,9 +1308,15 @@ FdoIoctlDiskSetDriveLayoutEx(
                                            NULL,
                                            NULL);
 
+    // a failed write is reported, for either partition style
+    if (!NT_SUCCESS(status))
+    {
+        Irp->IoStatus.Information = 0;
+        return status;
+    }
+
     if (isGpt)
     {
-        // a failed write is reported
         Irp->IoStatus.Information = returnLayout ? layoutSize : 0;
         return status;
     }
