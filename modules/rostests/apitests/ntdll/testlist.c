@@ -202,6 +202,7 @@ extern void func_NtSystemInformation(void);
 extern void func_NtUnloadDriver(void);
 extern void func_NtUnloadKeyBuffer(void);
 extern void func_NtWriteFile(void);
+extern void func_SeSidCapture(void);
 extern void func_PagerBasic(void);
 extern void func_RtlAllocateHeap(void);
 extern void func_RtlBitmapApi(void);
@@ -555,6 +556,7 @@ const struct test winetest_testlist[] =
     { "NtUnloadDriver",                 func_NtUnloadDriver },
     { "NtUnloadKeyBuffer",              func_NtUnloadKeyBuffer },
     { "NtWriteFile",                    func_NtWriteFile },
+    { "SeSidCapture",                   func_SeSidCapture },
     { "PagerBasic",                     func_PagerBasic },
     { "RtlAllocateHeap",                func_RtlAllocateHeap },
     { "RtlBitmapApi",                   func_RtlBitmapApi },
