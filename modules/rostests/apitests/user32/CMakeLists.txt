@@ -76,6 +76,7 @@ list(APPEND SOURCE
     NestedShellWindow.c
     EndTask.c
     EnumDisplayDevices.c
+    UserMemorySpi.c
     EnumDisplaySettings.c
     EnumDisplaySettingsThreads.c
     ExitWindowsEx.c
@@ -97,6 +98,8 @@ list(APPEND SOURCE
     OwnerDuringDestroy.c
     GetSystemMetrics.c
     UserMemoryMisc.c
+    ProbeFollowups.c
+    ProbeFollowupsB.c
     GetUpdatedClipboardFormats.c
     GetUserObjectInformation.c
     GetWindowPlacement.c

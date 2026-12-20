@@ -1646,8 +1646,10 @@ IntSetMenuItemInfo(PMENU MenuObject, PITEM MenuItem, PROSMENUITEMINFO lpmii, PUN
              return FALSE;
          }
 
-         Source.Length = Source.MaximumLength = (USHORT)(lpmii->cch * sizeof(WCHAR));
-         Source.Buffer = lpmii->dwTypeData;
+         /* The text is the kernel's copy of the caption, as long as the item says and the caption has */
+         Source.Length = (USHORT)min(lpmii->cch * sizeof(WCHAR), lpstr->Length);
+         Source.MaximumLength = Source.Length;
+         Source.Buffer = lpstr->Buffer;
 
          MenuItem->lpstr.Buffer = DesktopHeapAlloc( MenuObject->head.rpdesk, Source.Length + sizeof(WCHAR));
          if(MenuItem->lpstr.Buffer != NULL)
@@ -5972,12 +5974,15 @@ UserMenuItemInfo(
       EngSetLastError(ERROR_INVALID_PARAMETER);
       return FALSE;
    }
+   RtlZeroMemory(&ItemInfo, sizeof(ItemInfo));
    Status = MmCopyFromCaller(&ItemInfo, UnsafeItemInfo, Size);
    if (! NT_SUCCESS(Status))
    {
       SetLastNtError(Status);
       return FALSE;
    }
+   /* The size that was checked is the size of the record, not the one the copy holds */
+   ItemInfo.cbSize = Size;
    /* If this is a pre-0x0500 _WIN32_WINNT MENUITEMINFOW, you can't
       set/get hbmpItem */
    if (FIELD_OFFSET(MENUITEMINFOW, hbmpItem) == Size
@@ -6035,17 +6040,20 @@ UserMenuInfo(
       SetLastNtError(Status);
       return FALSE;
    }
-   if ( Size < sizeof(MENUINFO) || Size > sizeof(ROSMENUINFO) )
+   if ( Size != sizeof(MENUINFO) && Size != sizeof(ROSMENUINFO) )
    {
       EngSetLastError(ERROR_INVALID_PARAMETER);
       return FALSE;
    }
+   RtlZeroMemory(&MenuInfo, sizeof(MenuInfo));
    Status = MmCopyFromCaller(&MenuInfo, UnsafeMenuInfo, Size);
    if (! NT_SUCCESS(Status))
    {
       SetLastNtError(Status);
       return FALSE;
    }
+   /* The size that was checked is the size of the record, not the one the copy holds */
+   MenuInfo.cbSize = Size;
 
    if(SetOrGet)
    {
@@ -7415,6 +7423,7 @@ NtUserThunkedMenuItemInfo(
    NTSTATUS Status;
    UNICODE_STRING lstrCaption = { 0 };
    BOOL Ret = FALSE;
+   BOOL bCaption = FALSE;
 
    TRACE("Enter NtUserThunkedMenuItemInfo\n");
 
@@ -7425,8 +7434,23 @@ NtUserThunkedMenuItemInfo(
       goto Cleanup; // Return FALSE
    }
 
-   /* Check if we got a Caption */
-   if (lpszCaption && lpszCaption->Buffer)
+   /* Check if we got a Caption: the header is in the memory of the caller */
+   if (lpszCaption)
+   {
+      _SEH2_TRY
+      {
+         ProbeForRead(lpszCaption, sizeof(UNICODE_STRING), 1);
+         bCaption = (lpszCaption->Buffer != NULL);
+      }
+      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      {
+         SetLastNtError(_SEH2_GetExceptionCode());
+         _SEH2_YIELD(goto Cleanup); // Return FALSE
+      }
+      _SEH2_END;
+   }
+
+   if (bCaption)
    {
       /* Copy the string to kernel mode */
       Status = ProbeAndCaptureUnicodeString( &lstrCaption,

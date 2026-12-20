@@ -1533,12 +1533,19 @@ NtUserGetClipboardFormatName(UINT fmt, LPWSTR lpszFormatName, INT cchMaxCount)
 
     _SEH2_TRY
     {
+        WCHAR awcName[256]; /* atom names have at most 255 characters */
+        ULONG cbName;
+
         ProbeForWrite(lpszFormatName, cchMaxCount * sizeof(WCHAR), 1);
 
-        iRet = IntGetAtomName((RTL_ATOM)fmt,
-                              lpszFormatName,
-                              cchMaxCount * sizeof(WCHAR));
-        iRet /= sizeof(WCHAR);
+        /* The atom table is queried into a buffer of the kernel; the name is copied to the caller afterwards */
+        cbName = min((ULONG)cchMaxCount * sizeof(WCHAR), sizeof(awcName));
+        cbName = IntGetAtomName((RTL_ATOM)fmt, awcName, cbName);
+        if (cbName != 0)
+        {
+            RtlCopyMemory(lpszFormatName, awcName, cbName + sizeof(WCHAR));
+        }
+        iRet = cbName / sizeof(WCHAR);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {

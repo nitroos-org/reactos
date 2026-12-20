@@ -720,8 +720,8 @@ NtGdiPolyPolyDraw( IN HDC hDC,
                 break;
             }
             /* From Wine 10.0 dlls/win32u/painting.c NtGdiPolyPolyDraw
-             * UnsafeCounts[0] must be 3 * n + 1 (where n >= 1) */
-            if (Count == 1 && UnsafeCounts[0] != 1 && UnsafeCounts[0] % 3 == 1)
+             * the count must be 3 * n + 1 (where n >= 1) */
+            if (Count == 1 && SafeCounts[0] != 1 && SafeCounts[0] % 3 == 1)
             {
                 /* The first point is the current position (gdi32 prepends it): the curve starts at the DC's own
                    current position, the points after it are the control and end points */

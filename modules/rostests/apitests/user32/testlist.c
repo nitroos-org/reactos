@@ -104,6 +104,7 @@ extern void func_EmptyClipboard(void);
 extern void func_CbStateShell(void);
 extern void func_NestedShellWindow(void);
 extern void func_EnumDisplayDevices(void);
+extern void func_UserMemorySpi(void);
 extern void func_EnumDisplaySettings(void);
 extern void func_EnumDisplaySettingsThreads(void);
 extern void func_EndTask(void);
@@ -126,6 +127,8 @@ extern void func_GetSetWindowInt(void);
 extern void func_OwnerDuringDestroy(void);
 extern void func_GetSystemMetrics(void);
 extern void func_UserMemoryMisc(void);
+extern void func_ProbeFollowups(void);
+extern void func_ProbeFollowupsB(void);
 extern void func_GetUpdatedClipboardFormats(void);
 extern void func_GetUserObjectInformation(void);
 extern void func_GetWindowPlacement(void);
@@ -446,6 +449,7 @@ const struct test winetest_testlist[] =
     { "CbStateShell", func_CbStateShell },
     { "NestedShellWindow", func_NestedShellWindow },
     { "EnumDisplayDevices", func_EnumDisplayDevices },
+    { "UserMemorySpi", func_UserMemorySpi },
     { "EnumDisplaySettings", func_EnumDisplaySettings },
     { "EnumDisplaySettingsThreads", func_EnumDisplaySettingsThreads },
     { "EndTask", func_EndTask },
@@ -468,6 +472,8 @@ const struct test winetest_testlist[] =
     { "OwnerDuringDestroy", func_OwnerDuringDestroy },
     { "GetSystemMetrics", func_GetSystemMetrics },
     { "UserMemoryMisc", func_UserMemoryMisc },
+    { "ProbeFollowups", func_ProbeFollowups },
+    { "ProbeFollowupsB", func_ProbeFollowupsB },
     { "GetUpdatedClipboardFormats", func_GetUpdatedClipboardFormats },
     { "GetUserObjectInformation", func_GetUserObjectInformation },
     { "GetWindowPlacement", func_GetWindowPlacement },

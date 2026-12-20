@@ -713,6 +713,21 @@ SpiSetWallpaper(PVOID pvParam, FLONG fl)
         return 0;
     }
 
+    /* The name is in user memory: check its range before it is read */
+    if (fl & SPIF_PROTECT)
+    {
+        _SEH2_TRY
+        {
+            ProbeForRead(ustr.Buffer, ustr.Length, sizeof(UCHAR));
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            SetLastNtError(_SEH2_GetExceptionCode());
+            _SEH2_YIELD(return 0);
+        }
+        _SEH2_END;
+    }
+
     /* Copy the string buffer name */
     bResult = SpiMemCopy(gspv.awcWallpaper, ustr.Buffer, ustr.Length, fl & SPIF_PROTECT);
     if (!bResult)
@@ -2007,8 +2022,14 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
     return 0;
 }
 
+/* Probes the buffer of an action; returns its size and direction, too */
 static BOOL
-SpiGetSetProbeBuffer(UINT uiAction, UINT uiParam, PVOID pvParam)
+SpiGetSetProbeBuffer(
+    UINT uiAction,
+    UINT uiParam,
+    PVOID pvParam,
+    PULONG pcbSize,
+    PBOOL pbToUser)
 {
     BOOL bToUser = TRUE;
     ULONG cbSize = 0;
@@ -2090,6 +2111,11 @@ SpiGetSetProbeBuffer(UINT uiAction, UINT uiParam, PVOID pvParam)
             if (pvParam) cbSize = sizeof(INT);
             break;
 
+        case SPI_GETWINARRANGING:
+        case SPI_GETDOCKMOVING:
+            cbSize = sizeof(INT);
+            break;
+
         case SPI_GETMOUSE:
             cbSize = 3 * sizeof(INT);
             break;
@@ -2163,6 +2189,11 @@ SpiGetSetProbeBuffer(UINT uiAction, UINT uiParam, PVOID pvParam)
             cbSize = sizeof(AUDIODESCRIPTION);
             break;
 #endif
+
+        case SPI_SETDESKWALLPAPER:
+            if (pvParam) cbSize = sizeof(UNICODE_STRING);
+            bToUser = FALSE;
+            break;
 
         case SPI_SETMOUSE:
             cbSize = 3 * sizeof(INT);
@@ -2245,8 +2276,7 @@ SpiGetSetProbeBuffer(UINT uiAction, UINT uiParam, PVOID pvParam)
             break;
 
         case SPI_SETMOUSESPEED:
-            cbSize = sizeof(INT);
-            bToUser = FALSE;
+            /* The speed itself is in pvParam, not a pointer: nothing to probe or copy */
             break;
     }
 
@@ -2270,6 +2300,8 @@ SpiGetSetProbeBuffer(UINT uiAction, UINT uiParam, PVOID pvParam)
         _SEH2_END;
     }
 
+    *pcbSize = cbSize;
+    *pbToUser = bToUser;
     return TRUE;
 }
 
@@ -2395,6 +2427,101 @@ SpiIsSetAction(UINT uiAction, PVOID pvParam)
     }
 }
 
+/*
+ * Runs an action whose parameter is in user memory. The buffer is probed and copied into
+ * kernel memory once, the action works on the copy, and the result is copied out.
+ */
+static
+DECLSPEC_NOINLINE
+ULONG_PTR
+SpiGetSetUserBuffer(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
+{
+    ULONG_PTR ulResult;
+    ULONG cbSize = 0;
+    BOOL bToUser = FALSE;
+    PVOID pvUserParam = pvParam;
+    /* The largest buffer: the metrics structures, or a wallpaper name */
+    union
+    {
+        ULONGLONG ullAlign;
+        UCHAR ab[(MAX_PATH + 1) * sizeof(WCHAR) + 16];
+    } Buffer;
+
+    C_ASSERT(sizeof(NONCLIENTMETRICSW) <= sizeof(Buffer.ab));
+
+    if (!SpiGetSetProbeBuffer(uiAction, uiParam, pvParam, &cbSize, &bToUser))
+    {
+        EngSetLastError(ERROR_NOACCESS);
+        return 0;
+    }
+
+    if (cbSize != 0)
+    {
+        BOOL bCopied = TRUE;
+
+        if (cbSize > sizeof(Buffer.ab))
+        {
+            EngSetLastError(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+
+        RtlZeroMemory(&Buffer, sizeof(Buffer));
+        _SEH2_TRY
+        {
+            RtlCopyMemory(Buffer.ab, pvUserParam, cbSize);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            bCopied = FALSE;
+        }
+        _SEH2_END;
+
+        if (!bCopied)
+        {
+            EngSetLastError(ERROR_NOACCESS);
+            return 0;
+        }
+        pvParam = Buffer.ab;
+    }
+
+    /* Do the actual operation */
+    ulResult = SpiGetSet(uiAction, uiParam, pvParam, fl);
+
+    if (cbSize != 0 && ulResult != 0)
+    {
+        BOOL bCopied = TRUE;
+
+        _SEH2_TRY
+        {
+            if (bToUser)
+            {
+                RtlCopyMemory(pvUserParam, Buffer.ab, cbSize);
+            }
+            else if (uiAction == SPI_SETNONCLIENTMETRICS ||
+                     uiAction == SPI_SETMINIMIZEDMETRICS ||
+                     uiAction == SPI_SETICONMETRICS)
+            {
+                /* These give the size of the structure back to the caller */
+                ProbeForWrite(pvUserParam, sizeof(UINT), sizeof(UCHAR));
+                *(PUINT)pvUserParam = *(PUINT)Buffer.ab;
+            }
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            bCopied = FALSE;
+        }
+        _SEH2_END;
+
+        if (bToUser && !bCopied)
+        {
+            EngSetLastError(ERROR_NOACCESS);
+            return 0;
+        }
+    }
+
+    return ulResult;
+}
+
 BOOL
 FASTCALL
 UserSystemParametersInfo(
@@ -2424,17 +2551,19 @@ UserSystemParametersInfo(
         //return FALSE;
     }
 
-    if ((fWinIni & SPIF_PROTECT) && !SpiGetSetProbeBuffer(uiAction, uiParam, pvParam))
-    {
-        EngSetLastError(ERROR_NOACCESS);
-        return FALSE;
-    }
-
     /* The work areas before: the windows are placed again only when the work area of the monitor that was set changed */
     stampBefore = (uiAction == SPI_SETWORKAREA) ? UserGetWorkAreasStamp() : 0;
 
-    /* Do the actual operation */
-    ulResult = SpiGetSet(uiAction, uiParam, pvParam, fWinIni);
+    if (fWinIni & SPIF_PROTECT)
+    {
+        /* The parameter is in user memory */
+        ulResult = SpiGetSetUserBuffer(uiAction, uiParam, pvParam, fWinIni);
+    }
+    else
+    {
+        /* Do the actual operation */
+        ulResult = SpiGetSet(uiAction, uiParam, pvParam, fWinIni);
+    }
 
     /* Did we change something? */
     if (ulResult > 1)
