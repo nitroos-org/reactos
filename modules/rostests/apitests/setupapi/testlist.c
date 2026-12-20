@@ -16,6 +16,7 @@ extern void func_SetupDiGetDeviceProperty(void);
 extern void func_SetupDiGetDeviceRegistryProperty(void);
 extern void func_SetupDiInstallClassExA(void);
 extern void func_SetupInstallServicesFromInfSectionEx(void);
+extern void func_SetupOpenInfFileClass(void);
 extern void func_CM_MapCrToErr(void);
 extern void func_CM_PowerScheme(void);
 extern void func_CM_Get_DevNode_Property_Keys(void);
@@ -42,6 +43,7 @@ const struct test winetest_testlist[] =
     { "SetupDiGetDeviceRegistryProperty", func_SetupDiGetDeviceRegistryProperty },
     { "SetupDiInstallClassExA", func_SetupDiInstallClassExA },
     { "SetupInstallServicesFromInfSectionEx", func_SetupInstallServicesFromInfSectionEx },
+    { "SetupOpenInfFileClass", func_SetupOpenInfFileClass },
     { "CM_MapCrToErr", func_CM_MapCrToErr },
     { "CM_PowerScheme", func_CM_PowerScheme },
     { "CM_Get_DevNode_Property_Keys", func_CM_Get_DevNode_Property_Keys },
