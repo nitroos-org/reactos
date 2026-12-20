@@ -96,6 +96,7 @@ extern void func_ConsoleClipText(void);
 extern void func_DisplayModeCycle(void);
 extern void func_EmptyClipboard(void);
 extern void func_CbStateShell(void);
+extern void func_NestedShellWindow(void);
 extern void func_EnumDisplayDevices(void);
 extern void func_EnumDisplaySettings(void);
 extern void func_EnumDisplaySettingsThreads(void);
@@ -417,6 +418,7 @@ const struct test winetest_testlist[] =
     { "DisplayModeCycle", func_DisplayModeCycle },
     { "EmptyClipboard", func_EmptyClipboard },
     { "CbStateShell", func_CbStateShell },
+    { "NestedShellWindow", func_NestedShellWindow },
     { "EnumDisplayDevices", func_EnumDisplayDevices },
     { "EnumDisplaySettings", func_EnumDisplaySettings },
     { "EnumDisplaySettingsThreads", func_EnumDisplaySettingsThreads },

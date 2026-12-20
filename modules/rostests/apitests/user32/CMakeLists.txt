@@ -67,6 +67,7 @@ list(APPEND SOURCE
     DisplayModeCycle.c
     EmptyClipboard.c
     CbStateShell.c
+    NestedShellWindow.c
     EndTask.c
     EnumDisplayDevices.c
     EnumDisplaySettings.c
