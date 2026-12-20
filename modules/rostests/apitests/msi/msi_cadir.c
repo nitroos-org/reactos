@@ -444,3 +444,68 @@ UINT WINAPI ReplaceSource(MSIHANDLE hInstall)
         return ERROR_INSTALL_FAILURE;
     return CopyFileW(szPlant, szSource, FALSE) ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
 }
+
+/*
+ * Immediate custom action of the TemporaryInsertTime test: ITERATIONS (property TI_ITER) times OpenView on the table of
+ * property TI_TABLE, Execute, two MsiViewModify(INSERT_TEMPORARY) of new keys, close. Results in properties TI_FAIL
+ * (failed calls), TI_TOTAL_US (the whole loop), TI_MOD_US (the average of one MsiViewModify) and TI_MOD_MAX_US.
+ */
+UINT WINAPI TimeTempInserts(MSIHANDLE hInstall)
+{
+    WCHAR szTable[64], szQuery[128], szText[32], szKey[32];
+    DWORD cch;
+    LARGE_INTEGER Freq, Start, End, t0, t1;
+    LONGLONG ModTotal = 0, ModMax = 0;
+    MSIHANDLE hDatabase, hView, hRecord;
+    UINT Iterations, i, j, Fail = 0;
+
+    cch = ARRAYSIZE(szText);
+    if (MsiGetPropertyW(hInstall, L"TI_ITER", szText, &cch) != ERROR_SUCCESS || !(Iterations = _wtoi(szText)))
+        Iterations = 448;
+    cch = ARRAYSIZE(szTable);
+    if (MsiGetPropertyW(hInstall, L"TI_TABLE", szTable, &cch) != ERROR_SUCCESS || !szTable[0])
+        return ERROR_INSTALL_FAILURE;
+    swprintf(szQuery, ARRAYSIZE(szQuery), L"SELECT `Key`, `Value` FROM `%s`", szTable);
+    hDatabase = MsiGetActiveDatabase(hInstall);
+    if (!hDatabase)
+        return ERROR_INSTALL_FAILURE;
+    hRecord = MsiCreateRecord(2);
+    QueryPerformanceFrequency(&Freq);
+    QueryPerformanceCounter(&Start);
+    for (i = 0; i < Iterations; i++)
+    {
+        hView = 0;
+        if (MsiDatabaseOpenViewW(hDatabase, szQuery, &hView) != ERROR_SUCCESS || MsiViewExecute(hView, 0) != ERROR_SUCCESS)
+        {
+            Fail++;
+            MsiCloseHandle(hView);
+            continue;
+        }
+        for (j = 0; j < 2; j++)
+        {
+            swprintf(szKey, ARRAYSIZE(szKey), L"ti%u_%u", i, j);
+            MsiRecordSetStringW(hRecord, 1, szKey);
+            MsiRecordSetStringW(hRecord, 2, L"value");
+            QueryPerformanceCounter(&t0);
+            if (MsiViewModify(hView, MSIMODIFY_INSERT_TEMPORARY, hRecord) != ERROR_SUCCESS)
+                Fail++;
+            QueryPerformanceCounter(&t1);
+            ModTotal += t1.QuadPart - t0.QuadPart;
+            if (t1.QuadPart - t0.QuadPart > ModMax)
+                ModMax = t1.QuadPart - t0.QuadPart;
+        }
+        MsiCloseHandle(hView);
+    }
+    QueryPerformanceCounter(&End);
+    swprintf(szText, ARRAYSIZE(szText), L"%u", Fail);
+    MsiSetPropertyW(hInstall, L"TI_FAIL", szText);
+    swprintf(szText, ARRAYSIZE(szText), L"%I64d", (End.QuadPart - Start.QuadPart) * 1000000 / Freq.QuadPart);
+    MsiSetPropertyW(hInstall, L"TI_TOTAL_US", szText);
+    swprintf(szText, ARRAYSIZE(szText), L"%I64d", ModTotal * 1000000 / Freq.QuadPart / (2 * Iterations));
+    MsiSetPropertyW(hInstall, L"TI_MOD_US", szText);
+    swprintf(szText, ARRAYSIZE(szText), L"%I64d", ModMax * 1000000 / Freq.QuadPart);
+    MsiSetPropertyW(hInstall, L"TI_MOD_MAX_US", szText);
+    MsiCloseHandle(hRecord);
+    MsiCloseHandle(hDatabase);
+    return ERROR_SUCCESS;
+}
