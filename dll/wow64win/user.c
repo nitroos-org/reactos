@@ -330,6 +330,9 @@ static BOOL GuestPointerAllowed(const ULONG *a, BOOL Async)
     if (a[1] == 0x0283 /* WM_IME_CONTROL */ &&
         (a[5] == FNID_SENDMESSAGE || a[5] == FNID_SENDMESSAGEFF || a[5] == FNID_SENDMESSAGEWTOOPTION))
         return TRUE;
+    /* WM_MDICREATE to a window of another process: win32k decides on the bitness of the receiver and refuses the send
+     * without reading the record, so the guest pointer travels on */
+    if (a[1] == WM_MDICREATE && Waits) return TRUE;
     RtlSetLastWin32Error(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
 }
