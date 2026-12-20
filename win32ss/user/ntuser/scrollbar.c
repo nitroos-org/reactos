@@ -1222,7 +1222,8 @@ NtUserSBGetParms(
    USER_REFERENCE_ENTRY Ref;
 
    TRACE("Enter NtUserGetScrollInfo\n");
-   UserEnterShared();
+   /* Exclusive: the window reference count is not changed atomically */
+   UserEnterExclusive();
 
    _SEH2_TRY
    {

@@ -398,7 +398,8 @@ NtUserTranslateAccelerator(
 
     TRACE("NtUserTranslateAccelerator(hWnd %p, hAccel %p, Message %p)\n",
           hWnd, hAccel, pUnsafeMessage);
-    UserEnterShared();
+    /* Exclusive: objects are referenced and messages are sent below */
+    UserEnterExclusive();
 
     if (hWnd == NULL)
     {
@@ -443,16 +444,20 @@ NtUserTranslateAccelerator(
 
     /* FIXME: Associate AcceleratorTable with the current thread */
 
-    for (i = 0; i < Accel->Count; i++)
+    /* A message sent below can destroy the table: use a copy of the entry, and look at the
+       table again for the next one */
+    for (i = 0; Accel->Table != NULL && i < Accel->Count; i++)
     {
-        if (co_IntTranslateAccelerator(Window, &Message, &Accel->Table[i]))
+        ACCEL Entry = Accel->Table[i];
+
+        if (co_IntTranslateAccelerator(Window, &Message, &Entry))
         {
             Ret = 1;
             break;
         }
 
         /* Undocumented feature... */
-        if (Accel->Table[i].fVirt & FVIRT_TBL_END)
+        if (Entry.fVirt & FVIRT_TBL_END)
             break;
     }
 
