@@ -48,6 +48,7 @@ int bad_options_max = 5;
 
 void	parse_options(struct packet *);
 void	parse_option_buffer(struct packet *, unsigned char *, int);
+static void	drop_misfit_options(struct packet *);
 int	store_options(unsigned char *, int, struct tree_cache **,
 	    unsigned char *, int, int, int);
 
@@ -84,6 +85,7 @@ parse_options(struct packet *packet)
 	 * If we parsed a DHCP Option Overload option, parse more
 	 * options out of the buffer(s) containing them.
 	 */
+	drop_misfit_options(packet);
 	if (packet->options_valid &&
 	    packet->options[DHO_DHCP_OPTION_OVERLOAD].data) {
 		if (packet->options[DHO_DHCP_OPTION_OVERLOAD].data[0] & 1)
@@ -94,6 +96,51 @@ parse_options(struct packet *packet)
 			parse_option_buffer(packet,
 			    (unsigned char *)packet->raw->sname,
 			    sizeof(packet->raw->sname));
+		drop_misfit_options(packet);
+	}
+}
+
+/*
+ * The width in bytes that the client reads of an option that has a fixed size,
+ * 0 for an option that has none.
+ */
+static int
+option_width(int code)
+{
+	switch (code) {
+	case DHO_DHCP_OPTION_OVERLOAD:
+		return (1);
+	case DHO_INTERFACE_MTU:
+	case DHO_DHCP_MAX_MESSAGE_SIZE:
+		return (2);
+	case DHO_DHCP_REQUESTED_ADDRESS:
+	case DHO_DHCP_LEASE_TIME:
+	case DHO_DHCP_SERVER_IDENTIFIER:
+	case DHO_DHCP_RENEWAL_TIME:
+	case DHO_DHCP_REBINDING_TIME:
+		return (4);
+	}
+	return (0);
+}
+
+/*
+ * An option of a fixed size is used only when its stored length is exactly that
+ * size; any other is dropped as if the server had not sent it.
+ */
+static void
+drop_misfit_options(struct packet *packet)
+{
+	int code, width;
+
+	for (code = 0; code < 256; code++) {
+		if (!packet->options[code].data)
+			continue;
+		width = option_width(code);
+		if (width && packet->options[code].len != width) {
+			free(packet->options[code].data);
+			packet->options[code].data = NULL;
+			packet->options[code].len = 0;
+		}
 	}
 }
 
@@ -658,6 +705,12 @@ do_packet(struct interface_info *interface, struct dhcp_packet *packet,
 	tp.haddr = hfrom;
 
 	parse_options(&tp);
+	/* The message type is one byte: a packet that gives another size is no DHCP message and no BOOTP reply */
+	if (tp.options[DHO_DHCP_MESSAGE_TYPE].data &&
+	    tp.options[DHO_DHCP_MESSAGE_TYPE].len != 1) {
+		note("Discarding packet with an invalid message type option.");
+		goto done;
+	}
 	if (tp.options_valid &&
 	    tp.options[DHO_DHCP_MESSAGE_TYPE].data)
 		tp.packet_type = tp.options[DHO_DHCP_MESSAGE_TYPE].data[0];
@@ -665,6 +718,8 @@ do_packet(struct interface_info *interface, struct dhcp_packet *packet,
 		dhcp(&tp);
 	else
 		bootp(&tp);
+
+done:
 
 	/* Free the data associated with the options. */
 	for (i = 0; i < 256; i++)
