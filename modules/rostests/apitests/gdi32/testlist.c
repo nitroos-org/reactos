@@ -69,6 +69,7 @@ extern void func_GdiDeleteLocalDC(void);
 extern void func_GdiDrawStream(void);
 extern void func_GdiInputContracts(void);
 extern void func_SaveDcDibSection(void);
+extern void func_ProbeFollowupsGdi(void);
 extern void func_GdiPrinterFile(void);
 extern void func_GdiGetCharDimensions(void);
 extern void func_GdiGetLocalBrush(void);
@@ -224,6 +225,7 @@ const struct test winetest_testlist[] =
     { "GdiDrawStream", func_GdiDrawStream },
     { "GdiInputContracts", func_GdiInputContracts },
     { "SaveDcDibSection", func_SaveDcDibSection },
+    { "ProbeFollowupsGdi", func_ProbeFollowupsGdi },
     { "GdiPrinterFile", func_GdiPrinterFile },
     { "GdiGetCharDimensions", func_GdiGetCharDimensions },
     { "GdiGetLocalBrush", func_GdiGetLocalBrush },

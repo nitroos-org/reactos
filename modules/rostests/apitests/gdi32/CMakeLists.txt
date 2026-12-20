@@ -70,6 +70,7 @@ list(APPEND SOURCE
     GdiDrawStream.c
     GdiInputContracts.c
     SaveDcDibSection.c
+    ProbeFollowupsGdi.c
     GdiPrinterFile.c
     GdiGetCharDimensions.c
     GdiGetLocalBrush.c
