@@ -5,6 +5,7 @@
 
 extern void func_cjk_ros(void);
 extern void func_editor(void);
+extern void func_paste_ros(void);
 extern void func_richole(void);
 extern void func_txtsrv(void);
 
@@ -12,6 +13,7 @@ const struct test winetest_testlist[] =
 {
     { "cjk_ros", func_cjk_ros },
     { "editor", func_editor },
+    { "paste_ros", func_paste_ros },
     { "richole", func_richole },
     { "txtsrv", func_txtsrv },
     { 0, 0 }
