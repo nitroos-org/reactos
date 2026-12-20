@@ -88,10 +88,15 @@ SendFromOtherThread(SEND_RESULT *Res)
 
 START_TEST(SentMessageCopyFailure)
 {
-    EnableDebugEscapePrivilege();
     WNDCLASSW wc = { 0 };
     SEND_RESULT Res;
     INT iRet;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     wc.lpfnWndProc = TestWndProc;
     wc.hInstance = GetModuleHandleW(NULL);

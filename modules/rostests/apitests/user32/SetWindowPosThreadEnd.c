@@ -81,12 +81,17 @@ RegionCount(void)
 
 START_TEST(SetWindowPosThreadEnd)
 {
-    EnableDebugEscapePrivilege();
     char **argv;
     int argc = winetest_get_mainargs(&argv);
     char Path[MAX_PATH], CmdLine[MAX_PATH + 80];
     INT Before, After, First, Round, Mode, i;
     DWORD ExitCode, Ended[MODES] = { 0 };
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     if (argc >= 4 && !strcmp(argv[2], "child"))
     {

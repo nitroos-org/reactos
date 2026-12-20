@@ -183,11 +183,16 @@ TestFreshFaces(HDC hdc, PCWSTR File, PCWSTR Family, LONG *pBad)
 
 START_TEST(FreeTypeAllocFailure)
 {
-    EnableDebugEscapePrivilege();
     LOGFONTW lf = { 0 };
     HDC hdc;
     LONG Fired = 0, Bad = 0, f;
     INT i, iRet;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     hdc = CreateCompatibleDC(NULL);
     ok(hdc != NULL, "CreateCompatibleDC failed\n");

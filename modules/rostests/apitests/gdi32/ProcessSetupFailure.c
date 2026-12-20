@@ -100,7 +100,6 @@ RunChild(PCSTR Self, BOOL Armed, ULONG Stage, BOOL InheritDesktop, PBOOL pFired)
 
 START_TEST(ProcessSetupFailure)
 {
-    EnableDebugEscapePrivilege();
     char **argv;
     int argc = winetest_get_mainargs(&argv);
     CHAR Self[MAX_PATH];
@@ -108,6 +107,12 @@ START_TEST(ProcessSetupFailure)
     DWORD Code;
     BOOL Fired;
     INT Ret;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     if (argc >= 3 && !strcmp(argv[2], "child"))
     {

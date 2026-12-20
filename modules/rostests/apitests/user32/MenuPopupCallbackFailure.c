@@ -54,13 +54,18 @@ Track(HWND hwnd, HMENU hMenu)
 
 START_TEST(MenuPopupCallbackFailure)
 {
-    EnableDebugEscapePrivilege();
     WNDCLASSW wc = { 0 };
     HWND hwnd;
     HMENU hMenu;
     LONG n, Fired = 0, NotFired = 0, Shown;
     INT iRet;
     MSG msg;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     wc.lpfnWndProc = OwnerProc;
     wc.hInstance = GetModuleHandleW(NULL);

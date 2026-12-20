@@ -134,11 +134,16 @@ RegisterLoopThread(LPVOID Param)
 
 START_TEST(ShellHookDesktops)
 {
-    EnableDebugEscapePrivilege();
     HDESK hdeskInput, hdeskThread = GetThreadDesktop(GetCurrentThreadId());
     HANDLE hThread;
     INT First, Before, After;
     ULONG i;
+
+    if (!EnableDebugEscapePrivilege())
+    {
+        skip("SeDebugPrivilege is not held\n");
+        return;
+    }
 
     if (ExtEscape(NULL, ESCAPE_REGION_COUNT, 0, NULL, 0, NULL) <= 0)
     {
