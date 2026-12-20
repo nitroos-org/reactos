@@ -762,6 +762,25 @@ NtGdiSetBitmapDimension(
 
 /*  Internal Functions  */
 
+BOOL
+NTAPI
+GreBitmapHasUserBits(
+    _In_ HBITMAP hbmp)
+{
+    PSURFACE psurf;
+    BOOL bResult;
+
+    if (GDI_HANDLE_GET_TYPE(hbmp) != GDILoObjType_LO_BITMAP_TYPE)
+        return FALSE;
+
+    psurf = SURFACE_ShareLockSurface(hbmp);
+    if (!psurf)
+        return FALSE;
+    bResult = SURFACE_bHasUserBits(psurf);
+    SURFACE_ShareUnlockSurface(psurf);
+    return bResult;
+}
+
 HBITMAP
 FASTCALL
 BITMAP_CopyBitmap(HBITMAP hBitmap)
@@ -802,17 +821,36 @@ BITMAP_CopyBitmap(HBITMAP hBitmap)
         psurfNew = SURFACE_ShareLockSurface(hbmNew);
         if (psurfNew)
         {
-            /* Copy the bitmap bits to the new bitmap buffer */
-            RtlCopyMemory(psurfNew->SurfObj.pvBits,
-                          psurfSrc->SurfObj.pvBits,
-                          psurfNew->SurfObj.cjBits);
+            /* Copy the bitmap bits to the new bitmap buffer (the bits of a DIB section are memory of its
+               process, which can go while they are read) */
+            BOOL volatile bCopied = TRUE;
 
+            _SEH2_TRY
+            {
+                RtlCopyMemory(psurfNew->SurfObj.pvBits,
+                              psurfSrc->SurfObj.pvBits,
+                              psurfNew->SurfObj.cjBits);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                bCopied = FALSE;
+            }
+            _SEH2_END;
 
-            /* Reference the palette of the source bitmap and use it */
-            SURFACE_vSetPalette(psurfNew, psurfSrc->ppal);
+            if (bCopied)
+            {
+                /* Reference the palette of the source bitmap and use it */
+                SURFACE_vSetPalette(psurfNew, psurfSrc->ppal);
 
-            /* Unlock the new surface */
-            SURFACE_ShareUnlockSurface(psurfNew);
+                /* Unlock the new surface */
+                SURFACE_ShareUnlockSurface(psurfNew);
+            }
+            else
+            {
+                SURFACE_ShareUnlockSurface(psurfNew);
+                GreDeleteObject(hbmNew);
+                hbmNew = NULL;
+            }
         }
         else
         {
