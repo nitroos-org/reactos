@@ -97,6 +97,8 @@ list(APPEND SOURCE
     OwnerDuringDestroy.c
     GetSystemMetrics.c
     UserMemoryMisc.c
+    ProbeFollowups.c
+    ProbeFollowupsB.c
     GetUpdatedClipboardFormats.c
     GetUserObjectInformation.c
     GetWindowPlacement.c

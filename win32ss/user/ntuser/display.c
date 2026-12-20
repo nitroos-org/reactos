@@ -446,18 +446,22 @@ NtUserEnumDisplayDevices(
         /* Enter SEH */
         _SEH2_TRY
         {
+            DWORD cb;
+
             /* First probe the cb field */
             ProbeForWrite(&pDisplayDevice->cb, sizeof(DWORD), 1);
 
-            /* Check the buffer size */
-            if (pDisplayDevice->cb)
+            /* Check the buffer size: it is read once, the probe and the copy use that value */
+            cb = pDisplayDevice->cb;
+            if (cb)
             {
                 /* Probe the output buffer */
-                pDisplayDevice->cb = min(pDisplayDevice->cb, sizeof(dispdev));
-                ProbeForWrite(pDisplayDevice, pDisplayDevice->cb, 1);
+                cb = min(cb, sizeof(dispdev));
+                pDisplayDevice->cb = cb;
+                ProbeForWrite(pDisplayDevice, cb, 1);
 
                 /* Copy as much as the given buffer allows */
-                RtlCopyMemory(pDisplayDevice, &dispdev, pDisplayDevice->cb);
+                RtlCopyMemory(pDisplayDevice, &dispdev, cb);
             }
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -1105,6 +1109,7 @@ NtUserChangeDisplaySettings(
     WCHAR awcDevice[CCHDEVICENAME];
     UNICODE_STRING ustrDevice, ustrSource;
     DEVMODEW dmLocal;
+    ULONG cbCopied;
     LONG lRet;
 
     /* Check arguments */
@@ -1163,9 +1168,11 @@ NtUserChangeDisplaySettings(
             /* Calculate usable size */
             dmLocal.dmSize = min(sizeof(dmLocal), lpDevMode->dmSize);
 
-            /* Probe and copy the full DEVMODE */
-            ProbeForRead(lpDevMode, dmLocal.dmSize, 1);
-            RtlCopyMemory(&dmLocal, lpDevMode, dmLocal.dmSize);
+            /* Probe and copy the full DEVMODE; the size is the one that was used for the copy */
+            cbCopied = dmLocal.dmSize;
+            ProbeForRead(lpDevMode, cbCopied, 1);
+            RtlCopyMemory(&dmLocal, lpDevMode, cbCopied);
+            dmLocal.dmSize = (WORD)cbCopied;
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {

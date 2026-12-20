@@ -1875,14 +1875,16 @@ UserGetClassName(IN PCLS Class,
         }
         else /* !ANSI */
         {
-            BufLen = ClassName->MaximumLength;
+            WCHAR awcName[256]; /* atom names have at most 255 characters */
 
-            /* Query the atom name */
+            /* Query the atom name into a buffer of the kernel, as long as the buffer of the caller says */
+            BufLen = min((ULONG)ClassName->MaximumLength, sizeof(awcName));
+
             Status = RtlQueryAtomInAtomTable(gAtomTable,
                                              Atom ? Atom : Class->atomNVClassName,
                                              NULL,
                                              NULL,
-                                             ClassName->Buffer,
+                                             awcName,
                                              &BufLen);
 
             if (!NT_SUCCESS(Status))
@@ -1890,6 +1892,8 @@ UserGetClassName(IN PCLS Class,
                 SetLastNtError(Status);
                 _SEH2_LEAVE;
             }
+
+            RtlCopyMemory(ClassName->Buffer, awcName, BufLen + sizeof(WCHAR));
 
             Ret = BufLen / sizeof(WCHAR);
         }
@@ -2711,6 +2715,7 @@ NtUserRegisterClassExWOW(
     RTL_ATOM Ret = (RTL_ATOM)0;
     PPROCESSINFO ppi = GetW32ProcessInfo();
     BOOL Exception = FALSE;
+    PWSTR _SEH2_VOLATILE pMenuNameCopy = NULL;
 
     if (Flags & ~(CSF_ANSIPROC))
     {
@@ -2817,6 +2822,14 @@ NtUserRegisterClassExWOW(
             ProbeForRead(CapturedMenuName.Buffer,
                          CapturedMenuName.Length,
                          sizeof(WCHAR));
+
+            /* The class is built from this copy: the string of the caller is read only here, once */
+            pMenuNameCopy = ExAllocatePoolWithTag(PagedPool | POOL_RAISE_IF_ALLOCATION_FAILURE,
+                                                  CapturedMenuName.Length,
+                                                  USERTAG_CLASS);
+            RtlCopyMemory(pMenuNameCopy, CapturedMenuName.Buffer, CapturedMenuName.Length);
+            CapturedMenuName.Buffer = pMenuNameCopy;
+            CapturedMenuName.MaximumLength = CapturedMenuName.Length;
         }
         else if (CapturedMenuName.Buffer != NULL &&
                  !IS_INTRESOURCE(CapturedMenuName.Buffer))
@@ -2854,6 +2867,11 @@ InvalidParameter:
                                 Flags);
     }
 
+    if (pMenuNameCopy != NULL)
+    {
+        ExFreePoolWithTag(pMenuNameCopy, USERTAG_CLASS);
+    }
+
     if (!Ret)
     {
        TRACE("NtUserRegisterClassExWOW Null Return!\n");
@@ -2875,6 +2893,7 @@ IntNtUserSetClassLongPtr(HWND hWnd,
     PWND Window;
     ULONG_PTR Ret = 0;
     USER_REFERENCE_ENTRY Ref;
+    PWSTR _SEH2_VOLATILE pValueCopy = NULL;
 
     UserEnterExclusive();
 
@@ -2921,6 +2940,14 @@ IntNtUserSetClassLongPtr(HWND hWnd,
                     ProbeForRead(Value.Buffer,
                                  Value.Length,
                                  sizeof(WCHAR));
+
+                    /* The string of the caller is read only here, once; the class is changed from the copy */
+                    pValueCopy = ExAllocatePoolWithTag(PagedPool | POOL_RAISE_IF_ALLOCATION_FAILURE,
+                                                       Value.Length,
+                                                       USERTAG_CLASS);
+                    RtlCopyMemory(pValueCopy, Value.Buffer, Value.Length);
+                    Value.Buffer = pValueCopy;
+                    Value.MaximumLength = Value.Length;
                 }
                 else
                 {
@@ -2960,6 +2987,11 @@ InvalidParameter:
             SetLastNtError(_SEH2_GetExceptionCode());
         }
         _SEH2_END;
+
+        if (pValueCopy != NULL)
+        {
+            ExFreePoolWithTag(pValueCopy, USERTAG_CLASS);
+        }
 
         UserDerefObjectCo(Window);
     }
@@ -3180,6 +3212,14 @@ NtUserGetClassName (IN HWND hWnd,
                 ProbeForRead(CapturedClassName.Buffer,
                              CapturedClassName.Length,
                              sizeof(WCHAR));
+            }
+
+            /* The name is written into the caller's buffer, as long as the buffer says */
+            if (CapturedClassName.MaximumLength != 0)
+            {
+                ProbeForWrite(CapturedClassName.Buffer,
+                              CapturedClassName.MaximumLength,
+                              sizeof(WCHAR));
             }
 
             /* Get the class name */

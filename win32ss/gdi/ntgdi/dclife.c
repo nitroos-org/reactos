@@ -1019,12 +1019,12 @@ NtGdiOpenDCW(
     /*_In_opt_ DRIVER_INFO2W *pdDriverInfo2, Need this soon!!!! */
     _At_((PUMDHPDEV*)pUMdhpdev, _Out_) PVOID pUMdhpdev)
 {
-    UNICODE_STRING ustrDevice;
+    UNICODE_STRING ustrDevice, ustrSource;
     WCHAR awcDevice[CCHDEVICENAME];
     PVOID dhpdev;
     HDC hdc;
     WORD dmSize, dmDriverExtra;
-    DWORD Size;
+    DWORD Size, AllocSize;
     DEVMODEW * _SEH2_VOLATILE pdmAllocated = NULL;
 
     /* Only a display, a memory or an information DC can be opened: Windows 10 returns NULL
@@ -1040,12 +1040,13 @@ NtGdiOpenDCW(
 
         _SEH2_TRY
         {
-            /* Probe the UNICODE_STRING and the buffer */
+            /* Probe the UNICODE_STRING and capture it once, then probe the buffer */
             ProbeForRead(pustrDevice, sizeof(UNICODE_STRING), 1);
-            ProbeForRead(pustrDevice->Buffer, pustrDevice->Length, 1);
+            ustrSource = *pustrDevice;
+            ProbeForRead(ustrSource.Buffer, ustrSource.Length, 1);
 
-            /* Copy the string */
-            RtlCopyUnicodeString(&ustrDevice, pustrDevice);
+            /* Copy the string, from the captured header */
+            RtlCopyUnicodeString(&ustrDevice, &ustrSource);
 
             /* Allocate and store pdmAllocated if pdmInit is not NULL */
             if (pdmInit)
@@ -1054,12 +1055,23 @@ NtGdiOpenDCW(
 
                 dmSize = pdmInit->dmSize;
                 dmDriverExtra = pdmInit->dmDriverExtra;
+
+                /* The size must reach the end of the size members, which are stored below */
+                if (dmSize < FIELD_OFFSET(DEVMODEW, dmFields))
+                {
+                    EngSetLastError(ERROR_INVALID_PARAMETER);
+                    _SEH2_YIELD(return NULL);
+                }
+
                 Size = dmSize + dmDriverExtra;
                 ProbeForRead(pdmInit, Size, 1);
 
+                /* The block holds at least a whole DEVMODEW, which the DC reads; what the caller did not give is zero */
+                AllocSize = max(Size, sizeof(DEVMODEW));
                 pdmAllocated = ExAllocatePoolWithTag(PagedPool | POOL_RAISE_IF_ALLOCATION_FAILURE,
-                                                     Size,
+                                                     AllocSize,
                                                      TAG_DC);
+                RtlZeroMemory(pdmAllocated, AllocSize);
                 RtlCopyMemory(pdmAllocated, pdmInit, Size);
                 pdmAllocated->dmSize = dmSize;
                 pdmAllocated->dmDriverExtra = dmDriverExtra;
