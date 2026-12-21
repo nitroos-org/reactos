@@ -5140,6 +5140,18 @@ FontLink_Chain_FindGlyph(
     return index;
 }
 
+/* Whether the caller's MAT2 leaves a glyph as it is (a missing one is the identity) */
+static BOOL
+IntIsIdentityMat2(_In_opt_ const MAT2 *pmat2)
+{
+    if (!pmat2)
+        return TRUE;
+    return pmat2->eM11.value == 1 && pmat2->eM11.fract == 0 &&
+           pmat2->eM22.value == 1 && pmat2->eM22.fract == 0 &&
+           pmat2->eM12.value == 0 && pmat2->eM12.fract == 0 &&
+           pmat2->eM21.value == 0 && pmat2->eM21.fract == 0;
+}
+
 /*
  * Based on WineEngGetGlyphOutline
  */
@@ -5174,6 +5186,8 @@ ftGdiGetGlyphOutline(
     INT orientation;
     LONG aveWidth;
     INT adv, lsb, bbx; /* These three hold to widths of the unrotated chars */
+    BOOL bTextAdvance = FALSE; /* TextAdvance holds the advance the text functions measure with */
+    FT_Pos TextAdvance = 0;
     OUTLINETEXTMETRICW *potm;
     XFORMOBJ xo;
     XFORML xform;
@@ -5249,6 +5263,19 @@ ftGdiGetGlyphOutline(
 
     if (orientation || (iFormat != GGO_METRICS && iFormat != GGO_BITMAP) || aveWidth || pmat2)
         load_flags |= FT_LOAD_NO_BITMAP;
+
+    /* The text functions measure with the advance of the hinted load, which for a scalable face that has embedded
+     * strikes is the strike's at the sizes the strikes cover (the outline can be hinted wider). The cell increment
+     * of a request that does not transform the glyph is that same advance. The load has to come first: it
+     * replaces the glyph slot that the request is answered from. */
+    if (FT_HAS_FIXED_SIZES(ft_face) && FT_IS_SCALABLE(ft_face) && !orientation && !aveWidth &&
+        !(iFormat & GGO_UNHINTED) && IntIsIdentityMat2(pmat2) &&
+        memcmp(&mat, &identityMat, sizeof(identityMat)) == 0 &&
+        FT_Load_Glyph(ft_face, glyph_index, FT_LOAD_DEFAULT) == FT_Err_Ok)
+    {
+        TextAdvance = ft_face->glyph->advance.x;
+        bTextAdvance = TRUE;
+    }
 
     if (iFormat & GGO_UNHINTED)
     {
@@ -5405,6 +5432,9 @@ ftGdiGetGlyphOutline(
         gm.gmCellIncX = (vec.x+63) >> 6;
         gm.gmCellIncY = -((vec.y+63) >> 6);
     }
+    if (bTextAdvance)
+        gm.gmCellIncX = (TextAdvance + 32) >> 6;
+
     gm.gmBlackBoxX = (right - left) >> 6;
     gm.gmBlackBoxY = (top - bottom) >> 6;
     gm.gmptGlyphOrigin.x = left >> 6;
