@@ -43,6 +43,7 @@ list(APPEND SOURCE
     DeleteIPAddressContext.c
     NotifyAddrChange.c
     NotifyChanges.c
+    DeleteIpForwardEntry.c
     NotifyIpInterfaceChange.c
     NotifyIpv6.c
     NotifyRouteChange2.c

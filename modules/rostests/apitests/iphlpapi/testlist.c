@@ -45,6 +45,7 @@ extern void func_NslookupPort(void);
 extern void func_DeleteIPAddressContext(void);
 extern void func_NotifyAddrChange(void);
 extern void func_NotifyChanges(void);
+extern void func_DeleteIpForwardEntry(void);
 extern void func_NotifyIpInterfaceChange(void);
 extern void func_NotifyIpv6(void);
 extern void func_NotifyRouteChange2(void);
@@ -106,6 +107,7 @@ const struct test winetest_testlist[] =
     { "NotifyChanges",              func_NotifyChanges },
     { "NotifyIpInterfaceChange",    func_NotifyIpInterfaceChange },
     { "NotifyIpv6",                 func_NotifyIpv6 },
+    { "DeleteIpForwardEntry",       func_DeleteIpForwardEntry },
     { "NotifyRouteChange2",         func_NotifyRouteChange2 },
     { "PortProxy",                  func_PortProxy },
     { "ProtocolStatistics",         func_ProtocolStatistics },

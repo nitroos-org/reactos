@@ -458,7 +458,7 @@ VOID IPRemoveNteRoute(PIP_INTERFACE IF, IPv4_RAW_ADDRESS Address, IPv4_RAW_ADDRE
     if (NCE)
     {
         AddrWidenAddress(&GeneralRoute, &Unicast, &Mask);
-        RouterRemoveRoute(&GeneralRoute, &Unicast);
+        RouterRemoveRoute(&GeneralRoute, &Mask, &Unicast, IF);
 
         NBRemoveNeighbor(NCE);
         NBDereferenceNeighbor(NCE);
@@ -523,7 +523,7 @@ VOID IPRemoveInterfaceRoute( PIP_INTERFACE IF ) {
 
        AddrWidenAddress(&GeneralRoute,&IF->Unicast,&IF->Netmask);
 
-       RouterRemoveRoute(&GeneralRoute, &IF->Unicast);
+       RouterRemoveRoute(&GeneralRoute, &IF->Netmask, &IF->Unicast, IF);
 
        NBRemoveNeighbor(NCE);
        NBDereferenceNeighbor(NCE);

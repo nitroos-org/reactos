@@ -624,14 +624,17 @@ VOID RouterUpdateMetricsForInterface(PIP_INTERFACE Interface)
         RouteChangeNotify4();
 }
 
-NTSTATUS RouterRemoveRoute(PIP_ADDRESS Target, PIP_ADDRESS Router)
+NTSTATUS RouterRemoveRoute(PIP_ADDRESS Target, PIP_ADDRESS Netmask, PIP_ADDRESS Router, PIP_INTERFACE Interface)
 /*
  * FUNCTION: Removes a route from the Forward Information Base (FIB)
  * ARGUMENTS:
- *     Target: The machine or network targeted by the route
- *     Router: The router used to pass the packet to the destination
+ *     Target:    The machine or network targeted by the route
+ *     Netmask:   The mask of the route
+ *     Router:    The router used to pass the packet to the destination
+ *     Interface: The interface the route goes out of
  *
- * Searches the FIB and removes a route matching the indicated parameters.
+ * Searches the FIB and removes a route matching all of the indicated parameters: two interfaces can have a router
+ * with the same address (two networks that both use 10.0.2.2), and the same network can be routed with different masks.
  */
 {
     KIRQL OldIrql;
@@ -657,7 +660,9 @@ NTSTATUS RouterRemoveRoute(PIP_ADDRESS Target, PIP_ADDRESS Router)
         NCE   = Current->Router;
 
 	if( AddrIsEqual( &Current->NetworkAddress, Target ) &&
-	    AddrIsEqual( &NCE->Address, Router ) ) {
+	    AddrIsEqual( &Current->Netmask, Netmask ) &&
+	    AddrIsEqual( &NCE->Address, Router ) &&
+	    NCE->Interface == Interface ) {
 	    Found = TRUE;
 	    break;
 	}
