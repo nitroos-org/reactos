@@ -138,12 +138,33 @@ static BOOL ChildCaretBlinking(CHILD_THREAD *Ctx)
     return FALSE;
 }
 
-/* The caret of a child window of another thread is still shown after the parent scrolled its children */
+static BOOL ChildCaretRect(CHILD_THREAD *Ctx, RECT *Rect)
+{
+    GUITHREADINFO Info = { sizeof(Info) };
+    DWORD Tids[2];
+    int i;
+
+    Tids[0] = GetCurrentThreadId();
+    Tids[1] = Ctx->Tid;
+    for (i = 0; i < 2; i++)
+    {
+        if (GetGUIThreadInfo(Tids[i], &Info) && Info.hwndCaret == Ctx->Child)
+        {
+            *Rect = Info.rcCaret;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* The caret of a child window of another thread is still shown after the parent scrolled its children, and it
+   stays where it is (measured) */
 static void TestScrollChildCaret(void)
 {
     CHILD_THREAD Ctx = { 0 };
     HANDLE Thread;
     DWORD Wait;
+    RECT Before, After;
 
     Ctx.Parent = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"CaretHideCount parent", WS_POPUP | WS_VISIBLE,
                                  10, 10, 200, 100, NULL, NULL, GetModuleHandleW(NULL), NULL);
@@ -168,10 +189,15 @@ static void TestScrollChildCaret(void)
         }
         else
         {
+            BOOL HaveRect = ChildCaretRect(&Ctx, &Before);
+
             ok(ScrollWindowEx(Ctx.Parent, 0, 4, NULL, NULL, NULL, NULL, SW_SCROLLCHILDREN | SW_INVALIDATE) != ERROR,
                "ScrollWindowEx failed: %lu\n", GetLastError());
             Pump(100);
             ok(ChildCaretBlinking(&Ctx), "the caret of the child window is not reported as blinking after the parent scrolled\n");
+            ok(HaveRect && ChildCaretRect(&Ctx, &After) && EqualRect(&Before, &After),
+               "the caret of the child window moved: %ld,%ld -> %ld,%ld\n",
+               Before.left, Before.top, After.left, After.top);
         }
         SetEvent(Ctx.Quit);
         Wait = WaitPumping(Thread, 5000);
