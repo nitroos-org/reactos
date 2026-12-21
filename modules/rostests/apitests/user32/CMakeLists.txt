@@ -217,6 +217,7 @@ list(APPEND SOURCE
     RedirIntegrity.c
     RedirLowDraw.c
     RedirGlassKeep.c
+    RedirGlassStrip.c
     RedirPresent.c
     RedirScroll.c
     RedrawWindow.c
