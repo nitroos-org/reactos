@@ -190,6 +190,7 @@ struct dispatch_params
     RPC_STATUS         status; /* status (out) */
     HRESULT            hr; /* hresult (out) */
     LONG volatile      started; /* rpc_execute_call has begun to run the call */
+    struct queued_msg  queued; /* the entry in the list of blocks queued for an apartment window */
 };
 
 struct message_state
@@ -1632,10 +1633,13 @@ static HRESULT WINAPI ClientRpcChannelBuffer_SendReceive(LPRPCCHANNELBUFFER ifac
 
         msg->ProcNum &= ~RPC_FLAGS_VALID_BIT;
 
+        queued_msg_add(&message_state->params.queued, &message_state->params,
+                       GetWindowThreadProcessId(message_state->target_hwnd, NULL), DM_EXECUTERPC);
         if (!PostMessageW(message_state->target_hwnd, DM_EXECUTERPC, 0,
                           (LPARAM)&message_state->params))
         {
             ERR("PostMessage failed with error %lu\n", GetLastError());
+            queued_msg_remove(&message_state->params.queued);
 
             /* Note: message_state->params.iface doesn't have a reference and
              * so doesn't need to be released */
@@ -1669,6 +1673,8 @@ static HRESULT WINAPI ClientRpcChannelBuffer_SendReceive(LPRPCCHANNELBUFFER ifac
             tlsdata->pending_call_count_client--;
         }
     }
+    /* a call that was queued and never taken must not stay on the list of a block that is freed below */
+    queued_msg_remove(&message_state->params.queued);
     ClientRpcChannelBuffer_ReleaseEventHandle(This, message_state->params.handle);
 
     /* for WM shortcut, faults are returned in params->hr */
@@ -2145,8 +2151,12 @@ void rpc_execute_call(struct dispatch_params *params)
     /* From here on the caller waits for the end of the call: a send to the apartment window can return before it */
     InterlockedExchange(&params->started, TRUE);
 
-    if (FAILED(com_get_tlsdata(&tlsdata)))
+    if (FAILED(params->hr = com_get_tlsdata(&tlsdata)))
+    {
+        /* the call does not run: the caller gets the failure and is woken */
+        if (params->handle) SetEvent(params->handle);
         return;
+    }
 
     apt = com_get_current_apt();
 
@@ -2308,6 +2318,7 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
     params->hr = S_OK;
     params->handle = NULL;
     params->bypass_rpcrt = FALSE;
+    params->queued.queued = FALSE;
     /* The process of the caller comes from the transport (the kernel records the process that opened the pipe), not
      * from the request; a transport that does not know it counts as another process. */
     params->from_other_process = !(I_RpcBindingInqLocalClientPID(msg->Handle, &pid) == RPC_S_OK &&
@@ -2328,31 +2339,47 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
         params->handle = CreateEventW(NULL, FALSE, FALSE, NULL);
         params->started = FALSE;
 
-        TRACE("Calling apartment thread %#lx...\n", apt->tid);
-
-        if (send)
+        if (!params->handle)
         {
-            /* The send can return before the call ends (code in the method calls ReplyMessage, or the apartment
-             * thread ends inside it): once the call has started, wait for its end as for a posted call. A call
-             * that never started (the window or its thread is gone) fails. */
-            SendMessageW(apartment_getwindow(apt), DM_EXECUTERPC, 0, (LPARAM)params);
-            if (InterlockedCompareExchange(&params->started, TRUE, TRUE))
+            /* Nothing was queued: the call fails, the channel and the stub are released once, below. */
+            ERR("CreateEvent failed with error %lu\n", GetLastError());
+            params->hr = E_OUTOFMEMORY;
+        }
+        else
+        {
+            TRACE("Calling apartment thread %#lx...\n", apt->tid);
+
+            /* The block is on the list of queued calls before the message goes: the apartment window acts only on
+             * such a block, and takes it off. The list is not locked while the message is posted or sent. */
+            queued_msg_add(&params->queued, params, GetWindowThreadProcessId(apartment_getwindow(apt), NULL), DM_EXECUTERPC);
+
+            if (send)
+            {
+                /* The send can return before the call ends (code in the method calls ReplyMessage, or the apartment
+                 * thread ends inside it): once the call has started, wait for its end as for a posted call. A call
+                 * that never started (the window or its thread is gone) fails. */
+                SendMessageW(apartment_getwindow(apt), DM_EXECUTERPC, 0, (LPARAM)params);
+                if (InterlockedCompareExchange(&params->started, TRUE, TRUE))
+                    WaitForSingleObject(params->handle, INFINITE);
+                else
+                {
+                    ERR("SendMessage failed with error %lu\n", GetLastError());
+                    params->hr = E_UNEXPECTED;
+                }
+            }
+            else if (PostMessageW(apartment_getwindow(apt), DM_EXECUTERPC, 0, (LPARAM)params))
                 WaitForSingleObject(params->handle, INFINITE);
             else
             {
-                ERR("SendMessage failed with error %lu\n", GetLastError());
+                /* The call did not run: fail it. The channel and the stub are released once, below. */
+                ERR("PostMessage failed with error %lu\n", GetLastError());
                 params->hr = E_UNEXPECTED;
             }
+            /* a call that was queued and never taken (the window or its thread is gone) is off the list before the block
+             * is freed */
+            queued_msg_remove(&params->queued);
+            CloseHandle(params->handle);
         }
-        else if (PostMessageW(apartment_getwindow(apt), DM_EXECUTERPC, 0, (LPARAM)params))
-            WaitForSingleObject(params->handle, INFINITE);
-        else
-        {
-            /* The call did not run: fail it. The channel and the stub are released once, below. */
-            ERR("PostMessage failed with error %lu\n", GetLastError());
-            params->hr = E_UNEXPECTED;
-        }
-        CloseHandle(params->handle);
     }
     else
     {

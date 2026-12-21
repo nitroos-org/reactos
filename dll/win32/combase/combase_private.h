@@ -60,6 +60,27 @@ HRESULT open_appidkey_from_clsid(REFCLSID clsid, REGSAM access, HKEY *subkey);
 #define DM_EXECUTERPC   (WM_USER + 0) /* WPARAM = 0, LPARAM = (struct dispatch_params *) */
 #define DM_HOSTOBJECT   (WM_USER + 1) /* WPARAM = 0, LPARAM = (struct host_object_params *) */
 
+/* A block that a thread of this process queued for the apartment window (or the host thread) of another thread:
+ * the window procedure and the thread loop act only on a block that is on this list, found by comparing numbers,
+ * never by looking at what a message parameter points to. The node lives inside the block. */
+struct queued_msg
+{
+    struct list entry;
+    void *key;      /* the block (the parameter of the message) */
+    DWORD tid;      /* the thread that must receive it */
+    UINT msg;       /* the kind of message it was queued with (DM_EXECUTERPC or DM_HOSTOBJECT) */
+    BOOL queued;
+};
+
+/* Before the post or send; never while a lock is held across it. */
+void queued_msg_add(struct queued_msg *queued, void *key, DWORD tid, UINT msg);
+/* In the receiver: TRUE (and the block is off the list) only when the current thread is the one it was queued for
+ * and the message is of the kind it was queued with. */
+BOOL queued_msg_claim(void *key, UINT msg);
+/* When the post failed or the sender stops waiting; harmless for a block that is not (or no longer) queued.
+ * Returns TRUE when the block was still on the list, i.e. no receiver has taken it. */
+BOOL queued_msg_remove(struct queued_msg *queued);
+
 #define CHARS_IN_GUID 39
 
 enum tlsdata_flags
