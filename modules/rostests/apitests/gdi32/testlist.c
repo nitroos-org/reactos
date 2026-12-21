@@ -46,6 +46,7 @@ extern void func_EngReleaseSemaphore(void);
 extern void func_EmfFontRecord(void);
 extern void func_EnumFontFamilies(void);
 extern void func_EnumFontFamiliesArial(void);
+extern void func_EnumFontFamiliesSize(void);
 extern void func_ExcludeClipRect(void);
 extern void func_ExtCreatePen(void);
 extern void func_ExtCreateRegion(void);
@@ -210,6 +211,7 @@ const struct test winetest_testlist[] =
     { "EmfFontRecord", func_EmfFontRecord },
     { "EnumFontFamilies", func_EnumFontFamilies },
     { "EnumFontFamiliesArial", func_EnumFontFamiliesArial },
+    { "EnumFontFamiliesSize", func_EnumFontFamiliesSize },
     { "ExcludeClipRect", func_ExcludeClipRect },
     { "ExtCreatePen", func_ExtCreatePen },
     { "ExtCreateRegion", func_ExtCreateRegion },

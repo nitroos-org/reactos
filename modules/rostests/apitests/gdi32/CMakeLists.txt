@@ -47,6 +47,7 @@ list(APPEND SOURCE
     EmfFontRecord.c
     EnumFontFamilies.c
     EnumFontFamiliesArial.c
+    EnumFontFamiliesSize.c
     ExcludeClipRect.c
     ExtCreatePen.c
     ExtCreateRegion.c
