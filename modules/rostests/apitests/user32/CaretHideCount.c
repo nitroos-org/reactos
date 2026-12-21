@@ -241,6 +241,55 @@ static void TestNoCaret(HWND Window)
     ok(Ret && Pos.x == 0 && Pos.y == 0, "GetCaretPos: %d, %ld,%ld, error %lu\n", Ret, Pos.x, Pos.y, GetLastError());
 }
 
+/* BeginPaint and EndPaint of a window that does not own the caret leave the last error alone (measured) and do not
+   touch the caret; the owner's paint cycle hides and shows it */
+static void TestNonOwnerPaint(void)
+{
+    PAINTSTRUCT Ps;
+    HWND Owner, Other;
+    HDC Dc;
+    BOOL Ret;
+
+    Owner = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"CaretHideCount owner", WS_POPUP | WS_VISIBLE,
+                            10, 10, 200, 100, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    Other = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"CaretHideCount other", WS_POPUP | WS_VISIBLE,
+                            230, 10, 200, 100, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    if (!Owner || !Other)
+    {
+        skip("no windows\n");
+        goto Done;
+    }
+    Pump(100);
+    ok(CreateCaret(Owner, NULL, 3, 14), "CreateCaret failed: %lu\n", GetLastError());
+    SetCaretPos(6, 6);
+    ShowCaret(Owner);
+    ok(ReportsBlinking(Owner, NULL), "the caret is not reported as blinking\n");
+
+    SetLastError(0);
+    Dc = BeginPaint(Other, &Ps);
+    ok(Dc != NULL, "BeginPaint failed\n");
+    ok(GetLastError() == 0, "BeginPaint of a window without the caret: error %lu\n", GetLastError());
+    ok(ReportsBlinking(Owner, NULL), "BeginPaint of another window hid the caret\n");
+    SetLastError(0);
+    Ret = EndPaint(Other, &Ps);
+    ok(Ret, "EndPaint failed\n");
+    ok(GetLastError() == 0, "EndPaint of a window without the caret: error %lu\n", GetLastError());
+    ok(ReportsBlinking(Owner, NULL), "EndPaint of another window changed the caret\n");
+
+    Dc = BeginPaint(Owner, &Ps);
+    ok(Dc != NULL, "BeginPaint failed\n");
+    ok(!ReportsBlinking(Owner, NULL), "BeginPaint of the owner did not hide the caret\n");
+    EndPaint(Owner, &Ps);
+    ok(ReportsBlinking(Owner, NULL), "EndPaint of the owner did not show the caret\n");
+
+    DestroyCaret();
+Done:
+    if (Other)
+        DestroyWindow(Other);
+    if (Owner)
+        DestroyWindow(Owner);
+}
+
 START_TEST(CaretHideCount)
 {
     HWND Window, CaretWindow;
@@ -325,4 +374,5 @@ START_TEST(CaretHideCount)
     DestroyWindow(Window);
 
     TestScrollChildCaret();
+    TestNonOwnerPaint();
 }

@@ -285,9 +285,12 @@ co_IntHideCaretCount(PWND Window OPTIONAL, BOOL bSystem)
 
    if (Window) ASSERT_REFS_CO(Window);
 
+   /* The last error is the user-mode caller's: the hide and show the system does around painting, scrolling and menus
+      (a window that does not own the caret, a thread without one) leave it alone */
    if(Window && Window->head.pti->pEThread != PsGetCurrentThread())
    {
-      EngSetLastError(ERROR_ACCESS_DENIED);
+      if (!bSystem)
+         EngSetLastError(ERROR_ACCESS_DENIED);
       return FALSE;
    }
 
@@ -297,7 +300,8 @@ co_IntHideCaretCount(PWND Window OPTIONAL, BOOL bSystem)
 
    if(Window && CaretInfo->hWnd != UserHMGetHandle(Window))
    {
-      EngSetLastError(ERROR_ACCESS_DENIED);
+      if (!bSystem)
+         EngSetLastError(ERROR_ACCESS_DENIED);
       return FALSE;
    }
 
@@ -358,7 +362,8 @@ co_IntShowCaretCount(PWND Window OPTIONAL, BOOL bSystem)
 
    if(Window && Window->head.pti->pEThread != PsGetCurrentThread())
    {
-      EngSetLastError(ERROR_ACCESS_DENIED);
+      if (!bSystem)
+         EngSetLastError(ERROR_ACCESS_DENIED);
       return FALSE;
    }
 
@@ -368,7 +373,8 @@ co_IntShowCaretCount(PWND Window OPTIONAL, BOOL bSystem)
 
    if(Window && CaretInfo->hWnd != UserHMGetHandle(Window))
    {
-      EngSetLastError(ERROR_ACCESS_DENIED);
+      if (!bSystem)
+         EngSetLastError(ERROR_ACCESS_DENIED);
       return FALSE;
    }
 
