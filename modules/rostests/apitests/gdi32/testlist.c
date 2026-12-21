@@ -79,6 +79,7 @@ extern void func_GdiReleaseLocalDC(void);
 extern void func_GdiSetAttrs(void);
 extern void func_GetCharABCWidthsI(void);
 extern void func_GetCharWidth(void);
+extern void func_ExtTextOutMono(void);
 extern void func_ExtTextOutW(void);
 extern void func_GetClipBox(void);
 extern void func_GetNearestColor(void);
@@ -239,6 +240,7 @@ const struct test winetest_testlist[] =
     { "GdiSetAttrs", func_GdiSetAttrs },
     { "GetCharABCWidthsI", func_GetCharABCWidthsI },
     { "GetCharWidth", func_GetCharWidth },
+    { "ExtTextOutMono", func_ExtTextOutMono },
     { "ExtTextOutW", func_ExtTextOutW },
     { "GetClipBox", func_GetClipBox },
     { "GetNearestColor", func_GetNearestColor },
