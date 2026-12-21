@@ -179,6 +179,9 @@ co_IntDestroyCaret(PTHREADINFO Win32Thread)
    PUSER_MESSAGE_QUEUE ThreadQueue;
    HWND hWnd;
    BOOL bValid;
+
+   /* After the notification the queue is read again from the thread: only the current thread is known to be alive then */
+   ASSERT(Win32Thread == PsGetCurrentThreadWin32Thread());
    ThreadQueue = Win32Thread->MessageQueue;
 
    if (!ThreadQueue)
@@ -295,9 +298,10 @@ co_IntHideCaretCount(PWND Window OPTIONAL, BOOL bSystem)
       return FALSE;
    }
 
-   /* No caret: nothing to count */
+   /* No caret: nothing to count. The system hide reports that it counted nothing, so that nobody gives back a hide
+      that is not theirs */
    if (!CaretInfo->hWnd)
-      return TRUE;
+      return !bSystem;
 
    if (bSystem)
    {
@@ -404,7 +408,7 @@ co_IntShowCaretCount(PWND Window OPTIONAL, BOOL bSystem)
    return TRUE;
 }
 
-/* The system hides the caret around painting, scrolling and menus */
+/* The system hides the caret around painting, scrolling and menus. The result is TRUE when a hide was counted */
 BOOL FASTCALL co_UserHideCaret(PWND Window OPTIONAL)
 {
    return co_IntHideCaretCount(Window, TRUE);
@@ -465,6 +469,8 @@ NtUserCreateCaret(
             goto Exit; // Return FALSE
          }
          ThreadQueue = pti->MessageQueue;
+         if (!ThreadQueue)
+            goto Exit; // Return FALSE
          IntEraseCaret(&ThreadQueue->CaretInfo);
       }
    }
