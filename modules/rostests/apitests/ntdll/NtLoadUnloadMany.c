@@ -110,6 +110,9 @@ START_TEST(NtLoadUnloadMany)
     RtlInitUnicodeString(&FileName, HivePath);
     InitializeObjectAttributes(&FileAttr, &FileName, OBJ_CASE_INSENSITIVE, NULL, NULL);
 
+    i = 0;
+    _SEH2_TRY
+    {
     for (i = 0; i < ROUNDS; i++)
     {
         Status = NtLoadKey(&TargetAttr, &FileAttr);
@@ -153,7 +156,18 @@ START_TEST(NtLoadUnloadMany)
             break;
         }
     }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Failures++;
+        ok(0, "Exception %lx in round %lu\n", (ULONG)_SEH2_GetExceptionCode(), i);
+    }
+    _SEH2_END;
     ok(Failures == 0, "%lu failures in %lu rounds\n", Failures, i);
+
+    /* Whatever happened above, the hive is not left loaded (it is unloaded already when the loop went well) */
+    InitializeObjectAttributes(&TargetAttr, &TargetName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    NtUnloadKey(&TargetAttr);
 
     /* The file is free again */
     {
