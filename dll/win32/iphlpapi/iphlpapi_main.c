@@ -909,7 +909,6 @@ DWORD WINAPI GetBestInterface(IPAddr dwDestAddr, PDWORD pdwBestIfIndex)
  */
 DWORD WINAPI GetBestRoute(DWORD dwDestAddr, DWORD dwSourceAddr, PMIB_IPFORWARDROW pBestRoute)
 {
-  PMIB_IPFORWARDTABLE table;
   DWORD ret;
 
   TRACE("dwDestAddr 0x%08lx, dwSourceAddr 0x%08lx, pBestRoute %p\n", dwDestAddr,
@@ -917,31 +916,9 @@ DWORD WINAPI GetBestRoute(DWORD dwDestAddr, DWORD dwSourceAddr, PMIB_IPFORWARDRO
   if (!pBestRoute)
     return ERROR_INVALID_PARAMETER;
 
-  AllocateAndGetIpForwardTableFromStack(&table, FALSE, GetProcessHeap(), 0);
-  if (table) {
-    DWORD ndx, minMaskSize, matchedNdx = 0;
-
-    for (ndx = 0, minMaskSize = 255; ndx < table->dwNumEntries; ndx++) {
-      if ((dwDestAddr & table->table[ndx].dwForwardMask) ==
-       (table->table[ndx].dwForwardDest & table->table[ndx].dwForwardMask)) {
-        DWORD hostMaskSize;
-
-        if (!_BitScanForward(&hostMaskSize, ntohl(table->table[ndx].dwForwardMask)))
-        {
-            hostMaskSize = 32;
-        }
-        if (hostMaskSize < minMaskSize) {
-          minMaskSize = hostMaskSize;
-          matchedNdx = ndx;
-        }
-      }
-    }
-    memcpy(pBestRoute, &table->table[matchedNdx], sizeof(MIB_IPFORWARDROW));
-    HeapFree(GetProcessHeap(), 0, table);
-    ret = ERROR_SUCCESS;
-  }
-  else
-    ret = ERROR_OUTOFMEMORY;
+  /* The route the stack itself chooses (the longest prefix, an interface that is up, the lowest metric): one rule.
+     The source address is not used to pick the route (it never was) */
+  ret = getBestRouteFromStack(dwDestAddr, 0, 0, pBestRoute);
   TRACE("returning %ld\n", ret);
   return ret;
 }

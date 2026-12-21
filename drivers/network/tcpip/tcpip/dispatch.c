@@ -1881,7 +1881,7 @@ NTSTATUS DispTdiSetIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
             /* An additional address */
             Status = IFAddNte(IF, IpAddrChange->Address, IpAddrChange->Netmask, &Context);
             if (NT_SUCCESS(Status))
-                IPAddNteRoute(IF, IpAddrChange->Address, IpAddrChange->Netmask);
+                IPAddNteRoute(IF, IpAddrChange->Address, IpAddrChange->Netmask, TRUE);
         }
 
         if (NT_SUCCESS(Status)) {

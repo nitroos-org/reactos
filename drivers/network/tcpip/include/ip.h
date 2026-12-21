@@ -303,7 +303,8 @@ VOID IPAcdTick(VOID);
 VOID IPAddNteRoute(
     PIP_INTERFACE IF,
     IPv4_RAW_ADDRESS Address,
-    IPv4_RAW_ADDRESS Netmask);
+    IPv4_RAW_ADDRESS Netmask,
+    BOOLEAN Announce);
 
 VOID IPRemoveNteRoute(
     PIP_INTERFACE IF,
