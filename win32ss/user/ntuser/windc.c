@@ -703,6 +703,80 @@ UserScreenDcOfCaller(HDC hdc, PWND Wnd)
         GreSetDCScreenDesk(hdc, UserDesktopScreenId(pti->rpdesk));
 }
 
+/*
+ * A window marked as glass (HWNDPARAM_ROUTINE_ROS_SETGLASS): its DC blends 32 bpp DIB copies with alpha, or the strip
+ * of it that is glass. pdc is the locked DC of Dce, or NULL when it is not locked yet. Called when the DC is taken and
+ * when the window or its top-level window moved or changed its size, so that the rectangle of the strip is current.
+ * Not when it draws into a surface at level 2: the copies keep their alpha there and the compositor blends a glass
+ * top-level window; a glass child of an opaque top-level is drawn opaque (DWM glass is for top-level windows: verify).
+ */
+static VOID
+DceUpdateGlass(PDCE Dce, PWND Wnd OPTIONAL, PDC pdc OPTIONAL)
+{
+   PWND GlassWnd = Wnd;
+   HANDLE hGlass = (Wnd && !(gRedirCompose && Dce->pRedir)) ? UserGetProp(Wnd, gpsi->atomFrostedWindowProp, TRUE) : NULL;
+   BOOL bGlass;
+
+   /*
+    * A child window that draws over the strip of its top-level window's frame (the ribbon of a program that
+    * extends the frame into the client area): the strip is glass for it too, it is one surface.
+    */
+   if (!hGlass && Wnd && (Wnd->style & WS_CHILD) && !(gRedirCompose && Dce->pRedir))
+   {
+      PWND Top = Wnd;
+
+      while (Top->spwndParent && !UserIsDesktopWindow(Top->spwndParent))
+         Top = Top->spwndParent;
+      if (Top != Wnd && Top->head.pti->ppi == Wnd->head.pti->ppi)
+      {
+         HANDLE hTop = UserGetProp(Top, gpsi->atomFrostedWindowProp, TRUE);
+
+         if (hTop != NULL && hTop != (HANDLE)1)
+         {
+            hGlass = hTop;
+            GlassWnd = Top;
+         }
+      }
+   }
+   bGlass = hGlass != NULL;
+
+   if (bGlass || Dce->bGlass)
+   {
+      PDC pdcGlass = pdc ? pdc : DC_LockDc(Dce->hDC);
+
+      if (pdcGlass)
+      {
+         pdcGlass->hwndGlass = bGlass ? UserHMGetHandle(GlassWnd) : NULL;
+         pdcGlass->bGlassStrip = FALSE;
+         if (bGlass)
+         {
+            pdcGlass->rclGlass = *(PRECTL)&GlassWnd->rcWindow;
+            if (hGlass != (HANDLE)1)
+            {
+               /* The top strip of the client area, over a backdrop of one colour (glassblt.c) */
+               LONG cy = (LONG)min((ULONG_PTR)hGlass - 1, (ULONG_PTR)0x7FFF);
+
+               pdcGlass->bGlassStrip = TRUE;
+               pdcGlass->rclGlass.left = max(GlassWnd->rcClient.left, GlassWnd->rcWindow.left);
+               pdcGlass->rclGlass.right = min(GlassWnd->rcClient.right, GlassWnd->rcWindow.right);
+               pdcGlass->rclGlass.top = max(GlassWnd->rcClient.top, GlassWnd->rcWindow.top);
+               /* cy is at most 0x7FFF (simplecall.c): the sum cannot overflow unless the window is at the very edge */
+               pdcGlass->rclGlass.bottom = (GlassWnd->rcClient.top > MAXLONG - cy) ? GlassWnd->rcClient.bottom :
+                                           min(GlassWnd->rcClient.top + cy, GlassWnd->rcClient.bottom);
+               if (pdcGlass->rclGlass.right <= pdcGlass->rclGlass.left ||
+                   pdcGlass->rclGlass.bottom <= pdcGlass->rclGlass.top ||
+                   (GlassWnd != Wnd &&
+                    (Wnd->rcWindow.bottom <= pdcGlass->rclGlass.top || Wnd->rcWindow.top >= pdcGlass->rclGlass.bottom)))
+                  pdcGlass->hwndGlass = NULL;
+            }
+         }
+         if (!pdc)
+            DC_UnlockDc(pdcGlass);
+      }
+      Dce->bGlass = bGlass;
+   }
+}
+
 HDC FASTCALL
 UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
 {
@@ -1082,72 +1156,7 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
       Dce->RedirFlags |= DCE_REDIR_VISSTALE;
    }
 
-   /* A window marked as glass (HWNDPARAM_ROUTINE_ROS_SETGLASS): its DC blends 32 bpp DIB copies with alpha.
-      Not when it draws into a surface at level 2: the copies keep their alpha there and the compositor blends a glass
-      top-level window; a glass child of an opaque top-level is drawn opaque (DWM glass is for top-level windows: verify). */
-   {
-      PWND GlassWnd = Wnd;
-      HANDLE hGlass = (Wnd && !(gRedirCompose && Dce->pRedir)) ? UserGetProp(Wnd, gpsi->atomFrostedWindowProp, TRUE) : NULL;
-      BOOL bGlass;
-
-      /*
-       * A child window that draws over the strip of its top-level window's frame (the ribbon of a program that
-       * extends the frame into the client area): the strip is glass for it too, it is one surface.
-       */
-      if (!hGlass && Wnd && (Wnd->style & WS_CHILD) && !(gRedirCompose && Dce->pRedir))
-      {
-         PWND Top = Wnd;
-
-         while (Top->spwndParent && !UserIsDesktopWindow(Top->spwndParent))
-            Top = Top->spwndParent;
-         if (Top != Wnd && Top->head.pti->ppi == Wnd->head.pti->ppi)
-         {
-            HANDLE hTop = UserGetProp(Top, gpsi->atomFrostedWindowProp, TRUE);
-
-            if (hTop != NULL && hTop != (HANDLE)1)
-            {
-               hGlass = hTop;
-               GlassWnd = Top;
-            }
-         }
-      }
-      bGlass = hGlass != NULL;
-
-      if (bGlass || Dce->bGlass)
-      {
-         PDC pdcGlass = DC_LockDc(Dce->hDC);
-
-         if (pdcGlass)
-         {
-            pdcGlass->hwndGlass = bGlass ? UserHMGetHandle(GlassWnd) : NULL;
-            pdcGlass->bGlassStrip = FALSE;
-            if (bGlass)
-            {
-               pdcGlass->rclGlass = *(PRECTL)&GlassWnd->rcWindow;
-               if (hGlass != (HANDLE)1)
-               {
-                  /* The top strip of the client area, over a backdrop of one colour (glassblt.c) */
-                  LONG cy = (LONG)min((ULONG_PTR)hGlass - 1, (ULONG_PTR)0x7FFF);
-
-                  pdcGlass->bGlassStrip = TRUE;
-                  pdcGlass->rclGlass.left = max(GlassWnd->rcClient.left, GlassWnd->rcWindow.left);
-                  pdcGlass->rclGlass.right = min(GlassWnd->rcClient.right, GlassWnd->rcWindow.right);
-                  pdcGlass->rclGlass.top = max(GlassWnd->rcClient.top, GlassWnd->rcWindow.top);
-                  /* cy is at most 0x7FFF (simplecall.c): the sum cannot overflow unless the window is at the very edge */
-                  pdcGlass->rclGlass.bottom = (GlassWnd->rcClient.top > MAXLONG - cy) ? GlassWnd->rcClient.bottom :
-                                              min(GlassWnd->rcClient.top + cy, GlassWnd->rcClient.bottom);
-                  if (pdcGlass->rclGlass.right <= pdcGlass->rclGlass.left ||
-                      pdcGlass->rclGlass.bottom <= pdcGlass->rclGlass.top ||
-                      (GlassWnd != Wnd &&
-                       (Wnd->rcWindow.bottom <= pdcGlass->rclGlass.top || Wnd->rcWindow.top >= pdcGlass->rclGlass.bottom)))
-                     pdcGlass->hwndGlass = NULL;
-               }
-            }
-            DC_UnlockDc(pdcGlass);
-         }
-         Dce->bGlass = bGlass;
-      }
-   }
+   DceUpdateGlass(Dce, Wnd, NULL);
 
    if (Dce->DCXFlags & DCX_CACHE)
    {
@@ -1512,6 +1521,9 @@ DceResetActiveDCEs(PWND Window)
             {
                NtGdiOffsetRgn(pDCE->hrgnClip, DeltaX, DeltaY);
             }
+            /* The strip of a glass frame is where the window is now, for a DC that is held across the move */
+            if (pDCE->bGlass)
+               DceUpdateGlass(pDCE, CurrentWindow, dc);
          }
          /* Where the surface of a redirected DC is on the screen now (GetRandomRgn SYSRGN) */
          dc->ptlRedirScreen.x = RootX;

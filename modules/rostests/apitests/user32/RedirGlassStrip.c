@@ -20,6 +20,8 @@
 #define WCY 240
 #define STRIP 16
 #define SKIP  (STRIP + 8)
+#define LX    560
+#define LY    96
 
 #define RED     RGB(255, 0, 0)
 #define GREEN   RGB(0, 255, 0)
@@ -117,13 +119,22 @@ static int ScreenShare(COLORREF c, int cx, int y0, int y1)
     return n ? hit * 100 / n : 0;
 }
 
+static COLORREF ScreenPixel(int x, int y)
+{
+    HDC hdcScreen = GetDC(NULL);
+    COLORREF c = GetPixel(hdcScreen, x, y);
+
+    ReleaseDC(NULL, hdcScreen);
+    return c;
+}
+
 START_TEST(RedirGlassStrip)
 {
     WNDCLASSW wc = { 0 };
     PFN_SETGLASSTOP pSetGlassTop;
     SYSTEM_INFO si;
     HDC hdcScreen;
-    HWND hwndA, hwndB;
+    HWND hwndA, hwndB, hwndL;
     int Share;
     BOOL bAmd64;
 
@@ -204,6 +215,97 @@ START_TEST(RedirGlassStrip)
         ok(Share >= 95, "A shows %d%% of the colour of the frame in its strip after it grew\n", Share);
     else
         trace("level 0: A shows %d%% of the colour of the frame in its strip after it grew\n", Share);
+
+    if (bAmd64)
+    {
+        HDC hdc, hdcHeld;
+        HPEN hpen, hpenOld;
+        RECT rc, rcStrip = { 60, 0, 200, STRIP };
+        COLORREF c;
+
+        /* A copy from the window itself (a scroll, a copy to itself) is copied as it is: black that GDI drew in the
+           strip stays black, as it does on the screen */
+        hdc = GetDC(hwndA);
+        hpen = CreatePen(PS_SOLID, 1, RGB(0, 0, 0));
+        hpenOld = SelectObject(hdc, hpen);
+        MoveToEx(hdc, 50, 2, NULL);
+        LineTo(hdc, 50, STRIP - 2);
+        SelectObject(hdc, hpenOld);
+        DeleteObject(hpen);
+        Pump();
+        c = ScreenPixel(WX + 50, WY + 8);
+        ok(c == RGB(0, 0, 0), "A shows %06lx for black that was drawn in its strip\n", c);
+        BitBlt(hdc, 20, 0, 100, STRIP, hdc, 0, 0, SRCCOPY);
+        Pump();
+        c = ScreenPixel(WX + 70, WY + 8);
+        ok(c == RGB(0, 0, 0), "A shows %06lx for black copied inside its strip from itself\n", c);
+        SetRect(&rc, 0, 0, 200, STRIP);
+        ScrollDC(hdc, 10, 0, &rc, &rc, NULL, NULL);
+        Pump();
+        c = ScreenPixel(WX + 80, WY + 8);
+        ok(c == RGB(0, 0, 0), "A shows %06lx for black scrolled inside its strip\n", c);
+        ReleaseDC(hwndA, hdc);
+
+        /* A DC that is held while the window moves draws the strip where the window is now */
+        hdcHeld = GetDC(hwndA);
+        SetWindowPos(hwndA, NULL, WX + 30, WY + 20, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        Pump();
+        FillRect(hdcHeld, &rcStrip, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        Pump();
+        c = ScreenPixel(WX + 30 + 150, WY + 20 + 8);
+        ok(c == FRAME, "A shows %06lx for black filled in its strip with a DC held across a move\n", c);
+        ReleaseDC(hwndA, hdcHeld);
+        SetWindowPos(hwndA, NULL, WX, WY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        Pump();
+    }
+
+    /* A layered window draws on the screen, with no surface: the same strip rules */
+    hwndL = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST, L"RedirGlassStripTest", L"RedirGlassStripL", WS_POPUP,
+                            LX, LY, 200, 120, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    ok(hwndL != NULL, "CreateWindowExW failed: %lu\n", GetLastError());
+    if (hwndL)
+    {
+        HDC hdc, hdcHeld;
+        RECT rcFill = { 10, 0, 150, STRIP + 20 }, rcStrip = { 10, 0, 150, STRIP };
+        COLORREF c;
+
+        SetWindowLongPtrW(hwndL, GWLP_USERDATA, (LONG_PTR)RED);
+        SetLayeredWindowAttributes(hwndL, 0, 255, LWA_ALPHA);
+        ok(pSetGlassTop(hwndL, STRIP) == TRUE, "NitroSetWindowGlassTop failed\n");
+        ShowWindow(hwndL, SW_SHOWNOACTIVATE);
+        UpdateWindow(hwndL);
+        Pump();
+
+        /* A black fill that crosses the bottom edge of the strip: black below it, the colour of the frame in it */
+        hdc = GetDC(hwndL);
+        FillRect(hdc, &rcFill, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        ReleaseDC(hwndL, hdc);
+        Pump();
+        c = ScreenPixel(LX + 50, LY + STRIP + 10);
+        if (bAmd64)
+            ok(c == RGB(0, 0, 0), "L shows %06lx below its strip for a black fill that crosses the edge of the strip\n", c);
+        else
+            trace("level 0: L shows %06lx below its strip\n", c);
+        c = ScreenPixel(LX + 50, LY + 8);
+        if (bAmd64)
+            ok(c == FRAME, "L shows %06lx in its strip for a black fill that crosses the edge of the strip\n", c);
+        else
+            trace("level 0: L shows %06lx in its strip\n", c);
+
+        /* A DC that is held while the window moves draws the strip where the window is now */
+        hdcHeld = GetDC(hwndL);
+        SetWindowPos(hwndL, NULL, LX + 30, LY + 20, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        Pump();
+        FillRect(hdcHeld, &rcStrip, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        ReleaseDC(hwndL, hdcHeld);
+        Pump();
+        c = ScreenPixel(LX + 30 + 50, LY + 20 + 8);
+        if (bAmd64)
+            ok(c == FRAME, "L shows %06lx for black filled in its strip with a DC held across a move\n", c);
+        else
+            trace("level 0: L shows %06lx after the move\n", c);
+        DestroyWindow(hwndL);
+    }
 
 Done:
     if (hwndB)
