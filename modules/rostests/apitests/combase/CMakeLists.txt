@@ -11,6 +11,7 @@ add_custom_command(
 list(APPEND SOURCE
     ActivationFilter.c
     ApartmentEndpoint.c
+    ApartmentWindowCalls.c
     ComAccessDescriptor.c
     InprocLoadFailure.c
     LocalServerStartup.c

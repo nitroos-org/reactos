@@ -202,13 +202,15 @@ ProbeAndCaptureUnicodeStringOrAtom(
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
+        Status = _SEH2_GetExceptionCode();
+
         /* Check if we already allocated a buffer */
         if (pustrOut->Buffer)
         {
             /* Free the buffer */
             ExFreePoolWithTag(pustrOut->Buffer, TAG_STRING);
-            Status = _SEH2_GetExceptionCode();
         }
+        RtlInitEmptyUnicodeString(pustrOut, NULL, 0);
     }
     _SEH2_END;
 
@@ -2852,7 +2854,9 @@ NtUserRegisterClassExWOW(
         {
             ERR("NtUserRegisterClassExWOW MenuName Error!\n");
 InvalidParameter:
+            /* An invalid parameter fails the call: no class is registered */
             EngSetLastError(ERROR_INVALID_PARAMETER);
+            Exception = TRUE;
             _SEH2_LEAVE;
         }
 

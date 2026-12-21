@@ -60,6 +60,55 @@ static BOOL rpc_caller_allowed(RPC_BINDING_HANDLE binding);
 #endif
 #endif
 
+/* ORPCTHIS flag of a call that the caller made while it handled a message sent by another thread. It is set only
+ * on calls to this machine: the DCOM protocol has no meaning for it on the network.
+ *
+ * COM makes the input-synchronized calls of OLE in-place activation through SendMessage, without a modal loop
+ * (Microsoft Learn, COM, "Call Synchronization"). When such a call comes from a sent message of a local caller, the
+ * server sends it to the window of a single-threaded apartment instead of posting it, so that it also runs while the
+ * apartment thread waits in SendMessage, possibly for the caller itself: an in-place object that activates its
+ * window sends WM_ACTIVATE to the container, which calls IOleInPlaceActiveObject::OnFrameWindowActivate on the
+ * object. Every other call is posted. */
+#define ORPCF_CALL_IN_SENT_MESSAGE  ORPCF_RESERVED1
+
+/* The input-synchronized methods of that page, as (interface, method number) pairs, with the interfaces of this
+ * header that inherit them; IOleWindow::GetWindow is method 3 of every interface derived from IOleWindow */
+static const struct
+{
+    const IID *iid;
+    unsigned int method;
+} input_sync_methods[] =
+{
+    { &IID_IOleWindow, 3 },              /* GetWindow */
+    { &IID_IOleInPlaceObject, 3 },       /* GetWindow */
+    { &IID_IOleInPlaceObject, 7 },       /* SetObjectRects */
+    { &IID_IOleInPlaceUIWindow, 3 },     /* GetWindow */
+    { &IID_IOleInPlaceUIWindow, 5 },     /* GetBorder */
+    { &IID_IOleInPlaceUIWindow, 6 },     /* RequestBorderSpace */
+    { &IID_IOleInPlaceUIWindow, 7 },     /* SetBorderSpace */
+    { &IID_IOleInPlaceFrame, 3 },        /* GetWindow */
+    { &IID_IOleInPlaceFrame, 5 },        /* GetBorder */
+    { &IID_IOleInPlaceFrame, 6 },        /* RequestBorderSpace */
+    { &IID_IOleInPlaceFrame, 7 },        /* SetBorderSpace */
+    { &IID_IOleInPlaceFrame, 10 },       /* SetMenu */
+    { &IID_IOleInPlaceFrame, 12 },       /* SetStatusText */
+    { &IID_IOleInPlaceActiveObject, 3 }, /* GetWindow */
+    { &IID_IOleInPlaceActiveObject, 6 }, /* OnFrameWindowActivate */
+    { &IID_IOleInPlaceActiveObject, 7 }, /* OnDocWindowActivate */
+    { &IID_IOleInPlaceActiveObject, 8 }, /* ResizeBorder */
+    { &IID_IOleInPlaceSite, 3 },         /* GetWindow */
+};
+
+static BOOL is_input_sync_method(const IID *iid, unsigned int method)
+{
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(input_sync_methods); i++)
+        if (input_sync_methods[i].method == method && IsEqualIID(input_sync_methods[i].iid, iid))
+            return TRUE;
+    return FALSE;
+}
+
 /* we only use one function to dispatch calls for all methods - we use the
  * RPC_IF_OLE flag to tell the RPC runtime that this is the case */
 static RPC_DISPATCH_FUNCTION rpc_dispatch_table[1] = { dispatch_rpc }; /* (RO) */
@@ -140,6 +189,8 @@ struct dispatch_params
     BOOL               from_other_process; /* the caller is not known to be this process */
     RPC_STATUS         status; /* status (out) */
     HRESULT            hr; /* hresult (out) */
+    LONG volatile      started; /* rpc_execute_call has begun to run the call */
+    struct queued_msg  queued; /* the entry in the list of blocks queued for an apartment window */
 };
 
 struct message_state
@@ -1438,6 +1489,8 @@ static HRESULT WINAPI ClientRpcChannelBuffer_GetBuffer(LPRPCCHANNELBUFFER iface,
         orpcthis->version.MajorVersion = COM_MAJOR_VERSION;
         orpcthis->version.MinorVersion = COM_MINOR_VERSION;
         orpcthis->flags = message_state->channel_hook_info.dwServerPid ? ORPCF_LOCAL : ORPCF_NULL;
+        if (This->super.dest_context != MSHCTX_DIFFERENTMACHINE && InSendMessage())
+            orpcthis->flags |= ORPCF_CALL_IN_SENT_MESSAGE;
         orpcthis->reserved1 = 0;
         orpcthis->cid = message_state->channel_hook_info.uCausality;
 
@@ -1580,10 +1633,13 @@ static HRESULT WINAPI ClientRpcChannelBuffer_SendReceive(LPRPCCHANNELBUFFER ifac
 
         msg->ProcNum &= ~RPC_FLAGS_VALID_BIT;
 
+        queued_msg_add(&message_state->params.queued, &message_state->params,
+                       GetWindowThreadProcessId(message_state->target_hwnd, NULL), DM_EXECUTERPC);
         if (!PostMessageW(message_state->target_hwnd, DM_EXECUTERPC, 0,
                           (LPARAM)&message_state->params))
         {
             ERR("PostMessage failed with error %lu\n", GetLastError());
+            queued_msg_remove(&message_state->params.queued);
 
             /* Note: message_state->params.iface doesn't have a reference and
              * so doesn't need to be released */
@@ -1617,6 +1673,8 @@ static HRESULT WINAPI ClientRpcChannelBuffer_SendReceive(LPRPCCHANNELBUFFER ifac
             tlsdata->pending_call_count_client--;
         }
     }
+    /* a call that was queued and never taken must not stay on the list of a block that is freed below */
+    queued_msg_remove(&message_state->params.queued);
     ClientRpcChannelBuffer_ReleaseEventHandle(This, message_state->params.handle);
 
     /* for WM shortcut, faults are returned in params->hr */
@@ -2090,8 +2148,15 @@ void rpc_execute_call(struct dispatch_params *params)
     struct tlsdata *tlsdata;
     struct apartment *apt;
 
-    if (FAILED(com_get_tlsdata(&tlsdata)))
+    /* From here on the caller waits for the end of the call: a send to the apartment window can return before it */
+    InterlockedExchange(&params->started, TRUE);
+
+    if (FAILED(params->hr = com_get_tlsdata(&tlsdata)))
+    {
+        /* the call does not run: the caller gets the failure and is woken */
+        if (params->handle) SetEvent(params->handle);
         return;
+    }
 
     apt = com_get_current_apt();
 
@@ -2253,6 +2318,7 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
     params->hr = S_OK;
     params->handle = NULL;
     params->bypass_rpcrt = FALSE;
+    params->queued.queued = FALSE;
     /* The process of the caller comes from the transport (the kernel records the process that opened the pipe), not
      * from the request; a transport that does not know it counts as another process. */
     params->from_other_process = !(I_RpcBindingInqLocalClientPID(msg->Handle, &pid) == RPC_S_OK &&
@@ -2263,19 +2329,57 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
      * apartment (i.e. the one that pumps messages to the window) */
     if (!apt->multi_threaded)
     {
+        const WIRE_ORPCTHIS *orpcthis = msg->Buffer;
+        /* Only a local caller (the transport knows its process) of an input-synchronized method */
+        BOOL send = msg->BufferLength >= FIELD_OFFSET(WIRE_ORPCTHIS, extensions) &&
+            (orpcthis->flags & ORPCF_CALL_IN_SENT_MESSAGE) &&
+            I_RpcBindingInqLocalClientPID(msg->Handle, &pid) == RPC_S_OK &&
+            is_input_sync_method(&params->iid, msg->ProcNum & ~RPC_FLAGS_VALID_BIT);
+
         params->handle = CreateEventW(NULL, FALSE, FALSE, NULL);
+        params->started = FALSE;
 
-        TRACE("Calling apartment thread %#lx...\n", apt->tid);
-
-        if (PostMessageW(apartment_getwindow(apt), DM_EXECUTERPC, 0, (LPARAM)params))
-            WaitForSingleObject(params->handle, INFINITE);
+        if (!params->handle)
+        {
+            /* Nothing was queued: the call fails, the channel and the stub are released once, below. */
+            ERR("CreateEvent failed with error %lu\n", GetLastError());
+            params->hr = E_OUTOFMEMORY;
+        }
         else
         {
-            ERR("PostMessage failed with error %lu\n", GetLastError());
-            IRpcChannelBuffer_Release(params->chan);
-            IRpcStubBuffer_Release(params->stub);
+            TRACE("Calling apartment thread %#lx...\n", apt->tid);
+
+            /* The block is on the list of queued calls before the message goes: the apartment window acts only on
+             * such a block, and takes it off. The list is not locked while the message is posted or sent. */
+            queued_msg_add(&params->queued, params, GetWindowThreadProcessId(apartment_getwindow(apt), NULL), DM_EXECUTERPC);
+
+            if (send)
+            {
+                /* The send can return before the call ends (code in the method calls ReplyMessage, or the apartment
+                 * thread ends inside it): once the call has started, wait for its end as for a posted call. A call
+                 * that never started (the window or its thread is gone) fails. */
+                SendMessageW(apartment_getwindow(apt), DM_EXECUTERPC, 0, (LPARAM)params);
+                if (InterlockedCompareExchange(&params->started, TRUE, TRUE))
+                    WaitForSingleObject(params->handle, INFINITE);
+                else
+                {
+                    ERR("SendMessage failed with error %lu\n", GetLastError());
+                    params->hr = E_UNEXPECTED;
+                }
+            }
+            else if (PostMessageW(apartment_getwindow(apt), DM_EXECUTERPC, 0, (LPARAM)params))
+                WaitForSingleObject(params->handle, INFINITE);
+            else
+            {
+                /* The call did not run: fail it. The channel and the stub are released once, below. */
+                ERR("PostMessage failed with error %lu\n", GetLastError());
+                params->hr = E_UNEXPECTED;
+            }
+            /* a call that was queued and never taken (the window or its thread is gone) is off the list before the block
+             * is freed */
+            queued_msg_remove(&params->queued);
+            CloseHandle(params->handle);
         }
-        CloseHandle(params->handle);
     }
     else
     {
