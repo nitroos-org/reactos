@@ -1705,6 +1705,10 @@ IntGdiBitBltRgn(
         return FALSE;
     }
 
+    /* Bring the RAO region up to date: it is stale after a bitmap was selected into the DC */
+    if (pdc->fs & DC_DIRTY_RAO)
+        CLIPPING_UpdateGCRegion(pdc);
+
     /* Intersect with the system or RAO region (these are (atm) without DC-origin) */
     if (pdc->prgnRao)
         IntGdiCombineRgn(prgnClip, prgnClip, pdc->prgnRao, RGN_AND);
@@ -1789,6 +1793,10 @@ IntGdiFillRgn(
         REGION_Delete(prgnClip);
         return FALSE;
     }
+
+    /* Bring the RAO region up to date: it is stale after a bitmap was selected into the DC */
+    if (pdc->fs & DC_DIRTY_RAO)
+        CLIPPING_UpdateGCRegion(pdc);
 
     /* Intersect with the system or RAO region (these are (atm) without DC-origin) */
     if (pdc->prgnRao)
