@@ -301,10 +301,14 @@ co_IntHideCaretCount(PWND Window OPTIONAL, BOOL bSystem)
       return FALSE;
    }
 
-   /* No caret: nothing to count. The system hide reports that it counted nothing, so that nobody gives back a hide
-      that is not theirs */
+   /* No caret: nothing to count, and the call fails. The system hide also reports that it counted nothing, so that
+      nobody gives back a hide that is not theirs */
    if (!CaretInfo->hWnd)
-      return !bSystem;
+   {
+      if (!bSystem)
+         EngSetLastError(ERROR_ACCESS_DENIED);
+      return FALSE;
+   }
 
    if (bSystem)
    {
@@ -368,8 +372,14 @@ co_IntShowCaretCount(PWND Window OPTIONAL, BOOL bSystem)
       return FALSE;
    }
 
+   /* No caret: ShowCaret fails; the show of the system has nothing to undo and succeeds */
    if (!CaretInfo->hWnd)
-      return TRUE;
+   {
+      if (bSystem)
+         return TRUE;
+      EngSetLastError(ERROR_ACCESS_DENIED);
+      return FALSE;
+   }
 
    if (bSystem)
    {

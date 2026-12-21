@@ -183,6 +183,38 @@ static void TestScrollChildCaret(void)
     DestroyWindow(Ctx.Parent);
 }
 
+/* A thread without a caret: every call that needs one fails with ERROR_ACCESS_DENIED (measured); GetCaretPos still
+   succeeds and reports 0,0 */
+static void TestNoCaret(HWND Window)
+{
+    POINT Pos = { -1, -1 };
+    BOOL Ret;
+
+    DestroyCaret();
+
+    SetLastError(0xdeadbeef);
+    Ret = HideCaret(NULL);
+    ok(!Ret && GetLastError() == ERROR_ACCESS_DENIED, "HideCaret(NULL): %d, error %lu\n", Ret, GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = ShowCaret(NULL);
+    ok(!Ret && GetLastError() == ERROR_ACCESS_DENIED, "ShowCaret(NULL): %d, error %lu\n", Ret, GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = HideCaret(Window);
+    ok(!Ret && GetLastError() == ERROR_ACCESS_DENIED, "HideCaret(window): %d, error %lu\n", Ret, GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = ShowCaret(Window);
+    ok(!Ret && GetLastError() == ERROR_ACCESS_DENIED, "ShowCaret(window): %d, error %lu\n", Ret, GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = DestroyCaret();
+    ok(!Ret && GetLastError() == ERROR_ACCESS_DENIED, "DestroyCaret: %d, error %lu\n", Ret, GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = SetCaretPos(9, 9);
+    ok(!Ret && GetLastError() == ERROR_ACCESS_DENIED, "SetCaretPos: %d, error %lu\n", Ret, GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = GetCaretPos(&Pos);
+    ok(Ret && Pos.x == 0 && Pos.y == 0, "GetCaretPos: %d, %ld,%ld, error %lu\n", Ret, Pos.x, Pos.y, GetLastError());
+}
+
 START_TEST(CaretHideCount)
 {
     HWND Window, CaretWindow;
@@ -203,6 +235,8 @@ START_TEST(CaretHideCount)
     Base = CaretPixel(Window);
     Blink = GetCaretBlinkTime();
     Period = (Blink < 100 || Blink == INFINITE) ? 100 : min(Blink, 1000);
+
+    TestNoCaret(Window);
 
     /* A new caret is hidden, also after a whole paint cycle of its window */
     ok(CreateCaret(Window, NULL, 2, 12), "CreateCaret failed: %lu\n", GetLastError());
