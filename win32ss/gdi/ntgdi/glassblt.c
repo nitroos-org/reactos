@@ -359,6 +359,19 @@ fail:
 }
 
 /*
+ * The rectangle of the glass of a DC in the coordinates of what the DC draws on: the screen, or the surface of the
+ * window when the DC draws into one (the strip of a window that has a surface).
+ */
+VOID
+NTAPI
+GlassGetDcRect(PDC pdc, RECTL *prcOut)
+{
+    *prcOut = pdc->rclGlass;
+    if (pdc->fs & DC_REDIRECTION)
+        RECTL_vOffsetRect(prcOut, -pdc->ptlRedirScreen.x, -pdc->ptlRedirScreen.y);
+}
+
+/*
  * A copy of a 32 bpp DIB section (the source rectangle) to the screen (the destination rectangle) on the DC of a
  * glass window. When the source has pixels that are not opaque, returns TRUE with a surface that holds the blended
  * pixels, to be copied instead of the source, with the source's palette; release it with GlassBlendDone. The device
@@ -380,8 +393,10 @@ GlassBlendSource(
     SURFACE *psurfBk = NULL, *psurfOut;
     HBITMAP hbmOut;
     SIZEL sizl;
-    RECTL rcBl;
+    RECTL rcBl, rcGlass;
     BOOL bStrip = pdc->bGlassStrip;
+
+    GlassGetDcRect(pdc, &rcGlass);
 
     /*
      * The strip of a frame is blended where the copy overlaps it, whatever the source is (a program draws the frame
@@ -397,13 +412,13 @@ GlassBlendSource(
     }
     if (bStrip)
     {
-        if (!RECTL_bIntersectRect(&rcBl, prcDest, &pdc->rclGlass))
+        if (!RECTL_bIntersectRect(&rcBl, prcDest, &rcGlass))
             return FALSE;
     }
     else
     {
-        if (prcDest->left < pdc->rclGlass.left || prcDest->top < pdc->rclGlass.top ||
-            prcDest->right > pdc->rclGlass.right || prcDest->bottom > pdc->rclGlass.bottom)
+        if (prcDest->left < rcGlass.left || prcDest->top < rcGlass.top ||
+            prcDest->right > rcGlass.right || prcDest->bottom > rcGlass.bottom)
         {
             return FALSE;
         }
@@ -432,7 +447,7 @@ GlassBlendSource(
         ExReleaseFastMutex(&gGlassLock);
         return FALSE;
     }
-    pbk = GlassGetBackdrop(pdc->hwndGlass, &pdc->rclGlass, pdc->ppdev, psurfDest, pdc->bGlassStrip);
+    pbk = GlassGetBackdrop(pdc->hwndGlass, &rcGlass, pdc->ppdev, psurfDest, pdc->bGlassStrip);
     if (pbk)
         psurfBk = SURFACE_ShareLockSurface(pbk->hbm);
     if (!psurfBk)
@@ -530,13 +545,14 @@ GlassBackdropFill(
     SURFACE *psurfBk = NULL, *psurfOut;
     HBITMAP hbmOut;
     SIZEL sizl;
-    RECTL rcOut;
+    RECTL rcOut, rcGlass;
     POINTL ptlSrc;
     BOOL bOk;
 
+    GlassGetDcRect(pdc, &rcGlass);
     if (!gGlassInit || !pdc->hwndGlass || cx <= 0 || cy <= 0 || !GlassIsBgr32(psurfDest, FALSE) ||
-        prcDest->left < pdc->rclGlass.left || prcDest->top < pdc->rclGlass.top ||
-        prcDest->right > pdc->rclGlass.right || prcDest->bottom > pdc->rclGlass.bottom)
+        prcDest->left < rcGlass.left || prcDest->top < rcGlass.top ||
+        prcDest->right > rcGlass.right || prcDest->bottom > rcGlass.bottom)
     {
         return FALSE;
     }
@@ -547,7 +563,7 @@ GlassBackdropFill(
         ExReleaseFastMutex(&gGlassLock);
         return FALSE;
     }
-    pbk = GlassGetBackdrop(pdc->hwndGlass, &pdc->rclGlass, pdc->ppdev, psurfDest, pdc->bGlassStrip);
+    pbk = GlassGetBackdrop(pdc->hwndGlass, &rcGlass, pdc->ppdev, psurfDest, pdc->bGlassStrip);
     if (pbk)
         psurfBk = SURFACE_ShareLockSurface(pbk->hbm);
     if (!psurfBk)
