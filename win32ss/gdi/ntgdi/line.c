@@ -175,8 +175,10 @@ IntGdiLineTo(DC  *dc,
         psurf = dc->dclevel.pSurface;
         if (NULL == psurf)
         {
-            EngSetLastError(ERROR_INVALID_HANDLE);
-            return FALSE;
+            /* A DC without a surface (the DC of a metafile, for one) draws nothing, but the call succeeds
+               and the current position moves to the end point */
+            Ret = TRUE;
+            goto Exit;
         }
 
         Points[0].x = pdcattr->ptlCurrent.x;
@@ -270,6 +272,7 @@ IntGdiLineTo(DC  *dc,
         }
     }
 
+Exit:
     if (Ret)
     {
         pdcattr->ptlCurrent.x = XEnd;
