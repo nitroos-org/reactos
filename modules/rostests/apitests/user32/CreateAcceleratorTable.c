@@ -6,6 +6,8 @@
 
 #include "precomp.h"
 
+#include <ndk/psfuncs.h>
+
 /*
  * Measured on Windows Server 2022: an array at an address 2 mod 4 is refused with error 998 by a 64-bit program and
  * accepted by a 32-bit program (native or under WoW64).
@@ -59,6 +61,50 @@ TestOffset(PBYTE Base, ULONG Offset, BOOL ExpectValid)
     }
 }
 
+/* a table of 65535 entries is refused with ERROR_INVALID_PARAMETER; tables below the limit are not charged to the
+   paged pool quota of the process */
+static
+void
+TestCount(void)
+{
+    VM_COUNTERS Before, After;
+    LPACCEL Entries;
+    HACCEL hAccel;
+    ULONG i, Count = 65535;
+
+    Entries = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Count * sizeof(ACCEL));
+    if (!Entries)
+    {
+        skip("no memory\n");
+        return;
+    }
+    for (i = 0; i < Count; i++)
+    {
+        Entries[i].fVirt = FVIRTKEY;
+        Entries[i].key = 'A' + (i % 26);
+        Entries[i].cmd = (WORD)(i + 1);
+    }
+
+    SetLastError(0xdeadbeef);
+    hAccel = CreateAcceleratorTableW(Entries, Count);
+    ok(hAccel == NULL, "65535 entries: handle %p\n", hAccel);
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "65535 entries: error %lu\n", GetLastError());
+    if (hAccel)
+        DestroyAcceleratorTable(hAccel);
+
+    ZeroMemory(&Before, sizeof(Before));
+    ZeroMemory(&After, sizeof(After));
+    NtQueryInformationProcess(GetCurrentProcess(), ProcessVmCounters, &Before, sizeof(Before), NULL);
+    hAccel = CreateAcceleratorTableW(Entries, 4096);
+    NtQueryInformationProcess(GetCurrentProcess(), ProcessVmCounters, &After, sizeof(After), NULL);
+    ok(hAccel != NULL, "4096 entries: error %lu\n", GetLastError());
+    ok(After.QuotaPagedPoolUsage <= Before.QuotaPagedPoolUsage + 0x1000, "paged pool quota %lu before, %lu after\n",
+       (ULONG)Before.QuotaPagedPoolUsage, (ULONG)After.QuotaPagedPoolUsage);
+    if (hAccel)
+        DestroyAcceleratorTable(hAccel);
+    HeapFree(GetProcessHeap(), 0, Entries);
+}
+
 START_TEST(CreateAcceleratorTable)
 {
     PBYTE Page, Base;
@@ -106,4 +152,6 @@ START_TEST(CreateAcceleratorTable)
         DestroyAcceleratorTable(hAccel);
 
     VirtualFree(Page, 0, MEM_RELEASE);
+
+    TestCount();
 }

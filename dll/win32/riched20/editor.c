@@ -1119,7 +1119,7 @@ void ME_RTFSpecialCharHook(RTF_Info *info)
 }
 
 static HRESULT insert_static_object(ME_TextEditor *editor, HENHMETAFILE hemf, HBITMAP hbmp,
-                                    const SIZEL* sz)
+                                    const SIZEL* sz, const CLSID *handler)
 {
   LPOLEOBJECT         lpObject = NULL;
   LPSTORAGE           lpStorage = NULL;
@@ -1153,12 +1153,12 @@ static HRESULT insert_static_object(ME_TextEditor *editor, HENHMETAFILE hemf, HB
   fm.lindex = -1;
   fm.tymed = stgm.tymed;
 
-  if (OleCreateDefaultHandler(&CLSID_NULL, NULL, &IID_IOleObject, (void**)&lpObject) == S_OK &&
+  if (OleCreateDefaultHandler(handler ? handler : &CLSID_NULL, NULL, &IID_IOleObject, (void**)&lpObject) == S_OK &&
       IRichEditOle_GetClientSite(editor->richole, &lpClientSite) == S_OK &&
       IOleObject_SetClientSite(lpObject, lpClientSite) == S_OK &&
       IOleObject_GetUserClassID(lpObject, &clsid) == S_OK &&
       IOleObject_QueryInterface(lpObject, &IID_IOleCache, (void**)&lpOleCache) == S_OK &&
-      IOleCache_Cache(lpOleCache, &fm, 0, &conn) == S_OK &&
+      SUCCEEDED(IOleCache_Cache(lpOleCache, &fm, 0, &conn)) &&
       IOleObject_QueryInterface(lpObject, &IID_IDataObject, (void**)&lpDataObject) == S_OK &&
       IDataObject_SetData(lpDataObject, &fm, &stgm, TRUE) == S_OK)
   {
@@ -1345,11 +1345,11 @@ static void ME_RTFReadPictGroup(RTF_Info *info)
         {
         case gfx_enhmetafile:
             if ((hemf = SetEnhMetaFileBits( size, buffer )))
-                insert_static_object( info->editor, hemf, NULL, &sz );
+                insert_static_object( info->editor, hemf, NULL, &sz, NULL );
             break;
         case gfx_metafile:
             if ((hemf = SetWinMetaFileBits( size, buffer, NULL, &mfp )))
-                insert_static_object( info->editor, hemf, NULL, &sz );
+                insert_static_object( info->editor, hemf, NULL, &sz, NULL );
             break;
         case gfx_dib:
         {
@@ -1363,7 +1363,7 @@ static void ME_RTFReadPictGroup(RTF_Info *info)
             if ((hbmp = CreateDIBitmap( hdc, &bi->bmiHeader,
                                         CBM_INIT, (char*)(bi + 1) + nc * sizeof(RGBQUAD),
                                         bi, DIB_RGB_COLORS)) )
-                insert_static_object( info->editor, NULL, hbmp, &sz );
+                insert_static_object( info->editor, NULL, hbmp, &sz, NULL );
             ReleaseDC( 0, hdc );
             break;
         }
@@ -2241,7 +2241,7 @@ static HRESULT paste_emf(ME_TextEditor *editor, FORMATETC *fmt, STGMEDIUM *med)
     HRESULT hr;
     SIZEL sz = {0, 0};
 
-    hr = insert_static_object( editor, med->hEnhMetaFile, NULL, &sz );
+    hr = insert_static_object( editor, med->hEnhMetaFile, NULL, &sz, NULL );
     if (SUCCEEDED(hr))
     {
         ME_CommitUndo( editor );
@@ -2269,7 +2269,7 @@ static HRESULT paste_bitmap(ME_TextEditor *editor, FORMATETC *fmt, STGMEDIUM *me
         ReleaseDC( NULL, hdc );
     }
 
-    hr = insert_static_object( editor, NULL, med->hBitmap, &sz );
+    hr = insert_static_object( editor, NULL, med->hBitmap, &sz, &CLSID_StaticDib );
     if (SUCCEEDED(hr))
     {
         ME_CommitUndo( editor );
@@ -2289,9 +2289,9 @@ static struct paste_format
 } paste_formats[] =
 {
     {{ -1,             NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL }, paste_rtf, L"Rich Text Format" },
+    {{ CF_BITMAP,      NULL, DVASPECT_CONTENT, -1, TYMED_GDI },     paste_bitmap },
     {{ CF_UNICODETEXT, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL }, paste_text },
     {{ CF_ENHMETAFILE, NULL, DVASPECT_CONTENT, -1, TYMED_ENHMF },   paste_emf },
-    {{ CF_BITMAP,      NULL, DVASPECT_CONTENT, -1, TYMED_GDI },     paste_bitmap },
     {{ 0 }}
 };
 
