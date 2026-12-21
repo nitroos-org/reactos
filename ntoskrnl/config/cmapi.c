@@ -2657,7 +2657,6 @@ CmOpenAppHiveRoot(
 {
     PCM_KEY_BODY RootBody, KeyBody;
     PCM_KEY_CONTROL_BLOCK Kcb;
-    OBJECT_ATTRIBUTES Attributes;
     PVOID Object;
     NTSTATUS Status;
     PAGED_CODE();
@@ -2674,10 +2673,9 @@ CmOpenAppHiveRoot(
         return STATUS_KEY_DELETED;
     }
 
-    InitializeObjectAttributes(&Attributes, NULL, HandleAttributes, NULL, NULL);
     Status = ObCreateObject(KernelMode,
                             CmpKeyObjectType,
-                            &Attributes,
+                            NULL,
                             KernelMode,
                             NULL,
                             sizeof(CM_KEY_BODY),
@@ -2710,9 +2708,25 @@ CmOpenAppHiveRoot(
 
     CmpUnlockRegistry();
 
-    /* The handle is made for the kernel: the caller of the load holds the restore privilege, which this
-     * load needs, so the root's descriptor does not decide. A failure deletes the body. */
-    return ObInsertObject(KeyBody, NULL, DesiredAccess, 0, NULL, Handle);
+    /*
+     * The handle is made for the kernel: the caller of the load holds the restore privilege, which this
+     * load needs, so the root's descriptor does not decide. The body is not inserted (that would assign a
+     * descriptor to it, and for a key that is stored in the hive): a handle to an existing key never
+     * assigns one. The handle holds its own reference; ours is given back, which deletes the body when the
+     * handle could not be made. ObCreateObject keeps the create information of the object in its header, which
+     * ObInsertObject would free and the open by pointer does not: it is freed here, before the handle is made
+     * (the quota charge of the open then takes the place of the pointer).
+     */
+    ObDeleteCapturedInsertInfo(KeyBody);
+    Status = ObOpenObjectByPointer(KeyBody,
+                                   HandleAttributes,
+                                   NULL,
+                                   DesiredAccess,
+                                   CmpKeyObjectType,
+                                   KernelMode,
+                                   Handle);
+    ObDereferenceObject(KeyBody);
+    return Status;
 }
 
 static

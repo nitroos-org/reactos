@@ -306,6 +306,12 @@ ObpLookupObjectName(
 //
 VOID
 NTAPI
+ObDeleteCapturedInsertInfo(
+    IN PVOID Object
+);
+
+VOID
+NTAPI
 ObpDeleteObject(
     IN PVOID Object,
     IN BOOLEAN CalledFromWorkerThread
