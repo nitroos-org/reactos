@@ -133,6 +133,8 @@ TDI_STATUS InfoTdiQueryGetIPSnmpInfo( TDIEntityID ID,
 				      PNDIS_BUFFER Buffer,
 				      PUINT BufferSize );
 
+TDI_STATUS InfoTdiQueryRouteLookup( PVOID Context, PNDIS_BUFFER Buffer, PUINT BufferSize );
+
 TDI_STATUS InfoTdiQueryGetRouteTable( PIP_INTERFACE IF,
                                       PNDIS_BUFFER Buffer,
                                       PUINT BufferSize );

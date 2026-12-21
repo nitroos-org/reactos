@@ -85,6 +85,8 @@
 #define IDS_ERROR_NO_SUCH_INTERFACE         2007
 #define IDS_ERROR_ADD_DHCP_ADDRESS          2004
 #define IDS_ERROR_DELETE_DHCP_ADDRESS       2005
+#define IDS_ERROR_SET_PROPERTIES            2008
+#define IDS_ERROR_ADDRESS_EXISTS            2009
 
 #define IDS_HLP_IPV6_SHOW                           1000
 #define IDS_HLP_IPV6_SHOW_ADDRESSES                 1001

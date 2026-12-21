@@ -520,6 +520,40 @@ DeleteParameterValue(
     return TRUE;
 }
 
+/* The address is one of the comma separated addresses of the list */
+static
+BOOL
+AddressInList(
+    PCWSTR pszList,
+    PCWSTR pszAddress)
+{
+    IN_ADDR Wanted, Listed;
+    PCWSTR Term;
+    WCHAR Buffer[32];
+    PCWSTR pStart = pszList, pEnd;
+    SIZE_T Length;
+
+    if (pszList == NULL || RtlIpv4StringToAddressW(pszAddress, TRUE, &Term, &Wanted) != 0)
+        return FALSE;
+
+    while (*pStart)
+    {
+        pEnd = wcschr(pStart, L',');
+        Length = pEnd ? (SIZE_T)(pEnd - pStart) : wcslen(pStart);
+        if (Length > 0 && Length < ARRAYSIZE(Buffer))
+        {
+            RtlCopyMemory(Buffer, pStart, Length * sizeof(WCHAR));
+            Buffer[Length] = UNICODE_NULL;
+            if (RtlIpv4StringToAddressW(Buffer, TRUE, &Term, &Listed) == 0 && Listed.S_un.S_addr == Wanted.S_un.S_addr)
+                return TRUE;
+        }
+        if (pEnd == NULL)
+            break;
+        pStart = pEnd + 1;
+    }
+    return FALSE;
+}
+
 static
 DWORD
 WINAPI
@@ -736,6 +770,15 @@ IpAddAddress(
             goto done;
         }
 
+        if (AddressInList(pProperties->pszIpAddress, pszAddress))
+        {
+            PrintMessageFromModule(hDllInstance,
+                                   IDS_ERROR_ADDRESS_EXISTS,
+                                   pszAddress);
+            dwError = ERROR_SUPPRESS_OUTPUT;
+            goto done;
+        }
+
         dwLength = wcslen(pProperties->pszIpAddress) + wcslen(pszAddress) + 2;
         pszNewIpAddress = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, dwLength * sizeof(WCHAR));
         if (pszNewIpAddress == NULL)
@@ -748,7 +791,7 @@ IpAddAddress(
         wcscat(pszNewIpAddress, L",");
         wcscat(pszNewIpAddress, pszAddress);
 
-        dwLength = wcslen(pProperties->pszSubnetMask) + wcslen(pszAddress) + 2;
+        dwLength = wcslen(pProperties->pszSubnetMask) + wcslen(pszMask) + 2;
         pszNewSubnetMask = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, dwLength * sizeof(WCHAR));
         if (pszNewSubnetMask == NULL)
         {
@@ -783,7 +826,14 @@ IpAddAddress(
     NewProperties.pszSubnetMask = pszNewSubnetMask ? pszNewSubnetMask : pProperties->pszSubnetMask;
     NewProperties.pszParameters = pszNewParameters ? pszNewParameters : pProperties->pszParameters;
 
-    SetInterfaceProperties(&InterfaceGUID, &NewProperties);
+    hr = SetInterfaceProperties(&InterfaceGUID, &NewProperties);
+    if (FAILED(hr))
+    {
+        PrintMessageFromModule(hDllInstance,
+                               IDS_ERROR_SET_PROPERTIES,
+                               pszName);
+        dwError = ERROR_SUPPRESS_OUTPUT;
+    }
 
 done:
     if (pszNewIpAddress)

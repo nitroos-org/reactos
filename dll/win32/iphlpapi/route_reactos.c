@@ -37,6 +37,7 @@ DWORD createIpForwardEntry( PMIB_IPFORWARDROW pRoute ) {
     IPRouteEntry *rte;
     TDIEntityID   id;
     DWORD         returnSize = 0;
+    DWORD         error = NO_ERROR;
 
     TRACE("Called.\n");
 
@@ -68,25 +69,27 @@ DWORD createIpForwardEntry( PMIB_IPFORWARDROW pRoute ) {
             rte->ire_metric4 = pRoute->dwForwardMetric4;
             rte->ire_metric5 = pRoute->dwForwardMetric5;
 
-            status = DeviceIoControl( tcpFile,
-                                      IOCTL_TCP_SET_INFORMATION_EX,
-                                      &req,
-                                      sizeof(req),
-                                      NULL,
-                                      0,
-                                      &returnSize,
-                                      NULL );
+            /* DeviceIoControl gives a BOOL: the reason of a refusal is GetLastError() */
+            if( !DeviceIoControl( tcpFile,
+                                  IOCTL_TCP_SET_INFORMATION_EX,
+                                  &req,
+                                  sizeof(req),
+                                  NULL,
+                                  0,
+                                  &returnSize,
+                                  NULL ) )
+                error = GetLastError();
         }
 
         closeTcpFile( tcpFile );
     }
 
-    TRACE("Returning: %08x (IOCTL was %08x)\n", status, IOCTL_TCP_SET_INFORMATION_EX);
+    TRACE("Returning: %08x, error %lu (IOCTL was %08x)\n", status, error, IOCTL_TCP_SET_INFORMATION_EX);
 
-    if( NT_SUCCESS(status) )
-	return NO_ERROR;
-    else
-	return status;
+    /* a failure before the request was sent is an NTSTATUS, the answer is a Win32 error code */
+    if( !NT_SUCCESS(status) )
+        return RtlNtStatusToDosError(status);
+    return error;
 }
 
 DWORD setIpForwardEntry( PMIB_IPFORWARDROW pRoute ) {
@@ -102,6 +105,7 @@ DWORD deleteIpForwardEntry( PMIB_IPFORWARDROW pRoute ) {
     IPRouteEntry *rte;
     TDIEntityID   id;
     DWORD         returnSize = 0;
+    DWORD         error = NO_ERROR;
 
     TRACE("Called.\n");
 
@@ -121,7 +125,7 @@ DWORD deleteIpForwardEntry( PMIB_IPFORWARDROW pRoute ) {
             // dwForwardPolicy
             // dwForwardNextHopAS
             rte->ire_dest    = pRoute->dwForwardDest;
-            rte->ire_mask    = INADDR_NONE;
+            rte->ire_mask    = pRoute->dwForwardMask;
             rte->ire_gw      = pRoute->dwForwardNextHop;
             rte->ire_index   = pRoute->dwForwardIfIndex;
             rte->ire_type    = IP_FORWARD_DEL;
@@ -133,23 +137,56 @@ DWORD deleteIpForwardEntry( PMIB_IPFORWARDROW pRoute ) {
             rte->ire_metric4 = INADDR_NONE;
             rte->ire_metric5 = INADDR_NONE;
 
-            status = DeviceIoControl( tcpFile,
-                                      IOCTL_TCP_SET_INFORMATION_EX,
-                                      &req,
-                                      sizeof(req),
-                                      NULL,
-                                      0,
-                                      &returnSize,
-                                      NULL );
+            /* DeviceIoControl gives a BOOL: the reason of a refusal is GetLastError() */
+            if( !DeviceIoControl( tcpFile,
+                                  IOCTL_TCP_SET_INFORMATION_EX,
+                                  &req,
+                                  sizeof(req),
+                                  NULL,
+                                  0,
+                                  &returnSize,
+                                  NULL ) )
+                error = GetLastError();
         }
 
         closeTcpFile( tcpFile );
     }
 
-    TRACE("Returning: %08x (IOCTL was %08x)\n", status, IOCTL_TCP_SET_INFORMATION_EX);
+    TRACE("Returning: %08x, error %lu (IOCTL was %08x)\n", status, error, IOCTL_TCP_SET_INFORMATION_EX);
 
-    if( NT_SUCCESS(status) )
-	return NO_ERROR;
-    else
-	return status;
+    /* a failure before the request was sent is an NTSTATUS, the answer is a Win32 error code */
+    if( !NT_SUCCESS(status) )
+        return RtlNtStatusToDosError(status);
+    return error;
+}
+
+DWORD getBestRouteFromStack( DWORD Dest, DWORD Source, DWORD IfIndex, PMIB_IPFORWARDROW Row ) {
+    HANDLE tcpFile;
+    IPRouteEntry Entry;
+    NTSTATUS status = openTcpFile( &tcpFile, FILE_READ_DATA );
+    DWORD Own;
+
+    if( !NT_SUCCESS(status) )
+        return ERROR_NETWORK_UNREACHABLE;
+
+    RtlZeroMemory( &Entry, sizeof(Entry) );
+    status = tdiLookupRoute( tcpFile, Dest, Source, IfIndex, &Entry, sizeof(Entry) );
+    closeTcpFile( tcpFile );
+
+    if( status == STATUS_INVALID_PARAMETER )
+        return ERROR_INVALID_PARAMETER;
+    if( !NT_SUCCESS(status) )
+        return ERROR_NETWORK_UNREACHABLE;
+
+    /* as the table of the stack gives a row (AllocateAndGetIpForwardTableFromStack) */
+    ZeroMemory( Row, sizeof(*Row) );
+    Row->dwForwardDest = Entry.ire_dest;
+    Row->dwForwardMask = Entry.ire_mask;
+    Row->dwForwardNextHop = Entry.ire_gw;
+    Row->dwForwardIfIndex = Entry.ire_index;
+    Own = getInterfaceIPAddrByIndex( Entry.ire_index );
+    Row->dwForwardType = (Entry.ire_gw && Entry.ire_gw != Own) ? MIB_IPROUTE_TYPE_INDIRECT : MIB_IPROUTE_TYPE_DIRECT;
+    Row->dwForwardProto = MIB_IPPROTO_LOCAL;
+    Row->dwForwardMetric1 = Entry.ire_metric1;
+    return NO_ERROR;
 }

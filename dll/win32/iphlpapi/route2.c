@@ -180,10 +180,9 @@ DWORD WINAPI GetBestRoute2(NET_LUID *InterfaceLuid, NET_IFINDEX InterfaceIndex,
                            ULONG AddressSortOptions, PMIB_IPFORWARD_ROW2 BestRoute,
                            SOCKADDR_INET *BestSourceAddress)
 {
-  DWORD IfIndex = 0, SourceIf, OwnerIf, Matched = 0, i;
+  DWORD IfIndex = 0, SourceIf, OwnerIf;
   ULONG Type = 0, MatchedLength = 0;
   IPAddr Dest, Source = 0;
-  RouteTable *Table;
   BOOL Constrained = FALSE, Found = FALSE, Filled, Local;
   NET_LUID Luid;
 
@@ -256,41 +255,27 @@ DWORD WINAPI GetBestRoute2(NET_LUID *InterfaceLuid, NET_IFINDEX InterfaceIndex,
     return Filled ? NO_ERROR : ERROR_NOT_FOUND;
   }
 
-  Table = getRouteTable();
-  if (!Table)
-    return ERROR_OUTOFMEMORY;
-
-  /* the longest matching prefix wins, then the lowest metric */
-  for (i = 0; i < Table->numRoutes; i++)
+  /* The route the stack itself chooses: GetBestRoute, GetBestInterface and this one answer by the same rule */
   {
-    RouteEntry *Route = &Table->routes[i];
-    ULONG Length = mask_prefix_length(Route->mask);
+    MIB_IPFORWARDROW Stack;
+    DWORD Error = getBestRouteFromStack(Dest, 0, Constrained ? IfIndex : 0, &Stack);
 
-    if ((Dest & Route->mask) != (Route->dest & Route->mask))
-      continue;
-    if (Constrained && Route->ifIndex != IfIndex)
-      continue;
-    if (!Found || Length > MatchedLength || (Length == MatchedLength && Route->metric < Table->routes[Matched].metric))
+    if (Error == ERROR_INVALID_PARAMETER)
+      return ERROR_NETWORK_UNREACHABLE;
+    if (Error == NO_ERROR)
     {
+      IPAddr Own = getInterfaceIPAddrByIndex(Stack.dwForwardIfIndex);
+      BOOL OnLink = !Stack.dwForwardNextHop || Stack.dwForwardNextHop == Own;
+
       Found = TRUE;
-      Matched = i;
-      MatchedLength = Length;
+      MatchedLength = mask_prefix_length(Stack.dwForwardMask);
+      /* a gateway that is the interface address, or none, means the destination is on the link */
+      Filled = fill_best_route(BestRoute, BestSourceAddress, Stack.dwForwardIfIndex, Stack.dwForwardDest & Stack.dwForwardMask,
+                               MatchedLength, OnLink ? 0 : Stack.dwForwardNextHop,
+                               OnLink ? ON_LINK_METRIC : route_own_metric(Stack.dwForwardMetric1, Stack.dwForwardIfIndex),
+                               FALSE, Source);
     }
   }
-
-  Filled = FALSE;
-  if (Found)
-  {
-    RouteEntry *Route = &Table->routes[Matched];
-    IPAddr Own = getInterfaceIPAddrByIndex(Route->ifIndex);
-    BOOL OnLink = !Route->gateway || Route->gateway == Own;
-
-    /* a gateway that is the interface address, or none, means the destination is on the link */
-    Filled = fill_best_route(BestRoute, BestSourceAddress, Route->ifIndex, Route->dest & Route->mask, MatchedLength,
-                             OnLink ? 0 : Route->gateway,
-                             OnLink ? ON_LINK_METRIC : route_own_metric(Route->metric, Route->ifIndex), FALSE, Source);
-  }
-  HeapFree(GetProcessHeap(), 0, Table);
 
   if (!Found)
     return ERROR_NETWORK_UNREACHABLE;

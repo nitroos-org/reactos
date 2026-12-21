@@ -370,10 +370,17 @@ VOID RouterReplaceRouter(
 
 
 PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
+{
+    return RouterGetRouteEx(Destination, NULL, NULL);
+}
+
+PNEIGHBOR_CACHE_ENTRY RouterGetRouteEx(PIP_ADDRESS Destination, PIP_INTERFACE Only, PFIB_ENTRY Row)
 /*
  * FUNCTION: Finds a router to use to get to Destination
  * ARGUMENTS:
  *     Destination = Pointer to destination address (NULL means don't care)
+ *     Only        = Only the routes out of this interface are looked at (NULL: all of them)
+ *     Row         = Receives the network, mask and metric of the route that was chosen (NULL: not wanted)
  * RETURNS:
  *     Pointer to NCE for router, NULL if none was found
  * NOTES:
@@ -388,6 +395,7 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
     UINT Length, MaskLength, BestMaskLength = 0, BestMetric = 0;
     BOOLEAN Better, Usable, Resolved, BestUsable = FALSE, BestResolved = FALSE;
     PNEIGHBOR_CACHE_ENTRY NCE, BestNCE = NULL;
+    PFIB_ENTRY BestFib = NULL;
 
     TI_DbgPrint(DEBUG_ROUTER, ("Called. Destination (0x%X)\n", Destination));
 
@@ -402,6 +410,11 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
 
         NCE   = Current->Router;
         State = NCE->State;
+
+        if (Only && NCE->Interface != Only) {
+            CurrentEntry = NextEntry;
+            continue;
+        }
 
 	Length = CommonPrefixLength(Destination, &Current->NetworkAddress);
 	MaskLength = AddrCountPrefixBits(&Current->Netmask);
@@ -437,6 +450,7 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
 	        BestUsable = Usable;
 	        BestResolved = Resolved;
 	        BestMetric = Current->Metric;
+	        BestFib = Current;
 	        TI_DbgPrint(DEBUG_ROUTER,("Route selected\n"));
 	    }
 	}
@@ -446,6 +460,15 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
 
     if( BestNCE )
         NBReferenceNeighbor(BestNCE);
+
+    if (Row) {
+        RtlZeroMemory(Row, sizeof(*Row));
+        if (BestFib) {
+            Row->NetworkAddress = BestFib->NetworkAddress;
+            Row->Netmask = BestFib->Netmask;
+            Row->Metric = BestFib->Metric;
+        }
+    }
 
     TcpipReleaseSpinLock(&FIBLock, OldIrql);
 
@@ -498,6 +521,41 @@ PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestination(PIP_ADDRESS Destination)
 	TI_DbgPrint(DEBUG_ROUTER,("Interface->MTU: %d\n", NCE->Interface->MTU));
 
     return NCE;
+}
+
+/*
+ * The route a datagram to Destination takes, as the stack chooses it (RouteGetRouteToDestination): the interface whose subnet
+ * holds the destination, else the best route of the table (RouterGetRoute). With Only (the interface of a source address)
+ * the routes out of that interface alone are looked at. The answer is the row of the route table: its network and mask,
+ * the router (the address of the interface for a route to a subnet on the link), the interface and the metric.
+ */
+NTSTATUS RouterLookupRoute(PIP_ADDRESS Destination, PIP_INTERFACE Only, struct IPROUTE_ENTRY *Out)
+{
+    PIP_INTERFACE OnLink = NULL;
+    PNEIGHBOR_CACHE_ENTRY NCE;
+    FIB_ENTRY Row;
+
+    RtlZeroMemory(Out, sizeof(*Out));
+
+    if (!Only)
+        OnLink = FindOnLinkInterface(Destination);
+
+    NCE = RouterGetRouteEx(Destination, Only ? Only : OnLink, &Row);
+    if (!NCE && OnLink)
+        NCE = RouterGetRouteEx(Destination, NULL, &Row);
+    if (OnLink)
+        IPDereferenceInterface(OnLink);
+    if (!NCE)
+        return STATUS_NETWORK_UNREACHABLE;
+
+    Out->Dest = Row.NetworkAddress.Address.IPv4Address;
+    Out->Mask = Row.Netmask.Address.IPv4Address;
+    Out->Gw = NCE->Address.Address.IPv4Address;
+    Out->Index = NCE->Interface->Index;
+    Out->Metric1 = Row.Metric;
+    Out->Type = TDI_ADDRESS_TYPE_IP;
+    NBDereferenceNeighbor(NCE);
+    return STATUS_SUCCESS;
 }
 
 /* The interface with this index (referenced), or NULL */
@@ -624,14 +682,17 @@ VOID RouterUpdateMetricsForInterface(PIP_INTERFACE Interface)
         RouteChangeNotify4();
 }
 
-NTSTATUS RouterRemoveRoute(PIP_ADDRESS Target, PIP_ADDRESS Router)
+NTSTATUS RouterRemoveRoute(PIP_ADDRESS Target, PIP_ADDRESS Netmask, PIP_ADDRESS Router, PIP_INTERFACE Interface)
 /*
  * FUNCTION: Removes a route from the Forward Information Base (FIB)
  * ARGUMENTS:
- *     Target: The machine or network targeted by the route
- *     Router: The router used to pass the packet to the destination
+ *     Target:    The machine or network targeted by the route
+ *     Netmask:   The mask of the route
+ *     Router:    The router used to pass the packet to the destination
+ *     Interface: The interface the route goes out of
  *
- * Searches the FIB and removes a route matching the indicated parameters.
+ * Searches the FIB and removes a route matching all of the indicated parameters: two interfaces can have a router
+ * with the same address (two networks that both use 10.0.2.2), and the same network can be routed with different masks.
  */
 {
     KIRQL OldIrql;
@@ -657,7 +718,9 @@ NTSTATUS RouterRemoveRoute(PIP_ADDRESS Target, PIP_ADDRESS Router)
         NCE   = Current->Router;
 
 	if( AddrIsEqual( &Current->NetworkAddress, Target ) &&
-	    AddrIsEqual( &NCE->Address, Router ) ) {
+	    AddrIsEqual( &Current->Netmask, Netmask ) &&
+	    AddrIsEqual( &NCE->Address, Router ) &&
+	    NCE->Interface == Interface ) {
 	    Found = TRUE;
 	    break;
 	}

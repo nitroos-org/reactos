@@ -13,6 +13,48 @@
 #define IP_ROUTE_TYPE_ADD 3
 #define IP_ROUTE_TYPE_DEL 2
 
+/* The route to a destination: Context holds the destination and a source address (IPv4, network byte order) and the index of
+   an interface (0 for none of them) */
+TDI_STATUS InfoTdiQueryRouteLookup( PVOID Context, PNDIS_BUFFER Buffer, PUINT BufferSize ) {
+    PULONG Request = Context;
+    IP_ADDRESS Destination;
+    PIP_INTERFACE Only = NULL;
+    IPROUTE_ENTRY Row;
+    NTSTATUS Status;
+    KIRQL OldIrql;
+    IF_LIST_ITER(CurrentIF);
+
+    AddrInitIPv4( &Destination, Request[0] );
+
+    if (Request[1] || Request[2]) {
+        /* the interface that owns the source address and/or has this index */
+        TcpipAcquireSpinLock( &InterfaceListLock, &OldIrql );
+        ForEachInterface(CurrentIF) {
+            if (Request[1] ? (CurrentIF != Loopback && IFIsOwnIPv4Address( CurrentIF, Request[1] )) :
+                             (CurrentIF->Index == Request[2])) {
+                IPReferenceInterface( CurrentIF );
+                Only = CurrentIF;
+                break;
+            }
+        } EndFor(CurrentIF);
+        TcpipReleaseSpinLock( &InterfaceListLock, OldIrql );
+        if (!Only)
+            return TDI_INVALID_PARAMETER;
+        if (Request[2] && Only->Index != Request[2]) {
+            IPDereferenceInterface( Only );
+            return TDI_INVALID_PARAMETER;
+        }
+    }
+
+    Status = RouterLookupRoute( &Destination, Only, &Row );
+    if (Only)
+        IPDereferenceInterface( Only );
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    return InfoCopyOut( (PCHAR)&Row, sizeof(Row), Buffer, BufferSize );
+}
+
 /* Get IPRouteEntry s for each of the routes in the system */
 TDI_STATUS InfoTdiQueryGetRouteTable( PIP_INTERFACE IF, PNDIS_BUFFER Buffer, PUINT BufferSize ) {
     TDI_STATUS Status;
@@ -535,10 +577,10 @@ TDI_STATUS InfoTdiSetRoute(PIP_INTERFACE IF, PVOID Buffer, UINT BufferSize)
         return TDI_SUCCESS;
      } else if( Route->Type == IP_ROUTE_TYPE_DEL ) {
 	TI_DbgPrint(DEBUG_INFO,("Removing route (%s)\n", A2S(&Address)));
-	if (NT_SUCCESS(RouterRemoveRoute( &Address, &Router )))
+	if (NT_SUCCESS(RouterRemoveRoute( &Address, &Netmask, &Router, IF )))
             return TDI_SUCCESS;
         else
-            return TDI_INVALID_PARAMETER;
+            return STATUS_NOT_FOUND; /* no such route: the caller gets ERROR_NOT_FOUND */
      }
 
      return TDI_INVALID_REQUEST;

@@ -3319,6 +3319,49 @@ IpAddressesChanged(
     return Changed;
 }
 
+/* The first address (the address of the interface) or its mask is not the one the adapter had */
+static
+BOOL
+FirstAddressChanged(
+    AdapterSettings *pAdapter)
+{
+    IP_ADDR *pNew = pAdapter->NewIp, *pOld = pAdapter->OldIp;
+
+    if (pNew == NULL || pOld == NULL)
+        return pNew != pOld;
+
+    return pNew->IpAddress != pOld->IpAddress || pNew->u.SubnetMask != pOld->u.SubnetMask;
+}
+
+/* Removes the addresses of the interface beside its first one (the first one has the index of the interface as its
+   context, the others have the contexts that GetAdaptersInfo reports) */
+static
+VOID
+RemoveAdditionalAddresses(
+    DWORD Index)
+{
+    ULONG Size = 0;
+    PIP_ADAPTER_INFO pInfo, pCur;
+    PIP_ADDR_STRING pAddr;
+
+    if (GetAdaptersInfo(NULL, &Size) != ERROR_BUFFER_OVERFLOW || Size == 0)
+        return;
+    pInfo = (PIP_ADAPTER_INFO)CoTaskMemAlloc(Size);
+    if (!pInfo)
+        return;
+    if (GetAdaptersInfo(pInfo, &Size) == NO_ERROR)
+    {
+        for (pCur = pInfo; pCur; pCur = pCur->Next)
+        {
+            if (pCur->Index != Index)
+                continue;
+            for (pAddr = pCur->IpAddressList.Next; pAddr; pAddr = pAddr->Next)
+                DeleteIPAddress(pAddr->Context);
+        }
+    }
+    CoTaskMemFree(pInfo);
+}
+
 static
 BOOL
 GatewaysChanged(
@@ -4529,6 +4572,12 @@ INetCfgComponentControl_fnApplyPnpChanges(
     pAdapter = This->pAdapterListHead;
     while (pAdapter)
     {
+        /* The addresses beside the first one go when the list of addresses changes or the adapter goes to DHCP; the
+           ones the new list has are added again below */
+        if (pAdapter->NewDhcpEnabled ? (pAdapter->NewDhcpEnabled != pAdapter->OldDhcpEnabled) :
+                                       (pAdapter->NewIp && IpAddressesChanged(pAdapter)))
+            RemoveAdditionalAddresses(pAdapter->Index);
+
         if (pAdapter->NewDhcpEnabled != pAdapter->OldDhcpEnabled)
         {
             if (pAdapter->NewDhcpEnabled)
@@ -4559,7 +4608,7 @@ INetCfgComponentControl_fnApplyPnpChanges(
         }
         else
         {
-            if (IpAddressesChanged(pAdapter))
+            if (pAdapter->NewIp && FirstAddressChanged(pAdapter))
             {
                 /* Static IP --> Static IP */
 
@@ -4572,6 +4621,23 @@ INetCfgComponentControl_fnApplyPnpChanges(
                              htonl(pAdapter->NewIp->u.SubnetMask),
                              pAdapter->Index,
                              &pAdapter->NewIp->NTEContext,
+                             &NTEInstance);
+            }
+        }
+
+        if (!pAdapter->NewDhcpEnabled && pAdapter->NewIp &&
+            ((pAdapter->NewDhcpEnabled != pAdapter->OldDhcpEnabled) || IpAddressesChanged(pAdapter)))
+        {
+            IP_ADDR *pExtra;
+
+            /* The additional addresses of the list, beside the first one (an address that is there already is refused
+               by the stack and stays) */
+            for (pExtra = pAdapter->NewIp->Next; pExtra; pExtra = pExtra->Next)
+            {
+                AddIPAddress(htonl(pExtra->IpAddress),
+                             htonl(pExtra->u.SubnetMask),
+                             pAdapter->Index,
+                             &pExtra->NTEContext,
                              &NTEInstance);
             }
         }
@@ -4897,6 +4963,121 @@ done:
     return hr;
 }
 
+/* The IP_ADDR list of the addresses in pszIp and the masks in pszMask (strings of addresses separated by commas, the
+   same number of each). The first entry of an existing list keeps its place (the NTE context of the first address of an
+   adapter is kept with it), the rest of it is freed and replaced. On failure the list is not changed. */
+static
+HRESULT
+ParseAddressLists(
+    PCWSTR pszIp,
+    PCWSTR pszMask,
+    IP_ADDR **ppList)
+{
+    PWSTR pszIpCopy = NULL, pszMaskCopy = NULL, pIp, pMask, pIpEnd, pMaskEnd;
+    IP_ADDR *pList = NULL, *pLast = NULL, *pEntry, *pNext;
+    IN_ADDR Address, Mask;
+    LPCWSTR Term;
+    HRESULT hr = S_OK;
+
+    if (pszIp == NULL || pszMask == NULL || *pszIp == UNICODE_NULL || *pszMask == UNICODE_NULL)
+        return E_FAIL;
+
+    pszIpCopy = CoTaskMemAlloc((wcslen(pszIp) + 1) * sizeof(WCHAR));
+    pszMaskCopy = CoTaskMemAlloc((wcslen(pszMask) + 1) * sizeof(WCHAR));
+    if (pszIpCopy == NULL || pszMaskCopy == NULL)
+    {
+        hr = E_OUTOFMEMORY;
+        goto done;
+    }
+    wcscpy(pszIpCopy, pszIp);
+    wcscpy(pszMaskCopy, pszMask);
+
+    pIp = pszIpCopy;
+    pMask = pszMaskCopy;
+    for (;;)
+    {
+        pIpEnd = wcschr(pIp, L',');
+        pMaskEnd = wcschr(pMask, L',');
+        if (pIpEnd)
+            *pIpEnd = UNICODE_NULL;
+        if (pMaskEnd)
+            *pMaskEnd = UNICODE_NULL;
+
+        /* every address has its mask */
+        if ((pIpEnd == NULL) != (pMaskEnd == NULL))
+        {
+            hr = E_FAIL;
+            break;
+        }
+
+        if (RtlIpv4StringToAddressW(pIp, TRUE, &Term, &Address) != 0 ||
+            RtlIpv4StringToAddressW(pMask, TRUE, &Term, &Mask) != 0)
+        {
+            hr = E_FAIL;
+            break;
+        }
+
+        pEntry = CoTaskMemAlloc(sizeof(IP_ADDR));
+        if (pEntry == NULL)
+        {
+            hr = E_OUTOFMEMORY;
+            break;
+        }
+        ZeroMemory(pEntry, sizeof(IP_ADDR));
+        pEntry->IpAddress = ntohl(Address.S_un.S_addr);
+        pEntry->u.SubnetMask = ntohl(Mask.S_un.S_addr);
+        if (pLast)
+            pLast->Next = pEntry;
+        else
+            pList = pEntry;
+        pLast = pEntry;
+
+        if (pIpEnd == NULL)
+            break;
+        pIp = pIpEnd + 1;
+        pMask = pMaskEnd + 1;
+    }
+
+    if (SUCCEEDED(hr))
+    {
+        if (*ppList)
+        {
+            /* the first entry stays, with its context; the others are replaced */
+            pEntry = (*ppList)->Next;
+            while (pEntry)
+            {
+                pNext = pEntry->Next;
+                CoTaskMemFree(pEntry);
+                pEntry = pNext;
+            }
+            (*ppList)->IpAddress = pList->IpAddress;
+            (*ppList)->u.SubnetMask = pList->u.SubnetMask;
+            (*ppList)->Next = pList->Next;
+            CoTaskMemFree(pList);
+            pList = NULL;
+        }
+        else
+        {
+            *ppList = pList;
+            pList = NULL;
+        }
+    }
+
+    while (pList)
+    {
+        pNext = pList->Next;
+        CoTaskMemFree(pList);
+        pList = pNext;
+    }
+
+done:
+    if (pszIpCopy)
+        CoTaskMemFree(pszIpCopy);
+    if (pszMaskCopy)
+        CoTaskMemFree(pszMaskCopy);
+    return hr;
+}
+
 HRESULT
 WINAPI
 ITcpipProperties_fnUnknown2(
@@ -4905,7 +5086,7 @@ ITcpipProperties_fnUnknown2(
     PTCPIP_PROPERTIES pProperties)
 {
     AdapterSettings *pAdapter;
-    IN_ADDR IpAddress, SubnetMask, Gateway, Dns;
+    IN_ADDR Gateway, Dns;
     PWSTR  pszGateway = NULL, pszMetric = NULL, pszDns = NULL;
     DWORD dwMetric;
     LPCWSTR Term;
@@ -4942,47 +5123,11 @@ ITcpipProperties_fnUnknown2(
     else
     {
         TRACE("STATIC\n");
-        Status = RtlIpv4StringToAddressW((PCWSTR)pProperties->pszIpAddress,
-                                         TRUE,
-                                         &Term,
-                                         &IpAddress);
-        if (Status != 0 /*STATUS_SUCCESS*/)
-        {
-            hr = E_FAIL;
+        /* The addresses and the masks are lists, separated by commas, that go together one by one; the first
+           address is the address of the interface, the others are additional addresses beside it */
+        hr = ParseAddressLists(pProperties->pszIpAddress, pProperties->pszSubnetMask, &pAdapter->NewIp);
+        if (FAILED(hr))
             goto done;
-        }
-
-        TRACE("IP Address: %u.%u.%u.%u\n",
-              IpAddress.S_un.S_un_b.s_b1, IpAddress.S_un.S_un_b.s_b2, IpAddress.S_un.S_un_b.s_b3, IpAddress.S_un.S_un_b.s_b4);
-
-        Status = RtlIpv4StringToAddressW((PCWSTR)pProperties->pszSubnetMask,
-                                         TRUE,
-                                         &Term,
-                                         &SubnetMask);
-        if (Status != 0 /*STATUS_SUCCESS*/)
-        {
-            hr = E_FAIL;
-            goto done;
-        }
-
-        TRACE("Subnet Mask: %u.%u.%u.%u\n",
-              SubnetMask.S_un.S_un_b.s_b1, SubnetMask.S_un.S_un_b.s_b2, SubnetMask.S_un.S_un_b.s_b3, SubnetMask.S_un.S_un_b.s_b4);
-
-        TRACE("pAdapter->NewIp %p\n", pAdapter->NewIp);
-        if (pAdapter->NewIp == NULL)
-        {
-            pAdapter->NewIp = CoTaskMemAlloc(sizeof(IP_ADDR));
-            if (pAdapter->NewIp == NULL)
-            {
-                hr = E_OUTOFMEMORY;
-                goto done;
-            }
-
-            ZeroMemory(pAdapter->NewIp, sizeof(IP_ADDR));
-        }
-
-        pAdapter->NewIp->IpAddress = ntohl(IpAddress.S_un.S_addr);
-        pAdapter->NewIp->u.SubnetMask = ntohl(SubnetMask.S_un.S_addr);
     }
 
     /* Parse pszParameters */

@@ -290,4 +290,6 @@ Parameters:\n\n\
 
     IDS_ERROR_ADD_DHCP_ADDRESS "\nCannot add a static IP address to an interface configured for DHCP.\n"
     IDS_ERROR_DELETE_DHCP_ADDRESS "\nCannot delete Dhcp configured IP Address.\n"
+    IDS_ERROR_SET_PROPERTIES "\nThe configuration of interface %1!s! could not be changed.\n"
+    IDS_ERROR_ADDRESS_EXISTS "\nThe address %1!s! is already configured on this interface.\n"
 END

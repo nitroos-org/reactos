@@ -445,6 +445,15 @@ typedef struct _TCP_IPV6_STATS
    IPv6 path counted); TcpCurrEstab and TcpNumConns are the IPv4 connections of the moment */
 #define IP_IPV4_STATS_ENTRY_ID          0x11C
 
+/* Non public TOIID: the route the stack chooses for a destination (what GetBestRoute and GetBestInterface report),
+   asked of CL_NL_ENTITY instance 0. The context of the request holds ULONGs: two in network byte order, the
+   destination and, if not 0, a source address of this computer that confines the routes to its interface, and a third, if
+   not 0, the index of the interface to confine them to. The answer
+   is one IPRouteEntry of the route table (network, mask, router, interface index, metric) with the metric 1 being the
+   route metric plus the metric of the interface. STATUS_NETWORK_UNREACHABLE: no route; STATUS_INVALID_PARAMETER: the
+   source address is not an address of this computer */
+#define IP_ROUTE_LOOKUP_ENTRY_ID        0x11D
+
 typedef struct _TCP_IPV4_STATS
 {
     ULONG IpInReceives;

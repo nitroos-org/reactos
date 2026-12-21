@@ -26,4 +26,10 @@ DWORD createIpForwardEntry( PMIB_IPFORWARDROW Route );
 DWORD setIpForwardEntry( PMIB_IPFORWARDROW Route );
 DWORD deleteIpForwardEntry( PMIB_IPFORWARDROW Route );
 
+/* The route the stack chooses for a destination, in the way it is in the table of the stack (its metric is the
+   route metric plus the metric of the interface). Addresses in network byte order; source (an address of this
+   computer) and ifIndex confine the routes to an interface, 0 for none of them. NO_ERROR, ERROR_NETWORK_UNREACHABLE
+   (no route) or ERROR_INVALID_PARAMETER (the source or the interface is not here) */
+DWORD getBestRouteFromStack( DWORD Dest, DWORD Source, DWORD IfIndex, PMIB_IPFORWARDROW Row );
+
 #endif/*WINE_IPHLP_ROUTE_H_*/

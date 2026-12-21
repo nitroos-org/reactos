@@ -17,5 +17,6 @@ NTSTATUS tdiGetSetOfThings( HANDLE tcpFile, DWORD toiClass, DWORD toiType,
 			    DWORD entrySize, PVOID *tdiEntitySet,
 			    PDWORD numEntries );
 VOID tdiFreeThingSet( PVOID things );
+NTSTATUS tdiLookupRoute( HANDLE tcpFile, DWORD destination, DWORD source, DWORD ifIndex, PVOID row, DWORD rowSize );
 ULONG tdiGetIpv6StackState( HANDLE tcpFile );
 NTSTATUS tdiQueryIpv6StackState( HANDLE tcpFile, PULONG state );
