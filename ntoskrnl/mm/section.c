@@ -2242,6 +2242,8 @@ MmAlterViewAttributes(PMMSUPPORT AddressSpace,
     MmInitializeTbFlushList(&FlushList, FALSE);
     MemoryArea = MmLocateMemoryAreaByAddress(AddressSpace, BaseAddress);
     ASSERT(MemoryArea != NULL);
+    /* The address space lock is dropped below: the region change that called this keeps the view's list whole */
+    ASSERT(MemoryArea->SectionData.RegionChangeInFlight == 1);
     Segment = MemoryArea->SectionData.Segment;
     MmLockSectionSegment(Segment);
 
