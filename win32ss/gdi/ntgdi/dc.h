@@ -139,7 +139,8 @@ typedef struct _DC
   PVOID       pSurfInfo;
   POINTL      ptlDoBanding;
   HWND        hwndGlass;  /* the window of a DC that draws to a glass window (glassblt.c), else NULL */
-  RECTL       rclGlass;   /* that window's rectangle on the screen */
+  RECTL       rclGlass;   /* that window's rectangle on the screen, or the strip of it that is glass */
+  BOOLEAN     bGlassStrip; /* rclGlass is a strip over a backdrop of one colour, not a snapshot of the screen */
   PVOID       pvRedir;    /* while fs & (DC_REDIRECTION | DC_REDIR_MIRROR): the redirection record of the window (ntuser/redir.c) */
   RECTL       rclRedirDraw; /* device rectangle of the primitive being drawn into that surface */
   POINTL      ptlRedirScreen; /* while fs & (DC_REDIRECTION | DC_REDIR_MIRROR): where the surface's pixel 0, 0 is on the screen */

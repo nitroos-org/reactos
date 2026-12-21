@@ -79,7 +79,9 @@ HRESULT WINAPI DwmEnableComposition(UINT uCompositionAction)
 HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
 {
     typedef BOOL (WINAPI *PFN_SETGLASS)(HWND, BOOL);
+    typedef BOOL (WINAPI *PFN_SETGLASSTOP)(HWND, int);
     static PFN_SETGLASS pfnSetGlass;
+    static PFN_SETGLASSTOP pfnSetGlassTop;
     static BOOL once;
     BOOL glass;
 
@@ -99,16 +101,24 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
     {
         HMODULE hUser = GetModuleHandleW(L"user32.dll");
         if (hUser)
+        {
             pfnSetGlass = (PFN_SETGLASS)GetProcAddress(hUser, "NitroSetWindowGlass");
+            pfnSetGlassTop = (PFN_SETGLASSTOP)GetProcAddress(hUser, "NitroSetWindowGlassTop");
+        }
         once = TRUE;
     }
     glass = margins->cxLeftWidth == -1 && margins->cxRightWidth == -1 &&
             margins->cyTopHeight == -1 && margins->cyBottomHeight == -1;
     /*
+     * A program that takes its caption into the client area and extends the frame into the top of it (only a top
+     * margin) clears that strip with black, which the Desktop Window Manager shows as the frame: the strip is glass.
      * win32k only marks a window of the calling process. The answer for a window of another process is
      * S_OK all the same, with the window left as it was: what Windows answers for one was not observed.
      */
-    if (pfnSetGlass)
+    if (!glass && pfnSetGlassTop && margins->cyTopHeight > 0 && margins->cxLeftWidth == 0 &&
+        margins->cxRightWidth == 0 && margins->cyBottomHeight == 0)
+        pfnSetGlassTop(hwnd, margins->cyTopHeight);
+    else if (pfnSetGlass)
         pfnSetGlass(hwnd, glass);
 
     return S_OK;

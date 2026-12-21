@@ -19,6 +19,13 @@
  * that has the input), or else at the first such copy after the window's rectangle
  * changed, and dropped when the window is hidden or destroyed.
  *
+ * A window that extends the frame into the top of its client area (DwmExtendFrameIntoClientArea with a top margin
+ * only) is glass for that strip only, over a backdrop of one colour instead of a snapshot of the screen (the strip
+ * of its frame, the colour DwmGetColorizationColor answers). Its child windows that draw over the strip share it.
+ * Programs draw the frame into a bitmap of their own and copy that: where the copy meets the strip, pixels with
+ * alpha are blended over the frame, black that GDI drew (no alpha) shows the frame, and any other colour that GDI
+ * drew is kept; what is outside the strip is copied as it is.
+ *
  * A fill with black on such a window (the way programs clear a sheet of glass: black that GDI draws there has alpha 0
  * and is transparent with the Desktop Window Manager) draws the snapshot instead (GlassBackdropFill).
  *
@@ -33,6 +40,9 @@
 #define GLASS_TAG 'gsLG'
 #define GLASS_MAX_ENTRIES 8
 #define GLASS_MAX_PIXELS (16 * 1024 * 1024)
+
+/* The colour that the strip of a window's frame has, opaque BGRX: the colour dwmapi answers from DwmGetColorizationColor */
+#define GLASS_FRAME_COLOR 0xFF006FC7
 
 typedef struct _GLASS_BACKDROP
 {
@@ -170,7 +180,8 @@ GlassGetBackdrop(
     HWND hwnd,
     const RECTL *prcWnd,
     PPDEVOBJ ppdev,
-    SURFACE *psurfScreen)
+    SURFACE *psurfScreen,
+    BOOL bSolid)
 {
     PLIST_ENTRY pe;
     PGLASS_BACKDROP pbk = NULL, pbkOld = NULL;
@@ -229,6 +240,22 @@ GlassGetBackdrop(
         goto fail;
     }
 
+    if (bSolid)
+    {
+        /* A strip of the frame: one colour, there is no screen to read */
+        LONG xs, ys;
+
+        for (ys = 0; ys < sizl.cy; ys++)
+        {
+            ULONG *pul = (ULONG *)((PBYTE)psurfBk->SurfObj.pvScan0 + ys * psurfBk->SurfObj.lDelta);
+
+            for (xs = 0; xs < sizl.cx; xs++)
+                pul[xs] = GLASS_FRAME_COLOR;
+        }
+        SURFACE_ShareUnlockSurface(psurfBk);
+        goto have_bitmap;
+    }
+
     /* What is on the screen now, the part of the window that is on it; the pointer is taken off while it is read */
     rcScreen.left = rcScreen.top = 0;
     rcScreen.right = psurfScreen->SurfObj.sizlBitmap.cx;
@@ -271,6 +298,7 @@ GlassGetBackdrop(
         goto fail;
     }
 
+have_bitmap:
     pbk = ExAllocatePoolWithTag(PagedPool, sizeof(*pbk), GLASS_TAG);
     if (!pbk)
     {
@@ -319,22 +347,40 @@ GlassBlendSource(
     SURFACE *psurfBk = NULL, *psurfOut;
     HBITMAP hbmOut;
     SIZEL sizl;
+    RECTL rcBl;
+    BOOL bStrip = pdc->bGlassStrip;
 
+    /*
+     * The strip of a frame is blended where the copy overlaps it, whatever the source is (a program draws the frame
+     * into a bitmap of its own first, and copies that), and the rest of the copy is drawn as it is.
+     */
     if (!gGlassInit || !pdc->hwndGlass || cx <= 0 || cy <= 0 ||
-        !psurfSrc->hSecure || !GlassIsBgr32(psurfSrc, TRUE) || !GlassIsBgr32(psurfDest, FALSE) ||
+        (!psurfSrc->hSecure && !bStrip) || !GlassIsBgr32(psurfSrc, TRUE) || !GlassIsBgr32(psurfDest, FALSE) ||
         prcSrc->right - prcSrc->left != cx || prcSrc->bottom - prcSrc->top != cy ||
         prcSrc->left < 0 || prcSrc->top < 0 ||
-        prcSrc->right > psurfSrc->SurfObj.sizlBitmap.cx || prcSrc->bottom > psurfSrc->SurfObj.sizlBitmap.cy ||
-        prcDest->left < pdc->rclGlass.left || prcDest->top < pdc->rclGlass.top ||
-        prcDest->right > pdc->rclGlass.right || prcDest->bottom > pdc->rclGlass.bottom)
+        prcSrc->right > psurfSrc->SurfObj.sizlBitmap.cx || prcSrc->bottom > psurfSrc->SurfObj.sizlBitmap.cy)
     {
         return FALSE;
     }
+    if (bStrip)
+    {
+        if (!RECTL_bIntersectRect(&rcBl, prcDest, &pdc->rclGlass))
+            return FALSE;
+    }
+    else
+    {
+        if (prcDest->left < pdc->rclGlass.left || prcDest->top < pdc->rclGlass.top ||
+            prcDest->right > pdc->rclGlass.right || prcDest->bottom > pdc->rclGlass.bottom)
+        {
+            return FALSE;
+        }
+        rcBl = *prcDest;
+    }
 
-    for (y = 0; y < cy && !bTranslucent; y++)
+    for (y = rcBl.top - prcDest->top; y < rcBl.bottom - prcDest->top && !bTranslucent; y++)
     {
         const BYTE *pj = (const BYTE *)psurfSrc->SurfObj.pvScan0 + (prcSrc->top + y) * psurfSrc->SurfObj.lDelta + prcSrc->left * 4;
-        for (x = 0; x < cx; x++)
+        for (x = rcBl.left - prcDest->left; x < rcBl.right - prcDest->left; x++)
         {
             if (pj[x * 4 + 3] != 0xFF)
             {
@@ -353,7 +399,7 @@ GlassBlendSource(
         ExReleaseFastMutex(&gGlassLock);
         return FALSE;
     }
-    pbk = GlassGetBackdrop(pdc->hwndGlass, &pdc->rclGlass, pdc->ppdev, psurfDest);
+    pbk = GlassGetBackdrop(pdc->hwndGlass, &pdc->rclGlass, pdc->ppdev, psurfDest, pdc->bGlassStrip);
     if (pbk)
         psurfBk = SURFACE_ShareLockSurface(pbk->hbm);
     if (!psurfBk)
@@ -383,12 +429,32 @@ GlassBlendSource(
                            (prcDest->top + y - pbk->rcWnd.top) * psurfBk->SurfObj.lDelta +
                            (prcDest->left - pbk->rcWnd.left) * 4;
         BYTE *pjOut = (BYTE *)psurfOut->SurfObj.pvScan0 + y * psurfOut->SurfObj.lDelta;
+        BOOL bRow = prcDest->top + y >= rcBl.top && prcDest->top + y < rcBl.bottom;
 
         for (x = 0; x < cx; x++)
         {
             UINT a = pjSrc[x * 4 + 3], inv = 255 - a, c;
             INT i;
 
+            if (bStrip && (!bRow || prcDest->left + x < rcBl.left || prcDest->left + x >= rcBl.right))
+            {
+                /* outside the strip: as it is */
+                RtlCopyMemory(pjOut + x * 4, pjSrc + x * 4, 4);
+                continue;
+            }
+            if (bStrip && a == 0)
+            {
+                /*
+                 * What GDI drew has no alpha: black is the transparent glass, any other colour is what it is
+                 * (the alpha of a program that draws with alpha is not zero where it draws).
+                 */
+                if (pjSrc[x * 4] || pjSrc[x * 4 + 1] || pjSrc[x * 4 + 2])
+                    RtlCopyMemory(pjOut + x * 4, pjSrc + x * 4, 3);
+                else
+                    RtlCopyMemory(pjOut + x * 4, pjBk + x * 4, 3);
+                pjOut[x * 4 + 3] = 0xFF;
+                continue;
+            }
             for (i = 0; i < 3; i++)
             {
                 c = pjSrc[x * 4 + i] + (pjBk[x * 4 + i] * inv + 127) / 255;
@@ -448,7 +514,7 @@ GlassBackdropFill(
         ExReleaseFastMutex(&gGlassLock);
         return FALSE;
     }
-    pbk = GlassGetBackdrop(pdc->hwndGlass, &pdc->rclGlass, pdc->ppdev, psurfDest);
+    pbk = GlassGetBackdrop(pdc->hwndGlass, &pdc->rclGlass, pdc->ppdev, psurfDest, pdc->bGlassStrip);
     if (pbk)
         psurfBk = SURFACE_ShareLockSurface(pbk->hbm);
     if (!psurfBk)
@@ -522,7 +588,7 @@ GlassBackdropPrepare(
     if (psurfScreen && GlassIsBgr32(psurfScreen, FALSE))
     {
         ExAcquireFastMutex(&gGlassLock);
-        bRet = GlassGetBackdrop(hwnd, prcWnd, ppdev, psurfScreen) != NULL;
+        bRet = GlassGetBackdrop(hwnd, prcWnd, ppdev, psurfScreen, FALSE) != NULL;
         ExReleaseFastMutex(&gGlassLock);
     }
     EngReleaseSemaphore(ppdev->hsemDevLock);
@@ -566,7 +632,7 @@ GlassBackdropMove(
             }
         }
         if (bHeld)
-            GlassGetBackdrop(hwnd, prcWnd, ppdev, psurfScreen);
+            GlassGetBackdrop(hwnd, prcWnd, ppdev, psurfScreen, FALSE);
         ExReleaseFastMutex(&gGlassLock);
     }
     EngReleaseSemaphore(ppdev->hsemDevLock);
