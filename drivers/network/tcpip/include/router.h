@@ -17,9 +17,16 @@ typedef struct _FIB_ENTRY {
     IP_ADDRESS NetworkAddress;    /* Address of network */
     IP_ADDRESS Netmask;           /* Netmask of network */
     PNEIGHBOR_CACHE_ENTRY Router; /* Pointer to NCE of router to use */
-    UINT Metric;                  /* Cost of this route */
+    UINT Metric;                  /* Cost of this route (with the metric of its interface unless Fixed) */
+    UINT Own;                     /* Not Fixed: the part that belongs to the route, added to the interface metric */
     BOOLEAN Fixed;                /* The metric was given with the route: a change of the interface's leaves it */
 } FIB_ENTRY, *PFIB_ENTRY;
+
+/* The part of the cost that belongs to the route of a subnet on a link (measured on Windows 10: 256, so 271 with an
+   interface metric of 15 in the route table and 256 in GetIpForwardTable2) */
+#define ROUTER_ONLINK_METRIC 256
+/* The metric of the loopback interface (Windows 10: 75) */
+#define ROUTER_LOOPBACK_METRIC 75
 
 PFIB_ENTRY RouterAddRoute(
     PIP_ADDRESS NetworkAddress,

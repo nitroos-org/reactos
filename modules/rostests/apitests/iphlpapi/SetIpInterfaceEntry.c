@@ -184,8 +184,8 @@ static void DeleteStored(USHORT Family, const char *Name)
 }
 
 /*
- * The IPv4 routes of the interface (the default route and the route of its subnet) have the metric the interface
- * reports while its metric is automatic: the routing table and GetIpInterfaceEntry agree, before the first
+ * The IPv4 routes of the interface have the metric the interface reports while its metric is automatic (the
+ * default route) or 256 more (the route of its subnet): the routing table and GetIpInterfaceEntry agree, before the first
  * SetIpInterfaceEntry as well as after the metric was put back.
  */
 static void CheckRouteMetrics(ULONG Index, ULONG Metric, const char *When)
@@ -205,13 +205,24 @@ static void CheckRouteMetrics(ULONG Index, ULONG Metric, const char *When)
     {
         MIB_IPFORWARDROW *Route = &Table->table[i];
 
-        /* the default route only: the table of Windows Server 2022 shows an on-link route as 256 plus the
-           interface metric (route2.c), which the legacy table here does not model */
-        if (Route->dwForwardIfIndex != Index || Route->dwForwardDest != 0 || Route->dwForwardMask != 0)
+        if (Route->dwForwardIfIndex != Index)
             continue;
-        Seen++;
-        ok(Route->dwForwardMetric1 == Metric, "%s: route %08lx/%08lx has metric %lu, the interface %lu\n", When,
-           Route->dwForwardDest, Route->dwForwardMask, Route->dwForwardMetric1, Metric);
+        if (Route->dwForwardDest == 0 && Route->dwForwardMask == 0)
+        {
+            /* measured on Windows 10: a default route of an automatic metric 15 interface is 15 in the table */
+            Seen++;
+            ok(Route->dwForwardMetric1 == Metric, "%s: route %08lx/%08lx has metric %lu, the interface %lu\n", When,
+               Route->dwForwardDest, Route->dwForwardMask, Route->dwForwardMetric1, Metric);
+        }
+        else if (Route->dwForwardType == MIB_IPROUTE_TYPE_DIRECT && Route->dwForwardDest != 0 &&
+                 Route->dwForwardMask != 0 && Route->dwForwardMask != 0xffffffff)
+        {
+            /* the route of a subnet on the link: 256 of its own (measured on Windows 10: 271 with a metric
+               of 15 in the table, 256 in GetIpForwardTable2) */
+            Seen++;
+            ok(Route->dwForwardMetric1 == Metric + 256, "%s: route %08lx/%08lx has metric %lu, the interface %lu and 256\n",
+               When, Route->dwForwardDest, Route->dwForwardMask, Route->dwForwardMetric1, Metric);
+        }
     }
     if (!Seen)
         skip("the interface has no IPv4 route\n");

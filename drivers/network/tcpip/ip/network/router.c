@@ -53,8 +53,9 @@ UINT
 ProcessAutoMetric(
     _In_ PIP_INTERFACE Interface)
 {
+    /* The metric of the loopback interface (GetIpInterfaceEntry shows the same) */
     if (Interface == Loopback)
-        return 1;
+        return ROUTER_LOOPBACK_METRIC;
 
     if (Interface->Metric != 0)
         return Interface->Metric;
@@ -256,6 +257,7 @@ PFIB_ENTRY RouterAddRoute(
     PIP_ADDRESS Netmask,
     PNEIGHBOR_CACHE_ENTRY Router,
     UINT Metric)
+/* The route has Metric of its own, on top of the metric of its interface (RouterAddRouteEx) */
 {
     return RouterAddRouteEx(NetworkAddress, Netmask, Router, Metric, FALSE);
 }
@@ -272,7 +274,8 @@ PFIB_ENTRY RouterAddRouteEx(
  *     NetworkAddress = Pointer to address of network
  *     Netmask        = Pointer to netmask of network
  *     Router         = Pointer to NCE of router to use
- *     Metric         = Cost of this route
+ *     Metric         = Fixed: the cost of this route. Otherwise the part of the cost that belongs to the route, which
+ *                      is added to the metric of its interface (automatic by link speed unless set) and follows it
  *     Fixed          = The cost was given with the route and stays when the metric of the interface changes
  * RETURNS:
  *     Pointer to FIB entry if the route was added, NULL if not
@@ -304,8 +307,9 @@ PFIB_ENTRY RouterAddRouteEx(
     RtlCopyMemory( &FIBE->Netmask, Netmask,
 		   sizeof(FIBE->Netmask) );
     FIBE->Router         = Router;
-    FIBE->Metric         = Metric;
     FIBE->Fixed          = Fixed;
+    FIBE->Own            = Fixed ? 0 : Metric;
+    FIBE->Metric         = Metric;
 
     /* Add FIB to the forward information base. RouterRemoveRoutesForInterface takes the lock
        after the interface was unregistered: it finds the route if the flag was clear here */
@@ -316,6 +320,8 @@ PFIB_ENTRY RouterAddRouteEx(
         FreeFIB(FIBE);
         return NULL;
     }
+    if (!Fixed)
+        FIBE->Metric = Metric + ProcessAutoMetric(Router->Interface);   /* with the metric of the interface now */
     NBReferenceNeighbor(Router);
     InsertTailList(&FIBListHead, &FIBE->ListEntry);
     TcpipReleaseSpinLock(&FIBLock, OldIrql);
@@ -597,16 +603,18 @@ VOID RouterUpdateMetricsForInterface(PIP_INTERFACE Interface)
     KIRQL OldIrql;
     PLIST_ENTRY CurrentEntry;
     PFIB_ENTRY Current;
-    UINT Metric = ProcessAutoMetric(Interface);
+    UINT Metric;
     BOOLEAN Changed = FALSE;
 
     TcpipAcquireSpinLock(&FIBLock, &OldIrql);
+    /* Read under the lock, with the routes it is given to */
+    Metric = ProcessAutoMetric(Interface);
     for (CurrentEntry = FIBListHead.Flink; CurrentEntry != &FIBListHead; CurrentEntry = CurrentEntry->Flink)
     {
         Current = CONTAINING_RECORD(CurrentEntry, FIB_ENTRY, ListEntry);
-        if (Interface == Current->Router->Interface && !Current->Fixed && Current->Metric != Metric)
+        if (Interface == Current->Router->Interface && !Current->Fixed && Current->Metric != Current->Own + Metric)
         {
-            Current->Metric = Metric;
+            Current->Metric = Current->Own + Metric;
             Changed = TRUE;
         }
     }
@@ -735,7 +743,7 @@ PFIB_ENTRY RouterCreateRoute(
 
     /* The FIB entry takes its own reference. The result is only tested by the callers:
        it is not used after the lock is released */
-    Current = RouterAddRouteEx(NetworkAddress, Netmask, NCE, Metric ? Metric : ProcessAutoMetric(Interface), Metric != 0);
+    Current = RouterAddRouteEx(NetworkAddress, Netmask, NCE, Metric, Metric != 0);
     NBDereferenceNeighbor(NCE);
 
     return Current;
