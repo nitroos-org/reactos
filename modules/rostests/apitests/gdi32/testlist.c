@@ -57,6 +57,7 @@ extern void func_FontNameAllocFailure(void);
 extern void func_FontNullLifetime(void);
 extern void func_FontRequestState(void);
 extern void func_FontSizeRace(void);
+extern void func_FillRgnAfterSelect(void);
 extern void func_FillRgnPaletteRefs(void);
 extern void func_FrameRgn(void);
 extern void func_FreeTypeAllocFailure(void);
@@ -219,6 +220,7 @@ const struct test winetest_testlist[] =
     { "FontNullLifetime", func_FontNullLifetime },
     { "FontRequestState", func_FontRequestState },
     { "FontSizeRace", func_FontSizeRace },
+    { "FillRgnAfterSelect", func_FillRgnAfterSelect },
     { "FillRgnPaletteRefs", func_FillRgnPaletteRefs },
     { "FrameRgn", func_FrameRgn },
     { "FreeTypeAllocFailure", func_FreeTypeAllocFailure },
