@@ -3215,10 +3215,15 @@ UpdateRegion:
     /* The PTE already has the new protection: only record it in the region */
     if (Region->Protect & PAGE_IS_WRITECOPY)
     {
-        MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
+        Status = MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
                 &MemoryArea->SectionData.RegionListHead,
                 PAddress, PAGE_SIZE, Region->Type, NewProtect,
                 MiKeepViewAttributes);
+        if (!NT_SUCCESS(Status))
+        {
+            /* The page is private and writable already: only the region keeps saying copy-on-write for it */
+            DPRINT1("Region of a copied page not updated, status 0x%lx\n", (ULONG)Status);
+        }
     }
 
     DPRINT("Address 0x%p\n", Address);
