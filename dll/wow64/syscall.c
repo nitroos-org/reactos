@@ -2780,7 +2780,13 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
             return NtLoadKey(a[0] ? &KeyAttributes : NULL, OA(1));
         if (Number == W64_NtLoadKey2)
             return NtLoadKey2(a[0] ? &KeyAttributes : NULL, OA(1), a[2]);
-        return NtLoadKeyEx(a[0] ? &KeyAttributes : NULL, OA(1), a[2], H(3));
+        /* Event, DesiredAccess, the root handle (a 32-bit handle written back) and the I/O status block
+         * (the native one is not filled in by the kernel) */
+        if (a[6]) PROBE(6);
+        Status = NtLoadKeyEx(a[0] ? &KeyAttributes : NULL, OA(1), a[2], H(3), H(4), a[5],
+                             a[6] ? &Cleanup->Handle : NULL, NULL);
+        if (a[6]) RETURN_HANDLE_AT(6);
+        return Status;
     }
     case W64_NtUnloadKey:
         ATTR(0); return NtUnloadKey(OA(0));

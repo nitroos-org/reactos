@@ -2572,7 +2572,7 @@ static void test_NtRegLoadKeyEx(void)
     InitializeObjectAttributes(&file_attr, &hivefile_pathW, 0, NULL, NULL);
     key_attr.ObjectName = &key_pathW;
     status = pNtLoadKeyEx(&key_attr, &file_attr, 0, NULL, NULL, KEY_READ, &key, NULL);
-    todo_wine ok(status == STATUS_INVALID_PARAMETER_7 || broken(status == STATUS_INVALID_PARAMETER_6) /* win7 */, "got 0x%lx\n", status);
+    ok(status == STATUS_INVALID_PARAMETER_7 || broken(status == STATUS_INVALID_PARAMETER_6) /* win7 */, "got 0x%lx\n", status);
     if (status == STATUS_INVALID_PARAMETER_6)
     {
         win_skip("NtLoadKeyEx has a different order of parameters in this windows version\n");

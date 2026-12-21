@@ -1438,7 +1438,7 @@ NtLoadKey(IN POBJECT_ATTRIBUTES KeyObjectAttributes,
           IN POBJECT_ATTRIBUTES FileObjectAttributes)
 {
     /* Call the newer API */
-    return NtLoadKeyEx(KeyObjectAttributes, FileObjectAttributes, 0, NULL);
+    return NtLoadKeyEx(KeyObjectAttributes, FileObjectAttributes, 0, NULL, NULL, 0, NULL, NULL);
 }
 
 NTSTATUS
@@ -1448,7 +1448,7 @@ NtLoadKey2(IN POBJECT_ATTRIBUTES KeyObjectAttributes,
            IN ULONG Flags)
 {
     /* Call the newer API */
-    return NtLoadKeyEx(KeyObjectAttributes, FileObjectAttributes, Flags, NULL);
+    return NtLoadKeyEx(KeyObjectAttributes, FileObjectAttributes, Flags, NULL, NULL, 0, NULL, NULL);
 }
 
 NTSTATUS
@@ -1456,7 +1456,11 @@ NTAPI
 NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
             IN POBJECT_ATTRIBUTES SourceFile,
             IN ULONG Flags,
-            IN HANDLE TrustClassKey)
+            IN HANDLE TrustClassKey OPTIONAL,
+            IN HANDLE Event OPTIONAL,
+            IN ACCESS_MASK DesiredAccess,
+            OUT PHANDLE RootHandle OPTIONAL,
+            OUT PIO_STATUS_BLOCK IoStatus OPTIONAL)
 {
     NTSTATUS Status;
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
@@ -1468,6 +1472,10 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
 
     PAGED_CODE();
 
+    UNREFERENCED_PARAMETER(Event);
+    UNREFERENCED_PARAMETER(DesiredAccess);
+    UNREFERENCED_PARAMETER(IoStatus);
+
     /* Validate flags */
     if (Flags & ~REG_NO_LAZY_FLUSH)
         return STATUS_INVALID_PARAMETER;
@@ -1478,6 +1486,10 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
         DPRINT1("Restore Privilege missing!\n");
         return STATUS_PRIVILEGE_NOT_HELD;
     }
+
+    /* The root handle goes with REG_APP_HIVE, which is not supported yet */
+    if (RootHandle != NULL)
+        return STATUS_INVALID_PARAMETER_7;
 
     /* Block APCs */
     KeEnterCriticalRegion();
@@ -1563,6 +1575,8 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
                                            PreviousMode,
                                            (PVOID*)&KeyBody,
                                            NULL);
+        if (!NT_SUCCESS(Status))
+            goto Cleanup;
     }
 
     /* Call the internal API */
