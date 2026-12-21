@@ -6,8 +6,11 @@
  *              (show it, create one, move it) is what the thread has when the call returns
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
- * The expectations are not measured on Windows: they are the contract of this system (which events a call
+ * The expectations of test_events, test_show_in_create, test_move_in_create, test_create_in_destroy and
+ * test_state_at_events are not measured on Windows: they are the contract of this system (which events a call
  * sends, and what the procedure and the thread see at the show, location and create events).
+ * The tests whose name ends in _measured were measured on Windows 10 (19045): the events a call sends, in order,
+ * with the blinking flag and the caret window that GetGUIThreadInfo reports inside the procedure.
  */
 
 #include "precomp.h"
@@ -18,14 +21,36 @@
 #define WEV_ACTION_SETPOS   3
 #define WEV_ACTION_READ     4
 
+#define WEV_ACTION_DESTROY  5
+#define WEV_ACTION_KILLWND  6
+#define WEV_ACTION_HIDE     7
+
 typedef VOID (WINAPI *PWEVCARETSET)(DWORD, DWORD, HWND);
 typedef LONG (WINAPI *PWEVCARETCOUNT)(DWORD);
 typedef LONG (WINAPI *PWEVCARETSEEN)(POINT *, DWORD *, HWND *);
+typedef LONG (WINAPI *PWEVCARETLOGCOUNT)(VOID);
+typedef LONG (WINAPI *PWEVCARETLOGGET)(LONG, DWORD *, HWND *, DWORD *, HWND *);
 
 static PWEVCARETSET WevCaretSet;
 static PWEVCARETCOUNT WevCaretCount;
 static PWEVCARETSEEN WevCaretSeen;
+static PWEVCARETLOGCOUNT WevCaretLogCount;
+static PWEVCARETLOGGET WevCaretLogGet;
 static HWND Window;
+static HWND Window2;
+
+/* The event at Index of the log: TRUE when it is this event, for this window, with the blinking flag and the caret
+   window the procedure saw */
+static BOOL LogIs(LONG Index, DWORD Event, HWND EventWindow, BOOL Blinking, HWND CaretWindow)
+{
+    DWORD LogEvent = 0, Flags = 0;
+    HWND LogWindow = NULL, LogCaret = NULL;
+
+    if (WevCaretLogGet(Index, &LogEvent, &LogWindow, &Flags, &LogCaret) < 0)
+        return FALSE;
+    return LogEvent == Event && LogWindow == EventWindow && ((Flags & GUI_CARETBLINKING) != 0) == Blinking &&
+           LogCaret == CaretWindow;
+}
 
 static BOOL Blinking(HWND *pCaretWindow)
 {
@@ -131,6 +156,21 @@ static void test_state_at_events(void)
     CleanUp();
 }
 
+/* SetCaretPos moves the caret and sends EVENT_OBJECT_LOCATIONCHANGE only: no hide event (measured) */
+static void test_setcaretpos_measured(void)
+{
+    ok(CreateCaret(Window, NULL, 5, 10), "CreateCaret failed: %lu\n", GetLastError());
+    ok(SetCaretPos(5, 5), "SetCaretPos failed: %lu\n", GetLastError());
+    ok(ShowCaret(Window), "ShowCaret failed: %lu\n", GetLastError());
+
+    WevCaretSet(EVENT_OBJECT_CREATE, WEV_ACTION_NONE, NULL);
+    ok(SetCaretPos(20, 20), "SetCaretPos failed: %lu\n", GetLastError());
+    ok(WevCaretLogCount() == 1, "SetCaretPos sent %ld events\n", WevCaretLogCount());
+    ok(LogIs(0, EVENT_OBJECT_LOCATIONCHANGE, Window, TRUE, Window), "the first event is not the location change of the shown caret\n");
+    ok(WevCaretCount(EVENT_OBJECT_HIDE) == 0, "SetCaretPos sent %ld hide events\n", WevCaretCount(EVENT_OBJECT_HIDE));
+    CleanUp();
+}
+
 START_TEST(CaretWinEventContext)
 {
     HMODULE Module;
@@ -144,10 +184,12 @@ START_TEST(CaretWinEventContext)
         return;
     }
     Proc = GetProcAddress(Module, "WevCaretProc");
+    WevCaretLogCount = (PWEVCARETLOGCOUNT)GetProcAddress(Module, "WevCaretLogCount");
+    WevCaretLogGet = (PWEVCARETLOGGET)GetProcAddress(Module, "WevCaretLogGet");
     WevCaretSet = (PWEVCARETSET)GetProcAddress(Module, "WevCaretSet");
     WevCaretCount = (PWEVCARETCOUNT)GetProcAddress(Module, "WevCaretCount");
     WevCaretSeen = (PWEVCARETSEEN)GetProcAddress(Module, "WevCaretSeen");
-    if (!Proc || !WevCaretSet || !WevCaretCount || !WevCaretSeen)
+    if (!Proc || !WevCaretSet || !WevCaretCount || !WevCaretSeen || !WevCaretLogCount || !WevCaretLogGet)
     {
         skip("the exports of user32_wevcaret.dll are missing\n");
         FreeLibrary(Module);
@@ -156,9 +198,16 @@ START_TEST(CaretWinEventContext)
 
     Window = CreateWindowExW(0, L"STATIC", L"CaretWinEventContext", WS_POPUP | WS_VISIBLE,
                              10, 10, 200, 100, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    Window2 = CreateWindowExW(0, L"STATIC", L"CaretWinEventContext 2", WS_POPUP | WS_VISIBLE,
+                              230, 10, 200, 100, NULL, NULL, GetModuleHandleW(NULL), NULL);
     ok(Window != NULL, "CreateWindowExW failed: %lu\n", GetLastError());
-    if (!Window)
+    ok(Window2 != NULL, "CreateWindowExW failed: %lu\n", GetLastError());
+    if (!Window || !Window2)
     {
+        if (Window)
+            DestroyWindow(Window);
+        if (Window2)
+            DestroyWindow(Window2);
         FreeLibrary(Module);
         return;
     }
@@ -174,9 +223,11 @@ START_TEST(CaretWinEventContext)
         test_move_in_create();
         test_create_in_destroy();
         test_state_at_events();
+        test_setcaretpos_measured();
         UnhookWinEvent(Hook);
     }
 
     DestroyWindow(Window);
+    DestroyWindow(Window2);
     FreeLibrary(Module);
 }

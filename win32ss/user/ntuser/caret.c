@@ -223,6 +223,9 @@ IntSetCaretBlinkTime(UINT uMSeconds)
     return TRUE;
 }
 
+/* Moves the caret. The caret is taken off the screen and drawn at the new place; the only notification is
+   EVENT_OBJECT_LOCATIONCHANGE, sent last (no hide event is sent for a move). FALSE when the thread has no caret (the
+   user-mode call then reports ERROR_ACCESS_DENIED). */
 BOOL FASTCALL
 co_IntSetCaretPos(int X, int Y)
 {
@@ -239,17 +242,7 @@ co_IntSetCaretPos(int X, int Y)
    {
       if(ThreadQueue->CaretInfo.Pos.x != X || ThreadQueue->CaretInfo.Pos.y != Y)
       {
-         if (IntEraseCaret(&ThreadQueue->CaretInfo))
-         {
-            co_IntNotifyCaretEvent(EVENT_OBJECT_HIDE, hWnd);
-
-            /* The procedure can have destroyed or replaced the caret, and given the thread another queue */
-            ThreadQueue = pti->MessageQueue;
-            if (!ThreadQueue || ThreadQueue->CaretInfo.hWnd != hWnd)
-               return TRUE;
-            /* or shown it again */
-            IntEraseCaret(&ThreadQueue->CaretInfo);
-         }
+         IntEraseCaret(&ThreadQueue->CaretInfo);
          ThreadQueue->CaretInfo.Pos.x = X;
          ThreadQueue->CaretInfo.Pos.y = Y;
          if (ThreadQueue->CaretInfo.Visible)
@@ -260,6 +253,7 @@ co_IntSetCaretPos(int X, int Y)
             IntSetTimer(pWnd, IDCARETTIMER, gpsi->dtCaretBlink, CaretSystemTimerProc, TMRF_SYSTEM);
          }
 
+         /* Last: the procedure of an in-context hook runs with the user lock released */
          co_IntNotifyCaretEvent(EVENT_OBJECT_LOCATIONCHANGE, hWnd);
       }
       return TRUE;
