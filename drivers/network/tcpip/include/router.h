@@ -43,6 +43,11 @@ PFIB_ENTRY RouterAddRouteEx(
 
 PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination);
 
+PNEIGHBOR_CACHE_ENTRY RouterGetRouteEx(PIP_ADDRESS Destination, PIP_INTERFACE Only, PFIB_ENTRY Row);
+
+struct IPROUTE_ENTRY;
+NTSTATUS RouterLookupRoute(PIP_ADDRESS Destination, PIP_INTERFACE Only, struct IPROUTE_ENTRY *Out);
+
 NTSTATUS RouterRemoveRoute(PIP_ADDRESS Target, PIP_ADDRESS Netmask, PIP_ADDRESS Router, PIP_INTERFACE Interface);
 
 VOID RouterReplaceRouter(

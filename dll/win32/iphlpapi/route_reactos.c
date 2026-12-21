@@ -159,3 +159,34 @@ DWORD deleteIpForwardEntry( PMIB_IPFORWARDROW pRoute ) {
         return RtlNtStatusToDosError(status);
     return error;
 }
+
+DWORD getBestRouteFromStack( DWORD Dest, DWORD Source, DWORD IfIndex, PMIB_IPFORWARDROW Row ) {
+    HANDLE tcpFile;
+    IPRouteEntry Entry;
+    NTSTATUS status = openTcpFile( &tcpFile, FILE_READ_DATA );
+    DWORD Own;
+
+    if( !NT_SUCCESS(status) )
+        return ERROR_NETWORK_UNREACHABLE;
+
+    RtlZeroMemory( &Entry, sizeof(Entry) );
+    status = tdiLookupRoute( tcpFile, Dest, Source, IfIndex, &Entry, sizeof(Entry) );
+    closeTcpFile( tcpFile );
+
+    if( status == STATUS_INVALID_PARAMETER )
+        return ERROR_INVALID_PARAMETER;
+    if( !NT_SUCCESS(status) )
+        return ERROR_NETWORK_UNREACHABLE;
+
+    /* as the table of the stack gives a row (AllocateAndGetIpForwardTableFromStack) */
+    ZeroMemory( Row, sizeof(*Row) );
+    Row->dwForwardDest = Entry.ire_dest;
+    Row->dwForwardMask = Entry.ire_mask;
+    Row->dwForwardNextHop = Entry.ire_gw;
+    Row->dwForwardIfIndex = Entry.ire_index;
+    Own = getInterfaceIPAddrByIndex( Entry.ire_index );
+    Row->dwForwardType = (Entry.ire_gw && Entry.ire_gw != Own) ? MIB_IPROUTE_TYPE_INDIRECT : MIB_IPROUTE_TYPE_DIRECT;
+    Row->dwForwardProto = MIB_IPPROTO_LOCAL;
+    Row->dwForwardMetric1 = Entry.ire_metric1;
+    return NO_ERROR;
+}

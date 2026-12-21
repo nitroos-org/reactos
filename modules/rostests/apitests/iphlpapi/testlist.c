@@ -7,6 +7,7 @@ extern void func_ArpNeighbor(void);
 extern void func_CreateSortedAddressPairs(void);
 extern void func_GetAdaptersAddresses(void);
 extern void func_GetBestInterfaceEx(void);
+extern void func_GetBestRoute(void);
 extern void func_GetBestRoute2(void);
 extern void func_GetExtendedTcpTable(void);
 extern void func_GetExtendedUdpTable(void);
@@ -39,14 +40,14 @@ extern void func_Ipv6UnscopedLinkLocal(void);
 extern void func_Ipv6Temporary(void);
 extern void func_NeighborEntry2(void);
 extern void func_NetstatOutput(void);
-extern void func_NslookupErrors(void);
 extern void func_NetshAddAddress(void);
+extern void func_NslookupErrors(void);
 extern void func_NslookupOutput(void);
 extern void func_NslookupPort(void);
 extern void func_DeleteIPAddressContext(void);
+extern void func_DeleteIpForwardEntry(void);
 extern void func_NotifyAddrChange(void);
 extern void func_NotifyChanges(void);
-extern void func_DeleteIpForwardEntry(void);
 extern void func_NotifyIpInterfaceChange(void);
 extern void func_NotifyIpv6(void);
 extern void func_NotifyRouteChange2(void);
@@ -68,6 +69,7 @@ const struct test winetest_testlist[] =
     { "CreateSortedAddressPairs",   func_CreateSortedAddressPairs },
     { "GetAdaptersAddresses",       func_GetAdaptersAddresses },
     { "GetBestInterfaceEx",         func_GetBestInterfaceEx },
+    { "GetBestRoute",              func_GetBestRoute },
     { "GetBestRoute2",             func_GetBestRoute2 },
     { "GetExtendedTcpTable",        func_GetExtendedTcpTable },
     { "GetExtendedUdpTable",        func_GetExtendedUdpTable },
@@ -100,16 +102,16 @@ const struct test winetest_testlist[] =
     { "Ipv6Temporary",              func_Ipv6Temporary },
     { "NeighborEntry2",             func_NeighborEntry2 },
     { "NetstatOutput",              func_NetstatOutput },
+    { "NetshAddAddress",            func_NetshAddAddress },
     { "NslookupErrors",             func_NslookupErrors },
     { "NslookupOutput",             func_NslookupOutput },
-    { "NetshAddAddress",            func_NetshAddAddress },
     { "NslookupPort",               func_NslookupPort },
     { "DeleteIPAddressContext",     func_DeleteIPAddressContext },
+    { "DeleteIpForwardEntry",       func_DeleteIpForwardEntry },
     { "NotifyAddrChange",          func_NotifyAddrChange },
     { "NotifyChanges",              func_NotifyChanges },
     { "NotifyIpInterfaceChange",    func_NotifyIpInterfaceChange },
     { "NotifyIpv6",                 func_NotifyIpv6 },
-    { "DeleteIpForwardEntry",       func_DeleteIpForwardEntry },
     { "NotifyRouteChange2",         func_NotifyRouteChange2 },
     { "PortProxy",                  func_PortProxy },
     { "ProtocolStatistics",         func_ProtocolStatistics },

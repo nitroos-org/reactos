@@ -153,6 +153,39 @@ ULONG tdiGetIpv6StackState( HANDLE tcpFile ) {
     return state;
 }
 
+/* The route the stack chooses for a destination (IP_ROUTE_LOOKUP_ENTRY_ID): one IPRouteEntry in row. destination and source
+ * are in network byte order, source and ifIndex confine the routes to an interface (0: no constraint) */
+NTSTATUS tdiLookupRoute( HANDLE tcpFile,
+                         DWORD destination,
+                         DWORD source,
+                         DWORD ifIndex,
+                         PVOID row,
+                         DWORD rowSize ) {
+    TCP_REQUEST_QUERY_INFORMATION_EX req = TCP_REQUEST_QUERY_INFORMATION_INIT;
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS status;
+    DWORD context[3];
+
+    req.ID.toi_class                = INFO_CLASS_PROTOCOL;
+    req.ID.toi_type                 = INFO_TYPE_PROVIDER;
+    req.ID.toi_id                   = IP_ROUTE_LOOKUP_ENTRY_ID;
+    req.ID.toi_entity.tei_entity    = CL_NL_ENTITY;
+    req.ID.toi_entity.tei_instance  = 0;
+    context[0] = destination;
+    context[1] = source;
+    context[2] = ifIndex;
+    RtlCopyMemory( req.Context, context, sizeof(context) );
+
+    status = NtDeviceIoControlFile( tcpFile, NULL, NULL, NULL, &Iosb, IOCTL_TCP_QUERY_INFORMATION_EX,
+                                    &req, sizeof(req), row, rowSize );
+    if (status == STATUS_PENDING)
+    {
+        status = NtWaitForSingleObject(tcpFile, FALSE, NULL);
+        if (NT_SUCCESS(status)) status = Iosb.Status;
+    }
+    return status;
+}
+
 NTSTATUS tdiGetEntityIDSet( HANDLE tcpFile,
                             TDIEntityID **entitySet,
                             PDWORD numEntities ) {

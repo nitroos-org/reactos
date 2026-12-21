@@ -4,6 +4,7 @@ list(APPEND SOURCE
     CreateSortedAddressPairs.c
     GetAdaptersAddresses.c
     GetBestInterfaceEx.c
+    GetBestRoute.c
     GetBestRoute2.c
     GetExtendedTcpTable.c
     GetExtendedUdpTable.c
@@ -37,14 +38,14 @@ list(APPEND SOURCE
     Ipv6Temporary.c
     NeighborEntry2.c
     NetstatOutput.c
-    NslookupErrors.c
     NetshAddAddress.c
+    NslookupErrors.c
     NslookupOutput.c
     NslookupPort.c
     DeleteIPAddressContext.c
+    DeleteIpForwardEntry.c
     NotifyAddrChange.c
     NotifyChanges.c
-    DeleteIpForwardEntry.c
     NotifyIpInterfaceChange.c
     NotifyIpv6.c
     NotifyRouteChange2.c

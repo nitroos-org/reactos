@@ -866,6 +866,14 @@ TDI_STATUS InfoTdiQueryInformationEx(
 
                  return InfoTdiQueryGetIpv6Pool(TCPQueryIpv4Stats, Buffer, BufferSize);
 
+              case IP_ROUTE_LOOKUP_ENTRY_ID:
+                 if (ID->toi_type != INFO_TYPE_PROVIDER ||
+                     ID->toi_entity.tei_entity != CL_NL_ENTITY ||
+                     ID->toi_entity.tei_instance != 0)
+                     return TDI_INVALID_PARAMETER;
+
+                 return InfoTdiQueryRouteLookup(Context, Buffer, BufferSize);
+
               case IP_IPV6_ROUTE_ENTRY_ID:
                  if (ID->toi_type != INFO_TYPE_PROVIDER ||
                      ID->toi_entity.tei_entity != CL_NL_ENTITY ||
