@@ -14,6 +14,8 @@
 
 #include "precomp.h"
 
+#include <ipifcons.h>
+
 LIST_ENTRY FIBListHead;
 KSPIN_LOCK FIBLock;
 
@@ -51,8 +53,9 @@ UINT
 ProcessAutoMetric(
     _In_ PIP_INTERFACE Interface)
 {
+    /* The metric of the loopback interface (GetIpInterfaceEntry shows the same) */
     if (Interface == Loopback)
-        return 1;
+        return ROUTER_LOOPBACK_METRIC;
 
     if (Interface->Metric != 0)
         return Interface->Metric;
@@ -254,13 +257,26 @@ PFIB_ENTRY RouterAddRoute(
     PIP_ADDRESS Netmask,
     PNEIGHBOR_CACHE_ENTRY Router,
     UINT Metric)
+/* The route has Metric of its own, on top of the metric of its interface (RouterAddRouteEx) */
+{
+    return RouterAddRouteEx(NetworkAddress, Netmask, Router, Metric, FALSE);
+}
+
+PFIB_ENTRY RouterAddRouteEx(
+    PIP_ADDRESS NetworkAddress,
+    PIP_ADDRESS Netmask,
+    PNEIGHBOR_CACHE_ENTRY Router,
+    UINT Metric,
+    BOOLEAN Fixed)
 /*
  * FUNCTION: Adds a route to the Forward Information Base (FIB)
  * ARGUMENTS:
  *     NetworkAddress = Pointer to address of network
  *     Netmask        = Pointer to netmask of network
  *     Router         = Pointer to NCE of router to use
- *     Metric         = Cost of this route
+ *     Metric         = Fixed: the cost of this route. Otherwise the part of the cost that belongs to the route, which
+ *                      is added to the metric of its interface (automatic by link speed unless set) and follows it
+ *     Fixed          = The cost was given with the route and stays when the metric of the interface changes
  * RETURNS:
  *     Pointer to FIB entry if the route was added, NULL if not
  * NOTES:
@@ -291,6 +307,8 @@ PFIB_ENTRY RouterAddRoute(
     RtlCopyMemory( &FIBE->Netmask, Netmask,
 		   sizeof(FIBE->Netmask) );
     FIBE->Router         = Router;
+    FIBE->Fixed          = Fixed;
+    FIBE->Own            = Fixed ? 0 : Metric;
     FIBE->Metric         = Metric;
 
     /* Add FIB to the forward information base. RouterRemoveRoutesForInterface takes the lock
@@ -302,6 +320,8 @@ PFIB_ENTRY RouterAddRoute(
         FreeFIB(FIBE);
         return NULL;
     }
+    if (!Fixed)
+        FIBE->Metric = Metric + ProcessAutoMetric(Router->Interface);   /* with the metric of the interface now */
     NBReferenceNeighbor(Router);
     InsertTailList(&FIBListHead, &FIBE->ListEntry);
     TcpipReleaseSpinLock(&FIBLock, OldIrql);
@@ -365,7 +385,8 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
     PLIST_ENTRY NextEntry;
     PFIB_ENTRY Current;
     UCHAR State;
-    UINT Length, BestLength = 0, MaskLength;
+    UINT Length, MaskLength, BestMaskLength = 0, BestMetric = 0;
+    BOOLEAN Better, Usable, Resolved, BestUsable = FALSE, BestResolved = FALSE;
     PNEIGHBOR_CACHE_ENTRY NCE, BestNCE = NULL;
 
     TI_DbgPrint(DEBUG_ROUTER, ("Called. Destination (0x%X)\n", Destination));
@@ -388,12 +409,36 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
 	TI_DbgPrint(DEBUG_ROUTER,("This-Route: %s (Sharing %d bits)\n",
 				  A2S(&NCE->Address), Length));
 
-	if(Length >= MaskLength && (Length > BestLength || !BestNCE) &&
-           ((!(State & NUD_STALE) && !(State & NUD_INCOMPLETE)) || !BestNCE)) {
-	    /* This seems to be a better router */
-	    BestNCE    = NCE;
-	    BestLength = Length;
-	    TI_DbgPrint(DEBUG_ROUTER,("Route selected\n"));
+	/* One ranking decides, whatever the order of the routes: the longer prefix; then a route over a link that is up
+	   (a cable that is out takes no traffic while another route to the same prefix works); then one whose router
+	   is resolved; then the lower metric; then the route that was added first (as GetBestRoute2 chooses). */
+	if (Length >= MaskLength) {
+	    ULONG IfStatus;
+
+	    GetInterfaceConnectionStatus(NCE->Interface, &IfStatus);
+	    Usable = IfStatus == MIB_IF_OPER_STATUS_OPERATIONAL;
+	    Resolved = !(State & NUD_STALE) && !(State & NUD_INCOMPLETE);
+
+	    if (!BestNCE)
+	        Better = TRUE;
+	    else if (MaskLength != BestMaskLength)
+	        Better = MaskLength > BestMaskLength;
+	    else if (Usable != BestUsable)
+	        Better = Usable;
+	    else if (Resolved != BestResolved)
+	        Better = Resolved;
+	    else
+	        Better = Current->Metric < BestMetric;
+
+	    if (Better) {
+	        /* This seems to be a better router */
+	        BestNCE    = NCE;
+	        BestMaskLength = MaskLength;
+	        BestUsable = Usable;
+	        BestResolved = Resolved;
+	        BestMetric = Current->Metric;
+	        TI_DbgPrint(DEBUG_ROUTER,("Route selected\n"));
+	    }
 	}
 
         CurrentEntry = NextEntry;
@@ -558,16 +603,18 @@ VOID RouterUpdateMetricsForInterface(PIP_INTERFACE Interface)
     KIRQL OldIrql;
     PLIST_ENTRY CurrentEntry;
     PFIB_ENTRY Current;
-    UINT Metric = ProcessAutoMetric(Interface);
+    UINT Metric;
     BOOLEAN Changed = FALSE;
 
     TcpipAcquireSpinLock(&FIBLock, &OldIrql);
+    /* Read under the lock, with the routes it is given to */
+    Metric = ProcessAutoMetric(Interface);
     for (CurrentEntry = FIBListHead.Flink; CurrentEntry != &FIBListHead; CurrentEntry = CurrentEntry->Flink)
     {
         Current = CONTAINING_RECORD(CurrentEntry, FIB_ENTRY, ListEntry);
-        if (Interface == Current->Router->Interface && Current->Metric != Metric)
+        if (Interface == Current->Router->Interface && !Current->Fixed && Current->Metric != Current->Own + Metric)
         {
-            Current->Metric = Metric;
+            Current->Metric = Current->Own + Metric;
             Changed = TRUE;
         }
     }
@@ -641,7 +688,8 @@ PFIB_ENTRY RouterCreateRoute(
     PIP_ADDRESS NetworkAddress,
     PIP_ADDRESS Netmask,
     PIP_ADDRESS RouterAddress,
-    PIP_INTERFACE Interface)
+    PIP_INTERFACE Interface,
+    UINT Metric)
 /*
  * FUNCTION: Creates a route with IPv4 addresses as parameters
  * ARGUMENTS:
@@ -649,6 +697,7 @@ PFIB_ENTRY RouterCreateRoute(
  *     Netmask        = Netmask of network
  *     RouterAddress  = Address of router to use
  *     Interface      = Network interface
+ *     Metric         = Cost of the route, 0: the metric of the interface (automatic by link speed unless set)
  * RETURNS:
  *     Pointer to FIB entry if the route was created, NULL if not.
  *     The FIB entry references the NTE. The caller is responsible
@@ -694,7 +743,7 @@ PFIB_ENTRY RouterCreateRoute(
 
     /* The FIB entry takes its own reference. The result is only tested by the callers:
        it is not used after the lock is released */
-    Current = RouterAddRoute(NetworkAddress, Netmask, NCE, ProcessAutoMetric(Interface));
+    Current = RouterAddRouteEx(NetworkAddress, Netmask, NCE, Metric, Metric != 0);
     NBDereferenceNeighbor(NCE);
 
     return Current;

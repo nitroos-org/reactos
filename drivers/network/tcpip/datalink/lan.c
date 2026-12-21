@@ -1016,6 +1016,7 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
     UNICODE_STRING IPAddress = RTL_CONSTANT_STRING(L"IPAddress");
     UNICODE_STRING Netmask = RTL_CONSTANT_STRING(L"SubnetMask");
     UNICODE_STRING Gateway = RTL_CONSTANT_STRING(L"DefaultGateway");
+    UNICODE_STRING GatewayMetric = RTL_CONSTANT_STRING(L"DefaultGatewayMetric");
     UNICODE_STRING EnableDhcp = RTL_CONSTANT_STRING(L"EnableDHCP");
     UNICODE_STRING InterfaceMetric = RTL_CONSTANT_STRING(L"InterfaceMetric");
     UNICODE_STRING MtuValue = RTL_CONSTANT_STRING(L"MTU");
@@ -1026,6 +1027,7 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
     ULONG Unused;
     NTSTATUS Status;
     IP_ADDRESS DefaultMask, Router;
+    ULONG RouteMetric;
 
     AddrInitIPv4(&DefaultMask, 0);
 
@@ -1172,7 +1174,37 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
                     AddrInitIPv4(&Router, inet_addr(RegistryDataA.Buffer));
 
                     if (!AddrIsUnspecified(&Router))
-                        RouterCreateRoute(&DefaultMask, &DefaultMask, &Router, Interface);
+                    {
+                        /* The metric of the gateway as entered in the network settings (a list that goes with
+                           the gateways, the first one is the one of this gateway), 0 or none: automatic. The
+                           settings take no more than 9999 */
+                        RouteMetric = 0;
+                        Status = ZwQueryValueKey(ParameterHandle,
+                                                 &GatewayMetric,
+                                                 KeyValuePartialInformation,
+                                                 KeyValueInfo,
+                                                 KeyValueInfoLength,
+                                                 &Unused);
+                        if (NT_SUCCESS(Status) &&
+                            (KeyValueInfo->Type == REG_MULTI_SZ || KeyValueInfo->Type == REG_SZ))
+                        {
+                            PWCHAR Digits = (PWCHAR)KeyValueInfo->Data;
+                            ULONG Count = KeyValueInfo->DataLength / sizeof(WCHAR);
+                            ULONG n;
+
+                            for (n = 0; n < Count && Digits[n] >= L'0' && Digits[n] <= L'9'; n++)
+                            {
+                                RouteMetric = RouteMetric * 10 + (Digits[n] - L'0');
+                                if (RouteMetric > 9999)
+                                {
+                                    RouteMetric = 9999;
+                                    break;
+                                }
+                            }
+                        }
+
+                        RouterCreateRoute(&DefaultMask, &DefaultMask, &Router, Interface, RouteMetric);
+                    }
 
                     RtlFreeAnsiString(&RegistryDataA);
                 }
@@ -1235,6 +1267,10 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
             Interface->Speed = IP_DEFAULT_LINK_SPEED;
 
         Adapter->Speed = Interface->Speed * 100L;
+
+        /* The routes read from the configuration above were added before the speed was known:
+           their automatic metric follows the speed of the link */
+        RouterUpdateMetricsForInterface(Interface);
 
         /* Get maximum frame size */
         NdisStatus = NDISCall(Adapter,
