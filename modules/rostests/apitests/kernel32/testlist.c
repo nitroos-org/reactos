@@ -11,6 +11,7 @@ extern void func_WriteWatch(void);
 extern void func_WriteWatchChunks(void);
 extern void func_ProtectViewDirtyFlush(void);
 extern void func_ProtectViewRange(void);
+extern void func_ProtectViewNoChange(void);
 extern void func_ProtectViewRegions(void);
 extern void func_ProtectViewShapes(void);
 extern void func_ViewGuardTiling(void);
@@ -408,6 +409,7 @@ const struct test winetest_testlist[] =
     { "WriteWatchChunks",            func_WriteWatchChunks },
     { "ProtectViewDirtyFlush",       func_ProtectViewDirtyFlush },
     { "ProtectViewRange",            func_ProtectViewRange },
+    { "ProtectViewNoChange",         func_ProtectViewNoChange },
     { "ProtectViewRegions",          func_ProtectViewRegions },
     { "ProtectViewShapes",           func_ProtectViewShapes },
     { "ViewGuardTiling",             func_ViewGuardTiling },
