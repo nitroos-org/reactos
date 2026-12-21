@@ -718,6 +718,7 @@ typedef struct _SBINFOEX
 #define WNDS2_FORCEFULLNCPAINTCLIPRGN   0X00800000
 #define WNDS2_FULLSCREENMODE            0X01000000
 #define WNDS2_REFITQUEUED               0X02000000 /* ReactOS: a refit after a display mode or work area change is queued */
+#define WNDS2_HIDDENBYSWP               0X04000000 /* ReactOS: hidden through SetWindowPos/ShowWindow, not through its style */
 #define WNDS2_CAPTIONTEXTTRUNCATED      0X08000000
 #define WNDS2_NOMINMAXANIMATERECTS      0X10000000
 #define WNDS2_SMALLICONFROMWMQUERYDRAG  0X20000000
