@@ -881,8 +881,11 @@ NtGdiMaskBlt(
     {
         SURFACE *psurfGlass = NULL;
 
-        /* The strip of a glass frame in the surface of a window: the copy is blended over the colour of the frame */
+        /* The strip of a glass frame in the surface of a window: a copy from a memory DC is blended over the colour of
+           the frame. A copy from a window (the surface itself, as a scroll is, or another window) is copied as it is,
+           as it is from the screen. */
         if (DCDest->hwndGlass && DCDest->bGlassStrip && (DCDest->fs & DC_REDIRECTION) && UsesSource &&
+            DCSrc->dctype != DCTYPE_DIRECT &&
             !psurfMask && rop4 == 0xCCCC && nWidth > 0 && nHeight > 0 &&
             GlassBlendSource(DCDest, BitmapDest, BitmapSrc, &DestRect, &SourceRect, &psurfGlass))
         {
@@ -1201,9 +1204,11 @@ GreStretchBltMask(
         SURFACE *psurfGlass = NULL;
         POINTL ptlGlassSource = {0, 0};
 
-        /* The strip of a glass frame in the surface of a window: a copy of the same size is blended over the colour
-           of the frame, and the blended pixels are copied instead of the source */
+        /* The strip of a glass frame in the surface of a window: a copy of the same size from a memory DC is blended
+           over the colour of the frame, and the blended pixels are copied instead of the source. A copy from a window
+           is copied as it is, as it is from the screen. */
         if (DCDest->hwndGlass && DCDest->bGlassStrip && (DCDest->fs & DC_REDIRECTION) && UsesSource &&
+            DCSrc->dctype != DCTYPE_DIRECT &&
             !BitmapMask && rop4 == 0xCCCC &&
             GlassBlendSource(DCDest, BitmapDest, BitmapSrc, &DestRect, &SourceRect, &psurfGlass))
         {
