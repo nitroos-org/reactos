@@ -16,6 +16,7 @@ list(APPEND SOURCE
     WriteWatchChunks.c
     ProtectViewDirtyFlush.c
     ProtectViewRange.c
+    ProtectViewNoChange.c
     ProtectViewRegions.c
     ProtectViewShapes.c
     ViewGuardTiling.c

@@ -3215,10 +3215,15 @@ UpdateRegion:
     /* The PTE already has the new protection: only record it in the region */
     if (Region->Protect & PAGE_IS_WRITECOPY)
     {
-        MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
+        Status = MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
                 &MemoryArea->SectionData.RegionListHead,
                 PAddress, PAGE_SIZE, Region->Type, NewProtect,
                 MiKeepViewAttributes);
+        if (!NT_SUCCESS(Status))
+        {
+            /* The page is private and writable already: only the region keeps saying copy-on-write for it */
+            DPRINT1("Region of a copied page not updated, status 0x%lx\n", (ULONG)Status);
+        }
     }
 
     DPRINT("Address 0x%p\n", Address);
@@ -3384,7 +3389,12 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
                           BaseAddress, NULL);
     ASSERT(Region != NULL);
 
+    /*
+     * While another change of the view runs its regions are not settled (a guard being lifted): the answer is then
+     * given once this change has started, below. A check only has no change to wait for and answers here.
+     */
     if ((MemoryArea->Flags & SEC_NO_CHANGE) &&
+            (CheckOnly || MemoryArea->SectionData.RegionChangeInFlight == 0) &&
             Region->Protect != Protect)
     {
         return STATUS_INVALID_PAGE_PROTECTION;
@@ -3435,8 +3445,14 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
     if (!NT_SUCCESS(Status))
         return Status;
 
-    /* The regions may have changed while it waited */
+    /* The regions may have changed while it waited: the protection of the view is checked as it is now */
     Region = MiFindViewRegion(MemoryArea, BaseAddress);
+    if ((MemoryArea->Flags & SEC_NO_CHANGE) &&
+            Region->Protect != Protect)
+    {
+        MiEndRegionChange(MemoryArea);
+        return STATUS_INVALID_PAGE_PROTECTION;
+    }
     if (OldProtect != NULL)
         *OldProtect = Region->Protect;
     Status = MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
