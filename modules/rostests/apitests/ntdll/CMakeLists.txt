@@ -140,6 +140,7 @@ list(APPEND SOURCE
     NtKeyedEvent.c
     NtLoadKeyEx.c
     NtLoadUnloadKey.c
+    NtLoadUnloadMany.c
     NtMapViewOfSection.c
     NtMutant.c
     NtNotifyChangeDirectoryFile.c

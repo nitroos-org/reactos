@@ -106,6 +106,7 @@ extern void func_NtImpersonateAnonymousToken(void);
 extern void func_NtKeyedEvent(void);
 extern void func_NtLoadKeyEx(void);
 extern void func_NtLoadUnloadKey(void);
+extern void func_NtLoadUnloadMany(void);
 extern void func_NtMapViewOfSection(void);
 extern void func_NtMutant(void);
 extern void func_NtNotifyChangeDirectoryFile(void);
@@ -467,6 +468,7 @@ const struct test winetest_testlist[] =
     { "NtKeyedEvent",                   func_NtKeyedEvent },
     { "NtLoadKeyEx",                    func_NtLoadKeyEx },
     { "NtLoadUnloadKey",                func_NtLoadUnloadKey },
+    { "NtLoadUnloadMany",               func_NtLoadUnloadMany },
     { "NtMapViewOfSection",             func_NtMapViewOfSection },
     { "NtMutant",                       func_NtMutant },
     { "NtNotifyChangeDirectoryFile",    func_NtNotifyChangeDirectoryFile },
