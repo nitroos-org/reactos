@@ -1006,11 +1006,140 @@ VOID NTAPI ProtocolReceiveComplete(
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 }
 
+/* The largest registry value of an address list that is read: the longest IPv4 address is 15 characters, the stack uses at most
+ * IP_MAX_NTE + 1 addresses of an interface (about 1 KB of text), so 64 KB leaves room for anything the network settings write
+ * and for a value edited by hand, and keeps a value that is not meant to be an address list from taking pool */
+#define LAN_MAX_VALUE_BYTES (64 * 1024)
+
+/* Reads a registry value whole: the first try uses a small block, a value that does not fit is read again with the size the
+ * registry reports (the value can grow between the two calls, so a few tries). The block comes back in *Info
+ * (ExFreePoolWithTag with KEY_VALUE_TAG) on success only; a value larger than LAN_MAX_VALUE_BYTES is STATUS_BUFFER_OVERFLOW */
+static
+NTSTATUS
+LanQueryValueWhole(HANDLE Key, PUNICODE_STRING Name, PKEY_VALUE_PARTIAL_INFORMATION *Info)
+{
+    ULONG Length = FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + 64 * sizeof(WCHAR);
+    ULONG Needed, Tries;
+    PKEY_VALUE_PARTIAL_INFORMATION Block;
+    NTSTATUS Status = STATUS_UNSUCCESSFUL;
+
+    *Info = NULL;
+    for (Tries = 0; Tries < 4; Tries++)
+    {
+        Block = ExAllocatePoolWithTag(PagedPool, Length, KEY_VALUE_TAG);
+        if (!Block)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        Needed = 0;
+        Status = ZwQueryValueKey(Key, Name, KeyValuePartialInformation, Block, Length, &Needed);
+        if (NT_SUCCESS(Status))
+        {
+            *Info = Block;
+            return Status;
+        }
+        ExFreePoolWithTag(Block, KEY_VALUE_TAG);
+
+        if (Status != STATUS_BUFFER_OVERFLOW && Status != STATUS_BUFFER_TOO_SMALL)
+            return Status;
+        if (Needed <= Length || Needed > LAN_MAX_VALUE_BYTES)
+            return STATUS_BUFFER_OVERFLOW;
+        Length = Needed;
+    }
+    return Status;
+}
+
+/* The address of a string of a list of addresses (a REG_MULTI_SZ), 0 when it is not one */
+static
+ULONG
+LanAddressOfString(PCWSTR String, ULONG Chars)
+{
+    CHAR Ansi[16];
+    ULONG i;
+
+    if (Chars == 0 || Chars >= sizeof(Ansi))
+        return 0;
+    for (i = 0; i < Chars; i++)
+    {
+        if (String[i] > 127)
+            return 0;
+        Ansi[i] = (CHAR)String[i];
+    }
+    Ansi[Chars] = 0;
+    return inet_addr(Ansi);
+}
+
+/* The additional addresses of a static configuration: the IPAddress and SubnetMask values are lists of the same length, the
+ * first entry of each is the address of the interface (read by the caller), the others are additional addresses beside it */
+static
+VOID
+ReadAdditionalAddresses(HANDLE ParameterHandle, PIP_INTERFACE Interface)
+{
+    UNICODE_STRING IPAddress = RTL_CONSTANT_STRING(L"IPAddress");
+    UNICODE_STRING Netmask = RTL_CONSTANT_STRING(L"SubnetMask");
+    PKEY_VALUE_PARTIAL_INFORMATION AddressInfo = NULL, MaskInfo = NULL;
+    ULONG AddressChars, MaskChars, AddressLen, MaskLen, Count = 0;
+    PCWSTR Address, Mask, AddressEnd, MaskEnd;
+    USHORT Context;
+    NTSTATUS Status;
+
+    Status = LanQueryValueWhole(ParameterHandle, &IPAddress, &AddressInfo);
+    if (!NT_SUCCESS(Status) || AddressInfo->Type != REG_MULTI_SZ)
+        goto done;
+    Status = LanQueryValueWhole(ParameterHandle, &Netmask, &MaskInfo);
+    if (!NT_SUCCESS(Status) || MaskInfo->Type != REG_MULTI_SZ)
+        goto done;
+
+    Address = (PCWSTR)AddressInfo->Data;
+    Mask = (PCWSTR)MaskInfo->Data;
+    AddressChars = AddressInfo->DataLength / sizeof(WCHAR);
+    MaskChars = MaskInfo->DataLength / sizeof(WCHAR);
+
+    /* skip the first entry of each list */
+    for (AddressEnd = Address; (ULONG)(AddressEnd - Address) < AddressChars && *AddressEnd; AddressEnd++);
+    for (MaskEnd = Mask; (ULONG)(MaskEnd - Mask) < MaskChars && *MaskEnd; MaskEnd++);
+    Address = AddressEnd + 1;
+    Mask = MaskEnd + 1;
+
+    while (Count < IP_MAX_NTE &&
+           (ULONG)(Address - (PCWSTR)AddressInfo->Data) < AddressChars && *Address &&
+           (ULONG)(Mask - (PCWSTR)MaskInfo->Data) < MaskChars && *Mask)
+    {
+        for (AddressEnd = Address; (ULONG)(AddressEnd - (PCWSTR)AddressInfo->Data) < AddressChars && *AddressEnd; AddressEnd++);
+        for (MaskEnd = Mask; (ULONG)(MaskEnd - (PCWSTR)MaskInfo->Data) < MaskChars && *MaskEnd; MaskEnd++);
+        AddressLen = (ULONG)(AddressEnd - Address);
+        MaskLen = (ULONG)(MaskEnd - Mask);
+
+        {
+            ULONG A = LanAddressOfString(Address, AddressLen);
+            ULONG M = LanAddressOfString(Mask, MaskLen);
+
+            if (A != 0 && A != 0xFFFFFFFF && M != 0)
+            {
+                Context = 0;
+                /* not announced here: the probe of the first address (IPAddInterfaceRoute) announces the
+                   additional addresses with it */
+                if (NT_SUCCESS(IFAddNte(Interface, A, M, &Context)))
+                    IPAddNteRoute(Interface, A, M, FALSE);
+            }
+        }
+
+        Count++;
+        Address = AddressEnd + 1;
+        Mask = MaskEnd + 1;
+    }
+
+done:
+    if (AddressInfo)
+        ExFreePoolWithTag(AddressInfo, KEY_VALUE_TAG);
+    if (MaskInfo)
+        ExFreePoolWithTag(MaskInfo, KEY_VALUE_TAG);
+}
+
 BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
 {
     OBJECT_ATTRIBUTES ObjectAttributes;
     HANDLE ParameterHandle;
-    PKEY_VALUE_PARTIAL_INFORMATION KeyValueInfo;
+    PKEY_VALUE_PARTIAL_INFORMATION KeyValueInfo, ValueInfo;
     ULONG KeyValueInfoLength;
     WCHAR Buffer[150];
     UNICODE_STRING IPAddress = RTL_CONSTANT_STRING(L"IPAddress");
@@ -1030,6 +1159,7 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
     ULONG RouteMetric;
 
     AddrInitIPv4(&DefaultMask, 0);
+    ValueInfo = NULL;
 
     TcpipRegistryPath.MaximumLength = sizeof(WCHAR) * 150;
     TcpipRegistryPath.Length = 0;
@@ -1102,19 +1232,13 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
                                  &Unused);
         if (NT_SUCCESS(Status) && KeyValueInfo->DataLength == sizeof(ULONG) && (*(PULONG)KeyValueInfo->Data) == 0)
         {
-            RegistryDataU.MaximumLength = KeyValueInfoLength - FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data);
-            RegistryDataU.Buffer = (PWCHAR)KeyValueInfo->Data;
-
-            /* Read the IP address */
-            Status = ZwQueryValueKey(ParameterHandle,
-                                     &IPAddress,
-                                     KeyValuePartialInformation,
-                                     KeyValueInfo,
-                                     KeyValueInfoLength,
-                                     &Unused);
+            /* Read the IP address (the first entry of the list: a list of several addresses is longer than the
+               small block the other values are read in) */
+            Status = LanQueryValueWhole(ParameterHandle, &IPAddress, &ValueInfo);
             if (NT_SUCCESS(Status))
             {
-                RegistryDataU.Length = KeyValueInfo->DataLength;
+                RegistryDataU.Buffer = (PWCHAR)ValueInfo->Data;
+                RegistryDataU.Length = RegistryDataU.MaximumLength = (USHORT)min(ValueInfo->DataLength, (ULONG)(MAXUSHORT & ~1));
 
                 Status = RtlUnicodeStringToAnsiString(&RegistryDataA,
                                                       &RegistryDataU,
@@ -1125,17 +1249,14 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
                                  inet_addr(RegistryDataA.Buffer));
                     RtlFreeAnsiString(&RegistryDataA);
                 }
+                ExFreePoolWithTag(ValueInfo, KEY_VALUE_TAG);
             }
 
-            Status = ZwQueryValueKey(ParameterHandle,
-                                     &Netmask,
-                                     KeyValuePartialInformation,
-                                     KeyValueInfo,
-                                     KeyValueInfoLength,
-                                     &Unused);
+            Status = LanQueryValueWhole(ParameterHandle, &Netmask, &ValueInfo);
             if (NT_SUCCESS(Status))
             {
-                RegistryDataU.Length = KeyValueInfo->DataLength;
+                RegistryDataU.Buffer = (PWCHAR)ValueInfo->Data;
+                RegistryDataU.Length = RegistryDataU.MaximumLength = (USHORT)min(ValueInfo->DataLength, (ULONG)(MAXUSHORT & ~1));
 
                 Status = RtlUnicodeStringToAnsiString(&RegistryDataA,
                                                       &RegistryDataU,
@@ -1146,6 +1267,7 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
                                  inet_addr(RegistryDataA.Buffer));
                     RtlFreeAnsiString(&RegistryDataA);
                 }
+                ExFreePoolWithTag(ValueInfo, KEY_VALUE_TAG);
             }
 
             /* We have to wait until both IP address and subnet mask
@@ -1153,18 +1275,17 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
              * before we add the default gateway */
             if (!AddrIsUnspecified(&Interface->Unicast) &&
                 !AddrIsUnspecified(&Interface->Netmask))
+            {
                 IPAddInterfaceRoute(Interface);
+                ReadAdditionalAddresses(ParameterHandle, Interface);
+            }
 
             /* Read default gateway info */
-            Status = ZwQueryValueKey(ParameterHandle,
-                                     &Gateway,
-                                     KeyValuePartialInformation,
-                                     KeyValueInfo,
-                                     KeyValueInfoLength,
-                                     &Unused);
+            Status = LanQueryValueWhole(ParameterHandle, &Gateway, &ValueInfo);
             if (NT_SUCCESS(Status))
             {
-                RegistryDataU.Length = KeyValueInfo->DataLength;
+                RegistryDataU.Buffer = (PWCHAR)ValueInfo->Data;
+                RegistryDataU.Length = RegistryDataU.MaximumLength = (USHORT)min(ValueInfo->DataLength, (ULONG)(MAXUSHORT & ~1));
 
                 Status = RtlUnicodeStringToAnsiString(&RegistryDataA,
                                                       &RegistryDataU,
@@ -1208,6 +1329,7 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
 
                     RtlFreeAnsiString(&RegistryDataA);
                 }
+                ExFreePoolWithTag(ValueInfo, KEY_VALUE_TAG);
             }
         }
 

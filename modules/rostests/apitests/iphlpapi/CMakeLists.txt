@@ -38,6 +38,7 @@ list(APPEND SOURCE
     NeighborEntry2.c
     NetstatOutput.c
     NslookupErrors.c
+    NetshAddAddress.c
     NslookupOutput.c
     NslookupPort.c
     DeleteIPAddressContext.c

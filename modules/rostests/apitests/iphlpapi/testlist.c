@@ -40,6 +40,7 @@ extern void func_Ipv6Temporary(void);
 extern void func_NeighborEntry2(void);
 extern void func_NetstatOutput(void);
 extern void func_NslookupErrors(void);
+extern void func_NetshAddAddress(void);
 extern void func_NslookupOutput(void);
 extern void func_NslookupPort(void);
 extern void func_DeleteIPAddressContext(void);
@@ -101,6 +102,7 @@ const struct test winetest_testlist[] =
     { "NetstatOutput",              func_NetstatOutput },
     { "NslookupErrors",             func_NslookupErrors },
     { "NslookupOutput",             func_NslookupOutput },
+    { "NetshAddAddress",            func_NetshAddAddress },
     { "NslookupPort",               func_NslookupPort },
     { "DeleteIPAddressContext",     func_DeleteIPAddressContext },
     { "NotifyAddrChange",          func_NotifyAddrChange },

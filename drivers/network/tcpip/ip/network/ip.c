@@ -409,17 +409,36 @@ VOID IPAcdTick(VOID)
         }
 
         if (Steps > 1)
+        {
             ARPTransmitProbe(IF, IF->AcdAddress);
+        }
         else
+        {
+            IPv4_RAW_ADDRESS Others[IP_MAX_NTE];
+            UINT Count, i;
+            KIRQL OldIrql2;
+
             ARPTransmitGratuitous(IF, IF->AcdAddress);
+
+            /* the additional addresses of the interface are announced after the probes of the first one passed */
+            TcpipAcquireSpinLock(&IF->NteLock, &OldIrql2);
+            Count = min(IF->NteCount, IP_MAX_NTE);
+            for (i = 0; i < Count; i++)
+                Others[i] = IF->Nte[i].Address;
+            TcpipReleaseSpinLock(&IF->NteLock, OldIrql2);
+            for (i = 0; i < Count; i++)
+                ARPTransmitGratuitous(IF, Others[i]);
+        }
         InterlockedDecrement(&IF->AcdSteps);
     }
     TcpipReleaseSpinLock(&InterfaceListLock, OldIrql);
 }
 
 /* The neighbor entry (the stack answers for the address: ARP, the local sender) and the on-link route of an additional
- * address of the interface */
-VOID IPAddNteRoute(PIP_INTERFACE IF, IPv4_RAW_ADDRESS Address, IPv4_RAW_ADDRESS Netmask)
+ * address of the interface. An address added while the interface runs is announced at once; the addresses read when the
+ * adapter starts are not (Announce FALSE): the announcement of the first address, which follows its probes, announces
+ * the additional addresses with it (IPAcdTick) */
+VOID IPAddNteRoute(PIP_INTERFACE IF, IPv4_RAW_ADDRESS Address, IPv4_RAW_ADDRESS Netmask, BOOLEAN Announce)
 {
     PNEIGHBOR_CACHE_ENTRY NCE;
     IP_ADDRESS Unicast, Mask, NetworkAddress;
@@ -442,7 +461,7 @@ VOID IPAddNteRoute(PIP_INTERFACE IF, IPv4_RAW_ADDRESS Address, IPv4_RAW_ADDRESS 
     NBDereferenceNeighbor(NCE);
 
     /* Tell the other hosts of the link that the address is here */
-    if (IF != Loopback)
+    if (Announce && IF != Loopback)
         ARPTransmitGratuitous(IF, Address);
 }
 
