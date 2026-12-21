@@ -10,6 +10,7 @@
 
 extern void func_ActivationFilter(void);
 extern void func_ApartmentEndpoint(void);
+extern void func_ApartmentWindowCalls(void);
 extern void func_ComAccessDescriptor(void);
 extern void func_InprocLoadFailure(void);
 extern void func_LocalServerStartup(void);
@@ -25,6 +26,7 @@ const struct test winetest_testlist[] =
 {
     { "ActivationFilter", func_ActivationFilter },
     { "ApartmentEndpoint", func_ApartmentEndpoint },
+    { "ApartmentWindowCalls", func_ApartmentWindowCalls },
     { "ComAccessDescriptor", func_ComAccessDescriptor },
     { "InprocLoadFailure", func_InprocLoadFailure },
     { "LocalServerStartup", func_LocalServerStartup },
