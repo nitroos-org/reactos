@@ -62,8 +62,8 @@ CPlApplet*	Control_LoadApplet(HWND hWnd, LPCWSTR cmd, CPanel* panel)
 {
 #ifdef __REACTOS__
     ACTCTXW ActCtx = {sizeof(ACTCTX), ACTCTX_FLAG_RESOURCE_NAME_VALID};
-    ULONG_PTR cookie;
-    BOOL bActivated;
+    ULONG_PTR cookie = 0;
+    BOOL bActivated = FALSE;
     WCHAR fileBuffer[MAX_PATH];
 #endif
     CPlApplet*	applet;
@@ -206,6 +206,13 @@ CPlApplet*	Control_LoadApplet(HWND hWnd, LPCWSTR cmd, CPanel* panel)
     return applet;
 
  theError:
+#ifdef __REACTOS__
+    /* The caller's activation context is the active one again when the applet cannot be used */
+    if (bActivated)
+        DeactivateActCtx(0, cookie);
+    if (applet->hActCtx && applet->hActCtx != INVALID_HANDLE_VALUE)
+        ReleaseActCtx(applet->hActCtx);
+#endif
     FreeLibrary(applet->hModule);
     HeapFree(GetProcessHeap(), 0, applet->cmd);
     HeapFree(GetProcessHeap(), 0, applet);
