@@ -8185,6 +8185,12 @@ IntExtTextOutW(
     else
         Cache.Hashed.Aspect.RenderMode = (BYTE)FT_RENDER_MODE_MONO;
 
+    /* A 1 bpp surface has no gray levels: smoothed glyphs would be thresholded away, leaving
+       next to nothing. The glyphs are made bilevel for it, whatever the quality asked for. The
+       advances are those of the bilevel load at every quality, so the layout is the same. */
+    if (psoDest->iBitmapFormat == BMF_1BPP)
+        Cache.Hashed.Aspect.RenderMode = (BYTE)FT_RENDER_MODE_MONO;
+
     if (!TextIntUpdateSize(TextObj, FontGDI, FALSE))
     {
         IntUnLockFreeType();

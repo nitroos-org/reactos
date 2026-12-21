@@ -80,6 +80,7 @@ list(APPEND SOURCE
     GdiSetAttrs.c
     GetCharABCWidthsI.c
     GetCharWidth.c
+    ExtTextOutMono.c
     ExtTextOutW.c
     GetClipBox.c
     GetNearestColor.c
