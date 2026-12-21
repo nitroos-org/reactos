@@ -171,6 +171,44 @@ static void test_setcaretpos_measured(void)
     CleanUp();
 }
 
+/* DestroyCaret on a shown caret: the hide event is sent with the caret already hidden (the blinking flag is clear and
+   the caret window is still the caret's), then the destroy event with no caret (measured) */
+static void test_destroycaret_measured(void)
+{
+    ok(CreateCaret(Window, NULL, 5, 10), "CreateCaret failed: %lu\n", GetLastError());
+    ok(SetCaretPos(5, 5), "SetCaretPos failed: %lu\n", GetLastError());
+    ok(ShowCaret(Window), "ShowCaret failed: %lu\n", GetLastError());
+
+    WevCaretSet(EVENT_OBJECT_CREATE, WEV_ACTION_NONE, NULL);
+    SetLastError(0);
+    ok(DestroyCaret(), "DestroyCaret failed: %lu\n", GetLastError());
+    ok(GetLastError() == 0, "DestroyCaret: last error %lu\n", GetLastError());
+    ok(WevCaretLogCount() == 2, "DestroyCaret sent %ld events\n", WevCaretLogCount());
+    ok(LogIs(0, EVENT_OBJECT_HIDE, Window, FALSE, Window), "the first event is not the hide of the hidden caret\n");
+    ok(LogIs(1, EVENT_OBJECT_DESTROY, Window, FALSE, NULL), "the second event is not the destroy with no caret\n");
+}
+
+/* CreateCaret over a shown caret of another window: hide, destroy (the old caret), create (the new one), all with the
+   new caret in place and hidden (measured) */
+static void test_createcaret_over_measured(void)
+{
+    HWND CaretWindow;
+
+    ok(CreateCaret(Window, NULL, 5, 10), "CreateCaret failed: %lu\n", GetLastError());
+    ok(SetCaretPos(5, 5), "SetCaretPos failed: %lu\n", GetLastError());
+    ok(ShowCaret(Window), "ShowCaret failed: %lu\n", GetLastError());
+
+    WevCaretSet(EVENT_OBJECT_CREATE, WEV_ACTION_NONE, NULL);
+    ok(CreateCaret(Window2, NULL, 5, 10), "CreateCaret failed: %lu\n", GetLastError());
+    ok(WevCaretLogCount() == 3, "CreateCaret sent %ld events\n", WevCaretLogCount());
+    ok(LogIs(0, EVENT_OBJECT_HIDE, Window, FALSE, Window2), "the first event is not the hide of the old caret\n");
+    ok(LogIs(1, EVENT_OBJECT_DESTROY, Window, FALSE, Window2), "the second event is not the destroy of the old caret\n");
+    ok(LogIs(2, EVENT_OBJECT_CREATE, Window2, FALSE, Window2), "the third event is not the create of the new caret\n");
+    ok(!Blinking(&CaretWindow), "the new caret is shown\n");
+    ok(CaretWindow == Window2, "caret window %p, expected %p\n", CaretWindow, Window2);
+    CleanUp();
+}
+
 START_TEST(CaretWinEventContext)
 {
     HMODULE Module;
@@ -224,6 +262,8 @@ START_TEST(CaretWinEventContext)
         test_create_in_destroy();
         test_state_at_events();
         test_setcaretpos_measured();
+        test_destroycaret_measured();
+        test_createcaret_over_measured();
         UnhookWinEvent(Hook);
     }
 
