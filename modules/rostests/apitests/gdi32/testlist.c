@@ -107,6 +107,7 @@ extern void func_HotPatchEntry(void);
 extern void func_LPtoDP(void);
 extern void func_LineDashDirection(void);
 extern void func_LineHugeCoords(void);
+extern void func_LineToMetafileDC(void);
 extern void func_MaskBlt(void);
 extern void func_NtGdiAddFontResource(void);
 extern void func_OffsetClipRgn(void);
@@ -156,6 +157,7 @@ extern void func_ThreadContextGdi(void);
 extern void func_TransformPointsBadPointer(void);
 extern void func_TransformPointsIdentityHistory(void);
 extern void func_TranslateCharsetInfo(void);
+extern void func_TransparentBltMono(void);
 extern void func_CreateHalftonePalette(void);
 
 const struct test winetest_testlist[] =
@@ -265,6 +267,7 @@ const struct test winetest_testlist[] =
     { "LPtoDP", func_LPtoDP },
     { "LineDashDirection", func_LineDashDirection },
     { "LineHugeCoords", func_LineHugeCoords },
+    { "LineToMetafileDC", func_LineToMetafileDC },
     { "MaskBlt", func_MaskBlt },
     { "NtGdiAddFontResource", func_NtGdiAddFontResource},
     { "OffsetClipRgn", func_OffsetClipRgn },
@@ -314,6 +317,7 @@ const struct test winetest_testlist[] =
     { "TransformPointsBadPointer", func_TransformPointsBadPointer },
     { "TransformPointsIdentityHistory", func_TransformPointsIdentityHistory },
     { "TranslateCharsetInfo", func_TranslateCharsetInfo },
+    { "TransparentBltMono", func_TransparentBltMono },
     { "CreateHalftonePalette", func_CreateHalftonePalette },
 
     { 0, 0 }

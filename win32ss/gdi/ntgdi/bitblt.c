@@ -594,10 +594,21 @@ NtGdiTransparentBlt(
         goto done;
     }
 
-    /* Translate Transparent (RGB) Color to the source palette */
-    EXLATEOBJ_vInitialize(&exlo, &gpalRGB, BitmapSrc->ppal, 0, 0, 0);
-    TransparentColor = XLATEOBJ_iXlate(&exlo.xlo, (ULONG)TransColor);
-    EXLATEOBJ_vCleanup(&exlo);
+    if (BitmapSrc->SurfObj.iBitmapFormat == BMF_1BPP &&
+        BitmapSrc->ppal != NULL && (BitmapSrc->ppal->flFlags & PAL_INDEXED))
+    {
+        /* The two colours of a 1 bpp source are the entries of its palette (black and white for a bitmap):
+           the key stands for the bit whose colour is the nearest to it. The conversion to a colour surface
+           below would take black for the background and so swap the two. */
+        TransparentColor = PALETTE_ulGetNearestPaletteIndex(BitmapSrc->ppal, (ULONG)TransColor & 0x00FFFFFF);
+    }
+    else
+    {
+        /* Translate Transparent (RGB) Color to the source palette */
+        EXLATEOBJ_vInitialize(&exlo, &gpalRGB, BitmapSrc->ppal, 0, 0, 0);
+        TransparentColor = XLATEOBJ_iXlate(&exlo.xlo, (ULONG)TransColor);
+        EXLATEOBJ_vCleanup(&exlo);
+    }
 
     EXLATEOBJ_vInitXlateFromDCs(&exlo, DCSrc, DCDest);
 

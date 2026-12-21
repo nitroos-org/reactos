@@ -108,6 +108,7 @@ list(APPEND SOURCE
     LPtoDP.c
     LineDashDirection.c
     LineHugeCoords.c
+    LineToMetafileDC.c
     MaskBlt.c
     NtGdiAddFontResource.c
     OffsetClipRgn.c
@@ -151,6 +152,7 @@ list(APPEND SOURCE
     TransformPointsBadPointer.c
     TransformPointsIdentityHistory.c
     TranslateCharsetInfo.c
+    TransparentBltMono.c
     UniscribeForwarders.c
     WidePen.c
     WidePenShapes.c
