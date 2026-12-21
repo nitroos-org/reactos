@@ -131,6 +131,8 @@ CaretSystemTimerProc(HWND hwnd,
    {
       case IDCARETTIMER:
       {
+         if (!ThreadQueue->CaretInfo.Visible)
+            return;
          ThreadQueue->CaretInfo.Showing = (ThreadQueue->CaretInfo.Showing ? 0 : 1);
          co_IntDrawCaret(pWnd, &ThreadQueue->CaretInfo);
       }
@@ -172,6 +174,8 @@ co_IntDestroyCaret(PTHREADINFO Win32Thread)
    ThreadQueue->CaretInfo.Size.cx = ThreadQueue->CaretInfo.Size.cy = 0;
    ThreadQueue->CaretInfo.Showing = 0;
    ThreadQueue->CaretInfo.Visible = 0;
+   ThreadQueue->CaretInfo.cHide = 0;
+   ThreadQueue->CaretInfo.cHideSys = 0;
    if (pWnd)
    {
       IntNotifyWinEvent(EVENT_OBJECT_DESTROY, pWnd, OBJID_CARET, CHILDID_SELF, 0);
@@ -210,9 +214,9 @@ co_IntSetCaretPos(int X, int Y)
          {
             ThreadQueue->CaretInfo.Showing = 1;
             co_IntDrawCaret(pWnd, &ThreadQueue->CaretInfo);
+            IntSetTimer(pWnd, IDCARETTIMER, gpsi->dtCaretBlink, CaretSystemTimerProc, TMRF_SYSTEM);
          }
 
-         IntSetTimer(pWnd, IDCARETTIMER, gpsi->dtCaretBlink, CaretSystemTimerProc, TMRF_SYSTEM);
          IntNotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, pWnd, OBJID_CARET, CHILDID_SELF, 0);
       }
       return TRUE;
@@ -221,10 +225,17 @@ co_IntSetCaretPos(int X, int Y)
    return FALSE;
 }
 
-BOOL FASTCALL co_UserHideCaret(PWND Window OPTIONAL)
+/* A caret is hidden until the HideCaret and ShowCaret calls balance: CreateCaret starts the count at 1, HideCaret adds 1,
+   ShowCaret subtracts 1 down to 0, and the caret is shown when the count is 0. The system hides the caret around painting,
+   scrolling and menus with a count of its own (cHideSys) that only its own show undoes, so a caret the application has not
+   shown is never made visible by the system. */
+static
+BOOL FASTCALL
+co_IntHideCaretCount(PWND Window OPTIONAL, BOOL bSystem)
 {
    PTHREADINFO pti;
    PUSER_MESSAGE_QUEUE ThreadQueue;
+   PTHRDCARETINFO CaretInfo;
 
    if (Window) ASSERT_REFS_CO(Window);
 
@@ -236,32 +247,50 @@ BOOL FASTCALL co_UserHideCaret(PWND Window OPTIONAL)
 
    pti = PsGetCurrentThreadWin32Thread();
    ThreadQueue = pti->MessageQueue;
+   CaretInfo = &ThreadQueue->CaretInfo;
 
-   if(Window && ThreadQueue->CaretInfo.hWnd != UserHMGetHandle(Window))
+   if(Window && CaretInfo->hWnd != UserHMGetHandle(Window))
    {
       EngSetLastError(ERROR_ACCESS_DENIED);
       return FALSE;
    }
 
-   if(ThreadQueue->CaretInfo.Visible)
+   /* No caret: nothing to count */
+   if (!CaretInfo->hWnd)
+      return TRUE;
+
+   if (bSystem)
    {
-      /* The caret's window may be gone or never set: look it up without
-         touching the last error (the callers include TrackPopupMenu). */
-      PWND pwnd = ValidateHwndNoErr(ThreadQueue->CaretInfo.hWnd);
+      if (CaretInfo->cHideSys < MAXLONG)
+         CaretInfo->cHideSys++;
+   }
+   else if (CaretInfo->cHide < MAXLONG)
+   {
+      CaretInfo->cHide++;
+   }
+
+   if(CaretInfo->Visible)
+   {
+      /* The caret's window may be gone: look it up without touching the last error (the callers include
+         TrackPopupMenu). */
+      PWND pwnd = ValidateHwndNoErr(CaretInfo->hWnd);
       IntKillTimer(pwnd, IDCARETTIMER, TRUE);
 
-      co_IntHideCaret(&ThreadQueue->CaretInfo);
-      ThreadQueue->CaretInfo.Visible = 0;
-      ThreadQueue->CaretInfo.Showing = 0;
+      co_IntHideCaret(CaretInfo);
+      CaretInfo->Visible = 0;
+      CaretInfo->Showing = 0;
    }
 
    return TRUE;
 }
 
-BOOL FASTCALL co_UserShowCaret(PWND Window OPTIONAL)
+static
+BOOL FASTCALL
+co_IntShowCaretCount(PWND Window OPTIONAL, BOOL bSystem)
 {
    PTHREADINFO pti;
    PUSER_MESSAGE_QUEUE ThreadQueue;
+   PTHRDCARETINFO CaretInfo;
    PWND pWnd = NULL;
 
    if (Window) ASSERT_REFS_CO(Window);
@@ -274,28 +303,43 @@ BOOL FASTCALL co_UserShowCaret(PWND Window OPTIONAL)
 
    pti = PsGetCurrentThreadWin32Thread();
    ThreadQueue = pti->MessageQueue;
+   CaretInfo = &ThreadQueue->CaretInfo;
 
-   if(Window && ThreadQueue->CaretInfo.hWnd != UserHMGetHandle(Window))
+   if(Window && CaretInfo->hWnd != UserHMGetHandle(Window))
    {
       EngSetLastError(ERROR_ACCESS_DENIED);
       return FALSE;
    }
 
-   if (!ThreadQueue->CaretInfo.Visible)
+   if (!CaretInfo->hWnd)
+      return TRUE;
+
+   if (bSystem)
    {
-      ThreadQueue->CaretInfo.Visible = 1;
-      pWnd = ValidateHwndNoErr(ThreadQueue->CaretInfo.hWnd);
-      if (!ThreadQueue->CaretInfo.Showing && pWnd)
+      /* Only a hide the system did is undone by the system */
+      if (CaretInfo->cHideSys <= 0)
+         return TRUE;
+      CaretInfo->cHideSys--;
+   }
+   else if (CaretInfo->cHide > 0)
+   {
+      CaretInfo->cHide--;
+   }
+
+   if (!CaretInfo->Visible && CaretInfo->cHide == 0 && CaretInfo->cHideSys == 0)
+   {
+      CaretInfo->Visible = 1;
+      pWnd = ValidateHwndNoErr(CaretInfo->hWnd);
+      if (!CaretInfo->Showing && pWnd)
       {
          IntNotifyWinEvent(EVENT_OBJECT_SHOW, pWnd, OBJID_CARET, CHILDID_SELF, 0);
       }
       /* The caret is drawn at once and blinks from here. BeginPaint hides it and EndPaint shows it again: it is
-         back when the paint ends, not one blink period later (before, it came back early only when a timer
-         message of the old caret timer happened to be still in the queue, and such a message is dropped now) */
-      if (pWnd && !ThreadQueue->CaretInfo.Showing)
+         back when the paint ends, not one blink period later */
+      if (pWnd && !CaretInfo->Showing)
       {
-          ThreadQueue->CaretInfo.Showing = 1;
-          co_IntDrawCaret(pWnd, &ThreadQueue->CaretInfo);
+          CaretInfo->Showing = 1;
+          co_IntDrawCaret(pWnd, CaretInfo);
       }
       if ((INT)gpsi->dtCaretBlink > 0)
       {
@@ -303,6 +347,17 @@ BOOL FASTCALL co_UserShowCaret(PWND Window OPTIONAL)
       }
    }
    return TRUE;
+}
+
+/* The system hides the caret around painting, scrolling and menus */
+BOOL FASTCALL co_UserHideCaret(PWND Window OPTIONAL)
+{
+   return co_IntHideCaretCount(Window, TRUE);
+}
+
+BOOL FASTCALL co_UserShowCaret(PWND Window OPTIONAL)
+{
+   return co_IntShowCaretCount(Window, TRUE);
 }
 
 /* SYSCALLS *****************************************************************/
@@ -365,8 +420,9 @@ NtUserCreateCaret(
    }
    ThreadQueue->CaretInfo.Visible = 0;
    ThreadQueue->CaretInfo.Showing = 0;
-
-   IntSetTimer(Window, IDCARETTIMER, gpsi->dtCaretBlink, CaretSystemTimerProc, TMRF_SYSTEM);
+   /* The caret stays hidden until the application calls ShowCaret */
+   ThreadQueue->CaretInfo.cHide = 1;
+   ThreadQueue->CaretInfo.cHideSys = 0;
 
    IntNotifyWinEvent(EVENT_OBJECT_CREATE, Window, OBJID_CARET, CHILDID_SELF, 0);
 
@@ -440,7 +496,7 @@ NtUserShowCaret(HWND hWnd OPTIONAL)
 
    if (Window) UserRefObjectCo(Window, &Ref);
 
-   ret = co_UserShowCaret(Window);
+   ret = co_IntShowCaretCount(Window, FALSE);
 
    if (Window) UserDerefObjectCo(Window);
 
@@ -468,7 +524,7 @@ NtUserHideCaret(HWND hWnd OPTIONAL)
 
    if (Window) UserRefObjectCo(Window, &Ref);
 
-   ret = co_UserHideCaret(Window);
+   ret = co_IntHideCaretCount(Window, FALSE);
 
    if (Window) UserDerefObjectCo(Window);
 

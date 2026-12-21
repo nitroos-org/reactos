@@ -463,14 +463,20 @@ IntScrollWindowEx(
                           ((flags & SW_SCROLLCHILDREN) ? RDW_ALLCHILDREN : RDW_NOCHILDREN) );
    }
 
-   if (hwndCaret && (CaretWnd = UserGetWindowObject(hwndCaret)))
+   if (hwndCaret)
    {
-      UserRefObjectCo(CaretWnd, &CaretRef);
+      if ((CaretWnd = UserGetWindowObject(hwndCaret)))
+      {
+         UserRefObjectCo(CaretWnd, &CaretRef);
 
-      co_IntSetCaretPos(rcCaret.left + dx, rcCaret.top + dy);
-      co_UserShowCaret(CaretWnd);
+         co_IntSetCaretPos(rcCaret.left + dx, rcCaret.top + dy);
 
-      UserDerefObjectCo(CaretWnd);
+         UserDerefObjectCo(CaretWnd);
+      }
+
+      /* The show undoes the hide of co_IntFixCaret, which was counted whoever owns the caret window (a child of
+         another thread of the same queue too): no owner check on either side */
+      co_UserShowCaret(NULL);
    }
 
    if (hrgnUpdate && (Result != ERROR))
