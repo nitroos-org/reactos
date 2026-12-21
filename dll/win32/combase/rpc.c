@@ -60,6 +60,55 @@ static BOOL rpc_caller_allowed(RPC_BINDING_HANDLE binding);
 #endif
 #endif
 
+/* ORPCTHIS flag of a call that the caller made while it handled a message sent by another thread. It is set only
+ * on calls to this machine: the DCOM protocol has no meaning for it on the network.
+ *
+ * COM makes the input-synchronized calls of OLE in-place activation through SendMessage, without a modal loop
+ * (Microsoft Learn, COM, "Call Synchronization"). When such a call comes from a sent message of a local caller, the
+ * server sends it to the window of a single-threaded apartment instead of posting it, so that it also runs while the
+ * apartment thread waits in SendMessage, possibly for the caller itself: an in-place object that activates its
+ * window sends WM_ACTIVATE to the container, which calls IOleInPlaceActiveObject::OnFrameWindowActivate on the
+ * object. Every other call is posted. */
+#define ORPCF_CALL_IN_SENT_MESSAGE  ORPCF_RESERVED1
+
+/* The input-synchronized methods of that page, as (interface, method number) pairs, with the interfaces of this
+ * header that inherit them; IOleWindow::GetWindow is method 3 of every interface derived from IOleWindow */
+static const struct
+{
+    const IID *iid;
+    unsigned int method;
+} input_sync_methods[] =
+{
+    { &IID_IOleWindow, 3 },              /* GetWindow */
+    { &IID_IOleInPlaceObject, 3 },       /* GetWindow */
+    { &IID_IOleInPlaceObject, 7 },       /* SetObjectRects */
+    { &IID_IOleInPlaceUIWindow, 3 },     /* GetWindow */
+    { &IID_IOleInPlaceUIWindow, 5 },     /* GetBorder */
+    { &IID_IOleInPlaceUIWindow, 6 },     /* RequestBorderSpace */
+    { &IID_IOleInPlaceUIWindow, 7 },     /* SetBorderSpace */
+    { &IID_IOleInPlaceFrame, 3 },        /* GetWindow */
+    { &IID_IOleInPlaceFrame, 5 },        /* GetBorder */
+    { &IID_IOleInPlaceFrame, 6 },        /* RequestBorderSpace */
+    { &IID_IOleInPlaceFrame, 7 },        /* SetBorderSpace */
+    { &IID_IOleInPlaceFrame, 10 },       /* SetMenu */
+    { &IID_IOleInPlaceFrame, 12 },       /* SetStatusText */
+    { &IID_IOleInPlaceActiveObject, 3 }, /* GetWindow */
+    { &IID_IOleInPlaceActiveObject, 6 }, /* OnFrameWindowActivate */
+    { &IID_IOleInPlaceActiveObject, 7 }, /* OnDocWindowActivate */
+    { &IID_IOleInPlaceActiveObject, 8 }, /* ResizeBorder */
+    { &IID_IOleInPlaceSite, 3 },         /* GetWindow */
+};
+
+static BOOL is_input_sync_method(const IID *iid, unsigned int method)
+{
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(input_sync_methods); i++)
+        if (input_sync_methods[i].method == method && IsEqualIID(input_sync_methods[i].iid, iid))
+            return TRUE;
+    return FALSE;
+}
+
 /* we only use one function to dispatch calls for all methods - we use the
  * RPC_IF_OLE flag to tell the RPC runtime that this is the case */
 static RPC_DISPATCH_FUNCTION rpc_dispatch_table[1] = { dispatch_rpc }; /* (RO) */
@@ -140,6 +189,7 @@ struct dispatch_params
     BOOL               from_other_process; /* the caller is not known to be this process */
     RPC_STATUS         status; /* status (out) */
     HRESULT            hr; /* hresult (out) */
+    LONG volatile      started; /* rpc_execute_call has begun to run the call */
 };
 
 struct message_state
@@ -1438,6 +1488,8 @@ static HRESULT WINAPI ClientRpcChannelBuffer_GetBuffer(LPRPCCHANNELBUFFER iface,
         orpcthis->version.MajorVersion = COM_MAJOR_VERSION;
         orpcthis->version.MinorVersion = COM_MINOR_VERSION;
         orpcthis->flags = message_state->channel_hook_info.dwServerPid ? ORPCF_LOCAL : ORPCF_NULL;
+        if (This->super.dest_context != MSHCTX_DIFFERENTMACHINE && InSendMessage())
+            orpcthis->flags |= ORPCF_CALL_IN_SENT_MESSAGE;
         orpcthis->reserved1 = 0;
         orpcthis->cid = message_state->channel_hook_info.uCausality;
 
@@ -2090,6 +2142,9 @@ void rpc_execute_call(struct dispatch_params *params)
     struct tlsdata *tlsdata;
     struct apartment *apt;
 
+    /* From here on the caller waits for the end of the call: a send to the apartment window can return before it */
+    InterlockedExchange(&params->started, TRUE);
+
     if (FAILED(com_get_tlsdata(&tlsdata)))
         return;
 
@@ -2263,17 +2318,39 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
      * apartment (i.e. the one that pumps messages to the window) */
     if (!apt->multi_threaded)
     {
+        const WIRE_ORPCTHIS *orpcthis = msg->Buffer;
+        /* Only a local caller (the transport knows its process) of an input-synchronized method */
+        BOOL send = msg->BufferLength >= FIELD_OFFSET(WIRE_ORPCTHIS, extensions) &&
+            (orpcthis->flags & ORPCF_CALL_IN_SENT_MESSAGE) &&
+            I_RpcBindingInqLocalClientPID(msg->Handle, &pid) == RPC_S_OK &&
+            is_input_sync_method(&params->iid, msg->ProcNum & ~RPC_FLAGS_VALID_BIT);
+
         params->handle = CreateEventW(NULL, FALSE, FALSE, NULL);
+        params->started = FALSE;
 
         TRACE("Calling apartment thread %#lx...\n", apt->tid);
 
-        if (PostMessageW(apartment_getwindow(apt), DM_EXECUTERPC, 0, (LPARAM)params))
+        if (send)
+        {
+            /* The send can return before the call ends (code in the method calls ReplyMessage, or the apartment
+             * thread ends inside it): once the call has started, wait for its end as for a posted call. A call
+             * that never started (the window or its thread is gone) fails. */
+            SendMessageW(apartment_getwindow(apt), DM_EXECUTERPC, 0, (LPARAM)params);
+            if (InterlockedCompareExchange(&params->started, TRUE, TRUE))
+                WaitForSingleObject(params->handle, INFINITE);
+            else
+            {
+                ERR("SendMessage failed with error %lu\n", GetLastError());
+                params->hr = E_UNEXPECTED;
+            }
+        }
+        else if (PostMessageW(apartment_getwindow(apt), DM_EXECUTERPC, 0, (LPARAM)params))
             WaitForSingleObject(params->handle, INFINITE);
         else
         {
+            /* The call did not run: fail it. The channel and the stub are released once, below. */
             ERR("PostMessage failed with error %lu\n", GetLastError());
-            IRpcChannelBuffer_Release(params->chan);
-            IRpcStubBuffer_Release(params->stub);
+            params->hr = E_UNEXPECTED;
         }
         CloseHandle(params->handle);
     }
