@@ -307,6 +307,13 @@ NtGdiEllipse(
        return TRUE;
     }
 
+    /* A DC without a surface (the DC of a metafile, for one) draws nothing, but the call succeeds */
+    if (NULL == dc->dclevel.pSurface)
+    {
+       DC_UnlockDc(dc);
+       return TRUE;
+    }
+
     if (Right < Left)
     {
        INT tmp = Right; Right = Left; Left = tmp;
@@ -1035,6 +1042,10 @@ IntRoundRect(
                                 xCurveDiameter, yCurveDiameter );
 
     if ((Left == Right) || (Top == Bottom)) return TRUE;
+
+    /* A DC without a surface (the DC of a metafile, for one) draws nothing, but the call succeeds */
+    if (NULL == dc->dclevel.pSurface)
+        return TRUE;
 
     xCurveDiameter = max(abs( xCurveDiameter ), 1);
     yCurveDiameter = max(abs( yCurveDiameter ), 1);
