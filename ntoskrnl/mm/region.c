@@ -194,22 +194,26 @@ MmAlterRegion(PMMSUPPORT AddressSpace, PVOID BaseAddress,
     while (RemainingLength > 0 && CurrentEntry != RegionListHead &&
             CurrentRegion->Length <= RemainingLength)
     {
-        if (CurrentRegion->Type != NewType ||
-                CurrentRegion->Protect != NewProtect)
-        {
-            AlterFunc(AddressSpace, CurrentBaseAddress, CurrentRegion->Length,
-                      CurrentRegion->Type, CurrentRegion->Protect,
-                      NewType, NewProtect);
-        }
+        PVOID AlterBaseAddress = CurrentBaseAddress;
+        SIZE_T AlterLength = CurrentRegion->Length;
+        ULONG OldType = CurrentRegion->Type;
+        ULONG OldProtect = CurrentRegion->Protect;
 
-        CurrentBaseAddress = (PVOID)((ULONG_PTR)CurrentBaseAddress + CurrentRegion->Length);
-        NewRegion->Length += CurrentRegion->Length;
-        RemainingLength -= CurrentRegion->Length;
+        /* Finish the list change first: the alter function may release the address space lock */
+        CurrentBaseAddress = (PVOID)((ULONG_PTR)CurrentBaseAddress + AlterLength);
+        NewRegion->Length += AlterLength;
+        RemainingLength -= AlterLength;
         CurrentEntry = CurrentEntry->Flink;
         RemoveEntryList(&CurrentRegion->RegionListEntry);
         ExFreePoolWithTag(CurrentRegion, TAG_MM_REGION);
         CurrentRegion = CONTAINING_RECORD(CurrentEntry, MM_REGION,
                                           RegionListEntry);
+
+        if (OldType != NewType || OldProtect != NewProtect)
+        {
+            AlterFunc(AddressSpace, AlterBaseAddress, AlterLength,
+                      OldType, OldProtect, NewType, NewProtect);
+        }
     }
 
     /*
@@ -219,6 +223,11 @@ MmAlterRegion(PMMSUPPORT AddressSpace, PVOID BaseAddress,
     {
         CurrentRegion = CONTAINING_RECORD(CurrentEntry, MM_REGION,
                                           RegionListEntry);
+
+        /* The same here: the list change is finished before the alter function runs */
+        NewRegion->Length += RemainingLength;
+        CurrentRegion->Length -= RemainingLength;
+
         if (CurrentRegion->Type != NewType ||
                 CurrentRegion->Protect != NewProtect)
         {
@@ -226,8 +235,6 @@ MmAlterRegion(PMMSUPPORT AddressSpace, PVOID BaseAddress,
                       CurrentRegion->Type, CurrentRegion->Protect,
                       NewType, NewProtect);
         }
-        NewRegion->Length += RemainingLength;
-        CurrentRegion->Length -= RemainingLength;
     }
 
     /*
