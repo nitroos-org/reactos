@@ -26,6 +26,7 @@ list(APPEND SOURCE
     EnableScrollBarArrows.c
     GuiThreadInfoMenu.c
     ClassDCThreadExit.c
+    OwnDcClipMove.c
     ClassRegisterContract.c
     ClassSmallIconCopy.c
     ComboDroppedControlRect.c
