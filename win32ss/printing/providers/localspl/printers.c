@@ -1229,6 +1229,15 @@ LocalEnumPrinters(DWORD Flags, LPWSTR Name, DWORD Level, LPBYTE pPrinterEnum, DW
     *pcbNeeded = 0;
     *pcReturned = 0;
 
+    // PRINTER_ENUM_LOCAL together with PRINTER_ENUM_CONNECTIONS (and nothing else of the network flags) lists the local
+    // printers like PRINTER_ENUM_LOCAL alone: the connections are the part of the request that belongs to the Network
+    // Print Provider, and spoolss adds up what all Print Providers return.
+    if ((Flags & PRINTER_ENUM_LOCAL) && (Flags & PRINTER_ENUM_CONNECTIONS) &&
+        !(Flags & (PRINTER_ENUM_REMOTE | PRINTER_ENUM_NETWORK | PRINTER_ENUM_NAME)))
+    {
+        Flags &= ~PRINTER_ENUM_CONNECTIONS;
+    }
+
     if (Flags & PRINTER_ENUM_CONNECTIONS || Flags & PRINTER_ENUM_REMOTE || Flags & PRINTER_ENUM_NETWORK)
     {
         // If the flags for the Network Print Provider are given, bail out with ERROR_INVALID_NAME.
