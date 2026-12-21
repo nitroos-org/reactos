@@ -151,6 +151,7 @@ list(APPEND SOURCE
     TransformPointsBadPointer.c
     TransformPointsIdentityHistory.c
     TranslateCharsetInfo.c
+    TransparentBltMono.c
     UniscribeForwarders.c
     WidePen.c
     WidePenShapes.c

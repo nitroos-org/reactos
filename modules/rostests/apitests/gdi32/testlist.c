@@ -156,6 +156,7 @@ extern void func_ThreadContextGdi(void);
 extern void func_TransformPointsBadPointer(void);
 extern void func_TransformPointsIdentityHistory(void);
 extern void func_TranslateCharsetInfo(void);
+extern void func_TransparentBltMono(void);
 extern void func_CreateHalftonePalette(void);
 
 const struct test winetest_testlist[] =
@@ -314,6 +315,7 @@ const struct test winetest_testlist[] =
     { "TransformPointsBadPointer", func_TransformPointsBadPointer },
     { "TransformPointsIdentityHistory", func_TransformPointsIdentityHistory },
     { "TranslateCharsetInfo", func_TranslateCharsetInfo },
+    { "TransparentBltMono", func_TransparentBltMono },
     { "CreateHalftonePalette", func_CreateHalftonePalette },
 
     { 0, 0 }
