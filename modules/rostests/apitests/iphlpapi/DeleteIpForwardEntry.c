@@ -4,7 +4,8 @@
  * PURPOSE:     DeleteIpForwardEntry removes the route of the row, not another route that has the same destination
  *              and the same next hop: of two routes to the same network with different masks the one with the
  *              mask of the row goes, in either order of creation, and a mask that matches no route removes nothing.
- *              The routes the test adds are all removed again.
+ *              A delete of a route that is not there is ERROR_NOT_FOUND, a route created twice and a route on an interface
+ *              that does not exist are refused. The routes the test adds are all removed again.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -117,9 +118,10 @@ static void TestOrder(ULONG First, ULONG Second, ULONG Remove)
     }
     ok(CountAll() == Before + 2, "/%lu and /%lu added: %lu routes, was %lu\n", First, Second, CountAll(), Before);
 
-    /* a mask that no route has removes nothing (the return value of that call is not looked at) */
+    /* a mask that no route has removes nothing and says so */
     MakeRow(&Wrong, 16);
-    DeleteIpForwardEntry(&Wrong);
+    Error = DeleteIpForwardEntry(&Wrong);
+    ok(Error == ERROR_NOT_FOUND, "wrong mask: %lu, expected %lu\n", Error, (ULONG)ERROR_NOT_FOUND);
     ok(CountAll() == Before + 2, "wrong mask removed a route: %lu routes, expected %lu\n", CountAll(), Before + 2);
 
     MakeRow(&Wrong, Remove);
@@ -131,7 +133,39 @@ static void TestOrder(ULONG First, ULONG Second, ULONG Remove)
     ok(CountRoutes(TEST_NET, Wrong.dwForwardMask) == 1, "/%lu is gone (created /%lu then /%lu, removed /%lu)\n", Keep,
        First, Second, Remove);
 
-    DeleteIpForwardEntry(&Wrong);
+    Error = DeleteIpForwardEntry(&Wrong);
+    ok(Error == NO_ERROR, "delete /%lu: %lu\n", Keep, Error);
+    ok(CountAll() == Before, "routes left over: %lu, were %lu\n", CountAll(), Before);
+
+    /* and the route that is gone is not there to delete */
+    Error = DeleteIpForwardEntry(&Wrong);
+    ok(Error == ERROR_NOT_FOUND, "delete of a route that is gone: %lu, expected %lu\n", Error, (ULONG)ERROR_NOT_FOUND);
+}
+
+static void TestErrors(void)
+{
+    MIB_IPFORWARDROW Row;
+    DWORD Error;
+    ULONG Before = CountAll();
+
+    /* the same route twice: the second one is refused */
+    MakeRow(&Row, 24);
+    Error = CreateIpForwardEntry(&Row);
+    ok(Error == NO_ERROR, "create: %lu\n", Error);
+    Error = CreateIpForwardEntry(&Row);
+    ok(Error != NO_ERROR, "the same route created twice: %lu\n", Error);
+    ok(CountRoutes(TEST_NET, Row.dwForwardMask) == 1, "the route is in the table %lu times\n",
+       CountRoutes(TEST_NET, Row.dwForwardMask));
+    Error = DeleteIpForwardEntry(&Row);
+    ok(Error == NO_ERROR, "delete: %lu\n", Error);
+
+    /* an interface that does not exist */
+    MakeRow(&Row, 24);
+    Row.dwForwardIfIndex = 0x7ffffff0;
+    Error = CreateIpForwardEntry(&Row);
+    ok(Error != NO_ERROR, "create on an interface that does not exist: %lu\n", Error);
+    Error = DeleteIpForwardEntry(&Row);
+    ok(Error != NO_ERROR, "delete on an interface that does not exist: %lu\n", Error);
     ok(CountAll() == Before, "routes left over: %lu, were %lu\n", CountAll(), Before);
 }
 
@@ -146,4 +180,5 @@ START_TEST(DeleteIpForwardEntry)
     TestOrder(24, 25, 25);
     TestOrder(24, 25, 24);
     TestOrder(25, 24, 25);
+    TestErrors();
 }

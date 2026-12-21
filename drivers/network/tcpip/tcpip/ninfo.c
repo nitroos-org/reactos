@@ -538,7 +538,7 @@ TDI_STATUS InfoTdiSetRoute(PIP_INTERFACE IF, PVOID Buffer, UINT BufferSize)
 	if (NT_SUCCESS(RouterRemoveRoute( &Address, &Netmask, &Router, IF )))
             return TDI_SUCCESS;
         else
-            return TDI_INVALID_PARAMETER;
+            return STATUS_NOT_FOUND; /* no such route: the caller gets ERROR_NOT_FOUND */
      }
 
      return TDI_INVALID_REQUEST;
