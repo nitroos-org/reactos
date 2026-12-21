@@ -219,6 +219,7 @@ VOID NTAPI GlassBackdropDrop(HWND hwnd);
 VOID NTAPI GlassBackdropHide(HWND hwnd);
 VOID NTAPI GlassDecorDrop(HWND hwnd);
 BOOL NTAPI GlassDecorSet(HWND hwnd, HBITMAP hbm, LONG cxMax, LONG cyMax);
+VOID NTAPI GlassGetDcRect(PDC pdc, RECTL *prcOut);
 BOOL NTAPI GlassBlendSource(PDC pdc, struct _SURFACE *psurfDest, struct _SURFACE *psurfSrc, const RECTL *prcDest, const RECTL *prcSrc, struct _SURFACE **ppsurfOut);
 VOID NTAPI GlassBlendDone(struct _SURFACE *psurf);
 BOOL NTAPI GlassBackdropFill(PDC pdc, struct _SURFACE *psurfDest, const RECTL *prcDest, struct _SURFACE **ppsurfOut);

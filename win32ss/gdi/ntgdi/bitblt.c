@@ -879,8 +879,19 @@ NtGdiMaskBlt(
     }
     else
     {
+        SURFACE *psurfGlass = NULL;
+
+        /* The strip of a glass frame in the surface of a window: the copy is blended over the colour of the frame */
+        if (DCDest->hwndGlass && DCDest->bGlassStrip && (DCDest->fs & DC_REDIRECTION) && UsesSource &&
+            !psurfMask && rop4 == 0xCCCC && nWidth > 0 && nHeight > 0 &&
+            GlassBlendSource(DCDest, BitmapDest, BitmapSrc, &DestRect, &SourceRect, &psurfGlass))
+        {
+            SourcePoint.x = 0;
+            SourcePoint.y = 0;
+        }
+
         Status = IntEngBitBlt(&BitmapDest->SurfObj,
-                              BitmapSrc ? &BitmapSrc->SurfObj : NULL,
+                              psurfGlass ? &psurfGlass->SurfObj : BitmapSrc ? &BitmapSrc->SurfObj : NULL,
                               psurfMask ? &psurfMask->SurfObj : NULL,
                               (CLIPOBJ *)&DCDest->co,
                               XlateObj,
@@ -890,6 +901,8 @@ NtGdiMaskBlt(
                               &DCDest->eboFill.BrushObject,
                               &BrushOrigin,
                               rop4);
+        if (psurfGlass)
+            GlassBlendDone(psurfGlass);
     }
 
     if (UsesSource)
@@ -1185,18 +1198,43 @@ GreStretchBltMask(
     }
     else
     {
-        Status = IntEngStretchBlt(&BitmapDest->SurfObj,
-                                  BitmapSrc ? &BitmapSrc->SurfObj : NULL,
-                                  BitmapMask ? &BitmapMask->SurfObj : NULL,
+        SURFACE *psurfGlass = NULL;
+        POINTL ptlGlassSource = {0, 0};
+
+        /* The strip of a glass frame in the surface of a window: a copy of the same size is blended over the colour
+           of the frame, and the blended pixels are copied instead of the source */
+        if (DCDest->hwndGlass && DCDest->bGlassStrip && (DCDest->fs & DC_REDIRECTION) && UsesSource &&
+            !BitmapMask && rop4 == 0xCCCC &&
+            GlassBlendSource(DCDest, BitmapDest, BitmapSrc, &DestRect, &SourceRect, &psurfGlass))
+        {
+            Status = IntEngBitBlt(&BitmapDest->SurfObj,
+                                  &psurfGlass->SurfObj,
+                                  NULL,
                                   (CLIPOBJ *)&DCDest->co,
                                   XlateObj,
-                                  &DCDest->dclevel.ca,
                                   &DestRect,
-                                  &SourceRect,
-                                  BitmapMask ? &MaskPoint : NULL,
+                                  &ptlGlassSource,
+                                  NULL,
                                   &DCDest->eboFill.BrushObject,
                                   &BrushOrigin,
                                   rop4);
+            GlassBlendDone(psurfGlass);
+        }
+        else
+        {
+            Status = IntEngStretchBlt(&BitmapDest->SurfObj,
+                                      BitmapSrc ? &BitmapSrc->SurfObj : NULL,
+                                      BitmapMask ? &BitmapMask->SurfObj : NULL,
+                                      (CLIPOBJ *)&DCDest->co,
+                                      XlateObj,
+                                      &DCDest->dclevel.ca,
+                                      &DestRect,
+                                      &SourceRect,
+                                      BitmapMask ? &MaskPoint : NULL,
+                                      &DCDest->eboFill.BrushObject,
+                                      &BrushOrigin,
+                                      rop4);
+        }
     }
     if (UsesSource)
     {
@@ -1383,6 +1421,8 @@ IntPatBlt(
     }
     else
     {
+        ROP4 rop4 = WIN32_ROP3_TO_ENG_ROP4(dwRop3);
+
         ret = IntEngBitBlt(&psurf->SurfObj,
                            NULL,
                            NULL,
@@ -1393,7 +1433,34 @@ IntPatBlt(
                            NULL,
                            &pebo->BrushObject,
                            &BrushOrigin,
-                           WIN32_ROP3_TO_ENG_ROP4(dwRop3));
+                           rop4);
+
+        /* Black in the strip of a glass frame, in the surface of a window, is the colour of the frame (glassblt.c) */
+        if (ret && pdc->hwndGlass && pdc->bGlassStrip && (pdc->fs & DC_REDIRECTION) &&
+            (rop4 == ROP4_BLACKNESS || (rop4 == ROP4_PATCOPY && pebo->BrushObject.iSolidColor == 0)))
+        {
+            SURFACE *psurfGlass = NULL;
+            POINTL ptlGlass = { 0, 0 };
+            RECTL rcGlass, rcStrip;
+
+            GlassGetDcRect(pdc, &rcStrip);
+            if (RECTL_bIntersectRect(&rcGlass, &DestRect, &rcStrip) &&
+                GlassBackdropFill(pdc, psurf, &rcGlass, &psurfGlass))
+            {
+                ret = IntEngBitBlt(&psurf->SurfObj,
+                                   &psurfGlass->SurfObj,
+                                   NULL,
+                                   (CLIPOBJ *)&pdc->co,
+                                   &gexloTrivial.xlo,
+                                   &rcGlass,
+                                   &ptlGlass,
+                                   NULL,
+                                   &pebo->BrushObject,
+                                   &BrushOrigin,
+                                   ROP4_SRCCOPY);
+                GlassBlendDone(psurfGlass);
+            }
+        }
     }
 
     DC_vFinishBlit(pdc, NULL);

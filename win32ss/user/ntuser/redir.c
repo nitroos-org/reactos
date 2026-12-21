@@ -13,7 +13,7 @@
  * (up to a quarter of RAM, at most 256 MB per session) do not fit the 32-bit kernel address space.
  *
  * Not redirected: the desktop window, message-only windows, hidden windows, windows past the memory
- * budget, layered windows and glass windows (NitroSetWindowGlass), and windows whose DC a process of a lower
+ * budget, layered windows and the sheet of glass (NitroSetWindowGlass; a window with a glass strip has a surface), and windows whose DC a process of a lower
  * integrity level took while that DC could not be made to copy into the surface (UserRedirLowerDraw, rare). They
  * draw on the screen as always. A process of a lower integrity level gets a screen DC of a window of a higher
  * one (it reads and draws what the screen shows): what that DC draws is copied from the screen into the window's
@@ -216,14 +216,8 @@ UserRedirInit(VOID)
 #endif
 }
 
-/* A window with a glass property: the sheet of glass, or the glass strip of a frame that reaches into the client area */
-static BOOL
-RedirIsGlass(PWND Wnd)
-{
-    return UserGetProp(Wnd, gpsi->atomFrostedWindowProp, TRUE) != NULL;
-}
-
-/* The sheet of glass only: a window with a glass strip is composed like any other window, the strip is made in its DC */
+/* The sheet of glass only: a window with a glass strip is composed like any other window, and its strip is blended by
+   the DC that draws it, on the screen or into the surface of the window (glassblt.c) */
 static BOOL
 RedirIsGlassSheet(PWND Wnd)
 {
@@ -350,7 +344,8 @@ UserRedirRootFor(PWND Wnd)
     {
         if (Root->ExStyle & WS_EX_LAYERED)
             return NULL;
-        if (RedirIsGlass(Root))
+        /* Only the sheet of glass draws on the screen: a window with a glass strip has a surface like any other */
+        if (RedirIsGlassSheet(Root))
             return NULL;
     }
     /* A process of a lower integrity level draws into it on the screen: a surface would not show what the window shows */
