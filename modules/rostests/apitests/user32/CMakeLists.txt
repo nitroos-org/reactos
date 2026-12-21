@@ -288,6 +288,7 @@ list(APPEND SOURCE
     SetWindowPosOwned.c
     SetWindowPosThreadEnd.c
     SetWindowPosDestroyed.c
+    SetWindowLongNested.c
     BlindDcIsolation.c
     DesktopSwitchStalePicture.c
     ScreenDesktopReads.c
