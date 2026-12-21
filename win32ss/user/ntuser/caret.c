@@ -140,35 +140,63 @@ CaretSystemTimerProc(HWND hwnd,
    return;
 }
 
+/* Takes the blinking caret off the screen. TRUE when it was on it: the caller then sends EVENT_OBJECT_HIDE. */
 static
 BOOL FASTCALL
-co_IntHideCaret(PTHRDCARETINFO CaretInfo)
+IntEraseCaret(PTHRDCARETINFO CaretInfo)
 {
    PWND pWnd;
    if(CaretInfo->hWnd && CaretInfo->Visible && CaretInfo->Showing)
    {
-      pWnd = UserGetWindowObject(CaretInfo->hWnd);
+      pWnd = ValidateHwndNoErr(CaretInfo->hWnd);
       CaretInfo->Showing = 0;
 
       co_IntDrawCaret(pWnd, CaretInfo);
-      IntNotifyWinEvent(EVENT_OBJECT_HIDE, pWnd, OBJID_CARET, CHILDID_SELF, 0);
       return TRUE;
    }
    return FALSE;
+}
+
+/* Sends a notification about the caret of a window. An in-context procedure runs in this thread with the user lock
+   released: it can destroy the window, change the caret and give the thread another message queue. So the window is
+   looked up by its handle here, and the caller uses neither a window nor a queue pointer it took before this call
+   (it reads pti->MessageQueue again, or has nothing left to do). A window that is gone gets no notification. */
+static
+VOID FASTCALL
+co_IntNotifyCaretEvent(DWORD Event, HWND hWnd)
+{
+   PWND pWnd = ValidateHwndNoErr(hWnd);
+
+   if (pWnd)
+   {
+      IntNotifyWinEvent(Event, pWnd, OBJID_CARET, CHILDID_SELF, 0);
+   }
 }
 
 BOOL FASTCALL
 co_IntDestroyCaret(PTHREADINFO Win32Thread)
 {
    PUSER_MESSAGE_QUEUE ThreadQueue;
-   PWND pWnd;
+   HWND hWnd;
+   BOOL bValid;
    ThreadQueue = Win32Thread->MessageQueue;
 
    if (!ThreadQueue)
       return FALSE;
 
-   pWnd = ValidateHwndNoErr(ThreadQueue->CaretInfo.hWnd);
-   co_IntHideCaret(&ThreadQueue->CaretInfo);
+   hWnd = ThreadQueue->CaretInfo.hWnd;
+   bValid = ValidateHwndNoErr(hWnd) != NULL;
+   if (IntEraseCaret(&ThreadQueue->CaretInfo))
+   {
+      co_IntNotifyCaretEvent(EVENT_OBJECT_HIDE, hWnd);
+
+      /* The procedure can have destroyed or replaced the caret, and given the thread another queue */
+      ThreadQueue = Win32Thread->MessageQueue;
+      if (!ThreadQueue || ThreadQueue->CaretInfo.hWnd != hWnd)
+         return TRUE;
+      /* or shown it again */
+      IntEraseCaret(&ThreadQueue->CaretInfo);
+   }
    ThreadQueue->CaretInfo.Bitmap = (HBITMAP)0;
    ThreadQueue->CaretInfo.hWnd = (HWND)0;
    ThreadQueue->CaretInfo.Size.cx = ThreadQueue->CaretInfo.Size.cy = 0;
@@ -176,9 +204,9 @@ co_IntDestroyCaret(PTHREADINFO Win32Thread)
    ThreadQueue->CaretInfo.Visible = 0;
    ThreadQueue->CaretInfo.cHide = 0;
    ThreadQueue->CaretInfo.cHideSys = 0;
-   if (pWnd)
+   if (bValid)
    {
-      IntNotifyWinEvent(EVENT_OBJECT_DESTROY, pWnd, OBJID_CARET, CHILDID_SELF, 0);
+      co_IntNotifyCaretEvent(EVENT_OBJECT_DESTROY, hWnd);
    }
    return TRUE;
 }
@@ -198,26 +226,38 @@ co_IntSetCaretPos(int X, int Y)
    PTHREADINFO pti;
    PWND pWnd;
    PUSER_MESSAGE_QUEUE ThreadQueue;
+   HWND hWnd;
 
    pti = PsGetCurrentThreadWin32Thread();
    ThreadQueue = pti->MessageQueue;
+   hWnd = ThreadQueue->CaretInfo.hWnd;
 
-   if(ThreadQueue->CaretInfo.hWnd)
+   if(hWnd)
    {
-      pWnd = UserGetWindowObject(ThreadQueue->CaretInfo.hWnd);
       if(ThreadQueue->CaretInfo.Pos.x != X || ThreadQueue->CaretInfo.Pos.y != Y)
       {
-         co_IntHideCaret(&ThreadQueue->CaretInfo);
+         if (IntEraseCaret(&ThreadQueue->CaretInfo))
+         {
+            co_IntNotifyCaretEvent(EVENT_OBJECT_HIDE, hWnd);
+
+            /* The procedure can have destroyed or replaced the caret, and given the thread another queue */
+            ThreadQueue = pti->MessageQueue;
+            if (!ThreadQueue || ThreadQueue->CaretInfo.hWnd != hWnd)
+               return TRUE;
+            /* or shown it again */
+            IntEraseCaret(&ThreadQueue->CaretInfo);
+         }
          ThreadQueue->CaretInfo.Pos.x = X;
          ThreadQueue->CaretInfo.Pos.y = Y;
          if (ThreadQueue->CaretInfo.Visible)
          {
+            pWnd = ValidateHwndNoErr(hWnd);
             ThreadQueue->CaretInfo.Showing = 1;
             co_IntDrawCaret(pWnd, &ThreadQueue->CaretInfo);
             IntSetTimer(pWnd, IDCARETTIMER, gpsi->dtCaretBlink, CaretSystemTimerProc, TMRF_SYSTEM);
          }
 
-         IntNotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, pWnd, OBJID_CARET, CHILDID_SELF, 0);
+         co_IntNotifyCaretEvent(EVENT_OBJECT_LOCATIONCHANGE, hWnd);
       }
       return TRUE;
    }
@@ -273,12 +313,21 @@ co_IntHideCaretCount(PWND Window OPTIONAL, BOOL bSystem)
    {
       /* The caret's window may be gone: look it up without touching the last error (the callers include
          TrackPopupMenu). */
-      PWND pwnd = ValidateHwndNoErr(CaretInfo->hWnd);
+      HWND hWnd = CaretInfo->hWnd;
+      PWND pwnd = ValidateHwndNoErr(hWnd);
+      BOOL bWasOnScreen;
+
       IntKillTimer(pwnd, IDCARETTIMER, TRUE);
 
-      co_IntHideCaret(CaretInfo);
+      /* The caret is hidden first and the notification is the last thing done: its procedure runs with the
+         user lock released and can change the caret and the queue */
+      bWasOnScreen = IntEraseCaret(CaretInfo);
       CaretInfo->Visible = 0;
       CaretInfo->Showing = 0;
+      if (bWasOnScreen)
+      {
+         co_IntNotifyCaretEvent(EVENT_OBJECT_HIDE, hWnd);
+      }
    }
 
    return TRUE;
@@ -328,22 +377,28 @@ co_IntShowCaretCount(PWND Window OPTIONAL, BOOL bSystem)
 
    if (!CaretInfo->Visible && CaretInfo->cHide == 0 && CaretInfo->cHideSys == 0)
    {
+      HWND hWnd = CaretInfo->hWnd;
+      BOOL bDrawn = FALSE;
+
       CaretInfo->Visible = 1;
-      pWnd = ValidateHwndNoErr(CaretInfo->hWnd);
-      if (!CaretInfo->Showing && pWnd)
-      {
-         IntNotifyWinEvent(EVENT_OBJECT_SHOW, pWnd, OBJID_CARET, CHILDID_SELF, 0);
-      }
+      pWnd = ValidateHwndNoErr(hWnd);
       /* The caret is drawn at once and blinks from here. BeginPaint hides it and EndPaint shows it again: it is
          back when the paint ends, not one blink period later */
       if (pWnd && !CaretInfo->Showing)
       {
           CaretInfo->Showing = 1;
           co_IntDrawCaret(pWnd, CaretInfo);
+          bDrawn = TRUE;
       }
       if ((INT)gpsi->dtCaretBlink > 0)
       {
           IntSetTimer(pWnd, IDCARETTIMER, gpsi->dtCaretBlink, CaretSystemTimerProc, TMRF_SYSTEM);
+      }
+      /* The notification is the last thing done: its procedure runs with the user lock released and can destroy
+         the window, change the caret and give the thread another queue */
+      if (bDrawn)
+      {
+         co_IntNotifyCaretEvent(EVENT_OBJECT_SHOW, hWnd);
       }
    }
    return TRUE;
@@ -394,8 +449,24 @@ NtUserCreateCaret(
 
    if (ThreadQueue->CaretInfo.Visible)
    {
+      HWND hWndOld = ThreadQueue->CaretInfo.hWnd;
+
       IntKillTimer(Window, IDCARETTIMER, TRUE);
-      co_IntHideCaret(&ThreadQueue->CaretInfo);
+      if (IntEraseCaret(&ThreadQueue->CaretInfo))
+      {
+         co_IntNotifyCaretEvent(EVENT_OBJECT_HIDE, hWndOld);
+
+         /* The procedure can have destroyed the window and given the thread another queue: both are taken
+            again, and a caret it shows again is taken off the screen */
+         Window = ValidateHwndNoErr(hWnd);
+         if (!Window)
+         {
+            EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+            goto Exit; // Return FALSE
+         }
+         ThreadQueue = pti->MessageQueue;
+         IntEraseCaret(&ThreadQueue->CaretInfo);
+      }
    }
 
    ThreadQueue->CaretInfo.hWnd = hWnd;
@@ -424,9 +495,10 @@ NtUserCreateCaret(
    ThreadQueue->CaretInfo.cHide = 1;
    ThreadQueue->CaretInfo.cHideSys = 0;
 
-   IntNotifyWinEvent(EVENT_OBJECT_CREATE, Window, OBJID_CARET, CHILDID_SELF, 0);
-
    Ret = TRUE;
+
+   /* Last: the procedure of an in-context hook runs with the user lock released */
+   co_IntNotifyCaretEvent(EVENT_OBJECT_CREATE, hWnd);
 
 Exit:
    TRACE("Leave NtUserCreateCaret, ret=%i\n", Ret);
