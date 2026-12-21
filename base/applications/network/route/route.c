@@ -727,6 +727,7 @@ ConvertAddCmdLine(
 {
     int i;
     char addr[16];
+    BOOL MetricGiven = FALSE;
 
     if (argc > start)
     {
@@ -752,6 +753,7 @@ ConvertAddCmdLine(
             if (i >= argc) 
                 return FALSE;
             RowToAdd->dwForwardMetric1 = _wtoi(argv[i]);
+            MetricGiven = TRUE;
         }
         else
         {
@@ -760,8 +762,8 @@ ConvertAddCmdLine(
         }
     }
 
-    /* Restrict metric value to range 1 to 9999 */
-    if (RowToAdd->dwForwardMetric1 == 0)
+    /* Without a metric the route has the metric of its interface (0); a metric that is given is 1 to 9999 */
+    if (RowToAdd->dwForwardMetric1 == 0 && MetricGiven)
         RowToAdd->dwForwardMetric1 = 1;
     else if (RowToAdd->dwForwardMetric1 > 9999)
         RowToAdd->dwForwardMetric1 = 9999;

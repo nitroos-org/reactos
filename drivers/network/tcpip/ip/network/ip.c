@@ -351,7 +351,7 @@ VOID IPAddInterfaceRoute( PIP_INTERFACE IF ) {
 
     AddrWidenAddress( &NetworkAddress, &IF->Unicast, &IF->Netmask );
 
-    if (!RouterAddRoute(&NetworkAddress, &IF->Netmask, NCE, 1)) {
+    if (!RouterAddRoute(&NetworkAddress, &IF->Netmask, NCE, ROUTER_ONLINK_METRIC)) {
 	TI_DbgPrint(MIN_TRACE, ("Could not add route due to insufficient resources.\n"));
     }
 
@@ -435,7 +435,7 @@ VOID IPAddNteRoute(PIP_INTERFACE IF, IPv4_RAW_ADDRESS Address, IPv4_RAW_ADDRESS 
 
     AddrWidenAddress(&NetworkAddress, &Unicast, &Mask);
 
-    if (!RouterAddRoute(&NetworkAddress, &Mask, NCE, 1)) {
+    if (!RouterAddRoute(&NetworkAddress, &Mask, NCE, ROUTER_ONLINK_METRIC)) {
         TI_DbgPrint(MIN_TRACE, ("Could not add route due to insufficient resources.\n"));
     }
 

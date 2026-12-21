@@ -4608,7 +4608,8 @@ INetCfgComponentControl_fnApplyPnpChanges(
                 MIB_IPFORWARDROW RouterMib;
                 ZeroMemory(&RouterMib, sizeof(MIB_IPFORWARDROW));
 
-                RouterMib.dwForwardMetric1 = 1;
+                /* the metric of the gateway as it was entered, 0 (automatic): the metric of the interface */
+                RouterMib.dwForwardMetric1 = pAdapter->NewGw->u.Metric;
                 RouterMib.dwForwardIfIndex = pAdapter->Index;
                 RouterMib.dwForwardNextHop = htonl(pAdapter->NewGw->IpAddress);
 

@@ -528,9 +528,8 @@ TDI_STATUS InfoTdiSetRoute(PIP_INTERFACE IF, PVOID Buffer, UINT BufferSize)
 
     if( Route->Type == IP_ROUTE_TYPE_ADD ) { /* Add the route */
         TI_DbgPrint(DEBUG_INFO,("Adding route (%s)\n", A2S(&Address)));
-        /* an interface metric set by hand (SetIpInterfaceEntry, the registry) stays; otherwise the route's is used */
-        IF->Metric = IF->Ip4MetricConfig ? IF->Ip4MetricConfig : Route->Metric1;
-	if (!RouterCreateRoute(&Address, &Netmask, &Router, IF))
+        /* a metric of 0 is the metric of the interface; the one a caller gives belongs to this route alone */
+	if (!RouterCreateRoute(&Address, &Netmask, &Router, IF, Route->Metric1))
 	    return TDI_NO_RESOURCES;
 
         return TDI_SUCCESS;

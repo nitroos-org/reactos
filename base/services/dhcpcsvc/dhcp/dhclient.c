@@ -675,7 +675,8 @@ void setup_adapter( PDHCP_ADAPTER Adapter, struct client_lease *new_lease ) {
 
         Adapter->RouterMib.dwForwardDest = 0; /* Default route */
         Adapter->RouterMib.dwForwardMask = 0;
-        Adapter->RouterMib.dwForwardMetric1 = 1;
+        /* no metric of its own: the route has the metric of its interface (automatic by link speed unless set) */
+        Adapter->RouterMib.dwForwardMetric1 = 0;
         Adapter->RouterMib.dwForwardIfIndex = Adapter->IfMib.dwIndex;
 
         /* the default route of a confirmed lease stays as well when the router is the same */
@@ -1631,7 +1632,7 @@ state_panic(void *ipp)
             {
                 Adapter->RouterMib.dwForwardDest = 0; /* Default route */
                 Adapter->RouterMib.dwForwardMask = 0;
-                Adapter->RouterMib.dwForwardMetric1 = 1;
+                Adapter->RouterMib.dwForwardMetric1 = 0;
                 Adapter->RouterMib.dwForwardIfIndex = Adapter->IfMib.dwIndex;
 
                 if (Adapter->RouterMib.dwForwardNextHop)
