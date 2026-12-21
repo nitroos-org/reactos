@@ -1834,6 +1834,16 @@ NitroSetWindowGlassTop(HWND hwnd, int cyTop)
 }
 
 /*
+ * What is under the strip of a window that NitroSetWindowGlassTop marked: the pixels of a 32 bpp DIB section of the
+ * calling process (NULL: none), from the top left corner of the strip, over the colour of the frame.
+ */
+BOOL WINAPI
+NitroSetWindowGlassImage(HWND hwnd, HBITMAP hbm)
+{
+  return NtUserCallHwndParam(hwnd, (DWORD_PTR)hbm, HWNDPARAM_ROUTINE_ROS_SETGLASSIMAGE) != 0;
+}
+
+/*
  * @implemented
  */
 BOOL WINAPI

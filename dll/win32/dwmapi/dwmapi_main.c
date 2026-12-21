@@ -73,6 +73,216 @@ HRESULT WINAPI DwmEnableComposition(UINT uCompositionAction)
     return S_OK;
 }
 
+#ifdef __REACTOS__
+/*
+ * The caption buttons of a window whose frame reaches into the top of the client area (DwmExtendFrameIntoClientArea
+ * with a top margin only). The program took the caption into its client area, so what a window of the classic frame
+ * draws in its caption is not there: the buttons are drawn here, into the picture that win32k keeps under the strip
+ * (NitroSetWindowGlassImage), and DwmDefWindowProc answers WM_NCHITTEST for them.
+ *
+ * The size, place and look of the buttons that the Desktop Window Manager draws were not measured. These are the
+ * ones of the classic frame (the metrics and the drawing of win32k's caption buttons, DrawFrameControl), where
+ * the pressed button is drawn while it is held. Nothing here depends on a visual style.
+ */
+#define NITRO_PROP_STRIP L"NitroDwmStripHeight"
+#define NITRO_PROP_SIG   L"NitroDwmStripSig"
+
+typedef BOOL (WINAPI *PFN_SETGLASSIMAGE)(HWND, HBITMAP);
+
+/* The rectangles of the three buttons in window coordinates (an empty one: the button is not there) */
+static void
+GetStripButtons(HWND hwnd, RECT *close, RECT *max, RECT *min)
+{
+    DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
+    RECT wnd, base, r;
+    int border = 0, cxb, cyb, cx = GetSystemMetrics(SM_CXSIZE), cy = GetSystemMetrics(SM_CYSIZE);
+    BOOL edge;
+
+    SetRectEmpty(close);
+    SetRectEmpty(max);
+    SetRectEmpty(min);
+    if (!(style & WS_SYSMENU) || !GetWindowRect(hwnd, &wnd))
+        return;
+
+    /* The border that the classic frame has outside the caption */
+    if (style & WS_MINIMIZE)
+        edge = TRUE;
+    else if (exstyle & WS_EX_DLGMODALFRAME)
+        edge = TRUE;
+    else if (exstyle & WS_EX_STATICEDGE)
+        edge = FALSE;
+    else if (style & WS_THICKFRAME)
+        edge = TRUE;
+    else
+        edge = (style & WS_CAPTION) == WS_DLGFRAME || (style & WS_CAPTION) == WS_CAPTION;
+    if (edge)
+        border += 2;
+    else if ((exstyle & (WS_EX_STATICEDGE | WS_EX_DLGMODALFRAME)) == WS_EX_STATICEDGE)
+        border += 1;
+    if ((style & WS_CAPTION) || (exstyle & WS_EX_DLGMODALFRAME))
+        border++;
+    cxb = cyb = border;
+    if ((style & WS_THICKFRAME) && !(style & WS_MINIMIZE))
+    {
+        cxb += GetSystemMetrics(SM_CXFRAME) - GetSystemMetrics(SM_CXDLGFRAME);
+        cyb += GetSystemMetrics(SM_CYFRAME) - GetSystemMetrics(SM_CYDLGFRAME);
+    }
+    cxb *= GetSystemMetrics(SM_CXBORDER);
+    cyb *= GetSystemMetrics(SM_CYBORDER);
+
+    base.left = cxb;
+    base.top = cyb;
+    base.right = wnd.right - wnd.left - cxb;
+    base.bottom = wnd.bottom - wnd.top - cyb;
+
+    /* Close */
+    r = base;
+    if (exstyle & WS_EX_TOOLWINDOW)
+    {
+        r.left = r.right - GetSystemMetrics(SM_CXSMSIZE);
+        r.bottom = r.top + GetSystemMetrics(SM_CYSMSIZE) - 2;
+    }
+    else
+    {
+        r.left = r.right - cx;
+        r.bottom = r.top + cy - 2;
+    }
+    r.top += 2;
+    r.right -= 2;
+    *close = r;
+    if (exstyle & WS_EX_TOOLWINDOW)
+        return;
+
+    /* Maximize */
+    r = base;
+    r.right -= cx + 1;
+    r.left = r.right - cx + 1;
+    r.bottom = r.top + cy - 2;
+    r.top += 2;
+    r.right -= 1;
+    *max = r;
+
+    /* Minimize */
+    r = base;
+    r.right -= cx + 1;
+    if (style & (WS_MAXIMIZEBOX | WS_MINIMIZEBOX))
+        r.right -= cx - 2;
+    r.left = r.right - cx + 1;
+    r.bottom = r.top + cy - 2;
+    r.top += 2;
+    r.right -= 1;
+    *min = r;
+}
+
+static void
+DrawStripButton(HDC hdc, const RECT *rc, UINT type, BOOL active)
+{
+    RECT r = *rc;
+
+    if (!IsRectEmpty(&r))
+        DrawFrameControl(hdc, &r, DFC_CAPTION, type | (active ? 0 : DFCS_INACTIVE));
+}
+
+/* The picture under the strip is made again when something it shows has changed (or always: bForce) */
+static void
+RenderStripButtons(HWND hwnd, BOOL bForce)
+{
+    static PFN_SETGLASSIMAGE pfnSetImage;
+    static BOOL once;
+    INT_PTR cyTop = (INT_PTR)GetPropW(hwnd, NITRO_PROP_STRIP);
+    RECT wnd, client, close, max, min;
+    POINT org = { 0, 0 };
+    DWORD style, exstyle, sig;
+    BITMAPINFO bmi;
+    HBITMAP hbm, hbmOld;
+    HDC hdc;
+    void *bits;
+    HBRUSH hbr;
+    HMENU hSys;
+    BOOL bCloseOk;
+
+    /* The property is a plain window property that any process can set: the height is checked here as win32k checks its own */
+    if (cyTop <= 0 || cyTop > 0x7FFF || !GetWindowRect(hwnd, &wnd) || !GetClientRect(hwnd, &client) || !ClientToScreen(hwnd, &org))
+        return;
+    if (!once)
+    {
+        HMODULE hUser = GetModuleHandleW(L"user32.dll");
+
+        if (hUser)
+            pfnSetImage = (PFN_SETGLASSIMAGE)GetProcAddress(hUser, "NitroSetWindowGlassImage");
+        once = TRUE;
+    }
+    if (!pfnSetImage || client.right <= 0)
+        return;
+
+    style = GetWindowLongW(hwnd, GWL_STYLE);
+    exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
+    sig = ((DWORD)client.right * 2654435761u) ^ ((DWORD)(wnd.right - wnd.left) * 40503u) ^
+          (style & (WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_MAXIMIZE | WS_MINIMIZE | WS_THICKFRAME)) ^
+          ((exstyle & WS_EX_TOOLWINDOW) ? 0x5555 : 0);
+    if (!bForce && (DWORD)(INT_PTR)GetPropW(hwnd, NITRO_PROP_SIG) == (sig | 1))
+        return;
+
+    memset(&bmi, 0, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
+    bmi.bmiHeader.biWidth = client.right;
+    bmi.bmiHeader.biHeight = -(LONG)cyTop;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    hbm = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!hbm)
+        return;
+    hdc = CreateCompatibleDC(NULL);
+    if (!hdc)
+    {
+        DeleteObject(hbm);
+        return;
+    }
+    hbmOld = SelectObject(hdc, hbm);
+
+    /* The colour of the frame, which win32k fills the strip with, and the buttons on it (in strip coordinates) */
+    hbr = CreateSolidBrush(RGB(0x00, 0x6F, 0xC7));
+    {
+        RECT all = { 0, 0, client.right, (LONG)cyTop };
+
+        FillRect(hdc, &all, hbr);
+    }
+    DeleteObject(hbr);
+
+    GetStripButtons(hwnd, &close, &max, &min);
+    OffsetRect(&close, wnd.left - org.x, wnd.top - org.y);
+    OffsetRect(&max, wnd.left - org.x, wnd.top - org.y);
+    OffsetRect(&min, wnd.left - org.x, wnd.top - org.y);
+
+    hSys = GetSystemMenu(hwnd, FALSE);
+    bCloseOk = !(GetClassLongW(hwnd, GCL_STYLE) & CS_NOCLOSE);
+    if (bCloseOk && hSys)
+    {
+        UINT state = GetMenuState(hSys, SC_CLOSE, MF_BYCOMMAND);
+
+        if (state != (UINT)-1 && (state & (MF_GRAYED | MF_DISABLED)))
+            bCloseOk = FALSE;
+    }
+    DrawStripButton(hdc, &close, DFCS_CAPTIONCLOSE, bCloseOk);
+    DrawStripButton(hdc, &max, (style & WS_MAXIMIZE) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMAX, (style & WS_MAXIMIZEBOX) != 0);
+    DrawStripButton(hdc, &min, (style & WS_MINIMIZE) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMIN, (style & WS_MINIMIZEBOX) != 0);
+
+    GdiFlush();
+    SelectObject(hdc, hbmOld);
+    DeleteDC(hdc);
+    if (pfnSetImage(hwnd, hbm))
+    {
+        RECT strip = { 0, 0, client.right, (LONG)cyTop };
+
+        SetPropW(hwnd, NITRO_PROP_SIG, (HANDLE)(INT_PTR)(sig | 1));
+        if (IsWindowVisible(hwnd))
+            InvalidateRect(hwnd, &strip, FALSE);
+    }
+    DeleteObject(hbm);
+}
+#endif /* __REACTOS__ */
+
 /**********************************************************************
  *           DwmExtendFrameIntoClientArea    (DWMAPI.@)
  */
@@ -117,9 +327,19 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
      */
     if (!glass && pfnSetGlassTop && margins->cyTopHeight > 0 && margins->cxLeftWidth == 0 &&
         margins->cxRightWidth == 0 && margins->cyBottomHeight == 0)
-        pfnSetGlassTop(hwnd, margins->cyTopHeight);
+    {
+        if (pfnSetGlassTop(hwnd, margins->cyTopHeight))
+        {
+            SetPropW(hwnd, NITRO_PROP_STRIP, (HANDLE)(INT_PTR)margins->cyTopHeight);
+            RenderStripButtons(hwnd, TRUE);
+        }
+    }
     else if (pfnSetGlass)
+    {
+        RemovePropW(hwnd, NITRO_PROP_STRIP);
+        RemovePropW(hwnd, NITRO_PROP_SIG);
         pfnSetGlass(hwnd, glass);
+    }
 
     return S_OK;
 }
@@ -364,9 +584,54 @@ HRESULT WINAPI DwmEnableBlurBehindWindow(HWND hWnd, const DWM_BLURBEHIND *pBlurB
  */
 BOOL WINAPI DwmDefWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, LRESULT *plResult)
 {
+#ifdef __REACTOS__
+    /*
+     * The frame of a window that reaches into the top of its client area (DwmExtendFrameIntoClientArea): the buttons
+     * of its caption are the frame's. A program calls this first for the messages of its window, and for the hit test
+     * over the buttons takes the answer given here; the mouse messages over them go on to DefWindowProc, whose
+     * handling of a hit on a button follows the click.
+     */
+    if (plResult && hWnd && GetPropW(hWnd, NITRO_PROP_STRIP))
+    {
+        switch (Msg)
+        {
+            case WM_NCHITTEST:
+            {
+                RECT wnd, close, max, min;
+                POINT pt;
+
+                pt.x = (short)LOWORD(lParam);
+                pt.y = (short)HIWORD(lParam);
+                if (!GetWindowRect(hWnd, &wnd))
+                    break;
+                GetStripButtons(hWnd, &close, &max, &min);
+                OffsetRect(&close, wnd.left, wnd.top);
+                OffsetRect(&max, wnd.left, wnd.top);
+                OffsetRect(&min, wnd.left, wnd.top);
+                if (PtInRect(&close, pt))
+                    *plResult = HTCLOSE;
+                else if (PtInRect(&max, pt))
+                    *plResult = HTMAXBUTTON;
+                else if (PtInRect(&min, pt))
+                    *plResult = HTMINBUTTON;
+                else
+                    break;
+                return TRUE;
+            }
+            case WM_WINDOWPOSCHANGED:
+            case WM_STYLECHANGED:
+            case WM_SETTINGCHANGE:
+            case WM_NCACTIVATE:
+                RenderStripButtons(hWnd, FALSE);
+                break;
+        }
+        return FALSE;
+    }
+#else
     static int i;
 
     if (!i++) FIXME("stub\n");
+#endif
 
     return FALSE;
 }

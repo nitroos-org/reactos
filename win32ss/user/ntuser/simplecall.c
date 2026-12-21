@@ -965,6 +965,9 @@ NtUserCallHwndParam(
             PWND pWnd;
             BOOL ret = FALSE;
 
+            /* 0: off, 1: the sheet, above 1: the strip of Param - 1 pixels, at most 0x7FFF high (user32 checks the same) */
+            if (Param > 0x8000)
+                return FALSE;
             UserEnterExclusive();
             pWnd = UserGetWindowObject(hWnd);
             /* Only a window of the calling process: the property changes how its pixels are drawn */
@@ -980,6 +983,8 @@ NtUserCallHwndParam(
                     UserRemoveProp(pWnd, gpsi->atomFrostedWindowProp, TRUE);
                     ret = TRUE;
                 }
+                if (hWasGlass != (HANDLE)Param)
+                    GlassDecorDrop(hWnd);
                 GlassBackdropDrop(hWnd);
                 /*
                  * Glass or not any more: a redirection surface does not hold what the window shows now. A call
@@ -989,6 +994,27 @@ NtUserCallHwndParam(
                  */
                 if (hWasGlass != (HANDLE)Param)
                     UserRedirDetachWindow(pWnd);
+            }
+            UserLeave();
+            return ret;
+        }
+
+        case HWNDPARAM_ROUTINE_ROS_SETGLASSIMAGE:
+        {
+            PWND pWnd;
+            BOOL ret = FALSE;
+
+            UserEnterExclusive();
+            pWnd = UserGetWindowObject(hWnd);
+            /* Only the strip of a window of the calling process, with the pixels of a bitmap of the calling process */
+            if (pWnd && pWnd->head.pti->ppi == PsGetCurrentProcessWin32Process() &&
+                (UINT_PTR)UserGetProp(pWnd, gpsi->atomFrostedWindowProp, TRUE) > 1)
+            {
+                HANDLE hStrip = UserGetProp(pWnd, gpsi->atomFrostedWindowProp, TRUE);
+                LONG cxStrip = pWnd->rcClient.right - pWnd->rcClient.left;
+                LONG cyStrip = min((LONG)((ULONG_PTR)hStrip - 1), pWnd->rcClient.bottom - pWnd->rcClient.top);
+
+                ret = GlassDecorSet(hWnd, (HBITMAP)Param, cxStrip, cyStrip);
             }
             UserLeave();
             return ret;
