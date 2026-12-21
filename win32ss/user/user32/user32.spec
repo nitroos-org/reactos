@@ -768,6 +768,7 @@
 @ stdcall SetWinEventHook(long long long ptr long long long)
 @ stdcall NitroSetWindowGlass(long long)
 @ stdcall NitroSetWindowGlassTop(long long)
+@ stdcall NitroSetWindowGlassImage(long long)
 @ stdcall -version=0x601+ SetWindowCompositionAttribute(ptr ptr)
 @ stdcall SetWindowContextHelpId(long long)
 @ stdcall -version=0x601+ SetWindowDisplayAffinity(long long)

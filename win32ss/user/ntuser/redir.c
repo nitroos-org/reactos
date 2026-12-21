@@ -216,17 +216,25 @@ UserRedirInit(VOID)
 #endif
 }
 
+/* A window with a glass property: the sheet of glass, or the glass strip of a frame that reaches into the client area */
 static BOOL
 RedirIsGlass(PWND Wnd)
 {
     return UserGetProp(Wnd, gpsi->atomFrostedWindowProp, TRUE) != NULL;
 }
 
+/* The sheet of glass only: a window with a glass strip is composed like any other window, the strip is made in its DC */
+static BOOL
+RedirIsGlassSheet(PWND Wnd)
+{
+    return UserGetProp(Wnd, gpsi->atomFrostedWindowProp, TRUE) == (HANDLE)1;
+}
+
 /* Level 2: a layered or glass window, composed by blending */
 static BOOL
 RedirIsTransWnd(PWND Wnd)
 {
-    return gRedirCompose && ((Wnd->ExStyle & WS_EX_LAYERED) || RedirIsGlass(Wnd));
+    return gRedirCompose && ((Wnd->ExStyle & WS_EX_LAYERED) || RedirIsGlassSheet(Wnd));
 }
 
 /* Level 2: a top-level window whose content UpdateLayeredWindow gave (kept while it is hidden) */
@@ -823,7 +831,7 @@ RedirTransKind(PWND Wnd, PREDIR *pr)
     PREDIR r;
 
     *pr = NULL;
-    if (!gRedirCompose || !((Wnd->ExStyle & WS_EX_LAYERED) || RedirIsGlass(Wnd)))
+    if (!gRedirCompose || !((Wnd->ExStyle & WS_EX_LAYERED) || RedirIsGlassSheet(Wnd)))
         return TK_NONE;
     r = UserGetProp(Wnd, AtomRedir, TRUE);
     if ((Wnd->ExStyle & WS_EX_LAYERED) && !(r && r->bUlw) && !GetLayeredStatus(Wnd) && !UserGetProp(Wnd, AtomUlwSeen, TRUE))
