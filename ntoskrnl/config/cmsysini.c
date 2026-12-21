@@ -32,6 +32,7 @@ BOOLEAN CmpNoWrite = TRUE;
 BOOLEAN CmpWasSetupBoot;
 BOOLEAN CmpProfileLoaded;
 BOOLEAN CmpNoVolatileCreates;
+HCELL_INDEX CmpAppRootCell = HCELL_NIL;
 ULONG CmpTraceLevel = 0;
 BOOLEAN HvShutdownComplete = FALSE;
 
@@ -107,33 +108,255 @@ CmpLinkKeyToHive(
     return TRUE;
 }
 
+BOOLEAN
+NTAPI
+CmpIsAppHiveKcb(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb)
+{
+    return Kcb->KeyHive != NULL &&
+           (CONTAINING_RECORD(Kcb->KeyHive, CMHIVE, Hive)->Flags & CMHIVE_FLAG_APP_HIVE) != 0;
+}
+
+BOOLEAN
+NTAPI
+CmpIsAppRootKcb(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb)
+{
+    return CmiVolatileHive != NULL &&
+           Kcb->KeyHive == &CmiVolatileHive->Hive &&
+           CmpAppRootCell != HCELL_NIL &&
+           Kcb->KeyCell == CmpAppRootCell;
+}
+
+static WORK_QUEUE_ITEM CmpAppHiveUnloadItem;
+static LONG CmpAppHiveUnloadQueued;
+
+/* Set when CmShutdownSystem starts: from then on nothing unloads an application hive any more */
+static LONG CmpAppHiveShutdown;
+static BOOLEAN CmpAppHiveUnloadReady;
+
+/* A hive that cannot be unloaded is tried again after 50 ms, then after twice as long each time, at most every minute */
+#define CMP_APP_RETRY_FIRST (50LL * 10000)
+#define CMP_APP_RETRY_MAX   (60LL * 1000 * 10000)
+#define CMP_APP_RETRY_STEPS 11
+
+/*
+ * The application hives that are due (only the keep-alive body of them is left). Returns the first one that may
+ * be tried now, or NULL, and then the earliest time one that waits may be tried again (0 when none waits).
+ * The hive list is held shared by the caller's lock or by this function.
+ */
+static
+PCMHIVE
+CmpAppHiveFindDue(
+    _In_ ULONGLONG Now,
+    _Out_ PULONGLONG NextTry)
+{
+    PLIST_ENTRY Entry;
+    PCMHIVE CmHive, Found = NULL;
+    PCM_KEY_CONTROL_BLOCK Kcb;
+
+    *NextTry = 0;
+    ExAcquirePushLockShared(&CmpHiveListHeadLock);
+    for (Entry = CmpHiveListHead.Flink; Entry != &CmpHiveListHead; Entry = Entry->Flink)
+    {
+        CmHive = CONTAINING_RECORD(Entry, CMHIVE, HiveList);
+        if (!(CmHive->Flags & CMHIVE_FLAG_APP_HIVE) ||
+            CmHive->AppBodies > 1 ||
+            !CmHive->RootKeyBody ||
+            (CmHive->Hive.HiveFlags & HIVE_IS_UNLOADING))
+            continue;
+
+        Kcb = ((PCM_KEY_BODY)CmHive->RootKeyBody)->KeyControlBlock;
+        if (!Kcb || Kcb->Delete)
+            continue;
+
+        if (CmHive->AppUnloadNextTry <= Now)
+        {
+            Found = CmHive;
+            break;
+        }
+        if (*NextTry == 0 || CmHive->AppUnloadNextTry < *NextTry)
+            *NextTry = CmHive->AppUnloadNextTry;
+    }
+    ExReleasePushLock(&CmpHiveListHeadLock);
+
+    return Found;
+}
+
+/*
+ * Unload the application hives nothing is open in (their key body count is down to the keep-alive body).
+ * A hive that fails to unload waits (see CMP_APP_RETRY_*) and the pass goes on with the others.
+ * Returns 0 when nothing is left to do, else the interrupt time at which a hive that waits is tried again.
+ */
+static
+ULONGLONG
+CmpAppHivesUnloadPass(VOID)
+{
+    PCMHIVE Found;
+    PCM_KEY_CONTROL_BLOCK Kcb;
+    ULONGLONG Now, Next;
+    LONGLONG Delay;
+    NTSTATUS Status;
+
+    for (;;)
+    {
+        if (CmpAppHiveShutdown)
+            return 0;
+
+        /* Nothing that may be tried now: no exclusive lock is taken */
+        Now = KeQueryInterruptTime();
+        if (!CmpAppHiveFindDue(Now, &Next))
+            return Next;
+
+        CmpLockRegistryExclusive();
+        ExAcquirePushLockExclusive(&CmpLoadHiveLock);
+
+        /* The registry is shut down under the exclusive lock, so this decides it for the unload below */
+        if (CmpAppHiveShutdown)
+        {
+            ExReleasePushLockExclusive(&CmpLoadHiveLock);
+            CmpUnlockRegistry();
+            return 0;
+        }
+
+        /* Registry operations hold the lock shared while they create a key body, so the count is stable here */
+        Now = KeQueryInterruptTime();
+        Found = CmpAppHiveFindDue(Now, &Next);
+        if (!Found)
+        {
+            ExReleasePushLockExclusive(&CmpLoadHiveLock);
+            CmpUnlockRegistry();
+            return Next;
+        }
+
+        Kcb = ((PCM_KEY_BODY)Found->RootKeyBody)->KeyControlBlock;
+
+        /* On success the locks are released */
+        Status = CmUnloadKey(Kcb, 0);
+        if (!NT_SUCCESS(Status))
+        {
+            /* Still under the locks: nothing else unloads an application hive, so Found is allocated */
+            Delay = CMP_APP_RETRY_FIRST << min(Found->AppUnloadFailures, CMP_APP_RETRY_STEPS);
+            if (Delay > CMP_APP_RETRY_MAX)
+                Delay = CMP_APP_RETRY_MAX;
+            Found->AppUnloadFailures++;
+            Found->AppUnloadNextTry = Now + Delay;
+            if (Found->AppUnloadFailures == CMP_APP_RETRY_STEPS + 1)
+                DPRINT1("CM: an application hive does not unload (status %lx), tried once a minute from now on\n", Status);
+
+            ExReleasePushLockExclusive(&CmpLoadHiveLock);
+            CmpUnlockRegistry();
+        }
+    }
+}
+
+static KTIMER CmpAppHiveRetryTimer;
+static KDPC CmpAppHiveRetryDpc;
+
+static
+VOID
+NTAPI
+CmpAppHiveUnloadWorker(
+    _In_ PVOID Context);
+
+static
+VOID
+NTAPI
+CmpAppHiveRetryDpcRoutine(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2)
+{
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(DeferredContext);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    CmpAppHiveQueueUnload();
+}
+
+VOID
+NTAPI
+CmpAppHiveUnloadInit(VOID)
+{
+    KeInitializeTimer(&CmpAppHiveRetryTimer);
+    KeInitializeDpc(&CmpAppHiveRetryDpc, CmpAppHiveRetryDpcRoutine, NULL);
+    ExInitializeWorkItem(&CmpAppHiveUnloadItem, CmpAppHiveUnloadWorker, NULL);
+    CmpAppHiveUnloadReady = TRUE;
+}
+
+/* CmShutdownSystem: the unload of application hives stops, and the retry timer with it */
+static
+VOID
+CmpAppHiveUnloadShutdown(VOID)
+{
+    InterlockedExchange(&CmpAppHiveShutdown, 1);
+    if (CmpAppHiveUnloadReady)
+        KeCancelTimer(&CmpAppHiveRetryTimer);
+}
+
+static
+VOID
+NTAPI
+CmpAppHiveUnloadWorker(
+    _In_ PVOID Context)
+{
+    LARGE_INTEGER Delay;
+    ULONGLONG Next, Now;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    /* A key body that goes away from now on queues the item again */
+    InterlockedExchange(&CmpAppHiveUnloadQueued, 0);
+
+    Next = CmpAppHivesUnloadPass();
+    if (!Next || CmpAppHiveShutdown)
+        return;
+
+    /* A hive that is due waits for its turn: the timer queues the item then */
+    Now = KeQueryInterruptTime();
+    Delay.QuadPart = (Next > Now + CMP_APP_RETRY_FIRST) ? (LONGLONG)(Next - Now) : CMP_APP_RETRY_FIRST;
+    Delay.QuadPart = -Delay.QuadPart;
+    KeSetTimer(&CmpAppHiveRetryTimer, Delay, &CmpAppHiveRetryDpc);
+}
+
+VOID
+NTAPI
+CmpAppHiveQueueUnload(VOID)
+{
+    if (CmpAppHiveShutdown || !CmpAppHiveUnloadReady)
+        return;
+
+    if (InterlockedCompareExchange(&CmpAppHiveUnloadQueued, 1, 0) == 0)
+        ExQueueWorkItem(&CmpAppHiveUnloadItem, DelayedWorkQueue);
+}
+
 VOID
 NTAPI
 CmpDeleteKeyObject(PVOID DeletedObject)
 {
     PCM_KEY_BODY KeyBody = (PCM_KEY_BODY)DeletedObject;
     PCM_KEY_CONTROL_BLOCK Kcb;
+    PCMHIVE AppHive = NULL;
+    BOOLEAN UnloadAppHive = FALSE;
     REG_KEY_HANDLE_CLOSE_INFORMATION KeyHandleCloseInfo;
     REG_POST_OPERATION_INFORMATION PostOperationInfo;
-    NTSTATUS Status;
+    NTSTATUS CallbackStatus;
     PAGED_CODE();
 
     /* Nothing may wait on a key body that is about to be freed */
     if (KeyBody->Type == CM_KEY_BODY_TYPE)
         CmpFlushNotify(KeyBody, FALSE);
 
-    /* First off, prepare the handle close information callback */
+    /*
+     * First off, call the handle close information callbacks. The key body goes whatever they answer
+     * (a handle close cannot be vetoed): the key lists and the counts below do not depend on it.
+     */
     PostOperationInfo.Object = KeyBody;
     KeyHandleCloseInfo.Object = KeyBody;
-    Status = CmiCallRegisteredCallbacks(RegNtPreKeyHandleClose,
-                                        &KeyHandleCloseInfo);
-    if (!NT_SUCCESS(Status))
-    {
-        /* If we failed, notify the post routine */
-        PostOperationInfo.Status = Status;
-        CmiCallRegisteredCallbacks(RegNtPostKeyHandleClose, &PostOperationInfo);
-        return;
-    }
+    CallbackStatus = CmiCallRegisteredCallbacks(RegNtPreKeyHandleClose,
+                                                &KeyHandleCloseInfo);
 
     /* Acquire hive lock */
     CmpLockRegistry();
@@ -145,19 +368,37 @@ CmpDeleteKeyObject(PVOID DeletedObject)
         Kcb = KeyBody->KeyControlBlock;
         if (Kcb)
         {
+            /*
+             * The hive this body was counted by, if any: it is allocated until the body is gone. The hive
+             * of the key control block is not read (a hive that was unloaded leaves the pointer behind).
+             */
+            AppHive = KeyBody->AppHive;
+
             /* Delist the key */
             DelistKeyBodyFromKCB(KeyBody, KeyBody->KcbLocked);
 
             /* Dereference the KCB (delayed, or here when the delayed queue is long) */
             CmpDerefKeyControlBlockOnClose(Kcb, KeyBody->KcbLocked);
+
+            /* Only the keep-alive body of an application hive left: nothing is open in it any more */
+            if (AppHive && InterlockedDecrement(&AppHive->AppBodies) == 1)
+            {
+                /* It becomes due: a failure of an earlier time does not make it wait */
+                AppHive->AppUnloadFailures = 0;
+                AppHive->AppUnloadNextTry = 0;
+                UnloadAppHive = TRUE;
+            }
         }
     }
 
     /* Release the registry lock */
     CmpUnlockRegistry();
 
+    if (UnloadAppHive)
+        CmpAppHiveQueueUnload();
+
     /* Do the post callback */
-    PostOperationInfo.Status = STATUS_SUCCESS;
+    PostOperationInfo.Status = CallbackStatus;
     CmiCallRegisteredCallbacks(RegNtPostKeyHandleClose, &PostOperationInfo);
 }
 
@@ -1802,6 +2043,43 @@ CmInitSystem1(VOID)
     /* Close the handle */
     NtClose(KeyHandle);
 
+    /* Create '\Registry\A' key, the place application hives are loaded at */
+    RtlInitUnicodeString(&KeyName, L"\\REGISTRY\\" CMP_APP_HIVE_ROOT_NAME);
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &KeyName,
+                               OBJ_CASE_INSENSITIVE,
+                               NULL,
+                               SecurityDescriptor);
+    Status = NtCreateKey(&KeyHandle,
+                         KEY_READ | KEY_WRITE,
+                         &ObjectAttributes,
+                         0,
+                         NULL,
+                         0,
+                         NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        /* Bugcheck */
+        KeBugCheckEx(CONFIG_INITIALIZATION_FAILED, 1, 6, Status, 1);
+    }
+
+    /* Remember which key it is: the parser tells it by its cell */
+    {
+        PCM_KEY_BODY AppRootBody;
+
+        Status = ObReferenceObjectByHandle(KeyHandle, 0, CmpKeyObjectType, KernelMode, (PVOID*)&AppRootBody, NULL);
+        if (!NT_SUCCESS(Status))
+            KeBugCheckEx(CONFIG_INITIALIZATION_FAILED, 1, 6, Status, 2);
+        CmpAppRootCell = AppRootBody->KeyControlBlock->KeyCell;
+        ObDereferenceObject(AppRootBody);
+    }
+
+    /* Close the handle */
+    NtClose(KeyHandle);
+
+    /* The unload of application hives is ready from here on */
+    CmpAppHiveUnloadInit();
+
     /* After this point, do not allow creating keys in the master hive */
     CmpNoVolatileCreates = TRUE;
 
@@ -2332,6 +2610,9 @@ CmShutdownSystem(VOID)
 {
     PLIST_ENTRY ListEntry;
     PCMHIVE Hive;
+
+    /* No application hive is unloaded from here on */
+    CmpAppHiveUnloadShutdown();
 
     /* Stop the audit log writer: it must not write once the file systems shut down, and its counters go into the hives */
     CmpAclShutdownSystem();

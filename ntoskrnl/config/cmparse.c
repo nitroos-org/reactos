@@ -541,6 +541,7 @@ CmpDoCreateChild(IN PHHIVE Hive,
     KeyBody = (PCM_KEY_BODY)(*Object);
     KeyBody->Type = CM_KEY_BODY_TYPE;
     KeyBody->KeyControlBlock = NULL;
+    KeyBody->AppHive = NULL;
     KeyBody->KcbLocked = FALSE;
     KeyBody->NotifySet = FALSE;
     KeyBody->PerflibText = FALSE;
@@ -1128,6 +1129,21 @@ CmpCreateLinkNode(IN PHHIVE Hive,
     {
         /* Fail */
         DPRINT1("Invalid link node attempt\n");
+        return STATUS_ACCESS_DENIED;
+    }
+
+    /* Nothing is linked inside an application hive (it would keep the hive from being unloaded) */
+    if (CmpIsAppHiveKcb(ParentKcb))
+    {
+        DPRINT1("Link node inside an application hive\n");
+        return STATUS_ACCESS_DENIED;
+    }
+
+    /* An application hive is linked below \REGISTRY\A, and nothing else is */
+    if (CmpIsAppRootKcb(ParentKcb) !=
+        ((((PCMHIVE)Context->ChildHive.KeyHive)->Flags & CMHIVE_FLAG_APP_HIVE) != 0))
+    {
+        DPRINT1("Link node in the wrong place for an application hive\n");
         return STATUS_ACCESS_DENIED;
     }
 
@@ -3045,6 +3061,21 @@ Quickie:
     return Status;
 }
 
+/* Is the first component of the name the one \REGISTRY\A is (the place application hives are loaded at) */
+static
+BOOLEAN
+CmpIsAppRootName(
+    _In_ PCUNICODE_STRING Name)
+{
+    ULONG i = 0, Chars = Name->Length / sizeof(WCHAR);
+
+    while (i < Chars && Name->Buffer[i] == OBJ_NAME_PATH_SEPARATOR)
+        i++;
+    if (i >= Chars || RtlUpcaseUnicodeChar(Name->Buffer[i]) != RtlUpcaseUnicodeChar(CMP_APP_HIVE_ROOT_NAME[0]))
+        return FALSE;
+    return i + 1 == Chars || Name->Buffer[i + 1] == OBJ_NAME_PATH_SEPARATOR;
+}
+
 NTSTATUS
 NTAPI
 CmpParseKey(IN PVOID ParseObject,
@@ -3059,9 +3090,42 @@ CmpParseKey(IN PVOID ParseObject,
             OUT PVOID *Object)
 {
     NTSTATUS Status;
+    PCM_KEY_CONTROL_BLOCK StartKcb = ((PCM_KEY_BODY)ParseObject)->KeyControlBlock;
+    BOOLEAN UserOpen = AccessMode != KernelMode &&
+                       !(Context && ((PCM_PARSE_CONTEXT)Context)->AppHiveOpen);
+
+    /*
+     * An application hive is reached only through the handle its load gives: no user-mode path leads to
+     * \REGISTRY\A or into a hive below it (the root key's own opens included).
+     */
+    if (UserOpen && StartKcb)
+    {
+        if (CmpIsAppRootKcb(StartKcb) ||
+            (StartKcb->ParentKcb == NULL && StartKcb->KeyHive == &CmiVolatileHive->Hive &&
+             RemainingName && CmpIsAppRootName(RemainingName)))
+        {
+            return STATUS_ACCESS_DENIED;
+        }
+    }
 
     Status = CmpParseKeyWorker(ParseObject, ObjectType, AccessState, AccessMode, Attributes,
                                CompleteName, RemainingName, Context, SecurityQos, Object);
+
+    /* Whatever was found: inside an application hive only from a key of the same hive */
+    if (UserOpen && Status == STATUS_SUCCESS && *Object)
+    {
+        PCM_KEY_CONTROL_BLOCK Found = ((PCM_KEY_BODY)*Object)->KeyControlBlock;
+
+        if (Found && StartKcb &&
+            (CmpIsAppRootKcb(Found) ||
+             CmpIsAppHiveKcb(Found) != CmpIsAppHiveKcb(StartKcb) ||
+             (CmpIsAppHiveKcb(Found) && Found->KeyHive != StartKcb->KeyHive)))
+        {
+            ObDereferenceObject(*Object);
+            *Object = NULL;
+            return STATUS_ACCESS_DENIED;
+        }
+    }
 
     /* A user-mode open of a Perflib language key: flag the key that was found (the open path tells the
        caller; it does not look the key up again by its handle) */

@@ -5189,6 +5189,10 @@ CmpAclCheckLinkFollow(
     PCM_KEY_CONTROL_BLOCK Walk, HiveKey;
     ULONG Depth = 0, Chars, BaseChars, TargetChars, Pos, i;
 
+    /* A link in an application hive is stored but never followed */
+    if (LinkKcb && CmpIsAppHiveKcb(LinkKcb))
+        return FALSE;
+
     if (!CmpAclReady || !LinkKcb || !Target)
         return TRUE;
 

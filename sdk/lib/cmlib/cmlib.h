@@ -420,6 +420,9 @@ typedef struct _CMHIVE
 #endif
 #ifdef __REACTOS__
     PVOID RootKeyBody; // Keep-alive reference to the root key, dropped when the hive is unloaded
+    LONG AppBodies;    // Key bodies of an application hive that exist, the keep-alive one included
+    ULONG AppUnloadFailures;       // Unloads of this (due) application hive that failed since it last became due
+    ULONGLONG AppUnloadNextTry;    // Interrupt time before which the unload is not tried again
 #endif
 } CMHIVE, *PCMHIVE;
 

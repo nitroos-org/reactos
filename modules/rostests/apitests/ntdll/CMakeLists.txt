@@ -138,7 +138,9 @@ list(APPEND SOURCE
     NtGetNextThread.c
     NtImpersonateAnonymousToken.c
     NtKeyedEvent.c
+    NtLoadKeyEx.c
     NtLoadUnloadKey.c
+    NtLoadUnloadMany.c
     NtMapViewOfSection.c
     NtMutant.c
     NtNotifyChangeDirectoryFile.c
