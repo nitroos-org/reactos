@@ -749,6 +749,19 @@ FontLink_Chain_Finish(_Inout_ PFONTLINK_CHAIN pChain)
     }
 }
 
+/* Frees the enumeration metrics of a font; the caller holds the FreeType lock */
+static VOID
+IntFreeEnumMetrics(PFONTGDI FontGDI)
+{
+    ASSERT_FREETYPE_LOCK_HELD();
+    if (FontGDI->EnumOtm)
+    {
+        ExFreePoolWithTag(FontGDI->EnumOtm, GDITAG_TEXT);
+        FontGDI->EnumOtm = NULL;
+        FontGDI->EnumOtmSize = 0;
+    }
+}
+
 /* Drop one reference of a FONTGDI; the caller holds the FreeType lock. The last one
  * frees it together with its reference of the shared face. */
 static VOID
@@ -762,6 +775,7 @@ FontGDI_Release(PFONTGDI FontGDI)
     if (FontGDI->RefCount <= 0 || --FontGDI->RefCount > 0)
         return;
 
+    IntFreeEnumMetrics(FontGDI);
     if (FontGDI->Filename)
         ExFreePoolWithTag(FontGDI->Filename, GDITAG_PFF);
 
@@ -789,6 +803,8 @@ CleanupFontEntryEx(PFONT_ENTRY FontEntry, PFONTGDI FontGDI)
     ExFreePoolWithTag(FontEntry, TAG_FONT);
 
     IntLockFreeType();
+    /* The font is no longer enumerated */
+    IntFreeEnumMetrics(FontGDI);
     DropCreatorRef = SharedFace->bCreatorRef;
     SharedFace->bCreatorRef = FALSE;
     /* With DropCreatorRef the creator reference keeps the face alive here */
@@ -3996,6 +4012,84 @@ IntGetFontLocalizedName(PUNICODE_STRING pNameW, PSHARED_FACE SharedFace,
     return Status;
 }
 
+static FT_Error
+IntRequestFontSize(
+    _Inout_ PFONTGDI FontGDI,
+    _In_ LONG lfWidth,
+    _In_ LONG lfHeight);
+
+/*
+ * The outline text metrics of a face for its enumeration entry. A scalable face is measured at an em height of
+ * 32 pixels, whatever size it was last used at. The face stays at that size: every user of a face requests its own
+ * size under the FreeType lock before it reads glyphs or metrics. The size fields of the font are set back.
+ * The metrics depend only on the font and the name language, so the first measurement is kept with the font and
+ * copied for every later entry; it is freed when the font is removed or freed.
+ * The caller holds the FreeType lock.
+ */
+static UINT
+IntGetEnumOutlineTextMetricsSize(PFONTGDI FontGDI)
+{
+    ASSERT_FREETYPE_LOCK_HELD();
+    if (FontGDI->EnumOtm && FontGDI->EnumOtmEnglish == (PRIMARYLANGID(gusLanguageID) == LANG_ENGLISH))
+        return FontGDI->EnumOtmSize;
+    return IntGetOutlineTextMetrics(FontGDI, 0, NULL, TRUE, NULL);
+}
+
+static UINT
+IntGetOutlineTextMetricsAtEnumSize(PFONTGDI FontGDI, UINT Size, OUTLINETEXTMETRICW *Otm)
+{
+    FT_Face Face = FontGDI->SharedFace->Face;
+    LONG tmHeight, tmAscent, tmDescent, tmInternalLeading, lfHeight, lfWidth, Magic;
+    BOOL English = (PRIMARYLANGID(gusLanguageID) == LANG_ENGLISH);
+    UINT Ret;
+
+    ASSERT_FREETYPE_LOCK_HELD();
+    if (!FT_IS_SCALABLE(Face))
+        return IntGetOutlineTextMetrics(FontGDI, Size, Otm, TRUE, NULL);
+
+    if (FontGDI->EnumOtm && FontGDI->EnumOtmEnglish == English)
+    {
+        if (Size < FontGDI->EnumOtmSize)
+            return 0;
+        RtlCopyMemory(Otm, FontGDI->EnumOtm, FontGDI->EnumOtmSize);
+        return FontGDI->EnumOtmSize;
+    }
+    IntFreeEnumMetrics(FontGDI);
+
+    tmHeight = FontGDI->tmHeight;
+    tmAscent = FontGDI->tmAscent;
+    tmDescent = FontGDI->tmDescent;
+    tmInternalLeading = FontGDI->tmInternalLeading;
+    lfHeight = FontGDI->lfHeight;
+    lfWidth = FontGDI->lfWidth;
+    Magic = FontGDI->Magic;
+
+    if (IntRequestFontSize(FontGDI, 0, -32) != FT_Err_Ok)
+        return 0;
+    Ret = IntGetOutlineTextMetrics(FontGDI, Size, Otm, TRUE, NULL);
+
+    FontGDI->tmHeight = tmHeight;
+    FontGDI->tmAscent = tmAscent;
+    FontGDI->tmDescent = tmDescent;
+    FontGDI->tmInternalLeading = tmInternalLeading;
+    FontGDI->lfHeight = lfHeight;
+    FontGDI->lfWidth = lfWidth;
+    FontGDI->Magic = Magic;
+
+    /* Kept for the next entries; without memory for it, the next entry measures again */
+    if (Ret)
+    {
+        FontGDI->EnumOtm = ExAllocatePoolWithTag(PagedPool, Ret, GDITAG_TEXT);
+        if (FontGDI->EnumOtm)
+        {
+            RtlCopyMemory(FontGDI->EnumOtm, Otm, Ret);
+            FontGDI->EnumOtmSize = Ret;
+            FontGDI->EnumOtmEnglish = English;
+        }
+    }
+    return Ret;
+}
+
 static void FASTCALL
 FontFamilyFillInfo(PFONTFAMILYINFO Info, LPCWSTR FaceName,
                    LPCWSTR FullName, PFONTGDI FontGDI)
@@ -4019,14 +4113,14 @@ FontFamilyFillInfo(PFONTFAMILYINFO Info, LPCWSTR FaceName,
     RtlInitUnicodeString(&NameW, NULL);
     RtlZeroMemory(Info, sizeof(FONTFAMILYINFO));
     ASSERT_FREETYPE_LOCK_HELD();
-    Size = IntGetOutlineTextMetrics(FontGDI, 0, NULL, TRUE, NULL);
+    Size = IntGetEnumOutlineTextMetricsSize(FontGDI);
     if (!Size)
         return;
     Otm = ExAllocatePoolWithTag(PagedPool, Size, GDITAG_TEXT);
     if (!Otm)
         return;
     ASSERT_FREETYPE_LOCK_HELD();
-    Size = IntGetOutlineTextMetrics(FontGDI, Size, Otm, TRUE, NULL);
+    Size = IntGetOutlineTextMetricsAtEnumSize(FontGDI, Size, Otm);
     if (!Size)
     {
         ExFreePoolWithTag(Otm, GDITAG_TEXT);
