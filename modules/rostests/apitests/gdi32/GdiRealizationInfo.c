@@ -6,8 +6,11 @@
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * What is asserted: the call succeeds, the id of one realization is the same at every call, and the ids of two
- * different faces differ; the same for the cache_num of GetFontRealizationInfo. What Windows returns for the same face at two sizes, or for two fonts created from one
- * LOGFONT, is not known; it is only reported (trace), not asserted.
+ * different faces differ; the same for the cache_num of GetFontRealizationInfo. Relations measured on Windows 10:
+ * a second HFONT from the same LOGFONT has the same id, the same HFONT under a x2 world transform and the same face
+ * at another height have other ids, the id stays the same across calls and when the font is selected out and in
+ * again, the face keeps its instance id at another height and under the transform, and bit 0x100 of the flags is set
+ * for a scalable font and for the bitmap System font. Windows' absolute values are not asserted.
  */
 
 #include "precomp.h"
@@ -71,6 +74,98 @@ static BOOL Realization(HDC hdc, REALIZATIONINFO *pInfo)
     Ret = g_pfnRealizationInfo(hdc, pInfo);
     ok(Ret, "GdiRealizationInfo failed: %lu\n", GetLastError());
     return Ret;
+}
+
+static void TestRealizationKey(void)
+{
+    static const XFORM Double = { 2.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f };
+    HDC hdc;
+    HFONT hA, hA2, hBig, hOld = NULL;
+    REALIZATIONINFO A, A2, Again, Big, Scaled, System;
+    FONTREALIZATIONINFO FontA, FontScaled;
+    UINT i;
+
+    hdc = CreateCompatibleDC(NULL);
+    ok(hdc != NULL, "CreateCompatibleDC failed: %lu\n", GetLastError());
+    if (!hdc)
+        return;
+
+    hA = SelectFace(hdc, L"Arial", -16, &hOld);
+    hA2 = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                      CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH, L"Arial");
+    hBig = CreateFontW(-32, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                       CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH, L"Arial");
+    ok(hA2 != NULL && hBig != NULL, "CreateFontW failed: %lu\n", GetLastError());
+    if (!hA || !hA2 || !hBig || !Realization(hdc, &A))
+        goto done;
+
+    ok(A.iUniq != 0, "the id is 0\n");
+    ok(A.iTechnology & 0x100, "Arial: flags 0x%lx, bit 0x100 is clear\n", A.iTechnology);
+
+    /* stable across calls */
+    for (i = 0; i < 3; i++)
+    {
+        if (Realization(hdc, &Again))
+            ok(Again.iUniq == A.iUniq, "call %u: id %lu, first %lu\n", i, Again.iUniq, A.iUniq);
+    }
+    if (g_pfnGetFontRealizationInfo && FontRealization(hdc, &FontA))
+    {
+        ok(FontA.cache_num == A.iUniq, "cache_num %lu, GdiRealizationInfo id %lu\n", FontA.cache_num, A.iUniq);
+        ok(FontA.flags & 0x100, "Arial: GetFontRealizationInfo flags 0x%lx, bit 0x100 is clear\n", FontA.flags);
+    }
+
+    /* a second HFONT from the same LOGFONT: the same realization */
+    SelectObject(hdc, hA2);
+    if (Realization(hdc, &A2))
+        ok(A2.iUniq == A.iUniq, "second HFONT of one LOGFONT: id %lu, first %lu\n", A2.iUniq, A.iUniq);
+
+    /* selected out and in again */
+    SelectObject(hdc, hA);
+    if (Realization(hdc, &Again))
+        ok(Again.iUniq == A.iUniq, "after a reselect: id %lu, first %lu\n", Again.iUniq, A.iUniq);
+
+    /* another height: another id, the same instance of the face */
+    SelectObject(hdc, hBig);
+    if (Realization(hdc, &Big))
+    {
+        ok(Big.iUniq != A.iUniq, "-32 and -16 have the same id %lu\n", A.iUniq);
+        ok(Big.dwUnknown == A.dwUnknown, "-32 instance %lu, -16 instance %lu\n", Big.dwUnknown, A.dwUnknown);
+        ok(Big.iUniq != 0, "the id is 0\n");
+    }
+
+    /* the same HFONT under a x2 world transform: another id, the same instance of the face */
+    SelectObject(hdc, hA);
+    ok(SetGraphicsMode(hdc, GM_ADVANCED) != 0, "SetGraphicsMode failed\n");
+    ok(SetWorldTransform(hdc, &Double), "SetWorldTransform failed: %lu\n", GetLastError());
+    if (Realization(hdc, &Scaled))
+    {
+        ok(Scaled.iUniq != A.iUniq, "x2 transform and identity have the same id %lu\n", A.iUniq);
+        ok(Scaled.dwUnknown == A.dwUnknown, "x2 instance %lu, identity instance %lu\n", Scaled.dwUnknown, A.dwUnknown);
+        if (g_pfnGetFontRealizationInfo && FontRealization(hdc, &FontScaled))
+            ok(FontScaled.cache_num == Scaled.iUniq, "cache_num %lu, GdiRealizationInfo id %lu\n",
+               FontScaled.cache_num, Scaled.iUniq);
+    }
+    /* Back to the identity: not measured on Windows, so only traced */
+    ok(ModifyWorldTransform(hdc, NULL, MWT_IDENTITY), "ModifyWorldTransform failed: %lu\n", GetLastError());
+    if (Realization(hdc, &Again))
+        trace("identity again: id %lu, first %lu\n", Again.iUniq, A.iUniq);
+    SetGraphicsMode(hdc, GM_COMPATIBLE);
+
+    /* the stock System font */
+    SelectObject(hdc, GetStockObject(SYSTEM_FONT));
+    if (Realization(hdc, &System))
+        ok(System.iTechnology & 0x100, "System: flags 0x%lx, bit 0x100 is clear\n", System.iTechnology);
+
+done:
+    if (hOld)
+        SelectObject(hdc, hOld);
+    if (hA)
+        DeleteObject(hA);
+    if (hA2)
+        DeleteObject(hA2);
+    if (hBig)
+        DeleteObject(hBig);
+    DeleteDC(hdc);
 }
 
 START_TEST(GdiRealizationInfo)
@@ -158,4 +253,6 @@ START_TEST(GdiRealizationInfo)
             DeleteObject(hFont[i]);
     }
     DeleteDC(hdc);
+
+    TestRealizationKey();
 }
