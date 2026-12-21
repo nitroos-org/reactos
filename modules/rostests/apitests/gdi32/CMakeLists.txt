@@ -108,6 +108,7 @@ list(APPEND SOURCE
     LPtoDP.c
     LineDashDirection.c
     LineHugeCoords.c
+    LineToMetafileDC.c
     MaskBlt.c
     NtGdiAddFontResource.c
     OffsetClipRgn.c
