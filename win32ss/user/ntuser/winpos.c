@@ -2581,7 +2581,7 @@ co_WinPosSetWindowPosEx(
    /* A visible glass window that moves or grows: its snapshot is made for the new rectangle before the bits are copied */
    if (!(WinPos.flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW)) && (Window->style & WS_VISIBLE) &&
        !(Window->style & WS_CHILD) && !RtlEqualMemory(&OldWindowRect, &NewWindowRect, sizeof(RECTL)) &&
-       Window->head.rpdesk == gpdeskInputDesktop && UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE))
+       Window->head.rpdesk == gpdeskInputDesktop && UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE) == (HANDLE)1)
    {
       GlassBackdropMove(UserHMGetHandle(Window), (PRECTL)&NewWindowRect);
    }
@@ -2598,7 +2598,8 @@ co_WinPosSetWindowPosEx(
        * elevation prompt), which a program of this one must not read (dclife.c, blind DCs).
        */
       if ((WinPos.flags & SWP_SHOWWINDOW) && !(WinPos.flags & SWP_HIDEWINDOW) && !(Window->style & WS_CHILD) &&
-          Window->head.rpdesk == gpdeskInputDesktop && UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE))
+          Window->head.rpdesk == gpdeskInputDesktop &&
+          UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE) == (HANDLE)1)
       {
          GlassBackdropPrepare(UserHMGetHandle(Window), (PRECTL)&Window->rcWindow);
       }

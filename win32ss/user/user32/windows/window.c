@@ -1820,6 +1820,20 @@ NitroSetWindowGlass(HWND hwnd, BOOL fGlass)
 }
 
 /*
+ * Private (not on Windows): dwmapi marks a window that extends the frame into the top of its client area
+ * (DwmExtendFrameIntoClientArea with a top margin only) as glass for that strip, cyTop pixels high; 0 takes the
+ * mark off. win32k blends what is drawn into the strip over the colour of the frame.
+ */
+BOOL WINAPI
+NitroSetWindowGlassTop(HWND hwnd, int cyTop)
+{
+  /* 1 is the sheet of glass: the strip of one pixel is 2 (win32k: Param - 1 is the height) */
+  if (cyTop < 0 || cyTop > 0x7FFF)
+      return FALSE;
+  return NtUserCallHwndParam(hwnd, cyTop ? cyTop + 1 : 0, HWNDPARAM_ROUTINE_ROS_SETGLASS) != 0;
+}
+
+/*
  * @implemented
  */
 BOOL WINAPI

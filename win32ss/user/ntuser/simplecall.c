@@ -970,10 +970,11 @@ NtUserCallHwndParam(
             /* Only a window of the calling process: the property changes how its pixels are drawn */
             if (pWnd && pWnd->head.pti->ppi == PsGetCurrentProcessWin32Process())
             {
-                BOOL bWasGlass = UserGetProp(pWnd, gpsi->atomFrostedWindowProp, TRUE) != NULL;
+                /* 0: not glass, 1: the whole window, above 1: the top strip of the client area, Param - 1 pixels high */
+                HANDLE hWasGlass = UserGetProp(pWnd, gpsi->atomFrostedWindowProp, TRUE);
 
                 if (Param)
-                    ret = UserSetProp(pWnd, gpsi->atomFrostedWindowProp, (HANDLE)1, TRUE);
+                    ret = UserSetProp(pWnd, gpsi->atomFrostedWindowProp, (HANDLE)Param, TRUE);
                 else
                 {
                     UserRemoveProp(pWnd, gpsi->atomFrostedWindowProp, TRUE);
@@ -986,7 +987,7 @@ NtUserCallHwndParam(
                  * the surface and what the window drew into it: it was dropped and drawn again empty, and a
                  * window that was covered at the time stayed black when it came up, nothing asks it to paint.
                  */
-                if (bWasGlass != (Param != 0))
+                if (hWasGlass != (HANDLE)Param)
                     UserRedirDetachWindow(pWnd);
             }
             UserLeave();

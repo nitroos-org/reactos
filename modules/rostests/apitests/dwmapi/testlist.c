@@ -12,6 +12,7 @@ extern void func_DwmExtendFrame(void);
 extern void func_DwmFlush(void);
 extern void func_DwmWindowAttribute(void);
 extern void func_DwmNcRendering(void);
+extern void func_DwmFrameStrip(void);
 
 const struct test winetest_testlist[] =
 {
@@ -19,6 +20,7 @@ const struct test winetest_testlist[] =
     { "DwmFlush", func_DwmFlush },
     { "DwmWindowAttribute", func_DwmWindowAttribute },
     { "DwmNcRendering", func_DwmNcRendering },
+    { "DwmFrameStrip", func_DwmFrameStrip },
 
     { 0, 0 }
 };
