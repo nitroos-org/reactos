@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     RegisterClassEx with valid arguments: no instance, an atom as the class name, the three kinds of menu
+ * PURPOSE:     RegisterClassEx with valid arguments: no instance, the class atom as the class name, the kinds of menu
  *              name, a class with extra bytes; and the arguments that RegisterClassEx itself refuses.
  */
 
@@ -48,37 +48,38 @@ static void test_no_instance(void)
     ok(UnregisterClassA(nameA, self), "UnregisterClassA failed, error %lu\n", GetLastError());
 }
 
-static void test_atom_name(void)
+/* A class registered by name is referred to by the atom that RegisterClassEx returned */
+static void test_class_atom(void)
 {
-    WNDCLASSEXW wc = { sizeof(wc) };
+    static const WCHAR name[] = L"ClassRegContractByClassAtom";
+    WNDCLASSEXW wc = { sizeof(wc) }, info = { sizeof(info) };
     HINSTANCE self = GetModuleHandleW(NULL);
-    ATOM name, atom;
-
-    name = GlobalAddAtomW(L"ClassRegContractAtomName");
-    ok(name != 0, "GlobalAddAtomW failed\n");
+    WCHAR buffer[64];
+    HWND hwnd;
+    ATOM atom;
 
     wc.hInstance = self;
     wc.lpfnWndProc = ClassProc;
-    wc.lpszClassName = ATOM_NAME(name);
-    SetLastError(0xdeadbeef);
+    wc.lpszClassName = name;
     atom = RegisterClassExW(&wc);
+    ok(atom != 0, "RegisterClassExW failed, error %lu\n", GetLastError());
     if (!atom)
-    {
-        skip("a class named by an atom is not registered here, error %lu\n", GetLastError());
-    }
-    else
-    {
-        WNDCLASSEXW info = { sizeof(info) };
-        HWND hwnd;
+        return;
 
-        ok(GetClassInfoExW(self, ATOM_NAME(atom), &info) != 0, "class named by an atom is not found\n");
-        hwnd = CreateWindowExW(0, ATOM_NAME(atom), L"x", WS_POPUP, 0, 0, 10, 10, NULL, NULL, self, NULL);
-        ok(hwnd != NULL, "no window of the class named by an atom, error %lu\n", GetLastError());
-        if (hwnd)
-            DestroyWindow(hwnd);
-        ok(UnregisterClassW(ATOM_NAME(atom), self), "UnregisterClassW failed, error %lu\n", GetLastError());
+    ok(GetClassInfoExW(self, ATOM_NAME(atom), &info) != 0, "class is not found by its atom, error %lu\n", GetLastError());
+    ok(info.lpfnWndProc == ClassProc, "window procedure %p\n", info.lpfnWndProc);
+
+    hwnd = CreateWindowExW(0, ATOM_NAME(atom), L"x", WS_POPUP, 0, 0, 10, 10, NULL, NULL, self, NULL);
+    ok(hwnd != NULL, "no window of the class given by its atom, error %lu\n", GetLastError());
+    if (hwnd)
+    {
+        ok(GetClassNameW(hwnd, buffer, ARRAYSIZE(buffer)) == (int)wcslen(name), "class name length\n");
+        ok(!wcscmp(buffer, name), "class name %ls\n", buffer);
+        DestroyWindow(hwnd);
     }
-    GlobalDeleteAtom(name);
+
+    ok(UnregisterClassW(ATOM_NAME(atom), self), "UnregisterClassW by the atom failed, error %lu\n", GetLastError());
+    ok(!Found(self, name), "class still exists after it was unregistered by its atom\n");
 }
 
 static void test_menu_names(void)
@@ -181,7 +182,7 @@ static void test_refused_by_user32(void)
 START_TEST(ClassRegisterContract)
 {
     test_no_instance();
-    test_atom_name();
+    test_class_atom();
     test_menu_names();
     test_extra_and_duplicate();
     test_refused_by_user32();
