@@ -327,11 +327,12 @@ co_IntHideCaretCount(PWND Window OPTIONAL, BOOL bSystem)
       IntKillTimer(pwnd, IDCARETTIMER, TRUE);
 
       /* The caret is hidden first and the notification is the last thing done: its procedure runs with the
-         user lock released and can change the caret and the queue */
+         user lock released and can change the caret and the queue. HideCaret reports the hide of a visible caret
+         whether the blink has it on or off the screen at that moment; the hide of the system only when it was on it */
       bWasOnScreen = IntEraseCaret(CaretInfo);
       CaretInfo->Visible = 0;
       CaretInfo->Showing = 0;
-      if (bWasOnScreen)
+      if (bWasOnScreen || !bSystem)
       {
          co_IntNotifyCaretEvent(EVENT_OBJECT_HIDE, hWnd);
       }

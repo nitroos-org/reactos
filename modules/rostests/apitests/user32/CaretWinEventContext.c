@@ -209,6 +209,88 @@ static void test_createcaret_over_measured(void)
     CleanUp();
 }
 
+static COLORREF CaretPixel(void)
+{
+    HDC Dc = GetDC(Window);
+    COLORREF Pixel = GetPixel(Dc, 20, 25);
+
+    ReleaseDC(Window, Dc);
+    return Pixel;
+}
+
+static void Pump(DWORD Ms)
+{
+    DWORD End = GetTickCount() + Ms;
+    MSG Msg;
+
+    while ((LONG)(End - GetTickCount()) > 0)
+    {
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&Msg);
+        MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
+    }
+}
+
+/* HideCaret of a shown caret sends the hide event whether the blink has the caret on or off the screen at that moment
+   (measured: five of five in each phase). The phase is read from the pixel and HideCaret is called without a message
+   in between. */
+static void test_hidecaret_phases_measured(void)
+{
+    COLORREF Base;
+    DWORD End;
+    BOOL OffSeen = FALSE;
+    UINT Blink = GetCaretBlinkTime();
+
+    if (Blink < 100 || Blink > 1500)
+    {
+        skip("the blink time is %u\n", Blink);
+        return;
+    }
+
+    SetForegroundWindow(Window);
+    SetFocus(Window);
+    Pump(100);
+    Base = CaretPixel();
+    ok(CreateCaret(Window, NULL, 2, 12), "CreateCaret failed: %lu\n", GetLastError());
+    ok(SetCaretPos(20, 20), "SetCaretPos failed: %lu\n", GetLastError());
+    ok(ShowCaret(Window), "ShowCaret failed: %lu\n", GetLastError());
+    if (CaretPixel() == Base)
+    {
+        skip("the caret does not show in this session\n");
+        CleanUp();
+        return;
+    }
+
+    /* the on phase: a caret shown at once is on the screen */
+    WevCaretSet(EVENT_OBJECT_CREATE, WEV_ACTION_NONE, NULL);
+    ok(HideCaret(Window), "HideCaret failed: %lu\n", GetLastError());
+    ok(WevCaretCount(EVENT_OBJECT_HIDE) == 1, "hide events in the on phase: %ld\n", WevCaretCount(EVENT_OBJECT_HIDE));
+
+    /* the off phase: wait until the blink has taken it off */
+    ok(ShowCaret(Window), "ShowCaret failed: %lu\n", GetLastError());
+    End = GetTickCount() + 4 * Blink;
+    while ((LONG)(End - GetTickCount()) > 0)
+    {
+        Pump(10);
+        if (CaretPixel() == Base)
+        {
+            OffSeen = TRUE;
+            break;
+        }
+    }
+    if (OffSeen)
+    {
+        WevCaretSet(EVENT_OBJECT_CREATE, WEV_ACTION_NONE, NULL);
+        ok(HideCaret(Window), "HideCaret failed: %lu\n", GetLastError());
+        ok(WevCaretCount(EVENT_OBJECT_HIDE) == 1, "hide events in the off phase: %ld\n", WevCaretCount(EVENT_OBJECT_HIDE));
+    }
+    else
+    {
+        skip("the caret was never off the screen\n");
+    }
+    CleanUp();
+}
+
 START_TEST(CaretWinEventContext)
 {
     HMODULE Module;
@@ -264,6 +346,7 @@ START_TEST(CaretWinEventContext)
         test_setcaretpos_measured();
         test_destroycaret_measured();
         test_createcaret_over_measured();
+        test_hidecaret_phases_measured();
         UnhookWinEvent(Hook);
     }
 
