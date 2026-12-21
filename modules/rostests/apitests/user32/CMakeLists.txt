@@ -20,6 +20,7 @@ list(APPEND SOURCE
     CallbackResult.c
     CaretHideCount.c
     CaretShowAtOnce.c
+    CaretWinEventContext.c
     LifetimeHeldBlocks.c
     LifetimeStressCrashes.c
     CharFuncs.c
@@ -330,7 +331,7 @@ target_link_libraries(user32_apitest wine ${PSEH_LIB})
 set_module_type(user32_apitest win32cui)
 add_importlibs(user32_apitest advapi32 imm32 gdi32 user32 msvcrt kernel32 ntdll)
 add_pch(user32_apitest precomp.h "${PCH_SKIP_SOURCE}")
-add_dependencies(user32_apitest user32_wevhook1 user32_wevhook2 user32_wevhooklog user32_ghook user32_ghook2 user32_detwnd)
+add_dependencies(user32_apitest user32_wevhook1 user32_wevhook2 user32_wevhooklog user32_wevcaret user32_ghook user32_ghook2 user32_detwnd)
 add_rostests_file(TARGET user32_apitest)
 add_dependencies(user32_apitest user32_mousehook)
 

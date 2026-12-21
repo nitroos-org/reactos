@@ -28,3 +28,13 @@ add_library(user32_wevhooklog MODULE
 set_module_type(user32_wevhooklog win32dll)
 add_importlibs(user32_wevhooklog user32 msvcrt kernel32)
 add_rostests_file(TARGET user32_wevhooklog)
+
+# A hook procedure that does things with the caret in the thread that raised the event (CaretWinEventContext)
+spec2def(user32_wevcaret.dll wevcaret.spec)
+add_library(user32_wevcaret MODULE
+    wevcaret.c
+    ${CMAKE_CURRENT_BINARY_DIR}/user32_wevcaret_stubs.c
+    ${CMAKE_CURRENT_BINARY_DIR}/user32_wevcaret.def)
+set_module_type(user32_wevcaret win32dll)
+add_importlibs(user32_wevcaret user32 msvcrt kernel32)
+add_rostests_file(TARGET user32_wevcaret)

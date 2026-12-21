@@ -52,6 +52,7 @@ extern void func_CallNextHookCbtCreate(void);
 extern void func_CallbackResult(void);
 extern void func_CaretHideCount(void);
 extern void func_CaretShowAtOnce(void);
+extern void func_CaretWinEventContext(void);
 extern void func_CharFuncs(void);
 extern void func_ClassDCThreadExit(void);
 extern void func_ClassRegisterContract(void);
@@ -400,6 +401,7 @@ const struct test winetest_testlist[] =
     { "CallbackResult", func_CallbackResult },
     { "CaretHideCount", func_CaretHideCount },
     { "CaretShowAtOnce", func_CaretShowAtOnce },
+    { "CaretWinEventContext", func_CaretWinEventContext },
     { "CharFuncs", func_CharFuncs },
     { "ClassDCThreadExit", func_ClassDCThreadExit },
     { "ClassRegisterContract", func_ClassRegisterContract },
