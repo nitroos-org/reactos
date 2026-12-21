@@ -50,6 +50,7 @@ extern void func_CallNextHookCallWnd(void);
 extern void func_DibSectionStaysWithProcess(void);
 extern void func_CallNextHookCbtCreate(void);
 extern void func_CallbackResult(void);
+extern void func_CallbackNesting(void);
 extern void func_CaretHideCount(void);
 extern void func_CaretShowAtOnce(void);
 extern void func_CaretWinEventContext(void);
@@ -401,6 +402,7 @@ const struct test winetest_testlist[] =
     { "DibSectionStaysWithProcess", func_DibSectionStaysWithProcess },
     { "CallNextHookCbtCreate", func_CallNextHookCbtCreate },
     { "CallbackResult", func_CallbackResult },
+    { "CallbackNesting", func_CallbackNesting },
     { "CaretHideCount", func_CaretHideCount },
     { "CaretShowAtOnce", func_CaretShowAtOnce },
     { "CaretWinEventContext", func_CaretWinEventContext },

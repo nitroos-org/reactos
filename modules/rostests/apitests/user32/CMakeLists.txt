@@ -18,6 +18,7 @@ list(APPEND SOURCE
     DibSectionStaysWithProcess.c
     CallNextHookCbtCreate.c
     CallbackResult.c
+    CallbackNesting.c
     CaretHideCount.c
     CaretShowAtOnce.c
     CaretWinEventContext.c
