@@ -14,6 +14,8 @@
 
 #include "precomp.h"
 
+#include <ipifcons.h>
+
 LIST_ENTRY FIBListHead;
 KSPIN_LOCK FIBLock;
 
@@ -377,8 +379,8 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
     PLIST_ENTRY NextEntry;
     PFIB_ENTRY Current;
     UCHAR State;
-    UINT Length, BestLength = 0, MaskLength, BestMaskLength = 0, BestMetric = 0;
-    BOOLEAN Better;
+    UINT Length, MaskLength, BestMaskLength = 0, BestMetric = 0;
+    BOOLEAN Better, Usable, Resolved, BestUsable = FALSE, BestResolved = FALSE;
     PNEIGHBOR_CACHE_ENTRY NCE, BestNCE = NULL;
 
     TI_DbgPrint(DEBUG_ROUTER, ("Called. Destination (0x%X)\n", Destination));
@@ -401,18 +403,36 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination)
 	TI_DbgPrint(DEBUG_ROUTER,("This-Route: %s (Sharing %d bits)\n",
 				  A2S(&NCE->Address), Length));
 
-	/* The longer prefix wins. Among routes with the same prefix the lowest metric wins and,
-	   on an equal metric, the route that was added first (as GetBestRoute2 chooses). */
-	Better = !BestNCE || Length > BestLength ||
-	         (Length == BestLength && MaskLength == BestMaskLength && Current->Metric < BestMetric);
-	if(Length >= MaskLength && Better &&
-           ((!(State & NUD_STALE) && !(State & NUD_INCOMPLETE)) || !BestNCE)) {
-	    /* This seems to be a better router */
-	    BestNCE    = NCE;
-	    BestLength = Length;
-	    BestMaskLength = MaskLength;
-	    BestMetric = Current->Metric;
-	    TI_DbgPrint(DEBUG_ROUTER,("Route selected\n"));
+	/* One ranking decides, whatever the order of the routes: the longer prefix; then a route over a link that is up
+	   (a cable that is out takes no traffic while another route to the same prefix works); then one whose router
+	   is resolved; then the lower metric; then the route that was added first (as GetBestRoute2 chooses). */
+	if (Length >= MaskLength) {
+	    ULONG IfStatus;
+
+	    GetInterfaceConnectionStatus(NCE->Interface, &IfStatus);
+	    Usable = IfStatus == MIB_IF_OPER_STATUS_OPERATIONAL;
+	    Resolved = !(State & NUD_STALE) && !(State & NUD_INCOMPLETE);
+
+	    if (!BestNCE)
+	        Better = TRUE;
+	    else if (MaskLength != BestMaskLength)
+	        Better = MaskLength > BestMaskLength;
+	    else if (Usable != BestUsable)
+	        Better = Usable;
+	    else if (Resolved != BestResolved)
+	        Better = Resolved;
+	    else
+	        Better = Current->Metric < BestMetric;
+
+	    if (Better) {
+	        /* This seems to be a better router */
+	        BestNCE    = NCE;
+	        BestMaskLength = MaskLength;
+	        BestUsable = Usable;
+	        BestResolved = Resolved;
+	        BestMetric = Current->Metric;
+	        TI_DbgPrint(DEBUG_ROUTER,("Route selected\n"));
+	    }
 	}
 
         CurrentEntry = NextEntry;
