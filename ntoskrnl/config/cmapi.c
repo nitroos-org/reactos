@@ -41,7 +41,11 @@ CmpIsHiveAlreadyLoaded(IN HANDLE KeyHandle,
     if (!NT_SUCCESS(Status)) return Loaded;
 
     /* Don't touch deleted KCBs */
-    if (KeyBody->KeyControlBlock->Delete) return Loaded;
+    if (KeyBody->KeyControlBlock->Delete)
+    {
+        ObDereferenceObject(KeyBody);
+        return Loaded;
+    }
 
     Hive = CONTAINING_RECORD(KeyBody->KeyControlBlock->KeyHive, CMHIVE, Hive);
 
@@ -2419,7 +2423,8 @@ NTAPI
 CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
           IN POBJECT_ATTRIBUTES SourceFile,
           IN ULONG Flags,
-          IN PCM_KEY_BODY KeyBody)
+          IN PCM_KEY_BODY KeyBody,
+          OUT PCMHIVE *PinnedHive OPTIONAL)
 {
     SECURITY_QUALITY_OF_SERVICE ServiceQos;
     SECURITY_CLIENT_CONTEXT ClientSecurityContext;
@@ -2428,6 +2433,8 @@ CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
     PCMHIVE CmHive, LoadedHive;
     NTSTATUS Status;
     CM_PARSE_CONTEXT ParseContext = {0};
+
+    if (PinnedHive) *PinnedHive = NULL;
 
     /* Check if we have a trust key */
     if (KeyBody)
@@ -2489,6 +2496,21 @@ CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
                 /* That's okay then */
                 ASSERT(LoadedHive);
                 Status = STATUS_SUCCESS;
+
+                if (LoadedHive->Flags & CMHIVE_FLAG_APP_HIVE)
+                {
+                    if (PinnedHive)
+                    {
+                        /* An application hive that is shared is held for the caller, who opens its root next */
+                        InterlockedIncrement(&LoadedHive->AppBodies);
+                        *PinnedHive = LoadedHive;
+                    }
+                    else
+                    {
+                        /* An application hive is loaded as one, whatever way (a root directory) led to it */
+                        Status = STATUS_ACCESS_DENIED;
+                    }
+                }
             }
 
             /* Release the registry */
@@ -2513,6 +2535,9 @@ CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
     /* Set flag */
     if (Flags & REG_NO_LAZY_FLUSH) CmHive->Hive.HiveFlags |= HIVE_NOLAZYFLUSH;
 
+    /* An application hive is marked before it is linked: its key bodies are counted from the first one */
+    if (Flags & REG_APP_HIVE) CmHive->Flags |= CMHIVE_FLAG_APP_HIVE;
+
     /*
      * The root of a hive is stamped with the descriptor of the place it is
      * linked at, and the file keeps it. Only the system's loads (the profile
@@ -2531,8 +2556,27 @@ CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
                                  TargetKey->SecurityDescriptor);
     if (NT_SUCCESS(Status))
     {
-        /* Add to HiveList key */
-        CmpAddToHiveFileList(CmHive);
+        /* Add to HiveList key (an application hive is not listed there) */
+        if (!(CmHive->Flags & CMHIVE_FLAG_APP_HIVE))
+        {
+            CmpAddToHiveFileList(CmHive);
+        }
+        else if (SourceFile->ObjectName && SourceFile->ObjectName->Length != 0)
+        {
+            /* An application hive remembers the file name it was loaded from: a load of the same file shares it */
+            CmHive->FileUserName.Buffer = ExAllocatePoolWithTag(PagedPool,
+                                                                SourceFile->ObjectName->Length + sizeof(WCHAR),
+                                                                TAG_CM);
+            if (CmHive->FileUserName.Buffer)
+            {
+                RtlCopyMemory(CmHive->FileUserName.Buffer,
+                              SourceFile->ObjectName->Buffer,
+                              SourceFile->ObjectName->Length);
+                CmHive->FileUserName.Buffer[SourceFile->ObjectName->Length / sizeof(WCHAR)] = UNICODE_NULL;
+                CmHive->FileUserName.Length = SourceFile->ObjectName->Length;
+                CmHive->FileUserName.MaximumLength = SourceFile->ObjectName->Length + sizeof(WCHAR);
+            }
+        }
 
         /* Sync the hive if necessary */
         if (Allocate)
@@ -2550,6 +2594,16 @@ CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
          */
         if (CmHive->RootKeyBody)
             CmpAclCheckUserHive(CmHive, ((PCM_KEY_BODY)CmHive->RootKeyBody)->KeyControlBlock);
+
+        /*
+         * An application hive is held for the caller, who opens its root next: it is not unloaded for
+         * having no key body of its own open in between (the caller gives the hold back)
+         */
+        if (PinnedHive && (CmHive->Flags & CMHIVE_FLAG_APP_HIVE))
+        {
+            InterlockedIncrement(&CmHive->AppBodies);
+            *PinnedHive = CmHive;
+        }
 
         /* Release the hive */
         CmHive->Hive.HiveFlags &= ~HIVE_IS_UNLOADING;
@@ -2586,6 +2640,79 @@ CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
     /* Close handle and return */
     if (KeyHandle) ZwClose(KeyHandle);
     return Status;
+}
+
+/*
+ * A new key body, and a handle to it, for the root key of an application hive that the caller holds a
+ * pin on (CmLoadKey): made from the root key control block of that very hive. The body is counted by the
+ * hive from its first moment, so the hive is not unloaded while the handle is open.
+ */
+NTSTATUS
+NTAPI
+CmOpenAppHiveRoot(
+    _In_ PCMHIVE CmHive,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ ULONG HandleAttributes,
+    _Out_ PHANDLE Handle)
+{
+    PCM_KEY_BODY RootBody, KeyBody;
+    PCM_KEY_CONTROL_BLOCK Kcb;
+    OBJECT_ATTRIBUTES Attributes;
+    PVOID Object;
+    NTSTATUS Status;
+    PAGED_CODE();
+
+    *Handle = NULL;
+
+    CmpLockRegistry();
+
+    RootBody = CmHive->RootKeyBody;
+    Kcb = RootBody ? RootBody->KeyControlBlock : NULL;
+    if (!Kcb || Kcb->Delete || (CmHive->Hive.HiveFlags & HIVE_IS_UNLOADING))
+    {
+        CmpUnlockRegistry();
+        return STATUS_KEY_DELETED;
+    }
+
+    InitializeObjectAttributes(&Attributes, NULL, HandleAttributes, NULL, NULL);
+    Status = ObCreateObject(KernelMode,
+                            CmpKeyObjectType,
+                            &Attributes,
+                            KernelMode,
+                            NULL,
+                            sizeof(CM_KEY_BODY),
+                            0,
+                            0,
+                            &Object);
+    if (!NT_SUCCESS(Status))
+    {
+        CmpUnlockRegistry();
+        return Status;
+    }
+
+    KeyBody = Object;
+    RtlZeroMemory(KeyBody, sizeof(*KeyBody));
+    KeyBody->Type = CM_KEY_BODY_TYPE;
+    KeyBody->ProcessID = PsGetCurrentProcessId();
+
+    /* The key control block is the one the hive's own root key body holds: it is referenced for this body */
+    CmpAcquireKcbLockExclusive(Kcb);
+    if (!CmpReferenceKeyControlBlock(Kcb))
+    {
+        CmpReleaseKcbLock(Kcb);
+        CmpUnlockRegistry();
+        ObDereferenceObject(KeyBody);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    KeyBody->KeyControlBlock = Kcb;
+    EnlistKeyBodyWithKCB(KeyBody, CMP_ENLIST_KCB_LOCKED_EXCLUSIVE);
+    CmpReleaseKcbLock(Kcb);
+
+    CmpUnlockRegistry();
+
+    /* The handle is made for the kernel: the caller of the load holds the restore privilege, which this
+     * load needs, so the root's descriptor does not decide. A failure deletes the body. */
+    return ObInsertObject(KeyBody, NULL, DesiredAccess, 0, NULL, Handle);
 }
 
 static
@@ -2825,6 +2952,10 @@ CmUnloadKey(
     /* Free the duplicated hive file name */
     if (CmHive->FileFullPath.Buffer)
         ExFreePoolWithTag(CmHive->FileFullPath.Buffer, TAG_CM);
+
+    /* Free the name an application hive was loaded by */
+    if (CmHive->FileUserName.Buffer)
+        ExFreePoolWithTag(CmHive->FileUserName.Buffer, TAG_CM);
 
     /* Free the hive storage */
     HvFree(Hive);

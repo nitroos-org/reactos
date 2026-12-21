@@ -1464,32 +1464,39 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
 {
     NTSTATUS Status;
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    BOOLEAN AppHive = !!(Flags & REG_APP_HIVE);
+    BOOLEAN Privileged;
+    HANDLE NewRootHandle = NULL;
+    PCMHIVE PinnedHive = NULL;
     OBJECT_ATTRIBUTES CapturedTargetKey;
     OBJECT_ATTRIBUTES CapturedSourceFile;
     UNICODE_STRING TargetKeyName, SourceFileName;
     HANDLE KmTargetKeyRootDir = NULL, KmSourceFileRootDir = NULL;
     PCM_KEY_BODY KeyBody = NULL;
+    ULONG RootHandleAttributes = 0;
 
     PAGED_CODE();
 
-    UNREFERENCED_PARAMETER(Event);
-    UNREFERENCED_PARAMETER(DesiredAccess);
     UNREFERENCED_PARAMETER(IoStatus);
 
+    /* Validate privilege. A caller without it is judged as before: only REG_NO_LAZY_FLUSH is a flag for it */
+    Privileged = SeSinglePrivilegeCheck(SeRestorePrivilege, PreviousMode);
+
     /* Validate flags */
-    if (Flags & ~REG_NO_LAZY_FLUSH)
+    if (Flags & ~(REG_NO_LAZY_FLUSH | (Privileged ? REG_APP_HIVE : 0)))
         return STATUS_INVALID_PARAMETER;
 
-    /* Validate privilege */
-    if (!SeSinglePrivilegeCheck(SeRestorePrivilege, PreviousMode))
+    if (!Privileged)
     {
         DPRINT1("Restore Privilege missing!\n");
         return STATUS_PRIVILEGE_NOT_HELD;
     }
 
-    /* The root handle goes with REG_APP_HIVE, which is not supported yet */
-    if (RootHandle != NULL)
+    /* The root handle is the way to an application hive, and only an application hive has one */
+    if ((RootHandle != NULL) != AppHive)
         return STATUS_INVALID_PARAMETER_7;
+    if (AppHive && Event != NULL)
+        return STATUS_INVALID_PARAMETER_5;
 
     /* Block APCs */
     KeEnterCriticalRegion();
@@ -1509,6 +1516,13 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
             ProbeForRead(SourceFile,
                          sizeof(OBJECT_ATTRIBUTES),
                          sizeof(ULONG));
+
+            /* The root handle is written after the load: a bad pointer must fail before it */
+            if (RootHandle)
+            {
+                ProbeForWrite(RootHandle, sizeof(HANDLE), sizeof(HANDLE));
+                *RootHandle = NULL;
+            }
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -1529,6 +1543,14 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
         goto Quit;
 
     /*
+     * The handle to the root of an application hive carries the attributes the caller asked for: inheritable
+     * or not, and a kernel handle only for a caller that is the kernel (the flag means nothing to user mode)
+     */
+    RootHandleAttributes = CapturedTargetKey.Attributes & OBJ_INHERIT;
+    if (PreviousMode == KernelMode)
+        RootHandleAttributes |= CapturedTargetKey.Attributes & OBJ_KERNEL_HANDLE;
+
+    /*
      * Probe and capture the source file attributes, but not the security.
      * A proper security context is built by CmLoadKey().
      */
@@ -1541,6 +1563,36 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
     {
         ReleaseCapturedObjectAttributes(&CapturedTargetKey, PreviousMode);
         goto Quit;
+    }
+
+    /*
+     * An application hive is loaded at an absolute \REGISTRY\A\<name>, one component, and nothing else
+     * is loaded at or below \REGISTRY\A (the parser refuses a link node in the wrong place as well).
+     */
+    {
+        static const UNICODE_STRING AppRoot = RTL_CONSTANT_STRING(L"\\REGISTRY\\" CMP_APP_HIVE_ROOT_NAME);
+        UNICODE_STRING Head = TargetKeyName;
+        ULONG RootChars = AppRoot.Length / sizeof(WCHAR), Chars = TargetKeyName.Length / sizeof(WCHAR), i;
+        BOOLEAN UnderApp = FALSE, OneName = FALSE;
+
+        if (!CapturedTargetKey.RootDirectory && Chars >= RootChars)
+        {
+            Head.Length = AppRoot.Length;
+            if (RtlEqualUnicodeString(&Head, &AppRoot, TRUE) &&
+                (Chars == RootChars || TargetKeyName.Buffer[RootChars] == OBJ_NAME_PATH_SEPARATOR))
+            {
+                UnderApp = TRUE;
+                OneName = Chars > RootChars + 1 && TargetKeyName.Buffer[Chars - 1] != OBJ_NAME_PATH_SEPARATOR;
+                for (i = RootChars + 1; i < Chars && OneName; i++)
+                    if (TargetKeyName.Buffer[i] == OBJ_NAME_PATH_SEPARATOR)
+                        OneName = FALSE;
+            }
+        }
+        if (AppHive ? !(UnderApp && OneName) : UnderApp)
+        {
+            Status = STATUS_ACCESS_DENIED;
+            goto Cleanup;
+        }
     }
 
     /* Make sure the target key root directory handle is a kernel handle */
@@ -1583,10 +1635,39 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
     Status = CmLoadKey(&CapturedTargetKey,
                        &CapturedSourceFile,
                        Flags,
-                       KeyBody);
+                       KeyBody,
+                       AppHive ? &PinnedHive : NULL);
 
     /* Dereference the trust key, if any */
     if (KeyBody) ObDereferenceObject(KeyBody);
+
+    /*
+     * The root handle of an application hive: a new key body of the root key control block of the hive that
+     * was just loaded (or shared), not a second look-up of the name, which could find another hive. The
+     * hive is pinned until the handle exists, and the handle keeps it loaded: it is unloaded when the last
+     * key body of it is gone, so a failure here unloads it again.
+     */
+    if (NT_SUCCESS(Status) && AppHive)
+    {
+        Status = CmOpenAppHiveRoot(PinnedHive, DesiredAccess, RootHandleAttributes, &NewRootHandle);
+        if (NT_SUCCESS(Status))
+        {
+            _SEH2_TRY
+            {
+                *RootHandle = NewRootHandle;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+                ObCloseHandle(NewRootHandle, PreviousMode);
+            }
+            _SEH2_END;
+        }
+    }
+
+    /* The hold on the hive is given back: the root handle (if any) keeps it loaded now, or nothing does */
+    if (PinnedHive && InterlockedDecrement(&PinnedHive->AppBodies) <= 1)
+        CmpAppHiveQueueUnload();
 
 Cleanup:
     /* Close the local kernel handles */
@@ -2880,6 +2961,17 @@ NtUnloadKey2(IN POBJECT_ATTRIBUTES TargetKey,
      */
     CmpLockRegistryExclusive();
     ExAcquirePushLockExclusive(&CmpLoadHiveLock);
+
+    /*
+     * An application hive is unloaded when the last key body of it is gone, and only then: nothing else
+     * unloads it, forced or not. The key body knows (the key control block of a hive that is gone must
+     * not be read for it).
+     */
+    if (KeyBody->AppHive)
+    {
+        Status = STATUS_ACCESS_DENIED;
+        goto Quit;
+    }
 
     /* Check if it's being deleted already */
     if (KeyBody->KeyControlBlock->Delete)

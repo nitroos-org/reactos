@@ -98,6 +98,7 @@ CmpInitializeHive(
     Hive->UnloadEvent = NULL;
     Hive->RootKcb = NULL;
     Hive->RootKeyBody = NULL;
+    Hive->AppBodies = 0;
     Hive->Frozen = FALSE;
     Hive->UnloadWorkItem = NULL;
     Hive->GrowOnlyMode = FALSE;

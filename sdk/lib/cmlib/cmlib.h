@@ -420,6 +420,7 @@ typedef struct _CMHIVE
 #endif
 #ifdef __REACTOS__
     PVOID RootKeyBody; // Keep-alive reference to the root key, dropped when the hive is unloaded
+    LONG AppBodies;    // Key bodies of an application hive that exist, the keep-alive one included
 #endif
 } CMHIVE, *PCMHIVE;
 

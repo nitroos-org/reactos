@@ -138,6 +138,7 @@ list(APPEND SOURCE
     NtGetNextThread.c
     NtImpersonateAnonymousToken.c
     NtKeyedEvent.c
+    NtLoadKeyEx.c
     NtLoadUnloadKey.c
     NtMapViewOfSection.c
     NtMutant.c

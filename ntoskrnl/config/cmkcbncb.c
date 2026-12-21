@@ -1083,6 +1083,18 @@ EnlistKeyBodyWithKCB(IN PCM_KEY_BODY KeyBody,
     /* Sanity check */
     ASSERT(KeyBody->KeyControlBlock != NULL);
 
+    /*
+     * An application hive counts its key bodies: it is unloaded when the last one goes (CmpDeleteKeyObject).
+     * The key body keeps the hive it was counted by: the hive is allocated until the body is gone, and the
+     * hive of a key control block that has outlived its hive must never be read.
+     */
+    KeyBody->AppHive = NULL;
+    if (CmpIsAppHiveKcb(KeyBody->KeyControlBlock))
+    {
+        KeyBody->AppHive = CONTAINING_RECORD(KeyBody->KeyControlBlock->KeyHive, CMHIVE, Hive);
+        InterlockedIncrement(&KeyBody->AppHive->AppBodies);
+    }
+
     /* Initialize the list entry */
     InitializeListHead(&KeyBody->KeyBodyList);
 
