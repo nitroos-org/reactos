@@ -2764,6 +2764,18 @@ CmUnloadKey(
     if (Flags == REG_FORCE_UNLOAD)
         CmpFlushNotifiesOnKeyBodyList(Kcb, TRUE); // Lock is already held
 
+    /* The parent's node forgets its longest subkey name once its last subkey is gone: so does its KCB */
+    if (Kcb->ParentKcb)
+    {
+        PCM_KEY_NODE ParentNode = (PCM_KEY_NODE)HvGetCell(Kcb->ParentKcb->KeyHive, Kcb->ParentKcb->KeyCell);
+
+        if (ParentNode)
+        {
+            Kcb->ParentKcb->KcbMaxNameLen = (USHORT)ParentNode->MaxNameLen;
+            HvReleaseCell(Kcb->ParentKcb->KeyHive, Kcb->ParentKcb->KeyCell);
+        }
+    }
+
     /* Clean up information we have on the subkey */
     CmpCleanUpSubKeyInfo(Kcb->ParentKcb);
 
