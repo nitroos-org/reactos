@@ -5,6 +5,9 @@
  *              procedure runs inside CreateCaret, ShowCaret and SetCaretPos, and what it does with the caret
  *              (show it, create one, move it) is what the thread has when the call returns
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ *
+ * The expectations are not measured on Windows: they are the contract of this system (which events a call
+ * sends, and what the procedure and the thread see at the show, location and create events).
  */
 
 #include "precomp.h"
