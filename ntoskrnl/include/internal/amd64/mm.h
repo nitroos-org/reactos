@@ -85,7 +85,12 @@
 #define MI_MIN_SECONDARY_COLORS                 8
 #define MI_SECONDARY_COLORS                     64
 #define MI_MAX_SECONDARY_COLORS                 1024
-#define MI_NUMBER_SYSTEM_PTES                   (22000 * 22)
+/* System PTEs, placed at the start of the 128 GB system PTE range (MM_SYSTEM_SPACE_START). A GUI thread takes
+ * MI_LARGE_STACK_SIZE / PAGE_SIZE + 1 of them for its kernel stack (49 with a 0x30000 reserve). The pool holds more
+ * GUI threads than a pool of 22000 * 22 did with 19 per thread, also when the free PTEs are split into pieces too
+ * small for a stack, and leaves at least as many free. The page tables for the whole pool are made at boot: one page
+ * per 512 PTEs (about 10.7 MB). */
+#define MI_NUMBER_SYSTEM_PTES                   (22000 * 64)
 #define MI_MAX_FREE_PAGE_LISTS                  4
 #define MI_HYPERSPACE_PTES                     (256 - 1)
 #define MI_ZERO_PTES                           (32)
