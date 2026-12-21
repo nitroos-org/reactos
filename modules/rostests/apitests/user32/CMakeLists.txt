@@ -18,6 +18,7 @@ list(APPEND SOURCE
     DibSectionStaysWithProcess.c
     CallNextHookCbtCreate.c
     CallbackResult.c
+    CaretHideCount.c
     CaretShowAtOnce.c
     LifetimeHeldBlocks.c
     LifetimeStressCrashes.c
