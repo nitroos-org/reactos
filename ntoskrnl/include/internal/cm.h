@@ -247,6 +247,10 @@ typedef struct _CM_KEY_BODY
      * the key was opened in. A relative open that names no view uses it. */
     ULONG Wow64View;
 
+    /* ReactOS specific -- set when the key body was counted by an application hive (CMHIVE::AppBodies): the
+     * hive, which stays allocated until every body counted for it is gone */
+    struct _CMHIVE *AppHive;
+
     /* ReactOS specific -- KeySetHandleTagsInformation: the tags the caller
      * set on this handle (per handle, not per key; nothing here reads them) */
     ULONG HandleTags;
@@ -492,6 +496,7 @@ typedef struct _CM_PARSE_CONTEXT
     PCMHIVE OriginatingPoint;
     BOOLEAN CheckPerflibText;
     BOOLEAN PerflibText;
+    BOOLEAN AppHiveOpen;
 } CM_PARSE_CONTEXT, *PCM_PARSE_CONTEXT;
 
 //
@@ -903,6 +908,46 @@ CmpAclStampHiveRoot(
  * its own account, SYSTEM and administrators may open or create keys in it.
  */
 #define CMHIVE_FLAG_ACL_UNCHECKED 0x20000000
+
+/*
+ * CMHIVE::Flags: an application hive, loaded with NtLoadKeyEx(REG_APP_HIVE) at
+ * \REGISTRY\A\<name>. It is reachable only through the root handle that load
+ * gives (the parser refuses a path into it for a user-mode caller), follows no
+ * symbolic link, and is unloaded when the last key body of it goes away.
+ */
+#define CMHIVE_FLAG_APP_HIVE 0x10000000
+
+#define CMP_APP_HIVE_ROOT_NAME L"A"
+
+extern HCELL_INDEX CmpAppRootCell;
+
+BOOLEAN
+NTAPI
+CmpIsAppHiveKcb(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb
+);
+
+BOOLEAN
+NTAPI
+CmpIsAppRootKcb(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb
+);
+
+VOID
+NTAPI
+CmpAppHiveQueueUnload(VOID);
+
+VOID
+NTAPI
+CmpAppHiveUnloadInit(VOID);
+
+NTSTATUS
+NTAPI
+CmOpenAppHiveRoot(
+    _In_ PCMHIVE CmHive,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ ULONG HandleAttributes,
+    _Out_ PHANDLE Handle);
 
 VOID
 NTAPI
@@ -1694,7 +1739,8 @@ CmLoadKey(
     IN POBJECT_ATTRIBUTES TargetKey,
     IN POBJECT_ATTRIBUTES SourceFile,
     IN ULONG Flags,
-    IN PCM_KEY_BODY KeyBody
+    IN PCM_KEY_BODY KeyBody,
+    OUT PCMHIVE *PinnedHive OPTIONAL
 );
 
 NTSTATUS
