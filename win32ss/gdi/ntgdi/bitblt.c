@@ -1396,6 +1396,23 @@ IntPatBlt(
             RECTL_bIntersectRect(&rcGlass, &DestRect, &pdc->rclGlass) &&
             GlassBackdropFill(pdc, psurf, &rcGlass, &psurfGlass))
         {
+            BOOL bFilled = TRUE;
+
+            /* A fill that crosses the edge of the strip of a frame is drawn as it is where it is not glass */
+            if (pdc->bGlassStrip && !RtlEqualMemory(&rcGlass, &DestRect, sizeof(RECTL)))
+            {
+                bFilled = IntEngBitBltAvoidPointer(pdc,
+                                                   &psurf->SurfObj,
+                                                   NULL,
+                                                   NULL,
+                                                   NULL,
+                                                   &DestRect,
+                                                   NULL,
+                                                   NULL,
+                                                   &pebo->BrushObject,
+                                                   &BrushOrigin,
+                                                   rop4);
+            }
             ret = IntEngBitBltAvoidPointer(pdc,
                                            &psurf->SurfObj,
                                            &psurfGlass->SurfObj,
@@ -1408,6 +1425,8 @@ IntPatBlt(
                                            &BrushOrigin,
                                            ROP4_SRCCOPY);
             GlassBlendDone(psurfGlass);
+            if (!bFilled)
+                ret = FALSE;
         }
         else
         {
