@@ -71,6 +71,70 @@ static CRITICAL_SECTION_DEBUG dlls_cs_debug =
 };
 static CRITICAL_SECTION dlls_cs = { &dlls_cs_debug, -1, 0, 0, 0, 0 };
 
+/* The blocks queued for apartment windows and host threads that have not been claimed yet */
+static struct list queued_msgs = LIST_INIT(queued_msgs);
+static CRITICAL_SECTION queued_cs;
+static CRITICAL_SECTION_DEBUG queued_cs_debug =
+{
+    0, 0, &queued_cs,
+    { &queued_cs_debug.ProcessLocksList, &queued_cs_debug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": queued_cs") }
+};
+static CRITICAL_SECTION queued_cs = { &queued_cs_debug, -1, 0, 0, 0, 0 };
+
+void queued_msg_add(struct queued_msg *queued, void *key, DWORD tid, UINT msg)
+{
+    queued->key = key;
+    queued->tid = tid;
+    queued->msg = msg;
+    EnterCriticalSection(&queued_cs);
+    list_add_tail(&queued_msgs, &queued->entry);
+    queued->queued = TRUE;
+    LeaveCriticalSection(&queued_cs);
+}
+
+BOOL queued_msg_claim(void *key, UINT msg)
+{
+    struct queued_msg *queued;
+    DWORD tid = GetCurrentThreadId();
+    BOOL found = FALSE;
+
+    EnterCriticalSection(&queued_cs);
+    LIST_FOR_EACH_ENTRY(queued, &queued_msgs, struct queued_msg, entry)
+    {
+        /* only the value of the key is compared: the block is not touched */
+        if (queued->key == key)
+        {
+            if (queued->tid == tid && queued->msg == msg)
+            {
+                list_remove(&queued->entry);
+                queued->queued = FALSE;
+                found = TRUE;
+            }
+            break;
+        }
+    }
+    LeaveCriticalSection(&queued_cs);
+    if (!found)
+        WARN("message with a block (%p) that this thread was not sent is ignored\n", key);
+    return found;
+}
+
+BOOL queued_msg_remove(struct queued_msg *queued)
+{
+    BOOL was_queued;
+
+    EnterCriticalSection(&queued_cs);
+    was_queued = queued->queued;
+    if (was_queued)
+    {
+        list_remove(&queued->entry);
+        queued->queued = FALSE;
+    }
+    LeaveCriticalSection(&queued_cs);
+    return was_queued;
+}
+
 typedef HRESULT (WINAPI *DllGetClassObjectFunc)(REFCLSID clsid, REFIID iid, void **obj);
 typedef HRESULT (WINAPI *DllCanUnloadNowFunc)(void);
 
@@ -708,6 +772,7 @@ struct host_object_params
     HRESULT hr; /* result for multi-threaded case */
     IStream *stream; /* stream that the object will be marshaled into */
     BOOL apartment_threaded; /* is the component purely apartment-threaded? */
+    struct queued_msg queued; /* the entry in the list of blocks queued for a window or thread */
 };
 
 /* Returns expanded dll path from the registry or activation context. */
@@ -878,8 +943,13 @@ static DWORD CALLBACK apartment_hostobject_thread(void *p)
         if (!msg.hwnd && (msg.message == DM_HOSTOBJECT))
         {
             struct host_object_params *obj_params = (struct host_object_params *)msg.lParam;
-            obj_params->hr = apartment_hostobject(apt, obj_params);
-            SetEvent(obj_params->event);
+
+            /* only a block that a thread of this process queued for this thread */
+            if (queued_msg_claim(obj_params, DM_HOSTOBJECT))
+            {
+                obj_params->hr = apartment_hostobject(apt, obj_params);
+                SetEvent(obj_params->event);
+            }
         }
         else
         {
@@ -976,18 +1046,28 @@ static HRESULT apartment_hostobject_in_hostapt(struct apartment *apt, BOOL multi
     if (FAILED(hr))
         return hr;
     params.apartment_threaded = !multi_threaded;
+    params.hr = S_OK;
+    /* the result and the end of the request are reported through the block, in both cases */
+    params.event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!params.event)
+    {
+        IStream_Release(params.stream);
+        return E_OUTOFMEMORY;
+    }
     if (multi_threaded)
     {
-        params.hr = S_OK;
-        params.event = CreateEventW(NULL, FALSE, FALSE, NULL);
+        queued_msg_add(&params.queued, &params, apartment_tid, DM_HOSTOBJECT);
         if (!PostThreadMessageW(apartment_tid, DM_HOSTOBJECT, 0, (LPARAM)&params))
+        {
+            queued_msg_remove(&params.queued);
             hr = E_OUTOFMEMORY;
+        }
         else
         {
             WaitForSingleObject(params.event, INFINITE);
+            queued_msg_remove(&params.queued);
             hr = params.hr;
         }
-        CloseHandle(params.event);
     }
     else
     {
@@ -997,8 +1077,22 @@ static HRESULT apartment_hostobject_in_hostapt(struct apartment *apt, BOOL multi
             hr = E_OUTOFMEMORY;
         }
         else
-            hr = SendMessageW(apartment_hwnd, DM_HOSTOBJECT, 0, (LPARAM)&params);
+        {
+            queued_msg_add(&params.queued, &params, GetWindowThreadProcessId(apartment_hwnd, NULL), DM_HOSTOBJECT);
+            SendMessageW(apartment_hwnd, DM_HOSTOBJECT, 0, (LPARAM)&params);
+            /* The return value of the send is not the result: the window may have run the block earlier, in
+             * another message, and the send may return while it still runs. A block that is still on the list was
+             * never taken. */
+            if (queued_msg_remove(&params.queued))
+                hr = E_UNEXPECTED;
+            else
+            {
+                WaitForSingleObject(params.event, INFINITE);
+                hr = params.hr;
+            }
+        }
     }
+    CloseHandle(params.event);
     if (SUCCEEDED(hr))
         hr = CoUnmarshalInterface(params.stream, riid, ppv);
     IStream_Release(params.stream);
@@ -1114,10 +1208,20 @@ static LRESULT CALLBACK apartment_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LP
     switch (msg)
     {
     case DM_EXECUTERPC:
-        rpc_execute_call((struct dispatch_params *)lParam);
+        /* only a call that a thread of this process queued for this thread */
+        if (queued_msg_claim((void *)lParam, DM_EXECUTERPC))
+            rpc_execute_call((struct dispatch_params *)lParam);
         return 0;
     case DM_HOSTOBJECT:
-        return apartment_hostobject(com_get_current_apt(), (const struct host_object_params *)lParam);
+        /* the result and the end of the request go back through the block */
+        if (queued_msg_claim((void *)lParam, DM_HOSTOBJECT))
+        {
+            struct host_object_params *obj_params = (struct host_object_params *)lParam;
+
+            obj_params->hr = apartment_hostobject(com_get_current_apt(), obj_params);
+            SetEvent(obj_params->event);
+        }
+        return 0;
     default:
         return DefWindowProcW(hWnd, msg, wParam, lParam);
     }
