@@ -448,7 +448,8 @@ MmCreateKernelStack(IN BOOLEAN GuiStack,
     if (GuiStack)
     {
         //
-        // We'll allocate 64KB stack, but only commit 12K
+        // Reserve MmLargeStackSize, commit only the top KERNEL_LARGE_STACK_COMMIT;
+        // MmGrowKernelStack commits more as nested callbacks need it
         //
         StackPtes = BYTES_TO_PAGES(MmLargeStackSize);
         StackPages = BYTES_TO_PAGES(KERNEL_LARGE_STACK_COMMIT);
