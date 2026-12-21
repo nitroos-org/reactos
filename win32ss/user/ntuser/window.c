@@ -4948,6 +4948,7 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
    PWINSTATION_OBJECT WindowStation;
    LONG_PTR OldValue;
    STYLESTRUCT Style;
+   DWORD CurStyle;
 
    ASSERT_REFS_CO(Window);
 
@@ -5104,16 +5105,20 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
                }
             }
 
-            if ((Style.styleOld ^ Style.styleNew) & WS_VISIBLE)
+            /* WM_STYLECHANGING may have changed the style again: the visible-window
+               count and the DC regions follow the style the window has at this point,
+               the message keeps the style read before it */
+            CurStyle = Window->style;
+            if ((CurStyle ^ Style.styleNew) & WS_VISIBLE)
             {
-               if (Style.styleOld & WS_VISIBLE) Window->head.pti->cVisWindows--;
+               if (CurStyle & WS_VISIBLE) Window->head.pti->cVisWindows--;
                if (Style.styleNew & WS_VISIBLE) Window->head.pti->cVisWindows++;
                /* Shown or hidden through its style: a parent-clip DC keeps the parent's region */
                Window->state2 &= ~WNDS2_HIDDENBYSWP;
             }
             Window->style = (DWORD)Style.styleNew;
             /* The visible regions of the DCs follow the style the window has now */
-            if ((Style.styleOld ^ Style.styleNew) & WS_VISIBLE)
+            if ((CurStyle ^ Style.styleNew) & WS_VISIBLE)
                DceResetActiveDCEs( Window );
 
             if (!bAlter)
