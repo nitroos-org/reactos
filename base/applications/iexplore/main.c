@@ -91,8 +91,8 @@ static BOOL is_gecko_installed(void)
     HKEY hkey;
     LONG res;
 
-    /* The version must match GECKO_VERSION in mshtml */
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Wine\\MSHTML\\2.40", 0, KEY_QUERY_VALUE, &hkey) != ERROR_SUCCESS)
+    /* The version must match GECKO_VERSION in mshtml (dll/win32/mshtml/nsiface.idl) and in appwiz (addons.c) */
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Wine\\MSHTML\\2.47.4", 0, KEY_QUERY_VALUE, &hkey) != ERROR_SUCCESS)
         return FALSE;
     res = RegQueryValueExW(hkey, L"GeckoPath", NULL, &type, (BYTE *)path, &size);
     RegCloseKey(hkey);

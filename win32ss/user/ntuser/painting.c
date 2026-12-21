@@ -1939,6 +1939,7 @@ IntBeginPaint(PWND Window, PPAINTSTRUCT Ps)
    BOOL Erase = FALSE;
    BOOL bCaretHidden;
 
+   /* TRUE only when this call counted a hide: a failed BeginPaint gives back that one and no other */
    bCaretHidden = co_UserHideCaret(Window);
 
    Window->state2 |= WNDS2_STARTPAINT;
