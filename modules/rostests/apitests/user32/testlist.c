@@ -50,9 +50,11 @@ extern void func_CallNextHookCallWnd(void);
 extern void func_DibSectionStaysWithProcess(void);
 extern void func_CallNextHookCbtCreate(void);
 extern void func_CallbackResult(void);
+extern void func_CaretHideCount(void);
 extern void func_CaretShowAtOnce(void);
 extern void func_CharFuncs(void);
 extern void func_ClassDCThreadExit(void);
+extern void func_OwnDcClipMove(void);
 extern void func_ClassRegisterContract(void);
 extern void func_ClassSmallIconCopy(void);
 extern void func_ComboDroppedControlRect(void);
@@ -397,9 +399,11 @@ const struct test winetest_testlist[] =
     { "DibSectionStaysWithProcess", func_DibSectionStaysWithProcess },
     { "CallNextHookCbtCreate", func_CallNextHookCbtCreate },
     { "CallbackResult", func_CallbackResult },
+    { "CaretHideCount", func_CaretHideCount },
     { "CaretShowAtOnce", func_CaretShowAtOnce },
     { "CharFuncs", func_CharFuncs },
     { "ClassDCThreadExit", func_ClassDCThreadExit },
+    { "OwnDcClipMove", func_OwnDcClipMove },
     { "ClassRegisterContract", func_ClassRegisterContract },
     { "ClassSmallIconCopy", func_ClassSmallIconCopy },
     { "ComboDroppedControlRect", func_ComboDroppedControlRect },

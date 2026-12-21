@@ -1501,9 +1501,11 @@ DceResetActiveDCEs(PWND Window)
                dc->ptlDCOrig.y = CurrentWindow->rcClient.top - RootY;
             }
 
+            /* The clip region of the application is kept in the coordinates of the DC, as the visible region is:
+             * it stays where it was when the origin moves (measured on Windows 10 for an own DC and a held DC after
+             * a resize and after a move of the window). Only the combined region has to be calculated again. */
             if (NULL != dc->dclevel.prgnClip)
             {
-               REGION_bOffsetRgn(dc->dclevel.prgnClip, DeltaX, DeltaY);
                dc->fs |= DC_DIRTY_RAO;
             }
             if (NULL != pDCE->hrgnClip)

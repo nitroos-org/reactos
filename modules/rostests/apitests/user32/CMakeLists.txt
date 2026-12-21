@@ -18,6 +18,7 @@ list(APPEND SOURCE
     DibSectionStaysWithProcess.c
     CallNextHookCbtCreate.c
     CallbackResult.c
+    CaretHideCount.c
     CaretShowAtOnce.c
     LifetimeHeldBlocks.c
     LifetimeStressCrashes.c
@@ -26,6 +27,7 @@ list(APPEND SOURCE
     EnableScrollBarArrows.c
     GuiThreadInfoMenu.c
     ClassDCThreadExit.c
+    OwnDcClipMove.c
     ClassRegisterContract.c
     ClassSmallIconCopy.c
     ComboDroppedControlRect.c

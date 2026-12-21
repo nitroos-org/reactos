@@ -1937,8 +1937,9 @@ IntBeginPaint(PWND Window, PPAINTSTRUCT Ps)
    RECT Rect;
    INT type;
    BOOL Erase = FALSE;
+   BOOL bCaretHidden;
 
-   co_UserHideCaret(Window);
+   bCaretHidden = co_UserHideCaret(Window);
 
    Window->state2 |= WNDS2_STARTPAINT;
    Window->state &= ~WNDS_PAINTNOTPROCESSED;
@@ -1971,6 +1972,9 @@ IntBeginPaint(PWND Window, PPAINTSTRUCT Ps)
       holds it, its storage is gone: no class, no links); there is nothing to paint then */
    if (Window->state & WNDS_DESTROYED)
    {
+      /* The callers do not call EndPaint after a failed BeginPaint: give back the hide of the caret */
+      if (bCaretHidden)
+         co_UserShowCaret(NULL);
       return NULL;
    }
 
@@ -1984,6 +1988,8 @@ IntBeginPaint(PWND Window, PPAINTSTRUCT Ps)
                           DCX_INTERSECTRGN | DCX_USESTYLE);
    if (!Ps->hdc)
    {
+      if (bCaretHidden)
+         co_UserShowCaret(NULL);
       return NULL;
    }
 

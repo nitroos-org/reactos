@@ -184,6 +184,9 @@ IntArc( DC *dc,
            return TRUE;
     }
 
+    /* A DC without a surface (the DC of a metafile, for one) draws nothing, but the call succeeds */
+    if (NULL == dc->dclevel.pSurface)
+        return TRUE;
 
     pdcattr = dc->pdcattr;
 

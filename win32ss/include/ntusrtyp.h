@@ -132,6 +132,8 @@ typedef struct _THRDCARETINFO
     SIZE Size;
     BYTE Visible;
     BYTE Showing;
+    LONG cHide;      /* HideCaret calls not yet matched by ShowCaret; CreateCaret starts at 1 */
+    LONG cHideSys;   /* hides the system does around painting, scrolling and menus */
 } THRDCARETINFO, *PTHRDCARETINFO;
 
 #endif
