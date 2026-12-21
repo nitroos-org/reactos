@@ -2242,6 +2242,8 @@ MmAlterViewAttributes(PMMSUPPORT AddressSpace,
     MmInitializeTbFlushList(&FlushList, FALSE);
     MemoryArea = MmLocateMemoryAreaByAddress(AddressSpace, BaseAddress);
     ASSERT(MemoryArea != NULL);
+    /* The address space lock is dropped below: the region change that called this keeps the view's list whole */
+    ASSERT(MemoryArea->SectionData.RegionChangeInFlight == 1);
     Segment = MemoryArea->SectionData.Segment;
     MmLockSectionSegment(Segment);
 
@@ -2606,6 +2608,15 @@ MiNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
      */
     if (MmIsDisabledPage(Process, Address))
     {
+        /*
+         * While a region change of the view runs, the regions may already say accessible for a page whose entry
+         * the change has not reached: wait for the change to end and take the fault again
+         */
+        if (MemoryArea->SectionData.RegionChangeInFlight != 0)
+        {
+            MiWaitForRegionChange(AddressSpace, MemoryArea);
+            return STATUS_MM_RESTART_OPERATION;
+        }
         return STATUS_ACCESS_VIOLATION;
     }
 
