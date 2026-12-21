@@ -146,6 +146,7 @@ list(APPEND SOURCE
     SetWindowExtEx.c
     SetWorldTransform.c
     ShapeRobustness.c
+    ShapesMetafileDC.c
     ShapeTransform.c
     StretchBlt.c
     TextTransform.c
