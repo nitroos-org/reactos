@@ -172,6 +172,7 @@ typedef struct _FONTGDI {
   struct _OUTLINETEXTMETRICW *EnumOtm;
   UINT          EnumOtmSize;
   BOOL          EnumOtmEnglish;
+  BOOLEAN       Removed; //< Set once, under the FreeType lock, when RemoveFontResourceEx removes the private font
 } FONTGDI, *PFONTGDI;
 
 /* The initialized 'Magic' value in FONTGDI */

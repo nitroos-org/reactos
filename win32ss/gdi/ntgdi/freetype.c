@@ -2848,6 +2848,9 @@ IntGdiRemoveFontResourceSingle(
             _wcsicmp(FontGDI->Filename, PathName.Buffer) == 0)
         {
             LoadId = FontEntry->LoadId;
+            /* A logical font realized to a removed private font is realized again when it is next used */
+            if (Win32Process)
+                FontGDI->Removed = TRUE;
             RemoveEntryList(&FontEntry->ListEntry);
             InsertTailList(&RemovedHead, &FontEntry->ListEntry);
             if (Head == &g_FontListHead)
@@ -7103,7 +7106,7 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
     IntLockFreeType();
     if (TextObj->Font)
     {
-        /* Not expected: the font is realized once */
+        /* Realized again because the private font it was realized to has been removed */
         FontGDI_Release(ObjToGDI(TextObj->Font, FONT));
         TextObj->Font = NULL;
     }
