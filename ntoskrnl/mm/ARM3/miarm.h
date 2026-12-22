@@ -2671,6 +2671,30 @@ MiCheckSecuredVad(
     IN ULONG ProtectionMask
 );
 
+extern CHAR MmReadWrite[32];
+
+NTSTATUS
+NTAPI
+MiCheckSecuredRanges(
+    _In_ PEPROCESS Process,
+    _In_ ULONG_PTR StartingAddress,
+    _In_ ULONG_PTR EndingAddress,
+    _In_ ULONG ProtectionMask);
+
+VOID
+NTAPI
+MiDetachSecuredRanges(
+    _In_ PEPROCESS Process);
+
+ULONG
+NTAPI
+MiQueryAddressState(
+    IN PVOID Va,
+    IN PMMVAD Vad,
+    IN PEPROCESS TargetProcess,
+    OUT PULONG ReturnedProtect,
+    OUT PVOID *NextVa);
+
 VOID
 NTAPI
 MiInsertVad(
