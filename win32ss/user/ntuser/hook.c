@@ -1600,6 +1600,18 @@ IntHookProcessLevel(PEPROCESS Process)
     return Level;
 }
 
+/* Was Hook set by the current process (its id and its creation time, so not by an earlier process of the same id)? */
+static
+BOOL
+IntHookSetByCurrentProcess(PHOOK Hook)
+{
+    ULONGLONG CreateTime = (ULONGLONG)PsGetProcessCreateTimeQuadPart(PsGetCurrentProcess());
+
+    return (Hook->InstallerProcessId == PsGetCurrentProcessId()) &&
+           (Hook->InstallerCreateTimeLow == (ULONG)CreateTime) &&
+           (Hook->InstallerCreateTimeHigh == (ULONG)(CreateTime >> 32));
+}
+
 /*
  * TRUE when the primary token of a process is that of a sandbox: an AppContainer (lowbox) token or a restricted one.
  * The code of such a process is not run in other processes: its level and user do not say what it may reach.
@@ -2155,6 +2167,7 @@ IntUnhookWindowsHook(int HookId, HOOKPROC pfnFilterProc)
     PHOOK Hook;
     PLIST_ENTRY pLastHead, pElement;
     PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    BOOL SetByOther = FALSE;
 
     if (HookId < WH_MINHOOK || WH_MAXHOOK < HookId )
     {
@@ -2176,6 +2189,13 @@ IntUnhookWindowsHook(int HookId, HOOKPROC pfnFilterProc)
 
           if (Hook->Proc == pfnFilterProc)
           {
+             /* Only a hook this process set: one another process set on this thread is not found by its procedure
+                (measured on Windows, UAC on and off: ERROR_HOOK_NOT_INSTALLED, the hook stays) */
+             if (!IntHookSetByCurrentProcess(Hook))
+             {
+                SetByOther = TRUE;
+                continue;
+             }
              if (Hook->head.pti == pti)
              {
                 IntRemoveHook(Hook);
@@ -2189,6 +2209,8 @@ IntUnhookWindowsHook(int HookId, HOOKPROC pfnFilterProc)
           }
        }
     }
+    if (SetByOther)
+       EngSetLastError(ERROR_HOOK_NOT_INSTALLED);
     return FALSE;
 }
 
@@ -2535,6 +2557,12 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
     Hook->InstallerSid = NULL;
     Hook->InstallerSession = PsGetCurrentProcessSessionId();
     Hook->InstallerLevel = IntHookProcessLevel(PsGetCurrentProcess());
+    Hook->InstallerProcessId = PsGetCurrentProcessId();
+    {
+        ULONGLONG CreateTime = (ULONGLONG)PsGetProcessCreateTimeQuadPart(PsGetCurrentProcess());
+        Hook->InstallerCreateTimeLow = (ULONG)CreateTime;
+        Hook->InstallerCreateTimeHigh = (ULONG)(CreateTime >> 32);
+    }
     Hook->InstallerFlags = IntHookProcessSandboxed(PsGetCurrentProcess()) ? HOOK_INSTALLER_SANDBOXED : 0;
     if (ptiHook->ppi == pti->ppi)
         Hook->InstallerFlags |= HOOK_INSTALLER_SAME_PROCESS;

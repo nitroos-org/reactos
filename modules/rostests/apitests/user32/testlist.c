@@ -153,6 +153,7 @@ extern void func_HookChainRecords(void);
 extern void func_KernelProcWindowText(void);
 extern void func_GlobalHookModule(void);
 extern void func_HookModuleOtherProcess(void);
+extern void func_HookUnhookByProcedure(void);
 extern void func_GlobalHookCrossChain(void);
 extern void func_GlobalHookCrossProcess(void);
 extern void func_HookDetachDestroy(void);
@@ -511,6 +512,7 @@ const struct test winetest_testlist[] =
     { "KernelProcWindowText", func_KernelProcWindowText },
     { "GlobalHookModule", func_GlobalHookModule },
     { "HookModuleOtherProcess", func_HookModuleOtherProcess },
+    { "HookUnhookByProcedure", func_HookUnhookByProcedure },
     { "GlobalHookCrossChain", func_GlobalHookCrossChain },
     { "GlobalHookCrossProcess", func_GlobalHookCrossProcess },
     { "HookDetachDestroy", func_HookDetachDestroy },

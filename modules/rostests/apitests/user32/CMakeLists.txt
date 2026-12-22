@@ -123,6 +123,7 @@ list(APPEND SOURCE
     KernelProcWindowText.c
     GlobalHookModule.c
     HookModuleOtherProcess.c
+    HookUnhookByProcedure.c
     GlobalHookCrossChain.c
     GlobalHookCrossProcess.c
     HookDetachDestroy.c
