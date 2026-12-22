@@ -7,7 +7,7 @@
  *              from DHCP. Only exit codes and the address table are looked at, not the text netsh prints. The
  *              adapter is given back to DHCP on every way out, also after a failed check. The steps stop after 20 s;
  *              the commands that give the adapter back to DHCP are never killed (a command stopped half way would leave
- *              the adapter with its fixed configuration), they have up to 25 s each, one retry, and the row ends 108 s
+ *              the adapter with its fixed configuration), they have up to 25 s each, one retry, and the row ends 140 s
  *              after its start at the latest. A good build takes under 10 s. A fixed address with a gateway keeps its
  *              default route over a restart, and a list of 33 addresses in the registry (longer than the block the
  *              first address used to be read in) survives a restart.
@@ -34,9 +34,11 @@ static BOOL Failed;
 #define STEPS_LIMIT    20000   /* ms after the start: no further step of the test begins */
 #define RUN_MAX        6000    /* ms one command of a step may take, then it is stopped */
 #define WAIT_MAX       8000    /* ms one wait for the address table may take */
+#define RESTART_DISABLE_MAX  6000   /* ms the disable of a restart may take, then it is stopped */
+#define RESTART_ENABLE_MAX   15000  /* ms the enable of a restart may take; it is never stopped, an interface left disabled has no address */
 
 /* The way back to DHCP: these commands are waited for and not stopped. Worst case after the steps: 8 + (25 + 8 + 10 + 4)
-   + (25 + 8) = 88 s, so 20 + 88 = 108 s */
+   + (25 + 8) = 88 s, so 20 + 88 = 108 s; a restart that begins before the 20 s may run 6 + 3 + 15 + 8 = 32 s longer, so 140 s */
 #define RESTORE_ENABLE_MAX  8000
 #define RESTORE_SET_MAX     25000
 #define RESTORE_RENEW_MAX   10000
@@ -132,9 +134,9 @@ static ULONG CountOf(ULONG Address)
     return Count;
 }
 
-static BOOL WaitForAddress(ULONG Address, ULONG Limit)
+static BOOL WaitForAddressMs(ULONG Address, ULONG Wait)
 {
-    ULONG Wait = Budget(Limit, WAIT_MAX), Waited;
+    ULONG Waited;
 
     for (Waited = 0; Waited < Wait; Waited += 250)
     {
@@ -143,6 +145,11 @@ static BOOL WaitForAddress(ULONG Address, ULONG Limit)
         Sleep(250);
     }
     return MaskOf(Address) != 0;
+}
+
+static BOOL WaitForAddress(ULONG Address, ULONG Limit)
+{
+    return WaitForAddressMs(Address, Budget(Limit, WAIT_MAX));
 }
 
 /* An address of the interface that is not one of the test's and not a link-local one */
@@ -230,18 +237,29 @@ static BOOL CanGo(void)
     return !Failed;
 }
 
-/* A restart of the interface: it is disabled, the table is waited for to lose the first address (up to 3 s) and it is enabled */
-static void RestartInterface(void)
+/* A restart of the interface: it is disabled, the table is waited for to lose the first address (up to 3 s) and it is enabled.
+   The enable is not subject to the time of the steps and is not stopped: it is a part of the restart, an interface that was
+   disabled and not enabled has no address (a build under load can take several seconds for the netsh command). The address is
+   then waited for up to WAIT_MAX after the enable has ended, whatever time of the steps is left. */
+static BOOL RestartInterface(void)
 {
     WCHAR Command[512];
-    ULONG Wait = Budget(STEPS_LIMIT, 3000), Waited;
+    ULONG Waited;
+    LONG Code;
 
     _snwprintf(Command, ARRAYSIZE(Command), L"netsh interface set interface name=\"%s\" admin=disabled", Name);
-    Run(Command, STEPS_LIMIT);
-    for (Waited = 0; Waited < Wait && MaskOf(FIRST); Waited += 100)
+    RunEx(Command, RESTART_DISABLE_MAX, TRUE);
+    for (Waited = 0; Waited < 3000 && MaskOf(FIRST); Waited += 100)
         Sleep(100);
     _snwprintf(Command, ARRAYSIZE(Command), L"netsh interface set interface name=\"%s\" admin=enabled", Name);
-    Run(Command, STEPS_LIMIT);
+    Code = RunEx(Command, RESTART_ENABLE_MAX, FALSE);
+    return Step(Code == 0, "the enable of the interface did not end with success in time");
+}
+
+/* After a restart: the address is on the interface again within WAIT_MAX of the end of the enable */
+static BOOL WaitAfterRestart(ULONG Address, const char *What)
+{
+    return Step(WaitForAddressMs(Address, WAIT_MAX), What);
 }
 
 /* A long list of addresses in the registry (the first one and 32 more, the most the stack takes: the list is longer than the
@@ -459,8 +477,8 @@ START_TEST(NetshAddAddress)
         }
         if (!Failed)
         {
-            RestartInterface();
-            Step(WaitForAddress(FIRST, STEPS_LIMIT), "the fixed address with a gateway did not come back after a restart");
+            if (RestartInterface())
+                WaitAfterRestart(FIRST, "the fixed address with a gateway did not come back after a restart");
         }
         if (!Failed)
         {
@@ -507,10 +525,8 @@ START_TEST(NetshAddAddress)
     /* a restart of the interface keeps both */
     if (CanGo())
     {
-        RestartInterface();
-        Step(WaitForAddress(FIRST, STEPS_LIMIT), "the fixed address did not come back after a restart");
-        if (!Failed)
-            Step(WaitForAddress(SECOND, STEPS_LIMIT) && MaskOf(SECOND) == MASK24,
+        if (RestartInterface() && WaitAfterRestart(FIRST, "the fixed address did not come back after a restart"))
+            Step(WaitForAddressMs(SECOND, WAIT_MAX) && MaskOf(SECOND) == MASK24,
                  "the added address did not come back after a restart");
     }
 
@@ -520,8 +536,8 @@ START_TEST(NetshAddAddress)
         Step(WriteLongList(), "the list of addresses could not be written to the registry");
         if (!Failed)
         {
-            RestartInterface();
-            Step(WaitForAddress(FIRST, STEPS_LIMIT), "the first address of a long list did not come back after a restart");
+            if (RestartInterface())
+                WaitAfterRestart(FIRST, "the first address of a long list did not come back after a restart");
         }
         if (!Failed)
         {
