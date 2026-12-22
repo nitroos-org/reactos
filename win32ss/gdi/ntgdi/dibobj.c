@@ -2203,7 +2203,6 @@ NtGdiCreateDIBSection(
 {
     HBITMAP hbitmap = 0;
     DC *dc;
-    BOOL bDesktopDC = FALSE;
     NTSTATUS Status = STATUS_SUCCESS;
     LPBITMAPINFO pbmiSafe;
     PVOID pvBitsSafe = NULL;
@@ -2323,55 +2322,41 @@ NtGdiCreateDIBSection(
         return NULL;
     }
 
-    /* A NULL DC, and a handle that is no DC at all, take the desktop DC (Windows 10) */
+    /* A NULL DC, and a handle that is no DC at all, take the desktop DC (Windows 10). The DC only gives the palette
+       for DIB_PAL_COLORS, and that of a new DC is the default palette, which no DC stands for: none is made here, as
+       it would take one of the GDI objects the process may have */
     dc = (hDC != 0) ? DC_LockDc(hDC) : NULL;
-    if (dc == NULL)
-    {
-        hDC = NtGdiCreateCompatibleDC(0);
-        bDesktopDC = TRUE;
-        dc = DC_LockDc(hDC);
-    }
-
+    hbitmap = DIB_CreateDIBSection(dc,
+                                   pbmiSafe,
+                                   Usage,
+                                   &pvBitsSafe,
+                                   hSection,
+                                   dwOffset,
+                                   0);
     if (dc)
-    {
-        hbitmap = DIB_CreateDIBSection(dc,
-                                       pbmiSafe,
-                                       Usage,
-                                       &pvBitsSafe,
-                                       hSection,
-                                       dwOffset,
-                                       0);
         DC_UnlockDc(dc);
 
-        /* Hand the bits pointer back to user mode under SEH */
-        if (hbitmap && Bits)
+    /* Hand the bits pointer back to user mode under SEH */
+    if (hbitmap && Bits)
+    {
+        _SEH2_TRY
         {
-            _SEH2_TRY
-            {
-                ProbeForWrite(Bits, sizeof(PVOID), 1);
-                *Bits = pvBitsSafe;
-            }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-            {
-                Status = _SEH2_GetExceptionCode();
-            }
-            _SEH2_END;
+            ProbeForWrite(Bits, sizeof(PVOID), 1);
+            *Bits = pvBitsSafe;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
 
-            if (!NT_SUCCESS(Status))
-            {
-                GreDeleteObject(hbitmap);
-                hbitmap = NULL;
-                SetLastNtError(Status);
-            }
+        if (!NT_SUCCESS(Status))
+        {
+            GreDeleteObject(hbitmap);
+            hbitmap = NULL;
+            SetLastNtError(Status);
         }
     }
-    else
-    {
-        EngSetLastError(ERROR_INVALID_HANDLE);
-    }
-
-    if (bDesktopDC)
-        NtGdiDeleteObjectApp(hDC);
 
     ExFreePoolWithTag(pbmiSafe, 'imBG');
     return hbitmap;
@@ -2740,7 +2725,8 @@ DIB_CreateDIBSection(
     if (!res)
     {
         DPRINT1("GreCreateBitmapEx failed\n");
-        EngSetLastError(ERROR_NO_SYSTEM_RESOURCES);
+        /* At the limit of GDI objects of the process Windows 10 says ERROR_INVALID_PARAMETER (measured) */
+        EngSetLastError(GDIOBJ_bProcessAtHandleQuota() ? ERROR_INVALID_PARAMETER : ERROR_NO_SYSTEM_RESOURCES);
         goto cleanup;
     }
     bmp = SURFACE_ShareLockSurface(res); // HACK
