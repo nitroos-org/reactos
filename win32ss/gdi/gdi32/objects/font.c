@@ -152,7 +152,8 @@ static LPWSTR FONT_mbtowc(HDC hdc, LPCSTR str, INT count, INT *plenW, UINT *pCP)
 /* The characters of the codes iFirstChar..iLastChar in the code page of the font selected into HDC, one WCHAR per code,
  * each code converted on its own: a code above 0xff is a double-byte character (lead byte, trail byte), a code up to
  * 0xff a single byte. *pCount is set to the number of codes, which is the number of WCHARs. A code that does not
- * convert gives 0. The caller frees the result from the process heap. */
+ * convert gives 0. NULL when the range is not valid for the code page or the code page cannot convert at all. The
+ * caller frees the result from the process heap. */
 static LPWSTR FONT_GetCharsByRangeW(HDC hdc, UINT firstChar, UINT lastChar, PINT pCount)
 {
     UINT cp = GdiGetCodePage(hdc), c;
@@ -160,6 +161,7 @@ static LPWSTR FONT_GetCharsByRangeW(HDC hdc, UINT firstChar, UINT lastChar, PINT
     BOOL dbcs = FALSE;
     LPWSTR strW;
     CHAR mb[2];
+    WCHAR wc;
 
     if (lastChar < firstChar)
         return NULL;
@@ -182,6 +184,10 @@ static LPWSTR FONT_GetCharsByRangeW(HDC hdc, UINT firstChar, UINT lastChar, PINT
             return NULL;
         break;
     }
+
+    /* The code page of the font is checked once: when it cannot convert, the call fails */
+    if (!MultiByteToWideChar(cp, 0, "a", 1, &wc, 1))
+        return NULL;
 
     count = lastChar - firstChar + 1;
     strW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, count * sizeof(WCHAR));
