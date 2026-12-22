@@ -61,6 +61,21 @@ static LONG PoolBlocks(const char *Tag)
     return Blocks;
 }
 
+/* TRUE if no page in [Low, High) is committed */
+static BOOL NoneCommitted(PUCHAR Low, PUCHAR High)
+{
+    MEMORY_BASIC_INFORMATION Mbi;
+    PUCHAR p = Low;
+
+    while (p < High)
+    {
+        if (!VirtualQuery(p, &Mbi, sizeof(Mbi)) || Mbi.State == MEM_COMMIT || !Mbi.RegionSize)
+            return FALSE;
+        p = (PUCHAR)Mbi.BaseAddress + Mbi.RegionSize;
+    }
+    return TRUE;
+}
+
 /* The data handle an lParam of MSG names in this process */
 static HGLOBAL DataOf(UINT Msg, LPARAM lParam)
 {
@@ -221,14 +236,30 @@ START_TEST(DdePeekReceiverData)
 
     /* the large WM_DDE_DATA: round 0 looks with PM_NOREMOVE first, round 1 removes at once */
     {
-        PUCHAR Bottom = (PUCHAR)((NT_TIB *)NtCurrentTeb())->StackBase - LARGE_SIZE;
-        MEMORY_BASIC_INFORMATION Mbi1 = { 0 }, Mbi2 = { 0 };
+        MEMORY_BASIC_INFORMATION Stack = { 0 };
+        PUCHAR Low, StackBottom;
+        BOOL Clear;
 
-        /* where the unpack would put the data there is nothing of this process */
-        VirtualQuery(Bottom, &Mbi1, sizeof(Mbi1));
-        VirtualQuery(Bottom - 0x2000, &Mbi2, sizeof(Mbi2));
-        if (Mbi1.State == MEM_COMMIT || Mbi2.State == MEM_COMMIT)
-            skip("memory in use %p below the stack\n", Bottom);
+        /* The unpack copies the data onto this thread's stack, upwards from at most LARGE_SIZE plus the frames of
+           PeekMessage and of the callback (well under 64 KB) below this point. Every page from there up to the
+           bottom of the stack's reservation must be uncommitted, so that the copy faults on its first byte and
+           writes nothing. When this point is less than LARGE_SIZE above address 0 (a main thread's stack can be),
+           the start of the copy falls below address 0 and the kernel's probe refuses the copy before it writes;
+           when it is less than LARGE_SIZE plus 64 KB above, the walk starts at address 0 */
+        VirtualQuery(&Stack, &Stack, sizeof(Stack));
+        StackBottom = (PUCHAR)Stack.AllocationBase;
+        if ((ULONG_PTR)&Stack <= LARGE_SIZE)
+        {
+            Low = NULL;
+            Clear = TRUE;
+        }
+        else
+        {
+            Low = (ULONG_PTR)&Stack > LARGE_SIZE + 0x10000 ? (PUCHAR)&Stack - LARGE_SIZE - 0x10000 : NULL;
+            Clear = Low < StackBottom && NoneCommitted(Low, StackBottom);
+        }
+        if (!Clear)
+            skip("committed memory between %p and the stack at %p\n", Low, StackBottom);
         for (i = 0; i < LARGE_ROUNDS && !Missing; i++)
         {
             MSG m1, m2;
@@ -236,7 +267,7 @@ START_TEST(DdePeekReceiverData)
             BOOL Got = FALSE, Small;
             UINT Flags = i == 0 ? PM_NOREMOVE : PM_REMOVE;
 
-            if (Mbi1.State == MEM_COMMIT || Mbi2.State == MEM_COMMIT)
+            if (!Clear)
             {
                 SetEvent(Next);
                 continue;
