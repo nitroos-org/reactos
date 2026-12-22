@@ -50,6 +50,52 @@ static MI_SYSTEM_PTE_FLUSH_ENTRY MiSystemPteFlushList[MI_SYSTEM_PTE_FLUSH_ENTRIE
 static ULONG MiSystemPteFlushCount;
 static ULONG MiSystemPteFlushPtes;
 
+/*
+ * PTEs set aside at boot at the start of SystemPteSpace for kernel MDL mappings
+ * of high priority (MiReserveSystemPtesForMapping), which may only use them after
+ * the free list has failed. A carved range and not a floor on the free count: the
+ * free list can be split into pieces smaller than any transfer while many PTEs
+ * are still free. Its own bitmap, under the System PTE lock.
+ */
+#define MI_MAPPING_RESERVE_PTES 4096
+static RTL_BITMAP MiMappingReserveBitmap;
+static ULONG MiMappingReserveBits[MI_MAPPING_RESERVE_PTES / 32];
+static PMMPTE MiMappingReserveStart;
+static ULONG MiMappingReservePtes;
+static ULONG MiMappingReserveMaximum;
+static ULONG MiMappingReserveHint;
+
+/* Use of the reserve, for the debugger and the debug log: PTEs in use and their highest count,
+   mappings served, and mappings refused (reserve full, or larger than one mapping may take) */
+ULONG MiMappingReserveInUse;
+ULONG MiMappingReserveHighWater;
+ULONG MiMappingReserveServed;
+ULONG MiMappingReserveRefused;
+ULONG MiMappingReserveTooLarge;
+
+#if DBG
+static ULONGLONG MiMappingReserveLastLog;
+
+/* One line of reserve use in the debug log, with the wall-clock time */
+static
+VOID
+MiLogMappingReserve(
+    _In_ PCSTR Event,
+    _In_ ULONG NumberOfPtes)
+{
+    LARGE_INTEGER SystemTime;
+    TIME_FIELDS Time;
+
+    KeQuerySystemTime(&SystemTime);
+    RtlTimeToTimeFields(&SystemTime, &Time);
+    DPRINT1("MM: mapping reserve %s (%lu PTEs) at %02u:%02u:%02u.%03u: in use %lu, high water %lu of %lu, "
+            "served %lu, refused %lu, too large %lu\n",
+            Event, NumberOfPtes, Time.Hour, Time.Minute, Time.Second, Time.Milliseconds,
+            MiMappingReserveInUse, MiMappingReserveHighWater, MiMappingReservePtes,
+            MiMappingReserveServed, MiMappingReserveRefused, MiMappingReserveTooLarge);
+}
+#endif
+
 /* PRIVATE FUNCTIONS **********************************************************/
 
 static VOID MiFlushReleasedSystemPtes(VOID);
@@ -278,6 +324,73 @@ MiReserveSystemPtes(IN ULONG NumberOfPtes,
     return PointerPte;
 }
 
+/*
+ * PTEs for a high-priority kernel MDL mapping, from the mapping reserve. Only for a
+ * caller whose MiReserveSystemPtes(SystemPteSpace) has failed. Released through
+ * MiReleaseSystemPtes like any system PTE.
+ */
+PMMPTE
+NTAPI
+MiReserveSystemPtesForMapping(IN ULONG NumberOfPtes)
+{
+    KIRQL OldIrql;
+    ULONG Index;
+#if DBG
+    BOOLEAN Log;
+#endif
+
+    ASSERT(NumberOfPtes != 0);
+
+    if (NumberOfPtes > MiMappingReserveMaximum)
+    {
+        Index = (ULONG)InterlockedIncrement((PLONG)&MiMappingReserveTooLarge);
+#if DBG
+        if (!(Index & (Index - 1)))
+            MiLogMappingReserve("refused a mapping larger than the per-mapping cap", NumberOfPtes);
+#endif
+        return NULL;
+    }
+
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueSystemSpaceLock);
+    Index = RtlFindClearBitsAndSet(&MiMappingReserveBitmap, NumberOfPtes, MiMappingReserveHint);
+    if (Index != MAXULONG)
+    {
+        MiMappingReserveHint = Index + NumberOfPtes;
+        if (MiMappingReserveHint >= MiMappingReservePtes)
+            MiMappingReserveHint = 0;
+
+        MiMappingReserveServed++;
+        MiMappingReserveInUse += NumberOfPtes;
+#if DBG
+        /* The first use, and each new high water mark in steps of 64 PTEs */
+        Log = (MiMappingReserveServed == 1) ||
+              ((MiMappingReserveInUse > MiMappingReserveHighWater) &&
+               ((MiMappingReserveInUse / 64) != (MiMappingReserveHighWater / 64)));
+#endif
+        if (MiMappingReserveInUse > MiMappingReserveHighWater)
+            MiMappingReserveHighWater = MiMappingReserveInUse;
+    }
+    else
+    {
+        MiMappingReserveRefused++;
+#if DBG
+        /* The 1st, 2nd, 4th, 8th, ... refusal */
+        Log = !(MiMappingReserveRefused & (MiMappingReserveRefused - 1));
+#endif
+    }
+    KeReleaseQueuedSpinLock(LockQueueSystemSpaceLock, OldIrql);
+
+#if DBG
+    if (Log)
+        MiLogMappingReserve((Index == MAXULONG) ? "empty" : "used", NumberOfPtes);
+#endif
+
+    if (Index == MAXULONG)
+        return NULL;
+
+    return MiMappingReserveStart + Index;
+}
+
 static
 VOID
 MiInsertFreeSystemPtes(IN PMMPTE StartingPte,
@@ -458,6 +571,44 @@ MiReleaseSystemPtes(IN PMMPTE StartingPte,
     ASSERT(StartingPte >= MmSystemPtesStart[SystemPtePoolType]);
     ASSERT(StartingPte + NumberOfPtes - 1 <= MmSystemPtesEnd[SystemPtePoolType]);
 
+    /* PTEs of the mapping reserve go back to its bitmap, flushed now: the reserve is used when the
+       system is out of PTEs, and its PTEs must be usable again as soon as they are released */
+    if ((SystemPtePoolType == SystemPteSpace) &&
+        (StartingPte < MiMappingReserveStart + MiMappingReservePtes))
+    {
+#if DBG
+        BOOLEAN Log = FALSE;
+#endif
+        /* The reserve is the start of the space (MiInitializeSystemPtes), so nothing lies below it */
+        ASSERT(StartingPte >= MiMappingReserveStart);
+        ASSERT(StartingPte + NumberOfPtes <= MiMappingReserveStart + MiMappingReservePtes);
+
+        RtlZeroMemory(StartingPte, NumberOfPtes * sizeof(MMPTE));
+        KeFlushRangeTb(MiPteToAddress(StartingPte), NumberOfPtes, TRUE);
+
+        OldIrql = KeAcquireQueuedSpinLock(LockQueueSystemSpaceLock);
+        ASSERT(RtlAreBitsSet(&MiMappingReserveBitmap,
+                             (ULONG)(StartingPte - MiMappingReserveStart),
+                             NumberOfPtes));
+        RtlClearBits(&MiMappingReserveBitmap, (ULONG)(StartingPte - MiMappingReserveStart), NumberOfPtes);
+        ASSERT(MiMappingReserveInUse >= NumberOfPtes);
+        MiMappingReserveInUse -= NumberOfPtes;
+#if DBG
+        /* Back to unused: at most one line a second */
+        if ((MiMappingReserveInUse == 0) && (KeQueryInterruptTime() - MiMappingReserveLastLog >= 10000000))
+        {
+            MiMappingReserveLastLog = KeQueryInterruptTime();
+            Log = TRUE;
+        }
+#endif
+        KeReleaseQueuedSpinLock(LockQueueSystemSpaceLock, OldIrql);
+#if DBG
+        if (Log)
+            MiLogMappingReserve("unused again", NumberOfPtes);
+#endif
+        return;
+    }
+
     /* A page must not stay cached in a TLB as uncached or write-combined while it is reused as write-back */
     for (i = 0; i < NumberOfPtes; i++)
     {
@@ -538,6 +689,26 @@ MiInitializeSystemPtes(IN PMMPTE StartingPte,
     //
     RtlZeroMemory(StartingPte, NumberOfPtes * sizeof(MMPTE));
 
+    /* Carve the mapping reserve from the start of the system PTE space: 1/16 of it, at most
+       MI_MAPPING_RESERVE_PTES. One mapping may take 1/16 of the reserve, but at least 65 PTEs
+       (a 256 KB transfer that does not start on a page boundary), as long as the reserve has them */
+    if (PoolType == SystemPteSpace)
+    {
+        MiMappingReservePtes = min(NumberOfPtes / 16, MI_MAPPING_RESERVE_PTES);
+        MiMappingReserveMaximum = min(MiMappingReservePtes, max(MiMappingReservePtes / 16, 65));
+        MiMappingReserveStart = StartingPte;
+        RtlInitializeBitMap(&MiMappingReserveBitmap, MiMappingReserveBits, MiMappingReservePtes);
+        RtlClearAllBits(&MiMappingReserveBitmap);
+        MiMappingReserveHint = 0;
+
+        StartingPte += MiMappingReservePtes;
+        NumberOfPtes -= MiMappingReservePtes;
+#if DBG
+        DPRINT1("MM: %lu system PTEs, mapping reserve %lu PTEs, at most %lu per mapping\n",
+                NumberOfPtes + MiMappingReservePtes, MiMappingReservePtes, MiMappingReserveMaximum);
+#endif
+    }
+
     //
     // Make the first entry free and link it
     //
@@ -564,9 +735,9 @@ MiInitializeSystemPtes(IN PMMPTE StartingPte,
     if (PoolType == SystemPteSpace)
     {
         //
-        // Remember how many PTEs we have
+        // Remember how many PTEs we have, the reserve included
         //
-        MmTotalSystemPtes = NumberOfPtes;
+        MmTotalSystemPtes = NumberOfPtes + MiMappingReservePtes;
     }
 }
 

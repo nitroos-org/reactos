@@ -778,6 +778,13 @@ MmMapLockedPagesSpecifyCache(IN PMDL Mdl,
         // Reserve the PTEs
         //
         PointerPte = MiReserveSystemPtes(PageCount, SystemPteSpace);
+
+        /* A high-priority mapping "must not fail unless the system is completely out of resources"
+           (the paging path): it may take the mapping reserve once the system PTEs are gone.
+           The bits above the priority value are mapping flags, not part of the priority */
+        if (!PointerPte && ((Priority & 0xFFFF) >= HighPagePriority))
+            PointerPte = MiReserveSystemPtesForMapping(PageCount);
+
         if (!PointerPte)
         {
             //
