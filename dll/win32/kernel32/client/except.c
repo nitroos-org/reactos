@@ -441,63 +441,6 @@ BasepStartCrashReporter(
     return (Status == STATUS_WAIT_0);
 }
 
-static
-DWORD
-WINAPI
-BasepCrashReporterThread(
-    _In_ PVOID Parameter)
-{
-    BOOLEAN Stopped = FALSE;
-
-    /* A fault here ends this thread only; the crashed thread waits for it */
-    _SEH2_TRY
-    {
-        Stopped = BasepStartCrashReporter(Parameter);
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        Stopped = FALSE;
-    }
-    _SEH2_END;
-    return Stopped;
-}
-
-/*
- * After a stack overflow too little stack is left to start a process: use a
- * new thread. Returns FALSE when that thread did not finish.
- */
-static
-BOOLEAN
-BasepStartCrashReporterOnThread(
-    _In_ PBASEP_CRASH_REPORT Report)
-{
-    PRTL_CRITICAL_SECTION LoaderLock = NtCurrentPeb()->LoaderLock;
-    LARGE_INTEGER Timeout;
-    HANDLE WaitHandles[2];
-    HANDLE Thread;
-    DWORD Stopped = FALSE;
-    NTSTATUS Status;
-
-    /* A new thread takes the loader lock before it runs */
-    if (LoaderLock && LoaderLock->OwningThread == NtCurrentTeb()->ClientId.UniqueThread)
-        return TRUE;
-
-    Thread = CreateThread(NULL, 0, BasepCrashReporterThread, Report, 0, NULL);
-    if (!Thread)
-        return TRUE;
-
-    Timeout.QuadPart = -11 * 60 * 10000000LL;
-    WaitHandles[0] = Thread;
-    WaitHandles[1] = Report->ReportedEvent;
-    Status = NtWaitForMultipleObjects(Report->ReportedEvent ? 2 : 1, WaitHandles, WaitAny, FALSE, &Timeout);
-    if (Status == STATUS_WAIT_1)
-        Status = NtWaitForSingleObject(Thread, FALSE, NULL);
-    if (Status == STATUS_WAIT_0)
-        GetExitCodeThread(Thread, &Stopped);
-    NtClose(Thread);
-    return (Status == STATUS_WAIT_0) && Stopped;
-}
-
 /*
  * Let drwtsn32 log the crash of this process and write its LocalDumps
  * report, then, with ShowUi, ask the user in its "has stopped working"
@@ -523,6 +466,10 @@ BasepReportUnhandledException(
 
     if (Result)
         *Result = MAXULONG;
+
+    /* No report after a stack overflow: see UnhandledExceptionFilter */
+    if (ExceptionInfo->ExceptionRecord->ExceptionCode == STATUS_STACK_OVERFLOW)
+        return TRUE;
 
     /* A CSR server must not start processes */
     if (BaseRunningInServerProcess)
@@ -555,10 +502,7 @@ BasepReportUnhandledException(
         Report.ShowUi = FALSE;
         Report.OfferDebug = FALSE;
     }
-    if (ExceptionInfo->ExceptionRecord->ExceptionCode == STATUS_STACK_OVERFLOW)
-        Stopped = BasepStartCrashReporterOnThread(&Report);
-    else
-        Stopped = BasepStartCrashReporter(&Report);
+    Stopped = BasepStartCrashReporter(&Report);
     if (Report.ReportedEvent)
         NtClose(Report.ReportedEvent);
     if (Result)
@@ -586,6 +530,9 @@ BasepReportFatalException(
     ULONG_PTR ErrorParameters[4];
     ULONG Result, ErrorResponse;
 
+    /* See UnhandledExceptionFilter: nothing is reported after a stack overflow */
+    if (ExceptionRecord->ExceptionCode == STATUS_STACK_OVERFLOW)
+        return;
     if (BasepIsGpFaultErrorBoxDisabled())
         return;
     if (!BasepReportUnhandledException(ExceptionInfo, TRUE, FALSE, &Result) ||
@@ -611,9 +558,12 @@ BasepReportFatalException(
 static
 LONG
 BasepFilterFaulted(
-    _In_ PEXCEPTION_POINTERS ExceptionInfo)
+    _In_ PEXCEPTION_POINTERS ExceptionInfo,
+    _In_ NTSTATUS OriginalCode)
 {
-    BasepReportFatalException(ExceptionInfo);
+    /* After a stack overflow the heap may be half updated: the fault of the filter is not reported */
+    if (OriginalCode != STATUS_STACK_OVERFLOW)
+        BasepReportFatalException(ExceptionInfo);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -816,7 +766,7 @@ UnhandledExceptionFilter(IN PEXCEPTION_POINTERS ExceptionInfo)
         {
             RetValue = RealFilter(ExceptionInfo);
         }
-        _SEH2_EXCEPT(BasepFilterFaulted(_SEH2_GetExceptionInformation()))
+        _SEH2_EXCEPT(BasepFilterFaulted(_SEH2_GetExceptionInformation(), ExceptionRecord->ExceptionCode))
         {
             NtTerminateProcess(NtCurrentProcess(), _SEH2_GetExceptionCode());
             RetValue = EXCEPTION_EXECUTE_HANDLER;
@@ -825,6 +775,24 @@ UnhandledExceptionFilter(IN PEXCEPTION_POINTERS ExceptionInfo)
 
         if (RetValue != EXCEPTION_CONTINUE_SEARCH)
             return RetValue;
+    }
+
+    /*
+     * The stack overflow may have happened inside the heap functions, with a
+     * heap lock held and its lists half updated. Everything below allocates
+     * from the process heap (a thread or a process for the report, the
+     * debugger's command line), waits for another thread that does, or
+     * needs more stack than is left: end the process now with the original
+     * code.
+     */
+    if (ExceptionRecord->ExceptionCode == STATUS_STACK_OVERFLOW)
+    {
+        /* A server process only ends the thread, as for every other code */
+        if (BaseRunningInServerProcess)
+            return EXCEPTION_EXECUTE_HANDLER;
+
+        NtTerminateProcess(NtCurrentProcess(), STATUS_STACK_OVERFLOW);
+        return EXCEPTION_EXECUTE_HANDLER;
     }
 
     /* ReactOS-specific: DPRINT a stack trace */
