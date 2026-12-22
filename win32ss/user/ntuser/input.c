@@ -1266,7 +1266,8 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
     msg.wParam = UserGetMouseButtonsState();
     msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
     msg.pt = gpsi->ptCursor;
-    co_MsqInsertMouseMessage(&msg, 0, 0, TRUE);
+    /* A move the system makes up: no low-level hook sees it (it is not input) */
+    co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
 
     return STATUS_SUCCESS;
 }
