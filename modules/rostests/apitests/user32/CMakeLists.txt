@@ -218,6 +218,7 @@ list(APPEND SOURCE
     RedirLowDraw.c
     RedirGlassKeep.c
     RedirGlassStrip.c
+    RedirHeldDc.c
     RedirPresent.c
     RedirScroll.c
     RedrawWindow.c

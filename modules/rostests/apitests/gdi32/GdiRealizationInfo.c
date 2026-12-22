@@ -168,6 +168,95 @@ done:
     DeleteDC(hdc);
 }
 
+/* GetObject on a font that is being selected in another thread: every new HFONT of one LOGFONT is realized once
+   and has the id of that LOGFONT in this DC state, and GetObject keeps returning its LOGFONT. The expectations are
+   ours: the relation "same LOGFONT, same id" is measured, the race is not. */
+static volatile HFONT g_RaceFont;
+static volatile LONG g_RaceStop;
+static volatile LONG g_RaceBadObject;
+
+static DWORD WINAPI GetObjectThread(PVOID Param)
+{
+    LOGFONTW lf;
+    HFONT hFont;
+
+    UNREFERENCED_PARAMETER(Param);
+    while (!g_RaceStop)
+    {
+        hFont = g_RaceFont;
+        if (!hFont)
+            continue;
+        memset(&lf, 0, sizeof(lf));
+        /* the handle may be deleted meanwhile: only a full answer is checked */
+        if (GetObjectW(hFont, sizeof(lf), &lf) == sizeof(lf) && hFont == g_RaceFont &&
+            (lf.lfHeight != -16 || wcscmp(lf.lfFaceName, L"Arial")))
+        {
+            InterlockedIncrement(&g_RaceBadObject);
+        }
+    }
+    return 0;
+}
+
+static void TestRealizeWhileGetObject(void)
+{
+    HDC hdc = CreateCompatibleDC(NULL);
+    HFONT hFont, hOld;
+    HANDLE hThread;
+    REALIZATIONINFO First, Info;
+    UINT i, Diff = 0, Failed = 0;
+
+    ok(hdc != NULL, "CreateCompatibleDC failed: %lu\n", GetLastError());
+    if (!hdc)
+        return;
+    hFont = SelectFace(hdc, L"Arial", -16, &hOld);
+    if (!hFont || !Realization(hdc, &First))
+    {
+        SelectObject(hdc, hOld);
+        if (hFont)
+            DeleteObject(hFont);
+        DeleteDC(hdc);
+        return;
+    }
+    SelectObject(hdc, hOld);
+    DeleteObject(hFont);
+
+    g_RaceStop = 0;
+    g_RaceBadObject = 0;
+    hThread = CreateThread(NULL, 0, GetObjectThread, NULL, 0, NULL);
+    ok(hThread != NULL, "CreateThread failed: %lu\n", GetLastError());
+    for (i = 0; i < 300; i++)
+    {
+        hFont = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                            CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH, L"Arial");
+        if (!hFont)
+        {
+            Failed++;
+            continue;
+        }
+        g_RaceFont = hFont;
+        hOld = SelectObject(hdc, hFont);
+        if (!g_pfnRealizationInfo(hdc, &Info))
+            Failed++;
+        else if (Info.iUniq != First.iUniq)
+            Diff++;
+        if (g_pfnRealizationInfo(hdc, &Info) && Info.iUniq != First.iUniq)
+            Diff++;
+        SelectObject(hdc, hOld);
+        g_RaceFont = NULL;
+        DeleteObject(hFont);
+    }
+    g_RaceStop = 1;
+    if (hThread)
+    {
+        ok(WaitForSingleObject(hThread, 10000) == WAIT_OBJECT_0, "the GetObject thread did not end\n");
+        CloseHandle(hThread);
+    }
+    ok(Failed == 0, "%u fonts were not made or not realized\n", Failed);
+    ok(Diff == 0, "%u answers had another id than the first font of the same LOGFONT (%lu)\n", Diff, First.iUniq);
+    ok(g_RaceBadObject == 0, "GetObject returned another LOGFONT %ld times\n", g_RaceBadObject);
+    DeleteDC(hdc);
+}
+
 START_TEST(GdiRealizationInfo)
 {
     static const PCWSTR Faces[] = { L"Arial", L"Times New Roman", L"Courier New", L"Tahoma" };
@@ -255,4 +344,5 @@ START_TEST(GdiRealizationInfo)
     DeleteDC(hdc);
 
     TestRealizationKey();
+    TestRealizeWhileGetObject();
 }

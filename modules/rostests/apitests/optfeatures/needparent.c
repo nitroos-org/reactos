@@ -2,7 +2,8 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Starts optfeatures /need:wine-gecko as its child, writes the child's process id to the file named on
- *              the command line and ends with the child's exit code
+ *              the command line and ends with the child's exit code; ends the child itself when the file cannot be
+ *              written or the child is still running after 60 seconds
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -32,16 +33,30 @@ int wmain(int argc, WCHAR **argv)
         return 103;
 
     File = CreateFileW(argv[1], GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    if (File != INVALID_HANDLE_VALUE)
+    if (File == INVALID_HANDLE_VALUE)
     {
-        _snprintf(Pid, sizeof(Pid) - 1, "%lu", Pi.dwProcessId);
-        Pid[sizeof(Pid) - 1] = 0;
-        WriteFile(File, Pid, (DWORD)strlen(Pid), &Written, NULL);
-        CloseHandle(File);
+        /* Nobody can find the child to close its box */
+        TerminateProcess(Pi.hProcess, 1);
+        CloseHandle(Pi.hProcess);
+        CloseHandle(Pi.hThread);
+        return 104;
     }
+    _snprintf(Pid, sizeof(Pid) - 1, "%lu", Pi.dwProcessId);
+    Pid[sizeof(Pid) - 1] = 0;
+    if (!WriteFile(File, Pid, (DWORD)strlen(Pid), &Written, NULL) || Written != strlen(Pid))
+    {
+        CloseHandle(File);
+        TerminateProcess(Pi.hProcess, 1);
+        CloseHandle(Pi.hProcess);
+        CloseHandle(Pi.hThread);
+        return 104;
+    }
+    CloseHandle(File);
 
     if (WaitForSingleObject(Pi.hProcess, 60000) == WAIT_OBJECT_0)
         GetExitCodeProcess(Pi.hProcess, &ExitCode);
+    else
+        TerminateProcess(Pi.hProcess, 1);
     CloseHandle(Pi.hProcess);
     CloseHandle(Pi.hThread);
     return (int)ExitCode;

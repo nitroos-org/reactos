@@ -7899,7 +7899,9 @@ ftGdiGetFontRealization(
 {
     REALIZATION_INFO ri;
 
-    /* A realized font keeps a bare pointer; a font that was removed since is gone, so check under the lock */
+    /* The logical font holds a counted reference of the font it is realized to, so the font stays valid even after
+       it is removed. A font that is no longer linked (removed since it was realized) is refused all the same: that
+       is a choice of what the call reports, not a guard of the font's lifetime. Checked under the lock. */
     IntLockFreeType();
     if (!FontGDI || !IntIsFontLinked(FontGDI))
     {
