@@ -2626,6 +2626,15 @@ co_WinPosSetWindowPosEx(
          co_IntShellHookNotify(HSHELL_WINDOWDESTROYED, (WPARAM)UserHMGetHandle(Window), 0);
       }
 
+      /* The shell hook was called synchronously and can destroy the window: no state of it is changed then */
+      if (!IntIsWindow(WinPos.hwnd))
+      {
+         UserFreeRegionCo(&VisBefore, &HeldVisBefore);
+         UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
+         EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+         return FALSE;
+      }
+
       Window->style &= ~WS_VISIBLE; //IntSetStyle( Window, 0, WS_VISIBLE );
       /* A parent-clip DC of the window has an empty visible region until the window is shown again */
       Window->state2 |= WNDS2_HIDDENBYSWP;
@@ -2658,6 +2667,15 @@ co_WinPosSetWindowPosEx(
             if (!(WinPos.flags & SWP_NOACTIVATE))
                UpdateShellHook(Window);
          }
+      }
+
+      /* The shell hook was called synchronously and can destroy the window: no state of it is changed then */
+      if (!IntIsWindow(WinPos.hwnd))
+      {
+         UserFreeRegionCo(&VisBefore, &HeldVisBefore);
+         UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
+         EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+         return FALSE;
       }
 
       Window->style |= WS_VISIBLE; //IntSetStyle( Window, WS_VISIBLE, 0 );
