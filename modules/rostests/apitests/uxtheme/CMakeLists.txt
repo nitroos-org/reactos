@@ -1,8 +1,10 @@
 
 list(APPEND SOURCE
     CloseThemeData.c
+    CompositedWindowClass.c
     DrawThemeParentBackground.c
     DrawThemeParentBackgroundEx.c
+    DrawThemeTextEx.c
     GetThemeParseErrorInfo.c
     IsCompositionActive.c
     OpenThemeDataEx.c
