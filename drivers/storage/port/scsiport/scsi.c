@@ -192,6 +192,33 @@ ScsiPortDispatchScsi(
         case SRB_FUNCTION_EXECUTE_SCSI:
         case SRB_FUNCTION_IO_CONTROL:
             DPRINT("  SRB_FUNCTION_EXECUTE_SCSI or SRB_FUNCTION_IO_CONTROL\n");
+
+            /* A miniport that works on the data through a system address gets the buffer mapped here, while the
+               request can still be failed: ScsiPortStartIo needs the mapping and can no longer fail the request
+               by then. Without system address space the request fails with insufficient resources; for a read
+               or write, classpnp then retries it in one-page pieces. */
+            if (portExt->MapBuffers &&
+                (Srb->SrbFlags & SRB_FLAGS_UNSPECIFIED_DIRECTION) &&
+                Irp->MdlAddress &&
+                !MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority))
+            {
+                /* A bypass request is the one the LUN waits for (the port's own REQUEST SENSE): failing it before
+                   it starts must leave the LUN able to start its next request, as starting it would have */
+                if (Srb->SrbFlags & SRB_FLAGS_BYPASS_FROZEN_QUEUE)
+                {
+                    KeAcquireSpinLock(&portExt->SpinLock, &Irql);
+                    lunExt->Flags &= ~LUNEX_NEED_REQUEST_SENSE;
+                    KeReleaseSpinLock(&portExt->SpinLock, Irql);
+                }
+
+                Srb->SrbStatus = SRB_STATUS_INTERNAL_ERROR;
+                Srb->InternalStatus = STATUS_INSUFFICIENT_RESOURCES;
+                Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
+                Irp->IoStatus.Information = 0;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                return STATUS_INSUFFICIENT_RESOURCES;
+            }
+
             /* Mark IRP as pending in all cases */
             IoMarkIrpPending(Irp);
 
@@ -1720,8 +1747,10 @@ ScsiPortStartIo(
 
         if (DeviceExtension->MapBuffers)
         {
-            /* Calculate offset within DataBuffer */
-            SrbInfo->DataOffset = MmGetSystemAddressForMdl(Irp->MdlAddress);
+            /* Calculate offset within DataBuffer. ScsiPortDispatchScsi mapped the MDL (or failed the request), so
+               this only reads the mapping */
+            SrbInfo->DataOffset = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
+            ASSERT(SrbInfo->DataOffset != NULL);
             Srb->DataBuffer = SrbInfo->DataOffset +
                 (ULONG)((PUCHAR)Srb->DataBuffer -
                 (PUCHAR)MmGetMdlVirtualAddress(Irp->MdlAddress));
