@@ -123,6 +123,7 @@ list(APPEND SOURCE
     GlobalHookCrossChain.c
     GlobalHookCrossProcess.c
     HookDetachDestroy.c
+    HiliteMenuItemCommand.c
     HungWindow.c
     WindowMoveSubtree.c
     WindowNestingLimit.c
