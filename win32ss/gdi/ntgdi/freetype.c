@@ -6957,10 +6957,6 @@ IntAddNameFromFamInfo(LPWSTR psz, FONTFAMILYINFO *FamInfo)
     }
 }
 
-/* Counter of the realization ids handed out by NtGdiGetRealizationInfo and NtGdiGetFontRealizationInfo: counts up from 1,
-   skips 0 and starts over after 2^32 - 1 realizations */
-static LONG g_lRealizationId = 0;
-
 NTSTATUS
 FASTCALL
 TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
@@ -7101,10 +7097,6 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
         // Need hdev, when freetype is loaded need to create DEVOBJ for
         // Consumer and Producer.
         TextObj->Font->iUniq = 1; // Now it can be cached.
-        do
-        {
-            TextObj->iRealization = (ULONG)InterlockedIncrement(&g_lRealizationId);
-        } while (TextObj->iRealization == 0);
         IntFontType(FontGdi);
         FontGdi->flType = TextObj->Font->flFontType;
         /* The requested style stays in TextObj->logfont: FillTM reads it from there per realization */
@@ -7401,8 +7393,189 @@ ftGdiRealizationInfo(PFONTGDI Font, PREALIZATION_INFO Info)
         Info->iTechnology = RI_TECH_BITMAP;
     else
         Info->iTechnology = RI_TECH_FIXED;
+    /* Bit 0x100 is set for every font, as Windows does */
+    Info->iTechnology |= 0x100;
     Info->iUniq = Font->FontObj.iUniq;
     Info->dwUnknown = Font->InstanceId;
+    return TRUE;
+}
+
+/*
+ * Realization ids, reported by GdiRealizationInfo and GetFontRealizationInfo (cache_num), which applications use as the
+ * key of their own caches of font data and metrics. One id per realization: the face (its instance id), the size and
+ * style asked for in the LOGFONT, and the world-to-device scaling of the DC. Two logical fonts with the same LOGFONT in
+ * the same DC state share an id; another size or scaling gets another one; the id of a realization stays the same while
+ * its entry lives.
+ *
+ * Each process has a table of its own, made on first use and freed when the process ends; ids are unique within the
+ * process. The table holds REALIZATION_ID_SLOTS entries. An entry dies when the table is full and a realization that is not in
+ * it is asked for: the entry used least recently is given to the new one, and the old realization gets a new id if it
+ * is asked for again. Ids come from a counter: never 0, never one that an entry holds, nothing derived from an address.
+ * Everything here runs under the FreeType lock.
+ */
+#define REALIZATION_ID_SLOTS 256
+
+typedef struct _REALIZATION_KEY
+{
+    ULONG InstanceId;
+    LONG lfHeight;
+    LONG lfWidth;
+    LONG lfEscapement;
+    LONG lfOrientation;
+    LONG lfWeight;
+    ULONG lfItalic;
+    FLOATOBJ efM11;
+    FLOATOBJ efM12;
+    FLOATOBJ efM21;
+    FLOATOBJ efM22;
+} REALIZATION_KEY;
+
+typedef struct _REALIZATION_SLOT
+{
+    REALIZATION_KEY Key;
+    ULONG Id;           /* 0: free */
+    ULONG LastUse;
+} REALIZATION_SLOT;
+
+typedef struct _REALIZATION_TABLE
+{
+    REALIZATION_SLOT Slots[REALIZATION_ID_SLOTS];
+    ULONG LastId;
+    ULONG Use;
+} REALIZATION_TABLE;
+
+static BOOL
+IntRealizationIdInUse(_In_ const REALIZATION_TABLE *Table, _In_ ULONG Id)
+{
+    ULONG i;
+
+    for (i = 0; i < REALIZATION_ID_SLOTS; ++i)
+    {
+        if (Table->Slots[i].Id == Id)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* Frees the realization ids of a process that is ending */
+VOID
+FASTCALL
+IntGdiCleanupRealizationIdsForProcess(_Inout_ PPROCESSINFO Win32Process)
+{
+    REALIZATION_TABLE *Table;
+
+    IntLockFreeType();
+    Table = Win32Process->pRealizationTable;
+    Win32Process->pRealizationTable = NULL;
+    IntUnLockFreeType();
+
+    if (Table)
+        ExFreePoolWithTag(Table, GDITAG_RFONT);
+}
+
+/* The id of a realization in the table of the calling process; 0 if the process has no table and none can be made */
+static ULONG
+IntGetRealizationId(
+    _In_ const FONTGDI *FontGDI,
+    _In_ const LOGFONTW *LogFont,
+    _In_ const MATRIX *pmx)
+{
+    PPROCESSINFO Win32Process = PsGetCurrentProcessWin32Process();
+    REALIZATION_TABLE *Table;
+    REALIZATION_KEY Key;
+    REALIZATION_SLOT *Slot, *Victim = NULL;
+    ULONG i, Id;
+
+    ASSERT_FREETYPE_LOCK_HELD();
+
+    if (!Win32Process)
+        return 0;
+    Table = Win32Process->pRealizationTable;
+    if (!Table)
+    {
+        Table = ExAllocatePoolZero(PagedPool, sizeof(*Table), GDITAG_RFONT);
+        if (!Table)
+            return 0;
+        Win32Process->pRealizationTable = Table;
+    }
+
+    /* Zeroed first: keys are compared byte for byte */
+    RtlZeroMemory(&Key, sizeof(Key));
+    Key.InstanceId = FontGDI->InstanceId;
+    Key.lfHeight = LogFont->lfHeight;
+    Key.lfWidth = LogFont->lfWidth;
+    Key.lfEscapement = LogFont->lfEscapement;
+    Key.lfOrientation = LogFont->lfOrientation;
+    Key.lfWeight = LogFont->lfWeight;
+    Key.lfItalic = LogFont->lfItalic;
+    Key.efM11 = pmx->efM11;
+    Key.efM12 = pmx->efM12;
+    Key.efM21 = pmx->efM21;
+    Key.efM22 = pmx->efM22;
+
+    ++Table->Use;
+    for (i = 0; i < REALIZATION_ID_SLOTS; ++i)
+    {
+        Slot = &Table->Slots[i];
+        if (Slot->Id == 0)
+        {
+            if (!Victim || Victim->Id != 0)
+                Victim = Slot;
+            continue;
+        }
+        if (RtlEqualMemory(&Slot->Key, &Key, sizeof(Key)))
+        {
+            Slot->LastUse = Table->Use;
+            return Slot->Id;
+        }
+        /* The least recently used entry, unless a free one was found */
+        if (!Victim ||
+            (Victim->Id != 0 && Table->Use - Slot->LastUse > Table->Use - Victim->LastUse))
+        {
+            Victim = Slot;
+        }
+    }
+
+    Victim->Id = 0;
+    do
+    {
+        Id = ++Table->LastId;
+    } while (Id == 0 || IntRealizationIdInUse(Table, Id));
+    Victim->Key = Key;
+    Victim->Id = Id;
+    Victim->LastUse = Table->Use;
+    return Id;
+}
+
+/* The realization info of a font that the caller holds through its locked logical font. The logical font holds a
+   reference of the font, so the font stays even when it is removed meanwhile; it is read under the FreeType lock. */
+BOOL
+FASTCALL
+ftGdiGetRealizationInfo(
+    _In_ PFONTGDI FontGDI,
+    _In_ const LOGFONTW *LogFont,
+    _In_ const MATRIX *pmx,
+    _Out_ PREALIZATION_INFO Info)
+{
+    ULONG Id;
+
+    if (!FontGDI)
+    {
+        EngSetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    IntLockFreeType();
+    Id = IntGetRealizationId(FontGDI, LogFont, pmx);
+    if (Id == 0)
+    {
+        IntUnLockFreeType();
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    ftGdiRealizationInfo(FontGDI, Info);
+    Info->iUniq = Id;
+    IntUnLockFreeType();
     return TRUE;
 }
 
@@ -7721,7 +7894,7 @@ FASTCALL
 ftGdiGetFontRealization(
     _In_ PFONTGDI FontGDI,
     _In_ const LOGFONTW *LogFont,
-    _In_ ULONG iRealization,
+    _In_ const MATRIX *pmx,
     _Out_ PFONT_REALIZATION_INFO Info)
 {
     REALIZATION_INFO ri;
@@ -7735,9 +7908,15 @@ ftGdiGetFontRealization(
         return FALSE;
     }
 
+    Info->cache_num = IntGetRealizationId(FontGDI, LogFont, pmx);
+    if (Info->cache_num == 0)
+    {
+        IntUnLockFreeType();
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
     ftGdiRealizationInfo(FontGDI, &ri);
     Info->flags = ri.iTechnology;
-    Info->cache_num = iRealization;
     Info->instance_id = FontGDI->InstanceId;
     Info->file_count = 1;
     Info->face_index = (WORD)(FontGDI->SharedFace->Face->face_index & 0xFFFF);

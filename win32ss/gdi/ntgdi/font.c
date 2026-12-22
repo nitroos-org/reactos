@@ -311,11 +311,19 @@ FontGetObject(
         NTSTATUS Status;
         DPRINT("FontGetObject font not initialized!\n");
 
-        Status = TextIntRealizeFont(plfont->BaseObject.hHmgr, plfont);
-        if (!NT_SUCCESS(Status))
+        /* Realized under the font's lock, as every other realization is; the first one to get the lock realizes it */
+        KeEnterCriticalRegion();
+        ExAcquirePushLockExclusive(&plfont->lock);
+        if (!(plfont->fl & TEXTOBJECT_INIT))
         {
-            DPRINT1("FontGetObject(TextIntRealizeFont) Status = 0x%lx\n", Status);
+            Status = TextIntRealizeFont(plfont->BaseObject.hHmgr, plfont);
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("FontGetObject(TextIntRealizeFont) Status = 0x%lx\n", Status);
+            }
         }
+        ExReleasePushLockExclusive(&plfont->lock);
+        KeLeaveCriticalRegion();
     }
 
     /* If buffer is NULL, only the size is requested */
@@ -1255,6 +1263,7 @@ NtGdiGetRealizationInfo(
   BOOL Ret = FALSE;
   INT i = 0;
   REALIZATION_INFO ri;
+  MATRIX mxWorldToDevice;
 
   pDc = DC_LockDc(hdc);
   if (!pDc)
@@ -1263,6 +1272,7 @@ NtGdiGetRealizationInfo(
      return 0;
   }
   pdcattr = pDc->pdcattr;
+  mxWorldToDevice = *DC_pmxWorldToDevice(pDc);
   pTextObj = RealizeFontInit(pdcattr->hlfntNew);
   DC_UnlockDc(pDc);
   if (pTextObj == NULL)
@@ -1274,9 +1284,7 @@ NtGdiGetRealizationInfo(
 
   /* The realization stays locked, and with it the font it holds, while the font is read */
   pFontGdi = ObjToGDI(pTextObj->Font, FONT);
-  Ret = ftGdiRealizationInfo(pFontGdi, &ri);
-  /* The id of this realization, not the constant of the face */
-  ri.iUniq = pTextObj->iRealization;
+  Ret = ftGdiGetRealizationInfo(pFontGdi, &pTextObj->logfont.elfEnumLogfontEx.elfLogFont, &mxWorldToDevice, &ri);
   TEXTOBJ_UnlockText(pTextObj);
   if (Ret)
   {
@@ -1427,6 +1435,7 @@ NtGdiGetFontRealizationInfo(
     PTEXTOBJ pTextObj;
     PFONTGDI pFontGdi;
     LOGFONTW LogFont;
+    MATRIX mxWorldToDevice;
     FONT_REALIZATION_INFO Fri;
     DWORD cbInfo = 0;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -1461,6 +1470,7 @@ NtGdiGetFontRealizationInfo(
         return FALSE;
     }
 
+    mxWorldToDevice = *DC_pmxWorldToDevice(pDc);
     pTextObj = RealizeFontInit(pDc->pdcattr->hlfntNew);
     DC_UnlockDc(pDc);
     if (!pTextObj)
@@ -1473,7 +1483,7 @@ NtGdiGetFontRealizationInfo(
     pFontGdi = ObjToGDI(pTextObj->Font, FONT);
     LogFont = pTextObj->logfont.elfEnumLogfontEx.elfLogFont;
     RtlZeroMemory(&Fri, sizeof(Fri));
-    Ret = ftGdiGetFontRealization(pFontGdi, &LogFont, pTextObj->iRealization, &Fri);
+    Ret = ftGdiGetFontRealization(pFontGdi, &LogFont, &mxWorldToDevice, &Fri);
     TEXTOBJ_UnlockText(pTextObj);
     if (!Ret)
         return FALSE;

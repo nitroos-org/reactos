@@ -69,10 +69,6 @@ typedef struct _LFONT
 // Fixed:
    ENUMLOGFONTEXDVW logfont;
    EX_PUSH_LOCK lock;
-   /* Identifies this realization to callers of GdiRealizationInfo and GetFontRealizationInfo, who key their own
-      font caches on it: assigned from a counter when the logical font is realized (never 0, the counter wraps after
-      2^32 - 1 realizations), not an address */
-   ULONG iRealization;
 } TEXTOBJ, *PTEXTOBJ, LFONT, *PLFONT;
 
 /*  Internal interface  */
@@ -125,6 +121,7 @@ ULONG FASTCALL FontGetObject(PTEXTOBJ TextObj, ULONG Count, PVOID Buffer);
 VOID FASTCALL IntLoadSystemFonts(VOID);
 BOOL FASTCALL IntLoadFontsInRegistry(VOID);
 VOID FASTCALL IntGdiCleanupPrivateFontsForProcess(VOID);
+VOID FASTCALL IntGdiCleanupRealizationIdsForProcess(PPROCESSINFO Win32Process);
 INT FASTCALL IntGdiAddFontResourceEx(
     _In_ PCUNICODE_STRING FileName,
     _In_ DWORD cFiles,
@@ -163,9 +160,10 @@ DWORD FASTCALL ftGetFontUnicodeRanges(PFONTGDI, PGLYPHSET);
 DWORD FASTCALL ftGdiGetFontData(PFONTGDI,DWORD,DWORD,PVOID,DWORD);
 BOOL FASTCALL IntGdiGetFontResourceInfo(PUNICODE_STRING,PVOID,DWORD*,DWORD);
 BOOL FASTCALL ftGdiRealizationInfo(PFONTGDI,PREALIZATION_INFO);
+BOOL FASTCALL ftGdiGetRealizationInfo(PFONTGDI FontGDI, const LOGFONTW *LogFont, const MATRIX *pmx, PREALIZATION_INFO Info);
 BOOL FASTCALL ftGdiGetFontFileInfo(ULONG InstanceId, ULONG FileIndex, PFONT_FILE_INFO *ppInfo, PSIZE_T pcbInfo);
 BOOL FASTCALL ftGdiGetFontFileData(ULONG InstanceId, ULONG FileIndex, ULONGLONG Offset, PVOID pvBuf, SIZE_T cjBuf);
-BOOL FASTCALL ftGdiGetFontRealization(PFONTGDI FontGDI, const LOGFONTW *LogFont, ULONG iRealization, PFONT_REALIZATION_INFO Info);
+BOOL FASTCALL ftGdiGetFontRealization(PFONTGDI FontGDI, const LOGFONTW *LogFont, const MATRIX *pmx, PFONT_REALIZATION_INFO Info);
 DWORD FASTCALL ftGdiGetKerningPairs(PTEXTOBJ,DWORD,LPKERNINGPAIR);
 BOOL
 APIENTRY

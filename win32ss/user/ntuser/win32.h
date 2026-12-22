@@ -364,6 +364,8 @@ typedef struct _PROCESSINFO
     LIST_ENTRY PrivateFontListHead;
     LIST_ENTRY PrivateMemFontListHead;
     UINT PrivateMemFontHandleCount;
+    /* Realization ids of the fonts of this process, under the FreeType lock */
+    struct _REALIZATION_TABLE *pRealizationTable;
 
     FAST_MUTEX DriverObjListLock;
     LIST_ENTRY DriverObjListHead;
