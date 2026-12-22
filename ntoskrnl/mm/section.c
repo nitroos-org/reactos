@@ -5033,10 +5033,10 @@ MmMapViewOfSegment(
          * fault takes place, the access fault handler sets the page protection
          * to these values for the newly copied pages
          */
-        if (Protect == PAGE_WRITECOPY)
-            Protect = PAGE_READWRITE;
-        else if (Protect == PAGE_EXECUTE_WRITECOPY)
-            Protect = PAGE_EXECUTE_READWRITE;
+        if ((Protect & ~PAGE_GUARD) == PAGE_WRITECOPY)
+            Protect = PAGE_READWRITE | (Protect & PAGE_GUARD);
+        else if ((Protect & ~PAGE_GUARD) == PAGE_EXECUTE_WRITECOPY)
+            Protect = PAGE_EXECUTE_READWRITE | (Protect & PAGE_GUARD);
     }
 
     if (*BaseAddress == NULL)
@@ -5875,7 +5875,10 @@ MiMapViewOfSection(
 
     ASSERT(Process);
 
-    if (!Protect || Protect & ~PAGE_FLAGS_VALID_FOR_SECTION)
+    /* A view can be mapped with a guard on its pages (it is lifted by the first touch); not on no access */
+    if (!(Protect & ~PAGE_GUARD) ||
+        (Protect & ~(PAGE_FLAGS_VALID_FOR_SECTION | PAGE_GUARD)) ||
+        ((Protect & PAGE_GUARD) && (Protect & (PAGE_NOACCESS | PAGE_NOCACHE | PAGE_WRITECOMBINE))))
     {
         return STATUS_INVALID_PAGE_PROTECTION;
     }
