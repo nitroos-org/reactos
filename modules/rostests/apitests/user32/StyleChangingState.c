@@ -1,7 +1,8 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     A thread that destroyed a hidden window still activates its next window; SetWindowLong(GWL_STYLE) when
+ * PURPOSE:     A thread that destroyed a hidden window still activates its next window and takes the foreground like a
+ *              thread that did not; SetWindowLong(GWL_STYLE) when
  *              WM_STYLECHANGING minimizes the window or takes WS_CHILD out of the new style (traced only)
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
@@ -83,6 +84,96 @@ static DWORD WINAPI CountThread(PVOID Param)
     return 0;
 }
 
+/* Two threads that differ only in one hidden window created and destroyed first run the same sequence: activate an
+   own hidden window, the main thread takes the foreground back, activate a second own hidden window. Both must end
+   the same way, whatever that is. */
+static HWND g_hwndMain;
+static HANDLE g_hStepDone, g_hGo;
+
+typedef struct _ACTIVATION_RESULT
+{
+    int Foreground; /* 0 the second window, 1 the main window, 2 another window or none */
+    BOOL Active;    /* the second window is the active window */
+} ACTIVATION_RESULT;
+
+static DWORD WINAPI ActivationThread(PVOID Param)
+{
+    ACTIVATION_RESULT *Result = Param;
+    HWND hwnd1, hwnd2, hwndFg;
+
+    if (Result->Foreground)
+        DestroyWindow(MakeWindow(WS_OVERLAPPEDWINDOW, NULL));
+    hwnd1 = MakeWindow(WS_OVERLAPPEDWINDOW, NULL);
+    hwnd2 = MakeWindow(WS_OVERLAPPEDWINDOW, NULL);
+    SetActiveWindow(hwnd1);
+    SetEvent(g_hStepDone);
+    WaitForSingleObject(g_hGo, 10000);
+    SetActiveWindow(hwnd2);
+    hwndFg = GetForegroundWindow();
+    Result->Foreground = hwndFg == hwnd2 ? 0 : hwndFg == g_hwndMain ? 1 : 2;
+    Result->Active = GetActiveWindow() == hwnd2;
+    DestroyWindow(hwnd1);
+    DestroyWindow(hwnd2);
+    return 0;
+}
+
+static void WaitPumping(HANDLE hObject)
+{
+    while (MsgWaitForMultipleObjects(1, &hObject, FALSE, 10000, QS_ALLINPUT) == WAIT_OBJECT_0 + 1)
+        Pump();
+}
+
+static BOOL RunActivation(BOOL HiddenFirst, ACTIVATION_RESULT *Result)
+{
+    HANDLE hThread;
+    BOOL MainForeground;
+
+    SetForegroundWindow(g_hwndMain);
+    Pump();
+    if (GetForegroundWindow() != g_hwndMain)
+        return FALSE;
+    ResetEvent(g_hStepDone);
+    ResetEvent(g_hGo);
+    Result->Foreground = HiddenFirst;
+    hThread = CreateThread(NULL, 0, ActivationThread, Result, 0, NULL);
+    ok(hThread != NULL, "CreateThread failed: %lu\n", GetLastError());
+    if (!hThread)
+        return FALSE;
+    WaitPumping(g_hStepDone);
+    SetForegroundWindow(g_hwndMain);
+    Pump();
+    MainForeground = GetForegroundWindow() == g_hwndMain;
+    SetEvent(g_hGo);
+    WaitPumping(hThread);
+    CloseHandle(hThread);
+    return MainForeground;
+}
+
+static void TestEqualActivation(void)
+{
+    ACTIVATION_RESULT Plain, Hidden;
+
+    g_hStepDone = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_hGo = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_hwndMain = MakeWindow(WS_OVERLAPPEDWINDOW | WS_VISIBLE, NULL);
+    ok(g_hwndMain != NULL, "CreateWindowExW failed: %lu\n", GetLastError());
+    if (g_hwndMain && RunActivation(FALSE, &Plain) && RunActivation(TRUE, &Hidden))
+    {
+        ok(Plain.Foreground == Hidden.Foreground, "foreground after the second activation: %d without, %d with a destroyed hidden window\n",
+           Plain.Foreground, Hidden.Foreground);
+        ok(Plain.Active == Hidden.Active, "second window active: %d without, %d with a destroyed hidden window\n",
+           Plain.Active, Hidden.Active);
+    }
+    else
+    {
+        skip("the main window could not take the foreground\n");
+    }
+    if (g_hwndMain)
+        DestroyWindow(g_hwndMain);
+    CloseHandle(g_hStepDone);
+    CloseHandle(g_hGo);
+}
+
 static void TestStyleChanging(void)
 {
     HWND hwnd;
@@ -144,6 +235,7 @@ START_TEST(StyleChangingState)
         CloseHandle(hThread);
     }
 
+    TestEqualActivation();
     TestStyleChanging();
     UnregisterClassW(g_Class, GetModuleHandleW(NULL));
 }
