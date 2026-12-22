@@ -11,6 +11,7 @@ extern void func_ImageListWriteEx(void);
 extern void func_listviewv6(void);
 extern void func_propsheetv6(void);
 extern void func_propsheet_title(void);
+extern void func_statusbarsize(void);
 extern void func_tabv6(void);
 extern void func_treeviewv6(void);
 extern void func_toolbarv6(void);
@@ -30,6 +31,7 @@ const struct test winetest_testlist[] =
     { "listviewv6", func_listviewv6 },
     { "propsheetv6", func_propsheetv6 },
     { "propsheet_title", func_propsheet_title },
+    { "statusbarsize", func_statusbarsize },
     { "tabv6", func_tabv6 },
     { "treeviewv6", func_treeviewv6 },
     { "toolbarv6", func_toolbarv6 },

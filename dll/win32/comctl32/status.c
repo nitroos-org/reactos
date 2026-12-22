@@ -1100,11 +1100,15 @@ STATUSBAR_WMSize (STATUS_INFO *infoPtr, WORD flags)
     width = parent_rect.right - parent_rect.left;
     x = parent_rect.left;
     y = parent_rect.bottom - infoPtr->height;
+#ifdef __REACTOS__
+    /* The bar is moved with a redraw and painted as a whole after each size step, as Windows does */
+    MoveWindow(infoPtr->Self, x, y, width, infoPtr->height, TRUE);
+#else
     MoveWindow(infoPtr->Self, x, y, width, infoPtr->height, FALSE);
+#endif
     STATUSBAR_SetPartBounds (infoPtr);
 #ifdef __REACTOS__
-    parent_rect = infoPtr->parts[infoPtr->numParts - 1].bound;
-    InvalidateRect(infoPtr->Self, &parent_rect, TRUE);
+    InvalidateRect(infoPtr->Self, NULL, TRUE);
 #endif
     return TRUE;
 }

@@ -11,6 +11,7 @@ list(APPEND SOURCE
     listview.c
     propsheet.c
     propsheet_title.c
+    statusbarsize.c
     TabInsertSelection.c
     TreeViewCheckState.c
     testlist.c
