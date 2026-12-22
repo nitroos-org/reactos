@@ -3160,7 +3160,8 @@ co_WinPosSetWindowPosEx(
       msg.wParam = UserGetMouseButtonsState();
       msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
       msg.pt = gpsi->ptCursor;
-      co_MsqInsertMouseMessage(&msg, 0, 0, TRUE);
+      /* A move the system makes up: no low-level hook sees it (it is not input) */
+      co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
    }
 
    return TRUE;
@@ -3192,7 +3193,8 @@ co_WinPosNoMessagesNotify(PWND Window, BOOL PointerCrossed)
       msg.wParam = UserGetMouseButtonsState();
       msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
       msg.pt = gpsi->ptCursor;
-      co_MsqInsertMouseMessage(&msg, 0, 0, TRUE);
+      /* A move the system makes up: no low-level hook sees it (it is not input) */
+      co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
    }
 #undef WINDOW_ALIVE
 }
