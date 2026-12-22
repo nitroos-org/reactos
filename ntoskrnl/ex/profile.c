@@ -429,8 +429,26 @@ NtStartProfile(IN HANDLE ProfileHandle)
     }
     _SEH2_END;
 
-    /* Map the pages */
-    TempLockedBufferAddress = MmMapLockedPages(Profile->Mdl, KernelMode);
+    /* Map the pages. The mapping lives until the caller stops the profile, so it asks with normal
+       priority: it must not take the reserve kept for the paging path, and failing it is not a
+       reason to stop the system */
+    TempLockedBufferAddress = MmMapLockedPagesSpecifyCache(Profile->Mdl,
+                                                           KernelMode,
+                                                           MmCached,
+                                                           NULL,
+                                                           FALSE,
+                                                           NormalPagePriority);
+    if (!TempLockedBufferAddress)
+    {
+        /* Unlock and free the buffer's MDL, release our lock, free the profile object */
+        MmUnlockPages(Profile->Mdl);
+        IoFreeMdl(Profile->Mdl);
+        Profile->Mdl = NULL;
+        KeReleaseMutex(&ExpProfileMutex, FALSE);
+        ObDereferenceObject(Profile);
+        ExFreePoolWithTag(ProfileObject, TAG_PROFILE);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
 
     /* Initialize the Kernel Profile Object */
     Profile->ProfileObject = ProfileObject;

@@ -2275,6 +2275,12 @@ MiReserveSystemPtes(
     IN MMSYSTEM_PTE_POOL_TYPE SystemPtePoolType
 );
 
+PMMPTE
+NTAPI
+MiReserveSystemPtesForMapping(
+    IN ULONG NumberOfPtes
+);
+
 VOID
 NTAPI
 MiFlushReleasedSystemPtesBeforeUncachedMapping(

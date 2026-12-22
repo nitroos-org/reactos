@@ -212,7 +212,9 @@ NTSTATUS NgRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
     if (Irp->MdlAddress)
     {
-        Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
+        /* A paging read is the paging path: it asks with high priority, which may use the system's mapping
+           reserve when the system PTEs are gone */
+        Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, Paging ? HighPagePriority : NormalPagePriority);
         if (!Buffer)
             return STATUS_INSUFFICIENT_RESOURCES;
     }

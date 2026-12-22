@@ -736,7 +736,7 @@ ProbeMdl:
                                 else
                                 {
                                     /* probe that mdl */
-                                    Buffer = MmMapLockedPages(Mdl, KernelMode);
+                                    Buffer = MmMapLockedPagesSpecifyCache(Mdl, KernelMode, MmCached, NULL, FALSE, NormalPagePriority);
                                 }
 
                                 /* check if the mapping succeeded */
@@ -795,7 +795,7 @@ ProbeMdl:
                                 else
                                 {
                                     /* probe that mdl */
-                                    Buffer = MmMapLockedPages(Mdl, KernelMode);
+                                    Buffer = MmMapLockedPagesSpecifyCache(Mdl, KernelMode, MmCached, NULL, FALSE, NormalPagePriority);
                                 }
 
                                 /* check if the mapping succeeded */
