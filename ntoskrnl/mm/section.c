@@ -3358,6 +3358,47 @@ MiIsImageProtectWithinMaximum(ULONG Protect, PMM_SECTION_SEGMENT Segment)
     return MiIsProtectWithinMaximum(Protect, MaxProtect);
 }
 
+/*
+ * A view of a SEC_NO_CHANGE section keeps the protection it was mapped with: a change is answered only when
+ * every region of the view that the range touches already has exactly the requested protection (the guard bit
+ * included). The regions of a view differ by the guard bit once a guarded page was touched, so the region at the
+ * base address alone does not tell.
+ */
+static
+BOOLEAN
+MiNoChangeViewAcceptsProtect(PMEMORY_AREA MemoryArea,
+                             PVOID BaseAddress,
+                             SIZE_T Length,
+                             ULONG Protect)
+{
+    PLIST_ENTRY Entry;
+    PMM_REGION Region;
+    ULONG_PTR RegionStart = MA_GetStartingAddress(MemoryArea);
+    ULONG_PTR RangeStart = (ULONG_PTR)BaseAddress;
+    ULONG_PTR RangeEnd = RangeStart + Length;
+    BOOLEAN Found = FALSE;
+
+    for (Entry = MemoryArea->SectionData.RegionListHead.Flink;
+         Entry != &MemoryArea->SectionData.RegionListHead;
+         Entry = Entry->Flink)
+    {
+        Region = CONTAINING_RECORD(Entry, MM_REGION, RegionListEntry);
+
+        if (RegionStart + Region->Length > RangeStart)
+        {
+            /* The region holding the base address is always looked at, then every one up to the end */
+            if (Found && RegionStart >= RangeEnd)
+                break;
+            Found = TRUE;
+            if (Region->Protect != Protect)
+                return FALSE;
+        }
+        RegionStart += Region->Length;
+    }
+
+    return TRUE;
+}
+
 NTSTATUS
 NTAPI
 MmProtectSectionView(PMMSUPPORT AddressSpace,
@@ -3395,7 +3436,7 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
      */
     if ((MemoryArea->Flags & SEC_NO_CHANGE) &&
             (CheckOnly || MemoryArea->SectionData.RegionChangeInFlight == 0) &&
-            Region->Protect != Protect)
+            !MiNoChangeViewAcceptsProtect(MemoryArea, BaseAddress, Length, Protect))
     {
         return STATUS_INVALID_PAGE_PROTECTION;
     }
@@ -3447,11 +3488,19 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
 
     /* The regions may have changed while it waited: the protection of the view is checked as it is now */
     Region = MiFindViewRegion(MemoryArea, BaseAddress);
-    if ((MemoryArea->Flags & SEC_NO_CHANGE) &&
-            Region->Protect != Protect)
+    if (MemoryArea->Flags & SEC_NO_CHANGE)
     {
+        if (!MiNoChangeViewAcceptsProtect(MemoryArea, BaseAddress, Length, Protect))
+        {
+            MiEndRegionChange(MemoryArea);
+            return STATUS_INVALID_PAGE_PROTECTION;
+        }
+
+        /* Every region already has the protection: there is nothing to change, only the old protection to report */
+        if (OldProtect != NULL)
+            *OldProtect = Region->Protect;
         MiEndRegionChange(MemoryArea);
-        return STATUS_INVALID_PAGE_PROTECTION;
+        return STATUS_SUCCESS;
     }
     if (OldProtect != NULL)
         *OldProtect = Region->Protect;
