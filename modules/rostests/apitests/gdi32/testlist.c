@@ -16,6 +16,7 @@ extern void func_LineToHugeCoordinate(void);
 extern void func_CombineRgn(void);
 extern void func_CombineTransform(void);
 extern void func_Dib4bppOddLeft(void);
+extern void func_DIBSectionLifetime(void);
 extern void func_CreateBitmap(void);
 extern void func_CreateBitmapIndirect(void);
 extern void func_CreateCompatibleBitmap(void);
@@ -182,6 +183,7 @@ const struct test winetest_testlist[] =
     { "CombineRgn", func_CombineRgn },
     { "CombineTransform", func_CombineTransform },
     { "Dib4bppOddLeft", func_Dib4bppOddLeft },
+    { "DIBSectionLifetime", func_DIBSectionLifetime },
     { "CreateBitmap", func_CreateBitmap },
     { "CreateBitmapIndirect", func_CreateBitmapIndirect },
     { "CreateCompatibleBitmap", func_CreateCompatibleBitmap },
