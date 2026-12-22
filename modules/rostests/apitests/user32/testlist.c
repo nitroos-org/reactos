@@ -50,6 +50,8 @@ extern void func_LifetimeWindowListExitLeak(void);
 extern void func_CallNextHookCallWnd(void);
 extern void func_DibSectionStaysWithProcess(void);
 extern void func_CallNextHookCbtCreate(void);
+extern void func_CallbackStateDispatchPaint(void);
+extern void func_CallbackStateCallWndProcDestroy(void);
 extern void func_CallbackResult(void);
 extern void func_CallbackNesting(void);
 extern void func_CaretHideCount(void);
@@ -409,6 +411,8 @@ const struct test winetest_testlist[] =
     { "CallNextHookCallWnd", func_CallNextHookCallWnd },
     { "DibSectionStaysWithProcess", func_DibSectionStaysWithProcess },
     { "CallNextHookCbtCreate", func_CallNextHookCbtCreate },
+    { "CallbackStateDispatchPaint", func_CallbackStateDispatchPaint },
+    { "CallbackStateCallWndProcDestroy", func_CallbackStateCallWndProcDestroy },
     { "CallbackResult", func_CallbackResult },
     { "CallbackNesting", func_CallbackNesting },
     { "CaretHideCount", func_CaretHideCount },

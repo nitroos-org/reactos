@@ -17,6 +17,7 @@ list(APPEND SOURCE
     CallNextHookCallWnd.c
     DibSectionStaysWithProcess.c
     CallNextHookCbtCreate.c
+    CallbackStateMessage.c
     CallbackResult.c
     CallbackNesting.c
     CaretHideCount.c
