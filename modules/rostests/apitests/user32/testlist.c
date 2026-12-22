@@ -319,6 +319,7 @@ extern void func_TimerPublishRace(void);
 extern void func_TimerRate(void);
 extern void func_TaskButtonNotify(void);
 extern void func_TrackMouseEvent(void);
+extern void func_CallbackStateDestroyMessageSelfDestroy(void);
 extern void func_TrackPopupMenuEx(void);
 extern void func_UnicodeToAnsiMessage(void);
 extern void func_LayeredCompose(void);
@@ -681,6 +682,7 @@ const struct test winetest_testlist[] =
     { "TimerRate", func_TimerRate },
     { "TaskButtonNotify", func_TaskButtonNotify },
     { "TrackMouseEvent", func_TrackMouseEvent },
+    { "CallbackStateDestroyMessageSelfDestroy", func_CallbackStateDestroyMessageSelfDestroy },
     { "TrackPopupMenuEx", func_TrackPopupMenuEx },
     { "UnicodeToAnsiMessage", func_UnicodeToAnsiMessage },
     { "LayeredCompose", func_LayeredCompose },

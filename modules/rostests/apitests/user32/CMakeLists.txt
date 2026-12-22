@@ -288,6 +288,7 @@ list(APPEND SOURCE
     TimerPublishRace.c
     TimerRate.c
     TrackMouseEvent.c
+    CallbackStateWindow.c
     TrackPopupMenuEx.c
     UnicodeToAnsiMessage.c
     UpdateLayeredWindow.c
