@@ -299,12 +299,16 @@ static BOOL SampleScreen(PIXEL_KIND *Kinds, int Columns, int Rows)
 #define ROWS 4
 
 /* With a compositor (Windows Vista and later) every window draws into a surface of its own, a
- * covered window included: nothing is repainted when the covering window leaves. */
+ * covered window included: nothing is repainted when the covering window leaves. NitroOS on amd64
+ * (where WoW64 runs) keeps a surface for every window whether or not it reports composition, which
+ * it does only while a visual style is active; its private user32 export tells it apart. */
 static BOOL Composited(void)
 {
     HRESULT (WINAPI *IsEnabled)(BOOL *);
-    HMODULE Dwm = LoadLibraryA("dwmapi.dll");
+    HMODULE Dwm;
     BOOL Enabled = FALSE;
+    if (GetProcAddress(GetModuleHandleA("user32.dll"), "NitroSetWindowGlass")) return TRUE;
+    Dwm = LoadLibraryA("dwmapi.dll");
     if (!Dwm) return FALSE;
     IsEnabled = (HRESULT (WINAPI *)(BOOL *))GetProcAddress(Dwm, "DwmIsCompositionEnabled");
     if (!IsEnabled || FAILED(IsEnabled(&Enabled))) Enabled = FALSE;
