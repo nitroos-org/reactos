@@ -191,14 +191,15 @@ static void NeedFromDescribedParent(void)
         EnumChildWindows(Box, CollectTextProc, (LPARAM)&BoxText);
         trace("box text: %ls\n", Text);
         /* The line break of the description is not one in the box, and the description is cut short */
-        ok(wcsstr(Text, L"Line one  Line two") != NULL, "the description's line break is in the box: %ls\n", Text);
+        ok(wcsstr(Text, L"Line one  Line two   Zed") != NULL, "the description's line break or separators are in the box: %ls\n",
+           Text);
         ok(wcsstr(Text, L"tailmark") == NULL, "the whole over-long description is in the box: %ls\n", Text);
         ok(wcsstr(Text, L"...") != NULL, "the cut description does not end with ...: %ls\n", Text);
         AnswerNo(Box, Child);
 
         /* The same in need.log: one line, cut short */
         ReadLogLine("Line one", LogLine, sizeof(LogLine));
-        ok(strstr(LogLine, "Line one  Line two") != NULL, "need.log line: %s\n", LogLine);
+        ok(strstr(LogLine, "Line one  Line two   Zed") != NULL, "need.log line: %s\n", LogLine);
         ok(strstr(LogLine, "tailmark") == NULL, "need.log line: %s\n", LogLine);
     }
     else if (Child)

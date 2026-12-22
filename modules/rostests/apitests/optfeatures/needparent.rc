@@ -2,7 +2,7 @@
 #include <winuser.h>
 #include <winver.h>
 
-/* A description with a line break, longer than optfeatures shows */
+/* A description with a line break, a letter mark and line and paragraph separators, longer than optfeatures shows */
 1 VERSIONINFO
 FILEVERSION 1,0,0,0
 PRODUCTVERSION 1,0,0,0
@@ -13,7 +13,7 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "Line one\r\nLine two xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tailmark"
+            VALUE "FileDescription", L"Line one\r\nLine two\x061C\x2028\x2029Zed xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx tailmark"
             VALUE "FileVersion", "1.0.0.0"
             VALUE "OriginalFilename", "optfeatures_needparent.exe"
         END
