@@ -678,12 +678,13 @@ BOOL WINAPI IsCompositionActive(void)
             ERR("Failed to load dwmapi\n");
             return FALSE;
         }
-
-        pDwmIsCompositionEnabled = (DWMISCOMPOSITIONENABLED)GetProcAddress(hdwmapi, "DwmIsCompositionEnabled");
     }
+
+    /* Look the entry up whether dwmapi was already loaded or loaded just now */
+    pDwmIsCompositionEnabled = (DWMISCOMPOSITIONENABLED)GetProcAddress(hdwmapi, "DwmIsCompositionEnabled");
     if (!pDwmIsCompositionEnabled)
         return FALSE;
-    
+
     if (pDwmIsCompositionEnabled(&bIsCompositionActive) == S_OK)
         return bIsCompositionActive;
 
