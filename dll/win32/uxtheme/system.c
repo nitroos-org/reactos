@@ -80,6 +80,27 @@ BOOL CALLBACK UXTHEME_broadcast_theme_changed (HWND hWnd, LPARAM enable)
     return TRUE;
 }
 
+#ifdef __REACTOS__
+static BOOL CALLBACK UXTHEME_send_composition_changed(HWND hWnd, LPARAM lParam)
+{
+    DWORD_PTR dwResult;
+
+    SendMessageTimeoutW(hWnd, WM_DWMCOMPOSITIONCHANGED, 0, 0, SMTO_NORMAL | SMTO_ABORTIFHUNG, 5000, &dwResult);
+    return TRUE;
+}
+
+/*
+ * dwmapi reports composition only while a visual style is active. When a style was switched on or off, the
+ * top-level windows hear of it (WM_DWMCOMPOSITIONCHANGED, after WM_THEMECHANGED has loaded the new state in
+ * their process) and ask again.
+ */
+static void UXTHEME_broadcast_composition_changed(BOOL bWasActive, BOOL bActive)
+{
+    if (!bWasActive != !bActive)
+        EnumWindows(UXTHEME_send_composition_changed, 0);
+}
+#endif
+
 /* At the end of the day this is a subset of what SHRegGetPath() does - copied
  * here to avoid linking against shlwapi. */
 static DWORD query_reg_path (HKEY hKey, LPCWSTR lpszValue,
@@ -727,6 +748,9 @@ HRESULT WINAPI EnableTheming(BOOL fEnable)
 {
     HKEY hKey;
     WCHAR szEnabled[] = {'0','\0'};
+#ifdef __REACTOS__
+    BOOL bWasActive = (g_ActiveThemeFile != NULL);
+#endif
 
     TRACE("(%d)\n", fEnable);
 
@@ -743,6 +767,9 @@ HRESULT WINAPI EnableTheming(BOOL fEnable)
             RegCloseKey(hKey);
         }
 	UXTHEME_broadcast_theme_changed (NULL, fEnable);
+#ifdef __REACTOS__
+        UXTHEME_broadcast_composition_changed(bWasActive, fEnable);
+#endif
     }
     return S_OK;
 }
@@ -1294,12 +1321,17 @@ HRESULT WINAPI ApplyTheme(HTHEMEFILE hThemeFile, char *unknown, HWND hWnd)
 {
     HRESULT hr;
 #ifdef __REACTOS__
+    BOOL bWasActive = (g_ActiveThemeFile != NULL);
+
     TRACE("(%p,%#x,%p)\n", hThemeFile, Flags, hWnd);
 #else
     TRACE("(%p,%s,%p)\n", hThemeFile, unknown, hWnd);
 #endif
     hr = UXTHEME_ApplyTheme(hThemeFile);
     UXTHEME_broadcast_theme_changed (NULL, (g_ActiveThemeFile != NULL));
+#ifdef __REACTOS__
+    UXTHEME_broadcast_composition_changed(bWasActive, g_ActiveThemeFile != NULL);
+#endif
     return hr;
 }
 

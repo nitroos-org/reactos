@@ -37,6 +37,40 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(dwmapi);
 
+#ifdef __REACTOS__
+/*
+ * Composition is reported only while a visual style is active (uxtheme IsThemeActive). Without one, windows have the
+ * classic frame that user32 draws, and there is nothing a program could extend its frame into: a program that asks
+ * draws its caption itself, as it does on a system where composition is off. uxtheme announces a change of this state
+ * with WM_DWMCOMPOSITIONCHANGED to the top-level windows when a style is switched on or off.
+ */
+static BOOL visual_style_active(void)
+{
+    typedef BOOL (WINAPI *PFN_ISTHEMEACTIVE)(void);
+    static PFN_ISTHEMEACTIVE pIsThemeActive;
+    static BOOL once;
+    DWORD err = GetLastError();
+    BOOL active;
+
+    if (!once)
+    {
+        HMODULE hUxtheme = GetModuleHandleW(L"uxtheme.dll");
+
+        if (!hUxtheme)
+            hUxtheme = LoadLibraryW(L"uxtheme.dll");
+        if (hUxtheme)
+            pIsThemeActive = (PFN_ISTHEMEACTIVE)GetProcAddress(hUxtheme, "IsThemeActive");
+        once = TRUE;
+    }
+    active = pIsThemeActive && pIsThemeActive();
+    /* IsThemeActive sets the last error */
+    SetLastError(err);
+    return active;
+}
+
+/* The marks win32k keeps for a glass window of this process (the strip, its buttons, the sheet of glass) are taken off */
+static void drop_glass(HWND hwnd);
+#endif
 
 /**********************************************************************
  *           DwmIsCompositionEnabled         (DWMAPI.@)
@@ -59,6 +93,10 @@ HRESULT WINAPI DwmIsCompositionEnabled(BOOL *enabled)
     version.dwOSVersionInfoSize = sizeof(version);
     if (!RtlGetVersion(&version))
         *enabled = (version.dwMajorVersion > 6 || (version.dwMajorVersion == 6 && version.dwMinorVersion >= 3));
+#ifdef __REACTOS__
+    if (*enabled && !visual_style_active())
+        *enabled = FALSE;
+#endif
 
     return S_OK;
 }
@@ -281,6 +319,31 @@ RenderStripButtons(HWND hwnd, BOOL bForce)
     }
     DeleteObject(hbm);
 }
+
+static void drop_glass(HWND hwnd)
+{
+    typedef BOOL (WINAPI *PFN_SETGLASS)(HWND, BOOL);
+    static PFN_SETGLASS pfnSetGlass;
+    static BOOL once;
+    DWORD pid = 0;
+
+    if (!once)
+    {
+        HMODULE hUser = GetModuleHandleW(L"user32.dll");
+
+        if (hUser)
+            pfnSetGlass = (PFN_SETGLASS)GetProcAddress(hUser, "NitroSetWindowGlass");
+        once = TRUE;
+    }
+
+    /* win32k marks only windows of the calling process, and only those have the properties */
+    if (!GetWindowThreadProcessId(hwnd, &pid) || pid != GetCurrentProcessId())
+        return;
+    RemovePropW(hwnd, NITRO_PROP_STRIP);
+    RemovePropW(hwnd, NITRO_PROP_SIG);
+    if (pfnSetGlass)
+        pfnSetGlass(hwnd, FALSE);
+}
 #endif /* __REACTOS__ */
 
 /**********************************************************************
@@ -293,7 +356,7 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
     static PFN_SETGLASS pfnSetGlass;
     static PFN_SETGLASSTOP pfnSetGlassTop;
     static BOOL once;
-    BOOL glass;
+    BOOL glass, composition;
 
     TRACE("(%p, %p)\n", hwnd, margins);
 
@@ -301,6 +364,15 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
         return E_POINTER;
     if (!IsWindow(hwnd))
         return E_HANDLE;
+    /*
+     * Composition off (no visual style): DWM_E_COMPOSITIONDISABLED, the answer Windows 10 gave in a session without
+     * composition (see the dwmapi apitest DwmExtendFrame). A mark left from before the style was switched off goes.
+     */
+    if (DwmIsCompositionEnabled(&composition) != S_OK || !composition)
+    {
+        drop_glass(hwnd);
+        return DWM_E_COMPOSITIONDISABLED;
+    }
 
     /*
      * There is no compositor to blend a "sheet of glass" window with what lies below it. Programs that
@@ -574,6 +646,13 @@ HRESULT WINAPI DwmGetGraphicsStreamTransformHint(UINT uIndex, MilMatrix3x2D *pTr
  */
 HRESULT WINAPI DwmEnableBlurBehindWindow(HWND hWnd, const DWM_BLURBEHIND *pBlurBuf)
 {
+#ifdef __REACTOS__
+    BOOL composition;
+
+    /* Like DwmExtendFrameIntoClientArea: nothing to blur behind while composition is off */
+    if (DwmIsCompositionEnabled(&composition) != S_OK || !composition)
+        return DWM_E_COMPOSITIONDISABLED;
+#endif
     FIXME("%p %p\n", hWnd, pBlurBuf);
 
     return E_NOTIMPL;
@@ -593,6 +672,15 @@ BOOL WINAPI DwmDefWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, 
      */
     if (plResult && hWnd && GetPropW(hWnd, NITRO_PROP_STRIP))
     {
+        BOOL composition;
+
+        /* The style was switched off: the strip goes, the program draws its caption itself from now on */
+        if ((Msg == WM_DWMCOMPOSITIONCHANGED || Msg == WM_THEMECHANGED) &&
+            (DwmIsCompositionEnabled(&composition) != S_OK || !composition))
+        {
+            drop_glass(hWnd);
+            return FALSE;
+        }
         switch (Msg)
         {
             case WM_NCHITTEST:
