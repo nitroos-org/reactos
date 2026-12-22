@@ -19,9 +19,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPar
     if (uMsg == WM_PAINT)
     {
         PAINTSTRUCT ps;
+        /* Counted before the update region is validated: the waiting thread polls the region and then reads the count */
+        InterlockedIncrement(&s_cPaints);
         BeginPaint(hwnd, &ps);
         EndPaint(hwnd, &ps);
-        InterlockedIncrement(&s_cPaints);
         return 0;
     }
     return DefWindowProcW(hwnd, uMsg, wParam, lParam);
