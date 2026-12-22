@@ -162,14 +162,6 @@ START_TEST(service)
     int argc;
     char** argv;
 
-#if defined(_M_AMD64)
-    if (!winetest_interactive)
-    {
-        skip("ROSTESTS-366: Skipping localspl_apitest:service because it hangs on Windows Server 2003 x64-Testbot. Set winetest_interactive to run it anyway.\n");
-        return;
-    }
-#endif
-
     SERVICE_TABLE_ENTRYW ServiceTable[] =
     {
         { SERVICE_NAME, _ServiceMain },
@@ -180,9 +172,16 @@ START_TEST(service)
     // Therefore, bail out if someone tries to run "service" as a usual test.
     argc = winetest_get_mainargs(&argv);
     if (argc != 3)
+    {
+#if defined(_M_AMD64)
+        if (!winetest_interactive)
+            skip("ROSTESTS-366: Skipping localspl_apitest:service because it hangs on Windows Server 2003 x64-Testbot. Set winetest_interactive to run it anyway.\n");
+#endif
         return;
+    }
 
     // If we have exactly 3 arguments, we're run as a service, so initialize the corresponding service handler functions.
+    // The service control manager starts us without the environment of the test run, so this must not depend on winetest_interactive.
     StartServiceCtrlDispatcherW(ServiceTable);
 
     // Prevent the testing framework from outputting a "0 tests executed" line here.
