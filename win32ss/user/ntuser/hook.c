@@ -386,7 +386,7 @@ co_CallHook( INT HookId,
           break;
     }
 
-    if (!UserObjectInDestroy(UserHMGetHandle(phk))) //// Fix CORE-10549.
+    if (!UserObjectInDestroy(UserHMGetHandle(phk)) && !IntHookModuleGone(phk)) //// Fix CORE-10549.
     {
     /* The odds are high for this to be a Global call. */
     Result = co_IntCallHookProc( HookId,
@@ -454,6 +454,14 @@ co_HOOK_CallHookNext( PHOOK Hook,
         }
     }
 
+    /* A hook of a module unhooked meanwhile is not called: the chain goes on as if it were not there */
+    if (IntHookModuleGone(Hook))
+    {
+        if (pBlocked)
+            *pBlocked = TRUE;
+        return 0;
+    }
+
     return co_IntCallHookProc( Hook->HookId,
                                Code,
                                wParam,
@@ -473,7 +481,7 @@ co_HOOK_CallDebugHookNext(PHOOK Hook, INT Code, WPARAM wParam, PDEBUGHOOKINFO De
 {
     PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
 
-    if (!IntHookMayRunIn(Hook, pti))
+    if (!IntHookMayRunIn(Hook, pti) || IntHookModuleGone(Hook))
         return 0;
 
     return co_IntCallHookProcEx(Hook->HookId,
@@ -1283,6 +1291,16 @@ IntGetNextHookToCall(PHOOK Hook)
     return next;
 }
 
+/* A hook of a module that was unhooked while it is still held (a debug hook procedure, run without the user lock,
+   can unhook the hook it is asked about) is not called any more: the name of its module is gone with the unhook, so
+   the procedure cannot be found in the process that would run it. A hook without a module is still called. */
+BOOL
+FASTCALL
+IntHookModuleGone(PHOOK Hook)
+{
+    return (Hook->flags & HOOK_FLAG_REMOVED) && Hook->ihmod && Hook->offPfn && !Hook->ModuleName.Buffer;
+}
+
 /*
  * The modules of hooks that other processes set are kept loaded by user32, once per process, while a hook of the module
  * is set. When the last hook of a module is gone from its desktop, every process that was called with a module (the
@@ -1434,6 +1452,8 @@ IntFreeHook(PHOOK Hook)
           IntHookModuleUnused(Hook->ptiHooked ? Hook->ptiHooked->rpdesk : Hook->rpdesk, &Hook->ModuleName);
        ExFreePoolWithTag(Hook->ModuleName.Buffer, TAG_HOOK);
        Hook->ModuleName.Buffer = NULL;
+       Hook->ModuleName.Length = 0;
+       Hook->ModuleName.MaximumLength = 0;
     }
     if (Hook->InstallerSid)
     {
@@ -1860,9 +1880,11 @@ co_HOOK_CallGlobalHooks(PTHREADINFO pti,
                HookId == WH_MOUSE_LL )         //   0   |   300
           {
              TRACE("\nGlobal Hook posting to another Thread! %d\n",HookId );
+             /* A hook of a module unhooked meanwhile is passed over as if it were not there: the result stays that
+                of the hook before it */
              if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
                 Result = 0;
-             else
+             else if (!IntHookModuleGone(Hook))
                 Result = co_IntCallLowLevelHook(Hook, Code, wParam, lParam);
           }
           else if (IntHookCrossProcessAllowed(Hook, ptiHook, pti, HookId, TRUE))
@@ -1870,10 +1892,10 @@ co_HOOK_CallGlobalHooks(PTHREADINFO pti,
              TRACE("\nGlobal Hook calling to another Thread! %d\n",HookId );
              /* ptiHook is kept by the held hook (a hook references the THREADINFO of its thread), and
                 is not used after the call; a reference of its own would never be given back when this
-                thread ends inside the hook procedure */
+                thread ends inside the hook procedure. A hook of a module unhooked meanwhile: as above */
              if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
                 Result = 0;
-             else
+             else if (!IntHookModuleGone(Hook))
                 Result = co_IntCallHookProc( HookId,
                                              Code,
                                              wParam,
@@ -1888,10 +1910,11 @@ co_HOOK_CallGlobalHooks(PTHREADINFO pti,
        else
        { /* Make the direct call. */
           TRACE("Global going Local Hook calling to Thread! %d\n",HookId );
-          /* No reference on the running thread: see the local hooks above */
+          /* No reference on the running thread: see the local hooks above. A hook of a module unhooked meanwhile:
+             as above */
           if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
              Result = 0;
-          else
+          else if (!IntHookModuleGone(Hook))
              Result = co_IntCallHookProc( HookId,
                                           Code,
                                           wParam,
@@ -2048,6 +2071,12 @@ co_HOOK_CallHooks( INT HookId,
           else if (co_HOOK_DebugBlocks(pti, pdo, Hook, HookId, Code, wParam, lParam))
           {
              /* A debug hook keeps this hook from running: the next hook of the chain is tried, and debugged */
+             Blocked = TRUE;
+             Result = 0;
+          }
+          else if (IntHookModuleGone(Hook))
+          {
+             /* A hook of a module unhooked meanwhile is not called: the chain goes on as if it were not there */
              Blocked = TRUE;
              Result = 0;
           }
