@@ -47,6 +47,33 @@ WINE_DEFAULT_DEBUG_CHANNEL(ole);
  * refused with RPC_E_SERVERFAULT before it is read. */
 #define MAX_UNMARSHAL_ARRAY_NESTING 4096
 
+/* A nested array is also refused, with the same fault, when the stack the current thread has left is too small for
+ * what is still to come: MIN_UNMARSHAL_STACK_LEFT for the refusal itself (the exception dispatch and unwind) and for
+ * the calls an element may make (an interface pointer is unmarshalled with a call to its apartment), plus, for each
+ * array already accepted, what freeing that array later takes beyond what unmarshalling it took (the free runs from
+ * about the same frame after the call; per array it is deeper than the unmarshal). The per-array values are the
+ * differences measured on our builds, with a margin: 64-bit Release 224 bytes, Debug 16; 32-bit Release 32, Debug 0. */
+#define MIN_UNMARSHAL_STACK_LEFT (64 * 1024)
+#if defined(_WIN64) && !DBG
+#define UNMARSHAL_FREE_STACK_PER_ARRAY 256
+#else
+#define UNMARSHAL_FREE_STACK_PER_ARRAY 64
+#endif
+
+/* Not inlined: its locals would otherwise be in the frame of every nested unmarshal call */
+static DECLSPEC_NOINLINE BOOL unmarshal_stack_left(ULONG nesting)
+{
+    ULONG_PTR low, high, left;
+    volatile char here;
+
+    GetCurrentThreadStackLimits(&low, &high);
+    if ((ULONG_PTR)&here <= low)
+        return FALSE;
+    left = (ULONG_PTR)&here - low;
+    return left >= MIN_UNMARSHAL_STACK_LEFT &&
+           left - MIN_UNMARSHAL_STACK_LEFT >= (ULONG_PTR)nesting * UNMARSHAL_FREE_STACK_PER_ARRAY;
+}
+
 static unsigned char *variant_unmarshal(ULONG *pFlags, unsigned char *Buffer, VARIANT *pvar, ULONG nesting);
 static unsigned char *safearray_unmarshal(ULONG *pFlags, unsigned char *Buffer, LPSAFEARRAY *ppsa, ULONG nesting);
 
@@ -668,9 +695,9 @@ next:
 
     if(header->vt & VT_ARRAY)
     {
-        if (nesting >= MAX_UNMARSHAL_ARRAY_NESTING)
+        if (nesting >= MAX_UNMARSHAL_ARRAY_NESTING || !unmarshal_stack_left(nesting))
         {
-            ERR("array nested in %lu arrays\n", nesting);
+            ERR("array nested in %lu arrays refused\n", nesting);
             RpcRaiseException(RPC_E_SERVERFAULT);
         }
         if(header->vt & VT_BYREF)
