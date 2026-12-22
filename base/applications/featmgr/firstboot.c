@@ -16,6 +16,10 @@
 #include <strsafe.h>
 #include <stdarg.h>
 #include <namedobjtrust.h>
+#include <tlhelp32.h>
+
+/* kernel32 exports it (Windows Vista and later); the SDK headers of this tree do not declare it */
+WINBASEAPI BOOL WINAPI QueryFullProcessImageNameW(HANDLE hProcess, DWORD dwFlags, LPWSTR lpExeName, PDWORD lpdwSize);
 
 static const WCHAR KEY_FB[] = L"SOFTWARE\\ReactOS\\Nitro\\Featmgr";
 #define MAX_ATTEMPTS 3
@@ -330,13 +334,105 @@ int FmFirstBootMain(HINSTANCE hInst, LPCWSTR cmd)
     return rc;
 }
 
+/* The program that started this process: "<file description> (<file name>)", or the file name when the program has no
+ * description. FALSE when the parent is gone or is not older than this process (its process id was used again). */
+/* Characters a program's own text must not bring into our box or log: control characters (C0, DEL, C1, line breaks
+ * included) and the marks that reorder the text around them */
+static BOOL IsUnsafeChar(WCHAR c)
+{
+    return c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0x200E || c == 0x200F ||
+           (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069);
+}
+
+#define FM_MAX_PROGRAM_DESC 64
+
+static BOOL GetRequestingProgram(LPWSTR out, DWORD cch)
+{
+    PROCESSENTRY32W pe;
+    HANDLE snap, proc;
+    DWORD self = GetCurrentProcessId(), parent = 0, len, size, dummy, *lang;
+    FILETIME ownCreate, parentCreate, t1, t2, t3;
+    WCHAR path[MAX_PATH], sub[64], *desc = NULL, shown[FM_MAX_PROGRAM_DESC + 4];
+    LPCWSTR file;
+    BYTE *ver = NULL;
+    UINT vlen, n;
+    BOOL ok = FALSE;
+
+    snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return FALSE;
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe))
+    {
+        do
+        {
+            if (pe.th32ProcessID == self) { parent = pe.th32ParentProcessID; break; }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    if (!parent) return FALSE;
+
+    proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, parent);
+    if (!proc) return FALSE;
+    len = ARRAYSIZE(path);
+    if (GetProcessTimes(proc, &parentCreate, &t1, &t2, &t3) &&
+        GetProcessTimes(GetCurrentProcess(), &ownCreate, &t1, &t2, &t3) &&
+        CompareFileTime(&parentCreate, &ownCreate) <= 0 &&
+        QueryFullProcessImageNameW(proc, 0, path, &len))
+    {
+        ok = TRUE;
+    }
+    CloseHandle(proc);
+    if (!ok) return FALSE;
+
+    file = wcsrchr(path, L'\\');
+    file = file ? file + 1 : path;
+
+    size = GetFileVersionInfoSizeW(path, &dummy);
+    if (size && (ver = HeapAlloc(GetProcessHeap(), 0, size)) != NULL && GetFileVersionInfoW(path, 0, size, ver) &&
+        VerQueryValueW(ver, L"\\VarFileInfo\\Translation", (void **)&lang, &vlen) && vlen >= sizeof(DWORD))
+    {
+        StringCchPrintfW(sub, ARRAYSIZE(sub), L"\\StringFileInfo\\%04x%04x\\FileDescription", LOWORD(*lang), HIWORD(*lang));
+        if (!VerQueryValueW(ver, sub, (void **)&desc, &vlen) || vlen <= 1 || !desc[0])
+            desc = NULL;
+    }
+    if (desc)
+    {
+        /* At most the characters the version resource holds, and at most FM_MAX_PROGRAM_DESC of them */
+        for (n = 0; n < vlen && n < FM_MAX_PROGRAM_DESC && desc[n]; ++n)
+            shown[n] = IsUnsafeChar(desc[n]) ? L' ' : desc[n];
+        shown[n] = UNICODE_NULL;
+        if (n == FM_MAX_PROGRAM_DESC && n < vlen && desc[n])
+            StringCchCatW(shown, ARRAYSIZE(shown), L"...");
+        StringCchPrintfW(out, cch, L"\"%s\" (%s)", shown, file);
+    }
+    else
+        StringCchPrintfW(out, cch, L"%s", file);
+    for (n = 0; out[n]; ++n)
+    {
+        if (IsUnsafeChar(out[n]))
+            out[n] = L' ';
+    }
+    if (ver) HeapFree(GetProcessHeap(), 0, ver);
+    return TRUE;
+}
+
+/* What the program cannot do while the feature is missing (the box of optfeatures /need) */
+static void AppendWithoutText(LPWSTR text, size_t cch, LPCWSTR id)
+{
+    if (!_wcsicmp(id, L"wine-gecko"))
+        StringCchCatW(text, cch, L"Without it the program cannot show web content: the parts of its windows that show "
+                                 L"web pages, help or licence texts stay empty.\n\n");
+    else
+        StringCchCatW(text, cch, L"Without it the parts of the program that use this feature do not work.\n\n");
+}
+
 /* optfeatures /need:<id>: a program asked for an optional feature that is not installed (today: mshtml and Wine Gecko, when a
  * program embeds the browser control). Ask once, with the size of the download; on Yes the "Installing additional components"
  * window installs it and the program carries on when this process ends. Exit code 0: installed (or already there),
  * 1: the install failed, 2: the user said no or cancelled, 3: this user cannot install (not an administrator), 4: unknown feature. */
 int FmNeedMain(HINSTANCE hInst, LPCWSTR cmd)
 {
-    WCHAR id[FM_MAX_ID], text[900], log[MAX_PATH];
+    WCHAR id[FM_MAX_ID], text[1400], log[MAX_PATH], prog[400], who[460];
     FM_FEATURE f;
     FM_COMPONENT c;
     FM_JOB job;
@@ -365,17 +461,27 @@ int FmNeedMain(HINSTANCE hInst, LPCWSTR cmd)
         FmLogLine(log, L"need %s: already installed", id);
         return 0;
     }
+    /* name the program that asks, and what it cannot do without the feature */
+    if (GetRequestingProgram(prog, ARRAYSIZE(prog)))
+        StringCchPrintfW(who, ARRAYSIZE(who), L"The program %s", prog);
+    else
+        StringCchCopyW(who, ARRAYSIZE(who), L"A program");
+    FmLogLine(log, L"need %s: asked by %s", id, who);
+
     if (!IsAdmin())
     {
         StringCchPrintfW(text, ARRAYSIZE(text),
-            L"A program needs the optional feature \"%s\", which is not installed.\n\nOnly an administrator can install it "
-            L"(Turn NitroOS features on or off).", f.Name);
+            L"%s needs the optional feature \"%s\", which is not installed.\n\n", who, f.Name);
+        AppendWithoutText(text, ARRAYSIZE(text), f.Id);
+        StringCchCatW(text, ARRAYSIZE(text),
+            L"Only an administrator can install it (Turn NitroOS features on or off).");
         MessageBoxW(NULL, text, L"Optional feature needed", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
         FmLogLine(log, L"need %s: this user is not an administrator", id);
         return 3;
     }
 
-    StringCchPrintfW(text, ARRAYSIZE(text), L"A program needs the optional feature \"%s\", which is not installed.\n\n", f.Name);
+    StringCchPrintfW(text, ARRAYSIZE(text), L"%s needs the optional feature \"%s\", which is not installed.\n\n", who, f.Name);
+    AppendWithoutText(text, ARRAYSIZE(text), f.Id);
     if (!_wcsicmp(f.Provider, L"component") && FmCompLoad(f.Id, &c) && c.Size)
     {
         WCHAR tmp[120];
@@ -383,7 +489,7 @@ int FmNeedMain(HINSTANCE hInst, LPCWSTR cmd)
                          (FmCompTotalSize(&c) + (1u << 20) - 1) >> 20);
         StringCchCatW(text, ARRAYSIZE(text), tmp);
     }
-    StringCchCatW(text, ARRAYSIZE(text), L"Install it now?");
+    StringCchCatW(text, ARRAYSIZE(text), L"Install it now? If you choose No, you can install it later in Turn NitroOS features on or off.");
     if (MessageBoxW(NULL, text, L"Optional feature needed", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES)
     {
         FmLogLine(log, L"need %s: declined", id);
