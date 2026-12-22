@@ -66,6 +66,7 @@ GdiProcessDestroy(PEPROCESS Process)
     ASSERT(ppiCurrent->peProcess == Process);
 
     IntGdiCleanupPrivateFontsForProcess();
+    IntGdiCleanupRealizationIdsForProcess(ppiCurrent);
 
     /* And GDI ones too */
     GDI_CleanupForProcess(Process);
