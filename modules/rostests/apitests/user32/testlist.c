@@ -68,6 +68,7 @@ extern void func_CloseWindow(void);
 extern void func_ComboBoxInfo(void);
 extern void func_ConsoleControl(void);
 extern void func_CopyImage(void);
+extern void func_CallbackStateCallNextUnhooked(void);
 extern void func_CalculatePopupWindowPosition(void);
 extern void func_ChangeDisplaySettings(void);
 extern void func_CreateDialog(void);
@@ -281,6 +282,7 @@ extern void func_SentMessageCopyFailure(void);
 extern void func_SetActiveWindow(void);
 extern void func_SetCoalescableTimer(void);
 extern void func_SetCursorPos(void);
+extern void func_CallbackStateSendInput(void);
 extern void func_SetSystemCursor(void);
 extern void func_SetFocus(void);
 extern void func_SetFocusCallbacks(void);
@@ -318,6 +320,7 @@ extern void func_TimerPublishRace(void);
 extern void func_TimerRate(void);
 extern void func_TaskButtonNotify(void);
 extern void func_TrackMouseEvent(void);
+extern void func_CallbackStateDestroyMessageSelfDestroy(void);
 extern void func_TrackPopupMenuEx(void);
 extern void func_UnicodeToAnsiMessage(void);
 extern void func_LayeredCompose(void);
@@ -429,6 +432,7 @@ const struct test winetest_testlist[] =
     { "ComboBoxInfo", func_ComboBoxInfo },
     { "ConsoleControl", func_ConsoleControl },
     { "CopyImage", func_CopyImage },
+    { "CallbackStateCallNextUnhooked", func_CallbackStateCallNextUnhooked },
     { "CalculatePopupWindowPosition", func_CalculatePopupWindowPosition },
     { "ChangeDisplaySettings", func_ChangeDisplaySettings },
     { "CreateDialog", func_CreateDialog },
@@ -642,6 +646,7 @@ const struct test winetest_testlist[] =
     { "SetActiveWindow", func_SetActiveWindow },
     { "SetCoalescableTimer", func_SetCoalescableTimer },
     { "SetCursorPos", func_SetCursorPos },
+    { "CallbackStateSendInput", func_CallbackStateSendInput },
     { "SetSystemCursor", func_SetSystemCursor },
     { "SetFocus", func_SetFocus },
     { "SetFocusCallbacks", func_SetFocusCallbacks },
@@ -679,6 +684,7 @@ const struct test winetest_testlist[] =
     { "TimerRate", func_TimerRate },
     { "TaskButtonNotify", func_TaskButtonNotify },
     { "TrackMouseEvent", func_TrackMouseEvent },
+    { "CallbackStateDestroyMessageSelfDestroy", func_CallbackStateDestroyMessageSelfDestroy },
     { "TrackPopupMenuEx", func_TrackPopupMenuEx },
     { "UnicodeToAnsiMessage", func_UnicodeToAnsiMessage },
     { "LayeredCompose", func_LayeredCompose },

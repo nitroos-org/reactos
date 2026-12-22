@@ -40,6 +40,7 @@ list(APPEND SOURCE
     ComboBoxInfo.c
     ConsoleControl.c
     CopyImage.c
+    CallbackStateCallNextUnhooked.c
     CalculatePopupWindowPosition.c
     ChangeDisplaySettings.c
     CreateDialog.c
@@ -250,6 +251,7 @@ list(APPEND SOURCE
     SetActiveWindow.c
     SetCoalescableTimer.c
     SetCursorPos.c
+    CallbackStateSendInput.c
     SetSystemCursor.c
     SetFocus.c
     SetFocusCallbacks.c
@@ -287,6 +289,7 @@ list(APPEND SOURCE
     TimerPublishRace.c
     TimerRate.c
     TrackMouseEvent.c
+    CallbackStateWindow.c
     TrackPopupMenuEx.c
     UnicodeToAnsiMessage.c
     UpdateLayeredWindow.c
