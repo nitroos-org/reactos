@@ -13,6 +13,7 @@ list(APPEND SOURCE
     BitmapSizeOverflow.c
     ClipExtremeCoords.c
     LineToHugeCoordinate.c
+    LineRop2.c
     CombineRgn.c
     CombineTransform.c
     Dib4bppOddLeft.c
