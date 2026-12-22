@@ -3674,24 +3674,43 @@ void MENU_EnsureMenuItemVisible(PMENU lppop, UINT wIndex, HDC hdc)
     }
 }
 
+/* The menu still has the items MENU_SelectItem started with: a message it sent may have changed or destroyed them */
+static BOOL FASTCALL MENU_SelectItemsUnchanged(PMENU menu, PITEM Items, UINT Count)
+{
+    return !UserObjectDestroyPending(menu) && menu->rgItems == Items && menu->cItems == Count;
+}
+
 /***********************************************************************
  *           MenuSelectItem
+ *
+ * wIndex is a position in the menu, or NO_SELECTED_ITEM. A position the menu does not have selects nothing. The menu
+ * and its window are held while the items are drawn and WM_MENUSELECT is sent; when a message has changed the items
+ * of the menu, nothing more is written to them.
  */
 static void FASTCALL MENU_SelectItem(PWND pwndOwner, PMENU menu, UINT wIndex,
                                     BOOL sendMenuSelect, PMENU topmenu)
 {
     HDC hdc;
     PWND pWnd;
+    PITEM Items;
+    UINT Count;
+    USER_REFERENCE_ENTRY MenuRef, WndRef;
 
     TRACE("M_SI: owner=%p menu=%p index=0x%04x select=0x%04x\n", pwndOwner, menu, wIndex, sendMenuSelect);
 
     if (!menu || !menu->cItems) return;
+    if (wIndex != NO_SELECTED_ITEM && wIndex >= menu->cItems) return;
 
     pWnd = ValidateHwndNoErr(menu->hWnd);
 
     if (!pWnd) return;
 
     if (menu->iItem == wIndex) return;
+
+    UserRefObjectCo(menu, &MenuRef);
+    UserRefObjectCo(pWnd, &WndRef);
+    Items = menu->rgItems;
+    Count = menu->cItems;
 
     if (menu->fFlags & MNF_POPUP)
        hdc = UserGetDCEx(pWnd, 0, DCX_USESTYLE);
@@ -3707,12 +3726,14 @@ static void FASTCALL MENU_SelectItem(PWND pwndOwner, PMENU menu, UINT wIndex,
     NtGdiSelectFont( hdc, ghMenuFont );
 
      /* Clear previous highlighted item */
-    if (menu->iItem != NO_SELECTED_ITEM)
+    if (menu->iItem != NO_SELECTED_ITEM && menu->iItem < Count)
     {
         menu->rgItems[menu->iItem].fState &= ~(MF_HILITE|MF_MOUSESELECT);
         MENU_DrawMenuItem(pWnd, menu, pwndOwner, hdc, &menu->rgItems[menu->iItem],
                        menu->cyMenu, !(menu->fFlags & MNF_POPUP),
                        ODA_SELECT);
+        if (!MENU_SelectItemsUnchanged(menu, Items, Count))
+            goto Done;
     }
 
     /* Highlight new item (if any) */
@@ -3723,8 +3744,12 @@ static void FASTCALL MENU_SelectItem(PWND pwndOwner, PMENU menu, UINT wIndex,
         {
              menu->rgItems[wIndex].fState |= MF_HILITE;
              MENU_EnsureMenuItemVisible(menu, wIndex, hdc);
+             if (!MENU_SelectItemsUnchanged(menu, Items, Count))
+                 goto Done;
              MENU_DrawMenuItem(pWnd, menu, pwndOwner, hdc,
                                &menu->rgItems[wIndex], menu->cyMenu, !(menu->fFlags & MNF_POPUP), ODA_SELECT);
+             if (!MENU_SelectItemsUnchanged(menu, Items, Count))
+                 goto Done;
         }
         if (sendMenuSelect)
         {
@@ -3754,7 +3779,10 @@ static void FASTCALL MENU_SelectItem(PWND pwndOwner, PMENU menu, UINT wIndex,
             }
         }
     }
+Done:
     UserReleaseDC(pWnd, hdc, FALSE);
+    UserDerefObjectCo(pWnd);
+    MENU_LetGoOfMenu(menu, TRUE);
 }
 
 /***********************************************************************
@@ -5628,6 +5656,7 @@ IntHiliteMenuItem(PWND WindowObject,
 {
    PITEM MenuItem;
    UINT uItem = uItemHilite;
+   USER_REFERENCE_ENTRY WndRef, MenuRef;
 
    if (!(MenuItem = MENU_FindItem( &MenuObject, &uItem, uHilite ))) return TRUE;
 
@@ -5639,9 +5668,18 @@ IntHiliteMenuItem(PWND WindowObject,
    {
       MenuItem->fState &= ~MF_HILITE;
    }
-   if (MenuObject->iItem == uItemHilite) return TRUE;
+   /* uItem is the position MENU_FindItem found in MenuObject, which may be a submenu */
+   if (MenuObject->iItem == uItem) return TRUE;
+
+   /* Hiding the sub-popups sends messages to the owner: the window and the menu are held across them, and the item
+      is selected only if both are still there */
+   UserRefObjectCo(WindowObject, &WndRef);
+   UserRefObjectCo(MenuObject, &MenuRef);
    MENU_HideSubPopups( WindowObject, MenuObject, FALSE, 0 );
-   MENU_SelectItem( WindowObject, MenuObject, uItemHilite, TRUE, 0 );
+   if (VerifyWnd(WindowObject) && VerifyMenu(MenuObject) && !UserObjectDestroyPending(MenuObject))
+      MENU_SelectItem( WindowObject, MenuObject, uItem, TRUE, 0 );
+   MENU_LetGoOfMenu(MenuObject, TRUE);
+   UserDerefObjectCo(WindowObject);
 
    return TRUE; // Always returns true!!!!
 }
