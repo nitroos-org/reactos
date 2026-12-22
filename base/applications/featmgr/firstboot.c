@@ -337,11 +337,11 @@ int FmFirstBootMain(HINSTANCE hInst, LPCWSTR cmd)
 /* The program that started this process: "<file description> (<file name>)", or the file name when the program has no
  * description. FALSE when the parent is gone or is not older than this process (its process id was used again). */
 /* Characters a program's own text must not bring into our box or log: control characters (C0, DEL, C1, line breaks
- * included) and the marks that reorder the text around them */
+ * included), the line and paragraph separators, and the marks that reorder the text around them */
 static BOOL IsUnsafeChar(WCHAR c)
 {
-    return c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0x200E || c == 0x200F ||
-           (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069);
+    return c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0x061C || c == 0x200E || c == 0x200F ||
+           c == 0x2028 || c == 0x2029 || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069);
 }
 
 #define FM_MAX_PROGRAM_DESC 64
