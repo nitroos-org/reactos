@@ -2812,10 +2812,13 @@ co_WinPosSetWindowPosEx(
          }
          else if ( gRedirOn &&
                    (OldWindowRect.left != NewWindowRect.left || OldWindowRect.top != NewWindowRect.top) &&
-                   !(WinPos.flags & SWP_FRAMECHANGED) &&
-                   UserRedirHasSurface(Window) )
+                   UserRedirSizeForMove(Window) )
          {
-             /* Redirected: the surface keeps the content, nothing to copy; it is presented below */
+             /*
+              * Redirected: the surface keeps the content where it is in the window, as the copy below does on the
+              * screen; nothing to copy, it is presented below. The copy below on a DC of the window would move the
+              * content in the surface a second time (an edge dragged at the top or the left, a maximize).
+              */
              IntValidateParent(Window, CopyRgn);
          }
          else if ( OldWindowRect.left != NewWindowRect.left ||
