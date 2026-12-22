@@ -27,6 +27,7 @@ list(APPEND SOURCE
     CharFuncs.c
     GetMenuBarInfoObjects.c
     EnableScrollBarArrows.c
+    CallbackStateWinEvent.c
     GuiThreadInfoMenu.c
     ClassDCThreadExit.c
     OwnDcClipMove.c

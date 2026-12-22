@@ -1058,7 +1058,7 @@ MsqDestroyMessage(PUSER_MESSAGE Message)
       the message still owns the event pack */
    if (Message->dwQEvent == POSTEVENT_NWE && Message->ExtraInfo)
    {
-      ExFreePoolWithTag((PVOID)Message->ExtraInfo, TAG_HOOK);
+      IntFreeEventPack((PVOID)Message->ExtraInfo);
       Message->ExtraInfo = 0;
    }
 
@@ -3077,6 +3077,30 @@ MsqInitializeMessageQueue(PTHREADINFO pti, PUSER_MESSAGE_QUEUE MessageQueue)
    MessageQueue->cThreads++;
 
    return TRUE;
+}
+
+/* The packs of the win events that are still queued for a thread that ends. Each pack holds the hook of its event,
+   and the hook holds the THREADINFO of its thread: the messages are freed (MsqCleanupThreadMsgs) when the THREADINFO
+   is deleted, which the packs themselves would keep from happening */
+VOID FASTCALL
+MsqFreeEventPacks(PTHREADINFO pti)
+{
+   PLIST_ENTRY CurrentEntry;
+   PUSER_MESSAGE CurrentMessage;
+
+   for (CurrentEntry = pti->PostedMessagesListHead.Flink;
+        CurrentEntry != &pti->PostedMessagesListHead;
+        CurrentEntry = CurrentEntry->Flink)
+   {
+      CurrentMessage = CONTAINING_RECORD(CurrentEntry, USER_MESSAGE, ListEntry);
+      if (CurrentMessage->dwQEvent == POSTEVENT_NWE && CurrentMessage->ExtraInfo)
+      {
+         PVOID pPack = (PVOID)CurrentMessage->ExtraInfo;
+
+         CurrentMessage->ExtraInfo = 0;
+         IntFreeEventPack(pPack);
+      }
+   }
 }
 
 VOID FASTCALL

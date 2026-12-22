@@ -71,6 +71,7 @@ VOID FASTCALL IntGetWindowBorderMeasures(PWND WindowObject, UINT *cx, UINT *cy);
 BOOL FASTCALL IntShowOwnedPopups( PWND owner, BOOL fShow );
 LRESULT FASTCALL IntDefWindowProc( PWND Window, UINT Msg, WPARAM wParam, LPARAM lParam, BOOL Ansi);
 BOOL FASTCALL IntNotifyWinEvent(DWORD, PWND, LONG, LONG, DWORD);
+VOID FASTCALL IntFreeEventPack(PVOID pPack);
 #define WINVER_WIN2K  _WIN32_WINNT_WIN2K
 #define WINVER_WINNT4 _WIN32_WINNT_NT4
 #define WINVER_WIN31  0x30A

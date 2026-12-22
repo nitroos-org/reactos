@@ -93,6 +93,17 @@ IntSetSrvEventMask( UINT EventMin, UINT EventMax)
    TRACE("SetSrvEventMask 2 : %x\n", gpsi->dwInstalledEventHooks);
 }
 
+/* The pack of a notification for an out-of-context hook: gives back the hook it kept, and frees the pack */
+VOID
+FASTCALL
+IntFreeEventPack(PVOID pPack)
+{
+   PEVENTPACK pEP = pPack;
+
+   UserDereferenceObject(pEP->pEH);
+   ExFreePoolWithTag(pEP, TAG_HOOK);
+}
+
 static
 LRESULT
 FASTCALL
@@ -109,6 +120,9 @@ IntCallLowLevelEvent( PEVENTHOOK pEH,
    pEP = ExAllocatePoolWithTag(NonPagedPool, sizeof(EVENTPACK), TAG_HOOK);
    if (!pEP) return 0;
 
+   /* The hook can be unhooked (by any process) before its thread takes the event: the pack keeps it, and the
+      reference goes where the pack is freed (IntFreeEventPack) */
+   UserReferenceObject(pEH);
    pEP->pEH = pEH;
    pEP->idObject = idObject;
    pEP->idChild = idChild;
@@ -123,7 +137,7 @@ IntCallLowLevelEvent( PEVENTHOOK pEH,
    /* Once posted the message owns the pack; a dying target thread, or one that holds the limit of events, refuses it */
    if (!MsqPostMessage(pEH->head.pti, &Msg, FALSE, QS_EVENT, POSTEVENT_NWE, (LONG_PTR)pEP))
    {
-      ExFreePoolWithTag(pEP, TAG_HOOK);
+      IntFreeEventPack(pEP);
       return 1;
    }
    return 0;
@@ -172,6 +186,12 @@ co_EVENT_CallEvents( DWORD event,
 
    pEH = pEP->pEH;
    TRACE("Dispatch Event 0x%lx, idObject %uI hwnd %p\n", event, idObject, hwnd);
+   /* The hook is held by the pack; one that was unhooked since the post is not called */
+   if (UserObjectInDestroy(UserHMGetHandle(pEH)))
+   {
+      IntFreeEventPack(pEP);
+      return 0;
+   }
    Result = co_IntCallEventProc( UserHMGetHandle(pEH),
                                  event,
                                  hwnd,
@@ -184,7 +204,7 @@ co_EVENT_CallEvents( DWORD event,
                                  pEH->offPfn,
                                  NULL);
 
-   ExFreePoolWithTag(pEP, TAG_HOOK);
+   IntFreeEventPack(pEP);
    return Result;
 }
 
