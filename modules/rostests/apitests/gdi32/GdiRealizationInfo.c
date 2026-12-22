@@ -257,6 +257,68 @@ static void TestRealizeWhileGetObject(void)
     DeleteDC(hdc);
 }
 
+/* Measured on Windows 10: Arial -16 with lfCharSet 0, 1, 238, 204, 161 and 186 is one realization (the same id and
+   instance id in both calls), and GetTextCharset reports the charset asked for (0 for DEFAULT_CHARSET). */
+static void TestCharSet(void)
+{
+    static const BYTE CharSets[] = { ANSI_CHARSET, DEFAULT_CHARSET, EASTEUROPE_CHARSET, RUSSIAN_CHARSET,
+                                     GREEK_CHARSET, BALTIC_CHARSET };
+    REALIZATIONINFO First, Info;
+    FONTREALIZATIONINFO FirstFri, Fri;
+    HDC hdc;
+    HFONT hFont, hOld;
+    UINT i;
+    int CharSet;
+
+    memset(&First, 0, sizeof(First));
+    memset(&FirstFri, 0, sizeof(FirstFri));
+    hdc = CreateCompatibleDC(NULL);
+    ok(hdc != NULL, "CreateCompatibleDC failed\n");
+    if (!hdc)
+        return;
+
+    for (i = 0; i < ARRAYSIZE(CharSets); i++)
+    {
+        hFont = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, CharSets[i], OUT_DEFAULT_PRECIS,
+                            CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH, L"Arial");
+        ok(hFont != NULL, "CreateFontW(charset %u) failed: %lu\n", CharSets[i], GetLastError());
+        if (!hFont)
+            continue;
+        hOld = SelectObject(hdc, hFont);
+
+        CharSet = GetTextCharset(hdc);
+        ok(CharSet == (CharSets[i] == DEFAULT_CHARSET ? ANSI_CHARSET : CharSets[i]),
+           "charset %u: GetTextCharset returned %d\n", CharSets[i], CharSet);
+
+        if (Realization(hdc, &Info))
+        {
+            if (i == 0)
+                First = Info;
+            else
+            {
+                ok(Info.iUniq == First.iUniq && Info.dwUnknown == First.dwUnknown,
+                   "charset %u: id %lu instance %lu, charset 0: id %lu instance %lu\n",
+                   CharSets[i], Info.iUniq, Info.dwUnknown, First.iUniq, First.dwUnknown);
+            }
+        }
+        if (g_pfnGetFontRealizationInfo && FontRealization(hdc, &Fri))
+        {
+            if (i == 0)
+                FirstFri = Fri;
+            else
+            {
+                ok(Fri.cache_num == FirstFri.cache_num && Fri.instance_id == FirstFri.instance_id,
+                   "charset %u: cache_num %lu instance %lu, charset 0: cache_num %lu instance %lu\n",
+                   CharSets[i], Fri.cache_num, Fri.instance_id, FirstFri.cache_num, FirstFri.instance_id);
+            }
+        }
+
+        SelectObject(hdc, hOld);
+        DeleteObject(hFont);
+    }
+    DeleteDC(hdc);
+}
+
 START_TEST(GdiRealizationInfo)
 {
     static const PCWSTR Faces[] = { L"Arial", L"Times New Roman", L"Courier New", L"Tahoma" };
@@ -345,4 +407,5 @@ START_TEST(GdiRealizationInfo)
 
     TestRealizationKey();
     TestRealizeWhileGetObject();
+    TestCharSet();
 }

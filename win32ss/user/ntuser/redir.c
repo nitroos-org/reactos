@@ -657,6 +657,23 @@ UserRedirHasSurface(PWND Wnd)
 }
 
 /*
+ * SetWindowPos moved the window and may have changed its size. A window that has a record keeps it: the surface is
+ * brought to the new size now, its content staying where it is in the window (GreRedirCreateSurface), which is where
+ * a copy of the bits on the screen puts it. No record is made here. FALSE: the window has no record or could not
+ * keep it (it draws on the screen now).
+ */
+BOOL
+FASTCALL
+UserRedirSizeForMove(PWND Wnd)
+{
+    if (UserRedirHasSurface(Wnd))
+        return TRUE;
+    if (!gRedirOn || !Wnd || !UserGetProp(Wnd, AtomRedir, TRUE) || UserRedirRootFor(Wnd) != Wnd)
+        return FALSE;
+    return UserRedirGet(Wnd) != NULL && UserRedirHasSurface(Wnd);
+}
+
+/*
  * A new surface for a window that is already on the screen and is not about to paint all of itself
  * (it became eligible again, or its first DC is not its first paint): what the screen shows of it is
  * copied in, and the rest of the window is invalidated, so no part of the surface is shown before the

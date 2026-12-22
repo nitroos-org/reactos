@@ -616,12 +616,35 @@ void UXTHEME_UnInitSystem(HINSTANCE hInst)
     gdwErrorInfoTlsIndex = TLS_OUT_OF_INDEXES;
 }
 
+#ifdef __REACTOS__
+/*
+ * user32 loads the theme hooks (and with them the active style) into a process the first time the process uses
+ * one of its themed functions: window painting, the system metrics, DefWindowProc. A program that asks uxtheme
+ * before that, such as one that decides how to draw before it creates its first window, would get the answers of
+ * a process without a style. GetSystemMetrics is one of those functions: calling it lets user32 load the hooks
+ * now. It does nothing when no hooks are registered, while the loader lock is held or inside the hook itself.
+ */
+static void UXTHEME_LoadThemeHooks(void)
+{
+    DWORD dwErr;
+
+    if (g_bThemeHooksActive)
+        return;
+    dwErr = GetLastError();
+    GetSystemMetrics(SM_CXSCREEN);
+    SetLastError(dwErr);
+}
+#endif
+
 /***********************************************************************
  *      IsAppThemed                                         (UXTHEME.@)
  */
 BOOL WINAPI IsAppThemed(void)
 {
     TRACE("\n");
+#ifdef __REACTOS__
+    UXTHEME_LoadThemeHooks();
+#endif
     SetLastError(ERROR_SUCCESS);
     return (g_ActiveThemeFile != NULL);
 }
@@ -638,6 +661,9 @@ BOOL WINAPI IsThemeActive(void)
     DWORD buffsize;
 
     TRACE("IsThemeActive\n");
+#ifdef __REACTOS__
+    UXTHEME_LoadThemeHooks();
+#endif
     SetLastError(ERROR_SUCCESS);
 
     if (g_ActiveThemeFile) 
@@ -890,6 +916,9 @@ OpenThemeDataInternal(PTHEME_FILE ThemeFile, HWND hwnd, LPCWSTR pszClassList, DW
  */
 HTHEME WINAPI OpenThemeDataEx(HWND hwnd, LPCWSTR pszClassList, DWORD flags)
 {
+#ifdef __REACTOS__
+    UXTHEME_LoadThemeHooks();
+#endif
     return OpenThemeDataInternal(g_ActiveThemeFile, hwnd, pszClassList, flags);
 }
 
@@ -906,6 +935,9 @@ HTHEME WINAPI OpenThemeDataFromFile(HTHEMEFILE hThemeFile, HWND hwnd, LPCWSTR ps
  */
 HTHEME WINAPI OpenThemeData(HWND hwnd, LPCWSTR pszClassList)
 {
+#ifdef __REACTOS__
+    UXTHEME_LoadThemeHooks();
+#endif
     return OpenThemeDataInternal(g_ActiveThemeFile, hwnd, pszClassList, 0);
 }
 
@@ -920,6 +952,9 @@ OpenThemeDataForDpi(
     _In_ UINT dpi)
 {
     FIXME("dpi (%x) is currently ignored", dpi);
+#ifdef __REACTOS__
+    UXTHEME_LoadThemeHooks();
+#endif
     return OpenThemeDataInternal(g_ActiveThemeFile, hwnd, pszClassList, 0);
 }
 
@@ -1000,6 +1035,9 @@ HRESULT WINAPI GetCurrentThemeName(LPWSTR pszThemeFileName, int dwMaxNameChars,
 {
     int cchar;
 
+#ifdef __REACTOS__
+    UXTHEME_LoadThemeHooks();
+#endif
     if(g_ActiveThemeFile == NULL)
          return E_PROP_ID_UNSUPPORTED;
 

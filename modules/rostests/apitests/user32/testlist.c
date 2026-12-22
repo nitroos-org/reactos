@@ -247,6 +247,7 @@ extern void func_ProcessEndState(void);
 extern void func_RawInput(void);
 extern void func_RealGetWindowClass(void);
 extern void func_RedirDesktop(void);
+extern void func_RedirMoveResize(void);
 extern void func_RedirIntegrity(void);
 extern void func_RedirLowDraw(void);
 extern void func_RedirGlassKeep(void);
@@ -602,6 +603,7 @@ const struct test winetest_testlist[] =
     { "PngIconRows", func_PngIconRows },
     { "RealGetWindowClass", func_RealGetWindowClass },
     { "RedirDesktop", func_RedirDesktop },
+    { "RedirMoveResize", func_RedirMoveResize },
     { "RedirIntegrity", func_RedirIntegrity },
     { "RedirLowDraw", func_RedirLowDraw },
     { "RedirGlassKeep", func_RedirGlassKeep },

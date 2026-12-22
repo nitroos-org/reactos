@@ -445,6 +445,16 @@ RealizeFontInit(_In_ HFONT hFont)
 
   pTextObj = TEXTOBJ_LockText(hFont);
 
+  /* A logical font whose private font has been removed since it was realized is realized again: it then maps to the
+     fonts that are there now. The removed font stays valid until then: the logical font holds a reference of it.
+     Removed is read without the FreeType lock: it is set once, from FALSE to TRUE, under that lock, so a read that
+     misses it only leaves the realization for one more call. */
+  if (pTextObj && (pTextObj->fl & TEXTOBJECT_INIT) && pTextObj->Font &&
+      (ObjToGDI(pTextObj->Font, FONT))->Removed)
+  {
+     pTextObj->fl &= ~TEXTOBJECT_INIT;
+  }
+
   if ( pTextObj && !(pTextObj->fl & TEXTOBJECT_INIT))
   {
      Status = TextIntRealizeFont(hFont, pTextObj);

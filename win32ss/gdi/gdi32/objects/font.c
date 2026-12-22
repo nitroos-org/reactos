@@ -149,16 +149,22 @@ static LPWSTR FONT_mbtowc(HDC hdc, LPCSTR str, INT count, INT *plenW, UINT *pCP)
     return strW;
 }
 
-static LPSTR FONT_GetCharsByRangeA(HDC hdc, UINT firstChar, UINT lastChar, PINT pByteLen)
+/* The characters of the codes iFirstChar..iLastChar in the code page of the font selected into HDC, one WCHAR per code,
+ * each code converted on its own: a code above 0xff is a double-byte character (lead byte, trail byte), a code up to
+ * 0xff a single byte. *pCount is set to the number of codes, which is the number of WCHARs. A code that does not
+ * convert gives 0. The caller frees the result from the process heap. */
+static LPWSTR FONT_GetCharsByRangeW(HDC hdc, UINT firstChar, UINT lastChar, PINT pCount)
 {
-    INT i, count = lastChar - firstChar + 1;
-    UINT c;
-    LPSTR str;
+    UINT cp = GdiGetCodePage(hdc), c;
+    INT i, count;
+    BOOL dbcs = FALSE;
+    LPWSTR strW;
+    CHAR mb[2];
 
-    if (count <= 0)
+    if (lastChar < firstChar)
         return NULL;
 
-    switch (GdiGetCodePage(hdc))
+    switch (cp)
     {
     case 932:
     case 936:
@@ -169,6 +175,7 @@ static LPSTR FONT_GetCharsByRangeA(HDC hdc, UINT firstChar, UINT lastChar, PINT 
             return NULL;
         if ((firstChar ^ lastChar) > 0xff)
             return NULL;
+        dbcs = TRUE;
         break;
     default:
         if (lastChar > 0xff)
@@ -176,21 +183,30 @@ static LPSTR FONT_GetCharsByRangeA(HDC hdc, UINT firstChar, UINT lastChar, PINT 
         break;
     }
 
-    str = HeapAlloc(GetProcessHeap(), 0, count * 2 + 1);
-    if (str == NULL)
+    count = lastChar - firstChar + 1;
+    strW = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, count * sizeof(WCHAR));
+    if (strW == NULL)
         return NULL;
 
-    for(i = 0, c = firstChar; c <= lastChar; i++, c++)
+    for (i = 0, c = firstChar; i < count; i++, c++)
     {
-        if (c > 0xff)
-            str[i++] = (BYTE)(c >> 8);
-        str[i] = (BYTE)c;
+        if (dbcs && c > 0xff)
+        {
+            mb[0] = (CHAR)(c >> 8);
+            mb[1] = (CHAR)c;
+            if (!MultiByteToWideChar(cp, 0, mb, 2, &strW[i], 1))
+                strW[i] = 0;
+        }
+        else
+        {
+            mb[0] = (CHAR)c;
+            if (!MultiByteToWideChar(cp, 0, mb, 1, &strW[i], 1))
+                strW[i] = 0;
+        }
     }
-    str[i] = '\0';
 
-    *pByteLen = i;
-
-    return str;
+    *pCount = count;
+    return strW;
 }
 
 VOID FASTCALL
@@ -864,8 +880,7 @@ GetCharWidthA(
     UINT iLastChar,
     LPINT lpBuffer)
 {
-    INT wlen, count = 0;
-    LPSTR str;
+    INT count = 0;
     LPWSTR wstr;
     BOOL ret = TRUE;
 
@@ -877,16 +892,9 @@ GetCharWidthA(
         return FALSE;
     }
 
-    str = FONT_GetCharsByRangeA(hdc, iFirstChar, iLastChar, &count);
-    if (!str)
-        return FALSE;
-
-    wstr = FONT_mbtowc(hdc, str, count+1, &wlen, NULL);
+    wstr = FONT_GetCharsByRangeW(hdc, iFirstChar, iLastChar, &count);
     if (!wstr)
-    {
-        HeapFree(GetProcessHeap(), 0, str);
         return FALSE;
-    }
 
     ret = NtGdiGetCharWidthW( hdc,
                               wstr[0],
@@ -895,7 +903,6 @@ GetCharWidthA(
                               GCW_NOFLOAT,
                               lpBuffer);
 
-    HeapFree(GetProcessHeap(), 0, str);
     HeapFree(GetProcessHeap(), 0, wstr);
 
     return ret;
@@ -912,8 +919,7 @@ GetCharWidth32A(
     UINT iLastChar,
     LPINT lpBuffer)
 {
-    INT wlen, count = 0;
-    LPSTR str;
+    INT count = 0;
     LPWSTR wstr;
     BOOL ret = TRUE;
 
@@ -925,16 +931,9 @@ GetCharWidth32A(
         return FALSE;
     }
 
-    str = FONT_GetCharsByRangeA(hdc, iFirstChar, iLastChar, &count);
-    if (!str)
-        return FALSE;
-
-    wstr = FONT_mbtowc(hdc, str, count+1, &wlen, NULL);
+    wstr = FONT_GetCharsByRangeW(hdc, iFirstChar, iLastChar, &count);
     if (!wstr)
-    {
-        HeapFree(GetProcessHeap(), 0, str);
         return FALSE;
-    }
 
     ret = NtGdiGetCharWidthW( hdc,
                               wstr[0],
@@ -943,7 +942,6 @@ GetCharWidth32A(
                               GCW_NOFLOAT|GCW_WIN32,
                               lpBuffer);
 
-    HeapFree(GetProcessHeap(), 0, str);
     HeapFree(GetProcessHeap(), 0, wstr);
 
     return ret;
@@ -960,8 +958,7 @@ GetCharWidthFloatA(
     UINT iLastChar,
     PFLOAT pxBuffer)
 {
-    INT wlen, count = 0;
-    LPSTR str;
+    INT count = 0;
     LPWSTR wstr;
     BOOL ret = TRUE;
 
@@ -973,19 +970,12 @@ GetCharWidthFloatA(
         return FALSE;
     }
 
-    str = FONT_GetCharsByRangeA(hdc, iFirstChar, iLastChar, &count);
-    if (!str)
+    wstr = FONT_GetCharsByRangeW(hdc, iFirstChar, iLastChar, &count);
+    if (!wstr)
         return FALSE;
 
-    wstr = FONT_mbtowc(hdc, str, count+1, &wlen, NULL);
-    if (!wstr)
-    {
-        HeapFree(GetProcessHeap(), 0, str);
-        return FALSE;
-    }
     ret = NtGdiGetCharWidthW(hdc, wstr[0], count, wstr, 0, pxBuffer);
 
-    HeapFree(GetProcessHeap(), 0, str);
     HeapFree(GetProcessHeap(), 0, wstr);
 
     return ret;
@@ -1003,32 +993,23 @@ GetCharABCWidthsA(
     LPABC	lpabc
 )
 {
-    INT wlen, count = 0;
-    LPSTR str;
+    INT count = 0;
     LPWSTR wstr;
     BOOL ret = TRUE;
 
     DPRINT("GetCharABCWidthsA\n");
 
-    str = FONT_GetCharsByRangeA(hdc, iFirstChar, iLastChar, &count);
-    if (!str)
-        return FALSE;
-
-    wstr = FONT_mbtowc(hdc, str, count+1, &wlen, NULL);
+    wstr = FONT_GetCharsByRangeW(hdc, iFirstChar, iLastChar, &count);
     if (!wstr)
-    {
-        HeapFree(GetProcessHeap(), 0, str);
         return FALSE;
-    }
 
     ret = NtGdiGetCharABCWidthsW( hdc,
                                   wstr[0],
-                                  wlen - 1,
+                                  count,
                                   (PWCHAR)wstr,
                                   GCABCW_NOFLOAT,
                                   (PVOID)lpabc);
 
-    HeapFree(GetProcessHeap(), 0, str);
     HeapFree(GetProcessHeap(), 0, wstr);
 
     return ret;
@@ -1046,26 +1027,18 @@ GetCharABCWidthsFloatA(
     LPABCFLOAT	lpABCF
 )
 {
-    INT wlen, count = 0;
-    LPSTR str;
+    INT count = 0;
     LPWSTR wstr;
     BOOL ret = TRUE;
 
     DPRINT("GetCharABCWidthsFloatA\n");
 
-    str = FONT_GetCharsByRangeA(hdc, iFirstChar, iLastChar, &count);
-    if (!str)
+    wstr = FONT_GetCharsByRangeW(hdc, iFirstChar, iLastChar, &count);
+    if (!wstr)
         return FALSE;
 
-    wstr = FONT_mbtowc( hdc, str, count+1, &wlen, NULL );
-    if (!wstr)
-    {
-        HeapFree( GetProcessHeap(), 0, str );
-        return FALSE;
-    }
     ret = NtGdiGetCharABCWidthsW(hdc, wstr[0], count, wstr, 0, lpABCF);
 
-    HeapFree( GetProcessHeap(), 0, str );
     HeapFree( GetProcessHeap(), 0, wstr );
 
     return ret;
@@ -1688,6 +1661,9 @@ GetKerningPairsA( HDC hDC,
     }
 
     charset = GetTextCharset(hDC);
+    /* An OEM_CHARSET font (a raster face) has no entry of its own: its pairs go through the ANSI code page */
+    if (charset == OEM_CHARSET && TranslateCharsetInfo(ULongToPtr(GetACP()), &csi, TCI_SRCCODEPAGE))
+        charset = csi.ciCharset;
     if (!TranslateCharsetInfo(ULongToPtr(charset), &csi, TCI_SRCCHARSET))
     {
         DPRINT1("Can't find codepage for charset %d\n", charset);
