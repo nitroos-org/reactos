@@ -65,6 +65,7 @@ list(APPEND SOURCE
 #    ntuser/NtUserCallHwndParamLock.c
 #    ntuser/NtUserCallNoParam.c
 #    ntuser/NtUserCallOneParam.c
+    ntuser/NtUserUmClass.c
     ntuser/NtUserClipboardHandles.c
     ntuser/NtUserLowsBatch.c
     ntuser/NtUserDefSetText.c
