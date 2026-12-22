@@ -448,7 +448,8 @@ MmCreateKernelStack(IN BOOLEAN GuiStack,
     if (GuiStack)
     {
         //
-        // We'll allocate 64KB stack, but only commit 12K
+        // Reserve MmLargeStackSize, commit only the top KERNEL_LARGE_STACK_COMMIT;
+        // MmGrowKernelStack commits more as nested callbacks need it
         //
         StackPtes = BYTES_TO_PAGES(MmLargeStackSize);
         StackPages = BYTES_TO_PAGES(KERNEL_LARGE_STACK_COMMIT);
@@ -598,11 +599,11 @@ MmGrowKernelStackEx(IN PVOID StackPointer,
                     IN ULONG GrowSize)
 {
     PKTHREAD Thread = KeGetCurrentThread();
-    PMMPTE LimitPte, NewLimitPte, LastPte;
+    PMMPTE LimitPte, NewLimitPte, LastPte, BoundaryPte;
     KIRQL OldIrql;
     MMPTE TempPte, InvalidPte;
     PFN_NUMBER PageFrameIndex;
-    PFN_COUNT NewPages;
+    PFN_COUNT NewPages, UserPages;
 
     //
     // Make sure the stack did not overflow
@@ -641,8 +642,25 @@ MmGrowKernelStackEx(IN PVOID StackPointer,
     LimitPte--;
     NewPages = (LimitPte >= NewLimitPte) ? (PFN_COUNT)(LimitPte - NewLimitPte + 1) : 0;
 
-    /* The new pages are committed memory; growth may use the kernel reserve */
-    if (!MiChargeCommit(NewPages, MiCommitKernel)) return STATUS_NO_MEMORY;
+    /*
+     * The new pages are committed memory. Growth within the first
+     * KERNEL_LARGE_STACK_SIZE below the stack base may use the kernel reserve;
+     * pages below that (a reserve larger than KERNEL_LARGE_STACK_SIZE, amd64)
+     * are charged like user commitment, so that deep callbacks cannot use up
+     * the kernel reserve. Both charges go to the same total, which
+     * MmDeleteKernelStack returns page by page.
+     */
+    BoundaryPte = MiAddressToPte((PVOID)((ULONG_PTR)Thread->StackBase -
+                                         KERNEL_LARGE_STACK_SIZE));
+    UserPages = 0;
+    if (NewLimitPte < BoundaryPte)
+        UserPages = min(NewPages, (PFN_COUNT)(BoundaryPte - NewLimitPte));
+    if (!MiChargeCommit(UserPages, MiCommitUser)) return STATUS_NO_MEMORY;
+    if (!MiChargeCommit(NewPages - UserPages, MiCommitKernel))
+    {
+        MiReturnCommit(UserPages);
+        return STATUS_NO_MEMORY;
+    }
 
     /* Setup the temporary invalid PTE */
     MI_MAKE_SOFTWARE_PTE(&InvalidPte, MM_NOACCESS);

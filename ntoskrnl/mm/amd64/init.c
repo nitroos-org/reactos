@@ -414,7 +414,7 @@ MiBuildSystemPteSpace(VOID)
 
     /* Use the default number of system PTEs */
     MmNumberOfSystemPtes = MI_NUMBER_SYSTEM_PTES;
-    NonPagedSystemSize = (MmNumberOfSystemPtes + 1) * PAGE_SIZE;
+    NonPagedSystemSize = ((SIZE_T)MmNumberOfSystemPtes + 1) * PAGE_SIZE; /* the pool is larger than 4 GB */
 
     /* Put system PTEs at the start of the system VA space */
     MiSystemPteSpaceStart = MmNonPagedSystemStart;

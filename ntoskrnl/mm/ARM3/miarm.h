@@ -705,6 +705,11 @@ extern ULONG MmSecondaryColorMask;
 extern ULONG MmNumberOfSystemPtes;
 extern ULONG MmMaximumNonPagedPoolPercent;
 extern ULONG MmLargeStackSize;
+
+/* Kernel stack reserved for a GUI thread, the largest value MmLargeStackSize may take */
+#ifndef MI_LARGE_STACK_SIZE
+#define MI_LARGE_STACK_SIZE KERNEL_LARGE_STACK_SIZE
+#endif
 extern PMMCOLOR_TABLES MmFreePagesByColor[FreePageList + 1];
 extern MMPFNLIST MmStandbyPageListByPriority[8];
 extern ULONG MmProductType;

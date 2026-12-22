@@ -271,7 +271,7 @@ ULONG MmSecondaryColorMask;
 //
 // Actual (registry-configurable) size of a GUI thread's stack
 //
-ULONG MmLargeStackSize = KERNEL_LARGE_STACK_SIZE;
+ULONG MmLargeStackSize = MI_LARGE_STACK_SIZE;
 
 //
 // Before we have a PFN database, memory comes straight from our physical memory
@@ -2410,10 +2410,10 @@ MmArmInitSystem(IN ULONG Phase,
         }
 
         /* Check for kernel stack size that's too big */
-        if (MmLargeStackSize > (KERNEL_LARGE_STACK_SIZE / _1KB))
+        if (MmLargeStackSize > (MI_LARGE_STACK_SIZE / _1KB))
         {
             /* Sanitize to default value */
-            MmLargeStackSize = KERNEL_LARGE_STACK_SIZE;
+            MmLargeStackSize = MI_LARGE_STACK_SIZE;
         }
         else
         {
@@ -2424,7 +2424,7 @@ MmArmInitSystem(IN ULONG Phase,
             MmLargeStackSize = PAGE_ROUND_UP(MmLargeStackSize);
 
             /* Sanity checks */
-            ASSERT(MmLargeStackSize <= KERNEL_LARGE_STACK_SIZE);
+            ASSERT(MmLargeStackSize <= MI_LARGE_STACK_SIZE);
             ASSERT((MmLargeStackSize & (PAGE_SIZE - 1)) == 0);
 
             /* Make sure it's not too low */
