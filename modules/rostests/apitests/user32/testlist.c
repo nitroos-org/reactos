@@ -68,6 +68,7 @@ extern void func_CloseWindow(void);
 extern void func_ComboBoxInfo(void);
 extern void func_ConsoleControl(void);
 extern void func_CopyImage(void);
+extern void func_CallbackStateCallNextUnhooked(void);
 extern void func_CalculatePopupWindowPosition(void);
 extern void func_ChangeDisplaySettings(void);
 extern void func_CreateDialog(void);
@@ -431,6 +432,7 @@ const struct test winetest_testlist[] =
     { "ComboBoxInfo", func_ComboBoxInfo },
     { "ConsoleControl", func_ConsoleControl },
     { "CopyImage", func_CopyImage },
+    { "CallbackStateCallNextUnhooked", func_CallbackStateCallNextUnhooked },
     { "CalculatePopupWindowPosition", func_CalculatePopupWindowPosition },
     { "ChangeDisplaySettings", func_ChangeDisplaySettings },
     { "CreateDialog", func_CreateDialog },

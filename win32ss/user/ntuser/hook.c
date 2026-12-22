@@ -1825,6 +1825,11 @@ co_HOOK_CallGlobalHooks(PTHREADINFO pti,
            continue;
        }
 
+       /* Unhooked since the handles were taken (by a procedure of this walk) but still held by someone: its
+          module name is gone, it is not called */
+       if (Hook->flags & HOOK_FLAG_REMOVED)
+           continue;
+
       /* Hook->Thread is null, we hax around this with Hook->head.pti. */
        ptiHook = Hook->head.pti;
 
