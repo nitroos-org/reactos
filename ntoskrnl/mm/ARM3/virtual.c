@@ -1182,14 +1182,15 @@ MiDoMappedCopy(IN PEPROCESS SourceProcess,
         }
 
         //
-        // Now map the pages
+        // Now map the pages. Normal priority: the copy into the other process can wait on a page
+        // fault while it holds the mapping, so it must not take the reserve of the paging path
         //
         MdlAddress = MmMapLockedPagesSpecifyCache(Mdl,
                                                   KernelMode,
                                                   MmCached,
                                                   NULL,
                                                   FALSE,
-                                                  HighPagePriority);
+                                                  NormalPagePriority);
         if (!MdlAddress)
         {
             Status = STATUS_INSUFFICIENT_RESOURCES;

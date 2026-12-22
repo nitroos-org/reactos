@@ -12,6 +12,42 @@
 #define NDEBUG
 #include <debug.h>
 
+/* classpnp marks a transfer for paging I/O with this bit of the SRB flags it reserves for class drivers
+   (SRB_CLASS_FLAGS_PAGING in classpnp.h, within SRB_FLAGS_CLASS_DRIVER_RESERVED) */
+#define SCSIPORT_CLASS_FLAGS_PAGING 0x40000000
+
+#if DBG
+static LONG SpiMappingFailures;
+static ULONGLONG SpiMappingFailureLogged;
+
+/* Requests failed for want of a mapping, in the debug log with the wall-clock time: the 1st, 2nd, 4th, 8th, ...,
+   at least one a second while they go on, and every bypass request */
+static
+VOID
+SpiLogMappingFailure(
+    _In_ PSCSI_REQUEST_BLOCK Srb,
+    _In_ PIRP Irp)
+{
+    LONG Count = InterlockedIncrement(&SpiMappingFailures);
+    ULONGLONG Now = KeQueryInterruptTime();
+    LARGE_INTEGER SystemTime;
+    TIME_FIELDS Time;
+
+    if ((Count & (Count - 1)) && !(Srb->SrbFlags & SRB_FLAGS_BYPASS_FROZEN_QUEUE) &&
+        (Now - SpiMappingFailureLogged < 10000000))
+    {
+        return;
+    }
+    SpiMappingFailureLogged = Now;
+
+    KeQuerySystemTime(&SystemTime);
+    RtlTimeToTimeFields(&SystemTime, &Time);
+    DPRINT1("SCSIPORT: request %ld failed, no mapping at %02u:%02u:%02u.%03u: cdb %02x, %lu bytes, bypass %u, paging %u\n",
+            Count, Time.Hour, Time.Minute, Time.Second, Time.Milliseconds, Srb->Cdb[0],
+            MmGetMdlByteCount(Irp->MdlAddress), !!(Srb->SrbFlags & SRB_FLAGS_BYPASS_FROZEN_QUEUE),
+            !!(Srb->SrbFlags & SCSIPORT_CLASS_FLAGS_PAGING));
+}
+#endif
 
 static
 NTSTATUS
@@ -196,11 +232,15 @@ ScsiPortDispatchScsi(
             /* A miniport that works on the data through a system address gets the buffer mapped here, while the
                request can still be failed: ScsiPortStartIo needs the mapping and can no longer fail the request
                by then. Without system address space the request fails with insufficient resources; for a read
-               or write, classpnp then retries it in one-page pieces. */
+               or write, classpnp then retries it in one-page pieces. Paging I/O asks with high priority, which
+               may use the system's mapping reserve: the paging path must not fail while anything is left. */
             if (portExt->MapBuffers &&
                 (Srb->SrbFlags & SRB_FLAGS_UNSPECIFIED_DIRECTION) &&
                 Irp->MdlAddress &&
-                !MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority))
+                !MmGetSystemAddressForMdlSafe(Irp->MdlAddress,
+                                              ((Srb->SrbFlags & SCSIPORT_CLASS_FLAGS_PAGING) ||
+                                               (Irp->Flags & (IRP_PAGING_IO | IRP_SYNCHRONOUS_PAGING_IO)))
+                                                  ? HighPagePriority : NormalPagePriority))
             {
                 /* A bypass request is the one the LUN waits for (the port's own REQUEST SENSE): failing it before
                    it starts must leave the LUN able to start its next request, as starting it would have */
@@ -210,6 +250,9 @@ ScsiPortDispatchScsi(
                     lunExt->Flags &= ~LUNEX_NEED_REQUEST_SENSE;
                     KeReleaseSpinLock(&portExt->SpinLock, Irql);
                 }
+#if DBG
+                SpiLogMappingFailure(Srb, Irp);
+#endif
 
                 Srb->SrbStatus = SRB_STATUS_INTERNAL_ERROR;
                 Srb->InternalStatus = STATUS_INSUFFICIENT_RESOURCES;

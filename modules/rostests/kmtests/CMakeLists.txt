@@ -170,6 +170,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_mm/MmFreeListChurn.c
     ntos_mm/MmOomRetry.c
     ntos_mm/MmReservedMapping.c
+    ntos_mm/MmSystemPteReserve.c
     ntos_mm/MmSystemPtes.c
     ntos_mm/MmSection.c
     ntos_mm/MmSectionNonFile.c
