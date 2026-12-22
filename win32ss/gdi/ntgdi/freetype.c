@@ -2013,9 +2013,11 @@ IntDbgFailFontMem(PUNICODE_STRING pFileName)
 #define INT_DBG_FAIL_FONT_MEM(pFileName) FALSE
 #endif
 
+/* The entries of the further charsets of a face (CharSetIndex > 0) share the instance id of its first entry,
+ * FaceInstanceId: they are one font that is realized for different charsets. */
 static INT FASTCALL
 IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
-                          PSHARED_FACE SharedFace, FT_Long FontIndex, INT CharSetIndex)
+                          PSHARED_FACE SharedFace, FT_Long FontIndex, INT CharSetIndex, ULONG FaceInstanceId)
 {
     FT_Error            Error;
     PFONT_ENTRY         Entry;
@@ -2111,7 +2113,11 @@ IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
     /* set face */
     FontGDI->SharedFace = SharedFace;
     FontGDI->RefCount = 1; /* The font entry */
-    FontGDI->InstanceId = (ULONG)InterlockedIncrement(&g_FontInstanceIdCounter);
+    if (CharSetIndex > 0 && FaceInstanceId != 0)
+        FontGDI->InstanceId = FaceInstanceId;
+    else
+        FontGDI->InstanceId = (ULONG)InterlockedIncrement(&g_FontInstanceIdCounter);
+    FaceInstanceId = FontGDI->InstanceId;
     FontGDI->CharSet = ANSI_CHARSET;
     FontGDI->OriginalItalic = FALSE;
     FontGDI->OriginalWeight = FW_DONTCARE;
@@ -2323,7 +2329,7 @@ IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
         for (i = 1; i < CharSetCount; ++i)
         {
             /* Do not count charsets as loaded 'faces' */
-            IntGdiLoadFontsFromMemory(pLoadFont, SharedFace, FontIndex, i);
+            IntGdiLoadFontsFromMemory(pLoadFont, SharedFace, FontIndex, i, FaceInstanceId);
         }
     }
 
@@ -2428,7 +2434,7 @@ IntGdiLoadFontByIndexFromMemory(PGDI_LOAD_FONT pLoadFont, FT_Long FontIndex)
         FontIndex = 0;
     }
 
-    FacesLoaded = IntGdiLoadFontsFromMemory(pLoadFont, SharedFace, FontIndex, -1);
+    FacesLoaded = IntGdiLoadFontsFromMemory(pLoadFont, SharedFace, FontIndex, -1, 0);
     FaceCount += FacesLoaded;
 
     /* If no entry adopted this face it is orphaned (no list entry for a removal
@@ -6163,8 +6169,7 @@ ftGdiGetTextCharsetInfo(
     TT_OS2 *pOS2;
     FT_Face Face;
     CHARSETINFO csi;
-    DWORD cp, fs0;
-    USHORT usACP, usOEM;
+    DWORD cs;
 
     pdcattr = Dc->pdcattr;
     hFont = pdcattr->hlfntNew;
@@ -6181,9 +6186,7 @@ ftGdiGetTextCharsetInfo(
     Face = FontGdi->SharedFace->Face;
 
     memset(&fs, 0, sizeof(FONTSIGNATURE));
-    /* No charset is found unless one of the translations below finds it */
     RtlZeroMemory(&csi, sizeof(csi));
-    csi.ciCharset = DEFAULT_CHARSET;
     IntLockFreeType();
     pOS2 = FT_Get_Sfnt_Table(Face, ft_sfnt_os2);
     if (NULL != pOS2)
@@ -6230,32 +6233,11 @@ ftGdiGetTextCharsetInfo(
         RtlCopyMemory(lpSig, &fs, sizeof(FONTSIGNATURE));
     }
 
-    RtlGetDefaultCodePage(&usACP, &usOEM);
-    cp = usACP;
+    /* The charset is the one the font is realized for: the requested one when the face has it */
+    cs = FontGdi->CharSet;
+    if (!IntTranslateCharsetInfo(&cs, &csi, TCI_SRCCHARSET))
+        csi.ciCharset = FontGdi->CharSet;
 
-    if (IntTranslateCharsetInfo(&cp, &csi, TCI_SRCCODEPAGE))
-        if (csi.fs.fsCsb[0] & fs.fsCsb[0])
-        {
-            DPRINT("Hit 1\n");
-            goto Exit;
-        }
-
-    for (i = 0; i < MAXTCIINDEX; i++)
-    {
-        fs0 = 1L << i;
-        if (fs.fsCsb[0] & fs0)
-        {
-            if (IntTranslateCharsetInfo(&fs0, &csi, TCI_SRCFONTSIG))
-            {
-                // *cp = csi.ciACP;
-                DPRINT("Hit 2\n");
-                goto Exit;
-            }
-            else
-                DPRINT1("TCI failing on %x\n", fs0);
-        }
-    }
-Exit:
     TEXTOBJ_UnlockText(TextObj);
     DPRINT("CharSet %u CodePage %u\n", csi.ciCharset, csi.ciACP);
     return (MAKELONG(csi.ciACP, csi.ciCharset));
