@@ -238,6 +238,7 @@ list(APPEND SOURCE
     ScrollBarRedraw.c
     ScrollBarWndExtra.c
     ScrollDC.c
+    ScrollChildWindows.c
     ScrollWindowEx.c
     ScrollWindowExThreadEnd.c
     SendMessageCallbackSenderDied.c

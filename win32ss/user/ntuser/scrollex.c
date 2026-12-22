@@ -426,18 +426,28 @@ IntScrollWindowEx(
       if (List)
          UserHoldPoolCo(List, USERTAG_WINDOWLIST, &HeldList);
 
+      /* Move each child with all that is inside it and with what it still has to paint, then the DCs in use */
       for (phWnd = List; phWnd && *phWnd; phWnd++)
       {
          Child = ValidateHwndNoErr(*phWnd);
          if (!Child || Child->spwndParent != Window)
             continue;
 
-         rcChild = Child->rcWindow;
-         RECTL_vOffsetRect(&rcChild, -ClientOrigin.x, -ClientOrigin.y);
+         WinPosInternalMoveWindow(Child, dx, dy);
+         if (Child->hrgnUpdate != NULL && Child->hrgnUpdate != HRGN_WINDOW)
+            NtGdiOffsetRgn(Child->hrgnUpdate, dx, dy);
+      }
+      DceResetActiveDCEs(Window);
 
-         /* Adjust window positions */
-         RECTL_vOffsetRect(&Child->rcWindow, dx, dy);
-         RECTL_vOffsetRect(&Child->rcClient, dx, dy);
+      for (phWnd = List; phWnd && *phWnd; phWnd++)
+      {
+         Child = ValidateHwndNoErr(*phWnd);
+         if (!Child || Child->spwndParent != Window)
+            continue;
+
+         /* Where the child was before the scroll */
+         rcChild = Child->rcWindow;
+         RECTL_vOffsetRect(&rcChild, -ClientOrigin.x - dx, -ClientOrigin.y - dy);
 
          if (!prcScroll || RECTL_bIntersectRect(&rcDummy, &rcChild, &rcScroll))
          {

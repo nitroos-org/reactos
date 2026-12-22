@@ -2030,7 +2030,6 @@ co_WinPosNotifyOwnerGroup(PWND Window)
  * The update regions are in screen coordinates too: what a child still has to paint moves along with it.
  * That of Window itself is left to the caller.
  */
-static
 VOID FASTCALL
 WinPosInternalMoveWindow(PWND Window, INT MoveX, INT MoveY)
 {
