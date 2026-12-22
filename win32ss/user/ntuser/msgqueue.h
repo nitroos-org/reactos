@@ -18,7 +18,11 @@ typedef struct _USER_MESSAGE
   PTHREADINFO pti;
   BOOLEAN Counted;  // counted in pti->cPostedMessages
   BOOLEAN CountedEvent;  // an out-of-context win event, counted in pti->cPostedEvents
-  LONG_PTR DdeUnpacking; // the DDE data a peek took out of ExtraInfo to unpack it (msgqueue.c MsqDdeTakeData)
+  /* The DDE data a peek took out of ExtraInfo to unpack it (msgqueue.c MsqDdeTakeData). No look at the queue of this
+     thread runs while the entry is being unpacked: the get callback (user32 unpack_dde_message, and the WoW64 thunk
+     before it) only allocates and copies global memory and records a pair under a critical section; it makes no call
+     that takes or dispatches messages */
+  LONG_PTR DdeUnpacking;
 } USER_MESSAGE, *PUSER_MESSAGE;
 
 /* Messages that can wait in the posted queue of one thread (Windows: USERPostMessageLimit, default 10000) */
