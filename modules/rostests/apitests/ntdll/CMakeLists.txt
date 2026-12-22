@@ -355,6 +355,7 @@ list(APPEND SOURCE
     X87Fault.c
     StackOverflow.c
     StackOverflowDispatch.c
+    StackOverflowHeap.c
     SystemCallStubs.c
     SystemDllTls.c
     SystemInfo.c
