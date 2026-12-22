@@ -329,13 +329,86 @@ static VOID NgDevIoFree(PIRP Irp, UCHAR Major, void *buf, unsigned int len, BOOL
     if (Irp->MdlAddress)
     {
         /* A partial MDL of another MDL's locked pages (NgDevWritePagesV) holds no lock of its own; IoFreeMdl
-           undoes a mapping that a driver below made of it */
+           undoes a mapping that a driver below made of it.  An MDL of nonpaged pool (NgDevBuildIrp) is not
+           locked either, and must never be unlocked */
         if (UnlockPages)
             MmUnlockPages(Irp->MdlAddress);
         IoFreeMdl(Irp->MdlAddress);
         Irp->MdlAddress = NULL;
     }
     IoFreeIrp(Irp);
+}
+
+/*
+ * A read or write of a direct-I/O device with @Mdl as its buffer, set up as IoBuildAsynchronousFsdRequest sets up one (the
+ * function, length and offset, the status block, the thread).  The MDL goes with the request (NgDevIoFree).
+ */
+static PIRP NgDevIrpForMdl(UCHAR Major, PDEVICE_OBJECT Dev, PMDL Mdl, ULONG Len, PLARGE_INTEGER Offset, PIO_STATUS_BLOCK Iosb)
+{
+    PIRP Irp = IoAllocateIrp(Dev->StackSize, FALSE);
+    PIO_STACK_LOCATION Stack;
+
+    if (!Irp)
+        return NULL;
+    Irp->MdlAddress = Mdl;
+    Stack = IoGetNextIrpStackLocation(Irp);
+    Stack->MajorFunction = Major;
+    if (Major == IRP_MJ_READ)
+    {
+        Stack->Parameters.Read.Length = Len;
+        Stack->Parameters.Read.ByteOffset = *Offset;
+    }
+    else
+    {
+        Stack->Parameters.Write.Length = Len;
+        Stack->Parameters.Write.ByteOffset = *Offset;
+    }
+    Irp->UserIosb = Iosb;
+    Irp->Tail.Overlay.Thread = PsGetCurrentThread();
+    return Irp;
+}
+
+/*
+ * The request of a read or write of @buf.  @Pool: @buf is a journal buffer (ngos.h, ngos_dev_read_pool), nonpaged pool for the
+ * whole request.  On a direct-I/O device its MDL is then built with MmBuildMdlForNonPagedPool: a driver below that needs a
+ * system address gets the buffer's own (MmGetSystemAddressForMdlSafe), and a partial MDL of it shares that address
+ * (IoBuildPartialMdl), so no system PTE is needed.  Such an MDL is not locked and is never unlocked (*Unlock FALSE). Other
+ * devices (buffered I/O, neither, or both flags set, which IoBuildAsynchronousFsdRequest treats as buffered), and every other
+ * buffer, get the request IoBuildAsynchronousFsdRequest builds (*Unlock TRUE: its pages are locked).
+ */
+static PIRP NgDevBuildIrp(UCHAR Major, PDEVICE_OBJECT Dev, void *buf, unsigned int len, PLARGE_INTEGER Offset,
+                          PIO_STATUS_BLOCK Iosb, BOOLEAN Pool, PBOOLEAN Unlock)
+{
+    PMDL Mdl;
+    PIRP Irp;
+
+    *Unlock = TRUE;
+    if (!Pool || (Dev->Flags & (DO_BUFFERED_IO | DO_DIRECT_IO)) != DO_DIRECT_IO)
+        return IoBuildAsynchronousFsdRequest(Major, Dev, buf, len, Offset, Iosb);
+#if DBG
+    {
+        ULONG_PTR Low, High;
+
+        /*
+         * Not a stack buffer (MmBuildMdlForNonPagedPool may not describe one), and system space.  These checks catch only
+         * gross mistakes: resident paged pool or a mapped view passes all three.  What makes this safe is the rule at the
+         * callers (ngos.h): @buf is ngos_alloc memory that stays allocated until the request has completed.
+         */
+        IoGetStackLimits(&Low, &High);
+        ASSERT((ULONG_PTR)buf + len <= Low || (ULONG_PTR)buf >= High);
+        ASSERT((ULONG_PTR)buf >= (ULONG_PTR)MmSystemRangeStart);
+        ASSERT(MmIsAddressValid(buf) && MmIsAddressValid((PUCHAR)buf + len - 1));
+    }
+#endif
+    *Unlock = FALSE;
+    Mdl = IoAllocateMdl(buf, len, FALSE, FALSE, NULL);
+    if (!Mdl)
+        return NULL;
+    MmBuildMdlForNonPagedPool(Mdl);
+    Irp = NgDevIrpForMdl(Major, Dev, Mdl, len, Offset, Iosb);
+    if (!Irp)
+        IoFreeMdl(Mdl);
+    return Irp;
 }
 
 /*
@@ -476,6 +549,7 @@ typedef struct _NG_PEND
     PKTHREAD Owner;
     BOOLEAN Fua;
     BOOLEAN Data;
+    BOOLEAN Unlock;     /* NgDevBuildIrp */
 } NG_PEND;
 
 static int NgDevDrainOwn(NG_DEVST *St)
@@ -504,7 +578,7 @@ static int NgDevDrainOwn(NG_DEVST *St)
             break;
         KeWaitForSingleObject(&P->Event, Executive, KernelMode, FALSE, NULL);
         Status = P->Irp->IoStatus.Status;
-        NgDevIoFree(P->Irp, IRP_MJ_WRITE, P->Buf, P->Len, TRUE);
+        NgDevIoFree(P->Irp, IRP_MJ_WRITE, P->Buf, P->Len, P->Unlock);
         if (NT_SUCCESS(Status))
         {
             NgDevNoteWrite(St, P->Fua);
@@ -534,7 +608,7 @@ int ngos_dev_defer_failed(void *dev)
     return St && St->DeferFailed;
 }
 
-int ngos_dev_write_start(void *dev, unsigned long long off, void *buf, unsigned int len, int fua, int data)
+int ngos_dev_write_start(void *dev, unsigned long long off, void *buf, unsigned int len, int fua, int flags)
 {
     PDEVICE_OBJECT Device = dev;
     NG_DEVST *St = NgDevStFind(Device, FALSE);
@@ -557,9 +631,9 @@ int ngos_dev_write_start(void *dev, unsigned long long off, void *buf, unsigned 
     P->Off = off;
     P->Owner = KeGetCurrentThread();
     P->Fua = Fua;
-    P->Data = data != 0;
+    P->Data = (flags & NGOS_START_DATA) != 0;
     Offset.QuadPart = (LONGLONG)off;
-    P->Irp =IoBuildAsynchronousFsdRequest(IRP_MJ_WRITE, Device, buf, len, &Offset, &P->Iosb);
+    P->Irp = NgDevBuildIrp(IRP_MJ_WRITE, Device, buf, len, &Offset, &P->Iosb, (flags & NGOS_START_POOL) != 0, &P->Unlock);
     if (!P->Irp)
     {
         ExFreePoolWithTag(P, TAG_NTFSNG);
@@ -578,7 +652,7 @@ int ngos_dev_write_start(void *dev, unsigned long long off, void *buf, unsigned 
     KeReleaseSpinLock(&NgDevStLock, Irql);
     if (i == NG_PEND_MAX)
     {
-        NgDevIoFree(P->Irp, IRP_MJ_WRITE, buf, len, TRUE);
+        NgDevIoFree(P->Irp, IRP_MJ_WRITE, buf, len, P->Unlock);
         ExFreePoolWithTag(P, TAG_NTFSNG);
         return 1;
     }
@@ -596,6 +670,7 @@ int ngos_dev_write_start(void *dev, unsigned long long off, void *buf, unsigned 
 #define NG_IO_REFUSAL_OK    2   /* a flush the stack does not implement counts as done */
 #define NG_IO_FUA           4   /* SL_WRITE_THROUGH when the device honours FUA (then the write is durable when it completes) */
 #define NG_IO_SKIP_CLEAN    8   /* a flush with nothing to make durable (no plain write completed since the last flush) is not sent */
+#define NG_IO_POOL          16  /* the buffer is a journal buffer (NgDevBuildIrp) */
 static int NgDevIo(UCHAR Major, PDEVICE_OBJECT Device, unsigned long long off, void *buf, unsigned int len, ULONG Flags)
 {
     LARGE_INTEGER Offset;
@@ -605,7 +680,7 @@ static int NgDevIo(UCHAR Major, PDEVICE_OBJECT Device, unsigned long long off, v
     NTSTATUS Status;
     NG_DEVST *St = Major == IRP_MJ_READ ? NULL : NgDevStFind(Device, FALSE);
     LONG FlushStart;
-    BOOLEAN Fua = (Flags & NG_IO_FUA) && St && St->Fua;
+    BOOLEAN Fua = (Flags & NG_IO_FUA) && St && St->Fua, Unlock = TRUE;
 #if DBG
     ULONGLONG T0 = __rdtsc();
 #endif
@@ -629,9 +704,10 @@ static int NgDevIo(UCHAR Major, PDEVICE_OBJECT Device, unsigned long long off, v
 
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
     Offset.QuadPart = (LONGLONG)off;
-    Irp =IoBuildAsynchronousFsdRequest(Major, Device, Major == IRP_MJ_FLUSH_BUFFERS ? NULL : buf,
-                                        Major == IRP_MJ_FLUSH_BUFFERS ? 0 : len,
-                                        Major == IRP_MJ_FLUSH_BUFFERS ? NULL : &Offset, &Iosb);
+    if (Major == IRP_MJ_FLUSH_BUFFERS)
+        Irp = IoBuildAsynchronousFsdRequest(Major, Device, NULL, 0, NULL, &Iosb);
+    else
+        Irp = NgDevBuildIrp(Major, Device, buf, len, &Offset, &Iosb, (Flags & NG_IO_POOL) != 0, &Unlock);
     if (!Irp)
         return Major == IRP_MJ_READ ? NGOS_DEV_NOMEM : NG_DEV_NOT_SENT;
     /* No SL_WRITE_THROUGH: durability comes from the flushes at each commit (and FUA is not honoured everywhere). */
@@ -643,7 +719,7 @@ static int NgDevIo(UCHAR Major, PDEVICE_OBJECT Device, unsigned long long off, v
     if (Status == STATUS_PENDING)
         KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
     Status = Irp->IoStatus.Status;
-    NgDevIoFree(Irp, Major, buf, len, TRUE);
+    NgDevIoFree(Irp, Major, buf, len, Unlock);
 #if DBG
     ngos_prof(Major == IRP_MJ_READ ? NGP_DEV_READ : Major == IRP_MJ_WRITE ? NGP_DEV_WRITE : NGP_DEV_FLUSH, T0,
               Major == IRP_MJ_FLUSH_BUFFERS ? 0 : len);
@@ -691,6 +767,16 @@ int ngos_dev_write_fua(void *dev, unsigned long long off, void *buf, unsigned in
     return NgDevIo(IRP_MJ_WRITE, dev, off, buf, len, NG_IO_FUA);
 }
 
+int ngos_dev_read_pool(void *dev, unsigned long long off, void *buf, unsigned int len)
+{
+    return NgDevIo(IRP_MJ_READ, dev, off, buf, len, NG_IO_POOL);
+}
+
+int ngos_dev_write_pool(void *dev, unsigned long long off, void *buf, unsigned int len, int fua)
+{
+    return NgDevIo(IRP_MJ_WRITE, dev, off, buf, len, NG_IO_POOL | (fua ? NG_IO_FUA : 0));
+}
+
 /*
  * Writes of one transfer with all their requests in flight together: the storage stack and the disk see a queue
  * deeper than one (NCQ), and the transfer takes the time of the slowest request, not the sum.  Waves of
@@ -701,6 +787,7 @@ int ngos_dev_write_fua(void *dev, unsigned long long off, void *buf, unsigned in
  * driver below may map the request's pages (MmGetSystemAddressForMdlSafe for a PIO transfer, or a miniport asking
  * for the system address), and only a partial MDL has that mapping undone when it is freed (IoFreeMdl ->
  * MmPrepareMdlForReuse).  An MDL made of copied PFNs was freed still mapped: its system PTEs were never given back.
+ * A buffer request is built by NgDevBuildIrp (Pool: a journal buffer).
  */
 #define NG_IOV_WAVE 8
 typedef struct _NG_WR
@@ -710,6 +797,7 @@ typedef struct _NG_WR
     PMDL Src;
     ULONG SrcOff;
     ULONG Len;
+    BOOLEAN Pool;
 } NG_WR;
 
 static int NgDevWriteWave(PDEVICE_OBJECT Dev, const NG_WR *W, ULONG N, BOOLEAN WantFua)
@@ -719,6 +807,7 @@ static int NgDevWriteWave(PDEVICE_OBJECT Dev, const NG_WR *W, ULONG N, BOOLEAN W
         PIRP Irp;
         KEVENT Event;
         IO_STATUS_BLOCK Iosb;
+        BOOLEAN Unlock;
     } Req[NG_IOV_WAVE];
     ULONG Base, Count, i;
     int Err = 0;
@@ -746,32 +835,20 @@ static int NgDevWriteWave(PDEVICE_OBJECT Dev, const NG_WR *W, ULONG N, BOOLEAN W
             KeInitializeEvent(&Req[i].Event, NotificationEvent, FALSE);
             if (!R->Src)
             {
-                Req[i].Irp = IoBuildAsynchronousFsdRequest(IRP_MJ_WRITE, Dev, R->Buf, R->Len, &Offset, &Req[i].Iosb);
+                Req[i].Irp = NgDevBuildIrp(IRP_MJ_WRITE, Dev, R->Buf, R->Len, &Offset, &Req[i].Iosb, R->Pool, &Req[i].Unlock);
             }
             else
             {
-                PIO_STACK_LOCATION Stack;
                 PMDL Mdl;
                 PCHAR Va = (PCHAR)MmGetMdlVirtualAddress(R->Src) + R->SrcOff;
 
-                Req[i].Irp = IoAllocateIrp(Dev->StackSize, FALSE);
-                Mdl = Req[i].Irp ? IoAllocateMdl(Va, R->Len, FALSE, FALSE, NULL) : NULL;
-                if (Req[i].Irp && !Mdl)
-                {
-                    IoFreeIrp(Req[i].Irp);
-                    Req[i].Irp = NULL;
-                }
-                if (Req[i].Irp)
-                {
+                Req[i].Unlock = FALSE;
+                Mdl = IoAllocateMdl(Va, R->Len, FALSE, FALSE, NULL);
+                if (Mdl)
                     IoBuildPartialMdl(R->Src, Mdl, Va, R->Len);
-                    Req[i].Irp->MdlAddress = Mdl;
-                    Stack = IoGetNextIrpStackLocation(Req[i].Irp);
-                    Stack->MajorFunction = IRP_MJ_WRITE;
-                    Stack->Parameters.Write.Length = R->Len;
-                    Stack->Parameters.Write.ByteOffset = Offset;
-                    Req[i].Irp->UserIosb = &Req[i].Iosb;
-                    Req[i].Irp->Tail.Overlay.Thread = PsGetCurrentThread();
-                }
+                Req[i].Irp = Mdl ? NgDevIrpForMdl(IRP_MJ_WRITE, Dev, Mdl, R->Len, &Offset, &Req[i].Iosb) : NULL;
+                if (Mdl && !Req[i].Irp)
+                    IoFreeMdl(Mdl);
             }
             if (!Req[i].Irp)
             {
@@ -791,7 +868,7 @@ static int NgDevWriteWave(PDEVICE_OBJECT Dev, const NG_WR *W, ULONG N, BOOLEAN W
             const NG_WR *R = &W[Base + i];
             NTSTATUS Status = Req[i].Irp->IoStatus.Status;
 
-            NgDevIoFree(Req[i].Irp, IRP_MJ_WRITE, R->Buf, R->Len, R->Src == NULL);
+            NgDevIoFree(Req[i].Irp, IRP_MJ_WRITE, R->Buf, R->Len, Req[i].Unlock);
 #if DBG
             ngos_prof(NGP_DEV_WRITE, T0, R->Len);
 #endif
@@ -809,7 +886,7 @@ static int NgDevWriteWave(PDEVICE_OBJECT Dev, const NG_WR *W, ULONG N, BOOLEAN W
     return Err ? -1 : 0;
 }
 
-static int NgDevWriteV(void *dev, const struct ngos_iov *iov, unsigned int n, BOOLEAN Fua)
+static int NgDevWriteV(void *dev, const struct ngos_iov *iov, unsigned int n, BOOLEAN Fua, BOOLEAN Pool)
 {
     NG_WR W[NG_IOV_WAVE];
     unsigned int Base, Count, i;
@@ -824,6 +901,7 @@ static int NgDevWriteV(void *dev, const struct ngos_iov *iov, unsigned int n, BO
             W[i].Src = NULL;
             W[i].SrcOff = 0;
             W[i].Len = iov[Base + i].len;
+            W[i].Pool = Pool;
         }
         if (NgDevWriteWave(dev, W, Count, Fua))
             return -1;
@@ -833,12 +911,17 @@ static int NgDevWriteV(void *dev, const struct ngos_iov *iov, unsigned int n, BO
 
 int ngos_dev_write_v(void *dev, const struct ngos_iov *iov, unsigned int n)
 {
-    return NgDevWriteV(dev, iov, n, FALSE);
+    return NgDevWriteV(dev, iov, n, FALSE, FALSE);
 }
 
 int ngos_dev_write_v_fua(void *dev, const struct ngos_iov *iov, unsigned int n)
 {
-    return NgDevWriteV(dev, iov, n, TRUE);
+    return NgDevWriteV(dev, iov, n, TRUE, FALSE);
+}
+
+int ngos_dev_write_v_pool(void *dev, const struct ngos_iov *iov, unsigned int n, int fua)
+{
+    return NgDevWriteV(dev, iov, n, fua != 0, TRUE);
 }
 
 /*
@@ -866,6 +949,7 @@ int NgDevWritePagesV(PDEVICE_OBJECT Dev, PMDL Src, const NG_PAGE_WRITE *Pw, ULON
             W[i].Src = Src;
             W[i].SrcOff = Pw[Base + i].SrcOff;
             W[i].Len = Pw[Base + i].Len;
+            W[i].Pool = FALSE;
         }
         if (NgDevWriteWave(Dev, W, Count, FALSE))
             return -1;

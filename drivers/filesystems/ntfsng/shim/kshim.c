@@ -629,7 +629,7 @@ static int kshim_dev_write_place(struct block_device *b, u64 off, void *buf, siz
 		return kshim_dev_write_rmw(b, off, buf, len);
 	if (b->kshim_defer_now) {
 		/* Sent now, waited for before any flush or journal header (and before the volume lock is let go): see ngc_set_defer. */
-		int r = ngos_dev_write_start(b->osdev, off, buf, (unsigned int)len, b->kshim_wt_fua, 1);
+		int r = ngos_dev_write_start(b->osdev, off, buf, (unsigned int)len, b->kshim_wt_fua, NGOS_START_DATA);
 		if (r <= 0)
 			return r ? -EIO : 0;
 	}
