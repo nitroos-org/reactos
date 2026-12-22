@@ -17,6 +17,7 @@ list(APPEND SOURCE
     CallNextHookCallWnd.c
     DibSectionStaysWithProcess.c
     CallNextHookCbtCreate.c
+    CallbackStateMessage.c
     CallbackResult.c
     CallbackNesting.c
     CaretHideCount.c
@@ -27,6 +28,7 @@ list(APPEND SOURCE
     CharFuncs.c
     GetMenuBarInfoObjects.c
     EnableScrollBarArrows.c
+    CallbackStateWinEvent.c
     GuiThreadInfoMenu.c
     ClassDCThreadExit.c
     OwnDcClipMove.c

@@ -24,6 +24,7 @@ extern void func_LifetimeDebugHookCopyExitLeak(void);
 extern void func_LifetimeDesktopHeldDelete(void);
 extern void func_GetMenuBarInfoObjects(void);
 extern void func_EnableScrollBarArrows(void);
+extern void func_CallbackStateWinEventUnhook(void);
 extern void func_GuiThreadInfoMenu(void);
 extern void func_LifetimeDesktopKeptByMenus(void);
 extern void func_LifetimeDesktopSenderHeld(void);
@@ -49,6 +50,8 @@ extern void func_LifetimeWindowListExitLeak(void);
 extern void func_CallNextHookCallWnd(void);
 extern void func_DibSectionStaysWithProcess(void);
 extern void func_CallNextHookCbtCreate(void);
+extern void func_CallbackStateDispatchPaint(void);
+extern void func_CallbackStateCallWndProcDestroy(void);
 extern void func_CallbackResult(void);
 extern void func_CallbackNesting(void);
 extern void func_CaretHideCount(void);
@@ -382,6 +385,7 @@ const struct test winetest_testlist[] =
     { "LifetimeDesktopHeldDelete", func_LifetimeDesktopHeldDelete },
     { "GetMenuBarInfoObjects", func_GetMenuBarInfoObjects },
     { "EnableScrollBarArrows", func_EnableScrollBarArrows },
+    { "CallbackStateWinEventUnhook", func_CallbackStateWinEventUnhook },
     { "GuiThreadInfoMenu", func_GuiThreadInfoMenu },
     { "LifetimeDesktopKeptByMenus", func_LifetimeDesktopKeptByMenus },
     { "LifetimeDesktopSenderHeld", func_LifetimeDesktopSenderHeld },
@@ -407,6 +411,8 @@ const struct test winetest_testlist[] =
     { "CallNextHookCallWnd", func_CallNextHookCallWnd },
     { "DibSectionStaysWithProcess", func_DibSectionStaysWithProcess },
     { "CallNextHookCbtCreate", func_CallNextHookCbtCreate },
+    { "CallbackStateDispatchPaint", func_CallbackStateDispatchPaint },
+    { "CallbackStateCallWndProcDestroy", func_CallbackStateCallWndProcDestroy },
     { "CallbackResult", func_CallbackResult },
     { "CallbackNesting", func_CallbackNesting },
     { "CaretHideCount", func_CaretHideCount },

@@ -1591,6 +1591,7 @@ IntDispatchMessage(PMSG pMsg)
     PTHREADINFO pti;
     PWND Window = NULL;
     BOOL DoCallBack = TRUE;
+    USER_REFERENCE_ENTRY Ref;
 
     if (pMsg->hwnd)
     {
@@ -1639,11 +1640,19 @@ IntDispatchMessage(PMSG pMsg)
     // Need a window!
     if ( !Window ) return 0;
 
+    /* The window procedure runs with the lock released: the window is kept (not freed) until the end of the
+       paint check below */
+    UserRefObjectCo(Window, &Ref);
+
     if (pMsg->message == WM_PAINT) Window->state |= WNDS_PAINTNOTPROCESSED;
 
     if ( Window->state & WNDS_SERVERSIDEWINDOWPROC )
     {
-       if (is_pointer_message(pMsg->message, pMsg->wParam)) return 0; /* lParam would be the caller's address */
+       if (is_pointer_message(pMsg->message, pMsg->wParam)) /* lParam would be the caller's address */
+       {
+           UserDerefObjectCo(Window);
+           return 0;
+       }
        TRACE("Dispatch: Server Side Window Procedure\n");
        switch(Window->fnid)
        {
@@ -1694,6 +1703,7 @@ IntDispatchMessage(PMSG pMsg)
         IntPaintWindow( Window );
     }
 
+    UserDerefObjectCo(Window);
     return retval;
 }
 
@@ -1708,6 +1718,15 @@ IntDispatchMessage(PMSG pMsg)
  *   WM_PAINT messages
  *   WM_TIMER messages
  */
+
+/* The window a get/peek is limited to, once a callout (window procedure, hook, wait) destroyed it */
+static BOOL FASTCALL
+IntFilterWindowGone(PWND Window)
+{
+    /* (a window in its destroy still takes messages, until its handle is gone: WNDS_DESTROYED, as for the lookup) */
+    return Window && Window != PWND_BOTTOM && (Window->state & WNDS_DESTROYED);
+}
+
 BOOL APIENTRY
 co_IntPeekMessage( PMSG Msg,
                    PWND Window,
@@ -1755,6 +1774,11 @@ co_IntPeekMessage( PMSG Msg,
         {
            /* if some PM_QS* flags were specified, only handle sent messages from now on */
            if (HIWORD(RemoveMsg) && !bGMSG) Hit = TRUE; // wine does this; ProcessMask = QS_SENDMESSAGE;
+        }
+        if (IntFilterWindowGone(Window))
+        {
+           EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+           return FALSE;
         }
         if (Hit) return FALSE;
 
@@ -1837,6 +1861,11 @@ co_IntPeekMessage( PMSG Msg,
                               &eMsg ))
            {
               handle_internal_events( pti, Window, dwQEvent, eExtraInfo, &eMsg);
+              if (IntFilterWindowGone(Window))
+              {
+                 EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+                 return FALSE;
+              }
               continue;
            }
         }
@@ -1845,6 +1874,11 @@ co_IntPeekMessage( PMSG Msg,
         while ( co_MsqDispatchOneSentMessage(pti) )
         {
            if (HIWORD(RemoveMsg) && !bGMSG) Hit = TRUE;
+        }
+        if (IntFilterWindowGone(Window))
+        {
+           EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+           return FALSE;
         }
         if (Hit) return FALSE;
 
@@ -1897,6 +1931,12 @@ co_IntWaitMessage( PWND Window,
 
     do
     {
+        if (IntFilterWindowGone(Window))
+        {
+            EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+            return FALSE;
+        }
+
         if ( co_IntPeekMessage( &Msg,       // Dont reenter!
                                  Window,
                                  MsgFilterMin,
@@ -1942,6 +1982,8 @@ co_IntGetPeekMessage( PMSG pMsg,
     BOOL Present = FALSE;
     NTSTATUS Status;
     LONG_PTR ExtraInfo = 0;
+    USER_REFERENCE_ENTRY Ref;
+    BOOL Referenced = FALSE;
 
     if ( hWnd == HWND_TOPMOST || hWnd == HWND_BROADCAST )
         hWnd = HWND_BOTTOM;
@@ -1956,6 +1998,10 @@ co_IntGetPeekMessage( PMSG pMsg,
             else
                 return FALSE;
         }
+        /* The sent messages, the get hook and the wait below run with the lock released: the filter window is
+           kept (not freed) for the whole call, and looked at again after each of them */
+        UserRefObjectCo(Window, &Ref);
+        Referenced = TRUE;
     }
     else
     {
@@ -1987,6 +2033,14 @@ co_IntGetPeekMessage( PMSG pMsg,
                                          RemoveMsg,
                                          &ExtraInfo,
                                          bGMSG );
+            /* Only when nothing was returned: a message that was taken out of the queue (its DDE data is
+               unpacked below) is always handed on, so that the exit cannot drop one */
+            if (!Present && IntFilterWindowGone(Window))
+            {
+                EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+                Present = bGMSG ? -1 : FALSE;
+                goto Exit;
+            }
             /* The state of the non-client rendering of a window is worked out when the application takes the
                notification (posted at its creation, or by dwmapi after a policy change): a notification that
                says nothing new is dropped */
@@ -2069,6 +2123,12 @@ co_IntGetPeekMessage( PMSG pMsg,
               Present = -1;
               break;
            }
+           if (IntFilterWindowGone(Window))
+           {
+              EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+              Present = -1;
+              goto Exit;
+           }
         }
         else
         {
@@ -2093,6 +2153,7 @@ co_IntGetPeekMessage( PMSG pMsg,
     }
     while( bGMSG && !Present );
 
+Exit:
     // Been spinning, time to swap vinyl...
     if (pti->pClientInfo->cSpins >= 100)
     {
@@ -2100,6 +2161,8 @@ co_IntGetPeekMessage( PMSG pMsg,
        pti->pClientInfo->cSpins = 0;
        //if (!(pti->TIF_flags & TIF_SPINNING)) // FIXME: Need to swap vinyl...
     }
+    if (Referenced)
+       UserDerefObjectCo(Window);
     return Present;
 }
 
@@ -2348,6 +2411,12 @@ co_IntSendMessageTimeoutSingle( HWND hWnd,
 
         // Only happens when calling the client!
         IntCallWndProc( Window, hWnd, Msg, wParam, lParam);
+
+        /* The hook procedure can have destroyed the window: its procedure is not called */
+        if ( Window->state & WNDS_DESTROYED )
+        {
+           goto Cleanup; // Return FALSE
+        }
 
         if ( Window->state & WNDS_SERVERSIDEWINDOWPROC )
         {
@@ -2688,6 +2757,13 @@ co_IntSendMessageWithCallBack(HWND hWnd,
         }
 
         IntCallWndProc(Window, hWnd, Msg, wParam, lParam);
+
+        /* The hook procedure can have destroyed the window: its procedure is not called */
+        if (Window->state & WNDS_DESTROYED)
+        {
+            UnpackParam(lParamPacked, Msg, wParam, lParam, FALSE);
+            goto Cleanup; // Return FALSE
+        }
 
         if (Window->state & WNDS_SERVERSIDEWINDOWPROC)
         {
