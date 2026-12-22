@@ -1021,22 +1021,11 @@ NtUserCallHwndParam(
         }
 
         case HWNDPARAM_ROUTINE_CLEARWINDOWSTATE:
-        {
-            PWND pWnd;
-            UserEnterExclusive();
-            pWnd = UserGetWindowObject(hWnd);
-            if (pWnd) IntClearWindowState(pWnd, (UINT)Param);
-            UserLeave();
-            return 0;
-        }
-
         case HWNDPARAM_ROUTINE_SETWINDOWSTATE:
         {
-            PWND pWnd;
-            UserEnterExclusive();
-            pWnd = UserGetWindowObject(hWnd);
-            if (pWnd) IntSetWindowState(pWnd, (UINT)Param);
-            UserLeave();
+            /* The state bits of a window are kept by win32k: user mode sets or clears none of them through this
+               call (user32 has no caller), so every request is refused and the window is left as it is */
+            EngSetLastError(ERROR_INVALID_PARAMETER);
             return 0;
         }
     }
