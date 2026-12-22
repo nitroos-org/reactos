@@ -69,6 +69,14 @@ MmUnmapViewOfSection(
     _In_ PVOID BaseAddress
 );
 
+/* ReactOS private: ends a range MmSecureVirtualMemory secured in a view of a section and unmaps that view, if it
+   is still the view that was secured */
+NTSTATUS
+NTAPI
+MmUnmapSecuredView(
+    _In_ PVOID SecureHandle
+);
+
 #endif
 
 //

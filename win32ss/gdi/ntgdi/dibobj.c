@@ -2679,6 +2679,19 @@ DIB_CreateDIBSection(
         }
 
         if (mapBits) bm.bmBits = (char *)mapBits + (offset - mapOffset);
+
+        /* The engine uses the bits outside any exception frame: while the DIB section lives the process must not
+           unmap the view or make the bits less than read-write (Windows 10 19045 refuses both, measured). Ended,
+           with the unmap of this same view, in SURFACE_vCleanup (EngUnmapSectionView) */
+        hSecure = MmSecureVirtualMemory(bm.bmBits, totalSize, PAGE_READWRITE);
+        if (!hSecure)
+        {
+            /* The view was changed since it was checked, or no memory: the address is unmapped as it was mapped */
+            DPRINT1("The view of the DIB section could not be secured\n");
+            ZwUnmapViewOfSection(NtCurrentProcess(), mapBits);
+            EngSetLastError(ERROR_INVALID_PARAMETER);
+            return NULL;
+        }
     }
     else if (ovr_pitch && offset)
         bm.bmBits = UlongToPtr(offset);
@@ -2705,8 +2718,8 @@ DIB_CreateDIBSection(
         }
     }
 
-    /* A view of the caller's section, or bits the caller gave: not secured yet. The non-NULL value marks the
-       surface as a DIB section for the code that tests hSecure for that. */
+    /* Bits the caller gave (ovr_pitch): not secured. The non-NULL value marks the surface as a DIB section for the
+       code that tests hSecure for that. */
     if (!hSecure)
         hSecure = DIB_SECTION_NOT_SECURED;
 
@@ -2759,7 +2772,10 @@ cleanup:
         {
             if (section)
             {
-                ZwUnmapViewOfSection(NtCurrentProcess(), mapBits);
+                /* The view is unmapped once, through its secured range: by the surface's cleanup when the surface
+                   took it (bmp locked, its fields set above), or below once the surface is gone */
+                if (bmp)
+                    hSecure = NULL;
                 bm.bmBits = NULL;
             }
             else if (!offset)
@@ -2791,6 +2807,13 @@ cleanup:
         {
             GreDeleteObject(res);
             res = 0;
+        }
+
+        /* A view the surface did not take */
+        if (section && DIB_IS_SECURE_HANDLE(hSecure))
+        {
+            MmUnmapSecuredView(hSecure);
+            hSecure = NULL;
         }
 
         if(ppalDIB)

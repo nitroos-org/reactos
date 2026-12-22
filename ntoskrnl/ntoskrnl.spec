@@ -884,6 +884,7 @@
 @ stdcall MmUnmapIoSpace(ptr long)
 @ stdcall MmUnmapLockedPages(ptr ptr)
 @ stdcall MmUnmapReservedMapping(ptr long ptr)
+@ stdcall MmUnmapSecuredView(ptr)
 @ stdcall MmUnmapVideoDisplay(ptr long)
 @ stdcall MmUnmapViewInSessionSpace(ptr)
 @ stdcall MmUnmapViewInSystemSpace(ptr)

@@ -75,15 +75,26 @@ EngUnmapSectionView(
 {
     NTSTATUS Status;
 
+    /* A view secured by MmSecureVirtualMemory (a DIB section on a caller's section): end the range and unmap the
+       view in one step, and only if the view at that address is still the one that was secured */
+    if ((hSecure != NULL) && (hSecure != (HANDLE)-1) && (hSecure != DIB_SECTION_NOT_SECURED))
+    {
+        Status = MmUnmapSecuredView(hSecure);
+        if (!NT_SUCCESS(Status))
+            DPRINT1("The secured view of %p was not unmapped (0x%lx)\n", pvBits, Status);
+        return;
+    }
+
     /* Unsecure the memory */
     EngUnsecureMem(hSecure);
 
     /* Calculate the real start of the section view */
     pvBits = (PUCHAR)pvBits - (cjOffset & (MM_ALLOCATION_GRANULARITY - 1));
 
-    /* Unmap the section view */
+    /* Unmap the section view. The process may have unmapped it already: that is not an error of ours */
     Status = MmUnmapViewOfSection(PsGetCurrentProcess(), pvBits);
-    ASSERT(NT_SUCCESS(Status));
+    if (!NT_SUCCESS(Status))
+        DPRINT1("MmUnmapViewOfSection(%p) failed (0x%lx)\n", pvBits, Status);
 }
 
 PVOID
