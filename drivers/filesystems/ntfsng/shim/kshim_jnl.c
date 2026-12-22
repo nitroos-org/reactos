@@ -317,18 +317,22 @@ void kshim_log_volume_failed(struct block_device *b, int err)
 	ngos_volume_failed(b->osdev, err);
 }
 
-/* The journal's own device I/O: nothing reaches a medium that replaced the volume's. */
+/*
+ * The journal's own device I/O: nothing reaches a medium that replaced the volume's.  Every buffer of these calls (and of
+ * kj_batch_flush and kshim_jnl_slots_start) is the journal's own kmalloc memory (ngos.h, ngos_dev_read_pool), allocated
+ * until the call returns or the started write is drained: never a caller's buffer, a stack buffer or file data.
+ */
 static int kj_dev_read(struct block_device *b, u64 off, void *buf, unsigned int len)
 {
-	return b->kshim_gone || ngos_dev_read(b->osdev, off, buf, len);
+	return b->kshim_gone || ngos_dev_read_pool(b->osdev, off, buf, len);
 }
 static int kj_dev_write(struct block_device *b, u64 off, void *buf, unsigned int len)
 {
-	return b->kshim_gone || b->kshim_frozen || b->kshim_shutdown || ngos_dev_write(b->osdev, off, buf, len);
+	return b->kshim_gone || b->kshim_frozen || b->kshim_shutdown || ngos_dev_write_pool(b->osdev, off, buf, len, 0);
 }
 static int kj_dev_write_fua(struct block_device *b, u64 off, void *buf, unsigned int len)
 {
-	return b->kshim_gone || b->kshim_frozen || b->kshim_shutdown || ngos_dev_write_fua(b->osdev, off, buf, len);
+	return b->kshim_gone || b->kshim_frozen || b->kshim_shutdown || ngos_dev_write_pool(b->osdev, off, buf, len, 1);
 }
 static int kj_dev_flush(struct block_device *b)
 {
@@ -2190,7 +2194,7 @@ static void kj_batch_flush(struct kj_batch *w)
 			iov[i].len = (unsigned int)w->seg[i].len;
 		}
 		if (w->b->kshim_gone || w->b->kshim_frozen ||
-		    (w->fua ? ngos_dev_write_v_fua(w->b->osdev, iov, w->nseg) : ngos_dev_write_v(w->b->osdev, iov, w->nseg)))
+		    ngos_dev_write_v_pool(w->b->osdev, iov, w->nseg, w->fua))
 			w->err = -EIO;
 	}
 	w->nseg = 0;
@@ -3634,7 +3638,7 @@ int kshim_jnl_slots_start(struct block_device *b)
 	/* FUA for the slots when nothing plain is waiting for a flush anyway (as kj_tx_commit; the file data is accounted when it is waited for). */
 	fua = b->kshim_fua && ngos_dev_clean(b->osdev);
 	for (unsigned int i = 0; i < nr; i++) {
-		if (ngos_dev_write_start(b->osdev, rdev[i], buf + roff[i], (unsigned int)rlen[i], fua, 0)) {
+		if (ngos_dev_write_start(b->osdev, rdev[i], buf + roff[i], (unsigned int)rlen[i], fua, NGOS_START_POOL)) {
 			/* not sent: what was started is waited for and the slots are written as always */
 			ngos_dev_drain(b->osdev);
 			kfree(buf);

@@ -65,11 +65,13 @@ int ngos_dev_write_fua(void *dev, unsigned long long off, void *buf, unsigned in
 /*
  * Writes that complete later (nobufw2).  ngos_dev_write_start sends one write and returns at once: 0 sent, 1 not sent (the caller writes
  * synchronously), -1 failed.  The buffer must stay valid until ngos_dev_drain, which waits for every write the calling thread started
- * on the device and returns -1 if one failed (@data: the write is file data whose failure poisons the volume: ngos_dev_defer_failed).
+ * on the device and returns -1 if one failed (NGOS_START_DATA: the write is file data whose failure poisons the volume: ngos_dev_defer_failed).
  * Every synchronous write and flush on the device drains the caller's started writes first, so a flush or a journal header never
  * overtakes them.  The thread that started a write is the one that waits for it.
  */
-int ngos_dev_write_start(void *dev, unsigned long long off, void *buf, unsigned int len, int fua, int data);
+#define NGOS_START_DATA 1	/* @flags of ngos_dev_write_start: file data (see above) */
+#define NGOS_START_POOL 2	/* ... @buf is a journal buffer, under the rule of the _pool calls below (valid until ngos_dev_drain) */
+int ngos_dev_write_start(void *dev, unsigned long long off, void *buf, unsigned int len, int fua, int flags);
 int ngos_dev_drain(void *dev);
 int ngos_dev_defer_failed(void *dev);
 
@@ -81,6 +83,19 @@ struct ngos_iov {
 };
 int ngos_dev_write_v(void *dev, const struct ngos_iov *iov, unsigned int n);
 int ngos_dev_write_v_fua(void *dev, const struct ngos_iov *iov, unsigned int n);
+
+/*
+ * The journal's own transfers (kshim_jnl.c), as the calls above (@fua: as ngos_dev_write_fua).  On a direct-I/O device the
+ * request describes the buffer as nonpaged pool: no driver below needs a system PTE to address it, so the journal's writes
+ * still go when the system PTEs are gone.
+ * Rule for every caller: the buffer is ngos_alloc memory (nonpaged pool, never a stack, cache page, mapped view, paged pool
+ * or user buffer) and stays allocated until the request has completed (the call returned, or ngos_dev_drain for
+ * NGOS_START_POOL).  Nothing checks this in a release build, and the debug checks cannot tell resident paged pool or a
+ * mapped view from nonpaged pool: a wrong buffer here is a silent error, so the rule is kept at the call sites.
+ */
+int ngos_dev_read_pool(void *dev, unsigned long long off, void *buf, unsigned int len);
+int ngos_dev_write_pool(void *dev, unsigned long long off, void *buf, unsigned int len, int fua);
+int ngos_dev_write_v_pool(void *dev, const struct ngos_iov *iov, unsigned int n, int fua);
 
 /* Time per stage (diagnostics, FSCTL_NG_PROFILE): ngos_prof adds the ticks since @since to stage @id. */
 enum {
