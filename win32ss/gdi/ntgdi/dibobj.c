@@ -2558,7 +2558,7 @@ DIB_CreateDIBSection(
     ULONGLONG ullPitch;
     BITMAP bm;
     //SIZEL Size;
-    HANDLE hSecure;
+    HANDLE hSecure = NULL;
 
     DPRINT("format (%ld,%ld), planes %u, bpp %u, size %lu, colors %lu (%s)\n",
            bi->biWidth, bi->biHeight, bi->biPlanes, bi->biBitCount,
@@ -2706,10 +2706,24 @@ DIB_CreateDIBSection(
             DPRINT1("Failed to allocate memory\n");
             goto cleanup;
         }
+
+        /* The engine uses these bits outside any exception frame: the process must not be able to free them,
+           decommit them or make them less than read-write while the DIB section lives. Ended in SURFACE_vCleanup. */
+        hSecure = MmSecureVirtualMemory(bm.bmBits, totalSize, PAGE_READWRITE);
+        if (!hSecure)
+        {
+            DPRINT1("The bits of the DIB section could not be secured\n");
+            EngFreeUserMem(bm.bmBits);
+            bm.bmBits = NULL;
+            EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            goto cleanup;
+        }
     }
 
-//  hSecure = MmSecureVirtualMemory(bm.bmBits, totalSize, PAGE_READWRITE);
-    hSecure = (HANDLE)0x1; // HACK OF UNIMPLEMENTED KERNEL STUFF !!!!
+    /* A view of the caller's section, or bits the caller gave: not secured yet. The non-NULL value marks the
+       surface as a DIB section for the code that tests hSecure for that. */
+    if (!hSecure)
+        hSecure = DIB_SECTION_NOT_SECURED;
 
     // Create Device Dependent Bitmap and add DIB pointer
     //Size.cx = bm.bmWidth;
@@ -2757,14 +2771,28 @@ cleanup:
         DPRINT("Got an error res=%p, bmp=%p, bm.bmBits=%p\n", res, bmp, bm.bmBits);
         if (bm.bmBits)
         {
-            // MmUnsecureVirtualMemory(hSecure); // FIXME: Implement this!
             if (section)
             {
                 ZwUnmapViewOfSection(NtCurrentProcess(), mapBits);
                 bm.bmBits = NULL;
             }
             else if (!offset)
-                EngFreeUserMem(bm.bmBits), bm.bmBits = NULL;
+            {
+                if (res)
+                {
+                    /* The surface holds the bits, and deleting it below gives them back (SURFACE_vCleanup ends the
+                       secured range it was given; one it was not given is ended here first) */
+                    if (!bmp && DIB_IS_SECURE_HANDLE(hSecure))
+                        MmUnsecureVirtualMemory(hSecure);
+                }
+                else
+                {
+                    if (DIB_IS_SECURE_HANDLE(hSecure))
+                        MmUnsecureVirtualMemory(hSecure);
+                    EngFreeUserMem(bm.bmBits);
+                }
+                bm.bmBits = NULL;
+            }
         }
 
         if (bmp)
