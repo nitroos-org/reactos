@@ -4,6 +4,7 @@
 
 extern void func_DragDropProcesses(void);
 extern void func_initializespy(void);
+extern void func_MenuDescriptorDispatch(void);
 extern void func_ScmCreatedEvent(void);
 extern void func_StorageBounds(void);
 extern void func_StoragePropertyBounds(void);
@@ -13,6 +14,7 @@ const struct test winetest_testlist[] =
 {
     { "DragDropProcesses", func_DragDropProcesses },
     { "initializespy", func_initializespy },
+    { "MenuDescriptorDispatch", func_MenuDescriptorDispatch },
     { "ScmCreatedEvent", func_ScmCreatedEvent },
     { "StorageBounds", func_StorageBounds },
     { "StoragePropertyBounds", func_StoragePropertyBounds },
