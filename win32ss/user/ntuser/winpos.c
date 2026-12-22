@@ -2627,6 +2627,8 @@ co_WinPosSetWindowPosEx(
       }
 
       Window->style &= ~WS_VISIBLE; //IntSetStyle( Window, 0, WS_VISIBLE );
+      /* A parent-clip DC of the window has an empty visible region until the window is shown again */
+      Window->state2 |= WNDS2_HIDDENBYSWP;
       Window->head.pti->cVisWindows--;
       /* A hidden window keeps no surface (shown again, it is painted again); level 2: UpdateLayeredWindow's content stays */
       if (!UserRedirKeepOnHide(Window))
@@ -2659,6 +2661,7 @@ co_WinPosSetWindowPosEx(
       }
 
       Window->style |= WS_VISIBLE; //IntSetStyle( Window, WS_VISIBLE, 0 );
+      Window->state2 &= ~WNDS2_HIDDENBYSWP;
       Window->head.pti->cVisWindows++;
 
       /* CS_SAVEBITS: keep what the screen shows under the window until it draws, to put it back when it is hidden */

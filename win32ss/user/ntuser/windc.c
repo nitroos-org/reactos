@@ -287,6 +287,13 @@ DceUpdateVisRgn(DCE *Dce, PWND Window, ULONG Flags)
          goto noparent;
       }
 
+      /* A window hidden through SetWindowPos/ShowWindow: its parent-clip DC draws nothing */
+      if (!(Window->style & WS_VISIBLE) && (Window->state2 & WNDS2_HIDDENBYSWP))
+      {
+         RgnVisible = IntSysCreateRectpRgn(0, 0, 0, 0);
+         goto noparent;
+      }
+
       if (Parent->style & WS_CLIPSIBLINGS)
       {
          DcxFlags = DCX_CLIPSIBLINGS |
