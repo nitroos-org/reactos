@@ -1172,7 +1172,9 @@ IntGetHookObject(HHOOK hHook)
     }
 
     Hook = (PHOOK)UserGetObject(gHandleTable, hHook, TYPE_HOOK);
-    if (!Hook)
+    /* A hook that was unhooked has no valid handle any more, also while it is still held (for example while its own
+       procedure runs): its handle entry stays until the last holder lets go, but it names no hook */
+    if (!Hook || (Hook->flags & HOOK_FLAG_REMOVED) || UserObjectInDestroy(hHook))
     {
        EngSetLastError(ERROR_INVALID_HOOK_HANDLE);
        return NULL;
@@ -1420,6 +1422,9 @@ IntFreeHook(PHOOK Hook)
      * Hook->phkNext here: a hook proc that unhooks itself and then calls
      * CallNextHookEx must still run the rest of the chain (clearing sphkCurrent
      * would truncate it), and phkNext is the snapshot the walk falls back to. */
+    /* Freed once: a second call finds the hook unlinked and its handle closed, and does nothing */
+    if (Hook->flags & HOOK_FLAG_REMOVED)
+        return;
     Hook->flags |= HOOK_FLAG_REMOVED;
 
     RemoveEntryList(&Hook->Chain);
@@ -1449,6 +1454,10 @@ IntRemoveHook(PVOID Object)
     PHOOK Hook = Object;
 
     NT_ASSERT(UserIsEnteredExclusive());
+
+    /* Already removed (its holder keeps the object until it lets go): nothing to do */
+    if (Hook->flags & HOOK_FLAG_REMOVED)
+        return TRUE;
 
     HookId = Hook->HookId;
     pti = PsGetCurrentThreadWin32Thread();
