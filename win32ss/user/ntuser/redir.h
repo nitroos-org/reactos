@@ -27,6 +27,7 @@ VOID FASTCALL UserRedirWindowMoved(PWND Wnd);
 VOID FASTCALL UserRedirPresentPending(VOID);
 VOID FASTCALL UserRedirPresentTail(VOID);
 BOOL FASTCALL UserRedirHasSurface(PWND Wnd);
+BOOL FASTCALL UserRedirSizeForMove(PWND Wnd);
 VOID FASTCALL UserRedirExpose(PWND DesktopWnd, PREGION RgnScreen);
 BOOL FASTCALL UserRedirCopyToDC(PWND Wnd, HDC hdc, LONG xSrc, LONG ySrc, LONG cx, LONG cy);
 /* Level 2 (layered and glass windows composed) */
