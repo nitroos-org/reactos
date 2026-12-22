@@ -10,6 +10,7 @@ list(APPEND SOURCE
     PanningFeedback.c
     SetWindowTheme.c
     SetThemeAppProperties.c
+    ThemeChildProcess.c
     ThemeRegion.c
     VisualStyles.c
     ../include/msgtrace.c
