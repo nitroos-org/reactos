@@ -30,6 +30,12 @@ co_IntFixCaret(PWND Window, RECTL *lprc, UINT flags)
    WndCaret = ValidateHwndNoErr(hWndCaret);
 
    // FIXME: Check for WndCaret can be NULL
+
+   /* A caret owned by a child window that belongs to another thread is left where it is: the scroll neither hides
+      nor moves it */
+   if (WndCaret && WndCaret != Window && WndCaret->head.pti != pti)
+      return 0;
+
    if (WndCaret == Window ||
          ((flags & SW_SCROLLCHILDREN) && IntIsChildWindow(Window, WndCaret)))
    {

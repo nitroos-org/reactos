@@ -91,6 +91,11 @@ NtUserCallNoParam(DWORD Routine)
 
         case NOPARAM_ROUTINE_DESTROY_CARET:
             Result = (DWORD_PTR)co_IntDestroyCaret(PsGetCurrentThread()->Tcb.Win32Thread);
+            if (!Result)
+            {
+                /* The thread has no caret */
+                EngSetLastError(ERROR_ACCESS_DENIED);
+            }
             break;
 
         case NOPARAM_ROUTINE_INIT_MESSAGE_PUMP:
@@ -608,6 +613,11 @@ NtUserCallTwoParam(
 
         case TWOPARAM_ROUTINE_SETCARETPOS:
             Ret = (DWORD_PTR)co_IntSetCaretPos((int)Param1, (int)Param2);
+            if (!Ret)
+            {
+                /* The thread has no caret */
+                EngSetLastError(ERROR_ACCESS_DENIED);
+            }
             break;
 
         case TWOPARAM_ROUTINE_REGISTERLOGONPROCESS:

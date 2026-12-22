@@ -2,3 +2,5 @@
 @ stdcall WevCaretSet(long long ptr)
 @ stdcall WevCaretCount(long)
 @ stdcall WevCaretSeen(ptr ptr ptr)
+@ stdcall WevCaretLogCount()
+@ stdcall WevCaretLogGet(long ptr ptr ptr ptr)
