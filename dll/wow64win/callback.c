@@ -59,7 +59,10 @@ static VOID ProbeGuestStack(ULONG Top, ULONG_PTR Bottom)
     if (Base <= Reserve || Top > Base || Bottom > Top || Bottom < Reserve)
         RtlRaiseStatus(STATUS_STACK_OVERFLOW);
     Guarantee = ROUND_TO_PAGES(min((SIZE_T)Teb->GuaranteedStackBytes, Base - Reserve));
-    if (Bottom - Reserve <= PAGE_SIZE + Guarantee)
+    /* Stay above the lowest guard page: a page lower than that is in the zone where MiCheckForUserStackOverflow
+       raises the stack overflow and commits the rest of the stack (MI_USER_STACK_END_PAGES, 3, in
+       ntoskrnl/mm/ARM3/miarm.h, plus the guarantee), so a refused callback would still change the stack */
+    if (Bottom - (Reserve & ~(ULONG_PTR)(PAGE_SIZE - 1)) < (3 + 1) * PAGE_SIZE + Guarantee)
         RtlRaiseStatus(STATUS_STACK_OVERFLOW);
     /* Fault each guard page in order, like _chkstk. MiCheckForUserStackOverflow
      * identifies the guest stack by its address even though this code is 64-bit. */

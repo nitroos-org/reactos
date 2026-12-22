@@ -43,13 +43,7 @@ BOOLEAN UserPdeFault = FALSE;
 #define MI_USER_STACK_GUARD_PAGES 1
 #endif
 
-/*
- * A guard page hit this many pages above the start of the reservation, or
- * lower, raises the stack overflow (the guarantee is added). Windows x64
- * raises it from the third page above the reservation, and the x86 stack
- * overflow test expects the same.
- */
-#define MI_USER_STACK_END_PAGES 3
+/* MI_USER_STACK_END_PAGES: miarm.h */
 
 /*
  * A page table page that a user fault creates counts as one more page fault of the process
