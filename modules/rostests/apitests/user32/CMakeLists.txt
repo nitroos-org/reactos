@@ -214,6 +214,7 @@ list(APPEND SOURCE
     RawInput.c
     RealGetWindowClass.c
     RedirDesktop.c
+    RedirMoveResize.c
     RedirIntegrity.c
     RedirLowDraw.c
     RedirGlassKeep.c
