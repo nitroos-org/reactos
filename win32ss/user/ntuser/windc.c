@@ -517,6 +517,108 @@ DceRedirAttachLow(PVOID pRedir, PWND Root)
    return bRet;
 }
 
+/*
+ * The record a DC that is held (an own DC, or a cache or window DC got and not released yet) draws into when it is not
+ * bound: the record its window's top-level window has, when UserGetDCEx would bind the DC to it for the thread that holds
+ * it (UserRedirRootFor, UserRedirMayReachFrom). NULL for a DC not in use, a class DC (set up for the window of its last
+ * GetDC, which the DCE does not keep: bound at its next GetDC), a DC that mirrors or that a thread of a lower level holds,
+ * and a DC of a window being destroyed.
+ */
+static PVOID
+DceRedirHeldRecord(PDCE Dce)
+{
+   PWND Root;
+   PVOID pRedir;
+
+   if ((Dce->DCXFlags & (DCX_DCEBUSY | DCX_DCEEMPTY | DCX_INDESTROY)) != DCX_DCEBUSY || !Dce->pwndOrg ||
+       !Dce->ptiOwner || Dce->pclsClassDC || Dce->pRedirLow || (Dce->RedirFlags & DCE_REDIR_LOWER) ||
+       (Dce->pwndOrg->state & WNDS_DESTROYED) || (Dce->pwndOrg->state2 & WNDS2_INDESTROY))
+   {
+      return NULL;
+   }
+   Root = UserRedirRootFor(Dce->pwndOrg);
+   pRedir = UserRedirFind(Root);
+   if (!pRedir || !UserRedirMayReachFrom(Dce->ptiOwner, Root))
+      return NULL;
+   return pRedir;
+}
+
+/*
+ * Binds a held DC to pRedir, the record of its window's top-level window, and sets it up as UserGetDCEx does: its origin
+ * in the surface, where the surface is on the screen, its visible region. The holder may be another process, drawing:
+ * the DC stays locked for all of it, so nothing is drawn into the surface with the screen's origin or region. When it
+ * cannot be locked now it is tried again (DCE_REDIR_ATTACH: the frame timer, a move of a window).
+ */
+static VOID
+DceRedirAttachOne(PDCE Dce, PVOID pRedir)
+{
+   PWND Root = UserRedirWindow(pRedir);
+   PWND Wnd = Dce->pwndOrg;
+   RECTL rect;
+   PDC dc;
+
+   dc = DC_LockDcAnyOwner(Dce->hDC);
+   if (!dc)
+   {
+      if (GreIsHandleValidAnyOwner(Dce->hDC))
+      {
+         Dce->RedirFlags |= DCE_REDIR_ATTACH;
+         DceRedirSetRetry(Dce, TRUE);
+      }
+      return;
+   }
+   Dce->RedirFlags &= ~DCE_REDIR_ATTACH;
+   /* Locked here, it fails only for a DC that is gone (DceRedirBind leaves that to the frame timer) */
+   if (DceRedirBind(Dce, pRedir))
+   {
+      rect = (Dce->DCXFlags & DCX_WINDOW) ? Wnd->rcWindow : Wnd->rcClient;
+      RECTL_vOffsetRect(&rect, -Root->rcWindow.left, -Root->rcWindow.top);
+      GreRedirSetDCOrg(Dce->hDC, rect.left, rect.top, &rect);
+      GreRedirSetScreenOrg(Dce->hDC, Root->rcWindow.left, Root->rcWindow.top);
+      DceUpdateVisRgn(Dce, Wnd, Dce->DCXFlags);
+      Dce->RedirFlags &= ~DCE_REDIR_VISSTALE;
+   }
+   DC_UnlockDc(dc);
+}
+
+/* A held DC that could not be bound when its window's top-level window got its record: bound now, if it still should be */
+static VOID
+DceRedirAttachPending(PDCE Dce)
+{
+   PVOID pRedir = Dce->pRedir ? NULL : DceRedirHeldRecord(Dce);
+
+   if (pRedir)
+   {
+      DceRedirAttachOne(Dce, pRedir);
+      return;
+   }
+   /* Released, bound by a GetDC, or the window let go of its surface meanwhile */
+   Dce->RedirFlags &= ~DCE_REDIR_ATTACH;
+   if (!Dce->pRedir)
+      DceRedirSetRetry(Dce, FALSE);
+}
+
+/*
+ * A record was made for a top-level window: the DCs that are held of it and of its windows from before (an own DC
+ * taken while it was hidden, which its program keeps drawing with and never gets again) draw into its surface from now
+ * on, as if got now. A DC that is not in use is bound at its next GetDC.
+ */
+VOID
+FASTCALL
+DceRedirAttachHeld(PVOID pRedir)
+{
+   PLIST_ENTRY ListEntry;
+   PDCE Dce;
+
+   for (ListEntry = LEDce.Flink; ListEntry != &LEDce; ListEntry = ListEntry->Flink)
+   {
+      Dce = CONTAINING_RECORD(ListEntry, DCE, List);
+      if (Dce->pRedir || !Dce->pwndOrg || DceRedirHeldRecord(Dce) != pRedir)
+         continue;
+      DceRedirAttachOne(Dce, pRedir);
+   }
+}
+
 /* The record's window lets go of its surface: every DC on it draws on the screen again */
 VOID
 FASTCALL
@@ -597,6 +699,12 @@ DceRedirRetryAll(_Inout_ PLONG plBudget)
             return;
          (*plBudget)--;
          Dce->RedirFlags |= DCE_REDIR_TRIED;
+         /* A held DC to be bound to the record its window's top-level window got */
+         if (Dce->RedirFlags & DCE_REDIR_ATTACH)
+         {
+            DceRedirAttachPending(Dce);
+            continue;
+         }
          /* Its record if the window still has it (a new surface after a resize), else the screen */
          Target = (Dce->pRedir && UserRedirWindow(Dce->pRedir)) ? Dce->pRedir : NULL;
          if (DceRedirBind(Dce, Target) && !Dce->pRedir && (Dce->DCXFlags & DCX_DCEBUSY) && Dce->pwndOrg)
@@ -630,7 +738,7 @@ DceReleaseDC(DCE* dce, BOOL EndPaint)
    {
       if (dce->pRedirLow)
          DceRedirBindLow(dce, NULL);
-      dce->RedirFlags &= ~DCE_REDIR_LOWER;
+      dce->RedirFlags &= ~(DCE_REDIR_LOWER | DCE_REDIR_ATTACH);
    }
 
    /* The clip region (the update region of a paint) goes first: the visible region restored below must not keep
@@ -1116,6 +1224,8 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
       else
          Dce->RedirFlags &= ~DCE_REDIR_LOWER;
 
+      /* Bound and set up for this GetDC below: an attach still pending from DceRedirAttachHeld is done */
+      Dce->RedirFlags &= ~DCE_REDIR_ATTACH;
       /* Still bound to another surface (its DC is held elsewhere): it draws nothing this time, not at a wrong place */
       if ((Dce->pRedir != pRedir || (Dce->RedirFlags & DCE_REDIR_RETRY)) &&
           !DceRedirBind(Dce, pRedir) && Dce->pRedir != pRedir)
@@ -1486,6 +1596,8 @@ DceResetActiveDCEs(PWND Window)
          /* A record whose window let go of its surface: this DC draws on the screen again; a pending binding is tried again */
          if (pDCE->pRedir && !UserRedirWindow(pDCE->pRedir))
             DceRedirBind(pDCE, NULL);
+         else if (pDCE->RedirFlags & DCE_REDIR_ATTACH)
+            DceRedirAttachPending(pDCE);
          else if (pDCE->RedirFlags & DCE_REDIR_RETRY)
             DceRedirBind(pDCE, pDCE->pRedir);
          Root = pDCE->pRedir ? UserRedirWindow(pDCE->pRedir) : NULL;
