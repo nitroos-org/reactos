@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     CloseThemeData.c
+    CompositedWindowClass.c
     DrawThemeParentBackground.c
     DrawThemeParentBackgroundEx.c
     GetThemeParseErrorInfo.c
