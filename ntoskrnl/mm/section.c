@@ -444,6 +444,15 @@ static GENERIC_MAPPING MmpSectionMapping =
  */
 #define MM_FLUSH_CLUSTER_PAGES 512
 #define MM_FLUSH_STACK_PAGES 16
+/*
+ * A cluster write that fails for lack of resources (the file system or the storage driver below it cannot map the
+ * 2 MB buffer: when the system PTEs are gone, a high-priority mapping larger than the reserve's per-mapping cap is
+ * refused) is written again once, in pieces of this size, before its pages are left dirty for a later flush.
+ * 64 pages is a 256 KB transfer, within that cap.
+ */
+#define MM_FLUSH_PIECE_PAGES 64
+C_ASSERT(MM_FLUSH_CLUSTER_PAGES / MM_FLUSH_PIECE_PAGES <= sizeof(ULONG) * 8);
+static volatile LONG MiFlushClusterSplits;	/* clusters written again in pieces, for the rate of their log line */
 #define MM_FLUSH_MDL_WORDS(n) ((sizeof(MDL) + sizeof(PFN_NUMBER) - 1) / sizeof(PFN_NUMBER) + (n))
 #define TAG_MM_FLUSH 'lFmM'
 
@@ -8413,8 +8422,10 @@ MiIsClusterableDirtyEntry(
  * Writes the dirty page at Start and the dirty pages that follow it (up to MM_FLUSH_CLUSTER_PAGES,
  * not past End) with one paging write, as MmCheckDirtySegment does for one page: each page is held
  * (share count) and marked as being written while the segment is unlocked, and stays dirty when the
- * write fails or the page was dirtied again meanwhile. Returns the pages handled; *WriteStatus is the status of
- * the write (STATUS_SUCCESS when there was nothing to write).
+ * write fails or the page was dirtied again meanwhile. A write that fails with STATUS_INSUFFICIENT_RESOURCES is
+ * done again once in pieces of MM_FLUSH_PIECE_PAGES while the pages stay held and marked; then only the pages of a
+ * piece that failed stay dirty. Returns the pages handled; *WriteStatus is the status of the write, or of the first
+ * piece that failed (STATUS_SUCCESS when there was nothing to write).
  */
 _Requires_exclusive_lock_held_(Segment->Lock)
 static
@@ -8434,6 +8445,7 @@ MiFlushDirtyCluster(
     ULONG_PTR Entry;
     NTSTATUS Status;
     ULONG Count = 0, i;
+    ULONG FailedPieces = 0;
 
     ASSERT(Segment->Locked);
     ASSERT(FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT));
@@ -8484,20 +8496,72 @@ MiFlushDirtyCluster(
 
     MmUnlockSectionSegment(Segment);
     Status = MiWritePages(Segment, Start->QuadPart, Pages, Count, MdlBuffer, MdlWords);
+    if ((Status == STATUS_INSUFFICIENT_RESOURCES) && (Count > MM_FLUSH_PIECE_PAGES))
+    {
+        /* See MM_FLUSH_PIECE_PAGES: one pass in pieces, with the pages still held and marked as being written */
+        NTSTATUS PieceStatus;
+        ULONG Piece, Pieces = (Count + MM_FLUSH_PIECE_PAGES - 1) / MM_FLUSH_PIECE_PAGES, Failed = 0;
+        LONG Splits;
+        MI_SEGMENT_WRITER Writer;
+
+        /* This thread writes the whole cluster until the last piece returns, not only the piece in flight */
+        Writer.Thread = PsGetCurrentThread();
+        Writer.Start = Start->QuadPart;
+        Writer.End = Start->QuadPart + (LONGLONG)Count * PAGE_SIZE;
+        MmLockSectionSegment(Segment);
+        InsertTailList(&Segment->Writers, &Writer.ListEntry);
+        MmUnlockSectionSegment(Segment);
+
+        Status = STATUS_SUCCESS;
+        for (Piece = 0; Piece < Pieces; Piece++)
+        {
+            ULONG First = Piece * MM_FLUSH_PIECE_PAGES;
+            ULONG PieceCount = min(Count - First, MM_FLUSH_PIECE_PAGES);
+
+            PieceStatus = MiWritePages(Segment,
+                                       Start->QuadPart + (LONGLONG)First * PAGE_SIZE,
+                                       Pages + First,
+                                       PieceCount,
+                                       MdlBuffer,
+                                       MdlWords);
+            if (!NT_SUCCESS(PieceStatus))
+            {
+                FailedPieces |= 1UL << Piece;
+                Failed++;
+                if (NT_SUCCESS(Status))
+                    Status = PieceStatus;
+            }
+        }
+
+        MmLockSectionSegment(Segment);
+        RemoveEntryList(&Writer.ListEntry);
+        MmUnlockSectionSegment(Segment);
+
+        Splits = InterlockedIncrement(&MiFlushClusterSplits);
+        if ((Splits <= 8) || ((Splits & (Splits - 1)) == 0))
+        {
+            DPRINT1("MiWritePages: %lu pages at 0x%I64x: no resources for one write, written in %lu pieces, %lu failed (%ld so far)\n",
+                    Count, Start->QuadPart, Pieces, Failed, Splits);
+        }
+    }
+    else if (!NT_SUCCESS(Status))
+    {
+        FailedPieces = MAXULONG;
+    }
     MmLockSectionSegment(Segment);
 
     *WriteStatus = Status;
     if (!NT_SUCCESS(Status))
         DPRINT1("MiWritePages FAILED: Status 0x%08x (%lu pages at 0x%I64x)\n", Status, Count, Start->QuadPart);
 
-    /* Drop the holds; a page that failed or was dirtied again meanwhile stays dirty */
+    /* Drop the holds; a page whose write failed or that was dirtied again meanwhile stays dirty */
     for (i = 0, Offset = *Start; i < Count; i++, Offset.QuadPart += PAGE_SIZE)
     {
         BOOLEAN DirtyAgain;
 
         Entry = MmGetPageEntrySectionSegment(Segment, &Offset);
         ASSERT(PFN_FROM_SSE(Entry) == Pages[i]);
-        DirtyAgain = !NT_SUCCESS(Status) || IS_DIRTY_SSE(Entry);
+        DirtyAgain = ((FailedPieces & (1UL << (i / MM_FLUSH_PIECE_PAGES))) != 0) || IS_DIRTY_SSE(Entry);
         Entry = MAKE_SSE(Pages[i] << PAGE_SHIFT, SSE_COUNT_DOWN(Entry));
         if (DirtyAgain)
             Entry = DIRTY_SSE(Entry);
