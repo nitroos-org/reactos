@@ -167,6 +167,11 @@ typedef struct _FONTGDI {
   LONG          lfHeight;
   LONG          lfWidth;
   ULONG         InstanceId;
+  /* Outline text metrics of a scalable face at the enumeration size, made on its first enumeration
+     (FreeType lock); EnumOtmEnglish tells which name language they carry */
+  struct _OUTLINETEXTMETRICW *EnumOtm;
+  UINT          EnumOtmSize;
+  BOOL          EnumOtmEnglish;
 } FONTGDI, *PFONTGDI;
 
 /* The initialized 'Magic' value in FONTGDI */
