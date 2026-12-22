@@ -351,6 +351,7 @@ extern void func_UserModeException(void);
 extern void func_VectoredHandlerChurn(void);
 extern void func_ModuleRangeTable(void);
 extern void func_StackOverflowDispatch(void);
+extern void func_StackOverflowHeap(void);
 extern void func_NtFlushBuffersFileEx(void);
 extern void func_NtGetCurrentProcessorNumberEx(void);
 extern void func_RtlCrc64(void);
@@ -711,6 +712,7 @@ const struct test winetest_testlist[] =
     { "VectoredHandlerChurn",           func_VectoredHandlerChurn },
     { "ModuleRangeTable",               func_ModuleRangeTable },
     { "StackOverflowDispatch",          func_StackOverflowDispatch },
+    { "StackOverflowHeap",              func_StackOverflowHeap },
     { "NtFlushBuffersFileEx",           func_NtFlushBuffersFileEx },
     { "NtGetCurrentProcessorNumberEx",  func_NtGetCurrentProcessorNumberEx },
     { "RtlCrc64",                       func_RtlCrc64 },
