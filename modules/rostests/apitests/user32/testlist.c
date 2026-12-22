@@ -332,6 +332,7 @@ extern void func_ShellHookFlood(void);
 extern void func_ShowWindow(void);
 extern void func_SizeNoMaxTrack(void);
 extern void func_ShowWindowFrame(void);
+extern void func_StyleChangingState(void);
 extern void func_SwitchDesktop(void);
 extern void func_SuspendResumeNotification(void);
 extern void func_SwitchToThisWindow(void);
@@ -725,6 +726,7 @@ const struct test winetest_testlist[] =
     { "ShowWindow", func_ShowWindow },
     { "SizeNoMaxTrack", func_SizeNoMaxTrack },
     { "ShowWindowFrame", func_ShowWindowFrame },
+    { "StyleChangingState", func_StyleChangingState },
     { "SwitchDesktop", func_SwitchDesktop },
     { "SuspendResumeNotification", func_SuspendResumeNotification },
     { "SwitchToThisWindow", func_SwitchToThisWindow },

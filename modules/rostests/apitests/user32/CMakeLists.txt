@@ -301,6 +301,7 @@ list(APPEND SOURCE
     ShowWindow.c
     SizeNoMaxTrack.c
     ShowWindowFrame.c
+    StyleChangingState.c
     SwitchDesktop.c
     SuspendResumeNotification.c
     SwitchToThisWindow.c
