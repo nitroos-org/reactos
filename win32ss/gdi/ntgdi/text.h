@@ -69,6 +69,10 @@ typedef struct _LFONT
 // Fixed:
    ENUMLOGFONTEXDVW logfont;
    EX_PUSH_LOCK lock;
+   /* Identifies this realization to callers of GdiRealizationInfo and GetFontRealizationInfo, who key their own
+      font caches on it: assigned from a counter when the logical font is realized (never 0, the counter wraps after
+      2^32 - 1 realizations), not an address */
+   ULONG iRealization;
 } TEXTOBJ, *PTEXTOBJ, LFONT, *PLFONT;
 
 /*  Internal interface  */
@@ -161,7 +165,7 @@ BOOL FASTCALL IntGdiGetFontResourceInfo(PUNICODE_STRING,PVOID,DWORD*,DWORD);
 BOOL FASTCALL ftGdiRealizationInfo(PFONTGDI,PREALIZATION_INFO);
 BOOL FASTCALL ftGdiGetFontFileInfo(ULONG InstanceId, ULONG FileIndex, PFONT_FILE_INFO *ppInfo, PSIZE_T pcbInfo);
 BOOL FASTCALL ftGdiGetFontFileData(ULONG InstanceId, ULONG FileIndex, ULONGLONG Offset, PVOID pvBuf, SIZE_T cjBuf);
-BOOL FASTCALL ftGdiGetFontRealization(PFONTGDI FontGDI, const LOGFONTW *LogFont, PFONT_REALIZATION_INFO Info);
+BOOL FASTCALL ftGdiGetFontRealization(PFONTGDI FontGDI, const LOGFONTW *LogFont, ULONG iRealization, PFONT_REALIZATION_INFO Info);
 DWORD FASTCALL ftGdiGetKerningPairs(PTEXTOBJ,DWORD,LPKERNINGPAIR);
 BOOL
 APIENTRY

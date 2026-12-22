@@ -1,0 +1,11 @@
+add_executable(optfeatures_apitest needbox.c testlist.c)
+target_link_libraries(optfeatures_apitest wine)
+set_module_type(optfeatures_apitest win32cui)
+add_importlibs(optfeatures_apitest user32 msvcrt kernel32)
+add_rostests_file(TARGET optfeatures_apitest)
+
+add_executable(optfeatures_needparent needparent.c needparent.rc)
+set_module_type(optfeatures_needparent win32cui UNICODE)
+add_importlibs(optfeatures_needparent msvcrt kernel32)
+add_rostests_file(TARGET optfeatures_needparent)
+add_dependencies(optfeatures_apitest optfeatures_needparent)

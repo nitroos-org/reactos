@@ -3,6 +3,7 @@ list(APPEND SOURCE
     asn.cpp
     certutil.cpp
     hashfile.cpp
+    store.cpp
     precomp.h)
 
 add_executable(certutil ${SOURCE})
