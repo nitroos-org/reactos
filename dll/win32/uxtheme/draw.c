@@ -1407,6 +1407,191 @@ HRESULT WINAPI DrawThemeIcon(HTHEME hTheme, HDC hdc, int iPartId, int iStateId,
 typedef int (WINAPI * DRAWSHADOWTEXT)(HDC hdc, LPCWSTR pszText, UINT cch, RECT *prc, DWORD dwFlags,
                           COLORREF crText, COLORREF crShadow, int ixOffset, int iyOffset);
 
+#ifdef __REACTOS__
+/* The largest glow we draw, in pixels */
+#define UXTHEME_MAX_GLOW        24
+/* The strongest alpha of the glow (our choice) */
+#define UXTHEME_GLOW_ALPHA      0xCC
+/* The largest side of a composited surface, glow included; a larger text is drawn as without DTT_COMPOSITED */
+#define UXTHEME_MAX_COMPOSITED  4096
+/* The range of a LONG coordinate */
+#define UXTHEME_LONG_MIN        ((LONGLONG)-2147483647 - 1)
+#define UXTHEME_LONG_MAX        ((LONGLONG)2147483647)
+
+/* Whether the caller's DTTOPTS (options->dwSize bytes) has the field */
+#define UXTHEME_DTTOPTS_HAS(o, f) ((o)->dwSize >= FIELD_OFFSET(DTTOPTS, f) + sizeof((o)->f))
+
+/* What UXTHEME_DrawCompositedText did */
+#define UXTHEME_COMPOSITED_DONE         0   /* the text is in the target */
+#define UXTHEME_COMPOSITED_NOT_DRAWN    1   /* nothing drawn yet: the caller draws the text as without DTT_COMPOSITED */
+#define UXTHEME_COMPOSITED_LOST         2   /* the callback ran, the blend failed: it is not called a second time */
+
+/* Draws the text the way the caller asked: through its callback or with DrawTextW */
+static int UXTHEME_DrawTextOrCallback(HDC hdc, LPCWSTR pszText, int iCharCount, RECT *prc, DWORD dwTextFlags,
+                                      DTT_CALLBACK_PROC pfnCallback, LPARAM lParam)
+{
+    if (pfnCallback)
+        return pfnCallback(hdc, (LPWSTR)pszText, iCharCount, prc, dwTextFlags, lParam);
+    return DrawTextW(hdc, pszText, iCharCount, prc, dwTextFlags);
+}
+
+/* DTT_COMPOSITED needs a 32 bpp DIB section in the target DC */
+static BOOL UXTHEME_DcHas32bppDib(HDC hdc)
+{
+    DIBSECTION ds;
+    HGDIOBJ hbm = GetCurrentObject(hdc, OBJ_BITMAP);
+
+    if (!hbm || GetObjectW(hbm, sizeof(ds), &ds) != sizeof(ds))
+        return FALSE;
+    return ds.dsBm.bmBitsPixel == 32;
+}
+
+/* One pass of a box blur with radius r over a w x h plane (w, h <= UXTHEME_MAX_COMPOSITED), along x or along y */
+static void UXTHEME_BoxBlur(const BYTE *src, BYTE *dst, int w, int h, int r, BOOL bVertical)
+{
+    int lines = bVertical ? w : h, len = bVertical ? h : w, line, i, sum;
+    SIZE_T step = bVertical ? (SIZE_T)w : 1;
+
+    for (line = 0; line < lines; line++)
+    {
+        const BYTE *s = bVertical ? src + line : src + (SIZE_T)line * w;
+        BYTE *d = bVertical ? dst + line : dst + (SIZE_T)line * w;
+
+        sum = 0;
+        for (i = 0; i <= r && i < len; i++)
+            sum += s[i * step];
+        for (i = 0; i < len; i++)
+        {
+            d[i * step] = (BYTE)(sum / (2 * r + 1));
+            if (i + r + 1 < len)
+                sum += s[(i + r + 1) * step];
+            if (i - r >= 0)
+                sum -= s[(i - r) * step];
+        }
+    }
+}
+
+/*
+ * DTT_COMPOSITED: the text goes into a surface of its own, the size of the rectangle (plus the glow on every side).
+ * The text (or the caller's callback, with a rectangle of that surface) draws black on white there; that gives the
+ * coverage of every pixel. The result is the text colour with that coverage as alpha, premultiplied, over an
+ * optional white glow, and it is blended into the target with per-pixel alpha. Pixels the text does not touch
+ * stay as they were. An empty or inverted rectangle draws nothing; a surface larger than UXTHEME_MAX_COMPOSITED on
+ * a side, or one that does not fit the coordinate range, is not made (UXTHEME_COMPOSITED_NOT_DRAWN).
+ */
+static int UXTHEME_DrawCompositedText(HDC hdc, LPCWSTR pszText, int iCharCount, DWORD dwTextFlags,
+                                      const RECT *pRect, COLORREF textColor, int iGlowSize,
+                                      DTT_CALLBACK_PROC pfnCallback, LPARAM lParam)
+{
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER) } };
+    LONGLONG cx = (LONGLONG)pRect->right - pRect->left, cy = (LONGLONG)pRect->bottom - pRect->top;
+    BYTE r = GetRValue(textColor), gr = GetGValue(textColor), b = GetBValue(textColor);
+    BYTE *cov = NULL, *glow = NULL, *tmp = NULL;
+    int w, h, g, W, H, Result = UXTHEME_COMPOSITED_NOT_DRAWN;
+    SIZE_T cPixels, i;
+    HBITMAP hbm, hbmOld = NULL;
+    DWORD *bits = NULL;
+    RECT rc;
+    HDC hdcMem;
+
+    if (cx <= 0 || cy <= 0)
+        return UXTHEME_COMPOSITED_DONE;
+
+    g = iGlowSize < 0 ? 0 : (iGlowSize > UXTHEME_MAX_GLOW ? UXTHEME_MAX_GLOW : iGlowSize);
+    if (cx > UXTHEME_MAX_COMPOSITED - 2 * g || cy > UXTHEME_MAX_COMPOSITED - 2 * g ||
+        (LONGLONG)pRect->left - g < UXTHEME_LONG_MIN || (LONGLONG)pRect->top - g < UXTHEME_LONG_MIN ||
+        (LONGLONG)pRect->right + g > UXTHEME_LONG_MAX || (LONGLONG)pRect->bottom + g > UXTHEME_LONG_MAX)
+    {
+        return UXTHEME_COMPOSITED_NOT_DRAWN;
+    }
+    w = (int)cx;
+    h = (int)cy;
+    W = w + 2 * g;
+    H = h + 2 * g;
+    cPixels = (SIZE_T)W * (SIZE_T)H;
+
+    bmi.bmiHeader.biWidth = W;
+    bmi.bmiHeader.biHeight = -H;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    hdcMem = CreateCompatibleDC(hdc);
+    if (!hdcMem)
+        return UXTHEME_COMPOSITED_NOT_DRAWN;
+    hbm = CreateDIBSection(hdcMem, &bmi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    cov = HeapAlloc(GetProcessHeap(), 0, cPixels);
+    if (g)
+    {
+        glow = HeapAlloc(GetProcessHeap(), 0, cPixels);
+        tmp = HeapAlloc(GetProcessHeap(), 0, cPixels);
+    }
+    if (!hbm || !bits || !cov || (g && (!glow || !tmp)))
+        goto done;
+
+    hbmOld = SelectObject(hdcMem, hbm);
+    SelectObject(hdcMem, GetCurrentObject(hdc, OBJ_FONT));
+    memset(bits, 0xFF, cPixels * sizeof(DWORD));
+    SetTextColor(hdcMem, RGB(0, 0, 0));
+    SetBkMode(hdcMem, TRANSPARENT);
+    SetRect(&rc, g, g, g + w, g + h);
+    UXTHEME_DrawTextOrCallback(hdcMem, pszText, iCharCount, &rc, dwTextFlags, pfnCallback, lParam);
+    GdiFlush();
+    /* From here on a failure does not call the callback again */
+    Result = pfnCallback ? UXTHEME_COMPOSITED_LOST : UXTHEME_COMPOSITED_NOT_DRAWN;
+
+    /* Coverage: how far each pixel moved from white towards black */
+    for (i = 0; i < cPixels; i++)
+    {
+        DWORD p = bits[i];
+        cov[i] = (BYTE)(255 - (((p >> 16) & 0xFF) + ((p >> 8) & 0xFF) + (p & 0xFF)) / 3);
+    }
+
+    if (g)
+    {
+        UXTHEME_BoxBlur(cov, tmp, W, H, g, FALSE);
+        UXTHEME_BoxBlur(tmp, glow, W, H, g, TRUE);
+        for (i = 0; i < cPixels; i++)
+        {
+            int v = glow[i] * 2;
+            glow[i] = (BYTE)((v > 255 ? 255 : v) * UXTHEME_GLOW_ALPHA / 255);
+        }
+    }
+
+    /* Premultiplied result: the text over the glow */
+    for (i = 0; i < cPixels; i++)
+    {
+        int a = cov[i], ga = glow ? glow[i] : 0;
+        int under = ga * (255 - a) / 255;
+        int A = a + under;
+
+        bits[i] = ((DWORD)A << 24) |
+                  ((DWORD)(r * a / 255 + under) << 16) |
+                  ((DWORD)(gr * a / 255 + under) << 8) |
+                  (DWORD)(b * a / 255 + under);
+    }
+    GdiFlush();
+
+    if (GdiAlphaBlend(hdc, pRect->left - g, pRect->top - g, W, H, hdcMem, 0, 0, W, H, bf))
+        Result = UXTHEME_COMPOSITED_DONE;
+
+done:
+    if (hbmOld)
+        SelectObject(hdcMem, hbmOld);
+    if (tmp)
+        HeapFree(GetProcessHeap(), 0, tmp);
+    if (glow)
+        HeapFree(GetProcessHeap(), 0, glow);
+    if (cov)
+        HeapFree(GetProcessHeap(), 0, cov);
+    if (hbm)
+        DeleteObject(hbm);
+    DeleteDC(hdcMem);
+    return Result;
+}
+#endif /* __REACTOS__ */
+
 /***********************************************************************
  *      DrawThemeTextEx                                     (UXTHEME.@)
  */
@@ -1436,15 +1621,44 @@ DrawThemeTextEx(
     RECT rt;
     int iShadowType;
     DWORD optFlags;
+    int fontProp = TMT_FONT;
+#ifdef __REACTOS__
+    DTT_CALLBACK_PROC pfnCallback = NULL;
+    LPARAM lParam = 0;
+    int iGlowSize = 0;
+    BOOL bComposited;
+#endif
 
     if(!hTheme)
         return E_HANDLE;
-    if (!options)
-        return E_NOTIMPL;
 
-    optFlags = options->dwFlags;
+    /* No options: draw with the theme's colour and font */
+    optFlags = options ? options->dwFlags : 0;
+#ifdef __REACTOS__
+    /* A flag whose field lies beyond the caller's dwSize is ignored */
+    if ((optFlags & DTT_FONTPROP) && !UXTHEME_DTTOPTS_HAS(options, iFontPropId))
+        optFlags &= ~DTT_FONTPROP;
+    if ((optFlags & DTT_GLOWSIZE) && UXTHEME_DTTOPTS_HAS(options, iGlowSize))
+        iGlowSize = options->iGlowSize < 0 ? 0 : min(options->iGlowSize, UXTHEME_MAX_GLOW);
+    if ((optFlags & DTT_CALLBACK) && UXTHEME_DTTOPTS_HAS(options, lParam) && options->pfnDrawTextCallback)
+    {
+        pfnCallback = options->pfnDrawTextCallback;
+        lParam = options->lParam;
+    }
+    else
+    {
+        optFlags &= ~DTT_CALLBACK;
+    }
+#endif
+    if (optFlags & DTT_FONTPROP)
+        fontProp = options->iFontPropId;
 
-    hr = GetThemeFont(hTheme, hdc, iPartId, iStateId, TMT_FONT, &logfont);
+#ifdef __REACTOS__
+    /* DTT_COMPOSITED works on a 32 bpp DIB section only; anything else gets the text drawn as without it */
+    bComposited = (optFlags & DTT_COMPOSITED) && !(dwTextFlags & DT_CALCRECT) && UXTHEME_DcHas32bppDib(hdc);
+#endif
+
+    hr = GetThemeFont(hTheme, hdc, iPartId, iStateId, fontProp, &logfont);
     if(SUCCEEDED(hr)) 
     {
         hFont = CreateFontIndirectW(&logfont);
@@ -1474,7 +1688,16 @@ DrawThemeTextEx(
             textColor = GetTextColor(hdc);
     }
 
+#ifdef __REACTOS__
+    /*
+     * A composited text has no theme shadow: the glow (DTT_GLOWSIZE) is what sets it off the glass. Neither has a text
+     * that the program draws with its callback: the callback is called once, for the text.
+     */
+    hr = (bComposited || pfnCallback) ? E_FAIL :
+         GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_TEXTSHADOWTYPE, &iShadowType);
+#else
     hr = GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_TEXTSHADOWTYPE, &iShadowType);
+#endif
     if (SUCCEEDED(hr))
     {
         hr = GetThemeColor(hTheme, iPartId, iStateId, TMT_TEXTSHADOWCOLOR, &shadowColor);
@@ -1518,7 +1741,16 @@ DrawThemeTextEx(
     }
 
     oldTextColor = SetTextColor(hdc, textColor);
+#ifdef __REACTOS__
+    if (!bComposited ||
+        UXTHEME_DrawCompositedText(hdc, pszText, iCharCount, dwTextFlags, &rt, textColor, iGlowSize,
+                                   pfnCallback, lParam) == UXTHEME_COMPOSITED_NOT_DRAWN)
+    {
+        UXTHEME_DrawTextOrCallback(hdc, pszText, iCharCount, &rt, dwTextFlags, pfnCallback, lParam);
+    }
+#else
     DrawTextW(hdc, pszText, iCharCount, &rt, dwTextFlags);
+#endif
     SetTextColor(hdc, oldTextColor);
 cleanup:
     SetBkMode(hdc, oldBkMode);
