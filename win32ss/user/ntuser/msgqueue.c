@@ -873,7 +873,9 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
                /* Check if shape has changed */
                if(CurInfo->CurrentCursorObject != MessageQueue->CursorObject)
                {
-                   /* Call GDI to set the new screen cursor */
+                   /* Call GDI to set the new screen cursor. The caller stores the new position in gpsi->ptCursor
+                    * only after this returns, so the pointer takes its new shape at the position of the message:
+                    * at ptCursor it would be drawn where the cursor was, and stay there until the next move. */
                     GreSetPointerShape(hdcScreen,
                                        CursorFrame->hbmAlpha ?
                                            NULL : CursorFrame->hbmMask,
@@ -881,8 +883,8 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
                                            CursorFrame->hbmAlpha : CursorFrame->hbmColor,
                                        CursorFrame->xHotspot,
                                        CursorFrame->yHotspot,
-                                       gpsi->ptCursor.x,
-                                       gpsi->ptCursor.y,
+                                       Msg->pt.x,
+                                       Msg->pt.y,
                                        CursorFrame->hbmAlpha ? SPS_ALPHA : 0);
 
                } else
