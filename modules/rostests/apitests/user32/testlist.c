@@ -233,6 +233,7 @@ extern void func_MessageStateAnalyzer(void);
 extern void func_ForegroundQuantumShare(void);
 extern void func_MdiCreateXproc(void);
 extern void func_MessageWakeBoost(void);
+extern void func_MovePendingPaint(void);
 extern void func_MsgWaitForMultipleObjectsEx(void);
 extern void func_NCRButtonDown(void);
 extern void func_NcPaintActive(void);
@@ -594,6 +595,7 @@ const struct test winetest_testlist[] =
     { "ForegroundQuantumShare", func_ForegroundQuantumShare },
     { "MdiCreateXproc", func_MdiCreateXproc },
     { "MessageWakeBoost", func_MessageWakeBoost },
+    { "MovePendingPaint", func_MovePendingPaint },
     { "MsgWaitForMultipleObjectsEx", func_MsgWaitForMultipleObjectsEx },
     { "NCRButtonDown", func_NCRButtonDown },
     { "NcPaintActive", func_NcPaintActive },

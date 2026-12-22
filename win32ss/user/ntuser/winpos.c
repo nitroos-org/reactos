@@ -2027,6 +2027,8 @@ co_WinPosNotifyOwnerGroup(PWND Window)
  *
  * Update WindowRect and ClientRect of Window and all of its children
  * We keep both WindowRect and ClientRect in screen coordinates internally
+ * The update regions are in screen coordinates too: what a child still has to paint moves along with it.
+ * That of Window itself is left to the caller.
  */
 static
 VOID FASTCALL
@@ -2053,6 +2055,9 @@ WinPosInternalMoveWindow(PWND Window, INT MoveX, INT MoveY)
       Cur->rcClient.right += MoveX;
       Cur->rcClient.top += MoveY;
       Cur->rcClient.bottom += MoveY;
+
+      if (Cur != Window && Cur->hrgnUpdate != NULL && Cur->hrgnUpdate != HRGN_WINDOW)
+         NtGdiOffsetRgn(Cur->hrgnUpdate, MoveX, MoveY);
 
       if (Cur->spwndChild)
       {
