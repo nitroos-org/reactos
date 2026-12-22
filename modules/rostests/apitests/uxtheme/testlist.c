@@ -3,6 +3,7 @@
 #include <apitest.h>
 
 extern void func_CloseThemeData(void);
+extern void func_CompositedWindowClass(void);
 extern void func_DrawThemeParentBackground(void);
 extern void func_DrawThemeParentBackgroundEx(void);
 extern void func_DrawThemeTextEx(void);
@@ -20,6 +21,7 @@ extern void func_VisualStyles(void);
 const struct test winetest_testlist[] =
 {
     { "CloseThemeData", func_CloseThemeData },
+    { "CompositedWindowClass", func_CompositedWindowClass },
     { "DrawThemeParentBackground", func_DrawThemeParentBackground },
     { "DrawThemeParentBackgroundEx", func_DrawThemeParentBackgroundEx },
     { "DrawThemeTextEx", func_DrawThemeTextEx },

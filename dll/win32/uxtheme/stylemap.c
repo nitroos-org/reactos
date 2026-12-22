@@ -20,6 +20,13 @@
 
 #include "uxthemep.h"
 
+#ifdef __REACTOS__
+/* A property of the Windows Vista schema (vssym32.h); tmschema.h has the Windows XP schema only */
+#ifndef TMT_TEXTGLOWSIZE
+#define TMT_TEXTGLOWSIZE 2425
+#endif
+#endif
+
 typedef struct _MSSTYLES_PROPERTY_MAP {
     WORD dwPrimitiveType;
     WORD dwPropertyID;
@@ -167,6 +174,9 @@ static const MSSTYLES_PROPERTY_MAP mapProperty[] = {
     {TMT_INT,TMT_PROGRESSSPACESIZE,{'P','R','O','G','R','E','S','S','S','P','A','C','E','S','I','Z','E','\0'}},
     {TMT_INT,TMT_SATURATION,{'S','A','T','U','R','A','T','I','O','N','\0'}},
     {TMT_INT,TMT_TEXTBORDERSIZE,{'T','E','X','T','B','O','R','D','E','R','S','I','Z','E','\0'}},
+#ifdef __REACTOS__
+    {TMT_INT,TMT_TEXTGLOWSIZE,{'T','E','X','T','G','L','O','W','S','I','Z','E','\0'}},
+#endif
     {TMT_INT,TMT_ALPHATHRESHOLD,{'A','L','P','H','A','T','H','R','E','S','H','O','L','D','\0'}},
     {TMT_SIZE,TMT_WIDTH,{'W','I','D','T','H','\0'}},
     {TMT_SIZE,TMT_HEIGHT,{'H','E','I','G','H','T','\0'}},
