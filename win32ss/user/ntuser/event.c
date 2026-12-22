@@ -519,6 +519,8 @@ NtUserSetWinEventHook(
       pEH->idProcess = idProcess; // These are cmp'ed
       pEH->idThread  = idThread;  //  "
       pEH->Flags     = dwflags;
+      pEH->InstallerProcessId = PsGetCurrentProcessId();
+      pEH->InstallerCreateTime.QuadPart = PsGetProcessCreateTimeQuadPart(PsGetCurrentProcess());
     /*
        If WINEVENT_INCONTEXT, set offset from hmod and proc. Save ihmod from
        the atom index table where the hmod data is saved to be recalled later
@@ -569,7 +571,11 @@ NtUserUnhookWinEvent(
    pEH = (PEVENTHOOK)UserGetObject(gHandleTable, hWinEventHook, TYPE_WINEVENTHOOK);
    /* A hook unhooked already (by this call before, or destroyed with its thread) that something still
       holds (a notification walking the hooks) keeps its handle entry, in destroy: it is not unhooked twice */
-   if (pEH && !UserObjectInDestroy(hWinEventHook))
+   /* Only the process that set the hook unhooks it: any other one, at the same integrity level or not, gets
+      ERROR_INVALID_HANDLE and the hook stays (measured on Windows, UAC on and off) */
+   if (pEH && !UserObjectInDestroy(hWinEventHook) &&
+       pEH->InstallerProcessId == PsGetCurrentProcessId() &&
+       pEH->InstallerCreateTime.QuadPart == PsGetProcessCreateTimeQuadPart(PsGetCurrentProcess()))
    {
       Ret = IntRemoveEvent(pEH);
    }

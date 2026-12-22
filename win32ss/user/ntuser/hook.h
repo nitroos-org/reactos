@@ -26,6 +26,8 @@ typedef struct tagEVENTHOOK
   INT_PTR        ihmod;
   UNICODE_STRING ModuleName; /* In-context hooks: the DLL, so the target process can load it */
   ULONG          ulNotified; /* The last notification (IntNotifyWinEvent) that called it */
+  HANDLE         InstallerProcessId; /* The process that set it: its id and creation time */
+  LARGE_INTEGER  InstallerCreateTime;
 } EVENTHOOK, *PEVENTHOOK;
 
 typedef struct tagEVENTTABLE
