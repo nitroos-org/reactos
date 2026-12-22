@@ -4779,11 +4779,20 @@ NtUserMessageCall( HWND hWnd,
                 CWPSTRUCT CWP;
                 CWPRETSTRUCT CWPR;
                 WPARAM CurThread = (ClientInfo->CI_flags & CI_CURTHPRHOOK) ? 1 : 0;
-                PHOOK Following = NULL;
+                PHOOK Following = NULL, NextNext, SavePhkNext;
+                USER_REFERENCE_ENTRY NextNextRef;
                 BOOL Blocked;
 
+                /* The hook after NextObj is the one a CallNextHookEx from NextObj's procedure goes on with, also
+                   after that procedure unhooked NextObj: both stay held until the call is done. The same hook can
+                   be running further out (its procedure caused this call): its successor snapshot is that call's
+                   own, it is put back afterwards */
+                SavePhkNext = NextObj->phkNext;
                 NextObj->phkNext = IntGetNextHook(NextObj);
+                NextNext = NextObj->phkNext;
                 UserRefObjectCo(NextObj, &NextRef);
+                if (NextNext)
+                    UserRefObjectCo(NextNext, &NextNextRef);
 
                 pti->sphkCurrent = NextObj;
                 _SEH2_TRY
@@ -4835,7 +4844,12 @@ NtUserMessageCall( HWND hWnd,
                 if (Blocked)
                     Following = IntGetNextHookToCall(NextObj);
 
+                /* The snapshot is good only while NextNext is held: what was there before goes back */
+                NextObj->phkNext = SavePhkNext;
+
                 /* Release in reverse order of acquisition (UserDerefObjectCo is LIFO). */
+                if (NextNext)
+                    UserDerefObjectCo(NextNext);
                 UserDerefObjectCo(NextObj);
                 NextObj = Following;
                 if (!Blocked)
