@@ -1661,6 +1661,9 @@ GetKerningPairsA( HDC hDC,
     }
 
     charset = GetTextCharset(hDC);
+    /* An OEM_CHARSET font (a raster face) has no entry of its own: its pairs go through the ANSI code page */
+    if (charset == OEM_CHARSET && TranslateCharsetInfo(ULongToPtr(GetACP()), &csi, TCI_SRCCODEPAGE))
+        charset = csi.ciCharset;
     if (!TranslateCharsetInfo(ULongToPtr(charset), &csi, TCI_SRCCHARSET))
     {
         DPRINT1("Can't find codepage for charset %d\n", charset);
