@@ -220,6 +220,7 @@ list(APPEND SOURCE
     RedirMoveResize.c
     RedirIntegrity.c
     RedirLowDraw.c
+    RedirResizeKeep.c
     RedirGlassKeep.c
     RedirGlassStrip.c
     RedirHeldDc.c

@@ -250,6 +250,7 @@ extern void func_RedirDesktop(void);
 extern void func_RedirMoveResize(void);
 extern void func_RedirIntegrity(void);
 extern void func_RedirLowDraw(void);
+extern void func_RedirResizeKeep(void);
 extern void func_RedirGlassKeep(void);
 extern void func_RedirGlassStrip(void);
 extern void func_RedirHeldDc(void);
@@ -606,6 +607,7 @@ const struct test winetest_testlist[] =
     { "RedirMoveResize", func_RedirMoveResize },
     { "RedirIntegrity", func_RedirIntegrity },
     { "RedirLowDraw", func_RedirLowDraw },
+    { "RedirResizeKeep", func_RedirResizeKeep },
     { "RedirGlassKeep", func_RedirGlassKeep },
     { "RedirGlassStrip", func_RedirGlassStrip },
     { "RedirHeldDc", func_RedirHeldDc },
