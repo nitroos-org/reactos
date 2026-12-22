@@ -316,7 +316,9 @@ BOOL UserSetCursorPosEx( INT x, INT y, DWORD flags, ULONG_PTR dwExtraInfo, BOOL 
     Msg.wParam = UserGetMouseButtonsState();
     Msg.lParam = MAKELPARAM(x, y);
     Msg.pt = pt;
-    co_MsqInsertMouseMessageEx(&Msg, flags, dwExtraInfo, Hook, dwHookTime);
+    /* A low-level mouse hook that drops the move leaves the cursor where it was */
+    if (!co_MsqInsertMouseMessageEx(&Msg, flags, dwExtraInfo, Hook, dwHookTime))
+        return TRUE;
 
     /* 2. Store the new cursor position */
     gpsi->ptCursor = pt;
