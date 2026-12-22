@@ -758,8 +758,8 @@ co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook
 }
 
 /* dwHookTime: the time SendInput or mouse_event supplied for the event, for the low-level hook; zero is the time of
-   the event itself */
-VOID FASTCALL
+   the event itself. FALSE: a low-level mouse hook dropped the event, nothing was done with it */
+BOOL FASTCALL
 co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook, DWORD dwHookTime)
 {
    MSLLHOOKSTRUCT MouseHookData;
@@ -802,7 +802,7 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
    if (Hook)
    {
       if (co_HOOK_CallHooks(WH_MOUSE_LL, HC_ACTION, Msg->message, (LPARAM) &MouseHookData))
-         return;
+         return FALSE;
    }
 
    /* The window message carries the time SendInput or mouse_event supplied too (GetMessageTime) */
@@ -812,7 +812,7 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
    /* Get the desktop window: hardware input goes to the input desktop (read after the
       low-level hook, which can leave the USER lock; not kept across another wait) */
    pwndDesktop = UserGetDesktopWindow();
-   if (!pwndDesktop) return;
+   if (!pwndDesktop) return TRUE;
 //   pDesk = pwndDesktop->head.rpdesk;
 
    /* Check if the mouse is captured */
@@ -839,7 +839,7 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
        if (MessageQueue->QF_flags & QF_INDESTROY)
        {
           ERR("Mouse is over a Window with a Dead Message Queue!\n");
-          return;
+          return TRUE;
        }
 
        /* Mouse input goes only to a window of the desktop that has the input (the capture is
@@ -847,7 +847,7 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
        if (pwnd->head.rpdesk != pwndDesktop->head.rpdesk)
        {
           WARN("Mouse message not posted: window %p is not on the input desktop\n", Msg->hwnd);
-          return;
+          return TRUE;
        }
 
        // Check to see if this is attached.
@@ -937,6 +937,8 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
        GreMovePointer(hdcScreen, Msg->pt.x, Msg->pt.y);
        CurInfo->ShowingCursor = 0;
    }
+
+   return TRUE;
 }
 
 PUSER_MESSAGE FASTCALL
