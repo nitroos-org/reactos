@@ -153,6 +153,65 @@ UseFont(HDC hdc, PCSTR Step)
     ok(TextOutW(hdc, 0, 0, L"Font", 4), "%s: TextOut failed\n", Step);
 }
 
+typedef struct
+{
+    DWORD size;
+    DWORD flags;
+    DWORD cache_num;
+    DWORD instance_id;
+    DWORD file_count;
+    WORD face_index;
+    WORD simulations;
+} FONTREALIZATIONINFO;
+
+typedef BOOL (WINAPI *PFN_GETFONTREALIZATIONINFO)(HDC, FONTREALIZATIONINFO *);
+
+/* The instance id of the selected font; 0 when GetFontRealizationInfo is not exported */
+static DWORD
+FontInstance(HDC hdc, PCSTR Step)
+{
+    static PFN_GETFONTREALIZATIONINFO pGetFontRealizationInfo;
+    FONTREALIZATIONINFO Info;
+
+    if (!pGetFontRealizationInfo)
+        pGetFontRealizationInfo = (PFN_GETFONTREALIZATIONINFO)GetProcAddress(GetModuleHandleW(L"gdi32.dll"),
+                                                                             "GetFontRealizationInfo");
+    if (!pGetFontRealizationInfo)
+        return 0;
+    memset(&Info, 0xCC, sizeof(Info));
+    Info.size = sizeof(Info);
+    SetLastError(0xdeadbeef);
+    ok(pGetFontRealizationInfo(hdc, &Info), "%s: GetFontRealizationInfo failed: %lu\n", Step, GetLastError());
+    return Info.instance_id;
+}
+
+/* Measured on Windows 10: a logical font that stays selected while its private font file is removed is realized
+   again to another face (here, of course, not the removed one): GetFontRealizationInfo succeeds with another
+   instance id, and the text calls succeed. Selecting it again keeps the other face. */
+static VOID
+UseFontAfterPrivateRemoval(HDC hdc, HFONT hFont, DWORD RemovedInstance)
+{
+    TEXTMETRICW tm;
+    WCHAR Face[LF_FACESIZE] = L"";
+    SIZE Extent = { 0, 0 };
+    DWORD Instance;
+
+    Instance = FontInstance(hdc, "file, after removal");
+    ok(Instance == 0 || Instance != RemovedInstance, "file, after removal: still instance %lu\n", Instance);
+    ok(GetTextMetricsW(hdc, &tm), "file, after removal: GetTextMetrics failed\n");
+    ok(GetTextFaceW(hdc, _countof(Face), Face) > 0, "file, after removal: GetTextFace failed\n");
+    ok(lstrcmpiW(Face, s_FaceName) != 0, "file, after removal: still the removed face\n");
+    ok(GetTextExtentPoint32W(hdc, L"Font", 4, &Extent) && Extent.cx > 0,
+       "file, after removal: GetTextExtentPoint32 failed\n");
+    ok(TextOutW(hdc, 0, 0, L"Font", 4), "file, after removal: TextOut failed\n");
+
+    SelectObject(hdc, GetStockObject(SYSTEM_FONT));
+    SelectObject(hdc, hFont);
+    Face[0] = UNICODE_NULL;
+    ok(GetTextFaceW(hdc, _countof(Face), Face) > 0, "file, selected again: GetTextFace failed\n");
+    ok(lstrcmpiW(Face, s_FaceName) != 0, "file, selected again: the removed face\n");
+}
+
 static VOID
 CheckPool(LONG Before, PCSTR What)
 {
@@ -231,7 +290,8 @@ Test_MemoryFont(VOID)
         skip("SystemPoolTagInformation is not available\n");
 }
 
-/* A font selected into a DC stays usable after its resource is removed */
+/* A font selected into a DC stays usable after its resource is removed: one of a private file is realized again to
+   another face; one of memory keeps its face (not measured on Windows) */
 static VOID
 Test_RemoveSelected(HDC hdc, PCWSTR Path)
 {
@@ -243,6 +303,7 @@ Test_RemoveSelected(HDC hdc, PCWSTR Path)
     LONG Before = 0;
     BOOL HavePool = QueryFontPool(&Before);
     INT i;
+    DWORD Instance;
 
     /* Repeat it, so that a reference a logical font keeps exceeds the pool noise */
     for (i = 0; i < SELECTED_COUNT; i++)
@@ -251,8 +312,9 @@ Test_RemoveSelected(HDC hdc, PCWSTR Path)
         hFont = CreateTestFont();
         hOld = SelectObject(hdc, hFont);
         UseFont(hdc, "file, before removal");
+        Instance = FontInstance(hdc, "file, before removal");
         ok(RemoveFontResourceExW(Path, FR_PRIVATE, NULL), "RemoveFontResourceEx failed\n");
-        UseFont(hdc, "file, after removal");
+        UseFontAfterPrivateRemoval(hdc, hFont, Instance);
         ok(!IsTestFontAvailable(hdc), "file: a new logical font still finds the removed font\n");
         SelectObject(hdc, hOld);
         DeleteObject(hFont);

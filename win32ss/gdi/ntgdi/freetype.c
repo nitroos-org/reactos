@@ -2854,6 +2854,9 @@ IntGdiRemoveFontResourceSingle(
             _wcsicmp(FontGDI->Filename, PathName.Buffer) == 0)
         {
             LoadId = FontEntry->LoadId;
+            /* A logical font realized to a removed private font is realized again when it is next used */
+            if (Win32Process)
+                FontGDI->Removed = TRUE;
             RemoveEntryList(&FontEntry->ListEntry);
             InsertTailList(&RemovedHead, &FontEntry->ListEntry);
             if (Head == &g_FontListHead)
@@ -7085,7 +7088,7 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
     IntLockFreeType();
     if (TextObj->Font)
     {
-        /* Not expected: the font is realized once */
+        /* Realized again because the private font it was realized to has been removed */
         FontGDI_Release(ObjToGDI(TextObj->Font, FONT));
         TextObj->Font = NULL;
     }
@@ -9391,18 +9394,21 @@ GreGetGlyphIndicesW(
         return GDI_ERROR;
     }
 
+    /* The text object stays locked while its face is used: its font, and so the face, are kept */
     PFONTGDI FontGDI = ObjToGDI(TextObj->Font, FONT);
     FT_Face Face = FontGDI->SharedFace->Face;
-    TEXTOBJ_UnlockText(TextObj);
 
     if (cwc == 0)
     {
+        DWORD Ret = GDI_ERROR;
+
         // Only the exceptional query case (pwc == NULL && pgi == NULL && iMode == 0)
         // should return the number of glyphs. All other cwc == 0 cases must fail.
         if (!pwc && !pgi && !iMode)
-            return Face->num_glyphs; // Returns number of glyphs
+            Ret = Face->num_glyphs; // Returns number of glyphs
 
-        return GDI_ERROR;
+        TEXTOBJ_UnlockText(TextObj);
+        return Ret;
     }
 
     // Get default character
@@ -9424,6 +9430,7 @@ GreGetGlyphIndicesW(
             pgi[i] = DefChar;
     }
     IntUnLockFreeType();
+    TEXTOBJ_UnlockText(TextObj);
 
     return cwc;
 }
