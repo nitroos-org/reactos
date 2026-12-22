@@ -1641,12 +1641,17 @@ static LRESULT CALLBACK OLEMenu_CallWndProc(INT code, WPARAM wParam, LPARAM lPar
   {
     case WM_INITMENU:
     {
+      HWND hwndObject = pOleMenuDescriptor->hwndActiveObject;
+
       /* Reset the menu descriptor state */
       pOleMenuDescriptor->bIsServerItem = FALSE;
 
+      /* The descriptor is not held locked while the object's window handles the message */
+      GlobalUnlock( hOleMenu );
+      pOleMenuDescriptor = NULL;
+
       /* Send this message to the server as well */
-      SendMessageW( pOleMenuDescriptor->hwndActiveObject,
-                  pMsg->message, pMsg->wParam, pMsg->lParam );
+      SendMessageW( hwndObject, pMsg->message, pMsg->wParam, pMsg->lParam );
       goto NEXTHOOK;
     }
 
@@ -1686,8 +1691,11 @@ static LRESULT CALLBACK OLEMenu_CallWndProc(INT code, WPARAM wParam, LPARAM lPar
   /* If the message was for the server dispatch it accordingly */
   if ( pOleMenuDescriptor->bIsServerItem )
   {
-    SendMessageW( pOleMenuDescriptor->hwndActiveObject,
-                  pMsg->message, pMsg->wParam, pMsg->lParam );
+    HWND hwndObject = pOleMenuDescriptor->hwndActiveObject;
+
+    GlobalUnlock( hOleMenu );
+    pOleMenuDescriptor = NULL;
+    SendMessageW( hwndObject, pMsg->message, pMsg->wParam, pMsg->lParam );
   }
 
 NEXTHOOK:
@@ -1758,10 +1766,23 @@ static LRESULT CALLBACK OLEMenu_GetMsgProc(INT code, WPARAM wParam, LPARAM lPara
   /* If the message was for the server dispatch it accordingly */
   if ( pOleMenuDescriptor->bIsServerItem )
   {
-    /* Change the hWnd in the message to the active objects hWnd.
-     * The message loop which reads this message will automatically
-     * dispatch it to the embedded objects window. */
-    pMsg->hwnd = pOleMenuDescriptor->hwndActiveObject;
+    if ( GetWindowThreadProcessId( pOleMenuDescriptor->hwndActiveObject, NULL ) == GetCurrentThreadId() )
+    {
+      /* Change the hWnd in the message to the active objects hWnd.
+       * The message loop which reads this message will automatically
+       * dispatch it to the embedded objects window. */
+      pMsg->hwnd = pOleMenuDescriptor->hwndActiveObject;
+    }
+    else if ( wParam == PM_REMOVE )
+    {
+      /* The object's window belongs to another thread or process (a local server), which the container's
+       * message loop cannot dispatch to: when the command is taken from the queue it is posted to that window,
+       * and the container's message becomes a WM_NULL. A look without removal leaves the message as it is */
+      PostMessageW( pOleMenuDescriptor->hwndActiveObject, pMsg->message, pMsg->wParam, pMsg->lParam );
+      pMsg->message = WM_NULL;
+      pMsg->wParam = 0;
+      pMsg->lParam = 0;
+    }
   }
 
 NEXTHOOK:
@@ -1883,6 +1904,9 @@ HRESULT WINAPI OleSetMenuDescriptor(
 
     if ( hOleMenu )  /* Want to install dispatching code */
     {
+        OleMenuDescriptor *pCopy;
+        HGLOBAL hCopy;
+
         /* If OLEMenu hooks are already installed for this thread, fail
          * Note: This effectively means that OleSetMenuDescriptor cannot
          * be called twice in succession on the same frame window
@@ -1896,19 +1920,37 @@ HRESULT WINAPI OleSetMenuDescriptor(
         if ( !pOleMenuDescriptor )
             return E_UNEXPECTED;
 
-        /* Update the menu descriptor */
-        pOleMenuDescriptor->hwndFrame = hwndFrame;
-        pOleMenuDescriptor->hwndActiveObject = hwndActiveObject;
-
+        /* The frame keeps its own copy of the descriptor: the handle given here belongs to the caller, and when the
+         * object is a local server it is the copy that the IOleInPlaceFrame::SetMenu stub frees on return */
+        hCopy = GlobalAlloc( GMEM_MOVEABLE, sizeof(OleMenuDescriptor) );
+        pCopy = hCopy ? GlobalLock( hCopy ) : NULL;
+        if ( !pCopy )
+        {
+            GlobalUnlock( hOleMenu );
+            if ( hCopy ) GlobalFree( hCopy );
+            return E_OUTOFMEMORY;
+        }
+        *pCopy = *pOleMenuDescriptor;
         GlobalUnlock( hOleMenu );
         pOleMenuDescriptor = NULL;
 
+        /* Update the menu descriptor */
+        pCopy->hwndFrame = hwndFrame;
+        pCopy->hwndActiveObject = hwndActiveObject;
+        pCopy->bIsServerItem = FALSE;
+        GlobalUnlock( hCopy );
+
         /* Add a menu descriptor windows property to the frame window */
-        SetPropW( hwndFrame, prop_olemenuW, hOleMenu );
+        GlobalFree( RemovePropW( hwndFrame, prop_olemenuW ) );
+        SetPropW( hwndFrame, prop_olemenuW, hCopy );
 
         /* Install thread scope message hooks for WH_GETMESSAGE and WH_CALLWNDPROC */
         if ( !OLEMenu_InstallHooks( GetCurrentThreadId() ) )
+        {
+            /* nothing dispatches with the frame's copy: it is not kept */
+            GlobalFree( RemovePropW( hwndFrame, prop_olemenuW ) );
             return E_FAIL;
+        }
     }
     else  /* Want to uninstall dispatching code */
     {
@@ -1916,8 +1958,8 @@ HRESULT WINAPI OleSetMenuDescriptor(
         if ( !OLEMenu_UnInstallHooks( GetCurrentThreadId() ) )
             return E_FAIL;
 
-        /* Remove the menu descriptor property from the frame window */
-        RemovePropW( hwndFrame, prop_olemenuW );
+        /* Remove the menu descriptor property from the frame window, with the frame's copy of the descriptor */
+        GlobalFree( RemovePropW( hwndFrame, prop_olemenuW ) );
     }
 
     return S_OK;
