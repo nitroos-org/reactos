@@ -743,6 +743,38 @@ void MSSTYLES_ParseThemeIni(PTHEME_FILE tf)
     }
 }
 
+#ifdef __REACTOS__
+/*
+ * One entry of a class list: "Class" or "App::Class". An entry with an application part opens the
+ * [App::Class...] sections of the style first, then the class for the window's application name, and
+ * remembers the plain class as the fallback (*pDefault) when nothing else of the list matches.
+ */
+static PTHEME_CLASS MSSTYLES_FindListEntry(PTHEME_FILE tf, LPCWSTR pszAppName, LPWSTR szEntry, PTHEME_CLASS *pDefault)
+{
+    PTHEME_CLASS cls = NULL;
+    LPWSTR pszSep = strstrW(szEntry, L"::");
+    LPCWSTR pszClass = szEntry;
+
+    if (pszSep)
+    {
+        *pszSep = 0;
+        pszClass = pszSep + 2;
+        if (*szEntry)
+            cls = MSSTYLES_FindClass(tf, szEntry, pszClass);
+        /* The plain class is only the fallback (below), not a match of this entry */
+        if (!cls && pszAppName)
+            cls = MSSTYLES_FindClass(tf, pszAppName, pszClass);
+    }
+    else
+    {
+        cls = MSSTYLES_FindClass(tf, pszAppName, pszClass);
+    }
+    if (!cls && !*pDefault)
+        *pDefault = MSSTYLES_FindClass(tf, NULL, pszClass);
+    return cls;
+}
+#endif
+
 /***********************************************************************
  *      MSSTYLES_OpenThemeClass
  *
@@ -773,19 +805,19 @@ PTHEME_CLASS MSSTYLES_OpenThemeClass(PTHEME_FILE tf, LPCWSTR pszAppName, LPCWSTR
         len = end-start;
         lstrcpynW(szClassName, start, min(len+1, sizeof(szClassName)/sizeof(szClassName[0])));
         start = end+1;
-        cls = MSSTYLES_FindClass(tf, pszAppName, szClassName);
-        if(cls) break;
 #ifdef __REACTOS__
-        if (!defaultCls)
-            defaultCls = MSSTYLES_FindClass(tf, NULL, szClassName);
+        cls = MSSTYLES_FindListEntry(tf, pszAppName, szClassName, &defaultCls);
+#else
+        cls = MSSTYLES_FindClass(tf, pszAppName, szClassName);
 #endif
+        if(cls) break;
     }
     if(!cls && *start) {
         lstrcpynW(szClassName, start, sizeof(szClassName)/sizeof(szClassName[0]));
-        cls = MSSTYLES_FindClass(tf, pszAppName, szClassName);
 #ifdef __REACTOS__
-        if (!defaultCls)
-            defaultCls = MSSTYLES_FindClass(tf, NULL, szClassName);
+        cls = MSSTYLES_FindListEntry(tf, pszAppName, szClassName, &defaultCls);
+#else
+        cls = MSSTYLES_FindClass(tf, pszAppName, szClassName);
 #endif
     }
     if(cls) {
