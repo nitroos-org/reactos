@@ -38,6 +38,7 @@ list(APPEND SOURCE
     ComboBoxInfo.c
     ConsoleControl.c
     CopyImage.c
+    CallbackStateCallNextUnhooked.c
     CalculatePopupWindowPosition.c
     ChangeDisplaySettings.c
     CreateDialog.c
