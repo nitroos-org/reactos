@@ -5,6 +5,7 @@
 extern void func_CloseThemeData(void);
 extern void func_DrawThemeParentBackground(void);
 extern void func_DrawThemeParentBackgroundEx(void);
+extern void func_DrawThemeTextEx(void);
 extern void func_GetThemeParseErrorInfo(void);
 extern void func_IsCompositionActive(void);
 extern void func_OpenThemeDataEx(void);
@@ -21,6 +22,7 @@ const struct test winetest_testlist[] =
     { "CloseThemeData", func_CloseThemeData },
     { "DrawThemeParentBackground", func_DrawThemeParentBackground },
     { "DrawThemeParentBackgroundEx", func_DrawThemeParentBackgroundEx },
+    { "DrawThemeTextEx", func_DrawThemeTextEx },
     { "GetThemeParseErrorInfo", func_GetThemeParseErrorInfo },
     { "IsCompositionActive", func_IsCompositionActive },
     { "OpenThemeDataEx", func_OpenThemeDataEx },

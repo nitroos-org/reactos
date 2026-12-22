@@ -3,6 +3,7 @@ list(APPEND SOURCE
     CloseThemeData.c
     DrawThemeParentBackground.c
     DrawThemeParentBackgroundEx.c
+    DrawThemeTextEx.c
     GetThemeParseErrorInfo.c
     IsCompositionActive.c
     OpenThemeDataEx.c
