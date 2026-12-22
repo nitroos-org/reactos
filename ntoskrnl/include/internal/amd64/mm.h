@@ -96,8 +96,8 @@
  * Every user-mode callback starts with KERNEL_STACK_SIZE of stack below it and each nesting level uses about 4 KB,
  * so this leaves room for about 40 nested callbacks of a window procedure or hook; past that the callback fails with
  * STATUS_STACK_OVERFLOW (MmGrowKernelStackEx). Only the reserve is larger: pages are still committed as the stack
- * grows, KERNEL_LARGE_STACK_COMMIT at a time; what grows below KERNEL_LARGE_STACK_SIZE is charged like user
- * commitment and cannot use the kernel reserve. */
+ * grows, KERNEL_LARGE_STACK_COMMIT at a time. All growth of a thread of an ordinary process is charged like user
+ * commitment and cannot use the kernel reserve; that of the System process and of critical processes can. */
 #define MI_LARGE_STACK_SIZE                     0x30000
 #define MI_MAX_FREE_PAGE_LISTS                  4
 #define MI_HYPERSPACE_PTES                     (256 - 1)
