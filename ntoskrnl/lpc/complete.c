@@ -373,8 +373,26 @@ NtAcceptConnectPort(OUT PHANDLE PortHandle,
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        /* Cleanup and return the exception code */
-        ObCloseHandle(Handle, PreviousMode);
+        /*
+         * The handle is in the caller's table: another thread of it may have closed the value and had it
+         * reused by now, so it is not closed by its value here. The connection is refused the way the
+         * rundown of the port refuses it: the two ports are unlinked and the client's reference on the
+         * connection port is given up, so the woken client finds no connected port. The port stays
+         * with the handle, unlinked. The caller gets the exception code.
+         */
+        PLPCP_PORT_OBJECT ClientConnectionPort = NULL;
+
+        KeAcquireGuardedMutex(&LpcpLock);
+        if (ServerPort->ConnectedPort)
+        {
+            ServerPort->ConnectedPort->ConnectedPort = NULL;
+            ClientConnectionPort = ServerPort->ConnectedPort->ConnectionPort;
+            if (ClientConnectionPort) ServerPort->ConnectedPort->ConnectionPort = NULL;
+            ServerPort->ConnectedPort = NULL;
+        }
+        KeReleaseGuardedMutex(&LpcpLock);
+        if (ClientConnectionPort) ObDereferenceObject(ClientConnectionPort);
+
         ObDereferenceObject(ServerPort);
         Status = _SEH2_GetExceptionCode();
         _SEH2_YIELD(goto Cleanup);

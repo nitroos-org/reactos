@@ -135,6 +135,7 @@ list(APPEND SOURCE
     RtlQueryHeapInformation.c
     NtGetCurrentProcessorNumberEx.c
     NtGetNextProcess.c
+    NtHandleOutPointer.c
     NtGetNextThread.c
     NtImpersonateAnonymousToken.c
     NtKeyedEvent.c

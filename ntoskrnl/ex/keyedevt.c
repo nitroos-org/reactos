@@ -312,6 +312,20 @@ NtCreateKeyedEvent(
         return STATUS_INVALID_PARAMETER;
     }
 
+    /* The caller's handle variable must be writable before anything is created */
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWriteHandle(OutHandle);
+        }
+        _SEH2_EXCEPT(ExSystemExceptionFilter())
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
+
     /* Create the object */
     Status = ObCreateObject(PreviousMode,
                             ExKeyedEventObjectType,
@@ -380,8 +394,8 @@ NtCreateKeyedEvent(
             /* Get the exception code */
             Status = _SEH2_GetExceptionCode();
 
-            /* Cleanup */
-            ObCloseHandle(KeyedEventHandle, PreviousMode);
+            /* The handle is in the caller's table: another thread of it may have closed the value and had it
+               reused by now, so it is not closed by its value here. The caller gets the exception code. */
         }
         _SEH2_END;
     }
@@ -405,6 +419,20 @@ NtOpenKeyedEvent(
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
     HANDLE KeyedEventHandle;
     NTSTATUS Status;
+
+    /* The caller's handle variable must be writable before anything is opened */
+    if (PreviousMode != KernelMode)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWriteHandle(OutHandle);
+        }
+        _SEH2_EXCEPT(ExSystemExceptionFilter())
+        {
+            _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
+    }
 
     /* Open the object */
     Status = ObOpenObjectByName(ObjectAttributes,
@@ -432,8 +460,8 @@ NtOpenKeyedEvent(
             /* Get the exception code */
             Status = _SEH2_GetExceptionCode();
 
-            /* Cleanup */
-            ObCloseHandle(KeyedEventHandle, PreviousMode);
+            /* The handle is in the caller's table: another thread of it may have closed the value and had it
+               reused by now, so it is not closed by its value here. The caller gets the exception code. */
         }
         _SEH2_END;
     }

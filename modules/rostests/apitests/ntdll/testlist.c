@@ -90,6 +90,7 @@ extern void func_NtCreateSectionSize(void);
 extern void func_NtCreateThread(void);
 extern void func_NtCreateTimer2(void);
 extern void func_NtGetNextProcess(void);
+extern void func_NtHandleOutPointer(void);
 extern void func_NtGetNextThread(void);
 extern void func_NtDeleteKey(void);
 extern void func_NtDelayExecution(void);
@@ -452,6 +453,7 @@ const struct test winetest_testlist[] =
     { "NtCreateThread",                 func_NtCreateThread },
     { "NtCreateTimer2",                 func_NtCreateTimer2 },
     { "NtGetNextProcess",               func_NtGetNextProcess },
+    { "NtHandleOutPointer",             func_NtHandleOutPointer },
     { "NtGetNextThread",                func_NtGetNextThread },
     { "NtDeleteKey",                    func_NtDeleteKey },
     { "NtDelayExecution",               func_NtDelayExecution },
