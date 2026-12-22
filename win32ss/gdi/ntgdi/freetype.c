@@ -9409,18 +9409,21 @@ GreGetGlyphIndicesW(
         return GDI_ERROR;
     }
 
+    /* The text object stays locked while its face is used: its font, and so the face, are kept */
     PFONTGDI FontGDI = ObjToGDI(TextObj->Font, FONT);
     FT_Face Face = FontGDI->SharedFace->Face;
-    TEXTOBJ_UnlockText(TextObj);
 
     if (cwc == 0)
     {
+        DWORD Ret = GDI_ERROR;
+
         // Only the exceptional query case (pwc == NULL && pgi == NULL && iMode == 0)
         // should return the number of glyphs. All other cwc == 0 cases must fail.
         if (!pwc && !pgi && !iMode)
-            return Face->num_glyphs; // Returns number of glyphs
+            Ret = Face->num_glyphs; // Returns number of glyphs
 
-        return GDI_ERROR;
+        TEXTOBJ_UnlockText(TextObj);
+        return Ret;
     }
 
     // Get default character
@@ -9442,6 +9445,7 @@ GreGetGlyphIndicesW(
             pgi[i] = DefChar;
     }
     IntUnLockFreeType();
+    TEXTOBJ_UnlockText(TextObj);
 
     return cwc;
 }
