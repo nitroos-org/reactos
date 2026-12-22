@@ -91,7 +91,7 @@ MiInitSystemMemoryAreas(VOID)
     MiCreateArm3StaticMemoryArea(MmNonPagedPoolStart, MmSizeOfNonPagedPoolInBytes, FALSE);
 
     // System PTE space
-    MiCreateArm3StaticMemoryArea(MmSystemPteSpaceStart, (MmNumberOfSystemPtes + 1) * PAGE_SIZE, FALSE);
+    MiCreateArm3StaticMemoryArea(MmSystemPteSpaceStart, ((SIZE_T)MmNumberOfSystemPtes + 1) * PAGE_SIZE, FALSE);
 
     // Nonpaged pool expansion space
     MiCreateArm3StaticMemoryArea(MmNonPagedPoolExpansionStart, (ULONG_PTR)MmNonPagedPoolEnd - (ULONG_PTR)MmNonPagedPoolExpansionStart, FALSE);
@@ -179,7 +179,7 @@ MiDbgDumpAddressSpace(VOID)
     DPRINT1("          0x%p - 0x%p\t%s\n",
             MmSystemPteSpaceStart,
             (PVOID)((ULONG_PTR)MmSystemPteSpaceStart +
-                    ((MmNumberOfSystemPtes + 1) * PAGE_SIZE)),
+                    (((SIZE_T)MmNumberOfSystemPtes + 1) * PAGE_SIZE)),
             "System PTE Space");
 #endif
     DPRINT1("          0x%p - 0x%p\t%s\n",
