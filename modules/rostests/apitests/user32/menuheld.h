@@ -4,12 +4,12 @@
  * PURPOSE:     Helpers for the rows that remove or destroy a menu from the messages sent while it is in use
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
- * Rows of two kinds. The tracked-menu rows track a popup with two levels of sub-menus (top, mid, leaf) and, when the
- * leaf is hidden again, the owner deletes the item of the top menu that holds the mid menu: the keys, a mouse
- * move or a mouse click make the tracking leave the leaf. The menu-bar rows make the owner remove its window's menu
- * (SetMenu NULL, DestroyMenu) from a message that the menu bar sends. A row is a table entry: its keys, its mouse
- * message, the object count it may leave, and a hook that sees the messages of the owner window. Windows' answers
- * are not asserted: the process must live, every round must end, and the number of USER objects must not grow.
+ * The rows track a popup with two levels of sub-menus (top, mid, leaf) and, when the leaf is hidden again, the owner
+ * deletes the item of the top menu that holds the mid menu: the keys, a mouse move or a mouse click make the tracking
+ * leave the leaf. A row is a table entry: its keys, its mouse message, the object count it may leave, a hook that sees
+ * the messages of the owner window, and what one round does when it is not the tracked popup. Windows' answers are not
+ * asserted: the process must live, every round must end, a row that posts a mouse message must have reached the mouse
+ * path, and the number of USER objects must not grow.
  */
 
 #include "precomp.h"
@@ -20,13 +20,12 @@
 typedef struct _HELD_ROW
 {
     const char *Name;
-    BOOL Bar;           /* a menu bar of the window instead of a tracked popup */
-    BOOL BarTemp;       /* the bar is drawn with DrawMenuBarTemp */
     BOOL Left;          /* the left key brings the tracking back to the mid menu */
-    UINT Mouse;         /* a mouse message posted at the mid menu when the leaf is shown, or 0 */
+    UINT Mouse;         /* a mouse message posted at the top menu when the leaf is shown, or 0 */
     DWORD Allowed;      /* USER objects per round that the row may leave */
     /* sees the messages of the owner window first: returns TRUE when it has answered (*Result) */
     BOOL (*Hook)(HWND, UINT, WPARAM, LPARAM, LRESULT *);
+    void (*Round)(void); /* what one round does instead of tracking the popup, or NULL */
     void (*Run)(const struct _HELD_ROW *); /* a row that runs in its own way, or NULL */
 } HELD_ROW;
 
@@ -34,7 +33,8 @@ static const HELD_ROW *g_Row;
 static int g_Inits;
 static BOOL g_Fired;
 static HWND g_Wnd;
-static HMENU g_Top, g_Mid, g_Leaf, g_Bar;
+static HMENU g_Top, g_Mid, g_Leaf;
+static BOOL g_MouseHit, g_Missed, g_TimedOut;
 
 /* The tracked menus: the owner takes the mid menu away, while it is shown and holds the leaf */
 static void
@@ -48,14 +48,22 @@ RemoveMid(void)
 }
 
 static void
+PostKey(HWND hwnd, UINT vk)
+{
+    PostMessageW(hwnd, WM_KEYDOWN, vk, 0);
+    PostMessageW(hwnd, WM_KEYUP, vk, 0);
+}
+
+/* Posts the mouse message at the middle of the item 1 of the top menu, in screen coordinates (what the tracking takes):
+   the tracking looks at the mouse in the menu under it, and goes down to a sub-popup only when the mouse selected it */
+static void
 PostMouse(UINT Msg)
 {
     RECT rc;
 
-    if (!GetMenuItemRect(NULL, g_Mid, 1, &rc))
+    if (!GetMenuItemRect(NULL, g_Top, 1, &rc))
         return;
-    SetCursorPos((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
-    PostMessageW(g_Wnd, Msg, 0, 0);
+    PostMessageW(g_Wnd, Msg, 0, MAKELPARAM((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2));
 }
 
 /* The hook of the rows that remove the mid menu from the end of the leaf's hide (the message that says the leaf is
@@ -79,6 +87,18 @@ OwnerProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
             /* the second popup is the leaf: the mid menu is shown */
             if (++g_Inits == 2 && g_Row->Mouse)
                 PostMouse(g_Row->Mouse);
+            break;
+        case WM_UNINITMENUPOPUP:
+            /* Nothing but the mouse message hides the leaf before the timer ends the tracking: the keys of the round
+               end with the leaf shown. Then the keys that end the tracking are queued, so that they cannot come before
+               the mouse message. */
+            if (g_Row->Mouse && (HMENU)wParam == g_Leaf && !g_TimedOut && !g_MouseHit)
+            {
+                g_MouseHit = TRUE;
+                PostKey(g_Wnd, VK_ESCAPE);
+                PostKey(g_Wnd, VK_ESCAPE);
+                PostKey(g_Wnd, VK_ESCAPE);
+            }
             break;
         case WM_MEASUREITEM:
         {
@@ -107,14 +127,8 @@ static VOID CALLBACK
 EndMenuTimer(HWND hwnd, UINT Msg, UINT_PTR Id, DWORD Time)
 {
     KillTimer(hwnd, Id);
+    g_TimedOut = TRUE;
     EndMenu();
-}
-
-static void
-PostKey(HWND hwnd, UINT vk)
-{
-    PostMessageW(hwnd, WM_KEYDOWN, vk, 0);
-    PostMessageW(hwnd, WM_KEYUP, vk, 0);
 }
 
 static void
@@ -148,6 +162,8 @@ TrackedRound(void)
 
     g_Inits = 0;
     g_Fired = FALSE;
+    g_MouseHit = FALSE;
+    g_TimedOut = FALSE;
 
     /* the mid menu opens, then the leaf; then the tracking goes back to the mid menu */
     PostKey(g_Wnd, VK_DOWN);
@@ -155,14 +171,23 @@ TrackedRound(void)
     PostKey(g_Wnd, VK_RIGHT);
     if (g_Row->Left)
         PostKey(g_Wnd, VK_LEFT);
-    PostKey(g_Wnd, VK_ESCAPE);
-    PostKey(g_Wnd, VK_ESCAPE);
-    PostKey(g_Wnd, VK_ESCAPE);
+    if (!g_Row->Mouse)
+    {
+        PostKey(g_Wnd, VK_ESCAPE);
+        PostKey(g_Wnd, VK_ESCAPE);
+        PostKey(g_Wnd, VK_ESCAPE);
+    }
 
     SetTimer(g_Wnd, 1, 2000, EndMenuTimer);
     TrackPopupMenu(g_Top, TPM_LEFTALIGN | TPM_TOPALIGN, 50, 50, 0, g_Wnd, NULL);
     KillTimer(g_Wnd, 1);
     Drain();
+    if (g_Row->Mouse && !g_MouseHit && !g_Missed)
+    {
+        /* a row that does not reach the mouse path does not test it */
+        ok(0, "%s: the mouse message did not hide the leaf\n", g_Row->Name);
+        g_Missed = TRUE;
+    }
 
     if (IsMenu(g_Leaf))
         DestroyMenu(g_Leaf);
@@ -170,37 +195,6 @@ TrackedRound(void)
         DestroyMenu(g_Mid);
     if (IsMenu(g_Top))
         DestroyMenu(g_Top);
-}
-
-static void
-BarRound(void)
-{
-    RECT rc = { 0, 0, 200, 20 };
-    HDC hdc;
-    int i;
-
-    g_Bar = CreateMenu();
-    for (i = 0; i < 3; i++)
-        AppendMenuW(g_Bar, MF_OWNERDRAW, 400 + i, (LPCWSTR)(ULONG_PTR)i);
-    g_Fired = FALSE;
-
-    if (g_Row->BarTemp)
-    {
-        hdc = GetDC(g_Wnd);
-        DrawMenuBarTemp(g_Wnd, hdc, &rc, g_Bar, NULL);
-        ReleaseDC(g_Wnd, hdc);
-    }
-    else
-    {
-        /* SetMenu measures the bar, a redraw of the frame draws it */
-        SetMenu(g_Wnd, g_Bar);
-        RedrawWindow(g_Wnd, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
-    }
-    Drain();
-
-    SetMenu(g_Wnd, NULL);
-    if (IsMenu(g_Bar))
-        DestroyMenu(g_Bar);
 }
 
 static void
@@ -226,15 +220,15 @@ RunRow(const HELD_ROW *Row)
     if (!g_Wnd)
         return;
 
-    if (Row->Bar)
-        BarRound();
+    if (Row->Round)
+        Row->Round();
     else
         TrackedRound();
     Before = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
-    for (Round = 0; Round < HELD_ROUNDS; Round++)
+    for (Round = 0; Round < HELD_ROUNDS && !g_Missed; Round++)
     {
-        if (Row->Bar)
-            BarRound();
+        if (Row->Round)
+            Row->Round();
         else
             TrackedRound();
     }
@@ -303,6 +297,7 @@ RunTest(const char *TestName, const HELD_ROW *Rows, UINT Count)
     {
         const char *Names[16];
 
+        ok(Count <= ARRAYSIZE(Names), "%s: %u rows, the list has room for %u\n", TestName, Count, (UINT)ARRAYSIZE(Names));
         for (i = 0; i < Count && i < ARRAYSIZE(Names); i++)
             Names[i] = Rows[i].Name;
         RunRows(TestName, Names, i);
