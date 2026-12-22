@@ -91,6 +91,12 @@ struct DefaultHandler
   IAdviseSink       IAdviseSink_iface;
   IPersistStorage   IPersistStorage_iface;
 
+  /* Not given out by a handler that acts as an inproc server */
+  IMarshal                IMarshal_iface;
+  IMultiQI                IMultiQI_iface;
+  IOleInPlaceObject       IOleInPlaceObject_iface;
+  IOleInPlaceActiveObject IOleInPlaceActiveObject_iface;
+
   /* Reference count of this object */
   LONG ref;
 
@@ -130,8 +136,16 @@ struct DefaultHandler
   IPersistStorage *pPSDelegate;
   /* IDataObject delegate */
   IDataObject *pDataDelegate;
+  /* IOleInPlaceObject delegate, NULL until somebody asks for the interface */
+  IOleInPlaceObject *pInPlaceDelegate;
+  /* IOleInPlaceActiveObject delegate, NULL until somebody asks for the interface */
+  IOleInPlaceActiveObject *pActiveDelegate;
   enum object_state object_state;
   ULONG in_call;
+  /* TRUE once the object ran in its local server */
+  BOOL was_connected;
+  /* not 0 while the handler is being disconnected and IMarshal is not given out */
+  LONG disconnecting;
 
   /* connection cookie for the advise on the delegate OLE object */
   DWORD dwAdvConn;
@@ -178,6 +192,26 @@ static inline DefaultHandler *impl_from_IPersistStorage( IPersistStorage *iface 
     return CONTAINING_RECORD(iface, DefaultHandler, IPersistStorage_iface);
 }
 
+static inline DefaultHandler *impl_from_IMarshal( IMarshal *iface )
+{
+    return CONTAINING_RECORD(iface, DefaultHandler, IMarshal_iface);
+}
+
+static inline DefaultHandler *impl_from_IMultiQI( IMultiQI *iface )
+{
+    return CONTAINING_RECORD(iface, DefaultHandler, IMultiQI_iface);
+}
+
+static inline DefaultHandler *impl_from_IOleInPlaceObject( IOleInPlaceObject *iface )
+{
+    return CONTAINING_RECORD(iface, DefaultHandler, IOleInPlaceObject_iface);
+}
+
+static inline DefaultHandler *impl_from_IOleInPlaceActiveObject( IOleInPlaceActiveObject *iface )
+{
+    return CONTAINING_RECORD(iface, DefaultHandler, IOleInPlaceActiveObject_iface);
+}
+
 static void DefaultHandler_Destroy(DefaultHandler* This);
 
 static inline BOOL object_is_running(DefaultHandler *This)
@@ -197,6 +231,66 @@ static inline void end_object_call(DefaultHandler *This)
     This->in_call--;
     if (This->in_call == 0 && This->object_state == object_state_deferred_close)
         DefaultHandler_Stop( This );
+}
+
+/* Asks the object that runs in a local server for one of its in-place interfaces, once per run.
+ * The object may tell that it closes during the call. */
+static HRESULT get_inplace_delegate(DefaultHandler *This, REFIID riid, void **delegate)
+{
+    IUnknown *obj = NULL;
+    HRESULT hr;
+
+    if (*delegate) return S_OK;
+
+    start_object_call( This );
+    hr = IOleObject_QueryInterface( This->pOleDelegate, riid, (void **)&obj );
+    end_object_call( This );
+    if (FAILED(hr)) return hr;
+
+    if (!object_is_running( This ))
+    {
+        IUnknown_Release( obj );
+        return CO_E_OBJNOTCONNECTED;
+    }
+    if (*delegate) IUnknown_Release( obj );
+    else *delegate = obj;
+    return S_OK;
+}
+
+/* The interfaces of a handler whose object runs in a local server that neither the handler nor the
+ * data cache implements. The IUnknown methods of all of them are those of the outer object. */
+static HRESULT query_local_server_interface(DefaultHandler *This, REFIID riid, void **ppvObject)
+{
+    HRESULT hr;
+
+    if (IsEqualIID(&IID_IMarshal, riid) && !This->disconnecting)
+        *ppvObject = &This->IMarshal_iface;
+    else if (IsEqualIID(&IID_IMultiQI, riid))
+        *ppvObject = &This->IMultiQI_iface;
+    else if (IsEqualIID(&IID_IMarshal, riid) || IsEqualIID(&IID_IClientSecurity, riid))
+        return E_NOINTERFACE;
+    else if (!object_is_running( This ))
+        return This->was_connected ? CO_E_OBJNOTCONNECTED : E_NOINTERFACE;
+    else if (IsEqualIID(&IID_IOleWindow, riid) || IsEqualIID(&IID_IOleInPlaceObject, riid))
+    {
+        hr = get_inplace_delegate( This, &IID_IOleInPlaceObject, (void **)&This->pInPlaceDelegate );
+        if (FAILED(hr)) return hr;
+        *ppvObject = &This->IOleInPlaceObject_iface;
+    }
+    else if (IsEqualIID(&IID_IOleInPlaceActiveObject, riid))
+    {
+        hr = get_inplace_delegate( This, &IID_IOleInPlaceActiveObject, (void **)&This->pActiveDelegate );
+        if (FAILED(hr)) return hr;
+        *ppvObject = &This->IOleInPlaceActiveObject_iface;
+    }
+    else
+    {
+        WARN( "asking for unsupported interface %s\n", debugstr_guid(riid) );
+        return E_NOINTERFACE;
+    }
+
+    IUnknown_AddRef( This->outerUnknown );
+    return S_OK;
 }
 
 /*********************************************************
@@ -247,6 +341,10 @@ static HRESULT WINAPI DefaultHandler_NDIUnknown_QueryInterface(
   else if (This->inproc_server && This->pOleDelegate)
   {
     return IOleObject_QueryInterface(This->pOleDelegate, riid, ppvObject);
+  }
+  else if (!This->inproc_server)
+  {
+    return query_local_server_interface(This, riid, ppvObject);
   }
 
   /* Check that we obtained an interface. */
@@ -462,6 +560,13 @@ static HRESULT WINAPI DefaultHandler_SetHostNames(
 
 static void release_delegates(DefaultHandler *This)
 {
+    IOleInPlaceObject *inplace = This->pInPlaceDelegate;
+    IOleInPlaceActiveObject *active = This->pActiveDelegate;
+
+    This->pInPlaceDelegate = NULL;
+    This->pActiveDelegate = NULL;
+    if (inplace) IOleInPlaceObject_Release(inplace);
+    if (active) IOleInPlaceActiveObject_Release(active);
     if (This->pDataDelegate)
     {
         IDataObject_Release(This->pDataDelegate);
@@ -1494,6 +1599,7 @@ static HRESULT WINAPI DefaultHandler_Run(
   if (FAILED(hr)) goto fail;
 
   This->object_state = object_state_running;
+  This->was_connected = TRUE;
 
   if (This->dataAdviseHolder)
   {
@@ -2049,6 +2155,419 @@ static const IPersistStorageVtbl DefaultHandler_IPersistStorage_VTable =
 };
 
 /*********************************************************
+ * Methods implementation for the IMarshal part of
+ * the DefaultHandler class: the handler, and not its object,
+ * is marshaled by the standard marshaler.
+ */
+static HRESULT WINAPI DefaultHandler_IMarshal_QueryInterface(IMarshal *iface, REFIID riid, void **ppvObject)
+{
+  DefaultHandler *This = impl_from_IMarshal(iface);
+
+  return IUnknown_QueryInterface(This->outerUnknown, riid, ppvObject);
+}
+
+static ULONG WINAPI DefaultHandler_IMarshal_AddRef(IMarshal *iface)
+{
+  DefaultHandler *This = impl_from_IMarshal(iface);
+
+  return IUnknown_AddRef(This->outerUnknown);
+}
+
+static ULONG WINAPI DefaultHandler_IMarshal_Release(IMarshal *iface)
+{
+  DefaultHandler *This = impl_from_IMarshal(iface);
+
+  return IUnknown_Release(This->outerUnknown);
+}
+
+static HRESULT WINAPI DefaultHandler_IMarshal_GetUnmarshalClass(IMarshal *iface, REFIID riid, void *pv,
+    DWORD dwDestContext, void *pvDestContext, DWORD mshlflags, CLSID *pCid)
+{
+  DefaultHandler *This = impl_from_IMarshal(iface);
+  IMarshal *marshal;
+  HRESULT hr;
+
+  hr = CoGetStandardMarshal(riid, This->outerUnknown, dwDestContext, pvDestContext, mshlflags, &marshal);
+  if (FAILED(hr)) return hr;
+  hr = IMarshal_GetUnmarshalClass(marshal, riid, pv, dwDestContext, pvDestContext, mshlflags, pCid);
+  IMarshal_Release(marshal);
+  return hr;
+}
+
+static HRESULT WINAPI DefaultHandler_IMarshal_GetMarshalSizeMax(IMarshal *iface, REFIID riid, void *pv,
+    DWORD dwDestContext, void *pvDestContext, DWORD mshlflags, DWORD *pSize)
+{
+  DefaultHandler *This = impl_from_IMarshal(iface);
+  IMarshal *marshal;
+  HRESULT hr;
+
+  hr = CoGetStandardMarshal(riid, This->outerUnknown, dwDestContext, pvDestContext, mshlflags, &marshal);
+  if (FAILED(hr)) return hr;
+  hr = IMarshal_GetMarshalSizeMax(marshal, riid, pv, dwDestContext, pvDestContext, mshlflags, pSize);
+  IMarshal_Release(marshal);
+  return hr;
+}
+
+static HRESULT WINAPI DefaultHandler_IMarshal_MarshalInterface(IMarshal *iface, IStream *pStm, REFIID riid,
+    void *pv, DWORD dwDestContext, void *pvDestContext, DWORD mshlflags)
+{
+  DefaultHandler *This = impl_from_IMarshal(iface);
+  IMarshal *marshal;
+  HRESULT hr;
+
+  hr = CoGetStandardMarshal(riid, This->outerUnknown, dwDestContext, pvDestContext, mshlflags, &marshal);
+  if (FAILED(hr)) return hr;
+  hr = IMarshal_MarshalInterface(marshal, pStm, riid, pv, dwDestContext, pvDestContext, mshlflags);
+  IMarshal_Release(marshal);
+  return hr;
+}
+
+static HRESULT WINAPI DefaultHandler_IMarshal_UnmarshalInterface(IMarshal *iface, IStream *pStm, REFIID riid,
+    void **ppv)
+{
+  DefaultHandler *This = impl_from_IMarshal(iface);
+  IMarshal *marshal;
+  HRESULT hr;
+
+  hr = CoGetStandardMarshal(riid, This->outerUnknown, MSHCTX_LOCAL, NULL, MSHLFLAGS_NORMAL, &marshal);
+  if (FAILED(hr)) return hr;
+  hr = IMarshal_UnmarshalInterface(marshal, pStm, riid, ppv);
+  IMarshal_Release(marshal);
+  return hr;
+}
+
+static HRESULT WINAPI DefaultHandler_IMarshal_ReleaseMarshalData(IMarshal *iface, IStream *pStm)
+{
+  DefaultHandler *This = impl_from_IMarshal(iface);
+  IMarshal *marshal;
+  HRESULT hr;
+
+  hr = CoGetStandardMarshal(&IID_IUnknown, This->outerUnknown, MSHCTX_LOCAL, NULL, MSHLFLAGS_NORMAL, &marshal);
+  if (FAILED(hr)) return hr;
+  hr = IMarshal_ReleaseMarshalData(marshal, pStm);
+  IMarshal_Release(marshal);
+  return hr;
+}
+
+/* CoDisconnectObject calls this method when the object has IMarshal and disconnects the clients of the
+ * object when it has not. The standard marshaler does nothing here, so let CoDisconnectObject do it. */
+static HRESULT WINAPI DefaultHandler_IMarshal_DisconnectObject(IMarshal *iface, DWORD dwReserved)
+{
+  DefaultHandler *This = impl_from_IMarshal(iface);
+  HRESULT hr;
+
+  if (InterlockedIncrement(&This->disconnecting) == 1)
+    hr = CoDisconnectObject(This->outerUnknown, dwReserved);
+  else
+    hr = S_OK;
+  InterlockedDecrement(&This->disconnecting);
+  return hr;
+}
+
+static const IMarshalVtbl DefaultHandler_IMarshal_VTable =
+{
+  DefaultHandler_IMarshal_QueryInterface,
+  DefaultHandler_IMarshal_AddRef,
+  DefaultHandler_IMarshal_Release,
+  DefaultHandler_IMarshal_GetUnmarshalClass,
+  DefaultHandler_IMarshal_GetMarshalSizeMax,
+  DefaultHandler_IMarshal_MarshalInterface,
+  DefaultHandler_IMarshal_UnmarshalInterface,
+  DefaultHandler_IMarshal_ReleaseMarshalData,
+  DefaultHandler_IMarshal_DisconnectObject
+};
+
+/*********************************************************
+ * Methods implementation for the IMultiQI part of
+ * the DefaultHandler class.
+ */
+static HRESULT WINAPI DefaultHandler_IMultiQI_QueryInterface(IMultiQI *iface, REFIID riid, void **ppvObject)
+{
+  DefaultHandler *This = impl_from_IMultiQI(iface);
+
+  return IUnknown_QueryInterface(This->outerUnknown, riid, ppvObject);
+}
+
+static ULONG WINAPI DefaultHandler_IMultiQI_AddRef(IMultiQI *iface)
+{
+  DefaultHandler *This = impl_from_IMultiQI(iface);
+
+  return IUnknown_AddRef(This->outerUnknown);
+}
+
+static ULONG WINAPI DefaultHandler_IMultiQI_Release(IMultiQI *iface)
+{
+  DefaultHandler *This = impl_from_IMultiQI(iface);
+
+  return IUnknown_Release(This->outerUnknown);
+}
+
+static HRESULT WINAPI DefaultHandler_IMultiQI_QueryMultipleInterfaces(IMultiQI *iface, ULONG cMQIs, MULTI_QI *pMQIs)
+{
+  DefaultHandler *This = impl_from_IMultiQI(iface);
+  ULONG i, found = 0;
+
+  TRACE("%p, %lu, %p.\n", iface, cMQIs, pMQIs);
+
+  for (i = 0; i < cMQIs; i++)
+  {
+    pMQIs[i].pItf = NULL;
+    pMQIs[i].hr = IUnknown_QueryInterface(This->outerUnknown, pMQIs[i].pIID, (void **)&pMQIs[i].pItf);
+    if (pMQIs[i].hr == S_OK) found++;
+  }
+
+  if (found == cMQIs) return S_OK;
+  return found ? CO_S_NOTALLINTERFACES : E_NOINTERFACE;
+}
+
+static const IMultiQIVtbl DefaultHandler_IMultiQI_VTable =
+{
+  DefaultHandler_IMultiQI_QueryInterface,
+  DefaultHandler_IMultiQI_AddRef,
+  DefaultHandler_IMultiQI_Release,
+  DefaultHandler_IMultiQI_QueryMultipleInterfaces
+};
+
+/*********************************************************
+ * Methods implementation for the IOleInPlaceObject part of
+ * the DefaultHandler class. The methods run in the object;
+ * the object may close, and the delegate go away, during a call.
+ */
+static IOleInPlaceObject *start_inplace_call(DefaultHandler *This)
+{
+  IOleInPlaceObject *delegate = This->pInPlaceDelegate;
+
+  if (!delegate) return NULL;
+  IOleInPlaceObject_AddRef(delegate);
+  start_object_call(This);
+  return delegate;
+}
+
+static HRESULT end_inplace_call(DefaultHandler *This, IOleInPlaceObject *delegate, HRESULT hr)
+{
+  end_object_call(This);
+  IOleInPlaceObject_Release(delegate);
+  return hr;
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceObject_QueryInterface(IOleInPlaceObject *iface, REFIID riid,
+    void **ppvObject)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceObject(iface);
+
+  return IUnknown_QueryInterface(This->outerUnknown, riid, ppvObject);
+}
+
+static ULONG WINAPI DefaultHandler_IOleInPlaceObject_AddRef(IOleInPlaceObject *iface)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceObject(iface);
+
+  return IUnknown_AddRef(This->outerUnknown);
+}
+
+static ULONG WINAPI DefaultHandler_IOleInPlaceObject_Release(IOleInPlaceObject *iface)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceObject(iface);
+
+  return IUnknown_Release(This->outerUnknown);
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceObject_GetWindow(IOleInPlaceObject *iface, HWND *phwnd)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceObject(iface);
+  IOleInPlaceObject *delegate = start_inplace_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_inplace_call(This, delegate, IOleInPlaceObject_GetWindow(delegate, phwnd));
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceObject_ContextSensitiveHelp(IOleInPlaceObject *iface, BOOL fEnterMode)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceObject(iface);
+  IOleInPlaceObject *delegate = start_inplace_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_inplace_call(This, delegate, IOleInPlaceObject_ContextSensitiveHelp(delegate, fEnterMode));
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceObject_InPlaceDeactivate(IOleInPlaceObject *iface)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceObject(iface);
+  IOleInPlaceObject *delegate = start_inplace_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_inplace_call(This, delegate, IOleInPlaceObject_InPlaceDeactivate(delegate));
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceObject_UIDeactivate(IOleInPlaceObject *iface)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceObject(iface);
+  IOleInPlaceObject *delegate = start_inplace_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_inplace_call(This, delegate, IOleInPlaceObject_UIDeactivate(delegate));
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceObject_SetObjectRects(IOleInPlaceObject *iface, LPCRECT lprcPosRect,
+    LPCRECT lprcClipRect)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceObject(iface);
+  IOleInPlaceObject *delegate = start_inplace_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_inplace_call(This, delegate, IOleInPlaceObject_SetObjectRects(delegate, lprcPosRect, lprcClipRect));
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceObject_ReactivateAndUndo(IOleInPlaceObject *iface)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceObject(iface);
+  IOleInPlaceObject *delegate = start_inplace_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_inplace_call(This, delegate, IOleInPlaceObject_ReactivateAndUndo(delegate));
+}
+
+static const IOleInPlaceObjectVtbl DefaultHandler_IOleInPlaceObject_VTable =
+{
+  DefaultHandler_IOleInPlaceObject_QueryInterface,
+  DefaultHandler_IOleInPlaceObject_AddRef,
+  DefaultHandler_IOleInPlaceObject_Release,
+  DefaultHandler_IOleInPlaceObject_GetWindow,
+  DefaultHandler_IOleInPlaceObject_ContextSensitiveHelp,
+  DefaultHandler_IOleInPlaceObject_InPlaceDeactivate,
+  DefaultHandler_IOleInPlaceObject_UIDeactivate,
+  DefaultHandler_IOleInPlaceObject_SetObjectRects,
+  DefaultHandler_IOleInPlaceObject_ReactivateAndUndo
+};
+
+/*********************************************************
+ * Methods implementation for the IOleInPlaceActiveObject part of
+ * the DefaultHandler class. The methods run in the object.
+ */
+static IOleInPlaceActiveObject *start_active_call(DefaultHandler *This)
+{
+  IOleInPlaceActiveObject *delegate = This->pActiveDelegate;
+
+  if (!delegate) return NULL;
+  IOleInPlaceActiveObject_AddRef(delegate);
+  start_object_call(This);
+  return delegate;
+}
+
+static HRESULT end_active_call(DefaultHandler *This, IOleInPlaceActiveObject *delegate, HRESULT hr)
+{
+  end_object_call(This);
+  IOleInPlaceActiveObject_Release(delegate);
+  return hr;
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceActiveObject_QueryInterface(IOleInPlaceActiveObject *iface, REFIID riid,
+    void **ppvObject)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceActiveObject(iface);
+
+  return IUnknown_QueryInterface(This->outerUnknown, riid, ppvObject);
+}
+
+static ULONG WINAPI DefaultHandler_IOleInPlaceActiveObject_AddRef(IOleInPlaceActiveObject *iface)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceActiveObject(iface);
+
+  return IUnknown_AddRef(This->outerUnknown);
+}
+
+static ULONG WINAPI DefaultHandler_IOleInPlaceActiveObject_Release(IOleInPlaceActiveObject *iface)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceActiveObject(iface);
+
+  return IUnknown_Release(This->outerUnknown);
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceActiveObject_GetWindow(IOleInPlaceActiveObject *iface, HWND *phwnd)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceActiveObject(iface);
+  IOleInPlaceActiveObject *delegate = start_active_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_active_call(This, delegate, IOleInPlaceActiveObject_GetWindow(delegate, phwnd));
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceActiveObject_ContextSensitiveHelp(IOleInPlaceActiveObject *iface,
+    BOOL fEnterMode)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceActiveObject(iface);
+  IOleInPlaceActiveObject *delegate = start_active_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_active_call(This, delegate, IOleInPlaceActiveObject_ContextSensitiveHelp(delegate, fEnterMode));
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceActiveObject_TranslateAccelerator(IOleInPlaceActiveObject *iface,
+    LPMSG lpmsg)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceActiveObject(iface);
+  IOleInPlaceActiveObject *delegate = start_active_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_active_call(This, delegate, delegate->lpVtbl->TranslateAccelerator(delegate, lpmsg));
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceActiveObject_OnFrameWindowActivate(IOleInPlaceActiveObject *iface,
+    BOOL fActivate)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceActiveObject(iface);
+  IOleInPlaceActiveObject *delegate = start_active_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_active_call(This, delegate, IOleInPlaceActiveObject_OnFrameWindowActivate(delegate, fActivate));
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceActiveObject_OnDocWindowActivate(IOleInPlaceActiveObject *iface,
+    BOOL fActivate)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceActiveObject(iface);
+  IOleInPlaceActiveObject *delegate = start_active_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_active_call(This, delegate, IOleInPlaceActiveObject_OnDocWindowActivate(delegate, fActivate));
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceActiveObject_ResizeBorder(IOleInPlaceActiveObject *iface,
+    LPCRECT prcBorder, IOleInPlaceUIWindow *pUIWindow, BOOL fFrameWindow)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceActiveObject(iface);
+  IOleInPlaceActiveObject *delegate = start_active_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_active_call(This, delegate,
+                         IOleInPlaceActiveObject_ResizeBorder(delegate, prcBorder, pUIWindow, fFrameWindow));
+}
+
+static HRESULT WINAPI DefaultHandler_IOleInPlaceActiveObject_EnableModeless(IOleInPlaceActiveObject *iface,
+    BOOL fEnable)
+{
+  DefaultHandler *This = impl_from_IOleInPlaceActiveObject(iface);
+  IOleInPlaceActiveObject *delegate = start_active_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_active_call(This, delegate, IOleInPlaceActiveObject_EnableModeless(delegate, fEnable));
+}
+
+static const IOleInPlaceActiveObjectVtbl DefaultHandler_IOleInPlaceActiveObject_VTable =
+{
+  DefaultHandler_IOleInPlaceActiveObject_QueryInterface,
+  DefaultHandler_IOleInPlaceActiveObject_AddRef,
+  DefaultHandler_IOleInPlaceActiveObject_Release,
+  DefaultHandler_IOleInPlaceActiveObject_GetWindow,
+  DefaultHandler_IOleInPlaceActiveObject_ContextSensitiveHelp,
+  DefaultHandler_IOleInPlaceActiveObject_TranslateAccelerator,
+  DefaultHandler_IOleInPlaceActiveObject_OnFrameWindowActivate,
+  DefaultHandler_IOleInPlaceActiveObject_OnDocWindowActivate,
+  DefaultHandler_IOleInPlaceActiveObject_ResizeBorder,
+  DefaultHandler_IOleInPlaceActiveObject_EnableModeless
+};
+
+/*********************************************************
  * Methods implementation for the DefaultHandler class.
  */
 static DefaultHandler* DefaultHandler_Construct(
@@ -2071,6 +2590,14 @@ static DefaultHandler* DefaultHandler_Construct(
   This->IRunnableObject_iface.lpVtbl = &DefaultHandler_IRunnableObject_VTable;
   This->IAdviseSink_iface.lpVtbl = &DefaultHandler_IAdviseSink_VTable;
   This->IPersistStorage_iface.lpVtbl = &DefaultHandler_IPersistStorage_VTable;
+  This->IMarshal_iface.lpVtbl = &DefaultHandler_IMarshal_VTable;
+  This->IMultiQI_iface.lpVtbl = &DefaultHandler_IMultiQI_VTable;
+  This->IOleInPlaceObject_iface.lpVtbl = &DefaultHandler_IOleInPlaceObject_VTable;
+  This->IOleInPlaceActiveObject_iface.lpVtbl = &DefaultHandler_IOleInPlaceActiveObject_VTable;
+  This->pInPlaceDelegate = NULL;
+  This->pActiveDelegate = NULL;
+  This->was_connected = FALSE;
+  This->disconnecting = 0;
 
   This->inproc_server = (flags & EMBDHLP_INPROC_SERVER) != 0;
 
