@@ -23,6 +23,11 @@
 #define MI_POOL_COPY_BYTES    512
 #define MI_MAX_TRANSFER_SIZE  64 * 1024
 
+/* Windows 8 and later; the kernel headers do not have it yet */
+#ifndef MEM_RESET_UNDO
+#define MEM_RESET_UNDO 0x1000000
+#endif
+
 NTSTATUS NTAPI
 MiProtectVirtualMemory(IN PEPROCESS Process,
                        IN OUT PVOID *BaseAddress,
@@ -7108,7 +7113,7 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
     }
 
     /* Check for valid Allocation Types */
-    if ((AllocationType & ~(MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_PHYSICAL |
+    if ((AllocationType & ~(MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_RESET_UNDO | MEM_PHYSICAL |
                     MEM_TOP_DOWN | MEM_WRITE_WATCH | MEM_LARGE_PAGES |
                     MEM_RESERVE_PLACEHOLDER | MEM_REPLACE_PLACEHOLDER)))
     {
@@ -7117,14 +7122,15 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
     }
 
     /* Check for at least one of these Allocation Types to be set */
-    if (!(AllocationType & (MEM_COMMIT | MEM_RESERVE | MEM_RESET)))
+    if (!(AllocationType & (MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_RESET_UNDO)))
     {
         DPRINT1("No memory allocation base type\n");
         return STATUS_INVALID_PARAMETER_5;
     }
 
-    /* MEM_RESET is an exclusive flag, make sure that is valid too */
-    if ((AllocationType & MEM_RESET) && (AllocationType != MEM_RESET))
+    /* MEM_RESET and MEM_RESET_UNDO are exclusive flags, make sure that is valid too */
+    if ((AllocationType & (MEM_RESET | MEM_RESET_UNDO)) &&
+        (AllocationType != MEM_RESET) && (AllocationType != MEM_RESET_UNDO))
     {
         DPRINT1("Invalid use of MEM_RESET\n");
         return STATUS_INVALID_PARAMETER_5;
@@ -7653,9 +7659,9 @@ RetryCommit:
         goto FailPath;
     }
 
-    if ((AllocationType & MEM_RESET) == MEM_RESET)
+    if (AllocationType & (MEM_RESET | MEM_RESET_UNDO))
     {
-        /// @todo HACK: pretend success
+        /// @todo HACK: pretend success. MEM_RESET discards nothing, so MEM_RESET_UNDO finds all of the data still there
         DPRINT("MEM_RESET not supported\n");
         Status = STATUS_SUCCESS;
         goto FailPath;
@@ -8366,7 +8372,7 @@ NtAllocateVirtualMemoryEx(
                                          &Alignment);
     if (!NT_SUCCESS(Status)) return Status;
 
-    if (AllocationType & ~(MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_TOP_DOWN | MEM_PHYSICAL |
+    if (AllocationType & ~(MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_RESET_UNDO | MEM_TOP_DOWN | MEM_PHYSICAL |
                            MEM_LARGE_PAGES | MEM_WRITE_WATCH | MEM_RESERVE_PLACEHOLDER | MEM_REPLACE_PLACEHOLDER))
     {
         return STATUS_INVALID_PARAMETER;
