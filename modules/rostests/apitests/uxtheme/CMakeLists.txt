@@ -4,6 +4,7 @@ list(APPEND SOURCE
     DrawThemeParentBackground.c
     DrawThemeParentBackgroundEx.c
     GetThemeParseErrorInfo.c
+    IsCompositionActive.c
     OpenThemeDataEx.c
     Ordinals.c
     PanningFeedback.c
