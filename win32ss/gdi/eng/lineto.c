@@ -276,7 +276,8 @@ PlotPixel(SURFOBJ *pso, LONG x, LONG y, ULONG Pixel, ULONG rop3)
 void FASTCALL
 NWtoSE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
        BRUSHOBJ* pbo, LONG x, LONG y, LONGLONG deltax, LONGLONG deltay,
-       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate, ULONG rop3)
+       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate, ULONG rop3,
+       ULONG ulBkPixel, BOOLEAN bGaps)
 {
     LONGLONG i;
     LONGLONG error;
@@ -319,9 +320,17 @@ NWtoSE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
         }
         if (ClipRect < RectEnum.arcl + RectEnum.c) /* If there's no current clip rect we're done */
         {
-            if ((ClipRect->left <= x && ClipRect->top <= y) && ((iStyle & 1) == 0))
+            if (ClipRect->left <= x && ClipRect->top <= y)
             {
-                PlotPixel(OutputObj, x, y, Pixel, rop3);
+                if ((iStyle & 1) == 0)
+                {
+                    PlotPixel(OutputObj, x, y, Pixel, rop3);
+                }
+                else if (bGaps)
+                {
+                    /* a gap of a dash pattern: the background colour, in opaque mode */
+                    PlotPixel(OutputObj, x, y, ulBkPixel, rop3);
+                }
             }
             if (deltax < deltay)
             {
@@ -361,7 +370,8 @@ NWtoSE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
 void FASTCALL
 SWtoNE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
        BRUSHOBJ* pbo, LONG x, LONG y, LONGLONG deltax, LONGLONG deltay,
-       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate, ULONG rop3)
+       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate, ULONG rop3,
+       ULONG ulBkPixel, BOOLEAN bGaps)
 {
     LONGLONG i;
     LONGLONG error;
@@ -403,9 +413,17 @@ SWtoNE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
         }
         if (ClipRect < RectEnum.arcl + RectEnum.c)
         {
-            if ((ClipRect->left <= x && y < ClipRect->bottom) && ((iStyle & 1) == 0))
+            if (ClipRect->left <= x && y < ClipRect->bottom)
             {
-                PlotPixel(OutputObj, x, y, Pixel, rop3);
+                if ((iStyle & 1) == 0)
+                {
+                    PlotPixel(OutputObj, x, y, Pixel, rop3);
+                }
+                else if (bGaps)
+                {
+                    /* a gap of a dash pattern: the background colour, in opaque mode */
+                    PlotPixel(OutputObj, x, y, ulBkPixel, rop3);
+                }
             }
             if (deltax < deltay)
             {
@@ -445,7 +463,8 @@ SWtoNE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
 void FASTCALL
 NEtoSW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
        BRUSHOBJ* pbo, LONG x, LONG y, LONGLONG deltax, LONGLONG deltay,
-       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate, ULONG rop3)
+       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate, ULONG rop3,
+       ULONG ulBkPixel, BOOLEAN bGaps)
 {
     LONGLONG i;
     LONGLONG error;
@@ -487,9 +506,17 @@ NEtoSW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
         }
         if (ClipRect < RectEnum.arcl + RectEnum.c)
         {
-            if ((x < ClipRect->right && ClipRect->top <= y) && ((iStyle & 1) == 0))
+            if (x < ClipRect->right && ClipRect->top <= y)
             {
-                PlotPixel(OutputObj, x, y, Pixel, rop3);
+                if ((iStyle & 1) == 0)
+                {
+                    PlotPixel(OutputObj, x, y, Pixel, rop3);
+                }
+                else if (bGaps)
+                {
+                    /* a gap of a dash pattern: the background colour, in opaque mode */
+                    PlotPixel(OutputObj, x, y, ulBkPixel, rop3);
+                }
             }
             if (deltax < deltay)
             {
@@ -529,7 +556,8 @@ NEtoSW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
 void FASTCALL
 SEtoNW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
        BRUSHOBJ* pbo, LONG x, LONG y, LONGLONG deltax, LONGLONG deltay,
-       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate, ULONG rop3)
+       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate, ULONG rop3,
+       ULONG ulBkPixel, BOOLEAN bGaps)
 {
     LONGLONG i;
     LONGLONG error;
@@ -571,9 +599,17 @@ SEtoNW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
         }
         if (ClipRect < RectEnum.arcl + RectEnum.c)
         {
-            if ((x < ClipRect->right && y < ClipRect->bottom) && ((iStyle & 1) == 0))
+            if (x < ClipRect->right && y < ClipRect->bottom)
             {
-                PlotPixel(OutputObj, x, y, Pixel, rop3);
+                if ((iStyle & 1) == 0)
+                {
+                    PlotPixel(OutputObj, x, y, Pixel, rop3);
+                }
+                else if (bGaps)
+                {
+                    /* a gap of a dash pattern: the background colour, in opaque mode */
+                    PlotPixel(OutputObj, x, y, ulBkPixel, rop3);
+                }
             }
             if (deltax < deltay)
             {
@@ -611,10 +647,11 @@ SEtoNW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
 }
 
 /*
- * @implemented
+ * The line with a dash pattern that starts ulStylePos steps into the pattern (a line that continues the
+ * one before it), and, when bGaps is set, with the gaps of the pattern painted in ulBkPixel.
  */
-BOOL APIENTRY
-EngLineTo(
+static BOOL
+EngLineToStyled(
     _Inout_ SURFOBJ *DestObj,
     _In_ CLIPOBJ *Clip,
     _In_ BRUSHOBJ *pbo,
@@ -623,7 +660,10 @@ EngLineTo(
     _In_ LONG x2,
     _In_ LONG y2,
     _In_opt_ RECTL *RectBounds,
-    _In_ MIX mix)
+    _In_ MIX mix,
+    _In_ ULONGLONG ulStylePos,
+    _In_ ULONG ulBkPixel,
+    _In_ BOOLEAN bGaps)
 {
     LONG x, y, xchange, ychange, hx, vy;
     LONGLONG deltax, deltay, iFirst, count, error0, errorStart;
@@ -684,7 +724,7 @@ EngLineTo(
         rcVis.left <= x2 && x2 < rcVis.right && rcVis.top <= y2 && y2 < rcVis.bottom)
     {
         /* A line inside the bounds (every step can be drawn) is stepped from its start */
-        iFirst = 0;
+        iFirst = (LONGLONG)ulStylePos;
         count = max(deltax, deltay);
         error0 = errorStart;
         x = x1;
@@ -802,7 +842,7 @@ EngLineTo(
             y = (LONG)(y1 + ychange * (LONGLONG)i0);
             x = (LONG)(x1 + xchange * (LONGLONG)step);
         }
-        iFirst = i0;
+        iFirst = (LONGLONG)(i0 + ulStylePos);
         count = i1 - i0;
 
         /* the pixel of the last step */
@@ -936,12 +976,12 @@ EngLineTo(
             if (0 < ychange)
             {
                 NWtoSE(OutputObj, Clip, pbo, x, y, deltax, deltay,
-                       iFirst, count, error0, &Translate, rop3);
+                       iFirst, count, error0, &Translate, rop3, ulBkPixel, bGaps);
             }
             else
             {
                 SWtoNE(OutputObj, Clip, pbo, x, y, deltax, deltay,
-                       iFirst, count, error0, &Translate, rop3);
+                       iFirst, count, error0, &Translate, rop3, ulBkPixel, bGaps);
             }
         }
         else
@@ -949,12 +989,12 @@ EngLineTo(
             if (0 < ychange)
             {
                 NEtoSW(OutputObj, Clip, pbo, x, y, deltax, deltay,
-                       iFirst, count, error0, &Translate, rop3);
+                       iFirst, count, error0, &Translate, rop3, ulBkPixel, bGaps);
             }
             else
             {
                 SEtoNW(OutputObj, Clip, pbo, x, y, deltax, deltay,
-                       iFirst, count, error0, &Translate, rop3);
+                       iFirst, count, error0, &Translate, rop3, ulBkPixel, bGaps);
             }
         }
     }
@@ -965,6 +1005,24 @@ EngLineTo(
     }
 
     return IntEngLeave(&EnterLeave);
+}
+
+/*
+ * @implemented
+ */
+BOOL APIENTRY
+EngLineTo(
+    _Inout_ SURFOBJ *DestObj,
+    _In_ CLIPOBJ *Clip,
+    _In_ BRUSHOBJ *pbo,
+    _In_ LONG x1,
+    _In_ LONG y1,
+    _In_ LONG x2,
+    _In_ LONG y2,
+    _In_opt_ RECTL *RectBounds,
+    _In_ MIX mix)
+{
+    return EngLineToStyled(DestObj, Clip, pbo, x1, y1, x2, y2, RectBounds, mix, 0, 0, FALSE);
 }
 
 BOOL APIENTRY
@@ -978,6 +1036,29 @@ IntEngLineTo(SURFOBJ *psoDest,
              RECTL *RectBounds,
              MIX Mix)
 {
+    return IntEngLineToStyled(psoDest, ClipObj, pbo, x1, y1, x2, y2, RectBounds, Mix, NULL, 0, FALSE);
+}
+
+/*
+ * A line of a pattern that goes on over the lines drawn one after the other: *pStylePos is the number of steps of
+ * the pattern the lines before it used (NULL: the pattern starts at this line), and grows by the steps of this one.
+ * bGaps paints the gaps of the pattern in ulBkPixel.
+ */
+BOOL APIENTRY
+IntEngLineToStyled(SURFOBJ *psoDest,
+                   CLIPOBJ *ClipObj,
+                   BRUSHOBJ *pbo,
+                   LONG x1,
+                   LONG y1,
+                   LONG x2,
+                   LONG y2,
+                   RECTL *RectBounds,
+                   MIX Mix,
+                   ULONGLONG *pStylePos,
+                   ULONG ulBkPixel,
+                   BOOLEAN bGaps)
+{
+    ULONGLONG ullStart = 0;
     BOOLEAN ret;
     SURFACE *psurfDest;
     PEBRUSHOBJ GdiBrush;
@@ -996,6 +1077,16 @@ IntEngLineTo(SURFOBJ *psoDest,
 
     if (GdiBrush->pbrush->flAttrs & BR_IS_NULL)
         return TRUE;
+
+    /* The steps of this line, in the pattern of the lines that follow it */
+    if (pStylePos != NULL)
+    {
+        LONGLONG ldx = (LONGLONG)x2 - x1, ldy = (LONGLONG)y2 - y1;
+
+        ullStart = *pStylePos;
+        if (GdiBrush->pbrush->dwStyleCount != 0)
+            *pStylePos = ullStart + (ULONGLONG)max((ldx < 0) ? -ldx : ldx, (ldy < 0) ? -ldy : ldy);
+    }
 
     /* No success yet */
     ret = FALSE;
@@ -1027,7 +1118,7 @@ IntEngLineTo(SURFOBJ *psoDest,
     if (b.left == b.right) b.right++;
     if (b.top == b.bottom) b.bottom++;
 
-    if (psurfDest->flags & HOOK_LINETO)
+    if ((psurfDest->flags & HOOK_LINETO) && !bGaps && ullStart == 0)
     {
         /* Call the driver's DrvLineTo */
         ret = GDIDEVFUNCS(psoDest).LineTo(
@@ -1043,7 +1134,7 @@ IntEngLineTo(SURFOBJ *psoDest,
 
     if (! ret)
     {
-        ret = EngLineTo(psoDest, ClipObj, pbo, x1, y1, x2, y2, RectBounds, Mix);
+        ret = EngLineToStyled(psoDest, ClipObj, pbo, x1, y1, x2, y2, RectBounds, Mix, ullStart, ulBkPixel, bGaps);
     }
 
     return ret;

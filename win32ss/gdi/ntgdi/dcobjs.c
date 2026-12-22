@@ -90,6 +90,7 @@ DC_vUpdateLineBrush(PDC pdc)
             /* Unlock old brush, set new brush */
             BRUSH_ShareUnlockBrush(pdc->dclevel.pbrLine);
             pdc->dclevel.pbrLine = pbrLine;
+            pdc->ullStylePos = 0;
 
             /* Mark eboLine as dirty */
             pdcattr->ulDirty_ |= DIRTY_LINE;
