@@ -173,12 +173,16 @@ co_IntNotifyCaretEvent(DWORD Event, HWND hWnd)
    }
 }
 
+/* Destroys the caret of the thread. FALSE when the thread has none (the user-mode call then reports
+   ERROR_ACCESS_DENIED). The caret is taken off the screen and marked hidden first, then EVENT_OBJECT_HIDE is sent, so a
+   procedure sees the caret already hidden; the procedure can destroy or replace it (a caret it creates does not survive:
+   what the thread has when the notification returns is destroyed), so the queue is read again afterwards. */
 BOOL FASTCALL
 co_IntDestroyCaret(PTHREADINFO Win32Thread)
 {
    PUSER_MESSAGE_QUEUE ThreadQueue;
    HWND hWnd;
-   BOOL bValid;
+   BOOL bWasOnScreen;
 
    /* After the notification the queue is read again from the thread: only the current thread is known to be alive then */
    ASSERT(Win32Thread == PsGetCurrentThreadWin32Thread());
@@ -188,14 +192,22 @@ co_IntDestroyCaret(PTHREADINFO Win32Thread)
       return FALSE;
 
    hWnd = ThreadQueue->CaretInfo.hWnd;
-   bValid = ValidateHwndNoErr(hWnd) != NULL;
-   if (IntEraseCaret(&ThreadQueue->CaretInfo))
+   if (!hWnd)
+      return FALSE;
+
+   bWasOnScreen = IntEraseCaret(&ThreadQueue->CaretInfo);
+   ThreadQueue->CaretInfo.Visible = 0;
+   ThreadQueue->CaretInfo.Showing = 0;
+   if (bWasOnScreen)
    {
       co_IntNotifyCaretEvent(EVENT_OBJECT_HIDE, hWnd);
 
       /* The procedure can have destroyed or replaced the caret, and given the thread another queue */
       ThreadQueue = Win32Thread->MessageQueue;
-      if (!ThreadQueue || ThreadQueue->CaretInfo.hWnd != hWnd)
+      if (!ThreadQueue)
+         return TRUE;
+      hWnd = ThreadQueue->CaretInfo.hWnd;
+      if (!hWnd)
          return TRUE;
       /* or shown it again */
       IntEraseCaret(&ThreadQueue->CaretInfo);
@@ -207,10 +219,7 @@ co_IntDestroyCaret(PTHREADINFO Win32Thread)
    ThreadQueue->CaretInfo.Visible = 0;
    ThreadQueue->CaretInfo.cHide = 0;
    ThreadQueue->CaretInfo.cHideSys = 0;
-   if (bValid)
-   {
-      co_IntNotifyCaretEvent(EVENT_OBJECT_DESTROY, hWnd);
-   }
+   co_IntNotifyCaretEvent(EVENT_OBJECT_DESTROY, hWnd);
    return TRUE;
 }
 
@@ -223,6 +232,9 @@ IntSetCaretBlinkTime(UINT uMSeconds)
     return TRUE;
 }
 
+/* Moves the caret. The caret is taken off the screen and drawn at the new place; the only notification is
+   EVENT_OBJECT_LOCATIONCHANGE, sent last (no hide event is sent for a move). FALSE when the thread has no caret (the
+   user-mode call then reports ERROR_ACCESS_DENIED). */
 BOOL FASTCALL
 co_IntSetCaretPos(int X, int Y)
 {
@@ -239,17 +251,7 @@ co_IntSetCaretPos(int X, int Y)
    {
       if(ThreadQueue->CaretInfo.Pos.x != X || ThreadQueue->CaretInfo.Pos.y != Y)
       {
-         if (IntEraseCaret(&ThreadQueue->CaretInfo))
-         {
-            co_IntNotifyCaretEvent(EVENT_OBJECT_HIDE, hWnd);
-
-            /* The procedure can have destroyed or replaced the caret, and given the thread another queue */
-            ThreadQueue = pti->MessageQueue;
-            if (!ThreadQueue || ThreadQueue->CaretInfo.hWnd != hWnd)
-               return TRUE;
-            /* or shown it again */
-            IntEraseCaret(&ThreadQueue->CaretInfo);
-         }
+         IntEraseCaret(&ThreadQueue->CaretInfo);
          ThreadQueue->CaretInfo.Pos.x = X;
          ThreadQueue->CaretInfo.Pos.y = Y;
          if (ThreadQueue->CaretInfo.Visible)
@@ -260,6 +262,7 @@ co_IntSetCaretPos(int X, int Y)
             IntSetTimer(pWnd, IDCARETTIMER, gpsi->dtCaretBlink, CaretSystemTimerProc, TMRF_SYSTEM);
          }
 
+         /* Last: the procedure of an in-context hook runs with the user lock released */
          co_IntNotifyCaretEvent(EVENT_OBJECT_LOCATIONCHANGE, hWnd);
       }
       return TRUE;
@@ -282,9 +285,12 @@ co_IntHideCaretCount(PWND Window OPTIONAL, BOOL bSystem)
 
    if (Window) ASSERT_REFS_CO(Window);
 
+   /* The last error is the user-mode caller's: the hide and show the system does around painting, scrolling and menus
+      (a window that does not own the caret, a thread without one) leave it alone */
    if(Window && Window->head.pti->pEThread != PsGetCurrentThread())
    {
-      EngSetLastError(ERROR_ACCESS_DENIED);
+      if (!bSystem)
+         EngSetLastError(ERROR_ACCESS_DENIED);
       return FALSE;
    }
 
@@ -294,14 +300,19 @@ co_IntHideCaretCount(PWND Window OPTIONAL, BOOL bSystem)
 
    if(Window && CaretInfo->hWnd != UserHMGetHandle(Window))
    {
-      EngSetLastError(ERROR_ACCESS_DENIED);
+      if (!bSystem)
+         EngSetLastError(ERROR_ACCESS_DENIED);
       return FALSE;
    }
 
-   /* No caret: nothing to count. The system hide reports that it counted nothing, so that nobody gives back a hide
-      that is not theirs */
+   /* No caret: nothing to count, and the call fails. The system hide also reports that it counted nothing, so that
+      nobody gives back a hide that is not theirs */
    if (!CaretInfo->hWnd)
-      return !bSystem;
+   {
+      if (!bSystem)
+         EngSetLastError(ERROR_ACCESS_DENIED);
+      return FALSE;
+   }
 
    if (bSystem)
    {
@@ -324,11 +335,12 @@ co_IntHideCaretCount(PWND Window OPTIONAL, BOOL bSystem)
       IntKillTimer(pwnd, IDCARETTIMER, TRUE);
 
       /* The caret is hidden first and the notification is the last thing done: its procedure runs with the
-         user lock released and can change the caret and the queue */
+         user lock released and can change the caret and the queue. HideCaret reports the hide of a visible caret
+         whether the blink has it on or off the screen at that moment; the hide of the system only when it was on it */
       bWasOnScreen = IntEraseCaret(CaretInfo);
       CaretInfo->Visible = 0;
       CaretInfo->Showing = 0;
-      if (bWasOnScreen)
+      if (bWasOnScreen || !bSystem)
       {
          co_IntNotifyCaretEvent(EVENT_OBJECT_HIDE, hWnd);
       }
@@ -350,7 +362,8 @@ co_IntShowCaretCount(PWND Window OPTIONAL, BOOL bSystem)
 
    if(Window && Window->head.pti->pEThread != PsGetCurrentThread())
    {
-      EngSetLastError(ERROR_ACCESS_DENIED);
+      if (!bSystem)
+         EngSetLastError(ERROR_ACCESS_DENIED);
       return FALSE;
    }
 
@@ -360,12 +373,19 @@ co_IntShowCaretCount(PWND Window OPTIONAL, BOOL bSystem)
 
    if(Window && CaretInfo->hWnd != UserHMGetHandle(Window))
    {
-      EngSetLastError(ERROR_ACCESS_DENIED);
+      if (!bSystem)
+         EngSetLastError(ERROR_ACCESS_DENIED);
       return FALSE;
    }
 
+   /* No caret: ShowCaret fails; the show of the system has nothing to undo and succeeds */
    if (!CaretInfo->hWnd)
-      return TRUE;
+   {
+      if (bSystem)
+         return TRUE;
+      EngSetLastError(ERROR_ACCESS_DENIED);
+      return FALSE;
+   }
 
    if (bSystem)
    {
@@ -432,6 +452,8 @@ NtUserCreateCaret(
    PWND Window;
    PTHREADINFO pti;
    PUSER_MESSAGE_QUEUE ThreadQueue;
+   HWND hWndOld;
+   BOOL bWasOnScreen;
    BOOL Ret = FALSE;
 
    TRACE("Enter NtUserCreateCaret\n");
@@ -451,29 +473,16 @@ NtUserCreateCaret(
    pti = PsGetCurrentThreadWin32Thread();
    ThreadQueue = pti->MessageQueue;
 
+   /* The caret the thread had is taken off the screen, the new one is put in its place, and only then are the old
+      caret's notifications sent: a procedure sees the new caret, hidden. After the first notification nothing is
+      taken from ThreadQueue or Window: the procedure can destroy the window, change the caret and give the thread
+      another queue */
+   hWndOld = ThreadQueue->CaretInfo.hWnd;
    if (ThreadQueue->CaretInfo.Visible)
    {
-      HWND hWndOld = ThreadQueue->CaretInfo.hWnd;
-
       IntKillTimer(Window, IDCARETTIMER, TRUE);
-      if (IntEraseCaret(&ThreadQueue->CaretInfo))
-      {
-         co_IntNotifyCaretEvent(EVENT_OBJECT_HIDE, hWndOld);
-
-         /* The procedure can have destroyed the window and given the thread another queue: both are taken
-            again, and a caret it shows again is taken off the screen */
-         Window = ValidateHwndNoErr(hWnd);
-         if (!Window)
-         {
-            EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
-            goto Exit; // Return FALSE
-         }
-         ThreadQueue = pti->MessageQueue;
-         if (!ThreadQueue)
-            goto Exit; // Return FALSE
-         IntEraseCaret(&ThreadQueue->CaretInfo);
-      }
    }
+   bWasOnScreen = IntEraseCaret(&ThreadQueue->CaretInfo);
 
    ThreadQueue->CaretInfo.hWnd = hWnd;
    if(hBitmap)
@@ -503,7 +512,16 @@ NtUserCreateCaret(
 
    Ret = TRUE;
 
-   /* Last: the procedure of an in-context hook runs with the user lock released */
+   /* Last: the procedures of in-context hooks run with the user lock released. The caret that was replaced is
+      reported hidden when it was on the screen and destroyed when it belonged to another window (a caret of the same
+      window is replaced without a destroy event), then the new one is reported created */
+   if (hWndOld)
+   {
+      if (bWasOnScreen)
+         co_IntNotifyCaretEvent(EVENT_OBJECT_HIDE, hWndOld);
+      if (hWndOld != hWnd)
+         co_IntNotifyCaretEvent(EVENT_OBJECT_DESTROY, hWndOld);
+   }
    co_IntNotifyCaretEvent(EVENT_OBJECT_CREATE, hWnd);
 
 Exit:

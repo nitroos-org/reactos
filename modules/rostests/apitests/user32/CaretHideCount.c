@@ -138,12 +138,33 @@ static BOOL ChildCaretBlinking(CHILD_THREAD *Ctx)
     return FALSE;
 }
 
-/* The caret of a child window of another thread is still shown after the parent scrolled its children */
+static BOOL ChildCaretRect(CHILD_THREAD *Ctx, RECT *Rect)
+{
+    GUITHREADINFO Info = { sizeof(Info) };
+    DWORD Tids[2];
+    int i;
+
+    Tids[0] = GetCurrentThreadId();
+    Tids[1] = Ctx->Tid;
+    for (i = 0; i < 2; i++)
+    {
+        if (GetGUIThreadInfo(Tids[i], &Info) && Info.hwndCaret == Ctx->Child)
+        {
+            *Rect = Info.rcCaret;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* The caret of a child window of another thread is still shown after the parent scrolled its children, and it
+   stays where it is (measured) */
 static void TestScrollChildCaret(void)
 {
     CHILD_THREAD Ctx = { 0 };
     HANDLE Thread;
     DWORD Wait;
+    RECT Before, After;
 
     Ctx.Parent = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"CaretHideCount parent", WS_POPUP | WS_VISIBLE,
                                  10, 10, 200, 100, NULL, NULL, GetModuleHandleW(NULL), NULL);
@@ -168,10 +189,15 @@ static void TestScrollChildCaret(void)
         }
         else
         {
+            BOOL HaveRect = ChildCaretRect(&Ctx, &Before);
+
             ok(ScrollWindowEx(Ctx.Parent, 0, 4, NULL, NULL, NULL, NULL, SW_SCROLLCHILDREN | SW_INVALIDATE) != ERROR,
                "ScrollWindowEx failed: %lu\n", GetLastError());
             Pump(100);
             ok(ChildCaretBlinking(&Ctx), "the caret of the child window is not reported as blinking after the parent scrolled\n");
+            ok(HaveRect && ChildCaretRect(&Ctx, &After) && EqualRect(&Before, &After),
+               "the caret of the child window moved: %ld,%ld -> %ld,%ld\n",
+               Before.left, Before.top, After.left, After.top);
         }
         SetEvent(Ctx.Quit);
         Wait = WaitPumping(Thread, 5000);
@@ -181,6 +207,87 @@ static void TestScrollChildCaret(void)
     CloseHandle(Ctx.Ready);
     CloseHandle(Ctx.Quit);
     DestroyWindow(Ctx.Parent);
+}
+
+/* A thread without a caret: every call that needs one fails with ERROR_ACCESS_DENIED (measured); GetCaretPos still
+   succeeds and reports 0,0 */
+static void TestNoCaret(HWND Window)
+{
+    POINT Pos = { -1, -1 };
+    BOOL Ret;
+
+    DestroyCaret();
+
+    SetLastError(0xdeadbeef);
+    Ret = HideCaret(NULL);
+    ok(!Ret && GetLastError() == ERROR_ACCESS_DENIED, "HideCaret(NULL): %d, error %lu\n", Ret, GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = ShowCaret(NULL);
+    ok(!Ret && GetLastError() == ERROR_ACCESS_DENIED, "ShowCaret(NULL): %d, error %lu\n", Ret, GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = HideCaret(Window);
+    ok(!Ret && GetLastError() == ERROR_ACCESS_DENIED, "HideCaret(window): %d, error %lu\n", Ret, GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = ShowCaret(Window);
+    ok(!Ret && GetLastError() == ERROR_ACCESS_DENIED, "ShowCaret(window): %d, error %lu\n", Ret, GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = DestroyCaret();
+    ok(!Ret && GetLastError() == ERROR_ACCESS_DENIED, "DestroyCaret: %d, error %lu\n", Ret, GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = SetCaretPos(9, 9);
+    ok(!Ret && GetLastError() == ERROR_ACCESS_DENIED, "SetCaretPos: %d, error %lu\n", Ret, GetLastError());
+    SetLastError(0xdeadbeef);
+    Ret = GetCaretPos(&Pos);
+    ok(Ret && Pos.x == 0 && Pos.y == 0, "GetCaretPos: %d, %ld,%ld, error %lu\n", Ret, Pos.x, Pos.y, GetLastError());
+}
+
+/* BeginPaint and EndPaint of a window that does not own the caret leave the last error alone (measured) and do not
+   touch the caret; the owner's paint cycle hides and shows it */
+static void TestNonOwnerPaint(void)
+{
+    PAINTSTRUCT Ps;
+    HWND Owner, Other;
+    HDC Dc;
+    BOOL Ret;
+
+    Owner = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"CaretHideCount owner", WS_POPUP | WS_VISIBLE,
+                            10, 10, 200, 100, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    Other = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"CaretHideCount other", WS_POPUP | WS_VISIBLE,
+                            230, 10, 200, 100, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    if (!Owner || !Other)
+    {
+        skip("no windows\n");
+        goto Done;
+    }
+    Pump(100);
+    ok(CreateCaret(Owner, NULL, 3, 14), "CreateCaret failed: %lu\n", GetLastError());
+    SetCaretPos(6, 6);
+    ShowCaret(Owner);
+    ok(ReportsBlinking(Owner, NULL), "the caret is not reported as blinking\n");
+
+    SetLastError(0);
+    Dc = BeginPaint(Other, &Ps);
+    ok(Dc != NULL, "BeginPaint failed\n");
+    ok(GetLastError() == 0, "BeginPaint of a window without the caret: error %lu\n", GetLastError());
+    ok(ReportsBlinking(Owner, NULL), "BeginPaint of another window hid the caret\n");
+    SetLastError(0);
+    Ret = EndPaint(Other, &Ps);
+    ok(Ret, "EndPaint failed\n");
+    ok(GetLastError() == 0, "EndPaint of a window without the caret: error %lu\n", GetLastError());
+    ok(ReportsBlinking(Owner, NULL), "EndPaint of another window changed the caret\n");
+
+    Dc = BeginPaint(Owner, &Ps);
+    ok(Dc != NULL, "BeginPaint failed\n");
+    ok(!ReportsBlinking(Owner, NULL), "BeginPaint of the owner did not hide the caret\n");
+    EndPaint(Owner, &Ps);
+    ok(ReportsBlinking(Owner, NULL), "EndPaint of the owner did not show the caret\n");
+
+    DestroyCaret();
+Done:
+    if (Other)
+        DestroyWindow(Other);
+    if (Owner)
+        DestroyWindow(Owner);
 }
 
 START_TEST(CaretHideCount)
@@ -203,6 +310,8 @@ START_TEST(CaretHideCount)
     Base = CaretPixel(Window);
     Blink = GetCaretBlinkTime();
     Period = (Blink < 100 || Blink == INFINITE) ? 100 : min(Blink, 1000);
+
+    TestNoCaret(Window);
 
     /* A new caret is hidden, also after a whole paint cycle of its window */
     ok(CreateCaret(Window, NULL, 2, 12), "CreateCaret failed: %lu\n", GetLastError());
@@ -265,4 +374,5 @@ START_TEST(CaretHideCount)
     DestroyWindow(Window);
 
     TestScrollChildCaret();
+    TestNonOwnerPaint();
 }
