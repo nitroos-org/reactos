@@ -2318,8 +2318,9 @@ NtGetNextProcess(
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
+        /* The handle is in the caller's table: another thread of it may have closed the value and had it
+           reused by now, so it is not closed by its value here. The caller gets the exception code. */
         DPRINT1("Exception while accessing NewProcessHandle\n");
-        ObCloseHandle(NextProcessHandle, PreviousMode);
         return _SEH2_GetExceptionCode();
     }
     _SEH2_END;
@@ -2475,8 +2476,9 @@ NtGetNextThread(
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
+        /* The handle is in the caller's table: another thread of it may have closed the value and had it
+           reused by now, so it is not closed by its value here. The caller gets the exception code. */
         DPRINT1("Exception while accessing NewThreadHandle\n");
-        ObCloseHandle(NextThreadHandle, PreviousMode);
         return _SEH2_GetExceptionCode();
     }
     _SEH2_END;

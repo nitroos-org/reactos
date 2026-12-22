@@ -314,10 +314,17 @@ KeUserModeCallback(
            body and the stack needs to be 16 byte aligned. The arguments end at most 15 bytes
            below the saved stack pointer, as on Windows (ntdll_winetest exception
            test_KiUserCallbackDispatcher). */
+        if ((SIZE_T)ArgumentLength + 24 + sizeof(UCALLOUT_FRAME) > OldStack)
+            _SEH2_YIELD(return STATUS_STACK_OVERFLOW);
         UserArguments = (PUCHAR)ALIGN_DOWN_POINTER_BY(OldStack - ArgumentLength - 8, 16) + 8;
 
         /* The callout frame is below the arguments */
         CalloutFrame = ((PUCALLOUT_FRAME)UserArguments) - 1;
+
+        /* The frame and the arguments must fit in the stack below the pointer, before anything is written */
+        CallbackStatus = MmProbeUserCallbackStack(OldStack, OldStack - (ULONG_PTR)CalloutFrame);
+        if (!NT_SUCCESS(CallbackStatus))
+            _SEH2_YIELD(return CallbackStatus);
 
         /* Make sure it's all writable */
         ProbeForWrite(CalloutFrame,

@@ -130,8 +130,8 @@ PopCreatePowerRequest(
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        /* The handle cannot be returned, so it must not stay open */
-        ObCloseHandle(Handle, PreviousMode);
+        /* The handle is in the caller's table: another thread of it may have closed the value and had it
+           reused by now, so it is not closed by its value here. The caller gets the exception code. */
         Status = _SEH2_GetExceptionCode();
     }
     _SEH2_END;

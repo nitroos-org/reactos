@@ -142,6 +142,44 @@ START_TEST(fpEnumPrinters)
         DllFreeSplMem(pMem);
     }
 
+    // PRINTER_ENUM_LOCAL together with PRINTER_ENUM_CONNECTIONS lists the same local printers as PRINTER_ENUM_LOCAL
+    // at levels 1, 2 and 4, as on Windows: the same size, the same count, no error.
+    for (i = 1; i <= 4; i++)
+    {
+        DWORD cbLocal;
+        DWORD cLocal;
+
+        if (i == 3)
+            continue;
+
+        cbLocal = 0xDEADBEEF;
+        cLocal = 0xDEADBEEF;
+        SetLastError(0xDEADBEEF);
+        pp.fpEnumPrinters(PRINTER_ENUM_LOCAL, NULL, i, NULL, 0, &cbLocal, &cLocal);
+
+        cbNeeded = 0xDEADBEEF;
+        dwReturned = 0xDEADBEEF;
+        SetLastError(0xDEADBEEF);
+        ok(!pp.fpEnumPrinters(PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS, NULL, i, NULL, 0, &cbNeeded, &dwReturned), "fpEnumPrinters returns TRUE for Level %lu!\n", i);
+        ok(GetLastError() == ERROR_INSUFFICIENT_BUFFER, "fpEnumPrinters returns error %lu for Level %lu!\n", GetLastError(), i);
+        ok(cbNeeded == cbLocal, "cbNeeded is %lu, reference size is %lu for Level %lu!\n", cbNeeded, cbLocal, i);
+        ok(dwReturned == 0, "dwReturned is %lu for Level %lu!\n", dwReturned, i);
+
+        pMem = DllAllocSplMem(cbNeeded);
+        cbTemp = 0xDEADBEEF;
+        dwReturned = 0xDEADBEEF;
+        SetLastError(0xDEADBEEF);
+        ok(pp.fpEnumPrinters(PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS, NULL, i, pMem, cbNeeded, &cbTemp, &dwReturned), "fpEnumPrinters returns FALSE for Level %lu!\n", i);
+        ok(GetLastError() == ERROR_SUCCESS, "fpEnumPrinters returns error %lu for Level %lu!\n", GetLastError(), i);
+        ok(cbTemp == cbLocal, "cbTemp is %lu, reference size is %lu for Level %lu!\n", cbTemp, cbLocal, i);
+
+        cLocal = 0xDEADBEEF;
+        cbTemp = 0;
+        ok(pp.fpEnumPrinters(PRINTER_ENUM_LOCAL, NULL, i, pMem, cbNeeded, &cbTemp, &cLocal), "fpEnumPrinters returns FALSE for Level %lu!\n", i);
+        ok(dwReturned == cLocal, "dwReturned is %lu, reference count is %lu for Level %lu!\n", dwReturned, cLocal, i);
+        DllFreeSplMem(pMem);
+    }
+
     // fpEnumPrinters has to succeed independent of the level (valid or not) if we query no information.
     for (i = 0; i < 10; i++)
     {

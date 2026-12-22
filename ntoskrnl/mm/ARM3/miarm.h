@@ -14,6 +14,14 @@ extern "C" {
 
 #define MI_LOWEST_VAD_ADDRESS                   (PVOID)MM_LOWEST_USER_ADDRESS
 
+/*
+ * A guard page hit this many pages above the start of the reservation, or
+ * lower, raises the stack overflow (the guarantee is added). Windows x64
+ * raises it from the third page above the reservation, and the x86 stack
+ * overflow test expects the same.
+ */
+#define MI_USER_STACK_END_PAGES 3
+
 /* Make the code cleaner with some definitions for size multiples */
 #define _1KB (1024u)
 #define _1MB (1024 * _1KB)

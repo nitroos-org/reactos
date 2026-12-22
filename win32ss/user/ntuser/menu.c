@@ -66,6 +66,7 @@ typedef struct _MENU_WALK
 {
     UINT Depth;
     UINT Visited;
+    UINT TopPos; /* MENU_FindItemWalk: position, in the menu the walk started at, of the item it went down through */
 } MENU_WALK, *PMENU_WALK;
 
 /* TRUE if the walk may go one level down (then MENU_WalkLeave after it) */
@@ -899,6 +900,7 @@ static PITEM MENU_FindItemWalk( PMENU *pmenu, UINT *nPos, UINT wFlags, PMENU_WAL
 		}
 		if (subitem)
 		{
+		    if (Walk->Depth == 0) Walk->TopPos = i;
 		    *pmenu = psubmenu;
 		    return subitem;
 		}
@@ -5655,20 +5657,32 @@ IntHiliteMenuItem(PWND WindowObject,
                   UINT uHilite)
 {
    PITEM MenuItem;
+   PMENU TopMenu = MenuObject;
    UINT uItem = uItemHilite;
+   BOOL Hilite = (uHilite & MF_HILITE) != 0;
    USER_REFERENCE_ENTRY WndRef, MenuRef;
+   MENU_WALK Walk = { 0, 0, 0 };
 
-   if (!(MenuItem = MENU_FindItem( &MenuObject, &uItem, uHilite ))) return TRUE;
+   /* An item the menu does not have changes nothing */
+   if (!(MenuItem = MENU_FindItemWalk( &MenuObject, &uItem, uHilite, &Walk ))) return TRUE;
 
-   if (uHilite & MF_HILITE)
+   if (MenuObject != TopMenu)
    {
-      MenuItem->fState |= MF_HILITE;
+      /* The item is inside a popup: the item of this menu that the search went down through is the one hilited */
+      if (Walk.TopPos >= TopMenu->cItems) return TRUE;
+      MenuObject = TopMenu;
+      uItem = Walk.TopPos;
+      MenuItem = &TopMenu->rgItems[uItem];
    }
-   else
+
+   if (!Hilite)
    {
+      /* Unhiliting only clears the hilite: the selection and the open popups stay as they are */
       MenuItem->fState &= ~MF_HILITE;
+      return TRUE;
    }
-   /* uItem is the position MENU_FindItem found in MenuObject, which may be a submenu */
+
+   MenuItem->fState |= MF_HILITE;
    if (MenuObject->iItem == uItem) return TRUE;
 
    /* Hiding the sub-popups sends messages to the owner: the window and the menu are held across them, and the item

@@ -160,7 +160,14 @@ KeUserModeCallback(IN ULONG RoutineIndex,
     _SEH2_TRY
     {
         /* Calculate and align the stack size */
+        if ((ULONGLONG)ArgumentLength + 3 + 6 * sizeof(ULONG_PTR) > OldStack)
+            _SEH2_YIELD(return STATUS_STACK_OVERFLOW);
         NewStack = (OldStack - ArgumentLength) & ~3;
+
+        /* The frame and the arguments must fit in the stack below the pointer, before anything is written */
+        CallbackStatus = MmProbeUserCallbackStack(OldStack, OldStack - (NewStack - 6 * sizeof(ULONG_PTR)));
+        if (!NT_SUCCESS(CallbackStatus))
+            _SEH2_YIELD(return CallbackStatus);
 
         /* Make sure it's writable */
         ProbeForWrite((PVOID)(NewStack - 6 * sizeof(ULONG_PTR)),

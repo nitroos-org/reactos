@@ -542,11 +542,9 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
             /* Dispatch thread */
             KeReadyThread(&Thread->Tcb);
 
-            /* Dereference it, leaving only the keep-alive */
+            /* Dereference it, leaving only the keep-alive; the handle
+             * stays in the table (the caller may already hold its value) */
             ObDereferenceObject(Thread);
-
-            /* Close its handle, killing it */
-            ObCloseHandle(hThread, PreviousMode);
 
             /* Return the exception code */
             _SEH2_YIELD(return _SEH2_GetExceptionCode());

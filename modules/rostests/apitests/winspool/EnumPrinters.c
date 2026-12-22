@@ -122,6 +122,29 @@ START_TEST(EnumPrinters)
             ok(GetLastError() == ERROR_SUCCESS, "EnumPrintersW returns error %lu for Level %lu!\n", GetLastError(), Level);
             HeapFree(GetProcessHeap(), 0, pMem);
 
+            if (Level == 1 || Level == 2 || Level == 4)
+            {
+                // PRINTER_ENUM_LOCAL together with PRINTER_ENUM_CONNECTIONS lists the same local printers as
+                // PRINTER_ENUM_LOCAL (measured on Windows 10 for levels 1, 2 and 4): the same size, the same count, no error.
+                DWORD cbLocal = cbNeeded;
+                DWORD cLocal = dwReturned;
+
+                SetLastError(0xDEADBEEF);
+                ok(!EnumPrintersW(PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS, NULL, Level, NULL, 0, &cbNeeded, &dwReturned), "EnumPrintersW returns TRUE for Level %lu!\n", Level);
+                ok(GetLastError() == ERROR_INSUFFICIENT_BUFFER, "EnumPrintersW returns error %lu for Level %lu!\n", GetLastError(), Level);
+                ok(cbNeeded == cbLocal, "cbNeeded is %lu, reference size is %lu for Level %lu!\n", cbNeeded, cbLocal, Level);
+
+                pMem = HeapAlloc(GetProcessHeap(), 0, cbNeeded);
+                dwReturned = 0xDEADBEEF;
+                SetLastError(0xDEADBEEF);
+                ok(EnumPrintersW(PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS, NULL, Level, pMem, cbNeeded, &cbTemp, &dwReturned), "EnumPrintersW returns FALSE for Level %lu!\n", Level);
+                ok(GetLastError() == ERROR_SUCCESS, "EnumPrintersW returns error %lu for Level %lu!\n", GetLastError(), Level);
+                ok(dwReturned == cLocal, "dwReturned is %lu, reference count is %lu for Level %lu!\n", dwReturned, cLocal, Level);
+                HeapFree(GetProcessHeap(), 0, pMem);
+                cbNeeded = cbLocal;
+                dwReturned = cLocal;
+            }
+
             if (Level != 4)
             {
                 // Show that the Name parameter is checked when PRINTER_ENUM_NAME is also specified.
