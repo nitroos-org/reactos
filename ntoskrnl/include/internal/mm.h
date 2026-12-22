@@ -2607,6 +2607,14 @@ MmGrowKernelStack(
     IN PVOID StackPointer
 );
 
+/* virtual.c *****************************************************************/
+
+NTSTATUS
+NTAPI
+MmProbeUserCallbackStack(
+    _In_ ULONG_PTR StackPointer,
+    _In_ SIZE_T Length);
+
 
 FORCEINLINE
 VOID

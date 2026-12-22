@@ -9062,6 +9062,87 @@ FailPathNoLock:
     return Status;
 }
 
+/*
+ * Checks the room a user-mode callback takes below the user stack pointer:
+ * Length bytes (its frame and argument) below StackPointer. Nothing is
+ * written. The range must stay in the stack the pointer is in, so that the
+ * argument (which can come from another process, as posted DDE data does)
+ * never lands in other memory below the stack:
+ * - the stack of the thread's TEB, down to its lowest guard page: above the
+ *   last pages and the guarantee, where MiCheckForUserStackOverflow raises the
+ *   stack overflow and commits the rest of the stack. So a refused callback
+ *   leaves the stack as it was. The TEB is the thread's own user memory: a
+ *   forged value only lets the process aim the copy at its own memory, which
+ *   it can write itself;
+ * - for a stack pointer outside that stack (a stack the thread switched to
+ *   without telling its TEB), the allocation that contains the bytes below
+ *   the pointer, if it is ordinary memory.
+ * The pages are then read from the top down, as stack probing code does, so
+ * that the guard page moves down for an argument that fits the reservation
+ * but not its committed part.
+ * The caller runs this inside an SEH block: the TEB and the stack are user
+ * memory, and a page that cannot be read raises.
+ */
+NTSTATUS
+NTAPI
+MmProbeUserCallbackStack(
+    _In_ ULONG_PTR StackPointer,
+    _In_ SIZE_T Length)
+{
+    PETHREAD Thread = PsGetCurrentThread();
+    PEPROCESS Process = PsGetCurrentProcess();
+    PTEB Teb = (PTEB)Thread->Tcb.Teb;
+    ULONG_PTR Low, Base, Reserve, Floor, Address;
+    SIZE_T StackSize, Guarantee;
+    PMMVAD Vad;
+
+    if (!Teb || !Length || Length > StackPointer || StackPointer - 1 > (ULONG_PTR)MM_HIGHEST_USER_ADDRESS)
+        return STATUS_STACK_OVERFLOW;
+    Low = StackPointer - Length;
+
+    /* Each TEB field is read once */
+    Base = (ULONG_PTR)Teb->NtTib.StackBase;
+    Reserve = (ULONG_PTR)Teb->DeallocationStack;
+    Guarantee = Teb->GuaranteedStackBytes;
+    if (StackPointer > Reserve && StackPointer <= Base)
+    {
+        /* The guarantee capped as MiCheckForUserStackOverflow caps it; Base is kept in user space so that nothing
+           here can wrap */
+        Base = min(Base, (ULONG_PTR)MM_HIGHEST_USER_ADDRESS + 1);
+        Floor = (ULONG_PTR)PAGE_ALIGN(Reserve);
+        StackSize = Base - Floor;
+        Guarantee = min(Guarantee, StackSize);
+        if (StackSize < (MI_USER_STACK_END_PAGES + 1) * PAGE_SIZE + Guarantee)
+            return STATUS_STACK_OVERFLOW;
+        Floor += MI_USER_STACK_END_PAGES * PAGE_SIZE + ROUND_TO_PAGES(Guarantee) + PAGE_SIZE;
+    }
+    else
+    {
+        MiLockProcessWorkingSetShared(Process, Thread);
+        Vad = MiLocateAddress((PVOID)(StackPointer - 1));
+        Floor = MAXULONG_PTR;
+        if (Vad &&
+            Vad->u.VadFlags.VadType != VadDevicePhysicalMemory &&
+            Vad->u.VadFlags.VadType != VadAwe &&
+            Vad->u.VadFlags.VadType != VadLargePages)
+        {
+            Floor = Vad->StartingVpn << PAGE_SHIFT;
+        }
+        MiUnlockProcessWorkingSetShared(Process, Thread);
+    }
+    if (Low < Floor)
+        return STATUS_STACK_OVERFLOW;
+
+    for (Address = (StackPointer - 1) & ~((ULONG_PTR)PAGE_SIZE - 1);
+         ;
+         Address -= PAGE_SIZE)
+    {
+        (VOID)*(volatile UCHAR *)Address;
+        if (Address <= Low) break;
+    }
+    return STATUS_SUCCESS;
+}
+
 
 PHYSICAL_ADDRESS
 NTAPI
