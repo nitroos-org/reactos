@@ -1603,6 +1603,7 @@ co_WinPosDoNCCALCSize(PWND Window, PWINDOWPOS WinPos, RECTL* WindowRect, RECTL* 
 {
    PWND Parent;
    UINT wvrFlags = 0;
+   USER_REFERENCE_ENTRY ParentRef;
 
    ASSERT_REFS_CO(Window);
 
@@ -1627,7 +1628,20 @@ co_WinPosDoNCCALCSize(PWND Window, PWINDOWPOS WinPos, RECTL* WindowRect, RECTL* 
       params.lppos = &winposCopy;
       winposCopy = *WinPos;
 
+      /* The parent is read after the message (its client origin turns the answer into screen coordinates): the
+         window's procedure can reparent the window and destroy the parent, so the reference is held until the
+         last read and released on every exit */
+      if (Parent)
+         UserRefObjectCo(Parent, &ParentRef);
       wvrFlags = co_IntSendMessage(UserHMGetHandle(Window), WM_NCCALCSIZE, TRUE, (LPARAM)&params);
+
+      /* The window can have been destroyed there: nothing of it is read (the caller checks the handle) */
+      if (!IntIsWindow(WinPos->hwnd))
+      {
+         if (Parent)
+            UserDerefObjectCo(Parent);
+         return wvrFlags;
+      }
 
       /* If the application send back garbage, ignore it */
       if (params.rgrc[0].left <= params.rgrc[0].right &&
@@ -1640,6 +1654,8 @@ co_WinPosDoNCCALCSize(PWND Window, PWINDOWPOS WinPos, RECTL* WindowRect, RECTL* 
          }
          FixClientRect(ClientRect, WindowRect);
       }
+      if (Parent)
+         UserDerefObjectCo(Parent);
 
       if (ClientRect->left != Window->rcClient.left ||
           ClientRect->top != Window->rcClient.top)
@@ -1701,6 +1717,10 @@ co_WinPosDoWinPosChanging(PWND Window,
    {
       TRACE("Sending WM_WINDOWPOSCHANGING to hwnd %p flags %04x.\n", UserHMGetHandle(Window), WinPos->flags);
       co_IntSendMessage(UserHMGetHandle(Window), WM_WINDOWPOSCHANGING, 0, (LPARAM)WinPos);
+
+      /* The window can have been destroyed there: its position is not read (the caller checks the handle) */
+      if (!IntIsWindow(WinPos->hwnd))
+         return FALSE;
    }
 
    /* Calculate new position and size */
@@ -2626,6 +2646,15 @@ co_WinPosSetWindowPosEx(
          co_IntShellHookNotify(HSHELL_WINDOWDESTROYED, (WPARAM)UserHMGetHandle(Window), 0);
       }
 
+      /* The shell hook was called synchronously and can destroy the window: no state of it is changed then */
+      if (!IntIsWindow(WinPos.hwnd))
+      {
+         UserFreeRegionCo(&VisBefore, &HeldVisBefore);
+         UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
+         EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+         return FALSE;
+      }
+
       Window->style &= ~WS_VISIBLE; //IntSetStyle( Window, 0, WS_VISIBLE );
       /* A parent-clip DC of the window has an empty visible region until the window is shown again */
       Window->state2 |= WNDS2_HIDDENBYSWP;
@@ -2658,6 +2687,15 @@ co_WinPosSetWindowPosEx(
             if (!(WinPos.flags & SWP_NOACTIVATE))
                UpdateShellHook(Window);
          }
+      }
+
+      /* The shell hook was called synchronously and can destroy the window: no state of it is changed then */
+      if (!IntIsWindow(WinPos.hwnd))
+      {
+         UserFreeRegionCo(&VisBefore, &HeldVisBefore);
+         UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
+         EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+         return FALSE;
       }
 
       Window->style |= WS_VISIBLE; //IntSetStyle( Window, WS_VISIBLE, 0 );
@@ -2908,6 +2946,12 @@ co_WinPosSetWindowPosEx(
                 {
                    IntInvalidateWindows( Parent, DirtyRgn, RDW_ERASE | RDW_INVALIDATE);
                    co_IntPaintWindows(Parent, RDW_NOCHILDREN, FALSE);
+                   /* The paint messages ran in user mode: the window can be gone */
+                   if (!IntIsWindow(WinPos.hwnd))
+                   {
+                      UserFreeRegionCo(&DirtyRgn, &HeldDirtyRgn);
+                      goto WindowGone;
+                   }
                 }
                 /* Level 2: a layered window not set yet, or UpdateLayeredWindow's, is not painted (redir.c, oracle W3) */
                 if (!bRedirKeep && !UserRedirNoPaint(Window))
@@ -2998,6 +3042,10 @@ co_WinPosSetWindowPosEx(
          }
       }
 
+      /* WM_NCPAINT and WM_ERASEBKGND of the repaint above went to user mode */
+      if (!IntIsWindow(WinPos.hwnd))
+         goto WindowGone;
+
       /* Expose what was covered before but not covered anymore */
       if (VisBefore != NULL)
       {
@@ -3024,6 +3072,9 @@ co_WinPosSetWindowPosEx(
              UserFreeRegionCo(&ExposedRgn, &HeldExposedRgn);
          }
       }
+
+      if (!IntIsWindow(WinPos.hwnd))
+         goto WindowGone;
    }
 
    /* What follows needs only to know whether there were visible regions. The regions go before the
@@ -3062,6 +3113,10 @@ co_WinPosSetWindowPosEx(
       }
    }
 
+   /* WM_CHILDACTIVATE and the activation messages went to user mode */
+   if (!IntIsWindow(WinPos.hwnd))
+      goto WindowGone;
+
    if ( !PosChanged &&
          (WinPos.flags & SWP_FRAMECHANGED) &&
         !(WinPos.flags & SWP_DEFERERASE) &&    // Prevent sending WM_SYNCPAINT message.
@@ -3074,6 +3129,10 @@ co_WinPosSetWindowPosEx(
            UserSyncAndPaintWindows(Parent, RDW_CLIPCHILDREN); // NC should redraw here, see NC HACK fix.
        }
    }
+
+   /* The paints went to user mode */
+   if (!IntIsWindow(WinPos.hwnd))
+      goto WindowGone;
 
    // Fix wine msg test_SetFocus, prevents sending WM_WINDOWPOSCHANGED.
    if ( !bHadVisBefore &&
@@ -3094,6 +3153,8 @@ co_WinPosSetWindowPosEx(
            PWND Parent = Window->spwndParent;
            if (!Parent || UserIsDesktopWindow(Parent)) Parent = Window;
            UserSyncAndPaintWindows( Parent, RDW_ERASENOW);
+           if (!IntIsWindow(WinPos.hwnd))
+              goto WindowGone;
        }
 
        /* Give newly shown windows a chance to redraw */
@@ -3103,6 +3164,11 @@ co_WinPosSetWindowPosEx(
            UserSyncAndPaintWindows( Window, RDW_ERASENOW);
        }
    }
+
+   /* The window was painted with messages sent to it: a window destroyed in one of them gets nothing more
+      (its redirection record is gone with it) */
+   if (!IntIsWindow(WinPos.hwnd))
+      goto WindowGone;
 
    /* A redirected window that moved or came up in the z-order shows its content (kept in its surface) */
    if (gRedirOn && (bRedirKeep || OldWindowRect.left != NewWindowRect.left || OldWindowRect.top != NewWindowRect.top))
@@ -3155,7 +3221,8 @@ co_WinPosSetWindowPosEx(
           IntImeWindowPosChanged();
    }
 
-   if(bPointerInWindow != IntPtInWindow(Window, gpsi->ptCursor.x, gpsi->ptCursor.y))
+   if (IntIsWindow(WinPos.hwnd) &&
+       bPointerInWindow != IntPtInWindow(Window, gpsi->ptCursor.x, gpsi->ptCursor.y))
    {
       /* Generate mouse move message */
       MSG msg;
@@ -3167,6 +3234,22 @@ co_WinPosSetWindowPosEx(
       co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
    }
 
+   return TRUE;
+
+WindowGone:
+   /* Destroyed in a message of the repaint: the new position was applied, nothing more is done to it */
+   UserFreeRegionCo(&VisBefore, &HeldVisBefore);
+   UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
+   UserFreeRegionCo(&VisAfter, &HeldVisAfter);
+   UserFreeRegionCo(&CopyRgn, &HeldCopyRgn);
+
+   /* The calls of user mode keep the result they had for a window destroyed here (the position was applied).
+      The NoMessages mode is for a caller that draws on the window afterwards: it is told the window is gone */
+   if (NoMessages)
+   {
+      EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+      return FALSE;
+   }
    return TRUE;
 }
 

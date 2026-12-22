@@ -290,6 +290,7 @@ extern void func_SetWindowPlacement(void);
 extern void func_SetWindowPosOtherThread(void);
 extern void func_SetWindowPosOwned(void);
 extern void func_SetWindowPosThreadEnd(void);
+extern void func_SetWindowPosDestroyed(void);
 extern void func_BlindDcIsolation(void);
 extern void func_DesktopSwitchStalePicture(void);
 extern void func_ScreenDesktopReads(void);
@@ -647,6 +648,7 @@ const struct test winetest_testlist[] =
     { "SetWindowPosOtherThread", func_SetWindowPosOtherThread },
     { "SetWindowPosOwned", func_SetWindowPosOwned },
     { "SetWindowPosThreadEnd", func_SetWindowPosThreadEnd },
+    { "SetWindowPosDestroyed", func_SetWindowPosDestroyed },
     { "BlindDcIsolation", func_BlindDcIsolation },
     { "DesktopSwitchStalePicture", func_DesktopSwitchStalePicture },
     { "ScreenDesktopReads", func_ScreenDesktopReads },
