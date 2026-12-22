@@ -1261,7 +1261,6 @@ NtGdiGetRealizationInfo(
   PFONTGDI pFontGdi;
   PDC_ATTR pdcattr;
   BOOL Ret = FALSE;
-  INT i = 0;
   REALIZATION_INFO ri;
   MATRIX mxWorldToDevice;
 
@@ -1308,26 +1307,9 @@ NtGdiGetRealizationInfo(
             return FALSE;
         }
      }
-     /* The shared cache entries are only updated for a font handle the caller can lock: a handle of nothing, of
-        another process or of another kind of object never matches (hf is NULL for the entries that are not used) */
-     pTextObj = hf ? TEXTOBJ_LockText(hf) : NULL;
-     if (pTextObj != NULL)
-     {
-        do
-        {
-           if (GdiHandleTable->cfPublic[i].hf == hf)
-           {
-              GdiHandleTable->cfPublic[i].iTechnology = ri.iTechnology;
-              GdiHandleTable->cfPublic[i].iUniq = ri.iUniq;
-              GdiHandleTable->cfPublic[i].dwUnknown = ri.dwUnknown;
-              GdiHandleTable->cfPublic[i].dwCFCount = GdiHandleTable->dwCFCount;
-              GdiHandleTable->cfPublic[i].fl |= CFONT_REALIZATION;
-           }
-           i++;
-        }
-        while ( i < GDI_CFONT_MAX );
-        TEXTOBJ_UnlockText(pTextObj);
-     }
+     /* hf is not used: no shared font cache entry takes the realization of the DC's font, which may be another
+        font than hf */
+     UNREFERENCED_PARAMETER(hf);
   }
   return Ret;
 }
