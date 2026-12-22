@@ -138,6 +138,7 @@ list(APPEND SOURCE
     OwnedWindowThreadExit.c
     NcPaintLayered.c
     SetWindowPosFlags.c
+    ClientAreaShift.c
     SetParentCrossProcess.c
     SetParentKillOrder.c
     SetParentLoop.c
