@@ -1275,6 +1275,8 @@ NtGdiGetRealizationInfo(
   /* The realization stays locked, and with it the font it holds, while the font is read */
   pFontGdi = ObjToGDI(pTextObj->Font, FONT);
   Ret = ftGdiRealizationInfo(pFontGdi, &ri);
+  /* The id of this realization, not the constant of the face */
+  ri.iUniq = pTextObj->iRealization;
   TEXTOBJ_UnlockText(pTextObj);
   if (Ret)
   {
@@ -1471,7 +1473,7 @@ NtGdiGetFontRealizationInfo(
     pFontGdi = ObjToGDI(pTextObj->Font, FONT);
     LogFont = pTextObj->logfont.elfEnumLogfontEx.elfLogFont;
     RtlZeroMemory(&Fri, sizeof(Fri));
-    Ret = ftGdiGetFontRealization(pFontGdi, &LogFont, &Fri);
+    Ret = ftGdiGetFontRealization(pFontGdi, &LogFont, pTextObj->iRealization, &Fri);
     TEXTOBJ_UnlockText(pTextObj);
     if (!Ret)
         return FALSE;

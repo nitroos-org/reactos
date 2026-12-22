@@ -6957,6 +6957,10 @@ IntAddNameFromFamInfo(LPWSTR psz, FONTFAMILYINFO *FamInfo)
     }
 }
 
+/* Counter of the realization ids handed out by NtGdiGetRealizationInfo and NtGdiGetFontRealizationInfo: counts up from 1,
+   skips 0 and starts over after 2^32 - 1 realizations */
+static LONG g_lRealizationId = 0;
+
 NTSTATUS
 FASTCALL
 TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
@@ -7097,6 +7101,10 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
         // Need hdev, when freetype is loaded need to create DEVOBJ for
         // Consumer and Producer.
         TextObj->Font->iUniq = 1; // Now it can be cached.
+        do
+        {
+            TextObj->iRealization = (ULONG)InterlockedIncrement(&g_lRealizationId);
+        } while (TextObj->iRealization == 0);
         IntFontType(FontGdi);
         FontGdi->flType = TextObj->Font->flFontType;
         /* The requested style stays in TextObj->logfont: FillTM reads it from there per realization */
@@ -7713,6 +7721,7 @@ FASTCALL
 ftGdiGetFontRealization(
     _In_ PFONTGDI FontGDI,
     _In_ const LOGFONTW *LogFont,
+    _In_ ULONG iRealization,
     _Out_ PFONT_REALIZATION_INFO Info)
 {
     REALIZATION_INFO ri;
@@ -7728,7 +7737,7 @@ ftGdiGetFontRealization(
 
     ftGdiRealizationInfo(FontGDI, &ri);
     Info->flags = ri.iTechnology;
-    Info->cache_num = ri.iUniq;
+    Info->cache_num = iRealization;
     Info->instance_id = FontGDI->InstanceId;
     Info->file_count = 1;
     Info->face_index = (WORD)(FontGDI->SharedFace->Face->face_index & 0xFFFF);

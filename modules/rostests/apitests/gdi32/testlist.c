@@ -88,6 +88,7 @@ extern void func_GetClipRgn(void);
 extern void func_GetCurrentObject(void);
 extern void func_GetDIBColorTable(void);
 extern void func_GetDIBits(void);
+extern void func_GdiRealizationInfo(void);
 extern void func_GetFontFileInfo(void);
 extern void func_GetFontResourceInfoW(void);
 extern void func_GetGlyphIndices(void);
@@ -251,6 +252,7 @@ const struct test winetest_testlist[] =
     { "GetCurrentObject", func_GetCurrentObject },
     { "GetDIBColorTable", func_GetDIBColorTable },
     { "GetDIBits", func_GetDIBits },
+    { "GdiRealizationInfo", func_GdiRealizationInfo },
     { "GetFontFileInfo", func_GetFontFileInfo },
     { "GetFontResourceInfoW", func_GetFontResourceInfoW },
     { "GetGlyphIndices", func_GetGlyphIndices },

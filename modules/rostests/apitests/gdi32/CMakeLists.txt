@@ -89,6 +89,7 @@ list(APPEND SOURCE
     GetCurrentObject.c
     GetDIBColorTable.c
     GetDIBits.c
+    GdiRealizationInfo.c
     GetFontFileInfo.c
     GetFontResourceInfoW.c
     GetGlyphIndices.c
