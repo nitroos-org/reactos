@@ -42,6 +42,7 @@ typedef struct tagDCE
 #define DCE_REDIR_TRIED     0x0004  /* tried by the frame timer in this round (DceRedirRetryAll) */
 #define DCE_REDIR_SCROLLED  0x0008  /* scrolled (ScrollDC, ScrollWindowEx) since it was got: its release is a scroll (redir.c) */
 #define DCE_REDIR_LOWER     0x0010  /* got by a thread of a lower integrity level than its window's process: mirrors into the window's surface when it has one */
+#define DCE_REDIR_ATTACH    0x0020  /* held when its window's top-level window got a record, and could not be bound to it then: bound when it can (DceRedirAttachHeld) */
 
 /* internal DCX flags, see psdk/winuser.h for the rest */
 #define DCX_DCEEMPTY        0x00000800

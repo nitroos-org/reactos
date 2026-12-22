@@ -10,6 +10,8 @@ VOID NTAPI UserRedirInit(VOID);
 PWND FASTCALL UserRedirRootFor(PWND Wnd);
 BOOL FASTCALL UserRedirSameDesktop(PWND Root);
 BOOL FASTCALL UserRedirMayReach(PWND Root);
+BOOL FASTCALL UserRedirMayReachFrom(struct _THREADINFO *pti, PWND Root);
+PVOID FASTCALL UserRedirFind(PWND Root);
 PVOID FASTCALL UserRedirGet(PWND Root);
 VOID FASTCALL UserRedirDetachWindow(PWND Wnd);
 VOID FASTCALL UserRedirLowerDraw(PWND Root);
@@ -45,5 +47,6 @@ BOOL FASTCALL UserRedirUpdateLayered(PWND Wnd, const RECTL *prcOld, HDC hdcSrc, 
 /* windc.c */
 VOID FASTCALL DceRedirUnbindAll(PVOID pvRedir);
 BOOL FASTCALL DceRedirAttachLow(PVOID pvRedir, PWND Root);
+VOID FASTCALL DceRedirAttachHeld(PVOID pvRedir);
 VOID FASTCALL DceRedirRebindAll(PVOID pvRedir, struct _SURFACE *psurf);
 VOID FASTCALL DceRedirRetryAll(_Inout_ PLONG plBudget);

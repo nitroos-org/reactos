@@ -401,13 +401,27 @@ BOOL
 FASTCALL
 UserRedirMayReach(PWND Root)
 {
-    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    return UserRedirMayReachFrom(PsGetCurrentThreadWin32Thread(), Root);
+}
 
-    if (!UserRedirSameDesktop(Root))
+/* The same for the thread pti (one that holds a DC of a window of Root: windc.c DceRedirAttachHeld) */
+BOOL
+FASTCALL
+UserRedirMayReachFrom(PTHREADINFO pti, PWND Root)
+{
+    if (!pti || !Root || !pti->rpdesk || pti->rpdesk != Root->head.rpdesk)
         return FALSE;
     if (pti->ppi == Root->head.pti->ppi)
         return TRUE;
     return RedirProcessLevel(pti->ppi->peProcess) >= RedirProcessLevel(Root->head.pti->ppi->peProcess);
+}
+
+/* The record the redirected top-level window Root has now, or NULL; none is made */
+PVOID
+FASTCALL
+UserRedirFind(PWND Root)
+{
+    return (gRedirOn && Root) ? UserGetProp(Root, AtomRedir, TRUE) : NULL;
 }
 
 /* Level 2: GDI drawing through a DC bound to the record shows nothing (windc.c gives it an empty visible region) */
@@ -804,6 +818,8 @@ UserRedirGet(PWND Root)
     /* DCs that threads of a lower level hold of this window (taken before it had a surface) copy what they draw into it */
     if (!DceRedirAttachLow(r, Root))
         RedirMarkLower(Root);
+    /* DCs that its windows hold from before it had a surface (an own DC taken while it was hidden) draw into it too */
+    DceRedirAttachHeld(r);
     return r;
 }
 
