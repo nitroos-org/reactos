@@ -281,6 +281,7 @@ extern void func_SentMessageCopyFailure(void);
 extern void func_SetActiveWindow(void);
 extern void func_SetCoalescableTimer(void);
 extern void func_SetCursorPos(void);
+extern void func_CallbackStateSendInput(void);
 extern void func_SetSystemCursor(void);
 extern void func_SetFocus(void);
 extern void func_SetFocusCallbacks(void);
@@ -642,6 +643,7 @@ const struct test winetest_testlist[] =
     { "SetActiveWindow", func_SetActiveWindow },
     { "SetCoalescableTimer", func_SetCoalescableTimer },
     { "SetCursorPos", func_SetCursorPos },
+    { "CallbackStateSendInput", func_CallbackStateSendInput },
     { "SetSystemCursor", func_SetSystemCursor },
     { "SetFocus", func_SetFocus },
     { "SetFocusCallbacks", func_SetFocusCallbacks },

@@ -250,6 +250,7 @@ list(APPEND SOURCE
     SetActiveWindow.c
     SetCoalescableTimer.c
     SetCursorPos.c
+    CallbackStateSendInput.c
     SetSystemCursor.c
     SetFocus.c
     SetFocusCallbacks.c
