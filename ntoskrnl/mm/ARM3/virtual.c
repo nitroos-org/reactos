@@ -4319,6 +4319,20 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
             (Vad->u2.VadFlags2.SecNoChange == 1) ||
             (Vad->StartingVpn == (MM_SHARED_USER_DATA_VA >> PAGE_SHIFT)))
         {
+            /*
+             * A view of a SEC_NO_CHANGE section takes a request for the protection it has (Windows 10 19045: success,
+             * the old protection is the current one) and nothing else: the request goes on and sets what is already
+             * there. A guard protection is refused here as before: the request would arm pages whose guard is gone.
+             */
+            if (!Vad->u.VadFlags.PrivateMemory &&
+                (Vad->u2.VadFlags2.SecNoChange == 1) &&
+                (Vad->StartingVpn != (MM_SHARED_USER_DATA_VA >> PAGE_SHIFT)) &&
+                !(ProtectionMask & MM_GUARDPAGE) &&
+                (ProtectionMask == Vad->u.VadFlags.Protection))
+            {
+                goto NoChangeSameProtection;
+            }
+
             /* Scalar arguments only: we hold the address space mutex here */
             DPRINT1("Trying to change protection of a NoChange VAD (private %u, base %p)\n",
                     (ULONG)Vad->u.VadFlags.PrivateMemory, (PVOID)StartingAddress);
@@ -4328,6 +4342,7 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
 
         /* PEB/TEB: fall through and perform the protection change */
     }
+NoChangeSameProtection:
 
     /* Is this section, or private memory? */
     if (Vad->u.VadFlags.PrivateMemory == 0)

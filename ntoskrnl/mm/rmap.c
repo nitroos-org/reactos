@@ -293,6 +293,15 @@ GetEntry:
             /* Check if we should write it back to the page file */
             SwapEntry = MmGetSavedSwapEntryPage(Page);
 
+            /*
+             * Without a paging file entry the page is the only copy of its data: write it even when the entry was
+             * clean. A copy-on-write copy is mapped clean, and stays so when it was only written through another
+             * mapping of the page or the write did not run again yet; letting it go would make the next fault map
+             * the shared page of the section with the protection of the copy.
+             */
+            if (SwapEntry == 0)
+                Dirty = TRUE;
+
             if ((SwapEntry == 0) && Dirty)
             {
                 /* We don't have a Swap entry, yet the page is dirty. Get one */

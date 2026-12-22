@@ -82,6 +82,12 @@ static KEVENT HalpDmaLock;
 static KSPIN_LOCK HalpDmaAdapterListLock;
 static LIST_ENTRY HalpDmaAdapterList;
 static PADAPTER_OBJECT HalpEisaAdapter[8];
+/* One page of system address space reserved at boot, and the partial MDL mapped into it: the copy
+ * between a transfer's buffer and its map buffers uses it when the buffer has no system mapping and
+ * none can be made (see HalpCopyBufferMap) */
+static PVOID HalpDmaReservedVa;
+static PMDL HalpDmaReservedMdl;
+static KSPIN_LOCK HalpDmaReservedLock;
 #endif
 static BOOLEAN HalpEisaDma;
 #ifndef _MINIHAL_
@@ -227,6 +233,17 @@ HalpInitDma(VOID)
     /* A synchronization event: each wait takes it, KeSetEvent hands it on */
     KeInitializeEvent(&HalpDmaLock, SynchronizationEvent, TRUE);
     HalpMasterAdapter = HalpDmaAllocateMasterAdapter(FALSE);
+
+    /* The reserved page for copies whose buffer cannot be mapped (HalpCopyBufferMap) */
+    KeInitializeSpinLock(&HalpDmaReservedLock);
+    HalpDmaReservedMdl = ExAllocatePoolWithTag(NonPagedPool, sizeof(MDL) + sizeof(PFN_NUMBER), TAG_DMA);
+    if (HalpDmaReservedMdl)
+    {
+        MmInitializeMdl(HalpDmaReservedMdl, NULL, PAGE_SIZE);
+        HalpDmaReservedVa = MmAllocateMappingAddress(PAGE_SIZE, TAG_DMA);
+    }
+    if (!HalpDmaReservedVa)
+        DPRINT1("No reserved page for DMA buffer copies\n");
 
     /*
      * Setup the HalDispatchTable callback for creating PnP DMA adapters. It's
@@ -2232,10 +2249,76 @@ HalpFreeMapRegisters(IN PADAPTER_OBJECT AdapterObject,
         HalpScheduleGrowRetry(AdapterObject);
 }
 
+/*
+ * The copy of HalpCopyBufferMap for a buffer that has no system mapping and gets none: one page at a
+ * time through the page reserved at boot, under its lock. A partial MDL describes the page, and
+ * MmMapLockedPagesWithReservedMapping maps it there; that needs no new system PTEs, so the copy
+ * cannot fail for lack of them. IRQL <= DISPATCH_LEVEL, like its callers.
+ */
+static
+VOID
+HalpCopyBufferMapReserved(IN PMDL Mdl,
+                          IN PROS_MAP_REGISTER_ENTRY MapRegisterBase,
+                          IN PVOID CurrentVa,
+                          IN ULONG Length,
+                          IN BOOLEAN WriteToDevice)
+{
+    static LONG Reported;
+    ULONG CurrentLength;
+    ULONG ByteOffset;
+    PUCHAR PageAddress;
+    KIRQL OldIrql;
+
+    if (!InterlockedExchange(&Reported, 1))
+        DPRINT1("DMA buffer copies go through the reserved page: the buffer cannot be mapped\n");
+
+    KeAcquireSpinLock(&HalpDmaReservedLock, &OldIrql);
+
+    while (Length > 0)
+    {
+        ByteOffset = BYTE_OFFSET(CurrentVa);
+        CurrentLength = PAGE_SIZE - ByteOffset;
+        if (CurrentLength > Length) CurrentLength = Length;
+
+        IoBuildPartialMdl(Mdl, HalpDmaReservedMdl, CurrentVa, CurrentLength);
+        PageAddress = MmMapLockedPagesWithReservedMapping(HalpDmaReservedVa,
+                                                          TAG_DMA,
+                                                          HalpDmaReservedMdl,
+                                                          MmCached);
+        /* One page is reserved and a part of one page is mapped */
+        ASSERT(PageAddress != NULL);
+
+        if (WriteToDevice)
+        {
+            RtlCopyMemory((PVOID)((ULONG_PTR)MapRegisterBase->VirtualAddress + ByteOffset),
+                          PageAddress,
+                          CurrentLength);
+        }
+        else
+        {
+            RtlCopyMemory(PageAddress,
+                          (PVOID)((ULONG_PTR)MapRegisterBase->VirtualAddress + ByteOffset),
+                          CurrentLength);
+        }
+
+        MmUnmapReservedMapping(HalpDmaReservedVa, TAG_DMA, HalpDmaReservedMdl);
+
+        Length -= CurrentLength;
+        CurrentVa = (PUCHAR)CurrentVa + CurrentLength;
+        MapRegisterBase++;
+    }
+
+    KeReleaseSpinLock(&HalpDmaReservedLock, OldIrql);
+}
+
 /**
  * @name HalpCopyBufferMap
  *
  * Helper function for copying data from/to map register buffers.
+ *
+ * The copy cannot fail: IoMapTransfer returns an address and IoFlushAdapterBuffers runs after the
+ * device has transferred the data, so neither can give an error back. If the buffer has no system
+ * mapping and none can be made (system PTEs used up), it copies through the page reserved at boot.
  *
  * @see IoFlushAdapterBuffers, IoMapTransfer
  */
@@ -2255,11 +2338,14 @@ HalpCopyBufferMap(IN PMDL Mdl,
     VirtualAddress = MmGetSystemAddressForMdlSafe(Mdl, HighPagePriority);
     if (!VirtualAddress)
     {
-        /*
-         * NOTE: On real NT a mechanism with reserved pages is implemented
-         * to handle this case in a slow, but graceful non-fatal way.
-         */
-         KeBugCheckEx(HAL_MEMORY_ALLOCATION, PAGE_SIZE, 0, (ULONG_PTR)__FILE__, 0);
+        if (HalpDmaReservedVa)
+        {
+            HalpCopyBufferMapReserved(Mdl, MapRegisterBase, CurrentVa, Length, WriteToDevice);
+            return;
+        }
+
+        /* Only if the page could not be reserved at boot */
+        KeBugCheckEx(HAL_MEMORY_ALLOCATION, PAGE_SIZE, 0, (ULONG_PTR)__FILE__, 0);
     }
 
     CurrentAddress = (ULONG_PTR)VirtualAddress +

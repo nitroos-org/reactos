@@ -370,6 +370,7 @@ list(APPEND SOURCE
     WaitQuantum.c
     WerFlags.c
     WorkingSetQuota.c
+    WriteCopyView.c
     WerRegisterMemoryFile.c
     WerRuntimeExceptionModule.c
     WideCharToMultiByte.c
