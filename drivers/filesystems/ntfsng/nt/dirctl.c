@@ -763,13 +763,13 @@ NTSTATUS NgDirectoryControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             Stack->Parameters.NotifyDirectoryEx.DirectoryNotifyInformationClass != DirectoryNotifyExtendedInformation)
             return STATUS_INVALID_PARAMETER;
         /* FsRtl keeps the IRP and completes it when a reported change matches the filter.  It reads the
-         * directory's name whenever a change is reported: the handle's own path (no allocation per
+         * directory's name whenever a change is reported: the handle's own LongPath (no allocation per
          * registration), which a rename replaces under NotifyPathLock (info.c NgRetitleCcb). */
         KeAcquireGuardedMutex(&Vcb->FcbListLock);
         if (!Ccb->NotifyPath.Buffer)
         {
             NgLockNotifyPath(Vcb);
-            Ccb->NotifyPath = Ccb->Path;
+            Ccb->NotifyPath = Ccb->LongPath;
             NgUnlockNotifyPath(Vcb);
         }
         KeReleaseGuardedMutex(&Vcb->FcbListLock);
