@@ -8,6 +8,7 @@
 /* INCLUDES *******************************************************************/
 
 #include "ksecdd.h"
+#include <winerror.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -30,7 +31,7 @@ AcceptSecurityContext(
     _Out_opt_ PTimeStamp ptsExpiry)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 SECURITY_STATUS
@@ -47,7 +48,7 @@ AcquireCredentialsHandleW(
     _Out_opt_ PTimeStamp ptsExpiry)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 SECURITY_STATUS
@@ -63,7 +64,7 @@ AddCredentialsW(
     _Out_opt_ PTimeStamp ptsExpiry)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 SECURITY_STATUS
@@ -73,7 +74,7 @@ ApplyControlToken(
     _In_ PSecBufferDesc pInput)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 VOID
@@ -89,7 +90,7 @@ DeleteSecurityContext(
     _In_ PCtxtHandle phContext)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 VOID
@@ -113,7 +114,7 @@ EnumerateSecurityPackagesW(
     _Deref_out_ PSecPkgInfoW* ppPackageInfo)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 SECURITY_STATUS
@@ -125,7 +126,7 @@ ExportSecurityContext(
     _Out_ PVOID* pToken)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 SECURITY_STATUS
@@ -134,7 +135,7 @@ FreeContextBuffer(
     _Inout_ PVOID pvContextBuffer)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 SECURITY_STATUS
@@ -143,7 +144,7 @@ FreeCredentialsHandle(
     _In_ PCredHandle phCredential)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 VOID
@@ -178,7 +179,7 @@ ImpersonateSecurityContext(
     _In_ PCtxtHandle phContext)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 SECURITY_STATUS
@@ -190,7 +191,7 @@ ImportSecurityContextW(
     _Out_ PCtxtHandle phContext)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 SECURITY_STATUS
@@ -210,7 +211,7 @@ InitializeSecurityContextW(
     _Out_opt_ PTimeStamp ptsExpiry)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 PSecurityFunctionTableW
@@ -259,7 +260,7 @@ MakeSignature(
     _In_ ULONG MessageSeqNo)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 VOID
@@ -277,7 +278,7 @@ QueryContextAttributesW(
     _Out_ PVOID pBuffer)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 SECURITY_STATUS
@@ -288,7 +289,7 @@ QueryCredentialsAttributesW(
     _Inout_ PVOID pBuffer)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 SECURITY_STATUS
@@ -298,7 +299,7 @@ QuerySecurityContextToken(
     _Out_ PVOID* Token)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 SECURITY_STATUS
@@ -308,7 +309,7 @@ QuerySecurityPackageInfoW(
     _Deref_out_ PSecPkgInfoW *ppPackageInfo)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 SECURITY_STATUS
@@ -317,7 +318,7 @@ RevertSecurityContext(
     _In_ PCtxtHandle phContext)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 VOID
@@ -338,7 +339,7 @@ SecLookupAccountName(
     _Inout_opt_ PUNICODE_STRING ReferencedDomain)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 NTSTATUS
@@ -352,7 +353,7 @@ SecLookupAccountSid(
     _Out_ PSID_NAME_USE NameUse)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 NTSTATUS
@@ -364,7 +365,7 @@ SecLookupWellKnownSid(
     _Inout_opt_ PULONG SidSize)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 NTSTATUS
@@ -380,7 +381,7 @@ SecMakeSPN(
     _In_ BOOLEAN Allocate)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 NTSTATUS
@@ -397,7 +398,7 @@ SecMakeSPNEx(
     _In_ BOOLEAN Allocate)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 VOID
@@ -422,5 +423,5 @@ VerifySignature(
     _Out_ PULONG pfQOP)
 {
     UNIMPLEMENTED_DBGBREAK();
-    return 0;
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
