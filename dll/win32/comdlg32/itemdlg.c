@@ -4044,6 +4044,28 @@ static HRESULT link_target_matches_filter(LPCWSTR link_path, LPCWSTR filter)
     return result;
 }
 
+/* a file or folder that is both hidden and system, while the shell's setting does not show such items */
+static BOOL is_super_hidden(IShellItem *item)
+{
+    SHELLSTATE state;
+    LPWSTR path;
+    DWORD attributes = 0;
+
+    if(FAILED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path)))
+        return FALSE;
+    /* a drive has these attributes and is listed all the same */
+    if(!PathIsRootW(path))
+        attributes = GetFileAttributesW(path);
+    CoTaskMemFree(path);
+
+    if(attributes == INVALID_FILE_ATTRIBUTES ||
+       (attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))
+        return FALSE;
+
+    SHGetSetSettings(&state, SSF_SHOWSUPERHIDDEN, FALSE);
+    return !state.fShowSuperHidden;
+}
+
 static HRESULT WINAPI ICommDlgBrowser3_fnIncludeObject(ICommDlgBrowser3 *iface,
                                                        IShellView *shv, LPCITEMIDLIST pidl)
 {
@@ -4055,7 +4077,7 @@ static HRESULT WINAPI ICommDlgBrowser3_fnIncludeObject(ICommDlgBrowser3 *iface,
     ULONG attr;
     TRACE("%p (%p, %p)\n", This, shv, pidl);
 
-    if(!This->current_filter && !(This->options & FOS_PICKFOLDERS))
+    if(!This->current_filter && !(This->options & (FOS_PICKFOLDERS | FOS_FORCESHOWHIDDEN)))
         return S_OK;
 
     hr = SHGetIDListFromObject((IUnknown*)shv, &parent_pidl);
@@ -4069,6 +4091,21 @@ static HRESULT WINAPI ICommDlgBrowser3_fnIncludeObject(ICommDlgBrowser3 *iface,
     if(FAILED(hr))
     {
         ERR("Failed to get shellitem (%08lx).\n", hr);
+        return S_OK;
+    }
+
+    /* FOS_FORCESHOWHIDDEN has the view enumerate hidden and system files (GetViewFlags); a file that is both
+       is still not listed while the shell's setting does not show such files */
+    if((This->options & FOS_FORCESHOWHIDDEN) && is_super_hidden(psi))
+    {
+        IShellItem_Release(psi);
+        return S_FALSE;
+    }
+
+    /* no file type to match */
+    if(!This->current_filter && !(This->options & FOS_PICKFOLDERS))
+    {
+        IShellItem_Release(psi);
         return S_OK;
     }
 
@@ -4131,8 +4168,11 @@ static HRESULT WINAPI ICommDlgBrowser3_fnGetDefaultMenuText(ICommDlgBrowser3 *if
 static HRESULT WINAPI ICommDlgBrowser3_fnGetViewFlags(ICommDlgBrowser3 *iface, DWORD *pdwFlags)
 {
     FileDialogImpl *This = impl_from_ICommDlgBrowser3(iface);
-    FIXME("Stub: %p (%p)\n", This, pdwFlags);
-    return E_NOTIMPL;
+    TRACE("%p (%p)\n", This, pdwFlags);
+
+    /* hidden and system files are listed with FOS_FORCESHOWHIDDEN, else as the shell's setting says */
+    *pdwFlags = (This->options & FOS_FORCESHOWHIDDEN) ? CDB2GVF_SHOWALLFILES : 0;
+    return S_OK;
 }
 
 static HRESULT WINAPI ICommDlgBrowser3_fnOnColumnClicked(ICommDlgBrowser3 *iface,
