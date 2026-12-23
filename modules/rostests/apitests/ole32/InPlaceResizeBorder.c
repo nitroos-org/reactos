@@ -10,7 +10,7 @@
  *
  * The remote form of the call names the interface of the window, and the caller chooses that name. The last cases hand
  * a call with a wrong name to the stub: the object may only ever get the IOleInPlaceUIWindow of the window, or no call.
- * What Windows returns for such a call is not known (traced).
+ * Windows makes no call and returns E_NOINTERFACE for all the wrong names (traced, not required).
  */
 
 #define COBJMACROS
@@ -188,6 +188,22 @@ static DWORD WINAPI ServerThread(LPVOID pParam)
         DispatchMessageW(&Msg);
     CoUninitialize();
     return 0;
+}
+
+/* The thread that ends releases what it still has of the windows, which are objects of this apartment: answer its calls */
+static BOOL WaitForThread(HANDLE hThread, DWORD dwTimeout)
+{
+    DWORD dwStart = GetTickCount(), dwElapsed;
+    MSG Msg;
+
+    while ((dwElapsed = GetTickCount() - dwStart) < dwTimeout)
+    {
+        if (MsgWaitForMultipleObjects(1, &hThread, FALSE, dwTimeout - dwElapsed, QS_ALLINPUT) == WAIT_OBJECT_0)
+            return TRUE;
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&Msg);
+    }
+    return FALSE;
 }
 
 static VOID Reset(BOOL bFrame, HRESULT hrAnswer, BOOL bOnlyRecord)
@@ -432,7 +448,7 @@ START_TEST(InPlaceResizeBorder)
         IOleInPlaceActiveObject_Release(pProxy);
     }
     PostThreadMessageW(dwThread, WM_QUIT, 0, 0);
-    ok(WaitForSingleObject(hThread, 10000) == WAIT_OBJECT_0, "The thread did not end\n");
+    ok(WaitForThread(hThread, 10000), "The thread did not end\n");
     CloseHandle(hThread);
     CloseHandle(g_hReady);
 
