@@ -5464,10 +5464,12 @@ VOID MENU_TrackMouseMenuBar( PWND pWnd, ULONG ht, POINT pt)
 {
     PMENU pMenu = (ht == HTSYSMENU) ? IntGetSystemMenu(pWnd, FALSE) : IntGetMenu( UserHMGetHandle(pWnd) ); // See 74276 and CORE-12801
     UINT wFlags = TPM_BUTTONDOWN | TPM_LEFTALIGN | TPM_LEFTBUTTON | TPM_VERTICAL;
-    USER_REFERENCE_ENTRY MenuRef;
+    USER_REFERENCE_ENTRY MenuRef, WndRef;
 
     TRACE("wnd=%p ht=0x%04x (%ld,%ld)\n", pWnd, ht, pt.x, pt.y);
 
+    /* The window is held for the whole function: the notifications of the tracking can destroy it */
+    UserRefObjectCo(pWnd, &WndRef);
     if (pWnd->ExStyle & WS_EX_LAYOUTRTL) wFlags |= TPM_LAYOUTRTL;
     if (VerifyMenu(pMenu))
     {
@@ -5490,6 +5492,7 @@ VOID MENU_TrackMouseMenuBar( PWND pWnd, ULONG ht, POINT pt)
             MENU_DropTrackingState();
         MENU_ExitTracking(pWnd, FALSE, wFlags);
     }
+    UserDerefObjectCo(pWnd);
 }
 
 /***********************************************************************
