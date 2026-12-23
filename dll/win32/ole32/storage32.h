@@ -107,6 +107,11 @@ static const ULONG DIRENTRY_NULL             = 0xFFFFFFFF;
  */
 #define STGTY_ROOT 0x05
 
+/*
+ * type of an entry that is not allocated
+ */
+#define STGTY_INVALID 0x00
+
 #define COUNT_BBDEPOTINHEADER    109
 
 /* FIXME: This value is stored in the header, but we hard-code it to 0x1000. */

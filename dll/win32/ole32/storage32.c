@@ -1406,8 +1406,8 @@ static void visit_map_free(struct visit_map *map)
   map->bits = NULL;
 }
 
-/* The allocator of entries (StorageImpl_CreateDirEntry) takes a slot whose name length is 0 as free. A walk uses the
-   same rule: an entry that reads as free is not part of a tree, and a walk that reaches one stops before it steps from it. */
+/* An entry with a name length of 0 reads as free: it is not part of a tree, and a walk that reaches one stops before
+   it steps from it. The allocator of entries (StorageImpl_CreateDirEntry) is stricter and also wants no type. */
 static BOOL dir_entry_reads_free(const DirEntry *data)
 {
   return data->sizeOfNameString == 0;
@@ -3602,7 +3602,12 @@ static HRESULT StorageImpl_CreateDirEntry(
         OFFSET_PS_NAMELENGTH,
         &sizeOfNameString);
 
-      if (sizeOfNameString == 0)
+      /*
+       * A free slot has no name and no type: DestroyDirEntry zeroes all of
+       * it. A damaged file may hold an entry in use with a name length of 0;
+       * the tree may name it, so it is not handed out.
+       */
+      if (sizeOfNameString == 0 && currentData[OFFSET_PS_STGTYPE] == STGTY_INVALID)
       {
         /*
          * The entry exists and is available, we found it.
