@@ -1291,9 +1291,10 @@ IntGetNextHookToCall(PHOOK Hook)
     return next;
 }
 
-/* A hook of a module that was unhooked while it is still held (a debug hook procedure, run without the user lock,
-   can unhook the hook it is asked about) is not called any more: the name of its module is gone with the unhook, so
-   the procedure cannot be found in the process that would run it. A hook without a module is still called. */
+/* A hook of a module that was unhooked while it is still held, and has no module name, is not called: the procedure
+   could not be found in the process that would run it. The name stays with the hook until its object is freed
+   (IntHookFreeObjectData), so an unhooked hook that is still held is called as before its unhook; this only keeps a
+   hook whose module came without a name from being sent to user mode. */
 BOOL
 FASTCALL
 IntHookModuleGone(PHOOK Hook)
@@ -1424,6 +1425,20 @@ IntHookModuleUnused(PDESKTOP pdesk, PUNICODE_STRING Name)
     }
 }
 
+/* The object of a hook is freed (its last reference is gone; object.c): what it still owns goes with it */
+VOID
+FASTCALL
+IntHookFreeObjectData(PHOOK Hook)
+{
+    if (Hook->ModuleName.Buffer)
+    {
+       ExFreePoolWithTag(Hook->ModuleName.Buffer, TAG_HOOK);
+       Hook->ModuleName.Buffer = NULL;
+       Hook->ModuleName.Length = 0;
+       Hook->ModuleName.MaximumLength = 0;
+    }
+}
+
 /* Free a hook, removing it from its chain */
 static
 VOID
@@ -1446,15 +1461,12 @@ IntFreeHook(PHOOK Hook)
     Hook->flags |= HOOK_FLAG_REMOVED;
 
     RemoveEntryList(&Hook->Chain);
-    if (Hook->ModuleName.Buffer)
-    {
-       if (Hook->ihmod)
-          IntHookModuleUnused(Hook->ptiHooked ? Hook->ptiHooked->rpdesk : Hook->rpdesk, &Hook->ModuleName);
-       ExFreePoolWithTag(Hook->ModuleName.Buffer, TAG_HOOK);
-       Hook->ModuleName.Buffer = NULL;
-       Hook->ModuleName.Length = 0;
-       Hook->ModuleName.MaximumLength = 0;
-    }
+    /* The name of the module stays with the hook until the object is freed (IntHookFreeObjectData): a call that holds
+       the hook (a WH_DEBUG procedure unhooked it while it was being called for, a CallNextHookEx walk) still calls it,
+       and the process that runs it loads the module by this name. Unlinked and marked removed, the hook no longer
+       counts as a user of the module. */
+    if (Hook->ModuleName.Buffer && Hook->ihmod)
+       IntHookModuleUnused(Hook->ptiHooked ? Hook->ptiHooked->rpdesk : Hook->rpdesk, &Hook->ModuleName);
     if (Hook->InstallerSid)
     {
        ExFreePoolWithTag(Hook->InstallerSid, TAG_HOOK);
