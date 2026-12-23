@@ -116,6 +116,7 @@ list(APPEND SOURCE
     GradientFill.c
     LPtoDP.c
     LineDashDirection.c
+    LineDashGaps.c
     LineHugeCoords.c
     LineToMetafileDC.c
     MaskBlt.c

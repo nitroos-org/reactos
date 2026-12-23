@@ -16,6 +16,18 @@ extern HSEMAPHORE hsemDriverMgmt;
 
 /* Line functions */
 
+BOOL
+FASTCALL
+IntGdiStyledLineTo(
+    _In_ PDC dc,
+    _In_ SURFACE *psurf,
+    _In_ LONG x1,
+    _In_ LONG y1,
+    _In_ LONG x2,
+    _In_ LONG y2,
+    _In_ RECTL *prcBounds,
+    _Inout_ ULONGLONG *pStylePos);
+
 BOOL FASTCALL
 IntGdiLineTo(DC  *dc,
              int XEnd,

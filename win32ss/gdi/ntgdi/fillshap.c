@@ -772,7 +772,6 @@ IntRectangle(PDC dc,
     PBRUSH pbrLine, pbrFill;
     BOOL       ret = FALSE; // Default to failure
     RECTL      DestRect;
-    MIX        Mix;
     PDC_ATTR pdcattr;
     POINTL BrushOrigin;
     PPATH pPath;
@@ -928,34 +927,17 @@ IntRectangle(PDC dc,
         }
         else
         {
-            Mix = ROP2_TO_MIX(pdcattr->jROP2);
-            ret = ret && IntEngLineTo(&psurf->SurfObj,
-                                      (CLIPOBJ *)&dc->co,
-                                      &dc->eboLine.BrushObject,
-                                      DestRect.left, DestRect.top, DestRect.right, DestRect.top,
-                                      &DestRect, // Bounding rectangle
-                                      Mix);
+            /* One pattern around the box: from the top right corner to the left, then down, to the right, and up */
+            ULONGLONG ullPos = 0;
 
-            ret = ret && IntEngLineTo(&psurf->SurfObj,
-                                      (CLIPOBJ *)&dc->co,
-                                      &dc->eboLine.BrushObject,
-                                      DestRect.right, DestRect.top, DestRect.right, DestRect.bottom,
-                                      &DestRect, // Bounding rectangle
-                                      Mix);
-
-            ret = ret && IntEngLineTo(&psurf->SurfObj,
-                                      (CLIPOBJ *)&dc->co,
-                                      &dc->eboLine.BrushObject,
-                                      DestRect.right, DestRect.bottom, DestRect.left, DestRect.bottom,
-                                      &DestRect, // Bounding rectangle
-                                      Mix);
-
-            ret = ret && IntEngLineTo(&psurf->SurfObj,
-                                      (CLIPOBJ *)&dc->co,
-                                      &dc->eboLine.BrushObject,
-                                      DestRect.left, DestRect.bottom, DestRect.left, DestRect.top,
-                                      &DestRect, // Bounding rectangle
-                                      Mix);
+            ret = ret && IntGdiStyledLineTo(dc, psurf, DestRect.right, DestRect.top, DestRect.left, DestRect.top,
+                                            &DestRect, &ullPos);
+            ret = ret && IntGdiStyledLineTo(dc, psurf, DestRect.left, DestRect.top, DestRect.left, DestRect.bottom,
+                                            &DestRect, &ullPos);
+            ret = ret && IntGdiStyledLineTo(dc, psurf, DestRect.left, DestRect.bottom, DestRect.right, DestRect.bottom,
+                                            &DestRect, &ullPos);
+            ret = ret && IntGdiStyledLineTo(dc, psurf, DestRect.right, DestRect.bottom, DestRect.right, DestRect.top,
+                                            &DestRect, &ullPos);
         }
     }
 

@@ -149,6 +149,44 @@ IntGetCurrentPositionEx(PDC dc, LPPOINT pt)
     }
 }
 
+/*
+ * One line of the current pen between device points. A pen made by CreatePen with a dash pattern paints the gaps of the
+ * pattern in the background colour while the background mode is OPAQUE. *pStylePos is where the pattern is: the lines of one
+ * Polyline or Rectangle, and LineTo after LineTo, go on with it.
+ */
+BOOL
+FASTCALL
+IntGdiStyledLineTo(
+    _In_ PDC dc,
+    _In_ SURFACE *psurf,
+    _In_ LONG x1,
+    _In_ LONG y1,
+    _In_ LONG x2,
+    _In_ LONG y2,
+    _In_ RECTL *prcBounds,
+    _Inout_ ULONGLONG *pStylePos)
+{
+    PDC_ATTR pdcattr = dc->pdcattr;
+    PBRUSH pbrLine = dc->dclevel.pbrLine;
+    BOOLEAN bGaps = FALSE;
+
+    if (pbrLine->dwStyleCount != 0 && (pbrLine->flAttrs & BR_IS_OLDSTYLEPEN) && pdcattr->jBkMode == OPAQUE)
+    {
+        DC_vUpdateBackgroundBrush(dc);
+        bGaps = TRUE;
+    }
+
+    return IntEngLineToStyled(&psurf->SurfObj,
+                              (CLIPOBJ *)&dc->co,
+                              &dc->eboLine.BrushObject,
+                              x1, y1, x2, y2,
+                              prcBounds,
+                              ROP2_TO_MIX(pdcattr->jROP2),
+                              pStylePos,
+                              dc->eboBackground.BrushObject.iSolidColor,
+                              bGaps);
+}
+
 BOOL FASTCALL
 IntGdiLineTo(DC  *dc,
              int XEnd,
@@ -261,13 +299,11 @@ IntGdiLineTo(DC  *dc,
             else
             {
                 DC_vRedirAddPoints(dc, (PPOINTL)Points, 2);
-                Ret = IntEngLineTo(&psurf->SurfObj,
-                                   (CLIPOBJ *)&dc->co,
-                                   &dc->eboLine.BrushObject,
-                                   Points[0].x, Points[0].y,
-                                   Points[1].x, Points[1].y,
-                                   &Bounds,
-                                   ROP2_TO_MIX(pdcattr->jROP2));
+                /* A MoveTo started the pattern again; the lines after it go on with it */
+                if (pdcattr->ulDirty_ & DIRTY_STYLESTATE)
+                    dc->ullStylePos = 0;
+                Ret = IntGdiStyledLineTo(dc, psurf, Points[0].x, Points[0].y, Points[1].x, Points[1].y,
+                                         &Bounds, &dc->ullStylePos);
             }
         }
     }
@@ -360,7 +396,6 @@ IntGdiPolyline(DC      *dc,
     LPPOINT Points;
     BOOL Ret = TRUE;
     LONG i;
-    PDC_ATTR pdcattr = dc->pdcattr;
     PPATH pPath;
     BOOL bPathOk;
     RECTL rclOuter;
@@ -453,12 +488,24 @@ IntGdiPolyline(DC      *dc,
             else
             {
                 DC_vRedirAddPoints(dc, (PPOINTL)Points, Count);
-                Ret = IntEngPolyline(&psurf->SurfObj,
-                                     (CLIPOBJ *)&dc->co,
-                                     &dc->eboLine.BrushObject,
-                                     Points,
-                                     Count,
-                                     ROP2_TO_MIX(pdcattr->jROP2));
+                /* The lines of a Polyline are one pattern, from its first point */
+                {
+                    ULONGLONG ullPos = 0;
+                    RECTL rcSeg;
+
+                    Ret = FALSE;
+                    for (i = 1; i < Count; i++)
+                    {
+                        rcSeg.left = min(Points[i-1].x, Points[i].x);
+                        rcSeg.top = min(Points[i-1].y, Points[i].y);
+                        rcSeg.right = max(Points[i-1].x, Points[i].x);
+                        rcSeg.bottom = max(Points[i-1].y, Points[i].y);
+                        Ret = IntGdiStyledLineTo(dc, psurf, Points[i-1].x, Points[i-1].y, Points[i].x, Points[i].y,
+                                                 &rcSeg, &ullPos);
+                        if (!Ret)
+                            break;
+                    }
+                }
             }
             EngFreeMem(Points);
         }
