@@ -116,6 +116,7 @@ list(APPEND SOURCE
     GetWindowPlacement.c
     GW_ENABLEDPOPUP.c
     Handle32.c
+    HighStringAddress.c
     HandleQuota.c
     UserHandleTable.c
     HookInputBatch.c

@@ -41,6 +41,7 @@ extern void func_ApiSetQueryApiSetPresence(void);
 extern void func_CrtSecure(void);
 extern void func_LdrEnumResources(void);
 extern void func_LdrFindResource_U(void);
+extern void func_LdrResourceNameAddress(void);
 extern void func_LdrGetDllHandleEx(void);
 extern void func_LdrLoadDll(void);
 extern void func_KUserBuildNumber(void);
@@ -405,6 +406,7 @@ const struct test winetest_testlist[] =
     { "CrtSecure",                      func_CrtSecure },
     { "LdrEnumResources",               func_LdrEnumResources },
     { "LdrFindResource_U",              func_LdrFindResource_U },
+    { "LdrResourceNameAddress",         func_LdrResourceNameAddress },
     { "LdrGetDllHandleEx",             func_LdrGetDllHandleEx },
     { "LdrLoadDll",                     func_LdrLoadDll },
     { "KUserBuildNumber",              func_KUserBuildNumber },
