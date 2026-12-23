@@ -143,6 +143,7 @@ extern void func_RegionWorldTransform(void);
 extern void func_RealizePalette(void);
 extern void func_RemoveFontResourceEx(void);
 extern void func_SelectBitmapOwner(void);
+extern void func_SelectClipRgnWindow(void);
 extern void func_SelectObject(void);
 extern void func_SetBoundsRect(void);
 extern void func_SetBrushOrgEx(void);
@@ -315,6 +316,7 @@ const struct test winetest_testlist[] =
     { "RealizePalette", func_RealizePalette },
     { "RemoveFontResourceEx", func_RemoveFontResourceEx },
     { "SelectBitmapOwner", func_SelectBitmapOwner },
+    { "SelectClipRgnWindow", func_SelectClipRgnWindow },
     { "SelectObject", func_SelectObject },
     { "SetBoundsRect", func_SetBoundsRect },
     { "SetBrushOrgEx", func_SetBrushOrgEx },
