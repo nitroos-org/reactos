@@ -19,6 +19,12 @@
  *  - LineTo goes on with the pattern of the line before it; a MoveTo starts it again at its point.
  *  - Polyline goes on with the pattern over its segments. Rectangle (null brush) draws its outline from the top right
  *    corner to the left, down, to the right and up, as one pattern.
+ *  - Polyline and PolylineTo go on with the pattern of the lines before them (a MoveTo started it again) and use up the
+ *    pattern for the lines after them, also when they do not move the current position. A Polygon draws its edges as one
+ *    pattern that starts at its first point, whatever lines came before it. The fill of a Rectangle with a dashed pen
+ *    lies inside the outline: the gaps of the outline show the background colour of the DC (opaque mode) or the surface.
+ * The 16 and 8 bpp lines assert only that the gap pixel gets the background colour there too (the pattern positions are
+ * those of the measured lines).
  */
 #define DIM 128
 #define AX 64
@@ -26,6 +32,8 @@
 #define PENCOLOR RGB(200, 100, 50)
 #define BKCOLOR RGB(32, 64, 160)
 #define BACKGROUND 0x00707070
+#define FILLCOLOR RGB(10, 200, 10)
+#define FILLCOLORVALUE 0x000AC80A
 
 typedef struct
 {
@@ -393,6 +401,37 @@ static const CASE g_cases[] =
         "15P -25,-15P -24,-15P -23,-15P -22,-15P -21,-15P -20,-15P -19,-15P -18,-15P -14,-15P -13,-15P -1"
         "2,-15P -11,-15P -10,-15P -9,-15P -8,-15P -7,-15P -6,-15P -2,-15P -1,-15P 0,-15P 1,-15P 2,-15P 3,"
         "-15P 4,-15P 5,-15P" },
+    { 4, 0, 0, 0, 0, 0, 0, 0,
+        "LineTo, PolylineTo, LineTo DASH OPAQUE",
+        "0,0P 1,0P 2,0P 3,0P 4,0P 5,0P 6,0P 7,0P 8,0P 9,0P 10,0P 11,0P 12,0P 13,0P 14,0P 15,0P 16,0P 17,0"
+        "P 18,0B 19,0B 20,0B 35,0P 36,0P 21,1B 22,1B 34,1P 37,1P 38,1P 23,2B 24,2P 33,2P 39,2P 40,2P 41,2"
+        "B 25,3P 32,3P 42,3B 43,3B 26,4P 27,4P 32,4P 44,4B 45,4B 46,4B 28,5P 29,5P 31,5P 47,5P 48,5P 30,6"
+        "P 49,6P 50,6P 51,6P 52,7P 53,7P 54,8P 55,8P 56,8P 57,9P 58,9P 59,10P" },
+    { 5, 0, 0, 0, 0, 0, 0, 0,
+        "Polyline, LineTo DASH (the Polyline uses up the pattern) OPAQUE",
+        "0,0P 1,0P 20,0P 2,1B 3,1B 4,1B 21,1P 22,1P 34,1P 5,2B 6,2B 7,2B 23,2P 24,2P 33,2P 8,3P 9,3P 10,3"
+        "P 25,3P 32,3P 11,4P 12,4P 13,4P 26,4P 27,4P 32,4P 14,5P 15,5P 16,5P 28,5P 29,5P 31,5P 17,6P 18,6"
+        "P 19,6P 30,6P 20,7P 21,7P 22,7P 23,8P 24,8P 25,8P 26,9B 27,9B 28,9B 29,10B 30,10B 31,10B 32,11P "
+        "33,11P 34,11P 35,12P 36,12P 37,12P 38,13P 39,13P 40,13P 41,14P 42,14P 43,14P 44,15P 45,15P 46,15"
+        "P 47,16P 48,16P 49,16P 50,17B 51,17B 52,17B 53,18B 54,18B 55,18B 56,19P 57,19P 58,19P 59,20P" },
+    { 6, 0, 0, 0, 0, 0, 0, 0,
+        "Polygon DASH OPAQUE (one pattern)",
+        "0,0P 1,0P 2,0P 3,0P 1,1B 4,1P 5,1P 6,1P 7,1P 8,1P 9,1P 10,1P 1,2B 11,2P 12,2P 13,2P 14,2P 15,2P "
+        "16,2P 2,3B 17,3P 18,3B 19,3B 20,3B 21,3B 22,3B 23,3B 2,4B 24,4P 25,4P 26,4P 27,4P 28,4P 29,4P 30"
+        ",4P 3,5P 31,5P 32,5P 33,5P 34,5P 35,5P 36,5P 3,6P 37,6P 38,6P 39,6P 40,6P 4,7P 39,7P 4,8P 38,8B "
+        "5,9P 37,9B 5,10P 36,10B 6,11P 35,11B 6,12P 34,12B 7,13P 33,13B 7,14P 32,14P 8,15P 31,15P 9,16P 3"
+        "0,16P 9,17P 29,17P 10,18P 28,18P 10,19P 27,19P 11,20P 26,20P 11,21P 25,21P 12,22P 24,22P 12,23B "
+        "23,23P 13,24B 22,24P 13,25B 21,25P 14,26B 20,26P 14,27B 19,27P 15,28B 18,28P 15,29P 17,29P 16,30"
+        "P" },
+    { 7, 0, 0, 0, 0, 0, 0, 0,
+        "LineTo, Polygon DASH OPAQUE (the polygon starts the pattern again)",
+        "0,0P 1,0P 2,0P 3,0P 4,0P 5,0P 6,0P 7,0P 8,0P 9,0P 10,0P 11,0P 12,0P 1,1B 4,1P 5,1P 6,1P 7,1P 8,1"
+        "P 9,1P 10,1P 1,2B 11,2P 12,2P 13,2P 14,2P 15,2P 16,2P 2,3B 17,3P 18,3B 19,3B 20,3B 21,3B 22,3B 2"
+        "3,3B 2,4B 24,4P 25,4P 26,4P 27,4P 28,4P 29,4P 30,4P 3,5P 31,5P 32,5P 33,5P 34,5P 35,5P 36,5P 3,6"
+        "P 37,6P 38,6P 39,6P 40,6P 4,7P 39,7P 4,8P 38,8B 5,9P 37,9B 5,10P 36,10B 6,11P 35,11B 6,12P 34,12"
+        "B 7,13P 33,13B 7,14P 32,14P 8,15P 31,15P 9,16P 30,16P 9,17P 29,17P 10,18P 28,18P 10,19P 27,19P 1"
+        "1,20P 26,20P 11,21P 25,21P 12,22P 24,22P 12,23B 23,23P 13,24B 22,24P 13,25B 21,25P 14,26B 20,26P"
+        " 14,27B 19,27P 15,28B 18,28P 15,29P 17,29P 16,30P" },
 };
 
 static DWORD *g_bits;
@@ -439,6 +478,92 @@ static void Describe(char *buf, size_t size)
             len += n;
         }
     }
+}
+
+/* One dashed line in a DIB section of 16 bpp (5-5-5) or 8 bpp (a colour table with the three colours): a pen pixel and a gap
+   pixel of the line, the gap in the background colour of the DC */
+static void TestGapDepth(int bpp)
+{
+    struct
+    {
+        BITMAPINFOHEADER bmih;
+        RGBQUAD colors[4];
+    } bmi;
+    HDC sdc = GetDC(NULL), dc;
+    HBITMAP bm, oldbm;
+    BYTE *bits = NULL;
+    HPEN pen, oldpen;
+    int x, y, stride;
+    DWORD penpix, gappix, bkpix;
+
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmih.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmih.biWidth = DIM;
+    bmi.bmih.biHeight = -DIM;
+    bmi.bmih.biPlanes = 1;
+    bmi.bmih.biBitCount = bpp;
+    if (bpp == 8)
+    {
+        bmi.bmih.biClrUsed = 4;
+        bmi.colors[1].rgbRed = 248;     /* the pen */
+        bmi.colors[2].rgbBlue = 248;    /* the background colour of the DC */
+        bmi.colors[3].rgbGreen = 248;   /* the surface */
+    }
+    stride = ((DIM * bpp + 31) / 32) * 4;
+    dc = CreateCompatibleDC(sdc);
+    bm = CreateDIBSection(sdc, (BITMAPINFO *)&bmi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    ok(dc != NULL && bm != NULL && bits != NULL, "%d bpp: no DIB section\n", bpp);
+    if (!dc || !bm || !bits)
+        goto Exit;
+    oldbm = SelectObject(dc, bm);
+
+    if (bpp == 8)
+    {
+        penpix = 1;
+        gappix = 2;
+        bkpix = 3;
+        FillMemory(bits, stride * DIM, 3);
+    }
+    else
+    {
+        penpix = 0x7C00;
+        gappix = 0x001F;
+        bkpix = 0x03E0;
+        for (y = 0; y < DIM; y++)
+            for (x = 0; x < DIM; x++)
+                ((WORD *)(bits + y * stride))[x] = (WORD)bkpix;
+    }
+    SetBkMode(dc, OPAQUE);
+    SetBkColor(dc, RGB(0, 0, 248));
+    SetROP2(dc, R2_COPYPEN);
+    pen = CreatePen(PS_DASH, 1, RGB(248, 0, 0));
+    oldpen = SelectObject(dc, pen);
+    MoveToEx(dc, AX, AY, NULL);
+    LineTo(dc, AX + 30, AY);
+    GdiFlush();
+    if (bpp == 8)
+    {
+        ok(bits[AY * stride + AX + 2] == penpix, "%d bpp: pen pixel %lx, expected %lx\n", bpp, (DWORD)bits[AY * stride + AX + 2], penpix);
+        ok(bits[AY * stride + AX + 20] == gappix, "%d bpp: gap pixel %lx, expected %lx\n", bpp, (DWORD)bits[AY * stride + AX + 20], gappix);
+        ok(bits[AY * stride + AX + 26] == penpix, "%d bpp: second dash pixel %lx, expected %lx\n", bpp, (DWORD)bits[AY * stride + AX + 26], penpix);
+    }
+    else
+    {
+        WORD *row = (WORD *)(bits + AY * stride);
+
+        ok(row[AX + 2] == penpix, "%d bpp: pen pixel %x, expected %lx\n", bpp, row[AX + 2], penpix);
+        ok(row[AX + 20] == gappix, "%d bpp: gap pixel %x, expected %lx\n", bpp, row[AX + 20], gappix);
+        ok(row[AX + 26] == penpix, "%d bpp: second dash pixel %x, expected %lx\n", bpp, row[AX + 26], penpix);
+    }
+    SelectObject(dc, oldpen);
+    DeleteObject(pen);
+    SelectObject(dc, oldbm);
+Exit:
+    if (bm)
+        DeleteObject(bm);
+    if (dc)
+        DeleteDC(dc);
+    ReleaseDC(NULL, sdc);
 }
 
 START_TEST(LineDashGaps)
@@ -503,6 +628,44 @@ START_TEST(LineDashGaps)
                 Polyline(dc, pts, 4);
                 break;
             }
+            case 4:
+            case 5:
+            {
+                POINT pts[3] = { { AX + 20, AY }, { AX + 30, AY + 6 }, { AX + 35, AY } };
+                HGDIOBJ oldbrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+
+                MoveToEx(dc, AX, AY, NULL);
+                if (cs->kind == 4)
+                {
+                    /* the pattern goes on over LineTo, PolylineTo and LineTo */
+                    LineTo(dc, AX + 13, AY);
+                    PolylineTo(dc, pts, 3);
+                    LineTo(dc, AX + 60, AY + 10);
+                }
+                else
+                {
+                    /* a Polyline does not move the current position, but uses up the pattern */
+                    Polyline(dc, pts, 3);
+                    LineTo(dc, AX + 60, AY + 20);
+                }
+                SelectObject(dc, oldbrush);
+                break;
+            }
+            case 6:
+            case 7:
+            {
+                POINT pts[3] = { { AX, AY }, { AX + 40, AY + 6 }, { AX + 16, AY + 30 } };
+                HGDIOBJ oldbrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+
+                if (cs->kind == 7)
+                {
+                    MoveToEx(dc, AX, AY, NULL);
+                    LineTo(dc, AX + 13, AY);
+                }
+                Polygon(dc, pts, 3);
+                SelectObject(dc, oldbrush);
+                break;
+            }
             default:
             {
                 HGDIOBJ oldbrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
@@ -517,6 +680,41 @@ START_TEST(LineDashGaps)
         Describe(got, sizeof(got));
         ok(strcmp(got, cs->expected) == 0, "%s:\nexpected %s\ngot      %s\n", cs->name, cs->expected, got);
     }
+
+    /* A Rectangle with a solid fill: the outline of the dashed pen is one pixel inside the box on the right and bottom, the fill
+       covers the inside only, so the gaps of the outline show the background colour (opaque mode: the background colour of the
+       DC) and nothing of the fill */
+    for (k = 0; k < 2; k++)
+    {
+        HGDIOBJ oldpen = SelectObject(dc, pens[0]);
+        HBRUSH fill = CreateSolidBrush(FILLCOLOR);
+        HGDIOBJ oldbrush = SelectObject(dc, fill);
+        int j, nfill = 0;
+        DWORD gapleft, gaptop;
+
+        for (j = 0; j < DIM * DIM; j++)
+            g_bits[j] = BACKGROUND;
+        SetBkMode(dc, k ? TRANSPARENT : OPAQUE);
+        Rectangle(dc, AX, AY, AX + 40, AY + 20);
+        GdiFlush();
+        for (j = 0; j < DIM * DIM; j++)
+            if ((g_bits[j] & 0xFFFFFF) == FILLCOLORVALUE)
+                nfill++;
+        gapleft = g_bits[(AY + 5) * DIM + AX] & 0xFFFFFF;
+        gaptop = g_bits[AY * DIM + AX + 18] & 0xFFFFFF;
+        ok(nfill == 684, "%s: %d fill pixels, expected 684\n", k ? "TRANSPARENT" : "OPAQUE", nfill);
+        ok(gapleft == (k ? BACKGROUND : 0x002040A0), "%s: left edge gap pixel %06lx\n", k ? "TRANSPARENT" : "OPAQUE", gapleft);
+        ok(gaptop == (k ? BACKGROUND : 0x002040A0), "%s: top edge gap pixel %06lx\n", k ? "TRANSPARENT" : "OPAQUE", gaptop);
+        ok((g_bits[(AY + 3) * DIM + AX + 1] & 0xFFFFFF) == FILLCOLORVALUE, "%s: inside pixel not filled\n", k ? "TRANSPARENT" : "OPAQUE");
+        SelectObject(dc, oldbrush);
+        DeleteObject(fill);
+        SelectObject(dc, oldpen);
+    }
+    SetBkMode(dc, OPAQUE);
+
+    /* The gaps are painted in the background colour at the other colour depths too */
+    TestGapDepth(16);
+    TestGapDepth(8);
 
     /* The raster operation applies to the gap pixels with the background colour (opaque mode) */
     {
