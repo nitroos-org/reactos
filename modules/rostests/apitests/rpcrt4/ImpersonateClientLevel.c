@@ -1,0 +1,201 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     The impersonation level a client allows is the level of the token its server gets.
+ *              Measured on Windows 10.0.19045 (x64 and x86, admin and standard user), a binding with NTLM at the
+ *              connect level and the QOS impersonation type:
+ *              - ncacn_np: anonymous and identify give the server a token at SecurityIdentification, impersonate one
+ *                at SecurityImpersonation of the caller's user;
+ *              - ncalrpc: anonymous gives a token that cannot be opened (ERROR_CANT_OPEN_ANONYMOUS), identify one at
+ *                SecurityIdentification, impersonate one at SecurityImpersonation of the caller's user;
+ *              RpcImpersonateClient and RpcRevertToSelf outside a call fail with RPC_S_NO_CALL_ACTIVE.
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+
+#include <apitest.h>
+
+#include <stdio.h>
+#include <windows.h>
+#include <rpc.h>
+#include <rpcdcep.h>
+
+static const RPC_SYNTAX_IDENTIFIER ndr_syntax =
+{
+    { 0x8A885D04, 0x1CEB, 0x11C9, { 0x9F, 0xE8, 0x08, 0x00, 0x2B, 0x10, 0x48, 0x60 } }, { 2, 0 }
+};
+
+static RPC_SERVER_INTERFACE server_if;
+static RPC_CLIENT_INTERFACE client_if;
+static RPC_DISPATCH_TABLE dispatch_table;
+
+#define NOT_SEEN 0xFFFFFFFFu
+
+/* what the server routine saw in the last call */
+static RPC_STATUS g_imp_status;
+static DWORD g_token_error;     /* 0: OpenThreadToken worked after RpcImpersonateClient, else its error */
+static DWORD g_level;           /* the impersonation level of that token */
+static DWORD g_same_user;       /* its user is the user of this process */
+
+static DWORD same_user(HANDLE token)
+{
+    BYTE a[256], b[256];
+    HANDLE process;
+    DWORD size, same = 0;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &process))
+        return NOT_SEEN;
+    if (GetTokenInformation(process, TokenUser, a, sizeof(a), &size) &&
+        GetTokenInformation(token, TokenUser, b, sizeof(b), &size))
+        same = EqualSid(((TOKEN_USER *)a)->User.Sid, ((TOKEN_USER *)b)->User.Sid) ? 1 : 0;
+    CloseHandle(process);
+    return same;
+}
+
+static void WINAPI dispatch(PRPC_MESSAGE msg)
+{
+    HANDLE token;
+    SECURITY_IMPERSONATION_LEVEL level;
+    DWORD size;
+
+    g_token_error = NOT_SEEN;
+    g_level = NOT_SEEN;
+    g_same_user = NOT_SEEN;
+    g_imp_status = RpcImpersonateClient(msg->Handle);
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
+    {
+        g_token_error = 0;
+        if (GetTokenInformation(token, TokenImpersonationLevel, &level, sizeof(level), &size))
+            g_level = level;
+        g_same_user = same_user(token);
+        CloseHandle(token);
+    }
+    else
+    {
+        g_token_error = GetLastError();
+    }
+    RpcRevertToSelf();
+    SetThreadToken(NULL, NULL);
+
+    msg->BufferLength = sizeof(int);
+    if (I_RpcGetBuffer(msg) == RPC_S_OK)
+        *(int *)msg->Buffer = 1;
+}
+
+static void init_interface(void)
+{
+    static RPC_DISPATCH_FUNCTION function = (RPC_DISPATCH_FUNCTION)dispatch;
+    GUID id = { 0x5ec0af20, 0x4321, 0x1234, { 0, 0, 0, 0, 0, 0, 0, 1 } };
+
+    dispatch_table.DispatchTableCount = 1;
+    dispatch_table.DispatchTable = &function;
+    server_if.Length = sizeof(RPC_SERVER_INTERFACE);
+    server_if.InterfaceId.SyntaxGUID = id;
+    server_if.InterfaceId.SyntaxVersion.MajorVersion = 1;
+    server_if.TransferSyntax = ndr_syntax;
+    server_if.DispatchTable = &dispatch_table;
+    client_if.Length = sizeof(RPC_CLIENT_INTERFACE);
+    client_if.InterfaceId = server_if.InterfaceId;
+    client_if.TransferSyntax = ndr_syntax;
+}
+
+/* a call through a new binding with NTLM at the connect level and the given QOS impersonation type */
+static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp_type)
+{
+    RPC_CSTR string = NULL;
+    RPC_BINDING_HANDLE binding = NULL;
+    RPC_SECURITY_QOS qos;
+    RPC_MESSAGE msg;
+    RPC_STATUS status;
+
+    status = RpcStringBindingComposeA(NULL, (RPC_CSTR)protseq, NULL, (RPC_CSTR)endpoint, NULL, &string);
+    if (status != RPC_S_OK)
+        return status;
+    status = RpcBindingFromStringBindingA(string, &binding);
+    RpcStringFreeA(&string);
+    if (status != RPC_S_OK)
+        return status;
+
+    memset(&qos, 0, sizeof(qos));
+    qos.Version = RPC_C_SECURITY_QOS_VERSION;
+    qos.Capabilities = RPC_C_QOS_CAPABILITIES_DEFAULT;
+    qos.IdentityTracking = RPC_C_QOS_IDENTITY_STATIC;
+    qos.ImpersonationType = imp_type;
+    status = RpcBindingSetAuthInfoExA(binding, NULL, RPC_C_AUTHN_LEVEL_CONNECT, RPC_C_AUTHN_WINNT, NULL, 0, &qos);
+    ok(status == RPC_S_OK, "%s %lu: RpcBindingSetAuthInfoEx %ld\n", protseq, imp_type, status);
+
+    memset(&msg, 0, sizeof(msg));
+    msg.Handle = binding;
+    msg.RpcInterfaceInformation = &client_if;
+    msg.DataRepresentation = 0x10;
+    msg.BufferLength = 4;
+    status = I_RpcGetBuffer(&msg);
+    if (status == RPC_S_OK)
+    {
+        memset(msg.Buffer, 0, 4);
+        status = I_RpcSendReceive(&msg);
+        I_RpcFreeBuffer(&msg);
+    }
+    RpcBindingFree(&binding);
+    return status;
+}
+
+static void test_level(const char *protseq, const char *endpoint, ULONG imp_type, const char *name,
+                       DWORD want_error, DWORD want_level, BOOL want_user)
+{
+    RPC_STATUS status;
+
+    g_imp_status = -1;
+    status = call_with(protseq, endpoint, imp_type);
+    ok(status == RPC_S_OK, "%s %s: call status %ld\n", protseq, name, status);
+    if (status != RPC_S_OK)
+        return;
+    ok(g_imp_status == RPC_S_OK, "%s %s: RpcImpersonateClient %ld\n", protseq, name, g_imp_status);
+    ok(g_token_error == want_error, "%s %s: OpenThreadToken error %lu\n", protseq, name, g_token_error);
+    if (want_error == 0)
+        ok(g_level == want_level, "%s %s: level %lu, expected %lu\n", protseq, name, g_level, want_level);
+    if (want_user)
+        ok(g_same_user == 1, "%s %s: the token is not of the caller's user\n", protseq, name);
+}
+
+START_TEST(ImpersonateClientLevel)
+{
+    char lrpc_endpoint[64], pipe_endpoint[64];
+    HANDLE token;
+    RPC_STATUS status;
+
+    /* outside a call */
+    status = RpcImpersonateClient(NULL);
+    ok(status == RPC_S_NO_CALL_ACTIVE, "RpcImpersonateClient outside a call: %ld\n", status);
+    ok(!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token) && GetLastError() == ERROR_NO_TOKEN,
+       "a thread token after RpcImpersonateClient outside a call\n");
+    if (status == RPC_S_OK)
+        RevertToSelf();
+    status = RpcRevertToSelf();
+    ok(status == RPC_S_NO_CALL_ACTIVE, "RpcRevertToSelf outside a call: %ld\n", status);
+
+    sprintf(lrpc_endpoint, "rpcrt4_implevel_%lu", GetCurrentProcessId());
+    sprintf(pipe_endpoint, "\\pipe\\rpcrt4_implevel_%lu", GetCurrentProcessId());
+    init_interface();
+    status = RpcServerUseProtseqEpA((RPC_CSTR)"ncalrpc", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_CSTR)lrpc_endpoint, NULL);
+    ok(status == RPC_S_OK, "ncalrpc endpoint: %ld\n", status);
+    status = RpcServerUseProtseqEpA((RPC_CSTR)"ncacn_np", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_CSTR)pipe_endpoint, NULL);
+    ok(status == RPC_S_OK, "ncacn_np endpoint: %ld\n", status);
+    status = RpcServerRegisterAuthInfoA(NULL, RPC_C_AUTHN_WINNT, NULL, NULL);
+    ok(status == RPC_S_OK, "RpcServerRegisterAuthInfo: %ld\n", status);
+    status = RpcServerRegisterIf2((RPC_IF_HANDLE)&server_if, NULL, NULL, RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH,
+                                  RPC_C_LISTEN_MAX_CALLS_DEFAULT, (UINT)-1, NULL);
+    ok(status == RPC_S_OK, "RpcServerRegisterIf2: %ld\n", status);
+    status = RpcServerListen(1, RPC_C_LISTEN_MAX_CALLS_DEFAULT, TRUE);
+    ok(status == RPC_S_OK, "RpcServerListen: %ld\n", status);
+    if (status != RPC_S_OK)
+        return;
+
+    test_level("ncacn_np", pipe_endpoint, RPC_C_IMP_LEVEL_ANONYMOUS, "anonymous", 0, SecurityIdentification, FALSE);
+    test_level("ncacn_np", pipe_endpoint, RPC_C_IMP_LEVEL_IDENTIFY, "identify", 0, SecurityIdentification, FALSE);
+    test_level("ncacn_np", pipe_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE, "impersonate", 0, SecurityImpersonation, TRUE);
+    test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_ANONYMOUS, "anonymous", ERROR_CANT_OPEN_ANONYMOUS, 0, FALSE);
+    test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IDENTIFY, "identify", 0, SecurityIdentification, FALSE);
+    test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE, "impersonate", 0, SecurityImpersonation, TRUE);
+
+    RpcServerUnregisterIf((RPC_IF_HANDLE)&server_if, NULL, FALSE);
+}
