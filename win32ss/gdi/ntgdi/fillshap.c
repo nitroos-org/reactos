@@ -157,35 +157,30 @@ IntGdiPolygon(PDC    dc,
             }
             else
             {
+                /* The edges are one pattern around the polygon, from its first point */
+                ULONGLONG ullPos = 0;
+
                 for (i = 0; i < Count-1; i++)
                 {
-// DPRINT1("Polygon Making line from (%d,%d) to (%d,%d)\n",
-//                                 Points[0].x, Points[0].y,
-//                                 Points[1].x, Points[1].y );
-
-                    ret = IntEngLineTo(&psurf->SurfObj,
-                                       (CLIPOBJ *)&dc->co,
-                                       &dc->eboLine.BrushObject,
-                                       Points[i].x,          /* From */
-                                       Points[i].y,
-                                       Points[i+1].x,        /* To */
-                                       Points[i+1].y,
-                                       &DestRect,
-                                       ROP2_TO_MIX(pdcattr->jROP2)); /* MIX */
+                    ret = IntGdiStyledLineTo(dc, psurf,
+                                             Points[i].x,          /* From */
+                                             Points[i].y,
+                                             Points[i+1].x,        /* To */
+                                             Points[i+1].y,
+                                             &DestRect,
+                                             &ullPos);
                     if (!ret) break;
                 }
                 /* Close the polygon */
                 if (ret)
                 {
-                    ret = IntEngLineTo(&psurf->SurfObj,
-                                       (CLIPOBJ *)&dc->co,
-                                       &dc->eboLine.BrushObject,
-                                       Points[Count-1].x, /* From */
-                                       Points[Count-1].y,
-                                       Points[0].x,       /* To */
-                                       Points[0].y,
-                                       &DestRect,
-                                       ROP2_TO_MIX(pdcattr->jROP2)); /* MIX */
+                    ret = IntGdiStyledLineTo(dc, psurf,
+                                             Points[Count-1].x, /* From */
+                                             Points[Count-1].y,
+                                             Points[0].x,       /* To */
+                                             Points[0].y,
+                                             &DestRect,
+                                             &ullPos);
                 }
             }
 NoOutline:
@@ -855,20 +850,32 @@ IntRectangle(PDC dc,
     {
         if (!(pbrFill->flAttrs & BR_IS_NULL))
         {
+            RECTL rcFill = DestRect;
+
+            /* The fill does not lie under the left and top edge of the outline of a dashed pen: the gaps of the
+               pattern show the background there (in the opaque mode they are painted over anyway) */
+            if (!(pbrLine->flAttrs & BR_IS_NULL) && pbrLine->dwStyleCount != 0 &&
+                (pbrLine->flAttrs & BR_IS_OLDSTYLEPEN) && !PATH_IsWidePen(dc, pbrLine))
+            {
+                rcFill.left++;
+                rcFill.top++;
+            }
+
             BrushOrigin = *((PPOINTL)&pbrFill->ptOrigin);
             BrushOrigin.x += dc->ptlDCOrig.x;
             BrushOrigin.y += dc->ptlDCOrig.y;
-            ret = IntEngBitBlt(&psurf->SurfObj,
-                               NULL,
-                               NULL,
-                               (CLIPOBJ *)&dc->co,
-                               NULL,
-                               &DestRect,
-                               NULL,
-                               NULL,
-                               &dc->eboFill.BrushObject,
-                               &BrushOrigin,
-                               ROP4_FROM_INDEX(R3_OPINDEX_PATCOPY));
+            if (rcFill.left < rcFill.right && rcFill.top < rcFill.bottom)
+                ret = IntEngBitBlt(&psurf->SurfObj,
+                                   NULL,
+                                   NULL,
+                                   (CLIPOBJ *)&dc->co,
+                                   NULL,
+                                   &rcFill,
+                                   NULL,
+                                   NULL,
+                                   &dc->eboFill.BrushObject,
+                                   &BrushOrigin,
+                                   ROP4_FROM_INDEX(R3_OPINDEX_PATCOPY));
         }
     }
 
