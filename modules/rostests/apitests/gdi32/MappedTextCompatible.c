@@ -281,6 +281,34 @@ HasInk(void)
 }
 
 /* A transform that makes a glyph enormous: the call returns */
+/* TA_UPDATECP leaves the current position, a logical one, at the end of the string */
+static void
+Test_CurrentPosition(void)
+{
+    static const int Scales[] = { 1, 2 };
+    POINT pt;
+    SIZE Size;
+    UINT i;
+
+    SetMapMode(s_hdc, MM_ANISOTROPIC);
+    SetViewportOrgEx(s_hdc, ORG_X, ORG_Y, NULL);
+    for (i = 0; i < _countof(Scales); i++)
+    {
+        SetWindowExtEx(s_hdc, 1, 1, NULL);
+        SetViewportExtEx(s_hdc, Scales[i], Scales[i], NULL);
+        SetTextAlign(s_hdc, TA_BASELINE | TA_UPDATECP);
+        MoveToEx(s_hdc, 10, 10, NULL);
+        ok(ExtTextOutW(s_hdc, 0, 0, 0, NULL, L"LLL", 3, NULL), "ExtTextOutW failed\n");
+        ok(GetTextExtentPoint32W(s_hdc, L"LLL", 3, &Size), "no extent\n");
+        ok(GetCurrentPositionEx(s_hdc, &pt), "no current position\n");
+        ok(labs(pt.x - (10 + Size.cx)) <= 6, "scale %d: moved to %ld, extent %ld\n", Scales[i], pt.x, Size.cx);
+        ok(pt.y == 10, "scale %d: moved to y %ld\n", Scales[i], pt.y);
+    }
+    SetTextAlign(s_hdc, TA_LEFT | TA_TOP);
+    SetViewportOrgEx(s_hdc, 0, 0, NULL);
+    SetMapMode(s_hdc, MM_TEXT);
+}
+
 static void
 Test_HugeScale(void)
 {
@@ -396,6 +424,7 @@ START_TEST(MappedTextCompatible)
     Test_AskedWidth();
     Test_EmbeddedStrikes();
     Test_BitmapFont();
+    Test_CurrentPosition();
     Test_HugeScale();
 
     DeleteDC(s_hdc);
