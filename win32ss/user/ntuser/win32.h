@@ -360,6 +360,12 @@ typedef struct _PROCESSINFO
     /* Published once under the USER lock; lives until PROCESSINFO is freed. */
     struct _CLIENTPFN *pClientPfn;
 #endif
+    /* The desktop handles that threads of this process have as their thread desktop, so that a close of one
+       can be refused without the USER lock (IntDesktopOkToClose). Changed under the USER lock by the threads
+       of the process and read by the close callout, both under gThreadDesktopLock (desktop.c) */
+    struct _THREAD_DESKTOP_HANDLE *pThreadDesktops;
+    ULONG cThreadDesktops;
+    ULONG cThreadDesktopsMax;
     FAST_MUTEX PrivateFontListLock;
     LIST_ENTRY PrivateFontListHead;
     LIST_ENTRY PrivateMemFontListHead;

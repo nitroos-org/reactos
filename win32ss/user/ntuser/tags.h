@@ -303,3 +303,4 @@
 #define USERTAG_WOWTHREADINFO            'twsU'
 
 #define USERTAG_CLIENTPFN 'nfcU'
+#define USERTAG_THREADDESKTOPS 'hdtU'
