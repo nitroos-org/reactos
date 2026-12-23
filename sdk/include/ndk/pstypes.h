@@ -1802,6 +1802,10 @@ typedef struct _EPROCESS
     /* Which job memory limit messages were sent for this process (one bit each: process limit 1, job limit 2).
        Set once, interlocked, by Ps. */
     ULONG MmJobMemoryNotified;
+
+    /* The ranges secured with MmSecureVirtualMemory in this address space (a singly linked list of MI_SECURE_ENTRY,
+       NULL when there is none). Read and changed by Mm only, under AddressCreationLock. */
+    PVOID MmSecuredRanges;
 #endif // ]
 } EPROCESS;
 

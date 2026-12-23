@@ -23,6 +23,11 @@
 #define MI_POOL_COPY_BYTES    512
 #define MI_MAX_TRANSFER_SIZE  64 * 1024
 
+/* Windows 8 and later; the kernel headers do not have it yet */
+#ifndef MEM_RESET_UNDO
+#define MEM_RESET_UNDO 0x1000000
+#endif
+
 NTSTATUS NTAPI
 MiProtectVirtualMemory(IN PEPROCESS Process,
                        IN OUT PVOID *BaseAddress,
@@ -4130,7 +4135,7 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
     PMMPFN Pfn1;
     ULONG ProtectionMask, OldProtect;
     BOOLEAN Committed, Unlocked = FALSE;
-    NTSTATUS Status = STATUS_SUCCESS;
+    NTSTATUS Status = STATUS_SUCCESS, SecuredStatus;
     PETHREAD Thread = PsGetCurrentThread();
     TABLE_SEARCH_RESULT Result;
     MM_TB_FLUSH_LIST FlushList;
@@ -4345,6 +4350,13 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
     }
 NoChangeSameProtection:
 
+    /*
+     * A secured range (MmSecureVirtualMemory) must not become less accessible than it was secured for. The answer holds
+     * as long as the address space lock is held; it is used below, once nothing else is wrong with the request, so that
+     * an invalid request keeps its own status.
+     */
+    SecuredStatus = MiCheckSecuredRanges(Process, StartingAddress, EndingAddress, ProtectionMask);
+
     /* Is this section, or private memory? */
     if (Vad->u.VadFlags.PrivateMemory == 0)
     {
@@ -4388,6 +4400,13 @@ NoChangeSameProtection:
             goto FailPath;
         }
 
+        if (!NT_SUCCESS(SecuredStatus))
+        {
+            DPRINT1("Protection change of a secured range refused (base %p)\n", (PVOID)StartingAddress);
+            Status = SecuredStatus;
+            goto FailPath;
+        }
+
         /* Each page gets the new protection, in the view's table and in its PTE (measured on Windows Server 2022:
            the page becomes a region of its own, the old protection is the view's, a second call returns the new) */
         Status = MiProtectViewPages(Process,
@@ -4426,6 +4445,15 @@ NoChangeSameProtection:
             DPRINT1("The entire range is not committed\n");
             Status = STATUS_NOT_COMMITTED;
             MiUnlockProcessWorkingSetUnsafe(Process, Thread);
+            goto FailPath;
+        }
+
+        /* The request is valid: only a secured range can refuse it now, before anything is changed */
+        if (!NT_SUCCESS(SecuredStatus))
+        {
+            MiUnlockProcessWorkingSetUnsafe(Process, Thread);
+            DPRINT1("Protection change of a secured range refused (base %p)\n", (PVOID)StartingAddress);
+            Status = SecuredStatus;
             goto FailPath;
         }
 
@@ -4991,28 +5019,7 @@ MmGetVirtualForPhysical(IN PHYSICAL_ADDRESS PhysicalAddress)
     return 0;
 }
 
-/*
- * @unimplemented
- */
-PVOID
-NTAPI
-MmSecureVirtualMemory(IN PVOID Address,
-                      IN SIZE_T Length,
-                      IN ULONG Mode)
-{
-    static ULONG Warn; if (!Warn++) UNIMPLEMENTED;
-    return Address;
-}
-
-/*
- * @unimplemented
- */
-VOID
-NTAPI
-MmUnsecureVirtualMemory(IN PVOID SecureMem)
-{
-    static ULONG Warn; if (!Warn++) UNIMPLEMENTED;
-}
+/* MmSecureVirtualMemory and MmUnsecureVirtualMemory: secure.c */
 
 /* SYSTEM CALLS ***************************************************************/
 
@@ -7045,7 +7052,7 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
     BOOLEAN PagerCommit = FALSE;
     PEPROCESS Process;
     PMMVAD Vad = NULL, FoundVad;
-    NTSTATUS Status;
+    NTSTATUS Status, SecuredStatus;
     PMMSUPPORT AddressSpace;
     PVOID PBaseAddress;
     ULONG_PTR PRegionSize, StartingAddress, EndingAddress;
@@ -7106,7 +7113,7 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
     }
 
     /* Check for valid Allocation Types */
-    if ((AllocationType & ~(MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_PHYSICAL |
+    if ((AllocationType & ~(MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_RESET_UNDO | MEM_PHYSICAL |
                     MEM_TOP_DOWN | MEM_WRITE_WATCH | MEM_LARGE_PAGES |
                     MEM_RESERVE_PLACEHOLDER | MEM_REPLACE_PLACEHOLDER)))
     {
@@ -7115,14 +7122,15 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
     }
 
     /* Check for at least one of these Allocation Types to be set */
-    if (!(AllocationType & (MEM_COMMIT | MEM_RESERVE | MEM_RESET)))
+    if (!(AllocationType & (MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_RESET_UNDO)))
     {
         DPRINT1("No memory allocation base type\n");
         return STATUS_INVALID_PARAMETER_5;
     }
 
-    /* MEM_RESET is an exclusive flag, make sure that is valid too */
-    if ((AllocationType & MEM_RESET) && (AllocationType != MEM_RESET))
+    /* MEM_RESET and MEM_RESET_UNDO are exclusive flags, make sure that is valid too */
+    if ((AllocationType & (MEM_RESET | MEM_RESET_UNDO)) &&
+        (AllocationType != MEM_RESET) && (AllocationType != MEM_RESET_UNDO))
     {
         DPRINT1("Invalid use of MEM_RESET\n");
         return STATUS_INVALID_PARAMETER_5;
@@ -7651,9 +7659,9 @@ RetryCommit:
         goto FailPath;
     }
 
-    if ((AllocationType & MEM_RESET) == MEM_RESET)
+    if (AllocationType & (MEM_RESET | MEM_RESET_UNDO))
     {
-        /// @todo HACK: pretend success
+        /// @todo HACK: pretend success. MEM_RESET discards nothing, so MEM_RESET_UNDO finds all of the data still there
         DPRINT("MEM_RESET not supported\n");
         Status = STATUS_SUCCESS;
         goto FailPath;
@@ -7693,6 +7701,14 @@ RetryCommit:
         goto FailPath;
     }
 
+    //
+    // A commit over committed pages gives them the new protection: not less than a secured range
+    // (MmSecureVirtualMemory) was secured for. The answer is used below, once nothing else is wrong with the
+    // request, so that an invalid request keeps its own status
+    //
+    SecuredStatus = MiCheckSecuredRanges(Process, StartingAddress, EndingAddress, ProtectionMask);
+
+    //
     // Is this a previously reserved section being committed? If so, enter the
     // special section path
     //
@@ -7771,6 +7787,13 @@ RetryCommit:
         {
             DPRINT("Commit protection 0x%lx exceeds the view protection\n", Protect);
             Status = STATUS_SECTION_PROTECTION;
+            goto FailPath;
+        }
+
+        if (!NT_SUCCESS(SecuredStatus))
+        {
+            DPRINT1("Commit with a lower protection over a secured range refused\n");
+            Status = SecuredStatus;
             goto FailPath;
         }
 
@@ -7931,6 +7954,13 @@ RetryCommit:
     {
         DPRINT1("Write copy attempted when not allowed\n");
         Status = STATUS_INVALID_PAGE_PROTECTION;
+        goto FailPath;
+    }
+
+    if (!NT_SUCCESS(SecuredStatus))
+    {
+        DPRINT1("Commit with a lower protection over a secured range refused\n");
+        Status = SecuredStatus;
         goto FailPath;
     }
 
@@ -8342,7 +8372,7 @@ NtAllocateVirtualMemoryEx(
                                          &Alignment);
     if (!NT_SUCCESS(Status)) return Status;
 
-    if (AllocationType & ~(MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_TOP_DOWN | MEM_PHYSICAL |
+    if (AllocationType & ~(MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_RESET_UNDO | MEM_TOP_DOWN | MEM_PHYSICAL |
                            MEM_LARGE_PAGES | MEM_WRITE_WATCH | MEM_RESERVE_PLACEHOLDER | MEM_REPLACE_PLACEHOLDER))
     {
         return STATUS_INVALID_PARAMETER;
@@ -8420,7 +8450,7 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
     PMMVAD Vad;
     PMMVAD NewVad;
     PMMVAD_LONG Placeholder = NULL;
-    NTSTATUS Status;
+    NTSTATUS Status, SecuredStatus;
     PEPROCESS Process;
     PMMSUPPORT AddressSpace;
     PETHREAD CurrentThread = PsGetCurrentThread();
@@ -8604,6 +8634,18 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
     }
 
     //
+    // Nor a secured range (MmSecureVirtualMemory), released or decommitted. A size of 0 means from the base to
+    // the end of the VAD. The answer is used below, once nothing else is wrong with the request, so that an invalid
+    // request keeps its own status. Joining placeholders does not need it: a placeholder has no committed page, so no
+    // secured range lies in one
+    //
+    SecuredStatus = MiCheckSecuredRanges(Process,
+                                         StartingAddress,
+                                         PRegionSize ? EndingAddress :
+                                         ((Vad->EndingVpn << PAGE_SHIFT) | (PAGE_SIZE - 1)),
+                                         MM_DELETE_CHECK);
+
+    //
     // MEM_COALESCE_PLACEHOLDERS: the free placeholders that start at the VAD's base and follow
     // each other without a gap become one, if together they are exactly the given size
     //
@@ -8717,7 +8759,20 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
                 Status = STATUS_FREE_VM_NOT_AT_BASE;
                 goto FailPath;
             }
+        }
 
+        //
+        // The request is valid: only a secured range can refuse it now, before anything is changed
+        //
+        if (!NT_SUCCESS(SecuredStatus))
+        {
+            DPRINT1("Attempt to free a secured range\n");
+            Status = SecuredStatus;
+            goto FailPath;
+        }
+
+        if (!PRegionSize)
+        {
             //
             // Now compute the actual start/end addresses based on the VAD
             //
@@ -8980,6 +9035,16 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
                 goto FailPath;
             }
             EndingAddress = (Vad->EndingVpn << PAGE_SHIFT) | (PAGE_SIZE - 1);
+        }
+
+        //
+        // The request is valid: only a secured range can refuse it now, before anything is changed
+        //
+        if (!NT_SUCCESS(SecuredStatus))
+        {
+            DPRINT1("Attempt to decommit a secured range\n");
+            Status = SecuredStatus;
+            goto FailPath;
         }
 
         //

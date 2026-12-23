@@ -1614,6 +1614,9 @@ MmCleanProcessAddressSpace(IN PEPROCESS Process)
     Process->VmDeleted = TRUE;
     MiUnlockProcessWorkingSetUnsafe(Process, Thread);
 
+    /* The secured ranges go with the address space; their handles stay valid until they are unsecured */
+    MiDetachSecuredRanges(Process);
+
     /* Enumerate the VADs */
     VadTree = &Process->VadRoot;
     while (VadTree->NumberGenericTableElements)

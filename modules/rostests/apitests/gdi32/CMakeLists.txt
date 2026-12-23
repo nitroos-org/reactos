@@ -18,6 +18,7 @@ list(APPEND SOURCE
     CombineRgn.c
     CombineTransform.c
     Dib4bppOddLeft.c
+    DIBSectionLifetime.c
     CreateBitmap.c
     CreateBitmapIndirect.c
     CreateCompatibleBitmap.c
