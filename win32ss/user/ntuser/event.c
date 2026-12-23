@@ -326,7 +326,7 @@ IntNotifyWinEvent(
                                    hWnd,
                                    idObject,
                                    idChild,
-                                   PtrToUint(NtCurrentTeb()->ClientId.UniqueThread),
+                                   PtrToUint(PsGetCurrentThreadId()),
                                    EngGetTickCount32(),
                                    pEH->Proc,
                                    pEH->ihmod,
@@ -354,7 +354,7 @@ IntNotifyWinEvent(
                                         hWnd,
                                         idObject,
                                         idChild,
-                                        PtrToUint(NtCurrentTeb()->ClientId.UniqueThread)))
+                                        PtrToUint(PsGetCurrentThreadId())))
                  Dropped = TRUE;
            }
            UserDerefObjectCo(pEH);

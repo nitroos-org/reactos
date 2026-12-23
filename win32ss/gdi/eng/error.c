@@ -9,7 +9,22 @@ APIENTRY
 EngGetLastError(VOID)
 {
     PTEB pTeb = NtCurrentTeb();
-    return (pTeb ? pTeb->LastErrorValue : ERROR_SUCCESS);
+    ULONG Error = ERROR_SUCCESS;
+
+    /* The TEB is memory of the process */
+    if (pTeb)
+    {
+        _SEH2_TRY
+        {
+            Error = pTeb->LastErrorValue;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            NOTHING;
+        }
+        _SEH2_END;
+    }
+    return Error;
 }
 
 /*
@@ -22,7 +37,17 @@ EngSetLastError(_In_ ULONG iError)
 {
     PTEB pTeb = NtCurrentTeb();
     if (pTeb)
-        pTeb->LastErrorValue = iError;
+    {
+        _SEH2_TRY
+        {
+            pTeb->LastErrorValue = iError;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            NOTHING;
+        }
+        _SEH2_END;
+    }
 }
 
 VOID
