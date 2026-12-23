@@ -10,6 +10,7 @@
 
 #include "shelltest.h"
 
+#define WM_DESKTOP_GET_CNOTIFY_SERVER (WM_USER + 25)
 #define TICKET_MAGIC 0xDEADFACE
 
 typedef struct
@@ -44,6 +45,14 @@ START_TEST(SHChangeNotifyClient)
     LONG lEvent = 0;
     UINT cb1, cb2;
     BYTE *pShared;
+    HWND hwndShell = GetShellWindow();
+
+    /* The layout of the ticket is the one of ReactOS: without the server window of ReactOS there is nothing to test */
+    if (!hwndShell || !IsWindow((HWND)SendMessageW(hwndShell, WM_DESKTOP_GET_CNOTIFY_SERVER, TRUE, 0)))
+    {
+        skip("No change notification server window\n");
+        return;
+    }
 
     /* A well-formed ticket */
     hTicket = MakeTicket(sizeof(TESTTICKET), dwPID);
