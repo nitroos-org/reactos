@@ -34,7 +34,7 @@ EXTERN_C void
 SHELL32_GetDefaultShellState(LPSHELLSTATE pss)
 {
     ZeroMemory(pss, sizeof(*pss));
-    pss->fShowAllObjects = TRUE;
+    pss->fShowAllObjects = FALSE;
     pss->fShowExtensions = TRUE;
     pss->fShowCompColor = TRUE;
     pss->fDoubleClickInWebView = TRUE;
