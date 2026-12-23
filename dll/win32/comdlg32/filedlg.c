@@ -1555,6 +1555,11 @@ INT_PTR CALLBACK FileOpenDlgProc95(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
                      gripx, gripy, hwnd, (HMENU) -1, COMDLG32_hInstance, NULL);
          }
 
+#ifdef __REACTOS__
+         /* before the application's hook, which may put the dialog elsewhere */
+         COMDLG32_MoveToOwnerClientOrigin(hwnd);
+#endif
+
       	 fodInfos->DlgInfos.hwndCustomDlg =
      	   CreateTemplateDialog((FileOpenDlgInfos *)lParam, hwnd);
 

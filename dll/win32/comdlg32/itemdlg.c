@@ -2425,6 +2425,10 @@ static LRESULT on_wm_initdialog(HWND hwnd, LPARAM lParam)
 
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LPARAM)This);
     This->dlg_hwnd = hwnd;
+#ifdef __REACTOS__
+    /* before the view and with it the application's event handlers, which may put the dialog elsewhere */
+    COMDLG32_MoveToOwnerClientOrigin(hwnd);
+#endif
 
     hitem = GetDlgItem(This->dlg_hwnd, pshHelp);
     if(hitem) ShowWindow(hitem, SW_HIDE);
