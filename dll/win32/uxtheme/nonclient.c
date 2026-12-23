@@ -170,6 +170,33 @@ ThemeInitDrawContextData(PDRAW_CONTEXT pcontext,
     pcontext->CaptionHeight += GetSystemMetrics(pcontext->wi.dwExStyle & WS_EX_TOOLWINDOW ? SM_CYSMCAPTION : SM_CYCAPTION );
 }
 
+/*
+ * Only the non-client area is painted here. A program may answer WM_NCCALCSIZE with a client area that reaches
+ * up over the place of the caption; the caption, drawn over the whole width of the window, must stop at it.
+ */
+static void
+ThemeExcludeClientArea(PDRAW_CONTEXT pcontext)
+{
+    RECT rcClient = pcontext->wi.rcClient;
+
+    if (IsRectEmpty(&rcClient))
+        return;
+
+    OffsetRect(&rcClient, -pcontext->wi.rcWindow.left, -pcontext->wi.rcWindow.top);
+
+    /* A mirrored DC counts from the right edge of the window */
+    if (GetLayout(pcontext->hDC) & LAYOUT_RTL)
+    {
+        LONG width = pcontext->wi.rcWindow.right - pcontext->wi.rcWindow.left;
+        LONG left = width - rcClient.right;
+
+        rcClient.right = width - rcClient.left;
+        rcClient.left = left;
+    }
+
+    ExcludeClipRect(pcontext->hDC, rcClient.left, rcClient.top, rcClient.right, rcClient.bottom);
+}
+
 void
 ThemeInitDrawContext(PDRAW_CONTEXT pcontext,
                      HWND hWnd,
@@ -184,6 +211,7 @@ ThemeInitDrawContext(PDRAW_CONTEXT pcontext,
     pcontext->hRgn = hRgn;
 
     pcontext->hDC = GetDCEx(hWnd, hRgn, DCX_WINDOW | DCX_INTERSECTRGN | DCX_USESTYLE | DCX_KEEPCLIPRGN);
+    ThemeExcludeClientArea(pcontext);
 }
 
 void

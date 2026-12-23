@@ -7,6 +7,7 @@ list(APPEND SOURCE
     DrawThemeTextEx.c
     GetThemeParseErrorInfo.c
     IsCompositionActive.c
+    NonClientPaint.c
     OpenThemeDataEx.c
     Ordinals.c
     PanningFeedback.c
