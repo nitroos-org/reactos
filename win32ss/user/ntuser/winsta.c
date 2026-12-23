@@ -2448,9 +2448,10 @@ BuildDesktopNameList(
     UNICODE_STRING DesktopName;
     PVOID Snapshot = NULL;
 
+    /* The names of the desktops are given only through a handle with the right to enumerate them */
     Status = IntValidateWindowStationHandle(hWindowStation,
                                             UserMode,
-                                            0,
+                                            WINSTA_ENUMDESKTOPS,
                                             &WindowStation,
                                             NULL);
     if (! NT_SUCCESS(Status))

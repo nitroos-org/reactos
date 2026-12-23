@@ -1927,13 +1927,15 @@ NtUserBuildHwndList(
 
          if(hDesktop)
          {
+            /* EnumDesktopWindows lists the windows of the desktop: the handle must let the caller read its objects */
             Status = IntValidateDesktopHandle(hDesktop,
                                               UserMode,
-                                              0,
+                                              DESKTOP_READOBJECTS,
                                               &Desktop);
             if(!NT_SUCCESS(Status))
             {
-                Status = STATUS_INVALID_HANDLE;
+                if (Status != STATUS_ACCESS_DENIED)
+                    Status = STATUS_INVALID_HANDLE;
                 goto Quit;
             }
          }
@@ -3367,6 +3369,38 @@ ProbeAndCaptureLargeString(
     return STATUS_SUCCESS;
 }
 
+/* Whether the calling thread may make the window that NtUserCreateWindowEx was asked for. Every window is
+   checked, top-level, child (of the desktop window or of any other window) and message-only alike: the thread
+   desktop handle must grant DESKTOP_CREATEWINDOW, and that handle must still be one to the thread's desktop.
+   A WS_CHILD style without a parent is checked too: as on Windows (10.0.19045, cell W-G) the access comes first
+   (ERROR_ACCESS_DENIED), and only with it does the creation refuse the style (ERROR_TLW_WITH_WSCHILD). The last
+   error is set when it may not */
+static
+BOOL
+IntCreateWindowAllowed(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PDESKTOP pdesk;
+    BOOL Same;
+
+    if (!pti || !pti->hdesk || PsGetCurrentProcess() == gpepCSRSS)
+        return TRUE;
+
+    if (!NT_SUCCESS(IntValidateDesktopHandle(pti->hdesk, UserMode, DESKTOP_CREATEWINDOW, &pdesk)))
+        return FALSE; /* the last error is set */
+
+    /* The thread desktop handle cannot be closed while the thread has it (IntDesktopOkToClose); checked all
+       the same, a handle value that names another desktop gives no window */
+    Same = (pdesk == pti->rpdesk);
+    ObDereferenceObject(pdesk);
+    if (!Same)
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /**
  * \todo Allow passing plstrClassName as ANSI.
  */
@@ -3513,12 +3547,18 @@ NtUserCreateWindowEx(
             UserHoldPoolCo(lstrClsVersion.Buffer, TAG_STRING, &HeldClsVersion);
     }
 
-    /* Call the internal function */
-    pwnd = co_UserCreateWindowEx(&Cs, &ustrClsVersion, plstrWindowName, acbiBuffer, dwFlags);
-
-    if(!pwnd)
+    /* A window is made only through a thread desktop handle with DESKTOP_CREATEWINDOW (measured on Windows 10:
+       a thread put on a desktop with a handle without it gets ERROR_ACCESS_DENIED for a top-level, a child and
+       a message-only window). CSRSS uses the handle of its client for console windows and is not checked here */
+    if (!IntCreateWindowAllowed())
     {
-        ERR("co_UserCreateWindowEx failed!\n");
+        pwnd = NULL;
+    }
+    else
+    {
+        pwnd = co_UserCreateWindowEx(&Cs, &ustrClsVersion, plstrWindowName, acbiBuffer, dwFlags);
+        if (!pwnd)
+            ERR("co_UserCreateWindowEx failed!\n");
     }
     hwnd = pwnd ? UserHMGetHandle(pwnd) : NULL;
 

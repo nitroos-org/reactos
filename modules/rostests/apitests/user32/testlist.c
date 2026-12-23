@@ -94,6 +94,7 @@ extern void func_EditChildUserObjects(void);
 extern void func_EditGetLineGuard(void);
 extern void func_EditInk(void);
 extern void func_desktop(void);
+extern void func_DesktopAttachAccess(void);
 extern void func_DesktopHeapNonInteractive(void);
 extern void func_DesktopOtherThreadApis(void);
 extern void func_ClipboardCopyLifetime(void);
@@ -463,6 +464,7 @@ const struct test winetest_testlist[] =
     { "EditGetLineGuard", func_EditGetLineGuard },
     { "EditInk", func_EditInk },
     { "desktop", func_desktop },
+    { "DesktopAttachAccess", func_DesktopAttachAccess },
     { "DesktopHeapNonInteractive", func_DesktopHeapNonInteractive },
     { "DesktopOtherThreadApis", func_DesktopOtherThreadApis },
     { "ClipboardFormatListener", func_ClipboardFormatListener },
