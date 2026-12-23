@@ -174,10 +174,11 @@ public:
             CloseHandle(m_hFile);
     }
 
-    /* The stream owns the handle from here on */
-    HRESULT WINAPI Initialize(HANDLE hFile, PCWSTR pszName)
+    /* The stream takes the handle over and clears the caller's, so that a failure before this leaves it there */
+    HRESULT WINAPI Initialize(HANDLE *phFile, PCWSTR pszName)
     {
-        m_hFile = hFile;
+        m_hFile = *phFile;
+        *phFile = INVALID_HANDLE_VALUE;
         return StringCchCopyW(m_szName, _countof(m_szName), pszName);
     }
 
@@ -479,10 +480,14 @@ HRESULT CIDLDataObj::GetFileContents(STGMEDIUM *pmedium)
     }
 
     CComPtr<IStream> pStream;
-    HRESULT hr = ShellObjectCreatorInit<CFileHandleStream>(hFile, (PCWSTR)PathFindFileNameW(m_szFile),
+    HRESULT hr = ShellObjectCreatorInit<CFileHandleStream>(&hFile, (PCWSTR)PathFindFileNameW(m_szFile),
                                                            IID_PPV_ARG(IStream, &pStream));
     if (FAILED_UNEXPECTEDLY(hr))
+    {
+        if (hFile != INVALID_HANDLE_VALUE)
+            CloseHandle(hFile);
         return hr;
+    }
 
     pmedium->tymed = TYMED_ISTREAM;
     pmedium->pstm = pStream.Detach();
