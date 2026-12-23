@@ -203,6 +203,14 @@ static ULONG g_authn_level = RPC_C_AUTHN_LEVEL_CONNECT;
 static BOOL g_call_anonymous;
 static BOOL g_anonymous_after;
 
+/* if set, call_with makes the call itself (after RpcBindingSetAuthInfoEx) impersonating the caller at the
+ * identification level, and g_identify_result tells whether that token was the thread's token after the call
+ * unchanged (1), changed (0), or could not be checked (-1) */
+static BOOL g_call_identify;
+static int g_identify_result;
+
+static BOOL thread_token_stats(TOKEN_STATISTICS *stats, DWORD *error);
+
 /* a call through a new binding with NTLM and the given QOS impersonation type */
 static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp_type)
 {
@@ -212,6 +220,8 @@ static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp
     RPC_MESSAGE msg;
     RPC_STATUS status;
     HANDLE token = NULL;
+    TOKEN_STATISTICS identify_before;
+    DWORD identify_error;
     const char *address = strcmp(protseq, "ncacn_ip_tcp") ? NULL : "127.0.0.1";
 
     status = RpcStringBindingComposeA(NULL, (RPC_CSTR)protseq, (RPC_CSTR)address, (RPC_CSTR)endpoint, NULL, &string);
@@ -235,6 +245,17 @@ static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp
         skip("ImpersonateAnonymousToken failed (%ld)\n", status);
         RpcBindingFree(&binding);
         return status;
+    }
+    if (g_call_identify)
+    {
+        if (!ImpersonateSelf(SecurityIdentification) || !thread_token_stats(&identify_before, &identify_error))
+        {
+            status = GetLastError();
+            skip("no identification-level thread token (%ld)\n", status);
+            RevertToSelf();
+            RpcBindingFree(&binding);
+            return status;
+        }
     }
 
     memset(&msg, 0, sizeof(msg));
@@ -266,6 +287,17 @@ static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp
                 g_anonymous_after = IsWellKnownSid(info.user.User.Sid, WinAnonymousSid);
             CloseHandle(token);
         }
+        RevertToSelf();
+    }
+    if (g_call_identify)
+    {
+        TOKEN_STATISTICS after;
+
+        g_identify_result = -1;
+        if (thread_token_stats(&after, &identify_error))
+            g_identify_result = !memcmp(&identify_before.AuthenticationId, &after.AuthenticationId, sizeof(LUID)) &&
+                                !memcmp(&identify_before.ModifiedId, &after.ModifiedId, sizeof(LUID)) &&
+                                after.ImpersonationLevel == SecurityIdentification;
         RevertToSelf();
     }
     RpcBindingFree(&binding);
@@ -463,6 +495,22 @@ static void test_lrpc_caller_token(const char *lrpc_endpoint)
        before.ImpersonationLevel == after.ImpersonationLevel,
        "ncalrpc explicit: the caller's thread token changed in the call\n");
     RevertToSelf();
+
+    /* the credentials are taken first; only the call is made impersonating the caller itself at the identification
+     * level, a token with which no object can be opened: the connection is still opened as the account, and the
+     * caller's token is the same after the call */
+    g_identify_result = -1;
+    g_call_identify = TRUE;
+    status = call_with("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE);
+    g_call_identify = FALSE;
+    ok(status == RPC_S_OK, "ncalrpc explicit, caller at identification: call status %ld\n", status);
+    if (status == RPC_S_OK)
+    {
+        ok(g_same_user == 1, "ncalrpc explicit, caller at identification: the server did not get the account\n");
+        ok(g_level == SecurityImpersonation, "ncalrpc explicit, caller at identification: level %lu\n", g_level);
+    }
+    ok(g_identify_result == 1, "ncalrpc explicit, caller at identification: the caller's thread token changed in the "
+       "call (%d)\n", g_identify_result);
 
     /* the credentials are taken first; only the call is made impersonating the anonymous token */
     g_anonymous_after = FALSE;
