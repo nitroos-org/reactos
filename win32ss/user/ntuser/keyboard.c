@@ -1733,12 +1733,12 @@ IntTranslateKbdMessage(LPMSG lpMsg,
         UserAssignmentLock((PVOID*)&(pti->KeyboardLayout), pDefKL);
         if (pDefKL)
         {
-            pti->pClientInfo->hKL = pDefKL->hkl;
+            CLIENT_ACCESS(pti->pClientInfo->hKL = pDefKL->hkl);
             pKbdTbl = pDefKL->spkf->pKbdTbl;
         }
         else
         {
-            pti->pClientInfo->hKL = NULL;
+            CLIENT_ACCESS(pti->pClientInfo->hKL = NULL);
             pKbdTbl = NULL;
         }
     }

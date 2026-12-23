@@ -904,7 +904,6 @@ InitThreadCallback(PETHREAD Thread)
     ptiCurrent->pEThread = Thread;
     ptiCurrent->ppi = PsGetProcessWin32Process(Process);
     IntReferenceProcessInfo(ptiCurrent->ppi);
-    pTeb->Win32ThreadInfo = ptiCurrent;
     ptiCurrent->pClientInfo = (PCLIENTINFO)pTeb->Win32ClientInfo;
     ptiCurrent->pcti = &ptiCurrent->cti;
     bFirstThread = !(ptiCurrent->ppi->W32PF_flags & W32PF_THREADCONNECTED);
@@ -970,24 +969,51 @@ InitThreadCallback(PETHREAD Thread)
     if (ptiCurrent->ppi->W32PF_flags & W32PF_JOBRESTRICTED)
         ptiCurrent->TIF_flags |= TIF_JOBRESTRICTED;
 
-    /* Initialize the CLIENTINFO */
-    pci = (PCLIENTINFO)pTeb->Win32ClientInfo;
-    RtlZeroMemory(pci, sizeof(*pci));
-    pci->ppi = ptiCurrent->ppi;
-    pci->fsHooks = ptiCurrent->fsHooks;
-    pci->dwTIFlags = ptiCurrent->TIF_flags;
-    if (pDefKL)
+    /* Populate dwExpWinVer. The image of the process is its own memory and may be gone */
+    ptiCurrent->dwExpWinVer = WINVER_WINNT4;
+    if (Process->Peb)
     {
-        pci->hKL = pDefKL->hkl;
-        pci->CodePage = pDefKL->CodePage;
+        _SEH2_TRY
+        {
+            ptiCurrent->dwExpWinVer = RtlGetExpWinVer(Process->SectionBaseAddress);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            ERR_CH(UserThread, "Cannot read the image header, Status 0x%08lx\n", _SEH2_GetExceptionCode());
+        }
+        _SEH2_END;
     }
 
-    /* Populate dwExpWinVer */
-    if (Process->Peb)
-        ptiCurrent->dwExpWinVer = RtlGetExpWinVer(Process->SectionBaseAddress);
-    else
-        ptiCurrent->dwExpWinVer = WINVER_WINNT4;
-    pci->dwExpWinVer = ptiCurrent->dwExpWinVer;
+    /* Tell the client about its thread. The TEB is memory of the process:
+       a thread whose TEB cannot be written does not become a GUI thread */
+    _SEH2_TRY
+    {
+        pTeb->Win32ThreadInfo = ptiCurrent;
+
+        /* Initialize the CLIENTINFO */
+        pci = (PCLIENTINFO)pTeb->Win32ClientInfo;
+        RtlZeroMemory(pci, sizeof(*pci));
+        pci->ppi = ptiCurrent->ppi;
+        pci->fsHooks = ptiCurrent->fsHooks;
+        pci->dwTIFlags = ptiCurrent->TIF_flags;
+        if (pDefKL)
+        {
+            pci->hKL = pDefKL->hkl;
+            pci->CodePage = pDefKL->CodePage;
+        }
+        pci->dwExpWinVer = ptiCurrent->dwExpWinVer;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+    {
+        ERR_CH(UserThread, "Cannot write the TEB, Status 0x%08lx\n", Status);
+        goto error;
+    }
 
     /* Need to pass the user Startup Information to the current process. */
     /* The values are zero when the process parameters are missing or cannot be read */
@@ -1113,7 +1139,7 @@ InitThreadCallback(PETHREAD Thread)
     {
         ptiCurrent->TIF_flags |= TIF_ALLOWFOREGROUNDACTIVATE;
     }
-    ptiCurrent->pClientInfo->dwTIFlags = ptiCurrent->TIF_flags;
+    IntSetClientTIFlags(ptiCurrent);
 
     /* Create the default input context */
     if (IS_IMM_MODE())
@@ -1145,6 +1171,7 @@ InitThreadCallback(PETHREAD Thread)
 error:
     ERR_CH(UserThread, "InitThreadCallback failed! Freeing pti 0x%p for TID:0x%lx\n",
            ptiCurrent, HandleToUlong(Thread->Cid.UniqueThread));
+    CLIENT_ACCESS(pTeb->Win32ThreadInfo = NULL);
     ExitThreadCallback(Thread);
     return Status;
 }
@@ -1173,7 +1200,7 @@ ExitThreadCallback(PETHREAD Thread)
     TRACE_CH(UserThread, "Destroying pti 0x%p eThread 0x%p\n", ptiCurrent, Thread);
 
     ptiCurrent->TIF_flags |= TIF_INCLEANUP;
-    ptiCurrent->pClientInfo->dwTIFlags = ptiCurrent->TIF_flags;
+    IntSetClientTIFlags(ptiCurrent);
 
     ppiCurrent = ptiCurrent->ppi;
     ASSERT(ppiCurrent);
@@ -1210,7 +1237,7 @@ ExitThreadCallback(PETHREAD Thread)
     IntCleanupThreadPrint(ptiCurrent);
 
     ptiCurrent->TIF_flags |= TIF_DONTATTACHQUEUE;
-    ptiCurrent->pClientInfo->dwTIFlags = ptiCurrent->TIF_flags;
+    IntSetClientTIFlags(ptiCurrent);
 
     UserCloseClipboard();
 
@@ -1353,7 +1380,7 @@ ExitThreadCallback(PETHREAD Thread)
     *ppti = ptiCurrent->ptiSibling;
 
     if (!UserAssignmentUnlock((PVOID*)&(ptiCurrent->KeyboardLayout)))
-        ptiCurrent->pClientInfo->hKL = NULL;
+        CLIENT_ACCESS(ptiCurrent->pClientInfo->hKL = NULL);
 
     if (gptiForeground == ptiCurrent)
     {

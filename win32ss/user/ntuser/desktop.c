@@ -4021,7 +4021,7 @@ IntCreateDesktop(
     /* Turn off hooks when calling any CreateWindowEx from inside win32k */
     NoHooks = (ptiCurrent->TIF_flags & TIF_DISABLEHOOKS);
     ptiCurrent->TIF_flags |= TIF_DISABLEHOOKS;
-    ptiCurrent->pClientInfo->dwTIFlags = ptiCurrent->TIF_flags;
+    IntSetClientTIFlags(ptiCurrent);
 
     /*
      * Try to open already existing desktop
@@ -4186,7 +4186,7 @@ Quit:
     if (!NoHooks)
     {
         ptiCurrent->TIF_flags &= ~TIF_DISABLEHOOKS;
-        ptiCurrent->pClientInfo->dwTIFlags = ptiCurrent->TIF_flags;
+        IntSetClientTIFlags(ptiCurrent);
     }
 
     TRACE("Leave IntCreateDesktop, Status 0x%08lx\n", Status);
@@ -5096,6 +5096,7 @@ IntSetThreadDesktop(IN HDESK hDesktop,
     PCLIENTTHREADINFO pctiOld, pctiNew = NULL;
     PCLIENTINFO pci;
     LONG cThreadsBefore = -1;
+    ULONG_PTR ulClientDelta;
 
     ASSERT(NtCurrentTeb());
 
@@ -5270,9 +5271,11 @@ IntSetThreadDesktop(IN HDESK hDesktop,
         pti->pDeskInfo = pti->rpdesk->pDeskInfo;
         pti->pcti = pctiNew;
 
-        pci->ulClientDelta = DesktopHeapGetUserDelta();
-        pci->pDeskInfo = (PVOID)((ULONG_PTR)pti->pDeskInfo - pci->ulClientDelta);
-        pci->pClientThreadInfo = (PVOID)((ULONG_PTR)pti->pcti - pci->ulClientDelta);
+        /* The client information tells the thread where to look; the kernel keeps its own pointers */
+        ulClientDelta = DesktopHeapGetUserDelta();
+        CLIENT_ACCESS(pci->ulClientDelta = ulClientDelta;
+                      pci->pDeskInfo = (PVOID)((ULONG_PTR)pti->pDeskInfo - ulClientDelta);
+                      pci->pClientThreadInfo = (PVOID)((ULONG_PTR)pti->pcti - ulClientDelta));
 
         /* initialize the new pcti */
         if (pctiOld != NULL)
@@ -5283,8 +5286,8 @@ IntSetThreadDesktop(IN HDESK hDesktop,
         {
             /* keep timeLastRead and the wake state set at thread init */
             RtlCopyMemory(pctiNew, &pti->cti, sizeof(CLIENTTHREADINFO));
-            pci->fsHooks = pti->fsHooks;
-            pci->dwTIFlags = pti->TIF_flags;
+            CLIENT_ACCESS(pci->fsHooks = pti->fsHooks;
+                          pci->dwTIFlags = pti->TIF_flags);
         }
 
         /* The queue took the key state of the keyboard when it was made: on a desktop without
@@ -5298,9 +5301,9 @@ IntSetThreadDesktop(IN HDESK hDesktop,
         pti->hdesk = NULL;
         pti->pDeskInfo = NULL;
         pti->pcti = &pti->cti; // Always point inside so there will be no crash when posting or sending msg's!
-        pci->ulClientDelta = 0;
-        pci->pDeskInfo = NULL;
-        pci->pClientThreadInfo = NULL;
+        CLIENT_ACCESS(pci->ulClientDelta = 0;
+                      pci->pDeskInfo = NULL;
+                      pci->pClientThreadInfo = NULL);
     }
 
     /* clean up the old desktop */

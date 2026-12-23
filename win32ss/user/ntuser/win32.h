@@ -179,6 +179,8 @@ typedef struct _THREADINFO
     /* The hook chain of the call that runs (co_HOOK_CallHooks): TRUE once a hook of the thread's own chain has
        called CallNextHookEx past its last hook, which is how the chain goes on into the global hooks */
     BOOLEAN fHookChainEnded;
+    /* A keyboard layout was chosen while the thread had no IME window: it is activated when the window is made */
+    BOOLEAN bImmActivatePending;
     /* The buffer of a control message this thread sends to a window of another process, or answers for one
        (message.c, USER_MSG_MARSHAL): innermost send only */
     struct _USER_MSG_MARSHAL *pMsgMarshal;
@@ -231,10 +233,20 @@ do { \
         (ppi)->UserHandleCountPeak = (ppi)->UserHandleCount; \
 } while (0)
 
+/* The client information of a thread is in its TEB, memory of its process: the process can protect it or write it at
+   any time. Every access to it (and to the TEB and the PEB) is made inside an exception frame, a fault is ignored,
+   and nothing the kernel decides depends on a value read back from there */
+#define CLIENT_ACCESS(...) \
+    do { _SEH2_TRY { __VA_ARGS__; } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { NOTHING; } _SEH2_END; } while (0)
+
 #define IntReferenceThreadInfo(pti) \
     InterlockedIncrement(&(pti)->RefCount)
 
 VOID UserDeleteW32Thread(PTHREADINFO);
+
+/* The thread flags, as the client is told them */
+#define IntSetClientTIFlags(pti) \
+    CLIENT_ACCESS(if ((pti)->pClientInfo) (pti)->pClientInfo->dwTIFlags = (pti)->TIF_flags)
 
 #define IntDereferenceThreadInfo(pti) \
 do { \

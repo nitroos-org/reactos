@@ -669,11 +669,15 @@ UserFreeWindowInfo(PTHREADINFO ti, PWND Wnd)
 
     /* A desktop window is never the callback window of a thread, and a thread that
        frees one for a deleted desktop may not have a TEB at all */
-    if (Wnd->head.pti != gptiDesktopThread &&
-        ClientInfo->CallbackWnd.pWnd == DesktopHeapAddressToUser(Wnd))
+    if (Wnd->head.pti != gptiDesktopThread && NtCurrentTeb() != NULL)
     {
-        ClientInfo->CallbackWnd.hWnd = NULL;
-        ClientInfo->CallbackWnd.pWnd = NULL;
+        PVOID UserWnd = DesktopHeapAddressToUser(Wnd);
+
+        CLIENT_ACCESS(if (ClientInfo->CallbackWnd.pWnd == UserWnd)
+                      {
+                          ClientInfo->CallbackWnd.hWnd = NULL;
+                          ClientInfo->CallbackWnd.pWnd = NULL;
+                      });
     }
 
    if (Wnd->strName.Buffer != NULL)
@@ -3076,11 +3080,13 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
 
          co_IntSendMessage(hImeWnd, WM_IME_SYSTEM, IMS_LOADTHREADLAYOUT, 0);
 
-         if (pti->pClientInfo->CI_flags & CI_IMMACTIVATE)
+         if (pti->bImmActivatePending)
          {
             HKL hKL = pti->KeyboardLayout->hkl;
+            /* The client bit stays set during the message: imm32 reads it to force the activation */
             co_IntSendMessage(hImeWnd, WM_IME_SYSTEM, IMS_ACTIVATELAYOUT, (LPARAM)hKL);
-            pti->pClientInfo->CI_flags &= ~CI_IMMACTIVATE;
+            pti->bImmActivatePending = FALSE;
+            CLIENT_ACCESS(pti->pClientInfo->CI_flags &= ~CI_IMMACTIVATE);
          }
 
          UserDerefObjectCo(pwndDefaultIme);
