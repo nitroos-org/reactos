@@ -217,6 +217,96 @@ static void test_dictionary_len0(void)
     ILockBytes_Release(lb);
 }
 
+#ifndef DEEP_COUNT
+#define DEEP_COUNT 2000
+#endif
+
+/* Streams made in name order: each one is the right sibling of the one before, so the tree is as deep as it has entries. */
+static void fill_deep(IStorage *stg)
+{
+    WCHAR name[16];
+    IStream *stm;
+    UINT i;
+    HRESULT hr;
+
+    for (i = 0; i < DEEP_COUNT; i++)
+    {
+        wsprintfW(name, L"s%05u", i);
+        hr = IStorage_CreateStream(stg, name, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stm);
+        ok_hr(hr, S_OK);
+        if (FAILED(hr))
+            return;
+        IStream_Release(stm);
+    }
+}
+
+static void ok_has_last_stream(IStorage *stg, const char *what)
+{
+    WCHAR name[16];
+    IStream *stm = NULL;
+    HRESULT hr;
+
+    wsprintfW(name, L"s%05u", DEEP_COUNT - 1);
+    hr = IStorage_OpenStream(stg, name, NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &stm);
+    ok(hr == S_OK, "%s: open of the last stream returned %#lx\n", what, hr);
+    if (stm)
+        IStream_Release(stm);
+}
+
+/* A storage that has a chain of DEEP_COUNT entries is valid, and copies, duplicates (a transaction that is
+ * opened) and frees (a transaction that is committed) without a limit of depth. */
+static void test_deep_storage(void)
+{
+    ILockBytes *lb = sb_make(fill_deep), *copy_lb = NULL;
+    IStorage *stg, *dst = NULL;
+    HRESULT hr;
+
+    if (!lb)
+        return;
+
+    hr = CreateILockBytesOnHGlobal(NULL, TRUE, &copy_lb);
+    ok_hr(hr, S_OK);
+    if (SUCCEEDED(hr))
+    {
+        hr = StgCreateDocfileOnILockBytes(copy_lb, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &dst);
+        ok_hr(hr, S_OK);
+    }
+    stg = sb_open(lb, STGM_READ, &hr);
+    ok_hr(hr, S_OK);
+    if (stg && dst)
+    {
+        hr = IStorage_CopyTo(stg, 0, NULL, NULL, dst);
+        ok_hr(hr, S_OK);
+        ok_has_last_stream(dst, "copy");
+    }
+    if (stg)
+        IStorage_Release(stg);
+    if (dst)
+        IStorage_Release(dst);
+    if (copy_lb)
+        ILockBytes_Release(copy_lb);
+
+    stg = NULL;
+    hr = StgOpenStorageOnILockBytes(lb, NULL, STGM_TRANSACTED | STGM_READWRITE | STGM_SHARE_DENY_NONE, NULL, 0, &stg);
+    ok_hr(hr, S_OK);
+    if (stg)
+    {
+        ok_has_last_stream(stg, "transacted open");
+        hr = IStorage_Commit(stg, STGC_DEFAULT);
+        ok_hr(hr, S_OK);
+        ok_has_last_stream(stg, "commit");
+        IStorage_Release(stg);
+    }
+    stg = sb_open(lb, STGM_READ, &hr);
+    ok_hr(hr, S_OK);
+    if (stg)
+    {
+        ok_has_last_stream(stg, "reopen");
+        IStorage_Release(stg);
+    }
+    ILockBytes_Release(lb);
+}
+
 START_TEST(StorageBounds)
 {
     test_valid_file();
@@ -226,4 +316,5 @@ START_TEST(StorageBounds)
     test_unterminated_name();
     test_hglobal_offset_high();
     test_dictionary_len0();
+    test_deep_storage();
 }
