@@ -3006,7 +3006,7 @@ static BOOL rpc_caller_allowed(RPC_BINDING_HANDLE binding)
         return TRUE;
 
     /* Only the token of this call: a token the thread still holds would be read if the impersonation failed without
-       saying so (the pipe transport reports some failures as success) */
+       saying so */
     if (!SetThreadToken(NULL, NULL) || RpcImpersonateClient(binding) != RPC_S_OK)
         return FALSE;
     if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))

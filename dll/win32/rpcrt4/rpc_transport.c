@@ -1214,13 +1214,10 @@ static RPC_STATUS rpcrt4_conn_np_impersonate_client(RpcConnection *conn)
     ret = ImpersonateNamedPipeClient(npc->pipe);
     if (!ret)
     {
-        DWORD error = GetLastError();
-        WARN("ImpersonateNamedPipeClient failed with error %lu\n", error);
-        switch (error)
-        {
-        case ERROR_CANNOT_IMPERSONATE:
-            return RPC_S_NO_CONTEXT_AVAILABLE;
-        }
+        /* Any failure means the thread did not get the client's token, so
+         * the caller must not be told it is impersonating. */
+        WARN("ImpersonateNamedPipeClient failed with error %lu\n", GetLastError());
+        return RPC_S_NO_CONTEXT_AVAILABLE;
     }
     return RPC_S_OK;
 }
