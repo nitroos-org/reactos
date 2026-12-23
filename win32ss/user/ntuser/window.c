@@ -2977,7 +2977,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       if (pszClass)
          UserHoldPoolCo(pszClass, USER_HELD_USER_HEAP, &HeldClass);
       if (pszName)
-         UserHoldPoolCo(pszName, USER_HELD_USER_HEAP, &HeldName);
+         UserHoldPoolCo(pszName, USER_HELD_HOOK_STRING, &HeldName);
       Result = co_HOOK_CallHooks(WH_CBT, HCBT_CREATEWND, (WPARAM) hWnd, (LPARAM) pCbtCreate);
       if (Result == 0)
       {
@@ -3384,7 +3384,7 @@ cleanup:
 
    if (pCsw) ExFreePoolWithTag(pCsw, TAG_HOOK);
    if (pCbtCreate) ExFreePoolWithTag(pCbtCreate, TAG_HOOK);
-   if (pszName) UserHeapFree(pszName);
+   if (pszName) IntHookStringFree(pszName);
    if (pszClass) UserHeapFree(pszClass);
 
    if (Window)

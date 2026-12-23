@@ -92,9 +92,14 @@ typedef struct _USER_HELD_POOL_ENTRY
 } USER_HELD_POOL_ENTRY, *PUSER_HELD_POOL_ENTRY;
 
 #define USER_HELD_USER_HEAP 0
+/* The copy of a window name for a creation hook: a block of the calling process (IntHookStringAlloc), released by
+   IntHookStringFree */
+#define USER_HELD_HOOK_STRING 2
 /* A region object without a handle (REGION_Delete frees it), such as the temporary regions of SetWindowPos:
    regions belong to no process, so one lost by an ended thread is never freed */
 #define USER_HELD_REGION 1
+
+VOID FASTCALL IntHookStringFree(_In_ PVOID Block);
 
 static __inline VOID
 UserFreeHeldBlock(_In_ PVOID pv, _In_ ULONG Tag)
@@ -103,6 +108,8 @@ UserFreeHeldBlock(_In_ PVOID pv, _In_ ULONG Tag)
         UserHeapFree(pv);
     else if (Tag == USER_HELD_REGION)
         REGION_Delete((PREGION)pv);
+    else if (Tag == USER_HELD_HOOK_STRING)
+        IntHookStringFree(pv);
     else
         ExFreePoolWithTag(pv, Tag);
 }
