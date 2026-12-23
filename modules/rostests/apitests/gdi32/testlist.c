@@ -5,6 +5,7 @@
 extern void func_AddFontMemResourceEx(void);
 extern void func_AddFontResource(void);
 extern void func_AddFontResourceEx(void);
+extern void func_ArcFullSweep(void);
 extern void func_ArcHugeBox(void);
 extern void func_BeginPath(void);
 extern void func_BezierExtremeCoords(void);
@@ -105,12 +106,14 @@ extern void func_GetPixel(void);
 extern void func_GetRandomRgn(void);
 extern void func_GetStockObject(void);
 extern void func_GetTextExtentExPoint(void);
+extern void func_TextClipped(void);
 extern void func_TextGlyphGap(void);
 extern void func_GetCharPlacementReorder(void);
 extern void func_GetTextExtentKerning(void);
 extern void func_GetTextExtentQuality(void);
 extern void func_GetTextFace(void);
 extern void func_GetTextMetrics(void);
+extern void func_GlyphCacheLarge(void);
 extern void func_GradientFill(void);
 extern void func_HotPatchEntry(void);
 extern void func_LPtoDP(void);
@@ -178,6 +181,7 @@ const struct test winetest_testlist[] =
     { "AddFontMemResourceEx", func_AddFontMemResourceEx },
     { "AddFontResource", func_AddFontResource },
     { "AddFontResourceEx", func_AddFontResourceEx },
+    { "ArcFullSweep", func_ArcFullSweep },
     { "ArcHugeBox", func_ArcHugeBox },
     { "BeginPath", func_BeginPath },
     { "BezierExtremeCoords", func_BezierExtremeCoords },
@@ -278,12 +282,14 @@ const struct test winetest_testlist[] =
     { "GetRandomRgn", func_GetRandomRgn },
     { "GetStockObject", func_GetStockObject },
     { "GetTextExtentExPoint", func_GetTextExtentExPoint },
+    { "TextClipped", func_TextClipped },
     { "TextGlyphGap", func_TextGlyphGap },
     { "GetCharPlacementReorder", func_GetCharPlacementReorder },
     { "GetTextExtentKerning", func_GetTextExtentKerning },
     { "GetTextExtentQuality", func_GetTextExtentQuality },
     { "GetTextMetrics", func_GetTextMetrics },
     { "GetTextFace", func_GetTextFace },
+    { "GlyphCacheLarge", func_GlyphCacheLarge },
     { "GradientFill", func_GradientFill },
     { "HotPatchEntry", func_HotPatchEntry },
     { "LPtoDP", func_LPtoDP },

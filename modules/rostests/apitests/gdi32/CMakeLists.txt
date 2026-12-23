@@ -5,6 +5,7 @@ list(APPEND SOURCE
     AddFontMemResourceEx.c
     AddFontResource.c
     AddFontResourceEx.c
+    ArcFullSweep.c
     ArcHugeBox.c
     BeginPath.c
     BezierExtremeCoords.c
@@ -106,6 +107,7 @@ list(APPEND SOURCE
     GetPixel.c
     GetStockObject.c
     GetTextExtentExPoint.c
+    TextClipped.c
     TextGlyphGap.c
     GetCharPlacementReorder.c
     GetTextExtentKerning.c
@@ -113,6 +115,7 @@ list(APPEND SOURCE
     GetTextFace.c
     GetTextMetrics.c
     HotPatchEntry.c
+    GlyphCacheLarge.c
     GradientFill.c
     LPtoDP.c
     LineDashDirection.c

@@ -1029,8 +1029,8 @@ InitThreadCallback(PETHREAD Thread)
         ptiCurrent->ppi->hdeskStartup == NULL &&
         InputWindowStation != NULL)
     {
-        HWINSTA hWinSta = NULL;
-        HDESK hDesk = NULL;
+        HWINSTA hWinSta = NULL, hWinStaHeld = NULL;
+        HDESK hDesk = NULL, hDeskHeld = NULL;
         UNICODE_STRING DesktopPath;
         PDESKTOP pdesk;
 
@@ -1048,6 +1048,11 @@ InitThreadCallback(PETHREAD Thread)
             RtlInitUnicodeString(&DesktopPath, NULL);
         }
 
+        /* The handles the process holds already (inherited ones): the resolution can hand them back, and a failed
+           start must not close them */
+        ObFindHandleForObject(Process, NULL, ExWindowStationObjectType, NULL, (PHANDLE)&hWinStaHeld);
+        ObFindHandleForObject(Process, NULL, ExDesktopObjectType, NULL, (PHANDLE)&hDeskHeld);
+
         Status = IntResolveDesktop(Process,
                                    &DesktopPath,
                                    !!(ProcessParams.WindowFlags & STARTF_INHERITDESKTOP),
@@ -1060,23 +1065,36 @@ InitThreadCallback(PETHREAD Thread)
         if (!NT_SUCCESS(Status))
         {
             ERR_CH(UserThread, "Failed to assign default desktop and winsta to process\n");
+            /* The process does not get the desktop that CreateProcess kept open for it */
+            IntReleaseStartupDesktopPin(Process->UniqueProcessId);
             goto error;
         }
 
-        if (!UserSetProcessWindowStation(hWinSta))
-        {
-            Status = STATUS_UNSUCCESSFUL;
-            ERR_CH(UserThread, "Failed to set initial process winsta\n");
-            goto error;
-        }
-
-        /* Validate the new desktop. A process connects to its startup desktop only with read access to its objects: the
-           desktop heap that it gets mapped shows all of them. The holder of less than that, such as an administrator on the
-           Winlogon desktop, gets no thread on it */
+        /* Validate the new desktop before anything of the process is changed. A process connects to its startup desktop
+           only with read access to its objects: the desktop heap that it gets mapped shows all of them. The holder of less
+           than that, such as an administrator on the Winlogon desktop, gets no thread on it */
         Status = IntValidateDesktopHandle(hDesk, UserMode, DESKTOP_READOBJECTS, &pdesk);
         if (!NT_SUCCESS(Status))
         {
             ERR_CH(UserThread, "Failed to validate initial desktop handle\n");
+        }
+        else if (!UserSetProcessWindowStation(hWinSta))
+        {
+            ObDereferenceObject(pdesk);
+            Status = STATUS_UNSUCCESSFUL;
+            ERR_CH(UserThread, "Failed to set initial process winsta\n");
+        }
+
+        if (!NT_SUCCESS(Status))
+        {
+            /* A failed start leaves the process as it was: the handles that the resolution opened for it are closed
+               (a process that survives the failure, e.g. one that loads user32 itself, may try again), and so is the
+               desktop that CreateProcess kept open for it */
+            if (hDesk && hDesk != hDeskHeld)
+                ObCloseHandle(hDesk, UserMode);
+            if (hWinSta && hWinSta != hWinStaHeld && hWinSta != ptiCurrent->ppi->hwinsta)
+                ObCloseHandle(hWinSta, UserMode);
+            IntReleaseStartupDesktopPin(Process->UniqueProcessId);
             goto error;
         }
 

@@ -276,6 +276,13 @@ IntFontListChanged(VOID)
 #define MAX_FONT_CACHE 4096
 #define MAX_FONT_CACHE_BYTES (4 * 1024 * 1024)
 
+/* A glyph that holds more than a quarter of the byte limit is drawn from a bitmap of its own and not kept: the
+ * cache drops the least recently used glyphs until the new one fits, so one big glyph (the size of the text is up to
+ * the caller) would push out up to all the others, and it is the one least likely to be asked for again. A quarter
+ * is 1 MB, so it takes four such glyphs to push everything out; it is about 570 x 570 pixels of a ClearType glyph
+ * (three bytes a pixel) and 1000 x 1000 of a gray one, and a glyph 100 pixels high holds about 10 KB. */
+#define MAX_FONT_CACHE_ENTRY_BYTES (MAX_FONT_CACHE_BYTES / 4)
+
 static RTL_STATIC_LIST_HEAD(g_FontCacheListHead);
 static UINT g_FontCacheNumEntries;
 static SIZE_T g_FontCacheNumBytes;
@@ -4217,11 +4224,14 @@ static const BYTE g_GrayCoverageLut[256] =
     224, 226, 228, 230, 232, 234, 236, 238, 240, 242, 244, 246, 249, 251, 253, 255,
 };
 
+/* *pbOwned tells whether the glyph that comes back is the caller's own, to free with FT_Done_Glyph (a glyph too big for
+ * the cache is not kept in it), or the cache's */
 static FT_BitmapGlyph
 IntGetBitmapGlyphWithCache(
     IN OUT PFONT_CACHE_ENTRY Cache,
     IN FT_GlyphSlot GlyphSlot,
-    IN FT_Render_Mode RenderMode)
+    IN FT_Render_Mode RenderMode,
+    OUT PBOOL pbOwned)
 {
     FT_Glyph GlyphCopy;
     INT error;
@@ -4230,6 +4240,8 @@ IntGetBitmapGlyphWithCache(
     FT_BitmapGlyph BitmapGlyph;
 
     ASSERT_FREETYPE_LOCK_HELD();
+
+    *pbOwned = FALSE;
 
     error = FT_Get_Glyph(GlyphSlot, &GlyphCopy);
     if (error)
@@ -4286,6 +4298,15 @@ IntGetBitmapGlyphWithCache(
     }
 
     NewEntry->BitmapGlyph = BitmapGlyph;
+
+    /* Too big to keep: the caller draws it and frees it */
+    if (IntGlyphCacheEntryBytes(NewEntry) > MAX_FONT_CACHE_ENTRY_BYTES)
+    {
+        ExFreePoolWithTag(NewEntry, TAG_FONT);
+        *pbOwned = TRUE;
+        return BitmapGlyph;
+    }
+
     NewEntry->dwHash = Cache->dwHash;
     NewEntry->Hashed = Cache->Hashed;
 
@@ -5592,9 +5613,11 @@ IntSetAdvanceError(IN FT_Error error)
     EngSetLastError(error == FT_Err_Out_Of_Memory ? ERROR_NOT_ENOUGH_MEMORY : ERROR_GEN_FAILURE);
 }
 
+/* *pbOwned: the glyph is the caller's own and to be freed with FT_Done_Glyph (see IntGetBitmapGlyphWithCache) */
 static FT_BitmapGlyph
 IntGetRealGlyph(
-    IN OUT PFONT_CACHE_ENTRY Cache)
+    IN OUT PFONT_CACHE_ENTRY Cache,
+    OUT PBOOL pbOwned)
 {
     INT error;
     FT_GlyphSlot glyph;
@@ -5606,6 +5629,7 @@ IntGetRealGlyph(
 
     ASSERT_FREETYPE_LOCK_HELD();
 
+    *pbOwned = FALSE;
     Cache->dwHash = IntGetHash(&Cache->Hashed, sizeof(Cache->Hashed) / sizeof(DWORD));
 
     realglyph = IntFindGlyphCache(Cache);
@@ -5716,7 +5740,7 @@ IntGetRealGlyph(
         }
     }
 
-    realglyph = IntGetBitmapGlyphWithCache(Cache, glyph, RenderMode);
+    realglyph = IntGetBitmapGlyphWithCache(Cache, glyph, RenderMode, pbOwned);
 
     if (!realglyph)
         DPRINT1("Failed to render glyph! [index: %d]\n", Cache->Hashed.GlyphIndex);
@@ -8016,6 +8040,112 @@ IntGetTextDisposition(
     return TRUE;
 }
 
+/* An axis-aligned underline or strike-out, cut to pClip (ETO_CLIPPED) if given */
+static VOID
+IntFillTextBox(PDC dc, INT X, INT Y, INT Width, INT Height, const RECTL *pClip, BRUSHOBJ *BrushObj)
+{
+    if (pClip)
+    {
+        /* The far corner in 64 bits: the caller's positions and distances can be anything */
+        LONGLONG X2 = (LONGLONG)X + Width, Y2 = (LONGLONG)Y + Height;
+        LONGLONG Left = max(min((LONGLONG)X, X2), (LONGLONG)pClip->left);
+        LONGLONG Right = min(max((LONGLONG)X, X2), (LONGLONG)pClip->right);
+        LONGLONG Top = max(min((LONGLONG)Y, Y2), (LONGLONG)pClip->top);
+        LONGLONG Bottom = min(max((LONGLONG)Y, Y2), (LONGLONG)pClip->bottom);
+
+        if (Left >= Right || Top >= Bottom)
+            return;
+
+        X = (INT)Left;
+        Y = (INT)Top;
+        Width = (INT)(Right - Left);
+        Height = (INT)(Bottom - Top);
+    }
+
+    IntEngFillBox(dc, X, Y, Width, Height, BrushObj);
+}
+
+/* A rotated underline or strike-out: the parallelogram from (X, Y) with the sides (DX, DY) and (SideX, SideY),
+ * cut to pClip by each of its four edges in turn. A parallelogram gains at most one corner per edge; the
+ * room for them is checked at every write all the same, as the input is the caller's. */
+static VOID
+IntFillTextQuad(PDC dc, LONGLONG X, LONGLONG Y, LONGLONG DX, LONGLONG DY, LONG SideX, LONG SideY,
+                const RECTL *pClip, BRUSHOBJ *BrushObj)
+{
+    const LONGLONG QuadX[4] = { X, X + DX, X + SideX + DX, X + SideX };
+    const LONGLONG QuadY[4] = { Y, Y + DY, Y + SideY + DY, Y + SideY };
+    POINTL Buffer[2][8];
+    UINT Count = 4, NewCount, i, Edge;
+    POINTL *In = Buffer[0], *Out = Buffer[1], *Swap;
+
+    /* Keep to the 28-bit coordinate space, so that the products below fit */
+    for (i = 0; i < 4; i++)
+    {
+        In[i].x = pClip ? INTERNAL_lClampCoord(QuadX[i]) : (LONG)QuadX[i];
+        In[i].y = pClip ? INTERNAL_lClampCoord(QuadY[i]) : (LONG)QuadY[i];
+    }
+
+    /* Clamping can bend it: what is no parallelogram any more draws nothing */
+    if (pClip && ((LONGLONG)In[0].x + In[2].x != (LONGLONG)In[1].x + In[3].x ||
+                  (LONGLONG)In[0].y + In[2].y != (LONGLONG)In[1].y + In[3].y))
+    {
+        return;
+    }
+
+    for (Edge = 0; pClip && Edge < 4; Edge++)
+    {
+        BOOL bVertical = (Edge < 2); /* left and right, then top and bottom */
+        LONG Limit = (Edge == 0) ? pClip->left : (Edge == 1) ? pClip->right :
+                     (Edge == 2) ? pClip->top : pClip->bottom;
+        LONG Sign = (Edge & 1) ? -1 : 1;
+
+        NewCount = 0;
+        for (i = 0; i < Count; i++)
+        {
+            POINTL A = In[i], B = In[(i + 1) % Count];
+            LONGLONG DistA = (LONGLONG)Sign * ((bVertical ? A.x : A.y) - (LONGLONG)Limit);
+            LONGLONG DistB = (LONGLONG)Sign * ((bVertical ? B.x : B.y) - (LONGLONG)Limit);
+
+            if (DistA >= 0)
+            {
+                if (NewCount >= ARRAYSIZE(Buffer[0]))
+                    return;
+                Out[NewCount++] = A;
+            }
+
+            if ((DistA < 0 && DistB > 0) || (DistA > 0 && DistB < 0))
+            {
+                POINTL Cut;
+
+                if (bVertical)
+                {
+                    Cut.x = Limit;
+                    Cut.y = A.y + (LONG)(((LONGLONG)B.y - A.y) * DistA / (DistA - DistB));
+                }
+                else
+                {
+                    Cut.x = A.x + (LONG)(((LONGLONG)B.x - A.x) * DistA / (DistA - DistB));
+                    Cut.y = Limit;
+                }
+                if (NewCount >= ARRAYSIZE(Buffer[0]))
+                    return;
+                Out[NewCount++] = Cut;
+            }
+        }
+
+        ASSERT(NewCount <= ARRAYSIZE(Buffer[0]));
+        Count = NewCount;
+        if (Count < 3)
+            return;
+
+        Swap = In;
+        In = Out;
+        Out = Swap;
+    }
+
+    IntEngFillPolygon(dc, In, Count, BrushObj);
+}
+
 BOOL
 APIENTRY
 IntExtTextOutW(
@@ -8040,9 +8170,10 @@ IntExtTextOutW(
     SURFACE *psurf;
     INT glyph_index, i, cUnits, iDx;
     FT_Face face;
-    FT_BitmapGlyph realglyph;
+    FT_BitmapGlyph realglyph, ownedglyph = NULL;
+    BOOL bOwned;
     LONGLONG X64, Y64, RealXStart64, RealYStart64, DeltaX64, DeltaY64;
-    RECTL DestRect, MaskRect;
+    RECTL DestRect, MaskRect, BlitRect, ClipRect = { 0, 0, 0, 0 };
     HBITMAP hbmGlyph = NULL;
     SIZEL glyphSize;
     FONTOBJ *FontObj;
@@ -8053,7 +8184,7 @@ IntExtTextOutW(
     PMATRIX pmxWorldToDevice;
     FT_Vector vecAscent64, vecDescent64, vec;
     LOGFONTW *plf;
-    BOOL bResult, DoBreak, bLcdGlyph;
+    BOOL bResult, bLcdGlyph, bDraw;
     FONT_CACHE_ENTRY Cache;
     FT_Matrix mat;
     FT_Fixed DxScale = 1 << 16;
@@ -8138,6 +8269,13 @@ IntExtTextOutW(
             bResult = TRUE;
             goto Cleanup;
         }
+    }
+
+    if (lprc && (fuOptions & ETO_CLIPPED))
+    {
+        /* in device units, ordered: a mirrored DC or a flipped mapping mode swaps the edges */
+        ClipRect = *(const RECTL *)lprc;
+        RECTL_vMakeWellOrdered(&ClipRect);
     }
 
     if (lprc && (fuOptions & ETO_OPAQUE))
@@ -8334,7 +8472,6 @@ IntExtTextOutW(
      */
     X64 = RealXStart64;
     Y64 = RealYStart64;
-    DoBreak = FALSE;
     bResult = TRUE; /* Assume success */
     for (i = 0; i < Count; i += cUnits)
     {
@@ -8353,12 +8490,21 @@ IntExtTextOutW(
                                                (fuOptions & ETO_GLYPH_INDEX));
         Cache.Hashed.GlyphIndex = glyph_index;
 
-        realglyph = IntGetRealGlyph(&Cache);
+        /* The glyph of the step before, if it was too big for the cache, is done with */
+        if (ownedglyph != NULL)
+        {
+            FT_Done_Glyph((FT_Glyph)ownedglyph);
+            ownedglyph = NULL;
+        }
+
+        realglyph = IntGetRealGlyph(&Cache, &bOwned);
         if (!realglyph)
         {
             bResult = FALSE;
             break;
         }
+        if (bOwned)
+            ownedglyph = realglyph;
 
         DPRINT("X64, Y64: %I64d, %I64d\n", X64, Y64);
         DPRINT("Advance: %d, %d\n", realglyph->root.advance.x, realglyph->root.advance.y);
@@ -8447,41 +8593,36 @@ IntExtTextOutW(
              * Use the font data as a mask to paint onto the DCs surface using a
              * brush.
              */
+            /*
+             * ETO_CLIPPED cuts each glyph to the rectangle on all four sides. No glyph ends the string:
+             * with a rotated font or with Dx a later one can be inside again.
+             */
+            BlitRect = DestRect;
+            bDraw = TRUE;
             if (lprc && (fuOptions & ETO_CLIPPED))
-            {
-                // We do the check '>=' instead of '>' to possibly save an iteration
-                // through this loop, since it's breaking after the drawing is done,
-                // and x is always incremented.
-                if (DestRect.right >= lprc->right)
-                {
-                    DestRect.right = lprc->right;
-                    DoBreak = TRUE;
-                }
+                bDraw = RECTL_bIntersectRect(&BlitRect, &DestRect, &ClipRect);
 
-                if (DestRect.bottom >= lprc->bottom)
-                {
-                    DestRect.bottom = lprc->bottom;
-                }
-            }
-
-            DC_vRedirAddDrawn(dc, &DestRect);
-            if (!IntEngMaskBlt(psoDest,
-                               psoGlyph,
-                               (CLIPOBJ *)&dc->co,
-                               &exloRGB2Dst.xlo,
-                               &exloDst2RGB.xlo,
-                               &DestRect,
-                               (PPOINTL)&MaskRect,
-                               &dc->eboText.BrushObject,
-                               &g_PointZero))
+            if (bDraw)
             {
-                DPRINT1("Failed to MaskBlt a glyph!\n");
+                MaskRect.left = BlitRect.left - DestRect.left;
+                MaskRect.top = BlitRect.top - DestRect.top;
+
+                DC_vRedirAddDrawn(dc, &BlitRect);
+                if (!IntEngMaskBlt(psoDest,
+                                   psoGlyph,
+                                   (CLIPOBJ *)&dc->co,
+                                   &exloRGB2Dst.xlo,
+                                   &exloDst2RGB.xlo,
+                                   &BlitRect,
+                                   (PPOINTL)&MaskRect,
+                                   &dc->eboText.BrushObject,
+                                   &g_PointZero))
+                {
+                    DPRINT1("Failed to MaskBlt a glyph!\n");
+                }
             }
 
         }
-
-        if (DoBreak)
-            break;
 
         if (NULL == Dx)
         {
@@ -8516,6 +8657,12 @@ IntExtTextOutW(
         psoGlyph = NULL;
         hbmGlyph = NULL;
     }
+    /* The mask surface above only pointed at the bits of the glyph, which can go now */
+    if (ownedglyph != NULL)
+    {
+        FT_Done_Glyph((FT_Glyph)ownedglyph);
+        ownedglyph = NULL;
+    }
 
     /* Don't update position if String == NULL. Fixes CORE-19721. A call that failed may have no last glyph. */
     if ((pdcattr->flTextAlign & TA_UPDATECP) && String && bResult)
@@ -8526,6 +8673,10 @@ IntExtTextOutW(
         /* Calculate the position and the thickness */
         INT underline_position, thickness;
         FT_Vector vecA64, vecB64;
+        const RECTL *pTextClip;
+
+        /* ETO_CLIPPED cuts the lines to the rectangle, like the glyphs */
+        pTextClip = (lprc && (fuOptions & ETO_CLIPPED)) ? &ClipRect : NULL;
 
         DeltaX64 = X64 - RealXStart64;
         DeltaY64 = Y64 - RealYStart64;
@@ -8560,21 +8711,15 @@ IntExtTextOutW(
                 if (Cache.Hashed.matTransform.xy == 0 && Cache.Hashed.matTransform.yx == 0)
                 {
                     INT CY = (vecB64.y - vecA64.y + 32) >> 6;
-                    IntEngFillBox(dc, X0, Y0, DX, CY, &dc->eboText.BrushObject);
+                    IntFillTextBox(dc, X0, Y0, DX, CY, pTextClip, &dc->eboText.BrushObject);
                 }
                 else
                 {
-                    INT DY = (DeltaY64 >> 6);
-                    INT X1 = X0 + ((vecA64.x - vecB64.x + 32) >> 6);
-                    INT Y1 = Y0 + ((vecB64.y - vecA64.y + 32) >> 6);
-                    POINT Points[4] =
-                    {
-                        { X0,       Y0      },
-                        { X0 + DX,  Y0 + DY },
-                        { X1 + DX,  Y1 + DY },
-                        { X1,       Y1      },
-                    };
-                    IntEngFillPolygon(dc, Points, 4, &dc->eboText.BrushObject);
+                    IntFillTextQuad(dc,
+                                    (RealXStart64 - vecA64.x + 32) >> 6, (RealYStart64 + vecA64.y + 32) >> 6,
+                                    DeltaX64 >> 6, DeltaY64 >> 6,
+                                    (vecA64.x - vecB64.x + 32) >> 6, (vecB64.y - vecA64.y + 32) >> 6,
+                                    pTextClip, &dc->eboText.BrushObject);
                 }
             }
         }
@@ -8594,21 +8739,15 @@ IntExtTextOutW(
                 if (Cache.Hashed.matTransform.xy == 0 && Cache.Hashed.matTransform.yx == 0)
                 {
                     INT CY = (vecB64.y - vecA64.y + 32) >> 6;
-                    IntEngFillBox(dc, X0, Y0, DX, CY, &dc->eboText.BrushObject);
+                    IntFillTextBox(dc, X0, Y0, DX, CY, pTextClip, &dc->eboText.BrushObject);
                 }
                 else
                 {
-                    INT DY = (DeltaY64 >> 6);
-                    INT X1 = X0 + ((vecA64.x - vecB64.x + 32) >> 6);
-                    INT Y1 = Y0 + ((vecB64.y - vecA64.y + 32) >> 6);
-                    POINT Points[4] =
-                    {
-                        { X0,       Y0      },
-                        { X0 + DX,  Y0 + DY },
-                        { X1 + DX,  Y1 + DY },
-                        { X1,       Y1      },
-                    };
-                    IntEngFillPolygon(dc, Points, 4, &dc->eboText.BrushObject);
+                    IntFillTextQuad(dc,
+                                    (RealXStart64 - vecA64.x + 32) >> 6, (RealYStart64 + vecA64.y + 32) >> 6,
+                                    DeltaX64 >> 6, DeltaY64 >> 6,
+                                    (vecA64.x - vecB64.x + 32) >> 6, (vecB64.y - vecA64.y + 32) >> 6,
+                                    pTextClip, &dc->eboText.BrushObject);
                 }
             }
         }
