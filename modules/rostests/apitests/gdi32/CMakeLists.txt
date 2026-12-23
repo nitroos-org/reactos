@@ -76,6 +76,7 @@ list(APPEND SOURCE
     GdiDeleteLocalDC.c
     GdiDrawStream.c
     GdiInputContracts.c
+    GdiBatchFlush.c
     SaveDcDibSection.c
     ProbeFollowupsGdi.c
     GdiPrinterFile.c
