@@ -1201,6 +1201,22 @@ refused:
     return EPT_S_NOT_REGISTERED;
 }
 
+/* Is the client end of the server's pipe still open? */
+static BOOL rpcrt4_conn_np_client_connected(RpcConnection_np *npc)
+{
+    FILE_PIPE_LOCAL_INFORMATION info;
+    IO_STATUS_BLOCK io;
+    NTSTATUS status;
+
+    status = NtQueryInformationFile(npc->pipe, &io, &info, sizeof(info), FilePipeLocalInformation);
+    if (status)
+    {
+        WARN("the pipe state cannot be read: %#lx\n", status);
+        return FALSE;
+    }
+    return info.NamedPipeState == FILE_PIPE_CONNECTED_STATE;
+}
+
 static RPC_STATUS rpcrt4_conn_np_impersonate_client(RpcConnection *conn)
 {
     RpcConnection_np *npc = (RpcConnection_np *)conn;
@@ -1217,6 +1233,22 @@ static RPC_STATUS rpcrt4_conn_np_impersonate_client(RpcConnection *conn)
         /* Any failure means the thread did not get the client's token, so
          * the caller must not be told it is impersonating. */
         WARN("ImpersonateNamedPipeClient failed with error %lu\n", GetLastError());
+        return RPC_S_NO_CONTEXT_AVAILABLE;
+    }
+
+    /* The pipe keeps the client's context after the client has closed its end; a client that has gone cannot be
+     * impersonated any more: as on Windows (10.0.19045), RPC_S_NO_CONTEXT_AVAILABLE and no token on the thread.
+     * Checked after the impersonation, so a client that goes in between is not missed. If the token cannot be
+     * cleared, the thread is left on the anonymous token rather than on the gone client's one */
+    if (!rpcrt4_conn_np_client_connected(npc))
+    {
+        WARN("the client of the pipe has gone\n");
+        if (!SetThreadToken(NULL, NULL) && !SetThreadToken(NULL, NULL))
+        {
+            ERR("could not clear the thread token: %lu\n", GetLastError());
+            if (!ImpersonateAnonymousToken(GetCurrentThread()))
+                ERR("the thread could not be left anonymous either: %lu\n", GetLastError());
+        }
         return RPC_S_NO_CONTEXT_AVAILABLE;
     }
     return RPC_S_OK;
