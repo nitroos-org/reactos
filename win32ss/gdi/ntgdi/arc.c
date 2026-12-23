@@ -269,7 +269,7 @@ IntArc( DC *dc,
     LONG PenWidth, PenOrigWidth, PenWidthY;
     double AngleStart, AngleEnd;
     LONG CenterX, CenterY;
-    BOOL bStroke, bRot, bWrapped, bEmptyWrapped, bFullSweep, bDevFlip, bPtsWrapped, bWorldFlipped;
+    BOOL bStroke, bRot, bWrapped, bEmptyWrapped, bFullSweep, bDevFlip, bPtsWrapped, bWorldFlipped, bMapFlipped;
     INT bPixelRule = 0; /* 1: the outline but the pixel before the start, 2: the pixel of the start only */
 
     if (Right < Left)
@@ -414,15 +414,19 @@ IntArc( DC *dc,
     AngleEnd   = atan2((double)RectSEpts.bottom - CenterY, (double)RectSEpts.right - CenterX)*(360.0/(M_PI*2));
     AngleStart = atan2((double)RectSEpts.top - CenterY, (double)RectSEpts.left - CenterX)*(360.0/(M_PI*2));
 
-    /* The arc keeps its direction in logical space: a world transform that flips an axis makes it run the other way
-       on the screen */
     /* the world transform is read once: the user mode attributes can change meanwhile */
     bWorldFlipped = PATH_IsWorldFlipped(dc);
-    /* The circle of AngleArc under a mapping that flips ONE axis (measured on Windows 10, both graphics modes: a quarter of the
-       counter-clockwise arc of 90 degrees, 72 pixels for the radius 10 with a scale of 3, where the circle has 198) runs the
-       other way on the device as well: the angles are exchanged as for a world transform that flips. That is measured for a
-       counter-clockwise sweep only; the other arcs keep what they did. */
-    if (bWorldFlipped || (bDevFlip && (dc->dclevel.flPath & (DCPATH_ANGLEARC | DCPATH_CLOCKWISE)) == DCPATH_ANGLEARC))
+    /* The direction of the arc under a transform that turns the orientation round (measured on Windows 10 with a scale of 3, a box of
+       60 x 60 and, for the named page mappings and the layouts, the same device points asked for in every mapping):
+       - AngleArc, both graphics modes: the arc of the sweep on the logical plane, so the angles are exchanged (a sweep of -90 is a
+         quarter, a sweep of -270 is three quarters);
+       - Arc, ArcTo, Chord and Pie in GM_ADVANCED: counter-clockwise on the logical plane, the same exchange; two flips (a mapping and a
+         world transform) cancel; a right-to-left layout is exchanged here too (in GM_COMPATIBLE the direction of the DC is turned round by
+         the layout already);
+       - Arc, ArcTo, Chord and Pie in GM_COMPATIBLE: counter-clockwise on the device, nothing is exchanged.
+       It is the transform that decides, not the order in which the caller gave the corners of the box. */
+    bMapFlipped = PATH_IsArcDirectionTurned(dc);
+    if (bMapFlipped)
     {
         double tmp = AngleStart; AngleStart = AngleEnd; AngleEnd = tmp;
     }
@@ -456,6 +460,10 @@ IntArc( DC *dc,
                 BOOL bCw = (dc->dclevel.flPath & DCPATH_CLOCKWISE) != 0;
 
                 if (bDevFlip)
+                    side = -side;
+                /* in GM_ADVANCED the direction is that of the logical plane (measured with a mapping of 10 units to the pixel that
+                   flips y: the arcs that draw nothing in GM_COMPATIBLE are the ones that draw in GM_ADVANCED, and the other way round) */
+                if (bMapFlipped && !(dc->dclevel.flPath & DCPATH_ANGLEARC))
                     side = -side;
                 /* Counter-clockwise (measured): an end turned counter-clockwise from the start is an arc of less than a pixel
                    and draws nothing, an end turned clockwise is the whole outline but the last pixel of it, the one before

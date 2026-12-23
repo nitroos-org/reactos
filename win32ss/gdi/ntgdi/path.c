@@ -1126,7 +1126,14 @@ PATH_Arc(
     if (direction)
        clockwise = ((direction == AD_CLOCKWISE) !=0 );
     else
+    {
        clockwise = ((dc->dclevel.flPath & DCPATH_CLOCKWISE) != 0);
+       /* The direction follows the orientation of the transform as it does for the arcs drawn without a path (see IntArc):
+          AngleArc in both graphics modes and the other arcs in GM_ADVANCED run the other way on the screen under a transform that
+          turns the orientation round, a path of such an arc included */
+       if (PATH_IsArcDirectionTurned(dc))
+           clockwise = !clockwise;
+    }
 
     /* Check for zero height / width */
     /* FIXME: Only in GM_COMPATIBLE? */
@@ -2869,6 +2876,51 @@ PATH_IsWorldFlipped(DC *dc)
     return det < 0;
 }
 
+/* TRUE when the transform from the logical space to the device turns the orientation round: the page mapping flips ONE axis (a negative
+ * extent, or a page mapping that runs y upwards), taken together with the world transform in GM_ADVANCED (the world transform is
+ * not applied in GM_COMPATIBLE). Two flips cancel. This is a property of the transform, not of the order of the corners of a box */
+BOOL
+FASTCALL
+PATH_IsDeviceFlipped(DC *dc)
+{
+    KFLOATING_SAVE fpsave;
+    MATRIX mxPage;
+    MATRIX mxWorld;
+    double det;
+
+    if (!NT_SUCCESS(KeSaveFloatingPointState(&fpsave)))
+        return FALSE;
+    /* the world transform lives in memory the application can write: it is copied once, and read from the copy. A matrix that is
+       singular (a determinant of 0), or holds NaN or infinity, gives a determinant that is not below 0: no exchange */
+    mxWorld = dc->pdcattr->mxWorldToPage;
+    DC_vGetPageToDevice(dc, &mxPage);
+    det = PATH_FloatObjValue(&mxPage.efM11) * PATH_FloatObjValue(&mxPage.efM22) -
+          PATH_FloatObjValue(&mxPage.efM12) * PATH_FloatObjValue(&mxPage.efM21);
+    if (dc->pdcattr->iGraphicsMode == GM_ADVANCED)
+        det *= PATH_FloatObjValue(&mxWorld.efM11) * PATH_FloatObjValue(&mxWorld.efM22) -
+               PATH_FloatObjValue(&mxWorld.efM12) * PATH_FloatObjValue(&mxWorld.efM21);
+    KeRestoreFloatingPointState(&fpsave);
+
+    return det < 0;
+}
+
+/* TRUE when the arcs of the DC run the other way on the device than the direction of the DC says: AngleArc (both graphics modes) and the
+ * other arcs in GM_ADVANCED under a transform that turns the orientation round, and in GM_ADVANCED under a layout that is not left to
+ * right (measured on Windows 10: the layout turns the direction of the arcs round in GM_COMPATIBLE, which the direction of the DC
+ * already holds, and not in GM_ADVANCED, where the direction is that of the logical plane) */
+BOOL
+FASTCALL
+PATH_IsArcDirectionTurned(DC *dc)
+{
+    BOOL bFlipped = PATH_IsDeviceFlipped(dc);
+
+    if (dc->dclevel.flPath & DCPATH_ANGLEARC)
+        return bFlipped;
+    if (dc->pdcattr->iGraphicsMode == GM_ADVANCED)
+        return bFlipped || (dc->pdcattr->dwLayout & LAYOUT_ORIENTATIONMASK) != 0;
+    return FALSE;
+}
+
 /* The size in device pixels of the pen of pbrLine across a horizontal line (*pcy, the pen's extent in y) and across a
  * vertical line (*pcx, its extent in x), for the shapes the engine draws as rings (Arc, Pie, Chord, Ellipse, RoundRect)
  * and for the bounds of a wide line. The transform changes the pen as PATH_WidenPathScaled applies it. A pen that the
@@ -3427,13 +3479,10 @@ PATH_DrawShape(
             bPathOk = PATH_RoundRect(dc, x1, y1, x2, y2, p1, p2);
             break;
         default:
-            /* The arc keeps its direction in logical space, so a world transform that flips an axis makes it run the
-               other way on the screen; the rotated one does that itself */
-            if (!bRot && PATH_IsWorldFlipped(dc))
-            {
-                BOOL bClockwise = (dc->dclevel.flPath & DCPATH_CLOCKWISE) != 0;
-                direction = bClockwise ? AD_COUNTERCLOCKWISE : AD_CLOCKWISE;
-            }
+            /* the direction of the DC is turned round by PATH_Arc under a transform that turns the orientation round; the rotated
+               one does that itself */
+            if (bRot)
+                direction = ((dc->dclevel.flPath & DCPATH_CLOCKWISE) != 0) ? AD_CLOCKWISE : AD_COUNTERCLOCKWISE;
             bPathOk = PATH_Arc(dc, x1, y1, x2, y2, p1, p2, p3, p4, direction,
                                (arctype == GdiTypeArcTo) ? GdiTypeArc : arctype);
             break;
