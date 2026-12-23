@@ -159,12 +159,20 @@ typedef struct
     BOOL Set;
     BOOL Window;
     DWORD Error;
+    BOOL Hook;
+    DWORD HookError;
 } REUSE_ARGS;
+
+static LRESULT CALLBACK GetMsgHook(int Code, WPARAM wParam, LPARAM lParam)
+{
+    return CallNextHookEx(NULL, Code, wParam, lParam);
+}
 
 static DWORD WINAPI ReuseThread(LPVOID p)
 {
     REUSE_ARGS *a = p;
     HWND hwnd;
+    HHOOK hook;
 
     a->Set = SetThreadDesktop(a->h);
     SetEvent(a->Ready);
@@ -176,12 +184,18 @@ static DWORD WINAPI ReuseThread(LPVOID p)
     a->Window = (hwnd != NULL);
     if (hwnd)
         DestroyWindow(hwnd);
+    SetLastError(0xdeadbeef);
+    hook = SetWindowsHookExA(WH_GETMESSAGE, GetMsgHook, NULL, GetCurrentThreadId());
+    a->HookError = GetLastError();
+    a->Hook = (hook != NULL);
+    if (hook)
+        UnhookWindowsHookEx(hook);
     return 0;
 }
 
 /* A WS_CHILD window without a parent is refused, with any access; and a thread whose desktop handle (without
    DESKTOP_CREATEWINDOW) was closed by another thread, the handle value now naming another desktop with full access,
-   does not get a top-level window through it (Windows: not measured) */
+   does not get a top-level window or a hook through it (Windows: not measured) */
 static void TestReusedHandle(void)
 {
     char NameX[64], NameY[64];
@@ -224,6 +238,8 @@ static void TestReusedHandle(void)
     {
         ok(!a.Window, "a window was made through a handle that names another desktop\n");
         ok(a.Error == ERROR_ACCESS_DENIED, "error %lu\n", a.Error);
+        ok(!a.Hook, "a hook was set through a handle that names another desktop\n");
+        ok(a.HookError == ERROR_ACCESS_DENIED, "hook error %lu\n", a.HookError);
     }
 done:
     if (a.h && !Closed) CloseDesktop(a.h);
