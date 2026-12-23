@@ -428,6 +428,7 @@ NtUserCallOneParam(
             _SEH2_TRY
             {
                pdwLayout = (PDWORD)Param;
+               ProbeForWrite(pdwLayout, sizeof(*pdwLayout), 1);
                *pdwLayout = ppi->dwLayout;
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
