@@ -1590,6 +1590,15 @@ done:
     DeleteDC(hdcMem);
     return Result;
 }
+
+/* The class programs open for a title they draw themselves on the glass frame */
+static BOOL
+UXTHEME_IsCompositedWindowClass(HTHEME hTheme)
+{
+    PTHEME_CLASS pClass = ValidateHandle(hTheme);
+
+    return pClass && !lstrcmpiW(pClass->szAppName, L"CompositedWindow") && !lstrcmpiW(pClass->szClassName, L"Window");
+}
 #endif /* __REACTOS__ */
 
 /***********************************************************************
@@ -1685,7 +1694,20 @@ DrawThemeTextEx(
             textColorProp = options->iColorPropId;
 
         if (FAILED(GetThemeColor(hTheme, iPartId, iStateId, textColorProp, &textColor)))
+        {
             textColor = GetTextColor(hdc);
+#ifdef __REACTOS__
+            /*
+             * A composited title with glow and callback on CompositedWindow::Window is black for every part and
+             * state, with or without a colour in the style. Other calls keep the colour of the DC.
+             */
+            if (bComposited && pfnCallback && (optFlags & DTT_GLOWSIZE) && !(optFlags & DTT_COLORPROP) &&
+                UXTHEME_IsCompositedWindowClass(hTheme))
+            {
+                textColor = RGB(0, 0, 0);
+            }
+#endif
+        }
     }
 
 #ifdef __REACTOS__
