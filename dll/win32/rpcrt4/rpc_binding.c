@@ -2081,6 +2081,43 @@ RpcBindingServerFromClient(RPC_BINDING_HANDLE ClientBinding, RPC_BINDING_HANDLE*
     return RPC_S_OK;
 }
 
+static BOOL is_lrpc_anonymous(const RpcBinding *bind, ULONG AuthnLevel, ULONG AuthnSvc)
+{
+    return AuthnLevel == RPC_C_AUTHN_LEVEL_NONE && AuthnSvc == RPC_C_AUTHN_WINNT &&
+           bind->Protseq && !strcmp(bind->Protseq, "ncalrpc");
+}
+
+/*
+ * ncalrpc at the level none with the NTLM service. Windows 10.0.19045 (measured with a QOS at the impersonation
+ * level) makes the call; the binding reports no authentication information (RPC_S_BINDING_HAS_NO_AUTH) and the server
+ * gets an anonymous client: its impersonation token cannot be opened (ERROR_CANT_OPEN_ANONYMOUS) and it is named
+ * NT AUTHORITY\ANONYMOUS LOGON. The level none with no service gives the caller's own identity there. So the binding
+ * keeps no authentication information and its pipes are opened at the anonymous impersonation level: the QOS of the
+ * call (or a default one when the call gives none) is taken at that level, and connections of another QOS are not
+ * shared with it. Without a QOS and with explicit credentials not measured: the client is anonymous all the same.
+ */
+static RPC_STATUS set_lrpc_anonymous(RpcBinding *bind, RpcQualityOfService **NewQos)
+{
+    if (*NewQos)
+        (*NewQos)->qos->ImpersonationType = RPC_C_IMP_LEVEL_ANONYMOUS;
+    else
+    {
+        /* a version 1 QOS: no strings to convert */
+        RPC_SECURITY_QOS qos = { RPC_C_SECURITY_QOS_VERSION, RPC_C_QOS_CAPABILITIES_DEFAULT,
+                                 RPC_C_QOS_IDENTITY_STATIC, RPC_C_IMP_LEVEL_ANONYMOUS };
+        RPC_STATUS status = RpcQualityOfService_Create(&qos, TRUE, NewQos);
+
+        if (status != RPC_S_OK)
+        {
+            *NewQos = NULL;
+            return status;
+        }
+    }
+    if (bind->AuthInfo) RpcAuthInfo_Release(bind->AuthInfo);
+    bind->AuthInfo = NULL;
+    return RPC_S_OK;
+}
+
 /*
  * The QOS of a SetAuthInfoEx call is built into *NewQos and taken by the binding only when the whole call succeeds
  * (rpcrt4_commit_qos): a call that fails (a wrong password over ncalrpc among them) leaves the binding's earlier QOS
@@ -2176,6 +2213,9 @@ static RPC_STATUS set_auth_info_ex_a( RPC_BINDING_HANDLE Binding, RPC_CSTR Serve
   {
     return RPC_S_UNKNOWN_AUTHN_LEVEL;
   }
+
+  if (is_lrpc_anonymous(bind, AuthnLevel, AuthnSvc))
+    return set_lrpc_anonymous(bind, NewQos);
 
   if ((AuthnLevel == RPC_C_AUTHN_LEVEL_NONE) || (AuthnSvc == RPC_C_AUTHN_NONE))
   {
@@ -2351,6 +2391,9 @@ static RPC_STATUS set_auth_info_ex_w( RPC_BINDING_HANDLE Binding, RPC_WSTR Serve
   {
     return RPC_S_UNKNOWN_AUTHN_LEVEL;
   }
+
+  if (is_lrpc_anonymous(bind, AuthnLevel, AuthnSvc))
+    return set_lrpc_anonymous(bind, NewQos);
 
   if ((AuthnLevel == RPC_C_AUTHN_LEVEL_NONE) || (AuthnSvc == RPC_C_AUTHN_NONE))
   {
