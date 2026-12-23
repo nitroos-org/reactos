@@ -86,6 +86,82 @@ static void test_InteractiveLimitedGrant(_In_ PCWSTR Module)
     CloseDesktop(Desktop);
 }
 
+/* A process that is refused its startup desktop and survives (it loads user32 itself) can try again: the refused
+   attempts must not leave handles in it. The helper loads user32 20 times on a desktop whose DACL gives the caller
+   only READ_CONTROL and enumeration, and ends with the growth of its handle count. Our contract, not a Windows
+   measurement */
+static void test_RefusedRetry(_In_ PCWSTR Module)
+{
+    BYTE UserBuf[256];
+    PTOKEN_USER User = (PTOKEN_USER)UserBuf;
+    HANDLE Token;
+    DWORD Len, Code = 0x12345678;
+    BYTE AclBuf[256];
+    PACL Acl = (PACL)AclBuf;
+    SECURITY_DESCRIPTOR Sd;
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), &Sd, FALSE };
+    WCHAR Name[64], Station[64], Path[160], Helper[MAX_PATH], CmdLine[MAX_PATH + 32];
+    PWSTR Slash;
+    HDESK Desktop;
+    STARTUPINFOW StartupInfo = { sizeof(StartupInfo) };
+    PROCESS_INFORMATION ProcessInfo;
+
+    lstrcpynW(Helper, Module, _countof(Helper));
+    Slash = wcsrchr(Helper, L'\\');
+    if (!Slash || (Slash - Helper) + 32 >= _countof(Helper))
+    {
+        skip("no helper path\n");
+        return;
+    }
+    lstrcpyW(Slash + 1, L"user32_apitest_connect.exe");
+    if (GetFileAttributesW(Helper) == INVALID_FILE_ATTRIBUTES)
+    {
+        skip("no helper user32_apitest_connect.exe\n");
+        return;
+    }
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token) ||
+        !GetTokenInformation(Token, TokenUser, UserBuf, sizeof(UserBuf), &Len))
+    {
+        skip("no token user, error %lu\n", GetLastError());
+        return;
+    }
+    CloseHandle(Token);
+    if (!InitializeAcl(Acl, sizeof(AclBuf), ACL_REVISION) ||
+        !AddAccessAllowedAce(Acl, ACL_REVISION, READ_CONTROL | DESKTOP_ENUMERATE, User->User.Sid) ||
+        !InitializeSecurityDescriptor(&Sd, SECURITY_DESCRIPTOR_REVISION) ||
+        !SetSecurityDescriptorDacl(&Sd, TRUE, Acl, FALSE))
+    {
+        skip("no descriptor, error %lu\n", GetLastError());
+        return;
+    }
+    wsprintfW(Name, L"Refused_%lu", GetCurrentProcessId());
+    Desktop = CreateDesktopW(Name, NULL, NULL, 0, GENERIC_ALL, &Sa);
+    if (!Desktop)
+    {
+        ok(0, "CreateDesktopW failed, error %lu\n", GetLastError());
+        return;
+    }
+    if (!GetUserObjectInformationW(GetProcessWindowStation(), UOI_NAME, Station, sizeof(Station), &Len))
+        lstrcpyW(Station, L"WinSta0");
+    wsprintfW(Path, L"%s\\%s", Station, Name);
+    StartupInfo.lpDesktop = Path;
+    wsprintfW(CmdLine, L"\"%s\" loadloop 20", Helper);
+    if (CreateProcessW(NULL, CmdLine, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &StartupInfo, &ProcessInfo))
+    {
+        ok(WaitForSingleObject(ProcessInfo.hProcess, 30000) == WAIT_OBJECT_0, "the helper did not end\n");
+        GetExitCodeProcess(ProcessInfo.hProcess, &Code);
+        ok(Code == 0, "refused starts: the helper ended with 0x%lx (handles left in it, 0x10000 = user32 loaded)\n",
+           Code);
+        CloseHandle(ProcessInfo.hThread);
+        CloseHandle(ProcessInfo.hProcess);
+    }
+    else
+    {
+        ok(0, "CreateProcessW failed, error %lu\n", GetLastError());
+    }
+    CloseDesktop(Desktop);
+}
+
 static BOOL IsLocalSystem(void)
 {
     BYTE Buf[256];
@@ -138,5 +214,8 @@ START_TEST(StartupDesktopAccess)
     test_Start(L"WinSta0\\", STATUS_DLL_INIT_FAILED, "station only", Module);
     test_Start(L"NoSuchDesktop", STATUS_DLL_INIT_FAILED, "missing desktop", Module);
     test_InteractiveLimitedGrant(Module);
+    test_RefusedRetry(Module);
+    /* a normal start still works after the refused ones */
+    test_Start(NULL, 0, "no desktop named, after refused starts", Module);
     SetErrorMode(OldMode);
 }
