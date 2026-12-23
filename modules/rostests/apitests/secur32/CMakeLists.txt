@@ -21,6 +21,7 @@ list(APPEND SOURCE
     QueryContextAttributesEx.c
     NtlmConcurrent.c
     NtlmFailedContext.c
+    NtlmIdentify.c
     NtlmLocalCall.c
     NtlmLoopback.c
     NtlmServerAuthenticate.c
