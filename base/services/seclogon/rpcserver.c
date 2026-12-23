@@ -167,6 +167,10 @@ SeclCreateProcessWithLogonW(
     DWORD CallerSessionId = 0, OwnSessionId = 0;
     BOOL bOtherSession = FALSE;
 
+    /* The cleanup below looks at both, whatever step fails first */
+    ZeroMemory(&ProfileInfo, sizeof(ProfileInfo));
+    ZeroMemory(&ProcessInfo, sizeof(ProcessInfo));
+
     TRACE("SeclCreateProcessWithLogonW(%p %p %p)\n", hBinding, pRequest, pResponse);
 
     if (pRequest != NULL)
@@ -210,9 +214,6 @@ SeclCreateProcessWithLogonW(
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &OwnSessionId))
         OwnSessionId = 0;
     bOtherSession = (CallerSessionId != OwnSessionId);
-
-    ZeroMemory(&ProfileInfo, sizeof(ProfileInfo));
-    ZeroMemory(&ProcessInfo, sizeof(ProcessInfo));
 
     /* An environment block from the caller ends inside its size */
     if (pRequest->Environment != NULL &&
