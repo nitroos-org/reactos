@@ -248,6 +248,7 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/ARM3/sessimg.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/ARM3/special.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/ARM3/sysldr.c
+    ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/ARM3/secure.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/ARM3/syspte.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/ARM3/vadnode.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/mm/ARM3/virtual.c

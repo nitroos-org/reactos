@@ -295,6 +295,8 @@ VOID APIENTRY
 EngUnsecureMem(HANDLE Mem)
 {
     if (Mem == (HANDLE)-1) return;  // HACK!!!
+    /* The marker of a DIB section whose bits were not secured (DIB_SECTION_NOT_SECURED): nothing to end */
+    if (Mem == NULL || Mem == (HANDLE)0x1) return;
     MmUnsecureVirtualMemory((PVOID) Mem);
 }
 

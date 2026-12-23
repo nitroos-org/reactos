@@ -83,6 +83,13 @@ SURFACE_vCleanup(PVOID ObjectBody)
         }
         else if (psurf->SurfObj.fjBitmap & BMF_USERMEM)
         {
+            /* The bits of a DIB section are secured while it lives: end that first, or the free is refused */
+            if (DIB_IS_SECURE_HANDLE(psurf->hSecure))
+            {
+                MmUnsecureVirtualMemory(psurf->hSecure);
+                psurf->hSecure = NULL;
+            }
+
             /* Bitmap was allocated from usermode memory */
             EngFreeUserMem(pvBits);
         }

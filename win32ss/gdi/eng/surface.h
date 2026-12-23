@@ -29,13 +29,18 @@ typedef struct _SURFACE
 
     /* For device-independent bitmaps: */
     HANDLE      hDIBSection;
-    HANDLE      hSecure;
+    HANDLE      hSecure;      // a DIB section's MmSecureVirtualMemory handle, or DIB_SECTION_NOT_SECURED
     DWORD       dwOffset;
     //UINT       unk_078;
 
   /* reactos specific */
     DWORD biClrImportant;
 } SURFACE, *PSURFACE;
+
+/* SURFACE.hSecure of a DIB section whose bits are not secured (a view of the caller's section, or bits the caller
+   gave): non-NULL, because code tests hSecure to tell a DIB section */
+#define DIB_SECTION_NOT_SECURED ((HANDLE)0x1)
+#define DIB_IS_SECURE_HANDLE(h) (((h) != NULL) && ((h) != DIB_SECTION_NOT_SECURED))
 
 /* flags field */
 enum _SURFACEFLAGS

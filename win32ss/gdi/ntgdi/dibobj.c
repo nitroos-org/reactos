@@ -2203,7 +2203,6 @@ NtGdiCreateDIBSection(
 {
     HBITMAP hbitmap = 0;
     DC *dc;
-    BOOL bDesktopDC = FALSE;
     NTSTATUS Status = STATUS_SUCCESS;
     LPBITMAPINFO pbmiSafe;
     PVOID pvBitsSafe = NULL;
@@ -2323,55 +2322,41 @@ NtGdiCreateDIBSection(
         return NULL;
     }
 
-    /* A NULL DC, and a handle that is no DC at all, take the desktop DC (Windows 10) */
+    /* A NULL DC, and a handle that is no DC at all, take the desktop DC (Windows 10). The DC only gives the palette
+       for DIB_PAL_COLORS, and that of a new DC is the default palette, which no DC stands for: none is made here, as
+       it would take one of the GDI objects the process may have */
     dc = (hDC != 0) ? DC_LockDc(hDC) : NULL;
-    if (dc == NULL)
-    {
-        hDC = NtGdiCreateCompatibleDC(0);
-        bDesktopDC = TRUE;
-        dc = DC_LockDc(hDC);
-    }
-
+    hbitmap = DIB_CreateDIBSection(dc,
+                                   pbmiSafe,
+                                   Usage,
+                                   &pvBitsSafe,
+                                   hSection,
+                                   dwOffset,
+                                   0);
     if (dc)
-    {
-        hbitmap = DIB_CreateDIBSection(dc,
-                                       pbmiSafe,
-                                       Usage,
-                                       &pvBitsSafe,
-                                       hSection,
-                                       dwOffset,
-                                       0);
         DC_UnlockDc(dc);
 
-        /* Hand the bits pointer back to user mode under SEH */
-        if (hbitmap && Bits)
+    /* Hand the bits pointer back to user mode under SEH */
+    if (hbitmap && Bits)
+    {
+        _SEH2_TRY
         {
-            _SEH2_TRY
-            {
-                ProbeForWrite(Bits, sizeof(PVOID), 1);
-                *Bits = pvBitsSafe;
-            }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-            {
-                Status = _SEH2_GetExceptionCode();
-            }
-            _SEH2_END;
+            ProbeForWrite(Bits, sizeof(PVOID), 1);
+            *Bits = pvBitsSafe;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
 
-            if (!NT_SUCCESS(Status))
-            {
-                GreDeleteObject(hbitmap);
-                hbitmap = NULL;
-                SetLastNtError(Status);
-            }
+        if (!NT_SUCCESS(Status))
+        {
+            GreDeleteObject(hbitmap);
+            hbitmap = NULL;
+            SetLastNtError(Status);
         }
     }
-    else
-    {
-        EngSetLastError(ERROR_INVALID_HANDLE);
-    }
-
-    if (bDesktopDC)
-        NtGdiDeleteObjectApp(hDC);
 
     ExFreePoolWithTag(pbmiSafe, 'imBG');
     return hbitmap;
@@ -2558,7 +2543,7 @@ DIB_CreateDIBSection(
     ULONGLONG ullPitch;
     BITMAP bm;
     //SIZEL Size;
-    HANDLE hSecure;
+    HANDLE hSecure = NULL;
 
     DPRINT("format (%ld,%ld), planes %u, bpp %u, size %lu, colors %lu (%s)\n",
            bi->biWidth, bi->biHeight, bi->biPlanes, bi->biBitCount,
@@ -2694,6 +2679,19 @@ DIB_CreateDIBSection(
         }
 
         if (mapBits) bm.bmBits = (char *)mapBits + (offset - mapOffset);
+
+        /* The engine uses the bits outside any exception frame: while the DIB section lives the process must not
+           unmap the view or make the bits less than read-write (Windows 10 19045 refuses both, measured). Ended,
+           with the unmap of this same view, in SURFACE_vCleanup (EngUnmapSectionView) */
+        hSecure = MmSecureVirtualMemory(bm.bmBits, totalSize, PAGE_READWRITE);
+        if (!hSecure)
+        {
+            /* The view was changed since it was checked, or no memory: the address is unmapped as it was mapped */
+            DPRINT1("The view of the DIB section could not be secured\n");
+            ZwUnmapViewOfSection(NtCurrentProcess(), mapBits);
+            EngSetLastError(ERROR_INVALID_PARAMETER);
+            return NULL;
+        }
     }
     else if (ovr_pitch && offset)
         bm.bmBits = UlongToPtr(offset);
@@ -2706,10 +2704,24 @@ DIB_CreateDIBSection(
             DPRINT1("Failed to allocate memory\n");
             goto cleanup;
         }
+
+        /* The engine uses these bits outside any exception frame: the process must not be able to free them,
+           decommit them or make them less than read-write while the DIB section lives. Ended in SURFACE_vCleanup. */
+        hSecure = MmSecureVirtualMemory(bm.bmBits, totalSize, PAGE_READWRITE);
+        if (!hSecure)
+        {
+            DPRINT1("The bits of the DIB section could not be secured\n");
+            EngFreeUserMem(bm.bmBits);
+            bm.bmBits = NULL;
+            EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            goto cleanup;
+        }
     }
 
-//  hSecure = MmSecureVirtualMemory(bm.bmBits, totalSize, PAGE_READWRITE);
-    hSecure = (HANDLE)0x1; // HACK OF UNIMPLEMENTED KERNEL STUFF !!!!
+    /* Bits the caller gave (ovr_pitch): not secured. The non-NULL value marks the surface as a DIB section for the
+       code that tests hSecure for that. */
+    if (!hSecure)
+        hSecure = DIB_SECTION_NOT_SECURED;
 
     // Create Device Dependent Bitmap and add DIB pointer
     //Size.cx = bm.bmWidth;
@@ -2726,7 +2738,8 @@ DIB_CreateDIBSection(
     if (!res)
     {
         DPRINT1("GreCreateBitmapEx failed\n");
-        EngSetLastError(ERROR_NO_SYSTEM_RESOURCES);
+        /* At the limit of GDI objects of the process Windows 10 says ERROR_INVALID_PARAMETER (measured) */
+        EngSetLastError(GDIOBJ_bProcessAtHandleQuota() ? ERROR_INVALID_PARAMETER : ERROR_NO_SYSTEM_RESOURCES);
         goto cleanup;
     }
     bmp = SURFACE_ShareLockSurface(res); // HACK
@@ -2757,14 +2770,31 @@ cleanup:
         DPRINT("Got an error res=%p, bmp=%p, bm.bmBits=%p\n", res, bmp, bm.bmBits);
         if (bm.bmBits)
         {
-            // MmUnsecureVirtualMemory(hSecure); // FIXME: Implement this!
             if (section)
             {
-                ZwUnmapViewOfSection(NtCurrentProcess(), mapBits);
+                /* The view is unmapped once, through its secured range: by the surface's cleanup when the surface
+                   took it (bmp locked, its fields set above), or below once the surface is gone */
+                if (bmp)
+                    hSecure = NULL;
                 bm.bmBits = NULL;
             }
             else if (!offset)
-                EngFreeUserMem(bm.bmBits), bm.bmBits = NULL;
+            {
+                if (res)
+                {
+                    /* The surface holds the bits, and deleting it below gives them back (SURFACE_vCleanup ends the
+                       secured range it was given; one it was not given is ended here first) */
+                    if (!bmp && DIB_IS_SECURE_HANDLE(hSecure))
+                        MmUnsecureVirtualMemory(hSecure);
+                }
+                else
+                {
+                    if (DIB_IS_SECURE_HANDLE(hSecure))
+                        MmUnsecureVirtualMemory(hSecure);
+                    EngFreeUserMem(bm.bmBits);
+                }
+                bm.bmBits = NULL;
+            }
         }
 
         if (bmp)
@@ -2777,6 +2807,13 @@ cleanup:
         {
             GreDeleteObject(res);
             res = 0;
+        }
+
+        /* A view the surface did not take */
+        if (section && DIB_IS_SECURE_HANDLE(hSecure))
+        {
+            MmUnmapSecuredView(hSecure);
+            hSecure = NULL;
         }
 
         if(ppalDIB)
