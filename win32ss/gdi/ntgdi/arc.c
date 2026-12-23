@@ -734,7 +734,7 @@ IntGdiAngleArc( PDC pDC,
                                         y2 );
 
   pDC->dclevel.flPath &= ~DCPATH_ANGLEARC;
-  pDC->dclevel.flPath |= (arcdir & DCPATH_CLOCKWISE);
+  pDC->dclevel.flPath = (pDC->dclevel.flPath & ~DCPATH_CLOCKWISE) | (arcdir & DCPATH_CLOCKWISE);
 
   if (result)
   {
