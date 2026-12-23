@@ -1153,6 +1153,9 @@ static HRESULT WINAPI uia_event_raise_event(IWineUiaEvent *iface, VARIANT in_nod
 
     assert(event->event_type != EVENT_TYPE_SERVERSIDE);
 
+    if (V_VT(&in_node) != VT_I4)
+        return E_INVALIDARG;
+
     if (!(queue_event = calloc(1, sizeof(*queue_event))))
         return E_OUTOFMEMORY;
 
