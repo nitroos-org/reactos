@@ -5,6 +5,7 @@
 extern void func_DefaultHandlerQuery(void);
 extern void func_DragDropProcesses(void);
 extern void func_initializespy(void);
+extern void func_InPlaceResizeBorder(void);
 extern void func_MenuDescriptorDispatch(void);
 extern void func_ScmCreatedEvent(void);
 extern void func_StorageBounds(void);
@@ -16,6 +17,7 @@ const struct test winetest_testlist[] =
     { "DefaultHandlerQuery", func_DefaultHandlerQuery },
     { "DragDropProcesses", func_DragDropProcesses },
     { "initializespy", func_initializespy },
+    { "InPlaceResizeBorder", func_InPlaceResizeBorder },
     { "MenuDescriptorDispatch", func_MenuDescriptorDispatch },
     { "ScmCreatedEvent", func_ScmCreatedEvent },
     { "StorageBounds", func_StorageBounds },
