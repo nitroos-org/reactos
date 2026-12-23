@@ -65,14 +65,21 @@ LPWSTR RPCRT4_strdupAtoW(LPCSTR src)
   return s;
 }
 
-static LPWSTR RPCRT4_strndupAtoW(LPCSTR src, INT slen)
+/* A copy of the SLEN characters of SRC (-1: up to its nul) that ends with a nul; *WLEN gets its length without the nul,
+ * in characters */
+static LPWSTR RPCRT4_strndupAtoW(LPCSTR src, INT slen, ULONG *wlen)
 {
-  DWORD len;
+  DWORD len = 0;
   LPWSTR s;
+  *wlen = 0;
   if (!src) return NULL;
-  len = MultiByteToWideChar(CP_ACP, 0, src, slen, NULL, 0);
-  s = malloc(len * sizeof(WCHAR));
-  MultiByteToWideChar(CP_ACP, 0, src, slen, s, len);
+  if (slen == -1) slen = strlen(src);
+  if (slen) len = MultiByteToWideChar(CP_ACP, 0, src, slen, NULL, 0);
+  s = malloc((len + 1) * sizeof(WCHAR));
+  if (!s) return NULL;
+  if (len) MultiByteToWideChar(CP_ACP, 0, src, slen, s, len);
+  s[len] = 0;
+  *wlen = len;
   return s;
 }
 
@@ -84,9 +91,22 @@ LPWSTR RPCRT4_strndupW(LPCWSTR src, INT slen)
   if (slen == -1) slen = lstrlenW(src);
   len = slen;
   s = malloc((len + 1) * sizeof(WCHAR));
+  if (!s) return NULL;
   memcpy(s, src, len*sizeof(WCHAR));
   s[len] = 0;
   return s;
+}
+
+/* Wipes and frees the copy of the password in IDENTITY (one of RpcAuthInfo_Create's copies) */
+static void rpcrt4_wipe_password(SEC_WINNT_AUTH_IDENTITY_W *identity)
+{
+  if (identity->Password)
+  {
+    SecureZeroMemory(identity->Password, identity->PasswordLength * sizeof(WCHAR));
+    free(identity->Password);
+  }
+  identity->Password = NULL;
+  identity->PasswordLength = 0;
 }
 
 static RPC_STATUS RPCRT4_AllocBinding(RpcBinding** Binding, BOOL server)
@@ -1144,6 +1164,7 @@ RPC_STATUS RpcAuthInfo_Create(ULONG AuthnLevel, ULONG AuthnSvc,
     AuthInfo->cbMaxToken = cbMaxToken;
     AuthInfo->identity = identity;
     AuthInfo->server_principal_name = NULL;
+    AuthInfo->lrpc_token = NULL;
 
     /* duplicate the SEC_WINNT_AUTH_IDENTITY structure, if applicable, to
      * enable better matching in RpcAuthInfo_IsEqual */
@@ -1157,22 +1178,28 @@ RPC_STATUS RpcAuthInfo_Create(ULONG AuthnLevel, ULONG AuthnSvc,
             return RPC_S_OUT_OF_MEMORY;
         }
 
+        /* the copy is in Unicode, each string ends with a nul, and the lengths are its own in characters */
         AuthInfo->nt_identity->Flags = SEC_WINNT_AUTH_IDENTITY_UNICODE;
         if (nt_identity->Flags & SEC_WINNT_AUTH_IDENTITY_UNICODE)
+        {
             AuthInfo->nt_identity->User = RPCRT4_strndupW(nt_identity->User, nt_identity->UserLength);
-        else
-            AuthInfo->nt_identity->User = RPCRT4_strndupAtoW((const char *)nt_identity->User, nt_identity->UserLength);
-        AuthInfo->nt_identity->UserLength = nt_identity->UserLength;
-        if (nt_identity->Flags & SEC_WINNT_AUTH_IDENTITY_UNICODE)
+            AuthInfo->nt_identity->UserLength = nt_identity->User ? nt_identity->UserLength : 0;
             AuthInfo->nt_identity->Domain = RPCRT4_strndupW(nt_identity->Domain, nt_identity->DomainLength);
-        else
-            AuthInfo->nt_identity->Domain = RPCRT4_strndupAtoW((const char *)nt_identity->Domain, nt_identity->DomainLength);
-        AuthInfo->nt_identity->DomainLength = nt_identity->DomainLength;
-        if (nt_identity->Flags & SEC_WINNT_AUTH_IDENTITY_UNICODE)
+            AuthInfo->nt_identity->DomainLength = nt_identity->Domain ? nt_identity->DomainLength : 0;
             AuthInfo->nt_identity->Password = RPCRT4_strndupW(nt_identity->Password, nt_identity->PasswordLength);
+            AuthInfo->nt_identity->PasswordLength = nt_identity->Password ? nt_identity->PasswordLength : 0;
+        }
         else
-            AuthInfo->nt_identity->Password = RPCRT4_strndupAtoW((const char *)nt_identity->Password, nt_identity->PasswordLength);
-        AuthInfo->nt_identity->PasswordLength = nt_identity->PasswordLength;
+        {
+            AuthInfo->nt_identity->User = RPCRT4_strndupAtoW((const char *)nt_identity->User, nt_identity->UserLength,
+                                                             &AuthInfo->nt_identity->UserLength);
+            AuthInfo->nt_identity->Domain = RPCRT4_strndupAtoW((const char *)nt_identity->Domain,
+                                                               nt_identity->DomainLength,
+                                                               &AuthInfo->nt_identity->DomainLength);
+            AuthInfo->nt_identity->Password = RPCRT4_strndupAtoW((const char *)nt_identity->Password,
+                                                                 nt_identity->PasswordLength,
+                                                                 &AuthInfo->nt_identity->PasswordLength);
+        }
 
         if ((nt_identity->User && !AuthInfo->nt_identity->User) ||
             (nt_identity->Domain && !AuthInfo->nt_identity->Domain) ||
@@ -1180,7 +1207,7 @@ RPC_STATUS RpcAuthInfo_Create(ULONG AuthnLevel, ULONG AuthnSvc,
         {
             free(AuthInfo->nt_identity->User);
             free(AuthInfo->nt_identity->Domain);
-            free(AuthInfo->nt_identity->Password);
+            rpcrt4_wipe_password(AuthInfo->nt_identity);
             free(AuthInfo->nt_identity);
             free(AuthInfo);
             return RPC_S_OUT_OF_MEMORY;
@@ -1205,11 +1232,13 @@ ULONG RpcAuthInfo_Release(RpcAuthInfo *AuthInfo)
     {
         if (SecIsValidHandle(&AuthInfo->cred))
             FreeCredentialsHandle(&AuthInfo->cred);
+        if (AuthInfo->lrpc_token)
+            CloseHandle(AuthInfo->lrpc_token);
         if (AuthInfo->nt_identity)
         {
             free(AuthInfo->nt_identity->User);
             free(AuthInfo->nt_identity->Domain);
-            free(AuthInfo->nt_identity->Password);
+            rpcrt4_wipe_password(AuthInfo->nt_identity);
             free(AuthInfo->nt_identity);
         }
         free(AuthInfo->server_principal_name);
@@ -1257,27 +1286,33 @@ BOOL RpcAuthInfo_IsEqual(const RpcAuthInfo *AuthInfo1, const RpcAuthInfo *AuthIn
         (AuthInfo1->server_principal_name && wcscmp(AuthInfo1->server_principal_name, AuthInfo2->server_principal_name)))
         return FALSE;
 
-    if (AuthInfo1->identity == AuthInfo2->identity)
+    /* a connection opened with the logon of explicit credentials is that account's: the identity pointer of the
+     * application says nothing about it (the structure may have been filled with another account since) */
+    if (!AuthInfo1->lrpc_token != !AuthInfo2->lrpc_token)
+        return FALSE;
+
+    if (!AuthInfo1->lrpc_token && AuthInfo1->identity == AuthInfo2->identity)
         return TRUE;
 
     if (!AuthInfo1->identity || !AuthInfo2->identity)
         return FALSE;
 
-    if (has_nt_auth_identity(AuthInfo1->AuthnSvc))
+    if (has_nt_auth_identity(AuthInfo1->AuthnSvc) && AuthInfo1->nt_identity && AuthInfo2->nt_identity)
     {
         const SEC_WINNT_AUTH_IDENTITY_W *identity1 = AuthInfo1->nt_identity;
         const SEC_WINNT_AUTH_IDENTITY_W *identity2 = AuthInfo2->nt_identity;
-        /* compare user names */
+        /* compare user names (the lengths of the copies are in characters) */
         if (identity1->UserLength != identity2->UserLength ||
-            memcmp(identity1->User, identity2->User, identity1->UserLength))
+            memcmp(identity1->User, identity2->User, identity1->UserLength * sizeof(WCHAR)))
             return FALSE;
         /* compare domain names */
         if (identity1->DomainLength != identity2->DomainLength ||
-            memcmp(identity1->Domain, identity2->Domain, identity1->DomainLength))
+            memcmp(identity1->Domain, identity2->Domain, identity1->DomainLength * sizeof(WCHAR)))
             return FALSE;
-        /* compare passwords */
+        /* compare passwords (none is kept after the logon of an ncalrpc binding: both logons succeeded, so both
+         * passwords were the account's) */
         if (identity1->PasswordLength != identity2->PasswordLength ||
-            memcmp(identity1->Password, identity2->Password, identity1->PasswordLength))
+            memcmp(identity1->Password, identity2->Password, identity1->PasswordLength * sizeof(WCHAR)))
             return FALSE;
     }
     else
@@ -1348,6 +1383,35 @@ static RPC_STATUS set_lrpc_auth_info(RpcBinding *bind, ULONG AuthnLevel, ULONG A
         return r;
     }
     new_auth_info->server_principal_name = Principal;
+
+    /*
+     * Explicit credentials. Windows (10.0.19045, NTLM, measured at the connect and privacy levels) logs them on here:
+     * a wrong password fails this call with ERROR_ACCESS_DENIED and no connection is made; with the right one the
+     * server gets a token of that account from a network logon (the NETWORK group and a logon SID, no INTERACTIVE,
+     * medium integrity, token source "Advapi") at the impersonation level of the QOS. The token is kept with the
+     * authentication information and opens its connections (rpcrt4_ncalrpc_open); the password is not kept. A failed
+     * logon leaves the binding as it was: nothing falls back to the caller's own identity.
+     * Credentials without a user name are not logged on (not measured): the connection is the caller's, as before.
+     */
+    if (new_auth_info->nt_identity && new_auth_info->nt_identity->User && new_auth_info->nt_identity->UserLength)
+    {
+        SEC_WINNT_AUTH_IDENTITY_W *id = new_auth_info->nt_identity;
+        BOOL logged_on;
+
+        logged_on = LogonUserW(id->User, id->DomainLength ? id->Domain : NULL, id->Password ? id->Password : L"",
+                               LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, &new_auth_info->lrpc_token);
+        if (!logged_on)
+        {
+            WARN("the logon of the explicit credentials failed: %lu\n", GetLastError());
+            new_auth_info->lrpc_token = NULL;
+        }
+        rpcrt4_wipe_password(id);
+        if (!logged_on)
+        {
+            RpcAuthInfo_Release(new_auth_info);
+            return ERROR_ACCESS_DENIED;
+        }
+    }
     if (bind->AuthInfo) RpcAuthInfo_Release(bind->AuthInfo);
     bind->AuthInfo = new_auth_info;
     return RPC_S_OK;

@@ -61,6 +61,9 @@ typedef struct _RpcAuthInfo
    * takes an NT auth identity */
   SEC_WINNT_AUTH_IDENTITY_W *nt_identity;
   LPWSTR server_principal_name;
+  /* ncalrpc with explicit credentials: the token of their network logon, which opens the connections (the password
+   * is not kept: it is wiped from nt_identity after the logon) */
+  HANDLE lrpc_token;
 } RpcAuthInfo;
 
 typedef struct _RpcQualityOfService
