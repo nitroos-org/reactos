@@ -8,7 +8,6 @@
 #pragma once
 
 extern POINTL g_PointZero;
-extern UNICODE_STRING g_FontRegPath;
 
 SIZE_T SZZ_GetSize(_In_ PCZZWSTR pszz);
 LONG IntNormalizeAngle(_In_ LONG nTenthsOfDegrees);
@@ -16,7 +15,6 @@ LPCWSTR FASTCALL IntNameFromCharSet(_In_ BYTE CharSet);
 BYTE IntCharSetFromLangID(_In_ LANGID LangID);
 VOID IntSwapEndian(_Inout_ LPVOID pvData, _In_ DWORD Size);
 PWSTR PathFindFileNameW(_In_ PCWSTR pszPath);
-BOOL PathIsRelativeW(_In_ LPCWSTR lpszPath);
 
 VOID
 IntRebaseList(
