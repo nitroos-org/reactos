@@ -107,6 +107,7 @@ list(APPEND SOURCE
     GetPixel.c
     GetStockObject.c
     GetTextExtentExPoint.c
+    TextClipped.c
     TextGlyphGap.c
     GetCharPlacementReorder.c
     GetTextExtentKerning.c

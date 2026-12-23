@@ -106,6 +106,7 @@ extern void func_GetPixel(void);
 extern void func_GetRandomRgn(void);
 extern void func_GetStockObject(void);
 extern void func_GetTextExtentExPoint(void);
+extern void func_TextClipped(void);
 extern void func_TextGlyphGap(void);
 extern void func_GetCharPlacementReorder(void);
 extern void func_GetTextExtentKerning(void);
@@ -281,6 +282,7 @@ const struct test winetest_testlist[] =
     { "GetRandomRgn", func_GetRandomRgn },
     { "GetStockObject", func_GetStockObject },
     { "GetTextExtentExPoint", func_GetTextExtentExPoint },
+    { "TextClipped", func_TextClipped },
     { "TextGlyphGap", func_TextGlyphGap },
     { "GetCharPlacementReorder", func_GetCharPlacementReorder },
     { "GetTextExtentKerning", func_GetTextExtentKerning },
