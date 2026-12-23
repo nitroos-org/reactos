@@ -28,13 +28,13 @@ VdmpGetVdmTib(OUT PVDM_TIB *VdmTib)
     /* Assume vailure */
     *VdmTib = NULL;
 
-    /* Get the current TIB */
-    Tib = NtCurrentTeb()->Vdm;
-    if (!Tib) return STATUS_INVALID_SYSTEM_SERVICE;
-
-    /* The TIB must be writable user memory of the right size */
+    /* The TEB may be inaccessible, and the TIB must be writable user memory of the right size */
     _SEH2_TRY
     {
+        /* Get the current TIB */
+        Tib = *(PVOID volatile *)&NtCurrentTeb()->Vdm;
+        if (!Tib) _SEH2_YIELD(return STATUS_INVALID_SYSTEM_SERVICE);
+
         ProbeForWrite(Tib, sizeof(VDM_TIB), sizeof(ULONG));
         if (Tib->Size != sizeof(VDM_TIB))
             _SEH2_YIELD(return STATUS_INVALID_SYSTEM_SERVICE);
@@ -444,7 +444,7 @@ VdmDispatchPageFault(
     if (!NT_SUCCESS(Status))
     {
         /* Not a proper VDM fault, keep looking */
-        DPRINT1("VdmDispatchPageFault: no VDM TIB, Vdm=%p\n", NtCurrentTeb()->Vdm);
+        DPRINT1("VdmDispatchPageFault: no VDM TIB\n");
         return FALSE;
     }
 
