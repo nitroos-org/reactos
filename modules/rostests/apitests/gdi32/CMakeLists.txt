@@ -116,8 +116,10 @@ list(APPEND SOURCE
     GradientFill.c
     LPtoDP.c
     LineDashDirection.c
+    LineDashGaps.c
     LineHugeCoords.c
     LineToMetafileDC.c
+    MappedTextCompatible.c
     MaskBlt.c
     NtGdiAddFontResource.c
     OffsetClipRgn.c
@@ -140,6 +142,7 @@ list(APPEND SOURCE
     RealizePalette.c
     RemoveFontResourceEx.c
     SelectBitmapOwner.c
+    SelectClipRgnWindow.c
     SelectObject.c
     SetBoundsRect.c
     SetBrushOrgEx.c

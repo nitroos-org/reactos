@@ -79,7 +79,8 @@ GdiSelectVisRgn(
        return;
     }
 
-    dc->fs |= DC_DIRTY_RAO;
+    /* Also what the user mode part of the DC knows of its visible region (SelectClipRgn answers from it) is old now */
+    IntGdiReleaseRaoRgn(dc);
 
     ASSERT(prgn != NULL);
 

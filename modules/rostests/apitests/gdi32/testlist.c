@@ -115,8 +115,10 @@ extern void func_GradientFill(void);
 extern void func_HotPatchEntry(void);
 extern void func_LPtoDP(void);
 extern void func_LineDashDirection(void);
+extern void func_LineDashGaps(void);
 extern void func_LineHugeCoords(void);
 extern void func_LineToMetafileDC(void);
+extern void func_MappedTextCompatible(void);
 extern void func_MaskBlt(void);
 extern void func_NtGdiAddFontResource(void);
 extern void func_OffsetClipRgn(void);
@@ -141,6 +143,7 @@ extern void func_RegionWorldTransform(void);
 extern void func_RealizePalette(void);
 extern void func_RemoveFontResourceEx(void);
 extern void func_SelectBitmapOwner(void);
+extern void func_SelectClipRgnWindow(void);
 extern void func_SelectObject(void);
 extern void func_SetBoundsRect(void);
 extern void func_SetBrushOrgEx(void);
@@ -285,8 +288,10 @@ const struct test winetest_testlist[] =
     { "HotPatchEntry", func_HotPatchEntry },
     { "LPtoDP", func_LPtoDP },
     { "LineDashDirection", func_LineDashDirection },
+    { "LineDashGaps", func_LineDashGaps },
     { "LineHugeCoords", func_LineHugeCoords },
     { "LineToMetafileDC", func_LineToMetafileDC },
+    { "MappedTextCompatible", func_MappedTextCompatible },
     { "MaskBlt", func_MaskBlt },
     { "NtGdiAddFontResource", func_NtGdiAddFontResource},
     { "OffsetClipRgn", func_OffsetClipRgn },
@@ -311,6 +316,7 @@ const struct test winetest_testlist[] =
     { "RealizePalette", func_RealizePalette },
     { "RemoveFontResourceEx", func_RemoveFontResourceEx },
     { "SelectBitmapOwner", func_SelectBitmapOwner },
+    { "SelectClipRgnWindow", func_SelectClipRgnWindow },
     { "SelectObject", func_SelectObject },
     { "SetBoundsRect", func_SetBoundsRect },
     { "SetBrushOrgEx", func_SetBrushOrgEx },

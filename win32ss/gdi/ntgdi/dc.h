@@ -143,6 +143,7 @@ typedef struct _DC
   BOOLEAN     bGlassStrip; /* rclGlass is a strip over a backdrop of one colour, not a snapshot of the screen */
   PVOID       pvRedir;    /* while fs & (DC_REDIRECTION | DC_REDIR_MIRROR): the redirection record of the window (ntuser/redir.c) */
   RECTL       rclRedirDraw; /* device rectangle of the primitive being drawn into that surface */
+  ULONGLONG   ullStylePos; /* the steps of the dash pattern of the pen that the lines since the last MoveTo used */
   POINTL      ptlRedirScreen; /* while fs & (DC_REDIRECTION | DC_REDIR_MIRROR): where the surface's pixel 0, 0 is on the screen */
   RECTL       rclMirrorWant; /* DC_REDIR_MIRROR: where the primitive being drawn meant to draw, before the DC's clip (device rectangle; empty: reads only) */
   RECTL       rclMirrorForeign; /* DC_REDIR_MIRROR: bounds on the screen of the windows over the DC's window that its visible region does not take out (WS_EX_TRANSPARENT): their pixels are on the screen inside the region (empty: none) */

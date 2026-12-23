@@ -206,15 +206,9 @@ FontLink_Chain_IsPopulated(const FONTLINK_CHAIN *pChain)
      ((EMUBOLD_NEEDED((FontGDI)->OriginalWeight, (plf)->lfWeight) ? EMU_BOLD_FLAG : 0) | \
       (((plf)->lfItalic && !(FontGDI)->OriginalItalic) ? EMU_ITALIC_FLAG : 0)))
 
-extern const MATRIX gmxWorldToDeviceDefault;
-extern const MATRIX gmxWorldToPageDefault;
-
 static LONG g_FontInstanceIdCounter = 0;
 static LONG g_FontLoadIdCounter = 0;
 static const FT_Matrix identityMat = {(1 << 16), 0, 0, (1 << 16)};
-
-/* HACK!! Fix XFORMOBJ then use 1:16 / 16:1 */
-#define gmxWorldToDeviceDefault gmxWorldToPageDefault
 
 FT_Library  g_FreeTypeLibrary;
 
@@ -5496,6 +5490,17 @@ IntFaceWantsGrayAt(FT_Face Face)
     return (Flags & FT_GASP_DO_GRAY) != 0;
 }
 
+/* The caller of the text output chooses the factor by which a transformed glyph is larger than the size the face was
+   asked for. This is the widest and the tallest outline that is rendered then: the width FreeType's smooth renderer
+   accepts for an outline with overlaps, whose 4 samples per pixel have to fit its 16-bit spans. */
+#define MAX_TRANSFORMED_GLYPH_PIXELS (0x7FFF / 4)
+
+static BOOL
+IntIsGlyphTransformed(IN const FONT_CACHE_ENTRY *Cache)
+{
+    return memcmp(&Cache->Hashed.matTransform, &identityMat, sizeof(identityMat)) != 0;
+}
+
 /* The final advance of a glyph, read from a hinted load alone: layout must not depend on a bitmap being built.
    Simulated bold is included, as FreeType widens a strike by whole pixels and an outline by a fraction. */
 static FT_Error
@@ -5505,11 +5510,18 @@ IntLoadGlyphAdvance(
     OUT FT_Pos *pAdvanceY)
 {
     FT_Face Face = Cache->Hashed.Face;
+    FT_Int32 LoadFlags = FT_LOAD_DEFAULT;
     FT_Error error;
 
     ASSERT_FREETYPE_LOCK_HELD();
 
-    error = FT_Load_Glyph(Face, Cache->Hashed.GlyphIndex, FT_LOAD_DEFAULT);
+    /* An embedded strike is not transformed while its advance is: a transformed glyph is made from the outline */
+    if (FT_IS_SCALABLE(Face) && IntIsGlyphTransformed(Cache))
+        LoadFlags = FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP;
+
+    error = FT_Load_Glyph(Face, Cache->Hashed.GlyphIndex, LoadFlags);
+    if (error && (LoadFlags & FT_LOAD_NO_BITMAP))
+        error = FT_Load_Glyph(Face, Cache->Hashed.GlyphIndex, FT_LOAD_DEFAULT);
     if (error)
         return error;
 
@@ -5628,6 +5640,11 @@ IntGetRealGlyph(
         else
             LoadFlags = FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP;
     }
+    else if (IntIsGlyphTransformed(Cache))
+    {
+        /* A strike would be drawn at its own size on transformed advances */
+        LoadFlags = FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP;
+    }
 
     error = FT_Load_Glyph(Cache->Hashed.Face, Cache->Hashed.GlyphIndex, LoadFlags);
     if (error && (LoadFlags & FT_LOAD_NO_BITMAP))
@@ -5685,6 +5702,18 @@ IntGetRealGlyph(
     {
         glyph->advance.x = AdvanceX;
         glyph->advance.y = AdvanceY;
+    }
+
+    if (glyph->format == FT_GLYPH_FORMAT_OUTLINE && IntIsGlyphTransformed(Cache))
+    {
+        FT_BBox bbox;
+
+        FT_Outline_Get_CBox(&glyph->outline, &bbox);
+        if ((LONGLONG)bbox.xMax - bbox.xMin > (MAX_TRANSFORMED_GLYPH_PIXELS << 6) ||
+            (LONGLONG)bbox.yMax - bbox.yMin > (MAX_TRANSFORMED_GLYPH_PIXELS << 6))
+        {
+            return NULL;
+        }
     }
 
     realglyph = IntGetBitmapGlyphWithCache(Cache, glyph, RenderMode);
@@ -7913,6 +7942,7 @@ IntGetTextDisposition(
     _In_reads_(Count) PCWCH String,
     _In_ INT Count,
     _In_opt_ const INT *Dx,
+    _In_ FT_Fixed DxScale,
     _Inout_ PFONT_CACHE_ENTRY Cache,
     _In_ UINT fuOptions,
     _In_ BOOL bNoTransform,
@@ -7963,7 +7993,7 @@ IntGetTextDisposition(
         }
         else if (fuOptions & ETO_PDY)
         {
-            vec.x = (Dx[2 * iDx + 0] << 6);
+            vec.x = FT_MulFix(Dx[2 * iDx + 0] << 6, DxScale);
             vec.y = (Dx[2 * iDx + 1] << 6);
             if (!bNoTransform)
                 FT_Vector_Transform(&vec, &Cache->Hashed.matTransform);
@@ -7972,7 +8002,7 @@ IntGetTextDisposition(
         }
         else
         {
-            vec.x = (Dx[iDx] << 6);
+            vec.x = FT_MulFix(Dx[iDx] << 6, DxScale);
             vec.y = 0;
             if (!bNoTransform)
                 FT_Vector_Transform(&vec, &Cache->Hashed.matTransform);
@@ -8026,6 +8056,7 @@ IntExtTextOutW(
     BOOL bResult, DoBreak, bLcdGlyph;
     FONT_CACHE_ENTRY Cache;
     FT_Matrix mat;
+    FT_Fixed DxScale = 1 << 16;
     BOOL bNoTransform;
     DWORD ch0;
     const DWORD del = 0x7f, nbsp = 0xa0; // DEL is ASCII DELETE and nbsp is a non-breaking space
@@ -8083,10 +8114,7 @@ IntExtTextOutW(
     psurf = dc->dclevel.pSurface;
     psoDest = &psurf->SurfObj;
 
-    if (pdcattr->iGraphicsMode == GM_ADVANCED)
-        pmxWorldToDevice = DC_pmxWorldToDevice(dc);
-    else
-        pmxWorldToDevice = (PMATRIX)&gmxWorldToDeviceDefault;
+    pmxWorldToDevice = DC_pmxWorldToDevice(dc);
 
     if (pdcattr->ulDirty_ & DIRTY_BACKGROUND)
         DC_vUpdateBackgroundBrush(dc);
@@ -8177,6 +8205,31 @@ IntExtTextOutW(
 
     /* Apply the world transformation */
     IntMatrixFromMx(&mat, pmxWorldToDevice);
+    if (pdcattr->iGraphicsMode != GM_ADVANCED)
+    {
+        if (!FT_IS_SCALABLE(face))
+        {
+            /* A bitmap font keeps its size: a transform would move its advances and leave its glyphs */
+            mat = identityMat;
+        }
+        else
+        {
+            /*
+             * In the compatible graphics mode the page to device transform only scales the text: the glyphs stay
+             * upright and read from left to right whatever it flips. The height follows the vertical factor, and so
+             * does the width, unless the font asks for one: that width and the distances in Dx are logical units
+             * along the line and follow the horizontal factor. An element that saturated has no positive
+             * counterpart.
+             */
+            FT_Fixed ScaleX = labs(max(mat.xx, -MAXLONG)), ScaleY = labs(max(mat.yy, -MAXLONG));
+
+            mat.xx = (plf->lfWidth != 0 && plf->lfEscapement == 0) ? ScaleX : ScaleY;
+            mat.yy = ScaleY;
+            mat.xy = mat.yx = 0;
+            if (mat.xx != 0)
+                DxScale = FT_DivFix(ScaleX, mat.xx);
+        }
+    }
     FT_Matrix_Multiply(&mat, &Cache.Hashed.matTransform);
     FT_Set_Transform(face, &Cache.Hashed.matTransform, NULL);
 
@@ -8221,7 +8274,7 @@ IntExtTextOutW(
     /* Calculate the text width if necessary */
     if ((fuOptions & ETO_OPAQUE) || (pdcattr->flTextAlign & (TA_CENTER | TA_RIGHT)))
     {
-        if (!IntGetTextDisposition(&DeltaX64, &DeltaY64, String, Count, Dx, &Cache,
+        if (!IntGetTextDisposition(&DeltaX64, &DeltaY64, String, Count, Dx, DxScale, &Cache,
                                    fuOptions, bNoTransform, &Chain))
         {
             FontLink_Chain_Finish(&Chain);
@@ -8437,7 +8490,7 @@ IntExtTextOutW(
         }
         else if (fuOptions & ETO_PDY)
         {
-            vec.x = (Dx[2 * iDx + 0] << 6);
+            vec.x = FT_MulFix(Dx[2 * iDx + 0] << 6, DxScale);
             vec.y = (Dx[2 * iDx + 1] << 6);
             if (!bNoTransform)
                 FT_Vector_Transform(&vec, &Cache.Hashed.matTransform);
@@ -8446,7 +8499,7 @@ IntExtTextOutW(
         }
         else
         {
-            vec.x = (Dx[iDx] << 6);
+            vec.x = FT_MulFix(Dx[iDx] << 6, DxScale);
             vec.y = 0;
             if (!bNoTransform)
                 FT_Vector_Transform(&vec, &Cache.Hashed.matTransform);
@@ -8464,8 +8517,8 @@ IntExtTextOutW(
         hbmGlyph = NULL;
     }
 
-    /* Don't update position if String == NULL. Fixes CORE-19721. */
-    if ((pdcattr->flTextAlign & TA_UPDATECP) && String)
+    /* Don't update position if String == NULL. Fixes CORE-19721. A call that failed may have no last glyph. */
+    if ((pdcattr->flTextAlign & TA_UPDATECP) && String && bResult)
         pdcattr->ptlCurrent.x = DestRect.right - dc->ptlDCOrig.x;
 
     if (plf->lfUnderline || plf->lfStrikeOut) /* Underline or strike-out? */

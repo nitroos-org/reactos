@@ -69,6 +69,20 @@ IntEngLineTo(SURFOBJ *Surface,
              MIX mix);
 
 BOOL APIENTRY
+IntEngLineToStyled(SURFOBJ *Surface,
+                   CLIPOBJ *Clip,
+                   BRUSHOBJ *Brush,
+                   LONG x1,
+                   LONG y1,
+                   LONG x2,
+                   LONG y2,
+                   RECTL *RectBounds,
+                   MIX mix,
+                   ULONGLONG *pStylePos,
+                   ULONG ulBkPixel,
+                   BOOLEAN bGaps);
+
+BOOL APIENTRY
 IntEngBitBlt(SURFOBJ *DestObj,
                SURFOBJ *SourceObj,
                SURFOBJ *Mask,

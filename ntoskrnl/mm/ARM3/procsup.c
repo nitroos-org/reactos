@@ -599,11 +599,11 @@ MmGrowKernelStackEx(IN PVOID StackPointer,
                     IN ULONG GrowSize)
 {
     PKTHREAD Thread = KeGetCurrentThread();
-    PMMPTE LimitPte, NewLimitPte, LastPte, BoundaryPte;
+    PMMPTE LimitPte, NewLimitPte, LastPte;
     KIRQL OldIrql;
     MMPTE TempPte, InvalidPte;
     PFN_NUMBER PageFrameIndex;
-    PFN_COUNT NewPages, UserPages;
+    PFN_COUNT NewPages;
 
     //
     // Make sure the stack did not overflow
@@ -643,22 +643,16 @@ MmGrowKernelStackEx(IN PVOID StackPointer,
     NewPages = (LimitPte >= NewLimitPte) ? (PFN_COUNT)(LimitPte - NewLimitPte + 1) : 0;
 
     /*
-     * The new pages are committed memory. Growth within the first
-     * KERNEL_LARGE_STACK_SIZE below the stack base may use the kernel reserve;
-     * pages below that (a reserve larger than KERNEL_LARGE_STACK_SIZE, amd64)
-     * are charged like user commitment, so that deep callbacks cannot use up
-     * the kernel reserve. Both charges go to the same total, which
-     * MmDeleteKernelStack returns page by page.
+     * The new pages are committed memory. The stack of a thread of the System
+     * process or of a critical process may grow into the kernel reserve; the
+     * stack of any other thread is charged like user commitment, so that deep
+     * callbacks of a program fail at the user ceiling instead of using up the
+     * kernel reserve. MmDeleteKernelStack returns the charge page by page.
      */
-    BoundaryPte = MiAddressToPte((PVOID)((ULONG_PTR)Thread->StackBase -
-                                         KERNEL_LARGE_STACK_SIZE));
-    UserPages = 0;
-    if (NewLimitPte < BoundaryPte)
-        UserPages = min(NewPages, (PFN_COUNT)(BoundaryPte - NewLimitPte));
-    if (!MiChargeCommit(UserPages, MiCommitUser)) return STATUS_NO_MEMORY;
-    if (!MiChargeCommit(NewPages - UserPages, MiCommitKernel))
+    if (!MiChargeCommit(NewPages,
+                        MiIsCriticalProcess(PsGetCurrentThread()->ThreadsProcess) ?
+                            MiCommitKernel : MiCommitUser))
     {
-        MiReturnCommit(UserPages);
         return STATUS_NO_MEMORY;
     }
 

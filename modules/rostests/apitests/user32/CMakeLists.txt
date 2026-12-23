@@ -328,6 +328,7 @@ list(APPEND SOURCE
     LayeredPropLeak.c
     UpdateLayeredChild.c
     DesktopChildStart.c
+    StartupDesktopAccess.c
     DesktopLabels.c
     DesktopViewNoAddressSpace.c
     DesktopHandleNoProcessInfo.c
