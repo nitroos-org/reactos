@@ -59,9 +59,19 @@ int g_cHandles;
 
 /***********************************************************************/
 
+/* How long one window may take to answer WM_THEMECHANGED before the sender goes on with the next one.
+   The senders include the Themes callbacks of winlogon, which run on a thread-pool thread: a window
+   whose thread does not pump messages must not hold that thread (and the theme switch) for ever. */
+#define UXTHEME_THEMECHANGED_TIMEOUT 5000
+
 static BOOL CALLBACK UXTHEME_send_theme_changed (HWND hWnd, LPARAM enable)
 {
-    SendMessageW(hWnd, WM_THEMECHANGED, enable, 0);
+    DWORD_PTR dwResult;
+
+    /* A window of the calling thread gets the message called directly, as with SendMessageW. A thread
+       that is hung is skipped and does not get this message, a slow one is waited for */
+    SendMessageTimeoutW(hWnd, WM_THEMECHANGED, enable, 0, SMTO_ABORTIFHUNG,
+                        UXTHEME_THEMECHANGED_TIMEOUT, &dwResult);
     return TRUE;
 }
 
