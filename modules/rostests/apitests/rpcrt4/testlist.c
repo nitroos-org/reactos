@@ -13,6 +13,7 @@ extern void func_EpmRegistrantEnds(void);
 extern void func_FirstConnectBusy(void);
 extern void func_generic_handle(void);
 extern void func_IdentifyLevelClient(void);
+extern void func_ImpersonateClientGone(void);
 extern void func_ImpersonateClientLevel(void);
 extern void func_ImpersonateClientPipe(void);
 extern void func_interface_access(void);
@@ -42,6 +43,7 @@ const struct test winetest_testlist[] =
     { "FirstConnectBusy", func_FirstConnectBusy },
     { "generic_handle", func_generic_handle },
     { "IdentifyLevelClient", func_IdentifyLevelClient },
+    { "ImpersonateClientGone", func_ImpersonateClientGone },
     { "ImpersonateClientLevel", func_ImpersonateClientLevel },
     { "ImpersonateClientPipe", func_ImpersonateClientPipe },
     { "interface_access", func_interface_access },
