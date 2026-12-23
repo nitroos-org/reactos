@@ -188,7 +188,8 @@ START_TEST(TextClipped)
         cy = (box.top + box.bottom) / 2;
         SetRect(&rc, cx - 10, cy - 4, cx + 10, cy + 4);
         DPtoLP(hdc, (POINT *)&rc, 2);
-        Compare(hdc, 0, "right to left layout", &rc, 100, 100, NULL);
+        /* Windows 10 differs from the unclipped text in one column here, so only the outside is checked */
+        CompareEx(hdc, 0, "right to left layout", &rc, 100, 100, NULL, FALSE);
         SetLayout(hdc, 0);
 
         SelectObject(hdc, old);

@@ -111,6 +111,9 @@ UserDeleteW32Process(
         ExFreePoolWithTag(ppiCurrent->InputIdleEvent, USERTAG_EVENT);
     }
 
+    /* This also waits for a close callout still reading the record */
+    IntFreeThreadDesktopHandles(ppiCurrent);
+
     /* Close the startup desktop */
     if (ppiCurrent->rpdeskStartup)
         ObDereferenceObject(ppiCurrent->rpdeskStartup);
@@ -481,6 +484,10 @@ UserProcessDestroy(PEPROCESS Process)
     UserSetProcessWindowStation(NULL);
 
     if (gppiInputProvider == ppiCurrent) gppiInputProvider = NULL;
+
+    /* Every thread of the process has ended: the entries kept for their desktop
+       handles would refuse the close of the startup desktop handle below */
+    IntFreeThreadDesktopHandles(ppiCurrent);
 
     if (ppiCurrent->hdeskStartup)
     {
@@ -1394,6 +1401,7 @@ ExitThreadCallback(PETHREAD Thread)
     TRACE_CH(UserThread, "Freeing pti 0x%p\n", ptiCurrent);
 
     IntSetThreadDesktop(NULL, TRUE);
+    IntThreadDesktopHandleExit(ptiCurrent);
 
     if (ptiCurrent->hEventQueueClient != NULL)
     {

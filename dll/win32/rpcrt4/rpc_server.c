@@ -718,6 +718,11 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
                                        RPC2NCA_STATUS(status));
     if (response) response->common.call_id = hdr->common.call_id;
   } __ENDTRY
+  /* A routine that impersonated the caller and did not revert (or raised before it could) must not leave the
+   * caller's token on this thread for the next call it serves: as on Windows (10.0.19045), the next call starts
+   * without a thread token */
+  if (!SetThreadToken(NULL, NULL))
+    ERR("could not clear the thread token after a call: %lu\n", GetLastError());
     RPCRT4_SetThreadCurrentCallHandle(NULL);
 
   /* release any unmarshalled context handles */

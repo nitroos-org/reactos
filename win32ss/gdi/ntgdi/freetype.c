@@ -8665,8 +8665,16 @@ IntExtTextOutW(
     }
 
     /* Don't update position if String == NULL. Fixes CORE-19721. A call that failed may have no last glyph. */
-    if ((pdcattr->flTextAlign & TA_UPDATECP) && String && bResult)
-        pdcattr->ptlCurrent.x = DestRect.right - dc->ptlDCOrig.x;
+    if ((pdcattr->flTextAlign & TA_UPDATECP) && String && Count && bResult)
+    {
+        /* The end of the string is in device coordinates, the current position in logical ones */
+        POINT ptEnd;
+
+        ptEnd.x = DestRect.right - dc->ptlDCOrig.x;
+        ptEnd.y = Start.y;
+        IntDPtoLP(dc, &ptEnd, 1);
+        pdcattr->ptlCurrent.x = ptEnd.x;
+    }
 
     if (plf->lfUnderline || plf->lfStrikeOut) /* Underline or strike-out? */
     {

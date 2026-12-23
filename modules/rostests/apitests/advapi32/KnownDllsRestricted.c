@@ -32,10 +32,10 @@ static const struct
     { "advapi32" }, { "bcrypt" }, { "bcryptprimitives" }, { "cfgmgr32" }, { "clbcatq" }, { "combase" },
     { "comctl32", FALSE, TRUE }, { "comdlg32", FALSE, TRUE }, { "coml2" }, { "crypt32" }, { "difxapi" }, { "gdi32" },
     { "gdi32full" }, { "gdiplus", FALSE, TRUE }, { "imagehlp" }, { "imm32" }, { "kernel32" }, { "kernelbase" },
-    { "msctf" }, { "msvcrt" }, { "normaliz" }, { "nsi" }, { "ntdll" }, { "ole32" }, { "oleaut32" },
+    { "msctf" }, { "msvcp_win" }, { "msvcrt" }, { "normaliz" }, { "nsi" }, { "ntdll" }, { "ole32" }, { "oleaut32" },
     { "psapi" }, { "rpcrt4" }, { "sechost" }, { "setupapi", FALSE, TRUE }, { "shcore" }, { "shell32", FALSE, TRUE },
     { "shlwapi", FALSE, TRUE },
-    { "user32" }, { "win32u" }, { "wintrust" }, { "wldap32" }, { "wow64", TRUE }, { "wow64cpu", TRUE },
+    { "ucrtbase" }, { "user32" }, { "win32u" }, { "wintrust" }, { "wldap32" }, { "wow64", TRUE }, { "wow64cpu", TRUE },
     { "wow64win", TRUE }, { "ws2_32" },
 };
 
