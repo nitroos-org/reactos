@@ -10,6 +10,7 @@
 
 extern void func_FileDialogHidden(void);
 extern void func_FileDialogPlacement(void);
+extern void func_FileDialogRefresh(void);
 extern void func_ItemDialog(void);
 extern void func_ItemDialogNameSelected(void);
 extern void func_ItemDialogLinkFilter(void);
@@ -24,6 +25,7 @@ const struct test winetest_testlist[] =
 {
     { "FileDialogHidden", func_FileDialogHidden },
     { "FileDialogPlacement", func_FileDialogPlacement },
+    { "FileDialogRefresh", func_FileDialogRefresh },
     { "ItemDialog", func_ItemDialog },
     { "ItemDialogNameSelected", func_ItemDialogNameSelected },
     { "ItemDialogLinkFilter", func_ItemDialogLinkFilter },
