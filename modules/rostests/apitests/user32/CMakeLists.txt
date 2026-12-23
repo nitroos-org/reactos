@@ -309,6 +309,7 @@ list(APPEND SOURCE
     XprocMessages.c
     WinEventInContext.c
     WinEventQueueLimit.c
+    WinEventUnhookOtherProcess.c
     WinEventWow64.c
     WindowStationAtomFailure.c
     WindowStationLeak.c

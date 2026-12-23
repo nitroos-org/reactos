@@ -336,6 +336,7 @@ extern void func_Wow64WinArguments(void);
 extern void func_WinEventHook(void);
 extern void func_WinEventInContext(void);
 extern void func_WinEventQueueLimit(void);
+extern void func_WinEventUnhookOtherProcess(void);
 extern void func_WinEventWow64(void);
 extern void func_MouseCrossProcess(void);
 extern void func_MouseHitTestChains(void);
@@ -724,6 +725,7 @@ const struct test winetest_testlist[] =
     { "WinEventHook", func_WinEventHook },
     { "WinEventInContext", func_WinEventInContext },
     { "WinEventQueueLimit", func_WinEventQueueLimit },
+    { "WinEventUnhookOtherProcess", func_WinEventUnhookOtherProcess },
     { "WinEventWow64", func_WinEventWow64 },
     { "MouseCrossProcess", func_MouseCrossProcess },
     { "MouseHitTestChains", func_MouseHitTestChains },
