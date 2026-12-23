@@ -24,7 +24,7 @@ typedef HRESULT (WINAPI *PFN_COLOR)(DWORD *, BOOL *);
 typedef HRESULT (WINAPI *PFN_GETATTR)(HWND, DWORD, PVOID, DWORD);
 typedef HRESULT (WINAPI *PFN_FLUSH)(void);
 typedef BOOL (WINAPI *PFN_DEFPROC)(HWND, UINT, WPARAM, LPARAM, LRESULT *);
-typedef BOOL (WINAPI *PFN_ISTHEMEACTIVE)(void);
+typedef BOOL (WINAPI *PFN_ISAPPTHEMED)(void);
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
@@ -41,7 +41,7 @@ START_TEST(DwmCompositionStyle)
     PFN_GETATTR pGetAttr;
     PFN_FLUSH pFlush;
     PFN_DEFPROC pDefProc;
-    PFN_ISTHEMEACTIVE pIsThemeActive;
+    PFN_ISAPPTHEMED pIsAppThemed, pIsThemeActive;
     static const MARGINS Sheet = { -1, -1, -1, -1 }, Strip = { 0, 0, 30, 0 }, None = { 0, 0, 0, 0 };
     WNDCLASSW wc = { 0 };
     DWM_BLURBEHIND Blur = { DWM_BB_ENABLE, TRUE, NULL, FALSE };
@@ -76,15 +76,23 @@ START_TEST(DwmCompositionStyle)
     ok(pIsEnabled(NULL) == E_INVALIDARG, "DwmIsCompositionEnabled(NULL) did not fail\n");
     trace("composition %s\n", Enabled ? "on" : "off");
 
-    /* ReactOS: composition is on exactly while a visual style is active */
+    /* ReactOS: composition is on exactly while a visual style is loaded in the process (IsAppThemed) */
     hUxtheme = LoadLibraryW(L"uxtheme.dll");
-    pIsThemeActive = hUxtheme ? (PFN_ISTHEMEACTIVE)GetProcAddress(hUxtheme, "IsThemeActive") : NULL;
-    if (is_reactos() && pIsThemeActive)
+    pIsAppThemed = hUxtheme ? (PFN_ISAPPTHEMED)GetProcAddress(hUxtheme, "IsAppThemed") : NULL;
+    pIsThemeActive = hUxtheme ? (PFN_ISAPPTHEMED)GetProcAddress(hUxtheme, "IsThemeActive") : NULL;
+    if (is_reactos() && pIsAppThemed)
     {
-        BOOL Active = pIsThemeActive();
+        BOOL Themed = pIsAppThemed();
 
-        ok(!Enabled == !Active, "composition %d while IsThemeActive is %d\n", Enabled, Active);
-        /* the answer does not change the last error (IsThemeActive sets it) */
+        ok(!Enabled == !Themed, "composition %d while IsAppThemed is %d\n", Enabled, Themed);
+        /*
+         * The answer follows the style loaded in the process, not the registry value that IsThemeActive falls back
+         * to while the theme hooks are not registered (the Themes service is stopped): composition is never on
+         * without a loaded style
+         */
+        if (pIsThemeActive && pIsThemeActive() && !Themed)
+            trace("IsThemeActive says a style is active, none is loaded: composition %d\n", Enabled);
+        /* the answer does not change the last error (IsAppThemed sets it) */
         SetLastError(0xdeadbeef);
         pIsEnabled(&ret);
         ok(GetLastError() == 0xdeadbeef, "DwmIsCompositionEnabled changed the last error to %lu\n", GetLastError());
@@ -127,7 +135,11 @@ START_TEST(DwmCompositionStyle)
     ok(pColor(&Color, &Opaque) == S_OK, "DwmGetColorizationColor failed\n");
     ok(pGetAttr(hwnd, 1 /* DWMWA_NCRENDERING_ENABLED */, &NcRendering, sizeof(NcRendering)) == S_OK,
        "DwmGetWindowAttribute(NCRENDERING_ENABLED) failed\n");
-    ok(NcRendering == TRUE, "NCRENDERING_ENABLED of a window with a caption: %lu\n", NcRendering);
+    /* Not measured on Windows with composition off: only with composition is the value checked */
+    if (Enabled)
+        ok(NcRendering == TRUE, "NCRENDERING_ENABLED of a window with a caption: %lu\n", NcRendering);
+    else
+        trace("NCRENDERING_ENABLED with composition off: %lu\n", NcRendering);
     ok(pGetAttr(hwnd, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, &rc, sizeof(rc)) == S_OK,
        "DwmGetWindowAttribute(EXTENDED_FRAME_BOUNDS) failed\n");
     ok(pFlush() == S_OK, "DwmFlush failed\n");

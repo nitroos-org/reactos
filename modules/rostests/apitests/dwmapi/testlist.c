@@ -9,6 +9,7 @@
 #include <apitest.h>
 
 extern void func_DwmCompositionStyle(void);
+extern void func_DwmCompositionSwitch(void);
 extern void func_DwmExtendFrame(void);
 extern void func_DwmFlush(void);
 extern void func_DwmWindowAttribute(void);
@@ -19,6 +20,7 @@ extern void func_DwmFrameStrip(void);
 const struct test winetest_testlist[] =
 {
     { "DwmCompositionStyle", func_DwmCompositionStyle },
+    { "DwmCompositionSwitch", func_DwmCompositionSwitch },
     { "DwmExtendFrame", func_DwmExtendFrame },
     { "DwmFlush", func_DwmFlush },
     { "DwmWindowAttribute", func_DwmWindowAttribute },
