@@ -14,6 +14,7 @@ list(APPEND SOURCE
     ClipExtremeCoords.c
     LineToHugeCoordinate.c
     LineRop2.c
+    LineRop2Formats.c
     CombineRgn.c
     CombineTransform.c
     Dib4bppOddLeft.c
