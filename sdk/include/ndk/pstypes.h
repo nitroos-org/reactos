@@ -1806,6 +1806,14 @@ typedef struct _EPROCESS
     /* The ranges secured with MmSecureVirtualMemory in this address space (a tree of MI_SECURE_ENTRY in
        the order of their start addresses). Read and changed by Mm only, under AddressCreationLock. */
     MM_AVL_TABLE MmSecuredRanges;
+
+    /* How many section-view faults of this process hold a page table (MmHoldPageTable), at most
+       MI_PAGE_TABLE_HOLD_SLACK. Changed interlocked by Mm. */
+    ULONG MmPageTableHolds;
+#if DBG
+    /* How often a fault of this process found all its holds taken; printed when the process exits */
+    ULONG MmPageTableHoldBackOffs;
+#endif
 #endif // ]
 } EPROCESS;
 

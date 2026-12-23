@@ -3279,8 +3279,9 @@ MiSynchronizeSystemPde(PMMPDE PointerPde)
  * MmHoldPageTable (mm/i386/page.c) counts a page table it keeps valid across a
  * section-view fault on top of its used entries: each faulting thread holds one
  * count, so the count may exceed PTE_PER_PAGE by the number of concurrent holders.
- * Both counters have room for it (USHORT on two-level paging, 10 bits for 512
- * entries otherwise); the bound only keeps the Debug check meaningful.
+ * A process has at most this many holders at a time (EPROCESS::MmPageTableHolds),
+ * so the count stays within PTE_PER_PAGE + MI_PAGE_TABLE_HOLD_SLACK: room in both
+ * counters (USHORT on two-level paging, 10 bits for 512 entries otherwise).
  */
 #define MI_PAGE_TABLE_HOLD_SLACK 64
 

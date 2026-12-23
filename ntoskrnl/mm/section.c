@@ -3262,8 +3262,11 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
      */
     if ((Address <= MM_HIGHEST_USER_ADDRESS) && (AddressSpace == &Process->Vm))
     {
-        /* No page for the page table: fail like any fault that finds no page, MmAccessFault waits without the lock */
         Status = MmHoldPageTable(Process, Address);
+        /*
+         * No page for the page table: fail like any fault that finds no page, MmAccessFault waits without the lock.
+         * STATUS_RETRY, all holds of the process are taken: MmNotPresentFault decides how this fault may wait.
+         */
         if (!NT_SUCCESS(Status))
             return Status;
         PageTableHeld = TRUE;
