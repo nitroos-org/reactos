@@ -221,7 +221,7 @@ CreateDirectoryWatcherFromRegEntry(LPREGENTRY pRegEntry)
 
     // create a CDirectoryWatcher
     CDirectoryWatcher *pDirectoryWatcher =
-        CDirectoryWatcher::Create(pRegEntry->hwnd, szPath, pRegEntry->fRecursive);
+        CDirectoryWatcher::Create((HWND)LongToHandle(pRegEntry->lWnd), szPath, pRegEntry->fRecursive);
     if (pDirectoryWatcher == NULL)
         return NULL;
 
@@ -255,10 +255,10 @@ LRESULT CChangeNotifyServer::OnRegister(UINT uMsg, WPARAM wParam, LPARAM lParam,
 
     // get the user PID; that is the process ID of the target window
     DWORD dwUserPID;
-    GetWindowThreadProcessId(pRegEntry->hwnd, &dwUserPID);
+    GetWindowThreadProcessId((HWND)LongToHandle(pRegEntry->lWnd), &dwUserPID);
 
     // get broker if any
-    HWND hwndBroker = pRegEntry->hwndBroker;
+    HWND hwndBroker = (HWND)LongToHandle(pRegEntry->lWndBroker);
 
     // clone the registration entry
     LPREGENTRY pNewEntry = (LPREGENTRY)SHAlloc(pRegEntry->cbSize);
@@ -403,9 +403,9 @@ BOOL CChangeNotifyServer::DeliverNotification(HANDLE hTicket, DWORD dwOwnerPID)
         if (bNotify)
         {
             // do notify
-            TRACE("Notifying: %p, 0x%x, %p, %lu\n",
-                  pRegEntry->hwnd, pRegEntry->uMsg, hTicket, dwOwnerPID);
-            SendMessageW(pRegEntry->hwnd, pRegEntry->uMsg, (WPARAM)hTicket, dwOwnerPID);
+            HWND hwnd = (HWND)LongToHandle(pRegEntry->lWnd);
+            TRACE("Notifying: %p, 0x%x, %p, %lu\n", hwnd, pRegEntry->uMsg, hTicket, dwOwnerPID);
+            SendMessageW(hwnd, pRegEntry->uMsg, (WPARAM)hTicket, dwOwnerPID);
             TRACE("GetLastError(): %ld\n", ::GetLastError());
         }
     }
