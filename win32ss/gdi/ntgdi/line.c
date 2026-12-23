@@ -172,7 +172,8 @@ IntGdiStyledLineTo(
 
     if (pbrLine->dwStyleCount != 0 && (pbrLine->flAttrs & BR_IS_OLDSTYLEPEN) && pdcattr->jBkMode == OPAQUE)
     {
-        DC_vUpdateBackgroundBrush(dc);
+        if (pdcattr->ulDirty_ & DIRTY_BACKGROUND)
+            DC_vUpdateBackgroundBrush(dc);
         bGaps = TRUE;
     }
 
@@ -321,10 +322,16 @@ Exit:
     return Ret;
 }
 
-BOOL FASTCALL
-IntGdiPolyBezier(DC      *dc,
-                 LPPOINT pt,
-                 DWORD   Count)
+/* bContinue: the lines go on with the dash pattern of the lines drawn before them (LineTo, PolylineTo, PolyBezierTo: from
+   the current position). Otherwise they start the pattern at their first point. Either way the pattern of the lines
+   after them goes on from where these ended. */
+static BOOL FASTCALL IntGdiPolylineCont(DC *dc, LPPOINT pt, int Count, BOOL bContinue);
+
+static BOOL FASTCALL
+IntGdiPolyBezierCont(DC      *dc,
+                     LPPOINT pt,
+                     DWORD   Count,
+                     BOOL    bContinue)
 {
     BOOL ret = FALSE; // Default to FAILURE
 
@@ -341,12 +348,20 @@ IntGdiPolyBezier(DC      *dc,
         Pts = GDI_Bezier ( pt, Count, &nOut );
         if ( Pts )
         {
-            ret = IntGdiPolyline(dc, Pts, nOut);
+            ret = IntGdiPolylineCont(dc, Pts, nOut, bContinue);
             ExFreePoolWithTag(Pts, TAG_BEZIER);
         }
     }
 
     return ret;
+}
+
+BOOL FASTCALL
+IntGdiPolyBezier(DC      *dc,
+                 LPPOINT pt,
+                 DWORD   Count)
+{
+    return IntGdiPolyBezierCont(dc, pt, Count, FALSE);
 }
 
 BOOL FASTCALL
@@ -370,7 +385,7 @@ IntGdiPolyBezierTo(DC      *dc,
             npt[0].x = pdcattr->ptlCurrent.x;
             npt[0].y = pdcattr->ptlCurrent.y;
             memcpy(npt + 1, pt, sizeof(POINT) * Count);
-            ret = IntGdiPolyBezier(dc, npt, Count+1);
+            ret = IntGdiPolyBezierCont(dc, npt, Count+1, TRUE);
             ExFreePoolWithTag(npt, TAG_BEZIER);
         }
     }
@@ -390,6 +405,15 @@ BOOL FASTCALL
 IntGdiPolyline(DC      *dc,
                LPPOINT pt,
                int     Count)
+{
+    return IntGdiPolylineCont(dc, pt, Count, FALSE);
+}
+
+static BOOL FASTCALL
+IntGdiPolylineCont(DC      *dc,
+                   LPPOINT pt,
+                   int     Count,
+                   BOOL    bContinue)
 {
     SURFACE *psurf;
     BRUSH *pbrLine;
@@ -488,10 +512,15 @@ IntGdiPolyline(DC      *dc,
             else
             {
                 DC_vRedirAddPoints(dc, (PPOINTL)Points, Count);
-                /* The lines of a Polyline are one pattern, from its first point */
+                /* The lines are one pattern. It goes on with the one of the lines before them when they continue from the
+                   current position (a MoveTo started it again), else it starts at their first point. The lines after
+                   go on with it from where these ended. */
                 {
-                    ULONGLONG ullPos = 0;
                     RECTL rcSeg;
+
+                    if (!bContinue || (dc->pdcattr->ulDirty_ & DIRTY_STYLESTATE))
+                        dc->ullStylePos = 0;
+                    dc->pdcattr->ulDirty_ &= ~DIRTY_STYLESTATE;
 
                     Ret = FALSE;
                     for (i = 1; i < Count; i++)
@@ -501,7 +530,7 @@ IntGdiPolyline(DC      *dc,
                         rcSeg.right = max(Points[i-1].x, Points[i].x);
                         rcSeg.bottom = max(Points[i-1].y, Points[i].y);
                         Ret = IntGdiStyledLineTo(dc, psurf, Points[i-1].x, Points[i-1].y, Points[i].x, Points[i].y,
-                                                 &rcSeg, &ullPos);
+                                                 &rcSeg, &dc->ullStylePos);
                         if (!Ret)
                             break;
                     }
@@ -544,7 +573,7 @@ IntGdiPolylineTo(DC      *dc,
             pts[0].x = pdcattr->ptlCurrent.x;
             pts[0].y = pdcattr->ptlCurrent.y;
             memcpy( pts + 1, pt, sizeof(POINT) * Count);
-            ret = IntGdiPolyline(dc, pts, Count + 1);
+            ret = IntGdiPolylineCont(dc, pts, Count + 1, TRUE);
             ExFreePoolWithTag(pts, TAG_SHAPE);
         }
     }
