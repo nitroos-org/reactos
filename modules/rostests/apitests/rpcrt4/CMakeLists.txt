@@ -37,6 +37,7 @@ list(APPEND SOURCE
     ImpersonateClientGone.c
     ImpersonateClientLevel.c
     ImpersonateClientPipe.c
+    InqAuthInfoRows.c
     interface_access.c
     negotiate_auth.c
     ntlm_auth.c

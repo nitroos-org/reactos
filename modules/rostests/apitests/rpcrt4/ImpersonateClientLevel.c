@@ -609,7 +609,8 @@ static void test_default_level(const char *lrpc_endpoint, const char *pipe_endpo
     test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE, who, 0, SecurityImpersonation, TRUE);
     ok(g_inq_status == RPC_S_OK, "ncalrpc %s: RpcBindingInqAuthClient %ld\n", who, g_inq_status);
     ok(g_inq_level == RPC_C_AUTHN_LEVEL_PKT_PRIVACY, "ncalrpc %s: the server reports level %lu\n", who, g_inq_level);
-    trace("ncalrpc %s: the binding reports level %lu (Windows: 6)\n", who, g_client_level);
+    ok(g_client_level == RPC_C_AUTHN_LEVEL_PKT_PRIVACY, "ncalrpc %s: the binding reports level %lu\n", who,
+       g_client_level);
     if (g_identity)
         test_network_token(who);
     g_authn_level = saved;

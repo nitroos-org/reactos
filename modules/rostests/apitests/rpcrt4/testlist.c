@@ -16,6 +16,7 @@ extern void func_IdentifyLevelClient(void);
 extern void func_ImpersonateClientGone(void);
 extern void func_ImpersonateClientLevel(void);
 extern void func_ImpersonateClientPipe(void);
+extern void func_InqAuthInfoRows(void);
 extern void func_interface_access(void);
 extern void func_negotiate_auth(void);
 extern void func_ntlm_auth(void);
@@ -46,6 +47,7 @@ const struct test winetest_testlist[] =
     { "ImpersonateClientGone", func_ImpersonateClientGone },
     { "ImpersonateClientLevel", func_ImpersonateClientLevel },
     { "ImpersonateClientPipe", func_ImpersonateClientPipe },
+    { "InqAuthInfoRows", func_InqAuthInfoRows },
     { "interface_access", func_interface_access },
     { "negotiate_auth", func_negotiate_auth },
     { "ntlm_auth", func_ntlm_auth },
