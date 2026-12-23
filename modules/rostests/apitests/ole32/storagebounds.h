@@ -20,7 +20,9 @@
 #define SB_HDR_DIFAT        0x4C
 
 #define SB_DE_NAMELEN       0x40
+#define SB_DE_TYPE          0x42
 #define SB_DE_LEFT          0x44
+#define SB_DE_CHILD         0x4C
 #define SB_DE_START         0x74
 #define SB_DE_SIZE          0x78
 

@@ -464,7 +464,9 @@ TaskManagerWndProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
         TaskManagerSettings.Top = wp.rcNormalPosition.top;
         TaskManagerSettings.Right = wp.rcNormalPosition.right;
         TaskManagerSettings.Bottom = wp.rcNormalPosition.bottom;
-        if (IsZoomed(hDlg) || (wp.flags & WPF_RESTORETOMAXIMIZED))
+        /* maximized now, or minimized from the maximized state */
+        if (wp.showCmd == SW_SHOWMAXIMIZED ||
+            (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED)))
             TaskManagerSettings.Maximized = TRUE;
         else
             TaskManagerSettings.Maximized = FALSE;
