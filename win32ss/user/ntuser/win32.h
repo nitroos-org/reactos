@@ -381,6 +381,10 @@ typedef struct _PROCESSINFO
        loaded until the kernel says that no hook of it is left (IntHookModuleUnused) */
     BOOLEAN HookModuleSent;
 
+    /* The startup position, size and flags of the process as they were when it connected: usi is cleared in part
+       when the first window is shown, this copy is not (it gives the default position of every later window) */
+    USERSTARTUPINFO usiDefault;
+
 #if DBG
     BYTE DbgChannelLevel[DbgChCount];
 #ifndef __cplusplus
