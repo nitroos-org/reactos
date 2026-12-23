@@ -218,6 +218,9 @@ static NTSTATUS create_key(HKEY *retkey, ACCESS_MASK access, const OBJECT_ATTRIB
 }
 
 static HKEY classes_root_hkey;
+#ifdef __REACTOS__
+static HKEY classes_root_hkey_64;
+#endif
 
 static HKEY create_classes_root_hkey(DWORD access)
 {
@@ -236,6 +239,10 @@ static HKEY create_classes_root_hkey(DWORD access)
     attr.SecurityDescriptor = NULL;
     attr.SecurityQualityOfService = NULL;
 
+#ifdef __REACTOS__
+    if ((access & KEY_WOW64_64KEY) && classes_root_hkey_64)
+        return classes_root_hkey_64;
+#endif
     if (create_key( &hkey, access, &attr )) return 0;
     TRACE( "%s -> %p\n", debugstr_w(attr.ObjectName->Buffer), hkey );
 
@@ -246,8 +253,19 @@ static HKEY create_classes_root_hkey(DWORD access)
         else
             NtClose( hkey );  /* somebody beat us to it */
     }
+#ifdef __REACTOS__
+    else
+    {
+        /* the 64-bit view's root is opened once and kept too */
+        if (!(ret = InterlockedCompareExchangePointer((void **)&classes_root_hkey_64, hkey, 0)))
+            ret = hkey;
+        else
+            NtClose(hkey);  /* somebody beat us to it */
+    }
+#else
     else
         ret = hkey;
+#endif
     return ret;
 }
 
