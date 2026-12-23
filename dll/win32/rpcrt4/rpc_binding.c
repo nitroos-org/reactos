@@ -2024,14 +2024,26 @@ RpcBindingServerFromClient(RPC_BINDING_HANDLE ClientBinding, RPC_BINDING_HANDLE*
     return RPC_S_OK;
 }
 
-/***********************************************************************
- *             RpcBindingSetAuthInfoExA (RPCRT4.@)
+/*
+ * The QOS of a SetAuthInfoEx call is built into *NewQos and taken by the binding only when the whole call succeeds
+ * (rpcrt4_commit_qos): a call that fails (a wrong password over ncalrpc among them) leaves the binding's earlier QOS
+ * with its earlier authentication information, not the new QOS with the old credentials.
  */
-RPCRTAPI RPC_STATUS RPC_ENTRY
-RpcBindingSetAuthInfoExA( RPC_BINDING_HANDLE Binding, RPC_CSTR ServerPrincName,
-                          ULONG AuthnLevel, ULONG AuthnSvc,
-                          RPC_AUTH_IDENTITY_HANDLE AuthIdentity, ULONG AuthzSvr,
-                          RPC_SECURITY_QOS *SecurityQos )
+static void rpcrt4_commit_qos(RpcBinding *bind, RPC_STATUS status, RpcQualityOfService *new_qos)
+{
+  if (status != RPC_S_OK)
+  {
+    if (new_qos) RpcQualityOfService_Release(new_qos);
+    return;
+  }
+  if (bind->QOS) RpcQualityOfService_Release(bind->QOS);
+  bind->QOS = new_qos;
+}
+
+static RPC_STATUS set_auth_info_ex_a( RPC_BINDING_HANDLE Binding, RPC_CSTR ServerPrincName,
+                                      ULONG AuthnLevel, ULONG AuthnSvc,
+                                      RPC_AUTH_IDENTITY_HANDLE AuthIdentity, ULONG AuthzSvr,
+                                      RPC_SECURITY_QOS *SecurityQos, RpcQualityOfService **NewQos )
 {
   RpcBinding* bind = Binding;
   SECURITY_STATUS r;
@@ -2066,15 +2078,15 @@ RpcBindingSetAuthInfoExA( RPC_BINDING_HANDLE Binding, RPC_CSTR ServerPrincName,
                     SecurityQos2->u.HttpCredentials->ServerCertificateSubject);
       }
       TRACE("}\n");
-      status = RpcQualityOfService_Create(SecurityQos, FALSE, &bind->QOS);
+      status = RpcQualityOfService_Create(SecurityQos, FALSE, NewQos);
       if (status != RPC_S_OK)
+      {
+          *NewQos = NULL;
           return status;
+      }
   }
   else
-  {
-      if (bind->QOS) RpcQualityOfService_Release(bind->QOS);
-      bind->QOS = NULL;
-  }
+      *NewQos = NULL;
 
   if (AuthnSvc == RPC_C_AUTHN_DEFAULT)
     AuthnSvc = RPC_C_AUTHN_WINNT;
@@ -2188,12 +2200,25 @@ RpcBindingSetAuthInfoExA( RPC_BINDING_HANDLE Binding, RPC_CSTR ServerPrincName,
 }
 
 /***********************************************************************
- *             RpcBindingSetAuthInfoExW (RPCRT4.@)
+ *             RpcBindingSetAuthInfoExA (RPCRT4.@)
  */
 RPCRTAPI RPC_STATUS RPC_ENTRY
-RpcBindingSetAuthInfoExW( RPC_BINDING_HANDLE Binding, RPC_WSTR ServerPrincName, ULONG AuthnLevel,
-                          ULONG AuthnSvc, RPC_AUTH_IDENTITY_HANDLE AuthIdentity, ULONG AuthzSvr,
+RpcBindingSetAuthInfoExA( RPC_BINDING_HANDLE Binding, RPC_CSTR ServerPrincName,
+                          ULONG AuthnLevel, ULONG AuthnSvc,
+                          RPC_AUTH_IDENTITY_HANDLE AuthIdentity, ULONG AuthzSvr,
                           RPC_SECURITY_QOS *SecurityQos )
+{
+  RpcQualityOfService *new_qos = NULL;
+  RPC_STATUS status = set_auth_info_ex_a(Binding, ServerPrincName, AuthnLevel, AuthnSvc, AuthIdentity, AuthzSvr,
+                                         SecurityQos, &new_qos);
+
+  rpcrt4_commit_qos(Binding, status, new_qos);
+  return status;
+}
+
+static RPC_STATUS set_auth_info_ex_w( RPC_BINDING_HANDLE Binding, RPC_WSTR ServerPrincName, ULONG AuthnLevel,
+                                      ULONG AuthnSvc, RPC_AUTH_IDENTITY_HANDLE AuthIdentity, ULONG AuthzSvr,
+                                      RPC_SECURITY_QOS *SecurityQos, RpcQualityOfService **NewQos )
 {
   RpcBinding* bind = Binding;
   SECURITY_STATUS r;
@@ -2228,15 +2253,15 @@ RpcBindingSetAuthInfoExW( RPC_BINDING_HANDLE Binding, RPC_WSTR ServerPrincName, 
                     debugstr_w(SecurityQos2->u.HttpCredentials->ServerCertificateSubject));
       }
       TRACE("}\n");
-      status = RpcQualityOfService_Create(SecurityQos, TRUE, &bind->QOS);
+      status = RpcQualityOfService_Create(SecurityQos, TRUE, NewQos);
       if (status != RPC_S_OK)
+      {
+          *NewQos = NULL;
           return status;
+      }
   }
   else
-  {
-      if (bind->QOS) RpcQualityOfService_Release(bind->QOS);
-      bind->QOS = NULL;
-  }
+      *NewQos = NULL;
 
   if (AuthnSvc == RPC_C_AUTHN_DEFAULT)
     AuthnSvc = RPC_C_AUTHN_WINNT;
@@ -2347,6 +2372,22 @@ RpcBindingSetAuthInfoExW( RPC_BINDING_HANDLE Binding, RPC_WSTR ServerPrincName, 
     ERR("AcquireCredentialsHandleW failed with error 0x%08lx\n", r);
     return RPC_S_SEC_PKG_ERROR;
   }
+}
+
+/***********************************************************************
+ *             RpcBindingSetAuthInfoExW (RPCRT4.@)
+ */
+RPCRTAPI RPC_STATUS RPC_ENTRY
+RpcBindingSetAuthInfoExW( RPC_BINDING_HANDLE Binding, RPC_WSTR ServerPrincName, ULONG AuthnLevel,
+                          ULONG AuthnSvc, RPC_AUTH_IDENTITY_HANDLE AuthIdentity, ULONG AuthzSvr,
+                          RPC_SECURITY_QOS *SecurityQos )
+{
+  RpcQualityOfService *new_qos = NULL;
+  RPC_STATUS status = set_auth_info_ex_w(Binding, ServerPrincName, AuthnLevel, AuthnSvc, AuthIdentity, AuthzSvr,
+                                         SecurityQos, &new_qos);
+
+  rpcrt4_commit_qos(Binding, status, new_qos);
+  return status;
 }
 
 /***********************************************************************
