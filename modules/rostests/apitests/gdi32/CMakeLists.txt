@@ -42,6 +42,7 @@ list(APPEND SOURCE
     DcAttrPool.c
     DevmodeAllocFailure.c
     DPtoLP.c
+    DrawNestedPrimitives.c
     EllipseThin.c
     EngAcquireSemaphore.c
     EngCreateSemaphore.c

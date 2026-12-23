@@ -41,6 +41,7 @@ extern void func_D3DKMTWow64Thunks(void);
 extern void func_DcAttrPool(void);
 extern void func_DevmodeAllocFailure(void);
 extern void func_DPtoLP(void);
+extern void func_DrawNestedPrimitives(void);
 extern void func_EllipseThin(void);
 extern void func_EngAcquireSemaphore(void);
 extern void func_EngCreateSemaphore(void);
@@ -209,6 +210,7 @@ const struct test winetest_testlist[] =
     { "DcAttrPool", func_DcAttrPool },
     { "DevmodeAllocFailure", func_DevmodeAllocFailure },
     { "DPtoLP", func_DPtoLP },
+    { "DrawNestedPrimitives", func_DrawNestedPrimitives },
     { "EllipseThin", func_EllipseThin },
     { "EngAcquireSemaphore", func_EngAcquireSemaphore },
     { "EngCreateSemaphore", func_EngCreateSemaphore },

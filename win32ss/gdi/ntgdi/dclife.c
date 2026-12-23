@@ -373,6 +373,9 @@ DC_vCleanup(PVOID ObjectBody)
 {
     PDC pdc = (PDC)ObjectBody;
 
+    /* No primitive runs on a DC that goes: it is locked while one runs, and every one finishes it before the unlock */
+    ASSERT(pdc->cPrepared == 0);
+
     /* Free DC_ATTR */
     DC_vFreeDcAttr(pdc);
 
@@ -546,7 +549,7 @@ DC_vUpdateDC(PDC pdc)
  * desktop's only while the desktop has the input: with the logon, lock or elevation-prompt desktop (or any other)
  * shown, a program of another desktop must neither read what is on the monitor nor put anything on it. A primitive
  * on such a DC therefore runs on a black surface of the screen's size (what is read is black, what is drawn is
- * lost: DC_vSeeOnScreen clears it): DC_vPrepareDCsForBlitEx swaps it in, DC_vFinishBlit puts the screen back. Decided at every primitive, so a
+ * lost: DC_vSeeOnScreen clears it): DC_vPrepareDCsForBlitEx swaps it in, DC_vFinishBlit puts the screen back (the first prepare and the last finish of the DC, see DC_vPrepareOne). Decided at every primitive, so a
  * DC got while its desktop had the input is blind from the switch on and sees again when the input returns.
  * DC_BLINDED also keeps the pointer logic (which draws into the pixels saved under the pointer) away from it.
  * Without memory for the surface the DC gets the default 1 x 1 bitmap of a memory DC (its primitives clip to it).
@@ -740,6 +743,55 @@ DC_vPrepareDCsForBlit(
     DC_vPrepareDCsForBlitEx(pdcDest, rcDest, pdcSrc, rcSrc, 0);
 }
 
+/*
+ * One DC of a prepare. A primitive can run inside another one on the same DC (a polyline of PolyPolyline, a region
+ * fill of a path or of a wide pen), and a blit can have the same DC as source and destination: the DC counts its open
+ * prepares. Only the first one takes the device lock, updates the surface and decides whether the DC is blind; only
+ * the last finish (DC_vFinishOne) puts the screen back and releases the lock. So the DC stays blind or not for the
+ * whole outer primitive. The pointer is still taken out of the way of every prepare's own rectangle when the DC is
+ * not blind (MouseSafetyOnDrawStart nests), and put back by the matching finish.
+ */
+static
+VOID
+DC_vPrepareOne(
+    PDC pdc,
+    const RECT *prc,
+    BOOL bIsDest,
+    FLONG fl)
+{
+    BOOL bFirst = (pdc->cPrepared == 0);
+
+    pdc->cPrepared++;
+
+    if (DC_IS_SCREEN(pdc))
+    {
+        if (bFirst)
+        {
+            EngAcquireSemaphore(pdc->ppdev->hsemDevLock);
+
+            /* Update surface if needed */
+            if (!(pdc->fs & DC_BLINDED) && pdc->ppdev->pSurface != pdc->dclevel.pSurface)
+            {
+                DC_vUpdateDC(pdc);
+                if (bIsDest)
+                    CLIPPING_UpdateGCRegion(pdc);
+            }
+
+            /* The desktop of the DC does not have the input: it reads and draws on a blank surface, not on the screen */
+            DC_vBlindOnScreen(pdc);
+        }
+
+        if (!(pdc->fs & DC_BLINDED))
+        {
+            DC_vMouseSafetyStart(pdc, prc, (fl & DCPREP_SPLIT_DEST) && bIsDest, (fl & DCPREP_CLIP_MASK) && bIsDest ? (fl & DCPREP_CLIP_MASK) : 0);
+        }
+    }
+
+#if DBG
+    pdc->fs |= DC_PREPARED;
+#endif
+}
+
 /* fl: DCPREP_SPLIT_DEST, the caller draws the destination in pieces and removes the
  * pointer only around the piece under it (see IntEngBitBltAvoidPointer);
  * DCPREP_CLIP_*, the destination is drawn through the DC clip object. */
@@ -755,6 +807,12 @@ DC_vPrepareDCsForBlitEx(
     PDC pdcFirst, pdcSecond;
     const RECT *prcFirst, *prcSecond;
     BOOL bFirstIsDest = TRUE;
+    /* Inside another primitive on this DC: what this one draws is added to what that one counts as drawn */
+    BOOL bNested = (pdcDest->cPrepared != 0);
+    RECTL rclDraw;
+
+    /* Two DCs are locked in device lock order; a second DC that is prepared already would be locked out of that order */
+    ASSERT(!pdcSrc || pdcSrc == pdcDest || (pdcSrc->cPrepared == 0 && !bNested));
 
     /* Update brushes (a DC locked with others did not pass DC_LockDc) */
     DC_vApplyRedirAttrDirty(pdcDest);
@@ -807,142 +865,119 @@ DC_vPrepareDCsForBlitEx(
         if (fl & (DCPREP_READ_ONLY | DCPREP_ACCUM_DEST))
         {
             /* Read only: nothing drawn. Accumulated: the primitive adds what it draws (DC_vRedirAddDrawn) */
-            RECTL_vSetEmptyRect(&pdcDest->rclRedirDraw);
+            RECTL_vSetEmptyRect(&rclDraw);
         }
         else if (rcDest && (fl & DCPREP_EXACT_DEST))
         {
-            pdcDest->rclRedirDraw = *(const RECTL *)rcDest;
-            RECTL_vMakeWellOrdered(&pdcDest->rclRedirDraw);
-            if (!RECTL_bIntersectRect(&pdcDest->rclRedirDraw, &pdcDest->rclRedirDraw, &pdcDest->erclClip))
-                RECTL_vSetEmptyRect(&pdcDest->rclRedirDraw);
+            rclDraw = *(const RECTL *)rcDest;
+            RECTL_vMakeWellOrdered(&rclDraw);
+            if (!RECTL_bIntersectRect(&rclDraw, &rclDraw, &pdcDest->erclClip))
+                RECTL_vSetEmptyRect(&rclDraw);
         }
         else
         {
-            pdcDest->rclRedirDraw = pdcDest->erclClip;
+            rclDraw = pdcDest->erclClip;
         }
+        if (!bNested || RECTL_bIsEmptyRect(&pdcDest->rclRedirDraw))
+            pdcDest->rclRedirDraw = rclDraw;
+        else if (!RECTL_bIsEmptyRect(&rclDraw))
+            RECTL_bUnionRect(&pdcDest->rclRedirDraw, &pdcDest->rclRedirDraw, &rclDraw);
         /*
          * A mirror DC (the screen DC of a window of a higher level) copies at the end of the primitive, DC_vFinishBlit. What the
          * primitive meant to draw, before the clip: the exact rectangle where the caller gives one, else the whole window (or
          * client) rectangle of the DC. Where the DC's visible region does not hold it, the surface cannot be given the draw.
+         * Inside another primitive the outer one copies at its end: what this one meant to draw is added, and the bounds
+         * of both are no exact rectangle any more.
          */
         if (pdcDest->fs & DC_REDIR_MIRROR)
         {
+            RECTL rclWant;
+
             if (fl & DCPREP_READ_ONLY)
             {
-                RECTL_vSetEmptyRect(&pdcDest->rclMirrorWant);
+                RECTL_vSetEmptyRect(&rclWant);
             }
             else
             {
-                pdcDest->rclMirrorWant = (rcDest && (fl & DCPREP_EXACT_DEST)) ? *(const RECTL *)rcDest : pdcDest->erclWindow;
-                RECTL_vMakeWellOrdered(&pdcDest->rclMirrorWant);
+                rclWant = (rcDest && (fl & DCPREP_EXACT_DEST)) ? *(const RECTL *)rcDest : pdcDest->erclWindow;
+                RECTL_vMakeWellOrdered(&rclWant);
             }
-            pdcDest->bMirrorExact = !(fl & (DCPREP_READ_ONLY | DCPREP_ACCUM_DEST)) && rcDest && (fl & DCPREP_EXACT_DEST);
+            if (!bNested)
+            {
+                pdcDest->rclMirrorWant = rclWant;
+                pdcDest->bMirrorExact = !(fl & (DCPREP_READ_ONLY | DCPREP_ACCUM_DEST)) && rcDest && (fl & DCPREP_EXACT_DEST);
+            }
+            else if (!(fl & DCPREP_READ_ONLY))
+            {
+                if (RECTL_bIsEmptyRect(&pdcDest->rclMirrorWant))
+                    pdcDest->rclMirrorWant = rclWant;
+                else if (!RECTL_bIsEmptyRect(&rclWant))
+                    RECTL_bUnionRect(&pdcDest->rclMirrorWant, &pdcDest->rclMirrorWant, &rclWant);
+                pdcDest->bMirrorExact = FALSE;
+            }
         }
-        if ((pdcDest->fs & DC_REDIRECTION) && !RECTL_bIsEmptyRect(&pdcDest->rclRedirDraw))
-            UserRedirMarkDirty(pdcDest->pvRedir, &pdcDest->rclRedirDraw);
+        if ((pdcDest->fs & DC_REDIRECTION) && !RECTL_bIsEmptyRect(&rclDraw))
+            UserRedirMarkDirty(pdcDest->pvRedir, &rclDraw);
     }
 
-    /* Lock and update first DC */
-    if (DC_IS_SCREEN(pdcFirst))
-    {
-        EngAcquireSemaphore(pdcFirst->ppdev->hsemDevLock);
+    DC_vPrepareOne(pdcFirst, prcFirst, bFirstIsDest, fl);
+    if (pdcSecond)
+        DC_vPrepareOne(pdcSecond, prcSecond, !bFirstIsDest, fl);
+}
 
-        /* Update surface if needed (not one that is blind: the same DC as a blind first one) */
-        if (!(pdcFirst->fs & DC_BLINDED) && pdcFirst->ppdev->pSurface != pdcFirst->dclevel.pSurface)
-        {
-            DC_vUpdateDC(pdcFirst);
-            if (bFirstIsDest)
-                CLIPPING_UpdateGCRegion(pdcFirst);
-        }
+/* One DC of a finish: the counterpart of DC_vPrepareOne */
+static
+VOID
+DC_vFinishOne(PDC pdc, BOOL bIsDest)
+{
+    BOOL bLast, bBlind;
 
-        /* The desktop of the DC does not have the input: it reads and draws on a blank surface, not on the screen */
-        DC_vBlindOnScreen(pdcFirst);
-    }
-
-    if (DC_IS_SCREEN(pdcFirst) && !(pdcFirst->fs & DC_BLINDED))
-    {
-        DC_vMouseSafetyStart(pdcFirst, prcFirst, (fl & DCPREP_SPLIT_DEST) && bFirstIsDest, (fl & DCPREP_CLIP_MASK) && bFirstIsDest ? (fl & DCPREP_CLIP_MASK) : 0);
-    }
-
-#if DBG
-    pdcFirst->fs |= DC_PREPARED;
-#endif
-
-    if (!pdcSecond)
+    /* A finish without its prepare: nothing of the DC is held, nothing is put back */
+    ASSERT(pdc->cPrepared != 0);
+    if (pdc->cPrepared == 0)
         return;
 
-    /* Lock and update second DC */
-    if (DC_IS_SCREEN(pdcSecond))
-    {
-        EngAcquireSemaphore(pdcSecond->ppdev->hsemDevLock);
+    bLast = (--pdc->cPrepared == 0);
+    bBlind = (pdc->fs & DC_BLINDED) != 0;
 
-        /* Update surface if needed (not one that is blind: the same DC as a blind first one) */
-        if (!(pdcSecond->fs & DC_BLINDED) && pdcSecond->ppdev->pSurface != pdcSecond->dclevel.pSurface)
+    if (DC_IS_SCREEN(pdc))
+    {
+        if (!bBlind)
         {
-            DC_vUpdateDC(pdcSecond);
-            if (!bFirstIsDest)
-                CLIPPING_UpdateGCRegion(pdcSecond);
+            /* The screen DC of a window of a higher level: what the outer primitive drew goes into the window's surface (redirgdi.c) */
+            if (bIsDest && bLast && (pdc->fs & DC_REDIR_MIRROR) && pdc->pvRedir &&
+                (!RECTL_bIsEmptyRect(&pdc->rclRedirDraw) || !RECTL_bIsEmptyRect(&pdc->rclMirrorWant)))
+                GreRedirMirrorDrawn(pdc);
+            MouseSafetyOnDrawEnd(pdc->ppdev);
         }
-
-        DC_vBlindOnScreen(pdcSecond);
+        if (bLast)
+        {
+            DC_vSeeOnScreen(pdc);
+            EngReleaseSemaphore(pdc->ppdev->hsemDevLock);
+            /* The driver may show what was drawn later (GCAPS2_SYNCTIMER) */
+            if (bIsDest && !bBlind)
+                PDEVOBJ_vArmDisplaySync(pdc->ppdev);
+        }
     }
-
-    if (DC_IS_SCREEN(pdcSecond) && !(pdcSecond->fs & DC_BLINDED))
-    {
-        DC_vMouseSafetyStart(pdcSecond, prcSecond, (fl & DCPREP_SPLIT_DEST) && !bFirstIsDest, (fl & DCPREP_CLIP_MASK) && !bFirstIsDest ? (fl & DCPREP_CLIP_MASK) : 0);
-    }
-
 #if DBG
-    pdcSecond->fs |= DC_PREPARED;
+    if (bLast)
+        pdc->fs &= ~DC_PREPARED;
 #endif
 }
 
-/* Finishes a blit for one or two DCs */
+/* Finishes a blit for one or two DCs (pdc1 the destination). The second one goes first: when the same DC is both,
+ * the destination's finish is the last one and does the work of the end of the primitive. */
 VOID
 FASTCALL
 DC_vFinishBlit(PDC pdc1, PDC pdc2)
 {
-    /* Blind before any of the two is put back: the same DC may be both (it is put back once) */
-    BOOL bBlind1 = (pdc1->fs & DC_BLINDED) != 0;
-    BOOL bBlind2 = pdc2 && (pdc2->fs & DC_BLINDED) != 0;
-
     /* Drawn: a present that ran meanwhile may have taken the mark of DC_vPrepareDCsForBlitEx */
     if ((pdc1->fs & DC_REDIRECTION) && pdc1->pvRedir && !RECTL_bIsEmptyRect(&pdc1->rclRedirDraw))
         UserRedirMarkDirty(pdc1->pvRedir, &pdc1->rclRedirDraw);
 
-    if (DC_IS_SCREEN(pdc1))
-    {
-        if (!bBlind1)
-        {
-            /* The screen DC of a window of a higher level: what it just drew goes into the window's surface (redirgdi.c) */
-            if ((pdc1->fs & DC_REDIR_MIRROR) && pdc1->pvRedir &&
-                (!RECTL_bIsEmptyRect(&pdc1->rclRedirDraw) || !RECTL_bIsEmptyRect(&pdc1->rclMirrorWant)))
-                GreRedirMirrorDrawn(pdc1);
-            MouseSafetyOnDrawEnd(pdc1->ppdev);
-        }
-        DC_vSeeOnScreen(pdc1);
-        EngReleaseSemaphore(pdc1->ppdev->hsemDevLock);
-        /* The driver may show what was drawn later (GCAPS2_SYNCTIMER) */
-        if (!bBlind1)
-            PDEVOBJ_vArmDisplaySync(pdc1->ppdev);
-    }
-#if DBG
-    pdc1->fs &= ~DC_PREPARED;
-#endif
-
     if (pdc2)
-    {
-        if (DC_IS_SCREEN(pdc2))
-        {
-            if (!bBlind2)
-                MouseSafetyOnDrawEnd(pdc2->ppdev);
-            DC_vSeeOnScreen(pdc2);
-            EngReleaseSemaphore(pdc2->ppdev->hsemDevLock);
-        }
-#if DBG
-        pdc2->fs &= ~DC_PREPARED;
-#endif
-    }
+        DC_vFinishOne(pdc2, FALSE);
+    DC_vFinishOne(pdc1, TRUE);
 }
 
 HDC
