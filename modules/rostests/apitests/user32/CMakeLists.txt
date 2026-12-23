@@ -113,6 +113,7 @@ list(APPEND SOURCE
     GetUpdatedClipboardFormats.c
     GetUserObjectInformation.c
     GetWindowPlacement.c
+    GuiThreadStart.c
     GW_ENABLEDPOPUP.c
     Handle32.c
     HandleQuota.c
