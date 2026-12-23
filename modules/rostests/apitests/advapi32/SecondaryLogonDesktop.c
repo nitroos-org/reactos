@@ -1,0 +1,595 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     CreateProcessWithLogonW: the access of the new logon to the window station and the desktop it starts on
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ *
+ * On the caller's own desktop, from the session of the test and from a service in session 0, the program opens a
+ * window. For a named desktop, a service of the test (LocalSystem, session 0) makes a window station and a desktop
+ * whose DACLs it knows, and starts this program as a second test account, the caller of CreateProcessWithLogonW.
+ * The DACLs are read before the call, while the new program is suspended, and after its end.
+ *
+ * The service of ReactOS gives the new logon an entry in both DACLs while it runs. Windows 10 (19045) changes neither
+ * DACL, whether a desktop is named or not. Measured there, in a user session: without a named desktop the program opens
+ * its window; on a named one it does not get that far, also where the caller may change both DACLs. A caller in
+ * session 0 was not measured: what is expected of it is only traced on Windows, and the program for the named desktop
+ * is ended there without having run.
+ *
+ * The test makes its accounts with random passwords and deletes them again.
+ */
+
+#include "precomp.h"
+#include <wingdi.h>
+#include <winuser.h>
+#include <lm.h>
+#include <ntsecapi.h>
+
+#include "svchlp.h"
+
+#define TEST_NAME       L"SecondaryLogonDesktop"
+#define PASSWORD_LENGTH 28
+#define STATION_USE     (WINSTA_ENUMDESKTOPS | WINSTA_READATTRIBUTES | WINSTA_ACCESSCLIPBOARD | \
+                         WINSTA_CREATEDESKTOP | WINSTA_WRITEATTRIBUTES | WINSTA_ACCESSGLOBALATOMS | \
+                         WINSTA_ENUMERATE | READ_CONTROL)
+#define DESKTOP_USE     (DESKTOP_READOBJECTS | DESKTOP_CREATEWINDOW | DESKTOP_CREATEMENU | DESKTOP_ENUMERATE | \
+                         DESKTOP_WRITEOBJECTS | READ_CONTROL)
+#define ALL_RIGHTS      0x000F0000
+#define DESKTOP_ALL     (DESKTOP_USE | DESKTOP_HOOKCONTROL | DESKTOP_JOURNALRECORD | DESKTOP_JOURNALPLAYBACK | \
+                         DESKTOP_SWITCHDESKTOP | ALL_RIGHTS)
+
+/* The exit code of a program that was ended before it ran */
+#define EXIT_NOT_RUN    0x4E52
+
+/* Not measured on Windows */
+#define ros_service_ok(Condition, ...) \
+    do { if (is_reactos()) service_ok(Condition, __VA_ARGS__); \
+         else if (!(Condition)) service_trace("not measured: " __VA_ARGS__); } while (0)
+
+typedef struct _ACCOUNT
+{
+    WCHAR Name[24];
+    WCHAR Password[PASSWORD_LENGTH + 1];
+    BOOL Created;
+} ACCOUNT;
+
+typedef struct _DACL_COPY
+{
+    DWORD Length;
+    UCHAR Buffer[2048];
+} DACL_COPY;
+
+/*** The accounts ***/
+
+static DWORD
+CreateAccount(ACCOUNT *Account, PCWSTR Prefix)
+{
+    static const WCHAR Characters[] = L"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_+.";
+    UCHAR Random[PASSWORD_LENGTH];
+    USER_INFO_1 Info;
+    NET_API_STATUS Status;
+    DWORD i, Parameter;
+
+    ZeroMemory(Account, sizeof(*Account));
+    if (!RtlGenRandom(Random, sizeof(Random)))
+        return ERROR_GEN_FAILURE;
+    for (i = 0; i < PASSWORD_LENGTH; i++)
+        Account->Password[i] = Characters[Random[i] % (RTL_NUMBER_OF(Characters) - 1)];
+    /* One character of each class, whatever the password policy asks for */
+    CopyMemory(Account->Password, L"Qz7-", 4 * sizeof(WCHAR));
+    SecureZeroMemory(Random, sizeof(Random));
+
+    StringCchPrintfW(Account->Name, RTL_NUMBER_OF(Account->Name), L"%ls%lx", Prefix,
+                     (GetTickCount() ^ GetCurrentProcessId()) & 0xffffff);
+    ZeroMemory(&Info, sizeof(Info));
+    Info.usri1_name = Account->Name;
+    Info.usri1_password = Account->Password;
+    Info.usri1_priv = USER_PRIV_USER;
+    Info.usri1_flags = UF_SCRIPT | UF_DONT_EXPIRE_PASSWD;
+    Status = NetUserAdd(NULL, 1, (PBYTE)&Info, &Parameter);
+    Account->Created = (Status == NERR_Success);
+    return Status;
+}
+
+static DWORD
+DeleteAccount(ACCOUNT *Account)
+{
+    DWORD Status = Account->Created ? NetUserDel(NULL, Account->Name) : NERR_Success;
+
+    SecureZeroMemory(Account, sizeof(*Account));
+    return Status;
+}
+
+/*** The program that is started: opens a window on the desktop it runs on ***/
+
+static DWORD
+ChildWindow(VOID)
+{
+    HWND Window;
+
+    Window = CreateWindowExW(0, L"STATIC", TEST_NAME, WS_POPUP | WS_VISIBLE, 0, 0, 40, 40, NULL, NULL, NULL, NULL);
+    if (Window == NULL || !IsWindow(Window))
+        return GetLastError() ? GetLastError() : ERROR_GEN_FAILURE;
+    DestroyWindow(Window);
+    return ERROR_SUCCESS;
+}
+
+static BOOL
+StartAs(const ACCOUNT *Account, PCWSTR Desktop, DWORD Flags, PPROCESS_INFORMATION Process)
+{
+    WCHAR Program[MAX_PATH], Command[MAX_PATH + 64];
+    STARTUPINFOW Startup;
+
+    GetModuleFileNameW(NULL, Program, RTL_NUMBER_OF(Program));
+    StringCchPrintfW(Command, RTL_NUMBER_OF(Command), L"\"%ls\" " TEST_NAME L" child", Program);
+    ZeroMemory(&Startup, sizeof(Startup));
+    Startup.cb = sizeof(Startup);
+    Startup.lpDesktop = (PWSTR)Desktop;
+    ZeroMemory(Process, sizeof(*Process));
+    return CreateProcessWithLogonW(Account->Name, L".", Account->Password, 0, NULL, Command, Flags, NULL, NULL,
+                                   &Startup, Process);
+}
+
+/* The exit code of the program, or MAXDWORD if it had to be ended */
+static DWORD
+FinishProcess(PPROCESS_INFORMATION Process)
+{
+    DWORD Exit = MAXDWORD;
+
+    if (WaitForSingleObject(Process->hProcess, 20000) != WAIT_OBJECT_0)
+        TerminateProcess(Process->hProcess, ERROR_TIMEOUT);
+    else
+        GetExitCodeProcess(Process->hProcess, &Exit);
+    CloseHandle(Process->hThread);
+    CloseHandle(Process->hProcess);
+    return Exit;
+}
+
+/*** The caller of CreateProcessWithLogonW for a named desktop: a process of the second account ***/
+
+/*
+ * caller <desktop> <account> <ready event> <go event> <run|end>, the password in the environment. The program is
+ * started suspended; when the service has read the DACLs it runs, or it is ended without having run. The exit code
+ * is that of the program.
+ */
+static DWORD
+CallerMain(char **argv)
+{
+    ACCOUNT Account;
+    WCHAR Desktop[128];
+    PROCESS_INFORMATION Process;
+    HANDLE Ready = (HANDLE)(ULONG_PTR)strtoul(argv[5], NULL, 16);
+    HANDLE Go = (HANDLE)(ULONG_PTR)strtoul(argv[6], NULL, 16);
+    DWORD Error;
+    BOOL Ok;
+
+    ZeroMemory(&Account, sizeof(Account));
+    MultiByteToWideChar(CP_ACP, 0, argv[3], -1, Desktop, RTL_NUMBER_OF(Desktop));
+    MultiByteToWideChar(CP_ACP, 0, argv[4], -1, Account.Name, RTL_NUMBER_OF(Account.Name));
+    GetEnvironmentVariableW(L"SLD_SECRET", Account.Password, RTL_NUMBER_OF(Account.Password));
+    SetEnvironmentVariableW(L"SLD_SECRET", NULL);
+
+    Ok = StartAs(&Account, Desktop, CREATE_SUSPENDED, &Process);
+    Error = GetLastError();
+    SecureZeroMemory(&Account, sizeof(Account));
+    if (!Ok)
+        return Error ? Error : ERROR_GEN_FAILURE;
+
+    SetEvent(Ready);
+    WaitForSingleObject(Go, 20000);
+    if (!strcmp(argv[7], "end"))
+        TerminateProcess(Process.hProcess, EXIT_NOT_RUN);
+    ResumeThread(Process.hThread);
+    return FinishProcess(&Process);
+}
+
+/*** Service part of the test: LocalSystem in session 0 ***/
+
+static SERVICE_STATUS_HANDLE status_handle;
+
+static void
+report_service_status(DWORD State)
+{
+    SERVICE_STATUS Status;
+
+    ZeroMemory(&Status, sizeof(Status));
+    Status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+    Status.dwCurrentState = State;
+    SetServiceStatus(status_handle, &Status);
+}
+
+static VOID WINAPI
+service_handler(DWORD Control)
+{
+    UNREFERENCED_PARAMETER(Control);
+}
+
+static BOOL
+ReadDacl(HANDLE Object, DACL_COPY *Copy)
+{
+    SECURITY_INFORMATION Info = DACL_SECURITY_INFORMATION;
+
+    ZeroMemory(Copy, sizeof(*Copy));
+    return GetUserObjectSecurity(Object, &Info, (PSECURITY_DESCRIPTOR)Copy->Buffer, sizeof(Copy->Buffer), &Copy->Length);
+}
+
+static BOOL
+SameDacl(const DACL_COPY *A, const DACL_COPY *B)
+{
+    return A->Length == B->Length && !memcmp(A->Buffer, B->Buffer, A->Length);
+}
+
+/* The number of entries for a logon SID (S-1-5-5-x-y) */
+static DWORD
+LogonEntries(DACL_COPY *Copy)
+{
+    static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    PACL Dacl;
+    BOOL Present, Defaulted;
+    PACCESS_ALLOWED_ACE Ace;
+    PSID Sid;
+    DWORD i, Count = 0;
+
+    if (!GetSecurityDescriptorDacl((PSECURITY_DESCRIPTOR)Copy->Buffer, &Present, &Dacl, &Defaulted) || !Present || !Dacl)
+        return MAXDWORD;
+    for (i = 0; i < Dacl->AceCount; i++)
+    {
+        if (!GetAce(Dacl, i, (PVOID *)&Ace) || Ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE)
+            continue;
+        Sid = (PSID)&Ace->SidStart;
+        if (!memcmp(GetSidIdentifierAuthority(Sid), &NtAuthority, sizeof(NtAuthority)) &&
+            *GetSidSubAuthorityCount(Sid) == SECURITY_LOGON_IDS_RID_COUNT &&
+            *GetSidSubAuthority(Sid, 0) == SECURITY_LOGON_IDS_RID)
+        {
+            Count++;
+        }
+    }
+    return Count;
+}
+
+/* A descriptor whose DACL gives SYSTEM SystemMask and User UserMask; no DACL check at all if User is NULL */
+static BOOL
+MakeDescriptor(PSECURITY_DESCRIPTOR Sd, PACL Dacl, DWORD Size, ACCESS_MASK SystemMask, PSID User, ACCESS_MASK UserMask)
+{
+    UCHAR System[SECURITY_MAX_SID_SIZE];
+    DWORD Length = sizeof(System);
+
+    if (!InitializeSecurityDescriptor(Sd, SECURITY_DESCRIPTOR_REVISION))
+        return FALSE;
+    if (User == NULL)
+        return SetSecurityDescriptorDacl(Sd, TRUE, NULL, FALSE);
+    return CreateWellKnownSid(WinLocalSystemSid, NULL, System, &Length) &&
+           InitializeAcl(Dacl, Size, ACL_REVISION) &&
+           AddAccessAllowedAce(Dacl, ACL_REVISION, SystemMask, System) &&
+           AddAccessAllowedAce(Dacl, ACL_REVISION, UserMask, User) &&
+           SetSecurityDescriptorDacl(Sd, TRUE, Dacl, FALSE);
+}
+
+/* The window station Name and its desktop Default. User NULL: open to everyone */
+static BOOL
+MakeDesktop(PCWSTR Name, PSID User, ACCESS_MASK StationMask, ACCESS_MASK DesktopMask, HWINSTA *Station, HDESK *Desktop)
+{
+    UCHAR Acl[256];
+    SECURITY_DESCRIPTOR Sd;
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), &Sd, FALSE };
+    HWINSTA Old = GetProcessWindowStation();
+
+    *Desktop = NULL;
+    MakeDescriptor(&Sd, (PACL)Acl, sizeof(Acl), WINSTA_ALL_ACCESS | ALL_RIGHTS, User, StationMask);
+    *Station = CreateWindowStationW(Name, 0, WINSTA_ALL_ACCESS | READ_CONTROL | WRITE_DAC, &Sa);
+    service_ok(*Station != NULL, "CreateWindowStation(%ls) failed: %lu\n", Name, GetLastError());
+    if (*Station == NULL)
+        return FALSE;
+
+    if (SetProcessWindowStation(*Station))
+    {
+        MakeDescriptor(&Sd, (PACL)Acl, sizeof(Acl), DESKTOP_ALL, User, DesktopMask);
+        *Desktop = CreateDesktopW(L"Default", NULL, NULL, 0, DESKTOP_ALL, &Sa);
+        service_ok(*Desktop != NULL, "CreateDesktop(%ls\\Default) failed: %lu\n", Name, GetLastError());
+        SetProcessWindowStation(Old);
+    }
+    return *Desktop != NULL;
+}
+
+static VOID
+CloseDesktops(HWINSTA Station, HDESK Desktop)
+{
+    if (Desktop)
+        CloseDesktop(Desktop);
+    if (Station)
+        CloseWindowStation(Station);
+}
+
+/* The environment of this process and the password for the caller, a block to free with HeapFree */
+static PWSTR
+CallerEnvironment(PCWSTR Password)
+{
+    PWSTR Own = GetEnvironmentStringsW(), End, Block;
+    SIZE_T Length;
+
+    if (Own == NULL)
+        return NULL;
+    for (End = Own; *End; End += wcslen(End) + 1)
+        ;
+    Length = End - Own;
+    Block = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (Length + PASSWORD_LENGTH + 32) * sizeof(WCHAR));
+    if (Block)
+    {
+        CopyMemory(Block, Own, Length * sizeof(WCHAR));
+        StringCchPrintfW(Block + Length, PASSWORD_LENGTH + 32, L"SLD_SECRET=%ls", Password);
+    }
+    FreeEnvironmentStringsW(Own);
+    return Block;
+}
+
+/*
+ * The caller (account Caller, on the desktop RunDesktop, which is open to it) starts a program as Target on a desktop
+ * of its own, whose DACLs give the caller StationMask and DesktopMask
+ */
+static void
+CheckNamedDesktop(PCSTR Text, PCWSTR RunDesktop, HANDLE CallerToken, PSID CallerSid, const ACCOUNT *Target,
+                  ACCESS_MASK StationMask, ACCESS_MASK DesktopMask)
+{
+    static DWORD Number;
+    SECURITY_ATTRIBUTES Inherit = { sizeof(Inherit), NULL, TRUE };
+    WCHAR Name[40], Program[MAX_PATH], Command[MAX_PATH + 200];
+    DACL_COPY StationBefore, DesktopBefore, StationNow, DesktopNow;
+    PROCESS_INFORMATION Process;
+    STARTUPINFOW Startup;
+    HANDLE Ready, Go, Wait[2];
+    HWINSTA Station;
+    HDESK Desktop;
+    PWSTR Environment;
+    DWORD Exit, i, Expected = is_reactos() ? 1 : 0;
+    BOOL Ok;
+
+    StringCchPrintfW(Name, RTL_NUMBER_OF(Name), L"SldNamed%lx-%lu", GetCurrentProcessId(), ++Number);
+    Ready = CreateEventW(&Inherit, TRUE, FALSE, NULL);
+    Go = CreateEventW(&Inherit, TRUE, FALSE, NULL);
+    Environment = CallerEnvironment(Target->Password);
+    Ok = MakeDesktop(Name, CallerSid, StationMask, DesktopMask, &Station, &Desktop);
+    service_ok(Ready && Go && Environment, "%s: no events or environment\n", Text);
+    if (!Ok || !Ready || !Go || !Environment)
+        goto Cleanup;
+
+    Ok = ReadDacl(Station, &StationBefore) && ReadDacl(Desktop, &DesktopBefore);
+    service_ok(Ok, "%s: the DACLs cannot be read: %lu\n", Text, GetLastError());
+
+    GetModuleFileNameW(NULL, Program, RTL_NUMBER_OF(Program));
+    StringCchPrintfW(Command, RTL_NUMBER_OF(Command), L"\"%ls\" " TEST_NAME L" caller %ls\\Default %ls %lx %lx %ls",
+                     Program, Name, Target->Name, (ULONG)(ULONG_PTR)Ready, (ULONG)(ULONG_PTR)Go,
+                     Expected ? L"run" : L"end");
+    ZeroMemory(&Startup, sizeof(Startup));
+    Startup.cb = sizeof(Startup);
+    Startup.lpDesktop = (PWSTR)RunDesktop;
+    Ok = CreateProcessAsUserW(CallerToken, NULL, Command, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT, Environment,
+                              NULL, &Startup, &Process);
+    service_ok(Ok, "%s: CreateProcessAsUser failed: %lu\n", Text, GetLastError());
+    if (!Ok)
+        goto Cleanup;
+
+    Wait[0] = Ready;
+    Wait[1] = Process.hProcess;
+    i = WaitForMultipleObjects(2, Wait, FALSE, 30000);
+    ros_service_ok(i == WAIT_OBJECT_0, "%s: the caller started no program (wait %lu)\n", Text, i);
+    if (i == WAIT_OBJECT_0)
+    {
+        Ok = ReadDacl(Station, &StationNow) && ReadDacl(Desktop, &DesktopNow);
+        service_ok(Ok, "%s: the DACLs cannot be read: %lu\n", Text, GetLastError());
+        ros_service_ok(LogonEntries(&StationNow) == Expected, "%s: %lu logon entries on the window station\n",
+                       Text, LogonEntries(&StationNow));
+        ros_service_ok(LogonEntries(&DesktopNow) == Expected, "%s: %lu logon entries on the desktop\n",
+                       Text, LogonEntries(&DesktopNow));
+        if (!Expected)
+        {
+            ros_service_ok(SameDacl(&StationBefore, &StationNow), "%s: the DACL of the window station changed\n", Text);
+            ros_service_ok(SameDacl(&DesktopBefore, &DesktopNow), "%s: the DACL of the desktop changed\n", Text);
+        }
+    }
+    SetEvent(Go);
+    Exit = FinishProcess(&Process);
+    if (Expected)
+        service_ok(Exit == ERROR_SUCCESS, "%s: the program opened no window: %lu (0x%lx)\n", Text, Exit, Exit);
+    else
+        ros_service_ok(Exit == EXIT_NOT_RUN, "%s: the program was not started or it ran: %lu (0x%lx)\n", Text, Exit, Exit);
+
+    /* The entries go when the logon has no process left, a moment after its end */
+    for (i = 0; i < 100; i++)
+    {
+        Ok = ReadDacl(Station, &StationNow) && ReadDacl(Desktop, &DesktopNow) &&
+             SameDacl(&StationBefore, &StationNow) && SameDacl(&DesktopBefore, &DesktopNow);
+        if (Ok)
+            break;
+        Sleep(100);
+    }
+    ros_service_ok(Ok, "%s: the DACLs differ after the end of the program\n", Text);
+
+Cleanup:
+    if (Environment)
+    {
+        SecureZeroMemory(Environment, HeapSize(GetProcessHeap(), 0, Environment));
+        HeapFree(GetProcessHeap(), 0, Environment);
+    }
+    CloseDesktops(Station, Desktop);
+    if (Ready) CloseHandle(Ready);
+    if (Go) CloseHandle(Go);
+}
+
+static void
+ServiceChecks(void)
+{
+    ACCOUNT Caller, Target;
+    UCHAR CallerSid[SECURITY_MAX_SID_SIZE];
+    WCHAR Domain[64], RunName[40], RunDesktop[64];
+    DWORD SidLength = sizeof(CallerSid), DomainLength = RTL_NUMBER_OF(Domain), Session = MAXDWORD, Status, Exit;
+    PROCESS_INFORMATION Process;
+    HWINSTA RunStation = NULL;
+    HDESK RunDesk = NULL;
+    HANDLE CallerToken = NULL;
+    SID_NAME_USE Use;
+    BOOL Ok;
+
+    ProcessIdToSessionId(GetCurrentProcessId(), &Session);
+    service_ok(Session == 0, "the service runs in session %lu\n", Session);
+
+    Status = CreateAccount(&Caller, L"sldc");
+    service_ok(Status == NERR_Success, "NetUserAdd failed: %lu\n", Status);
+    Status = CreateAccount(&Target, L"sldt");
+    service_ok(Status == NERR_Success, "NetUserAdd failed: %lu\n", Status);
+    if (!Caller.Created || !Target.Created)
+        goto Cleanup;
+
+    /* LocalSystem on its own window station, no desktop named */
+    Ok = StartAs(&Target, NULL, 0, &Process);
+    ros_service_ok(Ok, "own desktop: CreateProcessWithLogonW failed: %lu\n", GetLastError());
+    if (Ok)
+    {
+        Exit = FinishProcess(&Process);
+        ros_service_ok(Exit == ERROR_SUCCESS, "own desktop: the program opened no window: %lu (0x%lx)\n", Exit, Exit);
+    }
+
+    StringCchPrintfW(RunName, RTL_NUMBER_OF(RunName), L"SldRun%lx", GetCurrentProcessId());
+    StringCchPrintfW(RunDesktop, RTL_NUMBER_OF(RunDesktop), L"%ls\\Default", RunName);
+    Ok = LogonUserW(Caller.Name, L".", Caller.Password, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &CallerToken);
+    service_ok(Ok, "LogonUser failed: %lu\n", GetLastError());
+    if (Ok)
+    {
+        Ok = LookupAccountNameW(NULL, Caller.Name, CallerSid, &SidLength, Domain, &DomainLength, &Use);
+        service_ok(Ok, "LookupAccountName failed: %lu\n", GetLastError());
+    }
+    if (Ok && MakeDesktop(RunName, NULL, 0, 0, &RunStation, &RunDesk))
+    {
+        /* The caller may change both DACLs */
+        CheckNamedDesktop("both", RunDesktop, CallerToken, CallerSid, &Target,
+                          STATION_USE | WRITE_DAC, DESKTOP_USE | WRITE_DAC);
+    }
+
+Cleanup:
+    CloseDesktops(RunStation, RunDesk);
+    if (CallerToken)
+        CloseHandle(CallerToken);
+    Status = DeleteAccount(&Caller);
+    service_ok(Status == NERR_Success, "NetUserDel failed: %lu\n", Status);
+    Status = DeleteAccount(&Target);
+    service_ok(Status == NERR_Success, "NetUserDel failed: %lu\n", Status);
+}
+
+static void WINAPI
+service_main(DWORD dwArgc, LPWSTR *lpszArgv)
+{
+    UNREFERENCED_PARAMETER(dwArgc);
+
+    status_handle = RegisterServiceCtrlHandlerW(lpszArgv[0], service_handler);
+    service_ok(status_handle != NULL, "RegisterServiceCtrlHandler failed: %lu\n", GetLastError());
+    if (!status_handle)
+        return;
+    report_service_status(SERVICE_RUNNING);
+    ServiceChecks();
+    report_service_status(SERVICE_STOPPED);
+}
+
+static BOOL
+start_service(PCSTR service_nameA, PCWSTR service_nameW)
+{
+    SERVICE_TABLE_ENTRYW Table[] = { { (PWSTR)service_nameW, service_main }, { NULL, NULL } };
+    BOOL Ok;
+
+    UNREFERENCED_PARAMETER(service_nameA);
+    Ok = StartServiceCtrlDispatcherW(Table);
+    service_ok(Ok, "StartServiceCtrlDispatcher failed: %lu\n", GetLastError());
+    return Ok;
+}
+
+/*** Tester part of the test ***/
+
+static void
+my_test_server(PCSTR service_nameA, PCWSTR service_nameW, void *param)
+{
+    SC_HANDLE Manager, Service;
+    SERVICE_STATUS Status;
+    BOOL Ok;
+    int i;
+
+    UNREFERENCED_PARAMETER(service_nameA);
+    UNREFERENCED_PARAMETER(param);
+
+    Manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
+    if (!Manager)
+    {
+        skip("OpenSCManager failed: %lu\n", GetLastError());
+        return;
+    }
+    Service = register_service_exW(Manager, TEST_NAME, service_nameW, NULL, SERVICE_ALL_ACCESS,
+                                   SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_IGNORE,
+                                   NULL, NULL, NULL, NULL, NULL);
+    if (!Service)
+    {
+        skip("CreateService failed: %lu\n", GetLastError());
+        CloseServiceHandle(Manager);
+        return;
+    }
+
+    Ok = StartServiceW(Service, 0, NULL);
+    ok(Ok, "StartService failed: %lu\n", GetLastError());
+    if (Ok)
+    {
+        /* The service stops by itself when its checks are done */
+        ZeroMemory(&Status, sizeof(Status));
+        for (i = 0; i < 1200; i++)
+        {
+            Ok = QueryServiceStatus(Service, &Status);
+            if (!Ok || Status.dwCurrentState == SERVICE_STOPPED)
+                break;
+            Sleep(100);
+        }
+        ok(Ok && Status.dwCurrentState == SERVICE_STOPPED, "the service did not finish: state %lu\n",
+           Status.dwCurrentState);
+    }
+    Ok = DeleteService(Service);
+    ok(Ok, "DeleteService failed: %lu\n", GetLastError());
+    CloseServiceHandle(Service);
+    CloseServiceHandle(Manager);
+}
+
+START_TEST(SecondaryLogonDesktop)
+{
+    ACCOUNT Target;
+    PROCESS_INFORMATION Process;
+    DWORD Status, Exit;
+    int argc;
+    char **argv;
+    BOOL Ok;
+
+    argc = winetest_get_mainargs(&argv);
+    if (argc >= 3 && !strcmp(argv[2], "child"))
+        ExitProcess(ChildWindow());
+    if (argc >= 8 && !strcmp(argv[2], "caller"))
+        ExitProcess(CallerMain(argv));
+    if (argc >= 3)
+    {
+        service_process(start_service, argc, argv);
+        return;
+    }
+
+    /* The caller's own desktop, as runas starts a program */
+    Status = CreateAccount(&Target, L"sldd");
+    if (Status == ERROR_ACCESS_DENIED)
+    {
+        skip("NetUserAdd needs an elevated administrator\n");
+        return;
+    }
+    ok(Status == NERR_Success, "NetUserAdd failed: %lu\n", Status);
+    if (Target.Created)
+    {
+        Ok = StartAs(&Target, NULL, 0, &Process);
+        ok(Ok, "caller's desktop: CreateProcessWithLogonW failed: %lu\n", GetLastError());
+        if (Ok)
+        {
+            Exit = FinishProcess(&Process);
+            ok(Exit == ERROR_SUCCESS, "caller's desktop: the program opened no window: %lu (0x%lx)\n", Exit, Exit);
+        }
+    }
+    Status = DeleteAccount(&Target);
+    ok(Status == NERR_Success, "NetUserDel failed: %lu\n", Status);
+
+    test_runner(my_test_server, NULL);
+}
