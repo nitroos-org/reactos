@@ -5311,9 +5311,15 @@ static INT FASTCALL MENU_TrackMenu(PMENU pmenu, UINT wFlags, INT x, INT y,
               PWND pwndTM = ValidateHwndNoErr(mt.TopMenu->hWnd);
               if (pwndTM)
               {
+                 USER_REFERENCE_ENTRY PopupRef;
+
+                 /* The event procedures of this process run here, and one of them can destroy the popup window */
+                 UserRefObjectCo(pwndTM, &PopupRef);
                  IntNotifyWinEvent(EVENT_SYSTEM_MENUPOPUPEND, pwndTM, OBJID_CLIENT, CHILDID_SELF, 0);
 
-                 co_UserDestroyWindow(pwndTM);
+                 if (VerifyWnd(pwndTM))
+                     co_UserDestroyWindow(pwndTM);
+                 UserDerefObjectCo(pwndTM);
               }
               mt.TopMenu->hWnd = NULL;
 
