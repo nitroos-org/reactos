@@ -6,6 +6,8 @@ enum _DCPATHFLAGS
     DCPATH_ACTIVE    = 0x0001,
     DCPATH_SAVE      = 0x0002,
     DCPATH_CLOCKWISE = 0x0004,
+    /* AngleArc is drawing its circle (set for the call only): in GM_COMPATIBLE the box is not shortened by one pixel */
+    DCPATH_ANGLEARC  = 0x0008,
 
     /* ReactOS only */
     DCPATH_SAVESTATE = 0x80000000

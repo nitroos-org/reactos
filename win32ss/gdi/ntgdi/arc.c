@@ -358,6 +358,14 @@ IntArc( DC *dc,
         INT tmp = RectBounds.bottom; RectBounds.bottom = RectBounds.top; RectBounds.top = tmp;
     }
 
+    /* The circle of AngleArc covers the pixels from x-r to x+r and from y-r to y+r (measured on Windows: 81 pixels for a radius
+       of 40, GM_COMPATIBLE): the box is one pixel wider and higher on the device, after the mapping, whatever it scales or flips */
+    if ((dc->dclevel.flPath & DCPATH_ANGLEARC) && dc->pdcattr->iGraphicsMode == GM_COMPATIBLE)
+    {
+        RectBounds.right++;
+        RectBounds.bottom++;
+    }
+
     /* A box the wrap left no wider or higher than one pixel draws nothing (oracle: 1 pixel wide boxes of the wrap,
        VERIFY ON ORACLE for such boxes that were not wrapped) */
     bEmptyWrapped = bWrapped && (((LONGLONG)RectBounds.right - RectBounds.left <= 1) ||
@@ -702,6 +710,11 @@ IntGdiAngleArc( PDC pDC,
   else
      pDC->dclevel.flPath |= DCPATH_CLOCKWISE;
 
+  /* The circle covers the pixels from x-r to x+r and from y-r to y+r, 2r+1 across (measured on Windows: 81 pixels for a
+     radius of 40). The box is that of the logical points; the drawing adds the last pixel on the device, after the mapping
+     (DCPATH_ANGLEARC). A radius of 0 has no box and draws no arc, as before */
+  if (dwRadius)
+     pDC->dclevel.flPath |= DCPATH_ANGLEARC;
   result = IntGdiArcInternal( GdiTypeArcTo,
                                        pDC,
                                 x-dwRadius,
@@ -713,6 +726,7 @@ IntGdiAngleArc( PDC pDC,
                                         x2,
                                         y2 );
 
+  pDC->dclevel.flPath &= ~DCPATH_ANGLEARC;
   pDC->dclevel.flPath |= (arcdir & DCPATH_CLOCKWISE);
 
   if (result)
