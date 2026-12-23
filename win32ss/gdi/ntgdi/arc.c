@@ -359,8 +359,9 @@ IntArc( DC *dc,
     }
 
     /* The circle of AngleArc covers the pixels from x-r to x+r and from y-r to y+r (measured on Windows: 81 pixels for a radius
-       of 40, GM_COMPATIBLE): the box is one pixel wider and higher on the device, after the mapping, whatever it scales or flips */
-    if ((dc->dclevel.flPath & DCPATH_ANGLEARC) && dc->pdcattr->iGraphicsMode == GM_COMPATIBLE)
+       of 40, in both graphics modes and in every mapping): the box is one pixel wider and higher on the device, after the mapping,
+       whatever it scales or flips */
+    if (dc->dclevel.flPath & DCPATH_ANGLEARC)
     {
         RectBounds.right++;
         RectBounds.bottom++;
@@ -695,8 +696,11 @@ IntGdiAngleArc( PDC pDC,
   y1 = y - (INT)(sin((eStartAngle/360)*(M_PI*2)) * dwRadius);
 
   /* A sweep of 0 is only the line to the start point (measured: the line from the current position, 80 pixels for a line of
-     80 columns; the arc of equal start and end that ArcTo would draw as a whole ellipse is not drawn) */
-  if (eSweepAngle == 0 && !PATH_IsPathOpen(pDC->dclevel))
+     80 columns; the arc of equal start and end that ArcTo would draw as a whole ellipse is not drawn). So is a radius of 0
+     (measured, any sweep, both graphics modes: the line from the current position to the centre, 40 pixels for 40 columns, and the
+     position is the centre afterwards; in a path the move to the current position and the line, and Windows adds the points
+     of degenerate Beziers that this does not) */
+  if ((eSweepAngle == 0 && !PATH_IsPathOpen(pDC->dclevel)) || dwRadius == 0)
   {
      result = IntGdiLineTo(pDC, x1, y1);
      if (result)
@@ -712,9 +716,8 @@ IntGdiAngleArc( PDC pDC,
 
   /* The circle covers the pixels from x-r to x+r and from y-r to y+r, 2r+1 across (measured on Windows: 81 pixels for a
      radius of 40). The box is that of the logical points; the drawing adds the last pixel on the device, after the mapping
-     (DCPATH_ANGLEARC). A radius of 0 has no box and draws no arc, as before */
-  if (dwRadius)
-     pDC->dclevel.flPath |= DCPATH_ANGLEARC;
+     (DCPATH_ANGLEARC) */
+  pDC->dclevel.flPath |= DCPATH_ANGLEARC;
   result = IntGdiArcInternal( GdiTypeArcTo,
                                        pDC,
                                 x-dwRadius,
