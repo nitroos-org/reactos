@@ -2721,6 +2721,13 @@ IntCreateParentLost(_In_opt_ PWND ParentWindow, _In_ BOOL ParentDyingAtStart)
    return !ParentDyingAtStart && (ParentWindow->state2 & WNDS2_INDESTROY);
 }
 
+/* A window that its own thread destroyed in a callout of its creation: its links and its class are gone */
+static BOOL
+IntCreateWindowGone(_In_ PWND Window)
+{
+   return (Window->state & WNDS_DESTROYED) || (Window->state2 & WNDS2_INDESTROY);
+}
+
 /* The longest window name of a created window, in bytes: 65535 characters (Windows 10, measured: a longer name
    makes no window and sets no last error; the class is looked at first) */
 #define CREATE_NAME_MAX_BYTES (65535 * sizeof(WCHAR))
@@ -2751,6 +2758,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    CREATESTRUCTW *pCsw = NULL;
    USER_HELD_POOL_ENTRY HeldCsw, HeldCbtCreate, HeldClass, HeldName;
    BOOL bGuiConsoleClass = FALSE;
+   DWORD dwDestroyedError = 0; /* the error of a creation whose window was destroyed in a callout (the destroy sets its own) */
    PVOID pszClass = NULL, pszName = NULL;
    PWND ret = NULL;
 
@@ -2990,6 +2998,9 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       if (Result != 0)
       {
          ERR("WH_CBT HCBT_CREATEWND hook failed! 0x%x\n", Result);
+         /* A hook that refuses the window after it destroyed it: Windows 10 gives ERROR_INVALID_HANDLE */
+         if ((Window->state & WNDS_DESTROYED) || (Window->state2 & WNDS2_INDESTROY))
+            dwDestroyedError = ERROR_INVALID_HANDLE;
          goto cleanup;
       }
    }
@@ -2997,6 +3008,15 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    if (IntCreateParentLost(ParentWindow, ParentDyingAtStart))
    {
       ERR("co_UserCreateWindowEx(%wZ): the parent was destroyed meanwhile (hook)\n", ClassName);
+      goto cleanup;
+   }
+
+   /* The window can have been destroyed in the hook as well: it has no class reference of the caller to rely on any more */
+   if ((Window->state & WNDS_DESTROYED) || (Window->state2 & WNDS2_INDESTROY))
+   {
+      ERR("co_UserCreateWindowEx(%wZ): the window was destroyed meanwhile (hook)\n", ClassName);
+      /* measured on Windows 10: a window destroyed in the hook that lets the creation go on gives ERROR_INVALID_PARAMETER */
+      dwDestroyedError = ERROR_INVALID_PARAMETER;
       goto cleanup;
    }
 
@@ -3020,6 +3040,15 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       if (Size.cy > MaxTrack.y) Size.cy = MaxTrack.y;
       if (Size.cx < MinTrack.x) Size.cx = MinTrack.x;
       if (Size.cy < MinTrack.y) Size.cy = MinTrack.y;
+   }
+
+   /* WM_GETMINMAXINFO is a callout too */
+   if ((Window->state & WNDS_DESTROYED) || (Window->state2 & WNDS2_INDESTROY))
+   {
+      ERR("co_UserCreateWindowEx(%wZ): the window was destroyed meanwhile (WM_GETMINMAXINFO)\n", ClassName);
+      /* as above (measured on Windows 10) */
+      dwDestroyedError = ERROR_INVALID_PARAMETER;
+      goto cleanup;
    }
 
    Window->rcWindow.left = Cs->x;
@@ -3055,7 +3084,8 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
 
    if (!(Window->state2 & WNDS2_WIN31COMPAT))
    {
-      if (Class->style & CS_PARENTDC && !(ParentWindow->style & WS_CLIPCHILDREN))
+      /* through the window, which holds the class (the reference of the caller was given back when the window was complete) */
+      if (Window->pcls->style & CS_PARENTDC && !(ParentWindow->style & WS_CLIPCHILDREN))
          Window->style &= ~(WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
    }
 
@@ -3076,6 +3106,15 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    if (!Result)
    {
       ERR("co_UserCreateWindowEx(%wZ): NCCREATE message failed\n", ClassName);
+      goto cleanup;
+   }
+
+   /* A window destroyed in WM_NCCREATE that returned TRUE has no parent any more: it is not linked (assumed
+      ERROR_INVALID_PARAMETER as for the other callouts, not measured) */
+   if (IntCreateWindowGone(Window))
+   {
+      ERR("co_UserCreateWindowEx(%wZ): the window was destroyed meanwhile (WM_NCCREATE)\n", ClassName);
+      dwDestroyedError = ERROR_INVALID_PARAMETER;
       goto cleanup;
    }
 
@@ -3134,6 +3173,14 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       }
    }
 
+   /* The default IME window of the thread is a callout too */
+   if (IntCreateWindowGone(Window))
+   {
+      ERR("co_UserCreateWindowEx(%wZ): the window was destroyed meanwhile (IME window)\n", ClassName);
+      dwDestroyedError = ERROR_INVALID_PARAMETER;
+      goto cleanup;
+   }
+
    /* Send the WM_NCCALCSIZE message */
    {
   // RECT rc;
@@ -3147,6 +3194,13 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
 
    RECTL_vOffsetRect(&Window->rcWindow, MaxPos.x - Window->rcWindow.left,
                                      MaxPos.y - Window->rcWindow.top);
+   }
+
+   if (IntCreateWindowGone(Window))
+   {
+      ERR("co_UserCreateWindowEx(%wZ): the window was destroyed meanwhile (WM_NCCALCSIZE)\n", ClassName);
+      dwDestroyedError = ERROR_INVALID_PARAMETER;
+      goto cleanup;
    }
 
    /* Send the WM_CREATE message. */
@@ -3313,7 +3367,11 @@ cleanup:
        TRACE("co_UserCreateWindowEx(): Error Created window!\n");
        /* If the window was created, the class will be dereferenced by co_UserDestroyWindow */
        if (Window)
+       {
             co_UserDestroyWindow(Window);
+            if (dwDestroyedError)
+                EngSetLastError(dwDestroyedError);
+       }
        else if (Class)
            IntDereferenceClass(Class, pti->pDeskInfo, pti->ppi);
    }
