@@ -286,6 +286,8 @@ BOOL FASTCALL DC_InvertXform(const XFORM *xformSrc, XFORM *xformDest);
 VOID FASTCALL DC_vUpdateViewportExt(PDC pdc);
 VOID FASTCALL DC_vCopyState(PDC pdcSrc, PDC pdcDst, BOOL To);
 VOID FASTCALL DC_vFinishBlit(PDC pdc1, PDC pdc2);
+/* The last unlock of a DC that is still prepared: finishes it down to 0 (see DC_UnlockDc) */
+VOID FASTCALL DC_vFinishLeakedPrepares(PDC pdc);
 VOID FASTCALL DC_vPrepareDCsForBlit(PDC pdcDest, const RECT* rcDest, PDC pdcSrc, const RECT* rcSrc);
 /* DC_vPrepareDCsForBlitEx flags: the caller removes the pointer itself around the part of the blit that reaches it;
  * the destination only reaches what lies inside the DC clip object (it draws through pdc->co), as the engine call in
@@ -494,6 +496,11 @@ DC_UnlockDc(PDC pdc)
     ASSERT(GDI_HANDLE_GET_TYPE(((POBJ)pdc->dclevel.plfnt)->hHmgr) == GDILoObjType_LO_FONT_TYPE);
     /* Every primitive finishes the DC before the last lock of it goes */
     ASSERT(pdc->BaseObject.cExclusiveLock > 1 || pdc->cPrepared == 0);
+
+    /* One that did not would leave the DC prepared for every later primitive on it, which would then take neither
+       the device lock nor the blind decision: finish it here, in every build */
+    if (pdc->BaseObject.cExclusiveLock == 1 && pdc->cPrepared != 0)
+        DC_vFinishLeakedPrepares(pdc);
 
     GDIOBJ_vUnlockObject(&pdc->BaseObject);
 }
