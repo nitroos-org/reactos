@@ -365,7 +365,8 @@ Check(const char *name, DRAWPROC proc)
     DeleteDC(hdcRef);
 }
 
-/* A DC without a surface reads no pixel, and the DC is usable after that */
+/* GetPixel on a DC without a surface returns, also the second time, and the DC can be deleted after that. What
+   it returns is shown only: not measured on Windows */
 static void
 CheckNoSurface(void)
 {
@@ -376,9 +377,9 @@ CheckNoSurface(void)
     if (!hdcInfo)
         return;
     cr = GetPixel(hdcInfo, 1, 1);
-    ok(cr == CLR_INVALID, "GetPixel on an information context gave %06lx\n", cr);
+    trace("GetPixel on an information context gave %06lx\n", cr);
     cr = GetPixel(hdcInfo, 2, 2);
-    ok(cr == CLR_INVALID, "GetPixel on an information context gave %06lx the second time\n", cr);
+    trace("GetPixel on an information context gave %06lx the second time\n", cr);
     ok(DeleteDC(hdcInfo), "DeleteDC failed: %lu\n", GetLastError());
 }
 
