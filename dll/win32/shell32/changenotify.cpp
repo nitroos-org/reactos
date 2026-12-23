@@ -49,12 +49,73 @@ EXTERN_C void InitChangeNotifications(void)
     InitializeCriticalSection(&SHELL32_ChangenotifyCS);
 }
 
+// The registrations of this process: the registration ID and the cookie that the server gave out with it. The server ends a
+// registration only for the cookie, which no other process knows.
+struct CN_REGISTRATION
+{
+    UINT nRegID;
+    DWORD dwCookieLo, dwCookieHi;
+};
+static CN_REGISTRATION *s_pRegistrations = NULL;
+static UINT s_cRegistrations = 0, s_cMaxRegistrations = 0;
+
+// Remembers a registration (called with SHELL32_ChangenotifyCS held)
+static BOOL
+AddRegistration(UINT nRegID, DWORD dwCookieLo, DWORD dwCookieHi)
+{
+    if (s_cRegistrations == s_cMaxRegistrations)
+    {
+        UINT cNew = s_cMaxRegistrations ? s_cMaxRegistrations * 2 : 16;
+        CN_REGISTRATION *pNew = (CN_REGISTRATION *)LocalAlloc(LMEM_FIXED, cNew * sizeof(CN_REGISTRATION));
+        if (pNew == NULL)
+            return FALSE;
+        if (s_pRegistrations)
+        {
+            CopyMemory(pNew, s_pRegistrations, s_cRegistrations * sizeof(CN_REGISTRATION));
+            LocalFree(s_pRegistrations);
+        }
+        s_pRegistrations = pNew;
+        s_cMaxRegistrations = cNew;
+    }
+    s_pRegistrations[s_cRegistrations].nRegID = nRegID;
+    s_pRegistrations[s_cRegistrations].dwCookieLo = dwCookieLo;
+    s_pRegistrations[s_cRegistrations].dwCookieHi = dwCookieHi;
+    s_cRegistrations++;
+    return TRUE;
+}
+
+// Asks the server to end the registration number iReg of the list, and takes it out of the list (SHELL32_ChangenotifyCS held)
+static BOOL
+EndRegistration(HWND hwndServer, UINT iReg)
+{
+    CN_REGISTRATION reg = s_pRegistrations[iReg];
+    s_pRegistrations[iReg] = s_pRegistrations[--s_cRegistrations];
+
+    // The block that the server reads is a handle of the process of the server, as for CN_REGISTER
+    DWORD dwOwnerPID = 0;
+    GetWindowThreadProcessId(hwndServer, &dwOwnerPID);
+    UNREGENTRY ue = { UNREGENTRY_MAGIC, reg.nRegID, reg.dwCookieLo, reg.dwCookieHi };
+    HANDLE hBlock = SHAllocShared(&ue, sizeof(ue), dwOwnerPID);
+    if (hBlock == NULL)
+        return FALSE;
+    // the server frees the block
+    return (BOOL)SendMessageW(hwndServer, CN_UNREGISTER, (WPARAM)hBlock, dwOwnerPID);
+}
+
 // This function will be called from DllMain.DLL_PROCESS_DETACH.
 EXTERN_C void FreeChangeNotifications(void)
 {
     HWND hwndServer = GetNotificationServer(FALSE);
     if (hwndServer)
-        SendMessageW(hwndServer, CN_UNREGISTER_PROCESS, GetCurrentProcessId(), 0);
+    {
+        // end the registrations that this process still has
+        while (s_cRegistrations)
+            EndRegistration(hwndServer, s_cRegistrations - 1);
+    }
+    if (s_pRegistrations)
+        LocalFree(s_pRegistrations);
+    s_pRegistrations = NULL;
+    s_cRegistrations = s_cMaxRegistrations = 0;
     DeleteCriticalSection(&SHELL32_ChangenotifyCS);
 }
 
@@ -287,8 +348,8 @@ DoGetHandbagFromTicket(HANDLE hTicket, DWORD dwOwnerPID)
 
 // This function creates a registration entry in SHChangeNotifyRegister function.
 static HANDLE
-CreateRegistrationParam(ULONG nRegID, HWND hwnd, UINT wMsg, INT fSources, LONG fEvents,
-                        LONG fRecursive, LPCITEMIDLIST pidl, DWORD dwOwnerPID,
+CreateRegistrationParam(ULONG nRegID, DWORD dwCookieLo, DWORD dwCookieHi, HWND hwnd, UINT wMsg, INT fSources,
+                        LONG fEvents, LONG fRecursive, LPCITEMIDLIST pidl, DWORD dwOwnerPID,
                         HWND hwndBroker)
 {
     // pidl has variable length. To store it into the registration entry,
@@ -316,6 +377,8 @@ CreateRegistrationParam(ULONG nRegID, HWND hwnd, UINT wMsg, INT fSources, LONG f
     pRegEntry->dwMagic = REGENTRY_MAGIC;
     pRegEntry->cbSize = cbSize;
     pRegEntry->nRegID = nRegID;
+    pRegEntry->dwCookieLo = dwCookieLo;
+    pRegEntry->dwCookieHi = dwCookieHi;
     pRegEntry->lWnd = HandleToLong(hwnd);
     pRegEntry->uMsg = wMsg;
     pRegEntry->fSources = fSources;
@@ -468,6 +531,7 @@ SHChangeNotifyRegister(HWND hwnd, INT fSources, LONG wEventMask, UINT uMsg,
     HANDLE hRegEntry;
     INT iItem;
     ULONG nRegID = INVALID_REG_ID;
+    DWORD dwCookieLo = 0, dwCookieHi = 0;
     DWORD dwOwnerPID;
     LPREGENTRY pRegEntry;
 
@@ -506,7 +570,7 @@ SHChangeNotifyRegister(HWND hwnd, INT fSources, LONG wEventMask, UINT uMsg,
     for (iItem = 0; iItem < cItems; ++iItem)
     {
         // create a registration entry
-        hRegEntry = CreateRegistrationParam(nRegID, hwnd, uMsg, fSources, wEventMask,
+        hRegEntry = CreateRegistrationParam(nRegID, dwCookieLo, dwCookieHi, hwnd, uMsg, fSources, wEventMask,
                                             lpItems[iItem].fRecursive, lpItems[iItem].pidl,
                                             dwOwnerPID, hwndBroker);
         if (hRegEntry)
@@ -522,6 +586,15 @@ SHChangeNotifyRegister(HWND hwnd, INT fSources, LONG wEventMask, UINT uMsg,
             if (pRegEntry)
             {
                 nRegID = pRegEntry->nRegID;
+                if (nRegID != INVALID_REG_ID && dwCookieLo == 0 && dwCookieHi == 0)
+                {
+                    dwCookieLo = pRegEntry->dwCookieLo;
+                    dwCookieHi = pRegEntry->dwCookieHi;
+                    if (dwCookieLo == 0 && dwCookieHi == 0)
+                        nRegID = INVALID_REG_ID;   // no cookie: nothing could end the registration
+                    else if (!AddRegistration(nRegID, dwCookieLo, dwCookieHi))
+                        nRegID = INVALID_REG_ID;
+                }
                 SHUnlockShared(pRegEntry);
             }
 
@@ -548,7 +621,7 @@ SHChangeNotifyRegister(HWND hwnd, INT fSources, LONG wEventMask, UINT uMsg,
             if (apidlAlias[0])
             {
                 // create another registration entry
-                hRegEntry = CreateRegistrationParam(nRegID, hwnd, uMsg, fSources, wEventMask,
+                hRegEntry = CreateRegistrationParam(nRegID, dwCookieLo, dwCookieHi, hwnd, uMsg, fSources, wEventMask,
                                                     lpItems[iItem].fRecursive, apidlAlias[0],
                                                     dwOwnerPID, hwndBroker);
                 if (hRegEntry)
@@ -568,7 +641,7 @@ SHChangeNotifyRegister(HWND hwnd, INT fSources, LONG wEventMask, UINT uMsg,
             if (apidlAlias[1])
             {
                 // create another registration entry
-                hRegEntry = CreateRegistrationParam(nRegID, hwnd, uMsg, fSources, wEventMask,
+                hRegEntry = CreateRegistrationParam(nRegID, dwCookieLo, dwCookieHi, hwnd, uMsg, fSources, wEventMask,
                                                     lpItems[iItem].fRecursive, apidlAlias[1],
                                                     dwOwnerPID, hwndBroker);
                 if (hRegEntry)
@@ -604,8 +677,19 @@ SHChangeNotifyDeregister(ULONG hNotify)
     if (hwndServer == NULL)
         return FALSE;
 
-    // send CN_UNREGISTER message and try to unregister
-    BOOL ret = (BOOL)SendMessageW(hwndServer, CN_UNREGISTER, hNotify, 0);
+    // end the registration with the cookie that the server gave out with it: a registration of another process is not
+    // known here and is not ended
+    BOOL ret = FALSE;
+    EnterCriticalSection(&SHELL32_ChangenotifyCS);
+    for (UINT i = 0; i < s_cRegistrations; ++i)
+    {
+        if (s_pRegistrations[i].nRegID == hNotify)
+        {
+            ret = EndRegistration(hwndServer, i);
+            break;
+        }
+    }
+    LeaveCriticalSection(&SHELL32_ChangenotifyCS);
     if (!ret)
         ERR("CN_UNREGISTER failed\n");
 

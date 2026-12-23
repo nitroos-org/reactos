@@ -39,10 +39,9 @@
 // CChangeNotifyServer lives in the context of explorer and delivers notifications
 // across all processes that register themselves with the SHChangeNotifyRegister api
 #define CN_REGISTER (WM_USER + 1) /* 0x401 */
-#define CN_UNREGISTER (WM_USER + 2) /* 0x402 */
+#define CN_UNREGISTER (WM_USER + 2) /* 0x402: wParam is a shared block (UNREGENTRY) of the process of the server, lParam its owner PID */
 #define CN_DELIVER_NOTIFICATION (WM_USER + 3) /* 0x403 */
 #define CN_SUSPEND_RESUME (WM_USER + 6) /* 0x406 */
-#define CN_UNREGISTER_PROCESS (WM_USER + 7) /* 0x407 */
 
 // This message is implemented by the broker window which lives in the context of the client
 #define WM_BROKER_NOTIFICATION (WM_USER + 1) /* 0x401 */
@@ -76,8 +75,19 @@ typedef struct REGENTRY
     BOOL fRecursive;    /* is it recursive? */
     LONG lWndBroker;    /* broker window (if any) */
     UINT ibPidl;        /* offset to the PIDL */
+    DWORD dwCookieLo;   /* the cookie of the registration (low 32 bits): the server gives it out with the ID */
+    DWORD dwCookieHi;   /* the cookie of the registration (high 32 bits) */
     /* followed by a PIDL */
 } REGENTRY, *LPREGENTRY;
+
+/* the shared block of CN_UNREGISTER: the registration ID and its cookie, which only the process that registered knows */
+typedef struct UNREGENTRY
+{
+    DWORD dwMagic;      /* same as UNREGENTRY_MAGIC */
+    UINT nRegID;        /* the registration ID */
+    DWORD dwCookieLo;
+    DWORD dwCookieHi;
+} UNREGENTRY, *LPUNREGENTRY;
 
 /* handbag */
 typedef struct HANDBAG
@@ -88,7 +98,8 @@ typedef struct HANDBAG
 } HANDBAG, *LPHANDBAG;
 
 #define DELITICKET_MAGIC 0xDEADFACE
-#define REGENTRY_MAGIC 0xB0B32D1E
+#define REGENTRY_MAGIC 0xB0B32D1F /* 1E: the record before it had a cookie */
+#define UNREGENTRY_MAGIC 0xB0B32D20
 #define HANDBAG_MAGIC 0xFACEB00C
 
 HRESULT CChangeNotifyServer_CreateInstance(REFIID riid, void **ppv);
