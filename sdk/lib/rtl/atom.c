@@ -95,7 +95,9 @@ RtlpCheckIntegerAtom(
     DPRINT("RtlpCheckIntegerAtom(AtomName '%S' AtomValue %p)\n",
            AtomName, AtomValue);
 
-    if (!((ULONG_PTR)AtomName & 0xFFFF0000))
+    /* An integer atom is a pointer value of at most 0xFFFF: every bit above the low word is zero, also
+       above bit 31. A string at an address such as 0x00000001`000025D0 is a string. */
+    if ((ULONG_PTR)AtomName <= 0xFFFF)
     {
         LoValue = (USHORT)((ULONG_PTR)AtomName & 0xFFFF);
 
