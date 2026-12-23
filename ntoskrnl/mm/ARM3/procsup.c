@@ -1597,6 +1597,17 @@ MmCleanProcessAddressSpace(IN PEPROCESS Process)
     /* Remove from the session */
     MiSessionRemoveProcess();
 
+#if DBG
+    if (Process->MmPageTableHoldBackOffs != 0)
+    {
+        DPRINT1("Process %p (%.16s): %lu faults found all page-table holds taken\n",
+                Process, Process->ImageFileName, Process->MmPageTableHoldBackOffs);
+
+        /* Printed at the exit; the deletion of the process object comes here again */
+        Process->MmPageTableHoldBackOffs = 0;
+    }
+#endif
+
     /* Abort early, when the address space wasn't fully initialized */
     if (Process->AddressSpaceInitialized < 2)
     {
@@ -1715,6 +1726,8 @@ MmDeleteProcessAddressSpace(IN PEPROCESS Process)
 
     //ASSERT(Process->CommitCharge == 0);
 
+    /* No fault is left in this address space, own or attached: every page-table hold was given back */
+    ASSERT(Process->MmPageTableHolds == 0);
     /* Remove us from the list */
     OldIrql = MiAcquireExpansionLock();
     if (Process->Vm.WorkingSetExpansionLinks.Flink != NULL)

@@ -334,13 +334,20 @@ MiTryMakePageTableValid(
  * entry, which the section fault deletes and recreates) could otherwise be freed
  * by their unmap during the fault and rebuilt under the segment lock, which is
  * the low-memory lock order the pre-fault exists to avoid (ng7a). The extra
- * count may take the counter past PTE_PER_PAGE by the number of concurrent
- * holders (MI_PAGE_TABLE_HOLD_SLACK in miarm.h).
+ * count may take the counter past PTE_PER_PAGE by the number of holders.
+ *
+ * A process has at most MI_PAGE_TABLE_HOLD_SLACK holds at a time (all its page
+ * tables together, Process->MmPageTableHolds), so the counter of a page table
+ * never exceeds PTE_PER_PAGE + MI_PAGE_TABLE_HOLD_SLACK, which its field holds on
+ * every architecture, whatever the number of faulting threads. A fault that finds
+ * the holds taken takes none (STATUS_RETRY).
  *
  * @return STATUS_SUCCESS (a reference was taken; MmReleasePageTable drops it), or STATUS_NO_MEMORY when a
  * page for the page table (or a level above it) cannot be had now. The caller, a fault that holds the address
  * space lock and so cannot wait for the balancer itself, fails with it: MmAccessFault releases the lock, waits
  * for the balancer and retries (ng7a2: the bugcheck 0x7A of MiMakeSystemAddressValid at 512 MB).
+ * STATUS_RETRY when the process has all its holds taken: nothing was taken, and MmNotPresentFault restarts or
+ * fails the fault (MiBackOffPageTableHold).
  */
 NTSTATUS
 NTAPI
@@ -355,13 +362,23 @@ MmHoldPageTable(
     ULONG Tries;
     NTSTATUS Status;
 
+    /* Take one of the holds of the process first; the bound is on the holds that succeed */
+    if (InterlockedIncrement((PLONG)&Process->MmPageTableHolds) > MI_PAGE_TABLE_HOLD_SLACK)
+    {
+        InterlockedDecrement((PLONG)&Process->MmPageTableHolds);
+        return STATUS_RETRY;
+    }
+
     for (Tries = 0; Tries < 16; Tries++)
     {
         Status = MiTryMakePageTableValid(Address);
         if (!NT_SUCCESS(Status))
         {
             if ((Status == STATUS_NO_MEMORY) || (Status == STATUS_INSUFFICIENT_RESOURCES))
+            {
+                InterlockedDecrement((PLONG)&Process->MmPageTableHolds);
                 return STATUS_NO_MEMORY;
+            }
             break;
         }
 
@@ -412,6 +429,9 @@ MmReleasePageTable(
     }
 
     MiUnlockProcessWorkingSetUnsafe(Process, PsGetCurrentThread());
+
+    ASSERT(Process->MmPageTableHolds != 0);
+    InterlockedDecrement((PLONG)&Process->MmPageTableHolds);
 }
 
 /**
