@@ -188,6 +188,7 @@ list(APPEND SOURCE
     gdi/ntgdi/drawing.c
     gdi/ntgdi/fillshap.c
     gdi/ntgdi/font.c
+    gdi/ntgdi/fontreg.c
     gdi/ntgdi/freetype.c
     gdi/ntgdi/gdibatch.c
     gdi/ntgdi/gdidbg.c

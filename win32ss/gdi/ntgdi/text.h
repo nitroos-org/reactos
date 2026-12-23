@@ -119,7 +119,11 @@ BOOL FASTCALL IntIsFontRenderingEnabled(VOID);
 VOID FASTCALL IntEnableFontRendering(BOOL Enable);
 ULONG FASTCALL FontGetObject(PTEXTOBJ TextObj, ULONG Count, PVOID Buffer);
 VOID FASTCALL IntLoadSystemFonts(VOID);
+extern UNICODE_STRING g_FontRegPath;
+BOOL PathIsRelativeW(_In_ LPCWSTR lpszPath);
 BOOL FASTCALL IntLoadFontsInRegistry(VOID);
+extern UNICODE_STRING g_FontSubstRegPath;
+BOOL FASTCALL IntLoadFontSubstList(PLIST_ENTRY pHead);
 VOID FASTCALL IntGdiCleanupPrivateFontsForProcess(VOID);
 VOID FASTCALL IntGdiCleanupRealizationIdsForProcess(PPROCESSINFO Win32Process);
 INT FASTCALL IntGdiAddFontResourceEx(
