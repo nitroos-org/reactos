@@ -411,14 +411,15 @@ IntScrollWindowEx(
    {
       PWND Child;
       RECTL rcChild;
-      POINT ClientOrigin;
       USER_REFERENCE_ENTRY WndRef;
       USER_HELD_POOL_ENTRY HeldList;
-      RECTL rcDummy;
+      RECTL rcDummy, rcScrollChildren = rcScroll;
       LPARAM lParam;
-      HWND *List, *phWnd;
+      HWND *List, *phWnd, *phWndMoved;
 
-      IntGetClientOrigin(Window, &ClientOrigin);
+      /* FIXME: A mirrored window is scrolled from its left edge, the pixels, the update region and the children alike.
+         The rectangle and dx should count from its right edge for all three. */
+      RECTL_vOffsetRect(&rcScrollChildren, Window->rcClient.left, Window->rcClient.top);
 
       /* WM_MOVE is sent inside the loop and may destroy or move any child, so walk a list of handles
          and look each one up again instead of following spwndNext of a window that may be gone */
@@ -426,17 +427,25 @@ IntScrollWindowEx(
       if (List)
          UserHoldPoolCo(List, USERTAG_WINDOWLIST, &HeldList);
 
-      /* Move each child with all that is inside it and with what it still has to paint, then the DCs in use */
-      for (phWnd = List; phWnd && *phWnd; phWnd++)
+      /* Move each child that the scroll rectangle touches, with all that is inside it and with what it still has to
+         paint, then the DCs in use. The clip rectangle does not matter. Only the moved children stay in the list. */
+      for (phWnd = phWndMoved = List; phWnd && *phWnd; phWnd++)
       {
          Child = ValidateHwndNoErr(*phWnd);
          if (!Child || Child->spwndParent != Window)
             continue;
 
+         rcChild = Child->rcWindow;
+         if (prcScroll && !RECTL_bIntersectRect(&rcDummy, &rcChild, &rcScrollChildren))
+            continue;
+
          WinPosInternalMoveWindow(Child, dx, dy);
          if (Child->hrgnUpdate != NULL && Child->hrgnUpdate != HRGN_WINDOW)
             NtGdiOffsetRgn(Child->hrgnUpdate, dx, dy);
+         *phWndMoved++ = *phWnd;
       }
+      if (List)
+         *phWndMoved = NULL;
       DceResetActiveDCEs(Window);
 
       for (phWnd = List; phWnd && *phWnd; phWnd++)
@@ -445,25 +454,14 @@ IntScrollWindowEx(
          if (!Child || Child->spwndParent != Window)
             continue;
 
-         /* Where the child was before the scroll */
-         rcChild = Child->rcWindow;
-         RECTL_vOffsetRect(&rcChild, -ClientOrigin.x - dx, -ClientOrigin.y - dy);
+         UserRefObjectCo(Child, &WndRef);
 
-         if (!prcScroll || RECTL_bIntersectRect(&rcDummy, &rcChild, &rcScroll))
-         {
-            UserRefObjectCo(Child, &WndRef);
+         /* The place of the client area in that of the parent. WM_WINDOWPOSCHANGING and WM_WINDOWPOSCHANGED are not
+            sent for a scroll. */
+         lParam = MAKELONG(Child->rcClient.left - Window->rcClient.left, Child->rcClient.top - Window->rcClient.top);
+         co_IntSendMessage(UserHMGetHandle(Child), WM_MOVE, 0, lParam);
 
-            if (UserIsDesktopWindow(Window->spwndParent))
-               lParam = MAKELONG(Child->rcClient.left, Child->rcClient.top);
-            else
-               lParam = MAKELONG(rcChild.left + dx, rcChild.top + dy);
-
-            /* wine sends WM_POSCHANGING, WM_POSCHANGED messages */
-            /* windows sometimes a WM_MOVE */
-            co_IntSendMessage(UserHMGetHandle(Child), WM_MOVE, 0, lParam);
-
-            UserDerefObjectCo(Child);
-         }
+         UserDerefObjectCo(Child);
       }
 
       if (List)
