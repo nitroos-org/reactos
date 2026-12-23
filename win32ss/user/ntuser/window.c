@@ -2681,6 +2681,10 @@ IntCreateParentLost(_In_opt_ PWND ParentWindow, _In_ BOOL ParentDyingAtStart)
    return !ParentDyingAtStart && (ParentWindow->state2 & WNDS2_INDESTROY);
 }
 
+/* The longest window name of a created window, in bytes: 65535 characters (Windows 10, measured: a longer name
+   makes no window and sets no last error; the class is looked at first) */
+#define CREATE_NAME_MAX_BYTES (65535 * sizeof(WCHAR))
+
 /*
  * @implemented
  */
@@ -2735,6 +2739,14 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
        else
            EngSetLastError(ERROR_CANNOT_FIND_WND_CLASS);
        ERR("Failed to find class %wZ\n", ClassName);
+       goto cleanup;
+   }
+
+   /* The name was captured up to one character more than the longest one: a name of that length is a longer name,
+      refused after the class was found, with no window and no last error */
+   if (WindowName->Length > CREATE_NAME_MAX_BYTES)
+   {
+       WARN("The window name of %wZ is too long\n", ClassName);
        goto cleanup;
    }
    /* Read now: the window's reference on the class goes when the window is destroyed during its
@@ -3414,10 +3426,13 @@ NtUserCreateWindowEx(
     }
 
     /* Copy the window name to kernel mode */
-    /* The name is stored in the heap of the desktop, which holds no block as large as the heap: a longer name could
-       not be stored whatever its length, and the creation fails as it does when the heap has no room for it */
+    /* A name of more than 65535 characters makes no window: it is captured up to one character more than that, so
+       that its length tells co_UserCreateWindowEx, which refuses it once the class is found (a name as long as
+       the desktop heap is not copied). A name that fits is stored in the heap of the desktop, and the creation
+       fails when the heap has no room for it */
     Status = ProbeAndCaptureLargeString(&lstrWindowName, plstrWindowName,
-                                        IntMaxDesktopHeapBytes(), STATUS_NO_MEMORY);
+                                        min(CREATE_NAME_MAX_BYTES + sizeof(WCHAR), IntMaxDesktopHeapBytes()),
+                                        STATUS_SUCCESS);
     if (!NT_SUCCESS(Status))
     {
         ERR("NtUserCreateWindowEx: failed to capture plstrWindowName\n");
