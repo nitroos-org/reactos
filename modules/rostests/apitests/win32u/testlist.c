@@ -116,6 +116,7 @@ extern void func_NtUserGetWOWClassPtr(void);
 extern void func_NtUserCallNextHookZero(void);
 extern void func_NtUserToUnicodeEx(void);
 extern void func_NtUserUpdatePerUserSystemParameters(void);
+extern void func_NtUserUmWindow(void);
 
 const struct test winetest_testlist[] =
 {
@@ -236,6 +237,7 @@ const struct test winetest_testlist[] =
     { "NtUserCallNextHookZero", func_NtUserCallNextHookZero },
     { "NtUserToUnicodeEx", func_NtUserToUnicodeEx },
     { "NtUserUpdatePerUserSystemParameters", func_NtUserUpdatePerUserSystemParameters },
+    { "NtUserUmWindow", func_NtUserUmWindow },
 
     { 0, 0 }
 };
