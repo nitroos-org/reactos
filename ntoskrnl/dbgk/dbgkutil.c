@@ -348,14 +348,23 @@ DbgkCreateThread(IN PETHREAD Thread,
         Teb = Thread->Tcb.Teb;
         if (Teb)
         {
-            /* Copy the system library name and link to it */
-            wcsncpy(Teb->StaticUnicodeBuffer,
-                    L"ntdll.dll",
-                    sizeof(Teb->StaticUnicodeBuffer) / sizeof(WCHAR));
-            Teb->NtTib.ArbitraryUserPointer = Teb->StaticUnicodeBuffer;
+            /* The TEB is user memory, its page may be inaccessible: the event has no name then */
+            _SEH2_TRY
+            {
+                /* Copy the system library name and link to it */
+                wcsncpy(Teb->StaticUnicodeBuffer,
+                        L"ntdll.dll",
+                        sizeof(Teb->StaticUnicodeBuffer) / sizeof(WCHAR));
+                Teb->NtTib.ArbitraryUserPointer = Teb->StaticUnicodeBuffer;
 
-            /* Return it in the debug event as well */
-            LoadDll->NamePointer = &Teb->NtTib.ArbitraryUserPointer;
+                /* Return it in the debug event as well */
+                LoadDll->NamePointer = &Teb->NtTib.ArbitraryUserPointer;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                NOTHING;
+            }
+            _SEH2_END;
         }
 
         /* Get a handle */
