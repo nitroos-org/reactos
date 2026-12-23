@@ -136,6 +136,7 @@ list(APPEND SOURCE
     RealizePalette.c
     RemoveFontResourceEx.c
     SelectBitmapOwner.c
+    SelectClipRgnWindow.c
     SelectObject.c
     SetBoundsRect.c
     SetBrushOrgEx.c
