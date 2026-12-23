@@ -32,6 +32,10 @@ HANDLE g_hMutex = NULL;
 
 static inline BOOL EnterProtectedSection(VOID)
 {
+    /* The shared state could not be opened in this process (see DllMain): there is nothing to protect */
+    if (!g_pShared || !g_hMutex)
+        return FALSE;
+
     DWORD dwWaitResult = WaitForSingleObject(g_hMutex, MUTEX_TIMEOUT_MS);
     if (dwWaitResult == WAIT_OBJECT_0)
         return TRUE;
@@ -54,6 +58,32 @@ PostMessageToMainWnd(PSHARED_DATA pShared, UINT Msg, WPARAM wParam, LPARAM lPara
 {
     if (pShared->hKbSwitchWnd)
         PostMessage(pShared->hKbSwitchWnd, Msg, wParam, lParam);
+}
+
+/*
+ * A process that cannot open the shared state (a sandboxed browser process, for one) keeps the DLL loaded and inert:
+ * g_pShared stays NULL, so the hook procedures only pass the call on. Failing the load instead made the hook module
+ * load fail again with every hook call in that process.
+ */
+static VOID
+CloseSharedState(VOID)
+{
+    PSHARED_DATA pShared = g_pShared;
+
+    /* The hook procedures can still be called: nothing left points at what goes */
+    g_pShared = NULL;
+    if (g_hMutex)
+    {
+        CloseHandle(g_hMutex);
+        g_hMutex = NULL;
+    }
+    if (pShared)
+        UnmapViewOfFile(pShared);
+    if (g_hShared)
+    {
+        CloseHandle(g_hShared);
+        g_hShared = NULL;
+    }
 }
 
 /*
@@ -162,7 +192,7 @@ KbSwitchSetHooks(_In_ BOOL bDoHook)
     TRACE("bDoHook: %d\n", bDoHook);
 
     if (!EnterProtectedSection())
-        return FALSE;
+        return !bDoHook;    /* no shared state in this process: nothing to hook, nothing to unhook */
 
     if (bDoHook)
     {
@@ -257,8 +287,8 @@ DllMain(IN HINSTANCE hinstDLL,
                                           0, sizeof(SHARED_DATA), TEXT("InternatSHData"));
             if (!g_hShared)
             {
-                ERR("!g_hShared\n");
-                return FALSE;
+                WARN("!g_hShared: %lu\n", GetLastError());
+                break;
             }
 
             BOOL bAlreadyExists = GetLastError() == ERROR_ALREADY_EXISTS;
@@ -267,8 +297,9 @@ DllMain(IN HINSTANCE hinstDLL,
             g_pShared = (PSHARED_DATA)MapViewOfFile(g_hShared, FILE_MAP_WRITE, 0, 0, 0);
             if (!g_pShared)
             {
-                ERR("!g_pShared\n");
-                return FALSE;
+                WARN("!g_pShared: %lu\n", GetLastError());
+                CloseSharedState();
+                break;
             }
 
             if (!bAlreadyExists)
@@ -277,30 +308,16 @@ DllMain(IN HINSTANCE hinstDLL,
             g_hMutex = CreateMutex(NULL, FALSE, TEXT("INDICDLL_PROTECTED"));
             if (!g_hMutex)
             {
-                ERR("Failed to create mutex\n");
-                return FALSE;
+                WARN("Failed to create mutex: %lu\n", GetLastError());
+                CloseSharedState();
+                break;
             }
             break;
         }
         case DLL_PROCESS_DETACH:
         {
-            PSHARED_DATA pShared = g_pShared;
-
             TRACE("DLL_PROCESS_DETACH\n");
-            /* The hook procedures can still be called after this (see WinHookProc): nothing left points at what goes */
-            g_pShared = NULL;
-            if (g_hMutex)
-            {
-                CloseHandle(g_hMutex);
-                g_hMutex = NULL;
-            }
-            if (pShared)
-                UnmapViewOfFile(pShared);
-            if (g_hShared)
-            {
-                CloseHandle(g_hShared);
-                g_hShared = NULL;
-            }
+            CloseSharedState();
             break;
         }
     }
