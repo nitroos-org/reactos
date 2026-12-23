@@ -811,10 +811,10 @@ HandleLogon(
     BOOL ret = FALSE;
 
     /*
-     * The LSA hands out the logon token for session 0. In another session (the console session) the token gets
-     * this session's id before anything runs with it, so that the shell, the screen saver and every
-     * process of the user start here and not in session 0 (setting it needs SeTcbPrivilege, which
-     * Winlogon holds). Session 0 is left as it was.
+     * The LSA gives the logon token the session of the process that asked for the logon, which is this one.
+     * Setting it here again makes sure of it, whatever made the token, before anything runs with it: the shell,
+     * the screen saver and every process of the user start in this session and not in session 0 (setting it needs
+     * SeTcbPrivilege, which Winlogon holds). In session 0 there is nothing to set.
      */
     if (WlSessionId != 0 && Session->UserToken)
     {

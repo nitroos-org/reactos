@@ -915,7 +915,7 @@ START_TEST(CreateProcessWithLogon)
 
     /*
      * The program runs in the session of the calling process, whatever token the calling thread
-     * impersonates: a token from LogonUser has the session id its creator set (0 here), not the caller's
+     * impersonates. A token from LogonUser has the session of the process that called it, so the two agree here
      */
     {
         HANDLE hLogon = NULL;
