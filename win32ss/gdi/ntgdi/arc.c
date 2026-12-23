@@ -418,7 +418,11 @@ IntArc( DC *dc,
        on the screen */
     /* the world transform is read once: the user mode attributes can change meanwhile */
     bWorldFlipped = PATH_IsWorldFlipped(dc);
-    if (bWorldFlipped)
+    /* The circle of AngleArc under a mapping that flips ONE axis (measured on Windows 10, both graphics modes: a quarter of the
+       counter-clockwise arc of 90 degrees, 72 pixels for the radius 10 with a scale of 3, where the circle has 198) runs the
+       other way on the device as well: the angles are exchanged as for a world transform that flips. That is measured for a
+       counter-clockwise sweep only; the other arcs keep what they did. */
+    if (bWorldFlipped || (bDevFlip && (dc->dclevel.flPath & (DCPATH_ANGLEARC | DCPATH_CLOCKWISE)) == DCPATH_ANGLEARC))
     {
         double tmp = AngleStart; AngleStart = AngleEnd; AngleEnd = tmp;
     }
