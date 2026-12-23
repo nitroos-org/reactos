@@ -520,6 +520,41 @@ SpiGetNextRequestFromLun(
     }
 }
 
+/*
+ * The port freezes the queue of a request that needs a port sense, also for a request sent with
+ * SRB_FLAGS_NO_QUEUE_FREEZE, whose sender never releases the queue: once the sense is over (or cannot be
+ * sent) the port itself unfreezes the LUN, starts its next request and clears the frozen status of the request.
+ * Returns FALSE, doing nothing, for any other request.
+ */
+static
+BOOLEAN
+SpiUnfreezeLunOfNoFreezeRequest(
+    _In_ PSCSI_PORT_DEVICE_EXTENSION portExt,
+    _In_ PSCSI_PORT_LUN_EXTENSION lunExt,
+    _In_ PSCSI_REQUEST_BLOCK InitialSrb)
+{
+    KIRQL irql;
+
+    if (!(InitialSrb->SrbFlags & SRB_FLAGS_NO_QUEUE_FREEZE) ||
+        !(InitialSrb->SrbStatus & SRB_STATUS_QUEUE_FROZEN))
+    {
+        return FALSE;
+    }
+
+    KeAcquireSpinLock(&portExt->SpinLock, &irql);
+
+    ASSERT(lunExt->Flags & LUNEX_FROZEN_QUEUE);
+
+    lunExt->Flags &= ~LUNEX_FROZEN_QUEUE;
+    lunExt->Flags &= ~LUNEX_NEED_REQUEST_SENSE;
+
+    // SpiGetNextRequestFromLun releases the lock
+    SpiGetNextRequestFromLun(portExt, lunExt, &irql);
+
+    InitialSrb->SrbStatus &= ~SRB_STATUS_QUEUE_FROZEN;
+    return TRUE;
+}
+
 IO_COMPLETION_ROUTINE SpiSenseCompletionRoutine;
 
 NTSTATUS
@@ -565,24 +600,8 @@ SpiSenseCompletionRoutine(
     /* Make sure initial SRB's queue is frozen */
     ASSERT(InitialSrb->SrbStatus & SRB_STATUS_QUEUE_FROZEN);
 
-    // The queue is frozen, but the SRB had a SRB_FLAGS_NO_QUEUE_FREEZE => unfreeze the queue
-    if ((InitialSrb->SrbFlags & SRB_FLAGS_NO_QUEUE_FREEZE) &&
-        (InitialSrb->SrbStatus & SRB_STATUS_QUEUE_FROZEN))
-    {
-        KIRQL irql;
-
-        KeAcquireSpinLock(&portExt->SpinLock, &irql);
-
-        ASSERT(lunExt->Flags & LUNEX_FROZEN_QUEUE);
-
-        lunExt->Flags &= ~LUNEX_FROZEN_QUEUE;
-        lunExt->Flags &= ~LUNEX_NEED_REQUEST_SENSE;
-
-        // SpiGetNextRequestFromLun releases the lock
-        SpiGetNextRequestFromLun(portExt, lunExt, &irql);
-
-        InitialSrb->SrbStatus &= ~SRB_STATUS_QUEUE_FROZEN;
-    }
+    /* The queue is frozen, but the SRB had a SRB_FLAGS_NO_QUEUE_FREEZE => unfreeze the queue */
+    SpiUnfreezeLunOfNoFreezeRequest(portExt, lunExt, InitialSrb);
 
     /* Complete this request */
     IoCompleteRequest(InitialIrp, IO_DISK_INCREMENT);
@@ -613,11 +632,19 @@ SpiSendRequestSense(
     PIO_STACK_LOCATION IrpStack;
     LARGE_INTEGER LargeInt;
     PVOID *Ptr;
+    PSCSI_PORT_DEVICE_EXTENSION portExt;
+    KIRQL Irql;
 
     DPRINT("SpiSendRequestSense() entered, InitialSrb %p\n", InitialSrb);
 
     /* Allocate Srb */
     Srb = ExAllocatePoolWithTag(NonPagedPool, sizeof(SCSI_REQUEST_BLOCK) + sizeof(PVOID), TAG_SCSIPORT);
+    if (!Srb)
+    {
+        DPRINT1("SpiSendRequestSense() failed to allocate the SRB\n");
+        goto Failed;
+    }
+
     RtlZeroMemory(Srb, sizeof(SCSI_REQUEST_BLOCK));
 
     /* Allocate IRP */
@@ -628,6 +655,12 @@ SpiSendRequestSense(
                                         InitialSrb->SenseInfoBufferLength,
                                         &LargeInt,
                                         NULL);
+    if (!Irp)
+    {
+        DPRINT1("SpiSendRequestSense() failed to allocate the IRP\n");
+        ExFreePoolWithTag(Srb, TAG_SCSIPORT);
+        goto Failed;
+    }
 
     IoSetCompletionRoutine(Irp,
                            SpiSenseCompletionRoutine,
@@ -635,12 +668,6 @@ SpiSendRequestSense(
                            TRUE,
                            TRUE,
                            TRUE);
-
-    if (!Srb)
-    {
-        DPRINT("SpiSendRequestSense() failed, Srb %p\n", Srb);
-        return;
-    }
 
     IrpStack = IoGetNextIrpStackLocation(Irp);
     IrpStack->MajorFunction = IRP_MJ_SCSI;
@@ -709,6 +736,22 @@ SpiSendRequestSense(
     (VOID)IoCallDriver(LunExtension->Common.DeviceObject, Irp);
 
     DPRINT("SpiSendRequestSense() done\n");
+    return;
+
+Failed:
+    /* No REQUEST SENSE will run: the LUN must not wait for one. The initial request, whose status is already set,
+       completes as it does after a sense that failed: a request sent without SRB_FLAGS_NO_QUEUE_FREEZE completes with
+       its queue frozen, for its sender to release; for one sent with it the port unfreezes the LUN itself */
+    portExt = LunExtension->Common.LowerDevice->DeviceExtension;
+
+    if (!SpiUnfreezeLunOfNoFreezeRequest(portExt, LunExtension, InitialSrb))
+    {
+        KeAcquireSpinLock(&portExt->SpinLock, &Irql);
+        LunExtension->Flags &= ~LUNEX_NEED_REQUEST_SENSE;
+        KeReleaseSpinLock(&portExt->SpinLock, Irql);
+    }
+
+    IoCompleteRequest(InitialSrb->OriginalRequest, IO_DISK_INCREMENT);
 }
 
 

@@ -181,6 +181,8 @@ list(APPEND SOURCE
     LoadImageGCC.c
     LoadImagePngIcon.c
     LookupIconIdFromDirectoryEx.c
+    MenuItemCallback.c
+    MenuHeld.c
     MenuItemData.c
     MenuPopupCallbackFailure.c
     MenuPopupScroll.c
@@ -260,6 +262,7 @@ list(APPEND SOURCE
     SetScrollInfo.c
     SetScrollRange.c
     SetSysColorsWinsta.c
+    MaximizedWindowRestore.c
     SetWindowPlacement.c
     SetWindowPosOtherThread.c
     SetWindowPosOwned.c

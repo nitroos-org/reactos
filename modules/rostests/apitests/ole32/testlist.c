@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <wine/test.h>
 
+extern void func_DefaultHandlerQuery(void);
 extern void func_DragDropProcesses(void);
 extern void func_initializespy(void);
 extern void func_MenuDescriptorDispatch(void);
@@ -12,6 +13,7 @@ extern void func_SystemWow64Directory(void);
 
 const struct test winetest_testlist[] =
 {
+    { "DefaultHandlerQuery", func_DefaultHandlerQuery },
     { "DragDropProcesses", func_DragDropProcesses },
     { "initializespy", func_initializespy },
     { "MenuDescriptorDispatch", func_MenuDescriptorDispatch },

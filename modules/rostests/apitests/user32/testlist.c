@@ -209,6 +209,8 @@ extern void func_LoadImage(void);
 extern void func_LoadImageGCC(void);
 extern void func_LoadImagePngIcon(void);
 extern void func_LookupIconIdFromDirectoryEx(void);
+extern void func_MenuItemCallback(void);
+extern void func_MenuHeld(void);
 extern void func_MenuItemData(void);
 extern void func_MenuPopupCallbackFailure(void);
 extern void func_MenuPopupScroll(void);
@@ -291,6 +293,7 @@ extern void func_SetProp(void);
 extern void func_SetScrollInfo(void);
 extern void func_SetScrollRange(void);
 extern void func_SetSysColorsWinsta(void);
+extern void func_MaximizedWindowRestore(void);
 extern void func_SetWindowPlacement(void);
 extern void func_SetWindowPosOtherThread(void);
 extern void func_SetWindowPosOwned(void);
@@ -573,6 +576,8 @@ const struct test winetest_testlist[] =
     { "WallpaperModeChange", func_WallpaperModeChange },
     { "LoadImagePngIcon", func_LoadImagePngIcon },
     { "LookupIconIdFromDirectoryEx", func_LookupIconIdFromDirectoryEx },
+    { "MenuItemCallback", func_MenuItemCallback },
+    { "MenuHeld", func_MenuHeld },
     { "MenuItemData", func_MenuItemData },
     { "MenuPopupCallbackFailure", func_MenuPopupCallbackFailure },
     { "MenuPopupScroll", func_MenuPopupScroll },
@@ -655,6 +660,7 @@ const struct test winetest_testlist[] =
     { "SetScrollInfo", func_SetScrollInfo },
     { "SetScrollRange", func_SetScrollRange },
     { "SetSysColorsWinsta", func_SetSysColorsWinsta },
+    { "MaximizedWindowRestore", func_MaximizedWindowRestore },
     { "SetWindowPlacement", func_SetWindowPlacement },
     { "SetWindowPosOtherThread", func_SetWindowPosOtherThread },
     { "SetWindowPosOwned", func_SetWindowPosOwned },
