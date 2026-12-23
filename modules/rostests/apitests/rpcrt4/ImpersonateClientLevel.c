@@ -9,8 +9,12 @@
  *              - ncalrpc: anonymous gives a token that cannot be opened (ERROR_CANT_OPEN_ANONYMOUS), identify one at
  *                SecurityIdentification, impersonate one at SecurityImpersonation of the caller's user;
  *              - ncacn_ip_tcp to 127.0.0.1: as ncacn_np;
+ *              - delegate with the caller's own credentials: SecurityImpersonation over ncacn_np and ncacn_ip_tcp,
+ *                SecurityDelegation over ncalrpc;
  *              - explicit credentials of another local account (admin only), ncacn_np and ncacn_ip_tcp, connect and
  *                privacy level: as with the caller's own, the token of that account;
+ *              - delegate with those explicit credentials, connect and privacy level: the call fails before the
+ *                server routine, RPC_S_SEC_PKG_ERROR over ncacn_np and ncacn_ip_tcp, ERROR_ACCESS_DENIED over ncalrpc;
  *              RpcImpersonateClient and RpcRevertToSelf outside a call fail with RPC_S_NO_CALL_ACTIVE.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
@@ -178,6 +182,18 @@ static void test_level(const char *protseq, const char *endpoint, ULONG imp_type
         ok(g_same_user == 1, "%s %s: the token is not of the caller's user\n", protseq, name);
 }
 
+/* a call that fails with WANT before it reaches the server routine */
+static void test_refused(const char *protseq, const char *endpoint, ULONG imp_type, const char *name,
+                         RPC_STATUS want)
+{
+    RPC_STATUS status;
+
+    g_imp_status = -1;
+    status = call_with(protseq, endpoint, imp_type);
+    ok(status == want, "%s %s level %lu: call status %ld, expected %ld\n", protseq, name, g_authn_level, status, want);
+    ok(g_imp_status == -1, "%s %s level %lu: the server routine was reached\n", protseq, name, g_authn_level);
+}
+
 #define OTHER_PASSWORD "Rpc#Level1pw"
 
 /* the NTLM rows over ncacn_np and ncacn_ip_tcp, with the credentials and the level set now */
@@ -194,8 +210,19 @@ static void test_network_levels(const char *pipe_endpoint, const char *tcp_endpo
                TRUE);
 }
 
+/* delegation with explicit credentials, with the level set now */
+static void test_delegate_refused(const char *lrpc_endpoint, const char *pipe_endpoint, const char *tcp_endpoint,
+                                  BOOL have_tcp)
+{
+    test_refused("ncacn_np", pipe_endpoint, RPC_C_IMP_LEVEL_DELEGATE, "delegate", RPC_S_SEC_PKG_ERROR);
+    if (have_tcp)
+        test_refused("ncacn_ip_tcp", tcp_endpoint, RPC_C_IMP_LEVEL_DELEGATE, "delegate", RPC_S_SEC_PKG_ERROR);
+    test_refused("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_DELEGATE, "delegate", ERROR_ACCESS_DENIED);
+}
+
 /* explicit credentials of an account of this test (needs an administrator) */
-static void test_explicit(const char *pipe_endpoint, const char *tcp_endpoint, BOOL have_tcp)
+static void test_explicit(const char *lrpc_endpoint, const char *pipe_endpoint, const char *tcp_endpoint,
+                          BOOL have_tcp)
 {
     char user[32], computer[MAX_COMPUTERNAME_LENGTH + 1], dom[256];
     WCHAR userw[32];
@@ -230,8 +257,10 @@ static void test_explicit(const char *pipe_endpoint, const char *tcp_endpoint, B
         g_identity = &id;
         g_authn_level = RPC_C_AUTHN_LEVEL_CONNECT;
         test_network_levels(pipe_endpoint, tcp_endpoint, have_tcp);
+        test_delegate_refused(lrpc_endpoint, pipe_endpoint, tcp_endpoint, have_tcp);
         g_authn_level = RPC_C_AUTHN_LEVEL_PKT_PRIVACY;
         test_network_levels(pipe_endpoint, tcp_endpoint, have_tcp);
+        test_delegate_refused(lrpc_endpoint, pipe_endpoint, tcp_endpoint, have_tcp);
         g_identity = NULL;
         g_authn_level = RPC_C_AUTHN_LEVEL_CONNECT;
     }
@@ -300,8 +329,12 @@ START_TEST(ImpersonateClientLevel)
         test_level("ncacn_ip_tcp", tcp_endpoint, RPC_C_IMP_LEVEL_IDENTIFY, "identify", 0, SecurityIdentification, TRUE);
         test_level("ncacn_ip_tcp", tcp_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE, "impersonate", 0, SecurityImpersonation,
                    TRUE);
+        test_level("ncacn_ip_tcp", tcp_endpoint, RPC_C_IMP_LEVEL_DELEGATE, "delegate", 0, SecurityImpersonation, TRUE);
     }
-    test_explicit(pipe_endpoint, tcp_endpoint, have_tcp);
+    /* delegation with the caller's own credentials is taken: NTLM gives impersonation, ncalrpc delegation */
+    test_level("ncacn_np", pipe_endpoint, RPC_C_IMP_LEVEL_DELEGATE, "delegate", 0, SecurityImpersonation, TRUE);
+    test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_DELEGATE, "delegate", 0, SecurityDelegation, TRUE);
+    test_explicit(lrpc_endpoint, pipe_endpoint, tcp_endpoint, have_tcp);
 
     RpcServerUnregisterIf((RPC_IF_HANDLE)&server_if, NULL, FALSE);
 }
