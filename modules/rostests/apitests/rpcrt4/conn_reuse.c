@@ -8,7 +8,8 @@
  *              - calls made through one binding handle, then through a new one to the same server, share one
  *                connection (ncalrpc, ncacn_np, ncacn_ip_tcp),
  *              - another authentication (none, NTLM with the logged on user, another user, another level) and another
- *                thread token get a connection of their own, and the server sees the identity that was asked for,
+ *                thread token get a connection of their own, and the server sees the identity that was asked for;
+ *                so does one credentials structure filled with another account (the content counts, not the pointer),
  *              - callers whose tokens differ in a group made deny-only, a privilege, the integrity level, the restricting
  *                SIDs or the user are each seen by the server (RpcImpersonateClient, and in the interface security
  *                callback) as exactly their current token, with the binding handles freed in between and overlapping,
@@ -47,6 +48,7 @@ static RPC_CLIENT_INTERFACE policy_client_if;
 static RPC_CLIENT_INTERFACE *g_client_if = &client_if;   /* the interface the calls are made to */
 static RPC_DISPATCH_TABLE dispatch_table;
 static WCHAR g_user[32];
+static WCHAR g_user2[32];   /* a second account (empty: none) */
 static SEC_WINNT_AUTH_IDENTITY_W g_identity;
 
 /* the server side (of this process, or of the child) */
@@ -385,6 +387,35 @@ static void test_other_security(struct transport *t)
         ok_eq_long(n, 0);
         ok(!_wcsicmp(g_seen_user, me), "%s: the server impersonated '%ls' instead of '%ls'\n", t->name,
            g_seen_user, me);
+
+        if (g_user2[0])
+        {
+            SEC_WINNT_AUTH_IDENTITY_W first = g_identity;
+            BOOL measured = strcmp(t->protseq, "ncacn_ip_tcp") != 0;
+
+            /* the same structure filled with another account: not the connection of the first one, the server
+             * impersonates the second (Windows 10.0.19045, measured over ncacn_np and ncalrpc; over ncacn_ip_tcp
+             * the same is the client's contract, traced) */
+            g_identity.User = (unsigned short *)g_user2;
+            g_identity.UserLength = lstrlenW(g_user2);
+            n = calls_with(t, RPC_C_AUTHN_LEVEL_CONNECT, &g_identity, "same structure, another user");
+            if (measured)
+            {
+                ok(n == 1, "%s: the structure filled with another user opened %ld connections\n", t->name, n);
+                ok(!_wcsicmp(g_seen_user, g_user2), "%s: the server impersonated '%ls' instead of '%ls'\n", t->name,
+                   g_seen_user, g_user2);
+            }
+            else
+                trace("%s: the structure filled with another user: %ld connections, the server saw '%ls'\n",
+                      t->name, n, g_seen_user);
+            n = calls_with(t, RPC_C_AUTHN_LEVEL_CONNECT, &g_identity, "same structure, another user again");
+            ok_eq_long(n, 0);
+            g_identity = first;
+            n = calls_with(t, RPC_C_AUTHN_LEVEL_CONNECT, &g_identity, "same structure, first user again");
+            ok_eq_long(n, 0);
+            ok(!_wcsicmp(g_seen_user, g_user), "%s: the server impersonated '%ls' instead of '%ls'\n", t->name,
+               g_seen_user, g_user);
+        }
     }
 }
 
@@ -957,6 +988,16 @@ static BOOL create_user(void)
         return FALSE;
     }
 
+    /* a second account with the same password */
+    _snwprintf(g_user2, ARRAYSIZE(g_user2), L"rpcreusb%lu", GetCurrentProcessId() % 100000);
+    ui.usri1_name = g_user2;
+    st = NetUserAdd(NULL, 1, (LPBYTE)&ui, &err);
+    if (st != NERR_Success)
+    {
+        skip("NetUserAdd of a second account failed (%lu)\n", (unsigned long)st);
+        g_user2[0] = 0;
+    }
+
     memset(&g_identity, 0, sizeof(g_identity));
     g_identity.User = (unsigned short *)g_user;
     g_identity.UserLength = lstrlenW(g_user);
@@ -1036,4 +1077,6 @@ START_TEST(conn_reuse)
     RpcServerUnregisterIf((RPC_IF_HANDLE)&policy_server_if, NULL, FALSE);
     if (g_user[0])
         NetUserDel(NULL, g_user);
+    if (g_user2[0])
+        NetUserDel(NULL, g_user2);
 }
