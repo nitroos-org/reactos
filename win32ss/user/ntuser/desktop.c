@@ -4445,8 +4445,10 @@ NtUserCloseDesktop(HDESK hDesktop)
     if (!NT_SUCCESS(Status))
     {
         ERR("Failed to close desktop handle 0x%p\n", hDesktop);
-        /* Still not closable but through CloseDesktop; the entry was just freed, so adding it cannot grow */
-        if (cThreads == 0 && NT_SUCCESS(IntAddThreadDesktopHandle(gptiCurrent->ppi, hDesktop)))
+        /* Still open, so still not closable but through CloseDesktop; the entry was just freed, so adding it
+           cannot grow. Any other failure (another thread closed the handle meanwhile) leaves no entry */
+        if (cThreads == 0 && Status == STATUS_HANDLE_NOT_CLOSABLE &&
+            NT_SUCCESS(IntAddThreadDesktopHandle(gptiCurrent->ppi, hDesktop)))
             IntRemoveThreadDesktopHandle(gptiCurrent->ppi, hDesktop, TRUE);
         SetLastNtError(Status);
         goto Exit; // Return FALSE
