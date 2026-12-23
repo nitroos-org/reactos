@@ -50,16 +50,17 @@ VOID
 SeclRevokeDesktopAccess(
     _In_opt_ SECL_DESKTOP_ACCESS *Access);
 
-PSID
-SeclGetLogonSid(
-    _In_ HANDLE hToken);
-
 BOOL
 SeclValidDesktopName(
     _In_opt_ PCWSTR pszDesktop);
 
 /* logon.c */
 typedef struct _SECL_NAMESPACE_ACCESS SECL_NAMESPACE_ACCESS;
+
+PSID
+SeclGetLogonSid(
+    _In_ HANDLE hToken,
+    _In_ BOOL EnabledOnly);
 
 BOOL
 SeclStartLogonWait(
@@ -72,7 +73,7 @@ SeclStartLogonWait(
     _In_opt_ PCWSTR ClientDesktop);
 
 VOID
-SeclWaitForLogonProcesses(
+SeclWaitForLogonSid(
     _In_ PSID LogonSid);
 
 VOID

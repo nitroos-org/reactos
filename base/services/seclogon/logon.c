@@ -5,11 +5,17 @@
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The program of a secondary logon gets entries for its logon SID in the named-object directories of its session,
- * in the DACL of the window station and the desktop it runs on, and a loaded profile. Many programs are launchers:
+ * in the DACL of the window station and the desktop it runs on (all this only if it is not the caller's logon SID),
+ * and a loaded profile. Many programs are launchers:
  * they start the real program and exit. So none of this goes when the first process exits, but when the logon has
- * no process left: after the first process has exited, the processes whose token carries the logon SID are looked
- * up (a process of the logon can only be started while another one of it still runs) and waited for, again and
- * again, until there is none.
+ * no process left: after the first process has exited, the processes of the logon are looked up (one can only be
+ * started while another one of it still runs) and waited for, again and again, until there is none.
+ *
+ * Two things tell which processes count. The profile stays for the processes of the logon session (the
+ * authentication id of the token; a token elevated from it has the one of the linked token). The logon SID does
+ * not tell them: the program may have the one of its caller, which every process of the caller's session has. The
+ * entries were given to a logon SID, so they stay for every process with that SID: a program of this logon may
+ * itself have started one of a third account with it.
  *
  * This service cannot reach the window stations of another session. For a program started in another session, the
  * window station and the desktop entries are given and taken back by a short helper the service starts in that
@@ -31,6 +37,15 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(seclogon);
 
+/* The processes to wait for: those with LogonSid as their logon SID, or if it is NULL those of the logon sessions */
+typedef struct _SECL_LOGON_FILTER
+{
+    PSID LogonSid;
+    LUID LogonIds[2];
+    DWORD LogonIdCount;
+} SECL_LOGON_FILTER, *PSECL_LOGON_FILTER;
+
+/* LogonSid: the one that was given entries, NULL if none was */
 typedef struct _SECL_LOGON_WAIT
 {
     SECL_DESKTOP_ACCESS *Access;
@@ -38,38 +53,121 @@ typedef struct _SECL_LOGON_WAIT
     HANDLE hProcess;
     HANDLE hToken;
     HANDLE hProfile;
+    SECL_LOGON_FILTER Logon;
     PSID LogonSid;
     DWORD ClientSessionId;
     PWSTR ClientDesktop;
     HMODULE hSelf;
 } SECL_LOGON_WAIT, *PSECL_LOGON_WAIT;
 
-/* Whether the token of the process carries LogonSid as its logon SID */
-static BOOL
-ProcessHasLogonSid(
-    _In_ HANDLE hProcess,
-    _In_ PSID LogonSid)
+/* A heap copy of the logon SID of the token, or NULL. EnabledOnly: not one that the token only has to be denied by */
+PSID
+SeclGetLogonSid(
+    _In_ HANDLE hToken,
+    _In_ BOOL EnabledOnly)
 {
     PTOKEN_GROUPS Groups = NULL;
-    HANDLE hToken;
+    PSID Sid = NULL;
     DWORD Size = 0, i;
+
+    GetTokenInformation(hToken, TokenGroups, NULL, 0, &Size);
+    if (Size == 0)
+        return NULL;
+
+    Groups = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (Groups == NULL)
+        return NULL;
+
+    if (GetTokenInformation(hToken, TokenGroups, Groups, Size, &Size))
+    {
+        for (i = 0; i < Groups->GroupCount; i++)
+        {
+            if ((Groups->Groups[i].Attributes & SE_GROUP_LOGON_ID) != SE_GROUP_LOGON_ID)
+                continue;
+            if (EnabledOnly &&
+                (!(Groups->Groups[i].Attributes & SE_GROUP_ENABLED) ||
+                 (Groups->Groups[i].Attributes & SE_GROUP_USE_FOR_DENY_ONLY)))
+            {
+                break;
+            }
+            Size = GetLengthSid(Groups->Groups[i].Sid);
+            Sid = HeapAlloc(GetProcessHeap(), 0, Size);
+            if (Sid != NULL && !CopySid(Size, Sid, Groups->Groups[i].Sid))
+            {
+                HeapFree(GetProcessHeap(), 0, Sid);
+                Sid = NULL;
+            }
+            break;
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, Groups);
+    return Sid;
+}
+
+static BOOL
+GetLogonId(
+    _In_ HANDLE hToken,
+    _Out_ PLUID LogonId)
+{
+    TOKEN_STATISTICS Statistics;
+    DWORD Size;
+
+    if (!GetTokenInformation(hToken, TokenStatistics, &Statistics, sizeof(Statistics), &Size))
+        return FALSE;
+    *LogonId = Statistics.AuthenticationId;
+    return TRUE;
+}
+
+/* The logon session of hToken, and that of its linked token (what a program of the logon gets when it is elevated) */
+static BOOL
+GetLogonIds(
+    _In_ HANDLE hToken,
+    _Out_ PSECL_LOGON_FILTER Filter)
+{
+    TOKEN_LINKED_TOKEN Linked;
+    DWORD Size;
+
+    ZeroMemory(Filter, sizeof(*Filter));
+    if (!GetLogonId(hToken, &Filter->LogonIds[0]))
+        return FALSE;
+    Filter->LogonIdCount = 1;
+    if (GetTokenInformation(hToken, TokenLinkedToken, &Linked, sizeof(Linked), &Size) && Linked.LinkedToken != NULL)
+    {
+        if (GetLogonId(Linked.LinkedToken, &Filter->LogonIds[1]))
+            Filter->LogonIdCount = 2;
+        CloseHandle(Linked.LinkedToken);
+    }
+    return TRUE;
+}
+
+static BOOL
+IsProcessOfLogon(
+    _In_ HANDLE hProcess,
+    _In_ const SECL_LOGON_FILTER *Filter)
+{
+    HANDLE hToken;
+    LUID LogonId;
+    PSID LogonSid;
+    DWORD i;
     BOOL Found = FALSE;
 
     if (!OpenProcessToken(hProcess, TOKEN_QUERY, &hToken))
         return FALSE;
-    GetTokenInformation(hToken, TokenGroups, NULL, 0, &Size);
-    if (Size != 0)
-        Groups = HeapAlloc(GetProcessHeap(), 0, Size);
-    if (Groups != NULL && GetTokenInformation(hToken, TokenGroups, Groups, Size, &Size))
+    if (Filter->LogonSid != NULL)
     {
-        for (i = 0; i < Groups->GroupCount && !Found; i++)
+        LogonSid = SeclGetLogonSid(hToken, FALSE);
+        if (LogonSid != NULL)
         {
-            Found = ((Groups->Groups[i].Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID) &&
-                    EqualSid(Groups->Groups[i].Sid, LogonSid);
+            Found = EqualSid(LogonSid, Filter->LogonSid);
+            HeapFree(GetProcessHeap(), 0, LogonSid);
         }
     }
-    if (Groups != NULL)
-        HeapFree(GetProcessHeap(), 0, Groups);
+    else if (GetLogonId(hToken, &LogonId))
+    {
+        for (i = 0; i < Filter->LogonIdCount && !Found; i++)
+            Found = RtlEqualLuid(&LogonId, &Filter->LogonIds[i]);
+    }
     CloseHandle(hToken);
     return Found;
 }
@@ -80,7 +178,7 @@ ProcessHasLogonSid(
  */
 static DWORD
 OpenLogonProcesses(
-    _In_ PSID LogonSid,
+    _In_ const SECL_LOGON_FILTER *Filter,
     _Out_writes_(Max) HANDLE *Handles,
     _In_ DWORD Max)
 {
@@ -101,7 +199,7 @@ OpenLogonProcesses(
         if (hProcess == NULL)
             continue;
         /* An exited process stays listed while handles to it are open */
-        if (WaitForSingleObject(hProcess, 0) == WAIT_TIMEOUT && ProcessHasLogonSid(hProcess, LogonSid))
+        if (WaitForSingleObject(hProcess, 0) == WAIT_TIMEOUT && IsProcessOfLogon(hProcess, Filter))
             Handles[Count++] = hProcess;
         else
             CloseHandle(hProcess);
@@ -111,16 +209,16 @@ OpenLogonProcesses(
 }
 
 /* Returns when no process of the logon is left */
-VOID
-SeclWaitForLogonProcesses(
-    _In_ PSID LogonSid)
+static VOID
+WaitForLogonProcesses(
+    _In_ const SECL_LOGON_FILTER *Filter)
 {
     HANDLE Handles[MAXIMUM_WAIT_OBJECTS];
     DWORD Count, i;
 
     for (;;)
     {
-        Count = OpenLogonProcesses(LogonSid, Handles, RTL_NUMBER_OF(Handles));
+        Count = OpenLogonProcesses(Filter, Handles, RTL_NUMBER_OF(Handles));
         if (Count == 0)
             break;
         if (Count == MAXDWORD)
@@ -133,6 +231,16 @@ SeclWaitForLogonProcesses(
         for (i = 0; i < Count; i++)
             CloseHandle(Handles[i]);
     }
+}
+
+/* Returns when no process has LogonSid as its logon SID any more */
+VOID
+SeclWaitForLogonSid(
+    _In_ PSID LogonSid)
+{
+    SECL_LOGON_FILTER Filter = { LogonSid };
+
+    WaitForLogonProcesses(&Filter);
 }
 
 static DWORD
@@ -267,18 +375,21 @@ WaitForLogonEnd(
     /* The first process, then every process of its logon */
     WaitForSingleObject(Wait->hProcess, INFINITE);
     CloseHandle(Wait->hProcess);
-    if (Wait->LogonSid != NULL)
-        SeclWaitForLogonProcesses(Wait->LogonSid);
+    WaitForLogonProcesses(&Wait->Logon);
 
-    SeclRevokeDesktopAccess(Wait->Access);
-    SeclRevokeNamespaceAccess(Wait->Namespace);
-    if (Wait->ClientDesktop != NULL && Wait->LogonSid != NULL)
-        SeclRevokeClientDesktop(Wait->ClientSessionId, Wait->LogonSid, Wait->ClientDesktop);
     if (Wait->hProfile != NULL)
     {
         if (!UnloadUserProfile(Wait->hToken, Wait->hProfile))
             WARN("UnloadUserProfile() failed with Error %lu\n", GetLastError());
     }
+
+    /* The entries: when no other logon has the SID either */
+    if (Wait->LogonSid != NULL)
+        SeclWaitForLogonSid(Wait->LogonSid);
+    SeclRevokeDesktopAccess(Wait->Access);
+    SeclRevokeNamespaceAccess(Wait->Namespace);
+    if (Wait->ClientDesktop != NULL && Wait->LogonSid != NULL)
+        SeclRevokeClientDesktop(Wait->ClientSessionId, Wait->LogonSid, Wait->ClientDesktop);
     if (Wait->hToken != NULL)
         CloseHandle(Wait->hToken);
     if (Wait->ClientDesktop != NULL)
@@ -315,7 +426,10 @@ SeclStartLogonWait(
     if (Wait == NULL)
         return FALSE;
 
-    Wait->LogonSid = SeclGetLogonSid(hToken);
+    if (!GetLogonIds(hToken, &Wait->Logon))
+        goto fail;
+    if (Access != NULL || Namespace != NULL || ClientDesktop != NULL)
+        Wait->LogonSid = SeclGetLogonSid(hToken, FALSE);
     if (ClientDesktop != NULL)
     {
         Length = (wcslen(ClientDesktop) + 1) * sizeof(WCHAR);

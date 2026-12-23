@@ -44,46 +44,6 @@ static BOOL DesktopLockInitialized = FALSE;
 
 /* FUNCTIONS *****************************************************************/
 
-/* A heap copy of the logon SID of the token, or NULL */
-PSID
-SeclGetLogonSid(
-    _In_ HANDLE hToken)
-{
-    PTOKEN_GROUPS Groups = NULL;
-    PSID Sid = NULL;
-    DWORD Size = 0, i;
-
-    GetTokenInformation(hToken, TokenGroups, NULL, 0, &Size);
-    if (Size == 0)
-        return NULL;
-
-    Groups = HeapAlloc(GetProcessHeap(), 0, Size);
-    if (Groups == NULL)
-        return NULL;
-
-    if (GetTokenInformation(hToken, TokenGroups, Groups, Size, &Size))
-    {
-        for (i = 0; i < Groups->GroupCount; i++)
-        {
-            if ((Groups->Groups[i].Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID)
-            {
-                Size = GetLengthSid(Groups->Groups[i].Sid);
-                Sid = HeapAlloc(GetProcessHeap(), 0, Size);
-                if (Sid != NULL && !CopySid(Size, Sid, Groups->Groups[i].Sid))
-                {
-                    HeapFree(GetProcessHeap(), 0, Sid);
-                    Sid = NULL;
-                }
-                break;
-            }
-        }
-    }
-
-    HeapFree(GetProcessHeap(), 0, Groups);
-    return Sid;
-}
-
-
 /*
  * The lock every changer of a window station or desktop DACL for a secondary logon takes. Only SYSTEM code changes
  * them: this service in its own session, its helper (seclhelp.exe) in another one. In session 0 that is this process
@@ -444,7 +404,7 @@ SeclGrantDesktopAccess(
     if (Access == NULL)
         return ERROR_NOT_ENOUGH_MEMORY;
 
-    Access->LogonSid = SeclGetLogonSid(hToken);
+    Access->LogonSid = SeclGetLogonSid(hToken, FALSE);
     if (Access->LogonSid == NULL)
     {
         /* No logon SID, nothing that could be granted */

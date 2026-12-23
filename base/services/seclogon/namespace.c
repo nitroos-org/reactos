@@ -14,10 +14,10 @@
  * CreateProcessWithLogonW): the program creates plain, Local\ and Global\ named objects; its rights on both
  * directories are query, traverse, create object, create subdirectory and read control (0x2000F); the
  * directories' DACLs do not change before, while or after it runs. Windows gives it those rights through the
- * caller's logon SID, which its token carries. Here the program keeps a logon SID of its own (sharing the
- * caller's would also open the caller's processes and other objects to it), and gets the same rights through
- * an entry for that SID: added by this service before the program runs, taken out by this service when the
- * logon has no process left (see logon.c), whether or not the caller is still there.
+ * caller's logon SID, which its token carries. So does this service when no desktop is named (see
+ * SeclGetCallerLogonSid). A program with a logon SID of its own gets the same rights through an entry for that
+ * SID: added by this service before the program runs, taken out by this service when no process has the SID any
+ * more (see logon.c), whether or not the caller is still there.
  */
 
 #include "precomp.h"
@@ -343,7 +343,7 @@ SweepLogon(
 {
     SECL_NAMESPACE_ACCESS *Access = Context;
 
-    SeclWaitForLogonProcesses(Access->LogonSid);
+    SeclWaitForLogonSid(Access->LogonSid);
     SeclRevokeClientDesktop(Access->SessionId, Access->LogonSid, L"WinSta0\\Default");
     SeclRevokeNamespaceAccess(Access);
     return 0;
