@@ -24,6 +24,7 @@ list(APPEND SOURCE
     DragDrop.cpp
     DriveTools.cpp
     ExtractIconEx.cpp
+    FileDataObject.cpp
     FindExecutable.cpp
     FormerStubs.cpp
     GetDisplayNameOf.cpp
