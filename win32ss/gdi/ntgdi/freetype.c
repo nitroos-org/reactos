@@ -274,6 +274,13 @@ IntFontListChanged(VOID)
 #define MAX_FONT_CACHE 4096
 #define MAX_FONT_CACHE_BYTES (4 * 1024 * 1024)
 
+/* A glyph that holds more than a quarter of the byte limit is drawn from a bitmap of its own and not kept: the
+ * cache drops the least recently used glyphs until the new one fits, so one big glyph (the size of the text is up to
+ * the caller) would push out up to all the others, and it is the one least likely to be asked for again. A quarter
+ * is 1 MB, so it takes four such glyphs to push everything out; it is about 570 x 570 pixels of a ClearType glyph
+ * (three bytes a pixel) and 1000 x 1000 of a gray one, and a glyph 100 pixels high holds about 10 KB. */
+#define MAX_FONT_CACHE_ENTRY_BYTES (MAX_FONT_CACHE_BYTES / 4)
+
 static RTL_STATIC_LIST_HEAD(g_FontCacheListHead);
 static UINT g_FontCacheNumEntries;
 static SIZE_T g_FontCacheNumBytes;
@@ -4517,11 +4524,14 @@ static const BYTE g_GrayCoverageLut[256] =
     224, 226, 228, 230, 232, 234, 236, 238, 240, 242, 244, 246, 249, 251, 253, 255,
 };
 
+/* *pbOwned tells whether the glyph that comes back is the caller's own, to free with FT_Done_Glyph (a glyph too big for
+ * the cache is not kept in it), or the cache's */
 static FT_BitmapGlyph
 IntGetBitmapGlyphWithCache(
     IN OUT PFONT_CACHE_ENTRY Cache,
     IN FT_GlyphSlot GlyphSlot,
-    IN FT_Render_Mode RenderMode)
+    IN FT_Render_Mode RenderMode,
+    OUT PBOOL pbOwned)
 {
     FT_Glyph GlyphCopy;
     INT error;
@@ -4530,6 +4540,8 @@ IntGetBitmapGlyphWithCache(
     FT_BitmapGlyph BitmapGlyph;
 
     ASSERT_FREETYPE_LOCK_HELD();
+
+    *pbOwned = FALSE;
 
     error = FT_Get_Glyph(GlyphSlot, &GlyphCopy);
     if (error)
@@ -4586,6 +4598,15 @@ IntGetBitmapGlyphWithCache(
     }
 
     NewEntry->BitmapGlyph = BitmapGlyph;
+
+    /* Too big to keep: the caller draws it and frees it */
+    if (IntGlyphCacheEntryBytes(NewEntry) > MAX_FONT_CACHE_ENTRY_BYTES)
+    {
+        ExFreePoolWithTag(NewEntry, TAG_FONT);
+        *pbOwned = TRUE;
+        return BitmapGlyph;
+    }
+
     NewEntry->dwHash = Cache->dwHash;
     NewEntry->Hashed = Cache->Hashed;
 
@@ -5892,9 +5913,11 @@ IntSetAdvanceError(IN FT_Error error)
     EngSetLastError(error == FT_Err_Out_Of_Memory ? ERROR_NOT_ENOUGH_MEMORY : ERROR_GEN_FAILURE);
 }
 
+/* *pbOwned: the glyph is the caller's own and to be freed with FT_Done_Glyph (see IntGetBitmapGlyphWithCache) */
 static FT_BitmapGlyph
 IntGetRealGlyph(
-    IN OUT PFONT_CACHE_ENTRY Cache)
+    IN OUT PFONT_CACHE_ENTRY Cache,
+    OUT PBOOL pbOwned)
 {
     INT error;
     FT_GlyphSlot glyph;
@@ -5906,6 +5929,7 @@ IntGetRealGlyph(
 
     ASSERT_FREETYPE_LOCK_HELD();
 
+    *pbOwned = FALSE;
     Cache->dwHash = IntGetHash(&Cache->Hashed, sizeof(Cache->Hashed) / sizeof(DWORD));
 
     realglyph = IntFindGlyphCache(Cache);
@@ -6016,7 +6040,7 @@ IntGetRealGlyph(
         }
     }
 
-    realglyph = IntGetBitmapGlyphWithCache(Cache, glyph, RenderMode);
+    realglyph = IntGetBitmapGlyphWithCache(Cache, glyph, RenderMode, pbOwned);
 
     if (!realglyph)
         DPRINT1("Failed to render glyph! [index: %d]\n", Cache->Hashed.GlyphIndex);
@@ -8340,7 +8364,8 @@ IntExtTextOutW(
     SURFACE *psurf;
     INT glyph_index, i, cUnits, iDx;
     FT_Face face;
-    FT_BitmapGlyph realglyph;
+    FT_BitmapGlyph realglyph, ownedglyph = NULL;
+    BOOL bOwned;
     LONGLONG X64, Y64, RealXStart64, RealYStart64, DeltaX64, DeltaY64;
     RECTL DestRect, MaskRect;
     HBITMAP hbmGlyph = NULL;
@@ -8653,12 +8678,21 @@ IntExtTextOutW(
                                                (fuOptions & ETO_GLYPH_INDEX));
         Cache.Hashed.GlyphIndex = glyph_index;
 
-        realglyph = IntGetRealGlyph(&Cache);
+        /* The glyph of the step before, if it was too big for the cache, is done with */
+        if (ownedglyph != NULL)
+        {
+            FT_Done_Glyph((FT_Glyph)ownedglyph);
+            ownedglyph = NULL;
+        }
+
+        realglyph = IntGetRealGlyph(&Cache, &bOwned);
         if (!realglyph)
         {
             bResult = FALSE;
             break;
         }
+        if (bOwned)
+            ownedglyph = realglyph;
 
         DPRINT("X64, Y64: %I64d, %I64d\n", X64, Y64);
         DPRINT("Advance: %d, %d\n", realglyph->root.advance.x, realglyph->root.advance.y);
@@ -8815,6 +8849,12 @@ IntExtTextOutW(
         EngDeleteSurface((HSURF)hbmGlyph);
         psoGlyph = NULL;
         hbmGlyph = NULL;
+    }
+    /* The mask surface above only pointed at the bits of the glyph, which can go now */
+    if (ownedglyph != NULL)
+    {
+        FT_Done_Glyph((FT_Glyph)ownedglyph);
+        ownedglyph = NULL;
     }
 
     /* Don't update position if String == NULL. Fixes CORE-19721. A call that failed may have no last glyph. */
