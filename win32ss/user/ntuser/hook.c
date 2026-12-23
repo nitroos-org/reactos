@@ -2592,6 +2592,7 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
     if (pti->hdesk)
     {
        PDESKTOP pdeskCheck;
+       BOOL Same;
 
        Status = IntValidateDesktopHandle(pti->hdesk, UserMode, DESKTOP_HOOKCONTROL, &pdeskCheck);
        if (!NT_SUCCESS(Status))
@@ -2599,7 +2600,15 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
           /* the last error is set */
           goto Cleanup; // Return NULL
        }
+       /* The thread desktop handle cannot be closed while the thread has it (IntDesktopOkToClose); checked all
+          the same, a handle value that names another desktop sets no hook */
+       Same = (pdeskCheck == pti->rpdesk);
        ObDereferenceObject(pdeskCheck);
+       if (!Same)
+       {
+          EngSetLastError(ERROR_ACCESS_DENIED);
+          goto Cleanup; // Return NULL
+       }
     }
 
     Hook = UserCreateObject(gHandleTable, NULL, ptiHook, (PHANDLE)&Handle, TYPE_HOOK, sizeof(HOOK));

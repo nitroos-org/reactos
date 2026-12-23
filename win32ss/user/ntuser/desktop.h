@@ -168,6 +168,17 @@ IntHideDesktop(PDESKTOP Desktop);
 
 VOID IntFreeProcessDesktopViews(_In_ PEPROCESS Process, _In_ PPROCESSINFO ppi);
 
+/* An entry of PROCESSINFO.pThreadDesktops: a desktop handle and the number of threads of the process that have it
+   (0: its last thread has ended; only CloseDesktop closes the handle) */
+typedef struct _THREAD_DESKTOP_HANDLE
+{
+    HDESK hdesk;
+    ULONG cThreads;
+} THREAD_DESKTOP_HANDLE, *PTHREAD_DESKTOP_HANDLE;
+
+VOID IntFreeThreadDesktopHandles(_In_ PPROCESSINFO ppi);
+VOID IntThreadDesktopHandleExit(_In_ PTHREADINFO pti);
+
 BOOL IntSetThreadDesktop(IN HDESK hDesktop,
                          IN BOOL FreeOnFailure);
 

@@ -698,6 +698,225 @@ IntDesktopObjectDelete(
     return STATUS_SUCCESS;
 }
 
+/*
+ * The thread desktop handles of each process (PROCESSINFO.pThreadDesktops).
+ *
+ * A desktop handle that a thread of the process has as its thread desktop cannot be closed, also
+ * not by another thread of the process: as on Windows (10.0.19045, cell W-C), CloseDesktop fails
+ * with ERROR_BUSY and CloseHandle with ERROR_INVALID_HANDLE. When the last thread that has it
+ * ends, the entry stays with no threads: as on Windows (cell W-C2), CloseDesktop closes the handle
+ * then, while CloseHandle still fails with ERROR_INVALID_HANDLE. A thread that switches to another
+ * desktop leaves no such entry (what Windows does then is not measured). The close callout
+ * (IntDesktopOkToClose) runs with the handle table entry locked and must not take the USER lock,
+ * so it cannot walk the threads of the process: it looks the handle up in this record instead.
+ *
+ * Lock order: USER lock -> handle table entry -> gThreadDesktopLock. gThreadDesktopLock is a
+ * leaf: nothing else is taken or called while it is held. The record is changed only by the
+ * threads of the process with the USER lock held (IntSetThreadDesktop, which thread init,
+ * SetThreadDesktop and thread exit go through), so the changes are serialised by the USER lock;
+ * gThreadDesktopLock orders them with the callout. The callout looks the PROCESSINFO up under
+ * gThreadDesktopLock and the PROCESSINFO is freed only after the lock was taken once more
+ * (IntFreeThreadDesktopHandles), so the callout never reads a freed one.
+ */
+static KSPIN_LOCK gThreadDesktopLock;
+
+static
+LONG
+IntFindThreadDesktopHandle(
+    _In_ PPROCESSINFO ppi,
+    _In_ HDESK hdesk)
+{
+    ULONG i;
+
+    for (i = 0; i < ppi->cThreadDesktops; i++)
+    {
+        if (ppi->pThreadDesktops[i].hdesk == hdesk)
+            return (LONG)i;
+    }
+    return -1;
+}
+
+static
+NTSTATUS
+IntAddThreadDesktopHandle(
+    _In_ PPROCESSINFO ppi,
+    _In_ HDESK hdesk)
+{
+    PTHREAD_DESKTOP_HANDLE pNew, pOld;
+    ULONG cNew;
+    LONG i;
+    KIRQL OldIrql;
+
+    ASSERT(UserIsEnteredExclusive());
+    ASSERT(hdesk != NULL);
+
+    i = IntFindThreadDesktopHandle(ppi, hdesk);
+    if (i >= 0)
+    {
+        /* The count is used only by the writers, which the USER lock serialises */
+        ppi->pThreadDesktops[i].cThreads++;
+        return STATUS_SUCCESS;
+    }
+
+    if (ppi->cThreadDesktops == ppi->cThreadDesktopsMax)
+    {
+        /* Grow outside the spin lock */
+        cNew = ppi->cThreadDesktopsMax ? ppi->cThreadDesktopsMax * 2 : 4;
+        pNew = ExAllocatePoolWithTag(NonPagedPool, cNew * sizeof(THREAD_DESKTOP_HANDLE), USERTAG_THREADDESKTOPS);
+        if (pNew == NULL)
+            return STATUS_NO_MEMORY;
+        if (ppi->cThreadDesktops)
+            RtlCopyMemory(pNew, ppi->pThreadDesktops, ppi->cThreadDesktops * sizeof(THREAD_DESKTOP_HANDLE));
+
+        KeAcquireSpinLock(&gThreadDesktopLock, &OldIrql);
+        pOld = ppi->pThreadDesktops;
+        ppi->pThreadDesktops = pNew;
+        ppi->cThreadDesktopsMax = cNew;
+        KeReleaseSpinLock(&gThreadDesktopLock, OldIrql);
+
+        if (pOld)
+            ExFreePoolWithTag(pOld, USERTAG_THREADDESKTOPS);
+    }
+
+    KeAcquireSpinLock(&gThreadDesktopLock, &OldIrql);
+    ppi->pThreadDesktops[ppi->cThreadDesktops].hdesk = hdesk;
+    ppi->pThreadDesktops[ppi->cThreadDesktops].cThreads = 1;
+    ppi->cThreadDesktops++;
+    KeReleaseSpinLock(&gThreadDesktopLock, OldIrql);
+
+    return STATUS_SUCCESS;
+}
+
+/* bThreadEnds: the thread that leaves the handle is ending; its last one keeps the entry with no threads */
+static
+VOID
+IntRemoveThreadDesktopHandle(
+    _In_ PPROCESSINFO ppi,
+    _In_ HDESK hdesk,
+    _In_ BOOLEAN bThreadEnds)
+{
+    LONG i;
+    KIRQL OldIrql;
+
+    ASSERT(UserIsEnteredExclusive());
+
+    i = IntFindThreadDesktopHandle(ppi, hdesk);
+    ASSERT(i >= 0);
+    if (i < 0)
+        return;
+
+    if (ppi->pThreadDesktops[i].cThreads > 1)
+    {
+        ppi->pThreadDesktops[i].cThreads--;
+        return;
+    }
+    if (bThreadEnds)
+    {
+        ppi->pThreadDesktops[i].cThreads = 0;
+        return;
+    }
+
+    KeAcquireSpinLock(&gThreadDesktopLock, &OldIrql);
+    ppi->cThreadDesktops--;
+    ppi->pThreadDesktops[i] = ppi->pThreadDesktops[ppi->cThreadDesktops];
+    KeReleaseSpinLock(&gThreadDesktopLock, OldIrql);
+}
+
+/* Gives the thread its desktop handle and keeps the record of the process in step */
+static
+NTSTATUS
+IntSetThreadDesktopHandle(
+    _In_ PTHREADINFO pti,
+    _In_opt_ HDESK hdesk)
+{
+    NTSTATUS Status;
+
+    if (pti->hdesk == hdesk)
+        return STATUS_SUCCESS;
+
+    /* The new one first: the only step that can fail */
+    if (hdesk != NULL)
+    {
+        Status = IntAddThreadDesktopHandle(pti->ppi, hdesk);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    if (pti->hdesk != NULL)
+        IntRemoveThreadDesktopHandle(pti->ppi, pti->hdesk, (pti->TIF_flags & TIF_INCLEANUP) != 0);
+
+    pti->hdesk = hdesk;
+    return STATUS_SUCCESS;
+}
+
+/* Thread exit: a thread that could not leave its desktop leaves the handle closable through CloseDesktop */
+VOID
+IntThreadDesktopHandleExit(
+    _In_ PTHREADINFO pti)
+{
+    if (pti->hdesk != NULL)
+    {
+        ERR("Thread 0x%p ends with desktop handle 0x%p\n", pti, pti->hdesk);
+        IntSetThreadDesktopHandle(pti, NULL);
+    }
+}
+
+/* Called when the last thread of the process has ended (UserProcessDestroy) and again before the PROCESSINFO is
+   freed, when Win32Process of the process no longer points to it */
+VOID
+IntFreeThreadDesktopHandles(
+    _In_ PPROCESSINFO ppi)
+{
+    PTHREAD_DESKTOP_HANDLE p;
+    KIRQL OldIrql;
+
+    /* Also waits for a callout that found this PROCESSINFO before it was unlinked from the process */
+    KeAcquireSpinLock(&gThreadDesktopLock, &OldIrql);
+    p = ppi->pThreadDesktops;
+    ppi->pThreadDesktops = NULL;
+    ppi->cThreadDesktops = 0;
+    ppi->cThreadDesktopsMax = 0;
+    KeReleaseSpinLock(&gThreadDesktopLock, OldIrql);
+
+    if (p)
+        ExFreePoolWithTag(p, USERTAG_THREADDESKTOPS);
+}
+
+/* Is the handle the thread desktop of a thread of the process? Called without the USER lock */
+static
+BOOLEAN
+IntIsThreadDesktopHandle(
+    _In_ PEPROCESS Process,
+    _In_ HANDLE Handle)
+{
+    PPROCESSINFO ppi;
+    BOOLEAN bFound = FALSE;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&gThreadDesktopLock, &OldIrql);
+    ppi = PsGetProcessWin32Process(Process);
+    if (ppi != NULL)
+        bFound = (IntFindThreadDesktopHandle(ppi, (HDESK)Handle) >= 0);
+    KeReleaseSpinLock(&gThreadDesktopLock, OldIrql);
+
+    return bFound;
+}
+
+/* The number of threads of the process that have the handle as their desktop: 0 for an entry kept after its last
+   thread ended, -1 when the handle is not in the record. The USER lock serialises the writers */
+static
+LONG
+IntThreadDesktopHandleThreads(
+    _In_ PPROCESSINFO ppi,
+    _In_ HDESK hdesk)
+{
+    LONG i;
+
+    ASSERT(UserIsEnteredExclusive());
+
+    i = IntFindThreadDesktopHandle(ppi, hdesk);
+    return (i < 0) ? -1 : (LONG)ppi->pThreadDesktops[i].cThreads;
+}
+
 NTSTATUS
 NTAPI
 IntDesktopOkToClose(
@@ -705,6 +924,14 @@ IntDesktopOkToClose(
 {
     PWIN32_OKAYTOCLOSEMETHOD_PARAMETERS OkToCloseParameters = Parameters;
     PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    /* The thread desktop of any thread of the process that owns the handle, whoever closes it.
+       A terminating process has no PROCESSINFO any more when its handles are closed */
+    if (OkToCloseParameters->Process != NULL &&
+        IntIsThreadDesktopHandle(OkToCloseParameters->Process, OkToCloseParameters->Handle))
+    {
+        return STATUS_ACCESS_DENIED;
+    }
 
     if (pti == NULL || pti->ppi == NULL)
     {
@@ -802,6 +1029,8 @@ InitDesktopImpl(VOID)
     ExDesktopObjectType->TypeInfo.DefaultNonPagedPoolCharge = sizeof(DESKTOP);
     ExDesktopObjectType->TypeInfo.GenericMapping = IntDesktopMapping;
     ExDesktopObjectType->TypeInfo.ValidAccessMask = DESKTOP_ALL_ACCESS;
+
+    KeInitializeSpinLock(&gThreadDesktopLock);
 
     /* Allocate memory for the event structure */
     gpDesktopThreadStartedEvent = ExAllocatePoolWithTag(NonPagedPool,
@@ -4164,11 +4393,14 @@ NtUserCloseDesktop(HDESK hDesktop)
     PDESKTOP pdesk;
     NTSTATUS Status;
     BOOL Ret = FALSE;
+    LONG cThreads;
 
     TRACE("NtUserCloseDesktop(0x%p) called\n", hDesktop);
     UserEnterExclusive();
 
-    if (hDesktop == gptiCurrent->hdesk || hDesktop == gptiCurrent->ppi->hdeskStartup)
+    /* Also the thread desktop of any other thread of the process */
+    cThreads = IntThreadDesktopHandleThreads(gptiCurrent->ppi, hDesktop);
+    if (hDesktop == gptiCurrent->hdesk || hDesktop == gptiCurrent->ppi->hdeskStartup || cThreads > 0)
     {
         ERR("Attempted to close thread desktop\n");
         EngSetLastError(ERROR_BUSY);
@@ -4184,10 +4416,17 @@ NtUserCloseDesktop(HDESK hDesktop)
 
     ObDereferenceObject(pdesk);
 
+    /* The desktop of threads that have ended: only CloseDesktop closes it (IntDesktopOkToClose) */
+    if (cThreads == 0)
+        IntRemoveThreadDesktopHandle(gptiCurrent->ppi, hDesktop, FALSE);
+
     Status = ObCloseHandle(hDesktop, UserMode);
     if (!NT_SUCCESS(Status))
     {
         ERR("Failed to close desktop handle 0x%p\n", hDesktop);
+        /* Still not closable but through CloseDesktop; the entry was just freed, so adding it cannot grow */
+        if (cThreads == 0 && NT_SUCCESS(IntAddThreadDesktopHandle(gptiCurrent->ppi, hDesktop)))
+            IntRemoveThreadDesktopHandle(gptiCurrent->ppi, hDesktop, TRUE);
         SetLastNtError(Status);
         goto Exit; // Return FALSE
     }
@@ -4856,8 +5095,13 @@ IntSetThreadDesktop(IN HDESK hDesktop,
         {
             /* The thread stays on its desktop, but the handle it is given is the one it has from
                now on: its access is what hooks check (DESKTOP_HOOKCONTROL) */
-            pti->hdesk = hDesktop;
+            Status = IntSetThreadDesktopHandle(pti, hDesktop);
             ObDereferenceObject(pdesk);
+            if (!NT_SUCCESS(Status))
+            {
+                SetLastNtError(Status);
+                return FALSE;
+            }
             return TRUE;
         }
     }
@@ -4919,6 +5163,17 @@ IntSetThreadDesktop(IN HDESK hDesktop,
             EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
             return FALSE;
         }
+
+        /* The handle cannot be closed from now on (IntDesktopOkToClose) */
+        Status = IntAddThreadDesktopHandle(pti->ppi, hDesktop);
+        if (!NT_SUCCESS(Status))
+        {
+            DesktopHeapFree(pdesk, pctiNew);
+            IntUnmapDesktopView(pdesk, PsGetCurrentProcess(), pti->ppi);
+            ObDereferenceObject(pdesk);
+            SetLastNtError(Status);
+            return FALSE;
+        }
     }
 
     /*
@@ -4962,6 +5217,7 @@ IntSetThreadDesktop(IN HDESK hDesktop,
             ERR("Failed to move process classes to shared heap!\n");
             if (pdesk)
             {
+                IntRemoveThreadDesktopHandle(pti->ppi, hDesktop, FALSE);
                 DesktopHeapFree(pdesk, pctiNew);
                 IntUnmapDesktopView(pdesk, PsGetCurrentProcess(), pti->ppi);
                 ObDereferenceObject(pdesk);
@@ -4975,6 +5231,10 @@ IntSetThreadDesktop(IN HDESK hDesktop,
         pctiOld = pti->pcti;
     else
         pctiOld = NULL;
+
+    /* The handle the thread leaves can be closed again; at thread exit only through CloseDesktop */
+    if (pti->hdesk != NULL)
+        IntRemoveThreadDesktopHandle(pti->ppi, pti->hdesk, (pti->TIF_flags & TIF_INCLEANUP) != 0);
 
     /* do the switch */
     if (pdesk != NULL)

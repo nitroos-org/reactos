@@ -65,6 +65,7 @@ list(APPEND SOURCE
     EditGetLineGuard.c
     EditInk.c
     desktop.c
+    DesktopAttachAccess.c
     DesktopHeapNonInteractive.c
     DesktopOtherThreadApis.c
     ClipboardCopyLifetime.c
