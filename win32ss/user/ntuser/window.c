@@ -2190,7 +2190,29 @@ IntFixWindowCoordinates(CREATESTRUCTW* Cs, PWND ParentWindow, DWORD* dwShowMode)
 #undef IS_DEFAULT
 }
 
-/* Allocates and initializes a window */
+/* A window that IntCreateWindow made but could not finish. The window holds a reference on its class of its own
+   (taken where it got the pointer), co_UserFreeWindow gives that back, and the reference that the caller passed stays
+   with the caller. A window that never was visible did not count in cVisWindows, which co_UserFreeWindow takes it
+   out of. The window can have been ended by its own thread in a callout of the creation: then the free is done
+   (class given back, pointer cleared, counts settled) and only the reference of the creation is left. The reference
+   of the creation goes last, and the last error stays. */
+static VOID
+IntAbandonNewWindow(PWND pWnd, PTHREADINFO pti)
+{
+   DWORD dwError = EngGetLastError();
+
+   if (!(pWnd->state2 & WNDS2_INDESTROY))
+   {
+      pWnd->head.pti->cVisWindows++;
+      co_UserFreeWindow(pWnd, pti->ppi, pti, FALSE);
+   }
+   UserDereferenceObject(pWnd);
+   /* the error of the failure stays */
+   EngSetLastError(dwError);
+}
+
+/* Allocates and initializes a window. When it fails the window is gone, the reference on the class that the caller
+   passed is still the caller's to give back; when it works the window holds that reference. */
 PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
                               PLARGE_STRING WindowName,
                               PCLS Class,
@@ -2285,6 +2307,8 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
        }
    }
    pWnd->pcls = Class;
+   /* the window has its own reference on the class from here on, whatever happens in the callouts below */
+   IntReferenceClassAgain(Class);
    pWnd->hModule = Cs->hInstance;
    pWnd->style = Cs->style & ~WS_VISIBLE;
    pWnd->ExStyle = Cs->dwExStyle;
@@ -2304,6 +2328,9 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
    }
 
    InitializeListHead(&pWnd->ThreadListEntry);
+   /* the list of properties is needed by the free of the window from the first callout on */
+   InitializeListHead(&pWnd->PropListHead);
+   pWnd->PropListItems = 0;
    pWnd->head.pti->cWindows++;
 
    if (Class->spicn && !Class->spicnSm)
@@ -2348,6 +2375,13 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
                Class->CSF_flags |= CSF_CACHEDSMICON;
            }
        }
+   }
+
+   /* The copies of the icon are callouts: the window can have been ended in them */
+   if (pWnd->state2 & WNDS2_INDESTROY)
+   {
+      EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+      goto Error;
    }
 
    if (pWnd->pcls->CSF_flags & CSF_SERVERSIDEPROC)
@@ -2455,9 +2489,6 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
       }
    }
 
-   InitializeListHead(&pWnd->PropListHead);
-   pWnd->PropListItems = 0;
-
    if ( WindowName->Buffer != NULL && WindowName->Length > 0 )
    {
       pWnd->strName.Buffer = DesktopHeapAlloc(pWnd->head.rpdesk,
@@ -2521,6 +2552,12 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
              RtlInitUnicodeString( &MenuName, pWnd->pcls->lpszMenuName);
           }
           hMenu = co_IntCallLoadMenu( pWnd->pcls->hModule, &MenuName);
+          /* a callout: the window can have been ended in it (the menu loaded stays with the process) */
+          if (pWnd->state2 & WNDS2_INDESTROY)
+          {
+             EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+             goto Error;
+          }
           if (hMenu) IntSetMenu(pWnd, hMenu, &MenuChanged);
       }
    }
@@ -2569,6 +2606,9 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
       DceAllocDCE(pWnd, DCE_WINDOW_DC);
    }
 
+   /* The window took its own reference on the class: the one that the caller passed is not needed any more */
+   IntDereferenceClass(Class, pWnd->head.pti->pDeskInfo, pWnd->head.pti->ppi);
+
    return pWnd;
 
 AllocError:
@@ -2578,7 +2618,7 @@ AllocError:
       SetLastNtError(STATUS_INSUFFICIENT_RESOURCES);
 Error:
    if(pWnd)
-      UserDereferenceObject(pWnd);
+      IntAbandonNewWindow(pWnd, pti);
    return NULL;
 }
 
