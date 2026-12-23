@@ -3471,12 +3471,23 @@ IntFillTMStyle(TEXTMETRICW *TM, PFONTGDI FontGDI, const LOGFONTW *plf)
     TM->tmStruckOut = (plf && plf->lfStrikeOut) ? 0xFF : 0;
 }
 
+/* The table 'maxp' has version 1.0 in a font with TrueType outlines, and 0.5 in one with CFF outlines */
+static BOOL
+IntHasTrueTypeOutlines(
+    _In_ FT_Face Face)
+{
+    TT_MaxProfile *pMaxp = FT_Get_Sfnt_Table(Face, FT_SFNT_MAXP);
+
+    return pMaxp && pMaxp->version == 0x10000;
+}
+
 static void FASTCALL
 FillTM(TEXTMETRICW *TM, PFONTGDI FontGDI,
        TT_OS2 *pOS2, TT_HoriHeader *pHori,
        FT_WinFNT_HeaderRec *pFNT, const LOGFONTW *plf)
 {
     FT_Fixed XScale, YScale;
+    FT_Pos MaxWidth;
     int Ascent, Descent;
     FT_Face Face = FontGDI->SharedFace->Face;
 
@@ -3542,8 +3553,13 @@ FillTM(TEXTMETRICW *TM, PFONTGDI FontGDI,
     if (TM->tmAveCharWidth == 0)
         TM->tmAveCharWidth = 1;
 
-    /* Correct forumla to get the maxcharwidth from unicode and ansi font */
-    TM->tmMaxCharWidth = (FT_MulFix(Face->max_advance_width, XScale) + 32) >> 6;
+    /* With TrueType outlines the width of the font's bounding box, otherwise the widest advance (Windows 10). A font can
+     * have an empty or an inverted box: then the widest advance too. It is at least one pixel, as window layouts are
+     * computed from it. */
+    MaxWidth = IntHasTrueTypeOutlines(Face) ? Face->bbox.xMax - Face->bbox.xMin : 0;
+    if (MaxWidth <= 0)
+        MaxWidth = Face->max_advance_width;
+    TM->tmMaxCharWidth = max((FT_MulFix(MaxWidth, XScale) + 32) >> 6, 1);
 
     /* Emulated bold is one pixel wider (Windows 10: tmAveCharWidth and tmMaxCharWidth + 1) */
     if (EMU_FLAGS(FontGDI, plf) & EMU_BOLD_FLAG)
@@ -3768,6 +3784,7 @@ IntGetOutlineTextMetrics(PFONTGDI FontGDI,
     TT_OS2 *pOS2;
     TT_HoriHeader *pHori;
     TT_Postscript *pPost;
+    TT_Header *pHead;
     FT_Fixed XScale, YScale;
     FT_WinFNT_HeaderRec WinFNT;
     FT_Error Error;
@@ -3830,6 +3847,7 @@ IntGetOutlineTextMetrics(PFONTGDI FontGDI,
     pOS2 = FT_Get_Sfnt_Table(Face, FT_SFNT_OS2);
     pHori = FT_Get_Sfnt_Table(Face, FT_SFNT_HHEA);
     pPost = FT_Get_Sfnt_Table(Face, FT_SFNT_POST); /* We can live with this failing */
+    pHead = FT_Get_Sfnt_Table(Face, FT_SFNT_HEAD); /* and with this */
     Error = FT_Get_WinFNT_Header(Face, &WinFNT);
 
     if (pOS2 == NULL && Error)
@@ -3878,18 +3896,27 @@ IntGetOutlineTextMetrics(PFONTGDI FontGDI,
 #define SCALE_Y(value)  ((FT_MulFix((value), YScale) + 32) >> 6)
 
     Otm->otmAscent = SCALE_Y(pOS2->sTypoAscender);
-    Otm->otmDescent = SCALE_Y(pOS2->sTypoDescender);
+    Otm->otmDescent = -SCALE_Y(-pOS2->sTypoDescender); /* below the baseline, a half rounds away from it */
     Otm->otmLineGap = SCALE_Y(pOS2->sTypoLineGap);
-    Otm->otmsCapEmHeight = SCALE_Y(pOS2->sCapHeight);
-    Otm->otmsXHeight = SCALE_Y(pOS2->sxHeight);
+    /* With TrueType outlines, Windows 10 answers a half and a quarter of the em, whatever the OS/2 table says */
+    if (IntHasTrueTypeOutlines(Face))
+    {
+        Otm->otmsCapEmHeight = SCALE_Y(Face->units_per_EM / 2);
+        Otm->otmsXHeight = SCALE_Y(Face->units_per_EM / 4);
+    }
+    else
+    {
+        Otm->otmsCapEmHeight = SCALE_Y(pOS2->sCapHeight);
+        Otm->otmsXHeight = SCALE_Y(pOS2->sxHeight);
+    }
     Otm->otmrcFontBox.left = SCALE_X(Face->bbox.xMin);
     Otm->otmrcFontBox.right = SCALE_X(Face->bbox.xMax);
     Otm->otmrcFontBox.top = SCALE_Y(Face->bbox.yMax);
     Otm->otmrcFontBox.bottom = SCALE_Y(Face->bbox.yMin);
     Otm->otmMacAscent = Otm->otmTextMetrics.tmAscent;
     Otm->otmMacDescent = -Otm->otmTextMetrics.tmDescent;
-    Otm->otmMacLineGap = Otm->otmLineGap;
-    Otm->otmusMinimumPPEM = 0; /* TT Header */
+    Otm->otmMacLineGap = pHori ? max(SCALE_Y(pHori->Line_Gap), 0) : 0;
+    Otm->otmusMinimumPPEM = pHead ? pHead->Lowest_Rec_PPEM : 0;
     Otm->otmptSubscriptSize.x = SCALE_X(pOS2->ySubscriptXSize);
     Otm->otmptSubscriptSize.y = SCALE_Y(pOS2->ySubscriptYSize);
     Otm->otmptSubscriptOffset.x = SCALE_X(pOS2->ySubscriptXOffset);
@@ -9309,6 +9336,13 @@ GreGetCharABCWidthsW(
 
                 lsb = left >> 6;
                 bbx = (right - left) >> 6;
+
+                /* A glyph without an outline, such as a space, has a box of one pixel at its origin */
+                if (face->glyph->format == FT_GLYPH_FORMAT_OUTLINE && face->glyph->outline.n_points == 0)
+                {
+                    lsb = 0;
+                    bbx = 1;
+                }
 
                 pAbc->bValid = TRUE;
                 pAbc->Face = face;
