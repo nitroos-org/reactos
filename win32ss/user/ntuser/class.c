@@ -844,6 +844,14 @@ IntProcessHasThreadOnDesktop(IN PPROCESSINFO pi,
     return FALSE;
 }
 
+/* One more reference of a window on a class that already has at least one */
+VOID
+IntReferenceClassAgain(IN OUT PCLS Class)
+{
+    ASSERT(Class->cWndReferenceCount >= 1);
+    Class->cWndReferenceCount++;
+}
+
 VOID
 IntDereferenceClass(IN OUT PCLS Class,
                     IN PDESKTOPINFO Desktop,

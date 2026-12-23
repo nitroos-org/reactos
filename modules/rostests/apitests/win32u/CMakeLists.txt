@@ -113,6 +113,7 @@ list(APPEND SOURCE
     ntuser/NtUserCallNextHookZero.c
     ntuser/NtUserToUnicodeEx.c
     ntuser/NtUserUpdatePerUserSystemParameters.c
+    ntuser/NtUserUmWindow.c
 
     #osver.c
     )
