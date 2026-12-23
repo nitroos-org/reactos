@@ -114,6 +114,7 @@ list(APPEND SOURCE
     LineDashDirection.c
     LineHugeCoords.c
     LineToMetafileDC.c
+    MappedTextCompatible.c
     MaskBlt.c
     NtGdiAddFontResource.c
     OffsetClipRgn.c
