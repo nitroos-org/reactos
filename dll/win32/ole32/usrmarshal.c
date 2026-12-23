@@ -2116,8 +2116,11 @@ HRESULT CALLBACK IOleInPlaceActiveObject_ResizeBorder_Proxy(
     IOleInPlaceUIWindow *pUIWindow,
     BOOL fFrameWindow)
 {
-    FIXME(":stub\n");
-    return E_NOTIMPL;
+    TRACE("(%p, %s, %p, %d)\n", This, wine_dbgstr_rect(prcBorder), pUIWindow, fFrameWindow);
+    /* The object negotiates its border space with this window: it gets the interface of a frame for the frame */
+    return IOleInPlaceActiveObject_RemoteResizeBorder_Proxy(This, prcBorder,
+                                                            fFrameWindow ? &IID_IOleInPlaceFrame : &IID_IOleInPlaceUIWindow,
+                                                            pUIWindow, fFrameWindow);
 }
 
 HRESULT __RPC_STUB IOleInPlaceActiveObject_ResizeBorder_Stub(
@@ -2127,8 +2130,25 @@ HRESULT __RPC_STUB IOleInPlaceActiveObject_ResizeBorder_Stub(
     IOleInPlaceUIWindow *pUIWindow,
     BOOL fFrameWindow)
 {
-    FIXME(":stub\n");
-    return E_NOTIMPL;
+    IOleInPlaceUIWindow *window = NULL;
+    HRESULT hr;
+
+    TRACE("(%p, %s, %s, %p, %d)\n", This, wine_dbgstr_rect(prcBorder), debugstr_guid(riid), pUIWindow, fFrameWindow);
+
+    /* The caller chose riid, and pUIWindow is an interface of that type: only what the window itself gives as
+       IOleInPlaceUIWindow is passed on to the object */
+    if (pUIWindow)
+    {
+        hr = IUnknown_QueryInterface((IUnknown *)pUIWindow, &IID_IOleInPlaceUIWindow, (void **)&window);
+        if (FAILED(hr))
+            return hr;
+    }
+
+    hr = IOleInPlaceActiveObject_ResizeBorder(This, prcBorder, window, fFrameWindow);
+
+    if (window)
+        IOleInPlaceUIWindow_Release(window);
+    return hr;
 }
 
 HRESULT CALLBACK IOleCache2_UpdateCache_Proxy(
