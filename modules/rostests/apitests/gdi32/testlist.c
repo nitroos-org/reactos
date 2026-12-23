@@ -6,6 +6,7 @@ extern void func_AddFontMemResourceEx(void);
 extern void func_AddFontResource(void);
 extern void func_AddFontResourceEx(void);
 extern void func_ArcFullSweep(void);
+extern void func_AngleArcPixels(void);
 extern void func_ArcHugeBox(void);
 extern void func_BeginPath(void);
 extern void func_BezierExtremeCoords(void);
@@ -177,6 +178,7 @@ const struct test winetest_testlist[] =
     { "AddFontResource", func_AddFontResource },
     { "AddFontResourceEx", func_AddFontResourceEx },
     { "ArcFullSweep", func_ArcFullSweep },
+    { "AngleArcPixels", func_AngleArcPixels },
     { "ArcHugeBox", func_ArcHugeBox },
     { "BeginPath", func_BeginPath },
     { "BezierExtremeCoords", func_BezierExtremeCoords },
