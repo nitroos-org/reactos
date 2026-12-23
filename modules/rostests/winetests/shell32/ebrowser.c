@@ -580,7 +580,10 @@ static void test_QueryInterface(void)
     test_qinterface(IID_ICommDlgBrowser, S_OK);
     test_qinterface(IID_ICommDlgBrowser2, S_OK);
     test_qinterface(IID_ICommDlgBrowser3, S_OK);
-    todo_wine test_qinterface(IID_IServiceProvider, S_OK);
+#ifndef __REACTOS__
+    todo_wine
+#endif
+    test_qinterface(IID_IServiceProvider, S_OK);
     test_qinterface(IID_IObjectWithSite, S_OK);
     todo_wine test_qinterface(IID_IConnectionPointContainer, S_OK);
     test_qinterface(IID_IOleObject, E_NOINTERFACE);
