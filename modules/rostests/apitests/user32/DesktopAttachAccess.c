@@ -9,7 +9,8 @@
  * - a top-level window is made only with DESKTOP_CREATEWINDOW on the thread's desktop handle (else
  *   ERROR_ACCESS_DENIED);
  * - CreateDesktop of an existing desktop gives exactly the access asked for, also where OpenDesktop is refused;
- * - EnumDesktopWindows with a desktop handle needs DESKTOP_READOBJECTS (else ERROR_ACCESS_DENIED).
+ * - EnumDesktopWindows with a desktop handle needs DESKTOP_READOBJECTS (else ERROR_ACCESS_DENIED);
+ * - EnumDesktops needs WINSTA_ENUMDESKTOPS on the window station handle (else ERROR_ACCESS_DENIED).
  * Only desktops of this test are used, and they are closed at the end.
  */
 
@@ -326,6 +327,48 @@ static void TestEnumDesktopWindows(void)
         DestroyWindow(hwnd);
 }
 
+static BOOL CALLBACK CountDesktop(LPSTR Name, LPARAM lParam)
+{
+    (*(int *)lParam)++;
+    return TRUE;
+}
+
+/* EnumDesktops through duplicates of the process window station: it needs WINSTA_ENUMDESKTOPS */
+static void TestEnumDesktops(void)
+{
+    static const struct { DWORD Access; BOOL Ok; } Cases[] =
+    {
+        { 0, FALSE },
+        { READ_CONTROL, FALSE },
+        { WINSTA_ENUMDESKTOPS, TRUE },
+    };
+    HWINSTA Station = GetProcessWindowStation();
+    HANDLE h;
+    unsigned i;
+    BOOL r;
+    DWORD e;
+    int n;
+
+    for (i = 0; i < _countof(Cases); i++)
+    {
+        h = NULL;
+        ok(DuplicateHandle(GetCurrentProcess(), Station, GetCurrentProcess(), &h, Cases[i].Access, FALSE, 0),
+           "access 0x%lx: DuplicateHandle failed (%lu)\n", Cases[i].Access, GetLastError());
+        if (!h)
+            continue;
+        n = 0;
+        SetLastError(0xdeadbeef);
+        r = EnumDesktopsA((HWINSTA)h, CountDesktop, (LPARAM)&n);
+        e = GetLastError();
+        ok(r == Cases[i].Ok, "access 0x%lx: EnumDesktops returned %d (%lu), %d desktops\n", Cases[i].Access, r, e, n);
+        if (Cases[i].Ok)
+            ok(n > 0, "access 0x%lx: no desktop listed\n", Cases[i].Access);
+        else
+            ok(n == 0 && e == ERROR_ACCESS_DENIED, "access 0x%lx: %d desktops, error %lu\n", Cases[i].Access, n, e);
+        CloseWindowStation((HWINSTA)h);
+    }
+}
+
 START_TEST(DesktopAttachAccess)
 {
     if (!GetUserSid())
@@ -337,4 +380,5 @@ START_TEST(DesktopAttachAccess)
     TestReusedHandle();
     TestCreateExisting();
     TestEnumDesktopWindows();
+    TestEnumDesktops();
 }
