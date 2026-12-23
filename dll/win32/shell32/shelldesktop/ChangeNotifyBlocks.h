@@ -28,7 +28,11 @@ GetSharedBlockSize(LPCVOID pData)
         return 0;
     cbMapped -= sizeof(DWORD);
 
-    DWORD cbHeader = *(const DWORD *)pView;
+    // The section can be one that another process chose (a file that can shrink under the view): an in-page error must
+    // not be raised here, so the reads go through the system, which reports it as a failure
+    DWORD cbHeader;
+    if (!ReadProcessMemory(GetCurrentProcess(), pView, &cbHeader, sizeof(cbHeader), NULL))
+        return 0;
     return (cbHeader < cbMapped) ? cbHeader : (DWORD)min(cbMapped, (SIZE_T)MAXDWORD);
 }
 
@@ -65,7 +69,11 @@ CopySharedBlock(LPCVOID pData, DWORD cbMin, DWORD *pcb)
     LPVOID pCopy = SHAlloc(cb);
     if (pCopy)
     {
-        CopyMemory(pCopy, pData, cb);
+        if (!ReadProcessMemory(GetCurrentProcess(), pData, pCopy, cb, NULL))
+        {
+            SHFree(pCopy);
+            return NULL;
+        }
         *pcb = cb;
     }
     return pCopy;
@@ -85,4 +93,3 @@ IsTicketValid(const DELITICKET *pTicket, DWORD cb)
         return FALSE;
     return TRUE;
 }
-
