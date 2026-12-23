@@ -989,8 +989,8 @@ cleanup:
         /* Restore default system parameters */
         UpdatePerUserSystemParameters(0, FALSE);
 
-        // TODO: Remove session access to window station
-        // (revert what security.c!AllowAccessOnSession() does).
+        /* The window station and the desktop are no longer this logon's */
+        RevokeAccessOnSession(Session);
         SetWindowStationUser(Session->InteractiveWindowStation,
                              &LuidNone, NULL, 0);
 
@@ -1553,8 +1553,8 @@ HandleLogoff(
     /* Restore default system parameters */
     UpdatePerUserSystemParameters(0, FALSE);
 
-    // TODO: Remove session access to window station
-    // (revert what security.c!AllowAccessOnSession() does).
+    /* The window station and the desktop are no longer this logon's */
+    RevokeAccessOnSession(Session);
 
     /* The session's named objects are no longer this logon's */
     WlSetSessionNamespaceAccess(Session->UserToken, FALSE);
