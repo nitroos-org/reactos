@@ -952,8 +952,10 @@ InitThreadCallback(PETHREAD Thread)
             goto error;
         }
 
-        /* Validate the new desktop */
-        Status = IntValidateDesktopHandle(hDesk, UserMode, 0, &pdesk);
+        /* Validate the new desktop. A process connects to its startup desktop only with read access to its objects: the
+           desktop heap that it gets mapped shows all of them. The holder of less than that, such as an administrator on the
+           Winlogon desktop, gets no thread on it */
+        Status = IntValidateDesktopHandle(hDesk, UserMode, DESKTOP_READOBJECTS, &pdesk);
         if (!NT_SUCCESS(Status))
         {
             ERR_CH(UserThread, "Failed to validate initial desktop handle\n");
