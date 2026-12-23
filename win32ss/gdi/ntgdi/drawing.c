@@ -1865,7 +1865,11 @@ IntDrawArc( PDC dc,
    to TE_MAXBOX pixels. */
 #define TE_U            16
 #define TE_KAPPA40      607243504282LL      /* floor(4/3 * (sqrt(2) - 1) * 2^40) */
-#define TE_FLAT4        44                  /* flat: 4 * (largest second difference of the control points) <= 44 / 16 pixel */
+/* flat: 4 * (largest second difference of the control points) <= TE_FLAT_NUM / TE_FLAT_DEN / 16 pixel. The thresholds above 42.62
+   and up to 42.68 reproduce every shape measured on Windows (46 of 46); 44, the value before the shapes of 60 and 61 pixels were
+   measured, and 42.5 drew some of them differently. The middle of the range is used. */
+#define TE_FLAT_NUM     128
+#define TE_FLAT_DEN     3
 #define TE_MAXDEPTH     10
 #define TE_MAXBOX       16384
 #define TE_MINBOX       8
@@ -2022,7 +2026,7 @@ static BOOLEAN TE_Curve(const TE_CURVE *c, int level, const TE_CLIP *clip, TE_PI
     t = TE_Abs(c->y[0] - 2 * c->y[1] + c->y[2]); if (t > m) m = t;
     t = TE_Abs(c->y[1] - 2 * c->y[2] + c->y[3]); if (t > m) m = t;
 
-    if (level >= TE_MAXDEPTH || 4 * m <= (LONGLONG)TE_FLAT4 * scale)
+    if (level >= TE_MAXDEPTH || 4 * m * TE_FLAT_DEN <= (LONGLONG)TE_FLAT_NUM * scale)
     {
         TE_PT a, b;
         a.x = TE_Round(c->x[0], 3 * level); a.y = TE_Round(c->y[0], 3 * level);
