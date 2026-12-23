@@ -93,6 +93,121 @@ GetSetDIBits(HDC hdc, HBITMAP hbm, PDWORD pBits)
     ok(pBits[7] == 0x00998877, "SetDIBits wrote %08lx\n", pBits[7]);
 }
 
+/* A section of the paging file, or of a temporary file, of Size bytes */
+static
+HANDLE
+MakeSection(BOOL FileBacked, DWORD Size)
+{
+    HANDLE hFile = INVALID_HANDLE_VALUE, hMap;
+    char Path[MAX_PATH], Name[MAX_PATH];
+
+    if (FileBacked)
+    {
+        GetTempPathA(sizeof(Path), Path);
+        GetTempFileNameA(Path, "dsl", 0, Name);
+        hFile = CreateFileA(Name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+        ok(hFile != INVALID_HANDLE_VALUE, "CreateFile failed with %lu\n", GetLastError());
+        if (hFile == INVALID_HANDLE_VALUE)
+            return NULL;
+    }
+    hMap = CreateFileMappingA(hFile, NULL, PAGE_READWRITE, 0, Size, NULL);
+    ok(hMap != NULL, "CreateFileMapping failed with %lu\n", GetLastError());
+    /* The mapping keeps the file */
+    if (hFile != INVALID_HANDLE_VALUE)
+        CloseHandle(hFile);
+    return hMap;
+}
+
+/*
+ * A DIB section on a section, as programs use one: the program writes the bits, drawing reaches them, and a view of its
+ * own of the same section shows the same data; after DeleteObject the bitmap's view is gone, the program's view keeps
+ * the data and unmaps normally. Measured on Windows 10 19045 for both kinds of section: the bitmap has a view of its
+ * own, drawing shows through the program's view, the view is free after DeleteObject, the program's view keeps the data
+ */
+static
+void
+SectionViews(HDC hdcMem, BOOL FileBacked, DWORD dwOffset)
+{
+    const char *Name = FileBacked ? "file section" : "paging file section";
+    HANDLE hMap = MakeSection(FileBacked, 0x40000);
+    PDWORD pBits, pOwn;
+    HBITMAP hbm;
+    MEMORY_BASIC_INFORMATION mbi;
+    DWORD i;
+
+    if (!hMap)
+        return;
+    pOwn = MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    ok(pOwn != NULL, "%s: MapViewOfFile failed with %lu\n", Name, GetLastError());
+    hbm = MakeDib(NULL, hMap, dwOffset, &pBits);
+    ok(hbm != NULL && pBits != NULL, "%s: CreateDIBSection at 0x%lx failed with %lu\n", Name, dwOffset, GetLastError());
+    if (hbm && pBits && pOwn)
+    {
+        ok(VirtualQuery(pBits, &mbi, sizeof(mbi)) == sizeof(mbi), "%s: VirtualQuery failed\n", Name);
+        ok(mbi.Type == MEM_MAPPED && mbi.State == MEM_COMMIT && mbi.Protect == PAGE_READWRITE,
+           "%s: the bits are type %lx, state %lx, protection %lx\n", Name, mbi.Type, mbi.State, mbi.Protect);
+        ok((ULONG_PTR)pBits - (ULONG_PTR)mbi.AllocationBase == (dwOffset & 0xFFFF),
+           "%s: the bits are at %p in a view at %p\n", Name, pBits, mbi.AllocationBase);
+        ok(mbi.AllocationBase != (PVOID)pOwn, "%s: the bitmap uses the program's own view\n", Name);
+
+        DrawAndRead(hdcMem, hbm, pBits, Name);
+        ok(pOwn[dwOffset / 4 + DIB_CX + 1] == 0x00102030, "%s: the program's view has %08lx after FillRect\n", Name,
+           pOwn[dwOffset / 4 + DIB_CX + 1]);
+        ok(pOwn[dwOffset / 4 + 2 * DIB_CX + 3] == 0x00010203, "%s: the program's view has %08lx after SetPixel\n", Name,
+           pOwn[dwOffset / 4 + 2 * DIB_CX + 3]);
+
+        /* Written through the program's view, seen by drawing */
+        pOwn[dwOffset / 4 + 4] = 0x00332211;
+        {
+            HGDIOBJ hOld = SelectObject(hdcMem, hbm);
+            COLORREF c = GetPixel(hdcMem, 4, 0);
+            ok(c == RGB(0x33, 0x22, 0x11), "%s: GetPixel gives %06lx after a write through the program's view\n", Name, c);
+            SelectObject(hdcMem, hOld);
+        }
+
+        ok(DeleteObject(hbm), "%s: DeleteObject failed\n", Name);
+        hbm = NULL;
+        ok(VirtualQuery(pBits, &mbi, sizeof(mbi)) == sizeof(mbi), "%s: VirtualQuery failed\n", Name);
+        ok(mbi.State == MEM_FREE, "%s: the bitmap's view is still there after DeleteObject (state %lx)\n", Name,
+           mbi.State);
+        ok(pOwn[dwOffset / 4 + 2 * DIB_CX + 3] == 0x00010203, "%s: the program's view has %08lx after DeleteObject\n",
+           Name, pOwn[dwOffset / 4 + 2 * DIB_CX + 3]);
+    }
+    if (hbm)
+        DeleteObject(hbm);
+
+    /* Several on one section, deleted in another order than made */
+    {
+        HBITMAP ahbm[8];
+        PDWORD apBits[8];
+
+        for (i = 0; i < 8; i++)
+        {
+            ahbm[i] = MakeDib(NULL, hMap, i * 0x2000, &apBits[i]);
+            ok(ahbm[i] != NULL && apBits[i] != NULL, "%s: DIB section %lu failed\n", Name, i);
+            if (apBits[i])
+                apBits[i][0] = i;
+        }
+        for (i = 0; i < 8; i++)
+        {
+            if (pOwn && apBits[i])
+                ok(pOwn[i * 0x2000 / 4] == i, "%s: the program's view has %08lx for DIB section %lu\n", Name,
+                   pOwn[i * 0x2000 / 4], i);
+        }
+        for (i = 0; i < 8; i++)
+        {
+            DWORD j = (i * 5) % 8;
+            if (ahbm[j])
+                ok(DeleteObject(ahbm[j]), "%s: DeleteObject %lu failed\n", Name, j);
+        }
+    }
+
+    if (pOwn)
+        ok(UnmapViewOfFile(pOwn), "%s: UnmapViewOfFile of the program's view failed with %lu\n", Name, GetLastError());
+    CloseHandle(hMap);
+}
+
 /* One DIB section into another, both ways */
 static
 void
@@ -215,8 +330,26 @@ Child(void)
             Made++;
         }
     }
+
+    /* and with DIB sections on a section of the paging file */
+    {
+        HANDLE hMap = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x40000, NULL);
+
+        for (i = 0; hMap && (i < 10); i++)
+        {
+            hbm = MakeDib(hdc, hMap, i * 0x4000, &pBits);
+            if (hbm && pBits)
+            {
+                HGDIOBJ hOld = SelectObject(hdcMem, hbm);
+                PatBlt(hdcMem, 0, 0, DIB_CX, DIB_CY, WHITENESS);
+                SelectObject(hdcMem, hOld);
+                Made++;
+            }
+        }
+    }
+
     /* no DeleteObject: the process ends with the bitmaps and their bits */
-    return (Made == 100) ? 0 : 1;
+    return (Made == 110) ? 0 : 1;
 }
 
 START_TEST(DIBSectionLifetime)
@@ -260,6 +393,11 @@ START_TEST(DIBSectionLifetime)
         }
         CloseHandle(hMap);
     }
+
+    /* Section views next to the program's own view */
+    SectionViews(hdcMem, FALSE, 0x1000);
+    SectionViews(hdcMem, TRUE, 0x1000);
+    SectionViews(hdcMem, FALSE, 0x10040);
 
     BlitBetween(hdc);
 

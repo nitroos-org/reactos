@@ -960,12 +960,14 @@ MiPreservePlaceholder(
     if (Attached) KeUnstackDetachProcess(&ApcState);
 }
 
-/* Flags: MEM_PRESERVE_PLACEHOLDER turns a view that replaced a placeholder back into one */
+/* Flags: MEM_PRESERVE_PLACEHOLDER turns a view that replaced a placeholder back into one. SecureHandle: the secured range
+   of MmUnmapSecuredView, the only one that does not keep the view mapped */
 static
 NTSTATUS
 MiUnmapViewOfSection(IN PEPROCESS Process,
                      IN PVOID BaseAddress,
-                     IN ULONG Flags)
+                     IN ULONG Flags,
+                     IN PVOID SecureHandle OPTIONAL)
 {
     BOOLEAN Attached = FALSE;
     KAPC_STATE ApcState;
@@ -1015,6 +1017,15 @@ MiUnmapViewOfSection(IN PEPROCESS Process,
     }
     StartingAddress = Vad->StartingVpn << PAGE_SHIFT;
     EndingAddress = (Vad->EndingVpn << PAGE_SHIFT) | (PAGE_SIZE - 1);
+
+    /* A view a secured range lies in stays mapped (Windows 10 19045, measured for the view of a DIB section:
+       STATUS_INVALID_PAGE_PROTECTION), for the process and for anyone with a handle to it */
+    Status = MiCheckSecuredUnmap(Process, Vad, SecureHandle);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT("Unmap of a view with a secured range refused (base %p)\n", (PVOID)StartingAddress);
+        goto FailUnlocked;
+    }
 
     /* Check for RosMm memory area */
     if (MI_IS_MEMORY_AREA_VAD(Vad))
@@ -3473,7 +3484,18 @@ NTAPI
 MmUnmapViewOfSection(IN PEPROCESS Process,
                      IN PVOID BaseAddress)
 {
-    return MiUnmapViewOfSection(Process, BaseAddress, 0);
+    return MiUnmapViewOfSection(Process, BaseAddress, 0, NULL);
+}
+
+/* MmUnmapSecuredView (secure.c): unmaps the view at BaseAddress if it is the one the secured range was secured in */
+NTSTATUS
+NTAPI
+MiUnmapSecuredViewOfSection(
+    _In_ PEPROCESS Process,
+    _In_ PVOID BaseAddress,
+    _In_ PVOID SecureHandle)
+{
+    return MiUnmapViewOfSection(Process, BaseAddress, 0, SecureHandle);
 }
 
 /*
@@ -4430,7 +4452,7 @@ NtUnmapViewOfSectionEx(
     if (!NT_SUCCESS(Status)) return Status;
 
     /* The transient boost is a scheduling hint: there is nothing to boost here */
-    Status = MiUnmapViewOfSection(Process, BaseAddress, Flags & MEM_PRESERVE_PLACEHOLDER);
+    Status = MiUnmapViewOfSection(Process, BaseAddress, Flags & MEM_PRESERVE_PLACEHOLDER, NULL);
 
     ObDereferenceObject(Process);
     return Status;
@@ -4462,7 +4484,7 @@ NtUnmapViewOfSection(IN HANDLE ProcessHandle,
     if (!NT_SUCCESS(Status)) return Status;
 
     /* Unmap the view */
-    Status = MiUnmapViewOfSection(Process, BaseAddress, 0);
+    Status = MiUnmapViewOfSection(Process, BaseAddress, 0, NULL);
 
     /* Dereference the process and return status */
     ObDereferenceObject(Process);

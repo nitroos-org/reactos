@@ -26,8 +26,10 @@
  * address space teardown (MmCleanProcessAddressSpace) takes every entry off the list first, and unsecuring such an
  * entry only frees it.
  *
- * In this version a range must lie in one private ARM3 VAD (memory of NtAllocateVirtualMemory). Views of
- * sections are refused; they come with the checks in the section view paths.
+ * A range lies in one private ARM3 VAD (memory of NtAllocateVirtualMemory) or in one view of a data section (an ARM3
+ * view of a paging file section, or a RosMm view of a file). A view a secured range lies in cannot be unmapped either
+ * (Windows 10 19045, measured: STATUS_INVALID_PAGE_PROTECTION for the view of a DIB section); its owner ends the range
+ * and unmaps that same view with MmUnmapSecuredView. Image views are refused.
  */
 
 #define MI_SECURE_ENTRY_SIGNATURE 'eSmM'
@@ -45,7 +47,20 @@ typedef struct _MI_SECURE_ENTRY
     ULONG_PTR StartingAddress;
     ULONG_PTR EndingAddress; /* last byte, inclusive */
     ULONG ProbeMode;        /* PAGE_READWRITE or PAGE_READONLY */
+    PMMVAD View;            /* the view the range lies in, NULL for private memory (compared, never followed) */
 } MI_SECURE_ENTRY, *PMI_SECURE_ENTRY;
+
+/* Is this a handle MmSecureVirtualMemory returned? win32k still passes markers below the system range for objects it
+   never secured */
+static
+BOOLEAN
+MiIsSecureEntry(
+    _In_ PVOID SecureHandle)
+{
+    PMI_SECURE_ENTRY Entry = SecureHandle;
+
+    return ((ULONG_PTR)Entry >= (ULONG_PTR)MmSystemRangeStart) && (Entry->Signature == MI_SECURE_ENTRY_SIGNATURE);
+}
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
@@ -108,6 +123,98 @@ MiDetachSecuredRanges(
     Process->MmSecuredRanges = NULL;
 }
 
+/*
+ * May the view Vad be unmapped? Not while a secured range lies in it (Windows 10 19045, measured), except the one range
+ * SecureHandle names, given by MmUnmapSecuredView: that one must still be on the list and lie in this same view, and it
+ * leaves the list here. Called with the address space lock of the process held.
+ */
+NTSTATUS
+NTAPI
+MiCheckSecuredUnmap(
+    _In_ PEPROCESS Process,
+    _In_ PMMVAD Vad,
+    _In_opt_ PVOID SecureHandle)
+{
+    PMI_SECURE_ENTRY Allowed = SecureHandle;
+    PMI_SECURE_ENTRY Entry, *Link;
+    ULONG_PTR StartingAddress = Vad->StartingVpn << PAGE_SHIFT;
+    ULONG_PTR EndingAddress = (Vad->EndingVpn << PAGE_SHIFT) | (PAGE_SIZE - 1);
+
+    /* The owner's own view, or none: an address that now holds another view is not unmapped */
+    if ((Allowed != NULL) && (!Allowed->Linked || (Allowed->Process != Process) || (Allowed->View != Vad)))
+        return STATUS_NOT_MAPPED_VIEW;
+
+    for (Entry = Process->MmSecuredRanges; Entry != NULL; Entry = Entry->Next)
+    {
+        if ((Entry != Allowed) &&
+            (StartingAddress <= Entry->EndingAddress) && (EndingAddress >= Entry->StartingAddress))
+        {
+            return STATUS_INVALID_PAGE_PROTECTION;
+        }
+    }
+
+    if (Allowed != NULL)
+    {
+        for (Link = (PMI_SECURE_ENTRY *)&Process->MmSecuredRanges; *Link != NULL; Link = &(*Link)->Next)
+        {
+            if (*Link == Allowed)
+            {
+                *Link = Allowed->Next;
+                break;
+            }
+        }
+        Allowed->Next = NULL;
+        Allowed->Linked = FALSE;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/* Does a page of this protection give at least the access of the mode? */
+static
+BOOLEAN
+MiIsProtectionAccessible(
+    _In_ ULONG Protect,
+    _In_ ULONG ProbeMode)
+{
+    if (Protect & (PAGE_GUARD | PAGE_NOACCESS))
+        return FALSE;
+    if (ProbeMode == PAGE_READWRITE)
+        return (Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) != 0;
+    return (Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+                       PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY)) != 0;
+}
+
+/* The pages of a RosMm file view are all committed: is each region of the range at least as accessible as the mode?
+   Address space lock held */
+static
+BOOLEAN
+MiIsRosViewRangeAccessible(
+    _In_ PMEMORY_AREA MemoryArea,
+    _In_ ULONG_PTR StartingAddress,
+    _In_ ULONG_PTR EndingAddress,
+    _In_ ULONG ProbeMode)
+{
+    ULONG_PTR Va = StartingAddress;
+    PVOID RegionBase;
+    PMM_REGION Region;
+
+    while (Va <= EndingAddress)
+    {
+        Region = MmFindRegion((PVOID)MA_GetStartingAddress(MemoryArea),
+                              &MemoryArea->SectionData.RegionListHead,
+                              (PVOID)Va,
+                              &RegionBase);
+        if ((Region == NULL) || !MiIsProtectionAccessible(Region->Protect, ProbeMode))
+            return FALSE;
+        if ((ULONG_PTR)RegionBase + Region->Length <= Va)
+            return FALSE;
+        Va = (ULONG_PTR)RegionBase + Region->Length;
+    }
+
+    return TRUE;
+}
+
 /* Are all pages of the range committed and at least as accessible as the mode? Address space and working set
    (shared) locks held, in the context of the process */
 static
@@ -126,21 +233,8 @@ MiIsRangeAccessible(
     while ((ULONG_PTR)Va <= EndingAddress)
     {
         State = MiQueryAddressState(Va, Vad, Process, &Protect, &NextVa);
-        if (State != MEM_COMMIT)
+        if ((State != MEM_COMMIT) || !MiIsProtectionAccessible(Protect, ProbeMode))
             return FALSE;
-        if (Protect & (PAGE_GUARD | PAGE_NOACCESS))
-            return FALSE;
-        if (ProbeMode == PAGE_READWRITE)
-        {
-            if (!(Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)))
-                return FALSE;
-        }
-        else
-        {
-            if (!(Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
-                             PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY)))
-                return FALSE;
-        }
 
         /* MiQueryAddressState may return the start of the next page table: never step backwards or past the end */
         if ((ULONG_PTR)NextVa <= (ULONG_PTR)Va)
@@ -208,22 +302,40 @@ MmSecureVirtualMemory(
 
     if (!Process->VmDeleted)
     {
-        /* One private ARM3 allocation holds the whole range */
+        /* One allocation holds the whole range: private ARM3 memory, an ARM3 view of a paging file section, or a
+           RosMm view of a file (not of an image) */
         Vad = MiLocateAddress((PVOID)StartingAddress);
-        if ((Vad != NULL) &&
-            !MI_IS_MEMORY_AREA_VAD(Vad) &&
-            Vad->u.VadFlags.PrivateMemory &&
-            (Vad->u.VadFlags.VadType == VadNone) &&
-            ((EndingAddress >> PAGE_SHIFT) <= Vad->EndingVpn))
+        if ((Vad != NULL) && ((EndingAddress >> PAGE_SHIFT) <= Vad->EndingVpn))
         {
             for (Walk = Process->MmSecuredRanges, Count = 0; Walk != NULL; Walk = Walk->Next)
                 Count++;
 
-            if (Count < MI_MAX_SECURED_RANGES)
+            if (Count >= MI_MAX_SECURED_RANGES)
+            {
+                /* Ok stays FALSE */
+            }
+            else if (!MI_IS_MEMORY_AREA_VAD(Vad) &&
+                     Vad->u.VadFlags.PrivateMemory &&
+                     (Vad->u.VadFlags.VadType == VadNone))
             {
                 MiLockProcessWorkingSetShared(Process, Thread);
                 Ok = MiIsRangeAccessible(Process, Vad, StartingAddress, EndingAddress, ProbeMode);
                 MiUnlockProcessWorkingSetShared(Process, Thread);
+            }
+            else if (MiIsPrototypeViewVad(Vad))
+            {
+                MiLockProcessWorkingSetShared(Process, Thread);
+                Ok = MiIsRangeAccessible(Process, Vad, StartingAddress, EndingAddress, ProbeMode);
+                MiUnlockProcessWorkingSetShared(Process, Thread);
+                Entry->View = Vad;
+            }
+            else if (MI_IS_ROSMM_VAD(Vad) &&
+                     (((PMEMORY_AREA)Vad)->Type == MEMORY_AREA_SECTION_VIEW) &&
+                     (Vad->u.VadFlags.VadType != VadImageMap) &&
+                     !((PMEMORY_AREA)Vad)->DeleteInProgress)
+            {
+                Ok = MiIsRosViewRangeAccessible((PMEMORY_AREA)Vad, StartingAddress, EndingAddress, ProbeMode);
+                Entry->View = Vad;
             }
         }
     }
@@ -262,8 +374,7 @@ MmUnsecureVirtualMemory(
 
     PAGED_CODE();
 
-    /* Not a handle of ours: win32k still passes markers below the system range for objects it never secured */
-    if (((ULONG_PTR)Entry < (ULONG_PTR)MmSystemRangeStart) || (Entry->Signature != MI_SECURE_ENTRY_SIGNATURE))
+    if (!MiIsSecureEntry(Entry))
     {
         DPRINT1("MmUnsecureVirtualMemory: %p is not a secure handle\n", SecureHandle);
         return;
@@ -290,6 +401,59 @@ MmUnsecureVirtualMemory(
     PsReturnProcessPagedPoolQuota(Process, sizeof(*Entry));
     ExFreePoolWithTag(Entry, TAG_MM);
     ObDereferenceObject(Process);
+}
+
+/*
+ * Ends a range secured in a view of a section and unmaps that view, in one step under the address space lock: the
+ * process cannot unmap the view meanwhile and put another mapping at its address. The view is unmapped only if the
+ * range is still on the list of its process and lies in the view it was secured in; after the address space is gone,
+ * or for a range of private memory, nothing is unmapped. The handle is freed in every case. Any process context.
+ */
+NTSTATUS
+NTAPI
+MmUnmapSecuredView(
+    _In_ PVOID SecureHandle)
+{
+    PMI_SECURE_ENTRY Entry = SecureHandle;
+    PEPROCESS Process;
+    KAPC_STATE ApcState;
+    BOOLEAN Attached = FALSE;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (!MiIsSecureEntry(Entry))
+    {
+        DPRINT1("MmUnmapSecuredView: %p is not a secure handle\n", SecureHandle);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Entry->View == NULL)
+    {
+        Status = STATUS_NOT_MAPPED_VIEW;
+    }
+    else
+    {
+        /* The entry references the process */
+        Process = Entry->Process;
+        if (Process != PsGetCurrentProcess())
+        {
+            KeStackAttachProcess(&Process->Pcb, &ApcState);
+            Attached = TRUE;
+        }
+
+        /* Takes the entry off the list when the view at its address is still the one it was secured in */
+        Status = MiUnmapSecuredViewOfSection(Process, (PVOID)Entry->StartingAddress, Entry);
+
+        if (Attached)
+            KeUnstackDetachProcess(&ApcState);
+    }
+
+    if (!NT_SUCCESS(Status))
+        DPRINT1("MmUnmapSecuredView: the view at %p was not unmapped (0x%lx)\n", (PVOID)Entry->StartingAddress, Status);
+
+    MmUnsecureVirtualMemory(Entry);
+    return Status;
 }
 
 /* EOF */

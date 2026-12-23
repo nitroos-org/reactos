@@ -2686,6 +2686,20 @@ NTAPI
 MiDetachSecuredRanges(
     _In_ PEPROCESS Process);
 
+NTSTATUS
+NTAPI
+MiCheckSecuredUnmap(
+    _In_ PEPROCESS Process,
+    _In_ PMMVAD Vad,
+    _In_opt_ PVOID SecureHandle);
+
+NTSTATUS
+NTAPI
+MiUnmapSecuredViewOfSection(
+    _In_ PEPROCESS Process,
+    _In_ PVOID BaseAddress,
+    _In_ PVOID SecureHandle);
+
 ULONG
 NTAPI
 MiQueryAddressState(

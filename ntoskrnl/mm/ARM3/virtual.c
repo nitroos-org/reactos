@@ -4247,6 +4247,16 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
             goto FailPath;
         }
 
+        /* A secured range (MmSecureVirtualMemory) in a file view does not become less accessible than it was secured
+           for, as in the views of paging file sections below. A higher protection goes on to the view's own checks */
+        SecuredStatus = MiCheckSecuredRanges(Process, StartingAddress, EndingAddress, ProtectionMask);
+        if (!NT_SUCCESS(SecuredStatus))
+        {
+            DPRINT1("Protection change of a secured range refused (base %p)\n", (PVOID)StartingAddress);
+            Status = SecuredStatus;
+            goto FailPath;
+        }
+
         *NumberOfBytesToProtect =PAGE_ROUND_UP((ULONG_PTR)(*BaseAddress) + (*NumberOfBytesToProtect)) - PAGE_ROUND_DOWN(*BaseAddress);
         *BaseAddress = (PVOID)PAGE_ROUND_DOWN(*BaseAddress);
 
