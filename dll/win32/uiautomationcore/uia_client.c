@@ -75,10 +75,14 @@ static void clear_uia_node_ptr_safearray(SAFEARRAY *sa, LONG elems)
 
 static void create_uia_node_safearray(VARIANT *in, VARIANT *out)
 {
-    LONG i, idx, lbound, elems;
+    LONG i, idx, lbound, elems, count = 0;
+    SAFEARRAYBOUND bound;
     HUIANODE node;
     SAFEARRAY *sa;
-    HRESULT hr;
+    HRESULT hr = S_OK;
+
+    if (!uia_safearray_is_vector(V_ARRAY(in), VT_UNKNOWN, sizeof(IUnknown *), 0))
+        return;
 
     if (FAILED(get_safearray_bounds(V_ARRAY(in), &lbound, &elems)))
         return;
@@ -89,12 +93,16 @@ static void create_uia_node_safearray(VARIANT *in, VARIANT *out)
     for (i = 0; i < elems; i++)
     {
         IRawElementProviderSimple *elprov;
-        IUnknown *unk;
+        IUnknown *unk = NULL;
 
         idx = lbound + i;
         hr = SafeArrayGetElement(V_ARRAY(in), &idx, &unk);
         if (FAILED(hr))
             break;
+
+        /* An empty entry is no element */
+        if (!unk)
+            continue;
 
         hr = IUnknown_QueryInterface(unk, &IID_IRawElementProviderSimple, (void **)&elprov);
         IUnknown_Release(unk);
@@ -102,13 +110,24 @@ static void create_uia_node_safearray(VARIANT *in, VARIANT *out)
             break;
 
         hr = UiaNodeFromProvider(elprov, &node);
+        IRawElementProviderSimple_Release(elprov);
         if (FAILED(hr))
             break;
 
-        IRawElementProviderSimple_Release(elprov);
-        hr = SafeArrayPutElement(sa, &i, &node);
+        hr = SafeArrayPutElement(sa, &count, &node);
         if (FAILED(hr))
+        {
+            UiaNodeRelease(node);
             break;
+        }
+        count++;
+    }
+
+    if (SUCCEEDED(hr) && count != elems)
+    {
+        bound.lLbound = 0;
+        bound.cElements = count;
+        hr = SafeArrayRedim(sa, &bound);
     }
 
     if (FAILED(hr))
@@ -1637,7 +1656,7 @@ static HRESULT uia_provider_get_special_prop_val(struct uia_provider *prov,
             break;
         }
 
-        if (!uia_safearray_is_vector(sa, sizeof(val), 1))
+        if (!uia_safearray_is_vector(sa, VT_I4, sizeof(val), 1))
         {
             SafeArrayDestroy(sa);
             break;
@@ -2059,7 +2078,7 @@ static HRESULT WINAPI uia_provider_attach_event(IWineUiaProvider *iface, LONG_PT
         }
     }
 
-    if (embedded_roots)
+    if (embedded_roots && uia_safearray_is_vector(embedded_roots, VT_UNKNOWN, sizeof(IUnknown *), 0))
     {
         LONG lbound, elems, i;
         HUIANODE node;
@@ -2071,13 +2090,17 @@ static HRESULT WINAPI uia_provider_attach_event(IWineUiaProvider *iface, LONG_PT
         for (i = 0; i < elems; i++)
         {
             IRawElementProviderSimple *elprov;
-            IUnknown *unk;
+            IUnknown *unk = NULL;
             LONG idx;
 
             idx = lbound + i;
             hr = SafeArrayGetElement(embedded_roots, &idx, &unk);
             if (FAILED(hr))
                 goto exit;
+
+            /* An empty entry is no root */
+            if (!unk)
+                continue;
 
             hr = IUnknown_QueryInterface(unk, &IID_IRawElementProviderSimple, (void **)&elprov);
             IUnknown_Release(unk);
@@ -2484,16 +2507,16 @@ static BOOL uia_nested_node_prop_val_valid(const struct uia_prop_info *prop_info
         return V_VT(v) == VT_I4;
 
     case UIAutomationType_IntArray:
-        return V_VT(v) == (VT_I4 | VT_ARRAY) && uia_safearray_is_vector(V_ARRAY(v), sizeof(int), 0);
+        return V_VT(v) == (VT_I4 | VT_ARRAY) && uia_safearray_is_vector(V_ARRAY(v), VT_I4, sizeof(int), 0);
 
     case UIAutomationType_Double:
         return V_VT(v) == VT_R8;
 
     case UIAutomationType_DoubleArray:
-        return V_VT(v) == (VT_R8 | VT_ARRAY) && uia_safearray_is_vector(V_ARRAY(v), sizeof(double), 0);
+        return V_VT(v) == (VT_R8 | VT_ARRAY) && uia_safearray_is_vector(V_ARRAY(v), VT_R8, sizeof(double), 0);
 
     case UIAutomationType_Rect:
-        return V_VT(v) == (VT_R8 | VT_ARRAY) && uia_safearray_is_vector(V_ARRAY(v), sizeof(double), 4);
+        return V_VT(v) == (VT_R8 | VT_ARRAY) && uia_safearray_is_vector(V_ARRAY(v), VT_R8, sizeof(double), 4);
 
     case UIAutomationType_Bool:
         return V_VT(v) == VT_BOOL;
