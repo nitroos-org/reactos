@@ -8,6 +8,7 @@ list(APPEND SOURCE
     ArcFullSweep.c
     AngleArcPixels.c
     AngleArcScaled.c
+    ArcFlipDirection.c
     ArcHugeBox.c
     BeginPath.c
     BezierExtremeCoords.c
