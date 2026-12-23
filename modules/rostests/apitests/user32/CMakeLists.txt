@@ -145,6 +145,7 @@ list(APPEND SOURCE
     NcPaintLayered.c
     SetWindowPosFlags.c
     ClientAreaShift.c
+    MinimizeWindowPos.c
     SetParentCrossProcess.c
     SetParentKillOrder.c
     SetParentLoop.c
