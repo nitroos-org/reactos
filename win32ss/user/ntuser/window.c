@@ -1927,13 +1927,15 @@ NtUserBuildHwndList(
 
          if(hDesktop)
          {
+            /* EnumDesktopWindows lists the windows of the desktop: the handle must let the caller read its objects */
             Status = IntValidateDesktopHandle(hDesktop,
                                               UserMode,
-                                              0,
+                                              DESKTOP_READOBJECTS,
                                               &Desktop);
             if(!NT_SUCCESS(Status))
             {
-                Status = STATUS_INVALID_HANDLE;
+                if (Status != STATUS_ACCESS_DENIED)
+                    Status = STATUS_INVALID_HANDLE;
                 goto Quit;
             }
          }

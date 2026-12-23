@@ -8,7 +8,8 @@
  * - SetThreadDesktop accepts a handle of any access, also none;
  * - a top-level window is made only with DESKTOP_CREATEWINDOW on the thread's desktop handle (else
  *   ERROR_ACCESS_DENIED);
- * - CreateDesktop of an existing desktop gives exactly the access asked for, also where OpenDesktop is refused.
+ * - CreateDesktop of an existing desktop gives exactly the access asked for, also where OpenDesktop is refused;
+ * - EnumDesktopWindows with a desktop handle needs DESKTOP_READOBJECTS (else ERROR_ACCESS_DENIED).
  * Only desktops of this test are used, and they are closed at the end.
  */
 
@@ -272,6 +273,59 @@ static void TestCreateExisting(void)
     }
 }
 
+static BOOL CALLBACK CountWindow(HWND hwnd, LPARAM lParam)
+{
+    (*(int *)lParam)++;
+    return TRUE;
+}
+
+/* EnumDesktopWindows of the thread's own desktop through narrowed handles: it needs DESKTOP_READOBJECTS. Measured:
+   ERROR_ACCESS_DENIED without it; with DESKTOP_READOBJECTS alone no error (on an empty desktop); the windows listed
+   with DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_CREATEWINDOW. Ok: 0 refused, 1 not refused, 2 lists */
+static void TestEnumDesktopWindows(void)
+{
+    static const struct { DWORD Access; int Ok; } Cases[] =
+    {
+        { 0, 0 },
+        { DESKTOP_ENUMERATE, 0 },
+        { DESKTOP_CREATEWINDOW, 0 },
+        { DESKTOP_READOBJECTS, 1 },
+        { DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_CREATEWINDOW, 2 },
+    };
+    HDESK Own = GetThreadDesktop(GetCurrentThreadId()), h;
+    HWND hwnd;
+    unsigned i;
+    BOOL r;
+    DWORD e;
+    int n;
+
+    /* one window of ours, so that the desktop has a window to list */
+    hwnd = CreateWindowExA(0, "STATIC", "DesktopAttachAccess", WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+    ok(hwnd != NULL, "CreateWindowEx failed (%lu)\n", GetLastError());
+    for (i = 0; i < _countof(Cases); i++)
+    {
+        h = Narrow(Own, Cases[i].Access);
+        ok(h != NULL, "access 0x%lx: DuplicateHandle failed (%lu)\n", Cases[i].Access, GetLastError());
+        if (!h)
+            continue;
+        n = 0;
+        SetLastError(0xdeadbeef);
+        r = EnumDesktopWindows(h, CountWindow, (LPARAM)&n);
+        e = GetLastError();
+        if (Cases[i].Ok == 0)
+            ok(!r && n == 0 && e == ERROR_ACCESS_DENIED, "access 0x%lx: EnumDesktopWindows returned %d, %d windows, "
+               "error %lu\n", Cases[i].Access, r, n, e);
+        else if (Cases[i].Ok == 1)
+            ok(r || e != ERROR_ACCESS_DENIED, "access 0x%lx: refused\n", Cases[i].Access);
+        else
+            ok(r && n > 0, "access 0x%lx: EnumDesktopWindows returned %d (%lu), %d windows\n", Cases[i].Access, r, e,
+               n);
+        CloseDesktop(h);
+    }
+    if (hwnd)
+        DestroyWindow(hwnd);
+}
+
 START_TEST(DesktopAttachAccess)
 {
     if (!GetUserSid())
@@ -282,4 +336,5 @@ START_TEST(DesktopAttachAccess)
     TestCreateWindow();
     TestReusedHandle();
     TestCreateExisting();
+    TestEnumDesktopWindows();
 }
