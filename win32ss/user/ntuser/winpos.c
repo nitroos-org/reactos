@@ -2363,6 +2363,8 @@ co_WinPosSetWindowPosEx(
    PREGION VisBeforeJustClient = NULL;
    PREGION VisAfter = NULL;
    BOOL bRedirKeep = FALSE;
+   BOOL bInSurface = FALSE;
+   LONG ClientDx, ClientDy;
    BOOL bHadVisBefore, bHadVisAfter;
    PREGION CopyRgn = NULL;
    /* The temporary regions are kept across calls into user mode (WM_NCCALCSIZE, WM_NCPAINT, the parent's
@@ -2573,6 +2575,11 @@ co_WinPosSetWindowPosEx(
 
    OldWindowRect = Window->rcWindow;
    OldClientRect = Window->rcClient;
+
+   /* How far the client area moved inside the window (a menu bar that wraps or unwraps, a caption, a frame or a
+      tool window style that comes or goes): what the client area shows moves with it */
+   ClientDx = (NewClientRect.left - NewWindowRect.left) - (OldClientRect.left - OldWindowRect.left);
+   ClientDy = (NewClientRect.top - NewWindowRect.top) - (OldClientRect.top - OldWindowRect.top);
 
    if (NewClientRect.left != OldClientRect.left ||
        NewClientRect.top  != OldClientRect.top)
@@ -2818,21 +2825,52 @@ co_WinPosSetWindowPosEx(
           * region...)
           */
 
-         if ((WinPos.flags & SWP_NOSIZE) && (WinPos.flags & SWP_NOCLIENTSIZE))
+         /*
+          * What is copied is what the window showed in its old visible region: the whole window when nothing
+          * moved inside it, else the old client area, taken where it is in the new window (the client area
+          * moved by ClientDx, ClientDy inside the window: a frame that changed, VisBeforeJustClient is there).
+          * Every source pixel of the copy below lies in this window's old visible region.
+          */
+         if ((WinPos.flags & SWP_NOSIZE) && (WinPos.flags & SWP_NOCLIENTSIZE) && ClientDx == 0 && ClientDy == 0)
             RgnType = IntGdiCombineRgn(CopyRgn, VisAfter, VisBefore, RGN_AND);
          else if (VisBeforeJustClient != NULL)
          {
+            if (ClientDx != 0 || ClientDy != 0)
+               REGION_bOffsetRgn(VisBeforeJustClient, ClientDx, ClientDy);
             RgnType = IntGdiCombineRgn(CopyRgn, VisAfter, VisBeforeJustClient, RGN_AND);
          }
 
          /* Now use in copying bits which are in the update region. */
-         if (Window->hrgnUpdate != NULL)
+         if (Window->hrgnUpdate == HRGN_WINDOW && (ClientDx != 0 || ClientDy != 0))
+         {
+            /* The whole window is not painted yet: where the client area moved, nothing it shows can be copied */
+            REGION_SetRectRgn(CopyRgn, 0, 0, 0, 0);
+         }
+         else if (Window->hrgnUpdate != NULL)
          {
             PREGION RgnUpdate = REGION_LockRgn(Window->hrgnUpdate);
             if (RgnUpdate)
             {
                 REGION_bOffsetRgn(CopyRgn, NewWindowRect.left, NewWindowRect.top);
                 IntGdiCombineRgn(CopyRgn, CopyRgn, RgnUpdate, RGN_DIFF);
+                if (ClientDx != 0 || ClientDy != 0)
+                {
+                   /* The source of a pixel is where the client area was: what is not painted there (the update
+                      region moved with the window, not with the client area) must not be copied to a place that
+                      then stays valid */
+                   PREGION RgnSrc = IntSysCreateRectpRgn(0, 0, 0, 0);
+                   if (RgnSrc)
+                   {
+                      IntGdiCombineRgn(RgnSrc, RgnUpdate, NULL, RGN_COPY);
+                      REGION_bOffsetRgn(RgnSrc, ClientDx, ClientDy);
+                      IntGdiCombineRgn(CopyRgn, CopyRgn, RgnSrc, RGN_DIFF);
+                      REGION_Delete(RgnSrc);
+                   }
+                   else
+                   {
+                      REGION_SetRectRgn(CopyRgn, 0, 0, 0, 0);
+                   }
+                }
                 REGION_bOffsetRgn(CopyRgn, -NewWindowRect.left, -NewWindowRect.top);
                 REGION_UnlockRgn(RgnUpdate);
             }
@@ -2848,9 +2886,10 @@ co_WinPosSetWindowPosEx(
             /* Nothing to copy, clean up */
             UserFreeRegionCo(&CopyRgn, &HeldCopyRgn);
          }
-         else if ( gRedirOn &&
-                   (OldWindowRect.left != NewWindowRect.left || OldWindowRect.top != NewWindowRect.top) &&
-                   UserRedirSizeForMove(Window) )
+         else if ( (bInSurface = (gRedirOn &&
+                                  (OldWindowRect.left != NewWindowRect.left || OldWindowRect.top != NewWindowRect.top) &&
+                                  UserRedirSizeForMove(Window))) &&
+                   ClientDx == 0 && ClientDy == 0 )
          {
              /*
               * Redirected: the surface keeps the content where it is in the window, as the copy below does on the
@@ -2859,8 +2898,10 @@ co_WinPosSetWindowPosEx(
               */
              IntValidateParent(Window, CopyRgn);
          }
-         else if ( OldWindowRect.left != NewWindowRect.left ||
+         else if ( bInSurface ||
+                   OldWindowRect.left != NewWindowRect.left ||
                    OldWindowRect.top != NewWindowRect.top ||
+                   ClientDx != 0 || ClientDy != 0 ||
                   (WinPos.flags & SWP_FRAMECHANGED) )
          {
              HRGN DcRgn = NtGdiCreateRectRgn(0, 0, 0, 0);
@@ -2883,19 +2924,79 @@ co_WinPosSetWindowPosEx(
             Dc = UserGetDCEx( Window,
                               DcRgn,
                               DCX_WINDOW|DCX_CACHE|DCX_INTERSECTRGN|DCX_CLIPSIBLINGS|DCX_KEEPCLIPRGN); // DCX_WINDOW will set first, go read WinDC.c.
-            NtGdiBitBlt( Dc,
-                         CopyRect.left, CopyRect.top,
-                         CopyRect.right - CopyRect.left,
-                         CopyRect.bottom - CopyRect.top,
-                         Dc,
-                         CopyRect.left + (OldWindowRect.left - NewWindowRect.left),
-                         CopyRect.top + (OldWindowRect.top - NewWindowRect.top),
-                         SRCCOPY,
-                         CLR_INVALID,
-                         0);
+            {
+               /*
+                * Where the pixels come from depends on the DC that was obtained, not on what the window has: a DC
+                * that draws into the surface of the window reads it, where it is in the window (a surface that was
+                * brought to the new size in place) or as it was seeded from the screen; a screen DC reads the
+                * screen, where the old window was.
+                */
+               INT DcKind = Dc ? UserRedirDcKind(Dc) : REDIR_DC_NONE;
+               LONG SrcDx = OldWindowRect.left - NewWindowRect.left - ClientDx;
+               LONG SrcDy = OldWindowRect.top - NewWindowRect.top - ClientDy;
+               BOOL bCopy = TRUE;
 
-            UserReleaseDC(Window, Dc, FALSE);
-            IntValidateParent(Window, CopyRgn);
+               if (bInSurface)
+               {
+                  /* The surface holds the content where it is in the window: only the client area moved inside it */
+                  if (DcKind == REDIR_DC_SURFACE)
+                  {
+                     SrcDx = -ClientDx;
+                     SrcDy = -ClientDy;
+                  }
+                  else
+                  {
+                     /* The surface is not what the DC draws into: nothing is known about the source */
+                     bCopy = FALSE;
+                  }
+               }
+               else if (DcKind == REDIR_DC_NONE && (SrcDx != 0 || SrcDy != 0))
+               {
+                  /* A DC that draws nothing copies nothing: what it should have moved is painted again */
+                  bCopy = FALSE;
+               }
+
+               if (bCopy && DcKind == REDIR_DC_SURFACE && UserRedirHasSurface(Window) && (SrcDx != 0 || SrcDy != 0))
+               {
+                  /* The DC draws into this window's own surface, at its new size: a source outside it cannot be
+                     read, so what would come from there stays invalid. (A DC that draws into another window's
+                     surface, a child's into its top-level window's, reads where the old window was, like a screen
+                     DC.) */
+                  PREGION SrcRgn = IntSysCreateRectpRgn(-SrcDx, -SrcDy,
+                                                        NewWindowRect.right - NewWindowRect.left - SrcDx,
+                                                        NewWindowRect.bottom - NewWindowRect.top - SrcDy);
+                  if (SrcRgn)
+                  {
+                     IntGdiCombineRgn(CopyRgn, CopyRgn, SrcRgn, RGN_AND);
+                     REGION_Delete(SrcRgn);
+                  }
+                  else
+                  {
+                     bCopy = FALSE;
+                  }
+               }
+
+               if (bCopy)
+               {
+                  NtGdiBitBlt( Dc,
+                               CopyRect.left, CopyRect.top,
+                               CopyRect.right - CopyRect.left,
+                               CopyRect.bottom - CopyRect.top,
+                               Dc,
+                               CopyRect.left + SrcDx,
+                               CopyRect.top + SrcDy,
+                               SRCCOPY,
+                               CLR_INVALID,
+                               0);
+               }
+
+               if (Dc)
+                  UserReleaseDC(Window, Dc, FALSE);
+               if (bCopy)
+                  IntValidateParent(Window, CopyRgn);
+               else
+                  UserFreeRegionCo(&CopyRgn, &HeldCopyRgn);
+            }
              }
              else
              {

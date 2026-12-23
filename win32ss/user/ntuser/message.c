@@ -4898,11 +4898,13 @@ NtUserMessageCall( HWND hWnd,
                     CWPR.lResult = ClientInfo ? ClientInfo->dwHookData : 0;
                 }
 
-                /* A hook that must not run in this process (set by one of a lower level, ...) is skipped */
+                /* A hook that must not run in this process (set by one of a lower level, ...) is skipped, and so is a
+                   hook of a module unhooked meanwhile (by a debug hook procedure, run without the user lock) */
                 Blocked = !IntHookMayRunIn(NextObj, pti) ||
                           (pti->rpdesk && pti->rpdesk->pDeskInfo &&
                            co_HOOK_DebugBlocks(pti, pti->rpdesk, NextObj, NextObj->HookId, HC_ACTION, CurThread,
-                                               Hook->HookId == WH_CALLWNDPROC ? (LPARAM)&CWP : (LPARAM)&CWPR));
+                                               Hook->HookId == WH_CALLWNDPROC ? (LPARAM)&CWP : (LPARAM)&CWPR)) ||
+                          IntHookModuleGone(NextObj);
                 if (Blocked)
                     lResult = 0;
                 else

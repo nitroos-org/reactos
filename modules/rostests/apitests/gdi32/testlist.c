@@ -13,6 +13,8 @@ extern void func_BitBltPointer(void);
 extern void func_BitmapSizeOverflow(void);
 extern void func_ClipExtremeCoords(void);
 extern void func_LineToHugeCoordinate(void);
+extern void func_LineRop2(void);
+extern void func_LineRop2Formats(void);
 extern void func_CombineRgn(void);
 extern void func_CombineTransform(void);
 extern void func_Dib4bppOddLeft(void);
@@ -179,6 +181,8 @@ const struct test winetest_testlist[] =
     { "BitmapSizeOverflow", func_BitmapSizeOverflow },
     { "ClipExtremeCoords", func_ClipExtremeCoords },
     { "LineToHugeCoordinate", func_LineToHugeCoordinate },
+    { "LineRop2", func_LineRop2 },
+    { "LineRop2Formats", func_LineRop2Formats },
     { "CombineRgn", func_CombineRgn },
     { "CombineTransform", func_CombineTransform },
     { "Dib4bppOddLeft", func_Dib4bppOddLeft },

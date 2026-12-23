@@ -214,12 +214,69 @@ HandleStyles(
 }
 
 /*
+ * The pixel of a line is combined with what is on the surface by the foreground raster operation of the mix
+ * (a ROP3 that only uses the pen and the destination); a copy (the common case) just stores the pen colour.
+ */
+#define LINE_ROP_COPY 0xF0
+#define LINE_ROP_NOP 0xAA
+
+static ULONG
+GetLineRop(MIX Mix)
+{
+    /* The low byte is the foreground ROP2 (1 .. 16); anything else draws as a copy */
+    ULONG rop2 = Mix & 0xFF;
+
+    if (rop2 < 1 || rop2 > 16)
+        return LINE_ROP_COPY;
+    return gajRop2ToRop3[rop2 - 1];
+}
+
+static ULONG
+GetPixelMask(SURFOBJ *pso)
+{
+    switch (pso->iBitmapFormat)
+    {
+        case BMF_1BPP: return 0x1;
+        case BMF_4BPP: return 0xF;
+        case BMF_8BPP: return 0xFF;
+        case BMF_16BPP: return 0xFFFF;
+        case BMF_24BPP: return 0xFFFFFF;
+        default: return 0xFFFFFFFF;
+    }
+}
+
+static VOID
+PlotPixel(SURFOBJ *pso, LONG x, LONG y, ULONG Pixel, ULONG rop3)
+{
+    PFN_DIB_PutPixel pfnPut = DibFunctionsForBitmapFormat[pso->iBitmapFormat].DIB_PutPixel;
+
+    if (rop3 == LINE_ROP_COPY)
+    {
+        pfnPut(pso, x, y, Pixel);
+    }
+    else if (rop3 != LINE_ROP_NOP)
+    {
+        ULONG mask = GetPixelMask(pso);
+        ULONG D = DibFunctionsForBitmapFormat[pso->iBitmapFormat].DIB_GetPixel(pso, x, y);
+        ULONG P = Pixel & mask;
+        ULONG R = 0;
+
+        /* the result of the ROP3 for each combination of the pen bit and the destination bit */
+        if (rop3 & 0x01) R |= ~P & ~D;
+        if (rop3 & 0x02) R |= ~P & D;
+        if (rop3 & 0x10) R |= P & ~D;
+        if (rop3 & 0x20) R |= P & D;
+        pfnPut(pso, x, y, R & mask);
+    }
+}
+
+/*
  * Draw a line from top-left to bottom-right
  */
 void FASTCALL
 NWtoSE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
        BRUSHOBJ* pbo, LONG x, LONG y, LONGLONG deltax, LONGLONG deltay,
-       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate)
+       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate, ULONG rop3)
 {
     LONGLONG i;
     LONGLONG error;
@@ -264,8 +321,7 @@ NWtoSE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
         {
             if ((ClipRect->left <= x && ClipRect->top <= y) && ((iStyle & 1) == 0))
             {
-                DibFunctionsForBitmapFormat[OutputObj->iBitmapFormat].DIB_PutPixel(
-                    OutputObj, x, y, Pixel);
+                PlotPixel(OutputObj, x, y, Pixel, rop3);
             }
             if (deltax < deltay)
             {
@@ -305,7 +361,7 @@ NWtoSE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
 void FASTCALL
 SWtoNE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
        BRUSHOBJ* pbo, LONG x, LONG y, LONGLONG deltax, LONGLONG deltay,
-       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate)
+       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate, ULONG rop3)
 {
     LONGLONG i;
     LONGLONG error;
@@ -349,8 +405,7 @@ SWtoNE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
         {
             if ((ClipRect->left <= x && y < ClipRect->bottom) && ((iStyle & 1) == 0))
             {
-                DibFunctionsForBitmapFormat[OutputObj->iBitmapFormat].DIB_PutPixel(
-                    OutputObj, x, y, Pixel);
+                PlotPixel(OutputObj, x, y, Pixel, rop3);
             }
             if (deltax < deltay)
             {
@@ -390,7 +445,7 @@ SWtoNE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
 void FASTCALL
 NEtoSW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
        BRUSHOBJ* pbo, LONG x, LONG y, LONGLONG deltax, LONGLONG deltay,
-       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate)
+       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate, ULONG rop3)
 {
     LONGLONG i;
     LONGLONG error;
@@ -434,8 +489,7 @@ NEtoSW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
         {
             if ((x < ClipRect->right && ClipRect->top <= y) && ((iStyle & 1) == 0))
             {
-                DibFunctionsForBitmapFormat[OutputObj->iBitmapFormat].DIB_PutPixel(
-                    OutputObj, x, y, Pixel);
+                PlotPixel(OutputObj, x, y, Pixel, rop3);
             }
             if (deltax < deltay)
             {
@@ -475,7 +529,7 @@ NEtoSW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
 void FASTCALL
 SEtoNW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
        BRUSHOBJ* pbo, LONG x, LONG y, LONGLONG deltax, LONGLONG deltay,
-       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate)
+       LONGLONG iFirst, LONGLONG count, LONGLONG error0, POINTL* Translate, ULONG rop3)
 {
     LONGLONG i;
     LONGLONG error;
@@ -519,8 +573,7 @@ SEtoNW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
         {
             if ((x < ClipRect->right && y < ClipRect->bottom) && ((iStyle & 1) == 0))
             {
-                DibFunctionsForBitmapFormat[OutputObj->iBitmapFormat].DIB_PutPixel(
-                    OutputObj, x, y, Pixel);
+                PlotPixel(OutputObj, x, y, Pixel, rop3);
             }
             if (deltax < deltay)
             {
@@ -576,6 +629,7 @@ EngLineTo(
     LONGLONG deltax, deltay, iFirst, count, error0, errorStart;
     ULONG i;
     ULONG Pixel = pbo->iSolidColor;
+    ULONG rop3 = GetLineRop(mix);
     SURFOBJ *OutputObj;
     RECTL DestRect, rcVis;
     POINTL Translate;
@@ -822,11 +876,21 @@ EngLineTo(
                         max(hx, RectEnum.arcl[i].left + Translate.x) <
                         min(hx + (LONG)count, RectEnum.arcl[i].right + Translate.x))
                 {
-                    DibFunctionsForBitmapFormat[OutputObj->iBitmapFormat].DIB_HLine(
-                        OutputObj,
-                        max(hx, RectEnum.arcl[i].left + Translate.x),
-                        min(hx + (LONG)count, RectEnum.arcl[i].right + Translate.x),
-                        y1, Pixel);
+                    LONG xFrom = max(hx, RectEnum.arcl[i].left + Translate.x);
+                    LONG xTo = min(hx + (LONG)count, RectEnum.arcl[i].right + Translate.x);
+
+                    if (rop3 == LINE_ROP_COPY)
+                    {
+                        DibFunctionsForBitmapFormat[OutputObj->iBitmapFormat].DIB_HLine(
+                            OutputObj, xFrom, xTo, y1, Pixel);
+                    }
+                    else
+                    {
+                        LONG xp;
+
+                        for (xp = xFrom; xp < xTo; xp++)
+                            PlotPixel(OutputObj, xp, y1, Pixel, rop3);
+                    }
                 }
             }
         }
@@ -845,11 +909,21 @@ EngLineTo(
                         RectEnum.arcl[i].top + Translate.y <= vy + (LONG)count &&
                         vy < RectEnum.arcl[i].bottom + Translate.y)
                 {
-                    DibFunctionsForBitmapFormat[OutputObj->iBitmapFormat].DIB_VLine(
-                        OutputObj, x1,
-                        max(vy, RectEnum.arcl[i].top + Translate.y),
-                        min(vy + (LONG)count, RectEnum.arcl[i].bottom + Translate.y),
-                        Pixel);
+                    LONG yFrom = max(vy, RectEnum.arcl[i].top + Translate.y);
+                    LONG yTo = min(vy + (LONG)count, RectEnum.arcl[i].bottom + Translate.y);
+
+                    if (rop3 == LINE_ROP_COPY)
+                    {
+                        DibFunctionsForBitmapFormat[OutputObj->iBitmapFormat].DIB_VLine(
+                            OutputObj, x1, yFrom, yTo, Pixel);
+                    }
+                    else
+                    {
+                        LONG yp;
+
+                        for (yp = yFrom; yp < yTo; yp++)
+                            PlotPixel(OutputObj, x1, yp, Pixel, rop3);
+                    }
                 }
             }
         }
@@ -862,12 +936,12 @@ EngLineTo(
             if (0 < ychange)
             {
                 NWtoSE(OutputObj, Clip, pbo, x, y, deltax, deltay,
-                       iFirst, count, error0, &Translate);
+                       iFirst, count, error0, &Translate, rop3);
             }
             else
             {
                 SWtoNE(OutputObj, Clip, pbo, x, y, deltax, deltay,
-                       iFirst, count, error0, &Translate);
+                       iFirst, count, error0, &Translate, rop3);
             }
         }
         else
@@ -875,12 +949,12 @@ EngLineTo(
             if (0 < ychange)
             {
                 NEtoSW(OutputObj, Clip, pbo, x, y, deltax, deltay,
-                       iFirst, count, error0, &Translate);
+                       iFirst, count, error0, &Translate, rop3);
             }
             else
             {
                 SEtoNW(OutputObj, Clip, pbo, x, y, deltax, deltay,
-                       iFirst, count, error0, &Translate);
+                       iFirst, count, error0, &Translate, rop3);
             }
         }
     }

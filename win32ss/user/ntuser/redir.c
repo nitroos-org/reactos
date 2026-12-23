@@ -656,6 +656,27 @@ UserRedirHasSurface(PWND Wnd)
     return UserRedirRootFor(Wnd) == Wnd;
 }
 
+/* What the DC draws into now: its surface, the screen, or (no visible region) nothing */
+INT
+FASTCALL
+UserRedirDcKind(HDC hdc)
+{
+    PDC pdc;
+    INT Kind;
+
+    pdc = DC_LockDc(hdc);
+    if (!pdc)
+        return REDIR_DC_NONE;
+    if (!pdc->prgnVis || REGION_Complexity(pdc->prgnVis) == NULLREGION)
+        Kind = REDIR_DC_NONE;
+    else if ((pdc->fs & DC_REDIRECTION) && pdc->pvRedir)
+        Kind = REDIR_DC_SURFACE;
+    else
+        Kind = REDIR_DC_SCREEN;
+    DC_UnlockDc(pdc);
+    return Kind;
+}
+
 /*
  * SetWindowPos moved the window and may have changed its size. A window that has a record keeps it: the surface is
  * brought to the new size now, its content staying where it is in the window (GreRedirCreateSurface), which is where
