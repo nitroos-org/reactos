@@ -11,6 +11,7 @@ list(APPEND SOURCE
     UiaFindConditions.c
     UiaLocalizedControlType.c
     UiaElementProperties.c
+    UiaNodeValues.c
     testlist.c)
 
 add_executable(uiautomationcore_apitest ${SOURCE})
