@@ -103,6 +103,7 @@ list(APPEND SOURCE
     GetGlyphOutline.c
     GetGlyphOutlineAdvance.c
     GetObject.c
+    GetPathMapping.c
     GetRandomRgn.c
     GetPixel.c
     GetStockObject.c
