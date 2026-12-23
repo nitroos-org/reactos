@@ -28,6 +28,11 @@ VOID FASTCALL UserRedirPresentPending(VOID);
 VOID FASTCALL UserRedirPresentTail(VOID);
 BOOL FASTCALL UserRedirHasSurface(PWND Wnd);
 BOOL FASTCALL UserRedirSizeForMove(PWND Wnd);
+/* What a window DC draws into (UserRedirDcKind) */
+#define REDIR_DC_NONE    0 /* nothing: it has no visible region */
+#define REDIR_DC_SCREEN  1 /* the screen (it may copy what it draws into a surface) */
+#define REDIR_DC_SURFACE 2 /* the surface of a redirected window */
+INT FASTCALL UserRedirDcKind(HDC hdc);
 VOID FASTCALL UserRedirExpose(PWND DesktopWnd, PREGION RgnScreen);
 BOOL FASTCALL UserRedirCopyToDC(PWND Wnd, HDC hdc, LONG xSrc, LONG ySrc, LONG cx, LONG cy);
 /* Level 2 (layered and glass windows composed) */
