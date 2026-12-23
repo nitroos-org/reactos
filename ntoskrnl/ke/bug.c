@@ -177,6 +177,10 @@ KiRosGetUserModuleName(
     PLDR_DATA_TABLE_ENTRY LdrEntry = NULL;
     UNICODE_STRING Name;
 
+    /* Above APC_LEVEL no page can be brought in, and the exception frame does not help */
+    *ImageBase = NULL;
+    if (KeGetCurrentIrql() > APC_LEVEL) return FALSE;
+
     _SEH2_TRY
     {
         *ImageBase = KiRosPcToUserFileHeader(Pc, &LdrEntry);
