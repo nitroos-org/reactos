@@ -259,6 +259,13 @@ MouseSafetyOnDrawEnd(
         return FALSE;
     }
 
+    /* Every end has its start: an end of more is not counted (the pointer stays as it is) */
+    ASSERT(ppdev->SafetyRemoveCount != 0);
+    if (ppdev->SafetyRemoveCount == 0)
+    {
+        return FALSE;
+    }
+
     if (--ppdev->SafetyRemoveCount >= ppdev->SafetyRemoveLevel)
     {
         return FALSE;
