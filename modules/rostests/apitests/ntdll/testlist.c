@@ -213,6 +213,7 @@ extern void func_NtWriteFile(void);
 extern void func_SeSidCapture(void);
 extern void func_PagerBasic(void);
 extern void func_RtlAllocateHeap(void);
+extern void func_RtlAtomNameAddress(void);
 extern void func_RtlBitmapApi(void);
 extern void func_RtlCaptureContext(void);
 extern void func_RtlComputePrivatizedDllName_U(void);
@@ -577,6 +578,7 @@ const struct test winetest_testlist[] =
     { "SeSidCapture",                   func_SeSidCapture },
     { "PagerBasic",                     func_PagerBasic },
     { "RtlAllocateHeap",                func_RtlAllocateHeap },
+    { "RtlAtomNameAddress",             func_RtlAtomNameAddress },
     { "RtlBitmapApi",                   func_RtlBitmapApi },
     { "RtlComputePrivatizedDllName_U",  func_RtlComputePrivatizedDllName_U },
     { "RtlConditionVariable",           func_RtlConditionVariable },
