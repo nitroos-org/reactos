@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    FileDialogHidden.c
     ItemDialog.c
     ItemDialogNameSelected.c
     ItemDialogLinkFilter.c
