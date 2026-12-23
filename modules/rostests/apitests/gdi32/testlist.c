@@ -111,6 +111,7 @@ extern void func_GetTextExtentKerning(void);
 extern void func_GetTextExtentQuality(void);
 extern void func_GetTextFace(void);
 extern void func_GetTextMetrics(void);
+extern void func_GlyphCacheLarge(void);
 extern void func_GradientFill(void);
 extern void func_HotPatchEntry(void);
 extern void func_LPtoDP(void);
@@ -284,6 +285,7 @@ const struct test winetest_testlist[] =
     { "GetTextExtentQuality", func_GetTextExtentQuality },
     { "GetTextMetrics", func_GetTextMetrics },
     { "GetTextFace", func_GetTextFace },
+    { "GlyphCacheLarge", func_GlyphCacheLarge },
     { "GradientFill", func_GradientFill },
     { "HotPatchEntry", func_HotPatchEntry },
     { "LPtoDP", func_LPtoDP },

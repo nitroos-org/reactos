@@ -113,6 +113,7 @@ list(APPEND SOURCE
     GetTextFace.c
     GetTextMetrics.c
     HotPatchEntry.c
+    GlyphCacheLarge.c
     GradientFill.c
     LPtoDP.c
     LineDashDirection.c
