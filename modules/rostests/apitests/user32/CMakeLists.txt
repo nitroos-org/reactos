@@ -260,6 +260,7 @@ list(APPEND SOURCE
     SetScrollInfo.c
     SetScrollRange.c
     SetSysColorsWinsta.c
+    MaximizedWindowRestore.c
     SetWindowPlacement.c
     SetWindowPosOtherThread.c
     SetWindowPosOwned.c
