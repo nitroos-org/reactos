@@ -31,6 +31,24 @@ extern PKWIN32_GLOBALATOMTABLE_CALLOUT ExpWin32GlobalAtomTableCallout;
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
+/* The TEB is user memory, its page may be inaccessible. A function of its own: its caller changes stacks. */
+static
+DECLSPEC_NOINLINE
+VOID
+PspSetTebLastError(
+    _In_ ULONG Error)
+{
+    _SEH2_TRY
+    {
+        NtCurrentTeb()->LastErrorValue = Error;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        NOTHING;
+    }
+    _SEH2_END;
+}
+
 NTSTATUS
 NTAPI
 PsConvertToGuiThread(VOID)
@@ -70,7 +88,7 @@ PsConvertToGuiThread(VOID)
         if (!NewStack)
         {
             /* Panic in user-mode */
-            NtCurrentTeb()->LastErrorValue = ERROR_NOT_ENOUGH_MEMORY;
+            PspSetTebLastError(ERROR_NOT_ENOUGH_MEMORY);
             return STATUS_NO_MEMORY;
         }
 
