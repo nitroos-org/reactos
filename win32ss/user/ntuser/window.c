@@ -2762,8 +2762,10 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    USER_HELD_POOL_ENTRY HeldCsw, HeldCbtCreate, HeldClass, HeldName;
    BOOL bGuiConsoleClass = FALSE;
    DWORD dwDestroyedError = 0; /* the error of a creation whose window was destroyed in a callout (the destroy sets its own) */
-   BOOL bKeepError = FALSE;    /* the creation fails without an error: the destroy of the window must not change it */
-   DWORD dwKeepError = EngGetLastError(); /* the last error at the call: the callouts of the creation (the hook) change it */
+   DWORD dwEntryError = EngGetLastError(); /* the last error at the call: the callouts of the creation (the hook) change it */
+   BOOL bDestroyedErrorSet = FALSE; /* dwDestroyedError is given, also when it is 0 */
+   BOOL bDestroyedErrorKeep = FALSE; /* the creation fails without an error of its own: the last error is the one at the call */
+   BOOL bGoneBeforeSizeMove = FALSE;
    PVOID pszClass = NULL, pszName = NULL;
    PWND ret = NULL;
 
@@ -3024,7 +3026,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    if (WindowName->Length > CREATE_NAME_MAX_BYTES)
    {
       WARN("The window name of %wZ is too long\n", ClassName);
-      bKeepError = TRUE;
+      bDestroyedErrorKeep = TRUE;
       goto cleanup;
    }
 
@@ -3117,8 +3119,8 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       goto cleanup;
    }
 
-   /* A window destroyed in WM_NCCREATE that returned TRUE has no parent any more: it is not linked (assumed
-      ERROR_INVALID_PARAMETER as for the other callouts, not measured) */
+   /* A window destroyed in WM_NCCREATE that returned TRUE has no parent any more: it is not linked (ERROR_INVALID_PARAMETER,
+      measured on Windows 10) */
    if (IntCreateWindowGone(Window))
    {
       ERR("co_UserCreateWindowEx(%wZ): the window was destroyed meanwhile (WM_NCCREATE)\n", ClassName);
@@ -3207,7 +3209,14 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    if (IntCreateWindowGone(Window))
    {
       ERR("co_UserCreateWindowEx(%wZ): the window was destroyed meanwhile (WM_NCCALCSIZE)\n", ClassName);
-      dwDestroyedError = ERROR_INVALID_PARAMETER;
+      /* measured on Windows 10: NULL and the last error 0 for an overlapped top-level window, the last error left as it was for a
+         child; a window with WS_POPUP is not measured and ends as it did: with ERROR_INVALID_PARAMETER */
+      if (Window->style & WS_POPUP)
+         dwDestroyedError = ERROR_INVALID_PARAMETER;
+      else if (Window->style & WS_CHILD)
+         bDestroyedErrorKeep = TRUE;
+      else
+         bDestroyedErrorSet = TRUE;
       goto cleanup;
    }
 
@@ -3227,7 +3236,10 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       from here the function has to succeed. */
    Window->state2 |= WNDS2_WMCREATEMSGPROCESSED;
 
-   /* Send the WM_SIZE and WM_MOVE messages. */
+   /* Send the WM_SIZE and WM_MOVE messages. Whether the window is gone before them (destroyed in WM_CREATE, or by the procedure of
+      the event above) is read just before the call: only a window that is destroyed by the call itself ends the creation with
+      the last error of the call (below) */
+   bGoneBeforeSizeMove = (Window->state & WNDS_DESTROYED) != 0;
    if (!(Window->state & WNDS_SENDSIZEMOVEMSGS))
    {
         co_WinPosSendSizeMoveEx(Window, TRUE);
@@ -3238,7 +3250,16 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       the links), the window itself is held. The steps that read it are skipped once it is destroyed; the
       result is the same as before (the handle). */
    if (Window->state & WNDS_DESTROYED)
+   {
+      /* A child window destroyed in WM_SIZE while it is made (measured on Windows 10): NULL and the last error left as it was.
+         Nothing else is measured, so nothing else gets this: a top-level window destroyed by the call, a window that was gone before
+         it (WM_CREATE, the procedure of an event) and a window destroyed later, in the show messages or the minimize or maximize
+         messages (caught by the checks below), end the creation as they did: with the error that the destroy and the messages leave.
+         WM_MOVE is sent by the same call: a child destroyed in it gets the same here, which is not measured either */
+      if (!bGoneBeforeSizeMove && (Window->style & (WS_CHILD | WS_POPUP)) == WS_CHILD)
+         bDestroyedErrorKeep = TRUE;
       goto created;
+   }
 
    /* Show or maybe minimize or maximize the window. */
 
@@ -3377,10 +3398,10 @@ cleanup:
        if (Window)
        {
             co_UserDestroyWindow(Window);
-            if (dwDestroyedError)
+            if (dwDestroyedError || bDestroyedErrorSet)
                 EngSetLastError(dwDestroyedError);
-            else if (bKeepError)
-                EngSetLastError(dwKeepError);
+            else if (bDestroyedErrorKeep)
+                EngSetLastError(dwEntryError);
        }
        else if (Class)
            IntDereferenceClass(Class, pti->pDeskInfo, pti->ppi);
