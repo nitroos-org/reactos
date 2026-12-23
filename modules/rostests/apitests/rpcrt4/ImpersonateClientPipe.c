@@ -6,8 +6,13 @@
  *              RpcRevertToSelf takes it away again, and outside a call it reports an error and sets no token.
  *              The caller is told apart from the server by a privilege that is disabled in the process token and
  *              enabled in the token the calling thread impersonates.
+ *              A server routine that impersonates and returns without reverting does not pass the caller's token on:
+ *              the next call starts without a thread token (measured on Windows 10.0.19045, x64 and x86, admin and
+ *              standard user, ncalrpc and ncacn_np, also when the next call ran on the same thread).
  *              A failing impersonation through the pipe has no trigger that a test can set up here; the transport
- *              reports any such failure as an error (RPC_S_NO_CONTEXT_AVAILABLE).
+ *              reports any such failure as an error (RPC_S_NO_CONTEXT_AVAILABLE). Its exact status for a refusal by
+ *              the kernel is not measured: the job limit that would cause one (JOB_OBJECT_SECURITY_NO_ADMIN) cannot be
+ *              set on that Windows either (ERROR_NOT_SUPPORTED), so the status follows the documentation only.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -30,6 +35,7 @@ static RPC_DISPATCH_TABLE dispatch_table;
 /* what the server routine saw in the last call */
 typedef struct
 {
+    DWORD entry_token;          /* 1: the thread had a token when the routine began */
     RPC_STATUS imp_status;      /* RpcImpersonateClient */
     DWORD token_error;          /* 0: OpenThreadToken worked after RpcImpersonateClient, else its error */
     DWORD level;                /* the impersonation level of that token */
@@ -69,7 +75,20 @@ static void WINAPI dispatch(PRPC_MESSAGE msg)
     DWORD size;
 
     memset(&g_seen, 0xff, sizeof(g_seen));
+    g_seen.entry_token = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token) ? 1 : 0;
+    if (g_seen.entry_token)
+        CloseHandle(token);
     g_seen.imp_status = RpcImpersonateClient(msg->Handle);
+    if (msg->ProcNum == 2)
+        RaiseException(0xE0000001, 0, 0, NULL);   /* the routine fails while it impersonates */
+    if (msg->ProcNum == 1)
+    {
+        /* the routine returns while it impersonates */
+        msg->BufferLength = sizeof(int);
+        if (I_RpcGetBuffer(msg) == RPC_S_OK)
+            *(int *)msg->Buffer = 1;
+        return;
+    }
     if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
     {
         g_seen.token_error = 0;
@@ -107,11 +126,12 @@ static void WINAPI dispatch(PRPC_MESSAGE msg)
 
 static void init_interface(void)
 {
-    static RPC_DISPATCH_FUNCTION function = (RPC_DISPATCH_FUNCTION)dispatch;
+    static RPC_DISPATCH_FUNCTION functions[3] =
+        { (RPC_DISPATCH_FUNCTION)dispatch, (RPC_DISPATCH_FUNCTION)dispatch, (RPC_DISPATCH_FUNCTION)dispatch };
     GUID id = { 0x5ec0af00, 0x4321, 0x1234, { 0, 0, 0, 0, 0, 0, 0, 1 } };
 
-    dispatch_table.DispatchTableCount = 1;
-    dispatch_table.DispatchTable = &function;
+    dispatch_table.DispatchTableCount = 3;
+    dispatch_table.DispatchTable = functions;
     server_if.Length = sizeof(RPC_SERVER_INTERFACE);
     server_if.InterfaceId.SyntaxGUID = id;
     server_if.InterfaceId.SyntaxVersion.MajorVersion = 1;
@@ -122,7 +142,8 @@ static void init_interface(void)
     client_if.TransferSyntax = ndr_syntax;
 }
 
-static RPC_STATUS do_call(const char *protseq, const char *endpoint)
+/* op 0: the routine records what it sees and reverts; 1: it impersonates and returns; 2: it impersonates and raises */
+static RPC_STATUS do_call_op(const char *protseq, const char *endpoint, unsigned op)
 {
     RPC_CSTR string = NULL;
     RPC_BINDING_HANDLE binding = NULL;
@@ -140,6 +161,7 @@ static RPC_STATUS do_call(const char *protseq, const char *endpoint)
     memset(&msg, 0, sizeof(msg));
     msg.Handle = binding;
     msg.RpcInterfaceInformation = &client_if;
+    msg.ProcNum = op;
     msg.DataRepresentation = 0x10;
     msg.BufferLength = 4;
     status = I_RpcGetBuffer(&msg);
@@ -151,6 +173,11 @@ static RPC_STATUS do_call(const char *protseq, const char *endpoint)
     }
     RpcBindingFree(&binding);
     return status;
+}
+
+static RPC_STATUS do_call(const char *protseq, const char *endpoint)
+{
+    return do_call_op(protseq, endpoint, 0);
 }
 
 /* the first privilege of the process token that is disabled */
@@ -246,6 +273,31 @@ static void test_transport(const char *protseq, const char *endpoint, HANDLE mar
     }
 }
 
+/* A routine that keeps the caller's token when it returns: the next call starts without a thread token */
+static void test_left_token(const char *protseq, const char *endpoint)
+{
+    RPC_STATUS status;
+    int i;
+
+    for (i = 0; i < 4; i++)
+    {
+        status = do_call_op(protseq, endpoint, 1);
+        ok(status == RPC_S_OK, "%s left %d: call status %ld\n", protseq, i, status);
+        status = do_call(protseq, endpoint);
+        ok(status == RPC_S_OK, "%s next %d: call status %ld\n", protseq, i, status);
+        if (status == RPC_S_OK)
+            ok(g_seen.entry_token == 0, "%s next %d: the call started with a thread token\n", protseq, i);
+    }
+
+    /* The same after a routine that raised while it impersonated (Windows: not measured) */
+    status = do_call_op(protseq, endpoint, 2);
+    ok(status != RPC_S_OK, "%s raised: call status %ld\n", protseq, status);
+    status = do_call(protseq, endpoint);
+    ok(status == RPC_S_OK, "%s after raise: call status %ld\n", protseq, status);
+    if (status == RPC_S_OK)
+        trace("%s after raise: entry token %lu\n", protseq, g_seen.entry_token);
+}
+
 START_TEST(ImpersonateClientPipe)
 {
     char lrpc_endpoint[64], pipe_endpoint[64];
@@ -287,6 +339,8 @@ START_TEST(ImpersonateClientPipe)
 
     test_transport("ncalrpc", lrpc_endpoint, marked);
     test_transport("ncacn_np", pipe_endpoint, marked);
+    test_left_token("ncalrpc", lrpc_endpoint);
+    test_left_token("ncacn_np", pipe_endpoint);
 
     if (marked)
         CloseHandle(marked);
