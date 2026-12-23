@@ -2112,7 +2112,6 @@ IntFixWindowCoordinates(CREATESTRUCTW* Cs, PWND ParentWindow, DWORD* dwShowMode)
     if(!(Cs->style & (WS_POPUP | WS_CHILD)))
    {
       PMONITOR pMonitor = NULL;
-      PRTL_USER_PROCESS_PARAMETERS ProcessParams;
       PPROCESSINFO ppi = PsGetCurrentProcessWin32Process();
 
       if (ppi && ppi->hMonitor)
@@ -2129,16 +2128,15 @@ IntFixWindowCoordinates(CREATESTRUCTW* Cs, PWND ParentWindow, DWORD* dwShowMode)
           return;
       }
 
-      ProcessParams = PsGetCurrentProcess()->Peb->ProcessParameters;
-
       if (IS_DEFAULT(Cs->x))
       {
           if (!IS_DEFAULT(Cs->y)) *dwShowMode = Cs->y;
 
-          if(ProcessParams->WindowFlags & STARTF_USEPOSITION)
+          /* The startup values were copied from the process parameters when the process connected */
+          if(ppi && (ppi->usiDefault.dwFlags & STARTF_USEPOSITION))
           {
-              Cs->x = ProcessParams->StartingX;
-              Cs->y = ProcessParams->StartingY;
+              Cs->x = ppi->usiDefault.dwX;
+              Cs->y = ppi->usiDefault.dwY;
           }
           else
           {
@@ -2158,10 +2156,10 @@ IntFixWindowCoordinates(CREATESTRUCTW* Cs, PWND ParentWindow, DWORD* dwShowMode)
 
       if (IS_DEFAULT(Cs->cx))
       {
-          if (ProcessParams->WindowFlags & STARTF_USEPOSITION)
+          if (ppi && (ppi->usiDefault.dwFlags & STARTF_USEPOSITION))
           {
-              Cs->cx = ProcessParams->CountX;
-              Cs->cy = ProcessParams->CountY;
+              Cs->cx = ppi->usiDefault.dwXSize;
+              Cs->cy = ppi->usiDefault.dwYSize;
           }
           else
           {
@@ -3294,11 +3292,27 @@ cleanup:
    return ret;
 }
 
+/* The longest text of a window, in characters (Windows 10, measured for the default window procedure: 65535 is
+   stored, a longer text is refused and the window text is left empty) */
+#define DEF_TEXT_MAX_CHARS 65535
+
+/* The most bytes a desktop heap can hold, whichever the desktop is (the sizes of the heaps are those of desktop.c) */
+static ULONG
+IntMaxDesktopHeapBytes(VOID)
+{
+    ULONG Kb = max(gdwDesktopSectionSize, max(gdwNOIOSectionSize, gdwWinlogonSectionSize));
+    return Kb * 1024;
+}
+
+/* The string is captured up to MaxLength bytes: a longer one is cut at MaxLength, or refused with TooLongStatus
+   when that is not STATUS_SUCCESS, before anything is allocated or copied */
 NTSTATUS
 NTAPI
 ProbeAndCaptureLargeString(
     OUT PLARGE_STRING plstrSafe,
-    IN PLARGE_STRING plstrUnsafe)
+    IN PLARGE_STRING plstrUnsafe,
+    IN ULONG MaxLength,
+    IN NTSTATUS TooLongStatus)
 {
     LARGE_STRING lstrTemp;
     PVOID pvBuffer = NULL;
@@ -3315,6 +3329,13 @@ ProbeAndCaptureLargeString(
         _SEH2_YIELD(return _SEH2_GetExceptionCode();)
     }
     _SEH2_END
+
+    if (lstrTemp.Length > MaxLength)
+    {
+        if (!NT_SUCCESS(TooLongStatus))
+            return TooLongStatus;
+        lstrTemp.Length = MaxLength;
+    }
 
     if (lstrTemp.Length != 0)
     {
@@ -3430,7 +3451,10 @@ NtUserCreateWindowEx(
     }
 
     /* Copy the window name to kernel mode */
-    Status = ProbeAndCaptureLargeString(&lstrWindowName, plstrWindowName);
+    /* The name is stored in the heap of the desktop, which holds no block as large as the heap: a longer name could
+       not be stored whatever its length, and the creation fails as it does when the heap has no room for it */
+    Status = ProbeAndCaptureLargeString(&lstrWindowName, plstrWindowName,
+                                        IntMaxDesktopHeapBytes(), STATUS_NO_MEMORY);
     if (!NT_SUCCESS(Status))
     {
         ERR("NtUserCreateWindowEx: failed to capture plstrWindowName\n");
@@ -3451,7 +3475,7 @@ NtUserCreateWindowEx(
     else
     {
         /* It's not, capture the class name */
-        Status = ProbeAndCaptureLargeString(&lstrClassName, plstrClassName);
+        Status = ProbeAndCaptureLargeString(&lstrClassName, plstrClassName, MAXUSHORT, STATUS_SUCCESS);
         if (!NT_SUCCESS(Status))
         {
             ERR("NtUserCreateWindowEx: failed to capture plstrClassName\n");
@@ -3477,7 +3501,7 @@ NtUserCreateWindowEx(
     else
     {
         /* It's not, capture the class name */
-        Status = ProbeAndCaptureLargeString(&lstrClsVersion, plstrClsVersion);
+        Status = ProbeAndCaptureLargeString(&lstrClsVersion, plstrClsVersion, MAXUSHORT, STATUS_SUCCESS);
         if (!NT_SUCCESS(Status))
         {
             ERR("NtUserCreateWindowEx: failed to capture plstrClsVersion\n");
@@ -5421,10 +5445,6 @@ Exit:
    UserLeave();
    return Ret;
 }
-
-/* The longest text the default window procedure stores, in characters (Windows 10, measured: 65535 is stored, a
-   longer text is refused and the window text is left empty) */
-#define DEF_TEXT_MAX_CHARS 65535
 
 /* WM_SETTEXT of the default window procedure of the kernel. WindowText is a null-terminated buffer of the kernel
    (the copy of the caller's text): it belongs to the caller and is not freed here. A text longer than

@@ -64,6 +64,9 @@ typedef struct _DESKTOP
 extern PDESKTOP gpdeskInputDesktop;
 extern PCLS DesktopWindowClass;
 extern HDC ScreenDeviceContext;
+extern DWORD gdwDesktopSectionSize;
+extern DWORD gdwNOIOSectionSize;
+extern DWORD gdwWinlogonSectionSize;
 extern PTHREADINFO gptiForeground;
 VOID FASTCALL IntSetForegroundProcess(PTHREADINFO ptiNew);
 VOID FASTCALL IntForegroundProcessExit(PEPROCESS Process);

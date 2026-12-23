@@ -255,10 +255,115 @@ UserGetStartingProcess(PEPROCESS Process, PBOOLEAN IsGui)
     return Found;
 }
 
+/* The startup fields of the process parameters of the current process. The parameters are memory of the process,
+   written by its parent and by the process itself: they are probed and copied once, here, and only the copy is used. */
+typedef struct _USER_STARTUP_COPY
+{
+    ULONG WindowFlags;
+    ULONG StartingX;
+    ULONG StartingY;
+    ULONG CountX;
+    ULONG CountY;
+    ULONG ShowWindowFlags;
+    HANDLE StandardInput;
+    HANDLE StandardOutput;
+    UNICODE_STRING DesktopInfo;
+} USER_STARTUP_COPY;
+
+/* Teb and Peb are addresses in the current process (Teb is NULL when the Peb is given alone): the block of the
+   process, the process parameters and their fields are all read inside the exception frame */
+static VOID
+UserCaptureStartupParameters(
+    _In_opt_ PTEB Teb,
+    _In_opt_ PPEB Peb,
+    _Out_ USER_STARTUP_COPY *Copy)
+{
+    RtlZeroMemory(Copy, sizeof(*Copy));
+
+    _SEH2_TRY
+    {
+        PRTL_USER_PROCESS_PARAMETERS Params;
+
+        if (Teb)
+        {
+            ProbeForRead(Teb, sizeof(*Teb), 1);
+            Peb = Teb->ProcessEnvironmentBlock;
+        }
+        if (Peb)
+        {
+            ProbeForRead(Peb, sizeof(*Peb), 1);
+            Params = Peb->ProcessParameters;
+            if (Params)
+            {
+                ProbeForRead(Params, sizeof(*Params), 1);
+                Copy->WindowFlags = Params->WindowFlags;
+                Copy->StartingX = Params->StartingX;
+                Copy->StartingY = Params->StartingY;
+                Copy->CountX = Params->CountX;
+                Copy->CountY = Params->CountY;
+                Copy->ShowWindowFlags = Params->ShowWindowFlags;
+                Copy->StandardInput = Params->StandardInput;
+                Copy->StandardOutput = Params->StandardOutput;
+                Copy->DesktopInfo = Params->DesktopInfo;
+            }
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        RtlZeroMemory(Copy, sizeof(*Copy));
+    }
+    _SEH2_END;
+}
+
+/* The text of a string of the startup copy, as a null-terminated string of the kernel (to be freed with TAG_STRING);
+   the length and the pointer are those of the copy */
+static NTSTATUS
+UserCopyStartupString(
+    _In_ const UNICODE_STRING *Source,
+    _Out_ PUNICODE_STRING Dest)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    RtlInitUnicodeString(Dest, NULL);
+
+    if (Source->Length == 0 || Source->Buffer == NULL)
+        return STATUS_SUCCESS;
+    if (Source->Length > 0x4000)
+        return STATUS_UNSUCCESSFUL;
+
+    Dest->Buffer = ExAllocatePoolWithTag(PagedPool, Source->Length + sizeof(WCHAR), TAG_STRING);
+    if (!Dest->Buffer)
+        return STATUS_NO_MEMORY;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(Source->Buffer, Source->Length, 1);
+        RtlCopyMemory(Dest->Buffer, Source->Buffer, Source->Length);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Dest->Buffer, TAG_STRING);
+        RtlInitUnicodeString(Dest, NULL);
+        return Status;
+    }
+
+    Dest->Length = Source->Length;
+    Dest->MaximumLength = Source->Length + sizeof(WCHAR);
+    Dest->Buffer[Dest->Length / sizeof(WCHAR)] = UNICODE_NULL;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 UserProcessCreate(PEPROCESS Process)
 {
     PPROCESSINFO ppiCurrent = PsGetProcessWin32Process(Process);
+    USER_STARTUP_COPY Startup;
     ASSERT(ppiCurrent);
 
     InitializeListHead(&ppiCurrent->DriverObjListHead);
@@ -295,8 +400,20 @@ UserProcessCreate(PEPROCESS Process)
 
     /* Setup process flags */
     ppiCurrent->W32PF_flags |= W32PF_PROCESSCONNECTED;
-    if (Process->Peb->ProcessParameters &&
-        (Process->Peb->ProcessParameters->WindowFlags & STARTF_SCREENSAVER))
+    /* The block of the process is memory of that process: it is read in its address space */
+    if (Process == PsGetCurrentProcess())
+    {
+        UserCaptureStartupParameters(NULL, Process->Peb, &Startup);
+    }
+    else
+    {
+        KAPC_STATE ApcState;
+
+        KeStackAttachProcess(&Process->Pcb, &ApcState);
+        UserCaptureStartupParameters(NULL, Process->Peb, &Startup);
+        KeUnstackDetachProcess(&ApcState);
+    }
+    if (Startup.WindowFlags & STARTF_SCREENSAVER)
     {
         ppiScrnSaver = ppiCurrent;
         ppiCurrent->W32PF_flags |= W32PF_SCREENSAVER;
@@ -763,7 +880,7 @@ InitThreadCallback(PETHREAD Thread)
     int i;
     NTSTATUS Status = STATUS_SUCCESS;
     PTEB pTeb;
-    PRTL_USER_PROCESS_PARAMETERS ProcessParams;
+    USER_STARTUP_COPY ProcessParams;
     PKL pDefKL;
     BOOLEAN bFirstThread;
 
@@ -772,7 +889,7 @@ InitThreadCallback(PETHREAD Thread)
     pTeb = NtCurrentTeb();
     ASSERT(pTeb);
 
-    ProcessParams = pTeb->ProcessEnvironmentBlock->ProcessParameters;
+    UserCaptureStartupParameters(pTeb, NULL, &ProcessParams);
 
     /* Allocate a new Win32 thread info */
     Status = AllocW32Thread(Thread, &ptiCurrent);
@@ -873,36 +990,37 @@ InitThreadCallback(PETHREAD Thread)
     pci->dwExpWinVer = ptiCurrent->dwExpWinVer;
 
     /* Need to pass the user Startup Information to the current process. */
-    if ( ProcessParams )
+    /* The values are zero when the process parameters are missing or cannot be read */
     {
        if ( ptiCurrent->ppi->usi.cb == 0 )      // Not initialized yet.
        {
-          if ( ProcessParams->WindowFlags != 0 ) // Need window flags set.
+          if ( ProcessParams.WindowFlags != 0 ) // Need window flags set.
           {
              ptiCurrent->ppi->usi.cb          = sizeof(USERSTARTUPINFO);
-             ptiCurrent->ppi->usi.dwX         = ProcessParams->StartingX;
-             ptiCurrent->ppi->usi.dwY         = ProcessParams->StartingY;
-             ptiCurrent->ppi->usi.dwXSize     = ProcessParams->CountX;
-             ptiCurrent->ppi->usi.dwYSize     = ProcessParams->CountY;
-             ptiCurrent->ppi->usi.dwFlags     = ProcessParams->WindowFlags;
-             ptiCurrent->ppi->usi.wShowWindow = (WORD)ProcessParams->ShowWindowFlags;
+             ptiCurrent->ppi->usi.dwX         = ProcessParams.StartingX;
+             ptiCurrent->ppi->usi.dwY         = ProcessParams.StartingY;
+             ptiCurrent->ppi->usi.dwXSize     = ProcessParams.CountX;
+             ptiCurrent->ppi->usi.dwYSize     = ProcessParams.CountY;
+             ptiCurrent->ppi->usi.dwFlags     = ProcessParams.WindowFlags;
+             ptiCurrent->ppi->usi.wShowWindow = (WORD)ProcessParams.ShowWindowFlags;
+             ptiCurrent->ppi->usiDefault = ptiCurrent->ppi->usi;
           }
        }
 
         if (bFirstThread)
         {
             /* Note: Only initialize once so it can be set back to 0 after being used */
-            if (ProcessParams->WindowFlags & STARTF_USEHOTKEY)
-                ptiCurrent->ppi->dwHotkey = HandleToUlong(ProcessParams->StandardInput);
+            if (ProcessParams.WindowFlags & STARTF_USEHOTKEY)
+                ptiCurrent->ppi->dwHotkey = HandleToUlong(ProcessParams.StandardInput);
             /* TODO:
-            else if (ProcessParams->ShellInfo.Buffer)
-                ..->dwHotkey = ParseShellInfo(ProcessParams->ShellInfo.Buffer, L"hotkey.");
+            else if (ProcessParams.ShellInfo.Buffer)
+                ..->dwHotkey = ParseShellInfo(ProcessParams.ShellInfo.Buffer, L"hotkey.");
             */
 
-            if (ProcessParams->WindowFlags & STARTF_SHELLPRIVATE)
+            if (ProcessParams.WindowFlags & STARTF_SHELLPRIVATE)
             {
               /* We need to validate this handle because it can also be a HICON */
-                HMONITOR hMonitor = (HMONITOR)ProcessParams->StandardOutput;
+                HMONITOR hMonitor = (HMONITOR)ProcessParams.StandardOutput;
                 if (hMonitor && UserGetMonitorObject(hMonitor))
                     ptiCurrent->ppi->hMonitor = hMonitor;
             }
@@ -918,8 +1036,8 @@ InitThreadCallback(PETHREAD Thread)
         ptiCurrent->ppi->hdeskStartup == NULL &&
         InputWindowStation != NULL)
     {
-        HWINSTA hWinSta = NULL;
-        HDESK hDesk = NULL;
+        HWINSTA hWinSta = NULL, hWinStaHeld = NULL;
+        HDESK hDesk = NULL, hDeskHeld = NULL;
         UNICODE_STRING DesktopPath;
         PDESKTOP pdesk;
 
@@ -928,18 +1046,23 @@ InitThreadCallback(PETHREAD Thread)
          * from the process startup info structure. See documentation of CreateProcess().
          */
         Status = STATUS_UNSUCCESSFUL;
-        if (ProcessParams && ProcessParams->DesktopInfo.Length > 0)
+        if (ProcessParams.DesktopInfo.Length > 0)
         {
-            Status = IntSafeCopyUnicodeStringTerminateNULL(&DesktopPath, &ProcessParams->DesktopInfo);
+            Status = UserCopyStartupString(&ProcessParams.DesktopInfo, &DesktopPath);
         }
         if (!NT_SUCCESS(Status))
         {
             RtlInitUnicodeString(&DesktopPath, NULL);
         }
 
+        /* The handles the process holds already (inherited ones): the resolution can hand them back, and a failed
+           start must not close them */
+        ObFindHandleForObject(Process, NULL, ExWindowStationObjectType, NULL, (PHANDLE)&hWinStaHeld);
+        ObFindHandleForObject(Process, NULL, ExDesktopObjectType, NULL, (PHANDLE)&hDeskHeld);
+
         Status = IntResolveDesktop(Process,
                                    &DesktopPath,
-                                   !!(ProcessParams->WindowFlags & STARTF_INHERITDESKTOP),
+                                   !!(ProcessParams.WindowFlags & STARTF_INHERITDESKTOP),
                                    &hWinSta,
                                    &hDesk);
 
@@ -949,21 +1072,36 @@ InitThreadCallback(PETHREAD Thread)
         if (!NT_SUCCESS(Status))
         {
             ERR_CH(UserThread, "Failed to assign default desktop and winsta to process\n");
+            /* The process does not get the desktop that CreateProcess kept open for it */
+            IntReleaseStartupDesktopPin(Process->UniqueProcessId);
             goto error;
         }
 
-        if (!UserSetProcessWindowStation(hWinSta))
-        {
-            Status = STATUS_UNSUCCESSFUL;
-            ERR_CH(UserThread, "Failed to set initial process winsta\n");
-            goto error;
-        }
-
-        /* Validate the new desktop */
-        Status = IntValidateDesktopHandle(hDesk, UserMode, 0, &pdesk);
+        /* Validate the new desktop before anything of the process is changed. A process connects to its startup desktop
+           only with read access to its objects: the desktop heap that it gets mapped shows all of them. The holder of less
+           than that, such as an administrator on the Winlogon desktop, gets no thread on it */
+        Status = IntValidateDesktopHandle(hDesk, UserMode, DESKTOP_READOBJECTS, &pdesk);
         if (!NT_SUCCESS(Status))
         {
             ERR_CH(UserThread, "Failed to validate initial desktop handle\n");
+        }
+        else if (!UserSetProcessWindowStation(hWinSta))
+        {
+            ObDereferenceObject(pdesk);
+            Status = STATUS_UNSUCCESSFUL;
+            ERR_CH(UserThread, "Failed to set initial process winsta\n");
+        }
+
+        if (!NT_SUCCESS(Status))
+        {
+            /* A failed start leaves the process as it was: the handles that the resolution opened for it are closed
+               (a process that survives the failure, e.g. one that loads user32 itself, may try again), and so is the
+               desktop that CreateProcess kept open for it */
+            if (hDesk && hDesk != hDeskHeld)
+                ObCloseHandle(hDesk, UserMode);
+            if (hWinSta && hWinSta != hWinStaHeld && hWinSta != ptiCurrent->ppi->hwinsta)
+                ObCloseHandle(hWinSta, UserMode);
+            IntReleaseStartupDesktopPin(Process->UniqueProcessId);
             goto error;
         }
 

@@ -97,6 +97,7 @@ list(APPEND SOURCE
     ntuser/NtUserScrollDC.c
     ntuser/NtUserSelectPalette.c
     ntuser/NtUserSetTimer.c
+    ntuser/NtUserUmSimpleCall.c
     ntuser/NtUserSetWindowsHookExModule.c
     ntuser/NtUserSystemParametersInfo.c
     ntuser/NtUserThunkedMenuInfo.c
