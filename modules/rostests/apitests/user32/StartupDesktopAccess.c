@@ -6,8 +6,8 @@
  *
  * The Winlogon desktop gives the administrators nothing that OpenDesktop would accept, so a process whose
  * startup information names it ends with STATUS_DLL_INIT_FAILED while it loads user32. The same holds for a
- * desktop or station name that does not exist. These cases are measured on Windows; the last one (a desktop that gives only read
- * access to its objects, creating windows and enumeration) asserts the rule of our startup check, not a Windows measurement.
+ * desktop or station name that does not exist. These cases are measured on Windows; the last one (a desktop with the rights
+ * winlogon gives interactive users on its screen saver desktop) checks that our grant there meets the measured start rule.
  */
 
 #include "precomp.h"
@@ -40,8 +40,9 @@ static void test_Start(_In_opt_ PCWSTR Desktop, _In_ DWORD Expected, _In_ PCSTR 
 }
 
 /* A desktop whose DACL gives the caller exactly the rights that winlogon gives interactive users on its screen saver desktop
-   (READ_CONTROL, enumerate, read objects, create window) must still take a child of the caller: this is our rule, not a Windows
-   measurement */
+   (READ_CONTROL, enumerate, read objects, create window, write objects) must still take a child of the caller. Without
+   write objects it would not: measured on Windows, a process starts on a desktop named in STARTUPINFO only with read and
+   write objects (DesktopAttachAccess) */
 static void test_InteractiveLimitedGrant(_In_ PCWSTR Module)
 {
     BYTE UserBuf[256];
@@ -64,7 +65,8 @@ static void test_InteractiveLimitedGrant(_In_ PCWSTR Module)
     CloseHandle(Token);
     if (!InitializeAcl(Acl, sizeof(AclBuf), ACL_REVISION) ||
         !AddAccessAllowedAce(Acl, ACL_REVISION,
-                             READ_CONTROL | DESKTOP_ENUMERATE | DESKTOP_READOBJECTS | DESKTOP_CREATEWINDOW,
+                             READ_CONTROL | DESKTOP_ENUMERATE | DESKTOP_READOBJECTS | DESKTOP_CREATEWINDOW |
+                             DESKTOP_WRITEOBJECTS,
                              User->User.Sid) ||
         !InitializeSecurityDescriptor(&Sd, SECURITY_DESCRIPTOR_REVISION) ||
         !SetSecurityDescriptorDacl(&Sd, TRUE, Acl, FALSE))
@@ -82,7 +84,7 @@ static void test_InteractiveLimitedGrant(_In_ PCWSTR Module)
     if (!GetUserObjectInformationW(GetProcessWindowStation(), UOI_NAME, Station, sizeof(Station), &Len))
         lstrcpyW(Station, L"WinSta0");
     wsprintfW(Path, L"%s\\%s", Station, Name);
-    test_Start(Path, 0, "read objects, create window, enumerate", Module);
+    test_Start(Path, 0, "read and write objects, create window, enumerate", Module);
     CloseDesktop(Desktop);
 }
 
