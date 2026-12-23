@@ -1,13 +1,20 @@
 /*
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Arc() with the same point as start and end: the outline of the full ellipse, the pixels of Ellipse()
+ * PURPOSE:     Arc(), ArcTo() and Chord() with start and end on one ray: the outline of the full ellipse, the pixels of Ellipse()
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected rows are measured values (box 100 x 80, white one pixel pen, black 32 bpp DIB of the size of the box, R2_COPYPEN,
  * both points (100, 40) of the box: 252 pixels, the same on 32 bit and 64 bit). A row is the list of the runs "first-end" of the
- * pixels that are set (end excluded). The R2_XORPEN and R2_NOT cases are traces only: they compare the arc with the Ellipse() of
- * the same box, which is not a measured value (every pixel is drawn once, so the second arc of the XOR case restores the bitmap).
+ * pixels that are set (end excluded). Measured on Windows (the box moved by 10, 10 in a larger bitmap) with the same 252 pixels:
+ * Arc() with the start and the end on one ray from the centre (the points (80, 40), (65, 40), (190, 40) and the diagonal
+ * (75, 60) -> (100, 80) for the end and the start (100, 40)), Chord() with the same point as start and end, and under R2_XORPEN
+ * (once the 252 pixels, a second arc leaves none) and R2_NOT (252 pixels). Also measured: Chord() with two points on one ray (252 pixels,
+ * the ellipse without a chord), ArcTo() from (20, 20) with the start (110, 50) as the end and with a second point on the ray (341 pixels:
+ * the ellipse and 89 pixels of the line), and, in a mapping mode of 10 units to the pixel with the box (100, 100, 1100, 900) and the start
+ * (1100, 500), an Arc() whose end differs by less than a pixel: 252 pixels for the ends (1104, 500) and (1096, 500), none for the
+ * ends (1103, 496), (1097, 496) and (1100, 496); on the other side of the start (ends (1103, 504), (1097, 504), (1100, 504)) 251
+ * pixels, the ellipse without the pixel of the start (not asserted).
  */
 
 #include "precomp.h"
@@ -99,6 +106,42 @@ static const char *const g_arcn[] =
     "44-56",
 };
 
+/* ArcTo() from (10, 10) to the start point (100, 40) of the box: the pixels of the line that the outline of the ellipse does not have,
+   for the rows 10 to 39 (measured: 341 pixels, the 252 of the ellipse and these 89) */
+static const char *const g_arctoline[] =
+{
+    "10-12",   /* row 10 */
+    "12-15",   /* row 11 */
+    "15-18",   /* row 12 */
+    "18-21",   /* row 13 */
+    "21-24",   /* row 14 */
+    "24-27",   /* row 15 */
+    "27-30",   /* row 16 */
+    "30-33",   /* row 17 */
+    "33-36",   /* row 18 */
+    "36-39",   /* row 19 */
+    "39-42",   /* row 20 */
+    "42-45",   /* row 21 */
+    "45-48",   /* row 22 */
+    "48-51",   /* row 23 */
+    "51-54",   /* row 24 */
+    "54-57",   /* row 25 */
+    "57-60",   /* row 26 */
+    "60-63",   /* row 27 */
+    "63-66",   /* row 28 */
+    "66-69",   /* row 29 */
+    "69-72",   /* row 30 */
+    "72-75",   /* row 31 */
+    "75-78",   /* row 32 */
+    "78-81",   /* row 33 */
+    "81-84",   /* row 34 */
+    "84-87",   /* row 35 */
+    "87-90",   /* row 36 */
+    "90-93",   /* row 37 */
+    "93-96",   /* row 38 */
+    "96-99",   /* row 39 */
+};
+
 /* Does the row y of the bitmap (bits, w pixels wide) hold exactly the runs of the text? */
 static BOOL RowMatches(const DWORD *row, int w, const char *text)
 {
@@ -153,7 +196,7 @@ START_TEST(ArcFullSweep)
     HBITMAP hbmp, hbmpOld;
     HPEN hpen, hpenOld;
     HGDIOBJ hbrOld;
-    int bad, first, ink;
+    int bad, first, ink, i;
     BOOL ret;
 
     ZeroMemory(&bmi, sizeof(bmi));
@@ -204,17 +247,105 @@ START_TEST(ArcFullSweep)
     ZeroMemory(bits, BW * BH * sizeof(DWORD));
     Arc(hdc, 0, 0, BW, BH, BW, BH / 2, BW, BH / 2);
     GdiFlush();
-    trace("XORPEN: the arc %s the pixels of the ellipse (%d pixels)\n", memcmp(bits, copy, BW * BH * sizeof(DWORD)) == 0 ? "draws" : "does not draw", CountInk(bits));
+    ok(memcmp(bits, copy, BW * BH * sizeof(DWORD)) == 0, "XORPEN: the arc does not draw the pixels of the ellipse (%d pixels)\n", CountInk(bits));
     Arc(hdc, 0, 0, BW, BH, BW, BH / 2, BW, BH / 2);
     GdiFlush();
-    trace("XORPEN: a second arc leaves %d pixels\n", CountInk(bits));
+    ok(CountInk(bits) == 0, "XORPEN: a second arc leaves %d pixels\n", CountInk(bits));
 
     /* R2_NOT on a black bitmap: the pen colour does not matter, every pixel of the outline is inverted once */
     SetROP2(hdc, R2_NOT);
     ZeroMemory(bits, BW * BH * sizeof(DWORD));
     Arc(hdc, 0, 0, BW, BH, BW, BH / 2, BW, BH / 2);
     GdiFlush();
-    trace("NOT: the arc %s the pixels of the ellipse (%d pixels)\n", memcmp(bits, copy, BW * BH * sizeof(DWORD)) == 0 ? "draws" : "does not draw", CountInk(bits));
+    ok(memcmp(bits, copy, BW * BH * sizeof(DWORD)) == 0, "NOT: the arc does not draw the pixels of the ellipse (%d pixels)\n", CountInk(bits));
+
+    /* Start and end on one ray from the centre (50, 40): the same outline, whatever the distance from the centre */
+    SetROP2(hdc, R2_COPYPEN);
+    for (i = 0; i < 4; i++)
+    {
+        static const int pts[4][4] = { {100, 40, 80, 40}, {100, 40, 65, 40}, {100, 40, 190, 40}, {75, 60, 100, 80} };
+
+        ZeroMemory(bits, BW * BH * sizeof(DWORD));
+        ok(Arc(hdc, 0, 0, BW, BH, pts[i][0], pts[i][1], pts[i][2], pts[i][3]), "Arc failed\n");
+        GdiFlush();
+        ok(memcmp(bits, copy, BW * BH * sizeof(DWORD)) == 0, "ray %d: %d pixels, not the outline of the ellipse (252)\n", i, CountInk(bits));
+    }
+
+    /* Chord() with one point as the start and the end */
+    ZeroMemory(bits, BW * BH * sizeof(DWORD));
+    ok(Chord(hdc, 0, 0, BW, BH, BW, BH / 2, BW, BH / 2), "Chord failed\n");
+    GdiFlush();
+    ok(memcmp(bits, copy, BW * BH * sizeof(DWORD)) == 0, "Chord: %d pixels, not the outline of the ellipse (252)\n", CountInk(bits));
+
+    /* Chord() with two points on one ray: the outline of the ellipse, no chord */
+    ZeroMemory(bits, BW * BH * sizeof(DWORD));
+    ok(Chord(hdc, 0, 0, BW, BH, BW, BH / 2, 65, BH / 2), "Chord failed\n");
+    GdiFlush();
+    ok(memcmp(bits, copy, BW * BH * sizeof(DWORD)) == 0, "Chord on a ray: %d pixels, not the outline of the ellipse (252)\n", CountInk(bits));
+
+    /* ArcTo() with one point and with two points on one ray: the outline of the ellipse and the line from the current position */
+    for (i = 0; i < 2; i++)
+    {
+        DWORD *want = HeapAlloc(GetProcessHeap(), 0, BW * BH * sizeof(DWORD));
+        int y;
+
+        if (!want)
+            break;
+        memcpy(want, copy, BW * BH * sizeof(DWORD));
+        for (y = 10; y < 40; y++)
+        {
+            const char *t = g_arctoline[y - 10];
+            int first, end, x;
+
+            if (sscanf(t, "%d-%d", &first, &end) == 2)
+                for (x = first; x < end; x++)
+                    want[y * BW + x] = 0xFFFFFF;
+        }
+        ZeroMemory(bits, BW * BH * sizeof(DWORD));
+        MoveToEx(hdc, 10, 10, NULL);
+        ok(ArcTo(hdc, 0, 0, BW, BH, BW, BH / 2, i ? 65 : BW, BH / 2), "ArcTo failed\n");
+        GdiFlush();
+        ok(memcmp(bits, want, BW * BH * sizeof(DWORD)) == 0, "ArcTo %s: %d pixels, expected the ellipse and the line (341)\n",
+           i ? "on a ray" : "same point", CountInk(bits));
+        HeapFree(GetProcessHeap(), 0, want);
+    }
+
+    /* A mapping mode of 10 units to the pixel: start and end that are one device pixel, not the same point. An end on the ray
+       of the start draws the outline, an end turned counter-clockwise from the start (above it, on the screen) an arc of
+       less than a pixel: nothing. An end turned clockwise (below the start) draws the outline without the pixel of the start
+       on Windows, which is not asserted here */
+    SetMapMode(hdc, MM_ANISOTROPIC);
+    SetWindowExtEx(hdc, 10, 10, NULL);
+    SetViewportExtEx(hdc, 1, 1, NULL);
+    for (i = 0; i < 5; i++)
+    {
+        static const int d[5][2] = { {4, 0}, {-4, 0}, {3, -4}, {-3, -4}, {0, -4} };
+
+        ZeroMemory(bits, BW * BH * sizeof(DWORD));
+        ok(Arc(hdc, 0, 0, 10 * BW, 10 * BH, 10 * BW, 5 * BH, 10 * BW + d[i][0], 5 * BH + d[i][1]), "Arc failed\n");
+        GdiFlush();
+        if (i < 2)
+            ok(memcmp(bits, copy, BW * BH * sizeof(DWORD)) == 0, "mm end %d,%d: %d pixels, not the outline of the ellipse (252)\n",
+               d[i][0], d[i][1], CountInk(bits));
+        else
+            ok(CountInk(bits) == 0, "mm end %d,%d: %d pixels, expected none\n", d[i][0], d[i][1], CountInk(bits));
+    }
+
+    /* Clockwise arc direction: the sweep of those ends is almost full, so the outline is drawn (the contract of this code, not a
+       Windows line: the direction is not measured) */
+    SetArcDirection(hdc, AD_CLOCKWISE);
+    for (i = 2; i < 5; i++)
+    {
+        static const int d[5][2] = { {4, 0}, {-4, 0}, {3, -4}, {-3, -4}, {0, -4} };
+
+        ZeroMemory(bits, BW * BH * sizeof(DWORD));
+        ok(Arc(hdc, 0, 0, 10 * BW, 10 * BH, 10 * BW, 5 * BH, 10 * BW + d[i][0], 5 * BH + d[i][1]), "Arc failed\n");
+        GdiFlush();
+        ok(memcmp(bits, copy, BW * BH * sizeof(DWORD)) == 0, "clockwise, mm end %d,%d: %d pixels, not the outline (252)\n",
+           d[i][0], d[i][1], CountInk(bits));
+    }
+    SetArcDirection(hdc, AD_COUNTERCLOCKWISE);
+    SetMapMode(hdc, MM_TEXT);
 
     SetROP2(hdc, R2_COPYPEN);
     SelectObject(hdc, hbrOld);
