@@ -4899,7 +4899,7 @@ NtUserMessageCall( HWND hWnd,
                 }
 
                 /* A hook that must not run in this process (set by one of a lower level, ...) is skipped, and so is a
-                   hook of a module unhooked meanwhile (by a debug hook procedure, run without the user lock) */
+                   hook of a module that has no module name (IntHookModuleGone) */
                 Blocked = !IntHookMayRunIn(NextObj, pti) ||
                           (pti->rpdesk && pti->rpdesk->pDeskInfo &&
                            co_HOOK_DebugBlocks(pti, pti->rpdesk, NextObj, NextObj->HookId, HC_ACTION, CurThread,

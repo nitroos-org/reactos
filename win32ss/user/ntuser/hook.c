@@ -1261,6 +1261,48 @@ IntGetNextHook(PHOOK Hook)
     return NULL;
 }
 
+/*
+ * The hook that came after Removed (a hook unhooked meanwhile, still held by the caller) when it was unhooked, if that
+ * hook is still in the chain. Unlinking leaves Removed's own forward link as it was, but the hook it names may have
+ * been unhooked and freed since: the link is only compared with the entries of the live chain, never followed, and a
+ * hook is returned only when it is found there (so it is linked, not removed). A hook after it that was unhooked as
+ * well is not found: the walk ends there.
+ */
+static
+PHOOK
+FASTCALL
+IntHookLiveAfterRemoved(PHOOK Removed)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PLIST_ENTRY pLastHead, pElem, Stale = Removed->Chain.Flink;
+
+    if (!pti)
+       return NULL;
+    if (Removed->ptiHooked)
+    {
+       /* The chain of a thread runs in that thread */
+       if (Removed->ptiHooked != pti)
+          return NULL;
+       pLastHead = &pti->aphkStart[HOOKID_TO_INDEX(Removed->HookId)];
+    }
+    else
+    {
+       if (!pti->rpdesk || !pti->rpdesk->pDeskInfo)
+          return NULL;
+       pLastHead = &pti->rpdesk->pDeskInfo->aphkStart[HOOKID_TO_INDEX(Removed->HookId)];
+    }
+
+    for (pElem = pLastHead->Flink; pElem != pLastHead; pElem = pElem->Flink)
+    {
+       if (pElem == Stale)
+       {
+          PHOOK next = CONTAINING_RECORD(pElem, HOOK, Chain);
+          return (next->flags & HOOK_FLAG_REMOVED) ? NULL : next;
+       }
+    }
+    return NULL;
+}
+
 /* Pick the next hook to dispatch after Hook during a CallNextHookEx walk, safe
  * against Hook (or its immediate successor) having been unhooked mid-walk.
  *
@@ -1271,9 +1313,10 @@ IntGetNextHook(PHOOK Hook)
  * removed (self-unhook, cross-thread unhook, or a nested-dispatch restore) its
  * Chain links are stale, so we fall back to the successor snapshot captured in
  * phkNext when Hook was dispatched. We never follow a chain of removed hooks:
- * only the immediate successor is guaranteed referenced, so if it too was
- * removed we stop the walk rather than dereference an unreferenced (possibly
- * freed) pointer. */
+ * only the immediate successor is guaranteed referenced. If it too was removed,
+ * the hook that followed it is taken only when it is found in the live chain
+ * (IntHookLiveAfterRemoved: compared, not dereferenced); otherwise the walk
+ * stops. */
 PHOOK
 FASTCALL
 IntGetNextHookToCall(PHOOK Hook)
@@ -1285,15 +1328,18 @@ IntGetNextHookToCall(PHOOK Hook)
     else
        next = IntGetNextHook(Hook);
 
+    /* The successor was unhooked as well (a procedure unhooked itself and the hook after it): the walk goes on with
+       the hook that followed that one, if it is still in the chain. A removed hook is never returned. */
     if (next && (next->flags & HOOK_FLAG_REMOVED))
-       next = NULL;
+       next = IntHookLiveAfterRemoved(next);
 
     return next;
 }
 
-/* A hook of a module that was unhooked while it is still held (a debug hook procedure, run without the user lock,
-   can unhook the hook it is asked about) is not called any more: the name of its module is gone with the unhook, so
-   the procedure cannot be found in the process that would run it. A hook without a module is still called. */
+/* A hook of a module that was unhooked while it is still held, and has no module name, is not called: the procedure
+   could not be found in the process that would run it. The name stays with the hook until its object is freed
+   (IntHookFreeObjectData), so an unhooked hook that is still held is called as before its unhook; this only keeps a
+   hook whose module came without a name from being sent to user mode. */
 BOOL
 FASTCALL
 IntHookModuleGone(PHOOK Hook)
@@ -1424,6 +1470,20 @@ IntHookModuleUnused(PDESKTOP pdesk, PUNICODE_STRING Name)
     }
 }
 
+/* The object of a hook is freed (its last reference is gone; object.c): what it still owns goes with it */
+VOID
+FASTCALL
+IntHookFreeObjectData(PHOOK Hook)
+{
+    if (Hook->ModuleName.Buffer)
+    {
+       ExFreePoolWithTag(Hook->ModuleName.Buffer, TAG_HOOK);
+       Hook->ModuleName.Buffer = NULL;
+       Hook->ModuleName.Length = 0;
+       Hook->ModuleName.MaximumLength = 0;
+    }
+}
+
 /* Free a hook, removing it from its chain */
 static
 VOID
@@ -1446,15 +1506,12 @@ IntFreeHook(PHOOK Hook)
     Hook->flags |= HOOK_FLAG_REMOVED;
 
     RemoveEntryList(&Hook->Chain);
-    if (Hook->ModuleName.Buffer)
-    {
-       if (Hook->ihmod)
-          IntHookModuleUnused(Hook->ptiHooked ? Hook->ptiHooked->rpdesk : Hook->rpdesk, &Hook->ModuleName);
-       ExFreePoolWithTag(Hook->ModuleName.Buffer, TAG_HOOK);
-       Hook->ModuleName.Buffer = NULL;
-       Hook->ModuleName.Length = 0;
-       Hook->ModuleName.MaximumLength = 0;
-    }
+    /* The name of the module stays with the hook until the object is freed (IntHookFreeObjectData): a call that holds
+       the hook (a WH_DEBUG procedure unhooked it while it was being called for, a CallNextHookEx walk) still calls it,
+       and the process that runs it loads the module by this name. Unlinked and marked removed, the hook no longer
+       counts as a user of the module. */
+    if (Hook->ModuleName.Buffer && Hook->ihmod)
+       IntHookModuleUnused(Hook->ptiHooked ? Hook->ptiHooked->rpdesk : Hook->rpdesk, &Hook->ModuleName);
     if (Hook->InstallerSid)
     {
        ExFreePoolWithTag(Hook->InstallerSid, TAG_HOOK);
