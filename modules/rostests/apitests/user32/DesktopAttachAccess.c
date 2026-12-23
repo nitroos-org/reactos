@@ -467,6 +467,61 @@ done:
     CloseDesktop(x);
 }
 
+/* Many handles that were the desktop of a thread that has ended: each one still closes, through CloseHandle or,
+   where that is refused, through CloseDesktop. How many of them refuse CloseHandle is not measured on Windows
+   (it is 1 and 2 in the cells); ours keeps at most 64 refused, the rest close with CloseHandle. Traced only */
+static void TestManyEndedThreads(void)
+{
+    char Name[64];
+    HDESK x = NewDesktop(DESKTOP_FULL, Name), h[80];
+    WORKER w;
+    HANDLE t;
+    int i, n, Refused = 0, Closed = 0;
+    BOOL r;
+    DWORD e;
+
+    ok(x != NULL, "CreateDesktop failed (%lu)\n", GetLastError());
+    if (!x)
+        return;
+    for (i = 0; i < (int)ARRAYSIZE(h); i++)
+    {
+        h[i] = Narrow(x, DESKTOP_CREATEWINDOW);
+        if (!h[i])
+            break;
+        t = StartWorker(&w, h[i]);
+        if (!t || !w.Set)
+        {
+            EndWorker(&w, t);
+            CloseDesktop(h[i]);
+            break;
+        }
+        EndWorker(&w, t);
+    }
+    ok(i == (int)ARRAYSIZE(h), "only %d of %d handles given to a thread\n", i, (int)ARRAYSIZE(h));
+
+    n = i;
+    while (i-- > 0)
+    {
+        SetLastError(0xdeadbeef);
+        r = CloseHandle(h[i]);
+        e = GetLastError();
+        if (r)
+        {
+            Closed++;
+            continue;
+        }
+        ok(e == ERROR_INVALID_HANDLE, "CloseHandle failed with %lu\n", e);
+        Refused++;
+        r = CloseDesktop(h[i]);
+        ok(r, "CloseDesktop of a handle CloseHandle refused failed (%lu)\n", GetLastError());
+        if (r)
+            Closed++;
+    }
+    ok(Closed == n, "%d of %d handles closed\n", Closed, n);
+    trace("handles of ended threads: %d refused CloseHandle (Windows: not measured), %d closed\n", Refused, Closed);
+    CloseDesktop(x);
+}
+
 static void TestCreateExisting(void)
 {
     char Name[64];
@@ -611,6 +666,7 @@ START_TEST(DesktopAttachAccess)
     TestCreateWindow();
     TestWindowKinds();
     TestCloseThreadDesktop();
+    TestManyEndedThreads();
     TestCreateExisting();
     TestEnumDesktopWindows();
     TestEnumDesktops();
