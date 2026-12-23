@@ -111,6 +111,14 @@ static void FreeDeskThreadObject(
         IntDesktopHeapWindowGone(Object);
 }
 
+/* A hook keeps the name of its module until it is freed: a call that still holds an unhooked hook uses it */
+static void FreeHookObject(
+    _In_ PVOID Object)
+{
+    IntHookFreeObjectData(Object);
+    FreeDeskThreadObject(Object);
+}
+
 _Success_(return!=NULL)
 static PVOID AllocDeskProcObject(
     _In_ PDESKTOP pDesk,
@@ -271,7 +279,7 @@ static const struct
     { AllocDeskProcObject,      UserDestroyMenuObject,      FreeDeskProcObject },   /* TYPE_MENU */
     { AllocProcMarkObject,      IntDestroyCurIconObject,    FreeCurIconObject },    /* TYPE_CURSOR */
     { AllocSysObject,           /*UserSetWindowPosCleanup*/NULL, FreeSysObject },   /* TYPE_SETWINDOWPOS */
-    { AllocDeskThreadObject,    IntRemoveHook,              FreeDeskThreadObject }, /* TYPE_HOOK */
+    { AllocDeskThreadObject,    IntRemoveHook,              FreeHookObject },       /* TYPE_HOOK */
     { AllocSysObjectCB,         /*UserClipDataCleanup*/NULL,FreeSysObjectCB },      /* TYPE_CLIPDATA */
     { AllocDeskProcObject,      DestroyCallProc,            FreeDeskProcObject },   /* TYPE_CALLPROC */
     { AllocProcMarkObject,      UserDestroyAccelTable,      FreeProcMarkObject },   /* TYPE_ACCELTABLE */
