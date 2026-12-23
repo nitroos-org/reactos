@@ -981,6 +981,15 @@ RPC_STATUS RPCRT4_default_authorize(RpcConnection *conn, BOOL first_time,
       context_req = ISC_REQ_CONNECTION | ISC_REQ_USE_DCE_STYLE |
                     ISC_REQ_MUTUAL_AUTH | ISC_REQ_DELEGATE;
 
+      /* A client that allows the server only to identify it: the server gets an identification-level token, also
+       * for anonymous (measured on Windows 10.0.19045 over ncacn_np with NTLM: identify and anonymous both give the
+       * server a token at SecurityIdentification). Only the NTLM local call carries this: a local client with
+       * explicit credentials, a local call that falls back to the full exchange and a server on another machine
+       * still get an impersonation-level token, as NTLMSSP_NEGOTIATE_IDENTIFY is neither sent nor honoured */
+      if (conn->QOS && (conn->QOS->qos->ImpersonationType == RPC_C_IMP_LEVEL_IDENTIFY ||
+                        conn->QOS->qos->ImpersonationType == RPC_C_IMP_LEVEL_ANONYMOUS))
+          context_req = (context_req & ~ISC_REQ_DELEGATE) | ISC_REQ_IDENTIFY;
+
       if (conn->AuthInfo->AuthnLevel == RPC_C_AUTHN_LEVEL_PKT_INTEGRITY)
           context_req |= ISC_REQ_INTEGRITY;
       else if (conn->AuthInfo->AuthnLevel == RPC_C_AUTHN_LEVEL_PKT_PRIVACY)

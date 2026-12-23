@@ -1043,8 +1043,9 @@ RPC_STATUS WINAPI RpcImpersonateClient(RPC_BINDING_HANDLE BindingHandle)
 
     TRACE("(%p)\n", BindingHandle);
 
+    /* No handle and no call on this thread: RPC_S_NO_CALL_ACTIVE (measured on Windows 10.0.19045) */
     if (!BindingHandle) BindingHandle = I_RpcGetCurrentCallHandle();
-    if (!BindingHandle) return RPC_S_INVALID_BINDING;
+    if (!BindingHandle) return RPC_S_NO_CALL_ACTIVE;
 
     bind = BindingHandle;
     if (bind->FromConn)
@@ -1076,8 +1077,9 @@ RPC_STATUS WINAPI RpcRevertToSelfEx(RPC_BINDING_HANDLE BindingHandle)
 
     TRACE("(%p)\n", BindingHandle);
 
+    /* No handle and no call on this thread: RPC_S_NO_CALL_ACTIVE (measured on Windows 10.0.19045) */
     if (!BindingHandle) BindingHandle = I_RpcGetCurrentCallHandle();
-    if (!BindingHandle) return RPC_S_INVALID_BINDING;
+    if (!BindingHandle) return RPC_S_NO_CALL_ACTIVE;
 
     bind = BindingHandle;
     if (bind->FromConn)

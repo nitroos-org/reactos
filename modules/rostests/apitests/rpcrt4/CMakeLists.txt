@@ -34,6 +34,7 @@ list(APPEND SOURCE
     generic_handle.c
     generic_handle_srv.c
     IdentifyLevelClient.c
+    ImpersonateClientLevel.c
     ImpersonateClientPipe.c
     interface_access.c
     negotiate_auth.c
