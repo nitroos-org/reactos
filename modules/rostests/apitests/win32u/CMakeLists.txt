@@ -73,6 +73,7 @@ list(APPEND SOURCE
     ntuser/NtUserCountClipboardFormats.c
     ntuser/NtUserCreateAcceleratorTable.c
     ntuser/NtUserCreateWindowEx.c
+    ntuser/NtUserCreateWindowHookClass.c
 #    ntuser/NtUserEnumDisplayMonitors.c
     ntuser/NtUserEnumDisplaySettings.c
     ntuser/NtUserFindExistingCursorIcon.c

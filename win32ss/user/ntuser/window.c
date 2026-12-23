@@ -2967,10 +2967,10 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
          thread ended inside one of the creation messages */
       UserHoldPoolCo(pCsw, TAG_HOOK, &HeldCsw);
       UserHoldPoolCo(pCbtCreate, TAG_HOOK, &HeldCbtCreate);
-      /* So are the class and window names of the structure, in the global USER heap (a name can be 64 KB:
-         a few threads ending in the hook used to fill the heap, for every process) */
+      /* So are the class and window names of the structure, blocks of the calling process (a name can be
+         large: they are released when the hook returns or the thread ends inside it) */
       if (pszClass)
-         UserHoldPoolCo(pszClass, USER_HELD_USER_HEAP, &HeldClass);
+         UserHoldPoolCo(pszClass, USER_HELD_HOOK_STRING, &HeldClass);
       if (pszName)
          UserHoldPoolCo(pszName, USER_HELD_HOOK_STRING, &HeldName);
       Result = co_HOOK_CallHooks(WH_CBT, HCBT_CREATEWND, (WPARAM) hWnd, (LPARAM) pCbtCreate);
@@ -3392,7 +3392,7 @@ cleanup:
    if (pCsw) ExFreePoolWithTag(pCsw, TAG_HOOK);
    if (pCbtCreate) ExFreePoolWithTag(pCbtCreate, TAG_HOOK);
    if (pszName) IntHookStringFree(pszName);
-   if (pszClass) UserHeapFree(pszClass);
+   if (pszClass) IntHookStringFree(pszClass);
 
    if (Window)
    {
