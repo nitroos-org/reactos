@@ -60,6 +60,85 @@ MiCountPageTableFault(
         InterlockedIncrement((PLONG)&Process->Vm.PageFaultCount);
 }
 
+/*
+ * The stack bounds are in the TEB, which is user memory: its page may be inaccessible, and a guard page hit can
+ * come from any access to user memory. These two read and write it inside an exception frame.
+ */
+static
+DECLSPEC_NOINLINE
+BOOLEAN
+MiReadUserStackBounds(
+    _In_ PETHREAD Thread,
+    _In_ PVOID Address,
+    _Out_ PVOID *StackBase,
+    _Out_ PVOID *DeallocationStack,
+    _Out_ PSIZE_T GuaranteedSize,
+    _Out_ PBOOLEAN GuestStack)
+{
+    PTEB Teb = Thread->Tcb.Teb;
+    BOOLEAN Success = TRUE;
+
+    *GuestStack = FALSE;
+    if (Teb == NULL) return FALSE;
+
+    _SEH2_TRY
+    {
+        *StackBase = Teb->NtTib.StackBase;
+        *DeallocationStack = Teb->DeallocationStack;
+        *GuaranteedSize = Teb->GuaranteedStackBytes;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+        if (Thread->ThreadsProcess->Wow64Process)
+        {
+            volatile TEB32 *GuestTeb = PS_GET_TEB32_FROM_TEB(Teb);
+            ULONG GuestBase = GuestTeb->NtTib.StackBase;
+            ULONG GuestDeallocation = GuestTeb->DeallocationStack;
+
+            if ((ULONG_PTR)Address >= GuestDeallocation && (ULONG_PTR)Address < GuestBase)
+            {
+                *GuestStack = TRUE;
+                *StackBase = UlongToPtr(GuestBase);
+                *DeallocationStack = UlongToPtr(GuestDeallocation);
+                *GuaranteedSize = GuestTeb->GuaranteedStackBytes;
+            }
+        }
+#endif
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Success = FALSE;
+    }
+    _SEH2_END;
+
+    return Success;
+}
+
+static
+DECLSPEC_NOINLINE
+VOID
+MiWriteUserStackLimit(
+    _In_ PETHREAD Thread,
+    _In_ BOOLEAN GuestStack,
+    _In_ PVOID StackLimit)
+{
+    PTEB Teb = Thread->Tcb.Teb;
+
+    _SEH2_TRY
+    {
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+        if (GuestStack)
+            PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(StackLimit);
+        else
+#endif
+            Teb->NtTib.StackLimit = StackLimit;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* The thread keeps the old limit in its TEB */
+        NOTHING;
+    }
+    _SEH2_END;
+}
+
 static
 NTSTATUS
 NTAPI
@@ -67,16 +146,12 @@ MiCheckForUserStackOverflow(IN PVOID Address,
                             IN PVOID TrapInformation)
 {
     PETHREAD CurrentThread = PsGetCurrentThread();
-    PTEB Teb = CurrentThread->Tcb.Teb;
     PVOID StackBase, DeallocationStack, NextStackAddress;
     SIZE_T GuaranteedSize, StackSize, RegionSize;
     PVOID GuardAddress, LowestGuard;
     ULONG GuardCount, GuardPages;
-    BOOLEAN CommitFailed;
+    BOOLEAN CommitFailed, GuestStack;
     NTSTATUS Status;
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    PTEB32 GuestTeb = NULL;
-#endif
 
     /* Do we own the address space lock? */
     if (CurrentThread->AddressSpaceOwner == 1)
@@ -95,24 +170,12 @@ MiCheckForUserStackOverflow(IN PVOID Address,
         return STATUS_GUARD_PAGE_VIOLATION;
     }
 
-    /* Read the current settings */
-    StackBase = Teb->NtTib.StackBase;
-    DeallocationStack = Teb->DeallocationStack;
-    GuaranteedSize = Teb->GuaranteedStackBytes;
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    if (CurrentThread->ThreadsProcess->Wow64Process)
+    /* Read the current settings; when the TEB cannot be read the stack is not known, and this is any guard page */
+    if (!MiReadUserStackBounds(CurrentThread, Address, &StackBase, &DeallocationStack, &GuaranteedSize, &GuestStack))
     {
-        PTEB32 Candidate = PS_GET_TEB32_FROM_TEB(Teb);
-        if ((ULONG_PTR)Address >= Candidate->DeallocationStack &&
-            (ULONG_PTR)Address < Candidate->NtTib.StackBase)
-        {
-            GuestTeb = Candidate;
-            StackBase = UlongToPtr(GuestTeb->NtTib.StackBase);
-            DeallocationStack = UlongToPtr(GuestTeb->DeallocationStack);
-            GuaranteedSize = GuestTeb->GuaranteedStackBytes;
-        }
+        DPRINT1("The TEB of the thread cannot be read\n");
+        return STATUS_GUARD_PAGE_VIOLATION;
     }
-#endif
     DPRINT("Handling guard page fault with Stacks Addresses 0x%p and 0x%p, guarantee: %lx\n",
             StackBase, DeallocationStack, GuaranteedSize);
 
@@ -165,11 +228,7 @@ MiCheckForUserStackOverflow(IN PVOID Address,
         if (NT_SUCCESS(Status))
         {
             /* Success! */
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-            if (GuestTeb) GuestTeb->NtTib.StackLimit = PtrToUlong(NextStackAddress);
-            else
-#endif
-                Teb->NtTib.StackLimit = NextStackAddress;
+            MiWriteUserStackLimit(CurrentThread, GuestStack, NextStackAddress);
         }
         else
         {
@@ -185,15 +244,10 @@ MiCheckForUserStackOverflow(IN PVOID Address,
      * the hit page and arms the pages below it again, as on Windows. The pages
      * between stay committed.
      */
-    /* Don't handle this flag yet */
-    ASSERT((PsGetCurrentProcess()->Peb->NtGlobalFlag & FLG_DISABLE_STACK_EXTENSION) == 0);
+    /* FIXME: FLG_DISABLE_STACK_EXTENSION (in the PEB, user memory) is not handled */
 
     /* Update the stack limit */
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    if (GuestTeb) GuestTeb->NtTib.StackLimit = PtrToUlong(NextStackAddress) + PAGE_SIZE;
-    else
-#endif
-        Teb->NtTib.StackLimit = (PVOID)((ULONG_PTR)NextStackAddress + PAGE_SIZE);
+    MiWriteUserStackLimit(CurrentThread, GuestStack, (PVOID)((ULONG_PTR)NextStackAddress + PAGE_SIZE));
 
     /* Now move the guard page to the next page */
     RegionSize = PAGE_SIZE;
@@ -254,7 +308,8 @@ MiCheckForUserStackOverflow(IN PVOID Address,
                                              PAGE_READWRITE);
             if (NT_SUCCESS(Status) || (Status == STATUS_ALREADY_COMMITTED))
             {
-                Teb->NtTib.StackLimit = (PVOID)((ULONG_PTR)NextStackAddress - (GuardCount - 1) * PAGE_SIZE);
+                MiWriteUserStackLimit(CurrentThread, GuestStack,
+                                      (PVOID)((ULONG_PTR)NextStackAddress - (GuardCount - 1) * PAGE_SIZE));
             }
             DPRINT1("Guard region cannot be armed in full: stack overflow with %lu pages left\n", GuardCount);
             return STATUS_STACK_OVERFLOW;
