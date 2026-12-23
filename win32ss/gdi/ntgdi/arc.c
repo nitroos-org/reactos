@@ -299,6 +299,34 @@ IntArc( DC *dc,
         double tmp = AngleStart; AngleStart = AngleEnd; AngleEnd = tmp;
     }
 
+    /* Arc() with one point as the start and the end draws the outline of the full ellipse, and Windows draws the very
+       pixels that Ellipse() draws for the box (measured for a one pixel pen: 252 pixels for a 100 x 80 box). This is the
+       case measured; the same points for ArcTo, Pie and Chord, and the other pen styles, keep the code below. */
+    if (arctype == GdiTypeArc && !bStroke && (pbrPen->ulPenStyle & PS_STYLE_MASK) == PS_SOLID &&
+        PenWidth == 1 && PenWidthY == 1 &&
+        RectSEpts.left == RectSEpts.right && RectSEpts.top == RectSEpts.bottom &&
+        IntCanDrawThinEllipse(RectBounds.right - RectBounds.left, RectBounds.bottom - RectBounds.top))
+    {
+        RECTL rcDev = RectBounds;
+
+        rcDev.left   += dc->ptlDCOrig.x;
+        rcDev.right  += dc->ptlDCOrig.x;
+        rcDev.top    += dc->ptlDCOrig.y;
+        rcDev.bottom += dc->ptlDCOrig.y;
+
+        /* The caller has prepared the DC for the drawing (and finishes it): the outline is drawn on it as it is */
+        ret = IntDrawThinEllipse(dc, rcDev.left, rcDev.top,
+                                 rcDev.right - rcDev.left, rcDev.bottom - rcDev.top, pbrPen);
+        if (ret)
+        {
+            pbrPen->lWidth = PenOrigWidth;
+            PEN_ShareUnlockPen(pbrPen);
+            return TRUE;
+        }
+        /* The pixels could not be collected (nothing was drawn): the arc code below draws it */
+        ret = TRUE;
+    }
+
     /* Edge Case: Check if the start segments overlaps(is equal) the end segment */
     if (AngleEnd == AngleStart)
     {
