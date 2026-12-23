@@ -2132,8 +2132,9 @@ NtGdiGetPixel(
     /* Check if the DC has no surface (empty mem or info DC) */
     if (pdc->dclevel.pSurface == NULL)
     {
-        /* Fail! */
-        goto leave;
+        /* Fail! (the DC was not prepared) */
+        DC_UnlockDc(pdc);
+        return CLR_INVALID;
     }
 
     /* Get the logical coordinates */

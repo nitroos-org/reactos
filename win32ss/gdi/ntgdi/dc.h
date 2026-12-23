@@ -148,6 +148,7 @@ typedef struct _DC
   RECTL       rclMirrorForeign; /* DC_REDIR_MIRROR: bounds on the screen of the windows over the DC's window that its visible region does not take out (WS_EX_TRANSPARENT): their pixels are on the screen inside the region (empty: none) */
   BOOL        bMirrorExact; /* DC_REDIR_MIRROR: the primitive being drawn gave the exact rectangle it writes */
   ULONGLONG   ullScreenDesk; /* DCTYPE_DIRECT: serial number of the desktop whose screen the program got this DC for (UserDesktopScreenId); 0 = the system's, -1 = got by a thread without a desktop */
+  ULONG       cPrepared;  /* DC_vPrepareDCsForBlitEx calls on this DC not yet finished by DC_vFinishBlit (a primitive that runs inside another one prepares it again); changed only while the DC is locked */
 } DC;
 
 /*
@@ -375,8 +376,9 @@ DC_vRedirAddInclusive(PDC pdc, const RECTL *prcl, LONG lInflate)
 /*
  * A primitive that prepares the DC itself with DCPREP_ACCUM_DEST can run inside another one (a path stroked as
  * polylines, PolyPolyline): prclOuter, what the outer one counted as drawn before (saved before the inner prepare),
- * is added back after the inner DC_vFinishBlit, so the outer DC_vFinishBlit still marks it. Outside of another
- * primitive the value is never marked: every prepare sets rclRedirDraw anew.
+ * is added back after the inner DC_vFinishBlit, so the outer DC_vFinishBlit still marks it. A prepare inside
+ * another one on the same DC keeps what is counted already (DC_vPrepareDCsForBlitEx adds to it), so this only
+ * makes sure of it. Outside of another primitive the value is never marked: the first prepare sets rclRedirDraw anew.
  */
 FORCEINLINE
 VOID
@@ -490,6 +492,8 @@ DC_UnlockDc(PDC pdc)
 {
     ASSERT(pdc->dclevel.plfnt != NULL);
     ASSERT(GDI_HANDLE_GET_TYPE(((POBJ)pdc->dclevel.plfnt)->hHmgr) == GDILoObjType_LO_FONT_TYPE);
+    /* Every primitive finishes the DC before the last lock of it goes */
+    ASSERT(pdc->BaseObject.cExclusiveLock > 1 || pdc->cPrepared == 0);
 
     GDIOBJ_vUnlockObject(&pdc->BaseObject);
 }

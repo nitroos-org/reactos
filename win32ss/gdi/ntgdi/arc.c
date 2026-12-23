@@ -429,11 +429,6 @@ IntGdiArcInternal(
        IntGdiLineTo(dc, XEndArc, YEndArc);
     else
        IntGdiLineTo(dc, XStartArc, YStartArc);
-#if DBG
-    /* IntGdiLineTo prepares the DC and finishes it again, and the finish clears the mark that the prepare of the
-       caller set. The DC is still prepared (the caller finishes it), and the arc below asserts that. */
-    dc->fs |= DC_PREPARED;
-#endif
   }
 
   Ret = IntArc( dc,
@@ -582,6 +577,14 @@ NtGdiArcInternal(
     return FALSE;
   }
 
+  /* Before the prepare: a failure here leaves nothing to finish */
+  status = KeSaveFloatingPointState(&FloatSave);
+  if (!NT_SUCCESS(status))
+  {
+      DC_UnlockDc( dc );
+      return FALSE;
+  }
+
   DC_vPrepareDCsForBlit(dc, NULL, NULL, NULL);
 
   if (dc->pdcattr->ulDirty_ & (DIRTY_FILL | DC_BRUSH_DIRTY))
@@ -589,13 +592,6 @@ NtGdiArcInternal(
 
   if (dc->pdcattr->ulDirty_ & (DIRTY_LINE | DC_PEN_DIRTY))
     DC_vUpdateLineBrush(dc);
-
-  status = KeSaveFloatingPointState(&FloatSave);
-  if (!NT_SUCCESS(status))
-  {
-      DC_UnlockDc( dc );
-      return FALSE;
-  }
 
   Ret = IntGdiArcInternal(
                   arctype,
