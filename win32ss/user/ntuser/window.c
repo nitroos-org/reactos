@@ -3346,6 +3346,38 @@ ProbeAndCaptureLargeString(
     return STATUS_SUCCESS;
 }
 
+/* Whether the calling thread may make the window that NtUserCreateWindowEx was asked for. Only a top-level window
+   (not a WS_CHILD window, not a message-only window) is checked: its thread desktop handle must grant
+   DESKTOP_CREATEWINDOW, and that handle must still be one to the thread's desktop. A WS_CHILD style without a
+   parent is left to the creation, which refuses it with ERROR_TLW_WITH_WSCHILD as before. The last error is set
+   when it may not */
+static
+BOOL
+IntCreateWindowAllowed(HWND hWndParent, DWORD dwStyle)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PDESKTOP pdesk;
+    BOOL Same;
+
+    if (!pti || !pti->hdesk || PsGetCurrentProcess() == gpepCSRSS)
+        return TRUE;
+    if (hWndParent == HWND_MESSAGE || (dwStyle & (WS_CHILD | WS_POPUP)) == WS_CHILD)
+        return TRUE;
+
+    if (!NT_SUCCESS(IntValidateDesktopHandle(pti->hdesk, UserMode, DESKTOP_CREATEWINDOW, &pdesk)))
+        return FALSE; /* the last error is set */
+
+    /* The handle value can have been closed by another thread and reused for another desktop */
+    Same = (pdesk == pti->rpdesk);
+    ObDereferenceObject(pdesk);
+    if (!Same)
+    {
+        EngSetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /**
  * \todo Allow passing plstrClassName as ANSI.
  */
@@ -3489,12 +3521,18 @@ NtUserCreateWindowEx(
             UserHoldPoolCo(lstrClsVersion.Buffer, TAG_STRING, &HeldClsVersion);
     }
 
-    /* Call the internal function */
-    pwnd = co_UserCreateWindowEx(&Cs, &ustrClsVersion, plstrWindowName, acbiBuffer, dwFlags);
-
-    if(!pwnd)
+    /* A top-level window is made only through a thread desktop handle with DESKTOP_CREATEWINDOW (measured on
+       Windows 10: a thread put on a desktop with a handle without it gets ERROR_ACCESS_DENIED). CSRSS uses the
+       handle of its client for console windows and is not checked here */
+    if (!IntCreateWindowAllowed(hWndParent, dwStyle))
     {
-        ERR("co_UserCreateWindowEx failed!\n");
+        pwnd = NULL;
+    }
+    else
+    {
+        pwnd = co_UserCreateWindowEx(&Cs, &ustrClsVersion, plstrWindowName, acbiBuffer, dwFlags);
+        if (!pwnd)
+            ERR("co_UserCreateWindowEx failed!\n");
     }
     hwnd = pwnd ? UserHMGetHandle(pwnd) : NULL;
 
