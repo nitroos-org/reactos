@@ -5,6 +5,7 @@ list(APPEND SOURCE
     AddCommas.cpp
     AppsFolder.cpp
     AssocCreateElement.cpp
+    CDefViewBckgrndMenu.cpp
     CFSFolder.cpp
     CFolderItems.cpp
     CFontsFolder.cpp
