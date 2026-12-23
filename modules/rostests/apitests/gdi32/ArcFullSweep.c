@@ -14,7 +14,14 @@
  * the ellipse and 89 pixels of the line), and, in a mapping mode of 10 units to the pixel with the box (100, 100, 1100, 900) and the start
  * (1100, 500), an Arc() whose end differs by less than a pixel: 252 pixels for the ends (1104, 500) and (1096, 500), none for the
  * ends (1103, 496), (1097, 496) and (1100, 496); on the other side of the start (ends (1103, 504), (1097, 504), (1100, 504)) 251
- * pixels, the ellipse without the pixel of the start (not asserted).
+ * pixels, the ellipse without the pixel before the start pixel (the pixel below it). Under AD_CLOCKWISE the same ends give: the
+ * one pixel of the start for (1103, 504), (1097, 504), (1100, 504) and the 252 pixels for (1103, 496), (1097, 496), (1100, 496).
+ * ArcTo() draws the line to the START point of the arc in both directions, and the current position afterwards is the pixel of
+ * the end of the arc (the point where the ray through the end point leaves the ellipse through the pixel centres, rounded down:
+ * (99, 39) for an end on the right, (49, 0) for an end at the top of this box), in both directions. AngleArc() with a sweep of
+ * 0 draws the line from the current position to the start point only (80 pixels for the line from (20, 20) to (100, 50)).
+ * The pixel rows of an ArcTo() with an ordinary pair of points (the quarter of the ellipse) differ from Windows by a few pixels
+ * (160 and 298 pixels against 152 and 278 measured, the second one is the three-quarter arc): not asserted.
  */
 
 #include "precomp.h"
@@ -312,14 +319,14 @@ START_TEST(ArcFullSweep)
 
     /* A mapping mode of 10 units to the pixel: start and end that are one device pixel, not the same point. An end on the ray
        of the start draws the outline, an end turned counter-clockwise from the start (above it, on the screen) an arc of
-       less than a pixel: nothing. An end turned clockwise (below the start) draws the outline without the pixel of the start
-       on Windows, which is not asserted here */
+       less than a pixel: nothing. An end turned clockwise (below the start) draws the outline without the pixel before the
+       start pixel (the pixel below it, (99, 40)) */
     SetMapMode(hdc, MM_ANISOTROPIC);
     SetWindowExtEx(hdc, 10, 10, NULL);
     SetViewportExtEx(hdc, 1, 1, NULL);
-    for (i = 0; i < 5; i++)
+    for (i = 0; i < 8; i++)
     {
-        static const int d[5][2] = { {4, 0}, {-4, 0}, {3, -4}, {-3, -4}, {0, -4} };
+        static const int d[8][2] = { {4, 0}, {-4, 0}, {3, -4}, {-3, -4}, {0, -4}, {3, 4}, {-3, 4}, {0, 4} };
 
         ZeroMemory(bits, BW * BH * sizeof(DWORD));
         ok(Arc(hdc, 0, 0, 10 * BW, 10 * BH, 10 * BW, 5 * BH, 10 * BW + d[i][0], 5 * BH + d[i][1]), "Arc failed\n");
@@ -327,25 +334,122 @@ START_TEST(ArcFullSweep)
         if (i < 2)
             ok(memcmp(bits, copy, BW * BH * sizeof(DWORD)) == 0, "mm end %d,%d: %d pixels, not the outline of the ellipse (252)\n",
                d[i][0], d[i][1], CountInk(bits));
-        else
+        else if (i < 5)
             ok(CountInk(bits) == 0, "mm end %d,%d: %d pixels, expected none\n", d[i][0], d[i][1], CountInk(bits));
+        else
+        {
+            DWORD *want = HeapAlloc(GetProcessHeap(), 0, BW * BH * sizeof(DWORD));
+
+            if (want)
+            {
+                memcpy(want, copy, BW * BH * sizeof(DWORD));
+                want[40 * BW + 99] = 0;
+                ok(memcmp(bits, want, BW * BH * sizeof(DWORD)) == 0,
+                   "mm end %d,%d: %d pixels, not the outline without the pixel before the start (251)\n",
+                   d[i][0], d[i][1], CountInk(bits));
+                HeapFree(GetProcessHeap(), 0, want);
+            }
+        }
     }
 
-    /* Clockwise arc direction: the sweep of those ends is almost full, so the outline is drawn (the contract of this code, not a
-       Windows line: the direction is not measured) */
+    /* Clockwise arc direction: an end turned counter-clockwise from the start (below it) is the arc of less than a pixel: the one
+       pixel of the start; an end turned clockwise (above it) the sweep is almost full: the outline */
     SetArcDirection(hdc, AD_CLOCKWISE);
-    for (i = 2; i < 5; i++)
+    for (i = 2; i < 8; i++)
     {
-        static const int d[5][2] = { {4, 0}, {-4, 0}, {3, -4}, {-3, -4}, {0, -4} };
+        static const int d[8][2] = { {4, 0}, {-4, 0}, {3, -4}, {-3, -4}, {0, -4}, {3, 4}, {-3, 4}, {0, 4} };
 
         ZeroMemory(bits, BW * BH * sizeof(DWORD));
         ok(Arc(hdc, 0, 0, 10 * BW, 10 * BH, 10 * BW, 5 * BH, 10 * BW + d[i][0], 5 * BH + d[i][1]), "Arc failed\n");
         GdiFlush();
-        ok(memcmp(bits, copy, BW * BH * sizeof(DWORD)) == 0, "clockwise, mm end %d,%d: %d pixels, not the outline (252)\n",
-           d[i][0], d[i][1], CountInk(bits));
+        if (i < 5)
+            ok(memcmp(bits, copy, BW * BH * sizeof(DWORD)) == 0, "clockwise, mm end %d,%d: %d pixels, not the outline (252)\n",
+               d[i][0], d[i][1], CountInk(bits));
+        else
+            ok(CountInk(bits) == 1 && (bits[39 * BW + 99] & 0xFFFFFF), "clockwise, mm end %d,%d: %d pixels, expected the pixel (99, 39)\n",
+               d[i][0], d[i][1], CountInk(bits));
     }
     SetArcDirection(hdc, AD_COUNTERCLOCKWISE);
     SetMapMode(hdc, MM_TEXT);
+
+    /* ArcTo() in both directions: the line goes to the start point, the position afterwards is the pixel of the end */
+    for (i = 0; i < 6; i++)
+    {
+        static const struct { int pt[4]; BOOL cw; int cur[2]; BOOL pixels; } c[6] =
+        {
+            { {BW, BH / 2, BW, BH / 2}, FALSE, {99, 39}, TRUE },
+            { {BW, BH / 2, 65, BH / 2}, FALSE, {99, 39}, TRUE },
+            { {BW, BH / 2, BW, BH / 2}, TRUE, {99, 39}, TRUE },
+            { {BW, BH / 2, 65, BH / 2}, TRUE, {99, 39}, TRUE },
+            { {BW, BH / 2, 50, 0}, FALSE, {49, 0}, FALSE },
+            { {BW, BH / 2, 50, 0}, TRUE, {49, 0}, FALSE },
+        };
+        POINT pos;
+
+        ZeroMemory(bits, BW * BH * sizeof(DWORD));
+        SetArcDirection(hdc, c[i].cw ? AD_CLOCKWISE : AD_COUNTERCLOCKWISE);
+        MoveToEx(hdc, 10, 10, NULL);
+        ok(ArcTo(hdc, 0, 0, BW, BH, c[i].pt[0], c[i].pt[1], c[i].pt[2], c[i].pt[3]), "ArcTo failed\n");
+        GdiFlush();
+        ok(GetCurrentPositionEx(hdc, &pos), "GetCurrentPositionEx failed\n");
+        ok(pos.x == c[i].cur[0] && pos.y == c[i].cur[1], "ArcTo %d: the position is %ld,%ld, expected %d,%d\n", i,
+           pos.x, pos.y, c[i].cur[0], c[i].cur[1]);
+        if (c[i].pixels)
+        {
+            DWORD *want = HeapAlloc(GetProcessHeap(), 0, BW * BH * sizeof(DWORD));
+            int y;
+
+            if (want)
+            {
+                memcpy(want, copy, BW * BH * sizeof(DWORD));
+                for (y = 10; y < 40; y++)
+                {
+                    int first, end, x;
+
+                    if (sscanf(g_arctoline[y - 10], "%d-%d", &first, &end) == 2)
+                        for (x = first; x < end; x++)
+                            want[y * BW + x] = 0xFFFFFF;
+                }
+                ok(memcmp(bits, want, BW * BH * sizeof(DWORD)) == 0, "ArcTo %d: %d pixels, expected the ellipse and the line (341)\n",
+                   i, CountInk(bits));
+                HeapFree(GetProcessHeap(), 0, want);
+            }
+        }
+    }
+    SetArcDirection(hdc, AD_COUNTERCLOCKWISE);
+
+    /* AngleArc() with a sweep of 0: only the line to the start point (the same 80 pixels as LineTo gives) */
+    {
+        DWORD *want = HeapAlloc(GetProcessHeap(), 0, BW * BH * sizeof(DWORD));
+        POINT pos;
+
+        if (want)
+        {
+            ZeroMemory(bits, BW * BH * sizeof(DWORD));
+            MoveToEx(hdc, 20, 20, NULL);
+            LineTo(hdc, 100, 50);
+            GdiFlush();
+            memcpy(want, bits, BW * BH * sizeof(DWORD));
+            ok(CountInk(want) == 80, "the line has %d pixels, expected 80\n", CountInk(want));
+            ZeroMemory(bits, BW * BH * sizeof(DWORD));
+            MoveToEx(hdc, 20, 20, NULL);
+            ok(AngleArc(hdc, 60, 50, 40, 0.0f, 0.0f), "AngleArc failed\n");
+            GdiFlush();
+            ok(memcmp(bits, want, BW * BH * sizeof(DWORD)) == 0, "AngleArc with a sweep of 0: %d pixels, expected the line (80)\n",
+               CountInk(bits));
+            GetCurrentPositionEx(hdc, &pos);
+            ok(pos.x == 100 && pos.y == 50, "AngleArc with a sweep of 0: the position is %ld,%ld\n", pos.x, pos.y);
+            HeapFree(GetProcessHeap(), 0, want);
+        }
+        MoveToEx(hdc, 20, 20, NULL);
+        AngleArc(hdc, 60, 50, 40, 0.0f, 360.0f);
+        GetCurrentPositionEx(hdc, &pos);
+        ok(pos.x == 100 && pos.y == 50, "AngleArc 360: the position is %ld,%ld\n", pos.x, pos.y);
+        MoveToEx(hdc, 20, 20, NULL);
+        AngleArc(hdc, 60, 50, 40, 0.0f, 90.0f);
+        GetCurrentPositionEx(hdc, &pos);
+        ok(pos.x == 60 && pos.y == 10, "AngleArc 90: the position is %ld,%ld\n", pos.x, pos.y);
+    }
 
     SetROP2(hdc, R2_COPYPEN);
     SelectObject(hdc, hbrOld);

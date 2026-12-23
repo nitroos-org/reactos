@@ -179,6 +179,74 @@ IntArcEndSide(LONG Left, LONG Top, LONG Right, LONG Bottom,
     return (cross > 0) ? 1 : ((cross < 0) ? -1 : 0);
 }
 
+/* The pixel of the outline of the ellipse where the ray from the centre through the point (px, py) leaves it, as Windows
+   gives it (measured: the current position after ArcTo, and the pixel that a clockwise Arc with a start and an end that are
+   the same pixel draws): the ellipse through the centres of the pixels of the box, (Left + Right - 1) / 2 and
+   (Top + Bottom - 1) / 2 with the half axes (Right - Left - 1) / 2 and (Bottom - Top - 1) / 2, cut by the ray, and the
+   pixel that holds that point (rounded down). Measured for the right and the top end of a 100 x 80 box: (109, 49) and (59, 10).
+   *pStepX and *pStepY are the step to the neighbouring pixel of the outline in the direction the outline is walked clockwise
+   on the screen. FALSE when the box has no such ellipse or the point is the centre. FPU state: the caller's. */
+static BOOL
+IntArcRayPixel(const RECTL *pBox, LONG CenterX, LONG CenterY, LONG px, LONG py,
+               LONG *pX, LONG *pY, LONG *pStepX, LONG *pStepY)
+{
+    double a = ((double)pBox->right - (double)pBox->left - 1.0) / 2.0;
+    double b = ((double)pBox->bottom - (double)pBox->top - 1.0) / 2.0;
+    double dx = (double)px - (double)CenterX;
+    double dy = (double)py - (double)CenterY;
+    double t, tx, ty, len;
+
+    if (!(a > 0.0) || !(b > 0.0) || (dx == 0.0 && dy == 0.0))
+        return FALSE;
+
+    t = atan2(dy * a, dx * b);
+    *pX = (LONG)floor(((double)pBox->left + (double)pBox->right - 1.0) / 2.0 + a * cos(t) + 1e-9);
+    *pY = (LONG)floor(((double)pBox->top + (double)pBox->bottom - 1.0) / 2.0 + b * sin(t) + 1e-9);
+
+    tx = -a * sin(t);
+    ty = b * cos(t);
+    len = sqrt(tx * tx + ty * ty);
+    *pStepX = (LONG)(tx / len + (tx >= 0.0 ? 0.5 : -0.5));
+    *pStepY = (LONG)(ty / len + (ty >= 0.0 ? 0.5 : -0.5));
+    return TRUE;
+}
+
+/* The current position after ArcTo: the pixel of the end of the arc (see IntArcRayPixel), in logical coordinates. FALSE
+   (the caller keeps the end point it was given) for a box that is not a normal one, a point at the centre or a
+   coordinate that is not far from the range of the wrap. FPU state: the caller's. */
+static BOOL
+IntArcToPosition(DC *dc, int Left, int Top, int Right, int Bottom, int XEnd, int YEnd, LONG *pX, LONG *pY)
+{
+    POINTL pts[3];
+    RECTL box;
+    LONG sx, sy;
+    POINTL pt;
+    INT i;
+
+    pts[0].x = Left;  pts[0].y = Top;
+    pts[1].x = Right; pts[1].y = Bottom;
+    pts[2].x = XEnd;  pts[2].y = YEnd;
+    if (!IntLPtoDP(dc, pts, 3))
+        return FALSE;
+    for (i = 0; i < 3; i++)
+    {
+        if (pts[i].x > (1 << 26) || pts[i].x < -(1 << 26) || pts[i].y > (1 << 26) || pts[i].y < -(1 << 26))
+            return FALSE;
+    }
+    box.left = min(pts[0].x, pts[1].x);
+    box.right = max(pts[0].x, pts[1].x);
+    box.top = min(pts[0].y, pts[1].y);
+    box.bottom = max(pts[0].y, pts[1].y);
+    if (!IntArcRayPixel(&box, (box.right + box.left) / 2, (box.bottom + box.top) / 2, pts[2].x, pts[2].y,
+                        &pt.x, &pt.y, &sx, &sy))
+        return FALSE;
+    if (!IntDPtoLP(dc, &pt, 1))
+        return FALSE;
+    *pX = pt.x;
+    *pY = pt.y;
+    return TRUE;
+}
+
 static
 BOOL
 FASTCALL
@@ -202,6 +270,7 @@ IntArc( DC *dc,
     double AngleStart, AngleEnd;
     LONG CenterX, CenterY;
     BOOL bStroke, bRot, bWrapped, bEmptyWrapped, bFullSweep, bDevFlip, bPtsWrapped, bWorldFlipped;
+    INT bPixelRule = 0; /* 1: the outline but the pixel before the start, 2: the pixel of the start only */
 
     if (Right < Left)
     {
@@ -366,21 +435,27 @@ IntArc( DC *dc,
             bFullSweep = bOnRay;
 
             if (arctype == GdiTypeArc && bSamePoint && !bWrapped && !bPtsWrapped && !bWorldFlipped &&
-                !(dc->dclevel.flPath & DCPATH_CLOCKWISE) &&
                 (XRadialStart != XRadialEnd || YRadialStart != YRadialEnd) &&
                 (RectBounds.right - RectBounds.left > 1) && (RectBounds.bottom - RectBounds.top > 1))
             {
                 /* the points are the same device pixel, the caller's points are not the same */
                 LONG side = IntArcEndSide(Left, Top, Right, Bottom, XRadialStart, YRadialStart, XRadialEnd, YRadialEnd);
+                BOOL bCw = (dc->dclevel.flPath & DCPATH_CLOCKWISE) != 0;
 
                 if (bDevFlip)
                     side = -side;
-                if (side < 0)
+                /* Counter-clockwise (measured): an end turned counter-clockwise from the start is an arc of less than a pixel
+                   and draws nothing, an end turned clockwise is the whole outline but the last pixel of it, the one before
+                   the start pixel. Clockwise it is the other way round: the end turned counter-clockwise is the one pixel of
+                   the start, the end turned clockwise the whole outline. */
+                if (!bCw && side < 0)
                 {
                     pbrPen->lWidth = PenOrigWidth;
                     PEN_ShareUnlockPen(pbrPen);
                     return TRUE;
                 }
+                if (side != 0)
+                    bPixelRule = bCw ? (side > 0 ? 2 : 0) : 1;
             }
         }
         else if (arctype == GdiTypeChord && bOnRay)
@@ -402,9 +477,28 @@ IntArc( DC *dc,
         rcDev.top    += dc->ptlDCOrig.y;
         rcDev.bottom += dc->ptlDCOrig.y;
 
+        LONG ex = 0, ey = 0, stx = 0, sty = 0;
+        BOOL bHavePixel = bPixelRule &&
+                          IntArcRayPixel(&RectBounds, CenterX, CenterY, RectSEpts.left, RectSEpts.top, &ex, &ey, &stx, &sty);
+
         /* The caller has prepared the DC for the drawing (and finishes it): the outline is drawn on it as it is */
-        ret = IntDrawThinEllipse(dc, rcDev.left, rcDev.top,
-                                 rcDev.right - rcDev.left, rcDev.bottom - rcDev.top, pbrPen);
+        if (bHavePixel && bPixelRule == 2)
+        {
+            /* the one pixel of the start */
+            ret = IntDrawThinPixel(dc, ex + dc->ptlDCOrig.x, ey + dc->ptlDCOrig.y, pbrPen);
+        }
+        else if (bHavePixel)
+        {
+            /* the outline but the pixel before the start pixel */
+            ret = IntDrawThinEllipseSkip(dc, rcDev.left, rcDev.top,
+                                         rcDev.right - rcDev.left, rcDev.bottom - rcDev.top, pbrPen,
+                                         ex + stx - RectBounds.left, ey + sty - RectBounds.top);
+        }
+        else
+        {
+            ret = IntDrawThinEllipse(dc, rcDev.left, rcDev.top,
+                                     rcDev.right - rcDev.left, rcDev.bottom - rcDev.top, pbrPen);
+        }
         if (ret)
         {
             pbrPen->lWidth = PenOrigWidth;
@@ -541,10 +635,9 @@ IntGdiArcInternal(
 
   if (arctype == GdiTypeArcTo)
   {
-    if (dc->dclevel.flPath & DCPATH_CLOCKWISE)
-       IntGdiLineTo(dc, XEndArc, YEndArc);
-    else
-       IntGdiLineTo(dc, XStartArc, YStartArc);
+    /* The line goes to the start point of the arc in both directions (measured, 64 and 32 bit: the clockwise ArcTo of one
+       point, of two points on a ray and of an ordinary pair has the line of the counter-clockwise one) */
+    IntGdiLineTo(dc, XStartArc, YStartArc);
   }
 
   Ret = IntArc( dc,
@@ -560,10 +653,16 @@ IntGdiArcInternal(
 
   if (arctype == GdiTypeArcTo)
   {
-     if (dc->dclevel.flPath & DCPATH_CLOCKWISE)
-       IntGdiMoveToEx(dc, XStartArc, YStartArc, NULL);
-     else
-       IntGdiMoveToEx(dc, XEndArc, YEndArc, NULL);
+     /* The current position is the pixel of the end of the arc, in both directions (measured for ends on the axes of the
+        box; see IntArcRayPixel). The end point as given is kept where there is no such pixel */
+     LONG XPos = XEndArc, YPos = YEndArc;
+
+     if (!IntArcToPosition(dc, LeftRect, TopRect, RightRect, BottomRect, XEndArc, YEndArc, &XPos, &YPos))
+     {
+        XPos = XEndArc;
+        YPos = YEndArc;
+     }
+     IntGdiMoveToEx(dc, XPos, YPos, NULL);
   }
   return Ret;
 }
@@ -586,6 +685,16 @@ IntGdiAngleArc( PDC pDC,
 
   x1 = x + (INT)(cos((eStartAngle/360)*(M_PI*2)) * dwRadius);
   y1 = y - (INT)(sin((eStartAngle/360)*(M_PI*2)) * dwRadius);
+
+  /* A sweep of 0 is only the line to the start point (measured: the line from the current position, 80 pixels for a line of
+     80 columns; the arc of equal start and end that ArcTo would draw as a whole ellipse is not drawn) */
+  if (eSweepAngle == 0 && !PATH_IsPathOpen(pDC->dclevel))
+  {
+     result = IntGdiLineTo(pDC, x1, y1);
+     if (result)
+        IntGdiMoveToEx(pDC, x2, y2, NULL);
+     return result;
+  }
 
   arcdir = pDC->dclevel.flPath & DCPATH_CLOCKWISE;
   if (eSweepAngle >= 0)
