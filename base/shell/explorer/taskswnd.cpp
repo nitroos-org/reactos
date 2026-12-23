@@ -1884,6 +1884,18 @@ public:
         return TRUE;
     }
 
+    static VOID SwitchToTask(HWND hWnd)
+    {
+        BOOL bIsMinimized = ::IsIconic(hWnd);
+
+        ::SwitchToThisWindow(hWnd, TRUE);
+
+        /* SwitchToThisWindow restores a minimized window by SC_RESTORE, which a disabled window ignores.
+         * The owner of a modal dialog is disabled, and its dialog is hidden as long as it is minimized. */
+        if (bIsMinimized && !::IsWindowEnabled(hWnd))
+            ::ShowWindowAsync(hWnd, SW_RESTORE);
+    }
+
     VOID HandleTaskItemClick(IN OUT PTASK_ITEM TaskItem)
     {
         BOOL bIsMinimized;
@@ -1909,7 +1921,7 @@ public:
             }
             else
             {
-                ::SwitchToThisWindow(TaskItem->hWnd, TRUE);
+                SwitchToTask(TaskItem->hWnd);
 
                 TRACE("Valid button clicked. App window Restored.\n");
             }
@@ -2372,7 +2384,7 @@ public:
                 }
                 else
                 {
-                    ::SwitchToThisWindow(pTaskItem->hWnd, TRUE);
+                    SwitchToTask(pTaskItem->hWnd);
                 }
             }
         }

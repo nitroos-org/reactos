@@ -99,6 +99,7 @@ list(APPEND SOURCE
     SHSetUnreadMailCountW.cpp
     StrRStr.cpp
     TaskbarFullscreen.cpp
+    TaskbarModalOwner.cpp
     TaskbarStaleButtons.cpp
     menu.cpp
     menukeys.cpp
