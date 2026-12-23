@@ -330,6 +330,7 @@ extern void func_RaiseFailFastException(void);
 extern void func_ReadDirectoryChanges(void);
 extern void func_ReadDirectoryChangesEx(void);
 extern void func_ReadDirectoryChangesMatrix(void);
+extern void func_ReadDirectoryChangesNames(void);
 extern void func_ReadDirectoryChangesRename(void);
 extern void func_RegisterWait(void);
 extern void func_ResolveDelayLoadedAPI(void);
@@ -733,6 +734,7 @@ const struct test winetest_testlist[] =
     { "ReadDirectoryChanges",       func_ReadDirectoryChanges },
     { "ReadDirectoryChangesEx",     func_ReadDirectoryChangesEx },
     { "ReadDirectoryChangesMatrix", func_ReadDirectoryChangesMatrix },
+    { "ReadDirectoryChangesNames",  func_ReadDirectoryChangesNames },
     { "ReadDirectoryChangesRename", func_ReadDirectoryChangesRename },
     { "RegisterWait",                func_RegisterWait },
     { "ResolveDelayLoadedAPI",       func_ResolveDelayLoadedAPI },
