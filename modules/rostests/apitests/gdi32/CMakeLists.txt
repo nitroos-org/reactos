@@ -20,6 +20,7 @@ list(APPEND SOURCE
     CombineTransform.c
     Dib4bppOddLeft.c
     DIBSectionLifetime.c
+    DIBSectionMany.c
     CreateBitmap.c
     CreateBitmapIndirect.c
     CreateCompatibleBitmap.c

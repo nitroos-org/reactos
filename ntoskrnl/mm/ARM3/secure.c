@@ -14,17 +14,26 @@
 #define MODULE_INVOLVED_IN_ARM3
 #include <mm/ARM3/miarm.h>
 
+/* Mm version of the AVL support */
+#include "miavl.h"
+#include <avlsupp.c>
+
 /*
  * A secured range is a page-aligned range of user memory of one process that cannot be freed, decommitted or made
  * less accessible than the mode it was secured with, by the process or by anyone with a handle to it, until the
  * handle MmSecureVirtualMemory returned is given to MmUnsecureVirtualMemory. The kernel can then use the range
  * outside an exception frame (the bits of a DIB section, for one).
  *
- * The entries of a process are a singly linked list hanging off EPROCESS.MmSecuredRanges. The list is read and
- * changed only under the address space lock (AddressCreationLock) of that process. The handle is the entry; it
- * holds a reference on the process, so that unsecuring after the process has ended finds a valid EPROCESS: the
- * address space teardown (MmCleanProcessAddressSpace) takes every entry off the list first, and unsecuring such an
- * entry only frees it.
+ * The entries of a process are a balanced tree, EPROCESS.MmSecuredRanges, in the order of their start addresses. The
+ * tree is read and changed only under the address space lock (AddressCreationLock) of that process. The handle is the
+ * entry; it holds a reference on the process, so that unsecuring after the process has ended finds a valid EPROCESS:
+ * the address space teardown (MmCleanProcessAddressSpace) takes every entry out of the tree first, and unsecuring such
+ * an entry only frees it.
+ *
+ * Ranges may overlap and start at the same address, so the tree alone does not tell which of them cover an address. But
+ * each lies in one VAD, and stays in one: what splits or shrinks a VAD frees pages, which is refused for a secured one.
+ * So the ranges that concern an operation on a VAD start at or after the first page of that VAD, and a check visits
+ * those only: one lookup for a VAD without secured ranges, however many the process has.
  *
  * A range lies in one private ARM3 VAD (memory of NtAllocateVirtualMemory) or in one view of a data section (an ARM3
  * view of a paging file section, or a RosMm view of a file). A view a secured range lies in cannot be unmapped either
@@ -40,15 +49,15 @@
 
 typedef struct _MI_SECURE_ENTRY
 {
-    struct _MI_SECURE_ENTRY *Next;
+    MMADDRESS_NODE Node;    /* first and last page, inclusive; must be first */
     ULONG Signature;
-    BOOLEAN Linked;         /* still on the list of its process (FALSE once the address space is gone) */
+    BOOLEAN Linked;         /* still in the tree of its process (FALSE once the address space is gone) */
     PEPROCESS Process;      /* referenced */
-    ULONG_PTR StartingAddress;
-    ULONG_PTR EndingAddress; /* last byte, inclusive */
     ULONG ProbeMode;        /* PAGE_READWRITE or PAGE_READONLY */
     PMMVAD View;            /* the view the range lies in, NULL for private memory (compared, never followed) */
 } MI_SECURE_ENTRY, *PMI_SECURE_ENTRY;
+
+C_ASSERT(FIELD_OFFSET(MI_SECURE_ENTRY, Node) == 0);
 
 /* Is this a handle MmSecureVirtualMemory returned? win32k still passes markers below the system range for objects it
    never secured */
@@ -64,27 +73,124 @@ MiIsSecureEntry(
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+/* The secured range with the lowest start at or after the page StartingVpn, NULL when there is none. Address space lock
+   held */
+static
+PMI_SECURE_ENTRY
+MiFirstSecuredRange(
+    _In_ PEPROCESS Process,
+    _In_ ULONG_PTR StartingVpn)
+{
+    PMMADDRESS_NODE Node, Found = NULL;
+
+    if (Process->MmSecuredRanges.NumberGenericTableElements == 0)
+        return NULL;
+
+    /* Ranges with the same start can be on both sides of each other: go left on equal */
+    Node = RtlRightChildAvl(&Process->MmSecuredRanges.BalancedRoot);
+    while (Node != NULL)
+    {
+        if (Node->StartingVpn >= StartingVpn)
+        {
+            Found = Node;
+            Node = RtlLeftChildAvl(Node);
+        }
+        else
+        {
+            Node = RtlRightChildAvl(Node);
+        }
+    }
+
+    return (PMI_SECURE_ENTRY)Found;
+}
+
+/* Address space lock held */
+static
+VOID
+MiLinkSecuredRange(
+    _In_ PEPROCESS Process,
+    _In_ PMI_SECURE_ENTRY Entry)
+{
+    PMM_AVL_TABLE Table = &Process->MmSecuredRanges;
+    PMMADDRESS_NODE Parent = NULL, Child;
+    TABLE_SEARCH_RESULT Result = TableEmptyTree;
+
+    if (Table->NumberGenericTableElements == 0)
+    {
+        /* A new process has zeroes here */
+        RtlZeroMemory(Table, sizeof(*Table));
+        Table->BalancedRoot.u1.Parent = &Table->BalancedRoot;
+    }
+    else
+    {
+        for (Child = RtlRightChildAvl(&Table->BalancedRoot); Child != NULL; )
+        {
+            Parent = Child;
+            if (Entry->Node.StartingVpn < Parent->StartingVpn)
+            {
+                Child = RtlLeftChildAvl(Parent);
+                Result = TableInsertAsLeft;
+            }
+            else
+            {
+                Child = RtlRightChildAvl(Parent);
+                Result = TableInsertAsRight;
+            }
+        }
+    }
+
+    RtlpInsertAvlTreeNode(Table, &Entry->Node, Parent, Result);
+    Entry->Linked = TRUE;
+}
+
+/*
+ * Takes the entry out of the tree of its process, if it is still in it. Called with the address space lock of the
+ * process held.
+ */
+VOID
+NTAPI
+MiUnlinkSecuredRange(
+    _In_ PVOID SecureHandle)
+{
+    PMI_SECURE_ENTRY Entry = SecureHandle;
+    PMM_AVL_TABLE Table = &Entry->Process->MmSecuredRanges;
+
+    if (!Entry->Linked)
+        return;
+
+    ASSERT(Table->NumberGenericTableElements != 0);
+    RtlpDeleteAvlTreeNode(Table, &Entry->Node);
+    Table->NumberGenericTableElements--;
+    Entry->Linked = FALSE;
+}
+
 /*
  * May the range [StartingAddress, EndingAddress] of the process be freed, decommitted (ProtectionMask
- * MM_DELETE_CHECK) or given the protection ProtectionMask? Called with the address space lock of the process held.
+ * MM_DELETE_CHECK) or given the protection ProtectionMask? Vad is the lowest VAD the range overlaps. Called with the
+ * address space lock of the process held.
  * A process without secured ranges costs one read.
  */
 NTSTATUS
 NTAPI
 MiCheckSecuredRanges(
     _In_ PEPROCESS Process,
+    _In_ PMMVAD Vad,
     _In_ ULONG_PTR StartingAddress,
     _In_ ULONG_PTR EndingAddress,
     _In_ ULONG ProtectionMask)
 {
+    ULONG_PTR StartingVpn = StartingAddress >> PAGE_SHIFT;
+    ULONG_PTR EndingVpn = EndingAddress >> PAGE_SHIFT;
     PMI_SECURE_ENTRY Entry;
 
-    for (Entry = Process->MmSecuredRanges; Entry != NULL; Entry = Entry->Next)
+    for (Entry = MiFirstSecuredRange(Process, min(Vad->StartingVpn, StartingVpn));
+         (Entry != NULL) && (Entry->Node.StartingVpn <= EndingVpn);
+         Entry = (PMI_SECURE_ENTRY)MiGetNextNode(&Entry->Node))
     {
         CHAR Required;
 
         /* Ranges that do not overlap are not concerned */
-        if ((StartingAddress > Entry->EndingAddress) || (EndingAddress < Entry->StartingAddress))
+        if (Entry->Node.EndingVpn < StartingVpn)
             continue;
 
         /* Freeing or decommitting a secured page */
@@ -104,7 +210,7 @@ MiCheckSecuredRanges(
 }
 
 /*
- * The address space of the process goes: its entries leave the list (their handles stay valid until they are
+ * The address space of the process goes: its entries leave the tree (their handles stay valid until they are
  * unsecured). Called by MmCleanProcessAddressSpace with the address space lock held.
  */
 VOID
@@ -112,21 +218,22 @@ NTAPI
 MiDetachSecuredRanges(
     _In_ PEPROCESS Process)
 {
-    PMI_SECURE_ENTRY Entry, Next;
+    PMI_SECURE_ENTRY Entry;
 
-    for (Entry = Process->MmSecuredRanges; Entry != NULL; Entry = Next)
+    for (Entry = MiFirstSecuredRange(Process, 0);
+         Entry != NULL;
+         Entry = (PMI_SECURE_ENTRY)MiGetNextNode(&Entry->Node))
     {
-        Next = Entry->Next;
-        Entry->Next = NULL;
         Entry->Linked = FALSE;
     }
-    Process->MmSecuredRanges = NULL;
+    RtlZeroMemory(&Process->MmSecuredRanges, sizeof(Process->MmSecuredRanges));
 }
 
 /*
  * May the view Vad be unmapped? Not while a secured range lies in it (Windows 10 19045, measured), except the one range
- * SecureHandle names, given by MmUnmapSecuredView: that one must still be on the list and lie in this same view, and it
- * leaves the list here. Called with the address space lock of the process held.
+ * SecureHandle names, given by MmUnmapSecuredView: that one must still be in the tree and lie in this same view. The
+ * caller takes it out with MiUnlinkSecuredRange once the view is unmapped, so that a view that stays keeps its range.
+ * Called with the address space lock of the process held.
  */
 NTSTATUS
 NTAPI
@@ -136,35 +243,19 @@ MiCheckSecuredUnmap(
     _In_opt_ PVOID SecureHandle)
 {
     PMI_SECURE_ENTRY Allowed = SecureHandle;
-    PMI_SECURE_ENTRY Entry, *Link;
-    ULONG_PTR StartingAddress = Vad->StartingVpn << PAGE_SHIFT;
-    ULONG_PTR EndingAddress = (Vad->EndingVpn << PAGE_SHIFT) | (PAGE_SIZE - 1);
+    PMI_SECURE_ENTRY Entry;
 
     /* The owner's own view, or none: an address that now holds another view is not unmapped */
     if ((Allowed != NULL) && (!Allowed->Linked || (Allowed->Process != Process) || (Allowed->View != Vad)))
         return STATUS_NOT_MAPPED_VIEW;
 
-    for (Entry = Process->MmSecuredRanges; Entry != NULL; Entry = Entry->Next)
+    /* Every range that starts in the view lies in it: the second one ends the search at the latest */
+    for (Entry = MiFirstSecuredRange(Process, Vad->StartingVpn);
+         (Entry != NULL) && (Entry->Node.StartingVpn <= Vad->EndingVpn);
+         Entry = (PMI_SECURE_ENTRY)MiGetNextNode(&Entry->Node))
     {
-        if ((Entry != Allowed) &&
-            (StartingAddress <= Entry->EndingAddress) && (EndingAddress >= Entry->StartingAddress))
-        {
+        if (Entry != Allowed)
             return STATUS_INVALID_PAGE_PROTECTION;
-        }
-    }
-
-    if (Allowed != NULL)
-    {
-        for (Link = (PMI_SECURE_ENTRY *)&Process->MmSecuredRanges; *Link != NULL; Link = &(*Link)->Next)
-        {
-            if (*Link == Allowed)
-            {
-                *Link = Allowed->Next;
-                break;
-            }
-        }
-        Allowed->Next = NULL;
-        Allowed->Linked = FALSE;
     }
 
     return STATUS_SUCCESS;
@@ -262,8 +353,7 @@ MmSecureVirtualMemory(
     PEPROCESS Process = PsGetCurrentProcess();
     PETHREAD Thread = PsGetCurrentThread();
     ULONG_PTR StartingAddress, EndingAddress;
-    PMI_SECURE_ENTRY Entry, Walk;
-    ULONG Count;
+    PMI_SECURE_ENTRY Entry;
     PMMVAD Vad;
     BOOLEAN Ok = FALSE;
 
@@ -294,8 +384,8 @@ MmSecureVirtualMemory(
     RtlZeroMemory(Entry, sizeof(*Entry));
     Entry->Signature = MI_SECURE_ENTRY_SIGNATURE;
     Entry->Process = Process;
-    Entry->StartingAddress = StartingAddress;
-    Entry->EndingAddress = EndingAddress;
+    Entry->Node.StartingVpn = StartingAddress >> PAGE_SHIFT;
+    Entry->Node.EndingVpn = EndingAddress >> PAGE_SHIFT;
     Entry->ProbeMode = ProbeMode;
 
     MmLockAddressSpace(&Process->Vm);
@@ -307,10 +397,7 @@ MmSecureVirtualMemory(
         Vad = MiLocateAddress((PVOID)StartingAddress);
         if ((Vad != NULL) && ((EndingAddress >> PAGE_SHIFT) <= Vad->EndingVpn))
         {
-            for (Walk = Process->MmSecuredRanges, Count = 0; Walk != NULL; Walk = Walk->Next)
-                Count++;
-
-            if (Count >= MI_MAX_SECURED_RANGES)
+            if (Process->MmSecuredRanges.NumberGenericTableElements >= MI_MAX_SECURED_RANGES)
             {
                 /* Ok stays FALSE */
             }
@@ -343,9 +430,7 @@ MmSecureVirtualMemory(
     if (Ok)
     {
         ObReferenceObject(Process);
-        Entry->Linked = TRUE;
-        Entry->Next = Process->MmSecuredRanges;
-        Process->MmSecuredRanges = Entry;
+        MiLinkSecuredRange(Process, Entry);
     }
 
     MmUnlockAddressSpace(&Process->Vm);
@@ -369,7 +454,6 @@ MmUnsecureVirtualMemory(
     _In_ PVOID SecureHandle)
 {
     PMI_SECURE_ENTRY Entry = SecureHandle;
-    PMI_SECURE_ENTRY *Link;
     PEPROCESS Process;
 
     PAGED_CODE();
@@ -383,18 +467,7 @@ MmUnsecureVirtualMemory(
     Process = Entry->Process;
 
     MmLockAddressSpace(&Process->Vm);
-    if (Entry->Linked)
-    {
-        for (Link = (PMI_SECURE_ENTRY *)&Process->MmSecuredRanges; *Link != NULL; Link = &(*Link)->Next)
-        {
-            if (*Link == Entry)
-            {
-                *Link = Entry->Next;
-                break;
-            }
-        }
-        Entry->Linked = FALSE;
-    }
+    MiUnlinkSecuredRange(Entry);
     MmUnlockAddressSpace(&Process->Vm);
 
     Entry->Signature = 0;
@@ -406,7 +479,7 @@ MmUnsecureVirtualMemory(
 /*
  * Ends a range secured in a view of a section and unmaps that view, in one step under the address space lock: the
  * process cannot unmap the view meanwhile and put another mapping at its address. The view is unmapped only if the
- * range is still on the list of its process and lies in the view it was secured in; after the address space is gone,
+ * range is still in the tree of its process and lies in the view it was secured in; after the address space is gone,
  * or for a range of private memory, nothing is unmapped. The handle is freed in every case. Any process context.
  */
 NTSTATUS
@@ -416,6 +489,7 @@ MmUnmapSecuredView(
 {
     PMI_SECURE_ENTRY Entry = SecureHandle;
     PEPROCESS Process;
+    PVOID BaseAddress;
     KAPC_STATE ApcState;
     BOOLEAN Attached = FALSE;
     NTSTATUS Status;
@@ -428,6 +502,7 @@ MmUnmapSecuredView(
         return STATUS_INVALID_PARAMETER;
     }
 
+    BaseAddress = (PVOID)(Entry->Node.StartingVpn << PAGE_SHIFT);
     if (Entry->View == NULL)
     {
         Status = STATUS_NOT_MAPPED_VIEW;
@@ -442,15 +517,16 @@ MmUnmapSecuredView(
             Attached = TRUE;
         }
 
-        /* Takes the entry off the list when the view at its address is still the one it was secured in */
-        Status = MiUnmapSecuredViewOfSection(Process, (PVOID)Entry->StartingAddress, Entry);
+        /* Unmaps the view if the one at the address is still the one it was secured in; the entry then leaves the tree
+           under the same lock */
+        Status = MiUnmapSecuredViewOfSection(Process, BaseAddress, Entry);
 
         if (Attached)
             KeUnstackDetachProcess(&ApcState);
     }
 
     if (!NT_SUCCESS(Status))
-        DPRINT1("MmUnmapSecuredView: the view at %p was not unmapped (0x%lx)\n", (PVOID)Entry->StartingAddress, Status);
+        DPRINT1("MmUnmapSecuredView: the view at %p was not unmapped (0x%lx)\n", BaseAddress, Status);
 
     MmUnsecureVirtualMemory(Entry);
     return Status;
