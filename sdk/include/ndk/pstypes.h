@@ -1803,9 +1803,17 @@ typedef struct _EPROCESS
        Set once, interlocked, by Ps. */
     ULONG MmJobMemoryNotified;
 
-    /* The ranges secured with MmSecureVirtualMemory in this address space (a singly linked list of MI_SECURE_ENTRY,
-       NULL when there is none). Read and changed by Mm only, under AddressCreationLock. */
-    PVOID MmSecuredRanges;
+    /* The ranges secured with MmSecureVirtualMemory in this address space (a tree of MI_SECURE_ENTRY in
+       the order of their start addresses). Read and changed by Mm only, under AddressCreationLock. */
+    MM_AVL_TABLE MmSecuredRanges;
+
+    /* How many section-view faults of this process hold a page table (MmHoldPageTable), at most
+       MI_PAGE_TABLE_HOLD_SLACK. Changed interlocked by Mm. */
+    ULONG MmPageTableHolds;
+#if DBG
+    /* How often a fault of this process found all its holds taken; printed when the process exits */
+    ULONG MmPageTableHoldBackOffs;
+#endif
 #endif // ]
 } EPROCESS;
 

@@ -4249,7 +4249,7 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
 
         /* A secured range (MmSecureVirtualMemory) in a file view does not become less accessible than it was secured
            for, as in the views of paging file sections below. A higher protection goes on to the view's own checks */
-        SecuredStatus = MiCheckSecuredRanges(Process, StartingAddress, EndingAddress, ProtectionMask);
+        SecuredStatus = MiCheckSecuredRanges(Process, Vad, StartingAddress, EndingAddress, ProtectionMask);
         if (!NT_SUCCESS(SecuredStatus))
         {
             DPRINT1("Protection change of a secured range refused (base %p)\n", (PVOID)StartingAddress);
@@ -4365,7 +4365,7 @@ NoChangeSameProtection:
      * as long as the address space lock is held; it is used below, once nothing else is wrong with the request, so that
      * an invalid request keeps its own status.
      */
-    SecuredStatus = MiCheckSecuredRanges(Process, StartingAddress, EndingAddress, ProtectionMask);
+    SecuredStatus = MiCheckSecuredRanges(Process, Vad, StartingAddress, EndingAddress, ProtectionMask);
 
     /* Is this section, or private memory? */
     if (Vad->u.VadFlags.PrivateMemory == 0)
@@ -7716,7 +7716,7 @@ RetryCommit:
     // (MmSecureVirtualMemory) was secured for. The answer is used below, once nothing else is wrong with the
     // request, so that an invalid request keeps its own status
     //
-    SecuredStatus = MiCheckSecuredRanges(Process, StartingAddress, EndingAddress, ProtectionMask);
+    SecuredStatus = MiCheckSecuredRanges(Process, FoundVad, StartingAddress, EndingAddress, ProtectionMask);
 
     //
     // Is this a previously reserved section being committed? If so, enter the
@@ -8650,6 +8650,7 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
     // secured range lies in one
     //
     SecuredStatus = MiCheckSecuredRanges(Process,
+                                         Vad,
                                          StartingAddress,
                                          PRegionSize ? EndingAddress :
                                          ((Vad->EndingVpn << PAGE_SHIFT) | (PAGE_SIZE - 1)),

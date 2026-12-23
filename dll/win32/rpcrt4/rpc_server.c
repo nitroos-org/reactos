@@ -718,12 +718,10 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
                                        RPC2NCA_STATUS(status));
     if (response) response->common.call_id = hdr->common.call_id;
   } __ENDTRY
-  /* A routine that impersonated the caller and did not revert (or raised before it could) must not leave the
-   * caller's token on this thread for the next call it serves: as on Windows (10.0.19045), the next call starts
-   * without a thread token */
+  /* Before the context handle rundowns and the response: they must not run under a token the routine left */
   if (!SetThreadToken(NULL, NULL))
-    ERR("could not clear the thread token after a call: %lu\n", GetLastError());
-    RPCRT4_SetThreadCurrentCallHandle(NULL);
+    ERR("could not clear the thread token after a routine: %lu\n", GetLastError());
+  RPCRT4_SetThreadCurrentCallHandle(NULL);
 
   /* release any unmarshalled context handles */
   while ((context_handle = RPCRT4_PopThreadContextHandle()) != NULL)
@@ -818,6 +816,11 @@ static DWORD CALLBACK RPCRT4_worker_thread(LPVOID the_arg)
   RpcPacket *pkt = the_arg;
   RPCRT4_process_packet(pkt->conn, pkt->hdr, pkt->msg, pkt->auth_data,
                         pkt->auth_length);
+  /* A server routine or security callback that impersonated the caller and did not revert (or raised before it
+   * could) must not leave the caller's token on this pool thread for the next work it runs: as on Windows
+   * (10.0.19045), the next call starts without a thread token. Once per work item, whichever way the call ended */
+  if (!SetThreadToken(NULL, NULL))
+    ERR("could not clear the thread token after a call: %lu\n", GetLastError());
   RPCRT4_ReleaseConnection(pkt->conn);
   free(pkt);
   return 0;

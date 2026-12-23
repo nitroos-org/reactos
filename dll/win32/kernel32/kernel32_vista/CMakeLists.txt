@@ -19,6 +19,7 @@ list(APPEND SOURCE
     GetFileInformationByHandleEx.c
     GetFinalPathNameByHandle.c
     GetNamedPipeClientProcessId.c
+    GetNamedPipeSessionId.c
     GetSystemDefaultLocaleName.c
     GetTickCount64.c
     GetUserDefaultLocaleName.c

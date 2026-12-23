@@ -172,5 +172,7 @@ BOOL FASTCALL IntFillEllipseNoPen( PDC dc, INT XLeft, INT YLeft, INT Width, INT 
 BOOL FASTCALL IntDrawEllipse( PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, PBRUSH pbrush, INT wy);
 BOOL FASTCALL IntCanDrawThinEllipse( INT Width, INT Height);
 BOOL FASTCALL IntDrawThinEllipse( PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, PBRUSH pbrush);
+BOOL FASTCALL IntDrawThinPixel( PDC dc, INT x, INT y, PBRUSH pbrush);
+BOOL FASTCALL IntDrawThinEllipseSkip( PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, PBRUSH pbrush, LONG SkipX, LONG SkipY);
 BOOL FASTCALL IntFillRoundRect( PDC dc, INT Left, INT Top, INT Right, INT Bottom, INT Wellipse, INT Hellipse, PBRUSH pbrush);
 BOOL FASTCALL IntDrawRoundRect( PDC dc, INT Left, INT Top, INT Right, INT Bottom, INT Wellipse, INT Hellipse, PBRUSH pbrush, INT wy);

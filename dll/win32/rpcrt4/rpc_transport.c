@@ -1201,6 +1201,22 @@ refused:
     return EPT_S_NOT_REGISTERED;
 }
 
+/* Is the client end of the server's pipe still open? */
+static BOOL rpcrt4_conn_np_client_connected(RpcConnection_np *npc)
+{
+    FILE_PIPE_LOCAL_INFORMATION info;
+    IO_STATUS_BLOCK io;
+    NTSTATUS status;
+
+    status = NtQueryInformationFile(npc->pipe, &io, &info, sizeof(info), FilePipeLocalInformation);
+    if (status)
+    {
+        WARN("the pipe state cannot be read: %#lx\n", status);
+        return FALSE;
+    }
+    return info.NamedPipeState == FILE_PIPE_CONNECTED_STATE;
+}
+
 static RPC_STATUS rpcrt4_conn_np_impersonate_client(RpcConnection *conn)
 {
     RpcConnection_np *npc = (RpcConnection_np *)conn;
@@ -1217,6 +1233,22 @@ static RPC_STATUS rpcrt4_conn_np_impersonate_client(RpcConnection *conn)
         /* Any failure means the thread did not get the client's token, so
          * the caller must not be told it is impersonating. */
         WARN("ImpersonateNamedPipeClient failed with error %lu\n", GetLastError());
+        return RPC_S_NO_CONTEXT_AVAILABLE;
+    }
+
+    /* The pipe keeps the client's context after the client has closed its end; a client that has gone cannot be
+     * impersonated any more: as on Windows (10.0.19045), RPC_S_NO_CONTEXT_AVAILABLE and no token on the thread.
+     * Checked after the impersonation, so a client that goes in between is not missed. If the token cannot be
+     * cleared, the thread is left on the anonymous token rather than on the gone client's one */
+    if (!rpcrt4_conn_np_client_connected(npc))
+    {
+        WARN("the client of the pipe has gone\n");
+        if (!SetThreadToken(NULL, NULL) && !SetThreadToken(NULL, NULL))
+        {
+            ERR("could not clear the thread token: %lu\n", GetLastError());
+            if (!ImpersonateAnonymousToken(GetCurrentThread()))
+                ERR("the thread could not be left anonymous either: %lu\n", GetLastError());
+        }
         return RPC_S_NO_CONTEXT_AVAILABLE;
     }
     return RPC_S_OK;
@@ -1576,42 +1608,33 @@ static RPC_STATUS rpcrt4_ncalrpc_inquire_client_pid(RpcConnection *conn, ULONG *
     return GetNamedPipeClientProcessId(connection->pipe, pid) ? RPC_S_OK : RPC_S_INVALID_BINDING;
 }
 
-/* What npfs answers to FSCTL_PIPE_QUERY_CLIENT_PROCESS (FILE_PIPE_CLIENT_PROCESS_BUFFER_EX) */
-typedef struct
-{
-    void *ClientSession;
-    void *ClientProcess;
-    USHORT ClientComputerNameLength;
-    WCHAR ClientComputerBuffer[16];
-} rpcrt4_pipe_client_process;
+WINBASEAPI BOOL WINAPI GetNamedPipeClientComputerNameW(HANDLE, LPWSTR, ULONG);
 
 /*
  * Whether the client end of the server's pipe CONN (ncalrpc or ncacn_np) was opened on this machine, and then the id
- * of the process that opened it. The pipe has a client session (with the client computer's name) only when the client
- * end was opened on behalf of another machine, so a client without one is local. Everything else is "not known to be
- * local", with no process id. The id is the process that OPENED the client end: it identifies nothing once that
+ * of the process that opened it. A pipe has a client computer name only when the client end was opened on behalf of
+ * another machine; for a client opened here that call fails with ERROR_PIPE_LOCAL. Everything else is "not known to
+ * be local", with no process id. The id is the process that OPENED the client end: it identifies nothing once that
  * process has exited, and a handle passed to another process keeps the opener's id.
+ *
+ * "Local" rests on npfs answering STATUS_NOT_FOUND to the computer name query only when the client end has no session
+ * record (kernel32 turns any STATUS_NOT_FOUND into ERROR_PIPE_LOCAL). The same status is also given when the end has
+ * no client process id, when it is the listening or the disconnected end, and for an attribute npfs does not know.
+ * None of those can occur on the server's call path: the pipe is connected, so the client end was opened and has its
+ * process id, and the attribute name is the one this build's npfs implements. Any other failure, in particular a
+ * disconnected pipe (ERROR_PIPE_NOT_CONNECTED) or an invalid handle, is "not local".
  */
 RPC_STATUS rpcrt4_conn_np_client_locality(RpcConnection *conn, BOOL *local, ULONG *pid)
 {
     RpcConnection_np *npc = (RpcConnection_np *)conn;
-    rpcrt4_pipe_client_process info;
-    IO_STATUS_BLOCK io;
-    NTSTATUS status;
+    WCHAR name[17];
 
     *local = FALSE;
     *pid = 0;
-    memset(&info, 0, sizeof(info));
-    status = NtFsControlFile(npc->pipe, NULL, NULL, NULL, &io, FSCTL_PIPE_QUERY_CLIENT_PROCESS, NULL, 0,
-                             &info, sizeof(info));
-    if (status != STATUS_SUCCESS)
-    {
-        WARN("FSCTL_PIPE_QUERY_CLIENT_PROCESS failed with 0x%08lx\n", status);
+    if (GetNamedPipeClientComputerNameW(npc->pipe, name, sizeof(name)) || GetLastError() != ERROR_PIPE_LOCAL)
         return RPC_S_OK;
-    }
-    if (info.ClientSession || info.ClientComputerNameLength) return RPC_S_OK;
     *local = TRUE;
-    *pid = HandleToULong(info.ClientProcess);
+    if (!GetNamedPipeClientProcessId(npc->pipe, pid)) *pid = 0;
     return RPC_S_OK;
 }
 

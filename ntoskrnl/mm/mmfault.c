@@ -135,6 +135,45 @@ MmpAccessFault(KPROCESSOR_MODE Mode,
     return(Status);
 }
 
+/*
+ * A fault found all page-table holds of the process taken (MmHoldPageTable, STATUS_RETRY); it holds none itself.
+ * Called with the address space lock, returns with it.
+ *
+ * A fault of user mode code holds nothing another thread may need: it waits a moment without the lock and starts
+ * over, until a holder is done. Any other fault (kernel code on a user buffer, which may hold what the holders wait
+ * for; a critical process; a thread that keeps a lock the balancer needs) does not loop here: it fails with
+ * STATUS_NO_MEMORY after one such moment, and MmAccessFault decides whether it is retried (MiRetryOutOfMemoryFault).
+ */
+static
+NTSTATUS
+MiBackOffPageTableHold(
+    _In_ PMMSUPPORT AddressSpace,
+    _In_ KPROCESSOR_MODE Mode,
+    _In_ BOOLEAN FromMdl)
+{
+    LARGE_INTEGER Delay;
+    BOOLEAN CanWait;
+
+#if DBG
+    InterlockedIncrement((PLONG)&PsGetCurrentProcess()->MmPageTableHoldBackOffs);
+#endif
+
+    /* The lock is the caller's: it cannot be given back here */
+    if (FromMdl)
+        return STATUS_NO_MEMORY;
+
+    MmUnlockAddressSpace(AddressSpace);
+
+    /* Asked without the lock, which would itself forbid the wait */
+    CanWait = (Mode == UserMode) && MiCanFaultWaitForPages();
+
+    Delay.QuadPart = -10 * 1000; /* 1 ms */
+    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+
+    MmLockAddressSpace(AddressSpace);
+    return CanWait ? STATUS_MM_RESTART_OPERATION : STATUS_NO_MEMORY;
+}
+
 NTSTATUS
 NTAPI
 MmNotPresentFault(KPROCESSOR_MODE Mode,
@@ -200,6 +239,8 @@ MmNotPresentFault(KPROCESSOR_MODE Mode,
                                                   MemoryArea,
                                                   (PVOID)Address,
                                                   !FromMdl);
+            if (Status == STATUS_RETRY)
+                Status = MiBackOffPageTableHold(AddressSpace, Mode, FromMdl);
             break;
 #ifdef NEWCC
         case MEMORY_AREA_CACHE:
