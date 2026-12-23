@@ -202,10 +202,28 @@ HGLOBAL RenderFILENAMEA (LPITEMIDLIST pidlRoot, LPITEMIDLIST * apidl, UINT cidl)
 	if (!pidl)
 		return 0;
 
+#ifdef __REACTOS__
+	{
+		/* "FileName" carries the short (8.3) path */
+		WCHAR wszPath[MAX_PATH], wszShort[MAX_PATH];
+		DWORD len;
+
+		bSuccess = SHGetPathFromIDListW(pidl, wszPath);
+		SHFree(pidl);
+		if (!bSuccess)
+			return 0;
+
+		len = GetShortPathNameW(wszPath, wszShort, _countof(wszShort));
+		if (!WideCharToMultiByte(CP_ACP, 0, (len && len < _countof(wszShort)) ? wszShort : wszPath,
+		                         -1, szTemp, _countof(szTemp), NULL, NULL))
+			return 0;
+	}
+#else
 	bSuccess = SHGetPathFromIDListA(pidl, szTemp);
 	SHFree(pidl);
 	if (!bSuccess)
 		return 0;
+#endif
 
 	size = strlen(szTemp) + 1;
 
