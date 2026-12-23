@@ -3763,6 +3763,14 @@ static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPa
         stat = get_graphics_transform(graphics, WineCoordinateSpaceGdiDevice,
                 CoordinateSpaceWorld, transform);
 
+#ifdef __REACTOS__
+        /* The code below takes pixel centres to be at integer coordinates.
+         * With these modes they are half way between: pixel 0 spans 0 to 1. */
+        if (stat == Ok && (graphics->pixeloffset == PixelOffsetModeHalf ||
+                           graphics->pixeloffset == PixelOffsetModeHighQuality))
+            stat = GdipTranslateMatrix(transform, -0.5, -0.5, MatrixOrderAppend);
+#endif
+
         if (stat == Ok)
             stat = GdipFlattenPath(flat_path, transform, 1.0);
 
