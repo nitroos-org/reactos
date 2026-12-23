@@ -141,6 +141,44 @@ IntArcRayEnd(const RECTL *pBox, LONG CenterX, LONG CenterY, LONG px, LONG py, LO
     *pY = (LONGLONG)floor((double)CenterY + dy * k);
 }
 
+/* Do the start and the end point of the arc lie on one ray from the centre (not at the centre)? Exact, in integers. */
+static BOOL
+IntArcOnOneRay(const RECTL *pPts, LONG CenterX, LONG CenterY)
+{
+    LONGLONG sx = (LONGLONG)pPts->left - CenterX, sy = (LONGLONG)pPts->top - CenterY;
+    LONGLONG ex = (LONGLONG)pPts->right - CenterX, ey = (LONGLONG)pPts->bottom - CenterY;
+
+    if ((sx == 0 && sy == 0) || (ex == 0 && ey == 0))
+        return FALSE;
+    return (sx * ey - sy * ex == 0) && (sx * ex + sy * ey > 0);
+}
+
+/* The side of the start point on which the end point lies, seen from the centre of the box, from the points as the caller gave them
+   (logical, not rounded to pixels): the sign of the cross product of the start and of the end (both relative to the centre of the
+   box) in the logical plane. +1: the end is turned from the start in the direction of the positive y axis after the positive x axis,
+   -1: the other way, 0: on one ray (or too far for the exact arithmetic here, or the start is the centre). Only the sign is
+   returned, so the scale of the mapping does not matter, only whether it turns the plane over (the caller knows). */
+static LONG
+IntArcEndSide(LONG Left, LONG Top, LONG Right, LONG Bottom,
+              LONG XStart, LONG YStart, LONG XEnd, LONG YEnd)
+{
+    /* twice the start relative to the centre, so that a centre between two units needs no rounding */
+    LONGLONG sx = 2 * (LONGLONG)XStart - ((LONGLONG)Left + Right);
+    LONGLONG sy = 2 * (LONGLONG)YStart - ((LONGLONG)Top + Bottom);
+    LONGLONG dx = (LONGLONG)XEnd - XStart;
+    LONGLONG dy = (LONGLONG)YEnd - YStart;
+    LONGLONG cross;
+
+    /* |s| < 2^33; with |d| < 2^29 both products and their difference fit in 64 bits */
+    if (dx >= (1LL << 29) || dx <= -(1LL << 29) || dy >= (1LL << 29) || dy <= -(1LL << 29))
+        return 0;
+    if (sx == 0 && sy == 0)
+        return 0;
+
+    cross = sx * dy - sy * dx;
+    return (cross > 0) ? 1 : ((cross < 0) ? -1 : 0);
+}
+
 static
 BOOL
 FASTCALL
@@ -163,7 +201,7 @@ IntArc( DC *dc,
     LONG PenWidth, PenOrigWidth, PenWidthY;
     double AngleStart, AngleEnd;
     LONG CenterX, CenterY;
-    BOOL bStroke, bRot, bWrapped, bEmptyWrapped;
+    BOOL bStroke, bRot, bWrapped, bEmptyWrapped, bFullSweep, bDevFlip, bPtsWrapped, bWorldFlipped;
 
     if (Right < Left)
     {
@@ -221,6 +259,7 @@ IntArc( DC *dc,
     /* Device coordinates beyond +-2^27 wrap around to 28 bits, as on Windows (see IntWrapShapeCoord). The result also
        keeps the ring rasterisers and the rectangles derived from the box inside the int range */
     bWrapped = FALSE;
+    bPtsWrapped = FALSE;
     {
         LONG *pc = (LONG *)&RectBounds;
         LONG *ps = (LONG *)&RectSEpts;
@@ -230,12 +269,17 @@ IntArc( DC *dc,
             LONG w = IntWrapShapeCoord(pc[i]);
             if (w != pc[i]) bWrapped = TRUE;
             pc[i] = w;
-            ps[i] = IntWrapShapeCoord(ps[i]);
+            {
+                LONG wp = IntWrapShapeCoord(ps[i]);
+                if (wp != ps[i]) bPtsWrapped = TRUE;
+                ps[i] = wp;
+            }
         }
     }
 
     /* A mapping mode or a world transform that flips an axis turns the box around: the arc is computed on the device
        box (the radial points are device points as well, so the arc runs the same way on the screen) */
+    bDevFlip = (RectBounds.left > RectBounds.right) != (RectBounds.top > RectBounds.bottom);
     if (RectBounds.left > RectBounds.right)
     {
         INT tmp = RectBounds.right; RectBounds.right = RectBounds.left; RectBounds.left = tmp;
@@ -294,17 +338,61 @@ IntArc( DC *dc,
 
     /* The arc keeps its direction in logical space: a world transform that flips an axis makes it run the other way
        on the screen */
-    if (PATH_IsWorldFlipped(dc))
+    /* the world transform is read once: the user mode attributes can change meanwhile */
+    bWorldFlipped = PATH_IsWorldFlipped(dc);
+    if (bWorldFlipped)
     {
         double tmp = AngleStart; AngleStart = AngleEnd; AngleEnd = tmp;
     }
 
-    /* Arc() with one point as the start and the end draws the outline of the full ellipse, and Windows draws the very
-       pixels that Ellipse() draws for the box (measured for a one pixel pen: 252 pixels for a 100 x 80 box). This is the
-       case measured; the same points for ArcTo, Pie and Chord, and the other pen styles, keep the code below. */
-    if (arctype == GdiTypeArc && !bStroke && (pbrPen->ulPenStyle & PS_STYLE_MASK) == PS_SOLID &&
-        PenWidth == 1 && PenWidthY == 1 &&
-        RectSEpts.left == RectSEpts.right && RectSEpts.top == RectSEpts.bottom &&
+    /* Arc() and ArcTo() whose start and end are on one ray from the centre (the same point, or points that lie in one direction)
+       draw the outline of the full ellipse, and Windows draws the very pixels that Ellipse() draws for the box (measured for
+       a one pixel pen: 252 pixels for a 100 x 80 box, for equal points and for points on a ray, inside and outside of the
+       ellipse; ArcTo adds the line from the current position). Chord() with such points and a hollow brush draws the same
+       outline (measured: 252 pixels for equal points and for two points on a ray). The fill of such a chord is not measured: it
+       keeps the code below, as do Pie() (the position of its radial line is measured for one ray only) and the other pen styles.
+       Start and end that are not the same point, but are rounded to one pixel, are decided by the angle of the points as the
+       caller gave them, counter-clockwise from the start to the end (measured with a mapping mode of 10 units to the pixel): an
+       end turned counter-clockwise from the start is an arc of less than a pixel and draws nothing, an end turned clockwise is
+       almost the full sweep (here the full outline, which is one pixel more than Windows draws: the pixel of the start). */
+    bFullSweep = FALSE;
+    if (!bStroke && (pbrPen->ulPenStyle & PS_STYLE_MASK) == PS_SOLID && PenWidth == 1 && PenWidthY == 1)
+    {
+        BOOL bSamePoint = RectSEpts.left == RectSEpts.right && RectSEpts.top == RectSEpts.bottom;
+        BOOL bOnRay = bSamePoint || IntArcOnOneRay(&RectSEpts, CenterX, CenterY);
+
+        if (arctype == GdiTypeArc || arctype == GdiTypeArcTo)
+        {
+            bFullSweep = bOnRay;
+
+            if (arctype == GdiTypeArc && bSamePoint && !bWrapped && !bPtsWrapped && !bWorldFlipped &&
+                !(dc->dclevel.flPath & DCPATH_CLOCKWISE) &&
+                (XRadialStart != XRadialEnd || YRadialStart != YRadialEnd) &&
+                (RectBounds.right - RectBounds.left > 1) && (RectBounds.bottom - RectBounds.top > 1))
+            {
+                /* the points are the same device pixel, the caller's points are not the same */
+                LONG side = IntArcEndSide(Left, Top, Right, Bottom, XRadialStart, YRadialStart, XRadialEnd, YRadialEnd);
+
+                if (bDevFlip)
+                    side = -side;
+                if (side < 0)
+                {
+                    pbrPen->lWidth = PenOrigWidth;
+                    PEN_ShareUnlockPen(pbrPen);
+                    return TRUE;
+                }
+            }
+        }
+        else if (arctype == GdiTypeChord && bOnRay)
+        {
+            /* The fill brush that the caller has synced from the DC attributes (the one that fills), not the handle
+               in the user mode attributes, which can change meanwhile */
+            PBRUSH pbrFill = dc->dclevel.pbrFill;
+
+            bFullSweep = pbrFill && (pbrFill->flAttrs & BR_IS_NULL) != 0;
+        }
+    }
+    if (bFullSweep &&
         IntCanDrawThinEllipse(RectBounds.right - RectBounds.left, RectBounds.bottom - RectBounds.top))
     {
         RECTL rcDev = RectBounds;
