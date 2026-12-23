@@ -3084,14 +3084,19 @@ static HRESULT get_prop_val_from_node(struct uia_node *node,
 
 /*
  * The name of a control type, for the elements whose provider does not give a LocalizedControlType of its own.
- * Window and Pane are the names measured on Windows 10 (en-US).
+ * Window, Pane, Button, Edit, Text and CheckBox are the names measured on Windows 10 (en-US); the other control
+ * types are not measured and get no name.
  */
 static const WCHAR *uia_localized_control_type_name(int control_type)
 {
     switch (control_type)
     {
-    case UIA_WindowControlTypeId: return L"window";
-    case UIA_PaneControlTypeId:   return L"pane";
+    case UIA_WindowControlTypeId:   return L"window";
+    case UIA_PaneControlTypeId:     return L"pane";
+    case UIA_ButtonControlTypeId:   return L"button";
+    case UIA_EditControlTypeId:     return L"edit";
+    case UIA_TextControlTypeId:     return L"text";
+    case UIA_CheckBoxControlTypeId: return L"check box";
     default:                      return NULL;
     }
 }

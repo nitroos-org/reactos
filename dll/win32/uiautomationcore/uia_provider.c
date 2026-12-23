@@ -977,7 +977,7 @@ static BOOL msaa_pattern_supported(struct msaa_provider *prov, enum msaa_pat_kin
     case MSAA_PAT_INVOKE:
         if (state & (STATE_SYSTEM_EXPANDED | STATE_SYSTEM_COLLAPSED))
             return FALSE;
-        return role == ROLE_SYSTEM_PUSHBUTTON || role == ROLE_SYSTEM_LINK || role == ROLE_SYSTEM_MENUITEM
+        return role == ROLE_SYSTEM_PUSHBUTTON || role == ROLE_SYSTEM_CHECKBUTTON || role == ROLE_SYSTEM_LINK || role == ROLE_SYSTEM_MENUITEM
                 || role == ROLE_SYSTEM_BUTTONMENU || role == ROLE_SYSTEM_BUTTONDROPDOWN;
     case MSAA_PAT_VALUE:
         return role == ROLE_SYSTEM_TEXT || role == ROLE_SYSTEM_COMBOBOX;
@@ -1112,6 +1112,33 @@ HRESULT WINAPI msaa_provider_GetPropertyValue(IRawElementProviderSimple *iface,
             V_VT(ret_val) = VT_BSTR;
             V_BSTR(ret_val) = name;
         }
+        break;
+    }
+
+    case UIA_FrameworkIdPropertyId:
+        V_VT(ret_val) = VT_BSTR;
+        V_BSTR(ret_val) = SysAllocString(L"Win32");
+        break;
+
+    case UIA_HelpTextPropertyId:
+    {
+        BSTR help;
+
+        help = NULL;
+        hr = IAccessible_get_accHelp(msaa_prov->acc, msaa_prov->cid, &help);
+        V_VT(ret_val) = VT_BSTR;
+        V_BSTR(ret_val) = (SUCCEEDED(hr) && help) ? help : SysAllocString(L"");
+        break;
+    }
+
+    case UIA_AccessKeyPropertyId:
+    {
+        BSTR key;
+
+        key = NULL;
+        hr = IAccessible_get_accKeyboardShortcut(msaa_prov->acc, msaa_prov->cid, &key);
+        V_VT(ret_val) = VT_BSTR;
+        V_BSTR(ret_val) = (SUCCEEDED(hr) && key) ? key : SysAllocString(L"");
         break;
     }
 
