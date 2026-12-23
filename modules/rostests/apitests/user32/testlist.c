@@ -209,6 +209,8 @@ extern void func_LoadImage(void);
 extern void func_LoadImageGCC(void);
 extern void func_LoadImagePngIcon(void);
 extern void func_LookupIconIdFromDirectoryEx(void);
+extern void func_MenuItemCallback(void);
+extern void func_MenuHeld(void);
 extern void func_MenuItemData(void);
 extern void func_MenuPopupCallbackFailure(void);
 extern void func_MenuPopupScroll(void);
@@ -574,6 +576,8 @@ const struct test winetest_testlist[] =
     { "WallpaperModeChange", func_WallpaperModeChange },
     { "LoadImagePngIcon", func_LoadImagePngIcon },
     { "LookupIconIdFromDirectoryEx", func_LookupIconIdFromDirectoryEx },
+    { "MenuItemCallback", func_MenuItemCallback },
+    { "MenuHeld", func_MenuHeld },
     { "MenuItemData", func_MenuItemData },
     { "MenuPopupCallbackFailure", func_MenuPopupCallbackFailure },
     { "MenuPopupScroll", func_MenuPopupScroll },

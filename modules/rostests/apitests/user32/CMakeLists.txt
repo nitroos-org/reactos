@@ -181,6 +181,8 @@ list(APPEND SOURCE
     LoadImageGCC.c
     LoadImagePngIcon.c
     LookupIconIdFromDirectoryEx.c
+    MenuItemCallback.c
+    MenuHeld.c
     MenuItemData.c
     MenuPopupCallbackFailure.c
     MenuPopupScroll.c

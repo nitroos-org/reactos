@@ -1161,6 +1161,9 @@ ExitThreadCallback(PETHREAD Thread)
         IntBlockInput(ptiCurrent, FALSE);
         IntCleanupThreadCallbacks(ptiCurrent);
 
+        /* menus held across messages that never came back */
+        IntReleaseMenuHolds(ptiCurrent);
+
         /* cleanup user object references stack */
         psle = PopEntryList(&ptiCurrent->ReferencesList);
         while (psle)
