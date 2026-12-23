@@ -367,6 +367,7 @@ extern void func_TzPrivilegedWriter(void);
 extern void func_TzSetPrivilege(void);
 extern void func_VolumeOpen(void);
 extern void func_UEFIFirmware(void);
+extern void func_ServiceCrashDebugger(void);
 extern void func_UnattendedCrash(void);
 extern void func_UnhandledExceptionExit(void);
 extern void func_UnmapViewOfFileEx(void);
@@ -738,6 +739,7 @@ const struct test winetest_testlist[] =
     { "ResolveDelayLoadedAPI",       func_ResolveDelayLoadedAPI },
     { "RmapEntryFailure",            func_RmapEntryFailure },
     { "ResolveLocaleName",           func_ResolveLocaleName },
+    { "ServiceCrashDebugger",        func_ServiceCrashDebugger },
     { "SetComputerNameExW",          func_SetComputerNameExW },
     { "SetConsoleWindowInfo",        func_SetConsoleWindowInfo },
     { "SetCurrentDirectory",         func_SetCurrentDirectory },
