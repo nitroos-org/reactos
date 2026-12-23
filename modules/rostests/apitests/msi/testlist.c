@@ -17,6 +17,7 @@ extern void func_CustomActionServerPackages(void);
 extern void func_CustomActionServerTerminate(void);
 extern void func_CustomActionServerThread(void);
 extern void func_CustomActionServerThreadEnd(void);
+extern void func_FontTitle(void);
 extern void func_LastErrorRecord(void);
 extern void func_LaunchPipe(void);
 extern void func_MediaLastSequence(void);
@@ -53,6 +54,7 @@ const struct test winetest_testlist[] =
     { "CustomActionServerTerminate", func_CustomActionServerTerminate },
     { "CustomActionServerThread", func_CustomActionServerThread },
     { "CustomActionServerThreadEnd", func_CustomActionServerThreadEnd },
+    { "FontTitle", func_FontTitle },
     { "LastErrorRecord", func_LastErrorRecord },
     { "LaunchPipe", func_LaunchPipe },
     { "MediaLastSequence", func_MediaLastSequence },
