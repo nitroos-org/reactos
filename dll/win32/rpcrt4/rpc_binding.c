@@ -1365,6 +1365,36 @@ static BOOL is_lrpc_authn_svc(const RpcBinding *bind, ULONG AuthnSvc)
     return bind->Protseq && !strcmp(bind->Protseq, "ncalrpc") && has_nt_auth_identity(AuthnSvc);
 }
 
+/*
+ * The level of RPC_C_AUTHN_LEVEL_DEFAULT. Windows 10.0.19045 (measured with NTLM over ncacn_np and ncalrpc, the
+ * caller's own and explicit credentials, with and without a QOS) authenticates such a binding: over ncacn_np the
+ * binding reports the connect level and the server gets the credentials of the binding, as at the connect level;
+ * over ncalrpc as at any other level. Taking it as the level none dropped the credentials: the server got the
+ * caller's own identity instead of the account the caller named. The default level with no service at all is not
+ * measured and stays the level none.
+ */
+static ULONG rpcrt4_default_authn_level(ULONG AuthnLevel, ULONG AuthnSvc)
+{
+    if (AuthnLevel != RPC_C_AUTHN_LEVEL_DEFAULT)
+        return AuthnLevel;
+    return AuthnSvc == RPC_C_AUTHN_NONE ? RPC_C_AUTHN_LEVEL_NONE : RPC_C_AUTHN_LEVEL_CONNECT;
+}
+
+/*
+ * Explicit credentials over ncalrpc that name no user but give a domain or a password: Windows 10.0.19045 (measured
+ * with NTLM at the connect level: an empty user with a password and a domain, no user with a domain only) fails
+ * RpcBindingSetAuthInfoEx with status 14 (the value of RPC_S_OUT_OF_MEMORY; no memory is short). Credentials with no
+ * field at all are not measured and stay the caller's own.
+ */
+static BOOL lrpc_identity_without_user(RPC_AUTH_IDENTITY_HANDLE AuthIdentity)
+{
+    const SEC_WINNT_AUTH_IDENTITY_W *id = AuthIdentity;
+
+    if (!id || (id->User && id->UserLength))
+        return FALSE;
+    return (id->Domain && id->DomainLength) || (id->Password && id->PasswordLength);
+}
+
 /* Takes Principal (heap, or NULL) */
 static RPC_STATUS set_lrpc_auth_info(RpcBinding *bind, ULONG AuthnLevel, ULONG AuthnSvc,
                                      RPC_AUTH_IDENTITY_HANDLE AuthIdentity, WCHAR *Principal)
@@ -1391,7 +1421,9 @@ static RPC_STATUS set_lrpc_auth_info(RpcBinding *bind, ULONG AuthnLevel, ULONG A
      * medium integrity, token source "Advapi") at the impersonation level of the QOS. The token is kept with the
      * authentication information and opens its connections (rpcrt4_ncalrpc_open); the password is not kept. A failed
      * logon leaves the binding as it was: nothing falls back to the caller's own identity.
-     * Credentials without a user name are not logged on (not measured): the connection is the caller's, as before.
+     * Credentials without a user name that give a domain or a password were refused before (see
+     * lrpc_identity_without_user); credentials with no field at all are not logged on (not measured): the connection
+     * is the caller's, as before.
      */
     if (new_auth_info->nt_identity && new_auth_info->nt_identity->User && new_auth_info->nt_identity->UserLength)
     {
@@ -2091,9 +2123,7 @@ static RPC_STATUS set_auth_info_ex_a( RPC_BINDING_HANDLE Binding, RPC_CSTR Serve
   if (AuthnSvc == RPC_C_AUTHN_DEFAULT)
     AuthnSvc = RPC_C_AUTHN_WINNT;
 
-  /* FIXME: the mapping should probably be retrieved using SSPI somehow */
-  if (AuthnLevel == RPC_C_AUTHN_LEVEL_DEFAULT)
-    AuthnLevel = RPC_C_AUTHN_LEVEL_NONE;
+  AuthnLevel = rpcrt4_default_authn_level(AuthnLevel, AuthnSvc);
 
   /* Windows Server 2022 (measured on bindings of every protocol sequence): a level above packet privacy is
    * unknown whatever the service is; no service goes with the level none only; an unknown service is refused
@@ -2141,6 +2171,8 @@ static RPC_STATUS set_auth_info_ex_a( RPC_BINDING_HANDLE Binding, RPC_CSTR Serve
   {
     WCHAR *principal = NULL;
 
+    if (lrpc_identity_without_user(AuthIdentity))
+      return RPC_S_OUT_OF_MEMORY;
     if (ServerPrincName && !(principal = RPCRT4_strdupAtoW((char *)ServerPrincName)))
       return RPC_S_OUT_OF_MEMORY;
     return set_lrpc_auth_info(bind, AuthnLevel, AuthnSvc, AuthIdentity, principal);
@@ -2266,9 +2298,7 @@ static RPC_STATUS set_auth_info_ex_w( RPC_BINDING_HANDLE Binding, RPC_WSTR Serve
   if (AuthnSvc == RPC_C_AUTHN_DEFAULT)
     AuthnSvc = RPC_C_AUTHN_WINNT;
 
-  /* FIXME: the mapping should probably be retrieved using SSPI somehow */
-  if (AuthnLevel == RPC_C_AUTHN_LEVEL_DEFAULT)
-    AuthnLevel = RPC_C_AUTHN_LEVEL_NONE;
+  AuthnLevel = rpcrt4_default_authn_level(AuthnLevel, AuthnSvc);
 
   /* Windows Server 2022 (measured on bindings of every protocol sequence): a level above packet privacy is
    * unknown whatever the service is; no service goes with the level none only; an unknown service is refused
@@ -2316,6 +2346,8 @@ static RPC_STATUS set_auth_info_ex_w( RPC_BINDING_HANDLE Binding, RPC_WSTR Serve
   {
     WCHAR *principal = NULL;
 
+    if (lrpc_identity_without_user(AuthIdentity))
+      return RPC_S_OUT_OF_MEMORY;
     if (ServerPrincName && !(principal = wcsdup(ServerPrincName)))
       return RPC_S_OUT_OF_MEMORY;
     return set_lrpc_auth_info(bind, AuthnLevel, AuthnSvc, AuthIdentity, principal);
