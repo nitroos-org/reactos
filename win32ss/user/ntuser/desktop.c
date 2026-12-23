@@ -5095,6 +5095,7 @@ IntSetThreadDesktop(IN HDESK hDesktop,
     NTSTATUS Status;
     PCLIENTTHREADINFO pctiOld, pctiNew = NULL;
     PCLIENTINFO pci;
+    LONG cThreadsBefore = -1;
 
     ASSERT(NtCurrentTeb());
 
@@ -5188,6 +5189,7 @@ IntSetThreadDesktop(IN HDESK hDesktop,
         }
 
         /* The handle cannot be closed from now on (IntDesktopOkToClose) */
+        cThreadsBefore = IntThreadDesktopHandleThreads(pti->ppi, hDesktop);
         Status = IntAddThreadDesktopHandle(pti->ppi, hDesktop);
         if (!NT_SUCCESS(Status))
         {
@@ -5240,7 +5242,8 @@ IntSetThreadDesktop(IN HDESK hDesktop,
             ERR("Failed to move process classes to shared heap!\n");
             if (pdesk)
             {
-                IntRemoveThreadDesktopHandle(pti->ppi, hDesktop, FALSE);
+                /* Back to the record as it was: an entry kept with no threads stays kept */
+                IntRemoveThreadDesktopHandle(pti->ppi, hDesktop, cThreadsBefore == 0);
                 DesktopHeapFree(pdesk, pctiNew);
                 IntUnmapDesktopView(pdesk, PsGetCurrentProcess(), pti->ppi);
                 ObDereferenceObject(pdesk);
