@@ -1803,9 +1803,9 @@ typedef struct _EPROCESS
        Set once, interlocked, by Ps. */
     ULONG MmJobMemoryNotified;
 
-    /* The ranges secured with MmSecureVirtualMemory in this address space (a singly linked list of MI_SECURE_ENTRY,
-       NULL when there is none). Read and changed by Mm only, under AddressCreationLock. */
-    PVOID MmSecuredRanges;
+    /* The ranges secured with MmSecureVirtualMemory in this address space (a tree of MI_SECURE_ENTRY in
+       the order of their start addresses). Read and changed by Mm only, under AddressCreationLock. */
+    MM_AVL_TABLE MmSecuredRanges;
 #endif // ]
 } EPROCESS;
 

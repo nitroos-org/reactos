@@ -2677,6 +2677,7 @@ NTSTATUS
 NTAPI
 MiCheckSecuredRanges(
     _In_ PEPROCESS Process,
+    _In_ PMMVAD Vad,
     _In_ ULONG_PTR StartingAddress,
     _In_ ULONG_PTR EndingAddress,
     _In_ ULONG ProtectionMask);
@@ -2685,6 +2686,11 @@ VOID
 NTAPI
 MiDetachSecuredRanges(
     _In_ PEPROCESS Process);
+
+VOID
+NTAPI
+MiUnlinkSecuredRange(
+    _In_ PVOID SecureHandle);
 
 NTSTATUS
 NTAPI

@@ -1033,6 +1033,10 @@ MiUnmapViewOfSection(IN PEPROCESS Process,
         /* Call Mm API */
         ASSERT(MI_IS_ROSMM_VAD(Vad));
         Status = MiRosUnmapViewOfSection(Process, (PMEMORY_AREA)Vad, BaseAddress, Process->ProcessExiting);
+
+        /* The secured range goes with its view, not before */
+        if (NT_SUCCESS(Status) && SecureHandle)
+            MiUnlinkSecuredRange(SecureHandle);
         if (NT_SUCCESS(Status) && Placeholder)
         {
             MiPreservePlaceholder(Process, Placeholder, StartingAddress, EndingAddress);
@@ -1104,6 +1108,10 @@ MiUnmapViewOfSection(IN PEPROCESS Process,
 
     /* Update performance counter and release the lock */
     Process->VirtualSize -= RegionSize;
+
+    /* The secured range goes with its view, not before */
+    if (SecureHandle)
+        MiUnlinkSecuredRange(SecureHandle);
     if (Placeholder)
     {
         /* We are attached: the placeholder goes in under the same address space lock */
