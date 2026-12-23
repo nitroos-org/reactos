@@ -441,6 +441,21 @@ HRESULT WINAPI GetRequestedRuntimeInfo(LPCWSTR pExe, LPCWSTR pwszVersion, LPCWST
 
     ret = get_runtime_info(pExe, pwszVersion, pConfigurationFile, NULL, startupFlags, runtimeInfoFlags, TRUE, &info);
 
+#ifdef __REACTOS__
+    /* The table of get_runtime_info() lists every version, installed or not. With no
+     * Microsoft CLR (forwarded to above) and no Mono there is no runtime to report. */
+    if (SUCCEEDED(ret))
+    {
+        WCHAR mono_path[MAX_PATH];
+
+        if (!get_mono_path(mono_path, FALSE))
+        {
+            ICLRRuntimeInfo_Release(info);
+            return CLR_E_SHIM_RUNTIME;
+        }
+    }
+#endif
+
     if (SUCCEEDED(ret))
     {
         *dwlength = cchBuffer;
