@@ -1261,6 +1261,48 @@ IntGetNextHook(PHOOK Hook)
     return NULL;
 }
 
+/*
+ * The hook that came after Removed (a hook unhooked meanwhile, still held by the caller) when it was unhooked, if that
+ * hook is still in the chain. Unlinking leaves Removed's own forward link as it was, but the hook it names may have
+ * been unhooked and freed since: the link is only compared with the entries of the live chain, never followed, and a
+ * hook is returned only when it is found there (so it is linked, not removed). A hook after it that was unhooked as
+ * well is not found: the walk ends there.
+ */
+static
+PHOOK
+FASTCALL
+IntHookLiveAfterRemoved(PHOOK Removed)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PLIST_ENTRY pLastHead, pElem, Stale = Removed->Chain.Flink;
+
+    if (!pti)
+       return NULL;
+    if (Removed->ptiHooked)
+    {
+       /* The chain of a thread runs in that thread */
+       if (Removed->ptiHooked != pti)
+          return NULL;
+       pLastHead = &pti->aphkStart[HOOKID_TO_INDEX(Removed->HookId)];
+    }
+    else
+    {
+       if (!pti->rpdesk || !pti->rpdesk->pDeskInfo)
+          return NULL;
+       pLastHead = &pti->rpdesk->pDeskInfo->aphkStart[HOOKID_TO_INDEX(Removed->HookId)];
+    }
+
+    for (pElem = pLastHead->Flink; pElem != pLastHead; pElem = pElem->Flink)
+    {
+       if (pElem == Stale)
+       {
+          PHOOK next = CONTAINING_RECORD(pElem, HOOK, Chain);
+          return (next->flags & HOOK_FLAG_REMOVED) ? NULL : next;
+       }
+    }
+    return NULL;
+}
+
 /* Pick the next hook to dispatch after Hook during a CallNextHookEx walk, safe
  * against Hook (or its immediate successor) having been unhooked mid-walk.
  *
@@ -1271,9 +1313,10 @@ IntGetNextHook(PHOOK Hook)
  * removed (self-unhook, cross-thread unhook, or a nested-dispatch restore) its
  * Chain links are stale, so we fall back to the successor snapshot captured in
  * phkNext when Hook was dispatched. We never follow a chain of removed hooks:
- * only the immediate successor is guaranteed referenced, so if it too was
- * removed we stop the walk rather than dereference an unreferenced (possibly
- * freed) pointer. */
+ * only the immediate successor is guaranteed referenced. If it too was removed,
+ * the hook that followed it is taken only when it is found in the live chain
+ * (IntHookLiveAfterRemoved: compared, not dereferenced); otherwise the walk
+ * stops. */
 PHOOK
 FASTCALL
 IntGetNextHookToCall(PHOOK Hook)
@@ -1285,8 +1328,10 @@ IntGetNextHookToCall(PHOOK Hook)
     else
        next = IntGetNextHook(Hook);
 
+    /* The successor was unhooked as well (a procedure unhooked itself and the hook after it): the walk goes on with
+       the hook that followed that one, if it is still in the chain. A removed hook is never returned. */
     if (next && (next->flags & HOOK_FLAG_REMOVED))
-       next = NULL;
+       next = IntHookLiveAfterRemoved(next);
 
     return next;
 }
