@@ -66,6 +66,10 @@ typedef struct {
     INameSpaceTreeControlCustomDraw *customdraw;
     INameSpaceTreeControlDropHandler *dragdrop;
     INameSpaceTreeControlEvents *events;
+#ifdef __REACTOS__
+    /* the top node that lists the folders handed to nstc_add_group_place, once there is one */
+    HTREEITEM group;
+#endif
 } NSTC2Impl;
 
 static const DWORD unsupported_styles =
@@ -423,6 +427,43 @@ static UINT fill_sublevel(NSTC2Impl *This, HTREEITEM hitem)
     return added;
 }
 
+#ifdef __REACTOS__
+/* Puts the given folders under the last root that was appended, instead of what the root's folder holds, and
+ * expands it. Such a folder has no subfolders in the tree. */
+void nstc_fill_last_root(INameSpaceTreeControl2 *iface, IShellItem **places, UINT count)
+{
+    NSTC2Impl *This = impl_from_INameSpaceTreeControl2(iface);
+    struct list *last = list_tail(&This->roots);
+    nstc_root *root;
+    HTREEITEM hitem;
+    TVITEMEXW tvi;
+    UINT i;
+
+    if(!last || !count)
+        return;
+    root = LIST_ENTRY(last, nstc_root, entry);
+
+    for(i = 0; i < count; i++)
+    {
+        hitem = insert_shellitem(This, places[i], root->htreeitem, TVI_LAST);
+        if(!hitem)
+            continue;
+        tvi.hItem = hitem;
+        tvi.mask = TVIF_CHILDREN;
+        tvi.cChildren = 0;
+        SendMessageW(This->hwnd_tv, TVM_SETITEMW, 0, (LPARAM)&tvi);
+        events_OnItemAdded(This, places[i], FALSE);
+    }
+
+    /* the root's folder may have no subfolders of its own, and then it could not be expanded */
+    tvi.hItem = root->htreeitem;
+    tvi.mask = TVIF_CHILDREN;
+    tvi.cChildren = 1;
+    SendMessageW(This->hwnd_tv, TVM_SETITEMW, 0, (LPARAM)&tvi);
+    SendMessageW(This->hwnd_tv, TVM_EXPAND, TVE_EXPAND, (LPARAM)root->htreeitem);
+}
+#endif
+
 static HTREEITEM get_selected_treeitem(NSTC2Impl *This)
 {
     return (HTREEITEM)SendMessageW(This->hwnd_tv, TVM_GETNEXTITEM, TVGN_CARET, 0);
@@ -555,6 +596,10 @@ static LRESULT on_tvn_deleteitemw(NSTC2Impl *This, LPARAM lParam)
     NMTREEVIEWW *nmtv = (NMTREEVIEWW*)lParam;
     TRACE("%p\n", This);
 
+#ifdef __REACTOS__
+    if(nmtv->itemOld.hItem == This->group)
+        This->group = NULL;
+#endif
     IShellItem_Release((IShellItem*)nmtv->itemOld.lParam);
     return TRUE;
 }
@@ -669,6 +714,12 @@ static LRESULT on_tvn_selchangedw(NSTC2Impl *This, LPARAM lParam)
     IShellItem *psi;
     HRESULT hr;
     TRACE("%p\n", This);
+
+#ifdef __REACTOS__
+    /* the group's node is a heading, not a folder */
+    if(This->group && nmtv->itemNew.hItem == This->group)
+        return TRUE;
+#endif
 
     /* Note: Only supports one selected item. */
     psi = shellitem_from_treeitem(This, nmtv->itemNew.hItem);
@@ -1058,6 +1109,61 @@ static HRESULT WINAPI NSTC2_fnAppendRoot(INameSpaceTreeControl2* iface,
 
     return INameSpaceTreeControl2_InsertRoot(iface, root_count, psiRoot, grfEnumFlags, grfRootStyle, pif);
 }
+
+#ifdef __REACTOS__
+/* Lists place as child number index of a top node of its own, headed label, which is made before the last root
+ * when the first place comes. The node shows the icon of that first place; selecting it does nothing. */
+HRESULT nstc_add_group_place(INameSpaceTreeControl2 *iface, WCHAR *label, IShellItem *place, UINT index)
+{
+    NSTC2Impl *This = impl_from_INameSpaceTreeControl2(iface);
+    HTREEITEM after = TVI_FIRST, hitem;
+    TVITEMEXW tvi;
+    UINT i;
+
+    if(!This->group)
+    {
+        UINT roots = list_count(&This->roots), position = roots ? roots - 1 : 0;
+        struct list *entry;
+        HRESULT hr;
+
+        hr = NSTC2_fnInsertRoot(iface, position, place, SHCONTF_FOLDERS, NSTCRS_VISIBLE, NULL);
+        if(FAILED(hr))
+            return hr;
+        for(entry = list_head(&This->roots), i = 0; entry && i < position; i++)
+            entry = list_next(&This->roots, entry);
+        if(!entry)
+            return E_FAIL;
+        This->group = LIST_ENTRY(entry, nstc_root, entry)->htreeitem;
+
+        tvi.hItem = This->group;
+        tvi.mask = TVIF_TEXT | TVIF_CHILDREN;
+        tvi.pszText = label;
+        tvi.cChildren = 1;
+        SendMessageW(This->hwnd_tv, TVM_SETITEMW, 0, (LPARAM)&tvi);
+    }
+
+    if(index)
+    {
+        after = (HTREEITEM)SendMessageW(This->hwnd_tv, TVM_GETNEXTITEM, TVGN_CHILD, (LPARAM)This->group);
+        for(i = 1; after && i < index; i++)
+            after = (HTREEITEM)SendMessageW(This->hwnd_tv, TVM_GETNEXTITEM, TVGN_NEXT, (LPARAM)after);
+        if(!after)
+            after = TVI_LAST;
+    }
+
+    hitem = insert_shellitem(This, place, This->group, after);
+    if(!hitem)
+        return E_FAIL;
+    tvi.hItem = hitem;
+    tvi.mask = TVIF_CHILDREN;
+    tvi.cChildren = 0;
+    SendMessageW(This->hwnd_tv, TVM_SETITEMW, 0, (LPARAM)&tvi);
+    events_OnItemAdded(This, place, FALSE);
+
+    SendMessageW(This->hwnd_tv, TVM_EXPAND, TVE_EXPAND, (LPARAM)This->group);
+    return S_OK;
+}
+#endif
 
 static HRESULT WINAPI NSTC2_fnRemoveRoot(INameSpaceTreeControl2* iface,
                                          IShellItem *psiRoot)

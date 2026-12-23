@@ -34,6 +34,8 @@
 #include "cdlg.h"
 #include "filedlgbrowser.h"
 
+#include <reactos/explorerplaces.h>
+
 #include "wine/debug.h"
 #include "wine/list.h"
 
@@ -154,7 +156,19 @@ typedef struct FileDialogImpl {
     GUID client_guid;
 
     HANDLE user_actctx;
+#ifdef __REACTOS__
+    /* the folders of AddPlace, in the order they were added */
+    struct list places;
+#endif
 } FileDialogImpl;
+
+#ifdef __REACTOS__
+typedef struct {
+    struct list entry;
+    IShellItem *item;
+    FDAP fdap;
+} dialog_place;
+#endif
 
 /**************************************************************************
  * Event wrappers.
@@ -2260,6 +2274,20 @@ static void update_layout(FileDialogImpl *This)
     return;
 }
 
+#ifdef __REACTOS__
+/* Shows a folder of AddPlace in the navigation pane */
+static void show_place(FileDialogImpl *This, dialog_place *place)
+{
+    IExplorerBrowserPlaces *pane;
+
+    if(!This->peb || FAILED(IExplorerBrowser_QueryInterface(This->peb, &IID_IExplorerBrowserPlaces, (void**)&pane)))
+        return;
+
+    pane->lpVtbl->AddPlace(pane, place->item, place->fdap);
+    pane->lpVtbl->Release(pane);
+}
+#endif
+
 static HRESULT init_explorerbrowser(FileDialogImpl *This)
 {
     IShellItem *psi_folder;
@@ -2508,6 +2536,14 @@ static LRESULT on_wm_initdialog(HWND hwnd, LPARAM lParam)
     init_toolbar(This, hwnd);
     update_control_text(This);
     update_layout(This);
+#ifdef __REACTOS__
+    /* the navigation pane is there from the browser's first layout on */
+    {
+        dialog_place *place;
+        LIST_FOR_EACH_ENTRY(place, &This->places, dialog_place, entry)
+            show_place(This, place);
+    }
+#endif
 
     if(This->filterspec_count)
         events_OnTypeChange(This);
@@ -2844,6 +2880,16 @@ static ULONG WINAPI IFileDialog2_fnRelease(IFileDialog2 *iface)
         LocalFree(This->custom_cancelbutton);
         LocalFree(This->custom_filenamelabel);
         LocalFree(This->current_filter);
+#ifdef __REACTOS__
+        {
+            dialog_place *place, *next;
+            LIST_FOR_EACH_ENTRY_SAFE(place, next, &This->places, dialog_place, entry)
+            {
+                IShellItem_Release(place->item);
+                HeapFree(GetProcessHeap(), 0, place);
+            }
+        }
+#endif
 
         DestroyMenu(This->hmenu_opendropdown);
         DeleteObject(This->hfont_opendropdown);
@@ -3181,8 +3227,28 @@ static HRESULT WINAPI IFileDialog2_fnGetResult(IFileDialog2 *iface, IShellItem *
 static HRESULT WINAPI IFileDialog2_fnAddPlace(IFileDialog2 *iface, IShellItem *psi, FDAP fdap)
 {
     FileDialogImpl *This = impl_from_IFileDialog2(iface);
+#ifdef __REACTOS__
+    dialog_place *place;
+
+    TRACE("%p (%p, %d)\n", This, psi, fdap);
+    if(!psi || (fdap != FDAP_BOTTOM && fdap != FDAP_TOP))
+        return E_INVALIDARG;
+
+    place = HeapAlloc(GetProcessHeap(), 0, sizeof(*place));
+    if(!place)
+        return E_OUTOFMEMORY;
+    place->item = psi;
+    place->fdap = fdap;
+    IShellItem_AddRef(psi);
+    list_add_tail(&This->places, &place->entry);
+
+    if(This->dlg_hwnd)
+        show_place(This, place);
+    return S_OK;
+#else
     FIXME("stub - %p (%p, %d)\n", This, psi, fdap);
     return S_OK;
+#endif
 }
 
 static HRESULT WINAPI IFileDialog2_fnSetDefaultExtension(IFileDialog2 *iface, LPCWSTR pszDefaultExtension)
@@ -5222,6 +5288,9 @@ static HRESULT FileDialog_constructor(IUnknown *pUnkOuter, REFIID riid, void **p
     }
 
     list_init(&fdimpl->events_clients);
+#ifdef __REACTOS__
+    list_init(&fdimpl->places);
+#endif
 
     /* FIXME: The default folder setting should be restored for the
      * application if it was previously set. */
