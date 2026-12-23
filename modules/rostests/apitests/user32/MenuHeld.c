@@ -9,9 +9,9 @@
 
 static const HELD_ROW Rows[] =
 {
-    { "keyleft_uninit", FALSE, FALSE, TRUE, 0, 0, HookUninitRemoveMid, NULL },
-    { "buttondown_uninit", FALSE, FALSE, FALSE, WM_LBUTTONDOWN, 0, HookUninitRemoveMid, NULL },
-    { "mousemove_uninit", FALSE, FALSE, FALSE, WM_MOUSEMOVE, 0, HookUninitRemoveMid, NULL }
+    { "keyleft_uninit", TRUE, 0, 0, HookUninitRemoveMid, NULL, NULL },
+    { "buttondown_uninit", FALSE, WM_LBUTTONDOWN, 0, HookUninitRemoveMid, NULL, NULL },
+    { "mousemove_uninit", FALSE, WM_MOUSEMOVE, 0, HookUninitRemoveMid, NULL, NULL }
 };
 
 START_TEST(MenuHeld)
