@@ -1834,6 +1834,30 @@ KiDbgPostServiceHook(ULONG SystemCallNumber, ULONG_PTR Result)
     return Result;
 }
 
+/*
+ * The GDI batch count is in the TEB, which is user memory: without access to it there is no batch to flush.
+ * A function of its own: the system call handler runs on the frame of the entry stub and may change stacks.
+ */
+static
+DECLSPEC_NOINLINE
+ULONG
+KiReadGdiBatchCount(VOID)
+{
+    ULONG volatile GdiBatchCount = 0;
+
+    _SEH2_TRY
+    {
+        GdiBatchCount = NtCurrentTeb()->GdiBatchCount;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        GdiBatchCount = 0;
+    }
+    _SEH2_END;
+
+    return GdiBatchCount;
+}
+
 DECLSPEC_NORETURN
 VOID
 FASTCALL
@@ -1931,7 +1955,7 @@ KiSystemServiceHandler(IN PKTRAP_FRAME TrapFrame,
     if (__builtin_expect(Offset & SERVICE_TABLE_TEST, 0))
     {
         /* Get the batch count and flush if necessary */
-        if (NtCurrentTeb()->GdiBatchCount) KeGdiFlushUserBatch();
+        if (KiReadGdiBatchCount()) KeGdiFlushUserBatch();
     }
 
     /* Increase system call count */
