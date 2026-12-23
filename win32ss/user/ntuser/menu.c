@@ -4618,7 +4618,8 @@ static LRESULT FASTCALL MENU_DoNextMenu(MTRACKER* pmt, UINT Vk, UINT wFlags)
       {
           PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
 
-          pwndTemp = ValidateHwndNoErr(hNewWnd);
+          /* the same rule as for the owner: a window that is being destroyed is not switched to */
+          pwndTemp = VerifyWnd(ValidateHwndNoErr(hNewWnd));
           if (!pwndTemp)
               return FALSE;
           MENU_TrackSet(pmt, pmt->TopMenu, pmt->CurrentMenu, pwndTemp);
