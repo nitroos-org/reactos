@@ -980,6 +980,45 @@ DC_vFinishBlit(PDC pdc1, PDC pdc2)
     DC_vFinishOne(pdc1, TRUE);
 }
 
+/*
+ * Called by DC_UnlockDc at the last unlock of a DC whose prepares are not all finished: a primitive returned without
+ * its DC_vFinishBlit. Left as it is, every later primitive on the DC would count as nested in it and take neither the
+ * device lock nor the blind decision (a DC of a desktop without the input would draw on the screen).
+ *
+ * The thread that unlocks is the one that prepared: a prepare runs only while its thread holds the DC's exclusive
+ * lock, which no other thread can take before this last unlock, and the first prepare of the DC took the device lock
+ * on that same thread (DC_vPrepareOne). So the finishes below release a device lock this thread holds, put back the
+ * pointer it took out of the way and un-blind the DC; checked, and nothing is released if it does not hold it. The
+ * finishes are not the destination's: what a broken primitive left half done is not copied to a mirror.
+ */
+VOID
+FASTCALL
+DC_vFinishLeakedPrepares(PDC pdc)
+{
+    static LONG lLogged;
+
+    ASSERT(pdc->BaseObject.cExclusiveLock == 1);
+
+    /* In every build, the first time only; every time in Debug */
+    if (InterlockedExchange(&lLogged, 1) == 0)
+        DbgPrint("win32k: DC %p unlocked with %lu unfinished prepares, finished (later ones not shown)\n",
+                 pdc->BaseObject.hHmgr, pdc->cPrepared);
+    else
+        DPRINT1("DC %p unlocked with %lu unfinished prepares, finishing them\n", pdc->BaseObject.hHmgr, pdc->cPrepared);
+
+    if (DC_IS_SCREEN(pdc) && !EngIsSemaphoreOwnedByCurrentThread(pdc->ppdev->hsemDevLock))
+    {
+        /* Not reachable (see above): a device lock of another thread is not released here */
+        DbgPrint("win32k: DC %p: the device lock is not held by this thread, the prepares are left\n",
+                 pdc->BaseObject.hHmgr);
+        ASSERT(FALSE);
+        return;
+    }
+
+    while (pdc->cPrepared != 0)
+        DC_vFinishOne(pdc, FALSE);
+}
+
 HDC
 NTAPI
 GreOpenDCW(
