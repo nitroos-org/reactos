@@ -36,6 +36,7 @@ list(APPEND SOURCE
     ClassSmallIconCopy.c
     ComboDroppedControlRect.c
     EditGetLine.c
+    ClientOriginShift.c
     CloseWindow.c
     ComboBoxInfo.c
     ConsoleControl.c
