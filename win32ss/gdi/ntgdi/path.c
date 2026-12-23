@@ -205,7 +205,9 @@ GdiPathDPtoLP(
 {
     XFORMOBJ xo;
 
-    XFORMOBJ_vInit(&xo, &pdc->pdcattr->mxDeviceToWorld);
+    /* The matrix is recalculated on demand (a change of the mapping or of the world transform only marks it invalid):
+       bring it up to date, or the points come out with the transform that was current when it was last used */
+    XFORMOBJ_vInit(&xo, DC_pmxDeviceToWorld(pdc));
     return XFORMOBJ_bApplyXform(&xo, XF_LTOL, count, (PPOINTL)ppt, (PPOINTL)ppt);
 }
 
