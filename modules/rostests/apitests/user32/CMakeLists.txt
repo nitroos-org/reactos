@@ -330,6 +330,7 @@ list(APPEND SOURCE
     DesktopChildStart.c
     StartupDesktopAccess.c
     DesktopLabels.c
+    IndicatorHookLoad.c
     DesktopViewNoAddressSpace.c
     DesktopHandleNoProcessInfo.c
     DesktopOpenCreateRace.c
