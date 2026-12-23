@@ -2073,6 +2073,8 @@ typedef struct _TE_PIXELS
     ULONG *pKeys;
     ULONG cKeys;
     ULONG cMax;
+    BOOLEAN bSkip;      /* the pixel (SkipX, SkipY), relative to the box, is left out */
+    LONG SkipX, SkipY;
 } TE_PIXELS;
 
 /* A pixel is kept as one key, the row in the high 16 bits, so that sorting puts the pixels of a row together. The
@@ -2081,6 +2083,8 @@ static BOOLEAN TE_Collect(PVOID ctx, LONG x, LONG y)
 {
     TE_PIXELS *p = ctx;
 
+    if (p->bSkip && x == p->SkipX && y == p->SkipY)
+        return TRUE;
     if (p->cKeys == p->cMax)
     {
         ULONG cNew = p->cMax ? p->cMax * 2 : 1024;
@@ -2151,11 +2155,10 @@ IntCanDrawThinEllipse(INT Width, INT Height)
 
 /* Draws the one pixel outline of the ellipse inscribed in the box (XLeft, YLeft, Width, Height), each pixel once. FALSE
    when the pixels could not be collected (nothing is drawn then), so that the caller can use another rasteriser. */
-BOOL
-FASTCALL
-IntDrawThinEllipse(PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, PBRUSH pbrush)
+static BOOL
+IntDrawThinEllipseEx(PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, PBRUSH pbrush, BOOLEAN bSkip, LONG SkipX, LONG SkipY)
 {
-    TE_PIXELS Pixels = {NULL, 0, 0};
+    TE_PIXELS Pixels = {NULL, 0, 0, bSkip, SkipX, SkipY};
     ULONG *pSorted, *pRows;
     TE_CLIP Clip;
     RECTL rcClip;
@@ -2228,6 +2231,29 @@ IntDrawThinEllipse(PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, PBRUSH p
     ExFreePoolWithTag(pSorted, TE_TAG);
     ExFreePoolWithTag(Pixels.pKeys, TE_TAG);
     return TRUE;
+}
+
+BOOL
+FASTCALL
+IntDrawThinEllipse(PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, PBRUSH pbrush)
+{
+    return IntDrawThinEllipseEx(dc, XLeft, YLeft, Width, Height, pbrush, FALSE, 0, 0);
+}
+
+/* The same outline without one pixel (SkipX, SkipY, relative to the box): the arc of nearly the whole ellipse */
+BOOL
+FASTCALL
+IntDrawThinEllipseSkip(PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, PBRUSH pbrush, LONG SkipX, LONG SkipY)
+{
+    return IntDrawThinEllipseEx(dc, XLeft, YLeft, Width, Height, pbrush, TRUE, SkipX, SkipY);
+}
+
+/* One pixel (x, y of the surface) in the colour of the pen: the arc of less than one pixel that Windows draws as the pixel of its start */
+BOOL
+FASTCALL
+IntDrawThinPixel(PDC dc, INT x, INT y, PBRUSH pbrush)
+{
+    return IntFillRect(dc, x, y, 1, 1, pbrush, TRUE) != 0;
 }
 
 BOOL
