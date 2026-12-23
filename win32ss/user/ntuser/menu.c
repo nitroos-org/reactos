@@ -4601,9 +4601,7 @@ static LRESULT FASTCALL MENU_DoNextMenu(MTRACKER* pmt, UINT Vk, UINT wFlags)
       /* The callback may have destroyed the owner; what is switched to has to exist */
       if (!VerifyWnd(pmt->OwnerWnd))
           return FALSE;
-      MenuTmp = hNewMenu ? UserGetMenuObject(hNewMenu) : NULL;
-      pwndTemp = ValidateHwndNoErr(hNewWnd);
-      if (!MenuTmp || !pwndTemp)
+      if (!hNewMenu || !UserGetMenuObject(hNewMenu) || !ValidateHwndNoErr(hNewWnd))
           return FALSE;
 
       if (hNewMenu != UserHMGetHandle(pmt->TopMenu))
@@ -4614,9 +4612,15 @@ static LRESULT FASTCALL MENU_DoNextMenu(MTRACKER* pmt, UINT Vk, UINT wFlags)
               MENU_HideSubPopups(pmt->OwnerWnd, pmt->TopMenu, FALSE, wFlags);
       }
 
+      /* What was done since the objects were looked up sends messages to the owner, which can destroy them: they are
+         taken again by handle right before each is used, and the step ends when one is gone */
       if (hNewWnd != UserHMGetHandle(pmt->OwnerWnd))
       {
           PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+          pwndTemp = ValidateHwndNoErr(hNewWnd);
+          if (!pwndTemp)
+              return FALSE;
           MENU_TrackSet(pmt, pmt->TopMenu, pmt->CurrentMenu, pwndTemp);
           ///// Use thread pms!!!!
           MsqSetStateWindow(pti, MSQ_STATE_MENUOWNER, hNewWnd);
@@ -4625,6 +4629,9 @@ static LRESULT FASTCALL MENU_DoNextMenu(MTRACKER* pmt, UINT Vk, UINT wFlags)
           pti->MessageQueue->QF_flags |= QF_CAPTURELOCKED;
       }
 
+      MenuTmp = UserGetMenuObject(hNewMenu);
+      if (!MenuTmp || MENU_IsGone(MenuTmp))
+          return FALSE;
       MENU_TrackSet(pmt, MenuTmp, MenuTmp, pmt->OwnerWnd); /* all subpopups are hidden */
       MENU_SelectItem(pmt->OwnerWnd, pmt->TopMenu, Id, TRUE, 0);
 
