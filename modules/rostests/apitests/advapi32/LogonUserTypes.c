@@ -17,16 +17,26 @@
 #include <ntsecapi.h>
 
 static WCHAR TestPassword[] = L"Logon-Types-Test-2026!";
+static DWORD OwnSession = MAXDWORD;     /* asked once, not while the thread impersonates a user */
 
 static DWORD TryLogon(PCWSTR User, PCWSTR Domain, DWORD Type, DWORD Provider, PHANDLE Token)
 {
     HANDLE Tok = NULL;
+    DWORD Session = MAXDWORD, Length;
     BOOL Ret;
 
     SetLastError(0xdeadbeef);
     Ret = LogonUserW((LPWSTR)User, (LPWSTR)Domain, TestPassword, Type, Provider, &Tok);
     if (!Ret)
         return GetLastError();
+
+    /* The token is one of the caller's session (measured on Windows for INTERACTIVE, from sessions 0 and 1) */
+    if (OwnSession != 0)
+    {
+        ok(GetTokenInformation(Tok, TokenSessionId, &Session, sizeof(Session), &Length), "TokenSessionId: %lu\n", GetLastError());
+        ok(Session == OwnSession, "logon type %lu: the token is of session %lu, the caller of %lu\n", Type, Session, OwnSession);
+    }
+
     if (Token)
         *Token = Tok;
     else
@@ -167,6 +177,10 @@ START_TEST(LogonUserTypes)
     TOKEN_STATISTICS Own, Copy;
     DWORD Length;
     HANDLE OwnToken;
+
+    ok(ProcessIdToSessionId(GetCurrentProcessId(), &OwnSession), "ProcessIdToSessionId: %lu\n", GetLastError());
+    if (OwnSession == 0)
+        skip("the test runs in session 0, which a token has also when nothing sets its session: the session of the tokens is not checked\n");
 
     for (Try = 0; Try < 5 && Status == NERR_UserExists; Try++)
     {
