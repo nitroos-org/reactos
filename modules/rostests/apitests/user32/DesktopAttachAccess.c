@@ -6,10 +6,17 @@
  *
  * Measured on Windows 10 (19045, 64 and 32 bit, standard user and administrator):
  * - SetThreadDesktop accepts a handle of any access, also none;
- * - a top-level window is made only with DESKTOP_CREATEWINDOW on the thread's desktop handle (else
- *   ERROR_ACCESS_DENIED);
+ * - a window is made only with DESKTOP_CREATEWINDOW on the thread's desktop handle (else ERROR_ACCESS_DENIED):
+ *   a top-level window, a child of the desktop window, a child of another thread's window and a message-only
+ *   window alike; a WS_CHILD window without a parent gets ERROR_ACCESS_DENIED without it, ERROR_TLW_WITH_WSCHILD
+ *   with it;
+ * - another thread of the process cannot close a thread's desktop handle (CloseDesktop: ERROR_BUSY, CloseHandle:
+ *   ERROR_INVALID_HANDLE), and the thread still makes its window through it; after the thread has ended,
+ *   CloseDesktop closes the handle and CloseHandle still fails with ERROR_INVALID_HANDLE; DuplicateHandle with
+ *   DUPLICATE_CLOSE_SOURCE of the handle makes a copy and leaves the source open;
  * - CreateDesktop of an existing desktop gives exactly the access asked for, also where OpenDesktop is refused;
- * - EnumDesktopWindows with a desktop handle needs DESKTOP_READOBJECTS (else ERROR_ACCESS_DENIED);
+ * - EnumDesktopWindows with a desktop handle needs DESKTOP_READOBJECTS (else ERROR_ACCESS_DENIED), and lists the
+ *   windows with it;
  * - EnumDesktops needs WINSTA_ENUMDESKTOPS on the window station handle (else ERROR_ACCESS_DENIED).
  * Only desktops of this test are used, and they are closed at the end.
  */
@@ -151,59 +158,220 @@ static void TestCreateWindow(void)
     CloseDesktop(h);
 }
 
+/* A thread that sits on a desktop through a given handle and makes one kind of window per request */
+enum { OP_CHILD_OF_DESKTOP = 1, OP_CHILD_OF_ARG, OP_MESSAGE_ONLY, OP_TOP_LEVEL, OP_CHILD_NO_PARENT, OP_END };
+
 typedef struct
 {
     HDESK h;
     HANDLE Go;
-    HANDLE Ready;
+    HANDLE Done;
+    int Op;
+    HWND Arg;
     BOOL Set;
     BOOL Window;
+    BOOL ParentIsDesktop;
     DWORD Error;
-    BOOL Hook;
-    DWORD HookError;
-} REUSE_ARGS;
+} WORKER;
 
-static LRESULT CALLBACK GetMsgHook(int Code, WPARAM wParam, LPARAM lParam)
+static DWORD WINAPI WorkerThread(LPVOID p)
 {
-    return CallNextHookEx(NULL, Code, wParam, lParam);
-}
-
-static DWORD WINAPI ReuseThread(LPVOID p)
-{
-    REUSE_ARGS *a = p;
+    WORKER *w = p;
     HWND hwnd;
-    HHOOK hook;
 
-    a->Set = SetThreadDesktop(a->h);
-    SetEvent(a->Ready);
-    if (WaitForSingleObject(a->Go, 10000) != WAIT_OBJECT_0)
-        return 0;
-    SetLastError(0xdeadbeef);
-    hwnd = CreateWindowExA(0, "STATIC", "DesktopAttachAccess", WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
-    a->Error = GetLastError();
-    a->Window = (hwnd != NULL);
-    if (hwnd)
-        DestroyWindow(hwnd);
-    SetLastError(0xdeadbeef);
-    hook = SetWindowsHookExA(WH_GETMESSAGE, GetMsgHook, NULL, GetCurrentThreadId());
-    a->HookError = GetLastError();
-    a->Hook = (hook != NULL);
-    if (hook)
-        UnhookWindowsHookEx(hook);
+    w->Set = SetThreadDesktop(w->h);
+    SetEvent(w->Done);
+    for (;;)
+    {
+        if (WaitForSingleObject(w->Go, 10000) != WAIT_OBJECT_0 || w->Op == OP_END)
+            break;
+        SetLastError(0xdeadbeef);
+        if (w->Op == OP_CHILD_OF_DESKTOP)
+            hwnd = CreateWindowExA(0, "STATIC", "DesktopAttachAccess", WS_CHILD, 0, 0, 10, 10, GetDesktopWindow(),
+                                   NULL, NULL, NULL);
+        else if (w->Op == OP_CHILD_OF_ARG)
+            hwnd = CreateWindowExA(0, "STATIC", "DesktopAttachAccess", WS_CHILD, 0, 0, 10, 10, w->Arg, NULL, NULL,
+                                   NULL);
+        else if (w->Op == OP_MESSAGE_ONLY)
+            hwnd = CreateWindowExA(0, "STATIC", "DesktopAttachAccess", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+        else if (w->Op == OP_CHILD_NO_PARENT)
+            hwnd = CreateWindowExA(0, "STATIC", "DesktopAttachAccess", WS_CHILD, 0, 0, 10, 10, NULL, NULL, NULL,
+                                   NULL);
+        else
+            hwnd = CreateWindowExA(0, "STATIC", "DesktopAttachAccess", WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL,
+                                   NULL);
+        w->Error = hwnd ? 0 : GetLastError();
+        w->Window = (hwnd != NULL);
+        w->ParentIsDesktop = hwnd && GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow();
+        if (hwnd)
+            DestroyWindow(hwnd);
+        SetEvent(w->Done);
+    }
     return 0;
 }
 
-/* A WS_CHILD window without a parent is refused, with any access; and a thread whose desktop handle (without
-   DESKTOP_CREATEWINDOW) was closed by another thread, the handle value now naming another desktop with full access,
-   does not get a top-level window or a hook through it (Windows: not measured) */
-static void TestReusedHandle(void)
+static HANDLE StartWorker(WORKER *w, HDESK h)
 {
-    char NameX[64], NameY[64];
-    HDESK x = NewDesktop(DESKTOP_FULL, NameX), y = NewDesktop(DESKTOP_FULL, NameY), y2 = NULL;
-    REUSE_ARGS a = { 0 };
+    HANDLE t;
+
+    ZeroMemory(w, sizeof(*w));
+    w->h = h;
+    w->Go = CreateEventA(NULL, FALSE, FALSE, NULL);
+    w->Done = CreateEventA(NULL, FALSE, FALSE, NULL);
+    t = CreateThread(NULL, 0, WorkerThread, w, 0, NULL);
+    ok(t != NULL, "CreateThread failed (%lu)\n", GetLastError());
+    if (t)
+        ok(WaitForSingleObject(w->Done, 10000) == WAIT_OBJECT_0, "the thread did not start\n");
+    return t;
+}
+
+static BOOL Run(WORKER *w, int Op, HWND Arg)
+{
+    w->Op = Op;
+    w->Arg = Arg;
+    w->Window = FALSE;
+    w->Error = 0;
+    SetEvent(w->Go);
+    return WaitForSingleObject(w->Done, 10000) == WAIT_OBJECT_0;
+}
+
+static void EndWorker(WORKER *w, HANDLE t)
+{
+    if (t)
+    {
+        w->Op = OP_END;
+        SetEvent(w->Go);
+        ok(WaitForSingleObject(t, 10000) == WAIT_OBJECT_0, "the thread did not end\n");
+        CloseHandle(t);
+    }
+    CloseHandle(w->Go);
+    CloseHandle(w->Done);
+}
+
+typedef struct
+{
+    HDESK h;
+    HWND hwnd;
+    HANDLE Ready;
+} PARENT_ARGS;
+
+/* Another thread of the process on the same desktop, which owns the parent window of a child */
+static DWORD WINAPI ParentThread(LPVOID p)
+{
+    PARENT_ARGS *a = p;
+    MSG msg;
+
+    if (SetThreadDesktop(a->h))
+        a->hwnd = CreateWindowExA(0, "STATIC", "DesktopAttachAccess parent", WS_POPUP, 0, 0, 10, 10, NULL, NULL,
+                                  NULL, NULL);
+    SetEvent(a->Ready);
+    if (!a->hwnd)
+        return 0;
+    while (GetMessageA(&msg, NULL, 0, 0) > 0)
+        DispatchMessageA(&msg);
+    DestroyWindow(a->hwnd);
+    return 0;
+}
+
+/* Every kind of window needs DESKTOP_CREATEWINDOW on the thread's desktop handle. Measured: with no access a child
+   of the desktop window, a child of another thread's window, a message-only and a top-level window are refused with
+   ERROR_ACCESS_DENIED; with DESKTOP_CREATEWINDOW alone and with all access they are made, the child of the desktop
+   window with the desktop window as its parent. A WS_CHILD window without a parent is never made: the access is
+   checked first (no access: ERROR_ACCESS_DENIED), then the style (ERROR_TLW_WITH_WSCHILD) */
+static void TestWindowKinds(void)
+{
+    static const DWORD Masks[] = { 0, DESKTOP_CREATEWINDOW, DESKTOP_FULL };
+    static const struct { int Op; const char *Name; } Kinds[] =
+    {
+        { OP_CHILD_OF_DESKTOP, "child of the desktop window" },
+        { OP_CHILD_OF_ARG, "child of another thread's window" },
+        { OP_MESSAGE_ONLY, "message-only window" },
+        { OP_TOP_LEVEL, "top-level window" },
+        { OP_CHILD_NO_PARENT, "WS_CHILD window without a parent" },
+    };
+    char Name[64];
+    HDESK h = NewDesktop(DESKTOP_FULL, Name);
+    PARENT_ARGS P = { 0 };
+    HANDLE pt = NULL;
+    DWORD ptid = 0;
+    unsigned i, k;
+
+    ok(h != NULL, "CreateDesktop failed (%lu)\n", GetLastError());
+    if (!h)
+        return;
+    P.h = Narrow(h, DESKTOP_FULL);
+    P.Ready = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (P.h && P.Ready)
+        pt = CreateThread(NULL, 0, ParentThread, &P, 0, &ptid);
+    ok(pt != NULL && WaitForSingleObject(P.Ready, 10000) == WAIT_OBJECT_0 && P.hwnd != NULL,
+       "the parent window was not made (%lu)\n", GetLastError());
+
+    for (i = 0; i < _countof(Masks); i++)
+    {
+        WORKER w;
+        HDESK n = Narrow(h, Masks[i]);
+        HANDLE t;
+        BOOL Want = (Masks[i] & DESKTOP_CREATEWINDOW) != 0;
+
+        ok(n != NULL, "access 0x%lx: DuplicateHandle failed (%lu)\n", Masks[i], GetLastError());
+        if (!n)
+            continue;
+        t = StartWorker(&w, n);
+        ok(w.Set, "access 0x%lx: SetThreadDesktop failed\n", Masks[i]);
+        for (k = 0; t && w.Set && k < _countof(Kinds); k++)
+        {
+            if (Kinds[k].Op == OP_CHILD_OF_ARG && !P.hwnd)
+                continue;
+            if (!Run(&w, Kinds[k].Op, P.hwnd))
+            {
+                ok(0, "access 0x%lx, %s: no answer\n", Masks[i], Kinds[k].Name);
+                break;
+            }
+            if (Kinds[k].Op == OP_CHILD_NO_PARENT)
+            {
+                ok(!w.Window, "access 0x%lx, %s: made\n", Masks[i], Kinds[k].Name);
+                ok(w.Error == (Want ? ERROR_TLW_WITH_WSCHILD : ERROR_ACCESS_DENIED), "access 0x%lx, %s: error %lu\n",
+                   Masks[i], Kinds[k].Name, w.Error);
+                continue;
+            }
+            ok(w.Window == Want, "access 0x%lx, %s: made %d, error %lu\n", Masks[i], Kinds[k].Name, w.Window,
+               w.Error);
+            if (!Want)
+                ok(w.Error == ERROR_ACCESS_DENIED, "access 0x%lx, %s: error %lu\n", Masks[i], Kinds[k].Name, w.Error);
+            if (Want && Kinds[k].Op == OP_CHILD_OF_DESKTOP)
+                ok(w.ParentIsDesktop, "access 0x%lx: the parent is not the desktop window\n", Masks[i]);
+        }
+        EndWorker(&w, t);
+        CloseDesktop(n);
+    }
+
+    if (pt)
+    {
+        PostThreadMessageA(ptid, WM_QUIT, 0, 0);
+        ok(WaitForSingleObject(pt, 10000) == WAIT_OBJECT_0, "the parent thread did not end\n");
+        CloseHandle(pt);
+    }
+    if (P.Ready) CloseHandle(P.Ready);
+    if (P.h) CloseDesktop(P.h);
+    CloseDesktop(h);
+}
+
+/* A WS_CHILD window without a parent is refused. Another thread of the process cannot close a thread's desktop
+   handle: measured, CloseDesktop fails with ERROR_BUSY and CloseHandle with ERROR_INVALID_HANDLE, and the thread
+   then makes its window through the handle. After the thread has ended, CloseDesktop closes the handle, while
+   CloseHandle of a handle that was a thread's desktop still fails with ERROR_INVALID_HANDLE. DuplicateHandle with
+   DUPLICATE_CLOSE_SOURCE of a thread's desktop handle succeeds and makes a copy, the source stays open and the
+   thread still makes its window */
+static void TestCloseThreadDesktop(void)
+{
+    char Name[64];
+    HDESK x = NewDesktop(DESKTOP_FULL, Name), hA = NULL, hB = NULL, hC = NULL;
+    HANDLE Copy = NULL;
+    WORKER w;
     HANDLE t;
     HWND hwnd;
-    BOOL Closed = FALSE;
+    BOOL r;
+    DWORD e;
 
     SetLastError(0xdeadbeef);
     hwnd = CreateWindowExA(0, "STATIC", "DesktopAttachAccess", WS_CHILD, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
@@ -211,43 +379,92 @@ static void TestReusedHandle(void)
     if (hwnd)
         DestroyWindow(hwnd);
 
-    ok(x != NULL && y != NULL, "CreateDesktop failed (%lu)\n", GetLastError());
-    if (!x || !y)
+    ok(x != NULL, "CreateDesktop failed (%lu)\n", GetLastError());
+    if (!x)
+        return;
+    hA = Narrow(x, DESKTOP_CREATEWINDOW);
+    ok(hA != NULL, "DuplicateHandle failed (%lu)\n", GetLastError());
+    if (!hA)
         goto done;
-    a.h = Narrow(x, 0);
-    a.Go = CreateEventA(NULL, TRUE, FALSE, NULL);
-    a.Ready = CreateEventA(NULL, TRUE, FALSE, NULL);
-    t = CreateThread(NULL, 0, ReuseThread, &a, 0, NULL);
-    ok(a.h && t, "setup failed (%lu)\n", GetLastError());
-    if (!t)
-        goto done;
-    ok(WaitForSingleObject(a.Ready, 10000) == WAIT_OBJECT_0 && a.Set, "the thread did not get its desktop\n");
-    Closed = CloseHandle(a.h);
-    if (Closed)
-        y2 = Narrow(y, DESKTOP_FULL);
+    t = StartWorker(&w, hA);
+    ok(w.Set, "SetThreadDesktop failed\n");
+
+    SetLastError(0xdeadbeef);
+    r = CloseDesktop(hA);
+    e = GetLastError();
+    ok(!r && e == ERROR_BUSY, "CloseDesktop from another thread returned %d, error %lu\n", r, e);
+    if (r)
+        hA = NULL;
     else
-        trace("another thread cannot close the thread's desktop handle (%lu)\n", GetLastError());
-    SetEvent(a.Go);
-    ok(WaitForSingleObject(t, 10000) == WAIT_OBJECT_0, "the thread did not end\n");
-    CloseHandle(t);
-    if (!Closed || y2 != a.h)
     {
-        skip("the handle value was not reused (%p, %p)\n", y2, a.h);
+        SetLastError(0xdeadbeef);
+        r = CloseHandle(hA);
+        e = GetLastError();
+        ok(!r && e == ERROR_INVALID_HANDLE, "CloseHandle from another thread returned %d, error %lu\n", r, e);
+        if (r)
+            hA = NULL;
     }
-    else
+
+    if (t && w.Set)
     {
-        ok(!a.Window, "a window was made through a handle that names another desktop\n");
-        ok(a.Error == ERROR_ACCESS_DENIED, "error %lu\n", a.Error);
-        ok(!a.Hook, "a hook was set through a handle that names another desktop\n");
-        ok(a.HookError == ERROR_ACCESS_DENIED, "hook error %lu\n", a.HookError);
+        ok(Run(&w, OP_TOP_LEVEL, NULL), "no answer\n");
+        ok(w.Window, "no window after the close (error %lu)\n", w.Error);
+    }
+    EndWorker(&w, t);
+
+    if (hA)
+    {
+        r = CloseDesktop(hA);
+        ok(r, "CloseDesktop after the thread ended failed (%lu)\n", GetLastError());
+    }
+
+    /* CloseHandle of a handle that was the desktop of a thread that has ended */
+    hB = Narrow(x, DESKTOP_CREATEWINDOW);
+    ok(hB != NULL, "DuplicateHandle failed (%lu)\n", GetLastError());
+    if (hB)
+    {
+        t = StartWorker(&w, hB);
+        ok(w.Set, "SetThreadDesktop failed\n");
+        EndWorker(&w, t);
+        SetLastError(0xdeadbeef);
+        r = CloseHandle(hB);
+        e = GetLastError();
+        ok(!r && e == ERROR_INVALID_HANDLE, "CloseHandle after the thread ended returned %d, error %lu\n", r, e);
+        if (!r)
+        {
+            /* Windows: not measured */
+            r = CloseDesktop(hB);
+            trace("CloseDesktop after the refused CloseHandle: %d (%lu)\n", r, r ? 0 : GetLastError());
+        }
+    }
+
+    /* DuplicateHandle with DUPLICATE_CLOSE_SOURCE of a live thread's desktop handle */
+    hC = Narrow(x, DESKTOP_CREATEWINDOW);
+    ok(hC != NULL, "DuplicateHandle failed (%lu)\n", GetLastError());
+    if (hC)
+    {
+        t = StartWorker(&w, hC);
+        ok(w.Set, "SetThreadDesktop failed\n");
+        SetLastError(0xdeadbeef);
+        r = DuplicateHandle(GetCurrentProcess(), hC, GetCurrentProcess(), &Copy, 0, FALSE,
+                            DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE);
+        e = GetLastError();
+        ok(r, "DuplicateHandle with DUPLICATE_CLOSE_SOURCE failed (%lu)\n", e);
+        ok(Copy != NULL && Copy != (HANDLE)hC, "copy %p, source %p\n", Copy, hC);
+        ok(Granted(hC) == DESKTOP_CREATEWINDOW, "the source is not open any more (0x%lx)\n", Granted(hC));
+        if (t && w.Set)
+        {
+            ok(Run(&w, OP_TOP_LEVEL, NULL), "no answer\n");
+            ok(w.Window, "no window after the duplication (error %lu)\n", w.Error);
+        }
+        EndWorker(&w, t);
+        if (Copy && Copy != (HANDLE)hC)
+            CloseDesktop(hC);
+        if (Copy)
+            CloseDesktop((HDESK)Copy);
     }
 done:
-    if (a.h && !Closed) CloseDesktop(a.h);
-    if (a.Go) CloseHandle(a.Go);
-    if (a.Ready) CloseHandle(a.Ready);
-    if (y2) CloseDesktop(y2);
-    if (y) CloseDesktop(y);
-    if (x) CloseDesktop(x);
+    CloseDesktop(x);
 }
 
 static void TestCreateExisting(void)
@@ -297,17 +514,18 @@ static BOOL CALLBACK CountWindow(HWND hwnd, LPARAM lParam)
 }
 
 /* EnumDesktopWindows of the thread's own desktop through narrowed handles: it needs DESKTOP_READOBJECTS. Measured:
-   ERROR_ACCESS_DENIED without it; with DESKTOP_READOBJECTS alone no error (on an empty desktop); the windows listed
-   with DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_CREATEWINDOW. Ok: 0 refused, 1 not refused, 2 lists */
+   ERROR_ACCESS_DENIED without it; the windows listed with DESKTOP_READOBJECTS alone, with DESKTOP_READOBJECTS |
+   DESKTOP_ENUMERATE and with DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_CREATEWINDOW */
 static void TestEnumDesktopWindows(void)
 {
-    static const struct { DWORD Access; int Ok; } Cases[] =
+    static const struct { DWORD Access; BOOL Ok; } Cases[] =
     {
-        { 0, 0 },
-        { DESKTOP_ENUMERATE, 0 },
-        { DESKTOP_CREATEWINDOW, 0 },
-        { DESKTOP_READOBJECTS, 1 },
-        { DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_CREATEWINDOW, 2 },
+        { 0, FALSE },
+        { DESKTOP_ENUMERATE, FALSE },
+        { DESKTOP_CREATEWINDOW, FALSE },
+        { DESKTOP_READOBJECTS, TRUE },
+        { DESKTOP_READOBJECTS | DESKTOP_ENUMERATE, TRUE },
+        { DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_CREATEWINDOW, TRUE },
     };
     HDESK Own = GetThreadDesktop(GetCurrentThreadId()), h;
     HWND hwnd;
@@ -329,11 +547,9 @@ static void TestEnumDesktopWindows(void)
         SetLastError(0xdeadbeef);
         r = EnumDesktopWindows(h, CountWindow, (LPARAM)&n);
         e = GetLastError();
-        if (Cases[i].Ok == 0)
+        if (!Cases[i].Ok)
             ok(!r && n == 0 && e == ERROR_ACCESS_DENIED, "access 0x%lx: EnumDesktopWindows returned %d, %d windows, "
                "error %lu\n", Cases[i].Access, r, n, e);
-        else if (Cases[i].Ok == 1)
-            ok(r || e != ERROR_ACCESS_DENIED, "access 0x%lx: refused\n", Cases[i].Access);
         else
             ok(r && n > 0, "access 0x%lx: EnumDesktopWindows returned %d (%lu), %d windows\n", Cases[i].Access, r, e,
                n);
@@ -393,7 +609,8 @@ START_TEST(DesktopAttachAccess)
         return;
     }
     TestCreateWindow();
-    TestReusedHandle();
+    TestWindowKinds();
+    TestCloseThreadDesktop();
     TestCreateExisting();
     TestEnumDesktopWindows();
     TestEnumDesktops();
