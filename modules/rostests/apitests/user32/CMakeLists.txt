@@ -327,6 +327,7 @@ list(APPEND SOURCE
     UpdateLayeredChild.c
     DesktopChildStart.c
     DesktopLabels.c
+    IndicatorHookLoad.c
     DesktopViewNoAddressSpace.c
     DesktopHandleNoProcessInfo.c
     DesktopOpenCreateRace.c

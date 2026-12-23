@@ -359,6 +359,7 @@ extern void func_LayeredPropLeak(void);
 extern void func_UpdateLayeredChild(void);
 extern void func_DesktopChildStart(void);
 extern void func_DesktopLabels(void);
+extern void func_IndicatorHookLoad(void);
 extern void func_DesktopViewNoAddressSpace(void);
 extern void func_DesktopHandleNoProcessInfo(void);
 extern void func_DesktopOpenCreateRace(void);
@@ -713,6 +714,7 @@ const struct test winetest_testlist[] =
     { "UpdateLayeredChild", func_UpdateLayeredChild },
     { "DesktopChildStart", func_DesktopChildStart },
     { "DesktopLabels", func_DesktopLabels },
+    { "IndicatorHookLoad", func_IndicatorHookLoad },
     { "DesktopViewNoAddressSpace", func_DesktopViewNoAddressSpace },
     { "DesktopHandleNoProcessInfo", func_DesktopHandleNoProcessInfo },
     { "DesktopOpenCreateRace", func_DesktopOpenCreateRace },
