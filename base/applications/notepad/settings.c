@@ -246,7 +246,9 @@ void NOTEPAD_SaveSettingsToRegistry(void)
     y = wp.rcNormalPosition.top;
     cx = wp.rcNormalPosition.right - x;
     cy = wp.rcNormalPosition.bottom - y;
-    if (wp.flags & WPF_RESTORETOMAXIMIZED)
+    /* maximized now, or minimized from the maximized state */
+    if (wp.showCmd == SW_SHOWMAXIMIZED ||
+        (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED)))
         cy |= 0x80000000;
 
 

@@ -494,6 +494,50 @@ done:
    if (WndTo) UserDerefObjectCo(WndTo);
 }
 
+DWORD IntGetWindowBorders(DWORD Style, DWORD ExStyle);
+
+/* The rectangle a window fills when it is maximized to the whole of its parent, and how far it reaches
+   outside of the parent on each side: the default maximized size and position */
+static VOID
+IntGetMaximizeRect(PWND Window, LONG style, RECT *prc, INT *pxinc, INT *pyinc)
+{
+    LONG exstyle = Window->ExStyle;
+    LONG adjustedStyle;
+    DWORD adjust;
+    INT xinc, yinc;
+    RECT rc = Window->rcWindow;
+
+    if ((style & WS_CAPTION) == WS_CAPTION)
+        adjustedStyle = style & ~WS_BORDER; /* WS_CAPTION = WS_DLGFRAME | WS_BORDER */
+    else
+        adjustedStyle = style;
+
+    if (Window->spwndParent)
+        IntGetClientRect(Window->spwndParent, &rc);
+
+    adjust = IntGetWindowBorders(adjustedStyle, exstyle);
+
+    // Handle special case while maximized. CORE-15893
+    if ((adjustedStyle & WS_THICKFRAME) && !(adjustedStyle & WS_CHILD) && !(adjustedStyle & WS_MINIMIZE))
+         adjust += 1;
+
+    xinc = yinc = adjust;
+
+    if ((adjustedStyle & WS_THICKFRAME) && (adjustedStyle & WS_CHILD) && !(adjustedStyle & WS_MINIMIZE))
+    {
+        xinc += UserGetSystemMetrics(SM_CXFRAME) - UserGetSystemMetrics(SM_CXDLGFRAME);
+        yinc += UserGetSystemMetrics(SM_CYFRAME) - UserGetSystemMetrics(SM_CYDLGFRAME);
+    }
+
+    RECTL_vInflateRect( &rc,
+                        xinc * UserGetSystemMetrics(SM_CXBORDER),
+                        yinc * UserGetSystemMetrics(SM_CYBORDER) );
+
+    *prc = rc;
+    *pxinc = -rc.left;
+    *pyinc = -rc.top;
+}
+
 VOID FASTCALL
 WinPosInitInternalPos(PWND Wnd, RECTL *RestoreRect)
 {
@@ -615,6 +659,19 @@ IntGetWindowPlacement(PWND Wnd, WINDOWPLACEMENT *lpwndpl)
    {
       lpwndpl->ptMaxPosition.x = Wnd->InternalPos.MaxPos.x;
       lpwndpl->ptMaxPosition.y = Wnd->InternalPos.MaxPos.y;
+
+      /* A top-level window maximized to its default position, the one that reaches over the frame, has no
+         position of its own to give */
+      if (Wnd->spwndParent == Wnd->head.rpdesk->pDeskInfo->spwnd)
+      {
+         RECT rcMax;
+         INT xinc, yinc;
+
+         /* the one of the maximized window, also while it is minimized */
+         IntGetMaximizeRect(Wnd, Wnd->style & ~WS_MINIMIZE, &rcMax, &xinc, &yinc);
+         if (lpwndpl->ptMaxPosition.x == -xinc && lpwndpl->ptMaxPosition.y == -yinc)
+            lpwndpl->ptMaxPosition.x = lpwndpl->ptMaxPosition.y = -1;
+      }
    }
    else
       lpwndpl->ptMaxPosition.x = lpwndpl->ptMaxPosition.y = -1;
@@ -689,6 +746,7 @@ BOOL FASTCALL
 IntSetWindowPlacement(PWND Wnd, WINDOWPLACEMENT *wpl, UINT Flags)
 {
    BOOL sAsync;
+   BOOL MaxDefault = FALSE;
    UINT SWP_Flags;
 
    if (!Wnd || Wnd == Wnd->head.rpdesk->pDeskInfo->spwnd) return FALSE;
@@ -726,7 +784,16 @@ IntSetWindowPlacement(PWND Wnd, WINDOWPLACEMENT *wpl, UINT Flags)
    }
 
    if ( Flags & PLACE_MIN) make_point_onscreen( &wpl->ptMinPosition );
-   if ( Flags & PLACE_MAX) make_point_onscreen( &wpl->ptMaxPosition );
+   /* The maximize position of a top-level window that is not set or is 0,0 is the default one: the window
+      is maximized over its frame and keeps no position */
+   if ((Flags & PLACE_MAX) && Wnd->spwndParent == Wnd->head.rpdesk->pDeskInfo->spwnd &&
+       ((wpl->ptMaxPosition.x == -1 && wpl->ptMaxPosition.y == -1) ||
+        (wpl->ptMaxPosition.x == 0 && wpl->ptMaxPosition.y == 0)))
+   {
+      MaxDefault = TRUE;
+      wpl->ptMaxPosition.x = wpl->ptMaxPosition.y = -1;
+   }
+   if ((Flags & PLACE_MAX) && !MaxDefault) make_point_onscreen( &wpl->ptMaxPosition );
    if ( Flags & PLACE_RECT) make_rect_onscreen( &wpl->rcNormalPosition );
 
    if ( Flags & PLACE_MIN ) Wnd->InternalPos.IconPos = wpl->ptMinPosition;
@@ -747,7 +814,7 @@ IntSetWindowPlacement(PWND Wnd, WINDOWPLACEMENT *wpl, UINT Flags)
    }
    else if (Wnd->style & WS_MAXIMIZE )
    {
-      if (Flags & PLACE_MAX)
+      if ((Flags & PLACE_MAX) && !MaxDefault)
       {
          co_WinPosSetWindowPos(Wnd, HWND_TOP,
                                wpl->ptMaxPosition.x, wpl->ptMaxPosition.y, 0, 0,
@@ -1009,10 +1076,7 @@ IntWinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
     PMONITOR monitor;
     INT xinc, yinc;
     LONG style = Window->style;
-    LONG adjustedStyle;
-    LONG exstyle = Window->ExStyle;
     RECT rc;
-    DWORD adjust;
 
     ASSERT_REFS_CO(Window);
 
@@ -1022,34 +1086,7 @@ IntWinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
     MinMax.ptReserved.x = rc.left;
     MinMax.ptReserved.y = rc.top;
 
-    if ((style & WS_CAPTION) == WS_CAPTION)
-        adjustedStyle = style & ~WS_BORDER; /* WS_CAPTION = WS_DLGFRAME | WS_BORDER */
-    else
-        adjustedStyle = style;
-
-    if (Window->spwndParent)
-        IntGetClientRect(Window->spwndParent, &rc);
-
-    adjust = IntGetWindowBorders(adjustedStyle, exstyle);
-
-    // Handle special case while maximized. CORE-15893
-    if ((adjustedStyle & WS_THICKFRAME) && !(adjustedStyle & WS_CHILD) && !(adjustedStyle & WS_MINIMIZE))
-         adjust += 1;
-
-    xinc = yinc = adjust;
-
-    if ((adjustedStyle & WS_THICKFRAME) && (adjustedStyle & WS_CHILD) && !(adjustedStyle & WS_MINIMIZE))
-    {
-        xinc += UserGetSystemMetrics(SM_CXFRAME) - UserGetSystemMetrics(SM_CXDLGFRAME);
-        yinc += UserGetSystemMetrics(SM_CYFRAME) - UserGetSystemMetrics(SM_CYDLGFRAME);
-    }
-
-    RECTL_vInflateRect( &rc,
-                        xinc * UserGetSystemMetrics(SM_CXBORDER),
-                        yinc * UserGetSystemMetrics(SM_CYBORDER) );
-
-    xinc = -rc.left;
-    yinc = -rc.top;
+    IntGetMaximizeRect(Window, style, &rc, &xinc, &yinc);
 
     MinMax.ptMaxSize.x = rc.right - rc.left;
     MinMax.ptMaxSize.y = rc.bottom - rc.top;
@@ -3631,7 +3668,8 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
                {
                   IntShowOwnedPopups(Wnd, TRUE);
 
-                  if (Wnd->InternalPos.flags & WPF_RESTORETOMAXIMIZED)
+                  /* SW_SHOWNORMAL gives the normal position, also to a window that was maximized before */
+                  if ((Wnd->InternalPos.flags & WPF_RESTORETOMAXIMIZED) && ShowFlag != SW_SHOWNORMAL)
                   {
                      co_WinPosGetMinMaxInfo(Wnd, &Size, &wpl.ptMaxPosition, NULL, NULL);
                      IntSetStyle( Wnd, WS_MAXIMIZE, 0 );
@@ -3661,7 +3699,6 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
                      break;
                   }
                   SwpFlags |= SWP_STATECHANGED;
-                  Wnd->InternalPos.flags &= ~WPF_RESTORETOMAXIMIZED;
                   *NewPos = wpl.rcNormalPosition;
                   NewPos->right -= NewPos->left;
                   NewPos->bottom -= NewPos->top;
