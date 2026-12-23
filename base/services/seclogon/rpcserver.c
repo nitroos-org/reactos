@@ -185,6 +185,7 @@ SeclCreateProcessWithLogonW(
         TRACE("LogonFlags: 0x%lx\n", pRequest->dwLogonFlags);
         TRACE("CreationFlags: 0x%lx\n", pRequest->dwCreationFlags);
         TRACE("ProcessId: %lu\n", pRequest->dwProcessId);
+        TRACE("RequestFlags: 0x%lx\n", pRequest->dwRequestFlags);
     }
 
     if (pResponse != NULL)

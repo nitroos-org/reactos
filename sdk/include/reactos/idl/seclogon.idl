@@ -18,7 +18,11 @@ typedef struct _SECL_REQUEST
     DWORD dwLogonFlags;
     DWORD dwCreationFlags;
     DWORD dwProcessId;
+    DWORD dwRequestFlags;
 } SECL_REQUEST, *PSECL_REQUEST;
+
+/* The caller named no desktop: Desktop is the one it runs on itself */
+cpp_quote("#define SECL_REQUEST_CALLER_DESKTOP 0x1")
 
 typedef struct _SECL_RESPONSE
 {

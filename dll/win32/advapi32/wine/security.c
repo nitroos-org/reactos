@@ -4614,9 +4614,14 @@ CreateProcessWithLogonW(
     Request.CommandLine = (LPWSTR)lpCommandLine;
     Request.CurrentDirectory = (LPWSTR)lpCurrentDirectory;
     Request.Desktop = (lpStartupInfo != NULL) ? lpStartupInfo->lpDesktop : NULL;
-    if ((Request.Desktop == NULL || Request.Desktop[0] == UNICODE_NULL) &&
-        GetCallerDesktopName(szCallerDesktop, RTL_NUMBER_OF(szCallerDesktop)))
-        Request.Desktop = szCallerDesktop;
+    Request.dwRequestFlags = 0;
+    if (Request.Desktop == NULL || Request.Desktop[0] == UNICODE_NULL)
+    {
+        /* No desktop named: the program runs on the desktop of the caller. The service must know the difference,
+           a program for a desktop that is named (also this one) gets no access to it. */
+        Request.dwRequestFlags |= SECL_REQUEST_CALLER_DESKTOP;
+        Request.Desktop = GetCallerDesktopName(szCallerDesktop, RTL_NUMBER_OF(szCallerDesktop)) ? szCallerDesktop : NULL;
+    }
 
     if (dwCreationFlags & CREATE_UNICODE_ENVIRONMENT)
         Request.dwEnvironmentSize = GetUnicodeEnvironmentSize(lpEnvironment);
