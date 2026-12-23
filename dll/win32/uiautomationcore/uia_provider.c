@@ -1961,6 +1961,41 @@ static HRESULT uia_send_message_timeout(HWND hwnd, UINT msg, WPARAM wparam, LPAR
     return S_OK;
 }
 
+/* The control type of a window of a common control class, Pane for any other class. */
+static int uia_control_type_for_class(HWND hwnd)
+{
+    static const struct
+    {
+        const WCHAR *class_name;
+        int control_type;
+    } classes[] =
+    {
+        { L"SysTabControl32",    UIA_TabControlTypeId },
+        { L"SysTreeView32",      UIA_TreeControlTypeId },
+        { L"SysListView32",      UIA_ListControlTypeId },
+        { L"msctls_progress32",  UIA_ProgressBarControlTypeId },
+        { L"msctls_trackbar32",  UIA_SliderControlTypeId },
+        { L"msctls_statusbar32", UIA_StatusBarControlTypeId },
+        { L"ToolbarWindow32",    UIA_ToolBarControlTypeId },
+        { L"SysHeader32",        UIA_HeaderControlTypeId },
+        { L"msctls_updown32",    UIA_SpinnerControlTypeId },
+        { L"tooltips_class32",   UIA_ToolTipControlTypeId },
+    };
+    WCHAR buf[64];
+    unsigned int i;
+
+    if (GetClassNameW(hwnd, buf, ARRAY_SIZE(buf)))
+    {
+        for (i = 0; i < ARRAY_SIZE(classes); i++)
+        {
+            if (!lstrcmpiW(buf, classes[i].class_name))
+                return classes[i].control_type;
+        }
+    }
+
+    return UIA_PaneControlTypeId;
+}
+
 static HRESULT get_uia_control_type_for_hwnd(HWND hwnd, int *control_type)
 {
     LONG_PTR style, ex_style;
@@ -1978,17 +2013,21 @@ static HRESULT get_uia_control_type_for_hwnd(HWND hwnd, int *control_type)
 
     /*
      * Non-caption HWNDs that are popups or tool windows aren't considered full
-     * windows, only panes.
+     * windows, only panes, except for the windows of the common control classes
+     * (a tooltip window is always a popup).
      */
     if (((style & WS_CAPTION) != WS_CAPTION) && ((ex_style & WS_EX_TOOLWINDOW) || (style & WS_POPUP)))
     {
-        *control_type = UIA_PaneControlTypeId;
+        *control_type = uia_control_type_for_class(hwnd);
         return S_OK;
     }
 
-    /* Non top-level HWNDs are considered panes as well. */
+    /*
+     * Non top-level HWNDs are considered panes as well, except for the windows
+     * of the common control classes, which have a control type of their own.
+     */
     if (!uia_is_top_level_hwnd(hwnd))
-        *control_type = UIA_PaneControlTypeId;
+        *control_type = uia_control_type_for_class(hwnd);
     else
         *control_type = UIA_WindowControlTypeId;
 
