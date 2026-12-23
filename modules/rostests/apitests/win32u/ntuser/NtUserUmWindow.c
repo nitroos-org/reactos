@@ -41,8 +41,7 @@ row_window_name_long(void)
         }
         else
         {
-            /* The length is kept in 16 bits of bytes: a window with a wrapped name is made */
-            todo_ros ok(hwnd == NULL, "len %u: a window, text length %u\n", len, got);
+            ok(hwnd == NULL, "len %u: a window, text length %u\n", len, got);
             if (!hwnd)
                 ok(error == 0xdeadbeef, "len %u: error %lu\n", len, error);
         }

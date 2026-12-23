@@ -71,6 +71,7 @@ extern void func_CreateDialog(void);
 extern void func_CreateIconFromResourceEx(void);
 extern void func_CreateWindowEx(void);
 extern void func_CreateWindowAtomNotRegistered(void);
+extern void func_CreateWindowNameLength(void);
 extern void func_DdeDataLifetime(void);
 extern void func_DdeDataWithoutHandle(void);
 extern void func_DdePeekReceiverData(void);
@@ -427,6 +428,7 @@ const struct test winetest_testlist[] =
     { "CreateIconFromResourceEx", func_CreateIconFromResourceEx },
     { "CreateWindowEx", func_CreateWindowEx },
     { "CreateWindowAtomNotRegistered", func_CreateWindowAtomNotRegistered },
+    { "CreateWindowNameLength", func_CreateWindowNameLength },
     { "DdeDataLifetime", func_DdeDataLifetime },
     { "DdeDataWithoutHandle", func_DdeDataWithoutHandle },
     { "DdePeekReceiverData", func_DdePeekReceiverData },
