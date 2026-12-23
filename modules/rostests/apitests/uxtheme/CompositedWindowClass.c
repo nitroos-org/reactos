@@ -47,6 +47,79 @@ static void TraceClass(HTHEME hTheme, const WCHAR *Class)
           h5, m.cxLeftWidth, m.cxRightWidth, m.cyTopHeight, m.cyBottomHeight);
 }
 
+static int WINAPI DrawCallback(HDC hdc, LPWSTR Text, int Length, LPRECT prc, UINT Flags, LPARAM lParam)
+{
+    (*(int *)lParam)++;
+    return DrawTextW(hdc, Text, Length, prc, Flags);
+}
+
+/* Draws a composited title with glow and callback and no colour of its own, and looks for opaque black */
+static BOOL DrawsBlack(HTHEME hTheme, int iPart, int iState, HRESULT *phr, int *pCalls)
+{
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), 200, -40, 1, 32, BI_RGB } };
+    HDC hdc = CreateCompatibleDC(NULL);
+    DWORD *pBits;
+    HBITMAP hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, (void **)&pBits, NULL, 0);
+    HGDIOBJ hOld = SelectObject(hdc, hbm);
+    DTTOPTS Options = { sizeof(Options) };
+    RECT rc = { 4, 2, 196, 38 };
+    BOOL bBlack = FALSE;
+    int i;
+
+    SetTextColor(hdc, RGB(0x8A, 0x8A, 0x8A));
+    Options.dwFlags = DTT_COMPOSITED | DTT_CALLBACK | DTT_GLOWSIZE;
+    Options.pfnDrawTextCallback = DrawCallback;
+    Options.lParam = (LPARAM)pCalls;
+    *phr = DrawThemeTextEx(hTheme, hdc, iPart, iState, L"Document", -1, DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                           &rc, &Options);
+    GdiFlush();
+    for (i = 0; i < 200 * 40; i++)
+    {
+        if (pBits[i] == 0xFF000000)
+            bBlack = TRUE;
+    }
+    SelectObject(hdc, hOld);
+    DeleteObject(hbm);
+    DeleteDC(hdc);
+    return bBlack;
+}
+
+/* What Windows 10 answers part by part: a colour for Caption and MaxCaption only, glow size 0 and black text for all */
+static void TestParts(HTHEME hTheme)
+{
+    int iPart, iState, Calls, Glow;
+    COLORREF cr;
+    HRESULT hr;
+    BOOL bBlack;
+
+    Glow = -1;
+    hr = GetThemeInt(hTheme, 0, 0, TMT_TEXTGLOWSIZE, &Glow);
+    ok(hr == S_OK && Glow == 0, "part 0: glow size 0x%lx %d\n", hr, Glow);
+
+    for (iPart = 1; iPart <= 8; iPart++)
+    {
+        for (iState = 1; iState <= 3; iState++)
+        {
+            cr = 0xFFFFFFFF;
+            hr = GetThemeColor(hTheme, iPart, iState, TMT_TEXTCOLOR, &cr);
+            if (iPart == WP_CAPTION || iPart == WP_MAXCAPTION)
+                ok(hr == S_OK && cr == RGB(0, 0, 0), "part %d state %d: text colour 0x%lx %06lx\n", iPart, iState, hr, cr);
+            else
+                ok(hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND), "part %d state %d: text colour 0x%lx %06lx\n",
+                   iPart, iState, hr, cr);
+
+            Glow = -1;
+            hr = GetThemeInt(hTheme, iPart, iState, TMT_TEXTGLOWSIZE, &Glow);
+            ok(hr == S_OK && Glow == 0, "part %d state %d: glow size 0x%lx %d\n", iPart, iState, hr, Glow);
+
+            Calls = 0;
+            bBlack = DrawsBlack(hTheme, iPart, iState, &hr, &Calls);
+            ok(hr == S_OK && Calls == 1, "part %d state %d: DrawThemeTextEx 0x%lx, %d calls\n", iPart, iState, hr, Calls);
+            ok(bBlack, "part %d state %d: the title is not black\n", iPart, iState);
+        }
+    }
+}
+
 START_TEST(CompositedWindowClass)
 {
     static const WCHAR *Classes[] = { L"CompositedWindow::Window", L"Window", L"WINDOW", L"Explorer::Window", L"DWMWINDOW", L"Navigation" };
@@ -114,6 +187,13 @@ START_TEST(CompositedWindowClass)
         ok(hr == S_OK && glow == 0, "glow size: 0x%lx %d\n", hr, glow);
         hr = GetThemeSysFont(hTheme, TMT_CAPTIONFONT, &lf);
         ok(hr == S_OK, "caption font: 0x%lx\n", hr);
+        CloseThemeData(hTheme);
+    }
+
+    hTheme = OpenThemeData(hwnd, L"CompositedWindow::Window");
+    if (hTheme)
+    {
+        TestParts(hTheme);
         CloseThemeData(hTheme);
     }
 
