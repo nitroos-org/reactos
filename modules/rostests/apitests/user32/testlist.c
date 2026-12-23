@@ -64,6 +64,7 @@ extern void func_ClassRegisterContract(void);
 extern void func_ClassSmallIconCopy(void);
 extern void func_ComboDroppedControlRect(void);
 extern void func_EditGetLine(void);
+extern void func_ClientOriginShift(void);
 extern void func_CloseWindow(void);
 extern void func_ComboBoxInfo(void);
 extern void func_ConsoleControl(void);
@@ -432,6 +433,7 @@ const struct test winetest_testlist[] =
     { "ClassSmallIconCopy", func_ClassSmallIconCopy },
     { "ComboDroppedControlRect", func_ComboDroppedControlRect },
     { "EditGetLine", func_EditGetLine },
+    { "ClientOriginShift", func_ClientOriginShift },
     { "CloseWindow", func_CloseWindow },
     { "ComboBoxInfo", func_ComboBoxInfo },
     { "ConsoleControl", func_ConsoleControl },
