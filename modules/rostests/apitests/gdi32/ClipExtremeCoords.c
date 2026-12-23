@@ -251,6 +251,7 @@ static void TestEto(int iLine, const char *pszWhat, UINT fuOptions, LONG l, LONG
 static void Test_ExtTextOut(void)
 {
     const int iBk = W * H - iFullInk;
+    int iInk, iRed;
 
     ETO(ETO_CLIPPED, 0, 0, INT_MAX, INT_MAX, iFullInk, 0);
     ETO(ETO_CLIPPED, INT_MIN, INT_MIN, INT_MAX, INT_MAX, iFullInk, 0);
@@ -269,7 +270,15 @@ static void Test_ExtTextOut(void)
     SetMapMode(hdc, MM_ANISOTROPIC);
     SetWindowExtEx(hdc, 1, 1, NULL);
     SetViewportExtEx(hdc, 2, 2, NULL);
-    TestEto(__LINE__, "ETO aniso x2", ETO_CLIPPED, 0, 0, INT_MAX, INT_MAX, iFullInk, 0);
+    /* The mapping scales the text: compare with the same text drawn without a rectangle */
+    ok(ExtTextOutA(hdc, 2, 2, 0, NULL, "XWXW", 4, NULL), "ExtTextOutA failed\n");
+    CountPixels(&iInk, &iRed);
+    ok(iInk > iFullInk, "ink %d, unscaled %d\n", iInk, iFullInk);
+    ResetDC_();
+    SetMapMode(hdc, MM_ANISOTROPIC);
+    SetWindowExtEx(hdc, 1, 1, NULL);
+    SetViewportExtEx(hdc, 2, 2, NULL);
+    TestEto(__LINE__, "ETO aniso x2", ETO_CLIPPED, 0, 0, INT_MAX, INT_MAX, iInk, 0);
     ResetDC_();
 }
 

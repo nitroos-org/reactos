@@ -118,6 +118,7 @@ extern void func_LineDashDirection(void);
 extern void func_LineDashGaps(void);
 extern void func_LineHugeCoords(void);
 extern void func_LineToMetafileDC(void);
+extern void func_MappedTextCompatible(void);
 extern void func_MaskBlt(void);
 extern void func_NtGdiAddFontResource(void);
 extern void func_OffsetClipRgn(void);
@@ -289,6 +290,7 @@ const struct test winetest_testlist[] =
     { "LineDashGaps", func_LineDashGaps },
     { "LineHugeCoords", func_LineHugeCoords },
     { "LineToMetafileDC", func_LineToMetafileDC },
+    { "MappedTextCompatible", func_MappedTextCompatible },
     { "MaskBlt", func_MaskBlt },
     { "NtGdiAddFontResource", func_NtGdiAddFontResource},
     { "OffsetClipRgn", func_OffsetClipRgn },
