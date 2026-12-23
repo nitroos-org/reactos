@@ -32,11 +32,7 @@ typedef struct _SECL_RESPONSE
     DWORD dwProcessId;
     DWORD dwThreadId;
     DWORD dwError;
-    /*
-     * SECL_RESPONSE_GRANT_DESKTOP is no longer set: the service's helper in the caller's session gives the
-     * access to the window station and desktop, and the service resumes the thread itself. dwFlags,
-     * dwLogonSidLength and LogonSid stay zero.
-     */
+    /* No longer used, they stay zero: nobody changes the access to a window station or desktop for the program */
     DWORD dwFlags;
     DWORD dwLogonSidLength;
     BYTE LogonSid[68];

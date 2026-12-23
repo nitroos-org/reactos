@@ -344,7 +344,6 @@ SweepLogon(
     SECL_NAMESPACE_ACCESS *Access = Context;
 
     SeclWaitForLogonSid(Access->LogonSid);
-    SeclRevokeClientDesktop(Access->SessionId, Access->LogonSid, L"WinSta0\\Default");
     SeclRevokeNamespaceAccess(Access);
     return 0;
 }
@@ -387,8 +386,7 @@ HasInheritedEntry(
 /*
  * At the start of the service: the entries an earlier run of this service gave to secondary logons in the
  * BaseNamedObjects directory of session SessionId and could not take out (its process ended while they ran). A
- * logon with a process left is waited for, the others are taken out now, with the window station and desktop
- * entries of WinSta0\Default (the only desktop that is known without the request).
+ * logon with a process left is waited for, the others are taken out now.
  */
 static VOID
 SweepSession(

@@ -250,10 +250,7 @@ SeclCreateProcessWithLogonW(
     PROCESS_INFORMATION ProcessInfo;
 
     PROFILEINFOW ProfileInfo;
-    SECL_DESKTOP_ACCESS *DesktopAccess = NULL;
     SECL_NAMESPACE_ACCESS *NamespaceAccess = NULL;
-    PWSTR pszDesktop = NULL;
-    PCWSTR ClientDesktop = NULL;
     LPVOID pEnvironment = NULL;
     PBYTE pEnvironmentCopy = NULL;
     DWORD dwCreationFlags;
@@ -398,26 +395,12 @@ SeclCreateProcessWithLogonW(
     /* FIXME: Get more startup info from the caller */
 
     /*
-     * The process runs on the desktop the caller named, else on the interactive one (WinSta0\Default).
-     * With the logon SID of the caller it has the caller's access there. A logon SID of its own needs access to the
-     * window station and the desktop to create a window; it gets it where the caller may change the access itself.
-     * Elsewhere the process starts without.
+     * The process runs on the desktop the caller named, else on the caller's own one. With the logon SID of the
+     * caller it has the caller's access there. For a named desktop nothing is added to any DACL, and the service
+     * opens nothing on the word of the caller: measured on Windows 10 (19045), such a program does not start unless
+     * the DACLs of the window station and the desktop let its account in, also on the default desktop.
      */
-    if (CallerLogonSid != NULL)
-    {
-        StartupInfo.lpDesktop = pRequest->Desktop ? pRequest->Desktop : L"WinSta0\\Default";
-    }
-    else if (!bOtherSession)
-    {
-        SeclGrantDesktopAccess(hBinding, hToken, pRequest->Desktop, &DesktopAccess, &pszDesktop);
-        StartupInfo.lpDesktop = pszDesktop;
-    }
-    else
-    {
-        /* This service cannot reach the window stations of another session: its helper there gives the access
-           (SeclGrantClientDesktop), the process waits suspended until it has */
-        StartupInfo.lpDesktop = pRequest->Desktop ? pRequest->Desktop : L"WinSta0\\Default";
-    }
+    StartupInfo.lpDesktop = pRequest->Desktop ? pRequest->Desktop : L"WinSta0\\Default";
 
     /*
      * Without an environment from the caller, the new process gets one made from the profile of
@@ -493,41 +476,15 @@ SeclCreateProcessWithLogonW(
     }
 
     /*
-     * The window station and the desktop in the caller's session: the helper gives the new logon its entries there,
-     * as far as the caller may change them itself (it opens both with the caller's token; the caller waits for
-     * this answer). A name that is not a plain window station and desktop name gets no entry.
+     * Keep the user's profile (HKEY_CURRENT_USER of the new process is its hive) and the access to the named
+     * objects until the logon has no process left: the program may be a launcher that starts the real one and
+     * exits. If that cannot be arranged, the profile stays loaded (it is reference counted, a later logon of the
+     * user reuses it) rather than being unloaded under the running process.
      */
-    if (bOtherSession && CallerLogonSid == NULL)
+    if (NamespaceAccess != NULL || ProfileInfo.hProfile != NULL)
     {
-        PSID LogonSid = SeclGetLogonSid(hToken, FALSE);
-
-        if (LogonSid != NULL && SeclValidDesktopName(StartupInfo.lpDesktop))
+        if (SeclStartLogonWait(NamespaceAccess, hToken, ProfileInfo.hProfile, ProcessInfo.hProcess))
         {
-            ClientDesktop = StartupInfo.lpDesktop;
-            if (!SeclGrantClientDesktop(CallerSessionId, pRequest->dwProcessId, LogonSid, ClientDesktop))
-                WARN("The new logon gets no access to desktop %S of session %lu\n", ClientDesktop, CallerSessionId);
-        }
-        else
-        {
-            WARN("No window station and desktop access for the new logon (desktop name refused)\n");
-        }
-        if (LogonSid != NULL)
-            HeapFree(GetProcessHeap(), 0, LogonSid);
-    }
-
-    /*
-     * Keep the access of the logon and the user's profile (HKEY_CURRENT_USER of the new process is
-     * its hive) until the logon has no process left: the program may be a launcher that starts the real
-     * one and exits. In another session the window station and desktop entries the helper gave are taken
-     * back by the helper as well. If that cannot be arranged, the profile stays loaded (it is reference
-     * counted, a later logon of the user reuses it) rather than being unloaded under the running process.
-     */
-    if (DesktopAccess != NULL || NamespaceAccess != NULL || ProfileInfo.hProfile != NULL || ClientDesktop != NULL)
-    {
-        if (SeclStartLogonWait(DesktopAccess, NamespaceAccess, hToken, ProfileInfo.hProfile, ProcessInfo.hProcess,
-                               CallerSessionId, ClientDesktop))
-        {
-            DesktopAccess = NULL;
             NamespaceAccess = NULL;
             ProfileInfo.hProfile = NULL;
         }
@@ -575,7 +532,7 @@ SeclCreateProcessWithLogonW(
         pResponse->dwThreadId = ProcessInfo.dwThreadId;
     }
 
-    /* Created suspended in another session for the grant: it runs now, unless the caller asked otherwise */
+    /* Created suspended in another session for its named objects: it runs now, unless the caller asked otherwise */
     if (bOtherSession && !(pRequest->dwCreationFlags & CREATE_SUSPENDED))
         ResumeThread(ProcessInfo.hThread);
 
@@ -584,11 +541,7 @@ done:
     if (dwError != ERROR_SUCCESS && bOtherSession && ProcessInfo.hProcess)
         TerminateProcess(ProcessInfo.hProcess, dwError);
 
-    SeclRevokeDesktopAccess(DesktopAccess);
     SeclRevokeNamespaceAccess(NamespaceAccess);
-
-    if (pszDesktop)
-        HeapFree(GetProcessHeap(), 0, pszDesktop);
 
     if (CallerLogonSid != NULL)
         HeapFree(GetProcessHeap(), 0, CallerLogonSid);

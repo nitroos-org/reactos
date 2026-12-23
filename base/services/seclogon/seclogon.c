@@ -174,7 +174,6 @@ DllMain(
         case DLL_PROCESS_ATTACH:
             DisableThreadLibraryCalls(hinstDLL);
             hDllInstance = hinstDLL;
-            SeclInitDesktopAccess();
             SeclInitNamespaceAccess();
             break;
 
