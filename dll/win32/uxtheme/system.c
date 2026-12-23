@@ -81,7 +81,7 @@ BOOL CALLBACK UXTHEME_broadcast_theme_changed (HWND hWnd, LPARAM enable)
 }
 
 #ifdef __REACTOS__
-static BOOL CALLBACK UXTHEME_send_composition_changed(HWND hWnd, LPARAM lParam)
+static BOOL CALLBACK UXTHEME_send_composition_changed_proc(HWND hWnd, LPARAM lParam)
 {
     DWORD_PTR dwResult;
 
@@ -90,14 +90,51 @@ static BOOL CALLBACK UXTHEME_send_composition_changed(HWND hWnd, LPARAM lParam)
 }
 
 /*
- * dwmapi reports composition only while a visual style is active. When a style was switched on or off, the
- * top-level windows hear of it (WM_DWMCOMPOSITIONCHANGED, after WM_THEMECHANGED has loaded the new state in
- * their process) and ask again.
+ * Every top-level window hears of a change of the composition state (WM_DWMCOMPOSITIONCHANGED, after
+ * WM_THEMECHANGED has loaded the new state in its process) and asks dwmapi again.
  */
+void UXTHEME_send_composition_changed(void)
+{
+    EnumWindows(UXTHEME_send_composition_changed_proc, 0);
+}
+
+/* dwmapi reports composition only while a visual style is loaded: tell the windows when one was switched on or off */
 static void UXTHEME_broadcast_composition_changed(BOOL bWasActive, BOOL bActive)
 {
     if (!bWasActive != !bActive)
-        EnumWindows(UXTHEME_send_composition_changed, 0);
+        UXTHEME_send_composition_changed();
+}
+
+/*
+ * The marks win32k keeps for glass windows (the sheet of glass, the strip, its image: user32 NitroSetWindowGlass)
+ * mean composition. When the style of this process goes, nothing composes any more: the marks of all windows of
+ * the process on this desktop are taken off, whether or not the program tells dwmapi about the change.
+ */
+static BOOL CALLBACK UXTHEME_drop_glass_proc(HWND hWnd, LPARAM lParam)
+{
+    DWORD pid = 0;
+
+    if (GetWindowThreadProcessId(hWnd, &pid) && pid == GetCurrentProcessId())
+        ((BOOL (WINAPI *)(HWND, BOOL))lParam)(hWnd, FALSE);
+    return TRUE;
+}
+
+static BOOL CALLBACK UXTHEME_drop_glass_top_proc(HWND hWnd, LPARAM lParam)
+{
+    UXTHEME_drop_glass_proc(hWnd, lParam);
+    EnumChildWindows(hWnd, UXTHEME_drop_glass_proc, lParam);
+    return TRUE;
+}
+
+static void UXTHEME_drop_all_glass(void)
+{
+    HMODULE hUser = GetModuleHandleW(L"user32.dll");
+    FARPROC pfnSetGlass = hUser ? GetProcAddress(hUser, "NitroSetWindowGlass") : NULL;
+    DWORD dwErr = GetLastError();
+
+    if (pfnSetGlass)
+        EnumWindows(UXTHEME_drop_glass_top_proc, (LPARAM)pfnSetGlass);
+    SetLastError(dwErr);
 }
 #endif
 
@@ -153,9 +190,18 @@ static DWORD query_reg_path (HKEY hKey, LPCWSTR lpszValue,
 
 static HRESULT UXTHEME_SetActiveTheme(PTHEME_FILE tf)
 {
+#ifdef __REACTOS__
+    BOOL bWasActive = (g_ActiveThemeFile != NULL);
+#endif
+
     if(g_ActiveThemeFile)
         MSSTYLES_CloseThemeFile(g_ActiveThemeFile);
     g_ActiveThemeFile = tf;
+#ifdef __REACTOS__
+    /* This is the one place where the style of the process goes, by a switch or by the hooks being unloaded */
+    if (bWasActive && !tf)
+        UXTHEME_drop_all_glass();
+#endif
     if (g_ActiveThemeFile)
     {
         MSSTYLES_ReferenceTheme(g_ActiveThemeFile);

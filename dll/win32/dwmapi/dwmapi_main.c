@@ -39,15 +39,17 @@ WINE_DEFAULT_DEBUG_CHANNEL(dwmapi);
 
 #ifdef __REACTOS__
 /*
- * Composition is reported only while a visual style is active (uxtheme IsThemeActive). Without one, windows have the
- * classic frame that user32 draws, and there is nothing a program could extend its frame into: a program that asks
- * draws its caption itself, as it does on a system where composition is off. uxtheme announces a change of this state
- * with WM_DWMCOMPOSITIONCHANGED to the top-level windows when a style is switched on or off.
+ * Composition is reported only while a visual style is loaded in this process (uxtheme IsAppThemed, which lets
+ * user32 load the theme hooks first). Without one, windows have the classic frame that user32 draws, and there is
+ * nothing a program could extend its frame into: a program that asks draws its caption itself, as it does on a
+ * system where composition is off. The registry value that says a style should be active is not asked: when the
+ * Themes service is stopped the hooks are gone, no window is themed and composition is off whatever the registry
+ * says. uxtheme announces a change of this state with WM_DWMCOMPOSITIONCHANGED to the top-level windows.
  */
 static BOOL visual_style_active(void)
 {
-    typedef BOOL (WINAPI *PFN_ISTHEMEACTIVE)(void);
-    static PFN_ISTHEMEACTIVE pIsThemeActive;
+    typedef BOOL (WINAPI *PFN_ISAPPTHEMED)(void);
+    static PFN_ISAPPTHEMED pIsAppThemed;
     static BOOL once;
     DWORD err = GetLastError();
     BOOL active;
@@ -59,11 +61,11 @@ static BOOL visual_style_active(void)
         if (!hUxtheme)
             hUxtheme = LoadLibraryW(L"uxtheme.dll");
         if (hUxtheme)
-            pIsThemeActive = (PFN_ISTHEMEACTIVE)GetProcAddress(hUxtheme, "IsThemeActive");
+            pIsAppThemed = (PFN_ISAPPTHEMED)GetProcAddress(hUxtheme, "IsAppThemed");
         once = TRUE;
     }
-    active = pIsThemeActive && pIsThemeActive();
-    /* IsThemeActive sets the last error */
+    active = pIsAppThemed && pIsAppThemed();
+    /* IsAppThemed sets the last error */
     SetLastError(err);
     return active;
 }
@@ -365,8 +367,8 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
     if (!IsWindow(hwnd))
         return E_HANDLE;
     /*
-     * Composition off (no visual style): DWM_E_COMPOSITIONDISABLED, the answer Windows 10 gave in a session without
-     * composition (see the dwmapi apitest DwmExtendFrame). A mark left from before the style was switched off goes.
+     * Composition off (no visual style): DWM_E_COMPOSITIONDISABLED, the answer Windows 10 gave in a session
+     * without a desktop (see the dwmapi apitest DwmExtendFrame). A mark left from before the style went is taken off.
      */
     if (DwmIsCompositionEnabled(&composition) != S_OK || !composition)
     {
@@ -674,9 +676,8 @@ BOOL WINAPI DwmDefWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, 
     {
         BOOL composition;
 
-        /* The style was switched off: the strip goes, the program draws its caption itself from now on */
-        if ((Msg == WM_DWMCOMPOSITIONCHANGED || Msg == WM_THEMECHANGED) &&
-            (DwmIsCompositionEnabled(&composition) != S_OK || !composition))
+        /* The style is off (it was switched off, or its hooks went): the strip goes, the program draws its caption itself */
+        if (DwmIsCompositionEnabled(&composition) != S_OK || !composition)
         {
             drop_glass(hWnd);
             return FALSE;

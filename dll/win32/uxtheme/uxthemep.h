@@ -293,6 +293,9 @@ void UXTHEME_InitSystem(HINSTANCE hInst);
 void UXTHEME_UnInitSystem(HINSTANCE hInst);
 void UXTHEME_LoadTheme(BOOL bLoad);
 BOOL CALLBACK UXTHEME_broadcast_theme_changed (HWND hWnd, LPARAM enable);
+#ifdef __REACTOS__
+void UXTHEME_send_composition_changed(void);
+#endif
 
 /* No alpha blending */
 #define ALPHABLEND_NONE             0
