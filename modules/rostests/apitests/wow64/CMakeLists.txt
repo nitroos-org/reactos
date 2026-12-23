@@ -51,6 +51,28 @@ if(NOT WOW64_APITEST_EXCLUDE)
     add_rostests_file(TARGET appx_wow64_apitest RENAME appx_wow64_apitest.exe)
 endif()
 
+# The sources of ../npfs (what a program learns about the ends of a pipe) as a PE32 program, run as
+# npfs_wow64_apitest NpfsQueryClientProcess (or NpfsPipeClientInfo). The test names are those of the sources.
+set(NPFS_WOW64_TESTS NpfsQueryClientProcess NpfsPipeClientInfo)
+set(npfs_wow64_testlist "#define STANDALONE\n#include <apitest.h>\n")
+foreach(test ${NPFS_WOW64_TESTS})
+    string(APPEND npfs_wow64_testlist "extern void func_${test}(void);\n")
+endforeach()
+string(APPEND npfs_wow64_testlist "const struct test winetest_testlist[] = {\n")
+foreach(test ${NPFS_WOW64_TESTS})
+    string(APPEND npfs_wow64_testlist "    {\"${test}\", func_${test}},\n")
+endforeach()
+string(APPEND npfs_wow64_testlist "    {0, 0}\n};\n")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/npfs_testlist.c "${npfs_wow64_testlist}")
+add_executable(npfs_wow64_apitest ${WOW64_APITEST_EXCLUDE} ../npfs/QueryClientProcess.c ../npfs/PipeClientInfo.c
+               ${CMAKE_CURRENT_BINARY_DIR}/npfs_testlist.c)
+target_link_libraries(npfs_wow64_apitest wine ${PSEH_LIB})
+set_module_type(npfs_wow64_apitest win32cui)
+add_importlibs(npfs_wow64_apitest advapi32 msvcrt kernel32 ntdll)
+if(NOT WOW64_APITEST_EXCLUDE)
+    add_rostests_file(TARGET npfs_wow64_apitest RENAME npfs_wow64_apitest.exe)
+endif()
+
 add_wow64_apitest(kernel32
     Wow64ReviewThreads Wow64RemoteThread Wow64CreateThreadAccess
     Wow64ThreadApc Wow64ThreadSegments Wow64ThreadInitialContext Wow64ThreadLifetime Wow64ThreadExitProcess Wow64Threads Wow64ThreadAddressCost ThreadReturnClobber PartialContext QueueUserAPC DebugApi

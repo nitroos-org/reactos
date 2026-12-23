@@ -69,12 +69,16 @@ NpQueryClientProcess(IN PDEVICE_OBJECT DeviceObject,
     NodeTypeCode = NpDecodeFileObject(IoStackLocation->FileObject, 0, &Ccb, 0);
     if (NodeTypeCode != NPFS_NTC_CCB)
     {
+        /* The client end of a pipe the server has disconnected is no longer attached to the pipe */
+        if (NodeTypeCode == 0)
+            return STATUS_PIPE_DISCONNECTED;
+
         /* Vista+ rejects the volume and the root directory handles as invalid */
         return NpIsVistaOrLater() ? STATUS_INVALID_PARAMETER : STATUS_PIPE_DISCONNECTED;
     }
 
     /* Get the length of the query buffer */
-    Length = IoStackLocation->Parameters.QueryFile.Length;
+    Length = IoStackLocation->Parameters.FileSystemControl.OutputBufferLength;
 
     /* The first two (pointer-sized) fields are always written, so the minimum
        length must be derived from the real structure layout and not be a
@@ -88,6 +92,22 @@ NpQueryClientProcess(IN PDEVICE_OBJECT DeviceObject,
 
     /* Lock the Ccb */
     ExAcquireResourceExclusiveLite(&Ccb->NonPagedCcb->Lock, TRUE);
+
+    /* A user-mode caller gets a record with nothing in it, in every state of the pipe. The ids and the
+       name are read with the connection attributes. */
+    if (Irp->RequestorMode == UserMode)
+    {
+        Length = min(Length, sizeof(NP_CLIENT_PROCESS));
+        RtlZeroMemory(QueryBuffer, Length);
+        Irp->IoStatus.Information = (Length >= sizeof(NP_CLIENT_PROCESS)) ?
+                                    sizeof(NP_CLIENT_PROCESS) : FIELD_OFFSET(NP_CLIENT_PROCESS, DataLength);
+        ExReleaseResourceLite(&Ccb->NonPagedCcb->Lock);
+        return STATUS_SUCCESS;
+    }
+
+    /* The full record is reported as written whatever the fields below fill in, so all of it is defined */
+    if (Length >= sizeof(NP_CLIENT_PROCESS))
+        RtlZeroMemory(QueryBuffer, sizeof(NP_CLIENT_PROCESS));
 
     /* Get the CCBs client session and check if it's set */
     ClientSession = Ccb->ClientSession;
@@ -155,6 +175,12 @@ NpSetClientProcess(IN PDEVICE_OBJECT DeviceObject,
 
     /* Get the current stack location */
     IoStackLocation = IoGetCurrentIrpStackLocation(Irp);
+
+    /* A user-mode caller is not supported, whatever the length and the handle */
+    if (Irp->RequestorMode == UserMode)
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
 
     /* Before Vista, only kernel calls are allowed, whatever the handle */
     if (!NpIsVistaOrLater() && (IoStackLocation->MinorFunction != IRP_MN_KERNEL_CALL))
@@ -794,6 +820,20 @@ Quickie:
     return Status;
 }
 
+/* Whether the attribute name the caller sent is Name: the whole name, with or without its terminator */
+static
+BOOLEAN
+NpIsAttributeName(_In_ PCSTR Request, _In_ ULONG RequestLength, _In_ PCSTR Name)
+{
+    SIZE_T Length = strlen(Name);
+
+    if (RequestLength != Length && RequestLength != Length + 1)
+        return FALSE;
+    if (RequestLength == Length + 1 && Request[Length] != '\0')
+        return FALSE;
+    return RtlCompareMemory(Request, Name, Length) == Length;
+}
+
 NTSTATUS
 NTAPI
 NpGetConnectionAttribute(
@@ -813,6 +853,10 @@ NpGetConnectionAttribute(
     NodeTypeCode = NpDecodeFileObject(IoStackLocation->FileObject, 0, &Ccb, 0);
     if (NodeTypeCode != NPFS_NTC_CCB)
     {
+        /* The client end of a pipe the server has disconnected is no longer attached to the pipe */
+        if (NodeTypeCode == 0)
+            return STATUS_PIPE_DISCONNECTED;
+
         /* Vista+ rejects the volume and the root directory handles as invalid */
         return NpIsVistaOrLater() ? STATUS_INVALID_PARAMETER : STATUS_PIPE_DISCONNECTED;
     }
@@ -831,7 +875,7 @@ NpGetConnectionAttribute(
 
     /* ServerProcessId is recorded when the server end is created and is
      * defined for both ends in every state, unlike the client attributes. */
-    if (strncmp(SystemBuffer, "ServerProcessId", InputBufferLength) == 0)
+    if (NpIsAttributeName(SystemBuffer, InputBufferLength, "ServerProcessId"))
     {
         if (OutputBufferLength < sizeof(ULONG))
         {
@@ -840,6 +884,21 @@ NpGetConnectionAttribute(
         else
         {
             *(PULONG)SystemBuffer = (ULONG)(ULONG_PTR)Ccb->ServerProcessId;
+            Irp->IoStatus.Information = sizeof(ULONG);
+        }
+        goto Cleanup;
+    }
+
+    /* The session of the process that created the server end, recorded with its id */
+    if (NpIsAttributeName(SystemBuffer, InputBufferLength, "ServerSessionId"))
+    {
+        if (OutputBufferLength < sizeof(ULONG))
+        {
+            Status = STATUS_BUFFER_TOO_SMALL;
+        }
+        else
+        {
+            *(PULONG)SystemBuffer = Ccb->ServerSessionId;
             Irp->IoStatus.Information = sizeof(ULONG);
         }
         goto Cleanup;
@@ -864,15 +923,43 @@ NpGetConnectionAttribute(
         goto Cleanup;
     }
 
-    if (strncmp(SystemBuffer, "ClientProcessId", InputBufferLength) == 0)
+    if (NpIsAttributeName(SystemBuffer, InputBufferLength, "ClientProcessId"))
     {
         *(PULONG)SystemBuffer = (ULONG)(ULONG_PTR)Ccb->ClientProcessId;
         Irp->IoStatus.Information = sizeof(ULONG);
     }
-    else if (strncmp(SystemBuffer, "ClientSessionId", InputBufferLength) == 0)
+    else if (NpIsAttributeName(SystemBuffer, InputBufferLength, "ClientSessionId"))
     {
         *(PULONG)SystemBuffer = Ccb->ClientSessionId;
         Irp->IoStatus.Information = sizeof(ULONG);
+    }
+    else if (NpIsAttributeName(SystemBuffer, InputBufferLength, "ClientComputerName"))
+    {
+        /* The name a kernel caller set with FSCTL_PIPE_SET_CLIENT_PROCESS. A client that was opened locally has none.
+         * The session record is replaced and freed under this lock, so the copy is made under it. Only whole
+         * characters are returned, and the bytes reported are the bytes written. */
+        PNP_CLIENT_PROCESS ClientSession = Ccb->ClientSession;
+
+        if (ClientSession == NULL)
+        {
+            Status = STATUS_NOT_FOUND;
+        }
+        else
+        {
+            ULONG NameBytes = ClientSession->DataLength & ~(ULONG)(sizeof(WCHAR) - 1);
+
+            if (NameBytes > sizeof(ClientSession->Buffer) - sizeof(WCHAR) ||
+                OutputBufferLength < NameBytes + sizeof(WCHAR))
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+            }
+            else
+            {
+                RtlCopyMemory((PVOID)SystemBuffer, ClientSession->Buffer, NameBytes);
+                *(PWCHAR)((PUCHAR)SystemBuffer + NameBytes) = UNICODE_NULL;
+                Irp->IoStatus.Information = NameBytes + sizeof(WCHAR);
+            }
+        }
     }
     else
     {

@@ -277,6 +277,7 @@ typedef struct _NP_CCB
     HANDLE ClientProcessId; /* Process that opened the client end (NULL: no client yet), recorded by value */
     ULONG ClientSessionId; /* and its session: the opener may exit while the client end stays open */
     HANDLE ServerProcessId; /* Process that created the server end (CreateNamedPipe) */
+    ULONG ServerSessionId; /* and its session, recorded with it */
     LONGLONG ServerProcessCreateTime; /* and its creation time: a later process may get the same id */
     PVOID ClientSession;
     PNP_NONPAGED_CCB NonPagedCcb;
