@@ -295,6 +295,9 @@ typedef struct tagHOOK
     ULONG InstallerLevel;   /* its mandatory level */
     ULONG InstallerFlags;   /* HOOK_INSTALLER_* */
     KPTRFIELD(PSID, InstallerSid); /* a hook of a thread of another process: the user of the process that set it */
+    KFIELD(HANDLE, InstallerProcessId); /* its id and creation time: is a caller that process? */
+    ULONG InstallerCreateTimeLow;
+    ULONG InstallerCreateTimeHigh;
 } HOOK, *PHOOK;
 
 #define HOOK_INSTALLER_SANDBOXED    0x1 /* an AppContainer or restricted token */
