@@ -717,6 +717,13 @@ IntDesktopObjectDelete(
  * gThreadDesktopLock orders them with the callout. The callout looks the PROCESSINFO up under
  * gThreadDesktopLock and the PROCESSINFO is freed only after the lock was taken once more
  * (IntFreeThreadDesktopHandles), so the callout never reads a freed one.
+ *
+ * Size: the lookup is a walk under gThreadDesktopLock, which all processes share, and the record is
+ * nonpaged. An entry with threads is held by a live thread of the process, so those entries are never
+ * more than its threads (and an entry is far smaller than the thread's own kernel stack). Entries with
+ * no threads are held by nothing but an open handle; at most THREAD_DESKTOPS_KEPT_MAX of them are kept,
+ * beyond that the handle of an ending thread is closable again. So the walk and the memory are bounded
+ * by the live threads of the process plus that constant.
  */
 static KSPIN_LOCK gThreadDesktopLock;
 
@@ -754,6 +761,8 @@ IntAddThreadDesktopHandle(
     if (i >= 0)
     {
         /* The count is used only by the writers, which the USER lock serialises */
+        if (ppi->pThreadDesktops[i].cThreads == 0)
+            ppi->cThreadDesktopsKept--;
         ppi->pThreadDesktops[i].cThreads++;
         return STATUS_SUCCESS;
     }
@@ -787,7 +796,8 @@ IntAddThreadDesktopHandle(
     return STATUS_SUCCESS;
 }
 
-/* bThreadEnds: the thread that leaves the handle is ending; its last one keeps the entry with no threads */
+/* bThreadEnds: the thread that leaves the handle is ending; its last one keeps the entry with no threads, unless
+   THREAD_DESKTOPS_KEPT_MAX entries are kept already */
 static
 VOID
 IntRemoveThreadDesktopHandle(
@@ -810,10 +820,20 @@ IntRemoveThreadDesktopHandle(
         ppi->pThreadDesktops[i].cThreads--;
         return;
     }
-    if (bThreadEnds)
+    if (bThreadEnds && ppi->pThreadDesktops[i].cThreads == 1)
     {
-        ppi->pThreadDesktops[i].cThreads = 0;
-        return;
+        if (ppi->cThreadDesktopsKept < THREAD_DESKTOPS_KEPT_MAX)
+        {
+            ppi->pThreadDesktops[i].cThreads = 0;
+            ppi->cThreadDesktopsKept++;
+            return;
+        }
+        WARN("Desktop handle 0x%p of an ended thread is not kept: %lu are\n", hdesk, ppi->cThreadDesktopsKept);
+    }
+    else if (ppi->pThreadDesktops[i].cThreads == 0)
+    {
+        /* A kept entry goes (CloseDesktop) */
+        ppi->cThreadDesktopsKept--;
     }
 
     KeAcquireSpinLock(&gThreadDesktopLock, &OldIrql);
@@ -875,6 +895,7 @@ IntFreeThreadDesktopHandles(
     ppi->pThreadDesktops = NULL;
     ppi->cThreadDesktops = 0;
     ppi->cThreadDesktopsMax = 0;
+    ppi->cThreadDesktopsKept = 0;
     KeReleaseSpinLock(&gThreadDesktopLock, OldIrql);
 
     if (p)

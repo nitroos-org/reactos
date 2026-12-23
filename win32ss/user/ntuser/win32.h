@@ -366,6 +366,7 @@ typedef struct _PROCESSINFO
     struct _THREAD_DESKTOP_HANDLE *pThreadDesktops;
     ULONG cThreadDesktops;
     ULONG cThreadDesktopsMax;
+    ULONG cThreadDesktopsKept; /* entries whose threads have all ended, at most THREAD_DESKTOPS_KEPT_MAX */
     FAST_MUTEX PrivateFontListLock;
     LIST_ENTRY PrivateFontListHead;
     LIST_ENTRY PrivateMemFontListHead;
