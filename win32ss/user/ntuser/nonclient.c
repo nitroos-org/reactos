@@ -380,6 +380,17 @@ DefWndDoSizeMove(PWND pwnd, WORD wParam)
    iconic = (Style & WS_MINIMIZE) != 0;
 
    if (((Style & WS_MAXIMIZE) && syscommand != SC_MOVE) || !IntIsWindowVisible(pwnd)) return;
+
+   /* Windows does not start a move by the caption while the left button is up: a program can send the command long after
+      the press, and nothing would end the move. The button has to be down both for this thread, which may not have taken
+      a press or a release yet, and at this moment. Sizing by a border and the commands without a hit test start all the
+      same. */
+   if (syscommand == SC_MOVE && hittest == HTCAPTION && (!IS_KEY_DOWN(pti->MessageQueue->afKeyState, VK_LBUTTON) ||
+       !IS_KEY_DOWN(gafAsyncKeyState, VK_LBUTTON)))
+   {
+      return;
+   }
+
    if ((Style & (WS_MAXIMIZE | WS_CHILD)) == WS_MAXIMIZE)
        orgSnap = snap = HTTOP;
 

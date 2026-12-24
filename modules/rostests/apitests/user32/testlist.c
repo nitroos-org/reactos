@@ -202,6 +202,7 @@ extern void func_KbdLayout(void);
 extern void func_KernelProcNullParam(void);
 extern void func_keybd_event(void);
 extern void func_MouseHookTransport(void);
+extern void func_MoveSizeButtonUp(void);
 extern void func_MouseWheel(void);
 extern void func_WmCharAnsi(void);
 extern void func_KeyboardLLHook(void);
@@ -576,6 +577,7 @@ const struct test winetest_testlist[] =
     { "KernelProcNullParam", func_KernelProcNullParam },
     { "keybd_event", func_keybd_event },
     { "MouseHookTransport", func_MouseHookTransport },
+    { "MoveSizeButtonUp", func_MoveSizeButtonUp },
     { "MouseWheel", func_MouseWheel },
     { "WmCharAnsi", func_WmCharAnsi },
     { "KeyboardLLHook", func_KeyboardLLHook },
