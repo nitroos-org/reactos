@@ -193,7 +193,12 @@ CreateNotificationParam(LONG wEventId, UINT uFlags, LPCITEMIDLIST pidl1, LPCITEM
     }
 
     // allocate the delivery ticket
-    DWORD cbSize = ibOffset2 + cbPidl2;
+    // the size of the ticket is where its last item id list ends (a ticket with one list, or none, is not 0 bytes long)
+    DWORD cbSize = sizeof(DELITICKET);
+    if (pidl1)
+        cbSize = ibOffset1 + cbPidl1;
+    if (pidl2)
+        cbSize = ibOffset2 + cbPidl2;
     HANDLE hTicket = SHAllocShared(NULL, cbSize, dwOwnerPID);
     if (hTicket == NULL)
     {
@@ -214,6 +219,7 @@ CreateNotificationParam(LONG wEventId, UINT uFlags, LPCITEMIDLIST pidl1, LPCITEM
     pTicket->dwMagic  = DELITICKET_MAGIC;
     pTicket->wEventId = wEventId;
     pTicket->uFlags = uFlags;
+    pTicket->dwTick = dwTick;
     pTicket->ibOffset1 = ibOffset1;
     pTicket->ibOffset2 = ibOffset2;
     if (pidl1)
@@ -295,12 +301,12 @@ CreateRegistrationParam(ULONG nRegID, HWND hwnd, UINT wMsg, INT fSources, LONG f
     pRegEntry->dwMagic = REGENTRY_MAGIC;
     pRegEntry->cbSize = cbSize;
     pRegEntry->nRegID = nRegID;
-    pRegEntry->hwnd = hwnd;
+    pRegEntry->lWnd = HandleToLong(hwnd);
     pRegEntry->uMsg = wMsg;
     pRegEntry->fSources = fSources;
     pRegEntry->fEvents = fEvents;
     pRegEntry->fRecursive = fRecursive;
-    pRegEntry->hwndBroker = hwndBroker;
+    pRegEntry->lWndBroker = HandleToLong(hwndBroker);
     pRegEntry->ibPidl = 0;
     if (pidl)
     {

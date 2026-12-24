@@ -62,18 +62,19 @@ typedef struct DELITICKET
     /* followed by pidl1 and pidl2 */
 } DELITICKET, *LPDELITICKET;
 
-/* registration entry */
+/* registration entry, in memory shared by the registering process and the server's, which under WoW64 differ in
+   pointer size: every member has the same size in both, so window handles are kept as their 32 significant bits */
 typedef struct REGENTRY
 {
     DWORD dwMagic;      /* same as REGENTRY_MAGIC */
     DWORD cbSize;       /* the real size of this structure */
     UINT nRegID;        /* the registration ID */
-    HWND hwnd;          /* the target window */
+    LONG lWnd;          /* the target window */
     UINT uMsg;          /* the message ID used in notification */
     INT fSources;       /* the source flags */
     LONG fEvents;       /* the event flags */
     BOOL fRecursive;    /* is it recursive? */
-    HWND hwndBroker;    /* broker window (if any) */
+    LONG lWndBroker;    /* broker window (if any) */
     UINT ibPidl;        /* offset to the PIDL */
     /* followed by a PIDL */
 } REGENTRY, *LPREGENTRY;

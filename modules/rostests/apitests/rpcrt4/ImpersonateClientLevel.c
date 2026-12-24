@@ -8,6 +8,9 @@
  *                at SecurityImpersonation of the caller's user;
  *              - ncalrpc: anonymous gives a token that cannot be opened (ERROR_CANT_OPEN_ANONYMOUS), identify one at
  *                SecurityIdentification, impersonate one at SecurityImpersonation of the caller's user;
+ *              - ncacn_ip_tcp to 127.0.0.1: as ncacn_np;
+ *              - explicit credentials of another local account (admin only), ncacn_np and ncacn_ip_tcp, connect and
+ *                privacy level: as with the caller's own, the token of that account;
  *              RpcImpersonateClient and RpcRevertToSelf outside a call fail with RPC_S_NO_CALL_ACTIVE.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
@@ -18,6 +21,8 @@
 #include <windows.h>
 #include <rpc.h>
 #include <rpcdcep.h>
+#include <lmaccess.h>
+#include <lmerr.h>
 
 static const RPC_SYNTAX_IDENTIFIER ndr_syntax =
 {
@@ -34,21 +39,32 @@ static RPC_DISPATCH_TABLE dispatch_table;
 static RPC_STATUS g_imp_status;
 static DWORD g_token_error;     /* 0: OpenThreadToken worked after RpcImpersonateClient, else its error */
 static DWORD g_level;           /* the impersonation level of that token */
-static DWORD g_same_user;       /* its user is the user of this process */
+static DWORD g_same_user;       /* its user is the expected user (g_want_user) */
+static BYTE g_want_user[SECURITY_MAX_SID_SIZE];
 
 static DWORD same_user(HANDLE token)
 {
-    BYTE a[256], b[256];
+    BYTE b[256];
+    DWORD size;
+
+    if (!GetTokenInformation(token, TokenUser, b, sizeof(b), &size))
+        return NOT_SEEN;
+    return EqualSid((PSID)g_want_user, ((TOKEN_USER *)b)->User.Sid) ? 1 : 0;
+}
+
+static BOOL process_user(void)
+{
+    BYTE a[256];
     HANDLE process;
-    DWORD size, same = 0;
+    DWORD size;
+    BOOL ret = FALSE;
 
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &process))
-        return NOT_SEEN;
-    if (GetTokenInformation(process, TokenUser, a, sizeof(a), &size) &&
-        GetTokenInformation(token, TokenUser, b, sizeof(b), &size))
-        same = EqualSid(((TOKEN_USER *)a)->User.Sid, ((TOKEN_USER *)b)->User.Sid) ? 1 : 0;
+        return FALSE;
+    if (GetTokenInformation(process, TokenUser, a, sizeof(a), &size))
+        ret = CopySid(sizeof(g_want_user), (PSID)g_want_user, ((TOKEN_USER *)a)->User.Sid);
     CloseHandle(process);
-    return same;
+    return ret;
 }
 
 static void WINAPI dispatch(PRPC_MESSAGE msg)
@@ -98,7 +114,11 @@ static void init_interface(void)
     client_if.TransferSyntax = ndr_syntax;
 }
 
-/* a call through a new binding with NTLM at the connect level and the given QOS impersonation type */
+/* the credentials and the authentication level of the next calls (NULL: the caller's own) */
+static SEC_WINNT_AUTH_IDENTITY_A *g_identity;
+static ULONG g_authn_level = RPC_C_AUTHN_LEVEL_CONNECT;
+
+/* a call through a new binding with NTLM and the given QOS impersonation type */
 static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp_type)
 {
     RPC_CSTR string = NULL;
@@ -106,8 +126,9 @@ static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp
     RPC_SECURITY_QOS qos;
     RPC_MESSAGE msg;
     RPC_STATUS status;
+    const char *address = strcmp(protseq, "ncacn_ip_tcp") ? NULL : "127.0.0.1";
 
-    status = RpcStringBindingComposeA(NULL, (RPC_CSTR)protseq, NULL, (RPC_CSTR)endpoint, NULL, &string);
+    status = RpcStringBindingComposeA(NULL, (RPC_CSTR)protseq, (RPC_CSTR)address, (RPC_CSTR)endpoint, NULL, &string);
     if (status != RPC_S_OK)
         return status;
     status = RpcBindingFromStringBindingA(string, &binding);
@@ -120,7 +141,7 @@ static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp
     qos.Capabilities = RPC_C_QOS_CAPABILITIES_DEFAULT;
     qos.IdentityTracking = RPC_C_QOS_IDENTITY_STATIC;
     qos.ImpersonationType = imp_type;
-    status = RpcBindingSetAuthInfoExA(binding, NULL, RPC_C_AUTHN_LEVEL_CONNECT, RPC_C_AUTHN_WINNT, NULL, 0, &qos);
+    status = RpcBindingSetAuthInfoExA(binding, NULL, g_authn_level, RPC_C_AUTHN_WINNT, g_identity, 0, &qos);
     ok(status == RPC_S_OK, "%s %lu: RpcBindingSetAuthInfoEx %ld\n", protseq, imp_type, status);
 
     memset(&msg, 0, sizeof(msg));
@@ -157,11 +178,81 @@ static void test_level(const char *protseq, const char *endpoint, ULONG imp_type
         ok(g_same_user == 1, "%s %s: the token is not of the caller's user\n", protseq, name);
 }
 
+#define OTHER_PASSWORD "Rpc#Level1pw"
+
+/* the NTLM rows over ncacn_np and ncacn_ip_tcp, with the credentials and the level set now */
+static void test_network_levels(const char *pipe_endpoint, const char *tcp_endpoint, BOOL have_tcp)
+{
+    test_level("ncacn_np", pipe_endpoint, RPC_C_IMP_LEVEL_ANONYMOUS, "anonymous", 0, SecurityIdentification, TRUE);
+    test_level("ncacn_np", pipe_endpoint, RPC_C_IMP_LEVEL_IDENTIFY, "identify", 0, SecurityIdentification, TRUE);
+    test_level("ncacn_np", pipe_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE, "impersonate", 0, SecurityImpersonation, TRUE);
+    if (!have_tcp)
+        return;
+    test_level("ncacn_ip_tcp", tcp_endpoint, RPC_C_IMP_LEVEL_ANONYMOUS, "anonymous", 0, SecurityIdentification, TRUE);
+    test_level("ncacn_ip_tcp", tcp_endpoint, RPC_C_IMP_LEVEL_IDENTIFY, "identify", 0, SecurityIdentification, TRUE);
+    test_level("ncacn_ip_tcp", tcp_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE, "impersonate", 0, SecurityImpersonation,
+               TRUE);
+}
+
+/* explicit credentials of an account of this test (needs an administrator) */
+static void test_explicit(const char *pipe_endpoint, const char *tcp_endpoint, BOOL have_tcp)
+{
+    char user[32], computer[MAX_COMPUTERNAME_LENGTH + 1], dom[256];
+    WCHAR userw[32];
+    DWORD len = sizeof(computer), err, sid_len = sizeof(g_want_user), dom_len = sizeof(dom);
+    SEC_WINNT_AUTH_IDENTITY_A id;
+    SID_NAME_USE use;
+    USER_INFO_1 ui;
+
+    GetComputerNameA(computer, &len);
+    sprintf(user, "rpclevel%lu", GetCurrentProcessId() % 100000);
+    MultiByteToWideChar(CP_ACP, 0, user, -1, userw, ARRAYSIZE(userw));
+    memset(&ui, 0, sizeof(ui));
+    ui.usri1_name = userw;
+    ui.usri1_password = (LPWSTR)L"" OTHER_PASSWORD;
+    ui.usri1_priv = USER_PRIV_USER;
+    ui.usri1_flags = UF_SCRIPT | UF_DONT_EXPIRE_PASSWD;
+    if (NetUserAdd(NULL, 1, (LPBYTE)&ui, &err) != NERR_Success)
+    {
+        skip("NetUserAdd failed: no explicit credentials rows\n");
+        return;
+    }
+    if (LookupAccountNameA(NULL, user, (PSID)g_want_user, &sid_len, dom, &dom_len, &use))
+    {
+        memset(&id, 0, sizeof(id));
+        id.User = (unsigned char *)user;
+        id.UserLength = (unsigned long)strlen(user);
+        id.Domain = (unsigned char *)computer;
+        id.DomainLength = (unsigned long)strlen(computer);
+        id.Password = (unsigned char *)OTHER_PASSWORD;
+        id.PasswordLength = (unsigned long)strlen(OTHER_PASSWORD);
+        id.Flags = SEC_WINNT_AUTH_IDENTITY_ANSI;
+        g_identity = &id;
+        g_authn_level = RPC_C_AUTHN_LEVEL_CONNECT;
+        test_network_levels(pipe_endpoint, tcp_endpoint, have_tcp);
+        g_authn_level = RPC_C_AUTHN_LEVEL_PKT_PRIVACY;
+        test_network_levels(pipe_endpoint, tcp_endpoint, have_tcp);
+        g_identity = NULL;
+        g_authn_level = RPC_C_AUTHN_LEVEL_CONNECT;
+    }
+    else
+        ok(0, "LookupAccountName failed (%lu)\n", GetLastError());
+    NetUserDel(NULL, userw);
+    process_user();
+}
+
 START_TEST(ImpersonateClientLevel)
 {
-    char lrpc_endpoint[64], pipe_endpoint[64];
+    char lrpc_endpoint[64], pipe_endpoint[64], tcp_endpoint[16];
     HANDLE token;
     RPC_STATUS status;
+    BOOL have_tcp;
+
+    if (!process_user())
+    {
+        skip("no process user (%lu)\n", GetLastError());
+        return;
+    }
 
     /* outside a call */
     status = RpcImpersonateClient(NULL);
@@ -180,6 +271,12 @@ START_TEST(ImpersonateClientLevel)
     ok(status == RPC_S_OK, "ncalrpc endpoint: %ld\n", status);
     status = RpcServerUseProtseqEpA((RPC_CSTR)"ncacn_np", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_CSTR)pipe_endpoint, NULL);
     ok(status == RPC_S_OK, "ncacn_np endpoint: %ld\n", status);
+    sprintf(tcp_endpoint, "%lu", 50000 + GetCurrentProcessId() % 10000);
+    status = RpcServerUseProtseqEpA((RPC_CSTR)"ncacn_ip_tcp", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_CSTR)tcp_endpoint,
+                                    NULL);
+    have_tcp = status == RPC_S_OK;
+    if (!have_tcp)
+        skip("ncacn_ip_tcp is not available (%ld)\n", status);
     status = RpcServerRegisterAuthInfoA(NULL, RPC_C_AUTHN_WINNT, NULL, NULL);
     ok(status == RPC_S_OK, "RpcServerRegisterAuthInfo: %ld\n", status);
     status = RpcServerRegisterIf2((RPC_IF_HANDLE)&server_if, NULL, NULL, RPC_IF_ALLOW_CALLBACKS_WITH_NO_AUTH,
@@ -196,6 +293,15 @@ START_TEST(ImpersonateClientLevel)
     test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_ANONYMOUS, "anonymous", ERROR_CANT_OPEN_ANONYMOUS, 0, FALSE);
     test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IDENTIFY, "identify", 0, SecurityIdentification, FALSE);
     test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE, "impersonate", 0, SecurityImpersonation, TRUE);
+    if (have_tcp)
+    {
+        test_level("ncacn_ip_tcp", tcp_endpoint, RPC_C_IMP_LEVEL_ANONYMOUS, "anonymous", 0, SecurityIdentification,
+                   TRUE);
+        test_level("ncacn_ip_tcp", tcp_endpoint, RPC_C_IMP_LEVEL_IDENTIFY, "identify", 0, SecurityIdentification, TRUE);
+        test_level("ncacn_ip_tcp", tcp_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE, "impersonate", 0, SecurityImpersonation,
+                   TRUE);
+    }
+    test_explicit(pipe_endpoint, tcp_endpoint, have_tcp);
 
     RpcServerUnregisterIf((RPC_IF_HANDLE)&server_if, NULL, FALSE);
 }

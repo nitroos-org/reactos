@@ -201,6 +201,111 @@ IsOnReadOnlyDisc(LPCWSTR pszPath)
            (dwFlags & FILE_READ_ONLY_VOLUME);
 }
 
+// The largest shared block (registration record or delivery ticket) the server takes in: an item id list and a header
+#define CN_MAX_SHARED_BLOCK 0x100000
+
+// The size of the data of a shared block that SHLockSharedEx returned: the size that its creator wrote in front of the data,
+// but not more than what is really mapped (the creator can write any number there). Zero if the mapping cannot be queried.
+static DWORD
+GetSharedBlockSize(LPCVOID pData)
+{
+    const BYTE *pView = (const BYTE *)pData - sizeof(DWORD);
+    MEMORY_BASIC_INFORMATION mbi;
+
+    if (!VirtualQuery(pView, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT)
+        return 0;
+
+    SIZE_T cbMapped = mbi.RegionSize - (SIZE_T)(pView - (const BYTE *)mbi.BaseAddress);
+    if (cbMapped <= sizeof(DWORD))
+        return 0;
+    cbMapped -= sizeof(DWORD);
+
+    DWORD cbHeader = *(const DWORD *)pView;
+    return (cbHeader < cbMapped) ? cbHeader : (DWORD)min(cbMapped, (SIZE_T)MAXDWORD);
+}
+
+// Does an item id list start at offset ib of the cb bytes at pb, and end (with its terminator) inside them?
+static BOOL
+IsIdListInside(const BYTE *pb, DWORD cb, DWORD ib)
+{
+    if (ib >= cb)
+        return FALSE;
+
+    for (;;)
+    {
+        USHORT cbItem;
+        if (cb - ib < sizeof(cbItem))
+            return FALSE;
+        CopyMemory(&cbItem, pb + ib, sizeof(cbItem));
+        if (cbItem == 0)
+            return TRUE;
+        if (cbItem < sizeof(cbItem) || cbItem > cb - ib)
+            return FALSE;
+        ib += cbItem;
+    }
+}
+
+// Copies the shared block at pData (once) and returns the copy (SHAlloc), or NULL if the block is empty, smaller than
+// cbMin or larger than CN_MAX_SHARED_BLOCK. *pcb is the size of the copy.
+static LPVOID
+CopySharedBlock(LPCVOID pData, DWORD cbMin, DWORD *pcb)
+{
+    DWORD cb = GetSharedBlockSize(pData);
+    if (cb < cbMin || cb > CN_MAX_SHARED_BLOCK)
+        return NULL;
+
+    LPVOID pCopy = SHAlloc(cb);
+    if (pCopy)
+    {
+        CopyMemory(pCopy, pData, cb);
+        *pcb = cb;
+    }
+    return pCopy;
+}
+
+// Is the registration record (a copy of cb bytes) consistent: the size it states within the block, the item id list
+// (if any) inside the record and ended there?
+static BOOL
+IsRegEntryValid(const REGENTRY *pRegEntry, DWORD cb)
+{
+    if (pRegEntry->dwMagic != REGENTRY_MAGIC)
+        return FALSE;
+    if (pRegEntry->cbSize < sizeof(REGENTRY) || pRegEntry->cbSize > cb)
+        return FALSE;
+    if (pRegEntry->ibPidl == 0)
+        return TRUE;
+    return pRegEntry->ibPidl >= sizeof(REGENTRY) &&
+           IsIdListInside((const BYTE *)pRegEntry, pRegEntry->cbSize, pRegEntry->ibPidl);
+}
+
+// Is the delivery ticket (a copy of cb bytes) consistent: the item id lists inside it and ended there?
+static BOOL
+IsTicketValid(const DELITICKET *pTicket, DWORD cb)
+{
+    if (pTicket->dwMagic != DELITICKET_MAGIC)
+        return FALSE;
+    if (pTicket->ibOffset1 &&
+        (pTicket->ibOffset1 < sizeof(DELITICKET) || !IsIdListInside((const BYTE *)pTicket, cb, pTicket->ibOffset1)))
+        return FALSE;
+    if (pTicket->ibOffset2 &&
+        (pTicket->ibOffset2 < sizeof(DELITICKET) || !IsIdListInside((const BYTE *)pTicket, cb, pTicket->ibOffset2)))
+        return FALSE;
+    return TRUE;
+}
+
+// The broker window of a registration is destroyed when the registration ends. It is the worker window that the registering
+// process made (the class of SHCreateDefaultWorkerWindow), in the process of the target window, and not the window of this server.
+static BOOL
+IsBrokerWindowUsable(HWND hwndBroker, DWORD dwUserPID, HWND hwndServer)
+{
+    DWORD dwBrokerPID = 0;
+    WCHAR szClass[16];
+
+    if (hwndBroker == hwndServer || !GetWindowThreadProcessId(hwndBroker, &dwBrokerPID) || dwBrokerPID != dwUserPID)
+        return FALSE;
+    return GetClassNameW(hwndBroker, szClass, _countof(szClass)) && lstrcmpW(szClass, L"WorkerA") == 0;
+}
+
 // create a CDirectoryWatcher from a REGENTRY
 static CDirectoryWatcher *
 CreateDirectoryWatcherFromRegEntry(LPREGENTRY pRegEntry)
@@ -221,7 +326,7 @@ CreateDirectoryWatcherFromRegEntry(LPREGENTRY pRegEntry)
 
     // create a CDirectoryWatcher
     CDirectoryWatcher *pDirectoryWatcher =
-        CDirectoryWatcher::Create(pRegEntry->hwnd, szPath, pRegEntry->fRecursive);
+        CDirectoryWatcher::Create((HWND)LongToHandle(pRegEntry->lWnd), szPath, pRegEntry->fRecursive);
     if (pDirectoryWatcher == NULL)
         return NULL;
 
@@ -236,49 +341,86 @@ LRESULT CChangeNotifyServer::OnRegister(UINT uMsg, WPARAM wParam, LPARAM lParam,
 {
     TRACE("OnRegister(%p, %u, %p, %p)\n", m_hWnd, uMsg, wParam, lParam);
 
-    // lock the registration entry
+    // The registering process puts the record in a shared block that it hands over to this process: its owner is us.
+    // Another owner would make this process take the handle out of another process.
     HANDLE hRegEntry = (HANDLE)wParam;
     DWORD dwOwnerPID = (DWORD)lParam;
+    if (dwOwnerPID != GetCurrentProcessId())
+    {
+        ERR("The owner of the registration entry is not this process\n");
+        return FALSE;
+    }
+
+    // lock the shared record and take a private copy of it (the only read of it): everything below uses the copy
     LPREGENTRY pRegEntry = (LPREGENTRY)SHLockSharedEx(hRegEntry, dwOwnerPID, TRUE);
-    if (pRegEntry == NULL || pRegEntry->dwMagic != REGENTRY_MAGIC)
+    if (pRegEntry == NULL)
     {
         ERR("pRegEntry is invalid\n");
+        return FALSE;
+    }
+
+    DWORD cbCopy = 0;
+    LPREGENTRY pNewEntry = (LPREGENTRY)CopySharedBlock(pRegEntry, sizeof(REGENTRY), &cbCopy);
+    if (pNewEntry == NULL || !IsRegEntryValid(pNewEntry, cbCopy))
+    {
+        ERR("pRegEntry is invalid\n");
+        if (pNewEntry)
+            SHFree(pNewEntry);
         SHUnlockShared(pRegEntry);
         return FALSE;
     }
 
-    // update registration ID if necessary
-    if (pRegEntry->nRegID == INVALID_REG_ID)
-        pRegEntry->nRegID = GetNextRegID();
-
-    TRACE("pRegEntry->nRegID: %u\n", pRegEntry->nRegID);
-
-    // get the user PID; that is the process ID of the target window
-    DWORD dwUserPID;
-    GetWindowThreadProcessId(pRegEntry->hwnd, &dwUserPID);
-
-    // get broker if any
-    HWND hwndBroker = pRegEntry->hwndBroker;
-
-    // clone the registration entry
-    LPREGENTRY pNewEntry = (LPREGENTRY)SHAlloc(pRegEntry->cbSize);
-    if (pNewEntry == NULL)
+    // get the user PID; that is the process ID of the target window. The server's own window is not a target, and
+    // neither is it a broker (the broker is destroyed when the registration ends).
+    HWND hwndTarget = (HWND)LongToHandle(pNewEntry->lWnd);
+    HWND hwndBroker = (HWND)LongToHandle(pNewEntry->lWndBroker);
+    DWORD dwUserPID = 0;
+    GetWindowThreadProcessId(hwndTarget, &dwUserPID);
+    if (dwUserPID == 0 || hwndTarget == m_hWnd || (hwndBroker && !IsBrokerWindowUsable(hwndBroker, dwUserPID, m_hWnd)))
     {
-        ERR("Out of memory\n");
+        ERR("The target or the broker window of the registration entry is not usable\n");
+        SHFree(pNewEntry);
         pRegEntry->nRegID = INVALID_REG_ID;
         SHUnlockShared(pRegEntry);
         return FALSE;
     }
-    CopyMemory(pNewEntry, pRegEntry, pRegEntry->cbSize);
+
+    // A registration ID is given out by this server: a new registration has none, and a further entry of one registration
+    // (the client registers a folder and its subfolders as several entries) carries the one it was given. An ID that was
+    // not given out, or that belongs to another process, is refused.
+    if (pNewEntry->nRegID == INVALID_REG_ID)
+    {
+        pNewEntry->nRegID = GetNextRegID();
+    }
+    else
+    {
+        BOOL bUsable = pNewEntry->nRegID <= m_nNextRegID;
+        for (INT i = 0; bUsable && i < m_items.GetSize(); ++i)
+        {
+            if (m_items[i] && m_items[i]->nRegID == pNewEntry->nRegID && m_items[i]->dwUserPID != dwUserPID)
+                bUsable = FALSE;
+        }
+        if (!bUsable)
+        {
+            ERR("The registration ID of the registration entry is not usable\n");
+            SHFree(pNewEntry);
+            pRegEntry->nRegID = INVALID_REG_ID;
+            SHUnlockShared(pRegEntry);
+            return FALSE;
+        }
+    }
+
+    TRACE("pRegEntry->nRegID: %u\n", pNewEntry->nRegID);
 
     // create a directory watch if necessary
     CDirectoryWatcher *pDirWatch = NULL;
-    if (pRegEntry->ibPidl && (pRegEntry->fSources & SHCNRF_InterruptLevel))
+    if (pNewEntry->ibPidl && (pNewEntry->fSources & SHCNRF_InterruptLevel))
     {
-        pDirWatch = CreateDirectoryWatcherFromRegEntry(pRegEntry);
+        pDirWatch = CreateDirectoryWatcherFromRegEntry(pNewEntry);
         if (pDirWatch && !pDirWatch->RequestAddWatcher())
         {
-            ERR("RequestAddWatcher failed: %u\n", pRegEntry->nRegID);
+            ERR("RequestAddWatcher failed: %u\n", pNewEntry->nRegID);
+            SHFree(pNewEntry);
             pRegEntry->nRegID = INVALID_REG_ID;
             SHUnlockShared(pRegEntry);
             delete pDirWatch;
@@ -286,11 +428,12 @@ LRESULT CChangeNotifyServer::OnRegister(UINT uMsg, WPARAM wParam, LPARAM lParam,
         }
     }
 
-    // unlock the registry entry
+    // hand the registration ID to the registering process and unlock the shared record
+    pRegEntry->nRegID = pNewEntry->nRegID;
     SHUnlockShared(pRegEntry);
 
     // add an item
-    CWatchItem *pItem = new CWatchItem { m_nNextRegID, dwUserPID, pNewEntry, hwndBroker, pDirWatch };
+    CWatchItem *pItem = new CWatchItem { pNewEntry->nRegID, dwUserPID, pNewEntry, hwndBroker, pDirWatch };
     return AddItem(pItem);
 }
 
@@ -324,6 +467,14 @@ LRESULT CChangeNotifyServer::OnDeliverNotification(UINT uMsg, WPARAM wParam, LPA
 
     HANDLE hTicket = (HANDLE)wParam;
     DWORD dwOwnerPID = (DWORD)lParam;
+
+    // The ticket is a handle of the process of the server (see DeliverNotification). Freeing it closes the handle value
+    // in the process that the sender names: a ticket of another process is not freed from here
+    if (dwOwnerPID != GetCurrentProcessId())
+    {
+        ERR("The ticket belongs to another process (%lu)\n", dwOwnerPID);
+        return FALSE;
+    }
 
     // do delivery
     BOOL ret = DeliverNotification(hTicket, dwOwnerPID);
@@ -376,12 +527,29 @@ BOOL CChangeNotifyServer::DeliverNotification(HANDLE hTicket, DWORD dwOwnerPID)
 {
     TRACE("DeliverNotification(%p, %p, 0x%lx)\n", m_hWnd, hTicket, dwOwnerPID);
 
-    // lock the delivery ticket
-    LPDELITICKET pTicket = (LPDELITICKET)SHLockSharedEx(hTicket, dwOwnerPID, FALSE);
-    if (pTicket == NULL || pTicket->dwMagic != DELITICKET_MAGIC)
+    // The owner of the ticket is this process (see OnRegister)
+    if (dwOwnerPID != GetCurrentProcessId())
+    {
+        ERR("The owner of the ticket is not this process\n");
+        return FALSE;
+    }
+
+    // lock the delivery ticket and take a private copy of it (the only read of it); the checks and the matching below
+    // use the copy, the targets get the ticket itself
+    LPDELITICKET pShared = (LPDELITICKET)SHLockSharedEx(hTicket, dwOwnerPID, FALSE);
+    if (pShared == NULL)
     {
         ERR("pTicket is invalid\n");
-        SHUnlockShared(pTicket);
+        return FALSE;
+    }
+    DWORD cbTicket = 0;
+    LPDELITICKET pTicket = (LPDELITICKET)CopySharedBlock(pShared, sizeof(DELITICKET), &cbTicket);
+    SHUnlockShared(pShared);
+    if (pTicket == NULL || !IsTicketValid(pTicket, cbTicket))
+    {
+        ERR("pTicket is invalid\n");
+        if (pTicket)
+            SHFree(pTicket);
         return FALSE;
     }
 
@@ -403,16 +571,14 @@ BOOL CChangeNotifyServer::DeliverNotification(HANDLE hTicket, DWORD dwOwnerPID)
         if (bNotify)
         {
             // do notify
-            TRACE("Notifying: %p, 0x%x, %p, %lu\n",
-                  pRegEntry->hwnd, pRegEntry->uMsg, hTicket, dwOwnerPID);
-            SendMessageW(pRegEntry->hwnd, pRegEntry->uMsg, (WPARAM)hTicket, dwOwnerPID);
+            HWND hwnd = (HWND)LongToHandle(pRegEntry->lWnd);
+            TRACE("Notifying: %p, 0x%x, %p, %lu\n", hwnd, pRegEntry->uMsg, hTicket, dwOwnerPID);
+            SendMessageW(hwnd, pRegEntry->uMsg, (WPARAM)hTicket, dwOwnerPID);
             TRACE("GetLastError(): %ld\n", ::GetLastError());
         }
     }
 
-    // unlock the ticket
-    SHUnlockShared(pTicket);
-
+    SHFree(pTicket);
     return TRUE;
 }
 
@@ -449,6 +615,10 @@ BOOL CChangeNotifyServer::ShouldNotify(LPDELITICKET pTicket, LPREGENTRY pRegEntr
 
     if (pidl == NULL || (pTicket->wEventId & SHCNE_GLOBALEVENTS))
         RETURN(TRUE);
+
+    // the item id list of the event is what is compared with the one of the registration
+    if (pidl1 == NULL)
+        RETURN(FALSE);
 
     if (pRegEntry->fRecursive)
     {

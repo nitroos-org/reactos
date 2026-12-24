@@ -20,6 +20,7 @@
 #include <winreg.h>
 #include <winsvc.h>
 #include <winuser.h>
+#include <rpc.h>
 #include <svc.h>
 #include <userenv.h>
 
@@ -39,6 +40,7 @@ SeclInitDesktopAccess(VOID);
 
 DWORD
 SeclGrantDesktopAccess(
+    _In_ handle_t hClient,
     _In_ HANDLE hToken,
     _In_opt_ PCWSTR pszDesktop,
     _Out_ SECL_DESKTOP_ACCESS **ppAccess,
