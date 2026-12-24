@@ -67,6 +67,21 @@ typedef struct tagMESSAGE_CONTEXT
 } MESSAGE_CONTEXT, *PMESSAGE_CONTEXT;
 
 
+/*
+ * The programs that refused the logoff or shutdown that is running. Winlogon asks for one at a
+ * time, and one thread asks the programs, so the list needs no lock.
+ */
+typedef struct _REFUSED_PROCESS
+{
+    LIST_ENTRY ListEntry;
+    PCSR_PROCESS CsrProcess;    /* referenced */
+} REFUSED_PROCESS, *PREFUSED_PROCESS;
+
+static LIST_ENTRY RefusedProcesses = { &RefusedProcesses, &RefusedProcesses };
+
+/* The shutdown level of the programs in the list: the asking does not go below it */
+static ULONG RefusedLevel;
+
 /* FUNCTIONS ******************************************************************/
 
 static HMODULE hComCtl32Lib = NULL;
@@ -118,7 +133,11 @@ EndNowDlgProc(HWND Dlg, UINT Msg, WPARAM wParam, LPARAM lParam)
     {
     case WM_INITDIALOG:
         NotifyContext = (PNOTIFY_CONTEXT)lParam;
-        NotifyContext->EndNowResult = QUERY_RESULT_ABORT;
+        /*
+         * Closing the dialog is not an answer of the program: it goes on as
+         * for a program that did not answer in time.
+         */
+        NotifyContext->EndNowResult = QUERY_RESULT_TIMEOUT;
         SetWindowLongPtrW(Dlg, DWLP_USER, (LONG_PTR)lParam);
         TitleLength = SendMessageW(NotifyContext->WndClient, WM_GETTEXTLENGTH,
                                    0, 0) +
@@ -285,7 +304,9 @@ NotifyTopLevelWindow(HWND Wnd, PNOTIFY_CONTEXT NotifyContext)
     HANDLE MessageThread;
     HANDLE Threads[2];
 
-    SetForegroundWindow(Wnd);
+    /* A window that is only told that the session goes on stays where it is */
+    if (NotifyContext->wParam & (MCS_QUERYENDSESSION | MCS_ENDSESSION))
+        SetForegroundWindow(Wnd);
 
     Now = GetTickCount();
     if (NotifyContext->StartTime == 0)
@@ -504,6 +525,95 @@ ThreadShutdownNotify(IN PCSR_THREAD CsrThread,
     return Notified;
 }
 
+/* Sends WM_ENDSESSION to the windows of the process: the session ends, or it does not */
+static VOID
+SendEndSession(PCSR_PROCESS CsrProcess,
+               PSHUTDOWN_SETTINGS ShutdownSettings,
+               UINT Flags,
+               BOOL SessionEnds)
+{
+    PCSR_PROCESS Process;
+    PCSR_THREAD Thread;
+    PLIST_ENTRY NextEntry;
+    NOTIFY_CONTEXT Context;
+
+    Context.ShutdownSettings = ShutdownSettings;
+
+    if (!NT_SUCCESS(CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process)))
+        return;
+
+    NextEntry = CsrProcess->ThreadList.Flink;
+    while (NextEntry != &CsrProcess->ThreadList)
+    {
+        /* Get the current thread entry */
+        Thread = CONTAINING_RECORD(NextEntry, CSR_THREAD, Link);
+
+        /* If the thread is being terminated, just skip it */
+        if (Thread->Flags & CsrThreadTerminated)
+        {
+            NextEntry = NextEntry->Flink;
+            continue;
+        }
+
+        /* Reference the thread and temporarily unlock the process */
+        CsrReferenceThread(Thread);
+        CsrUnlockProcess(Process);
+
+        Context.QueryResult = QUERY_RESULT_CONTINUE;
+        ThreadShutdownNotify(Thread, Flags, SessionEnds ? MCS_ENDSESSION : 0, &Context);
+
+        /*
+         * Other threads of the process come and go while it is unlocked, so the next
+         * entry is only known now: the referenced thread is still in the list.
+         */
+        CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process);
+        NextEntry = Thread->Link.Flink;
+        CsrDereferenceThread(Thread);
+    }
+
+    /* Unlock the process */
+    CsrUnlockProcess(Process);
+}
+
+/*
+ * Whether the logoff or shutdown stops before this process. The programs are asked by their
+ * shutdown level, the highest first. When one refuses, the others of its level are still asked,
+ * and those that agree are ended. The lower levels, the shell among them, are left alone.
+ */
+BOOL
+IsShutdownStopped(IN PCSR_PROCESS CsrProcess,
+                  IN ULONG Flags)
+{
+    if (Flags & EWX_FORCE)
+        return FALSE;
+
+    return !IsListEmpty(&RefusedProcesses) && CsrProcess->ShutdownLevel < RefusedLevel;
+}
+
+/*
+ * Tells the programs that refused that the session does not end after all, when the
+ * others of their level were asked. Returns whether there was one.
+ */
+static BOOL
+ReleaseRefusedProcesses(PSHUTDOWN_SETTINGS ShutdownSettings,
+                        UINT Flags)
+{
+    BOOL Refused = !IsListEmpty(&RefusedProcesses);
+
+    while (!IsListEmpty(&RefusedProcesses))
+    {
+        PREFUSED_PROCESS Entry = CONTAINING_RECORD(RemoveHeadList(&RefusedProcesses),
+                                                   REFUSED_PROCESS,
+                                                   ListEntry);
+
+        SendEndSession(Entry->CsrProcess, ShutdownSettings, Flags, FALSE);
+        CsrDereferenceProcess(Entry->CsrProcess);
+        RtlFreeHeap(UserServerHeap, 0, Entry);
+    }
+
+    return Refused;
+}
+
 static ULONG
 NotifyUserProcessForShutdown(PCSR_PROCESS CsrProcess,
                              PSHUTDOWN_SETTINGS ShutdownSettings,
@@ -562,8 +672,9 @@ NotifyUserProcessForShutdown(PCSR_PROCESS CsrProcess,
         NextEntry = Thread->Link.Flink;
         CsrDereferenceThread(Thread);
 
-        // FIXME: Analyze Context.QueryResult !!
-        /**/if (Context.QueryResult == QUERY_RESULT_ABORT) goto Quit;/**/
+        /* A window refused, do not ask the other threads */
+        if (Context.QueryResult == QUERY_RESULT_ABORT)
+            break;
     }
 
     if (!FoundWindows)
@@ -575,63 +686,32 @@ NotifyUserProcessForShutdown(PCSR_PROCESS CsrProcess,
     }
 
     QueryResult = Context.QueryResult;
+
+    /*
+     * Session 0 has services and no user who could answer for them. It ends only
+     * with the system: a window that refuses there is ended, so that the services
+     * after it are still told about the shutdown.
+     */
+    if (QueryResult == QUERY_RESULT_ABORT && NtCurrentPeb()->SessionId == 0)
+    {
+        DPRINT1("Process %p refused the end of session 0, it is ended\n",
+                CsrProcess->ClientId.UniqueProcess);
+        QueryResult = QUERY_RESULT_CONTINUE;
+    }
+
     MY_DPRINT2("QueryResult = %s\n",
                QueryResult == QUERY_RESULT_ABORT ? "Abort" : "Continue");
 
-    /* Now send the ENDSESSION messages to the threads */
-    MY_DPRINT2("Now sending the ENDSESSION messages...\n");
-
-    NextEntry = CsrProcess->ThreadList.Flink;
-    while (NextEntry != &CsrProcess->ThreadList)
-    {
-        /* Get the current thread entry */
-        Thread = CONTAINING_RECORD(NextEntry, CSR_THREAD, Link);
-
-        /* If the thread is being terminated, just skip it */
-        if (Thread->Flags & CsrThreadTerminated)
-        {
-            NextEntry = NextEntry->Flink;
-            continue;
-        }
-
-        /* Reference the thread and temporarily unlock the process */
-        CsrReferenceThread(Thread);
-        CsrUnlockProcess(Process);
-
-        Context.QueryResult = QUERY_RESULT_CONTINUE;
-        ThreadShutdownNotify(Thread, Flags,
-                             (QUERY_RESULT_ABORT != QueryResult) ? MCS_ENDSESSION : 0,
-                             &Context);
-
-        /* Lock the process again; the next entry is only known now, see above */
-        CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process);
-        NextEntry = Thread->Link.Flink;
-        CsrDereferenceThread(Thread);
-    }
-
-Quit:
-    /* Unlock the process */
     CsrUnlockProcess(Process);
 
-#if 0
-    if (Context.UIThread)
-    {
-        if (Context.Dlg)
-        {
-            SendMessageW(Context.Dlg, WM_CLOSE, 0, 0);
-        }
-        else
-        {
-            TerminateThread(Context.UIThread, QUERY_RESULT_ERROR);
-        }
-        CloseHandle(Context.UIThread);
-    }
-#endif
-
-    /* Kill the process unless we abort shutdown */
+    /* A program that refuses goes on, and is told so when the asking is over */
     if (QueryResult == QUERY_RESULT_ABORT)
         return CsrShutdownCancelled;
 
+    MY_DPRINT2("Now sending the ENDSESSION messages...\n");
+    SendEndSession(CsrProcess, ShutdownSettings, Flags, TRUE);
+
+    /* Kill the process */
     return CsrShutdownCsrProcess;
 }
 
@@ -735,6 +815,10 @@ UserExitReactOS(PCSR_THREAD CsrThread, UINT Flags)
      * each CSR server for each Win32 process.
      */
     Status = CsrShutdownProcesses(&CallerLuid, Flags);
+
+    /* One program that refused is enough: the session goes on, without those that agreed before */
+    if (ReleaseRefusedProcesses(&ShutdownSettings, Flags))
+        Status = STATUS_CANCELLED;
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to shutdown processes, Status = 0x%08x\n", Status);
@@ -793,13 +877,37 @@ UserClientShutdown(IN PCSR_PROCESS CsrProcess,
         return CsrShutdownCsrProcess;
     }
 
+    if (IsShutdownStopped(CsrProcess, Flags))
+    {
+        CsrDereferenceProcess(CsrProcess);
+        return CsrShutdownCancelled;
+    }
+
     /* Notify the process for shutdown if needed */
     result = NotifyUserProcessForShutdown(CsrProcess, &ShutdownSettings, Flags);
-    if (result == CsrShutdownCancelled || result == CsrShutdownNonCsrProcess)
-    {
-        if (result == CsrShutdownCancelled)
-            DPRINT1("Process 0x%x aborted shutdown\n", CsrProcess->ClientId.UniqueProcess);
+    if (result == CsrShutdownNonCsrProcess)
         return result;
+
+    if (result == CsrShutdownCancelled)
+    {
+        PREFUSED_PROCESS Entry;
+
+        DPRINT1("Process 0x%x aborted shutdown\n", CsrProcess->ClientId.UniqueProcess);
+
+        Entry = RtlAllocateHeap(UserServerHeap, 0, sizeof(*Entry));
+        if (!Entry)
+        {
+            /* CSRSRV stops here and does not release its reference */
+            SendEndSession(CsrProcess, &ShutdownSettings, Flags, FALSE);
+            CsrDereferenceProcess(CsrProcess);
+            return CsrShutdownCancelled;
+        }
+
+        /* The others of its level are still asked. The reference is released when this one is told. */
+        Entry->CsrProcess = CsrProcess;
+        RefusedLevel = CsrProcess->ShutdownLevel;
+        InsertTailList(&RefusedProcesses, &Entry->ListEntry);
+        return CsrShutdownCsrProcess;
     }
 
     /* Terminate this process */

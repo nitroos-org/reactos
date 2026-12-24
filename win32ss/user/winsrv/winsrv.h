@@ -59,4 +59,8 @@ extern SHUTDOWN_SETTINGS ShutdownSettings;
 VOID FASTCALL
 GetTimeouts(IN PSHUTDOWN_SETTINGS ShutdownSettings);
 
+BOOL
+IsShutdownStopped(IN PCSR_PROCESS CsrProcess,
+                  IN ULONG Flags);
+
 #endif /* __WINSRV_H__ */

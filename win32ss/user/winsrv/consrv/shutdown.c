@@ -146,6 +146,14 @@ ConsoleClientShutdown(IN PCSR_PROCESS CsrProcess,
         return CsrShutdownNonCsrProcess;
     }
 
+    /* A program refused before: this one is not ended */
+    if (IsShutdownStopped(CsrProcess, Flags))
+    {
+        /* CSRSRV stops here and does not release its reference */
+        CsrDereferenceProcess(CsrProcess);
+        return CsrShutdownCancelled;
+    }
+
     /* Is it a console process? */
     if ( ProcessData->ConsoleHandle != NULL ||
          ProcessData->HandleTable   != NULL )
