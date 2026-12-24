@@ -219,6 +219,7 @@ list(APPEND SOURCE
     TokenQueryParity.c
     OpenProcessTokenLimited.c
     ScmContextHandleKinds.c
+    SecondaryLogonDesktop.c
     ServiceAccessCheck.c
     ServiceArgs.c
     ServiceControlLock.c
