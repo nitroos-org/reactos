@@ -690,11 +690,8 @@ static BOOL UITOOLS95_DFC_ButtonCheckRadio(HDC dc, LPRECT r, UINT uFlags, BOOL R
     ZeroMemory(&lf, sizeof(LOGFONTW));
     lf.lfHeight = Shorter;
     lf.lfCharSet = DEFAULT_CHARSET;
+    lf.lfQuality = NONANTIALIASED_QUALITY; /* only whole pixels of the system colors */
     lstrcpy(lf.lfFaceName, TEXT("Marlett"));
-    if (Radio && ((uFlags & 0xFF) == DFCS_BUTTONRADIOMASK))
-    {
-        lf.lfQuality = NONANTIALIASED_QUALITY;
-    }
     hFont = CreateFontIndirect(&lf);
     hOldFont = SelectObject(dc, hFont);
 

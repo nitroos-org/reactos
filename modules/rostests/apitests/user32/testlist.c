@@ -89,6 +89,7 @@ extern void func_DestroyCurrentCursor(void);
 extern void func_DM_REPOSITION(void);
 extern void func_DpiFunctions(void);
 extern void func_DpiProcess(void);
+extern void func_DrawFrameControlMarks(void);
 extern void func_DrawIconEx(void);
 extern void func_DrawText(void);
 extern void func_EditChildUserObjects(void);
@@ -465,6 +466,7 @@ const struct test winetest_testlist[] =
     { "DM_REPOSITION", func_DM_REPOSITION },
     { "DpiFunctions", func_DpiFunctions },
     { "DpiProcess", func_DpiProcess },
+    { "DrawFrameControlMarks", func_DrawFrameControlMarks },
     { "DrawIconEx", func_DrawIconEx },
     { "DrawText", func_DrawText },
     { "EditChildUserObjects", func_EditChildUserObjects },
