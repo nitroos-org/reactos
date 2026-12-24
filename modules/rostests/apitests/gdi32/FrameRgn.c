@@ -135,9 +135,59 @@ void Test_FrameRgn()
 
 }
 
+/* The frame of a region that is one rectangle: each of its pixels is drawn, and none beside it or inside.
+ * Measured on Windows: with a side of 0 the call fails and draws nothing */
+static void Test_FrameRgn_Rectangle(void)
+{
+    static const SIZE Frames[] = { { 3, 3 }, { 1, 1 }, { 2, 5 }, { 5, 2 }, { 16, 13 }, { 17, 14 }, { 50, 50 }, { 2, 0 }, { 0, 2 }, { 0, 0 } };
+    static const RECT rc = { 6, 5, 40, 33 };
+    HBITMAP hbm, hbmOld;
+    HRGN hrgn;
+    HDC hdc;
+    UINT i, cDrawn, cWrong;
+    INT x, y;
+
+    hdc = CreateCompatibleDC(NULL);
+    hbm = CreateBitmap(48, 40, 1, 32, NULL);
+    hbmOld = SelectObject(hdc, hbm);
+    hrgn = CreateRectRgnIndirect(&rc);
+    ok(hdc != NULL && hbmOld != NULL && hrgn != NULL, "no DC, bitmap or region\n");
+
+    for (i = 0; i < _countof(Frames); i++)
+    {
+        BOOL bHasFrame = Frames[i].cx != 0 && Frames[i].cy != 0;
+        BOOL bRet;
+
+        PatBlt(hdc, 0, 0, 48, 40, BLACKNESS);
+        bRet = FrameRgn(hdc, hrgn, GetStockObject(WHITE_BRUSH), Frames[i].cx, Frames[i].cy);
+        ok(!bRet == !bHasFrame, "%ld x %ld: FrameRgn returned %d\n", Frames[i].cx, Frames[i].cy, bRet);
+        cDrawn = cWrong = 0;
+        for (y = 0; y < 40; y++)
+        {
+            for (x = 0; x < 48; x++)
+            {
+                BOOL bFrame = bHasFrame && x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom &&
+                              (x < rc.left + Frames[i].cx || x >= rc.right - Frames[i].cx ||
+                               y < rc.top + Frames[i].cy || y >= rc.bottom - Frames[i].cy);
+                BOOL bDrawn = GetPixel(hdc, x, y) != RGB(0, 0, 0);
+
+                cDrawn += bDrawn;
+                cWrong += bDrawn != bFrame;
+            }
+        }
+        ok(cWrong == 0, "%ld x %ld: %u pixels drawn, %u pixels are wrong\n", Frames[i].cx, Frames[i].cy, cDrawn, cWrong);
+    }
+
+    DeleteObject(hrgn);
+    SelectObject(hdc, hbmOld);
+    DeleteObject(hbm);
+    DeleteDC(hdc);
+}
+
 START_TEST(FrameRgn)
 {
     ok(GdiToolsInit(), "GdiToolsInit failed\n");
 
     Test_FrameRgn();
+    Test_FrameRgn_Rectangle();
 }
