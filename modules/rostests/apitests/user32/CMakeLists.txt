@@ -208,6 +208,7 @@ list(APPEND SOURCE
     MessageMarshalRecords.c
     MessageRecordsBitness.c
     MessageStateAnalyzer.c
+    MinimizedClientArea.c
     MdiCreateXproc.c
     MessageWakeBoost.c
     MsgWaitForMultipleObjectsEx.c

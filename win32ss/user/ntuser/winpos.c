@@ -1763,7 +1763,14 @@ co_WinPosDoWinPosChanging(PWND Window,
    /* Calculate new position and size */
 
    *WindowRect = Window->rcWindow;
-   *ClientRect = (Window->style & WS_MINIMIZE) ? Window->rcWindow : Window->rcClient;
+   *ClientRect = Window->rcClient;
+   /* A window that is becoming minimized has no client area. One that already is minimized keeps the client area
+      WM_NCCALCSIZE gave it: activating it or moving it in the z-order must not make one */
+   if ((Window->style & WS_MINIMIZE) && (WinPos->flags & SWP_STATECHANGED))
+   {
+      ClientRect->left = ClientRect->right = Window->rcWindow.left;
+      ClientRect->top = ClientRect->bottom = Window->rcWindow.top;
+   }
 
    /* The origin of the coordinates of SetWindowPos: the client area of the parent for a child window, the
       screen for a top-level window. It is read here, after the callbacks of WM_WINDOWPOSCHANGING, which can
