@@ -368,7 +368,8 @@ list(APPEND SOURCE
     ZwQuerySystemInformationEx.c
     ZeroedPageList.c
     Timer.c
-    precomp.h)
+    precomp.h
+    RtlMapSecurityErrorToNtStatus.c)
 
 if(ARCH STREQUAL "i386")
     add_asm_files(ntdll_apitest_asm

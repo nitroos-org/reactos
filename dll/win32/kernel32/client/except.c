@@ -707,6 +707,9 @@ UnhandledExceptionFilter(IN PEXCEPTION_POINTERS ExceptionInfo)
     HANDLE WaitHandles[2];
     STARTUPINFOW StartupInfo;
     PROCESS_INFORMATION ProcessInfo;
+    PROCESS_SESSION_INFORMATION SessionInfo;
+    BOOL InServiceSession;
+    ULONG HardErrorMode;
 
     /*
      * A nested exception (for example a fault in an exception filter) is
@@ -1070,12 +1073,55 @@ UnhandledExceptionFilter(IN PEXCEPTION_POINTERS ExceptionInfo)
         StartupInfo.cb = sizeof(StartupInfo);
         StartupInfo.lpDesktop = L"WinSta0\\Default";
 
+        Status = NtQueryInformationProcess(NtCurrentProcess(),
+                                           ProcessSessionInformation,
+                                           &SessionInfo,
+                                           sizeof(SessionInfo),
+                                           NULL);
+        InServiceSession = NT_SUCCESS(Status) && (SessionInfo.SessionId == 0);
+
         Success = CreateProcessW(NULL,
                                  AeDebugCmdLine,
                                  NULL, NULL,
-                                 TRUE, 0,
+                                 TRUE,
+                                 InServiceSession ? CREATE_SUSPENDED : 0,
                                  NULL, NULL,
                                  &StartupInfo, &ProcessInfo);
+
+        /*
+         * The debugger runs with the token of this process, which may have no
+         * access to that desktop, and then it fails to initialize. Nobody can
+         * answer an error box in the session of the services: there it exits
+         * with the failure, instead of waiting in the box while this process
+         * waits for it.
+         */
+        if (Success && InServiceSession)
+        {
+            Status = NtQueryInformationProcess(ProcessInfo.hProcess,
+                                               ProcessDefaultHardErrorMode,
+                                               &HardErrorMode,
+                                               sizeof(HardErrorMode),
+                                               NULL);
+            if (NT_SUCCESS(Status))
+            {
+                /* In the native mode this bit asks for the boxes, unlike in SetErrorMode */
+                HardErrorMode &= ~SEM_FAILCRITICALERRORS;
+                NtSetInformationProcess(ProcessInfo.hProcess,
+                                        ProcessDefaultHardErrorMode,
+                                        &HardErrorMode,
+                                        sizeof(HardErrorMode));
+            }
+
+            Status = NtResumeThread(ProcessInfo.hThread, NULL);
+            if (!NT_SUCCESS(Status))
+            {
+                /* It would stay suspended for ever: go on as if it had not started */
+                NtTerminateProcess(ProcessInfo.hProcess, Status);
+                CloseHandle(ProcessInfo.hThread);
+                CloseHandle(ProcessInfo.hProcess);
+                Success = FALSE;
+            }
+        }
     }
 
     if (Success)

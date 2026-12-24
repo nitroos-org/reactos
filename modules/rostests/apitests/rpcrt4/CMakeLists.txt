@@ -30,6 +30,7 @@ list(APPEND SOURCE
     CorrelationCheck.c
     EpmRegistrant.c
     EpmRegistrantEnds.c
+    ExplicitCredentials.c
     FirstConnectBusy.c
     generic_handle.c
     generic_handle_srv.c

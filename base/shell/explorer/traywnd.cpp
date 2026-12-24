@@ -232,13 +232,15 @@ public:
         if (!SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, FALSE))
             return;
 
-        if (m_Font)
-            DeleteObject(m_Font);
+        HFONT hOldFont = m_Font;
 
         ncm.lfCaptionFont.lfWeight = FW_BOLD;
         m_Font = CreateFontIndirect(&ncm.lfCaptionFont);
 
         SetFont(m_Font, FALSE);
+
+        if (hOldFont)
+            DeleteObject(hOldFont);
     }
 
     VOID Initialize()
@@ -1160,20 +1162,24 @@ public:
             return;
         }
 
-        if (m_Font != NULL)
-            DeleteObject(m_Font);
-
         ncm.lfCaptionFont.lfWeight = FW_NORMAL;
-        m_Font = CreateFontIndirect(&ncm.lfCaptionFont);
-        if (!m_Font)
+        HFONT hNewFont = CreateFontIndirect(&ncm.lfCaptionFont);
+        if (!hNewFont)
         {
             ERR("CreateFontIndirect failed\n");
             return;
         }
 
+        HFONT hOldFont = m_Font;
+        m_Font = hNewFont;
+
+        /* The controls measure their text while the font is handed round: the old one must still exist then */
         SendMessage(m_Rebar, WM_SETFONT, (WPARAM) m_Font, TRUE);
         SendMessage(m_TaskSwitch, WM_SETFONT, (WPARAM) m_Font, TRUE);
         SendMessage(m_TrayNotify, WM_SETFONT, (WPARAM) m_Font, TRUE);
+
+        if (hOldFont != NULL)
+            DeleteObject(hOldFont);
     }
 
     HMONITOR GetScreenRectFromRect(
@@ -2602,8 +2608,40 @@ ChangePos:
         return 0;
     }
 
+    /* The themed and the classic task bar have different frames. Size the task bar for the frame it has now,
+       keeping the room inside (its rows of buttons), and lay out what is in it. */
+    VOID FitToNewFrame(const SIZE &OldClient)
+    {
+        RECT rcWindow, rcClient, rcScreen;
+        SIZE Size;
+
+        if (!GetWindowRect(&rcWindow) || !GetClientRect(&rcClient))
+            return;
+
+        Size.cx = rcWindow.right - rcWindow.left;
+        Size.cy = rcWindow.bottom - rcWindow.top;
+        if (IsPosHorizontal())
+            Size.cy += OldClient.cy - rcClient.bottom;
+        else
+            Size.cx += OldClient.cx - rcClient.right;
+
+        /* Should the monitor be gone, the one nearest to where the task bar is gets used */
+        rcScreen = rcWindow;
+        GetScreenRect(m_Monitor, &rcScreen);
+        GetTrayRectFromScreenRect(m_Position, &rcScreen, &Size, &m_TrayRects[m_Position]);
+        CheckTrayWndPosition();
+        AlignControls(NULL);
+    }
+
     LRESULT OnThemeChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
     {
+        /* Not while the task bar is being created: there is nothing to size yet */
+        BOOL bCreated = m_Rebar && m_TrayNotify;
+        RECT rcOld = { 0 };
+
+        if (bCreated)
+            GetClientRect(&rcOld);
+
         if (m_Theme)
             CloseThemeData(m_Theme);
 
@@ -2618,6 +2656,14 @@ ChangePos:
             SetWindowStyle(m_hWnd, WS_THICKFRAME | WS_BORDER, WS_THICKFRAME | WS_BORDER);
         }
         SetWindowPos(NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+
+        /* The notification of new non-client metrics, which sizes the task bar as well, does not come when the
+           classic look is restored */
+        if (bCreated)
+        {
+            SIZE OldClient = { rcOld.right, rcOld.bottom };
+            FitToNewFrame(OldClient);
+        }
 
         return TRUE;
     }

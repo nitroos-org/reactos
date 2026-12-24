@@ -14,6 +14,7 @@ list(APPEND SOURCE
     BroadcastHung.c
     ../include/msgtrace.c
     CallbackLifetimes.c
+    CallProcAddress.c
     CallNextHookCallWnd.c
     DibSectionStaysWithProcess.c
     CallNextHookCbtCreate.c
@@ -158,6 +159,7 @@ list(APPEND SOURCE
     SetCursorParentDestroys.c
     SetWindowPosLastError.c
     WmCancelModeLastError.c
+    KeyStateQueued.c
     LastInputInfo.c
     WmGetDlgCode.c
     WmDdeml.c
@@ -214,6 +216,7 @@ list(APPEND SOURCE
     MessageMarshalRecords.c
     MessageRecordsBitness.c
     MessageStateAnalyzer.c
+    MinimizedClientArea.c
     MdiCreateXproc.c
     MessageWakeBoost.c
     MovePendingPaint.c

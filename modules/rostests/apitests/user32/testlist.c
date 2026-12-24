@@ -47,6 +47,7 @@ extern void func_LifetimeSetActiveHookAttach(void);
 extern void func_LifetimeSetFocusTopDestroy(void);
 extern void func_LifetimeWinEventUnhook(void);
 extern void func_LifetimeWindowListExitLeak(void);
+extern void func_CallProcAddress(void);
 extern void func_CallNextHookCallWnd(void);
 extern void func_DibSectionStaysWithProcess(void);
 extern void func_CallNextHookCbtCreate(void);
@@ -188,6 +189,7 @@ extern void func_SetParentLoop(void);
 extern void func_SetCursorParentDestroys(void);
 extern void func_SetWindowPosLastError(void);
 extern void func_WmCancelModeLastError(void);
+extern void func_KeyStateQueued(void);
 extern void func_LastInputInfo(void);
 extern void func_WmGetDlgCode(void);
 extern void func_WmDdeml(void);
@@ -243,6 +245,7 @@ extern void func_MessageMarshal(void);
 extern void func_MessageMarshalRecords(void);
 extern void func_MessageRecordsBitness(void);
 extern void func_MessageStateAnalyzer(void);
+extern void func_MinimizedClientArea(void);
 extern void func_ForegroundQuantumShare(void);
 extern void func_MdiCreateXproc(void);
 extern void func_MessageWakeBoost(void);
@@ -431,6 +434,7 @@ const struct test winetest_testlist[] =
     { "LifetimeSetFocusTopDestroy", func_LifetimeSetFocusTopDestroy },
     { "LifetimeWinEventUnhook", func_LifetimeWinEventUnhook },
     { "LifetimeWindowListExitLeak", func_LifetimeWindowListExitLeak },
+    { "CallProcAddress", func_CallProcAddress },
     { "CallNextHookCallWnd", func_CallNextHookCallWnd },
     { "DibSectionStaysWithProcess", func_DibSectionStaysWithProcess },
     { "CallNextHookCbtCreate", func_CallNextHookCbtCreate },
@@ -571,6 +575,7 @@ const struct test winetest_testlist[] =
     { "SetParentLoop", func_SetParentLoop },
     { "SetCursorParentDestroys", func_SetCursorParentDestroys },
     { "SetWindowPosLastError", func_SetWindowPosLastError },
+    { "KeyStateQueued", func_KeyStateQueued },
     { "LastInputInfo", func_LastInputInfo },
     { "WmCancelModeLastError", func_WmCancelModeLastError },
     { "WmGetDlgCode", func_WmGetDlgCode },
@@ -627,6 +632,7 @@ const struct test winetest_testlist[] =
     { "MessageMarshalRecords", func_MessageMarshalRecords },
     { "MessageRecordsBitness", func_MessageRecordsBitness },
     { "MessageStateAnalyzer", func_MessageStateAnalyzer },
+    { "MinimizedClientArea", func_MinimizedClientArea },
     { "ForegroundQuantumShare", func_ForegroundQuantumShare },
     { "MdiCreateXproc", func_MdiCreateXproc },
     { "MessageWakeBoost", func_MessageWakeBoost },
