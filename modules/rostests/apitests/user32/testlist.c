@@ -4,6 +4,8 @@
 
 extern void func_ActivateCurrentLayout(void);
 extern void func_AttachThreadInput(void);
+extern void func_AttachPendingInput(void);
+extern void func_AttachPendingScale(void);
 extern void func_AttachThreadInputGroup(void);
 extern void func_AttachThreadInputQueue(void);
 extern void func_AniEmpty(void);
@@ -384,6 +386,8 @@ const struct test winetest_testlist[] =
 {
     { "ActivateCurrentLayout", func_ActivateCurrentLayout },
     { "AttachThreadInput", func_AttachThreadInput },
+    { "AttachPendingInput", func_AttachPendingInput },
+    { "AttachPendingScale", func_AttachPendingScale },
     { "AttachThreadInputGroup", func_AttachThreadInputGroup },
     { "AttachThreadInputQueue", func_AttachThreadInputQueue },
     { "AutoRotation", func_AutoRotation },
