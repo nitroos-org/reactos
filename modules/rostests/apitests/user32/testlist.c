@@ -146,6 +146,7 @@ extern void func_ProbeFollowupsB(void);
 extern void func_GetUpdatedClipboardFormats(void);
 extern void func_GetUserObjectInformation(void);
 extern void func_GetWindowPlacement(void);
+extern void func_GuiThreadStart(void);
 extern void func_GW_ENABLEDPOPUP(void);
 extern void func_Handle32(void);
 extern void func_HandleQuota(void);
@@ -527,6 +528,7 @@ const struct test winetest_testlist[] =
     { "GetUpdatedClipboardFormats", func_GetUpdatedClipboardFormats },
     { "GetUserObjectInformation", func_GetUserObjectInformation },
     { "GetWindowPlacement", func_GetWindowPlacement },
+    { "GuiThreadStart", func_GuiThreadStart },
     { "GW_ENABLEDPOPUP", func_GW_ENABLEDPOPUP },
     { "Handle32", func_Handle32 },
     { "HandleQuota", func_HandleQuota },
