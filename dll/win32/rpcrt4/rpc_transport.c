@@ -3525,6 +3525,9 @@ static unsigned int decode_base64( const WCHAR *base64, unsigned int len, char *
     char c0, c1, c2, c3;
     const WCHAR *p = base64;
 
+    /* whole groups of four only: what follows looks at all four characters of the last one */
+    if (!len || len % 4) return 0;
+
     while (len > 4)
     {
         if ((c0 = decode_char( p[0] )) > 63) return 0;
@@ -3737,7 +3740,12 @@ static RPC_STATUS do_authorization(HINTERNET request, SEC_WCHAR *servername,
         if (!first && *p == ' ')
         {
             int len = lstrlenW(++p);
-            in.cbBuffer = decode_base64(p, len, NULL);
+            /* the token comes from the server: one that is not valid base64 has the length 0, and is not decoded */
+            if (!(in.cbBuffer = decode_base64(p, len, NULL)))
+            {
+                WARN("the server's token cannot be decoded\n");
+                break;
+            }
             if (!(in.pvBuffer = malloc(in.cbBuffer))) break;
             decode_base64(p, len, in.pvBuffer);
         }
@@ -3804,7 +3812,7 @@ static RPC_STATUS insert_authorization_header(HINTERNET request, ULONG scheme, c
     static const WCHAR basicW[] = {'B','a','s','i','c',' '};
     static const WCHAR negotiateW[] = {'N','e','g','o','t','i','a','t','e',' '};
     static const WCHAR ntlmW[] = {'N','T','L','M',' '};
-    int scheme_len, auth_len = ARRAY_SIZE(authW), len = ((data_len + 2) * 4) / 3;
+    int scheme_len, auth_len = ARRAY_SIZE(authW), len = ((data_len + 2) / 3) * 4;
     const WCHAR *scheme_str;
     WCHAR *header, *ptr;
     RPC_STATUS status = RPC_S_SERVER_UNAVAILABLE;
@@ -3827,7 +3835,7 @@ static RPC_STATUS insert_authorization_header(HINTERNET request, ULONG scheme, c
         ERR("unknown scheme %lu\n", scheme);
         return RPC_S_SERVER_UNAVAILABLE;
     }
-    if ((header = malloc((auth_len + scheme_len + len + 2) * sizeof(WCHAR))))
+    if ((header = malloc((auth_len + scheme_len + len + 3 /* CR, LF and the null */) * sizeof(WCHAR))))
     {
         memcpy(header, authW, auth_len * sizeof(WCHAR));
         ptr = header + auth_len;
@@ -3883,7 +3891,8 @@ static RPC_STATUS authorize_request(RpcConnection_http *httpc, HINTERNET request
         drain_content(request, httpc->async_data, httpc->cancel_event);
     }
 
-    if (info->scheme != RPC_C_HTTP_AUTHN_SCHEME_BASIC)
+    /* there is no authinfo when do_authorization failed */
+    if (info && info->scheme != RPC_C_HTTP_AUTHN_SCHEME_BASIC)
         HttpAddRequestHeadersW(request, L"Authorization:\r\n", -1, HTTP_ADDREQ_FLAG_REPLACE | HTTP_ADDREQ_FLAG_ADD);
 
     destroy_authinfo(info);
