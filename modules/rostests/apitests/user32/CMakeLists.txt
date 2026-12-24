@@ -7,6 +7,7 @@ add_subdirectory(detwnd)
 list(APPEND SOURCE
     ActivateCurrentLayout.c
     AttachThreadInput.c
+    AttachThreadInputGroup.c
     AttachThreadInputQueue.c
     AniEmpty.c
     AniMalformed.c

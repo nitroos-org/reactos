@@ -4,6 +4,7 @@
 
 extern void func_ActivateCurrentLayout(void);
 extern void func_AttachThreadInput(void);
+extern void func_AttachThreadInputGroup(void);
 extern void func_AttachThreadInputQueue(void);
 extern void func_AniEmpty(void);
 extern void func_AniMalformed(void);
@@ -383,6 +384,7 @@ const struct test winetest_testlist[] =
 {
     { "ActivateCurrentLayout", func_ActivateCurrentLayout },
     { "AttachThreadInput", func_AttachThreadInput },
+    { "AttachThreadInputGroup", func_AttachThreadInputGroup },
     { "AttachThreadInputQueue", func_AttachThreadInputQueue },
     { "AutoRotation", func_AutoRotation },
     { "BroadcastHung", func_BroadcastHung },
