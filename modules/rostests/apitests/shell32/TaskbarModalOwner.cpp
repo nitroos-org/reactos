@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS api tests
  * LICENSE:     LGPL-2.1+ (https://spdx.org/licenses/LGPL-2.1+)
- * PURPOSE:     Test that a minimized window with a modal dialog comes back when its taskbar button is clicked
+ * PURPOSE:     Test that a click on the taskbar button of the active window minimizes it and the next one brings it back
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The owner of a modal dialog is disabled. Minimized, it ignores SC_RESTORE, and its dialog is hidden: only
@@ -171,6 +171,20 @@ static void Click(const POINT *ppt)
     SendInput(2, Input, sizeof(INPUT));
 }
 
+static BOOL WaitForButtonCount(HWND hwndToolbar, INT nButtons)
+{
+    DWORD dwStart = GetTickCount();
+
+    while ((INT)SendMessageW(hwndToolbar, TB_BUTTONCOUNT, 0, 0) != nButtons)
+    {
+        if (GetTickCount() - dwStart >= 5000)
+            return FALSE;
+        Pump(100);
+    }
+    Pump(200);
+    return TRUE;
+}
+
 static void TestClicks(HWND hwndToolbar, PCSTR pszWhat, BOOL bDialog, BOOL bIgnoreCommands)
 {
     HWND hwndOwner, hwndDialog = NULL;
@@ -222,6 +236,149 @@ static void TestClicks(HWND hwndToolbar, PCSTR pszWhat, BOOL bDialog, BOOL bIgno
         Pump(100);
 }
 
+/* The window of another thread, which handles its messages only as long as hStop is not set, and again after hGo */
+typedef struct _OTHER_WINDOW
+{
+    HWND hwnd;
+    HANDLE hReady, hStop, hStopped, hGo;
+} OTHER_WINDOW;
+
+static DWORD WINAPI OtherWindowThread(LPVOID lpParameter)
+{
+    OTHER_WINDOW *pOther = (OTHER_WINDOW *)lpParameter;
+
+    pOther->hwnd = CreateOwner(L"Other window");
+    SetEvent(pOther->hReady);
+    while (WaitForSingleObject(pOther->hStop, 0) == WAIT_TIMEOUT)
+        Pump(50);
+
+    SetEvent(pOther->hStopped);
+    WaitForSingleObject(pOther->hGo, 30000);
+    while (IsWindow(pOther->hwnd))
+    {
+        Pump(50);
+        if (WaitForSingleObject(pOther->hReady, 0) == WAIT_OBJECT_0)
+            DestroyWindow(pOther->hwnd);
+    }
+    return 0;
+}
+
+static void TestClicksOnActive(HWND hwndToolbar, HWND hwndActive, INT nButtons, PCSTR pszWhat)
+{
+    POINT pt;
+    INT i;
+
+    if (!GetLastButton(hwndToolbar, nButtons, &pt))
+    {
+        skip("%s: the button of the active window was not found\n", pszWhat);
+        return;
+    }
+
+    for (i = 0; i < 2; i++)
+    {
+        ok(GetForegroundWindow() == hwndActive, "%s: another window is the active one in round %d\n", pszWhat, i);
+        Click(&pt);
+        ok(WaitForIconic(hwndActive, TRUE, 3000), "%s: not minimized in round %d\n", pszWhat, i);
+        Click(&pt);
+        ok(WaitForIconic(hwndActive, FALSE, 3000), "%s: did not come back in round %d\n", pszWhat, i);
+    }
+}
+
+/* A thread gets to the activation of its window only when another window is the active one again */
+static void TestLateActivation(HWND hwndToolbar)
+{
+    OTHER_WINDOW Other;
+    HWND hwndActive = NULL;
+    HANDLE hThread;
+    INT nBefore;
+
+    nBefore = (INT)SendMessageW(hwndToolbar, TB_BUTTONCOUNT, 0, 0);
+    ZeroMemory(&Other, sizeof(Other));
+    Other.hReady = CreateEventW(NULL, FALSE, FALSE, NULL);
+    Other.hStop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Other.hStopped = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Other.hGo = CreateEventW(NULL, TRUE, FALSE, NULL);
+    hThread = CreateThread(NULL, 0, OtherWindowThread, &Other, 0, NULL);
+    if (!hThread)
+    {
+        skip("CreateThread failed\n");
+        goto Cleanup;
+    }
+
+    WaitForSingleObject(Other.hReady, 10000);
+    if (WaitForButtonCount(hwndToolbar, nBefore + 1))
+        hwndActive = CreateOwner(L"Active window");
+    if (!hwndActive || !WaitForButtonCount(hwndToolbar, nBefore + 2))
+    {
+        skip("The buttons of the two windows were not found\n");
+    }
+    else
+    {
+        SetForegroundWindow(hwndActive);
+        Pump(500);
+        SetEvent(Other.hStop);
+        WaitForSingleObject(Other.hStopped, 10000);
+        SetForegroundWindow(Other.hwnd);
+        SetForegroundWindow(hwndActive);
+        Pump(300);
+        SetEvent(Other.hGo);
+        Pump(500);
+        TestClicksOnActive(hwndToolbar, hwndActive, nBefore + 2, "Late activation");
+    }
+
+    SetEvent(Other.hStop);
+    SetEvent(Other.hGo);
+    SetEvent(Other.hReady);
+    ok(WaitForSingleObject(hThread, 10000) == WAIT_OBJECT_0, "The other thread did not end\n");
+    CloseHandle(hThread);
+    if (hwndActive)
+        DestroyWindow(hwndActive);
+    WaitForButtonCount(hwndToolbar, nBefore);
+
+Cleanup:
+    CloseHandle(Other.hReady);
+    CloseHandle(Other.hStop);
+    CloseHandle(Other.hStopped);
+    CloseHandle(Other.hGo);
+}
+
+/* The active window stays the active one of the task bar when a window with an earlier button goes away */
+static void TestEarlierWindowGone(HWND hwndToolbar)
+{
+    HWND hwndEarlier, hwndActive;
+    INT nBefore;
+
+    nBefore = (INT)SendMessageW(hwndToolbar, TB_BUTTONCOUNT, 0, 0);
+    hwndEarlier = CreateOwner(L"Earlier window");
+    if (WaitForButtonCount(hwndToolbar, nBefore + 1))
+        hwndActive = CreateOwner(L"Active window");
+    else
+        hwndActive = NULL;
+
+    if (!hwndActive || !WaitForButtonCount(hwndToolbar, nBefore + 2))
+    {
+        skip("The buttons of the two windows were not found\n");
+    }
+    else
+    {
+        SetForegroundWindow(hwndActive);
+        Pump(300);
+        DestroyWindow(hwndEarlier);
+        hwndEarlier = NULL;
+
+        if (WaitForButtonCount(hwndToolbar, nBefore + 1))
+            TestClicksOnActive(hwndToolbar, hwndActive, nBefore + 1, "Earlier window gone");
+        else
+            skip("The button of the earlier window did not go away\n");
+    }
+
+    if (hwndEarlier)
+        DestroyWindow(hwndEarlier);
+    if (hwndActive)
+        DestroyWindow(hwndActive);
+    WaitForButtonCount(hwndToolbar, nBefore);
+}
+
 START_TEST(TaskbarModalOwner)
 {
     WNDCLASSW wc;
@@ -252,6 +409,8 @@ START_TEST(TaskbarModalOwner)
         TestClicks(hwndToolbar, "No dialog", FALSE, FALSE);
         TestClicks(hwndToolbar, "Dialog", TRUE, FALSE);
         TestClicks(hwndToolbar, "Dialog, commands ignored", TRUE, TRUE);
+        TestEarlierWindowGone(hwndToolbar);
+        TestLateActivation(hwndToolbar);
         SetCursorPos(ptOld.x, ptOld.y);
     }
 

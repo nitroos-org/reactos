@@ -1184,6 +1184,8 @@ public:
 
         if (TaskItem == m_ActiveTaskItem)
             m_ActiveTaskItem = NULL;
+        else if (m_ActiveTaskItem > TaskItem)
+            m_ActiveTaskItem--; /* The items after the freed one move down */
 
         wIndex = (WORD) (TaskItem - m_TaskItems);
         if (wIndex + 1 < m_TaskItemCount)
@@ -1365,6 +1367,19 @@ public:
         }
 
         return ActivateTaskItem(TaskItem);
+    }
+
+    /* A window that is activated in the queue of its own thread is reported when that thread gets to it. The
+     * foreground can have moved on by then, and the window that has it now was or will be reported by itself. */
+    BOOL IsLateActivation(IN HWND hWnd)
+    {
+        HWND hwndFore = ::GetForegroundWindow();
+
+        if (!hwndFore || hwndFore == hWnd)
+            return FALSE;
+
+        /* NULL stands for any window without a button */
+        return hWnd != NULL || FindTaskItem(hwndFore) != NULL;
     }
 
     BOOL DeleteTask(IN HWND hWnd)
@@ -1825,7 +1840,8 @@ public:
         case HSHELL_RUDEAPPACTIVATED:
         case HSHELL_WINDOWACTIVATED:
             OnWindowActivated((HWND)lParam);
-            ActivateTask((HWND)lParam);
+            if (!IsLateActivation((HWND)lParam))
+                ActivateTask((HWND)lParam);
             break;
 
         case HSHELL_FLASH:
