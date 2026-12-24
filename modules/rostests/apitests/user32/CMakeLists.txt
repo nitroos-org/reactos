@@ -210,6 +210,7 @@ list(APPEND SOURCE
     MessageStateAnalyzer.c
     MdiCreateXproc.c
     MessageWakeBoost.c
+    MovePendingPaint.c
     MsgWaitForMultipleObjectsEx.c
     NCRButtonDown.c
     NcPaintActive.c
