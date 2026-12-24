@@ -569,9 +569,9 @@ static RPC_STATUS rpcrt4_conn_create_pipe(RpcConnection *conn, BOOL first)
 /* FIXED_IDENTITY: the pipe is opened with the logon of explicit credentials and must give the server that account
  * for its whole life, so its identity is captured once (static tracking; without a QOS at the impersonation level),
  * never taken again from the caller's later token as dynamic tracking would */
-static RPC_STATUS rpcrt4_conn_open_pipe(RpcConnection *Connection, LPCSTR pname, BOOL wait, BOOL fixed_identity)
+static RPC_STATUS rpcrt4_open_pipe(const RpcQualityOfService *QOS, LPCSTR pname, BOOL wait, BOOL fixed_identity,
+                                   HANDLE *opened)
 {
-  RpcConnection_np *npc = (RpcConnection_np *) Connection;
   HANDLE pipe;
   DWORD err, dwMode;
 
@@ -582,7 +582,7 @@ static RPC_STATUS rpcrt4_conn_open_pipe(RpcConnection *Connection, LPCSTR pname,
     if (fixed_identity)
     {
         dwFlags = SECURITY_SQOS_PRESENT;
-        switch (Connection->QOS ? Connection->QOS->qos->ImpersonationType : RPC_C_IMP_LEVEL_DEFAULT)
+        switch (QOS ? QOS->qos->ImpersonationType : RPC_C_IMP_LEVEL_DEFAULT)
         {
             case RPC_C_IMP_LEVEL_ANONYMOUS:
                 dwFlags |= SECURITY_ANONYMOUS;
@@ -598,10 +598,10 @@ static RPC_STATUS rpcrt4_conn_open_pipe(RpcConnection *Connection, LPCSTR pname,
                 break;
         }
     }
-    else if (Connection->QOS)
+    else if (QOS)
     {
         dwFlags = SECURITY_SQOS_PRESENT;
-        switch (Connection->QOS->qos->ImpersonationType)
+        switch (QOS->qos->ImpersonationType)
         {
             case RPC_C_IMP_LEVEL_DEFAULT:
                 /* FIXME: what to do here? */
@@ -619,7 +619,7 @@ static RPC_STATUS rpcrt4_conn_open_pipe(RpcConnection *Connection, LPCSTR pname,
                 dwFlags |= SECURITY_DELEGATION;
                 break;
         }
-        if (Connection->QOS->qos->IdentityTracking == RPC_C_QOS_IDENTITY_DYNAMIC)
+        if (QOS->qos->IdentityTracking == RPC_C_QOS_IDENTITY_DYNAMIC)
             dwFlags |= SECURITY_CONTEXT_TRACKING;
     }
     pipe = CreateFileA(pname, GENERIC_READ|GENERIC_WRITE, 0, NULL,
@@ -662,9 +662,16 @@ static RPC_STATUS rpcrt4_conn_open_pipe(RpcConnection *Connection, LPCSTR pname,
   /* pipe is connected; change to message-read mode. */
   dwMode = PIPE_READMODE_MESSAGE;
   SetNamedPipeHandleState(pipe, &dwMode, NULL, NULL);
-  npc->pipe = pipe;
+  *opened = pipe;
 
   return RPC_S_OK;
+}
+
+static RPC_STATUS rpcrt4_conn_open_pipe(RpcConnection *Connection, LPCSTR pname, BOOL wait, BOOL fixed_identity)
+{
+  RpcConnection_np *npc = (RpcConnection_np *) Connection;
+
+  return rpcrt4_open_pipe(Connection->QOS, pname, wait, fixed_identity, &npc->pipe);
 }
 
 static char *ncalrpc_pipe_name(const char *endpoint)
@@ -688,92 +695,213 @@ static char *ncalrpc_pipe_name(const char *endpoint)
 
 static BOOL rpcrt4_open_thread_token(DWORD access, HANDLE *token);
 
-/* The calling thread's token while a connection is opened with the logon of a binding's explicit credentials */
-struct lrpc_caller_token
+/*
+ * Work that needs another identity than the calling thread's, run by rpcrt4_run_on_worker. The job and its context
+ * are one heap block with two references, the caller's and the worker's; the last one runs CLEANUP (for what the
+ * context owns) and frees the block. The work reads and writes only that context, never the caller's stack nor an
+ * object the caller may free, and the caller takes the results out of it only once the worker has ended. So a caller
+ * that stops waiting (a failed wait), or that is ended while it waits (TerminateThread releases its stack at once),
+ * leaves the worker nothing released to touch: the worker finishes alone and the last reference cleans up.
+ */
+struct rpcrt4_worker_job
 {
-  HANDLE token;         /* the caller's thread token, NULL if it had none */
-  BOOL anonymous;       /* the caller impersonated the anonymous token (which cannot be opened) */
-  DWORD restore_error;  /* ERROR_SUCCESS, or why the caller's token could not be put back */
-  RpcConnection_np *npc; /* the connection being opened */
+  LONG refs;
+  RPC_STATUS (*work)(void *context);
+  void (*cleanup)(void *context);
+  RPC_STATUS status;
+  DWORD exception;    /* the code of an exception the work raised, or 0 */
+  BOOL joined;        /* the caller saw the worker end: STATUS and EXCEPTION are final */
 };
 
-/*
- * Puts the caller's thread token back and closes the saved handle. If the token cannot be put back, the thread is left
- * on the anonymous token, never on the account of the credentials, the pipe opened as that account is closed, and
- * restore_error makes the open fail. Runs on every way out of the open, an exception included, so nothing of this is
- * left to code after the open.
- */
-static void CALLBACK rpcrt4_ncalrpc_restore_caller(BOOL normal, void *arg)
-{
-  struct lrpc_caller_token *caller = arg;
-  BOOL restored;
+#define RPCRT4_WORKER_CONTEXT_OFFSET ((sizeof(struct rpcrt4_worker_job) + 15) & ~(size_t)15)
 
-  if (caller->anonymous)
-    restored = ImpersonateAnonymousToken(GetCurrentThread());
-  else
-    restored = SetThreadToken(NULL, caller->token) || SetThreadToken(NULL, caller->token);
-  if (!restored)
-  {
-    caller->restore_error = GetLastError();
-    if (caller->restore_error == ERROR_SUCCESS) caller->restore_error = ERROR_ACCESS_DENIED;
-    ERR("the caller's thread token could not be put back: %lu\n", caller->restore_error);
-    if (!ImpersonateAnonymousToken(GetCurrentThread()))
-      ERR("the thread could not be left anonymous either: %lu\n", GetLastError());
-    if (caller->npc->pipe)
-    {
-      CloseHandle(caller->npc->pipe);
-      caller->npc->pipe = NULL;
-    }
-  }
-  if (caller->token)
-  {
-    CloseHandle(caller->token);
-    caller->token = NULL;
-  }
+static void *rpcrt4_worker_context(struct rpcrt4_worker_job *job)
+{
+  return (char *)job + RPCRT4_WORKER_CONTEXT_OFFSET;
+}
+
+/* A job for WORK with a zeroed context of SIZE bytes, held by the caller (rpcrt4_worker_job_done); NULL if no memory */
+static struct rpcrt4_worker_job *rpcrt4_worker_job_alloc(RPC_STATUS (*work)(void *context),
+                                                         void (*cleanup)(void *context), size_t size)
+{
+  struct rpcrt4_worker_job *job = calloc(1, RPCRT4_WORKER_CONTEXT_OFFSET + size);
+
+  if (!job) return NULL;
+  job->refs = 1;
+  job->work = work;
+  job->cleanup = cleanup;
+  job->status = ERROR_ACCESS_DENIED;
+  return job;
+}
+
+static void rpcrt4_worker_job_release(struct rpcrt4_worker_job *job)
+{
+  if (InterlockedDecrement(&job->refs)) return;
+  if (job->cleanup) job->cleanup(rpcrt4_worker_context(job));
+  free(job);
 }
 
 /*
- * Opens the pipe of an ncalrpc connection while the thread impersonates TOKEN, the logon of the binding's explicit
- * credentials (see set_lrpc_auth_info), so the pipe gives the server that account at the QOS impersonation level.
- * The caller's thread token is saved first and put back afterwards on every path; if it cannot be put back the
- * connection is closed and the open fails.
+ * Drops the caller's reference to JOB. An exception the work raised is caught on the worker (uncaught there, it would
+ * end the process) and fails the work with its code. Debug builds raise it again here, on the caller, once the job is
+ * released, so it stops the caller as it did when the work ran on the caller's own thread.
+ */
+static void rpcrt4_worker_job_done(struct rpcrt4_worker_job *job)
+{
+  DWORD exception = job->joined ? job->exception : 0;
+
+  rpcrt4_worker_job_release(job);
+#if DBG
+  if (exception) RaiseException(exception, 0, 0, NULL);
+#endif
+}
+
+static DWORD CALLBACK rpcrt4_worker_main(void *arg)
+{
+  struct rpcrt4_worker_job *job = arg;
+
+  /* A new thread has no thread token: it runs as the process, whatever its creator impersonated. Made sure of here,
+   * so the work never starts from the caller's identity. */
+  if (SetThreadToken(NULL, NULL))
+  {
+    __TRY
+    {
+      job->status = job->work(rpcrt4_worker_context(job));
+    }
+    __EXCEPT_ALL
+    {
+      job->exception = GetExceptionCode();
+      job->status = job->exception;
+      ERR("exception 0x%08lx in the work of a worker thread: the work fails\n", job->exception);
+    }
+    __ENDTRY
+  }
+  else
+  {
+    job->status = GetLastError();
+    if (job->status == RPC_S_OK) job->status = ERROR_ACCESS_DENIED;
+    ERR("the worker thread cannot drop a thread token: %lu\n", job->status);
+  }
+  /* the thread ends here: whatever it impersonated ends with it */
+  rpcrt4_worker_job_release(job);
+  return 0;
+}
+
+/*
+ * Runs JOB's work on a thread of its own that starts as the process (no thread token) and ends when the work is done,
+ * and waits for it; the results are in the job's context when this returns RPC_S_OK. The calling thread's token is
+ * never read or changed, so there is nothing to put back. A worker that cannot be started fails the work; it is never
+ * done on the calling thread instead.
+ * A caller that holds the loader lock (an RPC call from DllMain, or while a DLL is unloaded) fails at once with
+ * RPC_S_OUT_OF_RESOURCES: a new thread must take that lock before it runs, so the worker would never start and the
+ * call would hang for ever. The wait has no timeout: the caller must hold no other lock the work could need. A wait
+ * that fails fails the work; the worker then finishes alone and its results are dropped.
+ */
+static RPC_STATUS rpcrt4_run_on_worker(struct rpcrt4_worker_job *job)
+{
+  HANDLE thread;
+  DWORD wait;
+
+  if (RtlIsCriticalSectionLockedByThread(NtCurrentTeb()->Peb->LoaderLock))
+  {
+    ERR("the calling thread holds the loader lock: no worker thread can start, the work fails\n");
+    return RPC_S_OUT_OF_RESOURCES;
+  }
+  InterlockedIncrement(&job->refs);
+  thread = CreateThread(NULL, 0, rpcrt4_worker_main, job, 0, NULL);
+  if (!thread)
+  {
+    RPC_STATUS status = GetLastError();
+
+    InterlockedDecrement(&job->refs);
+    ERR("the worker thread cannot be created: %lu\n", status);
+    return status != RPC_S_OK ? status : RPC_S_OUT_OF_RESOURCES;
+  }
+  wait = WaitForSingleObject(thread, INFINITE);
+  if (wait != WAIT_OBJECT_0)
+  {
+    ERR("waiting for the worker thread failed: %lu (%lu), the work fails\n", wait, GetLastError());
+    CloseHandle(thread);
+    return RPC_S_OUT_OF_RESOURCES;
+  }
+  CloseHandle(thread);
+  job->joined = TRUE;
+  return job->status;
+}
+
+/* Opening an ncalrpc pipe as the logon of a binding's explicit credentials: everything the work uses is the job's */
+struct lrpc_open_as
+{
+  RpcQualityOfService *qos;   /* a reference, or NULL */
+  HANDLE token;               /* a duplicate of the logon token */
+  HANDLE pipe;                /* the pipe opened, until the caller takes it */
+  char pname[1];
+};
+
+static RPC_STATUS rpcrt4_ncalrpc_open_as_work(void *arg)
+{
+  struct lrpc_open_as *open = arg;
+  RPC_STATUS r;
+
+  if (!ImpersonateLoggedOnUser(open->token))
+  {
+    r = GetLastError();
+    WARN("ImpersonateLoggedOnUser failed: %lu\n", r);
+    return r != RPC_S_OK ? r : ERROR_ACCESS_DENIED;
+  }
+  return rpcrt4_open_pipe(open->qos, open->pname, TRUE, TRUE, &open->pipe);
+}
+
+static void rpcrt4_ncalrpc_open_as_cleanup(void *arg)
+{
+  struct lrpc_open_as *open = arg;
+
+  /* a pipe nobody took: the work failed after the open, or the caller is gone */
+  if (open->pipe) CloseHandle(open->pipe);
+  if (open->token) CloseHandle(open->token);
+  if (open->qos) RpcQualityOfService_Release(open->qos);
+}
+
+/*
+ * Opens the pipe of an ncalrpc connection as TOKEN, the logon of the binding's explicit credentials (see
+ * set_lrpc_auth_info), so the pipe gives the server that account at the QOS impersonation level. The pipe is opened by
+ * a worker thread that impersonates the logon (static tracking takes that identity once, at the open); the calling
+ * thread's token is not touched. If the worker cannot run, the open fails.
  */
 static RPC_STATUS rpcrt4_ncalrpc_open_as(RpcConnection *Connection, LPCSTR pname, HANDLE token)
 {
-  struct lrpc_caller_token caller = { NULL, FALSE, ERROR_SUCCESS, (RpcConnection_np *) Connection };
-  RPC_STATUS r = ERROR_ACCESS_DENIED;
-  DWORD error;
+  RpcConnection_np *npc = (RpcConnection_np *) Connection;
+  size_t len = strlen(pname) + 1;
+  struct rpcrt4_worker_job *job;
+  struct lrpc_open_as *open;
+  RPC_STATUS r;
 
-  if (!rpcrt4_open_thread_token(TOKEN_IMPERSONATE, &caller.token))
+  job = rpcrt4_worker_job_alloc(rpcrt4_ncalrpc_open_as_work, rpcrt4_ncalrpc_open_as_cleanup,
+                                offsetof(struct lrpc_open_as, pname) + len);
+  if (!job) return RPC_S_OUT_OF_MEMORY;
+  open = rpcrt4_worker_context(job);
+  memcpy(open->pname, pname, len);
+  if (!DuplicateHandle(GetCurrentProcess(), token, GetCurrentProcess(), &open->token, 0, FALSE,
+                       DUPLICATE_SAME_ACCESS))
   {
-    error = GetLastError();
-    caller.token = NULL;
-    if (error == ERROR_CANT_OPEN_ANONYMOUS)
-      caller.anonymous = TRUE;
-    else if (error != ERROR_NO_TOKEN)
-    {
-      /* a token that cannot be saved could not be put back: do not replace it */
-      WARN("the caller's thread token cannot be saved: %lu\n", error);
-      return error;
-    }
+    r = GetLastError();
+    open->token = NULL;
+    WARN("the logon token cannot be duplicated: %lu\n", r);
+    rpcrt4_worker_job_done(job);
+    return r != RPC_S_OK ? r : ERROR_ACCESS_DENIED;
   }
-
-  __TRY
+  if (Connection->QOS)
   {
-    if (ImpersonateLoggedOnUser(token))
-      r = rpcrt4_conn_open_pipe(Connection, pname, TRUE, TRUE);
-    else
-    {
-      r = GetLastError();
-      WARN("ImpersonateLoggedOnUser failed: %lu\n", r);
-      if (r == RPC_S_OK) r = ERROR_ACCESS_DENIED;
-    }
+    RpcQualityOfService_AddRef(Connection->QOS);
+    open->qos = Connection->QOS;
   }
-  __FINALLY_CTX(rpcrt4_ncalrpc_restore_caller, &caller)
-
-  /* the finally closed the saved token, and the pipe if the caller's token could not be put back */
-  if (caller.restore_error != ERROR_SUCCESS)
-    return caller.restore_error;
+  r = rpcrt4_run_on_worker(job);
+  if (r == RPC_S_OK)
+  {
+    npc->pipe = open->pipe;
+    open->pipe = NULL;
+  }
+  rpcrt4_worker_job_done(job);
   return r;
 }
 
@@ -1772,42 +1900,27 @@ static BOOL rpcrt4_open_thread_token(DWORD access, HANDLE *token)
     return OpenThreadToken(GetCurrentThread(), access, TRUE, token);
 }
 
-/*
- * Puts SAVED (NULL: none) back as the thread token at the end of a client name query. If that fails twice and the
- * thread had a token, it is left impersonating the anonymous token rather than running as the process: a routine that
- * ignores the failed query and believes it still impersonates someone must not go on with the server's own identity.
- * Returns the error of the failed restore, ERROR_SUCCESS when the saved token is back.
- */
-static DWORD rpcrt4_restore_thread_token(HANDLE saved)
+/* The query of rpcrt4_conn_np_client_principal, run on a worker thread: everything it uses is the job's */
+struct np_client_name
 {
-    DWORD error;
+    HANDLE pipe;    /* a duplicate of the server's pipe handle */
+    WCHAR name[256], domain[256];
+};
 
-    if (SetThreadToken(NULL, saved) || SetThreadToken(NULL, saved)) return ERROR_SUCCESS;
-    error = GetLastError();
-    ERR("the thread token could not be put back: %lu\n", error);
-    if (saved && !ImpersonateAnonymousToken(GetCurrentThread()))
-        ERR("the thread could not be left anonymous either: %lu\n", GetLastError());
-    return error ? error : RPC_S_NO_CONTEXT_AVAILABLE;
+static void rpcrt4_np_client_name_cleanup(void *arg)
+{
+    struct np_client_name *query = arg;
+
+    if (query->pipe) CloseHandle(query->pipe);
 }
 
-/*
- * The user at the client end of the server's ncalrpc pipe CONN, "DOMAIN\user" (*PRINCIPAL, malloc'd), read from the
- * token the pipe gives its server. A client that opened the pipe at the anonymous impersonation level is ANONYMOUS
- * LOGON. The thread's own token is saved first and put back afterwards, whatever it was (none, the client's, another
- * one), so a server routine that impersonates its client still does so after the query (if it cannot be put back, see
- * rpcrt4_restore_thread_token). The account name is looked up
- * under the process's own identity, not under the client's token, which may be an identification-level one. Fails
- * (and *PRINCIPAL is NULL) when the client cannot be impersonated, its token not read or its SID not mapped to a name
- * (ERROR_NONE_MAPPED).
- */
-RPC_STATUS rpcrt4_conn_np_client_principal(RpcConnection *conn, WCHAR **principal)
+static RPC_STATUS rpcrt4_np_client_name_work(void *arg)
 {
     static SID_IDENTIFIER_AUTHORITY nt_authority = {SECURITY_NT_AUTHORITY};
-    RpcConnection_np *npc = (RpcConnection_np *)conn;
-    WCHAR name[256], domain[256];
-    DWORD name_len = ARRAY_SIZE(name), domain_len = ARRAY_SIZE(domain), size, restore, error = ERROR_SUCCESS;
+    struct np_client_name *query = arg;
+    DWORD name_len = ARRAY_SIZE(query->name), domain_len = ARRAY_SIZE(query->domain), size, error = ERROR_SUCCESS;
     SID_NAME_USE use;
-    HANDLE saved = NULL, token;
+    HANDLE token;
     PSID sid = NULL;
     union
     {
@@ -1816,80 +1929,96 @@ RPC_STATUS rpcrt4_conn_np_client_principal(RpcConnection *conn, WCHAR **principa
     } info;
     BYTE sid_buffer[SECURITY_MAX_SID_SIZE];
 
-    *principal = NULL;
-    if (!rpcrt4_open_thread_token(TOKEN_IMPERSONATE, &saved))
-    {
-        error = GetLastError();
-        if (error != ERROR_NO_TOKEN)
-        {
-            /* a thread token that cannot be saved (an anonymous one) cannot be put back either: leave it alone */
-            WARN("the thread token cannot be saved: %lu\n", error);
-            return error;
-        }
-        error = ERROR_SUCCESS;
-        saved = NULL;
-    }
-
-    if (!ImpersonateNamedPipeClient(npc->pipe))
+    if (!ImpersonateNamedPipeClient(query->pipe))
     {
         error = GetLastError();
         WARN("ImpersonateNamedPipeClient failed with error %lu\n", error);
+        return error != ERROR_SUCCESS ? error : RPC_S_NO_CONTEXT_AVAILABLE;
     }
-    else
+    if (rpcrt4_open_thread_token(TOKEN_QUERY, &token))
     {
-        if (rpcrt4_open_thread_token(TOKEN_QUERY, &token))
+        if (GetTokenInformation(token, TokenUser, &info, sizeof(info), &size) &&
+            CopySid(sizeof(sid_buffer), sid_buffer, info.user.User.Sid))
+            sid = sid_buffer;
+        else
+            error = GetLastError();
+        CloseHandle(token);
+    }
+    else if (GetLastError() == ERROR_CANT_OPEN_ANONYMOUS)
+    {
+        /* the client opened the pipe at the anonymous impersonation level */
+        if (InitializeSid(sid_buffer, &nt_authority, 1))
         {
-            if (GetTokenInformation(token, TokenUser, &info, sizeof(info), &size) &&
-                CopySid(sizeof(sid_buffer), sid_buffer, info.user.User.Sid))
-                sid = sid_buffer;
-            else
-                error = GetLastError();
-            CloseHandle(token);
-        }
-        else if (GetLastError() == ERROR_CANT_OPEN_ANONYMOUS)
-        {
-            /* the client opened the pipe at the anonymous impersonation level */
-            if (InitializeSid(sid_buffer, &nt_authority, 1))
-            {
-                *GetSidSubAuthority(sid_buffer, 0) = SECURITY_ANONYMOUS_LOGON_RID;
-                sid = sid_buffer;
-            }
-            else
-                error = GetLastError();
+            *GetSidSubAuthority(sid_buffer, 0) = SECURITY_ANONYMOUS_LOGON_RID;
+            sid = sid_buffer;
         }
         else
             error = GetLastError();
-
-        /* the account is looked up under the process's own identity */
-        if (!SetThreadToken(NULL, NULL))
-        {
-            error = GetLastError();
-            ERR("SetThreadToken failed with %lu\n", error);
-            sid = NULL;
-        }
-        else if (sid && !LookupAccountSidW(NULL, sid, name, &name_len, domain, &domain_len, &use))
-        {
-            error = GetLastError();
-            WARN("LookupAccountSidW failed with %lu\n", error);
-            sid = NULL;
-        }
     }
+    else
+        error = GetLastError();
 
-    restore = rpcrt4_restore_thread_token(saved);
-    if (restore != ERROR_SUCCESS)
+    /* the account is looked up under the process's own identity (the worker started with no thread token) */
+    if (!SetThreadToken(NULL, NULL))
     {
-        error = restore;
+        error = GetLastError();
+        ERR("SetThreadToken failed with %lu\n", error);
         sid = NULL;
     }
-    if (saved) CloseHandle(saved);
-
+    else if (sid && !LookupAccountSidW(NULL, sid, query->name, &name_len, query->domain, &domain_len, &use))
+    {
+        error = GetLastError();
+        WARN("LookupAccountSidW failed with %lu\n", error);
+        sid = NULL;
+    }
     if (!sid) return error != ERROR_SUCCESS ? error : RPC_S_NO_CONTEXT_AVAILABLE;
-    *principal = malloc((domain_len + 1 + name_len + 1) * sizeof(WCHAR));
-    if (!*principal) return RPC_S_OUT_OF_MEMORY;
-    lstrcpyW(*principal, domain);
-    lstrcatW(*principal, L"\\");
-    lstrcatW(*principal, name);
     return RPC_S_OK;
+}
+
+/*
+ * The user at the client end of the server's ncalrpc pipe CONN, "DOMAIN\user" (*PRINCIPAL, malloc'd), read from the
+ * token the pipe gives its server. A client that opened the pipe at the anonymous impersonation level is ANONYMOUS
+ * LOGON. The query runs on a worker thread (rpcrt4_run_on_worker): the calling thread's token, whatever it is (none,
+ * the client's, another one), is not touched, so a server routine that impersonates its client still does so after
+ * the query. The account name is looked up under the process's own identity, not under the client's token, which may
+ * be an identification-level one. Fails (and *PRINCIPAL is NULL) when the client cannot be impersonated, its token not
+ * read, its SID not mapped to a name (ERROR_NONE_MAPPED), or the worker cannot run.
+ */
+RPC_STATUS rpcrt4_conn_np_client_principal(RpcConnection *conn, WCHAR **principal)
+{
+    struct rpcrt4_worker_job *job;
+    struct np_client_name *query;
+    RPC_STATUS status;
+
+    *principal = NULL;
+    job = rpcrt4_worker_job_alloc(rpcrt4_np_client_name_work, rpcrt4_np_client_name_cleanup, sizeof(*query));
+    if (!job) return RPC_S_OUT_OF_MEMORY;
+    query = rpcrt4_worker_context(job);
+    /* the same pipe for the impersonation; the worker does not use the connection, which the caller may free */
+    if (!DuplicateHandle(GetCurrentProcess(), ((RpcConnection_np *)conn)->pipe, GetCurrentProcess(), &query->pipe, 0,
+                         FALSE, DUPLICATE_SAME_ACCESS))
+    {
+        status = GetLastError();
+        query->pipe = NULL;
+        WARN("the pipe handle cannot be duplicated: %lu\n", status);
+        rpcrt4_worker_job_done(job);
+        return status != RPC_S_OK ? status : RPC_S_NO_CONTEXT_AVAILABLE;
+    }
+    status = rpcrt4_run_on_worker(job);
+    if (status == RPC_S_OK)
+    {
+        *principal = malloc((lstrlenW(query->domain) + 1 + lstrlenW(query->name) + 1) * sizeof(WCHAR));
+        if (*principal)
+        {
+            lstrcpyW(*principal, query->domain);
+            lstrcatW(*principal, L"\\");
+            lstrcatW(*principal, query->name);
+        }
+        else
+            status = RPC_S_OUT_OF_MEMORY;
+    }
+    rpcrt4_worker_job_done(job);
+    return status;
 }
 
 /**** ncacn_ip_tcp support ****/
