@@ -254,13 +254,39 @@ RPC_STATUS RPCRT4_ReleaseBinding(RpcBinding* Binding)
   return RPC_S_OK;
 }
 
+/*
+ * Delegation with explicit credentials. Windows (10.0.19045, measured with NTLM at every level from connect to
+ * privacy, with the credentials of another account and with the caller's own account given explicitly) takes
+ * the binding's authentication information, then fails every call on it: RPC_S_SEC_PKG_ERROR over ncacn_np and
+ * ncacn_ip_tcp, ERROR_ACCESS_DENIED over ncalrpc; the server routine is not reached. With the process's default
+ * credentials the same QOS is accepted. Windows refuses the default level too; here the default level is stored
+ * as none, so such a binding does not reach this check. Other protocol sequences were not measured.
+ */
+static RPC_STATUS rpcrt4_check_delegate_identity(const RpcBinding *Binding)
+{
+  if (!Binding->AuthInfo || !Binding->AuthInfo->identity || !Binding->QOS ||
+      Binding->AuthInfo->AuthnSvc != RPC_C_AUTHN_WINNT ||
+      Binding->AuthInfo->AuthnLevel < RPC_C_AUTHN_LEVEL_CONNECT ||
+      Binding->QOS->qos->ImpersonationType != RPC_C_IMP_LEVEL_DELEGATE)
+    return RPC_S_OK;
+  WARN("delegation with explicit credentials is refused\n");
+  if (Binding->Protseq && !strcmp(Binding->Protseq, "ncalrpc"))
+    return ERROR_ACCESS_DENIED;
+  return RPC_S_SEC_PKG_ERROR;
+}
+
 RPC_STATUS RPCRT4_OpenBinding(RpcBinding* Binding, RpcConnection** Connection,
                               const RPC_SYNTAX_IDENTIFIER *TransferSyntax,
                               const RPC_SYNTAX_IDENTIFIER *InterfaceId, BOOL *from_cache)
 {
+  RPC_STATUS status;
+
   TRACE("(Binding == ^%p)\n", Binding);
 
   if (!Binding->server) {
+     status = rpcrt4_check_delegate_identity(Binding);
+     if (status != RPC_S_OK)
+       return status;
      return RpcAssoc_GetClientConnection(Binding->Assoc, InterfaceId,
          TransferSyntax, Binding->AuthInfo, Binding->QOS, Binding->CookieAuth, Connection, from_cache);
   } else {

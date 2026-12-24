@@ -1670,6 +1670,33 @@ IntHookSetByCurrentProcess(PHOOK Hook)
 }
 
 /*
+ * May the current thread unhook Hook (UnhookWindowsHookEx)? Not when its process is of a lower integrity level than
+ * the process that set the hook: measured on Windows with UAC on (a Low process, the hooks of a Medium one, a thread hook
+ * on the Medium process's own thread and a global one alike: the call fails with ERROR_INVALID_HOOK_HANDLE and the hooks
+ * stay); another process of the same level may (measured as well). The rule is the one the hooks are called by (a
+ * process of a lower level never gets its code run in one of a higher level), with the level recorded when the hook was
+ * set. Windows with UAC off let the Low process unhook the hooks of a High one; there is no such mode here, the rule
+ * always holds.
+ * The process of the hooked thread goes by the same rule: a Low process does not take off its own thread a hook that a
+ * Medium one set there (measured with UAC on: ERROR_INVALID_HOOK_HANDLE, the hook stays).
+ * Always allowed: the process that set the hook, whatever its level is now (measured: a process that lowered itself to
+ * Low after setting a hook on a thread of another process removes it), and for a global hook the process of the thread
+ * that set it.
+ */
+static
+BOOL
+IntHookMayUnhook(PHOOK Hook, PTHREADINFO pti)
+{
+    PEPROCESS Process = PsGetCurrentProcess();
+
+    if (IntHookSetByCurrentProcess(Hook))
+        return TRUE;
+    if (!Hook->ptiHooked && Hook->head.pti && Hook->head.pti->ppi == pti->ppi)
+        return TRUE;
+    return IntHookProcessLevel(Process) >= Hook->InstallerLevel;
+}
+
+/*
  * TRUE when the primary token of a process is that of a sandbox: an AppContainer (lowbox) token or a restricted one.
  * The code of such a process is not run in other processes: its level and user do not say what it may reach.
  */
@@ -2819,6 +2846,14 @@ NtUserUnhookWindowsHookEx(HHOOK Hook)
     }
 
     ASSERT(Hook == UserHMGetHandle(HookObj));
+
+    /* A process of a lower level than the one that set the hook: as an invalid handle, the hook stays */
+    if (!IntHookMayUnhook(HookObj, PsGetCurrentThreadWin32Thread()))
+    {
+        EngSetLastError(ERROR_INVALID_HOOK_HANDLE);
+        UserDereferenceObject(HookObj);
+        goto Exit; // Return FALSE
+    }
 
     IntRemoveHook(HookObj);
 

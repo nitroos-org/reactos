@@ -1637,6 +1637,12 @@ static HRESULT uia_provider_get_special_prop_val(struct uia_provider *prov,
             break;
         }
 
+        if (!uia_safearray_is_vector(sa, sizeof(val), 1))
+        {
+            SafeArrayDestroy(sa);
+            break;
+        }
+
         hr = SafeArrayGetElement(sa, &lbound, &val);
         if (FAILED(hr))
         {
@@ -2462,6 +2468,55 @@ static ULONG WINAPI uia_nested_node_provider_Release(IWineUiaProvider *iface)
     return ref;
 }
 
+/*
+ * A nested node lives in another process, which can answer anything. Is v a value the property can have? VT_EMPTY is:
+ * the property is not supported.
+ */
+static BOOL uia_nested_node_prop_val_valid(const struct uia_prop_info *prop_info, VARIANT *v)
+{
+    if (V_VT(v) == VT_EMPTY)
+        return TRUE;
+
+    switch (prop_info->type)
+    {
+    case UIAutomationType_Int:
+    case UIAutomationType_Element: /* the LRESULT of a node */
+        return V_VT(v) == VT_I4;
+
+    case UIAutomationType_IntArray:
+        return V_VT(v) == (VT_I4 | VT_ARRAY) && uia_safearray_is_vector(V_ARRAY(v), sizeof(int), 0);
+
+    case UIAutomationType_Double:
+        return V_VT(v) == VT_R8;
+
+    case UIAutomationType_DoubleArray:
+        return V_VT(v) == (VT_R8 | VT_ARRAY) && uia_safearray_is_vector(V_ARRAY(v), sizeof(double), 0);
+
+    case UIAutomationType_Rect:
+        return V_VT(v) == (VT_R8 | VT_ARRAY) && uia_safearray_is_vector(V_ARRAY(v), sizeof(double), 4);
+
+    case UIAutomationType_Bool:
+        return V_VT(v) == VT_BOOL;
+
+    case UIAutomationType_String:
+        return V_VT(v) == VT_BSTR;
+
+    default:
+        return FALSE;
+    }
+}
+
+/* The node a nested node returned, as an LRESULT. Any other type is no node: TRUE only for one that can be used */
+static BOOL uia_nested_node_is_lresult(VARIANT *v)
+{
+    if (V_VT(v) == VT_I4)
+        return TRUE;
+
+    WARN("Invalid vt %d for a node\n", V_VT(v));
+    VariantClear(v);
+    return FALSE;
+}
+
 static HRESULT WINAPI uia_nested_node_provider_get_prop_val(IWineUiaProvider *iface,
         const struct uia_prop_info *prop_info, VARIANT *ret_val)
 {
@@ -2478,9 +2533,20 @@ static HRESULT WINAPI uia_nested_node_provider_get_prop_val(IWineUiaProvider *if
         return E_NOTIMPL;
     }
 
+    VariantInit(&v);
     hr = IWineUiaNode_get_prop_val(prov->nested_node, prop_info->guid, &v);
     if (FAILED(hr))
         return hr;
+
+    if (!uia_nested_node_prop_val_valid(prop_info, &v))
+    {
+        WARN("Invalid vt %d for property %d\n", V_VT(&v), prop_info->prop_id);
+        VariantClear(&v);
+        return S_OK;
+    }
+
+    if (V_VT(&v) == VT_EMPTY)
+        return S_OK;
 
     switch (prop_info->type)
     {
@@ -2534,7 +2600,7 @@ static HRESULT WINAPI uia_nested_node_provider_navigate(IWineUiaProvider *iface,
 
     VariantInit(out_val);
     hr = get_navigate_from_node_provider(prov->nested_node, 0, nav_dir, &v);
-    if (FAILED(hr) || V_VT(&v) == VT_EMPTY)
+    if (FAILED(hr) || V_VT(&v) == VT_EMPTY || !uia_nested_node_is_lresult(&v))
         return hr;
 
     hr = uia_node_from_lresult((LRESULT)V_I4(&v), &node, 0);
@@ -2558,7 +2624,7 @@ static HRESULT WINAPI uia_nested_node_provider_get_focus(IWineUiaProvider *iface
 
     VariantInit(out_val);
     hr = get_focus_from_node_provider(prov->nested_node, 0, 0, &v);
-    if (FAILED(hr) || V_VT(&v) == VT_EMPTY)
+    if (FAILED(hr) || V_VT(&v) == VT_EMPTY || !uia_nested_node_is_lresult(&v))
         return hr;
 
     if (flags & PROV_METHOD_FLAG_RETURN_NODE_LRES)
@@ -2616,7 +2682,7 @@ static HRESULT WINAPI uia_nested_node_provider_create_node_from_prov(IWineUiaPro
 
     VariantInit(ret_val);
     hr = create_node_from_node_provider(prov->nested_node, 0, 0, &v);
-    if (FAILED(hr) || V_VT(&v) == VT_EMPTY)
+    if (FAILED(hr) || V_VT(&v) == VT_EMPTY || !uia_nested_node_is_lresult(&v))
         return hr;
 
     if (flags & PROV_METHOD_FLAG_RETURN_NODE_LRES)

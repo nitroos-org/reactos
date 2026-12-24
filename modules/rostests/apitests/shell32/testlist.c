@@ -24,6 +24,7 @@ extern void func_CUserNotification(void);
 extern void func_DragDrop(void);
 extern void func_DriveTools(void);
 extern void func_ExtractIconEx(void);
+extern void func_FileDataObject(void);
 extern void func_FindExecutable(void);
 extern void func_FormerStubs(void);
 extern void func_GetDisplayNameOf(void);
@@ -135,6 +136,7 @@ const struct test winetest_testlist[] =
     { "DragDrop", func_DragDrop },
     { "DriveTools", func_DriveTools },
     { "ExtractIconEx", func_ExtractIconEx },
+    { "FileDataObject", func_FileDataObject },
     { "FindExecutable", func_FindExecutable },
     { "FormerStubs", func_FormerStubs },
     { "GetDisplayNameOf", func_GetDisplayNameOf },
