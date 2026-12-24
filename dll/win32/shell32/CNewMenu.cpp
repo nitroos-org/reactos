@@ -684,6 +684,10 @@ CNewMenu::InvokeCommand(LPCMINVOKECOMMANDINFO lpici)
 {
     HRESULT hr = E_FAIL;
 
+    /* A string is not an offset; no verb names are known for this menu */
+    if (IsStringVerb(*lpici))
+        return hr;
+
     if (m_idCmdFirst + LOWORD(lpici->lpVerb) == m_idCmdFolder)
     {
         hr = CreateNewFolder(lpici);

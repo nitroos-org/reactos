@@ -8,6 +8,7 @@ extern void func_AssocCreateElement(void);
 extern void func_Control_RunDLLW(void);
 extern void func_Control_RunDLLActCtx(void);
 extern void func_CFSFolder(void);
+extern void func_CDefViewBckgrndMenu(void);
 extern void func_CFolderItems(void);
 extern void func_CFontsFolder(void);
 extern void func_CheckEscapes(void);
@@ -120,6 +121,7 @@ const struct test winetest_testlist[] =
     { "Control_RunDLLW", func_Control_RunDLLW },
     { "Control_RunDLLActCtx", func_Control_RunDLLActCtx },
     { "CFSFolder", func_CFSFolder },
+    { "CDefViewBckgrndMenu", func_CDefViewBckgrndMenu },
     { "CFolderItems", func_CFolderItems },
     { "CFontsFolder", func_CFontsFolder },
     { "CheckEscapes", func_CheckEscapes },
