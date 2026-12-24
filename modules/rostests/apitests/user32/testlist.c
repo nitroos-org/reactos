@@ -178,6 +178,7 @@ extern void func_OwnedWindowThreadExit(void);
 extern void func_NcPaintLayered(void);
 extern void func_SetWindowPosFlags(void);
 extern void func_ClientAreaShift(void);
+extern void func_MinimizeWindowPos(void);
 extern void func_SetParentCrossProcess(void);
 extern void func_SetParentKillOrder(void);
 extern void func_SetParentLoop(void);
@@ -558,6 +559,7 @@ const struct test winetest_testlist[] =
     { "NcPaintLayered", func_NcPaintLayered },
     { "SetWindowPosFlags", func_SetWindowPosFlags },
     { "ClientAreaShift", func_ClientAreaShift },
+    { "MinimizeWindowPos", func_MinimizeWindowPos },
     { "SetParentCrossProcess", func_SetParentCrossProcess },
     { "SetParentKillOrder", func_SetParentKillOrder },
     { "SetParentLoop", func_SetParentLoop },
