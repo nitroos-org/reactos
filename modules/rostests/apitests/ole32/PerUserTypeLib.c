@@ -38,6 +38,9 @@ LONG WINAPI RegOverridePredefKey(HKEY Key, HKEY NewKey);
 #define CLSID_USER_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F05}"
 #define CLSID_MACH_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F06}"
 #define ITF_USER_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F07}"
+#define ITF_VIEW_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F09}"
+/* The registry view a program of this kind does not read by itself */
+#define OTHER_VIEW (sizeof(void *) == 8 ? KEY_WOW64_32KEY : KEY_WOW64_64KEY)
 #define EXTENSION L".rosapitestpul"
 #define PROGID_USER L"ReactOSApiTest.PerUserTypeLib.User"
 #define PROGID_MACH L"ReactOSApiTest.PerUserTypeLib.Machine"
@@ -58,6 +61,7 @@ static const GUID CLSID_User = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c,
 static const GUID CLSID_Mach = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x06 } };
 static const GUID IID_ItfUser = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x07 } };
 static const GUID IID_ItfNobody = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x08 } };
+static const GUID IID_ItfView = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x09 } };
 static const GUID CLSID_Automation = { 0x00020424, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } };
 
 #define ACCOUNT L"ApiTestPul"
@@ -112,7 +116,7 @@ static HRESULT AddInterface(ICreateTypeLib2 *Create, const WCHAR *Name, const GU
 }
 
 static HRESULT MakeTypeLib(const WCHAR *Path, const GUID *Lib, const WCHAR *Doc, const GUID *Interface,
-                           const GUID *Second)
+                           const GUID *Second, const GUID *Third)
 {
     ICreateTypeLib2 *Create;
     HRESULT hr;
@@ -129,6 +133,8 @@ static HRESULT MakeTypeLib(const WCHAR *Path, const GUID *Lib, const WCHAR *Doc,
         hr = AddInterface(Create, L"IPerUserTypeLib", Interface);
     if (SUCCEEDED(hr) && Second)
         hr = AddInterface(Create, L"IPerUserTypeLibTwo", Second);
+    if (SUCCEEDED(hr) && Third)
+        hr = AddInterface(Create, L"IPerUserTypeLibThree", Third);
     if (SUCCEEDED(hr))
         hr = ICreateTypeLib2_SaveAllChanges(Create);
     ICreateTypeLib2_Release(Create);
@@ -156,6 +162,44 @@ static void DeleteTree(HKEY Root, const WCHAR *Path)
 
     wsprintfW(Full, L"%s%s", CLASSES, Path);
     SHDeleteKeyW(Root, Full);
+}
+
+/* The machine's Interface key of one interface, in the other view only */
+static LONG RegisterOtherView(void)
+{
+    const WCHAR *Value = LIB_ITF_STRING;
+    HKEY Key;
+    LONG Error;
+
+    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, CLASSES L"Interface\\" ITF_VIEW_STRING L"\\TypeLib", 0, NULL, 0,
+                            KEY_SET_VALUE | OTHER_VIEW, NULL, &Key, NULL);
+    if (Error)
+        return Error;
+    Error = RegSetValueExW(Key, NULL, 0, REG_SZ, (const BYTE *)Value, (lstrlenW(Value) + 1) * sizeof(WCHAR));
+    if (!Error)
+        Error = RegSetValueExW(Key, L"Version", 0, REG_SZ, (const BYTE *)L"1.0", sizeof(L"1.0"));
+    RegCloseKey(Key);
+    return Error;
+}
+
+static void UnregisterOtherView(void)
+{
+    RegDeleteKeyExW(HKEY_LOCAL_MACHINE, CLASSES L"Interface\\" ITF_VIEW_STRING L"\\TypeLib", OTHER_VIEW, 0);
+    RegDeleteKeyExW(HKEY_LOCAL_MACHINE, CLASSES L"Interface\\" ITF_VIEW_STRING, OTHER_VIEW, 0);
+}
+
+static HRESULT StubResult(IPSFactoryBuffer *Factory, const GUID *Iid)
+{
+    IRpcStubBuffer *Stub = NULL;
+    HRESULT hr;
+
+    hr = IPSFactoryBuffer_CreateStub(Factory, Iid, &Server, &Stub);
+    if (Stub)
+    {
+        IRpcStubBuffer_Disconnect(Stub);
+        IRpcStubBuffer_Release(Stub);
+    }
+    return hr;
 }
 
 static void Unregister(HKEY Root)
@@ -282,17 +326,21 @@ static void DeleteAccount(void)
 
 /*
  * A lookup keeps no key open. The interface that nobody has and the library that is registered nowhere are looked for
- * in both registry views.
+ * in both registry views. The other view stays usable: an interface registered only there gives the same answer after
+ * the lookups as before them.
  */
 static void TestLookupHandles(IPSFactoryBuffer *Factory)
 {
     IRpcStubBuffer *Stub;
+    IUnknown *Object = NULL;
     DWORD Before = 0, After = 0, Round, i;
     BSTR Path;
-    HRESULT hr;
+    HRESULT hr, OtherView;
 
     if (!Factory)
         return;
+    OtherView = StubResult(Factory, &IID_ItfView);
+    ok(OtherView == S_OK, "the interface of the other view: %lx\n", OtherView);
     /* The first round fills whatever a process keeps once */
     for (Round = 0; Round < 2; Round++)
     {
@@ -319,6 +367,13 @@ static void TestLookupHandles(IPSFactoryBuffer *Factory)
         GetProcessHandleCount(GetCurrentProcess(), &After);
     }
     ok(After < Before + 50, "%lu handles before 500 lookups, %lu after\n", Before, After);
+
+    hr = StubResult(Factory, &IID_ItfView);
+    ok(hr == OtherView, "the interface of the other view: %lx before the lookups, %lx after\n", OtherView, hr);
+    hr = CoGetClassObject(&CLSID_Automation, CLSCTX_INPROC_SERVER, NULL, &IID_IUnknown, (void **)&Object);
+    ok(hr == S_OK, "a class lookup after them returned %lx\n", hr);
+    if (hr == S_OK)
+        IUnknown_Release(Object);
 }
 
 static void TestOtherUser(IPSFactoryBuffer *Factory)
@@ -389,15 +444,16 @@ START_TEST(PerUserTypeLib)
     ok(hr == S_OK, "CoInitializeEx returned %lx\n", hr);
     Unregister(HKEY_CURRENT_USER);
     Unregister(HKEY_LOCAL_MACHINE);
+    UnregisterOtherView();
 
-    ok(MakeTypeLib(g_UserTlb, &LIB_Both, L"user", NULL, NULL) == S_OK, "no user library\n");
-    ok(MakeTypeLib(g_MachTlb, &LIB_Both, L"machine", NULL, NULL) == S_OK, "no machine library\n");
-    ok(MakeTypeLib(g_ItfTlb, &LIB_Itf, L"itf", &IID_Itf, &IID_ItfUser) == S_OK, "no interface library\n");
+    ok(MakeTypeLib(g_UserTlb, &LIB_Both, L"user", NULL, NULL, NULL) == S_OK, "no user library\n");
+    ok(MakeTypeLib(g_MachTlb, &LIB_Both, L"machine", NULL, NULL, NULL) == S_OK, "no machine library\n");
+    ok(MakeTypeLib(g_ItfTlb, &LIB_Itf, L"itf", &IID_Itf, &IID_ItfUser, &IID_ItfView) == S_OK, "no interface library\n");
     File = CreateFileW(g_File, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     ok(File != INVALID_HANDLE_VALUE, "no file\n");
     CloseHandle(File);
 
-    if (!Register())
+    if (!Register() || RegisterOtherView())
     {
         skip("cannot register for the machine\n");
         goto Cleanup;
@@ -444,6 +500,7 @@ Cleanup:
         IPSFactoryBuffer_Release(Factory);
     Unregister(HKEY_CURRENT_USER);
     Unregister(HKEY_LOCAL_MACHINE);
+    UnregisterOtherView();
     DeleteFileW(g_UserTlb);
     DeleteFileW(g_MachTlb);
     DeleteFileW(g_ItfTlb);
