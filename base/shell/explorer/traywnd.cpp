@@ -2625,6 +2625,8 @@ ChangePos:
         else
             Size.cx += OldClient.cx - rcClient.right;
 
+        /* Should the monitor be gone, the one nearest to where the task bar is gets used */
+        rcScreen = rcWindow;
         GetScreenRect(m_Monitor, &rcScreen);
         GetTrayRectFromScreenRect(m_Position, &rcScreen, &Size, &m_TrayRects[m_Position]);
         CheckTrayWndPosition();

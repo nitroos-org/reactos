@@ -189,7 +189,8 @@ LRESULT CTrayClockWnd::OnThemeChanged()
 
     if (clockTheme)
     {
-        GetThemeFont(clockTheme, NULL, CLP_TIME, 0, TMT_FONT, &clockFont);
+        if (FAILED(GetThemeFont(clockTheme, NULL, CLP_TIME, 0, TMT_FONT, &clockFont)))
+            GetObjectW(GetStockObject(DEFAULT_GUI_FONT), sizeof(clockFont), &clockFont);
 
         hFont = CreateFontIndirectW(&clockFont);
 
