@@ -774,8 +774,8 @@ UserClientShutdown(IN PCSR_PROCESS CsrProcess,
      */
 
     /*
-     * Do not kill system processes when a user is logging off. Programs of
-     * other logons in the user's session are not marked and end with it.
+     * Do not kill services when a user is logging off from their session. In
+     * a user session no process is marked, and all end with it.
      */
     if ((Flags & EWX_SHUTDOWN) == EWX_LOGOFF &&
         (CsrProcess->ShutdownFlags & (SHUTDOWN_OTHERCONTEXT | SHUTDOWN_SYSTEMCONTEXT)))
