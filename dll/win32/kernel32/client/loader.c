@@ -600,7 +600,7 @@ GetProcAddress(HMODULE hModule, LPCSTR lpProcName)
     if (fnExp == hMapped)
     {
         /* Set correct error code */
-        if (HIWORD(lpProcName) != 0)
+        if (ProcNamePtr)
             BaseSetLastNTError(STATUS_ENTRYPOINT_NOT_FOUND);
         else
             BaseSetLastNTError(STATUS_ORDINAL_NOT_FOUND);

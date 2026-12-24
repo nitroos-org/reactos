@@ -27,7 +27,7 @@ LPSTR
 WINAPI
 CharLowerA(LPSTR str)
 {
-    if (!HIWORD(str))
+    if (IS_INTRESOURCE(str))
     {
         char ch = LOWORD(str);
         CharLowerBuffA( &ch, 1 );
@@ -91,7 +91,7 @@ LPWSTR
 WINAPI
 CharLowerW(LPWSTR x)
 {
-    if (HIWORD(x)) return strlwrW(x);
+    if (!IS_INTRESOURCE(x)) return strlwrW(x);
     else return (LPWSTR)((UINT_PTR)tolowerW(LOWORD(x)));
 }
 
@@ -302,7 +302,7 @@ CharToOemW(LPCWSTR s, LPSTR d)
  */
 LPSTR WINAPI CharUpperA(LPSTR str)
 {
-    if (!HIWORD(str))
+    if (IS_INTRESOURCE(str))
     {
         char ch = LOWORD(str);
         CharUpperBuffA( &ch, 1 );
@@ -366,7 +366,7 @@ LPWSTR
 WINAPI
 CharUpperW(LPWSTR x)
 {
-    if (HIWORD(x)) return struprW(x);
+    if (!IS_INTRESOURCE(x)) return struprW(x);
     else return (LPWSTR)((UINT_PTR)toupperW(LOWORD(x)));
 }
 

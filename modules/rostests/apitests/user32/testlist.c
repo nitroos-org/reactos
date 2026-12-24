@@ -150,6 +150,7 @@ extern void func_GetWindowPlacement(void);
 extern void func_GuiThreadStart(void);
 extern void func_GW_ENABLEDPOPUP(void);
 extern void func_Handle32(void);
+extern void func_HighStringAddress(void);
 extern void func_HandleQuota(void);
 extern void func_HandleQuotaChild(void);
 extern void func_UserHandleTable(void);
@@ -533,6 +534,7 @@ const struct test winetest_testlist[] =
     { "GuiThreadStart", func_GuiThreadStart },
     { "GW_ENABLEDPOPUP", func_GW_ENABLEDPOPUP },
     { "Handle32", func_Handle32 },
+    { "HighStringAddress", func_HighStringAddress },
     { "HandleQuota", func_HandleQuota },
     { "HandleQuotaChild", func_HandleQuotaChild },
     { "UserHandleTable", func_UserHandleTable },

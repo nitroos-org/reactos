@@ -13,3 +13,6 @@
 NORMAL_FRAMECAPTIONMIN BITMAP "bmp1.bmp"
 NORMAL_FRAMECAPTIONMIN_BMP BITMAP "bmp1.bmp"
 NORMAL_FRAMECAPTION_BMP BITMAP "bmp1.bmp"
+
+/* a resource type with a name, for LdrResourceNameAddress */
+1 HIGHADDRESSTYPE { "data" }
