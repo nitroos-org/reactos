@@ -694,12 +694,14 @@ struct lrpc_caller_token
   HANDLE token;         /* the caller's thread token, NULL if it had none */
   BOOL anonymous;       /* the caller impersonated the anonymous token (which cannot be opened) */
   DWORD restore_error;  /* ERROR_SUCCESS, or why the caller's token could not be put back */
+  RpcConnection_np *npc; /* the connection being opened */
 };
 
 /*
- * Puts the caller's thread token back. If that cannot be done, the thread is left on the anonymous token, never on the
- * account of the credentials, and restore_error makes the open fail. Runs on every way out of the open, an exception
- * included.
+ * Puts the caller's thread token back and closes the saved handle. If the token cannot be put back, the thread is left
+ * on the anonymous token, never on the account of the credentials, the pipe opened as that account is closed, and
+ * restore_error makes the open fail. Runs on every way out of the open, an exception included, so nothing of this is
+ * left to code after the open.
  */
 static void CALLBACK rpcrt4_ncalrpc_restore_caller(BOOL normal, void *arg)
 {
@@ -710,12 +712,24 @@ static void CALLBACK rpcrt4_ncalrpc_restore_caller(BOOL normal, void *arg)
     restored = ImpersonateAnonymousToken(GetCurrentThread());
   else
     restored = SetThreadToken(NULL, caller->token) || SetThreadToken(NULL, caller->token);
-  if (restored) return;
-  caller->restore_error = GetLastError();
-  if (caller->restore_error == ERROR_SUCCESS) caller->restore_error = ERROR_ACCESS_DENIED;
-  ERR("the caller's thread token could not be put back: %lu\n", caller->restore_error);
-  if (!ImpersonateAnonymousToken(GetCurrentThread()))
-    ERR("the thread could not be left anonymous either: %lu\n", GetLastError());
+  if (!restored)
+  {
+    caller->restore_error = GetLastError();
+    if (caller->restore_error == ERROR_SUCCESS) caller->restore_error = ERROR_ACCESS_DENIED;
+    ERR("the caller's thread token could not be put back: %lu\n", caller->restore_error);
+    if (!ImpersonateAnonymousToken(GetCurrentThread()))
+      ERR("the thread could not be left anonymous either: %lu\n", GetLastError());
+    if (caller->npc->pipe)
+    {
+      CloseHandle(caller->npc->pipe);
+      caller->npc->pipe = NULL;
+    }
+  }
+  if (caller->token)
+  {
+    CloseHandle(caller->token);
+    caller->token = NULL;
+  }
 }
 
 /*
@@ -726,8 +740,7 @@ static void CALLBACK rpcrt4_ncalrpc_restore_caller(BOOL normal, void *arg)
  */
 static RPC_STATUS rpcrt4_ncalrpc_open_as(RpcConnection *Connection, LPCSTR pname, HANDLE token)
 {
-  RpcConnection_np *npc = (RpcConnection_np *) Connection;
-  struct lrpc_caller_token caller = { NULL, FALSE, ERROR_SUCCESS };
+  struct lrpc_caller_token caller = { NULL, FALSE, ERROR_SUCCESS, (RpcConnection_np *) Connection };
   RPC_STATUS r = ERROR_ACCESS_DENIED;
   DWORD error;
 
@@ -758,16 +771,9 @@ static RPC_STATUS rpcrt4_ncalrpc_open_as(RpcConnection *Connection, LPCSTR pname
   }
   __FINALLY_CTX(rpcrt4_ncalrpc_restore_caller, &caller)
 
-  if (caller.token) CloseHandle(caller.token);
+  /* the finally closed the saved token, and the pipe if the caller's token could not be put back */
   if (caller.restore_error != ERROR_SUCCESS)
-  {
-    if (npc->pipe)
-    {
-      CloseHandle(npc->pipe);
-      npc->pipe = NULL;
-    }
     return caller.restore_error;
-  }
   return r;
 }
 

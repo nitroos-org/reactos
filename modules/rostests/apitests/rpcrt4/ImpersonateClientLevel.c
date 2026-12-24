@@ -16,7 +16,8 @@
  *              - the same over ncalrpc: anonymous gives ERROR_CANT_OPEN_ANONYMOUS, identify and impersonate that
  *                account at their level, in a token of a network logon (medium integrity, NETWORK and a logon SID, no
  *                INTERACTIVE); a wrong password fails RpcBindingSetAuthInfoEx with ERROR_ACCESS_DENIED (connect
- *                level); the caller's thread token is the same after such a call (the client's contract, not
+ *                level), and the binding keeps its earlier QOS and credentials (the client's contract, not
+ *                measured); the caller's thread token is the same after such a call (the client's contract, not
  *                measured);
  *              - delegate with those explicit credentials, connect and privacy level: the call fails before the
  *                server routine, RPC_S_SEC_PKG_ERROR over ncacn_np and ncacn_ip_tcp, ERROR_ACCESS_DENIED over ncalrpc;
@@ -354,13 +355,16 @@ static void test_lrpc_explicit(const char *lrpc_endpoint)
 }
 
 /* a wrong password over ncalrpc: RpcBindingSetAuthInfoEx fails with ERROR_ACCESS_DENIED (measured at the connect
- * level; one failed logon of the account) */
+ * level; one failed logon of the account). The binding was set before to the caller's own credentials with the QOS
+ * identify; the failed set asks for impersonate. A call made anyway still runs with the earlier QOS and credentials:
+ * the server gets the caller at the identification level (the client's contract, not a Windows measurement). */
 static void test_lrpc_wrong_password(const char *lrpc_endpoint, const SEC_WINNT_AUTH_IDENTITY_A *right)
 {
     SEC_WINNT_AUTH_IDENTITY_A id = *right;
     RPC_CSTR string = NULL;
     RPC_BINDING_HANDLE binding = NULL;
     RPC_SECURITY_QOS qos;
+    RPC_MESSAGE msg;
     RPC_STATUS status;
 
     id.Password = (unsigned char *)"Wrong#Level1pw";
@@ -378,9 +382,34 @@ static void test_lrpc_wrong_password(const char *lrpc_endpoint, const SEC_WINNT_
     qos.Version = RPC_C_SECURITY_QOS_VERSION;
     qos.Capabilities = RPC_C_QOS_CAPABILITIES_DEFAULT;
     qos.IdentityTracking = RPC_C_QOS_IDENTITY_STATIC;
+    qos.ImpersonationType = RPC_C_IMP_LEVEL_IDENTIFY;
+    status = RpcBindingSetAuthInfoExA(binding, NULL, RPC_C_AUTHN_LEVEL_CONNECT, RPC_C_AUTHN_WINNT, NULL, 0, &qos);
+    ok(status == RPC_S_OK, "ncalrpc own credentials, identify: RpcBindingSetAuthInfoEx %ld\n", status);
     qos.ImpersonationType = RPC_C_IMP_LEVEL_IMPERSONATE;
     status = RpcBindingSetAuthInfoExA(binding, NULL, RPC_C_AUTHN_LEVEL_CONNECT, RPC_C_AUTHN_WINNT, &id, 0, &qos);
     ok(status == ERROR_ACCESS_DENIED, "ncalrpc wrong password: RpcBindingSetAuthInfoEx %ld\n", status);
+
+    g_imp_status = -1;
+    memset(&msg, 0, sizeof(msg));
+    msg.Handle = binding;
+    msg.RpcInterfaceInformation = &client_if;
+    msg.DataRepresentation = 0x10;
+    msg.BufferLength = 4;
+    status = I_RpcGetBuffer(&msg);
+    if (status == RPC_S_OK)
+    {
+        memset(msg.Buffer, 0, 4);
+        status = I_RpcSendReceive(&msg);
+        I_RpcFreeBuffer(&msg);
+    }
+    ok(status == RPC_S_OK, "ncalrpc after the failed set: call status %ld\n", status);
+    if (status == RPC_S_OK)
+    {
+        ok(g_token_error == 0, "ncalrpc after the failed set: OpenThreadToken error %lu\n", g_token_error);
+        ok(g_level == SecurityIdentification, "ncalrpc after the failed set: level %lu, expected the earlier QOS's %u\n",
+           g_level, SecurityIdentification);
+        ok(g_same_user == 0, "ncalrpc after the failed set: the server got the account of the failed credentials\n");
+    }
     RpcBindingFree(&binding);
 }
 
