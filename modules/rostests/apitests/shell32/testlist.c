@@ -56,6 +56,7 @@ extern void func_RealShellExecuteEx(void);
 extern void func_RegenerateUserEnvironment(void);
 extern void func_SHAppBarMessage(void);
 extern void func_SHChangeNotify(void);
+extern void func_SHChangeNotifyServer(void);
 extern void func_SHCreateDataObject(void);
 extern void func_SHCreateSessionKey(void);
 extern void func_SHCreateFileDataObject(void);
@@ -165,6 +166,7 @@ const struct test winetest_testlist[] =
     { "RegenerateUserEnvironment", func_RegenerateUserEnvironment },
     { "SHAppBarMessage", func_SHAppBarMessage },
     { "SHChangeNotify", func_SHChangeNotify },
+    { "SHChangeNotifyServer", func_SHChangeNotifyServer },
     { "SHCreateDataObject", func_SHCreateDataObject },
     { "SHCreateSessionKey", func_SHCreateSessionKey },
     { "SHCreateFileDataObject", func_SHCreateFileDataObject },
