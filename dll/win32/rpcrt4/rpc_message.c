@@ -2243,24 +2243,36 @@ fail:
  *
  * NOTES
  *  The buffer must have been allocated with I_RpcGetBuffer().
+ *  A call that fails releases the buffer, the connection and the reference to the binding, and leaves the message
+ *  without them: the caller need not call I_RpcFreeBuffer() then, and if it does, there is nothing left to release.
  *
  * SEE ALSO
  *  I_RpcGetBuffer(), I_RpcSend(), I_RpcReceive().
  */
 RPC_STATUS WINAPI I_RpcSendReceive(PRPC_MESSAGE pMsg)
 {
+  RpcBinding *bind = pMsg->Handle;
   RPC_STATUS status;
   void *original_buffer;
 
   TRACE("(%p)\n", pMsg);
+
+  /* not a message of I_RpcGetBuffer: nothing in it is taken */
+  if (!bind || bind->server || !pMsg->ReservedForRuntime) return RPC_S_INVALID_BINDING;
 
   original_buffer = pMsg->Buffer;
   status = I_RpcSend(pMsg);
   if (status == RPC_S_OK)
     status = I_RpcReceive(pMsg);
   /* free the buffer replaced by a new buffer in I_RpcReceive */
-  if (status == RPC_S_OK)
+  if (status == RPC_S_OK || pMsg->Buffer != original_buffer)
     I_RpcFree(original_buffer);
+  if (status != RPC_S_OK)
+  {
+    /* the buffer, and after a fault that leaves the connection usable also that and the reference to the binding */
+    I_RpcFreeBuffer(pMsg);
+    pMsg->Buffer = NULL;
+  }
   return status;
 }
 
