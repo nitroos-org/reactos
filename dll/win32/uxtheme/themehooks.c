@@ -221,7 +221,9 @@ static void ThemeFreeWndData(HWND hWnd, PWND_DATA pwndData)
     HeapFree(GetProcessHeap(), 0, pwndData);
 }
 
-void ThemeDestroyWndData(HWND hWnd)
+/* ResetRegion is FALSE once the window has handled WM_NCDESTROY: SetWindowRgn would send it
+   position messages after it freed what it needs to handle them, and the region goes with the window */
+static void ThemeDestroyWndData(HWND hWnd, BOOL ResetRegion)
 {
     PWND_DATA pwndData;
     DWORD ProcessId;
@@ -239,7 +241,7 @@ void ThemeDestroyWndData(HWND hWnd)
         return;
     }
 
-    if(pwndData->HasThemeRgn)
+    if(ResetRegion && pwndData->HasThemeRgn)
     {
         g_user32ApiHook.SetWindowRgn(hWnd, 0, TRUE);
     }
@@ -317,7 +319,7 @@ HTHEME GetNCScrollbarTheme(HWND hWnd, DWORD style)
 
 static BOOL CALLBACK ThemeCleanupChildWndContext (HWND hWnd, LPARAM msg)
 {
-    ThemeDestroyWndData(hWnd);
+    ThemeDestroyWndData(hWnd, TRUE);
     return TRUE;
 }
 
@@ -329,7 +331,7 @@ static BOOL CALLBACK ThemeCleanupWndContext(HWND hWnd, LPARAM msg)
     }
     else
     {
-        ThemeDestroyWndData(hWnd);
+        ThemeDestroyWndData(hWnd, TRUE);
         EnumChildWindows (hWnd, ThemeCleanupChildWndContext, 0);
     }
 
@@ -599,7 +601,7 @@ ThemePostWindowProcWork(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, ULONG
         }
         case WM_NCDESTROY:
         {
-            ThemeDestroyWndData(hWnd);
+            ThemeDestroyWndData(hWnd, FALSE);
             return 0;
         }
     }
