@@ -9,6 +9,11 @@
  * point (30,24) with a scale of 2 is 40,28-80,68 (41 pixels across), around (20,16) with a scale of 3 it is 30,18-90,78 (61 across),
  * with y flipped (viewport -3, origin 0,100) 30,22-90,82, with x flipped (origin 120,0) 30,18-90,78, with both 30,22-90,82. The pen has
  * the width 0: a pen of the width 1 is as wide as the scale on the device.
+ *
+ * A counter-clockwise sweep of 90 degrees from 0 is a quarter of that circle in every one of the mappings, also with one axis flipped
+ * (measured on Windows 10, both graphics modes): the extent of the quarter is 60,28-80,48 for the scale 2, 60,18-90,48 for the scale
+ * 3, 60,52-90,82 with y flipped, 30,18-60,48 with x flipped and 30,52-60,82 with both, and the current position afterwards is the end
+ * point of the arc in logical coordinates.
  */
 
 #include "precomp.h"
@@ -43,13 +48,15 @@ START_TEST(AngleArcScaled)
         int sx, sy, ox, oy;      /* viewport extents and origin; the window extents are 1,1 */
         int cx, cy;              /* the logical centre */
         RECT ext;                /* the measured extent */
+        RECT ext90;              /* the measured extent of the sweep of 90 degrees */
+        int px, py;              /* the current position after it */
     } Maps[] =
     {
-        { 2,  2,   0,   0, 30, 24, { 40, 28, 80, 68 } },
-        { 3,  3,   0,   0, 20, 16, { 30, 18, 90, 78 } },
-        { 3, -3,   0, 100, 20, 16, { 30, 22, 90, 82 } },
-        { -3, 3, 120,   0, 20, 16, { 30, 18, 90, 78 } },
-        { -3, -3, 120, 100, 20, 16, { 30, 22, 90, 82 } },
+        { 2,  2,   0,   0, 30, 24, { 40, 28, 80, 68 }, { 60, 28, 80, 48 }, 30, 14 },
+        { 3,  3,   0,   0, 20, 16, { 30, 18, 90, 78 }, { 60, 18, 90, 48 }, 20, 6 },
+        { 3, -3,   0, 100, 20, 16, { 30, 22, 90, 82 }, { 60, 52, 90, 82 }, 20, 6 },
+        { -3, 3, 120,   0, 20, 16, { 30, 18, 90, 78 }, { 30, 18, 60, 48 }, 20, 6 },
+        { -3, -3, 120, 100, 20, 16, { 30, 22, 90, 82 }, { 30, 52, 60, 82 }, 20, 6 },
     };
     BITMAPINFO bmi;
     DWORD *bits = NULL;
@@ -97,6 +104,23 @@ START_TEST(AngleArcScaled)
             Scan(bits, &rc);
             ok(EqualRect(&rc, &Maps[i].ext), "mode %d map %d: extent %ld,%ld-%ld,%ld, expected %ld,%ld-%ld,%ld\n", Mode, i,
                rc.left, rc.top, rc.right, rc.bottom, Maps[i].ext.left, Maps[i].ext.top, Maps[i].ext.right, Maps[i].ext.bottom);
+
+            /* the quarter: a counter-clockwise sweep of 90 degrees */
+            {
+                POINT pt;
+
+                ZeroMemory(bits, BW * BH * sizeof(DWORD));
+                MoveToEx(hdc, Maps[i].cx, Maps[i].cy, NULL);
+                ok(AngleArc(hdc, Maps[i].cx, Maps[i].cy, 10, 0.0f, 90.0f), "AngleArc of 90 degrees failed\n");
+                GdiFlush();
+                Scan(bits, &rc);
+                ok(EqualRect(&rc, &Maps[i].ext90), "mode %d map %d: sweep 90: extent %ld,%ld-%ld,%ld, expected %ld,%ld-%ld,%ld\n",
+                   Mode, i, rc.left, rc.top, rc.right, rc.bottom, Maps[i].ext90.left, Maps[i].ext90.top, Maps[i].ext90.right,
+                   Maps[i].ext90.bottom);
+                GetCurrentPositionEx(hdc, &pt);
+                ok(pt.x == Maps[i].px && pt.y == Maps[i].py, "mode %d map %d: sweep 90: position %ld,%ld, expected %d,%d\n",
+                   Mode, i, pt.x, pt.y, Maps[i].px, Maps[i].py);
+            }
         }
     }
 
