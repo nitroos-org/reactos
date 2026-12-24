@@ -554,6 +554,36 @@ PspDbgIsExitReentryPort(
 #endif
 
 /*
+ * Reads what the exit of a thread needs from its TEB. The TEB is user memory: the process, or another one that
+ * holds it open, can take the access to the page away at any time. Then nothing is known: no stack is freed and
+ * no handle closed for this thread, both stay until the process ends.
+ * The values are the process's own. The free and the close they go to are checked as its own requests are.
+ */
+static
+DECLSPEC_NOINLINE
+VOID
+PspReadTebAtExit(
+    _In_ PTEB Teb,
+    _Out_ PBOOLEAN FreeStack,
+    _Out_ PVOID *DeallocationStack,
+    _Out_ PHANDLE DebugHandle)
+{
+    _SEH2_TRY
+    {
+        *FreeStack = (Teb->FreeStackOnTermination != 0);
+        *DeallocationStack = Teb->DeallocationStack;
+        *DebugHandle = Teb->DbgSsReserved[1];
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        *FreeStack = FALSE;
+        *DeallocationStack = NULL;
+        *DebugHandle = NULL;
+    }
+    _SEH2_END;
+}
+
+/*
  * FUNCTION: Terminates the current thread
  * See "Windows Internals" - Chapter 13, Page 50-53
  */
@@ -567,6 +597,8 @@ PspExitThread(IN NTSTATUS ExitStatus)
     PEPROCESS CurrentProcess;
     PETHREAD Thread, OtherThread, PreviousThread = NULL;
     PVOID DeallocationStack;
+    BOOLEAN FreeStack;
+    HANDLE DebugHandle;
     SIZE_T Dummy;
     BOOLEAN Last = FALSE;
     PTERMINATION_PORT TerminationPort, NextPort;
@@ -933,22 +965,21 @@ PspExitThread(IN NTSTATUS ExitStatus)
         /* Check if the thread is still alive */
         if (!Thread->DeadThread)
         {
+            PspReadTebAtExit(Teb, &FreeStack, &DeallocationStack, &DebugHandle);
+
 #if (NTDDI_VERSION < NTDDI_LONGHORN)
             /*
              * See Geoff's comment on FreeStackOnTermination here.
              * https://www.geoffchappell.com/studies/windows/km/ntoskrnl/inc/api/pebteb/teb/index.htm
              */
             /* Check if we need to free its stack */
-            if (Teb->FreeStackOnTermination)
+            if (FreeStack)
             {
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
                 FreeNativeStack = FALSE;
 #endif
-                /* Set the TEB's Deallocation Stack as the Base Address */
+                /* Free the Thread's Stack, the TEB's Deallocation Stack is the Base Address */
                 Dummy = 0;
-                DeallocationStack = Teb->DeallocationStack;
-
-                /* Free the Thread's Stack */
                 ZwFreeVirtualMemory(NtCurrentProcess(),
                                     &DeallocationStack,
                                     &Dummy,
@@ -973,15 +1004,6 @@ PspExitThread(IN NTSTATUS ExitStatus)
                  * The free is checked as the process's own NtFreeVirtualMemory is (private
                  * memory only, from the base of its allocation, never the PEB or a TEB).
                  */
-                _SEH2_TRY
-                {
-                    DeallocationStack = Teb->DeallocationStack;
-                }
-                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-                {
-                    DeallocationStack = NULL;
-                }
-                _SEH2_END;
                 if (DeallocationStack == Thread->CreationStackAllocation)
                 {
                     Dummy = 0;
@@ -993,8 +1015,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
             }
 #endif
             /* Free the debug handle */
-            if (Teb->DbgSsReserved[1]) ObCloseHandle(Teb->DbgSsReserved[1],
-                                                     UserMode);
+            if (DebugHandle) ObCloseHandle(DebugHandle, UserMode);
         }
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)

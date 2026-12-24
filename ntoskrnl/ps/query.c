@@ -205,6 +205,51 @@ PspDumpThreadInfoClassName(
 
 /**
  * @brief
+ * Copies the ideal processor of a thread to its TEB. The TEB is mapped in the
+ * thread's own process only, and it is user memory: its page may be
+ * inaccessible, which changes nothing for the caller.
+ **/
+static
+VOID
+PspWriteTebIdealProcessor(
+    _In_ PETHREAD Thread)
+{
+    PEPROCESS Process = Thread->ThreadsProcess;
+    BOOLEAN Attached = FALSE;
+    KAPC_STATE ApcState;
+    PTEB Teb;
+
+    /* A thread deletes its TEB only after its rundown protection is released */
+    if (!ExAcquireRundownProtection(&Thread->RundownProtect))
+        return;
+
+    Teb = Thread->Tcb.Teb;
+    if (Teb)
+    {
+        if (PsGetCurrentProcess() != Process)
+        {
+            KeStackAttachProcess(&Process->Pcb, &ApcState);
+            Attached = TRUE;
+        }
+
+        _SEH2_TRY
+        {
+            Teb->IdealProcessor = Thread->Tcb.IdealProcessor;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            NOTHING;
+        }
+        _SEH2_END;
+
+        if (Attached) KeUnstackDetachProcess(&ApcState);
+    }
+
+    ExReleaseRundownProtection(&Thread->RundownProtect);
+}
+
+/**
+ * @brief
  * Returns whether a thread information class exists at the NT version
  * currently reported by the kernel. Vista and later classes are rejected
  * with STATUS_INVALID_INFO_CLASS below the version that introduced them, so
@@ -504,11 +549,7 @@ PspSetThreadInfoVista(
                 return Status;
 
             Status = KeSetIdealProcessorThread(&Thread->Tcb, (CCHAR)ProcNumber.Number);
-            if (Thread->Tcb.Teb && ExAcquireRundownProtection(&Thread->RundownProtect))
-            {
-                Thread->Tcb.Teb->IdealProcessor = Thread->Tcb.IdealProcessor;
-                ExReleaseRundownProtection(&Thread->RundownProtect);
-            }
+            PspWriteTebIdealProcessor(Thread);
             ObDereferenceObject(Thread);
             return Status;
         }
@@ -3901,16 +3942,8 @@ NtSetInformationThread(
             Status = KeSetIdealProcessorThread(&Thread->Tcb,
                                                (CCHAR)IdealProcessor);
 
-            /* Get the TEB and protect the thread */
-            Teb = Thread->Tcb.Teb;
-            if (Teb && ExAcquireRundownProtection(&Thread->RundownProtect))
-            {
-                /* Save the ideal processor */
-                Teb->IdealProcessor = Thread->Tcb.IdealProcessor;
-
-                /* Release rundown protection */
-                ExReleaseRundownProtection(&Thread->RundownProtect);
-            }
+            /* Save the ideal processor in the TEB */
+            PspWriteTebIdealProcessor(Thread);
 
             /* Dereference the thread */
             ObDereferenceObject(Thread);

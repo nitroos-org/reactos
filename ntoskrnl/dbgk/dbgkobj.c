@@ -1043,6 +1043,7 @@ NTAPI
 DbgkpMarkProcessPeb(IN PEPROCESS Process)
 {
     KAPC_STATE ApcState;
+    BOOLEAN BeingDebugged;
     PAGED_CODE();
     DBGKTRACE(DBGK_PROCESS_DEBUG, "Process: %p\n", Process);
 
@@ -1058,8 +1059,17 @@ DbgkpMarkProcessPeb(IN PEPROCESS Process)
         /* Acquire the debug port mutex */
         ExAcquireFastMutex(&DbgkpProcessDebugPortMutex);
 
-        /* Set the IsBeingDebugged member of the PEB */
-        Process->Peb->BeingDebugged = (Process->DebugPort) ? TRUE: FALSE;
+        /* Set the IsBeingDebugged member of the PEB, which is user memory: its page may be inaccessible */
+        BeingDebugged = (Process->DebugPort) ? TRUE : FALSE;
+        _SEH2_TRY
+        {
+            Process->Peb->BeingDebugged = BeingDebugged;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            NOTHING;
+        }
+        _SEH2_END;
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
         /* And of the PEB32 the 32-bit code of a WoW64 process reads: the
@@ -1068,7 +1078,7 @@ DbgkpMarkProcessPeb(IN PEPROCESS Process)
         {
             _SEH2_TRY
             {
-                ((PEB32 *)Process->Wow64Process->Peb)->BeingDebugged = Process->Peb->BeingDebugged;
+                ((PEB32 *)Process->Wow64Process->Peb)->BeingDebugged = BeingDebugged;
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
