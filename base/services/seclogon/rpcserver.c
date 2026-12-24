@@ -291,16 +291,6 @@ SeclCreateProcessWithLogonW(
         pResponse->dwLogonSidLength = 0;
     }
 
-    hTargetProcessHandle = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_INFORMATION,
-                                       FALSE,
-                                       pRequest->dwProcessId);
-    if (hTargetProcessHandle == NULL)
-    {
-        dwError = GetLastError();
-        WARN("OpenProcess() failed with Error %lu\n", dwError);
-        goto done;
-    }
-
     /*
      * The program runs in the caller's session, as runas does on Windows (on the caller's desktop). The
      * session is the one of the calling process, never anything the request or the caller's token says;
@@ -312,6 +302,17 @@ SeclCreateProcessWithLogonW(
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &OwnSessionId))
         OwnSessionId = 0;
     bOtherSession = (CallerSessionId != OwnSessionId);
+
+    /* Only now is it known that the request names the calling process, not another one */
+    hTargetProcessHandle = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_INFORMATION,
+                                       FALSE,
+                                       pRequest->dwProcessId);
+    if (hTargetProcessHandle == NULL)
+    {
+        dwError = GetLastError();
+        WARN("OpenProcess() failed with Error %lu\n", dwError);
+        goto done;
+    }
 
     /* An environment block from the caller ends inside its size */
     if (pRequest->Environment != NULL &&
