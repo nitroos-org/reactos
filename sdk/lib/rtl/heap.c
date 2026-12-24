@@ -4264,11 +4264,36 @@ RtlpFollowsPreviousEntry(PHEAP_SEGMENT Segment, PHEAP_ENTRY Entry)
     return Previous->Size == Entry->PreviousSize;
 }
 
+/* A refused block is reported in the last error too when there is no readable memory for a header in front of
+   the pointer, or for the tail pattern behind the block */
+static VOID
+RtlpReportUnreadableEntry(PHEAP_ENTRY Entry, BOOLEAN TailUnreadable)
+{
+    MEMORY_BASIC_INFORMATION Information;
+
+    if (RtlpGetMode() != UserMode)
+        return;
+
+    /* The page is asked about, not touched: a guard page stays armed */
+    if (!TailUnreadable &&
+        NT_SUCCESS(ZwQueryVirtualMemory(NtCurrentProcess(), Entry, MemoryBasicInformation,
+                                        &Information, sizeof(Information), NULL)) &&
+        Information.State == MEM_COMMIT &&
+        !(Information.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+    {
+        return;
+    }
+
+    RtlSetLastWin32ErrorAndNtStatusFromNtStatus(STATUS_ACCESS_VIOLATION);
+}
+
 /* The entry comes from the caller's pointer: nothing is read through it before it is known to be in this heap */
-BOOLEAN NTAPI
-RtlpValidateHeapEntry(
+static
+BOOLEAN
+RtlpCheckHeapEntry(
     PHEAP Heap,
-    PHEAP_ENTRY HeapEntry)
+    PHEAP_ENTRY HeapEntry,
+    PBOOLEAN TailUnreadable)
 {
     PHEAP_SEGMENT Segment = NULL;
     PHEAP_ENTRY NextEntry;
@@ -4359,6 +4384,7 @@ RtlpValidateHeapEntry(
             if (!RtlpIsInCommittedRange(Segment, (PHEAP_ENTRY)Tail) ||
                 !RtlpIsInCommittedRange(Segment, (PHEAP_ENTRY)(Tail + HEAP_ENTRY_SIZE - 1)))
             {
+                *TailUnreadable = TRUE;
                 goto invalid_entry;
             }
         }
@@ -4373,6 +4399,16 @@ RtlpValidateHeapEntry(
 invalid_entry:
     DPRINT1("HEAP: Invalid heap entry %p in heap %p\n", HeapEntry, Heap);
     return FALSE;
+}
+
+BOOLEAN NTAPI
+RtlpValidateHeapEntry(
+    PHEAP Heap,
+    PHEAP_ENTRY HeapEntry)
+{
+    BOOLEAN TailUnreadable = FALSE;
+
+    return RtlpCheckHeapEntry(Heap, HeapEntry, &TailUnreadable);
 }
 
 BOOLEAN NTAPI
@@ -4902,7 +4938,13 @@ BOOLEAN NTAPI RtlValidateHeap(
     if (!Block)
         HeapValid = RtlpValidateHeap(Heap, TRUE);
     else
-        HeapValid = RtlpValidateHeapEntry(Heap, (PHEAP_ENTRY)Block - 1);
+    {
+        BOOLEAN TailUnreadable = FALSE;
+
+        HeapValid = RtlpCheckHeapEntry(Heap, (PHEAP_ENTRY)Block - 1, &TailUnreadable);
+        if (!HeapValid)
+            RtlpReportUnreadableEntry((PHEAP_ENTRY)Block - 1, TailUnreadable);
+    }
 
     /* Unlock if it's lockable */
     if (HeapLocked)
