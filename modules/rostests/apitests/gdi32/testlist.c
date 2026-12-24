@@ -108,6 +108,7 @@ extern void func_GetGlyphOutlineAdvance(void);
 extern void func_GetObject(void);
 extern void func_GetPathMapping(void);
 extern void func_GetPixel(void);
+extern void func_GetPathPolyline(void);
 extern void func_GetRandomRgn(void);
 extern void func_GetStockObject(void);
 extern void func_GetTextExtentExPoint(void);
@@ -291,6 +292,7 @@ const struct test winetest_testlist[] =
     { "GetObject", func_GetObject },
     { "GetPathMapping", func_GetPathMapping },
     { "GetRandomRgn", func_GetRandomRgn },
+    { "GetPathPolyline", func_GetPathPolyline },
     { "GetStockObject", func_GetStockObject },
     { "GetTextExtentExPoint", func_GetTextExtentExPoint },
     { "TextClipped", func_TextClipped },

@@ -109,6 +109,7 @@ list(APPEND SOURCE
     GetObject.c
     GetPathMapping.c
     GetRandomRgn.c
+    GetPathPolyline.c
     GetPixel.c
     GetStockObject.c
     GetTextExtentExPoint.c
