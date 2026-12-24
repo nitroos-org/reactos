@@ -1647,15 +1647,15 @@ BOOL RpcQualityOfService_IsEqual(const RpcQualityOfService *qos1, const RpcQuali
 
             /* compare user names */
             if (identity1->UserLength != identity2->UserLength ||
-                memcmp(identity1->User, identity2->User, identity1->UserLength))
+                memcmp(identity1->User, identity2->User, identity1->UserLength * sizeof(WCHAR)))
                 return FALSE;
             /* compare domain names */
             if (identity1->DomainLength != identity2->DomainLength ||
-                memcmp(identity1->Domain, identity2->Domain, identity1->DomainLength))
+                memcmp(identity1->Domain, identity2->Domain, identity1->DomainLength * sizeof(WCHAR)))
                 return FALSE;
             /* compare passwords */
             if (identity1->PasswordLength != identity2->PasswordLength ||
-                memcmp(identity1->Password, identity2->Password, identity1->PasswordLength))
+                memcmp(identity1->Password, identity2->Password, identity1->PasswordLength * sizeof(WCHAR)))
                 return FALSE;
         }
     }
