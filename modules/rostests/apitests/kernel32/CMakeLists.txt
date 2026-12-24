@@ -114,6 +114,7 @@ list(APPEND SOURCE
     ConsoleLastRowWide.c
     ConsoleReadLargeBuffer.c
     ConsoleWaitHandle.c
+    ConsoleWriteOutputLastRow.c
     CopyFile2.c
     CopyFile2Identity.c
     CreateEventMutexEx.c

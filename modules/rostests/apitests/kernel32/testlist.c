@@ -122,6 +122,7 @@ extern void func_ConsoleBufferWidthKept(void);
 extern void func_ConsoleLastRowWide(void);
 extern void func_ConsoleReadLargeBuffer(void);
 extern void func_ConsoleWaitHandle(void);
+extern void func_ConsoleWriteOutputLastRow(void);
 extern void func_CopyFile2(void);
 extern void func_CopyFile2Identity(void);
 extern void func_CreateEventMutexEx(void);
@@ -525,6 +526,7 @@ const struct test winetest_testlist[] =
     { "ConsoleLastRowWide",          func_ConsoleLastRowWide },
     { "ConsoleReadLargeBuffer",      func_ConsoleReadLargeBuffer },
     { "ConsoleWaitHandle",           func_ConsoleWaitHandle },
+    { "ConsoleWriteOutputLastRow",   func_ConsoleWriteOutputLastRow },
     { "CopyFile2",                   func_CopyFile2 },
     { "CopyFile2Identity",           func_CopyFile2Identity },
     { "CreateEventMutexEx",          func_CreateEventMutexEx },
