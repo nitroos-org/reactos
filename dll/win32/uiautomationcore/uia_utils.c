@@ -331,6 +331,26 @@ HRESULT get_safearray_bounds(SAFEARRAY *sa, LONG *lbound, LONG *elems)
     return get_safearray_dim_bounds(sa, 1, lbound, elems);
 }
 
+/*
+ * An array from a provider: has it one dimension, elements of elem_size bytes and at least min_elems of them? The type
+ * of the VARIANT it came in says nothing about the array itself.
+ */
+BOOL uia_safearray_is_vector(SAFEARRAY *sa, UINT elem_size, LONG min_elems)
+{
+    LONG lbound, elems;
+
+    if (!sa || FAILED(get_safearray_bounds(sa, &lbound, &elems)))
+        return FALSE;
+
+    if (SafeArrayGetElemsize(sa) != elem_size || elems < min_elems)
+    {
+        WARN("Invalid safearray, %ld elements of %u bytes.\n", elems, SafeArrayGetElemsize(sa));
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
 int uia_compare_safearrays(SAFEARRAY *sa1, SAFEARRAY *sa2, int prop_type)
 {
     LONG i, idx, lbound[2], elems[2];
@@ -359,6 +379,9 @@ int uia_compare_safearrays(SAFEARRAY *sa1, SAFEARRAY *sa2, int prop_type)
         FIXME("Array type %#x value comparison currently unimplemented.\n", prop_type);
         return -1;
     }
+
+    if (!uia_safearray_is_vector(sa1, sizeof(val[0]), 0) || !uia_safearray_is_vector(sa2, sizeof(val[1]), 0))
+        return -1;
 
     for (i = 0; i < elems[0]; i++)
     {
