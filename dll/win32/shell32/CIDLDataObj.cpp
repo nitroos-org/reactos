@@ -125,6 +125,181 @@ HRESULT IEnumFORMATETC_Constructor(UINT cfmt, const FORMATETC afmt[], IEnumFORMA
 
 
 /***********************************************************************
+*   FileContents of a single file
+*/
+
+/* Opens a regular file and returns what identifies it. Reparse points and files without a file index
+ * are refused: the object could not tell later whether it still reads the selected file. */
+static HANDLE OpenIdentifiedFile(PCWSTR pszPath, DWORD dwAccess, BY_HANDLE_FILE_INFORMATION &Info)
+{
+    HANDLE hFile = CreateFileW(pszPath, dwAccess, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return INVALID_HANDLE_VALUE;
+
+    if (!GetFileInformationByHandle(hFile, &Info) ||
+        (Info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        (!Info.nFileIndexHigh && !Info.nFileIndexLow))
+    {
+        CloseHandle(hFile);
+        return INVALID_HANDLE_VALUE;
+    }
+    return hFile;
+}
+
+static bool IsSameFile(const BY_HANDLE_FILE_INFORMATION &a, const BY_HANDLE_FILE_INFORMATION &b)
+{
+    return a.dwVolumeSerialNumber == b.dwVolumeSerialNumber &&
+           a.nFileIndexHigh == b.nFileIndexHigh && a.nFileIndexLow == b.nFileIndexLow;
+}
+
+/* A read-only stream on an already open file, so that no path is looked up again */
+class CFileHandleStream :
+    public CComObjectRootEx<CComMultiThreadModelNoCS>,
+    public IStream
+{
+private:
+    HANDLE m_hFile;
+    WCHAR m_szName[MAX_PATH];
+
+public:
+    CFileHandleStream() : m_hFile(INVALID_HANDLE_VALUE)
+    {
+        m_szName[0] = UNICODE_NULL;
+    }
+
+    ~CFileHandleStream()
+    {
+        if (m_hFile != INVALID_HANDLE_VALUE)
+            CloseHandle(m_hFile);
+    }
+
+    /* The stream owns the handle from here on */
+    HRESULT WINAPI Initialize(HANDLE hFile, PCWSTR pszName)
+    {
+        m_hFile = hFile;
+        return StringCchCopyW(m_szName, _countof(m_szName), pszName);
+    }
+
+    // *** ISequentialStream methods ***
+    STDMETHOD(Read)(void *pv, ULONG cb, ULONG *pcbRead) override
+    {
+        DWORD cbRead = 0;
+        BOOL bRet = ReadFile(m_hFile, pv, cb, &cbRead, NULL);
+        if (pcbRead)
+            *pcbRead = cbRead;
+        return bRet ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+    }
+
+    STDMETHOD(Write)(const void *pv, ULONG cb, ULONG *pcbWritten) override
+    {
+        return STG_E_ACCESSDENIED;
+    }
+
+    // *** IStream methods ***
+    STDMETHOD(Seek)(LARGE_INTEGER dlibMove, DWORD dwOrigin, ULARGE_INTEGER *plibNewPosition) override
+    {
+        LARGE_INTEGER Position;
+        if (dwOrigin > STREAM_SEEK_END)
+            return STG_E_INVALIDFUNCTION;
+        if (!SetFilePointerEx(m_hFile, dlibMove, &Position, dwOrigin))
+            return HRESULT_FROM_WIN32(GetLastError());
+        if (plibNewPosition)
+            plibNewPosition->QuadPart = Position.QuadPart;
+        return S_OK;
+    }
+
+    STDMETHOD(SetSize)(ULARGE_INTEGER libNewSize) override
+    {
+        return STG_E_ACCESSDENIED;
+    }
+
+    STDMETHOD(CopyTo)(IStream *pstm, ULARGE_INTEGER cb, ULARGE_INTEGER *pcbRead,
+                      ULARGE_INTEGER *pcbWritten) override
+    {
+        BYTE Buffer[4096];
+        ULONGLONG cbRead = 0, cbWritten = 0;
+        HRESULT hr = S_OK;
+
+        if (!pstm)
+            return STG_E_INVALIDPOINTER;
+
+        while (cbRead < cb.QuadPart)
+        {
+            ULONG cbChunk = (ULONG)min(cb.QuadPart - cbRead, (ULONGLONG)sizeof(Buffer));
+            ULONG cbGot, cbPut = 0;
+            hr = Read(Buffer, cbChunk, &cbGot);
+            if (FAILED(hr) || !cbGot)
+                break;
+            cbRead += cbGot;
+            hr = pstm->Write(Buffer, cbGot, &cbPut);
+            cbWritten += cbPut;
+            if (FAILED(hr) || cbPut != cbGot)
+                break;
+        }
+
+        if (pcbRead)
+            pcbRead->QuadPart = cbRead;
+        if (pcbWritten)
+            pcbWritten->QuadPart = cbWritten;
+        return hr;
+    }
+
+    STDMETHOD(Commit)(DWORD grfCommitFlags) override
+    {
+        return S_OK;
+    }
+
+    STDMETHOD(Revert)() override
+    {
+        return E_NOTIMPL;
+    }
+
+    STDMETHOD(LockRegion)(ULARGE_INTEGER libOffset, ULARGE_INTEGER cb, DWORD dwLockType) override
+    {
+        return E_NOTIMPL;
+    }
+
+    STDMETHOD(UnlockRegion)(ULARGE_INTEGER libOffset, ULARGE_INTEGER cb, DWORD dwLockType) override
+    {
+        return E_NOTIMPL;
+    }
+
+    STDMETHOD(Stat)(STATSTG *pstatstg, DWORD grfStatFlag) override
+    {
+        BY_HANDLE_FILE_INFORMATION Info;
+
+        if (!pstatstg)
+            return STG_E_INVALIDPOINTER;
+        ZeroMemory(pstatstg, sizeof(*pstatstg));
+        if (!GetFileInformationByHandle(m_hFile, &Info))
+            return HRESULT_FROM_WIN32(GetLastError());
+
+        pstatstg->type = STGTY_STREAM;
+        pstatstg->cbSize.HighPart = Info.nFileSizeHigh;
+        pstatstg->cbSize.LowPart = Info.nFileSizeLow;
+        pstatstg->mtime = Info.ftLastWriteTime;
+        pstatstg->ctime = Info.ftCreationTime;
+        pstatstg->atime = Info.ftLastAccessTime;
+        pstatstg->grfMode = STGM_READ | STGM_SHARE_DENY_NONE;
+        if (grfStatFlag & STATFLAG_NONAME)
+            return S_OK;
+        return SHStrDupW(m_szName, &pstatstg->pwcsName);
+    }
+
+    STDMETHOD(Clone)(IStream **ppstm) override
+    {
+        return E_NOTIMPL;
+    }
+
+BEGIN_COM_MAP(CFileHandleStream)
+    COM_INTERFACE_ENTRY_IID(IID_ISequentialStream, ISequentialStream)
+    COM_INTERFACE_ENTRY_IID(IID_IStream, IStream)
+END_COM_MAP()
+};
+
+
+/***********************************************************************
 *   IDataObject implementation
 *   For now (2019-10-12) it's compatible with 2k3's data object
 *   See shell32_apitest!CIDLData for changes between versions
@@ -141,6 +316,17 @@ private:
     UINT m_cfShellIDList;
     BOOL m_doasync;
     bool m_FailGetHDrop;
+    CLIPFORMAT m_cfFileContents;
+    WCHAR m_szFile[MAX_PATH]; /* The file behind FileContents, if it is offered */
+    BY_HANDLE_FILE_INFORMATION m_FileInfo; /* Its identity when this object was made */
+
+    HRESULT AddFileContents();
+    HRESULT AddFileDescriptor();
+    HRESULT GetFileContents(STGMEDIUM *pmedium);
+    bool IsFileContents(int n) const
+    {
+        return m_cfFileContents && m_Formats[n].cfFormat == m_cfFileContents && m_Storage[n].tymed == TYMED_NULL;
+    }
 public:
     CIDLDataObj();
     ~CIDLDataObj();
@@ -175,6 +361,8 @@ CIDLDataObj::CIDLDataObj()
     m_cfShellIDList = 0;
     m_doasync = FALSE;
     m_FailGetHDrop = false;
+    m_cfFileContents = 0;
+    m_szFile[0] = UNICODE_NULL;
 }
 
 CIDLDataObj::~CIDLDataObj()
@@ -232,14 +420,98 @@ HRESULT WINAPI CIDLDataObj::Initialize(HWND hwndOwner, PCIDLIST_ABSOLUTE pMyPidl
         if (FAILED_UNEXPECTEDLY(hr))
             return hr;
 
+        /* One file is also offered by content: Office 2010 inserts a dropped picture from these
+         * two formats, not from HDROP or the file name. */
+        if (cidlx == 1)
+        {
+            CComHeapPtr<ITEMIDLIST> pidl(ILCombine(pMyPidl, apidlx[0]));
+            if (pidl && SHGetPathFromIDListW(pidl, m_szFile))
+            {
+                HANDLE hFile = OpenIdentifiedFile(m_szFile, FILE_READ_ATTRIBUTES, m_FileInfo);
+                if (hFile != INVALID_HANDLE_VALUE)
+                {
+                    CloseHandle(hFile);
+                    hr = AddFileContents();
+                    if (FAILED_UNEXPECTEDLY(hr))
+                        return hr;
+                }
+            }
+        }
+
         Format.cfFormat = RegisterClipboardFormatW(CFSTR_FILENAMEW);
         medium.hGlobal = RenderFILENAMEW((LPITEMIDLIST)pMyPidl, (LPITEMIDLIST*)apidlx, cidlx);
         hr = SetData(&Format, &medium, TRUE);
         if (FAILED_UNEXPECTEDLY(hr))
             return hr;
+
+        if (m_cfFileContents)
+        {
+            hr = AddFileDescriptor();
+            if (FAILED_UNEXPECTEDLY(hr))
+                return hr;
+        }
     }
 
     return hr;
+}
+
+/* The stream is opened by GetData; the entry here stores no medium */
+HRESULT CIDLDataObj::AddFileContents()
+{
+    m_cfFileContents = (CLIPFORMAT)RegisterClipboardFormatW(CFSTR_FILECONTENTS);
+
+    FORMATETC Format = { m_cfFileContents, NULL, DVASPECT_CONTENT, -1, TYMED_ISTREAM };
+    STGMEDIUM medium = { TYMED_NULL };
+    return SetData(&Format, &medium, TRUE);
+}
+
+/* The holder of this object may be another process: it gets the file that was selected, even if the
+ * path meanwhile leads to another one, or nothing. */
+HRESULT CIDLDataObj::GetFileContents(STGMEDIUM *pmedium)
+{
+    BY_HANDLE_FILE_INFORMATION Info;
+    HANDLE hFile = OpenIdentifiedFile(m_szFile, GENERIC_READ, Info);
+    if (hFile == INVALID_HANDLE_VALUE || !IsSameFile(Info, m_FileInfo))
+    {
+        if (hFile != INVALID_HANDLE_VALUE)
+            CloseHandle(hFile);
+        return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    }
+
+    CComPtr<IStream> pStream;
+    HRESULT hr = ShellObjectCreatorInit<CFileHandleStream>(hFile, (PCWSTR)PathFindFileNameW(m_szFile),
+                                                           IID_PPV_ARG(IStream, &pStream));
+    if (FAILED_UNEXPECTEDLY(hr))
+        return hr;
+
+    pmedium->tymed = TYMED_ISTREAM;
+    pmedium->pstm = pStream.Detach();
+    return S_OK;
+}
+
+HRESULT CIDLDataObj::AddFileDescriptor()
+{
+    HGLOBAL hGlobal = GlobalAlloc(GHND, sizeof(FILEGROUPDESCRIPTORW));
+    if (!hGlobal)
+        return E_OUTOFMEMORY;
+
+    FILEGROUPDESCRIPTORW *pGroup = (FILEGROUPDESCRIPTORW*)GlobalLock(hGlobal);
+    pGroup->cItems = 1;
+    FILEDESCRIPTORW &fd = pGroup->fgd[0];
+    fd.dwFlags = FD_UNICODE | FD_ATTRIBUTES | FD_CREATETIME | FD_WRITESTIME | FD_FILESIZE;
+    fd.dwFileAttributes = m_FileInfo.dwFileAttributes;
+    fd.ftCreationTime = m_FileInfo.ftCreationTime;
+    fd.ftLastWriteTime = m_FileInfo.ftLastWriteTime;
+    fd.nFileSizeHigh = m_FileInfo.nFileSizeHigh;
+    fd.nFileSizeLow = m_FileInfo.nFileSizeLow;
+    StringCchCopyW(fd.cFileName, _countof(fd.cFileName), PathFindFileNameW(m_szFile));
+    GlobalUnlock(hGlobal);
+
+    FORMATETC Format = { (CLIPFORMAT)RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW), NULL,
+                         DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    STGMEDIUM medium = { TYMED_HGLOBAL };
+    medium.hGlobal = hGlobal;
+    return SetData(&Format, &medium, TRUE);
 }
 
 
@@ -257,6 +529,15 @@ HRESULT WINAPI CIDLDataObj::GetData(LPFORMATETC pformatetcIn, STGMEDIUM *pmedium
     for (int n = 0; n < m_Formats.GetSize(); ++n)
     {
         const FORMATETC& fmt = m_Formats[n];
+        if (IsFileContents(n) && fmt.cfFormat == pformatetcIn->cfFormat &&
+            fmt.dwAspect == pformatetcIn->dwAspect && (fmt.tymed & pformatetcIn->tymed))
+        {
+            if (pformatetcIn->lindex != 0)
+                return DV_E_LINDEX;
+
+            return GetFileContents(pmedium);
+        }
+
         if (fmt.cfFormat == pformatetcIn->cfFormat &&
             fmt.dwAspect == pformatetcIn->dwAspect &&
             fmt.tymed == pformatetcIn->tymed)
@@ -325,8 +606,11 @@ HRESULT WINAPI CIDLDataObj::QueryGetData(LPFORMATETC pformatetc)
         const FORMATETC& fmt = m_Formats[n];
         if (fmt.cfFormat == pformatetc->cfFormat &&
             fmt.dwAspect == pformatetc->dwAspect &&
-            fmt.tymed == pformatetc->tymed)
+            (fmt.tymed == pformatetc->tymed || (IsFileContents(n) && (fmt.tymed & pformatetc->tymed))))
         {
+            /* Windows also answers S_OK for lindex -1, which GetData refuses */
+            if (IsFileContents(n) && pformatetc->lindex != -1 && pformatetc->lindex != 0)
+                return DV_E_LINDEX;
             return S_OK;
         }
     }
