@@ -1291,7 +1291,11 @@ BOOL RpcAuthInfo_IsEqual(const RpcAuthInfo *AuthInfo1, const RpcAuthInfo *AuthIn
     if (!AuthInfo1->lrpc_token != !AuthInfo2->lrpc_token)
         return FALSE;
 
-    if (!AuthInfo1->lrpc_token && AuthInfo1->identity == AuthInfo2->identity)
+    /* nor does it for credentials of which a copy was taken: the copies are compared. Windows 10.0.19045 (measured
+     * over ncacn_np and ncalrpc) gives one structure that was filled with another account a new connection, and the
+     * server that account. The pointer stands for itself only when there are no credentials (NULL) or no copy. */
+    if (!AuthInfo1->lrpc_token && AuthInfo1->identity == AuthInfo2->identity &&
+        !AuthInfo1->nt_identity && !AuthInfo2->nt_identity)
         return TRUE;
 
     if (!AuthInfo1->identity || !AuthInfo2->identity)
