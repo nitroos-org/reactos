@@ -18,7 +18,8 @@
  *                INTERACTIVE); a wrong password fails RpcBindingSetAuthInfoEx with ERROR_ACCESS_DENIED (connect
  *                level), and the binding keeps its earlier QOS and credentials (the client's contract, not
  *                measured); the caller's thread token is the same after such a call (the client's contract, not
- *                measured);
+ *                measured); a caller that holds the loader lock gets an answer, not a wait for ever (the
+ *                client's contract, not measured);
  *              - delegate with those explicit credentials, connect and privacy level: the call fails before the
  *                server routine, RPC_S_SEC_PKG_ERROR over ncacn_np and ncacn_ip_tcp, ERROR_ACCESS_DENIED over ncalrpc;
  *              RpcImpersonateClient and RpcRevertToSelf outside a call fail with RPC_S_NO_CALL_ACTIVE.
@@ -203,6 +204,19 @@ static ULONG g_authn_level = RPC_C_AUTHN_LEVEL_CONNECT;
 static BOOL g_call_anonymous;
 static BOOL g_anonymous_after;
 
+/* if set, call_with makes the call itself (after RpcBindingSetAuthInfoEx) impersonating the caller at the
+ * identification level, and g_identify_result tells whether that token was the thread's token after the call
+ * unchanged (1), changed (0), or could not be checked (-1) */
+static BOOL g_call_identify;
+static int g_identify_result;
+
+/* if set, call_with makes the call itself (after RpcBindingSetAuthInfoEx) holding the loader lock */
+static BOOL g_call_loader_lock;
+static NTSTATUS (NTAPI *pLdrLockLoaderLock)(ULONG flags, ULONG *disposition, ULONG_PTR *cookie);
+static NTSTATUS (NTAPI *pLdrUnlockLoaderLock)(ULONG flags, ULONG_PTR cookie);
+
+static BOOL thread_token_stats(TOKEN_STATISTICS *stats, DWORD *error);
+
 /* a call through a new binding with NTLM and the given QOS impersonation type */
 static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp_type)
 {
@@ -212,6 +226,9 @@ static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp
     RPC_MESSAGE msg;
     RPC_STATUS status;
     HANDLE token = NULL;
+    TOKEN_STATISTICS identify_before;
+    DWORD identify_error;
+    ULONG_PTR cookie = 0;
     const char *address = strcmp(protseq, "ncacn_ip_tcp") ? NULL : "127.0.0.1";
 
     status = RpcStringBindingComposeA(NULL, (RPC_CSTR)protseq, (RPC_CSTR)address, (RPC_CSTR)endpoint, NULL, &string);
@@ -236,6 +253,23 @@ static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp
         RpcBindingFree(&binding);
         return status;
     }
+    if (g_call_identify)
+    {
+        if (!ImpersonateSelf(SecurityIdentification) || !thread_token_stats(&identify_before, &identify_error))
+        {
+            status = GetLastError();
+            skip("no identification-level thread token (%ld)\n", status);
+            RevertToSelf();
+            RpcBindingFree(&binding);
+            return status;
+        }
+    }
+    if (g_call_loader_lock && pLdrLockLoaderLock(0, NULL, &cookie) != 0)
+    {
+        skip("LdrLockLoaderLock failed\n");
+        RpcBindingFree(&binding);
+        return RPC_S_INTERNAL_ERROR;
+    }
 
     memset(&msg, 0, sizeof(msg));
     msg.Handle = binding;
@@ -249,6 +283,8 @@ static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp
         status = I_RpcSendReceive(&msg);
         I_RpcFreeBuffer(&msg);
     }
+    if (g_call_loader_lock)
+        pLdrUnlockLoaderLock(0, cookie);
     if (g_call_anonymous)
     {
         /* the thread still impersonates ANONYMOUS LOGON */
@@ -266,6 +302,17 @@ static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp
                 g_anonymous_after = IsWellKnownSid(info.user.User.Sid, WinAnonymousSid);
             CloseHandle(token);
         }
+        RevertToSelf();
+    }
+    if (g_call_identify)
+    {
+        TOKEN_STATISTICS after;
+
+        g_identify_result = -1;
+        if (thread_token_stats(&after, &identify_error))
+            g_identify_result = !memcmp(&identify_before.AuthenticationId, &after.AuthenticationId, sizeof(LUID)) &&
+                                !memcmp(&identify_before.ModifiedId, &after.ModifiedId, sizeof(LUID)) &&
+                                after.ImpersonationLevel == SecurityIdentification;
         RevertToSelf();
     }
     RpcBindingFree(&binding);
@@ -464,6 +511,22 @@ static void test_lrpc_caller_token(const char *lrpc_endpoint)
        "ncalrpc explicit: the caller's thread token changed in the call\n");
     RevertToSelf();
 
+    /* the credentials are taken first; only the call is made impersonating the caller itself at the identification
+     * level, a token with which no object can be opened: the connection is still opened as the account, and the
+     * caller's token is the same after the call */
+    g_identify_result = -1;
+    g_call_identify = TRUE;
+    status = call_with("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE);
+    g_call_identify = FALSE;
+    ok(status == RPC_S_OK, "ncalrpc explicit, caller at identification: call status %ld\n", status);
+    if (status == RPC_S_OK)
+    {
+        ok(g_same_user == 1, "ncalrpc explicit, caller at identification: the server did not get the account\n");
+        ok(g_level == SecurityImpersonation, "ncalrpc explicit, caller at identification: level %lu\n", g_level);
+    }
+    ok(g_identify_result == 1, "ncalrpc explicit, caller at identification: the caller's thread token changed in the "
+       "call (%d)\n", g_identify_result);
+
     /* the credentials are taken first; only the call is made impersonating the anonymous token */
     g_anonymous_after = FALSE;
     g_call_anonymous = TRUE;
@@ -471,6 +534,42 @@ static void test_lrpc_caller_token(const char *lrpc_endpoint)
     g_call_anonymous = FALSE;
     trace("ncalrpc explicit, anonymous caller: call status %ld\n", status);
     ok(g_anonymous_after, "ncalrpc explicit: the caller's thread does not impersonate ANONYMOUS LOGON after the call\n");
+}
+
+/* A caller that holds the loader lock (as DllMain does) and opens a new ncalrpc connection with explicit credentials:
+ * the open runs on a worker thread, which cannot start while the caller holds that lock. The call must return, not
+ * wait for ever; this rpcrt4 fails it with RPC_S_OUT_OF_RESOURCES (the client's contract; Windows not measured: its
+ * status is traced). The call goes to an endpoint of its own, so no earlier connection can be reused. */
+static void test_lrpc_loader_lock(void)
+{
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    char lrpc_endpoint[64];
+    RPC_STATUS status;
+
+    pLdrLockLoaderLock = (void *)GetProcAddress(ntdll, "LdrLockLoaderLock");
+    pLdrUnlockLoaderLock = (void *)GetProcAddress(ntdll, "LdrUnlockLoaderLock");
+    if (!pLdrLockLoaderLock || !pLdrUnlockLoaderLock)
+    {
+        skip("no LdrLockLoaderLock\n");
+        return;
+    }
+    sprintf(lrpc_endpoint, "rpcrt4_implevel_ll_%lu", GetCurrentProcessId());
+    status = RpcServerUseProtseqEpA((RPC_CSTR)"ncalrpc", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_CSTR)lrpc_endpoint, NULL);
+    ok(status == RPC_S_OK, "ncalrpc endpoint for the loader lock row: %ld\n", status);
+    if (status != RPC_S_OK)
+        return;
+    g_call_loader_lock = TRUE;
+    status = call_with("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE);
+    g_call_loader_lock = FALSE;
+    trace("ncalrpc explicit, the caller holds the loader lock: call status %ld\n", status);
+    ok(status == RPC_S_OK || status == RPC_S_OUT_OF_RESOURCES,
+       "ncalrpc explicit, the caller holds the loader lock: call status %ld\n", status);
+
+    /* the endpoint works once the lock is released */
+    status = call_with("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE);
+    ok(status == RPC_S_OK, "ncalrpc explicit, after the loader lock: call status %ld\n", status);
+    if (status == RPC_S_OK)
+        ok(g_same_user == 1, "ncalrpc explicit, after the loader lock: the server did not get the account\n");
 }
 
 /* explicit credentials of an account of this test (needs an administrator) */
@@ -514,6 +613,7 @@ static void test_explicit(const char *lrpc_endpoint, const char *pipe_endpoint, 
         test_delegate_refused(lrpc_endpoint, pipe_endpoint, tcp_endpoint, have_tcp);
         test_lrpc_wrong_password(lrpc_endpoint, &id);
         test_lrpc_caller_token(lrpc_endpoint);
+        test_lrpc_loader_lock();
         g_authn_level = RPC_C_AUTHN_LEVEL_PKT_PRIVACY;
         test_network_levels(pipe_endpoint, tcp_endpoint, have_tcp);
         test_lrpc_explicit(lrpc_endpoint);
