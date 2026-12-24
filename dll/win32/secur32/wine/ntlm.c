@@ -633,6 +633,9 @@ static ULONG ntlm_ret_flags(const NegoHelper *h, BOOL server)
         ret |= server ? ASC_RET_INTEGRITY : ISC_RET_INTEGRITY;
     if (h->neg_flags & NTLMSSP_NEGOTIATE_SEAL)
         ret |= server ? ASC_RET_CONFIDENTIALITY : ISC_RET_CONFIDENTIALITY;
+    /* both sides report the identification level the client asked for (measured on Windows 10.0.19045) */
+    if (h->neg_flags & NTLMSSP_NEGOTIATE_IDENTIFY)
+        ret |= server ? ASC_RET_IDENTIFY : ISC_RET_IDENTIFY;
     /* ISC_REQ_USE_DCE_STYLE and ASC_REQ_USE_DCE_STYLE are the same bit, as the return flags are */
     return ret | (h->req_flags & ISC_REQ_USE_DCE_STYLE);
 }
@@ -658,6 +661,9 @@ static SECURITY_STATUS client_negotiate(PNegoHelper h, ULONG req, MsgBuf *m)
 
     flags |= ntlm_requested_security(req);
     if (flags & (NTLMSSP_NEGOTIATE_SIGN | NTLMSSP_NEGOTIATE_SEAL)) flags |= NTLMSSP_NEGOTIATE_KEY_EXCHANGE;
+    /* A client that asks for the identification level says so in its NEGOTIATE (and AUTHENTICATE): measured on
+     * Windows 10.0.19045, with the caller's own and with explicit credentials */
+    if (req & ISC_REQ_IDENTIFY) flags |= NTLMSSP_NEGOTIATE_IDENTIFY;
 
     if (!h->cred->has_identity)
     {
@@ -996,7 +1002,8 @@ static SECURITY_STATUS client_authenticate(PNegoHelper h, const BYTE *challenge,
 
         local = context ? client_local_call(h, challenge, challenge_len,
                                             (flags & (h->offered_flags | NTLMSSP_NEGOTIATE_TARGET_INFO) &
-                                             ~NTLMSSP_REQUEST_TARGET) | NTLMSSP_NEGOTIATE_LOCAL_CALL,
+                                             ~NTLMSSP_REQUEST_TARGET) | NTLMSSP_NEGOTIATE_LOCAL_CALL |
+                                            (h->offered_flags & NTLMSSP_NEGOTIATE_IDENTIFY),
                                             context, m) : SEC_E_NO_CREDENTIALS;
         if (local == SEC_E_OK)
             return SEC_E_OK;
@@ -1008,6 +1015,9 @@ static SECURITY_STATUS client_authenticate(PNegoHelper h, const BYTE *challenge,
 
     /* what both sides agree on */
     flags &= h->offered_flags & ~NTLMSSP_REQUEST_TARGET;
+    /* The identification level stays asked for also from a server that did not echo it (our choice: it can only
+     * lower the level the server gives; a Windows server echoes it) */
+    flags |= h->offered_flags & NTLMSSP_NEGOTIATE_IDENTIFY;
     key_exch = (flags & NTLMSSP_NEGOTIATE_KEY_EXCHANGE) != 0;
 
     GetSystemTimeAsFileTime(&ft);
@@ -1353,6 +1363,35 @@ static BOOL token_names(HANDLE token, WCHAR **user, WCHAR **domain)
     return *user && *domain;
 }
 
+/* A client that asked for the identification level gets a server token of that level, also from a network logon
+ * (with explicit credentials, after a local call that fell back, from another machine). Measured on Windows
+ * 10.0.19045 (NTLM and Negotiate, the caller's own and explicit credentials): the token is at the identification
+ * level exactly when the client passed ISC_REQ_IDENTIFY; the server's own flags do not change it. The flag counts
+ * from the NEGOTIATE or the AUTHENTICATE (our choice: either one only lowers the level). A token that cannot be
+ * lowered fails the exchange rather than giving more than was asked. */
+static SECURITY_STATUS server_limit_identify(PNegoHelper h, ULONG auth_flags)
+{
+    ULONG negotiate_flags = h->negotiate_len >= 16 ? get32(h->negotiate_msg + 12) : 0;
+    SECURITY_IMPERSONATION_LEVEL level = SecurityImpersonation;
+    HANDLE copy = NULL;
+    DWORD size;
+
+    if (!((auth_flags | negotiate_flags) & NTLMSSP_NEGOTIATE_IDENTIFY))
+        return SEC_E_OK;
+    h->neg_flags |= NTLMSSP_NEGOTIATE_IDENTIFY;
+    if (GetTokenInformation(h->token, TokenImpersonationLevel, &level, sizeof(level), &size) &&
+        level <= SecurityIdentification)
+        return SEC_E_OK;
+    if (!DuplicateTokenEx(h->token, 0, NULL, SecurityIdentification, TokenImpersonation, &copy))
+    {
+        ERR("the token cannot be lowered to the identification level: %u\n", (unsigned)GetLastError());
+        return SEC_E_INTERNAL_ERROR;
+    }
+    CloseHandle(h->token);
+    h->token = copy;
+    return SEC_E_OK;
+}
+
 /* The empty AUTHENTICATE of a local call: the LSA hands over the token of the client that bound the context; it
  * refuses a context that no client on this machine bound, or that this process did not issue */
 static SECURITY_STATUS server_local_call(PNegoHelper h, ULONG flags)
@@ -1391,6 +1430,11 @@ static SECURITY_STATUS server_local_call(PNegoHelper h, ULONG flags)
         return SEC_E_INTERNAL_ERROR;
     }
     h->neg_flags = flags & h->offered_flags;
+    if (server_limit_identify(h, flags) != SEC_E_OK)
+    {
+        SecureZeroMemory(key, sizeof(key));
+        return SEC_E_INTERNAL_ERROR;
+    }
     ntlm_setup_session(h, key);
     SecureZeroMemory(key, sizeof(key));
     return SEC_E_OK;
@@ -1432,6 +1476,8 @@ static SECURITY_STATUS server_challenge(PNegoHelper h, const BYTE *negotiate, UL
         flags |= NTLMSSP_NEGOTIATE_NTLM2;
     else
         flags |= client_flags & NTLMSSP_NEGOTIATE_LM_SESSION_KEY;
+    /* the identification level the client asks for is echoed (measured on Windows 10.0.19045) */
+    flags |= client_flags & NTLMSSP_NEGOTIATE_IDENTIFY;
 
     if (!GetComputerNameW(name, &name_len)) return SEC_E_INTERNAL_ERROR;
     upcase_buffer(name, name_len);
@@ -1790,6 +1836,11 @@ static SECURITY_STATUS server_authenticate(PNegoHelper h, const BYTE *msg, ULONG
      * keys follow the strength the client set: the CHALLENGE only echoes the NEGOTIATE); the rest is limited to what
      * the CHALLENGE offered */
     h->neg_flags = flags & (h->offered_flags | NTLMSSP_NEGOTIATE_NTLM2 | NTLMSSP_NEGOTIATE_128);
+    if (server_limit_identify(h, flags) != SEC_E_OK)
+    {
+        SecureZeroMemory(exported, sizeof(exported));
+        return SEC_E_INTERNAL_ERROR;
+    }
     ntlm_setup_session(h, exported);
     SecureZeroMemory(exported, sizeof(exported));
     /* a client that answered as usual leaves the local call context unused */
