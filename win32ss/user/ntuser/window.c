@@ -669,11 +669,15 @@ UserFreeWindowInfo(PTHREADINFO ti, PWND Wnd)
 
     /* A desktop window is never the callback window of a thread, and a thread that
        frees one for a deleted desktop may not have a TEB at all */
-    if (Wnd->head.pti != gptiDesktopThread &&
-        ClientInfo->CallbackWnd.pWnd == DesktopHeapAddressToUser(Wnd))
+    if (Wnd->head.pti != gptiDesktopThread && NtCurrentTeb() != NULL)
     {
-        ClientInfo->CallbackWnd.hWnd = NULL;
-        ClientInfo->CallbackWnd.pWnd = NULL;
+        PVOID UserWnd = DesktopHeapAddressToUser(Wnd);
+
+        CLIENT_ACCESS(if (ClientInfo->CallbackWnd.pWnd == UserWnd)
+                      {
+                          ClientInfo->CallbackWnd.hWnd = NULL;
+                          ClientInfo->CallbackWnd.pWnd = NULL;
+                      });
     }
 
    if (Wnd->strName.Buffer != NULL)
@@ -2734,7 +2738,7 @@ IntCreateWindowGone(_In_ PWND Window)
 }
 
 /* The longest window name of a created window, in bytes: 65535 characters (Windows 10, measured: a longer name
-   makes no window and sets no last error; the class is looked at first) */
+   makes no window and sets no last error; the class is looked at first, the creation hook sees the name) */
 #define CREATE_NAME_MAX_BYTES (65535 * sizeof(WCHAR))
 
 /*
@@ -2764,6 +2768,8 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    USER_HELD_POOL_ENTRY HeldCsw, HeldCbtCreate, HeldClass, HeldName;
    BOOL bGuiConsoleClass = FALSE;
    DWORD dwDestroyedError = 0; /* the error of a creation whose window was destroyed in a callout (the destroy sets its own) */
+   BOOL bKeepError = FALSE;    /* the creation fails without an error: the destroy of the window must not change it */
+   DWORD dwKeepError = EngGetLastError(); /* the last error at the call: the callouts of the creation (the hook) change it */
    PVOID pszClass = NULL, pszName = NULL;
    PWND ret = NULL;
 
@@ -2795,13 +2801,6 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
        goto cleanup;
    }
 
-   /* The name was captured up to one character more than the longest one: a name of that length is a longer name,
-      refused after the class was found, with no window and no last error */
-   if (WindowName->Length > CREATE_NAME_MAX_BYTES)
-   {
-       WARN("The window name of %wZ is too long\n", ClassName);
-       goto cleanup;
-   }
    /* Read now: the window's reference on the class goes when the window is destroyed during its
       creation messages, and the class can go with it */
    bGuiConsoleClass = (Class->atomClassName == gaGuiConsoleWndClass);
@@ -2979,7 +2978,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       if (pszClass)
          UserHoldPoolCo(pszClass, USER_HELD_USER_HEAP, &HeldClass);
       if (pszName)
-         UserHoldPoolCo(pszName, USER_HELD_USER_HEAP, &HeldName);
+         UserHoldPoolCo(pszName, USER_HELD_HOOK_STRING, &HeldName);
       Result = co_HOOK_CallHooks(WH_CBT, HCBT_CREATEWND, (WPARAM) hWnd, (LPARAM) pCbtCreate);
       if (Result == 0)
       {
@@ -3022,6 +3021,16 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       ERR("co_UserCreateWindowEx(%wZ): the window was destroyed meanwhile (hook)\n", ClassName);
       /* measured on Windows 10: a window destroyed in the hook that lets the creation go on gives ERROR_INVALID_PARAMETER */
       dwDestroyedError = ERROR_INVALID_PARAMETER;
+      goto cleanup;
+   }
+
+   /* The name was captured up to one character more than the longest one: a name of that length is a longer name. The
+      creation hook has seen it (Windows 10, measured: a name of 65536 characters reaches the WH_CBT hook, then no
+      window is made and the last error is left as it was) */
+   if (WindowName->Length > CREATE_NAME_MAX_BYTES)
+   {
+      WARN("The window name of %wZ is too long\n", ClassName);
+      bKeepError = TRUE;
       goto cleanup;
    }
 
@@ -3167,11 +3176,13 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
 
          co_IntSendMessage(hImeWnd, WM_IME_SYSTEM, IMS_LOADTHREADLAYOUT, 0);
 
-         if (pti->pClientInfo->CI_flags & CI_IMMACTIVATE)
+         if (pti->bImmActivatePending)
          {
             HKL hKL = pti->KeyboardLayout->hkl;
+            /* The client bit stays set during the message: imm32 reads it to force the activation */
             co_IntSendMessage(hImeWnd, WM_IME_SYSTEM, IMS_ACTIVATELAYOUT, (LPARAM)hKL);
-            pti->pClientInfo->CI_flags &= ~CI_IMMACTIVATE;
+            pti->bImmActivatePending = FALSE;
+            CLIENT_ACCESS(pti->pClientInfo->CI_flags &= ~CI_IMMACTIVATE);
          }
 
          UserDerefObjectCo(pwndDefaultIme);
@@ -3376,6 +3387,8 @@ cleanup:
             co_UserDestroyWindow(Window);
             if (dwDestroyedError)
                 EngSetLastError(dwDestroyedError);
+            else if (bKeepError)
+                EngSetLastError(dwKeepError);
        }
        else if (Class)
            IntDereferenceClass(Class, pti->pDeskInfo, pti->ppi);
@@ -3386,7 +3399,7 @@ cleanup:
 
    if (pCsw) ExFreePoolWithTag(pCsw, TAG_HOOK);
    if (pCbtCreate) ExFreePoolWithTag(pCbtCreate, TAG_HOOK);
-   if (pszName) UserHeapFree(pszName);
+   if (pszName) IntHookStringFree(pszName);
    if (pszClass) UserHeapFree(pszClass);
 
    if (Window)

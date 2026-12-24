@@ -6,6 +6,8 @@ list(APPEND SOURCE
     AddFontResource.c
     AddFontResourceEx.c
     ArcFullSweep.c
+    AngleArcPixels.c
+    AngleArcScaled.c
     ArcHugeBox.c
     BeginPath.c
     BezierExtremeCoords.c
@@ -78,6 +80,7 @@ list(APPEND SOURCE
     GdiDeleteLocalDC.c
     GdiDrawStream.c
     GdiInputContracts.c
+    GdiBatchFlush.c
     SaveDcDibSection.c
     ProbeFollowupsGdi.c
     GdiPrinterFile.c

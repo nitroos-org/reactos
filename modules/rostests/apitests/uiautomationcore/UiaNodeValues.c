@@ -79,7 +79,8 @@ static void make_value(VARIANT *v)
             double d = 111.0 * (i + 1);
             int n = 111 * (i + 1);
 
-            SafeArrayPutElement(sa, &i, g_array_vt == VT_R8 ? (void *)&d : (void *)&n);
+            /* an integer of eight bytes has the bits of the double: whoever takes it for one gets a good rectangle */
+            SafeArrayPutElement(sa, &i, g_array_vt == VT_I4 ? (void *)&n : (void *)&d);
         }
         V_ARRAY(v) = sa;
     }
@@ -273,13 +274,16 @@ static void test_rectangle(IUIAutomationElement *e)
                "%lu elements: (%ld,%ld)-(%ld,%ld)\n", count, r.left, r.top, r.right, r.bottom);
     }
 
-    /* four elements of four bytes in a value that says it has doubles */
-    answer(&BoundingRectangle_Property_GUID, VT_R8 | VT_ARRAY, VT_I4, 4);
-    SetRect(&r, -1, -1, -1, -1);
-    hr = IUIAutomationElement_get_CurrentBoundingRectangle(e, &r);
-    ok(hr == S_OK, "integers: get_CurrentBoundingRectangle returned %#lx\n", hr);
-    ok(IsRectEmpty(&r) ? (!r.left && !r.top && !r.right && !r.bottom) : EqualRect(&r, &wr),
-       "integers: (%ld,%ld)-(%ld,%ld)\n", r.left, r.top, r.right, r.bottom);
+    /* four integers in a value that says it has doubles: of four bytes, and of eight, the size of a double */
+    for (count = 0; count < 2; count++)
+    {
+        answer(&BoundingRectangle_Property_GUID, VT_R8 | VT_ARRAY, count ? VT_I8 : VT_I4, 4);
+        SetRect(&r, -1, -1, -1, -1);
+        hr = IUIAutomationElement_get_CurrentBoundingRectangle(e, &r);
+        ok(hr == S_OK, "integers of %d bytes: get_CurrentBoundingRectangle returned %#lx\n", count ? 8 : 4, hr);
+        ok(IsRectEmpty(&r) ? (!r.left && !r.top && !r.right && !r.bottom) : EqualRect(&r, &wr),
+           "integers of %d bytes: (%ld,%ld)-(%ld,%ld)\n", count ? 8 : 4, r.left, r.top, r.right, r.bottom);
+    }
 }
 
 /* a value of a wrong type is not supplied: the property has its default, of its own type */
@@ -350,6 +354,125 @@ static void test_navigate(IUIAutomation *ui, IUIAutomationElement *e)
     IUIAutomationTreeWalker_Release(walker);
 }
 
+/* A provider of this process whose ControllerFor is an array of g_list_count elements of the type g_list_vt; the bits
+   of g_list_null say which are NULL */
+static VARTYPE g_list_vt;
+static LONG g_list_count, g_list_null, g_list_refs = 1;
+
+static HRESULT WINAPI list_QueryInterface(IRawElementProviderSimple *iface, REFIID riid, void **out)
+{
+    *out = NULL;
+    if (!IsEqualIID(riid, &IID_IUnknown) && !IsEqualIID(riid, &IID_IRawElementProviderSimple))
+        return E_NOINTERFACE;
+    *out = iface;
+    IRawElementProviderSimple_AddRef(iface);
+    return S_OK;
+}
+
+static ULONG WINAPI list_AddRef(IRawElementProviderSimple *iface) { return InterlockedIncrement(&g_list_refs); }
+static ULONG WINAPI list_Release(IRawElementProviderSimple *iface) { return InterlockedDecrement(&g_list_refs); }
+
+static HRESULT WINAPI list_get_ProviderOptions(IRawElementProviderSimple *iface, enum ProviderOptions *ret_val)
+{
+    *ret_val = ProviderOptions_ServerSideProvider;
+    return S_OK;
+}
+
+static HRESULT WINAPI list_GetPatternProvider(IRawElementProviderSimple *iface, PATTERNID pattern_id, IUnknown **ret_val)
+{
+    *ret_val = NULL;
+    return S_OK;
+}
+
+static HRESULT WINAPI list_GetPropertyValue(IRawElementProviderSimple *iface, PROPERTYID prop_id, VARIANT *ret_val)
+{
+    SAFEARRAY *sa;
+    LONG i;
+
+    VariantInit(ret_val);
+    if (prop_id != UIA_ControllerForPropertyId)
+        return S_OK;
+    if (!(sa = SafeArrayCreateVector(g_list_vt, 0, g_list_count)))
+        return E_OUTOFMEMORY;
+    for (i = 0; i < g_list_count; i++)
+    {
+        LONGLONG zero = 0;
+
+        if (g_list_vt != VT_UNKNOWN)
+            SafeArrayPutElement(sa, &i, &zero);
+        else if (!(g_list_null & (1 << i)))
+            SafeArrayPutElement(sa, &i, iface);
+    }
+    V_VT(ret_val) = VT_UNKNOWN | VT_ARRAY;
+    V_ARRAY(ret_val) = sa;
+    return S_OK;
+}
+
+static HRESULT WINAPI list_get_HostRawElementProvider(IRawElementProviderSimple *iface,
+        IRawElementProviderSimple **ret_val)
+{
+    *ret_val = NULL;
+    return S_OK;
+}
+
+static IRawElementProviderSimpleVtbl list_vtbl =
+{
+    list_QueryInterface, list_AddRef, list_Release, list_get_ProviderOptions, list_GetPatternProvider,
+    list_GetPropertyValue, list_get_HostRawElementProvider
+};
+static IRawElementProviderSimple g_list = { &list_vtbl };
+
+/* an array of elements: entries that are NULL are left out, an array of another type is not supplied */
+static void test_element_array(void)
+{
+    static const struct
+    {
+        VARTYPE vt;
+        LONG count, null, expect; /* -1: not supplied */
+    } rows[] =
+    {
+        { VT_UNKNOWN, 3, 0, 3 }, { VT_UNKNOWN, 1, 0, 1 }, { VT_UNKNOWN, 0, 0, 0 },
+        { VT_UNKNOWN, 3, 2, 2 }, { VT_UNKNOWN, 3, 5, 1 }, { VT_UNKNOWN, 2, 3, 0 },
+        { VT_I4, 2, 0, -1 }, { VT_I8, 2, 0, -1 }, { VT_I4, 0, 0, -1 },
+    };
+    LONG lbound, ubound;
+    unsigned int i;
+    HUIANODE node;
+    HRESULT hr;
+    VARIANT v;
+
+    for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++)
+    {
+        g_list_vt = rows[i].vt;
+        g_list_count = rows[i].count;
+        g_list_null = rows[i].null;
+        node = NULL;
+        hr = UiaNodeFromProvider(&g_list, &node);
+        ok(hr == S_OK && node, "row %u: UiaNodeFromProvider returned %#lx\n", i, hr);
+        if (!node)
+            continue;
+
+        VariantInit(&v);
+        hr = UiaGetPropertyValue(node, UIA_ControllerForPropertyId, &v);
+        ok(hr == S_OK, "row %u: UiaGetPropertyValue returned %#lx\n", i, hr);
+        if (rows[i].expect < 0)
+            ok(!(V_VT(&v) & VT_ARRAY), "row %u: the value has type %#x\n", i, V_VT(&v));
+        else
+            ok(V_VT(&v) == (VT_UNKNOWN | VT_ARRAY), "row %u: the value has type %#x\n", i, V_VT(&v));
+        if (V_VT(&v) == (VT_UNKNOWN | VT_ARRAY))
+        {
+            SafeArrayGetLBound(V_ARRAY(&v), 1, &lbound);
+            SafeArrayGetUBound(V_ARRAY(&v), 1, &ubound);
+            ok(ubound - lbound + 1 == rows[i].expect, "row %u: %ld elements, expected %ld\n", i, ubound - lbound + 1,
+               rows[i].expect);
+        }
+        VariantClear(&v);
+        UiaNodeRelease(node);
+        ok(g_list_refs == 1, "row %u: %ld references to the provider are left\n", i, g_list_refs - 1);
+        g_list_refs = 1;
+    }
+}
+
 START_TEST(UiaNodeValues)
 {
     IUIAutomation *ui = NULL;
@@ -388,5 +511,7 @@ START_TEST(UiaNodeValues)
     CloseHandle(g_ready);
     CloseHandle(g_quit);
     IUIAutomation_Release(ui);
+
+    test_element_array();
     CoUninitialize();
 }

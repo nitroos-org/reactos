@@ -561,7 +561,7 @@ NtUserSetThreadLayoutHandles(
         pti->hklPrev = hOldKL;
 
     UserAssignmentLock((PVOID*)&pti->KeyboardLayout, pNewKL);
-    pti->pClientInfo->hKL = pNewKL->hkl;
+    CLIENT_ACCESS(pti->pClientInfo->hKL = pNewKL->hkl);
 
 Quit:
     UserLeave();

@@ -6,6 +6,8 @@ extern void func_AddFontMemResourceEx(void);
 extern void func_AddFontResource(void);
 extern void func_AddFontResourceEx(void);
 extern void func_ArcFullSweep(void);
+extern void func_AngleArcPixels(void);
+extern void func_AngleArcScaled(void);
 extern void func_ArcHugeBox(void);
 extern void func_BeginPath(void);
 extern void func_BezierExtremeCoords(void);
@@ -77,6 +79,7 @@ extern void func_GdiConvertRegion(void);
 extern void func_GdiDeleteLocalDC(void);
 extern void func_GdiDrawStream(void);
 extern void func_GdiInputContracts(void);
+extern void func_GdiBatchFlush(void);
 extern void func_SaveDcDibSection(void);
 extern void func_ProbeFollowupsGdi(void);
 extern void func_GdiPrinterFile(void);
@@ -184,6 +187,8 @@ const struct test winetest_testlist[] =
     { "AddFontResource", func_AddFontResource },
     { "AddFontResourceEx", func_AddFontResourceEx },
     { "ArcFullSweep", func_ArcFullSweep },
+    { "AngleArcPixels", func_AngleArcPixels },
+    { "AngleArcScaled", func_AngleArcScaled },
     { "ArcHugeBox", func_ArcHugeBox },
     { "BeginPath", func_BeginPath },
     { "BezierExtremeCoords", func_BezierExtremeCoords },
@@ -255,6 +260,7 @@ const struct test winetest_testlist[] =
     { "GdiDeleteLocalDC", func_GdiDeleteLocalDC },
     { "GdiDrawStream", func_GdiDrawStream },
     { "GdiInputContracts", func_GdiInputContracts },
+    { "GdiBatchFlush", func_GdiBatchFlush },
     { "SaveDcDibSection", func_SaveDcDibSection },
     { "ProbeFollowupsGdi", func_ProbeFollowupsGdi },
     { "GdiPrinterFile", func_GdiPrinterFile },

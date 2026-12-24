@@ -283,7 +283,7 @@ void uia_cache_request_destroy(struct UiaCacheRequest *cache_req);
 HRESULT uia_cache_request_clone(struct UiaCacheRequest *dst, struct UiaCacheRequest *src);
 HRESULT get_safearray_dim_bounds(SAFEARRAY *sa, UINT dim, LONG *lbound, LONG *elems);
 HRESULT get_safearray_bounds(SAFEARRAY *sa, LONG *lbound, LONG *elems);
-BOOL uia_safearray_is_vector(SAFEARRAY *sa, UINT elem_size, LONG min_elems);
+BOOL uia_safearray_is_vector(SAFEARRAY *sa, VARTYPE vt, UINT elem_size, LONG min_elems);
 int uia_compare_safearrays(SAFEARRAY *sa1, SAFEARRAY *sa2, int prop_type);
 HRESULT WINAPI UiaNodeFromPoint(double x, double y, struct UiaCacheRequest *cache_req, SAFEARRAY **out_req, BSTR *tree_struct);
 BOOL uia_hwnd_is_visible(HWND hwnd);

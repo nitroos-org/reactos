@@ -57,6 +57,7 @@ PspUserThreadStartup(IN PKSTART_ROUTINE StartRoutine,
 {
     PETHREAD Thread;
     PTEB Teb;
+    LCID LocaleId;
     BOOLEAN DeadThread = FALSE;
     KIRQL OldIrql;
 #if defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
@@ -97,8 +98,19 @@ PspUserThreadStartup(IN PKSTART_ROUTINE StartRoutine,
 
         /* Get the Locale ID and save Preferred Proc */
         Teb =  NtCurrentTeb();
-        Teb->CurrentLocale = MmGetSessionLocaleId();
-        Teb->IdealProcessor = Thread->Tcb.IdealProcessor;
+        LocaleId = MmGetSessionLocaleId();
+
+        /* The process can have taken the access to the TEB away before the thread runs */
+        _SEH2_TRY
+        {
+            Teb->CurrentLocale = LocaleId;
+            Teb->IdealProcessor = Thread->Tcb.IdealProcessor;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            NOTHING;
+        }
+        _SEH2_END;
     }
 
     /* Check if this is a dead thread, or if we're hiding */

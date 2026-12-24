@@ -99,7 +99,17 @@ RtlNtStatusToDosError(IN NTSTATUS Status)
 
     if (NULL != Teb)
     {
-        Teb->LastStatusValue = Status;
+        /* The kernel exports this function too: there the TEB is user memory that may be inaccessible */
+        _SEH2_TRY
+        {
+            Teb->LastStatusValue = Status;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            /* The caller only loses the last status */
+            (void)0;
+        }
+        _SEH2_END;
     }
     return RtlNtStatusToDosErrorNoTeb(Status);
 }

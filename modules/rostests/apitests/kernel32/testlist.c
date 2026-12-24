@@ -341,6 +341,7 @@ extern void func_SetCurrentDirectory(void);
 extern void func_SetThreadStackGuarantee(void);
 extern void func_StackOverflowRearm(void);
 extern void func_ThreadStackCommit(void);
+extern void func_ThreadExitAddressSpace(void);
 extern void func_SetUnhandledExceptionFilter(void);
 extern void func_SuspendThreadContext(void);
 extern void func_SuspendedSyscallContext(void);
@@ -744,6 +745,7 @@ const struct test winetest_testlist[] =
     { "SetThreadStackGuarantee",     func_SetThreadStackGuarantee },
     { "StackOverflowRearm",          func_StackOverflowRearm },
     { "ThreadStackCommit",           func_ThreadStackCommit },
+    { "ThreadExitAddressSpace", func_ThreadExitAddressSpace },
     { "SetUnhandledExceptionFilter", func_SetUnhandledExceptionFilter },
     { "SuspendThreadContext",        func_SuspendThreadContext },
     { "SuspendedSyscallContext",     func_SuspendedSyscallContext },

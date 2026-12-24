@@ -1221,7 +1221,7 @@ IdleSignal(VOID)
 
    if ( pti )
    {
-      pti->pClientInfo->cSpins = 0; // Reset spins.
+      CLIENT_ACCESS(pti->pClientInfo->cSpins = 0); // Reset spins.
    }
 
    TRACE("IdleSignal ppi %p\n", ppi);
@@ -1295,18 +1295,66 @@ GetWakeMask(UINT first, UINT last )
 //
 // Pass Strings to User Heap Space for Message Hook Callbacks.
 //
-BOOL
+
+/* The copy of a window name for a creation hook: a block of the calling process (charged to it), not of the global USER
+   heap. A 32-bit process gets the address as a 32-bit value. The block is zeroed, so the name ends with a terminator.
+   NULL: the block cannot be had */
+static PVOID
+IntHookStringAlloc(SIZE_T Size)
+{
+    PVOID Block = NULL;
+
+    if (!NT_SUCCESS(ZwAllocateVirtualMemory(NtCurrentProcess(), &Block, Win32kUserViewZeroBits(PsGetCurrentProcess()),
+                                            &Size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)))
+        return NULL;
+    return Block;
+}
+
+VOID
 FASTCALL
-IntMsgCreateStructW(
+IntHookStringFree(_In_ PVOID Block)
+{
+    SIZE_T Size = 0;
+
+    /* The block belongs to the process: it is released by the thread that made it, or when the thread ends inside the hook */
+    ZwFreeVirtualMemory(NtCurrentProcess(), &Block, &Size, MEM_RELEASE);
+}
+
+/* The form of the creation data for a hook of the kind HookId: an ANSI creator hands over ANSI strings, unless the first hook
+   of the thread is a wide one (Windows 10, measured: a WH_CBT hook installed with SetWindowsHookExW gets the whole name in wide
+   characters whether the window is made with the wide or with the ANSI function). What a hook installed with
+   SetWindowsHookExA gets is not measured: it gets what it got before. */
+static BOOL
+IntCreateDataIsAnsi(PWND Window, INT HookId)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (!(Window->state & WNDS_ANSICREATOR))
+        return FALSE;
+
+    if (pti && ISITHOOKED(HookId))
+    {
+        PLIST_ENTRY pHead = &pti->aphkStart[HOOKID_TO_INDEX(HookId)];
+
+        if (!IsListEmpty(pHead))
+            return CONTAINING_RECORD(pHead->Flink, HOOK, Chain)->Ansi;
+    }
+    return TRUE;
+}
+
+static BOOL
+IntMsgCreateStructHook(
     PWND Window,
     CREATESTRUCTW *pCsw,
     CREATESTRUCTW *Cs,
     PVOID *ppszClass,
-    PVOID *ppszName )
+    PVOID *ppszName,
+    INT HookId )
 {
     PLARGE_STRING WindowName;
     PUNICODE_STRING ClassName;
     PVOID pszClass = NULL, pszName = NULL;
+    BOOL bAnsi = IntCreateDataIsAnsi(Window, HookId);
 
     /* Fill the new CREATESTRUCTW */
     RtlCopyMemory(pCsw, Cs, sizeof(CREATESTRUCTW));
@@ -1320,33 +1368,38 @@ IntMsgCreateStructW(
     {
         if (ClassName->Length)
         {
-            if (Window->state & WNDS_ANSICREATOR)
+            /* An even number of bytes, 32 bit sizes, a block that is zeroed first: the class name ends with a
+               terminator, and the converter never sees an odd length (that stops a checked kernel) */
+            PWCHAR ClassBuffer = ClassName->Buffer;
+            ULONG cbClass = ClassName->Length & ~(ULONG)(sizeof(WCHAR) - 1);
+
+            if (bAnsi)
             {
-                ANSI_STRING AnsiString;
-                AnsiString.MaximumLength = (USHORT)RtlUnicodeStringToAnsiSize(ClassName)+sizeof(CHAR);
-                pszClass = UserHeapAlloc(AnsiString.MaximumLength);
+                ULONG cbAnsi = 0;
+                ULONG cbWritten = 0;
+
+                RtlUnicodeToMultiByteSize(&cbAnsi, ClassBuffer, cbClass);
+                pszClass = UserHeapAlloc(cbAnsi + sizeof(CHAR));
                 if (!pszClass)
                 {
                     ERR("UserHeapAlloc() failed!\n");
                     return FALSE;
                 }
-                RtlZeroMemory(pszClass, AnsiString.MaximumLength);
-                AnsiString.Buffer = (PCHAR)pszClass;
-                RtlUnicodeStringToAnsiString(&AnsiString, ClassName, FALSE);
+                RtlZeroMemory(pszClass, cbAnsi + sizeof(CHAR));
+                RtlUnicodeToMultiByteN((PCHAR)pszClass, cbAnsi, &cbWritten, ClassBuffer, cbClass);
             }
             else
             {
-                UNICODE_STRING UnicodeString;
-                UnicodeString.MaximumLength = ClassName->Length + sizeof(UNICODE_NULL);
-                pszClass = UserHeapAlloc(UnicodeString.MaximumLength);
+                ULONG cbBlock = cbClass + sizeof(UNICODE_NULL);
+
+                pszClass = UserHeapAlloc(cbBlock);
                 if (!pszClass)
                 {
                     ERR("UserHeapAlloc() failed!\n");
                     return FALSE;
                 }
-                RtlZeroMemory(pszClass, UnicodeString.MaximumLength);
-                UnicodeString.Buffer = (PWSTR)pszClass;
-                RtlCopyUnicodeString(&UnicodeString, ClassName);
+                RtlZeroMemory(pszClass, cbBlock);
+                RtlCopyMemory(pszClass, ClassBuffer, cbClass);
             }
             *ppszClass = pszClass;
             pCsw->lpszClass = UserHeapAddressToUser(pszClass);
@@ -1362,41 +1415,66 @@ IntMsgCreateStructW(
     }
     if (WindowName->Length)
     {
-        UNICODE_STRING Name;
-        Name.Buffer = WindowName->Buffer;
-        Name.Length = (USHORT)min(WindowName->Length, MAXUSHORT); // FIXME: LARGE_STRING truncated
-        Name.MaximumLength = (USHORT)min(WindowName->MaximumLength, MAXUSHORT);
+        /* The hook gets the whole name (Windows 10, measured: a name of 40000, 65535, 65536 and 500000 characters is
+           seen whole by the WH_CBT hook), as an even number of bytes, in a block that ends with a terminator. The sizes
+           are 32 bit: the name is a LARGE_STRING. Nothing bounds the name but the memory of the process: the copy is not
+           put into the global USER heap (4 MB, shared by every process, with the handle table) but into a block of the
+           calling process, charged to it. A block that cannot be had is a failure of the call: no hook is called */
+        PWCHAR Buffer = WindowName->Buffer;
+        ULONG cbName = WindowName->Length & ~(ULONG)(sizeof(WCHAR) - 1);
+        BOOL Copied = FALSE;
 
-        if (Window->state & WNDS_ANSICREATOR)
+        if (cbName >= MAXULONG - sizeof(UNICODE_NULL))
+            return FALSE;
+
+        if (bAnsi)
         {
-            ANSI_STRING AnsiString;
-            AnsiString.MaximumLength = (USHORT)RtlUnicodeStringToAnsiSize(&Name) + sizeof(CHAR);
-            pszName = UserHeapAlloc(AnsiString.MaximumLength);
+            ULONG cbAnsi = 0;
+            ULONG cbWritten = 0;
+
+            RtlUnicodeToMultiByteSize(&cbAnsi, Buffer, cbName);
+            pszName = IntHookStringAlloc((SIZE_T)cbAnsi + sizeof(CHAR));
             if (!pszName)
             {
-               ERR("UserHeapAlloc() failed!\n");
+               ERR("IntHookStringAlloc() failed!\n");
                return FALSE;
             }
-            RtlZeroMemory(pszName, AnsiString.MaximumLength);
-            AnsiString.Buffer = (PCHAR)pszName;
-            RtlUnicodeStringToAnsiString(&AnsiString, &Name, FALSE);
+            /* the block is zeroed by the system; the process can change or free its own memory: a fault is a failure */
+            _SEH2_TRY
+            {
+                RtlUnicodeToMultiByteN((PCHAR)pszName, cbAnsi, &cbWritten, Buffer, cbName);
+                Copied = TRUE;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+            _SEH2_END;
         }
         else
         {
-            UNICODE_STRING UnicodeString;
-            UnicodeString.MaximumLength = Name.Length + sizeof(UNICODE_NULL);
-            pszName = UserHeapAlloc(UnicodeString.MaximumLength);
+            pszName = IntHookStringAlloc((SIZE_T)cbName + sizeof(UNICODE_NULL));
             if (!pszName)
             {
-               ERR("UserHeapAlloc() failed!\n");
+               ERR("IntHookStringAlloc() failed!\n");
                return FALSE;
             }
-            RtlZeroMemory(pszName, UnicodeString.MaximumLength);
-            UnicodeString.Buffer = (PWSTR)pszName;
-            RtlCopyUnicodeString(&UnicodeString, &Name);
+            _SEH2_TRY
+            {
+                RtlCopyMemory(pszName, Buffer, cbName);
+                Copied = TRUE;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+            _SEH2_END;
+        }
+        if (!Copied)
+        {
+            IntHookStringFree(pszName);
+            return FALSE;
         }
         *ppszName = pszName;
-        pCsw->lpszName = UserHeapAddressToUser(pszName);
+        pCsw->lpszName = pszName;
     }
     else
     {
@@ -1404,6 +1482,18 @@ IntMsgCreateStructW(
     }
 
     return TRUE;
+}
+
+BOOL
+FASTCALL
+IntMsgCreateStructW(
+    PWND Window,
+    CREATESTRUCTW *pCsw,
+    CREATESTRUCTW *Cs,
+    PVOID *ppszClass,
+    PVOID *ppszName )
+{
+    return IntMsgCreateStructHook(Window, pCsw, Cs, ppszClass, ppszName, WH_CBT);
 }
 
 static VOID FASTCALL
@@ -1426,7 +1516,7 @@ IntCallWndProc( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam )
     {   //
         // String pointers are in user heap space, like WH_CBT HCBT_CREATEWND.
         //
-        if (!IntMsgCreateStructW( Window, &Csw, (CREATESTRUCTW *)lParam, &pszClass, &pszName ))
+        if (!IntMsgCreateStructHook( Window, &Csw, (CREATESTRUCTW *)lParam, &pszClass, &pszName, WH_CALLWNDPROC ))
         {
             if (pszClass) UserHeapFree(pszClass);
             return;
@@ -1440,7 +1530,7 @@ IntCallWndProc( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam )
     CWP.lParam  = lParam;
     /* The names are in the global USER heap: held across the hook procedures, which the thread can end in */
     if (pszClass) UserHoldPoolCo(pszClass, USER_HELD_USER_HEAP, &HeldClass);
-    if (pszName)  UserHoldPoolCo(pszName, USER_HELD_USER_HEAP, &HeldName);
+    if (pszName)  UserHoldPoolCo(pszName, USER_HELD_HOOK_STRING, &HeldName);
     co_HOOK_CallHooks( WH_CALLWNDPROC, HC_ACTION, SameThread, (LPARAM)&CWP );
 
     if (pszName)  UserFreePoolCo(&HeldName);
@@ -1464,7 +1554,7 @@ IntCallWndProcRet( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPara
 
     if ( Msg == WM_CREATE || Msg == WM_NCCREATE )
     {
-        if (!IntMsgCreateStructW( Window, &Csw, (CREATESTRUCTW *)lParam, &pszClass, &pszName ))
+        if (!IntMsgCreateStructHook( Window, &Csw, (CREATESTRUCTW *)lParam, &pszClass, &pszName, WH_CALLWNDPROCRET ))
         {
             if (pszClass) UserHeapFree(pszClass);
             return;
@@ -1479,7 +1569,7 @@ IntCallWndProcRet( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPara
     CWPR.lResult = uResult ? (*uResult) : 0;
     /* As in IntCallWndProc: the names are held across the hook procedures */
     if (pszClass) UserHoldPoolCo(pszClass, USER_HELD_USER_HEAP, &HeldClass);
-    if (pszName)  UserHoldPoolCo(pszName, USER_HELD_USER_HEAP, &HeldName);
+    if (pszName)  UserHoldPoolCo(pszName, USER_HELD_HOOK_STRING, &HeldName);
     co_HOOK_CallHooks( WH_CALLWNDPROCRET, HC_ACTION, SameThread, (LPARAM)&CWPR );
 
     if (pszName)  UserFreePoolCo(&HeldName);
@@ -2020,7 +2110,7 @@ co_IntGetPeekMessage( PMSG pMsg,
     }
 
     pti = PsGetCurrentThreadWin32Thread();
-    pti->pClientInfo->cSpins++; // Bump up the spin count.
+    CLIENT_ACCESS(pti->pClientInfo->cSpins++); // Bump up the spin count.
 
     do
     {
@@ -2155,12 +2245,9 @@ co_IntGetPeekMessage( PMSG pMsg,
 
 Exit:
     // Been spinning, time to swap vinyl...
-    if (pti->pClientInfo->cSpins >= 100)
-    {
-       // Clear the spin cycle to fix the mix.
-       pti->pClientInfo->cSpins = 0;
-       //if (!(pti->TIF_flags & TIF_SPINNING)) // FIXME: Need to swap vinyl...
-    }
+    // Clear the spin cycle to fix the mix.
+    CLIENT_ACCESS(if (pti->pClientInfo->cSpins >= 100) pti->pClientInfo->cSpins = 0);
+    //if (!(pti->TIF_flags & TIF_SPINNING)) // FIXME: Need to swap vinyl...
     if (Referenced)
        UserDerefObjectCo(Window);
     return Present;
@@ -4854,10 +4941,13 @@ NtUserMessageCall( HWND hWnd,
             {
                 CWPSTRUCT CWP;
                 CWPRETSTRUCT CWPR;
-                WPARAM CurThread = (ClientInfo->CI_flags & CI_CURTHPRHOOK) ? 1 : 0;
+                WPARAM CurThread = 0;
                 PHOOK Following = NULL, NextNext, SavePhkNext;
                 USER_REFERENCE_ENTRY NextNextRef;
                 BOOL Blocked;
+
+                /* Both this and dwHookData below are only handed on to the hook procedure */
+                CLIENT_ACCESS(CurThread = (ClientInfo->CI_flags & CI_CURTHPRHOOK) ? 1 : 0);
 
                 /* The hook after NextObj is the one a CallNextHookEx from NextObj's procedure goes on with, also
                    after that procedure unhooked NextObj: both stay held until the call is done. The same hook can
@@ -4895,7 +4985,11 @@ NtUserMessageCall( HWND hWnd,
                     CWPR.message = Msg;
                     CWPR.wParam  = wParam;
                     CWPR.lParam  = lParam;
-                    CWPR.lResult = ClientInfo ? ClientInfo->dwHookData : 0;
+                    CWPR.lResult = 0;
+                    if (ClientInfo)
+                    {
+                        CLIENT_ACCESS(CWPR.lResult = ClientInfo->dwHookData);
+                    }
                 }
 
                 /* A hook that must not run in this process (set by one of a lower level, ...) is skipped, and so is a
@@ -5179,7 +5273,7 @@ NtUserWaitForInputIdle( IN HANDLE hProcess,
     for (pti = W32Process->ptiList; pti; pti = pti->ptiSibling)
     {
        pti->TIF_flags |= TIF_WAITFORINPUTIDLE;
-       pti->pClientInfo->dwTIFlags = pti->TIF_flags;
+       IntSetClientTIFlags(pti);
     }
     KeUnstackDetachProcess(&ApcState);
 
@@ -5243,7 +5337,7 @@ WaitExit:
     for (pti = W32Process->ptiList; pti; pti = pti->ptiSibling)
     {
        pti->TIF_flags &= ~TIF_WAITFORINPUTIDLE;
-       pti->pClientInfo->dwTIFlags = pti->TIF_flags;
+       IntSetClientTIFlags(pti);
     }
     W32Process->W32PF_flags &= ~W32PF_WAITFORINPUTIDLE;
     KeUnstackDetachProcess(&ApcState);

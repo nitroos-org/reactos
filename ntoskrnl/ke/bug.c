@@ -19,6 +19,9 @@
 
 /* GLOBALS *******************************************************************/
 
+/* The most modules of a process a stack dump looks through */
+#define KI_MAX_USER_MODULES 4096
+
 LIST_ENTRY KeBugcheckCallbackListHead;
 LIST_ENTRY KeBugcheckReasonCallbackListHead;
 KSPIN_LOCK BugCheckCallbackLock;
@@ -112,34 +115,42 @@ KiRosPcToUserFileHeader(IN PVOID Pc,
     PVOID ImageBase, PcBase = NULL;
     PLDR_DATA_TABLE_ENTRY Entry;
     PLIST_ENTRY ListHead, NextEntry;
+    PPEB Peb = PsGetCurrentProcess()->Peb;
+    PPEB_LDR_DATA Ldr;
+    ULONG Count;
+
+    /* Nothing to look in: a system process, or its address space is not the current one */
+    if (!Peb || KeIsAttachedProcess()) return NULL;
 
     /*
-     * We know this is valid because we should only be called after a
-     * succesfull address from RtlWalkFrameChain for UserMode, which
-     * validates everything for us.
+     * The list is the process's own memory, nothing in it can be believed: every pointer is checked before it is
+     * followed, and the walk ends (the list can be a loop that never comes back to its head).
+     * The caller must be inside an exception frame.
      */
-    ListHead = &KeGetCurrentThread()->
-               Teb->ProcessEnvironmentBlock->Ldr->InLoadOrderModuleList;
+    Ldr = *(PPEB_LDR_DATA volatile *)&Peb->Ldr;
+    ProbeForRead(Ldr, sizeof(*Ldr), sizeof(UCHAR));
+    ListHead = &Ldr->InLoadOrderModuleList;
 
     /* Set list pointers and make sure it's valid */
-    NextEntry = ListHead->Flink;
+    NextEntry = *(PLIST_ENTRY volatile *)&ListHead->Flink;
     if (NextEntry)
     {
         /* Start loop */
-        while (NextEntry != ListHead)
+        for (Count = 0; (NextEntry != ListHead) && (Count < KI_MAX_USER_MODULES); Count++)
         {
             /* Get the loader entry */
             Entry = CONTAINING_RECORD(NextEntry,
                                       LDR_DATA_TABLE_ENTRY,
                                       InLoadOrderLinks);
+            ProbeForRead(Entry, sizeof(*Entry), sizeof(UCHAR));
 
             /* Move to the next entry */
-            NextEntry = NextEntry->Flink;
-            ImageBase = Entry->DllBase;
+            NextEntry = *(PLIST_ENTRY volatile *)&NextEntry->Flink;
+            ImageBase = *(PVOID volatile *)&Entry->DllBase;
 
             /* Check if this is the right one */
-            if (((ULONG_PTR)Pc >= (ULONG_PTR)Entry->DllBase) &&
-                ((ULONG_PTR)Pc < ((ULONG_PTR)Entry->DllBase + Entry->SizeOfImage)))
+            if (((ULONG_PTR)Pc >= (ULONG_PTR)ImageBase) &&
+                ((ULONG_PTR)Pc < ((ULONG_PTR)ImageBase + Entry->SizeOfImage)))
             {
                 /* Return this entry */
                 *LdrEntry = Entry;
@@ -151,6 +162,42 @@ KiRosPcToUserFileHeader(IN PVOID Pc,
 
     /* Return the base address */
     return PcBase;
+}
+
+/* Finds the user-mode module an address is in, and copies its name; FALSE if there is none that can be read */
+static
+DECLSPEC_NOINLINE
+BOOLEAN
+KiRosGetUserModuleName(
+    _In_ PVOID Pc,
+    _Out_ PVOID *ImageBase,
+    _Out_writes_z_(Length) PCHAR AnsiName,
+    _In_ ULONG Length)
+{
+    PLDR_DATA_TABLE_ENTRY LdrEntry = NULL;
+    UNICODE_STRING Name;
+
+    /* Above APC_LEVEL no page can be brought in, and the exception frame does not help */
+    *ImageBase = NULL;
+    if (KeGetCurrentIrql() > APC_LEVEL) return FALSE;
+
+    _SEH2_TRY
+    {
+        *ImageBase = KiRosPcToUserFileHeader(Pc, &LdrEntry);
+        if (*ImageBase)
+        {
+            Name = *(volatile UNICODE_STRING *)&LdrEntry->BaseDllName;
+            ProbeForRead(Name.Buffer, Name.Length, sizeof(UCHAR));
+            KeBugCheckUnicodeToAnsi(&Name, AnsiName, Length);
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        *ImageBase = NULL;
+    }
+    _SEH2_END;
+
+    return (*ImageBase != NULL);
 }
 
 USHORT
@@ -220,16 +267,20 @@ KeRosDumpStackFrameArray(IN PULONG_PTR Frames,
         }
 
         /* Get the base for this file */
-        if (Addr > (ULONG_PTR)MmHighestUserAddress)
+        if (Addr <= (ULONG_PTR)MmHighestUserAddress)
         {
-            /* We are in kernel */
-            p = KiPcToFileHeader((PVOID)Addr, &LdrEntry, FALSE, &InSystem);
-        }
-        else
-        {
+            CHAR AnsiName[64];
+
             /* We are in user land */
-            p = KiRosPcToUserFileHeader((PVOID)Addr, &LdrEntry);
+            if (KiRosGetUserModuleName((PVOID)Addr, &p, AnsiName, sizeof(AnsiName)))
+                DbgPrint("<%s: %p>\n", AnsiName, (PVOID)(Addr - (ULONG_PTR)p));
+            else
+                DbgPrint("<%p>\n", (PVOID)Addr);
+            continue;
         }
+
+        /* We are in kernel */
+        p = KiPcToFileHeader((PVOID)Addr, &LdrEntry, FALSE, &InSystem);
         if (p)
         {
 #ifdef KDBG

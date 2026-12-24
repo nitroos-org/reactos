@@ -332,19 +332,21 @@ HRESULT get_safearray_bounds(SAFEARRAY *sa, LONG *lbound, LONG *elems)
 }
 
 /*
- * An array from a provider: has it one dimension, elements of elem_size bytes and at least min_elems of them? The type
- * of the VARIANT it came in says nothing about the array itself.
+ * An array from a provider: has it one dimension, elements of the type vt, which are elem_size bytes, and at least
+ * min_elems of them? The type of the VARIANT it came in says nothing about the array itself.
  */
-BOOL uia_safearray_is_vector(SAFEARRAY *sa, UINT elem_size, LONG min_elems)
+BOOL uia_safearray_is_vector(SAFEARRAY *sa, VARTYPE vt, UINT elem_size, LONG min_elems)
 {
+    VARTYPE sa_vt = VT_EMPTY;
     LONG lbound, elems;
 
     if (!sa || FAILED(get_safearray_bounds(sa, &lbound, &elems)))
         return FALSE;
 
-    if (SafeArrayGetElemsize(sa) != elem_size || elems < min_elems)
+    if (FAILED(SafeArrayGetVartype(sa, &sa_vt)) || sa_vt != vt || SafeArrayGetElemsize(sa) != elem_size ||
+            elems < min_elems)
     {
-        WARN("Invalid safearray, %ld elements of %u bytes.\n", elems, SafeArrayGetElemsize(sa));
+        WARN("Invalid safearray, %ld elements of vt %d, %u bytes.\n", elems, sa_vt, SafeArrayGetElemsize(sa));
         return FALSE;
     }
 
@@ -380,7 +382,8 @@ int uia_compare_safearrays(SAFEARRAY *sa1, SAFEARRAY *sa2, int prop_type)
         return -1;
     }
 
-    if (!uia_safearray_is_vector(sa1, sizeof(val[0]), 0) || !uia_safearray_is_vector(sa2, sizeof(val[1]), 0))
+    if (!uia_safearray_is_vector(sa1, VT_I4, sizeof(val[0]), 0) ||
+            !uia_safearray_is_vector(sa2, VT_I4, sizeof(val[1]), 0))
         return -1;
 
     for (i = 0; i < elems[0]; i++)

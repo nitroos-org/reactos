@@ -54,6 +54,7 @@
 #include "ctxtcall.h"
 #include "dde.h"
 #include "servprov.h"
+#include "sddl.h"
 
 #ifndef __REACTOS__
 #include "initguid.h"
@@ -325,6 +326,99 @@ LSTATUS create_classes_key( HKEY hkey, const WCHAR *name, REGSAM access, HKEY *r
     return RtlNtStatusToDosError( create_key( retkey, access, &attr ) );
 }
 
+#ifdef __REACTOS__
+/*
+ * The user's half of the view is read through advapi32's HKEY_CURRENT_USER, which a process opens once, with whichever
+ * token was in effect at its first use: a client's, if a service used it first while impersonating. It is merged only
+ * when it is the hive of the process token's own user (.DEFAULT for the system account).
+ */
+static BOOL current_user_is_process_user(void)
+{
+    static const WCHAR users[] = L"\\REGISTRY\\USER\\";
+    static const WCHAR software[] = L"\\Software";
+    union
+    {
+        TOKEN_USER user;
+        BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } token_user;
+    union
+    {
+        KEY_NAME_INFORMATION info;
+        BYTE buffer[sizeof(KEY_NAME_INFORMATION) + 256 * sizeof(WCHAR)];
+    } key_name;
+    WCHAR expected[256], *sid;
+    HANDLE token;
+    DWORD size;
+    ULONG length;
+    NTSTATUS status;
+    HKEY key;
+    BOOL ret;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return FALSE;
+    ret = GetTokenInformation(token, TokenUser, &token_user, sizeof(token_user), &size);
+    CloseHandle(token);
+    if (!ret || !ConvertSidToStringSidW(token_user.user.User.Sid, &sid))
+        return FALSE;
+    lstrcpyW(expected, users);
+    lstrcatW(expected, IsWellKnownSid(token_user.user.User.Sid, WinLocalSystemSid) ? L".DEFAULT" : sid);
+    lstrcatW(expected, software);
+    LocalFree(sid);
+
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software", 0, KEY_QUERY_VALUE, &key))
+        return FALSE;
+    status = NtQueryKey(key, KeyNameInformation, &key_name, sizeof(key_name), &length);
+    RegCloseKey(key);
+    return !status && key_name.info.NameLength == lstrlenW(expected) * sizeof(WCHAR) &&
+           CompareStringOrdinal(key_name.info.Name, key_name.info.NameLength / sizeof(WCHAR), expected, -1,
+                                TRUE) == CSTR_EQUAL;
+}
+
+/*
+ * A class is looked up in the merged per-user and machine view, as HKEY_CLASSES_ROOT shows it (the user's entry wins).
+ * The elevated half of a split token (an elevated process under UAC) reads the machine's classes only, as Windows does:
+ * what an unelevated program registered must not run elevated. So does a thread that impersonates (also one whose
+ * token cannot be opened, as at the anonymous level), whose classes would be those of another user than the process's,
+ * and a process whose HKEY_CURRENT_USER is not its own user's. A request for the 64-bit view reads the machine's too.
+ */
+static BOOL user_classes_are_read(void)
+{
+    static LONG split_elevated = -1;
+    TOKEN_ELEVATION_TYPE type = TokenElevationTypeDefault;
+    HANDLE token;
+    DWORD size;
+
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
+    {
+        CloseHandle(token);
+        return FALSE;
+    }
+    if (GetLastError() != ERROR_NO_TOKEN)
+        return FALSE;
+
+    if (split_elevated == -1)
+    {
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+            return FALSE;
+        if (!GetTokenInformation(token, TokenElevationType, &type, sizeof(type), &size))
+            type = TokenElevationTypeFull;
+        CloseHandle(token);
+        InterlockedExchange(&split_elevated, type == TokenElevationTypeFull);
+    }
+    return !split_elevated && current_user_is_process_user();
+}
+
+/*
+ * Opens name below the machine's classes merged with the user's: a handle with bit 1 set is one that advapi32 treats
+ * as part of HKEY_CLASSES_ROOT. The predefined HKEY_CLASSES_ROOT itself is not used, so that RegOverridePredefKey()
+ * of the program does not change what COM finds.
+ */
+static LSTATUS open_merged_classes_key(HKEY root, const WCHAR *name, REGSAM access, HKEY *retkey)
+{
+    return RegOpenKeyExW((HKEY)((ULONG_PTR)root | 0x2), name, 0, access & ~KEY_WOW64_32KEY, retkey);
+}
+#endif
+
 LSTATUS open_classes_key( HKEY hkey, const WCHAR *name, REGSAM access, HKEY *retkey )
 {
     OBJECT_ATTRIBUTES attr;
@@ -332,6 +426,11 @@ LSTATUS open_classes_key( HKEY hkey, const WCHAR *name, REGSAM access, HKEY *ret
 
     if (!(hkey = get_classes_root_hkey( hkey, access ))) return ERROR_INVALID_HANDLE;
 
+#ifdef __REACTOS__
+    if (!(access & KEY_WOW64_64KEY) && user_classes_are_read())
+        return open_merged_classes_key(hkey, name, access, retkey);
+
+#endif
     attr.Length = sizeof(attr);
     attr.RootDirectory = hkey;
     attr.ObjectName = &nameW;

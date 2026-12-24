@@ -713,55 +713,25 @@ IntSafeCopyUnicodeStringTerminateNULL(PUNICODE_STRING Dest,
 
 void UserDbgAssertThreadInfo(BOOL showCaller)
 {
-    PTEB Teb;
     PPROCESSINFO ppi;
-    PCLIENTINFO pci;
     PTHREADINFO pti;
 
     ppi = PsGetCurrentProcessWin32Process();
     pti = PsGetCurrentThreadWin32Thread();
-    Teb = NtCurrentTeb();
-    pci = GetWin32ClientInfo();
 
-    ASSERT(Teb);
+    /* Only kernel state is asserted: the TEB and the client information in it are memory of the
+       process, which it may change or take away at any time */
     ASSERT(pti);
     ASSERT(pti->ppi == ppi);
-    ASSERT(pti->pClientInfo == pci);
-    ASSERT(Teb->Win32ThreadInfo == pti);
-    ASSERT(pci->ppi == ppi);
-    ASSERT(pci->fsHooks == pti->fsHooks);
-    ASSERT(pci->ulClientDelta == DesktopHeapGetUserDelta());
-    if (pti->pcti && pci->pDeskInfo)
-        ASSERT(pci->pClientThreadInfo == (PVOID)((ULONG_PTR)pti->pcti - pci->ulClientDelta));
-    if (pti->KeyboardLayout)
-        ASSERT(pci->hKL == pti->KeyboardLayout->hkl);
     if(pti->rpdesk != NULL)
         ASSERT(pti->pDeskInfo == pti->rpdesk->pDeskInfo);
-
-    /*too bad we still get this assertion*/
-
-    // Why? Not all flags are passed to the user and doing so could crash the system........
-
-    /* ASSERT(pci->dwTIFlags == pti->TIF_flags); */
-/*    if(pci->dwTIFlags != pti->TIF_flags)
-    {
-        ERR("pci->dwTIFlags(0x%x) doesn't match pti->TIF_flags(0x%x)\n", pci->dwTIFlags, pti->TIF_flags);
-        if(showCaller)
-        {
-            DbgPrint("Caller:\n");
-            KeRosDumpStackFrames(NULL, 10);
-        }
-        pci->dwTIFlags = pti->TIF_flags;
-    }
-*/
 }
 
 void
 NTAPI
 UserDbgPreServiceHook(ULONG ulSyscallId, PULONG_PTR pulArguments)
 {
-    /* The check walks the heap mappings of the process, which a sibling thread
-       changes (and frees) under the USER lock when it opens or closes a desktop */
+    /* The check looks at the desktop of the thread: under the USER lock */
     UserEnterShared();
     UserDbgAssertThreadInfo(FALSE);
     UserLeave();

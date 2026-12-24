@@ -17,6 +17,8 @@ NTSTATUS
 GdiProcessCreate(PEPROCESS Process)
 {
     PPROCESSINFO ppiCurrent = PsGetProcessWin32Process(Process);
+    PVOID GdiHandleTable;
+    NTSTATUS Status = STATUS_SUCCESS;
     ASSERT(ppiCurrent);
 
     InitializeListHead(&ppiCurrent->PrivateFontListHead);
@@ -28,12 +30,24 @@ GdiProcessCreate(PEPROCESS Process)
     InitializeListHead(&ppiCurrent->GDIDcAttrFreeList);
 
     /* Map the GDI handle table to user land */
-    Process->Peb->GdiSharedHandleTable = GDI_MapHandleTable(Process);
+    GdiHandleTable = GDI_MapHandleTable(Process);
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    if (Win32kUserViewZeroBits(Process) && !Process->Peb->GdiSharedHandleTable)
+    if (Win32kUserViewZeroBits(Process) && !GdiHandleTable)
         return STATUS_NO_MEMORY;
 #endif
-    Process->Peb->GdiDCAttributeList = GDI_BATCH_LIMIT;
+    /* The PEB is memory of the process: a process whose PEB cannot be written does not connect */
+    _SEH2_TRY
+    {
+        Process->Peb->GdiSharedHandleTable = GdiHandleTable;
+        Process->Peb->GdiDCAttributeList = GDI_BATCH_LIMIT;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     /* Create pools for GDI object attributes */
     ppiCurrent->pPoolDcAttr = GdiPoolCreate(sizeof(DC_ATTR), 'acdG');

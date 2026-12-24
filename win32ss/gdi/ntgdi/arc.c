@@ -358,6 +358,15 @@ IntArc( DC *dc,
         INT tmp = RectBounds.bottom; RectBounds.bottom = RectBounds.top; RectBounds.top = tmp;
     }
 
+    /* The circle of AngleArc covers the pixels from x-r to x+r and from y-r to y+r (measured on Windows: 81 pixels for a radius
+       of 40, in both graphics modes and in every mapping): the box is one pixel wider and higher on the device, after the mapping,
+       whatever it scales or flips */
+    if (dc->dclevel.flPath & DCPATH_ANGLEARC)
+    {
+        RectBounds.right++;
+        RectBounds.bottom++;
+    }
+
     /* A box the wrap left no wider or higher than one pixel draws nothing (oracle: 1 pixel wide boxes of the wrap,
        VERIFY ON ORACLE for such boxes that were not wrapped) */
     bEmptyWrapped = bWrapped && (((LONGLONG)RectBounds.right - RectBounds.left <= 1) ||
@@ -409,7 +418,11 @@ IntArc( DC *dc,
        on the screen */
     /* the world transform is read once: the user mode attributes can change meanwhile */
     bWorldFlipped = PATH_IsWorldFlipped(dc);
-    if (bWorldFlipped)
+    /* The circle of AngleArc under a mapping that flips ONE axis (measured on Windows 10, both graphics modes: a quarter of the
+       counter-clockwise arc of 90 degrees, 72 pixels for the radius 10 with a scale of 3, where the circle has 198) runs the
+       other way on the device as well: the angles are exchanged as for a world transform that flips. That is measured for a
+       counter-clockwise sweep only; the other arcs keep what they did. */
+    if (bWorldFlipped || (bDevFlip && (dc->dclevel.flPath & (DCPATH_ANGLEARC | DCPATH_CLOCKWISE)) == DCPATH_ANGLEARC))
     {
         double tmp = AngleStart; AngleStart = AngleEnd; AngleEnd = tmp;
     }
@@ -687,8 +700,11 @@ IntGdiAngleArc( PDC pDC,
   y1 = y - (INT)(sin((eStartAngle/360)*(M_PI*2)) * dwRadius);
 
   /* A sweep of 0 is only the line to the start point (measured: the line from the current position, 80 pixels for a line of
-     80 columns; the arc of equal start and end that ArcTo would draw as a whole ellipse is not drawn) */
-  if (eSweepAngle == 0 && !PATH_IsPathOpen(pDC->dclevel))
+     80 columns; the arc of equal start and end that ArcTo would draw as a whole ellipse is not drawn). So is a radius of 0
+     (measured, any sweep, both graphics modes: the line from the current position to the centre, 40 pixels for 40 columns, and the
+     position is the centre afterwards; in a path the move to the current position and the line, and Windows adds the points
+     of degenerate Beziers that this does not) */
+  if ((eSweepAngle == 0 && !PATH_IsPathOpen(pDC->dclevel)) || dwRadius == 0)
   {
      result = IntGdiLineTo(pDC, x1, y1);
      if (result)
@@ -702,6 +718,10 @@ IntGdiAngleArc( PDC pDC,
   else
      pDC->dclevel.flPath |= DCPATH_CLOCKWISE;
 
+  /* The circle covers the pixels from x-r to x+r and from y-r to y+r, 2r+1 across (measured on Windows: 81 pixels for a
+     radius of 40). The box is that of the logical points; the drawing adds the last pixel on the device, after the mapping
+     (DCPATH_ANGLEARC) */
+  pDC->dclevel.flPath |= DCPATH_ANGLEARC;
   result = IntGdiArcInternal( GdiTypeArcTo,
                                        pDC,
                                 x-dwRadius,
@@ -713,6 +733,7 @@ IntGdiAngleArc( PDC pDC,
                                         x2,
                                         y2 );
 
+  pDC->dclevel.flPath &= ~DCPATH_ANGLEARC;
   pDC->dclevel.flPath |= (arcdir & DCPATH_CLOCKWISE);
 
   if (result)
