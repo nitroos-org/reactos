@@ -26,6 +26,9 @@
  *                and the server gets the credentials of the binding, over ncalrpc as at any level;
  *              - explicit credentials over ncalrpc that name no user but give a domain (and a password or not):
  *                RpcBindingSetAuthInfoEx fails with 14;
+ *              - the level none with NTLM over ncalrpc: the binding has no authentication information and the server
+ *                gets an anonymous client (ERROR_CANT_OPEN_ANONYMOUS, NT AUTHORITY\ANONYMOUS LOGON); with no service,
+ *                and over ncacn_np, the caller;
  *              RpcImpersonateClient and RpcRevertToSelf outside a call fail with RPC_S_NO_CALL_ACTIVE.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
@@ -62,6 +65,9 @@ static DWORD g_group_count;
 static char g_source[TOKEN_SOURCE_LENGTH + 1];
 static RPC_STATUS g_inq_status;  /* RpcBindingInqAuthClient of the call */
 static ULONG g_inq_level;        /* the authentication level it gave */
+static BOOL g_query_name;        /* if set, the server routine asks RpcServerInqCallAttributesW for the client name */
+static RPC_STATUS g_name_status;
+static WCHAR g_client_name[256];
 
 #define GROUP_NETWORK       0x01
 #define GROUP_INTERACTIVE   0x02
@@ -153,6 +159,19 @@ static void WINAPI dispatch(PRPC_MESSAGE msg)
     g_source[0] = 0;
     g_inq_level = NOT_SEEN;
     g_inq_status = RpcBindingInqAuthClientA(msg->Handle, NULL, NULL, &g_inq_level, NULL, NULL);
+    g_name_status = NOT_SEEN;
+    g_client_name[0] = 0;
+    if (g_query_name)
+    {
+        RPC_CALL_ATTRIBUTES_V2_W attr;
+
+        memset(&attr, 0, sizeof(attr));
+        attr.Version = 2;
+        attr.Flags = RPC_QUERY_CLIENT_PRINCIPAL_NAME;
+        attr.ClientPrincipalName = (unsigned short *)g_client_name;
+        attr.ClientPrincipalNameBufferLength = sizeof(g_client_name);
+        g_name_status = RpcServerInqCallAttributesW(msg->Handle, &attr);
+    }
     g_imp_status = RpcImpersonateClient(msg->Handle);
     if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
     {
@@ -203,9 +222,10 @@ static void init_interface(void)
     client_if.TransferSyntax = ndr_syntax;
 }
 
-/* the credentials and the authentication level of the next calls (NULL: the caller's own) */
+/* the credentials (NULL: the caller's own), the authentication level and the service of the next calls */
 static SEC_WINNT_AUTH_IDENTITY_A *g_identity;
 static ULONG g_authn_level = RPC_C_AUTHN_LEVEL_CONNECT;
+static ULONG g_authn_svc = RPC_C_AUTHN_WINNT;
 
 /* if set, call_with makes the call itself (after RpcBindingSetAuthInfoEx) impersonating the anonymous token, and
  * g_anonymous_after tells whether the thread still impersonated ANONYMOUS LOGON afterwards */
@@ -225,10 +245,13 @@ static NTSTATUS (NTAPI *pLdrUnlockLoaderLock)(ULONG flags, ULONG_PTR cookie);
 
 static BOOL thread_token_stats(TOKEN_STATISTICS *stats, DWORD *error);
 
-/* the level RpcBindingInqAuthInfo gave for the binding of the last call_with after its set (NOT_SEEN: failed) */
+/* RpcBindingInqAuthInfo for the binding of the last call_with after its set, and the level it gave (NOT_SEEN: it
+ * failed) */
+static RPC_STATUS g_client_status;
 static ULONG g_client_level;
 
-/* a call through a new binding with NTLM and the given QOS impersonation type */
+/* a call through a new binding with g_authn_svc (NTLM unless a row sets another) and the given QOS impersonation
+ * type */
 static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp_type)
 {
     RPC_CSTR string = NULL;
@@ -255,10 +278,11 @@ static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp
     qos.Capabilities = RPC_C_QOS_CAPABILITIES_DEFAULT;
     qos.IdentityTracking = RPC_C_QOS_IDENTITY_STATIC;
     qos.ImpersonationType = imp_type;
-    status = RpcBindingSetAuthInfoExA(binding, NULL, g_authn_level, RPC_C_AUTHN_WINNT, g_identity, 0, &qos);
+    status = RpcBindingSetAuthInfoExA(binding, NULL, g_authn_level, g_authn_svc, g_identity, 0, &qos);
     ok(status == RPC_S_OK, "%s %lu: RpcBindingSetAuthInfoEx %ld\n", protseq, imp_type, status);
     g_client_level = NOT_SEEN;
-    if (RpcBindingInqAuthInfoA(binding, NULL, &g_client_level, NULL, NULL, NULL) != RPC_S_OK)
+    g_client_status = RpcBindingInqAuthInfoA(binding, NULL, &g_client_level, NULL, NULL, NULL);
+    if (g_client_status != RPC_S_OK)
         g_client_level = NOT_SEEN;
     if (g_call_anonymous && !ImpersonateAnonymousToken(GetCurrentThread()))
     {
@@ -616,6 +640,52 @@ static void test_default_level(const char *lrpc_endpoint, const char *pipe_endpo
     g_authn_level = saved;
 }
 
+/* The level none, measured on Windows 10.0.19045 (x64 and x86, the caller's own credentials, the QOS impersonate):
+ * - ncalrpc with NTLM: the binding reports no authentication information; the server reports packet privacy and gets
+ *   an anonymous client: its token cannot be opened (ERROR_CANT_OPEN_ANONYMOUS), and it is named
+ *   NT AUTHORITY\ANONYMOUS LOGON (by RpcBindingInqAuthClient; the name of RpcServerInqCallAttributes is the one of an
+ *   anonymous-level QOS);
+ * - ncalrpc with no service, at the level none and at the default level: the server gets the caller at the
+ *   impersonation level (Windows reports that binding as authenticated at packet privacy with NTLM: traced);
+ * - ncacn_np with NTLM: no authentication; the server gets the caller at the impersonation level. */
+static void test_level_none(const char *lrpc_endpoint, const char *pipe_endpoint)
+{
+    ULONG saved_level = g_authn_level, saved_svc = g_authn_svc;
+
+    g_authn_level = RPC_C_AUTHN_LEVEL_NONE;
+    g_query_name = TRUE;
+    test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE, "level none, NTLM", ERROR_CANT_OPEN_ANONYMOUS, 0,
+               FALSE);
+    ok(g_client_status == RPC_S_BINDING_HAS_NO_AUTH, "ncalrpc level none, NTLM: RpcBindingInqAuthInfo %ld\n",
+       g_client_status);
+    ok(g_inq_status == RPC_S_OK && g_inq_level == RPC_C_AUTHN_LEVEL_PKT_PRIVACY,
+       "ncalrpc level none, NTLM: RpcBindingInqAuthClient %ld, level %lu\n", g_inq_status, g_inq_level);
+    ok(g_name_status == RPC_S_OK && !_wcsicmp(g_client_name, L"NT AUTHORITY\\ANONYMOUS LOGON"),
+       "ncalrpc level none, NTLM: client name %ld %ls\n", g_name_status, g_client_name);
+    g_query_name = FALSE;
+
+    test_level("ncacn_np", pipe_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE, "level none, NTLM", 0, SecurityImpersonation,
+               TRUE);
+    ok(g_client_status == RPC_S_BINDING_HAS_NO_AUTH, "ncacn_np level none, NTLM: RpcBindingInqAuthInfo %ld\n",
+       g_client_status);
+    ok(g_inq_status == RPC_S_BINDING_HAS_NO_AUTH, "ncacn_np level none, NTLM: RpcBindingInqAuthClient %ld\n",
+       g_inq_status);
+
+    g_authn_svc = RPC_C_AUTHN_NONE;
+    test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE, "level none, no service", 0,
+               SecurityImpersonation, TRUE);
+    trace("ncalrpc level none, no service: the binding %ld, level %lu (Windows: 0, 6)\n", g_client_status,
+          g_client_level);
+    g_authn_level = RPC_C_AUTHN_LEVEL_DEFAULT;
+    test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE, "default level, no service", 0,
+               SecurityImpersonation, TRUE);
+    trace("ncalrpc default level, no service: the binding %ld, level %lu (Windows: 0, 6)\n", g_client_status,
+          g_client_level);
+
+    g_authn_level = saved_level;
+    g_authn_svc = saved_svc;
+}
+
 /* RpcBindingSetAuthInfoEx over ncalrpc at the connect level with ID and the QOS impersonate; no call */
 static RPC_STATUS lrpc_set_only(const char *lrpc_endpoint, SEC_WINNT_AUTH_IDENTITY_A *id)
 {
@@ -783,6 +853,7 @@ START_TEST(ImpersonateClientLevel)
     test_level("ncacn_np", pipe_endpoint, RPC_C_IMP_LEVEL_DELEGATE, "delegate", 0, SecurityImpersonation, TRUE);
     test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_DELEGATE, "delegate", 0, SecurityDelegation, TRUE);
     test_default_level(lrpc_endpoint, pipe_endpoint, "own, default level");
+    test_level_none(lrpc_endpoint, pipe_endpoint);
     test_explicit(lrpc_endpoint, pipe_endpoint, tcp_endpoint, have_tcp);
 
     RpcServerUnregisterIf((RPC_IF_HANDLE)&server_if, NULL, FALSE);
