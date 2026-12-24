@@ -684,10 +684,12 @@ static BOOLEAN NgIsInSubtree(PNG_VCB Vcb, ULONGLONG DirMftNo, ULONGLONG Ancestor
     return In;
 }
 
-/* What one handle's new name needs, allocated before the rename: the path and a retired-path node. */
+/* What one handle's new name needs, allocated before the rename: the path, its long spelling when that differs, and a
+ * retired-path node (next, the old path, the old long path or NULL). */
 typedef struct _NG_RETITLE
 {
     PWCHAR Buffer;
+    PWCHAR Long;
     PVOID *Old;
 } NG_RETITLE;
 
@@ -699,6 +701,8 @@ static VOID NgFreeRetitles(NG_RETITLE *Spare, ULONG Count)
     {
         if (Spare[i].Buffer)
             ExFreePoolWithTag(Spare[i].Buffer, TAG_NTFSNG);
+        if (Spare[i].Long)
+            ExFreePoolWithTag(Spare[i].Long, TAG_NTFSNG);
         if (Spare[i].Old)
             ExFreePoolWithTag(Spare[i].Old, TAG_NTFSNG);
     }
@@ -708,29 +712,44 @@ static VOID NgFreeRetitles(NG_RETITLE *Spare, ULONG Count)
 
 /*
  * Gives handle C the name NewPath (NewName in directory NewDirMftNo), all of it or, without an
- * allocation R, none of it (FcbListLock and the file's main resource held).  The old path buffer
- * stays until close for the diagnostic log.  A change-notify registration shares the buffer of
- * the path: FsRtl reads it (length, then bytes, several times) while it reports a change, and
- * only under NotifyPathLock, so buffer and length change together there and a report sees the
- * old name or the new one, never a mix.  The old buffer is not freed, so a reader never lacks one.
+ * allocation R, none of it (FcbListLock and the file's main resource held).  NewLong is NewPath's
+ * long spelling; when it is not NewPath itself, R->Long takes it (without R->Long the handle reports
+ * under NewPath).  The old buffers stay until close, for the diagnostic log and for cleanup.  A
+ * change-notify registration shares the buffer of the long path: FsRtl reads it (length, then bytes,
+ * several times) while it reports a change, and only under NotifyPathLock, so buffer and length
+ * change together there and a report sees the old name or the new one, never a mix.
  */
-static VOID NgRetitleCcb(PNG_VCB Vcb, PNG_CCB C, NG_RETITLE *R, PCUNICODE_STRING NewPath, ULONGLONG NewDirMftNo, PCUNICODE_STRING NewName)
+static VOID NgRetitleCcb(PNG_VCB Vcb, PNG_CCB C, NG_RETITLE *R, PCUNICODE_STRING NewPath, PCUNICODE_STRING NewLong,
+                         ULONGLONG NewDirMftNo, PCUNICODE_STRING NewName)
 {
+    BOOLEAN OwnLong;
     if (!R || !R->Buffer || !R->Old)
     {
         DPRINT1("ntfsng: out of memory, a handle keeps its name from before the rename\n");
         return;
     }
     RtlCopyMemory(R->Buffer, NewPath->Buffer, NewPath->Length);
+    OwnLong = R->Long && NewLong->Buffer != NewPath->Buffer;
+    if (OwnLong)
+        RtlCopyMemory(R->Long, NewLong->Buffer, NewLong->Length);
     R->Old[0] = C->RetiredPaths;
     R->Old[1] = C->Path.Buffer;
+    R->Old[2] = C->LongPath.Buffer != C->Path.Buffer ? C->LongPath.Buffer : NULL;
     C->RetiredPaths = R->Old;
     NgLockNotifyPath(Vcb);
     C->Path.Buffer = R->Buffer;
     C->Path.Length = NewPath->Length;
     C->Path.MaximumLength = NewPath->Length + sizeof(WCHAR);
+    C->LongPath = C->Path;
+    if (OwnLong)
+    {
+        C->LongPath.Buffer = R->Long;
+        C->LongPath.Length = NewLong->Length;
+        C->LongPath.MaximumLength = NewLong->Length + sizeof(WCHAR);
+        R->Long = NULL;
+    }
     if (C->NotifyPath.Buffer)
-        C->NotifyPath = C->Path;
+        C->NotifyPath = C->LongPath;
     NgUnlockNotifyPath(Vcb);
     R->Buffer = NULL;
     R->Old = NULL;
@@ -809,7 +828,7 @@ VOID NgPosixUnlink(PNG_FCB Fcb)
         for (i = 0; i < Spares; i++)
         {
             Spare[i].Buffer = ExAllocatePoolWithTag(PagedPool, NewPath.Length + sizeof(WCHAR), TAG_NTFSNG);
-            Spare[i].Old = ExAllocatePoolWithTag(PagedPool, 2 * sizeof(PVOID), TAG_NTFSNG);
+            Spare[i].Old = ExAllocatePoolWithTag(PagedPool, 3 * sizeof(PVOID), TAG_NTFSNG);
             if (!Spare[i].Buffer || !Spare[i].Old)
             {
                 NgFreeRetitles(Spare, Spares);
@@ -851,7 +870,8 @@ VOID NgPosixUnlink(PNG_FCB Fcb)
         return;
     }
     if (Fcb->DelPath.Buffer)
-        NgNotifyFcb(Vcb, &Fcb->DelPath, Fcb->IsDirectory ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME,
+        NgNotifyFcb(Vcb, &Fcb->DelPath, &Fcb->DelTyped,
+                    Fcb->IsDirectory ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME,
                     FILE_ACTION_REMOVED, Fcb, Fcb->DelParentMftNo);
     KeAcquireGuardedMutex(&Vcb->FcbListLock);
     for (Entry = Fcb->CcbList.Flink; Entry != &Fcb->CcbList; Entry = Entry->Flink)
@@ -866,7 +886,7 @@ VOID NgPosixUnlink(PNG_FCB Fcb)
              * old name and is not marked (the Orphan FCB still refuses a rename or disposition through it). */
             if (Used < Spares)
             {
-                NgRetitleCcb(Vcb, C, &Spare[Used++], &NewPath, Vcb->DeletedMftNo, &NewName);
+                NgRetitleCcb(Vcb, C, &Spare[Used++], &NewPath, &NewPath, Vcb->DeletedMftNo, &NewName);
                 C->Orphaned = TRUE;
             }
             else
@@ -891,6 +911,7 @@ VOID NgPosixUnlink(PNG_FCB Fcb)
     {
         ExFreePoolWithTag(Fcb->DelPath.Buffer, TAG_NTFSNG);
         RtlZeroMemory(&Fcb->DelPath, sizeof(Fcb->DelPath));
+        RtlZeroMemory(&Fcb->DelTyped, sizeof(Fcb->DelTyped));
     }
     KeReleaseGuardedMutex(&Vcb->FcbListLock);
     NgFreeRetitles(Spare, Spares);
@@ -918,7 +939,7 @@ static NTSTATUS NgRenameStream(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
     PWCHAR Tmp = NULL;
     NG_RETITLE *Spare = NULL;
     IO_STATUS_BLOCK Iosb;
-    UNICODE_STRING OldPath;
+    UNICODE_STRING OldPath, OldTyped;
     NTSTATUS Status = STATUS_SUCCESS;
     PLIST_ENTRY Entry;
     ULONGLONG Size, Off;
@@ -988,11 +1009,13 @@ static NTSTATUS NgRenameStream(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
         Spares++;
         if (C->Path.Length > MaxPath)
             MaxPath = C->Path.Length;
+        if (C->LongPath.Length > MaxPath)
+            MaxPath = C->LongPath.Length;
     }
     KeReleaseGuardedMutex(&Vcb->FcbListLock);
     MaxPath += (255 + 2) * sizeof(WCHAR);
     Spare = ExAllocatePoolWithTag(PagedPool, Spares * sizeof(NG_RETITLE), TAG_NTFSNG);
-    Tmp = ExAllocatePoolWithTag(PagedPool, MaxPath, TAG_NTFSNG);
+    Tmp = ExAllocatePoolWithTag(PagedPool, 2 * MaxPath, TAG_NTFSNG);   /* a path and its long spelling */
     Buffer = ExAllocatePoolWithTag(PagedPool, 0x10000, TAG_NTFSNG);
     if (Spare)
         RtlZeroMemory(Spare, Spares * sizeof(NG_RETITLE));
@@ -1004,8 +1027,9 @@ static NTSTATUS NgRenameStream(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
     for (i = 0; i < Spares; i++)
     {
         Spare[i].Buffer = ExAllocatePoolWithTag(PagedPool, MaxPath, TAG_NTFSNG);
-        Spare[i].Old = ExAllocatePoolWithTag(PagedPool, 2 * sizeof(PVOID), TAG_NTFSNG);
-        if (!Spare[i].Buffer || !Spare[i].Old)
+        Spare[i].Long = ExAllocatePoolWithTag(PagedPool, MaxPath, TAG_NTFSNG);
+        Spare[i].Old = ExAllocatePoolWithTag(PagedPool, 3 * sizeof(PVOID), TAG_NTFSNG);
+        if (!Spare[i].Buffer || !Spare[i].Long || !Spare[i].Old)
         {
             Status = STATUS_INSUFFICIENT_RESOURCES;
             goto out;
@@ -1114,35 +1138,55 @@ static NTSTATUS NgRenameStream(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
     /* The new name for the FCB and for the path of every handle (the old buffers are kept until close). */
     OldPath.Buffer = NULL;
     KeAcquireGuardedMutex(&Vcb->FcbListLock);
-    OldPath.Length = OldPath.MaximumLength = Ccb->Path.Length;
-    OldPath.Buffer = ExAllocatePoolWithTag(PagedPool, Ccb->Path.Length ? Ccb->Path.Length : sizeof(WCHAR), TAG_NTFSNG);
+    OldPath.Length = OldPath.MaximumLength = Ccb->LongPath.Length;
+    OldTyped.Length = OldTyped.MaximumLength = Ccb->Path.Length;
+    OldTyped.Buffer = NULL;
+    OldPath.Buffer = ExAllocatePoolWithTag(PagedPool,
+                                           (ULONG)Ccb->LongPath.Length + Ccb->Path.Length + sizeof(WCHAR),
+                                           TAG_NTFSNG);
     if (OldPath.Buffer)
-        RtlCopyMemory(OldPath.Buffer, Ccb->Path.Buffer, Ccb->Path.Length);
+    {
+        OldTyped.Buffer = OldPath.Buffer + OldPath.Length / sizeof(WCHAR);
+        RtlCopyMemory(OldPath.Buffer, Ccb->LongPath.Buffer, Ccb->LongPath.Length);
+        RtlCopyMemory(OldTyped.Buffer, Ccb->Path.Buffer, Ccb->Path.Length);
+    }
     RtlCopyMemory(Fcb->StreamBuffer, NewName.Buffer, NewName.Length);
     Fcb->Stream.Length = NewName.Length;
     for (Entry = Fcb->CcbList.Flink, i = 0; Entry != &Fcb->CcbList && i < Spares; Entry = Entry->Flink, i++)
     {
         PNG_CCB C = CONTAINING_RECORD(Entry, NG_CCB, FcbLinks);
-        UNICODE_STRING NewPath, FileName;
-        ULONG Keep = C->Path.Length / sizeof(WCHAR);
+        UNICODE_STRING NewPath, NewLong, FileName;
+        ULONG Keep = C->Path.Length / sizeof(WCHAR), KeepLong = C->LongPath.Length / sizeof(WCHAR);
 
         while (Keep && C->Path.Buffer[Keep - 1] != L':')
             Keep--;                             /* the path up to and with the colon of the stream */
+        while (KeepLong && C->LongPath.Buffer[KeepLong - 1] != L':')
+            KeepLong--;
         if (!Keep || Keep * sizeof(WCHAR) + NewName.Length > MaxPath - sizeof(WCHAR))
             continue;
         RtlCopyMemory(Tmp, C->Path.Buffer, Keep * sizeof(WCHAR));
         RtlCopyMemory(Tmp + Keep, NewName.Buffer, NewName.Length);
         NewPath.Buffer = Tmp;
         NewPath.Length = NewPath.MaximumLength = (USHORT)(Keep * sizeof(WCHAR) + NewName.Length);
+        NewLong = NewPath;
+        if (C->LongPath.Buffer != C->Path.Buffer && KeepLong &&
+            KeepLong * sizeof(WCHAR) + NewName.Length <= MaxPath - sizeof(WCHAR))
+        {
+            NewLong.Buffer = Tmp + MaxPath / sizeof(WCHAR);
+            RtlCopyMemory(NewLong.Buffer, C->LongPath.Buffer, KeepLong * sizeof(WCHAR));
+            RtlCopyMemory(NewLong.Buffer + KeepLong, NewName.Buffer, NewName.Length);
+            NewLong.Length = NewLong.MaximumLength = (USHORT)(KeepLong * sizeof(WCHAR) + NewName.Length);
+        }
         FileName.Buffer = C->Name;
         FileName.Length = FileName.MaximumLength = C->NameLength * sizeof(WCHAR);
-        NgRetitleCcb(Vcb, C, &Spare[i], &NewPath, C->ParentMftNo, &FileName);
+        NgRetitleCcb(Vcb, C, &Spare[i], &NewPath, &NewLong, C->ParentMftNo, &FileName);
     }
     KeReleaseGuardedMutex(&Vcb->FcbListLock);
     if (OldPath.Buffer)
     {
         /* what a watcher of the file's directory sees: the stream is gone under the old name and added under the new one */
-        NgNotifyFcb(Vcb, &OldPath, FILE_NOTIFY_CHANGE_STREAM_NAME, FILE_ACTION_REMOVED_STREAM, Fcb, Ccb->ParentMftNo);
+        NgNotifyFcb(Vcb, &OldPath, &OldTyped, FILE_NOTIFY_CHANGE_STREAM_NAME, FILE_ACTION_REMOVED_STREAM, Fcb,
+                    Ccb->ParentMftNo);
         NgNotifyCcb(Vcb, Ccb, Fcb, FILE_NOTIFY_CHANGE_STREAM_NAME, FILE_ACTION_ADDED_STREAM);
         ExFreePoolWithTag(OldPath.Buffer, TAG_NTFSNG);
     }
@@ -1156,6 +1200,36 @@ out:
     return Status;
 }
 
+/* The directory part of Path (sharing its buffer). */
+static UNICODE_STRING NgParentPath(PCUNICODE_STRING Path)
+{
+    UNICODE_STRING Parent = *Path;
+    while (Parent.Length > sizeof(WCHAR) && Parent.Buffer[Parent.Length / sizeof(WCHAR) - 1] != L'\\')
+        Parent.Length -= sizeof(WCHAR);
+    if (Parent.Length > sizeof(WCHAR))
+        Parent.Length -= sizeof(WCHAR);
+    return Parent;
+}
+
+/* Name in the directory Dir, allocated (paged pool); Buffer is NULL when that fails or the path is too long. */
+static UNICODE_STRING NgJoinPath(PCUNICODE_STRING Dir, PCUNICODE_STRING Name)
+{
+    UNICODE_STRING Path = { 0, 0, NULL };
+    if ((ULONG)Dir->Length + Name->Length + 2 * sizeof(WCHAR) <= MAXUSHORT)
+    {
+        Path.MaximumLength = Dir->Length + Name->Length + 2 * sizeof(WCHAR);
+        Path.Buffer = ExAllocatePoolWithTag(PagedPool, Path.MaximumLength, TAG_NTFSNG);
+    }
+    if (Path.Buffer)
+    {
+        RtlAppendUnicodeStringToString(&Path, Dir);
+        if (Path.Length != sizeof(WCHAR))
+            RtlAppendUnicodeToString(&Path, L"\\");
+        RtlAppendUnicodeStringToString(&Path, Name);
+    }
+    return Path;
+}
+
 static NTSTATUS NgRenameOrLink(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stack, PFILE_RENAME_INFORMATION R,
                                ULONG Length, BOOLEAN IsLink, BOOLEAN Check)
 {
@@ -1163,7 +1237,8 @@ static NTSTATUS NgRenameOrLink(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
     PFILE_OBJECT TargetFo = Stack->Parameters.SetFile.FileObject;
     BOOLEAN Replace = Stack->Parameters.SetFile.ReplaceIfExists || R->ReplaceIfExists;
     BOOLEAN CaseOnly = FALSE;
-    UNICODE_STRING NewName, NewDirPath, NewPath, OldPath;
+    UNICODE_STRING NewName, NewDirPath, NewPath, OldPath, OldTyped;
+    UNICODE_STRING NewDirLong, NewLong = { 0, 0, NULL };   /* the long spellings; NewLong is NewPath when they do not differ */
     ULONGLONG NewDirMftNo;
     PNG_FCB TargetFcb = NULL;
     ngc_node *OldDir = NULL, *NewDir = NULL, *Target = NULL;
@@ -1226,31 +1301,19 @@ static NTSTATUS NgRenameOrLink(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
     if (TargetFo)
     {
         NewDirPath = ((PNG_CCB)TargetFo->FsContext2)->Path;
+        NewDirLong = ((PNG_CCB)TargetFo->FsContext2)->LongPath;
     }
     else
     {
-        NewDirPath = Ccb->Path;
-        while (NewDirPath.Length > sizeof(WCHAR) && NewDirPath.Buffer[NewDirPath.Length / sizeof(WCHAR) - 1] != L'\\')
-            NewDirPath.Length -= sizeof(WCHAR);
-        if (NewDirPath.Length > sizeof(WCHAR))
-            NewDirPath.Length -= sizeof(WCHAR);
+        NewDirPath = NgParentPath(&Ccb->Path);
+        NewDirLong = NgParentPath(&Ccb->LongPath);
     }
-    NewPath.Buffer = NULL;
-    if ((ULONG)NewDirPath.Length + NewName.Length + 2 * sizeof(WCHAR) <= MAXUSHORT)
-    {
-        NewPath.MaximumLength = NewDirPath.Length + NewName.Length + 2 * sizeof(WCHAR);
-        NewPath.Buffer = ExAllocatePoolWithTag(PagedPool, NewPath.MaximumLength, TAG_NTFSNG);
-    }
-    if (NewPath.Buffer)
-    {
-        NewPath.Length = 0;
-        RtlAppendUnicodeStringToString(&NewPath, &NewDirPath);
-        if (NewPath.Length != sizeof(WCHAR))
-            RtlAppendUnicodeToString(&NewPath, L"\\");
-        RtlAppendUnicodeStringToString(&NewPath, &NewName);
-    }
+    NewPath = NgJoinPath(&NewDirPath, &NewName);
+    NewLong = NewPath;
+    if (NewPath.Buffer && !RtlEqualUnicodeString(&NewDirLong, &NewDirPath, FALSE))
+        NewLong = NgJoinPath(&NewDirLong, &NewName);
     KeReleaseGuardedMutex(&Vcb->FcbListLock);
-    if (!NewPath.Buffer || !RealT)
+    if (!NewPath.Buffer || !NewLong.Buffer || !RealT)
     {
         Status = STATUS_INSUFFICIENT_RESOURCES;
         goto out;
@@ -1370,12 +1433,16 @@ static NTSTATUS NgRenameOrLink(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
         for (i = 0; Spare && i < Spares; i++)
         {
             Spare[i].Buffer = ExAllocatePoolWithTag(PagedPool, NewPath.Length + sizeof(WCHAR), TAG_NTFSNG);
-            Spare[i].Old = ExAllocatePoolWithTag(PagedPool, 2 * sizeof(PVOID), TAG_NTFSNG);
+            Spare[i].Old = ExAllocatePoolWithTag(PagedPool, 3 * sizeof(PVOID), TAG_NTFSNG);
             if (!Spare[i].Buffer || !Spare[i].Old)
+                break;
+            if (NewLong.Buffer != NewPath.Buffer &&
+                !(Spare[i].Long = ExAllocatePoolWithTag(PagedPool, NewLong.Length + sizeof(WCHAR), TAG_NTFSNG)))
                 break;
         }
         if (Fcb->DeletePending)
-            DelPath = ExAllocatePoolWithTag(PagedPool, NewPath.Length + sizeof(WCHAR), TAG_NTFSNG);
+            DelPath = ExAllocatePoolWithTag(PagedPool, (ULONG)NewLong.Length + NewPath.Length + sizeof(WCHAR),
+                                            TAG_NTFSNG);
         if (!Spare || i < Spares || (Fcb->DeletePending && !DelPath))
         {
             Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -1486,7 +1553,7 @@ static NTSTATUS NgRenameOrLink(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
     }
     if (IsLink)
     {
-        NgNotifyFcb(Vcb, &NewPath, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_ACTION_ADDED, Fcb, NewDirMftNo);
+        NgNotifyFcb(Vcb, &NewLong, &NewPath, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_ACTION_ADDED, Fcb, NewDirMftNo);
     }
     else
     {
@@ -1495,8 +1562,9 @@ static NTSTATUS NgRenameOrLink(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
         BOOLEAN Moved = NewDirMftNo != Ccb->ParentMftNo;
         ULONG Filter = Fcb->IsDirectory ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME;
         PLIST_ENTRY Entry;
-        OldPath = Ccb->Path;
-        NgNotifyFcb(Vcb, &OldPath, Filter, Moved ? FILE_ACTION_REMOVED : FILE_ACTION_RENAMED_OLD_NAME, Fcb,
+        OldPath = Ccb->LongPath;
+        OldTyped = Ccb->Path;
+        NgNotifyFcb(Vcb, &OldPath, &OldTyped, Filter, Moved ? FILE_ACTION_REMOVED : FILE_ACTION_RENAMED_OLD_NAME, Fcb,
                     Ccb->ParentMftNo);
         /* Every handle opened by the old name takes the new one (a directory has a single name;
          * a file's other hard links keep theirs), this handle last: the others are matched
@@ -1510,27 +1578,25 @@ static NTSTATUS NgRenameOrLink(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
                                                   NgSameName(C->Name, C->NameLength, Ccb->Name, Ccb->NameLength))))
             {
                 /* No create runs (CreateGate), so no handle came after the count. */
-                NgRetitleCcb(Vcb, C, Used < Spares ? &Spare[Used++] : NULL, &NewPath, NewDirMftNo, &NewName);
+                NgRetitleCcb(Vcb, C, Used < Spares ? &Spare[Used++] : NULL, &NewPath, &NewLong, NewDirMftNo, &NewName);
             }
         }
         if (DelPath && Fcb->DelParentMftNo == Ccb->ParentMftNo &&
             NgSameName(Fcb->DelName, Fcb->DelNameLength, Ccb->Name, Ccb->NameLength))
         {
             /* A pending delete of the old name removes the new one at the last cleanup. */
-            RtlCopyMemory(DelPath, NewPath.Buffer, NewPath.Length);
             if (Fcb->DelPath.Buffer)
                 ExFreePoolWithTag(Fcb->DelPath.Buffer, TAG_NTFSNG);
-            Fcb->DelPath.Buffer = DelPath;
-            Fcb->DelPath.Length = NewPath.Length;
-            Fcb->DelPath.MaximumLength = NewPath.Length + sizeof(WCHAR);
+            NgSetDelPath(Fcb, DelPath, &NewLong, &NewPath);
             DelPath = NULL;
             Fcb->DelParentMftNo = NewDirMftNo;
             Fcb->DelNameLength = NewName.Length / sizeof(WCHAR);
             RtlCopyMemory(Fcb->DelName, NewName.Buffer, NewName.Length);
         }
-        NgRetitleCcb(Vcb, Ccb, &Spare[0], &NewPath, NewDirMftNo, &NewName);
+        NgRetitleCcb(Vcb, Ccb, &Spare[0], &NewPath, &NewLong, NewDirMftNo, &NewName);
         KeReleaseGuardedMutex(&Vcb->FcbListLock);
-        NgNotifyFcb(Vcb, &NewPath, Filter, Moved ? FILE_ACTION_ADDED : FILE_ACTION_RENAMED_NEW_NAME, Fcb, NewDirMftNo);
+        NgNotifyFcb(Vcb, &NewLong, &NewPath, Filter, Moved ? FILE_ACTION_ADDED : FILE_ACTION_RENAMED_NEW_NAME, Fcb,
+                    NewDirMftNo);
     }
 out:
     if (Target || NewDir)
@@ -1547,6 +1613,8 @@ out:
     NgFreeRetitles(Spare, Spares);
     if (DelPath)
         ExFreePoolWithTag(DelPath, TAG_NTFSNG);
+    if (NewLong.Buffer && NewLong.Buffer != NewPath.Buffer)
+        ExFreePoolWithTag(NewLong.Buffer, TAG_NTFSNG);
     if (NewPath.Buffer)
         ExFreePoolWithTag(NewPath.Buffer, TAG_NTFSNG);
     if (RealT)

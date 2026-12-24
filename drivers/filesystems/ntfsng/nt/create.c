@@ -10,7 +10,8 @@
 /* MFT records below this are the NTFS metadata files ($MFT, $LogFile, ...). */
 #define NG_FIRST_USER_FILE 16
 
-static PNG_CCB NgAllocateCcb(PCUNICODE_STRING Path)
+/* LongPath: the stored spelling of Path, or NULL when it is Path. */
+static PNG_CCB NgAllocateCcb(PCUNICODE_STRING Path, PCUNICODE_STRING LongPath)
 {
     PNG_CCB Ccb = ExAllocatePoolWithTag(PagedPool, sizeof(NG_CCB), TAG_NTFSNG);
     if (!Ccb)
@@ -26,7 +27,50 @@ static PNG_CCB NgAllocateCcb(PCUNICODE_STRING Path)
     RtlCopyMemory(Ccb->Path.Buffer, Path->Buffer, Path->Length);
     Ccb->Path.Length = Path->Length;
     Ccb->Path.MaximumLength = Path->Length + sizeof(WCHAR);
+    Ccb->LongPath = Ccb->Path;
+    if (LongPath && (LongPath->Length != Path->Length || !RtlEqualMemory(LongPath->Buffer, Path->Buffer, Path->Length)))
+    {
+        Ccb->LongPath.Buffer = ExAllocatePoolWithTag(PagedPool, LongPath->Length + sizeof(WCHAR), TAG_NTFSNG);
+        if (!Ccb->LongPath.Buffer)
+        {
+            ExFreePoolWithTag(Ccb->Path.Buffer, TAG_NTFSNG);
+            ExFreePoolWithTag(Ccb, TAG_NTFSNG);
+            return NULL;
+        }
+        RtlCopyMemory(Ccb->LongPath.Buffer, LongPath->Buffer, LongPath->Length);
+        Ccb->LongPath.Length = LongPath->Length;
+        Ccb->LongPath.MaximumLength = LongPath->Length + sizeof(WCHAR);
+    }
     return Ccb;
+}
+
+/*
+ * Puts New, the stored spelling of a name, in place of the OldChars characters at Pos of *Long.  *Long starts as
+ * an alias of the buffer Typed and gets its own at the first difference.  A result too long for a UNICODE_STRING
+ * keeps the typed spelling of that name.
+ */
+static NTSTATUS NgSpliceName(PUNICODE_STRING Long, PCWSTR Typed, ULONG Pos, ULONG OldChars, PCWSTR New, ULONG NewChars)
+{
+    ULONG Bytes, Tail;
+    PWCHAR Buffer;
+
+    if (!NewChars || (NewChars == OldChars && RtlEqualMemory(Long->Buffer + Pos, New, NewChars * sizeof(WCHAR))))
+        return STATUS_SUCCESS;
+    Bytes = Long->Length + NewChars * sizeof(WCHAR) - OldChars * sizeof(WCHAR);
+    if (Bytes > MAXUSHORT - sizeof(WCHAR))
+        return STATUS_SUCCESS;
+    Buffer = ExAllocatePoolWithTag(PagedPool, Bytes + sizeof(WCHAR), TAG_NTFSNG);
+    if (!Buffer)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    Tail = Long->Length / sizeof(WCHAR) - Pos - OldChars;
+    RtlCopyMemory(Buffer, Long->Buffer, Pos * sizeof(WCHAR));
+    RtlCopyMemory(Buffer + Pos, New, NewChars * sizeof(WCHAR));
+    RtlCopyMemory(Buffer + Pos + NewChars, Long->Buffer + Pos + OldChars, Tail * sizeof(WCHAR));
+    if (Long->Buffer != Typed)
+        ExFreePoolWithTag(Long->Buffer, TAG_NTFSNG);
+    Long->Buffer = Buffer;
+    Long->Length = Long->MaximumLength = (USHORT)Bytes;
+    return STATUS_SUCCESS;
 }
 
 static VOID NgFreeCcb(PNG_CCB Ccb)
@@ -37,13 +81,17 @@ static VOID NgFreeCcb(PNG_CCB Ccb)
         PVOID *Node = Ccb->RetiredPaths;
         Ccb->RetiredPaths = Node[0];
         ExFreePoolWithTag(Node[1], TAG_NTFSNG);
+        if (Node[2])
+            ExFreePoolWithTag(Node[2], TAG_NTFSNG);
         ExFreePoolWithTag(Node, TAG_NTFSNG);
     }
     if (Ccb->Pattern.Buffer)
         ExFreePoolWithTag(Ccb->Pattern.Buffer, TAG_NTFSNG);
+    if (Ccb->LongPath.Buffer != Ccb->Path.Buffer)
+        ExFreePoolWithTag(Ccb->LongPath.Buffer, TAG_NTFSNG);
     if (Ccb->Path.Buffer)
         ExFreePoolWithTag(Ccb->Path.Buffer, TAG_NTFSNG);
-    /* NotifyPath shares a buffer of Path (current or retired): freed above */
+    /* NotifyPath shares a buffer of LongPath (current or retired): freed above */
     ExFreePoolWithTag(Ccb, TAG_NTFSNG);
 }
 
@@ -245,7 +293,7 @@ static NTSTATUS NgOpenVolume(PNG_VCB Vcb, PFILE_OBJECT FileObject, PIO_STACK_LOC
 {
     UNICODE_STRING Empty = RTL_CONSTANT_STRING(L"");
     PNG_FCB Fcb;
-    PNG_CCB Ccb = NgAllocateCcb(&Empty);
+    PNG_CCB Ccb = NgAllocateCcb(&Empty, NULL);
     NTSTATUS Status;
 
     if (!Ccb)
@@ -748,40 +796,146 @@ VOID NgUnlockNotifyPath(PNG_VCB Vcb)
 /* Reports a change of the object at Path ("\\dir\\name") to directory change notification. */
 VOID NgNotify(PNG_VCB Vcb, PCUNICODE_STRING Path, ULONG Filter, ULONG Action)
 {
-    NgNotifyFcb(Vcb, Path, Filter, Action, NULL, 0);
+    NgNotifyFcb(Vcb, Path, NULL, Filter, Action, NULL, 0);
 }
 
-VOID NgNotifyFcb(PNG_VCB Vcb, PCUNICODE_STRING Path, ULONG Filter, ULONG Action, PNG_FCB Fcb, ULONGLONG ParentMftNo)
+/*
+ * The name a change is reported under, as on Windows: every component spelled as the directory entry the caller
+ * named it by.  Where Typed matches Long but for case that entry is Long's; elsewhere it was the 8.3 one, which is
+ * stored in upper case.  A stream suffix is Long's.  Returns FALSE when the name is Long itself (or too long, or
+ * without memory); otherwise the caller frees Spelled->Buffer.
+ */
+static BOOLEAN NgSpellReport(PCUNICODE_STRING Long, PCUNICODE_STRING Typed, PUNICODE_STRING Spelled)
 {
-    USHORT i = Path->Length / sizeof(WCHAR);
+    ULONG LongChars = Long->Length / sizeof(WCHAR), TypedChars, L = 0, T = 0, Out = 0, i;
+    BOOLEAN Differs = FALSE;
+    PWCHAR Buffer;
+
+    if (!Typed || !Typed->Length ||
+        (Typed->Length == Long->Length && RtlEqualMemory(Typed->Buffer, Long->Buffer, Long->Length)) ||
+        (ULONG)Long->Length + Typed->Length > MAXUSHORT)
+        return FALSE;
+    TypedChars = Typed->Length / sizeof(WCHAR);
+    Buffer = ExAllocatePoolWithTag(PagedPool, Long->Length + Typed->Length, TAG_NTFSNG);
+    if (!Buffer)
+        return FALSE;
+    for (;;)
+    {
+        ULONG LongEnd = L, LongName = L, TypedEnd = T, TypedName = T;
+        UNICODE_STRING A, B;
+
+        while (LongEnd < LongChars && Long->Buffer[LongEnd] != L'\\')
+            LongEnd++;
+        while (TypedEnd < TypedChars && Typed->Buffer[TypedEnd] != L'\\')
+            TypedEnd++;
+        while (LongName < LongEnd && Long->Buffer[LongName] != L':')
+            LongName++;
+        while (TypedName < TypedEnd && Typed->Buffer[TypedName] != L':')
+            TypedName++;
+        A.Buffer = Long->Buffer + L;
+        A.Length = A.MaximumLength = (USHORT)((LongName - L) * sizeof(WCHAR));
+        B.Buffer = Typed->Buffer + T;
+        B.Length = B.MaximumLength = (USHORT)((TypedName - T) * sizeof(WCHAR));
+        if (RtlEqualUnicodeString(&A, &B, TRUE))
+        {
+            for (i = L; i < LongName; i++)
+                Buffer[Out++] = Long->Buffer[i];
+        }
+        else
+        {
+            for (i = T; i < TypedName; i++)
+                Buffer[Out++] = RtlUpcaseUnicodeChar(Typed->Buffer[i]);
+            Differs = TRUE;
+        }
+        for (i = LongName; i < LongEnd; i++)
+            Buffer[Out++] = Long->Buffer[i];
+        if (LongEnd == LongChars || TypedEnd == TypedChars)
+        {
+            /* The two name the same file, so they have as many components */
+            if (LongEnd != LongChars || TypedEnd != TypedChars)
+                Differs = FALSE;
+            break;
+        }
+        Buffer[Out++] = L'\\';
+        L = LongEnd + 1;
+        T = TypedEnd + 1;
+    }
+    if (!Differs)
+    {
+        ExFreePoolWithTag(Buffer, TAG_NTFSNG);
+        return FALSE;
+    }
+    Spelled->Buffer = Buffer;
+    Spelled->Length = Spelled->MaximumLength = (USHORT)(Out * sizeof(WCHAR));
+    return TRUE;
+}
+
+VOID NgNotifyFcb(PNG_VCB Vcb, PCUNICODE_STRING Path, PCUNICODE_STRING Typed, ULONG Filter, ULONG Action,
+                 PNG_FCB Fcb, ULONGLONG ParentMftNo)
+{
+    UNICODE_STRING Spelled, Parent;
+    PCUNICODE_STRING Name = Path;
+    PUNICODE_STRING Normalized = NULL;
+    USHORT i;
     FILE_NOTIFY_EXTENDED_INFORMATION Info;
+
     if (!Vcb->NotifySync || !Path->Length)
         return;
-    while (i > 0 && Path->Buffer[i - 1] != L'\\')
+    if (NgSpellReport(Path, Typed, &Spelled))
+    {
+        /* Watchers are matched by the long names; the record has the spelled ones */
+        for (i = Path->Length / sizeof(WCHAR); i > 0 && Path->Buffer[i - 1] != L'\\'; i--)
+            ;
+        Parent.Buffer = Path->Buffer;
+        Parent.Length = Parent.MaximumLength = (USHORT)((i > 1 ? i - 1 : i) * sizeof(WCHAR));
+        Normalized = &Parent;
+        Name = &Spelled;
+    }
+    i = Name->Length / sizeof(WCHAR);
+    while (i > 0 && Name->Buffer[i - 1] != L'\\')
         i--;
     /* FsRtl compares Path with each watcher's NotifyPath, reading the latter's length again and again */
     NgLockNotifyPath(Vcb);
     NgFillNotifyExtended(Fcb, ParentMftNo, &Info);
-    FsRtlNotifyFullReportChangeExtended(Vcb->NotifySync, &Vcb->DirNotifyList, (PSTRING)Path,
-                                        (USHORT)(i * sizeof(WCHAR)), NULL, NULL, Filter, Action, NULL, &Info);
+    FsRtlNotifyFullReportChangeExtended(Vcb->NotifySync, &Vcb->DirNotifyList, (PSTRING)Name,
+                                        (USHORT)(i * sizeof(WCHAR)), NULL, (PSTRING)Normalized, Filter, Action, NULL,
+                                        &Info);
     NgUnlockNotifyPath(Vcb);
+    if (Name != Path)
+        ExFreePoolWithTag(Spelled.Buffer, TAG_NTFSNG);
+}
+
+VOID NgSetDelPath(PNG_FCB Fcb, PWCHAR Buffer, PCUNICODE_STRING Path, PCUNICODE_STRING Typed)
+{
+    RtlCopyMemory(Buffer, Path->Buffer, Path->Length);
+    RtlCopyMemory(Buffer + Path->Length / sizeof(WCHAR), Typed->Buffer, Typed->Length);
+    Fcb->DelPath.Buffer = Buffer;
+    Fcb->DelPath.Length = Fcb->DelPath.MaximumLength = Path->Length;
+    Fcb->DelTyped.Buffer = Buffer + Path->Length / sizeof(WCHAR);
+    Fcb->DelTyped.Length = Fcb->DelTyped.MaximumLength = Typed->Length;
 }
 
 /* NgNotify with the name of Ccb's handle, taken under FcbListLock (a rename through another handle may change it). */
 VOID NgNotifyCcb(PNG_VCB Vcb, PNG_CCB Ccb, PNG_FCB Fcb, ULONG Filter, ULONG Action)
 {
-    UNICODE_STRING Copy;
+    UNICODE_STRING Copy, Typed;
     if (!Vcb->NotifySync)
         return;
     KeAcquireGuardedMutex(&Vcb->FcbListLock);
-    Copy.Length = Copy.MaximumLength = Ccb->Path.Length;
-    Copy.Buffer = Copy.Length ? ExAllocatePoolWithTag(PagedPool, Copy.Length, TAG_NTFSNG) : NULL;
+    Copy.Length = Copy.MaximumLength = Ccb->LongPath.Length;
+    Typed.Length = Typed.MaximumLength = Ccb->Path.Length;
+    Copy.Buffer = Copy.Length ? ExAllocatePoolWithTag(PagedPool, Copy.Length + Typed.Length, TAG_NTFSNG) : NULL;
+    Typed.Buffer = NULL;
     if (Copy.Buffer)
-        RtlCopyMemory(Copy.Buffer, Ccb->Path.Buffer, Copy.Length);
+    {
+        Typed.Buffer = Copy.Buffer + Copy.Length / sizeof(WCHAR);
+        RtlCopyMemory(Copy.Buffer, Ccb->LongPath.Buffer, Copy.Length);
+        RtlCopyMemory(Typed.Buffer, Ccb->Path.Buffer, Typed.Length);
+    }
     KeReleaseGuardedMutex(&Vcb->FcbListLock);
     if (!Copy.Buffer)
         return;
-    NgNotifyFcb(Vcb, &Copy, Filter, Action, Fcb, Ccb->ParentMftNo);
+    NgNotifyFcb(Vcb, &Copy, &Typed, Filter, Action, Fcb, Ccb->ParentMftNo);
     ExFreePoolWithTag(Copy.Buffer, TAG_NTFSNG);
 }
 
@@ -1173,6 +1327,9 @@ static NTSTATUS NgCreateLocked(PDEVICE_OBJECT DeviceObject, PIRP Irp, PFILE_NETW
     struct ngc_stat St, PSt;
     PWCHAR Real = NULL;
     unsigned int RealLen = 0;
+    UNICODE_STRING Long = { 0, 0, NULL };           /* Full with the stored spelling of each name */
+    UNICODE_STRING RelatedLong = { 0, 0, NULL };    /* the related handle's LongPath, when it differs from its Path */
+    ULONG RelatedPathChars = 0;
     UNICODE_STRING ById = { 0, 0, NULL };
     ULONGLONG ByIdRef = 0;
     PCUNICODE_STRING Name = &FileObject->FileName;
@@ -1278,6 +1435,16 @@ static NTSTATUS NgCreateLocked(PDEVICE_OBJECT DeviceObject, PIRP Irp, PFILE_NETW
             RelatedParent = RelatedCcb->ParentMftNo;
             RelatedNameLength = RelatedCcb->NameLength;
             RtlCopyMemory(Real, RelatedCcb->Name, RelatedNameLength * sizeof(WCHAR));
+            if (RelatedCcb->LongPath.Buffer != RelatedCcb->Path.Buffer)
+            {
+                RelatedPathChars = RelatedCcb->Path.Length / sizeof(WCHAR);
+                RelatedLong.Length = RelatedLong.MaximumLength = RelatedCcb->LongPath.Length;
+                RelatedLong.Buffer = ExAllocatePoolWithTag(PagedPool, RelatedLong.Length, TAG_NTFSNG);
+                if (RelatedLong.Buffer)
+                    RtlCopyMemory(RelatedLong.Buffer, RelatedCcb->LongPath.Buffer, RelatedLong.Length);
+                else
+                    Status = STATUS_INSUFFICIENT_RESOURCES;
+            }
         }
     }
     if (RelatedCcb)
@@ -1336,6 +1503,11 @@ walk:
     RtlInitEmptyUnicodeString(&Stream, NULL, 0);
     RtlInitEmptyUnicodeString(&Comp, NULL, 0);
     Status = STATUS_SUCCESS;
+    /* The stored spellings go into Long as the walk finds them. */
+    if (Long.Buffer && Long.Buffer != Full.Buffer)
+        ExFreePoolWithTag(Long.Buffer, TAG_NTFSNG);
+    Long.Buffer = Full.Buffer;
+    Long.Length = Long.MaximumLength = Full.Length;
     if (RelatedChars)
     {
         /* Only the components of the name are looked up (and junctions among them followed). */
@@ -1367,6 +1539,8 @@ walk:
         Rest.Buffer = Full.Buffer + 1;
         Rest.Length = Rest.MaximumLength = Full.Length - sizeof(WCHAR);
     }
+    if (Status == STATUS_SUCCESS && RelatedLong.Buffer)
+        Status = NgSpliceName(&Long, Full.Buffer, 0, RelatedPathChars, RelatedLong.Buffer, RelatedLong.Length / sizeof(WCHAR));
     while (NT_SUCCESS(Status) && Status != STATUS_REPARSE && Rest.Length)
     {
         BOOLEAN LastComp;
@@ -1410,8 +1584,7 @@ walk:
             }
             break;
         }
-        Err = ngc_lookup(Vcb->Core, Node, Comp.Buffer, Comp.Length / sizeof(WCHAR), &Next,
-                         LastComp ? Real : NULL, LastComp ? &RealLen : NULL);
+        Err = ngc_lookup(Vcb->Core, Node, Comp.Buffer, Comp.Length / sizeof(WCHAR), &Next, Real, &RealLen);
         if (Err)
         {
             if (Err == -NGC_ENOENT && NgNodeDeletePending(Vcb, Node))
@@ -1450,8 +1623,20 @@ walk:
                 break;
             }
         }
-        else if (Name == &FileObject->FileName && (!LastComp || (!(Options & FILE_OPEN_REPARSE_POINT) &&
-                                                                 Disposition != FILE_CREATE)))
+        if (!Query)
+        {
+            /* The name as stored (the long one for a lookup by 8.3 name); the earlier splices moved this one's place. */
+            LONG Pos = (LONG)(Comp.Buffer - Full.Buffer) + ((LONG)Long.Length - (LONG)Full.Length) / (LONG)sizeof(WCHAR);
+            NTSTATUS SpliceStatus = NgSpliceName(&Long, Full.Buffer, Pos, Comp.Length / sizeof(WCHAR), Real, RealLen);
+            if (!NT_SUCCESS(SpliceStatus))
+            {
+                ngc_put(Next);
+                Status = SpliceStatus;
+                break;
+            }
+        }
+        if (!Query && Name == &FileObject->FileName && (!LastComp || (!(Options & FILE_OPEN_REPARSE_POINT) &&
+                                                                      Disposition != FILE_CREATE)))
         {
             Status = NgMountPointReparse(Vcb, Next, Irp, FileObject,
                                          FullLength - (ULONG)(Comp.Buffer + Comp.Length / sizeof(WCHAR) - Full.Buffer) * sizeof(WCHAR),
@@ -1497,6 +1682,10 @@ walk:
             Full.Length -= sizeof(WCHAR);
         if (Full.Length > sizeof(WCHAR))
             Full.Length -= sizeof(WCHAR);
+        while (Long.Length > sizeof(WCHAR) && Long.Buffer[Long.Length / sizeof(WCHAR) - 1] != L'\\')
+            Long.Length -= sizeof(WCHAR);
+        if (Long.Length > sizeof(WCHAR))
+            Long.Length -= sizeof(WCHAR);
         Information = TargetExists ? FILE_EXISTS : FILE_DOES_NOT_EXIST;
         Stream.Length = 0;
         Disposition = FILE_OPEN;
@@ -1895,7 +2084,7 @@ walked:
             As->PreviouslyGrantedAccess &= ~W;
     }
 
-    Ccb = NgAllocateCcb(&Full);
+    Ccb = NgAllocateCcb(&Full, &Long);
     if (!Ccb || !Fcb)
     {
         Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -2120,13 +2309,16 @@ walked:
             goto out;
         }
         Information = Disposition == FILE_SUPERSEDE ? FILE_SUPERSEDED : FILE_OVERWRITTEN;
-        NgNotifyFcb(Vcb, &Full, FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_ATTRIBUTES,
+        NgNotifyFcb(Vcb, &Ccb->LongPath, &Ccb->Path,
+                    FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_ATTRIBUTES,
                     FILE_ACTION_MODIFIED, Fcb, Ccb->ParentMftNo);
     }
     if (Created && Stream.Length)
-        NgNotifyFcb(Vcb, &Full, FILE_NOTIFY_CHANGE_STREAM_NAME, FILE_ACTION_ADDED_STREAM, Fcb, Ccb->ParentMftNo);
+        NgNotifyFcb(Vcb, &Ccb->LongPath, &Ccb->Path, FILE_NOTIFY_CHANGE_STREAM_NAME, FILE_ACTION_ADDED_STREAM, Fcb,
+                    Ccb->ParentMftNo);
     else if (Created)
-        NgNotifyFcb(Vcb, &Full, IsDir ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME, FILE_ACTION_ADDED,
+        NgNotifyFcb(Vcb, &Ccb->LongPath, &Ccb->Path,
+                    IsDir ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME, FILE_ACTION_ADDED,
                     Fcb, Ccb->ParentMftNo);
 
     Irp->IoStatus.Information = Information;
@@ -2173,6 +2365,10 @@ out:
     if (OpenSd)
         ExFreePoolWithTag(OpenSd, TAG_NTFSNG);
     ExFreePoolWithTag(Real, TAG_NTFSNG);
+    if (Long.Buffer && Long.Buffer != Full.Buffer)
+        ExFreePoolWithTag(Long.Buffer, TAG_NTFSNG);
+    if (RelatedLong.Buffer)
+        ExFreePoolWithTag(RelatedLong.Buffer, TAG_NTFSNG);
     ExFreePoolWithTag(Full.Buffer, TAG_NTFSNG);
     if (ById.Buffer)
         ExFreePoolWithTag(ById.Buffer, TAG_NTFSNG);
@@ -2682,10 +2878,11 @@ NTSTATUS NgDeleteNow(PNG_FCB Fcb, BOOLEAN KeepOpen)
     else if (Fcb->DelPath.Buffer)
     {
         if (Fcb->Stream.Length)
-            NgNotifyFcb(Vcb, &Fcb->DelPath, FILE_NOTIFY_CHANGE_STREAM_NAME, FILE_ACTION_REMOVED_STREAM, Fcb,
-                        Fcb->DelParentMftNo);
+            NgNotifyFcb(Vcb, &Fcb->DelPath, &Fcb->DelTyped, FILE_NOTIFY_CHANGE_STREAM_NAME, FILE_ACTION_REMOVED_STREAM,
+                        Fcb, Fcb->DelParentMftNo);
         else
-            NgNotifyFcb(Vcb, &Fcb->DelPath, Fcb->IsDirectory ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME,
+            NgNotifyFcb(Vcb, &Fcb->DelPath, &Fcb->DelTyped,
+                        Fcb->IsDirectory ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME,
                         FILE_ACTION_REMOVED, Fcb, Fcb->DelParentMftNo);
     }
     return Err ? NgErrnoToStatus(Err) : STATUS_SUCCESS;
@@ -2706,13 +2903,14 @@ VOID NgSetDeletePending(PNG_FCB Fcb, PNG_CCB Ccb)
     RtlCopyMemory(Fcb->DelName, Ccb->Name, Ccb->NameLength * sizeof(WCHAR));
     if (Fcb->DelPath.Buffer)
         ExFreePoolWithTag(Fcb->DelPath.Buffer, TAG_NTFSNG);
-    Fcb->DelPath.Buffer = ExAllocatePoolWithTag(PagedPool, Ccb->Path.Length + sizeof(WCHAR), TAG_NTFSNG);
-    Fcb->DelPath.Length = Fcb->DelPath.MaximumLength = 0;
-    if (Fcb->DelPath.Buffer)
+    RtlZeroMemory(&Fcb->DelPath, sizeof(Fcb->DelPath));
+    RtlZeroMemory(&Fcb->DelTyped, sizeof(Fcb->DelTyped));
     {
-        RtlCopyMemory(Fcb->DelPath.Buffer, Ccb->Path.Buffer, Ccb->Path.Length);
-        Fcb->DelPath.Length = Ccb->Path.Length;
-        Fcb->DelPath.MaximumLength = Ccb->Path.Length + sizeof(WCHAR);
+        PWCHAR Buffer = ExAllocatePoolWithTag(PagedPool,
+                                              (ULONG)Ccb->LongPath.Length + Ccb->Path.Length + sizeof(WCHAR),
+                                              TAG_NTFSNG);
+        if (Buffer)
+            NgSetDelPath(Fcb, Buffer, &Ccb->LongPath, &Ccb->Path);
     }
 }
 
@@ -2948,8 +3146,8 @@ static NTSTATUS NgCleanupGated(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         /* NTFS updates the last write time when a modified handle is cleaned up. */
         NgApplyModified(Fcb);
         if (Ccb && !Ccb->Orphaned)
-            NgNotifyFcb(Vcb, &Ccb->Path, FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_ACTION_MODIFIED,
-                        Fcb, Ccb->ParentMftNo);
+            NgNotifyFcb(Vcb, &Ccb->LongPath, &Ccb->Path, FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE,
+                        FILE_ACTION_MODIFIED, Fcb, Ccb->ParentMftNo);
     }
     /* Extending write-through writes to the file whose commit a batch still holds (write.c NgGroupWritten) are committed when a handle goes. */
     if (!Delete)

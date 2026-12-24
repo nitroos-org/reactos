@@ -309,6 +309,7 @@ typedef struct _NG_FCB
     USHORT DelNameLength;           /* in WCHARs */
     WCHAR DelName[256];
     UNICODE_STRING DelPath;         /* full path for the change notification */
+    UNICODE_STRING DelTyped;        /* the same path as that handle's caller spelled it, in DelPath's buffer */
     FILE_LOCK FileLock;             /* byte-range locks (FsRtl) */
     ULONGLONG MftNo;
     BOOLEAN IsPagingFile;           /* opened with SL_OPEN_PAGING_FILE: paging I/O goes through Runs */
@@ -347,7 +348,10 @@ typedef struct _NG_DIRENT
  */
 typedef struct _NG_CCB
 {
-    UNICODE_STRING Path;            /* "\\dir\\file[:stream]" from the volume root, for names and notifications */
+    UNICODE_STRING Path;            /* "\\dir\\file[:stream]" from the volume root, as the handle was opened by, for names */
+    UNICODE_STRING LongPath;        /* the same with every name as its directory stores it (the long name, in its case): what
+                                       changes are reported under and watches registered with, so that the two meet however
+                                       the path was spelled.  Shares Path's buffer when they do not differ */
     ULONGLONG ParentMftNo;          /* directory holding the name this handle was opened by */
     USHORT NameLength;              /* that name as stored on disk, in WCHARs (0 for the root) */
     WCHAR Name[256];
@@ -380,8 +384,8 @@ typedef struct _NG_CCB
     BOOLEAN ManageVolumeMutate;     /* a volume open that may resize (shrink/extend) the volume: needs write access or the privilege */
     BOOLEAN CleanedUp;              /* a volume handle's cleanup ran (set under FcbListLock) */
     PVOID RetiredPaths;             /* earlier Path buffers of a renamed file (the diagnostic log may still print one) */
-    UNICODE_STRING NotifyPath;      /* the name a change-notify registration watches: it shares the buffer of Path (no
-                                       allocation of its own; a retired Path buffer lives until close), and a rename
+    UNICODE_STRING NotifyPath;      /* the name a change-notify registration watches: it shares the buffer of LongPath (no
+                                       allocation of its own; a retired buffer lives until close), and a rename
                                        replaces buffer and length together under NotifyPathLock, which FsRtl's reads
                                        (NgNotify, the registration) hold too */
 } NG_CCB, *PNG_CCB;
@@ -495,8 +499,12 @@ VOID NgPosixUnlink(PNG_FCB Fcb);
 BOOLEAN NgValidName(PCUNICODE_STRING Name);
 VOID NgNotify(PNG_VCB Vcb, PCUNICODE_STRING Path, ULONG Filter, ULONG Action);
 /* NgNotify with what Fcb (may be NULL) holds for watchers that read FILE_NOTIFY_EXTENDED_INFORMATION records;
-   ParentMftNo: the directory that holds the name */
-VOID NgNotifyFcb(PNG_VCB Vcb, PCUNICODE_STRING Path, ULONG Filter, ULONG Action, PNG_FCB Fcb, ULONGLONG ParentMftNo);
+   Path has the long names, Typed (may be NULL) is the caller's spelling of it; ParentMftNo: the directory that
+   holds the name */
+VOID NgNotifyFcb(PNG_VCB Vcb, PCUNICODE_STRING Path, PCUNICODE_STRING Typed, ULONG Filter, ULONG Action,
+                 PNG_FCB Fcb, ULONGLONG ParentMftNo);
+/* Sets Fcb->DelPath and DelTyped to copies in Buffer, which holds both */
+VOID NgSetDelPath(PNG_FCB Fcb, PWCHAR Buffer, PCUNICODE_STRING Path, PCUNICODE_STRING Typed);
 VOID NgFillNotifyExtended(PNG_FCB Fcb, ULONGLONG ParentMftNo, PFILE_NOTIFY_EXTENDED_INFORMATION I);
 VOID NgLockNotifyPath(PNG_VCB Vcb);
 VOID NgUnlockNotifyPath(PNG_VCB Vcb);
