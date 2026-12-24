@@ -34,6 +34,7 @@ list(APPEND SOURCE
     FirstConnectBusy.c
     generic_handle.c
     generic_handle_srv.c
+    GetBufferFailure.c
     IdentifyLevelClient.c
     ImpersonateClientGone.c
     ImpersonateClientLevel.c
