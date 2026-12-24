@@ -9,6 +9,7 @@ extern void func_DrawThemeParentBackgroundEx(void);
 extern void func_DrawThemeTextEx(void);
 extern void func_GetThemeParseErrorInfo(void);
 extern void func_IsCompositionActive(void);
+extern void func_NcDestroy(void);
 extern void func_NonClientPaint(void);
 extern void func_OpenThemeDataEx(void);
 extern void func_Ordinals(void);
@@ -28,6 +29,7 @@ const struct test winetest_testlist[] =
     { "DrawThemeTextEx", func_DrawThemeTextEx },
     { "GetThemeParseErrorInfo", func_GetThemeParseErrorInfo },
     { "IsCompositionActive", func_IsCompositionActive },
+    { "NcDestroy", func_NcDestroy },
     { "NonClientPaint", func_NonClientPaint },
     { "OpenThemeDataEx", func_OpenThemeDataEx },
     { "Ordinals", func_Ordinals },

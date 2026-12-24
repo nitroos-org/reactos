@@ -218,6 +218,9 @@ static NTSTATUS create_key(HKEY *retkey, ACCESS_MASK access, const OBJECT_ATTRIB
 }
 
 static HKEY classes_root_hkey;
+#ifdef __REACTOS__
+static HKEY classes_root_hkey_64;
+#endif
 
 static HKEY create_classes_root_hkey(DWORD access)
 {
@@ -236,6 +239,10 @@ static HKEY create_classes_root_hkey(DWORD access)
     attr.SecurityDescriptor = NULL;
     attr.SecurityQualityOfService = NULL;
 
+#ifdef __REACTOS__
+    if ((access & KEY_WOW64_64KEY) && classes_root_hkey_64)
+        return classes_root_hkey_64;
+#endif
     if (create_key( &hkey, access, &attr )) return 0;
     TRACE( "%s -> %p\n", debugstr_w(attr.ObjectName->Buffer), hkey );
 
@@ -246,8 +253,19 @@ static HKEY create_classes_root_hkey(DWORD access)
         else
             NtClose( hkey );  /* somebody beat us to it */
     }
+#ifdef __REACTOS__
+    else
+    {
+        /* the 64-bit view's root is opened once and kept too */
+        if (!(ret = InterlockedCompareExchangePointer((void **)&classes_root_hkey_64, hkey, 0)))
+            ret = hkey;
+        else
+            NtClose(hkey);  /* somebody beat us to it */
+    }
+#else
     else
         ret = hkey;
+#endif
     return ret;
 }
 
@@ -287,10 +305,25 @@ static HKEY get_classes_root_hkey(HKEY hkey, REGSAM access)
         ret = create_classes_root_hkey(MAXIMUM_ALLOWED | (access & KEY_WOW64_64KEY));
     if (force_wow32 && ret && ret == classes_root_hkey)
     {
+#ifdef __REACTOS__
+        /* opened once, like the root above it: the caller does not close what it gets from here */
+        static HKEY wow6432_hkey;
+
+        if (!(ret = wow6432_hkey))
+        {
+            if (create_classes_key(classes_root_hkey, L"Wow6432Node", MAXIMUM_ALLOWED, &hkey))
+                return 0;
+            if (!(ret = InterlockedCompareExchangePointer((void **)&wow6432_hkey, hkey, 0)))
+                ret = hkey;
+            else
+                NtClose(hkey);  /* somebody beat us to it */
+        }
+#else
         access &= ~KEY_WOW64_32KEY;
         if (create_classes_key(classes_root_hkey, L"Wow6432Node", access, &hkey))
             return 0;
         ret = hkey;
+#endif
     }
 
     return ret;
@@ -2383,8 +2416,16 @@ static HRESULT get_ps_clsid_from_registry(const WCHAR* path, REGSAM access, CLSI
         return REGDB_E_IIDNOTREG;
 
     len = sizeof(value);
+#ifdef __REACTOS__
+    if (ERROR_SUCCESS != RegQueryValueExW(hkey, NULL, NULL, NULL, (BYTE *)value, &len))
+    {
+        RegCloseKey(hkey);
+        return REGDB_E_IIDNOTREG;
+    }
+#else
     if (ERROR_SUCCESS != RegQueryValueExW(hkey, NULL, NULL, NULL, (BYTE *)value, &len))
         return REGDB_E_IIDNOTREG;
+#endif
     RegCloseKey(hkey);
 
     if (CLSIDFromString(value, pclsid) != NOERROR)

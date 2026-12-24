@@ -426,7 +426,7 @@ HRESULT STDMETHODCALLTYPE CBandSiteMenu::InvokeCommand(LPCMINVOKECOMMANDINFO lpi
     DWORD dwBandID;
 
     /* FIXME: do we need to handle this and how? */
-    if (HIWORD(lpici->lpVerb) != NULL)
+    if (IsStringVerb(*lpici))
         return E_FAIL;
 
     UINT uID = LOWORD(lpici->lpVerb);

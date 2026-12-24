@@ -328,6 +328,10 @@ CSendToMenu::InvokeCommand(LPCMINVOKECOMMANDINFO lpici)
 {
     HRESULT hr = E_FAIL;
 
+    /* A string is not an offset */
+    if (IsStringVerb(*lpici))
+        return hr;
+
     WORD idCmd = LOWORD(lpici->lpVerb);
     TRACE("idCmd: %d\n", idCmd);
 

@@ -848,6 +848,13 @@ static inline bool IsUnicode(const CMINVOKECOMMANDINFO &ici)
 {
     return IsUnicode(*(CMINVOKECOMMANDINFOEX*)&ici);
 }
+
+/* The verb is a string and not an offset: the ANSI field decides, as a whole pointer (IS_INTRESOURCE).
+ * A number in lpVerb is an offset whatever lpVerbW holds. */
+static inline bool IsStringVerb(const CMINVOKECOMMANDINFO &ici)
+{
+    return !IS_INTRESOURCE(ici.lpVerb);
+}
 #endif // CMIC_MASK_UNICODE
 
 DECLSPEC_SELECTANY CLIPFORMAT g_cfHIDA = NULL;

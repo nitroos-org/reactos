@@ -747,7 +747,7 @@ STDMETHODIMP CISFBand::GetCommandString(UINT_PTR idCmd, UINT uFlags, UINT *pwRes
 
 STDMETHODIMP CISFBand::InvokeCommand(LPCMINVOKECOMMANDINFO pici)
 {
-    if (!HIWORD(pici->lpVerb))
+    if (!IsStringVerb(*pici))
     {
         switch (LOWORD(pici->lpVerb))
         {

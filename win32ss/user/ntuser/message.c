@@ -1373,36 +1373,59 @@ IntMsgCreateStructHook(
             PWCHAR ClassBuffer = ClassName->Buffer;
             ULONG cbClass = ClassName->Length & ~(ULONG)(sizeof(WCHAR) - 1);
 
+            BOOL ClassCopied = FALSE;
+
+            /* As for the window name: the copy is a block of the calling process (charged to it), not of the global
+               USER heap that every process shares. The class name is user memory of the caller and the block is the
+               process's own: a fault while copying is a failure of the call. A block that cannot be had is a failure
+               of the call too */
             if (bAnsi)
             {
                 ULONG cbAnsi = 0;
                 ULONG cbWritten = 0;
 
                 RtlUnicodeToMultiByteSize(&cbAnsi, ClassBuffer, cbClass);
-                pszClass = UserHeapAlloc(cbAnsi + sizeof(CHAR));
+                pszClass = IntHookStringAlloc((SIZE_T)cbAnsi + sizeof(CHAR));
                 if (!pszClass)
                 {
-                    ERR("UserHeapAlloc() failed!\n");
+                    ERR("IntHookStringAlloc() failed!\n");
                     return FALSE;
                 }
-                RtlZeroMemory(pszClass, cbAnsi + sizeof(CHAR));
-                RtlUnicodeToMultiByteN((PCHAR)pszClass, cbAnsi, &cbWritten, ClassBuffer, cbClass);
+                _SEH2_TRY
+                {
+                    RtlUnicodeToMultiByteN((PCHAR)pszClass, cbAnsi, &cbWritten, ClassBuffer, cbClass);
+                    ClassCopied = TRUE;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                }
+                _SEH2_END;
             }
             else
             {
-                ULONG cbBlock = cbClass + sizeof(UNICODE_NULL);
-
-                pszClass = UserHeapAlloc(cbBlock);
+                pszClass = IntHookStringAlloc((SIZE_T)cbClass + sizeof(UNICODE_NULL));
                 if (!pszClass)
                 {
-                    ERR("UserHeapAlloc() failed!\n");
+                    ERR("IntHookStringAlloc() failed!\n");
                     return FALSE;
                 }
-                RtlZeroMemory(pszClass, cbBlock);
-                RtlCopyMemory(pszClass, ClassBuffer, cbClass);
+                _SEH2_TRY
+                {
+                    RtlCopyMemory(pszClass, ClassBuffer, cbClass);
+                    ClassCopied = TRUE;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                }
+                _SEH2_END;
+            }
+            if (!ClassCopied)
+            {
+                IntHookStringFree(pszClass);
+                return FALSE;
             }
             *ppszClass = pszClass;
-            pCsw->lpszClass = UserHeapAddressToUser(pszClass);
+            pCsw->lpszClass = pszClass;
         }
         else
         {
@@ -1514,11 +1537,11 @@ IntCallWndProc( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam )
 
     if ( Msg == WM_CREATE || Msg == WM_NCCREATE )
     {   //
-        // String pointers are in user heap space, like WH_CBT HCBT_CREATEWND.
+        // String pointers are blocks of the process, like WH_CBT HCBT_CREATEWND.
         //
         if (!IntMsgCreateStructHook( Window, &Csw, (CREATESTRUCTW *)lParam, &pszClass, &pszName, WH_CALLWNDPROC ))
         {
-            if (pszClass) UserHeapFree(pszClass);
+            if (pszClass) IntHookStringFree(pszClass);
             return;
         }
         lParam = (LPARAM)&Csw;
@@ -1528,8 +1551,8 @@ IntCallWndProc( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam )
     CWP.message = Msg;
     CWP.wParam  = wParam;
     CWP.lParam  = lParam;
-    /* The names are in the global USER heap: held across the hook procedures, which the thread can end in */
-    if (pszClass) UserHoldPoolCo(pszClass, USER_HELD_USER_HEAP, &HeldClass);
+    /* The names are blocks of the process: held across the hook procedures, which the thread can end in */
+    if (pszClass) UserHoldPoolCo(pszClass, USER_HELD_HOOK_STRING, &HeldClass);
     if (pszName)  UserHoldPoolCo(pszName, USER_HELD_HOOK_STRING, &HeldName);
     co_HOOK_CallHooks( WH_CALLWNDPROC, HC_ACTION, SameThread, (LPARAM)&CWP );
 
@@ -1556,7 +1579,7 @@ IntCallWndProcRet( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPara
     {
         if (!IntMsgCreateStructHook( Window, &Csw, (CREATESTRUCTW *)lParam, &pszClass, &pszName, WH_CALLWNDPROCRET ))
         {
-            if (pszClass) UserHeapFree(pszClass);
+            if (pszClass) IntHookStringFree(pszClass);
             return;
         }
         lParam = (LPARAM)&Csw;
@@ -1568,7 +1591,7 @@ IntCallWndProcRet( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPara
     CWPR.lParam  = lParam;
     CWPR.lResult = uResult ? (*uResult) : 0;
     /* As in IntCallWndProc: the names are held across the hook procedures */
-    if (pszClass) UserHoldPoolCo(pszClass, USER_HELD_USER_HEAP, &HeldClass);
+    if (pszClass) UserHoldPoolCo(pszClass, USER_HELD_HOOK_STRING, &HeldClass);
     if (pszName)  UserHoldPoolCo(pszName, USER_HELD_HOOK_STRING, &HeldName);
     co_HOOK_CallHooks( WH_CALLWNDPROCRET, HC_ACTION, SameThread, (LPARAM)&CWPR );
 

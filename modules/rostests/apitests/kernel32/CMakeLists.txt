@@ -320,6 +320,7 @@ list(APPEND SOURCE
     ReadDirectoryChanges.c
     ReadDirectoryChangesEx.c
     ReadDirectoryChangesMatrix.c
+    ReadDirectoryChangesNames.c
     ReadDirectoryChangesRename.c
     ReadFile.c
     ReplaceFile.c
