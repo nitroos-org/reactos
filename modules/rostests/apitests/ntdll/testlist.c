@@ -262,6 +262,7 @@ extern void func_RtlHeapSweep(void);
 extern void func_RtlHeapTailCheck(void);
 extern void func_RtlHeapValidate(void);
 extern void func_RtlImageDirectoryEntryToData(void);
+extern void func_RtlValidateHeap(void);
 extern void func_RtlImageRvaToVa(void);
 extern void func_RtlInitializeNtUserPfn(void);
 extern void func_RtlRetrieveNtUserPfn(void);
@@ -626,6 +627,7 @@ const struct test winetest_testlist[] =
     { "RtlHeapTailCheck",               func_RtlHeapTailCheck },
     { "RtlHeapValidate",                func_RtlHeapValidate },
     { "RtlImageDirectoryEntryToData",   func_RtlImageDirectoryEntryToData },
+    { "RtlValidateHeap",                func_RtlValidateHeap },
     { "RtlImageRvaToVa",                func_RtlImageRvaToVa },
     { "RtlInitializeNtUserPfn",         func_RtlInitializeNtUserPfn },
     { "RtlInitializeSidEx",         func_RtlInitializeSidEx },

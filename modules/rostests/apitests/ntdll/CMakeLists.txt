@@ -282,6 +282,7 @@ list(APPEND SOURCE
     RtlHeapValidate.c
     RtlHeapTailCheck.c
     RtlImageDirectoryEntryToData.c
+    RtlValidateHeap.c
     RtlImageRvaToVa.c
     RtlCreateUserThreadReturn.c
     RtlInitializeContext.c
