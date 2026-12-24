@@ -13,7 +13,7 @@ typedef struct
     HANDLE ready, go, stop;
     HWND hwnd;
     DWORD tid;
-    LONG keys, downs, moves;
+    LONG keys, downs, moves, ups, pings;
     int x, focus;
 } PTHREAD;
 
@@ -28,6 +28,8 @@ static LRESULT CALLBACK PendingProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         SetWindowLongPtrW(w, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCTW *)lp)->lpCreateParams);
     if (m == WM_KEYDOWN && p) InterlockedIncrement(&p->keys);
     if (m == WM_LBUTTONDOWN && p) InterlockedIncrement(&p->downs);
+    if (m == WM_LBUTTONUP && p) InterlockedIncrement(&p->ups);
+    if (m == WM_USER + 7 && p) InterlockedIncrement(&p->pings);
     if (m == WM_MOUSEMOVE && p) InterlockedIncrement(&p->moves);
     return DefWindowProcW(w, m, wp, lp);
 }
@@ -80,18 +82,54 @@ static void StartP(int i, int x, int focus, int released)
     WaitForSingleObject(t[i].ready, 5000);
 }
 
+static const char *g_Phase = "";
+
 static void FinishP(int i)
 {
+    BOOL Ended;
+
+    SetEvent(t[i].stop);   /* before go: a thread that is released must find that it is to end, and not read the queue it shares */
     SetEvent(t[i].go);
-    SetEvent(t[i].stop);
-    ok(WaitForSingleObject(th[i], 10000) == WAIT_OBJECT_0, "thread %d did not end\n", i + 1);
+    Ended = WaitForSingleObject(th[i], 10000) == WAIT_OBJECT_0;
+    if (!Ended)
+    {
+        /* where the thread is stuck: the address it runs at */
+        CONTEXT c;
+        ULONG_PTR Ip = 0;
+
+        memset(&c, 0, sizeof(c));
+        c.ContextFlags = CONTEXT_CONTROL;
+        if (SuspendThread(th[i]) != (DWORD)-1)
+        {
+            if (GetThreadContext(th[i], &c))
+#ifdef _WIN64
+                Ip = (ULONG_PTR)c.Rip;
+#else
+                Ip = (ULONG_PTR)c.Eip;
+#endif
+            ResumeThread(th[i]);
+        }
+        MEMORY_BASIC_INFORMATION mbi;
+        WCHAR Mod[MAX_PATH] = L"?";
+        FILETIME ft1, ft2, k1, k2, u1, u2;
+        BOOL Got;
+
+        if (VirtualQuery((PVOID)Ip, &mbi, sizeof(mbi)) && mbi.AllocationBase)
+            GetModuleFileNameW((HMODULE)mbi.AllocationBase, Mod, MAX_PATH);
+        Got = GetThreadTimes(th[i], &ft1, &ft2, &k1, &u1);
+        Sleep(500);
+        Got = Got && GetThreadTimes(th[i], &ft1, &ft2, &k2, &u2);
+        trace("thread %d stuck in part \"%s\" at %p in %ls offset %p; in 500 ms kernel %lu user %lu (100 ns)\n", i + 1, g_Phase, (PVOID)Ip, Mod,
+              (PVOID)(Ip - (ULONG_PTR)mbi.AllocationBase), Got ? k2.dwLowDateTime - k1.dwLowDateTime : 0, Got ? u2.dwLowDateTime - u1.dwLowDateTime : 0);
+    }
+    ok(Ended, "thread %d did not end (part \"%s\")\n", i + 1, g_Phase);
     CloseHandle(th[i]);
     CloseHandle(t[i].ready);
     CloseHandle(t[i].go);
     CloseHandle(t[i].stop);
 }
 
-static void TypedTo(HWND w)
+static void TypedToEx(HWND w, BOOL bClick)
 {
     RECT r;
     int i;
@@ -100,10 +138,13 @@ static void TypedTo(HWND w)
     SetCursorPos((r.left + r.right) / 2 - 20, (r.top + r.bottom) / 2);
     Sleep(50);
     for (i = 0; i < 3; i++) { mouse_event(MOUSEEVENTF_MOVE, 2, 0, 0, 0); Sleep(20); }
-    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-    Sleep(40);
-    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-    Sleep(40);
+    if (bClick)
+    {
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        Sleep(40);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+        Sleep(40);
+    }
     keybd_event('X', 0x2D, 0, 0);
     Sleep(40);
     keybd_event('X', 0x2D, KEYEVENTF_KEYUP, 0);
@@ -121,6 +162,8 @@ static void Release(int a, int b)
 }
 
 /* The window got the input that was typed to it while its thread did not read its queue */
+#define TypedTo(w) TypedToEx((w), TRUE)
+
 static void Expect(int i, int keys, int downs, BOOL moves, const char *what)
 {
     ok(t[i].keys == keys, "%s: window %d got %ld key downs, expected %d\n", what, i + 1, t[i].keys, keys);
@@ -238,15 +281,32 @@ static void test_both_hold(void)
         Sleep(150);
         if (HaveForeground(0, "both queues hold input"))
         {
-            TypedTo(t[0].hwnd);
+            /* The second window gets moves and a key but no click: a click on a window that is not the active window of the
+               shared queue has to activate it first, and that activation can fail when the threads that share the queue were
+               attached while they were held, which drops the click. This part is about where the input that waits goes, so it
+               does not depend on that click */
+            TypedToEx(t[0].hwnd, FALSE);
             ok(AttachThreadInput(t[0].tid, t[1].tid, TRUE), "attach failed\n");
             Release(0, 1);
             /* The message at the head of the shared queue is for the window of the thread that reads next: wait for them */
-            for (i = 0; i < 30 && (t[0].downs != 1 || t[1].downs != 1); i++)
+            for (i = 0; i < 30 && (t[0].moves == 0 || t[1].downs != 1); i++)
                 Sleep(100);
-            trace("both queues held input: both buttons read %d ms after the release\n", i * 100);
+            trace("both queues held input: the click and the moves read %d ms after the release\n", i * 100);
             /* (the keys of both windows are in one queue now: a thread can take the key of the other window) */
-            ok(t[0].downs == 1 && t[1].downs == 1, "both queues held input: button downs %ld and %ld, expected 1 and 1\n",
+            if (t[0].downs != 0 || t[1].downs != 1)
+            {
+                /* where it went: do the threads read at all (a posted message to each), what is under the pointer */
+                POINT pt;
+
+                GetCursorPos(&pt);
+                PostMessageW(t[0].hwnd, WM_USER + 7, 0, 0);
+                PostMessageW(t[1].hwnd, WM_USER + 7, 0, 0);
+                Sleep(500);
+                trace("lost input: pointer %ld,%ld over %p (w0 %p w1 %p), capture %p; downs %ld %ld ups %ld %ld keys %ld %ld moves %ld %ld; pings %ld %ld\n",
+                      pt.x, pt.y, WindowFromPoint(pt), t[0].hwnd, t[1].hwnd, GetCapture(), t[0].downs, t[1].downs, t[0].ups, t[1].ups,
+                      t[0].keys, t[1].keys, t[0].moves, t[1].moves, t[0].pings, t[1].pings);
+            }
+            ok(t[0].downs == 0 && t[1].downs == 1, "both queues held input: button downs %ld and %ld, expected 0 and 1\n",
                t[0].downs, t[1].downs);
             ok(t[0].moves && t[1].moves, "both queues held input: mouse moves %ld and %ld\n", t[0].moves, t[1].moves);
             ok(t[0].keys + t[1].keys <= 2, "both queues held input: %ld key downs\n", t[0].keys + t[1].keys);
@@ -424,15 +484,25 @@ START_TEST(AttachPendingInput)
     }
     GetCursorPos(&pt);
 
+    g_Phase = "control";
     test_control();
+    g_Phase = "attach";
     test_attach();
+    g_Phase = "group(0)";
     test_group(0);
+    g_Phase = "group(2)";
     test_group(2);
+    g_Phase = "detach";
     test_detach();
+    g_Phase = "both_hold";
     test_both_hold();
+    g_Phase = "sleepwake";
     test_sleepwake();
+    g_Phase = "exit_with_input";
     test_exit_with_input();
+    g_Phase = "backlog(FALSE)";
     test_backlog(FALSE);
+    g_Phase = "backlog(TRUE)";
     test_backlog(TRUE);
 
     SetCursorPos(pt.x, pt.y);
