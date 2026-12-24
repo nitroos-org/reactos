@@ -29,6 +29,8 @@
 #include <ndk/rtlfuncs.h>
 #include <ndk/setypes.h>
 
+#include <testprofile.h>
+
 #include "svchlp.h"
 
 #define TEST_NAME       L"SecondaryLogonDesktop"
@@ -46,6 +48,9 @@
 #define EXIT_NOT_RUN    0x4E52
 
 /* Not measured on Windows */
+#define ros_ok(Condition, ...) \
+    do { if (is_reactos()) ok(Condition, __VA_ARGS__); \
+         else if (!(Condition)) trace("not measured: " __VA_ARGS__); } while (0)
 #define ros_service_ok(Condition, ...) \
     do { if (is_reactos()) service_ok(Condition, __VA_ARGS__); \
          else if (!(Condition)) service_trace("not measured: " __VA_ARGS__); } while (0)
@@ -95,11 +100,18 @@ CreateAccount(ACCOUNT *Account, PCWSTR Prefix)
     return Status;
 }
 
+/* *ProfileLeft: a program of the account loaded its profile, and it could not be deleted */
 static DWORD
-DeleteAccount(ACCOUNT *Account)
+DeleteAccount(ACCOUNT *Account, BOOL *ProfileLeft)
 {
-    DWORD Status = Account->Created ? NetUserDel(NULL, Account->Name) : NERR_Success;
+    DWORD Status = NERR_Success;
 
+    *ProfileLeft = FALSE;
+    if (Account->Created)
+    {
+        *ProfileLeft = !DeleteTestProfile(Account->Name);
+        Status = NetUserDel(NULL, Account->Name);
+    }
     SecureZeroMemory(Account, sizeof(*Account));
     return Status;
 }
@@ -498,7 +510,7 @@ ServiceChecks(void)
     HDESK RunDesk = NULL;
     HANDLE CallerToken = NULL;
     SID_NAME_USE Use;
-    BOOL Ok;
+    BOOL Ok, ProfileLeft;
 
     ProcessIdToSessionId(GetCurrentProcessId(), &Session);
     service_ok(Session == 0, "the service runs in session %lu\n", Session);
@@ -535,10 +547,12 @@ Cleanup:
     CloseDesktops(RunStation, RunDesk);
     if (CallerToken)
         CloseHandle(CallerToken);
-    Status = DeleteAccount(&Caller);
+    Status = DeleteAccount(&Caller, &ProfileLeft);
     service_ok(Status == NERR_Success, "NetUserDel failed: %lu\n", Status);
-    Status = DeleteAccount(&Target);
+    ros_service_ok(!ProfileLeft, "the profile of the caller is left\n");
+    Status = DeleteAccount(&Target, &ProfileLeft);
     service_ok(Status == NERR_Success, "NetUserDel failed: %lu\n", Status);
+    ros_service_ok(!ProfileLeft, "the profile of the other account is left\n");
 }
 
 static void WINAPI
@@ -620,11 +634,6 @@ my_test_server(PCSTR service_nameA, PCWSTR service_nameW, void *param)
 
 /*** Who the caller is: programs of a standard user, confined ones, and one that is a secondary logon itself ***/
 
-/* Not measured on Windows */
-#define ros_ok(Condition, ...) \
-    do { if (is_reactos()) ok(Condition, __VA_ARGS__); \
-         else if (!(Condition)) trace("not measured: " __VA_ARGS__); } while (0)
-
 #define CALL_FAILED     0x80000000
 
 /*
@@ -665,7 +674,7 @@ FinishLeftProgram(PCSTR Text, HANDLE Program, BOOL Run)
     WaitForSingleObject(Program, 10000);
     GetExitCodeProcess(Program, &Exit);
     if (Run)
-        ok(Exit == ERROR_SUCCESS, "%s: the program opened no window: %lu (0x%lx)\n", Text, Exit, Exit);
+        ros_ok(Exit == ERROR_SUCCESS, "%s: the program opened no window: %lu (0x%lx)\n", Text, Exit, Exit);
     CloseHandle(Program);
 }
 
@@ -821,7 +830,8 @@ NamedObjectEntries(PSID Sid)
     return Count;
 }
 
-/* A program of a standard user that was itself started with CreateProcessWithLogonW starts one of a third account */
+/* A program of a standard user that was itself started with CreateProcessWithLogonW starts one of a third account.
+   Such a caller was not measured on Windows, nor one on a window station of its own */
 static VOID
 CheckNestedCaller(PCSTR Text, const ACCOUNT *Caller, const ACCOUNT *Target, PCWSTR Desktop, PSID OwnSid)
 {
@@ -844,13 +854,13 @@ CheckNestedCaller(PCSTR Text, const ACCOUNT *Caller, const ACCOUNT *Target, PCWS
         ok(!Ok || EqualSid(OwnSid, CallerSid) == (Desktop == NULL), "%s: logon SID of the caller\n", Text);
         ResumeThread(Process.hThread);
         Left = GetLeftProgram(Text, &Process, &Error);
-        ok(Left != NULL, "%s: the caller started no program: %lu\n", Text, Error);
+        ros_ok(Left != NULL, "%s: the caller started no program: %lu\n", Text, Error);
     }
     if (Left != NULL)
     {
         Ok = GetLogonSid(Left, Sid);
-        ok(Ok, "%s: the logon SID of the program cannot be read: %lu\n", Text, GetLastError());
-        ok(!Ok || EqualSid(CallerSid, Sid), "%s: the program does not have the logon SID of its caller\n", Text);
+        ros_ok(Ok, "%s: the logon SID of the program cannot be read: %lu\n", Text, GetLastError());
+        ros_ok(!Ok || EqualSid(CallerSid, Sid), "%s: the program does not have the logon SID of its caller\n", Text);
         if (Desktop != NULL)
         {
             /* The caller has ended. ReactOS lets its logon SID into the directory of named objects by an entry, which
@@ -862,7 +872,7 @@ CheckNestedCaller(PCSTR Text, const ACCOUNT *Caller, const ACCOUNT *Target, PCWS
         FinishLeftProgram(Text, Left, TRUE);
         for (i = 0; Desktop != NULL && i < 100 && NamedObjectEntries(CallerSid) != 0; i++)
             Sleep(100);
-        ok(Desktop == NULL || NamedObjectEntries(CallerSid) == 0, "%s: %lu entries for the named objects are left\n",
+        ros_ok(Desktop == NULL || NamedObjectEntries(CallerSid) == 0, "%s: %lu entries for the named objects are left\n",
            Text, NamedObjectEntries(CallerSid));
     }
     if (Environment)
@@ -884,7 +894,7 @@ IsHiveLoaded(PCWSTR SidString)
 }
 
 /* Two programs of one account with their profile. It stays loaded for the second one, and is unloaded after it
-   although other processes (this one) have the same logon SID */
+   although other processes (this one) have the same logon SID. When Windows unloads it was not measured */
 static VOID
 CheckProfile(const ACCOUNT *Target)
 {
@@ -912,15 +922,122 @@ CheckProfile(const ACCOUNT *Target)
         if (Ok)
         {
             Sleep(1500);
-            ok(IsHiveLoaded(SidString), "profile: unloaded while the second program exists\n");
+            ros_ok(IsHiveLoaded(SidString), "profile: unloaded while the second program exists\n");
             TerminateProcess(Second.hProcess, EXIT_NOT_RUN);
             FinishProcess(&Second);
         }
         for (i = 0; i < 100 && IsHiveLoaded(SidString); i++)
             Sleep(100);
-        ok(!IsHiveLoaded(SidString), "profile: still loaded after both programs\n");
+        ros_ok(!IsHiveLoaded(SidString), "profile: still loaded after both programs\n");
     }
     LocalFree(SidString);
+}
+
+/*** What the shared logon SID opens between the caller and the program ***/
+
+/* The rights MAXIMUM_ALLOWED gives on the process, or on its token; CALL_FAILED and the error if there are none */
+static DWORD
+MaximumRights(DWORD ProcessId, HANDLE Process, BOOL Token)
+{
+    OBJECT_BASIC_INFORMATION Info;
+    HANDLE Opened = NULL, Object = NULL;
+    DWORD Rights = CALL_FAILED | ERROR_GEN_FAILURE;
+
+    if (Process == NULL)
+        Process = Opened = OpenProcess(Token ? PROCESS_QUERY_LIMITED_INFORMATION : MAXIMUM_ALLOWED, FALSE, ProcessId);
+    if (Process == NULL)
+        return CALL_FAILED | GetLastError();
+    if (Token && !OpenProcessToken(Process, MAXIMUM_ALLOWED, &Object))
+        Rights = CALL_FAILED | GetLastError();
+    else if (NT_SUCCESS(NtQueryObject(Token ? Object : Process, ObjectBasicInformation, &Info, sizeof(Info), NULL)))
+        Rights = Info.GrantedAccess;
+    if (Object)
+        CloseHandle(Object);
+    if (Opened)
+        CloseHandle(Opened);
+    return Rights;
+}
+
+/* What the DACL of a process or a thread allows a SID, 0 if it does not name it */
+static DWORD
+AllowedRights(HANDLE Object, PSID Sid)
+{
+    UCHAR Buffer[1024];
+    PACCESS_ALLOWED_ACE Ace;
+    PACL Dacl = NULL;
+    BOOL Present, Defaulted;
+    DWORD Length, Rights = 0, i;
+
+    if (!GetKernelObjectSecurity(Object, DACL_SECURITY_INFORMATION, Buffer, sizeof(Buffer), &Length) ||
+        !GetSecurityDescriptorDacl(Buffer, &Present, &Dacl, &Defaulted) || !Present || !Dacl)
+        return CALL_FAILED | GetLastError();
+    for (i = 0; i < Dacl->AceCount; i++)
+    {
+        if (GetAce(Dacl, i, (PVOID *)&Ace) && Ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE && EqualSid(&Ace->SidStart, Sid))
+            Rights |= Ace->Mask;
+    }
+    return Rights;
+}
+
+/*
+ * Measured on Windows 10 (19045), two runs, an elevated caller and a standard user as the target. No desktop named:
+ * the caller gets 0x121411 on the process and 0x2001f on the token of the program, the program 0x101001 (its integrity
+ * is lower) and 0x2001f on those of the caller. The thread of the program allows the shared logon SID 0x121848. A
+ * program with a logon SID of its own cannot be opened.
+ */
+static VOID
+CheckRights(const ACCOUNT *Target)
+{
+    PROCESS_INFORMATION Process;
+    UCHAR Sid[SECURITY_MAX_SID_SIZE];
+    WCHAR Arguments[64];
+    DWORD Rights, i;
+    BOOLEAN Debug = FALSE;
+    BOOL Ok;
+
+    /* The debug privilege opens every process */
+    RtlAdjustPrivilege(SE_DEBUG_PRIVILEGE, FALSE, FALSE, &Debug);
+
+    Ok = StartAs(Target, NULL, CREATE_SUSPENDED, &Process);
+    ok(Ok, "rights: CreateProcessWithLogonW failed: %lu\n", GetLastError());
+    if (Ok)
+    {
+        Rights = MaximumRights(Process.dwProcessId, NULL, FALSE);
+        ok(Rights == 0x121411, "rights: caller to program, process: 0x%lx\n", Rights);
+        ok(GetLogonSid(GetCurrentProcess(), Sid), "rights: the caller has no logon SID\n");
+        Rights = AllowedRights(Process.hThread, Sid);
+        ok(Rights == 0x121848, "rights: caller to program, thread: 0x%lx\n", Rights);
+        Rights = MaximumRights(0, Process.hProcess, TRUE);
+        ok(Rights == 0x2001f, "rights: caller to program, token: 0x%lx\n", Rights);
+        TerminateProcess(Process.hProcess, EXIT_NOT_RUN);
+        FinishProcess(&Process);
+    }
+
+    for (i = 0; i < 2; i++)
+    {
+        StringCchPrintfW(Arguments, RTL_NUMBER_OF(Arguments), L"rights %lu %lu", GetCurrentProcessId(), i);
+        Ok = StartAsEx(Target, NULL, 0, 0, Arguments, NULL, &Process);
+        ok(Ok, "rights: CreateProcessWithLogonW failed: %lu\n", GetLastError());
+        if (Ok)
+        {
+            Rights = FinishProcess(&Process);
+            ok(Rights == (i ? 0x2001f : 0x101001), "rights: program to caller, %s: 0x%lx\n", i ? "token" : "process", Rights);
+        }
+    }
+
+    Ok = StartAs(Target, L"WinSta0\\Default", CREATE_SUSPENDED, &Process);
+    ok(Ok, "rights: CreateProcessWithLogonW with a desktop failed: %lu\n", GetLastError());
+    if (Ok)
+    {
+        Rights = MaximumRights(Process.dwProcessId, NULL, FALSE);
+        ok(Rights == (CALL_FAILED | ERROR_ACCESS_DENIED), "rights: caller to program with a named desktop, process: 0x%lx\n",
+           Rights);
+        TerminateProcess(Process.hProcess, EXIT_NOT_RUN);
+        FinishProcess(&Process);
+    }
+
+    if (Debug)
+        RtlAdjustPrivilege(SE_DEBUG_PRIVILEGE, TRUE, FALSE, &Debug);
 }
 
 START_TEST(SecondaryLogonCaller)
@@ -934,7 +1051,7 @@ START_TEST(SecondaryLogonCaller)
     HANDLE Token = NULL;
     BOOLEAN Old;
     DWORD Status;
-    BOOL Ok;
+    BOOL Ok, ProfileLeft;
 
     Status = CreateAccount(&Caller, L"slcc");
     if (Status == ERROR_ACCESS_DENIED)
@@ -987,17 +1104,21 @@ START_TEST(SecondaryLogonCaller)
     CloseDesktops(Station, Desktop);
 
     CheckProfile(&Target);
+    CheckRights(&Target);
 
 Cleanup:
-    Status = DeleteAccount(&Caller);
+    Status = DeleteAccount(&Caller, &ProfileLeft);
     ok(Status == NERR_Success, "NetUserDel failed: %lu\n", Status);
-    Status = DeleteAccount(&Target);
+    ros_ok(!ProfileLeft, "the profile of the caller is left\n");
+    Status = DeleteAccount(&Target, &ProfileLeft);
     ok(Status == NERR_Success, "NetUserDel failed: %lu\n", Status);
+    ros_ok(!ProfileLeft, "the profile of the other account is left\n");
 }
 
 START_TEST(SecondaryLogonDesktop)
 {
     ACCOUNT Target;
+    BOOL ProfileLeft;
     DWORD Status;
     int argc;
     char **argv;
@@ -1009,6 +1130,8 @@ START_TEST(SecondaryLogonDesktop)
         ExitProcess(CallerMain(argv));
     if (argc >= 4 && !strcmp(argv[2], "call"))
         ExitProcess(CallMain(argv));
+    if (argc >= 5 && !strcmp(argv[2], "rights"))
+        ExitProcess(MaximumRights(strtoul(argv[3], NULL, 10), NULL, strtoul(argv[4], NULL, 10) != 0));
     if (argc >= 3)
     {
         service_process(start_service, argc, argv);
@@ -1030,8 +1153,9 @@ START_TEST(SecondaryLogonDesktop)
         CheckOwnDesktop("WinSta0\\Default", &Target, L"WinSta0\\Default", TRUE);
         CheckOwnDesktop("Default", &Target, L"Default", TRUE);
     }
-    Status = DeleteAccount(&Target);
+    Status = DeleteAccount(&Target, &ProfileLeft);
     ok(Status == NERR_Success, "NetUserDel failed: %lu\n", Status);
+    ros_ok(!ProfileLeft, "the profile of the account is left\n");
 
     test_runner(my_test_server, NULL);
 }
