@@ -123,9 +123,9 @@ KsecDeviceControl(
     {
         case IOCTL_KSEC_REGISTER_LSA_PROCESS:
 
-            /* Nothing is written: no output bytes */
-            *OutputLength = 0;
-            Status = STATUS_SUCCESS;
+            /* No process is registered, so no caller may take it for done. Windows gives this status to a standard user
+             * and to an administrator */
+            Status = STATUS_NOT_SUPPORTED;
             break;
 
         case IOCTL_KSEC_RANDOM_FILL_BUFFER:
@@ -233,7 +233,8 @@ KsecDdDispatch(
 
         case IRP_MJ_WRITE:
 
-            /* Pretend to have written everything */
+            /* Accepted from everyone who can open the device, as on Windows, and dropped: what a user writes does
+             * not reach the random number generator */
             Status = STATUS_SUCCESS;
             Information = IoStackLocation->Parameters.Write.Length;
             break;

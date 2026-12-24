@@ -80,12 +80,11 @@ static void TestNoOutput(HANDLE Device)
             Iosb.Information = 0x5A5A;
             Status = NtDeviceIoControlFile(Device, NULL, NULL, NULL, &Iosb, KSEC_REGISTER_LSA_PROCESS,
                                            Pass ? In : NULL, Pass ? sizeof(In) : 0, Out, OutLengths[i]);
-            /* a 32-bit process does not get this code through to the driver */
-            ok(Status == (g_Wow64 ? STATUS_NOT_SUPPORTED : STATUS_SUCCESS), "register (input %lu, output %lu): 0x%lx\n",
+            /* the same from the driver and, for a 32-bit process, from the WoW64 layer */
+            ok(Status == STATUS_NOT_SUPPORTED, "register (input %lu, output %lu): 0x%lx\n",
                Pass ? (ULONG)sizeof(In) : 0, OutLengths[i], Status);
-            if (!g_Wow64)
-                ok(Iosb.Information == 0, "register (input %lu, output %lu): %Iu bytes returned, expected 0\n",
-                   Pass ? (ULONG)sizeof(In) : 0, OutLengths[i], Iosb.Information);
+            ok(Iosb.Information == 0x5A5A, "register (input %lu, output %lu): the status block was written (%Iu bytes)\n",
+               Pass ? (ULONG)sizeof(In) : 0, OutLengths[i], Iosb.Information);
             ok(AllAre(Out, 4096, PATTERN), "register (input %lu, output %lu): the output buffer was written\n",
                Pass ? (ULONG)sizeof(In) : 0, OutLengths[i]);
         }
@@ -103,6 +102,31 @@ static void TestNoOutput(HANDLE Device)
         ok(AllAre(Out, 4096, PATTERN), "code %lx: the output buffer was written\n", Code);
     }
     HeapFree(GetProcessHeap(), 0, Out);
+}
+
+/* A write succeeds and reports every byte as written, and the random fill still works after it */
+static void TestWrite(HANDLE Device)
+{
+    static const ULONG Lengths[] = { 1, 16, 4096 };
+    UCHAR *Data;
+    IO_STATUS_BLOCK Iosb;
+    LARGE_INTEGER Offset;
+    NTSTATUS Status;
+    ULONG i;
+
+    Data = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 4096);
+    if (!Data)
+        return;
+    Offset.QuadPart = 0;
+    for (i = 0; i < ARRAYSIZE(Lengths); i++)
+    {
+        Iosb.Status = -1;
+        Iosb.Information = 0x5A5A;
+        Status = NtWriteFile(Device, NULL, NULL, NULL, &Iosb, Data, Lengths[i], &Offset, NULL);
+        ok(Status == STATUS_SUCCESS, "write of %lu: 0x%lx\n", Lengths[i], Status);
+        ok(Iosb.Information == Lengths[i], "write of %lu: %Iu bytes written\n", Lengths[i], Iosb.Information);
+    }
+    HeapFree(GetProcessHeap(), 0, Data);
 }
 
 /* The random fill writes exactly the output length, whatever the input, and nothing behind it */
@@ -232,6 +256,7 @@ START_TEST(KsecDeviceOutput)
     if (!Device)
         return;
     TestNoOutput(Device);
+    TestWrite(Device);
     TestRandomFill(Device);
     TestEncrypt(Device);
     TestQueryInformation(Device);
