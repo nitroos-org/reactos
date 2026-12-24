@@ -58,6 +58,7 @@ list(APPEND SOURCE
     ntgdi/NtGdiTransformPoints.c
 
     ntuser/NtUserBuildHwndList.c
+    ntuser/NtUserClientThreadInfo.c
 #    ntuser/NtUserCallHwnd.c
 #    ntuser/NtUserCallHwndLock.c
 #    ntuser/NtUserCallHwndOpt.c

@@ -155,17 +155,8 @@ IntSetProcessRestricted(
         else
             pti->TIF_flags &= ~TIF_JOBRESTRICTED;
 
-        _SEH2_TRY
-        {
-            if (pti->pClientInfo != NULL)
-                pti->pClientInfo->dwTIFlags = pti->TIF_flags;
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            /* Do nothing, the kernel side copy still stands */
-           NOTHING;
-        }
-        _SEH2_END;
+        /* If the TEB cannot be written, the kernel side copy still stands */
+        IntSetClientTIFlags(pti);
     }
 
     if (bAttached)

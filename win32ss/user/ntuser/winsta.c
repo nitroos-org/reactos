@@ -1291,7 +1291,6 @@ BuildUserModeWindowStationName(
         *TebStaticUnicodeString = &Teb->StaticUnicodeString;
 
         *WindowStationName = *TebStaticUnicodeString;
-        RtlInitEmptyUnicodeString(*WindowStationName, NameBuffer, NameMaxLength);
     }
     else
     {
@@ -1314,22 +1313,32 @@ BuildUserModeWindowStationName(
         NameBuffer = (PWCHAR)((ULONG_PTR)*WindowStationName +
                               ALIGN_UP(sizeof(UNICODE_STRING), sizeof(PVOID)));
         NameMaxLength = StrSize;
-        RtlInitEmptyUnicodeString(*WindowStationName, NameBuffer, NameMaxLength);
     }
 
-    /* Build a valid window station name from the LUID, in the buffer the kernel chose above */
-    Status = RtlStringCbPrintfW(NameBuffer,
-                                NameMaxLength,
-                                L"%wZ\\Service-0x%x-%x$",
-                                &gustrWindowStationsDir,
-                                CallerLuid.HighPart,
-                                CallerLuid.LowPart);
+    /* Build a valid window station name from the LUID, in the buffer the kernel chose above.
+       Both the string and the buffer are memory of the process */
+    _SEH2_TRY
+    {
+        RtlInitEmptyUnicodeString(*WindowStationName, NameBuffer, NameMaxLength);
+        Status = RtlStringCbPrintfW(NameBuffer,
+                                    NameMaxLength,
+                                    L"%wZ\\Service-0x%x-%x$",
+                                    &gustrWindowStationsDir,
+                                    CallerLuid.HighPart,
+                                    CallerLuid.LowPart);
+        if (NT_SUCCESS(Status))
+            (*WindowStationName)->Length = (USHORT)(StrSize - sizeof(UNICODE_NULL));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
     if (!NT_SUCCESS(Status))
     {
         ERR("Impossible to build a valid window station name, Status 0x%08lx\n", Status);
         goto Quit;
     }
-    (*WindowStationName)->Length = (USHORT)(StrSize - sizeof(UNICODE_NULL));
 
     /* Try to update the user's UserModeObjectAttributes */
     _SEH2_TRY

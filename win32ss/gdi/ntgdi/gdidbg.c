@@ -590,58 +590,71 @@ QueryEnvironmentVariable(PUNICODE_STRING Name,
        return(STATUS_VARIABLE_NOT_FOUND);
    }
 
-   Peb = NtCurrentPeb();
+   Peb = PsGetCurrentProcess()->Peb;
 
    if (Peb == NULL)
    {
        return(STATUS_VARIABLE_NOT_FOUND);
    }
 
-   Environment = Peb->ProcessParameters->Environment;
-
-   if (Environment == NULL)
-   {
-      return(STATUS_VARIABLE_NOT_FOUND);
-   }
-
    Value->Length = 0;
+   Status = STATUS_VARIABLE_NOT_FOUND;
 
-   wcs = Environment;
-   while (*wcs)
+   /* The PEB, the process parameters and the environment are all memory of the process */
+   _SEH2_TRY
    {
-      var.Buffer = wcs++;
-      wcs = wcschr(wcs, L'=');
-      if (wcs == NULL)
-      {
-         wcs = var.Buffer + wcslen(var.Buffer);
-      }
-      if (*wcs)
-      {
-         var.Length = var.MaximumLength = (wcs - var.Buffer) * sizeof(WCHAR);
-         val = ++wcs;
-         wcs += wcslen(wcs);
+      PRTL_USER_PROCESS_PARAMETERS Params;
 
-         if (RtlEqualUnicodeString(&var, Name, TRUE))
+      ProbeForRead(Peb, sizeof(*Peb), sizeof(UCHAR));
+      Params = Peb->ProcessParameters;
+      ProbeForRead(Params, sizeof(*Params), sizeof(UCHAR));
+      Environment = Params->Environment;
+      if (Environment != NULL)
+      {
+         ProbeForRead(Environment, sizeof(WCHAR), sizeof(UCHAR));
+
+         wcs = Environment;
+         while (*wcs)
          {
-            Value->Length = (wcs - val) * sizeof(WCHAR);
-            if (Value->Length <= Value->MaximumLength)
+            var.Buffer = wcs++;
+            wcs = wcschr(wcs, L'=');
+            if (wcs == NULL)
             {
-               memcpy(Value->Buffer, val,
-                      min(Value->Length + sizeof(WCHAR), Value->MaximumLength));
-               Status = STATUS_SUCCESS;
+               wcs = var.Buffer + wcslen(var.Buffer);
             }
-            else
+            if (*wcs)
             {
-               Status = STATUS_BUFFER_TOO_SMALL;
-            }
+               var.Length = var.MaximumLength = (wcs - var.Buffer) * sizeof(WCHAR);
+               val = ++wcs;
+               wcs += wcslen(wcs);
 
-            return(Status);
+               if (RtlEqualUnicodeString(&var, Name, TRUE))
+               {
+                  Value->Length = (wcs - val) * sizeof(WCHAR);
+                  if (Value->Length <= Value->MaximumLength)
+                  {
+                     memcpy(Value->Buffer, val,
+                            min(Value->Length + sizeof(WCHAR), Value->MaximumLength));
+                     Status = STATUS_SUCCESS;
+                  }
+                  else
+                  {
+                     Status = STATUS_BUFFER_TOO_SMALL;
+                  }
+                  break;
+               }
+            }
+            wcs++;
          }
       }
-      wcs++;
    }
+   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+   {
+      Status = STATUS_VARIABLE_NOT_FOUND;
+   }
+   _SEH2_END;
 
-   return(STATUS_VARIABLE_NOT_FOUND);
+   return(Status);
 }
 
 static int __cdecl

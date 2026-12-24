@@ -192,23 +192,25 @@ IntSetTebWndCallback (HWND * hWnd, PWND * pWnd, PVOID * pActCtx)
   HWND hWndS = *hWnd;
   PWND Window = UserGetWindowObject(*hWnd);
   PCLIENTINFO ClientInfo = GetWin32ClientInfo();
-
-  *hWnd = ClientInfo->CallbackWnd.hWnd;
-  *pWnd = ClientInfo->CallbackWnd.pWnd;
-  *pActCtx = ClientInfo->CallbackWnd.pActCtx;
+  PWND UserWnd = NULL; //// What if Dispatching WM_SYS/TIMER with NULL window? Fix AbiWord Crash when sizing.
+  PVOID ActCtx = NULL;
 
   if (Window)
   {
-     ClientInfo->CallbackWnd.hWnd = hWndS;
-     ClientInfo->CallbackWnd.pWnd = DesktopHeapAddressToUser(Window);
-     ClientInfo->CallbackWnd.pActCtx = Window->pActCtx;
+     UserWnd = DesktopHeapAddressToUser(Window);
+     ActCtx = Window->pActCtx;
   }
-  else //// What if Dispatching WM_SYS/TIMER with NULL window? Fix AbiWord Crash when sizing.
-  {
-     ClientInfo->CallbackWnd.hWnd = hWndS;
-     ClientInfo->CallbackWnd.pWnd = Window;
-     ClientInfo->CallbackWnd.pActCtx = 0;
-  }
+
+  /* The callback window is a convenience of the client, kept in its TEB and put back after the call */
+  *hWnd = NULL;
+  *pWnd = NULL;
+  *pActCtx = NULL;
+  CLIENT_ACCESS(*hWnd = ClientInfo->CallbackWnd.hWnd;
+                *pWnd = ClientInfo->CallbackWnd.pWnd;
+                *pActCtx = ClientInfo->CallbackWnd.pActCtx;
+                ClientInfo->CallbackWnd.hWnd = hWndS;
+                ClientInfo->CallbackWnd.pWnd = UserWnd;
+                ClientInfo->CallbackWnd.pActCtx = ActCtx);
 }
 
 static VOID
@@ -216,9 +218,9 @@ IntRestoreTebWndCallback (HWND hWnd, PWND pWnd, PVOID pActCtx)
 {
   PCLIENTINFO ClientInfo = GetWin32ClientInfo();
 
-  ClientInfo->CallbackWnd.hWnd = hWnd;
-  ClientInfo->CallbackWnd.pWnd = pWnd;
-  ClientInfo->CallbackWnd.pActCtx = pActCtx;
+  CLIENT_ACCESS(ClientInfo->CallbackWnd.hWnd = hWnd;
+                ClientInfo->CallbackWnd.pWnd = pWnd;
+                ClientInfo->CallbackWnd.pActCtx = pActCtx);
 }
 
 /* FUNCTIONS *****************************************************************/

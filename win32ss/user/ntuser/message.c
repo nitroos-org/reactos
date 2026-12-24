@@ -1221,7 +1221,7 @@ IdleSignal(VOID)
 
    if ( pti )
    {
-      pti->pClientInfo->cSpins = 0; // Reset spins.
+      CLIENT_ACCESS(pti->pClientInfo->cSpins = 0); // Reset spins.
    }
 
    TRACE("IdleSignal ppi %p\n", ppi);
@@ -2110,7 +2110,7 @@ co_IntGetPeekMessage( PMSG pMsg,
     }
 
     pti = PsGetCurrentThreadWin32Thread();
-    pti->pClientInfo->cSpins++; // Bump up the spin count.
+    CLIENT_ACCESS(pti->pClientInfo->cSpins++); // Bump up the spin count.
 
     do
     {
@@ -2245,12 +2245,9 @@ co_IntGetPeekMessage( PMSG pMsg,
 
 Exit:
     // Been spinning, time to swap vinyl...
-    if (pti->pClientInfo->cSpins >= 100)
-    {
-       // Clear the spin cycle to fix the mix.
-       pti->pClientInfo->cSpins = 0;
-       //if (!(pti->TIF_flags & TIF_SPINNING)) // FIXME: Need to swap vinyl...
-    }
+    // Clear the spin cycle to fix the mix.
+    CLIENT_ACCESS(if (pti->pClientInfo->cSpins >= 100) pti->pClientInfo->cSpins = 0);
+    //if (!(pti->TIF_flags & TIF_SPINNING)) // FIXME: Need to swap vinyl...
     if (Referenced)
        UserDerefObjectCo(Window);
     return Present;
@@ -4944,10 +4941,13 @@ NtUserMessageCall( HWND hWnd,
             {
                 CWPSTRUCT CWP;
                 CWPRETSTRUCT CWPR;
-                WPARAM CurThread = (ClientInfo->CI_flags & CI_CURTHPRHOOK) ? 1 : 0;
+                WPARAM CurThread = 0;
                 PHOOK Following = NULL, NextNext, SavePhkNext;
                 USER_REFERENCE_ENTRY NextNextRef;
                 BOOL Blocked;
+
+                /* Both this and dwHookData below are only handed on to the hook procedure */
+                CLIENT_ACCESS(CurThread = (ClientInfo->CI_flags & CI_CURTHPRHOOK) ? 1 : 0);
 
                 /* The hook after NextObj is the one a CallNextHookEx from NextObj's procedure goes on with, also
                    after that procedure unhooked NextObj: both stay held until the call is done. The same hook can
@@ -4985,7 +4985,11 @@ NtUserMessageCall( HWND hWnd,
                     CWPR.message = Msg;
                     CWPR.wParam  = wParam;
                     CWPR.lParam  = lParam;
-                    CWPR.lResult = ClientInfo ? ClientInfo->dwHookData : 0;
+                    CWPR.lResult = 0;
+                    if (ClientInfo)
+                    {
+                        CLIENT_ACCESS(CWPR.lResult = ClientInfo->dwHookData);
+                    }
                 }
 
                 /* A hook that must not run in this process (set by one of a lower level, ...) is skipped, and so is a
@@ -5269,7 +5273,7 @@ NtUserWaitForInputIdle( IN HANDLE hProcess,
     for (pti = W32Process->ptiList; pti; pti = pti->ptiSibling)
     {
        pti->TIF_flags |= TIF_WAITFORINPUTIDLE;
-       pti->pClientInfo->dwTIFlags = pti->TIF_flags;
+       IntSetClientTIFlags(pti);
     }
     KeUnstackDetachProcess(&ApcState);
 
@@ -5333,7 +5337,7 @@ WaitExit:
     for (pti = W32Process->ptiList; pti; pti = pti->ptiSibling)
     {
        pti->TIF_flags &= ~TIF_WAITFORINPUTIDLE;
-       pti->pClientInfo->dwTIFlags = pti->TIF_flags;
+       IntSetClientTIFlags(pti);
     }
     W32Process->W32PF_flags &= ~W32PF_WAITFORINPUTIDLE;
     KeUnstackDetachProcess(&ApcState);

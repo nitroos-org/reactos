@@ -2448,7 +2448,7 @@ NtUserSetWindowsHookAW( int idHook,
     UNICODE_STRING USModuleName;
 
     RtlInitUnicodeString(&USModuleName, NULL);
-    ThreadId = PtrToUint(NtCurrentTeb()->ClientId.UniqueThread);
+    ThreadId = PtrToUint(PsGetCurrentThreadId());
 
     return NtUserSetWindowsHookEx( NULL,
                                   &USModuleName,

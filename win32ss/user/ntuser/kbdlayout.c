@@ -1621,13 +1621,14 @@ IntImmActivateLayout(
         if (pti->spDefaultImc)
         {
             /* IME Activation is needed */
-            pti->pClientInfo->CI_flags |= CI_IMMACTIVATE;
+            pti->bImmActivatePending = TRUE;
+            CLIENT_ACCESS(pti->pClientInfo->CI_flags |= CI_IMMACTIVATE);
         }
     }
 
     UserAssignmentLock((PVOID*)&(pti->KeyboardLayout), pKL);
-    pti->pClientInfo->hKL = pKL->hkl;
-    pti->pClientInfo->CodePage = pKL->CodePage;
+    CLIENT_ACCESS(pti->pClientInfo->hKL = pKL->hkl;
+                  pti->pClientInfo->CodePage = pKL->CodePage);
 }
 
 static VOID co_IntSetKeyboardLayoutForProcess(PPROCESSINFO ppi, PKL pKL)
@@ -1683,8 +1684,8 @@ static VOID co_IntSetKeyboardLayoutForProcess(PPROCESSINFO ppi, PKL pKL)
         {
             UserAssignmentLock((PVOID*)&ptiNode->KeyboardLayout, pKL);
             pClientInfo = ptiNode->pClientInfo;
-            pClientInfo->CodePage = pKL->CodePage;
-            pClientInfo->hKL = pKL->hkl;
+            CLIENT_ACCESS(pClientInfo->CodePage = pKL->CodePage;
+                          pClientInfo->hKL = pKL->hkl);
             ptiNext = ptiNode->ptiSibling;
         }
     }
@@ -1735,8 +1736,8 @@ co_UserActivateKeyboardLayout(
     if (pti->TIF_flags & TIF_CSRSSTHREAD)
     {
         UserAssignmentLock((PVOID*)&pti->KeyboardLayout, pKL);
-        ClientInfo->CodePage = pKL->CodePage;
-        ClientInfo->hKL = pKL->hkl;
+        CLIENT_ACCESS(ClientInfo->CodePage = pKL->CodePage;
+                      ClientInfo->hKL = pKL->hkl);
     }
     else if (bSetForProcess)
     {
@@ -1749,8 +1750,8 @@ co_UserActivateKeyboardLayout(
         else
             UserAssignmentLock((PVOID*)&pti->KeyboardLayout, pKL);
 
-        ClientInfo->CodePage = pKL->CodePage;
-        ClientInfo->hKL = pKL->hkl;
+        CLIENT_ACCESS(ClientInfo->CodePage = pKL->CodePage;
+                      ClientInfo->hKL = pKL->hkl);
     }
 
     /* Send shell message if necessary */
@@ -1788,12 +1789,12 @@ co_UserActivateKeyboardLayout(
     // Refresh IME UI via WM_IME_SYSTEM:IMS_SENDNOTIFICATION messaging
     if (!(pti->TIF_flags & TIF_CSRSSTHREAD))
     {
-        if (IS_IME_HKL(pKL->hkl) || (IS_CICERO_MODE() && !IS_16BIT_MODE()))
+        if (IS_IME_HKL(pKL->hkl) || (IS_CICERO_MODE() && !(pti->TIF_flags & TIF_16BIT)))
         {
             pImeWnd = pti->spwndDefaultIme;
             if (pImeWnd)
             {
-                bSetForProcess &= !IS_16BIT_MODE();
+                bSetForProcess &= !(pti->TIF_flags & TIF_16BIT);
                 UserRefObjectCo(pImeWnd, &Ref2);
                 hImeWnd = UserHMGetHandle(pImeWnd);
                 co_IntSendMessage(hImeWnd, WM_IME_SYSTEM, IMS_SENDNOTIFICATION, bSetForProcess);

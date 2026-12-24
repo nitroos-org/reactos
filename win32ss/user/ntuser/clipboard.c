@@ -845,7 +845,12 @@ IntAddSynthesizedFormats(PWINSTATION_OBJECT pWinStaObj)
         if (pMemObj)
         {
             pMemObj->cbData = sizeof(LCID);
-            *((LCID*)pMemObj->Data) = NtCurrentTeb()->CurrentLocale;
+            LCID Locale;
+
+            /* The locale of the thread is in its TEB; without one, the system's */
+            ZwQueryDefaultLocale(FALSE, &Locale);
+            CLIENT_ACCESS(Locale = NtCurrentTeb()->CurrentLocale);
+            *((LCID*)pMemObj->Data) = Locale;
             IntAddFormatedData(pWinStaObj, CF_LOCALE, hMem, TRUE, TRUE);
 
             /* Release the extra reference (UserCreateObject added 2 references) */
