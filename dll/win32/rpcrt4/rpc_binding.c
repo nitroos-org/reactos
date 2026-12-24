@@ -2040,6 +2040,22 @@ static void rpcrt4_commit_qos(RpcBinding *bind, RPC_STATUS status, RpcQualityOfS
   bind->QOS = new_qos;
 }
 
+/* HTTP credentials name at least one authentication scheme, whatever the binding is, and go with a binding of
+ * ncacn_http only. The first is measured on Windows 10 (19041). The second is what the documentation of
+ * RPC_SECURITY_QOS_V2 says; Windows itself was seen to fault in such a call. */
+static RPC_STATUS rpcrt4_check_http_credentials(const RpcBinding *bind, const RPC_SECURITY_QOS *qos)
+{
+  const RPC_SECURITY_QOS_V2_W *qos2 = (const RPC_SECURITY_QOS_V2_W *)qos;
+
+  if (qos->Version < 2 || qos2->AdditionalSecurityInfoType != RPC_C_AUTHN_INFO_TYPE_HTTP)
+    return RPC_S_OK;
+  if (!qos2->u.HttpCredentials->NumberOfAuthnSchemes)
+    return RPC_S_INVALID_ARG;
+  if (!bind->Protseq || strcmp(bind->Protseq, "ncacn_http"))
+    return RPC_S_INVALID_ARG;
+  return RPC_S_OK;
+}
+
 static RPC_STATUS set_auth_info_ex_a( RPC_BINDING_HANDLE Binding, RPC_CSTR ServerPrincName,
                                       ULONG AuthnLevel, ULONG AuthnSvc,
                                       RPC_AUTH_IDENTITY_HANDLE AuthIdentity, ULONG AuthzSvr,
@@ -2078,7 +2094,9 @@ static RPC_STATUS set_auth_info_ex_a( RPC_BINDING_HANDLE Binding, RPC_CSTR Serve
                     SecurityQos2->u.HttpCredentials->ServerCertificateSubject);
       }
       TRACE("}\n");
-      status = RpcQualityOfService_Create(SecurityQos, FALSE, NewQos);
+      status = rpcrt4_check_http_credentials(bind, SecurityQos);
+      if (status == RPC_S_OK)
+        status = RpcQualityOfService_Create(SecurityQos, FALSE, NewQos);
       if (status != RPC_S_OK)
       {
           *NewQos = NULL;
@@ -2253,7 +2271,9 @@ static RPC_STATUS set_auth_info_ex_w( RPC_BINDING_HANDLE Binding, RPC_WSTR Serve
                     debugstr_w(SecurityQos2->u.HttpCredentials->ServerCertificateSubject));
       }
       TRACE("}\n");
-      status = RpcQualityOfService_Create(SecurityQos, TRUE, NewQos);
+      status = rpcrt4_check_http_credentials(bind, SecurityQos);
+      if (status == RPC_S_OK)
+        status = RpcQualityOfService_Create(SecurityQos, TRUE, NewQos);
       if (status != RPC_S_OK)
       {
           *NewQos = NULL;
