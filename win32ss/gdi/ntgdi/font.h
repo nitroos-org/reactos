@@ -35,7 +35,8 @@ typedef struct _FONT_ASPECT
             BYTE Italic;
         } Emu;
     } DUMMYUNIONNAME;
-    WORD RenderMode;
+    BYTE RenderMode;
+    BYTE NaturalWidth; /* the advance is the exact one, see IntUsesNaturalWidths */
 } FONT_ASPECT, *PFONT_ASPECT;
 
 typedef struct _FONT_CACHE_HASHED
