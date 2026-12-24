@@ -323,6 +323,7 @@ extern void func_ShowWindowFrame(void);
 extern void func_SwitchDesktop(void);
 extern void func_SuspendResumeNotification(void);
 extern void func_SwitchToThisWindow(void);
+extern void func_SwitcherNoFocus(void);
 extern void func_TaskButtonEvents(void);
 extern void func_SysCommandHidden(void);
 extern void func_SysTimerDispatch(void);
@@ -703,6 +704,7 @@ const struct test winetest_testlist[] =
     { "SwitchDesktop", func_SwitchDesktop },
     { "SuspendResumeNotification", func_SuspendResumeNotification },
     { "SwitchToThisWindow", func_SwitchToThisWindow },
+    { "SwitcherNoFocus", func_SwitcherNoFocus },
     { "TaskButtonEvents", func_TaskButtonEvents },
     { "SysCommandHidden", func_SysCommandHidden },
     { "SysTimerDispatch", func_SysTimerDispatch },

@@ -139,6 +139,7 @@ DefWndTrackScrollBar(HWND Wnd, WPARAM wParam, POINT Pt)
 }
 
 LRESULT WINAPI DoAppSwitch( WPARAM wParam, LPARAM lParam);
+BOOL IsTypedAppSwitch( LPARAM lParam );
 
 LRESULT
 DefWndHandleSysCommand(HWND hWnd, WPARAM wParam, LPARAM lParam)
@@ -146,7 +147,14 @@ DefWndHandleSysCommand(HWND hWnd, WPARAM wParam, LPARAM lParam)
   POINT Pt;
   LRESULT lResult = 0;
 
-  if (!IsWindowEnabled( hWnd )) return 0;
+  /* A disabled window takes no system command, but Alt+Tab and Alt+Esc typed while it is
+     in front still switch to another window, as on Windows */
+  if (!IsWindowEnabled( hWnd ) &&
+      !(((wParam & 0xfff0) == SC_NEXTWINDOW || (wParam & 0xfff0) == SC_PREVWINDOW) &&
+        IsTypedAppSwitch( lParam )))
+  {
+      return 0;
+  }
 
   switch (wParam & 0xfff0)
     {

@@ -292,6 +292,7 @@ list(APPEND SOURCE
     SwitchDesktop.c
     SuspendResumeNotification.c
     SwitchToThisWindow.c
+    SwitcherNoFocus.c
     TaskButtonEvents.c
     SysCommandHidden.c
     SysTimerDispatch.c

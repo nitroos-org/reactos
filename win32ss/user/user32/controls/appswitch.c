@@ -628,10 +628,18 @@ DestroyAppWindows(VOID)
     }
 }
 
+/* TRUE when SC_NEXTWINDOW / SC_PREVWINDOW comes from Alt+Tab or Alt+Esc being typed: both keys are down */
+BOOL IsTypedAppSwitch( LPARAM lParam )
+{
+   return (lParam == VK_TAB || lParam == VK_ESCAPE) &&
+          GetKeyState(VK_MENU) < 0 && GetKeyState((int)lParam) < 0;
+}
+
 LRESULT WINAPI DoAppSwitch( WPARAM wParam, LPARAM lParam )
 {
    HWND hwndActive;
    MSG msg;
+   BOOL bTyped = IsTypedAppSwitch(lParam);
 
    // FIXME: Is loading timing OK?
    LoadCoolSwitchSettings();
@@ -698,6 +706,14 @@ LRESULT WINAPI DoAppSwitch( WPARAM wParam, LPARAM lParam )
          }
          else
              WaitMessage();
+      }
+
+      /* With no focus window the keys arrive as system keys, the release of Alt too */
+      if (bTyped && msg.message == WM_SYSKEYUP && msg.wParam == VK_MENU && GetKeyState((int)lParam) >= 0)
+      {
+          PeekMessageW( &msg, 0, msg.message, msg.message, PM_REMOVE );
+          CompleteSwitch(TRUE);
+          goto Exit;
       }
 
       switch (msg.message)
