@@ -103,6 +103,7 @@ list(APPEND SOURCE
     TaskbarFullscreen.cpp
     TaskbarModalOwner.cpp
     TaskbarStaleButtons.cpp
+    TaskbarThemeSwitch.cpp
     menu.cpp
     menukeys.cpp
     shelltest.cpp)
