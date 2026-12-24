@@ -8,6 +8,7 @@
 #include "shlwapi_undoc.h"
 #include "CDirectoryWatcher.h"
 #include "ChangeNotifyBlocks.h"
+#include <ntsecapi.h>   // for RtlGenRandom
 #include <assert.h>      // for assert
 
 WINE_DEFAULT_DEBUG_CHANNEL(shcn);
@@ -18,6 +19,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(shcn);
 struct CWatchItem
 {
     UINT nRegID;        // The registration ID.
+    DWORD dwCookieLo, dwCookieHi; // The cookie of the registration (see OnRegister).
     DWORD dwUserPID;    // The user PID; that is the process ID of the target window.
     LPREGENTRY pRegEntry;   // The registration entry.
     HWND hwndBroker;    // Client broker window (if any).
@@ -51,7 +53,6 @@ public:
     LRESULT OnUnRegister(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnDeliverNotification(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnSuspendResume(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
-    LRESULT OnRemoveByPID(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
     LRESULT OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
 
     DECLARE_NOT_AGGREGATABLE(CChangeNotifyServer)
@@ -68,7 +69,6 @@ public:
         MESSAGE_HANDLER(CN_UNREGISTER, OnUnRegister)
         MESSAGE_HANDLER(CN_DELIVER_NOTIFICATION, OnDeliverNotification)
         MESSAGE_HANDLER(CN_SUSPEND_RESUME, OnSuspendResume)
-        MESSAGE_HANDLER(CN_UNREGISTER_PROCESS, OnRemoveByPID);
         MESSAGE_HANDLER(WM_DESTROY, OnDestroy);
     END_MSG_MAP()
 
@@ -77,8 +77,8 @@ private:
     CSimpleArray<CWatchItem*> m_items;
 
     BOOL AddItem(CWatchItem *pItem);
-    BOOL RemoveItemsByRegID(UINT nRegID);
-    BOOL RemoveItemsByProcess(DWORD dwUserPID);
+    BOOL RemoveItemsByRegID(UINT nRegID, DWORD dwCookieLo, DWORD dwCookieHi);
+    BOOL HasRegistration(UINT nRegID, DWORD dwUserPID, DWORD dwCookieLo, DWORD dwCookieHi);
     void DestroyItem(CWatchItem *pItem, HWND *phwndBroker);
     void DestroyAllItems();
 
@@ -152,14 +152,16 @@ void CChangeNotifyServer::DestroyAllItems()
     m_items.RemoveAll();
 }
 
-BOOL CChangeNotifyServer::RemoveItemsByRegID(UINT nRegID)
+// Removes the entries of the registration nRegID, if the cookie is the one of the registration.
+BOOL CChangeNotifyServer::RemoveItemsByRegID(UINT nRegID, DWORD dwCookieLo, DWORD dwCookieHi)
 {
     BOOL bFound = FALSE;
     HWND hwndBroker = NULL;
     assert(nRegID != INVALID_REG_ID);
     for (INT i = 0; i < m_items.GetSize(); ++i)
     {
-        if (m_items[i] && m_items[i]->nRegID == nRegID)
+        if (m_items[i] && m_items[i]->nRegID == nRegID &&
+            m_items[i]->dwCookieLo == dwCookieLo && m_items[i]->dwCookieHi == dwCookieHi)
         {
             bFound = TRUE;
             DestroyItem(m_items[i], &hwndBroker);
@@ -169,21 +171,16 @@ BOOL CChangeNotifyServer::RemoveItemsByRegID(UINT nRegID)
     return bFound;
 }
 
-BOOL CChangeNotifyServer::RemoveItemsByProcess(DWORD dwUserPID)
+// Is there a registration of the process dwUserPID with this ID and this cookie?
+BOOL CChangeNotifyServer::HasRegistration(UINT nRegID, DWORD dwUserPID, DWORD dwCookieLo, DWORD dwCookieHi)
 {
-    BOOL bFound = FALSE;
-    HWND hwndBroker = NULL;
-    assert(dwUserPID != 0);
     for (INT i = 0; i < m_items.GetSize(); ++i)
     {
-        if (m_items[i] && m_items[i]->dwUserPID == dwUserPID)
-        {
-            bFound = TRUE;
-            DestroyItem(m_items[i], &hwndBroker);
-            m_items[i] = NULL;
-        }
+        if (m_items[i] && m_items[i]->nRegID == nRegID && m_items[i]->dwUserPID == dwUserPID &&
+            m_items[i]->dwCookieLo == dwCookieLo && m_items[i]->dwCookieHi == dwCookieHi)
+            return TRUE;
     }
-    return bFound;
+    return FALSE;
 }
 
 // Is the path on a disc whose content cannot change (a CD or DVD, or a mounted disc image, read-only)?
@@ -309,29 +306,33 @@ LRESULT CChangeNotifyServer::OnRegister(UINT uMsg, WPARAM wParam, LPARAM lParam,
         return FALSE;
     }
 
-    // A registration ID is given out by this server: a new registration has none, and a further entry of one registration
-    // (the client registers a folder and its subfolders as several entries) carries the one it was given. An ID that was
-    // not given out, or that belongs to another process, is refused.
-    if (pNewEntry->nRegID == INVALID_REG_ID)
+    // A registration ID is given out by this server together with a cookie that only the registering process knows: a new
+    // registration has neither, and a further entry of one registration (the client registers a folder and its subfolders as
+    // several entries) carries both. An ID of another process, or with another cookie, is refused.
+    BOOL bNewRegistration = (pNewEntry->nRegID == INVALID_REG_ID);
+    if (bNewRegistration)
     {
-        pNewEntry->nRegID = GetNextRegID();
-    }
-    else
-    {
-        BOOL bUsable = pNewEntry->nRegID <= m_nNextRegID;
-        for (INT i = 0; bUsable && i < m_items.GetSize(); ++i)
+        DWORD adwCookie[2] = { 0, 0 };
+        if (pNewEntry->dwCookieLo || pNewEntry->dwCookieHi ||
+            !RtlGenRandom(adwCookie, sizeof(adwCookie)) || (adwCookie[0] == 0 && adwCookie[1] == 0))
         {
-            if (m_items[i] && m_items[i]->nRegID == pNewEntry->nRegID && m_items[i]->dwUserPID != dwUserPID)
-                bUsable = FALSE;
-        }
-        if (!bUsable)
-        {
-            ERR("The registration ID of the registration entry is not usable\n");
+            ERR("A new registration has no cookie or no cookie could be made\n");
             SHFree(pNewEntry);
             pRegEntry->nRegID = INVALID_REG_ID;
             SHUnlockShared(pRegEntry);
             return FALSE;
         }
+        pNewEntry->dwCookieLo = adwCookie[0];
+        pNewEntry->dwCookieHi = adwCookie[1];
+        pNewEntry->nRegID = GetNextRegID();
+    }
+    else if (!HasRegistration(pNewEntry->nRegID, dwUserPID, pNewEntry->dwCookieLo, pNewEntry->dwCookieHi))
+    {
+        ERR("The registration ID or the cookie of the registration entry is not usable\n");
+        SHFree(pNewEntry);
+        pRegEntry->nRegID = INVALID_REG_ID;
+        SHUnlockShared(pRegEntry);
+        return FALSE;
     }
 
     TRACE("pRegEntry->nRegID: %u\n", pNewEntry->nRegID);
@@ -352,33 +353,59 @@ LRESULT CChangeNotifyServer::OnRegister(UINT uMsg, WPARAM wParam, LPARAM lParam,
         }
     }
 
-    // hand the registration ID to the registering process and unlock the shared record
+    // hand the registration ID (and the cookie of a new registration) to the registering process and unlock the shared record
     pRegEntry->nRegID = pNewEntry->nRegID;
+    if (bNewRegistration)
+    {
+        pRegEntry->dwCookieLo = pNewEntry->dwCookieLo;
+        pRegEntry->dwCookieHi = pNewEntry->dwCookieHi;
+    }
     SHUnlockShared(pRegEntry);
 
     // add an item
-    CWatchItem *pItem = new CWatchItem { pNewEntry->nRegID, dwUserPID, pNewEntry, hwndBroker, pDirWatch };
+    CWatchItem *pItem = new CWatchItem { pNewEntry->nRegID, pNewEntry->dwCookieLo, pNewEntry->dwCookieHi, dwUserPID,
+                                         pNewEntry, hwndBroker, pDirWatch };
     return AddItem(pItem);
 }
 
 // Message CN_UNREGISTER: Unregister registration entries.
-//   wParam: The registration ID.
-//   lParam: Ignored.
-//   return: TRUE if successful.
+//   wParam: The handle of a shared block (UNREGENTRY) of this process: the registration ID and its cookie.
+//   lParam: The owner PID of the block, which must be this process.
+//   return: TRUE if successful. Only the process that registered knows the cookie.
 LRESULT CChangeNotifyServer::OnUnRegister(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
     TRACE("OnUnRegister(%p, %u, %p, %p)\n", m_hWnd, uMsg, wParam, lParam);
 
-    // validate registration ID
-    UINT nRegID = (UINT)wParam;
-    if (nRegID == INVALID_REG_ID)
+    HANDLE hBlock = (HANDLE)wParam;
+    DWORD dwOwnerPID = (DWORD)lParam;
+
+    // the block is a handle of this process, as for CN_REGISTER; another owner would make this process take a handle out of
+    // another process (and close it there)
+    if (dwOwnerPID != GetCurrentProcessId())
     {
-        ERR("INVALID_REG_ID\n");
+        ERR("The owner of the block is not this process\n");
         return FALSE;
     }
 
-    // remove it
-    return RemoveItemsByRegID(nRegID);
+    BOOL ret = FALSE;
+    LPVOID pShared = SHLockSharedEx(hBlock, dwOwnerPID, FALSE);
+    if (pShared)
+    {
+        DWORD cb = 0;
+        LPUNREGENTRY pUnreg = (LPUNREGENTRY)CopySharedBlock(pShared, sizeof(UNREGENTRY), &cb);
+        SHUnlockShared(pShared);
+        if (pUnreg)
+        {
+            if (pUnreg->dwMagic == UNREGENTRY_MAGIC && pUnreg->nRegID != INVALID_REG_ID &&
+                (pUnreg->dwCookieLo || pUnreg->dwCookieHi))
+            {
+                ret = RemoveItemsByRegID(pUnreg->nRegID, pUnreg->dwCookieLo, pUnreg->dwCookieHi);
+            }
+            SHFree(pUnreg);
+        }
+    }
+    SHFreeShared(hBlock, dwOwnerPID);
+    return ret;
 }
 
 // Message CN_DELIVER_NOTIFICATION: Perform a delivery.
@@ -416,17 +443,6 @@ LRESULT CChangeNotifyServer::OnSuspendResume(UINT uMsg, WPARAM wParam, LPARAM lP
 
     // FIXME
     return FALSE;
-}
-
-// Message CN_UNREGISTER_PROCESS: Remove registration entries by PID.
-//   wParam: The user PID.
-//   lParam: Ignored.
-//   return: Zero.
-LRESULT CChangeNotifyServer::OnRemoveByPID(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
-{
-    DWORD dwUserPID = (DWORD)wParam;
-    RemoveItemsByProcess(dwUserPID);
-    return 0;
 }
 
 LRESULT CChangeNotifyServer::OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)

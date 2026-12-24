@@ -83,6 +83,7 @@ static void TestContents(IDataObject *pDataObj)
         ReleaseStgMedium(&medium);
 
     etc.lindex = 0;
+    /* Our own contract: Windows was measured for GetData with lindex 0, not for QueryGetData */
     ok_hex(pDataObj->QueryGetData(&etc), S_OK);
     hr = pDataObj->GetData(&etc, &medium);
     ok_hex(hr, S_OK);
@@ -92,6 +93,7 @@ static void TestContents(IDataObject *pDataObj)
     ok_int(medium.tymed, TYMED_ISTREAM);
     if (medium.tymed == TYMED_ISTREAM)
     {
+        /* Our own contract too: Stat was not measured on Windows, only what Read returns */
         STATSTG stat;
         hr = medium.pstm->Stat(&stat, STATFLAG_NONAME);
         ok_hex(hr, S_OK);

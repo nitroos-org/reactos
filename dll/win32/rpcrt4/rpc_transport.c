@@ -47,6 +47,7 @@
 #include "rpcndr.h"
 
 #include "wine/debug.h"
+#include "wine/exception.h"
 
 #include "rpc_binding.h"
 #include "rpc_assoc.h"
@@ -565,7 +566,10 @@ static RPC_STATUS rpcrt4_conn_create_pipe(RpcConnection *conn, BOOL first)
     return RPC_S_OK;
 }
 
-static RPC_STATUS rpcrt4_conn_open_pipe(RpcConnection *Connection, LPCSTR pname, BOOL wait)
+/* FIXED_IDENTITY: the pipe is opened with the logon of explicit credentials and must give the server that account
+ * for its whole life, so its identity is captured once (static tracking; without a QOS at the impersonation level),
+ * never taken again from the caller's later token as dynamic tracking would */
+static RPC_STATUS rpcrt4_conn_open_pipe(RpcConnection *Connection, LPCSTR pname, BOOL wait, BOOL fixed_identity)
 {
   RpcConnection_np *npc = (RpcConnection_np *) Connection;
   HANDLE pipe;
@@ -575,7 +579,26 @@ static RPC_STATUS rpcrt4_conn_open_pipe(RpcConnection *Connection, LPCSTR pname,
 
   while (TRUE) {
     DWORD dwFlags = 0;
-    if (Connection->QOS)
+    if (fixed_identity)
+    {
+        dwFlags = SECURITY_SQOS_PRESENT;
+        switch (Connection->QOS ? Connection->QOS->qos->ImpersonationType : RPC_C_IMP_LEVEL_DEFAULT)
+        {
+            case RPC_C_IMP_LEVEL_ANONYMOUS:
+                dwFlags |= SECURITY_ANONYMOUS;
+                break;
+            case RPC_C_IMP_LEVEL_IDENTIFY:
+                dwFlags |= SECURITY_IDENTIFICATION;
+                break;
+            case RPC_C_IMP_LEVEL_DELEGATE:
+                dwFlags |= SECURITY_DELEGATION;
+                break;
+            default:
+                dwFlags |= SECURITY_IMPERSONATION;
+                break;
+        }
+    }
+    else if (Connection->QOS)
     {
         dwFlags = SECURITY_SQOS_PRESENT;
         switch (Connection->QOS->qos->ImpersonationType)
@@ -663,6 +686,97 @@ static char *ncalrpc_pipe_name(const char *endpoint)
   return pipe_name;
 }
 
+static BOOL rpcrt4_open_thread_token(DWORD access, HANDLE *token);
+
+/* The calling thread's token while a connection is opened with the logon of a binding's explicit credentials */
+struct lrpc_caller_token
+{
+  HANDLE token;         /* the caller's thread token, NULL if it had none */
+  BOOL anonymous;       /* the caller impersonated the anonymous token (which cannot be opened) */
+  DWORD restore_error;  /* ERROR_SUCCESS, or why the caller's token could not be put back */
+  RpcConnection_np *npc; /* the connection being opened */
+};
+
+/*
+ * Puts the caller's thread token back and closes the saved handle. If the token cannot be put back, the thread is left
+ * on the anonymous token, never on the account of the credentials, the pipe opened as that account is closed, and
+ * restore_error makes the open fail. Runs on every way out of the open, an exception included, so nothing of this is
+ * left to code after the open.
+ */
+static void CALLBACK rpcrt4_ncalrpc_restore_caller(BOOL normal, void *arg)
+{
+  struct lrpc_caller_token *caller = arg;
+  BOOL restored;
+
+  if (caller->anonymous)
+    restored = ImpersonateAnonymousToken(GetCurrentThread());
+  else
+    restored = SetThreadToken(NULL, caller->token) || SetThreadToken(NULL, caller->token);
+  if (!restored)
+  {
+    caller->restore_error = GetLastError();
+    if (caller->restore_error == ERROR_SUCCESS) caller->restore_error = ERROR_ACCESS_DENIED;
+    ERR("the caller's thread token could not be put back: %lu\n", caller->restore_error);
+    if (!ImpersonateAnonymousToken(GetCurrentThread()))
+      ERR("the thread could not be left anonymous either: %lu\n", GetLastError());
+    if (caller->npc->pipe)
+    {
+      CloseHandle(caller->npc->pipe);
+      caller->npc->pipe = NULL;
+    }
+  }
+  if (caller->token)
+  {
+    CloseHandle(caller->token);
+    caller->token = NULL;
+  }
+}
+
+/*
+ * Opens the pipe of an ncalrpc connection while the thread impersonates TOKEN, the logon of the binding's explicit
+ * credentials (see set_lrpc_auth_info), so the pipe gives the server that account at the QOS impersonation level.
+ * The caller's thread token is saved first and put back afterwards on every path; if it cannot be put back the
+ * connection is closed and the open fails.
+ */
+static RPC_STATUS rpcrt4_ncalrpc_open_as(RpcConnection *Connection, LPCSTR pname, HANDLE token)
+{
+  struct lrpc_caller_token caller = { NULL, FALSE, ERROR_SUCCESS, (RpcConnection_np *) Connection };
+  RPC_STATUS r = ERROR_ACCESS_DENIED;
+  DWORD error;
+
+  if (!rpcrt4_open_thread_token(TOKEN_IMPERSONATE, &caller.token))
+  {
+    error = GetLastError();
+    caller.token = NULL;
+    if (error == ERROR_CANT_OPEN_ANONYMOUS)
+      caller.anonymous = TRUE;
+    else if (error != ERROR_NO_TOKEN)
+    {
+      /* a token that cannot be saved could not be put back: do not replace it */
+      WARN("the caller's thread token cannot be saved: %lu\n", error);
+      return error;
+    }
+  }
+
+  __TRY
+  {
+    if (ImpersonateLoggedOnUser(token))
+      r = rpcrt4_conn_open_pipe(Connection, pname, TRUE, TRUE);
+    else
+    {
+      r = GetLastError();
+      WARN("ImpersonateLoggedOnUser failed: %lu\n", r);
+      if (r == RPC_S_OK) r = ERROR_ACCESS_DENIED;
+    }
+  }
+  __FINALLY_CTX(rpcrt4_ncalrpc_restore_caller, &caller)
+
+  /* the finally closed the saved token, and the pipe if the caller's token could not be put back */
+  if (caller.restore_error != ERROR_SUCCESS)
+    return caller.restore_error;
+  return r;
+}
+
 static RPC_STATUS rpcrt4_ncalrpc_open(RpcConnection* Connection)
 {
   RpcConnection_np *npc = (RpcConnection_np *) Connection;
@@ -674,7 +788,10 @@ static RPC_STATUS rpcrt4_ncalrpc_open(RpcConnection* Connection)
     return RPC_S_OK;
 
   pname = ncalrpc_pipe_name(Connection->Endpoint);
-  r = rpcrt4_conn_open_pipe(Connection, pname, TRUE);
+  if (Connection->AuthInfo && Connection->AuthInfo->lrpc_token)
+    r = rpcrt4_ncalrpc_open_as(Connection, pname, Connection->AuthInfo->lrpc_token);
+  else
+    r = rpcrt4_conn_open_pipe(Connection, pname, TRUE, FALSE);
   I_RpcFree(pname);
 
   return r;
@@ -789,7 +906,7 @@ static RPC_STATUS rpcrt4_ncacn_np_open(RpcConnection* Connection)
 #else
   pname = ncacn_pipe_name(Connection->Endpoint);
 #endif
-  r = rpcrt4_conn_open_pipe(Connection, pname, FALSE);
+  r = rpcrt4_conn_open_pipe(Connection, pname, FALSE, FALSE);
   I_RpcFree(pname);
 
   return r;

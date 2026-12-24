@@ -312,6 +312,7 @@ extern void func_DesktopSwitchStalePicture(void);
 extern void func_ScreenDesktopReads(void);
 extern void func_ScreenDesktopSerial(void);
 extern void func_ScreenSurfaceHandle(void);
+extern void func_SetWindowLongVisible(void);
 extern void func_SetWindowRgn(void);
 extern void func_ShellHookDesktops(void);
 extern void func_ShellHookFlood(void);
@@ -690,6 +691,7 @@ const struct test winetest_testlist[] =
     { "ScreenDesktopReads", func_ScreenDesktopReads },
     { "ScreenDesktopSerial", func_ScreenDesktopSerial },
     { "ScreenSurfaceHandle", func_ScreenSurfaceHandle },
+    { "SetWindowLongVisible", func_SetWindowLongVisible },
     { "SetWindowRgn", func_SetWindowRgn },
     { "ShellHookDesktops", func_ShellHookDesktops },
     { "ShellHookFlood", func_ShellHookFlood },

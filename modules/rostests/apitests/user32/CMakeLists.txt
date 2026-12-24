@@ -281,6 +281,7 @@ list(APPEND SOURCE
     ScreenDesktopReads.c
     ScreenDesktopSerial.c
     ScreenSurfaceHandle.c
+    SetWindowLongVisible.c
     SetWindowRgn.c
     ShellHookDesktops.c
     ShellHookFlood.c
