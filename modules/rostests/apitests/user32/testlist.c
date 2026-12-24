@@ -188,6 +188,7 @@ extern void func_LastInputInfo(void);
 extern void func_WmGetDlgCode(void);
 extern void func_WmDdeml(void);
 extern void func_WaitForInputIdleStart(void);
+extern void func_WaitMessageTimer(void);
 extern void func_WmDde(void);
 extern void func_WmMenuDragIme(void);
 extern void func_WmPointerMessages(void);
@@ -567,6 +568,7 @@ const struct test winetest_testlist[] =
     { "WmGetDlgCode", func_WmGetDlgCode },
     { "WmDdeml", func_WmDdeml },
     { "WaitForInputIdleStart", func_WaitForInputIdleStart },
+    { "WaitMessageTimer", func_WaitMessageTimer },
     { "WmDde", func_WmDde },
     { "WmMenuDragIme", func_WmMenuDragIme },
     { "WmPointerMessages", func_WmPointerMessages },

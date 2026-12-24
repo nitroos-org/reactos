@@ -1926,6 +1926,7 @@ co_IntWaitMessage( PWND Window,
     NTSTATUS Status = STATUS_SUCCESS;
     MSG Msg;
     LONG_PTR ExtraInfo = 0;
+    UINT WakeMask = GetWakeMask( MsgFilterMin, MsgFilterMax);
 
     pti = PsGetCurrentThreadWin32Thread();
 
@@ -1941,10 +1942,20 @@ co_IntWaitMessage( PWND Window,
                                  Window,
                                  MsgFilterMin,
                                  MsgFilterMax,
-                                 MAKELONG( PM_NOREMOVE, GetWakeMask( MsgFilterMin, MsgFilterMax)),
+                                 MAKELONG( PM_NOREMOVE, WakeMask & ~QS_TIMER),
                                  &ExtraInfo,
                                  TRUE ) )   // act like GetMessage.
         {
+            return TRUE;
+        }
+
+        /* An expired timer ends the wait and stays a timer: its message is made by the call that reads it,
+           so that KillTimer between the wait and the read takes it away. A program that waits on a timer,
+           kills it and then looks for messages would find one each time and never count as idle. The change
+           bit, which the look above cleared, says that it is still unread. */
+        if ((WakeMask & QS_TIMER) && IntIsTimerReady(pti, Window))
+        {
+            pti->pcti->fsChangeBits |= QS_TIMER;
             return TRUE;
         }
 
