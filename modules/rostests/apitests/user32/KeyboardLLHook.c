@@ -76,11 +76,31 @@ START_TEST(KeyboardLLHook)
     HHOOK hook;
     HANDLE thread;
     LONG first;
+    HWND window;
+
+    /* A low-level hook is called only when its process reaches the level of the process of the foreground window: the
+       keys are typed while a window of this test is the foreground window */
+    window = CreateWindowExW(0, L"STATIC", L"KeyboardLLHook", WS_POPUP | WS_VISIBLE, 0, 0, 100, 100, NULL, NULL,
+                             GetModuleHandleW(NULL), NULL);
+    ok(window != NULL, "no window, error %lu\n", GetLastError());
+    if (!window)
+        return;
+    SetForegroundWindow(window);
+    Pump(100);
+    if (GetForegroundWindow() != window)
+    {
+        skip("the window of the test is not the foreground window\n");
+        DestroyWindow(window);
+        return;
+    }
 
     hook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelProc, GetModuleHandleW(NULL), 0);
     ok(hook != NULL, "WH_KEYBOARD_LL hook failed, error %lu\n", GetLastError());
     if (!hook)
+    {
+        DestroyWindow(window);
         return;
+    }
     Pump(100);
 
     /* the hook runs in this thread and so does the injection */
@@ -99,4 +119,5 @@ START_TEST(KeyboardLLHook)
     CheckRecords(first, 2, EXTRA_MARK + 2, "other thread");
 
     UnhookWindowsHookEx(hook);
+    DestroyWindow(window);
 }
