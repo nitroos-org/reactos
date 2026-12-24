@@ -276,11 +276,12 @@ SeclCreateProcessWithLogonW(
 
     /*
      * The process runs on the desktop the caller named, else on the interactive one (WinSta0\Default).
-     * Its new logon needs access to the window station and the desktop to create a window there.
+     * Its new logon needs access to the window station and the desktop to create a window there; it gets it
+     * where the caller may change the access itself. Elsewhere the process starts without.
      */
     if (!bOtherSession)
     {
-        SeclGrantDesktopAccess(hToken, pRequest->Desktop, &DesktopAccess, &pszDesktop);
+        SeclGrantDesktopAccess(hBinding, hToken, pRequest->Desktop, &DesktopAccess, &pszDesktop);
         StartupInfo.lpDesktop = pszDesktop;
     }
     else

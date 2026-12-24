@@ -7,7 +7,8 @@
  * The process of another user is started on the window station and desktop of the caller. The new logon
  * session is not in the DACL of the window station and the desktop, so the process could not create a
  * window there. The service adds the logon SID of the new token to both for the lifetime of the
- * process and removes it again when the process has exited.
+ * process and removes it again when the process has exited. It does so only on a window station and a
+ * desktop whose DACL the caller may change itself: both are opened with the caller's token.
  */
 
 #include "precomp.h"
@@ -340,24 +341,86 @@ SplitDesktopName(
 }
 
 
+/* Opens the window station and the desktop of Name for READ_CONTROL | WRITE_DAC, with the thread's token */
+static DWORD
+OpenDesktopObjects(
+    _Inout_ SECL_DESKTOP_ACCESS *Access,
+    _In_ PCWSTR Name)
+{
+    WCHAR WinStaName[MAX_PATH];
+    PCWSTR DesktopName;
+    HWINSTA hOldWinSta;
+    DWORD dwError = ERROR_SUCCESS;
+
+    if (!SplitDesktopName(Name, WinStaName, &DesktopName))
+        return ERROR_INVALID_PARAMETER;
+    Access->hWinSta = OpenWindowStationW(WinStaName, FALSE, READ_CONTROL | WRITE_DAC);
+    if (Access->hWinSta == NULL)
+        return GetLastError();
+    hOldWinSta = GetProcessWindowStation();
+    if (SetProcessWindowStation(Access->hWinSta))
+    {
+        Access->hDesktop = OpenDesktopW(DesktopName, 0, FALSE, READ_CONTROL | WRITE_DAC);
+        if (Access->hDesktop == NULL)
+            dwError = GetLastError();
+        SetProcessWindowStation(hOldWinSta);
+    }
+    else
+    {
+        dwError = GetLastError();
+    }
+    return dwError;
+}
+
 /*
- * Opens the window station and the desktop named for the new process (nothing if none is named) and
- * adds the logon SID of hToken to their DACLs. The result is NULL if there is nothing to undo.
+ * Opens the window station and the desktop of Name as the client of the RPC call hClient. DesktopLock is held: this
+ * changes the window station of the process for a moment. Nothing is opened unless the thread runs with a token of
+ * the client.
+ */
+static DWORD
+OpenDesktopObjectsAsClient(
+    _In_ handle_t hClient,
+    _Inout_ SECL_DESKTOP_ACCESS *Access,
+    _In_ PCWSTR Name)
+{
+    HANDLE hThreadToken;
+    DWORD dwError;
+
+    if (RpcImpersonateClient(hClient) != RPC_S_OK)
+        return ERROR_ACCESS_DENIED;
+
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hThreadToken))
+    {
+        CloseHandle(hThreadToken);
+        dwError = OpenDesktopObjects(Access, Name);
+    }
+    else
+    {
+        dwError = GetLastError();
+    }
+
+    RpcRevertToSelfEx(hClient);
+    return dwError;
+}
+
+/*
+ * Adds the logon SID of hToken to the DACLs of the window station and the desktop named for the new process (nothing
+ * if none is named). Both are opened as the client of the RPC call hClient, for READ_CONTROL | WRITE_DAC: a logon
+ * gets an entry only where the client could add it itself, on both objects or on none. The result is NULL if there
+ * is nothing to undo.
  */
 DWORD
 SeclGrantDesktopAccess(
+    _In_ handle_t hClient,
     _In_ HANDLE hToken,
     _In_opt_ PCWSTR pszDesktop,
     _Out_ SECL_DESKTOP_ACCESS **ppAccess,
     _Out_ PWSTR *ppszDesktopName)
 {
     SECL_DESKTOP_ACCESS *Access;
-    WCHAR WinStaName[MAX_PATH];
-    PCWSTR DesktopName;
-    HWINSTA hOldWinSta;
     SIZE_T Length;
     PWSTR Full;
-    DWORD dwError = ERROR_SUCCESS;
+    DWORD dwError;
 
     *ppAccess = NULL;
     *ppszDesktopName = NULL;
@@ -377,9 +440,6 @@ SeclGrantDesktopAccess(
     memcpy(Full, pszDesktop, Length * sizeof(WCHAR));
     *ppszDesktopName = Full;
 
-    if (!SplitDesktopName(pszDesktop, WinStaName, &DesktopName))
-        return ERROR_INVALID_PARAMETER;
-
     Access = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Access));
     if (Access == NULL)
         return ERROR_NOT_ENOUGH_MEMORY;
@@ -392,38 +452,21 @@ SeclGrantDesktopAccess(
         return ERROR_SUCCESS;
     }
 
-    Access->hWinSta = OpenWindowStationW(WinStaName, FALSE, READ_CONTROL | WRITE_DAC);
-    if (Access->hWinSta == NULL)
-    {
-        dwError = GetLastError();
-        WARN("OpenWindowStation(%S) failed with Error %lu\n", WinStaName, dwError);
-        goto fail;
-    }
-
-    ChangeObjectDacl(Access->hWinSta, Access->LogonSid, SECL_WINSTA_RIGHTS, TRUE, &Access->WinStaChanged);
-
     EnterCriticalSection(&DesktopLock);
-    hOldWinSta = GetProcessWindowStation();
-    if (SetProcessWindowStation(Access->hWinSta))
-    {
-        Access->hDesktop = OpenDesktopW(DesktopName, 0, FALSE, READ_CONTROL | WRITE_DAC);
-        if (Access->hDesktop == NULL)
-            dwError = GetLastError();
-        SetProcessWindowStation(hOldWinSta);
-    }
-    else
-    {
-        dwError = GetLastError();
-    }
+    dwError = OpenDesktopObjectsAsClient(hClient, Access, pszDesktop);
     LeaveCriticalSection(&DesktopLock);
-
-    if (Access->hDesktop == NULL)
+    if (dwError != ERROR_SUCCESS || Access->hWinSta == NULL || Access->hDesktop == NULL)
     {
-        WARN("OpenDesktop(%S) failed with Error %lu\n", DesktopName, dwError);
+        WARN("The client cannot change the access to %S, Error %lu\n", pszDesktop, dwError);
         goto fail;
     }
 
-    ChangeObjectDacl(Access->hDesktop, Access->LogonSid, SECL_DESKTOP_RIGHTS, TRUE, &Access->DesktopChanged);
+    if (!ChangeObjectDacl(Access->hWinSta, Access->LogonSid, SECL_WINSTA_RIGHTS, TRUE, &Access->WinStaChanged) ||
+        !ChangeObjectDacl(Access->hDesktop, Access->LogonSid, SECL_DESKTOP_RIGHTS, TRUE, &Access->DesktopChanged))
+    {
+        WARN("Cannot add the logon to the access of %S, Error %lu\n", pszDesktop, GetLastError());
+        goto fail;
+    }
 
     *ppAccess = Access;
     return ERROR_SUCCESS;
@@ -535,37 +578,6 @@ ParseLogonSid(
     }
     LocalFree(Sid);
     return Copy;
-}
-
-/* Opens the window station and the desktop of Name for READ_CONTROL | WRITE_DAC, with the thread's token */
-static DWORD
-OpenDesktopObjects(
-    _Inout_ SECL_DESKTOP_ACCESS *Access,
-    _In_ PCWSTR Name)
-{
-    WCHAR WinStaName[MAX_PATH];
-    PCWSTR DesktopName;
-    HWINSTA hOldWinSta;
-    DWORD dwError = ERROR_SUCCESS;
-
-    if (!SplitDesktopName(Name, WinStaName, &DesktopName))
-        return ERROR_INVALID_PARAMETER;
-    Access->hWinSta = OpenWindowStationW(WinStaName, FALSE, READ_CONTROL | WRITE_DAC);
-    if (Access->hWinSta == NULL)
-        return GetLastError();
-    hOldWinSta = GetProcessWindowStation();
-    if (SetProcessWindowStation(Access->hWinSta))
-    {
-        Access->hDesktop = OpenDesktopW(DesktopName, 0, FALSE, READ_CONTROL | WRITE_DAC);
-        if (Access->hDesktop == NULL)
-            dwError = GetLastError();
-        SetProcessWindowStation(hOldWinSta);
-    }
-    else
-    {
-        dwError = GetLastError();
-    }
-    return dwError;
 }
 
 /*
