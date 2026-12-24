@@ -53,6 +53,7 @@ list(APPEND SOURCE
     SHAppBarMessage.cpp
     SHBindToFolderIDListParent.cpp
     SHChangeNotify.cpp
+    SHChangeNotifyClient.cpp
     SHChangeNotifyServer.cpp
     SHCreateDataObject.cpp
     SHCreateSessionKey.cpp

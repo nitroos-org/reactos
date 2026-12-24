@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include "shelldesktop/ChangeNotifyBlocks.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shcn);
 
@@ -239,12 +240,26 @@ CreateNotificationParam(LONG wEventId, UINT uFlags, LPCITEMIDLIST pidl1, LPCITEM
 static LPHANDBAG
 DoGetHandbagFromTicket(HANDLE hTicket, DWORD dwOwnerPID)
 {
-    // lock and validate the delivery ticket
-    LPDELITICKET pTicket = (LPDELITICKET)SHLockSharedEx(hTicket, dwOwnerPID, FALSE);
-    if (pTicket == NULL || pTicket->dwMagic != DELITICKET_MAGIC)
+    // lock the delivery ticket, copy it once and work on the copy: the sender of the ticket can keep a writable view of
+    // the block and change it at any time
+    LPDELITICKET pShared = (LPDELITICKET)SHLockSharedEx(hTicket, dwOwnerPID, FALSE);
+    if (pShared == NULL)
     {
         ERR("pTicket is invalid\n");
-        SHUnlockShared(pTicket);
+        return NULL;
+    }
+    DWORD cbTicket = 0;
+    LPDELITICKET pTicket = (LPDELITICKET)CopySharedBlock(pShared, sizeof(DELITICKET), &cbTicket);
+    SHUnlockShared(pShared);
+    if (pTicket == NULL)
+    {
+        ERR("pTicket is invalid\n");
+        return NULL;
+    }
+    if (!IsTicketValid(pTicket, cbTicket))
+    {
+        ERR("pTicket is invalid\n");
+        SHFree(pTicket);
         return NULL;
     }
 
@@ -253,11 +268,11 @@ DoGetHandbagFromTicket(HANDLE hTicket, DWORD dwOwnerPID)
     if (pHandbag == NULL)
     {
         ERR("Out of memory\n");
-        SHUnlockShared(pTicket);
+        SHFree(pTicket);
         return NULL;
     }
 
-    // populate the handbag
+    // populate the handbag: the lists are in the copy, which the handbag owns until SHChangeNotification_Unlock
     pHandbag->dwMagic = HANDBAG_MAGIC;
     pHandbag->pTicket = pTicket;
 
@@ -929,9 +944,10 @@ SHChangeNotification_Unlock(HANDLE hLock)
     }
 
     // free the handbag
-    BOOL ret = SHUnlockShared(pHandbag->pTicket);
+    SHFree(pHandbag->pTicket);
+    pHandbag->dwMagic = 0;
     LocalFree(hLock);
-    return ret;
+    return TRUE;
 }
 
 /*************************************************************************
