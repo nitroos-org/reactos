@@ -10,6 +10,7 @@
 
 extern void func_DavPaths(void);
 extern void func_DsRoleGetPrimaryDomainInformation(void);
+extern void func_LsarSetInformationTrustedDomain(void);
 extern void func_NetApiLeak(void);
 extern void func_NetDisplay(void);
 extern void func_NetDisplayCollation(void);
@@ -25,12 +26,14 @@ extern void func_NetServerGetInfo(void);
 extern void func_NetUserFlags(void);
 extern void func_NetUserPassword(void);
 extern void func_NetShare(void);
+extern void func_NetrShareAdd(void);
 extern void func_NetWkstaReadAccess(void);
 extern void func_NetWkstaSetInfoAccess(void);
 extern void func_NetWkstaUserGetInfo(void);
 extern void func_SamAccessCheck(void);
 extern void func_SamRequestChecks(void);
 extern void func_SamRequestRefusals(void);
+extern void func_SamrConnect5(void);
 extern void func_SamSetPasswordClass(void);
 extern void func_SamSetPasswordClassLeftover(void);
 extern void func_SamStringBounds(void);
@@ -39,6 +42,7 @@ const struct test winetest_testlist[] =
 {
     { "DavPaths", func_DavPaths },
     { "DsRoleGetPrimaryDomainInformation", func_DsRoleGetPrimaryDomainInformation },
+    { "LsarSetInformationTrustedDomain", func_LsarSetInformationTrustedDomain },
     { "NetApiLeak", func_NetApiLeak },
     { "NetDisplay", func_NetDisplay },
     { "NetDisplayCollation", func_NetDisplayCollation },
@@ -54,12 +58,14 @@ const struct test winetest_testlist[] =
     { "NetShare", func_NetShare },
     { "NetUserFlags", func_NetUserFlags },
     { "NetUserPassword", func_NetUserPassword },
+    { "NetrShareAdd", func_NetrShareAdd },
     { "NetWkstaReadAccess", func_NetWkstaReadAccess },
     { "NetWkstaSetInfoAccess", func_NetWkstaSetInfoAccess },
     { "NetWkstaUserGetInfo", func_NetWkstaUserGetInfo },
     { "SamAccessCheck", func_SamAccessCheck },
     { "SamRequestChecks", func_SamRequestChecks },
     { "SamRequestRefusals", func_SamRequestRefusals },
+    { "SamrConnect5", func_SamrConnect5 },
     { "SamSetPasswordClass", func_SamSetPasswordClass },
     { "SamSetPasswordClassLeftover", func_SamSetPasswordClassLeftover },
     { "SamStringBounds", func_SamStringBounds },

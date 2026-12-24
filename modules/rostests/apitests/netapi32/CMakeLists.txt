@@ -6,9 +6,16 @@ include_directories(
 add_rpc_files(client ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/sam.idl)
 set_source_files_properties(SamSetPasswordClassRpc.c ${CMAKE_CURRENT_BINARY_DIR}/sam_c.c PROPERTIES COMPILE_DEFINITIONS __WINESRC__)
 
+# The client sides of the Server service's and the security authority's interfaces, for NetrShareAdd and
+# LsarSetInformationTrustedDomain; SamrConnect5 uses the one of the account database
+add_rpc_files(client
+    ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/srvsvc.idl
+    ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/lsa.idl)
+
 list(APPEND SOURCE
     DavPaths.c
     DsRoleGetPrimaryDomainInformation.c
+    LsarSetInformationTrustedDomain.c
     NetApiLeak.c
     NetDisplay.c
     NetDisplayCollation.c
@@ -24,17 +31,21 @@ list(APPEND SOURCE
     NetShare.c
     NetUserFlags.c
     NetUserPassword.c
+    NetrShareAdd.c
     NetWkstaReadAccess.c
     NetWkstaSetInfoAccess.c
     NetWkstaUserGetInfo.c
     SamAccessCheck.c
     SamRequestChecks.c
     SamRequestRefusals.c
+    SamrConnect5.c
     SamSetPasswordClass.c
     SamSetPasswordClassLeftover.c
     SamSetPasswordClassRpc.c
     SamStringBounds.c
     ${CMAKE_CURRENT_BINARY_DIR}/sam_c.c
+    ${CMAKE_CURRENT_BINARY_DIR}/srvsvc_c.c
+    ${CMAKE_CURRENT_BINARY_DIR}/lsa_c.c
     testlist.c)
 
 add_executable(netapi32_apitest ${SOURCE})
