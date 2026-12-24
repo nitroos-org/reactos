@@ -215,6 +215,11 @@ VOID FASTCALL MsqRetireRawInputMessage(_In_ PUSER_MESSAGE_QUEUE MessageQueue, _I
 VOID FASTCALL MsqDestroyHardwareMessage(_In_ PUSER_MESSAGE_QUEUE MessageQueue, _In_ PUSER_MESSAGE Message);
 BOOL FASTCALL MsqHardwareMessageInPlay(_In_ PUSER_MESSAGE_QUEUE MessageQueue, _In_ PUSER_MESSAGE Message);
 VOID FASTCALL MsqRundownHardwareWalks(_In_ PTHREADINFO pti);
+VOID FASTCALL MsqMoveHardwareMessages(_In_ PUSER_MESSAGE_QUEUE From, _In_ PUSER_MESSAGE_QUEUE To);
+VOID FASTCALL MsqMoveHardwareMessagesOfThreads(_In_ PUSER_MESSAGE_QUEUE From, _In_ PUSER_MESSAGE_QUEUE To,
+                                               _In_reads_(cThreads) PTHREADINFO *ppti, _In_ ULONG cThreads,
+                                               _In_ PTHREADINFO ptiStay);
+VOID FASTCALL MsqRetargetHardwareMessagesOfThread(_In_ PUSER_MESSAGE_QUEUE Queue, _In_ PTHREADINFO pti);
 CODE_SEG("INIT") NTSTATUS NTAPI MsqInitializeImpl(VOID);
 BOOLEAN FASTCALL co_MsqDispatchOneSentMessage(_In_ PTHREADINFO pti);
 NTSTATUS FASTCALL
