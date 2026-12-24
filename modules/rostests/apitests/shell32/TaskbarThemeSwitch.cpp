@@ -9,7 +9,8 @@
  * also keep a font that exists: with a deleted one it measures its labels wrongly and the taskbar can grow to half
  * of the screen.
  *
- * Switching styles writes the appearance settings of the user. The test saves them and puts them back.
+ * Switching styles writes the appearance settings of the user. The test saves them and puts them back. If it is
+ * ended before it can, the next run puts the saved keys back first.
  */
 
 #include "shelltest.h"
@@ -49,7 +50,15 @@ static const PCWSTR s_Keys[] =
 };
 
 #define BACKUP_KEY L"Software\\shell32_apitest_TaskbarThemeSwitch"
+/* Written after the copy is whole: a bit for each key that existed, and COPY_COMPLETE */
+#define BACKUP_MARK L"Complete"
+#define COPY_COMPLETE 0x80000000
 #define COLOR_COUNT (COLOR_MENUBAR + 1)
+
+/* The whole test ends within ROW_LIMIT; after SWITCH_LIMIT no style is switched any more, only put back */
+#define ROW_LIMIT 45000
+#define SWITCH_LIMIT 40000
+static DWORD s_dwStart;
 
 typedef struct
 {
@@ -64,6 +73,16 @@ typedef struct
 static PFN_SETSYSTEMVISUALSTYLE pSetSystemVisualStyle;
 static PFN_ISTHEMEACTIVE pIsThemeActive;
 static PFN_GETCURRENTTHEMENAME pGetCurrentThemeName;
+
+/* Explorer may hang: never wait for the toolbar without a limit. Returns -1 if it did not answer. */
+static LRESULT AskToolbar(HWND hwndToolbar, UINT uMsg)
+{
+    DWORD_PTR Result = 0;
+
+    if (!SendMessageTimeoutW(hwndToolbar, uMsg, 0, 0, SMTO_ABORTIFHUNG, 1000, &Result))
+        return -1;
+    return (LRESULT)Result;
+}
 
 /* GDI of this process does not say anything about an object of another one, the table does */
 static void CheckToolbarFont(HWND hwndToolbar)
@@ -83,8 +102,9 @@ static void CheckToolbarFont(HWND hwndToolbar)
         return;
     }
 
-    Font = (ULONG_PTR)SendMessageW(hwndToolbar, WM_GETFONT, 0, 0);
-    if (!Font)
+    Font = (ULONG_PTR)AskToolbar(hwndToolbar, WM_GETFONT);
+    ok(Font != (ULONG_PTR)-1, "The toolbar did not answer\n");
+    if (!Font || Font == (ULONG_PTR)-1)
         return;
 
     GetWindowThreadProcessId(hwndToolbar, &dwProcessId);
@@ -196,6 +216,7 @@ static BOOL SaveAppearance(APPEARANCE *pSaved)
 {
     HKEY hBackup, hKey, hCopy;
     WCHAR szIndex[16];
+    DWORD dwMark = COPY_COMPLETE;
     BOOL bResult = TRUE;
     INT i;
 
@@ -221,9 +242,16 @@ static BOOL SaveAppearance(APPEARANCE *pSaved)
         return FALSE;
     for (i = 0; i < (INT)_countof(s_Keys); i++)
     {
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, s_Keys[i], 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+        LONG error = RegOpenKeyExW(HKEY_CURRENT_USER, s_Keys[i], 0, KEY_READ, &hKey);
+        if (error != ERROR_SUCCESS)
+        {
+            /* Only a key that is not there may be deleted afterwards */
+            if (error != ERROR_FILE_NOT_FOUND)
+                bResult = FALSE;
             continue;
+        }
         pSaved->bKeyExisted[i] = TRUE;
+        dwMark |= 1 << i;
         wsprintfW(szIndex, L"%d", i);
         if (RegCreateKeyExW(hBackup, szIndex, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hCopy, NULL) == ERROR_SUCCESS)
         {
@@ -237,15 +265,20 @@ static BOOL SaveAppearance(APPEARANCE *pSaved)
         }
         RegCloseKey(hKey);
     }
+    if (bResult && RegSetValueExW(hBackup, BACKUP_MARK, 0, REG_DWORD, (BYTE *)&dwMark, sizeof(dwMark)) != ERROR_SUCCESS)
+        bResult = FALSE;
     RegCloseKey(hBackup);
+    if (!bResult)
+        SHDeleteKeyW(HKEY_CURRENT_USER, BACKUP_KEY);
     return bResult;
 }
 
 /* Puts the saved keys back, or with bCompareOnly tells whether they are as saved */
-static void RestoreKeys(const APPEARANCE *pSaved, BOOL bCompareOnly)
+static BOOL RestoreKeys(const APPEARANCE *pSaved, BOOL bCompareOnly)
 {
     HKEY hKey, hCopy;
     WCHAR szCopy[MAX_PATH];
+    BOOL bResult = TRUE;
     INT i;
 
     for (i = 0; i < (INT)_countof(s_Keys); i++)
@@ -261,20 +294,25 @@ static void RestoreKeys(const APPEARANCE *pSaved, BOOL bCompareOnly)
         if (RegOpenKeyExW(HKEY_CURRENT_USER, szCopy, 0, KEY_READ, &hCopy) != ERROR_SUCCESS)
         {
             ok(0, "The copy of %s is gone\n", wine_dbgstr_w(s_Keys[i]));
+            bResult = FALSE;
             continue;
         }
         if (RegCreateKeyExW(HKEY_CURRENT_USER, s_Keys[i], 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hKey, NULL) == ERROR_SUCCESS)
         {
             BOOL bSame = SyncKey(hCopy, hKey, bCompareOnly);
             ok(bSame, "%s is not %s\n", wine_dbgstr_w(s_Keys[i]), bCompareOnly ? "as it was" : "restored");
+            if (!bSame)
+                bResult = FALSE;
             RegCloseKey(hKey);
         }
         else
         {
             ok(0, "Could not open %s\n", wine_dbgstr_w(s_Keys[i]));
+            bResult = FALSE;
         }
         RegCloseKey(hCopy);
     }
+    return bResult;
 }
 
 static BOOL CALLBACK FindToolbarProc(HWND hwnd, LPARAM lParam)
@@ -308,7 +346,8 @@ static void GetTraySize(HWND hwndTray, HWND hwndToolbar, TRAYSIZE *pSize)
 {
     GetWindowRect(hwndTray, &pSize->Window);
     GetClientRect(hwndTray, &pSize->Client);
-    pSize->ButtonHeight = HIWORD(SendMessageW(hwndToolbar, TB_GETBUTTONSIZE, 0, 0));
+    LRESULT ButtonSize = AskToolbar(hwndToolbar, TB_GETBUTTONSIZE);
+    pSize->ButtonHeight = (ButtonSize == -1) ? -1 : HIWORD(ButtonSize);
 }
 
 static BOOL IsTaskbarThemed(HWND hwndTray)
@@ -316,8 +355,17 @@ static BOOL IsTaskbarThemed(HWND hwndTray)
     return (GetWindowLongW(hwndTray, GWL_STYLE) & WS_THICKFRAME) == 0;
 }
 
-/* Waits until the taskbar has the frame of the wanted look and its size stays the same for half a second */
-static void WaitForTaskbar(HWND hwndTray, HWND hwndToolbar, BOOL bThemed)
+/* Whether this much time of the whole test has passed */
+static BOOL IsPast(DWORD dwLimit)
+{
+    return GetTickCount() - s_dwStart >= dwLimit;
+}
+
+/*
+ * Waits until the taskbar has the frame of the wanted look and its size stays the same for half a second.
+ * Returns FALSE if the test reached dwLimit first.
+ */
+static BOOL WaitForTaskbar(HWND hwndTray, HWND hwndToolbar, BOOL bThemed, DWORD dwLimit)
 {
     DWORD dwStart = GetTickCount(), dwSince = dwStart;
     TRAYSIZE Last, Now;
@@ -325,6 +373,8 @@ static void WaitForTaskbar(HWND hwndTray, HWND hwndToolbar, BOOL bThemed)
     GetTraySize(hwndTray, hwndToolbar, &Last);
     while (GetTickCount() - dwStart < 15000)
     {
+        if (IsPast(dwLimit))
+            return FALSE;
         Pump(100);
         GetTraySize(hwndTray, hwndToolbar, &Now);
         if (IsTaskbarThemed(hwndTray) != bThemed || !EqualRect(&Now.Window, &Last.Window) ||
@@ -335,10 +385,11 @@ static void WaitForTaskbar(HWND hwndTray, HWND hwndToolbar, BOOL bThemed)
         }
         else if (GetTickCount() - dwSince >= 500)
         {
-            return;
+            return TRUE;
         }
     }
     trace("The taskbar did not settle\n");
+    return TRUE;
 }
 
 /*
@@ -358,6 +409,8 @@ static void RestoreAppearance(APPEARANCE *pSaved, HWND hwndTray, HWND hwndToolba
 {
     INT Elements[COLOR_COUNT], i;
     NONCLIENTMETRICSW Metrics = { sizeof(Metrics) };
+    WCHAR szStyle[MAX_PATH], szColor[MAX_PATH], szSize[MAX_PATH];
+    BOOL bKeys;
     HRESULT hr;
 
     if (pSaved->bThemed)
@@ -373,12 +426,21 @@ static void RestoreAppearance(APPEARANCE *pSaved, HWND hwndTray, HWND hwndToolba
        "Could not restore the icon font: %lu\n", GetLastError());
     ok(SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(pSaved->Metrics), &pSaved->Metrics, SPIF_SENDCHANGE),
        "Could not restore the metrics: %lu\n", GetLastError());
-    WaitForTaskbar(hwndTray, hwndToolbar, pSaved->bThemed);
+    WaitForTaskbar(hwndTray, hwndToolbar, pSaved->bThemed, ROW_LIMIT);
 
     /* The keys last: what was done above writes to them */
     RestoreKeys(pSaved, FALSE);
 
-    RestoreKeys(pSaved, TRUE);
+    bKeys = RestoreKeys(pSaved, TRUE);
+    ok(pIsThemeActive() == pSaved->bThemed, "The style is %s\n", pSaved->bThemed ? "off" : "on");
+    if (pSaved->bThemed)
+    {
+        hr = pGetCurrentThemeName(szStyle, MAX_PATH, szColor, MAX_PATH, szSize, MAX_PATH);
+        ok(hr == S_OK && !_wcsicmp(szStyle, pSaved->szStyle) && !_wcsicmp(szColor, pSaved->szColor) &&
+           !_wcsicmp(szSize, pSaved->szSize), "The style is %s, %s, %s (0x%lx)\n",
+           wine_dbgstr_w(SUCCEEDED(hr) ? szStyle : L""), wine_dbgstr_w(SUCCEEDED(hr) ? szColor : L""),
+           wine_dbgstr_w(SUCCEEDED(hr) ? szSize : L""), hr);
+    }
     ok(SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(Metrics), &Metrics, 0) &&
        !memcmp(&Metrics, &pSaved->Metrics, sizeof(Metrics)), "The metrics are not as they were\n");
     for (i = 0; i < COLOR_COUNT; i++)
@@ -386,7 +448,9 @@ static void RestoreAppearance(APPEARANCE *pSaved, HWND hwndTray, HWND hwndToolba
         ok(GetSysColor(i) == pSaved->Colors[i], "Color %d is 0x%lx, was 0x%lx\n",
            i, GetSysColor(i), pSaved->Colors[i]);
     }
-    SHDeleteKeyW(HKEY_CURRENT_USER, BACKUP_KEY);
+    /* If the keys differ, the next run tries again */
+    if (bKeys)
+        SHDeleteKeyW(HKEY_CURRENT_USER, BACKUP_KEY);
 }
 
 static void Measure(HWND hwndTray, HWND hwndToolbar, TRAYSIZE *pSize)
@@ -394,8 +458,118 @@ static void Measure(HWND hwndTray, HWND hwndToolbar, TRAYSIZE *pSize)
     GetTraySize(hwndTray, hwndToolbar, pSize);
     trace("theme %d: taskbar %s, client %ld x %ld, button %d, %d buttons\n",
           IsTaskbarThemed(hwndTray), wine_dbgstr_rect(&pSize->Window), pSize->Client.right, pSize->Client.bottom,
-          pSize->ButtonHeight, (INT)SendMessageW(hwndToolbar, TB_BUTTONCOUNT, 0, 0));
+          pSize->ButtonHeight, (INT)AskToolbar(hwndToolbar, TB_BUTTONCOUNT));
     CheckToolbarFont(hwndToolbar);
+}
+
+/* Switches to the style of this file, or to classic without one. Returns FALSE if the test ran out of time. */
+static BOOL SwitchLook(HWND hwndTray, HWND hwndToolbar, PCWSTR pszStyle, BOOL bSendMetrics)
+{
+    DWORD dwStart = GetTickCount();
+    HRESULT hr;
+
+    if (IsPast(SWITCH_LIMIT))
+        return FALSE;
+
+    /* A style cannot be set before the hooks are there */
+    while ((hr = pSetSystemVisualStyle(pszStyle, NULL, NULL, 0)) == E_FAIL && pszStyle &&
+           GetTickCount() - dwStart < 10000 && !IsPast(SWITCH_LIMIT))
+    {
+        Pump(100);
+    }
+    ok(hr == S_OK, "SetSystemVisualStyle(%s) returned 0x%lx\n", pszStyle ? "Lautus" : "NULL", hr);
+    if (bSendMetrics)
+        SendMetrics();
+    return WaitForTaskbar(hwndTray, hwndToolbar, pszStyle != NULL, SWITCH_LIMIT);
+}
+
+/* Lautus and back to classic, twice */
+static BOOL RunRounds(HWND hwndTray, HWND hwndToolbar, PCWSTR pszStyle, TRAYSIZE *pThemed, TRAYSIZE *pClassic)
+{
+    INT i;
+
+    if (!SwitchLook(hwndTray, hwndToolbar, NULL, FALSE))
+        return FALSE;
+
+    for (i = 0; i < 2; i++)
+    {
+        if (!SwitchLook(hwndTray, hwndToolbar, pszStyle, TRUE))
+            return FALSE;
+        Measure(hwndTray, hwndToolbar, &pThemed[i]);
+
+        /* Back to classic: once as a program restoring it does, without new metrics, once as the Themes page does */
+        if (!SwitchLook(hwndTray, hwndToolbar, NULL, i == 1))
+            return FALSE;
+        Measure(hwndTray, hwndToolbar, &pClassic[i]);
+    }
+    return TRUE;
+}
+
+/* Switches to the look that the ThemeManager key describes: the screen may still show what an ended run left */
+static void ShowLookOfKeys(HWND hwndTray, HWND hwndToolbar)
+{
+    static const PCWSTR pszKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager";
+    WCHAR szActive[16] = L"0", szStyle[MAX_PATH] = L"", szColor[MAX_PATH] = L"", szSize[MAX_PATH] = L"";
+    DWORD cb, dwStart = GetTickCount();
+    BOOL bThemed;
+    HRESULT hr;
+
+    cb = sizeof(szActive);
+    SHGetValueW(HKEY_CURRENT_USER, pszKey, L"ThemeActive", NULL, szActive, &cb);
+    cb = sizeof(szStyle);
+    SHGetValueW(HKEY_CURRENT_USER, pszKey, L"DllName", NULL, szStyle, &cb);
+    cb = sizeof(szColor);
+    SHGetValueW(HKEY_CURRENT_USER, pszKey, L"ColorName", NULL, szColor, &cb);
+    cb = sizeof(szSize);
+    SHGetValueW(HKEY_CURRENT_USER, pszKey, L"SizeName", NULL, szSize, &cb);
+    bThemed = (szActive[0] == L'1' && szStyle[0]);
+
+    while ((hr = pSetSystemVisualStyle(bThemed ? szStyle : NULL, bThemed ? szColor : NULL,
+                                       bThemed ? szSize : NULL, 0)) == E_FAIL &&
+           bThemed && GetTickCount() - dwStart < 10000 && !IsPast(SWITCH_LIMIT))
+    {
+        Pump(100);
+    }
+    ok(hr == S_OK, "Could not switch to the earlier look: 0x%lx\n", hr);
+    SendMetrics();
+    WaitForTaskbar(hwndTray, hwndToolbar, bThemed, SWITCH_LIMIT);
+}
+
+/*
+ * A copy that is still there was left by a run that was ended before it could put the settings back: do that now.
+ * A copy without the mark was never whole, and nothing was switched after it. Returns FALSE if the keys could not be
+ * put back; the copy stays then.
+ */
+static BOOL RecoverEarlierRun(HWND hwndTray, HWND hwndToolbar)
+{
+    APPEARANCE Earlier;
+    DWORD dwMark = 0, cbMark = sizeof(dwMark), dwType = 0;
+    HKEY hBackup;
+    INT i;
+
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, BACKUP_KEY, 0, KEY_READ, &hBackup) != ERROR_SUCCESS)
+        return TRUE;
+    if (RegQueryValueExW(hBackup, BACKUP_MARK, NULL, &dwType, (BYTE *)&dwMark, &cbMark) != ERROR_SUCCESS ||
+        dwType != REG_DWORD)
+    {
+        dwMark = 0;
+    }
+    RegCloseKey(hBackup);
+
+    if (dwMark & COPY_COMPLETE)
+    {
+        trace("An earlier run did not finish: putting back the settings it saved\n");
+        for (i = 0; i < (INT)_countof(s_Keys); i++)
+            Earlier.bKeyExisted[i] = !!(dwMark & (1 << i));
+        if (!RestoreKeys(&Earlier, FALSE))
+            return FALSE;
+        ShowLookOfKeys(hwndTray, hwndToolbar);
+        /* Switching wrote to the keys again */
+        if (!RestoreKeys(&Earlier, FALSE))
+            return FALSE;
+    }
+    SHDeleteKeyW(HKEY_CURRENT_USER, BACKUP_KEY);
+    return TRUE;
 }
 
 START_TEST(TaskbarThemeSwitch)
@@ -405,9 +579,10 @@ START_TEST(TaskbarThemeSwitch)
     TRAYSIZE Start, End, Classic[2], Themed[2];
     static APPEARANCE Saved;
     HMODULE hUxTheme;
-    DWORD dwStart;
-    HRESULT hr;
+    BOOL bFinished;
     INT i;
+
+    s_dwStart = GetTickCount();
 
     hwndTray = FindWindowW(L"Shell_TrayWnd", NULL);
     if (hwndTray)
@@ -435,6 +610,12 @@ START_TEST(TaskbarThemeSwitch)
     hwnd = CreateWindowExW(0, L"static", L"", WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
     Pump(100);
 
+    if (!RecoverEarlierRun(hwndTray, hwndToolbar))
+    {
+        skip("The settings an earlier run saved could not be put back\n");
+        goto done;
+    }
+
     GetTraySize(hwndTray, hwndToolbar, &Start);
     if (!SaveAppearance(&Saved))
     {
@@ -442,46 +623,31 @@ START_TEST(TaskbarThemeSwitch)
         goto done;
     }
 
-    hr = pSetSystemVisualStyle(NULL, NULL, NULL, 0);
-    ok(hr == S_OK, "SetSystemVisualStyle(NULL) returned 0x%lx\n", hr);
-    WaitForTaskbar(hwndTray, hwndToolbar, FALSE);
+    bFinished = RunRounds(hwndTray, hwndToolbar, szStyle, Themed, Classic);
+    ok(bFinished, "The taskbar did not follow the style switches within %d seconds\n", SWITCH_LIMIT / 1000);
 
-    for (i = 0; i < 2; i++)
+    for (i = 0; bFinished && i < 2; i++)
     {
-        /* A style cannot be set before the hooks are there */
-        dwStart = GetTickCount();
-        while ((hr = pSetSystemVisualStyle(szStyle, NULL, NULL, 0)) == E_FAIL && GetTickCount() - dwStart < 10000)
-            Pump(100);
-        ok(hr == S_OK, "SetSystemVisualStyle(Lautus) returned 0x%lx\n", hr);
-        SendMetrics();
-        WaitForTaskbar(hwndTray, hwndToolbar, TRUE);
-        Measure(hwndTray, hwndToolbar, &Themed[i]);
-
-        /* Back to classic: once as a program restoring it does, without new metrics, once as the Themes page does */
-        hr = pSetSystemVisualStyle(NULL, NULL, NULL, 0);
-        ok(hr == S_OK, "SetSystemVisualStyle(NULL) returned 0x%lx\n", hr);
-        if (i == 1)
-            SendMetrics();
-        WaitForTaskbar(hwndTray, hwndToolbar, FALSE);
-        Measure(hwndTray, hwndToolbar, &Classic[i]);
-    }
-
-    for (i = 0; i < 2; i++)
-    {
-        ok(Themed[i].Client.bottom >= Themed[i].ButtonHeight,
+        ok(Themed[i].ButtonHeight > 0 && Themed[i].Client.bottom >= Themed[i].ButtonHeight,
            "round %d, Lautus: %ld pixels of room for buttons of %d\n", i, Themed[i].Client.bottom, Themed[i].ButtonHeight);
-        ok(Classic[i].Client.bottom >= Classic[i].ButtonHeight,
+        ok(Classic[i].ButtonHeight > 0 && Classic[i].Client.bottom >= Classic[i].ButtonHeight,
            "round %d, classic: %ld pixels of room for buttons of %d\n", i, Classic[i].Client.bottom, Classic[i].ButtonHeight);
     }
-    ok(EqualRect(&Themed[0].Window, &Themed[1].Window), "Lautus: the taskbar went from %s to %s\n",
-       wine_dbgstr_rect(&Themed[0].Window), wine_dbgstr_rect(&Themed[1].Window));
-    ok(EqualRect(&Classic[0].Window, &Classic[1].Window), "classic: the taskbar went from %s to %s\n",
-       wine_dbgstr_rect(&Classic[0].Window), wine_dbgstr_rect(&Classic[1].Window));
+    if (bFinished)
+    {
+        ok(EqualRect(&Themed[0].Window, &Themed[1].Window), "Lautus: the taskbar went from %s to %s\n",
+           wine_dbgstr_rect(&Themed[0].Window), wine_dbgstr_rect(&Themed[1].Window));
+        ok(EqualRect(&Classic[0].Window, &Classic[1].Window), "classic: the taskbar went from %s to %s\n",
+           wine_dbgstr_rect(&Classic[0].Window), wine_dbgstr_rect(&Classic[1].Window));
+    }
 
     RestoreAppearance(&Saved, hwndTray, hwndToolbar);
-    GetTraySize(hwndTray, hwndToolbar, &End);
-    ok(EqualRect(&Start.Window, &End.Window), "The taskbar was at %s, is at %s\n",
-       wine_dbgstr_rect(&Start.Window), wine_dbgstr_rect(&End.Window));
+    if (bFinished)
+    {
+        GetTraySize(hwndTray, hwndToolbar, &End);
+        ok(EqualRect(&Start.Window, &End.Window), "The taskbar was at %s, is at %s\n",
+           wine_dbgstr_rect(&Start.Window), wine_dbgstr_rect(&End.Window));
+    }
 
 done:
     if (hwnd)
