@@ -3268,7 +3268,7 @@ static void uia_variant_rect_to_rect(VARIANT *v, RECT *ret_val)
     HRESULT hr;
 
     memset(ret_val, 0, sizeof(*ret_val));
-    if (V_VT(v) != (VT_R8 | VT_ARRAY) || !uia_safearray_is_vector(V_ARRAY(v), sizeof(*vals), 4))
+    if (V_VT(v) != (VT_R8 | VT_ARRAY) || !uia_safearray_is_vector(V_ARRAY(v), VT_R8, sizeof(*vals), 4))
         return;
 
     hr = SafeArrayAccessData(V_ARRAY(v), (void **)&vals);
