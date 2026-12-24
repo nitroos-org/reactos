@@ -10,6 +10,8 @@
 #include <uxtheme.h>
 #include <uxundoc.h>
 #include <shlwapi.h>
+#include <vsstyle.h>
+#include <vssym32.h>
 
 typedef struct _ENUM_CTX
 {
@@ -32,6 +34,90 @@ EnumProc(LPVOID Reserved, LPCWSTR pszFile, LPCWSTR pszName, LPCWSTR pszTip, LPVO
         lstrcpynW(ctx->FirstFile, pszFile, MAX_PATH);
     ctx->Count++;
     return TRUE;
+}
+
+/* An enabled default push button must not look like a disabled one: it has the text colour of the
+   other enabled buttons. */
+static void
+TestDefaultButtonText(HWND hwnd, const char *pszStyle)
+{
+    COLORREF normal = CLR_INVALID, defaulted = CLR_INVALID;
+    HTHEME hTheme = OpenThemeData(hwnd, L"Button");
+    HRESULT hr;
+
+    ok(hTheme != NULL, "%s: OpenThemeData(Button) failed\n", pszStyle);
+    if (!hTheme)
+        return;
+
+    hr = GetThemeColor(hTheme, BP_PUSHBUTTON, PBS_NORMAL, TMT_TEXTCOLOR, &normal);
+    ok(hr == S_OK, "%s: GetThemeColor(PBS_NORMAL) returned 0x%lx\n", pszStyle, hr);
+    hr = GetThemeColor(hTheme, BP_PUSHBUTTON, PBS_DEFAULTED, TMT_TEXTCOLOR, &defaulted);
+    ok(hr == S_OK, "%s: GetThemeColor(PBS_DEFAULTED) returned 0x%lx\n", pszStyle, hr);
+    ok(defaulted == normal, "%s: the text of the default button is 0x%06lx, of a normal one 0x%06lx\n",
+       pszStyle, defaulted, normal);
+    CloseThemeData(hTheme);
+}
+
+/* The darkest pixel (green channel; the art is grey) of a check box glyph drawn into a bitmap, or -1 */
+static int
+DarkestCheckBoxPixel(HWND hwnd, HTHEME hTheme, int iState)
+{
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), 64, -64, 1, 32, BI_RGB } };
+    HDC hdcScreen, hdc;
+    HBITMAP hbm, hbmOld;
+    DWORD *bits;
+    SIZE size;
+    RECT rc;
+    int x, y, darkest = -1;
+
+    hdcScreen = GetDC(hwnd);
+    hdc = CreateCompatibleDC(hdcScreen);
+    hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    if (hbm)
+    {
+        hbmOld = SelectObject(hdc, hbm);
+        if (GetThemePartSize(hTheme, hdc, BP_CHECKBOX, iState, NULL, TS_TRUE, &size) == S_OK &&
+            size.cx > 0 && size.cx <= 64 && size.cy > 0 && size.cy <= 64)
+        {
+            SetRect(&rc, 0, 0, size.cx, size.cy);
+            FillRect(hdc, &rc, GetStockObject(WHITE_BRUSH));
+            if (DrawThemeBackground(hTheme, hdc, BP_CHECKBOX, iState, &rc, NULL) == S_OK)
+            {
+                GdiFlush();
+                darkest = 255;
+                for (y = 0; y < size.cy; y++)
+                {
+                    for (x = 0; x < size.cx; x++)
+                        darkest = min(darkest, (int)((bits[y * 64 + x] >> 8) & 0xff));
+                }
+            }
+        }
+        SelectObject(hdc, hbmOld);
+        DeleteObject(hbm);
+    }
+    DeleteDC(hdc);
+    ReleaseDC(hwnd, hdcScreen);
+    return darkest;
+}
+
+/* The mark of an enabled check box stands out from the mark of a disabled one */
+static void
+TestCheckBoxGlyphs(HWND hwnd, const char *pszStyle)
+{
+    HTHEME hTheme = OpenThemeData(hwnd, L"Button");
+    int enabled, disabled;
+
+    ok(hTheme != NULL, "%s: OpenThemeData(Button) failed\n", pszStyle);
+    if (!hTheme)
+        return;
+
+    enabled = DarkestCheckBoxPixel(hwnd, hTheme, CBS_CHECKEDNORMAL);
+    disabled = DarkestCheckBoxPixel(hwnd, hTheme, CBS_CHECKEDDISABLED);
+    ok(enabled >= 0 && disabled >= 0, "%s: the check boxes were not drawn (%d, %d)\n",
+       pszStyle, enabled, disabled);
+    ok(disabled - enabled >= 50, "%s: the darkest pixel of an enabled check box is %d, of a disabled one %d\n",
+       pszStyle, enabled, disabled);
+    CloseThemeData(hTheme);
 }
 
 START_TEST(VisualStyles)
@@ -117,7 +203,25 @@ START_TEST(VisualStyles)
                 ok(color == RGB(220, 220, 220), "The inactive caption text is 0x%06lx\n", color);
                 CloseThemeData(hTheme);
             }
+
+            TestDefaultButtonText(hwnd, "Lautus");
+            TestCheckBoxGlyphs(hwnd, "Lautus");
         }
+    }
+
+    /* The default button of the Lunar style */
+    lstrcpyW(szFile, szThemes);
+    PathAppendW(szFile, L"Lunar\\lunar.msstyles");
+    if (!hwnd || GetFileAttributesW(szFile) == INVALID_FILE_ATTRIBUTES)
+    {
+        skip("Lunar is not installed\n");
+    }
+    else
+    {
+        hr = SetSystemVisualStyle(szFile, NULL, NULL, 0);
+        ok(hr == S_OK, "SetSystemVisualStyle(lunar) returned 0x%lx\n", hr);
+        if (hr == S_OK)
+            TestDefaultButtonText(hwnd, "Lunar");
     }
 
     /* Back to the classic theme */
