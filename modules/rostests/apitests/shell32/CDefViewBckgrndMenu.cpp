@@ -65,6 +65,40 @@ static void TestVerb(IContextMenu *pCM, LPCSTR pszVerb, char *pszHigh)
     VirtualFree(pszLow, 0, MEM_RELEASE);
 }
 
+/* A number in lpVerb is an offset whatever lpVerbW holds */
+static HRESULT InvokeNumber(IContextMenu *pCM, UINT_PTR Id, LPCWSTR pszVerbW)
+{
+    CMINVOKECOMMANDINFOEX ici = { sizeof(ici) };
+    ici.lpVerb = MAKEINTRESOURCEA(Id);
+    if (pszVerbW)
+    {
+        ici.fMask = CMIC_MASK_UNICODE;
+        ici.lpVerbW = pszVerbW;
+    }
+    ici.nShow = SW_SHOWNORMAL;
+    return pCM->InvokeCommand((LPCMINVOKECOMMANDINFO)&ici);
+}
+
+static void TestNumber(IContextMenu *pCM)
+{
+    static const UINT_PTR Ids[] = { 0x7103, 0x702B, 0x1 };
+    static const LPCWSTR Strings[] = { L"NoSuchVerb", L"ViewList", L"" };
+    UINT i, j;
+
+    for (i = 0; i < _countof(Ids); i++)
+    {
+        HRESULT hrNumber = InvokeNumber(pCM, Ids[i], NULL);
+        trace("number 0x%Ix alone: 0x%lx\n", Ids[i], hrNumber);
+        for (j = 0; j < _countof(Strings); j++)
+        {
+            HRESULT hr = InvokeNumber(pCM, Ids[i], Strings[j]);
+            trace("number 0x%Ix, lpVerbW '%ls': 0x%lx\n", Ids[i], Strings[j], hr);
+            ok(hr == hrNumber, "number 0x%Ix, lpVerbW '%ls': 0x%lx, the number alone: 0x%lx\n",
+               Ids[i], Strings[j], hr, hrNumber);
+        }
+    }
+}
+
 START_TEST(CDefViewBckgrndMenu)
 {
     CComPtr<IShellFolder> pDesktop;
@@ -105,6 +139,9 @@ START_TEST(CDefViewBckgrndMenu)
     TestVerb(pCM, "ViewList", pszHigh);
     TestVerb(pCM, "ViewDetails", pszHigh);
     TestVerb(pCM, "NoSuchVerb", pszHigh);
+
+    /* A number in lpVerb with a string in lpVerbW */
+    TestNumber(pCM);
 
 #ifdef _WIN64
     if (pszHigh)

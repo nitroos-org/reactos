@@ -849,11 +849,10 @@ static inline bool IsUnicode(const CMINVOKECOMMANDINFO &ici)
     return IsUnicode(*(CMINVOKECOMMANDINFOEX*)&ici);
 }
 
-/* The verb is a string and not an offset: both verb fields are tested as whole pointers (IS_INTRESOURCE) */
+/* The verb is a string and not an offset: the ANSI field decides, as a whole pointer (IS_INTRESOURCE).
+ * A number in lpVerb is an offset whatever lpVerbW holds. */
 static inline bool IsStringVerb(const CMINVOKECOMMANDINFO &ici)
 {
-    if (IsUnicode(ici) && !IS_INTRESOURCE(((const CMINVOKECOMMANDINFOEX*)&ici)->lpVerbW))
-        return true;
     return !IS_INTRESOURCE(ici.lpVerb);
 }
 #endif // CMIC_MASK_UNICODE
