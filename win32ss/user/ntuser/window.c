@@ -2986,7 +2986,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
          UserHoldPoolCo(pszClass, USER_HELD_HOOK_STRING, &HeldClass);
       if (pszName)
          UserHoldPoolCo(pszName, USER_HELD_HOOK_STRING, &HeldName);
-      IntCreateHookFrameEnter(&HookFrame, Window, WH_CBT, Cs);
+      IntCreateHookFrameEnter(&HookFrame, Window, WH_CBT, HCBT_CREATEWND, Cs);
       Result = co_HOOK_CallHooks(WH_CBT, HCBT_CREATEWND, (WPARAM) hWnd, (LPARAM) pCbtCreate);
       {
          PVOID pEdited = IntCreateHookNameBack(Window, &HookFrame, pszName, &EditedName);

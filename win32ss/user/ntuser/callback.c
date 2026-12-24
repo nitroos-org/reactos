@@ -1253,15 +1253,15 @@ co_IntCallHookProcEx(INT HookId,
       if (pCsOut)
       {
          PVOID pOwnClass, pOwnName;
-         BOOL bOwnFailed;
+         BOOL bOwnFailed, bOwnSkip;
 
-         if (!IntCreateHookDataReadable(HookId, hwndCreate, pCsOut->lpszClass, pCsOut->lpszName))
+         if (!IntCreateHookDataReadable(HookId, hwndCreate, Ansi, pCsOut->lpszClass, pCsOut->lpszName))
          {
             /* what the hook before left in the data cannot be read: this hook is not called */
             Result = 0;
             goto Fault_Exit;
          }
-         if (IntCreateHookOwnStrings(HookId, hwndCreate, Ansi, pCsOut->lpszClass, pCsOut->lpszName, &pOwnClass, &pOwnName, &bOwnFailed))
+         if (IntCreateHookOwnStrings(HookId, hwndCreate, Ansi, pCsOut->lpszClass, pCsOut->lpszName, &pOwnClass, &pOwnName, &bOwnFailed, &bOwnSkip))
          {
             /* an atom or no name stays as it is in the copy */
             if (pOwnClass) pCsOut->lpszClass = pOwnClass;
@@ -1270,6 +1270,12 @@ co_IntCallHookProcEx(INT HookId,
             if (pOwnName) UserHoldPoolCo(pOwnName, USER_HELD_HOOK_STRING, &HeldOwnName);
             bOwnHeldClass = pOwnClass != NULL;
             bOwnHeldName = pOwnName != NULL;
+         }
+         else if (bOwnSkip)
+         {
+            /* the same, found when the copy in the form of this hook was made */
+            Result = 0;
+            goto Fault_Exit;
          }
          else if (bOwnFailed)
          {

@@ -1412,10 +1412,14 @@ IntCreateHookFrameEnter(
     _Out_ PCREATEHOOKFRAME Frame,
     _In_ PWND Window,
     _In_ INT HookId,
+    _In_ UINT Event,
     _In_ CREATESTRUCTW *Cs)
 {
     PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
 
+    Frame->Event = Event;
+    Frame->Budget = CREATE_HOOK_CAPTURE_MAX_CHARS;
+    Frame->Dead = FALSE;
     Frame->hwnd = UserHMGetHandle(Window);
     Frame->HookId = HookId;
     Frame->Class = (PUNICODE_STRING)Cs->lpszClass;
@@ -1452,28 +1456,38 @@ IntCreateHookFrameLeave(_In_ PCREATEHOOKFRAME Frame)
 
 #define CREATE_HOOK_NAME_MAX_CHARS 65535
 
-/* The longest string that a hook can leave in the creation data and that the hooks after it still get (Windows 10, measured: a class name
-   or window name of 70000 characters reaches the next hook whole, wide or converted). The bound only keeps one hook from asking for
-   an unbounded block of the kernel */
-#define CREATE_HOOK_CAPTURE_MAX_CHARS 0x400000
 
 /* A string that a hook left in the creation data (a pointer of the process, in the form Ansi when SrcAnsi, else wide), captured ONCE
    into a block of the kernel as wide characters: at most MaxChars characters and a terminator, read inside SEH one character at a
-   time up to the end of user space, so that nothing about the string is read twice. FALSE: the pointer faults, the string has no
-   terminator within the bound, or there is no memory (nothing is left allocated). *pcb is the length in bytes, without the terminator */
-static BOOL
-IntHookStringCapture(_In_ const VOID * Src, _In_ BOOL SrcAnsi, _In_ ULONG MaxChars, _Out_ PWCHAR *ppBuf, _Out_ PULONG pcb)
+   time up to the end of user space, so that nothing about the string is read twice. *pcb is the length in bytes, without the terminator.
+   EVERY character that is read is charged to *pBudget (the characters of the creation event that may still be read), whatever the result:
+   a string that is read to its end, one that faults after a long readable part and one that has no terminator within the bound all
+   cost what they read. Nothing is read when the budget is 0. Nothing is left allocated unless HOOKCAP_OK */
+#define HOOKCAP_OK 0
+#define HOOKCAP_UNREADABLE 1   /* the pointer faults */
+#define HOOKCAP_NOMEMORY 2
+#define HOOKCAP_SPENT 3        /* the string has no terminator within what the budget (or the bound of a string) allows: it is not known */
+
+static INT
+IntHookStringCapture(_In_ const VOID * Src, _In_ BOOL SrcAnsi, _In_ ULONG MaxChars, _Inout_ PULONG pBudget, _Out_ PWCHAR *ppBuf, _Out_ PULONG pcb)
 {
     PVOID volatile Tmp = NULL;   /* freed after an exception of the read: kept in memory */
     PWCHAR Wide = NULL;
-    ULONG cch = 0, cbWide = 0, Cap = 0;
+    ULONG volatile cch = 0;      /* read after an exception of the read: kept in memory */
+    ULONG cbWide = 0, Cap = 0, Charge;
     BOOL Ok = FALSE;
+    BOOL volatile NoMem = FALSE, Over = FALSE;
     SIZE_T cbChar = SrcAnsi ? sizeof(CHAR) : sizeof(WCHAR);
 
     *ppBuf = NULL;
     *pcb = 0;
     if (MaxChars > CREATE_HOOK_CAPTURE_MAX_CHARS)
         MaxChars = CREATE_HOOK_CAPTURE_MAX_CHARS;
+    /* What one creation may read in all, however many hooks there are: the time under the lock of the USER stays bounded */
+    if (!*pBudget)
+        return HOOKCAP_SPENT;
+    if (MaxChars >= *pBudget)
+        MaxChars = *pBudget - 1;
 
     _SEH2_TRY
     {
@@ -1490,10 +1504,16 @@ IntHookStringCapture(_In_ const VOID * Src, _In_ BOOL SrcAnsi, _In_ ULONG MaxCha
                 if (NewCap > MaxChars + 1)
                     NewCap = MaxChars + 1;
                 if (cch >= NewCap)
+                {
+                    Over = TRUE;
                     ExRaiseAccessViolation();
+                }
                 New = ExAllocatePoolWithTag(PagedPool, (SIZE_T)NewCap * cbChar, TAG_HOOK);
                 if (!New)
+                {
+                    NoMem = TRUE;
                     ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+                }
                 if (Tmp)
                 {
                     RtlCopyMemory(New, Tmp, (SIZE_T)cch * cbChar);
@@ -1519,7 +1539,10 @@ IntHookStringCapture(_In_ const VOID * Src, _In_ BOOL SrcAnsi, _In_ ULONG MaxCha
             cch++;
             Addr += cbChar;
             if (cch > MaxChars)
+            {
+                Over = TRUE;
                 ExRaiseAccessViolation();
+            }
         }
         Ok = TRUE;
     }
@@ -1553,11 +1576,20 @@ IntHookStringCapture(_In_ const VOID * Src, _In_ BOOL SrcAnsi, _In_ ULONG MaxCha
     }
     if (Tmp)
         ExFreePoolWithTag(Tmp, TAG_HOOK);
+    /* what was read is charged to the creation, on every way out */
+    Charge = (cch + 1 <= *pBudget) ? cch + 1 : *pBudget;
+    if (Over)
+        Charge = *pBudget;   /* a string that is too long for what is left: the creation has read all it may */
+    *pBudget -= Charge;
     if (!Wide)
-        return FALSE;
+    {
+        if (Over)
+            return HOOKCAP_SPENT;
+        return (Ok || NoMem) ? HOOKCAP_NOMEMORY : HOOKCAP_UNREADABLE;
+    }
     *ppBuf = Wide;
     *pcb = cbWide;
-    return TRUE;
+    return HOOKCAP_OK;
 }
 
 /* A hook after the first of a creation message is called only when what the hook before it left in the creation data can be read (Windows 10,
@@ -1566,12 +1598,13 @@ IntHookStringCapture(_In_ const VOID * Src, _In_ BOOL SrcAnsi, _In_ ULONG MaxCha
    SEH, into a block that is dropped at once (IntHookStringCapture). FALSE: do not call the hook */
 BOOL
 FASTCALL
-IntCreateHookDataReadable(_In_ INT HookId, _In_ HWND hwnd, _In_opt_ const VOID * InClass, _In_opt_ const VOID * InName)
+IntCreateHookDataReadable(_In_ INT HookId, _In_ HWND hwnd, _In_ BOOL Ansi, _In_opt_ const VOID * InClass, _In_opt_ const VOID * InName)
 {
     PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
     PCREATEHOOKFRAME Frame;
     PWCHAR Cap;
     ULONG cb;
+    INT Res;
 
     for (Frame = pti->pCreateHookFrames; Frame; Frame = Frame->Next)
         if (Frame->hwnd == hwnd && Frame->HookId == HookId)
@@ -1583,17 +1616,38 @@ IntCreateHookDataReadable(_In_ INT HookId, _In_ HWND hwnd, _In_opt_ const VOID *
         Frame->Called = TRUE;
         return TRUE;
     }
+    /* a string of this frame faulted: nothing is read, no hook after it is called */
+    if (Frame->Dead)
+        return FALSE;
+    /* A hook of another form than the strings are in gets its copy made by IntCreateHookOwnStrings, which reads them (once) and tells
+       when it cannot: they are not read twice here */
+    if (Frame->CurAnsi != (Ansi != FALSE))
+        return TRUE;
+    /* A hook of the form the strings are in gets the pointer as it is. Its check reads the string; when the budget of the creation is
+       used up the hook is still called (nothing is read to check it: only a hook that needs a copy in another form cannot be served) */
     if (InClass && !IS_ATOM(InClass))
     {
-        if (!IntHookStringCapture(InClass, Frame->CurAnsi, CREATE_HOOK_CAPTURE_MAX_CHARS, &Cap, &cb))
+        Res = IntHookStringCapture(InClass, Frame->CurAnsi, CREATE_HOOK_CAPTURE_MAX_CHARS, &Frame->Budget, &Cap, &cb);
+        if (Res == HOOKCAP_UNREADABLE)
+        {
+            Frame->Dead = TRUE;
             return FALSE;
-        ExFreePoolWithTag(Cap, TAG_HOOK);
+        }
+        if (Res == HOOKCAP_OK)
+            ExFreePoolWithTag(Cap, TAG_HOOK);
+        else if (Res == HOOKCAP_SPENT)
+            return TRUE;
     }
     if (InName)
     {
-        if (!IntHookStringCapture(InName, Frame->CurAnsi, CREATE_HOOK_CAPTURE_MAX_CHARS, &Cap, &cb))
+        Res = IntHookStringCapture(InName, Frame->CurAnsi, CREATE_HOOK_CAPTURE_MAX_CHARS, &Frame->Budget, &Cap, &cb);
+        if (Res == HOOKCAP_UNREADABLE)
+        {
+            Frame->Dead = TRUE;
             return FALSE;
-        ExFreePoolWithTag(Cap, TAG_HOOK);
+        }
+        if (Res == HOOKCAP_OK)
+            ExFreePoolWithTag(Cap, TAG_HOOK);
     }
     return TRUE;
 }
@@ -1604,8 +1658,9 @@ IntCreateHookDataReadable(_In_ INT HookId, _In_ HWND hwnd, _In_opt_ const VOID *
    InClass and InName are what the hook before left in its copy of the creation data (Windows 10, measured: the next hook gets what the
    hook before it left, a pointer it swapped in or the text it changed in place, in the form of its own SetWindowsHookEx call). They are
    pointers of the process: each is captured once (IntHookStringCapture) and the hook gets its own block made from the capture. A
-   pointer that faults, a string without a terminator within the bounds of a class name (65535 bytes) or a window name (65535
-   characters), or no memory for the capture: that string is made from the kernel's own copy of the creation data instead */
+   pointer that faults (the frame is then dead: no later hook of it reads anything): *pbSkip, the hook is not called. No memory for the
+   capture, a string without a terminator within what the creation may still read, or a creation that has had its budget of characters
+   read: *pbFailed, the hook gets the strings as the hook before got them and nothing more is read */
 BOOL
 FASTCALL
 IntCreateHookOwnStrings(
@@ -1616,27 +1671,36 @@ IntCreateHookOwnStrings(
     _In_opt_ const VOID * InName,
     _Out_ PVOID *ppClass,
     _Out_ PVOID *ppName,
-    _Out_ PBOOL pbFailed)
+    _Out_ PBOOL pbFailed,
+    _Out_ PBOOL pbSkip)
 {
     PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
     PCREATEHOOKFRAME Frame;
     PVOID pszClass = NULL, pszName = NULL;
     PWCHAR Cap = NULL;
     ULONG cbCap = 0;
+    INT Res;
 
     *ppClass = NULL;
     *ppName = NULL;
     *pbFailed = FALSE;
+    *pbSkip = FALSE;
     for (Frame = pti->pCreateHookFrames; Frame; Frame = Frame->Next)
         if (Frame->hwnd == hwnd && Frame->HookId == HookId)
             break;
     if (!Frame || Frame->CurAnsi == (Ansi != FALSE))
         return FALSE;
+    if (Frame->Dead)
+    {
+        *pbSkip = TRUE;   /* nothing is read after a string that faulted */
+        return FALSE;
+    }
 
     /* The class name: an atom or no name stays as it is in the copy */
     if (InClass && !IS_ATOM(InClass))
     {
-        if (IntHookStringCapture(InClass, Frame->CurAnsi, CREATE_HOOK_CAPTURE_MAX_CHARS, &Cap, &cbCap))
+        Res = IntHookStringCapture(InClass, Frame->CurAnsi, CREATE_HOOK_CAPTURE_MAX_CHARS, &Frame->Budget, &Cap, &cbCap);
+        if (Res == HOOKCAP_OK)
         {
             BOOL Made = IntHookStringMake(Cap, cbCap, Ansi, &pszClass);
 
@@ -1647,20 +1711,24 @@ IntCreateHookOwnStrings(
                 return FALSE;
             }
         }
-        else if (Frame->Class && !IS_ATOM(Frame->Class->Buffer) && Frame->Class->Length)
+        else
         {
-            ULONG cbClass = Frame->Class->Length & ~(ULONG)(sizeof(WCHAR) - 1);
-
-            if (!IntHookStringMake(Frame->Class->Buffer, cbClass, Ansi, &pszClass))
+            /* unreadable (a fault): the hook is not called; no memory, or what the creation may read is used up: the hook
+               gets the strings as the hook before got them and the chain goes on */
+            if (Res == HOOKCAP_UNREADABLE)
             {
-                *pbFailed = TRUE;
-                return FALSE;
+                Frame->Dead = TRUE;
+                *pbSkip = TRUE;
             }
+            else
+                *pbFailed = TRUE;
+            return FALSE;
         }
     }
     if (InName)
     {
-        if (IntHookStringCapture(InName, Frame->CurAnsi, CREATE_HOOK_CAPTURE_MAX_CHARS, &Cap, &cbCap))
+        Res = IntHookStringCapture(InName, Frame->CurAnsi, CREATE_HOOK_CAPTURE_MAX_CHARS, &Frame->Budget, &Cap, &cbCap);
+        if (Res == HOOKCAP_OK)
         {
             BOOL Made = IntHookStringMake(Cap, cbCap, Ansi, &pszName);
 
@@ -1673,17 +1741,18 @@ IntCreateHookOwnStrings(
                 return FALSE;
             }
         }
-        else if (Frame->Name && Frame->Name->Length)
+        else
         {
-            ULONG cbName = Frame->Name->Length & ~(ULONG)(sizeof(WCHAR) - 1);
-
-            if (cbName >= MAXULONG - sizeof(UNICODE_NULL) || !IntHookStringMake(Frame->Name->Buffer, cbName, Ansi, &pszName))
+            if (pszClass)
+                IntHookStringFree(pszClass);
+            if (Res == HOOKCAP_UNREADABLE)
             {
-                if (pszClass)
-                    IntHookStringFree(pszClass);
-                *pbFailed = TRUE;
-                return FALSE;
+                Frame->Dead = TRUE;
+                *pbSkip = TRUE;
             }
+            else
+                *pbFailed = TRUE;
+            return FALSE;
         }
     }
     Frame->CurAnsi = (Ansi != FALSE);
@@ -1693,8 +1762,9 @@ IntCreateHookOwnStrings(
 }
 
 /* After the hooks of a creation message: a window name that the first hook changed in place, in the text it was given, is the window's
-   (Windows 10, measured: WH_CBT and WH_CALLWNDPROC hooks of the wide form, the wide creator; WH_CALLWNDPROCRET and the ANSI form do not
-   change the window. A name of the ANSI creator is not measured and stays as it was). The block is the one the first hook was given
+   (WH_CBT and WH_CALLWNDPROC hooks of the wide form, the wide creator; a WH_CALLWNDPROCRET hook does not change the window.
+   The ANSI creator with a hook of the ANSI form is not handled here: the window keeps the name the ANSI creator passed). The block is
+   the one the first hook was given
    (pszName, still held by the caller): its text is read once, inside SEH, up to the length of the name the window has, and only the
    window's own name takes it (never longer than it was; a terminator inside it ends the name). Nothing else is written: the name that the
    creator passed in (Frame->Name, a capture of the caller, or a constant of the system for the windows that win32k makes itself) is only read.
@@ -1774,14 +1844,19 @@ IntCreateHookNameBack(
    many times it calls the next one. The creation frame (the innermost of this kind of hook) takes that form */
 VOID
 FASTCALL
-IntCreateHookFrameNoteForm(_In_ INT HookId, _In_ BOOL Ansi)
+IntCreateHookFrameNoteForm(_In_ INT HookId, _In_ BOOL Ansi, _In_ UINT Event, _In_opt_ HWND hwnd)
 {
     PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
     PCREATEHOOKFRAME Frame;
 
+    if (!hwnd)
+        return;   /* a window that is not one: no frame is meant */
+
+    /* The frame of the creation event the hook is handling: a hook that is called for another event while the creation runs (a message
+       it sends, a window it makes) is not passing the creation data on */
     for (Frame = pti->pCreateHookFrames; Frame; Frame = Frame->Next)
     {
-        if (Frame->HookId == HookId)
+        if (hwnd && Frame->HookId == HookId && Frame->Event == Event && Frame->hwnd == hwnd)
         {
             Frame->CurAnsi = (Ansi != FALSE);
             return;
@@ -1900,7 +1975,7 @@ IntCallWndProc( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam )
             if (pszClass) IntHookStringFree(pszClass);
             return;
         }
-        IntCreateHookFrameEnter(&Frame, Window, WH_CALLWNDPROC, (CREATESTRUCTW *)lParam);
+        IntCreateHookFrameEnter(&Frame, Window, WH_CALLWNDPROC, Msg, (CREATESTRUCTW *)lParam);
         bFrame = TRUE;
         lParam = (LPARAM)&Csw;
     }
@@ -1947,7 +2022,7 @@ IntCallWndProcRet( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPara
             if (pszClass) IntHookStringFree(pszClass);
             return;
         }
-        IntCreateHookFrameEnter(&Frame, Window, WH_CALLWNDPROCRET, (CREATESTRUCTW *)lParam);
+        IntCreateHookFrameEnter(&Frame, Window, WH_CALLWNDPROCRET, Msg, (CREATESTRUCTW *)lParam);
         bFrame = TRUE;
         lParam = (LPARAM)&Csw;
     }
@@ -5308,7 +5383,7 @@ NtUserMessageCall( HWND hWnd,
             if (!Hook) break;
 
             /* The hook passes on the strings of a creation message in its own form, as when it calls CallNextHookEx */
-            IntCreateHookFrameNoteForm(Hook->HookId, Hook->Ansi);
+            IntCreateHookFrameNoteForm(Hook->HookId, Hook->Ansi, Msg, hWnd);
 
             /* SECURITY (ASTRA-hook-nexthook-uaf): derive the next hook with
              * IntGetNextHookToCall() -- the live chain if Hook is still linked,
