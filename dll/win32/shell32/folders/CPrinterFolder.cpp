@@ -109,7 +109,8 @@ static LPITEMIDLIST _ILCreatePrinterItem(PRINTER_INFO_4W *pi)
         cchPrinterName = wcslen(pi->pPrinterName);
     if (pi->pServerName)
         cchServerName = wcslen(pi->pServerName);
-    if ((cchPrinterName + cchServerName) > (MAXUSHORT - 2))
+    /* the size word of the item counts 14 bytes and the two names */
+    if ((cchPrinterName + cchServerName) > (MAXUSHORT - 14) / sizeof(WCHAR))
     {
         return NULL;
     }
@@ -127,11 +128,12 @@ static LPITEMIDLIST _ILCreatePrinterItem(PRINTER_INFO_4W *pi)
     else
         size += sizeof(WCHAR);
 
-    pidl = (LPITEMIDLIST)SHAlloc(size + 4);
+    /* the size word, the type byte, the data and the terminator of the list */
+    pidl = (LPITEMIDLIST)SHAlloc(size + 5);
     if (!pidl)
         return pidl;
 
-    pidl->mkid.cb = size + 2;
+    pidl->mkid.cb = size + 3;
     memcpy(pidl->mkid.abID, &tmp, 2 + size0);
 
     p = &((PIDLDATA*)pidl->mkid.abID)->u.cprinter;
@@ -147,7 +149,7 @@ static LPITEMIDLIST _ILCreatePrinterItem(PRINTER_INFO_4W *pi)
     else
         p->szName[p->offsServer] = L'\0';
 
-    *(WORD*)((char*)pidl + (size + 2)) = 0;
+    *(WORD*)((char*)pidl + (size + 3)) = 0;
     return pidl;
 }
 
@@ -227,7 +229,16 @@ static PIDLPrinterStruct * _ILGetPrinterStruct(LPCITEMIDLIST pidl)
     LPPIDLDATA pdata = _ILGetDataPointer(pidl);
 
     if (pdata && pdata->type == 0x00)
-        return (PIDLPrinterStruct*) & (pdata->u.cfont);
+    {
+        /* both names, and the offset to the second, are inside the item */
+        PIDLPrinterStruct *p = &pdata->u.cprinter;
+        if (_ILIsInItem(pidl, p, FIELD_OFFSET(PIDLPrinterStruct, szName)) &&
+            _ILIsStringWInItem(pidl, p->szName) &&
+            _ILIsStringWInItem(pidl, p->szName + p->offsServer))
+        {
+            return p;
+        }
+    }
 
     return NULL;
 }

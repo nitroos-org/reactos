@@ -87,7 +87,8 @@ HRESULT WINAPI CControlPanelEnum::Initialize(DWORD dwFlags, IEnumIDList* pRegEnu
 static const CLSID* IsRegItem(LPCITEMIDLIST pidl)
 {
     BYTE type = _ILGetType(pidl);
-    if (type == PT_CONTROLS_OLDREGITEM || type == PT_CONTROLS_NEWREGITEM)
+    if ((type == PT_CONTROLS_OLDREGITEM || type == PT_CONTROLS_NEWREGITEM) &&
+        pidl->mkid.cb >= sizeof(pidl->mkid.cb) + 2 + sizeof(CLSID))
         return (CLSID*)((BYTE*)pidl + (pidl->mkid.cb - sizeof(CLSID)));
     return NULL;
 }
@@ -142,7 +143,17 @@ static PIDLCPanelStruct *_ILGetCPanelPointer(LPCITEMIDLIST pidl)
     LPPIDLDATA pdata = _ILGetDataPointer(pidl);
 
     if (pdata && pdata->type == PT_CPLAPPLET)
-        return (PIDLCPanelStruct *) & (pdata->u.cpanel);
+    {
+        /* the three strings, and the offsets to two of them, are all inside the item */
+        PIDLCPanelStruct *pCP = &pdata->u.cpanel;
+        if (_ILIsInItem(pidl, pCP, FIELD_OFFSET(PIDLCPanelStruct, szName)) &&
+            _ILIsStringWInItem(pidl, pCP->szName) &&
+            _ILIsStringWInItem(pidl, pCP->szName + pCP->offsDispName) &&
+            _ILIsStringWInItem(pidl, pCP->szName + pCP->offsComment))
+        {
+            return pCP;
+        }
+    }
 
     return NULL;
 }
@@ -518,7 +529,7 @@ HRESULT WINAPI CControlPanelFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD
         return m_regFolder->GetDisplayNameOf(pidl, dwFlags, strRet);
     }
 
-    return E_FAIL;
+    return E_INVALIDARG;
 }
 
 /**************************************************************************
