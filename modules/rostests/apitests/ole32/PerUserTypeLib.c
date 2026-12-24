@@ -1,0 +1,454 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     Which registration of a type library and of a file extension is looked up
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+
+/*
+ * The same names are registered for the current user and for the machine, each naming something else, and removed at
+ * the end. The test needs to write HKLM, and makes a user account for a while.
+ *
+ * Measured on Windows 10: QueryPathOfRegTypeLib and the type library marshaler read the user's registration in a
+ * process that is not elevated, also while its thread impersonates its own user; the elevated half of a split token
+ * gets the machine's path. The marshaler there still takes what the user's Interface key says when the machine has
+ * the interface too, and answers REGDB_E_IIDNOTREG for an interface that only the user or nobody has. GetClassFile
+ * reads the user's extension in both, and the machine's for another user's thread, as QueryPathOfRegTypeLib does
+ * there. An anonymous thread gets E_FAIL. What is not measured, or not understood (LoadRegTypeLib with these
+ * libraries), is asked on ReactOS only or not at all.
+ */
+
+#define COBJMACROS
+#include <apitest.h>
+#include <stdio.h>
+#include <objbase.h>
+#include <oleauto.h>
+#include <rpcproxy.h>
+#include <shlwapi.h>
+#include <sddl.h>
+#include <lm.h>
+
+/* not declared by our winreg.h */
+LONG WINAPI RegOverridePredefKey(HKEY Key, HKEY NewKey);
+
+#define LIB_BOTH_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F01}"
+#define LIB_ITF_STRING  L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F02}"
+#define LIB_NONE_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F03}"
+#define ITF_STRING      L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F04}"
+#define CLSID_USER_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F05}"
+#define CLSID_MACH_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F06}"
+#define ITF_USER_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F07}"
+#define EXTENSION L".rosapitestpul"
+#define PROGID_USER L"ReactOSApiTest.PerUserTypeLib.User"
+#define PROGID_MACH L"ReactOSApiTest.PerUserTypeLib.Machine"
+#define CLASSES L"Software\\Classes\\"
+
+#ifdef _WIN64
+#define TLBARCH L"win64"
+#define SYSK SYS_WIN64
+#else
+#define TLBARCH L"win32"
+#define SYSK SYS_WIN32
+#endif
+
+static const GUID LIB_Both = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x01 } };
+static const GUID LIB_Itf  = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x02 } };
+static const GUID IID_Itf  = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x04 } };
+static const GUID CLSID_User = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x05 } };
+static const GUID CLSID_Mach = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x06 } };
+static const GUID IID_ItfUser = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x07 } };
+static const GUID IID_ItfNobody = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x08 } };
+static const GUID CLSID_Automation = { 0x00020424, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } };
+
+#define ACCOUNT L"ApiTestPul"
+#define ACCOUNT_NOTE L"temporary account of ole32_apitest PerUserTypeLib"
+#define PASSWORD L"Pul-7!qzRm2x"
+
+/* Which registration the lookups must answer from */
+typedef enum { FROM_USER, FROM_MACHINE, REFUSED, NOT_ASKED } ANSWER;
+
+/* For an HRESULT that is expected of a stub: any failure, or not asked */
+#define ANY_FAILURE MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_ITF, 0xfff0)
+#define NO_STUB     MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_ITF, 0xfff1)
+
+static WCHAR g_Dir[MAX_PATH], g_UserTlb[MAX_PATH], g_MachTlb[MAX_PATH], g_ItfTlb[MAX_PATH], g_File[MAX_PATH];
+
+/* The object a stub is made for */
+static HRESULT WINAPI Server_QueryInterface(IUnknown *iface, REFIID riid, void **ppv) { *ppv = iface; return S_OK; }
+static ULONG WINAPI Server_AddRef(IUnknown *iface) { return 2; }
+static ULONG WINAPI Server_Release(IUnknown *iface) { return 1; }
+static const IUnknownVtbl ServerVtbl = { Server_QueryInterface, Server_AddRef, Server_Release };
+static IUnknown Server = { (IUnknownVtbl *)&ServerVtbl };
+
+static HRESULT AddInterface(ICreateTypeLib2 *Create, const WCHAR *Name, const GUID *Interface)
+{
+    ICreateTypeInfo *Info;
+    ITypeLib *StdOle = NULL;
+    ITypeInfo *Unknown = NULL;
+    HREFTYPE Ref;
+    HRESULT hr;
+
+    hr = LoadTypeLib(L"stdole2.tlb", &StdOle);
+    if (SUCCEEDED(hr))
+        hr = ITypeLib_GetTypeInfoOfGuid(StdOle, &IID_IUnknown, &Unknown);
+    if (SUCCEEDED(hr))
+        hr = ICreateTypeLib2_CreateTypeInfo(Create, (LPOLESTR)Name, TKIND_INTERFACE, &Info);
+    if (SUCCEEDED(hr))
+    {
+        ICreateTypeInfo_SetGuid(Info, Interface);
+        ICreateTypeInfo_SetTypeFlags(Info, TYPEFLAG_FOLEAUTOMATION);
+        hr = ICreateTypeInfo_AddRefTypeInfo(Info, Unknown, &Ref);
+        if (SUCCEEDED(hr))
+            hr = ICreateTypeInfo_AddImplType(Info, 0, Ref);
+        if (SUCCEEDED(hr))
+            hr = ICreateTypeInfo_LayOut(Info);
+        ICreateTypeInfo_Release(Info);
+    }
+    if (Unknown)
+        ITypeInfo_Release(Unknown);
+    if (StdOle)
+        ITypeLib_Release(StdOle);
+    return hr;
+}
+
+static HRESULT MakeTypeLib(const WCHAR *Path, const GUID *Lib, const WCHAR *Doc, const GUID *Interface,
+                           const GUID *Second)
+{
+    ICreateTypeLib2 *Create;
+    HRESULT hr;
+
+    hr = CreateTypeLib2(SYSK, Path, &Create);
+    if (FAILED(hr))
+        return hr;
+    ICreateTypeLib2_SetGuid(Create, Lib);
+    ICreateTypeLib2_SetVersion(Create, 1, 0);
+    ICreateTypeLib2_SetDocString(Create, (LPOLESTR)Doc);
+    if (Interface)
+        hr = AddInterface(Create, L"IPerUserTypeLib", Interface);
+    if (SUCCEEDED(hr) && Second)
+        hr = AddInterface(Create, L"IPerUserTypeLibTwo", Second);
+    if (SUCCEEDED(hr))
+        hr = ICreateTypeLib2_SaveAllChanges(Create);
+    ICreateTypeLib2_Release(Create);
+    return hr;
+}
+
+static LONG SetString(HKEY Root, const WCHAR *Path, const WCHAR *Name, const WCHAR *Value)
+{
+    WCHAR Full[300];
+    HKEY Key;
+    LONG Error;
+
+    wsprintfW(Full, L"%s%s", CLASSES, Path);
+    Error = RegCreateKeyExW(Root, Full, 0, NULL, 0, KEY_SET_VALUE, NULL, &Key, NULL);
+    if (Error)
+        return Error;
+    Error = RegSetValueExW(Key, Name, 0, REG_SZ, (const BYTE *)Value, (lstrlenW(Value) + 1) * sizeof(WCHAR));
+    RegCloseKey(Key);
+    return Error;
+}
+
+static void DeleteTree(HKEY Root, const WCHAR *Path)
+{
+    WCHAR Full[300];
+
+    wsprintfW(Full, L"%s%s", CLASSES, Path);
+    SHDeleteKeyW(Root, Full);
+}
+
+static void Unregister(HKEY Root)
+{
+    DeleteTree(Root, L"TypeLib\\" LIB_BOTH_STRING);
+    DeleteTree(Root, L"TypeLib\\" LIB_ITF_STRING);
+    DeleteTree(Root, L"Interface\\" ITF_STRING);
+    DeleteTree(Root, L"Interface\\" ITF_USER_STRING);
+    DeleteTree(Root, EXTENSION);
+    DeleteTree(Root, PROGID_USER);
+    DeleteTree(Root, PROGID_MACH);
+}
+
+static BOOL Register(void)
+{
+    LONG Error = 0;
+
+    Error |= SetString(HKEY_CURRENT_USER, L"TypeLib\\" LIB_BOTH_STRING L"\\1.0\\0\\" TLBARCH, NULL, g_UserTlb);
+    Error |= SetString(HKEY_CURRENT_USER, L"TypeLib\\" LIB_ITF_STRING L"\\1.0\\0\\" TLBARCH, NULL, g_ItfTlb);
+    Error |= SetString(HKEY_CURRENT_USER, L"Interface\\" ITF_STRING L"\\TypeLib", NULL, LIB_ITF_STRING);
+    Error |= SetString(HKEY_CURRENT_USER, L"Interface\\" ITF_STRING L"\\TypeLib", L"Version", L"1.0");
+    Error |= SetString(HKEY_CURRENT_USER, L"Interface\\" ITF_USER_STRING L"\\TypeLib", NULL, LIB_ITF_STRING);
+    Error |= SetString(HKEY_CURRENT_USER, L"Interface\\" ITF_USER_STRING L"\\TypeLib", L"Version", L"1.0");
+    Error |= SetString(HKEY_CURRENT_USER, EXTENSION, NULL, PROGID_USER);
+    Error |= SetString(HKEY_LOCAL_MACHINE, L"TypeLib\\" LIB_BOTH_STRING L"\\1.0\\0\\" TLBARCH, NULL, g_MachTlb);
+    Error |= SetString(HKEY_LOCAL_MACHINE, L"TypeLib\\" LIB_ITF_STRING L"\\1.0\\0\\" TLBARCH, NULL, g_ItfTlb);
+    /* The machine's key names a library that is registered nowhere: its own error tells that it was read */
+    Error |= SetString(HKEY_LOCAL_MACHINE, L"Interface\\" ITF_STRING L"\\TypeLib", NULL, LIB_NONE_STRING);
+    Error |= SetString(HKEY_LOCAL_MACHINE, L"Interface\\" ITF_STRING L"\\TypeLib", L"Version", L"1.0");
+    Error |= SetString(HKEY_LOCAL_MACHINE, EXTENSION, NULL, PROGID_MACH);
+    /* Both ProgIDs are the machine's, so that only the extension's registration decides */
+    Error |= SetString(HKEY_LOCAL_MACHINE, PROGID_USER L"\\CLSID", NULL, CLSID_USER_STRING);
+    Error |= SetString(HKEY_LOCAL_MACHINE, PROGID_MACH L"\\CLSID", NULL, CLSID_MACH_STRING);
+    return !Error;
+}
+
+static void CheckStub(const char *Who, IPSFactoryBuffer *Factory, const char *Interface, const GUID *Iid,
+                      HRESULT Expected)
+{
+    IRpcStubBuffer *Stub = NULL;
+    HRESULT hr;
+
+    if (!Factory || Expected == NO_STUB)
+        return;
+    hr = IPSFactoryBuffer_CreateStub(Factory, Iid, &Server, &Stub);
+    if (Expected == ANY_FAILURE)
+        ok(FAILED(hr), "%s: CreateStub for %s returned %lx\n", Who, Interface, hr);
+    else
+        ok(hr == Expected, "%s: CreateStub for %s returned %lx\n", Who, Interface, hr);
+    if (Stub)
+    {
+        IRpcStubBuffer_Disconnect(Stub);
+        IRpcStubBuffer_Release(Stub);
+    }
+}
+
+/* Both: the stub of the interface that the user's and the machine's Interface keys describe. UserOnly: the user's */
+static void Check(const char *Who, IPSFactoryBuffer *Factory, ANSWER TypeLib, ANSWER Extension, HRESULT Both,
+                  HRESULT UserOnly)
+{
+    ITypeLib *Lib = NULL;
+    BSTR Doc = NULL, Path = NULL;
+    const WCHAR *Expected = TypeLib == FROM_USER ? g_UserTlb : g_MachTlb;
+    CLSID Clsid;
+    HRESULT hr;
+
+    hr = QueryPathOfRegTypeLib(&LIB_Both, 1, 0, 0, &Path);
+    ok(hr == (TypeLib == REFUSED ? E_FAIL : S_OK), "%s: QueryPathOfRegTypeLib returned %lx\n", Who, hr);
+    if (SUCCEEDED(hr))
+    {
+        ok(!_wcsnicmp(Path, Expected, lstrlenW(Expected)), "%s: path %ls\n", Who, Path);
+        SysFreeString(Path);
+    }
+
+    if (is_reactos())
+    {
+        hr = LoadRegTypeLib(&LIB_Both, 1, 0, 0, &Lib);
+        ok(hr == (TypeLib == REFUSED ? E_FAIL : S_OK), "%s: LoadRegTypeLib returned %lx\n", Who, hr);
+        if (SUCCEEDED(hr))
+        {
+            ITypeLib_GetDocumentation(Lib, -1, NULL, &Doc, NULL, NULL);
+            ok(Doc && !wcscmp(Doc, TypeLib == FROM_USER ? L"user" : L"machine"), "%s: loaded %ls\n", Who, Doc);
+            SysFreeString(Doc);
+            ITypeLib_Release(Lib);
+        }
+    }
+
+    /* The machine's Interface key of the first names no registered library: a stub says that the user's was read */
+    CheckStub(Who, Factory, "the interface of both", &IID_Itf, Both);
+    CheckStub(Who, Factory, "the user's interface", &IID_ItfUser, UserOnly);
+    CheckStub(Who, Factory, "nobody's interface", &IID_ItfNobody, TypeLib == REFUSED ? E_FAIL : REGDB_E_IIDNOTREG);
+
+    if (Extension != NOT_ASKED)
+    {
+        ZeroMemory(&Clsid, sizeof(Clsid));
+        hr = GetClassFile(g_File, &Clsid);
+        ok(hr == S_OK, "%s: GetClassFile returned %lx\n", Who, hr);
+        ok(IsEqualGUID(&Clsid, Extension == FROM_USER ? &CLSID_User : &CLSID_Mach),
+           "%s: the class of the other registration\n", Who);
+    }
+}
+
+static BOOL IsElevatedHalf(void)
+{
+    TOKEN_ELEVATION_TYPE Type = TokenElevationTypeDefault;
+    HANDLE Token;
+    DWORD Size;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return FALSE;
+    GetTokenInformation(Token, TokenElevationType, &Type, sizeof(Type), &Size);
+    CloseHandle(Token);
+    return Type == TokenElevationTypeFull;
+}
+
+/* Only an account that carries this test's comment is deleted */
+static void DeleteAccount(void)
+{
+    USER_INFO_1 *Info = NULL;
+
+    if (NetUserGetInfo(NULL, ACCOUNT, 1, (LPBYTE *)&Info))
+        return;
+    if (Info->usri1_comment && !wcscmp(Info->usri1_comment, ACCOUNT_NOTE))
+        ok(NetUserDel(NULL, ACCOUNT) == NERR_Success, "the account was not deleted\n");
+    NetApiBufferFree(Info);
+}
+
+/*
+ * A lookup keeps no key open. The interface that nobody has and the library that is registered nowhere are looked for
+ * in both registry views.
+ */
+static void TestLookupHandles(IPSFactoryBuffer *Factory)
+{
+    IRpcStubBuffer *Stub;
+    DWORD Before = 0, After = 0, Round, i;
+    BSTR Path;
+    HRESULT hr;
+
+    if (!Factory)
+        return;
+    /* The first round fills whatever a process keeps once */
+    for (Round = 0; Round < 2; Round++)
+    {
+        GetProcessHandleCount(GetCurrentProcess(), &Before);
+        for (i = 0; i < (Round ? 500 : 5); i++)
+        {
+            Stub = NULL;
+            hr = IPSFactoryBuffer_CreateStub(Factory, &IID_ItfNobody, &Server, &Stub);
+            if (SUCCEEDED(hr))
+                IRpcStubBuffer_Release(Stub);
+            Path = NULL;
+            hr = QueryPathOfRegTypeLib(&IID_ItfNobody, 1, 0, 0, &Path);
+            SysFreeString(Path);
+            Stub = NULL;
+            hr = IPSFactoryBuffer_CreateStub(Factory, &IID_Itf, &Server, &Stub);
+            if (SUCCEEDED(hr))
+            {
+                IRpcStubBuffer_Disconnect(Stub);
+                IRpcStubBuffer_Release(Stub);
+            }
+            /* found in the other registry view by a 32-bit program */
+            StubResult(Factory, &IID_ItfView);
+        }
+        GetProcessHandleCount(GetCurrentProcess(), &After);
+    }
+    ok(After < Before + 50, "%lu handles before 500 lookups, %lu after\n", Before, After);
+}
+
+static void TestOtherUser(IPSFactoryBuffer *Factory)
+{
+    USER_INFO_1 Info = { 0 };
+    HANDLE Token;
+
+    DeleteAccount();
+    Info.usri1_name = (LPWSTR)ACCOUNT;
+    Info.usri1_password = (LPWSTR)PASSWORD;
+    Info.usri1_priv = USER_PRIV_USER;
+    Info.usri1_comment = (LPWSTR)ACCOUNT_NOTE;
+    Info.usri1_flags = UF_SCRIPT | UF_NORMAL_ACCOUNT;
+    if (NetUserAdd(NULL, 1, (LPBYTE)&Info, NULL) != NERR_Success)
+    {
+        skip("cannot make a user account\n");
+        return;
+    }
+    if (LogonUserW(ACCOUNT, L".", PASSWORD, LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, &Token))
+    {
+        if (ImpersonateLoggedOnUser(Token))
+        {
+            /* What the stub of the interface of both is made from on such a thread is not understood */
+            Check("another user's thread", Factory, FROM_MACHINE, FROM_MACHINE, NO_STUB, REGDB_E_IIDNOTREG);
+            RevertToSelf();
+        }
+        else
+            skip("cannot impersonate the account\n");
+        CloseHandle(Token);
+    }
+    else
+        skip("cannot log the account on, error %lu\n", GetLastError());
+    DeleteAccount();
+}
+
+/* The files are read by the other account too */
+static BOOL MakeDirectory(void)
+{
+    SECURITY_ATTRIBUTES Attributes = { sizeof(Attributes), NULL, FALSE };
+    BOOL Ret;
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;GA;;;BA)(A;OICI;GA;;;SY)(A;OICI;GA;;;CO)"
+            L"(A;OICI;GRGX;;;WD)", SDDL_REVISION_1, &Attributes.lpSecurityDescriptor, NULL))
+        return FALSE;
+    Ret = CreateDirectoryW(g_Dir, &Attributes) || GetLastError() == ERROR_ALREADY_EXISTS;
+    LocalFree(Attributes.lpSecurityDescriptor);
+    return Ret;
+}
+
+START_TEST(PerUserTypeLib)
+{
+    IPSFactoryBuffer *Factory = NULL;
+    const WCHAR *Public = _wgetenv(L"PUBLIC");
+    ANSWER Own = IsElevatedHalf() ? FROM_MACHINE : FROM_USER;
+    HRESULT OwnUserOnly = IsElevatedHalf() ? REGDB_E_IIDNOTREG : S_OK;
+    HANDLE File;
+    HKEY Key;
+    HRESULT hr;
+
+    wsprintfW(g_Dir, L"%s\\PerUserTypeLib", Public ? Public : L"C:\\Users\\Public");
+    wsprintfW(g_UserTlb, L"%s\\user.tlb", g_Dir);
+    wsprintfW(g_MachTlb, L"%s\\machine.tlb", g_Dir);
+    wsprintfW(g_ItfTlb, L"%s\\itf.tlb", g_Dir);
+    wsprintfW(g_File, L"%s\\file%s", g_Dir, EXTENSION);
+    ok(MakeDirectory(), "no directory, error %lu\n", GetLastError());
+
+    hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    ok(hr == S_OK, "CoInitializeEx returned %lx\n", hr);
+    Unregister(HKEY_CURRENT_USER);
+    Unregister(HKEY_LOCAL_MACHINE);
+
+    ok(MakeTypeLib(g_UserTlb, &LIB_Both, L"user", NULL, NULL) == S_OK, "no user library\n");
+    ok(MakeTypeLib(g_MachTlb, &LIB_Both, L"machine", NULL, NULL) == S_OK, "no machine library\n");
+    ok(MakeTypeLib(g_ItfTlb, &LIB_Itf, L"itf", &IID_Itf, &IID_ItfUser) == S_OK, "no interface library\n");
+    File = CreateFileW(g_File, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "no file\n");
+    CloseHandle(File);
+
+    if (!Register())
+    {
+        skip("cannot register for the machine\n");
+        goto Cleanup;
+    }
+
+    hr = CoGetClassObject(&CLSID_Automation, CLSCTX_INPROC_SERVER, NULL, &IID_IPSFactoryBuffer, (void **)&Factory);
+    ok(hr == S_OK, "no proxy/stub factory: %lx\n", hr);
+
+    Check("own thread", Factory, Own, FROM_USER, S_OK, OwnUserOnly);
+    TestLookupHandles(Factory);
+
+    if (ImpersonateSelf(SecurityImpersonation))
+    {
+        Check("impersonating its own user", Factory, Own, FROM_USER, S_OK, OwnUserOnly);
+        RevertToSelf();
+    }
+    else
+        skip("cannot impersonate\n");
+
+    if (ImpersonateAnonymousToken(GetCurrentThread()))
+    {
+        /* Windows cannot open the file for this thread, so GetClassFile does not get to the extension */
+        Check("anonymous thread", Factory, REFUSED, NOT_ASKED, E_FAIL, E_FAIL);
+        RevertToSelf();
+    }
+    else
+        skip("cannot impersonate the anonymous account\n");
+
+    TestOtherUser(Factory);
+
+    /* RegOverridePredefKey() as a stand-in for a HKEY_CURRENT_USER that was bound while impersonating */
+    if (is_reactos() && RegOpenKeyExW(HKEY_USERS, L".DEFAULT", 0, KEY_READ, &Key) == ERROR_SUCCESS)
+    {
+        ok(RegOverridePredefKey(HKEY_CURRENT_USER, Key) == ERROR_SUCCESS, "RegOverridePredefKey failed\n");
+        Check("another current user", Factory, FROM_MACHINE, NOT_ASKED, ANY_FAILURE, REGDB_E_IIDNOTREG);
+        RegOverridePredefKey(HKEY_CURRENT_USER, NULL);
+        RegCloseKey(Key);
+    }
+
+    Check("at the end", Factory, Own, FROM_USER, S_OK, OwnUserOnly);
+
+Cleanup:
+    if (Factory)
+        IPSFactoryBuffer_Release(Factory);
+    Unregister(HKEY_CURRENT_USER);
+    Unregister(HKEY_LOCAL_MACHINE);
+    DeleteFileW(g_UserTlb);
+    DeleteFileW(g_MachTlb);
+    DeleteFileW(g_ItfTlb);
+    DeleteFileW(g_File);
+    RemoveDirectoryW(g_Dir);
+    CoUninitialize();
+}
