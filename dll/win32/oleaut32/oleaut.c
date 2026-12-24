@@ -827,6 +827,36 @@ static BOOL actctx_get_typelib_module(REFIID iid, WCHAR *module, DWORD len)
     return TRUE;
 }
 
+static LSTATUS open_classes_key_ascii(const char *name, REGSAM access, HKEY *key)
+{
+    WCHAR nameW[316];
+
+    if (!MultiByteToWideChar(CP_ACP, 0, name, -1, nameW, ARRAY_SIZE(nameW)))
+        return ERROR_FILE_NOT_FOUND;
+    return __reactos_open_typelib_key(HKEY_CLASSES_ROOT, nameW, access, key);
+}
+
+static LSTATUS open_interface_key_ascii(const char *name, REGSAM access, HKEY *key)
+{
+    WCHAR nameW[316];
+
+    if (!MultiByteToWideChar(CP_ACP, 0, name, -1, nameW, ARRAY_SIZE(nameW)))
+        return ERROR_FILE_NOT_FOUND;
+    return __reactos_open_interface_typelib_key(nameW, access, key);
+}
+
+static LSTATUS query_classes_value(const char *name, char *value, LONG *size)
+{
+    LSTATUS err;
+    HKEY key;
+
+    err = open_classes_key_ascii(name, KEY_QUERY_VALUE, &key);
+    if (err) return err;
+    err = RegQueryValueA(key, NULL, value, size);
+    RegCloseKey(key);
+    return err;
+}
+
 static HRESULT reg_get_typelib_module(REFIID iid, WCHAR *module, DWORD len)
 {
     REGSAM opposite = (sizeof(void*) == 8) ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
@@ -842,15 +872,15 @@ static HRESULT reg_get_typelib_module(REFIID iid, WCHAR *module, DWORD len)
         iid->Data4[4], iid->Data4[5], iid->Data4[6], iid->Data4[7]
     );
 
-    err = RegOpenKeyExA(HKEY_CLASSES_ROOT,interfacekey,0,KEY_READ,&ikey);
+    err = open_interface_key_ascii(interfacekey, KEY_READ, &ikey);
     if (err && (opposite == KEY_WOW64_32KEY || (IsWow64Process(GetCurrentProcess(), &is_wow64)
                                                 && is_wow64)))
-        err = RegOpenKeyExA(HKEY_CLASSES_ROOT,interfacekey,0,KEY_READ|opposite,&ikey);
+        err = open_interface_key_ascii(interfacekey, KEY_READ|opposite, &ikey);
 
     if (err)
     {
         ERR("No %s key found.\n", interfacekey);
-        return E_FAIL;
+        return err == ERROR_FILE_NOT_FOUND ? REGDB_E_IIDNOTREG : E_FAIL;
     }
 
     tlguidlen = sizeof(tlguid);
@@ -877,12 +907,12 @@ static HRESULT reg_get_typelib_module(REFIID iid, WCHAR *module, DWORD len)
     snprintf(typelibkey, sizeof(typelibkey), "Typelib\\%s\\%s\\0\\win%u", tlguid, ver, sizeof(void *) == 8 ? 64 : 32);
 #endif /* __REACTOS__ */
     tlfnlen = sizeof(tlfn);
-    if (RegQueryValueA(HKEY_CLASSES_ROOT, typelibkey, tlfn, &tlfnlen))
+    if (query_classes_value(typelibkey, tlfn, &tlfnlen))
     {
 #ifdef _WIN64
         sprintf(typelibkey, "Typelib\\%s\\%s\\0\\win32", tlguid, ver);
         tlfnlen = sizeof(tlfn);
-        if (RegQueryValueA(HKEY_CLASSES_ROOT, typelibkey, tlfn, &tlfnlen))
+        if (query_classes_value(typelibkey, tlfn, &tlfnlen))
         {
 #endif
             ERR("Could not get typelib fn?\n");

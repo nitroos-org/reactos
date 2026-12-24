@@ -168,19 +168,21 @@ static void FromLEDWords(void *p_Val, int p_iSize)
 /*
  * Find a typelib key which matches a requested maj.min version.
  */
-static BOOL find_typelib_key( REFGUID guid, WORD *wMaj, WORD *wMin )
+static LSTATUS find_typelib_key( REFGUID guid, WORD *wMaj, WORD *wMin )
 {
     WCHAR buffer[60];
     char key_name[16];
     DWORD len, i;
     INT best_maj = -1, best_min = -1;
     HKEY hkey;
+    LSTATUS res;
 
     lstrcpyW( buffer, L"Typelib\\" );
     StringFromGUID2( guid, buffer + lstrlenW(buffer), 40 );
 
-    if (RegOpenKeyExW( HKEY_CLASSES_ROOT, buffer, 0, KEY_READ, &hkey ) != ERROR_SUCCESS)
-        return FALSE;
+    res = __reactos_open_typelib_key( HKEY_CLASSES_ROOT, buffer, KEY_READ, &hkey );
+    if (res != ERROR_SUCCESS)
+        return res;
 
     len = sizeof(key_name);
     i = 0;
@@ -221,16 +223,16 @@ static BOOL find_typelib_key( REFGUID guid, WORD *wMaj, WORD *wMin )
         {
             *wMaj = best_maj;
             *wMin = best_min;
-            return TRUE;
+            return ERROR_SUCCESS;
         }
     }
 
     if (*wMaj == best_maj && best_min >= 0)
     {
         *wMin = best_min;
-        return TRUE;
+        return ERROR_SUCCESS;
     }
-    return FALSE;
+    return ERROR_FILE_NOT_FOUND;
 }
 
 /* get the path of a typelib key, in the form "Typelib\\<guid>\\<maj>.<min>" */
@@ -322,10 +324,12 @@ static HRESULT query_typelib_path( REFGUID guid, WORD wMaj, WORD wMin,
         }
     }
 
-    if (!find_typelib_key( guid, &wMaj, &wMin )) return TYPE_E_LIBNOTREGISTERED;
+    res = find_typelib_key( guid, &wMaj, &wMin );
+    if (res == ERROR_BAD_IMPERSONATION_LEVEL) return E_FAIL;
+    if (res != ERROR_SUCCESS) return TYPE_E_LIBNOTREGISTERED;
     get_typelib_key( guid, wMaj, wMin, buffer );
 
-    res = RegOpenKeyExW( HKEY_CLASSES_ROOT, buffer, 0, KEY_READ, &hkey );
+    res = __reactos_open_typelib_key( HKEY_CLASSES_ROOT, buffer, KEY_READ, &hkey );
     if (res == ERROR_FILE_NOT_FOUND)
     {
         TRACE_(typelib)("%s not found\n", debugstr_w(buffer));

@@ -27,6 +27,20 @@
 #include "winbase.h"
 #include "oleauto.h"
 
+/*
+ * Opens a key of HKEY_CLASSES_ROOT that says which type library to load: the machine's merged with the user's, but the
+ * machine's alone in the elevated half of a split token and on a thread of another user, and
+ * ERROR_BAD_IMPERSONATION_LEVEL on an anonymous or identification-level thread. Registration keeps writing through the
+ * predefined HKEY_CLASSES_ROOT. Exported by ole32.
+ */
+LSTATUS __reactos_open_typelib_key(HKEY root, const WCHAR *name, REGSAM access, HKEY *retkey);
+
+/*
+ * The same for Interface\{iid}\TypeLib, except that the elevated half of a split token takes what the user's key says
+ * when the machine has the interface too. Exported by ole32.
+ */
+LSTATUS __reactos_open_interface_typelib_key(const WCHAR *name, REGSAM access, HKEY *retkey);
+
 #define HELPDLLFLAG (0x0100)
 #define DO_NOT_SEEK (-1)
 
