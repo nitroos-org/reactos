@@ -140,20 +140,46 @@ static void CheckSwitch(const char *what, BOOL expected)
        what, g_log[i].composition, expected);
 }
 
+/*
+ * What the session had before the test applied a style. The restore runs at the end of the test and also from the
+ * unhandled-exception filter: a crash after the style was applied must not leave every later row in the session themed.
+ */
+static PFN_SETSTYLE g_pSetStyle;
+static WCHAR g_szOld[MAX_PATH], g_szColor[64], g_szSize[64];
+static BOOL g_touched;
+
+static void RestoreSession(void)
+{
+    if (!g_touched || !g_pSetStyle)
+        return;
+    g_touched = FALSE;
+    if (g_szOld[0])
+        g_pSetStyle(g_szOld, g_szColor[0] ? g_szColor : NULL, g_szSize[0] ? g_szSize : NULL, 0);
+    else
+        g_pSetStyle(NULL, NULL, NULL, 0);
+}
+
+static LONG WINAPI CrashFilter(PEXCEPTION_POINTERS pep)
+{
+    (void)pep;
+    RestoreSession();
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 START_TEST(DwmCompositionSwitch)
 {
     static const MARGINS Sheet = { -1, -1, -1, -1 };
-    WCHAR szStyle[MAX_PATH], szOld[MAX_PATH] = { 0 }, szColor[64] = { 0 }, szSize[64] = { 0 };
+    WCHAR szStyle[MAX_PATH];
+    LPTOP_LEVEL_EXCEPTION_FILTER pOldFilter = NULL;
     HMODULE hDwmapi = LoadLibraryW(L"dwmapi.dll"), hUxtheme = LoadLibraryW(L"uxtheme.dll"), hUser;
     PFN_EXTEND pExtend;
     PFN_SETSTYLE pSetStyle;
     PFN_ISAPPTHEMED pIsAppThemed;
     PFN_SETGLASS pSetGlass;
-    BOOL (WINAPI *pIsThemeActive)(void);
     HRESULT (WINAPI *pGetName)(LPWSTR, int, LPWSTR, int, LPWSTR, int);
     WNDCLASSW wc = { 0 };
     HWND hwnd = NULL, hback = NULL, hdirect = NULL, hplain = NULL;
-    BOOL wasActive, touched = FALSE, Enabled, backdrop;
+    BOOL wasThemed, Enabled, backdrop;
     HRESULT hr;
 
     if (!is_reactos())
@@ -172,9 +198,8 @@ START_TEST(DwmCompositionSwitch)
     pExtend = (PFN_EXTEND)GetProcAddress(hDwmapi, "DwmExtendFrameIntoClientArea");
     pSetStyle = (PFN_SETSTYLE)GetProcAddress(hUxtheme, MAKEINTRESOURCEA(65));
     pIsAppThemed = (PFN_ISAPPTHEMED)GetProcAddress(hUxtheme, "IsAppThemed");
-    pIsThemeActive = (BOOL (WINAPI *)(void))GetProcAddress(hUxtheme, "IsThemeActive");
     pGetName = (HRESULT (WINAPI *)(LPWSTR, int, LPWSTR, int, LPWSTR, int))GetProcAddress(hUxtheme, "GetCurrentThemeName");
-    if (!g_pIsEnabled || !pExtend || !pSetStyle || !pIsAppThemed || !pIsThemeActive || !pGetName)
+    if (!g_pIsEnabled || !pExtend || !pSetStyle || !pIsAppThemed || !pGetName)
     {
         skip("an export is missing\n");
         return;
@@ -205,11 +230,16 @@ START_TEST(DwmCompositionSwitch)
     /* The theme hooks reach a process through its first window: let the messages run */
     Pump(300);
 
-    /* Remember the style of the session, to put it back */
-    wasActive = pIsThemeActive();
-    touched = TRUE;
-    if (wasActive)
-        pGetName(szOld, MAX_PATH, szColor, _countof(szColor), szSize, _countof(szSize));
+    /*
+     * Remember the style of the session, to put it back. It is the style this process has loaded (IsAppThemed), not the
+     * registry value IsThemeActive falls back to without theme hooks: that one can say "active" for a session that has none.
+     */
+    wasThemed = pIsAppThemed();
+    g_pSetStyle = pSetStyle;
+    g_touched = TRUE;
+    pOldFilter = SetUnhandledExceptionFilter(CrashFilter);
+    if (wasThemed && FAILED(pGetName(g_szOld, MAX_PATH, g_szColor, _countof(g_szColor), g_szSize, _countof(g_szSize))))
+        g_szOld[0] = 0;
 
     /* Start from no style */
     if (pIsAppThemed())
@@ -284,14 +314,13 @@ START_TEST(DwmCompositionSwitch)
 
 done:
     /* Put the session back as it was */
-    if (touched)
+    if (g_touched)
     {
-        if (szOld[0])
-            pSetStyle(szOld, szColor[0] ? szColor : NULL, szSize[0] ? szSize : NULL, 0);
-        else
-            pSetStyle(NULL, NULL, NULL, 0);
+        RestoreSession();
         Pump(200);
     }
+    if (pOldFilter)
+        SetUnhandledExceptionFilter(pOldFilter);
     if (hplain)
         DestroyWindow(hplain);
     if (hdirect)
