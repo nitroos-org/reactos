@@ -250,6 +250,9 @@ DC_vRestoreDC(
                 }
             }
 
+            /* The direction of the arcs is part of the state that is saved (measured on Windows 10) */
+            pdc->dclevel.flPath = (pdc->dclevel.flPath & ~DCPATH_CLOCKWISE) | (pdcSave->dclevel.flPath & DCPATH_CLOCKWISE);
+
             if (pdcSave->dclevel.hPath)
             {
                PATH_RestorePath( pdc, pdcSave );
