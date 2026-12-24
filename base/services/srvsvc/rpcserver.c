@@ -210,7 +210,9 @@ NetrFileGetInfo(
     LPFILE_INFO InfoStruct)
 {
     UNIMPLEMENTED;
-    return 0;
+
+    /* No open file is known by a number here */
+    return ERROR_FILE_NOT_FOUND;
 }
 
 
