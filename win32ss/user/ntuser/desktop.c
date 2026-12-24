@@ -4113,6 +4113,8 @@ IntCreateDesktop(
     if (pWnd == NULL)
     {
         ERR("Failed to create desktop window for the new desktop\n");
+        /* the window was not made: the reference on the class is still the caller's */
+        IntDereferenceClass(pcls, gptiDesktopThread->pDeskInfo, gptiDesktopThread->ppi);
         Status = STATUS_UNSUCCESSFUL;
         goto Quit;
     }
@@ -4152,6 +4154,8 @@ IntCreateDesktop(
     if (pWnd == NULL)
     {
         ERR("Failed to create message window for the new desktop\n");
+        /* the window was not made: the reference on the class is still the caller's */
+        IntDereferenceClass(pcls, gptiDesktopThread->pDeskInfo, gptiDesktopThread->ppi);
         Status = STATUS_UNSUCCESSFUL;
         goto Quit;
     }
