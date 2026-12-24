@@ -178,8 +178,11 @@ typedef struct _THREAD_DESKTOP_HANDLE
 
 /* The most entries with no threads a process keeps; the handle of a thread that ends beyond it is closable again.
    It bounds the record of a process that gives many handles to threads that end and never closes them; a program
-   keeps a few such handles (the Windows cell used one or two) */
+   keeps a few such handles (measured on Windows, a program kept one or two such handles) */
 #define THREAD_DESKTOPS_KEPT_MAX 64
+
+/* The access a process needs on a desktop opened by its name to start there (InitThreadCallback) */
+#define DESKTOP_START_ACCESS (DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS)
 
 VOID IntFreeThreadDesktopHandles(_In_ PPROCESSINFO ppi);
 VOID IntThreadDesktopHandleExit(_In_ PTHREADINFO pti);
@@ -194,7 +197,8 @@ IntResolveDesktop(
     IN PUNICODE_STRING DesktopPath,
     IN BOOL bInherit,
     OUT HWINSTA* phWinSta,
-    OUT HDESK* phDesktop);
+    OUT HDESK* phDesktop,
+    OUT PBOOLEAN pbOpenedByName OPTIONAL);
 
 /* The startup desktop of a new process is held open from CreateProcess until the process has connected to it */
 VOID IntPinStartupDesktop(_In_ PEPROCESS Process);

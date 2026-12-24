@@ -1428,6 +1428,10 @@ Done:
  *    phDesktop
  *       Pointer to a desktop handle.
  *
+ *    pbOpenedByName
+ *       Optional; TRUE when the desktop handle was opened here by its name (a desktop that STARTUPINFO names or the
+ *       default one), FALSE when it is an inherited or cached handle or a desktop created here.
+ *
  * Return Value
  *    Status code.
  */
@@ -1439,9 +1443,11 @@ IntResolveDesktop(
     IN PUNICODE_STRING DesktopPath,
     IN BOOL bInherit,
     OUT HWINSTA* phWinSta,
-    OUT HDESK* phDesktop)
+    OUT HDESK* phDesktop,
+    OUT PBOOLEAN pbOpenedByName OPTIONAL)
 {
     NTSTATUS Status;
+    BOOLEAN bOpenedByName = FALSE;
     HWINSTA hWinSta = NULL, hWinStaDup = NULL;
     HDESK hDesktop = NULL, hDesktopDup = NULL;
     PPROCESSINFO ppi;
@@ -1469,6 +1475,8 @@ IntResolveDesktop(
 
     *phWinSta  = NULL;
     *phDesktop = NULL;
+    if (pbOpenedByName)
+        *pbOpenedByName = FALSE;
 
     ppi = PsGetProcessWin32Process(Process);
     /* ppi is typically NULL for console applications that connect to Win32 USER */
@@ -2102,6 +2110,7 @@ IntResolveDesktop(
                 ObjectName, hWinSta, Status);
             goto Quit;
         }
+        bOpenedByName = TRUE;
     }
 
 Quit:
@@ -2123,6 +2132,8 @@ Quit:
     {
         *phWinSta  = hWinSta;
         *phDesktop = hDesktop;
+        if (pbOpenedByName)
+            *pbOpenedByName = bOpenedByName;
         return STATUS_SUCCESS;
     }
     else
@@ -4581,7 +4592,8 @@ NtUserResolveDesktop(
                                &CapturedDesktopPath,
                                bInherit,
                                &hWinSta,
-                               &hDesktop);
+                               &hDesktop,
+                               NULL);
     if (!NT_SUCCESS(Status))
     {
         ERR("IntResolveDesktop failed, Status 0x%08lx\n", Status);

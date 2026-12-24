@@ -1038,6 +1038,7 @@ InitThreadCallback(PETHREAD Thread)
     {
         HWINSTA hWinSta = NULL, hWinStaHeld = NULL;
         HDESK hDesk = NULL, hDeskHeld = NULL;
+        BOOLEAN bOpenedByName = FALSE;
         UNICODE_STRING DesktopPath;
         PDESKTOP pdesk;
 
@@ -1064,7 +1065,8 @@ InitThreadCallback(PETHREAD Thread)
                                    &DesktopPath,
                                    !!(ProcessParams.WindowFlags & STARTF_INHERITDESKTOP),
                                    &hWinSta,
-                                   &hDesk);
+                                   &hDesk,
+                                   &bOpenedByName);
 
         if (DesktopPath.Buffer)
             ExFreePoolWithTag(DesktopPath.Buffer, TAG_STRING);
@@ -1079,8 +1081,38 @@ InitThreadCallback(PETHREAD Thread)
 
         /* Validate the new desktop before anything of the process is changed. A process connects to its startup desktop
            only with read access to its objects: the desktop heap that it gets mapped shows all of them. The holder of less
-           than that, such as an administrator on the Winlogon desktop, gets no thread on it */
-        Status = IntValidateDesktopHandle(hDesk, UserMode, DESKTOP_READOBJECTS, &pdesk);
+           than that, such as an administrator on the Winlogon desktop, gets no thread on it.
+           A desktop opened here by its name (the one STARTUPINFO names, or the default one) needs write access to its
+           objects too. Measured on Windows (10.0.19045, x64 and x86, admin and standard user) with a DACL that gives the
+           user one mask: a process of the caller's token, and a Low one, start exactly when the access granted to them
+           holds DESKTOP_READOBJECTS and DESKTOP_WRITEOBJECTS, otherwise they end with STATUS_DLL_INIT_FAILED;
+           DESKTOP_CREATEWINDOW is not needed to start, only to make a window. A Low process gets no write access to a
+           desktop without a Low label (no write up), so it does not start there. An inherited handle and a desktop
+           made here (a service desktop) are not measured: they keep the read rule, and a missing write access is
+           traced */
+        Status = IntValidateDesktopHandle(hDesk, UserMode, bOpenedByName ? DESKTOP_START_ACCESS : DESKTOP_READOBJECTS,
+                                          &pdesk);
+        if (!NT_SUCCESS(Status) && bOpenedByName)
+        {
+            ERR_CH(UserThread, "Process 0x%lx lacks the start access to its desktop, Status 0x%08lx\n",
+                   HandleToUlong(Process->UniqueProcessId), Status);
+        }
+        else if (NT_SUCCESS(Status) && !bOpenedByName)
+        {
+            PDESKTOP pdeskStart;
+
+            if (NT_SUCCESS(ObReferenceObjectByHandle(hDesk, DESKTOP_START_ACCESS, ExDesktopObjectType, UserMode,
+                                                     (PVOID*)&pdeskStart, NULL)))
+            {
+                ObDereferenceObject(pdeskStart);
+            }
+            else
+            {
+                WARN_CH(UserThread, "Process 0x%lx lacks the start access to its inherited or new desktop\n",
+                        HandleToUlong(Process->UniqueProcessId));
+            }
+        }
+
         if (!NT_SUCCESS(Status))
         {
             ERR_CH(UserThread, "Failed to validate initial desktop handle\n");
