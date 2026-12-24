@@ -70,6 +70,7 @@ list(APPEND SOURCE
     FontSizeRace.c
     FillRgnAfterSelect.c
     FillRgnPaletteRefs.c
+    FontTableMetrics.c
     FrameRgn.c
     FreeTypeAllocFailure.c
     GdiConvertBitmap.c

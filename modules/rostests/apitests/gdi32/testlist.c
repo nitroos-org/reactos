@@ -69,6 +69,7 @@ extern void func_FontRequestState(void);
 extern void func_FontSizeRace(void);
 extern void func_FillRgnAfterSelect(void);
 extern void func_FillRgnPaletteRefs(void);
+extern void func_FontTableMetrics(void);
 extern void func_FrameRgn(void);
 extern void func_FreeTypeAllocFailure(void);
 extern void func_GdiConvertBitmap(void);
@@ -253,6 +254,7 @@ const struct test winetest_testlist[] =
     { "FontSizeRace", func_FontSizeRace },
     { "FillRgnAfterSelect", func_FillRgnAfterSelect },
     { "FillRgnPaletteRefs", func_FillRgnPaletteRefs },
+    { "FontTableMetrics", func_FontTableMetrics },
     { "FrameRgn", func_FrameRgn },
     { "FreeTypeAllocFailure", func_FreeTypeAllocFailure },
     { "GdiConvertBitmap", func_GdiConvertBitmap },
