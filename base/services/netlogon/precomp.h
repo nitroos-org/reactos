@@ -19,6 +19,8 @@
 #include <winreg.h>
 #include <winsvc.h>
 #include <lmerr.h>
+#undef WIN32_NO_STATUS
+#include <ntstatus.h>
 
 #include <netlogon_s.h>
 

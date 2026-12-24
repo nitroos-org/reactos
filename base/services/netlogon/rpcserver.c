@@ -68,7 +68,7 @@ NetrLogonUasLogon(
     _Out_ PNETLOGON_VALIDATION_UAS_INFO *ValidationInformation)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -82,7 +82,7 @@ NetrLogonUasLogoff(
     _Out_ PNETLOGON_LOGOFF_UAS_INFO LogoffInformation)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -101,7 +101,12 @@ NetrLogonSamLogon(
     _Out_ UCHAR *Authoritative)
 {
     UNIMPLEMENTED;
-    return 0;
+
+    /* No validation information comes with the refusal, and it is final: the caller asks no other server */
+    ValidationInformation->ValidationSam = NULL;
+    *Authoritative = TRUE;
+
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -117,7 +122,7 @@ NetrLogonSamLogoff(
     _In_ PNETLOGON_LEVEL LogonInformation)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -131,7 +136,7 @@ NetrServerReqChallenge(
     _Out_ PNETLOGON_CREDENTIAL ServerChallenge)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -147,7 +152,7 @@ NetrServerAuthenticate(
     _Out_ PNETLOGON_CREDENTIAL ServerCredential)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -164,7 +169,7 @@ NetrServerPasswordSet(
     _In_ PENCRYPTED_NT_OWF_PASSWORD UasNewPassword)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -182,7 +187,7 @@ NetrDatabaseDeltas(
     _In_ DWORD PreferredMaximumLength)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -200,7 +205,7 @@ NetrDatabaseSync(
     _In_ DWORD PreferredMaximumLength)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -222,7 +227,7 @@ NetrAccountDeltas(
     _Out_ PUAS_INFO_0 NextRecordId)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -244,7 +249,7 @@ NetrAccountSync(
     _Out_ PUAS_INFO_0 LastRecordId)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -257,7 +262,7 @@ NetrGetDCName(
     _Out_ wchar_t **Buffer)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -271,7 +276,7 @@ NetrLogonControl(
     _Out_ PNETLOGON_CONTROL_QUERY_INFORMATION Buffer)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -284,7 +289,7 @@ NetrGetAnyDCName(
     _Out_ wchar_t **Buffer)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -299,7 +304,7 @@ NetrLogonControl2(
     _Out_ PNETLOGON_CONTROL_QUERY_INFORMATION Buffer)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -316,7 +321,7 @@ NetrServerAuthenticate2(
     _Inout_ ULONG *NegotiateFlags)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -335,7 +340,7 @@ NetrDatabaseSync2(
     _In_ DWORD PreferredMaximumLength)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -352,7 +357,7 @@ NetrDatabaseRedo(
     _Out_ PNETLOGON_DELTA_ENUM_ARRAY *DeltaArray)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -367,7 +372,7 @@ NetrLogonControl2Ex(
     _Out_ PNETLOGON_CONTROL_QUERY_INFORMATION Buffer)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -379,7 +384,7 @@ NetrEnumerateTrustedDomains(
     _Out_ PDOMAIN_NAME_BUFFER DomainNameBuffer)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -395,7 +400,7 @@ DsrGetDcName(
     _Out_ PDOMAIN_CONTROLLER_INFOW *DomainControllerInfo)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -411,7 +416,7 @@ NetrLogonGetCapabilities(
     _Out_ PNETLOGON_CAPABILITIES ServerCapabilities)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -424,7 +429,7 @@ NetrLogonSetServiceBits(
     _In_ DWORD ServiceBits)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -437,7 +442,7 @@ NetrLogonGetTrustRid(
     _Out_ ULONG *Rid)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -453,7 +458,7 @@ NetrLogonComputeServerDigest(
     _Out_ CHAR OldMessageDigest[16])
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -469,7 +474,7 @@ NetrLogonComputeClientDigest(
     _Out_ CHAR OldMessageDigest[16])
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -487,7 +492,7 @@ NetrServerAuthenticate3(
     _Out_ ULONG *AccountRid)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -503,7 +508,7 @@ DsrGetDcNameEx(
     _Out_ PDOMAIN_CONTROLLER_INFOW *DomainControllerInfo)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -515,7 +520,7 @@ DsrGetSiteName(
     _Out_ wchar_t **SiteName)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -532,7 +537,7 @@ NetrLogonGetDomainInfo(
     _Out_ PNETLOGON_DOMAIN_INFORMATION DomBuffer)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -549,7 +554,7 @@ NetrServerPasswordSet2(
     _In_ PNL_TRUST_PASSWORD ClearNewPassword)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -566,7 +571,7 @@ NetrServerPasswordGet(
     _Out_ PENCRYPTED_NT_OWF_PASSWORD EncryptedNtOwfPassword)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -582,7 +587,7 @@ NetrLogonSendToSam(
     _In_ ULONG OpaqueBufferSize)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -596,7 +601,7 @@ DsrAddressToSiteNamesW(
     _Out_ PNL_SITE_NAME_ARRAY *SiteNames)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -627,7 +632,7 @@ NetrLogonGetTimeServiceParentDomain(
     _Out_ int *PdcSameSite)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -639,7 +644,7 @@ NetrEnumerateTrustedDomainsEx(
     _Out_ PNETLOGON_TRUSTED_DOMAIN_ARRAY Domains)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -653,7 +658,7 @@ DsrAddressToSiteNamesExW(
     _Out_ PNL_SITE_NAME_EX_ARRAY *SiteNames)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -665,7 +670,7 @@ DsrGetDcSiteCoverageW(
     _Out_ PNL_SITE_NAME_ARRAY *SiteNames)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -684,7 +689,12 @@ NetrLogonSamLogonEx(
     _Inout_ ULONG *ExtraFlags)
 {
     UNIMPLEMENTED;
-    return 0;
+
+    /* No validation information comes with the refusal, and it is final: the caller asks no other server */
+    ValidationInformation->ValidationSam = NULL;
+    *Authoritative = TRUE;
+
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -697,7 +707,7 @@ DsrEnumerateDomainTrusts(
     _Out_ PNETLOGON_TRUSTED_DOMAIN_ARRAY Domains)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -712,7 +722,7 @@ DsrDeregisterDnsHostRecords(
     _In_ wchar_t *DnsHostName)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -730,7 +740,7 @@ NetrServerTrustPasswordsGet(
     _Out_ PENCRYPTED_NT_OWF_PASSWORD EncryptedOldOwfPassword)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -744,7 +754,7 @@ DsrGetForestTrustInformation(
     _Out_ PLSA_FOREST_TRUST_INFORMATION *ForestTrustInfo)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -760,7 +770,7 @@ NetrGetForestTrustInformation(
     _Out_ PLSA_FOREST_TRUST_INFORMATION *ForestTrustInfo)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -780,7 +790,12 @@ NetrLogonSamLogonWithFlags(
     _Inout_ ULONG *ExtraFlags)
 {
     UNIMPLEMENTED;
-    return 0;
+
+    /* No validation information comes with the refusal, and it is final: the caller asks no other server */
+    ValidationInformation->ValidationSam = NULL;
+    *Authoritative = TRUE;
+
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -799,7 +814,7 @@ NetrServerGetTrustInfo(
     _Out_ PNL_GENERIC_RPC_DATA *TrustInfo)
 {
     UNIMPLEMENTED;
-    return 0;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 /* EOF */
