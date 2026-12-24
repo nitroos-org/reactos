@@ -1688,6 +1688,14 @@ public:
 
         UpdateNormalTextColor();
 
+        /* The height of the buttons includes margins of the toolbar's style, and the toolbar may not have been told of
+           the new style yet. Without this, classic buttons keep the height they have with a visual style */
+        if (m_TaskBar.m_hWnd)
+        {
+            m_TaskBar.SendMessageW(WM_THEMECHANGED);
+            UpdateButtonsSize(FALSE);
+        }
+
         return TRUE;
     }
 

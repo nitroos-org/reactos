@@ -112,6 +112,7 @@ extern void func_StrRStr(void);
 extern void func_TaskbarFullscreen(void);
 extern void func_TaskbarModalOwner(void);
 extern void func_TaskbarStaleButtons(void);
+extern void func_TaskbarThemeSwitch(void);
 
 const struct test winetest_testlist[] =
 {
@@ -225,6 +226,7 @@ const struct test winetest_testlist[] =
     { "TaskbarFullscreen", func_TaskbarFullscreen },
     { "TaskbarModalOwner", func_TaskbarModalOwner },
     { "TaskbarStaleButtons", func_TaskbarStaleButtons },
+    { "TaskbarThemeSwitch", func_TaskbarThemeSwitch },
 
     { 0, 0 }
 };
