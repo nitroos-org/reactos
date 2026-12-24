@@ -140,9 +140,111 @@ static void Test_Flags(void)
     }
 }
 
+/* A solid green icon with an opaque mask, with or without an alpha channel in its colour bitmap */
+static HICON IL_CreateGreenIcon(BOOL Alpha)
+{
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), IL_IMGSIZE, -IL_IMGSIZE, 1, 32, BI_RGB } };
+    static const BYTE MaskBits[IL_IMGSIZE * 2];
+    ICONINFO ii = { TRUE, 0, 0 };
+    DWORD *Bits;
+    HICON hIcon;
+    int i;
+
+    ii.hbmColor = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, (void**)&Bits, NULL, 0);
+    ii.hbmMask = CreateBitmap(IL_IMGSIZE, IL_IMGSIZE, 1, 1, MaskBits);
+    if (!ii.hbmColor || !ii.hbmMask)
+        return NULL;
+    for (i = 0; i < IL_IMGSIZE * IL_IMGSIZE; i++)
+        Bits[i] = Alpha ? 0xFF00FF00 : 0x0000FF00;
+    hIcon = CreateIconIndirect(&ii);
+    DeleteObject(ii.hbmColor);
+    DeleteObject(ii.hbmMask);
+    return hIcon;
+}
+
+/* The colour in the middle of an image drawn over blue */
+static COLORREF IL_DrawnColor(HIMAGELIST himl, int Index)
+{
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), IL_IMGSIZE, -IL_IMGSIZE, 1, 32, BI_RGB } };
+    RECT rc = { 0, 0, IL_IMGSIZE, IL_IMGSIZE };
+    HDC hdc = CreateCompatibleDC(NULL);
+    HBRUSH Brush = CreateSolidBrush(RGB(0, 0, 255));
+    HBITMAP hbm, hbmOld;
+    COLORREF Color;
+    void *Bits;
+
+    hbm = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, &Bits, NULL, 0);
+    hbmOld = SelectObject(hdc, hbm);
+    FillRect(hdc, &rc, Brush);
+    ImageList_Draw(himl, Index, hdc, 0, 0, ILD_TRANSPARENT);
+    Color = GetPixel(hdc, IL_IMGSIZE / 2, IL_IMGSIZE / 2);
+    SelectObject(hdc, hbmOld);
+    DeleteObject(hbm);
+    DeleteObject(Brush);
+    DeleteDC(hdc);
+    return Color;
+}
+
+#define ok_green(himl, index) do { \
+    COLORREF Drawn_ = IL_DrawnColor(himl, index); \
+    ok(Drawn_ == RGB(0, 255, 0), "Image %d was drawn as 0x%06lx\n", (int)(index), Drawn_); \
+} while (0)
+
+/* Images with and without alpha stay visible when they change places in a list */
+static void Test_AlphaFollowsImage(void)
+{
+    HICON hAlpha = IL_CreateGreenIcon(TRUE), hPlain = IL_CreateGreenIcon(FALSE);
+    HIMAGELIST himl;
+    int i;
+
+    ok(hAlpha && hPlain, "No icons\n");
+    if (!hAlpha || !hPlain)
+        return;
+
+    /* Removing an image moves the ones behind it */
+    himl = IL_Create(ILC_COLOR32 | ILC_MASK);
+    for (i = 0; i < 6; i++)
+        ok_int(ImageList_AddIcon(himl, (i & 1) ? hPlain : hAlpha), i);
+    for (i = 0; i < 6; i++)
+        ok_green(himl, i);
+    ok_int(ImageList_Remove(himl, 0), TRUE);
+    for (i = 0; i < 5; i++)
+        ok_green(himl, i);
+    ok_int(ImageList_Remove(himl, 1), TRUE);
+    for (i = 0; i < 4; i++)
+        ok_green(himl, i);
+    ImageList_Destroy(himl);
+
+    /* A slot gets another image */
+    himl = IL_Create(ILC_COLOR32 | ILC_MASK);
+    ok_int(ImageList_AddIcon(himl, hAlpha), 0);
+    ok_int(ImageList_ReplaceIcon(himl, 0, hPlain), 0);
+    ok_green(himl, 0);
+    ok_int(ImageList_ReplaceIcon(himl, 0, hAlpha), 0);
+    ok_green(himl, 0);
+
+    /* A slot that was emptied is used again */
+    ok_int(ImageList_Remove(himl, 0), TRUE);
+    ok_int(ImageList_AddIcon(himl, hPlain), 0);
+    ok_green(himl, 0);
+
+    /* Images are swapped and copied */
+    ok_int(ImageList_AddIcon(himl, hAlpha), 1);
+    ok_int(ImageList_Copy(himl, 0, himl, 1, ILCF_SWAP), TRUE);
+    ok_green(himl, 0);
+    ok_green(himl, 1);
+    ok_int(ImageList_Copy(himl, 1, himl, 0, ILCF_MOVE), TRUE);
+    ok_green(himl, 1);
+    ImageList_Destroy(himl);
+
+    DestroyIcon(hAlpha);
+    DestroyIcon(hPlain);
+}
+
 START_TEST(ImageListApi)
 {
     InitCommonControls();
     Test_SystemIL();
     Test_Flags();
+    Test_AlphaFollowsImage();
 }
