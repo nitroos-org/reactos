@@ -604,6 +604,7 @@ ObpAssignSecurity(IN PACCESS_STATE AccessState,
     KIRQL CalloutIrql;
     ULONG AutoInheritFlags = 0;
     BOOLEAN WindowObject;
+    BOOLEAN Container;
     PAGED_CODE();
 
     /*
@@ -626,6 +627,17 @@ ObpAssignSecurity(IN PACCESS_STATE AccessState,
         AutoInheritFlags = SepSaclAutoInheritFlag(SecurityDescriptor, AccessState->SecurityDescriptor);
 
     /*
+     * A window station holds desktops: without a DACL from its creator it takes
+     * the entries of its directory for containers and keeps those for objects
+     * for its desktops (measured on Windows 10 build 19045, see
+     * IntBuildWinStaDirSecurity in win32k).
+     */
+    Container = (Type == ObpDirectoryObjectType) ||
+                (Type == ExWindowStationObjectType &&
+                 !(AccessState->SecurityDescriptor != NULL &&
+                   (((PISECURITY_DESCRIPTOR)AccessState->SecurityDescriptor)->Control & SE_DACL_PRESENT)));
+
+    /*
      * Build the new security descriptor. An object created by a subject below
      * Medium is labelled with the subject's level (SepAssignSecurity), except
      * token, process and thread objects, which have labels of their own below
@@ -646,7 +658,7 @@ ObpAssignSecurity(IN PACCESS_STATE AccessState,
                                AccessState->SecurityDescriptor,
                                &NewDescriptor,
                                NULL,
-                               (Type == ObpDirectoryObjectType),
+                               Container,
                                AutoInheritFlags,
                                &AccessState->SubjectSecurityContext,
                                &Type->TypeInfo.GenericMapping,
