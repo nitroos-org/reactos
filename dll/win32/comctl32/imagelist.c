@@ -306,6 +306,13 @@ static BOOL add_with_alpha( HIMAGELIST himl, HDC hdc, int pos, int count,
     BYTE *mask_bits = NULL;
     DWORD mask_width;
 
+#ifdef __REACTOS__
+    /* these slots get new images: whether they have alpha is found out again below.
+       A list created with a negative size has no flags at all. */
+    if (himl->item_flags)
+        memset( himl->item_flags + pos, 0, count * sizeof(*himl->item_flags) );
+#endif
+
     if (!GetObjectW( hbmImage, sizeof(bm), &bm )) return FALSE;
 
     /* if either the imagelist or the source bitmap don't have an alpha channel, bail out now */
@@ -774,8 +781,20 @@ ImageList_Copy (HIMAGELIST himlDst, INT iDst,	HIMAGELIST himlSrc,
         DeleteObject (hbmTempMask);
         DeleteObject (hbmTempImage);
         DeleteDC(hdcBmp);
+#ifdef __REACTOS__
+        if (himlDst->item_flags && himlSrc->item_flags)
+        {
+            DWORD flags = himlDst->item_flags[iDst];
+            himlDst->item_flags[iDst] = himlSrc->item_flags[iSrc];
+            himlSrc->item_flags[iSrc] = flags;
+        }
+#endif
     }
     else {
+#ifdef __REACTOS__
+        if (himlDst->item_flags && himlSrc->item_flags)
+            himlDst->item_flags[iDst] = himlSrc->item_flags[iSrc];
+#endif
         /* copy image */
         StretchBlt   (himlDst->hdcImage, ptDst.x, ptDst.y, himlDst->cx, himlDst->cy,
                       himlSrc->hdcImage, ptSrc.x, ptSrc.y, himlSrc->cx, himlSrc->cy,
@@ -2509,6 +2528,16 @@ ImageList_Remove (HIMAGELIST himl, INT i)
             DeleteObject (himl->hbmMask);
             himl->hbmMask = hbmNewMask;
         }
+
+#ifdef __REACTOS__
+        /* the flags move down with their images */
+        if (himl->item_flags)
+        {
+            memmove( himl->item_flags + i, himl->item_flags + i + 1,
+                     (himl->cCurImage - i - 1) * sizeof(*himl->item_flags) );
+            himl->item_flags[himl->cCurImage - 1] = 0;
+        }
+#endif
 
         himl->cCurImage--;
     }
