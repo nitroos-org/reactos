@@ -216,6 +216,7 @@ list(APPEND KMTEST_DRV_SOURCE
     rtl/RtlRangeList.c
     rtl/RtlUnicodePrefix.c
     rtl/RtlUnicodePrefixEmptyName.c
+    rtl/RtlMapSecurityError.c
     ${COMMON_SOURCE}
 
     kmtest_drv/kmtest_drv.rc)
@@ -232,7 +233,7 @@ endif()
 add_library(kmtest_drv MODULE ${KMTEST_DRV_SOURCE})
 set_module_type(kmtest_drv kernelmodedriver)
 target_link_libraries(kmtest_drv kmtest_printf chkstk memcmp ntoskrnl_vista wdmsec ${PSEH_LIB})
-add_importlibs(kmtest_drv ntoskrnl hal ks)
+add_importlibs(kmtest_drv ntoskrnl hal ks ksecdd)
 add_dependencies(kmtest_drv bugcodes xdk)
 target_compile_definitions(kmtest_drv PRIVATE KMT_KERNEL_MODE NTDDI_VERSION=NTDDI_WS03SP1)
 #add_pch(kmtest_drv include/kmt_test.h)
