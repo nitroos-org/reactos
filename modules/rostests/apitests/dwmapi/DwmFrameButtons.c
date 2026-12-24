@@ -148,6 +148,15 @@ Click(HWND hwnd, const RECT *rc)
     return g_Command;
 }
 
+/* ReactOS reports composition only while a visual style is active */
+static BOOL CompositionOn(HMODULE hDwmapi)
+{
+    HRESULT (WINAPI *pIsEnabled)(BOOL *) = (HRESULT (WINAPI *)(BOOL *))GetProcAddress(hDwmapi, "DwmIsCompositionEnabled");
+    BOOL Enabled = FALSE;
+
+    return pIsEnabled && SUCCEEDED(pIsEnabled(&Enabled)) && Enabled;
+}
+
 START_TEST(DwmFrameButtons)
 {
     HMODULE hDwmapi = LoadLibraryW(L"dwmapi.dll");
@@ -197,6 +206,18 @@ START_TEST(DwmFrameButtons)
     ButtonRects(hwnd, &close, &max, &min);
     ret = g_pDef(hwnd, WM_NCHITTEST, 0, MAKELPARAM((close.left + close.right) / 2, (close.top + close.bottom) / 2), &lr);
     ok(!ret, "DwmDefWindowProc handled the hit test of a window that has no extended frame\n");
+
+    if (!CompositionOn(hDwmapi))
+    {
+        /* No visual style: the frame is not extended, the window keeps its own caption and the hit test stays its own */
+        ok(pExtend(hwnd, &Margins) == DWM_E_COMPOSITIONDISABLED, "DwmExtendFrameIntoClientArea did not report composition off\n");
+        lr = 0;
+        ret = g_pDef(hwnd, WM_NCHITTEST, 0, MAKELPARAM((close.left + close.right) / 2, (close.top + close.bottom) / 2), &lr);
+        ok(!ret, "composition off: DwmDefWindowProc handled the hit test\n");
+        DestroyWindow(hwnd);
+        skip("Desktop composition is off (no visual style is active): the rows of the frame's buttons need one\n");
+        return;
+    }
 
     ok(SUCCEEDED(pExtend(hwnd, &Margins)), "DwmExtendFrameIntoClientArea failed\n");
     ShowWindow(hwnd, SW_SHOW);

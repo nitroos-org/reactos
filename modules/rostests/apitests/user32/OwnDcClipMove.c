@@ -164,6 +164,34 @@ Done:
     Pump();
 }
 
+/*
+ * ReactOS reports composition only while a visual style is active, and refuses to extend a frame without it
+ * (DWM_E_COMPOSITIONDISABLED). The glass rows need composition: without it that answer is checked and they are
+ * skipped with the reason.
+ */
+static BOOL GlassNeedsStyle(HMODULE hDwm, const char *Rows)
+{
+    HRESULT (WINAPI *pIsEnabled)(BOOL *) = hDwm ? (HRESULT (WINAPI *)(BOOL *))GetProcAddress(hDwm, "DwmIsCompositionEnabled") : NULL;
+    HRESULT (WINAPI *pExtendFrame)(HWND, const void *) = hDwm ? (HRESULT (WINAPI *)(HWND, const void *))GetProcAddress(hDwm, "DwmExtendFrameIntoClientArea") : NULL;
+    static const int Sheet[4] = { -1, -1, -1, -1 };
+    BOOL Enabled = FALSE;
+    HWND hWnd;
+
+    if (!pIsEnabled || !pExtendFrame || (SUCCEEDED(pIsEnabled(&Enabled)) && Enabled))
+        return FALSE;
+    hWnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 50, 50, NULL, NULL, NULL, NULL);
+    ok(hWnd != NULL, "CreateWindowEx failed: %lu\n", GetLastError());
+    if (hWnd)
+    {
+        HRESULT hr = pExtendFrame(hWnd, Sheet);
+
+        ok(hr == DWM_E_COMPOSITIONDISABLED, "%s: composition off, DwmExtendFrameIntoClientArea returned 0x%08lx\n", Rows, hr);
+        DestroyWindow(hWnd);
+    }
+    skip("%s: desktop composition is off (no visual style is active), the glass rows need one\n", Rows);
+    return TRUE;
+}
+
 START_TEST(OwnDcClipMove)
 {
     WNDCLASSW wc = { 0 };
@@ -187,16 +215,16 @@ START_TEST(OwnDcClipMove)
     hDwm = LoadLibraryW(L"dwmapi.dll");
     if (hDwm)
         pExtend = (PFN_EXTEND)GetProcAddress(hDwm, "DwmExtendFrameIntoClientArea");
+    /* The cases without glass run in both states */
+    if (pExtend && GlassNeedsStyle(hDwm, "OwnDcClipMove glass cases"))
+        pExtend = NULL;
 
     for (mode = 0; mode < 3; mode++)
     {
         for (glass = 0; glass < 2; glass++)
         {
             if (glass && !pExtend)
-            {
-                skip("dwmapi.dll has no DwmExtendFrameIntoClientArea\n");
                 continue;
-            }
             RunCase(mode, glass, pExtend);
         }
     }

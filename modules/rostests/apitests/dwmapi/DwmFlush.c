@@ -45,7 +45,12 @@ START_TEST(DwmFlush)
 
     hr = pDwmIsCompositionEnabled(&enabled);
     ok(hr == S_OK, "DwmIsCompositionEnabled returned 0x%08lx\n", hr);
-    if (hr != S_OK || !enabled)
+    /*
+     * ReactOS reports composition only while a visual style is active, but DwmFlush paces its callers the same
+     * way in both states (a program that asks once and keeps calling must not spin): the rows run in both.
+     * What Windows 7 did with composition off was not measured, so elsewhere a disabled composition is skipped.
+     */
+    if ((hr != S_OK || !enabled) && !is_reactos())
     {
         skip("Desktop composition is disabled\n");
         FreeLibrary(hDwmapi);
