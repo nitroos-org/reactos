@@ -9,6 +9,7 @@
 
 #include "ksecdd.h"
 #include <winerror.h>
+#include <ndk/rtlfuncs.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -291,8 +292,7 @@ SEC_ENTRY
 MapSecurityError(
     _In_ SECURITY_STATUS SecStatus)
 {
-    UNIMPLEMENTED_DBGBREAK();
-    return STATUS_NOT_IMPLEMENTED;
+    return RtlMapSecurityErrorToNtStatus(SecStatus);
 }
 
 SECURITY_STATUS

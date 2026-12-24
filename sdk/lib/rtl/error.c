@@ -21,6 +21,7 @@
  */
 
 #include <rtl.h>
+#include <winerror.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -172,14 +173,57 @@ RtlSetLastWin32ErrorAndNtStatusFromNtStatus(IN NTSTATUS Status)
 }
 
 /*
-* @unimplemented
-*/
+ * @implemented
+ *
+ * Turns the SECURITY_STATUS of a security package into an NTSTATUS, as measured on Windows 10: the codes below have an
+ * NTSTATUS of their own, every other value (the SEC_I_ successes, the other SEC_E_ failures, an NTSTATUS, any other
+ * number) is returned as it is.
+ */
 NTSTATUS
 NTAPI
 RtlMapSecurityErrorToNtStatus(IN ULONG SecurityError)
 {
-    UNIMPLEMENTED;
-    return STATUS_NOT_IMPLEMENTED;
+    switch ((HRESULT)SecurityError)
+    {
+        case SEC_E_INSUFFICIENT_MEMORY:
+            return STATUS_INSUFFICIENT_RESOURCES;
+        case SEC_E_INVALID_HANDLE:
+            return STATUS_INVALID_HANDLE;
+        case SEC_E_UNSUPPORTED_FUNCTION: /* also SEC_E_NOT_SUPPORTED */
+        case SEC_E_QOP_NOT_SUPPORTED:
+        case SEC_E_ALGORITHM_MISMATCH:
+            return STATUS_NOT_SUPPORTED;
+        case SEC_E_TARGET_UNKNOWN:
+            return STATUS_BAD_NETWORK_PATH;
+        case SEC_E_INTERNAL_ERROR: /* also SEC_E_NO_SPM */
+            return STATUS_INTERNAL_ERROR;
+        case SEC_E_SECPKG_NOT_FOUND:
+        case SEC_E_CANNOT_INSTALL:
+        case SEC_E_BAD_PKGID:
+            return STATUS_NO_SUCH_PACKAGE;
+        case SEC_E_NOT_OWNER:
+            return STATUS_PRIVILEGE_NOT_HELD;
+        case SEC_E_INVALID_TOKEN:
+        case SEC_E_CANNOT_PACK:
+        case SEC_E_INVALID_PARAMETER:
+            return STATUS_INVALID_PARAMETER;
+        case SEC_E_NO_IMPERSONATION:
+            return STATUS_CANNOT_IMPERSONATE;
+        case SEC_E_LOGON_DENIED:
+            return STATUS_LOGON_FAILURE;
+        case SEC_E_UNKNOWN_CREDENTIALS:
+        case SEC_E_NO_CREDENTIALS:
+            return STATUS_NO_SUCH_LOGON_SESSION;
+        case SEC_E_MESSAGE_ALTERED:
+        case SEC_E_OUT_OF_SEQUENCE:
+            return STATUS_ACCESS_DENIED;
+        case SEC_E_NO_AUTHENTICATING_AUTHORITY:
+            return STATUS_NO_LOGON_SERVERS;
+        case SEC_E_TIME_SKEW:
+            return STATUS_TIME_DIFFERENCE_AT_DC;
+        default:
+            return (NTSTATUS)SecurityError;
+    }
 }
 
 /*
