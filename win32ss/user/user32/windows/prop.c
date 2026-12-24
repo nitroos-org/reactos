@@ -349,7 +349,7 @@ GetPropA(HWND hWnd, LPCSTR lpString)
   PWSTR lpWString;
   UNICODE_STRING UString;
   HANDLE Ret;
-  if (HIWORD(lpString))
+  if (!IS_INTRESOURCE(lpString))
     {
       RtlCreateUnicodeStringFromAsciiz(&UString, (LPSTR)lpString);
       lpWString = UString.Buffer;
@@ -377,7 +377,7 @@ GetPropW(HWND hWnd, LPCWSTR lpString)
   ATOM Atom;
   HANDLE Data = NULL;
   PPROPERTY Prop;
-  if (HIWORD(lpString))
+  if (!IS_INTRESOURCE(lpString))
   {
      Atom = GlobalFindAtomW(lpString);
   }
@@ -401,7 +401,7 @@ RemovePropA(HWND hWnd, LPCSTR lpString)
   UNICODE_STRING UString;
   HANDLE Ret;
 
-  if (HIWORD(lpString))
+  if (!IS_INTRESOURCE(lpString))
     {
       RtlCreateUnicodeStringFromAsciiz(&UString, (LPSTR)lpString);
       lpWString = UString.Buffer;
@@ -428,7 +428,7 @@ RemovePropW(HWND hWnd,
 	    LPCWSTR lpString)
 {
   ATOM Atom;
-  if (HIWORD(lpString))
+  if (!IS_INTRESOURCE(lpString))
     {
       Atom = GlobalFindAtomW(lpString);
     }
@@ -450,7 +450,7 @@ SetPropA(HWND hWnd, LPCSTR lpString, HANDLE hData)
   UNICODE_STRING UString;
   BOOL Ret;
 
-  if (HIWORD(lpString))
+  if (!IS_INTRESOURCE(lpString))
     {
       RtlCreateUnicodeStringFromAsciiz(&UString, (LPSTR)lpString);
       lpWString = UString.Buffer;
@@ -476,7 +476,7 @@ BOOL WINAPI
 SetPropW(HWND hWnd, LPCWSTR lpString, HANDLE hData)
 {
   ATOM Atom;
-  if (HIWORD(lpString))
+  if (!IS_INTRESOURCE(lpString))
     {
       Atom = GlobalAddAtomW(lpString);
     }

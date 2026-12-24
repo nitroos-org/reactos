@@ -48,6 +48,7 @@ list(APPEND SOURCE
     CreateIconFromResourceEx.c
     CreateWindowEx.c
     CreateWindowAtomNotRegistered.c
+    CreateWindowHookEnd.c
     CreateWindowNameLength.c
     DdeDataLifetime.c
     DdeDataWithoutHandle.c
@@ -116,8 +117,10 @@ list(APPEND SOURCE
     GetUpdatedClipboardFormats.c
     GetUserObjectInformation.c
     GetWindowPlacement.c
+    GuiThreadStart.c
     GW_ENABLEDPOPUP.c
     Handle32.c
+    HighStringAddress.c
     HandleQuota.c
     UserHandleTable.c
     HookInputBatch.c
@@ -147,6 +150,7 @@ list(APPEND SOURCE
     NcPaintLayered.c
     SetWindowPosFlags.c
     ClientAreaShift.c
+    MinimizeWindowPos.c
     SetParentCrossProcess.c
     SetParentKillOrder.c
     SetParentLoop.c

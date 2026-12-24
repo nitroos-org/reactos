@@ -8,6 +8,7 @@ extern void func_AddFontResourceEx(void);
 extern void func_ArcFullSweep(void);
 extern void func_AngleArcPixels(void);
 extern void func_AngleArcScaled(void);
+extern void func_ArcFlipDirection(void);
 extern void func_ArcHugeBox(void);
 extern void func_BeginPath(void);
 extern void func_BezierExtremeCoords(void);
@@ -108,6 +109,7 @@ extern void func_GetGlyphOutlineAdvance(void);
 extern void func_GetObject(void);
 extern void func_GetPathMapping(void);
 extern void func_GetPixel(void);
+extern void func_GetPathPolyline(void);
 extern void func_GetRandomRgn(void);
 extern void func_GetStockObject(void);
 extern void func_GetTextExtentExPoint(void);
@@ -190,6 +192,7 @@ const struct test winetest_testlist[] =
     { "ArcFullSweep", func_ArcFullSweep },
     { "AngleArcPixels", func_AngleArcPixels },
     { "AngleArcScaled", func_AngleArcScaled },
+    { "ArcFlipDirection", func_ArcFlipDirection },
     { "ArcHugeBox", func_ArcHugeBox },
     { "BeginPath", func_BeginPath },
     { "BezierExtremeCoords", func_BezierExtremeCoords },
@@ -291,6 +294,7 @@ const struct test winetest_testlist[] =
     { "GetObject", func_GetObject },
     { "GetPathMapping", func_GetPathMapping },
     { "GetRandomRgn", func_GetRandomRgn },
+    { "GetPathPolyline", func_GetPathPolyline },
     { "GetStockObject", func_GetStockObject },
     { "GetTextExtentExPoint", func_GetTextExtentExPoint },
     { "TextClipped", func_TextClipped },

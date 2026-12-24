@@ -79,6 +79,7 @@ list(APPEND SOURCE
     ApiSetQueryApiSetPresence.c
     LdrEnumResources.c
     LdrFindResource_U.c
+    LdrResourceNameAddress.c
     LdrGetDllHandleEx.c
     LdrLoadDll.c
     KUserBuildNumber.c

@@ -8,6 +8,7 @@ list(APPEND SOURCE
     ArcFullSweep.c
     AngleArcPixels.c
     AngleArcScaled.c
+    ArcFlipDirection.c
     ArcHugeBox.c
     BeginPath.c
     BezierExtremeCoords.c
@@ -109,6 +110,7 @@ list(APPEND SOURCE
     GetObject.c
     GetPathMapping.c
     GetRandomRgn.c
+    GetPathPolyline.c
     GetPixel.c
     GetStockObject.c
     GetTextExtentExPoint.c

@@ -106,6 +106,8 @@ PPATH FASTCALL PATH_FlattenPath (PPATH pPath);
 PPATH FASTCALL PATH_WidenPathEx(DC *dc, PPATH pPath);
 BOOL FASTCALL PATH_IsWidePen(DC *dc, PBRUSH pbrLine);
 BOOL FASTCALL PATH_IsWorldFlipped(DC *dc);
+BOOL FASTCALL PATH_IsDeviceFlipped(DC *dc);
+BOOL FASTCALL PATH_IsArcDirectionTurned(DC *dc);
 BOOL FASTCALL PATH_IsWorldRotated(DC *dc);
 BOOL FASTCALL PATH_IsShapeStroked(DC *dc, PBRUSH pbrLine);
 #define PATH_SHAPE_ELLIPSE   0

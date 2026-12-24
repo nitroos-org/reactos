@@ -14,6 +14,7 @@
 #include <debug.h>
 
 typedef PVOID PSECURITY_PACKAGE_OPTIONS, PSecurityUserData;
+typedef PVOID PCREDENTIAL_TARGET_INFORMATIONW, PSECURITY_LOGON_SESSION_DATA, PSECPKG_KERNEL_FUNCTION_TABLE;
 
 /* FUNCTIONS ******************************************************************/
 
@@ -77,11 +78,15 @@ ApplyControlToken(
     return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
-VOID
+NTSTATUS
 SEC_ENTRY
-CredMarshalTargetInfo(VOID)
+CredMarshalTargetInfo(
+    _In_ PCREDENTIAL_TARGET_INFORMATIONW InTargetInfo,
+    _Out_ PUSHORT *Buffer,
+    _Out_ PULONG BufferSize)
 {
     UNIMPLEMENTED_DBGBREAK();
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 SECURITY_STATUS
@@ -93,18 +98,21 @@ DeleteSecurityContext(
     return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
-VOID
+/* The parameters of EfsDecryptFek, EfsGenerateKey, GenerateDirEfs and GenerateSessionKey are not documented */
+NTSTATUS
 SEC_ENTRY
 EfsDecryptFek(VOID)
 {
     UNIMPLEMENTED_DBGBREAK();
+    return STATUS_NOT_IMPLEMENTED;
 }
 
-VOID
+NTSTATUS
 SEC_ENTRY
 EfsGenerateKey(VOID)
 {
     UNIMPLEMENTED_DBGBREAK();
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 SECURITY_STATUS
@@ -147,18 +155,20 @@ FreeCredentialsHandle(
     return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
-VOID
+NTSTATUS
 SEC_ENTRY
 GenerateDirEfs(VOID)
 {
     UNIMPLEMENTED_DBGBREAK();
+    return STATUS_NOT_IMPLEMENTED;
 }
 
-VOID
+NTSTATUS
 SEC_ENTRY
 GenerateSessionKey(VOID)
 {
     UNIMPLEMENTED_DBGBREAK();
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 SECURITY_STATUS
@@ -223,32 +233,45 @@ InitSecurityInterfaceW(void)
     return NULL;
 }
 
-VOID
+SECURITY_STATUS
 SEC_ENTRY
-KSecRegisterSecurityProvider(VOID)
+KSecRegisterSecurityProvider(
+    _In_ PUNICODE_STRING ProviderName,
+    _In_ PSECPKG_KERNEL_FUNCTION_TABLE Table)
 {
     UNIMPLEMENTED_DBGBREAK();
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
-VOID
+/* Only the size of the parameters (8 bytes on x86) is public */
+NTSTATUS
 SEC_ENTRY
-KSecValidateBuffer(VOID)
+KSecValidateBuffer(
+    _In_ PVOID Buffer,
+    _In_ ULONG Length)
 {
     UNIMPLEMENTED_DBGBREAK();
+    return STATUS_NOT_IMPLEMENTED;
 }
 
-VOID
+NTSTATUS
 SEC_ENTRY
-LsaEnumerateLogonSessions(VOID)
+LsaEnumerateLogonSessions(
+    _Out_ PULONG LogonSessionCount,
+    _Out_ PLUID *LogonSessionList)
 {
     UNIMPLEMENTED_DBGBREAK();
+    return STATUS_NOT_IMPLEMENTED;
 }
 
-VOID
+NTSTATUS
 SEC_ENTRY
-LsaGetLogonSessionData(VOID)
+LsaGetLogonSessionData(
+    _In_ PLUID LogonId,
+    _Out_ PSECURITY_LOGON_SESSION_DATA *ppLogonSessionData)
 {
     UNIMPLEMENTED_DBGBREAK();
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 SECURITY_STATUS
@@ -263,11 +286,13 @@ MakeSignature(
     return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
-VOID
+NTSTATUS
 SEC_ENTRY
-MapSecurityError(VOID)
+MapSecurityError(
+    _In_ SECURITY_STATUS SecStatus)
 {
     UNIMPLEMENTED_DBGBREAK();
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 SECURITY_STATUS
@@ -321,11 +346,16 @@ RevertSecurityContext(
     return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
-VOID
+SECURITY_STATUS
 SEC_ENTRY
-SealMessage(VOID)
+SealMessage(
+    _In_ PCtxtHandle phContext,
+    _In_ ULONG fQOP,
+    _Inout_ PSecBufferDesc pMessage,
+    _In_ ULONG MessageSeqNo)
 {
     UNIMPLEMENTED_DBGBREAK();
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 NTSTATUS
@@ -401,17 +431,25 @@ SecMakeSPNEx(
     return STATUS_NOT_IMPLEMENTED;
 }
 
-VOID
+NTSTATUS
 SEC_ENTRY
-SecSetPagingMode(VOID)
+SecSetPagingMode(
+    _In_ BOOLEAN PagingMode)
 {
     UNIMPLEMENTED_DBGBREAK();
+    return STATUS_NOT_IMPLEMENTED;
 }
-VOID
+
+SECURITY_STATUS
 SEC_ENTRY
-UnsealMessage(VOID)
+UnsealMessage(
+    _In_ PCtxtHandle phContext,
+    _Inout_ PSecBufferDesc pMessage,
+    _In_ ULONG MessageSeqNo,
+    _Out_ PULONG pfQOP)
 {
     UNIMPLEMENTED_DBGBREAK();
+    return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
 SECURITY_STATUS

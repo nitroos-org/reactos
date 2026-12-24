@@ -100,6 +100,10 @@ IntGdiCleanDC(HDC hDC)
         DC_vUpdateTextBrush(dc);
     }
 
+    /* A DC that goes back to the cache has the default direction of the arcs again, whatever the last user set (measured on Windows 10:
+       a cache DC gives AD_COUNTERCLOCKWISE at every GetDC, also after one user set AD_CLOCKWISE) */
+    dc->dclevel.flPath &= ~DCPATH_CLOCKWISE;
+
     // Remove Path and reset flags.
     if (dc->dclevel.hPath)
     {
@@ -249,6 +253,9 @@ DC_vRestoreDC(
                                                       NULL);
                 }
             }
+
+            /* The direction of the arcs is part of the state that is saved (measured on Windows 10) */
+            pdc->dclevel.flPath = (pdc->dclevel.flPath & ~DCPATH_CLOCKWISE) | (pdcSave->dclevel.flPath & DCPATH_CLOCKWISE);
 
             if (pdcSave->dclevel.hPath)
             {

@@ -76,6 +76,7 @@ extern void func_CreateDialog(void);
 extern void func_CreateIconFromResourceEx(void);
 extern void func_CreateWindowEx(void);
 extern void func_CreateWindowAtomNotRegistered(void);
+extern void func_CreateWindowHookEnd(void);
 extern void func_CreateWindowNameLength(void);
 extern void func_DdeDataLifetime(void);
 extern void func_DdeDataWithoutHandle(void);
@@ -146,8 +147,10 @@ extern void func_ProbeFollowupsB(void);
 extern void func_GetUpdatedClipboardFormats(void);
 extern void func_GetUserObjectInformation(void);
 extern void func_GetWindowPlacement(void);
+extern void func_GuiThreadStart(void);
 extern void func_GW_ENABLEDPOPUP(void);
 extern void func_Handle32(void);
+extern void func_HighStringAddress(void);
 extern void func_HandleQuota(void);
 extern void func_HandleQuotaChild(void);
 extern void func_UserHandleTable(void);
@@ -178,6 +181,7 @@ extern void func_OwnedWindowThreadExit(void);
 extern void func_NcPaintLayered(void);
 extern void func_SetWindowPosFlags(void);
 extern void func_ClientAreaShift(void);
+extern void func_MinimizeWindowPos(void);
 extern void func_SetParentCrossProcess(void);
 extern void func_SetParentKillOrder(void);
 extern void func_SetParentLoop(void);
@@ -456,6 +460,7 @@ const struct test winetest_testlist[] =
     { "CreateIconFromResourceEx", func_CreateIconFromResourceEx },
     { "CreateWindowEx", func_CreateWindowEx },
     { "CreateWindowAtomNotRegistered", func_CreateWindowAtomNotRegistered },
+    { "CreateWindowHookEnd", func_CreateWindowHookEnd },
     { "CreateWindowNameLength", func_CreateWindowNameLength },
     { "DdeDataLifetime", func_DdeDataLifetime },
     { "DdeDataWithoutHandle", func_DdeDataWithoutHandle },
@@ -526,8 +531,10 @@ const struct test winetest_testlist[] =
     { "GetUpdatedClipboardFormats", func_GetUpdatedClipboardFormats },
     { "GetUserObjectInformation", func_GetUserObjectInformation },
     { "GetWindowPlacement", func_GetWindowPlacement },
+    { "GuiThreadStart", func_GuiThreadStart },
     { "GW_ENABLEDPOPUP", func_GW_ENABLEDPOPUP },
     { "Handle32", func_Handle32 },
+    { "HighStringAddress", func_HighStringAddress },
     { "HandleQuota", func_HandleQuota },
     { "HandleQuotaChild", func_HandleQuotaChild },
     { "UserHandleTable", func_UserHandleTable },
@@ -558,6 +565,7 @@ const struct test winetest_testlist[] =
     { "NcPaintLayered", func_NcPaintLayered },
     { "SetWindowPosFlags", func_SetWindowPosFlags },
     { "ClientAreaShift", func_ClientAreaShift },
+    { "MinimizeWindowPos", func_MinimizeWindowPos },
     { "SetParentCrossProcess", func_SetParentCrossProcess },
     { "SetParentKillOrder", func_SetParentKillOrder },
     { "SetParentLoop", func_SetParentLoop },

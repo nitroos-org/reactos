@@ -195,7 +195,7 @@ IMAGE_RESOURCE_DIRECTORY *find_entry_by_name( IMAGE_RESOURCE_DIRECTORY *dir,
     const IMAGE_RESOURCE_DIR_STRING_U *str;
     int min, max, res, pos;
 
-    if (!((ULONG_PTR)name & 0xFFFF0000)) return find_entry_by_id( dir, (ULONG_PTR)name & 0xFFFF, root, want_dir );
+    if (!((ULONG_PTR)name >> 16)) return find_entry_by_id( dir, (ULONG_PTR)name & 0xFFFF, root, want_dir );
     entry = (const IMAGE_RESOURCE_DIRECTORY_ENTRY *)(dir + 1);
     min = 0;
     max = dir->NumberOfNamedEntries - 1;

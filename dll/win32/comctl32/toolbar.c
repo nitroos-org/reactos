@@ -377,7 +377,7 @@ TOOLBAR_DumpToolbar(const TOOLBAR_INFO *iP, INT line)
 static inline BOOL
 TOOLBAR_ButtonHasString(const TBUTTON_INFO *btnPtr)
 {
-    return HIWORD(btnPtr->iString) && btnPtr->iString != -1;
+    return !IS_INTRESOURCE(btnPtr->iString) && btnPtr->iString != -1;
 }
 
 static void set_string_index( TBUTTON_INFO *btn, INT_PTR str, BOOL unicode )

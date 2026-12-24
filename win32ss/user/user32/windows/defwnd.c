@@ -923,7 +923,7 @@ RealDefWindowProcA(HWND hWnd,
                 LPCREATESTRUCTA cs = (LPCREATESTRUCTA)lParam;
                 /* check for string, as static icons, bitmaps (SS_ICON, SS_BITMAP)
                  * may have child window IDs instead of window name */
-                if (HIWORD(cs->lpszName))
+                if (!IS_INTRESOURCE(cs->lpszName))
                 {
                     DefSetText(hWnd, (PCWSTR)cs->lpszName, TRUE);
                 }
@@ -1149,7 +1149,7 @@ RealDefWindowProcW(HWND hWnd,
                 LPCREATESTRUCTW cs = (LPCREATESTRUCTW)lParam;
                 /* check for string, as static icons, bitmaps (SS_ICON, SS_BITMAP)
                  * may have child window IDs instead of window name */
-                if (HIWORD(cs->lpszName))
+                if (!IS_INTRESOURCE(cs->lpszName))
                 {
                     DefSetText(hWnd, cs->lpszName, FALSE);
                 }
