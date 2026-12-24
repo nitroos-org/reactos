@@ -46,6 +46,7 @@ list(APPEND SOURCE
     FirstPipeInstance.c
     RestrictedServerPipe.c
     SetAuthInfoRows.c
+    RpcHttpShortRead.c
     BindAckBounds.c
     TcpBindWire.c
     TcpNoAuth.c
