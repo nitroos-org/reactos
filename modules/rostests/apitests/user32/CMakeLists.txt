@@ -48,6 +48,7 @@ list(APPEND SOURCE
     CreateIconFromResourceEx.c
     CreateWindowEx.c
     CreateWindowAtomNotRegistered.c
+    CreateWindowNameLength.c
     DdeDataLifetime.c
     DdeDataWithoutHandle.c
     DdePeekReceiverData.c
