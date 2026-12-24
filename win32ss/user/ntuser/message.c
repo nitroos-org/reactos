@@ -1320,17 +1320,16 @@ IntHookStringFree(_In_ PVOID Block)
     ZwFreeVirtualMemory(NtCurrentProcess(), &Block, &Size, MEM_RELEASE);
 }
 
-/* The form of the creation data for a hook of the kind HookId: an ANSI creator hands over ANSI strings, unless the first hook
-   of the thread is a wide one (Windows 10, measured: a WH_CBT hook installed with SetWindowsHookExW gets the whole name in wide
-   characters whether the window is made with the wide or with the ANSI function). What a hook installed with
-   SetWindowsHookExA gets is not measured: it gets what it got before. */
+/* The form of the strings that the creation data of a hook of the kind HookId is first made in: the form of the first hook of the
+   thread, else the form of the creator. Windows 10, measured with the window made by the wide and by the ANSI function, with
+   WH_CBT, WH_CALLWNDPROC and WH_CALLWNDPROCRET hooks installed with SetWindowsHookExW and SetWindowsHookExA, alone and in chains
+   of two (thread hooks in both orders, a thread hook and a global hook, a global hook alone): every hook gets the class name and
+   the window name in the form of its own SetWindowsHookEx call, and an atom as it was given. A hook of another form than this one
+   gets its own copy (IntCreateHookOwnStrings) */
 static BOOL
 IntCreateDataIsAnsi(PWND Window, INT HookId)
 {
     PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
-
-    if (!(Window->state & WNDS_ANSICREATOR))
-        return FALSE;
 
     if (pti && ISITHOOKED(HookId))
     {
@@ -1339,7 +1338,455 @@ IntCreateDataIsAnsi(PWND Window, INT HookId)
         if (!IsListEmpty(pHead))
             return CONTAINING_RECORD(pHead->Flink, HOOK, Chain)->Ansi;
     }
+    return (Window->state & WNDS_ANSICREATOR) != 0;
+}
+
+#define IntCreateClassIsAnsi IntCreateDataIsAnsi
+
+/* The strings of the creation data in the form Ansi, as a block of the calling process: the text of Buffer (cb bytes, even) converted
+   from wide characters or copied. FALSE: the block cannot be had or the copy failed (nothing is left allocated) */
+static BOOL
+IntHookStringMake(_In_ PWCHAR Buffer, _In_ ULONG cb, _In_ BOOL Ansi, _Out_ PVOID *ppBlock)
+{
+    PVOID Block;
+    BOOL Copied = FALSE;
+
+    *ppBlock = NULL;
+    if (Ansi)
+    {
+        ULONG cbAnsi = 0;
+        ULONG cbWritten = 0;
+
+        RtlUnicodeToMultiByteSize(&cbAnsi, Buffer, cb);
+        Block = IntHookStringAlloc((SIZE_T)cbAnsi + sizeof(CHAR));
+        if (!Block)
+        {
+            ERR("IntHookStringAlloc() failed!\n");
+            return FALSE;
+        }
+        /* the block is zeroed by the system; the process can change or free its own memory: a fault is a failure */
+        _SEH2_TRY
+        {
+            RtlUnicodeToMultiByteN((PCHAR)Block, cbAnsi, &cbWritten, Buffer, cb);
+            Copied = TRUE;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+        _SEH2_END;
+    }
+    else
+    {
+        Block = IntHookStringAlloc((SIZE_T)cb + sizeof(UNICODE_NULL));
+        if (!Block)
+        {
+            ERR("IntHookStringAlloc() failed!\n");
+            return FALSE;
+        }
+        _SEH2_TRY
+        {
+            RtlCopyMemory(Block, Buffer, cb);
+            Copied = TRUE;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+        _SEH2_END;
+    }
+    if (!Copied)
+    {
+        IntHookStringFree(Block);
+        return FALSE;
+    }
+    *ppBlock = Block;
     return TRUE;
+}
+
+/* The frames of the creation data that a thread is passing to its hooks: the kernel's own class name and window name, kept while the
+   hooks run so that every hook of the chain gets them in its own form, whatever form the ones before it got. The frames are on the
+   kernel stack of the thread and are chained from its THREADINFO, innermost first (a thread that ends inside a hook leaves them
+   behind, and nobody else looks at them) */
+VOID
+FASTCALL
+IntCreateHookFrameEnter(
+    _Out_ PCREATEHOOKFRAME Frame,
+    _In_ PWND Window,
+    _In_ INT HookId,
+    _In_ CREATESTRUCTW *Cs)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    Frame->hwnd = UserHMGetHandle(Window);
+    Frame->HookId = HookId;
+    Frame->Class = (PUNICODE_STRING)Cs->lpszClass;
+    Frame->Name = (PLARGE_STRING)Cs->lpszName;
+    Frame->PrimaryAnsi = IntCreateDataIsAnsi(Window, HookId);
+    Frame->CurAnsi = Frame->PrimaryAnsi;
+    Frame->Called = FALSE;
+    Frame->Next = pti->pCreateHookFrames;
+    pti->pCreateHookFrames = Frame;
+}
+
+VOID
+FASTCALL
+IntCreateHookFrameLeave(_In_ PCREATEHOOKFRAME Frame)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    /* The frame is on top of the chain: every Enter has its Leave on every path. If it is not, the frames above it belong to
+       calls nested in this one that have returned, and are gone with their stack: nothing above this frame is read, the chain
+       goes on from the frame beneath it */
+    if (pti->pCreateHookFrames == Frame)
+    {
+        pti->pCreateHookFrames = Frame->Next;
+        return;
+    }
+    if (!pti->pCreateHookFrames)
+    {
+        ERR("The creation hook frame %p is not in the chain\n", Frame);
+        return;
+    }
+    ERR("The creation hook frame %p is not on top of the chain\n", Frame);
+    pti->pCreateHookFrames = Frame->Next;
+}
+
+#define CREATE_HOOK_NAME_MAX_CHARS 65535
+
+/* The longest string that a hook can leave in the creation data and that the hooks after it still get (Windows 10, measured: a class name
+   or window name of 70000 characters reaches the next hook whole, wide or converted). The bound only keeps one hook from asking for
+   an unbounded block of the kernel */
+#define CREATE_HOOK_CAPTURE_MAX_CHARS 0x400000
+
+/* A string that a hook left in the creation data (a pointer of the process, in the form Ansi when SrcAnsi, else wide), captured ONCE
+   into a block of the kernel as wide characters: at most MaxChars characters and a terminator, read inside SEH one character at a
+   time up to the end of user space, so that nothing about the string is read twice. FALSE: the pointer faults, the string has no
+   terminator within the bound, or there is no memory (nothing is left allocated). *pcb is the length in bytes, without the terminator */
+static BOOL
+IntHookStringCapture(_In_ const VOID * Src, _In_ BOOL SrcAnsi, _In_ ULONG MaxChars, _Out_ PWCHAR *ppBuf, _Out_ PULONG pcb)
+{
+    PVOID volatile Tmp = NULL;   /* freed after an exception of the read: kept in memory */
+    PWCHAR Wide = NULL;
+    ULONG cch = 0, cbWide = 0, Cap = 0;
+    BOOL Ok = FALSE;
+    SIZE_T cbChar = SrcAnsi ? sizeof(CHAR) : sizeof(WCHAR);
+
+    *ppBuf = NULL;
+    *pcb = 0;
+    if (MaxChars > CREATE_HOOK_CAPTURE_MAX_CHARS)
+        MaxChars = CREATE_HOOK_CAPTURE_MAX_CHARS;
+
+    _SEH2_TRY
+    {
+        UINT_PTR Addr = (UINT_PTR)Src;
+
+        for (;;)
+        {
+            if (cch >= Cap)
+            {
+                /* the capture grows with the string (a copy of the part read so far, never a second read of the caller's memory) */
+                ULONG NewCap = Cap ? Cap * 2 : 256;
+                PVOID New;
+
+                if (NewCap > MaxChars + 1)
+                    NewCap = MaxChars + 1;
+                if (cch >= NewCap)
+                    ExRaiseAccessViolation();
+                New = ExAllocatePoolWithTag(PagedPool, (SIZE_T)NewCap * cbChar, TAG_HOOK);
+                if (!New)
+                    ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+                if (Tmp)
+                {
+                    RtlCopyMemory(New, Tmp, (SIZE_T)cch * cbChar);
+                    ExFreePoolWithTag(Tmp, TAG_HOOK);
+                }
+                Tmp = New;
+                Cap = NewCap;
+            }
+            if (Addr + cbChar < Addr || Addr + cbChar > (UINT_PTR)MmUserProbeAddress)
+                ExRaiseAccessViolation();
+            if (SrcAnsi)
+            {
+                UCHAR ch = *(volatile UCHAR *)Addr;
+                ((PUCHAR)Tmp)[cch] = ch;
+                if (!ch) break;
+            }
+            else
+            {
+                WCHAR ch = *(volatile WCHAR *)Addr;
+                ((PWCHAR)Tmp)[cch] = ch;
+                if (!ch) break;
+            }
+            cch++;
+            Addr += cbChar;
+            if (cch > MaxChars)
+                ExRaiseAccessViolation();
+        }
+        Ok = TRUE;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Ok = FALSE;
+    }
+    _SEH2_END;
+
+    if (Ok)
+    {
+        if (SrcAnsi)
+        {
+            RtlMultiByteToUnicodeSize(&cbWide, Tmp, cch);
+            Wide = ExAllocatePoolWithTag(PagedPool, (SIZE_T)cbWide + sizeof(WCHAR), TAG_HOOK);
+            if (Wide)
+            {
+                ULONG cbDone = 0;
+
+                RtlMultiByteToUnicodeN(Wide, cbWide, &cbDone, Tmp, cch);
+                cbWide = cbDone;
+                Wide[cbWide / sizeof(WCHAR)] = UNICODE_NULL;
+            }
+        }
+        else
+        {
+            cbWide = cch * sizeof(WCHAR);
+            Wide = Tmp;
+            Tmp = NULL;
+        }
+    }
+    if (Tmp)
+        ExFreePoolWithTag(Tmp, TAG_HOOK);
+    if (!Wide)
+        return FALSE;
+    *ppBuf = Wide;
+    *pcb = cbWide;
+    return TRUE;
+}
+
+/* A hook after the first of a creation message is called only when what the hook before it left in the creation data can be read (Windows 10,
+   measured: a class name or window name pointer that faults, left by the first hook, ends the chain: the next hook is not called, the
+   window is not changed). The first hook of the frame gets the kernel's own copy and is always called. Each pointer is read once, inside
+   SEH, into a block that is dropped at once (IntHookStringCapture). FALSE: do not call the hook */
+BOOL
+FASTCALL
+IntCreateHookDataReadable(_In_ INT HookId, _In_ HWND hwnd, _In_opt_ const VOID * InClass, _In_opt_ const VOID * InName)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PCREATEHOOKFRAME Frame;
+    PWCHAR Cap;
+    ULONG cb;
+
+    for (Frame = pti->pCreateHookFrames; Frame; Frame = Frame->Next)
+        if (Frame->hwnd == hwnd && Frame->HookId == HookId)
+            break;
+    if (!Frame)
+        return TRUE;
+    if (!Frame->Called)
+    {
+        Frame->Called = TRUE;
+        return TRUE;
+    }
+    if (InClass && !IS_ATOM(InClass))
+    {
+        if (!IntHookStringCapture(InClass, Frame->CurAnsi, CREATE_HOOK_CAPTURE_MAX_CHARS, &Cap, &cb))
+            return FALSE;
+        ExFreePoolWithTag(Cap, TAG_HOOK);
+    }
+    if (InName)
+    {
+        if (!IntHookStringCapture(InName, Frame->CurAnsi, CREATE_HOOK_CAPTURE_MAX_CHARS, &Cap, &cb))
+            return FALSE;
+        ExFreePoolWithTag(Cap, TAG_HOOK);
+    }
+    return TRUE;
+}
+
+/* The class name and window name for the hook of the form Ansi that is called for the window hwnd with the creation data of the
+   kind HookId: TRUE and two blocks (either can be NULL: an atom, or no name) when the form differs from the one of the strings the
+   hook before it left (the caller puts them into its copy and frees them), FALSE when what is in the data is right as it is.
+   InClass and InName are what the hook before left in its copy of the creation data (Windows 10, measured: the next hook gets what the
+   hook before it left, a pointer it swapped in or the text it changed in place, in the form of its own SetWindowsHookEx call). They are
+   pointers of the process: each is captured once (IntHookStringCapture) and the hook gets its own block made from the capture. A
+   pointer that faults, a string without a terminator within the bounds of a class name (65535 bytes) or a window name (65535
+   characters), or no memory for the capture: that string is made from the kernel's own copy of the creation data instead */
+BOOL
+FASTCALL
+IntCreateHookOwnStrings(
+    _In_ INT HookId,
+    _In_ HWND hwnd,
+    _In_ BOOL Ansi,
+    _In_opt_ const VOID * InClass,
+    _In_opt_ const VOID * InName,
+    _Out_ PVOID *ppClass,
+    _Out_ PVOID *ppName,
+    _Out_ PBOOL pbFailed)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PCREATEHOOKFRAME Frame;
+    PVOID pszClass = NULL, pszName = NULL;
+    PWCHAR Cap = NULL;
+    ULONG cbCap = 0;
+
+    *ppClass = NULL;
+    *ppName = NULL;
+    *pbFailed = FALSE;
+    for (Frame = pti->pCreateHookFrames; Frame; Frame = Frame->Next)
+        if (Frame->hwnd == hwnd && Frame->HookId == HookId)
+            break;
+    if (!Frame || Frame->CurAnsi == (Ansi != FALSE))
+        return FALSE;
+
+    /* The class name: an atom or no name stays as it is in the copy */
+    if (InClass && !IS_ATOM(InClass))
+    {
+        if (IntHookStringCapture(InClass, Frame->CurAnsi, CREATE_HOOK_CAPTURE_MAX_CHARS, &Cap, &cbCap))
+        {
+            BOOL Made = IntHookStringMake(Cap, cbCap, Ansi, &pszClass);
+
+            ExFreePoolWithTag(Cap, TAG_HOOK);
+            if (!Made)
+            {
+                *pbFailed = TRUE;
+                return FALSE;
+            }
+        }
+        else if (Frame->Class && !IS_ATOM(Frame->Class->Buffer) && Frame->Class->Length)
+        {
+            ULONG cbClass = Frame->Class->Length & ~(ULONG)(sizeof(WCHAR) - 1);
+
+            if (!IntHookStringMake(Frame->Class->Buffer, cbClass, Ansi, &pszClass))
+            {
+                *pbFailed = TRUE;
+                return FALSE;
+            }
+        }
+    }
+    if (InName)
+    {
+        if (IntHookStringCapture(InName, Frame->CurAnsi, CREATE_HOOK_CAPTURE_MAX_CHARS, &Cap, &cbCap))
+        {
+            BOOL Made = IntHookStringMake(Cap, cbCap, Ansi, &pszName);
+
+            ExFreePoolWithTag(Cap, TAG_HOOK);
+            if (!Made)
+            {
+                if (pszClass)
+                    IntHookStringFree(pszClass);
+                *pbFailed = TRUE;
+                return FALSE;
+            }
+        }
+        else if (Frame->Name && Frame->Name->Length)
+        {
+            ULONG cbName = Frame->Name->Length & ~(ULONG)(sizeof(WCHAR) - 1);
+
+            if (cbName >= MAXULONG - sizeof(UNICODE_NULL) || !IntHookStringMake(Frame->Name->Buffer, cbName, Ansi, &pszName))
+            {
+                if (pszClass)
+                    IntHookStringFree(pszClass);
+                *pbFailed = TRUE;
+                return FALSE;
+            }
+        }
+    }
+    Frame->CurAnsi = (Ansi != FALSE);
+    *ppClass = pszClass;
+    *ppName = pszName;
+    return TRUE;
+}
+
+/* After the hooks of a creation message: a window name that the first hook changed in place, in the text it was given, is the window's
+   (Windows 10, measured: WH_CBT and WH_CALLWNDPROC hooks of the wide form, the wide creator; WH_CALLWNDPROCRET and the ANSI form do not
+   change the window. A name of the ANSI creator is not measured and stays as it was). The block is the one the first hook was given
+   (pszName, still held by the caller): its text is read once, inside SEH, up to the length of the name the window has, and only the
+   window's own name takes it (never longer than it was; a terminator inside it ends the name). Nothing else is written: the name that the
+   creator passed in (Frame->Name, a capture of the caller, or a constant of the system for the windows that win32k makes itself) is only read.
+   Only the creation of the window: the window that gets a WM_CREATE/WM_NCCREATE sent by a program later is not renamed */
+PVOID
+FASTCALL
+IntCreateHookNameBack(
+    _In_ PWND Window,
+    _In_ PCREATEHOOKFRAME Frame,
+    _In_opt_ PVOID pszName,
+    _Out_opt_ PLARGE_STRING pEdited)
+{
+    ULONG cbName, cch, i;
+    PWCHAR Cap;
+    PVOID Block = NULL;
+    BOOL Ok = FALSE;
+
+    if (!pszName || Frame->PrimaryAnsi || !Frame->Name ||
+        (Window->state & (WNDS_ANSICREATOR | WNDS_DESTROYED)) ||
+        (Window->state2 & WNDS2_WMCREATEMSGPROCESSED))
+        return NULL;
+    cbName = Frame->Name->Length & ~(ULONG)(sizeof(WCHAR) - 1);
+    if (!cbName || cbName > CREATE_HOOK_NAME_MAX_CHARS * sizeof(WCHAR) ||
+        !Window->strName.Buffer || Window->strName.Length != cbName ||
+        Window->strName.MaximumLength < cbName + sizeof(WCHAR))
+        return NULL;
+    Cap = ExAllocatePoolWithTag(PagedPool, cbName + sizeof(WCHAR), TAG_HOOK);
+    if (!Cap)
+        return NULL;
+
+    _SEH2_TRY
+    {
+        UINT_PTR Addr = (UINT_PTR)pszName;
+
+        if (Addr + cbName < Addr || Addr + cbName > (UINT_PTR)MmUserProbeAddress)
+            ExRaiseAccessViolation();
+        for (i = 0; i < cbName / sizeof(WCHAR); i++)
+            Cap[i] = ((volatile WCHAR *)Addr)[i];
+        Ok = TRUE;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Ok = FALSE;
+    }
+    _SEH2_END;
+
+    if (Ok)
+    {
+        for (cch = 0; cch < cbName / sizeof(WCHAR) && Cap[cch]; cch++)
+            ;
+        if (cch * sizeof(WCHAR) != Window->strName.Length ||
+            RtlCompareMemory(Cap, Window->strName.Buffer, cch * sizeof(WCHAR)) != cch * sizeof(WCHAR))
+        {
+            RtlCopyMemory(Window->strName.Buffer, Cap, cch * sizeof(WCHAR));
+            Window->strName.Buffer[cch] = UNICODE_NULL;   /* the buffer of the window has room for the terminator (checked above) */
+            Window->strName.Length = (USHORT)(cch * sizeof(WCHAR));
+            if (pEdited)
+            {
+                /* The messages that follow in the creation (WM_NCCREATE sets the text of the window from the name of the creation data)
+                   get the name the window has: a block of this call, which the caller holds and frees, never the caller's string */
+                Cap[cch] = UNICODE_NULL;
+                pEdited->Length = cch * sizeof(WCHAR);
+                pEdited->MaximumLength = (cch + 1) * sizeof(WCHAR);
+                pEdited->bAnsi = FALSE;
+                pEdited->Buffer = Cap;
+                Block = Cap;
+                Cap = NULL;
+            }
+        }
+    }
+    if (Cap)
+        ExFreePoolWithTag(Cap, TAG_HOOK);
+    return Block;
+}
+
+/* A hook that is calling CallNextHookEx hands the strings it has on: they are in ITS form, whatever the hook before it did and however
+   many times it calls the next one. The creation frame (the innermost of this kind of hook) takes that form */
+VOID
+FASTCALL
+IntCreateHookFrameNoteForm(_In_ INT HookId, _In_ BOOL Ansi)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PCREATEHOOKFRAME Frame;
+
+    for (Frame = pti->pCreateHookFrames; Frame; Frame = Frame->Next)
+    {
+        if (Frame->HookId == HookId)
+        {
+            Frame->CurAnsi = (Ansi != FALSE);
+            return;
+        }
+    }
 }
 
 static BOOL
@@ -1369,61 +1816,14 @@ IntMsgCreateStructHook(
         if (ClassName->Length)
         {
             /* An even number of bytes, 32 bit sizes, a block that is zeroed first: the class name ends with a
-               terminator, and the converter never sees an odd length (that stops a checked kernel) */
-            PWCHAR ClassBuffer = ClassName->Buffer;
+               terminator, and the converter never sees an odd length (that stops a checked kernel). The copy is
+               a block of the calling process (charged to it), not of the global USER heap that every process
+               shares; the source is the kernel's own copy of the name, the destination the process's memory: a
+               fault while copying, or a block that cannot be had, is a failure of the call */
             ULONG cbClass = ClassName->Length & ~(ULONG)(sizeof(WCHAR) - 1);
 
-            BOOL ClassCopied = FALSE;
-
-            /* As for the window name: the copy is a block of the calling process (charged to it), not of the global
-               USER heap that every process shares. The class name is user memory of the caller and the block is the
-               process's own: a fault while copying is a failure of the call. A block that cannot be had is a failure
-               of the call too */
-            if (bAnsi)
-            {
-                ULONG cbAnsi = 0;
-                ULONG cbWritten = 0;
-
-                RtlUnicodeToMultiByteSize(&cbAnsi, ClassBuffer, cbClass);
-                pszClass = IntHookStringAlloc((SIZE_T)cbAnsi + sizeof(CHAR));
-                if (!pszClass)
-                {
-                    ERR("IntHookStringAlloc() failed!\n");
-                    return FALSE;
-                }
-                _SEH2_TRY
-                {
-                    RtlUnicodeToMultiByteN((PCHAR)pszClass, cbAnsi, &cbWritten, ClassBuffer, cbClass);
-                    ClassCopied = TRUE;
-                }
-                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-                {
-                }
-                _SEH2_END;
-            }
-            else
-            {
-                pszClass = IntHookStringAlloc((SIZE_T)cbClass + sizeof(UNICODE_NULL));
-                if (!pszClass)
-                {
-                    ERR("IntHookStringAlloc() failed!\n");
-                    return FALSE;
-                }
-                _SEH2_TRY
-                {
-                    RtlCopyMemory(pszClass, ClassBuffer, cbClass);
-                    ClassCopied = TRUE;
-                }
-                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-                {
-                }
-                _SEH2_END;
-            }
-            if (!ClassCopied)
-            {
-                IntHookStringFree(pszClass);
+            if (!IntHookStringMake(ClassName->Buffer, cbClass, bAnsi, &pszClass))
                 return FALSE;
-            }
             *ppszClass = pszClass;
             pCsw->lpszClass = pszClass;
         }
@@ -1443,59 +1843,13 @@ IntMsgCreateStructHook(
            are 32 bit: the name is a LARGE_STRING. Nothing bounds the name but the memory of the process: the copy is not
            put into the global USER heap (4 MB, shared by every process, with the handle table) but into a block of the
            calling process, charged to it. A block that cannot be had is a failure of the call: no hook is called */
-        PWCHAR Buffer = WindowName->Buffer;
         ULONG cbName = WindowName->Length & ~(ULONG)(sizeof(WCHAR) - 1);
-        BOOL Copied = FALSE;
 
         if (cbName >= MAXULONG - sizeof(UNICODE_NULL))
             return FALSE;
 
-        if (bAnsi)
-        {
-            ULONG cbAnsi = 0;
-            ULONG cbWritten = 0;
-
-            RtlUnicodeToMultiByteSize(&cbAnsi, Buffer, cbName);
-            pszName = IntHookStringAlloc((SIZE_T)cbAnsi + sizeof(CHAR));
-            if (!pszName)
-            {
-               ERR("IntHookStringAlloc() failed!\n");
-               return FALSE;
-            }
-            /* the block is zeroed by the system; the process can change or free its own memory: a fault is a failure */
-            _SEH2_TRY
-            {
-                RtlUnicodeToMultiByteN((PCHAR)pszName, cbAnsi, &cbWritten, Buffer, cbName);
-                Copied = TRUE;
-            }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-            {
-            }
-            _SEH2_END;
-        }
-        else
-        {
-            pszName = IntHookStringAlloc((SIZE_T)cbName + sizeof(UNICODE_NULL));
-            if (!pszName)
-            {
-               ERR("IntHookStringAlloc() failed!\n");
-               return FALSE;
-            }
-            _SEH2_TRY
-            {
-                RtlCopyMemory(pszName, Buffer, cbName);
-                Copied = TRUE;
-            }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-            {
-            }
-            _SEH2_END;
-        }
-        if (!Copied)
-        {
-            IntHookStringFree(pszName);
+        if (!IntHookStringMake(WindowName->Buffer, cbName, bAnsi, &pszName))
             return FALSE;
-        }
         *ppszName = pszName;
         pCsw->lpszName = pszName;
     }
@@ -1526,6 +1880,8 @@ IntCallWndProc( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam )
     CWPSTRUCT CWP;
     PVOID pszClass = NULL, pszName = NULL;
     CREATESTRUCTW Csw;
+    CREATEHOOKFRAME Frame;
+    BOOL bFrame = FALSE;
     USER_HELD_POOL_ENTRY HeldClass, HeldName;
 
     //// Check for a hook to eliminate overhead. ////
@@ -1544,6 +1900,8 @@ IntCallWndProc( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam )
             if (pszClass) IntHookStringFree(pszClass);
             return;
         }
+        IntCreateHookFrameEnter(&Frame, Window, WH_CALLWNDPROC, (CREATESTRUCTW *)lParam);
+        bFrame = TRUE;
         lParam = (LPARAM)&Csw;
     }
 
@@ -1556,6 +1914,11 @@ IntCallWndProc( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam )
     if (pszName)  UserHoldPoolCo(pszName, USER_HELD_HOOK_STRING, &HeldName);
     co_HOOK_CallHooks( WH_CALLWNDPROC, HC_ACTION, SameThread, (LPARAM)&CWP );
 
+    if (bFrame)
+    {
+        IntCreateHookNameBack(Window, &Frame, pszName, NULL);
+        IntCreateHookFrameLeave(&Frame);
+    }
     if (pszName)  UserFreePoolCo(&HeldName);
     if (pszClass) UserFreePoolCo(&HeldClass);
 }
@@ -1567,6 +1930,8 @@ IntCallWndProcRet( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPara
     CWPRETSTRUCT CWPR;
     PVOID pszClass = NULL, pszName = NULL;
     CREATESTRUCTW Csw;
+    CREATEHOOKFRAME Frame;
+    BOOL bFrame = FALSE;
     USER_HELD_POOL_ENTRY HeldClass, HeldName;
 
     if ( !ISITHOOKED(WH_CALLWNDPROCRET) && !(Window->head.rpdesk->pDeskInfo->fsHooks & HOOKID_TO_FLAG(WH_CALLWNDPROCRET)) )
@@ -1582,6 +1947,8 @@ IntCallWndProcRet( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPara
             if (pszClass) IntHookStringFree(pszClass);
             return;
         }
+        IntCreateHookFrameEnter(&Frame, Window, WH_CALLWNDPROCRET, (CREATESTRUCTW *)lParam);
+        bFrame = TRUE;
         lParam = (LPARAM)&Csw;
     }
 
@@ -1595,6 +1962,7 @@ IntCallWndProcRet( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPara
     if (pszName)  UserHoldPoolCo(pszName, USER_HELD_HOOK_STRING, &HeldName);
     co_HOOK_CallHooks( WH_CALLWNDPROCRET, HC_ACTION, SameThread, (LPARAM)&CWPR );
 
+    if (bFrame) IntCreateHookFrameLeave(&Frame);
     if (pszName)  UserFreePoolCo(&HeldName);
     if (pszClass) UserFreePoolCo(&HeldClass);
 }
@@ -4938,6 +5306,9 @@ NtUserMessageCall( HWND hWnd,
             Hook = pti->sphkCurrent;
 
             if (!Hook) break;
+
+            /* The hook passes on the strings of a creation message in its own form, as when it calls CallNextHookEx */
+            IntCreateHookFrameNoteForm(Hook->HookId, Hook->Ansi);
 
             /* SECURITY (ASTRA-hook-nexthook-uaf): derive the next hook with
              * IntGetNextHookToCall() -- the live chain if Hook is still linked,

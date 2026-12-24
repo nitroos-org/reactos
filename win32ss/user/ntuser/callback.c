@@ -940,6 +940,8 @@ co_IntCallHookProcEx(INT HookId,
    CWPSTRUCT* pCWP = NULL;
    CWPRETSTRUCT* pCWPR = NULL;
    PDEBUGHOOKINFO pDebug = NULL;
+   USER_HELD_POOL_ENTRY HeldOwnClass, HeldOwnName;
+   BOOL bOwnHeldClass = FALSE, bOwnHeldName = FALSE;
 
    ASSERT(Proc);
    /* Do not allow the desktop thread to do callback to user mode */
@@ -1227,6 +1229,58 @@ co_IntCallHookProcEx(INT HookId,
       }
    }
 
+   /* The creation data of the hooks that follow the first: the class name and window name in the form of THIS hook, made from what the
+      hook before it left (a pointer it swapped in, the text it changed in place), captured once */
+   {
+      LPCREATESTRUCTW pCsOut = NULL;
+      HWND hwndCreate = NULL;
+
+      if (HookId == WH_CBT && Code == HCBT_CREATEWND && CbtCreatewndExtra)
+      {
+         pCsOut = &CbtCreatewndExtra->Cs;
+         hwndCreate = (HWND)wParam;
+      }
+      else if (HookId == WH_CALLWNDPROC && (pCWP->message == WM_CREATE || pCWP->message == WM_NCCREATE) && lParamSize)
+      {
+         pCsOut = (LPCREATESTRUCTW)&((PCWP_Struct)Common)->Extra;
+         hwndCreate = pCWP->hwnd;
+      }
+      else if (HookId == WH_CALLWNDPROCRET && (pCWPR->message == WM_CREATE || pCWPR->message == WM_NCCREATE) && lParamSize)
+      {
+         pCsOut = (LPCREATESTRUCTW)&((PCWPR_Struct)Common)->Extra;
+         hwndCreate = pCWPR->hwnd;
+      }
+      if (pCsOut)
+      {
+         PVOID pOwnClass, pOwnName;
+         BOOL bOwnFailed;
+
+         if (!IntCreateHookDataReadable(HookId, hwndCreate, pCsOut->lpszClass, pCsOut->lpszName))
+         {
+            /* what the hook before left in the data cannot be read: this hook is not called */
+            Result = 0;
+            goto Fault_Exit;
+         }
+         if (IntCreateHookOwnStrings(HookId, hwndCreate, Ansi, pCsOut->lpszClass, pCsOut->lpszName, &pOwnClass, &pOwnName, &bOwnFailed))
+         {
+            /* an atom or no name stays as it is in the copy */
+            if (pOwnClass) pCsOut->lpszClass = pOwnClass;
+            if (pOwnName) pCsOut->lpszName = pOwnName;
+            if (pOwnClass) UserHoldPoolCo(pOwnClass, USER_HELD_HOOK_STRING, &HeldOwnClass);
+            if (pOwnName) UserHoldPoolCo(pOwnName, USER_HELD_HOOK_STRING, &HeldOwnName);
+            bOwnHeldClass = pOwnClass != NULL;
+            bOwnHeldName = pOwnName != NULL;
+         }
+         else if (bOwnFailed)
+         {
+            /* The copy for this hook cannot be made (no memory in the process): the hook gets the strings as the hook before it got them
+               (what the hooks did before there was one copy per hook), and the chain goes on. The window and the hooks that follow
+               are not affected: each of them asks for its own copy again */
+            TRACE("No copy of the creation strings for hook %d\n", HookId);
+         }
+      }
+   }
+
    ResultPointer = NULL;
    ResultLength = ArgumentLength;
 
@@ -1239,6 +1293,9 @@ co_IntCallHookProcEx(INT HookId,
                                &ResultLength);
 
    UserEnterCo();
+
+   if (bOwnHeldName) UserFreePoolCo(&HeldOwnName);
+   if (bOwnHeldClass) UserFreePoolCo(&HeldOwnClass);
 
    if (!NT_SUCCESS(Status))
    {

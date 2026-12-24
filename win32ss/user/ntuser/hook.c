@@ -2453,6 +2453,10 @@ NtUserCallNextHookEx( int Code,
     if (!HookObj)
        goto Exit; // Return 0
 
+    /* A creation hook passes on the class name and window name in its own form (the frame of the creation that is running) */
+    if (HookObj->HookId == WH_CBT || HookObj->HookId == WH_CALLWNDPROC || HookObj->HookId == WH_CALLWNDPROCRET)
+       IntCreateHookFrameNoteForm(HookObj->HookId, HookObj->Ansi);
+
     /* SECURITY (ASTRA-hook-nexthook-uaf): HookObj is the hook whose proc is
      * calling us. The dispatching frame (co_HOOK_CallHooks for the first hook,
      * or an outer NtUserCallNextHookEx for a later one) holds a reference on

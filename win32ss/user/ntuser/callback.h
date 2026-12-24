@@ -103,6 +103,27 @@ VOID FASTCALL co_IntDeliverUserAPC(VOID);
 VOID FASTCALL co_IntSetupOBM(VOID);
 BOOL FASTCALL IntMsgCreateStructW(PWND,CREATESTRUCTW*,CREATESTRUCTW*,PVOID*,PVOID*);
 
+/* The creation data that a thread passes to its WH_CBT, WH_CALLWNDPROC and WH_CALLWNDPROCRET hooks: the kernel's own class name and window name,
+   kept while the hooks run so that each hook of the chain gets them in the form of its own SetWindowsHookEx call */
+typedef struct _CREATEHOOKFRAME
+{
+    struct _CREATEHOOKFRAME *Next;
+    HWND hwnd;
+    INT HookId;
+    PUNICODE_STRING Class;
+    PLARGE_STRING Name;
+    BOOL PrimaryAnsi;
+    BOOL Called;    /* a hook of the chain has been given the data of this frame */
+    BOOL CurAnsi;   /* the form of the strings the last hook left in the data: that of the hook before the one that is called next */
+} CREATEHOOKFRAME, *PCREATEHOOKFRAME;
+
+VOID FASTCALL IntCreateHookFrameEnter(_Out_ PCREATEHOOKFRAME Frame, _In_ PWND Window, _In_ INT HookId, _In_ CREATESTRUCTW *Cs);
+VOID FASTCALL IntCreateHookFrameLeave(_In_ PCREATEHOOKFRAME Frame);
+BOOL FASTCALL IntCreateHookOwnStrings(_In_ INT HookId, _In_ HWND hwnd, _In_ BOOL Ansi, _In_opt_ const VOID * InClass, _In_opt_ const VOID * InName, _Out_ PVOID *ppClass, _Out_ PVOID *ppName, _Out_ PBOOL pbFailed);
+BOOL FASTCALL IntCreateHookDataReadable(_In_ INT HookId, _In_ HWND hwnd, _In_opt_ const VOID * InClass, _In_opt_ const VOID * InName);
+VOID FASTCALL IntCreateHookFrameNoteForm(_In_ INT HookId, _In_ BOOL Ansi);
+PVOID FASTCALL IntCreateHookNameBack(_In_ PWND Window, _In_ PCREATEHOOKFRAME Frame, _In_opt_ PVOID pszName, _Out_opt_ PLARGE_STRING pEdited);
+
 DWORD
 APIENTRY
 co_IntImmProcessKey(HWND hWnd, HKL hKL, UINT vKey, LPARAM lParam, DWORD dwHotKeyID);
