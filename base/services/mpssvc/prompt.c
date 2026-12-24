@@ -17,6 +17,9 @@
  * token: WTSQueryUserToken when it returns a real user token, otherwise the token of the shell (explorer.exe) of
  * that session. Nothing here assumes session 0: when the interactive desktop moves to session 1 the listener's
  * session id is 1, the shell is looked up there, and the dialog appears on that desktop (winsta0\default).
+ * Each question has a dialog and a worker thread of its own: a second program is asked while the first question is
+ * still open, as on Windows (one question per program, at most PROMPT_MAX_OPEN at the same time, PROMPT_MIN_GAP_MS
+ * between two new dialogs).
  * When the program is asked, mpssvc first writes two inbound block rules for it (TCP and UDP, program = the
  * listener's path, the profiles asked), as Windows does: while the question is open the program is blocked by its own
  * rules, also after it has stopped listening, and it is not asked again. The dialog only returns an answer (its exit
@@ -72,7 +75,11 @@
 
 #define PROMPT_POLL_MS       1000
 #define PROMPT_RETRY_MS      5000      /* no shell to show the dialog on yet */
-#define PROMPT_MIN_GAP_MS    2000      /* between two dialogs */
+#define PROMPT_MIN_GAP_MS    2000      /* between two new dialogs */
+/* Questions open at the same time, each about another program. Windows had five on screen at once with no sign of a
+   limit; each question is a process and a few windows on the user's desktop, so a flood of listeners stops at this
+   many (the others stay blocked by the default inbound action and are asked when a question ends) */
+#define PROMPT_MAX_OPEN      8
 #define PROMPT_MAX_MISSES    3         /* questions in a row without an answer before a program is no longer asked */
 /* The dialog's exit codes (fwalert.c has the same values). The marker has the customer bit (0x20000000) of an NTSTATUS
    set, so no status the system ends a process with, no Win32 error code and no STILL_ACTIVE can be taken for an answer */
@@ -97,7 +104,12 @@ typedef struct _REQ
     ULONG Preselect;    /* checkboxes that start checked */
     NITROFW_LISTENER Key;   /* the endpoint that caused it (forgotten again if the question could not be asked) */
     PWSTR Ids[2];       /* the ids of the question's own rules (TCP, UDP), NULL if none could be made */
+    ULONG Slot;         /* its entry in g_Open */
 } REQ;
+
+/* An open question: Req is set while its worker runs (under g_Lock), Thread until PromptPoll or PromptStop closes it.
+   The slot is free again only when both are NULL */
+typedef struct { HANDLE Thread; REQ *Req; } OPENQ;
 
 static CRITICAL_SECTION g_Lock;         /* made once per load of the DLL, never deleted: a worker can outlive PromptStop */
 static BOOL g_LockMade;
@@ -108,9 +120,8 @@ static HANDLED g_Handled[MAX_HANDLED];
 static ULONG g_HandledNext;
 static MISSES g_Misses[MAX_MISSES];
 static ULONG g_NMisses, g_MissesRing;
-static HANDLE g_hStop, g_hWorker;
-static volatile LONG g_Busy;
-static REQ *g_Open;                     /* the open question (its rules are its own until it ends), under g_Lock */
+static HANDLE g_hStop;
+static OPENQ g_Open[PROMPT_MAX_OPEN];   /* the open questions (their rules are their own until they end) */
 static ULONGLONG g_RulesSig;            /* signature of the rules other than the open questions' own */
 static BOOL g_HaveSig;
 static DWORD g_NextTry, g_LastDialog;   /* GetTickCount values; 0 = unset */
@@ -205,19 +216,20 @@ VOID PromptInit(HANDLE hStop)
 
 VOID PromptStop(VOID)
 {
+    HANDLE hs[PROMPT_MAX_OPEN]; ULONG i, n = 0;
     if (!g_Init) return;
-    if (g_hWorker)
+    for (i = 0; i < PROMPT_MAX_OPEN; i++)
+        if (g_Open[i].Thread) hs[n++] = g_Open[i].Thread;
+    /* g_hStop is set by the caller: the workers' waits return */
+    if (n && WaitForMultipleObjects(n, hs, TRUE, 5000) >= WAIT_OBJECT_0 + n)
     {
-        /* g_hStop is set by the caller: the worker's waits return */
-        if (WaitForSingleObject(g_hWorker, 5000) != WAIT_OBJECT_0)
-        {
-            /* still running (held up before its wait): svchost unloads this DLL on stop, so keep it loaded for the
-               life of the process; the worker ends with g_Lock, which is never deleted */
-            HMODULE self;
-            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR)&g_Lock, &self);
-        }
-        CloseHandle(g_hWorker); g_hWorker = NULL;
+        /* one still runs (held up before its wait): svchost unloads this DLL on stop, so keep it loaded for the life
+           of the process; the worker ends with g_Lock, which is never deleted, and keeps its slot until then */
+        HMODULE self;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR)&g_Lock, &self);
     }
+    for (i = 0; i < PROMPT_MAX_OPEN; i++)
+        if (g_Open[i].Thread) { CloseHandle(g_Open[i].Thread); g_Open[i].Thread = NULL; }
     g_Init = FALSE;
 }
 
@@ -634,10 +646,12 @@ static BOOL AnyRuleCovers(const FW_RULESET *rs, PCWSTR path, ULONG proto, ULONG 
 /* a rule an open question wrote for itself (it becomes an ordinary rule when the question ends with an answer) */
 static BOOL IsOwnRuleId(PCWSTR id)
 {
-    BOOL f = FALSE;
+    BOOL f = FALSE; ULONG i, k;
+    if (!id) return FALSE;
     EnterCriticalSection(&g_Lock);
-    if (id && g_Open)
-        f = (g_Open->Ids[0] && !_wcsicmp(g_Open->Ids[0], id)) || (g_Open->Ids[1] && !_wcsicmp(g_Open->Ids[1], id));
+    for (i = 0; i < PROMPT_MAX_OPEN && !f; i++)
+        for (k = 0; k < 2 && g_Open[i].Req && !f; k++)
+            f = g_Open[i].Req->Ids[k] && !_wcsicmp(g_Open[i].Req->Ids[k], id);
     LeaveCriticalSection(&g_Lock);
     return f;
 }
@@ -793,10 +807,10 @@ static DWORD WINAPI Worker(LPVOID param)
     ids[0] = ids[1] = NULL;
     if (FwNewId(&ids[0])) ids[0] = NULL;
     else if (FwNewId(&ids[1])) { FwFree(ids[0]); ids[0] = ids[1] = NULL; }
-    /* open before the note: a start of the service meanwhile (this worker outlived a stop) leaves the note alone */
+    /* the ids are the open question's before the note: a start of the service meanwhile (this worker outlived a
+       stop) leaves the note alone */
     EnterCriticalSection(&g_Lock);
     rq->Ids[0] = ids[0]; rq->Ids[1] = ids[1];
-    g_Open = rq;
     LeaveCriticalSection(&g_Lock);
     if (ids[0] && !OpenRulesNote(ids, TRUE))
     {
@@ -865,11 +879,10 @@ out:
     /* the rules (if any are left) are ordinary rules from here on: their note goes */
     if (rq->Ids[0]) OpenRulesNote(rq->Ids, FALSE);
     EnterCriticalSection(&g_Lock);
-    if (g_Open == rq) g_Open = NULL;
+    g_Open[rq->Slot].Req = NULL;    /* the slot is free once PromptPoll has closed the thread handle */
     LeaveCriticalSection(&g_Lock);
     FwFree(rq->Ids[0]); FwFree(rq->Ids[1]);
     HeapFree(GetProcessHeap(), 0, rq);
-    InterlockedExchange(&g_Busy, 0);
     return 0;
 }
 
@@ -878,10 +891,23 @@ out:
 VOID PromptPoll(VOID)
 {
     HANDLE h; NITROFW_STATUS st; DWORD ret; BYTE *buf; NITROFW_LISTENERS *hdr; NITROFW_LISTENER *l;
-    ULONG active, cand = 0, i, b; FW_RULESET rs; BOOL haveRules = FALSE;
+    ULONG active, cand = 0, i, b, slot = PROMPT_MAX_OPEN; FW_RULESET rs; BOOL haveRules = FALSE, started = FALSE;
     DWORD now = GetTickCount();
 
-    if (!g_Init || g_Busy || (g_NextTry && (LONG)(now - g_NextTry) < 0) || (g_LastDialog && now - g_LastDialog < PROMPT_MIN_GAP_MS)) return;
+    if (!g_Init) return;
+    /* the questions that have ended free their slots; with PROMPT_MAX_OPEN open nobody else is asked meanwhile (the
+       endpoints stay unhandled, so a listener that is still there is asked when a slot is free) */
+    for (i = PROMPT_MAX_OPEN; i-- > 0; )
+    {
+        BOOL ended;
+        EnterCriticalSection(&g_Lock);
+        ended = !g_Open[i].Req;
+        LeaveCriticalSection(&g_Lock);
+        if (!ended) continue;           /* also a worker that outlived PromptStop (its handle closed) keeps its slot */
+        if (g_Open[i].Thread) { CloseHandle(g_Open[i].Thread); g_Open[i].Thread = NULL; }
+        slot = i;
+    }
+    if (slot == PROMPT_MAX_OPEN || (g_NextTry && (LONG)(now - g_NextTry) < 0) || (g_LastDialog && now - g_LastDialog < PROMPT_MIN_GAP_MS)) return;
     h = CreateFileW(NITROFW_USER_PATH, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return;
     memset(&st, 0, sizeof(st));
@@ -902,7 +928,8 @@ VOID PromptPoll(VOID)
     if (!DeviceIoControl(h, IOCTL_NITROFW_GET_LISTENERS, NULL, 0, buf, sizeof(*hdr) + NITROFW_MAX_LISTENERS * sizeof(*l), &ret, NULL))
     { HeapFree(GetProcessHeap(), 0, buf); goto done; }
 
-    for (i = 0; i < hdr->Count && !g_Busy; i++)
+    /* one new question per pass: PROMPT_MIN_GAP_MS lies between two new dialogs */
+    for (i = 0; i < hdr->Count && !started; i++)
     {
         WCHAR path[MAX_PATH]; DWORD sess = 0; ULONG need = 0; REQ *rq;
         if (HandledHas(&l[i])) continue;
@@ -925,15 +952,24 @@ VOID PromptPoll(VOID)
         rq->Key = l[i]; rq->Session = sess; rq->Bits = need; rq->Preselect = active & FWP_ALL;
         for (b = 1; b <= 4; b <<= 1) if (need & b) SeenAdd(path, b);
         HandledAdd(&l[i]);
-        InterlockedExchange(&g_Busy, 1);
-        if (g_hWorker) { CloseHandle(g_hWorker); g_hWorker = NULL; }
-        g_hWorker = CreateThread(NULL, 0, Worker, rq, 0, NULL);
-        if (!g_hWorker)
+        rq->Slot = slot;
+        EnterCriticalSection(&g_Lock);
+        g_Open[slot].Req = rq;
+        LeaveCriticalSection(&g_Lock);
+        g_Open[slot].Thread = CreateThread(NULL, 0, Worker, rq, 0, NULL);
+        if (!g_Open[slot].Thread)
         {
+            EnterCriticalSection(&g_Lock);
+            g_Open[slot].Req = NULL;
+            LeaveCriticalSection(&g_Lock);
             for (b = 1; b <= 4; b <<= 1) if (need & b) SeenRemove(path, b);
             HandledRemove(&l[i]);
             HeapFree(GetProcessHeap(), 0, rq);
-            InterlockedExchange(&g_Busy, 0);
+        }
+        else
+        {
+            g_LastDialog = GetTickCount();
+            started = TRUE;
         }
     }
     if (haveRules) FwRuleSetFree(&rs);
