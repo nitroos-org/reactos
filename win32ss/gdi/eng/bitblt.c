@@ -59,6 +59,7 @@ BltMask(SURFOBJ* psoDest,
     LONGLONG cx, cy;
     BYTE *pjMskLine, *pjMskCurrent;
     BYTE fjMaskBit0, fjMaskBit;
+    BOOL bBrushMask = FALSE;
     /* Pattern brushes */
     SURFOBJ *psoPattern;
     ULONG PatternWidth = 0, PatternHeight = 0;
@@ -93,15 +94,35 @@ BltMask(SURFOBJ* psoDest,
 
     cx = (LONGLONG)prclDest->right - prclDest->left;
     cy = (LONGLONG)prclDest->bottom - prclDest->top;
-    if (cx <= 0 || cy <= 0 || pptlMask->x < 0 || pptlMask->y < 0 ||
-        (LONGLONG)pptlMask->x + cx > psoMask->sizlBitmap.cx ||
-        (LONGLONG)pptlMask->y + cy > psoMask->sizlBitmap.cy)
+    if (cx <= 0 || cy <= 0)
     {
         return FALSE;
     }
 
-    pjMskLine = (PBYTE)psoMask->pvScan0 + pptlMask->y * psoMask->lDelta + (pptlMask->x >> 3);
-    fjMaskBit0 = 0x80 >> (pptlMask->x & 0x07);
+    if (pptlMask == NULL)
+    {
+        /* The mask of a hatched brush: it repeats with the pattern of the brush, and a clear bit is a line of the hatch */
+        if (psoPattern == NULL ||
+            psoMask->sizlBitmap.cx != psoPattern->sizlBitmap.cx ||
+            psoMask->sizlBitmap.cy != psoPattern->sizlBitmap.cy)
+        {
+            return FALSE;
+        }
+        bBrushMask = TRUE;
+        pjMskLine = psoMask->pvScan0;
+        fjMaskBit0 = 0x80;
+    }
+    else
+    {
+        if (pptlMask->x < 0 || pptlMask->y < 0 ||
+            (LONGLONG)pptlMask->x + cx > psoMask->sizlBitmap.cx ||
+            (LONGLONG)pptlMask->y + cy > psoMask->sizlBitmap.cy)
+        {
+            return FALSE;
+        }
+        pjMskLine = (PBYTE)psoMask->pvScan0 + pptlMask->y * psoMask->lDelta + (pptlMask->x >> 3);
+        fjMaskBit0 = 0x80 >> (pptlMask->x & 0x07);
+    }
 
     fnDest_PutPixel = DibFunctionsForBitmapFormat[psoDest->iBitmapFormat].DIB_PutPixel;
     fnDest_GetPixel = DibFunctionsForBitmapFormat[psoDest->iBitmapFormat].DIB_GetPixel;
@@ -142,7 +163,15 @@ BltMask(SURFOBJ* psoDest,
 
         for (x = prclDest->left; x < prclDest->right; x++)
         {
-            Rop4 = (*pjMskCurrent & fjMaskBit) ? fgndRop : bkgndRop;
+            if (bBrushMask)
+            {
+                pjMskCurrent = (PBYTE)psoMask->pvScan0 + PatternY * psoMask->lDelta + (PatternX >> 3);
+                Rop4 = (*pjMskCurrent & (0x80 >> (PatternX & 7))) ? bkgndRop : fgndRop;
+            }
+            else
+            {
+                Rop4 = (*pjMskCurrent & fjMaskBit) ? fgndRop : bkgndRop;
+            }
 
             if(psoPattern)
             {
@@ -175,7 +204,8 @@ BltMask(SURFOBJ* psoDest,
             fjMaskBit = _rotr8(fjMaskBit, 1);
             pjMskCurrent += (fjMaskBit >> 7);
         }
-        pjMskLine += psoMask->lDelta;
+        if (!bBrushMask)
+            pjMskLine += psoMask->lDelta;
         if(psoPattern)
         {
             PatternY++;
