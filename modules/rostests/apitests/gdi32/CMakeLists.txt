@@ -6,6 +6,8 @@ list(APPEND SOURCE
     AddFontResource.c
     AddFontResourceEx.c
     ArcFullSweep.c
+    AngleArcPixels.c
+    AngleArcScaled.c
     ArcHugeBox.c
     BeginPath.c
     BezierExtremeCoords.c

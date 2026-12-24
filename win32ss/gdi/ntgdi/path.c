@@ -1195,8 +1195,9 @@ PATH_Arc(
         }
     }
 
-    /* In GM_COMPATIBLE, don't include bottom and right edges */
-    if (dc->pdcattr->iGraphicsMode == GM_COMPATIBLE)
+    /* In GM_COMPATIBLE, don't include bottom and right edges (the circle of AngleArc includes them: its box covers the
+       pixels from x-r to x+r on the device, whatever the mapping) */
+    if (dc->pdcattr->iGraphicsMode == GM_COMPATIBLE && !(dc->dclevel.flPath & DCPATH_ANGLEARC))
     {
         corners[1].x--;
         corners[1].y--;
@@ -3247,8 +3248,8 @@ PATH_ArcRot(
             angleEnd -= 2 * M_PI;
     }
 
-    /* In GM_COMPATIBLE, don't include bottom and right edges */
-    if (dc->pdcattr->iGraphicsMode == GM_COMPATIBLE)
+    /* In GM_COMPATIBLE, don't include bottom and right edges (but for the circle of AngleArc, see PATH_Arc) */
+    if (dc->pdcattr->iGraphicsMode == GM_COMPATIBLE && !(dc->dclevel.flPath & DCPATH_ANGLEARC))
     {
         r -= 1.0;
         b -= 1.0;
