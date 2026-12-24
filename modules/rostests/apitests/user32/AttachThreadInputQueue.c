@@ -131,7 +131,9 @@ static void run_queue_case(int mode)
         Sleep(500);
     }
 
-    ok(c.fired == 1, "the attach never ran (%ld)\n", c.fired);
+    /* The attach runs on the first call; a key that waited behind the one that was being hooked is not lost with the
+       queue (typed-ahead input goes to the queue the thread joins), and its hook call comes after it */
+    ok(c.fired >= 1 && c.fired <= (mode == MODE_KEY ? 2 : 1), "the attach ran %ld times\n", c.fired);
     ok(c.attached, "AttachThreadInput failed: %lu\n", GetLastError());
 
     /* the queue left behind must still be usable from both sides */

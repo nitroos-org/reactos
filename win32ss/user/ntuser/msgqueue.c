@@ -2721,6 +2721,233 @@ MsqDestroyHardwareMessage(PUSER_MESSAGE_QUEUE MessageQueue, PUSER_MESSAGE Messag
    MsqDestroyMessage(Message);
 }
 
+/* Takes a hardware message out of a queue for another one: the walks over the queue step over it (not one that
+   is held by a walk, which calls out with it: that one stays where it is) */
+static VOID
+MsqUnlinkHardwareMessage(PUSER_MESSAGE_QUEUE MessageQueue, PUSER_MESSAGE Message)
+{
+   PLIST_ENTRY Entry;
+
+   for (Entry = MessageQueue->HwWalkListHead.Flink;
+        Entry != &MessageQueue->HwWalkListHead;
+        Entry = Entry->Flink)
+   {
+      PMSQ_HW_WALK Walk = CONTAINING_RECORD(Entry, MSQ_HW_WALK, QueueLink);
+
+      if (Walk->pNext == &Message->ListEntry)
+         Walk->pNext = Message->ListEntry.Flink;
+   }
+   RemoveEntryList(&Message->ListEntry);
+}
+
+/* A hardware message of a thread that stays posted to another thread: the count and the wake bit that the thread it was
+   posted to holds for it go to the new one, which is woken. Every hardware message names a thread of its queue that is
+   alive (a thread that leaves a queue other threads keep hands its messages on: MsqRetargetHardwareMessagesOfThread), so
+   the pointer is never looked up. A thread that ends has nothing to count and nothing to wake (TIF_INCLEANUP) */
+static VOID
+MsqRetargetHardwareMessage(PUSER_MESSAGE Message, PTHREADINFO ptiNew)
+{
+   PTHREADINFO ptiOld = Message->pti;
+   DWORD Bits = Message->QS_Flags & ~QS_RAWINPUT;
+
+   if (ptiOld == ptiNew)
+      return;
+   if (ptiOld && !(ptiOld->TIF_flags & TIF_INCLEANUP) && ptiOld->pcti)
+      ClearMsgBitsMask(ptiOld, Bits);
+   Message->pti = ptiNew;
+   if (!(ptiNew->TIF_flags & TIF_INCLEANUP) && ptiNew->pcti)
+      MsqWakeQueue(ptiNew, Bits, TRUE);
+}
+
+/*
+ * The thread pti leaves the queue, which other threads keep (it attaches to another thread, or it ends while attached):
+ * what is queued for it goes to the thread that gets the keyboard and mouse input of the queue now, so that no
+ * message names a thread that is not on the queue (or not alive any more). A message with no thread left to take it is
+ * dropped.
+ */
+VOID FASTCALL
+MsqRetargetHardwareMessagesOfThread(_In_ PUSER_MESSAGE_QUEUE Queue, _In_ PTHREADINFO pti)
+{
+   PLIST_ENTRY Entry, Next;
+
+   for (Entry = Queue->HardwareMessagesListHead.Flink; Entry != &Queue->HardwareMessagesListHead; Entry = Next)
+   {
+      PUSER_MESSAGE Message = CONTAINING_RECORD(Entry, USER_MESSAGE, ListEntry);
+      PTHREADINFO ptiNew, ptiFirst, ptiSecond;
+
+      Next = Entry->Flink;
+      if (Message->pti != pti)
+         continue;
+      ptiFirst = (Message->QS_Flags & QS_KEY) ? Queue->ptiKeyboard : Queue->ptiMouse;
+      ptiSecond = (Message->QS_Flags & QS_KEY) ? Queue->ptiMouse : Queue->ptiKeyboard;
+      ptiNew = (ptiFirst && ptiFirst != pti) ? ptiFirst : ((ptiSecond && ptiSecond != pti) ? ptiSecond : NULL);
+      if (!ptiNew)
+      {
+         /* nobody is left that can read it (or it is raw input, which MsqPurgeRawInputOfThread took before) */
+         if (Message->Msg.message == WM_INPUT && (Message->QS_Flags & QS_RAWINPUT))
+            MsqRetireRawInputMessage(Queue, Message);
+         else
+            MsqDestroyHardwareMessage(Queue, Message);
+         continue;
+      }
+      MsqRetargetHardwareMessage(Message, ptiNew);
+   }
+}
+
+/* Puts a hardware message of another queue into the list of this one before the first message that was queued later
+   (after those of the same time); *ppPos is where the last one went in, so a list of messages that arrive in order costs
+   one pass over both lists. Times that a program set itself (SendInput) can be out of order: the merge is still one pass,
+   stable, and puts such a message where the pass is (a message later than its neighbours goes behind them, an earlier one
+   before the one that follows it), never searching back */
+static VOID
+MsqMergeHardwareMessage(PUSER_MESSAGE_QUEUE MessageQueue, PLIST_ENTRY *ppPos, PUSER_MESSAGE Message)
+{
+   PLIST_ENTRY Pos = *ppPos;
+
+   while (Pos != &MessageQueue->HardwareMessagesListHead &&
+          (LONG)(CONTAINING_RECORD(Pos, USER_MESSAGE, ListEntry)->Msg.time - Message->Msg.time) <= 0)
+   {
+      Pos = Pos->Flink;
+   }
+   InsertTailList(Pos, &Message->ListEntry);
+   *ppPos = Pos;
+}
+
+/*
+ * The queue From goes away because all of its threads go to the queue To: the input that waits in it goes to To, in the
+ * order the input was queued (Msg.time) among what To holds already, in one pass over both lists. A message stays posted
+ * to the thread it was posted to (that thread is now on To, with the wake bit and the count it holds for the message).
+ * Walks over From (a thread of it is in a hook or a sent message of a peek) end at its end: after the call out they find
+ * their thread on another queue and stop. Called with the raw input of the threads purged. Nothing calls out here.
+ */
+VOID FASTCALL
+MsqMoveHardwareMessages(_In_ PUSER_MESSAGE_QUEUE From, _In_ PUSER_MESSAGE_QUEUE To)
+{
+   PLIST_ENTRY Entry, Pos;
+
+   ASSERT(From != To);
+
+   /* The message a walk is calling out with (a hook, a sent message of a peek: the thread that attaches can be that
+      one) is not input that waits: it was taken by that peek, which ends without it, as it does when the queue is
+      destroyed. It is not moved (it would be taken, and hooked, a second time); the count it holds goes back */
+   for (Entry = From->HwWalkListHead.Flink; Entry != &From->HwWalkListHead; Entry = Entry->Flink)
+   {
+      PMSQ_HW_WALK Walk = CONTAINING_RECORD(Entry, MSQ_HW_WALK, QueueLink);
+      PUSER_MESSAGE InPlay = Walk->pCurrent;
+
+      if (InPlay)
+      {
+         PTHREADINFO ptiCount = InPlay->pti;
+         DWORD CountBits = InPlay->QS_Flags & ~QS_RAWINPUT;
+
+         MsqDestroyHardwareMessage(From, InPlay);   /* also clears Walk->pCurrent of every walk of it */
+         if (ptiCount && !(ptiCount->TIF_flags & TIF_INCLEANUP) && ptiCount->pcti)
+            ClearMsgBitsMask(ptiCount, CountBits);
+      }
+   }
+   for (Entry = From->HwWalkListHead.Flink; Entry != &From->HwWalkListHead; Entry = Entry->Flink)
+   {
+      PMSQ_HW_WALK Walk = CONTAINING_RECORD(Entry, MSQ_HW_WALK, QueueLink);
+
+      Walk->pNext = &From->HardwareMessagesListHead;
+      Walk->pCurrent = NULL;
+   }
+
+   Pos = To->HardwareMessagesListHead.Flink;
+   while (!IsListEmpty(&From->HardwareMessagesListHead))
+   {
+      PUSER_MESSAGE Message = CONTAINING_RECORD(From->HardwareMessagesListHead.Flink, USER_MESSAGE, ListEntry);
+
+      if (Message->Msg.message == WM_INPUT && (Message->QS_Flags & QS_RAWINPUT))
+      {
+         /* The raw input of the threads was purged; one left has its block freed and its count given back like the
+            others (MsqRetireRawInputMessage) and always leaves the list */
+         if (Message->pti)
+         {
+            MsqRetireRawInputMessage(From, Message);
+         }
+         else
+         {
+            RemoveEntryList(&Message->ListEntry);
+            ExFreeToPagedLookasideList(pgMessageLookasideList, Message);
+            PostMsgCount--;
+         }
+         continue;
+      }
+      RemoveEntryList(&Message->ListEntry);
+      MsqMergeHardwareMessage(To, &Pos, Message);
+   }
+}
+
+/*
+ * Threads leave the queue From, which the others stay on, for the new queue To (a detach): the input for the windows
+ * of those threads (the window is named in the message; the input for the window that has the focus or is under the
+ * pointer) goes with them, in order. The message is posted to the thread of its window now: the wake bit and the count
+ * that the thread it was posted to holds for it are given back, and the thread of the window is woken. What is left in
+ * From that was posted to one of the leaving threads goes to ptiStay, a thread that stays (the leaving thread keeps no
+ * count for input that is not in its queue). To is empty.
+ */
+VOID FASTCALL
+MsqMoveHardwareMessagesOfThreads(_In_ PUSER_MESSAGE_QUEUE From, _In_ PUSER_MESSAGE_QUEUE To,
+                                 _In_reads_(cThreads) PTHREADINFO *ppti, _In_ ULONG cThreads,
+                                 _In_ PTHREADINFO ptiStay)
+{
+   PLIST_ENTRY Entry, Next, Pos;
+   ULONG i;
+
+   ASSERT(From != To);
+
+   Pos = To->HardwareMessagesListHead.Flink;
+   for (Entry = From->HardwareMessagesListHead.Flink; Entry != &From->HardwareMessagesListHead; Entry = Next)
+   {
+      PUSER_MESSAGE Message = CONTAINING_RECORD(Entry, USER_MESSAGE, ListEntry);
+      PTHREADINFO ptiWnd = NULL;
+      PWND pWnd;
+
+      Next = Entry->Flink;
+
+      if (!Message->Msg.hwnd || MsqHardwareMessageInPlay(From, Message))
+         continue;
+      if (Message->Msg.message == WM_INPUT && (Message->QS_Flags & QS_RAWINPUT))
+         continue;
+      pWnd = ValidateHwndNoErr(Message->Msg.hwnd);
+      if (!pWnd)
+         continue;
+      for (i = 0; i < cThreads; i++)
+      {
+         if (ppti[i] == pWnd->head.pti)
+         {
+            ptiWnd = ppti[i];
+            break;
+         }
+      }
+      if (!ptiWnd)
+         continue;
+
+      MsqUnlinkHardwareMessage(From, Message);
+      MsqMergeHardwareMessage(To, &Pos, Message);
+      MsqRetargetHardwareMessage(Message, ptiWnd);
+   }
+
+   /* What is left: not for a window of the leaving threads. If it was posted to one of them it goes to ptiStay */
+   for (Entry = From->HardwareMessagesListHead.Flink; Entry != &From->HardwareMessagesListHead; Entry = Next)
+   {
+      PUSER_MESSAGE Message = CONTAINING_RECORD(Entry, USER_MESSAGE, ListEntry);
+
+      Next = Entry->Flink;
+      if (Message->Msg.message == WM_INPUT && (Message->QS_Flags & QS_RAWINPUT))
+         continue;
+      for (i = 0; i < cThreads; i++)
+      {
+         if (ppti[i] == Message->pti)
+         {
+            MsqRetargetHardwareMessage(Message, ptiStay);
+            break;
+         }
+      }
+   }
+}
+
 BOOL APIENTRY
 co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
                          IN BOOL Remove,
@@ -3310,6 +3537,9 @@ MsqCleanupMessageQueue(PTHREADINFO pti)
       /* Raw input messages keep a pointer to the thread they were posted to
          (wake bit accounting), so none may outlive that thread */
       MsqPurgeRawInputOfThread(pti);
+
+      /* The others keep the queue: what is queued for pti goes to a thread that stays on it */
+      MsqRetargetHardwareMessagesOfThread(MessageQueue, pti);
    }
 
    if (MessageQueue->cThreads == 0) //// Fix a crash related to CORE-10471 testing.
