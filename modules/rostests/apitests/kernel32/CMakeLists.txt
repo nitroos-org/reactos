@@ -336,6 +336,7 @@ list(APPEND SOURCE
     SetThreadStackGuarantee.c
     StackOverflowRearm.c
     ThreadStackCommit.c
+    ThreadExitAddressSpace.c
     SetUnhandledExceptionFilter.c
     SuspendThreadContext.c
     SuspendedSyscallContext.c
