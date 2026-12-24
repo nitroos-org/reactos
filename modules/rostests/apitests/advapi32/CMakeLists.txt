@@ -115,6 +115,7 @@ list(APPEND SOURCE
     LogonUser.c
     LogonUserCleartext.c
     LogonUserServiceSecret.c
+    LogonUserSession.c
     LogonUserTypes.c
     LogonUserAccountState.c
     LogonUserBlankPassword.c
