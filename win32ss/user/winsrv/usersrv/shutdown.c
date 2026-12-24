@@ -67,6 +67,9 @@ typedef struct tagMESSAGE_CONTEXT
 } MESSAGE_CONTEXT, *PMESSAGE_CONTEXT;
 
 
+/* Set by Winlogon (EWX_STOP_ASKING), reset when the programs are asked again */
+HANDLE StopAskingEvent = NULL;
+
 /*
  * The programs that refused the logoff or shutdown that is running. Winlogon asks for one at a
  * time, and one thread asks the programs, so the list needs no lock.
@@ -302,7 +305,8 @@ NotifyTopLevelWindow(HWND Wnd, PNOTIFY_CONTEXT NotifyContext)
     DWORD Now, Passed;
     DWORD Timeout, WaitStatus;
     HANDLE MessageThread;
-    HANDLE Threads[2];
+    HANDLE Handles[3];
+    ULONG Count;
 
     /* A window that is only told that the session goes on stays where it is */
     if (NotifyContext->wParam & (MCS_QUERYENDSESSION | MCS_ENDSESSION))
@@ -336,11 +340,20 @@ NotifyTopLevelWindow(HWND Wnd, PNOTIFY_CONTEXT NotifyContext)
             NotifyContext->QueryResult = QUERY_RESULT_ERROR;
             return FALSE;
         }
+        /*
+         * Winlogon can stop the question. A program that agreed and now does
+         * its work for the end of the session is waited for all the same.
+         */
+        Handles[0] = MessageThread;
+        Count = 1;
+        if (NotifyContext->wParam & MCS_QUERYENDSESSION)
+            Handles[Count++] = StopAskingEvent;
+
         Timeout = NotifyContext->ShutdownSettings->HungAppTimeout;
         if (Passed < Timeout)
         {
             Timeout -= Passed;
-            WaitStatus = WaitForSingleObjectEx(MessageThread, Timeout, FALSE);
+            WaitStatus = WaitForMultipleObjectsEx(Count, Handles, FALSE, Timeout, FALSE);
         }
         else
         {
@@ -356,40 +369,19 @@ NotifyTopLevelWindow(HWND Wnd, PNOTIFY_CONTEXT NotifyContext)
                                                        (LPVOID)NotifyContext,
                                                        0, NULL);
             }
-            Threads[0] = MessageThread;
-            Threads[1] = NotifyContext->UIThread;
-            WaitStatus = WaitForMultipleObjectsEx(NotifyContext->UIThread == NULL ?
-                                                  1 : 2,
-                                                  Threads, FALSE, INFINITE,
-                                                  FALSE);
-            if (WaitStatus == WAIT_OBJECT_0)
-            {
-                if (!GetExitCodeThread(MessageThread, &NotifyContext->QueryResult))
-                {
-                    NotifyContext->QueryResult = QUERY_RESULT_ERROR;
-                }
-            }
-            else if (WaitStatus == WAIT_OBJECT_0 + 1)
-            {
-                if (!GetExitCodeThread(NotifyContext->UIThread,
-                                       &NotifyContext->QueryResult))
-                {
-                    NotifyContext->QueryResult = QUERY_RESULT_ERROR;
-                }
-            }
-            else
-            {
-                NotifyContext->QueryResult = QUERY_RESULT_ERROR;
-            }
-            if (WaitStatus != WAIT_OBJECT_0)
-            {
-                TerminateThread(MessageThread, QUERY_RESULT_TIMEOUT);
-            }
+            if (NotifyContext->UIThread != NULL)
+                Handles[Count++] = NotifyContext->UIThread;
+            WaitStatus = WaitForMultipleObjectsEx(Count, Handles, FALSE, INFINITE, FALSE);
         }
-        else if (WaitStatus == WAIT_OBJECT_0)
+
+        if (WaitStatus < WAIT_OBJECT_0 + Count)
         {
-            if (!GetExitCodeThread(MessageThread,
-                                   &NotifyContext->QueryResult))
+            if (Handles[WaitStatus - WAIT_OBJECT_0] == StopAskingEvent)
+            {
+                NotifyContext->QueryResult = QUERY_RESULT_ABORT;
+            }
+            else if (!GetExitCodeThread(Handles[WaitStatus - WAIT_OBJECT_0],
+                                        &NotifyContext->QueryResult))
             {
                 NotifyContext->QueryResult = QUERY_RESULT_ERROR;
             }
@@ -397,6 +389,10 @@ NotifyTopLevelWindow(HWND Wnd, PNOTIFY_CONTEXT NotifyContext)
         else
         {
             NotifyContext->QueryResult = QUERY_RESULT_ERROR;
+        }
+        if (WaitStatus != WAIT_OBJECT_0)
+        {
+            TerminateThread(MessageThread, QUERY_RESULT_TIMEOUT);
         }
         CloseHandle(MessageThread);
     }
@@ -579,6 +575,7 @@ SendEndSession(PCSR_PROCESS CsrProcess,
  * Whether the logoff or shutdown stops before this process. The programs are asked by their
  * shutdown level, the highest first. When one refuses, the others of its level are still asked,
  * and those that agree are ended. The lower levels, the shell among them, are left alone.
+ * Winlogon can stop the asking at any time.
  */
 BOOL
 IsShutdownStopped(IN PCSR_PROCESS CsrProcess,
@@ -587,7 +584,10 @@ IsShutdownStopped(IN PCSR_PROCESS CsrProcess,
     if (Flags & EWX_FORCE)
         return FALSE;
 
-    return !IsListEmpty(&RefusedProcesses) && CsrProcess->ShutdownLevel < RefusedLevel;
+    if (!IsListEmpty(&RefusedProcesses) && CsrProcess->ShutdownLevel < RefusedLevel)
+        return TRUE;
+
+    return WaitForSingleObject(StopAskingEvent, 0) == WAIT_OBJECT_0;
 }
 
 /*
@@ -739,7 +739,14 @@ UserExitReactOS(PCSR_THREAD CsrThread, UINT Flags)
             DPRINT1("SrvExitWindowsEx call not from Winlogon\n");
             return STATUS_ACCESS_DENIED;
         }
+
+        if (Flags & EWX_STOP_ASKING)
+        {
+            SetEvent(StopAskingEvent);
+            return STATUS_SUCCESS;
+        }
     }
+    Flags &= ~EWX_STOP_ASKING;
 
     /* Implicitely add the shutdown flag when we poweroff or reboot */
     if (Flags & (EWX_POWEROFF | EWX_REBOOT))
@@ -814,6 +821,7 @@ UserExitReactOS(PCSR_THREAD CsrThread, UINT Flags)
      * This function calls the ShutdownProcessCallback callback of
      * each CSR server for each Win32 process.
      */
+    ResetEvent(StopAskingEvent);
     Status = CsrShutdownProcesses(&CallerLuid, Flags);
 
     /* One program that refused is enough: the session goes on, without those that agreed before */

@@ -146,7 +146,7 @@ ConsoleClientShutdown(IN PCSR_PROCESS CsrProcess,
         return CsrShutdownNonCsrProcess;
     }
 
-    /* A program refused before: this one is not ended */
+    /* A program refused, or Winlogon stops the asking: this program is not ended */
     if (IsShutdownStopped(CsrProcess, Flags))
     {
         /* CSRSRV stops here and does not release its reference */
