@@ -365,6 +365,7 @@ extern void func_RtlInitializeContext(void);
 extern void func_RtlWow64GetProcessMachines(void);
 extern void func_ZwQuerySystemInformationEx(void);
 extern void func_ZeroedPageList(void);
+extern void func_RtlMapSecurityErrorToNtStatus(void);
 
 const struct test winetest_testlist[] =
 {
@@ -737,5 +738,6 @@ const struct test winetest_testlist[] =
     { "RtlVirtualUnwind",               func_RtlVirtualUnwind },
 #endif
 
+    { "RtlMapSecurityErrorToNtStatus",  func_RtlMapSecurityErrorToNtStatus },
     { 0, 0 }
 };
