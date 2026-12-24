@@ -55,8 +55,11 @@ GetThreadDesktopInfo(VOID)
 static __inline BOOL
 IsCallProcHandle(IN WNDPROC lpWndProc)
 {
-    /* FIXME - check for 64 bit architectures... */
-    return ((ULONG_PTR)lpWndProc & 0xFFFF0000) == 0xFFFF0000;
+    /* A handle is 0xFFFFxxxx, zero-extended (as it comes from a 32-bit program) or
+       sign-extended. Every bit above the low 16 counts: a procedure's address may
+       have bits 16 to 31 all set */
+    ULONG_PTR High = (ULONG_PTR)lpWndProc >> 16;
+    return High == 0xFFFF || High == (MAXULONG_PTR >> 16);
 }
 
 #define STATIC_UISTATE_GWL_OFFSET (sizeof(HFONT)+sizeof(HICON))// see UISTATE_GWL_OFFSET in static.c
