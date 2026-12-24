@@ -28,6 +28,7 @@ extern void func_NetShare(void);
 extern void func_NetWkstaReadAccess(void);
 extern void func_NetWkstaSetInfoAccess(void);
 extern void func_NetWkstaUserGetInfo(void);
+extern void func_NetlogonStopped(void);
 extern void func_SamAccessCheck(void);
 extern void func_SamRequestChecks(void);
 extern void func_SamRequestRefusals(void);
@@ -57,6 +58,7 @@ const struct test winetest_testlist[] =
     { "NetWkstaReadAccess", func_NetWkstaReadAccess },
     { "NetWkstaSetInfoAccess", func_NetWkstaSetInfoAccess },
     { "NetWkstaUserGetInfo", func_NetWkstaUserGetInfo },
+    { "NetlogonStopped", func_NetlogonStopped },
     { "SamAccessCheck", func_SamAccessCheck },
     { "SamRequestChecks", func_SamRequestChecks },
     { "SamRequestRefusals", func_SamRequestRefusals },

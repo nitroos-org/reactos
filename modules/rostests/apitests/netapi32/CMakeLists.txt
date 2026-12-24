@@ -27,6 +27,7 @@ list(APPEND SOURCE
     NetWkstaReadAccess.c
     NetWkstaSetInfoAccess.c
     NetWkstaUserGetInfo.c
+    NetlogonStopped.c
     SamAccessCheck.c
     SamRequestChecks.c
     SamRequestRefusals.c
