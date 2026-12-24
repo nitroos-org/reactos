@@ -5,7 +5,9 @@
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The frame of the themed taskbar differs from that of the classic one. After switching to a style and back the
- * buttons must still fit, and each look must have the same size as the last time.
+ * buttons must still fit, and each look must have the same size as the last time. The toolbar of the task band must
+ * also keep a font that exists: with a deleted one it measures its labels wrongly and the taskbar can grow to half
+ * of the screen.
  */
 
 #include "shelltest.h"
@@ -21,6 +23,49 @@ typedef struct
     RECT Client;
     INT ButtonHeight;
 } TRAYSIZE;
+
+/* An entry of the handle table that GDI shares with every process */
+typedef struct
+{
+    PVOID KernelData;
+    DWORD ProcessId;
+    USHORT FullUnique;
+    UCHAR ObjectType;
+    UCHAR Flags;
+    PVOID UserData;
+} GDI_ENTRY;
+
+typedef GDI_ENTRY * (WINAPI *PFN_GDIQUERYTABLE)(void);
+
+/* GDI of this process does not say anything about an object of another one, the table does */
+static void CheckToolbarFont(HWND hwndToolbar)
+{
+    PFN_GDIQUERYTABLE pGdiQueryTable;
+    GDI_ENTRY *pTable, *pEntry;
+    DWORD dwProcessId = 0;
+    BOOL bWow64 = FALSE;
+    ULONG_PTR Font;
+
+    IsWow64Process(GetCurrentProcess(), &bWow64);
+    pGdiQueryTable = (PFN_GDIQUERYTABLE)GetProcAddress(GetModuleHandleW(L"gdi32.dll"), "GdiQueryTable");
+    pTable = (!bWow64 && pGdiQueryTable) ? pGdiQueryTable() : NULL;
+    if (!pTable)
+    {
+        skip("No handle table to look into\n");
+        return;
+    }
+
+    Font = (ULONG_PTR)SendMessageW(hwndToolbar, WM_GETFONT, 0, 0);
+    if (!Font)
+        return;
+
+    GetWindowThreadProcessId(hwndToolbar, &dwProcessId);
+    pEntry = &pTable[LOWORD(Font)];
+    /* A stock font belongs to no process */
+    ok(pEntry->FullUnique == HIWORD(Font) && ((pEntry->ProcessId & ~1) == dwProcessId || !(pEntry->ProcessId & ~1)),
+       "The font %p of the toolbar has been deleted (entry: 0x%x, process %lu)\n",
+       (PVOID)Font, pEntry->FullUnique, pEntry->ProcessId);
+}
 
 static BOOL CALLBACK FindToolbarProc(HWND hwnd, LPARAM lParam)
 {
@@ -87,6 +132,7 @@ static void Measure(HWND hwndTray,HWND hwndToolbar, TRAYSIZE *pSize)
           (GetWindowLongW(hwndTray, GWL_STYLE) & WS_THICKFRAME) == 0, wine_dbgstr_rect(&pSize->Window),
           pSize->Client.right, pSize->Client.bottom, pSize->ButtonHeight,
           (INT)SendMessageW(hwndToolbar, TB_BUTTONCOUNT, 0, 0));
+    CheckToolbarFont(hwndToolbar);
 }
 
 START_TEST(TaskbarThemeSwitch)

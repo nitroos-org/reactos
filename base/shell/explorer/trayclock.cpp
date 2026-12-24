@@ -51,6 +51,8 @@ class CTrayClockWnd :
     public IOleWindow
 {
     HFONT hFont;
+    /* The font of the visual style, the only one the clock creates. A font received by WM_SETFONT belongs to the sender */
+    HFONT hThemeFont;
     COLORREF textColor;
     RECT rcText;
     SYSTEMTIME LocalTime;
@@ -159,6 +161,7 @@ public:
 
 CTrayClockWnd::CTrayClockWnd() :
         hFont(NULL),
+        hThemeFont(NULL),
         textColor(0),
         dwFlags(0),
         LineSpacing(0),
@@ -170,7 +173,11 @@ CTrayClockWnd::CTrayClockWnd() :
     ZeroMemory(LineSizes, sizeof(LineSizes));
     ZeroMemory(szLines, sizeof(szLines));
 }
-CTrayClockWnd::~CTrayClockWnd() { }
+CTrayClockWnd::~CTrayClockWnd()
+{
+    if (hThemeFont != NULL)
+        DeleteObject(hThemeFont);
+}
 
 LRESULT CTrayClockWnd::OnThemeChanged()
 {
@@ -188,10 +195,12 @@ LRESULT CTrayClockWnd::OnThemeChanged()
 
         GetThemeColor(clockTheme, CLP_TIME, 0, TMT_TEXTCOLOR, &textColor);
 
-        if (this->hFont != NULL)
-            DeleteObject(this->hFont);
-
+        HFONT hOldThemeFont = hThemeFont;
+        hThemeFont = hFont;
         SetFont(hFont, FALSE);
+
+        if (hOldThemeFont != NULL)
+            DeleteObject(hOldThemeFont);
 
         CloseThemeData(clockTheme);
     }

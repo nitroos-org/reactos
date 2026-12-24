@@ -232,13 +232,15 @@ public:
         if (!SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, FALSE))
             return;
 
-        if (m_Font)
-            DeleteObject(m_Font);
+        HFONT hOldFont = m_Font;
 
         ncm.lfCaptionFont.lfWeight = FW_BOLD;
         m_Font = CreateFontIndirect(&ncm.lfCaptionFont);
 
         SetFont(m_Font, FALSE);
+
+        if (hOldFont)
+            DeleteObject(hOldFont);
     }
 
     VOID Initialize()
@@ -1160,20 +1162,24 @@ public:
             return;
         }
 
-        if (m_Font != NULL)
-            DeleteObject(m_Font);
-
         ncm.lfCaptionFont.lfWeight = FW_NORMAL;
-        m_Font = CreateFontIndirect(&ncm.lfCaptionFont);
-        if (!m_Font)
+        HFONT hNewFont = CreateFontIndirect(&ncm.lfCaptionFont);
+        if (!hNewFont)
         {
             ERR("CreateFontIndirect failed\n");
             return;
         }
 
+        HFONT hOldFont = m_Font;
+        m_Font = hNewFont;
+
+        /* The controls measure their text while the font is handed round: the old one must still exist then */
         SendMessage(m_Rebar, WM_SETFONT, (WPARAM) m_Font, TRUE);
         SendMessage(m_TaskSwitch, WM_SETFONT, (WPARAM) m_Font, TRUE);
         SendMessage(m_TrayNotify, WM_SETFONT, (WPARAM) m_Font, TRUE);
+
+        if (hOldFont != NULL)
+            DeleteObject(hOldFont);
     }
 
     HMONITOR GetScreenRectFromRect(
