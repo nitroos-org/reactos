@@ -558,11 +558,17 @@ SendEndSession(PCSR_PROCESS CsrProcess,
         Context.QueryResult = QUERY_RESULT_CONTINUE;
         ThreadShutdownNotify(Thread, Flags, SessionEnds ? MCS_ENDSESSION : 0, &Context);
 
+        /* Lock the process again. When it has ended in the meantime, there is no window left. */
+        if (!NT_SUCCESS(CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process)))
+        {
+            CsrDereferenceThread(Thread);
+            return;
+        }
+
         /*
          * Other threads of the process come and go while it is unlocked, so the next
          * entry is only known now: the referenced thread is still in the list.
          */
-        CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process);
         NextEntry = Thread->Link.Flink;
         CsrDereferenceThread(Thread);
     }
@@ -634,7 +640,8 @@ NotifyUserProcessForShutdown(PCSR_PROCESS CsrProcess,
     Context.QueryResult = QUERY_RESULT_CONTINUE; // We continue shutdown by default.
 
     /* Lock the process */
-    CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process);
+    if (!NT_SUCCESS(CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process)))
+        return CsrShutdownNonCsrProcess;
 
     /* Send first the QUERYENDSESSION messages to all the threads of the process */
     MY_DPRINT2("Sending the QUERYENDSESSION messages...\n");
@@ -662,8 +669,12 @@ NotifyUserProcessForShutdown(PCSR_PROCESS CsrProcess,
             FoundWindows = TRUE;
         }
 
-        /* Lock the process again */
-        CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process);
+        /* Lock the process again. When it has ended in the meantime, whatever it answered does not count. */
+        if (!NT_SUCCESS(CsrLockProcessByClientId(CsrProcess->ClientId.UniqueProcess, &Process)))
+        {
+            CsrDereferenceThread(Thread);
+            return CsrShutdownCsrProcess;
+        }
 
         /*
          * Other threads of the process come and go while it is unlocked, so the next
