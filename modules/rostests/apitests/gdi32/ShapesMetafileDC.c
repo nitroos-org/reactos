@@ -8,8 +8,10 @@
 #include "precomp.h"
 
 /*
- * The documented behaviour: each call returns nonzero, Arc, Pie and Chord neither use nor update the current position,
- * ArcTo and AngleArc leave the current position at the end point of the arc, and a metafile DC records the call.
+ * Each call returns nonzero, Arc, Pie and Chord neither use nor update the current position, AngleArc leaves the current
+ * position at the end point of the arc, ArcTo at the last pixel of the arc (for the end point at the top of the box of
+ * this test: the pixel left of it, measured on Windows 10), and a metafile DC records the call with the points that the
+ * caller gave.
  * The metafile DC has no surface to draw on, which does not make a call fail or leave an error behind.
  */
 
@@ -94,7 +96,7 @@ static void TestEnhMetafileDC(const char *name, HDC hdcRef)
 
     /* the box (5,10)-(105,70) has its centre at (55,40); (105,40) and (55,10) lie on the ellipse */
     CALL("Arc", Arc(hdc, 5, 10, 105, 70, 105, 40, 55, 10), 10, 10);
-    CALL("ArcTo", ArcTo(hdc, 5, 10, 105, 70, 105, 40, 55, 10), 55, 10);
+    CALL("ArcTo", ArcTo(hdc, 5, 10, 105, 70, 105, 40, 55, 10), 54, 10);
     CALL("AngleArc", AngleArc(hdc, 30, 30, 20, 0.0f, 90.0f), 30, 10);
     CALL("Pie", Pie(hdc, 5, 10, 105, 70, 105, 40, 55, 10), 10, 10);
     CALL("Chord", Chord(hdc, 5, 10, 105, 70, 105, 40, 55, 10), 10, 10);
