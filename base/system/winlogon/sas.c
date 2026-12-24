@@ -1054,6 +1054,75 @@ LogoffShutdownThread(
     return ret;
 }
 
+/* Takes the pending messages of the hotkeys and tells whether Ctrl+Alt+Del was among them */
+static
+BOOL
+TakeCtrlAltDel(
+    _In_ PWLSESSION Session,
+    _Inout_ PBOOL pbTaskManager)
+{
+    MSG Msg;
+    BOOL bFound = FALSE;
+
+    while (PeekMessageW(&Msg, Session->SASWindow, WM_HOTKEY, WM_HOTKEY, PM_REMOVE))
+    {
+        if (Msg.wParam == IDHK_CTRL_ALT_DEL)
+            bFound |= Session->Gina.UseCtrlAltDelete;
+        else if (Msg.wParam == IDHK_CTRL_SHIFT_ESC)
+            *pbTaskManager = TRUE;
+        else
+            DispatchMessageW(&Msg); /* They only post a message */
+    }
+    while (PeekMessageW(&Msg, Session->SASWindow, WLX_WM_SAS, WLX_WM_SAS, PM_REMOVE))
+    {
+        if (Msg.wParam == WLX_SAS_TYPE_CTRL_ALT_DEL)
+            bFound = TRUE;
+        else
+            DispatchMessageW(&Msg);
+    }
+    return bFound;
+}
+
+/*
+ * The programs of the user are asked on the desktop of the user, and each of them can take its time and
+ * show what it likes there. Ctrl+Alt+Del leads to the Winlogon desktop at any time: here it also stops the
+ * logoff, and the Logged-On SAS dialog follows. When the programs have all been ended by then, the logoff
+ * goes on.
+ */
+static
+VOID
+WaitForAskingThread(
+    _In_ PWLSESSION Session,
+    _In_ HANDLE hThread)
+{
+    BOOL bCtrlAltDel = FALSE, bTaskManager = FALSE;
+    DWORD dwWait;
+
+    do
+    {
+        if (TakeCtrlAltDel(Session, &bTaskManager) && !bCtrlAltDel)
+        {
+            bCtrlAltDel = TRUE;
+            SwitchDesktop(Session->WinlogonDesktop);
+        }
+
+        /* Again and again: the thread may only be about to start asking */
+        if (bCtrlAltDel && !ExitWindowsEx(EWX_CALLER_WINLOGON | EWX_STOP_ASKING, 0))
+            ERR("Unable to stop the logoff, error %lu\n", GetLastError());
+
+        dwWait = MsgWaitForMultipleObjects(1, &hThread, FALSE, bCtrlAltDel ? 250 : INFINITE,
+                                           QS_HOTKEY | QS_POSTMESSAGE);
+    } while (dwWait == WAIT_OBJECT_0 + 1 || dwWait == WAIT_TIMEOUT);
+
+    if (dwWait != WAIT_OBJECT_0)
+        WaitForSingleObject(hThread, INFINITE);
+
+    if (bCtrlAltDel)
+        PostMessageW(Session->SASWindow, WLX_WM_SAS, WLX_SAS_TYPE_CTRL_ALT_DEL, 0);
+    if (bTaskManager)
+        PostMessageW(Session->SASWindow, WM_HOTKEY, IDHK_CTRL_SHIFT_ESC, 0);
+}
+
 static
 NTSTATUS
 RunLogoffShutdownThread(
@@ -1118,7 +1187,10 @@ RunLogoffShutdownThread(
         HeapFree(GetProcessHeap(), 0, LSData);
         return STATUS_UNSUCCESSFUL;
     }
-    WaitForSingleObject(hThread, INFINITE);
+    if (!(LSData->Flags & EWX_FORCE) && Session->LogonState == STATE_LOGGED_ON)
+        WaitForAskingThread(Session, hThread);
+    else
+        WaitForSingleObject(hThread, INFINITE);
     HeapFree(GetProcessHeap(), 0, LSData);
     if (!GetExitCodeThread(hThread, &dwExitCode))
     {
@@ -1667,7 +1739,9 @@ DispatchSAS(
                     wlxAction = (DWORD)Session->Gina.Functions.WlxLoggedOnSAS(Session->Gina.Context, dwSasType, NULL);
                     if ((wlxAction == WLX_SAS_ACTION_NONE) ||
                         (wlxAction == WLX_SAS_ACTION_PWD_CHANGED) ||
-                        (wlxAction == WLX_SAS_ACTION_TASKLIST))
+                        (wlxAction == WLX_SAS_ACTION_TASKLIST) ||
+                        WLX_LOGGINGOFF(wlxAction) ||
+                        WLX_SHUTTINGDOWN(wlxAction))
                     {
                         /*
                          * If the user canceled (WLX_SAS_ACTION_NONE) the
@@ -1682,6 +1756,9 @@ DispatchSAS(
                          * the user may have also pressed on Ctrl-Shift-Esc
                          * to start it while being on the Logged-On SAS dialog
                          * and wanting to stay there.
+                         * A logoff or shutdown asks the programs of the user
+                         * first. They may show a question of their own, and
+                         * the user stays logged on if one of them refuses.
                          */
                         SwitchDesktop(Session->ApplicationDesktop);
                         Session->LogonState = STATE_LOGGED_ON;
