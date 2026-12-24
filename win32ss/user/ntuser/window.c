@@ -4977,9 +4977,11 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
                if (Style.styleNew & WS_VISIBLE) Window->head.pti->cVisWindows++;
                /* Shown or hidden through its style: a parent-clip DC keeps the parent's region */
                Window->state2 &= ~WNDS2_HIDDENBYSWP;
-               DceResetActiveDCEs( Window );
             }
             Window->style = (DWORD)Style.styleNew;
+            /* The visible regions of the DCs follow the style the window has now */
+            if ((Style.styleOld ^ Style.styleNew) & WS_VISIBLE)
+               DceResetActiveDCEs( Window );
 
             if (!bAlter)
                 co_IntSendMessage(hWnd, WM_STYLECHANGED, GWL_STYLE, (LPARAM) &Style);
