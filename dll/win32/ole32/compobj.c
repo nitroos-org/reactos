@@ -412,7 +412,7 @@ static BOOL current_user_is_process_user(void)
  * The elevated half of a split token (an elevated process under UAC) reads the machine's classes only, as Windows does:
  * what an unelevated program registered must not run elevated. So does a thread that impersonates (also one whose
  * token cannot be opened, as at the anonymous level), whose classes would be those of another user than the process's,
- * and a process whose HKEY_CURRENT_USER is not its own user's. A request for the 64-bit view reads the machine's too.
+ * and a process whose HKEY_CURRENT_USER is not its own user's. A class asked in the 64-bit view reads the machine's too.
  */
 static BOOL process_classes_are_merged(void)
 {
@@ -535,9 +535,30 @@ LSTATUS open_classes_key( HKEY hkey, const WCHAR *name, REGSAM access, HKEY *ret
 
 #ifdef __REACTOS__
 /*
+ * The user's classes, else the machine's, in the 64-bit view, for a 32-bit program. advapi32's merged handle does not
+ * do it: it opens the user's half again by name, without the view, which gives the 32-bit one. As there, only a key
+ * the user does not have leaves the machine's: one that cannot be opened is reported.
+ */
+static LSTATUS open_merged_classes_key_64( HKEY root, const WCHAR *name, REGSAM access, HKEY *retkey )
+{
+    static const WCHAR prefix[] = L"Software\\Classes\\";
+    WCHAR path[400];
+    LSTATUS res;
+
+    if (ARRAY_SIZE(prefix) + lstrlenW(name) > ARRAY_SIZE(path)) return ERROR_FILENAME_EXCED_RANGE;
+    lstrcpyW(path, prefix);
+    lstrcatW(path, name);
+
+    res = RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, access, retkey);
+    if (res != ERROR_FILE_NOT_FOUND) return res;
+    return open_machine_classes_key( root, name, access, retkey );
+}
+
+/*
  * For the TypeLib and Interface keys that say which type library to load. As a class, but a thread that impersonates
  * the process's own user reads what the process reads, and one whose identity cannot be used is told so
- * (ERROR_BAD_IMPERSONATION_LEVEL), as Windows does.
+ * (ERROR_BAD_IMPERSONATION_LEVEL), as Windows does. A 32-bit program that asks for the 64-bit view is given the user's
+ * keys of that view too.
  */
 LSTATUS open_typelib_key( HKEY hkey, const WCHAR *name, REGSAM access, HKEY *retkey )
 {
@@ -548,10 +569,12 @@ LSTATUS open_typelib_key( HKEY hkey, const WCHAR *name, REGSAM access, HKEY *ret
     if (user == THREAD_UNUSABLE) return ERROR_BAD_IMPERSONATION_LEVEL;
     if (!(root = get_classes_root_hkey( hkey, access ))) return ERROR_INVALID_HANDLE;
 
-    if (user == THREAD_PROCESS_USER && !(access & KEY_WOW64_64KEY) && process_classes_are_merged())
-        res = open_merged_classes_key(root, name, access, retkey);
-    else
+    if (user != THREAD_PROCESS_USER || !process_classes_are_merged())
         res = open_machine_classes_key( root, name, access, retkey );
+    else if (access & KEY_WOW64_64KEY)
+        res = open_merged_classes_key_64( root, name, access, retkey );
+    else
+        res = open_merged_classes_key(root, name, access, retkey);
 
     return res;
 }
