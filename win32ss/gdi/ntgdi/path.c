@@ -2905,9 +2905,10 @@ PATH_IsDeviceFlipped(DC *dc)
 }
 
 /* TRUE when the arcs of the DC run the other way on the device than the direction of the DC says: AngleArc (both graphics modes) and the
- * other arcs in GM_ADVANCED under a transform that turns the orientation round, and in GM_ADVANCED under a layout that is not left to
- * right (measured on Windows 10: the layout turns the direction of the arcs round in GM_COMPATIBLE, which the direction of the DC
- * already holds, and not in GM_ADVANCED, where the direction is that of the logical plane) */
+ * other arcs in GM_ADVANCED under a transform that turns the orientation round (measured on Windows 10: the layout turns the
+ * direction of the arcs round in GM_COMPATIBLE, which the direction of the DC already holds, and does not in GM_ADVANCED, where the
+ * direction is that of the logical plane: the arcs of a window DC of a mirrored window and of a memory DC under SetLayout follow the
+ * transform only) */
 BOOL
 FASTCALL
 PATH_IsArcDirectionTurned(DC *dc)
@@ -2917,7 +2918,7 @@ PATH_IsArcDirectionTurned(DC *dc)
     if (dc->dclevel.flPath & DCPATH_ANGLEARC)
         return bFlipped;
     if (dc->pdcattr->iGraphicsMode == GM_ADVANCED)
-        return bFlipped || (dc->pdcattr->dwLayout & LAYOUT_ORIENTATIONMASK) != 0;
+        return bFlipped;
     return FALSE;
 }
 
