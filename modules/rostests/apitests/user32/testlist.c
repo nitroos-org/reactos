@@ -352,6 +352,7 @@ extern void func_MouseHitTestChains(void);
 extern void func_WindowWalkValid(void);
 extern void func_XprocMessages(void);
 extern void func_WindowStationAtomFailure(void);
+extern void func_WindowStationDefaultDacl(void);
 extern void func_WindowStationLeak(void);
 extern void func_WmPrint(void);
 extern void func_WndProc(void);
@@ -754,6 +755,7 @@ const struct test winetest_testlist[] =
     { "WindowWalkValid", func_WindowWalkValid },
     { "XprocMessages", func_XprocMessages },
     { "WindowStationAtomFailure", func_WindowStationAtomFailure },
+    { "WindowStationDefaultDacl", func_WindowStationDefaultDacl },
     { "WindowStationLeak", func_WindowStationLeak },
     { "WmPrint", func_WmPrint },
     { "WndProc", func_WndProc },
