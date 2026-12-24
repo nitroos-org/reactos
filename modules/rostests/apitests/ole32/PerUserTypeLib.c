@@ -9,13 +9,13 @@
  * The same names are registered for the current user and for the machine, each naming something else, and removed at
  * the end. The test needs to write HKLM, and makes a user account for a while.
  *
- * Measured on Windows 10: QueryPathOfRegTypeLib and the type library marshaler read the user's registration in a
- * process that is not elevated, also while its thread impersonates its own user; the elevated half of a split token
- * gets the machine's path. The marshaler there still takes what the user's Interface key says when the machine has
- * the interface too, and answers REGDB_E_IIDNOTREG for an interface that only the user or nobody has. GetClassFile
- * reads the user's extension in both, and the machine's for another user's thread, as QueryPathOfRegTypeLib does
- * there. An anonymous thread gets E_FAIL. What is not measured, or not understood (LoadRegTypeLib with these
- * libraries), is asked on ReactOS only or not at all.
+ * Measured on Windows 10: QueryPathOfRegTypeLib, LoadRegTypeLib and the type library marshaler read the user's
+ * registration in a process that is not elevated, also while its thread impersonates its own user; the elevated half
+ * of a split token gets the machine's path. The marshaler there still takes what the user's Interface key says when
+ * the machine has the interface too, and answers REGDB_E_IIDNOTREG for an interface that only the user or nobody
+ * has. GetClassFile reads the user's extension in both, and the machine's for another user's thread, as
+ * QueryPathOfRegTypeLib does there. An anonymous thread gets E_FAIL. What is not measured is asked on ReactOS only
+ * or not at all.
  */
 
 #define COBJMACROS
@@ -122,6 +122,8 @@ static HRESULT MakeTypeLib(const WCHAR *Path, const GUID *Lib, const WCHAR *Doc,
         return hr;
     ICreateTypeLib2_SetGuid(Create, Lib);
     ICreateTypeLib2_SetVersion(Create, 1, 0);
+    /* Language neutral, which is what the lookups ask for; Windows declares 0x409 when nothing is said */
+    ICreateTypeLib2_SetLcid(Create, 0);
     ICreateTypeLib2_SetDocString(Create, (LPOLESTR)Doc);
     if (Interface)
         hr = AddInterface(Create, L"IPerUserTypeLib", Interface);
@@ -228,17 +230,14 @@ static void Check(const char *Who, IPSFactoryBuffer *Factory, ANSWER TypeLib, AN
         SysFreeString(Path);
     }
 
-    if (is_reactos())
+    hr = LoadRegTypeLib(&LIB_Both, 1, 0, 0, &Lib);
+    ok(hr == (TypeLib == REFUSED ? E_FAIL : S_OK), "%s: LoadRegTypeLib returned %lx\n", Who, hr);
+    if (SUCCEEDED(hr))
     {
-        hr = LoadRegTypeLib(&LIB_Both, 1, 0, 0, &Lib);
-        ok(hr == (TypeLib == REFUSED ? E_FAIL : S_OK), "%s: LoadRegTypeLib returned %lx\n", Who, hr);
-        if (SUCCEEDED(hr))
-        {
-            ITypeLib_GetDocumentation(Lib, -1, NULL, &Doc, NULL, NULL);
-            ok(Doc && !wcscmp(Doc, TypeLib == FROM_USER ? L"user" : L"machine"), "%s: loaded %ls\n", Who, Doc);
-            SysFreeString(Doc);
-            ITypeLib_Release(Lib);
-        }
+        ITypeLib_GetDocumentation(Lib, -1, NULL, &Doc, NULL, NULL);
+        ok(Doc && !wcscmp(Doc, TypeLib == FROM_USER ? L"user" : L"machine"), "%s: loaded %ls\n", Who, Doc);
+        SysFreeString(Doc);
+        ITypeLib_Release(Lib);
     }
 
     /* The machine's Interface key of the first names no registered library: a stub says that the user's was read */
