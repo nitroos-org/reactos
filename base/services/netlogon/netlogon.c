@@ -27,12 +27,13 @@ static SERVICE_STATUS ServiceStatus;
 static
 VOID
 UpdateServiceStatus(
-    DWORD dwState)
+    DWORD dwState,
+    DWORD dwExitCode)
 {
     ServiceStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
     ServiceStatus.dwCurrentState = dwState;
-    ServiceStatus.dwControlsAccepted = 0;
-    ServiceStatus.dwWin32ExitCode = 0;
+    ServiceStatus.dwControlsAccepted = (dwState == SERVICE_RUNNING || dwState == SERVICE_PAUSED) ? SERVICE_ACCEPT_STOP : 0;
+    ServiceStatus.dwWin32ExitCode = dwExitCode;
     ServiceStatus.dwServiceSpecificExitCode = 0;
     ServiceStatus.dwCheckPoint = 0;
 
@@ -64,20 +65,21 @@ ServiceControlHandler(
     {
         case SERVICE_CONTROL_STOP:
             TRACE("  SERVICE_CONTROL_STOP received\n");
+            UpdateServiceStatus(SERVICE_STOP_PENDING, ERROR_SUCCESS);
             /* The service lives in lsass.exe: only its interface goes, the LSA and SAM interfaces of the process
                keep listening */
             RpcServerUnregisterIf(logon_v1_0_s_ifspec, NULL, TRUE);
-            UpdateServiceStatus(SERVICE_STOPPED);
+            UpdateServiceStatus(SERVICE_STOPPED, ERROR_SUCCESS);
             return ERROR_SUCCESS;
 
         case SERVICE_CONTROL_PAUSE:
             TRACE("  SERVICE_CONTROL_PAUSE received\n");
-            UpdateServiceStatus(SERVICE_PAUSED);
+            UpdateServiceStatus(SERVICE_PAUSED, ERROR_SUCCESS);
             return ERROR_SUCCESS;
 
         case SERVICE_CONTROL_CONTINUE:
             TRACE("  SERVICE_CONTROL_CONTINUE received\n");
-            UpdateServiceStatus(SERVICE_RUNNING);
+            UpdateServiceStatus(SERVICE_RUNNING, ERROR_SUCCESS);
             return ERROR_SUCCESS;
 
         case SERVICE_CONTROL_INTERROGATE:
@@ -88,38 +90,13 @@ ServiceControlHandler(
 
         case SERVICE_CONTROL_SHUTDOWN:
             TRACE("  SERVICE_CONTROL_SHUTDOWN received\n");
-            UpdateServiceStatus(SERVICE_STOPPED);
+            UpdateServiceStatus(SERVICE_STOPPED, ERROR_SUCCESS);
             return ERROR_SUCCESS;
 
         default :
             TRACE("  Control %lu received\n", dwControl);
             return ERROR_CALL_NOT_IMPLEMENTED;
     }
-}
-
-
-static
-DWORD
-ServiceInit(VOID)
-{
-    HANDLE hThread;
-
-    hThread = CreateThread(NULL,
-                           0,
-                           (LPTHREAD_START_ROUTINE)RpcThreadRoutine,
-                           NULL,
-                           0,
-                           NULL);
-
-    if (!hThread)
-    {
-        ERR("Can't create PortThread\n");
-        return GetLastError();
-    }
-    else
-        CloseHandle(hThread);
-
-    return ERROR_SUCCESS;
 }
 
 
@@ -144,17 +121,18 @@ NlNetlogonMain(
         return;
     }
 
-    UpdateServiceStatus(SERVICE_START_PENDING);
+    UpdateServiceStatus(SERVICE_START_PENDING, ERROR_SUCCESS);
 
-    dwError = ServiceInit();
+    /* The interface is there when the service runs, so that a stop always finds it */
+    dwError = StartRpcServer();
     if (dwError != ERROR_SUCCESS)
     {
-        ERR("Service stopped (dwError: %lu\n", dwError);
-        UpdateServiceStatus(SERVICE_STOPPED);
+        ERR("Service stopped (dwError: %lu)\n", dwError);
+        UpdateServiceStatus(SERVICE_STOPPED, dwError);
         return;
     }
 
-    UpdateServiceStatus(SERVICE_RUNNING);
+    UpdateServiceStatus(SERVICE_RUNNING, ERROR_SUCCESS);
 }
 
 

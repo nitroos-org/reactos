@@ -16,9 +16,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(netlogon);
 /* FUNCTIONS *****************************************************************/
 
 DWORD
-WINAPI
-RpcThreadRoutine(
-    LPVOID lpParameter)
+StartRpcServer(VOID)
 {
     RPC_STATUS Status;
 
@@ -26,23 +24,26 @@ RpcThreadRoutine(
     if (Status != RPC_S_OK)
     {
         ERR("RpcServerUseProtseqEpW() failed (Status %lx)\n", Status);
-        return 0;
+        return Status;
     }
 
     Status = RpcServerRegisterIf(logon_v1_0_s_ifspec, NULL, NULL);
     if (Status != RPC_S_OK)
     {
         ERR("RpcServerRegisterIf() failed (Status %lx)\n", Status);
-        return 0;
+        return Status;
     }
 
-    Status = RpcServerListen(1, RPC_C_LISTEN_MAX_CALLS_DEFAULT, FALSE);
-    if (Status != RPC_S_OK)
+    /* The process listens already for the LSA */
+    Status = RpcServerListen(1, RPC_C_LISTEN_MAX_CALLS_DEFAULT, TRUE);
+    if (Status != RPC_S_OK && Status != RPC_S_ALREADY_LISTENING)
     {
         ERR("RpcServerListen() failed (Status %lx)\n", Status);
+        RpcServerUnregisterIf(logon_v1_0_s_ifspec, NULL, FALSE);
+        return Status;
     }
 
-    return 0;
+    return ERROR_SUCCESS;
 }
 
 
