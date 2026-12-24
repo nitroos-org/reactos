@@ -586,6 +586,69 @@ START_TEST(ArcFlipDirection)
         SetViewportOrgEx(hdc, 0, 0, NULL);
     }
 
+    /* the direction of the arcs is part of the state that SaveDC and RestoreDC keep (Windows 10, measured in both graphics modes): the
+       direction and the layout that GetArcDirection and GetLayout give after the restore, and the way the Arc runs (the quarter of the
+       box: 10 pixels wide, or the three quarters: 20 pixels wide) */
+    {
+        static const struct { int Seq; int Layout; int Dir; BOOL Big; } RCases[] =
+        {
+            { 1, LAYOUT_RTL, AD_COUNTERCLOCKWISE, FALSE },   /* SetLayout(RTL), SaveDC, SetLayout(0), RestoreDC */
+            { 2, 0, AD_COUNTERCLOCKWISE, FALSE },            /* SaveDC, SetLayout(RTL), RestoreDC */
+            { 3, 0, AD_COUNTERCLOCKWISE, FALSE },            /* SaveDC, SetArcDirection(AD_CLOCKWISE), RestoreDC */
+            { 4, LAYOUT_RTL, AD_COUNTERCLOCKWISE, FALSE },   /* SetLayout(RTL), SaveDC, SetArcDirection(AD_CLOCKWISE), RestoreDC */
+            { 5, 0, AD_CLOCKWISE, TRUE },                    /* SetArcDirection(AD_CLOCKWISE), SaveDC, SetArcDirection(AD_COUNTERCLOCKWISE), RestoreDC */
+        };
+        int Mode;
+
+        for (Mode = 0; Mode < 2; Mode++)
+            for (i = 0; i < ARRAYSIZE(RCases); i++)
+            {
+                DWORD Layout;
+                int Dir2;
+                BOOL ret;
+
+                SetLayout(hdc, 0);
+                SetGraphicsMode(hdc, GM_ADVANCED);
+                ModifyWorldTransform(hdc, NULL, MWT_IDENTITY);
+                SetGraphicsMode(hdc, Mode ? GM_ADVANCED : GM_COMPATIBLE);
+                SetMapMode(hdc, MM_TEXT);
+                SetViewportOrgEx(hdc, 0, 0, NULL);
+                SetWindowOrgEx(hdc, 0, 0, NULL);
+                SetArcDirection(hdc, AD_COUNTERCLOCKWISE);
+                switch (RCases[i].Seq)
+                {
+                    case 1: SetLayout(hdc, LAYOUT_RTL); SaveDC(hdc); SetLayout(hdc, 0); RestoreDC(hdc, -1); break;
+                    case 2: SaveDC(hdc); SetLayout(hdc, LAYOUT_RTL); RestoreDC(hdc, -1); break;
+                    case 3: SaveDC(hdc); SetArcDirection(hdc, AD_CLOCKWISE); RestoreDC(hdc, -1); break;
+                    case 4: SetLayout(hdc, LAYOUT_RTL); SaveDC(hdc); SetArcDirection(hdc, AD_CLOCKWISE); RestoreDC(hdc, -1); break;
+                    case 5: SetArcDirection(hdc, AD_CLOCKWISE); SaveDC(hdc); SetArcDirection(hdc, AD_COUNTERCLOCKWISE); RestoreDC(hdc, -1); break;
+                }
+                Layout = GetLayout(hdc);
+                Dir2 = GetArcDirection(hdc);
+                ok(Layout == (DWORD)RCases[i].Layout, "restore sequence %d mode %d: layout %lu, expected %d\n", RCases[i].Seq, Mode,
+                   Layout, RCases[i].Layout);
+                ok(Dir2 == RCases[i].Dir, "restore sequence %d mode %d: arc direction %d, expected %d\n", RCases[i].Seq, Mode, Dir2,
+                   RCases[i].Dir);
+                if (!RCases[i].Layout)
+                {
+                    ZeroMemory(bits, BW * BH * sizeof(DWORD));
+                    ret = Arc(hdc, 10, 6, 30, 26, 30, 16, 20, 6);
+                    GdiFlush();
+                    Scan(bits, &rc);
+                    ok(ret, "Arc failed after restore sequence %d mode %d\n", RCases[i].Seq, Mode);
+                    if (RCases[i].Big)
+                        ok(rc.right - rc.left >= 17, "restore sequence %d mode %d: extent %ld,%ld-%ld,%ld, expected the three quarters\n",
+                           RCases[i].Seq, Mode, rc.left, rc.top, rc.right, rc.bottom);
+                    else
+                        ok(rc.right - rc.left <= 12, "restore sequence %d mode %d: extent %ld,%ld-%ld,%ld, expected the quarter\n",
+                           RCases[i].Seq, Mode, rc.left, rc.top, rc.right, rc.bottom);
+                }
+                SetLayout(hdc, 0);
+                SetArcDirection(hdc, AD_COUNTERCLOCKWISE);
+            }
+        SetGraphicsMode(hdc, GM_COMPATIBLE);
+    }
+
     /* AngleArc of a negative sweep gives the arc direction back as it was */
     SetGraphicsMode(hdc, GM_COMPATIBLE);
     SetMapMode(hdc, MM_TEXT);
