@@ -154,6 +154,7 @@ list(APPEND SOURCE
     SetCursorParentDestroys.c
     SetWindowPosLastError.c
     WmCancelModeLastError.c
+    KeyStateQueued.c
     LastInputInfo.c
     WmGetDlgCode.c
     WmDdeml.c
