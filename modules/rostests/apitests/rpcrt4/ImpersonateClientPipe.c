@@ -169,7 +169,9 @@ static RPC_STATUS do_call_op(const char *protseq, const char *endpoint, unsigned
     {
         memset(msg.Buffer, 0, 4);
         status = I_RpcSendReceive(&msg);
-        I_RpcFreeBuffer(&msg);
+        /* a call that failed has taken the message: on Windows a free after it ends the process */
+        if (status == RPC_S_OK)
+            I_RpcFreeBuffer(&msg);
     }
     RpcBindingFree(&binding);
     return status;

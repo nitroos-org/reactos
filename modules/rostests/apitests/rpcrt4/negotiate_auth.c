@@ -118,7 +118,9 @@ static RPC_STATUS do_call(RPC_BINDING_HANDLE binding, const BYTE *request, ULONG
     status = I_RpcSendReceive(&msg);
     if (status == RPC_S_OK && msg.BufferLength >= sizeof(int))
         *result = *(int *)msg.Buffer;
-    I_RpcFreeBuffer(&msg);
+    /* a call that failed has taken the message: on Windows a free after it ends the process */
+    if (status == RPC_S_OK)
+        I_RpcFreeBuffer(&msg);
     return status;
 }
 
