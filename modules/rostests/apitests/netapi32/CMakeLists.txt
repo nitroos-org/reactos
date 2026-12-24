@@ -13,6 +13,7 @@ list(APPEND SOURCE
     NetDisplay.c
     NetDisplayCollation.c
     NetEnum.c
+    NetlogonServiceStart.c
     NetGetAadJoinInformation.c
     NetJoinDomainWorkgroup.c
     NetWkstaSetInfoNull.c

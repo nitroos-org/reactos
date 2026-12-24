@@ -100,12 +100,41 @@ ServiceControlHandler(
 }
 
 
+/* Whether the machine is in a domain: the primary domain has a SID then, a workgroup has none */
+static
+DWORD
+IsDomainMember(
+    _Out_ PBOOL pbMember)
+{
+    LSA_OBJECT_ATTRIBUTES ObjectAttributes = { sizeof(ObjectAttributes) };
+    PPOLICY_PRIMARY_DOMAIN_INFO DomainInfo = NULL;
+    LSA_HANDLE PolicyHandle;
+    NTSTATUS Status;
+
+    *pbMember = FALSE;
+
+    Status = LsaOpenPolicy(NULL, &ObjectAttributes, POLICY_VIEW_LOCAL_INFORMATION, &PolicyHandle);
+    if (Status != STATUS_SUCCESS)
+        return LsaNtStatusToWinError(Status);
+
+    Status = LsaQueryInformationPolicy(PolicyHandle, PolicyPrimaryDomainInformation, (PVOID*)&DomainInfo);
+    LsaClose(PolicyHandle);
+    if (Status != STATUS_SUCCESS)
+        return LsaNtStatusToWinError(Status);
+
+    *pbMember = (DomainInfo->Sid != NULL);
+    LsaFreeMemory(DomainInfo);
+    return ERROR_SUCCESS;
+}
+
+
 VOID WINAPI
 NlNetlogonMain(
     _In_ INT ArgCount,
     _In_ PWSTR *ArgVector)
 {
     DWORD dwError;
+    BOOL bMember;
 
     UNREFERENCED_PARAMETER(ArgCount);
     UNREFERENCED_PARAMETER(ArgVector);
@@ -122,6 +151,22 @@ NlNetlogonMain(
     }
 
     UpdateServiceStatus(SERVICE_START_PENDING, ERROR_SUCCESS);
+
+    dwError = IsDomainMember(&bMember);
+    if (dwError != ERROR_SUCCESS)
+    {
+        ERR("Service stopped (dwError: %lu)\n", dwError);
+        UpdateServiceStatus(SERVICE_STOPPED, dwError);
+        return;
+    }
+
+    /* Windows 10 in no domain: the start succeeds, and the service is stopped with the exit code 0 */
+    if (!bMember)
+    {
+        TRACE("The machine is in no domain\n");
+        UpdateServiceStatus(SERVICE_STOPPED, ERROR_SUCCESS);
+        return;
+    }
 
     /* The interface is there when the service runs, so that a stop always finds it */
     dwError = StartRpcServer();
