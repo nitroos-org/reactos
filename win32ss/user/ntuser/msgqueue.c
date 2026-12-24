@@ -2101,6 +2101,7 @@ IntTrackMouseMove(PWND pwndTrack, PDESKTOP pDesk, PMSG msg, USHORT hittest)
 BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, LONG_PTR ExtraInfo, UINT first, UINT last)
 {
     MSG clk_msg;
+    MSG msgInput = *msg; /* as it was queued: wParam of msg becomes the hit test in the non-client area */
     POINT pt;
     UINT message;
     USHORT hittest;
@@ -2154,6 +2155,7 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
         // Crossing a boundary, so set cursor. See default message queue cursor.
         IntSystemSetCursor(SYSTEMCUR(ARROW));
         /* Remove and ignore the message */
+        if (*RemoveMessages) UpdateKeyStateFromMsg(MessageQueue, &msgInput);
         *RemoveMessages = TRUE;
         return FALSE;
     }
@@ -2242,22 +2244,27 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
            }
         }
 
-        if (!((first ==  0 && last == 0) || (message >= first || message <= last)))
+        if (!((first ==  0 && last == 0) || (message >= first && message <= last)))
         {
             TRACE("Message out of range!!!\n");
+            msg->message = message; /* the caller leaves it queued by this number */
             { bRet = FALSE; goto Exit; }
         }
 
         /* update static double-click conditions */
         if (update) MessageQueue->msgDblClk = *msg;
+        if (*RemoveMessages) UpdateKeyStateFromMsg(MessageQueue, &msgInput);
     }
     else
     {
-        if (!((first ==  0 && last == 0) || (message >= first || message <= last)))
+        if (!((first ==  0 && last == 0) || (message >= first && message <= last)))
         {
             TRACE("Message out of range!!!\n");
+            msg->message = message; /* the caller leaves it queued by this number */
             { bRet = FALSE; goto Exit; }
         }
+
+        if (*RemoveMessages) UpdateKeyStateFromMsg(MessageQueue, &msgInput);
 
         // Update mouse move down keys.
         if (message == WM_MOUSEMOVE)
@@ -2733,6 +2740,7 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
    PTHREADINFO ptiOwner;
    MSQ_HW_WALK Walk;
    PUSER_MESSAGE_QUEUE MessageQueue = pti->MessageQueue;
+   const BOOL RemoveAll = Remove;
 
    if (!filter_contains_hw_range( MsgFilterLow, MsgFilterHigh )) return FALSE;
 
@@ -2782,9 +2790,23 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
          QS_Flags = CurrentMessage->QS_Flags;
          clk_msg = MessageQueue->msgDblClk;
 
-         NotForUs = FALSE;
+         /* A key outside the range stays queued as if it was not there: no hook sees it and the key state does not
+            follow it. A mouse message gets its number only with the hit test (co_IntProcessMouseMessage) */
+         if (IS_KBD_MESSAGE(msg.message) && (MsgFilterLow != 0 || MsgFilterHigh != 0) &&
+             (msg.message < MsgFilterLow || msg.message > MsgFilterHigh))
+         {
+            Walk.pCurrent = NULL;
+            continue;
+         }
 
-         UpdateKeyStateFromMsg(MessageQueue, &msg);
+         NotForUs = FALSE;
+         /* What becomes of this message (a hook can drop it) says nothing about the next one */
+         Remove = RemoveAll;
+
+         /* The key state is that of the messages the thread has taken, not of those still queued behind them.
+            The hooks of a message see the state with it */
+         if (Remove && IS_KBD_MESSAGE(msg.message))
+            UpdateKeyStateFromMsg(MessageQueue, &msg);
          /* Hooks and sent messages run here: nested peeks, retirements, attaching and the
             thread's end can all remove nodes, this one included */
          AcceptMessage = co_IntProcessHardwareMessage(&msg, &Remove, &NotForUs, ExtraInfo, MsgFilterLow, MsgFilterHigh);
@@ -2821,6 +2843,9 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
              /* The raw input wake bit was counted for the thread the message was posted to,
                 which differs from the reader when threads share an attached queue */
              ptiOwner = CurrentMessage->pti ? CurrentMessage->pti : pti;
+             /* Dropped by a peek that was to leave it queued: it does not come again, so the key state takes it here */
+             if (!RemoveAll)
+                UpdateKeyStateFromMsg(MessageQueue, &CurrentMessage->Msg);
              MsqDestroyHardwareMessage(MessageQueue, CurrentMessage);
              ClearMsgBitsMask(pti, QS_Flags & ~QS_RAWINPUT);
              if (QS_Flags & QS_RAWINPUT)
