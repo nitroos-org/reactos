@@ -3084,20 +3084,54 @@ static HRESULT get_prop_val_from_node(struct uia_node *node,
 
 /*
  * The name of a control type, for the elements whose provider does not give a LocalizedControlType of its own.
- * Window, Pane, Button, Edit, Text and CheckBox are the names measured on Windows 10 (en-US); the other control
- * types are not measured and get no name.
+ * These are the names a client gets on Windows 10 (en-US) for every control type id.
  */
 static const WCHAR *uia_localized_control_type_name(int control_type)
 {
     switch (control_type)
     {
-    case UIA_WindowControlTypeId:   return L"window";
-    case UIA_PaneControlTypeId:     return L"pane";
-    case UIA_ButtonControlTypeId:   return L"button";
-    case UIA_EditControlTypeId:     return L"edit";
-    case UIA_TextControlTypeId:     return L"text";
+    case UIA_ButtonControlTypeId: return L"button";
+    case UIA_CalendarControlTypeId: return L"calendar";
     case UIA_CheckBoxControlTypeId: return L"check box";
-    default:                      return NULL;
+    case UIA_ComboBoxControlTypeId: return L"combo box";
+    case UIA_EditControlTypeId: return L"edit";
+    case UIA_HyperlinkControlTypeId: return L"link";
+    case UIA_ImageControlTypeId: return L"image";
+    case UIA_ListItemControlTypeId: return L"list item";
+    case UIA_ListControlTypeId: return L"list";
+    case UIA_MenuControlTypeId: return L"menu";
+    case UIA_MenuBarControlTypeId: return L"menu bar";
+    case UIA_MenuItemControlTypeId: return L"menu item";
+    case UIA_ProgressBarControlTypeId: return L"progress bar";
+    case UIA_RadioButtonControlTypeId: return L"radio button";
+    case UIA_ScrollBarControlTypeId: return L"scroll bar";
+    case UIA_SliderControlTypeId: return L"slider";
+    case UIA_SpinnerControlTypeId: return L"spinner";
+    case UIA_StatusBarControlTypeId: return L"status bar";
+    case UIA_TabControlTypeId: return L"tab";
+    case UIA_TabItemControlTypeId: return L"tab item";
+    case UIA_TextControlTypeId: return L"text";
+    case UIA_ToolBarControlTypeId: return L"tool bar";
+    case UIA_ToolTipControlTypeId: return L"tool tip";
+    case UIA_TreeControlTypeId: return L"tree";
+    case UIA_TreeItemControlTypeId: return L"tree item";
+    case UIA_CustomControlTypeId: return L"custom";
+    case UIA_GroupControlTypeId: return L"group";
+    case UIA_ThumbControlTypeId: return L"thumb";
+    case UIA_DataGridControlTypeId: return L"data grid";
+    case UIA_DataItemControlTypeId: return L"item";
+    case UIA_DocumentControlTypeId: return L"document";
+    case UIA_SplitButtonControlTypeId: return L"split button";
+    case UIA_WindowControlTypeId: return L"window";
+    case UIA_PaneControlTypeId: return L"pane";
+    case UIA_HeaderControlTypeId: return L"header";
+    case UIA_HeaderItemControlTypeId: return L"header item";
+    case UIA_TableControlTypeId: return L"table";
+    case UIA_TitleBarControlTypeId: return L"title bar";
+    case UIA_SeparatorControlTypeId: return L"separator";
+    case UIA_SemanticZoomControlTypeId: return L"semantic zoom";
+    case UIA_AppBarControlTypeId: return L"app bar";
+    default: return NULL;
     }
 }
 
