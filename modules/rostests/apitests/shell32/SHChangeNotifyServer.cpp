@@ -17,7 +17,9 @@
 #define CN_REGISTER (WM_USER + 1)
 #define CN_UNREGISTER (WM_USER + 2)
 #define CN_DELIVER_NOTIFICATION (WM_USER + 3)
-#define REGENTRY_MAGIC 0xB0B32D1E
+#define REGENTRY_MAGIC 0xB0B32D1F
+#define UNREGENTRY_MAGIC 0xB0B32D20
+#define NEW_ID 0
 #define WM_TEST_NOTIFY (WM_APP + 0x31)
 
 typedef struct
@@ -30,7 +32,15 @@ typedef struct
     BOOL fRecursive;
     LONG lWndBroker;
     UINT ibPidl;
+    DWORD dwCookieLo, dwCookieHi;
 } TESTREGENTRY;
+
+typedef struct
+{
+    DWORD dwMagic;
+    UINT nRegID;
+    DWORD dwCookieLo, dwCookieHi;
+} TESTUNREGENTRY;
 
 static int s_nGot = 0;
 
@@ -45,14 +55,16 @@ static LRESULT CALLBACK TestWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM 
 }
 
 /* A registration record without an item id list: all events of the shell level, delivered to hwnd as WM_TEST_NOTIFY */
-static HANDLE MakeRecord(HWND hwndTarget, HWND hwndBroker, DWORD dwDestPID)
+static HANDLE MakeRecord(HWND hwndTarget, HWND hwndBroker, DWORD dwDestPID, UINT id = NEW_ID, DWORD lo = 0, DWORD hi = 0)
 {
     TESTREGENTRY re;
 
     ZeroMemory(&re, sizeof(re));
     re.dwMagic = REGENTRY_MAGIC;
     re.cbSize = sizeof(re);
-    re.nRegID = 0;
+    re.nRegID = id;
+    re.dwCookieLo = lo;
+    re.dwCookieHi = hi;
     re.lWnd = HandleToLong(hwndTarget);
     re.uMsg = WM_TEST_NOTIFY;
     re.fSources = SHCNRF_ShellLevel;
@@ -62,7 +74,7 @@ static HANDLE MakeRecord(HWND hwndTarget, HWND hwndBroker, DWORD dwDestPID)
 }
 
 /* The registration id that the server wrote into the record */
-static UINT RecordId(HANDLE hRecord, DWORD dwOwnerPID)
+static UINT RecordId(HANDLE hRecord, DWORD dwOwnerPID, DWORD *pLo = NULL, DWORD *pHi = NULL)
 {
     TESTREGENTRY *p = (TESTREGENTRY *)SHLockShared(hRecord, dwOwnerPID);
     UINT id = 0;
@@ -70,9 +82,44 @@ static UINT RecordId(HANDLE hRecord, DWORD dwOwnerPID)
     if (p)
     {
         id = p->nRegID;
+        if (pLo)
+            *pLo = p->dwCookieLo;
+        if (pHi)
+            *pHi = p->dwCookieHi;
         SHUnlockShared(p);
     }
     return id;
+}
+
+/* CN_UNREGISTER with a block that names the registration and its cookie; the server frees the block */
+static LRESULT Unregister(HWND hwndServer, DWORD dwServerPID, UINT id, DWORD lo, DWORD hi, DWORD dwMagic = UNREGENTRY_MAGIC)
+{
+    TESTUNREGENTRY ue = { dwMagic, id, lo, hi };
+    HANDLE hBlock = SHAllocShared(&ue, sizeof(ue), dwServerPID);
+
+    if (!hBlock)
+        return FALSE;
+    return SendMessageW(hwndServer, CN_UNREGISTER, (WPARAM)hBlock, dwServerPID);
+}
+
+/* Sends one event and tells whether hwndTest got it */
+static BOOL GetsEvent()
+{
+    WCHAR szFile[MAX_PATH];
+    int i;
+
+    GetTempPathW(_countof(szFile), szFile);
+    StringCchCatW(szFile, _countof(szFile), L"SHChangeNotifyServer.tmp");
+    s_nGot = 0;
+    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH, szFile, NULL);
+    for (i = 0; i < 20 && !s_nGot; i++)
+    {
+        MSG msg;
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&msg);
+        Sleep(100);
+    }
+    return s_nGot >= 1;
 }
 
 START_TEST(SHChangeNotifyServer)
@@ -83,8 +130,7 @@ START_TEST(SHChangeNotifyServer)
     HANDLE hRecord;
     LRESULT ret;
     UINT id;
-    WCHAR szFile[MAX_PATH];
-    int i;
+    DWORD lo = 0, hi = 0;
 
     hwndShell = GetShellWindow();
     if (!hwndShell)
@@ -117,26 +163,46 @@ START_TEST(SHChangeNotifyServer)
     ok(hRecord != NULL, "SHAllocShared failed\n");
     ret = SendMessageW(hwndServer, CN_REGISTER, (WPARAM)hRecord, dwServerPID);
     ok(ret != FALSE, "CN_REGISTER of a well-formed record failed\n");
-    id = RecordId(hRecord, dwServerPID);
+    id = RecordId(hRecord, dwServerPID, &lo, &hi);
     ok(id != 0, "The server gave no registration id\n");
+    ok(lo != 0 || hi != 0, "The server gave no cookie\n");
     SHFreeShared(hRecord, dwServerPID);
 
-    GetTempPathW(_countof(szFile), szFile);
-    StringCchCatW(szFile, _countof(szFile), L"SHChangeNotifyServer.tmp");
-    s_nGot = 0;
-    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH, szFile, NULL);
-    for (i = 0; i < 20 && !s_nGot; i++)
-    {
-        MSG msg;
-        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
-            DispatchMessageW(&msg);
-        Sleep(100);
-    }
-    ok(s_nGot >= 1, "The registered window got no notification\n");
+    ok(GetsEvent(), "The registered window got no notification\n");
 
-    ret = SendMessageW(hwndServer, CN_UNREGISTER, id, 0);
+    /* The registration number alone, or with another cookie, does not end it */
+    ok(!Unregister(hwndServer, dwServerPID, id, 0, 0), "CN_UNREGISTER without the cookie was accepted\n");
+    ok(!Unregister(hwndServer, dwServerPID, id, lo ^ 1, hi), "CN_UNREGISTER with a wrong cookie was accepted\n");
+    ok(!Unregister(hwndServer, dwServerPID, id, lo, hi ^ 1), "CN_UNREGISTER with a wrong cookie (high half) was accepted\n");
+    ok(!Unregister(hwndServer, dwServerPID, id, lo, hi, REGENTRY_MAGIC), "CN_UNREGISTER with another magic was accepted\n");
+    ok(!SendMessageW(hwndServer, CN_UNREGISTER, id, 0), "CN_UNREGISTER with the bare registration id was accepted\n");
+    ok(GetsEvent(), "The registration ended without the cookie\n");
+
+    /* A further entry of the registration needs the cookie too */
+    hRecord = MakeRecord(hwndTest, NULL, dwServerPID, id, lo ^ 1, hi);
+    ret = SendMessageW(hwndServer, CN_REGISTER, (WPARAM)hRecord, dwServerPID);
+    ok(ret == FALSE, "An entry of an existing registration with a wrong cookie was accepted\n");
+    SHFreeShared(hRecord, dwServerPID);
+    hRecord = MakeRecord(hwndTest, NULL, dwServerPID, id, 0, 0);
+    ret = SendMessageW(hwndServer, CN_REGISTER, (WPARAM)hRecord, dwServerPID);
+    ok(ret == FALSE, "An entry of an existing registration without a cookie was accepted\n");
+    SHFreeShared(hRecord, dwServerPID);
+
+    /* A record of a new registration does not bring its own id or cookie */
+    hRecord = MakeRecord(hwndTest, NULL, dwServerPID, NEW_ID, 0x1234, 0x5678);
+    ret = SendMessageW(hwndServer, CN_REGISTER, (WPARAM)hRecord, dwServerPID);
+    ok(ret == FALSE, "A new registration that brought its own cookie was accepted\n");
+    if (ret)
+    {
+        DWORD lo2 = 0, hi2 = 0;
+        UINT id2 = RecordId(hRecord, dwServerPID, &lo2, &hi2);
+        Unregister(hwndServer, dwServerPID, id2, lo2, hi2);
+    }
+    SHFreeShared(hRecord, dwServerPID);
+
+    ret = Unregister(hwndServer, dwServerPID, id, lo, hi);
     ok(ret != FALSE, "CN_UNREGISTER of the id %u failed\n", id);
-    ok(!SendMessageW(hwndServer, CN_UNREGISTER, id, 0), "The id %u is registered after CN_UNREGISTER\n", id);
+    ok(!Unregister(hwndServer, dwServerPID, id, lo, hi), "The id %u is registered after CN_UNREGISTER\n", id);
 
     /* A block whose owner is not the server process: the server takes handles out of the process of the server only */
     hRecord = MakeRecord(hwndTest, NULL, dwPID);
@@ -145,9 +211,9 @@ START_TEST(SHChangeNotifyServer)
     ok(ret == FALSE, "CN_REGISTER of a record owned by another process was accepted\n");
     if (ret)
     {
-        id = RecordId(hRecord, dwPID);
+        id = RecordId(hRecord, dwPID, &lo, &hi);
         if (id)
-            SendMessageW(hwndServer, CN_UNREGISTER, id, 0);
+            Unregister(hwndServer, dwServerPID, id, lo, hi);
     }
     SHFreeShared(hRecord, dwPID);
 
@@ -158,9 +224,9 @@ START_TEST(SHChangeNotifyServer)
     ok(ret == FALSE, "CN_REGISTER with the window of the server as the target was accepted\n");
     if (ret)
     {
-        id = RecordId(hRecord, dwServerPID);
+        id = RecordId(hRecord, dwServerPID, &lo, &hi);
         if (id)
-            SendMessageW(hwndServer, CN_UNREGISTER, id, 0);
+            Unregister(hwndServer, dwServerPID, id, lo, hi);
     }
     SHFreeShared(hRecord, dwServerPID);
 
