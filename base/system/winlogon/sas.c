@@ -1054,31 +1054,53 @@ LogoffShutdownThread(
     return ret;
 }
 
-/* Takes the pending messages of the hotkeys and tells whether Ctrl+Alt+Del was among them */
+/* The messages of the SAS window that wait until the asking is over */
+typedef struct _KEPT_MESSAGES
+{
+    UINT Count;
+    MSG Messages[16];
+} KEPT_MESSAGES, *PKEPT_MESSAGES;
+
+/*
+ * Takes the pending hotkeys and SAS notifications and tells whether Ctrl+Alt+Del was among them.
+ * All others are kept: to act on them now would start a screen saver, or lock the workstation,
+ * in the middle of the logoff.
+ */
 static
 BOOL
 TakeCtrlAltDel(
     _In_ PWLSESSION Session,
-    _Inout_ PBOOL pbTaskManager)
+    _Inout_ PKEPT_MESSAGES Kept)
 {
     MSG Msg;
     BOOL bFound = FALSE;
+    UINT i;
 
-    while (PeekMessageW(&Msg, Session->SASWindow, WM_HOTKEY, WM_HOTKEY, PM_REMOVE))
+    /* One range for both messages: a second call would clear the wake bit of a hotkey that came in between */
+    C_ASSERT(WM_HOTKEY < WLX_WM_SAS);
+    while (PeekMessageW(&Msg, Session->SASWindow, WM_HOTKEY, WLX_WM_SAS, PM_REMOVE))
     {
-        if (Msg.wParam == IDHK_CTRL_ALT_DEL)
-            bFound |= Session->Gina.UseCtrlAltDelete;
-        else if (Msg.wParam == IDHK_CTRL_SHIFT_ESC)
-            *pbTaskManager = TRUE;
-        else
-            DispatchMessageW(&Msg); /* They only post a message */
-    }
-    while (PeekMessageW(&Msg, Session->SASWindow, WLX_WM_SAS, WLX_WM_SAS, PM_REMOVE))
-    {
-        if (Msg.wParam == WLX_SAS_TYPE_CTRL_ALT_DEL)
+        if ((Msg.message == WLX_WM_SAS && Msg.wParam == WLX_SAS_TYPE_CTRL_ALT_DEL) ||
+            (Msg.message == WM_HOTKEY && Msg.wParam == IDHK_CTRL_ALT_DEL && Session->Gina.UseCtrlAltDelete))
+        {
             bFound = TRUE;
-        else
-            DispatchMessageW(&Msg);
+            continue;
+        }
+
+        /* Once is enough for each of them */
+        for (i = 0; i < Kept->Count; i++)
+        {
+            if (Kept->Messages[i].message == Msg.message && Kept->Messages[i].wParam == Msg.wParam)
+                break;
+        }
+        if (i < Kept->Count)
+            continue;
+        if (Kept->Count == ARRAYSIZE(Kept->Messages))
+        {
+            ERR("Dropped message 0x%x (%Iu)\n", Msg.message, Msg.wParam);
+            continue;
+        }
+        Kept->Messages[Kept->Count++] = Msg;
     }
     return bFound;
 }
@@ -1095,12 +1117,16 @@ WaitForAskingThread(
     _In_ PWLSESSION Session,
     _In_ HANDLE hThread)
 {
-    BOOL bCtrlAltDel = FALSE, bTaskManager = FALSE;
+    KEPT_MESSAGES Kept;
+    BOOL bCtrlAltDel = FALSE;
     DWORD dwWait;
+    UINT i;
+
+    Kept.Count = 0;
 
     do
     {
-        if (TakeCtrlAltDel(Session, &bTaskManager) && !bCtrlAltDel)
+        if (TakeCtrlAltDel(Session, &Kept) && !bCtrlAltDel)
         {
             bCtrlAltDel = TRUE;
             SwitchDesktop(Session->WinlogonDesktop);
@@ -1118,9 +1144,14 @@ WaitForAskingThread(
         WaitForSingleObject(hThread, INFINITE);
 
     if (bCtrlAltDel)
+    {
+        /* The user is back: as after the end of a screen saver, one that was due in the meantime does not start */
+        Session->LastScreenSaverEnd = GetTickCount();
+        Session->bScreenSaverRan = TRUE;
         PostMessageW(Session->SASWindow, WLX_WM_SAS, WLX_SAS_TYPE_CTRL_ALT_DEL, 0);
-    if (bTaskManager)
-        PostMessageW(Session->SASWindow, WM_HOTKEY, IDHK_CTRL_SHIFT_ESC, 0);
+    }
+    for (i = 0; i < Kept.Count; i++)
+        PostMessageW(Session->SASWindow, Kept.Messages[i].message, Kept.Messages[i].wParam, Kept.Messages[i].lParam);
 }
 
 static
