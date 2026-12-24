@@ -1722,10 +1722,27 @@ RpcBindingInqAuthInfoExW( RPC_BINDING_HANDLE Binding, RPC_WSTR *ServerPrincName,
 
     if (!bind->AuthInfo) return RPC_S_BINDING_HAS_NO_AUTH;
 
+    /*
+     * The binding's QOS. Windows 10.0.19045 (measured with NTLM over ncacn_np and ncalrpc, QOS version 1) gives the
+     * impersonation type that was set, and the impersonation level for a binding set without a QOS. Only the fields
+     * of version 1 are written, whatever the version asked for; the others are left as the caller gave them (not
+     * measured). Without a QOS the capabilities and the identity tracking are those this binding's connections use
+     * (default capabilities, dynamic tracking; not measured).
+     */
     if (SecurityQOS)
     {
-        FIXME("QOS not implemented\n");
-        return RPC_S_INVALID_BINDING;
+        if (bind->QOS)
+        {
+            SecurityQOS->Capabilities = bind->QOS->qos->Capabilities;
+            SecurityQOS->IdentityTracking = bind->QOS->qos->IdentityTracking;
+            SecurityQOS->ImpersonationType = bind->QOS->qos->ImpersonationType;
+        }
+        else
+        {
+            SecurityQOS->Capabilities = RPC_C_QOS_CAPABILITIES_DEFAULT;
+            SecurityQOS->IdentityTracking = RPC_C_QOS_IDENTITY_DYNAMIC;
+            SecurityQOS->ImpersonationType = RPC_C_IMP_LEVEL_IMPERSONATE;
+        }
     }
 
     if (ServerPrincName)
@@ -1737,7 +1754,11 @@ RpcBindingInqAuthInfoExW( RPC_BINDING_HANDLE Binding, RPC_WSTR *ServerPrincName,
         }
         else *ServerPrincName = NULL;
     }
-    if (AuthnLevel) *AuthnLevel = bind->AuthInfo->AuthnLevel;
+    /* ncalrpc reports packet privacy whatever level was set (Windows 10.0.19045, measured at the levels 2, 4, 5 and 6):
+     * the transport is local, and the server is told the same (rpcrt4_ncalrpc_inquire_auth_client) */
+    if (AuthnLevel)
+        *AuthnLevel = bind->Protseq && !strcmp(bind->Protseq, "ncalrpc") ? RPC_C_AUTHN_LEVEL_PKT_PRIVACY
+                                                                       : bind->AuthInfo->AuthnLevel;
     if (AuthnSvc) *AuthnSvc = bind->AuthInfo->AuthnSvc;
     if (AuthIdentity) *AuthIdentity = bind->AuthInfo->identity;
     if (AuthzSvc)
