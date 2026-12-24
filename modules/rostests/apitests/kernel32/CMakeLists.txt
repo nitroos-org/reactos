@@ -330,6 +330,7 @@ list(APPEND SOURCE
     ResolveDelayLoadedAPI.c
     RmapEntryFailure.c
     ResolveLocaleName.c
+    ServiceCrashDebugger.c
     SetComputerNameExW.c
     SetConsoleWindowInfo.c
     SetCurrentDirectory.c
