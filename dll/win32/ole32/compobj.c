@@ -295,10 +295,25 @@ static inline HKEY get_classes_root_hkey( HKEY hkey, REGSAM access )
         ret = create_classes_root_hkey(MAXIMUM_ALLOWED | (access & KEY_WOW64_64KEY));
     if (force_wow32 && ret && ret == classes_root_hkey)
     {
+#ifdef __REACTOS__
+        /* opened once, like the root above it: the caller does not close what it gets from here */
+        static HKEY wow6432_hkey;
+
+        if (!(ret = wow6432_hkey))
+        {
+            if (create_classes_key(classes_root_hkey, L"Wow6432Node", MAXIMUM_ALLOWED, &hkey))
+                return 0;
+            if (!(ret = InterlockedCompareExchangePointer( (void **)&wow6432_hkey, hkey, 0 )))
+                ret = hkey;
+            else
+                NtClose( hkey );  /* somebody beat us to it */
+        }
+#else
         access &= ~KEY_WOW64_32KEY;
         if (create_classes_key(classes_root_hkey, L"Wow6432Node", access, &hkey))
             return 0;
         ret = hkey;
+#endif
     }
 
     return ret;

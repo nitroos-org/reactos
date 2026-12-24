@@ -31,6 +31,7 @@ LONG WINAPI RegOverridePredefKey(HKEY Key, HKEY NewKey);
 
 #define SERVER_DONE L"PerUserClassServerDone"
 #define SERVER_GONE L"PerUserClassServerGone"
+#define CHILD_RAN L"PerUserClassMediumRan"
 #define PROGID_STRING L"ReactOSApiTest.PerUserClass.1"
 #define PROGID_PATH L"Software\\Classes\\" PROGID_STRING
 #define TREAT_STRING L"{5C0B1A7E-4C1D-4A3E-8D21-6B0F529A7742}"
@@ -363,6 +364,37 @@ static void TestUserClass(const WCHAR *Command)
     Unregister(HKEY_LOCAL_MACHINE);
 }
 
+#define IFACE_PATH L"Software\\Classes\\Interface\\{5C0B1A7E-4C1D-4A3E-8D21-6B0F529A7743}"
+
+/* A lookup that finds an interface's key without the value it wants closes every key it opened */
+static void TestLookupHandles(void)
+{
+#ifdef _WIN64
+    static const IID IID_NoProxy = { 0x5c0b1a7e, 0x4c1d, 0x4a3e, { 0x8d, 0x21, 0x6b, 0x0f, 0x52, 0x9a, 0x77, 0x43 } };
+    DWORD Before = 0, After = 0, i;
+    CLSID Clsid;
+    HKEY Key;
+    HRESULT hr;
+
+    ok(RegCreateKeyExW(HKEY_CURRENT_USER, IFACE_PATH L"\\ProxyStubClsid32", 0, NULL, 0, KEY_WRITE, NULL, &Key,
+                       NULL) == ERROR_SUCCESS, "cannot register\n");
+    RegCloseKey(Key);
+    /* the first call opens what stays open */
+    hr = CoGetPSClsid(&IID_NoProxy, &Clsid);
+    ok(hr == REGDB_E_IIDNOTREG, "CoGetPSClsid returned %lx\n", hr);
+    GetProcessHandleCount(GetCurrentProcess(), &Before);
+    for (i = 0; i < 100; i++)
+        CoGetPSClsid(&IID_NoProxy, &Clsid);
+    GetProcessHandleCount(GetCurrentProcess(), &After);
+    ok(After < Before + 50, "%lu handles before 100 lookups, %lu after\n", Before, After);
+    RegDeleteKeyW(HKEY_CURRENT_USER, IFACE_PATH L"\\ProxyStubClsid32");
+    RegDeleteKeyW(HKEY_CURRENT_USER, IFACE_PATH);
+#else
+    /* a 32-bit process under WoW64 opens the 64-bit view's root for every such lookup */
+    skip("64-bit only\n");
+#endif
+}
+
 /* Runs this program again with the current token lowered to the Medium integrity level */
 static void TestAtMedium(const WCHAR *Path)
 {
@@ -374,7 +406,10 @@ static void TestAtMedium(const WCHAR *Path)
     HANDLE Token, Medium = NULL;
     PSID Sid = NULL;
     BOOL Ret;
+    HANDLE Ran = CreateEventW(NULL, TRUE, FALSE, CHILD_RAN);
 
+    ok(Ran != NULL, "CreateEventW failed (%lu)\n", GetLastError());
+    ResetEvent(Ran);
     wsprintfW(Command, L"\"%s\" PerUserClass medium", Path);
     Ret = OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &Token);
     if (Ret)
@@ -398,7 +433,9 @@ static void TestAtMedium(const WCHAR *Path)
         winetest_wait_child_process(Info.hProcess);
         CloseHandle(Info.hThread);
         CloseHandle(Info.hProcess);
+        ok(WaitForSingleObject(Ran, 0) == WAIT_OBJECT_0, "the program at the Medium level did not run its checks\n");
     }
+    CloseHandle(Ran);
     if (Sid)
         FreeSid(Sid);
     if (Medium)
@@ -410,7 +447,7 @@ START_TEST(PerUserClass)
     WCHAR Path[MAX_PATH], Command[MAX_PATH + 64];
     char **argv;
     int argc = winetest_get_mainargs(&argv);
-    HANDLE Done, Gone;
+    HANDLE Done, Gone, Ran;
     HRESULT hr;
 
     if (argc >= 3 && (!_stricmp(argv[argc - 1], "-Embedding") || !_stricmp(argv[argc - 1], "/Embedding")))
@@ -428,14 +465,20 @@ START_TEST(PerUserClass)
         Done = CreateEventW(NULL, TRUE, FALSE, SERVER_DONE);
         ResetEvent(Done);
         Gone = CreateEventW(NULL, TRUE, FALSE, SERVER_GONE);
+        ok(Done && Gone, "CreateEventW failed (%lu)\n", GetLastError());
         ResetEvent(Gone);
         hr = OleInitialize(NULL);
         ok(hr == S_OK, "OleInitialize returned %lx\n", hr);
         TestUserClass(Command);
         SetEvent(Done);
         /* its server must not serve the program that started this one */
-        WaitForSingleObject(Gone, 5000);
+        ok(WaitForSingleObject(Gone, 5000) == WAIT_OBJECT_0, "the server did not end\n");
         OleUninitialize();
+        /* tell the program that started this one that the checks ran */
+        Ran = CreateEventW(NULL, TRUE, FALSE, CHILD_RAN);
+        ok(Ran != NULL, "CreateEventW failed (%lu)\n", GetLastError());
+        SetEvent(Ran);
+        CloseHandle(Ran);
         CloseHandle(Gone);
         CloseHandle(Done);
         return;
@@ -469,6 +512,7 @@ START_TEST(PerUserClass)
         TestUserClass(Command);
         TestAnonymousThread();
         TestOtherCurrentUser();
+        TestLookupHandles();
     }
 
     Unregister(HKEY_CURRENT_USER);
