@@ -1286,6 +1286,15 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
 
            /* The queue of ptiFrom goes away with its raw input, and the wake bit with it. ptiFrom leaves
               last: the queue is destroyed with the last thread */
+           if (!bShared)
+           {
+              /* The queue goes away: the input that waits in it goes to the queue of ptiTo (the raw input of
+                 the threads is purged first, which is counted for the thread it was posted to) */
+              for (iSet = 0; iSet < cSet; iSet++)
+                 MsqPurgeRawInputOfThread(ppiSet[iSet]);
+              MsqMoveHardwareMessages(pumqFrom, ptiTo->MessageQueue);
+           }
+
            for (iSet = cSet; iSet-- > 0;)
            {
               PTHREADINFO ptiMove = ppiSet[iSet];
@@ -1429,6 +1438,9 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
               pumqShared->ptiMouse = ptiTo;
 
            ptiFrom->MessageQueue = pumqNew;
+
+           /* What waits in the shared queue for the windows of the threads that leave goes with them */
+           MsqMoveHardwareMessagesOfThreads(pumqShared, pumqNew, Group.pList, cSet, ptiTo);
 
            if (spwndActive)
            {
