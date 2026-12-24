@@ -13,6 +13,7 @@ extern void func_EpmRegistrantEnds(void);
 extern void func_ExplicitCredentials(void);
 extern void func_FirstConnectBusy(void);
 extern void func_generic_handle(void);
+extern void func_GetBufferFailure(void);
 extern void func_IdentifyLevelClient(void);
 extern void func_ImpersonateClientGone(void);
 extern void func_ImpersonateClientLevel(void);
@@ -45,6 +46,7 @@ const struct test winetest_testlist[] =
     { "ExplicitCredentials", func_ExplicitCredentials },
     { "FirstConnectBusy", func_FirstConnectBusy },
     { "generic_handle", func_generic_handle },
+    { "GetBufferFailure", func_GetBufferFailure },
     { "IdentifyLevelClient", func_IdentifyLevelClient },
     { "ImpersonateClientGone", func_ImpersonateClientGone },
     { "ImpersonateClientLevel", func_ImpersonateClientLevel },

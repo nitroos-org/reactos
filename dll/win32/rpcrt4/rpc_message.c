@@ -1942,7 +1942,11 @@ RPC_STATUS WINAPI I_RpcGetBuffer(PRPC_MESSAGE pMsg)
   {
     status = I_RpcNegotiateTransferSyntax(pMsg);
     if (status != RPC_S_OK)
+    {
+      /* no buffer in the message, as on Windows 10.0.19045: a caller that frees the message frees it once */
       I_RpcFree(pMsg->Buffer);
+      pMsg->Buffer = NULL;
+    }
   }
   else
     status = RPC_S_OK;
