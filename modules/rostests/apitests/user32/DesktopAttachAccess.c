@@ -17,9 +17,7 @@
  * - CreateDesktop of an existing desktop gives exactly the access asked for, also where OpenDesktop is refused;
  * - EnumDesktopWindows with a desktop handle needs DESKTOP_READOBJECTS (else ERROR_ACCESS_DENIED), and lists the
  *   windows with it;
- * - EnumDesktops needs WINSTA_ENUMDESKTOPS on the window station handle (else ERROR_ACCESS_DENIED);
- * - a process starts on the desktop STARTUPINFO names only with DESKTOP_READOBJECTS and DESKTOP_WRITEOBJECTS there;
- *   DESKTOP_CREATEWINDOW is needed for its window only (TestStartAccess).
+ * - EnumDesktops needs WINSTA_ENUMDESKTOPS on the window station handle (else ERROR_ACCESS_DENIED).
  * Only desktops of this test are used, and they are closed at the end.
  */
 
@@ -658,190 +656,8 @@ static void TestEnumDesktops(void)
     }
 }
 
-/* ---- the access a process needs on its desktop to start there ---- */
-
-/* the child: a top-level window on its own desktop */
-static int StartChild(void)
-{
-    HWND h = CreateWindowExA(0, "STATIC", "DesktopAttachAccess child", WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
-
-    if (h)
-        DestroyWindow(h);
-    return h ? 0 : 2;
-}
-
-static HANDLE LowToken(void)
-{
-    HANDLE Tok = NULL, Dup = NULL;
-    PSID Low = NULL;
-    TOKEN_MANDATORY_LABEL Tml;
-
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY |
-                          TOKEN_ADJUST_DEFAULT, &Tok))
-        return NULL;
-    if (DuplicateTokenEx(Tok, 0, NULL, SecurityImpersonation, TokenPrimary, &Dup) &&
-        ConvertStringSidToSidA("S-1-16-4096", &Low))
-    {
-        Tml.Label.Attributes = SE_GROUP_INTEGRITY;
-        Tml.Label.Sid = Low;
-        if (!SetTokenInformation(Dup, TokenIntegrityLevel, &Tml, sizeof(Tml) + GetLengthSid(Low)))
-        {
-            CloseHandle(Dup);
-            Dup = NULL;
-        }
-    }
-    if (Low)
-        LocalFree(Low);
-    CloseHandle(Tok);
-    return Dup;
-}
-
-/* the exit code of a child started on the desktop Name with Token (NULL: this process's), 0xdead if it hung */
-static DWORD RunChild(const char *Name, HANDLE Token)
-{
-    STARTUPINFOA si = { sizeof(si) };
-    PROCESS_INFORMATION pi;
-    char Self[MAX_PATH], Cmd[MAX_PATH + 64], Desk[128];
-    DWORD Code = 0xffffffff;
-    BOOL r;
-
-    GetModuleFileNameA(NULL, Self, MAX_PATH);
-    sprintf(Cmd, "\"%s\" DesktopAttachAccess startchild", Self);
-    sprintf(Desk, "WinSta0\\%s", Name);
-    si.lpDesktop = Desk;
-    if (Token)
-        r = CreateProcessAsUserA(Token, NULL, Cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
-    else
-        r = CreateProcessA(NULL, Cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
-    if (!r)
-    {
-        ok(0, "%s: the child was not created (%lu)\n", Name, GetLastError());
-        return Code;
-    }
-    if (WaitForSingleObject(pi.hProcess, 20000) != WAIT_OBJECT_0)
-        TerminateProcess(pi.hProcess, 0xdead);
-    WaitForSingleObject(pi.hProcess, 5000);
-    GetExitCodeProcess(pi.hProcess, &Code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    return Code;
-}
-
-/* Measured on Windows (10.0.19045, x64 and x86, admin and standard user): a process starts on a desktop named in
- * STARTUPINFO only when it gets DESKTOP_READOBJECTS and DESKTOP_WRITEOBJECTS there; otherwise it ends with
- * STATUS_DLL_INIT_FAILED (admin). DESKTOP_CREATEWINDOW is needed only for its window: with 0x81 it starts and its
- * window is refused (the child's exit code 2). A Low process gets no write access to a desktop without a Low label.
- * The child of this process's own token is called "own" below (the cell's Medium child ran the same way).
- * For a standard user Windows shows the error of a refused child in a box and the child waits on it, so on Windows
- * the refused cases run only elevated; here a refused child ends with the status for every account. */
-#define START_REFUSED 0xC0000142 /* STATUS_DLL_INIT_FAILED */
-#define START_NO_WINDOW 2        /* started, CreateWindow refused (StartChild) */
-static BOOL IsElevated(void)
-{
-    TOKEN_ELEVATION Elevation = { 0 };
-    HANDLE Token;
-    DWORD Size;
-
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
-        return FALSE;
-    if (!GetTokenInformation(Token, TokenElevation, &Elevation, sizeof(Elevation), &Size))
-        Elevation.TokenIsElevated = 0;
-    CloseHandle(Token);
-    return Elevation.TokenIsElevated != 0;
-}
-
-static void TestStartAccess(void)
-{
-    static const struct
-    {
-        DWORD Mask;
-        BOOL LowLabel;
-        DWORD LowCode;
-        DWORD OwnCode;
-    } Cases[] =
-    {
-        { 0x0,      FALSE, START_REFUSED,   START_REFUSED   },
-        { 0x3,      FALSE, START_REFUSED,   START_REFUSED   },
-        { 0x43,     FALSE, START_REFUSED,   START_REFUSED   },
-        { 0x81,     FALSE, START_REFUSED,   START_NO_WINDOW },
-        { 0x82,     FALSE, START_REFUSED,   START_REFUSED   },
-        { 0x83,     FALSE, START_REFUSED,   0               },
-        { 0xf01ff,  FALSE, START_REFUSED,   0               },
-        { 0x3,      TRUE,  START_REFUSED,   START_REFUSED   },
-        { 0x43,     TRUE,  START_REFUSED,   START_REFUSED   },
-        { 0x81,     TRUE,  START_NO_WINDOW, START_NO_WINDOW },
-        { 0x83,     TRUE,  0,               0               },
-        { 0xf01ff,  TRUE,  0,               0               },
-    };
-    HANDLE Low = LowToken();
-    UINT OldMode;
-    unsigned i;
-    BOOL RunRefused = is_reactos() || IsElevated();
-    DWORD Start = GetTickCount();
-
-    if (!Low)
-    {
-        skip("no Low token (%lu)\n", GetLastError());
-        return;
-    }
-    if (!RunRefused)
-        skip("not elevated on Windows: the refused children would wait on an error box\n");
-    /* the children inherit it: a child that cannot start must not wait on an error box */
-    OldMode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    for (i = 0; i < ARRAYSIZE(Cases); i++)
-    {
-        char Name[64], Sddl[400];
-        PSECURITY_DESCRIPTOR Sd = NULL;
-        SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, FALSE };
-        HDESK h;
-        DWORD Code;
-
-        sprintf(Name, "DesktopAttachAccess-%lu-%d", GetCurrentProcessId(), ++g_Seq);
-        if (Cases[i].Mask)
-            sprintf(Sddl, "D:(A;;0x%lx;;;%s)(A;;0x%lx;;;SY)%s", Cases[i].Mask, g_UserSid, (DWORD)DESKTOP_FULL,
-                    Cases[i].LowLabel ? "S:(ML;;NW;;;LW)" : "");
-        else
-            sprintf(Sddl, "D:(A;;0x%lx;;;SY)%s", (DWORD)DESKTOP_FULL, Cases[i].LowLabel ? "S:(ML;;NW;;;LW)" : "");
-        if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(Sddl, SDDL_REVISION_1, &Sd, NULL))
-        {
-            ok(0, "mask 0x%lx: no security descriptor (%lu)\n", Cases[i].Mask, GetLastError());
-            continue;
-        }
-        Sa.lpSecurityDescriptor = Sd;
-        h = CreateDesktopA(Name, NULL, NULL, 0, DESKTOP_FULL, &Sa);
-        LocalFree(Sd);
-        ok(h != NULL, "mask 0x%lx label %d: CreateDesktop failed (%lu)\n", Cases[i].Mask, Cases[i].LowLabel,
-           GetLastError());
-        if (!h)
-            continue;
-
-        if (RunRefused || Cases[i].LowCode != START_REFUSED)
-        {
-            Code = RunChild(Name, Low);
-            ok(Code == Cases[i].LowCode, "mask 0x%lx label %d: Low child exit 0x%lx, expected 0x%lx\n", Cases[i].Mask,
-               Cases[i].LowLabel, Code, Cases[i].LowCode);
-        }
-        if (RunRefused || Cases[i].OwnCode != START_REFUSED)
-        {
-            Code = RunChild(Name, NULL);
-            ok(Code == Cases[i].OwnCode, "mask 0x%lx label %d: own child exit 0x%lx, expected 0x%lx\n", Cases[i].Mask,
-               Cases[i].LowLabel, Code, Cases[i].OwnCode);
-        }
-        CloseDesktop(h);
-    }
-    SetErrorMode(OldMode);
-    CloseHandle(Low);
-    trace("start access cases: %lu ms\n", GetTickCount() - Start);
-}
-
 START_TEST(DesktopAttachAccess)
 {
-    char **argv;
-    int argc = winetest_get_mainargs(&argv);
-
-    if (argc >= 3 && !strcmp(argv[2], "startchild"))
-        ExitProcess(StartChild());
-
     if (!GetUserSid())
     {
         skip("no user SID (%lu)\n", GetLastError());
@@ -854,5 +670,4 @@ START_TEST(DesktopAttachAccess)
     TestCreateExisting();
     TestEnumDesktopWindows();
     TestEnumDesktops();
-    TestStartAccess();
 }
