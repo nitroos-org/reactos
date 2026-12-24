@@ -1662,6 +1662,34 @@ IntHookProcessLevel(PEPROCESS Process)
     return Level;
 }
 
+/* The level of the process that a window belongs to as far as input is concerned. A console window is owned by a thread of the
+   subsystem process, but it stands for the process the console was made for: the console server names that process when it first
+   names a leader (NitroConsoleWindowCreator) and win32k keeps its level, where no program can change it. The level does not change
+   when the leader of the console changes. If none is named yet, the level of the window's own process is taken. A window of a
+   subsystem thread that is not a console (a message box of the system, the desktop window) counts for no level, as before.
+   Called with the USER lock held; no call into user mode. */
+static
+ULONG
+IntHookWindowLevel(PWND Window)
+{
+    PTHREADINFO pti = Window->head.pti;
+    ULONG Level;
+
+    if (!pti || !pti->ppi || !pti->ppi->peProcess)
+        return 0;
+
+    if (pti->TIF_flags & TIF_CSRSSTHREAD)
+    {
+        if (Window->pcls->atomClassName != gaGuiConsoleWndClass)
+            return 0;
+
+        Level = IntConsoleWindowLevel(Window);
+        if (Level)
+            return Level;
+    }
+    return IntHookProcessLevel(pti->ppi->peProcess);
+}
+
 /* The level that a low-level keyboard or mouse hook must reach to be called: the level of the process of the foreground
    window. The foreground queue gives it as the highest level among the threads of its active window, its focus window and
    its keyboard thread, and for the mouse also of its capture window; these are the foreground process in every measured
@@ -1674,27 +1702,21 @@ FASTCALL
 IntHookInputTargetLevel(BOOL Mouse)
 {
     PUSER_MESSAGE_QUEUE Queue = IntGetFocusMessageQueue();
-    PTHREADINFO apti[4];
     ULONG Level = 0, This;
-    unsigned i;
 
     if (!Queue)
         return 0;
 
-    apti[0] = Queue->spwndActive ? Queue->spwndActive->head.pti : NULL;
-    apti[1] = Queue->spwndFocus ? Queue->spwndFocus->head.pti : NULL;
-    apti[2] = Queue->ptiKeyboard;
-    apti[3] = (Mouse && Queue->spwndCapture) ? Queue->spwndCapture->head.pti : NULL;
-
-    for (i = 0; i < RTL_NUMBER_OF(apti); i++)
-    {
-        if (apti[i] && apti[i]->ppi && apti[i]->ppi->peProcess)
-        {
-            This = IntHookProcessLevel(apti[i]->ppi->peProcess);
-            if (This > Level)
-                Level = This;
-        }
-    }
+    if (Queue->spwndActive && (This = IntHookWindowLevel(Queue->spwndActive)) > Level)
+        Level = This;
+    if (Queue->spwndFocus && (This = IntHookWindowLevel(Queue->spwndFocus)) > Level)
+        Level = This;
+    if (Mouse && Queue->spwndCapture && (This = IntHookWindowLevel(Queue->spwndCapture)) > Level)
+        Level = This;
+    if (Queue->ptiKeyboard && Queue->ptiKeyboard->ppi && Queue->ptiKeyboard->ppi->peProcess &&
+        !(Queue->ptiKeyboard->TIF_flags & TIF_CSRSSTHREAD) &&
+        (This = IntHookProcessLevel(Queue->ptiKeyboard->ppi->peProcess)) > Level)
+        Level = This;
     return Level;
 }
 

@@ -9,6 +9,57 @@
 #include <win32k.h>
 DBG_DEFAULT_CHANNEL(UserMisc);
 
+/* The input level of each console window: the level of the process the console was made for, read when the console server first names that process
+   (NtUserConsoleControl, NitroConsoleWindowCreator) and kept here, not in the window, so that no program can change it. It does not change when the console's
+   leader changes later. Used under the USER lock. */
+typedef struct _CONSOLE_LEVEL_RECORD
+{
+    LIST_ENTRY Link;
+    HWND hWnd;
+    ULONG Level;
+} CONSOLE_LEVEL_RECORD, *PCONSOLE_LEVEL_RECORD;
+
+#define TAG_CONLEVEL 'vLCU'
+
+static LIST_ENTRY gConsoleLevels = { &gConsoleLevels, &gConsoleLevels };
+
+static PCONSOLE_LEVEL_RECORD
+IntConsoleLevelRecord(HWND hWnd)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = gConsoleLevels.Flink; Entry != &gConsoleLevels; Entry = Entry->Flink)
+    {
+        PCONSOLE_LEVEL_RECORD Record = CONTAINING_RECORD(Entry, CONSOLE_LEVEL_RECORD, Link);
+
+        if (Record->hWnd == hWnd)
+            return Record;
+    }
+    return NULL;
+}
+
+/* The level of the process that the console of Window was made for, or 0 if the console server has not named one */
+ULONG
+FASTCALL
+IntConsoleWindowLevel(PWND Window)
+{
+    PCONSOLE_LEVEL_RECORD Record = IntConsoleLevelRecord(UserHMGetHandle(Window));
+
+    return Record ? Record->Level : 0;
+}
+
+VOID
+FASTCALL
+IntConsoleWindowLevelForget(HWND hWnd)
+{
+    PCONSOLE_LEVEL_RECORD Record = IntConsoleLevelRecord(hWnd);
+
+    if (!Record)
+        return;
+    RemoveEntryList(&Record->Link);
+    ExFreePoolWithTag(Record, TAG_CONLEVEL);
+}
+
 NTSTATUS
 APIENTRY
 NtUserConsoleControl(
@@ -107,6 +158,70 @@ NtUserConsoleControl(
             }
             _SEH2_END;
 
+            break;
+        }
+
+        case NitroConsoleWindowCreator:
+        {
+            CONSOLE_WINDOW_CREATOR Info;
+            PWND Window;
+            PEPROCESS Process;
+            PCONSOLE_LEVEL_RECORD Record;
+            ULONG Level;
+
+            if (ConsoleCtrlInfoLength != sizeof(Info))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            _SEH2_TRY
+            {
+                ProbeForRead(ConsoleCtrlInfo, ConsoleCtrlInfoLength, sizeof(USHORT));
+                Info = *(PCONSOLE_WINDOW_CREATOR)ConsoleCtrlInfo;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+                _SEH2_YIELD(break);
+            }
+            _SEH2_END;
+
+            /* only a console window of the console server */
+            Window = UserGetWindowObject(Info.hWnd);
+            if (!Window || !(Window->head.pti->TIF_flags & TIF_CSRSSTHREAD) || Window->pcls->atomClassName != gaGuiConsoleWndClass)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            /* the first process named for the window decides; later names change nothing */
+            if (IntConsoleLevelRecord(Info.hWnd))
+                break;
+            if (!Info.ProcessId)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            Status = PsLookupProcessByProcessId(Info.ProcessId, &Process);
+            if (!NT_SUCCESS(Status))
+                break;
+            Level = IntHookProcessLevel(Process);
+            ObDereferenceObject(Process);
+            if (!Level)
+            {
+                Status = STATUS_UNSUCCESSFUL;
+                break;
+            }
+            Record = ExAllocatePoolWithTag(PagedPool, sizeof(*Record), TAG_CONLEVEL);
+            if (!Record)
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                break;
+            }
+            Record->hWnd = Info.hWnd;
+            Record->Level = Level;
+            InsertTailList(&gConsoleLevels, &Record->Link);
             break;
         }
 

@@ -1809,6 +1809,13 @@ GuiProcessWork(PGUI_CONSOLE_DATA GuiData, BOOLEAN BlinkTick)
     {
         SetWindowLongPtrW(GuiData->hWindow, GWLP_CONSOLE_LEADER_PID, (LONG_PTR)Leader.UniqueProcess);
         SetWindowLongPtrW(GuiData->hWindow, GWLP_CONSOLE_LEADER_TID, (LONG_PTR)Leader.UniqueThread);
+        {
+            CONSOLE_WINDOW_CREATOR WindowCreator;
+
+            WindowCreator.hWnd = GuiData->hWindow;
+            WindowCreator.ProcessId = Leader.UniqueProcess;
+            NtUserConsoleControl(NitroConsoleWindowCreator, &WindowCreator, sizeof(WindowCreator));
+        }
     }
 
     if ((Work & GUI_WORK_CLOSE_MENU) && GuiData->hSysMenu)
