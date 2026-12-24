@@ -372,15 +372,13 @@ static void test_other_security(struct transport *t)
         /* another user at the same level: its own connection, and the server impersonates that user */
         n = calls_with(t, RPC_C_AUTHN_LEVEL_CONNECT, &g_identity, "user, connect");
         ok_eq_long(n, 1);
-        /* ncalrpc authenticates the caller in the transport: the credentials given are not used */
-        if (strcmp(t->protseq, "ncalrpc"))
-            ok(!_wcsicmp(g_seen_user, g_user), "%s: the server impersonated '%ls' instead of '%ls'\n", t->name,
-               g_seen_user, g_user);
+        /* ncalrpc too: its connection is opened with the logon of the credentials */
+        ok(!_wcsicmp(g_seen_user, g_user), "%s: the server impersonated '%ls' instead of '%ls'\n", t->name,
+           g_seen_user, g_user);
         n = calls_with(t, RPC_C_AUTHN_LEVEL_CONNECT, &g_identity, "user, connect again");
         ok_eq_long(n, 0);
-        if (strcmp(t->protseq, "ncalrpc"))
-            ok(!_wcsicmp(g_seen_user, g_user), "%s: the server impersonated '%ls' instead of '%ls' on the reused connection\n",
-               t->name, g_seen_user, g_user);
+        ok(!_wcsicmp(g_seen_user, g_user), "%s: the server impersonated '%ls' instead of '%ls' on the reused connection\n",
+           t->name, g_seen_user, g_user);
 
         /* and back to the logged on user: its connection is still there and still its own */
         n = calls_with(t, RPC_C_AUTHN_LEVEL_CONNECT, NULL, "NTLM default, connect after user");

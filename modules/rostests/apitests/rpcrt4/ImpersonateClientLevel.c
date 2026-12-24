@@ -13,6 +13,11 @@
  *                SecurityDelegation over ncalrpc;
  *              - explicit credentials of another local account (admin only), ncacn_np and ncacn_ip_tcp, connect and
  *                privacy level: as with the caller's own, the token of that account;
+ *              - the same over ncalrpc: anonymous gives ERROR_CANT_OPEN_ANONYMOUS, identify and impersonate that
+ *                account at their level, in a token of a network logon (medium integrity, NETWORK and a logon SID, no
+ *                INTERACTIVE); a wrong password fails RpcBindingSetAuthInfoEx with ERROR_ACCESS_DENIED (connect
+ *                level); the caller's thread token is the same after such a call (the client's contract, not
+ *                measured);
  *              - delegate with those explicit credentials, connect and privacy level: the call fails before the
  *                server routine, RPC_S_SEC_PKG_ERROR over ncacn_np and ncacn_ip_tcp, ERROR_ACCESS_DENIED over ncalrpc;
  *              RpcImpersonateClient and RpcRevertToSelf outside a call fail with RPC_S_NO_CALL_ACTIVE.
@@ -45,6 +50,60 @@ static DWORD g_token_error;     /* 0: OpenThreadToken worked after RpcImpersonat
 static DWORD g_level;           /* the impersonation level of that token */
 static DWORD g_same_user;       /* its user is the expected user (g_want_user) */
 static BYTE g_want_user[SECURITY_MAX_SID_SIZE];
+static DWORD g_integrity;       /* its integrity level RID */
+static DWORD g_groups;          /* GROUP_* of its groups */
+static DWORD g_group_count;
+static char g_source[TOKEN_SOURCE_LENGTH + 1];
+
+#define GROUP_NETWORK       0x01
+#define GROUP_INTERACTIVE   0x02
+#define GROUP_LOGON_SID     0x04
+#define GROUP_THIS_ORG      0x08
+#define GROUP_LOCAL_ACCOUNT 0x10
+#define GROUP_NTLM_AUTH     0x20
+
+static void read_groups(HANDLE token)
+{
+    union
+    {
+        TOKEN_GROUPS groups;
+        TOKEN_MANDATORY_LABEL label;
+        BYTE b[4096];
+    } info;
+    DWORD size, i;
+
+    g_integrity = NOT_SEEN;
+    g_groups = 0;
+    g_group_count = NOT_SEEN;
+    g_source[0] = 0;
+    if (GetTokenInformation(token, TokenIntegrityLevel, &info, sizeof(info), &size))
+        g_integrity = *GetSidSubAuthority(info.label.Label.Sid, *GetSidSubAuthorityCount(info.label.Label.Sid) - 1);
+    if (!GetTokenInformation(token, TokenGroups, &info, sizeof(info), &size))
+        return;
+    g_group_count = info.groups.GroupCount;
+    for (i = 0; i < info.groups.GroupCount; i++)
+    {
+        PSID sid = info.groups.Groups[i].Sid;
+        SID_IDENTIFIER_AUTHORITY *auth = GetSidIdentifierAuthority(sid);
+        DWORD count = *GetSidSubAuthorityCount(sid);
+        DWORD first = count ? *GetSidSubAuthority(sid, 0) : 0;
+
+        if (auth->Value[5] != 5)    /* SECURITY_NT_AUTHORITY */
+            continue;
+        if (info.groups.Groups[i].Attributes & SE_GROUP_LOGON_ID)
+            g_groups |= GROUP_LOGON_SID;
+        else if (count == 1 && first == SECURITY_NETWORK_RID)
+            g_groups |= GROUP_NETWORK;
+        else if (count == 1 && first == SECURITY_INTERACTIVE_RID)
+            g_groups |= GROUP_INTERACTIVE;
+        else if (count == 1 && first == SECURITY_THIS_ORGANIZATION_RID)
+            g_groups |= GROUP_THIS_ORG;
+        else if (count == 1 && first == 113)    /* S-1-5-113, local account */
+            g_groups |= GROUP_LOCAL_ACCOUNT;
+        else if (count == 2 && first == 64 && *GetSidSubAuthority(sid, 1) == 10)   /* S-1-5-64-10, NTLM authentication */
+            g_groups |= GROUP_NTLM_AUTH;
+    }
+}
 
 static DWORD same_user(HANDLE token)
 {
@@ -80,6 +139,10 @@ static void WINAPI dispatch(PRPC_MESSAGE msg)
     g_token_error = NOT_SEEN;
     g_level = NOT_SEEN;
     g_same_user = NOT_SEEN;
+    g_integrity = NOT_SEEN;
+    g_groups = 0;
+    g_group_count = NOT_SEEN;
+    g_source[0] = 0;
     g_imp_status = RpcImpersonateClient(msg->Handle);
     if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
     {
@@ -87,7 +150,19 @@ static void WINAPI dispatch(PRPC_MESSAGE msg)
         if (GetTokenInformation(token, TokenImpersonationLevel, &level, sizeof(level), &size))
             g_level = level;
         g_same_user = same_user(token);
+        read_groups(token);
         CloseHandle(token);
+        if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY_SOURCE, TRUE, &token))
+        {
+            TOKEN_SOURCE source;
+
+            if (GetTokenInformation(token, TokenSource, &source, sizeof(source), &size))
+            {
+                memcpy(g_source, source.SourceName, TOKEN_SOURCE_LENGTH);
+                g_source[TOKEN_SOURCE_LENGTH] = 0;
+            }
+            CloseHandle(token);
+        }
     }
     else
     {
@@ -122,6 +197,11 @@ static void init_interface(void)
 static SEC_WINNT_AUTH_IDENTITY_A *g_identity;
 static ULONG g_authn_level = RPC_C_AUTHN_LEVEL_CONNECT;
 
+/* if set, call_with makes the call itself (after RpcBindingSetAuthInfoEx) impersonating the anonymous token, and
+ * g_anonymous_after tells whether the thread still impersonated ANONYMOUS LOGON afterwards */
+static BOOL g_call_anonymous;
+static BOOL g_anonymous_after;
+
 /* a call through a new binding with NTLM and the given QOS impersonation type */
 static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp_type)
 {
@@ -130,6 +210,7 @@ static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp
     RPC_SECURITY_QOS qos;
     RPC_MESSAGE msg;
     RPC_STATUS status;
+    HANDLE token = NULL;
     const char *address = strcmp(protseq, "ncacn_ip_tcp") ? NULL : "127.0.0.1";
 
     status = RpcStringBindingComposeA(NULL, (RPC_CSTR)protseq, (RPC_CSTR)address, (RPC_CSTR)endpoint, NULL, &string);
@@ -147,6 +228,13 @@ static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp
     qos.ImpersonationType = imp_type;
     status = RpcBindingSetAuthInfoExA(binding, NULL, g_authn_level, RPC_C_AUTHN_WINNT, g_identity, 0, &qos);
     ok(status == RPC_S_OK, "%s %lu: RpcBindingSetAuthInfoEx %ld\n", protseq, imp_type, status);
+    if (g_call_anonymous && !ImpersonateAnonymousToken(GetCurrentThread()))
+    {
+        status = GetLastError();
+        skip("ImpersonateAnonymousToken failed (%ld)\n", status);
+        RpcBindingFree(&binding);
+        return status;
+    }
 
     memset(&msg, 0, sizeof(msg));
     msg.Handle = binding;
@@ -159,6 +247,25 @@ static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp
         memset(msg.Buffer, 0, 4);
         status = I_RpcSendReceive(&msg);
         I_RpcFreeBuffer(&msg);
+    }
+    if (g_call_anonymous)
+    {
+        /* the thread still impersonates ANONYMOUS LOGON */
+        g_anonymous_after = FALSE;
+        if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
+        {
+            union
+            {
+                TOKEN_USER user;
+                BYTE b[256];
+            } info;
+            DWORD size;
+
+            if (GetTokenInformation(token, TokenUser, &info, sizeof(info), &size))
+                g_anonymous_after = IsWellKnownSid(info.user.User.Sid, WinAnonymousSid);
+            CloseHandle(token);
+        }
+        RevertToSelf();
     }
     RpcBindingFree(&binding);
     return status;
@@ -220,6 +327,123 @@ static void test_delegate_refused(const char *lrpc_endpoint, const char *pipe_en
     test_refused("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_DELEGATE, "delegate", ERROR_ACCESS_DENIED);
 }
 
+/* the token of the last call is one of a network logon of the account (measured: medium integrity, NETWORK and a logon
+ * SID, no INTERACTIVE; also THIS_ORG, LOCAL_ACCOUNT and NTLM_AUTH, 10 groups, source "Advapi": traced only) */
+static void test_network_token(const char *name)
+{
+    ok(g_integrity == SECURITY_MANDATORY_MEDIUM_RID, "ncalrpc %s level %lu: integrity 0x%lx\n", name, g_authn_level,
+       g_integrity);
+    ok(g_groups & GROUP_NETWORK, "ncalrpc %s level %lu: no NETWORK group (0x%lx)\n", name, g_authn_level, g_groups);
+    ok(!(g_groups & GROUP_INTERACTIVE), "ncalrpc %s level %lu: INTERACTIVE group\n", name, g_authn_level);
+    ok(g_groups & GROUP_LOGON_SID, "ncalrpc %s level %lu: no logon SID (0x%lx)\n", name, g_authn_level, g_groups);
+    trace("ncalrpc %s level %lu: THIS_ORG %u, LOCAL_ACCOUNT %u, NTLM_AUTH %u, %lu groups, source '%s' "
+          "(Windows: 1, 1, 1, 10, 'Advapi')\n", name, g_authn_level, !!(g_groups & GROUP_THIS_ORG),
+          !!(g_groups & GROUP_LOCAL_ACCOUNT), !!(g_groups & GROUP_NTLM_AUTH), g_group_count, g_source);
+}
+
+/* ncalrpc with explicit credentials, with the level set now: the server gets that account at the QOS level */
+static void test_lrpc_explicit(const char *lrpc_endpoint)
+{
+    test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_ANONYMOUS, "explicit anonymous", ERROR_CANT_OPEN_ANONYMOUS, 0,
+               FALSE);
+    test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IDENTIFY, "explicit identify", 0, SecurityIdentification, TRUE);
+    test_network_token("explicit identify");
+    test_level("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE, "explicit impersonate", 0, SecurityImpersonation,
+               TRUE);
+    test_network_token("explicit impersonate");
+}
+
+/* a wrong password over ncalrpc: RpcBindingSetAuthInfoEx fails with ERROR_ACCESS_DENIED (measured at the connect
+ * level; one failed logon of the account) */
+static void test_lrpc_wrong_password(const char *lrpc_endpoint, const SEC_WINNT_AUTH_IDENTITY_A *right)
+{
+    SEC_WINNT_AUTH_IDENTITY_A id = *right;
+    RPC_CSTR string = NULL;
+    RPC_BINDING_HANDLE binding = NULL;
+    RPC_SECURITY_QOS qos;
+    RPC_STATUS status;
+
+    id.Password = (unsigned char *)"Wrong#Level1pw";
+    id.PasswordLength = (unsigned long)strlen((const char *)id.Password);
+    status = RpcStringBindingComposeA(NULL, (RPC_CSTR)"ncalrpc", NULL, (RPC_CSTR)lrpc_endpoint, NULL, &string);
+    ok(status == RPC_S_OK, "RpcStringBindingCompose %ld\n", status);
+    if (status != RPC_S_OK)
+        return;
+    status = RpcBindingFromStringBindingA(string, &binding);
+    RpcStringFreeA(&string);
+    ok(status == RPC_S_OK, "RpcBindingFromStringBinding %ld\n", status);
+    if (status != RPC_S_OK)
+        return;
+    memset(&qos, 0, sizeof(qos));
+    qos.Version = RPC_C_SECURITY_QOS_VERSION;
+    qos.Capabilities = RPC_C_QOS_CAPABILITIES_DEFAULT;
+    qos.IdentityTracking = RPC_C_QOS_IDENTITY_STATIC;
+    qos.ImpersonationType = RPC_C_IMP_LEVEL_IMPERSONATE;
+    status = RpcBindingSetAuthInfoExA(binding, NULL, RPC_C_AUTHN_LEVEL_CONNECT, RPC_C_AUTHN_WINNT, &id, 0, &qos);
+    ok(status == ERROR_ACCESS_DENIED, "ncalrpc wrong password: RpcBindingSetAuthInfoEx %ld\n", status);
+    RpcBindingFree(&binding);
+}
+
+/* The statistics of the calling thread's token; FALSE and *ERROR if it cannot be opened */
+static BOOL thread_token_stats(TOKEN_STATISTICS *stats, DWORD *error)
+{
+    HANDLE token;
+    DWORD size;
+    BOOL ret;
+
+    *error = 0;
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
+    {
+        *error = GetLastError();
+        return FALSE;
+    }
+    ret = GetTokenInformation(token, TokenStatistics, stats, sizeof(*stats), &size);
+    if (!ret) *error = GetLastError();
+    CloseHandle(token);
+    return ret;
+}
+
+/* A call with explicit credentials leaves the caller's thread token as it was: none, its own impersonation, the
+ * anonymous token. This is the contract of the client (its connection is opened as the account of the credentials),
+ * not a Windows measurement. */
+static void test_lrpc_caller_token(const char *lrpc_endpoint)
+{
+    TOKEN_STATISTICS before, after;
+    RPC_STATUS status;
+    DWORD error;
+
+    status = call_with("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE);
+    ok(status == RPC_S_OK, "ncalrpc explicit, no thread token: call status %ld\n", status);
+    ok(!thread_token_stats(&after, &error) && error == ERROR_NO_TOKEN,
+       "ncalrpc explicit: the caller's thread has a token after the call (%lu)\n", error);
+
+    if (!ImpersonateSelf(SecurityImpersonation))
+    {
+        skip("ImpersonateSelf failed (%lu)\n", GetLastError());
+        return;
+    }
+    ok(thread_token_stats(&before, &error), "thread token %lu\n", error);
+    status = call_with("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE);
+    ok(status == RPC_S_OK, "ncalrpc explicit, impersonating self: call status %ld\n", status);
+    if (status == RPC_S_OK)
+        ok(g_same_user == 1, "ncalrpc explicit, impersonating self: the server did not get the account\n");
+    ok(thread_token_stats(&after, &error), "ncalrpc explicit: the caller's token is gone after the call (%lu)\n",
+       error);
+    ok(!memcmp(&before.AuthenticationId, &after.AuthenticationId, sizeof(LUID)) &&
+       !memcmp(&before.ModifiedId, &after.ModifiedId, sizeof(LUID)) &&
+       before.ImpersonationLevel == after.ImpersonationLevel,
+       "ncalrpc explicit: the caller's thread token changed in the call\n");
+    RevertToSelf();
+
+    /* the credentials are taken first; only the call is made impersonating the anonymous token */
+    g_anonymous_after = FALSE;
+    g_call_anonymous = TRUE;
+    status = call_with("ncalrpc", lrpc_endpoint, RPC_C_IMP_LEVEL_IMPERSONATE);
+    g_call_anonymous = FALSE;
+    trace("ncalrpc explicit, anonymous caller: call status %ld\n", status);
+    ok(g_anonymous_after, "ncalrpc explicit: the caller's thread does not impersonate ANONYMOUS LOGON after the call\n");
+}
+
 /* explicit credentials of an account of this test (needs an administrator) */
 static void test_explicit(const char *lrpc_endpoint, const char *pipe_endpoint, const char *tcp_endpoint,
                           BOOL have_tcp)
@@ -257,9 +481,13 @@ static void test_explicit(const char *lrpc_endpoint, const char *pipe_endpoint, 
         g_identity = &id;
         g_authn_level = RPC_C_AUTHN_LEVEL_CONNECT;
         test_network_levels(pipe_endpoint, tcp_endpoint, have_tcp);
+        test_lrpc_explicit(lrpc_endpoint);
         test_delegate_refused(lrpc_endpoint, pipe_endpoint, tcp_endpoint, have_tcp);
+        test_lrpc_wrong_password(lrpc_endpoint, &id);
+        test_lrpc_caller_token(lrpc_endpoint);
         g_authn_level = RPC_C_AUTHN_LEVEL_PKT_PRIVACY;
         test_network_levels(pipe_endpoint, tcp_endpoint, have_tcp);
+        test_lrpc_explicit(lrpc_endpoint);
         test_delegate_refused(lrpc_endpoint, pipe_endpoint, tcp_endpoint, have_tcp);
         g_identity = NULL;
         g_authn_level = RPC_C_AUTHN_LEVEL_CONNECT;
