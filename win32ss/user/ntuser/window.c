@@ -4909,6 +4909,10 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
 
             Window->ExStyle = (DWORD)Style.styleNew;
 
+            /* What its surface covers of the windows below changes (redir.c) */
+            if ((Style.styleOld ^ Style.styleNew) & WS_EX_TRANSPARENT)
+               UserRedirSeeThroughChanged(Window);
+
             /* Layered or not any more: a redirection surface does not hold what the window shows now (redir.c) */
             if ((Style.styleOld ^ Style.styleNew) & WS_EX_LAYERED)
             {

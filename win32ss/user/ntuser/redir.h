@@ -27,6 +27,10 @@ VOID FASTCALL UserRedirWindowMoved(PWND Wnd);
 VOID FASTCALL UserRedirPresentPending(VOID);
 VOID FASTCALL UserRedirPresentTail(VOID);
 BOOL FASTCALL UserRedirHasSurface(PWND Wnd);
+BOOL FASTCALL UserRedirIsSeeThrough(PWND Wnd);
+PREGION FASTCALL UserRedirCoverRgn(PWND Wnd);
+VOID FASTCALL UserRedirSeeThroughChanged(PWND Wnd);
+VOID FASTCALL UserRedirWindowRgnChanged(PWND Wnd);
 BOOL FASTCALL UserRedirSizeForMove(PWND Wnd);
 /* What a window DC draws into (UserRedirDcKind) */
 #define REDIR_DC_NONE    0 /* nothing: it has no visible region */

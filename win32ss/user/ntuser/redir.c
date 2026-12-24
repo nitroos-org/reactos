@@ -62,6 +62,12 @@ typedef struct _REDIR_DIRTY
     RECTL arc[REDIR_DIRTY_RECTS];
 } REDIR_DIRTY, *PREDIR_DIRTY;
 
+/*
+ * The most rectangles that the drawn region of a see-through window has: a program can draw any number of separate
+ * pixels, and every window below it works with a copy of the region. Beyond it the region is its bounding box.
+ */
+#define REDIR_DRAWN_RECTS 512
+
 typedef struct _REDIR
 {
     ULONG Magic;
@@ -75,6 +81,10 @@ typedef struct _REDIR
     KSPIN_LOCK DirtyLock;
     REDIR_DIRTY DirtyRects; /* what DCs drew since the last present (surface coordinates), DirtyLock */
     REDIR_DIRTY LowCov;     /* where a mirror DC (a thread of a lower level) drew without the surface getting it (surface coordinates), DirtyLock */
+    /* A WS_EX_TRANSPARENT window covers what is below it only where it was drawn (UserRedirCoverRgn) */
+    PREGION Drawn;          /* where that is (surface coordinates); NULL: nowhere (USER lock) */
+    REDIR_DIRTY LowDrawn;   /* what mirror DCs drew that is not in Drawn yet (surface coordinates; of any window), DirtyLock */
+    BOOLEAN bSeeThrough;    /* the window had WS_EX_TRANSPARENT and lost it: it still covers only where it was drawn (USER lock) */
     LONGLONG LastScroll;    /* performance counter at the last ScrollWindowEx release (USER lock) */
     LONGLONG HoldUntil;     /* during a burst of scrolls, releases present the window once per frame, until this time (USER lock) */
     LONGLONG LastPresent;   /* performance counter at the last present of a burst by a release (USER lock) */
@@ -102,6 +112,7 @@ static LIST_ENTRY gRedirList = { &gRedirList, &gRedirList };
 static SIZE_T gRedirBytes, gRedirBudget;
 static ATOM AtomRedir;
 static ATOM AtomRedirLow;    /* a process of a lower integrity level drew into the window on the screen: no surface for it, ever */
+static ATOM AtomRedirSeen;   /* the window lost WS_EX_TRANSPARENT while it had a surface: bSeeThrough of each surface it gets after that */
 static ATOM AtomUlwSeen;     /* level 2: the window has had UpdateLayeredWindow content (with or without a surface) */
 static volatile LONG gRedirTimerArmed;
 static volatile LONG gRedirTailArmed;
@@ -179,6 +190,8 @@ UserRedirInit(VOID)
     AtomRedir = IntAddGlobalAtom(L"NitroRedir", TRUE);
     /* Without this atom a window a lower-integrity process draws into only loses its surface for the moment */
     AtomRedirLow = IntAddGlobalAtom(L"NitroRedirLow", TRUE);
+    /* Without this one a window that lost WS_EX_TRANSPARENT covers as a whole when it is hidden and shown again */
+    AtomRedirSeen = IntAddGlobalAtom(L"NitroRedirSeen", TRUE);
     if (!gRedirTimer || !AtomRedir)
     {
         /* Out of memory this early: windows draw on the screen */
@@ -527,6 +540,35 @@ RedirDirtyAdd(PREDIR_DIRTY pd, const RECTL *prc)
         pd->arc[jBest] = *prc;
 }
 
+/* The window lets what is below it show through where it was not drawn (USER lock) */
+static BOOL
+RedirIsSeeThrough(PREDIR r)
+{
+    return r->pwnd && ((r->pwnd->ExStyle & WS_EX_TRANSPARENT) || r->bSeeThrough);
+}
+
+/* pd was drawn into the surface of a see-through window: it covers what is below it there (USER lock) */
+static VOID
+RedirDrawnAdd(PREDIR r, const REDIR_DIRTY *pd)
+{
+    RECTL rcBox;
+    ULONG i;
+
+    if (!RedirIsSeeThrough(r) || pd->c == 0)
+        return;
+    ASSERT(UserIsEnteredExclusive());
+    if (!r->Drawn)
+        r->Drawn = IntSysCreateRectpRgn(0, 0, 0, 0);
+    /* No memory: it covers less, as a window that was not drawn */
+    for (i = 0; r->Drawn && i < pd->c; i++)
+        REGION_UnionRectWithRgn(r->Drawn, &pd->arc[i]);
+    if (r->Drawn && r->Drawn->rdh.nCount > REDIR_DRAWN_RECTS)
+    {
+        rcBox = r->Drawn->rdh.rcBound;
+        REGION_SetRectRgn(r->Drawn, rcBox.left, rcBox.top, rcBox.right, rcBox.bottom);
+    }
+}
+
 /* Takes what was drawn since the last present (FALSE: nothing) */
 static BOOL
 RedirTakeDirty(PREDIR r, PREDIR_DIRTY pd)
@@ -540,7 +582,36 @@ RedirTakeDirty(PREDIR r, PREDIR_DIRTY pd)
     *pd = r->DirtyRects;
     r->DirtyRects.c = 0;
     KeReleaseSpinLock(&r->DirtyLock, OldIrql);
+    RedirDrawnAdd(r, pd);
     return pd->c != 0;
+}
+
+/* Where the see-through window of the record was drawn, in screen coordinates; NULL: nowhere, or no memory (USER lock) */
+static PREGION
+RedirDrawnRgn(PREDIR r)
+{
+    PREGION Rgn;
+    REDIR_DIRTY Low;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&r->DirtyLock, &OldIrql);
+    Low = r->LowDrawn;
+    r->LowDrawn.c = 0;
+    KeReleaseSpinLock(&r->DirtyLock, OldIrql);
+    RedirDrawnAdd(r, &Low);
+
+    if (!r->Drawn || !r->pwnd)
+        return NULL;
+    Rgn = IntSysCreateRectpRgn(0, 0, 0, 0);
+    if (!Rgn)
+        return NULL;
+    if (IntGdiCombineRgn(Rgn, r->Drawn, NULL, RGN_COPY) <= NULLREGION ||
+        !REGION_bOffsetRgn(Rgn, r->pwnd->rcWindow.left, r->pwnd->rcWindow.top))
+    {
+        REGION_Delete(Rgn);
+        return NULL;
+    }
+    return Rgn;
 }
 
 /* No reference is left: the record goes (USER lock) */
@@ -552,6 +623,8 @@ RedirFree(PREDIR r)
     ASSERT(r->cRefs == 0);
     ASSERT(r->pwnd == NULL);
     RedirTakeDirty(r, &Dirty);
+    if (r->Drawn)
+        REGION_Delete(r->Drawn);
     RemoveEntryList(&r->Link);
     gRedirBytes -= r->cjBits;
     if (r->psurf)
@@ -654,6 +727,39 @@ UserRedirHasSurface(PWND Wnd)
         return FALSE;
     }
     return UserRedirRootFor(Wnd) == Wnd;
+}
+
+/*
+ * Whether what is below Wnd shows through it: WS_EX_TRANSPARENT, or the window lost that style while it had its
+ * surface. For such a window UserRedirCoverRgn is the part that covers; any other window covers as a whole.
+ */
+BOOL
+FASTCALL
+UserRedirIsSeeThrough(PWND Wnd)
+{
+    PREDIR r;
+
+    if (Wnd->ExStyle & WS_EX_TRANSPARENT)
+        return TRUE;
+    if (!gRedirOn)
+        return FALSE;
+    r = UserGetProp(Wnd, AtomRedir, TRUE);
+    return r && r->bSeeThrough && UserRedirHasSurface(Wnd);
+}
+
+/*
+ * vis.c: the part of the see-through window Wnd (UserRedirIsSeeThrough) that covers the windows below it (screen
+ * coordinates; the caller deletes it): where it was drawn since it has its surface. What is below shows through the
+ * rest, also what is drawn there later. NULL: nothing is covered, as for a child window or a window without a surface,
+ * which draws on the screen itself and is painted over by the windows below.
+ */
+PREGION
+FASTCALL
+UserRedirCoverRgn(PWND Wnd)
+{
+    if (!UserRedirHasSurface(Wnd))
+        return NULL;
+    return RedirDrawnRgn(UserGetProp(Wnd, AtomRedir, TRUE));
 }
 
 /* What the DC draws into now: its surface, the screen, or (no visible region) nothing */
@@ -817,6 +923,17 @@ UserRedirGet(PWND Root)
         r->cx = cx;
         r->cy = cy;
         r->cjBits = cjNew;
+        if (r->Drawn)
+        {
+            /* What is beyond the new size is gone: nothing was drawn there when the window grows again */
+            PREGION RgnAll = IntSysCreateRectpRgn(0, 0, cx, cy);
+
+            if (RgnAll)
+            {
+                IntGdiCombineRgn(r->Drawn, r->Drawn, RgnAll, RGN_AND);
+                REGION_Delete(RgnAll);
+            }
+        }
         /* Every DC on the old surface moves to the new one; one that cannot yet keeps its own reference to the old one */
         DceRedirRebindAll(r, psurf);
         GreRedirDeleteSurface(psurfOld);
@@ -839,6 +956,7 @@ UserRedirGet(PWND Root)
     r->cy = cy;
     r->cjBits = cjNew;
     r->bTrans = RedirIsTransWnd(Root);
+    r->bSeeThrough = AtomRedirSeen && UserGetProp(Root, AtomRedirSeen, TRUE) != NULL;
     KeInitializeSpinLock(&r->DirtyLock);
     r->DirtyRects.c = 0;
     if (!UserSetProp(Root, AtomRedir, r, TRUE))
@@ -1453,13 +1571,27 @@ RedirPresentRect(PREDIR r, const REDIR_DIRTY *pd)
         gRedirPresents++;
         return;
     }
-    /* All of it (the window moved or came to the top): what it still has to paint is not shown from the surface */
-    if (!pd && Root->hrgnUpdate == HRGN_WINDOW)
+    /* All of it (the window moved or came to the top): what it still has to paint is not shown from the surface, except
+       of a see-through window, which covers there with what it drew before */
+    if (!pd && Root->hrgnUpdate == HRGN_WINDOW && !RedirIsSeeThrough(r))
         return;
     Rgn = VIS_ComputeVisibleRegion(Root, FALSE, FALSE, TRUE);
     if (!Rgn)
         return;
-    if (!pd && Root->hrgnUpdate)
+    if (!pd && RedirIsSeeThrough(r))
+    {
+        /* Where it was not drawn, the screen goes on showing what is below it */
+        PREGION RgnDrawn = RedirDrawnRgn(r);
+
+        if (!RgnDrawn)
+        {
+            REGION_Delete(Rgn);
+            return;
+        }
+        IntGdiCombineRgn(Rgn, Rgn, RgnDrawn, RGN_AND);
+        REGION_Delete(RgnDrawn);
+    }
+    else if (!pd && Root->hrgnUpdate)
     {
         /* As where it is uncovered (UserRedirExpose), and as the screen copy of a move leaves out the update region
            without redirection: that part shows what the window paints, not what the surface held before */
@@ -1514,6 +1646,54 @@ RedirPresentRect(PREDIR r, const REDIR_DIRTY *pd)
     gRedirPresents++;
     /* Level 2: translucent windows over what it drew show it through them */
     RedirComposeRect(Root, &rc);
+}
+
+/*
+ * WS_EX_TRANSPARENT was given to the window or taken from it. All that a window without the style holds counts as drawn.
+ * When the style goes, nothing changes: where the window was not drawn it goes on showing what is below it, also after
+ * it was hidden and shown again.
+ */
+VOID
+FASTCALL
+UserRedirSeeThroughChanged(PWND Wnd)
+{
+    PREDIR r;
+    KIRQL OldIrql;
+
+    if (!gRedirOn || !Wnd)
+        return;
+    r = UserGetProp(Wnd, AtomRedir, TRUE);
+    if (!r)
+        return;
+    if (!(Wnd->ExStyle & WS_EX_TRANSPARENT))
+    {
+        r->bSeeThrough = TRUE;
+        /* Also with the surface that it gets when it is shown again after it was hidden */
+        if (AtomRedirSeen && !UserGetProp(Wnd, AtomRedirSeen, TRUE))
+            UserSetProp(Wnd, AtomRedirSeen, (HANDLE)1, TRUE);
+        return;
+    }
+    /* Given back: what was drawn is known already */
+    if (r->bSeeThrough)
+        return;
+    if (r->Drawn)
+        REGION_Delete(r->Drawn);
+    r->Drawn = IntSysCreateRectpRgn(0, 0, r->cx, r->cy);
+    KeAcquireSpinLock(&r->DirtyLock, &OldIrql);
+    r->LowDrawn.c = 0;
+    KeReleaseSpinLock(&r->DirtyLock, OldIrql);
+}
+
+/*
+ * The window region of Wnd changed. What a see-through window drew before is shown where the new region lets it, also
+ * where the window is to paint now: it may draw nothing there, and what is below it is not drawn there either.
+ */
+VOID
+FASTCALL
+UserRedirWindowRgnChanged(PWND Wnd)
+{
+    if (gRedirOn && UserRedirHasSurface(Wnd) && UserRedirIsSeeThrough(Wnd))
+        UserRedirWindowMoved(Wnd);
 }
 
 /*
@@ -1592,6 +1772,22 @@ UserRedirMirrorBegin(PVOID pv, PSURFACE *ppsurf)
     KeReleaseSpinLock(&r->DirtyLock, OldIrql);
     *ppsurf = psurf;
     return psurf != NULL;
+}
+
+/* GDI: what a mirror DC drew in prc (surface coordinates) is in the surface now. The style of the window is not looked at
+   without the USER lock: RedirDrawnRgn uses the rectangles or forgets them. */
+VOID
+FASTCALL
+UserRedirMirrorCopied(PVOID pv, const RECTL *prc)
+{
+    PREDIR r = pv;
+    KIRQL OldIrql;
+
+    if (!r || r->Magic != REDIR_MAGIC)
+        return;
+    KeAcquireSpinLock(&r->DirtyLock, &OldIrql);
+    RedirDirtyAdd(&r->LowDrawn, prc);
+    KeReleaseSpinLock(&r->DirtyLock, OldIrql);
 }
 
 VOID
@@ -2024,17 +2220,33 @@ UserRedirExpose(PWND DesktopWnd, PREGION RgnScreen)
             REGION_Delete(Vis);
             continue;
         }
-        if (!UserRedirHasSurface(Child) || Child->hrgnUpdate == HRGN_WINDOW)
+        if (!UserRedirHasSurface(Child))
             continue;
         r = UserGetProp(Child, AtomRedir, TRUE);
+        if (Child->hrgnUpdate == HRGN_WINDOW && !RedirIsSeeThrough(r))
+            continue;
 
         Vis = VIS_ComputeVisibleRegion(Child, FALSE, FALSE, TRUE);
         if (!Vis)
             continue;
+        if (RedirIsSeeThrough(r))
+        {
+            /* Where it was not drawn, the windows below it are shown */
+            PREGION RgnDrawn = RedirDrawnRgn(r);
+
+            if (!RgnDrawn)
+            {
+                REGION_Delete(Vis);
+                continue;
+            }
+            IntGdiCombineRgn(Vis, Vis, RgnDrawn, RGN_AND);
+            REGION_Delete(RgnDrawn);
+        }
         Part = IntSysCreateRectpRgn(0, 0, 0, 0);
         if (Part && IntGdiCombineRgn(Part, Vis, RgnScreen, RGN_AND) > NULLREGION)
         {
-            if (Child->hrgnUpdate)
+            /* A see-through window covers with what it drew before, also where it is to paint (RedirPresentRect) */
+            if (Child->hrgnUpdate && !RedirIsSeeThrough(r))
             {
                 PREGION RgnUpdate = REGION_LockRgn(Child->hrgnUpdate);
                 if (RgnUpdate)

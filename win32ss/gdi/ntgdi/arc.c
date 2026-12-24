@@ -106,6 +106,13 @@ IntArcLine(PDC dc,
         }
     }
 
+    {
+        RECTL rcLine;
+
+        RECTL_vSetRect(&rcLine, (LONG)x1, (LONG)y1, (LONG)x2, (LONG)y2);
+        DC_vRedirAddInclusive(dc, &rcLine, 0);
+    }
+
     return IntEngLineTo(&psurf->SurfObj,
                         (CLIPOBJ *)&dc->co,
                         &dc->eboLine.BrushObject,
@@ -756,7 +763,8 @@ NtGdiAngleArc(
 
   worker.l  = dwStartAngle;
   worker1.l = dwSweepAngle;
-  DC_vPrepareDCsForBlit(pDC, NULL, NULL, NULL);
+  /* The line and the arc add what they write */
+  DC_vPrepareDCsForBlitEx(pDC, NULL, NULL, NULL, DCPREP_ACCUM_DEST);
   if (pDC->pdcattr->ulDirty_ & (DIRTY_FILL | DC_BRUSH_DIRTY))
     DC_vUpdateFillBrush(pDC);
   if (pDC->pdcattr->ulDirty_ & (DIRTY_LINE | DC_PEN_DIRTY))
@@ -810,7 +818,8 @@ NtGdiArcInternal(
       return FALSE;
   }
 
-  DC_vPrepareDCsForBlit(dc, NULL, NULL, NULL);
+  /* The spans and lines of the shape add what they write */
+  DC_vPrepareDCsForBlitEx(dc, NULL, NULL, NULL, DCPREP_ACCUM_DEST);
 
   if (dc->pdcattr->ulDirty_ & (DIRTY_FILL | DC_BRUSH_DIRTY))
     DC_vUpdateFillBrush(dc);

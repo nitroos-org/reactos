@@ -680,6 +680,7 @@ GreRedirMirrorDrawn(
             ptlSrc.x = arcLeft[j].left;
             ptlSrc.y = arcLeft[j].top;
             EngCopyBits(&psurf->SurfObj, &psurfScreen->SurfObj, NULL, &exlo.xlo, &rcDst, &ptlSrc);
+            UserRedirMirrorCopied(pdc->pvRedir, &rcDst);
         }
     }
     EXLATEOBJ_vCleanup(&exlo);
