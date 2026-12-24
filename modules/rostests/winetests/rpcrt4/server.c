@@ -3129,7 +3129,7 @@ START_TEST(server)
       }
       else
       {
-          trace("no privileges, skipping tests to avoid firewall dialog\n");
+          skip("no privileges, skipping tests to avoid firewall dialog\n");
       }
     }
 
