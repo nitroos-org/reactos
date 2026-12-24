@@ -16,6 +16,61 @@ FN_LocaleNameToLCID(
 
 FN_LocaleNameToLCID* pLocaleNameToLCID = NULL;
 
+/* What IsValidLocaleName and GetLocaleInfoEx say of names at the edge of the custom locales */
+static void
+Test_NameAnswers(HMODULE hmodKernel32)
+{
+    typedef BOOL (WINAPI *PFN_IsValidLocaleName)(LPCWSTR);
+    typedef int (WINAPI *PFN_GetLocaleInfoEx)(LPCWSTR, LCTYPE, LPWSTR, int);
+    static const PCWSTR Refused[] = { L"x-none", L"x-none-", L"x-", L"x", L"none" };
+    static const struct { PCWSTR Name; DWORD Language; } Accepted[] =
+    {
+        { L"x-private", 0x1000 }, { L"x-non", 0x1000 }, { L"und", 0x1000 }, { L"zxx", 0x1000 }, { L"qps-ploc", 0x501 },
+    };
+    PFN_IsValidLocaleName pIsValidLocaleName;
+    PFN_GetLocaleInfoEx pGetLocaleInfoEx;
+    DWORD Number, Error;
+    BOOL Valid;
+    ULONG i;
+    int Ret;
+
+    pIsValidLocaleName = (PFN_IsValidLocaleName)GetProcAddress(hmodKernel32, "IsValidLocaleName");
+    pGetLocaleInfoEx = (PFN_GetLocaleInfoEx)GetProcAddress(hmodKernel32, "GetLocaleInfoEx");
+    if (!pIsValidLocaleName || !pGetLocaleInfoEx)
+    {
+        skip("IsValidLocaleName or GetLocaleInfoEx not found\n");
+        return;
+    }
+
+    for (i = 0; i < ARRAYSIZE(Refused); i++)
+    {
+        SetLastError(0xdeadbeef);
+        Ret = pLocaleNameToLCID(Refused[i], LOCALE_ALLOW_NEUTRAL_NAMES);
+        Error = GetLastError();
+        ok(Ret == 0 && Error == ERROR_INVALID_PARAMETER, "'%S': got 0x%x, error %lu\n", Refused[i], Ret, Error);
+
+        SetLastError(0xdeadbeef);
+        Valid = pIsValidLocaleName(Refused[i]);
+        Error = GetLastError();
+        ok(!Valid && Error == 0xdeadbeef, "'%S': valid %d, error %lu\n", Refused[i], Valid, Error);
+    }
+
+    SetLastError(0xdeadbeef);
+    Valid = pIsValidLocaleName(NULL);
+    Error = GetLastError();
+    ok(!Valid && Error == 0xdeadbeef, "NULL: valid %d, error %lu\n", Valid, Error);
+
+    for (i = 0; i < ARRAYSIZE(Accepted); i++)
+    {
+        ok(pIsValidLocaleName(Accepted[i].Name), "'%S' is not valid\n", Accepted[i].Name);
+        Number = 0xcccccccc;
+        Ret = pGetLocaleInfoEx(Accepted[i].Name, LOCALE_ILANGUAGE | LOCALE_RETURN_NUMBER, (PWSTR)&Number,
+                               sizeof(Number) / sizeof(WCHAR));
+        ok(Ret == 2 && Number == Accepted[i].Language, "'%S': returned %d, language 0x%lx\n",
+           Accepted[i].Name, Ret, Number);
+    }
+}
+
 START_TEST(LocaleNameToLCID)
 {
     HMODULE hmodKernel32;
@@ -193,4 +248,6 @@ START_TEST(LocaleNameToLCID)
             ok(lcid == 0, "'%S': expected 0, got 0x%lx\n", NoLanguage[i], lcid);
         }
     }
+
+    Test_NameAnswers(hmodKernel32);
 }

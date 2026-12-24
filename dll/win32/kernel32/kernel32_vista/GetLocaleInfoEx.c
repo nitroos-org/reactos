@@ -31,6 +31,23 @@ ReturnText(const WCHAR *text, LPWSTR buffer, INT len)
     return count;
 }
 
+/* LOCALE_ILANGUAGE | LOCALE_RETURN_NUMBER as the result of the call */
+static INT
+ReturnLanguageId(LANGID id, LPWSTR buffer, INT len)
+{
+    DWORD value = id;
+    INT count = sizeof(value) / sizeof(WCHAR);
+
+    if (!len) return count;
+    if (len < count)
+    {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    }
+    memcpy(buffer, &value, sizeof(value));
+    return count;
+}
+
 /* Whether GetLocaleInfoW has data for the LCID (its own, or the one of its primary language) */
 static BOOL
 HasData(LCID lcid)
@@ -115,6 +132,14 @@ INT WINAPI GetLocaleInfoEx(LPCWSTR locale, LCTYPE info, LPWSTR buffer, INT len)
     DPRINT("%s, lcid=0x%x, 0x%x\n", debugstr_w(locale), lcid, info);
 
     if (!lcid) return 0;
+
+    /* The language id as a number belongs to the name, not to the data that answers for it: a name the table does not
+       list has that of the custom locales, and the pseudo locale qps-ploc, which has no data, that of its LCID */
+    if (locale && locale[0] && (info & ~LOCALE_NOUSEROVERRIDE) == (LOCALE_ILANGUAGE | LOCALE_RETURN_NUMBER) &&
+        ((lcid == LOCALE_CUSTOM_UNSPECIFIED && !entry) || lcid == 0x0501 /* qps-ploc */))
+    {
+        return ReturnLanguageId(LANGIDFROMLCID(lcid), buffer, len);
+    }
 
     /* The name of a listed locale is its spelling in the table (a neutral name keeps its name, an alternate sort has it);
        an alias gives the name of the locale it stands for ("ckb-IQ" is "ku-Arab-IQ") */
