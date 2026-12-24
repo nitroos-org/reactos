@@ -701,6 +701,216 @@ static void TestChainTwice(void)
     UnregisterClassW(CHAIN_CLS, GetModuleHandleW(NULL));
 }
 
+/* A long chain and a long name: what one creation may make win32k read under the lock of the USER is bounded, whatever the number of hooks.
+   16 hooks of alternating forms; the first of them leaves a string in the creation data, and every hook that is called counts. Three cases:
+   BUDGET_TERMINATED: a name of 500000 characters (the longest measured on Windows 10): the hooks after the first each need a copy in their form
+   until the budget of the creation is used up; the hooks after that get the strings as the hook before left them. Every hook is called, as on
+   Windows 10 (a long ended name, 8 hooks of 8 called). BUDGET_NOEND: a name of 8 million characters that has no terminator: the first hook of
+   the other form reads what the budget allows, and then every hook gets the strings as the hook before left them and is called (Windows 10
+   calls no hook after the first for such a name; this is a known difference). BUDGET_FAULT: a name that is readable for 3 million characters and
+   then faults: no hook after the first is called and nothing is read for them, as on Windows 10. In all cases the window is made and the
+   creation takes less than 5 seconds, alone and with two threads spinning */
+#define BUDGET_HOOKS 16
+#define BUDGET_CHARS 500000
+#define BUDGET_LONG_CHARS 4200000
+enum { BUDGET_TERMINATED, BUDGET_NOEND, BUDGET_FAULT, BUDGET_LONG };
+static int g_BudgetCalled;   /* hooks after the first that were given the long name in their own form */
+static int g_BudgetRan;      /* hooks that were called for the creation */
+static volatile LONG g_BudgetSpin;
+static WCHAR *g_BudgetNameW;
+static char *g_BudgetNameA;
+static int g_BudgetLeft;
+
+static LRESULT BudgetHook(int code, WPARAM w, LPARAM l, BOOL Ansi)
+{
+    if (code == HCBT_CREATEWND)
+    {
+        CREATESTRUCTW *cs = ((CBT_CREATEWNDW *)l)->lpcs;
+        const void *p = cs ? cs->lpszName : NULL;
+
+        /* only the window of the test: the hooks are also called for the default IME window of the thread */
+        if (cs && cs->lpCreateParams == &g_BudgetRan)
+            g_BudgetRan++;
+        if (p && !IS_INTRESOURCE(p))
+        {
+            if (Ansi ? !memcmp(p, "HcChainBud", 10) : !memcmp(p, L"HcChainBud", 20))
+                g_BudgetCalled++;   /* the long name, in the form of this hook */
+            else if (!g_BudgetLeft && (Ansi ? !memcmp(p, "HcChainWin", 11) : !memcmp(p, L"HcChainWin", 22)))
+            {
+                cs->lpszName = Ansi ? (LPCWSTR)g_BudgetNameA : g_BudgetNameW;
+                g_BudgetLeft = 1;   /* the first hook leaves it */
+            }
+        }
+    }
+    return CallNextHookEx(NULL, code, w, l);
+}
+
+static LRESULT CALLBACK BudgetCbtW(int code, WPARAM w, LPARAM l) { return BudgetHook(code, w, l, FALSE); }
+static LRESULT CALLBACK BudgetCbtA(int code, WPARAM w, LPARAM l) { return BudgetHook(code, w, l, TRUE); }
+
+static DWORD WINAPI BudgetSpinner(LPVOID Param)
+{
+    while (g_BudgetSpin)
+        ;
+    return 0;
+}
+
+/* a string of Chars characters, not ended, that faults right after (a range that is reserved and not committed follows it) */
+static void *BudgetRegion(ULONG Chars, BOOL Ansi)
+{
+    SIZE_T Bytes = (SIZE_T)Chars * (Ansi ? 1 : sizeof(WCHAR)), i;
+    char *p = VirtualAlloc(NULL, Bytes + 0x10000, MEM_RESERVE, PAGE_NOACCESS);
+
+    if (!p)
+        return NULL;
+    if (!VirtualAlloc(p, Bytes, MEM_COMMIT, PAGE_READWRITE))
+    {
+        VirtualFree(p, 0, MEM_RELEASE);
+        return NULL;
+    }
+    for (i = 0; i < Chars; i++)
+    {
+        char c = i < 10 ? "HcChainBud"[i] : 'y';
+
+        if (Ansi)
+            p[i] = c;
+        else
+            ((WCHAR *)p)[i] = (WCHAR)(UCHAR)c;
+    }
+    return p;
+}
+
+/* milliseconds on the performance counter */
+static ULONG BudgetNow(void)
+{
+    LARGE_INTEGER Freq, Count;
+
+    QueryPerformanceFrequency(&Freq);
+    QueryPerformanceCounter(&Count);
+    return (ULONG)(Count.QuadPart * 1000 / Freq.QuadPart);
+}
+
+static void TestChainBudget(BOOL bLoad, int Case)
+{
+    static const char *CaseNames[] = { "ended, 500000 characters", "not ended, 8M characters", "faults after 3M characters", "ended, 4200000 characters" };
+    WNDCLASSW wc;
+    HHOOK hook[BUDGET_HOOKS];
+    HANDLE spin[2] = { NULL, NULL };
+    HWND hwnd;
+    DWORD Start, Elapsed;
+    int i, Given, Ran;
+
+    if (Case == BUDGET_TERMINATED || Case == BUDGET_LONG)
+    {
+        ULONG Len = Case == BUDGET_LONG ? BUDGET_LONG_CHARS : BUDGET_CHARS;
+
+        g_BudgetNameW = HeapAlloc(GetProcessHeap(), 0, (Len + 1) * sizeof(WCHAR));
+        g_BudgetNameA = HeapAlloc(GetProcessHeap(), 0, Len + 1);
+        if (!g_BudgetNameW || !g_BudgetNameA)
+        {
+            HeapFree(GetProcessHeap(), 0, g_BudgetNameW);
+            HeapFree(GetProcessHeap(), 0, g_BudgetNameA);
+            skip("no memory for the long name\n");
+            return;
+        }
+        for (i = 0; i < (int)Len; i++)
+        {
+            g_BudgetNameA[i] = i < 10 ? "HcChainBud"[i] : 'y';
+            g_BudgetNameW[i] = (WCHAR)(UCHAR)g_BudgetNameA[i];
+        }
+        g_BudgetNameA[Len] = 0;
+        g_BudgetNameW[Len] = 0;
+    }
+    else
+    {
+        ULONG Chars = Case == BUDGET_NOEND ? 1953 * 4096 : 733 * 4096;   /* whole pages: no zero tail that would end the string */
+
+        g_BudgetNameW = BudgetRegion(Chars, FALSE);
+        g_BudgetNameA = BudgetRegion(Chars, TRUE);
+        if (!g_BudgetNameW || !g_BudgetNameA)
+        {
+            if (g_BudgetNameW)
+                VirtualFree(g_BudgetNameW, 0, MEM_RELEASE);
+            if (g_BudgetNameA)
+                VirtualFree(g_BudgetNameA, 0, MEM_RELEASE);
+            skip("no memory for the long name\n");
+            return;
+        }
+    }
+
+    ZeroMemory(&wc, sizeof(wc));
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = CHAIN_CLS;
+    RegisterClassW(&wc);
+    if (bLoad)
+    {
+        g_BudgetSpin = 1;
+        for (i = 0; i < 2; i++)
+            spin[i] = CreateThread(NULL, 0, BudgetSpinner, NULL, 0, NULL);
+    }
+    for (i = 0; i < BUDGET_HOOKS; i++)
+        hook[i] = (i & 1) ? SetWindowsHookExA(WH_CBT, BudgetCbtA, NULL, GetCurrentThreadId())
+                          : SetWindowsHookExW(WH_CBT, BudgetCbtW, NULL, GetCurrentThreadId());
+    g_BudgetCalled = 0;
+    g_BudgetRan = 0;
+    g_BudgetLeft = 0;
+    Start = BudgetNow();
+    hwnd = CreateWindowExW(0, CHAIN_CLS, CHAIN_WIN, WS_POPUP, 0, 0, 10, 10, NULL, NULL, GetModuleHandleW(NULL), &g_BudgetRan);
+    Elapsed = BudgetNow() - Start;
+    Given = g_BudgetCalled;   /* hooks after the first that were given the long name */
+    Ran = g_BudgetRan;
+    ok(hwnd != NULL, "CreateWindowEx failed: %lu\n", GetLastError());
+    if (hwnd)
+        DestroyWindow(hwnd);
+    for (i = 0; i < BUDGET_HOOKS; i++)
+        if (hook[i])
+            UnhookWindowsHookEx(hook[i]);
+    if (bLoad)
+    {
+        g_BudgetSpin = 0;
+        for (i = 0; i < 2; i++)
+            if (spin[i])
+            {
+                WaitForSingleObject(spin[i], 5000);
+                CloseHandle(spin[i]);
+            }
+    }
+    trace("%s, %s: %d hooks, %d called, the first leaves the name: %d hooks after it were given it in their form, the creation took %lu ms\n",
+          bLoad ? "under load" : "alone", CaseNames[Case], BUDGET_HOOKS, Ran, Given, Elapsed);
+    if (Case == BUDGET_LONG)
+    {
+        /* a name longer than the budget of one creation: every hook is still called, the ones after the budget with the strings as they are */
+        ok(Ran == BUDGET_HOOKS, "%d of %d hooks were called for the name of %d characters\n", Ran, BUDGET_HOOKS, BUDGET_LONG_CHARS);
+    }
+    else if (Case == BUDGET_TERMINATED)
+    {
+        ok(Ran == BUDGET_HOOKS, "%d of %d hooks were called\n", Ran, BUDGET_HOOKS);
+        ok(Given >= 1 && Given < BUDGET_HOOKS - 1, "%d of %d hooks after the first were given the name\n", Given, BUDGET_HOOKS - 1);
+    }
+    else if (Case == BUDGET_NOEND)
+    {
+        ok(Ran == BUDGET_HOOKS, "%d of %d hooks were called for the name that has no end\n", Ran, BUDGET_HOOKS);
+    }
+    else
+    {
+        ok(Ran == 1, "%d of %d hooks were called for the name that faults, expected only the first\n", Ran, BUDGET_HOOKS);
+        ok(Given == 0, "%d of %d hooks after the first were given the name that faults\n", Given, BUDGET_HOOKS - 1);
+    }
+    ok(Elapsed < 5000, "the creation with a long name and a long chain took %lu ms\n", Elapsed);
+    UnregisterClassW(CHAIN_CLS, GetModuleHandleW(NULL));
+    if (Case == BUDGET_TERMINATED || Case == BUDGET_LONG)
+    {
+        HeapFree(GetProcessHeap(), 0, g_BudgetNameW);
+        HeapFree(GetProcessHeap(), 0, g_BudgetNameA);
+    }
+    else
+    {
+        VirtualFree(g_BudgetNameW, 0, MEM_RELEASE);
+        VirtualFree(g_BudgetNameA, 0, MEM_RELEASE);
+    }
+}
+
 static void TestChain(void)
 {
     static const struct { int Id; HOOKPROC Proc[2]; const char *Name; } Kinds[] =
@@ -711,6 +921,7 @@ static void TestChain(void)
     };
     WNDCLASSW wc;
     ULONG k, Forms, Creator, slot, j;
+    int i;
 
     ZeroMemory(&wc, sizeof(wc));
     wc.lpfnWndProc = DefWindowProcW;
@@ -760,6 +971,11 @@ static void TestChain(void)
     TestChainThreadEnds();
     TestChainChanges();
     TestChainTwice();
+    for (i = 0; i < 4; i++)
+    {
+        TestChainBudget(FALSE, i);
+        TestChainBudget(TRUE, i);
+    }
     TestSentCreate();
     TestSystemWindowNames();
 }
