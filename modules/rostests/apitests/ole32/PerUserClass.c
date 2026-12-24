@@ -369,7 +369,6 @@ static void TestUserClass(const WCHAR *Command)
 /* A lookup that finds an interface's key without the value it wants closes every key it opened */
 static void TestLookupHandles(void)
 {
-#ifdef _WIN64
     static const IID IID_NoProxy = { 0x5c0b1a7e, 0x4c1d, 0x4a3e, { 0x8d, 0x21, 0x6b, 0x0f, 0x52, 0x9a, 0x77, 0x43 } };
     DWORD Before = 0, After = 0, i;
     CLSID Clsid;
@@ -389,10 +388,6 @@ static void TestLookupHandles(void)
     ok(After < Before + 50, "%lu handles before 100 lookups, %lu after\n", Before, After);
     RegDeleteKeyW(HKEY_CURRENT_USER, IFACE_PATH L"\\ProxyStubClsid32");
     RegDeleteKeyW(HKEY_CURRENT_USER, IFACE_PATH);
-#else
-    /* a 32-bit process under WoW64 opens the 64-bit view's root for every such lookup */
-    skip("64-bit only\n");
-#endif
 }
 
 /* Runs this program again with the current token lowered to the Medium integrity level */
