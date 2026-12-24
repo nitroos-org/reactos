@@ -97,14 +97,19 @@ LPWSTR RPCRT4_strndupW(LPCWSTR src, INT slen)
   return s;
 }
 
+/* Wipes and frees a copy of a password, or of a string that contains one. The whole block is wiped: the length that a
+ * caller gave for its string need not be the size of the copy. */
+void RPCRT4_FreeSecret(void *secret)
+{
+  if (!secret) return;
+  SecureZeroMemory(secret, _msize(secret));
+  free(secret);
+}
+
 /* Wipes and frees the copy of the password in IDENTITY (one of RpcAuthInfo_Create's copies) */
 static void rpcrt4_wipe_password(SEC_WINNT_AUTH_IDENTITY_W *identity)
 {
-  if (identity->Password)
-  {
-    SecureZeroMemory(identity->Password, identity->PasswordLength * sizeof(WCHAR));
-    free(identity->Password);
-  }
+  RPCRT4_FreeSecret(identity->Password);
   identity->Password = NULL;
   identity->PasswordLength = 0;
 }
@@ -1514,7 +1519,7 @@ error:
             {
                 free(qos->qos->u.HttpCredentials->TransportCredentials->User);
                 free(qos->qos->u.HttpCredentials->TransportCredentials->Domain);
-                free(qos->qos->u.HttpCredentials->TransportCredentials->Password);
+                RPCRT4_FreeSecret(qos->qos->u.HttpCredentials->TransportCredentials->Password);
                 free(qos->qos->u.HttpCredentials->TransportCredentials);
             }
             free(qos->qos->u.HttpCredentials->AuthnSchemes);
@@ -1544,7 +1549,7 @@ ULONG RpcQualityOfService_Release(RpcQualityOfService *qos)
             {
                 free(qos->qos->u.HttpCredentials->TransportCredentials->User);
                 free(qos->qos->u.HttpCredentials->TransportCredentials->Domain);
-                free(qos->qos->u.HttpCredentials->TransportCredentials->Password);
+                RPCRT4_FreeSecret(qos->qos->u.HttpCredentials->TransportCredentials->Password);
                 free(qos->qos->u.HttpCredentials->TransportCredentials);
             }
             free(qos->qos->u.HttpCredentials->AuthnSchemes);

@@ -181,6 +181,7 @@ typedef struct _RpcBinding
   LPWSTR CookieAuth;
 } RpcBinding;
 
+void RPCRT4_FreeSecret(void *secret);
 LPWSTR RPCRT4_strndupW(LPCWSTR src, INT len);
 LPSTR RPCRT4_strdupWtoA(LPCWSTR src);
 LPWSTR RPCRT4_strdupAtoW(LPCSTR src);
