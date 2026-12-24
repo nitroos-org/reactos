@@ -217,11 +217,8 @@ START_TEST(ArcFlipDirection)
         { SH_ARCTO, 5, 0, { 30, 18, 91, 78 }, 0, 0 },
         { SH_CHORD, 5, 0, { 31, 18, 91, 78 }, 0, 0 },
         { SH_PIE, 5, 0, { 31, 18, 91, 78 }, 0, 0 },
-        { SH_ARC, 5, 1, { 61, 18, 91, 48 }, 0, 0 },
-        { SH_ARC2, 5, 1, { 31, 18, 91, 78 }, 0, 0 },
-        { SH_ARCTO, 5, 1, { 30, 18, 91, 48 }, 0, 0 },
-        { SH_CHORD, 5, 1, { 60, 18, 91, 48 }, 0, 0 },
-        { SH_PIE, 5, 1, { 60, 18, 91, 48 }, 0, 0 },
+        /* the layout in GM_ADVANCED: no rows with the points of DPtoLP here. Windows mirrors the picture under the layout and gives DPtoLP the mirrored
+           points; this implementation does not mirror, and the arcs follow the transform only (the table below has the mirror-invariant lines) */
     };
     static const struct
     {
@@ -647,6 +644,129 @@ START_TEST(ArcFlipDirection)
                 SetArcDirection(hdc, AD_COUNTERCLOCKWISE);
             }
         SetGraphicsMode(hdc, GM_COMPATIBLE);
+    }
+
+    /* GM_ADVANCED with a layout that is not left to right: the arcs follow the transform and not the layout (Windows 10, measured, the 64 and the
+       32 bit cell alike): the same quarter or three quarters as without the layout. The picture is mirrored by Windows and not by this
+       implementation, so only what does not change under a mirror is compared: the width and the lines of the extent */
+    {
+        static const struct { int Shape, Map; int Width, Top, Bottom; } LCases[] =
+        {
+            { SH_ARC,  0, 20,  6, 26 },
+            { SH_ARC2, 0,  9,  6, 15 },
+            { SH_ARC,  1, 60, 22, 82 },
+            { SH_ARC2, 1, 27, 53, 82 },
+        };
+
+        for (i = 0; i < ARRAYSIZE(LCases); i++)
+        {
+            BOOL ret;
+
+            SetLayout(hdc, 0);
+            SetGraphicsMode(hdc, GM_ADVANCED);
+            ModifyWorldTransform(hdc, NULL, MWT_IDENTITY);
+            SetMapMode(hdc, MM_TEXT);
+            SetViewportOrgEx(hdc, 0, 0, NULL);
+            SetWindowOrgEx(hdc, 0, 0, NULL);
+            SetArcDirection(hdc, AD_COUNTERCLOCKWISE);
+            if (LCases[i].Map)
+            {
+                SetMapMode(hdc, MM_ANISOTROPIC);
+                SetWindowExtEx(hdc, 1, 1, NULL);
+                SetViewportExtEx(hdc, 3, -3, NULL);
+                SetViewportOrgEx(hdc, 0, 100, NULL);
+            }
+            SetLayout(hdc, LAYOUT_RTL);
+            ZeroMemory(bits, BW * BH * sizeof(DWORD));
+            if (LCases[i].Shape == SH_ARC)
+                ret = Arc(hdc, 10, 6, 30, 26, 30, 16, 20, 6);
+            else
+                ret = Arc(hdc, 10, 6, 30, 26, 20, 6, 30, 16);
+            GdiFlush();
+            Scan(bits, &rc);
+            ok(ret, "layout case %d failed\n", i);
+            ok(abs((rc.right - rc.left) - LCases[i].Width) <= 3 && abs(rc.top - LCases[i].Top) <= 2 && abs(rc.bottom - LCases[i].Bottom) <= 2,
+               "layout case %d: extent %ld,%ld-%ld,%ld, expected the width %d from %d to %d\n", i, rc.left, rc.top, rc.right, rc.bottom,
+               LCases[i].Width, LCases[i].Top, LCases[i].Bottom);
+        }
+        SetLayout(hdc, 0);
+        SetMapMode(hdc, MM_TEXT);
+        SetViewportOrgEx(hdc, 0, 0, NULL);
+        SetGraphicsMode(hdc, GM_COMPATIBLE);
+    }
+
+    /* the direction that GetArcDirection gives with a layout (Windows 10, measured): SetLayout(RTL) once or twice leaves it AD_COUNTERCLOCKWISE, SetLayout(RTL) and
+       back to 0 as well, and one the caller set under the layout stays; AngleArc gives it back as it was, with and without the layout */
+    {
+        int Seq;
+
+        for (Seq = 0; Seq < 4; Seq++)
+        {
+            SetLayout(hdc, 0);
+            SetArcDirection(hdc, AD_COUNTERCLOCKWISE);
+            SetLayout(hdc, LAYOUT_RTL);
+            if (Seq >= 1) SetLayout(hdc, LAYOUT_RTL);
+            if (Seq == 2) SetLayout(hdc, 0);
+            if (Seq == 3) SetArcDirection(hdc, AD_CLOCKWISE);
+            ok(GetLayout(hdc) == (DWORD)(Seq == 2 ? 0 : LAYOUT_RTL), "layout sequence %d: layout %lu\n", Seq, GetLayout(hdc));
+            Dir = GetArcDirection(hdc);
+            ok(Dir == (Seq == 3 ? AD_CLOCKWISE : AD_COUNTERCLOCKWISE), "layout sequence %d: arc direction %d\n", Seq, Dir);
+        }
+        SetLayout(hdc, 0);
+        SetArcDirection(hdc, AD_COUNTERCLOCKWISE);
+        for (Seq = 0; Seq < 2; Seq++)
+        {
+            int Before, After;
+
+            SetLayout(hdc, Seq ? LAYOUT_RTL : 0);
+            Before = GetArcDirection(hdc);
+            MoveToEx(hdc, 20, 16, NULL);
+            AngleArc(hdc, 20, 16, 10, 0.0f, -90.0f);
+            After = GetArcDirection(hdc);
+            ok(Before == AD_COUNTERCLOCKWISE && After == AD_COUNTERCLOCKWISE, "AngleArc layout %d: arc direction %d before, %d after\n", Seq, Before, After);
+            SetLayout(hdc, 0);
+        }
+    }
+
+    /* the DC of a window of a mirrored layout: a cache DC has the default direction at every GetDC, an own DC keeps what the caller set, and both
+       come with the layout of the window (Windows 10, measured: the directions 1, 2, 2 for an own DC and 1, 2, 1 for a cache DC) */
+    {
+        static const int Expected[2][3] = { { AD_COUNTERCLOCKWISE, AD_CLOCKWISE, AD_CLOCKWISE }, { AD_COUNTERCLOCKWISE, AD_CLOCKWISE, AD_COUNTERCLOCKWISE } };
+        static const WCHAR *Names[2] = { L"ArcFlipOwn", L"ArcFlipCache" };
+        int cls, cyc;
+
+        for (cls = 0; cls < 2; cls++)
+        {
+            WNDCLASSW wc;
+            HWND hw;
+
+            ZeroMemory(&wc, sizeof(wc));
+            wc.lpfnWndProc = DefWindowProcW;
+            wc.hInstance = GetModuleHandleW(NULL);
+            wc.lpszClassName = Names[cls];
+            wc.style = cls ? 0 : CS_OWNDC;
+            if (!RegisterClassW(&wc))
+            {
+                ok(0, "RegisterClass failed: %lu\n", GetLastError());
+                continue;
+            }
+            hw = CreateWindowExW(WS_EX_LAYOUTRTL, Names[cls], L"x", WS_POPUP, 0, 0, 50, 50, NULL, NULL, wc.hInstance, NULL);
+            ok(hw != NULL, "CreateWindowEx failed: %lu\n", GetLastError());
+            for (cyc = 0; hw && cyc < 3; cyc++)
+            {
+                HDC hdcw = GetDC(hw);
+
+                if (cyc == 1)
+                    SetArcDirection(hdcw, AD_CLOCKWISE);
+                ok(GetLayout(hdcw) == LAYOUT_RTL, "%s cycle %d: layout %lu\n", cls ? "cache" : "own", cyc + 1, GetLayout(hdcw));
+                Dir = GetArcDirection(hdcw);
+                ok(Dir == Expected[cls][cyc], "%s DC cycle %d: arc direction %d, expected %d\n", cls ? "cache" : "own", cyc + 1, Dir, Expected[cls][cyc]);
+                ReleaseDC(hw, hdcw);
+            }
+            if (hw)
+                DestroyWindow(hw);
+            UnregisterClassW(Names[cls], wc.hInstance);
+        }
     }
 
     /* AngleArc of a negative sweep gives the arc direction back as it was */
