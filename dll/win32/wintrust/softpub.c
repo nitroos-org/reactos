@@ -377,6 +377,17 @@ static BOOL SOFTPUB_IsIndirectDataContent(CRYPT_PROVIDER_DATA *data)
     return !strcmp(oid, SPC_INDIRECT_DATA_OBJID);
 }
 
+/* Whether the subject is a PE file: by the subject GUID in use and by the file's own contents */
+static BOOL SOFTPUB_IsPESubject(const GUID *subject, HANDLE file)
+{
+    static const GUID pe = {0xc689aab8, 0x8e78, 0x11d0, {0x8c, 0x47, 0x00, 0xc0, 0x4f, 0xc2, 0x95, 0xee}};
+    GUID own;
+
+    if (IsEqualGUID(subject, &pe))
+        return TRUE;
+    return file && file != INVALID_HANDLE_VALUE && CryptSIPRetrieveSubjectGuid(NULL, file, &own) && IsEqualGUID(&own, &pe);
+}
+
 static DWORD SOFTPUB_VerifyImageHash(CRYPT_PROVIDER_DATA *data, HANDLE file)
 {
     SPC_INDIRECT_DATA_CONTENT *indirect = (SPC_INDIRECT_DATA_CONTENT *)data->pPDSip->psIndirectData;
@@ -409,8 +420,8 @@ static DWORD SOFTPUB_VerifyImageHash(CRYPT_PROVIDER_DATA *data, HANDLE file)
                 return TRUST_E_BAD_DIGEST;
             return ERROR_SUCCESS;
         }
-        /* a memory object whose digest cannot be checked is not verified */
-        if (data->pWintrustData->dwUnionChoice == WTD_CHOICE_BLOB)
+        /* a memory object whose digest cannot be checked is not verified, and a PE file has no data type but its own */
+        if (data->pWintrustData->dwUnionChoice == WTD_CHOICE_BLOB || SOFTPUB_IsPESubject(&data->pPDSip->gSubject, file))
             return TRUST_E_BAD_DIGEST;
         FIXME("Cannot verify hash for pszObjId=%s\n", debugstr_a(indirect->Data.pszObjId));
         return ERROR_SUCCESS;
@@ -418,7 +429,7 @@ static DWORD SOFTPUB_VerifyImageHash(CRYPT_PROVIDER_DATA *data, HANDLE file)
 
     /* a PE image is hashed from its file */
     if (!file || file == INVALID_HANDLE_VALUE)
-        return data->pWintrustData->dwUnionChoice == WTD_CHOICE_BLOB ? TRUST_E_BAD_DIGEST : ERROR_SUCCESS;
+        return TRUST_E_BAD_DIGEST;
 
     if (!(algID = CertOIDToAlgId(indirect->DigestAlgorithm.pszObjId)))
         return TRUST_E_SYSTEM_ERROR; /* FIXME */

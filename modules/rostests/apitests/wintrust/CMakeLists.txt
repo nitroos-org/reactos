@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     AppxSip.c
+    CabSubject.c
     InnerContentType.c
     SignatureTimeStamp.c
     SignerSign.c
