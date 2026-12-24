@@ -2336,6 +2336,35 @@ LsapSetLogonUserReply(
 }
 
 
+/*
+ * A new token has the session of the process that creates it, this one (session 0). A logon token belongs to the
+ * session of the process that asked for the logon (measured on Windows for an interactive logon: a caller in session 1
+ * gets a token of session 1, a caller in session 0 one of session 0).
+ */
+static
+NTSTATUS
+LsapSetTokenSession(
+    _In_ PLSAP_LOGON_CONTEXT LogonContext,
+    _In_ HANDLE TokenHandle)
+{
+    PROCESS_SESSION_INFORMATION SessionInfo;
+    NTSTATUS Status;
+
+    Status = NtQueryInformationProcess(LogonContext->ClientProcessHandle,
+                                       ProcessSessionInformation,
+                                       &SessionInfo,
+                                       sizeof(SessionInfo),
+                                       NULL);
+    if (!NT_SUCCESS(Status) || SessionInfo.SessionId == NtCurrentPeb()->SessionId)
+        return Status;
+
+    return NtSetInformationToken(TokenHandle,
+                                 TokenSessionId,
+                                 &SessionInfo.SessionId,
+                                 sizeof(SessionInfo.SessionId));
+}
+
+
 NTSTATUS
 LsapLogonUser(PLSA_API_MSG RequestMsg,
               PLSAP_LOGON_CONTEXT LogonContext)
@@ -2755,6 +2784,14 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
     {
         FIXME("TokenInformationType %d is not supported!\n", TokenInformationType);
         Status = STATUS_NOT_IMPLEMENTED;
+        goto done;
+    }
+
+    if (NT_SUCCESS(Status))
+        Status = LsapSetTokenSession(LogonContext, TokenHandle);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("No logon token in the session of the caller (Status 0x%08lx)\n", Status);
         goto done;
     }
 
