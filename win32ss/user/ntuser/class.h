@@ -33,6 +33,9 @@ void FASTCALL
 DestroyProcessClasses(PPROCESSINFO Process );
 
 VOID
+IntReferenceClassAgain(IN OUT PCLS Class);
+
+VOID
 IntDereferenceClass(IN OUT PCLS Class,
                     IN PDESKTOPINFO Desktop,
                     IN PPROCESSINFO pi);
