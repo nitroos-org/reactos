@@ -952,6 +952,203 @@ IntQueueForgetThreadWindows(_In_ PUSER_MESSAGE_QUEUE Queue, _In_ PTHREADINFO pti
     }
 }
 
+/*
+ * The threads that move together when the queue of pti changes. Threads share a queue only through attach
+ * pairs (gpai), and a pair joins the whole groups its two threads belong to: when a thread is attached to
+ * another thread's queue, the threads attached to it go along, and when a pair ends, the group falls apart
+ * along the pairs that are left.
+ *
+ * A set of threads is a list with a hash table over it (one allocation), and a union-find over the list for
+ * the groups: finding a group takes one pass over the pairs, whatever the number of threads.
+ */
+#define ATTACHSET_NONE  ((ULONG)-1)
+
+typedef struct _ATTACHSET
+{
+    PTHREADINFO *pList;     /* the threads in the order they were found */
+    ULONG *pParent;         /* union-find over pList */
+    ULONG *pTmp;            /* the group of each entry */
+    PTHREADINFO *pTab;      /* hash table over pList */
+    ULONG *pIdx;            /* the index in pList of the thread in a slot of pTab */
+    ULONG cList, cCap, cTab;
+    PVOID pBlock;
+} ATTACHSET, *PATTACHSET;
+
+/* A set for at most cCap threads; FALSE without memory */
+static BOOL FASTCALL
+IntAttachSetCreate(_Out_ PATTACHSET Set, _In_ ULONG cCap)
+{
+    SIZE_T cb;
+    PUCHAR p;
+
+    RtlZeroMemory(Set, sizeof(*Set));
+    Set->cCap = cCap;
+    Set->cTab = 4;
+    while (Set->cTab < 2 * cCap)
+        Set->cTab <<= 1;
+    cb = (SIZE_T)cCap * (sizeof(PTHREADINFO) + 2 * sizeof(ULONG)) +
+         (SIZE_T)Set->cTab * (sizeof(PTHREADINFO) + sizeof(ULONG));
+    Set->pBlock = ExAllocatePoolWithTag(PagedPool, cb, USERTAG_ATTACHINFO);
+    if (!Set->pBlock)
+        return FALSE;
+    RtlZeroMemory(Set->pBlock, cb);
+    p = Set->pBlock;
+    Set->pList = (PTHREADINFO *)p;   p += (SIZE_T)cCap * sizeof(PTHREADINFO);
+    Set->pTab = (PTHREADINFO *)p;    p += (SIZE_T)Set->cTab * sizeof(PTHREADINFO);
+    Set->pParent = (ULONG *)p;       p += (SIZE_T)cCap * sizeof(ULONG);
+    Set->pTmp = (ULONG *)p;          p += (SIZE_T)cCap * sizeof(ULONG);
+    Set->pIdx = (ULONG *)p;
+    return TRUE;
+}
+
+static VOID FASTCALL
+IntAttachSetFree(_In_ PATTACHSET Set)
+{
+    if (Set->pBlock)
+        ExFreePoolWithTag(Set->pBlock, USERTAG_ATTACHINFO);
+    Set->pBlock = NULL;
+}
+
+static ULONG FASTCALL
+IntAttachSetSlot(_In_ PATTACHSET Set, _In_ PTHREADINFO pti)
+{
+    ULONG i = (ULONG)(((ULONG_PTR)pti >> 4) * 2654435761u) & (Set->cTab - 1);
+
+    while (Set->pTab[i] && Set->pTab[i] != pti)
+        i = (i + 1) & (Set->cTab - 1);
+    return i;
+}
+
+/* The index of pti in the set, ATTACHSET_NONE if it is not in it */
+static ULONG FASTCALL
+IntAttachSetFind(_In_ PATTACHSET Set, _In_opt_ PTHREADINFO pti)
+{
+    ULONG i;
+
+    if (!pti)
+        return ATTACHSET_NONE;
+    i = IntAttachSetSlot(Set, pti);
+    return Set->pTab[i] ? Set->pIdx[i] : ATTACHSET_NONE;
+}
+
+static BOOL FASTCALL
+IntAttachSetHas(_In_ PATTACHSET Set, _In_opt_ PTHREADINFO pti)
+{
+    return IntAttachSetFind(Set, pti) != ATTACHSET_NONE;
+}
+
+/* pti is put into the set if it is not in it; its index, ATTACHSET_NONE if the set is full */
+static ULONG FASTCALL
+IntAttachSetAdd(_In_ PATTACHSET Set, _In_ PTHREADINFO pti)
+{
+    ULONG i = IntAttachSetSlot(Set, pti);
+
+    if (Set->pTab[i])
+        return Set->pIdx[i];
+    if (Set->cList >= Set->cCap)
+        return ATTACHSET_NONE;
+    Set->pTab[i] = pti;
+    Set->pIdx[i] = Set->cList;
+    Set->pList[Set->cList] = pti;
+    Set->pParent[Set->cList] = Set->cList;
+    return Set->cList++;
+}
+
+static ULONG FASTCALL
+IntAttachSetRoot(_In_ PATTACHSET Set, _In_ ULONG i)
+{
+    while (Set->pParent[i] != i)
+    {
+        Set->pParent[i] = Set->pParent[Set->pParent[i]];
+        i = Set->pParent[i];
+    }
+    return i;
+}
+
+/* Does pti move with ptiFrom? (Set NULL: the group could not be listed, ptiFrom moves alone) */
+static BOOL FASTCALL
+IntAttachMoves(_In_opt_ PATTACHSET Set, _In_ PTHREADINFO ptiFrom, _In_ PTHREADINFO pti)
+{
+    return Set ? IntAttachSetHas(Set, pti) : (pti == ptiFrom);
+}
+
+/* pWnd if it is a window of a thread that moves with ptiFrom, NULL otherwise */
+static PWND FASTCALL
+IntAttachWindowOfMovers(_In_opt_ PWND pWnd, _In_opt_ PATTACHSET Set, _In_ PTHREADINFO ptiFrom)
+{
+    return (pWnd && IntAttachMoves(Set, ptiFrom, pWnd->head.pti)) ? pWnd : NULL;
+}
+
+/* ptiFirst (always the first entry) and every thread that is on its queue through attach pairs */
+static BOOL FASTCALL
+IntAttachGroupOfQueue(_Out_ PATTACHSET Set, _In_ PTHREADINFO ptiFirst)
+{
+    PATTACHINFO pai;
+
+    if (!IntAttachSetCreate(Set, ptiFirst->MessageQueue->cThreads + 1))
+        return FALSE;
+    IntAttachSetAdd(Set, ptiFirst);
+    for (pai = gpai; pai; pai = pai->paiNext)
+    {
+        if (pai->pti1->MessageQueue == ptiFirst->MessageQueue)
+            IntAttachSetAdd(Set, pai->pti1);
+        if (pai->pti2->MessageQueue == ptiFirst->MessageQueue)
+            IntAttachSetAdd(Set, pai->pti2);
+    }
+    return TRUE;
+}
+
+/* ptiFirst (always the first entry) and every thread of its queue that is joined to it by the pairs of gpai,
+   directly or through other threads. The pair (ptiFirst, ptiEnded) does not join: it is the one a detach is
+   ending (counted more than once, it is still in gpai). *pbJoinsEnded: ptiEnded is among them. One pass over
+   the pairs. FALSE without memory (or when the queue has more threads in pairs than it counts) */
+static BOOL FASTCALL
+IntAttachGroupConnected(_Out_ PATTACHSET Set, _In_ PTHREADINFO ptiFirst, _In_ PTHREADINFO ptiEnded,
+                        _Out_ PBOOL pbJoinsEnded)
+{
+    PUSER_MESSAGE_QUEUE Queue = ptiFirst->MessageQueue;
+    PATTACHINFO pai;
+    ULONG i, iFirst, iEnded, rootFirst, c;
+
+    if (!IntAttachSetCreate(Set, Queue->cThreads + 1))
+        return FALSE;
+    iFirst = IntAttachSetAdd(Set, ptiFirst);
+    iEnded = IntAttachSetAdd(Set, ptiEnded);
+    for (pai = gpai; pai; pai = pai->paiNext)
+    {
+        ULONG i1, i2, r1, r2;
+
+        if (pai->pti1->MessageQueue != Queue || pai->pti2->MessageQueue != Queue)
+            continue;
+        if (pai->pti1 == ptiFirst && pai->pti2 == ptiEnded)
+            continue;
+        i1 = IntAttachSetAdd(Set, pai->pti1);
+        i2 = IntAttachSetAdd(Set, pai->pti2);
+        if (i1 == ATTACHSET_NONE || i2 == ATTACHSET_NONE)
+        {
+            IntAttachSetFree(Set);
+            return FALSE;
+        }
+        r1 = IntAttachSetRoot(Set, i1);
+        r2 = IntAttachSetRoot(Set, i2);
+        if (r1 != r2)
+            Set->pParent[r2] = r1;
+    }
+    rootFirst = IntAttachSetRoot(Set, iFirst);
+    *pbJoinsEnded = (IntAttachSetRoot(Set, iEnded) == rootFirst);
+
+    /* Only the threads of the group stay in the set (ptiFirst stays the first) */
+    for (i = 0; i < Set->cList; i++)
+        Set->pTmp[i] = (IntAttachSetRoot(Set, i) == rootFirst);
+    RtlZeroMemory(Set->pTab, (SIZE_T)Set->cTab * sizeof(PTHREADINFO));
+    for (i = 0, c = Set->cList, Set->cList = 0; i < c; i++)
+    {
+        if (Set->pTmp[i])
+            IntAttachSetAdd(Set, Set->pList[i]);
+    }
+    return TRUE;
+}
+
 NTSTATUS FASTCALL
 UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
 {
@@ -1002,14 +1199,23 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
 
         if (ptiTo->MessageQueue != ptiFrom->MessageQueue)
         {
-           /* Other threads attached to ptiFrom stay on its queue: it keeps their windows, and only the
+           /* The threads attached to ptiFrom (directly or through others) are on its queue, and the queue
+              goes to ptiTo with all of them: the whole queue is joined to the one of ptiTo. Threads that
+              could not be listed (no memory) stay on the queue left: it keeps their windows, and only the
               windows of ptiFrom go with ptiFrom (the other threads' windows must not be named by the
               queue of ptiTo, and the queue left must not name ptiFrom's windows: neither queue would be
               cleaned when such a window is destroyed) */
-           BOOL bShared = (ptiFrom->MessageQueue->cThreads > 1);
            PUSER_MESSAGE_QUEUE pumqFrom = ptiFrom->MessageQueue;
+           PTHREADINFO ptiSolo = ptiFrom;
+           ATTACHSET Group;
+           BOOL bGroup = IntAttachGroupOfQueue(&Group, ptiFrom);
+           PATTACHSET pGroup = bGroup ? &Group : NULL;
+           PTHREADINFO *ppiSet = bGroup ? Group.pList : &ptiSolo;
+           ULONG cSet = bGroup ? Group.cList : 1, iSet;
+           BOOL bShared = (pumqFrom->cThreads > cSet);
 
-           ptiTo->MessageQueue->iCursorLevel -= ptiFrom->iCursorLevel;
+           for (iSet = 0; iSet < cSet; iSet++)
+              ptiTo->MessageQueue->iCursorLevel -= ppiSet[iSet]->iCursorLevel;
 
            /* The queue of ptiFrom is the foreground queue of its desktop (of the input desktop: the global
               foreground; of a desktop switched away from: the one it gets back) */
@@ -1025,9 +1231,9 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
               }
               else
               {
-                 ptiTo->MessageQueue->spwndActive  = IntQueueWindowOfThread(pumqFrom->spwndActive, ptiFrom);
-                 ptiTo->MessageQueue->spwndFocus   = IntQueueWindowOfThread(pumqFrom->spwndFocus, ptiFrom);
-                 ptiTo->MessageQueue->spwndCapture = IntQueueWindowOfThread(pumqFrom->spwndCapture, ptiFrom);
+                 ptiTo->MessageQueue->spwndActive  = IntAttachWindowOfMovers(pumqFrom->spwndActive, pGroup, ptiFrom);
+                 ptiTo->MessageQueue->spwndFocus   = IntAttachWindowOfMovers(pumqFrom->spwndFocus, pGroup, ptiFrom);
+                 ptiTo->MessageQueue->spwndCapture = IntAttachWindowOfMovers(pumqFrom->spwndCapture, pGroup, ptiFrom);
               }
               ptiTo->MessageQueue->QF_flags    ^= ((ptiTo->MessageQueue->QF_flags ^ ptiFrom->MessageQueue->QF_flags) & QF_CAPTURELOCKED);
               if (bShared && !ptiTo->MessageQueue->spwndCapture)
@@ -1038,7 +1244,7 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
               if (bShared && ptiTo->MessageQueue->CaretInfo.hWnd)
               {
                  PWND pwndCaret = ValidateHwndNoErr(ptiTo->MessageQueue->CaretInfo.hWnd);
-                 if (!pwndCaret || pwndCaret->head.pti != ptiFrom)
+                 if (!pwndCaret || !IntAttachMoves(pGroup, ptiFrom, pwndCaret->head.pti))
                     RtlZeroMemory(&ptiTo->MessageQueue->CaretInfo, sizeof(ptiTo->MessageQueue->CaretInfo));
               }
               if (ptiFrom->MessageQueue == gpqForeground)
@@ -1059,10 +1265,10 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
            {
               ERR("ptiFrom NOT Foreground\n");
               if ( ptiTo->MessageQueue->spwndActive == 0 )
-                  ptiTo->MessageQueue->spwndActive = bShared ? IntQueueWindowOfThread(pumqFrom->spwndActive, ptiFrom)
+                  ptiTo->MessageQueue->spwndActive = bShared ? IntAttachWindowOfMovers(pumqFrom->spwndActive, pGroup, ptiFrom)
                                                              : pumqFrom->spwndActive;
               if ( ptiTo->MessageQueue->spwndFocus == 0 )
-                  ptiTo->MessageQueue->spwndFocus  = bShared ? IntQueueWindowOfThread(pumqFrom->spwndFocus, ptiFrom)
+                  ptiTo->MessageQueue->spwndFocus  = bShared ? IntAttachWindowOfMovers(pumqFrom->spwndFocus, pGroup, ptiFrom)
                                                              : pumqFrom->spwndFocus;
            }
 
@@ -1078,18 +1284,30 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
               UserReferenceObject(CurIcon);
            }
 
-           /* The queue of ptiFrom goes away with its raw input, and the wake bit with it */
-           MsqPurgeRawInputOfThread(ptiFrom);
+           /* The queue of ptiFrom goes away with its raw input, and the wake bit with it. ptiFrom leaves
+              last: the queue is destroyed with the last thread */
+           for (iSet = cSet; iSet-- > 0;)
+           {
+              PTHREADINFO ptiMove = ppiSet[iSet];
 
-           MsqDestroyMessageQueue(ptiFrom);
+              MsqPurgeRawInputOfThread(ptiMove);
+
+              MsqDestroyMessageQueue(ptiMove);
+
+              ptiMove->MessageQueue = ptiTo->MessageQueue;
+              ptiMove->MessageQueue->cThreads++;
+              IntReferenceMessageQueue(ptiTo->MessageQueue);
+           }
+           ERR("ptiTo S Share count %u\n", ptiTo->MessageQueue->cThreads);
+
+           if (bGroup)
+              IntAttachSetFree(&Group);
 
            if (CurIcon && UserObjectInDestroy(UserHMGetHandle(CurIcon)))
            {
               UserDereferenceObject(CurIcon);
               CurIcon = NULL;
            }
-
-           ptiFrom->MessageQueue = ptiTo->MessageQueue;
 
            // Pass cursor From if To is null. Pass test_SetCursor parent_id == current pti ID.
            if (CurIcon && ptiTo->MessageQueue->CursorObject == NULL)
@@ -1103,10 +1321,6 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
               UserDereferenceObject(CurIcon);
            }
 
-           ptiFrom->MessageQueue->cThreads++;
-           ERR("ptiTo S Share count %u\n", ptiFrom->MessageQueue->cThreads);
-
-           IntReferenceMessageQueue(ptiTo->MessageQueue);
         }
         else
         {
@@ -1115,78 +1329,115 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
     }
     else /* If clear, unlink and free it. */
     {
-        BOOL Hit = FALSE;
         PATTACHINFO *ppai;
+        PUSER_MESSAGE_QUEUE pumqShared = NULL, pumqNew = NULL;
+        PWND spwndActive = NULL, spwndFocus = NULL;
+        ATTACHSET Group;
+        BOOL bGroup = FALSE, bSplit = FALSE, bJoins = FALSE;
+        ULONG cSet = 0, iSet;
 
-        if (!gpai) return STATUS_INVALID_PARAMETER;
-
-        /* Search list and free if found or return false. */
-        ppai = &gpai;
-        while (*ppai != NULL)
+        /* Search the list: the pair must be there */
+        for (ppai = &gpai; *ppai; ppai = &(*ppai)->paiNext)
         {
-           if ( (*ppai)->pti2 == ptiTo && (*ppai)->pti1 == ptiFrom )
-           {
-              pai = *ppai;
-              if (pai->cAttach > 1)
-              {
-                 /* Attached more than once: this detach ends one of them */
-                 pai->cAttach--;
-              }
-              else
-              {
-                 /* Remove it from the list */
-                 *ppai = (*ppai)->paiNext;
-                 ExFreePoolWithTag(pai, USERTAG_ATTACHINFO);
-                 paiCount--;
-              }
-              Hit = TRUE;
+           if ((*ppai)->pti2 == ptiTo && (*ppai)->pti1 == ptiFrom)
               break;
-           }
-           ppai = &((*ppai)->paiNext);
         }
+        if (!*ppai) return STATUS_INVALID_PARAMETER;
 
-        if (!Hit) return STATUS_INVALID_PARAMETER;
-
-        ERR("Attach Free! ptiFrom 0x%p  ptiTo 0x%p paiCount %d\n",ptiFrom,ptiTo,paiCount);
+        if ((*ppai)->cAttach > 1)
+        {
+           /* Attached more than once (Windows 10, measured: the two threads stay joined after one detach of a pair
+              that was attached twice): this detach ends one of them, nothing separates */
+           (*ppai)->cAttach--;
+           return STATUS_SUCCESS;
+        }
 
         if (ptiTo->MessageQueue == ptiFrom->MessageQueue)
         {
-           PWND spwndActive = ptiTo->MessageQueue->spwndActive;
-           PWND spwndFocus  = ptiTo->MessageQueue->spwndFocus;
+           /* The threads that stay joined to ptiFrom by the pairs that are left leave the queue with it. When
+              ptiTo is among them (a second pair, or others, still join the two) nothing separates. What the
+              split needs is allocated before the pair is touched: without memory nothing has changed. */
+           pumqShared = ptiTo->MessageQueue;
+           bGroup = IntAttachGroupConnected(&Group, ptiFrom, ptiTo, &bJoins);
+           if (!bGroup)
+              return STATUS_NO_MEMORY;
+           if (!bJoins)
+           {
+              /* ptiFrom gets its own queue */
+              pumqNew = MsqCreateMessageQueue(ptiFrom);
+              if (!pumqNew)
+              {
+                 IntAttachSetFree(&Group);
+                 return STATUS_NO_MEMORY;
+              }
+              bSplit = TRUE;
+              cSet = Group.cList;
+              spwndActive = pumqShared->spwndActive;
+              spwndFocus  = pumqShared->spwndFocus;
+           }
+           else
+           {
+              IntAttachSetFree(&Group);
+              bGroup = FALSE;
+           }
+        }
 
-           if (gptiForeground == ptiFrom)
+        /* Remove it from the list */
+        pai = *ppai;
+        *ppai = pai->paiNext;
+        ExFreePoolWithTag(pai, USERTAG_ATTACHINFO);
+        paiCount--;
+
+        ERR("Attach Free! ptiFrom 0x%p  ptiTo 0x%p paiCount %d\n",ptiFrom,ptiTo,paiCount);
+
+        if (bSplit)
+        {
+           if (IntAttachSetHas(&Group, gptiForeground))
            {
               ERR("ptiTo is now pti FG.\n");
               // MessageQueue foreground is set so switch threads.
               gptiForeground = ptiTo;
            }
-           ptiTo->MessageQueue->cThreads--;
-           ERR("ptiTo E Share count %u\n", ptiTo->MessageQueue->cThreads);
-           ASSERT(ptiTo->MessageQueue->cThreads >= 1);
 
-           IntDereferenceMessageQueue(ptiTo->MessageQueue);
+           /* The new queue came with the reference and the thread count of ptiFrom */
+           for (iSet = 0; iSet < cSet; iSet++)
+           {
+              PTHREADINFO ptiMove = Group.pList[iSet];
 
-           /* Raw input posted to ptiFrom stays behind in the shared queue */
-           MsqPurgeRawInputOfThread(ptiFrom);
+              pumqShared->cThreads--;
+              ASSERT(pumqShared->cThreads >= 1);
+              IntDereferenceMessageQueue(pumqShared);
+
+              /* Raw input posted to a thread that leaves stays behind in the shared queue */
+              MsqPurgeRawInputOfThread(ptiMove);
+
+              if (ptiMove != ptiFrom)
+              {
+                 ptiMove->MessageQueue = pumqNew;
+                 pumqNew->cThreads++;
+                 IntReferenceMessageQueue(pumqNew);
+              }
+           }
+           ERR("ptiTo E Share count %u\n", pumqShared->cThreads);
 
            /* ptiFrom may be the thread that created the shared queue, which names it as the thread of its
-              keyboard and mouse input: ptiTo, which keeps the queue, takes over (ptiFrom's THREADINFO is
-              freed when it ends, the queue lives on) */
-           if (ptiTo->MessageQueue->ptiKeyboard == ptiFrom)
-              ptiTo->MessageQueue->ptiKeyboard = ptiTo;
-           if (ptiTo->MessageQueue->ptiMouse == ptiFrom)
-              ptiTo->MessageQueue->ptiMouse = ptiTo;
+              keyboard and mouse input: ptiTo, which keeps the queue, takes over (the THREADINFO of a thread
+              that leaves is freed when it ends, the queue lives on) */
+           if (IntAttachSetHas(&Group, pumqShared->ptiKeyboard))
+              pumqShared->ptiKeyboard = ptiTo;
+           if (IntAttachSetHas(&Group, pumqShared->ptiMouse))
+              pumqShared->ptiMouse = ptiTo;
 
-           ptiFrom->MessageQueue = MsqCreateMessageQueue(ptiFrom);
+           ptiFrom->MessageQueue = pumqNew;
 
            if (spwndActive)
            {
-              if (spwndActive->head.pti == ptiFrom)
+              if (IntAttachSetHas(&Group, spwndActive->head.pti))
               {
-                 PDESKTOP pdeskFg = ptiTo->MessageQueue->Desktop;
+                 PDESKTOP pdeskFg = pumqShared->Desktop;
 
-                 ptiFrom->MessageQueue->spwndActive = spwndActive;
-                 ptiTo->MessageQueue->spwndActive = 0;
+                 pumqNew->spwndActive = spwndActive;
+                 pumqShared->spwndActive = 0;
 
                  /* The shared queue was the foreground queue of its desktop and its active window goes with
                     the detached thread: the foreground goes with it too. Left with the other thread, whose
@@ -1195,9 +1446,9 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
                     Wine user32 winstation test expects the window to stay the foreground window) */
                  if (pdeskFg && ptiFrom->rpdesk == pdeskFg)
                  {
-                    BOOL bInput = (ptiTo->MessageQueue == gpqForeground);
+                    BOOL bInput = (pumqShared == gpqForeground);
 
-                    IntRemoveFocusMessageQueue(ptiTo->MessageQueue);
+                    IntRemoveFocusMessageQueue(pumqShared);
                     if (IntSetDesktopFocusMessageQueue(pdeskFg, ptiFrom) && bInput)
                     {
                        gptiForeground = ptiFrom;
@@ -1208,10 +1459,10 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
            }
            if (spwndFocus)
            {
-              if (spwndFocus->head.pti == ptiFrom)
+              if (IntAttachSetHas(&Group, spwndFocus->head.pti))
               {
-                 ptiFrom->MessageQueue->spwndFocus = spwndFocus;
-                 ptiTo->MessageQueue->spwndFocus = 0;
+                 pumqNew->spwndFocus = spwndFocus;
+                 pumqShared->spwndFocus = 0;
               }
            }
            /* The capture, the previous active window and the caret go with their window too. The
@@ -1221,33 +1472,36 @@ UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
               queue after its process is killed, and mouse input dereferences the freed window.
               Windows keeps the capture with the thread of the window (user32 winetest win.c
               test_thread_exit_destroy: GetCapture() is still the child after the parent's thread exited). */
-           if (ptiTo->MessageQueue->spwndCapture &&
-               ptiTo->MessageQueue->spwndCapture->head.pti == ptiFrom)
+           if (pumqShared->spwndCapture &&
+               IntAttachSetHas(&Group, pumqShared->spwndCapture->head.pti))
            {
-              ptiFrom->MessageQueue->spwndCapture = ptiTo->MessageQueue->spwndCapture;
-              ptiTo->MessageQueue->spwndCapture = NULL;
-              ptiTo->MessageQueue->QF_flags &= ~QF_CAPTURELOCKED;
+              pumqNew->spwndCapture = pumqShared->spwndCapture;
+              pumqShared->spwndCapture = NULL;
+              pumqShared->QF_flags &= ~QF_CAPTURELOCKED;
            }
-           if (ptiTo->MessageQueue->spwndActivePrev &&
-               ptiTo->MessageQueue->spwndActivePrev->head.pti == ptiFrom)
+           if (pumqShared->spwndActivePrev &&
+               IntAttachSetHas(&Group, pumqShared->spwndActivePrev->head.pti))
            {
-              ptiFrom->MessageQueue->spwndActivePrev = ptiTo->MessageQueue->spwndActivePrev;
-              ptiTo->MessageQueue->spwndActivePrev = NULL;
+              pumqNew->spwndActivePrev = pumqShared->spwndActivePrev;
+              pumqShared->spwndActivePrev = NULL;
            }
-           if (ptiTo->MessageQueue->CaretInfo.hWnd)
+           if (pumqShared->CaretInfo.hWnd)
            {
-              PWND pwndCaret = ValidateHwndNoErr(ptiTo->MessageQueue->CaretInfo.hWnd);
-              if (pwndCaret && pwndCaret->head.pti == ptiFrom)
+              PWND pwndCaret = ValidateHwndNoErr(pumqShared->CaretInfo.hWnd);
+              if (pwndCaret && IntAttachSetHas(&Group, pwndCaret->head.pti))
               {
-                 RtlCopyMemory(&ptiFrom->MessageQueue->CaretInfo,
-                               &ptiTo->MessageQueue->CaretInfo,
-                               sizeof(ptiFrom->MessageQueue->CaretInfo));
-                 RtlZeroMemory(&ptiTo->MessageQueue->CaretInfo, sizeof(ptiTo->MessageQueue->CaretInfo));
+                 RtlCopyMemory(&pumqNew->CaretInfo,
+                               &pumqShared->CaretInfo,
+                               sizeof(pumqNew->CaretInfo));
+                 RtlZeroMemory(&pumqShared->CaretInfo, sizeof(pumqShared->CaretInfo));
               }
            }
-           ptiTo->MessageQueue->iCursorLevel -= ptiFrom->iCursorLevel;
+           for (iSet = 0; iSet < cSet; iSet++)
+              pumqShared->iCursorLevel -= Group.pList[iSet]->iCursorLevel;
+
+           IntAttachSetFree(&Group);
         }
-        else
+        else if (pumqShared == NULL)
         {
            ERR("Detaching Threads are not associated!\n");
         }
