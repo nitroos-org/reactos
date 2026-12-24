@@ -35,6 +35,7 @@ list(APPEND SOURCE
     generic_handle_srv.c
     IdentifyLevelClient.c
     ImpersonateClientGone.c
+    HttpCredentialsBinding.c
     ImpersonateClientLevel.c
     ImpersonateClientPipe.c
     interface_access.c
