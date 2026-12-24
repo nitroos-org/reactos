@@ -1166,8 +1166,21 @@ DC_vSetLayout(
     IN DWORD dwLayout)
 {
     PDC_ATTR pdcattr = pdc->pdcattr;
+    BOOL bWasOriented = (pdcattr->dwLayout & LAYOUT_ORIENTATIONMASK) != 0;
+    BOOL bOriented = (dwLayout & LAYOUT_ORIENTATIONMASK) != 0;
 
     pdcattr->dwLayout = dwLayout;
+
+    /* The direction of the arcs turns round with the layout, and turns back with it: a layout that is set again, or set back
+       to the default, does not leave the direction of the DC as the layout of before made it (measured on Windows 10: an arc
+       drawn after SetLayout(0) runs the way it did before SetLayout(LAYOUT_RTL)) */
+    if (bWasOriented && !bOriented)
+    {
+        if (pdc->dclevel.flPath & DCPATH_CLOCKWISE)
+            pdc->dclevel.flPath &= ~DCPATH_CLOCKWISE;
+        else
+            pdc->dclevel.flPath |= DCPATH_CLOCKWISE;
+    }
 
     if (!(dwLayout & LAYOUT_ORIENTATIONMASK)) return;
 
@@ -1187,10 +1200,13 @@ DC_vSetLayout(
 
     if (!(pdcattr->flTextAlign & TA_CENTER)) pdcattr->flTextAlign |= TA_RIGHT;
 
-    if (pdc->dclevel.flPath & DCPATH_CLOCKWISE)
-        pdc->dclevel.flPath &= ~DCPATH_CLOCKWISE;
-    else
-        pdc->dclevel.flPath |= DCPATH_CLOCKWISE;
+    if (!bWasOriented)
+    {
+        if (pdc->dclevel.flPath & DCPATH_CLOCKWISE)
+            pdc->dclevel.flPath &= ~DCPATH_CLOCKWISE;
+        else
+            pdc->dclevel.flPath |= DCPATH_CLOCKWISE;
+    }
 
     pdcattr->flXform |= (PAGE_EXTENTS_CHANGED |
                          INVALIDATE_ATTRIBUTES |
