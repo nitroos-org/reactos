@@ -26,11 +26,31 @@ static PWSTR MakeName(SIZE_T n)
     return Name;
 }
 
+/* Windows 10, measured: a WH_CBT hook is called once for a STATIC window whose name has 65535 or 65536 characters, also for the
+   one that is refused. The hook counts the windows of class STATIC, found by their handle */
+static int g_HookCalls;
+
+static LRESULT CALLBACK CbtCount(int code, WPARAM wParam, LPARAM lParam)
+{
+    if (code == HCBT_CREATEWND)
+    {
+        WCHAR Class[16] = L"";
+
+        GetClassNameW((HWND)wParam, Class, ARRAYSIZE(Class));
+        if (!lstrcmpiW(Class, L"STATIC"))
+            g_HookCalls++;
+    }
+    return CallNextHookEx(NULL, code, wParam, lParam);
+}
+
 START_TEST(CreateWindowNameLength)
 {
     static const SIZE_T Lengths[] = { 10, 65535, 65536, 70000 };
     HINSTANCE hInst = GetModuleHandleW(NULL);
     SIZE_T i;
+    HHOOK hook = SetWindowsHookExW(WH_CBT, CbtCount, NULL, GetCurrentThreadId());
+
+    ok(hook != NULL, "SetWindowsHookEx failed: %lu\n", GetLastError());
 
     for (i = 0; i < ARRAYSIZE(Lengths); i++)
     {
@@ -56,8 +76,11 @@ START_TEST(CreateWindowNameLength)
 
         /* a name of up to 65535 characters makes the window, a longer one makes none and sets no error */
         SetLastError(0xdeadbeef);
+        g_HookCalls = 0;
         hwnd = CreateWindowExW(0, L"STATIC", Name, WS_POPUP, 0, 0, 10, 10, NULL, NULL, hInst, NULL);
         Error = GetLastError();
+        if (n >= 65535 && n <= 65536)
+            ok(g_HookCalls == 1, "%lu: the creation hook was called %d times\n", (ULONG)n, g_HookCalls);
         if (n <= 65535)
         {
             ok(hwnd != NULL, "%lu: no window, error %lu\n", (ULONG)n, Error);
@@ -78,4 +101,6 @@ START_TEST(CreateWindowNameLength)
             DestroyWindow(hwnd);
         HeapFree(GetProcessHeap(), 0, Name);
     }
+    if (hook)
+        UnhookWindowsHookEx(hook);
 }

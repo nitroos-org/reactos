@@ -2734,7 +2734,7 @@ IntCreateWindowGone(_In_ PWND Window)
 }
 
 /* The longest window name of a created window, in bytes: 65535 characters (Windows 10, measured: a longer name
-   makes no window and sets no last error; the class is looked at first) */
+   makes no window and sets no last error; the class is looked at first, the creation hook sees the name) */
 #define CREATE_NAME_MAX_BYTES (65535 * sizeof(WCHAR))
 
 /*
@@ -2764,6 +2764,8 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    USER_HELD_POOL_ENTRY HeldCsw, HeldCbtCreate, HeldClass, HeldName;
    BOOL bGuiConsoleClass = FALSE;
    DWORD dwDestroyedError = 0; /* the error of a creation whose window was destroyed in a callout (the destroy sets its own) */
+   BOOL bKeepError = FALSE;    /* the creation fails without an error: the destroy of the window must not change it */
+   DWORD dwKeepError = EngGetLastError(); /* the last error at the call: the callouts of the creation (the hook) change it */
    PVOID pszClass = NULL, pszName = NULL;
    PWND ret = NULL;
 
@@ -2795,13 +2797,6 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
        goto cleanup;
    }
 
-   /* The name was captured up to one character more than the longest one: a name of that length is a longer name,
-      refused after the class was found, with no window and no last error */
-   if (WindowName->Length > CREATE_NAME_MAX_BYTES)
-   {
-       WARN("The window name of %wZ is too long\n", ClassName);
-       goto cleanup;
-   }
    /* Read now: the window's reference on the class goes when the window is destroyed during its
       creation messages, and the class can go with it */
    bGuiConsoleClass = (Class->atomClassName == gaGuiConsoleWndClass);
@@ -3022,6 +3017,16 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       ERR("co_UserCreateWindowEx(%wZ): the window was destroyed meanwhile (hook)\n", ClassName);
       /* measured on Windows 10: a window destroyed in the hook that lets the creation go on gives ERROR_INVALID_PARAMETER */
       dwDestroyedError = ERROR_INVALID_PARAMETER;
+      goto cleanup;
+   }
+
+   /* The name was captured up to one character more than the longest one: a name of that length is a longer name. The
+      creation hook has seen it (Windows 10, measured: a name of 65536 characters reaches the WH_CBT hook, then no
+      window is made and the last error is left as it was) */
+   if (WindowName->Length > CREATE_NAME_MAX_BYTES)
+   {
+      WARN("The window name of %wZ is too long\n", ClassName);
+      bKeepError = TRUE;
       goto cleanup;
    }
 
@@ -3376,6 +3381,8 @@ cleanup:
             co_UserDestroyWindow(Window);
             if (dwDestroyedError)
                 EngSetLastError(dwDestroyedError);
+            else if (bKeepError)
+                EngSetLastError(dwKeepError);
        }
        else if (Class)
            IntDereferenceClass(Class, pti->pDeskInfo, pti->ppi);
