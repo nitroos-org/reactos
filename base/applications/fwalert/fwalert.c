@@ -8,7 +8,8 @@
  *
  * PRESELECT is the profile bitmask (1 domain, 2 private, 4 public) of the checkboxes that start checked.
  * The result is the process exit code: FWALERT_BLOCK = Cancel (or the dialog was closed), FWALERT_ALLOW | mask of
- * the checked profiles = Allow access. Any other exit code (0 when the dialog cannot be shown) is no answer, and
+ * the checked profiles = Allow access, FWALERT_ENDED = the session ended while the question was open. Any other exit
+ * code (0 when the dialog cannot be shown) is no answer, and
  * mpssvc writes no rule for it. The dialog changes nothing itself: it runs as the user and has
  * no right to the rule store. mpssvc, which started it and holds the program path it was started for,
  * validates the answer and writes the rule.
@@ -28,6 +29,7 @@
 #define FWALERT_MARKER 0x2F7A0000
 #define FWALERT_ALLOW  (FWALERT_MARKER | 0x100)
 #define FWALERT_BLOCK  (FWALERT_MARKER | 0x200)
+#define FWALERT_ENDED  (FWALERT_MARKER | 0x300)
 
 static WCHAR g_Path[MAX_PATH];
 static WCHAR g_Name[MAX_PATH];
@@ -159,6 +161,12 @@ static INT_PTR CALLBACK AlertProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lPa
                     EndDialog(hDlg, FWALERT_BLOCK);
                     return TRUE;
             }
+            break;
+        case WM_ENDSESSION:
+            /* The session ends with the question open: the answer is FWALERT_ENDED (the block rules stay, as on
+               Windows). The process ends here, before the system ends it without an exit code of ours */
+            if (wParam)
+                ExitProcess(FWALERT_ENDED);
             break;
     }
     return FALSE;

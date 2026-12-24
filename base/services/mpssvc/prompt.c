@@ -17,16 +17,30 @@
  * token: WTSQueryUserToken when it returns a real user token, otherwise the token of the shell (explorer.exe) of
  * that session. Nothing here assumes session 0: when the interactive desktop moves to session 1 the listener's
  * session id is 1, the shell is looked up there, and the dialog appears on that desktop (winsta0\default).
- * The dialog only returns an answer (its exit code); mpssvc validates it and writes the rule itself:
- *   Allow access -> an inbound allow rule for TCP and one for UDP, program = the listener's path, for the checked
- *                   profiles (as the Windows prompt does);
- *   Cancel / closed -> inbound block rules, so the question is not asked again.
- * Only these two exact answers count (FWALERT_ALLOW with at least one checked profile, FWALERT_BLOCK; both carry a
- * marker that no NTSTATUS, Win32 error or STILL_ACTIVE has). Any other end of the dialog (another exit code, a dialog that
- * could not start, a failed wait, the service stopping) writes no rule: the listener stays blocked by the default
- * inbound action, as it was while the question was open, and the program is asked again the next time it starts to
- * listen; after PROMPT_MAX_MISSES such ends in a row for one program it is not asked again until the rules change or
- * the service restarts.
+ * When the program is asked, mpssvc first writes two inbound block rules for it (TCP and UDP, program = the
+ * listener's path, the profiles asked), as Windows does: while the question is open the program is blocked by its own
+ * rules, also after it has stopped listening, and it is not asked again. The dialog only returns an answer (its exit
+ * code); mpssvc validates it and rewrites those two rules itself:
+ *   Allow access -> allow rules, for the checked profiles (as the Windows prompt does);
+ *   Cancel / closed -> they stay block rules, so the question is not asked again;
+ *   the session ends while the question is open (FWALERT_ENDED, the dialog's answer to WM_ENDSESSION) -> they stay
+ *     block rules, as Windows keeps them after a sign-out with the question open.
+ * The rules are named as Windows names them: the program's FileDescription, or else its file name without the
+ * extension in lower case; the description is the same text, the group is empty. The FileDescription comes from a
+ * file the listener chose: mpssvc copies the raw version resource and walks it itself, every length checked against
+ * the copy, and takes the file name form when anything does not fit.
+ * The ids of an open question's own rules are kept under the service's Parameters key until the question has ended
+ * and its rules are final. When the service starts, the rules of questions that never ended (the service was ended
+ * meanwhile) are deleted, so such a program is asked again instead of staying blocked by rules nobody answered. Only a
+ * noted rule that still has the form of a question's rule (a program, inbound, block or allow, named with its own
+ * description) is deleted; another rule under a noted id stays and only the note goes. The notes of a question that is
+ * still open in this process (its dialog outlived the last stop) stay until that question ends.
+ * Only these exact answers count (FWALERT_ALLOW with at least one checked profile, FWALERT_BLOCK, FWALERT_ENDED; all
+ * carry a marker that no NTSTATUS, Win32 error or STILL_ACTIVE has). Any other end of the dialog (another exit code, a
+ * dialog that could not start, a failed wait, the service stopping) deletes the two rules again: the listener stays
+ * blocked by the default inbound action, and the program is asked again the next time it starts to listen; after
+ * PROMPT_MAX_MISSES such ends in a row for one program it is not asked again until the rules change or the service
+ * restarts. The open questions' own rules are not a change of the rules for this.
  * The answer is the dialog's exit code. The process and its first thread get a security descriptor of their own
  * (owner and group SYSTEM; SYSTEM all access; the user only SYNCHRONIZE and the limited query right, which is what the
  * shell and Task Manager use to show it and wait for it), so processes of the user without the debug privilege
@@ -44,11 +58,17 @@
 #include <winnls.h>
 #include <winuser.h>
 #include <winsvc.h>
+#include <winver.h>
 #include <winioctl.h>
 #include <tlhelp32.h>
 #include <sddl.h>
+#include <pseh/pseh2.h>
 #include <reactos/nitrofw.h>
 #include <fwstore.h>
+
+/* the ids of the open questions' own rules (value names), until each question has ended */
+#define PROMPT_OPEN_KEY      L"SYSTEM\\CurrentControlSet\\Services\\mpssvc\\Parameters\\OpenQuestionRules"
+#define VER_MAX_SIZE         0x10000   /* a version resource's lengths are 16-bit */
 
 #define PROMPT_POLL_MS       1000
 #define PROMPT_RETRY_MS      5000      /* no shell to show the dialog on yet */
@@ -59,6 +79,7 @@
 #define FWALERT_MARKER       0x2F7A0000
 #define FWALERT_ALLOW        (FWALERT_MARKER | 0x100)  /* exit code: FWALERT_ALLOW | the checked profiles */
 #define FWALERT_BLOCK        (FWALERT_MARKER | 0x200)  /* exit code: Cancel, or the dialog was closed */
+#define FWALERT_ENDED        (FWALERT_MARKER | 0x300)  /* exit code: the session ended with the question open */
 
 #define MAX_SEEN     512
 #define MAX_HANDLED  1024
@@ -75,9 +96,11 @@ typedef struct _REQ
     ULONG Bits;         /* profiles this prompt stands for (marked seen) */
     ULONG Preselect;    /* checkboxes that start checked */
     NITROFW_LISTENER Key;   /* the endpoint that caused it (forgotten again if the question could not be asked) */
+    PWSTR Ids[2];       /* the ids of the question's own rules (TCP, UDP), NULL if none could be made */
 } REQ;
 
-static CRITICAL_SECTION g_Lock;
+static CRITICAL_SECTION g_Lock;         /* made once per load of the DLL, never deleted: a worker can outlive PromptStop */
+static BOOL g_LockMade;
 static BOOL g_Init;
 static SEEN g_Seen[MAX_SEEN];
 static ULONG g_NSeen, g_SeenRing;
@@ -87,14 +110,77 @@ static MISSES g_Misses[MAX_MISSES];
 static ULONG g_NMisses, g_MissesRing;
 static HANDLE g_hStop, g_hWorker;
 static volatile LONG g_Busy;
+static REQ *g_Open;                     /* the open question (its rules are its own until it ends), under g_Lock */
+static ULONGLONG g_RulesSig;            /* signature of the rules other than the open questions' own */
+static BOOL g_HaveSig;
 static DWORD g_NextTry, g_LastDialog;   /* GetTickCount values; 0 = unset */
+
+static ULONGLONG RulesSignature(const FW_RULESET *rs);
+
+/* add: the ids of a question's own rules are noted before the rules are written (TRUE: both noted); else the note
+   goes, once the question's rules are final */
+static BOOL OpenRulesNote(PWSTR const *ids, BOOL add)
+{
+    HKEY hk; ULONG k; BOOL ok = TRUE;
+    if (add ? RegCreateKeyExW(HKEY_LOCAL_MACHINE, PROMPT_OPEN_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &hk, NULL)
+            : RegOpenKeyExW(HKEY_LOCAL_MACHINE, PROMPT_OPEN_KEY, 0, KEY_SET_VALUE, &hk))
+        return FALSE;
+    for (k = 0; k < 2; k++)
+    {
+        if (!ids[k]) continue;
+        if (add) ok &= !RegSetValueExW(hk, ids[k], 0, REG_NONE, NULL, 0);
+        else RegDeleteValueW(hk, ids[k]);
+    }
+    RegCloseKey(hk);
+    return ok;
+}
+
+static BOOL IsOwnRuleId(PCWSTR id);
+
+/* a rule of the form a question writes for itself: for a program, inbound, named with its own description */
+static BOOL IsQuestionRule(const FW_RULESET *rs, PCWSTR id)
+{
+    ULONG i;
+    for (i = 0; i < rs->N; i++)
+    {
+        const FW_RULE *r = &rs->R[i];
+        if (!r->Id || _wcsicmp(r->Id, id)) continue;
+        return r->App && *r->App && r->Name && r->Desc && !wcscmp(r->Name, r->Desc) && r->Dir == 1 &&
+               (r->Action == 0 || r->Action == 1);
+    }
+    return FALSE;
+}
+
+/* The service starts: the rules of questions that were still open when it ended are deleted, and so are the notes.
+   A noted rule that does not have a question's form stays (its note goes); the rules of a question that is still
+   open in this process (its worker outlived the last stop) stay with their notes until that question ends */
+static VOID OpenRulesCleanup(VOID)
+{
+    HKEY hk; WCHAR name[64]; DWORD cch, i = 0, err; FW_RULESET rs; BOOL haveRules;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, PROMPT_OPEN_KEY, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &hk)) return;
+    haveRules = !FwStoreLoad(&rs);
+    if (!haveRules) { RegCloseKey(hk); return; }   /* the notes stay for the next start */
+    for (;;)
+    {
+        cch = ARRAYSIZE(name);
+        err = RegEnumValueW(hk, i, name, &cch, NULL, NULL, NULL, NULL);
+        if (err == ERROR_NO_MORE_ITEMS) break;
+        if (err || IsOwnRuleId(name)) { i++; continue; }   /* no id of ours (too long), or a question still open */
+        if (IsQuestionRule(&rs, name)) FwStoreDelete(name);
+        if (RegDeleteValueW(hk, name)) i++;
+    }
+    FwRuleSetFree(&rs);
+    RegCloseKey(hk);
+}
 
 VOID PromptInit(HANDLE hStop)
 {
     HANDLE tok; ULONG i;
     static const WCHAR *privs[] = { L"SeAssignPrimaryTokenPrivilege", L"SeIncreaseQuotaPrivilege", L"SeTcbPrivilege" };
-    InitializeCriticalSection(&g_Lock);
+    /* once per load: a worker of an earlier start of the service (the DLL then stayed loaded) may still use it */
+    if (!g_LockMade) { InitializeCriticalSection(&g_Lock); g_LockMade = TRUE; }
     g_hStop = hStop; g_Init = TRUE;
+    OpenRulesCleanup();
     if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok))
     {
         for (i = 0; i < ARRAYSIZE(privs); i++)
@@ -106,6 +192,15 @@ VOID PromptInit(HANDLE hStop)
         }
         CloseHandle(tok);
     }
+    /* the rules as they are now: the first change after this releases the programs no longer asked */
+    {
+        FW_RULESET rs;
+        if (!FwStoreLoad(&rs))
+        {
+            g_RulesSig = RulesSignature(&rs); g_HaveSig = TRUE;
+            FwRuleSetFree(&rs);
+        }
+    }
 }
 
 VOID PromptStop(VOID)
@@ -114,10 +209,15 @@ VOID PromptStop(VOID)
     if (g_hWorker)
     {
         /* g_hStop is set by the caller: the worker's waits return */
-        WaitForSingleObject(g_hWorker, 5000);
+        if (WaitForSingleObject(g_hWorker, 5000) != WAIT_OBJECT_0)
+        {
+            /* still running (held up before its wait): svchost unloads this DLL on stop, so keep it loaded for the
+               life of the process; the worker ends with g_Lock, which is never deleted */
+            HMODULE self;
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR)&g_Lock, &self);
+        }
         CloseHandle(g_hWorker); g_hWorker = NULL;
     }
-    DeleteCriticalSection(&g_Lock);
     g_Init = FALSE;
 }
 
@@ -364,12 +464,113 @@ static BOOL TokenIsAdmin(HANDLE primary)
 
 /* ---- rules ---- */
 
-static PCWSTR ShortName(PCWSTR path, PWSTR out, ULONG cch)
+/* A node of a version resource (VS_VERSIONINFO, StringFileInfo, a string table, a string, VarFileInfo, Var), as
+   offsets into the copy: the node lies in [Off, End), its key ends with a terminator inside it, the value takes
+   ValueLen bytes from Value (cut at End), the children start at Children (End if there is no room for them) */
+typedef struct { ULONG Off, End, Value, ValueLen, Children; WORD Type; PCWSTR Key; } VERNODE;
+
+static ULONG Align4(ULONG n) { return (n + 3) & ~3UL; }
+
+/* the node at Off, which must lie in [Off, Limit) of the copy; FALSE if it does not */
+static BOOL VerNode(const BYTE *data, ULONG off, ULONG limit, VERNODE *n)
 {
-    PWSTR dot;
+    ULONG len, vlen, k, stated;
+    if (off >= limit || limit - off < 6 || (off & 1)) return FALSE;
+    len = *(const WORD *)(data + off);
+    vlen = *(const WORD *)(data + off + 2);
+    n->Type = *(const WORD *)(data + off + 4);
+    if (len < 6 || len > limit - off) return FALSE;
+    n->Off = off; n->End = off + len;
+    n->Key = (PCWSTR)(data + off + 6);
+    for (k = off + 6; k + 2 <= n->End && *(const WCHAR *)(data + k); k += 2) ;
+    if (k + 2 > n->End) return FALSE;
+    n->Value = min(off + Align4(k + 2 - off), n->End);
+    stated = vlen * (n->Type ? sizeof(WCHAR) : 1);
+    n->ValueLen = min(stated, n->End - n->Value);
+    n->Children = min(n->Value + Align4(stated), n->End);
+    return TRUE;
+}
+
+/* the child of Parent whose key is Key (any case), as the version functions look it up */
+static BOOL VerChild(const BYTE *data, const VERNODE *parent, PCWSTR key, VERNODE *child)
+{
+    ULONG off = parent->Children;
+    while (off < parent->End && VerNode(data, off, parent->End, child))
+    {
+        if (!_wcsicmp(child->Key, key)) return TRUE;
+        off += Align4(child->End - child->Off);
+    }
+    return FALSE;
+}
+
+/* A copy of the program's version resource (HeapFree it), *pSize its size, or NULL. The loader's resource lookup
+   guards its own reads; the copy is guarded here, as the size the file states may run past what is mapped */
+static BYTE *VerCopy(PCWSTR path, ULONG *pSize)
+{
+    HMODULE mod; HRSRC rs; HGLOBAL res; const BYTE *src; BYTE *copy = NULL; DWORD size = 0; volatile BOOL ok = FALSE;
+    mod = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE);
+    if (!mod) return NULL;
+    rs = FindResourceExW(mod, MAKEINTRESOURCEW(16) /* RT_VERSION */, MAKEINTRESOURCEW(VS_VERSION_INFO),
+                         MAKELANGID(LANG_ENGLISH, SUBLANG_DEFAULT));
+    if (!rs) rs = FindResourceW(mod, MAKEINTRESOURCEW(VS_VERSION_INFO), MAKEINTRESOURCEW(16));
+    if (rs && (size = SizeofResource(mod, rs)) >= 6 && (res = LoadResource(mod, rs)) && (src = LockResource(res)))
+    {
+        if (size > VER_MAX_SIZE) size = VER_MAX_SIZE;
+        copy = HeapAlloc(GetProcessHeap(), 0, size);
+        if (copy)
+        {
+            _SEH2_TRY { memcpy(copy, src, size); ok = TRUE; }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { ok = FALSE; }
+            _SEH2_END;
+            if (!ok) { HeapFree(GetProcessHeap(), 0, copy); copy = NULL; }
+        }
+    }
+    FreeLibrary(mod);
+    *pSize = size;
+    return copy;
+}
+
+/* The name of the program's rules, as Windows writes it: the FileDescription of its version resource (first
+   translation; leading blanks skipped, a description of only blanks does not count), or else the file name without the
+   extension in lower case. The resource is the listener's own data: it is walked here on a copy, every node, key and
+   value checked against the copy and the node around it, and the text is cut at its first terminator, at the length
+   it states or at the end of its node, whichever comes first. The store keeps a rule as "Key=Value|" text, so '|' and
+   control characters in a description become blanks: the program's own resource must not add keys to its rule */
+static PCWSTR RuleName(PCWSTR path, PWSTR out, ULONG cch)
+{
+    ULONG size = 0, i, n; BYTE *data; VERNODE root, sfi, vfi, var, table, str; PWSTR dot, p;
+    out[0] = UNICODE_NULL;
+    data = VerCopy(path, &size);
+    if (data)
+    {
+        if (VerNode(data, 0, size, &root) && VerChild(data, &root, L"VarFileInfo", &vfi) &&
+            VerChild(data, &vfi, L"Translation", &var) && var.ValueLen >= 4 &&
+            VerChild(data, &root, L"StringFileInfo", &sfi))
+        {
+            WCHAR key[16];
+            _snwprintf(key, ARRAYSIZE(key), L"%04x%04x", *(const WORD *)(data + var.Value),
+                       *(const WORD *)(data + var.Value + 2));
+            key[ARRAYSIZE(key) - 1] = UNICODE_NULL;
+            if (VerChild(data, &sfi, key, &table) && VerChild(data, &table, L"FileDescription", &str))
+            {
+                const WCHAR *s = (const WCHAR *)(data + str.Value);
+                n = str.ValueLen / sizeof(WCHAR);
+                for (i = 0; i < n && (s[i] == L' ' || s[i] == L'\t'); i++) ;
+                for (p = out; i < n && s[i] && p < out + cch - 1; i++) *p++ = s[i];
+                *p = UNICODE_NULL;
+            }
+        }
+        HeapFree(GetProcessHeap(), 0, data);
+    }
+    if (out[0])
+    {
+        for (p = out; *p; p++) if (*p == L'|' || *p < L' ') *p = L' ';
+        return out;
+    }
     lstrcpynW(out, BaseName(path), cch);
     dot = wcsrchr(out, L'.');
     if (dot && dot != out) *dot = 0;
+    LCMapStringW(LOCALE_INVARIANT, LCMAP_LOWERCASE, out, -1, out, cch);
     return out;
 }
 
@@ -430,27 +631,72 @@ static BOOL AnyRuleCovers(const FW_RULESET *rs, PCWSTR path, ULONG proto, ULONG 
     return FALSE;
 }
 
+/* a rule an open question wrote for itself (it becomes an ordinary rule when the question ends with an answer) */
+static BOOL IsOwnRuleId(PCWSTR id)
+{
+    BOOL f = FALSE;
+    EnterCriticalSection(&g_Lock);
+    if (id && g_Open)
+        f = (g_Open->Ids[0] && !_wcsicmp(g_Open->Ids[0], id)) || (g_Open->Ids[1] && !_wcsicmp(g_Open->Ids[1], id));
+    LeaveCriticalSection(&g_Lock);
+    return f;
+}
+
+static ULONGLONG Fnv(ULONGLONG h, PCWSTR s)
+{
+    for (; s && *s; s++) { h ^= *s; h *= 1099511628211ULL; }
+    return h;
+}
+
+/* The rule set without the open questions' own rules: id and stored text of each rule, in any order */
+static ULONGLONG RulesSignature(const FW_RULESET *rs)
+{
+    ULONGLONG sig = rs->N; ULONG i;
+    for (i = 0; i < rs->N; i++)
+    {
+        PWSTR text;
+        ULONGLONG h = 14695981039346656037ULL;
+        if (IsOwnRuleId(rs->R[i].Id)) { sig--; continue; }
+        h = Fnv(h, rs->R[i].Id);
+        h = Fnv(h, L"|");
+        text = FwrFormat(&rs->R[i].Raw);
+        h = Fnv(h, text);
+        if (text) FwFree(text);
+        sig += h;
+    }
+    return sig;
+}
+
 /* The rules changed (called by the service after the store was written): a program whose answer was stored as rules
- * and that has none left for a profile is asked again the next time it listens, as if it was new */
+ * and that has none left for a profile is asked again the next time it listens, as if it was new. The open
+ * questions' own rules (written when they were asked, deleted again if they end without an answer) are no change */
 VOID PromptRulesChanged(VOID)
 {
-    FW_RULESET rs; ULONG i, j, n = 0;
+    FW_RULESET rs; ULONG i, j; BOOL loaded, changed;
     if (!g_Init) return;
+    loaded = !FwStoreLoad(&rs);
     EnterCriticalSection(&g_Lock);
-    /* a program no longer asked after PROMPT_MAX_MISSES questions without an answer is asked again */
-    for (i = 0; i < g_NMisses; i++)
+    changed = TRUE;
+    if (loaded)
     {
-        if (g_Misses[i].Count < PROMPT_MAX_MISSES) continue;
-        for (j = 0; j < g_NSeen; )
-        {
-            if (!g_Seen[j].Answered && !_wcsicmp(g_Seen[j].Path, g_Misses[i].Path)) g_Seen[j] = g_Seen[--g_NSeen]; else j++;
-        }
+        ULONGLONG sig = RulesSignature(&rs);
+        changed = !g_HaveSig || sig != g_RulesSig;
+        g_RulesSig = sig; g_HaveSig = TRUE;
     }
-    g_NMisses = 0;
-    for (i = 0; i < g_NSeen; i++) if (g_Seen[i].Answered) n++;
-    LeaveCriticalSection(&g_Lock);
-    if (!n || FwStoreLoad(&rs)) return;
-    EnterCriticalSection(&g_Lock);
+    if (changed)
+    {
+        /* a program no longer asked after PROMPT_MAX_MISSES questions without an answer is asked again */
+        for (i = 0; i < g_NMisses; i++)
+        {
+            if (g_Misses[i].Count < PROMPT_MAX_MISSES) continue;
+            for (j = 0; j < g_NSeen; )
+            {
+                if (!g_Seen[j].Answered && !_wcsicmp(g_Seen[j].Path, g_Misses[i].Path)) g_Seen[j] = g_Seen[--g_NSeen]; else j++;
+            }
+        }
+        g_NMisses = 0;
+    }
+    if (!loaded) { LeaveCriticalSection(&g_Lock); return; }
     for (i = 0; i < g_NSeen; )
     {
         BOOL named = FALSE;
@@ -463,16 +709,19 @@ VOID PromptRulesChanged(VOID)
     FwRuleSetFree(&rs);
 }
 
-static DWORD AddProgramRules(PCWSTR path, ULONG mask, BOOL allow)
+/* the TCP and the UDP rule for the program; ids: write (or rewrite) these two rules, NULL: new ones */
+static DWORD AddProgramRules(PCWSTR path, ULONG mask, BOOL allow, PWSTR const *ids)
 {
     static const ULONG protos[2] = { 6, 17 };
     WCHAR nm[MAX_PATH]; DWORD err = 0; ULONG i;
-    ShortName(path, nm, MAX_PATH);
+    RuleName(path, nm, MAX_PATH);
     for (i = 0; i < 2 && !err; i++)
     {
         FW_RULE r;
         FwRuleInit(&r);
+        if (ids && ids[i] && !FwRuleSetStr(&r.Id, ids[i])) { FwRuleFree(&r); return ERROR_NOT_ENOUGH_MEMORY; }
         FwRuleSetStr(&r.Name, nm);
+        FwRuleSetStr(&r.Desc, nm);
         FwRuleSetStr(&r.App, path);
         r.Enabled = TRUE; r.Dir = 1; r.Action = allow ? 1 : 0; r.Protocol = protos[i];
         r.Profiles = (mask == FWP_ALL) ? FWP_ANY_COM : (LONG)mask;
@@ -502,13 +751,15 @@ static PSECURITY_DESCRIPTOR DialogSecurity(HANDLE tok, ACCESS_MASK UserRights)
     return sd;
 }
 
-/* The question ended without an answer: no rule, and the program is asked again the next time it starts to listen
-   (the endpoint that caused this question stays handled, so it is not asked about again while it lasts). After
-   PROMPT_MAX_MISSES of these in a row the marks stay: the program is not asked again until the rules change
-   (PromptRulesChanged) or the service restarts, so a program whose question keeps failing gets no endless questions */
+/* The question ended without an answer: its rules are deleted again, and the program is asked again the next time it
+   starts to listen (the endpoint that caused this question stays handled, so it is not asked about again while it
+   lasts). After PROMPT_MAX_MISSES of these in a row the marks stay: the program is not asked again until the rules
+   change (PromptRulesChanged) or the service restarts, so a program whose question keeps failing gets no endless
+   questions */
 static VOID Unanswered(const REQ *rq)
 {
     ULONG b;
+    for (b = 0; b < 2; b++) if (rq->Ids[b]) FwStoreDelete(rq->Ids[b]);
     if (MissesAdd(rq->Path) >= PROMPT_MAX_MISSES) return;
     for (b = 1; b <= 4; b <<= 1) if (rq->Bits & b) SeenRemove(rq->Path, b);
 }
@@ -518,7 +769,7 @@ static DWORD WINAPI Worker(LPVOID param)
     REQ *rq = param; HANDLE tok, hs[2]; STARTUPINFOW si; PROCESS_INFORMATION pi;
     WCHAR sys[MAX_PATH], exe[MAX_PATH], cmd[2 * MAX_PATH + 64], desk[] = L"winsta0\\default";
     SECURITY_ATTRIBUTES psa, tsa; PSECURITY_DESCRIPTOR psd, tsd;
-    DWORD code = 0, wait; BOOL started = FALSE; ULONG b, mask;
+    DWORD code = 0, wait; BOOL started = FALSE; ULONG b, mask; PWSTR ids[2];
 
     tok = SessionUserToken(rq->Session);
     if (!tok)
@@ -535,6 +786,27 @@ static DWORD WINAPI Worker(LPVOID param)
     _snwprintf(exe, MAX_PATH, L"%s\\fwalert.exe", sys);
     _snwprintf(cmd, ARRAYSIZE(cmd), L"\"%s\" /prompt %lu \"%s\"", exe, rq->Preselect, rq->Path);
     memset(&si, 0, sizeof(si)); si.cb = sizeof(si); si.lpDesktop = desk;
+    /* The program's block rules, before it is asked (Windows has them while the question is open). The ids are the
+       question's own before the rules exist, so writing them (and deleting them after no answer) is not taken for a
+       change of the rules. Without ids there are no such rules, and an answer writes new ones. The ids are noted
+       first, so a service that ends before the question does deletes these rules when it starts again */
+    ids[0] = ids[1] = NULL;
+    if (FwNewId(&ids[0])) ids[0] = NULL;
+    else if (FwNewId(&ids[1])) { FwFree(ids[0]); ids[0] = ids[1] = NULL; }
+    /* open before the note: a start of the service meanwhile (this worker outlived a stop) leaves the note alone */
+    EnterCriticalSection(&g_Lock);
+    rq->Ids[0] = ids[0]; rq->Ids[1] = ids[1];
+    g_Open = rq;
+    LeaveCriticalSection(&g_Lock);
+    if (ids[0] && !OpenRulesNote(ids, TRUE))
+    {
+        OpenRulesNote(ids, FALSE);
+        EnterCriticalSection(&g_Lock);
+        rq->Ids[0] = rq->Ids[1] = NULL;
+        LeaveCriticalSection(&g_Lock);
+        FwFree(ids[0]); FwFree(ids[1]);
+    }
+    if (rq->Ids[0]) AddProgramRules(rq->Path, rq->Bits, FALSE, rq->Ids);
     /* The shell and Task Manager show the dialog's window and wait for it with these rights; a process of the user
        without the debug privilege (restricted, sandboxed or Low) cannot end it (its exit code is the answer), write
        into it or start a thread in it. No security, no dialog. */
@@ -564,19 +836,20 @@ static DWORD WINAPI Worker(LPVOID param)
     }
     else if (!GetExitCodeProcess(pi.hProcess, &code))
         code = 0;
-    /* allow for the checked profiles */
+    /* allow for the checked profiles: the block rules become allow rules */
     mask = code & FWP_ALL;
     if ((code & ~FWP_ALL) == FWALERT_ALLOW && mask)
     {
         MissesClear(rq->Path);
-        if (!AddProgramRules(rq->Path, mask, TRUE))
+        if (!AddProgramRules(rq->Path, mask, TRUE, rq->Ids[0] ? rq->Ids : NULL))
             for (b = 1; b <= 4; b <<= 1) if (mask & b) SeenAnswered(rq->Path, b);
     }
-    else if (code == FWALERT_BLOCK)
+    else if (code == FWALERT_BLOCK || code == FWALERT_ENDED)
     {
-        /* Cancel or closed: block, as Windows does */
+        /* Cancel or closed, or the session ended with the question open: the block rules stay, as Windows does
+           (written again, in case they were deleted meanwhile) */
         MissesClear(rq->Path);
-        if (!AddProgramRules(rq->Path, rq->Bits, FALSE))
+        if (!AddProgramRules(rq->Path, rq->Bits, FALSE, rq->Ids[0] ? rq->Ids : NULL))
             for (b = 1; b <= 4; b <<= 1) if (rq->Bits & b) SeenAnswered(rq->Path, b);
     }
     else
@@ -589,6 +862,12 @@ closetok:
     CloseHandle(tok);
 out:
     g_LastDialog = GetTickCount();
+    /* the rules (if any are left) are ordinary rules from here on: their note goes */
+    if (rq->Ids[0]) OpenRulesNote(rq->Ids, FALSE);
+    EnterCriticalSection(&g_Lock);
+    if (g_Open == rq) g_Open = NULL;
+    LeaveCriticalSection(&g_Lock);
+    FwFree(rq->Ids[0]); FwFree(rq->Ids[1]);
     HeapFree(GetProcessHeap(), 0, rq);
     InterlockedExchange(&g_Busy, 0);
     return 0;
