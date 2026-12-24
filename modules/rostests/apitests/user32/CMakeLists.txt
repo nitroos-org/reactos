@@ -100,6 +100,7 @@ list(APPEND SOURCE
     ExitWindowsEx.c
     NestedDeferWalk.c
     FlashWindowDestroyRace.c
+    FlashWindowShellHook.c
     FrameChangedClient.c
     FrameMetrics.c
     FramelessCaptionDrag.c
