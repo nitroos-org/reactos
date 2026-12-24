@@ -339,7 +339,7 @@ typedef struct _ABC_CACHE_ENTRY
     UINT GlyphIndex;
     LONG lfHeight;
     LONG lfWidth;
-    BOOL bNaturalWidth;
+    INT NaturalWidth;
     INT lsb;
     INT bbx;
     INT adv;
@@ -2978,28 +2978,42 @@ IntGetFontRenderMode(LOGFONTW *logfont)
 }
 
 /* CLEARTYPE_NATURAL_QUALITY gives the glyphs other widths than all other qualities: the exact ones, rounded, whatever
- * the hints or a bitmap of the font make of them. Every function that measures or draws agrees on them. That is so for
- * upright text that has the weight, the slant and the width of its font; for other text, and without ClearType, the
- * widths stay those of the other qualities. The transform of the DC does not matter: it scales the natural widths. */
-static BOOL
-IntUsesNaturalWidths(
+ * the hints or a bitmap of the font make of them. Every function that measures or draws agrees on them. The smoothing
+ * that the user has set does not matter, nor does an emulated slant; an emulated weight makes a glyph one pixel wider.
+ * Turned text, text of another width than that of its font, and text for a surface with 1 bit per pixel keep the
+ * widths of the other qualities. The transform of the DC does not matter: it scales the natural widths. */
+#define NATURAL_WIDTH_NONE      0
+#define NATURAL_WIDTH_PLAIN     1
+#define NATURAL_WIDTH_EMU_BOLD  2
+
+static INT
+IntGetNaturalWidthMode(
+    _In_ PDC dc,
     _In_ PFONTGDI FontGDI,
     _In_ LOGFONTW *plf)
 {
-    return plf->lfQuality == CLEARTYPE_NATURAL_QUALITY && FT_IS_SCALABLE(FontGDI->SharedFace->Face) &&
-           plf->lfWidth == 0 && plf->lfEscapement == 0 && plf->lfOrientation == 0 &&
-           !EMUBOLD_NEEDED(FontGDI->OriginalWeight, plf->lfWeight) &&
-           !(plf->lfItalic && !FontGDI->OriginalItalic) &&
-           IntIsFontRenderingEnabled() &&
-           IntGetFontRenderMode(plf) == FT_RENDER_MODE_LCD;
+    /* The bitmap of a memory DC stays while the DC is locked */
+    PSURFACE psurf = (dc->dctype == DCTYPE_MEMORY) ? dc->dclevel.pSurface : NULL;
+
+    if (plf->lfQuality != CLEARTYPE_NATURAL_QUALITY || !FT_IS_SCALABLE(FontGDI->SharedFace->Face) ||
+        plf->lfWidth != 0 || plf->lfEscapement != 0 || plf->lfOrientation != 0 ||
+        (psurf && psurf->SurfObj.iBitmapFormat == BMF_1BPP))
+    {
+        return NATURAL_WIDTH_NONE;
+    }
+
+    return EMUBOLD_NEEDED(FontGDI->OriginalWeight, plf->lfWeight) ? NATURAL_WIDTH_EMU_BOLD : NATURAL_WIDTH_PLAIN;
 }
 
 /* The natural advance (26.6) of the glyph that the last FT_Load_Glyph loaded with FT_LOAD_LINEAR_DESIGN: the exact
- * one is rounded to 1/64 pixel, that to 1/16 pixel, and that to a whole pixel, halves up each time */
+ * one is rounded to 1/64 pixel, that to 1/16 pixel, and that to a whole pixel, halves up each time. In a font with
+ * CFF outlines the exact one is rounded to a whole pixel at once. */
 static FT_Pos
 IntGetNaturalAdvance(
-    _In_ FT_Face Face)
+    _In_ FT_Face Face,
+    _In_ INT NaturalWidth)
 {
+    TT_MaxProfile *pMaxp;
     LONGLONG Advance;
     FT_Long Em;
 
@@ -3010,9 +3024,24 @@ IntGetNaturalAdvance(
 
     /* From the design units, as the scale of the face is rounded itself */
     Em = FT_MulFix(Face->units_per_EM, Face->size->metrics.x_scale);
-    Advance = ((LONGLONG)Face->glyph->linearHoriAdvance * Em + Face->units_per_EM / 2) / Face->units_per_EM;
-    Advance = (Advance + 2) >> 2;
-    Advance = (Advance + 8) >> 4;
+    Advance = (LONGLONG)Face->glyph->linearHoriAdvance * Em;
+
+    /* A font with CFF outlines has a table 'maxp' of version 0.5 */
+    pMaxp = FT_Get_Sfnt_Table(Face, FT_SFNT_MAXP);
+    if (pMaxp && pMaxp->version == 0x5000)
+    {
+        Advance = (Advance + 32 * Face->units_per_EM) / (64 * Face->units_per_EM);
+    }
+    else
+    {
+        Advance = (Advance + Face->units_per_EM / 2) / Face->units_per_EM;
+        Advance = (Advance + 2) >> 2;
+        Advance = (Advance + 8) >> 4;
+    }
+
+    /* A glyph without a width, such as a combining mark, stays without one */
+    if (NaturalWidth == NATURAL_WIDTH_EMU_BOLD && Advance != 0)
+        Advance++;
 
     /* The advance comes from a font file that a program can supply. FreeType makes no glyph of a wider one. */
     Advance = max(min(Advance, 0x7FFF), -0x7FFF);
@@ -5048,7 +5077,7 @@ ftGdiGetGlyphOutline(
     LONG aveWidth;
     INT adv, lsb, bbx; /* These three hold to widths of the unrotated chars */
     BOOL bTextAdvance = FALSE; /* TextAdvance holds the advance the text functions measure with */
-    BOOL bNaturalWidth;
+    INT NaturalWidth;
     FT_Pos TextAdvance = 0;
     OUTLINETEXTMETRICW *potm;
     XFORMOBJ xo;
@@ -5078,7 +5107,7 @@ ftGdiGetGlyphOutline(
     plf = &TextObj->logfont.elfEnumLogfontEx.elfLogFont;
     aveWidth = FT_IS_SCALABLE(ft_face) ? abs(plf->lfWidth) : 0;
     orientation = FT_IS_SCALABLE(ft_face) ? plf->lfOrientation : 0;
-    bNaturalWidth = IntUsesNaturalWidths(FontGDI, plf);
+    NaturalWidth = IntGetNaturalWidthMode(dc, FontGDI, plf);
 
     ASSERT_FREETYPE_LOCK_NOT_HELD();
     /* Only the face's metrics are used here (width ratio): no request style. They are taken at
@@ -5131,13 +5160,13 @@ ftGdiGetGlyphOutline(
      * strikes is the strike's at the sizes the strikes cover (the outline can be hinted wider). The cell increment
      * of a request that does not transform the glyph is that same advance. The load has to come first: it
      * replaces the glyph slot that the request is answered from. */
-    if ((FT_HAS_FIXED_SIZES(ft_face) || bNaturalWidth) && FT_IS_SCALABLE(ft_face) && !orientation && !aveWidth &&
+    if ((FT_HAS_FIXED_SIZES(ft_face) || NaturalWidth) && FT_IS_SCALABLE(ft_face) && !orientation && !aveWidth &&
         !(iFormat & GGO_UNHINTED) && IntIsIdentityMat2(pmat2) &&
         memcmp(&mat, &identityMat, sizeof(identityMat)) == 0 &&
         FT_Load_Glyph(ft_face, glyph_index, FT_LOAD_DEFAULT | FT_LOAD_LINEAR_DESIGN) == FT_Err_Ok)
     {
-        if (bNaturalWidth)
-            TextAdvance = IntGetNaturalAdvance(ft_face);
+        if (NaturalWidth)
+            TextAdvance = IntGetNaturalAdvance(ft_face, NaturalWidth);
         else
             TextAdvance = ft_face->glyph->advance.x;
         bTextAdvance = TRUE;
@@ -5603,7 +5632,7 @@ IntLoadGlyphAdvance(
     {
         FT_Vector vec;
 
-        vec.x = IntGetNaturalAdvance(Face);
+        vec.x = IntGetNaturalAdvance(Face, Cache->Hashed.Aspect.NaturalWidth);
         vec.y = 0;
         FT_Vector_Transform(&vec, &Cache->Hashed.matTransform);
         *pAdvanceX = vec.x;
@@ -5851,7 +5880,7 @@ TextIntGetTextExtentPointEx(
     Cache.Hashed.lfWidth = plf->lfWidth;
     Cache.Hashed.Aspect.Emu.Bold = EMUBOLD_NEEDED(FontGDI->OriginalWeight, plf->lfWeight);
     Cache.Hashed.Aspect.Emu.Italic = (plf->lfItalic && !FontGDI->OriginalItalic);
-    Cache.Hashed.Aspect.NaturalWidth = (BYTE)IntUsesNaturalWidths(FontGDI, plf);
+    Cache.Hashed.Aspect.NaturalWidth = (BYTE)IntGetNaturalWidthMode(dc, FontGDI, plf);
 
     // Check vertical writing (tategaki)
     nTenthsOfDegrees = IntNormalizeAngle(plf->lfEscapement - plf->lfOrientation);
@@ -8376,7 +8405,7 @@ IntExtTextOutW(
     Cache.Hashed.lfWidth = plf->lfWidth;
     Cache.Hashed.Aspect.Emu.Bold = EMUBOLD_NEEDED(FontGDI->OriginalWeight, plf->lfWeight);
     Cache.Hashed.Aspect.Emu.Italic = (plf->lfItalic && !FontGDI->OriginalItalic);
-    Cache.Hashed.Aspect.NaturalWidth = (BYTE)IntUsesNaturalWidths(FontGDI, plf);
+    Cache.Hashed.Aspect.NaturalWidth = (BYTE)IntGetNaturalWidthMode(dc, FontGDI, plf);
 
     if (IntIsFontRenderingEnabled())
         Cache.Hashed.Aspect.RenderMode = (BYTE)IntGetFontRenderMode(plf);
@@ -8385,8 +8414,7 @@ IntExtTextOutW(
 
     /* A 1 bpp surface has no gray levels: smoothed glyphs would be thresholded away, leaving
        next to nothing. The glyphs are made bilevel for it, whatever the quality asked for. The
-       advances do not depend on that: they are those of the bilevel load, or the natural ones when the
-       font asks for them, so the layout is the same as on any other surface. */
+       advances are those of the bilevel load at every quality, as the measuring functions say for it. */
     if (psoDest->iBitmapFormat == BMF_1BPP)
         Cache.Hashed.Aspect.RenderMode = (BYTE)FT_RENDER_MODE_MONO;
 
@@ -9045,7 +9073,7 @@ GreGetCharABCWidthsW(
     FT_Face face;
     UINT i, glyph_index;
     LONG lfHeight, lfWidth;
-    BOOL bNaturalWidth;
+    INT NaturalWidth = NATURAL_WIDTH_NONE;
     HFONT hFont = NULL;
 
     dc = DC_LockDc(hDC);
@@ -9058,6 +9086,11 @@ GreGetCharABCWidthsW(
     pdcattr = dc->pdcattr;
     hFont = pdcattr->hlfntNew;
     TextObj = RealizeFontInit(hFont);
+    if (TextObj)
+    {
+        NaturalWidth = IntGetNaturalWidthMode(dc, ObjToGDI(TextObj->Font, FONT),
+                                              &TextObj->logfont.elfEnumLogfontEx.elfLogFont);
+    }
 
     DC_UnlockDc(dc);
 
@@ -9083,7 +9116,6 @@ GreGetCharABCWidthsW(
     FT_Set_Transform(face, NULL, NULL);
     lfHeight = TextObj->logfont.elfEnumLogfontEx.elfLogFont.lfHeight;
     lfWidth = TextObj->logfont.elfEnumLogfontEx.elfLogFont.lfWidth;
-    bNaturalWidth = IntUsesNaturalWidths(FontGDI, &TextObj->logfont.elfEnumLogfontEx.elfLogFont);
 
     if (!fl)
         SafeBuffF = SafeBuffer;
@@ -9103,7 +9135,7 @@ GreGetCharABCWidthsW(
         pAbc = &g_AbcCache[(((ULONG_PTR)face >> 4) ^ (glyph_index * 2654435761U) ^ (lfHeight * 40503U) ^
                             (lfWidth * 9973U)) % ABC_CACHE_SLOTS];
         if (pAbc->bValid && pAbc->Face == face && pAbc->GlyphIndex == glyph_index &&
-            pAbc->lfHeight == lfHeight && pAbc->lfWidth == lfWidth && pAbc->bNaturalWidth == bNaturalWidth)
+            pAbc->lfHeight == lfHeight && pAbc->lfWidth == lfWidth && pAbc->NaturalWidth == NaturalWidth)
         {
             lsb = pAbc->lsb;
             bbx = pAbc->bbx;
@@ -9117,8 +9149,8 @@ GreGetCharABCWidthsW(
             {
                 left = (INT)face->glyph->metrics.horiBearingX  & -64;
                 right = (INT)((face->glyph->metrics.horiBearingX + face->glyph->metrics.width) + 63) & -64;
-                if (bNaturalWidth)
-                    adv = IntGetNaturalAdvance(face) >> 6;
+                if (NaturalWidth)
+                    adv = IntGetNaturalAdvance(face, NaturalWidth) >> 6;
                 else
                     adv = (face->glyph->advance.x + 32) >> 6;
 
@@ -9130,7 +9162,7 @@ GreGetCharABCWidthsW(
                 pAbc->GlyphIndex = glyph_index;
                 pAbc->lfHeight = lfHeight;
                 pAbc->lfWidth = lfWidth;
-                pAbc->bNaturalWidth = bNaturalWidth;
+                pAbc->NaturalWidth = NaturalWidth;
                 pAbc->lsb = lsb;
                 pAbc->bbx = bbx;
                 pAbc->adv = adv;
@@ -9245,7 +9277,7 @@ GreGetCharWidthW(
     HFONT hFont = NULL;
     PINT SafeBuffI;
     PFLOAT SafeBuffF;
-    BOOL bNaturalWidth;
+    INT NaturalWidth = NATURAL_WIDTH_NONE;
     FT_Error error;
     INT adv;
 
@@ -9259,6 +9291,11 @@ GreGetCharWidthW(
     pdcattr = dc->pdcattr;
     hFont = pdcattr->hlfntNew;
     TextObj = RealizeFontInit(hFont);
+    if (TextObj)
+    {
+        NaturalWidth = IntGetNaturalWidthMode(dc, ObjToGDI(TextObj->Font, FONT),
+                                              &TextObj->logfont.elfEnumLogfontEx.elfLogFont);
+    }
     DC_UnlockDc(dc);
 
     if (TextObj == NULL)
@@ -9282,8 +9319,6 @@ GreGetCharWidthW(
     face = FontGDI->SharedFace->Face;
     FT_Set_Transform(face, NULL, NULL);
 
-    bNaturalWidth = IntUsesNaturalWidths(FontGDI, &TextObj->logfont.elfEnumLogfontEx.elfLogFont);
-
     if (!fl)
         SafeBuffF = (PFLOAT)Buffer;
     else
@@ -9297,8 +9332,8 @@ GreGetCharWidthW(
             glyph_index = get_glyph_index_flagged(face, i, (fl & GCW_INDICES));
 
         error = FT_Load_Glyph(face, glyph_index, FT_LOAD_DEFAULT | FT_LOAD_LINEAR_DESIGN);
-        if (bNaturalWidth && error == FT_Err_Ok)
-            adv = IntGetNaturalAdvance(face) >> 6;
+        if (NaturalWidth && error == FT_Err_Ok)
+            adv = IntGetNaturalAdvance(face, NaturalWidth) >> 6;
         else
             adv = (face->glyph->advance.x + 32) >> 6;
 
