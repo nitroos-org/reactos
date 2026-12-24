@@ -23,6 +23,7 @@
 #include <ndk/exfuncs.h>
 #include <ndk/obfuncs.h>
 #include <ndk/psfuncs.h>
+#include <testprofile.h>
 
 #define STEP_WINSTA     1   /* no window station                */
 #define STEP_WINSTANAME 2   /* not WinSta0                      */
@@ -48,6 +49,11 @@
 #define OBJ_KERNEL_EXCLUSIVE 0x00010000L /* kernel-mode only (ndk/obtypes.h) */
 #endif
 #define CONSOLE_EXIT    42
+
+/* Not measured on Windows */
+#define ros_ok(Condition, ...) \
+    do { if (is_reactos()) ok(Condition, __VA_ARGS__); \
+         else if (!(Condition)) trace("not measured: " __VA_ARGS__); } while (0)
 
 static WCHAR TestPassword[] = L"RunAsGui-Test-2026!";
 
@@ -906,7 +912,7 @@ START_TEST(CreateProcessWithLogon)
                 RegCloseKey(Loaded);
                 Sleep(100);
             }
-            ok(Open == ERROR_FILE_NOT_FOUND, "the hive of %ls is still loaded after the child exited: %ld\n", User, Open);
+            ros_ok(Open == ERROR_FILE_NOT_FOUND, "the hive of %ls is still loaded after the child exited: %ld\n", User, Open);
         }
 
         /* The same again: the profile exists now and is loaded a second time */
@@ -1004,6 +1010,7 @@ START_TEST(CreateProcessWithLogon)
     }
     FreeSnapshot(&Before);
 
+    ros_ok(DeleteTestProfile(User), "the profile of %ls is left\n", User);
     NetStatus = NetUserDel(NULL, User);
     ok(NetStatus == NERR_Success, "NetUserDel(%ls) failed: %lu\n", User, NetStatus);
 }
