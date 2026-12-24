@@ -944,6 +944,8 @@ ThemeHooksInstall()
     ret = lpFunc(&uah);
 
     UXTHEME_broadcast_theme_changed (NULL, TRUE);
+    /* The processes have loaded their style by now: whether composition is reported may have changed */
+    UXTHEME_send_composition_changed();
 
     return ret;
 }
@@ -956,6 +958,8 @@ ThemeHooksRemove()
     ret = UnregisterUserApiHook();
 
     UXTHEME_broadcast_theme_changed (NULL, FALSE);
+    /* The processes have dropped their style by now, composition is off */
+    UXTHEME_send_composition_changed();
 
     return ret;
 }

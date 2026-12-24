@@ -59,6 +59,7 @@ list(APPEND SOURCE
     DestroyCurrentCursor.c
     DM_REPOSITION.c
     DpiFunctions.c
+    DrawFrameControlMarks.c
     DrawIconEx.c
     DrawText.c
     EditChildUserObjects.c
@@ -210,6 +211,7 @@ list(APPEND SOURCE
     MessageStateAnalyzer.c
     MdiCreateXproc.c
     MessageWakeBoost.c
+    MovePendingPaint.c
     MsgWaitForMultipleObjectsEx.c
     NCRButtonDown.c
     NcPaintActive.c
@@ -244,6 +246,7 @@ list(APPEND SOURCE
     ScrollBarRedraw.c
     ScrollBarWndExtra.c
     ScrollDC.c
+    ScrollChildWindows.c
     ScrollWindowEx.c
     ScrollWindowExThreadEnd.c
     SendMessageCallbackSenderDied.c

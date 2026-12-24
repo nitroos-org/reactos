@@ -80,6 +80,64 @@ BOOL CALLBACK UXTHEME_broadcast_theme_changed (HWND hWnd, LPARAM enable)
     return TRUE;
 }
 
+#ifdef __REACTOS__
+static BOOL CALLBACK UXTHEME_send_composition_changed_proc(HWND hWnd, LPARAM lParam)
+{
+    DWORD_PTR dwResult;
+
+    SendMessageTimeoutW(hWnd, WM_DWMCOMPOSITIONCHANGED, 0, 0, SMTO_NORMAL | SMTO_ABORTIFHUNG, 5000, &dwResult);
+    return TRUE;
+}
+
+/*
+ * Every top-level window hears of a change of the composition state (WM_DWMCOMPOSITIONCHANGED, after
+ * WM_THEMECHANGED has loaded the new state in its process) and asks dwmapi again.
+ */
+void UXTHEME_send_composition_changed(void)
+{
+    EnumWindows(UXTHEME_send_composition_changed_proc, 0);
+}
+
+/* dwmapi reports composition only while a visual style is loaded: tell the windows when one was switched on or off */
+static void UXTHEME_broadcast_composition_changed(BOOL bWasActive, BOOL bActive)
+{
+    if (!bWasActive != !bActive)
+        UXTHEME_send_composition_changed();
+}
+
+/*
+ * The marks win32k keeps for glass windows (the sheet of glass, the strip, its image: user32 NitroSetWindowGlass)
+ * mean composition. When the style of this process goes, nothing composes any more: the marks of all windows of
+ * the process on this desktop are taken off, whether or not the program tells dwmapi about the change.
+ */
+static BOOL CALLBACK UXTHEME_drop_glass_proc(HWND hWnd, LPARAM lParam)
+{
+    DWORD pid = 0;
+
+    if (GetWindowThreadProcessId(hWnd, &pid) && pid == GetCurrentProcessId())
+        ((BOOL (WINAPI *)(HWND, BOOL))lParam)(hWnd, FALSE);
+    return TRUE;
+}
+
+static BOOL CALLBACK UXTHEME_drop_glass_top_proc(HWND hWnd, LPARAM lParam)
+{
+    UXTHEME_drop_glass_proc(hWnd, lParam);
+    EnumChildWindows(hWnd, UXTHEME_drop_glass_proc, lParam);
+    return TRUE;
+}
+
+static void UXTHEME_drop_all_glass(void)
+{
+    HMODULE hUser = GetModuleHandleW(L"user32.dll");
+    FARPROC pfnSetGlass = hUser ? GetProcAddress(hUser, "NitroSetWindowGlass") : NULL;
+    DWORD dwErr = GetLastError();
+
+    if (pfnSetGlass)
+        EnumWindows(UXTHEME_drop_glass_top_proc, (LPARAM)pfnSetGlass);
+    SetLastError(dwErr);
+}
+#endif
+
 /* At the end of the day this is a subset of what SHRegGetPath() does - copied
  * here to avoid linking against shlwapi. */
 static DWORD query_reg_path (HKEY hKey, LPCWSTR lpszValue,
@@ -132,9 +190,18 @@ static DWORD query_reg_path (HKEY hKey, LPCWSTR lpszValue,
 
 static HRESULT UXTHEME_SetActiveTheme(PTHEME_FILE tf)
 {
+#ifdef __REACTOS__
+    BOOL bWasActive = (g_ActiveThemeFile != NULL);
+#endif
+
     if(g_ActiveThemeFile)
         MSSTYLES_CloseThemeFile(g_ActiveThemeFile);
     g_ActiveThemeFile = tf;
+#ifdef __REACTOS__
+    /* This is the one place where the style of the process goes, by a switch or by the hooks being unloaded */
+    if (bWasActive && !tf)
+        UXTHEME_drop_all_glass();
+#endif
     if (g_ActiveThemeFile)
     {
         MSSTYLES_ReferenceTheme(g_ActiveThemeFile);
@@ -727,6 +794,9 @@ HRESULT WINAPI EnableTheming(BOOL fEnable)
 {
     HKEY hKey;
     WCHAR szEnabled[] = {'0','\0'};
+#ifdef __REACTOS__
+    BOOL bWasActive = (g_ActiveThemeFile != NULL);
+#endif
 
     TRACE("(%d)\n", fEnable);
 
@@ -743,6 +813,9 @@ HRESULT WINAPI EnableTheming(BOOL fEnable)
             RegCloseKey(hKey);
         }
 	UXTHEME_broadcast_theme_changed (NULL, fEnable);
+#ifdef __REACTOS__
+        UXTHEME_broadcast_composition_changed(bWasActive, fEnable);
+#endif
     }
     return S_OK;
 }
@@ -1294,12 +1367,17 @@ HRESULT WINAPI ApplyTheme(HTHEMEFILE hThemeFile, char *unknown, HWND hWnd)
 {
     HRESULT hr;
 #ifdef __REACTOS__
+    BOOL bWasActive = (g_ActiveThemeFile != NULL);
+
     TRACE("(%p,%#x,%p)\n", hThemeFile, Flags, hWnd);
 #else
     TRACE("(%p,%s,%p)\n", hThemeFile, unknown, hWnd);
 #endif
     hr = UXTHEME_ApplyTheme(hThemeFile);
     UXTHEME_broadcast_theme_changed (NULL, (g_ActiveThemeFile != NULL));
+#ifdef __REACTOS__
+    UXTHEME_broadcast_composition_changed(bWasActive, g_ActiveThemeFile != NULL);
+#endif
     return hr;
 }
 

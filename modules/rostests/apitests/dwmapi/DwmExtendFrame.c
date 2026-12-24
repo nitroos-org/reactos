@@ -105,7 +105,21 @@ START_TEST(DwmExtendFrame)
 
         if (pIsEnabled && (FAILED(pIsEnabled(&Enabled)) || !Enabled))
         {
-            skip("Desktop composition is disabled\n");
+            /*
+             * Composition is off (on ReactOS: no visual style is active). The call is refused with
+             * DWM_E_COMPOSITIONDISABLED, the answer Windows 10 gave in a session without composition.
+             */
+            hOwn = MakeWindow();
+            ok(hOwn != NULL, "CreateWindowEx failed with %lu\n", GetLastError());
+            if (hOwn)
+            {
+                hr = pExtend(hOwn, &Glass);
+                ok(hr == DWM_E_COMPOSITIONDISABLED, "composition off, own window, glass: 0x%08lx\n", hr);
+                hr = pExtend(hOwn, &NoGlass);
+                ok(hr == DWM_E_COMPOSITIONDISABLED, "composition off, own window, no glass: 0x%08lx\n", hr);
+                DestroyWindow(hOwn);
+            }
+            skip("Desktop composition is off (no visual style is active): the rows for a composited desktop need one\n");
             return;
         }
     }

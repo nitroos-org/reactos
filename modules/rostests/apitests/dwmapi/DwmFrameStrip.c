@@ -213,6 +213,15 @@ Near(const char *What, COLORREF c, int r, int g, int b)
     ok(Diff <= 6, "%s: %02x%02x%02x, expected about %02x%02x%02x\n", What, GetRValue(c), GetGValue(c), GetBValue(c), r, g, b);
 }
 
+/* ReactOS reports composition only while a visual style is active */
+static BOOL CompositionOn(HMODULE hDwmapi)
+{
+    HRESULT (WINAPI *pIsEnabled)(BOOL *) = (HRESULT (WINAPI *)(BOOL *))GetProcAddress(hDwmapi, "DwmIsCompositionEnabled");
+    BOOL Enabled = FALSE;
+
+    return pIsEnabled && SUCCEEDED(pIsEnabled(&Enabled)) && Enabled;
+}
+
 START_TEST(DwmFrameStrip)
 {
     HMODULE hDwmapi = LoadLibraryW(L"dwmapi.dll");
@@ -261,6 +270,14 @@ START_TEST(DwmFrameStrip)
     ok(hwnd != NULL, "CreateWindowExW failed: %lu\n", GetLastError());
     if (!hwnd)
         return;
+    if (!CompositionOn(hDwmapi))
+    {
+        /* No visual style: no strip (the colour is still answered, as above) */
+        ok(pExtend(hwnd, &Margins) == DWM_E_COMPOSITIONDISABLED, "DwmExtendFrameIntoClientArea did not report composition off\n");
+        DestroyWindow(hwnd);
+        skip("Desktop composition is off (no visual style is active): the rows of the strip need one\n");
+        return;
+    }
     ok(SUCCEEDED(pExtend(hwnd, &Margins)), "DwmExtendFrameIntoClientArea failed\n");
 
     /* the strip cleared with black */

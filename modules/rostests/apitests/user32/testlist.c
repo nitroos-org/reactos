@@ -89,6 +89,7 @@ extern void func_DestroyCurrentCursor(void);
 extern void func_DM_REPOSITION(void);
 extern void func_DpiFunctions(void);
 extern void func_DpiProcess(void);
+extern void func_DrawFrameControlMarks(void);
 extern void func_DrawIconEx(void);
 extern void func_DrawText(void);
 extern void func_EditChildUserObjects(void);
@@ -240,6 +241,7 @@ extern void func_MessageStateAnalyzer(void);
 extern void func_ForegroundQuantumShare(void);
 extern void func_MdiCreateXproc(void);
 extern void func_MessageWakeBoost(void);
+extern void func_MovePendingPaint(void);
 extern void func_MsgWaitForMultipleObjectsEx(void);
 extern void func_NCRButtonDown(void);
 extern void func_NcPaintActive(void);
@@ -275,6 +277,7 @@ extern void func_SaveBits(void);
 extern void func_ScrollBarRedraw(void);
 extern void func_ScrollBarWndExtra(void);
 extern void func_ScrollDC(void);
+extern void func_ScrollChildWindows(void);
 extern void func_ScrollWindowEx(void);
 extern void func_ScrollWindowExThreadEnd(void);
 extern void func_SendMessageCallbackSenderDied(void);
@@ -463,6 +466,7 @@ const struct test winetest_testlist[] =
     { "DM_REPOSITION", func_DM_REPOSITION },
     { "DpiFunctions", func_DpiFunctions },
     { "DpiProcess", func_DpiProcess },
+    { "DrawFrameControlMarks", func_DrawFrameControlMarks },
     { "DrawIconEx", func_DrawIconEx },
     { "DrawText", func_DrawText },
     { "EditChildUserObjects", func_EditChildUserObjects },
@@ -614,6 +618,7 @@ const struct test winetest_testlist[] =
     { "ForegroundQuantumShare", func_ForegroundQuantumShare },
     { "MdiCreateXproc", func_MdiCreateXproc },
     { "MessageWakeBoost", func_MessageWakeBoost },
+    { "MovePendingPaint", func_MovePendingPaint },
     { "MsgWaitForMultipleObjectsEx", func_MsgWaitForMultipleObjectsEx },
     { "NCRButtonDown", func_NCRButtonDown },
     { "NcPaintActive", func_NcPaintActive },
@@ -649,6 +654,7 @@ const struct test winetest_testlist[] =
     { "ScrollBarRedraw", func_ScrollBarRedraw },
     { "ScrollBarWndExtra", func_ScrollBarWndExtra },
     { "ScrollDC", func_ScrollDC },
+    { "ScrollChildWindows", func_ScrollChildWindows },
     { "ScrollWindowEx", func_ScrollWindowEx },
     { "ScrollWindowExThreadEnd", func_ScrollWindowExThreadEnd },
     { "SendMessageCallbackSenderDied", func_SendMessageCallbackSenderDied },

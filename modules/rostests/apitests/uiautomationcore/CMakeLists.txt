@@ -5,6 +5,7 @@ list(APPEND SOURCE
     UiaMsaaPatterns.c
     UiaDesktopChildren.c
     UiaRealControls.c
+    UiaRealControlTypes.c
     UiaRootAfterDestroy.c
     UiaOwnedWindows.c
     UiaCompareElements.c
