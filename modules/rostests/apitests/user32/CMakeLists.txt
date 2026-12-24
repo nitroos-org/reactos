@@ -221,6 +221,7 @@ list(APPEND SOURCE
     MessageRecordsBitness.c
     MessageStateAnalyzer.c
     MinimizedClientArea.c
+    MinimizedRestorePlacement.c
     MdiCreateXproc.c
     MessageWakeBoost.c
     MovePendingPaint.c

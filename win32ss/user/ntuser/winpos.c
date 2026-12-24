@@ -1086,7 +1086,8 @@ IntWinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
     MinMax.ptReserved.x = rc.left;
     MinMax.ptReserved.y = rc.top;
 
-    IntGetMaximizeRect(Window, style, &rc, &xinc, &yinc);
+    /* The default maximized size is the same while a window is minimized, as on Windows */
+    IntGetMaximizeRect(Window, style & ~WS_MINIMIZE, &rc, &xinc, &yinc);
 
     MinMax.ptMaxSize.x = rc.right - rc.left;
     MinMax.ptMaxSize.y = rc.bottom - rc.top;
@@ -3558,7 +3559,8 @@ co_WinPosSendSizeMove(PWND Wnd)
 UINT FASTCALL
 co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
 {
-   POINT Size;
+   POINT Size, ptMaximized = { 0, 0 };
+   BOOL bToMaximized = FALSE;
    WINDOWPLACEMENT wpl;
    LONG old_style;
    UINT SwpFlags = 0;
@@ -3593,6 +3595,16 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
          case SW_SHOWMINIMIZED:
          case SW_FORCEMINIMIZE:
              return SWP_NOSIZE | SWP_NOMOVE;
+         }
+         /* A window that goes from minimized to maximized gets WM_GETMINMAXINFO while it is still minimized, before
+            WM_QUERYOPEN, as on Windows. A program that asks for its placement there must not see a window that is
+            neither minimized nor maximized at the minimized position: that would become its normal position */
+         if (ShowFlag == SW_MAXIMIZE ||
+             ((ShowFlag == SW_RESTORE || ShowFlag == SW_SHOWDEFAULT) &&
+              (Wnd->InternalPos.flags & WPF_RESTORETOMAXIMIZED)))
+         {
+            bToMaximized = TRUE;
+            IntWinPosGetMinMaxInfo(Wnd, &Size, &ptMaximized, NULL, NULL, TRUE);
          }
          if (!co_IntSendMessageNoWait(UserHMGetHandle(Wnd), WM_QUERYOPEN, 0, 0))
          {
@@ -3649,7 +3661,10 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
                   SwpFlags = SWP_NOSIZE | SWP_NOMOVE;
                   break;
                }
-               co_WinPosGetMinMaxInfo(Wnd, &Size, &wpl.ptMaxPosition, NULL, NULL);
+               if (bToMaximized)
+                  wpl.ptMaxPosition = ptMaximized;
+               else
+                  co_WinPosGetMinMaxInfo(Wnd, &Size, &wpl.ptMaxPosition, NULL, NULL);
 
                /*ERR("Maximize: %d,%d %dx%d\n",
                       wpl.ptMaxPosition.x, wpl.ptMaxPosition.y, Size.x, Size.y);
@@ -3683,7 +3698,10 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
                   /* SW_SHOWNORMAL gives the normal position, also to a window that was maximized before */
                   if ((Wnd->InternalPos.flags & WPF_RESTORETOMAXIMIZED) && ShowFlag != SW_SHOWNORMAL)
                   {
-                     co_WinPosGetMinMaxInfo(Wnd, &Size, &wpl.ptMaxPosition, NULL, NULL);
+                     if (bToMaximized)
+                        wpl.ptMaxPosition = ptMaximized;
+                     else
+                        co_WinPosGetMinMaxInfo(Wnd, &Size, &wpl.ptMaxPosition, NULL, NULL);
                      IntSetStyle( Wnd, WS_MAXIMIZE, 0 );
                      SwpFlags |= SWP_STATECHANGED;
                      RECTL_vSetRect(NewPos, wpl.ptMaxPosition.x, wpl.ptMaxPosition.y, Size.x, Size.y);

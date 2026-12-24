@@ -108,6 +108,9 @@ UserAdjustWindowRectForDpi(LPRECT lpRect,
 {
    SIZE BorderSize;
 
+   /* The frame asked for is that of the window when it is not minimized, as on Windows */
+   dwStyle &= ~WS_MINIMIZE;
+
    if (bMenu)
    {
       lpRect->top -= UserGetMetric(SM_CYMENU, Dpi);
