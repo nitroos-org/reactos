@@ -88,6 +88,7 @@ extern void func_ShellAboutVersion(void);
 extern void func_ShellHook(void);
 extern void func_ShellItemArray(void);
 extern void func_ShellState(void);
+extern void func_ShortItemID(void);
 extern void func_SHGetAttributesFromDataObject(void);
 extern void func_SHGetComputerDisplayNameW(void);
 extern void func_SHGetPropertyStoreForWindow(void);
@@ -200,6 +201,7 @@ const struct test winetest_testlist[] =
     { "ShellHook", func_ShellHook },
     { "ShellItemArray", func_ShellItemArray },
     { "ShellState", func_ShellState },
+    { "ShortItemID", func_ShortItemID },
     { "SHGetAttributesFromDataObject", func_SHGetAttributesFromDataObject },
     { "SHGetComputerDisplayNameW", func_SHGetComputerDisplayNameW },
     { "SHGetPropertyStoreForWindow", func_SHGetPropertyStoreForWindow },
