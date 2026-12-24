@@ -233,6 +233,7 @@ list(APPEND SOURCE
     PagerBasic.c
     probelib.c
     RtlAllocateHeap.c
+    RtlAtomNameAddress.c
     RtlBitmap.c
     RtlComputePrivatizedDllName_U.c
     RtlConditionVariable.c
