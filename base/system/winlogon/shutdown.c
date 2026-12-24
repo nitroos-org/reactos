@@ -339,6 +339,15 @@ TerminateSystemShutdown(VOID)
     return ERROR_SUCCESS;
 }
 
+static
+DWORD
+WINAPI
+ImmediateShutdownThread(
+    IN LPVOID lpParameter)
+{
+    return DoSystemShutdown((PSYS_SHUTDOWN_PARAMS)lpParameter) ? ERROR_SUCCESS : GetLastError();
+}
+
 DWORD
 StartSystemShutdown(
     IN PUNICODE_STRING pMessage,
@@ -381,22 +390,19 @@ StartSystemShutdown(
     g_ShutdownParams.bRebootAfterShutdown = bRebootAfterShutdown;
     g_ShutdownParams.dwReason = dwReason;
 
-    /* If dwTimeout is zero perform an immediate system shutdown,
-     * otherwise display the countdown shutdown dialog. */
-    if (g_ShutdownParams.dwTimeout == 0)
+    /*
+     * If dwTimeout is zero perform an immediate system shutdown, otherwise display the
+     * countdown shutdown dialog. The caller does not wait for either: the programs are
+     * asked first, one of them may refuse, and that is not an error of the request.
+     */
+    hThread = CreateThread(NULL, 0,
+                           (g_ShutdownParams.dwTimeout == 0) ? ImmediateShutdownThread
+                                                             : InitiateSystemShutdownThread,
+                           &g_ShutdownParams, 0, NULL);
+    if (hThread)
     {
-        if (DoSystemShutdown(&g_ShutdownParams))
-            return ERROR_SUCCESS;
-    }
-    else
-    {
-        hThread = CreateThread(NULL, 0, InitiateSystemShutdownThread,
-                               &g_ShutdownParams, 0, NULL);
-        if (hThread)
-        {
-            CloseHandle(hThread);
-            return ERROR_SUCCESS;
-        }
+        CloseHandle(hThread);
+        return ERROR_SUCCESS;
     }
 
     if (g_ShutdownParams.pszMessage)
