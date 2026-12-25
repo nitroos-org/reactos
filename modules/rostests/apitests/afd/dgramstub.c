@@ -458,6 +458,7 @@ typedef struct _CLOSE_CTX
     SEND S[3];
     ULONG Count;
     HANDLE Ready;
+    HANDLE Close;
     HANDLE Sock;
 } CLOSE_CTX;
 
@@ -478,6 +479,8 @@ CloseThread(PVOID Param)
             SendStart(Ctx->Sock, &Ctx->S[i], 'A' + i, 10 * (i + 1));
     }
     SetEvent(Ctx->Ready);
+    /* not before the datagrams were seen in the transport: a close may cancel them at once */
+    WaitForSingleObject(Ctx->Close, 10000);
     if (Ctx->Sock)
         NtClose(Ctx->Sock);
     return 0;
@@ -492,8 +495,11 @@ StartClose(ULONG Count, HANDLE *Thread)
     RtlZeroMemory(&Ctx, sizeof(Ctx));
     Ctx.Count = Count;
     Ctx.Ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Ctx.Close = CreateEventW(NULL, TRUE, FALSE, NULL);
     *Thread = CreateThread(NULL, 0, CloseThread, &Ctx, 0, NULL);
     WaitForSingleObject(Ctx.Ready, 10000);
+    WaitHeld(Count);
+    SetEvent(Ctx.Close);
     return &Ctx;
 }
 
@@ -527,7 +533,6 @@ TestCloseWaitsForAllDatagrams(void)
 
     StubSet(1, 0, 1);
     Ctx = StartClose(3, &Thread);
-    WaitHeld(3);
 
     Sleep(300);
     StubQuery(&State);
@@ -556,6 +561,7 @@ TestCloseWaitsForAllDatagrams(void)
     ok(WaitForSingleObject(Thread, 10000) == WAIT_OBJECT_0, "closing thread did not finish\n");
     CloseHandle(Thread);
     CloseHandle(Ctx->Ready);
+    CloseHandle(Ctx->Close);
 }
 
 /* A transport that completes its datagrams only when it is ready, also long
@@ -570,7 +576,6 @@ TestLateCompletionAfterClose(void)
 
     StubSet(1, 0, 0);
     Ctx = StartClose(3, &Thread);
-    WaitHeld(3);
 
     ok_hex(StubComplete(2, STATUS_SUCCESS), STATUS_SUCCESS);
     Sleep(300);
@@ -586,6 +591,7 @@ TestLateCompletionAfterClose(void)
     ok(WaitForSingleObject(Thread, 10000) == WAIT_OBJECT_0, "closing thread did not finish\n");
     CloseHandle(Thread);
     CloseHandle(Ctx->Ready);
+    CloseHandle(Ctx->Close);
 }
 
 /* A transport that takes cancels back: the close cancels every datagram and
@@ -600,7 +606,6 @@ TestCloseCancelsAllDatagrams(void)
 
     StubSet(1, 1, 1);
     Ctx = StartClose(3, &Thread);
-    WaitHeld(3);
 
     ok(WaitSocketFreed(&State, 10000), "socket not freed although its datagrams can be cancelled\n");
     ok(State.CancelledByCancel == 3 && State.CleanupWhileHeld == 0,
@@ -610,6 +615,7 @@ TestCloseCancelsAllDatagrams(void)
     ok(WaitForSingleObject(Thread, 10000) == WAIT_OBJECT_0, "closing thread did not finish\n");
     CloseHandle(Thread);
     CloseHandle(Ctx->Ready);
+    CloseHandle(Ctx->Close);
 }
 
 /* The path every real send takes: completed inside the transport call. Timed
