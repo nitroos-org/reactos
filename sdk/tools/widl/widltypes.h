@@ -575,6 +575,7 @@ struct _var_t {
   expr_t *eval;
 
   unsigned int typestring_offset;
+  unsigned int ref_typestring_offset; /* description of the type that an argument with switch_is points to */
 
   /* fields specific to functions */
   unsigned int procstring_offset, func_idx;

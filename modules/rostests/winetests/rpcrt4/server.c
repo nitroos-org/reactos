@@ -175,6 +175,10 @@ static int (__cdecl *inparam_array_form_bogus)(int n, ipe_t *a);
 static int (__cdecl *inparam_array_form_cvarray)(int n, int l, int *a);
 static int (__cdecl *inparam_range)(ipr_t *p);
 static int (__cdecl *inparam_inout_range)(ipr_t *p);
+static int (__cdecl *union_second_arg)(int other, int n, ipun_t *u);
+static int (__cdecl *union_unique)(int a, int b, int n, ipun_t *u);
+static void (__cdecl *union_out)(int a, int b, int n, ipun_t *u);
+static int (__cdecl *union_first_arg)(int n, ipun_t *u);
 static unsigned int (__cdecl *get_inparam_frees)(void);
 
 #define SERVER_FUNCTIONS \
@@ -296,6 +300,10 @@ static unsigned int (__cdecl *get_inparam_frees)(void);
     X(inparam_array_form_cvarray) \
     X(inparam_range) \
     X(inparam_inout_range) \
+    X(union_second_arg) \
+    X(union_unique) \
+    X(union_out) \
+    X(union_first_arg) \
     X(get_inparam_frees)
 
 /* type check statements generated in header file */
@@ -1279,6 +1287,33 @@ int __cdecl s_inparam_carray(int n, int *a)
 int __cdecl s_inparam_union(int n, ipun_t *u)
 {
     return n ? (int)u->uh : u->ua;
+}
+
+static int union_value(int n, const ipun_t *u)
+{
+    if (!u) return -1;
+    return n == 1 ? (int)(u->uh >> 32) : n ? -2 : u->ua;
+}
+
+int __cdecl s_union_second_arg(int other, int n, ipun_t *u)
+{
+    return union_value(n, u);
+}
+
+int __cdecl s_union_unique(int a, int b, int n, ipun_t *u)
+{
+    return union_value(n, u);
+}
+
+void __cdecl s_union_out(int a, int b, int n, ipun_t *u)
+{
+    if (n == 1) u->uh = (LONGLONG)a << 32 | b;
+    else if (!n) u->ua = a;
+}
+
+int __cdecl s_union_first_arg(int n, ipun_t *u)
+{
+    return union_value(n, u);
 }
 
 int __cdecl s_inparam_array_form_bogus(int n, ipe_t *a)
@@ -2370,6 +2405,68 @@ static void test_inparam_free_count(void)
     ok(frees == 0, "struct and conformant array in the request buffer: %u frees\n", frees);
 }
 
+/* the result of a call with the union N, or the exception it raised; CALL as in the switch */
+static int call_union(int call, int n, ipun_t *u)
+{
+    int ret = -3;
+
+    RpcTryExcept
+    {
+        switch (call)
+        {
+        case 0: ret = union_second_arg(9, n, u); break;
+        case 1: ret = union_unique(8, 9, n, u); break;
+        case 2: ret = union_first_arg(n, u); break;
+        case 3: ret = inparam_union(n, u); break;
+        }
+    }
+    RpcExcept(TRUE)
+    {
+        ret = RpcExceptionCode();
+    }
+    RpcEndExcept
+    return ret;
+}
+
+static void test_union_discriminant(void)
+{
+    /* inparam_union gives the low part of the 64-bit arm */
+    static const int expect[4][2] = { { 5, 6 }, { 5, 6 }, { 5, 6 }, { 5, 7 } };
+    ipun_t u;
+    int call, ret;
+
+    for (call = 0; call < 4; call++)
+    {
+        u.uh = 0;
+        u.ua = 5;
+        ret = call_union(call, 0, &u);
+        ok(ret == expect[call][0], "%s call %d, 32-bit arm: got %d\n", interp_interface ? "interp" : "mixed", call, ret);
+        u.uh = (LONGLONG)6 << 32 | 7;
+        ret = call_union(call, 1, &u);
+        ok(ret == expect[call][1], "%s call %d, 64-bit arm: got %d\n", interp_interface ? "interp" : "mixed", call, ret);
+        ret = call_union(call, 2, &u);
+        if (call != 3) ok(ret == -2, "%s call %d, no arm: got %d\n", interp_interface ? "interp" : "mixed", call, ret);
+    }
+    ret = call_union(1, 1, NULL);
+    ok(ret == -1, "%s no union: got %d\n", interp_interface ? "interp" : "mixed", ret);
+
+    RpcTryExcept
+    {
+        u.uh = 0;
+        union_out(11, 12, 0, &u);
+        ok(u.ua == 11, "%s out, 32-bit arm: got %d\n", interp_interface ? "interp" : "mixed", u.ua);
+        u.uh = 0;
+        union_out(11, 12, 1, &u);
+        ok(u.uh == ((LONGLONG)11 << 32 | 12), "%s out, 64-bit arm: got %s\n", interp_interface ? "interp" : "mixed",
+           wine_dbgstr_longlong(u.uh));
+    }
+    RpcExcept(TRUE)
+    {
+        ok(0, "%s out: exception %lu\n", interp_interface ? "interp" : "mixed", (unsigned long)RpcExceptionCode());
+    }
+    RpcEndExcept
+}
+
 static void
 run_tests(void)
 {
@@ -2380,6 +2477,7 @@ run_tests(void)
   context_handle_test();
   test_handle_return();
   test_inparam_free_count();
+  test_union_discriminant();
 }
 
 static void

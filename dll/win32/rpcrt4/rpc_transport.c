@@ -3188,7 +3188,7 @@ static RPC_STATUS rpcrt4_http_internet_connect(RpcConnection_http *httpc)
                                     NULL, NULL, INTERNET_FLAG_ASYNC);
     if (!httpc->app_info)
     {
-        free(password);
+        RPCRT4_FreeSecret(password);
         free(user);
         free(proxy);
         free(servername);
@@ -3204,7 +3204,7 @@ static RPC_STATUS rpcrt4_http_internet_connect(RpcConnection_http *httpc)
         servername = malloc((strlen(httpc->common.NetworkAddr) + 1) * sizeof(WCHAR));
         if (!servername)
         {
-            free(password);
+            RPCRT4_FreeSecret(password);
             free(user);
             free(proxy);
             return RPC_S_OUT_OF_RESOURCES;
@@ -3220,7 +3220,7 @@ static RPC_STATUS rpcrt4_http_internet_connect(RpcConnection_http *httpc)
     httpc->session = InternetConnectW(httpc->app_info, servername, port, user, password,
                                       INTERNET_SERVICE_HTTP, 0, 0);
 
-    free(password);
+    RPCRT4_FreeSecret(password);
     free(user);
     free(proxy);
 
@@ -3608,7 +3608,7 @@ static void destroy_authinfo(struct authinfo *info)
     if (SecIsValidHandle(&info->cred))
         FreeCredentialsHandle(&info->cred);
 
-    free(info->data);
+    RPCRT4_FreeSecret(info->data); /* the password, with the scheme basic */
     free(info);
 }
 
@@ -3839,7 +3839,7 @@ static RPC_STATUS insert_authorization_header(HINTERNET request, ULONG scheme, c
         ptr[len] = 0;
         if (HttpAddRequestHeadersW(request, header, -1, HTTP_ADDREQ_FLAG_ADD|HTTP_ADDREQ_FLAG_REPLACE))
             status = RPC_S_OK;
-        free(header);
+        RPCRT4_FreeSecret(header); /* the password, with the scheme basic */
     }
     return status;
 }
