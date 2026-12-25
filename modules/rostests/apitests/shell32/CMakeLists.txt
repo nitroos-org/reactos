@@ -81,6 +81,7 @@ list(APPEND SOURCE
     #ShellExec_RunDLL.cpp # Broke on Windows
     #ShellExecCmdLine.cpp # Broke on Windows
     DriveVerbName.cpp
+    DriveAutoRunVerbs.cpp
     ShellEjectDiscImage.cpp
     ShellExecuteEx.cpp
     ShellExecuteExLnk.cpp
