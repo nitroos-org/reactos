@@ -14,8 +14,10 @@
  * of a split token gets the machine's path. The marshaler there still takes what the user's Interface key says when
  * the machine has the interface too, and answers REGDB_E_IIDNOTREG for an interface that only the user or nobody
  * has. GetClassFile reads the user's extension in both, and the machine's for another user's thread, as
- * QueryPathOfRegTypeLib does there. An anonymous thread gets E_FAIL. What is not measured is asked on ReactOS only
- * or not at all.
+ * QueryPathOfRegTypeLib does there. An anonymous thread gets E_FAIL.
+ *
+ * The marshaler's Interface key: on another user's thread as in the elevated half, and with HKEY_CURRENT_USER
+ * overridden as without. What is not measured is asked on ReactOS only or not at all.
  */
 
 #define COBJMACROS
@@ -39,6 +41,8 @@ LONG WINAPI RegOverridePredefKey(HKEY Key, HKEY NewKey);
 #define CLSID_MACH_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F06}"
 #define ITF_USER_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F07}"
 #define ITF_VIEW_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F09}"
+#define ITF_MACH_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F0A}"
+#define ITF_MGOOD_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F0B}"
 /* The registry view a program of this kind does not read by itself */
 #define OTHER_VIEW (sizeof(void *) == 8 ? KEY_WOW64_32KEY : KEY_WOW64_64KEY)
 #define EXTENSION L".rosapitestpul"
@@ -62,6 +66,8 @@ static const GUID CLSID_Mach = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c,
 static const GUID IID_ItfUser = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x07 } };
 static const GUID IID_ItfNobody = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x08 } };
 static const GUID IID_ItfView = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x09 } };
+static const GUID IID_ItfMach = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x0a } };
+static const GUID IID_ItfMachineGood = { 0x7d41c0a0, 0x52b1, 0x4e77, { 0x9f, 0x3a, 0x1c, 0x2b, 0x3d, 0x4e, 0x5f, 0x0b } };
 static const GUID CLSID_Automation = { 0x00020424, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } };
 
 #define ACCOUNT L"ApiTestPul"
@@ -74,6 +80,8 @@ typedef enum { FROM_USER, FROM_MACHINE, REFUSED, NOT_ASKED } ANSWER;
 /* For an HRESULT that is expected of a stub: any failure, or not asked */
 #define ANY_FAILURE MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_ITF, 0xfff0)
 #define NO_STUB     MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_ITF, 0xfff1)
+/* S_OK, as Windows answers; ReactOS does not yet */
+#define TODO_ROS_OK MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_ITF, 0xfff2)
 
 static WCHAR g_Dir[MAX_PATH], g_UserTlb[MAX_PATH], g_MachTlb[MAX_PATH], g_ItfTlb[MAX_PATH], g_File[MAX_PATH];
 
@@ -115,11 +123,13 @@ static HRESULT AddInterface(ICreateTypeLib2 *Create, const WCHAR *Name, const GU
     return hr;
 }
 
-static HRESULT MakeTypeLib(const WCHAR *Path, const GUID *Lib, const WCHAR *Doc, const GUID *Interface,
-                           const GUID *Second, const GUID *Third)
+static HRESULT MakeTypeLib(const WCHAR *Path, const GUID *Lib, const WCHAR *Doc, const GUID *const *Interfaces,
+                           UINT Count)
 {
     ICreateTypeLib2 *Create;
+    WCHAR Name[32];
     HRESULT hr;
+    UINT i;
 
     hr = CreateTypeLib2(SYSK, Path, &Create);
     if (FAILED(hr))
@@ -129,12 +139,11 @@ static HRESULT MakeTypeLib(const WCHAR *Path, const GUID *Lib, const WCHAR *Doc,
     /* Language neutral, which is what the lookups ask for; Windows declares 0x409 when nothing is said */
     ICreateTypeLib2_SetLcid(Create, 0);
     ICreateTypeLib2_SetDocString(Create, (LPOLESTR)Doc);
-    if (Interface)
-        hr = AddInterface(Create, L"IPerUserTypeLib", Interface);
-    if (SUCCEEDED(hr) && Second)
-        hr = AddInterface(Create, L"IPerUserTypeLibTwo", Second);
-    if (SUCCEEDED(hr) && Third)
-        hr = AddInterface(Create, L"IPerUserTypeLibThree", Third);
+    for (i = 0; SUCCEEDED(hr) && i < Count; i++)
+    {
+        wsprintfW(Name, L"IPerUserTypeLib%u", i);
+        hr = AddInterface(Create, Name, Interfaces[i]);
+    }
     if (SUCCEEDED(hr))
         hr = ICreateTypeLib2_SaveAllChanges(Create);
     ICreateTypeLib2_Release(Create);
@@ -208,6 +217,8 @@ static void Unregister(HKEY Root)
     DeleteTree(Root, L"TypeLib\\" LIB_ITF_STRING);
     DeleteTree(Root, L"Interface\\" ITF_STRING);
     DeleteTree(Root, L"Interface\\" ITF_USER_STRING);
+    DeleteTree(Root, L"Interface\\" ITF_MACH_STRING);
+    DeleteTree(Root, L"Interface\\" ITF_MGOOD_STRING);
     DeleteTree(Root, EXTENSION);
     DeleteTree(Root, PROGID_USER);
     DeleteTree(Root, PROGID_MACH);
@@ -229,6 +240,14 @@ static BOOL Register(void)
     /* The machine's key names a library that is registered nowhere: its own error tells that it was read */
     Error |= SetString(HKEY_LOCAL_MACHINE, L"Interface\\" ITF_STRING L"\\TypeLib", NULL, LIB_NONE_STRING);
     Error |= SetString(HKEY_LOCAL_MACHINE, L"Interface\\" ITF_STRING L"\\TypeLib", L"Version", L"1.0");
+    /* The machine's alone */
+    Error |= SetString(HKEY_LOCAL_MACHINE, L"Interface\\" ITF_MACH_STRING L"\\TypeLib", NULL, LIB_ITF_STRING);
+    Error |= SetString(HKEY_LOCAL_MACHINE, L"Interface\\" ITF_MACH_STRING L"\\TypeLib", L"Version", L"1.0");
+    /* The machine's names the library, the user's one that is registered nowhere */
+    Error |= SetString(HKEY_CURRENT_USER, L"Interface\\" ITF_MGOOD_STRING L"\\TypeLib", NULL, LIB_NONE_STRING);
+    Error |= SetString(HKEY_CURRENT_USER, L"Interface\\" ITF_MGOOD_STRING L"\\TypeLib", L"Version", L"1.0");
+    Error |= SetString(HKEY_LOCAL_MACHINE, L"Interface\\" ITF_MGOOD_STRING L"\\TypeLib", NULL, LIB_ITF_STRING);
+    Error |= SetString(HKEY_LOCAL_MACHINE, L"Interface\\" ITF_MGOOD_STRING L"\\TypeLib", L"Version", L"1.0");
     Error |= SetString(HKEY_LOCAL_MACHINE, EXTENSION, NULL, PROGID_MACH);
     /* Both ProgIDs are the machine's, so that only the extension's registration decides */
     Error |= SetString(HKEY_LOCAL_MACHINE, PROGID_USER L"\\CLSID", NULL, CLSID_USER_STRING);
@@ -247,6 +266,8 @@ static void CheckStub(const char *Who, IPSFactoryBuffer *Factory, const char *In
     hr = IPSFactoryBuffer_CreateStub(Factory, Iid, &Server, &Stub);
     if (Expected == ANY_FAILURE)
         ok(FAILED(hr), "%s: CreateStub for %s returned %lx\n", Who, Interface, hr);
+    else if (Expected == TODO_ROS_OK)
+        todo_ros ok(hr == S_OK, "%s: CreateStub for %s returned %lx\n", Who, Interface, hr);
     else
         ok(hr == Expected, "%s: CreateStub for %s returned %lx\n", Who, Interface, hr);
     if (Stub)
@@ -256,9 +277,12 @@ static void CheckStub(const char *Who, IPSFactoryBuffer *Factory, const char *In
     }
 }
 
-/* Both: the stub of the interface that the user's and the machine's Interface keys describe. UserOnly: the user's */
+/*
+ * The stubs of the interfaces whose Interface keys are: Both, the user's (a good library) and the machine's (none);
+ * UserOnly, the user's; MachineOnly, the machine's; MachineGood, the user's (none) and the machine's (good).
+ */
 static void Check(const char *Who, IPSFactoryBuffer *Factory, ANSWER TypeLib, ANSWER Extension, HRESULT Both,
-                  HRESULT UserOnly)
+                  HRESULT UserOnly, HRESULT MachineOnly, HRESULT MachineGood)
 {
     ITypeLib *Lib = NULL;
     BSTR Doc = NULL, Path = NULL;
@@ -266,27 +290,32 @@ static void Check(const char *Who, IPSFactoryBuffer *Factory, ANSWER TypeLib, AN
     CLSID Clsid;
     HRESULT hr;
 
-    hr = QueryPathOfRegTypeLib(&LIB_Both, 1, 0, 0, &Path);
-    ok(hr == (TypeLib == REFUSED ? E_FAIL : S_OK), "%s: QueryPathOfRegTypeLib returned %lx\n", Who, hr);
-    if (SUCCEEDED(hr))
+    if (TypeLib != NOT_ASKED)
     {
-        ok(!_wcsnicmp(Path, Expected, lstrlenW(Expected)), "%s: path %ls\n", Who, Path);
-        SysFreeString(Path);
-    }
+        hr = QueryPathOfRegTypeLib(&LIB_Both, 1, 0, 0, &Path);
+        ok(hr == (TypeLib == REFUSED ? E_FAIL : S_OK), "%s: QueryPathOfRegTypeLib returned %lx\n", Who, hr);
+        if (SUCCEEDED(hr))
+        {
+            ok(!_wcsnicmp(Path, Expected, lstrlenW(Expected)), "%s: path %ls\n", Who, Path);
+            SysFreeString(Path);
+        }
 
-    hr = LoadRegTypeLib(&LIB_Both, 1, 0, 0, &Lib);
-    ok(hr == (TypeLib == REFUSED ? E_FAIL : S_OK), "%s: LoadRegTypeLib returned %lx\n", Who, hr);
-    if (SUCCEEDED(hr))
-    {
-        ITypeLib_GetDocumentation(Lib, -1, NULL, &Doc, NULL, NULL);
-        ok(Doc && !wcscmp(Doc, TypeLib == FROM_USER ? L"user" : L"machine"), "%s: loaded %ls\n", Who, Doc);
-        SysFreeString(Doc);
-        ITypeLib_Release(Lib);
+        hr = LoadRegTypeLib(&LIB_Both, 1, 0, 0, &Lib);
+        ok(hr == (TypeLib == REFUSED ? E_FAIL : S_OK), "%s: LoadRegTypeLib returned %lx\n", Who, hr);
+        if (SUCCEEDED(hr))
+        {
+            ITypeLib_GetDocumentation(Lib, -1, NULL, &Doc, NULL, NULL);
+            ok(Doc && !wcscmp(Doc, TypeLib == FROM_USER ? L"user" : L"machine"), "%s: loaded %ls\n", Who, Doc);
+            SysFreeString(Doc);
+            ITypeLib_Release(Lib);
+        }
     }
 
     /* The machine's Interface key of the first names no registered library: a stub says that the user's was read */
     CheckStub(Who, Factory, "the interface of both", &IID_Itf, Both);
     CheckStub(Who, Factory, "the user's interface", &IID_ItfUser, UserOnly);
+    CheckStub(Who, Factory, "the machine's interface", &IID_ItfMach, MachineOnly);
+    CheckStub(Who, Factory, "the interface of the machine's library", &IID_ItfMachineGood, MachineGood);
     CheckStub(Who, Factory, "nobody's interface", &IID_ItfNobody, TypeLib == REFUSED ? E_FAIL : REGDB_E_IIDNOTREG);
 
     if (Extension != NOT_ASKED)
@@ -396,8 +425,14 @@ static void TestOtherUser(IPSFactoryBuffer *Factory)
     {
         if (ImpersonateLoggedOnUser(Token))
         {
-            /* What the stub of the interface of both is made from on such a thread is not understood */
-            Check("another user's thread", Factory, FROM_MACHINE, FROM_MACHINE, NO_STUB, REGDB_E_IIDNOTREG);
+            /*
+             * The process user's Interface key counts when the machine has the interface too. ReactOS does not
+             * read it here: the thread may not open it. What a stub says of a library that is registered nowhere
+             * is asked on ReactOS only.
+             */
+            Check("another user's thread", Factory, FROM_MACHINE, FROM_MACHINE,
+                  IsElevatedHalf() ? NO_STUB : TODO_ROS_OK, REGDB_E_IIDNOTREG, S_OK,
+                  is_reactos() ? ANY_FAILURE : NO_STUB);
             RevertToSelf();
         }
         else
@@ -429,8 +464,12 @@ START_TEST(PerUserTypeLib)
     const WCHAR *Public = _wgetenv(L"PUBLIC");
     ANSWER Own = IsElevatedHalf() ? FROM_MACHINE : FROM_USER;
     HRESULT OwnUserOnly = IsElevatedHalf() ? REGDB_E_IIDNOTREG : S_OK;
+    /* The user's key, which names no library, is taken before the machine's */
+    HRESULT OwnGoodUser = (IsElevatedHalf() || !is_reactos()) ? NO_STUB : ANY_FAILURE;
     HANDLE File;
     HKEY Key;
+    static const GUID *const Interfaces[] = { &IID_Itf, &IID_ItfUser, &IID_ItfView, &IID_ItfMach,
+                                              &IID_ItfMachineGood };
     HRESULT hr;
 
     wsprintfW(g_Dir, L"%s\\PerUserTypeLib", Public ? Public : L"C:\\Users\\Public");
@@ -446,9 +485,9 @@ START_TEST(PerUserTypeLib)
     Unregister(HKEY_LOCAL_MACHINE);
     UnregisterOtherView();
 
-    ok(MakeTypeLib(g_UserTlb, &LIB_Both, L"user", NULL, NULL, NULL) == S_OK, "no user library\n");
-    ok(MakeTypeLib(g_MachTlb, &LIB_Both, L"machine", NULL, NULL, NULL) == S_OK, "no machine library\n");
-    ok(MakeTypeLib(g_ItfTlb, &LIB_Itf, L"itf", &IID_Itf, &IID_ItfUser, &IID_ItfView) == S_OK, "no interface library\n");
+    ok(MakeTypeLib(g_UserTlb, &LIB_Both, L"user", NULL, 0) == S_OK, "no user library\n");
+    ok(MakeTypeLib(g_MachTlb, &LIB_Both, L"machine", NULL, 0) == S_OK, "no machine library\n");
+    ok(MakeTypeLib(g_ItfTlb, &LIB_Itf, L"itf", Interfaces, ARRAYSIZE(Interfaces)) == S_OK, "no interface library\n");
     File = CreateFileW(g_File, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     ok(File != INVALID_HANDLE_VALUE, "no file\n");
     CloseHandle(File);
@@ -462,12 +501,12 @@ START_TEST(PerUserTypeLib)
     hr = CoGetClassObject(&CLSID_Automation, CLSCTX_INPROC_SERVER, NULL, &IID_IPSFactoryBuffer, (void **)&Factory);
     ok(hr == S_OK, "no proxy/stub factory: %lx\n", hr);
 
-    Check("own thread", Factory, Own, FROM_USER, S_OK, OwnUserOnly);
+    Check("own thread", Factory, Own, FROM_USER, S_OK, OwnUserOnly, S_OK, OwnGoodUser);
     TestLookupHandles(Factory);
 
     if (ImpersonateSelf(SecurityImpersonation))
     {
-        Check("impersonating its own user", Factory, Own, FROM_USER, S_OK, OwnUserOnly);
+        Check("impersonating its own user", Factory, Own, FROM_USER, S_OK, OwnUserOnly, S_OK, OwnGoodUser);
         RevertToSelf();
     }
     else
@@ -476,7 +515,7 @@ START_TEST(PerUserTypeLib)
     if (ImpersonateAnonymousToken(GetCurrentThread()))
     {
         /* Windows cannot open the file for this thread, so GetClassFile does not get to the extension */
-        Check("anonymous thread", Factory, REFUSED, NOT_ASKED, E_FAIL, E_FAIL);
+        Check("anonymous thread", Factory, REFUSED, NOT_ASKED, E_FAIL, E_FAIL, E_FAIL, E_FAIL);
         RevertToSelf();
     }
     else
@@ -484,16 +523,20 @@ START_TEST(PerUserTypeLib)
 
     TestOtherUser(Factory);
 
-    /* RegOverridePredefKey() as a stand-in for a HKEY_CURRENT_USER that was bound while impersonating */
-    if (is_reactos() && RegOpenKeyExW(HKEY_USERS, L".DEFAULT", 0, KEY_READ, &Key) == ERROR_SUCCESS)
+    /*
+     * RegOverridePredefKey() of HKEY_CURRENT_USER does not change whose Interface key is read. Which type library
+     * registration is looked up then is asked on ReactOS only.
+     */
+    if (RegOpenKeyExW(HKEY_USERS, L".DEFAULT", 0, KEY_READ, &Key) == ERROR_SUCCESS)
     {
         ok(RegOverridePredefKey(HKEY_CURRENT_USER, Key) == ERROR_SUCCESS, "RegOverridePredefKey failed\n");
-        Check("another current user", Factory, FROM_MACHINE, NOT_ASKED, ANY_FAILURE, REGDB_E_IIDNOTREG);
+        Check("another current user", Factory, is_reactos() ? FROM_MACHINE : NOT_ASKED, NOT_ASKED, S_OK, OwnUserOnly,
+              S_OK, OwnGoodUser);
         RegOverridePredefKey(HKEY_CURRENT_USER, NULL);
         RegCloseKey(Key);
     }
 
-    Check("at the end", Factory, Own, FROM_USER, S_OK, OwnUserOnly);
+    Check("at the end", Factory, Own, FROM_USER, S_OK, OwnUserOnly, S_OK, OwnGoodUser);
 
 Cleanup:
     if (Factory)
