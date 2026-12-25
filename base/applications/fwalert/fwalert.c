@@ -4,11 +4,13 @@
  * PURPOSE:     "NitroOS Firewall has blocked some features of this app": the dialog mpssvc starts in the
  *              interactive user's session (base/services/mpssvc/prompt.c).
  *
- *   fwalert.exe /prompt PRESELECT "C:\path\to\app.exe"
+ *   fwalert.exe /prompt PRESELECT "C:\path\to\app.exe" "Description"
  *
  * PRESELECT is the profile bitmask (1 domain, 2 private, 4 public) of the checkboxes that start checked.
+ * Description is the program's name as mpssvc read it for the rules (empty: the file name stands in).
  * The result is the process exit code: FWALERT_BLOCK = Cancel (or the dialog was closed), FWALERT_ALLOW | mask of
- * the checked profiles = Allow access. Any other exit code (0 when the dialog cannot be shown) is no answer, and
+ * the checked profiles = Allow access, FWALERT_ENDED = the session ended while the question was open. Any other exit
+ * code (0 when the dialog cannot be shown) is no answer, and
  * mpssvc writes no rule for it. The dialog changes nothing itself: it runs as the user and has
  * no right to the rule store. mpssvc, which started it and holds the program path it was started for,
  * validates the answer and writes the rule.
@@ -28,6 +30,7 @@
 #define FWALERT_MARKER 0x2F7A0000
 #define FWALERT_ALLOW  (FWALERT_MARKER | 0x100)
 #define FWALERT_BLOCK  (FWALERT_MARKER | 0x200)
+#define FWALERT_ENDED  (FWALERT_MARKER | 0x300)
 
 static WCHAR g_Path[MAX_PATH];
 static WCHAR g_Name[MAX_PATH];
@@ -39,8 +42,17 @@ static VOID DisplayName(VOID)
     DWORD size, handle = 0;
     PVOID data;
     PWSTR base, dot;
+    int argc = 0;
+    PWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    BOOL given = argv && argc > 4;
 
-    size = GetFileVersionInfoSizeW(g_Path, &handle);
+    /* mpssvc passes the description it read when it asked, which the answer's rules carry (empty: the program has
+     * none, and the file name stands in). The file, which may have been replaced since, is not read again for it */
+    if (given)
+        lstrcpynW(g_Name, argv[4], ARRAYSIZE(g_Name));
+    if (argv)
+        LocalFree(argv);
+    size = given ? 0 : GetFileVersionInfoSizeW(g_Path, &handle);
     if (size && (data = HeapAlloc(GetProcessHeap(), 0, size)) != NULL)
     {
         if (GetFileVersionInfoW(g_Path, 0, size, data))
@@ -70,15 +82,24 @@ static VOID DisplayName(VOID)
 }
 
 /* The publisher is the subject of the certificate that signed the program, when its signature verifies (embedded or
- * catalog, no user interface, no revocation or network lookups); unsigned or untrusted: g_Publisher stays empty. */
+ * catalog, no user interface, no revocation or network lookups); unsigned or untrusted: g_Publisher stays empty.
+ * The file is opened here, once, and given to the check: it shares read, write and delete, so a setup or an update
+ * that renames, replaces or deletes the program meanwhile does not fail on this read (a file that changes under the
+ * check fails it, and the publisher is then not shown). The handle is closed before the dialog shows; the dialog
+ * keeps nothing of the file open. */
 static VOID SignerName(VOID)
 {
     GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     WINTRUST_FILE_INFO fi;
     WINTRUST_DATA wd;
+    HANDLE file;
     LONG st;
 
-    memset(&fi, 0, sizeof(fi)); fi.cbStruct = sizeof(fi); fi.pcwszFilePath = g_Path;
+    file = CreateFileW(g_Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    memset(&fi, 0, sizeof(fi)); fi.cbStruct = sizeof(fi); fi.pcwszFilePath = g_Path; fi.hFile = file;
     memset(&wd, 0, sizeof(wd)); wd.cbStruct = sizeof(wd);
     wd.dwUIChoice = WTD_UI_NONE; wd.fdwRevocationChecks = WTD_REVOKE_NONE;
     wd.dwUnionChoice = WTD_CHOICE_FILE; wd.pFile = &fi;
@@ -95,6 +116,7 @@ static VOID SignerName(VOID)
     }
     wd.dwStateAction = WTD_STATEACTION_CLOSE;
     WinVerifyTrust(INVALID_HANDLE_VALUE, &action, &wd);
+    CloseHandle(file);
 }
 
 static VOID SetFormatted(HWND hDlg, UINT ctl, UINT fmtId)
@@ -159,6 +181,12 @@ static INT_PTR CALLBACK AlertProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lPa
                     EndDialog(hDlg, FWALERT_BLOCK);
                     return TRUE;
             }
+            break;
+        case WM_ENDSESSION:
+            /* The session ends with the question open: the answer is FWALERT_ENDED (the block rules stay, as on
+               Windows). The process ends here, before the system ends it without an exit code of ours */
+            if (wParam)
+                ExitProcess(FWALERT_ENDED);
             break;
     }
     return FALSE;
