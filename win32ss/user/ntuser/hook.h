@@ -56,6 +56,8 @@ BOOL FASTCALL IntUnloadHookModule(PVOID Pack);
 LRESULT APIENTRY co_HOOK_CallHooks(INT HookId, INT Code, WPARAM wParam, LPARAM lParam);
 LRESULT APIENTRY co_HOOK_CallLowLevelHooks(INT HookId, INT Code, WPARAM wParam, LPARAM lParam, ULONG TargetLevel);
 ULONG FASTCALL IntHookInputTargetLevel(BOOL Mouse);
+ULONG FASTCALL IntHookPointerWindowLevel(PWND Window);
+ULONG FASTCALL IntPointerChainLevel(INT x, INT y);
 LRESULT APIENTRY co_EVENT_CallEvents(DWORD, HWND, UINT_PTR, LONG_PTR);
 PHOOK FASTCALL IntGetHookObject(HHOOK);
 PHOOK FASTCALL IntGetNextHook(PHOOK Hook);
