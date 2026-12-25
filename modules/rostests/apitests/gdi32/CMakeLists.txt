@@ -182,6 +182,7 @@ list(APPEND SOURCE
     TransparentBltMono.c
     UniscribeForwarders.c
     WidePen.c
+    WidePenBrush.c
     WidePenShapes.c
     WindowMemoryDC.c)
 

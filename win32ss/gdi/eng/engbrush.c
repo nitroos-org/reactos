@@ -117,6 +117,27 @@ EBRUSHOBJ_vInitFromDC(EBRUSHOBJ *pebo,
         pdc->dclevel.ppal);
 }
 
+/* The brush that fills the outline of a wide line: the hatch or the pattern the pen was made with, else its colour */
+VOID
+NTAPI
+EBRUSHOBJ_vInitPenFromDC(EBRUSHOBJ *pebo,
+    PBRUSH pbrPen, PDC pdc)
+{
+    EBRUSHOBJ_vInitFromDC(pebo, pbrPen, pdc);
+
+    if ((pbrPen->iBrushStyle == BS_HATCHED) && (pbrPen->iHatch < HS_DDI_MAX))
+    {
+        pebo->flattrs = (pbrPen->flAttrs & ~BR_IS_SOLID) | BR_IS_HATCH;
+        pebo->BrushObject.iSolidColor = 0xFFFFFFFF;
+        pebo->crCurrentText = pbrPen->BrushAttr.lbColor;
+    }
+    else if ((pbrPen->iBrushStyle == BS_PATTERN) && (pbrPen->hbmPattern != NULL))
+    {
+        pebo->flattrs = (pbrPen->flAttrs & ~BR_IS_SOLID) | BR_IS_BITMAP;
+        pebo->BrushObject.iSolidColor = 0xFFFFFFFF;
+    }
+}
+
 VOID
 FASTCALL
 EBRUSHOBJ_vSetSolidRGBColor(EBRUSHOBJ *pebo, COLORREF crColor)
@@ -428,7 +449,7 @@ EBRUSHOBJ_bRealizeBrush(EBRUSHOBJ *pebo, BOOL bCallDriver)
     }
 
     /* Check if this is a hatch brush */
-    if (pbr->flAttrs & BR_IS_HATCH)
+    if (pebo->flattrs & BR_IS_HATCH)
     {
         /* Get the hatch brush pattern from the PDEV */
         hbmPattern = (HBITMAP)ppdev->ahsurf[pbr->iHatch];
@@ -441,8 +462,13 @@ EBRUSHOBJ_bRealizeBrush(EBRUSHOBJ *pebo, BOOL bCallDriver)
         iHatch = -1;
     }
 
+    /* The bitmap belongs to the process, which can have deleted it by its handle */
     psurfPattern = SURFACE_ShareLockSurface(hbmPattern);
-    ASSERT(psurfPattern);
+    if (psurfPattern == NULL)
+    {
+        ERR("The pattern bitmap %p is gone\n", hbmPattern);
+        return FALSE;
+    }
     ASSERT(psurfPattern->ppal);
 
     /* DIB brushes with DIB_PAL_COLORS usage need a new palette. A pattern of more than 8 bpp has
