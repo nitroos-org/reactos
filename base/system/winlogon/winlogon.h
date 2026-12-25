@@ -420,9 +420,20 @@ GetSetupType(VOID);
 BOOL
 RunSetup(VOID);
 
-/* shutdown.h */
+/* shutdown.c */
+
+/* To the SAS window: do what InitiateSystemShutdown(Ex) asked for. It says nothing itself, see TakeSystemShutdown */
+#define WLX_WM_SYSTEM_SHUTDOWN  (WLX_WM_SAS + 1)
+
 BOOL
 IsSystemShutdownPending(VOID);
+
+BOOL
+TakeSystemShutdown(
+    _Out_ PUINT Flags);
+
+VOID
+SystemShutdownEnded(VOID);
 
 DWORD
 TerminateSystemShutdown(VOID);

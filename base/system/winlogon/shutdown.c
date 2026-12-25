@@ -33,6 +33,7 @@ typedef struct _SYS_SHUTDOWN_PARAMS
     WINDOWPLACEMENT wpPos;
 
     BOOLEAN bShuttingDown;
+    LONG lHandedOver;       /* The SAS window is to do it */
     BOOLEAN bRebootAfterShutdown;
     BOOLEAN bForceAppsClosed;
     DWORD dwReason;
@@ -44,6 +45,11 @@ SYS_SHUTDOWN_PARAMS g_ShutdownParams;
 
 /* FUNCTIONS *****************************************************************/
 
+/*
+ * Hands the shutdown to the thread of the SAS window, as win32k does with the request
+ * of a program: the user is asked there when a program refuses. SystemShutdownEnded
+ * follows when the system is not shut down.
+ */
 static
 BOOL
 DoSystemShutdown(
@@ -55,11 +61,12 @@ DoSystemShutdown(
     if (!pShutdownParams->bShuttingDown)
         return TRUE;
 
-    Success = ExitWindowsEx((pShutdownParams->bRebootAfterShutdown ? EWX_REBOOT : EWX_SHUTDOWN) |
-                            (pShutdownParams->bForceAppsClosed ? EWX_FORCE : 0),
-                             pShutdownParams->dwReason);
+    InterlockedExchange(&pShutdownParams->lHandedOver, TRUE);
+    Success = PostMessageW(WLSession->SASWindow, WLX_WM_SYSTEM_SHUTDOWN, 0, 0);
     if (!Success)
     {
+        InterlockedExchange(&pShutdownParams->lHandedOver, FALSE);
+
         /* Something went wrong, cancel shutdown */
         pShutdownParams->bShuttingDown = FALSE;
     }
@@ -328,6 +335,31 @@ BOOL
 IsSystemShutdownPending(VOID)
 {
     return *(volatile BOOLEAN*)&g_ShutdownParams.bShuttingDown != FALSE;
+}
+
+/*
+ * For the SAS window: the EWX_* flags of the shutdown that was handed to it. FALSE when there is none.
+ * What was asked for is only kept here: any program can send a message, and set flags in a request of its own.
+ */
+BOOL
+TakeSystemShutdown(
+    _Out_ PUINT Flags)
+{
+    *Flags = 0;
+    if (!InterlockedExchange(&g_ShutdownParams.lHandedOver, FALSE) || !g_ShutdownParams.bShuttingDown)
+        return FALSE;
+
+    *Flags = EWX_SHUTDOWN |
+             (g_ShutdownParams.bRebootAfterShutdown ? EWX_REBOOT : 0) |
+             (g_ShutdownParams.bForceAppsClosed ? EWX_FORCE : 0);
+    return TRUE;
+}
+
+/* A program refused, and the user did not want to go on without it: the next request can come */
+VOID
+SystemShutdownEnded(VOID)
+{
+    g_ShutdownParams.bShuttingDown = FALSE;
 }
 
 DWORD

@@ -2335,6 +2335,18 @@ SASWindowProc(
             DispatchSAS(Session, (DWORD)wParam);
             return TRUE;
         }
+        case WLX_WM_SYSTEM_SHUTDOWN:
+        {
+            UINT Flags;
+
+            if (TakeSystemShutdown(&Flags))
+            {
+                /* As for a program that calls ExitWindowsEx */
+                SASWindowProc(hwndDlg, WM_LOGONNOTIFY, LN_LOGOFF, Flags);
+                SystemShutdownEnded();
+            }
+            return TRUE;
+        }
     }
 
     return DefWindowProc(hwndDlg, uMsg, wParam, lParam);
