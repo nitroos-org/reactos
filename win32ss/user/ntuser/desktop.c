@@ -1661,9 +1661,11 @@ IntResolveDesktop(
              * WinSta0 keeps out (a restricted token whose user, logon SID and
              * groups are deny-only) does not get a non-interactive window station
              * of its own instead: as on Windows, its connection to USER fails.
-             * A process that only its restricting SIDs keep out still gets one
-             * (on Windows the DACL of WinSta0 lets such tokens in through an
-             * entry for RESTRICTED, which this DACL does not have).
+             * A process that only its restricting SIDs keep out still gets one.
+             * A restricted token that lists RESTRICTED or the logon SID is let in
+             * by the DACL of WinSta0 (winlogon gives RESTRICTED the logon SID's
+             * entries, as Windows does); one whose restricting SIDs WinSta0 does
+             * not name falls back to the window station of its LUID here.
              */
             if (bWinStaDenied && InputWindowStation &&
                 RtlEqualLuid(&ProcessLuid, &InputWindowStation->luidUser) &&

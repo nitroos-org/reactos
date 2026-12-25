@@ -923,10 +923,10 @@ AllowWinstaAccessToUser(
     BOOL Success = FALSE;
     SECURITY_DESCRIPTOR AbsoluteSd;
     PSECURITY_DESCRIPTOR RelativeSd = NULL;
-    PSID WinlogonSid = NULL, AdminsSid = NULL;
+    PSID WinlogonSid = NULL, AdminsSid = NULL, RestrictedSid = NULL;
     SECURITY_INFORMATION SecurityInformation;
     DWORD DaclSize;
-    PACL Dacl;
+    PACL Dacl = NULL;
 
     /* Create the Winlogon SID */
     if (!AllocateAndInitializeSid(&NtAuthority,
@@ -937,6 +937,17 @@ AllowWinstaAccessToUser(
     {
         ERR("AllowWinstaAccessToUser(): Failed to create the Winlogon SID (error code %lu)\n", GetLastError());
         return FALSE;
+    }
+
+    /* Create the RESTRICTED SID */
+    if (!AllocateAndInitializeSid(&NtAuthority,
+                                  1,
+                                  SECURITY_RESTRICTED_CODE_RID,
+                                  0, 0, 0, 0, 0, 0, 0,
+                                  &RestrictedSid))
+    {
+        ERR("AllowWinstaAccessToUser(): Failed to create the RESTRICTED SID (error code %lu)\n", GetLastError());
+        goto Quit;
     }
 
     /* Create the admins SID */
@@ -960,6 +971,7 @@ AllowWinstaAccessToUser(
      * powers. The access goes to the logon SID, not to INTERACTIVE:
      * every interactive logon of any account has that one, and a
      * program of another account would reach the windows of this user.
+     * RESTRICTED gets the logon user's two entries as well (see below).
      */
     DaclSize = sizeof(ACL) +
                sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(WinlogonSid) +
@@ -967,7 +979,9 @@ AllowWinstaAccessToUser(
                sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(AdminsSid) +
                sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(AdminsSid) +
                sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(LogonSid) +
-               sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(LogonSid);
+               sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(LogonSid) +
+               sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(RestrictedSid) +
+               sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(RestrictedSid);
 
     /* The entries of the application packages */
     DaclSize += PACKAGE_ACES_SIZE(4);
@@ -1055,6 +1069,32 @@ AllowWinstaAccessToUser(
         goto Quit;
     }
 
+    /*
+     * RESTRICTED gets the same two entries as the logon user, as on Windows. RESTRICTED is never a group of a token
+     * here, it only appears in the restricting SIDs of a restricted token, so these entries act only in the restricting
+     * pass of the access check: a restricted token that lists RESTRICTED gets on WinSta0 what its normal SIDs already
+     * allow it, and nothing more. Without them such a token cannot use WinSta0 at all.
+     */
+    if (!AddAccessAllowedAceEx(Dacl,
+                               ACL_REVISION,
+                               NO_PROPAGATE_INHERIT_ACE,
+                               WINSTA_ALL,
+                               RestrictedSid))
+    {
+        ERR("AllowWinstaAccessToUser(): Failed to set ACE for RESTRICTED (error code %lu)\n", GetLastError());
+        goto Quit;
+    }
+
+    if (!AddAccessAllowedAceEx(Dacl,
+                               ACL_REVISION,
+                               INHERIT_ONLY_ACE | OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                               GENERIC_ACCESS,
+                               RestrictedSid))
+    {
+        ERR("AllowWinstaAccessToUser(): Failed to set ACE for RESTRICTED (error code %lu)\n", GetLastError());
+        goto Quit;
+    }
+
     /* The entries of ALL APPLICATION PACKAGES and ALL RESTRICTED APPLICATION PACKAGES */
     if (!AddPackageAces(Dacl, TRUE))
         goto Quit;
@@ -1102,6 +1142,11 @@ Quit:
         FreeSid(AdminsSid);
     }
 
+    if (RestrictedSid != NULL)
+    {
+        FreeSid(RestrictedSid);
+    }
+
     if (Dacl != NULL)
     {
         RtlFreeHeap(RtlGetProcessHeap(), 0, Dacl);
@@ -1141,10 +1186,10 @@ AllowDesktopAccessToUser(
     BOOL Success = FALSE;
     SECURITY_DESCRIPTOR AbsoluteSd;
     PSECURITY_DESCRIPTOR RelativeSd = NULL;
-    PSID WinlogonSid = NULL, AdminsSid = NULL;
+    PSID WinlogonSid = NULL, AdminsSid = NULL, RestrictedSid = NULL;
     SECURITY_INFORMATION SecurityInformation;
     DWORD DaclSize;
-    PACL Dacl;
+    PACL Dacl = NULL;
 
     /* Create the Winlogon SID */
     if (!AllocateAndInitializeSid(&NtAuthority,
@@ -1155,6 +1200,17 @@ AllowDesktopAccessToUser(
     {
         ERR("AllowDesktopAccessToUser(): Failed to create the Winlogon SID (error code %lu)\n", GetLastError());
         return FALSE;
+    }
+
+    /* Create the RESTRICTED SID */
+    if (!AllocateAndInitializeSid(&NtAuthority,
+                                  1,
+                                  SECURITY_RESTRICTED_CODE_RID,
+                                  0, 0, 0, 0, 0, 0, 0,
+                                  &RestrictedSid))
+    {
+        ERR("AllowDesktopAccessToUser(): Failed to create the RESTRICTED SID (error code %lu)\n", GetLastError());
+        goto Quit;
     }
 
     /* Create the admins SID */
@@ -1175,12 +1231,14 @@ AllowDesktopAccessToUser(
      * gives full desktop access to Winlogon, the second one gives
      * generic limited desktop access to admins. The last one gives
      * full power to the logon user (by its logon SID, see
-     * AllowWinstaAccessToUser).
+     * AllowWinstaAccessToUser). RESTRICTED gets the logon user's
+     * entry as well (see below).
      */
     DaclSize = sizeof(ACL) +
                sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(WinlogonSid) +
                sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(AdminsSid) +
-               sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(LogonSid);
+               sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(LogonSid) +
+               sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(RestrictedSid);
 
     /* The entries of the application packages */
     DaclSize += PACKAGE_ACES_SIZE(2);
@@ -1235,6 +1293,21 @@ AllowDesktopAccessToUser(
         goto Quit;
     }
 
+    /*
+     * RESTRICTED gets the same entry as the logon user, as on Windows. It acts only in the restricting pass of the
+     * access check (see AllowWinstaAccessToUser): a restricted token that lists RESTRICTED gets on the desktop what its
+     * normal SIDs already allow it, and nothing more.
+     */
+    if (!AddAccessAllowedAceEx(Dacl,
+                               ACL_REVISION,
+                               0,
+                               DESKTOP_ALL,
+                               RestrictedSid))
+    {
+        ERR("AllowDesktopAccessToUser(): Failed to set ACE for RESTRICTED (error code %lu)\n", GetLastError());
+        goto Quit;
+    }
+
     /* The entries of ALL APPLICATION PACKAGES and ALL RESTRICTED APPLICATION PACKAGES */
     if (!AddPackageAces(Dacl, FALSE))
         goto Quit;
@@ -1280,6 +1353,11 @@ Quit:
     if (AdminsSid != NULL)
     {
         FreeSid(AdminsSid);
+    }
+
+    if (RestrictedSid != NULL)
+    {
+        FreeSid(RestrictedSid);
     }
 
     if (Dacl != NULL)
