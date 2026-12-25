@@ -82,6 +82,7 @@ list(APPEND SOURCE
     ConsoleCtrlEventRace.c
     ConsoleCtrlHandler.c
     ConsoleAltEnter.c
+    ConsoleWindowLeader.c
     ConsoleDisplayMode.c
     ConsoleKeyShortcuts.c
     ConsoleQuickEdit.c
