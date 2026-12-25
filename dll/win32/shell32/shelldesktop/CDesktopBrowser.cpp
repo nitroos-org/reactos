@@ -27,6 +27,15 @@
 #endif
 
 #include <dbt.h>
+#include <winioctl.h>
+
+#define TIMER_MEDIA_POLL 1
+#define MEDIA_POLL_INTERVAL 2000
+#define MEDIA_POLL_MAX_FAILS 5
+#define MEDIA_POLL_BACKOFF 30000
+#define WM_MEDIA_POLL_DONE (WM_APP + 0x4D)
+
+struct MEDIAPOLL; // what a worker thread reads of the CD drives, shared with the desktop window
 
 WINE_DEFAULT_DEBUG_CHANNEL(desktop);
 
@@ -58,6 +67,20 @@ private:
     CComPtr<IOleWindow>        m_ChangeNotifyServer;
     HWND                       m_hwndChangeNotifyServer;
     DWORD m_dwDrives;
+    DWORD m_dwCdDrives;      // the CD drives seen by the last poll
+    DWORD m_dwCdMedia;       // those of them with a medium in them
+    DWORD m_dwCdVirtual;     // those of them that are mounted disc images: no medium comes or goes, they are not polled
+    DWORD m_dwCdNew;         // those of them that were not looked at yet: the first look only records what is there
+    DWORD m_dwPollDrives;    // the drive letters at the last poll
+    DWORD m_dwPollGen;       // counts the changes of the drive letters: a read of an older set is not used
+    BOOL m_bPollTimer;       // the poll timer runs: there is a CD drive that is not a disc image
+    BYTE m_abCdFail[26];     // the failures in a row of each drive (answers other than "no medium")
+    DWORD m_adwCdRetry[26];  // the tick count before which a drive that failed MEDIA_POLL_MAX_FAILS times is not asked again
+    DWORD m_adwCdSerial[26]; // the volume serial number of that medium
+    MEDIAPOLL *m_pMediaPoll; // the read of the drives that a worker thread is doing; at most one
+
+    void _PollMedia();
+    void _AbandonMediaPoll();
 
     LRESULT _NotifyTray(UINT uMsg, WPARAM wParam, LPARAM lParam);
     HRESULT _Resize();
@@ -105,6 +128,9 @@ public:
     LRESULT OnSetFocus(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnGetChangeNotifyServer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnDeviceChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnTimer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnMediaPollDone(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnShowOptionsDlg(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSaveState(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
 
@@ -121,6 +147,9 @@ BEGIN_MSG_MAP(CBaseBar)
     MESSAGE_HANDLER(WM_SETFOCUS, OnSetFocus)
     MESSAGE_HANDLER(WM_DESKTOP_GET_CNOTIFY_SERVER, OnGetChangeNotifyServer)
     MESSAGE_HANDLER(WM_DEVICECHANGE, OnDeviceChange)
+    MESSAGE_HANDLER(WM_TIMER, OnTimer)
+    MESSAGE_HANDLER(WM_MEDIA_POLL_DONE, OnMediaPollDone)
+    MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
     MESSAGE_HANDLER(WM_PROGMAN_OPENSHELLSETTINGS, OnShowOptionsDlg)
     MESSAGE_HANDLER(WM_PROGMAN_SAVESTATE, OnSaveState)
 END_MSG_MAP()
@@ -137,13 +166,26 @@ CDesktopBrowser::CDesktopBrowser():
     m_hAccel(NULL),
     m_hWndShellView(NULL),
     m_hwndChangeNotifyServer(NULL),
-    m_dwDrives(::GetLogicalDrives())
+    m_dwDrives(::GetLogicalDrives()),
+    m_dwCdDrives(0),
+    m_dwCdMedia(0),
+    m_dwCdVirtual(0),
+    m_dwCdNew(0),
+    m_dwPollDrives(0),
+    m_dwPollGen(0),
+    m_bPollTimer(FALSE),
+    m_pMediaPoll(NULL)
 {
+    ZeroMemory(m_abCdFail, sizeof(m_abCdFail));
+    ZeroMemory(m_adwCdRetry, sizeof(m_adwCdRetry));
+    ZeroMemory(m_adwCdSerial, sizeof(m_adwCdSerial));
     SetTopBrowser();
 }
 
 CDesktopBrowser::~CDesktopBrowser()
 {
+    _AbandonMediaPoll();
+
     if (m_ShellView.p != NULL && m_hWndShellView != NULL)
     {
         m_ShellView->DestroyViewWindow();
@@ -238,6 +280,9 @@ HRESULT CDesktopBrowser::Initialize(IShellDesktopTray *ShellDesk)
     hRet = psfDesktop->CreateViewObject(m_hWnd, IID_PPV_ARG(IShellView, &m_ShellView));
     if (FAILED_UNEXPECTEDLY(hRet))
         return hRet;
+
+    // The shell learns of a medium put into a CD drive by looking: nothing tells it
+    _PollMedia();
 
     m_Tray->RegisterDesktopWindow(m_hWnd);
     if (FAILED_UNEXPECTEDLY(hRet))
@@ -497,6 +542,356 @@ LRESULT CDesktopBrowser::OnGetChangeNotifyServer(UINT uMsg, WPARAM wParam, LPARA
     return (LRESULT)m_hwndChangeNotifyServer;
 }
 
+// The key that the menu of a CD drive reads (CDrivesFolder.cpp): a value per drive letter, the volume serial number of the
+// medium that arrived. It lives as long as the logon session.
+#define AUTORUN_ARRIVAL_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AutoRunArrival"
+
+static void SHELL_SetAutoRunArrival(WCHAR chDrive, DWORD dwSerial, BOOL bSet)
+{
+    WCHAR szValue[2] = { (WCHAR)(chDrive & ~32), UNICODE_NULL };
+    HKEY hKey;
+
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, AUTORUN_ARRIVAL_KEY, 0, NULL, REG_OPTION_VOLATILE, KEY_SET_VALUE,
+                        NULL, &hKey, NULL) != ERROR_SUCCESS)
+        return;
+    if (bSet)
+        RegSetValueExW(hKey, szValue, 0, REG_DWORD, (const BYTE *)&dwSerial, sizeof(dwSerial));
+    else
+        RegDeleteValueW(hKey, szValue);
+    RegCloseKey(hKey);
+}
+
+enum MEDIA_STATE { MEDIA_NONE, MEDIA_PRESENT, MEDIA_UNKNOWN };
+
+// The medium of a CD drive: there, not there ("no medium" is the only failure that says so), or not to be told (any other
+// failure). Fills in the volume serial number of a medium that is there (0 when the volume cannot be read).
+static MEDIA_STATE _GetMediaState(PCWSTR pszRoot, PDWORD pdwSerial)
+{
+    WCHAR szDevice[] = { L'\\', L'\\', L'.', L'\\', pszRoot[0], L':', UNICODE_NULL };
+    DWORD cbRet, dwError = ERROR_SUCCESS;
+
+    *pdwSerial = 0;
+    HANDLE hDevice = CreateFileW(szDevice, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 NULL, OPEN_EXISTING, 0, NULL);
+    if (hDevice == INVALID_HANDLE_VALUE)
+        return MEDIA_UNKNOWN;
+    if (!DeviceIoControl(hDevice, IOCTL_STORAGE_CHECK_VERIFY2, NULL, 0, NULL, 0, &cbRet, NULL))
+    {
+        dwError = GetLastError();
+        if (dwError == ERROR_INVALID_FUNCTION)
+        {
+            dwError = ERROR_SUCCESS;
+            if (!DeviceIoControl(hDevice, IOCTL_STORAGE_CHECK_VERIFY, NULL, 0, NULL, 0, &cbRet, NULL))
+                dwError = GetLastError();
+        }
+    }
+    CloseHandle(hDevice);
+    if (dwError == ERROR_SUCCESS)
+    {
+        if (!GetVolumeInformationW(pszRoot, NULL, 0, pdwSerial, NULL, NULL, NULL, 0))
+            *pdwSerial = 0;
+        return MEDIA_PRESENT;
+    }
+    if (dwError == ERROR_NOT_READY || dwError == ERROR_NO_MEDIA_IN_DRIVE)
+        return MEDIA_NONE;
+    return MEDIA_UNKNOWN;
+}
+
+// A drive of the virtual CD-ROM driver answers a request for the path of its image; the drive of a disc reader does not.
+// *pbKnown is FALSE when the drive could not be asked.
+static BOOL _IsImageDrive(PCWSTR pszRoot, PBOOL pbKnown)
+{
+    WCHAR szDevice[] = { L'\\', L'\\', L'.', L'\\', pszRoot[0], L':', UNICODE_NULL };
+    BOOL bImage = FALSE;
+    DWORD cbRet;
+    BYTE bBuf;
+
+    *pbKnown = FALSE;
+    HANDLE hDevice = CreateFileW(szDevice, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 NULL, OPEN_EXISTING, 0, NULL);
+    if (hDevice == INVALID_HANDLE_VALUE)
+        return FALSE;
+    *pbKnown = TRUE;
+    // IOCTL_VCDROM_GET_IMAGE_PATH; with an output buffer that is too small only this driver says so
+    if (!DeviceIoControl(hDevice, CTL_CODE(2, 0xCC4, METHOD_BUFFERED, FILE_ANY_ACCESS), NULL, 0, &bBuf, 1, &cbRet, NULL))
+        bImage = (GetLastError() == ERROR_INSUFFICIENT_BUFFER);
+    CloseHandle(hDevice);
+    return bImage;
+}
+
+// What a worker thread reads of the CD drives. The desktop window and the worker each hold a reference; the worker never
+// touches the window object, it only posts to hWnd, and the window sets hWnd to NULL (under cs) when it lets go.
+struct MEDIAPOLL
+{
+    LONG cRef;
+    CRITICAL_SECTION cs;
+    HWND hWnd;
+    DWORD dwGen;               // the letter set that the read was started for
+    DWORD dwDrives;            // the drives to read
+    DWORD dwNew;               // those of them that were not looked at yet
+    DWORD dwDone;              // out: the drives that were read
+    DWORD dwImage;             // out: those that are mounted disc images
+    DWORD dwFail;              // out: those that could not be told
+    DWORD dwPresent;           // out: those with a medium in them
+    DWORD adwSerial[26];       // out: the volume serial numbers
+};
+
+static void _ReleaseMediaPoll(MEDIAPOLL *pPoll)
+{
+    if (InterlockedDecrement(&pPoll->cRef) == 0)
+    {
+        DeleteCriticalSection(&pPoll->cs);
+        LocalFree(pPoll);
+    }
+}
+
+// The device and file system calls of the poll are made here, never on the desktop thread
+static DWORD WINAPI _MediaPollWorker(PVOID pParam)
+{
+    MEDIAPOLL *pPoll = (MEDIAPOLL *)pParam;
+    DWORD dwDone = 0, dwImage = 0, dwFail = 0, dwPresent = 0, adwSerial[26] = { 0 };
+
+    for (INT iDrive = 0; iDrive <= 'Z' - 'A'; ++iDrive)
+    {
+        WCHAR szPath[MAX_PATH];
+        DWORD dwBit = (1 << iDrive);
+
+        if (!(pPoll->dwDrives & dwBit))
+            continue;
+        PathBuildRootW(szPath, iDrive);
+        dwDone |= dwBit;
+        if (pPoll->dwNew & dwBit)
+        {
+            // A drive that appeared (a mounted disc image is one) is announced as a drive, not as a medium
+            BOOL bKnown;
+            if (_IsImageDrive(szPath, &bKnown))
+            {
+                dwImage |= dwBit;
+                continue;
+            }
+            if (!bKnown)
+            {
+                dwFail |= dwBit;
+                continue;
+            }
+        }
+        switch (_GetMediaState(szPath, &adwSerial[iDrive]))
+        {
+            case MEDIA_PRESENT:
+                dwPresent |= dwBit;
+                break;
+            case MEDIA_UNKNOWN:
+                dwFail |= dwBit;
+                break;
+            default:
+                break;
+        }
+    }
+
+    EnterCriticalSection(&pPoll->cs);
+    pPoll->dwDone = dwDone;
+    pPoll->dwImage = dwImage;
+    pPoll->dwFail = dwFail;
+    pPoll->dwPresent = dwPresent;
+    CopyMemory(pPoll->adwSerial, adwSerial, sizeof(adwSerial));
+    if (pPoll->hWnd)
+        PostMessageW(pPoll->hWnd, WM_MEDIA_POLL_DONE, 0, 0);
+    LeaveCriticalSection(&pPoll->cs);
+    _ReleaseMediaPoll(pPoll);
+    return 0;
+}
+
+// The window lets go of a read that is under way: the worker finishes it and frees it, nobody is told
+void CDesktopBrowser::_AbandonMediaPoll()
+{
+    MEDIAPOLL *pPoll = m_pMediaPoll;
+    if (!pPoll)
+        return;
+    m_pMediaPoll = NULL;
+    EnterCriticalSection(&pPoll->cs);
+    pPoll->hWnd = NULL;
+    LeaveCriticalSection(&pPoll->cs);
+    _ReleaseMediaPoll(pPoll);
+}
+
+// Tell the shell that a medium came into a CD drive or went out of it. The drives are read by a worker thread (one read at
+// a time); the result comes back as WM_MEDIA_POLL_DONE.
+void CDesktopBrowser::_PollMedia()
+{
+    DWORD dwDrives = ::GetLogicalDrives();
+    DWORD dwChanged = dwDrives ^ m_dwPollDrives; // the letters that came or went since the last look
+    m_dwPollDrives = dwDrives;
+
+    if (dwChanged)
+    {
+        ++m_dwPollGen; // a read that is under way was for the old set
+        for (INT iDrive = 0; iDrive <= 'Z' - 'A'; ++iDrive)
+        {
+            WCHAR szPath[MAX_PATH];
+            DWORD dwBit = (1 << iDrive);
+
+            if (!(dwChanged & dwBit))
+                continue;
+            // What a letter is, is looked at when the letter comes
+            m_dwCdDrives &= ~dwBit;
+            m_dwCdMedia &= ~dwBit;
+            m_dwCdVirtual &= ~dwBit;
+            m_dwCdNew &= ~dwBit;
+            m_abCdFail[iDrive] = 0;
+            m_adwCdRetry[iDrive] = 0;
+            PathBuildRootW(szPath, iDrive);
+            if (!(dwDrives & dwBit) || ::GetDriveTypeW(szPath) != DRIVE_CDROM)
+                continue;
+            m_dwCdDrives |= dwBit;
+            m_dwCdNew |= dwBit;
+        }
+    }
+
+    if (!m_pMediaPoll)
+    {
+        DWORD dwWork = 0, dwNow = GetTickCount();
+        for (INT iDrive = 0; iDrive <= 'Z' - 'A'; ++iDrive)
+        {
+            DWORD dwBit = (1 << iDrive);
+            if (!(m_dwCdDrives & dwBit) || (m_dwCdVirtual & dwBit))
+                continue;
+            // A drive that keeps failing is asked once in a while
+            if (m_abCdFail[iDrive] >= MEDIA_POLL_MAX_FAILS && (LONG)(dwNow - m_adwCdRetry[iDrive]) < 0)
+                continue;
+            dwWork |= dwBit;
+        }
+
+        MEDIAPOLL *pPoll = dwWork ? (MEDIAPOLL *)LocalAlloc(LMEM_ZEROINIT, sizeof(MEDIAPOLL)) : NULL;
+        if (pPoll)
+        {
+            InitializeCriticalSection(&pPoll->cs);
+            pPoll->cRef = 2; // the window and the worker
+            pPoll->hWnd = m_hWnd;
+            pPoll->dwGen = m_dwPollGen;
+            pPoll->dwDrives = dwWork;
+            pPoll->dwNew = m_dwCdNew & dwWork;
+            if (QueueUserWorkItem(_MediaPollWorker, pPoll, WT_EXECUTELONGFUNCTION))
+            {
+                m_pMediaPoll = pPoll;
+            }
+            else
+            {
+                _ReleaseMediaPoll(pPoll);
+                _ReleaseMediaPoll(pPoll);
+            }
+        }
+    }
+
+    // Only a CD drive that is a disc reader needs looking at; with none there is no timer
+    BOOL bNeedTimer = ((m_dwCdDrives & ~m_dwCdVirtual) != 0);
+    if (bNeedTimer && !m_bPollTimer)
+        m_bPollTimer = (SetTimer(TIMER_MEDIA_POLL, MEDIA_POLL_INTERVAL) != 0);
+    else if (!bNeedTimer && m_bPollTimer)
+    {
+        KillTimer(TIMER_MEDIA_POLL);
+        m_bPollTimer = FALSE;
+    }
+}
+
+LRESULT CDesktopBrowser::OnMediaPollDone(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+{
+    MEDIAPOLL *pPoll = m_pMediaPoll;
+    if (!pPoll)
+        return 0;
+    m_pMediaPoll = NULL;
+
+    DWORD dwGen, dwDone, dwImage, dwFail, dwPresent, adwSerial[26];
+    EnterCriticalSection(&pPoll->cs);
+    dwGen = pPoll->dwGen;
+    dwDone = pPoll->dwDone;
+    dwImage = pPoll->dwImage;
+    dwFail = pPoll->dwFail;
+    dwPresent = pPoll->dwPresent;
+    CopyMemory(adwSerial, pPoll->adwSerial, sizeof(adwSerial));
+    pPoll->hWnd = NULL;
+    LeaveCriticalSection(&pPoll->cs);
+    _ReleaseMediaPoll(pPoll);
+
+    if (dwGen != m_dwPollGen)
+        return 0; // read for another set of letters: the next tick reads again
+
+    for (INT iDrive = 0; iDrive <= 'Z' - 'A'; ++iDrive)
+    {
+        WCHAR szPath[MAX_PATH];
+        DWORD dwBit = (1 << iDrive), dwSerial = adwSerial[iDrive];
+
+        if (!(dwDone & dwBit) || !(m_dwCdDrives & dwBit) || (m_dwCdVirtual & dwBit))
+            continue;
+        PathBuildRootW(szPath, iDrive);
+
+        if (dwImage & dwBit)
+        {
+            m_dwCdVirtual |= dwBit;
+            m_dwCdNew &= ~dwBit;
+            continue;
+        }
+        if (dwFail & dwBit)
+        {
+            // Not "no medium": nothing is told, and a drive that keeps failing is asked once in 30 seconds
+            if (m_abCdFail[iDrive] < MEDIA_POLL_MAX_FAILS)
+                ++m_abCdFail[iDrive];
+            if (m_abCdFail[iDrive] >= MEDIA_POLL_MAX_FAILS)
+                m_adwCdRetry[iDrive] = GetTickCount() + MEDIA_POLL_BACKOFF;
+            continue;
+        }
+        m_abCdFail[iDrive] = 0;
+        MEDIA_STATE State = (dwPresent & dwBit) ? MEDIA_PRESENT : MEDIA_NONE;
+
+        BOOL bWasPresent = !!(m_dwCdMedia & dwBit);
+        if (m_dwCdNew & dwBit)
+        {
+            // The first look only records what is there
+            m_dwCdNew &= ~dwBit;
+        }
+        else if (State == MEDIA_PRESENT &&
+                 (!bWasPresent || (dwSerial && m_adwCdSerial[iDrive] && dwSerial != m_adwCdSerial[iDrive])))
+        {
+            // The commands of its autorun.inf are for a medium that comes in now
+            SHELL_SetAutoRunArrival(szPath[0], dwSerial, TRUE);
+            SHChangeNotify(SHCNE_MEDIAINSERTED, SHCNF_PATHW, szPath, NULL);
+        }
+        else if (State == MEDIA_NONE && bWasPresent)
+        {
+            SHELL_SetAutoRunArrival(szPath[0], 0, FALSE);
+            SHChangeNotify(SHCNE_MEDIAREMOVED, SHCNF_PATHW, szPath, NULL);
+        }
+
+        if (State == MEDIA_PRESENT)
+        {
+            m_dwCdMedia |= dwBit;
+            if (dwSerial || !bWasPresent)
+                m_adwCdSerial[iDrive] = dwSerial;
+        }
+        else
+        {
+            m_dwCdMedia &= ~dwBit;
+            m_adwCdSerial[iDrive] = 0;
+        }
+    }
+    return 0;
+}
+
+LRESULT CDesktopBrowser::OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+{
+    _AbandonMediaPoll();
+    bHandled = FALSE;
+    return 0;
+}
+
+LRESULT CDesktopBrowser::OnTimer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+{
+    if (wParam == TIMER_MEDIA_POLL)
+        _PollMedia();
+    else
+        bHandled = FALSE;
+    return 0;
+}
+
 // Detect DBT_DEVICEARRIVAL and DBT_DEVICEREMOVECOMPLETE
 LRESULT CDesktopBrowser::OnDeviceChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
 {
@@ -521,6 +916,10 @@ LRESULT CDesktopBrowser::OnDeviceChange(UINT uMsg, WPARAM wParam, LPARAM lParam,
     }
 
     m_dwDrives = dwDrives;
+    // A drive that failed gets looked at again
+    ZeroMemory(m_abCdFail, sizeof(m_abCdFail));
+    ZeroMemory(m_adwCdRetry, sizeof(m_adwCdRetry));
+    _PollMedia();     // a CD drive that came needs looking at (and its timer), one that went does not
     return 0;
 }
 
