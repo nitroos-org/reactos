@@ -319,12 +319,6 @@ USBSTOR_QueueAddIrp(
     IN PIRP Irp);
 
 VOID
-NTAPI
-USBSTOR_CancelIo(
-    IN  PDEVICE_OBJECT DeviceObject,
-    IN  PIRP Irp);
-
-VOID
 USBSTOR_QueueInitialize(
     PFDO_DEVICE_EXTENSION FDODeviceExtension);
 
