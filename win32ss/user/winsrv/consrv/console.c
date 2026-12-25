@@ -819,6 +819,7 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
     Console->InsertMode = ConsoleInfo->InsertMode;
     Console->QuickEdit  = ConsoleInfo->QuickEdit;
     Console->ExtendedFlags = FALSE;
+    Console->AutoPosition = TRUE;
     ConsoleInfoEx = ConCfgGetStateInfoEx(ConsoleInfo, ConsoleInfo->cbSize);
     Console->CtrlKeyShortcutsDisabled = ConsoleInfoEx ? !!ConsoleInfoEx->CtrlKeyShortcutsDisabled : FALSE;
     Console->LineSelection = ConsoleInfoEx ? !!ConsoleInfoEx->LineSelection : TRUE;
@@ -2179,13 +2180,14 @@ CON_API(SrvGetConsoleMode,
          */
         if (INPUT_BUFFER == Object->Type)
         {
-            if (Console->InsertMode || Console->QuickEdit || Console->ExtendedFlags)
+            if (Console->InsertMode || Console->QuickEdit || Console->AutoPosition || Console->ExtendedFlags)
             {
                 /* Windows also adds ENABLE_EXTENDED_FLAGS, even if it's not documented on MSDN */
                 *ConsoleMode |= ENABLE_EXTENDED_FLAGS;
 
                 if (Console->InsertMode) *ConsoleMode |= ENABLE_INSERT_MODE;
                 if (Console->QuickEdit ) *ConsoleMode |= ENABLE_QUICK_EDIT_MODE;
+                if (Console->AutoPosition) *ConsoleMode |= ENABLE_AUTO_POSITION;
             }
         }
     }
@@ -2203,8 +2205,8 @@ CON_API(SrvSetConsoleMode,
         CONSOLE_GETSETCONSOLEMODE, ConsoleModeRequest)
 {
 #define CONSOLE_VALID_CONTROL_MODES ( ENABLE_EXTENDED_FLAGS | \
-                                      ENABLE_INSERT_MODE    | ENABLE_QUICK_EDIT_MODE )
-// NOTE: Vista+ ENABLE_AUTO_POSITION is also a control mode.
+                                      ENABLE_INSERT_MODE    | ENABLE_QUICK_EDIT_MODE | \
+                                      ENABLE_AUTO_POSITION )
 
     NTSTATUS Status;
     PCONSOLE_IO_OBJECT Object;
@@ -2238,18 +2240,28 @@ CON_API(SrvSetConsoleMode,
 
             if (ConsoleMode & CONSOLE_VALID_CONTROL_MODES)
             {
-                /*
-                 * If we use control mode flags without ENABLE_EXTENDED_FLAGS,
-                 * then consider the flags invalid.
-                 */
-                if ((ConsoleMode & ENABLE_EXTENDED_FLAGS) == 0)
+                if (ConsoleMode & ENABLE_EXTENDED_FLAGS)
                 {
+                    Console->InsertMode = !!(ConsoleMode & ENABLE_INSERT_MODE);
+                    Console->QuickEdit  = !!(ConsoleMode & ENABLE_QUICK_EDIT_MODE);
+                    Console->AutoPosition = !!(ConsoleMode & ENABLE_AUTO_POSITION);
+                    Console->ExtendedFlags = TRUE;
+                }
+                else if (ConsoleMode & (ENABLE_INSERT_MODE | ENABLE_QUICK_EDIT_MODE))
+                {
+                    /* Insert mode and QuickEdit without ENABLE_EXTENDED_FLAGS are invalid */
                     Status = STATUS_INVALID_PARAMETER;
                 }
                 else
                 {
-                    Console->InsertMode = !!(ConsoleMode & ENABLE_INSERT_MODE);
-                    Console->QuickEdit  = !!(ConsoleMode & ENABLE_QUICK_EDIT_MODE);
+                    /*
+                     * ENABLE_AUTO_POSITION alone is accepted: it is kept, insert
+                     * mode and QuickEdit go off, and GetConsoleMode reports it
+                     * with ENABLE_EXTENDED_FLAGS.
+                     */
+                    Console->InsertMode = FALSE;
+                    Console->QuickEdit  = FALSE;
+                    Console->AutoPosition = TRUE;
                     Console->ExtendedFlags = TRUE;
                 }
             }
@@ -2264,6 +2276,7 @@ CON_API(SrvSetConsoleMode,
                  */
                 Console->InsertMode = FALSE;
                 Console->QuickEdit  = FALSE;
+                Console->AutoPosition = FALSE;
                 Console->ExtendedFlags = FALSE;
             }
         }
