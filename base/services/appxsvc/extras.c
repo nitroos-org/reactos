@@ -39,7 +39,7 @@ static const GUID fw_clsid_rule    = { 0x2C5BC43E, 0x3369, 0x4C33, { 0xAB, 0x0C,
 static const GUID fw_iid_policy2   = { 0x98325047, 0xC671, 0x4174, { 0x8D, 0x81, 0xDE, 0xFC, 0xD3, 0xF0, 0x31, 0x86 } };
 static const GUID fw_iid_rule      = { 0xAF230D27, 0xBABA, 0x4E42, { 0xAC, 0xED, 0xF5, 0x24, 0xF2, 0x2C, 0xFC, 0xE2 } };
 
-#define SERVICE_STOP_WAIT_MS    10000      /* a bounded wait; the wiring's watchdog must cover appx_pkg_remove_files */
+#define SERVICE_STOP_WAIT_MS    10000      /* a bounded wait, for the stop and again for the end of the deletion; the wiring's watchdog must cover appx_pkg_remove_files */
 #define MAX_PATH_UNITS          520
 
 /* ---- the record ---- */
@@ -464,7 +464,7 @@ static DWORD remove_services_in(const struct appx_env *env, WCHAR *multi)
         SC_HANDLE s;
         QUERY_SERVICE_CONFIGW *cfg;
         SERVICE_STATUS st;
-        BOOL ours;
+        BOOL ours, leaving = FALSE;
 
         if (!split_service(p, &name, &flags, &path)) continue;
         s = OpenServiceW(scm, name, SERVICE_QUERY_CONFIG | SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE);
@@ -490,14 +490,20 @@ static DWORD remove_services_in(const struct appx_env *env, WCHAR *multi)
                     Sleep(250);
                 }
             }
+            leaving = QueryServiceStatus(s, &st) && st.dwCurrentState == SERVICE_STOPPED && st.dwWin32ExitCode != ERROR_SERVICE_NEVER_STARTED;
             if (!DeleteService(s))
             {
                 DWORD e = GetLastError();
 
-                if (e != ERROR_SERVICE_MARKED_FOR_DELETE) result = e;
+                if (e != ERROR_SERVICE_MARKED_FOR_DELETE) { result = e; leaving = FALSE; }
             }
         }
         CloseServiceHandle(s);
+        /* The service manager may still hold a service that it already shows as stopped; until it lets go, the service is only marked and
+         * still there under its name. Who makes the services again must not take that one for made. A service in its first start is shown
+         * as stopped too, with the exit code of one that never ran: it is not waited for, its start can take long, and nothing here holds
+         * the next operation for it. */
+        for (waited = 0; leaving && services_key_exists(name) && waited < SERVICE_STOP_WAIT_MS; waited += 50) Sleep(50);
     }
     CloseServiceHandle(scm);
     HeapFree(GetProcessHeap(), 0, multi);
