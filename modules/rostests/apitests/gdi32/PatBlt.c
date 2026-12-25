@@ -12,6 +12,60 @@ HBITMAP ghbmpTarget;
 PULONG gpulTargetBits;
 HDC hdcTarget;
 
+/* Measured on Windows 10 (build 19045): with the null brush the operations that use no brush draw, the others do nothing,
+   and all of them succeed */
+static void Test_NullBrush(void)
+{
+    static const struct { DWORD rop; COLORREF black, white; } tests[] =
+    {
+        /* What becomes of a black and of a white pixel */
+        { WHITENESS, RGB(255, 255, 255), RGB(255, 255, 255) },
+        { BLACKNESS, RGB(0, 0, 0), RGB(0, 0, 0) },
+        { DSTINVERT, RGB(255, 255, 255), RGB(0, 0, 0) },
+        { PATCOPY, RGB(0, 0, 0), RGB(255, 255, 255) },
+        { PATINVERT, RGB(0, 0, 0), RGB(255, 255, 255) },
+        { 0x00AA0029, RGB(0, 0, 0), RGB(255, 255, 255) },
+    };
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), 64, -48, 1, 32, BI_RGB } };
+    HDC hdc = CreateCompatibleDC(NULL);
+    unsigned int i, mono;
+    void *bits;
+
+    for (mono = 0; mono < 2; mono++)
+    {
+        HBITMAP hbm = mono ? CreateBitmap(64, 48, 1, 1, NULL) : CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+        HGDIOBJ hbmOld = SelectObject(hdc, hbm);
+
+        ok(hbm != NULL, "No bitmap\n");
+        for (i = 0; i < _countof(tests); i++)
+        {
+            int x, y, wrong = 0;
+
+            SelectObject(hdc, GetStockObject(WHITE_BRUSH));
+            PatBlt(hdc, 0, 0, 64, 48, WHITENESS);
+            PatBlt(hdc, 10, 10, 20, 20, BLACKNESS);
+            SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            ok(PatBlt(hdc, 5, 4, 45, 36, tests[i].rop), "Operation 0x%08lx failed\n", tests[i].rop);
+            for (y = 0; y < 48; y++)
+            {
+                for (x = 0; x < 64; x++)
+                {
+                    BOOL black = x >= 10 && x < 30 && y >= 10 && y < 30, in = x >= 5 && x < 50 && y >= 4 && y < 40;
+
+                    if (GetPixel(hdc, x, y) != (!in ? RGB(255, 255, 255) : black ? tests[i].black : tests[i].white))
+                        wrong++;
+                }
+            }
+            ok(wrong == 0, "%s, operation 0x%08lx: %d wrong pixels\n", mono ? "monochrome bitmap" : "32 bpp",
+               tests[i].rop, wrong);
+        }
+        SelectObject(hdc, GetStockObject(WHITE_BRUSH));
+        SelectObject(hdc, hbmOld);
+        DeleteObject(hbm);
+    }
+    DeleteDC(hdc);
+}
+
 void Test_PatBlt_Params()
 {
     BOOL ret;
@@ -196,4 +250,6 @@ START_TEST(PatBlt)
     Test_PatBlt_Params();
 
     Test_BrushOrigin();
+
+    Test_NullBrush();
 }
