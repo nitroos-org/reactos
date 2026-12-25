@@ -396,33 +396,52 @@ ConSrvRemapInheritedHandle(IN PCONSOLE_PROCESS_DATA ProcessData,
 }
 
 /*
- * A standard handle that the process was started with explicitly (STARTF_USESTDHANDLES)
- * and that names a console handle of its parent which the kernel did not give it, because
- * it is not in the handle list: the process keeps the parent's value, and the value names
- * nothing in the process (measured on Windows 10, for the input, the output and the error
- * handle alike). The entry that inheriting renumbered for it is closed, so that nothing
- * the process can name reaches the console object through it.
+ * Standard handles that the process was started with explicitly (STARTF_USESTDHANDLES)
+ * and that name console handles of its parent which the kernel did not give it, because
+ * they are not in the handle list: the process keeps those values, and they name nothing
+ * in the process (measured on Windows 10, for the input, the output and the error handle
+ * alike). The entries that inheriting renumbered for them are closed: the entry that
+ * holds a kept value as its parent value, and any renumbered entry whose new value is a
+ * kept value, so that a kept value names no console object in the process.
+ * The console is locked first, then the handle table, as every other close does.
  */
 VOID
-ConSrvDiscardRenumberedHandle(IN PCONSOLE_PROCESS_DATA ProcessData,
-                              IN HANDLE Handle)
+ConSrvDiscardRenumberedHandles(IN PCONSOLE_PROCESS_DATA ProcessData,
+                               IN HANDLE InputHandle,
+                               IN HANDLE OutputHandle,
+                               IN HANDLE ErrorHandle)
 {
-    ULONG i;
+    PCONSRV_CONSOLE Console;
+    HANDLE Kept[3];
+    ULONG i, j;
 
-    if (!IsConsoleHandle(Handle))
+    Kept[0] = InputHandle;
+    Kept[1] = OutputHandle;
+    Kept[2] = ErrorHandle;
+
+    if (!NT_SUCCESS(ConSrvGetConsole(ProcessData, &Console, TRUE)))
         return;
 
     RtlEnterCriticalSection(&ProcessData->HandleTableLock);
-    for (i = 0; i < ProcessData->HandleTableSize; i++)
+    for (j = 0; j < RTL_NUMBER_OF(Kept); j++)
     {
-        if (ProcessData->HandleTable[i].Object != NULL &&
-            ProcessData->HandleTable[i].InheritedValue == Handle)
+        if (!IsConsoleHandle(Kept[j]))
+            continue;
+
+        for (i = 0; i < ProcessData->HandleTableSize; i++)
         {
-            ConSrvCloseHandle(ProcessData, &ProcessData->HandleTable[i]);
-            break;
+            PCONSOLE_IO_HANDLE Entry = &ProcessData->HandleTable[i];
+
+            if (Entry->Object != NULL && Entry->InheritedValue != NULL &&
+                (Entry->InheritedValue == Kept[j] || Entry->Value == Kept[j]))
+            {
+                ConSrvCloseHandle(ProcessData, Entry);
+            }
         }
     }
     RtlLeaveCriticalSection(&ProcessData->HandleTableLock);
+
+    ConSrvReleaseConsole(Console, TRUE);
 }
 
 VOID
