@@ -351,9 +351,9 @@ USBSTOR_StartIo(
     Request = IoStack->Parameters.Scsi.Srb;
     ASSERT(PDODeviceExtension->Common.IsFDO == FALSE);
 
-    if (ResetInProgress)
+    if (ResetInProgress || FDODeviceExtension->DeviceGone)
     {
-        // hard reset is in progress
+        // hard reset is in progress, or the device left the bus
         Request->SrbStatus = SRB_STATUS_NO_DEVICE;
         Request->DataTransferLength = 0;
         Irp->IoStatus.Information = 0;

@@ -290,6 +290,8 @@ USBSTOR_FdoHandlePnp(
         case IRP_MN_SURPRISE_REMOVAL:
         {
             DPRINT("IRP_MN_SURPRISE_REMOVAL %p\n", DeviceObject);
+            // the device is gone: every request from now on fails at once (USBSTOR_StartIo)
+            DeviceExtension->DeviceGone = TRUE;
             Irp->IoStatus.Status = STATUS_SUCCESS;
 
             // forward irp to next device object

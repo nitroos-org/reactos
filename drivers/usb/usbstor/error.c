@@ -103,7 +103,8 @@ USBSTOR_ResetDeviceWorkItemRoutine(
 
     FDODeviceExtension = FdoDevice->DeviceExtension;
 
-    for (ix = 0; ix < 3; ++ix)
+    // a device that left the bus is not reset: every request fails at once (USBSTOR_StartIo)
+    for (ix = 0; ix < 3 && !FDODeviceExtension->DeviceGone; ++ix)
     {
         // first perform a mass storage reset step 1 in 5.3.4 USB Mass Storage Bulk Only Specification
         Status = USBSTOR_ResetDevice(FDODeviceExtension->LowerDeviceObject, FDODeviceExtension);
@@ -128,6 +129,37 @@ USBSTOR_ResetDeviceWorkItemRoutine(
     KeReleaseSpinLock(&FDODeviceExtension->CommonLock, OldIrql);
 
     USBSTOR_QueueNextRequest(FdoDevice);
+}
+
+/*
+ * A transfer of the active request failed, and the request ends in a reset recovery. When USBPORT
+ * reports the device gone, for this transfer or an earlier one, the request fails as one for a
+ * device that does not exist, which the class driver does not retry; otherwise as a bus reset,
+ * which it retries.
+ */
+VOID
+USBSTOR_SetResetRecoveryStatus(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension,
+    IN PIRP Irp,
+    IN PSCSI_REQUEST_BLOCK Request)
+{
+    if (Irp->IoStatus.Status == STATUS_DEVICE_NOT_CONNECTED ||
+        USBD_STATUS(FDODeviceExtension->CurrentIrpContext.Urb.UrbHeader.Status) == USBD_STATUS(USBD_STATUS_DEVICE_GONE))
+    {
+        FDODeviceExtension->DeviceGone = TRUE;
+    }
+
+    Irp->IoStatus.Information = 0;
+    if (FDODeviceExtension->DeviceGone)
+    {
+        Irp->IoStatus.Status = STATUS_DEVICE_DOES_NOT_EXIST;
+        Request->SrbStatus = SRB_STATUS_NO_DEVICE;
+    }
+    else
+    {
+        Irp->IoStatus.Status = STATUS_IO_DEVICE_ERROR;
+        Request->SrbStatus = SRB_STATUS_BUS_RESET;
+    }
 }
 
 VOID
