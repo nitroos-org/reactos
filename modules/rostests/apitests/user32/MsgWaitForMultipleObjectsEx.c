@@ -139,6 +139,13 @@ static DWORD WINAPI SendAfterDelay(LPVOID arg)
     return 0;
 }
 
+static DWORD WINAPI PostAfterDelay(LPVOID arg)
+{
+    Sleep(100);
+    PostMessageW((HWND)arg, WM_TEST, 0, 0);
+    return 0;
+}
+
 static void Test_SeenInputIsNotNew(void)
 {
     HANDLE never, thread;
@@ -181,6 +188,23 @@ static void Test_SeenInputIsNotNew(void)
     PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
     ok(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0, "the sender did not finish\n");
     CloseHandle(thread);
+
+    /* New input that the wake mask does not ask for does not end a wait */
+    DrainQueue();
+    ok(PostMessageW(hwnd, WM_TEST, 0, 0), "PostMessage failed %lu\n", GetLastError());
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 100, QS_SENDMESSAGE, 0);
+    ok(result == WAIT_TIMEOUT, "wait for sent messages with a posted one queued returned 0x%lx\n", result);
+
+    DrainQueue();
+    thread = CreateThread(NULL, 0, PostAfterDelay, hwnd, 0, NULL);
+    ok(thread != NULL, "CreateThread failed %lu\n", GetLastError());
+    start = GetTickCount();
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 500, QS_SENDMESSAGE, 0);
+    ok(result == WAIT_TIMEOUT, "wait for sent messages ended for a posted one, 0x%lx\n", result);
+    ok(GetTickCount() - start >= 400, "it returned after %lu ms\n", GetTickCount() - start);
+    ok(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0, "the poster did not finish\n");
+    CloseHandle(thread);
+    DrainQueue();
 
     CloseHandle(never);
     DestroyWindow(hwnd);
