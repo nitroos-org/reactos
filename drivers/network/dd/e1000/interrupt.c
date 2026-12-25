@@ -92,7 +92,7 @@ MiniportHandleInterrupt(
         for (;;)
         {
             CurrRxDesc = (RxDescTail + 1) % NUM_RECEIVE_DESCRIPTORS;
-            BufferOffset = CurrRxDesc * Adapter->ReceiveBufferEntrySize;
+            BufferOffset = (CurrRxDesc % Adapter->ReceiveBuffersPerBlock) * Adapter->ReceiveBufferEntrySize;
             ReceiveDescriptor = Adapter->ReceiveDescriptors + CurrRxDesc;
 
             /* Check if the hardware have released this descriptor (DD - Descriptor Done) */
@@ -123,7 +123,8 @@ MiniportHandleInterrupt(
                 ReceiveDescriptor->Length <= Adapter->ReceiveBufferEntrySize &&
                 ReceiveDescriptor->Address != 0)
             {
-                EthHeader = (PETH_HEADER)(Adapter->ReceiveBuffer + BufferOffset);
+                EthHeader = (PETH_HEADER)(Adapter->ReceiveBlock[CurrRxDesc / Adapter->ReceiveBuffersPerBlock].Va +
+                                          BufferOffset);
 
                 NdisMEthIndicateReceive(Adapter->AdapterHandle,
                                         NULL,
