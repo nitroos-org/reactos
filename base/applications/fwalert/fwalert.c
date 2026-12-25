@@ -7,8 +7,9 @@
  *   fwalert.exe /prompt PRESELECT "C:\path\to\app.exe"
  *
  * PRESELECT is the profile bitmask (1 domain, 2 private, 4 public) of the checkboxes that start checked.
- * The result is the process exit code: 0 = Cancel (or the dialog was closed), otherwise
- * FWALERT_ALLOW | mask of the checked profiles. The dialog changes nothing itself: it runs as the user and has
+ * The result is the process exit code: FWALERT_BLOCK = Cancel (or the dialog was closed), FWALERT_ALLOW | mask of
+ * the checked profiles = Allow access. Any other exit code (0 when the dialog cannot be shown) is no answer, and
+ * mpssvc writes no rule for it. The dialog changes nothing itself: it runs as the user and has
  * no right to the rule store. mpssvc, which started it and holds the program path it was started for,
  * validates the answer and writes the rule.
  */
@@ -23,7 +24,10 @@
 
 #include "resource.h"
 
-#define FWALERT_ALLOW  0x100
+/* the same values as in mpssvc: the marker is no status, error code or STILL_ACTIVE a process can end with otherwise */
+#define FWALERT_MARKER 0x2F7A0000
+#define FWALERT_ALLOW  (FWALERT_MARKER | 0x100)
+#define FWALERT_BLOCK  (FWALERT_MARKER | 0x200)
 
 static WCHAR g_Path[MAX_PATH];
 static WCHAR g_Name[MAX_PATH];
@@ -152,7 +156,7 @@ static INT_PTR CALLBACK AlertProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lPa
                     EndDialog(hDlg, FWALERT_ALLOW | Checked(hDlg));
                     return TRUE;
                 case IDCANCEL:
-                    EndDialog(hDlg, 0);
+                    EndDialog(hDlg, FWALERT_BLOCK);
                     return TRUE;
             }
             break;
