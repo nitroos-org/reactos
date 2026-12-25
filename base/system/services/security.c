@@ -16,15 +16,9 @@
 #define NDEBUG
 #include <debug.h>
 
-static PSID pLocalSystemSid = NULL;
-static PSID pWorldSid = NULL;
-
-static PACL pPipeDacl = NULL;
-
 /* Self-relative descriptors, process heap */
 static PSECURITY_DESCRIPTOR pDefaultSD = NULL;
 PSECURITY_DESCRIPTOR pScmManagerSD = NULL;
-PSECURITY_DESCRIPTOR pPipeSD = NULL;
 
 /* Guards pScmManagerSD: SetServiceObjectSecurity on a manager handle replaces it */
 static CRITICAL_SECTION ScmManagerSdLock;
@@ -131,106 +125,98 @@ ScmSddlToSD(
 }
 
 
-static
+/*
+ * The descriptor of the control pipe of one service process: SYSTEM (the service controller, and the services that
+ * run as LocalSystem) owns it and has full access, the logon session of the token hToken may connect. A token without
+ * a logon SID is admitted by its user. hToken NULL: the process runs with the token of the service controller, SYSTEM
+ * only. The logon SID is one of the restricting SIDs of a write restricted service, so it may connect too.
+ * The caller frees the descriptor (process heap).
+ */
 DWORD
-ScmCreateSids(VOID)
+ScmCreateControlPipeSD(
+    _In_opt_ HANDLE hToken,
+    _Out_ PSECURITY_DESCRIPTOR *ppSecurityDescriptor)
 {
-    SID_IDENTIFIER_AUTHORITY WorldAuthority = {SECURITY_WORLD_SID_AUTHORITY};
     SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    ULONG SystemSidBuffer[SECURITY_MAX_SID_SIZE / sizeof(ULONG)];
+    PSID pSystemSid = (PSID)SystemSidBuffer, pClientSid = NULL;
+    PTOKEN_GROUPS pGroups = NULL;
+    PTOKEN_USER pUser = NULL;
+    PSECURITY_DESCRIPTOR pSD = NULL;
+    PACCESS_ALLOWED_ACE pSystemAce;
+    PACL pDacl;
+    DWORD dwSize, dwError = ERROR_SUCCESS, i;
 
-    pWorldSid = RtlAllocateHeap(RtlGetProcessHeap(), 0, RtlLengthRequiredSid(1));
-    if (pWorldSid == NULL)
-        return ERROR_OUTOFMEMORY;
-    RtlInitializeSid(pWorldSid, &WorldAuthority, 1);
-    *RtlSubAuthoritySid(pWorldSid, 0) = SECURITY_WORLD_RID;
+    *ppSecurityDescriptor = NULL;
 
-    pLocalSystemSid = RtlAllocateHeap(RtlGetProcessHeap(), 0, RtlLengthRequiredSid(1));
-    if (pLocalSystemSid == NULL)
-        return ERROR_OUTOFMEMORY;
-    RtlInitializeSid(pLocalSystemSid, &NtAuthority, 1);
-    *RtlSubAuthoritySid(pLocalSystemSid, 0) = SECURITY_LOCAL_SYSTEM_RID;
+    RtlInitializeSid(pSystemSid, &NtAuthority, 1);
+    *RtlSubAuthoritySid(pSystemSid, 0) = SECURITY_LOCAL_SYSTEM_RID;
 
-    return ERROR_SUCCESS;
-}
+    if (hToken != NULL)
+    {
+        pGroups = ScmQueryTokenAlloc(hToken, TokenGroups);
+        if (pGroups == NULL)
+        {
+            dwError = ERROR_NOT_ENOUGH_MEMORY;
+            goto done;
+        }
+        for (i = 0; i < pGroups->GroupCount; i++)
+        {
+            if ((pGroups->Groups[i].Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID)
+            {
+                pClientSid = pGroups->Groups[i].Sid;
+                break;
+            }
+        }
+        if (pClientSid == NULL)
+        {
+            pUser = ScmQueryTokenAlloc(hToken, TokenUser);
+            if (pUser == NULL)
+            {
+                dwError = ERROR_NOT_ENOUGH_MEMORY;
+                goto done;
+            }
+            pClientSid = pUser->User.Sid;
+        }
+    }
 
+    dwSize = SECURITY_DESCRIPTOR_MIN_LENGTH + sizeof(ACL) +
+             FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) + RtlLengthSid(pSystemSid);
+    if (pClientSid != NULL)
+        dwSize += FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) + RtlLengthSid(pClientSid);
+    pSD = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, dwSize);
+    if (pSD == NULL)
+    {
+        dwError = ERROR_NOT_ENOUGH_MEMORY;
+        goto done;
+    }
+    pDacl = (PACL)((PBYTE)pSD + SECURITY_DESCRIPTOR_MIN_LENGTH);
+    if (!InitializeSecurityDescriptor(pSD, SECURITY_DESCRIPTOR_REVISION) ||
+        !InitializeAcl(pDacl, dwSize - SECURITY_DESCRIPTOR_MIN_LENGTH, ACL_REVISION) ||
+        !AddAccessAllowedAce(pDacl, ACL_REVISION, GENERIC_ALL, pSystemSid) ||
+        (pClientSid != NULL &&
+         !AddAccessAllowedAce(pDacl, ACL_REVISION, GENERIC_READ | GENERIC_WRITE, pClientSid)) ||
+        !SetSecurityDescriptorDacl(pSD, TRUE, pDacl, FALSE) ||
+        /* owner and group: the SYSTEM SID of the first entry, it lies in the block that is returned */
+        !GetAce(pDacl, 0, (PVOID*)&pSystemAce) ||
+        !SetSecurityDescriptorOwner(pSD, &pSystemAce->SidStart, FALSE) ||
+        !SetSecurityDescriptorGroup(pSD, &pSystemAce->SidStart, FALSE))
+    {
+        dwError = GetLastError();
+        goto done;
+    }
 
-static
-VOID
-ScmFreeSids(VOID)
-{
-    if (pWorldSid != NULL)
-        RtlFreeHeap(RtlGetProcessHeap(), 0, pWorldSid);
+    *ppSecurityDescriptor = pSD;
+    pSD = NULL;
 
-    if (pLocalSystemSid != NULL)
-        RtlFreeHeap(RtlGetProcessHeap(), 0, pLocalSystemSid);
-}
-
-
-static
-DWORD
-ScmCreatePipeSD(VOID)
-{
-    ULONG ulLength;
-    NTSTATUS Status;
-
-    /* The control pipes: everybody may connect */
-    ulLength = sizeof(ACL) + (sizeof(ACE) + RtlLengthSid(pWorldSid));
-
-    pPipeDacl = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, ulLength);
-    if (pPipeDacl == NULL)
-        return ERROR_OUTOFMEMORY;
-
-    RtlCreateAcl(pPipeDacl, ulLength, ACL_REVISION);
-
-    RtlAddAccessAllowedAce(pPipeDacl,
-                           ACL_REVISION,
-                           GENERIC_ALL,
-                           pWorldSid);
-
-    /* Create the absolute security descriptor */
-    pPipeSD = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(SECURITY_DESCRIPTOR));
-    if (pPipeSD == NULL)
-        return ERROR_OUTOFMEMORY;
-
-    DPRINT("pPipeSD %p\n", pPipeSD);
-
-    Status = RtlCreateSecurityDescriptor(pPipeSD,
-                                         SECURITY_DESCRIPTOR_REVISION);
-    if (!NT_SUCCESS(Status))
-        return RtlNtStatusToDosError(Status);
-
-    Status = RtlSetOwnerSecurityDescriptor(pPipeSD,
-                                           pLocalSystemSid,
-                                           FALSE);
-    if (!NT_SUCCESS(Status))
-        return RtlNtStatusToDosError(Status);
-
-    Status = RtlSetGroupSecurityDescriptor(pPipeSD,
-                                           pLocalSystemSid,
-                                           FALSE);
-    if (!NT_SUCCESS(Status))
-        return RtlNtStatusToDosError(Status);
-
-    Status = RtlSetDaclSecurityDescriptor(pPipeSD,
-                                          TRUE,
-                                          pPipeDacl,
-                                          FALSE);
-    if (!NT_SUCCESS(Status))
-        return RtlNtStatusToDosError(Status);
-
-    return ERROR_SUCCESS;
-}
-
-
-static
-VOID
-ScmFreePipeSD(VOID)
-{
-    if (pPipeSD != NULL)
-        RtlFreeHeap(RtlGetProcessHeap(), 0, pPipeSD);
-
-    if (pPipeDacl != NULL)
-        RtlFreeHeap(RtlGetProcessHeap(), 0, pPipeDacl);
+done:
+    if (pSD != NULL)
+        HeapFree(GetProcessHeap(), 0, pSD);
+    if (pUser != NULL)
+        HeapFree(GetProcessHeap(), 0, pUser);
+    if (pGroups != NULL)
+        HeapFree(GetProcessHeap(), 0, pGroups);
+    return dwError;
 }
 
 
@@ -403,10 +389,6 @@ ScmInitializeSecurity(VOID)
 
     InitializeCriticalSection(&ScmManagerSdLock);
 
-    dwError = ScmCreateSids();
-    if (dwError != ERROR_SUCCESS)
-        return dwError;
-
     dwError = ScmSddlToSD(ScmDefaultServiceSddl, &pDefaultSD);
     if (dwError != ERROR_SUCCESS)
         return dwError;
@@ -424,10 +406,6 @@ ScmInitializeSecurity(VOID)
         RegCloseKey(hKey);
     }
 
-    dwError = ScmCreatePipeSD();
-    if (dwError != ERROR_SUCCESS)
-        return dwError;
-
     return ERROR_SUCCESS;
 }
 
@@ -435,15 +413,11 @@ ScmInitializeSecurity(VOID)
 VOID
 ScmShutdownSecurity(VOID)
 {
-    ScmFreePipeSD();
-
     if (pScmManagerSD != NULL)
         RtlFreeHeap(RtlGetProcessHeap(), 0, pScmManagerSD);
 
     if (pDefaultSD != NULL)
         RtlFreeHeap(RtlGetProcessHeap(), 0, pDefaultSD);
-
-    ScmFreeSids();
 }
 
 /* EOF */

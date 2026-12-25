@@ -74,6 +74,18 @@ ScmCreateNewControlPipe(
     DWORD dwError;
     DWORD dwAttempt = 0;
 
+    /* The pipe admits the token its process will run with (as in ScmStartUserModeService) */
+    dwError = ScmCreateControlPipeSD((pServiceImage->hProcessToken != NULL) ? pServiceImage->hProcessToken :
+                                                                               pServiceImage->hToken,
+                                     &SecurityAttributes.lpSecurityDescriptor);
+    if (dwError != ERROR_SUCCESS)
+    {
+        DPRINT1("ScmCreateControlPipeSD() failed (Error %lu)\n", dwError);
+        return dwError;
+    }
+    SecurityAttributes.nLength = sizeof(SecurityAttributes);
+    SecurityAttributes.bInheritHandle = FALSE;
+
 retry:
     /* Get the service number */
     if (bSecurityServiceProcess == FALSE)
@@ -91,7 +103,7 @@ retry:
         if (dwError != ERROR_SUCCESS)
         {
             DPRINT1("RegCreateKeyEx() failed with error %lu\n", dwError);
-            return dwError;
+            goto done;
         }
 
         if (dwKeyDisposition == REG_OPENED_EXISTING_KEY)
@@ -107,7 +119,7 @@ retry:
             {
                 RegCloseKey(hServiceCurrentKey);
                 DPRINT1("RegQueryValueEx() failed with error %lu\n", dwError);
-                return dwError;
+                goto done;
             }
 
             dwServiceCurrent++;
@@ -125,7 +137,7 @@ retry:
         if (dwError != ERROR_SUCCESS)
         {
             DPRINT1("RegSetValueExW() failed (Error %lu)\n", dwError);
-            return dwError;
+            goto done;
         }
     }
     else
@@ -138,10 +150,6 @@ retry:
                      L"\\\\.\\pipe\\net\\NtControlPipe%lu", dwServiceCurrent);
 
     DPRINT("PipeName: %S\n", szControlPipeName);
-
-    SecurityAttributes.nLength = sizeof(SecurityAttributes);
-    SecurityAttributes.lpSecurityDescriptor = pPipeSD;
-    SecurityAttributes.bInheritHandle = FALSE;
 
     /*
      * The pipe must be ours: FILE_FLAG_FIRST_PIPE_INSTANCE fails when somebody else created a pipe of that
@@ -169,10 +177,14 @@ retry:
         }
 
         DPRINT1("Failed to create control pipe (Error %lu)\n", dwError);
-        return dwError;
+        goto done;
     }
 
-    return ERROR_SUCCESS;
+    dwError = ERROR_SUCCESS;
+
+done:
+    HeapFree(GetProcessHeap(), 0, SecurityAttributes.lpSecurityDescriptor);
+    return dwError;
 }
 
 
@@ -836,7 +848,6 @@ ScmInitWriteRestrictedSid(
 }
 
 /* Reads one class of token information into a heap block the caller frees */
-static
 PVOID
 ScmQueryTokenAlloc(
     _In_ HANDLE hToken,
@@ -3922,8 +3933,8 @@ ScmControlService(
  * Who connected to the control pipe: the process the service controller started for the image (the process id it
  * recorded, the one of every service of a shared process), and nobody else: not a child or helper process of the
  * service, not another process of its account or logon session (as on Windows). The process id comes from the pipe,
- * not from what the client writes. Anybody else - any process may open the pipe - is refused before the service
- * controller sends it anything.
+ * not from what the client writes. Anybody else the pipe admits - another process of its logon, or of SYSTEM - is
+ * refused before the service controller sends it anything.
  * The one image the service controller does not start is the security service (lsass, started by winlogon): until its
  * process id is recorded, the first connect is accepted from a process in the logon session of the service account
  * (SYSTEM), and the caller records its pid; from then on it is the same process rule.

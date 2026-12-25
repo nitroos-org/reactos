@@ -135,7 +135,6 @@ extern BOOL ScmInitialize;
 extern BOOL ScmShutdown;
 extern BOOL ScmLiveSetup;
 extern BOOL ScmSetupInProgress;
-extern PSECURITY_DESCRIPTOR pPipeSD;
 
 
 /* FUNCTIONS ***************************************************************/
@@ -236,6 +235,9 @@ VOID ScmServiceStoppedWithError(PSERVICE Service, PSERVICE_IMAGE Image, PLIST_EN
 VOID ScmFlushFailureLog(PLIST_ENTRY pQueue);
 
 VOID ScmRemoveServiceImage(PSERVICE_IMAGE pServiceImage);
+
+/* One class of token information in a block of the process heap, NULL if it cannot be read */
+PVOID ScmQueryTokenAlloc(_In_ HANDLE hToken, _In_ TOKEN_INFORMATION_CLASS InformationClass);
 
 /* A control is sent through the control pipe of the service's image with the database lock released. The
    image is taken first (lock held, shared or exclusive) and given back after the send; a removal in between
@@ -354,6 +356,7 @@ ScmReadFailureActions(HKEY hServiceKey,
 
 DWORD ScmInitializeSecurity(VOID);
 VOID ScmShutdownSecurity(VOID);
+DWORD ScmCreateControlPipeSD(_In_opt_ HANDLE hToken, _Out_ PSECURITY_DESCRIPTOR *ppSecurityDescriptor);
 
 /* The descriptor of the service control manager: read and replaced with the lock */
 extern PSECURITY_DESCRIPTOR pScmManagerSD;
