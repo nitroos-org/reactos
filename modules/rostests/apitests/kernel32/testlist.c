@@ -91,6 +91,7 @@ extern void func_ConsoleCtrlEventRace(void);
 extern void func_ConsoleCtrlHandler(void);
 extern void func_ConsoleAltEnter(void);
 extern void func_ConsoleDisplayMode(void);
+extern void func_ConsoleFont(void);
 extern void func_ConsoleKeyShortcuts(void);
 extern void func_ConsoleQuickEdit(void);
 extern void func_ConsoleReadInitialChars(void);
@@ -497,6 +498,7 @@ const struct test winetest_testlist[] =
     { "ConsoleCtrlHandler",          func_ConsoleCtrlHandler },
     { "ConsoleAltEnter",             func_ConsoleAltEnter },
     { "ConsoleDisplayMode",          func_ConsoleDisplayMode },
+    { "ConsoleFont",                 func_ConsoleFont },
     { "ConsoleKeyShortcuts",         func_ConsoleKeyShortcuts },
     { "ConsoleReflow",               func_ConsoleReflow },
     { "ConsoleResize",               func_ConsoleResize },

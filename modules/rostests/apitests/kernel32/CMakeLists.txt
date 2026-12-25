@@ -83,6 +83,7 @@ list(APPEND SOURCE
     ConsoleCtrlHandler.c
     ConsoleAltEnter.c
     ConsoleDisplayMode.c
+    ConsoleFont.c
     ConsoleKeyShortcuts.c
     ConsoleQuickEdit.c
     ConsoleReadInitialChars.c
