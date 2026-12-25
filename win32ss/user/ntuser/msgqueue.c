@@ -520,6 +520,7 @@ co_MsqMsgWait(PMSGWAITINFO pUserInfo)
     UINT WakeMask;
     BOOLEAN HasTimeout, WaitForInput;
     NTSTATUS Status;
+    LONGLONG Timeout = 0, Deadline = 0;
 
     if (pti == NULL || pti->MessageQueue == NULL || pti->pcti == NULL)
         return STATUS_INVALID_PARAMETER;
@@ -531,6 +532,8 @@ co_MsqMsgWait(PMSGWAITINFO pUserInfo)
         WakeMask = LOWORD(pUserInfo->dwWakeMask);
         Flags = pUserInfo->dwFlags;
         HasTimeout = (pUserInfo->bTimeout != FALSE);
+        if (HasTimeout)
+            Timeout = pUserInfo->Timeout.QuadPart;
         /* The queue event follows the caller's handles; a count that leaves no room fails in the wait */
         if (Count < MSGWAIT_MAX_OBJECTS)
             pUserInfo->Handles[Count] = pti->hEventQueueClient;
@@ -564,17 +567,52 @@ co_MsqMsgWait(PMSGWAITINFO pUserInfo)
         pti->pcti->fsWakeMask = WakeMask;
     }
 
-    UserLeaveCo();
-    do
+    /* A negative timeout is relative: a wait that is taken up again gets what is left of it */
+    if (Timeout < 0)
+        Deadline = KeQueryInterruptTime() - Timeout;
+
+    for (;;)
     {
-        Status = NtWaitForMultipleObjects(Count + 1,
-                                          (PHANDLE)pUserInfo->Handles,
-                                          (Flags & MWMO_WAITALL) ? WaitAll : WaitAny,
-                                          (Flags & MWMO_ALERTABLE) != 0,
-                                          HasTimeout ? &pUserInfo->Timeout : NULL);
+        UserLeaveCo();
+        do
+        {
+            Status = NtWaitForMultipleObjects(Count + 1,
+                                              (PHANDLE)pUserInfo->Handles,
+                                              (Flags & MWMO_WAITALL) ? WaitAll : WaitAny,
+                                              (Flags & MWMO_ALERTABLE) != 0,
+                                              HasTimeout ? &pUserInfo->Timeout : NULL);
+        }
+        while (Status == STATUS_ALERTED && (Flags & MWMO_ALERTABLE));
+        UserEnterCo();
+
+        /* The queue event is signalled for input of every kind. Input that the wake mask does not ask for does
+           not end the wait; a sent message that awaits this thread still does, and so does a wait for all. */
+        if (!WaitForInput || (Flags & MWMO_WAITALL) || Status != STATUS_WAIT_0 + Count ||
+            (pti->pcti->fsChangeBits & WakeMask) ||
+            !(pti->pcti->fsChangeBits & (QS_ALLINPUT | QS_ALLPOSTMESSAGE)) ||
+            !IsListEmpty(&pti->SentMessagesListHead))
+        {
+            break;
+        }
+
+        if (Timeout < 0)
+        {
+            LONGLONG Left = Deadline - (LONGLONG)KeQueryInterruptTime();
+
+            _SEH2_TRY
+            {
+                pUserInfo->Timeout.QuadPart = Left > 0 ? -Left : 0;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            if (!NT_SUCCESS(Status))
+                break;
+        }
     }
-    while (Status == STATUS_ALERTED && (Flags & MWMO_ALERTABLE));
-    UserEnterCo();
 
     if (WaitForInput)
     {
