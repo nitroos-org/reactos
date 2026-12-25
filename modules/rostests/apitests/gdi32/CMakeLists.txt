@@ -136,6 +136,7 @@ list(APPEND SOURCE
     NtGdiAddFontResource.c
     OffsetClipRgn.c
     OffsetRgn.c
+    PaletteIndexBrush.c
     PaintRgn.c
     DbgEscapePrivilege.c
     PatBlt.c
