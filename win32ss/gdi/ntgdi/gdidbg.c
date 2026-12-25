@@ -573,16 +573,19 @@ GdiDbgPostServiceHook(ULONG ulSyscallId, ULONG_PTR ulResult)
 #endif /* DBG_ENABLE_SERVICE_HOOKS */
 
 
+/* The most of the environment block that is looked at, in bytes (the caller holds the USER lock) */
+#define DBG_ENV_SCAN_MAX 0x100000
+
 NTSTATUS NTAPI
 QueryEnvironmentVariable(PUNICODE_STRING Name,
                          PUNICODE_STRING Value)
 {
-   NTSTATUS Status;
-   PWSTR wcs;
-   UNICODE_STRING var;
-   PWSTR val;
+   NTSTATUS Status = STATUS_VARIABLE_NOT_FOUND;
+   PWCHAR wcs = NULL, limit = NULL, varStart, val;
    PPEB Peb;
-   PWSTR Environment;
+   PRTL_USER_PROCESS_PARAMETERS Params;
+   UNICODE_STRING var;
+   ULONG cbName, cbValue;
 
    /* Ugly HACK for ReactOS system threads */
    if(!NtCurrentTeb())
@@ -598,51 +601,78 @@ QueryEnvironmentVariable(PUNICODE_STRING Name,
    }
 
    Value->Length = 0;
-   Status = STATUS_VARIABLE_NOT_FOUND;
 
-   /* The PEB, the process parameters and the environment are all memory of the process */
+   /* The environment is memory of the process: every read stays below the
+      user-mode limit and is guarded. The value is measured once, then copied
+      with that length; the terminator is written here. */
    _SEH2_TRY
    {
-      PRTL_USER_PROCESS_PARAMETERS Params;
-
       ProbeForRead(Peb, sizeof(*Peb), sizeof(UCHAR));
       Params = Peb->ProcessParameters;
       ProbeForRead(Params, sizeof(*Params), sizeof(UCHAR));
-      Environment = Params->Environment;
-      if (Environment != NULL)
+      wcs = Params->Environment;
+
+      if (wcs != NULL)
       {
-         ProbeForRead(Environment, sizeof(WCHAR), sizeof(UCHAR));
+         /* The block is read as WCHARs from an even address, and no further than
+            DBG_ENV_SCAN_MAX bytes: a real block is a few KB. One that is not
+            terminated within that is treated like one that is not terminated
+            in user space. */
+         ProbeForRead(wcs, sizeof(WCHAR), sizeof(WCHAR));
+         limit = (PWCHAR)min((ULONG_PTR)MmUserProbeAddress, (ULONG_PTR)wcs + DBG_ENV_SCAN_MAX);
 
-         wcs = Environment;
-         while (*wcs)
+         while (wcs < limit && *wcs)
          {
-            var.Buffer = wcs++;
-            wcs = wcschr(wcs, L'=');
-            if (wcs == NULL)
+            varStart = wcs++;
+            while (wcs < limit && *wcs && *wcs != L'=')
+               wcs++;
+            if (wcs >= limit)
             {
-               wcs = var.Buffer + wcslen(var.Buffer);
+               Status = STATUS_ACCESS_VIOLATION;
+               _SEH2_LEAVE;
             }
-            if (*wcs)
+            if (*wcs == L'\0')
             {
-               var.Length = var.MaximumLength = (wcs - var.Buffer) * sizeof(WCHAR);
-               val = ++wcs;
-               wcs += wcslen(wcs);
+               /* no '=': not a variable */
+               wcs++;
+               continue;
+            }
 
-               if (RtlEqualUnicodeString(&var, Name, TRUE))
+            cbName = (ULONG)((wcs - varStart) * sizeof(WCHAR));
+            var.Buffer = varStart;
+            var.Length = var.MaximumLength = (USHORT)cbName;
+            val = ++wcs;
+            while (wcs < limit && *wcs)
+               wcs++;
+            if (wcs >= limit)
+            {
+               Status = STATUS_ACCESS_VIOLATION;
+               _SEH2_LEAVE;
+            }
+
+            if (cbName <= MAXUSHORT &&
+                RtlEqualUnicodeString(&var, Name, TRUE))
+            {
+               cbValue = (ULONG)((wcs - val) * sizeof(WCHAR));
+               if (cbValue > MAXUSHORT - sizeof(WCHAR))
                {
-                  Value->Length = (wcs - val) * sizeof(WCHAR);
-                  if (Value->Length <= Value->MaximumLength)
-                  {
-                     memcpy(Value->Buffer, val,
-                            min(Value->Length + sizeof(WCHAR), Value->MaximumLength));
-                     Status = STATUS_SUCCESS;
-                  }
-                  else
-                  {
-                     Status = STATUS_BUFFER_TOO_SMALL;
-                  }
-                  break;
+                  /* does not fit a counted string with its terminator */
+                  Status = STATUS_NAME_TOO_LONG;
                }
+               else if (cbValue + sizeof(WCHAR) <= Value->MaximumLength)
+               {
+                  RtlCopyMemory(Value->Buffer, val, cbValue);
+                  Value->Buffer[cbValue / sizeof(WCHAR)] = L'\0';
+                  Value->Length = (USHORT)cbValue;
+                  Status = STATUS_SUCCESS;
+               }
+               else
+               {
+                  /* Length is the size needed, without the terminator */
+                  Value->Length = (USHORT)cbValue;
+                  Status = STATUS_BUFFER_TOO_SMALL;
+               }
+               _SEH2_LEAVE;
             }
             wcs++;
          }
@@ -650,11 +680,12 @@ QueryEnvironmentVariable(PUNICODE_STRING Name,
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
    {
-      Status = STATUS_VARIABLE_NOT_FOUND;
+      Value->Length = 0;
+      Status = _SEH2_GetExceptionCode();
    }
    _SEH2_END;
 
-   return(Status);
+   return Status;
 }
 
 static int __cdecl
@@ -722,7 +753,14 @@ DbgParseDebugChannels(PPROCESSINFO ppi, PUNICODE_STRING Value)
 {
     WCHAR *str, *separator, *c, op;
 
+    /* The text must hold its terminator inside the buffer it was given */
+    if (Value->Length + sizeof(WCHAR) > Value->MaximumLength)
+    {
+        return FALSE;
+    }
+
     str = Value->Buffer;
+    str[Value->Length / sizeof(WCHAR)] = L'\0';
 
     do
     {
@@ -780,6 +818,9 @@ BOOL DbgInitDebugChannels(VOID)
     /* If the buffer in the stack is not enough allocate it */
     if(Status == STATUS_BUFFER_TOO_SMALL)
     {
+        /* Value.Length is the size of the text, room for the terminator is added */
+        Value.MaximumLength = Value.Length + sizeof(WCHAR);
+        Value.Length = 0;
         Value.Buffer = ExAllocatePool(PagedPool, Value.MaximumLength);
         if(Value.Buffer == NULL)
         {
