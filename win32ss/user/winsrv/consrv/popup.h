@@ -38,3 +38,12 @@ CreatePopupWindow(
 VOID
 DestroyPopupWindow(
     IN PPOPUP_WINDOW Popup);
+
+VOID
+DestroyLastPopupWindow(
+    IN PCONSRV_CONSOLE Console);
+
+VOID
+DiscardPopupWindows(
+    IN PCONSRV_CONSOLE Console,
+    IN PCONSOLE_SCREEN_BUFFER ScreenBuffer);

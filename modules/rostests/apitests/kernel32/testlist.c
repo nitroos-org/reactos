@@ -67,6 +67,7 @@ extern void func_ProcessExitThreads(void);
 extern void func_ConsoleCP(void);
 extern void func_ConsoleHistoryBounds(void);
 extern void func_ConsoleHistoryBoundsPrivate(void);
+extern void func_ConsoleHistoryPopup(void);
 extern void func_CopyFile2(void);
 extern void func_CopyFile2Identity(void);
 extern void func_CopyFileStreams(void);
@@ -122,6 +123,7 @@ extern void func_ConsoleBufferWidthKept(void);
 extern void func_ConsoleLastRowWide(void);
 extern void func_ConsoleReadLargeBuffer(void);
 extern void func_ConsoleWaitHandle(void);
+extern void func_ConsoleWriteOutputLastRow(void);
 extern void func_CopyFile2(void);
 extern void func_CopyFile2Identity(void);
 extern void func_CreateEventMutexEx(void);
@@ -473,6 +475,7 @@ const struct test winetest_testlist[] =
     { "ConsoleCP",                   func_ConsoleCP },
     { "ConsoleHistoryBounds",        func_ConsoleHistoryBounds },
     { "ConsoleHistoryBoundsPrivate", func_ConsoleHistoryBoundsPrivate },
+    { "ConsoleHistoryPopup",         func_ConsoleHistoryPopup },
     { "CopyFile2",                   func_CopyFile2 },
     { "CopyFile2Identity",           func_CopyFile2Identity },
     { "CopyFileStreams",             func_CopyFileStreams },
@@ -528,6 +531,7 @@ const struct test winetest_testlist[] =
     { "ConsoleLastRowWide",          func_ConsoleLastRowWide },
     { "ConsoleReadLargeBuffer",      func_ConsoleReadLargeBuffer },
     { "ConsoleWaitHandle",           func_ConsoleWaitHandle },
+    { "ConsoleWriteOutputLastRow",   func_ConsoleWriteOutputLastRow },
     { "CopyFile2",                   func_CopyFile2 },
     { "CopyFile2Identity",           func_CopyFile2Identity },
     { "CreateEventMutexEx",          func_CreateEventMutexEx },

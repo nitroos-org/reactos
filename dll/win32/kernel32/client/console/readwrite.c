@@ -1205,13 +1205,16 @@ IntWriteConsoleOutput(IN HANDLE hConsoleOutput,
 #if 0
         SHORT x, X;
 #endif
-        SHORT y, Y;
+        SHORT y, Rows;
 
         /* Copy into the buffer */
 
         SizeX = ConioRectWidth(&WriteOutputRequest->WriteRegion);
 
-        for (y = 0, Y = WriteOutputRequest->WriteRegion.Top; Y <= WriteOutputRequest->WriteRegion.Bottom; ++y, ++Y)
+        /* Count the rows: the region can end at the largest SHORT, which a row number never passes */
+        Rows = ConioRectHeight(&WriteOutputRequest->WriteRegion);
+
+        for (y = 0; y < Rows; ++y)
         {
             RtlCopyMemory(WriteOutputRequest->CharInfo + y * SizeX,
                           lpBuffer + (y + dwBufferCoord.Y) * dwBufferSize.X + dwBufferCoord.X,
@@ -1227,6 +1230,11 @@ IntWriteConsoleOutput(IN HANDLE hConsoleOutput,
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
+        /* Give the buffer back: the CSR heap is 64 kB for the whole process */
+        if (CaptureBuffer)
+            CsrFreeCaptureBuffer(CaptureBuffer);
+        else if (WriteOutputRequest->UseVirtualMemory)
+            RtlFreeHeap(RtlGetProcessHeap(), 0, WriteOutputRequest->CharInfo);
         SetLastError(ERROR_INVALID_ACCESS);
         _SEH2_YIELD(return FALSE);
     }
