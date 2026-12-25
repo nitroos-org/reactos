@@ -547,8 +547,9 @@ static BYTE *VerCopy(PCWSTR path, ULONG *pSize)
    extension in lower case. The resource is the listener's own data: it is walked here on a copy, every node, key and
    value checked against the copy and the node around it, and the text is cut at its first terminator, at the length
    it states or at the end of its node, whichever comes first. The store keeps a rule as "Key=Value|" text, so '|' and
-   control characters in a description become blanks: the program's own resource must not add keys to its rule */
-static PCWSTR RuleName(PCWSTR path, PWSTR out, ULONG cch)
+   control characters in a description become blanks: the program's own resource must not add keys to its rule.
+   TRUE: the name is the description */
+static BOOL RuleName(PCWSTR path, PWSTR out, ULONG cch)
 {
     ULONG size = 0, i, n; BYTE *data; VERNODE root, sfi, vfi, var, table, str; PWSTR dot, p;
     out[0] = UNICODE_NULL;
@@ -577,13 +578,35 @@ static PCWSTR RuleName(PCWSTR path, PWSTR out, ULONG cch)
     if (out[0])
     {
         for (p = out; *p; p++) if (*p == L'|' || *p < L' ') *p = L' ';
-        return out;
+        return TRUE;
     }
     lstrcpynW(out, BaseName(path), cch);
     dot = wcsrchr(out, L'.');
     if (dot && dot != out) *dot = 0;
     LCMapStringW(LOCALE_INVARIANT, LCMAP_LOWERCASE, out, -1, out, cch);
-    return out;
+    return FALSE;
+}
+
+/* s as one argument of a command line, in quotes, as CommandLineToArgvW reads it back: a quote in s is preceded by a
+   backslash, and backslashes before a quote (also the closing one) are doubled. FALSE: it does not fit in cch */
+static BOOL QuoteArgument(PCWSTR s, PWSTR out, ULONG cch)
+{
+    ULONG o = 0, slashes, k;
+    if (cch < 3) return FALSE;
+    out[o++] = L'"';
+    for (;; s++)
+    {
+        for (slashes = 0; *s == L'\\'; s++) slashes++;
+        if (!*s || *s == L'"') slashes *= 2;
+        if (o + slashes + 4 > cch) return FALSE;
+        for (k = 0; k < slashes; k++) out[o++] = L'\\';
+        if (!*s) break;
+        if (*s == L'"') out[o++] = L'\\';
+        out[o++] = *s;
+    }
+    out[o++] = L'"';
+    out[o] = UNICODE_NULL;
+    return TRUE;
 }
 
 static BOOL PortListHas(PCWSTR s, ULONG port)
@@ -723,12 +746,12 @@ VOID PromptRulesChanged(VOID)
     FwRuleSetFree(&rs);
 }
 
-/* the TCP and the UDP rule for the program; ids: write (or rewrite) these two rules, NULL: new ones */
-static DWORD AddProgramRules(PCWSTR path, ULONG mask, BOOL allow, PWSTR const *ids)
+/* the TCP and the UDP rule for the program, named nm (RuleName); ids: write (or rewrite) these two rules, NULL: new
+   ones */
+static DWORD AddProgramRules(PCWSTR path, PCWSTR nm, ULONG mask, BOOL allow, PWSTR const *ids)
 {
     static const ULONG protos[2] = { 6, 17 };
-    WCHAR nm[MAX_PATH]; DWORD err = 0; ULONG i;
-    RuleName(path, nm, MAX_PATH);
+    DWORD err = 0; ULONG i;
     for (i = 0; i < 2 && !err; i++)
     {
         FW_RULE r;
@@ -781,7 +804,8 @@ static VOID Unanswered(const REQ *rq)
 static DWORD WINAPI Worker(LPVOID param)
 {
     REQ *rq = param; HANDLE tok, hs[2]; STARTUPINFOW si; PROCESS_INFORMATION pi;
-    WCHAR sys[MAX_PATH], exe[MAX_PATH], cmd[2 * MAX_PATH + 64], desk[] = L"winsta0\\default";
+    WCHAR sys[MAX_PATH], exe[MAX_PATH], cmd[4 * MAX_PATH + 64], desk[] = L"winsta0\\default", nm[MAX_PATH];
+    WCHAR shown[2 * MAX_PATH + 8];   /* nm quoted: at most two characters for each of it, the quotes and the end */
     SECURITY_ATTRIBUTES psa, tsa; PSECURITY_DESCRIPTOR psd, tsd;
     DWORD code = 0, wait; BOOL started = FALSE; ULONG b, mask; PWSTR ids[2];
 
@@ -798,8 +822,15 @@ static DWORD WINAPI Worker(LPVOID param)
 
     GetSystemDirectoryW(sys, MAX_PATH);
     _snwprintf(exe, MAX_PATH, L"%s\\fwalert.exe", sys);
-    _snwprintf(cmd, ARRAYSIZE(cmd), L"\"%s\" /prompt %lu \"%s\"", exe, rq->Preselect, rq->Path);
     memset(&si, 0, sizeof(si)); si.cb = sizeof(si); si.lpDesktop = desk;
+    /* The rules' name is read from the program once, when it is asked: the answer's rules keep it even if the file
+       is renamed, replaced or deleted while the question is open. The dialog shows the same description (an empty
+       argument when the program has none: the dialog then names it by its file name) and does not read the file
+       for it */
+    if (!RuleName(rq->Path, nm, MAX_PATH) || !QuoteArgument(nm, shown, ARRAYSIZE(shown)))
+        wcscpy(shown, L"\"\"");
+    _snwprintf(cmd, ARRAYSIZE(cmd), L"\"%s\" /prompt %lu \"%s\" %s", exe, rq->Preselect, rq->Path, shown);
+    cmd[ARRAYSIZE(cmd) - 1] = UNICODE_NULL;
     /* The program's block rules, before it is asked (Windows has them while the question is open). The ids are the
        question's own before the rules exist, so writing them (and deleting them after no answer) is not taken for a
        change of the rules. Without ids there are no such rules, and an answer writes new ones. The ids are noted
@@ -820,7 +851,7 @@ static DWORD WINAPI Worker(LPVOID param)
         LeaveCriticalSection(&g_Lock);
         FwFree(ids[0]); FwFree(ids[1]);
     }
-    if (rq->Ids[0]) AddProgramRules(rq->Path, rq->Bits, FALSE, rq->Ids);
+    if (rq->Ids[0]) AddProgramRules(rq->Path, nm, rq->Bits, FALSE, rq->Ids);
     /* The shell and Task Manager show the dialog's window and wait for it with these rights; a process of the user
        without the debug privilege (restricted, sandboxed or Low) cannot end it (its exit code is the answer), write
        into it or start a thread in it. No security, no dialog. */
@@ -855,7 +886,7 @@ static DWORD WINAPI Worker(LPVOID param)
     if ((code & ~FWP_ALL) == FWALERT_ALLOW && mask)
     {
         MissesClear(rq->Path);
-        if (!AddProgramRules(rq->Path, mask, TRUE, rq->Ids[0] ? rq->Ids : NULL))
+        if (!AddProgramRules(rq->Path, nm, mask, TRUE, rq->Ids[0] ? rq->Ids : NULL))
             for (b = 1; b <= 4; b <<= 1) if (mask & b) SeenAnswered(rq->Path, b);
     }
     else if (code == FWALERT_BLOCK || code == FWALERT_ENDED)
@@ -863,7 +894,7 @@ static DWORD WINAPI Worker(LPVOID param)
         /* Cancel or closed, or the session ended with the question open: the block rules stay, as Windows does
            (written again, in case they were deleted meanwhile) */
         MissesClear(rq->Path);
-        if (!AddProgramRules(rq->Path, rq->Bits, FALSE, rq->Ids[0] ? rq->Ids : NULL))
+        if (!AddProgramRules(rq->Path, nm, rq->Bits, FALSE, rq->Ids[0] ? rq->Ids : NULL))
             for (b = 1; b <= 4; b <<= 1) if (rq->Bits & b) SeenAnswered(rq->Path, b);
     }
     else
