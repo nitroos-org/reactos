@@ -277,18 +277,81 @@ FreedLastBlock(ULONG Flags, BOOL Decommit)
     return GetLastError() == UNCHANGED ? 0 : 7;
 }
 
+enum
+{
+    GUARD_OUTSIDE_HEAP,
+    GUARD_INSIDE_BLOCK,
+    GUARD_BLOCK_HEADER
+};
+
+/* HeapValidate of a pointer whose header is on a guard page is FALSE, with that status as the last error. In the
+   heap the guard is consumed. Outside the heap ReactOS leaves it armed, as the page can be the guard of a stack;
+   Windows consumes it there too. The exit code is 0 if it is so; an exception that is not handled ends the
+   process */
+static UINT
+GuardPageCase(int Case)
+{
+    const SIZE_T Unit = 2 * sizeof(PVOID);
+    MEMORY_BASIC_INFORMATION Info;
+    HANDLE Heap = HeapCreate(0, 0, 0);
+    PUCHAR Block, Pointer = NULL, Page = NULL;
+    DWORD Old, Protect = PAGE_READWRITE;
+
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    if (!Heap)
+        return 2;
+    if (Case == GUARD_OUTSIDE_HEAP)
+    {
+        Page = VirtualAlloc(NULL, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        Pointer = Page + Unit;
+    }
+    else if (Case == GUARD_INSIDE_BLOCK)
+    {
+        Block = HeapAlloc(Heap, HEAP_ZERO_MEMORY, 0x4000);
+        if (Block)
+        {
+            Page = (PUCHAR)(((ULONG_PTR)Block + 0x1fff) & ~(ULONG_PTR)0xfff);
+            Pointer = Page + Unit;
+        }
+    }
+    else
+    {
+        /* the second block is on another page than the start of the first */
+        if (!HeapAlloc(Heap, 0, 0x2000))
+            return 2;
+        Pointer = HeapAlloc(Heap, 0, 64);
+        if (!Pointer || !HeapAlloc(Heap, 0, 64) || !HeapValidate(Heap, 0, Pointer))
+            return 2;
+        Page = (PUCHAR)((ULONG_PTR)(Pointer - Unit) & ~(ULONG_PTR)0xfff);
+    }
+    if (!Page || !VirtualProtect(Page, 0x1000, PAGE_READWRITE | PAGE_GUARD, &Old))
+        return 3;
+
+    SetLastError(UNCHANGED);
+    if (HeapValidate(Heap, 0, Pointer))
+        return 1;
+    if (GetLastError() != (DWORD)STATUS_GUARD_PAGE_VIOLATION)
+        return 4;
+    if (Case == GUARD_OUTSIDE_HEAP && is_reactos())
+        Protect |= PAGE_GUARD;
+    if (!VirtualQuery(Page, &Info, sizeof(Info)) || Info.Protect != Protect)
+        return 5;
+    return 0;
+}
+
+/* Runs a case of this test in a process of its own and checks that it ended with 0 */
 static void
-CheckFreedLastBlock(const char *Program, ULONG Flags, BOOL Decommit)
+CheckInChild(const char *Program, const char *Parameters, int Line)
 {
     STARTUPINFOA Startup = { sizeof(Startup) };
     PROCESS_INFORMATION Process;
     char Command[MAX_PATH + 80];
     DWORD Exit = 0xdead;
 
-    sprintf(Command, "\"%s\" RtlValidateHeap %lx %d", Program, Flags, Decommit);
+    sprintf(Command, "\"%s\" RtlValidateHeap %s", Program, Parameters);
     if (!CreateProcessA(NULL, Command, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Process))
     {
-        ok(0, "CreateProcessA failed (%lu)\n", GetLastError());
+        ok_(__FILE__, Line)(0, "CreateProcessA failed (%lu)\n", GetLastError());
         return;
     }
     if (WaitForSingleObject(Process.hProcess, 20000) != WAIT_OBJECT_0)
@@ -297,10 +360,28 @@ CheckFreedLastBlock(const char *Program, ULONG Flags, BOOL Decommit)
         WaitForSingleObject(Process.hProcess, 10000);
     }
     GetExitCodeProcess(Process.hProcess, &Exit);
-    ok(Exit == 0, "freed last block, heap flags %#lx, decommitted %d: the process ended with %#lx\n", Flags, Decommit,
-       Exit);
+    ok_(__FILE__, Line)(Exit == 0, "%s: the process ended with %#lx\n", Parameters, Exit);
     CloseHandle(Process.hThread);
     CloseHandle(Process.hProcess);
+}
+
+/* freed last block: heap flags and whether the block was decommitted */
+static void
+CheckFreedLastBlock(const char *Program, ULONG Flags, BOOL Decommit)
+{
+    char Parameters[32];
+
+    sprintf(Parameters, "%lx %d", Flags, Decommit);
+    CheckInChild(Program, Parameters, __LINE__);
+}
+
+static void
+CheckGuardPage(const char *Program, int Case)
+{
+    char Parameters[32];
+
+    sprintf(Parameters, "guard %d", Case);
+    CheckInChild(Program, Parameters, __LINE__);
 }
 
 START_TEST(RtlValidateHeap)
@@ -312,7 +393,11 @@ START_TEST(RtlValidateHeap)
     char **Arguments;
 
     if (winetest_get_mainargs(&Arguments) >= 4)
+    {
+        if (!strcmp(Arguments[2], "guard"))
+            ExitProcess(GuardPageCase(atoi(Arguments[3])));
         ExitProcess(FreedLastBlock(strtoul(Arguments[2], NULL, 16), atoi(Arguments[3])));
+    }
 
     ok(Heap && Other && Small, "HeapCreate failed (%lu)\n", GetLastError());
     Memory = VirtualAlloc(NULL, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -375,6 +460,10 @@ START_TEST(RtlValidateHeap)
     CheckFreedLastBlock(Arguments[0], 0, TRUE);
     CheckFreedLastBlock(Arguments[0], HEAP_TAIL_CHECKING_ENABLED, FALSE);
     CheckFreedLastBlock(Arguments[0], HEAP_TAIL_CHECKING_ENABLED, TRUE);
+
+    CheckGuardPage(Arguments[0], GUARD_OUTSIDE_HEAP);
+    CheckGuardPage(Arguments[0], GUARD_INSIDE_BLOCK);
+    CheckGuardPage(Arguments[0], GUARD_BLOCK_HEADER);
 
     CheckOverrun('A');
     CheckOverrun(0);
