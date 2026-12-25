@@ -32,16 +32,18 @@ list(APPEND SOURCE
     ipv6addr.c
     nitrofw.c)
 
+# fwprompt.c is COM code: it needs COBJMACROS before the first header
 list(APPEND PCH_SKIP_SOURCE
-    testlist.c)
+    testlist.c
+    fwprompt.c)
 
 add_executable(afd_apitest
     ${SOURCE}
     ${PCH_SKIP_SOURCE})
 
-target_link_libraries(afd_apitest wine)
+target_link_libraries(afd_apitest wine uuid)
 set_module_type(afd_apitest win32cui)
-add_importlibs(afd_apitest ws2_32 msvcrt kernel32 advapi32 netapi32 ntdll)
+add_importlibs(afd_apitest ws2_32 msvcrt kernel32 advapi32 netapi32 ntdll user32 ole32 oleaut32)
 add_pch(afd_apitest precomp.h "${PCH_SKIP_SOURCE}")
 add_dependencies(afd_apitest afdstub)
 add_rostests_file(TARGET afd_apitest)

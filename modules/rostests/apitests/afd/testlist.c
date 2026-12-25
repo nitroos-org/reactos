@@ -44,9 +44,13 @@ extern void func_g8tableinfo(void);
 extern void func_tdiaddr6(void);
 extern void func_ipv6addr(void);
 extern void func_nitrofw(void);
+extern void func_fwprompt(void);
 
 const struct test winetest_testlist[] =
 {
+    /* first: an earlier test's listener can leave the firewall's question open, and after nitrofw the service's
+     * policy is not taken again until the next boot */
+    { "fwprompt", func_fwprompt },
     { "select", func_select },
     { "eventselectsize", func_eventselectsize },
     { "send", func_send },
