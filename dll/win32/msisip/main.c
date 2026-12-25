@@ -26,6 +26,8 @@
 #include "initguid.h"
 #include "wine/debug.h"
 
+#include "msisip.h"
+
 WINE_DEFAULT_DEBUG_CHANNEL(msisip);
 
 static GUID mySubject = { 0x000c10f1, 0x0000, 0x0000,
@@ -186,6 +188,49 @@ end:
 
     TRACE("returning %d\n", ret);
     return ret;
+}
+
+/* Whether the signature needs the extended signature stream in the file. Its data is an SpcSipInfo, a sequence that
+ * starts with the version. Versions 0 and 1 do not ask for the stream; what is no such data counts as a later one. */
+static BOOL needs_extended_signature(const CRYPT_OBJID_BLOB *info)
+{
+    static const BYTE version[] = { 2, 1 };     /* INTEGER, one byte */
+
+    return !info->pbData || info->cbData < 2 + sizeof(version) + 1 || info->pbData[0] != 0x30 || info->pbData[1] >= 0x80 ||
+           memcmp(info->pbData + 2, version, sizeof(version)) || info->pbData[2 + sizeof(version)] > 1;
+}
+
+/***********************************************************************
+ *              MsiSIPVerifyIndirectData  (MSISIP.@)
+ *
+ * Compares the digest of the file with the one in the indirect data.
+ */
+BOOL WINAPI MsiSIPVerifyIndirectData(SIP_SUBJECTINFO *info, SIP_INDIRECT_DATA *data)
+{
+    BYTE digest[64];
+    DWORD len = sizeof(digest);
+    ALG_ID alg;
+
+    TRACE("(%p %p)\n", info, data);
+
+    if (!info || !info->pwsFileName || !data || !data->DigestAlgorithm.pszObjId || !data->Digest.pbData)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!(alg = CertOIDToAlgId(data->DigestAlgorithm.pszObjId)))
+    {
+        SetLastError(NTE_BAD_ALGID);
+        return FALSE;
+    }
+    if (!msi_file_digest(info->pwsFileName, alg, needs_extended_signature(&data->Data.Value), digest, &len))
+        return FALSE;
+    if (len != data->Digest.cbData || memcmp(digest, data->Digest.pbData, len))
+    {
+        SetLastError(TRUST_E_BAD_DIGEST);
+        return FALSE;
+    }
+    return TRUE;
 }
 
 DEFINE_GUID(CLSID_MsiTransform, 0x000c1082,0x0000,0x0000,0xc0,0x00,0x00,0x00,0x00,0x00,0x00,0x46);
