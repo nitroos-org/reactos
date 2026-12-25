@@ -85,6 +85,7 @@ list(APPEND SOURCE
     ConsoleDisplayMode.c
     ConsoleKeyShortcuts.c
     ConsoleQuickEdit.c
+    ConsoleEscapeEmptyLine.c
     ConsoleReadInitialChars.c
     ConsoleReadInitialCharsPrivate.c
     ConsoleStartupCounts.c

@@ -93,6 +93,7 @@ extern void func_ConsoleAltEnter(void);
 extern void func_ConsoleDisplayMode(void);
 extern void func_ConsoleKeyShortcuts(void);
 extern void func_ConsoleQuickEdit(void);
+extern void func_ConsoleEscapeEmptyLine(void);
 extern void func_ConsoleReadInitialChars(void);
 extern void func_ConsoleReadInitialCharsPrivate(void);
 extern void func_ConsoleStartupCounts(void);
@@ -500,6 +501,7 @@ const struct test winetest_testlist[] =
     { "ConsoleKeyShortcuts",         func_ConsoleKeyShortcuts },
     { "ConsoleReflow",               func_ConsoleReflow },
     { "ConsoleResize",               func_ConsoleResize },
+    { "ConsoleEscapeEmptyLine",      func_ConsoleEscapeEmptyLine },
     { "ConsoleQuickEdit",            func_ConsoleQuickEdit },
     { "ConsoleReadInitialChars",     func_ConsoleReadInitialChars },
     { "ConsoleReadInitialCharsPrivate", func_ConsoleReadInitialCharsPrivate },
