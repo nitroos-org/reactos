@@ -20,6 +20,12 @@
 #define IDC_SYSSHUTDOWNTIMELEFT   502
 #define IDC_SYSSHUTDOWNMESSAGE    503
 
+#define IDD_HOLDUP                600
+#define IDC_HOLDUP_TITLE          601
+#define IDC_HOLDUP_LIST           602
+#define IDC_HOLDUP_TIMELEFT       603
+#define IDC_HOLDUP_END            604
+
 /* Strings */
 #define IDS_PREPARENETWORKCONNECTIONS    1675
 #define IDS_APPLYINGCOMPUTERSETTINGS     1676
@@ -39,5 +45,16 @@
 #define IDS_TIMEOUTSHORTFORMAT           1695
 #define IDS_TIMEOUTLONGFORMAT            1696
 #define IDS_REACTOSISRESTARTING          1697
+
+/* For the logoff, the restart and the shutdown, in this order */
+#define IDS_HOLDUP_LOGOFF                1712
+#define IDS_HOLDUP_RESTART               1713
+#define IDS_HOLDUP_SHUTDOWN              1714
+#define IDS_HOLDUP_END_LOGOFF            1715
+#define IDS_HOLDUP_END_RESTART           1716
+#define IDS_HOLDUP_END_SHUTDOWN          1717
+#define IDS_HOLDUP_REFUSED               1718
+#define IDS_HOLDUP_OPEN                  1719
+#define IDS_HOLDUP_TIMELEFT              1720
 
 #define IDS_FAILEDACTIVATEUSERSHELL 1001
