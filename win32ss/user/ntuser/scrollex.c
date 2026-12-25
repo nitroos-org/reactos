@@ -101,6 +101,28 @@ co_IntGetUpdateRgn(PWND Window, PREGION Rgn, BOOL bErase)
     return RegionType;
 }
 
+/* The rectangle of the screen in the device units of the DC of a window. FALSE for a DC that belongs to no window. */
+static
+BOOL FASTCALL
+UserGetScreenRectOfDC(HDC hDC, RECTL *prcScreen)
+{
+   PDCE Dce = DceGetDceFromDC(hDC);
+   PWND Window, Desktop = UserGetDesktopWindow();
+   const RECTL *prcWindow;
+
+   if (!Dce || !Dce->hwndCurrent || !Desktop)
+      return FALSE;
+
+   Window = ValidateHwndNoErr(Dce->hwndCurrent);
+   if (!Window)
+      return FALSE;
+
+   prcWindow = (Dce->DCXFlags & DCX_WINDOW) ? &Window->rcWindow : &Window->rcClient;
+   *prcScreen = Desktop->rcWindow;
+   RECTL_vOffsetRect(prcScreen, -prcWindow->left, -prcWindow->top);
+   return TRUE;
+}
+
 static
 INT FASTCALL
 UserScrollDC(
@@ -172,7 +194,7 @@ UserScrollDC(
    if (RgnUpdate || hrgnUpdate || prcUpdate)
    {
       PREGION RgnOwn, RgnTmp;
-      BOOL bDeviceUnits = FALSE;
+      BOOL bDeviceUnits = FALSE, bWraps = FALSE;
 
       pDC = DC_LockDc(hDC);
       if (!pDC)
@@ -189,6 +211,9 @@ UserScrollDC(
          IntLPtoDP(pDC, aptl, 2);
          dx = aptl[1].x - aptl[0].x;
          dy = aptl[1].y - aptl[0].y;
+         /* In a DC with a scale, 2^28 pixels are no distance at all */
+         bWraps = !(DC_pmxWorldToDevice(pDC)->flAccel & XFORM_UNITY) &&
+                  (dx >= 0x0FFFFF00 || dx <= -0x0FFFFF00 || dy >= 0x0FFFFF00 || dy <= -0x0FFFFF00);
          IntLPtoDP(pDC, (PPOINTL)&rcScroll, 2);
          IntLPtoDP(pDC, (PPOINTL)&rcClip, 2);
          IntLPtoDP(pDC, (PPOINTL)&rcSrc, 2);
@@ -241,8 +266,21 @@ UserScrollDC(
 
       /* Substract the part of the dest that was visible in source */
       IntGdiCombineRgn(RgnTmp, RgnTmp, pDC->prgnVis, RGN_AND);
-      REGION_bOffsetRgn(RgnTmp, dx, dy);
-      Result = IntGdiCombineRgn(RgnOwn, RgnOwn, RgnTmp, RGN_DIFF);
+      if (REGION_bOffsetRgn(RgnTmp, dx, dy) || bWraps)
+      {
+         Result = IntGdiCombineRgn(RgnOwn, RgnOwn, RgnTmp, RGN_DIFF);
+      }
+      else if (UserGetScreenRectOfDC(hDC, &rcDst))
+      {
+         /* A distance no region can be moved by: nothing of the source is left, and all of it that is on the
+            screen is uncovered */
+         REGION_SetRectRgn(RgnTmp, rcDst.left, rcDst.top, rcDst.right, rcDst.bottom);
+         Result = IntGdiCombineRgn(RgnOwn, RgnOwn, RgnTmp, RGN_AND);
+      }
+      else
+      {
+         Result = REGION_Complexity(RgnOwn);
+      }
 
       if (prcUpdate)
       {
