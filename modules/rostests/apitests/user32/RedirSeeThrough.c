@@ -317,15 +317,20 @@ static void DestroyPair(void)
     Pump(50);
 }
 
-static void FillLeft(HWND hwnd, int Width)
+static void FillPart(HWND hwnd, int Left, int Top, int Right, int Bottom)
 {
     HBRUSH hbr = CreateSolidBrush(RED);
     HDC hdc = GetDC(hwnd);
-    RECT rc = { 0, 0, Width, UPPER_CY };
+    RECT rc = { Left, Top, Right, Bottom };
 
     FillRect(hdc, &rc, hbr);
     ReleaseDC(hwnd, hdc);
     DeleteObject(hbr);
+}
+
+static void FillLeft(HWND hwnd, int Width)
+{
+    FillPart(hwnd, 0, 0, Width, UPPER_CY);
 }
 
 /* What covers the windows below is the box of what was drawn */
@@ -347,6 +352,23 @@ static void TestDrawnPart(void)
     ReleaseDC(ghUpper, hdc);
     CheckCount("ellipse", "drawn", YELLOW, UPPER_CX * UPPER_CY - 80 * 60);
     CheckLower("ellipse", "drawn", UPPER_CX * UPPER_CY - 80 * 60);
+    DestroyPair();
+
+    /* Moved by less than its size: at the old place the window below shows again, also inside the new one. The counts are
+       those of the place where the upper window was at first */
+    CreatePair("moved a little", WS_EX_TRANSPARENT);
+    FillPart(ghUpper, 40, 30, 120, 90);
+    CheckCount("moved a little", "drawn", RED, 80 * 60);
+    SetWindowPos(ghUpper, NULL, 270, 270, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    CheckCount("moved a little", "by 10,10", RED, 80 * 60);
+    CheckCount("moved a little", "by 10,10", YELLOW, UPPER_CX * UPPER_CY - 80 * 60);
+    CheckLower("moved a little", "by 10,10", UPPER_CX * UPPER_CY - 80 * 60);
+    SetWindowPos(ghUpper, NULL, 260, 260, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    CheckCount("moved a little", "and back", RED, 80 * 60);
+    CheckCount("moved a little", "and back", YELLOW, UPPER_CX * UPPER_CY - 80 * 60);
+    SetWindowPos(ghUpper, NULL, 160, 260, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    CheckCount("moved a little", "to the left by 100", RED, 20 * 60);
+    CheckCount("moved a little", "to the left by 100", YELLOW, UPPER_CX * UPPER_CY - 20 * 60);
     DestroyPair();
 
     /* The window region hides a part of what was drawn; it comes back with the region gone, without being drawn again */
