@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    FillSmoothing.c
     PixelOffset.c
     testlist.c)
 
