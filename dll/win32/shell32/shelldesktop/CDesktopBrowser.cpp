@@ -33,6 +33,8 @@
 #define MEDIA_POLL_INTERVAL 2000
 #define MEDIA_POLL_MAX_FAILS 5
 #define MEDIA_POLL_BACKOFF 30000
+#define MEDIA_POLL_MAX_AGE 30000       // a read that is older than this is given up
+#define MEDIA_POLL_MAX_ABANDONED 2     // given-up reads that may still be running before no new read is started
 #define WM_MEDIA_POLL_DONE (WM_APP + 0x4D)
 
 struct MEDIAPOLL; // what a worker thread reads of the CD drives, shared with the desktop window
@@ -78,9 +80,10 @@ private:
     DWORD m_adwCdRetry[26];  // the tick count before which a drive that failed MEDIA_POLL_MAX_FAILS times is not asked again
     DWORD m_adwCdSerial[26]; // the volume serial number of that medium
     MEDIAPOLL *m_pMediaPoll; // the read of the drives that a worker thread is doing; at most one
+    DWORD m_dwMediaPollStart; // the tick count at which that read was started
 
     void _PollMedia();
-    void _AbandonMediaPoll();
+    void _AbandonMediaPoll(BOOL bTooLong = FALSE);
 
     LRESULT _NotifyTray(UINT uMsg, WPARAM wParam, LPARAM lParam);
     HRESULT _Resize();
@@ -174,7 +177,8 @@ CDesktopBrowser::CDesktopBrowser():
     m_dwPollDrives(0),
     m_dwPollGen(0),
     m_bPollTimer(FALSE),
-    m_pMediaPoll(NULL)
+    m_pMediaPoll(NULL),
+    m_dwMediaPollStart(0)
 {
     ZeroMemory(m_abCdFail, sizeof(m_abCdFail));
     ZeroMemory(m_adwCdRetry, sizeof(m_adwCdRetry));
@@ -626,6 +630,8 @@ struct MEDIAPOLL
     LONG cRef;
     CRITICAL_SECTION cs;
     HWND hWnd;
+    BOOL bFinished;            // the worker has filled in the results
+    BOOL bAbandoned;           // the window let go of a read that had not finished and counted it in s_cAbandonedPolls
     DWORD dwGen;               // the letter set that the read was started for
     DWORD dwDrives;            // the drives to read
     DWORD dwNew;               // those of them that were not looked at yet
@@ -635,6 +641,10 @@ struct MEDIAPOLL
     DWORD dwPresent;           // out: those with a medium in them
     DWORD adwSerial[26];       // out: the volume serial numbers
 };
+
+// The reads that the window gave up because they took too long and that have not come back yet. While there are
+// MEDIA_POLL_MAX_ABANDONED of them no new read is started, so a drive that hangs cannot pile up threads.
+static LONG s_cAbandonedPolls = 0;
 
 static void _ReleaseMediaPoll(MEDIAPOLL *pPoll)
 {
@@ -694,15 +704,19 @@ static DWORD WINAPI _MediaPollWorker(PVOID pParam)
     pPoll->dwFail = dwFail;
     pPoll->dwPresent = dwPresent;
     CopyMemory(pPoll->adwSerial, adwSerial, sizeof(adwSerial));
+    pPoll->bFinished = TRUE;
+    if (pPoll->bAbandoned)
+        InterlockedDecrement(&s_cAbandonedPolls);
     if (pPoll->hWnd)
-        PostMessageW(pPoll->hWnd, WM_MEDIA_POLL_DONE, 0, 0);
+        PostMessageW(pPoll->hWnd, WM_MEDIA_POLL_DONE, 0, (LPARAM)pPoll); // a post that fails is covered by the age limit
     LeaveCriticalSection(&pPoll->cs);
     _ReleaseMediaPoll(pPoll);
     return 0;
 }
 
-// The window lets go of a read that is under way: the worker finishes it and frees it, nobody is told
-void CDesktopBrowser::_AbandonMediaPoll()
+// The window lets go of a read that is under way: the worker finishes it and frees it, nobody is told. bTooLong counts a
+// read that had not finished as one that is still running.
+void CDesktopBrowser::_AbandonMediaPoll(BOOL bTooLong)
 {
     MEDIAPOLL *pPoll = m_pMediaPoll;
     if (!pPoll)
@@ -710,6 +724,11 @@ void CDesktopBrowser::_AbandonMediaPoll()
     m_pMediaPoll = NULL;
     EnterCriticalSection(&pPoll->cs);
     pPoll->hWnd = NULL;
+    if (bTooLong && !pPoll->bFinished)
+    {
+        pPoll->bAbandoned = TRUE;
+        InterlockedIncrement(&s_cAbandonedPolls);
+    }
     LeaveCriticalSection(&pPoll->cs);
     _ReleaseMediaPoll(pPoll);
 }
@@ -747,9 +766,26 @@ void CDesktopBrowser::_PollMedia()
         }
     }
 
-    if (!m_pMediaPoll)
+    DWORD dwNow = GetTickCount();
+    if (m_pMediaPoll && dwNow - m_dwMediaPollStart >= MEDIA_POLL_MAX_AGE)
     {
-        DWORD dwWork = 0, dwNow = GetTickCount();
+        // The read does not come back (a drive that hangs) or its result could not be posted: give it up, and let the
+        // drives that it was reading be asked once in a while only
+        DWORD dwStuck = m_pMediaPoll->dwDrives;
+        _AbandonMediaPoll(TRUE);
+        for (INT iDrive = 0; iDrive <= 'Z' - 'A'; ++iDrive)
+        {
+            if (dwStuck & (1 << iDrive))
+            {
+                m_abCdFail[iDrive] = MEDIA_POLL_MAX_FAILS;
+                m_adwCdRetry[iDrive] = dwNow + MEDIA_POLL_BACKOFF;
+            }
+        }
+    }
+
+    if (!m_pMediaPoll && s_cAbandonedPolls < MEDIA_POLL_MAX_ABANDONED)
+    {
+        DWORD dwWork = 0;
         for (INT iDrive = 0; iDrive <= 'Z' - 'A'; ++iDrive)
         {
             DWORD dwBit = (1 << iDrive);
@@ -773,6 +809,7 @@ void CDesktopBrowser::_PollMedia()
             if (QueueUserWorkItem(_MediaPollWorker, pPoll, WT_EXECUTELONGFUNCTION))
             {
                 m_pMediaPoll = pPoll;
+                m_dwMediaPollStart = dwNow;
             }
             else
             {
@@ -795,13 +832,19 @@ void CDesktopBrowser::_PollMedia()
 
 LRESULT CDesktopBrowser::OnMediaPollDone(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
 {
+    // Only the message of the worker of the read that is under way, sent after it finished, ends the read
     MEDIAPOLL *pPoll = m_pMediaPoll;
-    if (!pPoll)
+    if (!pPoll || lParam != (LPARAM)pPoll)
         return 0;
-    m_pMediaPoll = NULL;
 
     DWORD dwGen, dwDone, dwImage, dwFail, dwPresent, adwSerial[26];
     EnterCriticalSection(&pPoll->cs);
+    if (!pPoll->bFinished)
+    {
+        LeaveCriticalSection(&pPoll->cs);
+        return 0;
+    }
+    m_pMediaPoll = NULL;
     dwGen = pPoll->dwGen;
     dwDone = pPoll->dwDone;
     dwImage = pPoll->dwImage;
