@@ -31,6 +31,8 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
                   OUT struct _CONSRV_CONSOLE** /* PCONSRV_CONSOLE* */ NewConsole,
                   IN OUT PCONSOLE_INIT_INFO ConsoleInitInfo,
                   IN PCSR_PROCESS ConsoleLeaderProcess);
+NTSTATUS
+ConSrvCheckOwnConsoleAccess(IN HANDLE ProcessHandle);
 VOID NTAPI ConSrvDeleteConsole(struct _CONSRV_CONSOLE* /* PCONSRV_CONSOLE */ Console);
 
 NTSTATUS

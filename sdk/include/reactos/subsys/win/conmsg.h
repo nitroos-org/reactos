@@ -841,6 +841,7 @@ typedef struct _CONSOLE_SETHISTORYNUMBERCOMMANDS
  * the count of rows scrolled off since the buffer was created.
  */
 #define CONSOLE_SCROLLBACK_ENABLE   0x00000001  /* in: record rows scrolled off from now on */
+#define CONSOLE_SCROLLBACK_HOST     0x00000004  /* in: the caller hosts a pseudoconsole and sets the size of the console */
 #define CONSOLE_SCROLLBACK_ENABLED  0x00000001  /* out: the buffer records its scrolled rows */
 #define CONSOLE_SCROLLBACK_EXTCOLORS 0x00000002 /* out: the buffer holds extended colors (see ConsolepGetExtColors) */
 #define CONSOLE_SCROLLBACK_ROWS     2048        /* rows the server keeps (a power of two) */

@@ -885,8 +885,8 @@ IsAccessUsable(IN HANDLE Object,
            (BasicInfo.GrantedAccess & Needed) == Needed;
 }
 
-// FIXME: Maybe return a NTSTATUS
-static BOOL
+/* STATUS_ACCESS_DENIED: the window station or the desktop refuses the program that asks for the console */
+static NTSTATUS
 GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
         IN HANDLE ConsoleLeaderProcessHandle,
         IN OUT PGUI_INIT_INFO GuiInitInfo)
@@ -912,7 +912,7 @@ GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
             if (!RegisterConWndClass(ConSrvDllInstance))
             {
                 RtlReleaseSRWLockExclusive(&ConsInitLock);
-                return FALSE;
+                return STATUS_UNSUCCESSFUL;
             }
 
             /* Initialize the font support -- additional TrueType font cache */
@@ -929,8 +929,7 @@ GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
      */
 
     if (!CsrImpersonateClient(NULL))
-        // return STATUS_BAD_IMPERSONATION_LEVEL;
-        return FALSE;
+        return STATUS_BAD_IMPERSONATION_LEVEL;
 
     if (ConsoleInitInfo->DesktopLength)
     {
@@ -943,25 +942,27 @@ GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
         RtlInitUnicodeString(&DesktopPath, L"Default");
     }
 
+    SetLastError(ERROR_SUCCESS);
     hDesk = NtUserResolveDesktop(ConsoleLeaderProcessHandle,
                                  &DesktopPath,
                                  FALSE,
                                  &hWinSta);
+    Status = STATUS_UNSUCCESSFUL;
+    if (hDesk == NULL && GetLastError() == ERROR_ACCESS_DENIED)
+        Status = STATUS_ACCESS_DENIED;
     DPRINT("NtUserResolveDesktop(DesktopPath = '%wZ') returned hDesk = 0x%p; hWinSta = 0x%p\n",
            &DesktopPath, hDesk, hWinSta);
 
     CsrRevertToSelf();
 
-    if (hDesk == NULL) return FALSE;
+    if (hDesk == NULL) return Status;
 
-    /* A console window needs both. Without a window the program runs all the same. */
-    if (ConsoleInitInfo->IsWindowVisible &&
-        (!IsAccessUsable(hWinSta, CONSOLE_STATION_RIGHTS) || !IsAccessUsable(hDesk, CONSOLE_DESKTOP_RIGHTS)))
+    if (!IsAccessUsable(hWinSta, CONSOLE_STATION_RIGHTS) || !IsAccessUsable(hDesk, CONSOLE_DESKTOP_RIGHTS))
     {
-        DPRINT1("The program has no rights on '%wZ', no console window\n", &DesktopPath);
+        DPRINT1("The program has no rights on '%wZ'\n", &DesktopPath);
         CloseDesktop(hDesk); // NtUserCloseDesktop
         CloseWindowStation(hWinSta); // NtUserCloseWindowStation
-        return FALSE;
+        return STATUS_ACCESS_DENIED;
     }
 
     /*
@@ -1124,7 +1125,7 @@ Quit:
         CloseWindowStation(hWinSta); // NtUserCloseWindowStation
     }
 
-    return Success;
+    return (Success ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL);
 }
 
 
@@ -1969,6 +1970,7 @@ GuiLoadFrontEnd(IN OUT PFRONTEND FrontEnd,
                 IN HANDLE ConsoleLeaderProcessHandle)
 {
     PCONSOLE_START_INFO ConsoleStartInfo;
+    NTSTATUS Status;
     PGUI_INIT_INFO GuiInitInfo;
     USEROBJECTFLAGS UserObjectFlags;
 
@@ -1985,10 +1987,11 @@ GuiLoadFrontEnd(IN OUT PFRONTEND FrontEnd,
     if (GuiInitInfo == NULL) return STATUS_NO_MEMORY;
 
     /* Initialize GUI terminal emulator common functionalities */
-    if (!GuiInit(ConsoleInitInfo, ConsoleLeaderProcessHandle, GuiInitInfo))
+    Status = GuiInit(ConsoleInitInfo, ConsoleLeaderProcessHandle, GuiInitInfo);
+    if (!NT_SUCCESS(Status))
     {
         ConsoleFreeHeap(GuiInitInfo);
-        return STATUS_UNSUCCESSFUL;
+        return Status;
     }
 
     GuiInitInfo->IsWindowVisible = ConsoleInitInfo->IsWindowVisible;

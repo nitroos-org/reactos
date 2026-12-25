@@ -106,6 +106,9 @@ GuiLoadFrontEnd(IN OUT PFRONTEND FrontEnd,
                 IN HANDLE ConsoleLeaderProcessHandle);
 NTSTATUS NTAPI
 GuiUnloadFrontEnd(IN OUT PFRONTEND FrontEnd);
+
+NTSTATUS NTAPI
+WindowlessLoadFrontEnd(IN OUT PFRONTEND FrontEnd);
 /***************/
 
 typedef
@@ -184,6 +187,19 @@ ConSrvLoadFrontEnd(IN OUT PFRONTEND FrontEnd,
             DPRINT1("CONSRV: Loading %s frontend failed, Status = 0x%08lx , continuing...\n",
                     FrontEndLoadingMethods[i].FrontEndName, Status);
         }
+    }
+
+    /*
+     * The window station or the desktop refuses the program. One that asked for a
+     * console window does not start. One that asked for none (CREATE_NO_WINDOW) runs,
+     * as on Windows: its console works, but it has no window and nothing of the desktop.
+     * There, too, it does not run when it has no rights on what it makes itself.
+     */
+    if (Status == STATUS_ACCESS_DENIED && !ConsoleInitInfo->IsWindowVisible)
+    {
+        Status = ConSrvCheckOwnConsoleAccess(ConsoleLeaderProcessHandle);
+        if (NT_SUCCESS(Status))
+            Status = WindowlessLoadFrontEnd(FrontEnd);
     }
 
     return Status;
