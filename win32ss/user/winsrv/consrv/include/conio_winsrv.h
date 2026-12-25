@@ -154,6 +154,7 @@ typedef struct _CONSRV_CONSOLE
     ULONG MaxNumberOfHistoryBuffers;        /* Maximum number of history buffers allowed */
     ULONG HistoryBufferSize;                /* Size for newly created history buffers */
     BOOLEAN HistoryNoDup;                   /* Remove old duplicate history entries */
+    ULONG HistoryFlagsExtra;                /* Flags of the last refused SetConsoleHistoryInfo call since the last taken one; only reported (OR-ed with the no-duplicates state), do nothing */
 
 /**************************** Input Line Discipline ***************************/
     PWCHAR  LineBuffer;                     /* Current line being input, in line buffered mode */
