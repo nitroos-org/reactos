@@ -395,6 +395,36 @@ ConSrvRemapInheritedHandle(IN PCONSOLE_PROCESS_DATA ProcessData,
     RtlLeaveCriticalSection(&ProcessData->HandleTableLock);
 }
 
+/*
+ * A standard handle that the process was started with explicitly (STARTF_USESTDHANDLES)
+ * and that names a console handle of its parent which the kernel did not give it, because
+ * it is not in the handle list: the process keeps the parent's value, and the value names
+ * nothing in the process (measured on Windows 10, for the input, the output and the error
+ * handle alike). The entry that inheriting renumbered for it is closed, so that nothing
+ * the process can name reaches the console object through it.
+ */
+VOID
+ConSrvDiscardRenumberedHandle(IN PCONSOLE_PROCESS_DATA ProcessData,
+                              IN HANDLE Handle)
+{
+    ULONG i;
+
+    if (!IsConsoleHandle(Handle))
+        return;
+
+    RtlEnterCriticalSection(&ProcessData->HandleTableLock);
+    for (i = 0; i < ProcessData->HandleTableSize; i++)
+    {
+        if (ProcessData->HandleTable[i].Object != NULL &&
+            ProcessData->HandleTable[i].InheritedValue == Handle)
+        {
+            ConSrvCloseHandle(ProcessData, &ProcessData->HandleTable[i]);
+            break;
+        }
+    }
+    RtlLeaveCriticalSection(&ProcessData->HandleTableLock);
+}
+
 VOID
 ConSrvFreeHandlesTable(IN PCONSOLE_PROCESS_DATA ProcessData)
 {

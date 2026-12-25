@@ -19,6 +19,10 @@ ConSrvRemapInheritedHandle(IN PCONSOLE_PROCESS_DATA ProcessData,
                            IN OUT PHANDLE Handle);
 
 VOID
+ConSrvDiscardRenumberedHandle(IN PCONSOLE_PROCESS_DATA ProcessData,
+                              IN HANDLE Handle);
+
+VOID
 ConSrvFreeHandlesTable(IN PCONSOLE_PROCESS_DATA ProcessData);
 
 
