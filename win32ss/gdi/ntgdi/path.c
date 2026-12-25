@@ -1938,6 +1938,8 @@ PATH_RestoreWorldTransform(PDC dc, const XFORML *pxform)
     }
 }
 
+static VOID PATH_PaintDeviceRgn(PDC dc, PREGION Rgn, PBRUSH pbrFill);
+
 /* PATH_FillPath
  *
  * You can play with this as long as you like, but if you break Area.exe the purge will Begain on Path!!!
@@ -1959,10 +1961,6 @@ PATH_FillPathEx(
     PPATH pPath,
     PBRUSH pbrFill)
 {
-    INT   mapMode, graphicsMode;
-    SIZE  ptViewportExt, ptWindowExt;
-    POINTL ptViewportOrg, ptWindowOrg;
-    XFORML xform;
     PREGION  Rgn;
     PDC_ATTR pdcattr = dc->pdcattr;
     RECTL rcClip;
@@ -2001,6 +1999,25 @@ PATH_FillPathEx(
         return TRUE;
     }
 
+    PATH_PaintDeviceRgn(dc, Rgn, pbrFill);
+    REGION_Delete(Rgn);
+    return TRUE;
+}
+
+/* Paints a region of device points (without the origin of the DC) with pbrFill, NULL for the brush of the DC */
+static
+VOID
+PATH_PaintDeviceRgn(
+    PDC dc,
+    PREGION Rgn,
+    PBRUSH pbrFill)
+{
+    INT   mapMode, graphicsMode;
+    SIZE  ptViewportExt, ptWindowExt;
+    POINTL ptViewportOrg, ptWindowOrg;
+    XFORML xform;
+    PDC_ATTR pdcattr = dc->pdcattr;
+
     /* Since PaintRgn interprets the region as being in logical coordinates
      * but the points we store for the path are already in device
      * coordinates, we have to set the mapping mode to MM_TEXT temporarily.
@@ -2038,7 +2055,6 @@ PATH_FillPathEx(
 
     /* Paint the region */
     IntGdiFillRgn(dc, Rgn, pbrFill);
-    REGION_Delete(Rgn);
     /* Restore the old mapping mode */
     IntGdiSetMapMode(dc, mapMode);
     pdcattr->szlViewportExt = ptViewportExt;
@@ -2051,7 +2067,565 @@ PATH_FillPathEx(
     pdcattr->iGraphicsMode = GM_ADVANCED;
     PATH_RestoreWorldTransform(dc, &xform);
     pdcattr->iGraphicsMode = graphicsMode;
+}
+
+/* The lines of a geometric pen that is one pixel wide. Their points are kept in sixteenths of a pixel. */
+#define THIN_UNIT       16
+#define THIN_MAX_RUNS   (1 << 18)
+
+typedef struct _THIN_POINT
+{
+    LONGLONG x, y;
+} THIN_POINT;
+
+typedef struct _THIN_LINES
+{
+    RECTL rcClip;       /* Only pixels in here are kept */
+    RECTL *prclRuns;    /* The runs of pixels, one pixel high */
+    ULONG cRuns, cMax;
+    BOOL bRound;        /* The ends are round, else flat */
+    ULONG cStyle;       /* The lengths of the dashes and the gaps in turn, none for a solid pen */
+    double adStyle[6];
+    double dPeriod;
+    ULONG iStyle;       /* Where the pattern is, and what is left of this dash or gap */
+    double dLeft;
+    PDC dc;             /* What is drawn on, and with */
+    PBRUSH pbrLine;
+} THIN_LINES;
+
+static
+int
+__cdecl
+PATH_CompareRuns(const void *pv1, const void *pv2)
+{
+    const RECTL *prcl1 = pv1, *prcl2 = pv2;
+
+    if (prcl1->top != prcl2->top)
+        return prcl1->top < prcl2->top ? -1 : 1;
+    if (prcl1->left != prcl2->left)
+        return prcl1->left < prcl2->left ? -1 : 1;
+    return 0;
+}
+
+/* Paints the runs and forgets them */
+static
+BOOL
+PATH_ThinPaintRuns(THIN_LINES *pLines)
+{
+    BOOL bOk, bSorted = TRUE;
+    PREGION Rgn;
+    ULONG i;
+
+    if (pLines->cRuns == 0)
+        return TRUE;
+
+    for (i = 1; i < pLines->cRuns && bSorted; i++)
+        bSorted = PATH_CompareRuns(&pLines->prclRuns[i - 1], &pLines->prclRuns[i]) <= 0;
+    if (!bSorted)
+        EngSort((PBYTE)pLines->prclRuns, sizeof(RECTL), pLines->cRuns, PATH_CompareRuns);
+
+    Rgn = IntSysCreateRectpRgn(0, 0, 0, 0);
+    bOk = Rgn != NULL && REGION_bSetRuns(Rgn, pLines->prclRuns, pLines->cRuns);
+    if (bOk)
+        PATH_PaintDeviceRgn(pLines->dc, Rgn, pLines->pbrLine);
+    if (Rgn)
+        REGION_Delete(Rgn);
+    pLines->cRuns = 0;
+    return bOk;
+}
+
+/* Adds a run of pixels. When there is no room for more runs, those before it are painted at once: a pixel that a path of so
+ * many runs passes through again is drawn twice then. */
+static
+BOOL
+PATH_ThinAddRun(THIN_LINES *pLines, LONGLONG left, LONGLONG right, LONGLONG y)
+{
+    RECTL *prcl;
+
+    left = max(left, pLines->rcClip.left);
+    right = min(right, pLines->rcClip.right);
+    if (left >= right || y < pLines->rcClip.top || y >= pLines->rcClip.bottom)
+        return TRUE;
+
+    if (pLines->cRuns == pLines->cMax)
+    {
+        ULONG cNew = pLines->cMax ? 2 * pLines->cMax : 256;
+
+        prcl = cNew <= THIN_MAX_RUNS ? ExAllocatePoolWithTag(PagedPool, cNew * sizeof(RECTL), TAG_PATH) : NULL;
+        if (prcl)
+        {
+            if (pLines->prclRuns)
+            {
+                RtlCopyMemory(prcl, pLines->prclRuns, pLines->cRuns * sizeof(RECTL));
+                ExFreePoolWithTag(pLines->prclRuns, TAG_PATH);
+            }
+            pLines->prclRuns = prcl;
+            pLines->cMax = cNew;
+        }
+        else if (pLines->cRuns == 0 || !PATH_ThinPaintRuns(pLines))
+        {
+            return FALSE;
+        }
+    }
+
+    prcl = &pLines->prclRuns[pLines->cRuns++];
+    prcl->left = (LONG)left;
+    prcl->top = (LONG)y;
+    prcl->right = (LONG)right;
+    prcl->bottom = (LONG)y + 1;
     return TRUE;
+}
+
+/* Division that rounds down, and up */
+static LONGLONG PATH_ThinFloor(LONGLONG v) { return v >= 0 ? v / THIN_UNIT : -((-v + THIN_UNIT - 1) / THIN_UNIT); }
+static LONGLONG PATH_ThinCeil(LONGLONG v) { return PATH_ThinFloor(v + THIN_UNIT - 1); }
+
+/* The pixels of a line: one for each column (each row for a steep line) whose centre lies between the ends, the right or
+ * the lower end not included. The nearest pixel of the column is taken, half goes to the lower one, and to the left one in a
+ * steep line. */
+static
+BOOL
+PATH_ThinAddLine(THIN_LINES *pLines, THIN_POINT a, THIN_POINT b)
+{
+    BOOL bSteep = (b.x > a.x ? b.x - a.x : a.x - b.x) < (b.y > a.y ? b.y - a.y : a.y - b.y);
+    LONGLONG a0 = bSteep ? a.y : a.x, a1 = bSteep ? a.x : a.y;
+    LONGLONG b0 = bSteep ? b.y : b.x, b1 = bSteep ? b.x : b.y;
+    LONGLONG i, end, n, start = 0, last = 0, t;
+    ULONGLONG d, e, prod, q;
+    BOOL bRun = FALSE;
+
+    if (a0 > b0)
+    {
+        t = a0; a0 = b0; b0 = t;
+        t = a1; a1 = b1; b1 = t;
+    }
+    /* At most 2^32. The first factor of the product below is less than d: it fits */
+    d = b0 - a0;
+    e = b1 > a1 ? b1 - a1 : a1 - b1;
+
+    i = max(PATH_ThinCeil(a0), bSteep ? pLines->rcClip.top : pLines->rcClip.left);
+    end = min(PATH_ThinCeil(b0), bSteep ? pLines->rcClip.bottom : pLines->rcClip.right);
+    for (; i < end; i++)
+    {
+        prod = (ULONGLONG)(i * THIN_UNIT - a0) * e;
+        q = prod / d;
+        /* Down for a column, up for a row of a steep line */
+        if ((b1 < a1) != bSteep && q * d != prod)
+            q++;
+        n = a1 + (b1 < a1 ? -(LONGLONG)q : (LONGLONG)q);
+        n = bSteep ? PATH_ThinCeil(n - THIN_UNIT / 2) : PATH_ThinFloor(n + THIN_UNIT / 2);
+
+        if (bSteep)
+        {
+            if (!PATH_ThinAddRun(pLines, n, n + 1, i))
+                return FALSE;
+            continue;
+        }
+        if (bRun && n != last)
+        {
+            if (!PATH_ThinAddRun(pLines, start, i, last))
+                return FALSE;
+            bRun = FALSE;
+        }
+        if (!bRun)
+        {
+            bRun = TRUE;
+            start = i;
+            last = n;
+        }
+    }
+    return !bRun || PATH_ThinAddRun(pLines, start, end, last);
+}
+
+/* The pixel whose diamond a point lies in, at a round end and at a corner. The two edges on the right and the bottom corner
+ * belong to the diamond; a point between the diamonds has no pixel. */
+static
+BOOL
+PATH_ThinAddPoint(THIN_LINES *pLines, THIN_POINT a)
+{
+    LONGLONG x0 = PATH_ThinFloor(a.x), y0 = PATH_ThinFloor(a.y), x, y, dx, dy, dist;
+
+    for (y = y0; y <= y0 + 1; y++)
+    {
+        for (x = x0; x <= x0 + 1; x++)
+        {
+            dx = a.x - x * THIN_UNIT;
+            dy = a.y - y * THIN_UNIT;
+            dist = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+            if (dist < THIN_UNIT / 2 || (dist == THIN_UNIT / 2 && (dx > 0 || (dx == 0 && dy > 0))))
+            {
+                if (!PATH_ThinAddRun(pLines, x, x + 1, y))
+                    return FALSE;
+            }
+        }
+    }
+    return TRUE;
+}
+
+/* The part of the line from *pptFrom to *pptTo, dLength long, that can reach the clip box: from *pd0 to *pd1 along the
+ * line. FALSE when there is none. */
+static
+BOOL
+PATH_ThinVisiblePart(const THIN_LINES *pLines, const POINT *pptFrom, const POINT *pptTo, double dLength, double *pd0, double *pd1)
+{
+    double p[2], v[2], lo[2], hi[2], t0, t1;
+    INT i;
+
+    p[0] = pptFrom->x;
+    p[1] = pptFrom->y;
+    v[0] = ((double)pptTo->x - pptFrom->x) / dLength;
+    v[1] = ((double)pptTo->y - pptFrom->y) / dLength;
+    lo[0] = (double)pLines->rcClip.left - 2;
+    lo[1] = (double)pLines->rcClip.top - 2;
+    hi[0] = (double)pLines->rcClip.right + 2;
+    hi[1] = (double)pLines->rcClip.bottom + 2;
+
+    *pd0 = 0;
+    *pd1 = dLength;
+    for (i = 0; i < 2; i++)
+    {
+        if (v[i] == 0)
+        {
+            if (p[i] < lo[i] || p[i] > hi[i])
+                return FALSE;
+            continue;
+        }
+        t0 = (lo[i] - p[i]) / v[i];
+        t1 = (hi[i] - p[i]) / v[i];
+        *pd0 = max(*pd0, min(t0, t1));
+        *pd1 = min(*pd1, max(t0, t1));
+    }
+    return *pd0 <= *pd1;
+}
+
+/* The dashes of the line from *pptFrom to *pptTo. *pptDash is the start of the dash the pattern is in, if it is in one, and
+ * at the end that of the dash that goes on in the next line. The ends of a dash are measured along the line. Does floating
+ * point: the caller saves the floating point state. */
+static
+BOOL
+PATH_ThinAddDashes(THIN_LINES *pLines, const POINT *pptFrom, const POINT *pptTo, THIN_POINT *pptDash)
+{
+    double dx = (double)pptTo->x - pptFrom->x, dy = (double)pptTo->y - pptFrom->y;
+    double dLength = sqrt(dx * dx + dy * dy), dPos = 0, d0, d1, dSkip;
+    THIN_POINT pt;
+
+    if (dLength == 0)
+        return TRUE;
+    if (!PATH_ThinVisiblePart(pLines, pptFrom, pptTo, dLength, &d0, &d1))
+        d0 = d1 = dLength;
+
+    for (;;)
+    {
+        /* Whole periods of the pattern that nobody sees */
+        dSkip = (dPos < d0 ? d0 : dPos > d1 ? dLength : dPos) - dPos;
+        dSkip = (floor(dSkip / pLines->dPeriod) - 1) * pLines->dPeriod;
+        if (dSkip > 0)
+            dPos += dSkip;
+
+        /* The pattern does not change on the last bit of a line */
+        if (dLength - dPos <= pLines->dLeft + 1e-9)
+            break;
+
+        dPos += pLines->dLeft;
+        pt.x = (LONGLONG)floor(THIN_UNIT * (pptFrom->x + dx * dPos / dLength) + 0.5 + 1e-9);
+        pt.y = (LONGLONG)floor(THIN_UNIT * (pptFrom->y + dy * dPos / dLength) + 0.5 + 1e-9);
+        if ((pLines->iStyle & 1) == 0)
+        {
+            if (!PATH_ThinAddLine(pLines, *pptDash, pt) || (pLines->bRound && !PATH_ThinAddPoint(pLines, pt)))
+                return FALSE;
+        }
+        else
+        {
+            *pptDash = pt;
+            if (pLines->bRound && !PATH_ThinAddPoint(pLines, pt))
+                return FALSE;
+        }
+        pLines->iStyle = (pLines->iStyle + 1) % pLines->cStyle;
+        pLines->dLeft = pLines->adStyle[pLines->iStyle];
+    }
+    pLines->dLeft -= dLength - dPos;
+
+    if ((pLines->iStyle & 1) == 0)
+    {
+        pt.x = (LONGLONG)pptTo->x * THIN_UNIT;
+        pt.y = (LONGLONG)pptTo->y * THIN_UNIT;
+        if (!PATH_ThinAddLine(pLines, *pptDash, pt))
+            return FALSE;
+        *pptDash = pt;
+    }
+    return TRUE;
+}
+
+/* The pixels of one figure of c points, bClosed when a line goes back from the last to the first. The pattern of a dashed
+ * pen starts at the first point and goes on around the corners. */
+static
+BOOL
+PATH_ThinAddFigure(THIN_LINES *pLines, const POINT *ppt, ULONG c, BOOL bClosed)
+{
+    THIN_POINT ptDash, pt;
+    ULONG i, cLines = bClosed ? c : c - 1;
+    BOOL bLast, bPoint;
+
+    pLines->iStyle = 0;
+    pLines->dLeft = pLines->adStyle[0];
+    ptDash.x = (LONGLONG)ppt[0].x * THIN_UNIT;
+    ptDash.y = (LONGLONG)ppt[0].y * THIN_UNIT;
+    if (pLines->bRound && !PATH_ThinAddPoint(pLines, ptDash))
+        return FALSE;
+
+    for (i = 0; i < cLines; i++)
+    {
+        const POINT *pptTo = &ppt[i + 1 < c ? i + 1 : 0];
+
+        pt.x = (LONGLONG)pptTo->x * THIN_UNIT;
+        pt.y = (LONGLONG)pptTo->y * THIN_UNIT;
+        if (pLines->cStyle == 0)
+        {
+            if (!PATH_ThinAddLine(pLines, ptDash, pt))
+                return FALSE;
+            ptDash = pt;
+        }
+        else if (!PATH_ThinAddDashes(pLines, &ppt[i], pptTo, &ptDash))
+        {
+            return FALSE;
+        }
+
+        /* A corner has its pixel, and so has a round end. The last point is a corner in a closed figure of a solid pen. A
+           dash with flat ends that stops at a corner does not go around it */
+        bLast = (i + 1 == cLines);
+        if (pLines->bRound)
+            bPoint = (pLines->iStyle & 1) == 0;
+        else if (pLines->cStyle == 0)
+            bPoint = !bLast || bClosed;
+        else
+            bPoint = (pLines->iStyle & 1) == 0 && !bLast && pLines->dLeft > 1e-9;
+        if (bPoint && !PATH_ThinAddPoint(pLines, pt))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* TRUE for a geometric pen with a hatch or a pattern whose lines run in pixels, with round or flat ends and one of the styles
+ * from PS_SOLID to PS_DASHDOTDOT */
+static
+BOOL
+PATH_IsBrushedPen(DC *dc, PBRUSH pbrLine)
+{
+    ULONG ulStyle = pbrLine->ulPenStyle & PS_STYLE_MASK, ulEnd = pbrLine->ulPenStyle & PS_ENDCAP_MASK;
+
+    return PEN_bHasBrush(pbrLine) && !(pbrLine->flAttrs & BR_IS_NULL) && ulStyle <= PS_DASHDOTDOT &&
+           (ulEnd == PS_ENDCAP_ROUND || ulEnd == PS_ENDCAP_FLAT) &&
+           dc->pdcattr->iMapMode == MM_TEXT && dc->pdcattr->iGraphicsMode == GM_COMPATIBLE;
+}
+
+/* TRUE for a pen of PATH_IsBrushedPen that PATH_StrokePath draws as lines of one pixel */
+BOOL
+FASTCALL
+PATH_IsThinBrushedPen(DC *dc, PBRUSH pbrLine)
+{
+    return pbrLine->lWidth == 1 && PATH_IsBrushedPen(dc, pbrLine);
+}
+
+/* The lengths of the dashes and the gaps of a pen of PATH_IsBrushedPen in turn. Returns their number, 0 for a solid pen. Does
+ * floating point: the caller saves the floating point state. */
+static
+ULONG
+PATH_GetDashes(PBRUSH pbrLine, double adStyle[6], double *pdPeriod)
+{
+    /* In widths of the pen */
+    static const struct { UCHAR c, a[6]; } aStyles[] =
+        { { 0, { 0 } }, { 2, { 3, 1 } }, { 2, { 1, 1 } }, { 4, { 3, 1, 1, 1 } }, { 6, { 3, 1, 1, 1, 1, 1 } } };
+    ULONG i, iStyle = pbrLine->ulPenStyle & PS_STYLE_MASK;
+    BOOL bRound = (pbrLine->ulPenStyle & PS_ENDCAP_MASK) == PS_ENDCAP_ROUND;
+
+    *pdPeriod = 0;
+    for (i = 0; i < aStyles[iStyle].c; i++)
+    {
+        adStyle[i] = aStyles[iStyle].a[i];
+        *pdPeriod += adStyle[i];
+
+        /* Two round ends reach half a width past the dash: it is a width shorter, and the gap a width longer */
+        if (bRound)
+            adStyle[i] += (i & 1) ? 1 : -1;
+        adStyle[i] *= pbrLine->lWidth;
+    }
+    *pdPeriod *= pbrLine->lWidth;
+    return aStyles[iStyle].c;
+}
+
+/* Strokes pPath (device points) with a pen of PATH_IsThinBrushedPen */
+static
+BOOL
+PATH_StrokeThinPath(PDC dc, PPATH pPath, PBRUSH pbrLine)
+{
+    KFLOATING_SAVE fpsave;
+    THIN_LINES Lines;
+    PPATH pFlat;
+    HPATH hPath;
+    POINT *ppt;
+    ULONG i, c, cEnd;
+    BOOL bOk = TRUE;
+
+    if (dc->fs & DC_DIRTY_RAO)
+        CLIPPING_UpdateGCRegion(dc);
+    if (!dc->prgnRao && !dc->prgnVis)
+        return TRUE;
+
+    pFlat = PATH_FlattenPath(pPath);
+    if (!pFlat)
+        return FALSE;
+
+    RtlZeroMemory(&Lines, sizeof(Lines));
+    Lines.rcClip = dc->prgnRao ? dc->prgnRao->rdh.rcBound : dc->prgnVis->rdh.rcBound;
+    Lines.bRound = (pbrLine->ulPenStyle & PS_ENDCAP_MASK) == PS_ENDCAP_ROUND;
+    Lines.dc = dc;
+    Lines.pbrLine = pbrLine;
+
+    if (!NT_SUCCESS(KeSaveFloatingPointState(&fpsave)))
+    {
+        bOk = FALSE;
+        goto Cleanup;
+    }
+
+    Lines.cStyle = PATH_GetDashes(pbrLine, Lines.adStyle, &Lines.dPeriod);
+
+    ppt = pFlat->pPoints;
+    cEnd = pFlat->numEntriesUsed;
+    for (i = 0; i < cEnd; i++)
+    {
+        ppt[i].x = IntWrapShapeCoord(ppt[i].x);
+        ppt[i].y = IntWrapShapeCoord(ppt[i].y);
+    }
+    for (i = 0; i < cEnd && bOk; i += c)
+    {
+        BOOL bClosed = FALSE;
+
+        for (c = 1; i + c < cEnd && !bClosed && (pFlat->pFlags[i + c] & ~PT_CLOSEFIGURE) != PT_MOVETO; c++)
+            bClosed = (pFlat->pFlags[i + c] & PT_CLOSEFIGURE) != 0;
+        if (c > 1)
+            bOk = PATH_ThinAddFigure(&Lines, &ppt[i], c, bClosed);
+    }
+    KeRestoreFloatingPointState(&fpsave);
+
+    if (bOk)
+        bOk = PATH_ThinPaintRuns(&Lines);
+
+Cleanup:
+    if (!bOk)
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    if (Lines.prclRuns)
+        ExFreePoolWithTag(Lines.prclRuns, TAG_PATH);
+    hPath = pFlat->BaseObject.hHmgr;
+    PATH_UnlockPath(pFlat);
+    PATH_Delete(hPath);
+    return bOk;
+}
+
+/* A path of more dashes than this is stroked without gaps */
+#define PATH_MAX_DASHES 10000
+
+/* Adds the dashes of the line from *pptFrom to *pptTo to pNew. *piStyle is the dash or gap the pattern is in, *pdLeft what is
+ * left of it. Does floating point: the caller saves the floating point state. */
+static
+BOOL
+PATH_AddDashedLine(
+    PPATH pNew,
+    const POINT *pptFrom,
+    const POINT *pptTo,
+    const double *adStyle,
+    ULONG cStyle,
+    ULONG *piStyle,
+    double *pdLeft,
+    ULONG *pcDashes)
+{
+    double dx = (double)pptTo->x - pptFrom->x, dy = (double)pptTo->y - pptFrom->y;
+    double len = sqrt(dx * dx + dy * dy), pos = 0;
+    POINT pt;
+
+    while (len - pos > *pdLeft)
+    {
+        if (++*pcDashes > PATH_MAX_DASHES)
+            return FALSE;
+
+        pos += *pdLeft;
+        pt.x = (LONG)(pptFrom->x + (LONGLONG)floor(dx * pos / len + 0.5));
+        pt.y = (LONG)(pptFrom->y + (LONGLONG)floor(dy * pos / len + 0.5));
+        if (!PATH_AddEntry(pNew, &pt, (*piStyle & 1) ? PT_MOVETO : PT_LINETO))
+            return FALSE;
+
+        *piStyle = (*piStyle + 1) % cStyle;
+        *pdLeft = adStyle[*piStyle];
+    }
+    *pdLeft -= len - pos;
+
+    return (*piStyle & 1) || PATH_AddEntry(pNew, pptTo, PT_LINETO);
+}
+
+/* The dashes of pPath (device points) for a wide pen of PATH_IsBrushedPen. Each figure starts with a dash. Returns NULL for a
+ * solid pen, without memory, and when there are too many dashes. */
+static
+PPATH
+PATH_DashPath(PPATH pPath, PBRUSH pbrLine)
+{
+    KFLOATING_SAVE fpsave;
+    PPATH pFlat, pNew;
+    HPATH hPath;
+    POINT ptStart = {0, 0}, ptLast = {0, 0};
+    double adStyle[6], dPeriod, dLeft = 0;
+    ULONG cDashes = 0, cStyle, iStyle = 0;
+    BOOL bOk = TRUE;
+    INT i;
+
+    if ((pbrLine->ulPenStyle & PS_STYLE_MASK) == PS_SOLID)
+        return NULL;
+
+    pFlat = PATH_FlattenPath(pPath);
+    if (!pFlat)
+        return NULL;
+    pNew = PATH_CreatePath(pFlat->numEntriesUsed);
+
+    if (pNew && NT_SUCCESS(KeSaveFloatingPointState(&fpsave)))
+    {
+        cStyle = PATH_GetDashes(pbrLine, adStyle, &dPeriod);
+        for (i = 0; i < pFlat->numEntriesUsed && bOk; i++)
+        {
+            const POINT *ppt = &pFlat->pPoints[i];
+
+            if ((pFlat->pFlags[i] & ~PT_CLOSEFIGURE) == PT_MOVETO)
+            {
+                ptStart = *ppt;
+                iStyle = 0;
+                dLeft = adStyle[0];
+                bOk = PATH_AddEntry(pNew, ppt, PT_MOVETO);
+            }
+            else
+            {
+                bOk = PATH_AddDashedLine(pNew, &ptLast, ppt, adStyle, cStyle, &iStyle, &dLeft, &cDashes);
+                if (bOk && (pFlat->pFlags[i] & PT_CLOSEFIGURE))
+                    bOk = PATH_AddDashedLine(pNew, ppt, &ptStart, adStyle, cStyle, &iStyle, &dLeft, &cDashes);
+            }
+            ptLast = *ppt;
+        }
+        KeRestoreFloatingPointState(&fpsave);
+        pNew->state = pPath->state;
+    }
+    else
+    {
+        bOk = FALSE;
+    }
+
+    if (!bOk && pNew)
+    {
+        hPath = pNew->BaseObject.hHmgr;
+        PATH_UnlockPath(pNew);
+        PATH_Delete(hPath);
+        pNew = NULL;
+    }
+
+    hPath = pFlat->BaseObject.hHmgr;
+    PATH_UnlockPath(pFlat);
+    PATH_Delete(hPath);
+    return pNew;
 }
 
 BOOL
@@ -2074,9 +2648,21 @@ PATH_StrokePath(
     TRACE("Enter %s\n", __FUNCTION__);
 
     pbrLine = dc->dclevel.pbrLine;
+    if (PATH_IsThinBrushedPen(dc, pbrLine))
+        return PATH_StrokeThinPath(dc, pPath, pbrLine);
+
     if (PATH_IsWidePen(dc, pbrLine))
     {
-        pNewPath = PATH_WidenPathEx(dc, pPath);
+        PPATH pDashed = PATH_IsBrushedPen(dc, pbrLine) ? PATH_DashPath(pPath, pbrLine) : NULL;
+
+        pNewPath = PATH_WidenPathEx(dc, pDashed ? pDashed : pPath);
+        if (pDashed)
+        {
+            HPATH hDashed = pDashed->BaseObject.hHmgr;
+
+            PATH_UnlockPath(pDashed);
+            PATH_Delete(hDashed);
+        }
         if (pNewPath)
         {
             /* Fill the path with the WINDING fill mode */

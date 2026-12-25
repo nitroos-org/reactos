@@ -762,6 +762,40 @@ REGION_SetExtents(
     pReg->rdh.iType = RDH_RECTANGLES;
 }
 
+/* Makes prgn, a region without rectangles, the union of runs of pixels: rectangles one pixel high, sorted by top and then
+   by left. Runs of a row that touch or overlap become one. */
+BOOL
+FASTCALL
+REGION_bSetRuns(
+    _Inout_ PREGION prgn,
+    _In_reads_(cRuns) const RECTL *prclRuns,
+    _In_ ULONG cRuns)
+{
+    RECTL *prclLast = NULL;
+    ULONG i;
+
+    NT_ASSERT(prgn->rdh.nCount == 0);
+
+    if (cRuns != 0 && !REGION_bEnsureBufferSize(prgn, cRuns))
+        return FALSE;
+
+    for (i = 0; i < cRuns; i++)
+    {
+        const RECTL *prcl = &prclRuns[i];
+
+        if (prclLast != NULL && prclLast->top == prcl->top && prcl->left <= prclLast->right)
+        {
+            prclLast->right = max(prclLast->right, prcl->right);
+            continue;
+        }
+        REGION_vAddRect(prgn, prcl->left, prcl->top, prcl->right, prcl->bottom);
+        prclLast = &prgn->Buffer[prgn->rdh.nCount - 1];
+    }
+
+    REGION_SetExtents(prgn);
+    return TRUE;
+}
+
 // FIXME: This function needs review and testing
 /***********************************************************************
  *           REGION_CropRegion

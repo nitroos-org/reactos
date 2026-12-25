@@ -258,7 +258,7 @@ IntGdiLineTo(DC  *dc,
 
         if (!(pbrLine->flAttrs & BR_IS_NULL))
         {
-            if (PATH_IsWidePen(dc, pbrLine))
+            if (PATH_IsWidePen(dc, pbrLine) || PATH_IsThinBrushedPen(dc, pbrLine))
             {
                 /* A wide pen reaches past the points: the clip bounds count as drawn */
                 DC_vRedirAddDrawn(dc, &dc->erclClip);
@@ -461,7 +461,7 @@ IntGdiPolylineCont(DC      *dc,
                AddPenLinesBounds(dc, Count, Points);
             }
 
-            if (PATH_IsWidePen(dc, pbrLine))
+            if (PATH_IsWidePen(dc, pbrLine) || PATH_IsThinBrushedPen(dc, pbrLine))
             {
                 /* A wide pen reaches past the points: the clip bounds count as drawn */
                 DC_vRedirAddDrawn(dc, &dc->erclClip);

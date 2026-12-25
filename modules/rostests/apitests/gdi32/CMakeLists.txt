@@ -144,6 +144,7 @@ list(APPEND SOURCE
     PatternBrushRealizeFailure.c
     PaletteBrushNoEntries.c
     PathArcRobustness.c
+    PenBrushes.c
     PolyPatBlt.c
     PolygonRegionBound.c
     ProcessSetupFailure.c

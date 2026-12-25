@@ -214,7 +214,7 @@ EBRUSHOBJ_vInitFromDC(EBRUSHOBJ *pebo,
         pdc->dclevel.ppal);
 }
 
-/* The brush that fills the outline of a wide line: the hatch or the pattern the pen was made with, else its colour */
+/* The brush of a geometric pen: the hatch or the pattern the pen was made with, else its colour */
 VOID
 NTAPI
 EBRUSHOBJ_vInitPenFromDC(EBRUSHOBJ *pebo,
@@ -229,7 +229,7 @@ EBRUSHOBJ_vInitPenFromDC(EBRUSHOBJ *pebo,
         pebo->crCurrentBack = EBRUSHOBJ_crTranslateColor(pebo, pebo->crCurrentBack);
         pebo->crCurrentText = EBRUSHOBJ_crGetHatchColor(pebo, pbrPen);
     }
-    else if ((pbrPen->iBrushStyle == BS_PATTERN) && (pbrPen->hbmPattern != NULL))
+    else if (pbrPen->hbmPattern != NULL)
     {
         pebo->flattrs = (pbrPen->flAttrs & ~BR_IS_SOLID) | BR_IS_BITMAP;
         pebo->BrushObject.iSolidColor = 0xFFFFFFFF;
