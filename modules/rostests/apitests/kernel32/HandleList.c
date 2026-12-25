@@ -551,6 +551,73 @@ Cleanup:
     if (PipeOk) { CloseHandle(PipeRead); CloseHandle(PipeWrite); }
 }
 
+/*
+ * The value of an explicitly named, unlisted console handle stays dead whatever other inheritable console handles the
+ * parent has: it must not name another console object of the parent in the child. More and more inheritable screen
+ * buffers are held, so that the child's table has many renumbered entries with consecutive values, and the standard
+ * output is opened last, each round with one more handle held before it: the value of the output meets the values of
+ * the renumbered entries of the child.
+ */
+static VOID TestUnlistedDeadValueNamesNothing(VOID)
+{
+    HANDLE PipeRead, PipeWrite, Extra[64], Std, Burn[64], List[2];
+    PROCESS_INFORMATION Pi;
+    DWORD Error;
+    ULONG i, Round, Held = 0;
+    BOOL Ret;
+
+    if (!IsReactOS && !IsWin8)
+        return;
+    if (!CreatePipe(&PipeRead, &PipeWrite, &Inheritable, 0))
+    {
+        skip("No pipe for the dead value rows\n");
+        return;
+    }
+    List[0] = PipeRead;
+    List[1] = PipeWrite;
+    Report->ProbeStandardHandles = TRUE;
+    Report->Count = 0;
+    for (Round = 0; Round < _countof(Burn); ++Round)
+    {
+        char What[48];
+
+        /* four more inheritable screen buffers every four rounds */
+        if (Round % 4 == 0)
+        {
+            for (i = 0; i < 4; ++i, ++Held)
+                Extra[Held] = CreateConsoleScreenBuffer(GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                                        &Inheritable, CONSOLE_TEXTMODE_BUFFER, NULL);
+        }
+
+        Std = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          &Inheritable, OPEN_EXISTING, 0, NULL);
+        if (Std != INVALID_HANDLE_VALUE)
+        {
+            StringCchPrintfA(What, sizeof(What), "dead value %p, round %lu", Std, Round);
+            trace("%s\n", What);
+            Report->Complete = 0;
+            ZeroMemory(Report->Std, sizeof(Report->Std));
+            Ret = CreateChildStd(List, 2, TRUE, TRUE, PipeRead, Std, PipeWrite, &Pi, &Error);
+            ok(Ret, "%s: CreateProcess failed: %lu\n", What, Error);
+            if (Ret)
+            {
+                FinishChild(&Pi);
+                CheckStandardHandle(Report, 1, Std, FALSE, TRUE, What);
+            }
+            CloseHandle(Std);
+        }
+        /* the next output handle gets the next value */
+        Burn[Round] = CreateEventW(NULL, TRUE, FALSE, NULL);
+    }
+    Report->ProbeStandardHandles = FALSE;
+    for (i = 0; i < _countof(Burn); ++i)
+        CloseHandle(Burn[i]);
+    for (i = 0; i < Held; ++i)
+        if (Extra[i] != INVALID_HANDLE_VALUE) CloseHandle(Extra[i]);
+    CloseHandle(PipeRead);
+    CloseHandle(PipeWrite);
+}
+
 static BOOL QueryCsrUsage(SIZE_T *PrivateBytes, ULONG *Handles)
 {
     ULONG Size = 0x10000, Needed;
@@ -811,6 +878,7 @@ START_TEST(HandleList)
     TestConsole();
     TestMovedStandardHandles();
     TestUnlistedStandardHandles();
+    TestUnlistedDeadValueNamesNothing();
     TestListCapacity();
     CloseHandle(Report->Handles[0]);
     CloseHandle(Report->Handles[1]);
