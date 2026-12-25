@@ -148,6 +148,7 @@ list(APPEND SOURCE
     Rectangle.c
     RegionAllocFailure.c
     RegionDataHeader.c
+    RegionFillBrushColors.c
     RegionWorldTransform.c
     PathAllocFailure.c
     PathPolyBezierTo.c
