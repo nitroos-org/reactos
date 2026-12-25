@@ -17,7 +17,10 @@ DesktopPtrToUser(PVOID Ptr)
     pci = GetWin32ClientInfo();
     pdi = pci->pDeskInfo;
 
-    ASSERT(Ptr != NULL);
+    /* A pointer that is not set (any more) has no user address */
+    if (Ptr == NULL)
+        return NULL;
+
     ASSERT(pdi != NULL);
     if ((ULONG_PTR)Ptr >= (ULONG_PTR)pdi->pvDesktopBase &&
         (ULONG_PTR)Ptr < (ULONG_PTR)pdi->pvDesktopLimit)

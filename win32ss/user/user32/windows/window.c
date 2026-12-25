@@ -1110,7 +1110,7 @@ GetWindow(HWND hWnd,
                 if(Wnd->spwndParent != NULL)
                 {
                     FoundWnd = DesktopPtrToUser(Wnd->spwndParent);
-                    if (FoundWnd->spwndChild != NULL)
+                    if (FoundWnd != NULL && FoundWnd->spwndChild != NULL)
                         FoundWnd = DesktopPtrToUser(FoundWnd->spwndChild);
                 }
                 break;
@@ -1131,8 +1131,13 @@ GetWindow(HWND hWnd,
 
             case GW_HWNDLAST:
                 FoundWnd = Wnd;
-                while ( FoundWnd->spwndNext != NULL)
-                    FoundWnd = DesktopPtrToUser(FoundWnd->spwndNext);
+                while (FoundWnd->spwndNext != NULL)
+                {
+                    PWND pwndNext = DesktopPtrToUser(FoundWnd->spwndNext);
+                    if (pwndNext == NULL)
+                        break;
+                    FoundWnd = pwndNext;
+                }
                 break;
 
             case GW_ENABLEDPOPUP:
