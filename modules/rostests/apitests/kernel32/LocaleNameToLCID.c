@@ -181,4 +181,16 @@ START_TEST(LocaleNameToLCID)
             ok(lcid == 0, "'%S': expected 0, got 0x%lx\n", Refused[i], lcid);
         }
     }
+
+    /* "x-none", the tag of no language, is no custom locale: a program that names files by the number of a language
+       takes it for 0 */
+    {
+        static const PCWSTR NoLanguage[] = { L"x-none", L"X-None" };
+
+        for (ULONG i = 0; i < ARRAYSIZE(NoLanguage); i++)
+        {
+            lcid = pLocaleNameToLCID(NoLanguage[i], 0);
+            ok(lcid == 0, "'%S': expected 0, got 0x%lx\n", NoLanguage[i], lcid);
+        }
+    }
 }
