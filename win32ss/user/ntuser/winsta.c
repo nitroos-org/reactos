@@ -59,7 +59,8 @@ InitWindowStationImpl(VOID)
  * restricted code, and hands the same on to the desktops created on it without one (measured on Windows 10 22H2:
  * D:(A;;0xf037f;;;WD)(A;;0xf037f;;;RC)(A;OIIO;GA;;;WD)(A;OIIO;GA;;;RC) and full access for both on the desktop).
  * It inherits these entries from the directory (see also ObpAssignSecurity). WinSta0 and the window stations of
- * the services are created with descriptors of their own.
+ * the services are created with descriptors of their own. For one created without a name, and for a descriptor
+ * without a DACL, see IntCreateWindowStationSecurity.
  *
  * Returns an absolute descriptor in one pool block (USERTAG_SECURITY), or NULL.
  */
@@ -1375,6 +1376,7 @@ NtUserCreateWindowStation(
 {
     NTSTATUS Status = STATUS_SUCCESS;
     HWINSTA hWinSta = NULL;
+    POBJECT_ATTRIBUTES NewAttributes = NULL;
     OBJECT_ATTRIBUTES LocalObjectAttributes;
     UNICODE_STRING CapturedName;
     PUNICODE_STRING WindowStationName = NULL;
@@ -1429,6 +1431,18 @@ NtUserCreateWindowStation(
     }
     _SEH2_END;
 
+    if (NT_SUCCESS(Status))
+    {
+        Status = IntCreateWindowStationSecurity(WindowStationName != NULL, ObjectAttributes, &NewAttributes);
+        if (!NT_SUCCESS(Status))
+        {
+            FreeUserModeWindowStationName(WindowStationName,
+                                          TebStaticUnicodeString,
+                                          (WindowStationName ? ObjectAttributes : NULL),
+                                          &LocalObjectAttributes);
+        }
+    }
+
     if (!NT_SUCCESS(Status))
     {
         SetLastNtError(Status);
@@ -1445,7 +1459,7 @@ NtUserCreateWindowStation(
      * an existing one is still checked against its own security.
      */
     Status = IntCreateWindowStation(&hWinSta,
-                                    ObjectAttributes,
+                                    (NewAttributes ? NewAttributes : ObjectAttributes),
                                     UserMode,
                                     KernelMode,
                                     dwDesiredAccess,
@@ -1471,6 +1485,8 @@ NtUserCreateWindowStation(
                                   TebStaticUnicodeString,
                                   (OwnerMode == KernelMode ? ObjectAttributes : NULL),
                                   &LocalObjectAttributes);
+    if (NewAttributes)
+        IntFreeSecurityBuffer(NewAttributes);
 
     if (!NT_SUCCESS(Status))
     {
