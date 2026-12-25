@@ -172,11 +172,30 @@ UserScrollDC(
    if (RgnUpdate || hrgnUpdate || prcUpdate)
    {
       PREGION RgnOwn, RgnTmp;
+      BOOL bDeviceUnits = FALSE;
 
       pDC = DC_LockDc(hDC);
       if (!pDC)
       {
          return ERROR;
+      }
+
+      /* The visible region and the region of ScrollDC are in device units, the update rectangle is in logical ones.
+         FIXME: a rotated or sheared DC is still taken for one without a transform */
+      if (!RgnUpdate && (DC_pmxWorldToDevice(pDC)->flAccel & XFORM_SCALE))
+      {
+         POINTL aptl[2] = { { 0, 0 }, { dx, dy } };
+
+         IntLPtoDP(pDC, aptl, 2);
+         dx = aptl[1].x - aptl[0].x;
+         dy = aptl[1].y - aptl[0].y;
+         IntLPtoDP(pDC, (PPOINTL)&rcScroll, 2);
+         IntLPtoDP(pDC, (PPOINTL)&rcClip, 2);
+         IntLPtoDP(pDC, (PPOINTL)&rcSrc, 2);
+         RECTL_vMakeWellOrdered(&rcScroll);
+         RECTL_vMakeWellOrdered(&rcClip);
+         RECTL_vMakeWellOrdered(&rcSrc);
+         bDeviceUnits = TRUE;
       }
 
        if (hrgnUpdate)
@@ -225,15 +244,20 @@ UserScrollDC(
       REGION_bOffsetRgn(RgnTmp, dx, dy);
       Result = IntGdiCombineRgn(RgnOwn, RgnOwn, RgnTmp, RGN_DIFF);
 
+      if (prcUpdate)
+      {
+         REGION_GetRgnBox(RgnOwn, prcUpdate);
+         if (bDeviceUnits && !RECTL_bIsEmptyRect(prcUpdate))
+         {
+            IntDPtoLP(pDC, (PPOINTL)prcUpdate, 2);
+            RECTL_vMakeWellOrdered(prcUpdate);
+         }
+      }
+
       /* DO NOT Unlock DC while messing with prgnVis! */
       DC_UnlockDc(pDC);
 
       REGION_Delete(RgnTmp);
-
-      if (prcUpdate)
-      {
-         REGION_GetRgnBox(RgnOwn, prcUpdate);
-      }
 
       if (hrgnUpdate)
       {

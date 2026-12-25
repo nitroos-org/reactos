@@ -289,6 +289,7 @@ extern void func_SaveBits(void);
 extern void func_ScrollBarRedraw(void);
 extern void func_ScrollBarWndExtra(void);
 extern void func_ScrollDC(void);
+extern void func_ScrollDCUnits(void);
 extern void func_ScrollChildrenInRect(void);
 extern void func_ScrollChildWindows(void);
 extern void func_ScrollWindowEx(void);
@@ -680,6 +681,7 @@ const struct test winetest_testlist[] =
     { "ScrollBarRedraw", func_ScrollBarRedraw },
     { "ScrollBarWndExtra", func_ScrollBarWndExtra },
     { "ScrollDC", func_ScrollDC },
+    { "ScrollDCUnits", func_ScrollDCUnits },
     { "ScrollChildrenInRect", func_ScrollChildrenInRect },
     { "ScrollChildWindows", func_ScrollChildWindows },
     { "ScrollWindowEx", func_ScrollWindowEx },
