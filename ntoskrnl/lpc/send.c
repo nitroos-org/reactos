@@ -597,6 +597,14 @@ NtRequestPort(IN HANDLE PortHandle,
         return STATUS_PORT_MESSAGE_TOO_LONG;
     }
 
+#ifdef _WIN64
+    /* A datagram from user mode arrives with a total length that ends with its data, without the sender's padding */
+    if (PreviousMode != KernelMode)
+    {
+        CapturedLpcRequest.u1.s1.TotalLength = (CSHORT)(sizeof(PORT_MESSAGE) + CapturedLpcRequest.u1.s1.DataLength);
+    }
+#endif
+
     /* Allocate a message from the port zone */
     Message = LpcpAllocateFromPortZone();
     if (!Message)
