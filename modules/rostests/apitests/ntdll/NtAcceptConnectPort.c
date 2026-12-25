@@ -27,6 +27,7 @@ static UNICODE_STRING PortName = RTL_CONSTANT_STRING(L"\\NtdllApitestNtAcceptCon
 static UINT ServerThreadId;
 static UINT ClientThreadId;
 static UCHAR Context;
+static HANDLE DatagramReceived;
 
 UINT
 CALLBACK
@@ -127,6 +128,7 @@ ServerThread(
        "UniqueThread = %p, expected %x\n",
        Message.Header.ClientId.UniqueThread, ClientThreadId);
     ok(Message.Message == TEST_MESSAGE_MESSAGE, "Message = %lx\n", Message.Message);
+    SetEvent(DatagramReceived);
 
     Status = NtClose(PortHandle);
     ok_hex(Status, STATUS_SUCCESS);
@@ -195,6 +197,10 @@ ClientThread(
                            &Message.Header);
     ok_hex(Status, STATUS_SUCCESS);
 
+    /* Closing the port throws away a datagram that is still queued (Windows does the same),
+       so the server has to receive it first */
+    ok_eq_ulong(WaitForSingleObject(DatagramReceived, 10000), (ULONG)WAIT_OBJECT_0);
+
     Status = NtClose(PortHandle);
     ok_hex(Status, STATUS_SUCCESS);
 
@@ -233,6 +239,9 @@ START_TEST(NtAcceptConnectPort)
         return;
     }
 
+    DatagramReceived = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ok(DatagramReceived != NULL, "CreateEventW failed: %lu\n", GetLastError());
+
     ThreadHandles[0] = (HANDLE)_beginthreadex(NULL,
                                               0,
                                               ServerThread,
@@ -263,4 +272,5 @@ START_TEST(NtAcceptConnectPort)
 
     Status = NtClose(PortHandle);
     ok_hex(Status, STATUS_SUCCESS);
+    CloseHandle(DatagramReceived);
 }
