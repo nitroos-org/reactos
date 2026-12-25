@@ -363,6 +363,7 @@ static const CMVERBMAP g_VerbMap[] =
     { "format", CMDID_FORMAT },
     { "eject", CMDID_EJECT },
     { "disconnect", CMDID_DISCONNECT },
+    { NULL, 0 }
 };
 
 HRESULT CALLBACK DrivesContextMenuCallback(IShellFolder *psf,
