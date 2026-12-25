@@ -604,6 +604,124 @@ typedef struct
 #define VersionInfo32_Next( ver ) \
     (VS_VERSION_INFO_STRUCT32 *)( (LPBYTE)ver + (((ver)->wLength + 3) & ~3) )
 
+/*
+ * A version block is read only inside the root's wLength, and every node only inside its parent: a node is used if
+ * its header fits, its wLength is not less than its header and not more than what is left of the parent, and its
+ * key ends with a terminator inside it. A node whose value does not fit inside it is not returned. The Value/Children
+ * macros above are used only on such nodes.
+ */
+static BOOL VersionInfo16_Valid( const VS_VERSION_INFO_STRUCT16 *info, const BYTE *end )
+{
+    const BYTE *p = (const BYTE *)info;
+    SIZE_T avail, n;
+
+    if (p >= end) return FALSE;
+    avail = end - p;
+    if (avail < FIELD_OFFSET( VS_VERSION_INFO_STRUCT16, szKey ) + 1) return FALSE;
+    if (info->wLength < FIELD_OFFSET( VS_VERSION_INFO_STRUCT16, szKey ) + 1 || info->wLength > avail) return FALSE;
+    for (n = 0; n < info->wLength - FIELD_OFFSET( VS_VERSION_INFO_STRUCT16, szKey ); n++)
+        if (!info->szKey[n]) return TRUE;
+    return FALSE;
+}
+
+static BOOL VersionInfo32_Valid( const VS_VERSION_INFO_STRUCT32 *info, const BYTE *end )
+{
+    const BYTE *p = (const BYTE *)info;
+    SIZE_T avail, n;
+
+    if (p >= end) return FALSE;
+    avail = end - p;
+    if (avail < FIELD_OFFSET( VS_VERSION_INFO_STRUCT32, szKey ) + sizeof(WCHAR)) return FALSE;
+    if (info->wLength < FIELD_OFFSET( VS_VERSION_INFO_STRUCT32, szKey ) + sizeof(WCHAR) || info->wLength > avail)
+        return FALSE;
+    for (n = 0; n < (info->wLength - FIELD_OFFSET( VS_VERSION_INFO_STRUCT32, szKey )) / sizeof(WCHAR); n++)
+        if (!info->szKey[n]) return TRUE;
+    return FALSE;
+}
+
+/* the bytes of a node's value as its wValueLength states them (characters for a 32-bit text) */
+static UINT VersionInfo16_ValueBytes( const VS_VERSION_INFO_STRUCT16 *info )
+{
+    return info->wValueLength;
+}
+
+static UINT VersionInfo32_ValueBytes( const VS_VERSION_INFO_STRUCT32 *info )
+{
+    return info->wValueLength * (info->wType ? sizeof(WCHAR) : 1);
+}
+
+/* whether a valid node's value lies inside the node (an empty value always does) */
+static BOOL VersionInfo16_ValueFits( const VS_VERSION_INFO_STRUCT16 *info )
+{
+    SIZE_T off = (const BYTE *)VersionInfo16_Value( info ) - (const BYTE *)info;
+    return !info->wValueLength || off + VersionInfo16_ValueBytes( info ) <= info->wLength;
+}
+
+/*
+ * whether a valid node's value is returned: its aligned offset is not past the end of the node, and its wValueLength,
+ * taken as a number, is not more than the bytes left in the node after that offset (also for a text, whose
+ * wValueLength counts characters: a text that states its length in bytes is returned as long as those bytes are
+ * inside the node)
+ */
+static BOOL VersionInfo32_ValueFits( const VS_VERSION_INFO_STRUCT32 *info )
+{
+    SIZE_T off = (const BYTE *)VersionInfo32_Value( info ) - (const BYTE *)info;
+    return off <= info->wLength && info->wValueLength <= info->wLength - off;
+}
+
+/*
+ * The first bytes of a 32-bit version resource of len bytes, as GetFileVersionInfoSize takes it: the root must not
+ * state more bytes than the resource has, must not read as a 16-bit block (its wType is neither 0 nor 1), and must
+ * have a value (the fixed file information).
+ */
+static BOOL VersionResource32_Usable( const VS_VERSION_INFO_STRUCT32 *root, DWORD have, DWORD len )
+{
+    if (have < FIELD_OFFSET( VS_VERSION_INFO_STRUCT32, szKey )) return FALSE;
+    return root->wLength <= len && !VersionInfoIs16( root ) && root->wValueLength;
+}
+
+/* the buffer GetFileVersionInfoSize asks for a 32-bit resource of len bytes: twice the resource and 4 bytes */
+static BOOL VersionResource32_FullBuffer( DWORD len, DWORD size )
+{
+    return (ULONGLONG)size >= (ULONGLONG)len * 2 + 4;
+}
+
+/*
+ * The bytes GetFileVersionInfo copies of a version resource of len bytes into a buffer of size bytes. A PE resource
+ * smaller than the buffer GetFileVersionInfoSize asks for gets at most half the buffer less 4 bytes, rounded down to
+ * a DWORD: the rest is the space after the block that VerQueryValueA converts texts into.
+ */
+static DWORD VersionResource_CopyBytes( DWORD magic, DWORD len, DWORD size )
+{
+    if (magic == IMAGE_NT_SIGNATURE && !VersionResource32_FullBuffer( len, size ))
+        return min( len, size < 4 ? 0 : ((size - 4) / 2) & ~3 );
+    return min( len, size );
+}
+
+/* a 32-bit root's header and its key "VS_VERSION_INFO" with the terminator, to the DWORD where its value starts */
+#define VERSION_ROOT32_HEAD \
+    ((FIELD_OFFSET( VS_VERSION_INFO_STRUCT32, szKey ) + sizeof("VS_VERSION_INFO") * sizeof(WCHAR) + 3) & ~3)
+
+/*
+ * Why GetFileVersionInfo refuses a PE version resource of len bytes for a buffer of size bytes, or 0; it is decided on
+ * the first have bytes of the resource before anything is copied. A root that states more bytes than the resource has
+ * is refused with ERROR_INVALID_DATA. A 32-bit root is refused with ERROR_INSUFFICIENT_BUFFER when the buffer is
+ * smaller than the one GetFileVersionInfoSize asks for and the part of the root that would be copied holds no more
+ * than its header and key, and otherwise with ERROR_INVALID_DATA when it has no value. A 16-bit block in a PE resource
+ * is taken.
+ */
+static DWORD VersionResource_Refused( const VS_VERSION_INFO_STRUCT32 *root, INT have, DWORD len, DWORD size )
+{
+    if (have < FIELD_OFFSET( VS_VERSION_INFO_STRUCT32, szKey )) return 0;
+    if (root->wLength > len) return ERROR_INVALID_DATA;
+    if (VersionInfoIs16( root )) return 0;
+    if (!VersionResource32_FullBuffer( len, size ) &&
+        VersionResource_CopyBytes( IMAGE_NT_SIGNATURE, len, size ) <= VERSION_ROOT32_HEAD)
+        return ERROR_INSUFFICIENT_BUFFER;
+    if (!root->wValueLength) return ERROR_INVALID_DATA;
+    return 0;
+}
+
 
 /***********************************************************************
  *           GetFileVersionInfoSizeW         [VERSION.@]
@@ -627,6 +745,8 @@ DWORD WINAPI GetFileVersionInfoSizeA( LPCSTR filename, LPDWORD handle )
 DWORD WINAPI GetFileVersionInfoSizeExW( DWORD flags, LPCWSTR filename, LPDWORD handle )
 {
     DWORD len, offset, magic = 1;
+    VS_VERSION_INFO_STRUCT32 root;   /* only its header is read */
+    INT have = 0;
     HFILE lzfd;
     HMODULE hModule;
     OFSTRUCT ofs;
@@ -651,6 +771,12 @@ DWORD WINAPI GetFileVersionInfoSizeExW( DWORD flags, LPCWSTR filename, LPDWORD h
     if ((lzfd = LZOpenFileW( (LPWSTR)filename, &ofs, OF_READ )) != HFILE_ERROR)
     {
         magic = find_version_resource( lzfd, &len, &offset, flags );
+        if (magic == IMAGE_NT_SIGNATURE)
+        {
+            LZSeek( lzfd, offset, 0 /* SEEK_SET */ );
+            have = LZRead( lzfd, (LPSTR)&root, min( len, sizeof(root) ) );
+            if (have < 0) have = 0;
+        }
         LZClose( lzfd );
     }
 
@@ -668,8 +794,13 @@ DWORD WINAPI GetFileVersionInfoSizeExW( DWORD flags, LPCWSTR filename, LPDWORD h
                                    (LPWSTR)VS_FILE_INFO );
         if (hRsrc)
         {
+            HGLOBAL hMem = LoadResource( hModule, hRsrc );
+            const void *res = LockResource( hMem );
             magic = IMAGE_NT_SIGNATURE;
             len = SizeofResource( hModule, hRsrc );
+            have = res ? min( len, sizeof(root) ) : 0;
+            if (have) memcpy( &root, res, have );
+            FreeResource( hMem );
         }
         FreeLibrary( hModule );
     }
@@ -696,6 +827,11 @@ DWORD WINAPI GetFileVersionInfoSizeExW( DWORD flags, LPCWSTR filename, LPDWORD h
          * XP/W2K/W2K3 uses a buffer which is 2 times the actual needed space + 4 bytes "FE2X"
          * This extra buffer is used for Unicode to ANSI conversions in A-Calls
          */
+        if (!VersionResource32_Usable( &root, have, len ))
+        {
+            SetLastError( ERROR_INVALID_DATA );
+            return 0;
+        }
         SetLastError(0);
         return (len * 2) + 4;
 
@@ -738,7 +874,9 @@ DWORD WINAPI GetFileVersionInfoSizeExA( DWORD flags, LPCSTR filename, LPDWORD ha
 BOOL WINAPI GetFileVersionInfoExW( DWORD flags, LPCWSTR filename, DWORD handle, DWORD datasize, LPVOID data )
 {
     static const char signature[4] = "FE2X";
-    DWORD len, offset, magic = 1;
+    DWORD len, offset, magic = 1, reslen = 0, error = 0;
+    VS_VERSION_INFO_STRUCT32 root;   /* only its header is read */
+    INT have = 0;
     HFILE lzfd;
     OFSTRUCT ofs;
     HMODULE hModule;
@@ -759,8 +897,19 @@ BOOL WINAPI GetFileVersionInfoExW( DWORD flags, LPCWSTR filename, DWORD handle, 
     {
         if ((magic = find_version_resource( lzfd, &len, &offset, flags )) > 1)
         {
-            LZSeek( lzfd, offset, 0 /* SEEK_SET */ );
-            len = LZRead( lzfd, data, min( len, datasize ) );
+            reslen = len;
+            len = 0;
+            if (magic == IMAGE_NT_SIGNATURE)
+            {
+                LZSeek( lzfd, offset, 0 /* SEEK_SET */ );
+                have = LZRead( lzfd, (LPSTR)&root, min( reslen, sizeof(root) ) );
+                error = VersionResource_Refused( &root, have, reslen, datasize );
+            }
+            if (!error)
+            {
+                LZSeek( lzfd, offset, 0 /* SEEK_SET */ );
+                len = LZRead( lzfd, data, VersionResource_CopyBytes( magic, reslen, datasize ) );
+            }
         }
         LZClose( lzfd );
     }
@@ -780,19 +929,47 @@ BOOL WINAPI GetFileVersionInfoExW( DWORD flags, LPCWSTR filename, DWORD handle, 
         if (hRsrc)
         {
             HGLOBAL hMem = LoadResource( hModule, hRsrc );
+            const void *res = LockResource( hMem );
             magic = IMAGE_NT_SIGNATURE;
-            len = min( SizeofResource(hModule, hRsrc), datasize );
-            memcpy( data, LockResource( hMem ), len );
+            reslen = SizeofResource( hModule, hRsrc );
+            have = res ? min( reslen, sizeof(root) ) : 0;
+            if (have) memcpy( &root, res, have );
+            error = VersionResource_Refused( &root, have, reslen, datasize );
+            len = res && !error ? VersionResource_CopyBytes( magic, reslen, datasize ) : 0;
+            if (len) memcpy( data, res, len );
             FreeResource( hMem );
         }
         FreeLibrary( hModule );
+    }
+
+    if (magic == IMAGE_OS2_SIGNATURE || magic == IMAGE_NT_SIGNATURE)
+    {
+        /* nothing has been written to the caller's buffer */
+        if (error)
+        {
+            SetLastError( error );
+            return FALSE;
+        }
+        if ((INT)len < 0) len = 0;
+        /* VerQueryValue reads the block only up to the root's wLength, and uses the space after it that
+         * GetFileVersionInfoSize asked for: the root must not claim more than was copied (a caller's buffer
+         * smaller than the resource holds only part of it) */
+        if (datasize >= sizeof(WORD) && (len < sizeof(WORD) || vvis->wLength > len))
+            vvis->wLength = len;
+        /* a buffer of one byte has no root length to read */
+        if (datasize < sizeof(WORD))
+        {
+            SetLastError(0);
+            return TRUE;
+        }
     }
 
     switch (magic)
     {
     case IMAGE_OS2_SIGNATURE:
         /* We have a 16bit resource. */
-        if (TRACE_ON(ver))
+        if (TRACE_ON(ver) && VersionInfo16_Valid( data, (const BYTE *)data + vvis->wLength ) &&
+            VersionInfo16_ValueFits( data ) && VersionInfo16_ValueBytes( data ) >= sizeof(VS_FIXEDFILEINFO))
             print_vffi_debug( (VS_FIXEDFILEINFO *)VersionInfo16_Value( (VS_VERSION_INFO_STRUCT16 *)data ));
         SetLastError(0);
         return TRUE;
@@ -802,10 +979,13 @@ BOOL WINAPI GetFileVersionInfoExW( DWORD flags, LPCWSTR filename, DWORD handle, 
          *
          * XP/W2K/W2K3 uses a buffer which is 2 times the actual needed space + 4 bytes "FE2X"
          * This extra buffer is used for Unicode to ANSI conversions in A-Calls
+         * (a 16-bit block in a PE resource gets the 4 bytes too; nothing is written over an empty root)
          */
         len = vvis->wLength + sizeof(signature);
-        if (datasize >= len) memcpy( (char*)data + vvis->wLength, signature, sizeof(signature) );
-        if (TRACE_ON(ver))
+        if (vvis->wLength && datasize >= len) memcpy( (char*)data + vvis->wLength, signature, sizeof(signature) );
+        if (TRACE_ON(ver) && VersionInfo32_Valid( vvis, (const BYTE *)data + vvis->wLength ) &&
+            !VersionInfoIs16( vvis ) &&
+            VersionInfo32_ValueFits( vvis ) && VersionInfo32_ValueBytes( vvis ) >= sizeof(VS_FIXEDFILEINFO))
             print_vffi_debug( (VS_FIXEDFILEINFO *)VersionInfo32_Value( vvis ));
         SetLastError(0);
         return TRUE;
@@ -861,15 +1041,18 @@ BOOL WINAPI GetFileVersionInfoA( LPCSTR filename, DWORD handle, DWORD datasize, 
 static const VS_VERSION_INFO_STRUCT16 *VersionInfo16_FindChild( const VS_VERSION_INFO_STRUCT16 *info,
                                             LPCSTR szKey, UINT cbKey )
 {
-    const VS_VERSION_INFO_STRUCT16 *child = VersionInfo16_Children( info );
+    /* info is a valid node: its wLength bytes lie inside the block */
+    const BYTE *end = (const BYTE *)info + info->wLength;
+    SIZE_T off = ((const BYTE *)VersionInfo16_Value( info ) - (const BYTE *)info) + ((info->wValueLength + 3) & ~3);
 
-    while ((char *)child < (char *)info + info->wLength )
+    while (off < info->wLength)
     {
-        if (!_strnicmp( child->szKey, szKey, cbKey ) && !child->szKey[cbKey])
-            return child;
+        const VS_VERSION_INFO_STRUCT16 *child = (const VS_VERSION_INFO_STRUCT16 *)((const BYTE *)info + off);
 
-	if (!(child->wLength)) return NULL;
-        child = VersionInfo16_Next( child );
+        if (!VersionInfo16_Valid( child, end )) return NULL;
+        if (strlen( child->szKey ) == cbKey && !_strnicmp( child->szKey, szKey, cbKey ))
+            return child;
+        off += (child->wLength + 3) & ~3;
     }
 
     return NULL;
@@ -881,15 +1064,19 @@ static const VS_VERSION_INFO_STRUCT16 *VersionInfo16_FindChild( const VS_VERSION
 static const VS_VERSION_INFO_STRUCT32 *VersionInfo32_FindChild( const VS_VERSION_INFO_STRUCT32 *info,
                                             LPCWSTR szKey, UINT cbKey )
 {
-    const VS_VERSION_INFO_STRUCT32 *child = VersionInfo32_Children( info );
+    /* info is a valid node: its wLength bytes lie inside the block */
+    const BYTE *end = (const BYTE *)info + info->wLength;
+    SIZE_T off = ((const BYTE *)VersionInfo32_Value( info ) - (const BYTE *)info) +
+                 ((info->wValueLength * (info->wType ? 2 : 1) + 3) & ~3);
 
-    while ((char *)child < (char *)info + info->wLength )
+    while (off < info->wLength)
     {
-        if (!_wcsnicmp( child->szKey, szKey, cbKey ) && !child->szKey[cbKey])
-            return child;
+        const VS_VERSION_INFO_STRUCT32 *child = (const VS_VERSION_INFO_STRUCT32 *)((const BYTE *)info + off);
 
-        if (!(child->wLength)) return NULL;
-        child = VersionInfo32_Next( child );
+        if (!VersionInfo32_Valid( child, end )) return NULL;
+        if (lstrlenW( child->szKey ) == cbKey && !_wcsnicmp( child->szKey, szKey, cbKey ))
+            return child;
+        off += (child->wLength + 3) & ~3;
     }
 
     return NULL;
@@ -901,8 +1088,24 @@ static const VS_VERSION_INFO_STRUCT32 *VersionInfo32_FindChild( const VS_VERSION
  *    Gets a value from a 16-bit NE resource
  */
 static BOOL VersionInfo16_QueryValue( const VS_VERSION_INFO_STRUCT16 *info, LPCSTR lpSubBlock,
-                               LPVOID *lplpBuffer, UINT *puLen )
+                               LPVOID *lplpBuffer, UINT *puLen, UINT *pcbNode )
 {
+    /* the block is the root's wLength bytes */
+    if (!VersionInfo16_Valid( info, (const BYTE *)info + info->wLength ))
+    {
+        if (puLen) *puLen = 0;
+        SetLastError( ERROR_RESOURCE_TYPE_NOT_FOUND );
+        return FALSE;
+    }
+    /* a block whose root key does not begin with the two characters "VS" (upper case) is not a 16-bit version
+     * block (a 32-bit header whose wType is neither 0 nor 1 reads as one with another root key); the last error is
+     * left as it is. The rest of the key and its length are not looked at. */
+    if (info->szKey[0] != 'V' || info->szKey[1] != 'S')
+    {
+        if (puLen) *puLen = 0;
+        return FALSE;
+    }
+
     while ( *lpSubBlock )
     {
         /* Find next path component */
@@ -931,11 +1134,25 @@ static BOOL VersionInfo16_QueryValue( const VS_VERSION_INFO_STRUCT16 *info, LPCS
         lpSubBlock = lpNextSlash;
     }
 
-    /* Return value */
+    /* a value that does not fit inside its node is not returned */
+    if (!VersionInfo16_ValueFits( info ))
+    {
+        if (puLen) *puLen = 0;
+        SetLastError( ERROR_RESOURCE_TYPE_NOT_FOUND );
+        return FALSE;
+    }
+
     *lplpBuffer = VersionInfo16_Value( info );
     if (puLen)
-        *puLen = info->wValueLength;
+        *puLen = VersionInfo16_ValueBytes( info );
+    /* the bytes from the value to the end of its node */
+    if (pcbNode)
+    {
+        SIZE_T off = (const BYTE *)*lplpBuffer - (const BYTE *)info;
+        *pcbNode = off < info->wLength ? info->wLength - off : 0;
+    }
 
+    SetLastError( 0 );
     return TRUE;
 }
 
@@ -945,9 +1162,20 @@ static BOOL VersionInfo16_QueryValue( const VS_VERSION_INFO_STRUCT16 *info, LPCS
  *    Gets a value from a 32-bit PE resource
  */
 static BOOL VersionInfo32_QueryValue( const VS_VERSION_INFO_STRUCT32 *info, LPCWSTR lpSubBlock,
-                                      LPVOID *lplpBuffer, UINT *puLen, BOOL *pbText )
+                                      LPVOID *lplpBuffer, UINT *puLen, BOOL *pbText, UINT *pcbNode )
 {
+    UINT bytes;
+    SIZE_T off;
+
     TRACE("lpSubBlock : (%s)\n", debugstr_w(lpSubBlock));
+
+    /* the block is the root's wLength bytes */
+    if (!VersionInfo32_Valid( info, (const BYTE *)info + info->wLength ))
+    {
+        if (puLen) *puLen = 0;
+        SetLastError( ERROR_RESOURCE_TYPE_NOT_FOUND );
+        return FALSE;
+    }
 
     while ( *lpSubBlock )
     {
@@ -977,21 +1205,35 @@ static BOOL VersionInfo32_QueryValue( const VS_VERSION_INFO_STRUCT32 *info, LPCW
         lpSubBlock = lpNextSlash;
     }
 
-    /* Return value */
+    /* a value that does not fit inside its node is not returned */
+    if (!VersionInfo32_ValueFits( info ))
+    {
+        if (puLen) *puLen = 0;
+        SetLastError( ERROR_RESOURCE_TYPE_NOT_FOUND );
+        return FALSE;
+    }
+
     *lplpBuffer = VersionInfo32_Value( info );
+    bytes = VersionInfo32_ValueBytes( info );
+    /* the bytes from the value to the end of its node */
+    off = (const BYTE *)*lplpBuffer - (const BYTE *)info;
+    if (pcbNode)
+        *pcbNode = info->wLength - off;
 
 #ifdef __REACTOS__
     /* If the wValueLength is zero, then set a UNICODE_NULL only return string.
-     * Use the NULL terminator from the key string for that. This is what Windows does, too. */
+     * Use the NULL terminator from the key string for that. Windows does this for an empty value whose aligned
+     * offset is inside the node or at its end (an offset past the end is refused above). */
     if (!info->wValueLength)
       *lplpBuffer = (PVOID)(info->szKey + wcslen(info->szKey));
 #endif
 
     if (puLen)
-        *puLen = info->wValueLength;
+        *puLen = info->wType ? bytes / sizeof(WCHAR) : bytes;
     if (pbText)
         *pbText = info->wType;
 
+    SetLastError( 0 );
     return TRUE;
 }
 
@@ -1018,7 +1260,7 @@ BOOL WINAPI VerQueryValueA( LPCVOID pBlock, LPCSTR lpSubBlock,
         BOOL ret, isText;
         INT len;
         LPWSTR lpSubBlockW;
-        UINT value_len;
+        UINT value_len, node_bytes = 0;
 
         len  = MultiByteToWideChar(CP_ACP, 0, lpSubBlock, -1, NULL, 0);
         lpSubBlockW = HeapAlloc(GetProcessHeap(), 0, len * sizeof(WCHAR));
@@ -1028,27 +1270,33 @@ BOOL WINAPI VerQueryValueA( LPCVOID pBlock, LPCSTR lpSubBlock,
 
         MultiByteToWideChar(CP_ACP, 0, lpSubBlock, -1, lpSubBlockW, len);
 
-        ret = VersionInfo32_QueryValue(pBlock, lpSubBlockW, lplpBuffer, &value_len, &isText);
+        ret = VersionInfo32_QueryValue(pBlock, lpSubBlockW, lplpBuffer, &value_len, &isText, &node_bytes);
         if (puLen) *puLen = value_len;
 
         HeapFree(GetProcessHeap(), 0, lpSubBlockW);
 
-        if (ret && isText)
+        if (ret && isText && value_len)
         {
             /* Set lpBuffer so it points to the 'empty' area where we store
-             * the converted strings
+             * the converted strings. At most wValueLength characters are converted, and no more than are left
+             * in the node; the last one converted is replaced by the terminator (a text without a terminator
+             * loses its last character), and the length returned counts it. An empty text is not converted.
              */
             LPSTR lpBufferA = (LPSTR)pBlock + info->wLength + 4;
             DWORD pos = (LPCSTR)*lplpBuffer - (LPCSTR)pBlock;
-            len = WideCharToMultiByte(CP_ACP, 0, *lplpBuffer, value_len,
-                                      lpBufferA + pos, info->wLength - pos, NULL, NULL);
+            DWORD room = info->wLength - pos;
+            UINT chars = min( value_len, node_bytes / sizeof(WCHAR) );
+            len = chars ? WideCharToMultiByte(CP_ACP, 0, *lplpBuffer, chars,
+                                              lpBufferA + pos, room, NULL, NULL) : 0;
+            if (len > 0)
+                lpBufferA[pos + len - 1] = 0;
             *lplpBuffer = lpBufferA + pos;
             if (puLen) *puLen = len;
         }
         return ret;
     }
 
-    return VersionInfo16_QueryValue(info, lpSubBlock, lplpBuffer, puLen);
+    return VersionInfo16_QueryValue(info, lpSubBlock, lplpBuffer, puLen, NULL);
 }
 
 /***********************************************************************
@@ -1077,6 +1325,7 @@ BOOL WINAPI VerQueryValueW( LPCVOID pBlock, LPCWSTR lpSubBlock,
         BOOL ret;
         int len;
         LPSTR lpSubBlockA;
+        UINT value_len = 0, node_len = 0;
 
         len = WideCharToMultiByte(CP_ACP, 0, lpSubBlock, -1, NULL, 0, NULL, NULL);
         lpSubBlockA = HeapAlloc(GetProcessHeap(), 0, len * sizeof(char));
@@ -1086,28 +1335,50 @@ BOOL WINAPI VerQueryValueW( LPCVOID pBlock, LPCWSTR lpSubBlock,
 
         WideCharToMultiByte(CP_ACP, 0, lpSubBlock, -1, lpSubBlockA, len, NULL, NULL);
 
-        ret = VersionInfo16_QueryValue(pBlock, lpSubBlockA, lplpBuffer, puLen);
+        ret = VersionInfo16_QueryValue(pBlock, lpSubBlockA, lplpBuffer, &value_len, &node_len);
+        if (puLen) *puLen = value_len;
 
         HeapFree(GetProcessHeap(), 0, lpSubBlockA);
 
         if (ret && wcsicmp( lpSubBlock, rootW ) && wcsicmp( lpSubBlock, varfileinfoW ))
         {
             /* Set lpBuffer so it points to the 'empty' area where we store
-             * the converted strings
+             * the converted strings. The buffer GetFileVersionInfoSize asks for a 16-bit resource is
+             * (wLength - sizeof(VS_FIXEDFILEINFO)) * 4 bytes. The text is read up to its terminator, and at
+             * most wValueLength - 1 bytes of it (the terminator takes the last place of the count; nothing
+             * of an empty value), and converted only if it fits there with its terminator.
+             * GetFileVersionInfo asks for no buffer for a 16-bit block in a PE resource: it gives such a block
+             * only twice its length and 4 bytes, and marks it with "FE2X" after the block, so the conversion
+             * then ends within that. The mark is looked at only where the space above holds it.
              */
             LPWSTR lpBufferW = (LPWSTR)((LPSTR)pBlock + info->wLength);
-            DWORD pos = (LPCSTR)*lplpBuffer - (LPCSTR)pBlock;
-            DWORD max = (info->wLength - sizeof(VS_FIXEDFILEINFO)) * 4 - info->wLength;
+            LPCSTR value = *lplpBuffer;
+            DWORD pos = value - (LPCSTR)pBlock;
+            LONGLONG limit = ((LONGLONG)info->wLength - (LONGLONG)sizeof(VS_FIXEDFILEINFO)) * 4, room;
+            int chars = 0, wchars;
+            int most = value_len ? (int)min( value_len - 1, node_len ) : 0;
 
-            len = MultiByteToWideChar(CP_ACP, 0, *lplpBuffer, -1,
-                                      lpBufferW + pos, max/sizeof(WCHAR) - pos );
+            if (limit >= (LONGLONG)info->wLength + 4 && !memcmp( (LPCSTR)pBlock + info->wLength, "FE2X", 4 ))
+                limit = min( limit, (LONGLONG)info->wLength * 2 + 4 );
+            room = limit - info->wLength - (LONGLONG)pos * sizeof(WCHAR);
+
+            while (chars < most && value[chars]) chars++;
+            wchars = chars ? MultiByteToWideChar(CP_ACP, 0, value, chars, NULL, 0) : 0;
+            if ((chars && !wchars) || room < ((LONGLONG)wchars + 1) * (LONGLONG)sizeof(WCHAR))
+            {
+                if (puLen) *puLen = 0;
+                SetLastError( ERROR_INSUFFICIENT_BUFFER );
+                return FALSE;
+            }
+            if (chars) MultiByteToWideChar(CP_ACP, 0, value, chars, lpBufferW + pos, wchars);
+            lpBufferW[pos + wchars] = 0;
             *lplpBuffer = lpBufferW + pos;
-            if (puLen) *puLen = len;
+            if (puLen) *puLen = wchars + 1;
         }
         return ret;
     }
 
-    return VersionInfo32_QueryValue(info, lpSubBlock, lplpBuffer, puLen, NULL);
+    return VersionInfo32_QueryValue(info, lpSubBlock, lplpBuffer, puLen, NULL, NULL);
 }
 
 
