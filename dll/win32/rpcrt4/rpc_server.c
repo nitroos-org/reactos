@@ -772,9 +772,13 @@ static RPC_STATUS process_auth3_packet(RpcConnection *conn,
 
     /* The client does not expect a response to this message. When the authentication fails the connection ends
      * (the status is returned to the I/O thread, which closes it): a client that fails to prove who it is must not
-     * go on with calls on a connection that has a security context */
+     * go on with calls on a connection that has a security context. The client learns of a refused logon in the
+     * answer to its request: that one is read and refused first. Windows 10.0.19045 (measured over ncacn_np with
+     * NTLM and a wrong password, level connect) fails the call with ERROR_ACCESS_DENIED */
     if (status != RPC_S_OK)
         WARN("authentication of the client failed with %lu\n", status);
+    if (status == ERROR_ACCESS_DENIED)
+        RPCRT4_RefuseRequest(conn, status);
     return status;
 }
 

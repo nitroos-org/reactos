@@ -2,8 +2,9 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Calls over ncacn_np with explicit credentials, given as a Unicode and as an ANSI identity: a new binding
- *              with the same credentials in other memory shares the connection, a wrong password is refused, before the
- *              account has a connection and while it has one, and the right one is served again after it
+ *              with the same credentials in other memory shares the connection, a wrong password is refused with
+ *              ERROR_ACCESS_DENIED, before the account has a connection and while it has one, also for a request of
+ *              many fragments, and the right one is served again after it
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -25,6 +26,7 @@ static RPC_SERVER_INTERFACE ServerIf;
 static RPC_CLIENT_INTERFACE ClientIf;
 static RPC_DISPATCH_TABLE DispatchTable;
 static CHAR Endpoint[64];
+static ULONG RequestLength = 4;
 
 /* the server, in this process */
 static volatile LONG Connections;   /* the security callback runs once for each connection of an authenticated caller */
@@ -165,11 +167,11 @@ static BOOL Call(CREDENTIALS *Credentials, BOOL Ansi, RPC_STATUS *CallStatus)
     Message.Handle = Binding;
     Message.RpcInterfaceInformation = &ClientIf;
     Message.DataRepresentation = 0x10;
-    Message.BufferLength = 4;
+    Message.BufferLength = RequestLength;
     Status = I_RpcGetBuffer(&Message);
     if (Status == RPC_S_OK)
     {
-        ZeroMemory(Message.Buffer, 4);
+        ZeroMemory(Message.Buffer, RequestLength);
         Status = I_RpcSendReceive(&Message);
         /* the buffer is the caller's only after a call that succeeded */
         if (Status == RPC_S_OK)
@@ -219,7 +221,6 @@ static void ExpectRefused(PCSTR What, PCWSTR User, PCWSTR Password, BOOL Ansi)
     if (!Call(Credentials, Ansi, &Status))
         return;
     ok(Status != RPC_S_OK, "%s, %s: the call succeeded\n", What, Ansi ? "ANSI" : "Unicode");
-    todo_ros
     ok(Status == ERROR_ACCESS_DENIED, "%s, %s: status %ld\n", What, Ansi ? "ANSI" : "Unicode", Status);
     ok(Served == CallsBefore, "%s, %s: the server served it as '%ls'\n", What, Ansi ? "ANSI" : "Unicode", SeenUser);
 }
@@ -251,6 +252,14 @@ START_TEST(ExplicitCredentials)
             ExpectRefused("a wrong password, the account has a connection", User, OtherWrong, Ansi);
             ExpectServed("the account after the wrong password", User, Password, Ansi, 0);
         }
+
+        /* A request that takes many fragments. With a wrong password this call does not return on Windows 10.0.19045
+           over ncacn_np (over ncacn_ip_tcp it gives ERROR_ACCESS_DENIED), so it is not made there */
+        RequestLength = 60000;
+        if (is_reactos())
+            ExpectRefused("a wrong password, a long request", User, OtherWrong, FALSE);
+        ExpectServed("the account, a long request", User, Password, FALSE, 0);
+        RequestLength = 4;
         StopServer();
     }
     else
