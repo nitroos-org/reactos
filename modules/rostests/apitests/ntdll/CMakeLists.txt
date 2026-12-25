@@ -93,6 +93,7 @@ list(APPEND SOURCE
     locale.c
     LpcCallbackRequest.c
     LpcMessageSizes.c
+    LpcPortClosedMessage.c
     LpcRequestData.c
     MxCsrMask.c
     NtAcceptConnectPort.c

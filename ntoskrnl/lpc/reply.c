@@ -517,7 +517,9 @@ NtReplyWaitReceivePortEx(IN HANDLE PortHandle,
 
             /* Get the port */
             ConnectionPort = ReceivePort = Port->ConnectionPort;
-            if (!ConnectionPort)
+            if (!ConnectionPort ||
+                /* The client is gone and nobody can connect or send here again */
+                (!Port->ConnectedPort && (ConnectionPort->Flags & LPCP_NAME_DELETED)))
             {
                 /* Fail */
                 KeReleaseGuardedMutex(&LpcpLock);
