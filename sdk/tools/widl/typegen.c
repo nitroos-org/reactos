@@ -1092,6 +1092,13 @@ int decl_indirect(const type_t *t)
             type_get_type(t) != TYPE_ARRAY);
 }
 
+/* The offset of the description of the type REF that the argument VAR points to. The description of a union names the place of
+ * its discriminant on the argument list, so every argument with switch_is has its own; the type only knows the last one. */
+static unsigned int get_ref_tfsoff( const var_t *var, const type_t *ref )
+{
+    return is_attr( var->attrs, ATTR_SWITCHIS ) ? var->ref_typestring_offset : ref->typestring_offset;
+}
+
 static unsigned char get_parameter_fc( const var_t *var, int is_return, unsigned short *flags,
                                        unsigned int *stack_size, unsigned int *stack_align,
                                        unsigned int *typestring_offset )
@@ -1195,7 +1202,7 @@ static unsigned char get_parameter_fc( const var_t *var, int is_return, unsigned
             case TGT_USER_TYPE:
             case TGT_RANGE:
                 *flags |= MustFree | IsSimpleRef;
-                *typestring_offset = ref->typestring_offset;
+                *typestring_offset = get_ref_tfsoff( var, ref );
                 if (!is_in && is_out) server_size = type_memsize( ref );
                 break;
             case TGT_ARRAY:
@@ -4001,6 +4008,8 @@ static void process_tfs_iface(type_t *iface, FILE *file, int indent, unsigned in
                 current_arg = var;
                 var->typestring_offset = write_type_tfs( file, var->attrs, TRUE, var->declspec.type, var->name,
                                                          TYPE_CONTEXT_TOPLEVELPARAM, offset );
+                if (is_ptr(var->declspec.type))
+                    var->ref_typestring_offset = type_pointer_get_ref_type(var->declspec.type)->typestring_offset;
             }
             break;
 
@@ -4478,6 +4487,10 @@ static void write_remoting_arg(FILE *file, int indent, const var_t *func, const 
     const type_t *type = var->declspec.type;
     unsigned int alignment, start_offset = type->typestring_offset;
 
+    /* a union with switch_is, or a pointer to one, is described for this argument alone */
+    if (is_attr(var->attrs, ATTR_SWITCHIS))
+        start_offset = var->typestring_offset;
+
     if (is_ptr(type) || is_array(type))
         pointer_type = get_pointer_fc(type, var->attrs, TRUE, pass != PASS_RETURN);
     else
@@ -4786,7 +4799,7 @@ static void write_remoting_arg(FILE *file, int indent, const var_t *func, const 
                 else if (type_get_type(ref) == TYPE_ENCAPSULATED_UNION)
                     type_str = "EncapsulatedUnion";
 
-                start_offset = ref->typestring_offset;
+                start_offset = get_ref_tfsoff(var, ref);
             }
 
             print_phase_function(file, indent, type_str, local_var_prefix,

@@ -30,13 +30,23 @@ void __RPC_USER midl_user_free(void __RPC_FAR *ptr)
     HeapFree(GetProcessHeap(), 0, ptr);
 }
 
+/* for the calls that are not made on a handle of samlib: SamrConnect5 */
 handle_t __RPC_USER PSAMPR_SERVER_NAME_bind(PSAMPR_SERVER_NAME pszSystemName)
 {
-    return NULL;
+    handle_t hBinding = NULL;
+    WCHAR *pszBinding;
+
+    if (RpcStringBindingComposeW(NULL, L"ncacn_np", pszSystemName, L"\\pipe\\samr", NULL, &pszBinding) == RPC_S_OK)
+    {
+        RpcBindingFromStringBindingW(pszBinding, &hBinding);
+        RpcStringFreeW(&pszBinding);
+    }
+    return hBinding;
 }
 
 void __RPC_USER PSAMPR_SERVER_NAME_unbind(PSAMPR_SERVER_NAME pszSystemName, handle_t hBinding)
 {
+    RpcBindingFree(&hBinding);
 }
 
 /* the status of the call; an exception of the RPC runtime is returned as SSPC_RPC_EXCEPTION plus its code */

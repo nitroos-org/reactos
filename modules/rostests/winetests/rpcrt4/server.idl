@@ -552,5 +552,11 @@ cpp_quote("#endif")
   /* a reference to a range-limited integer (the plug and play service's PNP_PROP_SIZE *pulLength) */
   int inparam_range([in] ipr_t *p);
   int inparam_inout_range([in, out] ipr_t *p);
+  /* the union of inparam_union with its discriminant at other places of the argument list: every call has a description of
+     its own. In the last one it is at the place it has in inparam_union. */
+  int union_second_arg([in] int other, [in] int n, [in, switch_is(n)] ipun_t *u);
+  int union_unique([in] int a, [in] int b, [in] int n, [in, unique, switch_is(n)] ipun_t *u);
+  void union_out([in] int a, [in] int b, [in] int n, [out, switch_is(n)] ipun_t *u);
+  int union_first_arg([in] int n, [in, switch_is(n)] ipun_t *u);
   unsigned int get_inparam_frees(void);
 }
