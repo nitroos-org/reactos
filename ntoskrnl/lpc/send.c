@@ -149,6 +149,7 @@ LpcRequestPort(IN PVOID PortObject,
 
     /* Clear the context */
     Message->RepliedToThread = NULL;
+    Message->SenderPort = Port;
     Message->PortContext = NULL;
 
     /* Copy the message */
