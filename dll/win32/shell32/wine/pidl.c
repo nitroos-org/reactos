@@ -1306,6 +1306,30 @@ static HRESULT GetShellFolder1ItemDetailsExToBuffer(LPSHELLFOLDER psf, LPCITEMID
     return hr;
 }
 
+#ifdef __REACTOS__
+/* The item holds 32 bits of the file size: a file that is larger has INVALID_FILE_SIZE there and its
+   folder knows the full size. */
+static void GetFullFileSize(LPSHELLFOLDER psf, LPCITEMIDLIST pidl, DWORD *pHigh, DWORD *pLow)
+{
+    static const SHCOLUMNID scid = { { 0xB725F130, 0x47EF, 0x101A, { 0xA5, 0xF1, 0x02, 0x60, 0x8C, 0x9E, 0xEB, 0xAC } }, 12 };
+    IShellFolder2 *psf2;
+    VARIANT var;
+
+    if (*pLow != INVALID_FILE_SIZE || !(_ILGetFSType(pidl) & PT_FS_FILE_FLAG))
+        return;
+    if (FAILED(IShellFolder_QueryInterface(psf, &IID_IShellFolder2, (void **)&psf2)))
+        return;
+    VariantInit(&var);
+    if (SUCCEEDED(IShellFolder2_GetDetailsEx(psf2, pidl, &scid, &var)) && V_VT(&var) == VT_UI8)
+    {
+        *pHigh = (DWORD)(V_UI8(&var) >> 32);
+        *pLow = (DWORD)V_UI8(&var);
+    }
+    VariantClear(&var);
+    IShellFolder2_Release(psf2);
+}
+#endif
+
 /*************************************************************************
  * SHGetDataFromIDListA [SHELL32.247]
  *
@@ -1346,6 +1370,9 @@ HRESULT WINAPI SHGetDataFromIDListA(LPSHELLFOLDER psf, LPCITEMIDLIST pidl,
         _ILGetFileDateTime( pidl, &(pfd->ftLastWriteTime));
         pfd->dwFileAttributes = _ILGetFileAttributes(pidl, NULL, 0);
         pfd->nFileSizeLow = _ILGetFileSize ( pidl, NULL, 0);
+#ifdef __REACTOS__
+        GetFullFileSize(psf, pidl, &pfd->nFileSizeHigh, &pfd->nFileSizeLow);
+#endif
 
         filename = _ILGetTextPointer(pidl);
         shortname = _ILGetSTextPointer(pidl);
@@ -1413,6 +1440,9 @@ HRESULT WINAPI SHGetDataFromIDListW(LPSHELLFOLDER psf, LPCITEMIDLIST pidl,
         _ILGetFileDateTime( pidl, &(pfd->ftLastWriteTime));
         pfd->dwFileAttributes = _ILGetFileAttributes(pidl, NULL, 0);
         pfd->nFileSizeLow = _ILGetFileSize ( pidl, NULL, 0);
+#ifdef __REACTOS__
+        GetFullFileSize(psf, pidl, &pfd->nFileSizeHigh, &pfd->nFileSizeLow);
+#endif
 
         filename = _ILGetTextPointer(pidl);
         shortname = _ILGetSTextPointer(pidl);
@@ -2005,7 +2035,9 @@ LPITEMIDLIST _ILCreateFromFindDataW( const WIN32_FIND_DATAW *wfd )
         WORD *pOffsetW;
 
         FileTimeToDosDateTime( &wfd->ftLastWriteTime, &fs->uFileDate, &fs->uFileTime);
-        fs->dwFileSize = wfd->nFileSizeLow;
+        /* The item holds 32 bits: INVALID_FILE_SIZE stands for a size that does not fit,
+           and the folder reads the size of such a file from the file itself */
+        fs->dwFileSize = wfd->nFileSizeHigh ? INVALID_FILE_SIZE : wfd->nFileSizeLow;
         fs->uFileAttribs = wfd->dwFileAttributes;
         memcpy(fs->szNames, buff, alen);
 

@@ -38,6 +38,7 @@ class CFSFolder :
             _In_ LPOLESTR lpszDisplayName,
             _Inout_ WIN32_FIND_DATAW *pFind,
             _Out_ LPITEMIDLIST *ppidl);
+        UINT64 _GetItemSize(_In_ PCUITEMID_CHILD pidl);
         BOOL _GetFindDataFromName(_In_ LPCWSTR pszName, _Out_ WIN32_FIND_DATAW *pFind);
         HRESULT _CreateIDListFromName(LPCWSTR pszName, DWORD attrs, IBindCtx *pbc, LPITEMIDLIST *ppidl);
 
