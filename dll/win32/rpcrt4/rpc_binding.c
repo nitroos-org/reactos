@@ -1461,6 +1461,7 @@ static RPC_STATUS set_lrpc_auth_info(RpcBinding *bind, ULONG AuthnLevel, ULONG A
 static RPC_STATUS RpcQualityOfService_Create(const RPC_SECURITY_QOS *qos_src, BOOL unicode, RpcQualityOfService **qos_dst)
 {
     RpcQualityOfService *qos = malloc(sizeof(*qos));
+    RPC_STATUS status = RPC_S_OUT_OF_RESOURCES;
 
     if (!qos)
         return RPC_S_OUT_OF_RESOURCES;
@@ -1483,6 +1484,8 @@ static RPC_STATUS RpcQualityOfService_Create(const RPC_SECURITY_QOS *qos_src, BO
             const RPC_HTTP_TRANSPORT_CREDENTIALS_W *http_credentials_src = qos_src2->u.HttpCredentials;
             RPC_HTTP_TRANSPORT_CREDENTIALS_W *http_credentials_dst;
 
+            /* the status of Windows 10 (19045) when there is no memory for a copy of the credentials */
+            status = RPC_S_OUT_OF_MEMORY;
             http_credentials_dst = malloc(sizeof(*http_credentials_dst));
             qos->qos->u.HttpCredentials = http_credentials_dst;
             if (!http_credentials_dst) goto error;
@@ -1507,6 +1510,10 @@ static RPC_STATUS RpcQualityOfService_Create(const RPC_SECURITY_QOS *qos_src, BO
                     cred_dst->User = RPCRT4_strndupW(cred_src->User, cred_src->UserLength);
                     cred_dst->Password = RPCRT4_strndupW(cred_src->Password, cred_src->PasswordLength);
                     cred_dst->Domain = RPCRT4_strndupW(cred_src->Domain, cred_src->DomainLength);
+                    /* a string that was not given stays NULL */
+                    if ((cred_src->User && !cred_dst->User) || (cred_src->Password && !cred_dst->Password) ||
+                        (cred_src->Domain && !cred_dst->Domain))
+                        goto error;
                 }
                 else
                 {
@@ -1517,7 +1524,7 @@ static RPC_STATUS RpcQualityOfService_Create(const RPC_SECURITY_QOS *qos_src, BO
                     cred_dst->User = malloc(cred_dst->UserLength * sizeof(WCHAR));
                     cred_dst->Password = malloc(cred_dst->PasswordLength * sizeof(WCHAR));
                     cred_dst->Domain = malloc(cred_dst->DomainLength * sizeof(WCHAR));
-                    if (!cred_dst->Password || !cred_dst->Domain) goto error;
+                    if (!cred_dst->User || !cred_dst->Password || !cred_dst->Domain) goto error;
                     MultiByteToWideChar(CP_ACP, 0, (char *)cred_src->User, cred_src->UserLength, cred_dst->User, cred_dst->UserLength);
                     MultiByteToWideChar(CP_ACP, 0, (char *)cred_src->Domain, cred_src->DomainLength, cred_dst->Domain, cred_dst->DomainLength);
                     MultiByteToWideChar(CP_ACP, 0, (char *)cred_src->Password, cred_src->PasswordLength, cred_dst->Password, cred_dst->PasswordLength);
@@ -1565,7 +1572,7 @@ error:
         free(qos->qos);
     }
     free(qos);
-    return RPC_S_OUT_OF_RESOURCES;
+    return status;
 }
 
 ULONG RpcQualityOfService_AddRef(RpcQualityOfService *qos)
@@ -2139,18 +2146,29 @@ static void rpcrt4_commit_qos(RpcBinding *bind, RPC_STATUS status, RpcQualityOfS
   bind->QOS = new_qos;
 }
 
+/* the longest user name, domain and password that Windows 10 (19045) takes, in characters of either kind */
+#define MAX_HTTP_CREDENTIAL_CHARS 32765
+
 /* HTTP credentials name at least one authentication scheme, whatever the binding is, and go with a binding of
  * ncacn_http only. The first is measured on Windows 10 (19041). The second is what the documentation of
- * RPC_SECURITY_QOS_V2 says; Windows itself was seen to fault in such a call. */
+ * RPC_SECURITY_QOS_V2 says; Windows itself was seen to fault in such a call. A longer string than the longest one
+ * is an invalid argument (measured on Windows 10, 19045). */
 static RPC_STATUS rpcrt4_check_http_credentials(const RpcBinding *bind, const RPC_SECURITY_QOS *qos)
 {
   const RPC_SECURITY_QOS_V2_W *qos2 = (const RPC_SECURITY_QOS_V2_W *)qos;
+  const SEC_WINNT_AUTH_IDENTITY_W *id;
 
   if (qos->Version < 2 || qos2->AdditionalSecurityInfoType != RPC_C_AUTHN_INFO_TYPE_HTTP)
     return RPC_S_OK;
   if (!qos2->u.HttpCredentials->NumberOfAuthnSchemes)
     return RPC_S_INVALID_ARG;
   if (!bind->Protseq || strcmp(bind->Protseq, "ncacn_http"))
+    return RPC_S_INVALID_ARG;
+  /* the lengths are at the same place in the ANSI structure */
+  id = qos2->u.HttpCredentials->TransportCredentials;
+  if (id && ((id->User && id->UserLength > MAX_HTTP_CREDENTIAL_CHARS) ||
+             (id->Domain && id->DomainLength > MAX_HTTP_CREDENTIAL_CHARS) ||
+             (id->Password && id->PasswordLength > MAX_HTTP_CREDENTIAL_CHARS)))
     return RPC_S_INVALID_ARG;
   return RPC_S_OK;
 }
