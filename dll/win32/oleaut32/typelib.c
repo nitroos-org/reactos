@@ -326,7 +326,7 @@ static HRESULT query_typelib_path( REFGUID guid, WORD wMaj, WORD wMin,
 
     res = find_typelib_key( guid, &wMaj, &wMin );
     if (res == ERROR_BAD_IMPERSONATION_LEVEL) return E_FAIL;
-    if (res == ERROR_ACCESS_DENIED) return E_ACCESSDENIED;
+    if (res == ERROR_CANT_OPEN_ANONYMOUS) return E_ACCESSDENIED;
     if (res != ERROR_SUCCESS) return TYPE_E_LIBNOTREGISTERED;
     get_typelib_key( guid, wMaj, wMin, buffer );
 

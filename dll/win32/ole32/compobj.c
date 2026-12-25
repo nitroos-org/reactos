@@ -438,20 +438,28 @@ static BOOL current_user_is_process_user(void)
  * token cannot be opened, as at the anonymous level), whose classes would be those of another user than the process's,
  * and a process whose HKEY_CURRENT_USER is not its own user's. A class asked in the 64-bit view reads the machine's too.
  */
+/* Whether the process token is elevated, meaningful once process_elevation_type() has answered */
+static LONG process_elevated;
+
 /* The elevation type of the process token, or 0 while it cannot be asked */
 static LONG process_elevation_type(void)
 {
     static LONG elevation_type;
     TOKEN_ELEVATION_TYPE type;
+    TOKEN_ELEVATION elevation;
     HANDLE token;
     DWORD size;
 
-    if (!elevation_type)
+    if (!InterlockedCompareExchange(&elevation_type, 0, 0))
     {
         if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
             return 0;
-        if (GetTokenInformation(token, TokenElevationType, &type, sizeof(type), &size))
+        if (GetTokenInformation(token, TokenElevationType, &type, sizeof(type), &size) &&
+            GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size))
+        {
+            InterlockedExchange(&process_elevated, elevation.TokenIsElevated != 0);
             InterlockedExchange(&elevation_type, type);
+        }
         CloseHandle(token);
     }
     return elevation_type;
@@ -489,7 +497,8 @@ enum thread_user
 {
     THREAD_PROCESS_USER,    /* no token, or one of the process's user that may be used */
     THREAD_OTHER_USER,
-    THREAD_UNUSABLE,        /* anonymous, or below the impersonation level */
+    THREAD_IDENTIFICATION,  /* at the identification level */
+    THREAD_ANONYMOUS,       /* anonymous, or a token that cannot be asked */
 };
 
 static enum thread_user get_thread_user(void)
@@ -505,14 +514,18 @@ static enum thread_user get_thread_user(void)
     DWORD size;
 
     if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &thread))
-        return GetLastError() == ERROR_NO_TOKEN ? THREAD_PROCESS_USER : THREAD_UNUSABLE;
+        return GetLastError() == ERROR_NO_TOKEN ? THREAD_PROCESS_USER : THREAD_ANONYMOUS;
 
     if (!GetTokenInformation(thread, TokenImpersonationLevel, &level, sizeof(level), &size) ||
-        level < SecurityImpersonation ||
+        level < SecurityIdentification ||
         !GetTokenInformation(thread, TokenUser, &thread_user, sizeof(thread_user), &size) ||
         IsWellKnownSid(thread_user.user.User.Sid, WinAnonymousSid))
     {
-        ret = THREAD_UNUSABLE;
+        ret = THREAD_ANONYMOUS;
+    }
+    else if (level == SecurityIdentification)
+    {
+        ret = THREAD_IDENTIFICATION;
     }
     else if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &process))
     {
@@ -591,18 +604,28 @@ static LSTATUS open_merged_classes_key_64( HKEY root, const WCHAR *name, REGSAM 
 }
 
 /*
- * What an anonymous or identification-level thread is told. Windows says E_ACCESSDENIED in a process whose token was
- * not split, and E_FAIL in either half of a split one.
+ * What an anonymous or identification-level thread is told, as the callers translate it. For an anonymous thread
+ * Windows says E_ACCESSDENIED in an elevated process whose token was not split (ERROR_CANT_OPEN_ANONYMOUS), and E_FAIL
+ * in either half of a split one (ERROR_BAD_IMPERSONATION_LEVEL). The other cases are told what a thread is that the
+ * key refuses (ERROR_ACCESS_DENIED).
  */
-static LSTATUS unusable_identity_error(void)
+static LSTATUS unusable_identity_error(enum thread_user user)
 {
-    return process_elevation_type() == TokenElevationTypeDefault ? ERROR_ACCESS_DENIED : ERROR_BAD_IMPERSONATION_LEVEL;
+    LONG type;
+
+    if (user == THREAD_IDENTIFICATION)
+        return ERROR_ACCESS_DENIED;
+
+    type = process_elevation_type();
+    if (type != TokenElevationTypeDefault)
+        return ERROR_BAD_IMPERSONATION_LEVEL;
+    return process_elevated ? ERROR_CANT_OPEN_ANONYMOUS : ERROR_ACCESS_DENIED;
 }
 
 /*
  * For the TypeLib and Interface keys that say which type library to load. As a class, but a thread that impersonates
- * the process's own user reads what the process reads, and one whose identity cannot be used is told so
- * (unusable_identity_error()), as Windows does. A 32-bit program that asks for the 64-bit view is given the user's
+ * the process's own user reads what the process reads, as Windows does, and one whose identity cannot be used is told
+ * so (unusable_identity_error()). A 32-bit program that asks for the 64-bit view is given the user's
  * keys of that view too.
  */
 static LSTATUS open_typelib_key_as( enum thread_user user, HKEY hkey, const WCHAR *name, REGSAM access,
@@ -611,7 +634,7 @@ static LSTATUS open_typelib_key_as( enum thread_user user, HKEY hkey, const WCHA
     LSTATUS res;
     HKEY root;
 
-    if (user == THREAD_UNUSABLE) return unusable_identity_error();
+    if (user >= THREAD_IDENTIFICATION) return unusable_identity_error( user );
     if (!(root = get_classes_root_hkey( hkey, access ))) return ERROR_INVALID_HANDLE;
 
     if (user != THREAD_PROCESS_USER || !process_classes_are_merged())
@@ -665,8 +688,8 @@ LSTATUS open_interface_typelib_key( const WCHAR *name, REGSAM access, HKEY *retk
     HKEY hkey = NULL, user_key;
     LSTATUS res;
 
-    if (user == THREAD_UNUSABLE)
-        return unusable_identity_error();
+    if (user >= THREAD_IDENTIFICATION)
+        return unusable_identity_error( user );
 
     /* One answer about the thread's identity for both keys */
     res = open_typelib_key_as( user, HKEY_CLASSES_ROOT, name, access, &hkey );

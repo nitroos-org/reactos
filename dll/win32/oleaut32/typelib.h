@@ -30,9 +30,10 @@
 /*
  * Opens a key of HKEY_CLASSES_ROOT that says which type library to load: the machine's merged with the user's, but the
  * machine's alone in the elevated half of a split token and on a thread of another user, and
- * on an anonymous or identification-level thread ERROR_ACCESS_DENIED if the process token was not split, else
- * ERROR_BAD_IMPERSONATION_LEVEL. Registration keeps writing through the
- * predefined HKEY_CLASSES_ROOT. Exported by ole32.
+ * on an anonymous or identification-level thread nothing is opened: ERROR_CANT_OPEN_ANONYMOUS says that the thread is
+ * to be refused access, ERROR_BAD_IMPERSONATION_LEVEL that the call just fails, and ERROR_ACCESS_DENIED stands as it
+ * does for a key that refuses the thread. Registration keeps writing through the predefined HKEY_CLASSES_ROOT.
+ * Exported by ole32.
  */
 LSTATUS __reactos_open_typelib_key(HKEY root, const WCHAR *name, REGSAM access, HKEY *retkey);
 
