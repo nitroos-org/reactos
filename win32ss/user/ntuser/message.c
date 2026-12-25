@@ -3872,6 +3872,14 @@ NtUserDragDetect(
     TRACE("Enter NtUserDragDetect(%p)\n", hWnd);
     UserEnterExclusive();
 
+    /* The drag is followed while the left button is down; with the button up there is nothing to follow.
+       The button counts as down when the input has it down (a button that was just pressed is not in this
+       thread's queue yet) or when this thread's queue has not yet processed its release. */
+    if (!(UserGetKeyState(VK_LBUTTON) & 0x8000) &&
+        !(IntIsThreadOnInputDesktop(PsGetCurrentThreadWin32Thread()) &&
+          IS_KEY_DOWN(gafAsyncKeyState, VK_LBUTTON)))
+        goto Exit; // Return FALSE
+
     wDragWidth = UserGetSystemMetrics(SM_CXDRAG);
     wDragHeight= UserGetSystemMetrics(SM_CYDRAG);
 
