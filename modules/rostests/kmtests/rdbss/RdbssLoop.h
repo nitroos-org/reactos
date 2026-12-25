@@ -87,6 +87,8 @@ typedef struct _LOOPRDR_OPTIONS
 #define LOOPRDR_OPT_BAD_INFO_COUNT  0x4000 /* a successful query (file, volume, directory, security, EA) or control
                                             (FSCTL, IOCTL) reports more bytes than the caller's buffer holds, as a
                                             faulty or hostile server could */
+#define LOOPRDR_OPT_SLOW_CLEANUP    0x8000 /* MRxCleanupFobx waits 8 s (RDBSS holds the FCB exclusive and flushes
+                                            the file afterwards) */
 
 /* IOCTL_LOOPRDR_GET_COUNTERS output: live objects as seen by the
  * mini-redirector (created minus finalized) and operation counts */

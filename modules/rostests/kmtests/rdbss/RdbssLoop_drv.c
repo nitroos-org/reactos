@@ -1194,6 +1194,14 @@ LoopCleanupFobx(
 {
     PMRX_FCB Fcb = RxContext->pFcb;
 
+    if (BooleanFlagOn(LoopOptions, LOOPRDR_OPT_SLOW_CLEANUP))
+    {
+        LARGE_INTEGER Delay;
+
+        Delay.QuadPart = -10000LL * 8000;
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    }
+
     /* The last handle of a file being deleted: close the server opens now,
      * so that the server deletes it at cleanup like a local file system,
      * not when the last reference goes away (RDBSS holds the FCB
