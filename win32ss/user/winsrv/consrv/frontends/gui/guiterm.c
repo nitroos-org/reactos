@@ -865,6 +865,26 @@ Quit:
     return 0;
 }
 
+/* What a console window needs, as on Windows 10: with less the program does not start */
+#define CONSOLE_STATION_RIGHTS  (WINSTA_ACCESSGLOBALATOMS | WINSTA_EXITWINDOWS)
+#define CONSOLE_DESKTOP_RIGHTS  (DESKTOP_READOBJECTS | DESKTOP_CREATEWINDOW | DESKTOP_WRITEOBJECTS)
+
+/*
+ * Whether an opened window station or desktop gives the needed rights. The handle was
+ * opened for whatever the object allows. The owner always gets the rights to read and to
+ * change its security, so it exists even when no entry of the object lets the program in.
+ */
+static BOOL
+IsAccessUsable(IN HANDLE Object,
+               IN ACCESS_MASK Needed)
+{
+    OBJECT_BASIC_INFORMATION BasicInfo;
+
+    return NT_SUCCESS(NtQueryObject(Object, ObjectBasicInformation,
+                                    &BasicInfo, sizeof(BasicInfo), NULL)) &&
+           (BasicInfo.GrantedAccess & Needed) == Needed;
+}
+
 // FIXME: Maybe return a NTSTATUS
 static BOOL
 GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
@@ -933,6 +953,16 @@ GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
     CsrRevertToSelf();
 
     if (hDesk == NULL) return FALSE;
+
+    /* A console window needs both. Without a window the program runs all the same. */
+    if (ConsoleInitInfo->IsWindowVisible &&
+        (!IsAccessUsable(hWinSta, CONSOLE_STATION_RIGHTS) || !IsAccessUsable(hDesk, CONSOLE_DESKTOP_RIGHTS)))
+    {
+        DPRINT1("The program has no rights on '%wZ', no console window\n", &DesktopPath);
+        CloseDesktop(hDesk); // NtUserCloseDesktop
+        CloseWindowStation(hWinSta); // NtUserCloseWindowStation
+        return FALSE;
+    }
 
     /*
      * Save the opened window station and desktop handles in the initialization
