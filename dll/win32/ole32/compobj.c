@@ -438,23 +438,30 @@ static BOOL current_user_is_process_user(void)
  * token cannot be opened, as at the anonymous level), whose classes would be those of another user than the process's,
  * and a process whose HKEY_CURRENT_USER is not its own user's. A class asked in the 64-bit view reads the machine's too.
  */
-static BOOL is_split_elevated(void)
+/* The elevation type of the process token, or 0 while it cannot be asked */
+static LONG process_elevation_type(void)
 {
-    static LONG split_elevated = -1;
-    TOKEN_ELEVATION_TYPE type = TokenElevationTypeDefault;
+    static LONG elevation_type;
+    TOKEN_ELEVATION_TYPE type;
     HANDLE token;
     DWORD size;
 
-    if (split_elevated == -1)
+    if (!elevation_type)
     {
         if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
-            return TRUE;
-        if (!GetTokenInformation(token, TokenElevationType, &type, sizeof(type), &size))
-            type = TokenElevationTypeFull;
+            return 0;
+        if (GetTokenInformation(token, TokenElevationType, &type, sizeof(type), &size))
+            InterlockedExchange(&elevation_type, type);
         CloseHandle(token);
-        InterlockedExchange(&split_elevated, type == TokenElevationTypeFull);
     }
-    return split_elevated;
+    return elevation_type;
+}
+
+static BOOL is_split_elevated(void)
+{
+    LONG type = process_elevation_type();
+
+    return !type || type == TokenElevationTypeFull;
 }
 
 static BOOL process_classes_are_merged(void)
@@ -584,9 +591,18 @@ static LSTATUS open_merged_classes_key_64( HKEY root, const WCHAR *name, REGSAM 
 }
 
 /*
+ * What an anonymous or identification-level thread is told. Windows says E_ACCESSDENIED in a process whose token was
+ * not split, and E_FAIL in either half of a split one.
+ */
+static LSTATUS unusable_identity_error(void)
+{
+    return process_elevation_type() == TokenElevationTypeDefault ? ERROR_ACCESS_DENIED : ERROR_BAD_IMPERSONATION_LEVEL;
+}
+
+/*
  * For the TypeLib and Interface keys that say which type library to load. As a class, but a thread that impersonates
  * the process's own user reads what the process reads, and one whose identity cannot be used is told so
- * (ERROR_BAD_IMPERSONATION_LEVEL), as Windows does. A 32-bit program that asks for the 64-bit view is given the user's
+ * (unusable_identity_error()), as Windows does. A 32-bit program that asks for the 64-bit view is given the user's
  * keys of that view too.
  */
 static LSTATUS open_typelib_key_as( enum thread_user user, HKEY hkey, const WCHAR *name, REGSAM access,
@@ -595,7 +611,7 @@ static LSTATUS open_typelib_key_as( enum thread_user user, HKEY hkey, const WCHA
     LSTATUS res;
     HKEY root;
 
-    if (user == THREAD_UNUSABLE) return ERROR_BAD_IMPERSONATION_LEVEL;
+    if (user == THREAD_UNUSABLE) return unusable_identity_error();
     if (!(root = get_classes_root_hkey( hkey, access ))) return ERROR_INVALID_HANDLE;
 
     if (user != THREAD_PROCESS_USER || !process_classes_are_merged())
@@ -650,7 +666,7 @@ LSTATUS open_interface_typelib_key( const WCHAR *name, REGSAM access, HKEY *retk
     LSTATUS res;
 
     if (user == THREAD_UNUSABLE)
-        return ERROR_BAD_IMPERSONATION_LEVEL;
+        return unusable_identity_error();
 
     /* One answer about the thread's identity for both keys */
     res = open_typelib_key_as( user, HKEY_CLASSES_ROOT, name, access, &hkey );
@@ -1303,6 +1319,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID reserved)
             WCHAR path[256];
 
             get_process_user_hive(path);
+            process_elevation_type();
         }
 #endif
 	break;
