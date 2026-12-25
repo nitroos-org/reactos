@@ -141,6 +141,7 @@ typedef struct _CONSRV_CONSOLE
     PCONSOLE_PROCESS_DATA NotifiedLastCloseProcess; /* Pointer to the unique process that needs to be notified when the console leader process is killed */
     BOOLEAN NotifyLastClose;        /* TRUE if the console should send a control event when the console leader process is killed */
     BOOLEAN HasFocus;               /* TRUE if the console has focus (is in the foreground) */
+    PSECURITY_DESCRIPTOR Security;  /* Who can use the console, NULL: only its programs */
 
 /******************************* Pausing support ******************************/
     UCHAR PauseFlags;

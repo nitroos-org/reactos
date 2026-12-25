@@ -568,6 +568,160 @@ Finish:
     return RetVal;
 }
 
+/*
+ * Who can use a console. A console shows what its programs write and takes the keys for them, so it
+ * is guarded like an object that the program which made it creates: by the default access list of
+ * that program and by its integrity level. Administrators can use it as well, also when it is one of
+ * another account. Who joins a console needs the right to read it.
+ */
+#define CONSOLE_ACCESS_JOIN     0x0001
+#define CONSOLE_ACCESS_WRITE    0x0002
+#define CONSOLE_ACCESS_ALL      (CONSOLE_ACCESS_JOIN | CONSOLE_ACCESS_WRITE)
+
+static GENERIC_MAPPING ConsoleMapping =
+{
+    STANDARD_RIGHTS_READ | CONSOLE_ACCESS_JOIN,
+    STANDARD_RIGHTS_WRITE | CONSOLE_ACCESS_WRITE,
+    STANDARD_RIGHTS_EXECUTE,
+    STANDARD_RIGHTS_REQUIRED | CONSOLE_ACCESS_ALL
+};
+
+/* The default access list of the token, and the administrators. NULL in the list: everybody has all rights */
+static NTSTATUS
+CreateConsoleDacl(IN HANDLE TokenHandle,
+                  OUT PACL *NewDacl)
+{
+    static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    ULONG AdminsBuffer[(FIELD_OFFSET(SID, SubAuthority) + 2 * sizeof(ULONG)) / sizeof(ULONG)];
+    PSID Admins = (PSID)AdminsBuffer;
+    PTOKEN_DEFAULT_DACL Default;
+    ACL_SIZE_INFORMATION Size;
+    ULONG Length = 0, DaclLength;
+    NTSTATUS Status;
+
+    *NewDacl = NULL;
+    Status = NtQueryInformationToken(TokenHandle, TokenDefaultDacl, NULL, 0, &Length);
+    if (Status != STATUS_BUFFER_TOO_SMALL)
+        return NT_SUCCESS(Status) ? STATUS_UNSUCCESSFUL : Status;
+    Default = ConsoleAllocHeap(0, Length);
+    if (!Default)
+        return STATUS_NO_MEMORY;
+
+    Status = NtQueryInformationToken(TokenHandle, TokenDefaultDacl, Default, Length, &Length);
+    if (NT_SUCCESS(Status) && Default->DefaultDacl)
+        Status = RtlQueryInformationAcl(Default->DefaultDacl, &Size, sizeof(Size), AclSizeInformation);
+    if (!NT_SUCCESS(Status) || !Default->DefaultDacl)
+        goto Quit;
+
+    RtlInitializeSid(Admins, &NtAuthority, 2);
+    *RtlSubAuthoritySid(Admins, 0) = SECURITY_BUILTIN_DOMAIN_RID;
+    *RtlSubAuthoritySid(Admins, 1) = DOMAIN_ALIAS_RID_ADMINS;
+
+    DaclLength = Size.AclBytesInUse + FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) + RtlLengthSid(Admins);
+    *NewDacl = ConsoleAllocHeap(0, DaclLength);
+    if (!*NewDacl)
+    {
+        Status = STATUS_NO_MEMORY;
+        goto Quit;
+    }
+    Status = RtlCreateAcl(*NewDacl, DaclLength, Default->DefaultDacl->AclRevision);
+    if (NT_SUCCESS(Status) && Size.AceCount)
+    {
+        Status = RtlAddAce(*NewDacl, Default->DefaultDacl->AclRevision, MAXULONG,
+                           Default->DefaultDacl + 1, Size.AclBytesInUse - sizeof(ACL));
+    }
+    if (NT_SUCCESS(Status))
+        Status = RtlAddAccessAllowedAce(*NewDacl, Default->DefaultDacl->AclRevision, GENERIC_ALL, Admins);
+    if (!NT_SUCCESS(Status))
+    {
+        ConsoleFreeHeap(*NewDacl);
+        *NewDacl = NULL;
+    }
+
+Quit:
+    ConsoleFreeHeap(Default);
+    return Status;
+}
+
+static NTSTATUS
+CreateConsoleSecurity(IN HANDLE ProcessHandle,
+                      OUT PSECURITY_DESCRIPTOR *Security)
+{
+    union
+    {
+        TOKEN_MANDATORY_LABEL Label;
+        UCHAR Buffer[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+    } Level;
+    union
+    {
+        ACL Acl;
+        UCHAR Buffer[sizeof(ACL) + sizeof(SYSTEM_MANDATORY_LABEL_ACE) + SECURITY_MAX_SID_SIZE];
+    } Sacl;
+    SECURITY_DESCRIPTOR Descriptor;
+    HANDLE TokenHandle;
+    PACL Dacl = NULL;
+    ULONG Length;
+    NTSTATUS Status;
+
+    *Security = NULL;
+    Status = NtOpenProcessToken(ProcessHandle, TOKEN_QUERY, &TokenHandle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = NtQueryInformationToken(TokenHandle, TokenIntegrityLevel, &Level, sizeof(Level), &Length);
+    if (NT_SUCCESS(Status))
+        Status = RtlCreateAcl(&Sacl.Acl, sizeof(Sacl), ACL_REVISION);
+    if (NT_SUCCESS(Status))
+    {
+        Status = RtlAddMandatoryAce(&Sacl.Acl,
+                                    ACL_REVISION,
+                                    0,
+                                    Level.Label.Label.Sid,
+                                    SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+                                    SYSTEM_MANDATORY_LABEL_NO_WRITE_UP | SYSTEM_MANDATORY_LABEL_NO_READ_UP);
+    }
+    if (NT_SUCCESS(Status))
+        Status = RtlCreateSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetSaclSecurityDescriptor(&Descriptor, TRUE, &Sacl.Acl, FALSE);
+    if (NT_SUCCESS(Status))
+        Status = CreateConsoleDacl(TokenHandle, &Dacl);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetDaclSecurityDescriptor(&Descriptor, TRUE, Dacl, FALSE);
+    if (NT_SUCCESS(Status))
+        Status = RtlNewSecurityObject(NULL, &Descriptor, Security, FALSE, TokenHandle, &ConsoleMapping);
+
+    if (Dacl) ConsoleFreeHeap(Dacl);
+    NtClose(TokenHandle);
+    return Status;
+}
+
+/* Whether the calling program has the access. Nobody has it without a descriptor */
+static NTSTATUS
+CheckConsoleAccess(IN PSECURITY_DESCRIPTOR Security,
+                   IN ACCESS_MASK Access)
+{
+    PRIVILEGE_SET Privileges;
+    ULONG Length = sizeof(Privileges);
+    NTSTATUS Status, AccessStatus;
+    ACCESS_MASK Granted;
+    HANDLE TokenHandle;
+
+    if (!Security)
+        return STATUS_ACCESS_DENIED;
+
+    if (!CsrImpersonateClient(NULL))
+        return STATUS_BAD_IMPERSONATION_LEVEL;
+    Status = NtOpenThreadToken(NtCurrentThread(), TOKEN_QUERY, TRUE, &TokenHandle);
+    CsrRevertToSelf();
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = NtAccessCheck(Security, TokenHandle, Access, &ConsoleMapping, &Privileges, &Length, &Granted, &AccessStatus);
+    NtClose(TokenHandle);
+    return NT_SUCCESS(Status) ? AccessStatus : Status;
+}
+
 NTSTATUS NTAPI
 ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
                   OUT PCONSRV_CONSOLE* NewConsole,
@@ -898,6 +1052,11 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
         LeaveCriticalSection(&Console->Lock);
     }
 
+    /* The program that makes the console is part of it in any case. Without this no other one can join */
+    Status = CreateConsoleSecurity(ConsoleLeaderProcess->ProcessHandle, &Console->Security);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("No access list for the console, Status = 0x%08lx\n", Status);
+
     /* All went right, so add the console to the list */
 #if 0
     Status = ConDrvInsertConsole((PCONSOLE)Console);
@@ -962,6 +1121,8 @@ ConSrvDeleteConsole(PCONSRV_CONSOLE Console)
     /* Free the console title */
     ConsoleFreeUnicodeString(&Console->OriginalTitle);
     ConsoleFreeUnicodeString(&Console->Title);
+
+    if (Console->Security) RtlDeleteSecurityObject(&Console->Security);
 
     /*
      * Deinit the ConSrv terminal: the frontend itself was deinitialised when the
@@ -2053,6 +2214,7 @@ CON_API_NOCONSOLE(SrvAttachConsole,
     PCSR_PROCESS TargetProcess = CsrGetClientThread()->Process; // Ourselves.
     HANDLE ProcessId = ULongToHandle(AttachConsoleRequest->ProcessId);
     PCONSOLE_PROCESS_DATA SourceProcessData, TargetProcessData;
+    PCONSRV_CONSOLE Console;
 
     TargetProcessData = ConsoleGetPerProcessData(TargetProcess);
 
@@ -2103,6 +2265,21 @@ CON_API_NOCONSOLE(SrvAttachConsole,
         goto Quit;
     }
 
+    /* It stays locked from the check until this process belongs to it */
+    if (!ConSrvValidateConsole(&Console, SourceProcessData->ConsoleHandle, CONSOLE_RUNNING, TRUE))
+    {
+        Status = STATUS_INVALID_HANDLE;
+        goto Quit;
+    }
+
+    Status = CheckConsoleAccess(Console->Security, CONSOLE_ACCESS_JOIN);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("The program may not join the console of %p\n", ProcessId);
+        LeaveCriticalSection(&Console->Lock);
+        goto Quit;
+    }
+
     /*
      * Inherit the console from the parent,
      * if any, otherwise return an error.
@@ -2114,6 +2291,7 @@ CON_API_NOCONSOLE(SrvAttachConsole,
                                   &AttachConsoleRequest->ConsoleStartInfo->OutputHandle,
                                   &AttachConsoleRequest->ConsoleStartInfo->ErrorHandle,
                                   AttachConsoleRequest->ConsoleStartInfo);
+    LeaveCriticalSection(&Console->Lock);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Console inheritance failed\n");
