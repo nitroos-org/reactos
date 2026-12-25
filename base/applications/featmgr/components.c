@@ -10,7 +10,12 @@
 #include "featmgr.h"
 #include <wininet.h>
 #include <wincrypt.h>
+#include <wintrust.h>
+#include <softpub.h>
+#include <mssip.h>
 #include <shlwapi.h>
+#include <sddl.h>
+#include <aclapi.h>
 #include <strsafe.h>
 
 #define LOGF(log, ...) do { if (log) { fwprintf((log), __VA_ARGS__); fflush(log); } } while (0)
@@ -105,6 +110,14 @@ static BOOL LoadSection(LPCWSTR file, LPCWSTR id, FM_COMPONENT *c)
     c->NeedFree = tmp[0] ? _wcstoui64(tmp, NULL, 10) : 0;
     ReadKeyArch(file, id, L"NeedCommitBytes", tmp, ARRAYSIZE(tmp));
     c->NeedCommit = tmp[0] ? _wcstoui64(tmp, NULL, 10) : 0;
+    ReadKeyArch(file, id, L"SignedBy", c->SignedBy, ARRAYSIZE(c->SignedBy));
+    ReadKeyArch(file, id, L"Hosts", c->Hosts, ARRAYSIZE(c->Hosts));
+    ReadKeyArch(file, id, L"UninstallReg", c->UninstallReg, ARRAYSIZE(c->UninstallReg));
+    ReadKeyArch(file, id, L"UninstallUnder", c->UninstallUnder, ARRAYSIZE(c->UninstallUnder));
+    ReadKeyArch(file, id, L"UninstallHint", c->UninstallHint, ARRAYSIZE(c->UninstallHint));
+    ReadKeyArch(file, id, L"FinalName", c->FinalName, ARRAYSIZE(c->FinalName));
+    ReadKeyArch(file, id, L"MaxBytes", tmp, ARRAYSIZE(tmp));
+    c->MaxSize = tmp[0] ? _wcstoui64(tmp, NULL, 10) : 0;
     ReadKeyArch(file, id, L"Default", tmp, ARRAYSIZE(tmp));
     c->Default = _wtoi(tmp) != 0;
     ReadKey(file, id, L"Arch", tmp, ARRAYSIZE(tmp));
@@ -179,12 +192,90 @@ static BOOL DetectRegRule(LPCWSTR rule)
     {
         ok = RegQueryValueExW(hk, val, NULL, NULL, NULL, NULL) == ERROR_SUCCESS;
     }
+    else if (!wcscmp(cmp, L"ver"))
+    {
+        /* a version string (REG_SZ): present, starting with a digit and not 0.0.0.0 */
+        WCHAR v[64];
+        DWORD vb = sizeof(v) - sizeof(WCHAR);
+        v[0] = L'\0';
+        if (RegQueryValueExW(hk, val, NULL, &type, (LPBYTE)v, &vb) == ERROR_SUCCESS && type == REG_SZ)
+        {
+            /* the stored length counts bytes, with or without a terminator: end the string where the data ends */
+            v[min(vb / sizeof(WCHAR), ARRAYSIZE(v) - 1)] = L'\0';
+            ok = iswdigit(v[0]) && wcscmp(v, L"0.0.0.0") != 0;
+        }
+    }
     else if (RegQueryValueExW(hk, val, NULL, &type, (LPBYTE)&data, &cb) == ERROR_SUCCESS && type == REG_DWORD)
     {
         if (!wcsncmp(cmp, L">=", 2)) ok = data >= (DWORD)wcstoul(cmp + 2, NULL, 10);
         else if (!wcsncmp(cmp, L"=", 1)) ok = data == (DWORD)wcstoul(cmp + 1, NULL, 10);
     }
     RegCloseKey(hk);
+    return ok;
+}
+
+/* The registered uninstall command of a component whose own setup is the way to remove it. It is returned only when it is
+ * a quoted path inside the folder the catalog names (UninstallUnder): the path between the quotes, made absolute (so that
+ * a ".." cannot lead out of the folder), starts with the folder and a separator, and no part of it up to the file is a
+ * reparse point. Anything else is not run. */
+static BOOL PathInsideFolder(LPCWSTR path, LPCWSTR folder)
+{
+    WCHAR full[MAX_PATH], base[MAX_PATH], walk[MAX_PATH], *sep;
+    DWORD n, nb;
+
+    n = GetFullPathNameW(path, ARRAYSIZE(full), full, NULL);
+    nb = GetFullPathNameW(folder, ARRAYSIZE(base), base, NULL);
+    if (!n || n >= ARRAYSIZE(full) || !nb || nb >= ARRAYSIZE(base)) return FALSE;
+    while (nb && base[nb - 1] == L'\\') base[--nb] = L'\0';
+    if (!nb || _wcsnicmp(full, base, nb) || full[nb] != L'\\') return FALSE;
+    if (wcsstr(full + nb, L"\\..\\")) return FALSE;
+    /* the folder and every part of the path below it must exist as plain directories / the plain file */
+    StringCchCopyW(walk, ARRAYSIZE(walk), full);
+    for (sep = walk + nb; sep; )
+    {
+        DWORD at;
+        WCHAR keep = *sep;
+        *sep = L'\0';
+        at = GetFileAttributesW(walk);
+        if (at == INVALID_FILE_ATTRIBUTES || (at & FILE_ATTRIBUTE_REPARSE_POINT)) return FALSE;
+        *sep = keep;
+        sep = wcschr(sep + 1, L'\\');
+    }
+    {
+        DWORD at = GetFileAttributesW(walk);
+        if (at == INVALID_FILE_ATTRIBUTES || (at & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))) return FALSE;
+    }
+    return TRUE;
+}
+
+BOOL FmCompRegisteredUninstall(const FM_COMPONENT *c, LPWSTR out, DWORD cch)
+{
+    WCHAR tmp[320], *key, *val, *ctx = NULL, under[MAX_PATH], exe[MAX_PATH], *q;
+    HKEY hk;
+    DWORD type, cb;
+    BOOL ok = FALSE;
+
+    out[0] = L'\0';
+    if (!c->UninstallReg[0] || !c->UninstallUnder[0]) return FALSE;
+    StringCchCopyW(tmp, ARRAYSIZE(tmp), c->UninstallReg);
+    key = wcstok_s(tmp, L"|", &ctx);
+    val = wcstok_s(NULL, L"|", &ctx);
+    if (!key || !val || _wcsnicmp(key, L"HKLM\\", 5)) return FALSE;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key + 5, 0, KEY_QUERY_VALUE, &hk) != ERROR_SUCCESS) return FALSE;
+    cb = (cch - 1) * sizeof(WCHAR);
+    if (RegQueryValueExW(hk, val, NULL, &type, (LPBYTE)out, &cb) == ERROR_SUCCESS && type == REG_SZ)
+    {
+        out[min(cb / sizeof(WCHAR), cch - 1)] = L'\0';
+        /* "<path>" arguments: the path is what stands between the first quote and the next one, and the next one must be there */
+        q = out[0] == L'"' ? wcschr(out + 1, L'"') : NULL;
+        if (q && (SIZE_T)(q - out - 1) < ARRAYSIZE(exe) && ExpandEnvironmentStringsW(c->UninstallUnder, under, ARRAYSIZE(under)))
+        {
+            StringCchCopyNW(exe, ARRAYSIZE(exe), out + 1, q - out - 1);
+            ok = PathInsideFolder(exe, under);
+        }
+    }
+    RegCloseKey(hk);
+    if (!ok) out[0] = L'\0';
     return ok;
 }
 
@@ -359,11 +450,180 @@ BOOL FmFileHashHex(LPCWSTR path, ALG_ID alg, WCHAR *hex, DWORD cch)
     return FALSE;
 }
 
-/* the file matches every hash the component declares */
-static BOOL FileMatches(LPCWSTR path, const FM_COMPONENT *c, WCHAR got256[65], WCHAR got1[41])
+/* ---- Authenticode (SignedBy=) -------------------------------------------------------------------------------- */
+
+/* The Microsoft root policy of crypt32 compares the public key of the chain's root with a list of Microsoft's root keys: the
+ * default list and, with the application-root flag, the list that holds the key of the Microsoft Root Certificate Authority 2011.
+ * The chain is accepted when it ends in a key of either list. */
+static BOOL ChainEndsInMicrosoftRoot(PCCERT_CHAIN_CONTEXT chain, DWORD *err)
+{
+    static const DWORD flags[] = { 0, MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG };
+    CERT_CHAIN_POLICY_PARA pp;
+    CERT_CHAIN_POLICY_STATUS ps;
+    int i;
+
+    *err = CERT_E_UNTRUSTEDROOT;
+    for (i = 0; i < (int)ARRAYSIZE(flags); i++)
+    {
+        ZeroMemory(&pp, sizeof(pp));
+        pp.cbSize = sizeof(pp);
+        pp.dwFlags = flags[i];
+        ZeroMemory(&ps, sizeof(ps));
+        ps.cbSize = sizeof(ps);
+        if (CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_MICROSOFT_ROOT, chain, &pp, &ps) && ps.dwError == 0)
+            return TRUE;
+        *err = ps.dwError ? ps.dwError : (DWORD)CERT_E_UNTRUSTEDROOT;
+    }
+    return FALSE;
+}
+
+/* SHA-1 of the root's public key, as text, for the log */
+static void RootKeyText(PCCERT_CONTEXT root, WCHAR out[41])
+{
+    BYTE h[20];
+    DWORD n = sizeof(h), i;
+
+    out[0] = L'\0';
+    if (!CryptHashPublicKeyInfo(0, CALG_SHA1, 0, X509_ASN_ENCODING, &root->pCertInfo->SubjectPublicKeyInfo, h, &n)) return;
+    for (i = 0; i < n; i++) StringCchPrintfW(out + 2 * i, 3, L"%02x", h[i]);
+}
+
+/* The file is accepted only when ALL of this holds:
+ *  1. WinVerifyTrust accepts the signature and the signed subject is the digest of a PE image (the signed data type says
+ *     so): a signature over some other kind of subject says nothing about this file;
+ *  2. a certificate chain built from the signer certificate with this MACHINE's chain engine (the Root store of the
+ *     machine; never the current user's store, which a user can change) ends in a trusted root, has the code-signing
+ *     usage and passes the base chain policy (no untrusted root, no bad signature, not expired);
+ *  3. that chain ends in one of Microsoft's roots (the Microsoft root policy of crypt32);
+ *  4. the signer certificate's display name is `signer`.
+ * A name on a chain that does not verify counts for nothing. Revocation is not looked up (no network call). */
+static BOOL SignatureOk(LPCWSTR path, LPCWSTR signer, FILE *log)
+{
+    static const char usage[] = szOID_PKIX_KP_CODE_SIGNING;
+    LPSTR usages[1];
+    WINTRUST_FILE_INFO fi;
+    WINTRUST_DATA wd;
+    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    LONG rc;
+    CRYPT_PROVIDER_DATA *pd;
+    CRYPT_PROVIDER_SGNR *sg;
+    CRYPT_PROVIDER_CERT *pc;
+    PCCERT_CONTEXT leaf = NULL, root;
+    HCERTSTORE extra = NULL;
+    PCCERT_CHAIN_CONTEXT chain = NULL;
+    CERT_CHAIN_PARA cp;
+    CERT_CHAIN_POLICY_PARA pp;
+    CERT_CHAIN_POLICY_STATUS ps;
+    CERT_SIMPLE_CHAIN *top;
+    WCHAR name[256], rootKey[41];
+    DWORD i, perr;
+    BOOL ok = FALSE, opened = FALSE;
+
+    ZeroMemory(&fi, sizeof(fi));
+    fi.cbStruct = sizeof(fi);
+    fi.pcwszFilePath = path;
+    ZeroMemory(&wd, sizeof(wd));
+    wd.cbStruct = sizeof(wd);
+    wd.dwUIChoice = WTD_UI_NONE;
+    wd.fdwRevocationChecks = WTD_REVOKE_NONE;
+    wd.dwUnionChoice = WTD_CHOICE_FILE;
+    wd.pFile = &fi;
+    wd.dwStateAction = WTD_STATEACTION_VERIFY;
+    wd.dwProvFlags = WTD_REVOCATION_CHECK_NONE;
+    rc = WinVerifyTrust(INVALID_HANDLE_VALUE, &action, &wd);
+    opened = TRUE;
+    if (rc != ERROR_SUCCESS)
+    {
+        LOGF(log, L"  signature check of %s: WinVerifyTrust returned 0x%08lx\n", path, (DWORD)rc);
+        goto done;
+    }
+    pd = WTHelperProvDataFromStateData(wd.hWVTStateData);
+    /* what was signed must be the digest of a PE image */
+    if (!pd || !pd->pPDSip || !pd->pPDSip->psIndirectData || ((ULONG_PTR)pd->pPDSip->psIndirectData->Data.pszObjId >> 16) == 0 ||
+        strcmp(pd->pPDSip->psIndirectData->Data.pszObjId, SPC_PE_IMAGE_DATA_OBJID))
+    {
+        LOGF(log, L"  signature check of %s: the signed subject is not the digest of a PE image\n", path);
+        goto done;
+    }
+    sg = WTHelperGetProvSignerFromChain(pd, 0, FALSE, 0);
+    pc = sg ? WTHelperGetProvCertFromChain(sg, 0) : NULL;
+    if (!pc || !pc->pCert || !sg->csCertChain)
+    {
+        LOGF(log, L"  signature check of %s: no signer certificate\n", path);
+        goto done;
+    }
+    leaf = pc->pCert;
+    extra = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+    if (!extra) goto done;
+    for (i = 1; i < sg->csCertChain; i++)
+    {
+        pc = WTHelperGetProvCertFromChain(sg, i);
+        if (pc && pc->pCert) CertAddCertificateContextToStore(extra, pc->pCert, CERT_STORE_ADD_USE_EXISTING, NULL);
+    }
+    usages[0] = (LPSTR)usage;
+    ZeroMemory(&cp, sizeof(cp));
+    cp.cbSize = sizeof(cp);
+    cp.RequestedUsage.dwType = USAGE_MATCH_TYPE_AND;
+    cp.RequestedUsage.Usage.cUsageIdentifier = 1;
+    cp.RequestedUsage.Usage.rgpszUsageIdentifier = usages;
+    /* the machine's engine: its roots are the Root store of the machine, which only an administrator can change */
+    if (!CertGetCertificateChain(HCCE_LOCAL_MACHINE, leaf, NULL, extra, &cp, 0, NULL, &chain) || !chain)
+    {
+        LOGF(log, L"  signature check of %s: no certificate chain (error %lu)\n", path, GetLastError());
+        goto done;
+    }
+    if (chain->TrustStatus.dwErrorStatus != CERT_TRUST_NO_ERROR)
+    {
+        LOGF(log, L"  signature check of %s: chain status 0x%08lx\n", path, chain->TrustStatus.dwErrorStatus);
+        goto done;
+    }
+    ZeroMemory(&pp, sizeof(pp));
+    pp.cbSize = sizeof(pp);
+    ZeroMemory(&ps, sizeof(ps));
+    ps.cbSize = sizeof(ps);
+    if (!CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_BASE, chain, &pp, &ps) || ps.dwError != 0)
+    {
+        LOGF(log, L"  signature check of %s: chain policy error 0x%08lx\n", path, ps.dwError);
+        goto done;
+    }
+    top = chain->cChain ? chain->rgpChain[chain->cChain - 1] : NULL;
+    root = top && top->cElement ? top->rgpElement[top->cElement - 1]->pCertContext : NULL;
+    if (!root)
+    {
+        LOGF(log, L"  signature check of %s: the chain has no root\n", path);
+        goto done;
+    }
+    RootKeyText(root, rootKey);
+    if (!ChainEndsInMicrosoftRoot(chain, &perr))
+    {
+        LOGF(log, L"  signature check of %s: the chain ends in a root that is not a Microsoft root (root key %s, error 0x%08lx)\n",
+             path, rootKey, perr);
+        goto done;
+    }
+    if (!CertGetNameStringW(leaf, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, NULL, name, ARRAYSIZE(name)) || wcscmp(name, signer))
+    {
+        LOGF(log, L"  signature check of %s: signed by '%s', not '%s'\n", path, name, signer);
+        goto done;
+    }
+    ok = TRUE;
+    LOGF(log, L"  signature of %s verified (signer '%s', chain to a trusted Microsoft root, root key %s)\n", path, name, rootKey);
+done:
+    if (chain) CertFreeCertificateChain(chain);
+    if (extra) CertCloseStore(extra, 0);
+    if (opened)
+    {
+        wd.dwStateAction = WTD_STATEACTION_CLOSE;
+        WinVerifyTrust(INVALID_HANDLE_VALUE, &action, &wd);
+    }
+    return ok;
+}
+
+/* the file matches every hash the component declares (SignedBy= without a hash: its signature) */
+static BOOL FileMatches(LPCWSTR path, const FM_COMPONENT *c, WCHAR got256[65], WCHAR got1[41], FILE *log)
 {
     BOOL w256 = c->Sha256[0] != 0, w1 = c->Sha1[0] != 0;
     got256[0] = got1[0] = L'\0';
+    if (!w256 && !w1) return c->SignedBy[0] && SignatureOk(path, c->SignedBy, log);
     if (!FileHashes(path, w256, w1, got256, got1)) return FALSE;
     return (!w256 || !_wcsicmp(got256, c->Sha256)) && (!w1 || !_wcsicmp(got1, c->Sha1));
 }
@@ -445,9 +705,160 @@ static BOOL MakeDir(LPCWSTR dir)
     return CreateDirectoryW(dir, NULL) || GetLastError() == ERROR_ALREADY_EXISTS;
 }
 
+/* Whether SID is SYSTEM, the Administrators group, or the owner of this process's token (featmgr changes the system only
+ * for an administrator, so a folder that this very administrator made is that administrator's own) */
+static BOOL SidIsSystemOrAdmins(PSID sid)
+{
+    BYTE buf[SECURITY_MAX_SID_SIZE];
+    DWORD cb = sizeof(buf);
+    HANDLE tok;
+    BOOL ret = FALSE;
+
+    if (!sid) return FALSE;
+    if (CreateWellKnownSid(WinLocalSystemSid, NULL, buf, &cb) && EqualSid(sid, buf)) return TRUE;
+    cb = sizeof(buf);
+    if (CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, buf, &cb) && EqualSid(sid, buf)) return TRUE;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok))
+    {
+        BYTE ob[sizeof(TOKEN_OWNER) + SECURITY_MAX_SID_SIZE];
+        if (GetTokenInformation(tok, TokenOwner, ob, sizeof(ob), &cb) && EqualSid(sid, ((TOKEN_OWNER *)ob)->Owner))
+            ret = TRUE;
+        CloseHandle(tok);
+    }
+    return ret;
+}
+
+/* The folder a downloaded installer waits in between its check and its start. Only SYSTEM and Administrators can create,
+ * change, replace or delete anything in it: the DACL is explicit, protected from inheritance, and set on every use. A
+ * folder that exists already is used only when it is a plain directory (no reparse point) owned by SYSTEM or
+ * Administrators; anyone else may have left something in it or kept a handle to it. A file that was checked in here
+ * cannot be replaced before it is started by anything that is not already an administrator. */
+static BOOL MakeSecureDir(LPCWSTR dir)
+{
+    static const WCHAR sddl[] = L"D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+    SECURITY_ATTRIBUTES sa;
+    PSECURITY_DESCRIPTOR sd = NULL, osd = NULL;
+    PSID owner = NULL;
+    PACL dacl = NULL;
+    BOOL dflt, present, ok = FALSE;
+    DWORD at;
+
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL)) return FALSE;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+    if (!CreateDirectoryW(dir, &sa))
+    {
+        if (GetLastError() != ERROR_ALREADY_EXISTS) goto done;
+        at = GetFileAttributesW(dir);
+        if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY) || (at & FILE_ATTRIBUTE_REPARSE_POINT)) goto done;
+        if (GetNamedSecurityInfoW((LPWSTR)dir, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, NULL, NULL, NULL, &osd) != ERROR_SUCCESS ||
+            !SidIsSystemOrAdmins(owner))
+            goto done;
+        if (!GetSecurityDescriptorDacl(sd, &present, &dacl, &dflt) || !present ||
+            SetNamedSecurityInfoW((LPWSTR)dir, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                  NULL, NULL, dacl, NULL) != ERROR_SUCCESS)
+            goto done;
+    }
+    ok = TRUE;
+done:
+    if (osd) LocalFree(osd);
+    LocalFree(sd);
+    return ok;
+}
+
+/* Opens URL and follows its redirects by hand, because wininet follows an https address on to an http one without a word:
+ * here every address the server sends the download on to must be https, and a chain longer than FM_MAX_HOPS is refused.
+ * Nothing of a body is read. The address the last request went to is returned in FINAL. */
+#define FM_MAX_HOPS 6
+static HINTERNET OpenHttpsOnly(HINTERNET hNet, LPCWSTR url, DWORD flags, DWORD *status, LPWSTR final, DWORD cchFinal, FILE *log)
+{
+    WCHAR cur[1024], loc[1024], next[1024];
+    URL_COMPONENTSW uc;
+    HINTERNET h;
+    DWORD hop, cb, n;
+
+    StringCchCopyW(cur, ARRAYSIZE(cur), url);
+    for (hop = 0; ; hop++)
+    {
+        *status = 0;
+        h = InternetOpenUrlW(hNet, cur, NULL, 0, flags | INTERNET_FLAG_NO_AUTO_REDIRECT, 0);
+        if (!h) return NULL;
+        StringCchCopyW(final, cchFinal, cur);
+        cb = sizeof(*status);
+        if (!HttpQueryInfoW(h, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, status, &cb, NULL))
+            return h;                                    /* the caller reports it */
+        if (*status != 301 && *status != 302 && *status != 303 && *status != 307 && *status != 308)
+            return h;
+        cb = sizeof(loc);
+        loc[0] = L'\0';
+        if (!HttpQueryInfoW(h, HTTP_QUERY_LOCATION, loc, &cb, NULL) || !loc[0])
+        {
+            InternetCloseHandle(h);
+            LOGF(log, L"  %s answered %lu without a new address\n", cur, *status);
+            SetLastError(ERROR_INTERNET_INVALID_URL);
+            return NULL;
+        }
+        InternetCloseHandle(h);
+        n = ARRAYSIZE(next);
+        if (!InternetCombineUrlW(cur, loc, next, &n, ICU_ENCODE_SPACES_ONLY))
+        {
+            LOGF(log, L"  cannot read the address %s that %s sent the download on to\n", loc, cur);
+            SetLastError(ERROR_INTERNET_INVALID_URL);
+            return NULL;
+        }
+        ZeroMemory(&uc, sizeof(uc));
+        uc.dwStructSize = sizeof(uc);
+        uc.dwSchemeLength = (DWORD)-1;
+        if (!InternetCrackUrlW(next, 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS)
+        {
+            LOGF(log, L"  %s sent the download on to %s: not an https address, stopped\n", cur, next);
+            SetLastError(ERROR_INTERNET_REDIRECT_SCHEME_CHANGE);
+            return NULL;
+        }
+        if (hop + 1 >= FM_MAX_HOPS)
+        {
+            LOGF(log, L"  more than %d redirects, stopped\n", FM_MAX_HOPS);
+            SetLastError(ERROR_INTERNET_REDIRECT_SCHEME_CHANGE);
+            return NULL;
+        }
+        StringCchCopyW(cur, ARRAYSIZE(cur), next);
+    }
+}
+
+/* The address a download ended at, after redirects: https, a host of c->Hosts (exact, ';' separated), the documented file name. */
+static BOOL FinalAddressOk(LPCWSTR url, const FM_COMPONENT *c, FILE *log)
+{
+    WCHAR host[256], path[768], list[192], *tok, *ctx = NULL, *base;
+    URL_COMPONENTSW uc;
+    BOOL hostOk = FALSE;
+
+    ZeroMemory(&uc, sizeof(uc));
+    uc.dwStructSize = sizeof(uc);
+    uc.lpszHostName = host; uc.dwHostNameLength = ARRAYSIZE(host);
+    uc.lpszUrlPath = path; uc.dwUrlPathLength = ARRAYSIZE(path);
+    if (!InternetCrackUrlW(url, 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS)
+    {
+        LOGF(log, L"  the download ended at %s: not an https address\n", url);
+        return FALSE;
+    }
+    StringCchCopyW(list, ARRAYSIZE(list), c->Hosts);
+    for (tok = wcstok_s(list, L";", &ctx); tok; tok = wcstok_s(NULL, L";", &ctx))
+        if (!_wcsicmp(tok, host)) hostOk = TRUE;
+    base = wcsrchr(path, L'/');
+    base = base ? base + 1 : path;
+    if (!hostOk || _wcsicmp(base, c->FinalName))
+    {
+        LOGF(log, L"  the download ended at %s: host or file name is not the expected one (%s, %s)\n", url, c->Hosts, c->FinalName);
+        return FALSE;
+    }
+    LOGF(log, L"  the download ended at %s\n", url);
+    return TRUE;
+}
+
 HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
 {
-    WCHAR root[MAX_PATH], dir[MAX_PATH], part[MAX_PATH + 8], want[72], got[72], want1[48], got1[48];
+    WCHAR root[MAX_PATH], dir[MAX_PATH], part[MAX_PATH + 8], want[72], got[72], want1[48], got1[48], finalUrl[1024];
     HINTERNET hNet = NULL, hUrl = NULL;
     HANDLE out = INVALID_HANDLE_VALUE;
     SHA256_CTX_ sha;
@@ -455,7 +866,7 @@ HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
     DWORD attempt, status = 0, cb, nread, nwritten, lastTick = 0, err = 0, stalls = 0;
     ULONGLONG total = 0, done = 0;
     HRESULT hr = E_FAIL;
-    BOOL shaOn = FALSE, has256, has1;
+    BOOL shaOn = FALSE, has256, has1, signedOnly;
 
     if (!c->Url[0] || (_wcsnicmp(c->Url, L"https://", 8) && !(c->AllowHttp && !_wcsnicmp(c->Url, L"http://", 7))))
     {
@@ -465,7 +876,13 @@ HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
     /* no checksum, no download: a verified download is the rule for every component */
     has256 = HexValid(c->Sha256, 64);
     has1 = HexValid(c->Sha1, 40);
-    if ((c->Sha256[0] && !has256) || (c->Sha1[0] && !has1) || (!has256 && !has1))
+    signedOnly = !has256 && !has1 && c->SignedBy[0];
+    if (signedOnly && (!c->Hosts[0] || !c->FinalName[0] || !c->MaxSize))
+    {
+        FmSetLastMessage(L"The catalog entry for '%s' has no checksum and does not name the hosts, file name and size limit that its signature check needs, so it is not downloaded.", c->Name);
+        return E_INVALIDARG;
+    }
+    if ((c->Sha256[0] && !has256) || (c->Sha1[0] && !has1) || (!has256 && !has1 && !signedOnly))
     {
         FmSetLastMessage(L"The catalog has no valid SHA-256 (or SHA-1) checksum for '%s', so it is not downloaded.", c->Name);
         return E_INVALIDARG;
@@ -481,9 +898,9 @@ HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
     CharLowerW(want1);
     if (!FmGetRootDir(root, MAX_PATH)) return E_FAIL;
     StringCchPrintfW(dir, ARRAYSIZE(dir), L"%s\\Downloads", root);
-    if (!MakeDir(root) || !MakeDir(dir))
+    if (!MakeDir(root) || !MakeSecureDir(dir))
     {
-        FmSetLastMessage(L"Cannot create %s (error %lu).", dir, GetLastError());
+        FmSetLastMessage(L"Cannot create %s as a folder that only administrators can change (error %lu). If the folder exists, it must belong to SYSTEM or the Administrators group.", dir, GetLastError());
         return HRESULT_FROM_WIN32(GetLastError());
     }
     StringCchPrintfW(path, cch, L"%s\\%s", dir, c->FileName);
@@ -494,7 +911,7 @@ HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
     if (c->LocalFile[0] && GetFileAttributesW(c->LocalFile) != INVALID_FILE_ATTRIBUTES)
     {
         FmOpStep(L"Found %s on this system, checking it", c->LocalFile);
-        if (FileMatches(c->LocalFile, c, got, got1))
+        if (FileMatches(c->LocalFile, c, got, got1, log))
         {
             LOGF(log, L"  using the local copy %s (hash verified, no download)\n", c->LocalFile);
             return StringCchCopyW(path, cch, c->LocalFile);
@@ -510,7 +927,7 @@ HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
     if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
     {
         FmOpStep(L"Found a downloaded copy of %s, checking it", c->Name);
-        if (FileMatches(path, c, got, got1))
+        if (FileMatches(path, c, got, got1, log))
         {
             LOGF(log, L"  using the verified copy %s\n", path);
             return S_OK;
@@ -547,7 +964,8 @@ HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
     {
         DWORD w;
         err = 0; status = 0;
-        hUrl = InternetOpenUrlW(hNet, c->Url, NULL, 0, DL_FLAGS, 0);
+        hUrl = signedOnly ? OpenHttpsOnly(hNet, c->Url, DL_FLAGS, &status, finalUrl, ARRAYSIZE(finalUrl), log)
+                          : InternetOpenUrlW(hNet, c->Url, NULL, 0, DL_FLAGS, 0);
         if (hUrl)
         {
             cb = sizeof(status);
@@ -565,9 +983,14 @@ HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
             goto fail;
         }
         if (hUrl) { InternetCloseHandle(hUrl); hUrl = NULL; }
-        if (attempt >= DL_ATTEMPTS || (status && !TransientStatus(status)))
+        if (attempt >= DL_ATTEMPTS || (status && !TransientStatus(status)) || err == ERROR_INTERNET_REDIRECT_SCHEME_CHANGE ||
+            err == ERROR_INTERNET_INVALID_URL)
         {
-            if (status)
+            if (err == ERROR_INTERNET_REDIRECT_SCHEME_CHANGE)
+                FmSetLastMessage(L"The download of %s was sent on to an address that is not https, or through too many addresses, so it was stopped and nothing was installed.", c->Name);
+            else if (err == ERROR_INTERNET_INVALID_URL)
+                FmSetLastMessage(L"The server sent the download of %s on to an address that cannot be used, so it was stopped and nothing was installed.", c->Name);
+            else if (status)
                 FmSetLastMessage(L"The server answered HTTP %lu for %s. Check the network connection and try again.", status, c->Url);
             else
                 FmSetLastMessage(L"Cannot reach %s (error %lu). Check the network connection and try again.", c->Url, err);
@@ -576,6 +999,12 @@ HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
         }
         FmOpStep(L"The server did not answer (attempt %lu of %lu), trying again", attempt, (DWORD)DL_ATTEMPTS);
         for (w = 0; w < attempt * 3000 && !FmOpCancelled(); w += 100) Sleep(100);
+    }
+    if (signedOnly && !FinalAddressOk(finalUrl, c, log))
+    {
+        FmSetLastMessage(L"The download of %s did not end at the expected Microsoft address, so it was stopped and nothing was installed.", c->Name);
+        hr = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+        goto fail;
     }
     cb = sizeof(status);
     {
@@ -683,6 +1112,13 @@ HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
         hr = HRESULT_FROM_WIN32(ERROR_INTERNET_CONNECTION_RESET);
         goto fail;
     }
+    if (signedOnly && !SignatureOk(part, c->SignedBy, log))
+    {
+        FmSetLastMessage(L"The file downloaded for %s is not signed by %s with a certificate chain that this system trusts, so it was deleted and "
+                         L"nothing was installed. (The reason is in the log.)", c->Name, c->SignedBy);
+        hr = HRESULT_FROM_WIN32(TRUST_E_SUBJECT_NOT_TRUSTED);
+        goto fail;
+    }
     if ((has256 && _wcsicmp(got, want)) || (has1 && _wcsicmp(got1, want1)))
     {
         LOGF(log, L"  ERROR: checksum mismatch for %s: expected %s %s, got %s\n", c->Url, has256 ? L"SHA-256" : L"SHA-1",
@@ -702,7 +1138,10 @@ HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
         hr = HRESULT_FROM_WIN32(err);
         goto fail;
     }
-    LOGF(log, L"  downloaded and verified %s (%I64u bytes, %s %s)\n", path, done, has256 ? L"sha256" : L"sha1", has256 ? got : got1);
+    if (signedOnly)
+        LOGF(log, L"  downloaded and verified %s (%I64u bytes, signed by %s)\n", path, done, c->SignedBy);
+    else
+        LOGF(log, L"  downloaded and verified %s (%I64u bytes, %s %s)\n", path, done, has256 ? L"sha256" : L"sha1", has256 ? got : got1);
     return S_OK;
 
 fail:

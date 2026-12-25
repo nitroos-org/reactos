@@ -470,6 +470,7 @@ static BOOL NoticesAccepted(const FM_JOB *jobs, int n)
         StringCchPrintfW(msg, ARRAYSIZE(msg), L"%s\n\nTurn on '%s'?", f.Notice, f.Name);
         if (MessageBoxW(g_hwnd, msg, f.Name, MB_OKCANCEL | MB_ICONINFORMATION) != IDOK)
             return FALSE;
+        FmConfirmNotice(jobs[i].id);
     }
     return TRUE;
 }

@@ -534,7 +534,22 @@ int wmain(int argc, WCHAR **argv)
         {
             FM_FEATURE nf;
             if (FmFindFeature(rid, &nf) && nf.State != FM_STATE_ENABLED && nf.Notice[0])
+            {
+                BOOL accepted = FALSE;
                 Out(L"NOTICE (%s):\n%s\n\n", nf.Name, nf.Notice);
+                for (a = 3; a < argc; a++)
+                    if (!_wcsicmp(argv[a], L"/accept-notice")) accepted = TRUE;
+                if (nf.NoticeConfirm && !accepted)
+                {
+                    Out(L"Nothing was installed: '%s' needs your confirmation of the notice above. Run the command again with /accept-notice to continue.\n", nf.Name);
+                    return 3;
+                }
+            }
+        }
+        {
+            FM_FEATURE cf;
+            for (a = 3; a < argc; a++)
+                if (!_wcsicmp(argv[a], L"/accept-notice") && FmFindFeature(rid, &cf) && cf.NoticeConfirm) FmConfirmNotice(rid);
         }
         hr = FmEnable(rid, stdout);
         if (SUCCEEDED(hr)) PrintPathHint();
