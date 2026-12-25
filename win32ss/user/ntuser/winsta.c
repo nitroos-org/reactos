@@ -1506,6 +1506,22 @@ Quit:
     return Status;
 }
 
+/*
+ * Tells whether the token of the calling thread, if it has one, is below SecurityImpersonation: good for asking who
+ * somebody is, not for making or opening an object.
+ */
+static BOOLEAN
+IntIsIdentificationOnly(VOID)
+{
+    SECURITY_SUBJECT_CONTEXT SubjectContext;
+    BOOLEAN Result;
+
+    SeCaptureSubjectContext(&SubjectContext);
+    Result = SubjectContext.ClientToken && SubjectContext.ImpersonationLevel < SecurityImpersonation;
+    SeReleaseSubjectContext(&SubjectContext);
+    return Result;
+}
+
 HWINSTA
 APIENTRY
 NtUserCreateWindowStation(
@@ -1554,6 +1570,13 @@ NtUserCreateWindowStation(
             /* &&
             LocalObjectAttributes.RootDirectory == NULL */)
         {
+            /* The station may have to be made: refused here as the open of an existing one is */
+            if (IntIsIdentificationOnly())
+            {
+                Status = STATUS_BAD_IMPERSONATION_LEVEL;
+                _SEH2_LEAVE;
+            }
+
             /* No, build the new window station name */
             Status = BuildUserModeWindowStationName(ObjectAttributes,
                                                     &LocalObjectAttributes,
