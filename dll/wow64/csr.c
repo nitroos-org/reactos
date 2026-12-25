@@ -57,7 +57,7 @@ static const char *UserApiNames[] =
 {
     "UserpExitWindowsEx", "UserpEndTask", "UserpLogon", "UserpRegisterServicesProcess",
     "UserpActivateDebugger", "UserpGetThreadConsoleDesktop", "UserpDeviceEvent", "UserpRegisterLogonProcess",
-    "UserpCreateSystemThreads", "UserpRecordShutdownReason",
+    "UserpCreateSystemThreads", "UserpRecordShutdownReason", "UserpGetRefusedProcess",
 };
 C_ASSERT(RTL_NUMBER_OF(BaseApiNames) == BasepMaxApiNumber - BASESRV_FIRST_API_NUMBER);
 C_ASSERT(RTL_NUMBER_OF(ConsoleApiNames) == ConsolepMaxApiNumber - CONSRV_FIRST_API_NUMBER);

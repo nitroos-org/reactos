@@ -47,6 +47,7 @@ typedef struct tagLOGOFF_SHUTDOWN_DATA
     UINT Flags;
     PWLSESSION Session;
     BOOL UserLogoff; /* the user asked to log off (not the logoff that starts a shutdown) */
+    HANDLE StopThread;      /* An earlier logoff is still being stopped, or NULL */
 } LOGOFF_SHUTDOWN_DATA, *PLOGOFF_SHUTDOWN_DATA;
 
 static BOOL ExitReactOSInProgress = FALSE;
@@ -1013,6 +1014,53 @@ cleanup:
 }
 
 
+/* The thread that stops a logoff, until it is known to have ended. For the thread of the SAS window only */
+static HANDLE StopThread = NULL;
+
+static
+DWORD
+WINAPI
+StopAskingThread(
+    LPVOID Parameter)
+{
+    HANDLE EarlierThread = Parameter;
+
+    if (EarlierThread)
+    {
+        WaitForSingleObject(EarlierThread, INFINITE);
+        CloseHandle(EarlierThread);
+    }
+    if (!ExitWindowsEx(EWX_CALLER_WINLOGON | EWX_STOP_ASKING, 0))
+        ERR("Unable to stop the logoff, error %lu\n", GetLastError());
+    return 0;
+}
+
+/*
+ * Stops the asking of the programs, and those that refused learn that the session goes on. They can take
+ * their time to answer that: not in this thread, which has to see Ctrl+Alt+Del. The next logoff waits until
+ * it is done. With bAgain FALSE nothing happens while the last call is still at work.
+ */
+static
+VOID
+StopAsking(
+    _In_ BOOL bAgain)
+{
+    HANDLE EarlierThread;
+
+    if (StopThread && WaitForSingleObject(StopThread, 0) == WAIT_OBJECT_0)
+    {
+        CloseHandle(StopThread);
+        StopThread = NULL;
+    }
+    if (StopThread && !bAgain)
+        return;
+
+    EarlierThread = StopThread;
+    StopThread = CreateThread(NULL, 0, StopAskingThread, EarlierThread, 0, NULL);
+    if (!StopThread)
+        StopAskingThread(EarlierThread);
+}
+
 static
 DWORD
 WINAPI
@@ -1023,6 +1071,10 @@ LogoffShutdownThread(
     HANDLE UserToken = LSData->Session->UserToken;
     DWORD ret = TRUE;
     UINT uFlags;
+
+    /* Else it would stop this logoff */
+    if (LSData->StopThread)
+        WaitForSingleObject(LSData->StopThread, INFINITE);
 
     if (UserToken && !ImpersonateLoggedOnUser(UserToken))
     {
@@ -1136,8 +1188,8 @@ WaitForAskingThread(
         }
 
         /* Again and again: the thread may only be about to start asking */
-        if (bCtrlAltDel && !ExitWindowsEx(EWX_CALLER_WINLOGON | EWX_STOP_ASKING, 0))
-            ERR("Unable to stop the logoff, error %lu\n", GetLastError());
+        if (bCtrlAltDel)
+            StopAsking(FALSE);
 
         dwWait = MsgWaitForMultipleObjects(1, &hThread, FALSE, bCtrlAltDel ? 250 : INFINITE,
                                            QS_HOTKEY | QS_POSTMESSAGE);
@@ -1212,12 +1264,21 @@ RunLogoffShutdownThread(
 
     LSData->Session = Session;
     LSData->UserLogoff = bUserLogoff;
+    LSData->StopThread = NULL;
+    if (StopThread &&
+        !DuplicateHandle(GetCurrentProcess(), StopThread, GetCurrentProcess(), &LSData->StopThread, SYNCHRONIZE, FALSE, 0))
+    {
+        ERR("Unable to wait for the end of the last logoff, error %lu\n", GetLastError());
+        LSData->StopThread = NULL;
+    }
 
     /* Run the logoff/shutdown thread */
     hThread = CreateThread(psa, 0, LogoffShutdownThread, LSData, 0, NULL);
     if (!hThread)
     {
         ERR("Unable to create %s thread, error %lu\n", pDescName, GetLastError());
+        if (LSData->StopThread)
+            CloseHandle(LSData->StopThread);
         HeapFree(GetProcessHeap(), 0, LSData);
         return STATUS_UNSUCCESSFUL;
     }
@@ -1225,6 +1286,8 @@ RunLogoffShutdownThread(
         WaitForAskingThread(Session, hThread);
     else
         WaitForSingleObject(hThread, INFINITE);
+    if (LSData->StopThread)
+        CloseHandle(LSData->StopThread);
     HeapFree(GetProcessHeap(), 0, LSData);
     if (!GetExitCodeThread(hThread, &dwExitCode))
     {
@@ -1579,6 +1642,8 @@ HandleLogoff(
     if (!NT_SUCCESS(Status))
     {
         ERR("Failed to start the Logoff thread, Status 0x%08lx\n", Status);
+        /* The programs that refused learn now that the session goes on */
+        StopAsking(TRUE);
         DestroyLogoffSecurityAttributes(psa);
         return Status;
     }
