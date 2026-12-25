@@ -6,7 +6,8 @@
  *              into allow rules, Cancel keeps them, and so does the end of the session with the question open. The
  *              rules are named after the program's FileDescription, or else its file name without the extension in
  *              lower case; the description is the same text and the group is empty. Rules of a question that was
- *              still open when the service ended are deleted when it starts again.
+ *              still open when the service ended are deleted when it starts again. Five programs that listen one
+ *              after the other are all asked at the same time, each with its own block rules.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The tests start copies of this program that listen on all interfaces, so the machine asks about each. Every rule
@@ -596,6 +597,66 @@ done:
     Clean(Policy, Copy, What);
 }
 
+#define MANY 5          /* programs that listen one after the other */
+#define MANY_GAP_MS 2000
+
+/*
+ * Five programs start to listen 2 s apart and nobody answers: 10 s after the last start each has its own question on
+ * screen, all five at the same time, and each has its two block rules. Cancel on one leaves its block rules
+ */
+static void
+RunManyPrograms(INetFwPolicy2 *Policy, PCWSTR Folder, LONG Current)
+{
+    WCHAR Copy[MANY][MAX_PATH], Tag[16];
+    PROCESS_INFORMATION pi[MANY];
+    ALERT Alert;
+    RULES Rules;
+    DWORD Start, ExitCode;
+    int i, Made = 0, Asked = 0;
+
+    ZeroMemory(pi, sizeof(pi));
+    for (Made = 0; Made < MANY; Made++)
+    {
+        wsprintfW(Tag, L"many%d", Made + 1);
+        if (!MakeCopy(Folder, Tag, Copy[Made]))
+            goto done;
+    }
+    Start = GetTickCount();
+    for (i = 0; i < MANY; i++)
+    {
+        while (GetTickCount() - Start < (DWORD)i * MANY_GAP_MS)
+            Pump(50);
+        CHECK(StartListener(Copy[i], Folder, FIRST_PORT + 10 + i, "many", &pi[i]), "many: no listener %d\n", i + 1);
+    }
+    while (GetTickCount() - Start < (MANY - 1) * MANY_GAP_MS + 10000)
+        Pump(50);
+
+    for (i = 0; i < MANY; i++)
+    {
+        FindAlert(Copy[i], &Alert);
+        ok(Alert.Count == 1, "many: %d questions about program %d, 10 s after the last start\n", Alert.Count, i + 1);
+        if (Alert.Count)
+            Asked++;
+        ReadRules(Policy, Copy[i], &Rules, FALSE);
+        ok(AreBlockRules(&Rules, Current), "many: program %d, rules %d (block %d, tcp %d, udp %d, profiles 0x%lx)\n",
+           i + 1, Rules.Total, Rules.Block, Rules.Tcp, Rules.Udp, Rules.Profiles);
+    }
+    ok(Asked == MANY, "many: %d of %d programs asked at the same time\n", Asked, MANY);
+
+    /* Cancel on the first: its own block rules */
+    FindAlert(Copy[0], &Alert);
+    CHECK(Alert.Window, "many: no question to cancel\n");
+    ok(Answer(&Alert, FALSE, &ExitCode) && ExitCode == FWALERT_BLOCK, "many: Cancel gave 0x%lx\n", ExitCode);
+    ok(WaitRules(Policy, Copy[0], 0, 2, 3000, &Rules) && AreBlockRules(&Rules, Current),
+       "many, after Cancel: rules %d (allow %d, block %d)\n", Rules.Total, Rules.Allow, Rules.Block);
+
+done:
+    for (i = 0; i < MANY; i++)
+        StopListener(&pi[i]);
+    for (i = Made; i-- > 0; )
+        Clean(Policy, Copy[i], "many");
+}
+
 static int
 Listen(int Port)
 {
@@ -917,4 +978,16 @@ done:
         RegDeleteValueW(Open, Kept);
         RegCloseKey(Open);
     }
+}
+
+START_TEST(fwmanyquestions)
+{
+    INetFwPolicy2 *Policy;
+    WCHAR Folder[MAX_PATH] = L"";
+    LONG Current;
+
+    CoInitialize(NULL);
+    if (Prepare(&Policy, &Current, Folder))
+        RunManyPrograms(Policy, Folder, Current);
+    Finish(Policy, Folder);
 }
