@@ -181,17 +181,25 @@ static BOOL SOFTPUB_IsCabinetSubject(const GUID *subject)
     return IsEqualGUID(subject, &cabinet);
 }
 
-/* Whether the encoded message ends before the buffer does */
-static BOOL SOFTPUB_IsPaddedMessage(const BYTE *msg, DWORD size)
+/* Whether the buffer holds the encoded message and nothing else but the padding of the signing tools: zero bytes up to the
+ * next multiple of 8. A length that cannot be read is left to the decoder. */
+static BOOL SOFTPUB_IsWellPaddedMessage(const BYTE *msg, DWORD size)
 {
-    DWORD count, len = 0, i;
+    DWORD count = 0, len, i;
 
-    if (size < 2) return FALSE;
-    if (msg[1] < 0x80) return msg[1] + 2 < size;
-    count = msg[1] & 0x7f;
-    if (!count || count > sizeof(len) || size - 2 < count) return FALSE;
-    for (i = 0; i < count; i++) len = len << 8 | msg[2 + i];
-    return len < size - 2 - count;
+    if (size < 2) return TRUE;
+    len = msg[1];
+    if (len >= 0x80)
+    {
+        count = len & 0x7f;
+        if (!count || count > sizeof(len) || size - 2 < count) return TRUE;
+        for (i = 0, len = 0; i < count; i++) len = len << 8 | msg[2 + i];
+    }
+    if (len >= size - 2 - count) return TRUE;
+    len += 2 + count;
+    if (size % 8 || size - len >= 8) return FALSE;
+    while (len < size) if (msg[len++]) return FALSE;
+    return TRUE;
 }
 
 /* Gets the signed message from the SIP.  The subject is a file, or, with a blob, a
@@ -243,9 +251,8 @@ static DWORD SOFTPUB_GetMessage(CRYPT_PROVIDER_DATA *data, HANDLE file,
         ret = data->pPDSip->pSip->pfGet(data->pPDSip->psSipSubjectInfo,
          &data->dwEncoding, 0, &size, buf);
     }
-    /* Signing tools pad the signature of a cabinet to a multiple of 8 bytes. With any other bytes behind the message
-     * Windows 10 finds no signature */
-    if (ret && size % 8 && SOFTPUB_IsCabinetSubject(&data->pPDSip->gSubject) && SOFTPUB_IsPaddedMessage(buf, size))
+    /* With any other bytes than the padding behind the message of a cabinet Windows 10 finds no signature */
+    if (ret && SOFTPUB_IsCabinetSubject(&data->pPDSip->gSubject) && !SOFTPUB_IsWellPaddedMessage(buf, size))
     {
         SetLastError(TRUST_E_NOSIGNATURE);
         ret = FALSE;
