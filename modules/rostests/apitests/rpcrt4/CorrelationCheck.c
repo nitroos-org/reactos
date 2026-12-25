@@ -114,7 +114,9 @@ RPC_STATUS CorrRawCall(RPC_BINDING_HANDLE Binding, ULONG ProcNum, const CORR_REQ
 
     if (Status == RPC_S_OK && Msg.BufferLength >= sizeof(int))
         *Result = *(int *)Msg.Buffer;
-    I_RpcFreeBuffer(&Msg);
+    /* a call that failed has taken the message: on Windows a free after it ends the process */
+    if (Status == RPC_S_OK)
+        I_RpcFreeBuffer(&Msg);
     return Status;
 }
 
