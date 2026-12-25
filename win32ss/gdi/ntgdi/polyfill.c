@@ -635,7 +635,8 @@ IntFillPolygon(
     CONST PPOINT Points,
     int Count,
     RECTL DestRect,
-    POINTL *BrushOrigin)
+    POINTL *BrushOrigin,
+    ROP4 rop4)
 {
     FILL_EDGE_LIST *list = 0;
     FILL_EDGE *ActiveHead = 0;
@@ -730,7 +731,7 @@ IntFillPolygon(
                              NULL,
                              BrushObj,
                              BrushOrigin,
-                             ROP4_FROM_INDEX(R3_OPINDEX_PATCOPY));
+                             rop4);
             }
 
             pLeft = pRight->pNext;

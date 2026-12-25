@@ -285,5 +285,6 @@ IntEngFillPolygon(
 
     /* The bounds include the right and bottom edge points */
     DC_vRedirAddInclusive(dc, (PRECTL)&Rect, 1);
-    IntFillPolygon(dc, dc->dclevel.pSurface, BrushObj, pPoints, cPoints, Rect, &g_PointZero);
+    IntFillPolygon(dc, dc->dclevel.pSurface, BrushObj, pPoints, cPoints, Rect, &g_PointZero,
+                   ROP4_FROM_INDEX(R3_OPINDEX_PATCOPY));
 }

@@ -738,6 +738,10 @@ IntEngBitBlt(
 
     psurfTrg = CONTAINING_RECORD(psoTrg, SURFACE, SurfObj);
 
+    /* Without a mask all is foreground. EngBitBlt does the same, but a display driver may know only the plain operation. */
+    if (ROP4_USES_MASK(Rop4) && psoMask == NULL && (pbo == NULL || BRUSHOBJ_psoMask(pbo) == NULL))
+        Rop4 = (Rop4 & 0xFF) | ((Rop4 & 0xFF) << 8);
+
     bLeftToRight = prclTrg->left > prclTrg->right;
     bTopToBottom = prclTrg->top > prclTrg->bottom;
 

@@ -169,6 +169,7 @@ extern void func_SetPixel(void);
 extern void func_SetSysColors(void);
 extern void func_SetWindowExtEx(void);
 extern void func_SetWorldTransform(void);
+extern void func_ShapeFillRop2(void);
 extern void func_ShapeRobustness(void);
 extern void func_ShapesMetafileDC(void);
 extern void func_ShapeTransform(void);
@@ -354,6 +355,7 @@ const struct test winetest_testlist[] =
     { "SetSysColors", func_SetSysColors },
     { "SetWindowExtEx", func_SetWindowExtEx },
     { "SetWorldTransform", func_SetWorldTransform },
+    { "ShapeFillRop2", func_ShapeFillRop2 },
     { "ShapeRobustness", func_ShapeRobustness },
     { "ShapesMetafileDC", func_ShapesMetafileDC },
     { "ShapeTransform", func_ShapeTransform },
