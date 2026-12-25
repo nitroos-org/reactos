@@ -15,7 +15,8 @@
  * the machine has the interface too, and answers REGDB_E_IIDNOTREG for an interface that only the user or nobody
  * has. GetClassFile reads the user's extension in both. On another user's thread it reads the machine's in the
  * elevated half and the user's in a process whose token was not split; QueryPathOfRegTypeLib reads the machine's in
- * both. An anonymous thread gets E_FAIL from a split token and E_ACCESSDENIED from one that was not split.
+ * both. An anonymous thread gets E_FAIL from a split token; from one that was not split it gets E_ACCESSDENIED, and
+ * REGDB_E_IIDNOTREG for a stub.
  *
  * The marshaler's factory asks for the Interface key's ProxyStubClsid32 as well as its TypeLib.
  *
@@ -368,7 +369,7 @@ static void Check(const char *Who, IPSFactoryBuffer *Factory, ANSWER TypeLib, AN
     CheckStub(Who, Factory, "the machine's interface", &IID_ItfMach, MachineOnly);
     CheckStub(Who, Factory, "the interface of the machine's library", &IID_ItfMachineGood, MachineGood);
     CheckStub(Who, Factory, "nobody's interface", &IID_ItfNobody,
-              TypeLib != REFUSED ? REGDB_E_IIDNOTREG : (Both == NO_STUB ? NO_STUB : E_FAIL));
+              TypeLib != REFUSED ? REGDB_E_IIDNOTREG : Both);
 
     if (Extension != NOT_ASKED)
     {
@@ -411,11 +412,7 @@ static void TestLookupHandles(IPSFactoryBuffer *Factory)
     if (!Factory)
         return;
     OtherView = StubResult(Factory, &IID_ItfView);
-    /* Whether Windows looks into the other view is not measured */
-    if (is_reactos())
-        ok(OtherView == S_OK, "the interface of the other view: %lx\n", OtherView);
-    else
-        trace("the interface of the other view: %lx\n", OtherView);
+    ok(OtherView == S_OK, "the interface of the other view: %lx\n", OtherView);
     /* The first round fills whatever a process keeps once */
     for (Round = 0; Round < 2; Round++)
     {
@@ -567,11 +564,8 @@ START_TEST(PerUserTypeLib)
 
     if (ImpersonateAnonymousToken(GetCurrentThread()))
     {
-        /*
-         * Windows cannot open the file for this thread, so GetClassFile does not get to the extension. What a stub
-         * says is measured from a split token only.
-         */
-        HRESULT Stubs = (IsDefaultToken() && !is_reactos()) ? NO_STUB : E_FAIL;
+        /* Windows cannot open the file for this thread, so GetClassFile does not get to the extension */
+        HRESULT Stubs = IsDefaultToken() ? REGDB_E_IIDNOTREG : E_FAIL;
 
         Check("anonymous thread", Factory, REFUSED, NOT_ASKED, Stubs, Stubs, Stubs, Stubs);
         RevertToSelf();
