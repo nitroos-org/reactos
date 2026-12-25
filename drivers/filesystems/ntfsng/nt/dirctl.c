@@ -373,7 +373,7 @@ static BOOLEAN NgMatchExpression(const WCHAR *Expr, USHORT E, const WCHAR *Name,
 static ULONG NgFillEntry(FILE_INFORMATION_CLASS Class, PUCHAR Out, ULONG Room, PNG_DIRENT E,
                          const struct ngc_stat *St, ULONG Index, PCWSTR Short, ULONG ShortChars, ULONG Tag)
 {
-    ULONG Attributes = NgFileAttributes(NULL, St);
+    ULONG Attributes = NgDirEntryAttributes(St);
     LONGLONG Eof = St->is_dir ? 0 : St->size, Alloc = St->is_dir ? 0 : St->alloc;
     ULONG Need;
 

@@ -620,3 +620,4 @@ NTSTATUS NgSetInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 NTSTATUS NgQueryVolumeInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 NTSTATUS NgSetVolumeInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 ULONG NgFileAttributes(PNG_FCB Fcb, const struct ngc_stat *St);
+ULONG NgDirEntryAttributes(const struct ngc_stat *St);

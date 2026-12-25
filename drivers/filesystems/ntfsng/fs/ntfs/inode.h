@@ -179,6 +179,7 @@ struct ntfs_inode {
  * NI_HasEA			ntfs inode has EA attribute.
  * NI_RunlistDirty		runlist need to be updated.
  * NI_NgAhead			ntfsng allocated clusters beyond the data size ahead of growth (ngcore.c, in memory only).
+ * NI_NgHoled			ntfsng found a hole in the mapped runlist of this sparse stream (ngcore.c, in memory only).
  */
 enum {
 	NI_Dirty,
@@ -201,6 +202,7 @@ enum {
 	NI_HasEA,
 	NI_RunlistDirty,
 	NI_NgAhead,
+	NI_NgHoled,
 };
 
 /*
@@ -261,6 +263,7 @@ TAS_NINO_FNS(FileNameDirty)
 NINO_FNS(BeingDeleted)
 NINO_FNS(HasEA)
 NINO_FNS(NgAhead)
+NINO_FNS(NgHoled)
 NINO_FNS(RunlistDirty)
 
 /*

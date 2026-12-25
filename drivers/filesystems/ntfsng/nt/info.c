@@ -7,10 +7,11 @@
 
 #include "ntfsng.h"
 
-ULONG NgFileAttributes(PNG_FCB Fcb, const struct ngc_stat *St)
+static ULONG NgAttributes(const struct ngc_stat *St, BOOLEAN StreamSparse)
 {
     ULONG A = St->file_attributes & ~(FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_DIRECTORY);
-    UNREFERENCED_PARAMETER(Fcb);
+    if (StreamSparse && !St->is_dir)
+        A &= ~FILE_ATTRIBUTE_SPARSE_FILE;
     if (St->is_dir)
         A |= FILE_ATTRIBUTE_DIRECTORY;
     if (St->flags & NGC_ATTR_SPARSE)
@@ -18,6 +19,27 @@ ULONG NgFileAttributes(PNG_FCB Fcb, const struct ngc_stat *St)
     if (St->flags & NGC_ATTR_COMPRESSED)
         A |= FILE_ATTRIBUTE_COMPRESSED;
     return A ? A : FILE_ATTRIBUTE_NORMAL;
+}
+
+/*
+ * The attributes of the stream St describes: the file's, with the sparse attribute of that stream (measured on Windows:
+ * with only named.bin:s marked, $STANDARD_INFORMATION holds the sparse bit, named.bin:s answers 0x220 and named.bin 0x20).
+ * A directory keeps the file's.
+ */
+ULONG NgFileAttributes(PNG_FCB Fcb, const struct ngc_stat *St)
+{
+    UNREFERENCED_PARAMETER(Fcb);
+    return NgAttributes(St, TRUE);
+}
+
+/*
+ * The attributes of a directory entry: the file's ($STANDARD_INFORMATION, its sparse attribute too, which follows the
+ * marks of all its data streams), with the sparse attribute of its unnamed stream.  What Windows lists for a file with
+ * only a named stream marked is not measured.
+ */
+ULONG NgDirEntryAttributes(const struct ngc_stat *St)
+{
+    return NgAttributes(St, FALSE);
 }
 
 static VOID NgBasic(PNG_FCB Fcb, PFILE_BASIC_INFORMATION B)
@@ -348,6 +370,36 @@ NTSTATUS NgQueryInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             NEED(FILE_EA_INFORMATION);
             ((PFILE_EA_INFORMATION)Buffer)->EaSize = 0;
             break;
+        case FileCompressionInformation:
+        {
+            /*
+             * GetCompressedFileSize (measured on Windows, 4 KiB and 64 KiB clusters): a sparse or compressed stream gives
+             * its allocation or its size, whichever is less (a marked 100-byte file 100, a marked 2000-byte file with a
+             * 64 KiB unit 2000, five 64 KiB units in a 10 MiB file 327680), any other stream its size; the shifts are 0,
+             * for a compressed stream 16, 12 and the cluster shift (measured with 4 KiB clusters).  A directory: verify.
+             */
+            PFILE_COMPRESSION_INFORMATION C = Buffer;
+            NEED(FILE_COMPRESSION_INFORMATION);
+            if (Fcb->IsDirectory)
+                C->CompressedFileSize.QuadPart = 0;
+            else if (Fcb->Stat.flags & (NGC_ATTR_SPARSE | NGC_ATTR_COMPRESSED))
+                C->CompressedFileSize.QuadPart = min(Fcb->Stat.alloc, Fcb->Stat.size);
+            else
+                C->CompressedFileSize.QuadPart = Fcb->Stat.size;
+            if (Fcb->Stat.flags & NGC_ATTR_COMPRESSED)
+            {
+                ULONG Shift = 0;
+                while (Shift < 31 && (1UL << Shift) < Vcb->ClusterSize)
+                    Shift++;
+                C->CompressionFormat = COMPRESSION_FORMAT_LZNT1;
+                C->CompressionUnitShift = 16;
+                C->ChunkShift = 12;
+                C->ClusterShift = (UCHAR)Shift;
+            }
+            else
+                C->CompressionFormat = COMPRESSION_FORMAT_NONE;
+            break;
+        }
         case FilePositionInformation:
             NEED(FILE_POSITION_INFORMATION);
             ((PFILE_POSITION_INFORMATION)Buffer)->CurrentByteOffset = FileObject->CurrentByteOffset;
@@ -1911,9 +1963,10 @@ NTSTATUS NgQueryVolumeInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             if (Length < Fixed)
                 return STATUS_BUFFER_TOO_SMALL;
             /* What the driver implements of what Windows NTFS reports (0x03e706ff): no case-sensitive
-             * lookup, compression, sparse files, quotas, object IDs, EAs, encryption, transactions or
-             * USN journal.  Security descriptors are stored and enforced (NgQuerySecurity /
-             * NgSetSecurity).  Reparse points need an NTFS 3.x volume ($Extend\$Reparse). */
+             * lookup, compression, sparse files (a stream can be marked sparse, but no hole is made or
+             * given back), quotas, object IDs, EAs, encryption, transactions or USN journal.  Security
+             * descriptors are stored and enforced (NgQuerySecurity / NgSetSecurity).  Reparse points need
+             * an NTFS 3.x volume ($Extend\$Reparse). */
             A->FileSystemAttributes = FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK |
                                       FILE_PERSISTENT_ACLS |
                                       FILE_NAMED_STREAMS | FILE_SUPPORTS_HARD_LINKS |
