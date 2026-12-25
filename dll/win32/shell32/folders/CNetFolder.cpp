@@ -321,6 +321,9 @@ HRESULT WINAPI CNetFolder::EnumObjects(HWND hwndOwner, DWORD dwFlags, LPENUMIDLI
 HRESULT WINAPI CNetFolder::BindToObject(PCUIDLIST_RELATIVE pidl, LPBC pbcReserved, REFIID riid, LPVOID *ppvOut)
 {
 #ifdef HACKY_UNC_PATHS
+    if (!pidl || !_ILIsStringWInItem(pidl, (LPCWSTR)pidl->mkid.abID))
+        return E_INVALIDARG;
+
     /* Create the target folder info */
     PERSIST_FOLDER_TARGET_INFO pfti = {0};
     pfti.dwAttributes = -1;
@@ -512,6 +515,8 @@ HRESULT WINAPI CNetFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD dwFlags,
         return E_INVALIDARG;
 
 #ifdef HACKY_UNC_PATHS
+    if (!_ILIsStringWInItem(pidl, (LPCWSTR)pidl->mkid.abID))
+        return E_INVALIDARG;
     return SHSetStrRet(strRet, (LPCWSTR)pidl->mkid.abID);
 #endif
     return E_NOTIMPL;

@@ -90,6 +90,7 @@ list(APPEND SOURCE
     ShellExecuteDdeClassKey.cpp
     ShellExecuteDdeFirstTry.cpp
     ShellExecuteLongName.cpp
+    ShortItemID.cpp
     ShellExecuteRunAs.cpp
     #ShellExecuteW.cpp # Broke on Windows
     ShellAboutVersion.cpp

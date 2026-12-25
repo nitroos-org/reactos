@@ -664,7 +664,8 @@ BOOL HCR_GetFolderAttributes(LPCITEMIDLIST pidlFolder, LPDWORD pdwAttributes)
     }
     
     if (!_ILIsDesktop(pidlFolder)) {
-        if (FAILED(StringFromCLSID(_ILGetGUIDPointer(pidlFolder), &pwszCLSID))) return FALSE;
+        const IID *clsid = _ILGetGUIDPointer(pidlFolder);
+        if (!clsid || FAILED(StringFromCLSID(clsid, &pwszCLSID))) return FALSE;
         memcpy(&wszShellFolderKey[6], pwszCLSID, 38 * sizeof(WCHAR));
         CoTaskMemFree(pwszCLSID);
     }
