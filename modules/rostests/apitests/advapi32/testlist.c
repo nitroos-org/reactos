@@ -50,6 +50,7 @@ extern void func_CreateService(void);
 extern void func_CreateProcessAsUserToken(void);
 extern void func_CreateProcessAsUserRights(void);
 extern void func_CreateProcessAsUserTokenSd(void);
+extern void func_CreateProcessAsUserDefaultDacl(void);
 extern void func_CreateProcessWithLogon(void);
 extern void func_CreateProcessWithToken(void);
 extern void func_CreateEnvironmentBlockProfile(void);
@@ -342,6 +343,7 @@ const struct test winetest_testlist[] =
     { "CreateProcessAsUserToken", func_CreateProcessAsUserToken },
     { "CreateProcessAsUserRights", func_CreateProcessAsUserRights },
     { "CreateProcessAsUserTokenSd", func_CreateProcessAsUserTokenSd },
+    { "CreateProcessAsUserDefaultDacl", func_CreateProcessAsUserDefaultDacl },
     { "CreateProcessWithLogon", func_CreateProcessWithLogon },
     { "CreateProcessWithToken", func_CreateProcessWithToken },
     { "CreateEnvironmentBlockProfile", func_CreateEnvironmentBlockProfile },
