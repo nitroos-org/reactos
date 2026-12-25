@@ -14,6 +14,8 @@
 
 #include "winlogon.h"
 
+#include <subsys/csr/csr.h>
+
 #define WIN32_LEAN_AND_MEAN
 #include <aclapi.h>
 #include <mmsystem.h>
@@ -1172,32 +1174,6 @@ KillComProcesses(
 
 /**
  * @brief
- * Whether a process runs under the logon of the system itself.
- * A process whose token cannot be read does not: the token of a
- * system process can be, while a user may lock their own token.
- */
-static
-BOOL
-IsSystemLogonProcess(
-    _In_ HANDLE ProcessHandle)
-{
-    static const LUID SystemLuid = SYSTEM_LUID;
-    TOKEN_STATISTICS Statistics;
-    HANDLE TokenHandle;
-    DWORD Length;
-    BOOL Success;
-
-    if (!OpenProcessToken(ProcessHandle, TOKEN_QUERY, &TokenHandle))
-        return FALSE;
-
-    Success = GetTokenInformation(TokenHandle, TokenStatistics, &Statistics, sizeof(Statistics), &Length);
-    CloseHandle(TokenHandle);
-
-    return Success && RtlEqualLuid(&Statistics.AuthenticationId, &SystemLuid);
-}
-
-/**
- * @brief
  * Whether the machine stops when this process is ended, as csrss and winlogon are.
  * A process that cannot be asked counts as one.
  */
@@ -1249,8 +1225,9 @@ QueryProcessList(VOID)
  * @brief
  * Ends what is left of the session's programs once the logoff was carried out: programs that csrss
  * does not know, whose logon it could not read, or that were started meanwhile, whatever account they
- * run under. What stays is this process, processes that the machine cannot do without, such as csrss,
- * and the programs that the system itself has running in the session. Other sessions are not touched.
+ * run under, the system included. What stays is this process, the csrss of the session, which is critical
+ * only for the console session, and processes that the machine cannot do without. Other sessions are not
+ * touched.
  */
 static
 VOID
@@ -1285,6 +1262,7 @@ EndSessionProcesses(VOID)
             if (Process->SessionId == WlSessionId &&
                 Process->UniqueProcessId != NULL &&
                 HandleToUlong(Process->UniqueProcessId) != GetCurrentProcessId() &&
+                Process->UniqueProcessId != CsrGetProcessId() &&
                 Process->NumberOfThreads != 0)
             {
                 HANDLE ProcessHandle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
@@ -1299,8 +1277,7 @@ EndSessionProcesses(VOID)
                 else
                 {
                     if (WaitForSingleObject(ProcessHandle, 0) == WAIT_OBJECT_0 ||
-                        IsCriticalProcess(ProcessHandle) ||
-                        IsSystemLogonProcess(ProcessHandle))
+                        IsCriticalProcess(ProcessHandle))
                     {
                         CloseHandle(ProcessHandle);
                     }
