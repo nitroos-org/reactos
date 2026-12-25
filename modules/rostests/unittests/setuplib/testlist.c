@@ -3,6 +3,7 @@
 
 extern void func_AutounattendParse(void);
 extern void func_BootEntryIdentity(void);
+extern void func_CompanyNameText(void);
 extern void func_ComponentsList(void);
 extern void func_FreeLdrIniUpdate(void);
 extern void func_GptLayout(void);
@@ -15,6 +16,7 @@ const struct test winetest_testlist[] =
 {
     { "AutounattendParse", func_AutounattendParse },
     { "BootEntryIdentity", func_BootEntryIdentity },
+    { "CompanyNameText", func_CompanyNameText },
     { "ComponentsList", func_ComponentsList },
     { "FreeLdrIniUpdate", func_FreeLdrIniUpdate },
     { "GptLayout", func_GptLayout },
