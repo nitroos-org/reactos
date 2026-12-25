@@ -683,6 +683,7 @@ static void DoAction(HWND hwnd, ACTION act)
         StringCchPrintfW(msg, ARRAYSIZE(msg), L"%s\n\nTurn on '%s'?", g_arr[i].Notice, g_arr[i].Name);
         if (MessageBoxW(hwnd, msg, g_arr[i].Name, MB_OKCANCEL | MB_ICONINFORMATION) != IDOK)
             return;
+        FmConfirmNotice(g_arr[i].Id);
     }
 
     c = (OPCTX *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*c));

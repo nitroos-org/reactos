@@ -395,6 +395,11 @@ static BOOL LoadManifestEx(LPCWSTR path, FM_FEATURE *f, BOOL fast)
         }
         *w = L'\0';
     }
+    {
+        WCHAR nc[8];
+        IniGet(&ini, L"Feature", L"NoticeConfirm", L"0", nc, ARRAYSIZE(nc));
+        f->NoticeConfirm = _wtoi(nc) != 0 && f->Notice[0];
+    }
     IniGet(&ini, L"Feature", L"Version", L"1.0.0", f->Version, FM_MAX_VER);
     IniGet(&ini, L"Feature", L"Dependencies", L"", f->Dependencies, FM_MAX_DEPS);
     IniGet(&ini, L"Feature", L"Group", L"", f->Group, ARRAYSIZE(f->Group));
@@ -2662,13 +2667,15 @@ static HRESULT SoftwareInstallPiece(const FM_FEATURE *f, HKEY state, FILE *log, 
         /* An exit code of 0 is not proof: an installer can report success and install nothing (a Windows Installer
          * custom action that could not start, say). "Installed" means the component's detect rule holds, so a
          * rule that does not hold after a success is a failure. Not checked after a restart request (3010 / 1641:
-         * the files can be put in place at the restart) and not for the native providers (no rule of their own). */
-        if (!nat && SUCCEEDED(hr) && code == 0 && (c.DetectReg[0] || c.DetectFile[0]) && !FmCompDetectOne(&c))
+         * the files can be put in place at the restart) except for an entry that is accepted on its signature alone
+         * (SignedBy=): it has no checksum, so its detect rule is the one proof that it was installed. Not for the
+         * native providers either (no rule of their own). */
+        if (!nat && SUCCEEDED(hr) && (code == 0 || (c.SignedBy[0] && restart)) && (c.DetectReg[0] || c.DetectFile[0]) && !FmCompDetectOne(&c))
             missing = TRUE;
         /* success and cancel leave no copy of the download behind; a failed installer keeps the verified file for the retry */
         if (!keepFile && !missing && (SUCCEEDED(hr) ? (code == 0 || code == 3010 || code == 1641) : hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)))
             DeleteFileW(compFile);
-        if (restart)
+        if (restart && !missing)
         {
             LOGF(log, L"  installer finished, a restart is needed (exit code %lu)\n", code);
             InterlockedExchange(&g_RebootNeeded, 1);
@@ -2954,6 +2961,40 @@ static HRESULT SoftwareUninstallRun(const FM_FEATURE *f, HKEY state, FILE *log)
     HRESULT hr;
 
     cmd[0] = L'\0';
+    if (f && !_wcsicmp(f->Provider, L"component"))
+    {
+        /* a product that registers its own uninstall command (UninstallReg=): that command is run, and the product must be gone afterwards */
+        FM_COMPONENT uc;
+        if (FmCompLoad(f->Id, &uc) && uc.UninstallReg[0])
+        {
+            if (!FmCompRegisteredUninstall(&uc, cmd, ARRAYSIZE(cmd)))
+            {
+                if (!FmCompDetectOne(&uc)) { LOGF(log, L"  note: '%s' is not installed; nothing to run\n", f->Id); return S_OK; }
+                LOGF(log, L"error: '%s' is installed but has no usable uninstall command registered\n", f->Id);
+                SetLastMsg(L"%s is installed, but it has not registered an uninstall command that featmgr can use, so it was not removed.", f->Name);
+                return HRESULT_FROM_WIN32(ERROR_INSTALL_FAILURE);
+            }
+            FmOpPhase(FM_PHASE_APPLY);
+            FmOpStep(L"Running the uninstaller for %s", f->Name);
+            hr = RunAndWait(cmd, SW_RUN_TIMEOUT_MS, &code, log);
+            if (FAILED(hr)) return hr;
+            if (code != 0)
+            {
+                LOGF(log, L"error: uninstaller failed (exit code %lu)\n", code);
+                SetLastMsg(L"The uninstaller for '%s' failed (exit code %lu). %s\n\n%s", f->Id, code, uc.UninstallHint, g_Tail);
+                return HRESULT_FROM_WIN32(ERROR_INSTALL_FAILURE);
+            }
+            if (FmCompDetectOne(&uc))
+            {
+                LOGF(log, L"error: the uninstaller of '%s' finished (exit code 0) but the product is still registered\n", f->Id);
+                SetLastMsg(L"The uninstaller for '%s' finished without an error, but %s is still installed.", f->Id, f->Name);
+                return HRESULT_FROM_WIN32(ERROR_INSTALL_FAILURE);
+            }
+            FmNativeInvalidate();
+            return S_OK;
+        }
+        cmd[0] = L'\0';
+    }
     if (RegQueryValueExW(state, L"Uninstall", NULL, &type, (LPBYTE)cmd, &cb) != ERROR_SUCCESS
         || type != REG_SZ || !cmd[0])
     {
@@ -3152,6 +3193,43 @@ static HRESULT SoftwareUninstall(const FM_FEATURE *f, HKEY state, FILE *log)
 
 /* ---- enable / disable ---------------------------------------------------- */
 
+/* ---- confirmation of a notice --------------------------------------------------------------------------------- */
+
+/* A feature whose [Feature] has NoticeConfirm=1 is turned on only after somebody confirmed its notice: the window (OK on
+ * the notice), or the command line (/accept-notice). The confirmation is recorded here by that caller, for one operation
+ * and for the feature it was given for, and the engine checks it whatever asked for the feature: the window, the command
+ * line, an answer file or first-boot run (which go through the command line), a dependency of another feature. */
+#define FM_MAX_CONFIRMED 8
+static WCHAR g_Confirmed[FM_MAX_CONFIRMED][FM_MAX_ID];
+
+void FmConfirmNotice(LPCWSTR id)
+{
+    int i;
+    for (i = 0; i < FM_MAX_CONFIRMED; i++)
+        if (g_Confirmed[i][0] && !_wcsicmp(g_Confirmed[i], id)) return;
+    for (i = 0; i < FM_MAX_CONFIRMED; i++)
+        if (!g_Confirmed[i][0])
+        {
+            StringCchCopyW(g_Confirmed[i], FM_MAX_ID, id);
+            return;
+        }
+}
+
+static BOOL NoticeIsConfirmed(LPCWSTR id)
+{
+    int i;
+    for (i = 0; i < FM_MAX_CONFIRMED; i++)
+        if (g_Confirmed[i][0] && !_wcsicmp(g_Confirmed[i], id)) return TRUE;
+    return FALSE;
+}
+
+static void ForgetConfirmedNotice(LPCWSTR id)
+{
+    int i;
+    for (i = 0; i < FM_MAX_CONFIRMED; i++)
+        if (g_Confirmed[i][0] && !_wcsicmp(g_Confirmed[i], id)) g_Confirmed[i][0] = L'\0';
+}
+
 static HRESULT EnableDeps(const FM_FEATURE *f, FILE *log)
 {
     WCHAR deps[FM_MAX_DEPS];
@@ -3163,6 +3241,16 @@ static HRESULT EnableDeps(const FM_FEATURE *f, FILE *log)
     {
         if (!d[0]) continue;
         if (FmGetState(d) == FM_STATE_ENABLED) continue;
+        {
+            FM_FEATURE df;
+            if (FmFindFeature(d, &df) && df.NoticeConfirm && !NoticeIsConfirmed(df.Id))
+            {
+                LOGF(log, L"error: '%s' needs '%s', whose notice has not been confirmed; nothing was turned on\n", f->Id, df.Id);
+                SetLastMsg(L"%s needs %s, and %s has a notice that you must confirm yourself. Nothing was turned on. Turn on %s by itself first (read its notice and confirm it), then turn on %s.",
+                           f->Name, df.Name, df.Name, df.Name, f->Name);
+                return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+            }
+        }
         LOGF(log, L"dependency: enabling %s\n", d);
         hr = FmEnable(d, log);
         if (FAILED(hr)) return hr;
@@ -3659,6 +3747,7 @@ HRESULT FmEnable(LPCWSTR id, FILE *log)
             result = FmEnableInner(id, log);
     }
     g_OpDepth--;
+    if (g_OpDepth == 0) ForgetConfirmedNotice(id);   /* a confirmation is for one operation */
     return result;
 }
 
@@ -3736,6 +3825,12 @@ static HRESULT FmEnableInner(LPCWSTR id, FILE *log)
     {
         LOGF(log, L"feature '%s' already enabled\n", id);
         return S_OK;
+    }
+    if (f.NoticeConfirm && !NoticeIsConfirmed(f.Id))
+    {
+        LOGF(log, L"error: '%s' has a notice that must be confirmed and it was not; nothing was turned on\n", id);
+        SetLastMsg(L"%s has a notice that you must confirm yourself before it is turned on, and it was not confirmed. Nothing was installed.", f.Name);
+        return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
     }
     {
         WCHAR comp[64];

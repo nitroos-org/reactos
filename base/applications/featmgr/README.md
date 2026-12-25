@@ -189,6 +189,8 @@ points to it); nothing is redistributed. mshtml (synced to Wine 10.0) accepts ex
   32-bit `GeckoPath`. Without a recorded install (appwiz did it) the same lines are derived from the component list.
 - Tests: `tests\gecko-live.cmd` (real downloads; `mshtmlrender.c` is the mshtml consumer: it builds with any Windows compiler for
   both architectures and checks title, script and layout), `tests\components-live.cmd` C25-C45 (the `Also=` rules with fixtures).
+  `tests\notice-confirm.cmd` N1-N13 (a feature with `NoticeConfirm=1` is refused without a confirmation, as a dependency too; offline, with
+  fixtures). `tests\webview2-live.cmd` downloads the real runtime (about 295 MB) and is run by hand only.
 
 ## Native installs and the RAPPS catalog (rapps.exe is gone)
 

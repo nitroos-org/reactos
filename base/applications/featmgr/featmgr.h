@@ -79,6 +79,8 @@ typedef struct _FM_FEATURE
     BOOL    FirstBootDefault;    /* [Feature] FirstBootDefault=1: optfeatures /firstboot turns it on (like a Default=1 component), shows Notice once afterwards */
     WCHAR   Notice[768];         /* [Feature] Notice=: text shown before the feature is turned on (GUI: OK/Cancel box,
                                   * CLI/log: printed first); "\n" in the manifest is a line break. "" = none */
+    BOOL    NoticeConfirm;       /* [Feature] NoticeConfirm=1: the Notice must be confirmed: the window asks (OK/Cancel) as for any Notice, and
+                                  * featmgr /enable does nothing unless /accept-notice is on the command line */
 } FM_FEATURE;
 
 /* Catalog / layout helpers. featmgr root = %SystemRoot%\Featmgr */
@@ -107,6 +109,9 @@ BOOL   FmWow64SidePresent(void);
 
 /* Reversible operations. log may be NULL; progress is written there. */
 HRESULT FmEnable(LPCWSTR id, FILE *log);
+/* Records that the notice of feature ID was confirmed by the user, for the next FmEnable of it (one operation). A feature
+ * with NoticeConfirm=1 is refused by FmEnable, as a dependency of another one too, without it. */
+void FmConfirmNotice(LPCWSTR id);
 HRESULT FmDisable(LPCWSTR id, FILE *log);   /* refuses while enabled dependents exist */
 
 #define FM_DISABLE_CASCADE 0x1   /* also disable enabled features that depend on id */
@@ -309,6 +314,12 @@ typedef struct _FM_COMPONENT
     ULONGLONG MaxSize;           /* > 0: the download is aborted once it is larger (hosted packs: the pinned size) */
     WCHAR    Cleanup[512];       /* Also= components: run after every package's Uninstall line succeeded (Gecko: its two MSIs share a component, each leaves files) */
     WCHAR    Also[FM_MAX_ID];    /* another section of the list that belongs to this one (Wine Gecko: the 64-bit package after the 32-bit one) */
+    WCHAR    SignedBy[96];       /* SignedBy=: no pinned hash; the file must carry a valid Authenticode signature whose signer certificate has this display name */
+    WCHAR    Hosts[192];         /* Hosts=: ";"-separated exact host names; the address the download ends at (after redirects) must be https on one of them */
+    WCHAR    UninstallReg[320];  /* UninstallReg=HKLM\key|value: the uninstall command the product registered (REG_SZ); read when the feature is turned off and run instead of the recorded line; the product must be gone afterwards */
+    WCHAR    UninstallUnder[MAX_PATH]; /* UninstallUnder=: the registered command must start with a quoted path below this folder (%vars% expanded) */
+    WCHAR    UninstallHint[256]; /* UninstallHint=: a sentence added to the message when the registered uninstaller fails */
+    WCHAR    FinalName[64];      /* FinalName=: the file name the final address ends in (the vendor's documented installer name) */
 } FM_COMPONENT;
 BOOL   FmCompLoad(LPCWSTR id, FM_COMPONENT *c);
 int    FmCompEnum(FM_COMPONENT **outArr);          /* every component of the file; caller frees with FmCompFree */
@@ -337,6 +348,8 @@ BOOL   FmArchListed(LPCWSTR list);                 /* "x86,amd64" (i386 = x86) l
 BOOL   FmFileSha256(LPCWSTR path, WCHAR hex[65]);  /* lower-case hex SHA-256 of a file */
 BOOL   FmHostedProbeUrl(LPCWSTR manifest, LPWSTR out, DWORD cch);   /* hosted pack base address (https), for the network probe */
 ULONGLONG FmHostedDownloadSize(LPCWSTR manifest);  /* OS-tier hosted pack: bytes its [Download] files add up to */
+/* UninstallReg=: the product's own registered uninstall command, when it is there and starts inside UninstallUnder */
+BOOL   FmCompRegisteredUninstall(const FM_COMPONENT *c, LPWSTR out, DWORD cch);
 void   FmCompInstallLine(const FM_COMPONENT *c, LPCWSTR file, LPWSTR out, DWORD cch);   /* Install with %FILE% filled in */
 
 /* ---- native install path for RAPPS-format entries (native.c, natgen.c, rappsdb.c) ----------------------------------
