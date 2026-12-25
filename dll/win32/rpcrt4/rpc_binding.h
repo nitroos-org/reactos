@@ -105,6 +105,7 @@ typedef struct _RpcConnection
   ULONG encryption_auth_len;
   ULONG signature_auth_len;
   BOOL auth_complete;      /* the security exchange of the connection is complete (SSP authentication) */
+  LONG auth_error;         /* server: what the security package said to the token it refused last (SECURITY_STATUS) */
   LPWSTR client_principal; /* server: the client as the security package names it, for RpcBindingInqAuthClient */
   RpcQualityOfService *QOS;
   LPWSTR CookieAuth;

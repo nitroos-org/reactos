@@ -1060,6 +1060,7 @@ RPC_STATUS RPCRT4_default_authorize(RpcConnection *conn, BOOL first_time,
   return RPC_S_OK;
 
 failed:
+  if (conn->server) conn->auth_error = r;
   *out_size = 0;
   return ERROR_ACCESS_DENIED; /* FIXME: is this correct? */
 }
