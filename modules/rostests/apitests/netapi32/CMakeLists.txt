@@ -20,6 +20,7 @@ list(APPEND SOURCE
     NetDisplay.c
     NetDisplayCollation.c
     NetEnum.c
+    NetlogonServiceStart.c
     NetGetAadJoinInformation.c
     NetJoinDomainWorkgroup.c
     NetWkstaSetInfoNull.c
@@ -35,6 +36,7 @@ list(APPEND SOURCE
     NetWkstaReadAccess.c
     NetWkstaSetInfoAccess.c
     NetWkstaUserGetInfo.c
+    NetlogonStopped.c
     SamAccessCheck.c
     SamRequestChecks.c
     SamRequestRefusals.c

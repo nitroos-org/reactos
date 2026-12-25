@@ -15,6 +15,7 @@ extern void func_NetApiLeak(void);
 extern void func_NetDisplay(void);
 extern void func_NetDisplayCollation(void);
 extern void func_NetEnum(void);
+extern void func_NetlogonServiceStart(void);
 extern void func_NetGetAadJoinInformation(void);
 extern void func_NetLocalGroup(void);
 extern void func_NetLocalGroupServiceMember(void);
@@ -30,6 +31,7 @@ extern void func_NetrShareAdd(void);
 extern void func_NetWkstaReadAccess(void);
 extern void func_NetWkstaSetInfoAccess(void);
 extern void func_NetWkstaUserGetInfo(void);
+extern void func_NetlogonStopped(void);
 extern void func_SamAccessCheck(void);
 extern void func_SamRequestChecks(void);
 extern void func_SamRequestRefusals(void);
@@ -47,6 +49,7 @@ const struct test winetest_testlist[] =
     { "NetDisplay", func_NetDisplay },
     { "NetDisplayCollation", func_NetDisplayCollation },
     { "NetEnum", func_NetEnum },
+    { "NetlogonServiceStart", func_NetlogonServiceStart },
     { "NetGetAadJoinInformation", func_NetGetAadJoinInformation },
     { "NetLocalGroup", func_NetLocalGroup },
     { "NetLocalGroupServiceMember", func_NetLocalGroupServiceMember },
@@ -62,6 +65,7 @@ const struct test winetest_testlist[] =
     { "NetWkstaReadAccess", func_NetWkstaReadAccess },
     { "NetWkstaSetInfoAccess", func_NetWkstaSetInfoAccess },
     { "NetWkstaUserGetInfo", func_NetWkstaUserGetInfo },
+    { "NetlogonStopped", func_NetlogonStopped },
     { "SamAccessCheck", func_SamAccessCheck },
     { "SamRequestChecks", func_SamRequestChecks },
     { "SamRequestRefusals", func_SamRequestRefusals },
