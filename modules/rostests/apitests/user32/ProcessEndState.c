@@ -179,6 +179,13 @@ static LRESULT CALLBACK ChildWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         {
             POINT pt;
 
+            BYTE Keys[256];
+
+            /* DragDetect follows the mouse only while the left button is down: mark it down in this
+               thread's own key state (no real input is sent) */
+            GetKeyboardState(Keys);
+            Keys[VK_LBUTTON] |= 0x80;
+            SetKeyboardState(Keys);
             GetCursorPos(&pt);
             Ready();
             DragDetect(hwnd, pt);
@@ -298,6 +305,21 @@ static void RunChildren(const char *Mode, const char *End)
             Ready++;
         /* The child is in its state (the wait of its loop follows the signal) */
         Sleep(150);
+        if (!strcmp(Mode, "dragdetect"))
+        {
+            FIND_WINDOW Find = { Info.dwProcessId, NULL };
+            GUITHREADINFO Gti = { sizeof(Gti) };
+
+            /* A child in DragDetect has the mouse captured */
+            EnumWindows(FindChildWindow, (LPARAM)&Find);
+            ok(Find.hwnd != NULL, "%s/%s: child %u has no window\n", Mode, End, i);
+            if (Find.hwnd)
+            {
+                ok(GetGUIThreadInfo(GetWindowThreadProcessId(Find.hwnd, NULL), &Gti), "GetGUIThreadInfo failed\n");
+                ok(Gti.hwndCapture == Find.hwnd, "%s/%s: child %u has the capture %p, expected %p\n",
+                   Mode, End, i, Gti.hwndCapture, Find.hwnd);
+            }
+        }
         if (!strcmp(End, "term"))
         {
             TerminateProcess(Info.hProcess, 1);
