@@ -1,0 +1,25 @@
+#include <windef.h>
+#include <winuser.h>
+#include <winver.h>
+
+/* fwquestion_bar.exe: a FileDescription with the separator of the stored rule text in it */
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Fwquestion|Action=Allow|Listener"
+            VALUE "FileVersion", "1.0"
+            VALUE "OriginalFilename", "fwquestion_bar.exe"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
