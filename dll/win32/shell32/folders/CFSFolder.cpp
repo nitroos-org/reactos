@@ -24,18 +24,23 @@ static LPCWSTR GetItemFileName(PCUITEMID_CHILD pidl, LPWSTR Buf, UINT cchMax)
     FileStructW* pDataW = _ILGetFileStructW(pidl);
     if (pDataW)
         return pDataW->wszName;
-    LPPIDLDATA pdata = _ILGetDataPointer(pidl);
-    if (_ILGetFSType(pidl) & PT_FS_UNICODE_FLAG)
-        return (LPWSTR)pdata->u.file.szNames;
     if (_ILSimpleGetTextW(pidl, Buf, cchMax))
         return Buf;
     return NULL;
 }
 
+/* The size, date and attributes of an item, all zero for an item too short to hold them */
+static const FileStruct &GetFileData(LPCITEMIDLIST pidl)
+{
+    static const FileStruct s_NoData = {};
+    const FileStruct *pData = _ILGetFileData(pidl);
+    return pData ? *pData : s_NoData;
+}
+
 static BOOL IsRealItem(const ITEMIDLIST &idl)
 {
     // PIDLs created with SHSimpleIDListFromPath contain no data, otherwise, the item is "real"
-    FileStruct &fsitem = ((PIDLDATA*)idl.mkid.abID)->u.file;
+    const FileStruct &fsitem = GetFileData(&idl);
     return fsitem.dwFileSize | fsitem.uFileDate;
 }
 
@@ -1029,7 +1034,7 @@ HRESULT WINAPI CFSFolder::BindToObject(
     }
 
     /* Get the pidl data */
-    FileStruct* pData = &_ILGetDataPointer(pidl)->u.file;
+    const FileStruct &data = GetFileData(pidl);
     WCHAR szNameBuf[MAX_PATH];
     LPCWSTR pszName = GetItemFileName(pidl, szNameBuf, _countof(szNameBuf));
     if (!pszName)
@@ -1050,7 +1055,7 @@ HRESULT WINAPI CFSFolder::BindToObject(
     CLSID clsidFolder;
     if (_ILIsFolder(pidl))
     {
-        if ((pData->uFileAttribs & (FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY)) != 0)
+        if ((data.uFileAttribs &(FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY)) != 0)
         {
             hr = SHELL32_GetCLSIDForDirectory(pfti.szTargetParsingName, L"CLSID", &clsidFolder);
 
@@ -1139,8 +1144,8 @@ HRESULT WINAPI CFSFolder::CompareIDs(LPARAM lParam,
     if (!pszName1 || !pszName2 || LOWORD(lParam) >= GENERICSHELLVIEWCOLUMNS)
         return E_INVALIDARG;
 
-    LPPIDLDATA pData1 = _ILGetDataPointer(pidl1);
-    LPPIDLDATA pData2 = _ILGetDataPointer(pidl2);
+    const FileStruct &data1 = GetFileData(pidl1);
+    const FileStruct &data2 = GetFileData(pidl2);
     HRESULT hr = CompareSortFoldersFirst(pidl1, pidl2);
     if (SUCCEEDED(hr))
         return hr;
@@ -1151,9 +1156,9 @@ HRESULT WINAPI CFSFolder::CompareIDs(LPARAM lParam,
             result = CompareUiStrings(pszName1, pszName2, lParam);
             break;
         case SHFSF_COL_SIZE:
-            if (pData1->u.file.dwFileSize > pData2->u.file.dwFileSize)
+            if (data1.dwFileSize > data2.dwFileSize)
                 result = 1;
-            else if (pData1->u.file.dwFileSize < pData2->u.file.dwFileSize)
+            else if (data1.dwFileSize < data2.dwFileSize)
                 result = -1;
             else
                 result = 0;
@@ -1170,9 +1175,9 @@ HRESULT WINAPI CFSFolder::CompareIDs(LPARAM lParam,
             break;
         }
         case SHFSF_COL_MDATE:
-            result = pData1->u.file.uFileDate - pData2->u.file.uFileDate;
+            result = data1.uFileDate - data2.uFileDate;
             if (result == 0)
-                result = pData1->u.file.uFileTime - pData2->u.file.uFileTime;
+                result = data1.uFileTime - data2.uFileTime;
             break;
         case SHFSF_COL_FATTS:
             return SHELL32_CompareDetails(this, lParam, pidl1, pidl2);
@@ -1520,6 +1525,14 @@ HRESULT WINAPI CFSFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl,
         return E_INVALIDARG;
     }
 
+    /* an item that holds neither a name nor a class id has no name of its own; asked for with the path of the folder,
+       the answer is that path, as before */
+    if (GET_SHGDN_RELATION(dwFlags) == SHGDN_INFOLDER && !_ILIsDesktop(pidl) && !_ILGetTextPointer(pidl) &&
+        !_ILGetTextPointerW(pidl) && !_ILGetFileStructW(pidl) && !_ILGetGUIDPointer(pidl))
+    {
+        return E_INVALIDARG;
+    }
+
     int len = 0;
     LPWSTR pszPath = (LPWSTR)CoTaskMemAlloc((MAX_PATH + 1) * sizeof(WCHAR));
     if (!pszPath)
@@ -1668,7 +1681,7 @@ HRESULT WINAPI CFSFolder::GetDetailsEx(PCUITEMID_CHILD pidl, const SHCOLUMNID *p
         }
     }
     // Handle non-string fields here when possible instead of deferring to GetDetailsOf
-    const FileStruct &fsitem = ((PIDLDATA*)pidl->mkid.abID)->u.file;
+    const FileStruct &fsitem = GetFileData(pidl);
     if (pscid->fmtid == FMTID_Storage)
     {
         switch (pscid->pid)

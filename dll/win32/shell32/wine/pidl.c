@@ -53,7 +53,6 @@ extern LPVOID WINAPI Alloc(INT);
 extern BOOL WINAPI Free(LPVOID);
 
 static LPSTR _ILGetSTextPointer(LPCITEMIDLIST pidl);
-static LPWSTR _ILGetTextPointerW(LPCITEMIDLIST pidl);
 
 EXTERN_C HWND BindCtx_GetUIWindow(_In_ IBindCtx *pBindCtx);
 
@@ -1337,6 +1336,12 @@ HRESULT WINAPI SHGetDataFromIDListA(LPSHELLFOLDER psf, LPCITEMIDLIST pidl,
         if (len < sizeof(WIN32_FIND_DATAA))
             return E_INVALIDARG;
 
+#ifdef __REACTOS__
+        /* a file system item too short to hold its name, in either form, has no find data */
+        if (_ILGetFSType(pidl) && !_ILGetTextPointer(pidl) && !_ILGetTextPointerW(pidl))
+            return E_FAIL;
+#endif
+
         ZeroMemory(pfd, sizeof (WIN32_FIND_DATAA));
         _ILGetFileDateTime( pidl, &(pfd->ftLastWriteTime));
         pfd->dwFileAttributes = _ILGetFileAttributes(pidl, NULL, 0);
@@ -1397,6 +1402,12 @@ HRESULT WINAPI SHGetDataFromIDListW(LPSHELLFOLDER psf, LPCITEMIDLIST pidl,
 
         if (len < sizeof(WIN32_FIND_DATAW))
             return E_INVALIDARG;
+
+#ifdef __REACTOS__
+        /* a file system item too short to hold its name, in either form, has no find data */
+        if (_ILGetFSType(pidl) && !_ILGetTextPointer(pidl) && !_ILGetTextPointerW(pidl))
+            return E_FAIL;
+#endif
 
         ZeroMemory(pfd, sizeof (WIN32_FIND_DATAW));
         _ILGetFileDateTime( pidl, &(pfd->ftLastWriteTime));
@@ -2304,7 +2315,8 @@ DWORD _ILSimpleGetTextW (LPCITEMIDLIST pidl, LPWSTR szOut, UINT uOutSize)
  */
 LPPIDLDATA _ILGetDataPointer(LPCITEMIDLIST pidl)
 {
-    if(!_ILIsEmpty(pidl))
+    /* an item shorter than this has no type byte */
+    if(!_ILIsEmpty(pidl) && pidl->mkid.cb >= sizeof(pidl->mkid.cb) + sizeof(PIDLTYPE))
         return (LPPIDLDATA)pidl->mkid.abID;
     return NULL;
 }
@@ -2313,7 +2325,7 @@ LPPIDLDATA _ILGetDataPointer(LPCITEMIDLIST pidl)
  *  _ILGetTextPointerW()
  * gets a pointer to the unicode long filename string stored in the pidl
  */
-static LPWSTR _ILGetTextPointerW(LPCITEMIDLIST pidl)
+static LPWSTR _ILFindTextW(LPCITEMIDLIST pidl)
 {
     /* TRACE(pidl,"(pidl%p)\n", pidl);*/
 
@@ -2361,12 +2373,19 @@ static LPWSTR _ILGetTextPointerW(LPCITEMIDLIST pidl)
     return NULL;
 }
 
+/* NULL unless the string ends inside the item */
+LPWSTR _ILGetTextPointerW(LPCITEMIDLIST pidl)
+{
+    LPWSTR psz = _ILFindTextW(pidl);
+    return psz && _ILIsStringWInItem(pidl, psz) ? psz : NULL;
+}
+
 
 /**************************************************************************
  *  _ILGetTextPointer()
  * gets a pointer to the long filename string stored in the pidl
  */
-LPSTR _ILGetTextPointer(LPCITEMIDLIST pidl)
+static LPSTR _ILFindText(LPCITEMIDLIST pidl)
 {
     /* TRACE(pidl,"(pidl%p)\n", pidl);*/
 
@@ -2403,6 +2422,13 @@ LPSTR _ILGetTextPointer(LPCITEMIDLIST pidl)
     return NULL;
 }
 
+/* NULL unless the string ends inside the item */
+LPSTR _ILGetTextPointer(LPCITEMIDLIST pidl)
+{
+    LPSTR psz = _ILFindText(pidl);
+    return psz && _ILIsStringAInItem(pidl, psz) ? psz : NULL;
+}
+
 /**************************************************************************
  *  _ILGetSTextPointer()
  * gets a pointer to the short filename string stored in the pidl
@@ -2412,6 +2438,7 @@ static LPSTR _ILGetSTextPointer(LPCITEMIDLIST pidl)
     /* TRACE(pidl,"(pidl%p)\n", pidl); */
 
     PIDLTYPE type;
+    LPSTR psz;
     LPPIDLDATA pdata =_ILGetDataPointer(pidl);
     if (!pdata)
         return NULL;
@@ -2425,12 +2452,22 @@ static LPSTR _ILGetSTextPointer(LPCITEMIDLIST pidl)
     case PT_FS:
     case PT_IESPECIAL1:
     case PT_IESPECIAL2:
-        return pdata->u.file.szNames + strlen (pdata->u.file.szNames) + 1;
+        psz = pdata->u.file.szNames;
+        break;
 
     case PT_WORKGRP:
-        return pdata->u.network.szNames + strlen (pdata->u.network.szNames) + 1;
+        psz = pdata->u.network.szNames;
+        break;
+
+    default:
+        return NULL;
     }
-    return NULL;
+
+    /* the short name follows the long one, and both end inside the item */
+    if (!_ILIsStringAInItem(pidl, psz))
+        return NULL;
+    psz += strlen(psz) + 1;
+    return _ILIsStringAInItem(pidl, psz) ? psz : NULL;
 }
 
 /**************************************************************************
@@ -2444,7 +2481,7 @@ IID* _ILGetGUIDPointer(LPCITEMIDLIST pidl)
 
     TRACE("%p\n", pidl);
 
-    if (!pdata)
+    if (!pdata || pidl->mkid.cb < sizeof(pidl->mkid.cb) + sizeof(PIDLTYPE) + sizeof(GUIDStruct))
         return NULL;
 
     TRACE("pdata->type 0x%04x\n", pdata->type);
@@ -2491,8 +2528,9 @@ FileStructW* _ILGetFileStructW(LPCITEMIDLIST pidl) {
         /* FileStructW is positioned after FileStruct */
         cbOffset < sizeof(pidl->mkid.cb) + sizeof(PIDLTYPE) + sizeof(FileStruct) ||
         /* There has to be enough space at cbOffset in the pidl to hold FileStructW and cbOffset */
-        cbOffset > pidl->mkid.cb - sizeof(cbOffset) - sizeof(FileStructW) ||
-        pidl->mkid.cb != cbOffset + pFileStructW->cbLen)
+        cbOffset + sizeof(FileStructW) + sizeof(cbOffset) > pidl->mkid.cb ||
+        pidl->mkid.cb != cbOffset + pFileStructW->cbLen ||
+        !_ILIsStringWInItem(pidl, pFileStructW->wszName))
     {
         WARN("Invalid pidl format (cbOffset = %d)!\n", cbOffset);
         return NULL;
@@ -2518,10 +2556,11 @@ FileStructW* _ILGetFileStructW(LPCITEMIDLIST pidl) {
  */
 BOOL _ILGetFileDateTime(LPCITEMIDLIST pidl, FILETIME *pFt)
 {
-    if (_ILGetFSType(pidl) > PT_FS) /* Only non-simple FS items have a date */
+    FileStruct *pFile = _ILGetFileData(pidl);
+
+    if (_ILGetFSType(pidl) > PT_FS && pFile) /* Only non-simple FS items have a date */
     {
-        LPPIDLDATA pdata = _ILGetDataPointer(pidl);
-        return DosDateTimeToFileTime(pdata->u.file.uFileDate, pdata->u.file.uFileTime, pFt);
+        return DosDateTimeToFileTime(pFile->uFileDate, pFile->uFileTime, pFt);
     }
     return FALSE;
 }
@@ -2545,14 +2584,12 @@ BOOL _ILGetFileDateTime(LPCITEMIDLIST pidl, FILETIME *pFt)
  */
 DWORD _ILGetFileSize(LPCITEMIDLIST pidl, LPWSTR pOut, UINT uOutSize)
 {
-    LPPIDLDATA pdata = _ILGetDataPointer(pidl);
-    if (!pdata)
-        return 0;
+    FileStruct *pFile = _ILGetFileData(pidl);
 
-    if (_ILGetFSType(pidl) & PT_FS_FILE_FLAG)
+    if ((_ILGetFSType(pidl) & PT_FS_FILE_FLAG) && pFile)
     {
         /* FIXME: Handle INVALID_FILE_SIZE (get size from disk) */
-        DWORD dwSize = pdata->u.file.dwFileSize;
+        DWORD dwSize = pFile->dwFileSize;
         if (pOut)
             StrFormatKBSizeW(dwSize, pOut, uOutSize);
         return dwSize;
@@ -2612,8 +2649,10 @@ BOOL _ILGetExtension(LPCITEMIDLIST pidl, LPWSTR pOut, UINT uOutSize)
 DWORD _ILGetFileAttributes(LPCITEMIDLIST pidl, LPWSTR pOut, UINT uOutSize)
 {
     DWORD wAttrib = 0;
-    if (_ILGetFSType(pidl))
-        wAttrib = _ILGetDataPointer(pidl)->u.file.uFileAttribs;
+    FileStruct *pFile = _ILGetFileData(pidl);
+
+    if (_ILGetFSType(pidl) && pFile)
+        wAttrib = pFile->uFileAttribs;
 
     if (uOutSize >= 6)
     {

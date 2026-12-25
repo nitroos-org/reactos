@@ -252,6 +252,46 @@ typedef struct tagPIDLDATA
 } PIDLDATA, *LPPIDLDATA;
 #include "poppack.h"
 
+#ifdef __REACTOS__
+/*
+ * An item list can come from anywhere, so nothing past the cb of its first item is taken for a part of it
+ */
+static inline BOOL _ILIsInItem(LPCITEMIDLIST pidl, const void *p, SIZE_T cb)
+{
+    SIZE_T ofs = (SIZE_T)((const BYTE *)p - (const BYTE *)pidl);
+    return ofs <= pidl->mkid.cb && cb <= pidl->mkid.cb - ofs;
+}
+
+/* TRUE if the string at psz ends inside the first item of pidl */
+static inline BOOL _ILIsStringAInItem(LPCITEMIDLIST pidl, const CHAR *psz)
+{
+    for (; _ILIsInItem(pidl, psz, sizeof(*psz)); ++psz)
+    {
+        if (!*psz)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static inline BOOL _ILIsStringWInItem(LPCITEMIDLIST pidl, const WCHAR *psz)
+{
+    for (; _ILIsInItem(pidl, psz, sizeof(*psz)); ++psz)
+    {
+        if (!*psz)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* The size, date and attributes of a file system item; NULL if the item is too short to hold them */
+static inline FileStruct *_ILGetFileData(LPCITEMIDLIST pidl)
+{
+    if (!pidl || pidl->mkid.cb < sizeof(pidl->mkid.cb) + FIELD_OFFSET(PIDLDATA, u.file.szNames))
+        return NULL;
+    return &((LPPIDLDATA)pidl->mkid.abID)->u.file;
+}
+#endif
+
 /*
  * getting special values from simple pidls
  */
@@ -324,6 +364,7 @@ LPITEMIDLIST    _ILCreateEntireNetwork  (void) DECLSPEC_HIDDEN;
  */
 LPPIDLDATA	_ILGetDataPointer	(LPCITEMIDLIST) DECLSPEC_HIDDEN;
 LPSTR		_ILGetTextPointer	(LPCITEMIDLIST) DECLSPEC_HIDDEN;
+LPWSTR		_ILGetTextPointerW	(LPCITEMIDLIST) DECLSPEC_HIDDEN;
 IID		*_ILGetGUIDPointer	(LPCITEMIDLIST pidl) DECLSPEC_HIDDEN;
 FileStructW     *_ILGetFileStructW      (LPCITEMIDLIST pidl) DECLSPEC_HIDDEN;
 

@@ -87,9 +87,10 @@ static bool IsRegItem(PCUITEMID_CHILD pidl, REFCLSID clsid)
 
 static INT8 GetDriveNumber(PCUITEMID_CHILD pidl)
 {
-    if (!_ILIsDrive(pidl))
+    const CHAR *pszDrive = _ILIsDrive(pidl) ? _ILGetTextPointer(pidl) : NULL;
+    if (!pszDrive)
         return -1;
-    BYTE letter = ((PIDLDATA*)pidl->mkid.abID)->u.drive.szDriveName[0];
+    BYTE letter = pszDrive[0];
     BYTE number = (letter | 32) - 'a';
     return number < 26 ? number : -1;
 }
@@ -942,7 +943,9 @@ HRESULT WINAPI CDrivesFolder::BindToObject(PCUIDLIST_RELATIVE pidl, LPBC pbcRese
     if (_ILIsSpecialFolder(pidl))
         return m_regFolder->BindToObject(pidl, pbcReserved, riid, ppvOut);
 
-    CHAR* pchDrive = _ILGetDataPointer(pidl)->u.drive.szDriveName;
+    CHAR* pchDrive = _ILIsDrive(pidl) ? _ILGetTextPointer(pidl) : NULL;
+    if (!pchDrive)
+        return E_INVALIDARG;
 
     PERSIST_FOLDER_TARGET_INFO pfti = {0};
     pfti.dwAttributes = -1;
@@ -992,10 +995,10 @@ HRESULT WINAPI CDrivesFolder::CompareIDs(LPARAM lParam, PCUIDLIST_RELATIVE pidl1
         return E_INVALIDARG;
     }
 
-    CHAR* pszDrive1 = _ILIsDrive(pidl1) ? _ILGetDataPointer(pidl1)->u.drive.szDriveName : NULL;
+    CHAR* pszDrive1 = _ILIsDrive(pidl1) ? _ILGetTextPointer(pidl1) : NULL;
     if (!pszDrive1 && !IsRegItem(pidl1) && FAILED_UNEXPECTEDLY(E_INVALIDARG))
         return E_INVALIDARG;
-    CHAR* pszDrive2 = _ILIsDrive(pidl2) ? _ILGetDataPointer(pidl2)->u.drive.szDriveName : NULL;
+    CHAR* pszDrive2 = _ILIsDrive(pidl2) ? _ILGetTextPointer(pidl2) : NULL;
     if (!pszDrive2 && !IsRegItem(pidl2) && FAILED_UNEXPECTEDLY(E_INVALIDARG))
         return E_INVALIDARG;
 

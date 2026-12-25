@@ -98,8 +98,17 @@ static BBITEMDATA* ValidateItem(LPCITEMIDLIST pidl)
     if ((type == BBITEMFILETYPE || type == BBITEMFOLDERTYPE) && pidl->mkid.cb >= minsize)
     {
         BBITEMFOOTER *pEnd = (BBITEMFOOTER*)((BYTE*)pidl + pidl->mkid.cb - sizeof(BBITEMFOOTER));
-        if (pEnd->EndSignature == BBITEMFOOTER::ENDSIG && pEnd->DataSize >= mindatasize)
-            return (BBITEMDATA*)((BYTE*)pEnd - pEnd->DataSize);
+        if (pEnd->EndSignature == BBITEMFOOTER::ENDSIG && pEnd->DataSize >= mindatasize &&
+            pEnd->DataSize <= pidl->mkid.cb - minfs - sizeof(BBITEMFOOTER))
+        {
+            /* and the two paths of the data end inside the item */
+            BBITEMDATA *pData = (BBITEMDATA*)((BYTE*)pEnd - pEnd->DataSize);
+            if (_ILIsStringWInItem(pidl, pData->OriginalLocation) &&
+                _ILIsStringWInItem(pidl, (LPCWSTR)((BYTE*)pData + pData->RecycledPathOffset)))
+            {
+                return pData;
+            }
+        }
     }
     return NULL;
 }
@@ -162,7 +171,8 @@ static LPITEMIDLIST CreateItem(LPCWSTR pszTrash, LPCWSTR pszOrig, const DELETED_
 
 static inline UINT GetItemFileSize(LPCITEMIDLIST pidl)
 {
-    return _ILGetFSType(pidl) ? ((PIDLDATA*)pidl->mkid.abID)->u.file.dwFileSize : 0;
+    const FileStruct *pFile = _ILGetFileData(pidl);
+    return _ILGetFSType(pidl) && pFile ? pFile->dwFileSize : 0;
 }
 
 static inline LPCWSTR GetItemOriginalFullPath(const BBITEMDATA &Data)

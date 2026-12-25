@@ -108,7 +108,7 @@ struct CRegFolderInfo
     {
         if (pidl && pidl->mkid.cb >= sizeof(WORD) + 1 + 1 + sizeof(GUID))
         {
-            if (pidl->mkid.abID[0] == m_pInfo->PidlType)
+            if (pidl->mkid.abID[0] == m_pInfo->PidlType && pidl->mkid.cb >= GetCLSIDOffset() + sizeof(GUID))
                 return (CLSID*)(SIZE_T(pidl) + GetCLSIDOffset());
             if (pidl->mkid.abID[0] == PT_CONTROLS_OLDREGITEM)
                 return (CLSID*)(SIZE_T(pidl) + GetRegItemCLSIDOffset(PT_CONTROLS_OLDREGITEM));
@@ -699,6 +699,9 @@ HRESULT WINAPI CRegFolder::GetDisplayNameOf(PCUITEMID_CHILD pidl, DWORD dwFlags,
     /* An item below the Internet folder (a URL): every name of it is the folder's */
     if (clsid && IsEqualGUID(*clsid, CLSID_Internet) && !_ILIsPidlSimple(pidl))
         return SHELL32_GetDisplayNameOfChild(this, pidl, dwFlags, strRet);
+
+    if (!clsid)
+        return E_INVALIDARG;
 
     /* First of all check if we need to query the name from the child item */
     if (GET_SHGDN_FOR (dwFlags) == SHGDN_FORPARSING &&
