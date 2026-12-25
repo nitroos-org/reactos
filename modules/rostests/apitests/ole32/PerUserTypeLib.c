@@ -13,8 +13,11 @@
  * registration in a process that is not elevated, also while its thread impersonates its own user; the elevated half
  * of a split token gets the machine's path. The marshaler there still takes what the user's Interface key says when
  * the machine has the interface too, and answers REGDB_E_IIDNOTREG for an interface that only the user or nobody
- * has. GetClassFile reads the user's extension in both, and the machine's for another user's thread, as
- * QueryPathOfRegTypeLib does there. An anonymous thread gets E_FAIL.
+ * has. GetClassFile reads the user's extension in both. On another user's thread it reads the machine's in the
+ * elevated half and the user's in a process whose token was not split; QueryPathOfRegTypeLib reads the machine's in
+ * both. An anonymous thread gets E_FAIL from a split token and E_ACCESSDENIED from one that was not split.
+ *
+ * The marshaler's factory asks for the Interface key's ProxyStubClsid32 as well as its TypeLib.
  *
  * The marshaler's Interface key: on another user's thread as in the elevated half, and with HKEY_CURRENT_USER
  * overridden as without. What is not measured is asked on ReactOS only or not at all.
@@ -45,6 +48,7 @@ LONG WINAPI RegOverridePredefKey(HKEY Key, HKEY NewKey);
 #define ITF_MGOOD_STRING L"{7D41C0A0-52B1-4E77-9F3A-1C2B3D4E5F0B}"
 /* The registry view a program of this kind does not read by itself */
 #define OTHER_VIEW (sizeof(void *) == 8 ? KEY_WOW64_32KEY : KEY_WOW64_64KEY)
+#define PSOA_STRING L"{00020424-0000-0000-C000-000000000046}"
 #define EXTENSION L".rosapitestpul"
 #define PROGID_USER L"ReactOSApiTest.PerUserTypeLib.User"
 #define PROGID_MACH L"ReactOSApiTest.PerUserTypeLib.Machine"
@@ -75,7 +79,8 @@ static const GUID CLSID_Automation = { 0x00020424, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 
 #define PASSWORD L"Pul-7!qzRm2x"
 
 /* Which registration the lookups must answer from */
-typedef enum { FROM_USER, FROM_MACHINE, REFUSED, NOT_ASKED } ANSWER;
+/* FROM_USER_NOT_YET: Windows answers from the user's, ReactOS does not */
+typedef enum { FROM_USER, FROM_MACHINE, REFUSED, NOT_ASKED, FROM_USER_NOT_YET } ANSWER;
 
 /* For an HRESULT that is expected of a stub: any failure, or not asked */
 #define ANY_FAILURE MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_ITF, 0xfff0)
@@ -165,6 +170,20 @@ static LONG SetString(HKEY Root, const WCHAR *Path, const WCHAR *Name, const WCH
     return Error;
 }
 
+/* The Interface key of one interface: the automation marshaler, and the library it names */
+static LONG SetInterface(HKEY Root, const WCHAR *Interface, const WCHAR *Lib)
+{
+    WCHAR Path[200];
+    LONG Error;
+
+    wsprintfW(Path, L"Interface\\%s\\ProxyStubClsid32", Interface);
+    Error = SetString(Root, Path, NULL, PSOA_STRING);
+    wsprintfW(Path, L"Interface\\%s\\TypeLib", Interface);
+    Error |= SetString(Root, Path, NULL, Lib);
+    Error |= SetString(Root, Path, L"Version", L"1.0");
+    return Error;
+}
+
 static void DeleteTree(HKEY Root, const WCHAR *Path)
 {
     WCHAR Full[300];
@@ -188,12 +207,21 @@ static LONG RegisterOtherView(void)
     if (!Error)
         Error = RegSetValueExW(Key, L"Version", 0, REG_SZ, (const BYTE *)L"1.0", sizeof(L"1.0"));
     RegCloseKey(Key);
+    if (Error)
+        return Error;
+    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, CLASSES L"Interface\\" ITF_VIEW_STRING L"\\ProxyStubClsid32", 0, NULL, 0,
+                            KEY_SET_VALUE | OTHER_VIEW, NULL, &Key, NULL);
+    if (Error)
+        return Error;
+    Error = RegSetValueExW(Key, NULL, 0, REG_SZ, (const BYTE *)PSOA_STRING, sizeof(PSOA_STRING));
+    RegCloseKey(Key);
     return Error;
 }
 
 static void UnregisterOtherView(void)
 {
     RegDeleteKeyExW(HKEY_LOCAL_MACHINE, CLASSES L"Interface\\" ITF_VIEW_STRING L"\\TypeLib", OTHER_VIEW, 0);
+    RegDeleteKeyExW(HKEY_LOCAL_MACHINE, CLASSES L"Interface\\" ITF_VIEW_STRING L"\\ProxyStubClsid32", OTHER_VIEW, 0);
     RegDeleteKeyExW(HKEY_LOCAL_MACHINE, CLASSES L"Interface\\" ITF_VIEW_STRING, OTHER_VIEW, 0);
 }
 
@@ -230,29 +258,49 @@ static BOOL Register(void)
 
     Error |= SetString(HKEY_CURRENT_USER, L"TypeLib\\" LIB_BOTH_STRING L"\\1.0\\0\\" TLBARCH, NULL, g_UserTlb);
     Error |= SetString(HKEY_CURRENT_USER, L"TypeLib\\" LIB_ITF_STRING L"\\1.0\\0\\" TLBARCH, NULL, g_ItfTlb);
-    Error |= SetString(HKEY_CURRENT_USER, L"Interface\\" ITF_STRING L"\\TypeLib", NULL, LIB_ITF_STRING);
-    Error |= SetString(HKEY_CURRENT_USER, L"Interface\\" ITF_STRING L"\\TypeLib", L"Version", L"1.0");
-    Error |= SetString(HKEY_CURRENT_USER, L"Interface\\" ITF_USER_STRING L"\\TypeLib", NULL, LIB_ITF_STRING);
-    Error |= SetString(HKEY_CURRENT_USER, L"Interface\\" ITF_USER_STRING L"\\TypeLib", L"Version", L"1.0");
+    Error |= SetInterface(HKEY_CURRENT_USER, ITF_STRING, LIB_ITF_STRING);
+    Error |= SetInterface(HKEY_CURRENT_USER, ITF_USER_STRING, LIB_ITF_STRING);
     Error |= SetString(HKEY_CURRENT_USER, EXTENSION, NULL, PROGID_USER);
     Error |= SetString(HKEY_LOCAL_MACHINE, L"TypeLib\\" LIB_BOTH_STRING L"\\1.0\\0\\" TLBARCH, NULL, g_MachTlb);
     Error |= SetString(HKEY_LOCAL_MACHINE, L"TypeLib\\" LIB_ITF_STRING L"\\1.0\\0\\" TLBARCH, NULL, g_ItfTlb);
     /* The machine's key names a library that is registered nowhere: its own error tells that it was read */
-    Error |= SetString(HKEY_LOCAL_MACHINE, L"Interface\\" ITF_STRING L"\\TypeLib", NULL, LIB_NONE_STRING);
-    Error |= SetString(HKEY_LOCAL_MACHINE, L"Interface\\" ITF_STRING L"\\TypeLib", L"Version", L"1.0");
+    Error |= SetInterface(HKEY_LOCAL_MACHINE, ITF_STRING, LIB_NONE_STRING);
     /* The machine's alone */
-    Error |= SetString(HKEY_LOCAL_MACHINE, L"Interface\\" ITF_MACH_STRING L"\\TypeLib", NULL, LIB_ITF_STRING);
-    Error |= SetString(HKEY_LOCAL_MACHINE, L"Interface\\" ITF_MACH_STRING L"\\TypeLib", L"Version", L"1.0");
+    Error |= SetInterface(HKEY_LOCAL_MACHINE, ITF_MACH_STRING, LIB_ITF_STRING);
     /* The machine's names the library, the user's one that is registered nowhere */
-    Error |= SetString(HKEY_CURRENT_USER, L"Interface\\" ITF_MGOOD_STRING L"\\TypeLib", NULL, LIB_NONE_STRING);
-    Error |= SetString(HKEY_CURRENT_USER, L"Interface\\" ITF_MGOOD_STRING L"\\TypeLib", L"Version", L"1.0");
-    Error |= SetString(HKEY_LOCAL_MACHINE, L"Interface\\" ITF_MGOOD_STRING L"\\TypeLib", NULL, LIB_ITF_STRING);
-    Error |= SetString(HKEY_LOCAL_MACHINE, L"Interface\\" ITF_MGOOD_STRING L"\\TypeLib", L"Version", L"1.0");
+    Error |= SetInterface(HKEY_CURRENT_USER, ITF_MGOOD_STRING, LIB_NONE_STRING);
+    Error |= SetInterface(HKEY_LOCAL_MACHINE, ITF_MGOOD_STRING, LIB_ITF_STRING);
     Error |= SetString(HKEY_LOCAL_MACHINE, EXTENSION, NULL, PROGID_MACH);
     /* Both ProgIDs are the machine's, so that only the extension's registration decides */
     Error |= SetString(HKEY_LOCAL_MACHINE, PROGID_USER L"\\CLSID", NULL, CLSID_USER_STRING);
     Error |= SetString(HKEY_LOCAL_MACHINE, PROGID_MACH L"\\CLSID", NULL, CLSID_MACH_STRING);
     return !Error;
+}
+
+/* Asked before the thread impersonates anybody: an anonymous thread may not open the process token */
+static TOKEN_ELEVATION_TYPE g_ElevationType;
+
+static TOKEN_ELEVATION_TYPE ElevationType(void)
+{
+    TOKEN_ELEVATION_TYPE Type = TokenElevationTypeDefault;
+    HANDLE Token;
+    DWORD Size;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return Type;
+    GetTokenInformation(Token, TokenElevationType, &Type, sizeof(Type), &Size);
+    CloseHandle(Token);
+    return Type;
+}
+
+static BOOL IsElevatedHalf(void)
+{
+    return g_ElevationType == TokenElevationTypeFull;
+}
+
+static BOOL IsDefaultToken(void)
+{
+    return g_ElevationType == TokenElevationTypeDefault;
 }
 
 static void CheckStub(const char *Who, IPSFactoryBuffer *Factory, const char *Interface, const GUID *Iid,
@@ -261,10 +309,13 @@ static void CheckStub(const char *Who, IPSFactoryBuffer *Factory, const char *In
     IRpcStubBuffer *Stub = NULL;
     HRESULT hr;
 
-    if (!Factory || Expected == NO_STUB)
+    if (!Factory)
         return;
     hr = IPSFactoryBuffer_CreateStub(Factory, Iid, &Server, &Stub);
-    if (Expected == ANY_FAILURE)
+    if (Expected == NO_STUB)
+        /* nothing measured to hold it against */
+        trace("%s: CreateStub for %s returned %lx\n", Who, Interface, hr);
+    else if (Expected == ANY_FAILURE)
         ok(FAILED(hr), "%s: CreateStub for %s returned %lx\n", Who, Interface, hr);
     else if (Expected == TODO_ROS_OK)
         todo_ros ok(hr == S_OK, "%s: CreateStub for %s returned %lx\n", Who, Interface, hr);
@@ -288,12 +339,12 @@ static void Check(const char *Who, IPSFactoryBuffer *Factory, ANSWER TypeLib, AN
     BSTR Doc = NULL, Path = NULL;
     const WCHAR *Expected = TypeLib == FROM_USER ? g_UserTlb : g_MachTlb;
     CLSID Clsid;
-    HRESULT hr;
+    HRESULT hr, Refusal = IsDefaultToken() ? E_ACCESSDENIED : E_FAIL;
 
     if (TypeLib != NOT_ASKED)
     {
         hr = QueryPathOfRegTypeLib(&LIB_Both, 1, 0, 0, &Path);
-        ok(hr == (TypeLib == REFUSED ? E_FAIL : S_OK), "%s: QueryPathOfRegTypeLib returned %lx\n", Who, hr);
+        ok(hr == (TypeLib == REFUSED ? Refusal : S_OK), "%s: QueryPathOfRegTypeLib returned %lx\n", Who, hr);
         if (SUCCEEDED(hr))
         {
             ok(!_wcsnicmp(Path, Expected, lstrlenW(Expected)), "%s: path %ls\n", Who, Path);
@@ -301,7 +352,7 @@ static void Check(const char *Who, IPSFactoryBuffer *Factory, ANSWER TypeLib, AN
         }
 
         hr = LoadRegTypeLib(&LIB_Both, 1, 0, 0, &Lib);
-        ok(hr == (TypeLib == REFUSED ? E_FAIL : S_OK), "%s: LoadRegTypeLib returned %lx\n", Who, hr);
+        ok(hr == (TypeLib == REFUSED ? Refusal : S_OK), "%s: LoadRegTypeLib returned %lx\n", Who, hr);
         if (SUCCEEDED(hr))
         {
             ITypeLib_GetDocumentation(Lib, -1, NULL, &Doc, NULL, NULL);
@@ -316,29 +367,20 @@ static void Check(const char *Who, IPSFactoryBuffer *Factory, ANSWER TypeLib, AN
     CheckStub(Who, Factory, "the user's interface", &IID_ItfUser, UserOnly);
     CheckStub(Who, Factory, "the machine's interface", &IID_ItfMach, MachineOnly);
     CheckStub(Who, Factory, "the interface of the machine's library", &IID_ItfMachineGood, MachineGood);
-    CheckStub(Who, Factory, "nobody's interface", &IID_ItfNobody, TypeLib == REFUSED ? E_FAIL : REGDB_E_IIDNOTREG);
+    CheckStub(Who, Factory, "nobody's interface", &IID_ItfNobody,
+              TypeLib != REFUSED ? REGDB_E_IIDNOTREG : (Both == NO_STUB ? NO_STUB : E_FAIL));
 
     if (Extension != NOT_ASKED)
     {
         ZeroMemory(&Clsid, sizeof(Clsid));
         hr = GetClassFile(g_File, &Clsid);
         ok(hr == S_OK, "%s: GetClassFile returned %lx\n", Who, hr);
-        ok(IsEqualGUID(&Clsid, Extension == FROM_USER ? &CLSID_User : &CLSID_Mach),
-           "%s: the class of the other registration\n", Who);
+        if (Extension == FROM_USER_NOT_YET)
+            todo_ros ok(IsEqualGUID(&Clsid, &CLSID_User), "%s: the class of the other registration\n", Who);
+        else
+            ok(IsEqualGUID(&Clsid, Extension == FROM_USER ? &CLSID_User : &CLSID_Mach),
+               "%s: the class of the other registration\n", Who);
     }
-}
-
-static BOOL IsElevatedHalf(void)
-{
-    TOKEN_ELEVATION_TYPE Type = TokenElevationTypeDefault;
-    HANDLE Token;
-    DWORD Size;
-
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
-        return FALSE;
-    GetTokenInformation(Token, TokenElevationType, &Type, sizeof(Type), &Size);
-    CloseHandle(Token);
-    return Type == TokenElevationTypeFull;
 }
 
 /* Only an account that carries this test's comment is deleted */
@@ -369,7 +411,11 @@ static void TestLookupHandles(IPSFactoryBuffer *Factory)
     if (!Factory)
         return;
     OtherView = StubResult(Factory, &IID_ItfView);
-    ok(OtherView == S_OK, "the interface of the other view: %lx\n", OtherView);
+    /* Whether Windows looks into the other view is not measured */
+    if (is_reactos())
+        ok(OtherView == S_OK, "the interface of the other view: %lx\n", OtherView);
+    else
+        trace("the interface of the other view: %lx\n", OtherView);
     /* The first round fills whatever a process keeps once */
     for (Round = 0; Round < 2; Round++)
     {
@@ -430,7 +476,8 @@ static void TestOtherUser(IPSFactoryBuffer *Factory)
              * read it here: the thread may not open it. What a stub says of a library that is registered nowhere
              * is asked on ReactOS only.
              */
-            Check("another user's thread", Factory, FROM_MACHINE, FROM_MACHINE,
+            Check("another user's thread", Factory, FROM_MACHINE,
+                  IsElevatedHalf() ? FROM_MACHINE : FROM_USER_NOT_YET,
                   IsElevatedHalf() ? NO_STUB : TODO_ROS_OK, REGDB_E_IIDNOTREG, S_OK,
                   is_reactos() ? ANY_FAILURE : NO_STUB);
             RevertToSelf();
@@ -462,15 +509,20 @@ START_TEST(PerUserTypeLib)
 {
     IPSFactoryBuffer *Factory = NULL;
     const WCHAR *Public = _wgetenv(L"PUBLIC");
-    ANSWER Own = IsElevatedHalf() ? FROM_MACHINE : FROM_USER;
-    HRESULT OwnUserOnly = IsElevatedHalf() ? REGDB_E_IIDNOTREG : S_OK;
-    /* The user's key, which names no library, is taken before the machine's */
-    HRESULT OwnGoodUser = (IsElevatedHalf() || !is_reactos()) ? NO_STUB : ANY_FAILURE;
+    ANSWER Own;
+    HRESULT OwnUserOnly;
+    HRESULT OwnGoodUser;
     HANDLE File;
     HKEY Key;
     static const GUID *const Interfaces[] = { &IID_Itf, &IID_ItfUser, &IID_ItfView, &IID_ItfMach,
                                               &IID_ItfMachineGood };
     HRESULT hr;
+
+    g_ElevationType = ElevationType();
+    Own = IsElevatedHalf() ? FROM_MACHINE : FROM_USER;
+    OwnUserOnly = IsElevatedHalf() ? REGDB_E_IIDNOTREG : S_OK;
+    /* The user's key, which names no library, is taken before the machine's */
+    OwnGoodUser = (IsElevatedHalf() || !is_reactos()) ? NO_STUB : ANY_FAILURE;
 
     wsprintfW(g_Dir, L"%s\\PerUserTypeLib", Public ? Public : L"C:\\Users\\Public");
     wsprintfW(g_UserTlb, L"%s\\user.tlb", g_Dir);
@@ -484,6 +536,7 @@ START_TEST(PerUserTypeLib)
     Unregister(HKEY_CURRENT_USER);
     Unregister(HKEY_LOCAL_MACHINE);
     UnregisterOtherView();
+    trace("token elevation type %d (1 default, 2 full, 3 limited)\n", g_ElevationType);
 
     ok(MakeTypeLib(g_UserTlb, &LIB_Both, L"user", NULL, 0) == S_OK, "no user library\n");
     ok(MakeTypeLib(g_MachTlb, &LIB_Both, L"machine", NULL, 0) == S_OK, "no machine library\n");
@@ -514,8 +567,13 @@ START_TEST(PerUserTypeLib)
 
     if (ImpersonateAnonymousToken(GetCurrentThread()))
     {
-        /* Windows cannot open the file for this thread, so GetClassFile does not get to the extension */
-        Check("anonymous thread", Factory, REFUSED, NOT_ASKED, E_FAIL, E_FAIL, E_FAIL, E_FAIL);
+        /*
+         * Windows cannot open the file for this thread, so GetClassFile does not get to the extension. What a stub
+         * says is measured from a split token only.
+         */
+        HRESULT Stubs = (IsDefaultToken() && !is_reactos()) ? NO_STUB : E_FAIL;
+
+        Check("anonymous thread", Factory, REFUSED, NOT_ASKED, Stubs, Stubs, Stubs, Stubs);
         RevertToSelf();
     }
     else
