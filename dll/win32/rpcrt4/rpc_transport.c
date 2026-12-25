@@ -3269,8 +3269,9 @@ static int rpcrt4_http_async_read(HINTERNET req, RpcHttpAsyncData *async_data, H
     free(async_data->inet_buffers.lpvBuffer);
     async_data->inet_buffers.lpvBuffer = NULL;
 
-    TRACE("%p %p %u -> %lu\n", req, buffer, count, status);
-    return status == RPC_S_OK ? count : -1;
+    TRACE("%p %p %u -> %lu, %u bytes missing\n", req, buffer, count, status, bytes_left);
+    /* the end of the server's data before the last byte is a failure: the rest of the buffer was not written */
+    return status == RPC_S_OK && !bytes_left ? count : -1;
 }
 
 static RPC_STATUS send_echo_request(HINTERNET req, RpcHttpAsyncData *async_data, HANDLE cancel_event)
