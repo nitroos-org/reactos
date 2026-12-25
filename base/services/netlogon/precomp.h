@@ -18,7 +18,10 @@
 #include <winbase.h>
 #include <winreg.h>
 #include <winsvc.h>
+#include <ntsecapi.h>
 #include <lmerr.h>
+#undef WIN32_NO_STATUS
+#include <ntstatus.h>
 
 #include <netlogon_s.h>
 
@@ -27,8 +30,6 @@
 extern HINSTANCE hDllInstance;
 
 DWORD
-WINAPI
-RpcThreadRoutine(
-    LPVOID lpParameter);
+StartRpcServer(VOID);
 
 #endif /* _NETLOGON_PCH_ */
