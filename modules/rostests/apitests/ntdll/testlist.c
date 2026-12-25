@@ -55,6 +55,7 @@ extern void func_load_notifications(void);
 extern void func_LpcCallbackRequest(void);
 extern void func_LpcMessageSizes(void);
 extern void func_LpcRequestData(void);
+extern void func_LpcReceiveTimeout(void);
 extern void func_MxCsrMask(void);
 extern void func_NtAcceptConnectPort(void);
 extern void func_NtAccessCheck(void);
@@ -422,6 +423,7 @@ const struct test winetest_testlist[] =
     { "LpcCallbackRequest",             func_LpcCallbackRequest },
     { "LpcMessageSizes",                func_LpcMessageSizes },
     { "LpcRequestData",                 func_LpcRequestData },
+    { "LpcReceiveTimeout",              func_LpcReceiveTimeout },
     { "MxCsrMask",                      func_MxCsrMask },
     { "NtAcceptConnectPort",            func_NtAcceptConnectPort },
     { "NtAccessCheck",                  func_NtAccessCheck },

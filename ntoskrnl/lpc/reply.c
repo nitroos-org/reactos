@@ -662,8 +662,8 @@ NtReplyWaitReceivePortEx(IN HANDLE PortHandle,
     }
 
     /* Now wait for someone to reply to us */
-    LpcpReceiveWait(ReceivePort->MsgQueue.Semaphore, WaitMode);
-    if (Status != STATUS_SUCCESS) goto Cleanup;
+    LpcpReceiveWait(ReceivePort->MsgQueue.Semaphore, WaitMode, Timeout);
+    if (Status != STATUS_SUCCESS) goto Cleanup; /* STATUS_TIMEOUT too */
 
     /* Wait done, get the LPC lock */
     KeAcquireGuardedMutex(&LpcpLock);
