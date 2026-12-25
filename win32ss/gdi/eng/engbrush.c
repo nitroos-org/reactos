@@ -49,15 +49,15 @@ InitBrushImpl(VOID)
 
 /* The RGB colour of a COLORREF: PALETTEINDEX is an entry of the palette of the DC, whatever else is in the high byte, and
    DIBINDEX is an entry of the palette of the surface, black when it has none */
-static
 COLORREF
+FASTCALL
 EBRUSHOBJ_crTranslateColor(EBRUSHOBJ *pebo, COLORREF crColor)
 {
     PPALETTE ppal;
     ULONG index;
 
-    /* 0xFF in the high byte (CLR_INVALID and CLR_NONE have it) is not used for an index */
-    if ((crColor & 0x01000000) && (crColor < 0xFF000000))
+    /* CLR_INVALID and CLR_NONE are indices too, which no palette has: the color is that of the first entry */
+    if (crColor & 0x01000000)
     {
         ppal = pebo->ppalDC;
         index = crColor & 0xFFFF;
@@ -71,7 +71,7 @@ EBRUSHOBJ_crTranslateColor(EBRUSHOBJ *pebo, COLORREF crColor)
     }
     else
     {
-        return crColor;
+        return crColor & 0xFFFFFF;
     }
 
     if (index >= ppal->NumColors)
@@ -176,6 +176,17 @@ EBRUSHOBJ_vInit(EBRUSHOBJ *pebo,
         /* This is a pattern brush that needs realization */
         pebo->BrushObject.iSolidColor = 0xFFFFFFFF;
 
+        /* A monochrome pattern has the text colour of the DC, which can be an index too. On a surface of 1 bpp an index
+           is dark, whatever its entry holds */
+        if ((crForegroundClr & 0x01000000) && (pebo->psurfTrg->SurfObj.iBitmapFormat == BMF_1BPP))
+            pebo->crCurrentText = RGB(0, 0, 0);
+        else
+            pebo->crCurrentText = EBRUSHOBJ_crTranslateColor(pebo, crForegroundClr);
+
+        /* The background is in the set bits of a monochrome pattern and in the gaps of a hatch */
+        if ((pbrush->flAttrs & BR_IS_HATCH) || (pebo->psurfTrg->SurfObj.iBitmapFormat != BMF_1BPP))
+            pebo->crCurrentBack = EBRUSHOBJ_crTranslateColor(pebo, crBackgroundClr);
+
         /* Use foreground color of hatch brushes */
         if (pbrush->flAttrs & BR_IS_HATCH)
             pebo->crCurrentText = EBRUSHOBJ_crGetHatchColor(pebo, pbrush);
@@ -215,6 +226,7 @@ EBRUSHOBJ_vInitPenFromDC(EBRUSHOBJ *pebo,
     {
         pebo->flattrs = (pbrPen->flAttrs & ~BR_IS_SOLID) | BR_IS_HATCH;
         pebo->BrushObject.iSolidColor = 0xFFFFFFFF;
+        pebo->crCurrentBack = EBRUSHOBJ_crTranslateColor(pebo, pebo->crCurrentBack);
         pebo->crCurrentText = EBRUSHOBJ_crGetHatchColor(pebo, pbrPen);
     }
     else if ((pbrPen->iBrushStyle == BS_PATTERN) && (pbrPen->hbmPattern != NULL))

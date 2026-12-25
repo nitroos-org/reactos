@@ -50,7 +50,7 @@ DC_vUpdateFillBrush(PDC pdc)
     if (pdcattr->hbrush == StockObjects[DC_BRUSH])
     {
         /* Update the eboFill's solid color */
-        EBRUSHOBJ_vSetSolidRGBColor(&pdc->eboFill, pdcattr->crBrushClr);
+        EBRUSHOBJ_vSetSolidRGBColor(&pdc->eboFill, EBRUSHOBJ_crTranslateColor(&pdc->eboFill, pdcattr->crBrushClr));
     }
 
     /* Clear flags */
@@ -113,7 +113,7 @@ DC_vUpdateLineBrush(PDC pdc)
     if (pdcattr->hpen == StockObjects[DC_PEN])
     {
         /* Update the eboLine's solid color */
-        EBRUSHOBJ_vSetSolidRGBColor(&pdc->eboLine, pdcattr->crPenClr);
+        EBRUSHOBJ_vSetSolidRGBColor(&pdc->eboLine, EBRUSHOBJ_crTranslateColor(&pdc->eboLine, pdcattr->crPenClr));
     }
 
     /* Clear flags */
@@ -132,7 +132,7 @@ DC_vUpdateTextBrush(PDC pdc)
         EBRUSHOBJ_vUpdateFromDC(&pdc->eboText, pbrDefaultBrush, pdc);
 
     /* Update the eboText's solid color */
-    EBRUSHOBJ_vSetSolidRGBColor(&pdc->eboText, pdcattr->crForegroundClr);
+    EBRUSHOBJ_vSetSolidRGBColor(&pdc->eboText, EBRUSHOBJ_crTranslateColor(&pdc->eboText, pdcattr->crForegroundClr));
 
     /* Clear flag */
     pdcattr->ulDirty_ &= ~DIRTY_TEXT;
@@ -143,12 +143,15 @@ FASTCALL
 DC_vUpdateBackgroundBrush(PDC pdc)
 {
     PDC_ATTR pdcattr = pdc->pdcattr;
+    COLORREF crColor;
 
     if(pdcattr->ulDirty_ & DIRTY_BACKGROUND)
         EBRUSHOBJ_vUpdateFromDC(&pdc->eboBackground, pbrDefaultBrush, pdc);
 
     /* Update the eboBackground's solid color */
-    EBRUSHOBJ_vSetSolidRGBColor(&pdc->eboBackground, pdcattr->crBackgroundClr);
+    crColor = EBRUSHOBJ_crTranslateColor(&pdc->eboBackground, pdcattr->crBackgroundClr);
+    pdc->eboBackground.crCurrentBack = crColor;
+    EBRUSHOBJ_vSetSolidRGBColor(&pdc->eboBackground, crColor);
 
     /* Clear flag */
     pdcattr->ulDirty_ &= ~DIRTY_BACKGROUND;

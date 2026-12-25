@@ -137,6 +137,7 @@ list(APPEND SOURCE
     OffsetClipRgn.c
     OffsetRgn.c
     PaletteIndexBrush.c
+    PaletteIndexDcColors.c
     PaintRgn.c
     DbgEscapePrivilege.c
     PatBlt.c
