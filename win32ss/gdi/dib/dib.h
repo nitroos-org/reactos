@@ -138,6 +138,14 @@ ULONG DIB_DoRop(ULONG Rop, ULONG Dest, ULONG Source, ULONG Pattern);
     DibFunctionsForBitmapFormat[SourceSurf->iBitmapFormat]. \
     DIB_GetPixel(SourceSurf, sx, sy))
 
+/* The place in a pattern of cSize pixels, always 0 to cSize - 1. A brush origin can have any value. */
+static __inline LONG
+DIB_PatternPos(LONG lPos, LONG cSize)
+{
+  lPos %= cSize;
+  return lPos < 0 ? lPos + cSize : lPos;
+}
+
 #define DIB_GetSourceIndex(SourceSurf,sx,sy)                \
   DibFunctionsForBitmapFormat[SourceSurf->iBitmapFormat].   \
     DIB_GetPixel(SourceSurf, sx, sy)
