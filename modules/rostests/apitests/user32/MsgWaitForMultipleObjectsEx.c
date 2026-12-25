@@ -131,6 +131,61 @@ static DWORD WaitTwice(DWORD ms, DWORD flags)
     return result;
 }
 
+/* Input that was seen or taken is not new: the first wait after it blocks, so a later send is waited for */
+static DWORD WINAPI SendAfterDelay(LPVOID arg)
+{
+    Sleep(100);
+    SendMessageW((HWND)arg, WM_TEST, 0, 0);
+    return 0;
+}
+
+static void Test_SeenInputIsNotNew(void)
+{
+    HANDLE never, thread;
+    DWORD result, start, status;
+    HWND hwnd;
+    MSG msg;
+
+    hwnd = CreateTestWindow();
+    never = CreateEventW(NULL, TRUE, FALSE, NULL);
+    DrainQueue();
+
+    ok(PostMessageW(hwnd, WM_TEST, 0, 0), "PostMessage failed %lu\n", GetLastError());
+    GetQueueStatus(QS_ALLINPUT | QS_ALLPOSTMESSAGE);
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 100, WAIT_MASK, 0);
+    ok(result == WAIT_TIMEOUT, "wait for a message GetQueueStatus has seen returned 0x%lx\n", result);
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 100, WAIT_MASK, MWMO_INPUTAVAILABLE);
+    ok(result == WAIT_OBJECT_0, "wait with MWMO_INPUTAVAILABLE returned 0x%lx\n", result);
+    DrainQueue();
+
+    ok(PostMessageW(hwnd, WM_TEST, 0, 0), "PostMessage failed %lu\n", GetLastError());
+    ok(PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE), "no message\n");
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 100, WAIT_MASK, 0);
+    ok(result == WAIT_TIMEOUT, "wait for a message that was taken returned 0x%lx\n", result);
+
+    ok(PostMessageW(hwnd, WM_TEST, 0, 0), "PostMessage failed %lu\n", GetLastError());
+    ok(PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE), "no message\n");
+    result = MsgWaitForMultipleObjectsEx(1, &never, 100, WAIT_MASK, 0);
+    ok(result == WAIT_TIMEOUT, "wait with a handle returned 0x%lx\n", result);
+
+    ok(PostMessageW(hwnd, WM_TEST, 0, 0), "PostMessage failed %lu\n", GetLastError());
+    ok(PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE), "no message\n");
+    thread = CreateThread(NULL, 0, SendAfterDelay, hwnd, 0, NULL);
+    ok(thread != NULL, "CreateThread failed %lu\n", GetLastError());
+    start = GetTickCount();
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 5000, WAIT_MASK, 0);
+    ok(result == WAIT_OBJECT_0, "wait for a sent message returned 0x%lx\n", result);
+    ok(GetTickCount() - start >= 50, "it returned after %lu ms, before the send\n", GetTickCount() - start);
+    status = GetQueueStatus(QS_SENDMESSAGE);
+    ok((HIWORD(status) & QS_SENDMESSAGE) != 0, "no sent message is waiting, status 0x%lx\n", status);
+    PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
+    ok(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0, "the sender did not finish\n");
+    CloseHandle(thread);
+
+    CloseHandle(never);
+    DestroyWindow(hwnd);
+}
+
 /* After posted messages are removed, the queue must look empty and a wait must block */
 static void Test_DrainedPostedQueue(void)
 {
@@ -944,6 +999,7 @@ START_TEST(MsgWaitForMultipleObjectsEx)
     wc.lpszClassName = g_ClassName;
     ok(RegisterClassW(&wc) != 0, "RegisterClass failed %lu\n", GetLastError());
 
+    RunInThread(Test_SeenInputIsNotNew);
     RunInThread(Test_DrainedPostedQueue);
     RunInThread(Test_ChangeAndWakeBits);
     RunInThread(Test_PostFromOtherThread);
