@@ -795,14 +795,17 @@ SetDIBitsToDevice(
     BOOL Hit = FALSE;
     PVOID pvSafeBits = (PVOID) Bits;
     UINT bmiHeight, ScanLinesOrig = ScanLines, ImageSizeOrig;
-    BOOL top_down, bRle;
+    BOOL top_down, bRle, bScans;
     INT src_y = 0;
+    UINT cRows;
     ULONG iFormat, cBitsPixel, cjBits, cjWidth;
 
     // HACK: Temporay hack for Half-Life
     #define MaxScanLines 6000
     #define MaxHeight 2000
     #define MaxSourceHeight 2000
+    /* Up to this many lines win32k places the scan lines of an image that has no more: the tallest measured */
+    #define MaxPlacedLines 10000
     #define IS_ALIGNED(Pointer, Alignment) \
         (((ULONG_PTR)(void *)(Pointer)) % (Alignment) == 0)
 
@@ -838,18 +841,30 @@ SetDIBitsToDevice(
     if (!pConvertedInfo)
         return 0;
 
-    if (ScanLines > MaxScanLines)
-    {
-        LinesCopied = 0;
-        goto Exit;
-    }
-
     ImageSizeOrig = pConvertedInfo->bmiHeader.biSizeImage;
 
     bmiHeight = abs(pConvertedInfo->bmiHeader.biHeight);
     top_down = (pConvertedInfo->bmiHeader.biHeight < 0);
     bRle = (pConvertedInfo->bmiHeader.biCompression == BI_RLE8) ||
            (pConvertedInfo->bmiHeader.biCompression == BI_RLE4);
+
+    /* For a device context of our own, uncompressed data and a rectangle of no negative size win32k places the
+       scan lines itself and needs the arguments as the caller gave them. A height without a positive counterpart,
+       a StartScan past MaxScanLines (MaxPlacedLines for an image of no more lines) and a mirrored device context keep
+       the answers below */
+    bScans = !bRle && (LONG)Width >= 0 && (LONG)Height >= 0 &&
+             (StartScan <= MaxScanLines || (StartScan <= MaxPlacedLines && bmiHeight <= MaxPlacedLines)) &&
+             pConvertedInfo->bmiHeader.biHeight != LONG_MIN &&
+             GDI_HANDLE_GET_TYPE(hdc) == GDILoObjType_LO_DC_TYPE &&
+             !(GetLayout(hdc) & LAYOUT_RTL);
+
+    /* The same limits for the number of lines passed */
+    if (ScanLines > MaxScanLines &&
+        !(bScans && ScanLines <= MaxPlacedLines && bmiHeight <= MaxPlacedLines))
+    {
+        LinesCopied = 0;
+        goto Exit;
+    }
 
     if ((StartScan > bmiHeight) && (ScanLines > bmiHeight))
     {
@@ -871,7 +886,7 @@ SetDIBitsToDevice(
     }
 
     /* Below code modeled after Wine's nulldrv_SetDIBitsToDevice */
-    if (StartScan <= YSrc + bmiHeight)
+    if (!bScans && StartScan <= YSrc + bmiHeight)
     {
         if ((pConvertedInfo->bmiHeader.biCompression == BI_RLE8) ||
             (pConvertedInfo->bmiHeader.biCompression == BI_RLE4))
@@ -980,9 +995,15 @@ SetDIBitsToDevice(
         ScanLines = pConvertedInfo->bmiHeader.biHeight;
     }
 
-    cjBmpScanSize = DIB_BitmapMaxBitsSize((LPBITMAPINFO) lpbmi, ScanLines);
+    /* The lines of the buffer: a bottom-up image has none above its top. win32k still wants one line then, as it
+       returns the line count without drawing */
+    cRows = ScanLines;
+    if (bScans && !top_down)
+        cRows = (StartScan < bmiHeight) ? min(ScanLines, bmiHeight - StartScan) : 1;
 
-    pvSafeBits = RtlAllocateHeap(GetProcessHeap(), 0, cjBmpScanSize);
+    cjBmpScanSize = DIB_BitmapMaxBitsSize((LPBITMAPINFO) lpbmi, cRows);
+
+    pvSafeBits = RtlAllocateHeap(GetProcessHeap(), HEAP_ZERO_MEMORY, cjBmpScanSize);
     if (pvSafeBits)
     {
         _SEH2_TRY
@@ -1022,9 +1043,9 @@ SetDIBitsToDevice(
 
     /* Calculation of ScanLines for NtGdiSetDIBitsToDeviceInternal. Run length data is decoded as a
        whole image: win32k takes its line count from the header and places the source rectangle itself */
-    if (bRle)
+    if (bRle || bScans)
     {
-        /* ScanLines is the height of the image */
+        /* RLE: ScanLines is the height of the image */
     }
     else if (YDest >= 0)
     {
@@ -1038,7 +1059,7 @@ SetDIBitsToDevice(
                          abs(pConvertedInfo->bmiHeader.biHeight) - StartScan);
     }
 
-    if (!bRle && YDest >= 0 && YSrc > 0 && bmiHeight <= MaxHeight)
+    if (!bRle && !bScans && YDest >= 0 && YSrc > 0 && bmiHeight <= MaxHeight)
     {
         ScanLines += YSrc;
     }
@@ -1053,7 +1074,7 @@ SetDIBitsToDevice(
     cjWidth = DIB_ImageBytes(pConvertedInfo->bmiHeader.biWidth, 1, cBitsPixel, 1);
 
     /* Calculate the correct bitmap size in bytes */
-    if (!NT_SUCCESS(RtlULongMult(cjWidth, max(ScanLines, LinesCopied), &cjBits)))
+    if (!NT_SUCCESS(RtlULongMult(cjWidth, bScans ? cRows : max(ScanLines, LinesCopied), &cjBits)))
     {
         DPRINT1("Overflow calculating size: cjWidth %lu, ScanLines %lu\n",
                 cjWidth, max(ScanLines, LinesCopied));
@@ -1071,7 +1092,7 @@ SetDIBitsToDevice(
         }
     }
 
-    if (!bRle && YDest >= 0)
+    if (!bRle && !bScans && YDest >= 0)
     {
         ScanLines = min(abs(Height), ScanLines);
         if (YSrc > 0)
@@ -1098,12 +1119,12 @@ SetDIBitsToDevice(
             NULL);
     }
 
-    if (bmiHeight > MaxScanLines)
+    if (!bScans && bmiHeight > MaxScanLines)
     {
         LinesCopied = ScanLines;
     }
 
-    if (YDest < 0)
+    if (!bScans && YDest < 0)
     {
         if (top_down)
             LinesCopied = ScanLines;
@@ -1119,11 +1140,12 @@ SetDIBitsToDevice(
 
     if (pConvertedInfo->bmiHeader.biHeight < 0 && YDest >= 0)
     {
-        if (Width * ScanLinesOrig > ImageSizeOrig && ImageSizeOrig != 0)
+        /* A call that passes no more lines than the image has keeps what win32k returns, whatever biSizeImage says */
+        if (Width * ScanLinesOrig > ImageSizeOrig && ImageSizeOrig != 0 && !(bScans && ScanLinesOrig <= bmiHeight))
         {
             LinesCopied = 0;
         }
-        else
+        else if (!bScans)
         {
             LinesCopied = ScanLinesOrig;
         }

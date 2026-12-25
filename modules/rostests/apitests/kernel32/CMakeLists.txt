@@ -102,6 +102,7 @@ list(APPEND SOURCE
     ConsoleStartupSizes.c
     ConsoleFramebufferCommit.c
     ConsoleGraphicsBuffer.c
+    ConsoleGraphicsRepaint.c
     ConsoleVirtualTerminal.c
     ConsoleVirtualTerminalInput.c
     ConPty.c
