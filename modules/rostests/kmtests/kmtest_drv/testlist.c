@@ -85,6 +85,8 @@ KMT_TESTFUNC Test_IoValidateDeviceIoControlAccess;
 KMT_TESTFUNC Test_IoWMINotification;
 KMT_TESTFUNC Test_IoPnpEventQueue;
 KMT_TESTFUNC Test_IoVolume;
+KMT_TESTFUNC Test_UsbStorQueue;
+KMT_TESTFUNC Test_UsbStorQueueReset;
 KMT_TESTFUNC Test_KdSystemDebugControl;
 KMT_TESTFUNC Test_KdSystemDebugControlInternal;
 KMT_TESTFUNC Test_KdLoadSymbolsFrozen;
@@ -293,6 +295,8 @@ const KMT_TEST TestList[] =
     { "IoWMINotification",                  Test_IoWMINotification },
     { "IoPnpEventQueue",                    Test_IoPnpEventQueue },
     { "IoVolume",                           Test_IoVolume },
+    { "-UsbStorQueue",                      Test_UsbStorQueue },
+    { "-UsbStorQueueReset",                 Test_UsbStorQueueReset },
     { "KdSystemDebugControl",               Test_KdSystemDebugControl },
     { "KdSystemDebugControlInternal",       Test_KdSystemDebugControlInternal },
     { "KdLoadSymbolsFrozen",                Test_KdLoadSymbolsFrozen },
