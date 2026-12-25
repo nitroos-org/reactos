@@ -86,6 +86,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ex/ExSListPopFault.c
     ntos_ex/ExResource.c
     ntos_ex/ExResourceGrow.c
+    ntos_ex/ExRundown.c
     ntos_ex/ExSequencedList.c
     ntos_ex/ExSingleList.c
     ntos_ex/ExStubHit.c
