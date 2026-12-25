@@ -41,6 +41,7 @@ USBSTOR_AddDevice(
     DeviceExtension->LowerDeviceObject = IoAttachDeviceToDeviceStack(DeviceObject, PhysicalDeviceObject);
 
     KeInitializeSpinLock(&DeviceExtension->CommonLock);
+    KeInitializeEvent(&DeviceExtension->WorkItemsDone, NotificationEvent, TRUE);
 
     IoInitializeTimer(DeviceObject, USBSTOR_TimerRoutine, (PVOID)DeviceExtension);
 
