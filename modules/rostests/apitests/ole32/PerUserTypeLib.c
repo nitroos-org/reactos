@@ -83,8 +83,7 @@ static const GUID CLSID_Automation = { 0x00020424, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 
 /* FROM_USER_NOT_YET: Windows answers from the user's, ReactOS does not */
 typedef enum { FROM_USER, FROM_MACHINE, REFUSED, NOT_ASKED, FROM_USER_NOT_YET } ANSWER;
 
-/* For an HRESULT that is expected of a stub: any failure, or not asked */
-#define ANY_FAILURE MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_ITF, 0xfff0)
+/* For an HRESULT that is expected of a stub: not asked */
 #define NO_STUB     MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_ITF, 0xfff1)
 /* S_OK, as Windows answers; ReactOS does not yet */
 #define TODO_ROS_OK MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_ITF, 0xfff2)
@@ -316,8 +315,6 @@ static void CheckStub(const char *Who, IPSFactoryBuffer *Factory, const char *In
     if (Expected == NO_STUB)
         /* nothing measured to hold it against */
         trace("%s: CreateStub for %s returned %lx\n", Who, Interface, hr);
-    else if (Expected == ANY_FAILURE)
-        ok(FAILED(hr), "%s: CreateStub for %s returned %lx\n", Who, Interface, hr);
     else if (Expected == TODO_ROS_OK)
         todo_ros ok(hr == S_OK, "%s: CreateStub for %s returned %lx\n", Who, Interface, hr);
     else
@@ -332,6 +329,7 @@ static void CheckStub(const char *Who, IPSFactoryBuffer *Factory, const char *In
 /*
  * The stubs of the interfaces whose Interface keys are: Both, the user's (a good library) and the machine's (none);
  * UserOnly, the user's; MachineOnly, the machine's; MachineGood, the user's (none) and the machine's (good).
+ * Windows takes the machine's for the last.
  */
 static void Check(const char *Who, IPSFactoryBuffer *Factory, ANSWER TypeLib, ANSWER Extension, HRESULT Both,
                   HRESULT UserOnly, HRESULT MachineOnly, HRESULT MachineGood)
@@ -470,13 +468,13 @@ static void TestOtherUser(IPSFactoryBuffer *Factory)
         {
             /*
              * The process user's Interface key counts when the machine has the interface too. ReactOS does not
-             * read it here: the thread may not open it. What a stub says of a library that is registered nowhere
-             * is asked on ReactOS only.
+             * read it here: the thread may not open it. The interface of the machine's library is asked only of a
+             * token that was not split.
              */
             Check("another user's thread", Factory, FROM_MACHINE,
                   IsElevatedHalf() ? FROM_MACHINE : FROM_USER_NOT_YET,
                   IsElevatedHalf() ? NO_STUB : TODO_ROS_OK, REGDB_E_IIDNOTREG, S_OK,
-                  is_reactos() ? ANY_FAILURE : NO_STUB);
+                  IsDefaultToken() ? TODO_ROS_OK : NO_STUB);
             RevertToSelf();
         }
         else
@@ -518,8 +516,8 @@ START_TEST(PerUserTypeLib)
     g_ElevationType = ElevationType();
     Own = IsElevatedHalf() ? FROM_MACHINE : FROM_USER;
     OwnUserOnly = IsElevatedHalf() ? REGDB_E_IIDNOTREG : S_OK;
-    /* The user's key, which names no library, is taken before the machine's */
-    OwnGoodUser = (IsElevatedHalf() || !is_reactos()) ? NO_STUB : ANY_FAILURE;
+    /* The user's key names a library that is registered nowhere: Windows takes the machine's, ReactOS does not yet */
+    OwnGoodUser = IsDefaultToken() ? TODO_ROS_OK : NO_STUB;
 
     wsprintfW(g_Dir, L"%s\\PerUserTypeLib", Public ? Public : L"C:\\Users\\Public");
     wsprintfW(g_UserTlb, L"%s\\user.tlb", g_Dir);
