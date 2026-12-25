@@ -1965,6 +1965,7 @@ IntResolveDesktop(
                                             ObjectAttributes,
                                             UserMode,
                                             &ProcessLuid,
+                                            FALSE,
                                             MAXIMUM_ALLOWED,
                                             0, 0, 0, 0, 0);
 

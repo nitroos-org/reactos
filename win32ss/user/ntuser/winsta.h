@@ -101,6 +101,7 @@ IntCreateWindowStation(
     IN POBJECT_ATTRIBUTES ObjectAttributes,
     IN KPROCESSOR_MODE AccessMode,
     IN PLUID ServiceLuid OPTIONAL,
+    IN BOOLEAN CreateOnly,
     IN ACCESS_MASK dwDesiredAccess,
     DWORD Unknown2,
     DWORD Unknown3,

@@ -1040,6 +1040,7 @@ IntCheckWindowStationCreateRight(VOID)
  * is then opened as far as its own security lets the caller.
  * ServiceLuid: a logon whose own station, Service-0x<luid>$, is opened or made without that right; NULL if there is
  * none.
+ * CreateOnly: an existing station is not opened, the call fails with STATUS_OBJECT_NAME_COLLISION.
  */
 NTSTATUS
 FASTCALL
@@ -1048,6 +1049,7 @@ IntCreateWindowStation(
     IN POBJECT_ATTRIBUTES ObjectAttributes,
     IN KPROCESSOR_MODE AccessMode,
     IN PLUID ServiceLuid OPTIONAL,
+    IN BOOLEAN CreateOnly,
     IN ACCESS_MASK dwDesiredAccess,
     DWORD Unknown2,
     DWORD Unknown3,
@@ -1078,13 +1080,21 @@ IntCreateWindowStation(
         }
     }
 
-    Status = ObOpenObjectByName(ObjectAttributes,
-                                ExWindowStationObjectType,
-                                AccessMode,
-                                NULL,
-                                dwDesiredAccess,
-                                NULL,
-                                (PVOID*)&hWinSta);
+    if (CreateOnly)
+    {
+        /* The insert below finds out whether the name is free */
+        Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    else
+    {
+        Status = ObOpenObjectByName(ObjectAttributes,
+                                    ExWindowStationObjectType,
+                                    AccessMode,
+                                    NULL,
+                                    dwDesiredAccess,
+                                    NULL,
+                                    (PVOID*)&hWinSta);
+    }
     OpenStatus = Status;
     if (NT_SUCCESS(Status))
     {
@@ -1226,6 +1236,14 @@ IntCreateWindowStation(
         ZwClose(hWinSta); /* The last handle: the object and its name go */
         SetLastNtError(Status);
         return Status;
+    }
+
+    if (Existing && CreateOnly)
+    {
+        /* The attributes the object manager captured had OBJ_OPENIF after all */
+        ZwClose(hWinSta);
+        SetLastNtError(STATUS_OBJECT_NAME_COLLISION);
+        return STATUS_OBJECT_NAME_COLLISION;
     }
 
     if (Existing)
@@ -1570,12 +1588,13 @@ NtUserCreateWindowStation(
      * WindowStations directory; without one it gets the station of its logon. Only window stations go into
      * that directory, and only through here, which accepts nothing but a leaf name in it
      * (IntCheckWindowStationDirectory, IntCheckWindowStationLanded). Opening an existing one is checked
-     * against its own security.
+     * against its own security; without OBJ_OPENIF it is not opened.
      */
     Status = IntCreateWindowStation(&hWinSta,
                                     ObjectAttributes,
                                     UserMode,
                                     NoName ? &ServiceLuid : NULL,
+                                    !(LocalObjectAttributes.Attributes & OBJ_OPENIF),
                                     dwDesiredAccess,
                                     Unknown2,
                                     Unknown3,
