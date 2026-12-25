@@ -833,6 +833,12 @@ IntSetWindowPlacement(PWND Wnd, WINDOWPLACEMENT *wpl, UINT Flags)
 
    sAsync = (Wnd->head.pti->MessageQueue != gptiCurrent->MessageQueue && wpl->flags & WPF_ASYNCWINDOWPLACEMENT);
 
+   /* The placement replaces what a minimized window remembers of having been maximized: SW_SHOWNORMAL and
+      SW_RESTORE give the normal position, as on Windows. WPF_RESTORETOMAXIMIZED is taken over below if the window
+      stays minimized. An asynchronous call does not take it over, so it leaves the flag alone */
+   if ((Wnd->style & WS_MINIMIZE) && !sAsync)
+      Wnd->InternalPos.flags &= ~WPF_RESTORETOMAXIMIZED;
+
    if ( sAsync )
       co_IntSendMessageNoWait( UserHMGetHandle(Wnd), WM_ASYNC_SHOWWINDOW, wpl->showCmd, 0 );
    else
@@ -3560,7 +3566,7 @@ UINT FASTCALL
 co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
 {
    POINT Size, ptMaximized = { 0, 0 };
-   BOOL bToMaximized = FALSE;
+   BOOL bToMaximized = FALSE, bWasMinimized = FALSE;
    WINDOWPLACEMENT wpl;
    LONG old_style;
    UINT SwpFlags = 0;
@@ -3596,17 +3602,35 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
          case SW_FORCEMINIMIZE:
              return SWP_NOSIZE | SWP_NOMOVE;
          }
+         bWasMinimized = TRUE;
+
          /* A window that goes from minimized to maximized gets WM_GETMINMAXINFO while it is still minimized, before
             WM_QUERYOPEN, as on Windows. A program that asks for its placement there must not see a window that is
             neither minimized nor maximized at the minimized position: that would become its normal position */
          if (ShowFlag == SW_MAXIMIZE ||
-             ((ShowFlag == SW_RESTORE || ShowFlag == SW_SHOWDEFAULT) &&
+             ((ShowFlag == SW_RESTORE || ShowFlag == SW_SHOWNOACTIVATE) &&
               (Wnd->InternalPos.flags & WPF_RESTORETOMAXIMIZED)))
          {
             bToMaximized = TRUE;
             IntWinPosGetMinMaxInfo(Wnd, &Size, &ptMaximized, NULL, NULL, TRUE);
          }
-         if (!co_IntSendMessageNoWait(UserHMGetHandle(Wnd), WM_QUERYOPEN, 0, 0))
+
+         /* The window can have changed its state in there. What was decided here is still carried out then, but it
+            is only asked whether it may open while it is minimized. Answering FALSE keeps it minimized */
+         if (Wnd->style & WS_MINIMIZE)
+         {
+            /* The answer of a window of another thread is not waited for */
+            if (Wnd->head.pti == PsGetCurrentThreadWin32Thread())
+            {
+               if (!co_IntSendMessage(UserHMGetHandle(Wnd), WM_QUERYOPEN, 0, 0))
+                  return(SWP_NOSIZE | SWP_NOMOVE | MINMAX_REFUSED);
+            }
+            else if (!co_IntSendMessageNoWait(UserHMGetHandle(Wnd), WM_QUERYOPEN, 0, 0))
+            {
+               return(SWP_NOSIZE | SWP_NOMOVE);
+            }
+         }
+         if (Wnd->state & WNDS_DESTROYED)
          {
             return(SWP_NOSIZE | SWP_NOMOVE);
          }
@@ -3656,7 +3680,7 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
             {
                //ERR("MinMaximize Maximize\n");
                IntSetSnapEdge(Wnd, HTNOWHERE); /* Mark as not snapped (for Win+Left,Up,Down) */
-               if ((Wnd->style & WS_MAXIMIZE) && (Wnd->style & WS_VISIBLE))
+               if ((Wnd->style & WS_MAXIMIZE) && (Wnd->style & WS_VISIBLE) && !bWasMinimized)
                {
                   SwpFlags = SWP_NOSIZE | SWP_NOMOVE;
                   break;
@@ -3676,6 +3700,7 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
                }*/
 
                if (!(old_style & WS_MAXIMIZE)) SwpFlags |= SWP_STATECHANGED;
+               if (bWasMinimized && !(old_style & WS_MINIMIZE)) SwpFlags |= MINMAX_OPENED_INSIDE;
                RECTL_vSetRect(NewPos, wpl.ptMaxPosition.x, wpl.ptMaxPosition.y,
                               //wpl.ptMaxPosition.x + Size.x, wpl.ptMaxPosition.y + Size.y);
                               Size.x, Size.y);
@@ -3683,7 +3708,9 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
             }
 
          case SW_SHOWNOACTIVATE:
-            Wnd->InternalPos.flags &= ~WPF_RESTORETOMAXIMIZED;
+            /* a minimized window that was maximized before comes back maximized */
+            if (!bWasMinimized)
+               Wnd->InternalPos.flags &= ~WPF_RESTORETOMAXIMIZED;
             /* fall through */
          case SW_SHOWNORMAL:
          case SW_RESTORE:
@@ -3691,20 +3718,19 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
             {
                //ERR("MinMaximize Restore\n");
                old_style = IntSetStyle( Wnd, 0, WS_MINIMIZE | WS_MAXIMIZE );
-               if (old_style & WS_MINIMIZE)
+               /* the window can have been opened while it was asked */
+               if (bWasMinimized)
                {
+                  if (!(old_style & WS_MINIMIZE)) SwpFlags |= MINMAX_OPENED_INSIDE;
                   IntShowOwnedPopups(Wnd, TRUE);
 
-                  /* SW_SHOWNORMAL gives the normal position, also to a window that was maximized before */
-                  if ((Wnd->InternalPos.flags & WPF_RESTORETOMAXIMIZED) && ShowFlag != SW_SHOWNORMAL)
+                  /* SW_SHOWNORMAL and SW_SHOWDEFAULT give the normal position, also to a window that was
+                     maximized before */
+                  if (bToMaximized)
                   {
-                     if (bToMaximized)
-                        wpl.ptMaxPosition = ptMaximized;
-                     else
-                        co_WinPosGetMinMaxInfo(Wnd, &Size, &wpl.ptMaxPosition, NULL, NULL);
                      IntSetStyle( Wnd, WS_MAXIMIZE, 0 );
                      SwpFlags |= SWP_STATECHANGED;
-                     RECTL_vSetRect(NewPos, wpl.ptMaxPosition.x, wpl.ptMaxPosition.y, Size.x, Size.y);
+                     RECTL_vSetRect(NewPos, ptMaximized.x, ptMaximized.y, Size.x, Size.y);
                      break;
                   }
                   else
@@ -3925,7 +3951,9 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
          break;
 
       case SW_SHOWNOACTIVATE:
-         Swp |= SWP_NOACTIVATE | SWP_NOZORDER;
+         Swp |= SWP_NOACTIVATE;
+         /* A window that comes back from minimized is raised all the same, as on Windows */
+         if (!(style & WS_MINIMIZE)) Swp |= SWP_NOZORDER;
          /* Fall through. */
       case SW_SHOWNORMAL:
       case SW_SHOWDEFAULT:
@@ -3964,6 +3992,15 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
    {
       UserEndAppStarting(Wnd);
    }
+
+   /* A window that refused to open stays as it is, as on Windows: it is not shown, activated or raised, its owned
+      popups stay hidden and no WinEvent says that it was restored */
+   if (Swp & MINMAX_REFUSED)
+      return WasVisible;
+
+   /* Whoever opened it from inside the messages has announced the end of the minimized state */
+   if (Swp & MINMAX_OPENED_INSIDE)
+      EventMsg = 0;
 
    /* A change between minimized, maximized and normal changes the frame: applications recalculate it on SWP_FRAMECHANGED */
    if (Swp & SWP_STATECHANGED)
@@ -4068,8 +4105,8 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
         co_WinPosSendSizeMove(Wnd);
    }
 
-   /* if previous state was minimized Windows sets focus to the window */
-   if (style & WS_MINIMIZE)
+   /* if previous state was minimized Windows sets focus to the window, except with SW_SHOWNOACTIVATE */
+   if ((style & WS_MINIMIZE) && Cmd != SW_SHOWNOACTIVATE)
    {
       co_UserSetFocus(Wnd);
       // Fix wine Win test_SetFocus todo #3,
