@@ -59,6 +59,7 @@ list(APPEND SOURCE
     ConsoleCP.c
     ConsoleHistoryBounds.c
     ConsoleHistoryBoundsPrivate.c
+    ConsoleHistoryPopup.c
     CopyFile2.c
     CopyFile2Identity.c
     CopyFileStreams.c
@@ -114,6 +115,7 @@ list(APPEND SOURCE
     ConsoleLastRowWide.c
     ConsoleReadLargeBuffer.c
     ConsoleWaitHandle.c
+    ConsoleWriteOutputLastRow.c
     CopyFile2.c
     CopyFile2Identity.c
     CreateEventMutexEx.c

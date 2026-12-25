@@ -151,9 +151,6 @@ LineInputRecallHistory(PCONSRV_CONSOLE Console,
 }
 
 
-// TESTS!!
-PPOPUP_WINDOW Popup = NULL;
-
 PPOPUP_WINDOW
 HistoryDisplayCurrentHistory(PCONSRV_CONSOLE Console,
                              PUNICODE_STRING ExeName);
@@ -178,12 +175,7 @@ LineInputKeyDown(PCONSRV_CONSOLE Console,
             LineInputSetPos(Console, 0);
             LineInputEdit(Console, Console->LineSize, 0, NULL);
 
-            // TESTS!!
-            if (Popup)
-            {
-                DestroyPopupWindow(Popup);
-                Popup = NULL;
-            }
+            DestroyLastPopupWindow(Console);
             return;
         }
 
@@ -321,8 +313,9 @@ LineInputKeyDown(PCONSRV_CONSOLE Console,
             }
             else
             {
-                if (Popup) DestroyPopupWindow(Popup);
-                Popup = HistoryDisplayCurrentHistory(Console, ExeName);
+                /* The console shows one history popup at a time */
+                DestroyLastPopupWindow(Console);
+                HistoryDisplayCurrentHistory(Console, ExeName);
             }
             return;
         }

@@ -267,4 +267,37 @@ DestroyPopupWindow(
     ConsoleFreeHeap(Popup);
 }
 
+/* Remove the console's newest popup, if it has one, and put back what was under it */
+VOID
+DestroyLastPopupWindow(
+    IN PCONSRV_CONSOLE Console)
+{
+    if (IsListEmpty(&Console->PopupWindows)) return;
+
+    DestroyPopupWindow(CONTAINING_RECORD(Console->PopupWindows.Blink,
+                                         POPUP_WINDOW,
+                                         ListEntry));
+}
+
+/* A screen buffer goes away: free its popups, there is nothing to put back */
+VOID
+DiscardPopupWindows(
+    IN PCONSRV_CONSOLE Console,
+    IN PCONSOLE_SCREEN_BUFFER ScreenBuffer)
+{
+    PLIST_ENTRY Entry, Next;
+    PPOPUP_WINDOW Popup;
+
+    for (Entry = Console->PopupWindows.Flink; Entry != &Console->PopupWindows; Entry = Next)
+    {
+        Next = Entry->Flink;
+        Popup = CONTAINING_RECORD(Entry, POPUP_WINDOW, ListEntry);
+        if ((PCONSOLE_SCREEN_BUFFER)Popup->ScreenBuffer != ScreenBuffer) continue;
+
+        RemoveEntryList(&Popup->ListEntry);
+        ConsoleFreeHeap(Popup->OldContents);
+        ConsoleFreeHeap(Popup);
+    }
+}
+
 /* EOF */

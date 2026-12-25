@@ -10,6 +10,7 @@
 /* INCLUDES *******************************************************************/
 
 #include <consrv.h>
+#include "../popup.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -140,6 +141,9 @@ ConDrvDeleteScreenBuffer(PCONSOLE_SCREEN_BUFFER Buffer)
      * change it.
      */
     TermReleaseScreenBuffer(Console, Buffer);
+
+    /* The popups drawn on this buffer must not outlive it */
+    DiscardPopupWindows((PCONSRV_CONSOLE)Console, Buffer);
 
     RemoveEntryList(&Buffer->ListEntry);
     if (Buffer == Console->ActiveBuffer)
