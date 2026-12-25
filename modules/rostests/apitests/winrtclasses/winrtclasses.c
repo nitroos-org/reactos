@@ -1488,6 +1488,7 @@ static const WCHAR *const RegisteredClasses[] =
     L"Windows.Networking.Connectivity.NetworkInformation",
     L"Windows.Security.Authentication.OnlineId.OnlineIdServiceTicketRequest",
     L"Windows.Security.Authentication.OnlineId.OnlineIdSystemAuthenticator",
+    L"Windows.Security.EnterpriseData.ProtectionPolicyManager",
     L"Windows.System.DispatcherQueue",
     L"Windows.System.DispatcherQueueController",
     L"Windows.System.Profile.PlatformDiagnosticsAndUsageDataSettings",

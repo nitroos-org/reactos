@@ -52,6 +52,7 @@ SysWOW64/windows.ui.dll
 @0x600 SysWOW64/windows.globalization.dll
 @0x600 SysWOW64/windows.networking.connectivity.dll
 @0x600 SysWOW64/windows.security.authentication.onlineid.dll
+@0x600 SysWOW64/windows.security.enterprisedata.dll
 # Windows.System.Launcher (registered for 32-bit in hivesft_amd64.inf).
 @0x600 SysWOW64/windows.system.launcher.dll
 # Windows.System.Profile.PlatformDiagnosticsAndUsageDataSettings (registered for 32-bit in hivesft_amd64.inf).
