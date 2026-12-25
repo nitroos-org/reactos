@@ -29,8 +29,11 @@ static DWORD OpenRules(REGSAM sam, BOOL create, HKEY *phk)
 
 DWORD FwNewId(PWSTR *pId)
 {
-    UUID u; RPC_WSTR s = NULL; PWSTR id;
-    if (UuidCreate(&u) != RPC_S_OK && 0) return ERROR_GEN_FAILURE;
+    UUID u; RPC_WSTR s = NULL; PWSTR id; RPC_STATUS st;
+    /* RPC_S_UUID_LOCAL_ONLY is an id unique on this machine, which is all a rule id has to be; on any other failure the
+       UUID is not set, and a rule must not get an id from whatever it holds */
+    st = UuidCreate(&u);
+    if (st != RPC_S_OK && st != RPC_S_UUID_LOCAL_ONLY) return ERROR_GEN_FAILURE;
     if (UuidToStringW(&u, &s) != RPC_S_OK) return ERROR_NOT_ENOUGH_MEMORY;
     id = HeapAlloc(GetProcessHeap(), 0, (wcslen((PCWSTR)s) + 3) * sizeof(WCHAR));
     if (!id) { RpcStringFreeW(&s); return ERROR_NOT_ENOUGH_MEMORY; }
