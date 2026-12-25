@@ -1065,7 +1065,10 @@ MsgiUnicodeToAnsiMessage(HWND hwnd, LPMSG AnsiMsg, LPMSG UnicodeMsg)
                 }
             }
 
-          CsA = RtlAllocateHeap(GetProcessHeap(), 0, sizeof(CREATESTRUCTA) + sizeof(MDICREATESTRUCTA) + NameSize + ClassSize);
+          /* Programs hand this structure to DefWindowProcW too, which reads the name as UTF-16.
+             The zeroed WCHAR after the strings ends that read inside the block. */
+          CsA = RtlAllocateHeap(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                sizeof(CREATESTRUCTA) + sizeof(MDICREATESTRUCTA) + NameSize + ClassSize + sizeof(WCHAR));
           if (NULL == CsA)
             {
               return FALSE;
