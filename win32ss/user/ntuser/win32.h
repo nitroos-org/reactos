@@ -115,6 +115,10 @@ typedef struct _THREADINFO
     DWORD               dwExpWinVer;
     DWORD               dwCompatFlags;
     DWORD               dwCompatFlags2;
+    /* The window and command of the user's Alt+Tab or Alt+Esc while the default window procedure has it:
+       no CBT hook is asked about that one command */
+    HWND                hwndSystemSwitch;
+    WPARAM              wSystemSwitch;
     struct _USER_MESSAGE_QUEUE* pqAttach;
     PTHREADINFO         ptiSibling;
     ULONG               fsHooks;
