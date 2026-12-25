@@ -880,7 +880,8 @@ static HRESULT reg_get_typelib_module(REFIID iid, WCHAR *module, DWORD len)
     if (err)
     {
         ERR("No %s key found.\n", interfacekey);
-        return err == ERROR_FILE_NOT_FOUND ? REGDB_E_IIDNOTREG : E_FAIL;
+        /* A thread that is refused the key is told what Windows tells an anonymous one: there is no such interface */
+        return err == ERROR_FILE_NOT_FOUND || err == ERROR_ACCESS_DENIED ? REGDB_E_IIDNOTREG : E_FAIL;
     }
 
     tlguidlen = sizeof(tlguid);
