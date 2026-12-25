@@ -134,6 +134,7 @@ list(APPEND SOURCE
     MaskBlt.c
     NaturalWidths.c
     NtGdiAddFontResource.c
+    OneBppEdges.c
     OffsetClipRgn.c
     OffsetRgn.c
     PaintRgn.c
