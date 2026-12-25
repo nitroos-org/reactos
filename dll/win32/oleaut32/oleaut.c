@@ -875,7 +875,13 @@ static HRESULT reg_get_typelib_module(REFIID iid, WCHAR *module, DWORD len)
     err = open_interface_key_ascii(interfacekey, KEY_READ, &ikey);
     if (err && (opposite == KEY_WOW64_32KEY || (IsWow64Process(GetCurrentProcess(), &is_wow64)
                                                 && is_wow64)))
-        err = open_interface_key_ascii(interfacekey, KEY_READ|opposite, &ikey);
+    {
+        LSTATUS other = open_interface_key_ascii(interfacekey, KEY_READ|opposite, &ikey);
+
+        /* A key that refuses the thread is not one that is missing */
+        if (!other || err == ERROR_FILE_NOT_FOUND)
+            err = other;
+    }
 
     if (err)
     {
