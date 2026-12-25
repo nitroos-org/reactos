@@ -17,7 +17,10 @@
  *    token decides, not the token of the process;
  *  - EnumDeviceDrivers called by a Low process returns FALSE with error 5 (ERROR_ACCESS_DENIED).
  * Not measured: a standard user at Medium, a process in an AppContainer, a native 32-bit Windows.
- * A 32-bit process of this system has no translation of the class yet, so the rows skip there.
+ * The rows run for a 64-bit and for a 32-bit caller; the layout checks follow the caller's own structures.
+ * A 32-bit caller under WoW64 reads the low 32 bits of each load address, no Section and no MappedBase, and
+ * gets no entry in a buffer that is short of the list by 283 bytes or more; one that is a single byte short
+ * gets all entries but the last (measured on Windows 10 19045, the sizes between are not).
  */
 
 #include "precomp.h"
@@ -69,6 +72,103 @@ RefusedCheck(
     return Failures;
 }
 
+/*
+ * Buffers too small for the list: none, 1 and 3 bytes, the header alone, one byte less than one entry, one
+ * entry, one entry and 16 bytes, half the list, 285, 284, 283 bytes and one byte less than the list. All give
+ * the length of the list, except the last one under WoW64, and the count once the header fits. Under WoW64 no
+ * entry is written, except in the last one, which gets all but the last entry. What a 64-bit caller gets of an
+ * entry in part is not checked.
+ */
+static
+VOID
+Test_ShortBuffer(
+    _In_ ULONG Needed,
+    _In_ ULONG Count)
+{
+    const ULONG Header = FIELD_OFFSET(RTL_PROCESS_MODULES, Modules);
+    const ULONG Entry = sizeof(RTL_PROCESS_MODULE_INFORMATION);
+    const ULONG Sizes[] = { 0, 1, 3, Header, Header + Entry - 1, Header + Entry, Header + Entry + 16,
+                            Needed / 2, Needed - 285, Needed - 284, Needed - 283, Needed - 1 };
+    PUCHAR Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, Needed);
+    PRTL_PROCESS_MODULES Modules = (PRTL_PROCESS_MODULES)Buffer;
+    ULONG i, j, Size, Length, Written;
+    NTSTATUS Status;
+    BOOLEAN Last;
+
+    if (!Buffer)
+    {
+        skip("no memory\n");
+        return;
+    }
+    for (i = 0; i < RTL_NUMBER_OF(Sizes); i++)
+    {
+        Size = Sizes[i];
+        Last = (Size == Needed - 1);
+        RtlFillMemory(Buffer, Needed, SENTINEL);
+        Length = 0xBAADAD;
+        Status = NtQuerySystemInformation(SystemModuleInformation, Buffer, Size, &Length);
+        ok(Status == STATUS_INFO_LENGTH_MISMATCH, "size %lu: status 0x%lx\n", Size, (ULONG)Status);
+        if (IsWow64() && Last)
+            ok(Length == 0xBAADAD, "size %lu: length %lu, expected none\n", Size, Length);
+        else
+            ok(Length == Needed, "size %lu: length %lu, expected %lu\n", Size, Length, Needed);
+
+        if (Size < Header)
+        {
+            for (j = 0; j < Size; j++)
+                ok(Buffer[j] == SENTINEL, "size %lu: byte %lu written\n", Size, j);
+            continue;
+        }
+        ok(Modules->NumberOfModules == Count, "size %lu: count %lu, expected %lu\n",
+           Size, Modules->NumberOfModules, Count);
+        if (!IsWow64())
+            continue;
+
+        /* Where the writing has to stop */
+        Written = Last ? Header + (Count - 1) * Entry : Header;
+        if (Last)
+            ok(Modules->Modules[Count - 2].LoadOrderIndex == Count - 2, "the last entry that fits is not filled\n");
+        for (j = Written; j < Needed && Buffer[j] == SENTINEL; j++)
+            ;
+        ok(j == Needed, "size %lu: byte %lu written\n", Size, j);
+    }
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+}
+
+/* The load addresses name the drivers, for a 32-bit caller by their low 32 bits */
+static
+VOID
+Test_EnumDeviceDrivers(
+    _In_ PRTL_PROCESS_MODULES Modules)
+{
+    typedef DWORD (WINAPI *PFN_GetDeviceDriverBaseNameA)(LPVOID, LPSTR, DWORD);
+    HMODULE Psapi = LoadLibraryW(L"psapi.dll");
+    PFN_EnumDeviceDrivers pEnumDeviceDrivers;
+    PFN_GetDeviceDriverBaseNameA pGetDeviceDriverBaseNameA;
+    PRTL_PROCESS_MODULE_INFORMATION Second = &Modules->Modules[1];
+    LPVOID Bases[2] = { NULL, NULL };
+    CHAR Name[256] = "";
+    DWORD Needed = 0;
+    BOOL Ret;
+
+    pEnumDeviceDrivers = Psapi ? (PFN_EnumDeviceDrivers)GetProcAddress(Psapi, "EnumDeviceDrivers") : NULL;
+    pGetDeviceDriverBaseNameA = Psapi ?
+        (PFN_GetDeviceDriverBaseNameA)GetProcAddress(Psapi, "GetDeviceDriverBaseNameA") : NULL;
+    if (!pEnumDeviceDrivers || !pGetDeviceDriverBaseNameA)
+    {
+        skip("EnumDeviceDrivers is not available\n");
+        return;
+    }
+    Ret = pEnumDeviceDrivers(Bases, sizeof(Bases), &Needed);
+    ok(Ret, "EnumDeviceDrivers failed: %lu\n", GetLastError());
+    ok(Needed == Modules->NumberOfModules * sizeof(LPVOID), "needed %lu for %lu modules\n",
+       Needed, Modules->NumberOfModules);
+    ok(Bases[1] == Second->ImageBase, "base %p, expected %p\n", Bases[1], Second->ImageBase);
+    pGetDeviceDriverBaseNameA(Bases[1], Name, sizeof(Name));
+    ok(!strcmp(Name, (PCSTR)Second->FullPathName + Second->OffsetToFileName), "name %s, expected %s\n",
+       Name, (PCSTR)Second->FullPathName + Second->OffsetToFileName);
+}
+
 /* The list as a Medium or High caller gets it: a non-zero count, the kernel first */
 static
 VOID
@@ -97,11 +197,28 @@ Test_Allowed(VOID)
     ok_ntstatus(Status, STATUS_SUCCESS);
     if (NT_SUCCESS(Status) && Modules)
     {
-        ok(Modules->NumberOfModules > 0, "no modules in the list\n");
-        ok(Modules->Modules[0].ImageBase != NULL, "the first module has no base\n");
+        ULONG Count = Modules->NumberOfModules, i, Bad = 0;
+
+        ok(Count > 1, "%lu modules in the list\n", Count);
+        ok(Length == FIELD_OFFSET(RTL_PROCESS_MODULES, Modules) + Count * sizeof(Modules->Modules[0]),
+           "length %lu for %lu modules\n", Length, Count);
         ok(strstr((PCSTR)Modules->Modules[0].FullPathName, "ntoskrnl") != NULL ||
            strstr((PCSTR)Modules->Modules[0].FullPathName, "ntkrnl") != NULL,
            "the first module is %s\n", Modules->Modules[0].FullPathName);
+        for (i = 0; i < Count; i++)
+        {
+            PRTL_PROCESS_MODULE_INFORMATION Module = &Modules->Modules[i];
+
+            if (Module->LoadOrderIndex != i || !Module->ImageBase || !Module->ImageSize || !Module->FullPathName[0] ||
+                Module->OffsetToFileName >= sizeof(Module->FullPathName) ||
+                (IsWow64() && (Module->Section || Module->MappedBase)))
+            {
+                Bad++;
+            }
+        }
+        ok(Bad == 0, "%lu of %lu entries are wrong\n", Bad, Count);
+        Test_ShortBuffer(Length, Count);
+        Test_EnumDeviceDrivers(Modules);
     }
     if (Modules)
         RtlFreeHeap(RtlGetProcessHeap(), 0, Modules);
@@ -275,11 +392,6 @@ Done:
 
 START_TEST(NtQuerySystemModuleList)
 {
-    if (IsWow64())
-    {
-        skip("a 32-bit process has no translation of SystemModuleInformation yet\n");
-        return;
-    }
     if (IsLowIntegrity())
     {
         skip("the parent of the rows must not be a low integrity process\n");
