@@ -51,12 +51,14 @@ static VOID DisplayName(VOID)
             {
                 WCHAR key[64]; PWSTR desc = NULL;
                 wsprintfW(key, L"\\StringFileInfo\\%04x%04x\\FileDescription", tr->Lang, tr->CodePage);
-                /* a description of only blanks (some compilers write one) is no name: the file name stands in */
+                /* a description of only blanks (some compilers write one) is no name: the file name stands in. The
+                   text is read only within the length the call returns: it need not end with a terminator there */
                 if (VerQueryValueW(data, key, (PVOID *)&desc, &len) && desc)
                 {
-                    while (*desc == L' ' || *desc == L'\t') desc++;
-                    if (*desc)
-                        lstrcpynW(g_Name, desc, ARRAYSIZE(g_Name));
+                    UINT n = 0;
+                    while (len && (*desc == L' ' || *desc == L'\t')) { desc++; len--; }
+                    while (n < len && n < ARRAYSIZE(g_Name) - 1 && desc[n]) { g_Name[n] = desc[n]; n++; }
+                    g_Name[n] = 0;
                 }
             }
         }
