@@ -30,8 +30,14 @@ USBSTOR_Cancel(
     IN  PIRP Irp)
 {
     PFDO_DEVICE_EXTENSION FDODeviceExtension;
+    PDEVICE_OBJECT FdoDevice = DeviceObject;
 
-    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+    // IoCancelIrp passes the device object of the request's stack location: the PDO the request was sent
+    // to. Its list is the FDO's.
+    if (!((PUSBSTOR_COMMON_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->IsFDO)
+        FdoDevice = ((PPDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->LowerDeviceObject;
+
+    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)FdoDevice->DeviceExtension;
     ASSERT_IRQL_EQUAL(DISPATCH_LEVEL);
     ASSERT(FDODeviceExtension->Common.IsFDO);
 
@@ -42,7 +48,7 @@ USBSTOR_Cancel(
     IoReleaseCancelSpinLock(Irp->CancelIrql);
     Irp->IoStatus.Status = STATUS_CANCELLED;
 
-    USBSTOR_QueueTerminateRequest(DeviceObject, Irp);
+    USBSTOR_QueueTerminateRequest(FdoDevice, Irp);
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
     // A waiting request left the list; the active one, or the reset recovery, still starts the next.
