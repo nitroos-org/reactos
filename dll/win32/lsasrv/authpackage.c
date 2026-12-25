@@ -2850,6 +2850,10 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
     }
 
 done:
+    /* A token that did not reach the client goes first: while it is open, the kernel keeps its logon session */
+    if (TokenHandle != NULL)
+        NtClose(TokenHandle);
+
     if (!NT_SUCCESS(Status))
     {
         /* End the logon session only if this request's package logon made it; a package that fails has
@@ -2873,9 +2877,6 @@ done:
     {
         LsapSetLogonUserReply(RequestMsg, ProfileBuffer, ProfileBufferLength, &LogonId, ClientToken, SubStatus);
     }
-
-    if (TokenHandle != NULL)
-        NtClose(TokenHandle);
 
     /* Free the local groups */
     if (LocalGroups != NULL)

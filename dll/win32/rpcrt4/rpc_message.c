@@ -1831,6 +1831,41 @@ fail:
 }
 
 /***********************************************************************
+ *           RPCRT4_RefuseRequest (internal)
+ *
+ * Read the next request of the client, all of its fragments, and answer it with a fault. Nothing of it is kept or
+ * dispatched. Any other packet ends this without an answer. The caller closes the connection afterwards.
+ */
+RPC_STATUS RPCRT4_RefuseRequest(RpcConnection *conn, RPC_STATUS reason)
+{
+  RpcPktHdr *hdr;
+  void *payload;
+  RPC_STATUS status;
+  ULONG call_id;
+  BOOL last;
+
+  do
+  {
+    status = RPCRT4_receive_fragment(conn, &hdr, &payload);
+    if (status != RPC_S_OK) return status;
+    if (hdr->common.ptype != PKT_REQUEST)
+      status = RPC_S_PROTOCOL_ERROR;
+    call_id = hdr->common.call_id;
+    last = (hdr->common.flags & RPC_FLG_LAST) != 0;
+    free(hdr);
+    free(payload);
+    if (status != RPC_S_OK) return status;
+  } while (!last);
+
+  hdr = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION, RPC2NCA_STATUS(reason));
+  if (!hdr) return RPC_S_OUT_OF_RESOURCES;
+  hdr->common.call_id = call_id;
+  status = RPCRT4_Send(conn, hdr, NULL, 0);
+  free(hdr);
+  return status;
+}
+
+/***********************************************************************
  *           RPCRT4_Receive (internal)
  *
  * Receive a packet from connection and merge the fragments.
