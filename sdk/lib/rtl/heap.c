@@ -4264,27 +4264,51 @@ RtlpFollowsPreviousEntry(PHEAP_SEGMENT Segment, PHEAP_ENTRY Entry)
     return Previous->Size == Entry->PreviousSize;
 }
 
-/* A refused block is reported in the last error too when there is no readable memory for a header in front of
-   the pointer, or for the tail pattern behind the block */
+/* Reads one byte of the header at Entry and tells whether it is on a guard page. The guard is consumed by the
+   read, as by any access to such a page. No other exception is handled here */
+static
+BOOLEAN
+RtlpEntryHitsGuardPage(PHEAP_ENTRY Entry)
+{
+    _SEH2_TRY
+    {
+        (VOID)*(volatile UCHAR *)&Entry->Flags;
+    }
+    _SEH2_EXCEPT(_SEH2_GetExceptionCode() == STATUS_GUARD_PAGE_VIOLATION ? EXCEPTION_EXECUTE_HANDLER
+                                                                         : EXCEPTION_CONTINUE_SEARCH)
+    {
+        _SEH2_YIELD(return TRUE);
+    }
+    _SEH2_END;
+
+    return FALSE;
+}
+
+/* A refused block is reported in the last error too when the header in front of the pointer is on a guard page,
+   when there is no readable memory for it, or for the tail pattern behind the block */
 static VOID
-RtlpReportUnreadableEntry(PHEAP_ENTRY Entry, BOOLEAN TailUnreadable)
+RtlpReportUnreadableEntry(PHEAP_ENTRY Entry, BOOLEAN TailUnreadable, BOOLEAN GuardPage)
 {
     MEMORY_BASIC_INFORMATION Information;
 
     if (RtlpGetMode() != UserMode)
         return;
 
-    /* The page is asked about, not touched: a guard page stays armed */
-    if (!TailUnreadable &&
+    if (!GuardPage && !TailUnreadable &&
         NT_SUCCESS(ZwQueryVirtualMemory(NtCurrentProcess(), Entry, MemoryBasicInformation,
                                         &Information, sizeof(Information), NULL)) &&
-        Information.State == MEM_COMMIT &&
-        !(Information.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+        Information.State == MEM_COMMIT)
     {
-        return;
+        if (!(Information.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+            return;
+
+        /* A pointer outside the heap, with its header on a guard page. The page is not the heap's, it can be the
+           guard of a thread's stack: it is not read, and stays armed */
+        if ((Information.Protect & PAGE_GUARD) && !((ULONG_PTR)Entry & (HEAP_ENTRY_SIZE - 1)))
+            GuardPage = TRUE;
     }
 
-    RtlSetLastWin32ErrorAndNtStatusFromNtStatus(STATUS_ACCESS_VIOLATION);
+    RtlSetLastWin32ErrorAndNtStatusFromNtStatus(GuardPage ? STATUS_GUARD_PAGE_VIOLATION : STATUS_ACCESS_VIOLATION);
 }
 
 /* The entry comes from the caller's pointer: nothing is read through it before it is known to be in this heap */
@@ -4293,7 +4317,8 @@ BOOLEAN
 RtlpCheckHeapEntry(
     PHEAP Heap,
     PHEAP_ENTRY HeapEntry,
-    PBOOLEAN TailUnreadable)
+    PBOOLEAN TailUnreadable,
+    PBOOLEAN GuardPage)
 {
     PHEAP_SEGMENT Segment = NULL;
     PHEAP_ENTRY NextEntry;
@@ -4322,6 +4347,13 @@ RtlpCheckHeapEntry(
                 break;
         }
         if (Current == &Heap->VirtualAllocdBlocks) goto invalid_entry;
+    }
+
+    /* The caller may have made the page of the header a guard page */
+    if (GuardPage && RtlpEntryHitsGuardPage(HeapEntry))
+    {
+        *GuardPage = TRUE;
+        goto invalid_entry;
     }
 
     if (!(HeapEntry->Flags & HEAP_ENTRY_BUSY)) goto invalid_entry;
@@ -4408,7 +4440,7 @@ RtlpValidateHeapEntry(
 {
     BOOLEAN TailUnreadable = FALSE;
 
-    return RtlpCheckHeapEntry(Heap, HeapEntry, &TailUnreadable);
+    return RtlpCheckHeapEntry(Heap, HeapEntry, &TailUnreadable, NULL);
 }
 
 BOOLEAN NTAPI
@@ -4939,11 +4971,11 @@ BOOLEAN NTAPI RtlValidateHeap(
         HeapValid = RtlpValidateHeap(Heap, TRUE);
     else
     {
-        BOOLEAN TailUnreadable = FALSE;
+        BOOLEAN TailUnreadable = FALSE, GuardPage = FALSE;
 
-        HeapValid = RtlpCheckHeapEntry(Heap, (PHEAP_ENTRY)Block - 1, &TailUnreadable);
+        HeapValid = RtlpCheckHeapEntry(Heap, (PHEAP_ENTRY)Block - 1, &TailUnreadable, &GuardPage);
         if (!HeapValid)
-            RtlpReportUnreadableEntry((PHEAP_ENTRY)Block - 1, TailUnreadable);
+            RtlpReportUnreadableEntry((PHEAP_ENTRY)Block - 1, TailUnreadable, GuardPage);
     }
 
     /* Unlock if it's lockable */
