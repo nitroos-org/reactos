@@ -376,8 +376,8 @@ IntCreateServiceSecurity(
      * default window station and desktop handles
      * were created before. The desktop and winsta
      * objects grant access on a separate type basis.
-     * The user is granted full access to the window
-     * station first and then full access to the desktop.
+     * The user is granted the rights a service needs on
+     * the window station first and then on the desktop.
      * After that admins are granted specific rights
      * separately, just like the user. Ultimately the
      * ACEs that handle desktop rights management are
@@ -411,14 +411,15 @@ IntCreateServiceSecurity(
     }
 
     /*
-     * The authenticated user is the ultimate and absolute
-     * king in charge of the created (or opened, whatever that is)
-     * window station object.
+     * The authenticated user works with the created (or opened)
+     * window station. The list does not grant everything: a service
+     * does not get to list the desktops, to change the attributes,
+     * to be enumerated or to read the screen.
      */
     Status = RtlAddAccessAllowedAceEx(ServiceDacl,
                                       ACL_REVISION,
                                       0,
-                                      WINSTA_ACCESS_ALL,
+                                      SERVICE_WINSTA_USER_ACCESS,
                                       TokenUser->User.Sid);
     if (!NT_SUCCESS(Status))
     {
@@ -427,15 +428,15 @@ IntCreateServiceSecurity(
     }
 
     /*
-     * The authenticated user also has the ultimate power
-     * over the desktop object as well. This ACE cannot
-     * be propagated but inherited. See the comment
-     * above regarding ACL size for further explanation.
+     * The authenticated user works with the desktop object
+     * as well, without the journal and the switch rights.
+     * This ACE cannot be propagated but inherited. See the
+     * comment above regarding ACL size for further explanation.
      */
     Status = RtlAddAccessAllowedAceEx(ServiceDacl,
                                       ACL_REVISION,
                                       INHERIT_ONLY_ACE | NO_PROPAGATE_INHERIT_ACE | OBJECT_INHERIT_ACE,
-                                      DESKTOP_ALL_ACCESS,
+                                      SERVICE_DESKTOP_USER_ACCESS,
                                       TokenUser->User.Sid);
     if (!NT_SUCCESS(Status))
     {
