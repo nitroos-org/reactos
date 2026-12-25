@@ -486,13 +486,18 @@ IntCreateServiceSecurity(
         goto Quit;
     }
 
-    /* This descriptor is ownerless */
+    /*
+     * LocalSystem owns its window station. This is said here because
+     * the default owner of its token is the group of administrators.
+     * For another user the default owner of the token is taken.
+     */
     Status = RtlSetOwnerSecurityDescriptor(&AbsSD,
-                                           NULL,
+                                           RtlEqualSid(TokenUser->User.Sid, SeExports->SeLocalSystemSid) ?
+                                               TokenUser->User.Sid : NULL,
                                            FALSE);
     if (!NT_SUCCESS(Status))
     {
-        ERR("IntCreateServiceSecurity(): Failed to make the absolute SD as ownerless (Status 0x%08lx)\n", Status);
+        ERR("IntCreateServiceSecurity(): Failed to set the owner of the absolute SD (Status 0x%08lx)\n", Status);
         goto Quit;
     }
 
@@ -560,6 +565,83 @@ Quit:
         }
     }
 
+    return Status;
+}
+
+/**
+ * @brief
+ * Creates a security descriptor that says who owns a new
+ * object, and nothing else: the access list of the object
+ * comes from its container, as if it had no descriptor.
+ *
+ * @param[out] OwnerSd
+ * A pointer to a newly allocated and created security
+ * descriptor with LocalSystem as the owner, if that is the
+ * user of the current token: the default owner of its token
+ * is the group of administrators. NULL for another user, for
+ * whom the default owner of the token is taken.
+ *
+ * @return
+ * Returns STATUS_SUCCESS if the function has successfully
+ * created the security descriptor. STATUS_NO_MEMORY is
+ * returned if it could not be allocated. A failure NTSTATUS
+ * code is returned otherwise.
+ */
+NTSTATUS
+NTAPI
+IntCreateOwnerSecurity(
+    _Out_ PSECURITY_DESCRIPTOR *OwnerSd)
+{
+    NTSTATUS Status;
+    ULONG RelSDSize = 0;
+    SECURITY_DESCRIPTOR AbsSD;
+    PSECURITY_DESCRIPTOR RelSD = NULL;
+    PTOKEN_USER TokenUser = NULL;
+
+    *OwnerSd = NULL;
+
+    Status = IntQueryUserSecurityIdentification(&TokenUser);
+    if (!TokenUser)
+    {
+        ERR("IntCreateOwnerSecurity(): Failed to query the token user (Status 0x%08lx)\n", Status);
+        return Status;
+    }
+    if (!RtlEqualSid(TokenUser->User.Sid, SeExports->SeLocalSystemSid))
+        goto Quit;
+
+    Status = RtlCreateSecurityDescriptor(&AbsSD, SECURITY_DESCRIPTOR_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetOwnerSecurityDescriptor(&AbsSD, TokenUser->User.Sid, FALSE);
+    if (!NT_SUCCESS(Status))
+        goto Quit;
+
+    Status = RtlAbsoluteToSelfRelativeSD(&AbsSD, NULL, &RelSDSize);
+    if (Status != STATUS_BUFFER_TOO_SMALL)
+    {
+        ERR("IntCreateOwnerSecurity(): Unexpected status code, must be STATUS_BUFFER_TOO_SMALL (Status 0x%08lx)\n", Status);
+        Status = STATUS_UNSUCCESSFUL;
+        goto Quit;
+    }
+
+    RelSD = IntAllocateSecurityBuffer(RelSDSize);
+    if (!RelSD)
+    {
+        Status = STATUS_NO_MEMORY;
+        goto Quit;
+    }
+
+    Status = RtlAbsoluteToSelfRelativeSD(&AbsSD, RelSD, &RelSDSize);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("IntCreateOwnerSecurity(): Failed to convert absolute SD to a relative one (Status 0x%08lx)\n", Status);
+        IntFreeSecurityBuffer(RelSD);
+        goto Quit;
+    }
+
+    *OwnerSd = RelSD;
+
+Quit:
+    IntFreeSecurityBuffer(TokenUser);
     return Status;
 }
 

@@ -115,4 +115,9 @@ NTAPI
 IntCreateServiceSecurity(
     _Out_ PSECURITY_DESCRIPTOR *ServiceSd);
 
+NTSTATUS
+NTAPI
+IntCreateOwnerSecurity(
+    _Out_ PSECURITY_DESCRIPTOR *OwnerSd);
+
 /* EOF */
