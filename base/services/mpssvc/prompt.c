@@ -21,6 +21,18 @@
  *   Allow access -> an inbound allow rule for TCP and one for UDP, program = the listener's path, for the checked
  *                   profiles (as the Windows prompt does);
  *   Cancel / closed -> inbound block rules, so the question is not asked again.
+ * Only these two exact answers count (FWALERT_ALLOW with at least one checked profile, FWALERT_BLOCK; both carry a
+ * marker that no NTSTATUS, Win32 error or STILL_ACTIVE has). Any other end of the dialog (another exit code, a dialog that
+ * could not start, a failed wait, the service stopping) writes no rule: the listener stays blocked by the default
+ * inbound action, as it was while the question was open, and the program is asked again the next time it starts to
+ * listen; after PROMPT_MAX_MISSES such ends in a row for one program it is not asked again until the rules change or
+ * the service restarts.
+ * The answer is the dialog's exit code. The process and its first thread get a security descriptor of their own
+ * (owner and group SYSTEM; SYSTEM all access; the user only SYNCHRONIZE and the limited query right, which is what the
+ * shell and Task Manager use to show it and wait for it), so processes of the user without the debug privilege
+ * (restricted, sandboxed or Low ones) cannot end the dialog, write into it or start a thread in it. An unrestricted
+ * process of the user can enable SeDebugPrivilege and open it fully; such a process can change the rules directly.
+ * Threads the dialog starts later get the default DACL of the user's token, not this descriptor.
  * Only administrators are asked (there is no elevation prompt here): a standard user's listener stays blocked.
  */
 #include <stdio.h>
@@ -34,19 +46,27 @@
 #include <winsvc.h>
 #include <winioctl.h>
 #include <tlhelp32.h>
+#include <sddl.h>
 #include <reactos/nitrofw.h>
 #include <fwstore.h>
 
 #define PROMPT_POLL_MS       1000
 #define PROMPT_RETRY_MS      5000      /* no shell to show the dialog on yet */
 #define PROMPT_MIN_GAP_MS    2000      /* between two dialogs */
-#define FWALERT_ALLOW        0x100
+#define PROMPT_MAX_MISSES    3         /* questions in a row without an answer before a program is no longer asked */
+/* The dialog's exit codes (fwalert.c has the same values). The marker has the customer bit (0x20000000) of an NTSTATUS
+   set, so no status the system ends a process with, no Win32 error code and no STILL_ACTIVE can be taken for an answer */
+#define FWALERT_MARKER       0x2F7A0000
+#define FWALERT_ALLOW        (FWALERT_MARKER | 0x100)  /* exit code: FWALERT_ALLOW | the checked profiles */
+#define FWALERT_BLOCK        (FWALERT_MARKER | 0x200)  /* exit code: Cancel, or the dialog was closed */
 
 #define MAX_SEEN     512
 #define MAX_HANDLED  1024
+#define MAX_MISSES   64
 
 typedef struct { WCHAR Path[MAX_PATH]; ULONG Bit; BOOL Answered; } SEEN;   /* Answered: the answer is stored as rules */
 typedef struct { ULONG Pid; LONGLONG Created; USHORT Port; UCHAR Proto; } HANDLED;
+typedef struct { WCHAR Path[MAX_PATH]; ULONG Count; } MISSES;   /* questions in a row that ended without an answer */
 
 typedef struct _REQ
 {
@@ -63,6 +83,8 @@ static SEEN g_Seen[MAX_SEEN];
 static ULONG g_NSeen, g_SeenRing;
 static HANDLED g_Handled[MAX_HANDLED];
 static ULONG g_HandledNext;
+static MISSES g_Misses[MAX_MISSES];
+static ULONG g_NMisses, g_MissesRing;
 static HANDLE g_hStop, g_hWorker;
 static volatile LONG g_Busy;
 static DWORD g_NextTry, g_LastDialog;   /* GetTickCount values; 0 = unset */
@@ -174,6 +196,36 @@ static VOID HandledRemove(const NITROFW_LISTENER *l)
     EnterCriticalSection(&g_Lock);
     for (i = 0; i < MAX_HANDLED; i++)
         if (g_Handled[i].Pid && SameKey(&g_Handled[i], l)) g_Handled[i].Pid = 0;
+    LeaveCriticalSection(&g_Lock);
+}
+
+/* one more question of the program ended without an answer: returns how many in a row */
+static ULONG MissesAdd(PCWSTR path)
+{
+    ULONG i, n;
+    MISSES *e = NULL;
+    EnterCriticalSection(&g_Lock);
+    for (i = 0; i < g_NMisses && !e; i++)
+        if (!_wcsicmp(g_Misses[i].Path, path)) e = &g_Misses[i];
+    if (!e)
+    {
+        /* full: the oldest entry goes (that program starts counting again) */
+        e = (g_NMisses < MAX_MISSES) ? &g_Misses[g_NMisses++] : &g_Misses[g_MissesRing++ % MAX_MISSES];
+        lstrcpynW(e->Path, path, MAX_PATH);
+        e->Count = 0;
+    }
+    n = ++e->Count;
+    LeaveCriticalSection(&g_Lock);
+    return n;
+}
+
+/* the program answered: its count starts again */
+static VOID MissesClear(PCWSTR path)
+{
+    ULONG i;
+    EnterCriticalSection(&g_Lock);
+    for (i = 0; i < g_NMisses; i++)
+        if (!_wcsicmp(g_Misses[i].Path, path)) { g_Misses[i] = g_Misses[--g_NMisses]; break; }
     LeaveCriticalSection(&g_Lock);
 }
 
@@ -385,6 +437,16 @@ VOID PromptRulesChanged(VOID)
     FW_RULESET rs; ULONG i, j, n = 0;
     if (!g_Init) return;
     EnterCriticalSection(&g_Lock);
+    /* a program no longer asked after PROMPT_MAX_MISSES questions without an answer is asked again */
+    for (i = 0; i < g_NMisses; i++)
+    {
+        if (g_Misses[i].Count < PROMPT_MAX_MISSES) continue;
+        for (j = 0; j < g_NSeen; )
+        {
+            if (!g_Seen[j].Answered && !_wcsicmp(g_Seen[j].Path, g_Misses[i].Path)) g_Seen[j] = g_Seen[--g_NSeen]; else j++;
+        }
+    }
+    g_NMisses = 0;
     for (i = 0; i < g_NSeen; i++) if (g_Seen[i].Answered) n++;
     LeaveCriticalSection(&g_Lock);
     if (!n || FwStoreLoad(&rs)) return;
@@ -422,11 +484,41 @@ static DWORD AddProgramRules(PCWSTR path, ULONG mask, BOOL allow)
 
 /* ---- the dialog ---- */
 
+/*
+ * The security descriptor of the dialog's process or thread: owner and group SYSTEM (so the user has no owner's
+ * WRITE_DAC), SYSTEM all access, and for the user only the rights in UserRights: no terminate, no memory write, no new
+ * thread, no context or suspend. LocalFree it.
+ */
+static PSECURITY_DESCRIPTOR DialogSecurity(HANDLE tok, ACCESS_MASK UserRights)
+{
+    BYTE buf[256]; DWORD cb; PWSTR sid = NULL; WCHAR sddl[256]; PSECURITY_DESCRIPTOR sd = NULL;
+    if (!GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &cb) || !ConvertSidToStringSidW(((TOKEN_USER *)buf)->User.Sid, &sid))
+        return NULL;
+    _snwprintf(sddl, ARRAYSIZE(sddl), L"O:SYG:SYD:P(A;;GA;;;SY)(A;;0x%lx;;;%s)", UserRights, sid);
+    sddl[ARRAYSIZE(sddl) - 1] = UNICODE_NULL;
+    LocalFree(sid);
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL))
+        return NULL;
+    return sd;
+}
+
+/* The question ended without an answer: no rule, and the program is asked again the next time it starts to listen
+   (the endpoint that caused this question stays handled, so it is not asked about again while it lasts). After
+   PROMPT_MAX_MISSES of these in a row the marks stay: the program is not asked again until the rules change
+   (PromptRulesChanged) or the service restarts, so a program whose question keeps failing gets no endless questions */
+static VOID Unanswered(const REQ *rq)
+{
+    ULONG b;
+    if (MissesAdd(rq->Path) >= PROMPT_MAX_MISSES) return;
+    for (b = 1; b <= 4; b <<= 1) if (rq->Bits & b) SeenRemove(rq->Path, b);
+}
+
 static DWORD WINAPI Worker(LPVOID param)
 {
     REQ *rq = param; HANDLE tok, hs[2]; STARTUPINFOW si; PROCESS_INFORMATION pi;
     WCHAR sys[MAX_PATH], exe[MAX_PATH], cmd[2 * MAX_PATH + 64], desk[] = L"winsta0\\default";
-    DWORD code = 0, wait; BOOL started; ULONG b;
+    SECURITY_ATTRIBUTES psa, tsa; PSECURITY_DESCRIPTOR psd, tsd;
+    DWORD code = 0, wait; BOOL started = FALSE; ULONG b, mask;
 
     tok = SessionUserToken(rq->Session);
     if (!tok)
@@ -443,33 +535,55 @@ static DWORD WINAPI Worker(LPVOID param)
     _snwprintf(exe, MAX_PATH, L"%s\\fwalert.exe", sys);
     _snwprintf(cmd, ARRAYSIZE(cmd), L"\"%s\" /prompt %lu \"%s\"", exe, rq->Preselect, rq->Path);
     memset(&si, 0, sizeof(si)); si.cb = sizeof(si); si.lpDesktop = desk;
-    started = CreateProcessAsUserW(tok, exe, cmd, NULL, NULL, FALSE, 0, NULL, sys, &si, &pi);
+    /* The shell and Task Manager show the dialog's window and wait for it with these rights; a process of the user
+       without the debug privilege (restricted, sandboxed or Low) cannot end it (its exit code is the answer), write
+       into it or start a thread in it. No security, no dialog. */
+    psd = DialogSecurity(tok, SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION);
+    tsd = DialogSecurity(tok, SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION);
+    if (psd && tsd)
+    {
+        psa.nLength = sizeof(psa); psa.lpSecurityDescriptor = psd; psa.bInheritHandle = FALSE;
+        tsa.nLength = sizeof(tsa); tsa.lpSecurityDescriptor = tsd; tsa.bInheritHandle = FALSE;
+        started = CreateProcessAsUserW(tok, exe, cmd, &psa, &tsa, FALSE, 0, NULL, sys, &si, &pi);
+    }
+    if (psd) LocalFree(psd);
+    if (tsd) LocalFree(tsd);
     if (!started)
     {
-        /* keep the marks (no spam); the administrator can add the rule in firewall.cpl */
+        Unanswered(rq);
         goto closetok;
     }
     CloseHandle(pi.hThread);
     hs[0] = pi.hProcess; hs[1] = g_hStop;
     wait = WaitForMultipleObjects(2, hs, FALSE, INFINITE);
-    if (wait == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &code))
+    if (wait != WAIT_OBJECT_0)
     {
-        if (code & FWALERT_ALLOW)
-        {
-            ULONG mask = code & FWP_ALL;
-            if (mask && !AddProgramRules(rq->Path, mask, TRUE))
-                for (b = 1; b <= 4; b <<= 1) if (mask & b) SeenAnswered(rq->Path, b);
-        }
-        else if (code == 0)
-        {
-            /* Cancel: block, as Windows does */
-            if (!AddProgramRules(rq->Path, rq->Bits, FALSE))
-                for (b = 1; b <= 4; b <<= 1) if (rq->Bits & b) SeenAnswered(rq->Path, b);
-        }
-        /* anything else: the dialog crashed; no rule, the marks stay */
+        /* the service stops (or the wait failed): end the dialog, no answer */
+        TerminateProcess(pi.hProcess, 0);
+        code = 0;
+    }
+    else if (!GetExitCodeProcess(pi.hProcess, &code))
+        code = 0;
+    /* allow for the checked profiles */
+    mask = code & FWP_ALL;
+    if ((code & ~FWP_ALL) == FWALERT_ALLOW && mask)
+    {
+        MissesClear(rq->Path);
+        if (!AddProgramRules(rq->Path, mask, TRUE))
+            for (b = 1; b <= 4; b <<= 1) if (mask & b) SeenAnswered(rq->Path, b);
+    }
+    else if (code == FWALERT_BLOCK)
+    {
+        /* Cancel or closed: block, as Windows does */
+        MissesClear(rq->Path);
+        if (!AddProgramRules(rq->Path, rq->Bits, FALSE))
+            for (b = 1; b <= 4; b <<= 1) if (rq->Bits & b) SeenAnswered(rq->Path, b);
     }
     else
-        TerminateProcess(pi.hProcess, 0);
+    {
+        /* anything else is no answer: the dialog could not show itself, crashed or was ended */
+        Unanswered(rq);
+    }
     CloseHandle(pi.hProcess);
 closetok:
     CloseHandle(tok);
