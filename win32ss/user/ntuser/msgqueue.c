@@ -550,6 +550,12 @@ co_MsqMsgWait(PMSGWAITINFO pUserInfo)
     }
     else
     {
+        /* The queue event stays signalled after the input that it announced has been seen or taken. The wait is
+           for new input, so it starts clear; a sent message that still awaits this thread keeps its signal.
+           This comes before the hook below, during which input can arrive. */
+        if (IsListEmpty(&pti->SentMessagesListHead))
+            KeClearEvent(pti->pEventQueueServer);
+
         /* Nothing is held here, so a hook that ends the thread leaves nothing behind */
         IdlePing();
         WaitForInput = TRUE;
