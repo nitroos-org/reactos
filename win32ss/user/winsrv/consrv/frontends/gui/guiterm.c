@@ -1826,6 +1826,44 @@ GuiSetDisplayMode(IN OUT PFRONTEND This,
     return ((LONG)(GuiData->DisplayModeDone - Request) >= 0);
 }
 
+/* The font the window draws with; nothing to report when the window is not shown */
+static BOOL NTAPI
+GuiGetFont(IN OUT PFRONTEND This,
+           OUT PTERMINAL_FONT Font)
+{
+    PGUI_CONSOLE_DATA GuiData = This->Context;
+
+    if (!GuiData->IsWindowVisible) return FALSE;
+
+    Font->Size   = GuiData->GuiInfo.FontSize;
+    /* A font given by height only is drawn with the cell the window measured */
+    if (Font->Size.X == 0) Font->Size.X = (SHORT)GuiData->CharWidth;
+    if (Font->Size.Y == 0) Font->Size.Y = (SHORT)GuiData->CharHeight;
+    Font->Family = GuiData->GuiInfo.FontFamily;
+    Font->Weight = GuiData->GuiInfo.FontWeight;
+    StringCchCopyNW(Font->FaceName, ARRAYSIZE(Font->FaceName),
+                    GuiData->GuiInfo.FaceName, ARRAYSIZE(GuiData->GuiInfo.FaceName));
+    return TRUE;
+}
+
+/*
+ * The window draws with another font from now on. A face that is not installed is
+ * replaced by one that is, as consoles do for the faces of their properties; a console
+ * whose window is not shown has no font to change and accepts the call.
+ */
+static BOOL NTAPI
+GuiSetFont(IN OUT PFRONTEND This,
+           IN PTERMINAL_FONT Font)
+{
+    PGUI_CONSOLE_DATA GuiData = This->Context;
+    WCHAR FaceName[LF_FACESIZE];
+
+    if (!GuiData->IsWindowVisible || !GuiData->hWindow) return TRUE;
+
+    StringCchCopyNW(FaceName, ARRAYSIZE(FaceName), Font->FaceName, ARRAYSIZE(Font->FaceName));
+    return InitFonts(GuiData, FaceName, Font->Weight, Font->Family, Font->Size, 0, TRUE);
+}
+
 static INT NTAPI
 GuiShowMouseCursor(IN OUT PFRONTEND This,
                    BOOL Show)
@@ -1929,6 +1967,8 @@ static FRONTEND_VTBL GuiVtbl =
     GuiSetMenuClose,
     GuiWinEventsWanted,
     GuiWinEvent,
+    GuiGetFont,
+    GuiSetFont,
 };
 
 
