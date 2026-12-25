@@ -288,7 +288,7 @@ NtGdiEllipse(
     LONG RadiusX, RadiusY, CenterX, CenterY;
     PBRUSH pFillBrushObj;
     BRUSH tmpFillBrushObj;
-    BOOL bStroke, bRot, bWrapped, bEmptyWrapped;
+    BOOL bStroke, bRot, bWrapped, bEmptyWrapped, bNoPen;
 
     dc = DC_LockDc(hDC);
     if (dc == NULL)
@@ -432,6 +432,16 @@ NtGdiEllipse(
     DPRINT("Ellipse 2: XLeft: %d, YLeft: %d, Width: %d, Height: %d\n",
                CenterX - RadiusX, CenterY + RadiusY, RadiusX*2, RadiusY*2);
 
+    bNoPen = (pbrush->flAttrs & BR_IS_NULL) || (pbrush->ulPenStyle & PS_STYLE_MASK) == PS_NULL;
+
+    /* In GM_ADVANCED the right column and the bottom row belong to the box, and without a pen the inside is as large as
+       that of an ellipse with a pen: one more pixel each */
+    if (pdcattr->iGraphicsMode == GM_ADVANCED)
+    {
+        RectBounds.right += bNoPen ? 2 : 1;
+        RectBounds.bottom += bNoPen ? 2 : 1;
+    }
+
     pFillBrushObj = BRUSH_ShareLockBrush(pdcattr->hbrush);
     if (NULL == pFillBrushObj)
     {
@@ -453,19 +463,19 @@ NtGdiEllipse(
         {
             ret = TRUE;
         }
-        else if (((pbrush->flAttrs & BR_IS_NULL) || (pbrush->ulPenStyle & PS_STYLE_MASK) == PS_NULL) &&
-                 RectBounds.right - RectBounds.left >= 5 && RectBounds.bottom - RectBounds.top >= 5 &&
-                 RectBounds.right - RectBounds.left <= 16384 && RectBounds.bottom - RectBounds.top <= 16384)
+        else if ((bNoPen || (PenWidth == 1 && PenWidthY == 1)) &&
+                 ((tmpFillBrushObj.flAttrs & BR_IS_NULL) ||
+                  IntFillThinEllipse( dc,
+                                      RectBounds.left,
+                                      RectBounds.top,
+                                      RectBounds.right - RectBounds.left,
+                                      RectBounds.bottom - RectBounds.top,
+                                      !bNoPen,
+                                      &tmpFillBrushObj)))
         {
-            /* With a null pen Windows fills the ellipse of the box without its last column and row. Measured for boxes
-               up to 3000 pixels. Windows fills far larger boxes in its own way (nothing, or one pixel, where the true
-               ellipse covers the window): those keep the old fill (verify on oracle) */
-            ret = IntFillEllipseNoPen( dc,
-                                       RectBounds.left,
-                                       RectBounds.top,
-                                       RectBounds.right - RectBounds.left,
-                                       RectBounds.bottom - RectBounds.top,
-                                       &tmpFillBrushObj);
+            /* The inside of the outline that is drawn below, or of the smaller one without a pen, is filled. Boxes that are
+               too large for this keep the fill below */
+            ret = TRUE;
         }
         else
         {
@@ -478,8 +488,7 @@ NtGdiEllipse(
         }
         BRUSH_ShareUnlockBrush(pFillBrushObj);
 
-        if (ret && !bStroke && PenWidth == 1 && PenWidthY == 1 && (tmpFillBrushObj.flAttrs & BR_IS_NULL) &&
-            IntCanDrawThinEllipse(RectBounds.right - RectBounds.left, RectBounds.bottom - RectBounds.top) &&
+        if (ret && !bStroke && !bNoPen && PenWidth == 1 && PenWidthY == 1 &&
             IntDrawThinEllipse( dc,
                                 RectBounds.left,
                                 RectBounds.top,
@@ -487,9 +496,9 @@ NtGdiEllipse(
                                 RectBounds.bottom - RectBounds.top,
                                 pbrush))
         {
-            /* The outline of a hollow ellipse is drawn */
+            /* The outline is drawn */
         }
-        else if (ret && !bStroke)
+        else if (ret && !bStroke && !bNoPen)
         {
            ret = IntDrawEllipse( dc,
                                  CenterX - RadiusX,
