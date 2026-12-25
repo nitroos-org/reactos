@@ -397,7 +397,7 @@ DIB_1BPP_BitBlt(PBLTINFO BltInfo)
   {
     if (BltInfo->PatternSurface)
     {
-      PatternY = DIB_PatternPos(BltInfo->DestRect.top + BltInfo->BrushOrigin.y,
+      PatternY = DIB_PatternPos(BltInfo->DestRect.top - BltInfo->BrushOrigin.y,
                                 BltInfo->PatternSurface->sizlBitmap.cy);
     }
     else
@@ -428,7 +428,7 @@ DIB_1BPP_BitBlt(PBLTINFO BltInfo)
 
         if (BltInfo->PatternSurface)
         {
-          PatternX = DIB_PatternPos(DestX + BltInfo->BrushOrigin.x, BltInfo->PatternSurface->sizlBitmap.cx);
+          PatternX = DIB_PatternPos(DestX - BltInfo->BrushOrigin.x, BltInfo->PatternSurface->sizlBitmap.cx);
           Pattern = DIB_GetSourceIndex(BltInfo->PatternSurface, PatternX, PatternY);
         }
 
@@ -455,7 +455,7 @@ DIB_1BPP_BitBlt(PBLTINFO BltInfo)
 
       if (BltInfo->PatternSurface)
       {
-        PatternX = DIB_PatternPos(DestX + BltInfo->BrushOrigin.x, BltInfo->PatternSurface->sizlBitmap.cx);
+        PatternX = DIB_PatternPos(DestX - BltInfo->BrushOrigin.x, BltInfo->PatternSurface->sizlBitmap.cx);
         Pattern = 0;
         for (Index = 0; Index < 8; Index++)
         {
