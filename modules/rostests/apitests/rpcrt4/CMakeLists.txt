@@ -37,6 +37,7 @@ list(APPEND SOURCE
     GetBufferFailure.c
     IdentifyLevelClient.c
     ImpersonateClientGone.c
+    HttpCredentialsBinding.c
     ImpersonateClientLevel.c
     ImpersonateClientPipe.c
     InqAuthInfoRows.c
