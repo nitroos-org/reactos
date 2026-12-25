@@ -507,8 +507,9 @@ LocaleNameToLCID(
     }
 
     /* A name without a locale of its own: the name must be well-formed, and the table must not know it (a neutral name
-       that is refused for a missing specific locale is no custom name) */
-    if (BasepIsLocaleNameWellFormed(lpName))
+       that is refused for a missing specific locale is no custom name). "x-none" is the tag of no language: programs
+       turn it into a number and expect 0 */
+    if (BasepIsLocaleNameWellFormed(lpName) && _wcsicmp(lpName, L"x-none") != 0)
     {
         Alias = BasepLocaleNameAlias(lpName);
         if (!NT_SUCCESS(RtlLocaleNameToLcid(Alias ? Alias : lpName, &Known, RTL_LOCALE_ALLOW_NEUTRAL_NAMES)))
