@@ -768,6 +768,7 @@ CheckForValidPEAndVendor(
     PVOID ViewBase;
     PIMAGE_NT_HEADERS NtHeader;
     PVOID VersionBuffer = NULL; // Read-only
+    ULONG VersionSize = 0;
     PVOID pvData = NULL;
     UINT BufLen = 0;
 
@@ -802,14 +803,17 @@ CheckForValidPEAndVendor(
      * Search for a valid executable version and vendor.
      * NOTE: The module is loaded as a data file, it should be marked as such.
      */
-    Status = NtGetVersionResource((PVOID)((ULONG_PTR)ViewBase | 1), &VersionBuffer, NULL);
+    Status = NtGetVersionResource((PVOID)((ULONG_PTR)ViewBase | 1), &VersionBuffer, &VersionSize);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to get version resource for file '%S', Status 0x%08lx\n", PathNameToFile, Status);
         goto UnmapCloseFile;
     }
 
-    Status = NtVerQueryValue(VersionBuffer, L"\\VarFileInfo\\Translation", &pvData, &BufLen);
+    /* The resource is read only within its size; the translation needs its first language and code page */
+    Status = NtVerQueryValue(VersionBuffer, VersionSize, L"\\VarFileInfo\\Translation", &pvData, &BufLen);
+    if (NT_SUCCESS(Status) && (!pvData || BufLen < sizeof(ULONG)))
+        Status = STATUS_NOT_FOUND;
     if (NT_SUCCESS(Status))
     {
         USHORT wCodePage = 0, wLangID = 0;
@@ -822,7 +826,7 @@ CheckForValidPEAndVendor(
                             L"StringFileInfo\\%04X%04X\\CompanyName",
                             wCodePage, wLangID);
 
-        Status = NtVerQueryValue(VersionBuffer, FileInfo, &pvData, &BufLen);
+        Status = NtVerQueryValue(VersionBuffer, VersionSize, FileInfo, &pvData, &BufLen);
 
         /* Fixup the Status in case pvData is NULL */
         if (NT_SUCCESS(Status) && !pvData)

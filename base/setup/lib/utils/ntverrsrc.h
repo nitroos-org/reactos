@@ -16,6 +16,7 @@ NtGetVersionResource(
 NTSTATUS
 NtVerQueryValue(
     IN const VOID* pBlock,
+    IN ULONG BlockSize,
     IN PCWSTR lpSubBlock,
     OUT PVOID* lplpBuffer,
     OUT PUINT puLen);
