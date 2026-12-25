@@ -2552,8 +2552,8 @@ BOOL co_IntProcessKeyboardMessage(MSG* Msg, BOOL* RemoveMessages)
                 WPARAM wParamTmp;
 
                 wParamTmp = UserGetKeyState(VK_SHIFT) & 0x8000 ? SC_PREVWINDOW : SC_NEXTWINDOW;
-                TRACE("Send WM_SYSCOMMAND Alt-Tab/ESC Alt-Shift-Tab/ESC\n");
-                co_IntSendMessage( Msg->hwnd, WM_SYSCOMMAND, wParamTmp, Msg->wParam );
+                TRACE("Alt-Tab/ESC Alt-Shift-Tab/ESC\n");
+                co_IntSwitchWindow(Msg->hwnd, wParamTmp, Msg->wParam);
 
                 //// Keep looping.
                 Ret = FALSE;

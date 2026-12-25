@@ -144,6 +144,7 @@ BOOL FASTCALL UserDestroyMenu(HMENU hMenu);
 /************** NONCLIENT **************/
 
 VOID FASTCALL DefWndDoSizeMove(PWND pwnd, WORD wParam);
+VOID FASTCALL co_IntSwitchWindow(HWND hWnd, WPARAM wCommand, WPARAM wKey);
 LRESULT NC_DoNCPaint(PWND,HDC,INT);
 void FASTCALL NC_GetSysPopupPos(PWND, RECT *);
 LRESULT NC_HandleNCActivate( PWND Wnd, WPARAM wParam, LPARAM lParam );

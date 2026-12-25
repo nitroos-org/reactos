@@ -116,6 +116,30 @@ DefWndHandleWindowPosChanged(PWND pWnd, WINDOWPOS* Pos)
    return 0;
 }
 
+/*
+ * Alt+Tab and Alt+Esc. The switch is the user's: the default window procedure does it in this thread, and neither
+ * the window's procedure nor a CBT hook has a say in it. With attached input queues this thread need not be
+ * the one that owns the window: the switch is then done by the thread that reads the keys
+ */
+VOID FASTCALL
+co_IntSwitchWindow(HWND hWnd, WPARAM wCommand, WPARAM wKey)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    WNDPROC DefProc = IntGetClientProcW(pti->ppi, FNID_DEFWINDOWPROC);
+    HWND hwndSaved = pti->hwndSystemSwitch;
+    WPARAM wSaved = pti->wSystemSwitch;
+
+    pti->hwndSystemSwitch = hWnd;
+    pti->wSystemSwitch = wCommand;
+    if (DefProc && pti != gptiDesktopThread)
+        co_IntCallWindowProc(DefProc, FALSE, hWnd, WM_SYSCOMMAND, wCommand, wKey, -1);
+    else
+        co_IntSendMessage(hWnd, WM_SYSCOMMAND, wCommand, wKey);
+    /* The default procedure comes here (and clears the mark) only when it sees a CBT hook */
+    pti->hwndSystemSwitch = hwndSaved;
+    pti->wSystemSwitch = wSaved;
+}
+
 //
 // Handle a WM_SYSCOMMAND message. Called from DefWindowProc().
 //
@@ -124,6 +148,17 @@ DefWndHandleSysCommand(PWND pWnd, WPARAM wParam, LPARAM lParam)
 {
    LRESULT lResult = 0;
    BOOL Hook = FALSE;
+   PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+   if (pti->hwndSystemSwitch)
+   {
+      /* Only the first command after the keys can be the user's switch, and only for its window */
+      BOOL bSwitch = pti->hwndSystemSwitch == UserHMGetHandle(pWnd) && pti->wSystemSwitch == wParam;
+
+      pti->hwndSystemSwitch = NULL;
+      if (bSwitch)
+         return 0; /* The default procedure goes on with it */
+   }
 
    if (ISITHOOKED(WH_CBT) || (pWnd->head.rpdesk->pDeskInfo->fsHooks & HOOKID_TO_FLAG(WH_CBT)))
    {
@@ -1090,18 +1125,6 @@ IntDefWindowProc(
                    }
                    ERR("DefWndScreenshot\n");
                    DefWndScreenshot(pwnd);
-                }
-                else if ( wParam == VK_ESCAPE || wParam == VK_TAB ) // Alt-Tab/ESC Alt-Shift-Tab/ESC
-                {
-                   WPARAM wParamTmp;
-                   HWND Active = UserGetActiveWindow(); // Noticed MDI problem.
-                   if (!Active)
-                   {
-                      FIXME("WM_SYSKEYDOWN VK_ESCAPE no active\n");
-                      break;
-                   }
-                   wParamTmp = UserGetKeyState(VK_SHIFT) & 0x8000 ? SC_PREVWINDOW : SC_NEXTWINDOW;
-                   co_IntSendMessage( Active, WM_SYSCOMMAND, wParamTmp, wParam );
                 }
             }
             else if( wParam == VK_F10 )

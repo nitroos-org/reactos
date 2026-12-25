@@ -6,6 +6,7 @@ add_subdirectory(detwnd)
 
 list(APPEND SOURCE
     ActivateCurrentLayout.c
+    AltTabSwitch.c
     AttachThreadInput.c
     AttachPendingInput.c
     AttachPendingScale.c
