@@ -319,7 +319,9 @@ static RPC_STATUS call_with(const char *protseq, const char *endpoint, ULONG imp
     {
         memset(msg.Buffer, 0, 4);
         status = I_RpcSendReceive(&msg);
-        I_RpcFreeBuffer(&msg);
+        /* a call that failed has taken the message: on Windows a free after it ends the process */
+        if (status == RPC_S_OK)
+            I_RpcFreeBuffer(&msg);
     }
     if (g_call_loader_lock)
         pLdrUnlockLoaderLock(0, cookie);
@@ -485,7 +487,9 @@ static void test_lrpc_wrong_password(const char *lrpc_endpoint, const SEC_WINNT_
     {
         memset(msg.Buffer, 0, 4);
         status = I_RpcSendReceive(&msg);
-        I_RpcFreeBuffer(&msg);
+        /* a call that failed has taken the message: on Windows a free after it ends the process */
+        if (status == RPC_S_OK)
+            I_RpcFreeBuffer(&msg);
     }
     ok(status == RPC_S_OK, "ncalrpc after the failed set: call status %ld\n", status);
     if (status == RPC_S_OK)
