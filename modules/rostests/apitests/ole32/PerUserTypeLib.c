@@ -516,8 +516,8 @@ START_TEST(PerUserTypeLib)
     g_ElevationType = ElevationType();
     Own = IsElevatedHalf() ? FROM_MACHINE : FROM_USER;
     OwnUserOnly = IsElevatedHalf() ? REGDB_E_IIDNOTREG : S_OK;
-    /* The user's key names a library that is registered nowhere: Windows takes the machine's, ReactOS does not yet */
-    OwnGoodUser = IsDefaultToken() ? TODO_ROS_OK : NO_STUB;
+    /* The user's key names a library that is registered nowhere: the machine's is taken */
+    OwnGoodUser = IsDefaultToken() ? S_OK : NO_STUB;
 
     wsprintfW(g_Dir, L"%s\\PerUserTypeLib", Public ? Public : L"C:\\Users\\Public");
     wsprintfW(g_UserTlb, L"%s\\user.tlb", g_Dir);
