@@ -1969,7 +1969,7 @@ static void test_converttoemfplus(void)
 
     /* If we are already an Enhanced Metafile then the conversion fails. */
     stat = pGdipConvertToEmfPlus(graphics, emhmeta, NULL, EmfTypeEmfPlusOnly, NULL, &metafile2);
-    todo_wine expect(InvalidParameter, stat);
+    expect(InvalidParameter, stat);
 
     stat = pGdipConvertToEmfPlus(graphics, metafile, NULL, EmfTypeEmfPlusOnly, NULL, &metafile2);
     todo_wine expect(Ok, stat);
