@@ -100,6 +100,7 @@ list(APPEND SOURCE
     ConsoleWindowRectBeyondBuffer.c
     ConsoleStartupSizes.c
     ConsoleFramebufferCommit.c
+    ConsoleGraphicsBuffer.c
     ConsoleVirtualTerminal.c
     ConsoleVirtualTerminalInput.c
     ConPty.c

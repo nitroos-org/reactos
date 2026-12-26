@@ -108,6 +108,7 @@ extern void func_ConsoleWindowRectBounds(void);
 extern void func_ConsoleWindowRectBeyondBuffer(void);
 extern void func_ConsoleStartupSizes(void);
 extern void func_ConsoleFramebufferCommit(void);
+extern void func_ConsoleGraphicsBuffer(void);
 extern void func_ConsoleVirtualTerminal(void);
 extern void func_ConsoleVirtualTerminalInput(void);
 extern void func_ConPty(void);
@@ -517,6 +518,7 @@ const struct test winetest_testlist[] =
     { "ConsoleWindowRectBeyondBuffer", func_ConsoleWindowRectBeyondBuffer },
     { "ConsoleStartupSizes",         func_ConsoleStartupSizes },
     { "ConsoleFramebufferCommit",    func_ConsoleFramebufferCommit },
+    { "ConsoleGraphicsBuffer",       func_ConsoleGraphicsBuffer },
     { "ConsoleVirtualTerminal",      func_ConsoleVirtualTerminal },
     { "ConsoleVirtualTerminalInput", func_ConsoleVirtualTerminalInput },
     { "ConPty",                       func_ConPty },
