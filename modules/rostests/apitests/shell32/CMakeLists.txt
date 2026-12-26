@@ -13,6 +13,7 @@ list(APPEND SOURCE
     CIDLData.cpp
     CKnownFolderManager.cpp
     CMyComputer.cpp
+    CNewMenu.cpp
     CommandLineToArgvW.cpp
     CShellDesktop.cpp
     CShellDispatch.cpp

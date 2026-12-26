@@ -12,6 +12,7 @@ extern void func_CDefViewBckgrndMenu(void);
 extern void func_CFolderItems(void);
 extern void func_CFontsFolder(void);
 extern void func_CheckEscapes(void);
+extern void func_CNewMenu(void);
 extern void func_CIDLData(void);
 extern void func_CKnownFolderManager(void);
 extern void func_CMyComputer(void);
@@ -129,6 +130,7 @@ const struct test winetest_testlist[] =
     { "CFolderItems", func_CFolderItems },
     { "CFontsFolder", func_CFontsFolder },
     { "CheckEscapes", func_CheckEscapes },
+    { "CNewMenu", func_CNewMenu },
     { "CIDLData", func_CIDLData },
     { "CKnownFolderManager", func_CKnownFolderManager },
     { "CMyComputer", func_CMyComputer },
