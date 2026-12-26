@@ -6,6 +6,8 @@
  */
 
 #include "precomp.h"
+
+#include <winreg.h>
 #include <wincon.h>
 
 #ifndef QS_RAWINPUT
@@ -144,6 +146,67 @@ static DWORD WINAPI PostAfterDelay(LPVOID arg)
     Sleep(100);
     PostMessageW((HWND)arg, WM_TEST, 0, 0);
     return 0;
+}
+
+/* The system call behind the wait takes any 64-bit timeout: the longest relative one is still waiting after input
+ * outside the wake mask. ReactOS only, the routine code means something else elsewhere. */
+static DWORD WINAPI PostThenSend(LPVOID arg)
+{
+    Sleep(100);
+    PostMessageW((HWND)arg, WM_TEST, 0, 0);
+    Sleep(400);
+    SendMessageW((HWND)arg, WM_TEST, 0, 0);
+    return 0;
+}
+
+static void Test_HugeRelativeTimeout(void)
+{
+    typedef LONG_PTR (WINAPI *CALLONEPARAM)(DWORD_PTR, DWORD);
+    struct
+    {
+        ULONG nCount, dwWakeMask, dwFlags, bTimeout;
+        LARGE_INTEGER Timeout;
+        ULONG64 Handles[64];
+    } DECLSPEC_ALIGN(8) Info;
+    CALLONEPARAM pNtUserCallOneParam;
+    HANDLE thread;
+    DWORD start, elapsed;
+    LONG_PTR status;
+    HKEY key;
+    HWND hwnd;
+    MSG msg;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\ReactOS", 0, KEY_READ, &key) != ERROR_SUCCESS)
+        return;
+    RegCloseKey(key);
+
+    pNtUserCallOneParam = (CALLONEPARAM)GetProcAddress(LoadLibraryW(L"win32u.dll"), "NtUserCallOneParam");
+    if (!pNtUserCallOneParam)
+    {
+        skip("no NtUserCallOneParam\n");
+        return;
+    }
+
+    hwnd = CreateTestWindow();
+    DrainQueue();
+    memset(&Info, 0, sizeof(Info));
+    Info.dwWakeMask = QS_SENDMESSAGE;
+    Info.bTimeout = TRUE;
+    Info.Timeout.QuadPart = -0x7fffffffffffffffLL - 1;
+
+    thread = CreateThread(NULL, 0, PostThenSend, hwnd, 0, NULL);
+    ok(thread != NULL, "CreateThread failed %lu\n", GetLastError());
+    start = GetTickCount();
+    status = pNtUserCallOneParam((DWORD_PTR)&Info, 0xfffe0100 /* ONEPARAM_ROUTINE_ROS_MSGWAIT */);
+    elapsed = GetTickCount() - start;
+    ok(status == WAIT_OBJECT_0, "the wait returned 0x%Ix\n", status);
+    ok(elapsed >= 300, "it returned after %lu ms\n", elapsed);
+
+    PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
+    ok(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0, "the sender did not finish\n");
+    CloseHandle(thread);
+    DrainQueue();
+    DestroyWindow(hwnd);
 }
 
 static void Test_SeenInputIsNotNew(void)
@@ -1024,6 +1087,7 @@ START_TEST(MsgWaitForMultipleObjectsEx)
     ok(RegisterClassW(&wc) != 0, "RegisterClass failed %lu\n", GetLastError());
 
     RunInThread(Test_SeenInputIsNotNew);
+    RunInThread(Test_HugeRelativeTimeout);
     RunInThread(Test_DrainedPostedQueue);
     RunInThread(Test_ChangeAndWakeBits);
     RunInThread(Test_PostFromOtherThread);
