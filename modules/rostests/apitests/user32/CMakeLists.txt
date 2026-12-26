@@ -19,6 +19,7 @@ list(APPEND SOURCE
     ../include/msgtrace.c
     CallbackLifetimes.c
     CallProcAddress.c
+    CallProcHandle.c
     CallNextHookCallWnd.c
     DibSectionStaysWithProcess.c
     CallNextHookCbtCreate.c
@@ -81,6 +82,7 @@ list(APPEND SOURCE
     ClipboardDibSection.c
     ClipboardFormatListener.c
     ClipboardInteractiveRows.c
+    InteractiveDesktopDacl.c
     ClipboardSetData.c
     ClipboardMedBatch.c
     ClipboardMetafileCrossProcess.c
@@ -224,6 +226,7 @@ list(APPEND SOURCE
     MessageRecordsBitness.c
     MessageStateAnalyzer.c
     MinimizedClientArea.c
+    MinimizedRestorePlacement.c
     MdiCreateXproc.c
     MessageWakeBoost.c
     MovePendingPaint.c

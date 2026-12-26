@@ -14,8 +14,9 @@ DBG_DEFAULT_CHANNEL(UserClass);
 WNDPROC
 GetCallProcHandle(IN PCALLPROCDATA CallProc)
 {
-    /* FIXME: Check for 64 bit architectures... */
-    return (WNDPROC)((ULONG_PTR)UserHMGetHandle(CallProc) | 0xFFFF0000);
+    /* 0xFFFF and the handle's index, with nothing above: a handle whose generation has
+       reached 0x8000 is sign-extended on x64. A lookup takes generation 0xFFFF as any */
+    return (WNDPROC)(ULONG_PTR)(0xFFFF0000 | LOWORD(UserHMGetHandle(CallProc)));
 }
 
 BOOLEAN

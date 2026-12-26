@@ -52,6 +52,7 @@ extern void func_LifetimeSetFocusTopDestroy(void);
 extern void func_LifetimeWinEventUnhook(void);
 extern void func_LifetimeWindowListExitLeak(void);
 extern void func_CallProcAddress(void);
+extern void func_CallProcHandle(void);
 extern void func_CallNextHookCallWnd(void);
 extern void func_DibSectionStaysWithProcess(void);
 extern void func_CallNextHookCbtCreate(void);
@@ -111,6 +112,7 @@ extern void func_ClipboardCopyLifetime(void);
 extern void func_ClipboardDibSection(void);
 extern void func_ClipboardFormatListener(void);
 extern void func_ClipboardInteractiveRows(void);
+extern void func_InteractiveDesktopDacl(void);
 extern void func_ClipboardSetData(void);
 extern void func_ClipboardMedBatch(void);
 extern void func_ClipboardMetafileCrossProcess(void);
@@ -253,6 +255,7 @@ extern void func_MessageMarshalRecords(void);
 extern void func_MessageRecordsBitness(void);
 extern void func_MessageStateAnalyzer(void);
 extern void func_MinimizedClientArea(void);
+extern void func_MinimizedRestorePlacement(void);
 extern void func_ForegroundQuantumShare(void);
 extern void func_MdiCreateXproc(void);
 extern void func_MessageWakeBoost(void);
@@ -448,6 +451,7 @@ const struct test winetest_testlist[] =
     { "LifetimeWinEventUnhook", func_LifetimeWinEventUnhook },
     { "LifetimeWindowListExitLeak", func_LifetimeWindowListExitLeak },
     { "CallProcAddress", func_CallProcAddress },
+    { "CallProcHandle", func_CallProcHandle },
     { "CallNextHookCallWnd", func_CallNextHookCallWnd },
     { "DibSectionStaysWithProcess", func_DibSectionStaysWithProcess },
     { "CallNextHookCbtCreate", func_CallNextHookCbtCreate },
@@ -507,6 +511,7 @@ const struct test winetest_testlist[] =
     { "ClipboardCopyLifetime", func_ClipboardCopyLifetime },
     { "ClipboardDibSection", func_ClipboardDibSection },
     { "ClipboardInteractiveRows", func_ClipboardInteractiveRows },
+    { "InteractiveDesktopDacl", func_InteractiveDesktopDacl },
     { "ClipboardSetData", func_ClipboardSetData },
     { "ClipboardMedBatch", func_ClipboardMedBatch },
     { "ClipboardMetafileCrossProcess", func_ClipboardMetafileCrossProcess },
@@ -649,6 +654,7 @@ const struct test winetest_testlist[] =
     { "MessageRecordsBitness", func_MessageRecordsBitness },
     { "MessageStateAnalyzer", func_MessageStateAnalyzer },
     { "MinimizedClientArea", func_MinimizedClientArea },
+    { "MinimizedRestorePlacement", func_MinimizedRestorePlacement },
     { "ForegroundQuantumShare", func_ForegroundQuantumShare },
     { "MdiCreateXproc", func_MdiCreateXproc },
     { "MessageWakeBoost", func_MessageWakeBoost },
