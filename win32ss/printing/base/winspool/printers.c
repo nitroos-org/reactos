@@ -2891,6 +2891,37 @@ Cleanup:
     return (dwErrorCode == ERROR_SUCCESS);
 }
 
+/* The options are hints about caching what is read from the printer; nothing is cached here */
+BOOL WINAPI
+OpenPrinter2A(LPSTR pPrinterName, LPHANDLE phPrinter, LPPRINTER_DEFAULTSA pDefault, PVOID pOptions)
+{
+    TRACE("OpenPrinter2A(%s, %p, %p, %p)\n", pPrinterName, phPrinter, pDefault, pOptions);
+    return OpenPrinterA(pPrinterName, phPrinter, pDefault);
+}
+
+BOOL WINAPI
+OpenPrinter2W(LPWSTR pPrinterName, LPHANDLE phPrinter, LPPRINTER_DEFAULTSW pDefault, PVOID pOptions)
+{
+    TRACE("OpenPrinter2W(%S, %p, %p, %p)\n", pPrinterName, phPrinter, pDefault, pOptions);
+    return OpenPrinterW(pPrinterName, phPrinter, pDefault);
+}
+
+BOOL WINAPI
+AddPrinterConnection2A(HWND hWnd, PCSTR pszName, DWORD dwLevel, PVOID pConnectionInfo)
+{
+    FIXME("AddPrinterConnection2A(%p, %s, %lu, %p): not implemented\n", hWnd, pszName, dwLevel, pConnectionInfo);
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}
+
+BOOL WINAPI
+AddPrinterConnection2W(HWND hWnd, PCWSTR pszName, DWORD dwLevel, PVOID pConnectionInfo)
+{
+    FIXME("AddPrinterConnection2W(%p, %S, %lu, %p): not implemented\n", hWnd, pszName, dwLevel, pConnectionInfo);
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}
+
 //
 // Dead API.
 //

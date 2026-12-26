@@ -12,6 +12,7 @@ list(APPEND SOURCE
     GetPrintProcessorDirectory.c
     IsValidDevmode.c
     OpenPrinter.c
+    PrinterDriverPackage.c
     PrintToFile.c
     ScheduleJob.c
     StartDocPrinter.c

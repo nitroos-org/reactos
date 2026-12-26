@@ -1018,6 +1018,82 @@ UploadPrinterDriverPackageA(PCSTR pszServer, PCSTR pszInfPath, PCSTR pszEnvironm
     return HRESULT_FROM_WIN32(ERROR_CALL_NOT_IMPLEMENTED);
 }
 
+/*
+ * Driver packages: there is no driver store and there are no core drivers. Each function reports a failure and changes
+ * nothing, so that a program which imports it loads and learns that the work was not done.
+ */
+HRESULT WINAPI
+InstallPrinterDriverFromPackageW(PCWSTR pszServer, PCWSTR pszInfPath, PCWSTR pszDriverName, PCWSTR pszEnvironment, DWORD dwFlags)
+{
+    FIXME("(%S, %S, %S, %S, 0x%lx): not implemented\n", pszServer, pszInfPath, pszDriverName, pszEnvironment, dwFlags);
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI
+InstallPrinterDriverFromPackageA(PCSTR pszServer, PCSTR pszInfPath, PCSTR pszDriverName, PCSTR pszEnvironment, DWORD dwFlags)
+{
+    FIXME("(%s, %s, %s, %s, 0x%lx): not implemented\n", pszServer, pszInfPath, pszDriverName, pszEnvironment, dwFlags);
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI
+DeletePrinterDriverPackageW(PCWSTR pszServer, PCWSTR pszInfPath, PCWSTR pszEnvironment)
+{
+    FIXME("(%S, %S, %S): not implemented\n", pszServer, pszInfPath, pszEnvironment);
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI
+DeletePrinterDriverPackageA(PCSTR pszServer, PCSTR pszInfPath, PCSTR pszEnvironment)
+{
+    FIXME("(%s, %s, %s): not implemented\n", pszServer, pszInfPath, pszEnvironment);
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI
+GetCorePrinterDriversW(PCWSTR pszServer, PCWSTR pszEnvironment, PCWSTR pszzCoreDriverDependencies, DWORD cCorePrinterDrivers, PVOID pCorePrinterDrivers)
+{
+    FIXME("(%S, %S, %p, %lu, %p): not implemented\n", pszServer, pszEnvironment, pszzCoreDriverDependencies, cCorePrinterDrivers, pCorePrinterDrivers);
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI
+GetCorePrinterDriversA(PCSTR pszServer, PCSTR pszEnvironment, PCSTR pszzCoreDriverDependencies, DWORD cCorePrinterDrivers, PVOID pCorePrinterDrivers)
+{
+    FIXME("(%s, %s, %p, %lu, %p): not implemented\n", pszServer, pszEnvironment, pszzCoreDriverDependencies, cCorePrinterDrivers, pCorePrinterDrivers);
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI
+GetPrinterDriverPackagePathW(PCWSTR pszServer, PCWSTR pszEnvironment, PCWSTR pszLanguage, PCWSTR pszPackageID, PWSTR pszDriverPackageCab, DWORD cchDriverPackageCab, PDWORD pcchRequiredSize)
+{
+    FIXME("(%S, %S, %S, %S, %p, %lu, %p): not implemented\n", pszServer, pszEnvironment, pszLanguage, pszPackageID, pszDriverPackageCab, cchDriverPackageCab, pcchRequiredSize);
+    return E_NOTIMPL;
+}
+
+HRESULT WINAPI
+GetPrinterDriverPackagePathA(PCSTR pszServer, PCSTR pszEnvironment, PCSTR pszLanguage, PCSTR pszPackageID, PSTR pszDriverPackageCab, DWORD cchDriverPackageCab, PDWORD pcchRequiredSize)
+{
+    FIXME("(%s, %s, %s, %s, %p, %lu, %p): not implemented\n", pszServer, pszEnvironment, pszLanguage, pszPackageID, pszDriverPackageCab, cchDriverPackageCab, pcchRequiredSize);
+    return E_NOTIMPL;
+}
+
+BOOL WINAPI
+GetPrinterDriver2W(HWND hWnd, HANDLE hPrinter, PWSTR pEnvironment, DWORD Level, PBYTE pDriverInfo, DWORD cbBuf, PDWORD pcbNeeded)
+{
+    FIXME("(%p, %p, %S, %lu, %p, %lu, %p): not implemented\n", hWnd, hPrinter, pEnvironment, Level, pDriverInfo, cbBuf, pcbNeeded);
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}
+
+BOOL WINAPI
+GetPrinterDriver2A(HWND hWnd, HANDLE hPrinter, PSTR pEnvironment, DWORD Level, PBYTE pDriverInfo, DWORD cbBuf, PDWORD pcbNeeded)
+{
+    FIXME("(%p, %p, %s, %lu, %p, %lu, %p): not implemented\n", hWnd, hPrinter, pEnvironment, Level, pDriverInfo, cbBuf, pcbNeeded);
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    return FALSE;
+}
+
 BOOL WINAPI
 GetPrinterDriverDirectoryW(PWSTR pName, PWSTR pEnvironment, DWORD Level, PBYTE pDriverDirectory, DWORD cbBuf, PDWORD pcbNeeded)
 {
