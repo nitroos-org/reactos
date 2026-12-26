@@ -2,13 +2,18 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The update engine on a real volume: the Windows file system backend measured and the engine run through it. It applies nothing to the
- *              system directory: every row works in a scratch root of its own (C:\nuroot with a protected ACL, or nutest below the system directory).
+ *              system directory: every row works in a scratch root of its own (C:\nuroot with a protected ACL, or nutest below the system directory),
+ *              with ONE exception: the layout `s` of the power-cut rows works in the real system directory (four files of its own, the engine
+ *              directory and a registered auto-start service) and is for throwaway machines only.
  *              Modes:
  *                  vols                   list the volumes and their file systems
  *                  meas  [h|p]            measurements of the backend (flush of a directory, atomic replace, block size, ACLs, reparse points, a running image)
  *                  func  [h|p]            update, roll back, verify and repair through the backend on that layout
  *                  fat   DRIVE:           the same engine on a volume without ACLs (FAT): it must refuse
- *                  cut   [h|p] SCENARIO   one power-cut scenario, two boots: the first stops (stalls) at a chosen operation or journal record and the
+ *                  lock                   the machine-wide engine lock: held, busy, handed on after a holder dies, its access list
+ *                  rights                 reads: owner and access list of the system directories and some system files, what the backend gives what it
+ *                                         creates next to what the system gives, what a volume reached through a loopback share reports
+ *                  cut   [h|p|s] SCENARIO one power-cut scenario, two boots: the first stops (stalls) at a chosen operation or journal record and the
  *                                         host kills the machine; the second boot recovers and compares. SCENARIO: apply N | applyrec R | rollback N |
  *                                         rollbackrec R | dura V | trace apply|rollback. State between the boots is kept in C:\nucut.
  *              No arguments: nothing is done (the rows need a volume prepared for them and are run from the harness, not in the tree test list).
@@ -23,6 +28,8 @@
 #include <winbase.h>
 #include <winioctl.h>
 #include <aclapi.h>
+#include <winsvc.h>
+#include <winreg.h>
 #include <sddl.h>
 #include <ndk/ntndk.h>
 #include <ntstatus.h>
@@ -30,6 +37,7 @@
 #include "nu_core.h"
 #include "nu_txn.h"
 #include "nu_fs_win32.h"
+#include "nu_lock.h"
 
 /* the tree's msvcrt has the old swprintf (no size argument): the sized one is _snwprintf */
 #undef swprintf
@@ -268,8 +276,16 @@ static void mark(const char *fmt, ...)
 }
 
 /* a layout: a fresh scratch root (h: C:\nuroot, protected ACL; p: below the system directory, inherited ACL) with the directories a release uses */
+static WCHAR g_root_s[MAX_PATH];
+
 static const WCHAR *layout_root(char kind)
 {
+    if (kind == 's')
+    {
+        if (!g_root_s[0])
+            GetSystemWindowsDirectoryW(g_root_s, MAX_PATH);
+        return g_root_s;
+    }
     if (kind == 'p')
     {
         if (!g_root_p[0])
@@ -290,6 +306,23 @@ static int layout_fresh(char kind, wenv *e)
     const WCHAR *root = layout_root(kind);
     int rc;
 
+    if (kind == 's')
+    {
+        /* the real system directory: only what this program put there goes away, then the engine directory */
+        static const WCHAR *const files[] = { L"system32\\nutest-a.dll", L"system32\\nutest-b.dll", L"system32\\nutest-old.dll", L"system32\\nutest-same.dll", L"bin\\nutest-new.dll" };
+        WCHAR p[MAX_PATH];
+
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+        {
+            swprintf(p, L"%ls\\%ls", root, files[i]);
+            DeleteFileW(p);
+            wcscat(p, L".nitro-new");
+            DeleteFileW(p);
+        }
+        swprintf(p, L"%ls\\system32\\nitro", root);
+        rm_tree(p);
+        return wenv_open(e, root);
+    }
     rm_tree(root);
     if (!make_dir_sddl(root, kind == 'p' ? NULL : SDDL_ADMIN_ONLY))
     {
@@ -309,8 +342,49 @@ static int layout_fresh(char kind, wenv *e)
 static trel R1, R2;
 static nu_txn_blobs B1, B2;
 
+/* the set a power-cut scenario works on: the harness releases, or on the real system directory (layout s) files of their own names */
+static trel S1r, S2r;
+static nu_txn_blobs SB1, SB2;
+static const expect XS_OLD[] =
+{
+    { "system32/nutest-a.dll", "A1" PAD }, { "system32/nutest-b.dll", "B1" PAD }, { "system32/nutest-old.dll", "O1" PAD },
+    { "system32/nutest-same.dll", "S1" PAD }, { "bin/nutest-new.dll", NULL }
+};
+static const expect XS_NEW[] =
+{
+    { "system32/nutest-a.dll", "A2" PAD }, { "system32/nutest-b.dll", "B2" PAD }, { "system32/nutest-old.dll", NULL },
+    { "system32/nutest-same.dll", "S1" PAD }, { "bin/nutest-new.dll", "N2" PAD }
+};
+static trel *sel_r1, *sel_r2;
+static nu_txn_blobs *sel_b1, *sel_b2;
+static const expect *sel_xo, *sel_xn;
+static size_t sel_nx;
+static int sel_real;                    /* layout s: the real system directory, no hosts file, and the service finishes the recovery */
+
+static void select_set(char kind)
+{
+    sel_real = kind == 's';
+    sel_r1 = sel_real ? &S1r : &R1; sel_r2 = sel_real ? &S2r : &R2;
+    sel_b1 = sel_real ? &SB1 : &B1; sel_b2 = sel_real ? &SB2 : &B2;
+    sel_xo = sel_real ? XS_OLD : X_OLD; sel_xn = sel_real ? XS_NEW : X_NEW;
+    sel_nx = sel_real ? sizeof(XS_OLD) / sizeof(XS_OLD[0]) : NX;
+}
+
 static void rels_init(void)
 {
+    trel_init(&S1r, 1);
+    trel_add(&S1r, "system32/nutest-a.dll", "A1" PAD, 0);
+    trel_add(&S1r, "system32/nutest-b.dll", "B1" PAD, 0);
+    trel_add(&S1r, "system32/nutest-old.dll", "O1" PAD, 0);
+    trel_add(&S1r, "system32/nutest-same.dll", "S1" PAD, 0);
+    trel_init(&S2r, 2);
+    trel_add(&S2r, "system32/nutest-a.dll", "A2" PAD, 0);
+    trel_add(&S2r, "system32/nutest-b.dll", "B2" PAD, 0);
+    trel_add(&S2r, "bin/nutest-new.dll", "N2" PAD, 0);
+    trel_add(&S2r, "system32/nutest-same.dll", "S1" PAD, 0);
+    SB1.get = blob_get; SB1.ctx = &S1r;
+    SB2.get = blob_get; SB2.ctx = &S2r;
+
     build_r1(&R1);
     build_r2(&R2);
     B1.get = blob_get; B1.ctx = &R1;
@@ -819,6 +893,10 @@ static void row_acl_inherit(wenv *e, const WCHAR *root)
     NUT_CHECK(make_dir_sddl(p, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OIIO;0x100002;;;BU)") != 0, "create a directory whose object-inherit-only ace lets Users add files\n");
     r = e->c.iface.dir_trusted(&e->c, "bin/inh4");
     NUT_CHECK(r == NU_FS_UNTRUSTED, "object-inherit-only ace that lets Users write: UNTRUSTED (rc %d)\n", r);
+    swprintf(p, L"%ls\\bin\\inh6", root);
+    NUT_CHECK(make_dir_sddl(p, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;FA;;;S-1-3-1)") != 0, "create a directory whose inherit-only ace is for the creator's group\n");
+    r = e->c.iface.dir_trusted(&e->c, "bin/inh6");
+    NUT_CHECK(r == NU_FS_UNTRUSTED, "inherit-only ace for CREATOR GROUP: UNTRUSTED (rc %d)\n", r);
     swprintf(p, L"%ls\\bin\\inh5", root);
     if (make_dir_callback_ace(p))
     {
@@ -892,6 +970,178 @@ static void row_acl_inherit(wenv *e, const WCHAR *root)
     swprintf(p, L"%ls\\bin\\inh3", root); rm_tree(p);
     swprintf(p, L"%ls\\bin\\inh4", root); rm_tree(p);
     swprintf(p, L"%ls\\bin\\inh5", root); rm_tree(p);
+    swprintf(p, L"%ls\\bin\\inh6", root); rm_tree(p);
+}
+
+/* ---- the rights rows: they read, and make nothing outside the scratch directory ---- */
+static void print_rights(const char *label, const WCHAR *path)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL dacl = NULL;
+    LPSTR str = NULL;
+    DWORD err = GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &sd);
+
+    if (err)
+    {
+        printf("MEAS rights %s: cannot be read (error %lu)\n", label, (unsigned long)err);
+        return;
+    }
+    if (ConvertSecurityDescriptorToStringSecurityDescriptorA(sd, SDDL_REVISION_1, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &str, NULL))
+    {
+        printf("MEAS rights %s: %s\n", label, str);
+        LocalFree(str);
+    }
+    if (dacl)
+    {
+        static const char *const who[] = { "S-1-3-0", "S-1-3-1" };
+        static const char *const nm[] = { "CREATOR OWNER", "CREATOR GROUP" };
+        for (DWORD i = 0; i < dacl->AceCount; i++)
+        {
+            ACE_HEADER *h;
+            if (!GetAce(dacl, i, (LPVOID *)&h) || h->AceType != ACCESS_ALLOWED_ACE_TYPE)
+                continue;
+            for (int k = 0; k < 2; k++)
+            {
+                PSID t = NULL;
+                if (ConvertStringSidToSidA(who[k], &t))
+                {
+                    if (EqualSid((PSID)&((ACCESS_ALLOWED_ACE *)h)->SidStart, t))
+                        printf("MEAS creator-ace %s: %s flags 0x%02x mask 0x%08lx%s\n", label, nm[k], h->AceFlags, (unsigned long)((ACCESS_ALLOWED_ACE *)h)->Mask,
+                               (h->AceFlags & INHERIT_ONLY_ACE) ? " (inherit only)" : "");
+                    LocalFree(t);
+                }
+            }
+        }
+    }
+    LocalFree(sd);
+}
+
+static void print_device(const char *label, const WCHAR *ntpath)
+{
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK iosb;
+    HANDLE h;
+    NTSTATUS st;
+    WCHAR buf[600];
+
+    swprintf(buf, L"%ls", ntpath);
+    us.Buffer = buf;
+    us.Length = (USHORT)(wcslen(buf) * sizeof(WCHAR));
+    us.MaximumLength = us.Length + sizeof(WCHAR);
+    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    st = NtCreateFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                      FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
+    if (!NT_SUCCESS(st))
+    {
+        printf("MEAS device %s: cannot be opened (status 0x%08lx)\n", label, (unsigned long)st);
+        return;
+    }
+    {
+        FILE_FS_DEVICE_INFORMATION di;
+        union { FILE_FS_ATTRIBUTE_INFORMATION fi; BYTE raw[sizeof(FILE_FS_ATTRIBUTE_INFORMATION) + 64 * sizeof(WCHAR)]; } u;
+        NTSTATUS s1 = NtQueryVolumeInformationFile(h, &iosb, &di, sizeof(di), FileFsDeviceInformation);
+        NTSTATUS s2 = NtQueryVolumeInformationFile(h, &iosb, &u, sizeof(u), FileFsAttributeInformation);
+
+        printf("MEAS device %s: device type 0x%lx characteristics 0x%lx (query 0x%08lx); file system '%.*ls' attributes 0x%08lx (query 0x%08lx)\n", label,
+               NT_SUCCESS(s1) ? (unsigned long)di.DeviceType : 0, NT_SUCCESS(s1) ? (unsigned long)di.Characteristics : 0, (unsigned long)s1,
+               NT_SUCCESS(s2) ? (int)(u.fi.FileSystemNameLength / sizeof(WCHAR)) : 0, NT_SUCCESS(s2) ? u.fi.FileSystemName : L"",
+               NT_SUCCESS(s2) ? (unsigned long)u.fi.FileSystemAttributes : 0, (unsigned long)s2);
+    }
+    CloseHandle(h);
+}
+
+static void row_rights(void)
+{
+    WCHAR sys[MAX_PATH], s32[MAX_PATH], w64[MAX_PATH], p[MAX_PATH], q[MAX_PATH];
+    const WCHAR *root = layout_root('p');
+    wenv e;
+    int rc, r;
+    HANDLE h;
+    static const char *const names[] = { "", "system32", "system32/drivers", "system32/drivers/etc", "syswow64", "inf", "fonts", "bin" };
+
+    printf("== rights (reads; scratch below the system directory: %ls)\n", root);
+    GetSystemWindowsDirectoryW(sys, MAX_PATH);
+    GetSystemDirectoryW(s32, MAX_PATH);
+    /* what the system directories and some system files carry */
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+    {
+        WCHAR rel[MAX_PATH];
+        swprintf(rel, L"%hs", names[i]);
+        for (WCHAR *w = rel; *w; w++) if (*w == L'/') *w = L'\\';
+        swprintf(p, L"%ls%ls%ls", sys, rel[0] ? L"\\" : L"", rel);
+        if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES)
+            print_rights(names[i][0] ? names[i] : "systemroot", p);
+    }
+    if (GetSystemWow64DirectoryW(w64, MAX_PATH))
+        print_rights("syswow64 (api)", w64);
+    swprintf(p, L"%ls\\kernel32.dll", s32); print_rights("file system32/kernel32.dll", p);
+    swprintf(p, L"%ls\\drivers\\etc\\hosts", s32); print_rights("file system32/drivers/etc/hosts", p);
+    swprintf(p, L"%ls\\drivers\\ntfs.sys", s32); print_rights("file system32/drivers/ntfs.sys", p);
+    swprintf(p, L"%ls\\notepad.exe", sys); print_rights("file notepad.exe", p);
+    swprintf(p, L"%ls\\win.ini", sys); print_rights("file win.ini", p);
+
+    /* what the backend gives what it creates, below the system directory, next to what the system gives by default */
+    rc = layout_fresh('p', &e);
+    NUT_CHECK(rc == NU_OK, "fresh scratch root below the system directory (%s)\n", nu_code_name(rc));
+    if (rc)
+        return;
+    print_rights("scratch root", root);
+    r = e.c.iface.mkdirs(&e.c, "bin/newdir/sub");
+    swprintf(p, L"%ls\\bin\\newdir", root); print_rights("backend: new directory", p);
+    swprintf(p, L"%ls\\bin\\newdir\\sub", root); print_rights("backend: new subdirectory", p);
+    printf("MEAS rights backend mkdirs rc %d, trusted answer for it: %d\n", r, e.c.iface.dir_trusted(&e.c, "bin/newdir/sub"));
+    swprintf(p, L"%ls\\bin\\plaindir", root);
+    CreateDirectoryW(p, NULL); print_rights("system default: new directory", p);
+    swprintf(p, L"%ls\\bin\\plain.txt", root);
+    h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    print_rights("system default: new file", p);
+    e.c.iface.write_new(&e.c, "bin/new.stage", (const uint8_t *)"n", 1);
+    swprintf(p, L"%ls\\bin\\new.stage", root); print_rights("backend: staged file before the rename", p);
+    r = e.c.iface.rename(&e.c, "bin/new.stage", "bin/new");
+    swprintf(p, L"%ls\\bin\\new", root); print_rights("backend: staged file renamed to a new name", p);
+    printf("MEAS rights rename to a new name rc %d\n", r);
+    swprintf(p, L"%ls\\bin\\tgt", root);
+    h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    print_rights("target before the replace (system default)", p);
+    e.c.iface.write_new(&e.c, "bin/tgt.nitro-new", (const uint8_t *)"r", 1);
+    r = e.c.iface.rename(&e.c, "bin/tgt.nitro-new", "bin/tgt");
+    print_rights("backend: target after the replace", p);
+    printf("MEAS rights replace rc %d\n", r);
+    swprintf(p, L"%ls\\bin\\tgt2", root);
+    swprintf(q, L"%ls\\bin\\src2", root);
+    h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    h = CreateFileW(q, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    print_rights("system: target of MoveFileEx before", p);
+    print_rights("system: source of MoveFileEx before", q);
+    printf("MEAS rights MoveFileEx(replace) %s\n", MoveFileExW(q, p, MOVEFILE_REPLACE_EXISTING) ? "succeeded" : "failed");
+    print_rights("system: target of MoveFileEx after", p);
+    wenv_close(&e);
+
+    /* what a file system opened over the network reports */
+    print_device("C: (local)", L"\\??\\C:\\");
+    {
+        WCHAR unc[MAX_PATH], nt[MAX_PATH], rootpath[MAX_PATH];
+        const WCHAR *tail = sys + 3;                       /* "Windows" of "C:\Windows" */
+        nu_w32fs *w = NULL;
+        nu_fs *f = NULL;
+
+        swprintf(nt, L"\\??\\UNC\\localhost\\%lc$\\", sys[0]);
+        print_device("loopback share (reads only; refused or absent is an answer)", nt);
+        swprintf(unc, L"UNC\\localhost\\%lc$\\%ls\\nutest", sys[0], tail);
+        swprintf(rootpath, L"%ls", unc);
+        rc = nu_fs_win32_open(rootpath, &w, &f);
+        printf("MEAS device backend open of the scratch root through the share: %s\n", nu_code_name(rc));
+        if (rc == NU_OK)
+        {
+            printf("MEAS device backend trust answer through the share: %d (7 = untrusted)\n", f->dir_trusted(f->ctx, ""));
+            nu_fs_win32_close(w);
+        }
+    }
 }
 
 /* the backend refuses to run where the system rewrites the system directory */
@@ -1537,7 +1787,7 @@ static void write_state(const char *text)
 
 static int w32_is_tree(wenv *e, int which)
 {
-    return tree_is(e, which ? X_NEW : X_OLD, NX);
+    return tree_is(e, which ? sel_xn : sel_xo, sel_nx);
 }
 
 /* prepare release 1 (with the edited hosts file) and, for a rollback scenario, release 2 on top */
@@ -1547,13 +1797,14 @@ static int cut_prep(char kind, int with_r2, wenv *e)
     int rc = layout_fresh(kind, e);
 
     if (rc) return rc;
-    rc = nu_txn_apply(&e->env, &R1.rel, &B1, &res);
+    rc = nu_txn_apply(&e->env, &sel_r1->rel, sel_b1, &res);
     nu_txn_result_free(&res);
     if (rc) return rc;
-    user_edit_hosts(e);
+    if (!sel_real)
+        user_edit_hosts(e);
     if (with_r2)
     {
-        rc = nu_txn_apply(&e->env, &R2.rel, &B2, &res);
+        rc = nu_txn_apply(&e->env, &sel_r2->rel, sel_b2, &res);
         nu_txn_result_free(&res);
     }
     return rc;
@@ -1629,6 +1880,129 @@ static void cut_dura(char kind, int v, int phase2)
 
 /* scenarios: apply N | applyrec R | rollback N | rollbackrec R | dura V | trace apply|rollback
  * dura V: bit 0 = flush_dir of the directory at the end, bit 1 = leave out the flush of another file at the end */
+/* ---- the update service, for the scenarios that let it do the recovery at boot (layout s) ---- */
+static int svc_install(void)
+{
+    SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS), sv;
+    WCHAR exe[MAX_PATH + 40], *slash;
+
+    if (!m)
+        return 0;
+    GetModuleFileNameW(NULL, exe, MAX_PATH);
+    slash = wcsrchr(exe, L'\\');
+    if (!slash)
+        return 0;
+    wcscpy(slash + 1, L"nitro-update.exe /service");
+    sv = CreateServiceW(m, L"NitroUpdate", L"NitroOS Update", SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_IGNORE,
+                        exe, NULL, NULL, NULL, L"LocalSystem", NULL);
+    if (sv)
+        CloseServiceHandle(sv);
+    CloseServiceHandle(m);
+    RegFlushKey(HKEY_LOCAL_MACHINE);                            /* the registration must be on the disk before the machine is cut */
+    return sv != NULL || GetLastError() == ERROR_SERVICE_EXISTS;
+}
+
+/* waits for the service to have reconciled once (its record in the registry); fills what it recorded. 0 on timeout. */
+static void svc_diag(const char *when)
+{
+    SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), sv = NULL;
+    SERVICE_STATUS st;
+
+    if (!m)
+    {
+        mark("NUCUT-SVC %s: no service manager (%lu)", when, (unsigned long)GetLastError());
+        return;
+    }
+    sv = OpenServiceW(m, L"NitroUpdate", SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG);
+    if (!sv)
+        mark("NUCUT-SVC %s: service not registered (%lu)", when, (unsigned long)GetLastError());
+    else
+    {
+        BYTE buf[1024];
+        DWORD need = 0;
+        QUERY_SERVICE_CONFIGW *c = (QUERY_SERVICE_CONFIGW *)buf;
+        if (QueryServiceStatus(sv, &st))
+            mark("NUCUT-SVC %s: state %lu", when, (unsigned long)st.dwCurrentState);
+        if (QueryServiceConfigW(sv, c, sizeof(buf), &need))
+            mark("NUCUT-SVC %s: start type %lu image %ls", when, (unsigned long)c->dwStartType, c->lpBinaryPathName);
+        CloseServiceHandle(sv);
+    }
+    CloseServiceHandle(m);
+    {
+        HKEY k;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\NitroUpdate", 0, KEY_READ, &k) == ERROR_SUCCESS)
+        {
+            WCHAR name[64];
+            BYTE data[300];
+            for (DWORD i = 0;; i++)
+            {
+                DWORD nl = 64, dl = sizeof(data), ty;
+                if (RegEnumValueW(k, i, name, &nl, NULL, &ty, data, &dl) != ERROR_SUCCESS)
+                    break;
+                if (ty == REG_DWORD)
+                    mark("NUCUT-SVC %s: value %ls = %lu", when, name, (unsigned long)*(DWORD *)data);
+                else if (ty == REG_SZ || ty == REG_EXPAND_SZ)
+                    mark("NUCUT-SVC %s: value %ls = %ls (type %lu)", when, name, (WCHAR *)data, (unsigned long)ty);
+                else
+                    mark("NUCUT-SVC %s: value %ls type %lu", when, name, (unsigned long)ty);
+            }
+            RegCloseKey(k);
+        }
+    }
+}
+
+static int svc_wait(DWORD *runs, DWORD *last_exit, DWORD *last_ms, DWORD *waited)
+{
+    DWORD t0 = GetTickCount();
+
+    for (;;)
+    {
+        HKEY k;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Update", 0, KEY_READ, &k) == ERROR_SUCCESS)
+        {
+            DWORD sz = sizeof(DWORD);
+            *runs = 0;
+            RegQueryValueExW(k, L"Runs", NULL, NULL, (LPBYTE)runs, &sz); sz = sizeof(DWORD);
+            RegQueryValueExW(k, L"LastExit", NULL, NULL, (LPBYTE)last_exit, &sz); sz = sizeof(DWORD);
+            RegQueryValueExW(k, L"LastMs", NULL, NULL, (LPBYTE)last_ms, &sz);
+            RegCloseKey(k);
+            if (*runs)
+            {
+                *waited = GetTickCount() - t0;
+                return 1;
+            }
+        }
+        if (GetTickCount() - t0 > 120000)
+            return 0;
+        Sleep(250);
+    }
+}
+
+/* staged files left in the directories a layout writes in (on the real system directory: system32 and bin only, not the whole tree) */
+static int stage_count(char kind, const WCHAR *root)
+{
+    if (kind != 's')
+        return stage_files_below(root);
+    {
+        static const WCHAR *const d[] = { L"system32", L"bin" };
+        int n = 0;
+        for (size_t i = 0; i < 2; i++)
+        {
+            WCHAR pat[MAX_PATH + 40];
+            WIN32_FIND_DATAW fd;
+            HANDLE h;
+            swprintf(pat, L"%ls\\%ls\\*.nitro-new", root, d[i]);
+            h = FindFirstFileW(pat, &fd);
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                do n++; while (FindNextFileW(h, &fd));
+                FindClose(h);
+            }
+        }
+        return n;
+    }
+}
+
 static void row_cut(char kind, const char *scen, unsigned num, int trace)
 {
     char st[200];
@@ -1638,6 +2012,7 @@ static void row_cut(char kind, const char *scen, unsigned num, int trace)
     nu_txn_result res;
     int rc;
 
+    select_set(kind);
     if (!strncmp(scen, "dura", 4))
     {
         cut_dura(kind, (int)num, have);
@@ -1646,14 +2021,16 @@ static void row_cut(char kind, const char *scen, unsigned num, int trace)
     if (!have)
     {
         /* first boot: prepare, then run the operation and stop where asked */
+        if (sel_real && !svc_install()) { mark("NUCUT-ERR service not installed (%lu)", (unsigned long)GetLastError()); return; }
         rc = cut_prep(kind, is_rb, &e);
         if (rc) { mark("NUCUT-ERR prep %s", nu_code_name(rc)); return; }
         snprintf(st, sizeof(st), "%s %u", scen, num);
         write_state(st);
+        RegFlushKey(HKEY_LOCAL_MACHINE);
         e.c.armed = 1;
         e.c.trace = trace;
         if (is_rec) e.c.stall_rec = num; else e.c.stall_op = num;
-        rc = is_rb ? nu_txn_rollback(&e.env, &res) : nu_txn_apply(&e.env, &R2.rel, &B2, &res);
+        rc = is_rb ? nu_txn_rollback(&e.env, &res) : nu_txn_apply(&e.env, &sel_r2->rel, sel_b2, &res);
         mark("NUCUT-P1DONE %s %u ops=%u recs=%u rc=%s", scen, num, e.c.ops, e.c.recs, nu_code_name(rc));
         nu_txn_result_free(&res);
         write_state("done");
@@ -1669,15 +2046,41 @@ static void row_cut(char kind, const char *scen, unsigned num, int trace)
 
         rc = wenv_open(&e, root);
         if (rc) { mark("NUCUT-RESULT %s %u open=%s", scen, num, nu_code_name(rc)); g_fail++; return; }
-        rc = nu_txn_recover(&e.env, &res);
-        mark("NUCUT-RECOVER %s %u rc=%s state=%d left=%u", scen, num, nu_code_name(rc), res.state, (unsigned)res.nleft);
-        nu_txn_result_free(&res);
+        if (sel_real)
+        {
+            /* the service does the recovery at this boot: wait for its record, never run the engine here before it */
+            DWORD runs = 0, lx = 99, lms = 0, waited = 0;
+            int ok;
+            svc_diag("at the start of the second boot");
+            ok = svc_wait(&runs, &lx, &lms, &waited);
+            svc_diag("after the wait");
+            if (!ok)
+            {
+                SC_HANDLE m2 = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), s2 = m2 ? OpenServiceW(m2, L"NitroUpdate", SERVICE_START | SERVICE_QUERY_STATUS) : NULL;
+                BOOL st = s2 ? StartServiceW(s2, 0, NULL) : FALSE;
+                mark("NUCUT-SVC diagnostic start by hand: %s (error %lu)", st ? "started" : "failed", (unsigned long)GetLastError());
+                if (s2) CloseServiceHandle(s2);
+                if (m2) CloseServiceHandle(m2);
+                Sleep(5000);
+                svc_diag("after a start by hand");
+            }
+            mark("NUCUT-SERVICE %s %u ran=%d runs=%lu exit=%lu service_ms=%lu waited_ms=%lu", scen, num, ok, (unsigned long)runs, (unsigned long)lx, (unsigned long)lms, (unsigned long)waited);
+            NUT_CHECK(ok && lx == 0, "the service reconciled at boot and found nothing left (ran %d, exit %lu)\n", ok, (unsigned long)lx);
+            memset(&res, 0, sizeof(res));
+            rc = ok ? NU_OK : NU_E_FS;
+        }
+        else
+        {
+            rc = nu_txn_recover(&e.env, &res);
+            mark("NUCUT-RECOVER %s %u rc=%s state=%d left=%u", scen, num, nu_code_name(rc), res.state, (unsigned)res.nleft);
+            nu_txn_result_free(&res);
+        }
         rc2 = nu_txn_recover(&e.env, &res);              /* a second run changes nothing */
         nu_txn_result_free(&res);
         tree_old = w32_is_tree(&e, 0);
         tree_new = w32_is_tree(&e, 1);
         seq = seq_of(&e);
-        stage = stage_files_below(root);
+        stage = stage_count(kind, root);
         rc3 = verify_bad(&e, &nbad);
         mark("NUCUT-RESULT %s %u tree=%s seq=%d stage=%d verify=%s bad=%u again=%s", scen, num, tree_old ? "OLD" : tree_new ? "NEW" : "MIXED", seq, stage,
              nu_code_name(rc3), (unsigned)nbad, nu_code_name(rc2));
@@ -1689,6 +2092,86 @@ static void row_cut(char kind, const char *scen, unsigned num, int trace)
                   "the installed record agrees with the files (tree %s, seq %d)\n", tree_old ? "OLD" : "NEW", seq);
         wenv_close(&e);
     }
+}
+
+/* ---- the machine-wide engine lock ---- */
+static DWORD run_prog(const WCHAR *exe, const WCHAR *args)
+{
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    WCHAR cmd[MAX_PATH * 2];
+    DWORD code = 0xdead;
+
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    swprintf(cmd, L"\"%ls\" %ls", exe, args);
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+        return 0xbeef;
+    WaitForSingleObject(pi.hProcess, 60000);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return code;
+}
+
+static void row_lock(void)
+{
+    WCHAR self[MAX_PATH], upd[MAX_PATH], *slash;
+    nu_lock *l = NULL, *l2 = NULL;
+    int r;
+    DWORD x;
+    HANDLE m;
+
+    GetModuleFileNameW(NULL, self, MAX_PATH);
+    wcscpy(upd, self);
+    slash = wcsrchr(upd, L'\\');
+    wcscpy(slash + 1, L"nitro-update.exe");
+    r = nu_lock_acquire(&l, 0);
+    NUT_CHECK(r == NU_LOCK_OK, "take the engine lock (%d)\n", r);
+    x = run_prog(self, L"lockchild try");
+    NUT_CHECK(x == NU_LOCK_BUSY, "another process cannot take it: busy (exit %lu)\n", (unsigned long)x);
+    {
+        BOOL wow = FALSE;
+        IsWow64Process(GetCurrentProcess(), &wow);
+        x = run_prog(upd, L"recover");
+        NUT_CHECK(x == (wow ? 13u : 12u), "the update program says %s (exit %lu)\n", wow ? "it is not a native program here" : "another engine runs", (unsigned long)x);
+    }
+    nu_lock_release(l);
+    x = run_prog(self, L"lockchild try");
+    NUT_CHECK(x == NU_LOCK_OK, "after the release another process takes it (exit %lu)\n", (unsigned long)x);
+    x = run_prog(self, L"lockchild die");
+    NUT_CHECK(x == NU_LOCK_OK, "a holder that ends without releasing (exit %lu)\n", (unsigned long)x);
+    r = nu_lock_acquire(&l2, 5000);
+    NUT_CHECK(r == NU_LOCK_OK, "its lock is handed on, not stuck (%d)\n", r);
+    m = OpenMutexW(READ_CONTROL, FALSE, NU_LOCK_NAME);
+    NUT_CHECK(m != NULL, "the mutex can be opened to read its security\n");
+    if (m)
+    {
+        PSECURITY_DESCRIPTOR sd = NULL;
+        LPSTR str = NULL;
+        if (GetSecurityInfo(m, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL, &sd) == ERROR_SUCCESS &&
+            ConvertSecurityDescriptorToStringSecurityDescriptorA(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &str, NULL))
+        {
+            printf("MEAS lock security: %s\n", str);
+            NUT_CHECK(strstr(str, ";;;SY)") && strstr(str, ";;;BA)") && !strstr(str, ";;;WD") && !strstr(str, ";;;BU") && !strstr(str, ";;;AU"), "only the system and the administrators\n");
+            LocalFree(str);
+        }
+        LocalFree(sd);
+        CloseHandle(m);
+    }
+    nu_lock_release(l2);
+}
+
+static int lockchild(const char *how)
+{
+    nu_lock *l = NULL;
+    int r = nu_lock_acquire(&l, 0);
+    if (r != NU_LOCK_OK)
+        return r;
+    if (!strcmp(how, "die"))
+        ExitProcess(0);                 /* without a release */
+    nu_lock_release(l);
+    return NU_LOCK_OK;
 }
 
 /* ================================================================ driver ================================================================ */
@@ -1746,6 +2229,8 @@ int main(int argc, char **argv)
     }
     if (!strcmp(argv[1], "wait"))
         return wait_mode(argc, argv);
+    if (!strcmp(argv[1], "lockchild") && argc > 2)
+        return lockchild(argv[2]);
     rels_init();
     nu_fs_win32_test_allow_wow64 = 1;           /* the scratch roots of this program are not redirected; row_wow asks the product answer */
     if (!strcmp(argv[1], "cut"))
@@ -1753,7 +2238,7 @@ int main(int argc, char **argv)
         char tmp[200];
         first_boot = !read_state(tmp, sizeof(tmp));
     }
-    if (argc > 2 && (!strcmp(argv[2], "h") || !strcmp(argv[2], "p")))
+    if (argc > 2 && (!strcmp(argv[2], "h") || !strcmp(argv[2], "p") || !strcmp(argv[2], "s")))
     {
         kind = argv[2][0];
         a = 3;
@@ -1762,6 +2247,10 @@ int main(int argc, char **argv)
         row_vols();
     else if (!strcmp(argv[1], "meas"))
         row_meas(kind);
+    else if (!strcmp(argv[1], "lock"))
+        row_lock();
+    else if (!strcmp(argv[1], "rights"))
+        row_rights();
     else if (!strcmp(argv[1], "func"))
         row_func(kind);
     else if (!strcmp(argv[1], "fat") && argc > 2)
