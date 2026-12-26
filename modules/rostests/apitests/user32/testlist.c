@@ -111,6 +111,7 @@ extern void func_ClipboardCopyLifetime(void);
 extern void func_ClipboardDibSection(void);
 extern void func_ClipboardFormatListener(void);
 extern void func_ClipboardInteractiveRows(void);
+extern void func_InteractiveDesktopDacl(void);
 extern void func_ClipboardSetData(void);
 extern void func_ClipboardMedBatch(void);
 extern void func_ClipboardMetafileCrossProcess(void);
@@ -507,6 +508,7 @@ const struct test winetest_testlist[] =
     { "ClipboardCopyLifetime", func_ClipboardCopyLifetime },
     { "ClipboardDibSection", func_ClipboardDibSection },
     { "ClipboardInteractiveRows", func_ClipboardInteractiveRows },
+    { "InteractiveDesktopDacl", func_InteractiveDesktopDacl },
     { "ClipboardSetData", func_ClipboardSetData },
     { "ClipboardMedBatch", func_ClipboardMedBatch },
     { "ClipboardMetafileCrossProcess", func_ClipboardMetafileCrossProcess },
