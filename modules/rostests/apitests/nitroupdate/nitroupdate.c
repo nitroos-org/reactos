@@ -5,8 +5,8 @@
  *              and the signed test vectors (root chain, channel, release, blobs, delta planning)
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
- * TEST MATERIAL: testdata\nitro-update-test-vectors.nuv holds metadata signed with THROWAWAY test keys (the private
- * halves were deleted; testdata\nitro-update-test-key-ids.txt names every key id in it). No image root may contain them.
+ * TEST MATERIAL: testdata\nitro-update-test-vectors.nuv holds metadata signed with THROWAWAY test keys made for these tests (the
+ * private halves are not in this repository; testdata\nitro-update-test-key-ids.txt names every key id in it). No image root may contain them.
  */
 
 #include <apitest.h>
