@@ -1376,7 +1376,7 @@ BuildUserModeWindowStationName(
     IN OUT POBJECT_ATTRIBUTES LocalObjectAttributes,
     OUT PUNICODE_STRING* WindowStationName,
     OUT PUNICODE_STRING* TebStaticUnicodeString,
-    OUT PLUID ServiceLuid OPTIONAL)
+    IN PLUID ServiceLuid OPTIONAL)
 {
     NTSTATUS Status;
     SIZE_T MemSize;
@@ -1390,15 +1390,21 @@ BuildUserModeWindowStationName(
     *WindowStationName = NULL;
     *TebStaticUnicodeString = NULL;
 
-    /* Retrieve the current process LUID */
-    Status = GetProcessLuid(NULL, NULL, &CallerLuid);
+    /* The logon given by the caller, or that of the thread or else the process */
+    if (ServiceLuid)
+    {
+        CallerLuid = *ServiceLuid;
+        Status = STATUS_SUCCESS;
+    }
+    else
+    {
+        Status = GetProcessLuid(NULL, NULL, &CallerLuid);
+    }
     if (!NT_SUCCESS(Status))
     {
         ERR("Failed to retrieve the caller LUID, Status 0x%08lx\n", Status);
         return Status;
     }
-    if (ServiceLuid)
-        *ServiceLuid = CallerLuid;
 
     /* Compute the needed string size */
     MemSize = _scwprintf(L"%wZ\\Service-0x%x-%x$",
@@ -1510,19 +1516,24 @@ Quit:
 }
 
 /*
- * Tells whether the token of the calling thread, if it has one, is below SecurityImpersonation: good for asking who
- * somebody is, not for making or opening an object.
+ * The logon of the calling thread's token, or else of the process token. A thread token below SecurityImpersonation is
+ * refused: it is good for asking who somebody is, not for making or opening an object. The level and the logon are
+ * those of one token.
  */
-static BOOLEAN
-IntIsIdentificationOnly(VOID)
+static NTSTATUS
+IntQueryCallerLogon(
+    _Out_ PLUID Luid)
 {
     SECURITY_SUBJECT_CONTEXT SubjectContext;
-    BOOLEAN Result;
+    NTSTATUS Status;
 
     SeCaptureSubjectContext(&SubjectContext);
-    Result = SubjectContext.ClientToken && SubjectContext.ImpersonationLevel < SecurityImpersonation;
+    if (SubjectContext.ClientToken && SubjectContext.ImpersonationLevel < SecurityImpersonation)
+        Status = STATUS_BAD_IMPERSONATION_LEVEL;
+    else
+        Status = SeQueryAuthenticationIdToken(SeQuerySubjectContextToken(&SubjectContext), Luid);
     SeReleaseSubjectContext(&SubjectContext);
-    return Result;
+    return Status;
 }
 
 HWINSTA
@@ -1575,11 +1586,9 @@ NtUserCreateWindowStation(
             LocalObjectAttributes.RootDirectory == NULL */)
         {
             /* The station may have to be made: refused here as the open of an existing one is */
-            if (IntIsIdentificationOnly())
-            {
-                Status = STATUS_BAD_IMPERSONATION_LEVEL;
+            Status = IntQueryCallerLogon(&ServiceLuid);
+            if (!NT_SUCCESS(Status))
                 _SEH2_LEAVE;
-            }
 
             /* No, build the new window station name */
             Status = BuildUserModeWindowStationName(ObjectAttributes,
