@@ -754,9 +754,28 @@ static BOOL is_pen_style_supported(DWORD style)
     return style == PS_SOLID || style == PS_DASH || style == PS_DOT || style == PS_INSIDEFRAME;
 }
 
-static BOOL is_ext_pen_supported(const EXTLOGPEN *pen)
+/* EMR_EXTCREATEPEN as it is stored in a metafile. The hatch takes 32 bits on every architecture, in the
+ * EXTLOGPEN of a 64-bit program it takes 64. */
+struct emf_ext_create_pen
 {
-    return pen->elpBrushStyle == BS_SOLID && is_pen_style_supported(pen->elpPenStyle) && is_color_supported(pen->elpColor);
+    EMR emr;
+    DWORD index;
+    DWORD bitmap_info_offset;
+    DWORD bitmap_info_size;
+    DWORD bits_offset;
+    DWORD bits_size;
+    DWORD style;
+    DWORD width;
+    DWORD brush_style;
+    COLORREF color;
+    DWORD hatch;
+    DWORD style_entries;    /* that many lengths follow */
+};
+C_ASSERT(sizeof(struct emf_ext_create_pen) == 52);
+
+static BOOL is_ext_pen_supported(const struct emf_ext_create_pen *pen)
+{
+    return pen->brush_style == BS_SOLID && is_pen_style_supported(pen->style) && is_color_supported(pen->color);
 }
 
 static GpStatus convert_refuse(struct convert_context *ctx, enum convert_refusal refusal)
@@ -906,21 +925,17 @@ static int CALLBACK convert_record_proc(HDC hdc, HANDLETABLE *table, const ENHME
 
     case EMR_EXTCREATEPEN:
     {
-        const EMREXTCREATEPEN *create = (const EMREXTCREATEPEN *)record;
+        const struct emf_ext_create_pen *create = (const struct emf_ext_create_pen *)record;
 
-        if (record->nSize < FIELD_OFFSET(EMREXTCREATEPEN, elp.elpStyleEntry))
-        {
-            ctx->status = GenericError;
-            return 0;
-        }
-        object = convert_new_object(ctx, create->ihPen);
+        CHECK_SIZE(struct emf_ext_create_pen)
+        object = convert_new_object(ctx, create->index);
         if (!object)
             return 0;
         object->type = ConvertObjectPen;
-        object->style = create->elp.elpPenStyle;
-        object->width = (create->elp.elpPenStyle & PS_TYPE_MASK) == PS_GEOMETRIC ? min(create->elp.elpWidth, MAXLONG) : 0;
-        object->color = create->elp.elpColor;
-        object->supported = is_ext_pen_supported(&create->elp);
+        object->style = create->style;
+        object->width = (create->style & PS_TYPE_MASK) == PS_GEOMETRIC ? min(create->width, MAXLONG) : 0;
+        object->color = create->color;
+        object->supported = is_ext_pen_supported(create);
         object->extended = TRUE;
         break;
     }
