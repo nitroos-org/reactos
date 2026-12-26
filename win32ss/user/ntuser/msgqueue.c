@@ -569,7 +569,12 @@ co_MsqMsgWait(PMSGWAITINFO pUserInfo)
 
     /* A negative timeout is relative: a wait that is taken up again gets what is left of it */
     if (Timeout < 0)
-        Deadline = KeQueryInterruptTime() - Timeout;
+    {
+        LONGLONG Now = KeQueryInterruptTime();
+
+        /* A system call can give any 64-bit value: a time that lies beyond the last one stays the last one */
+        Deadline = (Timeout < Now - MAXLONGLONG) ? MAXLONGLONG : Now - Timeout;
+    }
 
     for (;;)
     {
@@ -637,6 +642,10 @@ MsqWakeQueue(PTHREADINFO pti, DWORD MessageBits, BOOL KeyEvent)
 {
    PUSER_MESSAGE_QUEUE Queue;
 
+   /* A wait clears the queue event under the lock before it looks for new input (co_MsqMsgWait): a wake from
+      outside the lock could be lost */
+   ASSERT(UserIsEnteredExclusive());
+
    Queue = pti->MessageQueue;
 
    if (Queue->QF_flags & QF_INDESTROY)
@@ -697,6 +706,8 @@ MsqWakeQueue(PTHREADINFO pti, DWORD MessageBits, BOOL KeyEvent)
 static VOID FASTCALL
 MsqWakeHardwareTarget(PTHREADINFO ptiTarget, DWORD MessageBits)
 {
+   ASSERT(UserIsEnteredExclusive());
+
    if (ptiTarget->TIF_flags & TIF_INCLEANUP || !ptiTarget->pcti || !ptiTarget->pEventQueueServer)
       return;
 
