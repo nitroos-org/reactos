@@ -667,36 +667,73 @@ LoadPrinterDriver( HANDLE hspool )
      return NULL;
 }
 
-/* DC_PAPERNAMES gives names of 64 characters each, in the character set of the caller */
+/* No printer has lists anywhere near this long */
+#define MAX_LIST_ENTRIES 0xFFFF
+
+/* The characters of each entry of an index that gives a list of strings, 0 for the other indexes */
 static DWORD
-IntPaperNamesA(PCWSTR pwszDevice, PSTR pszOutput, const DEVMODEW *pdm)
+IntCapabilityStringLength(WORD fwCapability)
 {
-    PWSTR pwszNames;
-    DWORD i, cNames, cFilled;
+    switch (fwCapability)
+    {
+        case DC_BINNAMES:
+            return 24;
+        case DC_PERSONALITY:
+            return 32;
+        case DC_PAPERNAMES:
+        case DC_FILEDEPENDENCIES:
+        case DC_MEDIAREADY:
+        case DC_MEDIATYPENAMES:
+            return 64;
+        default:
+            return 0;
+    }
+}
 
-    cNames = DeviceCapabilitiesW(pwszDevice, NULL, DC_PAPERNAMES, NULL, pdm);
-    if (cNames == GDI_ERROR || !cNames)
-        return cNames;
+/* A list of strings of cchEntry characters each, in the character set of the caller */
+static DWORD
+IntStringListA(PCWSTR pwszDevice, WORD fwCapability, DWORD cchEntry, PSTR pszOutput, const DEVMODEW *pdm)
+{
+    PWSTR pwszList;
+    DWORD i, cEntries, cFilled;
 
-    pwszNames = HeapAlloc(hProcessHeap, HEAP_ZERO_MEMORY, (cNames * 64 + 1) * sizeof(WCHAR));
-    if (!pwszNames)
+    cEntries = DeviceCapabilitiesW(pwszDevice, NULL, fwCapability, NULL, pdm);
+    if (cEntries == GDI_ERROR || !cEntries)
+        return cEntries;
+
+    if (cEntries > MAX_LIST_ENTRIES)
+        return GDI_ERROR;
+
+    pwszList = HeapAlloc(hProcessHeap, HEAP_ZERO_MEMORY, (SIZE_T)cEntries * cchEntry * sizeof(WCHAR));
+    if (!pwszList)
     {
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return GDI_ERROR;
     }
 
-    /* The list may have changed: no more names than there is room for */
-    cFilled = DeviceCapabilitiesW(pwszDevice, NULL, DC_PAPERNAMES, pwszNames, pdm);
-    cNames = cFilled == GDI_ERROR ? GDI_ERROR : min(cNames, cFilled);
-    for (i = 0; cNames != GDI_ERROR && i < cNames; i++)
+    /* The list may have changed: no more entries than there is room for */
+    cFilled = DeviceCapabilitiesW(pwszDevice, NULL, fwCapability, pwszList, pdm);
+    cEntries = cFilled == GDI_ERROR ? GDI_ERROR : min(cEntries, cFilled);
+    for (i = 0; cEntries != GDI_ERROR && i < cEntries; i++)
     {
-        /* Only the name and its terminator are written; a name that does not fit is cut off */
-        if (!WideCharToMultiByte(CP_ACP, 0, pwszNames + i * 64, -1, pszOutput + i * 64, 64, NULL, NULL))
-            pszOutput[i * 64 + 63] = 0;
+        PCWSTR pwszEntry = pwszList + i * cchEntry;
+        PSTR pszEntry = pszOutput + i * cchEntry;
+        DWORD cch, cb;
+
+        /* A string that fills its entry has no terminator */
+        for (cch = 0; cch < cchEntry && pwszEntry[cch]; cch++)
+            ;
+
+        /* Only the string and its terminator are written; one that does not fit is cut off */
+        cb = cch ? WideCharToMultiByte(CP_ACP, 0, pwszEntry, cch, pszEntry, cchEntry, NULL, NULL) : 0;
+        if (cch && !cb)
+            pszEntry[cchEntry - 1] = 0;
+        else if (cb < cchEntry)
+            pszEntry[cb] = 0;
     }
 
-    HeapFree(hProcessHeap, 0, pwszNames);
-    return cNames;
+    HeapFree(hProcessHeap, 0, pwszList);
+    return cEntries;
 }
 
 DWORD WINAPI
@@ -705,7 +742,7 @@ DeviceCapabilitiesA(LPCSTR pDevice, LPCSTR pPort, WORD fwCapability, LPSTR pOutp
     PWSTR pwszDeviceName = NULL;
     PDEVMODEW pdmwInput = NULL;
     BOOL bReturnValue = GDI_ERROR;
-    DWORD cch;
+    DWORD cch, cchEntry;
 
     FIXME("DeviceCapabilitiesA(%s, %s, %hu, %p, %p)\n", pDevice, pPort, fwCapability, pOutput, pDevMode);
 
@@ -731,8 +768,9 @@ DeviceCapabilitiesA(LPCSTR pDevice, LPCSTR pPort, WORD fwCapability, LPSTR pOutp
     }
 
     // pPort is ignored so no need to pass it.
-    if (fwCapability == DC_PAPERNAMES && pOutput)
-        bReturnValue = IntPaperNamesA(pwszDeviceName, pOutput, pdmwInput);
+    cchEntry = IntCapabilityStringLength(fwCapability);
+    if (cchEntry && pOutput)
+        bReturnValue = IntStringListA(pwszDeviceName, fwCapability, cchEntry, pOutput, pdmwInput);
     else
         bReturnValue = DeviceCapabilitiesW( pwszDeviceName, NULL, fwCapability, (LPWSTR)pOutput, (const DEVMODEW*) pdmwInput );
 
