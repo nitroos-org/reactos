@@ -1075,6 +1075,8 @@ out:
 int nu_store_gc(const nu_txn_env *env, size_t *removed) { return store_gc(env, removed, NULL); }
 
 /* ---------------------------------------------------------------- recovery */
+static int check_dirs(const nu_txn_env *env, const mani *m, nu_txn_result *res);
+
 static int recover_inner(const nu_txn_env *env, jnl *j, nu_txn_result *res)
 {
     mani m;
@@ -1089,6 +1091,9 @@ static int recover_inner(const nu_txn_env *env, jnl *j, nu_txn_result *res)
     }
     rc = mani_parse((const uint8_t *)j->body[0], strlen(j->body[0]), &m, &is_apply);
     if (rc) return rc;
+    /* what recovery writes goes into the same directories as the transaction did: they must still be ones only administrators can write in */
+    rc = check_dirs(env, &m, res);
+    if (rc) { mani_free(&m); return rc; }
     t.env = env; t.j = j; t.m = &m; t.res = res;
     if (!strcmp(j->lastkind, "PLAN") || !strcmp(j->lastkind, "STAGED") || !strcmp(j->lastkind, "BACKED"))
         rc = do_abort(&t);
@@ -1210,8 +1215,18 @@ static int run_txn(const nu_txn_env *env, mani *m, const src *source, int backup
     int rc, outcome;
     dset ds = { 0 };
 
-    if (!env->fs->flush_dir || !env->fs->dir_trusted)   /* methods the engine cannot do without: refuse before the journal is touched */
+    if (!env->fs->flush_dir || !env->fs->dir_trusted || !env->fs->block_size)   /* methods the engine cannot do without: refuse before the journal is touched */
         return NU_E_FS;
+    {
+        uint32_t bs = 0;
+        if (env->fs->block_size(env->fs->ctx, &bs) != NU_FS_OK || !bs || (JNL_BLOCK % bs))
+        {
+            char t[48];
+            snprintf(t, sizeof(t), "(block size %lu)", (unsigned long)bs);
+            note(res, t);
+            return NU_E_FS;                              /* a unit larger than the padding: a torn write could reach an earlier record */
+        }
+    }
     rc = check_dirs(env, m, res);
     if (rc) return rc;
     /* sizes: nothing above the cap, and a sum that cannot wrap */

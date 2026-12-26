@@ -41,6 +41,10 @@ typedef struct nu_fs
      * ('dir' "" is the system directory), NOENT when it does not exist, another code when the answer cannot be read (treated as untrusted).
      * A volume without access control (FAT) answers UNTRUSTED for every directory: an apply on it is refused. May be NULL. */
     int (*dir_trusted)(void *ctx, const char *dir);
+    /* the size in bytes of the unit the medium writes (or rewrites) at once: the physical block of the device the system volume is on. The journal pads
+     * every record to 4096 bytes so that a torn write cannot reach an earlier record; that holds only when the unit is not larger. Required: apply
+     * refuses when the method is absent, fails, or answers 0, more than 4096 or a size that does not divide 4096. */
+    int (*block_size)(void *ctx, uint32_t *bytes);
 } nu_fs;
 
 /* fixed engine paths (below the system directory) */
