@@ -320,6 +320,32 @@ static BOOL emr_dib_bits_fit( const BITMAPINFO *info, DWORD cbBits )
 }
 
 /***********************************************************************
+ *          emr_object_slot
+ *
+ * Returns the place in the handle table for the object index at the given offset of a record.
+ * Returns NULL if the record is shorter than size bytes or if the index is outside the table.
+ * Index 0 is the metafile itself, no record may name it.
+ */
+static HGDIOBJ *emr_object_slot( HANDLETABLE *table, UINT handles, const ENHMETARECORD *mr,
+                                 SIZE_T offset, SIZE_T size )
+{
+    DWORD index;
+
+    if (mr->nSize < size)
+    {
+        ERR("%s record has only %u bytes\n", get_emr_name(mr->iType), mr->nSize);
+        return NULL;
+    }
+    index = *(const DWORD *)((const BYTE *)mr + offset);
+    if (!index || index >= handles)
+    {
+        ERR("%s record names object %u of %u\n", get_emr_name(mr->iType), index, handles);
+        return NULL;
+    }
+    return &table->objectHandle[index];
+}
+
+/***********************************************************************
  *          is_dib_monochrome
  *
  * Returns whether a DIB can be converted to a monochrome DDB.
@@ -1097,7 +1123,16 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_EXTCREATEPEN:
       {
 	const EMF_EXTCREATEPEN *pPen = (const EMF_EXTCREATEPEN *)mr;
+	const SIZE_T cbFixed = FIELD_OFFSET(EMF_EXTCREATEPEN, elpStyleEntry);
+	HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMF_EXTCREATEPEN, ihPen), cbFixed);
 	LOGBRUSH lb;
+
+	if (!slot) break;
+	if (pPen->elpNumEntries > (mr->nSize - cbFixed) / sizeof(DWORD))
+	{
+	  ERR("EMR_EXTCREATEPEN: %u style entries in a record of %u bytes\n", pPen->elpNumEntries, mr->nSize);
+	  break;
+	}
 	lb.lbStyle = pPen->elpBrushStyle;
 	lb.lbColor = pPen->elpColor;
 	lb.lbHatch = pPen->elpHatch;
@@ -1105,8 +1140,7 @@ BOOL WINAPI PlayEnhMetaFileRecord(
 	if(pPen->offBmi || pPen->offBits)
 	  FIXME("EMR_EXTCREATEPEN: Need to copy brush bitmap\n");
 
-	(handletable->objectHandle)[pPen->ihPen] =
-	  ExtCreatePen(pPen->elpPenStyle, pPen->elpWidth, &lb,
+	*slot = ExtCreatePen(pPen->elpPenStyle, pPen->elpWidth, &lb,
                        pPen->elpNumEntries, pPen->elpNumEntries ? pPen->elpStyleEntry : NULL);
 	break;
       }
