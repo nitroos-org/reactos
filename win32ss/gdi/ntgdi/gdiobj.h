@@ -106,6 +106,12 @@ GreSetObjectOwnerEx(
     ULONG ulOwner,
     ULONG Flags);
 
+BOOL
+NTAPI
+GreMakePalettePublic(
+    HPALETTE hpal,
+    HANDLE ProcessId);
+
 /* Server metafiles (metafile.c) */
 VOID NTAPI METATYPE_vCleanup(PVOID ObjectBody);
 BOOL NTAPI GreSetMetaFileClipboard(HGDIOBJ hmo, PVOID pvClipTag);

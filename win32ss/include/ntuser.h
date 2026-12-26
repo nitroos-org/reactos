@@ -1905,6 +1905,13 @@ NtUserConsoleControl(
     IN PVOID ConsoleCtrlInfo,
     IN ULONG ConsoleCtrlInfoLength);
 
+/* For ConsoleMakePalettePublic: the palette, and the process that it must belong to unless it is public */
+typedef struct _CONSOLE_CLIENT_PALETTE
+{
+    HPALETTE Palette;
+    HANDLE ProcessId;
+} CONSOLE_CLIENT_PALETTE, *PCONSOLE_CLIENT_PALETTE;
+
 HANDLE
 NTAPI
 NtUserConvertMemHandle(

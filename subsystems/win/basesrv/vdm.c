@@ -68,6 +68,38 @@ NTSTATUS BaseSrvGetConsoleRecord(HANDLE ConsoleHandle, PVDM_CONSOLE_RECORD *Reco
     return CurrentRecord ? STATUS_SUCCESS : STATUS_NOT_FOUND;
 }
 
+BOOLEAN
+NTAPI
+BaseSrvIsDosBoxProcess(IN HANDLE ProcessId,
+                       IN HANDLE ConsoleHandle)
+{
+    PVDM_CONSOLE_RECORD ConsoleRecord;
+    PROCESS_BASIC_INFORMATION BasicInfo;
+    BOOLEAN Found = FALSE;
+    PLIST_ENTRY i;
+
+    RtlEnterCriticalSection(&DosCriticalSection);
+    for (i = VDMConsoleListHead.Flink; i != &VDMConsoleListHead && !Found; i = i->Flink)
+    {
+        /*
+         * The console of a record is not known until the DOS box asks for its first command, when it got a new
+         * one. Our handle keeps the process ID from being given to another process.
+         */
+        ConsoleRecord = CONTAINING_RECORD(i, VDM_CONSOLE_RECORD, Entry);
+        Found = (ConsoleRecord->ConsoleHandle == NULL || ConsoleRecord->ConsoleHandle == ConsoleHandle) &&
+                ConsoleRecord->ProcessHandle != NULL &&
+                NT_SUCCESS(NtQueryInformationProcess(ConsoleRecord->ProcessHandle,
+                                                     ProcessBasicInformation,
+                                                     &BasicInfo,
+                                                     sizeof(BasicInfo),
+                                                     NULL)) &&
+                (HANDLE)BasicInfo.UniqueProcessId == ProcessId;
+    }
+    RtlLeaveCriticalSection(&DosCriticalSection);
+
+    return Found;
+}
+
 VOID BaseSrvDestroyConsoleRecord(PVDM_CONSOLE_RECORD ConsoleRecord)
 {
     if (ConsoleRecord->CurrentDirs != NULL)

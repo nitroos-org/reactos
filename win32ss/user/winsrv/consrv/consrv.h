@@ -29,6 +29,9 @@
 /* CONSOLE Headers */
 #include <win/conmsg.h>
 
+/* BASE Headers */
+#include <win/base.h>
+
 /* Heap Helpers */
 #include "heap.h"
 

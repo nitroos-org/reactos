@@ -1240,8 +1240,8 @@ TestRawRequestSizes(VOID)
        Cells.StaticBuffer.Attributes);
 }
 
-/* The requests with which the DOS box reaches the menu and the palette of the console window: they do what
- * the calls of kernel32 do not. ReactOS only, with the layout of the native request */
+/* The requests with which the DOS box reaches the menu and the palette of the console window. The server takes
+ * them only from a process that is registered as the DOS box. ReactOS only, with the layout of the native request */
 #define RAW_VDMMENUCONTROL  ((2 << 16) | 602)   /* CONSRV_SERVERDLL_INDEX, ConsolepVdmMenuControl */
 #define RAW_VDMSETPALETTE   ((2 << 16) | 603)   /* ConsolepVdmSetPalette */
 
@@ -1262,37 +1262,20 @@ typedef struct
     UINT Usage;
 } RAW_SETPALETTE;
 
-/* LOGPALETTE with one color */
-typedef struct
-{
-    WORD Version;
-    WORD Count;
-    BYTE Color[4];
-} RAW_LOGPALETTE;
-
 static
 VOID
 TestVdmRequests(VOID)
 {
-    typedef HMENU (WINAPI *PGETSYSTEMMENU)(HWND, BOOL);
-    typedef HPALETTE (WINAPI *PCREATEPALETTE)(const RAW_LOGPALETTE *);
-    HMODULE hUser32 = LoadLibraryW(L"user32.dll"), hGdi32 = LoadLibraryW(L"gdi32.dll");
-    PGETSYSTEMMENU pGetSystemMenu = (PGETSYSTEMMENU)GetProcAddress(hUser32, "GetSystemMenu");
-    PCREATEPALETTE pCreatePalette = (PCREATEPALETTE)GetProcAddress(hGdi32, "CreatePalette");
-    RAW_LOGPALETTE LogPalette = { 0x300, 1, { 0x10, 0x20, 0x30, 0 } };
-    HANDLE hBad = (HANDLE)(ULONG_PTR)0x1234;
     RAW_MENUCONTROL Menu;
     RAW_SETPALETTE Palette;
-    HPALETTE hPalette;
-    HWND hWnd = GetConsoleWindow();
     LONG Status;
     BOOL IsWow64 = FALSE;
 
     pCall = (PVOID)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "CsrClientCallServer");
     IsWow64Process(GetCurrentProcess(), &IsWow64);
-    if (!is_reactos() || IsWow64 || !pCall || !hWnd)
+    if (!is_reactos() || IsWow64 || !pCall)
     {
-        skip("The requests of the DOS box are for the native ReactOS server and a console with a window\n");
+        skip("The requests of the DOS box are for the native ReactOS server\n");
         return;
     }
 
@@ -1300,35 +1283,15 @@ TestVdmRequests(VOID)
     Menu.ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     Menu.OutputHandle = hOut;
     Status = RawConsoleCall(RAW_VDMMENUCONTROL, &Menu, sizeof(Menu), 0, 0, NULL, 0);
-    ok(Status == 0, "The menu request returned %08lx\n", Status);
-    ok(Menu.MenuHandle && Menu.MenuHandle == pGetSystemMenu(hWnd, FALSE), "The menu is %p, not the one of the window\n",
-       Menu.MenuHandle);
+    ok(Status == (LONG)0xC0000022 /* STATUS_ACCESS_DENIED */, "The menu request returned %08lx\n", Status);
+    ok(Menu.MenuHandle == NULL, "The menu is %p\n", Menu.MenuHandle);
 
-    Menu.MenuHandle = NULL;
-    Menu.OutputHandle = hBad;
-    Status = RawConsoleCall(RAW_VDMMENUCONTROL, &Menu, sizeof(Menu), 0, 0, NULL, 0);
-    ok(Status == (LONG)0xC0000008 /* STATUS_INVALID_HANDLE */, "The menu request for a bad handle returned %08lx\n",
-       Status);
-    ok(Menu.MenuHandle == NULL, "The menu of a bad handle is %p\n", Menu.MenuHandle);
-
-    hPalette = pCreatePalette(&LogPalette);
-    ok(hPalette != NULL, "CreatePalette failed\n");
     RtlZeroMemory(&Palette, sizeof(Palette));
     Palette.ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     Palette.OutputHandle = hOut;
-    Palette.PaletteHandle = hPalette;
-    Palette.Usage = 3 /* SYSPAL_NOSTATIC256 */;
+    Palette.Usage = 1 /* SYSPAL_STATIC */;
     Status = RawConsoleCall(RAW_VDMSETPALETTE, &Palette, sizeof(Palette), 0, 0, NULL, 0);
-    ok(Status == 0, "The palette request returned %08lx\n", Status);
-
-    Palette.PaletteHandle = NULL;
-    Status = RawConsoleCall(RAW_VDMSETPALETTE, &Palette, sizeof(Palette), 0, 0, NULL, 0);
-    ok(Status < 0, "The palette request without a palette returned %08lx\n", Status);
-
-    Palette.PaletteHandle = hPalette;
-    Palette.OutputHandle = hBad;
-    Status = RawConsoleCall(RAW_VDMSETPALETTE, &Palette, sizeof(Palette), 0, 0, NULL, 0);
-    ok(Status == (LONG)0xC0000008, "The palette request for a bad handle returned %08lx\n", Status);
+    ok(Status == (LONG)0xC0000022, "The palette request returned %08lx\n", Status);
 }
 
 static

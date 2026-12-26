@@ -242,6 +242,9 @@ CON_API(SrvVdmConsoleMenuControl,
     NTSTATUS Status;
     PCONSOLE_SCREEN_BUFFER Buff;
 
+    if (!BaseSrvIsDosBoxProcess(CsrGetClientThread()->ClientId.UniqueProcess, ProcessData->ConsoleHandle))
+        return STATUS_ACCESS_DENIED;
+
     Status = ConSrvGetScreenBuffer(ProcessData,
                                    MenuControlRequest->OutputHandle,
                                    &Buff,
