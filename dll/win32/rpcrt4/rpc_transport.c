@@ -1698,16 +1698,18 @@ static int rpcrt4_protseq_np_wait_for_new_connection(RpcServerProtseq *protseq, 
                 if (conn->io_status.Status == STATUS_SUCCESS || conn->io_status.Status == STATUS_PIPE_CONNECTED)
                     cconn = rpcrt4_spawn_connection(&conn->common);
                 else
-                {
                     ERR("listen failed %lx\n", conn->io_status.Status);
 #ifdef __REACTOS__
-                    /* The same for a listen that ends without a client: the next instance, not the end of the server */
+                if (!cconn)
+                {
+                    /* A listen that ended without a client, or a client no connection could be made for: this instance
+                     * is done with, the next round makes another. Not the end of the server */
                     CloseHandle(conn->pipe);
                     conn->pipe = NULL;
                     LeaveCriticalSection(&protseq->cs);
                     return 1;
-#endif
                 }
+#endif
                 break;
             }
         }
@@ -2199,6 +2201,7 @@ static BOOL rpcrt4_sock_wait_init(RpcConnection_tcp *tcpc)
   {
     ERR("event creation failed\n");
     if (tcpc->sock_event) CloseHandle(tcpc->sock_event);
+    if (tcpc->cancel_event) CloseHandle(tcpc->cancel_event);
     return FALSE;
   }
   return TRUE;
@@ -2818,6 +2821,9 @@ static int rpcrt4_protseq_sock_wait_for_new_connection(RpcServerProtseq *protseq
     DWORD res;
     RpcConnection *cconn = NULL;
     RpcConnection_tcp *conn;
+#ifdef __REACTOS__
+    BOOL located = FALSE;
+#endif
 
     if (!objs)
         return -1;
@@ -2847,11 +2853,24 @@ static int rpcrt4_protseq_sock_wait_for_new_connection(RpcServerProtseq *protseq
     {
         if (b_handle == conn->sock_event)
         {
+#ifdef __REACTOS__
+            located = TRUE;
+#endif
             cconn = rpcrt4_spawn_connection(&conn->common);
             break;
         }
     }
     LeaveCriticalSection(&protseq->cs);
+#ifdef __REACTOS__
+    if (located && !cconn)
+    {
+        /* No connection could be made: the listener goes on. The client is still in the listen queue and signals the
+         * event again as soon as it is selected, so pause before the next round */
+        WARN("no connection for a new client\n");
+        Sleep(100);
+        return 1;
+    }
+#endif
     if (!cconn)
     {
         ERR("failed to locate connection for handle %p\n", b_handle);
@@ -4554,6 +4573,11 @@ RPC_STATUS RPCRT4_CreateConnection(RpcConnection** Connection, BOOL server,
   }
 
   NewConnection = ops->alloc();
+  if (!NewConnection)
+  {
+    WARN("no connection object for protseq %s\n", Protseq);
+    return RPC_S_OUT_OF_MEMORY;
+  }
   NewConnection->ref = 1;
   NewConnection->server = server;
   NewConnection->ops = ops;
