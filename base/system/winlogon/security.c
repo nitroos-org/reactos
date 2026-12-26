@@ -1637,4 +1637,57 @@ Quit:
     return Success;
 }
 
+/**
+ * @brief
+ * Takes back what AllowAccessOnSession() granted: the interactive
+ * window station and the application desktop get the DACLs again
+ * that they were created with, which name no logon.
+ *
+ * @param[in] Session
+ * A pointer to the session whose user has logged off.
+ *
+ * @return
+ * Returns TRUE if both DACLs were set, FALSE otherwise.
+ */
+BOOL
+RevokeAccessOnSession(
+    _In_ PWLSESSION Session)
+{
+    SECURITY_INFORMATION SecurityInformation = DACL_SECURITY_INFORMATION;
+    PSECURITY_DESCRIPTOR SecurityDescriptor;
+    BOOL Success = TRUE;
+
+    if (!CreateWinstaSecurity(&SecurityDescriptor))
+    {
+        ERR("RevokeAccessOnSession(): Failed to create the window station security!\n");
+        Success = FALSE;
+    }
+    else
+    {
+        if (!SetUserObjectSecurity(Session->InteractiveWindowStation, &SecurityInformation, SecurityDescriptor))
+        {
+            ERR("RevokeAccessOnSession(): Failed to set the window station security (error code %lu)\n", GetLastError());
+            Success = FALSE;
+        }
+        RtlFreeHeap(RtlGetProcessHeap(), 0, SecurityDescriptor);
+    }
+
+    if (!CreateApplicationDesktopSecurity(&SecurityDescriptor))
+    {
+        ERR("RevokeAccessOnSession(): Failed to create the application desktop security!\n");
+        Success = FALSE;
+    }
+    else
+    {
+        if (!SetUserObjectSecurity(Session->ApplicationDesktop, &SecurityInformation, SecurityDescriptor))
+        {
+            ERR("RevokeAccessOnSession(): Failed to set the application desktop security (error code %lu)\n", GetLastError());
+            Success = FALSE;
+        }
+        RtlFreeHeap(RtlGetProcessHeap(), 0, SecurityDescriptor);
+    }
+
+    return Success;
+}
+
 /* EOF */

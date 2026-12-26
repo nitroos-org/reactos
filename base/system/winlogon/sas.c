@@ -21,6 +21,7 @@
 #include <ndk/setypes.h>
 #include <ndk/sefuncs.h>
 #include <ndk/obfuncs.h>
+#include <ndk/psfuncs.h>
 
 /* GLOBALS ******************************************************************/
 
@@ -988,8 +989,8 @@ cleanup:
         /* Restore default system parameters */
         UpdatePerUserSystemParameters(0, FALSE);
 
-        // TODO: Remove session access to window station
-        // (revert what security.c!AllowAccessOnSession() does).
+        /* The window station and the desktop are no longer this logon's */
+        RevokeAccessOnSession(Session);
         SetWindowStationUser(Session->InteractiveWindowStation,
                              &LuidNone, NULL, 0);
 
@@ -1268,6 +1269,183 @@ KillComProcesses(
     return ret;
 }
 
+/* The most rounds and the longest time that a logoff spends on processes that keep coming or do not go */
+#define END_PROCESSES_MAX_ROUNDS    20
+#define END_PROCESSES_MAX_WAIT      5000
+
+/**
+ * @brief
+ * Whether a process runs under the logon of the system itself.
+ * A process whose token cannot be read does not: the token of a
+ * system process can be, while a user may lock their own token.
+ */
+static
+BOOL
+IsSystemLogonProcess(
+    _In_ HANDLE ProcessHandle)
+{
+    static const LUID SystemLuid = SYSTEM_LUID;
+    TOKEN_STATISTICS Statistics;
+    HANDLE TokenHandle;
+    DWORD Length;
+    BOOL Success;
+
+    if (!OpenProcessToken(ProcessHandle, TOKEN_QUERY, &TokenHandle))
+        return FALSE;
+
+    Success = GetTokenInformation(TokenHandle, TokenStatistics, &Statistics, sizeof(Statistics), &Length);
+    CloseHandle(TokenHandle);
+
+    return Success && RtlEqualLuid(&Statistics.AuthenticationId, &SystemLuid);
+}
+
+/**
+ * @brief
+ * Whether the machine stops when this process is ended, as csrss and winlogon are.
+ * A process that cannot be asked counts as one.
+ */
+static
+BOOL
+IsCriticalProcess(
+    _In_ HANDLE ProcessHandle)
+{
+    ULONG BreakOnTermination;
+    NTSTATUS Status;
+
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessBreakOnTermination,
+                                       &BreakOnTermination,
+                                       sizeof(BreakOnTermination),
+                                       NULL);
+    return !NT_SUCCESS(Status) || BreakOnTermination;
+}
+
+static
+PSYSTEM_PROCESS_INFORMATION
+QueryProcessList(VOID)
+{
+    PSYSTEM_PROCESS_INFORMATION List;
+    ULONG Size = 0x10000, Needed;
+    NTSTATUS Status;
+
+    for (;;)
+    {
+        List = RtlAllocateHeap(RtlGetProcessHeap(), 0, Size);
+        if (!List)
+            return NULL;
+
+        Status = NtQuerySystemInformation(SystemProcessInformation, List, Size, &Needed);
+        if (NT_SUCCESS(Status))
+            return List;
+
+        RtlFreeHeap(RtlGetProcessHeap(), 0, List);
+        if (Status != STATUS_INFO_LENGTH_MISMATCH || Size >= 0x4000000)
+        {
+            ERR("Cannot list the processes, Status 0x%08lx\n", Status);
+            return NULL;
+        }
+        Size *= 2;
+    }
+}
+
+/**
+ * @brief
+ * Ends what is left of the session's programs once the logoff was carried out: programs that csrss
+ * does not know, whose logon it could not read, or that were started meanwhile, whatever account they
+ * run under. What stays is this process, processes that the machine cannot do without, such as csrss,
+ * and the programs that the system itself has running in the session. Other sessions are not touched.
+ */
+static
+VOID
+EndSessionProcesses(VOID)
+{
+    PSYSTEM_PROCESS_INFORMATION List, Process;
+    HANDLE Handles[MAXIMUM_WAIT_OBJECTS];
+    DWORD Start = GetTickCount(), Elapsed;
+    ULONG Round, Count, i;
+    BOOLEAN DebugWasEnabled = FALSE;
+    NTSTATUS PrivilegeStatus, Status;
+
+    /* No user logs on to the session of the services: whatever account a program has there, it is a service */
+    if (WlSessionId == 0)
+        return;
+
+    /* A program may have denied the system the access to its process */
+    PrivilegeStatus = RtlAdjustPrivilege(SE_DEBUG_PRIVILEGE, TRUE, FALSE, &DebugWasEnabled);
+
+    for (Round = 0; Round < END_PROCESSES_MAX_ROUNDS; Round++)
+    {
+        List = QueryProcessList();
+        if (!List)
+            break;
+
+        Count = 0;
+        for (Process = List;
+             Count < RTL_NUMBER_OF(Handles);
+             Process = (PSYSTEM_PROCESS_INFORMATION)((PUCHAR)Process + Process->NextEntryOffset))
+        {
+            /* The idle process and processes that have ended but are still referenced have nothing to end */
+            if (Process->SessionId == WlSessionId &&
+                Process->UniqueProcessId != NULL &&
+                HandleToUlong(Process->UniqueProcessId) != GetCurrentProcessId() &&
+                Process->NumberOfThreads != 0)
+            {
+                HANDLE ProcessHandle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
+                                                   FALSE,
+                                                   HandleToUlong(Process->UniqueProcessId));
+
+                if (!ProcessHandle)
+                {
+                    WARN("Cannot open process %p (%wZ), left in the session (error code %lu)\n",
+                         Process->UniqueProcessId, &Process->ImageName, GetLastError());
+                }
+                else
+                {
+                    if (WaitForSingleObject(ProcessHandle, 0) == WAIT_OBJECT_0 ||
+                        IsCriticalProcess(ProcessHandle) ||
+                        IsSystemLogonProcess(ProcessHandle))
+                    {
+                        CloseHandle(ProcessHandle);
+                    }
+                    else
+                    {
+                        WARN("Ending process %p (%wZ), still in the session\n",
+                             Process->UniqueProcessId, &Process->ImageName);
+                        Status = NtTerminateProcess(ProcessHandle, DBG_TERMINATE_PROCESS);
+                        if (!NT_SUCCESS(Status))
+                            ERR("Cannot end process %p, Status 0x%08lx\n", Process->UniqueProcessId, Status);
+                        Handles[Count++] = ProcessHandle;
+                    }
+                }
+            }
+
+            if (Process->NextEntryOffset == 0)
+                break;
+        }
+        RtlFreeHeap(RtlGetProcessHeap(), 0, List);
+
+        if (Count == 0)
+            break;
+
+        Elapsed = GetTickCount() - Start;
+        WaitForMultipleObjects(Count,
+                               Handles,
+                               TRUE,
+                               Elapsed < END_PROCESSES_MAX_WAIT ? END_PROCESSES_MAX_WAIT - Elapsed : 0);
+        for (i = 0; i < Count; i++)
+            CloseHandle(Handles[i]);
+
+        if (GetTickCount() - Start >= END_PROCESSES_MAX_WAIT)
+        {
+            ERR("Processes of the session are left after the logoff\n");
+            break;
+        }
+    }
+
+    if (NT_SUCCESS(PrivilegeStatus) && !DebugWasEnabled)
+        RtlAdjustPrivilege(SE_DEBUG_PRIVILEGE, FALSE, FALSE, &DebugWasEnabled);
+}
+
 
 static
 NTSTATUS
@@ -1462,6 +1640,9 @@ HandleLogoff(
     /* We're done with the SECURITY_DESCRIPTOR */
     DestroyLogoffSecurityAttributes(psa);
 
+    /* Nothing of the session may stay for the next user, nor hold a profile */
+    EndSessionProcesses();
+
     DisplayStatusMessage(Session, Session->WinlogonDesktop, IDS_SAVEYOURSETTINGS);
 
     RtlFreeHeap(RtlGetProcessHeap(), 0, Session->UserName);
@@ -1475,8 +1656,8 @@ HandleLogoff(
     /* Restore default system parameters */
     UpdatePerUserSystemParameters(0, FALSE);
 
-    // TODO: Remove session access to window station
-    // (revert what security.c!AllowAccessOnSession() does).
+    /* The window station and the desktop are no longer this logon's */
+    RevokeAccessOnSession(Session);
 
     /* The session's named objects are no longer this logon's */
     WlSetSessionNamespaceAccess(Session->UserToken, FALSE);

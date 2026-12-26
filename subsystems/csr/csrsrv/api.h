@@ -56,6 +56,7 @@ extern ULONG CsrMaxApiRequestThreads;
 extern HANDLE CsrSmssProcess;
 extern HANDLE CsrSmssProcessId;
 extern LARGE_INTEGER CsrSmssCreateTime;
+extern ULONG SessionId;
 extern ULONG CsrKernelSessionId;
 
 /****************************************************/

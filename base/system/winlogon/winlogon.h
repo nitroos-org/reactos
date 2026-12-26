@@ -409,6 +409,10 @@ BOOL
 AllowAccessOnSession(
     _In_ PWLSESSION Session);
 
+BOOL
+RevokeAccessOnSession(
+    _In_ PWLSESSION Session);
+
 /* setup.c */
 DWORD
 GetSetupType(VOID);

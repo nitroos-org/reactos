@@ -876,7 +876,10 @@ UserClientShutdown(IN PCSR_PROCESS CsrProcess,
      * Check for process validity
      */
 
-    /* Do not kill system processes when a user is logging off */
+    /*
+     * Do not kill system processes when a user is logging off. Programs of
+     * other logons in the user's session are not marked and end with it.
+     */
     if ((Flags & EWX_SHUTDOWN) == EWX_LOGOFF &&
         (CsrProcess->ShutdownFlags & (SHUTDOWN_OTHERCONTEXT | SHUTDOWN_SYSTEMCONTEXT)))
     {
@@ -943,7 +946,7 @@ UserClientShutdown(IN PCSR_PROCESS CsrProcess,
         }
     }
 #endif
-    NtTerminateProcess(CsrProcess->ProcessHandle, 0);
+    NtTerminateProcess(CsrProcess->ProcessHandle, DBG_TERMINATE_PROCESS);
     WaitForSingleObject(CsrProcess->ProcessHandle, ShutdownSettings.ProcessTerminateTimeout);
 
     /* We are done */
