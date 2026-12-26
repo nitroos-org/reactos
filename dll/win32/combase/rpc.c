@@ -428,25 +428,31 @@ static BOOL process_is_app_container(void)
     return flag != 0;
 }
 
+static handle_t launcher_binding(void)
+{
+    RPC_WSTR binding_str = NULL;
+    handle_t binding = NULL;
+
+    if (RpcStringBindingComposeW(NULL, (RPC_WSTR)DCOMLAUNCH_START_PROTSEQ, NULL, (RPC_WSTR)DCOMLAUNCH_START_ENDPOINT,
+                                 NULL, &binding_str) != RPC_S_OK)
+        return NULL;
+    if (RpcBindingFromStringBindingW(binding_str, &binding) != RPC_S_OK)
+        binding = NULL;
+    RpcStringFreeW(&binding_str);
+    return binding;
+}
+
 /*
  * The caller may not start the service (a standard user and most services): as on Windows, the DCOM
  * launcher (LocalSystem) starts the service the machine's registration of the class names.
  */
 static HRESULT launcher_start_local_service(REFCLSID rclsid)
 {
-    RPC_WSTR binding_str = NULL;
-    handle_t binding = NULL;
+    handle_t binding;
     HRESULT hr;
 
-    if (RpcStringBindingComposeW(NULL, (RPC_WSTR)DCOMLAUNCH_START_PROTSEQ, NULL, (RPC_WSTR)DCOMLAUNCH_START_ENDPOINT,
-                                 NULL, &binding_str) != RPC_S_OK)
+    if (!(binding = launcher_binding()))
         return E_FAIL;
-    if (RpcBindingFromStringBindingW(binding_str, &binding) != RPC_S_OK)
-    {
-        RpcStringFreeW(&binding_str);
-        return E_FAIL;
-    }
-    RpcStringFreeW(&binding_str);
 
     __TRY
     {
@@ -461,6 +467,164 @@ static HRESULT launcher_start_local_service(REFCLSID rclsid)
     RpcBindingFree(&binding);
     TRACE("launcher: 0x%08lx\n", hr);
     return hr;
+}
+
+/* The launch question, shared by the asking thread and the thread that asks the launcher */
+struct launch_check
+{
+    LONG refs;
+    CLSID clsid;
+    BOOL wow64;
+    HMODULE module;     /* this library, held by the thread until it ends */
+    HRESULT answer;
+    BOOL answered;      /* the launcher returned answer itself */
+};
+
+/*
+ * Threads asking the launcher. A launcher that never answers keeps each of them; past LAUNCH_CHECKS_MAX no new one
+ * is made and the launch goes on as without an answer, so such a launcher costs a process at most that many threads.
+ */
+static LONG launch_checks_outstanding;
+#define LAUNCH_CHECKS_MAX 4
+
+static void launch_check_release(struct launch_check *check)
+{
+    if (InterlockedDecrement(&check->refs))
+        return;
+    HeapFree(GetProcessHeap(), 0, check);
+}
+
+static DWORD WINAPI launch_check_thread(void *arg)
+{
+    struct launch_check *check = arg;
+    HMODULE module = check->module;
+    volatile BOOL answered = FALSE;
+    volatile HRESULT answer = S_OK;
+    handle_t binding;
+
+    /* the asking thread does not impersonate: the launcher sees the process's token, as it would from that thread */
+    if ((binding = launcher_binding()))
+    {
+        __TRY
+        {
+            answer = DcomLaunchCheckLaunch(binding, &check->clsid, check->wow64);
+            answered = TRUE;
+        }
+        __EXCEPT(rpc_filter)
+        {
+        }
+        __ENDTRY
+
+        RpcBindingFree(&binding);
+    }
+
+    check->answer = answer;
+    check->answered = answered;
+    launch_check_release(check);
+    InterlockedDecrement(&launch_checks_outstanding);
+    /* the asking thread may have stopped waiting: this library stays loaded until here */
+    FreeLibraryAndExitThread(module, 0);
+    return 0;
+}
+
+/*
+ * Whether the current user registered the class for itself (in either registry view). The launcher reads only the
+ * machine's registration, so for such a class it does not answer for the server that would be launched.
+ */
+static BOOL class_registered_for_user(REFCLSID rclsid)
+{
+    static const WCHAR *const paths[] = { L"Software\\Classes\\CLSID\\", L"Software\\Classes\\Wow6432Node\\CLSID\\" };
+    WCHAR path[ARRAY_SIZE(L"Software\\Classes\\Wow6432Node\\CLSID\\") + CHARS_IN_GUID];
+    HKEY key;
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(paths); i++)
+    {
+        lstrcpyW(path, paths[i]);
+        StringFromGUID2(rclsid, path + lstrlenW(path), CHARS_IN_GUID);
+        if (!RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key))
+        {
+            RegCloseKey(key);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* How long the caller waits for the launcher's answer before it launches as without one */
+#define LAUNCH_CHECK_TIMEOUT 10000
+
+/*
+ * Whether the DCOM launcher refuses the caller the launch of the class's server (an AppID that denies it). Only a
+ * thread that uses the process's own token asks, and not while it holds the loader lock (the asking thread could
+ * not start). Only an E_ACCESSDENIED that the launcher returns refuses: no answer within LAUNCH_CHECK_TIMEOUT, a
+ * call that fails (the launcher not running, or refusing the caller the connection), too many questions still
+ * outstanding, an impersonating thread and a class the user registered for itself all leave the launch to go on. A
+ * thread in a single-threaded apartment keeps its messages flowing while it waits, as in its other calls out.
+ */
+static BOOL launcher_refuses_launch(REFCLSID rclsid)
+{
+    struct launch_check *check;
+    struct apartment *apt;
+    HANDLE thread, token;
+    DWORD index;
+    BOOL wow64 = FALSE, refused = FALSE, ended;
+
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
+    {
+        CloseHandle(token);
+        return FALSE;
+    }
+    if (GetLastError() != ERROR_NO_TOKEN)
+        return FALSE;
+    if (RtlIsCriticalSectionLockedByThread(NtCurrentTeb()->Peb->LoaderLock))
+        return FALSE;
+    if (class_registered_for_user(rclsid))
+        return FALSE;
+
+    if (InterlockedIncrement(&launch_checks_outstanding) > LAUNCH_CHECKS_MAX)
+    {
+        InterlockedDecrement(&launch_checks_outstanding);
+        WARN("too many launcher questions outstanding\n");
+        return FALSE;
+    }
+    if (!(check = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*check))))
+    {
+        InterlockedDecrement(&launch_checks_outstanding);
+        return FALSE;
+    }
+    check->refs = 2;
+    check->clsid = *rclsid;
+    IsWow64Process(GetCurrentProcess(), &wow64);
+    check->wow64 = wow64;
+
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)launch_check_thread, &check->module))
+    {
+        HeapFree(GetProcessHeap(), 0, check);
+        InterlockedDecrement(&launch_checks_outstanding);
+        return FALSE;
+    }
+    if (!(thread = CreateThread(NULL, 0, launch_check_thread, check, 0, NULL)))
+    {
+        FreeLibrary(check->module);
+        HeapFree(GetProcessHeap(), 0, check);
+        InterlockedDecrement(&launch_checks_outstanding);
+        return FALSE;
+    }
+
+    apt = com_get_current_apt();
+    if (apt && !apt->multi_threaded)
+        ended = CoWaitForMultipleHandles(0, LAUNCH_CHECK_TIMEOUT, 1, &thread, &index) == S_OK && index == 0;
+    else
+        ended = WaitForSingleObject(thread, LAUNCH_CHECK_TIMEOUT) == WAIT_OBJECT_0;
+    if (ended)
+        refused = check->answered && check->answer == E_ACCESSDENIED;
+    else
+        WARN("no answer from the launcher\n");
+    CloseHandle(thread);
+    launch_check_release(check);
+    TRACE("launch refused: %d\n", refused);
+    return refused;
 }
 #endif
 
@@ -830,6 +994,12 @@ static HRESULT rpc_get_local_class_object_once(REFCLSID rclsid, REFIID riid, voi
         if (!launched)
         {
             HRESULT service_hr;
+
+#ifdef __REACTOS__
+            /* the class's AppID refuses this caller the launch of its server: nothing is started */
+            if (launcher_refuses_launch(rclsid))
+                return E_ACCESSDENIED;
+#endif
 
             if ((service_hr = hr = create_local_service(rclsid)) && (hr = create_server(rclsid, &process)))
             {
