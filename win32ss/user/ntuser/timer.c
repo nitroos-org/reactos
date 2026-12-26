@@ -425,6 +425,32 @@ SystemTimerSet( PWND Window,
   return IntSetTimer( Window, nIDEvent, uElapse, lpTimerFunc, TMRF_SYSTEM);
 }
 
+/* Whether PostTimerMessages would make a message for this thread and window (NULL: any) */
+BOOL
+FASTCALL
+IntIsTimerReady(PTHREADINFO pti, PWND Window)
+{
+  PLIST_ENTRY pLE;
+  PTIMER pTmr;
+  BOOL Ret = FALSE;
+
+  TimerEnterExclusive();
+  for (pLE = TimersListHead.Flink; pLE != &TimersListHead; pLE = pLE->Flink)
+  {
+     pTmr = CONTAINING_RECORD(pLE, TIMER, ptmrList);
+     if ( (pTmr->flags & TMRF_READY) &&
+          (pTmr->pti == pti) &&
+          ((pTmr->pWnd == Window) || (Window == NULL)) )
+     {
+        Ret = TRUE;
+        break;
+     }
+  }
+  TimerLeave();
+
+  return Ret;
+}
+
 BOOL
 FASTCALL
 PostTimerMessages(PWND Window)

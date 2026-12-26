@@ -168,6 +168,7 @@ list(APPEND SOURCE
     WmGetDlgCode.c
     WmDdeml.c
     WaitForInputIdleStart.c
+    WaitMessageTimer.c
     WmDde.c
     WmMenuDragIme.c
     WmPointerMessages.c
