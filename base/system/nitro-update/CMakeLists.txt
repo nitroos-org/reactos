@@ -24,6 +24,7 @@ add_library(nitroupd_core STATIC
     nu_crypto.c
     nu_verify.c
     nu_plan.c
+    nu_txn.c
     ${NU_MBEDTLS_SOURCE})
 target_include_directories(nitroupd_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(nitroupd_core PRIVATE
