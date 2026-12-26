@@ -1807,8 +1807,9 @@ GuiProcessWork(PGUI_CONSOLE_DATA GuiData, BOOLEAN BlinkTick)
 
     if (SetLeader)
     {
-        SetWindowLongPtrW(GuiData->hWindow, GWLP_CONSOLE_LEADER_PID, (LONG_PTR)Leader.UniqueProcess);
-        SetWindowLongPtrW(GuiData->hWindow, GWLP_CONSOLE_LEADER_TID, (LONG_PTR)Leader.UniqueThread);
+        /* Two 32-bit slots, side by side: each one is written with its own width */
+        SetWindowLongW(GuiData->hWindow, GWLP_CONSOLE_LEADER_PID, (LONG)(ULONG_PTR)Leader.UniqueProcess);
+        SetWindowLongW(GuiData->hWindow, GWLP_CONSOLE_LEADER_TID, (LONG)(ULONG_PTR)Leader.UniqueThread);
         {
             CONSOLE_WINDOW_CREATOR WindowCreator;
 

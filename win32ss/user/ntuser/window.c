@@ -5388,7 +5388,7 @@ Exit:
 DWORD_PTR APIENTRY
 NtUserQueryWindow(HWND hWnd, DWORD Index)
 {
-/* Console Leader Process CID Window offsets */
+/* Console Leader Process CID Window offsets: two 32-bit values side by side in the extra bytes of a console window */
 #define GWLP_CONSOLE_LEADER_PID 0
 #define GWLP_CONSOLE_LEADER_TID 4
 
@@ -5409,10 +5409,11 @@ NtUserQueryWindow(HWND hWnd, DWORD Index)
       case QUERY_WINDOW_UNIQUE_PROCESS_ID:
       {
          if ( (pWnd->head.pti->TIF_flags & TIF_CSRSSTHREAD) &&
-              (pWnd->pcls->atomClassName == gaGuiConsoleWndClass) )
+              (pWnd->pcls->atomClassName == gaGuiConsoleWndClass) &&
+              (pWnd->cbwndExtra >= GWLP_CONSOLE_LEADER_PID + sizeof(ULONG)) )
          {
-            // IntGetWindowLong(offset == GWLP_CONSOLE_LEADER_PID)
-            Result = (DWORD_PTR)(*((LONG_PTR*)((PCHAR)(pWnd + 1) + GWLP_CONSOLE_LEADER_PID)));
+            // IntGetWindowLong(offset == GWLP_CONSOLE_LEADER_PID): a 32-bit slot
+            Result = (DWORD_PTR)(*((PULONG)((PCHAR)(pWnd + 1) + GWLP_CONSOLE_LEADER_PID)));
          }
          else
          {
@@ -5424,10 +5425,11 @@ NtUserQueryWindow(HWND hWnd, DWORD Index)
       case QUERY_WINDOW_UNIQUE_THREAD_ID:
       {
          if ( (pWnd->head.pti->TIF_flags & TIF_CSRSSTHREAD) &&
-              (pWnd->pcls->atomClassName == gaGuiConsoleWndClass) )
+              (pWnd->pcls->atomClassName == gaGuiConsoleWndClass) &&
+              (pWnd->cbwndExtra >= GWLP_CONSOLE_LEADER_TID + sizeof(ULONG)) )
          {
-            // IntGetWindowLong(offset == GWLP_CONSOLE_LEADER_TID)
-            Result = (DWORD_PTR)(*((LONG_PTR*)((PCHAR)(pWnd + 1) + GWLP_CONSOLE_LEADER_TID)));
+            // IntGetWindowLong(offset == GWLP_CONSOLE_LEADER_TID): a 32-bit slot
+            Result = (DWORD_PTR)(*((PULONG)((PCHAR)(pWnd + 1) + GWLP_CONSOLE_LEADER_TID)));
          }
          else
          {
