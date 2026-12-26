@@ -37,3 +37,12 @@ if(NOT MSVC)
 endif()
 target_link_libraries(nitroupd_core zlib)
 add_dependencies(nitroupd_core psdk)
+
+# Windows side: HTTP(S) transport with fail-over between mirrors, the download cache, and the view of the installed system.
+# The module that links this library imports wininet, advapi32, msvcrt and kernel32.
+add_library(nitroupd_win32 STATIC
+    nu_net.c
+    nu_cache.c
+    nu_sysview.c)
+target_link_libraries(nitroupd_win32 nitroupd_core)
+add_dependencies(nitroupd_win32 psdk)
