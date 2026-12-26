@@ -185,6 +185,7 @@ list(APPEND SOURCE
     ForegroundQuantumShare.c
     keybd_event.c
     MouseHookTransport.c
+    MoveSizeButtonUp.c
     MouseWheel.c
     WmCharAnsi.c
     KeyboardLLHook.c
