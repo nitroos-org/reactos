@@ -241,6 +241,7 @@ list(APPEND SOURCE
     ProcessEndState.c
     PngIconRows.c
     RawInput.c
+    QueueStatusFlags.c
     RealGetWindowClass.c
     RedirDesktop.c
     RedirMoveResize.c
