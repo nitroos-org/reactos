@@ -65,6 +65,25 @@
                            WINSTA_READSCREEN        | \
                            WINSTA_WRITEATTRIBUTES)
 
+/*
+ * What the user of a service gets on the non-interactive window station
+ * of its logon session and on the desktops in it (0xf006e and 0xf00cf)
+ */
+#define SERVICE_WINSTA_USER_ACCESS (STANDARD_RIGHTS_REQUIRED | \
+                                    WINSTA_ACCESSCLIPBOARD   | \
+                                    WINSTA_ACCESSGLOBALATOMS | \
+                                    WINSTA_CREATEDESKTOP     | \
+                                    WINSTA_EXITWINDOWS       | \
+                                    WINSTA_READATTRIBUTES)
+
+#define SERVICE_DESKTOP_USER_ACCESS (STANDARD_RIGHTS_REQUIRED | \
+                                     DESKTOP_CREATEMENU       | \
+                                     DESKTOP_CREATEWINDOW     | \
+                                     DESKTOP_ENUMERATE        | \
+                                     DESKTOP_HOOKCONTROL      | \
+                                     DESKTOP_READOBJECTS      | \
+                                     DESKTOP_WRITEOBJECTS)
+
 //
 // Function prototypes
 //
@@ -93,7 +112,19 @@ IntAssignDesktopSecurityOnParse(
 
 NTSTATUS
 NTAPI
+IntCreateWindowStationSecurity(
+    _In_ BOOLEAN NoName,
+    _In_ POBJECT_ATTRIBUTES ObjectAttributes,
+    _Outptr_result_maybenull_ POBJECT_ATTRIBUTES *NewAttributes);
+
+NTSTATUS
+NTAPI
 IntCreateServiceSecurity(
     _Out_ PSECURITY_DESCRIPTOR *ServiceSd);
+
+NTSTATUS
+NTAPI
+IntCreateOwnerSecurity(
+    _Out_ PSECURITY_DESCRIPTOR *OwnerSd);
 
 /* EOF */

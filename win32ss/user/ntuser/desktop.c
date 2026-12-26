@@ -1966,7 +1966,8 @@ IntResolveDesktop(
             Status = IntCreateWindowStation(&hWinSta,
                                             ObjectAttributes,
                                             UserMode,
-                                            KernelMode,
+                                            &ProcessLuid,
+                                            FALSE,
                                             MAXIMUM_ALLOWED,
                                             0, 0, 0, 0, 0);
 
@@ -1997,16 +1998,24 @@ IntResolveDesktop(
             }
             ObjectName->Length = (USHORT)(wcslen(ObjectName->Buffer) * sizeof(WCHAR));
 
+            /* The desktop of LocalSystem belongs to it too */
+            Status = IntCreateOwnerSecurity(&ServiceSD);
+            if (!NT_SUCCESS(Status))
+            {
+                ERR("Failed to create a security descriptor for service desktop, Status 0x%08lx\n", Status);
+                goto Quit;
+            }
+
             /*
              * NOTE: The non-interactive desktop handle is never inheritable.
-             * The security descriptor is inherited from the newly created
+             * The access list is inherited from the newly created
              * window station for the desktop.
              */
             InitializeObjectAttributes(ObjectAttributes,
                                        ObjectName,
                                        OBJ_CASE_INSENSITIVE | OBJ_OPENIF,
                                        hWinSta,
-                                       NULL);
+                                       ServiceSD);
 
             Status = IntCreateDesktop(&hDesktop,
                                       ObjectAttributes,
@@ -2015,6 +2024,10 @@ IntResolveDesktop(
                                       NULL,
                                       0,
                                       MAXIMUM_ALLOWED);
+
+            if (ServiceSD)
+                IntFreeSecurityBuffer(ServiceSD);
+
             if (!NT_SUCCESS(Status))
             {
                 ASSERT(hDesktop == NULL);

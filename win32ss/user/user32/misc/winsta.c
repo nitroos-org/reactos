@@ -75,7 +75,7 @@ HWINSTA
 WINAPI
 CreateWindowStationW(
     IN LPCWSTR lpwinsta OPTIONAL,
-    IN DWORD dwReserved,
+    IN DWORD dwFlags,
     IN ACCESS_MASK dwDesiredAccess,
     IN LPSECURITY_ATTRIBUTES lpsa OPTIONAL)
 {
@@ -126,10 +126,11 @@ CreateWindowStationW(
         hWindowStationsDir = NULL;
     }
 
-    /* Create the window station object */
+    /* Create the window station object. An existing one is opened, unless the caller wants a new one only */
     InitializeObjectAttributes(&ObjectAttributes,
                                lpwinsta ? &WindowStationName : NULL,
-                               OBJ_CASE_INSENSITIVE | OBJ_OPENIF,
+                               (dwFlags & CWF_CREATE_ONLY) ? OBJ_CASE_INSENSITIVE
+                                                           : (OBJ_CASE_INSENSITIVE | OBJ_OPENIF),
                                hWindowStationsDir,
                                lpsa ? lpsa->lpSecurityDescriptor : NULL);
 
