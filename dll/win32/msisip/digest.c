@@ -6,16 +6,16 @@
  *
  * A Windows Installer file is a compound file; its signature is the stream "\5DigitalSignature" of the root storage.
  * The digest covers, for the root storage and in the same way for every storage inside it, the content of its
- * elements in the order of the bytes of their names, then the class identifier of the storage. The signature itself is
- * left out.
+ * elements in the order of the bytes of their names, then the class identifier of the storage. The two signature streams
+ * of the root storage are left out. A stream with such a name in another storage is content as any other one.
  *
  * The names, sizes, times and state bits of the elements are not covered by that. A file with the stream
  * "\5MsiDigitalSignatureEx" covers them too: that stream holds a digest of these values, and the bytes of the stream
  * come first in the digest of the file. The signature says by its version that the stream has to be there.
  *
  * Two more shapes are refused, as on Windows 10: a file with an empty storage inside the root storage, and one that
- * does not end with the last sector that its allocation table names as the next one of another. So nothing can be
- * appended to a signed file.
+ * does not end with the whole last sector that its allocation table names as the next one of another. So nothing can be
+ * appended to a signed file or cut off.
  *
  * The content is read through the compound file implementation of ole32, the one the installer itself uses. It does
  * not return the state bits and the times, so these are read from the directory of the file. Everything in the file
@@ -150,8 +150,8 @@ static BOOL read_header(HANDLE file, BYTE header[512], DWORD *shift, LARGE_INTEG
     return (size->QuadPart >> *shift) <= 0x1000000 || bad_file();
 }
 
-/* Whether the file ends with the last sector that the allocation table names as the next one of another. The places of
- * free sectors count too. */
+/* Whether the file ends with the last sector that the allocation table names as the next one of another, and that sector
+ * is whole. The places of free sectors count too. */
 static BOOL check_end(HANDLE file)
 {
     DWORD shift, sector, last = 0, count, per_sector, i, j;
@@ -188,7 +188,7 @@ static BOOL check_end(HANDLE file)
     }
     free(table);
     /* sector 0 comes behind the header, which has the size of a sector */
-    if (ret && (size.QuadPart - 1) >> shift != (ULONGLONG)last + 1)
+    if (ret && size.QuadPart != ((ULONGLONG)last + 2) << shift)
     {
         WARN("the last sector in use is %lu, the file has %s bytes\n", last, wine_dbgstr_longlong(size.QuadPart));
         SetLastError(TRUST_E_BAD_DIGEST);
@@ -328,8 +328,8 @@ static BOOL hash_entry(HCRYPTHASH hash, struct directory *dir, const struct dir_
     if (!get_children(dir, entry, &children, &count)) return FALSE;
     for (i = 0; ret && i < count; i++)
     {
-        /* a storage with such a name is not a signature: it is covered as any other one */
-        if (children[i]->type == TYPE_STREAM &&
+        /* only a stream of the root storage is a signature */
+        if (!depth && children[i]->type == TYPE_STREAM &&
             is_signature_stream(children[i]->name, children[i]->name_size - sizeof(WCHAR)))
             continue;
         ret = hash_entry(hash, dir, children[i], depth + 1);
@@ -465,7 +465,7 @@ static BOOL hash_storage(struct content *content, IStorage *storage, const CLSID
     {
         if (elements[i].type != STGTY_STORAGE)
         {
-            if (!is_signature_stream(elements[i].pwcsName, wcslen(elements[i].pwcsName) * sizeof(WCHAR)))
+            if (depth || !is_signature_stream(elements[i].pwcsName, wcslen(elements[i].pwcsName) * sizeof(WCHAR)))
                 ret = hash_stream(content, storage, &elements[i]);
         }
         else if (FAILED(IStorage_OpenStorage(storage, elements[i].pwcsName, NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, NULL,

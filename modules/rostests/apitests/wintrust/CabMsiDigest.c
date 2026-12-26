@@ -333,7 +333,7 @@ static DWORD SignCabinet(BUFFER *Cab, const BYTE *Type, const ALGORITHM *Alg)
     if (Sign(Type, Alg, &Hashed, Msg, &MsgLen))
     {
         if (CabShape.Padded)
-            Padding = 8 - MsgLen % 8 + CabShape.More;
+            Padding = (8 - MsgLen % 8) % 8 + CabShape.More;
         Put32(Cab, CAB_PLACE + 4, MsgLen + Padding);
         Add(Cab, Msg, MsgLen);
         Fill(Cab, 0, Padding);
@@ -622,6 +622,15 @@ static void TestPackage(void)
             Step = ObjectStep(Path, NULL);
             ok(Step == ERROR_SUCCESS, "signed package, %s, %s: object step 0x%08lx\n", Algs[i]->Name, Shapes[j].Name, Step);
         }
+
+        /* the names of the signature streams mean nothing in an inner storage: the streams are content */
+        MakePackage(TRUE);
+        AddElement(STGTY_STREAM, 6, SignatureName, Pattern + 20, 90);
+        AddElement(STGTY_STREAM, 6, SignatureExName, Pattern + 21, 32);
+        SignPackage(Algs[i], 1, FALSE);
+        WritePackage(Path);
+        Step = ObjectStep(Path, NULL);
+        ok(Step == ERROR_SUCCESS, "signed package, %s, signature names in a storage: object step 0x%08lx\n", Algs[i]->Name, Step);
     }
     ok(DeleteFileW(Path), "delete failed, error %lu\n", GetLastError());
 }
