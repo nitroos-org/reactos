@@ -118,12 +118,21 @@ CON_API(SrvVdmSetConsolePalette,
      * used by other threads calling GDI functions on it.
      * Indeed, the palette handle comes from a console app
      * calling ourselves, running in CSRSS. It must be a palette of that
-     * app, or one that is public already: a DOS box gives the same one
-     * again each time it goes back to a graphics mode.
+     * app, or one that this console made public before and that is still a
+     * public palette: a DOS box gives the same one again each time it goes
+     * back to a graphics mode. A palette that is public for another reason
+     * is refused.
      */
     ClientPalette.Palette = SetPaletteRequest->PaletteHandle;
     ClientPalette.ProcessId = CsrGetClientThread()->ClientId.UniqueProcess;
+    ClientPalette.AlreadyPublic = ConioIsOwnPublicPalette((PCONSOLE)Console, SetPaletteRequest->PaletteHandle);
     Status = NtUserConsoleControl(ConsoleMakePalettePublic, &ClientPalette, sizeof(ClientPalette));
+    if (NT_SUCCESS(Status) && !ClientPalette.AlreadyPublic &&
+        !ConioRecordPublicPalette((PCONSOLE)Console, SetPaletteRequest->PaletteHandle))
+    {
+        /* It is public now, and the console cannot remember it: the request fails */
+        Status = STATUS_NO_MEMORY;
+    }
     if (!NT_SUCCESS(Status))
     {
         ConSrvReleaseScreenBuffer(Buffer, TRUE);

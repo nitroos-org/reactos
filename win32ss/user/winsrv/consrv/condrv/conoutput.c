@@ -222,6 +222,57 @@ ConDrvInvalidateBitMapRect(IN PCONSOLE Console,
     return STATUS_SUCCESS;
 }
 
+/*
+ * The palettes that this console made public. A DOS box gives the same palette
+ * again for each graphics screen, and only such a palette is accepted once it
+ * is public. Called with the console locked.
+ */
+BOOLEAN
+ConioIsOwnPublicPalette(PCONSOLE Console, HPALETTE Palette)
+{
+    ULONG i;
+
+    for (i = 0; i < Console->PublicPaletteCount; i++)
+    {
+        if (Console->PublicPalettes[i] == Palette)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+BOOLEAN
+ConioRecordPublicPalette(PCONSOLE Console, HPALETTE Palette)
+{
+    if (Console->PublicPaletteCount == Console->PublicPaletteMax)
+    {
+        ULONG NewMax = (Console->PublicPaletteMax != 0) ? Console->PublicPaletteMax * 2 : 8;
+        HPALETTE* NewList = ConsoleAllocHeap(0, NewMax * sizeof(*NewList));
+        if (NewList == NULL)
+            return FALSE;
+
+        if (Console->PublicPalettes != NULL)
+        {
+            RtlCopyMemory(NewList, Console->PublicPalettes,
+                          Console->PublicPaletteCount * sizeof(*NewList));
+            ConsoleFreeHeap(Console->PublicPalettes);
+        }
+        Console->PublicPalettes = NewList;
+        Console->PublicPaletteMax = NewMax;
+    }
+
+    Console->PublicPalettes[Console->PublicPaletteCount++] = Palette;
+    return TRUE;
+}
+
+VOID
+ConioFreePublicPalettes(PCONSOLE Console)
+{
+    if (Console->PublicPalettes != NULL)
+        ConsoleFreeHeap(Console->PublicPalettes);
+    Console->PublicPalettes = NULL;
+    Console->PublicPaletteCount = Console->PublicPaletteMax = 0;
+}
+
 NTSTATUS NTAPI
 ConDrvSetConsolePalette(IN PCONSOLE Console,
                         // IN PGRAPHICS_SCREEN_BUFFER Buffer,

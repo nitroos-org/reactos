@@ -133,7 +133,7 @@ NtUserConsoleControl(
             _SEH2_END;
 
             /* Make the palette handle public, if the client may give it away */
-            if (!GreMakePalettePublic(ClientPalette.Palette, ClientPalette.ProcessId))
+            if (!GreMakePalettePublic(ClientPalette.Palette, ClientPalette.ProcessId, ClientPalette.AlreadyPublic))
                 Status = STATUS_ACCESS_DENIED;
             break;
         }

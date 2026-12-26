@@ -110,7 +110,8 @@ BOOL
 NTAPI
 GreMakePalettePublic(
     HPALETTE hpal,
-    HANDLE ProcessId);
+    HANDLE ProcessId,
+    BOOLEAN bPublicIsOk);
 
 /* Server metafiles (metafile.c) */
 VOID NTAPI METATYPE_vCleanup(PVOID ObjectBody);
