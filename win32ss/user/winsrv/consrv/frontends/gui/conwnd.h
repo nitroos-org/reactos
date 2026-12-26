@@ -37,6 +37,9 @@
 
 /* Blocks of dropped file names made in this process for the window and not taken by a drop yet */
 #define GUI_DROP_BLOCKS_MAX     8
+/* Bytes those blocks may hold together: the window uses the first name only, a path of at most MAX_PATH
+   characters; this keeps room for some 30000 names of that length */
+#define GUI_DROP_BYTES_MAX      (16 * 1024 * 1024)
 typedef struct _GUI_WINEVENT
 {
     DWORD Event;
@@ -145,6 +148,7 @@ typedef struct _GUI_CONSOLE_DATA
      */
     HGLOBAL DropBlocks[GUI_DROP_BLOCKS_MAX];
     UINT DropBlockCount;
+    SIZE_T DropBlockBytes;      /* GlobalSize of the kept blocks together */
 
 //  COLORREF Colors[16];
 
