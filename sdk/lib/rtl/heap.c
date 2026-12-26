@@ -4167,62 +4167,248 @@ RtlpValidateHeapHeaders(
     return TRUE;
 }
 
-BOOLEAN NTAPI
-RtlpValidateHeapEntry(
-    PHEAP Heap,
-    PHEAP_ENTRY HeapEntry)
+/* TRUE if Entry is in the committed part of the segment, where its header can be read */
+static
+BOOLEAN
+RtlpIsInCommittedRange(PHEAP_SEGMENT Segment, PHEAP_ENTRY Entry)
 {
-    BOOLEAN BigAllocation, EntryFound = FALSE;
-    PHEAP_SEGMENT Segment;
+    PLIST_ENTRY Current;
+    PHEAP_UCR_DESCRIPTOR Ucr;
+
+    if (Entry < Segment->FirstEntry || Entry >= Segment->LastValidEntry)
+        return FALSE;
+
+    for (Current = Segment->UCRSegmentList.Flink;
+         Current != &Segment->UCRSegmentList;
+         Current = Current->Flink)
+    {
+        Ucr = CONTAINING_RECORD(Current, HEAP_UCR_DESCRIPTOR, SegmentEntry);
+        if ((PCHAR)Entry >= (PCHAR)Ucr->Address && (PCHAR)Entry < (PCHAR)Ucr->Address + Ucr->Size)
+            return FALSE;
+    }
+
+    return TRUE;
+}
+
+/* TRUE if a last entry that begins at Entry can end at End: the segment or an uncommitted range begins exactly
+   there, and no uncommitted range begins inside the entry */
+static
+BOOLEAN
+RtlpEndsCommittedRange(PHEAP_SEGMENT Segment, PHEAP_ENTRY Entry, PHEAP_ENTRY End)
+{
+    PLIST_ENTRY Current;
+    PHEAP_UCR_DESCRIPTOR Ucr;
+    BOOLEAN Found = (End == Segment->LastValidEntry);
+
+    for (Current = Segment->UCRSegmentList.Flink;
+         Current != &Segment->UCRSegmentList;
+         Current = Current->Flink)
+    {
+        Ucr = CONTAINING_RECORD(Current, HEAP_UCR_DESCRIPTOR, SegmentEntry);
+        if ((PCHAR)Ucr->Address > (PCHAR)Entry && (PCHAR)Ucr->Address < (PCHAR)End)
+            return FALSE;
+        if (Ucr->Address == (PVOID)End)
+            Found = TRUE;
+    }
+
+    return Found;
+}
+
+/* TRUE if an uncommitted range begins inside the block, however committed the memory at its end is */
+static
+BOOLEAN
+RtlpHoldsUncommittedRange(PHEAP_SEGMENT Segment, PHEAP_ENTRY Entry, PHEAP_ENTRY End)
+{
+    PLIST_ENTRY Current;
+    PHEAP_UCR_DESCRIPTOR Ucr;
+
+    for (Current = Segment->UCRSegmentList.Flink;
+         Current != &Segment->UCRSegmentList;
+         Current = Current->Flink)
+    {
+        Ucr = CONTAINING_RECORD(Current, HEAP_UCR_DESCRIPTOR, SegmentEntry);
+        if ((PCHAR)Ucr->Address > (PCHAR)Entry && (PCHAR)Ucr->Address < (PCHAR)End)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+/* TRUE if the header agrees with the one before it. Only the first entry after an uncommitted range has none */
+static
+BOOLEAN
+RtlpFollowsPreviousEntry(PHEAP_SEGMENT Segment, PHEAP_ENTRY Entry)
+{
+    PLIST_ENTRY Current;
+    PHEAP_UCR_DESCRIPTOR Ucr;
+    PHEAP_ENTRY Previous;
+
+    if (!Entry->PreviousSize)
+    {
+        for (Current = Segment->UCRSegmentList.Flink;
+             Current != &Segment->UCRSegmentList;
+             Current = Current->Flink)
+        {
+            Ucr = CONTAINING_RECORD(Current, HEAP_UCR_DESCRIPTOR, SegmentEntry);
+            if ((PCHAR)Ucr->Address + Ucr->Size == (PCHAR)Entry)
+                return TRUE;
+        }
+        return FALSE;
+    }
+
+    /* The first entry of the segment follows the segment's own header */
+    Previous = Entry - Entry->PreviousSize;
+    if (Previous != &Segment->Entry && !RtlpIsInCommittedRange(Segment, Previous))
+        return FALSE;
+
+    return Previous->Size == Entry->PreviousSize;
+}
+
+/* A refused block is reported in the last error too when there is no readable memory for a header in front of
+   the pointer, or for the tail pattern behind the block */
+static VOID
+RtlpReportUnreadableEntry(PHEAP_ENTRY Entry, BOOLEAN TailUnreadable)
+{
+    MEMORY_BASIC_INFORMATION Information;
+
+    if (RtlpGetMode() != UserMode)
+        return;
+
+    /* The page is asked about, not touched: a guard page stays armed */
+    if (!TailUnreadable &&
+        NT_SUCCESS(ZwQueryVirtualMemory(NtCurrentProcess(), Entry, MemoryBasicInformation,
+                                        &Information, sizeof(Information), NULL)) &&
+        Information.State == MEM_COMMIT &&
+        !(Information.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+    {
+        return;
+    }
+
+    RtlSetLastWin32ErrorAndNtStatusFromNtStatus(STATUS_ACCESS_VIOLATION);
+}
+
+/* The entry comes from the caller's pointer: nothing is read through it before it is known to be in this heap */
+static
+BOOLEAN
+RtlpCheckHeapEntry(
+    PHEAP Heap,
+    PHEAP_ENTRY HeapEntry,
+    PBOOLEAN TailUnreadable)
+{
+    PHEAP_SEGMENT Segment = NULL;
+    PHEAP_ENTRY NextEntry;
+    PLIST_ENTRY Current;
     ULONG SegmentOffset;
 
-    /* Perform various consistency checks of this entry */
     if (!HeapEntry) goto invalid_entry;
     if ((ULONG_PTR)HeapEntry & (HEAP_ENTRY_SIZE - 1)) goto invalid_entry;
+
+    /* It is in a segment of the heap ... */
+    for (SegmentOffset = 0; SegmentOffset < HEAP_SEGMENTS; SegmentOffset++)
+    {
+        Segment = Heap->Segments[SegmentOffset];
+        if (Segment && RtlpIsInCommittedRange(Segment, HeapEntry))
+            break;
+    }
+
+    /* ... or it is the header of a block that has an allocation of its own */
+    if (SegmentOffset == HEAP_SEGMENTS)
+    {
+        for (Current = Heap->VirtualAllocdBlocks.Flink;
+             Current != &Heap->VirtualAllocdBlocks;
+             Current = Current->Flink)
+        {
+            if (HeapEntry == &CONTAINING_RECORD(Current, HEAP_VIRTUAL_ALLOC_ENTRY, Entry)->BusyBlock)
+                break;
+        }
+        if (Current == &Heap->VirtualAllocdBlocks) goto invalid_entry;
+    }
+
     if (!(HeapEntry->Flags & HEAP_ENTRY_BUSY)) goto invalid_entry;
     if (Heap->FrontEndHeapType == HEAP_FRONTEND_CACHE && RtlpHeapFeIsCached(HeapEntry)) goto invalid_entry;
 
-    BigAllocation = HeapEntry->Flags & HEAP_ENTRY_VIRTUAL_ALLOC;
-    Segment = Heap->Segments[HeapEntry->SegmentOffset];
+    if (SegmentOffset == HEAP_SEGMENTS)
+    {
+        if (!(HeapEntry->Flags & HEAP_ENTRY_VIRTUAL_ALLOC)) goto invalid_entry;
+    }
+    else
+    {
+        if (HeapEntry->Flags & HEAP_ENTRY_VIRTUAL_ALLOC) goto invalid_entry;
+        if (HeapEntry->SegmentOffset != SegmentOffset) goto invalid_entry;
 
-    if (BigAllocation &&
-        (((ULONG_PTR)HeapEntry & (PAGE_SIZE - 1)) != FIELD_OFFSET(HEAP_VIRTUAL_ALLOC_ENTRY, BusyBlock)))
-         goto invalid_entry;
+        /* The heap's own guard in front of an uncommitted range is a last entry of one unit. The header of a
+           block that has since been freed may have been there */
+        if (HeapEntry->Size < 2 && (HeapEntry->Flags & HEAP_ENTRY_LAST_ENTRY)) goto invalid_entry;
 
-    if (!BigAllocation && (HeapEntry->SegmentOffset >= HEAP_SEGMENTS ||
-        !Segment ||
-        HeapEntry < Segment->FirstEntry ||
-        HeapEntry >= Segment->LastValidEntry))
-        goto invalid_entry;
+        /* The header agrees with the one after it, or with the one before it. A pointer into the middle of a
+           block passes only where the bytes in front of it form such a header */
+        NextEntry = HeapEntry + HeapEntry->Size;
+        if (HeapEntry->Flags & HEAP_ENTRY_LAST_ENTRY)
+        {
+            /* The last block of a committed range has no header after it: it ends exactly where the range
+               does, and agrees with the header before it. A freed block that was joined with the free block
+               before it has left its header behind, and does not */
+            if (!RtlpEndsCommittedRange(Segment, HeapEntry, NextEntry) ||
+                !RtlpFollowsPreviousEntry(Segment, HeapEntry))
+            {
+                goto invalid_entry;
+            }
+        }
+        else
+        {
+            BOOLEAN Readable = RtlpIsInCommittedRange(Segment, NextEntry) &&
+                               !RtlpHoldsUncommittedRange(Segment, HeapEntry, NextEntry);
+
+            /* The header after it names this block's size. Where it does not, or cannot be read, the block is
+               still good when the header before it agrees, as after an overrun of the block */
+            if (!(Readable && NextEntry->PreviousSize == HeapEntry->Size) &&
+                !RtlpFollowsPreviousEntry(Segment, HeapEntry))
+            {
+                goto invalid_entry;
+            }
+        }
+
+        /* The tail pattern is read only from inside the block, and only where that is committed */
+        if (HeapEntry->Flags & HEAP_ENTRY_FILL_PATTERN)
+        {
+            PCHAR Tail;
+
+            if (HeapEntry->UnusedBytes < sizeof(HEAP_ENTRY) + HEAP_ENTRY_SIZE ||
+                HeapEntry->UnusedBytes > ((SIZE_T)HeapEntry->Size << HEAP_ENTRY_SHIFT))
+            {
+                goto invalid_entry;
+            }
+
+            /* The same bytes as RtlpCheckInUsePattern compares */
+            Tail = (PCHAR)(HeapEntry + 1) + ((SIZE_T)HeapEntry->Size << HEAP_ENTRY_SHIFT) - HeapEntry->UnusedBytes;
+            if (!RtlpIsInCommittedRange(Segment, (PHEAP_ENTRY)Tail) ||
+                !RtlpIsInCommittedRange(Segment, (PHEAP_ENTRY)(Tail + HEAP_ENTRY_SIZE - 1)))
+            {
+                *TailUnreadable = TRUE;
+                goto invalid_entry;
+            }
+        }
+    }
 
     if ((HeapEntry->Flags & HEAP_ENTRY_FILL_PATTERN) &&
         !RtlpCheckInUsePattern(HeapEntry))
         goto invalid_entry;
 
-    /* Checks are done, if this is a virtual entry, that's all */
-    if (HeapEntry->Flags & HEAP_ENTRY_VIRTUAL_ALLOC) return TRUE;
-
-    /* Go through segments and check if this entry fits into any of them */
-    for (SegmentOffset = 0; SegmentOffset < HEAP_SEGMENTS; SegmentOffset++)
-    {
-        Segment = Heap->Segments[SegmentOffset];
-        if (!Segment) continue;
-
-        if ((HeapEntry >= Segment->FirstEntry) &&
-            (HeapEntry < Segment->LastValidEntry))
-        {
-            /* Got it */
-            EntryFound = TRUE;
-            break;
-        }
-    }
-
-    /* Return our result of finding entry in the segments */
-    return EntryFound;
+    return TRUE;
 
 invalid_entry:
     DPRINT1("HEAP: Invalid heap entry %p in heap %p\n", HeapEntry, Heap);
     return FALSE;
+}
+
+BOOLEAN NTAPI
+RtlpValidateHeapEntry(
+    PHEAP Heap,
+    PHEAP_ENTRY HeapEntry)
+{
+    BOOLEAN TailUnreadable = FALSE;
+
+    return RtlpCheckHeapEntry(Heap, HeapEntry, &TailUnreadable);
 }
 
 BOOLEAN NTAPI
@@ -4752,7 +4938,13 @@ BOOLEAN NTAPI RtlValidateHeap(
     if (!Block)
         HeapValid = RtlpValidateHeap(Heap, TRUE);
     else
-        HeapValid = RtlpValidateHeapEntry(Heap, (PHEAP_ENTRY)Block - 1);
+    {
+        BOOLEAN TailUnreadable = FALSE;
+
+        HeapValid = RtlpCheckHeapEntry(Heap, (PHEAP_ENTRY)Block - 1, &TailUnreadable);
+        if (!HeapValid)
+            RtlpReportUnreadableEntry((PHEAP_ENTRY)Block - 1, TailUnreadable);
+    }
 
     /* Unlock if it's lockable */
     if (HeapLocked)
