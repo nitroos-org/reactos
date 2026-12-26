@@ -163,6 +163,7 @@ SysWOW64/cryptui.dll
 SysWOW64/urlmon.dll
 SysWOW64/winspool.drv
 SysWOW64/printui.dll
+system32/spool/drivers/w32x86/3/unidrvui.dll
 SysWOW64/ws2_32.dll
 SysWOW64/wsock32.dll
 SysWOW64/msafd.dll

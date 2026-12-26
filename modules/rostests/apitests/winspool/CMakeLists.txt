@@ -3,6 +3,7 @@ list(APPEND SOURCE
     AbortPrinter.c
     ClientStructures.c
     ClosePrinter.c
+    DeviceCapabilities.c
     DeletePrinter.c
     EnumPrinters.c
     EnumPrintProcessorDatatypes.c
@@ -25,5 +26,5 @@ list(APPEND SOURCE
 add_executable(winspool_apitest ${SOURCE})
 target_link_libraries(winspool_apitest wine ${PSEH_LIB})
 set_module_type(winspool_apitest win32cui)
-add_importlibs(winspool_apitest winspool advapi32 msvcrt kernel32 ntdll)
+add_importlibs(winspool_apitest winspool gdi32 user32 advapi32 msvcrt kernel32 ntdll)
 add_rostests_file(TARGET winspool_apitest)

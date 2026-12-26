@@ -667,6 +667,38 @@ LoadPrinterDriver( HANDLE hspool )
      return NULL;
 }
 
+/* DC_PAPERNAMES gives names of 64 characters each, in the character set of the caller */
+static DWORD
+IntPaperNamesA(PCWSTR pwszDevice, PSTR pszOutput, const DEVMODEW *pdm)
+{
+    PWSTR pwszNames;
+    DWORD i, cNames, cFilled;
+
+    cNames = DeviceCapabilitiesW(pwszDevice, NULL, DC_PAPERNAMES, NULL, pdm);
+    if (cNames == GDI_ERROR || !cNames)
+        return cNames;
+
+    pwszNames = HeapAlloc(hProcessHeap, HEAP_ZERO_MEMORY, (cNames * 64 + 1) * sizeof(WCHAR));
+    if (!pwszNames)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return GDI_ERROR;
+    }
+
+    /* The list may have changed: no more names than there is room for */
+    cFilled = DeviceCapabilitiesW(pwszDevice, NULL, DC_PAPERNAMES, pwszNames, pdm);
+    cNames = cFilled == GDI_ERROR ? GDI_ERROR : min(cNames, cFilled);
+    for (i = 0; cNames != GDI_ERROR && i < cNames; i++)
+    {
+        /* Only the name and its terminator are written; a name that does not fit is cut off */
+        if (!WideCharToMultiByte(CP_ACP, 0, pwszNames + i * 64, -1, pszOutput + i * 64, 64, NULL, NULL))
+            pszOutput[i * 64 + 63] = 0;
+    }
+
+    HeapFree(hProcessHeap, 0, pwszNames);
+    return cNames;
+}
+
 DWORD WINAPI
 DeviceCapabilitiesA(LPCSTR pDevice, LPCSTR pPort, WORD fwCapability, LPSTR pOutput, const DEVMODEA* pDevMode)
 {
@@ -699,7 +731,20 @@ DeviceCapabilitiesA(LPCSTR pDevice, LPCSTR pPort, WORD fwCapability, LPSTR pOutp
     }
 
     // pPort is ignored so no need to pass it.
-    bReturnValue = DeviceCapabilitiesW( pwszDeviceName, NULL, fwCapability, (LPWSTR)pOutput, (const DEVMODEW*) pdmwInput );
+    if (fwCapability == DC_PAPERNAMES && pOutput)
+        bReturnValue = IntPaperNamesA(pwszDeviceName, pOutput, pdmwInput);
+    else
+        bReturnValue = DeviceCapabilitiesW( pwszDeviceName, NULL, fwCapability, (LPWSTR)pOutput, (const DEVMODEW*) pdmwInput );
+
+    /* An ANSI caller is told the size of the ANSI DEVMODE, which has shorter names */
+    if (fwCapability == DC_SIZE && (DWORD)bReturnValue != GDI_ERROR)
+    {
+        /* Every DEVMODE that holds both names */
+        if ((DWORD)bReturnValue >= FIELD_OFFSET(DEVMODEW, dmLogPixels))
+            bReturnValue -= sizeof(DEVMODEW) - sizeof(DEVMODEA);
+        else
+            bReturnValue = GDI_ERROR;
+    }
 
 Cleanup:
     if(pwszDeviceName)
@@ -1062,6 +1107,7 @@ DocumentPropertySheets( PPROPSHEETUI_INFO pCPSUIInfo, LPARAM lparam )
 {
     LONG Result = -1;
     PDOCUMENTPROPERTYHEADER pdphdr;
+    BOOL bDriverSheets = FALSE;
 
     FIXME("DocumentPropertySheets(%p, 0x%lx)\n", pCPSUIInfo, lparam);
 
@@ -1082,6 +1128,7 @@ DocumentPropertySheets( PPROPSHEETUI_INFO pCPSUIInfo, LPARAM lparam )
 
                 if ( fpDocumentPropertySheets )
                 {
+                    bDriverSheets = TRUE;
                     FIXME("DPS : fpDocumentPropertySheets(%p, 0x%lx) pdmOut %p\n", pCPSUIInfo, lparam, pdphdr->pdmOut);
                     Result = fpDocumentPropertySheets( pCPSUIInfo, lparam );
                     FIXME("DPS : fpDocumentPropertySheets result %d cbOut %d\n",Result, pdphdr->cbOut);
@@ -1102,7 +1149,8 @@ DocumentPropertySheets( PPROPSHEETUI_INFO pCPSUIInfo, LPARAM lparam )
 
                 FreeLibrary(hLibrary);
 
-                if ( Result > 0 )
+                /* A driver fills in the whole DEVMODE itself; without one the printer's stored DEVMODE is copied */
+                if ( Result > 0 && !bDriverSheets )
                 {
                     IntFixUpDevModeNames( pdphdr );
                 }
