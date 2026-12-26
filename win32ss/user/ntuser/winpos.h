@@ -62,6 +62,9 @@ VOID FASTCALL WinPosInternalMoveWindow(PWND Window, INT MoveX, INT MoveY);
 LRESULT FASTCALL co_WinPosGetNonClientSize(PWND Window, RECTL* WindowRect, RECTL* ClientRect);
 UINT FASTCALL co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos, POINT* MinTrack, POINT* MaxTrack);
 UINT FASTCALL co_WinPosMinMaximize(PWND WindowObject, UINT ShowFlag, RECTL* NewPos);
+/* What co_WinPosMinMaximize returns besides SetWindowPos flags, which end at the low word */
+#define MINMAX_REFUSED        0x00010000 /* a minimized window answered FALSE to WM_QUERYOPEN */
+#define MINMAX_OPENED_INSIDE  0x00020000 /* a minimized window was opened from inside one of the messages */
 VOID FASTCALL co_WinPosRefitMaximized(PDESKTOP pdesk);
 VOID FASTCALL co_WinPosRefitMaximizedWindow(PWND pwnd);
 VOID FASTCALL co_WinPosRefitNormal(PDESKTOP pdesk, LONG OldCx, LONG OldCy, LONG NewCx, LONG NewCy);

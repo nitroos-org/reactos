@@ -3278,7 +3278,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       RECTL NewPos;
       UINT SwFlag = (style & WS_MINIMIZE) ? SW_MINIMIZE : SW_MAXIMIZE;
 
-      SwFlag = co_WinPosMinMaximize(Window, SwFlag, &NewPos);
+      SwFlag = LOWORD(co_WinPosMinMaximize(Window, SwFlag, &NewPos)); /* SetWindowPos flags only */
       SwFlag |= SWP_FRAMECHANGED; /* Frame always gets changed */
       /* NT6+ does not pass SWP_NOZORDER here (it is added again in WM_WINDOWPOSCHANGED if unchanged) */
       if (SharedUserData->NtMajorVersion < 6)
