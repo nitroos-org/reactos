@@ -4534,9 +4534,386 @@ static GpStatus SOFTWARE_GdipFillPath(GpGraphics *graphics, GpBrush *brush, GpPa
     return stat;
 }
 
+/* The smoothing modes are documented as box filters of 8 x 4 (HighQuality and AntiAlias) and 8 x 8 samples in a pixel */
+#define FILL_SAMPLE_COLUMNS 8
+
+static INT get_fill_sample_rows(GpGraphics *graphics)
+{
+    HDC hdc;
+    BOOL usable;
+
+    /* Printers, metafiles and palette devices keep the plain fill, and so does a copy, which has nothing to mix with */
+    if (graphics->printer_display || graphics->compmode != CompositingModeSourceOver)
+        return 0;
+
+    if (!graphics->image && !graphics->alpha_hdc)
+    {
+        if (gdi_dc_acquire(graphics, &hdc) != Ok)
+            return 0;
+        usable = GetObjectType(hdc) != OBJ_ENHMETADC && GetDeviceCaps(hdc, BITSPIXEL) > 8;
+        gdi_dc_release(graphics, hdc);
+        if (!usable)
+            return 0;
+    }
+
+    switch ((INT)graphics->smoothing)
+    {
+    case SmoothingModeHighQuality:
+    case SmoothingModeAntiAlias:
+        return 4;
+    case SmoothingModeAntiAlias + 1: /* SmoothingModeAntiAlias8x8 */
+        return 8;
+    default:
+        return 0;
+    }
+}
+
+struct fill_edge
+{
+    INT row, end;       /* The rows of samples it crosses: the first one and the one after the last */
+    INT winding;
+    double x, y;        /* The upper end, in samples */
+    double dx, dy;      /* From there to the lower end */
+};
+
+struct fill_crossing
+{
+    INT column;         /* The first sample to the right of the edge */
+    struct fill_edge *edge;
+};
+
+static int __cdecl compare_fill_edges(const void *a, const void *b)
+{
+    const struct fill_edge *edge_a = a, *edge_b = b;
+
+    return (edge_a->row > edge_b->row) - (edge_a->row < edge_b->row);
+}
+
+/* The first sample at or after a position in samples, limited to 0 to max. The samples of a pixel start at its left and
+ * its top edge. */
+static INT first_sample(double position, INT max)
+{
+    position = ceil(position);
+
+    if (!(position > 0.0))
+        return 0;
+    return position < max ? (INT)position : max;
+}
+
+static void add_fill_edge(struct fill_edge *edges, INT *count, const GpPointF *from, const GpPointF *to,
+    const GpRect *bounds, INT sample_rows)
+{
+    struct fill_edge *edge = &edges[*count];
+    double x0 = ((double)from->X - bounds->X) * FILL_SAMPLE_COLUMNS, x1 = ((double)to->X - bounds->X) * FILL_SAMPLE_COLUMNS;
+    double y0 = ((double)from->Y - bounds->Y) * sample_rows, y1 = ((double)to->Y - bounds->Y) * sample_rows, temp;
+
+    edge->winding = 1;
+    if (y0 > y1)
+    {
+        temp = y0; y0 = y1; y1 = temp;
+        temp = x0; x0 = x1; x1 = temp;
+        edge->winding = -1;
+    }
+
+    edge->row = first_sample(y0, bounds->Height * sample_rows);
+    edge->end = first_sample(y1, bounds->Height * sample_rows);
+    if (edge->row >= edge->end)
+        return;
+
+    edge->x = x0;
+    edge->y = y0;
+    edge->dx = x1 - x0;
+    edge->dy = y1 - y0;
+    (*count)++;
+}
+
+/* Adds the samples from first up to end to the counts of their pixels */
+static void add_fill_span(INT *samples, INT first, INT end)
+{
+    INT pixel = first / FILL_SAMPLE_COLUMNS, last = end / FILL_SAMPLE_COLUMNS;
+
+    if (pixel == last)
+    {
+        samples[pixel] += end - first;
+        return;
+    }
+
+    samples[pixel++] += FILL_SAMPLE_COLUMNS - first % FILL_SAMPLE_COLUMNS;
+    while (pixel < last)
+        samples[pixel++] += FILL_SAMPLE_COLUMNS;
+    samples[last] += end % FILL_SAMPLE_COLUMNS;
+}
+
+/* Scales the alpha of the pixels of bounds by the part of each that is inside of the flat path */
+static GpStatus apply_fill_coverage(const GpPath *path, DWORD *pixels, const GpRect *bounds, INT sample_rows)
+{
+    const GpPointF *points = path->pathdata.Points;
+    INT count = path->pathdata.Count, edge_count = 0, active_count = 0, next = 0, start = 0;
+    INT i, j, x, y, row, crossing_count, winding;
+    struct fill_edge *edges;
+    struct fill_edge **active;
+    struct fill_crossing *crossings, crossing;
+    INT *samples;
+    GpStatus stat = OutOfMemory;
+
+    edges = calloc(count, sizeof(*edges));
+    active = calloc(count, sizeof(*active));
+    crossings = calloc(count, sizeof(*crossings));
+    samples = calloc(bounds->Width + 1, sizeof(*samples));
+    if (!edges || !active || !crossings || !samples)
+        goto done;
+
+    for (i = 0; i < count; i++)
+    {
+        if ((path->pathdata.Types[i] & PathPointTypePathTypeMask) == PathPointTypeStart)
+            start = i;
+
+        /* Every figure is closed for a fill */
+        if (i + 1 == count || (path->pathdata.Types[i + 1] & PathPointTypePathTypeMask) == PathPointTypeStart)
+            add_fill_edge(edges, &edge_count, &points[i], &points[start], bounds, sample_rows);
+        else
+            add_fill_edge(edges, &edge_count, &points[i], &points[i + 1], bounds, sample_rows);
+    }
+    qsort(edges, edge_count, sizeof(*edges), compare_fill_edges);
+
+    for (y = 0; y < bounds->Height; y++)
+    {
+        memset(samples, 0, (bounds->Width + 1) * sizeof(*samples));
+
+        for (row = y * sample_rows; row < (y + 1) * sample_rows; row++)
+        {
+            while (next < edge_count && edges[next].row <= row)
+                active[active_count++] = &edges[next++];
+
+            for (i = 0, crossing_count = 0; i < active_count; i++)
+            {
+                struct fill_edge *edge = active[i];
+
+                if (edge->end <= row)
+                    continue;
+
+                /* Not added up from row to row: an edge that meets a sample exactly must not be rounded past it */
+                crossing.column = first_sample(edge->x + (row - edge->y) * edge->dx / edge->dy,
+                    bounds->Width * FILL_SAMPLE_COLUMNS);
+                crossing.edge = edge;
+
+                for (j = crossing_count; j > 0 && crossings[j - 1].column > crossing.column; j--)
+                    crossings[j] = crossings[j - 1];
+                crossings[j] = crossing;
+                crossing_count++;
+            }
+
+            for (i = 0, winding = 0; i < crossing_count; i++)
+            {
+                /* In this order the next row is almost sorted already */
+                active[i] = crossings[i].edge;
+
+                winding += path->fill == FillModeWinding ? crossings[i].edge->winding : 1;
+                if (i + 1 < crossing_count && (path->fill == FillModeWinding ? winding != 0 : winding & 1))
+                    add_fill_span(samples, crossings[i].column, crossings[i + 1].column);
+            }
+            active_count = crossing_count;
+        }
+
+        for (x = 0; x < bounds->Width; x++, pixels++)
+        {
+            DWORD alpha = (*pixels >> 24) * samples[x], all = FILL_SAMPLE_COLUMNS * sample_rows;
+
+            *pixels = (*pixels & 0xffffff) | ((alpha + all / 2) / all) << 24;
+        }
+    }
+    stat = Ok;
+
+done:
+    free(samples);
+    free(crossings);
+    free(active);
+    free(edges);
+    return stat;
+}
+
+/* Moves a coordinate up to the next sixteenth. What is above one by less than 1/32 of it goes down. */
+static REAL round_up_to_sixteenth(REAL value)
+{
+    return ceil(value * 16.0 - 1.0 / 32.0) / 16.0;
+}
+
+static BOOL add_fill_point(GpPath *path, double x, double y, BYTE type)
+{
+    if (!lengthen_path(path, 1))
+        return FALSE;
+
+    path->pathdata.Points[path->pathdata.Count].X = x;
+    path->pathdata.Points[path->pathdata.Count].Y = y;
+    path->pathdata.Types[path->pathdata.Count] = type;
+    path->pathdata.Count++;
+    return TRUE;
+}
+
+/* Adds the chords of a curve, without its first point. As on Windows 10 a curve is halved while a second difference of
+ * its control points is more than a quarter of a pixel, and the chords end on whole sixteenths. */
+static BOOL add_fill_curve(GpPath *path, const double x[4], const double y[4], BYTE last_type, INT depth)
+{
+    double left_x[4], left_y[4], right_x[4], right_y[4];
+    const double *from;
+    double *left, *right, middle;
+    INT i;
+
+    if (!depth || !(fabs(x[0] - 2.0 * x[1] + x[2]) > 0.25 || fabs(x[1] - 2.0 * x[2] + x[3]) > 0.25 ||
+                    fabs(y[0] - 2.0 * y[1] + y[2]) > 0.25 || fabs(y[1] - 2.0 * y[2] + y[3]) > 0.25))
+        return add_fill_point(path, floor(x[3] * 16.0 + 0.5) / 16.0, floor(y[3] * 16.0 + 0.5) / 16.0, last_type);
+
+    for (i = 0; i < 2; i++)
+    {
+        from = i ? y : x;
+        left = i ? left_y : left_x;
+        right = i ? right_y : right_x;
+
+        middle = (from[1] + from[2]) / 2.0;
+        left[0] = from[0];
+        left[1] = (from[0] + from[1]) / 2.0;
+        left[2] = (left[1] + middle) / 2.0;
+        right[3] = from[3];
+        right[2] = (from[2] + from[3]) / 2.0;
+        right[1] = (middle + right[2]) / 2.0;
+        left[3] = right[0] = (left[2] + right[1]) / 2.0;
+    }
+
+    return add_fill_curve(path, left_x, left_y, PathPointTypeLine, depth - 1) &&
+           add_fill_curve(path, right_x, right_y, last_type, depth - 1);
+}
+
+/* Divides the curves of a path in device coordinates into the chords that are filled */
+static GpStatus flatten_fill_path(GpPath *path, GpPath **flat_path)
+{
+    GpPointF *points = path->pathdata.Points;
+    BYTE *types = path->pathdata.Types;
+    double x[4], y[4];
+    GpStatus stat;
+    INT i, j;
+    BOOL ret = TRUE;
+
+    stat = GdipCreatePath(path->fill, flat_path);
+    if (stat != Ok)
+        return stat;
+
+    for (i = 0; i < path->pathdata.Count; i++)
+    {
+        points[i].X = round_up_to_sixteenth(points[i].X);
+        points[i].Y = round_up_to_sixteenth(points[i].Y);
+    }
+
+    for (i = 0; ret && i < path->pathdata.Count; i++)
+    {
+        if ((types[i] & PathPointTypePathTypeMask) == PathPointTypeBezier && i > 0 && i + 2 < path->pathdata.Count)
+        {
+            for (j = 0; j < 4; j++)
+            {
+                x[j] = points[i - 1 + j].X;
+                y[j] = points[i - 1 + j].Y;
+            }
+            i += 2;
+            ret = add_fill_curve(*flat_path, x, y, (types[i] & ~PathPointTypePathTypeMask) | PathPointTypeLine, 10);
+        }
+        else
+        {
+            ret = add_fill_point(*flat_path, points[i].X, points[i].Y, types[i]);
+        }
+    }
+
+    if (!ret)
+    {
+        GdipDeletePath(*flat_path);
+        *flat_path = NULL;
+        return OutOfMemory;
+    }
+    return Ok;
+}
+
+/* Fills a path with the parts of the pixels at its outline mixed in, as the smoothing mode asks for */
+static GpStatus fill_path_smoothed(GpGraphics *graphics, GpBrush *brush, GpPath *path, INT sample_rows)
+{
+    GpStatus stat;
+    GpPath *device_path = NULL, *flat_path = NULL;
+    GpMatrix world_to_device;
+    GpRectF path_bounds, device_bounds;
+    REAL left, top, right, bottom;
+    GpRect bounds;
+    DWORD *pixels;
+
+    if (!brush_can_fill_pixels(brush))
+        return NotImplemented;
+
+    stat = gdi_transform_acquire(graphics);
+    if (stat != Ok)
+        return stat;
+
+    stat = get_graphics_device_bounds(graphics, &device_bounds);
+
+    if (stat == Ok)
+        stat = get_graphics_transform(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, &world_to_device);
+
+    /* Pixel (0,0) has its centre at the point (0,0), unless the pixel offset puts its corner there */
+    if (stat == Ok && graphics->pixeloffset != PixelOffsetModeHalf && graphics->pixeloffset != PixelOffsetModeHighQuality)
+        stat = GdipTranslateMatrix(&world_to_device, 0.5, 0.5, MatrixOrderAppend);
+
+    if (stat == Ok)
+        stat = GdipClonePath(path, &device_path);
+
+    if (stat == Ok)
+        stat = GdipTransformPath(device_path, &world_to_device);
+
+    if (stat == Ok)
+        stat = flatten_fill_path(device_path, &flat_path);
+
+    if (stat == Ok)
+        stat = GdipGetPathWorldBounds(flat_path, &path_bounds, NULL, NULL);
+
+    if (stat == Ok)
+    {
+        left = max(path_bounds.X, device_bounds.X);
+        top = max(path_bounds.Y, device_bounds.Y);
+        right = min(path_bounds.X + path_bounds.Width, device_bounds.X + device_bounds.Width);
+        bottom = min(path_bounds.Y + path_bounds.Height, device_bounds.Y + device_bounds.Height);
+
+        if (left < right && top < bottom)
+        {
+            bounds.X = floorf(left);
+            bounds.Y = floorf(top);
+            bounds.Width = ceilf(right) - bounds.X;
+            bounds.Height = ceilf(bottom) - bounds.Y;
+
+            pixels = calloc(bounds.Width * bounds.Height, sizeof(*pixels));
+            if (!pixels)
+                stat = OutOfMemory;
+
+            if (stat == Ok)
+                stat = brush_fill_pixels(graphics, brush, pixels, &bounds, bounds.Width);
+
+            if (stat == Ok)
+                stat = apply_fill_coverage(flat_path, pixels, &bounds, sample_rows);
+
+            if (stat == Ok)
+                stat = alpha_blend_pixels(graphics, bounds.X, bounds.Y, (BYTE *)pixels, bounds.Width, bounds.Height,
+                    bounds.Width * 4, PixelFormat32bppARGB);
+
+            free(pixels);
+        }
+    }
+
+    if (flat_path)
+        GdipDeletePath(flat_path);
+    if (device_path)
+        GdipDeletePath(device_path);
+    gdi_transform_release(graphics);
+
+    return stat;
+}
+
 GpStatus WINGDIPAPI GdipFillPath(GpGraphics *graphics, GpBrush *brush, GpPath *path)
 {
     GpStatus stat = NotImplemented;
+    INT sample_rows;
 
     TRACE("(%p, %p, %p)\n", graphics, brush, path);
 
@@ -4552,7 +4929,11 @@ GpStatus WINGDIPAPI GdipFillPath(GpGraphics *graphics, GpBrush *brush, GpPath *p
     if (is_metafile_graphics(graphics))
         return METAFILE_FillPath((GpMetafile*)graphics->image, brush, path);
 
-    if (!graphics->image && !graphics->alpha_hdc)
+    sample_rows = get_fill_sample_rows(graphics);
+    if (sample_rows)
+        stat = fill_path_smoothed(graphics, brush, path, sample_rows);
+
+    if (stat == NotImplemented && !graphics->image && !graphics->alpha_hdc)
         stat = GDI32_GdipFillPath(graphics, brush, path);
 
     if (stat == NotImplemented)

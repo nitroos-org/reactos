@@ -825,6 +825,25 @@ HRESULT CFSFolder::_ParseSimple(
     return hr;
 }
 
+// The size of a file item. The item holds 32 bits; a file that is larger has INVALID_FILE_SIZE there
+// and its size is read from the file.
+UINT64 CFSFolder::_GetItemSize(_In_ PCUITEMID_CHILD pidl)
+{
+    UINT64 cb = _ILGetFileSize(pidl, NULL, 0);
+    if (cb != INVALID_FILE_SIZE)
+        return cb;
+
+    WCHAR szBuf[MAX_PATH], szPath[MAX_PATH];
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    LPCWSTR pszName = m_sPathTarget ? GetItemFileName(pidl, szBuf, _countof(szBuf)) : NULL;
+    if (pszName && PathCombineW(szPath, m_sPathTarget, pszName) &&
+        GetFileAttributesExW(szPath, GetFileExInfoStandard, &fad))
+    {
+        cb = ((UINT64)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+    }
+    return cb;
+}
+
 BOOL CFSFolder::_GetFindDataFromName(_In_ LPCWSTR pszName, _Out_ WIN32_FIND_DATAW *pFind)
 {
     WCHAR szPath[MAX_PATH];
@@ -1156,12 +1175,15 @@ HRESULT WINAPI CFSFolder::CompareIDs(LPARAM lParam,
             result = CompareUiStrings(pszName1, pszName2, lParam);
             break;
         case SHFSF_COL_SIZE:
-            if (data1.dwFileSize > data2.dwFileSize)
-                result = 1;
-            else if (data1.dwFileSize < data2.dwFileSize)
-                result = -1;
-            else
-                result = 0;
+            {
+                UINT64 cb1 = data1.dwFileSize, cb2 = data2.dwFileSize;
+                if (data1.dwFileSize == INVALID_FILE_SIZE || data2.dwFileSize == INVALID_FILE_SIZE)
+                {
+                    cb1 = _GetItemSize(pidl1);
+                    cb2 = _GetItemSize(pidl2);
+                }
+                result = (cb1 > cb2) ? 1 : ((cb1 < cb2) ? -1 : 0);
+            }
             break;
         case SHFSF_COL_TYPE:
         {
@@ -1689,8 +1711,8 @@ HRESULT WINAPI CFSFolder::GetDetailsEx(PCUITEMID_CHILD pidl, const SHCOLUMNID *p
             case PID_STG_NAME: // Handled directly here for faster performance
                 return SHELL_GetDetailsOfAsStringVariant(static_cast<IShellFolder2*>(this), pidl, SHFSF_COL_NAME, pv);
             case PID_STG_SIZE:
-                V_VT(pv) = VT_UI4;
-                V_UI4(pv) = _ILGetFileSize(pidl, NULL, 0);
+                V_VT(pv) = VT_UI8;
+                V_UI8(pv) = _GetItemSize(pidl);
                 return S_OK;
             case PID_STG_ATTRIBUTES:
                 V_VT(pv) = VT_UI4;
@@ -1739,7 +1761,10 @@ HRESULT WINAPI CFSFolder::GetDetailsOf(PCUITEMID_CHILD pidl,
                 hr = GetDisplayNameOf(pidl, SHGDN_NORMAL | SHGDN_INFOLDER, &psd->str);
                 break;
             case SHFSF_COL_SIZE:
-                _ILGetFileSize(pidl, psd->str.pOleStr, MAX_PATH);
+                if (GetFileData(pidl).dwFileSize == INVALID_FILE_SIZE && (_ILGetFSType(pidl) & PT_FS_FILE_FLAG))
+                    StrFormatKBSizeW((LONGLONG)_GetItemSize(pidl), psd->str.pOleStr, MAX_PATH);
+                else
+                    _ILGetFileSize(pidl, psd->str.pOleStr, MAX_PATH);
                 break;
             case SHFSF_COL_TYPE:
                 GetItemDescription(pidl, psd->str.pOleStr, MAX_PATH);

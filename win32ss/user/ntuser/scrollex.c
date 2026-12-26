@@ -172,11 +172,30 @@ UserScrollDC(
    if (RgnUpdate || hrgnUpdate || prcUpdate)
    {
       PREGION RgnOwn, RgnTmp;
+      BOOL bDeviceUnits = FALSE;
 
       pDC = DC_LockDc(hDC);
       if (!pDC)
       {
          return ERROR;
+      }
+
+      /* The visible region and the region of ScrollDC are in device units, the update rectangle is in logical ones.
+         FIXME: a rotated or sheared DC is still taken for one without a transform */
+      if (!RgnUpdate && (DC_pmxWorldToDevice(pDC)->flAccel & XFORM_SCALE))
+      {
+         POINTL aptl[2] = { { 0, 0 }, { dx, dy } };
+
+         IntLPtoDP(pDC, aptl, 2);
+         dx = aptl[1].x - aptl[0].x;
+         dy = aptl[1].y - aptl[0].y;
+         IntLPtoDP(pDC, (PPOINTL)&rcScroll, 2);
+         IntLPtoDP(pDC, (PPOINTL)&rcClip, 2);
+         IntLPtoDP(pDC, (PPOINTL)&rcSrc, 2);
+         RECTL_vMakeWellOrdered(&rcScroll);
+         RECTL_vMakeWellOrdered(&rcClip);
+         RECTL_vMakeWellOrdered(&rcSrc);
+         bDeviceUnits = TRUE;
       }
 
        if (hrgnUpdate)
@@ -225,15 +244,20 @@ UserScrollDC(
       REGION_bOffsetRgn(RgnTmp, dx, dy);
       Result = IntGdiCombineRgn(RgnOwn, RgnOwn, RgnTmp, RGN_DIFF);
 
+      if (prcUpdate)
+      {
+         REGION_GetRgnBox(RgnOwn, prcUpdate);
+         if (bDeviceUnits && !RECTL_bIsEmptyRect(prcUpdate))
+         {
+            IntDPtoLP(pDC, (PPOINTL)prcUpdate, 2);
+            RECTL_vMakeWellOrdered(prcUpdate);
+         }
+      }
+
       /* DO NOT Unlock DC while messing with prgnVis! */
       DC_UnlockDc(pDC);
 
       REGION_Delete(RgnTmp);
-
-      if (prcUpdate)
-      {
-         REGION_GetRgnBox(RgnOwn, prcUpdate);
-      }
 
       if (hrgnUpdate)
       {
@@ -413,9 +437,12 @@ IntScrollWindowEx(
       RECTL rcChild;
       USER_REFERENCE_ENTRY WndRef;
       USER_HELD_POOL_ENTRY HeldList;
-      RECTL rcDummy, rcScrollChildren = rcScroll;
+      RECTL rcDummy, rcScrollChildren = rcScroll, rcTold = { 0 };
       LPARAM lParam;
-      HWND *List, *phWnd, *phWndMoved;
+      POINT ptParent;
+      HWND *List, *phWnd;
+
+      IntGetClientOrigin(Window->spwndParent, &ptParent);
 
       /* FIXME: A mirrored window is scrolled from its left edge, the pixels, the update region and the children alike.
          The rectangle and dx should count from its right edge for all three. */
@@ -428,8 +455,8 @@ IntScrollWindowEx(
          UserHoldPoolCo(List, USERTAG_WINDOWLIST, &HeldList);
 
       /* Move each child that the scroll rectangle touches, with all that is inside it and with what it still has to
-         paint, then the DCs in use. The clip rectangle does not matter. Only the moved children stay in the list. */
-      for (phWnd = phWndMoved = List; phWnd && *phWnd; phWnd++)
+         paint, then the DCs in use. The clip rectangle does not matter. */
+      for (phWnd = List; phWnd && *phWnd; phWnd++)
       {
          Child = ValidateHwndNoErr(*phWnd);
          if (!Child || Child->spwndParent != Window)
@@ -442,16 +469,29 @@ IntScrollWindowEx(
          WinPosInternalMoveWindow(Child, dx, dy);
          if (Child->hrgnUpdate != NULL && Child->hrgnUpdate != HRGN_WINDOW)
             NtGdiOffsetRgn(Child->hrgnUpdate, dx, dy);
-         *phWndMoved++ = *phWnd;
       }
-      if (List)
-         *phWndMoved = NULL;
       DceResetActiveDCEs(Window);
+
+      /* With a scroll rectangle, Windows 10 sends WM_MOVE to the children that are now in the rectangle moved by dx,dy,
+         whether they were moved or not. But it takes the rectangle as one in the client area of the parent of the
+         scrolled window, for a top-level window on the screen: a child that moved may get no message, and one that
+         stayed may get one. The sums wrap around at 32 bits, and a rectangle that wraps on one side is empty. */
+      if (prcScroll)
+      {
+         rcTold.left = (LONG)((ULONG)prcScroll->left + (ULONG)ptParent.x + (ULONG)dx);
+         rcTold.top = (LONG)((ULONG)prcScroll->top + (ULONG)ptParent.y + (ULONG)dy);
+         rcTold.right = (LONG)((ULONG)prcScroll->right + (ULONG)ptParent.x + (ULONG)dx);
+         rcTold.bottom = (LONG)((ULONG)prcScroll->bottom + (ULONG)ptParent.y + (ULONG)dy);
+      }
 
       for (phWnd = List; phWnd && *phWnd; phWnd++)
       {
          Child = ValidateHwndNoErr(*phWnd);
          if (!Child || Child->spwndParent != Window)
+            continue;
+
+         rcChild = Child->rcWindow;
+         if (prcScroll && !RECTL_bIntersectRect(&rcDummy, &rcChild, &rcTold))
             continue;
 
          UserRefObjectCo(Child, &WndRef);

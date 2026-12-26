@@ -373,6 +373,10 @@ FixupDIBBrushPalette(
     PPALETTE ppalNew;
     ULONG i, iPalIndex, crColor;
 
+    /* A palette without entries has no color for any index */
+    if (ppalDC->NumColors == 0)
+        return NULL;
+
     /* Allocate a new palette */
     ppalNew = PALETTE_AllocPalette(PAL_INDEXED,
                                    ppalDIB->NumColors,
