@@ -19,7 +19,7 @@ static const char *const code_names[NU_E_COUNT] =
     "OK", "MISSING", "TOO_BIG", "BAD_JSON", "ROOT_VERSION", "ROOT_KEYID", "ROOT_KEYSIZE", "ROOT_CHAIN_SIG", "ROOT_SELF_SIG",
     "ROOT_ROLLBACK", "ROOT_EXPIRED", "BAD_SIG", "CHANNEL_MISMATCH", "CHANNEL_EXPIRED", "CLOCK_FUTURE", "CLOCK_BACK",
     "STALE_CHANNEL", "HASH_MISMATCH", "SEQ_MISMATCH", "REVOKED", "BELOW_MIN", "RELEASE_OLDER", "BASE_TOO_OLD", "BLOB_SIZE",
-    "BLOB_HASH", "FILE_SIZE", "FILE_HASH", "BAD_DEST", "BOOT_CRITICAL", "INSECURE_URL", "ROOT_CHAIN_LONG", "BOOT_LIST", "NOMEM"
+    "BLOB_HASH", "FILE_SIZE", "FILE_HASH", "BAD_DEST", "BOOT_CRITICAL", "INSECURE_URL", "ROOT_CHAIN_LONG", "BOOT_LIST", "DIR_REFUSED", "NOMEM"
 };
 
 const char *nu_code_name(int code)
@@ -422,7 +422,11 @@ int nu_dest_check(const char *dest)
         if (n >= 10 && !ci_eq_n(c + n - 10, 10, ".nitro-new"))
             return NU_E_BAD_DEST;                           /* the engine's own staging suffix */
         if (ncomp == 0)
+        {
             first_sys = !ci_eq_n(c, n, "system32") || !ci_eq_n(c, n, "syswow64");
+            if (!ci_eq_n(c, n, "sysnative"))
+                return NU_E_BAD_DEST;                       /* a WoW64-only alias of system32: the engine addresses real directories only */
+        }
         else if (ncomp == 1 && first_sys && !ci_eq_n(c, n, "nitro"))
             return NU_E_BAD_DEST;                           /* the engine's own directory: root, state, journal, store, cache */
         ncomp++;

@@ -51,6 +51,52 @@ int nu_dest_is_boot_critical_builtin(const char *dest)
     return 0;
 }
 
+/* The directories a release may change or add files in: every directory that a full release writes below the system root (generated from
+ * the publisher's output for the 2026-12 build), minus the engine's own directory (also refused by nu_dest_check) and the registry hives
+ * (system32/config, not a row). dir is lower case and relative to the system directory; "" is the system directory itself. max_below is
+ * how many path components a destination may have below dir (system32/x.dll is 1, system32/drivers/etc/hosts is 2 below system32/drivers).
+ * A destination whose directory matches no row is refused with DIR_REFUSED (whole release). Widening this table is a spec change.
+ * The apply step additionally refuses any directory that non-administrators can write (checked on the real ACL at apply time). */
+const nu_dir_rule nu_dir_allow[] =
+{
+    { "", 1 },
+    { "3rdparty", 1 }, { "apppatch", 1 }, { "bin", 3 }, { "featmgr/catalog", 1 }, { "featmgr/payload", 2 }, { "fonts", 1 },
+    { "globalization", 2 }, { "inf", 1 }, { "media", 1 }, { "microsoft.net/framework", 2 }, { "microsoft.net/framework64", 2 },
+    { "repair", 1 }, { "resources/themes", 2 }, { "syswow64", 1 }, { "syswow64/wbem", 1 }, { "syswow64/winmetadata", 1 },
+    { "system32", 1 }, { "system32/drivers", 2 }, { "system32/spool", 3 }, { "system32/wbem", 1 }, { "system32/windowspowershell", 8 },
+    { "system32/winmetadata", 1 }, { "web", 2 }, { "winsxs", 2 },
+    { NULL, 0 }
+};
+
+int nu_dest_dir_allowed(const char *dest)
+{
+    for (const nu_dir_rule *r = nu_dir_allow; r->dir; r++)
+    {
+        size_t n = strlen(r->dir), below = 1, i;
+        const char *p;
+
+        if (n)
+        {
+            if (strlen(dest) <= n + 1 || dest[n] != '/')
+                continue;
+            for (i = 0; i < n; i++)
+                if (lower(dest[i]) != r->dir[i])
+                    break;
+            if (i < n)
+                continue;
+            p = dest + n + 1;
+        }
+        else
+            p = dest;
+        for (; *p; p++)
+            if (*p == '/')
+                below++;
+        if (below <= r->max_below)
+            return NU_OK;
+    }
+    return NU_E_DIR_REFUSED;
+}
+
 int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, const char **offender)
 {
     size_t n = 0;
@@ -96,6 +142,13 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
                 *offender = f->dest;
             nu_plan_free(plan);
             return NU_E_BOOT_CRITICAL;
+        }
+        if (nu_dest_dir_allowed(f->dest))
+        {
+            if (offender)
+                *offender = f->dest;
+            nu_plan_free(plan);
+            return NU_E_DIR_REFUSED;
         }
         plan->change[n++] = f;
     }

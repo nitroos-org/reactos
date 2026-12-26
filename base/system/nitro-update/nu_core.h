@@ -47,6 +47,7 @@ enum nu_code
     NU_E_INSECURE_URL,
     NU_E_ROOT_CHAIN_LONG,
     NU_E_BOOT_LIST,
+    NU_E_DIR_REFUSED,
     NU_E_NOMEM,
     NU_E_COUNT
 };
@@ -211,6 +212,12 @@ typedef struct nu_plan
     const nu_file  **change;        /* files that differ from the installed ones, or are new, in release order */
     size_t           nsame;
 } nu_plan;
+
+/* The directories a release may change or add files in (one table, see SPEC.md: widening it is a spec change). dest is the path relative
+ * to the system directory; NU_OK or NU_E_DIR_REFUSED. */
+int nu_dest_dir_allowed(const char *dest);
+typedef struct nu_dir_rule { const char *dir; unsigned max_below; } nu_dir_rule;   /* files at most max_below components below dir */
+extern const nu_dir_rule nu_dir_allow[];                                           /* terminated by dir == NULL */
 
 /* Which changed files this engine version must never replace: by the signed class, by the built-in list, or by the host. */
 int nu_dest_is_boot_critical_builtin(const char *dest);
