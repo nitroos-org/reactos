@@ -566,7 +566,18 @@ NtRequestPort(IN HANDLE PortHandle,
              LpcpGetMessageType(&CapturedLpcRequest));
 
     /* Get the message type */
-    MessageType = CapturedLpcRequest.u2.s2.Type | LPC_DATAGRAM;
+    if (PreviousMode != KernelMode)
+    {
+        /* A user-mode sender does not choose what its datagram is delivered
+           as: a type in the low byte is refused, and of the flags only the
+           undocumented 0x4000 goes on with it */
+        if (CapturedLpcRequest.u2.s2.Type & 0x00FF) return STATUS_INVALID_PARAMETER;
+        MessageType = (CapturedLpcRequest.u2.s2.Type & 0x4000) | LPC_DATAGRAM;
+    }
+    else
+    {
+        MessageType = CapturedLpcRequest.u2.s2.Type | LPC_DATAGRAM;
+    }
 
     /* Can't have data information on this type of call */
     if (CapturedLpcRequest.u2.s2.DataInfoOffset) return STATUS_INVALID_PARAMETER;
@@ -871,6 +882,15 @@ NtRequestWaitReplyPort(IN HANDLE PortHandle,
 
     /* This flag is undocumented. Remove it before continuing */
     CapturedLpcRequest.u2.s2.Type &= ~0x4000;
+
+    /* A user-mode sender does not say that its message is from the kernel, and
+       whatever else it names is a plain request unless it names a callback */
+    if (PreviousMode != KernelMode)
+    {
+        CapturedLpcRequest.u2.s2.Type &= ~LPC_KERNELMODE_MESSAGE;
+        if (CapturedLpcRequest.u2.s2.Type != LPC_REQUEST)
+            CapturedLpcRequest.u2.s2.Type = 0;
+    }
 
     /* Check if this is an LPC Request */
     if (LpcpGetMessageType(&CapturedLpcRequest) == LPC_REQUEST)
