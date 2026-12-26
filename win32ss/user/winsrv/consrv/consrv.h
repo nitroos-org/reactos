@@ -25,6 +25,7 @@
 
 #define NTOS_MODE_USER
 #include <ndk/mmfuncs.h>
+#include <ndk/sefuncs.h>
 
 /* CONSOLE Headers */
 #include <win/conmsg.h>
