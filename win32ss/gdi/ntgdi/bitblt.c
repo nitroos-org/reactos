@@ -74,6 +74,20 @@ IntSourceInSurface(
            prclSrc->bottom <= psurf->SurfObj.sizlBitmap.cy;
 }
 
+/* The clip of a DC prepared for a blit lets something of the rectangle (surface coordinates) through */
+static
+BOOL
+IntIsRectInClip(
+    PDC pdc,
+    const RECTL *prcl)
+{
+    PREGION prgn = pdc->prgnRao ? pdc->prgnRao : pdc->prgnVis;
+    RECTL rcl = *prcl;
+
+    RECTL_vOffsetRect(&rcl, -pdc->ptlDCOrig.x, -pdc->ptlDCOrig.y);
+    return prgn != NULL && REGION_RectInRegion(prgn, &rcl);
+}
+
 /*
  * Draw a rectangle on a direct DC in pieces, so that the pointer is removed
  * only while the piece under it is drawn and the rest of the rectangle never
@@ -594,6 +608,20 @@ NtGdiTransparentBlt(
         goto done;
     }
 
+    /* The source rectangle must lie inside the bitmap, as for AlphaBlend. The engine would draw the part that does.
+       FIXME: a copy that scales or flips, and one from a window, still draw that part. A copy of which the clip lets
+       nothing through has nothing to draw and succeeds. */
+    if (DCSrc->dctype == DCTYPE_MEMORY &&
+        IntIsRectInClip(DCDest, &rcDest) &&
+        (rcSrc.right > rcSrc.left) && (rcSrc.bottom > rcSrc.top) &&
+        (rcSrc.right - rcSrc.left == rcDest.right - rcDest.left) &&
+        (rcSrc.bottom - rcSrc.top == rcDest.bottom - rcDest.top) &&
+        !IntSourceInSurface(DCSrc, &rcSrc))
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        goto done;
+    }
+
     if (BitmapSrc->SurfObj.iBitmapFormat == BMF_1BPP &&
         BitmapSrc->ppal != NULL && (BitmapSrc->ppal->flFlags & PAL_INDEXED))
     {
@@ -925,6 +953,26 @@ cleanup:
     return Status;
 }
 
+/* A memory DC with a 32 bpp bitmap that neither scales nor turns what is drawn: its transform only moves it */
+static
+BOOL
+IntIsPlainMemoryDC(
+    HDC hdc)
+{
+    BOOL bResult;
+    PDC pdc = DC_LockDc(hdc);
+
+    if (!pdc)
+        return FALSE;
+
+    bResult = pdc->dctype == DCTYPE_MEMORY &&
+              pdc->dclevel.pSurface != NULL &&
+              pdc->dclevel.pSurface->SurfObj.iBitmapFormat == BMF_32BPP &&
+              (DC_pmxWorldToDevice(pdc)->flAccel & (XFORM_SCALE | XFORM_UNITY)) == (XFORM_SCALE | XFORM_UNITY);
+    DC_UnlockDc(pdc);
+    return bResult;
+}
+
 BOOL
 APIENTRY
 NtGdiPlgBlt(
@@ -940,7 +988,32 @@ NtGdiPlgBlt(
     IN INT yMask,
     IN DWORD crBackColor)
 {
-    FIXME("NtGdiPlgBlt: unimplemented.\n");
+    POINT aptTrg[3];
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pptlTrg, sizeof(aptTrg), 1);
+        RtlCopyMemory(aptTrg, pptlTrg, sizeof(aptTrg));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        SetLastNtError(_SEH2_GetExceptionCode());
+        _SEH2_YIELD(return FALSE);
+    }
+    _SEH2_END;
+
+    /* A parallelogram that is the upright rectangle of the source at its size is a plain copy: what of the source
+       rectangle lies outside the bitmap is clipped and leaves the destination alone */
+    if (hbmMask == NULL && cxSrc > 0 && cySrc > 0 &&
+        aptTrg[1].y == aptTrg[0].y && aptTrg[2].x == aptTrg[0].x &&
+        (LONGLONG)aptTrg[1].x - aptTrg[0].x == cxSrc && (LONGLONG)aptTrg[2].y - aptTrg[0].y == cySrc &&
+        IntIsPlainMemoryDC(hdcTrg) && IntIsPlainMemoryDC(hdcSrc))
+    {
+        return NtGdiBitBlt(hdcTrg, aptTrg[0].x, aptTrg[0].y, cxSrc, cySrc, hdcSrc, xSrc, ySrc, SRCCOPY, crBackColor, 0);
+    }
+
+    FIXME("NtGdiPlgBlt: a mask, a parallelogram that scales, flips or turns the source, and DCs other than memory DCs "
+          "with 32 bpp bitmaps are unimplemented.\n");
     return FALSE;
 }
 
