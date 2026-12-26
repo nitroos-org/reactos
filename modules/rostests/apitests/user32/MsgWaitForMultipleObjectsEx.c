@@ -381,6 +381,37 @@ static void Test_PostFromOtherThread(void)
     ok(spurious < MAX_SPURIOUS, "%lu wake-ups with nothing to read in %d ms\n", spurious, IDLE_MS);
 }
 
+/* A posted message ends a wait for QS_ALLPOSTMESSAGE alone, whether it is there before the wait or comes in it */
+static void Test_AllPostMessage(void)
+{
+    HANDLE hThread;
+    DWORD result, start, status;
+
+    EnsureQueue();
+    DrainQueue();
+
+    PostThreadMessageW(GetCurrentThreadId(), WM_TEST, 0, 0);
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 200, QS_ALLPOSTMESSAGE, 0);
+    ok(result == WAIT_OBJECT_0, "wait after a post returned 0x%lx\n", result);
+    status = GetQueueStatus(QS_ALLPOSTMESSAGE);
+    ok(HIWORD(status) == QS_ALLPOSTMESSAGE, "status 0x%lx\n", status);
+    DrainQueue();
+
+    g_PostTarget = GetCurrentThreadId();
+    hThread = CreateThread(NULL, 0, PostLater, NULL, 0, NULL);
+    ok(hThread != NULL, "CreateThread failed\n");
+    start = GetTickCount();
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 5000, QS_ALLPOSTMESSAGE, 0);
+    ok(result == WAIT_OBJECT_0, "wait for a later post returned 0x%lx\n", result);
+    ok(GetTickCount() - start < 3000, "it returned after %lu ms\n", GetTickCount() - start);
+    DrainQueue();
+    if (hThread)
+    {
+        WaitForSingleObject(hThread, 5000);
+        CloseHandle(hThread);
+    }
+}
+
 /* Sent messages from another thread: delivered, QS_SENDMESSAGE cleared, no busy loop afterwards */
 static HWND g_SendTarget;
 static volatile LONG g_SendReplies;
@@ -1091,6 +1122,7 @@ START_TEST(MsgWaitForMultipleObjectsEx)
     RunInThread(Test_DrainedPostedQueue);
     RunInThread(Test_ChangeAndWakeBits);
     RunInThread(Test_PostFromOtherThread);
+    RunInThread(Test_AllPostMessage);
     RunInThread(Test_SentFromOtherThread);
     RunInThread(Test_TimerMessage);
     RunInThread(Test_WindowTimerMessage);
