@@ -690,29 +690,17 @@ CSR_API(BaseSrvCheckVDM)
             NewConsoleRecord = TRUE;
         }
 
-        if (!NewConsoleRecord)
+        /*
+         * Get the primary DOS record. A console record can have none: the record
+         * of a finished task is removed when its exit code is read.
+         */
+        if (!IsListEmpty(&ConsoleRecord->DosListHead))
         {
-            /* Get the primary DOS record */
-            DosRecord = (PVDM_DOS_RECORD)CONTAINING_RECORD(ConsoleRecord->DosListHead.Flink,
-                                                           VDM_DOS_RECORD, Entry);
-
-            if (DosRecord->State != VDM_READY) // == VDM_NOT_READY
-            {
-                /* Allocate a new DOS record */
-                DosRecord = (PVDM_DOS_RECORD)RtlAllocateHeap(BaseSrvHeap,
-                                                             HEAP_ZERO_MEMORY,
-                                                             sizeof(VDM_DOS_RECORD));
-                if (DosRecord == NULL)
-                {
-                    Status = STATUS_NO_MEMORY;
-                    goto Cleanup;
-                }
-
-                /* Remember that the DOS record was allocated here */
-                NewDosRecord = TRUE;
-            }
+            DosRecord = CONTAINING_RECORD(ConsoleRecord->DosListHead.Flink,
+                                          VDM_DOS_RECORD, Entry);
         }
-        else
+
+        if (DosRecord == NULL || DosRecord->State != VDM_READY)
         {
             /* Allocate a new DOS record */
             DosRecord = (PVDM_DOS_RECORD)RtlAllocateHeap(BaseSrvHeap,
@@ -844,6 +832,13 @@ CSR_API(BaseSrvUpdateVDMEntry)
         }
 
         if (!NT_SUCCESS(Status)) goto Cleanup;
+
+        /* The console record can be there without any DOS record */
+        if (IsListEmpty(&ConsoleRecord->DosListHead))
+        {
+            Status = STATUS_NOT_FOUND;
+            goto Cleanup;
+        }
 
         /* Get the primary DOS record */
         DosRecord = (PVDM_DOS_RECORD)CONTAINING_RECORD(ConsoleRecord->DosListHead.Flink,
