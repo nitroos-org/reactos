@@ -1694,8 +1694,8 @@ IntHookWindowLevel(PWND Window)
    window. The foreground queue gives it as the highest level among the threads of its active window, its focus window and
    its keyboard thread, and for the mouse also of its capture window; these are the foreground process in every measured
    case, and with the threads of several processes attached to one queue the highest level is the safer one. The window
-   under the pointer does not count. With no foreground queue there is no level (0): the hooks are called. That case, a
-   queue that several processes share, hardware input and keys sent by a hook's own process are not measured on Windows.
+   under the pointer does not count here (a button event adds it: IntHookPointerWindowLevel, IntPointerChainLevel).
+   With no foreground queue there is no level (0): the hooks are called. That case, a queue that several processes share, hardware input and keys sent by a hook's own process are not measured on Windows.
    Called with the USER lock held; no call into user mode. */
 ULONG
 FASTCALL
@@ -1718,6 +1718,28 @@ IntHookInputTargetLevel(BOOL Mouse)
         (This = IntHookProcessLevel(Queue->ptiKeyboard->ppi->peProcess)) > Level)
         Level = This;
     return Level;
+}
+
+/* The level that counts for a mouse BUTTON event of the window under the pointer (the window at the point of the event, not the
+   capture window): the level of its process, as IntHookWindowLevel gives it. No window, or a window whose thread or process is
+   gone or going, counts for the highest level, so that no hook below it is called (not measured on Windows). The desktop window
+   and the windows of the subsystem process that are not consoles count for no level, as in IntHookWindowLevel.
+   Called with the USER lock held; no call into user mode. */
+ULONG
+FASTCALL
+IntHookPointerWindowLevel(PWND Window)
+{
+    PTHREADINFO pti;
+
+    if (!Window)
+        return MAXULONG;
+
+    pti = Window->head.pti;
+    if (!pti || !pti->ppi || !pti->ppi->peProcess ||
+        (pti->MessageQueue && (pti->MessageQueue->QF_flags & QF_INDESTROY)))
+        return MAXULONG;
+
+    return IntHookWindowLevel(Window);
 }
 
 /* Was Hook set by the current process (its id and its creation time, so not by an earlier process of the same id)? */

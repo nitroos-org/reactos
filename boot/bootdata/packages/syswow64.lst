@@ -96,6 +96,7 @@ SysWOW64/msimtf.dll
 SysWOW64/msi.dll
 SysWOW64/cabinet.dll
 SysWOW64/mspatcha.dll
+SysWOW64/msdelta.dll
 SysWOW64/sxs.dll
 SysWOW64/odbccp32.dll
 SysWOW64/virtdisk.dll

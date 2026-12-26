@@ -90,6 +90,70 @@ IntTopLevelWindowFromPoint(INT x, INT y)
     return pwndDesktop;
 }
 
+/* The highest level of the windows at a point (for a low-level mouse hook): the top-level window that IntTopLevelWindowFromPoint finds and
+   EVERY visible child that holds the point, at every depth below it (not only the topmost one at each depth, as a disabled child or one that
+   answers HTTRANSPARENT passes a click to the sibling below it), taken with the same tests of visibility and hit as the top-level walk. Nothing
+   here leaves the USER lock or sends a message (no WM_NCHITTEST); only the level is kept, no window pointer. A window with no owner, or one that
+   is going away, gives the highest level: no hook is called.
+   The walk is iterative (no recursion, no stack of its own): it goes down through spwndChild, along a list of siblings through spwndNext and
+   back up through spwndParent. It ends because a window has exactly one parent and cannot become a child of its own descendant, so the tree
+   is finite and every window is entered once; besides, the depth is bounded (more than 100 levels gives the highest level) and so is the
+   number of windows looked at (more than 1000 gives the highest level, no hook is called). */
+ULONG FASTCALL
+IntPointerChainLevel(INT x, INT y)
+{
+    PWND pWnd = IntTopLevelWindowFromPoint(x, y), pChild;
+    ULONG Level = IntHookPointerWindowLevel(pWnd), This;
+    ULONG Depth = 0, Visited = 0;
+
+    if (!pWnd)
+        return Level;
+
+    /* pChild is the next sibling to look at below pWnd, which is at depth Depth */
+    pChild = pWnd->spwndChild;
+    while (Level != MAXULONG)
+    {
+        if (pChild)
+        {
+            if (++Visited > 1000)
+                return MAXULONG;
+
+            if (!(pChild->state2 & WNDS2_INDESTROY || pChild->state & WNDS_DESTROYED) &&
+                (pChild->style & WS_VISIBLE) &&
+                (pChild->ExStyle & (WS_EX_LAYERED|WS_EX_TRANSPARENT)) != (WS_EX_LAYERED|WS_EX_TRANSPARENT) &&
+                IntPtInWindow(pChild, x, y))
+            {
+                This = IntHookPointerWindowLevel(pChild);
+                if (This > Level)
+                    Level = This;
+
+                /* Enter it */
+                if (++Depth > 100)
+                    return MAXULONG;
+                pWnd = pChild;
+                pChild = pWnd->spwndChild;
+            }
+            else
+            {
+                pChild = pChild->spwndNext;
+            }
+        }
+        else
+        {
+            /* No more children here: go on with the next sibling of pWnd below its parent */
+            if (Depth == 0)
+                break;
+            Depth--;
+            pChild = pWnd->spwndNext;
+            pWnd = pWnd->spwndParent;
+            if (!pWnd)
+                return MAXULONG;
+        }
+    }
+
+    return Level;
+}
+
 PCURICON_OBJECT
 FASTCALL
 UserSetCursor(
@@ -801,7 +865,23 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
    /* If the hook procedure returned non zero, dont send the message */
    if (Hook)
    {
-      if (co_HOOK_CallLowLevelHooks(WH_MOUSE_LL, HC_ACTION, Msg->message, (LPARAM) &MouseHookData, IntHookInputTargetLevel(TRUE)))
+      /* A hook is called when its level reaches the level of the foreground. For a button event (any button, client or
+         non client, down, up or double click) it also has to reach the level of the windows under the pointer at the point
+         of the event, whether the mouse is captured or not: the highest level among the top-level window and every visible
+         child that holds the point (IntPointerChainLevel); the higher of that and the foreground's counts. Moves and wheel
+         events follow the foreground only. The level is evaluated once, before the hooks of the chain are called. */
+      ULONG TargetLevel = IntHookInputTargetLevel(TRUE);
+
+      if ((Msg->message >= WM_LBUTTONDOWN && Msg->message <= WM_MBUTTONDBLCLK) ||
+          (Msg->message >= WM_XBUTTONDOWN && Msg->message <= WM_XBUTTONDBLCLK) ||
+          (Msg->message >= WM_NCLBUTTONDOWN && Msg->message <= WM_NCXBUTTONDBLCLK))
+      {
+         ULONG PointerLevel = IntPointerChainLevel(Msg->pt.x, Msg->pt.y);
+
+         if (PointerLevel > TargetLevel)
+            TargetLevel = PointerLevel;
+      }
+      if (co_HOOK_CallLowLevelHooks(WH_MOUSE_LL, HC_ACTION, Msg->message, (LPARAM) &MouseHookData, TargetLevel))
          return FALSE;
    }
 

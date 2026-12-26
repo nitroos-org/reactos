@@ -73,6 +73,7 @@ extern void func_SHEmptyRecycleBin(void);
 extern void func_SHEvaluateSystemCommandTemplate(void);
 extern void func_She(void);
 extern void func_DriveVerbName(void);
+extern void func_DriveAutoRunVerbs(void);
 extern void func_ShellEjectDiscImage(void);
 extern void func_ShellExec_RunDLL(void);
 extern void func_ShellExecCmdLine(void);
@@ -191,6 +192,7 @@ const struct test winetest_testlist[] =
     //{ "ShellExec_RunDLL", func_ShellExec_RunDLL }, Broke on Windows
     //{ "ShellExecCmdLine", func_ShellExecCmdLine }, Broke on Windows
     { "DriveVerbName", func_DriveVerbName },
+    { "DriveAutoRunVerbs", func_DriveAutoRunVerbs },
     { "ShellEjectDiscImage", func_ShellEjectDiscImage },
     { "ShellExecuteEx", func_ShellExecuteEx }, // Mostly broken on Windows, only simple tests enabled
     { "ShellExecuteExLnk", func_ShellExecuteExLnk },

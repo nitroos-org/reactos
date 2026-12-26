@@ -1071,7 +1071,6 @@ UnhandledExceptionFilter(IN PEXCEPTION_POINTERS ExceptionInfo)
         RtlZeroMemory(&ProcessInfo, sizeof(ProcessInfo));
 
         StartupInfo.cb = sizeof(StartupInfo);
-        StartupInfo.lpDesktop = L"WinSta0\\Default";
 
         Status = NtQueryInformationProcess(NtCurrentProcess(),
                                            ProcessSessionInformation,
@@ -1079,6 +1078,13 @@ UnhandledExceptionFilter(IN PEXCEPTION_POINTERS ExceptionInfo)
                                            sizeof(SessionInfo),
                                            NULL);
         InServiceSession = NT_SUCCESS(Status) && (SessionInfo.SessionId == 0);
+
+        /*
+         * The debugger of a service runs on the desktop of the service, which
+         * its token can open. Any other one runs on the desktop of the user.
+         */
+        if (!InServiceSession)
+            StartupInfo.lpDesktop = L"WinSta0\\Default";
 
         Success = CreateProcessW(NULL,
                                  AeDebugCmdLine,
@@ -1089,11 +1095,10 @@ UnhandledExceptionFilter(IN PEXCEPTION_POINTERS ExceptionInfo)
                                  &StartupInfo, &ProcessInfo);
 
         /*
-         * The debugger runs with the token of this process, which may have no
-         * access to that desktop, and then it fails to initialize. Nobody can
-         * answer an error box in the session of the services: there it exits
-         * with the failure, instead of waiting in the box while this process
-         * waits for it.
+         * The debugger may fail to initialize, for example without one of its
+         * DLLs. Nobody can answer an error box in the session of the services:
+         * there it exits with the failure, instead of waiting in the box while
+         * this process waits for it.
          */
         if (Success && InServiceSession)
         {

@@ -7,19 +7,19 @@
 
 #include "precomp.h"
 #include <winsvc.h>
+#include <winuser.h>
 #include <tlhelp32.h>
 
 /*
- * With a debugger under AeDebug and Auto = 1, a crashing program starts it on
- * WinSta0\Default and waits until it signals that it is attached, or ends. The
- * debugger of a service may be unable to open that desktop, and then fails its
- * start. The service has to end nevertheless: nobody can answer an error box
- * of its debugger in the session of the services.
+ * With a debugger under AeDebug and Auto = 1, a crashing program starts it and
+ * waits until it signals that it is attached, or ends. The debugger of a
+ * service runs on the window station and the desktop of the service and can
+ * make a window there (Windows 10, for LocalService, NetworkService and
+ * LocalSystem). The service has to end when its debugger has ended.
  *
  * The service and the debugger are this program. The debugger ends without
- * attaching if it can start. The test runs on ReactOS only: it changes the
- * debugger of the machine from just before the crash until the debugger is
- * seen, and what a reference system does here has not been measured.
+ * attaching. The test runs on ReactOS only: it changes the debugger of the
+ * machine from just before the crash until the debugger is seen.
  *
  * Where the crashed service does not end, the test ends it and its debugger.
  */
@@ -30,6 +30,44 @@
 /* How long the service lives before it crashes, and how long it may take to end */
 #define CRASH_DELAY         2000
 #define END_LIMIT           20000
+
+/* What the service and its debugger say of the desktop they are on */
+#define REPORT_NAME         L"Global\\k32svccrash"
+
+typedef struct _DESKTOP_REPORT
+{
+    LONG Written;
+    WCHAR Station[64];
+    WCHAR Desktop[64];
+    DWORD WindowError;
+} DESKTOP_REPORT, *PDESKTOP_REPORT;
+
+typedef struct _REPORT
+{
+    DESKTOP_REPORT Service;
+    DESKTOP_REPORT Debugger;
+} REPORT, *PREPORT;
+
+static VOID WriteReport(BOOL Debugger)
+{
+    HANDLE hMapping = OpenFileMappingW(FILE_MAP_WRITE, FALSE, REPORT_NAME);
+    PREPORT Report = hMapping ? MapViewOfFile(hMapping, FILE_MAP_WRITE, 0, 0, sizeof(REPORT)) : NULL;
+    PDESKTOP_REPORT Own;
+    HWND hWnd;
+    DWORD Length;
+
+    if (!Report)
+        return;
+    Own = Debugger ? &Report->Debugger : &Report->Service;
+    GetUserObjectInformationW(GetProcessWindowStation(), UOI_NAME, Own->Station, sizeof(Own->Station), &Length);
+    GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, Own->Desktop, sizeof(Own->Desktop), &Length);
+    SetLastError(ERROR_SUCCESS);
+    hWnd = CreateWindowW(L"STATIC", L"k32svccrash", WS_OVERLAPPED, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+    Own->WindowError = hWnd ? ERROR_SUCCESS : GetLastError();
+    if (hWnd)
+        DestroyWindow(hWnd);
+    InterlockedExchange(&Own->Written, TRUE);
+}
 
 /* Service side **************************************************************/
 
@@ -46,6 +84,7 @@ static VOID WINAPI ServiceMain(DWORD Argc, LPWSTR *Argv)
 
     StatusHandle = RegisterServiceCtrlHandlerW(SERVICE_NAME, ServiceHandler);
     SetServiceStatus(StatusHandle, &Status);
+    WriteReport(FALSE);
 
     /* Time for the test to open this process and to set the debugger */
     Sleep(CRASH_DELAY);
@@ -191,7 +230,7 @@ static VOID TestCrash(HKEY hAeDebug, PCWSTR Account, HANDLE hProcess, DWORD Proc
     }
 }
 
-static VOID TestAccount(SC_HANDLE hManager, HKEY hAeDebug, PCWSTR Account)
+static VOID TestAccount(SC_HANDLE hManager, HKEY hAeDebug, PREPORT Report, PCWSTR Account)
 {
     WCHAR FileName[MAX_PATH], Command[MAX_PATH + 80];
     SERVICE_STATUS_PROCESS Status = { 0 };
@@ -199,6 +238,7 @@ static VOID TestAccount(SC_HANDLE hManager, HKEY hAeDebug, PCWSTR Account)
     HANDLE hProcess = NULL;
     DWORD Needed, i;
 
+    ZeroMemory(Report, sizeof(*Report));
     GetModuleFileNameW(NULL, FileName, _countof(FileName));
     StringCchPrintfW(Command, _countof(Command), L"\"%s\" ServiceCrashDebugger service", FileName);
     hService = CreateServiceW(hManager, SERVICE_NAME, NULL, SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
@@ -219,6 +259,18 @@ static VOID TestAccount(SC_HANDLE hManager, HKEY hAeDebug, PCWSTR Account)
     {
         TestCrash(hAeDebug, Account, hProcess, Status.dwProcessId, FileName);
         CloseHandle(hProcess);
+
+        ok(Report->Service.Written, "%S: the service wrote no report\n", Account);
+        ok(Report->Debugger.Written, "%S: the debugger did not start\n", Account);
+        if (Report->Service.Written && Report->Debugger.Written)
+        {
+            ok(!_wcsicmp(Report->Debugger.Station, Report->Service.Station) &&
+               !_wcsicmp(Report->Debugger.Desktop, Report->Service.Desktop),
+               "%S: the debugger is on %S\\%S, the service on %S\\%S\n", Account, Report->Debugger.Station,
+               Report->Debugger.Desktop, Report->Service.Station, Report->Service.Desktop);
+            ok(Report->Debugger.WindowError == ERROR_SUCCESS, "%S: the debugger can make no window, error %lu\n",
+               Account, Report->Debugger.WindowError);
+        }
     }
     else
     {
@@ -241,6 +293,10 @@ static VOID TestAccount(SC_HANDLE hManager, HKEY hAeDebug, PCWSTR Account)
 START_TEST(ServiceCrashDebugger)
 {
     static const SERVICE_TABLE_ENTRYW ServiceTable[] = { { (PWSTR)SERVICE_NAME, ServiceMain }, { NULL, NULL } };
+    SECURITY_DESCRIPTOR Descriptor;
+    SECURITY_ATTRIBUTES Attributes = { sizeof(Attributes), &Descriptor, FALSE };
+    HANDLE hMapping;
+    PREPORT Report = NULL;
     SC_HANDLE hManager;
     PCHAR *Argv;
     HKEY hKey;
@@ -249,7 +305,8 @@ START_TEST(ServiceCrashDebugger)
     {
         if (!strcmp(Argv[2], "service"))
             StartServiceCtrlDispatcherW(ServiceTable);
-        /* Otherwise the debugger, which ends without attaching */
+        else /* The debugger, which ends without attaching */
+            WriteReport(TRUE);
         return;
     }
 
@@ -272,9 +329,23 @@ START_TEST(ServiceCrashDebugger)
         return;
     }
 
-    EnableDebugPrivilege();
-    TestAccount(hManager, hKey, L"NT AUTHORITY\\LocalService");
-    TestAccount(hManager, hKey, L"NT AUTHORITY\\NetworkService");
+    /* The accounts of the services write to it */
+    InitializeSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION);
+    SetSecurityDescriptorDacl(&Descriptor, TRUE, NULL, FALSE);
+    hMapping = CreateFileMappingW(INVALID_HANDLE_VALUE, &Attributes, PAGE_READWRITE, 0, sizeof(REPORT), REPORT_NAME);
+    if (hMapping)
+        Report = MapViewOfFile(hMapping, FILE_MAP_WRITE, 0, 0, sizeof(REPORT));
+    ok(Report != NULL, "No memory for the reports, error %lu\n", GetLastError());
+    if (Report)
+    {
+        EnableDebugPrivilege();
+        TestAccount(hManager, hKey, Report, L"NT AUTHORITY\\LocalService");
+        TestAccount(hManager, hKey, Report, L"NT AUTHORITY\\NetworkService");
+        TestAccount(hManager, hKey, Report, L"LocalSystem");
+        UnmapViewOfFile(Report);
+    }
+    if (hMapping)
+        CloseHandle(hMapping);
 
     RegCloseKey(hKey);
     CloseServiceHandle(hManager);
