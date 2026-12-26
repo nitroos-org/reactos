@@ -14,6 +14,7 @@
 
 #define NTOS_MODE_USER
 #include <ndk/mmfuncs.h>
+#include <ndk/lpcfuncs.h>
 
 #include <undocelfapi.h>
 #include <ntstrsafe.h>
@@ -1040,6 +1041,269 @@ UserpMessageBox(
     return ResponseNotHandled;
 }
 
+
+/*
+ * Message boxes of hard errors are not shown on the CSR API threads: an
+ * unanswered box would hold one of them for good. The API thread queues the
+ * box and returns at once. Every box on the screen has a thread of its own,
+ * which sends the answer to the waiting client itself; up to
+ * HE_MAX_SHOWN_BOXES boxes are shown at a time and up to HE_MAX_WAITING_BOXES
+ * others wait in the order they came. A box over these bounds is answered as
+ * not handled, as when no box can be shown. A box stays until it is answered
+ * or its own timeout runs out, also when its client has ended; one that still
+ * waits for its turn is dropped when its client has ended. A client whose
+ * process cannot be opened is never checked for its end.
+ */
+#define HE_MAX_SHOWN_BOXES      16
+#define HE_MAX_WAITING_BOXES    64
+
+typedef struct _HE_BOX
+{
+    LIST_ENTRY Entry;
+    HARDERROR_MSG Message;
+    HANDLE Client;      /* Handle to the client process to wait on; NULL when it cannot be opened */
+    PWSTR Text;
+    PWSTR Caption;
+    UINT Type;
+    ULONG Timeout;
+    BOOLEAN Shown;      /* Has a thread of its own */
+    BOOLEAN Answer;     /* Taken out of the list without being shown, its client still waits for the answer */
+} HE_BOX, *PHE_BOX;
+
+static RTL_SRWLOCK g_HeLock = RTL_SRWLOCK_INIT;
+static LIST_ENTRY g_HeBoxes = { &g_HeBoxes, &g_HeBoxes };   /* oldest first, shown and waiting */
+static ULONG g_HeShown = 0;
+
+static
+BOOLEAN
+UserpHeClientEnded(
+    _In_ PHE_BOX Box)
+{
+    return Box->Client && (WaitForSingleObject(Box->Client, 0) == WAIT_OBJECT_0);
+}
+
+static
+VOID
+UserpHeFreeBox(
+    _In_ PHE_BOX Box)
+{
+    if (Box->Client) NtClose(Box->Client);
+    HeapFree(GetProcessHeap(), 0, Box->Text);
+    HeapFree(GetProcessHeap(), 0, Box->Caption);
+    HeapFree(GetProcessHeap(), 0, Box);
+}
+
+/* Send the answer of a box to its client */
+static
+VOID
+UserpHeReply(
+    _Inout_ PHE_BOX Box,
+    _In_ ULONG Response)
+{
+    /* Whatever the stored header says, the reply is exactly one hard error message */
+    Box->Message.h.u1.Length = (sizeof(HARDERROR_MSG) << 16) |
+                               (sizeof(HARDERROR_MSG) - sizeof(PORT_MESSAGE));
+    Box->Message.Response = Response;
+    NtReplyPort(CsrQueryApiPort(), &Box->Message.h);
+}
+
+static DWORD WINAPI UserpHeBoxThread(_In_ PVOID Parameter);
+
+/*
+ * Start the threads of waiting boxes while fewer than HE_MAX_SHOWN_BOXES are
+ * shown. Boxes of clients that have ended are dropped. Called with g_HeLock
+ * held; the boxes taken out of the list go to Dead.
+ */
+static
+VOID
+UserpHeStartWaitingBoxes(
+    _Inout_ PLIST_ENTRY Dead)
+{
+    PLIST_ENTRY Entry, Next;
+
+    for (Entry = g_HeBoxes.Flink; Entry != &g_HeBoxes && g_HeShown < HE_MAX_SHOWN_BOXES; Entry = Next)
+    {
+        PHE_BOX Box = CONTAINING_RECORD(Entry, HE_BOX, Entry);
+        HANDLE Thread;
+
+        Next = Entry->Flink;
+        if (Box->Shown)
+            continue;
+
+        if (UserpHeClientEnded(Box))
+        {
+            RemoveEntryList(&Box->Entry);
+            InsertTailList(Dead, &Box->Entry);
+            continue;
+        }
+
+        /* Marked as shown before the thread runs, so that it is not started twice */
+        Box->Shown = TRUE;
+        Thread = CreateThread(NULL, 0, UserpHeBoxThread, Box, 0, NULL);
+        if (!Thread)
+        {
+            /* The client is answered as when no box can be shown */
+            Box->Shown = FALSE;
+            RemoveEntryList(&Box->Entry);
+            Box->Answer = TRUE;
+            InsertTailList(Dead, &Box->Entry);
+            continue;
+        }
+        CloseHandle(Thread);
+        g_HeShown++;
+    }
+}
+
+/* Free the boxes taken out of the list; the ones marked Answer are answered as not handled first */
+static
+VOID
+UserpHeFinishDead(
+    _Inout_ PLIST_ENTRY Dead)
+{
+    while (!IsListEmpty(Dead))
+    {
+        PHE_BOX Box = CONTAINING_RECORD(RemoveHeadList(Dead), HE_BOX, Entry);
+
+        if (Box->Answer && !UserpHeClientEnded(Box))
+            UserpHeReply(Box, ResponseNotHandled);
+        UserpHeFreeBox(Box);
+    }
+}
+
+/* One box: the box on the screen, the answer to the client, then the next waiting box gets a thread */
+static
+DWORD
+WINAPI
+UserpHeBoxThread(
+    _In_ PVOID Parameter)
+{
+    PHE_BOX Box = Parameter;
+    NTSTATUS Status;
+    HARDERROR_RESPONSE Response;
+    LIST_ENTRY Dead;
+    UNICODE_STRING TextU, CaptionU;
+
+    Status = NtUserSetInformationThread(NtCurrentThread(), UserThreadUseActiveDesktop, NULL, 0);
+    if (NT_SUCCESS(Status))
+    {
+        RtlInitUnicodeString(&TextU, Box->Text);
+        RtlInitUnicodeString(&CaptionU, Box->Caption);
+        Response = UserpMessageBox(&TextU, &CaptionU, Box->Type, Box->Timeout);
+        NtUserSetInformationThread(NtCurrentThread(), UserThreadRestoreDesktop, NULL, 0);
+    }
+    else
+    {
+        DPRINT1("Failed to set thread desktop!\n");
+        Response = ResponseNotHandled;
+    }
+
+    /* Nobody waits for the answer when the client process has ended */
+    if (!UserpHeClientEnded(Box))
+        UserpHeReply(Box, Response);
+
+    InitializeListHead(&Dead);
+    RtlAcquireSRWLockExclusive(&g_HeLock);
+    RemoveEntryList(&Box->Entry);
+    g_HeShown--;
+    UserpHeStartWaitingBoxes(&Dead);
+    RtlReleaseSRWLockExclusive(&g_HeLock);
+
+    UserpHeFreeBox(Box);
+    UserpHeFinishDead(&Dead);
+    return 0;
+}
+
+/*
+ * Queue the box of a hard error. TRUE: the box thread owns the message and
+ * answers it later. FALSE: nothing was queued (too many boxes, or no memory),
+ * the caller answers as it does when no box can be shown.
+ */
+static
+BOOLEAN
+UserpQueueMessageBox(
+    _In_ PHARDERROR_MSG Message,
+    _In_ PUNICODE_STRING TextStringU,
+    _In_ PUNICODE_STRING CaptionStringU,
+    _In_ UINT Type,
+    _In_ ULONG Timeout)
+{
+    PHE_BOX Box, Other;
+    PLIST_ENTRY Entry, Next;
+    ULONG Waiting = 0;
+    BOOLEAN Ok = FALSE;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    CLIENT_ID ClientId;
+    LIST_ENTRY Dead;
+
+    Box = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Box));
+    if (!Box)
+        return FALSE;
+    Box->Message = *Message;
+    Box->Type = Type;
+    Box->Timeout = Timeout;
+    Box->Text = HeapAlloc(GetProcessHeap(), 0, TextStringU->Length + sizeof(WCHAR));
+    Box->Caption = HeapAlloc(GetProcessHeap(), 0, CaptionStringU->Length + sizeof(WCHAR));
+    if (!Box->Text || !Box->Caption)
+        goto Fail;
+    RtlCopyMemory(Box->Text, TextStringU->Buffer, TextStringU->Length);
+    Box->Text[TextStringU->Length / sizeof(WCHAR)] = UNICODE_NULL;
+    RtlCopyMemory(Box->Caption, CaptionStringU->Buffer, CaptionStringU->Length);
+    Box->Caption[CaptionStringU->Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+    InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
+    ClientId.UniqueProcess = Message->h.ClientId.UniqueProcess;
+    ClientId.UniqueThread = NULL;
+    if (ClientId.UniqueProcess && !NT_SUCCESS(NtOpenProcess(&Box->Client, SYNCHRONIZE, &ObjectAttributes, &ClientId)))
+        Box->Client = NULL;
+
+    InitializeListHead(&Dead);
+    RtlAcquireSRWLockExclusive(&g_HeLock);
+
+    for (Entry = g_HeBoxes.Flink; Entry != &g_HeBoxes; Entry = Next)
+    {
+        Next = Entry->Flink;
+        Other = CONTAINING_RECORD(Entry, HE_BOX, Entry);
+        if (Other->Shown)
+            continue;
+        if (UserpHeClientEnded(Other))
+        {
+            /* Waiting for its turn and its client has ended: dropped, nobody waits for an answer */
+            RemoveEntryList(&Other->Entry);
+            InsertTailList(&Dead, &Other->Entry);
+        }
+        else
+        {
+            Waiting++;
+        }
+    }
+
+    if (g_HeShown < HE_MAX_SHOWN_BOXES || Waiting < HE_MAX_WAITING_BOXES)
+    {
+        InsertTailList(&g_HeBoxes, &Box->Entry);
+        UserpHeStartWaitingBoxes(&Dead);
+        Ok = TRUE;
+        /* The box was not given a thread and was dropped: it is answered here like any other box that cannot be shown */
+        for (Entry = Dead.Flink; Entry != &Dead; Entry = Entry->Flink)
+        {
+            if (CONTAINING_RECORD(Entry, HE_BOX, Entry) == Box)
+            {
+                RemoveEntryList(&Box->Entry);
+                Ok = FALSE;
+                break;
+            }
+        }
+    }
+    RtlReleaseSRWLockExclusive(&g_HeLock);
+
+    UserpHeFinishDead(&Dead);
+
+    if (Ok)
+        return TRUE;
+Fail:
+    UserpHeFreeBox(Box);
+    return FALSE;
+}
+
 static
 VOID
 UserpLogHardError(
@@ -1167,11 +1431,22 @@ UserServerHardError(
         }
     }
 
-    /* Display the message box */
-    Message->Response = UserpMessageBox(&TextU,
-                                        &CaptionU,
-                                        dwType,
-                                        Timeout);
+    /*
+     * Hand the message box to the popup thread, which answers the client
+     * when the box is answered. Without room for it, answer as when no box
+     * can be shown.
+     */
+    if (UserpQueueMessageBox(Message, &TextU, &CaptionU, dwType, Timeout))
+    {
+        /* csrsrv sends no reply for this value */
+        Message->Response = 0xFFFFFFFF;
+        if (CsrThread)
+            CsrDereferenceThread(CsrThread);
+    }
+    else
+    {
+        Message->Response = ResponseNotHandled;
+    }
 
 Quit:
     /* Free the strings if they have been reallocated */
