@@ -117,6 +117,20 @@ LineInputEdit(PCONSRV_CONSOLE Console,
     LineInputSetPos(Console, Pos + NumToInsert);
 }
 
+/* Esc on an empty line: one space is written at the cursor, which stays where it is */
+static VOID
+LineInputEmptyLineErase(PCONSRV_CONSOLE Console)
+{
+    if (GetType(Console->ActiveBuffer) != TEXTMODE_BUFFER) return;
+
+    if (GetConsoleInputBufferMode(Console) & ENABLE_ECHO_INPUT)
+    {
+        LineInputEcho(Console, (PTEXTMODE_SCREEN_BUFFER)Console->ActiveBuffer, L" ", 1);
+        Console->LinePos = 1;
+        LineInputSetPos(Console, 0);
+    }
+}
+
 static VOID
 LineInputRecallHistory(PCONSRV_CONSOLE Console,
                        PUNICODE_STRING ExeName,
@@ -171,9 +185,12 @@ LineInputKeyDown(PCONSRV_CONSOLE Console,
     {
         case VK_ESCAPE:
         {
-            /* Clear the entire line */
+            /* Clear the entire line. An empty line, with no history popup open, is cleared with one space written where the line starts */
             LineInputSetPos(Console, 0);
-            LineInputEdit(Console, Console->LineSize, 0, NULL);
+            if (Console->LineSize == 0 && IsListEmpty(&Console->PopupWindows))
+                LineInputEmptyLineErase(Console);
+            else
+                LineInputEdit(Console, Console->LineSize, 0, NULL);
 
             DestroyLastPopupWindow(Console);
             return;
