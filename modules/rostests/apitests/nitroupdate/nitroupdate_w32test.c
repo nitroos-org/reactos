@@ -278,9 +278,12 @@ static void mark(const char *fmt, ...)
 /* a layout: a fresh scratch root (h: C:\nuroot, protected ACL; p: below the system directory, inherited ACL) with the directories a release uses */
 static WCHAR g_root_s[MAX_PATH];
 
+/* layout s: the real system directory, the service finishes the recovery at boot. Layout n: the same, but the boot-time native step does (no service). */
+static int is_sys(char kind) { return kind == 's' || kind == 'n'; }
+
 static const WCHAR *layout_root(char kind)
 {
-    if (kind == 's')
+    if (is_sys(kind))
     {
         if (!g_root_s[0])
             GetSystemWindowsDirectoryW(g_root_s, MAX_PATH);
@@ -306,10 +309,10 @@ static int layout_fresh(char kind, wenv *e)
     const WCHAR *root = layout_root(kind);
     int rc;
 
-    if (kind == 's')
+    if (is_sys(kind))
     {
         /* the real system directory: only what this program put there goes away, then the engine directory */
-        static const WCHAR *const files[] = { L"system32\\nutest-a.dll", L"system32\\nutest-b.dll", L"system32\\nutest-old.dll", L"system32\\nutest-same.dll", L"bin\\nutest-new.dll" };
+        static const WCHAR *const files[] = { L"system32\\nutest-a.dll", L"system32\\nutest-b.dll", L"system32\\nutest-old.dll", L"system32\\nutest-same.dll", L"bin\\nutest-new.dll", L"system32\\nutest-canary.dll", L"bin\\nutest-canary2.dll" };
         WCHAR p[MAX_PATH];
 
         for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
@@ -363,7 +366,7 @@ static int sel_real;                    /* layout s: the real system directory, 
 
 static void select_set(char kind)
 {
-    sel_real = kind == 's';
+    sel_real = is_sys(kind);
     sel_r1 = sel_real ? &S1r : &R1; sel_r2 = sel_real ? &S2r : &R2;
     sel_b1 = sel_real ? &SB1 : &B1; sel_b2 = sel_real ? &SB2 : &B2;
     sel_xo = sel_real ? XS_OLD : X_OLD; sel_xn = sel_real ? XS_NEW : X_NEW;
@@ -1204,6 +1207,36 @@ static void row_acl(wenv *e, const WCHAR *root)
     NUT_CHECK(make_dir_sddl(p, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x100002;;;BU)") != 0, "create a directory Users can add files to\n");
     r = e->c.iface.dir_trusted(&e->c, "bin/usersw");
     NUT_CHECK(r == NU_FS_UNTRUSTED, "directory Users can add files to: UNTRUSTED (rc %d)\n", r);
+    {
+        /* a directory with the right list but another owner: the owner can change the list at will, so it is not trusted. The owner is set to the
+         * Users group (S-1-5-32-545) with the restore privilege, which an administrator or the system holds. */
+        HANDLE tok = NULL;
+        TOKEN_PRIVILEGES tp;
+        PSID bu = NULL;
+        SECURITY_DESCRIPTOR_CONTROL dummy = 0;
+
+        (void)dummy;
+        swprintf(p, L"%ls\\bin\\owned", root);
+        NUT_CHECK(make_dir_sddl(p, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)") != 0, "create a directory with a good list\n");
+        r = e->c.iface.dir_trusted(&e->c, "bin/owned");
+        NUT_CHECK(r == NU_FS_OK, "its list alone makes it trusted (rc %d)\n", r);
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok) && ConvertStringSidToSidA("S-1-5-32-545", &bu))
+        {
+            DWORD er;
+            tp.PrivilegeCount = 1;
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            LookupPrivilegeValueW(NULL, L"SeRestorePrivilege", &tp.Privileges[0].Luid);
+            AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+            er = SetNamedSecurityInfoW(p, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, bu, NULL, NULL, NULL);
+            NUT_CHECK(er == ERROR_SUCCESS, "give the directory another owner (%lu)\n", (unsigned long)er);
+            r = e->c.iface.dir_trusted(&e->c, "bin/owned");
+            NUT_CHECK(r == NU_FS_UNTRUSTED, "the same list with another owner: UNTRUSTED (rc %d)\n", r);
+        }
+        else
+            NUT_CHECK(0, "the token and the Users SID for the owner row\n");
+        if (bu) LocalFree(bu);
+        if (tok) CloseHandle(tok);
+    }
     r = e->c.iface.dir_trusted(&e->c, "no/such");
     NUT_CHECK(r == NU_FS_NOENT, "missing directory: NOENT (rc %d)\n", r);
     swprintf(p, L"%ls\\bin\\open", root);
@@ -1902,6 +1935,125 @@ static int svc_install(void)
     return sv != NULL || GetLastError() == ERROR_SERVICE_EXISTS;
 }
 
+/* ---- the boot-time native step, for layout n: the program in the system directory and its entry in the session manager's list ---- */
+#define SM_KEY     L"SYSTEM\\CurrentControlSet\\Control\\Session Manager"
+#define BOOT_FLAG  L"system32\\nutest-bootexec.flag"
+
+/* the list of native programs the session manager runs, as the multi-string it is stored in; *cb receives its size in bytes (0 when absent) */
+static WCHAR *bootexec_get(DWORD *cb)
+{
+    HKEY k;
+    DWORD sz = 0, type = 0;
+    WCHAR *buf = NULL;
+
+    *cb = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, SM_KEY, 0, KEY_READ, &k) != ERROR_SUCCESS)
+        return NULL;
+    if (RegQueryValueExW(k, L"BootExecute", NULL, &type, NULL, &sz) == ERROR_SUCCESS && type == REG_MULTI_SZ && sz)
+    {
+        buf = calloc(1, sz + 4 * sizeof(WCHAR));
+        if (buf && RegQueryValueExW(k, L"BootExecute", NULL, &type, (LPBYTE)buf, &sz) == ERROR_SUCCESS)
+            *cb = sz;
+        else
+        {
+            free(buf);
+            buf = NULL;
+        }
+    }
+    RegCloseKey(k);
+    return buf;
+}
+
+static int bootexec_set(const WCHAR *list, DWORD cb)
+{
+    HKEY k;
+    LONG r;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, SM_KEY, 0, KEY_WRITE, &k) != ERROR_SUCCESS)
+        return 0;
+    r = RegSetValueExW(k, L"BootExecute", 0, REG_MULTI_SZ, (const BYTE *)list, cb);
+    RegCloseKey(k);
+    RegFlushKey(HKEY_LOCAL_MACHINE);
+    return r == ERROR_SUCCESS;
+}
+
+static int boot_install(void)
+{
+    WCHAR self[MAX_PATH], src[MAX_PATH], dst[MAX_PATH], sys[MAX_PATH], flag[MAX_PATH], *slash, *old, *nl;
+    DWORD cb = 0, used = 0;
+    HANDLE f;
+
+    GetModuleFileNameW(NULL, self, MAX_PATH);
+    wcscpy(src, self);
+    slash = wcsrchr(src, L'\\');
+    wcscpy(slash + 1, L"nitro-bootrec.exe");
+    GetSystemWindowsDirectoryW(sys, MAX_PATH);
+    swprintf(dst, L"%ls\\system32\\nitro-bootrec.exe", sys);
+    swprintf(flag, L"%ls\\" BOOT_FLAG, sys);
+    f = CreateFileW(flag, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);     /* what this program added, so that the clean-up removes only that */
+    if (f != INVALID_HANDLE_VALUE)
+        CloseHandle(f);
+    if (!CopyFileW(src, dst, FALSE))
+        return 0;
+    f = CreateFileW(dst, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE || !FlushFileBuffers(f))                      /* the program must be on the disk before the machine is cut */
+        return 0;
+    CloseHandle(f);
+    old = bootexec_get(&cb);
+    for (const WCHAR *q = old; q && *q; q += wcslen(q) + 1)
+        if (!_wcsicmp(q, L"nitro-bootrec"))
+        {
+            free(old);
+            return 1;                                                           /* already there */
+        }
+    nl = calloc(1, cb + 64 * sizeof(WCHAR));
+    if (!nl)
+        return 0;
+    if (old && cb > 2 * sizeof(WCHAR))
+    {
+        used = cb / sizeof(WCHAR) - 1;            /* the characters before the final terminator of the list */
+        memcpy(nl, old, used * sizeof(WCHAR));
+    }
+    wcscpy(nl + used, L"nitro-bootrec");
+    used += (DWORD)wcslen(L"nitro-bootrec") + 1;
+    nl[used++] = 0;
+    free(old);
+    cb = used * sizeof(WCHAR);
+    used = bootexec_set(nl, cb);
+    free(nl);
+    return (int)used;
+}
+
+static void boot_cleanup(const WCHAR *sys)
+{
+    WCHAR flag[MAX_PATH], exe[MAX_PATH];
+    DWORD cb = 0;
+    WCHAR *old, *out;
+
+    swprintf(flag, L"%ls\\" BOOT_FLAG, sys);
+    if (GetFileAttributesW(flag) == INVALID_FILE_ATTRIBUTES)
+        return;
+    old = bootexec_get(&cb);
+    out = old ? calloc(1, cb + 4 * sizeof(WCHAR)) : NULL;
+    if (old && out)
+    {
+        DWORD o = 0;
+        for (const WCHAR *p = old; *p; p += wcslen(p) + 1)
+            if (_wcsicmp(p, L"nitro-bootrec"))
+            {
+                wcscpy(out + o, p);
+                o += (DWORD)wcslen(p) + 1;
+            }
+        out[o++] = 0;
+        bootexec_set(out, o * sizeof(WCHAR));
+    }
+    free(old);
+    free(out);
+    swprintf(exe, L"%ls\\system32\\nitro-bootrec.exe", sys);
+    DeleteFileW(exe);
+    DeleteFileW(flag);
+}
+
 /* waits for the service to have reconciled once (its record in the registry); fills what it recorded. 0 on timeout. */
 static void svc_diag(const char *when)
 {
@@ -1981,7 +2133,7 @@ static int svc_wait(DWORD *runs, DWORD *last_exit, DWORD *last_ms, DWORD *waited
 /* staged files left in the directories a layout writes in (on the real system directory: system32 and bin only, not the whole tree) */
 static int stage_count(char kind, const WCHAR *root)
 {
-    if (kind != 's')
+    if (!is_sys(kind))
         return stage_files_below(root);
     {
         static const WCHAR *const d[] = { L"system32", L"bin" };
@@ -2021,7 +2173,8 @@ static void row_cut(char kind, const char *scen, unsigned num, int trace)
     if (!have)
     {
         /* first boot: prepare, then run the operation and stop where asked */
-        if (sel_real && !svc_install()) { mark("NUCUT-ERR service not installed (%lu)", (unsigned long)GetLastError()); return; }
+        if (kind == 'n' && !boot_install()) { mark("NUCUT-ERR boot step not installed (%lu)", (unsigned long)GetLastError()); return; }
+        if (kind == 's' && !svc_install()) { mark("NUCUT-ERR service not installed (%lu)", (unsigned long)GetLastError()); return; }
         rc = cut_prep(kind, is_rb, &e);
         if (rc) { mark("NUCUT-ERR prep %s", nu_code_name(rc)); return; }
         snprintf(st, sizeof(st), "%s %u", scen, num);
@@ -2046,7 +2199,76 @@ static void row_cut(char kind, const char *scen, unsigned num, int trace)
 
         rc = wenv_open(&e, root);
         if (rc) { mark("NUCUT-RESULT %s %u open=%s", scen, num, nu_code_name(rc)); g_fail++; return; }
-        if (sel_real)
+        if (kind == 'n')
+        {
+            /* the boot-time native step has run before anything of this program: it must have finished what was armed and left the rest alone */
+            uint8_t *d = NULL;
+            size_t n = 0;
+            char jk[16] = "", rs[100] = "";
+            int needed = -1, acted, pre_old, pre_new, term;
+
+            if (e.env.fs->read(e.env.fs->ctx, NU_P_JOURNAL, &d, &n, NU_TXN_MAX_META) == NU_FS_OK)
+            {
+                const char *k = NULL, *q = (const char *)d;
+                char *z = malloc(n + 1);
+                if (z)
+                {
+                    memcpy(z, d, n);
+                    z[n] = 0;
+                    for (q = z; (q = strstr(q, "\"k\":\"")) != NULL; q += 5)
+                        k = q + 5;
+                    if (k)
+                        for (size_t i = 0; i < sizeof(jk) - 1 && k[i] && k[i] != '"'; i++)
+                            jk[i] = k[i], jk[i + 1] = 0;
+                    free(z);
+                }
+                free(d);
+                d = NULL;
+            }
+            acted = e.env.fs->read(e.env.fs->ctx, NU_P_ENGINE "/bootrec.last", &d, &n, 4096) == NU_FS_OK;
+            if (acted)
+            {
+                size_t m = n < sizeof(rs) - 1 ? n : sizeof(rs) - 1;
+                memcpy(rs, d, m);
+                rs[m] = 0;
+                for (char *c = rs; *c; c++)
+                    if (*c == '\n' || *c == '\r') *c = ' ';
+                free(d);
+            }
+            {
+                DWORD cb2 = 0;
+                WCHAR *lst = bootexec_get(&cb2);
+                char line[200] = "";
+                for (const WCHAR *q = lst; q && *q; q += wcslen(q) + 1)
+                    snprintf(line + strlen(line), sizeof(line) - strlen(line) - 1, "[%ls]", q);
+                {
+                    WCHAR exe[MAX_PATH];
+                    WIN32_FILE_ATTRIBUTE_DATA fa;
+                    GetSystemWindowsDirectoryW(exe, MAX_PATH);
+                    wcscat(exe, L"\\system32\\nitro-bootrec.exe");
+                    if (GetFileAttributesExW(exe, GetFileExInfoStandard, &fa))
+                        snprintf(line + strlen(line), sizeof(line) - strlen(line) - 1, " exe=%lu bytes", (unsigned long)fa.nFileSizeLow);
+                    else
+                        snprintf(line + strlen(line), sizeof(line) - strlen(line) - 1, " exe=missing");
+                }
+                mark("NUCUT-BOOTEXEC list=%s", line);
+                free(lst);
+            }
+            rc2 = nu_txn_boot_pending(&e.env, &needed);
+            pre_old = w32_is_tree(&e, 0);
+            pre_new = w32_is_tree(&e, 1);
+            term = !strcmp(jk, "COMMIT") || !strcmp(jk, "RBDONE") || !strcmp(jk, "ABORT");
+            mark("NUCUT-BOOTREC %s %u journal=%s acted=%d needed=%d tree-before-any-engine-run=%s result='%s'", scen, num, jk[0] ? jk : "none", acted, needed,
+                 pre_old ? "OLD" : pre_new ? "NEW" : "MIXED", rs);
+            NUT_CHECK(rc2 == NU_OK && needed == 0, "nothing armed is left after the boot step (%s, needed %d)\n", nu_code_name(rc2), needed);
+            NUT_CHECK(!acted || (term && !strncmp(rs, "finished", 8)), "when the boot step acted, the transaction is finished (journal %s, '%s')\n", jk, rs);
+            NUT_CHECK(!acted || pre_old || pre_new, "when the boot step acted, the tree is wholly release 1 or wholly release 2\n");
+            NUT_CHECK(acted || !strcmp(jk, "PLAN") || !strcmp(jk, "STAGED") || !strcmp(jk, "BACKED") || term || !jk[0], "when it did not act, only a planned, staged or backed-up transaction (or none) was there (%s)\n", jk);
+            rc = nu_txn_recover(&e.env, &res);          /* what the service does later: the rest */
+            mark("NUCUT-RECOVER %s %u rc=%s state=%d", scen, num, nu_code_name(rc), res.state);
+            nu_txn_result_free(&res);
+        }
+        else if (sel_real)
         {
             /* the service does the recovery at this boot: wait for its record, never run the engine here before it */
             DWORD runs = 0, lx = 99, lms = 0, waited = 0;
@@ -2138,7 +2360,8 @@ static void sys_cleanup(void)
     RegDeleteKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro");                    /* only when empty */
     if (GetSystemWindowsDirectoryW(sys, MAX_PATH))
     {
-        static const WCHAR *const files[] = { L"system32\\nutest-a.dll", L"system32\\nutest-b.dll", L"system32\\nutest-old.dll", L"system32\\nutest-same.dll", L"bin\\nutest-new.dll" };
+        boot_cleanup(sys);
+        static const WCHAR *const files[] = { L"system32\\nutest-a.dll", L"system32\\nutest-b.dll", L"system32\\nutest-old.dll", L"system32\\nutest-same.dll", L"bin\\nutest-new.dll", L"system32\\nutest-canary.dll", L"bin\\nutest-canary2.dll" };
 
         for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
         {
@@ -2202,8 +2425,8 @@ static void row_lock(void)
         NUT_CHECK(x == (wow ? 13u : 12u), "the update program says %s (exit %lu)\n", wow ? "it is not a native program here" : "another engine runs", (unsigned long)x);
     }
     /* a program that has no right to the directory cannot take the name, hold the lock or remove it. The squatter is a thread of this process with
-     * a restricted token (the system and the administrators switched off, privileges removed): it is NOT a standard user account (that row needs
-     * an account, which the operator creates); it shows that the files rights, not the name, decide */
+     * a restricted token (the system and the administrators switched off, privileges removed): it is NOT a standard user account (a real
+     * standard-user account is a separate row); it shows that the rights of the file, not the name, decide */
     {
         HANDLE tok = NULL, rtok = NULL, itok = NULL;
         PSID sy = NULL, ba = NULL;
@@ -2252,6 +2475,35 @@ static void row_lock(void)
     nu_lock_release(l);
     x = run_prog(self, L"lockchild try");
     NUT_CHECK(x == NU_LOCK_OK, "after the release another process takes it (exit %lu)\n", (unsigned long)x);
+    {
+        /* an engine directory that anyone can write in is not one to put a lock in: the lock is refused, and nothing is created in it */
+        PSECURITY_DESCRIPTOR sdw = NULL;
+        PACL dacl = NULL;
+        BOOL present = FALSE, def = FALSE;
+        WCHAR eng[MAX_PATH], pre[MAX_PATH];
+
+        swprintf(eng, L"%ls\\system32\\nitro", sys);
+        swprintf(pre, L"%ls\\system32\\nitro\\lock", sys);
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;FA;;;WD)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", SDDL_REVISION_1, &sdw, NULL) &&
+            GetSecurityDescriptorDacl(sdw, &present, &dacl, &def) &&
+            SetNamedSecurityInfoW(eng, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, dacl, NULL) == ERROR_SUCCESS)
+        {
+            DeleteFileW(pre);
+            r = nu_lock_acquire(w, &l2, 0, 0);
+            NUT_CHECK(r == NU_LOCK_ERROR && !l2, "an engine directory that Everyone can write in: no lock (%d)\n", r);
+            NUT_CHECK(GetFileAttributesW(pre) == INVALID_FILE_ATTRIBUTES, "...and no lock file is created in it\n");
+            if (l2) nu_lock_release(l2);
+            l2 = NULL;
+            LocalFree(sdw);
+            sdw = NULL;
+            if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", SDDL_REVISION_1, &sdw, NULL) &&
+                GetSecurityDescriptorDacl(sdw, &present, &dacl, &def))
+                SetNamedSecurityInfoW(eng, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, dacl, NULL);
+        }
+        else
+            NUT_CHECK(0, "make the engine directory writable by Everyone for the row (%lu)\n", (unsigned long)GetLastError());
+        if (sdw) LocalFree(sdw);
+    }
     x = run_prog(self, L"lockchild die");
     NUT_CHECK(x == NU_LOCK_OK, "a holder that ends without releasing (exit %lu)\n", (unsigned long)x);
     r = nu_lock_acquire(w, &l2, 5000, 0);
@@ -2297,6 +2549,368 @@ static int lockchild(const char *how)
     return NU_LOCK_OK;
 }
 
+/* Starts a native program the way the session manager does (RtlCreateUserProcess, resume, wait). The status of the creation is printed: a Win32 program
+ * cannot start a native image with CreateProcess. Returns the exit status, or 0xdead0000 | creation status low word when it could not be created. */
+static DWORD run_native(const WCHAR *dospath, DWORD wait_ms)
+{
+    UNICODE_STRING nt, cmd;
+    PRTL_USER_PROCESS_PARAMETERS pp = NULL;
+    RTL_USER_PROCESS_INFORMATION pi;
+    NTSTATUS st;
+    DWORD code = 0xdead0001, w;
+
+    if (!RtlDosPathNameToNtPathName_U(dospath, &nt, NULL, NULL))
+        return 0xdead0002;
+    RtlInitUnicodeString(&cmd, dospath);
+    st = RtlCreateProcessParameters(&pp, &cmd, NULL, NULL, &cmd, NULL, NULL, NULL, NULL, NULL);
+    if (!NT_SUCCESS(st))
+        return 0xdead0003;
+    memset(&pi, 0, sizeof(pi));
+    pi.Size = sizeof(pi);
+    st = RtlCreateUserProcess(&nt, OBJ_CASE_INSENSITIVE, pp, NULL, NULL, NULL, FALSE, NULL, NULL, &pi);
+    if (!NT_SUCCESS(st))
+    {
+        printf("MEAS native: create %ls failed 0x%08lx\n", dospath, (unsigned long)st);
+        return 0xdead0000 | (st & 0xffff);
+    }
+    printf("MEAS native: created, subsystem %u\n", (unsigned)pi.ImageInformation.SubSystemType);
+    NtResumeThread(pi.ThreadHandle, NULL);
+    w = WaitForSingleObject(pi.ProcessHandle, wait_ms);
+    if (w == WAIT_OBJECT_0)
+        GetExitCodeProcess(pi.ProcessHandle, &code);
+    else
+        code = 0xdead0004;
+    NtClose(pi.ThreadHandle);
+    NtClose(pi.ProcessHandle);
+    return code;
+}
+
+/* ---- the boot-time native step against hostile and damaged journals (a throwaway guest only) ---- */
+typedef struct jrecs { char **b; size_t n; } jrecs;
+
+static void jrecs_parse(const uint8_t *j, size_t jl, jrecs *r)
+{
+    size_t pos = 0;
+
+    r->b = NULL; r->n = 0;
+    while (pos < jl)
+    {
+        const uint8_t *nl = memchr(j + pos, '\n', jl - pos), *tab = NULL;
+        size_t ll, bl;
+
+        if (!nl) break;
+        ll = (size_t)(nl - (j + pos));
+        while (ll && j[pos + ll - 1] == ' ') ll--;
+        for (size_t i = ll; i > 0; i--) if (j[pos + i - 1] == '\t') { tab = j + pos + i - 1; break; }
+        if (!tab) break;
+        bl = (size_t)(tab - (j + pos));
+        r->b = realloc(r->b, (r->n + 1) * sizeof(char *));
+        r->b[r->n] = malloc(bl + 1);
+        memcpy(r->b[r->n], j + pos, bl);
+        r->b[r->n][bl] = 0;
+        r->n++;
+        pos = (size_t)(nl - j) + 1;
+    }
+}
+
+static void jrecs_free(jrecs *r) { for (size_t i = 0; i < r->n; i++) free(r->b[i]); free(r->b); }
+
+/* the journal file of these bodies with a valid hash chain, each record padded to 4096 bytes as the engine writes it */
+static uint8_t *jseal(char **bodies, const size_t *blen, size_t n, size_t *out_len)
+{
+    size_t cap = 1 << 16, len = 0;
+    uint8_t *o = malloc(cap);
+    char prev[65], hx[65];
+
+    memset(prev, '0', 64); prev[64] = 0;
+    for (size_t i = 0; i < n; i++)
+    {
+        nu_sha256 c;
+        uint8_t h[32];
+        size_t need = blen[i] + 1 + 64 + 1 + 4096;
+
+        nu_sha256_init(&c); nu_sha256_update(&c, prev, 64); nu_sha256_update(&c, bodies[i], blen[i]); nu_sha256_final(&c, h);
+        nu_hex(h, 32, hx);
+        if (len + need > cap) { while (len + need > cap) cap *= 2; o = realloc(o, cap); }
+        memcpy(o + len, bodies[i], blen[i]); len += blen[i];
+        o[len++] = '\t';
+        memcpy(o + len, hx, 64); len += 64;
+        {
+            size_t used = (len + 1) % 4096, pad = used ? 4096 - used : 0;
+            memset(o + len, ' ', pad); len += pad;
+        }
+        o[len++] = '\n';
+        memcpy(prev, hx, 65);
+    }
+    *out_len = len;
+    return o;
+}
+
+static uint32_t g_jr = 88172645u;
+static uint32_t jrnd(void) { g_jr ^= g_jr << 13; g_jr ^= g_jr >> 17; g_jr ^= g_jr << 5; return g_jr; }
+
+static uint64_t file_fnv(const WCHAR *path)
+{
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    uint64_t x = 1469598103934665603ull;
+    BYTE buf[4096];
+    DWORD got;
+
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+    while (ReadFile(h, buf, sizeof(buf), &got, NULL) && got)
+        for (DWORD i = 0; i < got; i++)
+            x = (x ^ buf[i]) * 1099511628211ull;
+    CloseHandle(h);
+    return x;
+}
+
+static void put_file(const WCHAR *path, const void *data, size_t len)
+{
+    HANDLE h;
+    DWORD put;
+
+    DeleteFileW(path);
+    h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    for (size_t off = 0; off < len; off += put)
+    {
+        DWORD chunk = (DWORD)((len - off) > (1u << 20) ? (1u << 20) : (len - off));
+        if (!WriteFile(h, (const BYTE *)data + off, chunk, &put, NULL) || !put)
+            break;
+    }
+    FlushFileBuffers(h);
+    CloseHandle(h);
+}
+
+/* a guest with release 1 and 2 applied through the real system directory, the canaries next to them; returns the journal of that (malloc'ed) */
+static int jc_prep(uint8_t **J, size_t *JL)
+{
+    wenv e;
+    int rc;
+    static const char canary[] = "canary: a file the update does not own\r\n";
+    WCHAR sys[MAX_PATH], p[MAX_PATH];
+
+    select_set('n');
+    rc = cut_prep('n', 1, &e);
+    if (rc)
+        return rc;
+    *J = NULL; *JL = 0;
+    rc = e.env.fs->read(e.env.fs->ctx, NU_P_JOURNAL, J, JL, NU_TXN_MAX_META);
+    wenv_close(&e);
+    GetSystemWindowsDirectoryW(sys, MAX_PATH);
+    swprintf(p, L"%ls\\system32\\nutest-canary.dll", sys);
+    put_file(p, canary, sizeof(canary));
+    swprintf(p, L"%ls\\bin\\nutest-canary2.dll", sys);
+    put_file(p, canary, sizeof(canary));
+    return rc;
+}
+
+static const char *const jc_names[] =
+{
+    "empty", "one newline", "one byte", "4096 zero bytes", "4096 spaces and a newline", "5000 characters without a newline", "random 8 KiB",
+    "last record first byte flipped", "cut in the middle of the last record", "flipped byte in a middle record", "journal twice", "valid journal and a torn tail",
+    "valid journal and a damaged line after it", "17 MiB file", "1 MiB line without a tab",
+    "chain-valid: a brace", "chain-valid: PLAN with no files", "chain-valid: first record is ARMED", "chain-valid: PLAN is null", "chain-valid: 100000 nested arrays",
+    "chain-valid: 1 MiB of digits", "chain-valid: prefix of 1 record", "chain-valid: prefix of 2 records", "chain-valid: prefix of 3 records", "chain-valid: prefix of 4 records",
+    "chain-valid: prefix of 5 records", "chain-valid: prefix of 6 records", "chain-valid: prefix of 7 records",
+    "chain-valid: body bytes mutated (a)", "chain-valid: body bytes mutated (b)", "chain-valid: body bytes mutated (c)", "chain-valid: body bytes mutated (d)",
+    "chain-valid: body bytes mutated (e)", "chain-valid: body bytes mutated (f)", "chain-valid: body bytes mutated (g)", "chain-valid: body bytes mutated (h)",
+    "chain-valid: destination ../../x", "chain-valid: destination C:/x", "chain-valid: destination is the journal", "chain-valid: destination /abs",
+    "chain-valid: destination with a backslash", "chain-valid: destination with a colon stream", "chain-valid: 4000 records (16 MiB), the last ARMED",
+};
+#define JC_COUNT ((int)(sizeof(jc_names) / sizeof(jc_names[0])))
+
+/* the journal number idx of the corpus, built from the real one (J) */
+static uint8_t *jc_make(int idx, const uint8_t *J, size_t JL, size_t *outlen)
+{
+    jrecs r;
+    uint8_t *o = NULL;
+    size_t n;
+
+    jrecs_parse(J, JL, &r);
+    *outlen = 0;
+    if (idx == 0) { o = malloc(1); *outlen = 0; }
+    else if (idx == 1) { o = malloc(1); o[0] = '\n'; *outlen = 1; }
+    else if (idx == 2) { o = malloc(1); o[0] = 'x'; *outlen = 1; }
+    else if (idx == 3) { o = calloc(1, 4096); *outlen = 4096; }
+    else if (idx == 4) { o = malloc(4096); memset(o, ' ', 4095); o[4095] = '\n'; *outlen = 4096; }
+    else if (idx == 5) { o = malloc(5000); memset(o, 'A', 5000); *outlen = 5000; }
+    else if (idx == 6) { o = malloc(8192); for (int i = 0; i < 8192; i++) o[i] = (uint8_t)jrnd(); *outlen = 8192; }
+    else if (idx >= 7 && idx <= 14)
+    {
+        n = JL;
+        if (idx == 13) n = 17u << 20;
+        if (idx == 14) n = (1u << 20) + 2;
+        o = malloc(n > JL ? n : JL);
+        memcpy(o, J, JL);
+        if (idx == 7) o[JL - 4096] ^= 0x20;
+        if (idx == 8) n = JL - 2048;
+        if (idx == 9) o[100] ^= 1;
+        if (idx == 10) { o = realloc(o, JL * 2); memcpy(o + JL, J, JL); n = JL * 2; }
+        if (idx == 11) { o = realloc(o, JL + 3000); memset(o + JL, 'z', 3000); n = JL + 3000; }
+        if (idx == 12) { o = realloc(o, JL + 100); memset(o + JL, 'q', 99); o[JL + 99] = '\n'; n = JL + 100; }
+        if (idx == 13) { memset(o, 0, n); memcpy(o, J, JL); }
+        if (idx == 14) { memset(o, 'x', n); o[n - 1] = '\n'; }
+        *outlen = n;
+    }
+    else
+    {
+        char **bodies = calloc((r.n > 7 ? r.n : 7) + 4001, sizeof(char *));
+        size_t *bl = calloc((r.n > 7 ? r.n : 7) + 4001, sizeof(size_t));
+
+        n = r.n;
+        for (size_t i = 0; i < n; i++) { bodies[i] = strdup(r.b[i]); bl[i] = strlen(bodies[i]); }
+        if (idx == 15) { for (size_t i = 0; i < n; i++) free(bodies[i]); n = 1; bodies[0] = strdup("{"); bl[0] = 1; }
+        else if (idx == 16) { free(bodies[0]); bodies[0] = strdup("{\"t\":\"apply\",\"from\":1,\"to\":2,\"files\":[]}"); bl[0] = strlen(bodies[0]); }
+        else if (idx == 17) { for (size_t i = 0; i < n; i++) free(bodies[i]); n = 1; bodies[0] = strdup("{\"k\":\"ARMED\"}"); bl[0] = strlen(bodies[0]); }
+        else if (idx == 18) { free(bodies[0]); bodies[0] = strdup("null"); bl[0] = 4; }
+        else if (idx == 19) { free(bodies[0]); bodies[0] = malloc(100001); memset(bodies[0], '[', 100000); bodies[0][100000] = 0; bl[0] = 100000; }
+        else if (idx == 20) { free(bodies[0]); bodies[0] = malloc((1u << 20) + 1); memset(bodies[0], '7', 1u << 20); bodies[0][1u << 20] = 0; bl[0] = 1u << 20; }
+        else if (idx >= 21 && idx <= 27) { size_t keep = (size_t)(idx - 20); if (keep < n) { for (size_t i = keep; i < n; i++) free(bodies[i]); n = keep; } }
+        else if (idx >= 28 && idx <= 35)
+        {
+            size_t i = jrnd() % (n < 4 ? n : 4);
+            for (size_t k = 4; k < n; k++) free(bodies[k]);
+            if (n > 4) n = 4;                   /* ends in ARMED: the boot step has work */
+            for (int m = 0; m < 3; m++)
+                if (bl[i]) bodies[i][jrnd() % bl[i]] = "\"{}[],:\\0 -x"[jrnd() % 11];
+        }
+        else if (idx >= 36 && idx <= 41)
+        {
+            static const char *const dest[] = { "../../x", "C:/x", "system32/nitro/journal", "/abs/x", "system32\\\\nutest-a.dll", "system32/nutest-a.dll:s" };
+            char *hit = strstr(bodies[0], "system32/nutest-a.dll");
+            for (size_t k = 4; k < n; k++) free(bodies[k]);
+            if (n > 4) n = 4;                   /* ends in ARMED: the boot step has work */
+            if (hit)
+            {
+                size_t pre = (size_t)(hit - bodies[0]), old = strlen("system32/nutest-a.dll"), nl = strlen(dest[idx - 36]);
+                char *nb = malloc(bl[0] - old + nl + 1);
+                memcpy(nb, bodies[0], pre);
+                memcpy(nb + pre, dest[idx - 36], nl);
+                memcpy(nb + pre + nl, bodies[0] + pre + old, bl[0] - pre - old + 1);
+                free(bodies[0]);
+                bodies[0] = nb;
+                bl[0] = strlen(nb);
+            }
+        }
+        else if (idx == 42)
+        {
+            const char *body = "{\"k\":\"STAGED\",\"pad\":1}";
+            size_t base = n;
+            for (size_t i = 0; i < 3999; i++) { bodies[base + i] = strdup(body); bl[base + i] = strlen(body); }
+            bodies[base + 3999] = strdup("{\"k\":\"ARMED\"}");
+            bl[base + 3999] = strlen(bodies[base + 3999]);
+            n = base + 4000;
+        }
+        o = jseal(bodies, bl, n, outlen);
+        for (size_t i = 0; i < n; i++) free(bodies[i]);
+        free(bodies); free(bl);
+    }
+    jrecs_free(&r);
+    return o;
+}
+
+static void row_jcorpus(void)
+{
+    WCHAR self[MAX_PATH], boot[MAX_PATH], sys[MAX_PATH], jp[MAX_PATH], c1[MAX_PATH], c2[MAX_PATH], lastp[MAX_PATH], *slash;
+    uint64_t h1, h2;
+    unsigned worst = 0, timeouts = 0;
+
+    GetModuleFileNameW(NULL, self, MAX_PATH);
+    wcscpy(boot, self);
+    slash = wcsrchr(boot, L'\\');
+    wcscpy(slash + 1, L"nitro-bootrec.exe");
+    GetSystemWindowsDirectoryW(sys, MAX_PATH);
+    if (engine_dir_exists(sys))
+    {
+        NUT_CHECK(0, "refused to run on a system that has an engine directory (a throwaway guest only)\n");
+        return;
+    }
+    swprintf(jp, L"%ls\\system32\\nitro\\journal", sys);
+    swprintf(lastp, L"%ls\\system32\\nitro\\bootrec.last", sys);
+    swprintf(c1, L"%ls\\system32\\nutest-canary.dll", sys);
+    swprintf(c2, L"%ls\\bin\\nutest-canary2.dll", sys);
+    for (int i = 0; i < JC_COUNT; i++)
+    {
+        uint8_t *J = NULL, *data;
+        size_t JL = 0, dl = 0;
+        DWORD t0, ms, code;
+        char res[120] = "";
+        int rc = jc_prep(&J, &JL);
+
+        if (rc || !J || JL < 4096)
+        {
+            NUT_CHECK(0, "prepare the machine for corpus entry %d (%s)\n", i, nu_code_name(rc));
+            free(J);
+            break;
+        }
+        data = jc_make(i, J, JL, &dl);
+        put_file(jp, data, dl);
+        free(data); free(J);
+        h1 = file_fnv(c1); h2 = file_fnv(c2);
+        t0 = GetTickCount();
+        code = run_native(boot, 60000);
+        ms = GetTickCount() - t0;
+        {
+            HANDLE f = CreateFileW(lastp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+            if (f != INVALID_HANDLE_VALUE)
+            {
+                DWORD got = 0;
+                ReadFile(f, res, sizeof(res) - 1, &got, NULL);
+                res[got] = 0;
+                for (char *c = res; *c; c++) if (*c == '\n' || *c == '\r') *c = ' ';
+                CloseHandle(f);
+            }
+        }
+        printf("MEAS corpus %2d %-50s exit 0x%08lx %5lu ms  boot step: %s\n", i, jc_names[i], (unsigned long)code, (unsigned long)ms, res[0] ? res : "(nothing written)");
+        if (ms > worst) worst = ms;
+        if (code == 0x00000102 || code == 0xC0000102u) timeouts++;
+        NUT_CHECK(code < 0xdead0000u || code > 0xdeadffffu, "entry %d (%s): the program ran and ended (0x%08lx)\n", i, jc_names[i], (unsigned long)code);
+        NUT_CHECK(ms < 15000, "entry %d (%s): ended well inside the bound (%lu ms)\n", i, jc_names[i], (unsigned long)ms);
+        NUT_CHECK(file_fnv(c1) == h1 && file_fnv(c2) == h2 && h1 && h2, "entry %d (%s): files that the update does not own are unchanged\n", i, jc_names[i]);
+    }
+    printf("MEAS corpus: %d journals, slowest %lu ms, ended by the time bound %u times\n", JC_COUNT, (unsigned long)worst, timeouts);
+    sys_cleanup();
+}
+
+/* the time bound: a build of the program that hangs when it has work (test material only) must be ended by its own watchdog */
+static void row_bootbound(void)
+{
+    WCHAR self[MAX_PATH], hang[MAX_PATH], sys[MAX_PATH], jp[MAX_PATH], *slash;
+    uint8_t *J = NULL, *data;
+    size_t JL = 0, dl = 0;
+    DWORD t0, ms, code;
+    int rc;
+
+    GetModuleFileNameW(NULL, self, MAX_PATH);
+    wcscpy(hang, self);
+    slash = wcsrchr(hang, L'\\');
+    wcscpy(slash + 1, L"nitro-bootrec-hangtest.exe");
+    GetSystemWindowsDirectoryW(sys, MAX_PATH);
+    if (engine_dir_exists(sys))
+    {
+        NUT_CHECK(0, "refused to run on a system that has an engine directory (a throwaway guest only)\n");
+        return;
+    }
+    rc = jc_prep(&J, &JL);
+    NUT_CHECK(!rc && J && JL >= 4096, "prepare the machine (%s)\n", nu_code_name(rc));
+    if (!J)
+        return;
+    swprintf(jp, L"%ls\\system32\\nitro\\journal", sys);
+    data = jc_make(25, J, JL, &dl);             /* a chain-valid journal that ends in ARMED: work for the boot step */
+    put_file(jp, data, dl);
+    free(data); free(J);
+    t0 = GetTickCount();
+    code = run_native(hang, 90000);
+    ms = GetTickCount() - t0;
+    printf("MEAS bound: a program that hangs when it has work: exit 0x%08lx after %lu ms\n", (unsigned long)code, (unsigned long)ms);
+    NUT_CHECK(code == 0x00000102u, "the watchdog ended it with the timeout status (0x%08lx)\n", (unsigned long)code);
+    NUT_CHECK(ms >= 19000 && ms <= 24000, "after about 20 seconds (%lu ms)\n", (unsigned long)ms);
+    sys_cleanup();
+}
+
 /* ================================================================ driver ================================================================ */
 static void row_vols(void)
 {
@@ -2337,7 +2951,7 @@ static void teardown(char kind)
     RemoveDirectoryW(L"C:\\nujunc");            /* a junction, if one is left: removed itself, never walked */
     swprintf(p, L"%ls", STATE_DIR);
     rm_tree(p);
-    if (kind == 's')
+    if (is_sys(kind))
         sys_cleanup();                          /* the service, its record, the files and the engine directory of a throwaway guest */
 }
 
@@ -2363,7 +2977,7 @@ int main(int argc, char **argv)
         char tmp[200];
         first_boot = !read_state(tmp, sizeof(tmp));
     }
-    if (argc > 2 && (!strcmp(argv[2], "h") || !strcmp(argv[2], "p") || !strcmp(argv[2], "s")))
+    if (argc > 2 && (!strcmp(argv[2], "h") || !strcmp(argv[2], "p") || !strcmp(argv[2], "s") || !strcmp(argv[2], "n")))
     {
         kind = argv[2][0];
         a = 3;
@@ -2374,6 +2988,18 @@ int main(int argc, char **argv)
         row_meas(kind);
     else if (!strcmp(argv[1], "lock"))
         row_lock();
+    else if (!strcmp(argv[1], "native") && argc > 2)
+    {
+        WCHAR w[MAX_PATH];
+        MultiByteToWideChar(CP_ACP, 0, argv[2], -1, w, MAX_PATH);
+        printf("MEAS native: exit 0x%08lx\n", (unsigned long)run_native(w, 60000));
+    }
+    else if (!strcmp(argv[1], "bootinstall"))
+        printf("MEAS bootinstall: %s\n", boot_install() ? "installed" : "failed");
+    else if (!strcmp(argv[1], "jcorpus"))
+        row_jcorpus();
+    else if (!strcmp(argv[1], "bootbound"))
+        row_bootbound();
     else if (!strcmp(argv[1], "rights"))
         row_rights();
     else if (!strcmp(argv[1], "func"))
