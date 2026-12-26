@@ -353,6 +353,10 @@ StartSystemShutdown(
     if (dwTimeout >= SECONDS_PER_DECADE)
         return ERROR_INVALID_PARAMETER;
 
+    /* The time of the one that is pending has not come: it can still be aborted */
+    if (IsSystemShutdownPending() && *(volatile ULONG*)&g_ShutdownParams.dwTimeout != 0)
+        return ERROR_SHUTDOWN_IS_SCHEDULED;
+
     if (_InterlockedCompareExchange8((volatile char*)&g_ShutdownParams.bShuttingDown, TRUE, FALSE) == TRUE)
         return ERROR_SHUTDOWN_IN_PROGRESS;
 
