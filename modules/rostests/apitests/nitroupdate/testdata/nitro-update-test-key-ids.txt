@@ -1,0 +1,11 @@
+# key ids (first 16 hex of SHA-256 over the DER SubjectPublicKeyInfo) of the TEST keys inside testdata/nitro-update-test-vectors.nuv.
+# TEST MATERIAL: throwaway keys, private halves deleted. The build refuses an update root that contains one of them.
+130557185e194983
+1d65770f06137654
+244afad9093862db
+2fe539030cb0c23c
+32a770ef2baac428
+4475894bf4ab63dd
+57d5253264917d9c
+7c1fef89004ce932
+d177b0fd7ee6542f
