@@ -100,6 +100,12 @@ typedef struct _FRONTEND_VTBL
                             DWORD Event,
                             LONG idObject,
                             LONG idChild);
+
+    /* The font the window draws with and a new one for it, see TERMINAL_VTBL; optional (NULL: none) */
+    BOOL  (NTAPI *GetFont)(IN OUT PFRONTEND This,
+                           OUT PTERMINAL_FONT Font);
+    BOOL  (NTAPI *SetFont)(IN OUT PFRONTEND This,
+                           IN PTERMINAL_FONT Font);
 } FRONTEND_VTBL, *PFRONTEND_VTBL;
 
 struct _FRONTEND

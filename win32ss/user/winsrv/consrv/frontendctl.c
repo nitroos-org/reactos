@@ -337,6 +337,31 @@ CON_API(SrvGetConsoleSelectionInfo,
                 ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL);
 }
 
+/*
+ * The font of a console: the one its window draws with. A console without a window
+ * draws with nothing and gets a fixed answer, with the face name that consoles are
+ * created with.
+ */
+static VOID
+ConSrvGetConsoleFont(IN PCONSRV_CONSOLE Console,
+                     OUT PTERMINAL_FONT Font)
+{
+    static const WCHAR DefaultFaceName[] = L"Lucida Console";
+
+    RtlZeroMemory(Font, sizeof(*Font));
+    if (TermGetFont(Console, Font))
+    {
+        Font->FaceName[TERMINAL_FACESIZE - 1] = UNICODE_NULL;
+        return;
+    }
+
+    Font->Size.X = 0;
+    Font->Size.Y = 16;
+    Font->Family = 4;
+    Font->Weight = 0;
+    RtlCopyMemory(Font->FaceName, DefaultFaceName, sizeof(DefaultFaceName));
+}
+
 /* API_NUMBER: ConsolepGetNumberOfFonts */
 CON_API(SrvGetConsoleNumberOfFonts,
         CONSOLE_GETNUMFONTS, GetNumFontsRequest)
@@ -380,6 +405,7 @@ CON_API(SrvGetConsoleFontSize,
 {
     NTSTATUS Status;
     PCONSOLE_SCREEN_BUFFER Buff;
+    TERMINAL_FONT Font;
 
     Status = ConSrvGetTextModeBuffer(ProcessData,
                                      GetFontSizeRequest->OutputHandle,
@@ -391,9 +417,15 @@ CON_API(SrvGetConsoleFontSize,
 
     ASSERT((PCONSOLE)Console == Buff->Header.Console);
 
-    // FIXME!
-    // TermGetFontSize(Console, ...);
-    DPRINT1("%s not yet implemented\n", __FUNCTION__);
+    /* There is one font, the current one, number 0 */
+    if (GetFontSizeRequest->FontIndex != 0)
+    {
+        ConSrvReleaseScreenBuffer(Buff, TRUE);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    ConSrvGetConsoleFont(Console, &Font);
+    GetFontSizeRequest->FontSize = Font.Size;
 
     ConSrvReleaseScreenBuffer(Buff, TRUE);
     return STATUS_SUCCESS;
@@ -405,6 +437,7 @@ CON_API(SrvGetConsoleCurrentFont,
 {
     NTSTATUS Status;
     PCONSOLE_SCREEN_BUFFER Buff;
+    TERMINAL_FONT Font;
 
     Status = ConSrvGetTextModeBuffer(ProcessData,
                                      GetCurrentFontRequest->OutputHandle,
@@ -416,10 +449,17 @@ CON_API(SrvGetConsoleCurrentFont,
 
     ASSERT((PCONSOLE)Console == Buff->Header.Console);
 
-    // FIXME!
-    // TermGetCurrentFont(Console, ...);
-    DPRINT1("%s not yet implemented\n", __FUNCTION__);
-    GetCurrentFontRequest->FontIndex = 0;
+    ConSrvGetConsoleFont(Console, &Font);
+    GetCurrentFontRequest->FontIndex  = 0;
+    GetCurrentFontRequest->FontSize   = Font.Size;
+    if (GetCurrentFontRequest->MaximumWindow)
+    {
+        /* The size of the largest window, in characters, not of the font */
+        TermGetLargestConsoleWindowSize(Console, &GetCurrentFontRequest->FontSize);
+    }
+    GetCurrentFontRequest->FontFamily = Font.Family;
+    GetCurrentFontRequest->FontWeight = Font.Weight;
+    RtlCopyMemory(GetCurrentFontRequest->FaceName, Font.FaceName, sizeof(GetCurrentFontRequest->FaceName));
 
     ConSrvReleaseScreenBuffer(Buff, TRUE);
     return STATUS_SUCCESS;
@@ -431,6 +471,7 @@ CON_API(SrvSetConsoleFont,
 {
     NTSTATUS Status;
     PCONSOLE_SCREEN_BUFFER Buff;
+    TERMINAL_FONT Font;
 
     Status = ConSrvGetTextModeBuffer(ProcessData,
                                      SetFontRequest->OutputHandle,
@@ -442,12 +483,19 @@ CON_API(SrvSetConsoleFont,
 
     ASSERT((PCONSOLE)Console == Buff->Header.Console);
 
-    // FIXME!
-    // TermSetFont(Console, ...);
-    DPRINT1("%s not yet implemented\n", __FUNCTION__);
+    /* The window of the console draws with the font from now on */
+    Font.Size   = SetFontRequest->FontSize;
+    Font.Family = SetFontRequest->FontFamily;
+    Font.Weight = SetFontRequest->FontWeight;
+    RtlCopyMemory(Font.FaceName, SetFontRequest->FaceName, sizeof(Font.FaceName));
+    Font.FaceName[TERMINAL_FACESIZE - 1] = UNICODE_NULL;
+    if (Console->TermIFace.Vtbl->SetFont == NULL)
+        Status = STATUS_SUCCESS; /* nothing draws: nothing to change */
+    else
+        Status = TermSetFont(Console, &Font) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
 
     ConSrvReleaseScreenBuffer(Buff, TRUE);
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 /* EOF */

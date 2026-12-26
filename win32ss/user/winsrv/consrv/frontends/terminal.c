@@ -1253,6 +1253,22 @@ ConSrvTermWinEvent(IN OUT PTERMINAL This,
         FrontEnd->Vtbl->WinEvent(FrontEnd, Event, idObject, idChild);
 }
 
+static BOOL NTAPI
+ConSrvTermGetFont(IN OUT PTERMINAL This,
+                  OUT PTERMINAL_FONT Font)
+{
+    PFRONTEND FrontEnd = This->Context;
+    return FrontEnd->Vtbl->GetFont && FrontEnd->Vtbl->GetFont(FrontEnd, Font);
+}
+
+static BOOL NTAPI
+ConSrvTermSetFont(IN OUT PTERMINAL This,
+                  IN PTERMINAL_FONT Font)
+{
+    PFRONTEND FrontEnd = This->Context;
+    return FrontEnd->Vtbl->SetFont && FrontEnd->Vtbl->SetFont(FrontEnd, Font);
+}
+
 static TERMINAL_VTBL ConSrvTermVtbl =
 {
     ConSrvTermInitTerminal,
@@ -1273,6 +1289,8 @@ static TERMINAL_VTBL ConSrvTermVtbl =
     ConSrvTermShowMouseCursor,
     ConSrvTermWinEventsWanted,
     ConSrvTermWinEvent,
+    ConSrvTermGetFont,
+    ConSrvTermSetFont,
 };
 
 #if 0

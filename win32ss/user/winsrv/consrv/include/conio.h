@@ -298,6 +298,16 @@ typedef struct _CONSOLE_INFO
 
 typedef struct _TERMINAL TERMINAL, *PTERMINAL;
 
+/* A console font as the Console API reports it: the cell size in pixels, family, weight and face name */
+#define TERMINAL_FACESIZE 32
+typedef struct _TERMINAL_FONT
+{
+    COORD Size;
+    ULONG Family;
+    ULONG Weight;
+    WCHAR FaceName[TERMINAL_FACESIZE];
+} TERMINAL_FONT, *PTERMINAL_FONT;
+
 typedef struct _TERMINAL_VTBL
 {
     /*
@@ -368,6 +378,16 @@ typedef struct _TERMINAL_VTBL
                            DWORD Event,
                            LONG idObject,
                            LONG idChild);
+
+    /*
+     * The font the terminal draws with, and a new one for it. Optional: NULL in a terminal
+     * that has no window, and FALSE returned by a front end whose window is not shown.
+     * Called with the console locked.
+     */
+    BOOL (NTAPI *GetFont)(IN OUT PTERMINAL This,
+                          OUT PTERMINAL_FONT Font);
+    BOOL (NTAPI *SetFont)(IN OUT PTERMINAL This,
+                          IN PTERMINAL_FONT Font);
 
 #if 0 // Possible future terminal interface
     BOOL (NTAPI *GetTerminalProperty)(IN OUT PTERMINAL This,
