@@ -1140,6 +1140,14 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING Registry
         ngc_set_journal_stall(i);
         DPRINT1("ntfsng: JournalStall: the journal I/O of a commit pauses %lu ms between its phases\n", i);
     }
+    i = NgReadDword(RegistryPath, L"SparseFault");
+    if (i)
+    {
+        /* Test only: every mark or clear of a sparse stream fails at site i (1 memory, 2 MFT allocator, 3 record room); 4 makes
+         * every mark move the attribute to another record, without a failure. */
+        ngc_set_sparse_fault(i);
+        DPRINT1("ntfsng: SparseFault: site %lu\n", i);
+    }
 #endif
     {
         /* Idle FCBs with cached file data kept per volume: 1024 on a small machine; more with memory (about one per 256 KB of RAM, up to 32768). */

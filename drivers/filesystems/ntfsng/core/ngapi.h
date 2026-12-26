@@ -36,7 +36,7 @@ typedef struct ngc_node ngc_node;    /* a referenced fs/ntfs VFS inode */
 #define NGC_ATTR_COMPRESSED 1
 #define NGC_ATTR_SPARSE 2
 #define NGC_ATTR_ENCRYPTED 4
-#define NGC_ATTR_NOWRITE 8      /* compressed, encrypted, WOF or sparse: the driver does not write it */
+#define NGC_ATTR_NOWRITE 8      /* compressed, encrypted, WOF or sparse with holes: the driver does not write it */
 #define NGC_ATTR_RESIDENT 16    /* the stream's data is resident in its file record */
 
 struct ngc_stat {
@@ -226,6 +226,9 @@ void ngc_set_journal_fault(unsigned long commit_no);
  * COMMITTED header, 2 after it, 3 after the in-place pass), and a pause in ms of the unlocked journal I/O between its phases. */
 void ngc_set_journal_fault_stage(unsigned long stage);
 void ngc_set_journal_stall(unsigned long ms);
+/* Test only: every mark or clear of a sparse stream fails at one site, or (4) every mark moves the attribute to another
+ * record (ntfs_sparse_fault in fs/ntfs/attrib.c); 0 = off. */
+void ngc_set_sparse_fault(unsigned long site);
 /* Test only: the next n writes of a COMMITTED header, from commit number "after" on, report a failure after they reached the
  * medium (the retry of the header write). */
 void ngc_set_journal_hdr_fail(unsigned long n, unsigned long after);
@@ -241,6 +244,8 @@ extern unsigned long ngc_dio_forced;
 #endif
 typedef int (*ngc_run_t)(void *ctx, unsigned long long vcn, long long lcn, unsigned long long len);
 int ngc_runs(ngc_vol *v, ngc_node *n, ngc_run_t fn, void *ctx);
+/* ngc_runs of a sparse stream that is not compressed, encrypted or WOF (its runs are its data); -EOPNOTSUPP for others. */
+int ngc_sparse_runs(ngc_vol *v, ngc_node *n, ngc_run_t fn, void *ctx);
 int ngc_raw_write(ngc_vol *v, unsigned long long off, const void *buf, unsigned int len);
 int ngc_links(ngc_node *n);
 /* True when @n's file has no name left (its record is freed with the last reference): ngc_stat's nlink == 0, cheaply. */
@@ -364,6 +369,9 @@ int ngc_set_size(ngc_vol *v, ngc_node *n, unsigned long long newsize);
 int ngc_grow_check(ngc_vol *v, ngc_node *n, unsigned long long newsize);
 /* Frees the clusters ngc_set_size allocated ahead of the size (the stream's last close); 0 when there are none. */
 int ngc_trim_alloc(ngc_vol *v, ngc_node *n);
+/* Marks a data stream sparse (@set) or clears the mark, data and clusters unchanged; -EEXIST: the stream has holes and
+ * keeps the mark; -EOPNOTSUPP: compressed, encrypted, WOF or not a data stream. */
+int ngc_set_sparse(ngc_vol *v, ngc_node *n, int set);
 int ngc_set_info(ngc_vol *v, ngc_node *n, const long long times[4], unsigned int attrs, unsigned int attrs_mask);
 int ngc_create(ngc_vol *v, ngc_node *dir, const unsigned short *name, unsigned int len, int is_dir, ngc_node **out);
 int ngc_unlink(ngc_vol *v, ngc_node *dir, const unsigned short *name, unsigned int len, ngc_node *n);

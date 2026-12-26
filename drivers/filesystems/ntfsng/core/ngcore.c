@@ -1375,7 +1375,7 @@ int ngc_create_stream(ngc_vol *v, ngc_node *basen, const unsigned short *sname, 
 int ngc_delete_stream(ngc_vol *v, ngc_node *n)
 {
 	struct ntfs_inode *ni = NTFS_I((struct inode *)n), *base;
-	int err;
+	int err, marked;
 	if (sb_rdonly(v->sb))
 		return -EROFS;
 	if (!NInoAttr(ni) || ni->type != AT_DATA || !ni->name_len)
@@ -1385,11 +1385,15 @@ int ngc_delete_stream(ngc_vol *v, ngc_node *n)
 		return err;
 	base = ni->ext.base_ntfs_ino;
 	mutex_lock(&base->mrec_lock);
-	err = ntfs_attr_rm(ni);
-	mutex_unlock(&base->mrec_lock);
+	/* The file's sparse attribute goes with its last marked data stream (ntfs_attr_set_sparse); counted before the removal. */
+	marked = NInoSparse(ni) ? ntfs_sparse_data_count(base) : 0;
+	err = marked < 0 ? marked : ntfs_attr_rm(ni);
 	/* For a non-resident stream ntfs_attr_rm returns the number of clusters it freed: that is success. */
 	if (err > 0)
 		err = 0;
+	if (!err && marked == 1)
+		base->flags &= ~FILE_ATTR_SPARSE_FILE;
+	mutex_unlock(&base->mrec_lock);
 	if (!err)
 		mark_inode_dirty(VFS_I(base));
 	return err;
@@ -1489,6 +1493,27 @@ static bool ngc_plain_nonresident(struct ntfs_inode *ni)
 	       !NInoEncrypted(ni) && !NInoWofCompressed(ni) && !NInoAttr(ni) && ni->mft_no >= FILE_first_user;
 }
 
+/*
+ * A sparse stream the driver does not write (no hole is filled and none is made):
+ * - one with holes: its compressed size (the clusters it has) is below its allocation (the clusters its runlist spans),
+ *   as the header states it, or its runlist, once mapped, has a hole whatever the header says (NInoNgHoled);
+ * - one with a compression unit (Windows gives its sparse streams one, FSCTL_SET_SPARSE here gives none): growth here
+ *   allocates by the cluster, not by the unit.
+ * A sparse stream without holes and without a unit, as FSCTL_SET_SPARSE leaves one, is written as any other.
+ */
+static bool ngc_sparse_nowrite(struct ntfs_inode *ni)
+{
+	return NInoSparse(ni) && NInoNonResident(ni) &&
+	       (ni->itype.compressed.size < ni->allocated_size || ni->itype.compressed.block_clusters || NInoNgHoled(ni));
+}
+
+/* Notes a hole in the whole mapped runlist of a sparse stream (NInoNgHoled).  Caller holds the runlist lock. */
+static void ngc_note_holes(struct ntfs_inode *ni)
+{
+	if (NInoSparse(ni) && NInoNonResident(ni) && ni->runlist.rl && ntfs_rl_sparse(ni->runlist.rl) != 0)
+		NInoSetNgHoled(ni);
+}
+
 /* The allocation NT sees follows the file size: clusters allocated ahead of it (ngc_prealloc_target) are not shown. */
 static u64 ngc_visible_alloc(struct ntfs_inode *ni, loff_t size)
 {
@@ -1533,7 +1558,7 @@ static void ngc_stat_impl(ngc_node *n, struct ngc_stat *st)
 	if (NInoCompressed(ni)) st->flags |= NGC_ATTR_COMPRESSED;
 	if (NInoSparse(ni)) st->flags |= NGC_ATTR_SPARSE;
 	if (NInoEncrypted(ni)) st->flags |= NGC_ATTR_ENCRYPTED;
-	if (NInoCompressed(ni) || NInoEncrypted(ni) || NInoWofCompressed(ni) || NInoSparse(ni))
+	if (NInoCompressed(ni) || NInoEncrypted(ni) || NInoWofCompressed(ni) || ngc_sparse_nowrite(ni))
 		st->flags |= NGC_ATTR_NOWRITE;
 }
 
@@ -1640,7 +1665,7 @@ static bool ngc_stat_lite(struct inode *vi, struct ngc_stat *st)
 	if (NInoCompressed(ni)) st->flags |= NGC_ATTR_COMPRESSED;
 	if (NInoSparse(ni)) st->flags |= NGC_ATTR_SPARSE;
 	if (NInoEncrypted(ni)) st->flags |= NGC_ATTR_ENCRYPTED;
-	if (NInoCompressed(ni) || NInoEncrypted(ni) || NInoWofCompressed(ni) || NInoSparse(ni))
+	if (NInoCompressed(ni) || NInoEncrypted(ni) || NInoWofCompressed(ni) || ngc_sparse_nowrite(ni))
 		st->flags |= NGC_ATTR_NOWRITE;
 	return true;
 }
@@ -3383,11 +3408,26 @@ int ngc_runs(ngc_vol *v, ngc_node *n, ngc_run_t fn, void *ctx)
 	mutex_lock(&ni->mrec_lock);
 	down_write(&ni->runlist.lock);
 	err = ntfs_attr_map_whole_runlist(ni);
+	if (!err)
+		ngc_note_holes(ni);
 	for (rl = ni->runlist.rl; !err && rl && rl->length; rl++)
 		err = fn(ctx, rl->vcn, rl->lcn, rl->length);
 	up_write(&ni->runlist.lock);
 	mutex_unlock(&ni->mrec_lock);
 	return err;
+}
+
+/*
+ * ngc_runs of a sparse stream whose runs are its data: -EOPNOTSUPP for any other.  A compressed stream (sparse or not) has
+ * a sparse run after the clusters of each compressed unit, which holds data; an encrypted or WOF stream's clusters are not
+ * its data either.
+ */
+int ngc_sparse_runs(ngc_vol *v, ngc_node *n, ngc_run_t fn, void *ctx)
+{
+	struct ntfs_inode *ni = NTFS_I((struct inode *)n);
+	if (!NInoSparse(ni) || NInoCompressed(ni) || NInoEncrypted(ni) || NInoWofCompressed(ni))
+		return -EOPNOTSUPP;
+	return ngc_runs(v, n, fn, ctx);
 }
 
 static int ngc_dev_write(struct ngc_vol *v, u64 off, const u8 *buf, u64 len);
@@ -3418,6 +3458,11 @@ void ngc_set_journal_fault_stage(unsigned long stage)
 void ngc_set_journal_stall(unsigned long ms)
 {
 	kshim_jnl_stall_ms = ms;
+}
+
+void ngc_set_sparse_fault(unsigned long site)
+{
+	ntfs_sparse_fault = (int)site;
 }
 
 void ngc_set_journal_order_test(unsigned long stage_refuse, unsigned long retry_fault)
@@ -3568,7 +3613,7 @@ static long ngc_write_impl(ngc_vol *v, ngc_node *n, unsigned long long off, unsi
 	if (off + len > (u64)size)
 		len = (unsigned int)(size - off);
 	end = off + len;
-	if (NInoCompressed(ni) || NInoEncrypted(ni) || NInoWofCompressed(ni))
+	if (NInoCompressed(ni) || NInoEncrypted(ni) || NInoWofCompressed(ni) || ngc_sparse_nowrite(ni))
 		return -EOPNOTSUPP;
 	err = ngc_mark_dirty(v);
 	/* Only a sparse stream can allocate here; other clusters were allocated by set_size, after its own commit. */
@@ -4066,7 +4111,8 @@ static int ngc_set_size_impl(ngc_vol *v, ngc_node *n, unsigned long long newsize
 		return -EROFS;
 	if ((loff_t)newsize == old)
 		return 0;
-	if (NInoCompressed(ni) || NInoEncrypted(ni) || NInoWofCompressed(ni))
+	/* The streams the driver does not write keep their size too (a kernel-mode caller has no access check before this). */
+	if (NInoCompressed(ni) || NInoEncrypted(ni) || NInoWofCompressed(ni) || ngc_sparse_nowrite(ni))
 		return -EOPNOTSUPP;
 	/*
 	 * A growth that cannot fit in the free clusters fails here, before ngc_mark_dirty and before any step touches the
@@ -4082,6 +4128,22 @@ static int ngc_set_size_impl(ngc_vol *v, ngc_node *n, unsigned long long newsize
 			   (NInoNonResident(ni) ? ((s64)ni->allocated_size >> ni->vol->cluster_size_bits) : 0);
 
 		err = ngc_before_alloc_grow(v, need > 0 ? need : 1);
+	}
+	/*
+	 * A sparse stream keeps its compressed size (the allocation, read back as the stream's allocation and to tell a
+	 * stream with holes) only while its whole runlist is in memory: ntfs_attr_update_meta counts it from the runlist.
+	 * The mapped runlist also shows a hole the header did not state: such a stream keeps its size as well.
+	 */
+	if (!err && NInoSparse(ni) && NInoNonResident(ni)) {
+		mutex_lock(&ni->mrec_lock);
+		down_write(&ni->runlist.lock);
+		err = ntfs_attr_map_whole_runlist(ni);
+		if (!err)
+			ngc_note_holes(ni);
+		up_write(&ni->runlist.lock);
+		mutex_unlock(&ni->mrec_lock);
+		if (!err && ngc_sparse_nowrite(ni))
+			err = -EOPNOTSUPP;
 	}
 	if (err)
 		return err;
@@ -4134,6 +4196,60 @@ static int ngc_set_size_impl(ngc_vol *v, ngc_node *n, unsigned long long newsize
 	if (kshim_mapping_writeback(vi->i_mapping) && !err)
 		err = -EIO;
 	mark_inode_dirty(VFS_I(NInoAttr(ni) ? ni->ext.base_ntfs_ino : ni));
+	return err;
+}
+
+/*
+ * Marks the data stream @n sparse (@set) or takes the mark away (ntfs_attr_set_sparse): its data and clusters stay as
+ * they are.  -EEXIST: the mark stays on a stream the driver does not write (holes, or a compression unit: a sparse stream
+ * Windows made); -EOPNOTSUPP: a compressed, encrypted or WOF stream, not a data stream, or a volume mounted without the
+ * journal.  Clusters allocated ahead of the size are given back before the mark (a sparse stream reports the clusters it
+ * has).  The file's sparse attribute
+ * follows the marks of all its data streams (ntfs_attr_set_sparse) and is written with the inode, in the same commit.
+ */
+static int ngc_set_sparse_impl(ngc_vol *v, ngc_node *n, int set)
+{
+	struct inode *vi = (struct inode *)n;
+	struct ntfs_inode *ni = NTFS_I(vi), *bni = NInoAttr(ni) ? ni->ext.base_ntfs_ino : ni;
+	int err;
+
+	if (sb_rdonly(v->sb))
+		return -EROFS;
+	/*
+	 * Without the journal the attribute, $STANDARD_INFORMATION and the index entries go to the medium in place, in no
+	 * fixed order: a crash between them could leave a marked stream in a file whose $STANDARD_INFORMATION lacks the
+	 * sparse attribute (a file Windows' chkdsk rejects).  Neither a mark nor a clear is made on such a mount.
+	 */
+	if (!v->bdev->jnl)
+		return -EOPNOTSUPP;
+	if (ni->type != AT_DATA || NInoCompressed(ni) || NInoEncrypted(ni) || NInoWofCompressed(ni))
+		return -EOPNOTSUPP;
+	if (!set == !NInoSparse(ni))
+		return 0;
+	if (!set && ngc_sparse_nowrite(ni))
+		return -EEXIST;
+	err = ngc_mark_dirty(v);
+	/* A full record moves the attribute to a new record (which may grow $MFT). */
+	if (!err && set)
+		err = ngc_before_create(v);
+	if (!err && set)
+		err = ngc_before_alloc(v);
+	if (err)
+		return err;
+	if (set && NInoNgAhead(ni)) {
+		err = ngc_trim_alloc_impl(v, n);
+		if (err)
+			return err;
+	}
+	mutex_lock(&ni->mrec_lock);
+	err = ntfs_attr_set_sparse(ni, set);
+	if (!err && set && NInoNonResident(ni)) {
+		down_write(&ni->runlist.lock);
+		ngc_note_holes(ni);
+		up_write(&ni->runlist.lock);
+	}
+	mutex_unlock(&ni->mrec_lock);
+	mark_inode_dirty(VFS_I(bni));
 	return err;
 }
 
@@ -6286,6 +6402,11 @@ int ngc_set_size(ngc_vol *v, ngc_node *n, unsigned long long newsize)
 	int r = ngc_set_size_impl(v, n, newsize);
 	ngos_prof(NGP_SET_SIZE, t0, 0);
 	return r;
+}
+
+int ngc_set_sparse(ngc_vol *v, ngc_node *n, int set)
+{
+	return ngc_set_sparse_impl(v, n, set);
 }
 
 int ngc_trim_alloc(ngc_vol *v, ngc_node *n)

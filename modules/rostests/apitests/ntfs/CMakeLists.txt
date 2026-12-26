@@ -17,6 +17,7 @@ list(APPEND SOURCE
     recreuse.c
     relopen.c
     reparse.c
+    sparse.c
     special.c
     streams.c
     streamdelete.c

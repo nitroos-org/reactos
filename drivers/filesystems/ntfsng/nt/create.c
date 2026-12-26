@@ -2136,7 +2136,7 @@ walked:
     }
     if (!IsDir && (Fcb->Stat.flags & NGC_ATTR_NOWRITE))
     {
-        /* Writes to compressed, encrypted, WOF and sparse streams are not implemented: refuse them here,
+        /* Writes to compressed, encrypted, WOF and sparse streams with holes are not implemented: refuse them here,
          * before Cc or a mapped view could accept data that a paging write would later drop. */
         const ACCESS_MASK W = FILE_WRITE_DATA | FILE_APPEND_DATA;
         ACCESS_MASK Original = As ? As->OriginalDesiredAccess : Access, Asked = Original & ~MAXIMUM_ALLOWED;

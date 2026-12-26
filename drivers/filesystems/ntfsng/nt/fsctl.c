@@ -1713,20 +1713,65 @@ typedef struct _NG_ZERO_DATA
     LARGE_INTEGER BeyondFinalZero;
 } NG_ZERO_DATA;
 
+/* The allocated ranges of a sparse stream inside [Off, End), from its runlist (ngc_runs), adjacent runs merged. */
+#define NG_RANGES_MAX 4096      /* ranges answered per call; a caller with room for more gets the rest from the next call */
+typedef struct _NG_RANGE_WALK
+{
+    LONGLONG Off, End, ClusterSize;
+    NG_ALLOCATED_RANGE *Range;
+    ULONG Room, Count;
+    BOOLEAN Found, More;
+} NG_RANGE_WALK;
+
+static int NgCollectRange(void *Ctx, unsigned long long Vcn, long long Lcn, unsigned long long Clusters)
+{
+    NG_RANGE_WALK *W = Ctx;
+    LONGLONG A = (LONGLONG)Vcn * W->ClusterSize, B = A + (LONGLONG)Clusters * W->ClusterSize;
+
+    if (Lcn < 0)
+        return 0;       /* a hole */
+    A = max(A, W->Off);
+    B = min(B, W->End);
+    if (A >= B)
+        return 0;
+    W->Found = TRUE;
+    if (W->Count && W->Range[W->Count - 1].FileOffset.QuadPart + W->Range[W->Count - 1].Length.QuadPart == A)
+    {
+        W->Range[W->Count - 1].Length.QuadPart += B - A;
+        return 0;
+    }
+    if (W->Count == W->Room)
+    {
+        W->More = TRUE;
+        return 1;       /* stops the walk */
+    }
+    W->Range[W->Count].FileOffset.QuadPart = A;
+    W->Range[W->Count].Length.QuadPart = B - A;
+    W->Count++;
+    return 0;
+}
+
 /*
- * FSCTL_QUERY_ALLOCATED_RANGES: the part of [FileOffset, FileOffset + Length) that lies inside the file, as one range.
- * Windows answers the same for a file that is not sparse (measured: the asked range clipped to the file size, nothing
- * at or past the end, nothing for a length of 0).  A sparse or compressed stream gets the same answer: a range that may
- * hold data is never reported as a hole, and the engine has no map of the holes to give.  Needs FILE_READ_DATA; a
- * directory is a bad parameter.
+ * FSCTL_QUERY_ALLOCATED_RANGES: the part of [FileOffset, FileOffset + Length) that lies inside the file.
+ * - A stream that is not sparse: that part as one range.  Windows answers the same for a file that is not sparse
+ *   (measured: the asked range clipped to the file size, nothing at or past the end, nothing for a length of 0).
+ *   A compressed stream gets the same answer, sparse or not, and so do encrypted and WOF streams: their runs are not
+ *   their data (a compressed unit's clusters are followed by a sparse run), and a range that may hold data is never
+ *   reported as a hole.
+ * - A sparse stream otherwise: the allocated ranges in that part, from its runlist (measured: a window in a hole gives
+ *   nothing).
+ *   When they do not all fit, those that fit and STATUS_BUFFER_OVERFLOW.
+ * Needs FILE_READ_DATA; a directory is a bad parameter.
  */
-static NTSTATUS NgQueryAllocatedRanges(PNG_FCB Fcb, PNG_CCB Ccb, PIRP Irp, PIO_STACK_LOCATION Stack)
+static NTSTATUS NgQueryAllocatedRanges(PNG_VCB Vcb, PNG_FCB Fcb, PNG_CCB Ccb, PIRP Irp, PIO_STACK_LOCATION Stack)
 {
     NG_ALLOCATED_RANGE *In = Stack->Parameters.FileSystemControl.Type3InputBuffer;
     NG_ALLOCATED_RANGE *Out = Irp->UserBuffer;
     ULONG InLen = Stack->Parameters.FileSystemControl.InputBufferLength;
     ULONG OutLen = Stack->Parameters.FileSystemControl.OutputBufferLength;
     LONGLONG Off, Len, Size, End;
+    NG_RANGE_WALK W;
+    BOOLEAN Walk;
     NTSTATUS Status = STATUS_SUCCESS;
 
     if (!Fcb || Fcb->IsVolume || Fcb->IsDirectory || !Fcb->HasNode)
@@ -1752,10 +1797,48 @@ static NTSTATUS NgQueryAllocatedRanges(PNG_FCB Fcb, PNG_CCB Ccb, PIRP Irp, PIO_S
     _SEH2_END;
     if (Off < 0 || Len < 0 || Off > MAXLONGLONG - Len)
         return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(&W, sizeof(W));
     ExAcquireResourceSharedLite(Fcb->Header.Resource, TRUE);
     Size = Fcb->Header.FileSize.QuadPart;
-    ExReleaseResourceLite(Fcb->Header.Resource);
     End = min(Off + Len, Size);
+    Walk = (Fcb->Stat.flags & NGC_ATTR_SPARSE) && !(Fcb->Stat.flags & NGC_ATTR_RESIDENT) && Len > 0 && Off < End;
+    if (Walk)
+    {
+        int Err;
+
+        W.Off = Off;
+        W.End = End;
+        W.ClusterSize = Vcb->ClusterSize;
+        W.Room = min(OutLen / sizeof(NG_ALLOCATED_RANGE), NG_RANGES_MAX);
+        if (W.Room)
+        {
+            W.Range = ExAllocatePoolWithTag(PagedPool, W.Room * sizeof(NG_ALLOCATED_RANGE), TAG_NTFSNG);
+            if (!W.Range)
+            {
+                ExReleaseResourceLite(Fcb->Header.Resource);
+                return STATUS_INSUFFICIENT_RESOURCES;
+            }
+        }
+        NgAcquireCore(Vcb);
+        Err = NgEnsureNode(Fcb);
+        if (!Err)
+            Err = ngc_sparse_runs(Vcb->Core, Fcb->Node, NgCollectRange, &W);
+        NgReleaseCore(Vcb);
+        if (Err == -NGC_EOPNOTSUPP)
+        {
+            /* a sparse stream whose runs are not its data (compressed, encrypted, WOF): answered as any other stream */
+            Walk = FALSE;
+            Err = 0;
+        }
+        if (Err < 0)
+        {
+            ExReleaseResourceLite(Fcb->Header.Resource);
+            if (W.Range)
+                ExFreePoolWithTag(W.Range, TAG_NTFSNG);
+            return NgErrnoToStatus(Err);
+        }
+    }
+    ExReleaseResourceLite(Fcb->Header.Resource);
     /* measured: a non-zero output length is probed first (a NULL, kernel or read-only output is a bad user buffer even when the
      * answer is empty, and even when it is too short); then an empty answer succeeds with nothing written, whatever the
      * output length (0 and NULL included); only a non-empty answer needs 16 bytes (error 122) */
@@ -1766,11 +1849,20 @@ static NTSTATUS NgQueryAllocatedRanges(PNG_FCB Fcb, PNG_CCB Ccb, PIRP Irp, PIO_S
             if (Irp->RequestorMode != KernelMode)
                 ProbeForWrite(Out, OutLen, sizeof(UCHAR));
             else if (!Out)
-                _SEH2_YIELD(return STATUS_INVALID_USER_BUFFER);
+                Status = STATUS_INVALID_USER_BUFFER;
         }
-        if (Len > 0 && Off < End && (!Out || OutLen < sizeof(*Out)))
-            _SEH2_YIELD(return STATUS_BUFFER_TOO_SMALL);
-        if (Len > 0 && Off < End)
+        if (!NT_SUCCESS(Status))
+            Irp->IoStatus.Information = 0;
+        else if (Walk ? W.Found && (!Out || !W.Count) : Len > 0 && Off < End && (!Out || OutLen < sizeof(*Out)))
+            Status = STATUS_BUFFER_TOO_SMALL;
+        else if (Walk)
+        {
+            RtlCopyMemory(Out, W.Range, W.Count * sizeof(NG_ALLOCATED_RANGE));
+            Irp->IoStatus.Information = W.Count * sizeof(NG_ALLOCATED_RANGE);
+            if (W.More)
+                Status = STATUS_BUFFER_OVERFLOW;
+        }
+        else if (Len > 0 && Off < End)
         {
             Out->FileOffset.QuadPart = Off;
             Out->Length.QuadPart = End - Off;
@@ -1785,6 +1877,8 @@ static NTSTATUS NgQueryAllocatedRanges(PNG_FCB Fcb, PNG_CCB Ccb, PIRP Irp, PIO_S
         Irp->IoStatus.Information = 0;
     }
     _SEH2_END;
+    if (W.Range)
+        ExFreePoolWithTag(W.Range, TAG_NTFSNG);
     return Status;
 }
 
@@ -1795,7 +1889,8 @@ static NTSTATUS NgQueryAllocatedRanges(PNG_FCB Fcb, PNG_CCB Ccb, PIRP Irp, PIO_S
  * file size and the file position do not change, a range at or past the end is a success that does nothing, an empty
  * range is a success, FileOffset above BeyondFinalZero, a negative value and an input shorter than 16 bytes are bad
  * parameters, flag bit 0 of the 24-byte input form is refused, FILE_WRITE_DATA is needed (FILE_APPEND_DATA is not enough) and a directory is a bad parameter.  A stream
- * the driver does not write (sparse, compressed, encrypted) keeps refusing.
+ * the driver does not write (compressed, encrypted, sparse with holes) keeps refusing.  A sparse stream without holes gets
+ * zeros too: its clusters stay allocated (Windows gives back the whole 64 KiB units inside the range, measured).
  */
 #define NG_ZERO_PIECE 65536
 static NTSTATUS NgSetZeroData(PDEVICE_OBJECT DeviceObject, PNG_VCB Vcb, PNG_FCB Fcb, PNG_CCB Ccb, PFILE_OBJECT FileObject, PIRP Irp,
@@ -1826,7 +1921,7 @@ static NTSTATUS NgSetZeroData(PDEVICE_OBJECT DeviceObject, PNG_VCB Vcb, PNG_FCB 
         return STATUS_ACCESS_DENIED;
     if (Vcb->ReadOnly)
         return STATUS_MEDIA_WRITE_PROTECTED;
-    if (Fcb->Stat.flags & (NGC_ATTR_NOWRITE | NGC_ATTR_SPARSE | NGC_ATTR_COMPRESSED | NGC_ATTR_ENCRYPTED))
+    if (Fcb->Stat.flags & (NGC_ATTR_NOWRITE | NGC_ATTR_COMPRESSED | NGC_ATTR_ENCRYPTED))
         return STATUS_INVALID_DEVICE_REQUEST;
     ExAcquireResourceSharedLite(Fcb->Header.Resource, TRUE);
     if (End > Fcb->Header.FileSize.QuadPart)
@@ -1895,6 +1990,56 @@ static NTSTATUS NgSetZeroData(PDEVICE_OBJECT DeviceObject, PNG_VCB Vcb, PNG_FCB 
     }
     FileObject->CurrentByteOffset = SavedPosition;
     ExFreePoolWithTag(Zeros, TAG_NTFSNG);
+    return Status;
+}
+
+/*
+ * FSCTL_SET_SPARSE: marks the stream of the handle sparse (no input, or an input whose first byte, SetSparse, is not
+ * 0), or takes the mark away (first byte 0).  The data and its clusters stay as they are (ngc_set_sparse); the driver
+ * makes no hole, so the stream stays one it writes.  Measured on Windows: an input of 0, 1, 2, 4 or 8 bytes marks the
+ * file (first byte 1), a first byte 2 or 255 keeps the mark, 0 takes it away, also from a file never marked; the
+ * attribute 0x200 then shows on the stream (a named stream's file keeps its own attributes); FILE_WRITE_DATA,
+ * FILE_APPEND_DATA or FILE_WRITE_ATTRIBUTES is enough, FILE_READ_DATA or FILE_READ_ATTRIBUTES alone is refused
+ * (error 5); a directory is a bad parameter (error 87).  Windows takes the mark from a stream with holes too, giving the
+ * holes clusters; this driver does not fill holes and keeps the earlier answer there (STATUS_INVALID_DEVICE_REQUEST),
+ * as for a compressed or encrypted stream (Windows marks a compressed one), and on a volume mounted without the journal
+ * (ngc_set_sparse), mark and clear alike.
+ */
+static NTSTATUS NgSetSparse(PNG_VCB Vcb, PNG_FCB Fcb, PNG_CCB Ccb, PIRP Irp, PIO_STACK_LOCATION Stack)
+{
+    PUCHAR In = Irp->AssociatedIrp.SystemBuffer;
+    ULONG InLen = Stack->Parameters.FileSystemControl.InputBufferLength;
+    BOOLEAN Set = TRUE;
+    NTSTATUS Status = STATUS_SUCCESS;
+    int Err;
+
+    if (!Fcb || Fcb->IsVolume || Fcb->IsDirectory || !Fcb->HasNode)
+        return STATUS_INVALID_PARAMETER;
+    if (!Ccb || !(Ccb->Granted & (FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES)))
+        return STATUS_ACCESS_DENIED;
+    if (InLen && In)
+        Set = In[0] != 0;
+    if (Vcb->ReadOnly)
+        return STATUS_MEDIA_WRITE_PROTECTED;
+    if (Fcb->Stat.flags & (NGC_ATTR_COMPRESSED | NGC_ATTR_ENCRYPTED))
+        return STATUS_INVALID_DEVICE_REQUEST;
+
+    ExAcquireResourceExclusiveLite(Fcb->Header.Resource, TRUE);
+    NgAcquireCore(Vcb);
+    Err = NgEnsureNode(Fcb);
+    if (!Err)
+        Err = ngc_set_sparse(Vcb->Core, Fcb->Node, Set);
+    if (Err == -NGC_EEXIST || Err == -NGC_EOPNOTSUPP)
+        Status = STATUS_INVALID_DEVICE_REQUEST;
+    else if (Err)
+        Status = NgErrnoToStatus(Err);
+    if (Fcb->Node)
+    {
+        ngc_stat(Fcb->Node, &Fcb->Stat);
+        NgAfterChange(Vcb);
+    }
+    NgReleaseCore(Vcb);
+    ExReleaseResourceLite(Fcb->Header.Resource);
     return Status;
 }
 
@@ -2054,7 +2199,9 @@ static NTSTATUS NgUserFsRequest(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             return STATUS_SUCCESS;
         }
         case FSCTL_QUERY_ALLOCATED_RANGES:
-            return NgQueryAllocatedRanges(Fcb, FileObject ? FileObject->FsContext2 : NULL, Irp, Stack);
+            return NgQueryAllocatedRanges(Vcb, Fcb, FileObject ? FileObject->FsContext2 : NULL, Irp, Stack);
+        case FSCTL_SET_SPARSE:
+            return NgSetSparse(Vcb, Fcb, FileObject ? FileObject->FsContext2 : NULL, Irp, Stack);
         case FSCTL_SET_ZERO_DATA:
             return NgSetZeroData(DeviceObject, Vcb, Fcb, FileObject ? FileObject->FsContext2 : NULL, FileObject, Irp, Stack);
         case FSCTL_GET_REPARSE_POINT:
