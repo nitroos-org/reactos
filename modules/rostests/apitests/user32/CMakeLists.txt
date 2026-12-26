@@ -19,6 +19,7 @@ list(APPEND SOURCE
     ../include/msgtrace.c
     CallbackLifetimes.c
     CallProcAddress.c
+    CallProcHandle.c
     CallNextHookCallWnd.c
     DibSectionStaysWithProcess.c
     CallNextHookCbtCreate.c

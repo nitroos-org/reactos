@@ -52,6 +52,7 @@ extern void func_LifetimeSetFocusTopDestroy(void);
 extern void func_LifetimeWinEventUnhook(void);
 extern void func_LifetimeWindowListExitLeak(void);
 extern void func_CallProcAddress(void);
+extern void func_CallProcHandle(void);
 extern void func_CallNextHookCallWnd(void);
 extern void func_DibSectionStaysWithProcess(void);
 extern void func_CallNextHookCbtCreate(void);
@@ -449,6 +450,7 @@ const struct test winetest_testlist[] =
     { "LifetimeWinEventUnhook", func_LifetimeWinEventUnhook },
     { "LifetimeWindowListExitLeak", func_LifetimeWindowListExitLeak },
     { "CallProcAddress", func_CallProcAddress },
+    { "CallProcHandle", func_CallProcHandle },
     { "CallNextHookCallWnd", func_CallNextHookCallWnd },
     { "DibSectionStaysWithProcess", func_DibSectionStaysWithProcess },
     { "CallNextHookCbtCreate", func_CallNextHookCbtCreate },
