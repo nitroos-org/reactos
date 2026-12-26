@@ -472,6 +472,25 @@ SepTokenIsOwner(
  */
 #define SEP_TOKEN_WRITE_RESTRICTED  0x00010000
 
+/*
+ * NtSetInformationToken(TokenIntegrityLevel) lowered the token to Medium: it
+ * may not use some of its privileges (see SepPrivilegeUsableAtIntegrity). A
+ * TokenFlags bit of the kernel's own as well, copied with the token and not
+ * reported to user mode.
+ */
+#define SEP_TOKEN_LOWERED_TO_MEDIUM 0x00020000
+
+/*
+ * NtSetInformationToken(TokenIntegrityLevel) lowered the token from the System
+ * level, or it is a copy of such a token: lowering it on to Medium does not
+ * set the flag above. Not reported to user mode either. These bits are outside
+ * the TOKEN_* flags of the SDK; a new one there must not take their values.
+ */
+#define SEP_TOKEN_LOWERED_FROM_SYSTEM 0x00040000
+
+/* The levels from here to High are not Medium */
+#define SEP_MANDATORY_MEDIUM_PLUS_RID (SECURITY_MANDATORY_MEDIUM_RID + 0x100)
+
 /* Lowbox (AppContainer) tokens, lowbox.c */
 
 /*

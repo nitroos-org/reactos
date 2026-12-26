@@ -598,10 +598,15 @@ SepUpdatePrivilegeFlagsToken(
  * Untrusted keeps its privileges, disabled, and AdjustTokenPrivileges does
  * not enable them again (ERROR_NOT_ALL_ASSIGNED, the state stays disabled;
  * SeImpersonatePrivilege, SeBackupPrivilege, SeRestorePrivilege,
- * SeDebugPrivilege and SeShutdownPrivilege measured). Medium and above
- * are not restricted. SeChangeNotifyPrivilege (traverse checking, on which
- * every path lookup of a sandboxed process relies) is not measured and
- * stays usable.
+ * SeDebugPrivilege and SeShutdownPrivilege measured).
+ * SeChangeNotifyPrivilege (traverse checking, on which every path lookup of
+ * a sandboxed process relies) is not measured and stays usable.
+ *
+ * Measured on Windows 10 (19045): the token of an elevated administrator
+ * lowered to Medium loses exactly the seven privileges below in the same
+ * way; each other privilege it has can be enabled. A token that was not
+ * lowered to Medium (SEP_TOKEN_LOWERED_TO_MEDIUM) is not restricted there,
+ * and above Medium no token is.
  *
  * @param[in] Token
  * The token, locked by the caller.
@@ -617,12 +622,34 @@ SepPrivilegeUsableAtIntegrity(
     _In_ PTOKEN Token,
     _In_ ULONG Index)
 {
+    static const LUID* const NotAfterLowering[] =
+    {
+        &SeTakeOwnershipPrivilege,
+        &SeLoadDriverPrivilege,
+        &SeBackupPrivilege,
+        &SeRestorePrivilege,
+        &SeDebugPrivilege,
+        &SeImpersonatePrivilege,
+        &SeDelegateSessionUserImpersonatePrivilege
+    };
+    ULONG i;
+
     ASSERT(Index < Token->PrivilegeCount);
 
-    if (Token->IntegrityLevel >= SECURITY_MANDATORY_MEDIUM_RID)
-        return TRUE;
+    if (Token->IntegrityLevel < SECURITY_MANDATORY_MEDIUM_RID)
+        return RtlEqualLuid(&Token->Privileges[Index].Luid, &SeChangeNotifyPrivilege);
 
-    return RtlEqualLuid(&Token->Privileges[Index].Luid, &SeChangeNotifyPrivilege);
+    if (Token->IntegrityLevel < SEP_MANDATORY_MEDIUM_PLUS_RID &&
+        (Token->TokenFlags & SEP_TOKEN_LOWERED_TO_MEDIUM))
+    {
+        for (i = 0; i < RTL_NUMBER_OF(NotAfterLowering); i++)
+        {
+            if (RtlEqualLuid(&Token->Privileges[Index].Luid, NotAfterLowering[i]))
+                return FALSE;
+        }
+    }
+
+    return TRUE;
 }
 
 /**
