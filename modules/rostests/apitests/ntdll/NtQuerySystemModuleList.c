@@ -47,7 +47,8 @@ IsWow64(VOID)
 static
 ULONG
 RefusedCheck(
-    _In_ PCSTR Who)
+    _In_ PCSTR Who,
+    _In_ SYSTEM_INFORMATION_CLASS Class)
 {
     static const ULONG Sizes[] = { 0, 16, 0x100000 };
     ULONG Failures = 0, i, Length;
@@ -60,11 +61,11 @@ RefusedCheck(
     {
         RtlFillMemory(Buffer, 0x100000, SENTINEL);
         Length = 0xDEADBEEF;
-        Status = NtQuerySystemInformation(SystemModuleInformation, Sizes[i] ? Buffer : NULL, Sizes[i], &Length);
+        Status = NtQuerySystemInformation(Class, Sizes[i] ? Buffer : NULL, Sizes[i], &Length);
         if (Status != STATUS_ACCESS_DENIED || Length != 0 || (Sizes[i] && Buffer[0] != SENTINEL))
         {
-            printf("%s: size %lu: status 0x%lx length %lu first byte 0x%x, expected 0xC0000022, 0, untouched\n",
-                   Who, Sizes[i], (ULONG)Status, Length, Sizes[i] ? Buffer[0] : 0);
+            printf("%s class %lu: size %lu: status 0x%lx length %lu first byte 0x%x, expected 0xC0000022, 0, untouched\n",
+                   Who, (ULONG)Class, Sizes[i], (ULONG)Status, Length, Sizes[i] ? Buffer[0] : 0);
             Failures++;
         }
     }
@@ -265,7 +266,9 @@ Test_ImpersonatedLow(VOID)
         skip("cannot impersonate, error %lu\n", GetLastError());
         goto Done;
     }
-    Failures = RefusedCheck("IMPERSONATING LOW");
+    Failures = RefusedCheck("IMPERSONATING LOW", SystemModuleInformation);
+    if (is_reactos())
+        Failures += RefusedCheck("IMPERSONATING LOW", SystemModuleInformationEx);
     ok(RevertToSelf(), "RevertToSelf failed: %lu\n", GetLastError());
     ok(Failures == 0, "%lu cells of the impersonating thread failed\n", Failures);
 
@@ -324,7 +327,10 @@ START_TEST(NtQuerySystemModuleListLow)
         return;
     }
 
-    Failures += RefusedCheck("LOW");
+    Failures += RefusedCheck("LOW", SystemModuleInformation);
+    /* The extended list is refused the same way (not measured on Windows: ReactOS only) */
+    if (is_reactos())
+        Failures += RefusedCheck("LOW", SystemModuleInformationEx);
 
     Psapi = LoadLibraryW(L"psapi.dll");
     pEnumDeviceDrivers = Psapi ? (PFN_EnumDeviceDrivers)GetProcAddress(Psapi, "EnumDeviceDrivers") : NULL;
