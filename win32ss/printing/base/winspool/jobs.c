@@ -585,3 +585,11 @@ Cleanup:
     SetLastError(dwErrorCode);
     return (dwErrorCode == ERROR_SUCCESS);
 }
+
+/* The spooler takes no progress reports: say so */
+HRESULT WINAPI
+ReportJobProcessingProgress(HANDLE hPrinter, ULONG JobId, INT JobOperation, INT JobProgress)
+{
+    FIXME("(%p, %lu, %d, %d): not implemented\n", hPrinter, JobId, JobOperation, JobProgress);
+    return E_NOTIMPL;
+}

@@ -150,11 +150,12 @@ CreateDefaultProcessSecurityCommon(
 {
     NTSTATUS Status;
     BOOL Success;
-    PACL Dacl;
+    PACL Dacl = NULL, ObjectDacl;
     PTOKEN_OWNER OwnerOfToken;
-    PTOKEN_PRIMARY_GROUP PrimaryGroupOfToken;
+    PTOKEN_PRIMARY_GROUP PrimaryGroupOfToken = NULL;
+    PTOKEN_DEFAULT_DACL DefaultDaclOfToken = NULL;
     SECURITY_DESCRIPTOR AbsoluteSd;
-    ULONG DaclSize, TokenOwnerSize, PrimaryGroupSize, RelativeSDSize = 0;
+    ULONG DaclSize, TokenOwnerSize, PrimaryGroupSize, DefaultDaclSize, RelativeSDSize = 0;
     PSID OwnerSid = NULL, SystemSid = NULL, PrimaryGroupSid = NULL;
     PSECURITY_DESCRIPTOR RelativeSD = NULL;
     static SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
@@ -236,6 +237,41 @@ CreateDefaultProcessSecurityCommon(
         goto Quit;
     }
 
+    /*
+     * And the default DACL. The process and the thread get its entries: next to
+     * the owner and SYSTEM, the logon session of the token has read and execute
+     * access to them (measured on Windows 10).
+     */
+    Status = NtQueryInformationToken(TokenHandle,
+                                     TokenDefaultDacl,
+                                     NULL,
+                                     0,
+                                     &DefaultDaclSize);
+    if (Status == STATUS_BUFFER_TOO_SMALL)
+    {
+        DefaultDaclOfToken = RtlAllocateHeap(RtlGetProcessHeap(),
+                                             HEAP_ZERO_MEMORY,
+                                             DefaultDaclSize);
+        if (DefaultDaclOfToken == NULL)
+        {
+            ERR("CreateDefaultProcessSecurityCommon(): Failed to allocate buffer for the default DACL\n");
+            Success = FALSE;
+            goto Quit;
+        }
+
+        Status = NtQueryInformationToken(TokenHandle,
+                                         TokenDefaultDacl,
+                                         DefaultDaclOfToken,
+                                         DefaultDaclSize,
+                                         &DefaultDaclSize);
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("CreateDefaultProcessSecurityCommon(): Failed to query the default DACL (Status 0x%08lx)\n", Status);
+        Success = FALSE;
+        goto Quit;
+    }
+
     /* Create the SYSTEM SID */
     if (!AllocateAndInitializeSid(&NtAuthority,
                                   1,
@@ -306,8 +342,13 @@ CreateDefaultProcessSecurityCommon(
         goto Quit;
     }
 
+    /* A token without a default DACL leaves the owner and SYSTEM */
+    ObjectDacl = Dacl;
+    if (DefaultDaclOfToken != NULL && DefaultDaclOfToken->DefaultDacl != NULL)
+        ObjectDacl = DefaultDaclOfToken->DefaultDacl;
+
     /* Set the DACL to the security descriptor */
-    if (!SetSecurityDescriptorDacl(&AbsoluteSd, TRUE, Dacl, FALSE))
+    if (!SetSecurityDescriptorDacl(&AbsoluteSd, TRUE, ObjectDacl, FALSE))
     {
         ERR("CreateDefaultProcessSecurityCommon(): Failed to set up DACL to absolute security descriptor (error %lu)\n", GetLastError());
         Success = FALSE;
@@ -375,6 +416,9 @@ Quit:
 
     if (PrimaryGroupOfToken != NULL)
         RtlFreeHeap(RtlGetProcessHeap(), 0, PrimaryGroupOfToken);
+
+    if (DefaultDaclOfToken != NULL)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, DefaultDaclOfToken);
 
     if (SystemSid != NULL)
         FreeSid(SystemSid);

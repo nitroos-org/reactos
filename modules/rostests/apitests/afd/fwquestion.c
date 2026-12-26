@@ -7,7 +7,9 @@
  *              rules are named after the program's FileDescription, or else its file name without the extension in
  *              lower case; the description is the same text and the group is empty. Rules of a question that was
  *              still open when the service ended are deleted when it starts again. Five programs that listen one
- *              after the other are all asked at the same time, each with its own block rules.
+ *              after the other are all asked at the same time, each with its own block rules. The program's file can be
+ *              renamed and deleted while its question is open, and its rules keep the name they had at ask time; the
+ *              question shows the name it is started with.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The tests start copies of this program that listen on all interfaces, so the machine asks about each. Every rule
@@ -25,6 +27,7 @@
 #include <stdio.h>
 
 #define ALLOW_BUTTON 1013   /* the control id of "Allow access" in fwalert.exe */
+#define NAME_TEXT 1004      /* the control id of the program name in fwalert.exe */
 #define PATH_TEXT 1008      /* the control id of the program path in fwalert.exe */
 #define FIRST_PORT 47961
 #define ASK_MS 10000        /* the service looks once a second and leaves 2 s between two questions */
@@ -597,6 +600,133 @@ done:
     Clean(Policy, Copy, What);
 }
 
+/*
+ * The program's file is free while its question is open: once the program has ended, its file can be renamed and
+ * deleted and its folder removed (an update or an uninstall does not wait for the answer). The question still shows
+ * the name and the path it was asked with, and after Cancel the block rules keep the name they had at ask time
+ */
+static void
+RunFileFree(INetFwPolicy2 *Policy, PCWSTR Folder, LONG Current)
+{
+    const char *What = "file free";
+    WCHAR Own[MAX_PATH], Copy[MAX_PATH], Moved[MAX_PATH + 4], Command[MAX_PATH + 40], Text[MAX_PATH];
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi = { 0 };
+    ALERT Alert;
+    RULES Rules;
+    DWORD ExitCode;
+    BOOL Made = FALSE, Gone = FALSE, Removed = FALSE;
+
+    Copy[0] = Moved[0] = 0;
+    wsprintfW(Own, L"%s\\held", Folder);
+    CHECK(CreateDirectoryW(Own, NULL), "%s: cannot create the program's folder: %lu\n", What, GetLastError());
+    CHECK(Made = MakeCopyOf(L"fwquestion_desc.exe", Own, L"Held", Copy), "%s: no copy\n", What);
+    /* the working directory is the parent: only the program file itself is in its folder */
+    wsprintfW(Command, L"\"%s\" listen %d", Copy, FIRST_PORT + 20);
+    CHECK(CreateProcessW(Copy, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, Folder, &si, &pi),
+          "%s: cannot start the listener: %lu\n", What, GetLastError());
+    CHECK(WaitQuestion(Copy, ASK_MS, &Alert), "%s: the firewall did not ask\n", What);
+    StopListener(&pi);
+    Pump(1500);
+
+    wsprintfW(Moved, L"%s.old", Copy);
+    ok(MoveFileW(Copy, Moved), "%s: the program cannot be renamed while it is asked about: %lu\n", What,
+       GetLastError());
+    Gone = DeleteFileW(Moved);
+    ok(Gone, "%s: the renamed program cannot be deleted while it is asked about: %lu\n", What, GetLastError());
+    Removed = RemoveDirectoryW(Own);
+    ok(Removed, "%s: the program's folder cannot be removed while it is asked about: %lu\n", What, GetLastError());
+
+    CHECK(IsWindow(Alert.Window) && IsWindowVisible(Alert.Window), "%s: the question went with the file\n", What);
+    /* WM_GETTEXT: the name may be an edit control, whose text is not its window name */
+    Text[0] = 0;
+    SendDlgItemMessageW(Alert.Window, NAME_TEXT, WM_GETTEXT, ARRAYSIZE(Text), (LPARAM)Text);
+    ok(!wcscmp(Text, DESC_NAME), "%s: the question shows the name %s\n", What, wine_dbgstr_w(Text));
+    Text[0] = 0;
+    GetDlgItemTextW(Alert.Window, PATH_TEXT, Text, ARRAYSIZE(Text));
+    ok(!_wcsicmp(Text, Copy), "%s: the question shows the path %s\n", What, wine_dbgstr_w(Text));
+
+    CHECK(Answer(&Alert, FALSE, &ExitCode), "%s: the question stayed after Cancel\n", What);
+    ok(ExitCode == FWALERT_BLOCK, "%s: the answer is 0x%lx\n", What, ExitCode);
+    ok(WaitRules(Policy, Copy, 0, 2, 3000, &Rules) && AreBlockRules(&Rules, Current),
+       "%s, after Cancel: rules %d (allow %d, block %d, tcp %d, udp %d, profiles 0x%lx)\n", What,
+       Rules.Total, Rules.Allow, Rules.Block, Rules.Tcp, Rules.Udp, Rules.Profiles);
+    CheckNames(&Rules, DESC_NAME, "file free, after Cancel");
+
+done:
+    StopListener(&pi);
+    if (Made)
+    {
+        Clean(Policy, Copy, What);
+        if (!Gone)
+            DeleteFileW(Moved);
+    }
+    if (!Removed)
+        RemoveDirectoryW(Own);
+}
+
+/*
+ * The question shows the name it is started with (the service passes the one its rules get), not the program's own
+ * FileDescription read again; an empty name: the file name without its extension. The dialog is started here directly,
+ * for a copy of fwquestion_desc.exe, and ended with Cancel
+ */
+static void
+RunGivenName(PCWSTR Folder)
+{
+    static const struct { PCWSTR Argument, Shown; } Cases[] =
+    {
+        { L"\"Name \\\"Given\\\" By The Service\"", L"Name \"Given\" By The Service" },
+        { L"\"\"", NULL },
+    };
+    const char *What = "given name";
+    WCHAR Exe[MAX_PATH], Copy[MAX_PATH], Command[3 * MAX_PATH], Text[MAX_PATH], Base[MAX_PATH], *Dot;
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    ALERT Alert;
+    DWORD ExitCode;
+    BOOL Made = FALSE;
+    int i;
+
+    GetSystemDirectoryW(Exe, MAX_PATH);
+    lstrcatW(Exe, L"\\fwalert.exe");
+    CHECK(Made = MakeCopyOf(L"fwquestion_desc.exe", Folder, L"Given", Copy), "%s: no copy\n", What);
+    lstrcpyW(Base, wcsrchr(Copy, L'\\') + 1);
+    if ((Dot = wcsrchr(Base, L'.')) != NULL)
+        *Dot = 0;
+    for (i = 0; i < ARRAYSIZE(Cases); i++)
+    {
+        wsprintfW(Command, L"\"%s\" /prompt 2 \"%s\" %s", Exe, Copy, Cases[i].Argument);
+        if (!CreateProcessW(Exe, Command, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+        {
+            ok(0, "%s %d: cannot start the dialog: %lu\n", What, i, GetLastError());
+            continue;
+        }
+        CloseHandle(pi.hThread);
+        if (WaitQuestion(Copy, 10000, &Alert))
+        {
+            Text[0] = 0;
+            SendDlgItemMessageW(Alert.Window, NAME_TEXT, WM_GETTEXT, ARRAYSIZE(Text), (LPARAM)Text);
+            ok(!wcscmp(Text, Cases[i].Shown ? Cases[i].Shown : Base), "%s %d: the question shows the name %s\n", What,
+               i, wine_dbgstr_w(Text));
+            ok(Answer(&Alert, FALSE, &ExitCode) && ExitCode == FWALERT_BLOCK, "%s %d: the answer is 0x%lx\n", What, i,
+               ExitCode);
+        }
+        else
+            ok(0, "%s %d: no dialog\n", What, i);
+        /* the dialog this test started, and no other process, does not stay on the desktop */
+        if (WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0)
+        {
+            TerminateProcess(pi.hProcess, 0);
+            WaitForSingleObject(pi.hProcess, 3000);
+        }
+        CloseHandle(pi.hProcess);
+    }
+
+done:
+    if (Made)
+        DeleteFileW(Copy);
+}
+
 #define MANY 5          /* programs that listen one after the other */
 #define MANY_GAP_MS 2000
 
@@ -978,6 +1108,21 @@ done:
         RegDeleteValueW(Open, Kept);
         RegCloseKey(Open);
     }
+}
+
+START_TEST(fwprogramfile)
+{
+    INetFwPolicy2 *Policy;
+    WCHAR Folder[MAX_PATH] = L"";
+    LONG Current;
+
+    CoInitialize(NULL);
+    if (Prepare(&Policy, &Current, Folder))
+    {
+        RunFileFree(Policy, Folder, Current);
+        RunGivenName(Folder);
+    }
+    Finish(Policy, Folder);
 }
 
 START_TEST(fwmanyquestions)

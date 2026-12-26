@@ -88,9 +88,18 @@ typedef struct _E1000_ADAPTER
     NDIS_PHYSICAL_ADDRESS ReceiveDescriptorsPa;
 
     E1000_RCVBUF_SIZE ReceiveBufferType;
-    volatile PUCHAR ReceiveBuffer;
-    NDIS_PHYSICAL_ADDRESS ReceiveBufferPa;
     ULONG ReceiveBufferEntrySize;
+
+    /* The receive buffers, in blocks of a page (of one buffer, if that is larger): a single block for the whole
+       ring would have to be contiguous physical memory, which is not to be had when the adapter is started on a
+       system that has been up for a while */
+    struct
+    {
+        volatile PUCHAR Va;
+        NDIS_PHYSICAL_ADDRESS Pa;
+    } ReceiveBlock[NUM_RECEIVE_DESCRIPTORS];
+    ULONG ReceiveBlockSize;
+    ULONG ReceiveBuffersPerBlock;
 
     /* The last descriptor given back to the adapter, and the tail register value (RDT) written last.
        The registers are device memory (every access is a VM exit): the ring is tracked here, and
