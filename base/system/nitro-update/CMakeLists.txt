@@ -53,6 +53,6 @@ add_library(nitroupd_win32_test STATIC
     nu_net.c
     nu_cache.c
     nu_sysview.c)
-target_compile_definitions(nitroupd_win32_test PUBLIC NU_TEST_HOOKS)
+target_compile_definitions(nitroupd_win32_test PRIVATE NU_TEST_HOOKS)
 target_link_libraries(nitroupd_win32_test nitroupd_core)
 add_dependencies(nitroupd_win32_test psdk)
