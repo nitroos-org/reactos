@@ -488,9 +488,14 @@ ExfWaitForRundownProtectionReleaseCacheAware(IN PEX_RUNDOWN_REF_CACHE_AWARE RunR
                           SynchronizationEvent,
                           FALSE);
 
-        /* Do we have to wait? If so, go ahead! */
+        /*
+         * Holders that released after their runref got the wait block have
+         * already taken their count off WaitBlock.Count (it went below zero).
+         * Add the counts found in the runrefs: if the result is not zero,
+         * holders are still out and the last of them sets the event.
+         */
         if (InterlockedExchangeAddSizeT(&WaitBlock.Count,
-                                        (LONG_PTR)TotalCount >> EX_RUNDOWN_COUNT_SHIFT) ==
+                                        (LONG_PTR)TotalCount >> EX_RUNDOWN_COUNT_SHIFT) !=
                                        -(LONG_PTR)(TotalCount >> EX_RUNDOWN_COUNT_SHIFT))
         {
             KeWaitForSingleObject(&WaitBlock.WakeEvent, Executive, KernelMode, FALSE, NULL);

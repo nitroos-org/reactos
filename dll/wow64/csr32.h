@@ -168,8 +168,15 @@ typedef struct { ULONG ConsoleHandle; ULONG NumButtons; } WOW64_CONSOLE_GETMOUSE
 typedef struct { ULONG ConsoleHandle, OutputHandle; BOOLEAN MaximumWindow; ULONG FontInfo; ULONG NumFonts; }
     WOW64_CONSOLE_GETFONTINFO;
 typedef struct { ULONG ConsoleHandle, OutputHandle; ULONG FontIndex; COORD FontSize; } WOW64_CONSOLE_GETFONTSIZE;
-typedef struct { ULONG ConsoleHandle, OutputHandle; BOOLEAN MaximumWindow; ULONG FontIndex; COORD FontSize; }
-    WOW64_CONSOLE_GETCURRENTFONT;
+typedef struct
+{
+    ULONG ConsoleHandle, OutputHandle;
+    BOOLEAN MaximumWindow;
+    ULONG FontIndex;
+    COORD FontSize;
+    ULONG FontFamily, FontWeight;
+    WCHAR FaceName[32];
+} WOW64_CONSOLE_GETCURRENTFONT;
 typedef struct { ULONG ConsoleHandle, OutputHandle; } WOW64_CONSOLE_SETACTIVESCREENBUFFER;
 typedef struct { ULONG ConsoleHandle, InputHandle; } WOW64_CONSOLE_FLUSHINPUTBUFFER;
 typedef struct { ULONG ConsoleHandle, OutputHandle; COORD Size; } WOW64_CONSOLE_GETLARGESTWINDOWSIZE;
@@ -186,7 +193,14 @@ typedef struct
     BOOLEAN Unicode;
 } WOW64_CONSOLE_SCROLLSCREENBUFFER;
 typedef struct { ULONG ConsoleHandle, OutputHandle; WORD Attributes; } WOW64_CONSOLE_SETTEXTATTRIB;
-typedef struct { ULONG ConsoleHandle, OutputHandle; ULONG FontIndex; } WOW64_CONSOLE_SETFONT;
+typedef struct
+{
+    ULONG ConsoleHandle, OutputHandle;
+    ULONG FontIndex;
+    COORD FontSize;
+    ULONG FontFamily, FontWeight;
+    WCHAR FaceName[32];
+} WOW64_CONSOLE_SETFONT;
 typedef struct { ULONG ConsoleHandle, OutputHandle; BOOL Show; INT RefCount; } WOW64_CONSOLE_SHOWCURSOR;
 typedef struct
 {
@@ -258,11 +272,11 @@ typedef struct
 C_ASSERT(sizeof(WOW64_CONSOLE_GETNUMFONTS) == 8 && sizeof(WOW64_CONSOLE_GETNUMINPUTEVENTS) == 12);
 C_ASSERT(sizeof(WOW64_CONSOLE_GETSETCURSORINFO) == 16 && sizeof(WOW64_CONSOLE_GETMOUSEINFO) == 8);
 C_ASSERT(sizeof(WOW64_CONSOLE_GETFONTINFO) == 20 && sizeof(WOW64_CONSOLE_GETFONTSIZE) == 16);
-C_ASSERT(sizeof(WOW64_CONSOLE_GETCURRENTFONT) == 20 && sizeof(WOW64_CONSOLE_SETACTIVESCREENBUFFER) == 8);
+C_ASSERT(sizeof(WOW64_CONSOLE_GETCURRENTFONT) == 92 && sizeof(WOW64_CONSOLE_SETACTIVESCREENBUFFER) == 8);
 C_ASSERT(sizeof(WOW64_CONSOLE_FLUSHINPUTBUFFER) == 8 && sizeof(WOW64_CONSOLE_GETLARGESTWINDOWSIZE) == 12);
 C_ASSERT(sizeof(WOW64_CONSOLE_SETSCREENBUFFERSIZE) == 12 && sizeof(WOW64_CONSOLE_SETCURSORPOSITION) == 12);
 C_ASSERT(sizeof(WOW64_CONSOLE_SETWINDOWINFO) == 20 && sizeof(WOW64_CONSOLE_SCROLLSCREENBUFFER) == 40);
-C_ASSERT(sizeof(WOW64_CONSOLE_SETTEXTATTRIB) == 12 && sizeof(WOW64_CONSOLE_SETFONT) == 12);
+C_ASSERT(sizeof(WOW64_CONSOLE_SETTEXTATTRIB) == 12 && sizeof(WOW64_CONSOLE_SETFONT) == 88);
 C_ASSERT(sizeof(WOW64_CONSOLE_SHOWCURSOR) == 16 && sizeof(WOW64_CONSOLE_DUPLICATEHANDLE) == 24);
 C_ASSERT(sizeof(WOW64_CONSOLE_GETHANDLEINFO) == 12 && sizeof(WOW64_CONSOLE_SETHANDLEINFO) == 16);
 C_ASSERT(sizeof(WOW64_CONSOLE_CLOSEHANDLE) == 8 && sizeof(WOW64_CONSOLE_GETDISPLAYMODE) == 8);

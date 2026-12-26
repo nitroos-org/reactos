@@ -342,14 +342,19 @@ ConSrvInheritHandlesTable(IN PCONSOLE_PROCESS_DATA SourceProcessData,
 
             /*
              * The kernel gave the child the wait handle of the parent only if it
-             * inherited handles at all and this one was listed. Otherwise the
+             * inherited handles at all and this one was listed (with a handle list, only
+             * a listed one has a wait handle of the parent's value). Otherwise the
              * value names nothing, or another object, in the child: the entry
              * gets a wait handle of its own and so a new value, and the child
              * learns the new values of its standard handles when it connects
              * (ConSrvRemapInheritedHandle), as a child that does not inherit
              * handles gets new standard handles on Windows.
              */
-            if (!ConSrvHandleValueIsLive(TargetProcessData, Entry->Value, Entry->Object))
+            if ((TargetProcess->HandleListPresent &&
+                 (TargetProcess->InheritHandleCount == 0 ||
+                  bsearch(&Entry->Value, TargetProcess->InheritHandleList, TargetProcess->InheritHandleCount,
+                         sizeof(HANDLE), ConSrvCompareHandleValues) == NULL)) ||
+                !ConSrvHandleValueIsLive(TargetProcessData, Entry->Value, Entry->Object))
             {
                 HANDLE NewValue;
 
@@ -358,6 +363,15 @@ ConSrvInheritHandlesTable(IN PCONSOLE_PROCESS_DATA SourceProcessData,
                 {
                     Entry->InheritedValue = Entry->Value;
                     Entry->Value = NewValue;
+                }
+                else
+                {
+                    /* The entry cannot get a value of its own and must not keep the value of the
+                       parent, which does not name it in this process: the process has no such entry */
+                    AdjustHandleCounts(Entry, -1);
+                    RtlZeroMemory(Entry, sizeof(*Entry));
+                    if (!TargetProcess->HandleListPresent)
+                        --j;
                 }
             }
         }
@@ -437,6 +451,23 @@ ConSrvDiscardRenumberedHandles(IN PCONSOLE_PROCESS_DATA ProcessData,
             {
                 ConSrvCloseHandle(ProcessData, Entry);
             }
+        }
+    }
+
+    /*
+     * With an explicit handle list and explicit standard handles, the process has the console
+     * handles that are in the list and no other (measured on Windows 10: no value of the process
+     * answers a console call for the console handles of the parent that were left out): the
+     * entries that inheriting renumbered are not given to the process either.
+     */
+    if (ProcessData->Process->HandleListPresent)
+    {
+        for (i = 0; i < ProcessData->HandleTableSize; i++)
+        {
+            PCONSOLE_IO_HANDLE Entry = &ProcessData->HandleTable[i];
+
+            if (Entry->Object != NULL && Entry->InheritedValue != NULL)
+                ConSrvCloseHandle(ProcessData, Entry);
         }
     }
     RtlLeaveCriticalSection(&ProcessData->HandleTableLock);

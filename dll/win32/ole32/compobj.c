@@ -365,27 +365,30 @@ LSTATUS create_classes_key( HKEY hkey, const WCHAR *name, REGSAM access, HKEY *r
  * token was in effect at its first use: a client's, if a service used it first while impersonating. It is merged only
  * when it is the hive of the process token's own user (.DEFAULT for the system account).
  */
-static BOOL current_user_is_process_user(void)
+/*
+ * \REGISTRY\USER\<the process token's user>, .DEFAULT for the system account. It is kept from the first time the token
+ * could be read, when the library is loaded: a thread of another user may be refused the process token.
+ */
+static BOOL get_process_user_hive(WCHAR *path)
 {
     static const WCHAR users[] = L"\\REGISTRY\\USER\\";
-    static const WCHAR software[] = L"\\Software";
+    static WCHAR hive[256];
+    static LONG known;
     union
     {
         TOKEN_USER user;
         BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
     } token_user;
-    union
-    {
-        KEY_NAME_INFORMATION info;
-        BYTE buffer[sizeof(KEY_NAME_INFORMATION) + 256 * sizeof(WCHAR)];
-    } key_name;
-    WCHAR expected[256], *sid;
+    WCHAR *sid;
     HANDLE token;
     DWORD size;
-    ULONG length;
-    NTSTATUS status;
-    HKEY key;
     BOOL ret;
+
+    if (InterlockedCompareExchange(&known, 0, 0))
+    {
+        lstrcpyW(path, hive);
+        return TRUE;
+    }
 
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
         return FALSE;
@@ -393,10 +396,31 @@ static BOOL current_user_is_process_user(void)
     CloseHandle(token);
     if (!ret || !ConvertSidToStringSidW(token_user.user.User.Sid, &sid))
         return FALSE;
-    lstrcpyW(expected, users);
-    lstrcatW(expected, IsWellKnownSid(token_user.user.User.Sid, WinLocalSystemSid) ? L".DEFAULT" : sid);
-    lstrcatW(expected, software);
+    lstrcpyW(path, users);
+    lstrcatW(path, IsWellKnownSid(token_user.user.User.Sid, WinLocalSystemSid) ? L".DEFAULT" : sid);
     LocalFree(sid);
+
+    /* Every writer writes the same name */
+    lstrcpyW(hive, path);
+    InterlockedExchange(&known, 1);
+    return TRUE;
+}
+
+static BOOL current_user_is_process_user(void)
+{
+    union
+    {
+        KEY_NAME_INFORMATION info;
+        BYTE buffer[sizeof(KEY_NAME_INFORMATION) + 256 * sizeof(WCHAR)];
+    } key_name;
+    WCHAR expected[256];
+    ULONG length;
+    NTSTATUS status;
+    HKEY key;
+
+    if (!get_process_user_hive(expected))
+        return FALSE;
+    lstrcatW(expected, L"\\Software");
 
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software", 0, KEY_QUERY_VALUE, &key))
         return FALSE;
@@ -412,14 +436,50 @@ static BOOL current_user_is_process_user(void)
  * The elevated half of a split token (an elevated process under UAC) reads the machine's classes only, as Windows does:
  * what an unelevated program registered must not run elevated. So does a thread that impersonates (also one whose
  * token cannot be opened, as at the anonymous level), whose classes would be those of another user than the process's,
- * and a process whose HKEY_CURRENT_USER is not its own user's. A request for the 64-bit view reads the machine's too.
+ * and a process whose HKEY_CURRENT_USER is not its own user's. A class asked in the 64-bit view reads the machine's too.
  */
-static BOOL user_classes_are_read(void)
+/* Whether the process token is elevated, meaningful once process_elevation_type() has answered */
+static LONG process_elevated;
+
+/* The elevation type of the process token, or 0 while it cannot be asked */
+static LONG process_elevation_type(void)
 {
-    static LONG split_elevated = -1;
-    TOKEN_ELEVATION_TYPE type = TokenElevationTypeDefault;
+    static LONG elevation_type;
+    TOKEN_ELEVATION_TYPE type;
+    TOKEN_ELEVATION elevation;
     HANDLE token;
     DWORD size;
+
+    if (!InterlockedCompareExchange(&elevation_type, 0, 0))
+    {
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+            return 0;
+        if (GetTokenInformation(token, TokenElevationType, &type, sizeof(type), &size) &&
+            GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size))
+        {
+            InterlockedExchange(&process_elevated, elevation.TokenIsElevated != 0);
+            InterlockedExchange(&elevation_type, type);
+        }
+        CloseHandle(token);
+    }
+    return elevation_type;
+}
+
+static BOOL is_split_elevated(void)
+{
+    LONG type = process_elevation_type();
+
+    return !type || type == TokenElevationTypeFull;
+}
+
+static BOOL process_classes_are_merged(void)
+{
+    return !is_split_elevated() && current_user_is_process_user();
+}
+
+static BOOL user_classes_are_read(void)
+{
+    HANDLE token;
 
     if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
     {
@@ -429,16 +489,54 @@ static BOOL user_classes_are_read(void)
     if (GetLastError() != ERROR_NO_TOKEN)
         return FALSE;
 
-    if (split_elevated == -1)
+    return process_classes_are_merged();
+}
+
+/* Whose identity the thread has, as far as a lookup of a type library or of a file extension minds */
+enum thread_user
+{
+    THREAD_PROCESS_USER,    /* no token, or one of the process's user that may be used */
+    THREAD_OTHER_USER,
+    THREAD_IDENTIFICATION,  /* at the identification level */
+    THREAD_ANONYMOUS,       /* anonymous, or a token that cannot be asked */
+};
+
+static enum thread_user get_thread_user(void)
+{
+    union
     {
-        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
-            return FALSE;
-        if (!GetTokenInformation(token, TokenElevationType, &type, sizeof(type), &size))
-            type = TokenElevationTypeFull;
-        CloseHandle(token);
-        InterlockedExchange(&split_elevated, type == TokenElevationTypeFull);
+        TOKEN_USER user;
+        BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } thread_user, process_user;
+    SECURITY_IMPERSONATION_LEVEL level;
+    enum thread_user ret = THREAD_OTHER_USER;
+    HANDLE thread, process;
+    DWORD size;
+
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &thread))
+        return GetLastError() == ERROR_NO_TOKEN ? THREAD_PROCESS_USER : THREAD_ANONYMOUS;
+
+    if (!GetTokenInformation(thread, TokenImpersonationLevel, &level, sizeof(level), &size) ||
+        level < SecurityIdentification ||
+        !GetTokenInformation(thread, TokenUser, &thread_user, sizeof(thread_user), &size) ||
+        IsWellKnownSid(thread_user.user.User.Sid, WinAnonymousSid))
+    {
+        ret = THREAD_ANONYMOUS;
     }
-    return !split_elevated && current_user_is_process_user();
+    else if (level == SecurityIdentification)
+    {
+        ret = THREAD_IDENTIFICATION;
+    }
+    else if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &process))
+    {
+        /* a thread of another user may be refused the process token: it stays THREAD_OTHER_USER */
+        if (GetTokenInformation(process, TokenUser, &process_user, sizeof(process_user), &size) &&
+            EqualSid(thread_user.user.User.Sid, process_user.user.User.Sid))
+            ret = THREAD_PROCESS_USER;
+        CloseHandle(process);
+    }
+    CloseHandle(thread);
+    return ret;
 }
 
 /*
@@ -452,18 +550,11 @@ static LSTATUS open_merged_classes_key(HKEY root, const WCHAR *name, REGSAM acce
 }
 #endif
 
-LSTATUS open_classes_key( HKEY hkey, const WCHAR *name, REGSAM access, HKEY *retkey )
+static LSTATUS open_machine_classes_key( HKEY hkey, const WCHAR *name, REGSAM access, HKEY *retkey )
 {
     OBJECT_ATTRIBUTES attr;
     UNICODE_STRING nameW;
 
-    if (!(hkey = get_classes_root_hkey( hkey, access ))) return ERROR_INVALID_HANDLE;
-
-#ifdef __REACTOS__
-    if (!(access & KEY_WOW64_64KEY) && user_classes_are_read())
-        return open_merged_classes_key(hkey, name, access, retkey);
-
-#endif
     attr.Length = sizeof(attr);
     attr.RootDirectory = hkey;
     attr.ObjectName = &nameW;
@@ -478,6 +569,172 @@ LSTATUS open_classes_key( HKEY hkey, const WCHAR *name, REGSAM access, HKEY *ret
 
     return RtlNtStatusToDosError( NtOpenKey( (HANDLE *)retkey, access, &attr ) );
 }
+
+LSTATUS open_classes_key( HKEY hkey, const WCHAR *name, REGSAM access, HKEY *retkey )
+{
+    if (!(hkey = get_classes_root_hkey( hkey, access ))) return ERROR_INVALID_HANDLE;
+
+#ifdef __REACTOS__
+    if (!(access & KEY_WOW64_64KEY) && user_classes_are_read())
+        return open_merged_classes_key(hkey, name, access, retkey);
+
+#endif
+    return open_machine_classes_key( hkey, name, access, retkey );
+}
+
+#ifdef __REACTOS__
+/*
+ * The user's classes, else the machine's, in the 64-bit view, for a 32-bit program. advapi32's merged handle does not
+ * do it: it opens the user's half again by name, without the view, which gives the 32-bit one. As there, only a key
+ * the user does not have leaves the machine's: one that cannot be opened is reported.
+ */
+static LSTATUS open_merged_classes_key_64( HKEY root, const WCHAR *name, REGSAM access, HKEY *retkey )
+{
+    static const WCHAR prefix[] = L"Software\\Classes\\";
+    WCHAR path[400];
+    LSTATUS res;
+
+    if (ARRAY_SIZE(prefix) + lstrlenW(name) > ARRAY_SIZE(path)) return ERROR_FILENAME_EXCED_RANGE;
+    lstrcpyW(path, prefix);
+    lstrcatW(path, name);
+
+    res = RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, access, retkey);
+    if (res != ERROR_FILE_NOT_FOUND) return res;
+    return open_machine_classes_key( root, name, access, retkey );
+}
+
+/*
+ * What an anonymous or identification-level thread is told, as the callers translate it. For an anonymous thread
+ * Windows says E_ACCESSDENIED in an elevated process whose token was not split (ERROR_CANT_OPEN_ANONYMOUS), and E_FAIL
+ * in either half of a split one (ERROR_BAD_IMPERSONATION_LEVEL). The other cases are told what a thread is that the
+ * key refuses (ERROR_ACCESS_DENIED).
+ */
+static LSTATUS unusable_identity_error(enum thread_user user)
+{
+    LONG type;
+
+    if (user == THREAD_IDENTIFICATION)
+        return ERROR_ACCESS_DENIED;
+
+    type = process_elevation_type();
+    if (type != TokenElevationTypeDefault)
+        return ERROR_BAD_IMPERSONATION_LEVEL;
+    return process_elevated ? ERROR_CANT_OPEN_ANONYMOUS : ERROR_ACCESS_DENIED;
+}
+
+/*
+ * For the TypeLib and Interface keys that say which type library to load. As a class, but a thread that impersonates
+ * the process's own user reads what the process reads, as Windows does, and one whose identity cannot be used is told
+ * so (unusable_identity_error()). A 32-bit program that asks for the 64-bit view is given the user's
+ * keys of that view too.
+ */
+static LSTATUS open_typelib_key_as( enum thread_user user, HKEY hkey, const WCHAR *name, REGSAM access,
+                                    HKEY *retkey )
+{
+    LSTATUS res;
+    HKEY root;
+
+    if (user >= THREAD_IDENTIFICATION) return unusable_identity_error( user );
+    if (!(root = get_classes_root_hkey( hkey, access ))) return ERROR_INVALID_HANDLE;
+
+    if (user != THREAD_PROCESS_USER || !process_classes_are_merged())
+        res = open_machine_classes_key( root, name, access, retkey );
+    else if (access & KEY_WOW64_64KEY)
+        res = open_merged_classes_key_64( root, name, access, retkey );
+    else
+        res = open_merged_classes_key(root, name, access, retkey);
+
+    return res;
+}
+
+LSTATUS open_typelib_key( HKEY hkey, const WCHAR *name, REGSAM access, HKEY *retkey )
+{
+    return open_typelib_key_as( get_thread_user(), hkey, name, access, retkey );
+}
+
+/*
+ * Opens name below the classes of the process token's user, by the hive's own name: neither RegOverridePredefKey()
+ * of HKEY_CURRENT_USER nor the thread's user changes which hive that is. The thread must still be let in.
+ */
+static LSTATUS open_process_user_classes_key( const WCHAR *name, REGSAM access, HKEY *retkey )
+{
+    static const WCHAR classes[] = L"\\Software\\Classes\\";
+    OBJECT_ATTRIBUTES attr;
+    UNICODE_STRING nameW;
+    WCHAR path[600];
+
+    if (!get_process_user_hive(path)) return ERROR_FILE_NOT_FOUND;
+    if (lstrlenW(path) + ARRAY_SIZE(classes) + lstrlenW(name) > ARRAY_SIZE(path)) return ERROR_FILENAME_EXCED_RANGE;
+    lstrcatW(path, classes);
+    lstrcatW(path, name);
+
+    RtlInitUnicodeString( &nameW, path );
+    InitializeObjectAttributes( &attr, &nameW, OBJ_CASE_INSENSITIVE, NULL, NULL );
+    return RtlNtStatusToDosError( NtOpenKey( (HANDLE *)retkey, access, &attr ) );
+}
+
+/*
+ * For Interface\{iid}\TypeLib, which names the library of an interface. Read as the other type library keys, with
+ * these exceptions, as Windows does:
+ *  - the elevated half of a split token and a thread of another user take what the process user's key says, when
+ *    the machine has the interface too. A thread that may not open that key is told so, and is not given the
+ *    machine's in its place: the thread keeps its identity;
+ *  - otherwise a process whose HKEY_CURRENT_USER is not its own user's still reads its own user's key first.
+ * The library that is named is looked up with open_typelib_key().
+ */
+LSTATUS open_interface_typelib_key( const WCHAR *name, REGSAM access, HKEY *retkey )
+{
+    enum thread_user user = get_thread_user();
+    HKEY hkey = NULL, user_key;
+    LSTATUS res;
+
+    if (user >= THREAD_IDENTIFICATION)
+        return unusable_identity_error( user );
+
+    /* One answer about the thread's identity for both keys */
+    res = open_typelib_key_as( user, HKEY_CLASSES_ROOT, name, access, &hkey );
+
+    if (user == THREAD_OTHER_USER || is_split_elevated())
+    {
+        if (res == ERROR_SUCCESS && !(access & KEY_WOW64_64KEY))
+        {
+            LSTATUS user_res = open_process_user_classes_key( name, access, &user_key );
+
+            if (user_res == ERROR_SUCCESS)
+            {
+                RegCloseKey( hkey );
+                hkey = user_key;
+            }
+            else if (user == THREAD_OTHER_USER && user_res == ERROR_ACCESS_DENIED)
+            {
+                RegCloseKey( hkey );
+                res = user_res;
+            }
+        }
+    }
+    else if (!current_user_is_process_user() && !open_process_user_classes_key( name, access, &user_key ))
+    {
+        if (res == ERROR_SUCCESS) RegCloseKey( hkey );
+        hkey = user_key;
+        res = ERROR_SUCCESS;
+    }
+
+    if (res == ERROR_SUCCESS) *retkey = hkey;
+    return res;
+}
+
+/*
+ * For the key of a file extension. It is data, not code to load: Windows shows it through HKEY_CLASSES_ROOT in an
+ * elevated process too, and only another user's thread gets the machine's.
+ */
+LSTATUS open_file_extension_key( const WCHAR *name, HKEY *retkey )
+{
+    if (get_thread_user() == THREAD_PROCESS_USER)
+        return RegOpenKeyExW( HKEY_CLASSES_ROOT, name, 0, KEY_QUERY_VALUE, retkey );
+
+    return open_classes_key( HKEY_CLASSES_ROOT, name, KEY_QUERY_VALUE, retkey );
+}
+#endif
 
 /******************************************************************************
  * Implementation of the manual reset event object. (CLSID_ManualResetEvent)
@@ -1080,6 +1337,14 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID reserved)
     switch(fdwReason) {
     case DLL_PROCESS_ATTACH:
         hProxyDll = hinstDLL;
+#ifdef __REACTOS__
+        {
+            WCHAR path[256];
+
+            get_process_user_hive(path);
+            process_elevation_type();
+        }
+#endif
 	break;
 
     case DLL_PROCESS_DETACH:

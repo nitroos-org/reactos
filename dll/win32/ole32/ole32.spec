@@ -451,3 +451,7 @@
 @ stdcall WriteFmtUserTypeStg(ptr long ptr)
 @ stub WriteOleStg
 @ stub WriteStringStream
+
+# Not exported by Windows: oleaut32 opens the keys that say which type library to load
+@ cdecl __reactos_open_typelib_key(ptr wstr long ptr) open_typelib_key
+@ cdecl __reactos_open_interface_typelib_key(wstr long ptr) open_interface_typelib_key

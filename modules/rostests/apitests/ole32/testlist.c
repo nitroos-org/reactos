@@ -8,6 +8,7 @@ extern void func_initializespy(void);
 extern void func_InPlaceResizeBorder(void);
 extern void func_MenuDescriptorDispatch(void);
 extern void func_PerUserClass(void);
+extern void func_PerUserTypeLib(void);
 extern void func_ScmCreatedEvent(void);
 extern void func_StorageBounds(void);
 extern void func_StoragePropertyBounds(void);
@@ -21,6 +22,7 @@ const struct test winetest_testlist[] =
     { "InPlaceResizeBorder", func_InPlaceResizeBorder },
     { "MenuDescriptorDispatch", func_MenuDescriptorDispatch },
     { "PerUserClass", func_PerUserClass },
+    { "PerUserTypeLib", func_PerUserTypeLib },
     { "ScmCreatedEvent", func_ScmCreatedEvent },
     { "StorageBounds", func_StorageBounds },
     { "StoragePropertyBounds", func_StoragePropertyBounds },

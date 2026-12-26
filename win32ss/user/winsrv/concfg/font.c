@@ -163,9 +163,8 @@ FindSuitableFontProc(
             return TRUE;
         }
 
-        /* NOTE: We are making the font enumeration at fixed CharSet,
-         * with the one specified in the parameter block. */
-        ASSERT(lplf->lfCharSet == SearchFont->CharSet);
+        /* NOTE: Raster fonts of other character sets are enumerated too;
+         * they are skipped below. */
 
         if ((FontType != TRUETYPE_FONTTYPE) && // !TM_IS_TT_FONT(lpntm->tmPitchAndFamily)
             (lplf->lfCharSet != SearchFont->CharSet) &&

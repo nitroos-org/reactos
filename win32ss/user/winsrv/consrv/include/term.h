@@ -50,6 +50,14 @@
             (Console)->TermIFace.Vtbl->WinEvent(&(Console)->TermIFace, (Event), (idObject), (idChild)); \
     } while (0)
 
+/* The font the terminal draws with, or a new one: FALSE when the terminal has no window font */
+#define TermGetFont(Console, Font) \
+    ((Console)->TermIFace.Vtbl->GetFont != NULL && \
+     (Console)->TermIFace.Vtbl->GetFont(&(Console)->TermIFace, (Font)))
+#define TermSetFont(Console, Font) \
+    ((Console)->TermIFace.Vtbl->SetFont != NULL && \
+     (Console)->TermIFace.Vtbl->SetFont(&(Console)->TermIFace, (Font)))
+
 
 /* Macros used to call functions in the FRONTEND_VTBL virtual table */
 

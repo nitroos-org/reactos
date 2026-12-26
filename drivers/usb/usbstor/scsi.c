@@ -228,9 +228,7 @@ ResetRecovery:
 
     Request = FDODeviceExtension->ActiveSrb;
     IoStack->Parameters.Scsi.Srb = Request;
-    Irp->IoStatus.Information = 0;
-    Irp->IoStatus.Status = STATUS_IO_DEVICE_ERROR;
-    Request->SrbStatus = SRB_STATUS_BUS_RESET;
+    USBSTOR_SetResetRecoveryStatus(FDODeviceExtension, Irp, Request);
 
     USBSTOR_QueueTerminateRequest(PDODeviceExtension->LowerDeviceObject, Irp);
     USBSTOR_QueueResetDevice(FDODeviceExtension);
@@ -309,9 +307,7 @@ USBSTOR_DataCompletionRoutine(
     }
     else
     {
-        Irp->IoStatus.Information = 0;
-        Irp->IoStatus.Status = STATUS_IO_DEVICE_ERROR;
-        Request->SrbStatus = SRB_STATUS_BUS_RESET;
+        USBSTOR_SetResetRecoveryStatus(FDODeviceExtension, Irp, Request);
 
         USBSTOR_QueueTerminateRequest(PDODeviceExtension->LowerDeviceObject, Irp);
         USBSTOR_QueueResetDevice(FDODeviceExtension);
@@ -430,9 +426,7 @@ USBSTOR_CBWCompletionRoutine(
 ResetRecovery:
     Request = FDODeviceExtension->ActiveSrb;
     IoStack->Parameters.Scsi.Srb = Request;
-    Irp->IoStatus.Information = 0;
-    Irp->IoStatus.Status = STATUS_IO_DEVICE_ERROR;
-    Request->SrbStatus = SRB_STATUS_BUS_RESET;
+    USBSTOR_SetResetRecoveryStatus(FDODeviceExtension, Irp, Request);
 
     USBSTOR_QueueTerminateRequest(PDODeviceExtension->LowerDeviceObject, Irp);
     USBSTOR_QueueResetDevice(FDODeviceExtension);

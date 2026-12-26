@@ -38,6 +38,9 @@ extern BOOL WINAPI IsDebuggerPresent(VOID);
 HANDLE InputWaitHandle = INVALID_HANDLE_VALUE;
 
 #define EXENAME_LENGTH (255 + 1)
+
+/* The error of the font calls that count or select fonts by number */
+#define CONSOLE_FONT_CALL_ERROR 0x4001
 static RTL_CRITICAL_SECTION ExeNameLock;
 static BOOLEAN ExeNameInitialized;
 static WCHAR ExeNameBuffer[EXENAME_LENGTH]; // NULL-terminated
@@ -787,22 +790,9 @@ WINAPI
 DECLSPEC_HOTPATCH
 GetNumberOfConsoleFonts(VOID)
 {
-    CONSOLE_API_MESSAGE ApiMessage;
-    PCONSOLE_GETNUMFONTS GetNumFontsRequest = &ApiMessage.Data.GetNumFontsRequest;
-
-    GetNumFontsRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
-
-    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
-                        NULL,
-                        CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetNumberOfFonts),
-                        sizeof(*GetNumFontsRequest));
-    if (!NT_SUCCESS(ApiMessage.Status))
-    {
-        BaseSetLastNTError(ApiMessage.Status);
-        return 0;
-    }
-
-    return GetNumFontsRequest->NumFonts;
+    /* The fonts of a console are not numbered: no count, and the error that Windows 10 gives */
+    SetLastError(CONSOLE_FONT_CALL_ERROR);
+    return 0;
 }
 
 
@@ -974,24 +964,9 @@ DECLSPEC_HOTPATCH
 SetConsoleFont(IN HANDLE hConsoleOutput,
                IN DWORD nFont)
 {
-    CONSOLE_API_MESSAGE ApiMessage;
-    PCONSOLE_SETFONT SetFontRequest = &ApiMessage.Data.SetFontRequest;
-
-    SetFontRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
-    SetFontRequest->OutputHandle  = hConsoleOutput;
-    SetFontRequest->FontIndex     = nFont;
-
-    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
-                        NULL,
-                        CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetFont),
-                        sizeof(*SetFontRequest));
-    if (!NT_SUCCESS(ApiMessage.Status))
-    {
-        BaseSetLastNTError(ApiMessage.Status);
-        return FALSE;
-    }
-
-    return TRUE;
+    /* The fonts of a console are not numbered: the call fails the way it does on Windows 10 */
+    SetLastError(CONSOLE_FONT_CALL_ERROR);
+    return FALSE;
 }
 
 

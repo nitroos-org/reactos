@@ -47,6 +47,8 @@ typedef struct
     ULONG StdType[3], StdMode[3], StdUse[3], StdUseError[3];
     ULONG ConsoleCodePage;
     HWND ConsoleWindow;
+    /* Filled when ProbeStandardHandles is set: the values up to 0x2000 that answer GetConsoleMode */
+    ULONG LiveValues;
 } CHILD_REPORT;
 
 static CHILD_REPORT *Report;
@@ -101,6 +103,10 @@ static VOID Child(PCSTR Name)
         }
         Data->ConsoleWindow = GetConsoleWindow();
         Data->ConsoleCodePage = GetConsoleCP();
+        Data->LiveValues = 0;
+        for (i = 1; i < 0x2000; ++i)
+            if (GetConsoleMode((HANDLE)(ULONG_PTR)i, &Mode))
+                ++Data->LiveValues;
     }
     Data->Complete = REPORT_COMPLETE;
     ExitProcess(0);
@@ -747,6 +753,65 @@ Cleanup:
     CloseHandle(Console);
 }
 
+/*
+ * The new value of a renumbered console entry of the child can be the parent's value of the
+ * explicit standard output, which is dead in the child. The values that the child's renumbered
+ * entries get are the child's free slots, which the parent cannot choose, but it can learn them:
+ * a helper process (it has a table of its own) raises its handle numbers, opens many inheritable
+ * console handles that are not in the handle list, and starts a probe child without explicit
+ * standard handles, which reports the values that answer a console call. Then it starts a child
+ * with each of its console handles whose value is one of those as the explicit standard output.
+ * Exit code: 0 every such value is dead, 1 one names a console object, 2 no value was in the set.
+ */
+/*
+ * A child that was started with an explicit handle list and explicit standard handles has no console
+ * handle of the parent that is not in the list: no value of the child answers a console call, and
+ * the one listed console handle is the only one that does.
+ */
+static VOID TestUnlistedConsoleHandlesAreNotLive(VOID)
+{
+    HANDLE PipeRead, PipeWrite, Extra[4], List[3];
+    PROCESS_INFORMATION Pi;
+    DWORD Error;
+    ULONG i, Count;
+    BOOL Ret;
+
+    if (!IsReactOS && !IsWin8)
+        return;
+    if (!CreatePipe(&PipeRead, &PipeWrite, &Inheritable, 0))
+    {
+        skip("No pipe for the unlisted console handle rows\n");
+        return;
+    }
+    for (i = 0; i < 3; ++i)
+        Extra[i] = CreateConsoleScreenBuffer(GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                             &Inheritable, CONSOLE_TEXTMODE_BUFFER, NULL);
+    Extra[3] = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           &Inheritable, OPEN_EXISTING, 0, NULL);
+    Report->ProbeStandardHandles = TRUE;
+    Report->Count = 0;
+    for (Count = 0; Count < 2; ++Count)
+    {
+        List[0] = PipeRead;
+        List[1] = PipeWrite;
+        if (Count)
+            List[2] = Extra[0];
+        Report->Complete = 0;
+        Report->LiveValues = 0xdead;
+        Ret = CreateChildStd(List, 2 + Count, TRUE, TRUE, PipeRead, PipeWrite, PipeWrite, &Pi, &Error);
+        ok(Ret, "CreateProcess failed: %lu\n", Error);
+        if (!Ret) continue;
+        FinishChild(&Pi);
+        ok(Report->LiveValues == Count, "%s: %lu values of the child answer a console call\n",
+           Count ? "one console handle listed" : "no console handle listed", Report->LiveValues);
+    }
+    Report->ProbeStandardHandles = FALSE;
+    for (i = 0; i < _countof(Extra); ++i)
+        if (Extra[i] != INVALID_HANDLE_VALUE) CloseHandle(Extra[i]);
+    CloseHandle(PipeRead);
+    CloseHandle(PipeWrite);
+}
+
 static VOID TestListCapacity(VOID)
 {
     typedef NTSTATUS (NTAPI *CREATE_WITH_ATTRIBUTES)(PHANDLE, ACCESS_MASK,
@@ -879,6 +944,7 @@ START_TEST(HandleList)
     TestMovedStandardHandles();
     TestUnlistedStandardHandles();
     TestUnlistedDeadValueNamesNothing();
+    TestUnlistedConsoleHandlesAreNotLive();
     TestListCapacity();
     CloseHandle(Report->Handles[0]);
     CloseHandle(Report->Handles[1]);

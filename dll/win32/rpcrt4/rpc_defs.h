@@ -178,6 +178,7 @@ typedef struct
 
 #define RPC_FLG_FIRST             1
 #define RPC_FLG_LAST              2
+#define RPC_FLG_DID_NOT_EXECUTE 0x20
 #define RPC_FLG_OBJECT_UUID    0x80
 
 #define RPC_MIN_PACKET_SIZE  0x1000

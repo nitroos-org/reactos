@@ -140,6 +140,7 @@ void clipbrd_destroy(void);
 
 extern LSTATUS create_classes_key(HKEY, const WCHAR *, REGSAM, HKEY *);
 extern LSTATUS open_classes_key(HKEY, const WCHAR *, REGSAM, HKEY *);
+extern LSTATUS open_file_extension_key(const WCHAR *, HKEY *);
 
 extern BOOL actctx_get_miscstatus(const CLSID*, DWORD, DWORD*);
 

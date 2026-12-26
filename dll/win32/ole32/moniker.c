@@ -925,6 +925,7 @@ HRESULT WINAPI GetClassFile(LPCOLESTR filePathName,CLSID *pclsid)
     LONG sizeProgId, ret;
     LPOLESTR progId=0;
     const WCHAR *extension;
+    HKEY hkey;
 
     TRACE("%s, %p\n", debugstr_w(filePathName), pclsid);
 
@@ -969,11 +970,14 @@ HRESULT WINAPI GetClassFile(LPCOLESTR filePathName,CLSID *pclsid)
     if (FAILED(res) || !extension || !*extension || !wcscmp(extension, L"."))
         return MK_E_INVALIDEXTENSION;
 
-    ret = RegQueryValueW(HKEY_CLASSES_ROOT, extension, NULL, &sizeProgId);
+    if (open_file_extension_key(extension, &hkey))
+        return MK_E_INVALIDEXTENSION;
+
+    ret = RegQueryValueW(hkey, NULL, NULL, &sizeProgId);
     if (!ret) {
         /* get the progId associated to the extension */
         progId = CoTaskMemAlloc(sizeProgId);
-        ret = RegQueryValueW(HKEY_CLASSES_ROOT, extension, progId, &sizeProgId);
+        ret = RegQueryValueW(hkey, NULL, progId, &sizeProgId);
         if (!ret)
             /* return the clsid associated to the progId */
             res = CLSIDFromProgID(progId, pclsid);
@@ -983,6 +987,7 @@ HRESULT WINAPI GetClassFile(LPCOLESTR filePathName,CLSID *pclsid)
     }
     else
         res = HRESULT_FROM_WIN32(ret);
+    RegCloseKey(hkey);
 
     return res != S_OK ? MK_E_INVALIDEXTENSION : res;
 }

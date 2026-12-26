@@ -54,6 +54,11 @@ USBSTOR_AddDevice(
 
     DeviceObject->Flags |= DO_BUFFERED_IO | DO_POWER_PAGABLE;
 
+    // A request that fails at once in USBSTOR_StartIo (the device is gone) starts the next one from
+    // within StartIo: the I/O manager starts it after StartIo returns, so the stack does not grow
+    // with every queued request.
+    IoSetStartIoAttributes(DeviceObject, TRUE, FALSE);
+
     // device is initialized
     DeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
 
