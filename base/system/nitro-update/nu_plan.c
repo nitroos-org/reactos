@@ -51,8 +51,8 @@ int nu_dest_is_boot_critical_builtin(const char *dest)
     return 0;
 }
 
-/* Extensions of files that are run, loaded or interpreted (or that start something): never class config. Compared case-insensitively on the last
- * component's last extension; a component without an extension is not executable. */
+/* Extensions of files that are run, loaded or interpreted (or that start something): never class config. EVERY extension of the last component
+ * is compared (x.dll.config has dll and config), case-insensitively; a name without a dot has none. */
 int nu_dest_is_executable_ext(const char *dest)
 {
     static const char *const ext[] =
@@ -60,17 +60,40 @@ int nu_dest_is_executable_ext(const char *dest)
         "exe", "dll", "sys", "drv", "ocx", "cpl", "scr", "com", "ax", "acm", "efi", "mui", "mun", "tsp", "vxd", "bat", "cmd", "ps1",
         "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msc", "lnk", "pif", "hta", "inf", "reg", "nitroboot", NULL
     };
-    const char *base = strrchr(dest, '/'), *dot;
+    const char *base = strrchr(dest, '/'), *p;
 
     base = base ? base + 1 : dest;
-    dot = strrchr(base, '.');
-    if (!dot)
-        return 0;
-    dot++;
-    for (int i = 0; ext[i]; i++)
+    for (p = strchr(base, '.'); p; p = strchr(p, '.'))
     {
-        const char *a = dot, *b = ext[i];
-        while (*a && *b && lower(*a) == lower(*b)) { a++; b++; }
+        const char *e = ++p, *end = strchr(e, '.');
+        size_t n = end ? (size_t)(end - e) : strlen(e);
+
+        for (int i = 0; ext[i]; i++)
+        {
+            size_t k = 0;
+            while (k < n && ext[i][k] && lower(e[k]) == ext[i][k])
+                k++;
+            if (k == n && !ext[i][k])
+                return 1;
+        }
+    }
+    return 0;
+}
+
+/* The files a release may mark class config (files that users edit): exact destinations, compared case-insensitively like every other rule.
+ * Widening this list is a spec change. 1 if dest is on it. */
+int nu_dest_config_allowed(const char *dest)
+{
+    static const char *const names[] =
+    {
+        "system.ini", "win.ini", "system32/telnet.ini", "system32/telnet.cfg",
+        "system32/drivers/etc/hosts", "system32/drivers/etc/lmhosts.sam", "system32/drivers/etc/networks",
+        "system32/drivers/etc/protocol", "system32/drivers/etc/services", NULL
+    };
+    for (int i = 0; names[i]; i++)
+    {
+        const char *a = names[i], *b = dest;
+        while (*a && *b && lower(*b) == *a) { a++; b++; }
         if (!*a && !*b)
             return 1;
     }
@@ -105,7 +128,7 @@ const nu_dir_rule nu_dir_allow[] =
     { NULL, 0 }
 };
 
-int nu_dest_dir_allowed(const char *dest)
+int nu_dest_dir_check(const char *dest)
 {
     for (const nu_dir_rule *r = nu_dir_allow; r->dir; r++)
     {
@@ -154,7 +177,7 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
         uint8_t h[32];
         int exists = 0, same = 0;
 
-        if (nu_dest_dir_allowed(f->dest))                   /* first: files in a directory that would be refused are never read */
+        if (nu_dest_dir_check(f->dest))                   /* first: files in a directory that would be refused are never read */
         {
             if (offender)
                 *offender = f->dest;

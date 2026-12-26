@@ -565,7 +565,7 @@ static int release_parse(const uint8_t *buf, size_t len, nu_release **out)
         rc = nu_dest_check(dest);
         if (rc)
             goto bad;
-        if (o->is_config && (nu_dest_is_executable_ext(dest) || nu_dest_is_boot_critical_builtin(dest)))
+        if (o->is_config && (!nu_dest_config_allowed(dest) || nu_dest_is_executable_ext(dest) || nu_dest_is_boot_critical_builtin(dest)))
         {
             rc = NU_E_CONFIG_CLASS;
             goto bad;

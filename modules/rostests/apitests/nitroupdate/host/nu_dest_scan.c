@@ -40,7 +40,7 @@ int main(int argc, char **argv)
             bad_dest++;
             printf("BAD_DEST %s\n", dest);
         }
-        else if (nu_dest_dir_allowed(dest))
+        else if (nu_dest_dir_check(dest))
         {
             dir_refused++;
             printf("DIR_REFUSED %s\n", dest);

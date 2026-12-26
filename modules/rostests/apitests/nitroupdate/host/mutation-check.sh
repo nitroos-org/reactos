@@ -39,11 +39,12 @@ mut reserved-name-space-not-stripped nu_verify.c 's/while (base > 0 \&\& c\[base
 mut release-fetch-not-bounded-by-signed-size nu_verify.c 's/(size_t)lsize, \&rb, \&rbl)/NU_MAX_META_RELEASE, \&rb, \&rbl)/'
 mut declared-release-size-not-checked nu_verify.c 's/if (lsize < 1 || lsize > (int64_t)NU_MAX_META_RELEASE)/if (0)/'
 mut root-chain-limit-silent nu_verify.c 's/if (steps++ >= NU_MAX_ROOT_STEPS)/if (steps++ >= 100000)/'
-mut dir-allow-list-off nu_plan.c 's/if (nu_dest_dir_allowed(f->dest))/if (0)/'
+mut dir-allow-list-off nu_plan.c 's/if (nu_dest_dir_check(f->dest))/if (0)/'
 mut dir-depth-ignored nu_plan.c 's/if (below <= r->max_below)/if (1)/'
 mut drivers-row-widened nu_plan.c 's/{ "system32\/drivers", 1 }/{ "system32\/drivers", 2 }/'
 mut spool-row-widened nu_plan.c 's/{ "system32\/spool\/drivers\/color", 1 }/{ "system32\/spool", 3 }/'
 mut powershell-modules-row-widened nu_plan.c 's/windowspowershell\/v1.0\/modules", 3 }/windowspowershell\/v1.0\/modules", 8 }/'
 mut powershell-parent-row nu_plan.c 's/{ "system32\/windowspowershell\/v1.0\/modules", 3 }/{ "system32\/windowspowershell", 8 }/'
+mut config-allow-list-off nu_verify.c 's/!nu_dest_config_allowed(dest) || //'
 mut sysnative-allowed nu_verify.c 's/if (!ci_eq_n(c, n, "sysnative"))/if (0)/'
 exit $surv

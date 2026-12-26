@@ -221,13 +221,15 @@ typedef struct nu_plan
 } nu_plan;
 
 /* The directories a release may change or add files in (one table, see SPEC.md: widening it is a spec change). dest is the path relative
- * to the system directory; NU_OK or NU_E_DIR_REFUSED. */
-int nu_dest_dir_allowed(const char *dest);
+ * to the system directory; NU_OK or NU_E_DIR_REFUSED (the same convention as nu_dest_check). */
+int nu_dest_dir_check(const char *dest);
 typedef struct nu_dir_rule { const char *dir; unsigned max_below; } nu_dir_rule;   /* files at most max_below components below dir */
 extern const nu_dir_rule nu_dir_allow[];                                           /* terminated by dir == NULL */
 
-/* 1 if dest has an extension of a file that is run, loaded or interpreted: such a file can never be class config. */
+/* 1 if any extension of the name is that of a file that is run, loaded or interpreted: such a file can never be class config. */
 int nu_dest_is_executable_ext(const char *dest);
+/* 1 if dest is one of the exact files a release may mark class config. */
+int nu_dest_config_allowed(const char *dest);
 
 /* Which changed files this engine version must never replace: by the signed class, by the built-in list, or by the host. */
 int nu_dest_is_boot_critical_builtin(const char *dest);

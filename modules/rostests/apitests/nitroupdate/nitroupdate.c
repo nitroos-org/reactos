@@ -379,6 +379,16 @@ static void test_plan_config(void)
     ok(nu_dest_is_executable_ext("system32/x.DLL") == 1 && nu_dest_is_executable_ext("a/b.Cmd") == 1 && nu_dest_is_executable_ext("a/b.ps1") == 1,
        "executable extensions\n");
     ok(nu_dest_is_executable_ext("a.dll/readme") == 0, "extension of the last component only\n");
+    ok(nu_dest_is_executable_ext("system32/x.dll.config") == 1 && nu_dest_is_executable_ext("a.exe.txt") == 1 && nu_dest_is_executable_ext("a.txt.exe") == 1,
+       "every extension of the name counts\n");
+    ok(nu_dest_is_executable_ext("readme.txt") == 0 && nu_dest_is_executable_ext(".hidden") == 0 && nu_dest_is_executable_ext("noext") == 0, "plain names\n");
+    ok(nu_dest_config_allowed("win.ini") && nu_dest_config_allowed("System.INI") && nu_dest_config_allowed("SYSTEM32/Drivers/ETC/hosts") &&
+       nu_dest_config_allowed("system32/drivers/etc/lmhosts.sam") && nu_dest_config_allowed("system32/drivers/etc/networks") &&
+       nu_dest_config_allowed("system32/drivers/etc/protocol") && nu_dest_config_allowed("system32/drivers/etc/services") &&
+       nu_dest_config_allowed("system32/telnet.ini") && nu_dest_config_allowed("system32/telnet.cfg"), "the config list\n");
+    ok(!nu_dest_config_allowed("system32/drivers/etc/KDBinit") && !nu_dest_config_allowed("system32/drivers/etc/netconfig") &&
+       !nu_dest_config_allowed("system32/drivers/etc/hosts.bak") && !nu_dest_config_allowed("etc/hosts") && !nu_dest_config_allowed("win.ini.x") &&
+       !nu_dest_config_allowed("") && !nu_dest_config_allowed("system32/drivers/etc"), "names off the config list\n");
 }
 
 static unsigned hash_calls;
@@ -427,11 +437,11 @@ static void test_dir_allow_list(void)
     char buf[600];
     size_t i, rows = 0;
 
-    ok(nu_dest_dir_allowed("system32/user32.dll") == NU_OK && nu_dest_dir_allowed("SYSTEM32/User32.dll") == NU_OK, "system32 file refused\n");
-    ok(nu_dest_dir_allowed("win.ini") == NU_OK, "file in the system directory refused\n");
-    ok(nu_dest_dir_allowed("System32/drivers/etc/hosts") == NU_OK && nu_dest_dir_allowed("system32/drivers/tcpip.sys") == NU_OK, "drivers refused\n");
+    ok(nu_dest_dir_check("system32/user32.dll") == NU_OK && nu_dest_dir_check("SYSTEM32/User32.dll") == NU_OK, "system32 file refused\n");
+    ok(nu_dest_dir_check("win.ini") == NU_OK, "file in the system directory refused\n");
+    ok(nu_dest_dir_check("System32/drivers/etc/hosts") == NU_OK && nu_dest_dir_check("system32/drivers/tcpip.sys") == NU_OK, "drivers refused\n");
     for (i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
-        ok(nu_dest_dir_allowed(refused[i]) == NU_E_DIR_REFUSED, "allow-list accepted %s\n", refused[i]);
+        ok(nu_dest_dir_check(refused[i]) == NU_E_DIR_REFUSED, "allow-list accepted %s\n", refused[i]);
     /* every row: a file at the deepest allowed level passes, one level deeper is refused (no other row covers it) */
     for (i = 0; nu_dir_allow[i].dir; i++, rows++)
     {
@@ -444,14 +454,14 @@ static void test_dir_allow_list(void)
         for (k = 1; k < r->max_below; k++)
             p += sprintf(p, "d%u/", k);
         strcpy(p, "f.dll");
-        ok(nu_dest_dir_allowed(buf) == NU_OK, "row %s: %s refused\n", r->dir, buf);
+        ok(nu_dest_dir_check(buf) == NU_OK, "row %s: %s refused\n", r->dir, buf);
         p = buf;
         if (r->dir[0])
             p += sprintf(p, "%s/", r->dir);
         for (k = 1; k <= r->max_below; k++)
             p += sprintf(p, "e%u/", k);
         strcpy(p, "f.dll");
-        ok(nu_dest_dir_allowed(buf) == NU_E_DIR_REFUSED, "row %s: %s accepted\n", r->dir, buf);
+        ok(nu_dest_dir_check(buf) == NU_E_DIR_REFUSED, "row %s: %s accepted\n", r->dir, buf);
     }
     ok(rows >= 20, "the allow-list has %u rows\n", (unsigned)rows);
 }
