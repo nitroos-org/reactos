@@ -34,6 +34,9 @@ HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","vidc.
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","vidc.mrle",0x00000000,"msrle32.dll"
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32","vidc.msvc",0x00000000,"msvidc32.dll"
 
+; The 32-bit view of the AeDebug key of hivesft.inf: a 32-bit program that registers a debugger opens the key of its own view.
+HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\AeDebug",,0x00000012
+
 ; The 32-bit view of the HideDesktopIcons values of hivesft.inf for CLSID_Internet: shell32 in SysWOW64 reads
 ; Wow6432Node, and uses the value to leave the Internet item out of the Desktop folder enumeration (32-bit file dialogs).
 HKLM,"SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\ClassicStartMenu","{871C5380-42A0-1069-A2EA-08002B30309D}",0x00010001,1
