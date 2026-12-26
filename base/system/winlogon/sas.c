@@ -1054,6 +1054,106 @@ LogoffShutdownThread(
     return ret;
 }
 
+/* The messages of the SAS window that wait until the asking is over */
+typedef struct _KEPT_MESSAGES
+{
+    UINT Count;
+    MSG Messages[16];
+} KEPT_MESSAGES, *PKEPT_MESSAGES;
+
+/*
+ * Takes the pending hotkeys and SAS notifications and tells whether Ctrl+Alt+Del was among them.
+ * All others are kept: to act on them now would start a screen saver, or lock the workstation,
+ * in the middle of the logoff.
+ */
+static
+BOOL
+TakeCtrlAltDel(
+    _In_ PWLSESSION Session,
+    _Inout_ PKEPT_MESSAGES Kept)
+{
+    MSG Msg;
+    BOOL bFound = FALSE;
+    UINT i;
+
+    /* One range for both messages: a second call would clear the wake bit of a hotkey that came in between */
+    C_ASSERT(WM_HOTKEY < WLX_WM_SAS);
+    while (PeekMessageW(&Msg, Session->SASWindow, WM_HOTKEY, WLX_WM_SAS, PM_REMOVE))
+    {
+        if ((Msg.message == WLX_WM_SAS && Msg.wParam == WLX_SAS_TYPE_CTRL_ALT_DEL) ||
+            (Msg.message == WM_HOTKEY && Msg.wParam == IDHK_CTRL_ALT_DEL && Session->Gina.UseCtrlAltDelete))
+        {
+            bFound = TRUE;
+            continue;
+        }
+
+        /* Once is enough for each of them */
+        for (i = 0; i < Kept->Count; i++)
+        {
+            if (Kept->Messages[i].message == Msg.message && Kept->Messages[i].wParam == Msg.wParam)
+                break;
+        }
+        if (i < Kept->Count)
+            continue;
+        if (Kept->Count == ARRAYSIZE(Kept->Messages))
+        {
+            ERR("Dropped message 0x%x (%Iu)\n", Msg.message, Msg.wParam);
+            continue;
+        }
+        Kept->Messages[Kept->Count++] = Msg;
+    }
+    return bFound;
+}
+
+/*
+ * The programs of the user are asked on the desktop of the user, and each of them can take its time and
+ * show what it likes there. Ctrl+Alt+Del leads to the Winlogon desktop at any time: here it also stops the
+ * logoff, and the Logged-On SAS dialog follows. When the programs have all been ended by then, the logoff
+ * goes on.
+ */
+static
+VOID
+WaitForAskingThread(
+    _In_ PWLSESSION Session,
+    _In_ HANDLE hThread)
+{
+    KEPT_MESSAGES Kept;
+    BOOL bCtrlAltDel = FALSE;
+    DWORD dwWait;
+    UINT i;
+
+    Kept.Count = 0;
+
+    do
+    {
+        if (TakeCtrlAltDel(Session, &Kept) && !bCtrlAltDel)
+        {
+            bCtrlAltDel = TRUE;
+            SwitchDesktop(Session->WinlogonDesktop);
+        }
+
+        /* Again and again: the thread may only be about to start asking */
+        if (bCtrlAltDel && !ExitWindowsEx(EWX_CALLER_WINLOGON | EWX_STOP_ASKING, 0))
+            ERR("Unable to stop the logoff, error %lu\n", GetLastError());
+
+        dwWait = MsgWaitForMultipleObjects(1, &hThread, FALSE, bCtrlAltDel ? 250 : INFINITE,
+                                           QS_HOTKEY | QS_POSTMESSAGE);
+    } while (dwWait == WAIT_OBJECT_0 + 1 || dwWait == WAIT_TIMEOUT);
+
+    if (dwWait != WAIT_OBJECT_0)
+        WaitForSingleObject(hThread, INFINITE);
+
+    if (bCtrlAltDel)
+    {
+        /* The user is back: as after the end of a screen saver, one that was due in the meantime does not start */
+        Session->LastScreenSaverEnd = GetTickCount();
+        Session->bScreenSaverRan = TRUE;
+        PostMessageW(Session->SASWindow, WLX_WM_SAS, WLX_SAS_TYPE_CTRL_ALT_DEL, 0);
+    }
+    for (i = 0; i < Kept.Count; i++)
+        PostMessageW(Session->SASWindow, Kept.Messages[i].message, Kept.Messages[i].wParam, Kept.Messages[i].lParam);
+}
+
 static
 NTSTATUS
 RunLogoffShutdownThread(
@@ -1118,7 +1218,10 @@ RunLogoffShutdownThread(
         HeapFree(GetProcessHeap(), 0, LSData);
         return STATUS_UNSUCCESSFUL;
     }
-    WaitForSingleObject(hThread, INFINITE);
+    if (!(LSData->Flags & EWX_FORCE) && Session->LogonState == STATE_LOGGED_ON)
+        WaitForAskingThread(Session, hThread);
+    else
+        WaitForSingleObject(hThread, INFINITE);
     HeapFree(GetProcessHeap(), 0, LSData);
     if (!GetExitCodeThread(hThread, &dwExitCode))
     {
@@ -1667,7 +1770,9 @@ DispatchSAS(
                     wlxAction = (DWORD)Session->Gina.Functions.WlxLoggedOnSAS(Session->Gina.Context, dwSasType, NULL);
                     if ((wlxAction == WLX_SAS_ACTION_NONE) ||
                         (wlxAction == WLX_SAS_ACTION_PWD_CHANGED) ||
-                        (wlxAction == WLX_SAS_ACTION_TASKLIST))
+                        (wlxAction == WLX_SAS_ACTION_TASKLIST) ||
+                        WLX_LOGGINGOFF(wlxAction) ||
+                        WLX_SHUTTINGDOWN(wlxAction))
                     {
                         /*
                          * If the user canceled (WLX_SAS_ACTION_NONE) the
@@ -1682,6 +1787,9 @@ DispatchSAS(
                          * the user may have also pressed on Ctrl-Shift-Esc
                          * to start it while being on the Logged-On SAS dialog
                          * and wanting to stay there.
+                         * A logoff or shutdown asks the programs of the user
+                         * first. They may show a question of their own, and
+                         * the user stays logged on if one of them refuses.
                          */
                         SwitchDesktop(Session->ApplicationDesktop);
                         Session->LogonState = STATE_LOGGED_ON;
