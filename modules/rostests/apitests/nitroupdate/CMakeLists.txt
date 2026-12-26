@@ -11,6 +11,7 @@ add_importlibs(nitroupdate_apitest msvcrt kernel32)
 add_rostests_file(TARGET nitroupdate_apitest)
 # TEST MATERIAL: metadata signed with throwaway test keys (see the header of nitroupdate.c)
 add_rostests_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/testdata/nitro-update-test-vectors.nuv SUBDIR testdata)
+add_rostests_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/testdata/nitro-update-test-vectors-large.nuv.gz SUBDIR testdata)
 add_rostests_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/testdata/nitro-update-test-key-ids.txt SUBDIR testdata)
 
 # Test driver of the transport, cache and delta planning (applies nothing); see the header of nitroupdate_tool.c
