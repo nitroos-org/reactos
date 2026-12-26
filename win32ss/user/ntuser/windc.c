@@ -86,13 +86,16 @@ DceGetVisRgn(PWND Window, ULONG Flags, HWND hWndChild, ULONG CFlags, PWND Root)
 /*
  * A mirror DC of Window, its visible region computed by DceGetVisRgn(Window, Flags): the bounds on the screen of the
  * top-level windows over Window's top-level window that the region leaves in, as VIS_ComputeVisibleRegionEx does
- * (WS_EX_TRANSPARENT ones; all, without sibling clipping). Their pixels lie on the screen inside the region and are not
- * the window's (the windows inside its top-level window draw into the same surface). Empty when there are none.
+ * (see-through ones where they were not drawn; all, without sibling clipping). Their pixels lie on the screen
+ * inside the region and are not the window's (the windows inside its top-level window draw into the same surface).
+ * Empty when there are none.
  */
 static VOID
 DceMirrorForeign(PWND Window, ULONG Flags, RECTL *prcl)
 {
    PWND Top, Sibling;
+   PREGION Cover, Rest;
+   RECTL rcLeft;
    BOOL ClipSiblings;
 
    RECTL_vSetEmptyRect(prcl);
@@ -107,9 +110,25 @@ DceMirrorForeign(PWND Window, ULONG Flags, RECTL *prcl)
    {
       if (!(Sibling->style & WS_VISIBLE) || UserIsLayeredUnset(Sibling))
          continue;
-      if (ClipSiblings && !(Sibling->ExStyle & WS_EX_TRANSPARENT))
+      if (ClipSiblings && !UserRedirIsSeeThrough(Sibling))
          continue;
-      RECTL_bUnionRect(prcl, prcl, (const RECTL *)&Sibling->rcWindow);
+      rcLeft = Sibling->rcWindow;
+      if (ClipSiblings && (Cover = UserRedirCoverRgn(Sibling)) != NULL)
+      {
+         Rest = IntSysCreateRectpRgnIndirect(&Sibling->rcWindow);
+         if (Rest)
+         {
+            INT Kind = IntGdiCombineRgn(Rest, Rest, Cover, RGN_DIFF);
+
+            if (Kind == NULLREGION)
+               RECTL_vSetEmptyRect(&rcLeft);
+            else if (Kind != ERROR)
+               REGION_GetRgnBox(Rest, &rcLeft);
+            REGION_Delete(Rest);
+         }
+         REGION_Delete(Cover);
+      }
+      RECTL_bUnionRect(prcl, prcl, &rcLeft);
    }
 
    if (!RECTL_bIntersectRect(prcl, prcl, (const RECTL *)&Window->rcWindow))

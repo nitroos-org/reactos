@@ -106,11 +106,15 @@ VIS_ComputeVisibleRegionEx(
          while ( CurrentSibling != NULL &&
                  CurrentSibling != PreviousWindow )
          {
+            BOOL bSeeThrough = UserRedirIsSeeThrough(CurrentSibling);
+
             if ((CurrentSibling->style & WS_VISIBLE) &&
-                !(CurrentSibling->ExStyle & WS_EX_TRANSPARENT) &&
-                !UserIsLayeredUnset(CurrentSibling))
+                !UserIsLayeredUnset(CurrentSibling) &&
+                (!bSeeThrough || (ClipRgn = UserRedirCoverRgn(CurrentSibling)) != NULL))
             {
-               ClipRgn = IntSysCreateRectpRgnIndirect(&CurrentSibling->rcWindow);
+               /* A see-through window lets what is below it draw there, except where one with a surface of its own was drawn */
+               if (!bSeeThrough)
+                  ClipRgn = IntSysCreateRectpRgnIndirect(&CurrentSibling->rcWindow);
                if (!ClipRgn)
                {
                   REGION_Delete(VisRgn);

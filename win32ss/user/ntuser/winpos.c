@@ -2411,6 +2411,7 @@ co_WinPosSetWindowPosEx(
    PREGION VisBeforeJustClient = NULL;
    PREGION VisAfter = NULL;
    BOOL bRedirKeep = FALSE;
+   BOOL bNewRgn = FALSE;
    BOOL bInSurface = FALSE;
    LONG ClientDx, ClientDy;
    BOOL bHadVisBefore, bHadVisAfter;
@@ -2582,6 +2583,7 @@ co_WinPosSetWindowPosEx(
    {
        SelectWindowRgn( Window, Window->hrgnNewFrame ); // Should be PSMWP->acvr->hrgnClip
        Window->hrgnNewFrame = NULL;
+       bNewRgn = !(WinPos.flags & SWP_NOREDRAW);
    }
 
    if (NoMessages)
@@ -3024,7 +3026,9 @@ co_WinPosSetWindowPosEx(
                   }
                }
 
-               if (bCopy)
+               /* In a surface, the content that stays where it is needs no copy; one would count as drawn
+                  what the window never drew (UserRedirCoverRgn) */
+               if (bCopy && (DcKind != REDIR_DC_SURFACE || SrcDx != 0 || SrcDy != 0))
                {
                   NtGdiBitBlt( Dc,
                                CopyRect.left, CopyRect.top,
@@ -3322,6 +3326,8 @@ co_WinPosSetWindowPosEx(
    /* A redirected window that moved or came up in the z-order shows its content (kept in its surface) */
    if (gRedirOn && (bRedirKeep || OldWindowRect.left != NewWindowRect.left || OldWindowRect.top != NewWindowRect.top))
       UserRedirWindowMoved(Window);
+   else if (bNewRgn)
+      UserRedirWindowRgnChanged(Window);
    /* Level 2: translucent windows over the old and the new place show what is below them now */
    if (gRedirCompose && (WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE)
       UserRedirLayoutChanged(Window, &OldWindowRect);

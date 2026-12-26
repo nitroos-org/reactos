@@ -79,6 +79,7 @@ extern void func_CalculatePopupWindowPosition(void);
 extern void func_ChangeDisplaySettings(void);
 extern void func_CreateDialog(void);
 extern void func_CreateIconFromResourceEx(void);
+extern void func_CreateWindowAnsiName(void);
 extern void func_CreateWindowEx(void);
 extern void func_CreateWindowAtomNotRegistered(void);
 extern void func_CreateWindowHookEnd(void);
@@ -198,6 +199,7 @@ extern void func_LastInputInfo(void);
 extern void func_WmGetDlgCode(void);
 extern void func_WmDdeml(void);
 extern void func_WaitForInputIdleStart(void);
+extern void func_WaitMessageTimer(void);
 extern void func_WmDde(void);
 extern void func_WmMenuDragIme(void);
 extern void func_WmPointerMessages(void);
@@ -214,6 +216,7 @@ extern void func_KbdLayout(void);
 extern void func_KernelProcNullParam(void);
 extern void func_keybd_event(void);
 extern void func_MouseHookTransport(void);
+extern void func_MoveSizeButtonUp(void);
 extern void func_MouseWheel(void);
 extern void func_WmCharAnsi(void);
 extern void func_KeyboardLLHook(void);
@@ -279,6 +282,7 @@ extern void func_RedirGlassKeep(void);
 extern void func_RedirGlassStrip(void);
 extern void func_RedirHeldDc(void);
 extern void func_RedirPresent(void);
+extern void func_RedirSeeThrough(void);
 extern void func_RedirScroll(void);
 extern void func_RedrawWindow(void);
 extern void func_RedrawWindowThreadEnd(void);
@@ -471,6 +475,7 @@ const struct test winetest_testlist[] =
     { "ChangeDisplaySettings", func_ChangeDisplaySettings },
     { "CreateDialog", func_CreateDialog },
     { "CreateIconFromResourceEx", func_CreateIconFromResourceEx },
+    { "CreateWindowAnsiName", func_CreateWindowAnsiName },
     { "CreateWindowEx", func_CreateWindowEx },
     { "CreateWindowAtomNotRegistered", func_CreateWindowAtomNotRegistered },
     { "CreateWindowHookEnd", func_CreateWindowHookEnd },
@@ -590,6 +595,7 @@ const struct test winetest_testlist[] =
     { "WmGetDlgCode", func_WmGetDlgCode },
     { "WmDdeml", func_WmDdeml },
     { "WaitForInputIdleStart", func_WaitForInputIdleStart },
+    { "WaitMessageTimer", func_WaitMessageTimer },
     { "WmDde", func_WmDde },
     { "WmMenuDragIme", func_WmMenuDragIme },
     { "WmPointerMessages", func_WmPointerMessages },
@@ -606,6 +612,7 @@ const struct test winetest_testlist[] =
     { "KernelProcNullParam", func_KernelProcNullParam },
     { "keybd_event", func_keybd_event },
     { "MouseHookTransport", func_MouseHookTransport },
+    { "MoveSizeButtonUp", func_MoveSizeButtonUp },
     { "MouseWheel", func_MouseWheel },
     { "WmCharAnsi", func_WmCharAnsi },
     { "KeyboardLLHook", func_KeyboardLLHook },
@@ -671,6 +678,7 @@ const struct test winetest_testlist[] =
     { "RedirGlassStrip", func_RedirGlassStrip },
     { "RedirHeldDc", func_RedirHeldDc },
     { "RedirPresent", func_RedirPresent },
+    { "RedirSeeThrough", func_RedirSeeThrough },
     { "RedirScroll", func_RedirScroll },
     { "RedrawWindow", func_RedrawWindow },
     { "RedrawWindowThreadEnd", func_RedrawWindowThreadEnd },

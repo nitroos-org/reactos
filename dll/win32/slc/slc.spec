@@ -1,7 +1,7 @@
 @ stdcall SLActivateProduct(ptr ptr long ptr ptr wstr long) sppc.SLActivateProduct
 @ stdcall SLClose(ptr) sppc.SLClose
 @ stdcall SLConsumeRight(ptr ptr ptr wstr ptr) sppc.SLConsumeRight
-@ stdcall SLDepositMigrationBlob(ptr long ptr ptr ptr) sppc.SLDepositMigrationBlob
+@ stdcall SLDepositMigrationBlob(ptr) sppc.SLDepositMigrationBlob
 @ stdcall SLDepositOfflineConfirmationId(ptr ptr wstr wstr) sppc.SLDepositOfflineConfirmationId
 @ stdcall SLGenerateOfflineInstallationId(ptr ptr ptr) sppc.SLGenerateOfflineInstallationId
 @ stdcall SLGetApplicationInformation(ptr ptr wstr ptr ptr ptr) sppc.SLGetApplicationInformation
@@ -25,8 +25,8 @@
 @ stdcall SLInstallProofOfPurchase(ptr wstr wstr long ptr ptr) sppc.SLInstallProofOfPurchase
 @ stdcall -arch=win64 SLLoadApplicationPolicies(ptr ptr ptr ptr long) sppc.SLLoadApplicationPolicies
 @ stdcall SLOpen(ptr) sppc.SLOpen
-@ stdcall SLPersistApplicationPolicies(ptr ptr ptr) sppc.SLPersistApplicationPolicies
-@ stdcall SLPersistRTSPayloadOverride(ptr ptr wstr) sppc.SLPersistRTSPayloadOverride
+@ stdcall SLPersistApplicationPolicies(ptr ptr long) sppc.SLPersistApplicationPolicies
+@ stdcall SLPersistRTSPayloadOverride(ptr ptr ptr ptr long) sppc.SLPersistRTSPayloadOverride
 @ stdcall -arch=win64 SLReArm(ptr ptr ptr ptr) sppc.SLReArm
 @ stdcall -arch=win64 SLRegisterPlugin(ptr ptr ptr ptr) sppc.SLRegisterPlugin
 @ stdcall -arch=win64 SLSetAuthenticationData(ptr long ptr ptr ptr) sppc.SLSetAuthenticationData

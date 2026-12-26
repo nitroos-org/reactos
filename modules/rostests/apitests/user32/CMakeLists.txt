@@ -52,6 +52,7 @@ list(APPEND SOURCE
     CreateDialog.c
     CreateIconFromResourceEx.c
     CreateWindowEx.c
+    CreateWindowAnsiName.c
     CreateWindowAtomNotRegistered.c
     CreateWindowHookEnd.c
     CreateWindowNameLength.c
@@ -168,6 +169,7 @@ list(APPEND SOURCE
     WmGetDlgCode.c
     WmDdeml.c
     WaitForInputIdleStart.c
+    WaitMessageTimer.c
     WmDde.c
     WmMenuDragIme.c
     WmPointerMessages.c
@@ -185,6 +187,7 @@ list(APPEND SOURCE
     ForegroundQuantumShare.c
     keybd_event.c
     MouseHookTransport.c
+    MoveSizeButtonUp.c
     MouseWheel.c
     WmCharAnsi.c
     KeyboardLLHook.c
@@ -248,6 +251,7 @@ list(APPEND SOURCE
     RedirGlassStrip.c
     RedirHeldDc.c
     RedirPresent.c
+    RedirSeeThrough.c
     RedirScroll.c
     RedrawWindow.c
     RedrawWindowThreadEnd.c

@@ -111,6 +111,56 @@ static BOOL Contains(const SLID *Ids, UINT Count, const SLID *Id)
     return FALSE;
 }
 
+/* A stdcall function with the wrong number of parameters leaves the stack pointer off */
+#if defined(__GNUC__) && defined(__i386__)
+#define READ_STACK(x) __asm__ __volatile__("movl %%esp, %0" : "=r" (x))
+#else
+#define READ_STACK(x) ((x) = 0)
+#endif
+#define CALL_CHECKED(result, call) \
+    do { \
+        ULONG_PTR Before, After; \
+        READ_STACK(Before); \
+        (result) = call; \
+        READ_STACK(After); \
+        ok(Before == After, "line %d: the stack moved by %ld\n", __LINE__, (long)(After - Before)); \
+    } while (0)
+
+/* The documented parameters of the functions a licensing installer resolves by name */
+static void TestSignatures(HMODULE Module, HSLC Slc)
+{
+    typedef HRESULT (WINAPI *PFN_PERSIST)(const SLID *, const SLID *, DWORD);
+    typedef HRESULT (WINAPI *PFN_PAYLOAD)(HSLC, const SLID *, const SLID *, BYTE *, DWORD);
+    typedef HRESULT (WINAPI *PFN_DEPOSIT)(HANDLE);
+    PFN_PERSIST pPersist = (PFN_PERSIST)GetProcAddress(Module, "SLPersistApplicationPolicies");
+    PFN_PAYLOAD pPayload = (PFN_PAYLOAD)GetProcAddress(Module, "SLPersistRTSPayloadOverride");
+    PFN_DEPOSIT pDeposit = (PFN_DEPOSIT)GetProcAddress(Module, "SLDepositMigrationBlob");
+    BYTE Payload[3] = { 0x01, 0x02, 0x03 };
+    HRESULT hr;
+
+    if (!pPersist || !pPayload || !pDeposit)
+    {
+        skip("A function is not exported\n");
+        return;
+    }
+
+    /* there is no handle among the parameters: the first one is the application */
+    CALL_CHECKED(hr, pPersist(&g_App, NULL, 0));
+    ok(hr == S_OK, "SLPersistApplicationPolicies of an application: 0x%lx\n", hr);
+    CALL_CHECKED(hr, pPersist(&g_App, &g_Sku, 0));
+    ok(hr == S_OK, "SLPersistApplicationPolicies of a SKU: 0x%lx\n", hr);
+    CALL_CHECKED(hr, pPersist(NULL, NULL, 0));
+    ok(hr == E_INVALIDARG, "SLPersistApplicationPolicies without an application: 0x%lx\n", hr);
+
+    CALL_CHECKED(hr, pPayload(Slc, &g_App, NULL, Payload, sizeof(Payload)));
+    ok(hr == S_OK, "SLPersistRTSPayloadOverride: 0x%lx\n", hr);
+    CALL_CHECKED(hr, pPayload(Slc, NULL, NULL, Payload, sizeof(Payload)));
+    ok(hr == E_INVALIDARG, "SLPersistRTSPayloadOverride without an application: 0x%lx\n", hr);
+    /* nothing is done with the file here, so the call only has to fail */
+    CALL_CHECKED(hr, pDeposit(INVALID_HANDLE_VALUE));
+    ok(FAILED(hr), "SLDepositMigrationBlob without a file: 0x%lx\n", hr);
+}
+
 START_TEST(licenses)
 {
     HMODULE Sppc = LoadLibraryW(L"sppc.dll");
@@ -671,6 +721,8 @@ START_TEST(licenses)
         hr = ((PFN_STATUS)GetProcAddress(Sppc, "SLGetLicensingStatusInformation"))(Slc, NULL, &g_Sku2, NULL, &cnt, &Status);
         ok(hr == SL_E_PRODUCT_SKU_NOT_INSTALLED && cnt == 0, "status of the SKU after the uninstall: 0x%lx count %u\n", hr, cnt);
     }
+
+    TestSignatures(Sppc, Slc);
 
     /* Closed handle */
     hr = pClose(Slc);

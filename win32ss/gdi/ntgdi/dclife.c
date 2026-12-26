@@ -856,9 +856,9 @@ DC_vPrepareDCsForBlitEx(
 
     /*
      * A redirected window DC draws into its window's surface: where it draws is presented (marked again in
-     * DC_vFinishBlit). Only blit-class callers give the exact rectangle they write (DCPREP_EXACT_DEST); for every
-     * other primitive the whole clip bounds count as drawn (a horizontal line has an empty bounding box, a
-     * rectangle's border and wide pens reach past it).
+     * DC_vFinishBlit). Blit-class callers give the exact rectangle they write (DCPREP_EXACT_DEST), lines, shapes,
+     * paths and text add what they write (DCPREP_ACCUM_DEST); for a primitive that does neither the whole clip bounds
+     * count as drawn.
      */
     if (DC_REDIR_TRACKS(pdcDest))
     {
