@@ -201,7 +201,7 @@ static void load_boot_drivers(nu_sysview *v)
                 p += 9;
             else if (v->sysdir_lc[0] && !strncmp(p, v->sysdir_lc, strlen(v->sysdir_lc)) && p[strlen(v->sysdir_lc)] == '/')
                 p += strlen(v->sysdir_lc) + 1;
-            /* MEASURED on Windows 10 (cell missing-imagepath-2, 2026-12-26): a bare file name is opened as <system directory>\<name>; \SystemRoot\... and
+            /* Measured on Windows 10: a bare file name is opened as <system directory>\<name>; \SystemRoot\... and
              * System32\drivers\... forms open that path and then the same tail below SysWow64. Both are listed (and, for a bare name, the old guess
              * system32/drivers/<name> too: more names only ever refuse more). */
             if (!strchr(p, '/'))
