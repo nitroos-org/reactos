@@ -554,10 +554,18 @@ static HRESULT create_local_service(REFCLSID rclsid)
         TRACE("LocalService %s, %lu argument(s)\n", debugstr_w(name), num_args);
         r = start_local_service(name, num_args, num_args ? args : NULL);
 #ifdef __REACTOS__
-        if (r == ERROR_ACCESS_DENIED && SUCCEEDED(launcher_start_local_service(rclsid)))
-            r = ERROR_SUCCESS;
+        if (r == ERROR_ACCESS_DENIED)
+        {
+            /* the launcher answers E_ACCESSDENIED when the caller may not launch the service */
+            HRESULT launch_hr = launcher_start_local_service(rclsid);
+
+            if (SUCCEEDED(launch_hr))
+                r = ERROR_SUCCESS;
+            else if (launch_hr == E_ACCESSDENIED)
+                hr = E_ACCESSDENIED;
+        }
 #endif
-        if (r != ERROR_SUCCESS)
+        if (r != ERROR_SUCCESS && hr != E_ACCESSDENIED)
             hr = REGDB_E_CLASSNOTREG; /* FIXME: check retval */
     }
     else
@@ -732,6 +740,49 @@ static HRESULT create_surrogate_server(REFCLSID rclsid, HANDLE *process)
     return S_OK;
 }
 
+#ifdef __REACTOS__
+/* whether the class has an InprocServer32 key in either registry view */
+static BOOL has_inproc_server(REFCLSID rclsid)
+{
+    static const REGSAM views[] = { KEY_WOW64_64KEY, KEY_WOW64_32KEY };
+    unsigned int i;
+    HKEY key;
+
+    for (i = 0; i < ARRAY_SIZE(views); i++)
+    {
+        if (SUCCEEDED(open_key_for_clsid(rclsid, L"InprocServer32", views[i] | KEY_READ, &key)))
+        {
+            RegCloseKey(key);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* whether the class's AppID names a surrogate of its own (a DllSurrogate value that is not empty), found as
+   create_surrogate_server finds it */
+static BOOL has_custom_surrogate(REFCLSID rclsid)
+{
+    REGSAM opposite = (sizeof(void *) > sizeof(int)) ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
+    BOOL is_wow64 = FALSE;
+    WCHAR surrogate[MAX_PATH + 1];
+    DWORD size = sizeof(surrogate), type;
+    HKEY key;
+    LONG ret;
+
+    if (FAILED(open_appidkey_from_clsid(rclsid, KEY_READ, &key)))
+    {
+        if (!(sizeof(void *) > sizeof(int)) && !(IsWow64Process(GetCurrentProcess(), &is_wow64) && is_wow64))
+            return FALSE;
+        if (FAILED(open_appidkey_from_clsid(rclsid, opposite | KEY_READ, &key)))
+            return FALSE;
+    }
+    ret = RegQueryValueExW(key, L"DllSurrogate", NULL, &type, (LPBYTE)surrogate, &size);
+    RegCloseKey(key);
+    return !ret && size >= sizeof(WCHAR) && surrogate[0];
+}
+#endif
+
 static HRESULT rpc_get_local_class_object_once(REFCLSID rclsid, REFIID riid, void **obj)
 {
     PMInterfacePointer objref = NULL;
@@ -757,9 +808,21 @@ static HRESULT rpc_get_local_class_object_once(REFCLSID rclsid, REFIID riid, voi
 
         if (!launched)
         {
-            if ((hr = create_local_service(rclsid)) && (hr = create_server(rclsid, &process)) &&
-                (hr = create_surrogate_server(rclsid, &process)) )
-                return hr;
+            HRESULT service_hr;
+
+            if ((service_hr = hr = create_local_service(rclsid)) && (hr = create_server(rclsid, &process)))
+            {
+#ifdef __REACTOS__
+                /* The launch of the class's LocalService was refused and the class has no local server. The
+                 * default surrogate loads the class's in-process server; without one it would only start and end,
+                 * and the caller would get E_NOINTERFACE instead of the refusal. A surrogate the AppID names is
+                 * still started, as before */
+                if (service_hr == E_ACCESSDENIED && !has_inproc_server(rclsid) && !has_custom_surrogate(rclsid))
+                    return E_ACCESSDENIED;
+#endif
+                if ((hr = create_surrogate_server(rclsid, &process)))
+                    return hr;
+            }
             launched = TRUE;
             launch_ticks = GetTickCount();
         }
