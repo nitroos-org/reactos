@@ -12,3 +12,9 @@ HKLM,"SYSTEM\CurrentControlSet\Services\NitroUpdate","ImagePath",0x00020000,"%Sy
 HKLM,"SYSTEM\CurrentControlSet\Services\NitroUpdate","ObjectName",0x00000000,"LocalSystem"
 HKLM,"SYSTEM\CurrentControlSet\Services\NitroUpdate","Start",0x00010001,0x00000002
 HKLM,"SYSTEM\CurrentControlSet\Services\NitroUpdate","Type",0x00010001,0x00000010
+
+; The boot-time step, added to the session manager's list of native programs after the disk check: it finishes the file replacements of an
+; update that was already verified and journaled, before the logon and before any service, and it ends by itself after at most 20 seconds.
+; The whole list is written (the value of hivesys.inf plus this program) because the installer ignores the append flag; the configure step
+; checks that hivesys.inf still has exactly that value.
+HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager","BootExecute",0x00010000,"autocheck autochk *","nitro-bootrec"

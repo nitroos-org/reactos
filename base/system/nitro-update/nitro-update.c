@@ -302,6 +302,24 @@ static int cmd_status(void)
         say("installed release: %lld%s", (long long)seq, seq ? "" : " (none)");
     rc = nu_hold_get(&env, &held);
     say("hold: %s", rc ? nu_code_name(rc) : held ? "set" : "not set");
+    {
+        uint8_t *d = NULL;
+        size_t n = 0;
+
+        if (fs->read(fs->ctx, NU_P_ENGINE "/bootrec.last", &d, &n, 512) == NU_FS_OK)
+        {
+            char line[520];
+            size_t m = n < sizeof(line) - 1 ? n : sizeof(line) - 1;
+            memcpy(line, d, m);
+            while (m && (line[m - 1] == '\n' || line[m - 1] == '\r'))
+                m--;
+            line[m] = 0;
+            say("boot step (before the logon), last time it had work: %s", line);
+            free(d);
+        }
+        else
+            say("boot step (before the logon): had no work at the last boot, or has not run");
+    }
     nu_fs_win32_close(w);
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &k) == ERROR_SUCCESS)
     {
