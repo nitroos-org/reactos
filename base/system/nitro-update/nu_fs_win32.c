@@ -989,6 +989,24 @@ static int w_dir_trusted(void *ctx, const char *dir)
     return r;
 }
 
+int nu_fs_win32_lock_try(nu_w32fs *fs, int create, void **h)
+{
+    int r = w_dir_trusted(fs, NU_P_ENGINE);
+
+    if (r == NU_FS_NOENT && create)
+    {
+        r = w_mkdirs(fs, NU_P_ENGINE);
+        if (!r)
+            r = w_dir_trusted(fs, NU_P_ENGINE);
+    }
+    if (r == NU_FS_NOENT)
+        return NU_FS_NOENT;
+    if (r)
+        return r == NU_FS_UNTRUSTED ? r : NU_FS_ERR;
+    /* no sharing: a second open of the file is refused while this one is open */
+    return open_file(fs, NU_P_ENGINE "/lock", FILE_WRITE_DATA | FILE_READ_ATTRIBUTES, FILE_OPEN_IF, 0, fs->sd_file, h);
+}
+
 static int volume_reparse_aware(HANDLE h)
 {
     union { FILE_FS_ATTRIBUTE_INFORMATION fi; BYTE raw[sizeof(FILE_FS_ATTRIBUTE_INFORMATION) + 64 * sizeof(WCHAR)]; } u;

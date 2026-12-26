@@ -2114,63 +2114,186 @@ static DWORD run_prog(const WCHAR *exe, const WCHAR *args)
     return code;
 }
 
+/* ---- the engine lock: a file in the engine directory of the real system directory (a throwaway guest only) ---- */
+static void sys_cleanup(void)
+{
+    WCHAR sys[MAX_PATH], p[MAX_PATH];
+    SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
+
+    if (m)
+    {
+        SC_HANDLE sv = OpenServiceW(m, L"NitroUpdate", SERVICE_ALL_ACCESS);
+        if (sv)
+        {
+            SERVICE_STATUS st;
+            ControlService(sv, SERVICE_CONTROL_STOP, &st);
+            for (int i = 0; i < 100 && QueryServiceStatus(sv, &st) && st.dwCurrentState != SERVICE_STOPPED; i++)
+                Sleep(100);
+            DeleteService(sv);
+            CloseServiceHandle(sv);
+        }
+        CloseServiceHandle(m);
+    }
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Update");
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro");                    /* only when empty */
+    if (GetSystemWindowsDirectoryW(sys, MAX_PATH))
+    {
+        static const WCHAR *const files[] = { L"system32\\nutest-a.dll", L"system32\\nutest-b.dll", L"system32\\nutest-old.dll", L"system32\\nutest-same.dll", L"bin\\nutest-new.dll" };
+
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+        {
+            swprintf(p, L"%ls\\%ls", sys, files[i]);
+            DeleteFileW(p);
+            wcscat(p, L".nitro-new");
+            DeleteFileW(p);
+        }
+        swprintf(p, L"%ls\\system32\\nitro", sys);
+        rm_tree(p);
+        swprintf(p, L"%ls\\bin", sys);
+        RemoveDirectoryW(p);
+    }
+    RegFlushKey(HKEY_LOCAL_MACHINE);
+}
+
+static int engine_dir_exists(const WCHAR *sys)
+{
+    WCHAR p[MAX_PATH];
+
+    swprintf(p, L"%ls\\system32\\nitro", sys);
+    return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
+}
+
 static void row_lock(void)
 {
-    WCHAR self[MAX_PATH], upd[MAX_PATH], *slash;
+    WCHAR self[MAX_PATH], upd[MAX_PATH], sys[MAX_PATH], lockp[MAX_PATH], *slash;
     nu_lock *l = NULL, *l2 = NULL;
+    nu_w32fs *w = NULL;
+    nu_fs *fs = NULL;
     int r;
     DWORD x;
-    HANDLE m;
 
     GetModuleFileNameW(NULL, self, MAX_PATH);
     wcscpy(upd, self);
     slash = wcsrchr(upd, L'\\');
     wcscpy(slash + 1, L"nitro-update.exe");
-    r = nu_lock_acquire(&l, 0);
+    GetSystemWindowsDirectoryW(sys, MAX_PATH);
+    if (engine_dir_exists(sys))
+    {
+        printf("lock row: the system directory has an engine directory already; this row runs on a throwaway guest only\n");
+        NUT_CHECK(0, "refused to run on a system that has an engine directory\n");
+        return;
+    }
+    swprintf(lockp, L"%ls\\system32\\nitro\\lock", sys);
+    NUT_CHECK(nu_fs_win32_open(sys, &w, &fs) == NU_OK, "open the system directory\n");
+    if (!w)
+        return;
+    r = nu_lock_acquire(w, &l2, 0, 0);
+    NUT_CHECK(r == NU_LOCK_NONE && !l2 && !engine_dir_exists(sys), "no engine directory: no lock, nothing created (%d)\n", r);
+    r = nu_lock_acquire(w, &l, 0, 1);
     NUT_CHECK(r == NU_LOCK_OK, "take the engine lock (%d)\n", r);
     x = run_prog(self, L"lockchild try");
     NUT_CHECK(x == NU_LOCK_BUSY, "another process cannot take it: busy (exit %lu)\n", (unsigned long)x);
+    r = nu_lock_acquire(w, &l2, 0, 0);
+    NUT_CHECK(r == NU_LOCK_BUSY, "nor can this process a second time (%d)\n", r);
     {
         BOOL wow = FALSE;
         IsWow64Process(GetCurrentProcess(), &wow);
         x = run_prog(upd, L"recover");
         NUT_CHECK(x == (wow ? 13u : 12u), "the update program says %s (exit %lu)\n", wow ? "it is not a native program here" : "another engine runs", (unsigned long)x);
     }
+    /* a program that has no right to the directory cannot take the name, hold the lock or remove it. The squatter is a thread of this process with
+     * a restricted token (the system and the administrators switched off, privileges removed): it is NOT a standard user account (that row needs
+     * an account, which the operator creates); it shows that the files rights, not the name, decide */
+    {
+        HANDLE tok = NULL, rtok = NULL, itok = NULL;
+        PSID sy = NULL, ba = NULL;
+        BOOL member = TRUE, have = FALSE;
+
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &tok) &&
+            ConvertStringSidToSidA("S-1-5-18", &sy) && ConvertStringSidToSidA("S-1-5-32-544", &ba))
+        {
+            SID_AND_ATTRIBUTES dis[2];
+            dis[0].Sid = sy; dis[0].Attributes = 0;
+            dis[1].Sid = ba; dis[1].Attributes = 0;
+            if (CreateRestrictedToken(tok, DISABLE_MAX_PRIVILEGE, 2, dis, 0, NULL, 0, NULL, &rtok) &&
+                DuplicateTokenEx(rtok, TOKEN_ALL_ACCESS, NULL, SecurityImpersonation, TokenImpersonation, &itok))
+                have = TRUE;
+        }
+        NUT_CHECK(have, "a restricted token for the squatter (%lu)\n", (unsigned long)GetLastError());
+        if (have && SetThreadToken(NULL, itok))
+        {
+            HANDLE h;
+            WCHAR other[MAX_PATH];
+            DWORD e1, e2, e3, e4;
+
+            CheckTokenMembership(itok, ba, &member);
+            swprintf(other, L"%ls\\system32\\nitro\\squat", sys);
+            h = CreateFileW(lockp, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+            e1 = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+            if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+            h = CreateFileW(other, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+            e2 = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+            if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); DeleteFileW(other); }
+            e3 = DeleteFileW(lockp) ? 0 : GetLastError();
+            e4 = MoveFileExW(lockp, other, 0) ? 0 : GetLastError();
+            RevertToSelf();
+            printf("MEAS squatter (restricted token, administrators member %d): open lock %lu, create other file %lu, delete lock %lu, rename lock %lu\n",
+                   (int)member, (unsigned long)e1, (unsigned long)e2, (unsigned long)e3, (unsigned long)e4);
+            NUT_CHECK(!member, "the squatter's token does not have the administrators\n");
+            NUT_CHECK(e1 == ERROR_ACCESS_DENIED && e2 == ERROR_ACCESS_DENIED && e3 == ERROR_ACCESS_DENIED && e4 == ERROR_ACCESS_DENIED,
+                      "the squatter can neither open, replace, delete nor rename the lock, nor create a file next to it\n");
+        }
+        if (itok) CloseHandle(itok);
+        if (rtok) CloseHandle(rtok);
+        if (tok) CloseHandle(tok);
+        if (sy) LocalFree(sy);
+        if (ba) LocalFree(ba);
+    }
     nu_lock_release(l);
     x = run_prog(self, L"lockchild try");
     NUT_CHECK(x == NU_LOCK_OK, "after the release another process takes it (exit %lu)\n", (unsigned long)x);
     x = run_prog(self, L"lockchild die");
     NUT_CHECK(x == NU_LOCK_OK, "a holder that ends without releasing (exit %lu)\n", (unsigned long)x);
-    r = nu_lock_acquire(&l2, 5000);
+    r = nu_lock_acquire(w, &l2, 5000, 0);
     NUT_CHECK(r == NU_LOCK_OK, "its lock is handed on, not stuck (%d)\n", r);
-    m = OpenMutexW(READ_CONTROL, FALSE, NU_LOCK_NAME);
-    NUT_CHECK(m != NULL, "the mutex can be opened to read its security\n");
-    if (m)
     {
         PSECURITY_DESCRIPTOR sd = NULL;
         LPSTR str = NULL;
-        if (GetSecurityInfo(m, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL, &sd) == ERROR_SUCCESS &&
+
+        if (GetNamedSecurityInfoW(lockp, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL, &sd) == ERROR_SUCCESS &&
             ConvertSecurityDescriptorToStringSecurityDescriptorA(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &str, NULL))
         {
             printf("MEAS lock security: %s\n", str);
             NUT_CHECK(strstr(str, ";;;SY)") && strstr(str, ";;;BA)") && !strstr(str, ";;;WD") && !strstr(str, ";;;BU") && !strstr(str, ";;;AU"), "only the system and the administrators\n");
             LocalFree(str);
         }
-        LocalFree(sd);
-        CloseHandle(m);
+        else
+            NUT_CHECK(0, "the security of the lock file can be read (%lu)\n", (unsigned long)GetLastError());
+        if (sd) LocalFree(sd);
     }
     nu_lock_release(l2);
+    nu_fs_win32_close(w);
+    sys_cleanup();
 }
 
 static int lockchild(const char *how)
 {
+    WCHAR sys[MAX_PATH];
+    nu_w32fs *w = NULL;
+    nu_fs *fs = NULL;
     nu_lock *l = NULL;
-    int r = nu_lock_acquire(&l, 0);
+    int r;
+
+    GetSystemWindowsDirectoryW(sys, MAX_PATH);
+    if (nu_fs_win32_open(sys, &w, &fs))
+        return NU_LOCK_ERROR;
+    r = nu_lock_acquire(w, &l, 0, 0);
     if (r != NU_LOCK_OK)
         return r;
     if (!strcmp(how, "die"))
         ExitProcess(0);                 /* without a release */
     nu_lock_release(l);
+    nu_fs_win32_close(w);
     return NU_LOCK_OK;
 }
 
@@ -2203,7 +2326,7 @@ static int wait_mode(int argc, char **argv)
 }
 
 /* every scratch directory this program makes */
-static void teardown(void)
+static void teardown(char kind)
 {
     WCHAR p[MAX_PATH];
 
@@ -2214,6 +2337,8 @@ static void teardown(void)
     RemoveDirectoryW(L"C:\\nujunc");            /* a junction, if one is left: removed itself, never walked */
     swprintf(p, L"%ls", STATE_DIR);
     rm_tree(p);
+    if (kind == 's')
+        sys_cleanup();                          /* the service, its record, the files and the engine directory of a throwaway guest */
 }
 
 int main(int argc, char **argv)
@@ -2274,7 +2399,7 @@ int main(int argc, char **argv)
         return 2;
     }
     if (!first_boot)
-        teardown();                              /* a cut that stops at its first boot needs its scratch tree and state for the second */
+        teardown(kind);                              /* a cut that stops at its first boot needs its scratch tree and state for the second */
     printf("W32TEST %s: %u checks, %u failures\n", argv[1], g_checks, g_fail);
     mark("W32TEST-DONE %s failures=%u", argv[1], g_fail);
     return g_fail ? 1 : 0;
