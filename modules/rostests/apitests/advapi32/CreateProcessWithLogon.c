@@ -40,11 +40,7 @@
 #define STEP_WSDIR      44  /* the WindowStations directory of the session cannot be opened */
 #define STEP_WSDIRMASK  45  /* ... grants other rights than traverse */
 #define STEP_WSDIREVENT 46  /* ... an event could be created in it */
-#define STEP_WSCREATE   47  /* a named window station could not be created */
-#define STEP_WSEXCLUSIVE 48 /* OBJ_KERNEL_EXCLUSIVE of a program was honoured (its window station cannot be opened) */
-#ifndef OBJ_KERNEL_EXCLUSIVE
-#define OBJ_KERNEL_EXCLUSIVE 0x00010000L /* kernel-mode only (ndk/obtypes.h) */
-#endif
+#define STEP_WSCREATE   47  /* ... a window station with a name was created, or refused with another error than 5 */
 #define CONSOLE_EXIT    42
 
 static WCHAR TestPassword[] = L"RunAsGui-Test-2026!";
@@ -328,9 +324,8 @@ static DWORD ChildGrand(PCSTR Tag)
 
 /*
  * The WindowStations directory of the program's session gives it what Windows Server 2022 gives a standard user
- * there (measured: traverse, 0x2): no object of its own can be put into it. A window station is still created
- * through the window manager, which puts it there (not measured on Windows: no CreateWindowStation on the
- * reference; ReactOS keeps what programs could do before).
+ * there (measured: traverse, 0x2): no object of its own can be put into it, and no window station with a name
+ * (measured on Windows 10 19045 for a standard user).
  */
 static DWORD ChildWinStaDir(VOID)
 {
@@ -369,46 +364,16 @@ static DWORD ChildWinStaDir(VOID)
     if (Status != STATUS_ACCESS_DENIED)
         return (RtlNtStatusToDosError(Status) << 8) | STEP_WSDIREVENT;
 
-    if (is_reactos())
+    StringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"rguiws-%lx", GetCurrentProcessId());
+    SetLastError(ERROR_SUCCESS);
+    WinSta = CreateWindowStationW(Path, 0, WINSTA_ALL_ACCESS, NULL);
+    if (WinSta)
     {
-        StringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"rguiws-%lx", GetCurrentProcessId());
-        WinSta = CreateWindowStationW(Path, 0, WINSTA_ALL_ACCESS, NULL);
-        if (!WinSta)
-            return Fail(STEP_WSCREATE);
         CloseWindowStation(WinSta);
-
-        /*
-         * The window station is created for the program, not for the kernel: OBJ_KERNEL_EXCLUSIVE, which only kernel
-         * callers may set, is not honoured (else nobody could open the window station from user mode)
-         */
-        {
-            typedef HWINSTA (NTAPI *PNTUSERCREATEWINDOWSTATION)(POBJECT_ATTRIBUTES, ACCESS_MASK, DWORD, DWORD, DWORD,
-                                                                DWORD, DWORD);
-            PNTUSERCREATEWINDOWSTATION pNtUserCreateWindowStation;
-            HWINSTA Open;
-
-            pNtUserCreateWindowStation = (PNTUSERCREATEWINDOWSTATION)
-                GetProcAddress(LoadLibraryW(L"win32u.dll"), "NtUserCreateWindowStation");
-            if (!pNtUserCreateWindowStation)
-                return STEP_WSEXCLUSIVE;
-            StringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"\\Sessions\\%lu\\Windows\\WindowStations\\rguiex-%lx",
-                             Session, GetCurrentProcessId());
-            RtlInitUnicodeString(&Name, Path);
-            InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_EXCLUSIVE, NULL, NULL);
-            WinSta = pNtUserCreateWindowStation(&Attributes, WINSTA_ALL_ACCESS, 0, 0, 0, 0, 0);
-            if (!WinSta)
-                return Fail(STEP_WSEXCLUSIVE);
-            StringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"rguiex-%lx", GetCurrentProcessId());
-            Open = OpenWindowStationW(Path, FALSE, WINSTA_ENUMDESKTOPS);
-            if (!Open)
-            {
-                CloseWindowStation(WinSta);
-                return Fail(STEP_WSEXCLUSIVE);
-            }
-            CloseWindowStation(Open);
-            CloseWindowStation(WinSta);
-        }
+        return STEP_WSCREATE;
     }
+    if (GetLastError() != ERROR_ACCESS_DENIED)
+        return Fail(STEP_WSCREATE);
     return 0;
 }
 

@@ -1966,7 +1966,8 @@ IntResolveDesktop(
             Status = IntCreateWindowStation(&hWinSta,
                                             ObjectAttributes,
                                             UserMode,
-                                            KernelMode,
+                                            &ProcessLuid,
+                                            FALSE,
                                             MAXIMUM_ALLOWED,
                                             0, 0, 0, 0, 0);
 

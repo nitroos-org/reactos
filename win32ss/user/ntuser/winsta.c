@@ -51,9 +51,8 @@ InitWindowStationImpl(VOID)
  * The security of a WindowStations directory (every session's). Measured on Windows Server 2022 (\Windows\WindowStations
  * and \Sessions\1\Windows\WindowStations alike): owner Administrators, group SYSTEM; the world and the restricted
  * code may only traverse it (0x2), Administrators may also query it and create objects in it (0x5), nobody else has
- * a right on it. Window stations get there through win32k only (NtUserCreateWindowStation looks the directory up
- * without the caller's create check, so programs, Winlogon and the services still create theirs), and nothing
- * else can be put into it.
+ * a right on it. This list decides who may make a window station with a name (see IntCreateWindowStation). Only the
+ * station of a logon, Service-0x<luid>$, which win32k names itself, is put there without asking it.
  *
  * A window station created there without a security descriptor of its own gets full access for the world and the
  * restricted code, and hands the same on to the desktops created on it without one (measured on Windows 10 22H2:
@@ -944,13 +943,116 @@ IntDbgFailWinStaAtoms(
 }
 #endif
 
+/*
+ * Tells whether a new window station, not inserted yet, has the name of the station of this logon. The name tested is
+ * the object manager's own copy, the one the station is inserted with: the attributes the name was read from can be
+ * in memory of the process, which can change them at any time.
+ */
+static BOOLEAN
+IntIsServiceWindowStationName(
+    _In_ PWINSTATION_OBJECT WindowStation,
+    _In_ PLUID ServiceLuid)
+{
+    POBJECT_HEADER_NAME_INFO NameInfo = OBJECT_HEADER_TO_NAME_INFO(OBJECT_TO_OBJECT_HEADER(WindowStation));
+    WCHAR Leaf[sizeof("\\Service-0x00000000-00000000$")];
+    UNICODE_STRING Name, LeafName;
+
+    if (!NameInfo || !NT_SUCCESS(RtlStringCbPrintfW(Leaf, sizeof(Leaf), L"\\Service-0x%x-%x$",
+                                                    ServiceLuid->HighPart, ServiceLuid->LowPart)))
+    {
+        return FALSE;
+    }
+    RtlInitUnicodeString(&LeafName, Leaf);
+
+    /* The directory of this session, then the leaf */
+    Name = NameInfo->Name;
+    if (Name.Length != gustrWindowStationsDir.Length + LeafName.Length)
+        return FALSE;
+    Name.Length = gustrWindowStationsDir.Length;
+    if (!RtlEqualUnicodeString(&Name, &gustrWindowStationsDir, TRUE))
+        return FALSE;
+    Name.Buffer += gustrWindowStationsDir.Length / sizeof(WCHAR);
+    Name.Length = Name.MaximumLength = LeafName.Length;
+    return RtlEqualUnicodeString(&Name, &LeafName, TRUE);
+}
+
+/*
+ * Tells whether the caller (its thread's token, if it has one) has the right to create objects in this session's
+ * WindowStations directory, by the directory's own security.
+ */
+static NTSTATUS
+IntCheckWindowStationCreateRight(VOID)
+{
+    static const GENERIC_MAPPING DirectoryMapping =
+    {
+        STANDARD_RIGHTS_READ | DIRECTORY_QUERY | DIRECTORY_TRAVERSE,
+        STANDARD_RIGHTS_WRITE | DIRECTORY_CREATE_OBJECT | DIRECTORY_CREATE_SUBDIRECTORY,
+        STANDARD_RIGHTS_EXECUTE | DIRECTORY_QUERY | DIRECTORY_TRAVERSE,
+        DIRECTORY_ALL_ACCESS
+    };
+    SECURITY_SUBJECT_CONTEXT SubjectContext;
+    PSECURITY_DESCRIPTOR Sd = NULL;
+    PPRIVILEGE_SET Privileges = NULL;
+    ACCESS_MASK GrantedAccess = 0;
+    BOOLEAN SdAllocated = FALSE;
+    PVOID Directory;
+    NTSTATUS Status, AccessStatus = STATUS_ACCESS_DENIED;
+
+    if (!ghWinStaDir)
+        return STATUS_ACCESS_DENIED;
+    Status = ObReferenceObjectByHandle(ghWinStaDir, 0, NULL, KernelMode, &Directory, NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = ObGetObjectSecurity(Directory, &Sd, &SdAllocated);
+    if (NT_SUCCESS(Status) && !Sd)
+        Status = STATUS_ACCESS_DENIED; /* It is always made with one */
+    if (NT_SUCCESS(Status))
+    {
+        SeCaptureSubjectContext(&SubjectContext);
+        SeLockSubjectContext(&SubjectContext);
+        if (!SeAccessCheck(Sd,
+                           &SubjectContext,
+                           TRUE,
+                           DIRECTORY_CREATE_OBJECT,
+                           0,
+                           &Privileges,
+                           (PGENERIC_MAPPING)&DirectoryMapping,
+                           UserMode,
+                           &GrantedAccess,
+                           &AccessStatus))
+        {
+            Status = NT_SUCCESS(AccessStatus) ? STATUS_ACCESS_DENIED : AccessStatus;
+        }
+        SeUnlockSubjectContext(&SubjectContext);
+        SeReleaseSubjectContext(&SubjectContext);
+        if (Privileges)
+            SeFreePrivileges(Privileges);
+        ObReleaseObjectSecurity(Sd, SdAllocated);
+    }
+
+    ObDereferenceObject(Directory);
+    return Status;
+}
+
+/*
+ * Opens the window station of this name, or makes it.
+ *
+ * With a name the caller needs the right to create objects in this session's WindowStations directory
+ * (DIRECTORY_CREATE_OBJECT, see IntBuildWinStaDirSecurity). It is asked first, also when the station exists; that one
+ * is then opened as far as its own security lets the caller.
+ * ServiceLuid: a logon whose own station, Service-0x<luid>$, is opened or made without that right; NULL if there is
+ * none.
+ * CreateOnly: an existing station is not opened, the call fails with STATUS_OBJECT_NAME_COLLISION.
+ */
 NTSTATUS
 FASTCALL
 IntCreateWindowStation(
     OUT HWINSTA* phWinSta,
     IN POBJECT_ATTRIBUTES ObjectAttributes,
     IN KPROCESSOR_MODE AccessMode,
-    IN KPROCESSOR_MODE OwnerMode,
+    IN PLUID ServiceLuid OPTIONAL,
+    IN BOOLEAN CreateOnly,
     IN ACCESS_MASK dwDesiredAccess,
     DWORD Unknown2,
     DWORD Unknown3,
@@ -970,13 +1072,32 @@ IntCreateWindowStation(
     ASSERT(phWinSta);
     *phWinSta = NULL;
 
-    Status = ObOpenObjectByName(ObjectAttributes,
-                                ExWindowStationObjectType,
-                                AccessMode,
-                                NULL,
-                                dwDesiredAccess,
-                                NULL,
-                                (PVOID*)&hWinSta);
+    if (!ServiceLuid)
+    {
+        Status = IntCheckWindowStationCreateRight();
+        if (!NT_SUCCESS(Status))
+        {
+            WARN("The caller may not create window stations, Status 0x%08lx\n", Status);
+            SetLastNtError(Status);
+            return Status;
+        }
+    }
+
+    if (CreateOnly)
+    {
+        /* The insert below finds out whether the name is free */
+        Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    else
+    {
+        Status = ObOpenObjectByName(ObjectAttributes,
+                                    ExWindowStationObjectType,
+                                    AccessMode,
+                                    NULL,
+                                    dwDesiredAccess,
+                                    NULL,
+                                    (PVOID*)&hWinSta);
+    }
     OpenStatus = Status;
     if (NT_SUCCESS(Status))
     {
@@ -992,8 +1113,8 @@ IntCreateWindowStation(
     /*
      * Create the window station object for the requestor (AccessMode): its attributes and security descriptor are
      * captured and assigned as for any object a program creates (OBJ_KERNEL_HANDLE and OBJ_KERNEL_EXCLUSIVE are not
-     * honoured). Only the lookup of its directory may be made in kernel mode (OwnerMode, set on the header below,
-     * after the checks that the name is a leaf of this session's directory).
+     * honoured). Only the lookup of the directory for the station of a logon is made in kernel mode (set on the header
+     * below, after the checks that the name is a leaf of this session's directory).
      */
     Status = ObCreateObject(AccessMode,
                             ExWindowStationObjectType,
@@ -1044,9 +1165,14 @@ IntCreateWindowStation(
         return Status;
     }
 
-    /* The directory is looked up without the requestor's create check (ObInsertObject reads this flag only) */
-    if (OwnerMode == KernelMode)
+    /*
+     * ObInsertObject checks the requestor's right to create objects in the directory, unless this flag is set (it is
+     * all the flag does there). The station a logon gets from the system needs no such right.
+     */
+    if (ServiceLuid && IntIsServiceWindowStationName(WindowStation, ServiceLuid))
         OBJECT_TO_OBJECT_HEADER(WindowStation)->Flags |= OB_FLAG_KERNEL_MODE;
+    else
+        OBJECT_TO_OBJECT_HEADER(WindowStation)->Flags &= ~OB_FLAG_KERNEL_MODE;
 
     if (InputWindowStation == NULL)
     {
@@ -1113,6 +1239,14 @@ IntCreateWindowStation(
         ZwClose(hWinSta); /* The last handle: the object and its name go */
         SetLastNtError(Status);
         return Status;
+    }
+
+    if (Existing && CreateOnly)
+    {
+        /* The attributes the object manager captured had OBJ_OPENIF after all */
+        ZwClose(hWinSta);
+        SetLastNtError(STATUS_OBJECT_NAME_COLLISION);
+        return STATUS_OBJECT_NAME_COLLISION;
     }
 
     if (Existing)
@@ -1241,7 +1375,8 @@ BuildUserModeWindowStationName(
     IN OUT POBJECT_ATTRIBUTES UserModeObjectAttributes,
     IN OUT POBJECT_ATTRIBUTES LocalObjectAttributes,
     OUT PUNICODE_STRING* WindowStationName,
-    OUT PUNICODE_STRING* TebStaticUnicodeString)
+    OUT PUNICODE_STRING* TebStaticUnicodeString,
+    OUT PLUID ServiceLuid OPTIONAL)
 {
     NTSTATUS Status;
     SIZE_T MemSize;
@@ -1262,6 +1397,8 @@ BuildUserModeWindowStationName(
         ERR("Failed to retrieve the caller LUID, Status 0x%08lx\n", Status);
         return Status;
     }
+    if (ServiceLuid)
+        *ServiceLuid = CallerLuid;
 
     /* Compute the needed string size */
     MemSize = _scwprintf(L"%wZ\\Service-0x%x-%x$",
@@ -1372,6 +1509,22 @@ Quit:
     return Status;
 }
 
+/*
+ * Tells whether the token of the calling thread, if it has one, is below SecurityImpersonation: good for asking who
+ * somebody is, not for making or opening an object.
+ */
+static BOOLEAN
+IntIsIdentificationOnly(VOID)
+{
+    SECURITY_SUBJECT_CONTEXT SubjectContext;
+    BOOLEAN Result;
+
+    SeCaptureSubjectContext(&SubjectContext);
+    Result = SubjectContext.ClientToken && SubjectContext.ImpersonationLevel < SecurityImpersonation;
+    SeReleaseSubjectContext(&SubjectContext);
+    return Result;
+}
+
 HWINSTA
 APIENTRY
 NtUserCreateWindowStation(
@@ -1390,7 +1543,8 @@ NtUserCreateWindowStation(
     UNICODE_STRING CapturedName;
     PUNICODE_STRING WindowStationName = NULL;
     PUNICODE_STRING TebStaticUnicodeString = NULL;
-    KPROCESSOR_MODE OwnerMode = UserMode;
+    LUID ServiceLuid;
+    BOOLEAN NoName = FALSE;
 
     TRACE("NtUserCreateWindowStation called\n");
 
@@ -1420,17 +1574,25 @@ NtUserCreateWindowStation(
             /* &&
             LocalObjectAttributes.RootDirectory == NULL */)
         {
+            /* The station may have to be made: refused here as the open of an existing one is */
+            if (IntIsIdentificationOnly())
+            {
+                Status = STATUS_BAD_IMPERSONATION_LEVEL;
+                _SEH2_LEAVE;
+            }
+
             /* No, build the new window station name */
             Status = BuildUserModeWindowStationName(ObjectAttributes,
                                                     &LocalObjectAttributes,
                                                     &WindowStationName,
-                                                    &TebStaticUnicodeString);
+                                                    &TebStaticUnicodeString,
+                                                    &ServiceLuid);
             if (!NT_SUCCESS(Status))
             {
                 ERR("BuildUserModeWindowStationName() failed, Status 0x%08lx\n", Status);
                 _SEH2_LEAVE;
             }
-            OwnerMode = KernelMode;
+            NoName = TRUE;
         }
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -1461,16 +1623,17 @@ NtUserCreateWindowStation(
     UserEnterExclusive();
 
     /*
-     * Create the window station. Its directory is looked up without the caller's create check: the
-     * WindowStations directory of a session gives programs no right to create objects there (as on
-     * Windows), only window stations go in, and only through here, which accepts nothing but a leaf name
-     * in this session's directory (IntCheckWindowStationDirectory, IntCheckWindowStationLanded). Opening
-     * an existing one is still checked against its own security.
+     * Create the window station. With a name the caller needs the right to create objects in the session's
+     * WindowStations directory; without one it gets the station of its logon. Only window stations go into
+     * that directory, and only through here, which accepts nothing but a leaf name in it
+     * (IntCheckWindowStationDirectory, IntCheckWindowStationLanded). Opening an existing one is checked
+     * against its own security; without OBJ_OPENIF it is not opened.
      */
     Status = IntCreateWindowStation(&hWinSta,
                                     (NewAttributes ? NewAttributes : ObjectAttributes),
                                     UserMode,
-                                    KernelMode,
+                                    NoName ? &ServiceLuid : NULL,
+                                    !(LocalObjectAttributes.Attributes & OBJ_OPENIF),
                                     dwDesiredAccess,
                                     Unknown2,
                                     Unknown3,
@@ -1492,7 +1655,7 @@ NtUserCreateWindowStation(
     /* Try to restore the user's ObjectAttributes and release the window station name */
     FreeUserModeWindowStationName(WindowStationName,
                                   TebStaticUnicodeString,
-                                  (OwnerMode == KernelMode ? ObjectAttributes : NULL),
+                                  (NoName ? ObjectAttributes : NULL),
                                   &LocalObjectAttributes);
     if (NewAttributes)
         IntFreeSecurityBuffer(NewAttributes);
@@ -1596,7 +1759,8 @@ NtUserOpenWindowStation(
             Status = BuildUserModeWindowStationName(ObjectAttributes,
                                                     &LocalObjectAttributes,
                                                     &WindowStationName,
-                                                    &TebStaticUnicodeString);
+                                                    &TebStaticUnicodeString,
+                                                    NULL);
             if (!NT_SUCCESS(Status))
             {
                 ERR("BuildUserModeWindowStationName() failed, Status 0x%08lx\n", Status);
