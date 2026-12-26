@@ -139,6 +139,72 @@ ChooseDriver(void)
     return TEST_DRIVER;
 }
 
+static volatile LONG g_bStop;
+static volatile LONG g_cReads;
+static volatile LONG g_cBadOpen;
+
+/* Lists the printers and opens and closes the printer by its name over and over */
+static DWORD WINAPI
+ReaderThread(PVOID Param)
+{
+    while (!g_bStop)
+    {
+        DWORD cbNeeded = 0, cReturned = 0;
+        BYTE *Buffer;
+        HANDLE hPrinter;
+
+        EnumPrintersW(PRINTER_ENUM_LOCAL, NULL, 4, NULL, 0, &cbNeeded, &cReturned);
+        Buffer = HeapAlloc(GetProcessHeap(), 0, cbNeeded + 1);
+        if (Buffer)
+        {
+            EnumPrintersW(PRINTER_ENUM_LOCAL, NULL, 4, Buffer, cbNeeded, &cbNeeded, &cReturned);
+            HeapFree(GetProcessHeap(), 0, Buffer);
+        }
+
+        if (OpenPrinterW(g_szPrinter, &hPrinter, NULL))
+            ClosePrinter(hPrinter);
+        else if (GetLastError() != ERROR_INVALID_PRINTER_NAME)
+            InterlockedIncrement(&g_cBadOpen);
+        InterlockedIncrement(&g_cReads);
+    }
+    return 0;
+}
+
+/* The printer is deleted and added again while another thread lists and opens printers */
+static void
+TestDeleteAndAddWhileListed(PCWSTR Driver)
+{
+    HANDLE hThread, hPrinter;
+    DWORD Start = GetTickCount();
+    ULONG i;
+
+    g_bStop = 0;
+    g_cReads = 0;
+    g_cBadOpen = 0;
+    hThread = CreateThread(NULL, 0, ReaderThread, NULL, 0, NULL);
+    if (!hThread)
+    {
+        skip("CreateThread failed with %lu\n", GetLastError());
+        return;
+    }
+
+    for (i = 0; i < 200 && GetTickCount() - Start < 15000; i++)
+    {
+        hPrinter = AddTestPrinter(Driver);
+        ok(hPrinter != NULL, "Round %lu: AddPrinterW failed with %lu\n", i, GetLastError());
+        if (!hPrinter)
+            break;
+        ok(DeletePrinter(hPrinter), "Round %lu: DeletePrinter failed with %lu\n", i, GetLastError());
+        ClosePrinter(hPrinter);
+    }
+
+    InterlockedExchange(&g_bStop, 1);
+    WaitForSingleObject(hThread, 10000);
+    CloseHandle(hThread);
+    ok(g_cReads > 0, "The reader never ran\n");
+    ok(!g_cBadOpen, "%ld opens failed with another error than a missing printer\n", g_cBadOpen);
+}
+
 START_TEST(DeletedPrinter)
 {
     PRINTER_DEFAULTSW Defaults = { NULL, NULL, PRINTER_ALL_ACCESS };
@@ -215,7 +281,7 @@ START_TEST(DeletedPrinter)
             {
                 Got = GetPrinterDataExW(hFirst, L"PrinterDriverData", L"apitest", &dwType, (BYTE *)&Value,
                                         sizeof(Value), &cbNeeded);
-                ok(Got != ERROR_SUCCESS, "GetPrinterDataExW with the handle of the deleted printer succeeded\n");
+                ok(Got == ERROR_FILE_NOT_FOUND, "GetPrinterDataExW with the handle of the deleted printer returned %lu\n", Got);
             }
         }
 
@@ -227,6 +293,8 @@ START_TEST(DeletedPrinter)
             ClosePrinter(hOpen);
         }
         ok(!IsListed(4, g_szPrinter), "The new printer is still listed after it was deleted\n");
+
+        TestDeleteAndAddWhileListed(Driver);
     }
 
 Done:
