@@ -79,15 +79,21 @@ static RTL_SRWLOCK GuiInputThreadLock = RTL_SRWLOCK_INIT;
 static LIST_ENTRY GuiInputThreads = { &GuiInputThreads, &GuiInputThreads };
 
 /*
- * csrss's own records of window data (GUI_CONSOLE_DATA.OwnLink): an input thread creating a window for it. A value
- * that arrives in a message is compared with the records by address and is used only when it is one of them, so a
- * value another process puts into a message is never read as window data.
+ * csrss's own records of window data (GUI_CONSOLE_DATA.OwnLink): csrss has posted PM_CREATE_CONSOLE or
+ * PM_DESTROY_CONSOLE for it to an input thread, or that thread is creating a window for it. A value that arrives in
+ * a message is compared with the records by address and is used only when it is one of them, so a value another
+ * process puts into a message is never read as window data.
  */
 static RTL_SRWLOCK GuiOwnLock = RTL_SRWLOCK_INIT;
 static LIST_ENTRY GuiOwnRecords = { &GuiOwnRecords, &GuiOwnRecords };
 
-/* GUI_CONSOLE_DATA.OwnState: an input thread is creating the window for the window data */
+/*
+ * GUI_CONSOLE_DATA.OwnState: csrss has posted PM_CREATE_CONSOLE or PM_DESTROY_CONSOLE for the window data to its
+ * input thread, or that thread is creating the window for it
+ */
 #define GUI_OWN_CREATING        1
+#define GUI_OWN_CREATE_POSTED   2
+#define GUI_OWN_DESTROY_POSTED  3
 
 static
 VOID
@@ -130,6 +136,33 @@ GuiFindOwnRecord(IN PVOID Param, IN UINT State)
             return GuiData;
     }
     return NULL;
+}
+
+/*
+ * The window data of a thread message csrss posted to this input thread: Param must have a record in State for this
+ * thread. The record then moves to NewState (0 removes it). NULL if there is no such record: the message is not one
+ * csrss posted and is ignored.
+ */
+static
+PGUI_CONSOLE_DATA
+GuiTakeOwnRecord(IN PVOID Param, IN UINT State, IN UINT NewState)
+{
+    PGUI_CONSOLE_DATA GuiData;
+
+    if (Param == NULL) return NULL;
+    RtlAcquireSRWLockExclusive(&GuiOwnLock);
+    GuiData = GuiFindOwnRecord(Param, State);
+    if (GuiData)
+    {
+        if (NewState == 0)
+        {
+            RemoveEntryList(&GuiData->OwnLink);
+            GuiData->OwnThread = 0;
+        }
+        GuiData->OwnState = NewState;
+    }
+    RtlReleaseSRWLockExclusive(&GuiOwnLock);
+    return GuiData;
 }
 
 BOOLEAN
@@ -725,17 +758,23 @@ GuiConsoleInputThread(PVOID Param)
         {
             case PM_CREATE_CONSOLE:
             {
-                PGUI_CONSOLE_DATA GuiData = (PGUI_CONSOLE_DATA)msg.lParam;
-                PCONSRV_CONSOLE Console = GuiData->Console;
+                /*
+                 * Only window data GuiInitFrontEnd posted to this thread; anything else is ignored. The record
+                 * stays, as GUI_OWN_CREATING, for WM_NCCREATE: it takes the window data only while it is there.
+                 */
+                PGUI_CONSOLE_DATA GuiData = GuiTakeOwnRecord((PVOID)msg.lParam, GUI_OWN_CREATE_POSTED,
+                                                             GUI_OWN_CREATING);
+                PCONSRV_CONSOLE Console;
                 HWND NewWindow;
                 RECT rcWnd;
+
+                if (GuiData == NULL) continue;
+                Console = GuiData->Console;
 
                 DPRINT("PM_CREATE_CONSOLE -- creating window\n");
 
                 GuiData->hWakeEvent = hWakeEvent;
 
-                /* WM_NCCREATE takes the window data only while this record is there */
-                GuiAddOwnRecord(GuiData, GUI_OWN_CREATING, InputThreadId);
                 NewWindow = CreateWindowExW(WS_EX_CLIENTEDGE,
                                             GUI_CONWND_CLASS,
                                             Console->Title.Buffer,
@@ -813,7 +852,10 @@ GuiConsoleInputThread(PVOID Param)
 
             case PM_DESTROY_CONSOLE:
             {
-                PGUI_CONSOLE_DATA GuiData = (PGUI_CONSOLE_DATA)msg.lParam;
+                /* Only window data GuiDeinitFrontEnd posted to this thread; anything else is ignored */
+                PGUI_CONSOLE_DATA GuiData = GuiTakeOwnRecord((PVOID)msg.lParam, GUI_OWN_DESTROY_POSTED, 0);
+
+                if (GuiData == NULL) continue;
 
                 /* Exit the full screen mode if it was already set */
                 // LeaveFullScreen(GuiData);
@@ -1290,7 +1332,8 @@ GuiInitFrontEnd(IN OUT PFRONTEND This,
 
     DPRINT("GUI - Checkpoint\n");
 
-    /* Create the terminal window; the input thread sets hGuiInitEvent */
+    /* Create the terminal window; the input thread sets hGuiInitEvent. It takes GuiData only with this record. */
+    GuiAddOwnRecord(GuiData, GUI_OWN_CREATE_POSTED, GuiData->InputThreadId);
     if (PostThreadMessageW(GuiData->InputThreadId, PM_CREATE_CONSOLE, 0, (LPARAM)GuiData))
     {
         /* Wait until initialization has finished */
@@ -1300,6 +1343,7 @@ GuiInitFrontEnd(IN OUT PFRONTEND This,
     else
     {
         DPRINT1("CONSRV: Cannot post PM_CREATE_CONSOLE to the input thread, error %lu\n", GetLastError());
+        GuiRemoveOwnRecord(GuiData);
         GuiData->hWindow = NULL;
         GuiReleaseInputThread(InputThread);
     }
@@ -1323,6 +1367,8 @@ GuiDeinitFrontEnd(IN OUT PFRONTEND This)
     PGUI_CONSOLE_DATA GuiData = This->Context;
 
     DPRINT("Send PM_DESTROY_CONSOLE message and wait on hGuiTermEvent...\n");
+    /* The input thread takes GuiData only with this record */
+    GuiAddOwnRecord(GuiData, GUI_OWN_DESTROY_POSTED, GuiData->InputThreadId);
     if (PostThreadMessageW(GuiData->InputThreadId, PM_DESTROY_CONSOLE, 0, (LPARAM)GuiData))
     {
         NtWaitForSingleObject(GuiData->hGuiTermEvent, FALSE, NULL);
@@ -1331,6 +1377,7 @@ GuiDeinitFrontEnd(IN OUT PFRONTEND This)
     else
     {
         DPRINT1("CONSRV: Cannot post PM_DESTROY_CONSOLE to the input thread, error %lu\n", GetLastError());
+        GuiRemoveOwnRecord(GuiData);
     }
     NtClose(GuiData->hGuiTermEvent);
     GuiData->hGuiTermEvent = NULL;
@@ -1354,6 +1401,8 @@ GuiDeinitFrontEnd(IN OUT PFRONTEND This)
     }
 
     This->Context = NULL;
+    /* No record of freed window data stays in the list */
+    GuiRemoveOwnRecord(GuiData);
     DeleteCriticalSection(&GuiData->Lock);
     ConsoleFreeHeap(GuiData);
 
