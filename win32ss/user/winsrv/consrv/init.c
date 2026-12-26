@@ -632,7 +632,8 @@ ConSrvConnectInternal(IN PCSR_PROCESS CsrProcess,
         {
             /* The standard handles were named explicitly: one that names a
                console handle that inheriting had to renumber, because the
-               kernel did not give it to the process, stays as it is and is dead */
+               kernel did not give it to the process, stays as it is and is dead;
+               with a handle list, no renumbered console entry is kept at all */
             ConSrvDiscardRenumberedHandles(ProcessData,
                                            ConnectInfo->ConsoleStartInfo.InputHandle,
                                            ConnectInfo->ConsoleStartInfo.OutputHandle,
