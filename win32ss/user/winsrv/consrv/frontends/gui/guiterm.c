@@ -745,7 +745,6 @@ GuiConsoleInputThread(PVOID Param)
             continue;
         }
 
-        if (msg.message == WM_QUIT) break;
 
         /* Do not let a stream of messages delay the output */
         if ((hWakeEvent && WaitForSingleObject(hWakeEvent, 0) == WAIT_OBJECT_0) ||
@@ -753,6 +752,13 @@ GuiConsoleInputThread(PVOID Param)
         {
             Deferred = GuiProcessAllWork(&WindowList, &Deadline);
         }
+
+        /*
+         * This thread serves the windows of every console of its desktop and ends only when
+         * the last of them is gone (see PM_DESTROY_CONSOLE); a quit posted to its queue does
+         * not end it.
+         */
+        if (msg.message == WM_QUIT) continue;
 
         switch (msg.message)
         {
