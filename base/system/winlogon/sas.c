@@ -21,6 +21,7 @@
 #include <ndk/setypes.h>
 #include <ndk/sefuncs.h>
 #include <ndk/obfuncs.h>
+#include <ndk/psfuncs.h>
 
 /* GLOBALS ******************************************************************/
 
@@ -988,8 +989,8 @@ cleanup:
         /* Restore default system parameters */
         UpdatePerUserSystemParameters(0, FALSE);
 
-        // TODO: Remove session access to window station
-        // (revert what security.c!AllowAccessOnSession() does).
+        /* The window station and the desktop are no longer this logon's */
+        RevokeAccessOnSession(Session);
         SetWindowStationUser(Session->InteractiveWindowStation,
                              &LuidNone, NULL, 0);
 
@@ -1052,6 +1053,106 @@ LogoffShutdownThread(
         RevertToSelf();
 
     return ret;
+}
+
+/* The messages of the SAS window that wait until the asking is over */
+typedef struct _KEPT_MESSAGES
+{
+    UINT Count;
+    MSG Messages[16];
+} KEPT_MESSAGES, *PKEPT_MESSAGES;
+
+/*
+ * Takes the pending hotkeys and SAS notifications and tells whether Ctrl+Alt+Del was among them.
+ * All others are kept: to act on them now would start a screen saver, or lock the workstation,
+ * in the middle of the logoff.
+ */
+static
+BOOL
+TakeCtrlAltDel(
+    _In_ PWLSESSION Session,
+    _Inout_ PKEPT_MESSAGES Kept)
+{
+    MSG Msg;
+    BOOL bFound = FALSE;
+    UINT i;
+
+    /* One range for both messages: a second call would clear the wake bit of a hotkey that came in between */
+    C_ASSERT(WM_HOTKEY < WLX_WM_SAS);
+    while (PeekMessageW(&Msg, Session->SASWindow, WM_HOTKEY, WLX_WM_SAS, PM_REMOVE))
+    {
+        if ((Msg.message == WLX_WM_SAS && Msg.wParam == WLX_SAS_TYPE_CTRL_ALT_DEL) ||
+            (Msg.message == WM_HOTKEY && Msg.wParam == IDHK_CTRL_ALT_DEL && Session->Gina.UseCtrlAltDelete))
+        {
+            bFound = TRUE;
+            continue;
+        }
+
+        /* Once is enough for each of them */
+        for (i = 0; i < Kept->Count; i++)
+        {
+            if (Kept->Messages[i].message == Msg.message && Kept->Messages[i].wParam == Msg.wParam)
+                break;
+        }
+        if (i < Kept->Count)
+            continue;
+        if (Kept->Count == ARRAYSIZE(Kept->Messages))
+        {
+            ERR("Dropped message 0x%x (%Iu)\n", Msg.message, Msg.wParam);
+            continue;
+        }
+        Kept->Messages[Kept->Count++] = Msg;
+    }
+    return bFound;
+}
+
+/*
+ * The programs of the user are asked on the desktop of the user, and each of them can take its time and
+ * show what it likes there. Ctrl+Alt+Del leads to the Winlogon desktop at any time: here it also stops the
+ * logoff, and the Logged-On SAS dialog follows. When the programs have all been ended by then, the logoff
+ * goes on.
+ */
+static
+VOID
+WaitForAskingThread(
+    _In_ PWLSESSION Session,
+    _In_ HANDLE hThread)
+{
+    KEPT_MESSAGES Kept;
+    BOOL bCtrlAltDel = FALSE;
+    DWORD dwWait;
+    UINT i;
+
+    Kept.Count = 0;
+
+    do
+    {
+        if (TakeCtrlAltDel(Session, &Kept) && !bCtrlAltDel)
+        {
+            bCtrlAltDel = TRUE;
+            SwitchDesktop(Session->WinlogonDesktop);
+        }
+
+        /* Again and again: the thread may only be about to start asking */
+        if (bCtrlAltDel && !ExitWindowsEx(EWX_CALLER_WINLOGON | EWX_STOP_ASKING, 0))
+            ERR("Unable to stop the logoff, error %lu\n", GetLastError());
+
+        dwWait = MsgWaitForMultipleObjects(1, &hThread, FALSE, bCtrlAltDel ? 250 : INFINITE,
+                                           QS_HOTKEY | QS_POSTMESSAGE);
+    } while (dwWait == WAIT_OBJECT_0 + 1 || dwWait == WAIT_TIMEOUT);
+
+    if (dwWait != WAIT_OBJECT_0)
+        WaitForSingleObject(hThread, INFINITE);
+
+    if (bCtrlAltDel)
+    {
+        /* The user is back: as after the end of a screen saver, one that was due in the meantime does not start */
+        Session->LastScreenSaverEnd = GetTickCount();
+        Session->bScreenSaverRan = TRUE;
+        PostMessageW(Session->SASWindow, WLX_WM_SAS, WLX_SAS_TYPE_CTRL_ALT_DEL, 0);
+    }
+    for (i = 0; i < Kept.Count; i++)
+        PostMessageW(Session->SASWindow, Kept.Messages[i].message, Kept.Messages[i].wParam, Kept.Messages[i].lParam);
 }
 
 static
@@ -1118,7 +1219,10 @@ RunLogoffShutdownThread(
         HeapFree(GetProcessHeap(), 0, LSData);
         return STATUS_UNSUCCESSFUL;
     }
-    WaitForSingleObject(hThread, INFINITE);
+    if (!(LSData->Flags & EWX_FORCE) && Session->LogonState == STATE_LOGGED_ON)
+        WaitForAskingThread(Session, hThread);
+    else
+        WaitForSingleObject(hThread, INFINITE);
     HeapFree(GetProcessHeap(), 0, LSData);
     if (!GetExitCodeThread(hThread, &dwExitCode))
     {
@@ -1163,6 +1267,183 @@ KillComProcesses(
         RevertToSelf();
 
     return ret;
+}
+
+/* The most rounds and the longest time that a logoff spends on processes that keep coming or do not go */
+#define END_PROCESSES_MAX_ROUNDS    20
+#define END_PROCESSES_MAX_WAIT      5000
+
+/**
+ * @brief
+ * Whether a process runs under the logon of the system itself.
+ * A process whose token cannot be read does not: the token of a
+ * system process can be, while a user may lock their own token.
+ */
+static
+BOOL
+IsSystemLogonProcess(
+    _In_ HANDLE ProcessHandle)
+{
+    static const LUID SystemLuid = SYSTEM_LUID;
+    TOKEN_STATISTICS Statistics;
+    HANDLE TokenHandle;
+    DWORD Length;
+    BOOL Success;
+
+    if (!OpenProcessToken(ProcessHandle, TOKEN_QUERY, &TokenHandle))
+        return FALSE;
+
+    Success = GetTokenInformation(TokenHandle, TokenStatistics, &Statistics, sizeof(Statistics), &Length);
+    CloseHandle(TokenHandle);
+
+    return Success && RtlEqualLuid(&Statistics.AuthenticationId, &SystemLuid);
+}
+
+/**
+ * @brief
+ * Whether the machine stops when this process is ended, as csrss and winlogon are.
+ * A process that cannot be asked counts as one.
+ */
+static
+BOOL
+IsCriticalProcess(
+    _In_ HANDLE ProcessHandle)
+{
+    ULONG BreakOnTermination;
+    NTSTATUS Status;
+
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessBreakOnTermination,
+                                       &BreakOnTermination,
+                                       sizeof(BreakOnTermination),
+                                       NULL);
+    return !NT_SUCCESS(Status) || BreakOnTermination;
+}
+
+static
+PSYSTEM_PROCESS_INFORMATION
+QueryProcessList(VOID)
+{
+    PSYSTEM_PROCESS_INFORMATION List;
+    ULONG Size = 0x10000, Needed;
+    NTSTATUS Status;
+
+    for (;;)
+    {
+        List = RtlAllocateHeap(RtlGetProcessHeap(), 0, Size);
+        if (!List)
+            return NULL;
+
+        Status = NtQuerySystemInformation(SystemProcessInformation, List, Size, &Needed);
+        if (NT_SUCCESS(Status))
+            return List;
+
+        RtlFreeHeap(RtlGetProcessHeap(), 0, List);
+        if (Status != STATUS_INFO_LENGTH_MISMATCH || Size >= 0x4000000)
+        {
+            ERR("Cannot list the processes, Status 0x%08lx\n", Status);
+            return NULL;
+        }
+        Size *= 2;
+    }
+}
+
+/**
+ * @brief
+ * Ends what is left of the session's programs once the logoff was carried out: programs that csrss
+ * does not know, whose logon it could not read, or that were started meanwhile, whatever account they
+ * run under. What stays is this process, processes that the machine cannot do without, such as csrss,
+ * and the programs that the system itself has running in the session. Other sessions are not touched.
+ */
+static
+VOID
+EndSessionProcesses(VOID)
+{
+    PSYSTEM_PROCESS_INFORMATION List, Process;
+    HANDLE Handles[MAXIMUM_WAIT_OBJECTS];
+    DWORD Start = GetTickCount(), Elapsed;
+    ULONG Round, Count, i;
+    BOOLEAN DebugWasEnabled = FALSE;
+    NTSTATUS PrivilegeStatus, Status;
+
+    /* No user logs on to the session of the services: whatever account a program has there, it is a service */
+    if (WlSessionId == 0)
+        return;
+
+    /* A program may have denied the system the access to its process */
+    PrivilegeStatus = RtlAdjustPrivilege(SE_DEBUG_PRIVILEGE, TRUE, FALSE, &DebugWasEnabled);
+
+    for (Round = 0; Round < END_PROCESSES_MAX_ROUNDS; Round++)
+    {
+        List = QueryProcessList();
+        if (!List)
+            break;
+
+        Count = 0;
+        for (Process = List;
+             Count < RTL_NUMBER_OF(Handles);
+             Process = (PSYSTEM_PROCESS_INFORMATION)((PUCHAR)Process + Process->NextEntryOffset))
+        {
+            /* The idle process and processes that have ended but are still referenced have nothing to end */
+            if (Process->SessionId == WlSessionId &&
+                Process->UniqueProcessId != NULL &&
+                HandleToUlong(Process->UniqueProcessId) != GetCurrentProcessId() &&
+                Process->NumberOfThreads != 0)
+            {
+                HANDLE ProcessHandle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
+                                                   FALSE,
+                                                   HandleToUlong(Process->UniqueProcessId));
+
+                if (!ProcessHandle)
+                {
+                    WARN("Cannot open process %p (%wZ), left in the session (error code %lu)\n",
+                         Process->UniqueProcessId, &Process->ImageName, GetLastError());
+                }
+                else
+                {
+                    if (WaitForSingleObject(ProcessHandle, 0) == WAIT_OBJECT_0 ||
+                        IsCriticalProcess(ProcessHandle) ||
+                        IsSystemLogonProcess(ProcessHandle))
+                    {
+                        CloseHandle(ProcessHandle);
+                    }
+                    else
+                    {
+                        WARN("Ending process %p (%wZ), still in the session\n",
+                             Process->UniqueProcessId, &Process->ImageName);
+                        Status = NtTerminateProcess(ProcessHandle, DBG_TERMINATE_PROCESS);
+                        if (!NT_SUCCESS(Status))
+                            ERR("Cannot end process %p, Status 0x%08lx\n", Process->UniqueProcessId, Status);
+                        Handles[Count++] = ProcessHandle;
+                    }
+                }
+            }
+
+            if (Process->NextEntryOffset == 0)
+                break;
+        }
+        RtlFreeHeap(RtlGetProcessHeap(), 0, List);
+
+        if (Count == 0)
+            break;
+
+        Elapsed = GetTickCount() - Start;
+        WaitForMultipleObjects(Count,
+                               Handles,
+                               TRUE,
+                               Elapsed < END_PROCESSES_MAX_WAIT ? END_PROCESSES_MAX_WAIT - Elapsed : 0);
+        for (i = 0; i < Count; i++)
+            CloseHandle(Handles[i]);
+
+        if (GetTickCount() - Start >= END_PROCESSES_MAX_WAIT)
+        {
+            ERR("Processes of the session are left after the logoff\n");
+            break;
+        }
+    }
+
+    if (NT_SUCCESS(PrivilegeStatus) && !DebugWasEnabled)
+        RtlAdjustPrivilege(SE_DEBUG_PRIVILEGE, FALSE, FALSE, &DebugWasEnabled);
 }
 
 
@@ -1359,6 +1640,9 @@ HandleLogoff(
     /* We're done with the SECURITY_DESCRIPTOR */
     DestroyLogoffSecurityAttributes(psa);
 
+    /* Nothing of the session may stay for the next user, nor hold a profile */
+    EndSessionProcesses();
+
     DisplayStatusMessage(Session, Session->WinlogonDesktop, IDS_SAVEYOURSETTINGS);
 
     RtlFreeHeap(RtlGetProcessHeap(), 0, Session->UserName);
@@ -1372,8 +1656,8 @@ HandleLogoff(
     /* Restore default system parameters */
     UpdatePerUserSystemParameters(0, FALSE);
 
-    // TODO: Remove session access to window station
-    // (revert what security.c!AllowAccessOnSession() does).
+    /* The window station and the desktop are no longer this logon's */
+    RevokeAccessOnSession(Session);
 
     /* The session's named objects are no longer this logon's */
     WlSetSessionNamespaceAccess(Session->UserToken, FALSE);
@@ -1667,7 +1951,9 @@ DispatchSAS(
                     wlxAction = (DWORD)Session->Gina.Functions.WlxLoggedOnSAS(Session->Gina.Context, dwSasType, NULL);
                     if ((wlxAction == WLX_SAS_ACTION_NONE) ||
                         (wlxAction == WLX_SAS_ACTION_PWD_CHANGED) ||
-                        (wlxAction == WLX_SAS_ACTION_TASKLIST))
+                        (wlxAction == WLX_SAS_ACTION_TASKLIST) ||
+                        WLX_LOGGINGOFF(wlxAction) ||
+                        WLX_SHUTTINGDOWN(wlxAction))
                     {
                         /*
                          * If the user canceled (WLX_SAS_ACTION_NONE) the
@@ -1682,6 +1968,9 @@ DispatchSAS(
                          * the user may have also pressed on Ctrl-Shift-Esc
                          * to start it while being on the Logged-On SAS dialog
                          * and wanting to stay there.
+                         * A logoff or shutdown asks the programs of the user
+                         * first. They may show a question of their own, and
+                         * the user stays logged on if one of them refuses.
                          */
                         SwitchDesktop(Session->ApplicationDesktop);
                         Session->LogonState = STATE_LOGGED_ON;

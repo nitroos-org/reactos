@@ -3698,6 +3698,12 @@ static int ntfs_attr_update_meta(struct attr_record *a, struct ntfs_inode *ni,
 		err = -EIO;
 		goto out;
 	}
+	/*
+	 * A stream marked sparse stays sparse when it has no hole: the mark goes only when the caller cleared
+	 * NInoSparse (ntfs_attr_set_sparse), as on Windows, where only FSCTL_SET_SPARSE takes it away.
+	 */
+	if (NInoSparse(ni))
+		sparse = 1;
 
 	/* Attribute become sparse. */
 	if (sparse && !(a->flags & (ATTR_IS_SPARSE | ATTR_IS_COMPRESSED))) {
@@ -4242,6 +4248,243 @@ int ntfs_attr_update_mapping_pairs(struct ntfs_inode *ni, s64 from_vcn)
 	return ntfs_attr_update_mapping_pairs_locked(ni, from_vcn, NULL);
 }
 
+#if DBG
+/*
+ * Test only (registry SparseFault, checked builds): every mark or clear of a stream fails at one site, as if: 1 the search
+ * context could not be allocated (-ENOMEM); 2 the record had no room for the header to grow (an attribute list is added
+ * where there is none) and the MFT allocator had no record for the attribute to move to (-ENOSPC); 3 ntfs_attr_record_resize
+ * found no room for the header to grow (-ENOSPC).  4: no failure, every mark of a non-resident stream makes room as for a
+ * full record (attribute list, the attribute moved to another record).  0 = off.
+ */
+int ntfs_sparse_fault;
+#define NTFS_SPARSE_FAULT(site) (ntfs_sparse_fault == (site))
+#else
+#define NTFS_SPARSE_FAULT(site) 0
+#endif
+
+/*
+ * ntfs_sparse_data_count - the number of $DATA attributes of a file marked sparse
+ * @base_ni:	the file's base inode
+ *
+ * Counts the first extents (an extent record's part of an attribute is not counted again).  Returns the number or a
+ * negative error.  Caller keeps the file's records from changing meanwhile (in ntfsng: the core lock).
+ */
+int ntfs_sparse_data_count(struct ntfs_inode *base_ni)
+{
+	struct ntfs_attr_search_ctx *ctx;
+	int err, n = 0;
+
+	ctx = NTFS_SPARSE_FAULT(1) ? NULL : ntfs_attr_get_search_ctx(base_ni, NULL);
+	if (!ctx)
+		return -ENOMEM;
+	/* A NULL name finds only the unnamed attribute: every attribute is walked and the $DATA ones are counted. */
+	while (!(err = ntfs_attr_lookup(AT_UNUSED, NULL, 0, CASE_SENSITIVE, 0, NULL, 0, ctx)))
+		if (ctx->attr->type == AT_DATA && (ctx->attr->flags & ATTR_IS_SPARSE) &&
+		    (!ctx->attr->non_resident || !ctx->attr->data.non_resident.lowest_vcn))
+			n++;
+	ntfs_attr_put_search_ctx(ctx);
+	return err == -ENOENT ? n : err;
+}
+
+/* The sparse flag of a resident attribute, changed in place (a resident attribute has no compressed_size field). */
+static int ntfs_resident_attr_set_sparse(struct ntfs_inode *ni, bool set)
+{
+	struct ntfs_inode *base_ni = NInoAttr(ni) ? ni->ext.base_ntfs_ino : ni;
+	struct ntfs_attr_search_ctx *ctx;
+	int err;
+
+	ctx = NTFS_SPARSE_FAULT(1) ? NULL : ntfs_attr_get_search_ctx(base_ni, NULL);
+	if (!ctx)
+		return -ENOMEM;
+	err = ntfs_attr_lookup(ni->type, ni->name, ni->name_len, CASE_SENSITIVE, 0, NULL, 0, ctx);
+	if (!err && ctx->attr->non_resident)
+		err = -EIO;
+	if (!err) {
+		if (set)
+			ctx->attr->flags |= ATTR_IS_SPARSE;
+		else
+			ctx->attr->flags &= ~ATTR_IS_SPARSE;
+		mark_mft_record_dirty(ctx->ntfs_ino);
+	}
+	ntfs_attr_put_search_ctx(ctx);
+	return err;
+}
+
+/*
+ * The header of the first extent of the non-resident attribute @ni gets the sparse flag and the compressed_size field
+ * (@compressed) (@set), or loses both; the name and the mapping pairs move by the 8 bytes of the field and nothing else
+ * in the record changes.  Growing takes 8 free bytes of the record.  A record without them gets room first: an attribute
+ * list, then the attribute moved to another record (ntfs_attr_record_move_away), as any growth of an attribute would.
+ * A failure while room is made leaves the attribute's header as it was (a list added before the failure stays: the file
+ * is valid with it).  Once the room is there nothing fails.  Caller holds ni->mrec_lock and the runlist lock.
+ */
+static int ntfs_nonresident_sparse_header(struct ntfs_inode *ni, bool set, s64 compressed)
+{
+	const u32 plain = offsetof(struct attr_record, data.non_resident.compressed_size);
+	const u32 hdr = set ? plain : plain + 8;
+	struct ntfs_inode *base_ni = NInoAttr(ni) ? ni->ext.base_ntfs_ino : ni;
+	struct ntfs_attr_search_ctx *ctx;
+	struct mft_record *m;
+	struct attr_record *a;
+	u32 len, mp_ofs, name_ofs, name_len;
+	int err, tries = 0;
+	bool force = set && (NTFS_SPARSE_FAULT(2) || NTFS_SPARSE_FAULT(4));
+
+retry:
+	ctx = NTFS_SPARSE_FAULT(1) ? NULL : ntfs_attr_get_search_ctx(base_ni, NULL);
+	if (!ctx)
+		return -ENOMEM;
+	err = ntfs_attr_lookup(ni->type, ni->name, ni->name_len, CASE_SENSITIVE, 0, NULL, 0, ctx);
+	if (err)
+		goto out;
+	a = ctx->attr;
+	m = ctx->mrec;
+	len = le32_to_cpu(a->length);
+	mp_ofs = le16_to_cpu(a->data.non_resident.mapping_pairs_offset);
+	name_ofs = le16_to_cpu(a->name_offset);
+	name_len = a->name_length * sizeof(__le16);
+	/* The layout moved here: header, name (if any), mapping pairs, as NTFS writes a non-resident attribute. */
+	if (!a->non_resident || a->data.non_resident.lowest_vcn ||
+	    (a->flags & (ATTR_IS_SPARSE | ATTR_IS_COMPRESSED | ATTR_IS_ENCRYPTED)) != (set ? 0 : ATTR_IS_SPARSE) ||
+	    mp_ofs < hdr || mp_ofs > len || (len & 7) ||
+	    (name_len && (name_ofs < hdr || name_ofs + name_len > mp_ofs))) {
+		err = -EIO;
+		goto out;
+	}
+
+	if (set && (le32_to_cpu(m->bytes_allocated) - le32_to_cpu(m->bytes_in_use) < 8 || force)) {
+		if (++tries > 3) {
+			err = -ENOSPC;
+			goto out;
+		}
+		if (!NInoAttrList(base_ni)) {
+			ntfs_attr_put_search_ctx(ctx);
+			err = ntfs_inode_add_attrlist(base_ni);
+			if (err)
+				return err;
+			goto retry;
+		}
+		err = NTFS_SPARSE_FAULT(2) ? -ENOSPC : ntfs_attr_record_move_away(ctx, 8);
+		if (err)
+			goto out;
+		force = false;
+		ntfs_attr_put_search_ctx(ctx);
+		err = ntfs_attrlist_update_locked(base_ni, ni);
+		if (err)
+			return err;
+		goto retry;
+	}
+
+	if (set) {
+		err = NTFS_SPARSE_FAULT(3) ? -ENOSPC : ntfs_attr_record_resize(m, a, len + 8);
+		if (err)
+			goto out;
+		/* From here on nothing fails: the mapping pairs first (they are last), then the name, then the header. */
+		memmove((u8 *)a + mp_ofs + 8, (u8 *)a + mp_ofs, len - mp_ofs);
+		if (name_len)
+			memmove((u8 *)a + name_ofs + 8, (u8 *)a + name_ofs, name_len);
+		if (name_ofs >= plain)
+			a->name_offset = cpu_to_le16(name_ofs + 8);
+		a->data.non_resident.mapping_pairs_offset = cpu_to_le16(mp_ofs + 8);
+		a->data.non_resident.compressed_size = cpu_to_le64(compressed);
+		a->data.non_resident.compression_unit = 0;
+		a->flags |= ATTR_IS_SPARSE;
+	} else {
+		/* Shrinking cannot fail: the name first, then the mapping pairs, then the record gives the 8 bytes back. */
+		if (name_len)
+			memmove((u8 *)a + name_ofs - 8, (u8 *)a + name_ofs, name_len);
+		memmove((u8 *)a + mp_ofs - 8, (u8 *)a + mp_ofs, len - mp_ofs);
+		if (name_ofs >= hdr)
+			a->name_offset = cpu_to_le16(name_ofs - 8);
+		a->data.non_resident.mapping_pairs_offset = cpu_to_le16(mp_ofs - 8);
+		a->data.non_resident.compression_unit = 0;
+		a->flags &= ~ATTR_IS_SPARSE;
+		err = ntfs_attr_record_resize(m, a, len - 8);
+		WARN_ON(err);
+	}
+	mark_mft_record_dirty(ctx->ntfs_ino);
+out:
+	ntfs_attr_put_search_ctx(ctx);
+	return err;
+}
+
+/*
+ * ntfs_attr_set_sparse - mark a data attribute sparse, or take the mark away
+ * @ni:		the data attribute (a file's unnamed stream or a named stream's attribute inode)
+ * @set:	true to mark it, false to clear the mark
+ *
+ * Marking keeps the data and its clusters.  A resident attribute stays resident with the flag (as Windows leaves a
+ * small file; ntfs_attr_make_non_resident keeps the flag when it grows).  A non-resident one gets the compressed_size
+ * field in its header (ntfs_nonresident_sparse_header: a mark that fails leaves the header as it was) and its compressed
+ * size is the clusters it has.  A mark is taken away only from an attribute without holes (-EEXIST otherwise: the
+ * caller decides).  The file's sparse attribute ($STANDARD_INFORMATION, from the base inode's flags) is set while any of
+ * its $DATA attributes is marked, a named one too, and goes with the last mark.  Compressed, encrypted and WOF
+ * attributes are refused (-EOPNOTSUPP).  Caller holds ni->mrec_lock.
+ */
+int ntfs_attr_set_sparse(struct ntfs_inode *ni, bool set)
+{
+	struct ntfs_inode *base_ni = NInoAttr(ni) ? ni->ext.base_ntfs_ino : ni;
+	s64 compressed = 0;
+	int err = 0, holes, marked = 0;
+
+	if (ni->type != AT_DATA || NInoCompressed(ni) || NInoEncrypted(ni) || NInoWofCompressed(ni))
+		return -EOPNOTSUPP;
+	if (!set == !NInoSparse(ni))
+		return 0;
+	/* Whether another $DATA attribute keeps the file sparse is counted before anything changes. */
+	if (!set) {
+		marked = ntfs_sparse_data_count(base_ni);
+		if (marked < 0)
+			return marked;
+	}
+	if (!NInoNonResident(ni)) {
+		err = ntfs_resident_attr_set_sparse(ni, set);
+	} else {
+		down_write(&ni->runlist.lock);
+		if (ni->allocated_size) {
+			err = ntfs_attr_map_whole_runlist(ni);
+			if (!err && !ni->runlist.rl)
+				err = -EIO;
+			if (!err) {
+				holes = ntfs_rl_sparse(ni->runlist.rl);
+				if (holes < 0)
+					err = -EIO;
+				else if (holes && !set)
+					err = -EEXIST;
+			}
+			if (!err && set) {
+				compressed = ntfs_rl_get_compressed_size(ni->vol, ni->runlist.rl);
+				if (compressed < 0)
+					err = compressed;
+			}
+		}
+		if (!err)
+			err = ntfs_nonresident_sparse_header(ni, set, compressed);
+		if (!err && set) {
+			ni->itype.compressed.size = compressed;
+			ni->itype.compressed.block_size = 0;
+			ni->itype.compressed.block_size_bits = 0;
+			ni->itype.compressed.block_clusters = 0;
+		}
+		up_write(&ni->runlist.lock);
+	}
+	if (err)
+		return err;
+	/* Only the base inode's flags are the file's ($STANDARD_INFORMATION); for the unnamed stream @ni is the base inode. */
+	if (set) {
+		NInoSetSparse(ni);
+		base_ni->flags |= FILE_ATTR_SPARSE_FILE;
+	} else {
+		NInoClearSparse(ni);
+		if (marked <= 1)
+			base_ni->flags &= ~FILE_ATTR_SPARSE_FILE;
+	}
+	if (NInoNonResident(ni) && ni->type == AT_DATA && ni->name == AT_UNNAMED)
+		VFS_I(base_ni)->i_blocks = (set ? ni->itype.compressed.size : ni->allocated_size) >> 9;
+	NInoSetFileNameDirty(base_ni);
+	return 0;
+}
+
 /*
  * ntfs_attr_make_resident - convert a non-resident to a resident attribute
  * @ni:		open ntfs attribute to make resident
@@ -4539,8 +4782,8 @@ static int ntfs_non_resident_attr_shrink(struct ntfs_inode *ni,
 	if (ni->type == AT_DATA && ni->name == AT_UNNAMED)
 		NInoSetFileNameDirty(ni);
 
-	/* If the attribute now has zero size, make it resident. */
-	if (!newsize && !NInoEncrypted(ni) && !NInoCompressed(ni)) {
+	/* If the attribute now has zero size, make it resident (a sparse one stays non-resident and sparse). */
+	if (!newsize && !NInoEncrypted(ni) && !NInoCompressed(ni) && !NInoSparse(ni)) {
 		if (!runlist_locked)
 			down_write(&ni->runlist.lock);
 		err = ntfs_attr_make_resident(ni, ctx);

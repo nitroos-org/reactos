@@ -32,9 +32,11 @@ NotifyConsoleProcessForShutdown(IN PCSR_PROCESS CsrProcess,
 
     /*
      * A shutdown, reboot or power-off sends CTRL_SHUTDOWN_EVENT, a logoff CTRL_LOGOFF_EVENT.
-     * A process of the system or of another logon context is a service: it is
-     * not ended for a handler that took the event (see console.c). A logoff
-     * does not get here for such a process (see ConsoleClientShutdown).
+     * A process of the system, or of another logon in the session of the
+     * services, is a service: it is not ended for a handler that took the event
+     * (see console.c). A logoff does not get here for such a process (see
+     * ConsoleClientShutdown). In a user session a process of another logon is
+     * not marked as one, and ends as the processes of the user do.
      */
     CtrlEvent = (Flags & EWX_SHUTDOWN_MASK) ? CTRL_SHUTDOWN_EVENT : CTRL_LOGOFF_EVENT;
 
@@ -74,7 +76,7 @@ NonConsoleProcessShutdown(IN PCSR_PROCESS Process,
             DPRINT1("Terminating process %x (%S)\n", Process->ClientId.UniqueProcess, buffer);
         }
 #endif
-        NtTerminateProcess(Process->ProcessHandle, 0);
+        NtTerminateProcess(Process->ProcessHandle, DBG_TERMINATE_PROCESS);
         WaitForSingleObject(Process->ProcessHandle, ShutdownSettings.ProcessTerminateTimeout);
     }
 
@@ -144,6 +146,14 @@ ConsoleClientShutdown(IN PCSR_PROCESS CsrProcess,
     {
         DPRINT("Do not kill a system process in a logoff request!\n");
         return CsrShutdownNonCsrProcess;
+    }
+
+    /* A program refused, or Winlogon stops the asking: this program is not ended */
+    if (IsShutdownStopped(CsrProcess, Flags))
+    {
+        /* CSRSRV stops here and does not release its reference */
+        CsrDereferenceProcess(CsrProcess);
+        return CsrShutdownCancelled;
     }
 
     /* Is it a console process? */

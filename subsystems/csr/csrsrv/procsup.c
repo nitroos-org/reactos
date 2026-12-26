@@ -1269,9 +1269,15 @@ FindProcessForShutdown(IN PLUID CallerLuid)
             /* Mark this process */
             CsrProcess->ShutdownFlags |= CsrShutdownSystem;
         }
-        else if (!RtlEqualLuid(&ProcessLuid, CallerLuid))
+        else if (SessionId == 0 && !RtlEqualLuid(&ProcessLuid, CallerLuid))
         {
-            /* Our LUID doesn't match with the caller's */
+            /*
+             * Our LUID doesn't match with the caller's. This matters only in the
+             * session of the services, where such a process is a service. A user
+             * session is ended as a whole: a program that was started there with
+             * other credentials has its own logon, but belongs to the session as
+             * the programs of the user do.
+             */
             CsrProcess->ShutdownFlags |= CsrShutdownOther;
         }
 

@@ -315,6 +315,18 @@ CSR_SERVER_DLL_INIT(UserServerDllInitialization)
         return Status;
     }
 
+    /* Create the event with which Winlogon stops a logoff that asks the programs */
+    Status = NtCreateEvent(&StopAskingEvent,
+                           EVENT_ALL_ACCESS,
+                           NULL,
+                           NotificationEvent,
+                           FALSE);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Stop asking event creation failed with Status 0x%08x\n", Status);
+        return Status;
+    }
+
     /* Set the process creation notify routine for BASE */
     BaseSetProcessCreateNotify(NtUserNotifyProcessCreate);
 

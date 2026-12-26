@@ -279,21 +279,28 @@ int main(int argc, char **argv)
     else
         report("ea-open", 0, "status 0x%08lx", st);
 
-    /* Sparse and compressed writes: the requests are refused, the file stays plain and usable. */
+    /* Sparse: a stream is marked and unmarked, keeps being written; compression is refused; the file ends plain and usable. */
     _snwprintf(p, MAX_PATH, L"%s\\plain.bin", dir);
     st = ntopen(p, FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_OVERWRITE_IF,
                 FILE_NON_DIRECTORY_FILE, NULL, 0, NULL, &h);
     if (NT_SUCCESS(st))
     {
+        UCHAR unmark = 0;
+
         a = fs_attributes(h);
         report("volume-no-sparse-flag", a != 0xffffffff && !(a & FILE_SUPPORTS_SPARSE_FILES), "attributes 0x%lx", a);
         report("volume-no-compression-flag", a != 0xffffffff && !(a & FILE_FILE_COMPRESSION), "attributes 0x%lx", a);
         st = fsctl(h, FSCTL_SET_SPARSE, NULL, 0, NULL, 0);
-        report("sparse-set", st == STATUS_INVALID_DEVICE_REQUEST, "status 0x%08lx, want STATUS_INVALID_DEVICE_REQUEST", st);
+        report("sparse-set", st == STATUS_SUCCESS, "status 0x%08lx, want STATUS_SUCCESS", st);
+        a = file_attributes(h);
+        report("sparse-attribute", a != 0xffffffff && (a & FILE_ATTRIBUTE_SPARSE_FILE), "attributes 0x%lx", a);
         zero.FileOffset.QuadPart = 0;
         zero.BeyondFinalZero.QuadPart = 4096;
         st = fsctl(h, FSCTL_SET_ZERO_DATA, &zero, sizeof(zero), NULL, 0);
-        report("sparse-zero-data", st == STATUS_INVALID_DEVICE_REQUEST, "status 0x%08lx, want STATUS_INVALID_DEVICE_REQUEST", st);
+        report("sparse-zero-data", st == STATUS_SUCCESS, "status 0x%08lx, want STATUS_SUCCESS", st);
+        report("sparse-usable", usable(h), NULL);
+        st = fsctl(h, FSCTL_SET_SPARSE, &unmark, sizeof(unmark), NULL, 0);
+        report("sparse-clear", st == STATUS_SUCCESS, "status 0x%08lx, want STATUS_SUCCESS", st);
         fmt = COMPRESSION_FORMAT_LZNT1;
         st = fsctl(h, FSCTL_SET_COMPRESSION, &fmt, sizeof(fmt), NULL, 0);
         report("compress-set", st == STATUS_NOT_SUPPORTED, "status 0x%08lx, want STATUS_NOT_SUPPORTED", st);

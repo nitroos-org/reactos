@@ -32,6 +32,7 @@ extern HINSTANCE UserServerDllInstance;
 extern HANDLE UserServerHeap;
 extern ULONG_PTR ServicesProcessId;
 extern ULONG_PTR LogonProcessId;
+extern HANDLE StopAskingEvent;
 
 BOOL CALLBACK
 FindTopLevelWnd(

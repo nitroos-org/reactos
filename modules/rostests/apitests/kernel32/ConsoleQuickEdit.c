@@ -5,8 +5,11 @@
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values were measured on Windows 10 22H2 (build 19045): a new
- * console starts with QuickEdit, insert and mouse input on, and an input mode
- * set without ENABLE_EXTENDED_FLAGS turns QuickEdit and insert mode off.
+ * console starts with QuickEdit, insert, mouse input and ENABLE_AUTO_POSITION on
+ * (mode 0x1f7), an input mode set without ENABLE_EXTENDED_FLAGS turns
+ * QuickEdit and insert mode off, and ENABLE_AUTO_POSITION is accepted with and
+ * without ENABLE_EXTENDED_FLAGS (without it, the mode reads back with
+ * ENABLE_EXTENDED_FLAGS).
  */
 
 #include "precomp.h"
@@ -27,7 +30,7 @@
 #define BASIC_MODES  (ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_MOUSE_INPUT)
 #define DEFAULT_MODE (BASIC_MODES | ENABLE_INSERT_MODE | ENABLE_QUICK_EDIT_MODE | ENABLE_EXTENDED_FLAGS)
 
-/* Windows adds ENABLE_AUTO_POSITION to a new console: not part of this test */
+/* The rows of the QuickEdit and insert modes do not look at ENABLE_AUTO_POSITION */
 #define MODE_MASK    (~(DWORD)ENABLE_AUTO_POSITION)
 
 static VOID
@@ -42,6 +45,20 @@ CheckMode(HANDLE hIn, DWORD Set, DWORD Expected)
     ok(Ret, "GetConsoleMode failed with %lu\n", GetLastError());
     Mode &= MODE_MASK;
     ok(Mode == Expected, "after SetConsoleMode(0x%lx) the mode is 0x%lx, expected 0x%lx\n", Set, Mode, Expected);
+}
+
+/* The whole mode, ENABLE_AUTO_POSITION included: SetConsoleMode(Set) succeeds and GetConsoleMode then reports Expected */
+static VOID
+CheckModeFull(HANDLE hIn, DWORD Set, DWORD Expected)
+{
+    DWORD Got = 0;
+    BOOL Ret;
+
+    Ret = SetConsoleMode(hIn, Set);
+    ok(Ret, "SetConsoleMode(0x%lx) failed with %lu\n", Set, GetLastError());
+    Ret = GetConsoleMode(hIn, &Got);
+    ok(Ret, "GetConsoleMode failed with %lu\n", GetLastError());
+    ok(Got == Expected, "after SetConsoleMode(0x%lx) the mode is 0x%lx, expected 0x%lx\n", Set, Got, Expected);
 }
 
 static VOID
@@ -78,6 +95,29 @@ TestSetMode(VOID)
     CheckMode(hIn, ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT,
               ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
     CheckMode(hIn, 0, 0);
+
+    /* ENABLE_AUTO_POSITION is a control mode of its own. Each case starts from the mode of a new console (the mode GetConsoleMode reports there,
+       set back unchanged). Insert mode and QuickEdit stay with ENABLE_EXTENDED_FLAGS as above */
+    CheckModeFull(hIn, DEFAULT_MODE | ENABLE_AUTO_POSITION, DEFAULT_MODE | ENABLE_AUTO_POSITION);
+
+    /* with ENABLE_EXTENDED_FLAGS the flag is kept and reported */
+    CheckModeFull(hIn, BASIC_MODES | ENABLE_EXTENDED_FLAGS | ENABLE_AUTO_POSITION,
+                  BASIC_MODES | ENABLE_EXTENDED_FLAGS | ENABLE_AUTO_POSITION);
+
+    /* without ENABLE_EXTENDED_FLAGS it is accepted too, kept, and reported with ENABLE_EXTENDED_FLAGS; insert mode and QuickEdit go off */
+    CheckModeFull(hIn, DEFAULT_MODE | ENABLE_AUTO_POSITION, DEFAULT_MODE | ENABLE_AUTO_POSITION);
+    CheckModeFull(hIn, BASIC_MODES | ENABLE_AUTO_POSITION,
+                  BASIC_MODES | ENABLE_EXTENDED_FLAGS | ENABLE_AUTO_POSITION);
+
+    /* ENABLE_EXTENDED_FLAGS alone clears it */
+    CheckModeFull(hIn, DEFAULT_MODE | ENABLE_AUTO_POSITION, DEFAULT_MODE | ENABLE_AUTO_POSITION);
+    CheckModeFull(hIn, BASIC_MODES | ENABLE_EXTENDED_FLAGS, BASIC_MODES | ENABLE_EXTENDED_FLAGS);
+
+    /* a mode with no control mode clears it, and it can be set again afterwards */
+    CheckModeFull(hIn, DEFAULT_MODE | ENABLE_AUTO_POSITION, DEFAULT_MODE | ENABLE_AUTO_POSITION);
+    CheckModeFull(hIn, BASIC_MODES, BASIC_MODES);
+    CheckModeFull(hIn, BASIC_MODES | ENABLE_EXTENDED_FLAGS | ENABLE_AUTO_POSITION,
+                  BASIC_MODES | ENABLE_EXTENDED_FLAGS | ENABLE_AUTO_POSITION);
 
     /* The saved mode, with its control modes, comes back whole */
     CheckMode(hIn, Saved & MODE_MASK, Saved & MODE_MASK);
@@ -118,7 +158,7 @@ ChildMode(VOID)
                       NULL, OPEN_EXISTING, 0, NULL);
     if (hIn == INVALID_HANDLE_VALUE || !GetConsoleMode(hIn, &Mode))
         return 0xFFFF;
-    return Mode & MODE_MASK;
+    return Mode;
 }
 
 static VOID
@@ -156,7 +196,8 @@ TestNewConsole(VOID)
     }
     GetExitCodeProcess(ProcessInfo.hProcess, &ExitCode);
     CloseHandle(ProcessInfo.hProcess);
-    ok(ExitCode == DEFAULT_MODE, "the mode of a new console is 0x%lx, expected 0x%x\n", ExitCode, DEFAULT_MODE);
+    ok(ExitCode == (DEFAULT_MODE | ENABLE_AUTO_POSITION), "the mode of a new console is 0x%lx, expected 0x%x\n", ExitCode,
+       DEFAULT_MODE | ENABLE_AUTO_POSITION);
 }
 
 START_TEST(ConsoleQuickEdit)

@@ -142,6 +142,11 @@ int ntfs_resident_attr_record_add(struct ntfs_inode *ni, __le32 type,
 		__le16 *name, u8 name_len, u8 *val, u32 size,
 		__le16 flags);
 int ntfs_attr_update_mapping_pairs(struct ntfs_inode *ni, s64 from_vcn);
+int ntfs_attr_set_sparse(struct ntfs_inode *ni, bool set);
+int ntfs_sparse_data_count(struct ntfs_inode *base_ni);
+#if DBG
+extern int ntfs_sparse_fault;
+#endif
 int ntfs_attr_update_mapping_pairs_locked(struct ntfs_inode *ni,
 					  s64 from_vcn,
 					 struct ntfs_inode *locked_ni);
