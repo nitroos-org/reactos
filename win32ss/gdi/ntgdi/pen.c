@@ -173,7 +173,6 @@ IntGdiExtCreatePen(
     pbrushPen->ulPenStyle = dwPenStyle;
     pbrushPen->BrushAttr.lbColor = ulColor;
     pbrushPen->iBrushStyle = ulBrushStyle;
-    // FIXME: Copy the bitmap first ?
     pbrushPen->hbmClient = (HANDLE)ulClientHatch;
     pbrushPen->dwStyleCount = 0;
     pbrushPen->pStyle = NULL;
@@ -264,6 +263,13 @@ IntGdiExtCreatePen(
     }
 
     NT_ASSERT((pbrushPen->dwStyleCount == 0) || (pbrushPen->pStyle != NULL));
+
+    /* The brush that fills a wide line (see EBRUSHOBJ_vInitPenFromDC); a line of one pixel has the colour of the pen.
+       The pen keeps its own copy of the pattern, the caller may delete the bitmap. */
+    if (ulBrushStyle == BS_HATCHED)
+        pbrushPen->iHatch = (ULONG)min(ulClientHatch, HS_DDI_MAX);
+    else if (ulBrushStyle == BS_PATTERN)
+        pbrushPen->hbmPattern = BITMAP_CopyBitmap((HBITMAP)ulHatch);
 
     PEN_UnlockPen(pbrushPen);
     return hPen;

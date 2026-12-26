@@ -9,7 +9,9 @@
  *              still open when the service ended are deleted when it starts again. Five programs that listen one
  *              after the other are all asked at the same time, each with its own block rules. The program's file can be
  *              renamed and deleted while its question is open, and its rules keep the name they had at ask time; the
- *              question shows the name it is started with.
+ *              question shows the name it is started with. A Low listener is not asked and gets its block rules at once;
+ *              a listener with a restricted token, in an AppContainer or with a token the service cannot read is not
+ *              asked and gets no rule.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
  * The tests start copies of this program that listen on all interfaces, so the machine asks about each. Every rule
@@ -38,6 +40,9 @@
 #define NOTERM_NAME L"Fwquestion Unterminated"  /* fwquestion_noterm.exe's, up to the end of its node */
 #define RULES_KEY L"SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\FirewallRules"
 #define OPEN_KEY L"SYSTEM\\CurrentControlSet\\Services\\mpssvc\\Parameters\\OpenQuestionRules"
+#ifndef WRITE_RESTRICTED
+#define WRITE_RESTRICTED 0x8        /* CreateRestrictedToken: the restricting SIDs are checked for write access only */
+#endif
 
 /* ok(), and the case ends (goto done) if the check failed: a failing run stays short */
 #define CHECK(Condition, ...) do { BOOL Passed_ = !!(Condition); ok(Passed_, __VA_ARGS__); if (!Passed_) goto done; } while (0)
@@ -787,6 +792,30 @@ done:
         Clean(Policy, Copy[i], "many");
 }
 
+/* The listener's own token gets a security descriptor that lets only its user open it: the firewall service (SYSTEM)
+   cannot read it. Its process stays as it was */
+static BOOL
+ListenPrivate(void)
+{
+    BYTE UserBuf[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    ULONG AclBuf[64];
+    SECURITY_DESCRIPTOR Sd;
+    HANDLE Token;
+    DWORD Length;
+    BOOL Ret;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | WRITE_DAC, &Token))
+        return FALSE;
+    Ret = GetTokenInformation(Token, TokenUser, UserBuf, sizeof(UserBuf), &Length) &&
+          InitializeSecurityDescriptor(&Sd, SECURITY_DESCRIPTOR_REVISION) &&
+          InitializeAcl((PACL)AclBuf, sizeof(AclBuf), ACL_REVISION) &&
+          AddAccessAllowedAce((PACL)AclBuf, ACL_REVISION, TOKEN_ALL_ACCESS, ((TOKEN_USER *)UserBuf)->User.Sid) &&
+          SetSecurityDescriptorDacl(&Sd, TRUE, (PACL)AclBuf, FALSE) &&
+          SetKernelObjectSecurity(Token, DACL_SECURITY_INFORMATION, &Sd);
+    CloseHandle(Token);
+    return Ret;
+}
+
 static int
 Listen(int Port)
 {
@@ -794,13 +823,23 @@ Listen(int Port)
     WSADATA Data;
     SOCKET Socket;
 
-    WSAStartup(MAKEWORD(2, 2), &Data);
+    int Error;
+
+    /* the exit code names the step that failed (1 WSAStartup, 2 socket, 3 bind, 4 listen; 5 the private token) and
+       its error */
+    Error = WSAStartup(MAKEWORD(2, 2), &Data);
+    if (Error)
+        return 0x10000 | Error;
     Socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (Socket == INVALID_SOCKET)
+        return 0x20000 | WSAGetLastError();
     ZeroMemory(&Address, sizeof(Address));
     Address.sin_family = AF_INET;
     Address.sin_port = htons((u_short)Port);
-    if (Socket == INVALID_SOCKET || bind(Socket, (struct sockaddr *)&Address, sizeof(Address)) || listen(Socket, 1))
-        return 1;
+    if (bind(Socket, (struct sockaddr *)&Address, sizeof(Address)))
+        return 0x30000 | WSAGetLastError();
+    if (listen(Socket, 1))
+        return 0x40000 | WSAGetLastError();
     Sleep(30000);
     return 0;
 }
@@ -874,7 +913,11 @@ START_TEST(fwasktime)
 
     argc = winetest_get_mainargs(&argv);
     if (argc >= 4 && !strcmp(argv[2], "listen"))
+    {
+        if (argc >= 5 && !strcmp(argv[4], "private") && !ListenPrivate())
+            exit(0x50000 | (GetLastError() & 0xffff));
         exit(Listen(atoi(argv[3])));
+    }
 
     CoInitialize(NULL);
     if (Prepare(&Policy, &Current, Folder))
@@ -1134,5 +1177,248 @@ START_TEST(fwmanyquestions)
     CoInitialize(NULL);
     if (Prepare(&Policy, &Current, Folder))
         RunManyPrograms(Policy, Folder, Current);
+    Finish(Policy, Folder);
+}
+
+typedef LONG (NTAPI *PFN_CREATELOWBOX)(PHANDLE, HANDLE, ACCESS_MASK, PVOID, PSID, ULONG, PSID_AND_ATTRIBUTES, ULONG,
+                                       HANDLE *);
+
+/* A primary token for a listener: L a Low copy of this process's token; T an Untrusted copy; R a restricted copy
+   (Administrators deny-only, no privileges but SeChangeNotify, restricting SIDs the user, Everyone, Users, RESTRICTED
+   and the logon SID); W the same, write-restricted; X that write-restricted token at Low; A an AppContainer token
+   without capabilities; U a copy of this process's token (the listener then makes its own token unreadable to anybody
+   but its user: ListenPrivate). NULL if it cannot be made here */
+static HANDLE
+ListenerToken(char Kind)
+{
+    static SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY }, World = { SECURITY_WORLD_SID_AUTHORITY };
+    static SID_IDENTIFIER_AUTHORITY Label = { SECURITY_MANDATORY_LABEL_AUTHORITY };
+    BYTE UserBuf[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE], GroupBuf[4096];
+    TOKEN_MANDATORY_LABEL Low;
+    SID_AND_ATTRIBUTES Deny[1], Restrict[5];
+    PSID Admins = NULL, Everyone = NULL, Users = NULL, Restricted = NULL, LowSid = NULL, Package = NULL;
+    TOKEN_GROUPS *Groups = (TOKEN_GROUPS *)GroupBuf;
+    HANDLE Self = NULL, Token = NULL, Primary = NULL;
+    PFN_CREATELOWBOX pNtCreateLowBoxToken;
+    DWORD Length, i, Count = 0;
+    LONG Status;
+
+    /* a restricted copy is opened with this handle's access: TOKEN_ADJUST_DEFAULT lets X set its integrity level */
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
+                          &Self))
+        return NULL;
+    switch (Kind)
+    {
+    case 'L':
+    case 'T':
+        if (!DuplicateTokenEx(Self, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &Token))
+            Token = NULL;
+        break;
+    case 'R':
+    case 'W':
+    case 'X':
+        if (!GetTokenInformation(Self, TokenUser, UserBuf, sizeof(UserBuf), &Length) ||
+            !GetTokenInformation(Self, TokenGroups, GroupBuf, sizeof(GroupBuf), &Length) ||
+            !AllocateAndInitializeSid(&Nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0,
+                                      &Admins) ||
+            !AllocateAndInitializeSid(&World, 1, SECURITY_WORLD_RID, 0, 0, 0, 0, 0, 0, 0, &Everyone) ||
+            !AllocateAndInitializeSid(&Nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_USERS, 0, 0, 0, 0, 0, 0,
+                                      &Users) ||
+            !AllocateAndInitializeSid(&Nt, 1, SECURITY_RESTRICTED_CODE_RID, 0, 0, 0, 0, 0, 0, 0, &Restricted))
+            break;
+        Deny[0].Sid = Admins;
+        Deny[0].Attributes = 0;
+        Restrict[Count++].Sid = ((TOKEN_USER *)UserBuf)->User.Sid;
+        Restrict[Count++].Sid = Everyone;
+        Restrict[Count++].Sid = Users;
+        Restrict[Count++].Sid = Restricted;
+        for (i = 0; i < Groups->GroupCount; i++)
+            if ((Groups->Groups[i].Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID)
+            {
+                Restrict[Count++].Sid = Groups->Groups[i].Sid;
+                break;
+            }
+        for (i = 0; i < Count; i++)
+            Restrict[i].Attributes = 0;
+        if (!CreateRestrictedToken(Self, DISABLE_MAX_PRIVILEGE | (Kind != 'R' ? WRITE_RESTRICTED : 0), 1, Deny, 0, NULL,
+                                   Count, Restrict, &Token))
+            Token = NULL;
+        break;
+    case 'A':
+        pNtCreateLowBoxToken = (PFN_CREATELOWBOX)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreateLowBoxToken");
+        if (!pNtCreateLowBoxToken ||
+            !ConvertStringSidToSidW(L"S-1-15-2-1-2-3-4-5-6-7", &Package) ||
+            !DuplicateTokenEx(Self, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &Primary))
+            break;
+        Status = pNtCreateLowBoxToken(&Token, Primary, TOKEN_ALL_ACCESS, NULL, Package, 0, NULL, 0, NULL);
+        if (Status < 0)
+        {
+            Token = NULL;
+            SetLastError(ERROR_ACCESS_DENIED);
+            trace("NtCreateLowBoxToken: status 0x%lx\n", Status);
+        }
+        break;
+    case 'U':
+        if (!DuplicateTokenEx(Self, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &Token))
+            Token = NULL;
+        break;
+    }
+    if (Token && (Kind == 'L' || Kind == 'T' || Kind == 'X'))
+    {
+        if (AllocateAndInitializeSid(&Label, 1, Kind == 'T' ? SECURITY_MANDATORY_UNTRUSTED_RID : SECURITY_MANDATORY_LOW_RID,
+                                     0, 0, 0, 0, 0, 0, 0, &LowSid))
+        {
+            Low.Label.Sid = LowSid;
+            Low.Label.Attributes = SE_GROUP_INTEGRITY;
+        }
+        if (!LowSid || !SetTokenInformation(Token, TokenIntegrityLevel, &Low, sizeof(Low)))
+        {
+            CloseHandle(Token);
+            Token = NULL;
+        }
+    }
+    if (Primary) CloseHandle(Primary);
+    if (Package) LocalFree(Package);
+    if (LowSid) FreeSid(LowSid);
+    if (Admins) FreeSid(Admins);
+    if (Everyone) FreeSid(Everyone);
+    if (Users) FreeSid(Users);
+    if (Restricted) FreeSid(Restricted);
+    CloseHandle(Self);
+    return Token;
+}
+
+/*
+ * A listener with Kind's token (ListenerToken): no question about it within the time a question takes. A Low listener
+ * gets the two block rules at once, named as an asked program's; a restricted one, one in an AppContainer and one
+ * whose token the firewall service cannot read get no rule. A write-restricted listener (at Medium or at Low) and an
+ * Untrusted one are asked, as an unrestricted one is. A token that cannot be made here, or an AppContainer or Untrusted
+ * listener that cannot start or listen, is skipped
+ */
+static void
+RunListenerToken(INetFwPolicy2 *Policy, PCWSTR Folder, LONG Current, char Kind, PCWSTR Tag, int Port, const char *What)
+{
+    WCHAR Copy[MAX_PATH], Command[MAX_PATH + 40], Expected[64];
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi = { 0 };
+    PSECURITY_DESCRIPTOR Sd = NULL;
+    HANDLE Token;
+    ALERT Alert;
+    RULES Rules;
+    DWORD Error;
+
+    Token = ListenerToken(Kind);
+    if (!Token)
+    {
+        skip("%s: no such token here (%lu)\n", What, GetLastError());
+        return;
+    }
+    if (!MakeCopy(Folder, Tag, Copy))
+    {
+        CloseHandle(Token);
+        return;
+    }
+    /* the copy can be read and run by a program in an AppContainer as well */
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;FA;;;WD)(A;;0x1200a9;;;AC)", SDDL_REVISION_1, &Sd,
+                                                             NULL))
+    {
+        SetFileSecurityW(Copy, DACL_SECURITY_INFORMATION, Sd);
+        LocalFree(Sd);
+    }
+    wsprintfW(Expected, L"fwquestion-%lu-%s", GetCurrentProcessId(), Tag);
+    CharLowerW(Expected);
+    wsprintfW(Command, L"\"%s\" fwasktime listen %d%s", Copy, Port, Kind == 'U' ? L" private" : L"");
+    if (!CreateProcessAsUserW(Token, Copy, Command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, Folder, &si, &pi))
+    {
+        Error = GetLastError();
+        ZeroMemory(&pi, sizeof(pi));
+        if (Kind == 'A' || Kind == 'T' || Error == ERROR_PRIVILEGE_NOT_HELD)
+            skip("%s: the listener cannot start: %lu\n", What, Error);
+        else
+            ok(0, "%s: the listener cannot start: %lu\n", What, Error);
+        goto done;
+    }
+    /* a listener that could not bind its port ends at once */
+    if (WaitForSingleObject(pi.hProcess, 1500) != WAIT_TIMEOUT)
+    {
+        Error = 0;
+        GetExitCodeProcess(pi.hProcess, &Error);
+        if (Kind == 'A' || Kind == 'T')
+            skip("%s: the listener does not listen (exit 0x%lx)\n", What, Error);
+        else
+            ok(0, "%s: the listener does not listen (exit 0x%lx)\n", What, Error);
+        goto done;
+    }
+    if (Kind == 'W' || Kind == 'X' || Kind == 'T')
+    {
+        /* asked as an unrestricted listener is: its two block rules are there while the question is open */
+        ok(WaitQuestion(Copy, ASK_MS, &Alert), "%s: the firewall did not ask\n", What);
+        ReadRules(Policy, Copy, &Rules, FALSE);
+        ok(AreBlockRules(&Rules, Current),
+           "%s: rules %d while asked (block %d, in %d, enabled %d, tcp %d, udp %d, profiles 0x%lx of 0x%lx)\n", What,
+           Rules.Total, Rules.Block, Rules.In, Rules.Enabled, Rules.Tcp, Rules.Udp, Rules.Profiles, Current);
+        CheckNames(&Rules, Expected, What);
+        goto done;
+    }
+    ok(!WaitQuestion(Copy, ASK_MS, &Alert), "%s: the firewall asked about it\n", What);
+    if (Kind == 'L')
+    {
+        ok(WaitRules(Policy, Copy, 0, 2, 3000, &Rules) && AreBlockRules(&Rules, Current),
+           "%s: rules %d (block %d, in %d, enabled %d, tcp %d, udp %d, profiles 0x%lx of 0x%lx)\n", What, Rules.Total,
+           Rules.Block, Rules.In, Rules.Enabled, Rules.Tcp, Rules.Udp, Rules.Profiles, Current);
+        CheckNames(&Rules, Expected, What);
+    }
+    else
+    {
+        ReadRules(Policy, Copy, &Rules, FALSE);
+        ok(Rules.Total == 0, "%s: %d rules for it\n", What, Rules.Total);
+    }
+
+done:
+    StopListener(&pi);
+    CloseHandle(Token);
+    Clean(Policy, Copy, What);
+}
+
+/*
+ * Who is asked follows the listener's own token: a Low listener is not asked and gets its block rules at once; a
+ * listener with a restricted token, in an AppContainer, or with a token the service cannot read, is not asked and gets
+ * no rule. The listeners that are asked are in fwlistenerasked
+ */
+START_TEST(fwlistenertoken)
+{
+    INetFwPolicy2 *Policy;
+    WCHAR Folder[MAX_PATH] = L"";
+    LONG Current;
+
+    CoInitialize(NULL);
+    if (Prepare(&Policy, &Current, Folder))
+    {
+        RunListenerToken(Policy, Folder, Current, 'L', L"Low", FIRST_PORT + 30, "low listener");
+        RunListenerToken(Policy, Folder, Current, 'R', L"Restricted", FIRST_PORT + 31, "restricted listener");
+        RunListenerToken(Policy, Folder, Current, 'A', L"Container", FIRST_PORT + 32, "appcontainer listener");
+        RunListenerToken(Policy, Folder, Current, 'U', L"Unreadable", FIRST_PORT + 33, "unreadable token listener");
+    }
+    Finish(Policy, Folder);
+}
+
+/*
+ * Listeners whose token is not plain Medium and that are asked all the same: a write-restricted one, a write-restricted
+ * one at Low, and an Untrusted one
+ */
+START_TEST(fwlistenerasked)
+{
+    INetFwPolicy2 *Policy;
+    WCHAR Folder[MAX_PATH] = L"";
+    LONG Current;
+
+    CoInitialize(NULL);
+    if (Prepare(&Policy, &Current, Folder))
+    {
+        RunListenerToken(Policy, Folder, Current, 'W', L"WriteRestricted", FIRST_PORT + 34, "write-restricted listener");
+        RunListenerToken(Policy, Folder, Current, 'X', L"WriteRestrictedLow", FIRST_PORT + 35,
+                         "write-restricted low listener");
+        RunListenerToken(Policy, Folder, Current, 'T', L"Untrusted", FIRST_PORT + 36, "untrusted listener");
+    }
     Finish(Policy, Folder);
 }

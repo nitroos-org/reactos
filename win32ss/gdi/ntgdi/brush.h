@@ -149,6 +149,10 @@ NTAPI
 EBRUSHOBJ_vInitFromDC(EBRUSHOBJ *pebo, PBRUSH pbrush, struct _DC *);
 
 VOID
+NTAPI
+EBRUSHOBJ_vInitPenFromDC(EBRUSHOBJ *pebo, PBRUSH pbrPen, struct _DC *);
+
+VOID
 FASTCALL
 EBRUSHOBJ_vSetSolidRGBColor(EBRUSHOBJ *pebo, COLORREF crColor);
 

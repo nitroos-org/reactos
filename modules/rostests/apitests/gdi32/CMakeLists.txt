@@ -148,6 +148,7 @@ list(APPEND SOURCE
     Rectangle.c
     RegionAllocFailure.c
     RegionDataHeader.c
+    RegionFillBrushColors.c
     RegionWorldTransform.c
     PathAllocFailure.c
     PathPolyBezierTo.c
@@ -168,6 +169,7 @@ list(APPEND SOURCE
     SetSysColors.c
     SetWindowExtEx.c
     SetWorldTransform.c
+    ShapeFillRop2.c
     ShapeRobustness.c
     ShapesMetafileDC.c
     ShapeTransform.c
@@ -180,6 +182,7 @@ list(APPEND SOURCE
     TransparentBltMono.c
     UniscribeForwarders.c
     WidePen.c
+    WidePenBrush.c
     WidePenShapes.c
     WindowMemoryDC.c)
 

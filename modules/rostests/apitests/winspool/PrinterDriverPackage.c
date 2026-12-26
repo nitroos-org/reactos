@@ -75,9 +75,9 @@ START_TEST(PrinterDriverPackage)
     if (pInstallW)
     {
         hr = pInstallW(NULL, NULL, L"No such printer driver 7f3a", NULL, 0);
-        ok(FAILED(hr), "a driver that is in no package: 0x%08lx\n", hr);
+        ok(hr == HRESULT_FROM_WIN32(ERROR_UNKNOWN_PRINTER_DRIVER), "a driver that is in no package: 0x%08lx\n", hr);
         hr = pInstallW(NULL, L"C:\\no\\such\\folder\\package.inf", L"No such printer driver 7f3a", NULL, 0);
-        ok(FAILED(hr), "a missing INF: 0x%08lx\n", hr);
+        ok(hr == E_INVALIDARG, "a missing INF: 0x%08lx\n", hr);
     }
     if (pInstallA)
     {

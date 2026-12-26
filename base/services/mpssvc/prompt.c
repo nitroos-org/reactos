@@ -12,7 +12,11 @@
  *   - only profiles that are active, enabled, have notifications on (DisableNotifications = 0, the setting
  *     firewall.cpl writes), have no "block all incoming" and whose default inbound action is block are asked about;
  *   - loopback-only listeners are not asked about (loopback always passes the filter), nor are services (a
- *     service has nobody to answer).
+ *     service has nobody to answer);
+ *   - the listener's own token decides as well: a program in an AppContainer or with a restricted token is not asked
+ *     and gets no rule (the default inbound action blocks it); a write-restricted token counts as unrestricted; a
+ *     program below Medium integrity (Low) is not asked either, and gets the two block rules described below at once,
+ *     as Windows does, when the user of its session is one who would be asked (an administrator).
  * The dialog (fwalert.exe) is started by mpssvc in the SESSION OF THE LISTENING PROCESS, with that session's user
  * token: WTSQueryUserToken when it returns a real user token, otherwise the token of the shell (explorer.exe) of
  * that session. Nothing here assumes session 0: when the interactive desktop moves to session 1 the listener's
@@ -400,6 +404,81 @@ static BOOL IsServiceProcess(ULONG pid, PCWSTR path)
         do { if (pe.th32ProcessID == parent) { svc = !_wcsicmp(pe.szExeFile, L"services.exe"); break; } } while (Process32NextW(snap, &pe));
     CloseHandle(snap);
     return svc;
+}
+
+/* What the listener's own token allows: a program in an AppContainer or with a restricted token is not asked and gets
+   no rule; one at Low integrity (at or above Low, below Medium) is not asked and gets the block rules; any other is
+   asked, Untrusted (below Low) too. A write-restricted token (its restricting SIDs limit only what it may write) is
+   asked at every integrity level, Low too. A token of which any of these cannot be read (the process, its token, the
+   AppContainer flag, the restricting SIDs, whether they restrict only writes, the integrity label) is treated like a
+   restricted one */
+typedef enum { LISTENER_ASK, LISTENER_BLOCK, LISTENER_NONE } LISTENER_KIND;
+
+/* The head of TOKEN_ACCESS_INFORMATION (TokenAccessInformation) up to its Flags, and the flag of a write-restricted
+   token in them: the user-mode headers do not declare them */
+typedef struct
+{
+    PVOID SidHash, RestrictedSidHash, Privileges;
+    LUID AuthenticationId;
+    TOKEN_TYPE TokenType;
+    SECURITY_IMPERSONATION_LEVEL ImpersonationLevel;
+    ULONG MandatoryPolicy;
+    ULONG Flags;
+} TOKEN_ACCESS_HEAD;
+#define TOKEN_ACCESS_WRITE_RESTRICTED 0x0008
+
+/* TRUE: the token's restricting SIDs restrict only writes; FALSE also when that cannot be read */
+static BOOL TokenWriteRestricted(HANDLE tok)
+{
+    DWORD cb = 0; TOKEN_ACCESS_HEAD *ai; BOOL r = FALSE;
+    if (GetTokenInformation(tok, TokenAccessInformation, NULL, 0, &cb) || GetLastError() != ERROR_INSUFFICIENT_BUFFER ||
+        cb < sizeof(*ai))
+        return FALSE;
+    ai = HeapAlloc(GetProcessHeap(), 0, cb);
+    if (!ai) return FALSE;
+    if (GetTokenInformation(tok, TokenAccessInformation, ai, cb, &cb))
+        r = (ai->Flags & TOKEN_ACCESS_WRITE_RESTRICTED) != 0;
+    HeapFree(GetProcessHeap(), 0, ai);
+    return r;
+}
+
+/* 1: the token has restricting SIDs, 0: none, -1: they cannot be read */
+static int RestrictingSids(HANDLE tok)
+{
+    TOKEN_GROUPS rs;   /* room for no restricting SID: a token that has any does not fit */
+    DWORD cb;
+    if (GetTokenInformation(tok, TokenRestrictedSids, &rs, sizeof(rs), &cb))
+        return rs.GroupCount != 0;
+    return GetLastError() == ERROR_INSUFFICIENT_BUFFER ? 1 : -1;
+}
+
+static LISTENER_KIND ListenerKind(ULONG pid)
+{
+    union { TOKEN_MANDATORY_LABEL Label; BYTE Bytes[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE]; } il;
+    HANDLE hp, tok; DWORD cb, ac = 0;
+    LISTENER_KIND kind = LISTENER_NONE;
+    int sids;
+    hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hp) return LISTENER_NONE;
+    if (OpenProcessToken(hp, TOKEN_QUERY, &tok))
+    {
+        if (!GetTokenInformation(tok, TokenIsAppContainer, &ac, sizeof(ac), &cb) || ac)
+            kind = LISTENER_NONE;
+        else if ((sids = RestrictingSids(tok)) < 0 || (sids && !TokenWriteRestricted(tok)))
+            kind = LISTENER_NONE;
+        else if (!GetTokenInformation(tok, TokenIntegrityLevel, &il, sizeof(il), &cb))
+            kind = LISTENER_NONE;
+        else
+        {
+            PSID label = il.Label.Label.Sid;
+            UCHAR n = *GetSidSubAuthorityCount(label);
+            DWORD rid = n ? *GetSidSubAuthority(label, n - 1) : SECURITY_MANDATORY_MEDIUM_RID;
+            kind = (!sids && rid >= SECURITY_MANDATORY_LOW_RID && rid < SECURITY_MANDATORY_MEDIUM_RID) ? LISTENER_BLOCK : LISTENER_ASK;
+        }
+        CloseHandle(tok);
+    }
+    CloseHandle(hp);
+    return kind;
 }
 
 /* ---- the user's token in a session ---- */
@@ -962,12 +1041,14 @@ VOID PromptPoll(VOID)
     /* one new question per pass: PROMPT_MIN_GAP_MS lies between two new dialogs */
     for (i = 0; i < hdr->Count && !started; i++)
     {
-        WCHAR path[MAX_PATH]; DWORD sess = 0; ULONG need = 0; REQ *rq;
+        WCHAR path[MAX_PATH]; DWORD sess = 0; ULONG need = 0; REQ *rq; LISTENER_KIND kind;
         if (HandledHas(&l[i])) continue;
         if ((l[i].Flags & NITROFW_LISTENER_LOOP) || (l[i].Addr >> 24) == 127) { HandledAdd(&l[i]); continue; }   /* loopback only: never filtered */
         if (!ProcessPath(l[i].ProcessId, path, MAX_PATH) || !ProcessIdToSessionId(l[i].ProcessId, &sess))
         { HandledAdd(&l[i]); continue; }                                     /* gone, or not ours to look at */
         if (IsServiceProcess(l[i].ProcessId, path)) { HandledAdd(&l[i]); continue; }
+        kind = ListenerKind(l[i].ProcessId);
+        if (kind == LISTENER_NONE) { HandledAdd(&l[i]); continue; }  /* AppContainer or restricted: nothing is done */
         if (!haveRules) { if (FwStoreLoad(&rs)) break; haveRules = TRUE; }
         for (b = 1; b <= 4; b <<= 1)
             if ((cand & b) && !SeenHas(path, b) && !AnyRuleCovers(&rs, path, l[i].Protocol, l[i].Port, b)) need |= b;
@@ -975,6 +1056,27 @@ VOID PromptPoll(VOID)
         {
             /* covered by a rule, or already asked: remember the endpoint, and the program for the profiles it was covered in */
             HandledAdd(&l[i]);
+            continue;
+        }
+        if (kind == LISTENER_BLOCK)
+        {
+            /* below Medium integrity: nobody is asked, the program gets its block rules for those profiles at once, if the
+               user of its session is one who would be asked (an administrator); for any other nothing is done, as for
+               the question. Nobody logged on there yet: looked at again later */
+            WCHAR nm[MAX_PATH];
+            HANDLE su = SessionUserToken(sess);
+            BOOL admin = su && TokenIsAdmin(su);
+            if (su) CloseHandle(su);
+            if (!su) { g_NextTry = GetTickCount() + PROMPT_RETRY_MS; continue; }
+            HandledAdd(&l[i]);
+            if (!admin)
+            {
+                for (b = 1; b <= 4; b <<= 1) if (need & b) SeenAdd(path, b);
+                continue;
+            }
+            RuleName(path, nm, MAX_PATH);
+            if (!AddProgramRules(path, nm, need, FALSE, NULL))
+                for (b = 1; b <= 4; b <<= 1) if (need & b) SeenAnswered(path, b);
             continue;
         }
         rq = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*rq));
