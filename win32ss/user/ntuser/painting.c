@@ -864,6 +864,7 @@ IntInvalidateWindows(PWND Wnd, PREGION Rgn, ULONG Flags)
          {
              PREGION RgnUpdate = REGION_LockRgn(Wnd->hrgnUpdate);
 
+             Wnd->Painted = TRUE;
              if (RgnUpdate)
              {
                  RgnType = IntGdiCombineRgn(RgnUpdate, RgnUpdate, Rgn, RGN_DIFF);
@@ -1993,6 +1994,7 @@ IntBeginPaint(PWND Window, PPAINTSTRUCT Ps)
          co_UserShowCaret(NULL);
       return NULL;
    }
+   Window->Painted = TRUE;
 
    // If set, always clear flags out due to the conditions later on for sending the message.
    if (Window->state & WNDS_SENDERASEBACKGROUND)

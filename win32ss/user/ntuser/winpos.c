@@ -2415,6 +2415,7 @@ co_WinPosSetWindowPosEx(
    LONG ClientDx, ClientDy;
    BOOL bHadVisBefore, bHadVisAfter;
    PREGION CopyRgn = NULL;
+   PREGION MoveRgn = NULL;
    /* The temporary regions are kept across calls into user mode (WM_NCCALCSIZE, WM_NCPAINT, the parent's
       WM_PAINT, WinEvent procedures and shell hooks): held in the thread, the cleanup of a thread that ends
       inside one of those calls frees them */
@@ -2555,6 +2556,10 @@ co_WinPosSetWindowPosEx(
          else if(VisBefore)
          {
             REGION_bOffsetRgn(VisBefore, -Window->rcWindow.left, -Window->rcWindow.top);
+
+            /* The pixels that wait to be painted are taken from the screen when the window moves */
+            if (Window->hrgnUpdate != NULL && !(WinPos.flags & SWP_NOMOVE))
+               UserRedirShowDrawn(Window);
          }
 
          /* Calculate the non client area for resizes, as this is used in the copy region */
@@ -2711,6 +2716,7 @@ co_WinPosSetWindowPosEx(
       }
 
       Window->style &= ~WS_VISIBLE; //IntSetStyle( Window, 0, WS_VISIBLE );
+      Window->Painted = FALSE;
       /* A parent-clip DC of the window has an empty visible region until the window is shown again */
       Window->state2 |= WNDS2_HIDDENBYSWP;
       Window->head.pti->cVisWindows--;
@@ -2888,7 +2894,20 @@ co_WinPosSetWindowPosEx(
             RgnType = IntGdiCombineRgn(CopyRgn, VisAfter, VisBeforeJustClient, RGN_AND);
          }
 
-         /* Now use in copying bits which are in the update region. */
+         /* Pixels in the update region are copied with a top-level window that only moves, but they stay in the update
+            region. In all other cases they are not copied. Until something was drawn into the window the screen does
+            not show its pixels there. */
+         if (Window->hrgnUpdate != NULL && Window->hrgnUpdate != HRGN_WINDOW &&
+             (Window->Painted || UserRedirIsFilled(Window)) &&
+             Window->spwndParent != NULL && UserIsDesktopWindow(Window->spwndParent) &&
+             (OldWindowRect.left != NewWindowRect.left || OldWindowRect.top != NewWindowRect.top) &&
+             (WinPos.flags & SWP_NOSIZE) && (WinPos.flags & SWP_NOCLIENTSIZE) && ClientDx == 0 && ClientDy == 0)
+         {
+            MoveRgn = IntSysCreateRectpRgn(0, 0, 0, 0);
+            if (MoveRgn != NULL)
+               IntGdiCombineRgn(MoveRgn, CopyRgn, NULL, RGN_COPY);
+         }
+
          if (Window->hrgnUpdate == HRGN_WINDOW && (ClientDx != 0 || ClientDy != 0))
          {
             /* The whole window is not painted yet: where the client area moved, nothing it shows can be copied */
@@ -2929,7 +2948,7 @@ co_WinPosSetWindowPosEx(
           * there's nothing to copy. Also, it's no use copying bits onto
           * themselves.
           */
-         if (REGION_GetRgnBox(CopyRgn, &CopyRect) == NULLREGION)
+         if (REGION_GetRgnBox(MoveRgn != NULL ? MoveRgn : CopyRgn, &CopyRect) == NULLREGION)
          {
             /* Nothing to copy, clean up */
             UserFreeRegionCo(&CopyRgn, &HeldCopyRgn);
@@ -2944,6 +2963,12 @@ co_WinPosSetWindowPosEx(
               * screen; nothing to copy, it is presented below. The copy below on a DC of the window would move the
               * content in the surface a second time (an edge dragged at the top or the left, a maximize).
               */
+             if (MoveRgn != NULL)
+             {
+                IntGdiCombineRgn(MoveRgn, MoveRgn, CopyRgn, RGN_DIFF);
+                UserRedirMovePending(Window, MoveRgn, NewWindowRect.left - OldWindowRect.left,
+                                     NewWindowRect.top - OldWindowRect.top);
+             }
              IntValidateParent(Window, CopyRgn);
          }
          else if ( bInSurface ||
@@ -2966,7 +2991,7 @@ co_WinPosSetWindowPosEx(
            * Since NtUserGetDCEx takes ownership of the clip region, we need
            * to create a copy of CopyRgn and pass that. We need CopyRgn later
            */
-            IntGdiCombineRgn(DcRgnObj, CopyRgn, NULL, RGN_COPY);
+            IntGdiCombineRgn(DcRgnObj, MoveRgn != NULL ? MoveRgn : CopyRgn, NULL, RGN_COPY);
             REGION_bOffsetRgn(DcRgnObj, NewWindowRect.left, NewWindowRect.top);
             REGION_UnlockRgn(DcRgnObj);
             Dc = UserGetDCEx( Window,
@@ -3054,6 +3079,9 @@ co_WinPosSetWindowPosEx(
              if (DcRgn)
                 GreDeleteObject(DcRgn);
          }
+
+         if (MoveRgn != NULL)
+            REGION_Delete(MoveRgn);
       }
       else
       {
