@@ -2032,8 +2032,7 @@ REGION_bMakeSimpleFrameRgn(
 
     if (i != 0)
     {
-        /* The frame results in a complex region. rcBounds remains
-           the same, though. */
+        /* The frame results in a complex region with the bounds of the source */
         prgn->rdh.nCount = i;
         NT_ASSERT(prgn->rdh.nCount > 1);
         prgn->rdh.nRgnSize = prgn->rdh.nCount * sizeof(RECT);
@@ -2049,6 +2048,7 @@ REGION_bMakeSimpleFrameRgn(
 
         _PRAGMA_WARNING_SUPPRESS(__WARNING_MAYBE_UNINIT_VAR) // arcl is initialized
         COPY_RECTS(prgn->Buffer, arcl, prgn->rdh.nCount);
+        prgn->rdh.rcBound = *prclSrc;
     }
 
     return TRUE;
@@ -2078,17 +2078,22 @@ REGION_bMakeFrameRegion(
         return FALSE;
     }
 
+    /* Handle simple source region: it has no frame when one of the sides is 0 */
+    if (REGION_Complexity(prgnSrc) == SIMPLEREGION)
+    {
+        if ((cx == 0) || (cy == 0))
+        {
+            return FALSE;
+        }
+
+        return REGION_bMakeSimpleFrameRgn(prgnDest, &prgnSrc->rdh.rcBound, cx, cy);
+    }
+
     /* Handle trivial case */
     if ((cx == 0) && (cy == 0))
     {
         EMPTY_REGION(prgnDest);
         return TRUE;
-    }
-
-    /* Handle simple source region */
-    if (REGION_Complexity(prgnSrc) == SIMPLEREGION)
-    {
-        return REGION_bMakeSimpleFrameRgn(prgnDest, &prgnSrc->rdh.rcBound, cx, cy);
     }
 
     /* Check if we can move the region to create the frame region */

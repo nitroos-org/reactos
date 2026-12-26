@@ -358,7 +358,7 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
     static PFN_SETGLASS pfnSetGlass;
     static PFN_SETGLASSTOP pfnSetGlassTop;
     static BOOL once;
-    BOOL glass, composition;
+    BOOL glass, none, composition;
 
     TRACE("(%p, %p)\n", hwnd, margins);
 
@@ -366,11 +366,20 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
         return E_POINTER;
     if (!IsWindow(hwnd))
         return E_HANDLE;
+    glass = margins->cxLeftWidth == -1 && margins->cxRightWidth == -1 &&
+            margins->cyTopHeight == -1 && margins->cyBottomHeight == -1;
     /*
-     * Composition off (no visual style): DWM_E_COMPOSITIONDISABLED, the answer Windows 10 gave in a session
-     * without a desktop (see the dwmapi apitest DwmExtendFrame). A mark left from before the style went is taken off.
+     * Composition off (no visual style): there is no frame to extend, DWM_E_COMPOSITIONDISABLED, the answer Windows 10
+     * gave in a session without a desktop (see the dwmapi apitest DwmExtendFrame). A mark left from before the style
+     * went is taken off.
+     * The sheet of glass is not refused: it needs no frame, win32k blends the window with or without a style. Programs
+     * written for Windows 8 and later, where composition is always on, do not ask and do not look at the answer
+     * (Firefox): without the mark the transparent margin of their popups is black. Taking the glass off (no margins)
+     * is not refused either.
      */
-    if (DwmIsCompositionEnabled(&composition) != S_OK || !composition)
+    none = margins->cxLeftWidth == 0 && margins->cxRightWidth == 0 &&
+           margins->cyTopHeight == 0 && margins->cyBottomHeight == 0;
+    if (!glass && !none && (DwmIsCompositionEnabled(&composition) != S_OK || !composition))
     {
         drop_glass(hwnd);
         return DWM_E_COMPOSITIONDISABLED;
@@ -391,8 +400,6 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
         }
         once = TRUE;
     }
-    glass = margins->cxLeftWidth == -1 && margins->cxRightWidth == -1 &&
-            margins->cyTopHeight == -1 && margins->cyBottomHeight == -1;
     /*
      * A program that takes its caption into the client area and extends the frame into the top of it (only a top
      * margin) clears that strip with black, which the Desktop Window Manager shows as the frame: the strip is glass.

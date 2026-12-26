@@ -15,7 +15,9 @@
  * ReactOS reports desktop composition only while a visual style is active. The rows hold in both states: the
  * calls that need composition (DwmExtendFrameIntoClientArea, DwmEnableBlurBehindWindow) answer
  * DWM_E_COMPOSITIONDISABLED without it, the answer Windows 10 gave in a session without composition; the
- * others answer as with composition. The run with a style and the run without one together cover both.
+ * others answer as with composition. The sheet of glass (all four margins -1) is accepted in both states: programs
+ * draw popups with a transparent margin into it and do not ask for composition first. The run with a style and the
+ * run without one together cover both.
  */
 typedef HRESULT (WINAPI *PFN_ISENABLED)(BOOL *);
 typedef HRESULT (WINAPI *PFN_EXTEND)(HWND, const MARGINS *);
@@ -112,16 +114,16 @@ START_TEST(DwmCompositionStyle)
     ok(pExtend(hwnd, NULL) == E_POINTER, "NULL margins\n");
     ok(pExtend((HWND)(ULONG_PTR)0xdead0, &Sheet) == E_HANDLE, "invalid window\n");
 
-    /* Extending the frame needs composition */
+    /* Extending the frame needs composition, the sheet of glass and taking the glass off do not */
     hrNeed = Enabled ? S_OK : DWM_E_COMPOSITIONDISABLED;
     if (is_reactos() || Enabled)
     {
         hr = pExtend(hwnd, &Sheet);
-        ok(hr == hrNeed, "sheet of glass: 0x%08lx, expected 0x%08lx\n", hr, hrNeed);
+        ok(hr == S_OK, "sheet of glass: 0x%08lx, expected S_OK\n", hr);
         hr = pExtend(hwnd, &Strip);
         ok(hr == hrNeed, "strip: 0x%08lx, expected 0x%08lx\n", hr, hrNeed);
         hr = pExtend(hwnd, &None);
-        ok(hr == hrNeed, "no margins: 0x%08lx, expected 0x%08lx\n", hr, hrNeed);
+        ok(hr == S_OK, "no margins: 0x%08lx, expected S_OK\n", hr);
     }
 
     /* Blur behind: without composition it is refused the same way; with it, ReactOS does not do it */

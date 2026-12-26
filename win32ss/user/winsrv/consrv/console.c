@@ -808,6 +808,7 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
     Console->MaxNumberOfHistoryBuffers = ConsoleInfo->NumberOfHistoryBuffers;
     Console->HistoryBufferSize = ConsoleInfo->HistoryBufferSize;
     Console->HistoryNoDup      = ConsoleInfo->HistoryNoDup;
+    Console->HistoryFlagsExtra = 0;
 
     /* Initialize the Input Line Discipline */
     // InitLineInput(Console);

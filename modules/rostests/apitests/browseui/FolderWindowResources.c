@@ -13,8 +13,10 @@
  * stayed allocated, 2 to 3 KB per window. The private bytes of the shell move by some 100 KB from one window to
  * the next without any leak (heap growth and trimming), so the end of a run is not compared with its start:
  * the private bytes are sampled after every window and the SLOPE of the samples is judged, the median of the
- * slopes of all pairs of samples (Theil-Sen), which one jump of the heap does not move. The bound is for
- * ReactOS; the value on Windows is not measured here.
+ * slopes of all pairs of samples (Theil-Sen). A step of the heap in the middle of 20 samples still moves it by
+ * a 19th of the step, several KB. So a slope that is not flat over 20 windows is not judged yet: 40 more are
+ * opened, and the middle one of the slopes of the three runs of 20 is judged, which one step cannot raise by
+ * itself and a leak raises in all three. The bounds are for ReactOS; the value on Windows is not measured here.
  */
 
 #include <apitest.h>
@@ -26,15 +28,18 @@
 #include <psapi.h>
 
 #define WINDOWS 20
+#define ALL_WINDOWS (3 * WINDOWS)
 /* Windows caches objects for the first few windows, then flattens out. Measured on Windows 10 22H2 over 50
  * windows: GDI flat with transients up to +9, USER drifting by +4/+5. The leak this test is about is 8 GDI and
  * 10 USER objects per window, i.e. +160 and +200 over WINDOWS windows, far above these bounds. */
 #define WARMUP_WINDOWS 4
 #define MAX_GDI_DRIFT 8
 #define MAX_USER_DRIFT 6
-/* The leak of the pidls and menu data measured 3 to 5 KB per window; the slope of a clean run stays below 1 KB
- * (20 runs: 0 to 819 bytes), the private bytes grow in steps of 4 KB pages */
-#define MAX_PRIVATE_SLOPE 2048
+/* The leak of the pidls and menu data measured 3 to 5 KB per window. Without a leak most runs of 20 windows have
+ * a slope below FLAT_PRIVATE_SLOPE (about 1 in 20 does not, by steps of up to 110 KB), and the middle slope of
+ * three runs was at most 1 KB (400 windows) */
+#define FLAT_PRIVATE_SLOPE 1024
+#define MAX_PRIVATE_SLOPE 1536
 /* How long a folder window is left open before it is closed */
 #define SETTLE_MS 500
 
@@ -163,9 +168,9 @@ static void TestFolderWindows(PCWSTR pszVerb, PCWSTR pszDir)
 {
     DWORD gdi0, user0, gdi1, user1;
     HANDLE hHost;
-    SIZE_T bytes[WINDOWS];
-    LONG slope;
-    int i, failed = 0;
+    SIZE_T bytes[ALL_WINDOWS];
+    LONG slope, slopes[3];
+    int i, failed = 0, sampled = WINDOWS;
 
     /* The first windows load the shell extensions and make the shared image lists */
     g_HostPid = OpenAndCloseFolder(pszVerb, pszDir);
@@ -227,8 +232,29 @@ static void TestFolderWindows(PCWSTR pszVerb, PCWSTR pszDir)
         slope = PrivateBytesSlope(bytes, WINDOWS);
         trace("%ls: private bytes %Iu -> %Iu, slope %ld bytes per window\n",
               pszVerb, bytes[0], bytes[WINDOWS - 1], slope);
+        if (slope > FLAT_PRIVATE_SLOPE)
+        {
+            failed = 0;
+            for (i = WINDOWS; i < ALL_WINDOWS; i++)
+            {
+                if (OpenAndCloseFolder(pszVerb, pszDir) != g_HostPid)
+                    failed++;
+                bytes[i] = GetPrivateBytes(hHost);
+            }
+            ok(failed == 0, "%ls: %d of %d further folder windows did not open and close in process %lu\n",
+               pszVerb, failed, ALL_WINDOWS - WINDOWS, g_HostPid);
+
+            slopes[0] = slope;
+            slopes[1] = PrivateBytesSlope(bytes + WINDOWS, WINDOWS);
+            slopes[2] = PrivateBytesSlope(bytes + 2 * WINDOWS, WINDOWS);
+            trace("%ls: slopes of the three runs of %d windows: %ld %ld %ld\n",
+                  pszVerb, WINDOWS, slopes[0], slopes[1], slopes[2]);
+            qsort(slopes, _countof(slopes), sizeof(slopes[0]), CompareLong);
+            slope = slopes[1];
+            sampled = ALL_WINDOWS;
+        }
         ok(slope <= MAX_PRIVATE_SLOPE, "%ls: the private bytes of the shell grow by %ld bytes per folder window (from %Iu to %Iu over %d windows)\n",
-           pszVerb, slope, bytes[0], bytes[WINDOWS - 1], WINDOWS);
+           pszVerb, slope, bytes[0], bytes[sampled - 1], sampled);
     }
     CloseHandle(hHost);
 }
