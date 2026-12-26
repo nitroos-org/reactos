@@ -1025,7 +1025,7 @@ typedef struct _RTL_PROCESS_MODULES
 
 typedef struct _RTL_PROCESS_MODULE_INFORMATION_EX
 {
-    ULONG NextOffset;
+    USHORT NextOffset;
     RTL_PROCESS_MODULE_INFORMATION BaseInfo;
     ULONG ImageCheckSum;
     ULONG TimeDateStamp;
