@@ -341,6 +341,7 @@ list(APPEND SOURCE
     WinEventUnhookOtherProcess.c
     WinEventWow64.c
     WindowStationAtomFailure.c
+    WindowStationDefaultDacl.c
     WindowStationLeak.c
     WmPrint.c
     WndProc.c

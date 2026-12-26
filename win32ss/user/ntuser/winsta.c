@@ -55,10 +55,12 @@ InitWindowStationImpl(VOID)
  * without the caller's create check, so programs, Winlogon and the services still create theirs), and nothing
  * else can be put into it.
  *
- * What a window station created there without a security descriptor of its own inherits is kept as it was
- * before (the inheritable entries of \Windows: the world and the restricted code read, write and execute,
- * Administrators and the creator full access). Windows' directory makes such a window station inherit full access
- * for the world and the restricted code, which is wider; that is not copied.
+ * A window station created there without a security descriptor of its own gets full access for the world and the
+ * restricted code, and hands the same on to the desktops created on it without one (measured on Windows 10 22H2:
+ * D:(A;;0xf037f;;;WD)(A;;0xf037f;;;RC)(A;OIIO;GA;;;WD)(A;OIIO;GA;;;RC) and full access for both on the desktop).
+ * It inherits these entries from the directory (see also ObpAssignSecurity). WinSta0 and the window stations of
+ * the services are created with descriptors of their own. For one created without a name, and for a descriptor
+ * without a DACL, see IntCreateWindowStationSecurity.
  *
  * Returns an absolute descriptor in one pool block (USERTAG_SECURITY), or NULL.
  */
@@ -70,18 +72,20 @@ IntBuildWinStaDirSecurity(VOID)
     {
         UCHAR Flags;
         ACCESS_MASK Mask;
-        ULONG Sid; /* 0 world, 1 restricted, 2 Administrators, 3 creator owner */
+        ULONG Sid; /* 0 world, 1 restricted, 2 Administrators */
     } Entries[] =
     {
         { 0, DIRECTORY_TRAVERSE, 0 },
         { 0, DIRECTORY_TRAVERSE, 1 },
         { 0, DIRECTORY_QUERY | DIRECTORY_CREATE_OBJECT, 2 },
-        { OBJECT_INHERIT_ACE | INHERIT_ONLY_ACE, GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE, 0 },
-        { OBJECT_INHERIT_ACE | INHERIT_ONLY_ACE, GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE, 1 },
-        { OBJECT_INHERIT_ACE | INHERIT_ONLY_ACE, GENERIC_ALL, 2 },
-        { OBJECT_INHERIT_ACE | INHERIT_ONLY_ACE, GENERIC_ALL, 3 },
+        /* for the window station itself */
+        { CONTAINER_INHERIT_ACE | NO_PROPAGATE_INHERIT_ACE | INHERIT_ONLY_ACE, GENERIC_ALL, 0 },
+        { CONTAINER_INHERIT_ACE | NO_PROPAGATE_INHERIT_ACE | INHERIT_ONLY_ACE, GENERIC_ALL, 1 },
+        /* for its desktops */
+        { OBJECT_INHERIT_ACE | INHERIT_ONLY_ACE, GENERIC_ALL, 0 },
+        { OBJECT_INHERIT_ACE | INHERIT_ONLY_ACE, GENERIC_ALL, 1 },
     };
-    PSID Sids[4];
+    PSID Sids[3];
     PSECURITY_DESCRIPTOR Sd;
     PACL Dacl;
     ULONG AclLength = sizeof(ACL), i;
@@ -91,7 +95,6 @@ IntBuildWinStaDirSecurity(VOID)
     Sids[0] = SeExports->SeWorldSid;
     Sids[1] = SeExports->SeRestrictedSid;
     Sids[2] = SeExports->SeAliasAdminsSid;
-    Sids[3] = SeExports->SeCreatorOwnerSid;
     for (i = 0; i < RTL_NUMBER_OF(Entries); i++)
         AclLength += FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) + RtlLengthSid(Sids[Entries[i].Sid]);
 
@@ -1382,6 +1385,7 @@ NtUserCreateWindowStation(
 {
     NTSTATUS Status = STATUS_SUCCESS;
     HWINSTA hWinSta = NULL;
+    POBJECT_ATTRIBUTES NewAttributes = NULL;
     OBJECT_ATTRIBUTES LocalObjectAttributes;
     UNICODE_STRING CapturedName;
     PUNICODE_STRING WindowStationName = NULL;
@@ -1436,6 +1440,18 @@ NtUserCreateWindowStation(
     }
     _SEH2_END;
 
+    if (NT_SUCCESS(Status))
+    {
+        Status = IntCreateWindowStationSecurity(WindowStationName != NULL, ObjectAttributes, &NewAttributes);
+        if (!NT_SUCCESS(Status))
+        {
+            FreeUserModeWindowStationName(WindowStationName,
+                                          TebStaticUnicodeString,
+                                          (WindowStationName ? ObjectAttributes : NULL),
+                                          &LocalObjectAttributes);
+        }
+    }
+
     if (!NT_SUCCESS(Status))
     {
         SetLastNtError(Status);
@@ -1452,7 +1468,7 @@ NtUserCreateWindowStation(
      * an existing one is still checked against its own security.
      */
     Status = IntCreateWindowStation(&hWinSta,
-                                    ObjectAttributes,
+                                    (NewAttributes ? NewAttributes : ObjectAttributes),
                                     UserMode,
                                     KernelMode,
                                     dwDesiredAccess,
@@ -1478,6 +1494,8 @@ NtUserCreateWindowStation(
                                   TebStaticUnicodeString,
                                   (OwnerMode == KernelMode ? ObjectAttributes : NULL),
                                   &LocalObjectAttributes);
+    if (NewAttributes)
+        IntFreeSecurityBuffer(NewAttributes);
 
     if (!NT_SUCCESS(Status))
     {
