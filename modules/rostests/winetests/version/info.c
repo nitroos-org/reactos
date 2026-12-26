@@ -651,7 +651,9 @@ FILESUBTYPE    VFT2_UNKNOWN
     ret = VerQueryValueA(preparedbuffer, "StringFileInfo", (LPVOID *)&p, &len);
     ok(ret, "VerQueryValueA error %u\n", GetLastError());
     ok(len == 0, "VerQueryValueA returned %u, expected 0\n", len);
+#ifndef __REACTOS__
     todo_wine
+#endif
     ok(p == preparedbuffer + 0x7e, "p was %p, expected %p\n", p, preparedbuffer + 0x7e);
 
     p = (char *)0xdeadbeef;
@@ -660,7 +662,9 @@ FILESUBTYPE    VFT2_UNKNOWN
     ret = VerQueryValueA(preparedbuffer, "\\StringFileInfo", (LPVOID *)&p, &len);
     ok(ret, "VerQueryValueA error %u\n", GetLastError());
     ok(len == 0, "VerQueryValueA returned %u, expected 0\n", len);
+#ifndef __REACTOS__
     todo_wine
+#endif
     ok(p == preparedbuffer + 0x7e, "p was %p, expected %p\n", p, preparedbuffer + 0x7e);
 
     p = (char *)0xdeadbeef;
@@ -669,7 +673,9 @@ FILESUBTYPE    VFT2_UNKNOWN
     ret = VerQueryValueA(preparedbuffer, "\\\\StringFileInfo", (LPVOID *)&p, &len);
     ok(ret, "VerQueryValueA error %u\n", GetLastError());
     ok(len == 0, "VerQueryValueA returned %u, expected 0\n", len);
+#ifndef __REACTOS__
     todo_wine
+#endif
     ok(p == preparedbuffer + 0x7e, "p was %p, expected %p\n", p, preparedbuffer + 0x7e);
 
     /* also test the W versions. */
@@ -679,7 +685,9 @@ FILESUBTYPE    VFT2_UNKNOWN
     ret = VerQueryValueW(preparedbuffer, FileDescriptionW + 2, (LPVOID *)&p, &len);
     ok(ret, "VerQueryValueW error %u\n", GetLastError());
     ok(len == 0, "VerQueryValueW returned %u, expected 0\n", len);
+#ifndef __REACTOS__
     todo_wine
+#endif
     ok(p == preparedbuffer + 0x7e, "p was %p, expected %p\n", p, preparedbuffer + 0x7e);
 
     p = (char *)0xdeadbeef;
@@ -688,7 +696,9 @@ FILESUBTYPE    VFT2_UNKNOWN
     ret = VerQueryValueW(preparedbuffer, FileDescriptionW + 1, (LPVOID *)&p, &len);
     ok(ret, "VerQueryValueW error %u\n", GetLastError());
     ok(len == 0, "VerQueryValueW returned %u, expected 0\n", len);
+#ifndef __REACTOS__
     todo_wine
+#endif
     ok(p == preparedbuffer + 0x7e, "p was %p, expected %p\n", p, preparedbuffer + 0x7e);
 
     p = (char *)0xdeadbeef;
@@ -697,7 +707,9 @@ FILESUBTYPE    VFT2_UNKNOWN
     ret = VerQueryValueW(preparedbuffer, FileDescriptionW, (LPVOID *)&p, &len);
     ok(ret, "VerQueryValueW error %u\n", GetLastError());
     ok(len == 0, "VerQueryValueW returned %u, expected 0\n", len);
+#ifndef __REACTOS__
     todo_wine
+#endif
     ok(p == preparedbuffer + 0x7e, "p was %p, expected %p\n", p, preparedbuffer + 0x7e);
 }
 
