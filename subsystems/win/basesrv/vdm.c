@@ -1407,6 +1407,7 @@ CSR_API(BaseSrvGetVDMCurDirs)
     NTSTATUS Status;
     PBASE_GETSET_VDM_CURDIRS VDMCurrentDirsRequest = &((PBASE_API_MESSAGE)ApiMessage)->Data.VDMCurrentDirsRequest;
     PVDM_CONSOLE_RECORD ConsoleRecord;
+    ULONG BufferLength;
 
     /* Validate the output buffer */
     if (!CsrValidateMessageBuffer(ApiMessage,
@@ -1424,20 +1425,24 @@ CSR_API(BaseSrvGetVDMCurDirs)
     Status = BaseSrvGetConsoleRecord(VDMCurrentDirsRequest->ConsoleHandle, &ConsoleRecord);
     if (!NT_SUCCESS(Status)) goto Cleanup;
 
-    /* Return the actual size of the current directory information */
+    /* Return the actual size of the current directory information, also when it does not fit */
+    BufferLength = VDMCurrentDirsRequest->cchCurDirs;
     VDMCurrentDirsRequest->cchCurDirs = ConsoleRecord->CurDirsLength;
 
-    /* Check if the buffer is large enough */
-    if (VDMCurrentDirsRequest->cchCurDirs < ConsoleRecord->CurDirsLength)
+    /* Check if the buffer that was validated above is large enough */
+    if (BufferLength < ConsoleRecord->CurDirsLength)
     {
         Status = STATUS_BUFFER_TOO_SMALL;
         goto Cleanup;
     }
 
-    /* Copy the data */
-    RtlMoveMemory(VDMCurrentDirsRequest->lpszzCurDirs,
-                  ConsoleRecord->CurrentDirs,
-                  ConsoleRecord->CurDirsLength);
+    /* Copy the data. Without any there may be no buffer either */
+    if (ConsoleRecord->CurDirsLength != 0)
+    {
+        RtlMoveMemory(VDMCurrentDirsRequest->lpszzCurDirs,
+                      ConsoleRecord->CurrentDirs,
+                      ConsoleRecord->CurDirsLength);
+    }
 
 Cleanup:
     /* Leave the critical section */
