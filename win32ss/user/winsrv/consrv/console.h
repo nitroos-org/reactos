@@ -23,6 +23,10 @@ typedef struct _CONSOLE_INIT_INFO
     PWCHAR CurDir;
 } CONSOLE_INIT_INFO, *PCONSOLE_INIT_INFO;
 
+BOOLEAN
+ConSrvTerminateString(IN OUT PWSTR String,
+                      IN ULONG Length);
+
 VOID NTAPI
 ConSrvInitConsoleSupport(VOID);
 
