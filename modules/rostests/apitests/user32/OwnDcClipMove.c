@@ -165,15 +165,15 @@ Done:
 }
 
 /*
- * ReactOS reports composition only while a visual style is active, and refuses to extend a frame without it
- * (DWM_E_COMPOSITIONDISABLED). The glass rows need composition: without it that answer is checked and they are
- * skipped with the reason.
+ * ReactOS reports composition only while a visual style is active, and refuses to extend the frame into the top of the
+ * client area without it (DWM_E_COMPOSITIONDISABLED). The glass rows need it: without it that answer is checked and
+ * they are skipped with the reason.
  */
 static BOOL GlassNeedsStyle(HMODULE hDwm, const char *Rows)
 {
     HRESULT (WINAPI *pIsEnabled)(BOOL *) = hDwm ? (HRESULT (WINAPI *)(BOOL *))GetProcAddress(hDwm, "DwmIsCompositionEnabled") : NULL;
     HRESULT (WINAPI *pExtendFrame)(HWND, const void *) = hDwm ? (HRESULT (WINAPI *)(HWND, const void *))GetProcAddress(hDwm, "DwmExtendFrameIntoClientArea") : NULL;
-    static const int Sheet[4] = { -1, -1, -1, -1 };
+    static const MARGINS_T Strip = { 0, 0, 30, 0 };
     BOOL Enabled = FALSE;
     HWND hWnd;
 
@@ -183,7 +183,7 @@ static BOOL GlassNeedsStyle(HMODULE hDwm, const char *Rows)
     ok(hWnd != NULL, "CreateWindowEx failed: %lu\n", GetLastError());
     if (hWnd)
     {
-        HRESULT hr = pExtendFrame(hWnd, Sheet);
+        HRESULT hr = pExtendFrame(hWnd, &Strip);
 
         ok(hr == DWM_E_COMPOSITIONDISABLED, "%s: composition off, DwmExtendFrameIntoClientArea returned 0x%08lx\n", Rows, hr);
         DestroyWindow(hWnd);

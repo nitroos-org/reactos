@@ -16,9 +16,10 @@
  * The test changes the style of the session (as the Display properties do) and puts it back before it returns. The rows:
  *  - a style switched on: the windows hear WM_THEMECHANGED, then WM_DWMCOMPOSITIONCHANGED, and composition
  *    is on when they ask;
- *  - a style switched off: the same order, composition is off, and every glass mark of the process is gone
- *    without the program calling dwmapi: a window that was glass shows what is drawn into it again (the black
- *    fill of a glass window shows what lies behind it, the black fill of any other window stays black).
+ *  - a style switched off: the same order, composition is off, and every strip of glass of the process (the frame
+ *    extended into the top of the client area) is gone without the program calling dwmapi: the window shows what is
+ *    drawn into it again. A window that is a sheet of glass as a whole stays glass and shows what lies behind it
+ *    where it is drawn with alpha 0; any other window is black there.
  * The Themes service going away cannot be done from a test (only a caller with the privilege of winlogon registers
  * or removes the theme hooks), see the contract rows of DwmCompositionStyle for the state without hooks.
  */
@@ -168,7 +169,7 @@ static LONG WINAPI CrashFilter(PEXCEPTION_POINTERS pep)
 
 START_TEST(DwmCompositionSwitch)
 {
-    static const MARGINS Sheet = { -1, -1, -1, -1 };
+    static const MARGINS Sheet = { -1, -1, -1, -1 }, Strip = { 0, 0, 30, 0 };
     WCHAR szStyle[MAX_PATH];
     LPTOP_LEVEL_EXCEPTION_FILTER pOldFilter = NULL;
     HMODULE hDwmapi = LoadLibraryW(L"dwmapi.dll"), hUxtheme = LoadLibraryW(L"uxtheme.dll"), hUser;
@@ -296,9 +297,13 @@ START_TEST(DwmCompositionSwitch)
     ok(ShowsBackdrop(hdirect, 200, 150, 351, 175), "style on: the marked window does not show what lies behind it\n");
     ok(!ShowsBackdrop(hplain, 200, 150, 351, 375), "style on: a window that is not glass shows what lies behind it\n");
 
+    /* The plain window gets a strip of glass at its top: alpha 0 shows the frame there */
+    ok(pExtend(hplain, &Strip) == S_OK, "strip of glass failed\n");
+    ok(ShowsBackdrop(hplain, 200, 150, 351, 310), "style on: the strip of glass does not show the frame\n");
+
     if (backdrop)
     {
-        /* A style switched off: every mark of the process goes, no dwmapi call needed */
+        /* A style switched off: the strips of the process go, no dwmapi call needed, and the sheets stay glass */
         g_logcount = 0;
         hr = pSetStyle(NULL, NULL, NULL, 0);
         ok(hr == S_OK, "SetSystemVisualStyle(NULL) returned 0x%08lx\n", hr);
@@ -307,9 +312,12 @@ START_TEST(DwmCompositionSwitch)
         g_pIsEnabled(&Enabled);
         ok(!Enabled, "composition is on after the style went\n");
         CheckSwitch("style off", FALSE);
-        ok(!ShowsBackdrop(hwnd, 200, 150, 101, 175), "style off: the sheet of glass still shows what lies behind it\n");
-        ok(!ShowsBackdrop(hdirect, 200, 150, 351, 175), "style off: the marked window still shows what lies behind it\n");
-        ok(pExtend(hwnd, &Sheet) == DWM_E_COMPOSITIONDISABLED, "extend after the style went\n");
+        ok(ShowsBackdrop(hwnd, 200, 150, 101, 175), "style off: the sheet of glass does not show what lies behind it\n");
+        ok(ShowsBackdrop(hdirect, 200, 150, 351, 175), "style off: the marked window does not show what lies behind it\n");
+        ok(!ShowsBackdrop(hplain, 200, 150, 351, 310), "style off: the strip of glass is still there\n");
+        ok(pExtend(hplain, &Strip) == DWM_E_COMPOSITIONDISABLED, "strip after the style went\n");
+        ok(pExtend(hwnd, &Sheet) == S_OK, "sheet of glass after the style went\n");
+        ok(ShowsBackdrop(hwnd, 200, 150, 101, 175), "style off: the sheet of glass set again does not show what lies behind it\n");
     }
 
 done:

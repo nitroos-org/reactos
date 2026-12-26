@@ -116,15 +116,19 @@ static void UXTHEME_broadcast_composition_changed(BOOL bWasActive, BOOL bActive)
 }
 
 /*
- * The marks win32k keeps for glass windows (the sheet of glass, the strip, its image: user32 NitroSetWindowGlass)
- * mean composition. When the style of this process goes, nothing composes any more: the marks of all windows of
- * the process on this desktop are taken off, whether or not the program tells dwmapi about the change.
+ * A window whose frame reaches into the top of its client area has a mark in win32k (the strip and its image). When
+ * the style of this process goes there is no such frame any more: the strips of all windows of the process on this
+ * desktop are taken off, whether or not the program tells dwmapi about the change. dwmapi leaves a property on a
+ * window with a strip. A window that is a sheet of glass as a whole keeps its mark: it is blended with what lies
+ * behind it without a style too, and its program does not ask for the glass again (Firefox shows a panel again in
+ * the window it made before).
  */
 static BOOL CALLBACK UXTHEME_drop_glass_proc(HWND hWnd, LPARAM lParam)
 {
     DWORD pid = 0;
 
-    if (GetWindowThreadProcessId(hWnd, &pid) && pid == GetCurrentProcessId())
+    if (GetWindowThreadProcessId(hWnd, &pid) && pid == GetCurrentProcessId() &&
+        GetPropW(hWnd, L"NitroDwmStripHeight"))
         ((BOOL (WINAPI *)(HWND, BOOL))lParam)(hWnd, FALSE);
     return TRUE;
 }
@@ -136,7 +140,7 @@ static BOOL CALLBACK UXTHEME_drop_glass_top_proc(HWND hWnd, LPARAM lParam)
     return TRUE;
 }
 
-static void UXTHEME_drop_all_glass(void)
+static void UXTHEME_drop_glass_strips(void)
 {
     HMODULE hUser = GetModuleHandleW(L"user32.dll");
     FARPROC pfnSetGlass = hUser ? GetProcAddress(hUser, "NitroSetWindowGlass") : NULL;
@@ -210,7 +214,7 @@ static HRESULT UXTHEME_SetActiveTheme(PTHEME_FILE tf)
 #ifdef __REACTOS__
     /* This is the one place where the style of the process goes, by a switch or by the hooks being unloaded */
     if (bWasActive && !tf)
-        UXTHEME_drop_all_glass();
+        UXTHEME_drop_glass_strips();
 #endif
     if (g_ActiveThemeFile)
     {

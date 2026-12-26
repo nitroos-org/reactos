@@ -544,31 +544,33 @@ static void PaintGlass(HWND hWnd, HDC hdcMem, int cx, int cy)
 }
 
 /*
- * ReactOS reports composition only while a visual style is active, and refuses to extend a frame without it
- * (DWM_E_COMPOSITIONDISABLED). The glass rows need composition: without it that answer is checked and they are
- * skipped with the reason.
+ * The sheet of glass (all four margins -1): ReactOS accepts it with a visual style and without one, whatever
+ * DwmIsCompositionEnabled answers, so the glass rows run in both states. Windows 10 refuses it in a session without a
+ * desktop (DWM_E_COMPOSITIONDISABLED): only there they are skipped.
  */
-static BOOL GlassNeedsStyle(HMODULE hDwm, const char *Rows)
+static BOOL GlassRefused(HMODULE hDwm, const char *Rows)
 {
-    HRESULT (WINAPI *pIsEnabled)(BOOL *) = hDwm ? (HRESULT (WINAPI *)(BOOL *))GetProcAddress(hDwm, "DwmIsCompositionEnabled") : NULL;
     HRESULT (WINAPI *pExtendFrame)(HWND, const void *) = hDwm ? (HRESULT (WINAPI *)(HWND, const void *))GetProcAddress(hDwm, "DwmExtendFrameIntoClientArea") : NULL;
     static const int Sheet[4] = { -1, -1, -1, -1 };
-    BOOL Enabled = FALSE;
+    HRESULT hr;
     HWND hWnd;
 
-    if (!pIsEnabled || !pExtendFrame || (SUCCEEDED(pIsEnabled(&Enabled)) && Enabled))
+    if (!pExtendFrame)
         return FALSE;
     hWnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 50, 50, NULL, NULL, NULL, NULL);
     ok(hWnd != NULL, "CreateWindowEx failed: %lu\n", GetLastError());
-    if (hWnd)
+    if (!hWnd)
+        return FALSE;
+    hr = pExtendFrame(hWnd, Sheet);
+    DestroyWindow(hWnd);
+    if (is_reactos())
+        ok(hr == S_OK, "%s: DwmExtendFrameIntoClientArea returned 0x%08lx for the sheet of glass\n", Rows, hr);
+    else if (hr == DWM_E_COMPOSITIONDISABLED)
     {
-        HRESULT hr = pExtendFrame(hWnd, Sheet);
-
-        ok(hr == DWM_E_COMPOSITIONDISABLED, "%s: composition off, DwmExtendFrameIntoClientArea returned 0x%08lx\n", Rows, hr);
-        DestroyWindow(hWnd);
+        skip("%s: desktop composition is off\n", Rows);
+        return TRUE;
     }
-    skip("%s: desktop composition is off (no visual style is active), the glass rows need one\n", Rows);
-    return TRUE;
+    return FALSE;
 }
 
 static void Test_GlassBitBlt(void)
@@ -586,7 +588,7 @@ static void Test_GlassBitBlt(void)
     int i;
 
     pDwmExtendFrameIntoClientArea = hDwm ? (PVOID)GetProcAddress(hDwm, "DwmExtendFrameIntoClientArea") : NULL;
-    if (pDwmExtendFrameIntoClientArea && GlassNeedsStyle(hDwm, "Test_GlassBitBlt"))
+    if (pDwmExtendFrameIntoClientArea && GlassRefused(hDwm, "Test_GlassBitBlt"))
         return;
     if (!pDwmExtendFrameIntoClientArea)
     {
@@ -686,7 +688,7 @@ static void Test_GlassResize(void)
     int x, y;
 
     pDwmExtendFrameIntoClientArea = hDwm ? (PVOID)GetProcAddress(hDwm, "DwmExtendFrameIntoClientArea") : NULL;
-    if (pDwmExtendFrameIntoClientArea && GlassNeedsStyle(hDwm, "Test_GlassResize"))
+    if (pDwmExtendFrameIntoClientArea && GlassRefused(hDwm, "Test_GlassResize"))
         return;
     if (!pDwmExtendFrameIntoClientArea)
     {
