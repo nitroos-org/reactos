@@ -1303,6 +1303,7 @@ CsrCaptureArguments(IN PCSR_THREAD CsrThread,
     SIZE_T BufferDistance;
     ULONG Length;
     ULONG PointerCount;
+    ULONG Relocated = 0;
     PULONG_PTR OffsetPointer;
     ULONG_PTR CurrentOffset;
 
@@ -1455,6 +1456,7 @@ CsrCaptureArguments(IN PCSR_THREAD CsrThread,
             {
                 /* Modify the pointed pointer to take into account its new position */
                 *(PULONG_PTR)CurrentOffset += BufferDistance;
+                ++Relocated;
             }
             else
             {
@@ -1474,7 +1476,22 @@ CsrCaptureArguments(IN PCSR_THREAD CsrThread,
     /* Check if we got success */
     if (ApiMessage->Status != STATUS_SUCCESS)
     {
-        /* Failure, free the buffer and return */
+        /*
+         * Failure: the message goes back to the client, so give the pointers
+         * already moved to the server buffer their client values again.
+         */
+        OffsetPointer = ServerCaptureBuffer->PointerOffsetsArray;
+        while (Relocated != 0)
+        {
+            if (*OffsetPointer != 0)
+            {
+                *(PULONG_PTR)(*OffsetPointer + (ULONG_PTR)ApiMessage) -= BufferDistance;
+                --Relocated;
+            }
+            ++OffsetPointer;
+        }
+
+        /* Free the buffer and return */
         RtlFreeHeap(CsrHeap, 0, ServerCaptureBuffer);
         return FALSE;
     }
