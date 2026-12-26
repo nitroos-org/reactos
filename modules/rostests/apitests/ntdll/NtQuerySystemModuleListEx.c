@@ -206,7 +206,7 @@ Test_NoLengthPointer(VOID)
     RtlFillMemory(Buffer, 0x200000, SENTINEL);
     Status = NtQuerySystemInformation(SystemModuleInformationEx, Buffer, 0x200000, NULL);
     ok(Status == STATUS_SUCCESS, "2 MiB, no length: status 0x%lx\n", (ULONG)Status);
-    ok(Needed && Buffer[Needed] == SENTINEL && Buffer[Needed - 1] != SENTINEL, "2 MiB: the list is not %lu bytes\n", Needed);
+    ok(Needed && Needed < 0x200000 && Buffer[Needed] == SENTINEL && Buffer[Needed - 1] != SENTINEL, "2 MiB: the list is not %lu bytes\n", Needed);
     RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
 }
 
