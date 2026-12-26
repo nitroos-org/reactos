@@ -128,6 +128,7 @@ typedef struct _CREATEHOOKFRAME
 VOID FASTCALL IntCreateHookFrameEnter(_Out_ PCREATEHOOKFRAME Frame, _In_ PWND Window, _In_ INT HookId, _In_ UINT Event, _In_ CREATESTRUCTW *Cs);
 VOID FASTCALL IntCreateHookFrameLeave(_In_ PCREATEHOOKFRAME Frame);
 BOOL FASTCALL IntCreateHookOwnStrings(_In_ INT HookId, _In_ HWND hwnd, _In_ BOOL Ansi, _In_opt_ const VOID * InClass, _In_opt_ const VOID * InName, _Out_ PVOID *ppClass, _Out_ PVOID *ppName, _Out_ PBOOL pbFailed, _Out_ PBOOL pbSkip);
+BOOL FASTCALL IntCreateHookFrameExists(_In_ INT HookId, _In_ HWND hwnd);
 BOOL FASTCALL IntCreateHookDataReadable(_In_ INT HookId, _In_ HWND hwnd, _In_ BOOL Ansi, _In_opt_ const VOID * InClass, _In_opt_ const VOID * InName);
 VOID FASTCALL IntCreateHookFrameNoteForm(_In_ INT HookId, _In_ BOOL Ansi, _In_ UINT Event, _In_opt_ HWND hwnd);
 PVOID FASTCALL IntCreateHookNameBack(_In_ PWND Window, _In_ PCREATEHOOKFRAME Frame, _In_opt_ PVOID pszName, _Out_opt_ PLARGE_STRING pEdited);

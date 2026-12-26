@@ -1255,6 +1255,14 @@ co_IntCallHookProcEx(INT HookId,
          PVOID pOwnClass, pOwnName;
          BOOL bOwnFailed, bOwnSkip;
 
+         /* The creation event of a window the thread is making has its frame while its hooks run. Without it, what the hook before
+            left in the data cannot be checked: the hook is not called (a creation message a program sends has no frame and is
+            not the creation of a window: only the creation event itself is held to it) */
+         if (HookId == WH_CBT && !IntCreateHookFrameExists(HookId, hwndCreate))
+         {
+            Result = 0;
+            goto Fault_Exit;
+         }
          if (!IntCreateHookDataReadable(HookId, hwndCreate, Ansi, pCsOut->lpszClass, pCsOut->lpszName))
          {
             /* what the hook before left in the data cannot be read: this hook is not called */

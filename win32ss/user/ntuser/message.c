@@ -1402,6 +1402,18 @@ IntHookStringMake(_In_ PWCHAR Buffer, _In_ ULONG cb, _In_ BOOL Ansi, _Out_ PVOID
     return TRUE;
 }
 
+/* A window handle as the frames keep and compare it. The handle a hook callback carries comes through a 32-bit field of the message
+   (it is zero-extended), the handle the kernel builds for a window can have bit 31 set (a window made after many others) and is
+   sign-extended in a pointer-wide value. Only the low 32 bits of a handle mean anything: they are the same value everywhere, so the
+   frames are stored and found by them, never by the full-width pointer */
+static
+inline
+HWND
+IntCreateHookHandleKey(_In_opt_ HWND hwnd)
+{
+    return (HWND)(ULONG_PTR)(ULONG)(ULONG_PTR)hwnd;
+}
+
 /* The frames of the creation data that a thread is passing to its hooks: the kernel's own class name and window name, kept while the
    hooks run so that every hook of the chain gets them in its own form, whatever form the ones before it got. The frames are on the
    kernel stack of the thread and are chained from its THREADINFO, innermost first (a thread that ends inside a hook leaves them
@@ -1420,7 +1432,7 @@ IntCreateHookFrameEnter(
     Frame->Event = Event;
     Frame->Budget = CREATE_HOOK_CAPTURE_MAX_CHARS;
     Frame->Dead = FALSE;
-    Frame->hwnd = UserHMGetHandle(Window);
+    Frame->hwnd = IntCreateHookHandleKey(UserHMGetHandle(Window));
     Frame->HookId = HookId;
     Frame->Class = (PUNICODE_STRING)Cs->lpszClass;
     Frame->Name = (PLARGE_STRING)Cs->lpszName;
@@ -1452,6 +1464,21 @@ IntCreateHookFrameLeave(_In_ PCREATEHOOKFRAME Frame)
     }
     ERR("The creation hook frame %p is not on top of the chain\n", Frame);
     pti->pCreateHookFrames = Frame->Next;
+}
+
+/* TRUE when the creation event of the hook has its frame: the creation data of a window the thread is making is always in one while
+   its hooks run */
+BOOL
+FASTCALL
+IntCreateHookFrameExists(_In_ INT HookId, _In_ HWND hwnd)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+    PCREATEHOOKFRAME Frame;
+
+    for (Frame = pti->pCreateHookFrames; Frame; Frame = Frame->Next)
+        if (Frame->hwnd == IntCreateHookHandleKey(hwnd) && Frame->HookId == HookId)
+            return TRUE;
+    return FALSE;
 }
 
 #define CREATE_HOOK_NAME_MAX_CHARS 65535
@@ -1607,7 +1634,7 @@ IntCreateHookDataReadable(_In_ INT HookId, _In_ HWND hwnd, _In_ BOOL Ansi, _In_o
     INT Res;
 
     for (Frame = pti->pCreateHookFrames; Frame; Frame = Frame->Next)
-        if (Frame->hwnd == hwnd && Frame->HookId == HookId)
+        if (Frame->hwnd == IntCreateHookHandleKey(hwnd) && Frame->HookId == HookId)
             break;
     if (!Frame)
         return TRUE;
@@ -1686,7 +1713,7 @@ IntCreateHookOwnStrings(
     *pbFailed = FALSE;
     *pbSkip = FALSE;
     for (Frame = pti->pCreateHookFrames; Frame; Frame = Frame->Next)
-        if (Frame->hwnd == hwnd && Frame->HookId == HookId)
+        if (Frame->hwnd == IntCreateHookHandleKey(hwnd) && Frame->HookId == HookId)
             break;
     if (!Frame || Frame->CurAnsi == (Ansi != FALSE))
         return FALSE;
@@ -1856,7 +1883,7 @@ IntCreateHookFrameNoteForm(_In_ INT HookId, _In_ BOOL Ansi, _In_ UINT Event, _In
        it sends, a window it makes) is not passing the creation data on */
     for (Frame = pti->pCreateHookFrames; Frame; Frame = Frame->Next)
     {
-        if (hwnd && Frame->HookId == HookId && Frame->Event == Event && Frame->hwnd == hwnd)
+        if (hwnd && Frame->HookId == HookId && Frame->Event == Event && Frame->hwnd == IntCreateHookHandleKey(hwnd))
         {
             Frame->CurAnsi = (Ansi != FALSE);
             return;
