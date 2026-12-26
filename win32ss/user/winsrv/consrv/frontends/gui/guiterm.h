@@ -95,6 +95,14 @@ GuiRaiseWinEvents(PGUI_CONSOLE_DATA GuiData, PGUI_WINEVENT Events, UINT Count);
 VOID
 GuiFlushWinEvents(PGUI_CONSOLE_DATA GuiData);
 
+/* TRUE when Param is window data this thread is creating a window for (compared by address, not read) */
+BOOLEAN
+GuiIsCreatingWindowHere(PVOID Param);
+
+/* TRUE when the message being handled was sent from another thread (send, notify or callback) */
+BOOLEAN
+GuiInForeignSend(VOID);
+
 
 /* conwnd.c */
 

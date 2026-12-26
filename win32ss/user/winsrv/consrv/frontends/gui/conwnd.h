@@ -97,6 +97,14 @@ typedef struct _GUI_CONSOLE_DATA
     HANDLE hDisplayModeEvent;   /* Set when DisplayModeDone changes */
     HANDLE hWakeEvent;          /* The input thread's wake event, set by PM_CREATE_CONSOLE */
     LIST_ENTRY InputThreadLink; /* In the input thread's window list (that thread only) */
+    BOOLEAN WindowDestroying;   /* The input thread is destroying the window itself (that thread only) */
+    /*
+     * The record of this window data in csrss's own list of window data an input thread is creating a window for
+     * (guiterm.c, under its lock): WM_NCCREATE takes its window data only with such a record.
+     */
+    LIST_ENTRY OwnLink;
+    UINT OwnState;              /* 0 (not listed) or GUI_OWN_CREATING */
+    ULONG_PTR OwnThread;        /* The input thread the record is for */
     DWORD BlinkRestartTick;     /* When the blink timer was last (re)started (window thread only) */
     DWORD PaintCost;            /* Milliseconds the last paint took (window thread only) */
     DWORD PaintEndTick;         /* When it ended (window thread only) */

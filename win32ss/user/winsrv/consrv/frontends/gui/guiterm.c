@@ -78,6 +78,83 @@ typedef struct _GUI_INPUT_THREAD
 static RTL_SRWLOCK GuiInputThreadLock = RTL_SRWLOCK_INIT;
 static LIST_ENTRY GuiInputThreads = { &GuiInputThreads, &GuiInputThreads };
 
+/*
+ * csrss's own records of window data (GUI_CONSOLE_DATA.OwnLink): an input thread creating a window for it. A value
+ * that arrives in a message is compared with the records by address and is used only when it is one of them, so a
+ * value another process puts into a message is never read as window data.
+ */
+static RTL_SRWLOCK GuiOwnLock = RTL_SRWLOCK_INIT;
+static LIST_ENTRY GuiOwnRecords = { &GuiOwnRecords, &GuiOwnRecords };
+
+/* GUI_CONSOLE_DATA.OwnState: an input thread is creating the window for the window data */
+#define GUI_OWN_CREATING        1
+
+static
+VOID
+GuiAddOwnRecord(IN PGUI_CONSOLE_DATA GuiData, IN UINT State, IN ULONG_PTR ThreadId)
+{
+    RtlAcquireSRWLockExclusive(&GuiOwnLock);
+    if (GuiData->OwnState == 0)
+        InsertTailList(&GuiOwnRecords, &GuiData->OwnLink);
+    GuiData->OwnState = State;
+    GuiData->OwnThread = ThreadId;
+    RtlReleaseSRWLockExclusive(&GuiOwnLock);
+}
+
+static
+VOID
+GuiRemoveOwnRecord(IN PGUI_CONSOLE_DATA GuiData)
+{
+    RtlAcquireSRWLockExclusive(&GuiOwnLock);
+    if (GuiData->OwnState != 0)
+    {
+        RemoveEntryList(&GuiData->OwnLink);
+        GuiData->OwnState = 0;
+        GuiData->OwnThread = 0;
+    }
+    RtlReleaseSRWLockExclusive(&GuiOwnLock);
+}
+
+/* Lock held: the record whose window data is Param, in State, for this thread; NULL if there is none */
+static
+PGUI_CONSOLE_DATA
+GuiFindOwnRecord(IN PVOID Param, IN UINT State)
+{
+    ULONG_PTR ThreadId = HandleToUlong(NtCurrentTeb()->ClientId.UniqueThread);
+    PLIST_ENTRY Entry;
+
+    for (Entry = GuiOwnRecords.Flink; Entry != &GuiOwnRecords; Entry = Entry->Flink)
+    {
+        PGUI_CONSOLE_DATA GuiData = CONTAINING_RECORD(Entry, GUI_CONSOLE_DATA, OwnLink);
+        if ((PVOID)GuiData == Param && GuiData->OwnState == State && GuiData->OwnThread == ThreadId)
+            return GuiData;
+    }
+    return NULL;
+}
+
+BOOLEAN
+GuiIsCreatingWindowHere(PVOID Param)
+{
+    BOOLEAN Found;
+
+    if (Param == NULL) return FALSE;
+    RtlAcquireSRWLockShared(&GuiOwnLock);
+    Found = (GuiFindOwnRecord(Param, GUI_OWN_CREATING) != NULL);
+    RtlReleaseSRWLockShared(&GuiOwnLock);
+    return Found;
+}
+
+/*
+ * win32k marks the message a thread is handling as sent only when it comes from its queue of messages sent by other
+ * threads (SendMessage, SendNotifyMessage, SendMessageCallback). The messages USER sends to a window while its own
+ * thread creates or destroys it are calls on that thread and are not marked.
+ */
+BOOLEAN
+GuiInForeignSend(VOID)
+{
+    return (InSendMessageEx(NULL) & (ISMEX_SEND | ISMEX_NOTIFY | ISMEX_CALLBACK)) != 0;
+}
+
 static
 VOID
 GuiFreeInputThread(IN PGUI_INPUT_THREAD Thread)
@@ -657,6 +734,8 @@ GuiConsoleInputThread(PVOID Param)
 
                 GuiData->hWakeEvent = hWakeEvent;
 
+                /* WM_NCCREATE takes the window data only while this record is there */
+                GuiAddOwnRecord(GuiData, GUI_OWN_CREATING, InputThreadId);
                 NewWindow = CreateWindowExW(WS_EX_CLIENTEDGE,
                                             GUI_CONWND_CLASS,
                                             Console->Title.Buffer,
@@ -669,6 +748,7 @@ GuiConsoleInputThread(PVOID Param)
                                             NULL,
                                             ConSrvDllInstance,
                                             (PVOID)GuiData);
+                GuiRemoveOwnRecord(GuiData);
                 if (NewWindow == NULL)
                 {
                     DPRINT1("Failed to create a new console window\n");
@@ -757,7 +837,10 @@ GuiConsoleInputThread(PVOID Param)
                 /* The last events (the end of the last program) go out while the window is still there */
                 GuiFlushWinEvents(GuiData);
 
+                /* WM_NCDESTROY ends the window's data only during this call */
+                GuiData->WindowDestroying = TRUE;
                 DestroyWindow(GuiData->hWindow);
+                GuiData->WindowDestroying = FALSE;
 
                 GuiData->hWakeEvent = NULL;
                 NtSetEvent(GuiData->hGuiTermEvent, NULL);
