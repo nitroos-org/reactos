@@ -32,11 +32,11 @@ NotifyConsoleProcessForShutdown(IN PCSR_PROCESS CsrProcess,
 
     /*
      * A shutdown, reboot or power-off sends CTRL_SHUTDOWN_EVENT, a logoff CTRL_LOGOFF_EVENT.
-     * A process of the system, or of another logon in the session of the
-     * services, is a service: it is not ended for a handler that took the event
+     * A process of the system or of another logon in the session of the
+     * services is a service: it is not ended for a handler that took the event
      * (see console.c). A logoff does not get here for such a process (see
-     * ConsoleClientShutdown). In a user session a process of another logon is
-     * not marked as one, and ends as the processes of the user do.
+     * ConsoleClientShutdown). In a user session no process is marked as one,
+     * and all end as the processes of the user do.
      */
     CtrlEvent = (Flags & EWX_SHUTDOWN_MASK) ? CTRL_SHUTDOWN_EVENT : CTRL_LOGOFF_EVENT;
 
@@ -140,7 +140,7 @@ ConsoleClientShutdown(IN PCSR_PROCESS CsrProcess,
 {
     PCONSOLE_PROCESS_DATA ProcessData = ConsoleGetPerProcessData(CsrProcess);
 
-    /* Do not kill system processes when a user is logging off */
+    /* Do not kill services when a user is logging off from their session */
     if ((Flags & EWX_SHUTDOWN_MASK) == EWX_LOGOFF &&
         (CsrProcess->ShutdownFlags & (CsrShutdownSystem | CsrShutdownOther)))
     {

@@ -1263,22 +1263,25 @@ FindProcessForShutdown(IN PLUID CallerLuid)
             continue;
         }
 
-        /* Check if this is the System LUID */
-        if (RtlEqualLuid(&ProcessLuid, &SystemLuid))
+        /*
+         * In the session of the services, a process of the system or of another
+         * logon than the caller's is a service. A user session is ended as a whole:
+         * a program that the system or the secondary logon service started there has
+         * its own logon, but belongs to the session as the programs of the user do.
+         */
+        if (SessionId == 0)
         {
-            /* Mark this process */
-            CsrProcess->ShutdownFlags |= CsrShutdownSystem;
-        }
-        else if (SessionId == 0 && !RtlEqualLuid(&ProcessLuid, CallerLuid))
-        {
-            /*
-             * Our LUID doesn't match with the caller's. This matters only in the
-             * session of the services, where such a process is a service. A user
-             * session is ended as a whole: a program that was started there with
-             * other credentials has its own logon, but belongs to the session as
-             * the programs of the user do.
-             */
-            CsrProcess->ShutdownFlags |= CsrShutdownOther;
+            /* Check if this is the System LUID */
+            if (RtlEqualLuid(&ProcessLuid, &SystemLuid))
+            {
+                /* Mark this process */
+                CsrProcess->ShutdownFlags |= CsrShutdownSystem;
+            }
+            else if (!RtlEqualLuid(&ProcessLuid, CallerLuid))
+            {
+                /* Our LUID doesn't match with the caller's */
+                CsrProcess->ShutdownFlags |= CsrShutdownOther;
+            }
         }
 
         /* Check if we're past the previous level */

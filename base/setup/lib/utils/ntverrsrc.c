@@ -93,29 +93,78 @@ typedef const VS_VERSION_INFO_STRUCT32 *PCVS_VERSION_INFO_STRUCT32;
 #define VersionInfo32_Value( ver )  \
     DWORD_ALIGN( (ver), (ver)->szKey + wcslen((ver)->szKey) + 1 )
 
-#define VersionInfo32_Children( ver )  \
-    (PCVS_VERSION_INFO_STRUCT32)( VersionInfo32_Value( ver ) + \
-                           ( ( (ver)->wValueLength * \
-                               ((ver)->wType? 2 : 1) + 3 ) & ~3 ) )
+/*
+ * The version block is read only inside the resource, and every node only inside its parent: a node is used if its
+ * header fits, its wLength is not less than its header and not more than what is left of its parent, and its key
+ * ends with a terminator inside it. VersionInfo32_Value is used only on such nodes.
+ */
+static BOOLEAN
+VersionInfo32_Valid(
+    IN PCVS_VERSION_INFO_STRUCT32 info,
+    IN ULONG_PTR End)
+{
+    ULONG_PTR p = (ULONG_PTR)info;
+    SIZE_T avail, n;
 
-#define VersionInfo32_Next( ver ) \
-    (PVS_VERSION_INFO_STRUCT32)( (ULONG_PTR)ver + (((ver)->wLength + 3) & ~3) )
+    if (p >= End)
+        return FALSE;
+    avail = End - p;
+    if (avail < FIELD_OFFSET(VS_VERSION_INFO_STRUCT32, szKey) + sizeof(WCHAR))
+        return FALSE;
+    if (info->wLength < FIELD_OFFSET(VS_VERSION_INFO_STRUCT32, szKey) + sizeof(WCHAR) || info->wLength > avail)
+        return FALSE;
+    for (n = 0; n < (info->wLength - FIELD_OFFSET(VS_VERSION_INFO_STRUCT32, szKey)) / sizeof(WCHAR); n++)
+    {
+        if (!info->szKey[n])
+            return TRUE;
+    }
+    return FALSE;
+}
 
+/* The bytes from a node's (aligned) value to the end of the node; 0 when the value lies past the end */
+static ULONG
+VersionInfo32_BytesLeft(
+    IN PCVS_VERSION_INFO_STRUCT32 info)
+{
+    SIZE_T off = VersionInfo32_Value(info) - (ULONG_PTR)info;
+
+    return off < info->wLength ? (ULONG)(info->wLength - off) : 0;
+}
+
+/*
+ * Whether a valid node's value is returned: its aligned offset is not past the end of the node, and its wValueLength,
+ * taken as a number, is not more than the bytes left in the node after that offset (also for text, whose wValueLength
+ * counts characters: a text that states its length in bytes is returned)
+ */
+static BOOLEAN
+VersionInfo32_ValueFits(
+    IN PCVS_VERSION_INFO_STRUCT32 info)
+{
+    SIZE_T off = VersionInfo32_Value(info) - (ULONG_PTR)info;
+
+    return off <= info->wLength && info->wValueLength <= info->wLength - off;
+}
+
+/* info is a valid node: its wLength bytes lie inside the block */
 static PCVS_VERSION_INFO_STRUCT32
 VersionInfo32_FindChild(
     IN PCVS_VERSION_INFO_STRUCT32 info,
     IN PCWSTR szKey,
     IN UINT cchKey)
 {
-    PCVS_VERSION_INFO_STRUCT32 child = VersionInfo32_Children(info);
+    ULONG_PTR End = (ULONG_PTR)info + info->wLength;
+    SIZE_T off = (VersionInfo32_Value(info) - (ULONG_PTR)info) +
+                 ((info->wValueLength * (info->wType ? 2 : 1) + 3) & ~3);
 
-    while ((ULONG_PTR)child < (ULONG_PTR)info + info->wLength)
+    while (off < info->wLength)
     {
-        if (!_wcsnicmp(child->szKey, szKey, cchKey) && !child->szKey[cchKey])
-            return child;
+        PCVS_VERSION_INFO_STRUCT32 child = (PCVS_VERSION_INFO_STRUCT32)((ULONG_PTR)info + off);
 
-        if (child->wLength == 0) return NULL;
-        child = VersionInfo32_Next(child);
+        if (!VersionInfo32_Valid(child, End))
+            return NULL;
+        if (wcslen(child->szKey) == cchKey && !_wcsnicmp(child->szKey, szKey, cchKey))
+            return child;
+        off += (child->wLength + 3) & ~3;
     }
 
     return NULL;
@@ -130,6 +179,7 @@ VersionInfo32_QueryValue(
     OUT BOOL* pbText OPTIONAL)
 {
     PCWSTR lpNextSlash;
+    ULONG len;
 
     DPRINT("lpSubBlock : (%S)\n", lpSubBlock);
 
@@ -161,34 +211,97 @@ VersionInfo32_QueryValue(
         lpSubBlock = lpNextSlash;
     }
 
-    /* Return value */
-    *lplpBuffer = (PVOID)VersionInfo32_Value(info);
+    /*
+     * A value that does not fit inside its node is not returned; an empty value is NULL. The length of a text is
+     * not more than the characters left in the node, so the caller reads nothing past it.
+     */
+    if (!VersionInfo32_ValueFits(info))
+        return STATUS_RESOURCE_TYPE_NOT_FOUND;
+    len = info->wValueLength;
+    if (info->wType && len > VersionInfo32_BytesLeft(info) / sizeof(WCHAR))
+        len = VersionInfo32_BytesLeft(info) / sizeof(WCHAR);
+    *lplpBuffer = len ? (PVOID)VersionInfo32_Value(info) : NULL;
     if (puLen)
-        *puLen = info->wValueLength;
+        *puLen = len;
     if (pbText)
         *pbText = info->wType;
 
     return STATUS_SUCCESS;
 }
 
-NTSTATUS
-NtVerQueryValue(
+/*
+ * pBlock is the version resource of BlockSize bytes (as NtGetVersionResource returns it). Nothing outside it is
+ * read: the root node must fit in it, and every node inside its parent. A node whose value lies past its end, or whose
+ * wValueLength is more than the bytes left in it, is not found; *puLen counts characters for text (at most the
+ * characters left in the node), bytes otherwise; an empty value is returned as NULL with a length of 0.
+ */
+static NTSTATUS
+VersionResource_Query(
     IN const VOID* pBlock,
+    IN ULONG BlockSize,
     IN PCWSTR lpSubBlock,
     OUT PVOID* lplpBuffer,
-    OUT PUINT puLen)
+    OUT PUINT puLen OPTIONAL,
+    OUT BOOL* pbText OPTIONAL)
 {
     PCVS_VERSION_INFO_STRUCT32 info = pBlock;
 
-    DPRINT("%s (%p, %S, %p, %p)\n", __FUNCTION__, pBlock, lpSubBlock, lplpBuffer, puLen);
+    DPRINT("%s (%p, %lu, %S, %p, %p)\n", __FUNCTION__, pBlock, BlockSize, lpSubBlock, lplpBuffer, puLen);
+
+    *lplpBuffer = NULL;
+    if (puLen) *puLen = 0;
 
     if (!pBlock)
-        return FALSE;
+        return STATUS_INVALID_PARAMETER;
+
+    if (!VersionInfo32_Valid(info, (ULONG_PTR)pBlock + BlockSize))
+        return STATUS_RESOURCE_DATA_NOT_FOUND;
 
     if (!lpSubBlock || !*lpSubBlock)
         lpSubBlock = L"\\";
 
-    return VersionInfo32_QueryValue(info, lpSubBlock, lplpBuffer, puLen, NULL);
+    return VersionInfo32_QueryValue(info, lpSubBlock, lplpBuffer, puLen, pbText);
+}
+
+NTSTATUS
+NtVerQueryValue(
+    IN const VOID* pBlock,
+    IN ULONG BlockSize,
+    IN PCWSTR lpSubBlock,
+    OUT PVOID* lplpBuffer,
+    OUT PUINT puLen)
+{
+    return VersionResource_Query(pBlock, BlockSize, lpSubBlock, lplpBuffer, puLen, NULL);
+}
+
+/*
+ * As NtVerQueryValue, for a value that must be text: a value whose node is not of the text type (wType 0, where
+ * wValueLength counts bytes) is not found. *pcchText counts characters and is at most the characters left in the node,
+ * so a caller that reads *pcchText characters stays inside the node.
+ */
+NTSTATUS
+NtVerQueryText(
+    IN const VOID* pBlock,
+    IN ULONG BlockSize,
+    IN PCWSTR lpSubBlock,
+    OUT PCWSTR* pText,
+    OUT PUINT pcchText)
+{
+    PVOID Value = NULL;
+    UINT Length = 0;
+    BOOL IsText = FALSE;
+    NTSTATUS Status;
+
+    *pText = NULL;
+    *pcchText = 0;
+    Status = VersionResource_Query(pBlock, BlockSize, lpSubBlock, &Value, &Length, &IsText);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (!IsText)
+        return STATUS_RESOURCE_TYPE_NOT_FOUND;
+    *pText = Value;
+    *pcchText = Length;
+    return STATUS_SUCCESS;
 }
 
 /* EOF */

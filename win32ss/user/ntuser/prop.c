@@ -102,6 +102,9 @@ UserSetProp(
         }
         Prop->Atom = Atom;
         Prop->fs = SystemProp ? PROPERTY_FLAG_SYSTEM : 0;
+        /* user32 reads the list without the lock: the entry is filled before it is linked */
+        Prop->Data = Data;
+        KeMemoryBarrierWithoutFence();
         InsertTailList(&Window->PropListHead, &Prop->PropListEntry);
         Window->PropListItems++;
     }

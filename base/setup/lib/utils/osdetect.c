@@ -768,7 +768,9 @@ CheckForValidPEAndVendor(
     PVOID ViewBase;
     PIMAGE_NT_HEADERS NtHeader;
     PVOID VersionBuffer = NULL; // Read-only
+    ULONG VersionSize = 0;
     PVOID pvData = NULL;
+    PCWSTR Vendor = NULL;
     UINT BufLen = 0;
 
     if (VendorName->MaximumLength < sizeof(UNICODE_NULL))
@@ -802,14 +804,17 @@ CheckForValidPEAndVendor(
      * Search for a valid executable version and vendor.
      * NOTE: The module is loaded as a data file, it should be marked as such.
      */
-    Status = NtGetVersionResource((PVOID)((ULONG_PTR)ViewBase | 1), &VersionBuffer, NULL);
+    Status = NtGetVersionResource((PVOID)((ULONG_PTR)ViewBase | 1), &VersionBuffer, &VersionSize);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to get version resource for file '%S', Status 0x%08lx\n", PathNameToFile, Status);
         goto UnmapCloseFile;
     }
 
-    Status = NtVerQueryValue(VersionBuffer, L"\\VarFileInfo\\Translation", &pvData, &BufLen);
+    /* The resource is read only within its size; the translation needs its first language and code page */
+    Status = NtVerQueryValue(VersionBuffer, VersionSize, L"\\VarFileInfo\\Translation", &pvData, &BufLen);
+    if (NT_SUCCESS(Status) && (!pvData || BufLen < sizeof(ULONG)))
+        Status = STATUS_NOT_FOUND;
     if (NT_SUCCESS(Status))
     {
         USHORT wCodePage = 0, wLangID = 0;
@@ -822,19 +827,21 @@ CheckForValidPEAndVendor(
                             L"StringFileInfo\\%04X%04X\\CompanyName",
                             wCodePage, wLangID);
 
-        Status = NtVerQueryValue(VersionBuffer, FileInfo, &pvData, &BufLen);
+        /* The company name must be a text: its length then counts the characters inside its node, which is all
+           the copy reads (a value of the binary type, whose length counts bytes, is not taken) */
+        Status = NtVerQueryText(VersionBuffer, VersionSize, FileInfo, &Vendor, &BufLen);
 
-        /* Fixup the Status in case pvData is NULL */
-        if (NT_SUCCESS(Status) && !pvData)
+        /* Fixup the Status in case the text is empty */
+        if (NT_SUCCESS(Status) && !Vendor)
             Status = STATUS_NOT_FOUND;
 
-        if (NT_SUCCESS(Status) /*&& pvData*/)
+        if (NT_SUCCESS(Status))
         {
             /* BufLen includes the NULL terminator count */
-            DPRINT("Found version vendor: \"%S\" for file '%S'\n", pvData, PathNameToFile);
+            DPRINT("Found version vendor: \"%.*S\" for file '%S'\n", (int)BufLen, Vendor, PathNameToFile);
 
             RtlStringCbCopyNW(VendorName->Buffer, VendorName->MaximumLength,
-                              pvData, BufLen * sizeof(WCHAR));
+                              Vendor, BufLen * sizeof(WCHAR));
             VendorName->Length = (USHORT)wcslen(VendorName->Buffer) * sizeof(WCHAR);
 
             Success = TRUE;
