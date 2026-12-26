@@ -201,22 +201,46 @@ static void load_boot_drivers(nu_sysview *v)
                 p += 9;
             else if (v->sysdir_lc[0] && !strncmp(p, v->sysdir_lc, strlen(v->sysdir_lc)) && p[strlen(v->sysdir_lc)] == '/')
                 p += strlen(v->sysdir_lc) + 1;
+            /* MEASURED on Windows 10 (cell missing-imagepath-2, 2026-12-26): a bare file name is opened as <system directory>\<name>; \SystemRoot\... and
+             * System32\drivers\... forms open that path and then the same tail below SysWow64. Both are listed (and, for a bare name, the old guess
+             * system32/drivers/<name> too: more names only ever refuse more). */
             if (!strchr(p, '/'))
+            {
                 strcpy(rel, "system32/drivers/");
+                strcat(rel, p);
+                if (!add_boot(v, rel))
+                    v->failed = 1;
+                strcpy(rel, p);                                         /* the file Windows opens */
+            }
             else
-                rel[0] = 0;
-            strcat(rel, p);
+            {
+                strcpy(rel, p);
+                if (!strncmp(p, "system32/", 9) && strlen(p) + 3 < sizeof(rel))
+                {
+                    char wow[1024];
+                    strcpy(wow, "syswow64/");
+                    strcat(wow, p + 9);
+                    if (!add_boot(v, wow))
+                        v->failed = 1;
+                }
+            }
         }
         else if (e == ERROR_FILE_NOT_FOUND)
         {
             size_t q;
+            char wow[1024];
 
+            /* no ImagePath: Windows opens System32\Drivers\<name>.SYS and then the SysWow64 file of the same tail (measured, see above) */
             strcpy(rel, "system32/drivers/");
             n = strlen(rel);
             for (q = 0; name[q] && n < sizeof(rel) - 5; q++)
                 rel[n++] = lc(name[q]);
             rel[n] = 0;
             strcat(rel, ".sys");
+            strcpy(wow, "syswow64/");
+            strcat(wow, rel + 9);
+            if (!add_boot(v, wow))
+                v->failed = 1;
         }
         else
         {
