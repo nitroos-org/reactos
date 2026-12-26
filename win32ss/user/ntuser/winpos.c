@@ -3211,6 +3211,7 @@ co_WinPosSetWindowPosEx(
       {
          USER_HELD_POOL_ENTRY HeldExposedRgn;
          PREGION ExposedRgn = UserHoldRegionCo(IntSysCreateRectpRgn(0, 0, 0, 0), &HeldExposedRgn);
+         PREGION OldCoverRgn = NULL;
          if (ExposedRgn)
          {
              RgnType = IntGdiCombineRgn(ExposedRgn, VisBefore, NULL, RGN_COPY);
@@ -3218,8 +3219,40 @@ co_WinPosSetWindowPosEx(
                                OldWindowRect.left - NewWindowRect.left,
                                OldWindowRect.top  - NewWindowRect.top);
 
+             /* A see-through window covers only where it was drawn. Where the old and the new place overlap, what it
+                covered at the old place and does not cover now shows the windows below again */
+             if ((OldWindowRect.left != NewWindowRect.left || OldWindowRect.top != NewWindowRect.top) &&
+                 UserRedirIsSeeThrough(Window))
+             {
+                PREGION CoverRgn = UserRedirCoverRgn(Window);
+
+                OldCoverRgn = CoverRgn ? IntSysCreateRectpRgn(0, 0, 0, 0) : NULL;
+                if (OldCoverRgn)
+                {
+                   REGION_bOffsetRgn(CoverRgn, -Window->rcWindow.left, -Window->rcWindow.top);
+                   IntGdiCombineRgn(OldCoverRgn, CoverRgn, NULL, RGN_COPY);
+                   REGION_bOffsetRgn(OldCoverRgn,
+                                     OldWindowRect.left - NewWindowRect.left,
+                                     OldWindowRect.top  - NewWindowRect.top);
+                   IntGdiCombineRgn(OldCoverRgn, OldCoverRgn, ExposedRgn, RGN_AND);
+                   if (VisAfter != NULL)
+                   {
+                      IntGdiCombineRgn(CoverRgn, CoverRgn, VisAfter, RGN_AND);
+                      IntGdiCombineRgn(OldCoverRgn, OldCoverRgn, CoverRgn, RGN_DIFF);
+                   }
+                }
+                if (CoverRgn)
+                   REGION_Delete(CoverRgn);
+             }
+
              if (VisAfter != NULL)
                 RgnType = IntGdiCombineRgn(ExposedRgn, ExposedRgn, VisAfter, RGN_DIFF);
+
+             if (OldCoverRgn)
+             {
+                RgnType = IntGdiCombineRgn(ExposedRgn, ExposedRgn, OldCoverRgn, RGN_OR);
+                REGION_Delete(OldCoverRgn);
+             }
 
              if (RgnType != ERROR && RgnType != NULLREGION)
              {
