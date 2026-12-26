@@ -3917,6 +3917,72 @@ NtGdiCreateRectRgn(
     return hRgn;
 }
 
+/* Corner shapes of round rectangle regions as measured on Windows 10, for square corner ellipses. Cut[i] is the number of
+   pixels missing at either end of the i-th row from the top and from the bottom. A shape holds for rectangles of which both
+   sides are at least MinSide; smaller rectangles get other shapes on Windows, which this table does not hold */
+static const struct
+{
+    INT Ellipse;
+    INT MinSide;
+    INT Rows;
+    BYTE Cut[7];
+} MeasuredCorners[] =
+{
+    {  6, 29, 3, { 3, 1, 1 } },
+    {  9, 44, 4, { 4, 2, 1, 1 } },
+    { 16, 55, 7, { 7, 4, 3, 2, 1, 1, 1 } }
+};
+
+/* Builds the region from a measured corner shape; right and bottom are those of the region, not of the caller */
+static
+HRGN
+REGION_CreateCornerCutRgn(INT left, INT top, INT right, INT bottom, const BYTE *Cut, INT Rows)
+{
+    PREGION obj;
+    HRGN hrgn;
+    RECTL Bands[2 * RTL_NUMBER_OF(MeasuredCorners[0].Cut) + 1];
+    INT i, End, Count = 0;
+
+#define ADD_BAND(x, y1, y2) \
+    do { \
+        Bands[Count].left = left + (x); Bands[Count].right = right - (x); \
+        Bands[Count].top = (y1); Bands[Count].bottom = (y2); \
+        Count++; \
+    } while (0)
+
+    /* Rows with the same cut make one band */
+    for (i = 0; i < Rows; i = End)
+    {
+        for (End = i + 1; End < Rows && Cut[End] == Cut[i]; End++);
+        ADD_BAND(Cut[i], top + i, top + End);
+    }
+
+    ADD_BAND(0, top + Rows, bottom - Rows);
+
+    for (i = Rows; i > 0; i = End)
+    {
+        for (End = i - 1; End > 0 && Cut[End - 1] == Cut[i - 1]; End--);
+        ADD_BAND(Cut[i - 1], bottom - i, bottom - End);
+    }
+
+#undef ADD_BAND
+
+    obj = REGION_AllocUserRgnWithHandle(Count);
+    if (obj == NULL)
+        return 0;
+
+    hrgn = obj->BaseObject.hHmgr;
+    RtlCopyMemory(obj->Buffer, Bands, Count * sizeof(RECTL));
+    obj->rdh.nCount = Count;
+    obj->rdh.rcBound.left   = left;
+    obj->rdh.rcBound.top    = top;
+    obj->rdh.rcBound.right  = right;
+    obj->rdh.rcBound.bottom = bottom;
+
+    REGION_UnlockRgn(obj);
+    return hrgn;
+}
+
 HRGN
 APIENTRY
 NtGdiCreateRoundRectRgn(
@@ -3951,6 +4017,18 @@ NtGdiCreateRoundRectRgn(
     /* the region is for the rectangle interior, but only at right and bottom for some reason */
     right--;
     bottom--;
+
+    for (i = 0; i < (int)RTL_NUMBER_OF(MeasuredCorners); i++)
+    {
+        const INT Ellipse = MeasuredCorners[i].Ellipse, MinSide = MeasuredCorners[i].MinSide;
+
+        if (abs(ellipse_width) == Ellipse && abs(ellipse_height) == Ellipse &&
+            (INT64)right - left >= MinSide - 1 && (INT64)bottom - top >= MinSide - 1)
+        {
+            return REGION_CreateCornerCutRgn(left, top, right, bottom,
+                                             MeasuredCorners[i].Cut, MeasuredCorners[i].Rows);
+        }
+    }
 
     ellipse_width = min( right - left, abs( ellipse_width ));
     ellipse_height = min( bottom - top, abs( ellipse_height ));

@@ -315,13 +315,31 @@ RxAcquireFileForNtCreateSection(
  * which takes the main resource (exclusive unless already shared) and then
  * the paging I/O resource shared: the FCB-before-paging-resource order RDBSS
  * uses everywhere.
+ *
+ * Except in the lazy writer: it already holds the paging I/O resource
+ * (RxAcquireFcbForLazyWrite) and must not wait for the main resource, whose
+ * holder may be waiting for the paging I/O resource, as cleanup does. It
+ * takes nothing more, and RxReleaseForCcFlush releases nothing.
  */
+static
+BOOLEAN
+RxpIsLazyWriterOfFile(
+    PFILE_OBJECT FileObject)
+{
+    PFCB Fcb = FileObject->FsContext;
+
+    return (NodeTypeIsFcb(Fcb) && Fcb->Specific.Fcb.LazyWriteThread == PsGetCurrentThread());
+}
+
 NTSTATUS
 NTAPI
 RxAcquireForCcFlush(
     PFILE_OBJECT FileObject,
     PDEVICE_OBJECT DeviceObject)
 {
+    if (RxpIsLazyWriterOfFile(FileObject))
+        return STATUS_SUCCESS;
+
     return STATUS_INVALID_DEVICE_REQUEST;
 }
 
@@ -8086,6 +8104,9 @@ RxReleaseForCcFlush(
     PFILE_OBJECT FileObject,
     PDEVICE_OBJECT DeviceObject)
 {
+    if (RxpIsLazyWriterOfFile(FileObject))
+        return STATUS_SUCCESS;
+
     return STATUS_INVALID_DEVICE_REQUEST;
 }
 

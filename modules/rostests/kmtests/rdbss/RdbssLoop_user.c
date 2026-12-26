@@ -1556,6 +1556,49 @@ TestPipeShare(VOID)
     ok(C.PipeNetRoots > 0, "IPC$ was not classified as a pipe share\n");
 }
 
+/*
+ * The lazy writer comes for a file while its last handle is being cleaned up.
+ * Cleanup holds the FCB and flushes the file, which waits for the lazy writer
+ * (the paging I/O resource); the lazy writer must therefore not wait for the
+ * FCB, or neither of them ever goes on and the close never returns.
+ */
+static
+VOID
+TestLazyWriteDuringCleanup(VOID)
+{
+    static const WCHAR Name[] = L"lazyclose.bin";
+    WCHAR U[MAX_PATH];
+    HANDLE H;
+    PUCHAR Data;
+    DWORD Written, Start, i;
+    const DWORD Length = 0x40000;
+    BOOL Ret;
+
+    Data = VirtualAlloc(NULL, Length, MEM_COMMIT, PAGE_READWRITE);
+    if (skip(Data != NULL, "No memory\n"))
+        return;
+    for (i = 0; i < Length; ++i)
+        Data[i] = (UCHAR)(i * 7 + i / 4096);
+
+    H = CreateFileW(P(U, TRUE, Name), GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    ok(H != INVALID_HANDLE_VALUE, "create failed: %lu\n", GetLastError());
+    if (H != INVALID_HANDLE_VALUE)
+    {
+        LoopOptions(0, LOOPRDR_OPT_SLOW_CLEANUP);
+        Written = 0;
+        ok(WriteFile(H, Data, Length, &Written, NULL) && Written == Length,
+           "write: %lu bytes, error %lu\n", Written, GetLastError());
+        Start = GetTickCount();
+        Ret = CloseHandle(H);
+        ok(Ret, "close failed: %lu\n", GetLastError());
+        LoopOptions(0, 0);
+        ok(GetTickCount() - Start >= 7000, "cleanup was not delayed\n");
+        ok(SameContent(Name, Data, Length), "the file lost data\n");
+    }
+
+    VirtualFree(Data, 0, MEM_RELEASE);
+}
+
 START_TEST(RdbssLoop)
 {
     POOL_SUM Before;
@@ -1574,6 +1617,7 @@ START_TEST(RdbssLoop)
     TestLocks();
     TestBufferingState();
     TestPipeShare();
+    TestLazyWriteDuringCleanup();
 
     LoopTearDown(&Before);
 }

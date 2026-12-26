@@ -7,13 +7,27 @@
 
 #include "precomp.h"
 
-/* Each cycle creates a section backed by the pagefile, maps a view, touches a page, locks it with
-   VirtualLock and unmaps the view and closes the section without calling VirtualUnlock. Windows
-   drops the lock when the page leaves the process; the available page count must come back. */
+/* Each cycle creates a section backed by the pagefile, maps a view, touches a few pages, locks them
+   with VirtualLock and unmaps the view and closes the section without calling VirtualUnlock. Windows
+   drops the lock when a page leaves the process; the available page count must come back.
 
-#define CYCLES      2000
+   The count is the whole system's, and other processes move it by thousands of pages. So windows
+   of cycles with and without VirtualLock take turns: what goes on steadily falls out of the
+   difference of a pair, and the median of the pairs ignores the jumps. A lock that is not dropped
+   keeps the locked pages of each cycle; half of that fails. */
+
+#define CYCLES      100
+#define ROUNDS      11
 #define WARMUP      100
-#define TOLERANCE   256
+#define PAGES       16 /* Per cycle; the minimum working set still has room to lock them */
+
+static VOID TouchPages(PVOID Base)
+{
+    ULONG i;
+
+    for (i = 0; i < PAGES; i++)
+        ((volatile UCHAR *)Base)[i * PAGE_SIZE] = 0x5A;
+}
 
 typedef enum _VARIANT
 {
@@ -41,7 +55,8 @@ static LONG_PTR AvailablePages(VOID)
     return NT_SUCCESS(Status) ? (LONG_PTR)Info.AvailablePages : 0;
 }
 
-static BOOLEAN Cycle(VARIANT Variant)
+/* Without Lock the cycle is the same, minus VirtualLock and VirtualUnlock */
+static BOOLEAN Cycle(VARIANT Variant, BOOLEAN Lock)
 {
     HANDLE Section;
     LARGE_INTEGER Size;
@@ -60,8 +75,8 @@ static BOOLEAN Cycle(VARIANT Variant)
             ok(0, "NtAllocateVirtualMemory failed: 0x%lx\n", Status);
             return FALSE;
         }
-        *(volatile UCHAR *)Base = 0x5A;
-        if (!VirtualLock(Base, PAGE_SIZE))
+        TouchPages(Base);
+        if (Lock && !VirtualLock(Base, PAGES * PAGE_SIZE))
         {
             ok(0, "VirtualLock failed: %lu\n", GetLastError());
             RegionSize = 0;
@@ -92,8 +107,8 @@ static BOOLEAN Cycle(VARIANT Variant)
         return FALSE;
     }
 
-    *(volatile UCHAR *)Base = 0x5A;
-    if (!VirtualLock(Base, PAGE_SIZE))
+    TouchPages(Base);
+    if (Lock && !VirtualLock(Base, PAGES * PAGE_SIZE))
     {
         ok(0, "VirtualLock failed: %lu\n", GetLastError());
         NtUnmapViewOfSection(NtCurrentProcess(), Base);
@@ -101,8 +116,8 @@ static BOOLEAN Cycle(VARIANT Variant)
         return FALSE;
     }
 
-    if (Variant == LockedUnlockUnmapClose)
-        VirtualUnlock(Base, PAGE_SIZE);
+    if (Lock && Variant == LockedUnlockUnmapClose)
+        VirtualUnlock(Base, PAGES * PAGE_SIZE);
 
     if (Variant == LockedCloseUnmap)
     {
@@ -118,30 +133,50 @@ static BOOLEAN Cycle(VARIANT Variant)
     return TRUE;
 }
 
-static VOID TestVariant(VARIANT Variant)
+/* How far the available page count falls over one window of cycles */
+static BOOLEAN Window(VARIANT Variant, BOOLEAN Lock, LONG_PTR *Lost)
 {
-    LONG_PTR Before, After;
+    LONG_PTR Before;
     ULONG i;
 
-    for (i = 0; i < WARMUP; i++)
-    {
-        if (!Cycle(Variant))
-            return;
-    }
-
-    Sleep(100);
+    Sleep(10);
     Before = AvailablePages();
     for (i = 0; i < CYCLES; i++)
     {
-        if (!Cycle(Variant))
+        if (!Cycle(Variant, Lock))
+            return FALSE;
+    }
+    *Lost = Before - AvailablePages();
+    return TRUE;
+}
+
+static VOID TestVariant(VARIANT Variant)
+{
+    LONG_PTR Excess[ROUNDS], Unlocked, Locked, Value;
+    ULONG Round, i;
+
+    for (i = 0; i < WARMUP; i++)
+    {
+        if (!Cycle(Variant, TRUE))
             return;
     }
-    Sleep(100);
-    After = AvailablePages();
 
-    trace("%s: available pages %ld -> %ld over %u cycles\n", VariantName[Variant], (long)Before, (long)After, CYCLES);
-    ok(Before - After < TOLERANCE, "%s: %ld pages lost over %u cycles\n",
-       VariantName[Variant], (long)(Before - After), CYCLES);
+    for (Round = 0; Round < ROUNDS; Round++)
+    {
+        if (!Window(Variant, FALSE, &Unlocked) || !Window(Variant, TRUE, &Locked))
+            return;
+
+        /* Insert in order, for the median */
+        Value = Locked - Unlocked;
+        for (i = Round; i > 0 && Excess[i - 1] > Value; i--)
+            Excess[i] = Excess[i - 1];
+        Excess[i] = Value;
+    }
+
+    trace("%s: pages lost per %u locked cycles beyond unlocked ones: %ld .. %ld, median %ld\n", VariantName[Variant],
+          CYCLES, (long)Excess[0], (long)Excess[ROUNDS - 1], (long)Excess[ROUNDS / 2]);
+    ok(Excess[ROUNDS / 2] < CYCLES * PAGES / 2, "%s: median of %ld pages lost per %u cycles\n",
+       VariantName[Variant], (long)Excess[ROUNDS / 2], CYCLES);
 }
 
 START_TEST(SectionVirtualLockLeak)

@@ -976,10 +976,12 @@ static BOOL WINTRUST_PutSignedMsgToPEFile(SIP_SUBJECTINFO* pSubjectInfo, DWORD p
 #define cfhead_Flags             (0x1E)
 #define cfhead_SIZEOF            (0x24)
 #define cfheadext_HeaderReserved (0x00)
+#define cfheadext_FolderReserved (0x02)
+#define cfheadext_DataReserved   (0x03)
 #define cfheadext_SIZEOF         (0x04)
-#define cfsigninfo_CertOffset    (0x04)
-#define cfsigninfo_CertSize      (0x08)
-#define cfsigninfo_SIZEOF        (0x0C)
+
+/* the size of the part of the reserved area that holds the place of the signature */
+#define CAB_SIGN_PLACE           (0x10)
 
 /* flags */
 #define cfheadRESERVE_PRESENT          (0x0004)
@@ -988,27 +990,42 @@ static BOOL WINTRUST_PutSignedMsgToPEFile(SIP_SUBJECTINFO* pSubjectInfo, DWORD p
 #define EndGetI32(a)  ((((a)[3])<<24)|(((a)[2])<<16)|(((a)[1])<<8)|((a)[0]))
 #define EndGetI16(a)  ((((a)[1])<<8)|((a)[0]))
 
-/* For documentation purposes only:  this is the structure in the reserved
- * area of a signed cabinet file.  The cert offset indicates where in the
- * cabinet file the signature resides, and the count indicates its size.
- */
-typedef struct _CAB_SIGNINFO
+/* The reserved area of the header of a signed cabinet: the lengths of its two parts, then the parts. The first one
+ * holds any bytes, usually none. The second one has the offset and the size of the signature and 8 bytes that
+ * nobody reads. */
+#define cfreserve_Parts           (0x04)
+#define cfreserve_SIZEOF(other)   (cfreserve_Parts + (other) + CAB_SIGN_PLACE)
+
+/* Finds the signature of a cabinet whose first bytes, up to the reserved area, are in HEAD. OTHER is the length of the
+ * first part of that area. A cabinet with a reserved area in its folders or data blocks is not a signed one, and no
+ * more is one whose reserved area is anything else but the two parts. */
+static BOOL cab_find_signature(HANDLE file, const BYTE *head, DWORD *other, DWORD *offset, DWORD *size)
 {
-    WORD unk0; /* always 0? */
-    WORD unk1; /* always 0x0010? */
-    DWORD dwCertOffset;
-    DWORD cbCertBlock;
-} CAB_SIGNINFO, *PCAB_SIGNINFO;
+    const BYTE *sizes = head + cfhead_SIZEOF;
+    BYTE lengths[cfreserve_Parts], place[CAB_SIGN_PLACE];
+    DWORD read;
+
+    if (sizes[cfheadext_FolderReserved] || sizes[cfheadext_DataReserved]) return FALSE;
+    if (SetFilePointer(file, cfhead_SIZEOF + cfheadext_SIZEOF, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER) return FALSE;
+    if (!ReadFile(file, lengths, sizeof(lengths), &read, NULL) || read != sizeof(lengths)) return FALSE;
+    *other = EndGetI16(lengths);
+    if (EndGetI16(lengths + 2) != CAB_SIGN_PLACE) return FALSE;
+    if (EndGetI16(sizes + cfheadext_HeaderReserved) != cfreserve_SIZEOF(*other)) return FALSE;
+    if (SetFilePointer(file, *other, NULL, FILE_CURRENT) == INVALID_SET_FILE_POINTER) return FALSE;
+    if (!ReadFile(file, place, sizeof(place), &read, NULL) || read != sizeof(place)) return FALSE;
+    *offset = EndGetI32(place);
+    *size = EndGetI32(place + 4);
+    return TRUE;
+}
 
 static BOOL WINTRUST_GetSignedMsgFromCabFile(SIP_SUBJECTINFO *pSubjectInfo,
  DWORD *pdwEncodingType, DWORD dwIndex, DWORD *pcbSignedDataMsg,
  BYTE *pbSignedDataMsg)
 {
-    int header_resv;
     LONG base_offset, cabsize;
     USHORT flags;
-    BYTE buf[64];
-    DWORD cert_offset, cert_size, dwRead;
+    BYTE buf[cfhead_SIZEOF + cfheadext_SIZEOF];
+    DWORD other, cert_offset, cert_size, dwRead;
 
     TRACE("(%p %p %ld %p %p)\n", pSubjectInfo, pdwEncodingType, dwIndex,
           pcbSignedDataMsg, pbSignedDataMsg);
@@ -1064,40 +1081,19 @@ static BOOL WINTRUST_GetSignedMsgFromCabFile(SIP_SUBJECTINFO *pSubjectInfo,
         return FALSE;
     }
 
-    if (!ReadFile(pSubjectInfo->hFile, buf, cfheadext_SIZEOF, &dwRead, NULL) ||
+    if (!ReadFile(pSubjectInfo->hFile, buf + cfhead_SIZEOF, cfheadext_SIZEOF, &dwRead, NULL) ||
      dwRead != cfheadext_SIZEOF)
     {
         ERR("bunk reserve-sizes?\n");
         return FALSE;
     }
 
-    header_resv = EndGetI16(buf+cfheadext_HeaderReserved);
-    if (!header_resv)
+    if (!cab_find_signature(pSubjectInfo->hFile, buf, &other, &cert_offset, &cert_size))
     {
-        TRACE("no header_resv, not signed\n");
+        TRACE("not signed\n");
         return FALSE;
     }
-    else if (header_resv < cfsigninfo_SIZEOF)
-    {
-        TRACE("header_resv too small, not signed\n");
-        return FALSE;
-    }
-
-    if (header_resv > 60000)
-    {
-        WARN("WARNING; header reserved space > 60000\n");
-    }
-
-    if (!ReadFile(pSubjectInfo->hFile, buf, cfsigninfo_SIZEOF, &dwRead, NULL) ||
-     dwRead != cfsigninfo_SIZEOF)
-    {
-        ERR("couldn't read reserve\n");
-        return FALSE;
-    }
-
-    cert_offset = EndGetI32(buf+cfsigninfo_CertOffset);
     TRACE("cert_offset: %ld\n", cert_offset);
-    cert_size = EndGetI32(buf+cfsigninfo_CertSize);
     TRACE("cert_size: %ld\n", cert_size);
 
     /* The redundant checks are to avoid wraparound */
@@ -1557,6 +1553,84 @@ static BOOL sip_pe_digest(const SIP_SUBJECTINFO *info, HANDLE file, ALG_ID *alg,
     return TRUE;
 }
 
+/* Feeds the bytes START to END of the file into the hash */
+static BOOL sip_hash_range(HANDLE file, HCRYPTHASH hash, DWORD start, DWORD end)
+{
+    BYTE *buffer;
+    DWORD len, read;
+    BOOL ret = TRUE;
+
+    if (SetFilePointer(file, start, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER) return FALSE;
+    if (!(buffer = malloc(0x10000)))
+    {
+        SetLastError(ERROR_OUTOFMEMORY);
+        return FALSE;
+    }
+    while (ret && start < end)
+    {
+        len = min(end - start, 0x10000);
+        if (!(ret = ReadFile(file, buffer, len, &read, NULL))) break;
+        if (read != len)
+        {
+            SetLastError(ERROR_HANDLE_EOF);
+            ret = FALSE;
+            break;
+        }
+        ret = CryptHashData(hash, buffer, len, 0);
+        start += len;
+    }
+    free(buffer);
+    return ret;
+}
+
+/* The digest of a signed cabinet covers
+ *  - the header without its checksum and without the three sizes of the reserved areas,
+ *  - the length of the first part of the reserved area of the header, and that part,
+ *  - everything behind that area up to the end of the cabinet, where the signature starts.
+ * Not covered, as on Windows 10: the checksum, and the last 8 bytes of the reserved area. Nothing may follow the
+ * signature.
+ */
+static BOOL sip_cab_digest(HANDLE file, ALG_ID alg, BYTE *digest, DWORD *digest_len)
+{
+    static const DWORD reserve = cfhead_SIZEOF + cfheadext_SIZEOF;
+    BYTE head[cfhead_SIZEOF + cfheadext_SIZEOF];
+    DWORD read, cabinet_size, data, other, sign_offset, sign_size;
+    LARGE_INTEGER file_size;
+    HCRYPTPROV prov = 0;
+    HCRYPTHASH hash = 0;
+    BOOL ret = FALSE;
+
+    if (!GetFileSizeEx(file, &file_size)) return FALSE;
+    if (SetFilePointer(file, 0, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER) return FALSE;
+    if (!ReadFile(file, head, sizeof(head), &read, NULL)) return FALSE;
+    if (read != sizeof(head) || memcmp(head, "MSCF", 4) || !(EndGetI16(head + cfhead_Flags) & cfheadRESERVE_PRESENT) ||
+        !cab_find_signature(file, head, &other, &sign_offset, &sign_size))
+        goto bad_format;
+
+    cabinet_size = EndGetI32(head + cfhead_CabinetSize);
+    data = reserve + cfreserve_SIZEOF(other);
+    if (cabinet_size < data || sign_offset != cabinet_size ||
+        (ULONGLONG)sign_offset + sign_size != (ULONGLONG)file_size.QuadPart)
+        goto bad_format;
+
+    if (!CryptAcquireContextW(&prov, NULL, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) return FALSE;
+    ret = CryptCreateHash(prov, alg, 0, 0, &hash) &&
+          CryptHashData(hash, head, 4, 0) &&
+          CryptHashData(hash, head + cfhead_CabinetSize, cfhead_SIZEOF - cfhead_CabinetSize, 0) &&
+          sip_hash_range(file, hash, reserve, reserve + 2) &&
+          sip_hash_range(file, hash, reserve + cfreserve_Parts, reserve + cfreserve_Parts + other) &&
+          sip_hash_range(file, hash, data, cabinet_size) &&
+          CryptGetHashParam(hash, HP_HASHVAL, digest, digest_len, 0);
+    if (hash) CryptDestroyHash(hash);
+    CryptReleaseContext(prov, 0);
+    return ret;
+
+bad_format:
+    WARN("not a signed cabinet\n");
+    SetLastError(ERROR_BAD_FORMAT);
+    return FALSE;
+}
+
 /***********************************************************************
  *      CryptSIPCreateIndirectData  (WINTRUST.@)
  *
@@ -1630,7 +1704,7 @@ done:
 /***********************************************************************
  *      CryptSIPVerifyIndirectData  (WINTRUST.@)
  *
- * Compares the digest of the PE subject with the one in the indirect data.
+ * Compares the digest of the PE or cabinet subject with the one in the indirect data.
  */
 BOOL WINAPI CryptSIPVerifyIndirectData(SIP_SUBJECTINFO *info, SIP_INDIRECT_DATA *data)
 {
@@ -1638,7 +1712,7 @@ BOOL WINAPI CryptSIPVerifyIndirectData(SIP_SUBJECTINFO *info, SIP_INDIRECT_DATA 
     DWORD len = sizeof(digest);
     SIP_SUBJECTINFO copy;
     HANDLE file;
-    BOOL opened, ret = FALSE;
+    BOOL opened, cabinet, ret = FALSE;
     ALG_ID alg;
 
     TRACE("(%p %p)\n", info, data);
@@ -1649,7 +1723,8 @@ BOOL WINAPI CryptSIPVerifyIndirectData(SIP_SUBJECTINFO *info, SIP_INDIRECT_DATA 
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    if (memcmp(info->pgSubjectType, &unknown, sizeof(unknown)))
+    cabinet = !memcmp(info->pgSubjectType, &cabGUID, sizeof(cabGUID));
+    if (!cabinet && memcmp(info->pgSubjectType, &unknown, sizeof(unknown)))
     {
         FIXME("unimplemented for subject type %s\n", debugstr_guid(info->pgSubjectType));
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -1658,10 +1733,22 @@ BOOL WINAPI CryptSIPVerifyIndirectData(SIP_SUBJECTINFO *info, SIP_INDIRECT_DATA 
 
     file = sip_open_subject(info, GENERIC_READ, &opened);
     if (file == INVALID_HANDLE_VALUE) return FALSE;
-    copy = *info;
-    copy.DigestAlgorithm = data->DigestAlgorithm;
-    if (sip_pe_digest(&copy, file, &alg, digest, &len))
+    if (cabinet)
     {
+        if (!(alg = CertOIDToAlgId(data->DigestAlgorithm.pszObjId)))
+            SetLastError(NTE_BAD_ALGID);
+        else
+            ret = sip_cab_digest(file, alg, digest, &len);
+    }
+    else
+    {
+        copy = *info;
+        copy.DigestAlgorithm = data->DigestAlgorithm;
+        ret = sip_pe_digest(&copy, file, &alg, digest, &len);
+    }
+    if (ret)
+    {
+        ret = FALSE;
         if (len == data->Digest.cbData && !memcmp(digest, data->Digest.pbData, len))
             ret = TRUE;
         else

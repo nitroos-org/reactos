@@ -153,6 +153,7 @@ extern void func_RegionAllocFailCombine(void);
 extern void func_RegionDataHeader(void);
 extern void func_RegionFillBrushColors(void);
 extern void func_RegionWorldTransform(void);
+extern void func_RoundRectRgnCorners(void);
 extern void func_RealizePalette(void);
 extern void func_RemoveFontResourceEx(void);
 extern void func_SelectBitmapOwner(void);
@@ -341,6 +342,7 @@ const struct test winetest_testlist[] =
     { "RegionDataHeader", func_RegionDataHeader },
     { "RegionFillBrushColors", func_RegionFillBrushColors },
     { "RegionWorldTransform", func_RegionWorldTransform },
+    { "RoundRectRgnCorners", func_RoundRectRgnCorners },
     { "RealizePalette", func_RealizePalette },
     { "RemoveFontResourceEx", func_RemoveFontResourceEx },
     { "SelectBitmapOwner", func_SelectBitmapOwner },

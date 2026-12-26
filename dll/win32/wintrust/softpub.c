@@ -174,6 +174,26 @@ static DWORD SOFTPUB_GetMessageFromFile(CRYPT_PROVIDER_DATA *data, HANDLE file,
     return SOFTPUB_GetMessage(data, file, filePath, NULL);
 }
 
+static BOOL SOFTPUB_IsCabinetSubject(const GUID *subject)
+{
+    static const GUID cabinet = {0xc689aaba, 0x8e78, 0x11d0, {0x8c, 0x47, 0x00, 0xc0, 0x4f, 0xc2, 0x95, 0xee}};
+
+    return IsEqualGUID(subject, &cabinet);
+}
+
+/* Whether the encoded message ends before the buffer does */
+static BOOL SOFTPUB_IsPaddedMessage(const BYTE *msg, DWORD size)
+{
+    DWORD count, len = 0, i;
+
+    if (size < 2) return FALSE;
+    if (msg[1] < 0x80) return msg[1] + 2 < size;
+    count = msg[1] & 0x7f;
+    if (!count || count > sizeof(len) || size - 2 < count) return FALSE;
+    for (i = 0; i < count; i++) len = len << 8 | msg[2 + i];
+    return len < size - 2 - count;
+}
+
 /* Gets the signed message from the SIP.  The subject is a file, or, with a blob, a
  * piece of memory (the signature is taken from the blob if it holds one).
  */
@@ -222,6 +242,13 @@ static DWORD SOFTPUB_GetMessage(CRYPT_PROVIDER_DATA *data, HANDLE file,
 
         ret = data->pPDSip->pSip->pfGet(data->pPDSip->psSipSubjectInfo,
          &data->dwEncoding, 0, &size, buf);
+    }
+    /* Signing tools pad the signature of a cabinet to a multiple of 8 bytes. With any other bytes behind the message
+     * Windows 10 finds no signature */
+    if (ret && size % 8 && SOFTPUB_IsCabinetSubject(&data->pPDSip->gSubject) && SOFTPUB_IsPaddedMessage(buf, size))
+    {
+        SetLastError(TRUST_E_NOSIGNATURE);
+        ret = FALSE;
     }
     if (ret)
     {
@@ -388,10 +415,46 @@ static BOOL SOFTPUB_IsPESubject(const GUID *subject, HANDLE file)
     return file && file != INVALID_HANDLE_VALUE && CryptSIPRetrieveSubjectGuid(NULL, file, &own) && IsEqualGUID(&own, &pe);
 }
 
+/* Whether SUBJECT is a built-in subject other than a PE image and a catalog: a cabinet, a Windows Installer file, a
+ * Java class or one of the two that no file has. DATA_OID is the data type of its signatures, NULL if wintrust knows
+ * no digest of the subject. */
+static BOOL SOFTPUB_IsOtherBuiltinSubject(const GUID *subject, const char **data_oid)
+{
+    static const GUID pe = {0xc689aab8, 0x8e78, 0x11d0, {0x8c, 0x47, 0x00, 0xc0, 0x4f, 0xc2, 0x95, 0xee}};
+    static const GUID catalog = {0xde351a43, 0x8e59, 0x11d0, {0x8c, 0x47, 0x00, 0xc0, 0x4f, 0xc2, 0x95, 0xee}};
+    static const GUID msi = {0x000c10f1, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+
+    *data_oid = NULL;
+    if (!SOFTPUB_IsBuiltinSubject(subject) || IsEqualGUID(subject, &pe) || IsEqualGUID(subject, &catalog))
+        return FALSE;
+    if (SOFTPUB_IsCabinetSubject(subject)) *data_oid = SPC_CAB_DATA_OBJID;
+    else if (IsEqualGUID(subject, &msi)) *data_oid = "1.3.6.1.4.1.311.2.1.30"; /* SpcSipInfo */
+    return TRUE;
+}
+
+/* The SIP of a cabinet or a Windows Installer file compares the digest of the file with the signed one. A subject
+ * whose digest cannot be computed is not verified. Windows 10 does not look at the data type of the signature of a
+ * cabinet: the digest is the same for all of them. A cabinet signed with page hashes has the type of a link, and the
+ * hashes are in its serialized object. */
+static DWORD SOFTPUB_VerifySubjectDigest(CRYPT_PROVIDER_DATA *data, const char *data_oid)
+{
+    SPC_INDIRECT_DATA_CONTENT *indirect = (SPC_INDIRECT_DATA_CONTENT *)data->pPDSip->psIndirectData;
+
+    if (!data_oid || !((ULONG_PTR)indirect->Data.pszObjId >> 16))
+        return TRUST_E_BAD_DIGEST;
+    if (strcmp(indirect->Data.pszObjId, data_oid) && !SOFTPUB_IsCabinetSubject(&data->pPDSip->gSubject))
+        return TRUST_E_BAD_DIGEST;
+    if (!data->pPDSip->pSip || !data->pPDSip->pSip->pfVerify || !data->pPDSip->psSipSubjectInfo ||
+        !data->pPDSip->pSip->pfVerify(data->pPDSip->psSipSubjectInfo, (SIP_INDIRECT_DATA *)indirect))
+        return TRUST_E_BAD_DIGEST;
+    return ERROR_SUCCESS;
+}
+
 static DWORD SOFTPUB_VerifyImageHash(CRYPT_PROVIDER_DATA *data, HANDLE file)
 {
     SPC_INDIRECT_DATA_CONTENT *indirect = (SPC_INDIRECT_DATA_CONTENT *)data->pPDSip->psIndirectData;
     DWORD err, hash_size, length;
+    const char *data_oid;
     BYTE *hash_data;
     BOOL release_prov = FALSE;
     HCRYPTPROV prov = data->hProv;
@@ -408,6 +471,9 @@ static DWORD SOFTPUB_VerifyImageHash(CRYPT_PROVIDER_DATA *data, HANDLE file)
             return ERROR_SUCCESS;
         return TRUST_E_BAD_DIGEST;
     }
+
+    if (SOFTPUB_IsOtherBuiltinSubject(&data->pPDSip->gSubject, &data_oid))
+        return SOFTPUB_VerifySubjectDigest(data, data_oid);
 
     if (((ULONG_PTR)indirect->Data.pszObjId >> 16) == 0 ||
         strcmp(indirect->Data.pszObjId, SPC_PE_IMAGE_DATA_OBJID))
