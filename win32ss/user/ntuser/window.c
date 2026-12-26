@@ -2643,8 +2643,8 @@ Error:
  *    told when it is first shown, so that the queue of a thread that creates windows it never shows stays empty;
  *  - later, when the state changes the window gets a frame change (a visible one) and the message with the new
  *    state; a policy that changes nothing says nothing; a window without a caption starts as "off".
- * The policy is the property NitroDwmNc (0 the style decides, 1 disabled, 2 enabled); what has been announced
- * is the system property SysDwmNc (bit 0 announced, bit 1 the state announced).
+ * The policy is the system property SysDwmNcPolicy (0 the style decides, 1 disabled, 2 enabled); what has been
+ * announced is the system property SysDwmNc (bit 0 announced, bit 1 the state announced).
  */
 VOID FASTCALL
 IntDwmNcAnnounceFirstShow(PWND Window)
@@ -2671,7 +2671,7 @@ IntDwmNcResolve(PWND Window, PMSG Msg)
    BOOL Enabled, Announced, OldState;
 
    if (AtomDwmNc)
-      Policy = (ULONG_PTR)UserGetProp(Window, AtomDwmNc, FALSE) & 3;
+      Policy = (ULONG_PTR)UserGetProp(Window, AtomDwmNc, TRUE) & 3;
    if (AtomDwmNcState)
       State = (ULONG_PTR)UserGetProp(Window, AtomDwmNcState, TRUE);
 

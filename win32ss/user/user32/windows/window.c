@@ -1842,6 +1842,22 @@ NitroSetWindowGlassImage(HWND hwnd, HBITMAP hbm)
 }
 
 /*
+ * Private (not on Windows): the non-client rendering policy of a window (0 the style decides, 1 disabled,
+ * 2 enabled), which dwmapi sets and win32k keeps where the window property functions do not reach.
+ */
+BOOL WINAPI
+NitroSetWindowNcPolicy(HWND hwnd, DWORD policy)
+{
+  return NtUserCallHwndParam(hwnd, policy, HWNDPARAM_ROUTINE_ROS_SETNCPOLICY) != 0;
+}
+
+DWORD WINAPI
+NitroGetWindowNcPolicy(HWND hwnd)
+{
+  return NtUserCallHwndParam(hwnd, 0, HWNDPARAM_ROUTINE_ROS_GETNCPOLICY);
+}
+
+/*
  * @implemented
  */
 BOOL WINAPI

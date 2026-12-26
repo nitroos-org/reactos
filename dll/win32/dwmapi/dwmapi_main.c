@@ -508,26 +508,31 @@ HRESULT WINAPI DwmInvalidateIconicBitmaps(HWND hwnd)
  * for a size other than 4 or a NULL pointer. DWMNCRP_DISABLED (1) turns the non-client rendering off for the
  * window, DWMNCRP_ENABLED (2) on even for a window without a caption, DWMNCRP_USEWINDOWSTYLE (0) leaves it to
  * the window style; DWMWA_NCRENDERING_ENABLED and the caption button bounds follow it, also for a hidden window.
- * The policy is kept in the window property NitroDwmNc, which win32k reads. What happens when it changes (the
- * frame change and WM_DWMNCRENDERINGCHANGED) is decided by win32k when the window's thread takes the message
- * posted here, see IntDwmNcResolve: Windows too does it a moment after the call has returned.
+ * The policy is kept by win32k, set and read with private calls of user32: it is not a window property that a
+ * program can reach. What happens when it changes (the frame change and WM_DWMNCRENDERINGCHANGED) is decided by
+ * win32k when the window's thread takes the message posted here, see IntDwmNcResolve: Windows too does it a
+ * moment after the call has returned.
  */
 #define NITRO_NC_POLICY_MASK 3
 #define NITRO_NC_POLICY_POSTED_LPARAM 0x4E4D5745 /* DWMNC_POLICY of win32k */
 
-/* The property is an integer atom: RegisterWindowMessage gives the atom of win32k's table that win32k reads it with */
-static LPCWSTR nitro_nc_prop(void)
-{
-    static UINT atom;
-
-    if (!atom)
-        atom = RegisterWindowMessageW(L"NitroDwmNc");
-    return (LPCWSTR)(ULONG_PTR)atom;
-}
+typedef BOOL (WINAPI *PFN_SETNCPOLICY)(HWND, DWORD);
+typedef DWORD (WINAPI *PFN_GETNCPOLICY)(HWND);
 
 static ULONG_PTR get_nc_data(HWND hwnd)
 {
-    return (ULONG_PTR)GetPropW(hwnd, nitro_nc_prop());
+    static PFN_GETNCPOLICY pfnGet;
+    static BOOL once;
+
+    if (!once)
+    {
+        HMODULE hUser = GetModuleHandleW(L"user32.dll");
+
+        if (hUser)
+            pfnGet = (PFN_GETNCPOLICY)GetProcAddress(hUser, "NitroGetWindowNcPolicy");
+        once = TRUE;
+    }
+    return pfnGet ? pfnGet(hwnd) : 0;
 }
 
 /* The state of the non-client rendering of a window for the policy in the low bits of data */
@@ -543,7 +548,19 @@ static BOOL nc_rendering_enabled(HWND hwnd, ULONG_PTR data)
 
 static HRESULT set_ncrendering_policy(HWND hwnd, DWORD policy)
 {
-    SetPropW(hwnd, nitro_nc_prop(), (HANDLE)(ULONG_PTR)(policy == 1 || policy == 2 ? policy : 0));
+    static PFN_SETNCPOLICY pfnSet;
+    static BOOL once;
+
+    if (!once)
+    {
+        HMODULE hUser = GetModuleHandleW(L"user32.dll");
+
+        if (hUser)
+            pfnSet = (PFN_SETNCPOLICY)GetProcAddress(hUser, "NitroSetWindowNcPolicy");
+        once = TRUE;
+    }
+    if (pfnSet)
+        pfnSet(hwnd, policy == 1 || policy == 2 ? policy : 0);
     PostMessageW(hwnd, WM_DWMNCRENDERINGCHANGED, 0, NITRO_NC_POLICY_POSTED_LPARAM);
     return S_OK;
 }
