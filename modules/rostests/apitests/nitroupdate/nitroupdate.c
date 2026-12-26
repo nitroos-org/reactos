@@ -257,6 +257,7 @@ static void test_plan(void)
     memset(files[2].sha256, 0x22, 32);               /* differs */
     rel.files = files;
     rel.nfiles = 3;
+    memset(&host, 0, sizeof(host));
     host.file_hash = fake_hash;
     host.is_boot_critical = fake_boot_driver;
     host.ctx = NULL;
@@ -282,6 +283,102 @@ static void test_plan(void)
     files[0].dest = "system32/newfile.dll";                  /* not installed: new file */
     ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 2, "a new file is a change\n");
     nu_plan_free(&plan);
+}
+
+/* config files: the installed hash against the one the previous release recorded */
+static int cfg_recorded_kind;                         /* 0 no record, 1 record equals the installed file, 2 record differs */
+static int cfg_disk_state;                            /* 0 missing, 1 equals the release, 2 other content */
+
+static int cfg_hash(void *ctx, const char *dest, uint8_t out[32], int *exists)
+{
+    (void)ctx; (void)dest;
+    *exists = cfg_disk_state != 0;
+    memset(out, cfg_disk_state == 1 ? 0x55 : 0x66, 32);
+    return 0;
+}
+
+static int cfg_recorded(void *ctx, const char *dest, uint8_t out[32])
+{
+    (void)ctx; (void)dest;
+    if (!cfg_recorded_kind)
+        return 0;
+    memset(out, cfg_recorded_kind == 1 ? 0x66 : 0x77, 32);
+    return 1;
+}
+
+static void test_plan_config(void)
+{
+    nu_file f[1];
+    nu_release rel;
+    nu_host host;
+    nu_plan plan;
+    const char *off = NULL;
+    int rc;
+
+    memset(f, 0, sizeof(f));
+    memset(&rel, 0, sizeof(rel));
+    f[0].dest = "system32/drivers/etc/hosts";
+    f[0].is_config = 1;
+    memset(f[0].sha256, 0x55, 32);
+    rel.files = f;
+    rel.nfiles = 1;
+    memset(&host, 0, sizeof(host));
+    host.file_hash = cfg_hash;
+    host.recorded_hash = cfg_recorded;
+
+    cfg_disk_state = 0; cfg_recorded_kind = 0;           /* missing: installed */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 1 && plan.nkept == 0, "config file missing is installed\n");
+    nu_plan_free(&plan);
+    cfg_disk_state = 1; cfg_recorded_kind = 0;           /* already the release version */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 0 && plan.nkept == 0 && plan.nsame == 1, "config file equal to the release is the same\n");
+    nu_plan_free(&plan);
+    cfg_disk_state = 2; cfg_recorded_kind = 1;           /* untouched since the previous release: replaced like any file */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 1 && plan.nkept == 0, "config file equal to the record is replaced\n");
+    nu_plan_free(&plan);
+    cfg_disk_state = 2; cfg_recorded_kind = 2;           /* edited locally */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 0 && plan.nkept == 1 && plan.kept[0] == &f[0],
+       "an edited config file is kept\n");
+    nu_plan_free(&plan);
+    cfg_disk_state = 2; cfg_recorded_kind = 0;           /* no record (first update): unknown means locally changed */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 0 && plan.nkept == 1, "a config file with no record is kept\n");
+    nu_plan_free(&plan);
+    host.recorded_hash = NULL;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 0 && plan.nkept == 1, "no record source at all: kept\n");
+    nu_plan_free(&plan);
+    host.recorded_hash = cfg_recorded;
+
+    /* a non-config file that differs is replaced whatever the record says */
+    f[0].is_config = 0;
+    cfg_disk_state = 2; cfg_recorded_kind = 2;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 1 && plan.nkept == 0, "a locally changed user file is replaced\n");
+    nu_plan_free(&plan);
+    f[0].is_config = 1;
+
+    /* config on a boot-critical file, whatever the state of the disk */
+    host.is_boot_critical = fake_boot_driver;
+    f[0].dest = "system32/earlyboot.sys";
+    cfg_disk_state = 1;
+    rc = nu_plan_delta(&rel, &host, &plan, &off);
+    ok(rc == NU_E_CONFIG_CLASS, "config class on a boot-start driver is refused even when unchanged (%s)\n", nu_code_name(rc));
+    host.is_boot_critical = NULL;
+    f[0].dest = "system32/drivers/etc/hosts";
+
+    /* a boot-critical directory entry (signed class) that is also a changed config file still goes through the normal checks */
+    f[0].boot_critical = 1;
+    cfg_disk_state = 2; cfg_recorded_kind = 1;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "boot-critical stays refused\n");
+    f[0].boot_critical = 0;
+
+    /* a dir the table refuses is refused for a config file as well, even when it would be kept */
+    f[0].dest = "system32/config/sam";
+    cfg_disk_state = 2; cfg_recorded_kind = 2;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_DIR_REFUSED, "config file in a refused directory is refused\n");
+
+    ok(nu_dest_is_executable_ext("system32/drivers/etc/hosts") == 0, "hosts is not executable\n");
+    ok(nu_dest_is_executable_ext("win.ini") == 0 && nu_dest_is_executable_ext("system.ini") == 0, "ini files are not executable\n");
+    ok(nu_dest_is_executable_ext("system32/x.DLL") == 1 && nu_dest_is_executable_ext("a/b.Cmd") == 1 && nu_dest_is_executable_ext("a/b.ps1") == 1,
+       "executable extensions\n");
+    ok(nu_dest_is_executable_ext("a.dll/readme") == 0, "extension of the last component only\n");
 }
 
 static void test_dir_allow_list(void)
@@ -596,6 +693,7 @@ START_TEST(nitroupdate)
     test_dest_and_url();
     test_boot_critical_names();
     test_plan();
+    test_plan_config();
     test_dir_allow_list();
     test_state();
     test_vectors();
