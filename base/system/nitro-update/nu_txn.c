@@ -1123,7 +1123,8 @@ int nu_txn_recover(const nu_txn_env *env, nu_txn_result *res)
     nu_txn_result local;
     int rc;
 
-    if (!res) { memset(&local, 0, sizeof(local)); res = &local; }
+    if (!res) res = &local;
+    memset(res, 0, sizeof(*res));                       /* every path answers a whole result, also the ones that find nothing to do */
     rc = jnl_load(env, &j);
     if (rc) return rc;
     rc = recover_inner(env, &j, res);
