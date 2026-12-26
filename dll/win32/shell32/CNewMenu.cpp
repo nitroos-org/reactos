@@ -30,13 +30,15 @@ CNewMenu::CNewMenu() :
     m_pItems(NULL),
     m_pLinkItem(NULL),
     m_pSite(NULL),
+    m_hSubMenu(NULL),
     m_idCmdFirst(0),
     m_idCmdFolder(-1),
     m_idCmdLink(-1),
     m_bCustomIconFolder(FALSE),
     m_bCustomIconLink(FALSE),
     m_hIconFolder(NULL),
-    m_hIconLink(NULL)
+    m_hIconLink(NULL),
+    m_bMenuShown(FALSE)
 {
 }
 
@@ -350,6 +352,9 @@ CNewMenu::InsertShellNewItems(HMENU hMenu, UINT idCmdFirst, UINT Pos)
 
     m_idCmdFirst = idCmd;
 
+    /* The offset 0 is not an item: the folder item is at offset 1 and the shortcut item at offset 2 (a null lpVerb names nothing) */
+    ++idCmd;
+
     /* Insert the new folder action */
     if (!LoadStringW(shell32_hInstance, FCIDM_SHVIEW_NEWFOLDER, wszBuf, _countof(wszBuf)))
         wszBuf[0] = 0;
@@ -660,6 +665,7 @@ CNewMenu::QueryContextMenu(HMENU hMenu,
     if (!m_hSubMenu)
         return E_FAIL;
 
+    m_bMenuShown = FALSE;
     cItems = InsertShellNewItems(m_hSubMenu, idCmdFirst, 0);
 
     ZeroMemory(&mii, sizeof(mii));
@@ -675,7 +681,8 @@ CNewMenu::QueryContextMenu(HMENU hMenu,
     if (!InsertMenuItemW(hMenu, indexMenu, TRUE, &mii))
         return E_FAIL;
 
-    return MAKE_HRESULT(SEVERITY_SUCCESS, 0, cItems);
+    /* Windows answers 0x40 for the ids it reserves (measured, idCmdFirst 1 and 0x100) */
+    return MAKE_HRESULT(SEVERITY_SUCCESS, 0, (cItems < 0x40 ? 0x40 : cItems));
 }
 
 HRESULT
@@ -684,8 +691,23 @@ CNewMenu::InvokeCommand(LPCMINVOKECOMMANDINFO lpici)
 {
     HRESULT hr = E_FAIL;
 
-    /* A string is not an offset; no verb names are known for this menu */
+    /* A string is not an offset: only the ANSI field names a verb (a name in lpVerbW alone is not a verb) */
     if (IsStringVerb(*lpici))
+    {
+        LPCSTR pszVerb = lpici->lpVerb;
+
+        if (!_stricmp(pszVerb, "NewFolder") || !_stricmp(pszVerb, "folder"))
+            hr = CreateNewFolder(lpici);
+        else if (!_stricmp(pszVerb, "NewLink") && m_pLinkItem)
+            hr = CreateNewItem(m_pLinkItem, lpici);
+
+        TRACE("CNewMenu::InvokeCommand %x\n", hr);
+        return hr;
+    }
+
+    /* An offset in lpVerb names an item only once the menu received WM_INITMENUPOPUP: before, Windows answers E_FAIL for every offset,
+     * whatever lpVerbW holds (measured) */
+    if (!m_bMenuShown)
         return hr;
 
     if (m_idCmdFirst + LOWORD(lpici->lpVerb) == m_idCmdFolder)
@@ -711,6 +733,73 @@ CNewMenu::GetCommandString(UINT_PTR idCmd,
                            LPSTR pszName,
                            UINT cchMax)
 {
+    /* Measured on Windows, with or without QueryContextMenu before: the offset 1 is the folder item and the offset 2 the shortcut item.
+     * Every other offset is refused: E_FAIL for the names and the help text, S_FALSE for GCS_VALIDATEA and GCS_VALIDATEW.
+     * A name or a help text that does not fit the buffer is cut and the result is S_OK; a help text with room for one character
+     * is E_OUTOFMEMORY and only the terminator is written. */
+    {
+        const BOOL bFolder = (idCmd == 1);
+        /* Before QueryContextMenu the items are not known and the offset 2 is answered as measured; after it, an offset 2 that is no
+         * shortcut item (the template is not there) is answered like any other offset */
+        const BOOL bLink = (idCmd == 2 && (!m_hSubMenu || m_pLinkItem));
+
+        switch (uType)
+        {
+            case GCS_VALIDATEA:
+            case GCS_VALIDATEW:
+                return (bFolder || bLink) ? S_OK : S_FALSE;
+
+            case GCS_VERBA:
+            case GCS_VERBW:
+            case GCS_HELPTEXTA:
+            case GCS_HELPTEXTW:
+            {
+                WCHAR wszText[128];
+                const BOOL bHelp = (uType == GCS_HELPTEXTA || uType == GCS_HELPTEXTW);
+
+                if (!pszName || !cchMax)
+                    break; /* not measured: as before */
+                if (!bFolder && !bLink)
+                    return E_FAIL;
+
+                if (!bHelp)
+                {
+                    StringCchCopyW(wszText, _countof(wszText), bFolder ? L"NewFolder" : L"NewLink");
+                }
+                else if (!LoadStringW(shell32_hInstance, bFolder ? IDS_NEWMENU_HELP_FOLDER : IDS_NEWMENU_HELP_LINK,
+                                      wszText, _countof(wszText)))
+                {
+                    StringCchCopyW(wszText, _countof(wszText), bFolder ? L"Makes a new folder in this location." :
+                                                                          L"Makes a new shortcut to an item or a location.");
+                }
+
+                if (uType == GCS_VERBW || uType == GCS_HELPTEXTW)
+                {
+                    if (bHelp && cchMax == 1)
+                    {
+                        *(LPWSTR)pszName = UNICODE_NULL;
+                        return E_OUTOFMEMORY;
+                    }
+                    lstrcpynW((LPWSTR)pszName, wszText, cchMax);
+                }
+                else
+                {
+                    char szText[256];
+
+                    if (!WideCharToMultiByte(CP_ACP, 0, wszText, -1, szText, _countof(szText), NULL, NULL))
+                        return E_FAIL;
+                    if (bHelp && cchMax == 1)
+                    {
+                        *pszName = ANSI_NULL;
+                        return E_OUTOFMEMORY;
+                    }
+                    lstrcpynA(pszName, szText, cchMax);
+                }
+                return S_OK;
+            }
+        }
+    }
+
     FIXME("%p %lu %u %p %p %u\n", this,
           idCmd, uType, pwReserved, pszName, cchMax );
 
@@ -730,6 +819,12 @@ CNewMenu::HandleMenuMsg2(UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT *plRes
 {
     switch (uMsg)
     {
+    case WM_INITMENUPOPUP:
+        /* Measured on Windows: this message, and none of WM_MEASUREITEM and WM_DRAWITEM, makes an offset in lpVerb name an item, but only
+         * when it carries the sub menu of this object: with another menu, a copy of it or NULL in wParam an offset is E_FAIL */
+        if (m_hSubMenu && (HMENU)wParam == m_hSubMenu)
+            m_bMenuShown = TRUE;
+        break;
     case WM_MEASUREITEM:
         {
             MEASUREITEMSTRUCT* lpmis = reinterpret_cast<MEASUREITEMSTRUCT*>(lParam);
