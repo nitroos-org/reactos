@@ -150,6 +150,7 @@ list(APPEND SOURCE
     RegionDataHeader.c
     RegionFillBrushColors.c
     RegionWorldTransform.c
+    RoundRectRgnCorners.c
     PathAllocFailure.c
     PathPolyBezierTo.c
     RealizePalette.c
