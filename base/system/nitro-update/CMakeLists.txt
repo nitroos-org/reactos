@@ -40,11 +40,13 @@ target_link_libraries(nitroupd_core zlib)
 add_dependencies(nitroupd_core psdk)
 
 # Windows side: HTTP(S) transport with fail-over between mirrors, the download cache, and the view of the installed system.
-# The module that links this library imports wininet, advapi32, msvcrt and kernel32.
+# The module that links this library imports wininet, ntdll, advapi32, msvcrt and kernel32. nu_fs_win32.c is the file system backend of the
+# transaction core: it is the only code that touches the system directory.
 add_library(nitroupd_win32 STATIC
     nu_net.c
     nu_cache.c
-    nu_sysview.c)
+    nu_sysview.c
+    nu_fs_win32.c)
 target_link_libraries(nitroupd_win32 nitroupd_core)
 add_dependencies(nitroupd_win32 psdk)
 
@@ -53,7 +55,8 @@ add_dependencies(nitroupd_win32 psdk)
 add_library(nitroupd_win32_test STATIC
     nu_net.c
     nu_cache.c
-    nu_sysview.c)
+    nu_sysview.c
+    nu_fs_win32.c)
 target_compile_definitions(nitroupd_win32_test PRIVATE NU_TEST_HOOKS)
 target_link_libraries(nitroupd_win32_test nitroupd_core)
 add_dependencies(nitroupd_win32_test psdk)

@@ -1,0 +1,899 @@
+/*
+ * PROJECT:     NitroOS update engine
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     The Windows file system backend of the transaction core. Every path is opened relative to a directory handle
+ *              that the engine holds, one component at a time, and no reparse point is ever followed: a directory or file
+ *              that is a reparse point (junction, symbolic link, mount point) refuses the operation. Names are never
+ *              concatenated into one path that the system could resolve again.
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+#define WIN32_NO_STATUS
+#include <stdlib.h>
+#include <string.h>
+#include <windef.h>
+#include <winbase.h>
+#include <winnls.h>
+#include <aclapi.h>
+#include <sddl.h>
+#include <ndk/ntndk.h>
+#include <ntstatus.h>
+#include <ntddstor.h>
+#include "nu_txn.h"
+#include "nu_fs_win32.h"
+
+#ifndef FILE_WRITE_TO_END_OF_FILE
+#define FILE_WRITE_TO_END_OF_FILE 0xffffffff
+#endif
+
+/* FILE_NAMES_INFORMATION, which no header of the tree's user mode set carries */
+typedef struct nu_names_info
+{
+    ULONG NextEntryOffset;
+    ULONG FileIndex;
+    ULONG FileNameLength;
+    WCHAR FileName[1];
+} nu_names_info;
+
+struct nu_w32fs
+{
+    HANDLE root;            /* the system directory, opened without following a reparse point */
+    WCHAR  drive[3];        /* "X:" when the system directory was given as a drive path, else empty: the volume the block size is asked of */
+    int    reparse_aware;   /* the volume has reparse points: a failing tag query then refuses instead of passing */
+    nu_fs  iface;
+};
+
+#define MAXC 64             /* path components */
+
+void w32_remove_quiet(void *ctx, const char *path);
+
+static volatile NTSTATUS g_last_status;         /* the status behind the most recent failure that is not "not found": for the log of a refusal */
+
+LONG nu_fs_win32_last_status(void) { return g_last_status; }
+
+static int map_status(NTSTATUS st)
+{
+    if (!NT_SUCCESS(st) && st != STATUS_OBJECT_NAME_NOT_FOUND && st != STATUS_OBJECT_PATH_NOT_FOUND && st != STATUS_NO_SUCH_FILE)
+        g_last_status = st;
+    switch (st)
+    {
+        case STATUS_SUCCESS: return NU_FS_OK;
+        case STATUS_OBJECT_NAME_NOT_FOUND:
+        case STATUS_OBJECT_PATH_NOT_FOUND:
+        case STATUS_NO_SUCH_FILE: return NU_FS_NOENT;
+        case STATUS_OBJECT_NAME_COLLISION: return NU_FS_EXISTS;
+        case STATUS_SHARING_VIOLATION:
+        case STATUS_USER_MAPPED_FILE:
+        case STATUS_CANNOT_DELETE: return NU_FS_BUSY;
+        case STATUS_DISK_FULL:
+        case STATUS_QUOTA_EXCEEDED:
+        case STATUS_DISK_QUOTA_EXCEEDED: return NU_FS_NOSPACE;
+        default: return NU_FS_ERR;
+    }
+}
+
+/* split "a/b/c" into components (in place copy); returns the count or -1 */
+static int split(const char *path, char *buf, size_t cap, char *comp[MAXC])
+{
+    int n = 0;
+    size_t len = strlen(path);
+
+    if (len + 1 > cap)
+        return -1;
+    memcpy(buf, path, len + 1);
+    for (char *p = buf; *p;)
+    {
+        if (n == MAXC)
+            return -1;
+        comp[n++] = p;
+        while (*p && *p != '/')
+            p++;
+        if (*p == '/')
+            *p++ = 0;
+    }
+    return n;
+}
+
+static int to_wide(const char *s, WCHAR *w, size_t cap)
+{
+    size_t i;
+    for (i = 0; s[i]; i++)
+    {
+        if (i + 1 >= cap || (unsigned char)s[i] >= 0x80)
+            return 0;
+        w[i] = (WCHAR)(unsigned char)s[i];
+    }
+    w[i] = 0;
+    return 1;
+}
+
+/* sd: security descriptor for a directory that this call creates (NULL: inherit); info: receives IoStatus.Information (FILE_CREATED, ...) */
+static NTSTATUS open_rel(HANDLE dir, const char *name, ACCESS_MASK access, ULONG disp, ULONG options, ULONG share, PSECURITY_DESCRIPTOR sd, ULONG *info, HANDLE *out)
+{
+    WCHAR wname[300];
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK iosb;
+    NTSTATUS st;
+    ULONG len;
+
+    if (!to_wide(name, wname, 300))
+        return STATUS_OBJECT_NAME_INVALID;
+    len = (ULONG)wcslen(wname);
+    us.Buffer = wname;
+    us.Length = (USHORT)(len * sizeof(WCHAR));
+    us.MaximumLength = us.Length + sizeof(WCHAR);
+    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, dir, sd);
+    iosb.Information = 0;
+    st = NtCreateFile(out, access | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, share, disp,
+                      options | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT, NULL, 0);
+    if (info)
+        *info = (ULONG)iosb.Information;
+    return st;
+}
+
+/* 1 when the handle is a reparse point of any kind. On a volume that has reparse points a failing query counts as one (refuse); a volume without
+ * them has none. */
+static int is_reparse(const struct nu_w32fs *fs, HANDLE h)
+{
+    FILE_ATTRIBUTE_TAG_INFORMATION ti;
+    IO_STATUS_BLOCK iosb;
+    NTSTATUS st = NtQueryInformationFile(h, &iosb, &ti, sizeof(ti), FileAttributeTagInformation);
+    if (!NT_SUCCESS(st))
+    {
+        g_last_status = st;
+        return fs->reparse_aware;
+    }
+    if (ti.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+    {
+        g_last_status = STATUS_REPARSE_POINT_ENCOUNTERED;
+        return 1;
+    }
+    return 0;
+}
+
+#define SHARE_ALL (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+#define DIR_BASE  (FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES)
+
+static HANDLE dup_root(struct nu_w32fs *fs)
+{
+    HANDLE h = NULL;
+    if (!DuplicateHandle(GetCurrentProcess(), fs->root, GetCurrentProcess(), &h, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return NULL;
+    return h;
+}
+
+/* Opens the directory 'path' ("" is the system directory itself, duplicated) without following a reparse point at any component. 'last' is the
+ * access wanted on the final directory in addition to DIR_BASE. */
+static int open_dir(struct nu_w32fs *fs, const char *path, ACCESS_MASK last, HANDLE *out)
+{
+    char buf[600], *comp[MAXC];
+    int n = path[0] ? split(path, buf, sizeof(buf), comp) : 0;
+    HANDLE cur, next;
+
+    if (n < 0)
+        return NU_FS_ERR;
+    cur = dup_root(fs);
+    if (!cur)
+        return NU_FS_ERR;
+    for (int i = 0; i < n; i++)
+    {
+        NTSTATUS st = open_rel(cur, comp[i], DIR_BASE | READ_CONTROL | (i == n - 1 ? last : 0), FILE_OPEN, FILE_DIRECTORY_FILE, SHARE_ALL, NULL, NULL, &next);
+        CloseHandle(cur);
+        if (!NT_SUCCESS(st))
+            return map_status(st);
+        if (is_reparse(fs, next))
+        {
+            CloseHandle(next);
+            return NU_FS_ERR;
+        }
+        cur = next;
+    }
+    *out = cur;
+    return NU_FS_OK;
+}
+
+/* Opens the directory that holds the last component of path. The caller closes *dir; *last points into buf at the final component. */
+static int walk(struct nu_w32fs *fs, const char *path, char *buf, size_t cap, char **last, HANDLE *dir)
+{
+    char *comp[MAXC];
+    int n = split(path, buf, cap, comp);
+    HANDLE cur, next;
+
+    if (n <= 0)
+        return NU_FS_ERR;
+    cur = dup_root(fs);
+    if (!cur)
+        return NU_FS_ERR;
+    for (int i = 0; i < n - 1; i++)
+    {
+        NTSTATUS st = open_rel(cur, comp[i], DIR_BASE, FILE_OPEN, FILE_DIRECTORY_FILE, SHARE_ALL, NULL, NULL, &next);
+        CloseHandle(cur);
+        if (!NT_SUCCESS(st))
+            return map_status(st);
+        if (is_reparse(fs, next))
+        {
+            CloseHandle(next);
+            return NU_FS_ERR;
+        }
+        cur = next;
+    }
+    *last = comp[n - 1];
+    *dir = cur;
+    return NU_FS_OK;
+}
+
+static int flush_handle(HANDLE h)
+{
+    IO_STATUS_BLOCK iosb;
+    NTSTATUS st = NtFlushBuffersFile(h, &iosb);
+    if (!NT_SUCCESS(st))
+        g_last_status = st;
+    return NT_SUCCESS(st) ? NU_FS_OK : NU_FS_ERR;
+}
+
+/* The engine's own directories are created with an explicit, protected ACL: the system and the administrators only. Everything below inherits it. */
+static const char engine_sddl[] = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+
+static int is_engine_dir(char *comp[], int i)
+{
+    return i == 1 && comp[1] && !_stricmp(comp[1], "nitro") && (!_stricmp(comp[0], "system32") || !_stricmp(comp[0], "syswow64"));
+}
+
+/* A directory and its parents. What was created is durable when this returns: the directory that holds a created one is flushed. */
+static int w_mkdirs(void *ctx, const char *path)
+{
+    struct nu_w32fs *fs = ctx;
+    char buf[600], *comp[MAXC];
+    int n = split(path, buf, sizeof(buf), comp);
+    HANDLE cur;
+    PSECURITY_DESCRIPTOR sd = NULL;
+
+    if (n <= 0)
+        return NU_FS_ERR;
+    cur = dup_root(fs);
+    if (!cur)
+        return NU_FS_ERR;
+    for (int i = 0; i < n; i++)
+    {
+        HANDLE next = NULL;
+        ULONG info = 0;
+        NTSTATUS st;
+        PSECURITY_DESCRIPTOR use = NULL;
+
+        if (is_engine_dir(comp, i))
+        {
+            if (!sd && !ConvertStringSecurityDescriptorToSecurityDescriptorA(engine_sddl, SDDL_REVISION_1, &sd, NULL))
+            {
+                CloseHandle(cur);
+                return NU_FS_ERR;
+            }
+            use = sd;
+        }
+        st = open_rel(cur, comp[i], DIR_BASE | READ_CONTROL | FILE_ADD_SUBDIRECTORY, FILE_OPEN_IF, FILE_DIRECTORY_FILE, SHARE_ALL, use, &info, &next);
+        if (!NT_SUCCESS(st))                                    /* an existing directory that this program may not add to */
+            st = open_rel(cur, comp[i], DIR_BASE | READ_CONTROL, FILE_OPEN, FILE_DIRECTORY_FILE, SHARE_ALL, NULL, &info, &next);
+        if (NT_SUCCESS(st) && info == FILE_CREATED && flush_handle(cur) != NU_FS_OK)
+        {
+            CloseHandle(next);
+            st = STATUS_UNSUCCESSFUL;
+        }
+        CloseHandle(cur);
+        if (!NT_SUCCESS(st))
+        {
+            if (sd) LocalFree(sd);
+            return map_status(st);
+        }
+        if (is_reparse(fs, next))
+        {
+            CloseHandle(next);
+            if (sd) LocalFree(sd);
+            return NU_FS_ERR;
+        }
+        cur = next;
+    }
+    CloseHandle(cur);
+    if (sd) LocalFree(sd);
+    return NU_FS_OK;
+}
+
+/* every create, rename and remove in dir is on the medium when this returns. A directory handle needs write access for NtFlushBuffersFile
+ * (FILE_ADD_FILE is the write right of a directory); this program holds that right in directories it may change anyway. */
+static int w_flush_dir(void *ctx, const char *dir)
+{
+    HANDLE h;
+    int r = open_dir(ctx, dir, FILE_ADD_FILE, &h);
+
+    if (r)
+        return r;
+    r = flush_handle(h);
+    CloseHandle(h);
+    return r;
+}
+
+/* opens a regular file (not a directory, not a reparse point). The caller's access must include FILE_READ_ATTRIBUTES: the reparse check asks the handle. */
+static int open_file(struct nu_w32fs *fs, const char *path, ACCESS_MASK access, ULONG disp, ULONG share, HANDLE *h)
+{
+    char buf[600], *last;
+    HANDLE dir;
+    NTSTATUS st;
+    int r = walk(fs, path, buf, sizeof(buf), &last, &dir);
+
+    if (r)
+        return r;
+    st = open_rel(dir, last, access, disp, FILE_NON_DIRECTORY_FILE, share, NULL, NULL, h);
+    CloseHandle(dir);
+    if (!NT_SUCCESS(st))
+        return map_status(st);
+    if (is_reparse(fs, *h))
+    {
+        CloseHandle(*h);
+        *h = NULL;
+        return NU_FS_ERR;
+    }
+    return NU_FS_OK;
+}
+
+static int file_size(HANDLE h, uint64_t *size)
+{
+    FILE_STANDARD_INFORMATION si;
+    IO_STATUS_BLOCK iosb;
+    NTSTATUS st = NtQueryInformationFile(h, &iosb, &si, sizeof(si), FileStandardInformation);
+    if (!NT_SUCCESS(st))
+        return NU_FS_ERR;
+    *size = (uint64_t)si.EndOfFile.QuadPart;
+    return NU_FS_OK;
+}
+
+static int read_all(HANDLE h, uint8_t *buf, size_t len)
+{
+    size_t got = 0;
+    while (got < len)
+    {
+        IO_STATUS_BLOCK iosb;
+        ULONG chunk = (ULONG)((len - got) > (1u << 20) ? (1u << 20) : (len - got));
+        NTSTATUS st = NtReadFile(h, NULL, NULL, NULL, &iosb, buf + got, chunk, NULL, NULL);
+        if (!NT_SUCCESS(st) || !iosb.Information)
+            return NU_FS_ERR;
+        got += iosb.Information;
+    }
+    return NU_FS_OK;
+}
+
+static int w_read(void *ctx, const char *path, uint8_t **data, size_t *len, size_t maxlen)
+{
+    HANDLE h;
+    uint64_t sz;
+    uint8_t *buf;
+    int r = open_file(ctx, path, FILE_READ_DATA | FILE_READ_ATTRIBUTES, FILE_OPEN, SHARE_ALL, &h);
+
+    if (r)
+        return r;
+    r = file_size(h, &sz);
+    if (!r && sz > maxlen)
+        r = NU_FS_ERR;
+    if (r) { CloseHandle(h); return r; }
+    buf = malloc(sz ? (size_t)sz : 1);
+    if (!buf) { CloseHandle(h); return NU_FS_ERR; }
+    r = read_all(h, buf, (size_t)sz);
+    CloseHandle(h);
+    if (r) { free(buf); return r; }
+    *data = buf;
+    *len = (size_t)sz;
+    return NU_FS_OK;
+}
+
+static int write_all(HANDLE h, const uint8_t *data, size_t len, int append)
+{
+    size_t done = 0;
+    while (done < len)
+    {
+        IO_STATUS_BLOCK iosb;
+        LARGE_INTEGER end;
+        ULONG chunk = (ULONG)((len - done) > (1u << 20) ? (1u << 20) : (len - done));
+        NTSTATUS st;
+
+        end.LowPart = FILE_WRITE_TO_END_OF_FILE;
+        end.HighPart = -1;
+        st = NtWriteFile(h, NULL, NULL, NULL, &iosb, (PVOID)(data + done), chunk, append ? &end : NULL, NULL);
+        if (!NT_SUCCESS(st))
+            return map_status(st);
+        done += iosb.Information;
+    }
+    return NU_FS_OK;
+}
+
+static int w_write_new(void *ctx, const char *path, const uint8_t *data, size_t len)
+{
+    HANDLE h;
+    int r = open_file(ctx, path, FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES, FILE_CREATE, 0, &h);   /* exclusive: no sharing while it is written */
+
+    if (r)
+        return r;
+    r = write_all(h, data, len, 0);
+    CloseHandle(h);
+    if (r)
+        w32_remove_quiet(ctx, path);
+    return r;
+}
+
+static int w_append(void *ctx, const char *path, const uint8_t *data, size_t len)
+{
+    HANDLE h;
+    int r = open_file(ctx, path, FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES, FILE_OPEN_IF, FILE_SHARE_READ, &h);
+
+    if (r)
+        return r;
+    r = write_all(h, data, len, 1);
+    CloseHandle(h);
+    return r;
+}
+
+static int w_flush(void *ctx, const char *path)
+{
+    HANDLE h;
+    int r = open_file(ctx, path, FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_READ_ATTRIBUTES, FILE_OPEN, SHARE_ALL, &h);
+
+    if (r)
+        return r;
+    r = flush_handle(h);
+    CloseHandle(h);
+    return r;
+}
+
+/* Replace and delete both refuse a read-only file. Clears the attribute of the file at path (the new file brings its own attributes).
+ * 1 when it was set and is cleared now. */
+static int clear_readonly(struct nu_w32fs *fs, const char *path)
+{
+    HANDLE h;
+    FILE_BASIC_INFORMATION bi;
+    IO_STATUS_BLOCK iosb;
+    int cleared = 0;
+
+    if (open_file(fs, path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_OPEN, SHARE_ALL, &h))
+        return 0;
+    if (NT_SUCCESS(NtQueryInformationFile(h, &iosb, &bi, sizeof(bi), FileBasicInformation)) && (bi.FileAttributes & FILE_ATTRIBUTE_READONLY))
+    {
+        FILE_BASIC_INFORMATION nb;
+        memset(&nb, 0, sizeof(nb));                     /* zero times: unchanged */
+        nb.FileAttributes = (bi.FileAttributes & ~FILE_ATTRIBUTE_READONLY) ? (bi.FileAttributes & ~FILE_ATTRIBUTE_READONLY) : FILE_ATTRIBUTE_NORMAL;
+        cleared = NT_SUCCESS(NtSetInformationFile(h, &iosb, &nb, sizeof(nb), FileBasicInformation));
+    }
+    CloseHandle(h);
+    return cleared;
+}
+
+static int w_rename(void *ctx, const char *from, const char *to)
+{
+    struct nu_w32fs *fs = ctx;
+    char fb[600], tb[600], *fl, *tl;
+    HANDLE fd, td, h;
+    NTSTATUS st;
+    int r;
+    union { FILE_RENAME_INFORMATION ri; BYTE raw[sizeof(FILE_RENAME_INFORMATION) + 300 * sizeof(WCHAR)]; } u;
+    WCHAR wl[300];
+    ULONG rlen;
+    IO_STATUS_BLOCK iosb;
+
+    r = walk(fs, from, fb, sizeof(fb), &fl, &fd);
+    if (r) return r;
+    r = walk(fs, to, tb, sizeof(tb), &tl, &td);
+    if (r) { CloseHandle(fd); return r; }
+    st = open_rel(fd, fl, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_NON_DIRECTORY_FILE, SHARE_ALL, NULL, NULL, &h);
+    CloseHandle(fd);
+    if (!NT_SUCCESS(st)) { CloseHandle(td); return map_status(st); }
+    if (is_reparse(fs, h) || !to_wide(tl, wl, 300))
+    {
+        CloseHandle(h); CloseHandle(td);
+        return NU_FS_ERR;
+    }
+    memset(&u, 0, sizeof(u));
+    u.ri.ReplaceIfExists = TRUE;
+    u.ri.RootDirectory = td;
+    u.ri.FileNameLength = (ULONG)(wcslen(wl) * sizeof(WCHAR));
+    memcpy(u.ri.FileName, wl, u.ri.FileNameLength);
+    rlen = (ULONG)(FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + u.ri.FileNameLength);
+    st = NtSetInformationFile(h, &iosb, &u.ri, rlen, FileRenameInformation);
+    if ((st == STATUS_ACCESS_DENIED || st == STATUS_CANNOT_DELETE) && clear_readonly(fs, to))
+        st = NtSetInformationFile(h, &iosb, &u.ri, rlen, FileRenameInformation);
+    if (st == STATUS_ACCESS_DENIED)
+    {
+        /* a program that runs the target answers like a refusal by the ACL. Only the first is "in use": when the target can be opened for delete,
+         * the ACL allows the replace and something holds the file; when it cannot, it is a refusal. */
+        HANDLE probe = NULL;
+        NTSTATUS ps = open_rel(td, tl, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_NON_DIRECTORY_FILE, SHARE_ALL, NULL, NULL, &probe);
+        if (NT_SUCCESS(ps))
+            CloseHandle(probe);
+        else
+            g_last_status = st;
+        CloseHandle(h);
+        CloseHandle(td);
+        return NT_SUCCESS(ps) ? NU_FS_BUSY : NU_FS_ERR;
+    }
+    CloseHandle(h);
+    CloseHandle(td);
+    if (st == STATUS_SHARING_VIOLATION || st == STATUS_USER_MAPPED_FILE)
+        return NU_FS_BUSY;
+    return map_status(st);
+}
+
+static int w_remove(void *ctx, const char *path)
+{
+    HANDLE h;
+    IO_STATUS_BLOCK iosb;
+    FILE_DISPOSITION_INFORMATION di;
+    NTSTATUS st;
+    int r = open_file(ctx, path, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, SHARE_ALL, &h);
+
+    if (r)
+        return r;
+    di.DeleteFile = TRUE;
+    st = NtSetInformationFile(h, &iosb, &di, sizeof(di), FileDispositionInformation);
+    if ((st == STATUS_ACCESS_DENIED || st == STATUS_CANNOT_DELETE) && clear_readonly(ctx, path))
+        st = NtSetInformationFile(h, &iosb, &di, sizeof(di), FileDispositionInformation);
+    CloseHandle(h);
+    if (st == STATUS_ACCESS_DENIED || st == STATUS_CANNOT_DELETE)
+        return NU_FS_BUSY;      /* the file opened for delete, so the ACL allows it: a program runs it or maps it */
+    return map_status(st);
+}
+
+void w32_remove_quiet(void *ctx, const char *path) { w_remove(ctx, path); }
+
+static int w_hash(void *ctx, const char *path, uint8_t out[32], int *exists, uint64_t *size)
+{
+    HANDLE h;
+    nu_sha256 c;
+    uint64_t sz, left;
+    static uint8_t buf[1 << 16];
+    int r = open_file(ctx, path, FILE_READ_DATA | FILE_READ_ATTRIBUTES, FILE_OPEN, SHARE_ALL, &h);
+
+    if (r == NU_FS_NOENT)
+    {
+        *exists = 0;
+        *size = 0;
+        return NU_FS_OK;
+    }
+    if (r)
+        return r;
+    r = file_size(h, &sz);
+    if (r) { CloseHandle(h); return r; }
+    nu_sha256_init(&c);
+    for (left = sz; left;)
+    {
+        IO_STATUS_BLOCK iosb;
+        ULONG chunk = left > sizeof(buf) ? (ULONG)sizeof(buf) : (ULONG)left;
+        NTSTATUS st = NtReadFile(h, NULL, NULL, NULL, &iosb, buf, chunk, NULL, NULL);
+        if (!NT_SUCCESS(st) || !iosb.Information)
+        {
+            CloseHandle(h);
+            return NU_FS_ERR;                       /* a read error while hashing is an I/O failure, never "different" */
+        }
+        nu_sha256_update(&c, buf, iosb.Information);
+        left -= iosb.Information;
+    }
+    CloseHandle(h);
+    nu_sha256_final(&c, out);
+    *exists = 1;
+    *size = sz;
+    return NU_FS_OK;
+}
+
+static int w_list(void *ctx, const char *dir, int (*cb)(void *, const char *), void *cbctx)
+{
+    HANDLE cur;
+    IO_STATUS_BLOCK iosb;
+    static BYTE info[8192];
+    BOOLEAN first = TRUE;
+    NTSTATUS st;
+    int r = open_dir(ctx, dir, 0, &cur);
+
+    if (r)
+        return r;
+    for (;;)
+    {
+        nu_names_info *fi;
+        st = NtQueryDirectoryFile(cur, NULL, NULL, NULL, &iosb, info, sizeof(info), FileNamesInformation, FALSE, NULL, first);
+        first = FALSE;
+        if (st == STATUS_NO_MORE_FILES)
+            break;
+        if (!NT_SUCCESS(st))
+        {
+            CloseHandle(cur);
+            return NU_FS_ERR;
+        }
+        fi = (nu_names_info *)info;
+        for (;;)
+        {
+            char name[300];
+            ULONG nl = fi->FileNameLength / sizeof(WCHAR), k;
+            int ok = nl < sizeof(name);
+            for (k = 0; ok && k < nl; k++)
+            {
+                if (fi->FileName[k] >= 0x80) ok = 0;
+                else name[k] = (char)fi->FileName[k];
+            }
+            if (ok)
+            {
+                name[nl] = 0;
+                if (strcmp(name, ".") && strcmp(name, ".."))
+                    cb(cbctx, name);
+            }
+            if (!fi->NextEntryOffset)
+                break;
+            fi = (nu_names_info *)((BYTE *)fi + fi->NextEntryOffset);
+        }
+    }
+    CloseHandle(cur);
+    return NU_FS_OK;
+}
+
+static int w_free_space(void *ctx, uint64_t *bytes)
+{
+    struct nu_w32fs *fs = ctx;
+    FILE_FS_SIZE_INFORMATION si;
+    IO_STATUS_BLOCK iosb;
+    NTSTATUS st = NtQueryVolumeInformationFile(fs->root, &iosb, &si, sizeof(si), FileFsSizeInformation);
+
+    if (!NT_SUCCESS(st))
+        return NU_FS_ERR;
+    *bytes = (uint64_t)si.AvailableAllocationUnits.QuadPart * si.SectorsPerAllocationUnit * si.BytesPerSector;
+    return NU_FS_OK;
+}
+
+/* The unit the medium writes at once: the larger of the logical and the physical sector size of the device that holds the volume. The volume is
+ * opened without any data access (the query needs none). When the answer cannot be had the engine refuses to apply. */
+static int w_block_size(void *ctx, uint32_t *bytes)
+{
+    struct nu_w32fs *fs = ctx;
+    WCHAR nt[16];
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK iosb;
+    HANDLE vol;
+    NTSTATUS st;
+    STORAGE_PROPERTY_QUERY q;
+    STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR ad;
+    uint32_t b;
+
+    if (!fs->drive[0])
+        return NU_FS_ERR;
+    wcscpy(nt, L"\\??\\");
+    wcscat(nt, fs->drive);
+    us.Buffer = nt;
+    us.Length = (USHORT)(wcslen(nt) * sizeof(WCHAR));
+    us.MaximumLength = us.Length + sizeof(WCHAR);
+    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    st = NtCreateFile(&vol, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, SHARE_ALL, FILE_OPEN,
+                      FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0);
+    if (!NT_SUCCESS(st))
+        return NU_FS_ERR;
+    memset(&q, 0, sizeof(q));
+    memset(&ad, 0, sizeof(ad));
+    q.PropertyId = StorageAccessAlignmentProperty;
+    q.QueryType = PropertyStandardQuery;
+    st = NtDeviceIoControlFile(vol, NULL, NULL, NULL, &iosb, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof(q), &ad, sizeof(ad));
+    CloseHandle(vol);
+    if (!NT_SUCCESS(st) || iosb.Information < sizeof(ad))
+        return NU_FS_ERR;
+    b = ad.BytesPerLogicalSector > ad.BytesPerPhysicalSector ? ad.BytesPerLogicalSector : ad.BytesPerPhysicalSector;
+    if (!b)
+        return NU_FS_ERR;
+    *bytes = b;
+    return NU_FS_OK;
+}
+
+/* ---- is a directory writable by anyone who is not an administrator? ---- */
+static int sid_trusted(PSID sid)
+{
+    static const char *const names[] =
+    {
+        "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", NULL
+    };
+    for (int i = 0; names[i]; i++)
+    {
+        PSID t = NULL;
+        int eq;
+        if (!ConvertStringSidToSidA(names[i], &t))
+            continue;
+        eq = EqualSid(sid, t);
+        LocalFree(t);
+        if (eq)
+            return 1;
+    }
+    return 0;
+}
+
+#define WRITE_BITS (FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_ATTRIBUTES)
+
+static int handle_trusted(HANDLE cur)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL dacl = NULL;
+    PSID owner = NULL;
+    int trusted = 1;
+
+    if (GetSecurityInfo(cur, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, NULL, &dacl, NULL, &sd) != ERROR_SUCCESS)
+    {
+        return NU_FS_ERR;                               /* cannot read the ACL: not trusted, the caller refuses */
+    }
+    if (!owner || !sid_trusted(owner))
+        trusted = 0;
+    if (!dacl)
+        trusted = 0;                                    /* no DACL = everyone has full access */
+    else
+    {
+        for (DWORD i = 0; i < dacl->AceCount; i++)
+        {
+            ACE_HEADER *h;
+            ACCESS_ALLOWED_ACE *a;
+            if (!GetAce(dacl, i, (LPVOID *)&h))
+            {
+                trusted = 0;
+                break;
+            }
+            if (h->AceType != ACCESS_ALLOWED_ACE_TYPE || (h->AceFlags & INHERIT_ONLY_ACE))
+                continue;                               /* deny and object aces are ignored on purpose: only allow aces make a directory writable here */
+            a = (ACCESS_ALLOWED_ACE *)h;
+            if ((a->Mask & WRITE_BITS) && !sid_trusted((PSID)&a->SidStart))
+            {
+                trusted = 0;
+                break;
+            }
+        }
+    }
+    LocalFree(sd);
+    return trusted ? NU_FS_OK : NU_FS_UNTRUSTED;
+}
+
+/* 1 when the volume of h is NTFS and keeps ACLs on disk: only then an ACL says who can write. Anything else (FAT, an unknown file system, an
+ * answer that cannot be read) is not trusted. */
+static int volume_has_acls(HANDLE h)
+{
+    union { FILE_FS_ATTRIBUTE_INFORMATION fi; BYTE raw[sizeof(FILE_FS_ATTRIBUTE_INFORMATION) + 64 * sizeof(WCHAR)]; } u;
+    IO_STATUS_BLOCK iosb;
+    NTSTATUS st = NtQueryVolumeInformationFile(h, &iosb, &u, sizeof(u), FileFsAttributeInformation);
+
+    if (!NT_SUCCESS(st))
+        return 0;
+    if (u.fi.FileSystemNameLength != 4 * sizeof(WCHAR) || _wcsnicmp(u.fi.FileSystemName, L"NTFS", 4))
+        return 0;
+    return (u.fi.FileSystemAttributes & FILE_PERSISTENT_ACLS) != 0;
+}
+
+static int w_dir_trusted(void *ctx, const char *dir)
+{
+    struct nu_w32fs *fs = ctx;
+    HANDLE cur;
+    int r = open_dir(fs, dir, 0, &cur);
+
+    if (r)
+        return r;
+    if (!volume_has_acls(cur))
+        r = NU_FS_UNTRUSTED;
+    else
+        r = handle_trusted(cur);
+    CloseHandle(cur);
+    return r;
+}
+
+static int volume_reparse_aware(HANDLE h)
+{
+    union { FILE_FS_ATTRIBUTE_INFORMATION fi; BYTE raw[sizeof(FILE_FS_ATTRIBUTE_INFORMATION) + 64 * sizeof(WCHAR)]; } u;
+    IO_STATUS_BLOCK iosb;
+    NTSTATUS st = NtQueryVolumeInformationFile(h, &iosb, &u, sizeof(u), FileFsAttributeInformation);
+
+    if (!NT_SUCCESS(st))
+        return 1;                                       /* unknown: the stricter reading */
+    return (u.fi.FileSystemAttributes & FILE_SUPPORTS_REPARSE_POINTS) != 0;
+}
+
+int nu_fs_win32_open(const WCHAR *sysdir, nu_w32fs **out, nu_fs **iface)
+{
+    struct nu_w32fs *fs = calloc(1, sizeof(*fs));
+    WCHAR nt[600];
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK iosb;
+    NTSTATUS st;
+
+    if (!fs)
+        return NU_E_NOMEM;
+    wcscpy(nt, L"\\??\\");
+    if (wcslen(sysdir) + 5 > 600)
+    {
+        free(fs);
+        return NU_E_FS;
+    }
+    wcscat(nt, sysdir);
+    if (sysdir[0] && sysdir[1] == L':')
+    {
+        fs->drive[0] = sysdir[0];
+        fs->drive[1] = L':';
+    }
+    us.Buffer = nt;
+    us.Length = (USHORT)(wcslen(nt) * sizeof(WCHAR));
+    us.MaximumLength = us.Length + sizeof(WCHAR);
+    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    st = NtCreateFile(&fs->root, DIR_BASE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | READ_CONTROL | SYNCHRONIZE,
+                      &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, SHARE_ALL, FILE_OPEN, FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT, NULL, 0);
+    if (!NT_SUCCESS(st))
+    {
+        /* a directory this program cannot write in (a verify of a read-only view): open it for reading; flush_dir and the writes then fail */
+        st = NtCreateFile(&fs->root, DIR_BASE | READ_CONTROL | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, SHARE_ALL, FILE_OPEN,
+                          FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT, NULL, 0);
+    }
+    if (!NT_SUCCESS(st))
+    {
+        free(fs);
+        return NU_E_FS;
+    }
+    fs->reparse_aware = volume_reparse_aware(fs->root);
+    if (is_reparse(fs, fs->root))
+    {
+        CloseHandle(fs->root);
+        free(fs);
+        return NU_E_FS;
+    }
+    fs->iface.ctx = fs;
+    fs->iface.read = w_read;
+    fs->iface.write_new = w_write_new;
+    fs->iface.append = w_append;
+    fs->iface.flush = w_flush;
+    fs->iface.flush_dir = w_flush_dir;
+    fs->iface.rename = w_rename;
+    fs->iface.remove = w_remove;
+    fs->iface.hash = w_hash;
+    fs->iface.mkdirs = w_mkdirs;
+    fs->iface.list = w_list;
+    fs->iface.free_space = w_free_space;
+    fs->iface.dir_trusted = w_dir_trusted;
+    fs->iface.block_size = w_block_size;
+    *out = fs;
+    *iface = &fs->iface;
+    return NU_OK;
+}
+
+void nu_fs_win32_close(nu_w32fs *fs)
+{
+    if (!fs)
+        return;
+    CloseHandle(fs->root);
+    free(fs);
+}
+
+/* an absolute directory (the download cache): not a reparse point, owned and writable only by administrators and the system, on a volume that keeps
+ * ACLs. NU_OK, NU_E_MISSING when it does not exist, NU_E_DIR_REFUSED when others can write it or it is a reparse point, NU_E_FS otherwise. */
+int nu_fs_win32_path_trusted(const WCHAR *abs_dir)
+{
+    WCHAR nt[600];
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK iosb;
+    HANDLE h;
+    NTSTATUS st;
+    int r;
+
+    if (wcslen(abs_dir) + 5 > 600)
+        return NU_E_FS;
+    wcscpy(nt, L"\\??\\");
+    wcscat(nt, abs_dir);
+    us.Buffer = nt;
+    us.Length = (USHORT)(wcslen(nt) * sizeof(WCHAR));
+    us.MaximumLength = us.Length + sizeof(WCHAR);
+    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    st = NtCreateFile(&h, DIR_BASE | READ_CONTROL | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
+                      SHARE_ALL, FILE_OPEN, FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT, NULL, 0);
+    if (!NT_SUCCESS(st))
+        return map_status(st) == NU_FS_NOENT ? NU_E_MISSING : NU_E_FS;
+    {
+        struct nu_w32fs tmp;
+        tmp.reparse_aware = volume_reparse_aware(h);
+        if (is_reparse(&tmp, h))
+        {
+            CloseHandle(h);
+            return NU_E_DIR_REFUSED;
+        }
+    }
+    r = volume_has_acls(h) ? handle_trusted(h) : NU_FS_UNTRUSTED;
+    CloseHandle(h);
+    return r == NU_FS_OK ? NU_OK : r == NU_FS_UNTRUSTED ? NU_E_DIR_REFUSED : NU_E_FS;
+}
