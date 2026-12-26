@@ -251,6 +251,18 @@ NTSTATUS ProcessPortMessage(VOID)
         {
             DPRINT("Received request\n");
         }
+        else if (Message->Header.u2.s2.Type == LPC_CONNECTION_REQUEST)
+        {
+            /* A receive on the communication port takes these too: there is one client at a time, and the
+             * sender of a second request waits until it is answered */
+            HANDLE RefusedPortHandle;
+
+            DPRINT1("Refusing a second connection, from process %p\n", Message->Header.ClientId.UniqueProcess);
+            Status = NtAcceptConnectPort(&RefusedPortHandle, ConnectPortHandle,
+                                         &Message->Header, FALSE, NULL, NULL);
+            if (!NT_SUCCESS(Status))
+                DPRINT1("NtAcceptConnectPort(FALSE) failed (Status %lx)\n", Status);
+        }
         else if (Message->Header.u2.s2.Type == LPC_DATAGRAM)
         {
             DPRINT("Received datagram (0x%x, 0x%x)\n",
