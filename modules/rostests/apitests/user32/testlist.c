@@ -61,6 +61,7 @@ extern void func_CallbackStateCallWndProcDestroy(void);
 extern void func_CallbackResult(void);
 extern void func_CallbackNesting(void);
 extern void func_CaretHideCount(void);
+extern void func_CaretOwnDc(void);
 extern void func_CaretShowAtOnce(void);
 extern void func_CaretWinEventContext(void);
 extern void func_CharFuncs(void);
@@ -461,6 +462,7 @@ const struct test winetest_testlist[] =
     { "CallbackResult", func_CallbackResult },
     { "CallbackNesting", func_CallbackNesting },
     { "CaretHideCount", func_CaretHideCount },
+    { "CaretOwnDc", func_CaretOwnDc },
     { "CaretShowAtOnce", func_CaretShowAtOnce },
     { "CaretWinEventContext", func_CaretWinEventContext },
     { "CharFuncs", func_CharFuncs },

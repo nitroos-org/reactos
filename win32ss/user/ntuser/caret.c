@@ -19,6 +19,7 @@ co_IntDrawCaret(PWND pWnd, PTHRDCARETINFO CaretInfo)
     HBITMAP hbmOld;
     RECT rcClient;
     BOOL bDone = FALSE;
+    INT SaveLevel;
 
     if (pWnd == NULL)
     {
@@ -33,9 +34,14 @@ co_IntDrawCaret(PWND pWnd, PTHRDCARETINFO CaretInfo)
         return;
     }
 
-    if (pWnd->hrgnUpdate)
+    /* The DC can be the window's own (CS_OWNDC, CS_CLASSDC), which keeps its state after the release.
+       The clip region below is for the caret only: left there, it would clip all later painting, and
+       elsewhere than the client area when the DC has its own viewport origin. */
+    SaveLevel = NtGdiSaveDC(hdc);
+    if (!SaveLevel)
     {
-       NtGdiSaveDC(hdc);
+        UserReleaseDC(pWnd, hdc, FALSE);
+        return;
     }
 
     IntGetClientRect(pWnd, &rcClient);
@@ -84,10 +90,7 @@ co_IntDrawCaret(PWND pWnd, PTHRDCARETINFO CaretInfo)
     }
 
 cleanup:
-    if (pWnd->hrgnUpdate)
-    {
-       NtGdiRestoreDC(hdc, -1);
-    }
+    NtGdiRestoreDC(hdc, SaveLevel);
 
     UserReleaseDC(pWnd, hdc, FALSE);
 }

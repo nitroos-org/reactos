@@ -27,6 +27,7 @@ list(APPEND SOURCE
     CallbackResult.c
     CallbackNesting.c
     CaretHideCount.c
+    CaretOwnDc.c
     CaretShowAtOnce.c
     CaretWinEventContext.c
     LifetimeHeldBlocks.c
