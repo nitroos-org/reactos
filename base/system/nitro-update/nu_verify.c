@@ -19,7 +19,7 @@ static const char *const code_names[NU_E_COUNT] =
     "OK", "MISSING", "TOO_BIG", "BAD_JSON", "ROOT_VERSION", "ROOT_KEYID", "ROOT_KEYSIZE", "ROOT_CHAIN_SIG", "ROOT_SELF_SIG",
     "ROOT_ROLLBACK", "ROOT_EXPIRED", "BAD_SIG", "CHANNEL_MISMATCH", "CHANNEL_EXPIRED", "CLOCK_FUTURE", "CLOCK_BACK",
     "STALE_CHANNEL", "HASH_MISMATCH", "SEQ_MISMATCH", "REVOKED", "BELOW_MIN", "RELEASE_OLDER", "BASE_TOO_OLD", "BLOB_SIZE",
-    "BLOB_HASH", "FILE_SIZE", "FILE_HASH", "BAD_DEST", "BOOT_CRITICAL", "INSECURE_URL", "ROOT_CHAIN_LONG", "BOOT_LIST", "DIR_REFUSED", "NOMEM"
+    "BLOB_HASH", "FILE_SIZE", "FILE_HASH", "BAD_DEST", "BOOT_CRITICAL", "INSECURE_URL", "ROOT_CHAIN_LONG", "BOOT_LIST", "DIR_REFUSED", "CONFIG_CLASS", "NOMEM"
 };
 
 const char *nu_code_name(int code)
@@ -548,6 +548,7 @@ static int release_parse(const uint8_t *buf, size_t len, nu_release **out)
         if (size < 0 || bsize < 0 || strlen(sh) != 64 || strlen(bh) != 64 || !nu_unhex(sh, o->sha256, 32) || !nu_unhex(bh, o->blob_sha256, 32))
             goto bad;
         if (!strcmp(cl, "boot-critical")) o->boot_critical = 1;
+        else if (!strcmp(cl, "config")) o->is_config = 1;
         else if (strcmp(cl, "user")) goto bad;
         if (strlen(at) > 4)
             goto bad;
@@ -564,6 +565,11 @@ static int release_parse(const uint8_t *buf, size_t len, nu_release **out)
         rc = nu_dest_check(dest);
         if (rc)
             goto bad;
+        if (o->is_config && (nu_dest_is_executable_ext(dest) || nu_dest_is_boot_critical_builtin(dest)))
+        {
+            rc = NU_E_CONFIG_CLASS;
+            goto bad;
+        }
         rc = NU_E_BAD_JSON;
         o->dest = dest;
         o->size = (uint64_t)size;

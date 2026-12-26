@@ -51,6 +51,32 @@ int nu_dest_is_boot_critical_builtin(const char *dest)
     return 0;
 }
 
+/* Extensions of files that are run, loaded or interpreted (or that start something): never class config. Compared case-insensitively on the last
+ * component's last extension; a component without an extension is not executable. */
+int nu_dest_is_executable_ext(const char *dest)
+{
+    static const char *const ext[] =
+    {
+        "exe", "dll", "sys", "drv", "ocx", "cpl", "scr", "com", "ax", "acm", "efi", "mui", "mun", "tsp", "vxd", "bat", "cmd", "ps1",
+        "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msc", "lnk", "pif", "hta", "inf", "reg", "nitroboot", NULL
+    };
+    const char *base = strrchr(dest, '/'), *dot;
+
+    base = base ? base + 1 : dest;
+    dot = strrchr(base, '.');
+    if (!dot)
+        return 0;
+    dot++;
+    for (int i = 0; ext[i]; i++)
+    {
+        const char *a = dot, *b = ext[i];
+        while (*a && *b && lower(*a) == lower(*b)) { a++; b++; }
+        if (!*a && !*b)
+            return 1;
+    }
+    return 0;
+}
+
 /* The directories a release may change or add files in: every directory that a full release writes below the system root (generated from
  * the publisher's output for the 2026-12 build), minus the engine's own directory (also refused by nu_dest_check) and the registry hives
  * (system32/config, not a row). dir is lower case and relative to the system directory; "" is the system directory itself. max_below is
@@ -99,14 +125,18 @@ int nu_dest_dir_allowed(const char *dest)
 
 int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, const char **offender)
 {
-    size_t n = 0;
+    size_t n = 0, nk = 0;
 
     memset(plan, 0, sizeof(*plan));
     if (offender)
         *offender = NULL;
     plan->change = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(*plan->change));
-    if (!plan->change)
+    plan->kept = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(*plan->kept));
+    if (!plan->change || !plan->kept)
+    {
+        nu_plan_free(plan);
         return NU_E_NOMEM;
+    }
     for (size_t i = 0; i < rel->nfiles; i++)
     {
         const nu_file *f = &rel->files[i];
@@ -122,12 +152,20 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
             return hr == 2 ? NU_E_BAD_DEST : NU_E_MISSING;
         }
         same = exists && !memcmp(h, f->sha256, 32);
+        int hb = host->is_boot_critical ? host->is_boot_critical(host->ctx, f->dest) : 0;
+
+        if (f->is_config && hb == 1)                        /* config applies to non-executable files only */
+        {
+            if (offender)
+                *offender = f->dest;
+            nu_plan_free(plan);
+            return NU_E_CONFIG_CLASS;
+        }
         if (same)
         {
             plan->nsame++;
             continue;
         }
-        int hb = host->is_boot_critical ? host->is_boot_critical(host->ctx, f->dest) : 0;
 
         if (hb == 2)
         {
@@ -150,14 +188,28 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
             nu_plan_free(plan);
             return NU_E_DIR_REFUSED;
         }
+        if (f->is_config && exists)
+        {
+            uint8_t rec[32];
+
+            /* installed, differs from the release: replace only when it is still exactly what the previous release put there;
+             * an edited file, or a file with no record, stays. */
+            if (!host->recorded_hash || !host->recorded_hash(host->ctx, f->dest, rec) || memcmp(rec, h, 32))
+            {
+                plan->kept[nk++] = f;
+                continue;
+            }
+        }
         plan->change[n++] = f;
     }
     plan->nchange = n;
+    plan->nkept = nk;
     return NU_OK;
 }
 
 void nu_plan_free(nu_plan *plan)
 {
     free(plan->change);
+    free(plan->kept);
     memset(plan, 0, sizeof(*plan));
 }

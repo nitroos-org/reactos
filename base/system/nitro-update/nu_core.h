@@ -48,6 +48,7 @@ enum nu_code
     NU_E_ROOT_CHAIN_LONG,
     NU_E_BOOT_LIST,
     NU_E_DIR_REFUSED,
+    NU_E_CONFIG_CLASS,
     NU_E_NOMEM,
     NU_E_COUNT
 };
@@ -119,6 +120,7 @@ typedef struct nu_file
     uint8_t     blob_sha256[32];
     uint64_t    blob_size;
     int         boot_critical;  /* signed class field */
+    int         is_config;      /* signed class "config": a file users edit (never executable, never boot-critical) */
     char        attrs[5];
 } nu_file;
 
@@ -203,6 +205,9 @@ typedef struct nu_host
      * decided by the engine from the installed system, never from the signed class. 2 when that cannot be decided (the list of
      * boot drivers could not be read completely): the plan is refused with NU_E_BOOT_LIST. May be NULL. */
     int (*is_boot_critical)(void *ctx, const char *dest);
+    /* SHA-256 the installed (previous) release recorded for dest. 1 = known (written to out), 0 = no record for this file or no installed
+     * release record at all. Used only for config files; may be NULL (then every record is unknown). */
+    int (*recorded_hash)(void *ctx, const char *dest, uint8_t out[32]);
     void *ctx;
 } nu_host;
 
@@ -211,6 +216,8 @@ typedef struct nu_plan
     size_t           nchange;
     const nu_file  **change;        /* files that differ from the installed ones, or are new, in release order */
     size_t           nsame;
+    size_t           nkept;
+    const nu_file  **kept;          /* config files edited locally: left alone, reported as "kept, locally changed" */
 } nu_plan;
 
 /* The directories a release may change or add files in (one table, see SPEC.md: widening it is a spec change). dest is the path relative
@@ -218,6 +225,9 @@ typedef struct nu_plan
 int nu_dest_dir_allowed(const char *dest);
 typedef struct nu_dir_rule { const char *dir; unsigned max_below; } nu_dir_rule;   /* files at most max_below components below dir */
 extern const nu_dir_rule nu_dir_allow[];                                           /* terminated by dir == NULL */
+
+/* 1 if dest has an extension of a file that is run, loaded or interpreted: such a file can never be class config. */
+int nu_dest_is_executable_ext(const char *dest);
 
 /* Which changed files this engine version must never replace: by the signed class, by the built-in list, or by the host. */
 int nu_dest_is_boot_critical_builtin(const char *dest);
