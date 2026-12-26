@@ -140,6 +140,7 @@ list(APPEND SOURCE
     DbgEscapePrivilege.c
     PatBlt.c
     PatternBrushRealizeFailure.c
+    PaletteBrushNoEntries.c
     PathArcRobustness.c
     PolyPatBlt.c
     PolygonRegionBound.c
