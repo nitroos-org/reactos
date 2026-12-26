@@ -746,6 +746,10 @@ OnNcCreate(HWND hWnd, LPCREATESTRUCTW Create)
     Console = GuiData->Console;
 
     GuiData->hWindow = hWnd;
+
+    /* The ids of the leader are in the window before the creator of the console is told that it exists */
+    GuiSetWindowLeader(hWnd, &GuiData->InitialLeader);
+
     GuiData->hSysMenu = GetSystemMenu(hWnd, FALSE);
     GuiData->IsWindowActive = FALSE;
 
@@ -1666,6 +1670,14 @@ Quit:
 }
 
 
+/* Two 32-bit slots, side by side: each one is written with its own width */
+VOID
+GuiSetWindowLeader(HWND hWnd, const CLIENT_ID *Leader)
+{
+    SetWindowLongW(hWnd, GWLP_CONSOLE_LEADER_PID, (LONG)(ULONG_PTR)Leader->UniqueProcess);
+    SetWindowLongW(hWnd, GWLP_CONSOLE_LEADER_TID, (LONG)(ULONG_PTR)Leader->UniqueThread);
+}
+
 /*
  * Run the work recorded by the writers and the frontend callbacks, and blink
  * the caret on a blink tick. The work is copied under the console lock and
@@ -1807,9 +1819,7 @@ GuiProcessWork(PGUI_CONSOLE_DATA GuiData, BOOLEAN BlinkTick)
 
     if (SetLeader)
     {
-        /* Two 32-bit slots, side by side: each one is written with its own width */
-        SetWindowLongW(GuiData->hWindow, GWLP_CONSOLE_LEADER_PID, (LONG)(ULONG_PTR)Leader.UniqueProcess);
-        SetWindowLongW(GuiData->hWindow, GWLP_CONSOLE_LEADER_TID, (LONG)(ULONG_PTR)Leader.UniqueThread);
+        GuiSetWindowLeader(GuiData->hWindow, &Leader);
         {
             CONSOLE_WINDOW_CREATOR WindowCreator;
 
