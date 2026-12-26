@@ -1556,41 +1556,41 @@ SLActivateProduct(_In_ HSLC hSLC,
     return SL_E_NOT_SUPPORTED;
 }
 
+/* There is no migration data here to take over */
 HRESULT
 WINAPI
-SLDepositMigrationBlob(_In_ HSLC hSLC,
-                       _In_ UINT cbBlob,
-                       _In_reads_bytes_opt_(cbBlob) const BYTE *pbBlob,
-                       _In_opt_ PVOID pvReserved1,
-                       _In_opt_ PVOID pvReserved2)
+SLDepositMigrationBlob(_In_ HANDLE hFile)
 {
-    if (!IsValidHandle(hSLC))
-        return E_HANDLE;
+    if (hFile == NULL || hFile == INVALID_HANDLE_VALUE)
+        return E_INVALIDARG;
     return SL_E_NOT_SUPPORTED;
 }
 
+/* No policies are consumed into a cache here, so the cache on disk, which there is none of, is what has been
+ * consumed. SLLoadApplicationPolicies goes on to report that no policies can be loaded */
 HRESULT
 WINAPI
-SLPersistApplicationPolicies(_In_ HSLC hSLC,
-                             _In_ const SLID *pAppId,
-                             _In_opt_ const SLID *pProductSkuId)
+SLPersistApplicationPolicies(_In_ const SLID *pApplicationId,
+                             _In_opt_ const SLID *pProductSkuId,
+                             _In_ DWORD dwFlags)
 {
-    if (!IsValidHandle(hSLC))
-        return E_HANDLE;
-    if (!pAppId)
+    if (!pApplicationId)
         return E_INVALIDARG;
     return S_OK;
 }
 
+/* The data is for an activation, which this client cannot do: nothing is stored or applied */
 HRESULT
 WINAPI
 SLPersistRTSPayloadOverride(_In_ HSLC hSLC,
-                            _In_ const SLID *pProductSkuId,
-                            _In_opt_ PCWSTR pwszPayloadName)
+                            _In_ const SLID *pApplicationId,
+                            _In_opt_ const SLID *pProductSkuId,
+                            _In_reads_bytes_(cbData) BYTE *pbData,
+                            _In_ DWORD cbData)
 {
     if (!IsValidHandle(hSLC))
         return E_HANDLE;
-    if (!pProductSkuId)
+    if (!pApplicationId)
         return E_INVALIDARG;
     return S_OK;
 }
