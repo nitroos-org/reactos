@@ -167,6 +167,7 @@ typedef struct _CONSRV_CONSOLE
 
     BOOLEAN InsertMode;
     BOOLEAN QuickEdit;
+    BOOLEAN AutoPosition;                   /* ENABLE_AUTO_POSITION: kept and reported with the other control modes (no other effect) */
     BOOLEAN CtrlKeyShortcutsDisabled;       /* HKCU\Console CtrlKeyShortcutsDisabled: no Ctrl+C/V/A, Shift+arrow selection of the console window */
     BOOLEAN LineSelection;                  /* HKCU\Console LineSelection: selections follow the line wraps (Alt = block) */
     BOOLEAN FilterOnPaste;                  /* HKCU\Console FilterOnPaste: pasted text has tabs removed and smart quotes, dashes, nbsp replaced */
