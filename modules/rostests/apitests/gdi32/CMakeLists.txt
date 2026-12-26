@@ -54,6 +54,7 @@ list(APPEND SOURCE
     EngCreateSemaphore.c
     EngReleaseSemaphore.c
     EmfFontRecord.c
+    EmfObjectRecords.c
     EmfPenRecord.c
     EnumFontFamilies.c
     EnumFontFamiliesArial.c
