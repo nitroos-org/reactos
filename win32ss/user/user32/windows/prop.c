@@ -29,35 +29,108 @@
 
 #include <user32.h>
 
+WINE_DEFAULT_DEBUG_CHANNEL(user32);
+
 #define ATOM_BUFFER_SIZE 256
 
 /* INTERNAL FUNCTIONS ********************************************************/
 
+/*
+ * The property list of a window is in memory that win32k changes under its own lock, which is not held here:
+ * properties are added and removed, and the window destroyed, while the list is read. The walk follows a link
+ * only if the entry it reaches links back, and answers only when it got to the list head, also after it found
+ * the property: the memory of an entry freed meanwhile holds the links of the heap's free list, which link back
+ * too but do not lead to a window's head. The memory may also have become another property between the read
+ * of the atom and that of the value, so both are read again after the value. Reads are made in the order
+ * written here, hence volatile.
+ */
+static BOOL
+IntWalkProps(PWND pWnd, ATOM Atom, WORD SystemFlag, PHANDLE Data)
+{
+  PVOID Head, Current, Next;
+  const volatile KLIST_ENTRY *HeadUser, *CurrentUser, *PreviousUser;
+  const volatile PROPERTY *Property;
+  HANDLE Value = NULL;
+  UINT i;
+  BOOL Ret = FALSE;
+
+  *Data = NULL;
+
+  _SEH2_TRY
+  {
+      /* The links are win32k's addresses, the head's too */
+      Head = (PVOID)((ULONG_PTR)pWnd->head.pSelf + FIELD_OFFSET(WND, PropListHead));
+      Current = Head;
+      HeadUser = &pWnd->PropListHead;
+      CurrentUser = HeadUser;
+
+      /* A window has one property per atom and kind: the bound only stops a walk that goes round */
+      for (i = 0; i < 2 * 0x10000; i++)
+      {
+          Next = (PVOID)CurrentUser->Flink;
+          if (Next == Head)
+          {
+              Ret = ((PVOID)HeadUser->Blink == Current);
+              if (Ret) *Data = Value;
+              break;
+          }
+          if (!Next) break;
+
+          Property = CONTAINING_RECORD(SharedPtrToUser(Next), PROPERTY, PropListEntry);
+          PreviousUser = CurrentUser;
+          CurrentUser = &Property->PropListEntry;
+          if ((PVOID)CurrentUser->Blink != Current) break;
+          Current = Next;
+
+          if (Property->Atom == Atom &&
+              (Property->fs & PROPERTY_FLAG_SYSTEM) == SystemFlag)
+          {
+              Value = Property->Data;
+              /* Unlinked or made another property meanwhile: what was read may not be this one's */
+              if ((PVOID)PreviousUser->Flink != Current ||
+                  Property->Atom != Atom ||
+                  (Property->fs & PROPERTY_FLAG_SYSTEM) != SystemFlag ||
+                  Property->Data != Value)
+              {
+                  break;
+              }
+          }
+      }
+  }
+  _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+  {
+      Ret = FALSE;
+  }
+  _SEH2_END;
+
+  return Ret;
+}
+
+static
 HANDLE
-FASTCALL
 IntGetProp(HWND hWnd, ATOM Atom, BOOLEAN SystemProp)
 {
-  PLIST_ENTRY ListEntry, temp;
-  PPROPERTY Property;
-  PWND pWnd;
-  int i;
   WORD SystemFlag = SystemProp ? PROPERTY_FLAG_SYSTEM : 0;
+  HANDLE Data;
+  PWND pWnd;
+  UINT Try;
 
-  pWnd = ValidateHwnd(hWnd);
-  if (!pWnd) return NULL;
-
-  ListEntry = SharedPtrToUser(pWnd->PropListHead.Flink);
-  for (i = 0; i < pWnd->PropListItems; i++ )
+  /* A walk that met a change is made again. The bound is for a list that stays broken */
+  for (Try = 0; Try < 10000; Try++)
   {
-      Property = CONTAINING_RECORD(ListEntry, PROPERTY, PropListEntry);
-      if (Property->Atom == Atom &&
-          (Property->fs & PROPERTY_FLAG_SYSTEM) == SystemFlag)
+      pWnd = ValidateHwnd(hWnd);
+      if (!pWnd) return NULL;
+
+      if (IntWalkProps(pWnd, Atom, SystemFlag, &Data))
       {
-         return(Property);
+          /* Destroyed meanwhile, the window's memory may be another window's: its handle is retired first */
+          return ValidateHwnd(hWnd) == pWnd ? Data : NULL;
       }
-      temp = ListEntry->Flink;
-      ListEntry = SharedPtrToUser(temp);
+
+      if (Try >= 16) SwitchToThread();
   }
+
+  ERR("The property list of window %p does not hold together\n", hWnd);
   return NULL;
 }
 
@@ -65,9 +138,7 @@ HANDLE
 FASTCALL
 UserGetProp(HWND hWnd, ATOM Atom, BOOLEAN SystemProp)
 {
-  PPROPERTY Prop;
-  Prop = IntGetProp(hWnd, Atom, SystemProp);
-  return Prop ? Prop->Data : NULL;
+  return IntGetProp(hWnd, Atom, SystemProp);
 }
 
 /* FUNCTIONS *****************************************************************/
@@ -375,8 +446,6 @@ HANDLE WINAPI
 GetPropW(HWND hWnd, LPCWSTR lpString)
 {
   ATOM Atom;
-  HANDLE Data = NULL;
-  PPROPERTY Prop;
   if (!IS_INTRESOURCE(lpString))
   {
      Atom = GlobalFindAtomW(lpString);
@@ -385,9 +454,7 @@ GetPropW(HWND hWnd, LPCWSTR lpString)
   {
      Atom = LOWORD((DWORD_PTR)lpString);
   }
-  Prop = IntGetProp(hWnd, Atom, FALSE);
-  if (Prop != NULL) Data = Prop->Data;
-  return Data;
+  return IntGetProp(hWnd, Atom, FALSE);
 }
 
 
