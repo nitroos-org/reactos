@@ -10,7 +10,7 @@
  *  - a caller with a High token (also with every privilege removed) or a Medium token gets the list: 177
  *    modules, the first is the kernel, a call without a buffer gets STATUS_INFO_LENGTH_MISMATCH with the
  *    length of the list;
- *  - a caller with a Low token gets STATUS_ACCESS_DENIED with a returned length of 0, for a call without a
+ *  - a caller with a Low token gets STATUS_ACCESS_DENIED and the returned length is left as the caller set it, for a call without a
  *    buffer, for a buffer of 16 bytes and for a buffer of 1 MiB: the refusal does not wait for the buffer
  *    tests, and the buffer is not written;
  *  - a thread that impersonates a Low token inside a High process is refused the same way: the effective
@@ -62,9 +62,9 @@ RefusedCheck(
         RtlFillMemory(Buffer, 0x100000, SENTINEL);
         Length = 0xDEADBEEF;
         Status = NtQuerySystemInformation(Class, Sizes[i] ? Buffer : NULL, Sizes[i], &Length);
-        if (Status != STATUS_ACCESS_DENIED || Length != 0 || (Sizes[i] && Buffer[0] != SENTINEL))
+        if (Status != STATUS_ACCESS_DENIED || Length != 0xDEADBEEF || (Sizes[i] && Buffer[0] != SENTINEL))
         {
-            printf("%s class %lu: size %lu: status 0x%lx length %lu first byte 0x%x, expected 0xC0000022, 0, untouched\n",
+            printf("%s class %lu: size %lu: status 0x%lx length %lu first byte 0x%x, expected 0xC0000022, 0xdeadbeef, untouched\n",
                    Who, (ULONG)Class, Sizes[i], (ULONG)Status, Length, Sizes[i] ? Buffer[0] : 0);
             Failures++;
         }

@@ -4299,8 +4299,7 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
             Status = NativeModuleList(a[0], Cleanup, &NativeSize, &Needed);
             if (!NT_SUCCESS(Status))
             {
-                /* A caller below Medium integrity gets no list and the length zero */
-                if (Status == STATUS_ACCESS_DENIED && a[3]) U(3) = 0;
+                /* A caller below Medium integrity gets no list; the length it gave is left as it is */
                 return Status;
             }
             Nm = (PRTL_PROCESS_MODULES)Cleanup->Buffer;
@@ -4345,8 +4344,7 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
             Status = NativeModuleList(a[0], Cleanup, &NativeSize, &Needed);
             if (!NT_SUCCESS(Status))
             {
-                /* A caller below Medium integrity gets no list and the length zero */
-                if (Status == STATUS_ACCESS_DENIED && a[3]) U(3) = 0;
+                /* A caller below Medium integrity gets no list; the length it gave is left as it is */
                 return Status;
             }
             /* The entries the kernel wrote: whole ones, each naming the distance to the next */

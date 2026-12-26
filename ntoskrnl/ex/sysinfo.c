@@ -1459,7 +1459,8 @@ QSI_DEF(SystemCallTimeInformation)
 /* Class 11 - Module Information */
 /*
  * The module list (class 11) and the handle lists (classes 16 and 64) give the address of kernel objects, so a
- * caller below Medium integrity is refused with STATUS_ACCESS_DENIED and a returned length of 0. Measured on
+ * caller below Medium integrity is refused with STATUS_ACCESS_DENIED. For the module lists (classes 11 and 77)
+ * the length the caller gave is left as it is (NtQuerySystemInformation). Measured on
  * Windows 10 22H2 x64, for a Low process and for a High process whose thread impersonates a Low token: the
  * effective token decides, so the level is that of the calling thread (the impersonation token, bounded by
  * the primary token, see SeGetCurrentEffectiveIntegrityLevel), and a High token with every privilege removed
@@ -4000,6 +4001,7 @@ NtQuerySystemInformation(
 {
     NTSTATUS Status = STATUS_NOT_IMPLEMENTED;
     ULONG CapturedResultLength = 0;
+    ULONG CallerReturnLength = 0;
     ULONG Alignment = TYPE_ALIGNMENT(ULONG);
     KPROCESSOR_MODE PreviousMode;
 
@@ -4032,7 +4034,11 @@ NtQuerySystemInformation(
         }
 
         if (ReturnLength)
+        {
+            /* What the caller had in it, for the refusal of the module lists */
+            CallerReturnLength = *ReturnLength;
             *ReturnLength = 0;
+        }
 
 #if (NTDDI_VERSION < NTDDI_VISTA)
         /*
@@ -4052,9 +4058,21 @@ NtQuerySystemInformation(
                                                           SystemInformationLength,
                                                           &CapturedResultLength);
 
-            /* Save the result length to the caller */
+            /* Save the result length to the caller. The module lists refuse a caller below Medium integrity
+               without touching the length the caller gave */
             if (ReturnLength)
-                *ReturnLength = CapturedResultLength;
+            {
+                if (Status == STATUS_ACCESS_DENIED &&
+                    (SystemInformationClass == SystemModuleInformation ||
+                     SystemInformationClass == SystemModuleInformationEx))
+                {
+                    *ReturnLength = CallerReturnLength;
+                }
+                else
+                {
+                    *ReturnLength = CapturedResultLength;
+                }
+            }
         }
     }
     _SEH2_EXCEPT(ExSystemExceptionFilter())
