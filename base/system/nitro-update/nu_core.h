@@ -45,6 +45,8 @@ enum nu_code
     NU_E_BAD_DEST,
     NU_E_BOOT_CRITICAL,
     NU_E_INSECURE_URL,
+    NU_E_ROOT_CHAIN_LONG,
+    NU_E_BOOT_LIST,
     NU_E_NOMEM,
     NU_E_COUNT
 };
@@ -53,6 +55,7 @@ const char *nu_code_name(int code);
 
 /* Size limits (bytes). Root and channel files are small; the release file lists every installed file. */
 #define NU_MAX_META_SMALL   (1u << 20)      /* root.json, channel.json, signature files */
+#define NU_MAX_DEST         400                     /* longest destination path (the system view builds paths of this length) */
 #define NU_MAX_META_RELEASE (16u << 20)     /* release.json */
 
 /* ---- JSON (strict: no duplicate keys, no BOM, no comments, integers only, depth and node limits) ---- */
@@ -185,8 +188,9 @@ int nu_url_check(const char *url, int allow_http);
 /* ---- root accessors ---- */
 size_t nu_root_mirrors(const nu_root *r, const char *const **list);
 const char *nu_root_min_engine(const nu_root *r);
-/* Does this root (a pinned root file) permit plain http mirrors? Only test roots do; 0 if the file does not parse. */
-int nu_root_allows_http(const uint8_t *root, size_t len);
+/* Does this root (the pinned root file) permit plain http mirrors? Only if it carries allow_insecure_transport AND every key id in it
+ * is one of the given test key ids (an installed engine passes none, so it never allows http). 0 if the file does not parse. */
+int nu_root_allows_http(const uint8_t *root, size_t len, const char *const *test_ids, size_t ntest);
 
 /* ---- delta planning ---- */
 typedef struct nu_host
@@ -195,7 +199,8 @@ typedef struct nu_host
      * 2 when the path leaves the system directory (a reparse point on the way, or a directory in place of the file). */
     int (*file_hash)(void *ctx, const char *dest, uint8_t out[32], int *exists);
     /* 1 if the file at dest is loaded before the update engine can run (boot-start driver image, boot loader files):
-     * decided by the engine from the installed system, never from the signed class. May be NULL. */
+     * decided by the engine from the installed system, never from the signed class. 2 when that cannot be decided (the list of
+     * boot drivers could not be read completely): the plan is refused with NU_E_BOOT_LIST. May be NULL. */
     int (*is_boot_critical)(void *ctx, const char *dest);
     void *ctx;
 } nu_host;

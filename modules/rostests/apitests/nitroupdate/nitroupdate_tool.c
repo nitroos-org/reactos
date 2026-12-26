@@ -39,6 +39,54 @@ static uint8_t *slurp(const char *path, size_t *len)
     return b;
 }
 
+/* the test key ids (public material) listed in nitro-update-test-key-ids.txt next to the exe or in its testdata directory; a root that carries
+ * allow_insecure_transport is honoured only if every key in it is on this list */
+#define MAX_TEST_IDS 64
+static char g_ids[MAX_TEST_IDS][17];
+static const char *g_idp[MAX_TEST_IDS];
+
+static size_t load_test_ids(void)
+{
+    static const char *const sub[] = { "", "testdata\\", NULL };
+    char dir[MAX_PATH], path[MAX_PATH + 64];
+    size_t n = 0, len;
+    char *slash;
+
+    if (!GetModuleFileNameA(NULL, dir, MAX_PATH))
+        return 0;
+    slash = strrchr(dir, '\\');
+    if (!slash)
+        return 0;
+    slash[1] = 0;
+    for (int k = 0; sub[k]; k++)
+    {
+        uint8_t *b;
+        size_t i = 0;
+
+        sprintf(path, "%s%snitro-update-test-key-ids.txt", dir, sub[k]);
+        b = slurp(path, &len);
+        if (!b)
+            continue;
+        while (i < len && n < MAX_TEST_IDS)
+        {
+            size_t e = i;
+            while (e < len && b[e] != '\n' && b[e] != '\r')
+                e++;
+            if (e - i == 16 && b[i] != '#')
+            {
+                memcpy(g_ids[n], b + i, 16);
+                g_ids[n][16] = 0;
+                g_idp[n] = g_ids[n];
+                n++;
+            }
+            i = e + 1;
+        }
+        free(b);
+        return n;
+    }
+    return 0;
+}
+
 static int64_t now_epoch(void)
 {
     FILETIME ft;
@@ -69,6 +117,11 @@ int main(int argc, char **argv)
         const char *const *list;
         nu_sysview *v = nu_sysview_open(NULL);
         size_t n = nu_sysview_boot_list(v, &list);
+        if (n == (size_t)-1)
+        {
+            printf("RESULT FAIL:BOOT_LIST\n");
+            return 1;
+        }
         for (size_t i = 0; i < n; i++)
             printf("%s\n", list[i]);
         printf("%u boot-start images\n", (unsigned)n);
@@ -100,7 +153,14 @@ int main(int argc, char **argv)
     MultiByteToWideChar(CP_ACP, 0, argv[6], -1, cache, MAX_PATH);
 
     /* plain http only if the pinned root says so (test roots); the mirror list comes from the command line (test tool) */
-    net = nu_net_new((const char *const *)&argv[7], (size_t)(argc - 7), nu_root_allows_http(root, rl), 8000);
+    {
+        size_t nids = load_test_ids();
+        int http = nu_root_allows_http(root, rl, g_idp, nids);
+
+        if (http)
+            printf("NOTICE: this root allows plain http transport (test root)\n");
+        net = nu_net_new((const char *const *)&argv[7], (size_t)(argc - 7), http, 8000);
+    }
     if (!net)
     {
         printf("RESULT FAIL:NOMEM\n");

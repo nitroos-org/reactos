@@ -19,7 +19,7 @@ static const char *const code_names[NU_E_COUNT] =
     "OK", "MISSING", "TOO_BIG", "BAD_JSON", "ROOT_VERSION", "ROOT_KEYID", "ROOT_KEYSIZE", "ROOT_CHAIN_SIG", "ROOT_SELF_SIG",
     "ROOT_ROLLBACK", "ROOT_EXPIRED", "BAD_SIG", "CHANNEL_MISMATCH", "CHANNEL_EXPIRED", "CLOCK_FUTURE", "CLOCK_BACK",
     "STALE_CHANNEL", "HASH_MISMATCH", "SEQ_MISMATCH", "REVOKED", "BELOW_MIN", "RELEASE_OLDER", "BASE_TOO_OLD", "BLOB_SIZE",
-    "BLOB_HASH", "FILE_SIZE", "FILE_HASH", "BAD_DEST", "BOOT_CRITICAL", "INSECURE_URL", "NOMEM"
+    "BLOB_HASH", "FILE_SIZE", "FILE_HASH", "BAD_DEST", "BOOT_CRITICAL", "INSECURE_URL", "ROOT_CHAIN_LONG", "BOOT_LIST", "NOMEM"
 };
 
 const char *nu_code_name(int code)
@@ -345,6 +345,22 @@ bad:
 
 static int ci_cmp(const char *a, const char *b);
 
+/* case-insensitive compare of the first n bytes of a (not NUL terminated) with the literal b; 0 = equal and b has exactly n characters */
+static int ci_eq_n(const char *a, size_t n, const char *b)
+{
+    if (strlen(b) != n)
+        return 1;
+    for (size_t i = 0; i < n; i++)
+    {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y)
+            return 1;
+    }
+    return 0;
+}
+
 /* ---- paths and urls ---- */
 static int reserved_name(const char *c, size_t n)
 {
@@ -354,6 +370,8 @@ static int reserved_name(const char *c, size_t n)
 
     while (base < n && c[base] != '.')
         base++;
+    while (base > 0 && c[base - 1] == ' ')
+        base--;                                             /* "con .txt" opens the device: the base is compared without trailing spaces */
     if (base > 6 || base == 0)
         return 0;
     for (size_t i = 0; i < base; i++)
@@ -369,9 +387,10 @@ static int reserved_name(const char *c, size_t n)
 
 int nu_dest_check(const char *dest)
 {
-    size_t total = strlen(dest), i = 0;
+    size_t total = strlen(dest), i = 0, ncomp = 0;
+    int first_sys = 0;
 
-    if (total == 0 || total > 400)
+    if (total == 0 || total > NU_MAX_DEST)
         return NU_E_BAD_DEST;
     while (i <= total)
     {
@@ -400,8 +419,13 @@ int nu_dest_check(const char *dest)
         }
         if (reserved_name(c, n))
             return NU_E_BAD_DEST;
-        if (n >= 10 && !ci_cmp(c + n - 10, ".nitro-new"))
+        if (n >= 10 && !ci_eq_n(c + n - 10, 10, ".nitro-new"))
             return NU_E_BAD_DEST;                           /* the engine's own staging suffix */
+        if (ncomp == 0)
+            first_sys = !ci_eq_n(c, n, "system32") || !ci_eq_n(c, n, "syswow64");
+        else if (ncomp == 1 && first_sys && !ci_eq_n(c, n, "nitro"))
+            return NU_E_BAD_DEST;                           /* the engine's own directory: root, state, journal, store, cache */
+        ncomp++;
         if (i == total)
             break;
         i++;
@@ -601,7 +625,7 @@ int nu_verify_metadata(const nu_source *src, const uint8_t *pinned, size_t pinne
     rc = root_keys(cur);
     if (rc)
         goto done;
-    while (steps++ < NU_MAX_ROOT_STEPS)
+    for (;;)
     {
         uint8_t **nb;
         size_t *nl;
@@ -624,6 +648,11 @@ int nu_verify_metadata(const nu_source *src, const uint8_t *pinned, size_t pinne
         }
         if (rc)
             goto done;
+        if (steps++ >= NU_MAX_ROOT_STEPS)
+        {
+            rc = NU_E_ROOT_CHAIN_LONG;                      /* more roots than the chain limit: an error, never a silent stop */
+            goto done;
+        }
         rc = root_parse(b, bl, &nr);
         if (rc)
             goto done;
@@ -690,14 +719,14 @@ int nu_verify_metadata(const nu_source *src, const uint8_t *pinned, size_t pinne
     rc = src->fetch(src->ctx, path, NU_MAX_META_SMALL, &cb, &cbl);
     if (rc)
         goto done;
+    if (!need_sigs(src, path, cb, cbl, cur, &cur->release))
+    {
+        rc = NU_E_BAD_SIG;                                  /* signature first: unsigned bytes are never parsed */
+        goto done;
+    }
     rc = nu_json_parse(cb, cbl, &cd);
     if (rc)
         goto done;
-    if (!need_sigs(src, path, cb, cbl, cur, &cur->release))
-    {
-        rc = NU_E_BAD_SIG;
-        goto done;
-    }
     c = nu_json_root(cd);
     if (c->type != NU_J_OBJ || !nu_jstr(nu_jget(c, "type")) || strcmp(nu_jstr(nu_jget(c, "type")), "channel") ||
         !nu_jstr(nu_jget(c, "channel")) || strcmp(nu_jstr(nu_jget(c, "channel")), channel))
@@ -757,7 +786,12 @@ int nu_verify_metadata(const nu_source *src, const uint8_t *pinned, size_t pinne
             goto done;
         }
     }
-    rc = src->fetch(src->ctx, url, NU_MAX_META_RELEASE, &rb, &rbl);
+    if (lsize < 1 || lsize > (int64_t)NU_MAX_META_RELEASE)
+    {
+        rc = NU_E_TOO_BIG;
+        goto done;
+    }
+    rc = src->fetch(src->ctx, url, (size_t)lsize, &rb, &rbl);        /* bounded by the signed size */
     if (rc)
         goto done;
     nu_sha256_buf(rb, rbl, digest);
@@ -839,14 +873,26 @@ const char *nu_root_min_engine(const nu_root *r)
     return r->min_engine ? r->min_engine : "0";
 }
 
-int nu_root_allows_http(const uint8_t *buf, size_t len)
+int nu_root_allows_http(const uint8_t *buf, size_t len, const char *const *test_ids, size_t ntest)
 {
     nu_root *r = NULL;
-    int allow;
+    int allow = 0;
 
-    if (root_parse(buf, len, &r))
+    if (!ntest || !test_ids || root_parse(buf, len, &r))
         return 0;
-    allow = r->allow_http;
+    if (r->allow_http && r->nkeys && root_keys(r) == NU_OK)
+    {
+        allow = 1;
+        for (size_t i = 0; i < r->nkeys && allow; i++)
+        {
+            size_t k;
+            for (k = 0; k < ntest; k++)
+                if (!strcmp(test_ids[k], r->keys[i].id))
+                    break;
+            if (k == ntest)
+                allow = 0;                                  /* a key that is not test material: the field is ignored */
+        }
+    }
     root_free(r);
     return allow;
 }

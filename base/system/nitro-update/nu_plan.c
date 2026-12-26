@@ -81,7 +81,16 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
             plan->nsame++;
             continue;
         }
-        if (f->boot_critical || nu_dest_is_boot_critical_builtin(f->dest) || (host->is_boot_critical && host->is_boot_critical(host->ctx, f->dest)))
+        int hb = host->is_boot_critical ? host->is_boot_critical(host->ctx, f->dest) : 0;
+
+        if (hb == 2)
+        {
+            if (offender)
+                *offender = f->dest;
+            nu_plan_free(plan);
+            return NU_E_BOOT_LIST;                          /* fail closed: no list, no change */
+        }
+        if (f->boot_critical || nu_dest_is_boot_critical_builtin(f->dest) || hb)
         {
             if (offender)
                 *offender = f->dest;

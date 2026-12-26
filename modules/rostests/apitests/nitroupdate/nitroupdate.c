@@ -152,11 +152,15 @@ static void test_dest_and_url(void)
     {
         "system32/user32.dll", "SysWOW64/a b.dll", "Fonts/x-1.ttf", "a", "winsxs/x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.0.0_none_deadbeef/comctl32.dll",
         "inf/a(1).inf", "system32/drivers/x.sys", "Featmgr/Catalog/a+b,c=d@e~x.ini", "system32/console.txt", "system32/nulled.dll",
+        "system32/nitrox/a.dll", "system32/nitro2.dll", "a/nitro/x.dll", "syswow64x/nitro/a", "x.nitro-newer/y", "system32/x/nitro/root.json",
     };
     static const char *const bad[] =
     {
         "", "/a", "a/", "a//b", "./a", "a/./b", "../a", "a/../b", "a/..", "C:/a", "a:b", "a\\b", "a/b:s", "a*", "a?", "a<b", "a|b", "a\"b", "a/CON", "a/con.txt",
         "NUL.x", "a/aux", "a/PRN.dll", "COM1", "lpt9.x", "a/b.", "a/b ", "a/ b", "a.nitro-new", "a/B.NITRO-NEW", "a/PROGRA~1", "a/x~2.dll", "a/\xc3\xa9", "a/\t", "a$b", "a%41", "a/%2e%2e",
+        "a/con .txt", "nul  .x", "a/PRN .", "a/aux  ", "x.nitro-new/y", "a/B.Nitro-New/c.dll",
+        "system32/nitro", "system32/nitro/root.json", "System32/NITRO/Root.json", "SYSTEM32/Nitro/state.json", "syswow64/nitro/x", "system32/nitro/updates/a/b",
+        "system32/NITRO~1/root.json",
     };
     static const char *const https_ok[] = { "https://mirror.example/updates/v1/", "https://10.0.0.1:8443/u", "http://10.0.2.2:18900/updates/v1/" };
     static const char *const never[] =
@@ -179,6 +183,16 @@ static void test_dest_and_url(void)
         memcpy(longd + i, "/aaaaa", 6);
     longd[450 - (450 - 5) % 6] = 0;
     ok(nu_dest_check(longd) == NU_E_BAD_DEST, "a path over 400 characters accepted\n");
+
+    memset(longd, 'a', 400);
+    longd[400] = 0;
+    for (i = 0; i < 400; i += 50)
+        longd[i] = '/';
+    longd[0] = 'a';
+    ok(nu_dest_check(longd) == NU_OK, "a 400 character path refused\n");
+    longd[400] = 'a';
+    longd[401] = 0;
+    ok(nu_dest_check(longd) == NU_E_BAD_DEST, "a 401 character path accepted\n");
 
     ok(nu_url_check(https_ok[0], 0) == NU_OK && nu_url_check(https_ok[1], 0) == NU_OK, "https refused\n");
     ok(nu_url_check(https_ok[2], 0) == NU_E_INSECURE_URL, "plain http accepted without the root's permission\n");
@@ -217,6 +231,13 @@ static int fake_boot_driver(void *ctx, const char *dest)
     return !strcmp(dest, "system32/drivers/earlyboot.sys");
 }
 
+static int fake_boot_unknown(void *ctx, const char *dest)
+{
+    (void)ctx;
+    (void)dest;
+    return 2;
+}
+
 static void test_plan(void)
 {
     nu_file files[3];
@@ -251,6 +272,9 @@ static void test_plan(void)
     nu_plan_free(&plan);
     memset(files[1].sha256, 0x11, 32);
 
+    host.is_boot_critical = fake_boot_unknown;       /* the boot driver list could not be read: refuse, never guess */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_LIST, "an unreadable boot driver list must refuse the release\n");
+    host.is_boot_critical = NULL;
     files[2].boot_critical = 1;                      /* the signed class */
     ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "signed class boot-critical on a changed file\n");
     files[2].boot_critical = 0;
@@ -400,6 +424,59 @@ static void test_vectors(void)
     nu_vecset_free(&set);
 }
 
+/* allow_insecure_transport: honoured only if EVERY key id in the root is a listed test key */
+static void test_http_policy(void)
+{
+    nu_vecset set;
+    size_t len = 0, ilen = 0, nids = 0, p = 0;
+    uint8_t *pack = read_file("nitro-update-test-vectors.nuv", &len), *ids = read_file("nitro-update-test-key-ids.txt", &ilen);
+    char idbuf[64][17];
+    const char *idp[64];
+    const nu_vfile *pr;
+    uint8_t *with;
+    static const char field[] = "\"allow_insecure_transport\": true,";
+
+    ok(pack && ids, "cannot read the test data\n");
+    if (!pack || !ids || !nu_vec_unpack(pack, len, &set))
+        return;
+    while (p < ilen)
+    {
+        size_t e = p;
+        while (e < ilen && ids[e] != '\n')
+            e++;
+        if (ids[p] != '#' && e - p == 16 && nids < 64)
+        {
+            memcpy(idbuf[nids], ids + p, 16);
+            idbuf[nids][16] = 0;
+            idp[nids] = idbuf[nids];
+            nids++;
+        }
+        p = e + 1;
+    }
+    pr = nu_vec_find(&set.v[0], "pinned-root.json");
+    ok(pr && pr->data[0] == '{' && nids >= 1, "no pinned root in the first vector\n");
+    if (pr && nids)
+    {
+        const char *other[1] = { "0123456789abcdef" };
+        size_t n = pr->len + sizeof(field);
+
+        ok(!nu_root_allows_http(pr->data, pr->len, idp, nids), "http allowed by a root without the field\n");
+        with = malloc(n);
+        with[0] = '{';
+        memcpy(with + 1, field, sizeof(field) - 1);
+        memcpy(with + sizeof(field), pr->data + 1, pr->len - 1);
+        ok(nu_root_allows_http(with, pr->len + sizeof(field) - 1, idp, nids), "a test root with the field must allow plain http\n");
+        ok(!nu_root_allows_http(with, pr->len + sizeof(field) - 1, idp, 0), "no test key list: http must be refused (installed engine)\n");
+        ok(!nu_root_allows_http(with, pr->len + sizeof(field) - 1, NULL, 0), "NULL test key list: http must be refused\n");
+        ok(!nu_root_allows_http(with, pr->len + sizeof(field) - 1, other, 1), "a root with keys outside the test list must not allow http\n");
+        ok(!nu_root_allows_http(with, 20, idp, nids), "a truncated root must not allow http\n");
+        free(with);
+    }
+    nu_vecset_free(&set);
+    free(pack);
+    free(ids);
+}
+
 START_TEST(nitroupdate)
 {
     test_sha256();
@@ -411,4 +488,5 @@ START_TEST(nitroupdate)
     test_plan();
     test_state();
     test_vectors();
+    test_http_policy();
 }
