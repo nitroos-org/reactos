@@ -1022,10 +1022,47 @@ UploadPrinterDriverPackageA(PCSTR pszServer, PCSTR pszInfPath, PCSTR pszEnvironm
  * Driver packages: there is no driver store and there are no core drivers. Each function reports a failure and changes
  * nothing, so that a program which imports it loads and learns that the work was not done.
  */
+static BOOL
+IsDriverInstalled(PCWSTR pszDriverName)
+{
+    DRIVER_INFO_1W *pDrivers;
+    DWORD cbNeeded = 0, cDrivers = 0, i;
+    BOOL bFound = FALSE;
+
+    EnumPrinterDriversW(NULL, NULL, 1, NULL, 0, &cbNeeded, &cDrivers);
+    if (!cbNeeded)
+        return FALSE;
+
+    pDrivers = HeapAlloc(hProcessHeap, 0, cbNeeded);
+    if (!pDrivers)
+        return FALSE;
+
+    if (EnumPrinterDriversW(NULL, NULL, 1, (PBYTE)pDrivers, cbNeeded, &cbNeeded, &cDrivers))
+    {
+        for (i = 0; i < cDrivers && !bFound; i++)
+            bFound = _wcsicmp(pDrivers[i].pName, pszDriverName) == 0;
+    }
+
+    HeapFree(hProcessHeap, 0, pDrivers);
+    return bFound;
+}
+
 HRESULT WINAPI
 InstallPrinterDriverFromPackageW(PCWSTR pszServer, PCWSTR pszInfPath, PCWSTR pszDriverName, PCWSTR pszEnvironment, DWORD dwFlags)
 {
-    FIXME("(%S, %S, %S, %S, 0x%lx): not implemented\n", pszServer, pszInfPath, pszDriverName, pszEnvironment, dwFlags);
+    FIXME("(%S, %S, %S, %S, 0x%lx): no driver packages\n", pszServer, pszInfPath, pszDriverName, pszEnvironment, dwFlags);
+
+    /* The answers Windows gives for a driver that is not installed, on this machine, for the current environment
+     * and without flags: one for a missing INF, one without an INF. There is no driver store to install from */
+    if (pszServer || pszEnvironment || dwFlags || !pszDriverName || IsDriverInstalled(pszDriverName))
+        return E_NOTIMPL;
+
+    if (!pszInfPath)
+        return HRESULT_FROM_WIN32(ERROR_UNKNOWN_PRINTER_DRIVER);
+
+    if (GetFileAttributesW(pszInfPath) == INVALID_FILE_ATTRIBUTES)
+        return E_INVALIDARG;
+
     return E_NOTIMPL;
 }
 
