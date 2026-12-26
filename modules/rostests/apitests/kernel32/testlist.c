@@ -119,6 +119,7 @@ extern void func_ConsoleAliases(void);
 extern void func_ConsoleAliasEmpty(void);
 extern void func_ConsoleCaptureLastPiece(void);
 extern void func_ConsoleAliasLongStrings(void);
+extern void func_ConsoleAliasesMultiByte(void);
 extern void func_ConsoleBigWrite(void);
 extern void func_ConsoleBigCellWrite(void);
 extern void func_ConsoleFillWide(void);
@@ -532,6 +533,7 @@ const struct test winetest_testlist[] =
     { "ConsoleAliasEmpty",           func_ConsoleAliasEmpty },
     { "ConsoleCaptureLastPiece",     func_ConsoleCaptureLastPiece },
     { "ConsoleAliasLongStrings",     func_ConsoleAliasLongStrings },
+    { "ConsoleAliasesMultiByte",     func_ConsoleAliasesMultiByte },
     { "ConsoleBigWrite",             func_ConsoleBigWrite },
     { "ConsoleBigCellWrite",         func_ConsoleBigCellWrite },
     { "ConsoleFillWide",             func_ConsoleFillWide },

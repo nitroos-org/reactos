@@ -16,19 +16,36 @@
 
 /* TYPES **********************************************************************/
 
+/*
+ * A Unicode string with its length in bytes. An ANSI string of up to
+ * 65535 characters is longer than what a UNICODE_STRING can describe.
+ */
+typedef struct _ALIAS_STRING
+{
+    PWCHAR Buffer;
+    ULONG  Length;
+} ALIAS_STRING, *PALIAS_STRING;
+
 typedef struct _ALIAS_ENTRY
 {
     struct _ALIAS_ENTRY* Next;
-    UNICODE_STRING Source;
-    UNICODE_STRING Target;
+    ALIAS_STRING Source;
+    ALIAS_STRING Target;
 } ALIAS_ENTRY, *PALIAS_ENTRY;
 
 typedef struct _ALIAS_HEADER
 {
     struct _ALIAS_HEADER* Next;
-    UNICODE_STRING ExeName;
-    PALIAS_ENTRY   Data;
+    ALIAS_STRING ExeName;
+    PALIAS_ENTRY Data;
 } ALIAS_HEADER, *PALIAS_HEADER;
+
+/*
+ * What the list calls return when the buffer is too small. No NTSTATUS
+ * is mapped to ERROR_BUFFER_OVERFLOW, but RtlNtStatusToDosError() gives back
+ * a Win32 error in this form.
+ */
+#define STATUS_ALIAS_LIST_TOO_SMALL  ((NTSTATUS)HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW))
 
 
 
@@ -113,51 +130,147 @@ ConvertInputUnicodeToAnsi(PCONSRV_CONSOLE Console,
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+/*
+ * The number of bytes that the Unicode string of SourceLength bytes
+ * takes in the console input code page.
+ */
+static ULONG
+IntAnsiLength(PCONSRV_CONSOLE Console,
+              PWCHAR   Source,
+              ULONG    SourceLength)
+{
+    if (Source == NULL || SourceLength < sizeof(WCHAR))
+        return 0;
+
+    return WideCharToMultiByte(Console->InputCodePage, 0,
+                               Source, SourceLength / sizeof(WCHAR),
+                               NULL, 0, NULL, NULL);
+}
+
+/*
+ * Converts the Unicode string of SourceLength bytes into at most TargetSize
+ * bytes in the console input code page, and returns the number of bytes written.
+ */
+static ULONG
+IntUnicodeToAnsi(PCONSRV_CONSOLE Console,
+                 PWCHAR   Source,
+                 ULONG    SourceLength,
+                 PCHAR    Target,
+                 ULONG    TargetSize)
+{
+    if (Source == NULL || SourceLength < sizeof(WCHAR) || Target == NULL || TargetSize == 0)
+        return 0;
+
+    return WideCharToMultiByte(Console->InputCodePage, 0,
+                               Source, SourceLength / sizeof(WCHAR),
+                               Target, TargetSize,
+                               NULL, NULL);
+}
+
+/*
+ * Describes the string of a request in Unicode: the string itself when it is
+ * Unicode already, else a converted copy. IntFreeAliasString() releases it.
+ */
+static BOOLEAN
+IntGetAliasString(PCONSRV_CONSOLE Console,
+                  PVOID    Source,
+                  USHORT   SourceLength,
+                  BOOLEAN  Unicode,
+                  PALIAS_STRING String)
+{
+    ULONG Count;
+
+    String->Buffer = NULL;
+    String->Length = 0;
+
+    if (Unicode)
+    {
+        String->Buffer = Source;
+        /* Length is in bytes */
+        String->Length = SourceLength;
+        return TRUE;
+    }
+
+    if (Source == NULL || SourceLength == 0)
+        return TRUE;
+
+    /* Use the console input CP for the conversion */
+    Count = MultiByteToWideChar(Console->InputCodePage, 0,
+                                Source, SourceLength,
+                                NULL, 0);
+    if (Count == 0)
+        return TRUE;
+
+    String->Buffer = ConsoleAllocHeap(0, Count * sizeof(WCHAR));
+    if (String->Buffer == NULL)
+        return FALSE;
+
+    Count = MultiByteToWideChar(Console->InputCodePage, 0,
+                                Source, SourceLength,
+                                String->Buffer, Count);
+    String->Length = Count * sizeof(WCHAR);
+    return TRUE;
+}
+
+static VOID
+IntFreeAliasString(PALIAS_STRING String,
+                   BOOLEAN  Unicode)
+{
+    if (!Unicode && String->Buffer != NULL)
+        ConsoleFreeHeap(String->Buffer);
+}
+
+/* Compares without the case of the letters, as RtlCompareUnicodeString() does */
+static INT
+IntCompareAliasStrings(PALIAS_STRING String1,
+                       PALIAS_STRING String2)
+{
+    ULONG Length1 = String1->Length / sizeof(WCHAR);
+    ULONG Length2 = String2->Length / sizeof(WCHAR);
+    ULONG i;
+    INT Diff;
+
+    for (i = 0; i < min(Length1, Length2); i++)
+    {
+        Diff = (INT)RtlUpcaseUnicodeChar(String1->Buffer[i]) -
+               (INT)RtlUpcaseUnicodeChar(String2->Buffer[i]);
+        if (Diff) return Diff;
+    }
+
+    return (INT)Length1 - (INT)Length2;
+}
+
 static PALIAS_HEADER
 IntFindAliasHeader(PCONSRV_CONSOLE Console,
                    PVOID    ExeName,
                    USHORT   ExeLength,
                    BOOLEAN  UnicodeExe)
 {
-    UNICODE_STRING ExeNameU;
+    ALIAS_STRING ExeNameU;
 
     PALIAS_HEADER RootHeader = Console->Aliases;
     INT Diff;
 
     if (ExeName == NULL) return NULL;
 
-    if (UnicodeExe)
-    {
-        ExeNameU.Buffer = ExeName;
-        /* Length is in bytes */
-        ExeNameU.MaximumLength = ExeLength;
-    }
-    else
-    {
-        if (!ConvertInputAnsiToUnicode(Console,
-                                       ExeName, ExeLength,
-                                       &ExeNameU.Buffer, &ExeNameU.MaximumLength))
-        {
-            return NULL;
-        }
-    }
-    ExeNameU.Length = ExeNameU.MaximumLength;
+    if (!IntGetAliasString(Console, ExeName, ExeLength, UnicodeExe, &ExeNameU))
+        return NULL;
 
     while (RootHeader)
     {
-        Diff = RtlCompareUnicodeString(&RootHeader->ExeName, &ExeNameU, TRUE);
-        if (!Diff)
+        Diff = IntCompareAliasStrings(&RootHeader->ExeName, &ExeNameU);
+        if (Diff == 0) break;
+        if (Diff > 0)
         {
-            if (!UnicodeExe) ConsoleFreeHeap(ExeNameU.Buffer);
-            return RootHeader;
+            RootHeader = NULL;
+            break;
         }
-        if (Diff > 0) break;
 
         RootHeader = RootHeader->Next;
     }
 
-    if (!UnicodeExe) ConsoleFreeHeap(ExeNameU.Buffer);
-    return NULL;
+    IntFreeAliasString(&ExeNameU, UnicodeExe);
+    return RootHeader;
 }
 
 static PALIAS_HEADER
@@ -166,45 +279,27 @@ IntCreateAliasHeader(PCONSRV_CONSOLE Console,
                      USHORT   ExeLength,
                      BOOLEAN  UnicodeExe)
 {
-    UNICODE_STRING ExeNameU;
+    ALIAS_STRING ExeNameU;
 
     PALIAS_HEADER Entry;
 
     if (ExeName == NULL) return NULL;
 
-    if (UnicodeExe)
-    {
-        ExeNameU.Buffer = ExeName;
-        /* Length is in bytes */
-        ExeNameU.MaximumLength = ExeLength;
-    }
-    else
-    {
-        if (!ConvertInputAnsiToUnicode(Console,
-                                       ExeName, ExeLength,
-                                       &ExeNameU.Buffer, &ExeNameU.MaximumLength))
-        {
-            return NULL;
-        }
-    }
-    ExeNameU.Length = ExeNameU.MaximumLength;
+    if (!IntGetAliasString(Console, ExeName, ExeLength, UnicodeExe, &ExeNameU))
+        return NULL;
 
     Entry = ConsoleAllocHeap(0, sizeof(ALIAS_HEADER) + ExeNameU.Length);
-    if (!Entry)
+    if (Entry)
     {
-        if (!UnicodeExe) ConsoleFreeHeap(ExeNameU.Buffer);
-        return Entry;
+        Entry->ExeName.Buffer = (PWCHAR)(Entry + 1);
+        Entry->ExeName.Length = ExeNameU.Length;
+        RtlCopyMemory(Entry->ExeName.Buffer, ExeNameU.Buffer, ExeNameU.Length);
+
+        Entry->Data = NULL;
+        Entry->Next = NULL;
     }
 
-    Entry->ExeName.Buffer = (PWSTR)(Entry + 1);
-    Entry->ExeName.Length = 0;
-    Entry->ExeName.MaximumLength = ExeNameU.Length;
-    RtlCopyUnicodeString(&Entry->ExeName, &ExeNameU);
-
-    Entry->Data = NULL;
-    Entry->Next = NULL;
-
-    if (!UnicodeExe) ConsoleFreeHeap(ExeNameU.Buffer);
+    IntFreeAliasString(&ExeNameU, UnicodeExe);
     return Entry;
 }
 
@@ -218,7 +313,7 @@ IntInsertAliasHeader(PALIAS_HEADER* RootHeader,
 
     while ((CurrentHeader = *LastLink) != NULL)
     {
-        Diff = RtlCompareUnicodeString(&NewHeader->ExeName, &CurrentHeader->ExeName, TRUE);
+        Diff = IntCompareAliasStrings(&NewHeader->ExeName, &CurrentHeader->ExeName);
         if (Diff < 0) break;
 
         LastLink = &CurrentHeader->Next;
@@ -235,46 +330,24 @@ IntGetAliasEntry(PCONSRV_CONSOLE Console,
                  USHORT   SourceLength,
                  BOOLEAN  Unicode)
 {
-    UNICODE_STRING SourceU;
+    ALIAS_STRING SourceU;
 
     PALIAS_ENTRY Entry;
-    INT Diff;
 
     if (Header == NULL || Source == NULL) return NULL;
 
-    if (Unicode)
-    {
-        SourceU.Buffer = Source;
-        /* Length is in bytes */
-        SourceU.MaximumLength = SourceLength;
-    }
-    else
-    {
-        if (!ConvertInputAnsiToUnicode(Console,
-                                       Source, SourceLength,
-                                       &SourceU.Buffer, &SourceU.MaximumLength))
-        {
-            return NULL;
-        }
-    }
-    SourceU.Length = SourceU.MaximumLength;
+    if (!IntGetAliasString(Console, Source, SourceLength, Unicode, &SourceU))
+        return NULL;
 
-    Entry = Header->Data;
-    while (Entry)
+    /* The aliases are in the order in which they were added */
+    for (Entry = Header->Data; Entry; Entry = Entry->Next)
     {
-        Diff = RtlCompareUnicodeString(&Entry->Source, &SourceU, TRUE);
-        if (!Diff)
-        {
-            if (!Unicode) ConsoleFreeHeap(SourceU.Buffer);
-            return Entry;
-        }
-        if (Diff > 0) break;
-
-        Entry = Entry->Next;
+        if (IntCompareAliasStrings(&Entry->Source, &SourceU) == 0)
+            break;
     }
 
-    if (!Unicode) ConsoleFreeHeap(SourceU.Buffer);
-    return NULL;
+    IntFreeAliasString(&SourceU, Unicode);
+    return Entry;
 }
 
 static PALIAS_ENTRY
@@ -285,89 +358,69 @@ IntCreateAliasEntry(PCONSRV_CONSOLE Console,
                     USHORT   TargetLength,
                     BOOLEAN  Unicode)
 {
-    UNICODE_STRING SourceU;
-    UNICODE_STRING TargetU;
+    ALIAS_STRING SourceU;
+    ALIAS_STRING TargetU;
 
     PALIAS_ENTRY Entry;
 
-    if (Unicode)
-    {
-        SourceU.Buffer = Source;
-        TargetU.Buffer = Target;
-        /* Length is in bytes */
-        SourceU.MaximumLength = SourceLength;
-        TargetU.MaximumLength = TargetLength;
-    }
-    else
-    {
-        if (!ConvertInputAnsiToUnicode(Console,
-                                       Source, SourceLength,
-                                       &SourceU.Buffer, &SourceU.MaximumLength))
-        {
-            return NULL;
-        }
+    if (!IntGetAliasString(Console, Source, SourceLength, Unicode, &SourceU))
+        return NULL;
 
-        if (!ConvertInputAnsiToUnicode(Console,
-                                       Target, TargetLength,
-                                       &TargetU.Buffer, &TargetU.MaximumLength))
-        {
-            ConsoleFreeHeap(SourceU.Buffer);
-            return NULL;
-        }
+    if (!IntGetAliasString(Console, Target, TargetLength, Unicode, &TargetU))
+    {
+        IntFreeAliasString(&SourceU, Unicode);
+        return NULL;
     }
-    SourceU.Length = SourceU.MaximumLength;
-    TargetU.Length = TargetU.MaximumLength;
 
     Entry = ConsoleAllocHeap(0, sizeof(ALIAS_ENTRY) +
                                 SourceU.Length + TargetU.Length);
-    if (!Entry)
+    if (Entry)
     {
-        if (!Unicode)
-        {
-            ConsoleFreeHeap(TargetU.Buffer);
-            ConsoleFreeHeap(SourceU.Buffer);
-        }
-        return Entry;
+        Entry->Source.Buffer = (PWCHAR)(Entry + 1);
+        Entry->Source.Length = SourceU.Length;
+        RtlCopyMemory(Entry->Source.Buffer, SourceU.Buffer, SourceU.Length);
+
+        Entry->Target.Buffer = (PWCHAR)((ULONG_PTR)Entry->Source.Buffer + Entry->Source.Length);
+        Entry->Target.Length = TargetU.Length;
+        RtlCopyMemory(Entry->Target.Buffer, TargetU.Buffer, TargetU.Length);
+
+        Entry->Next = NULL;
     }
 
-    Entry->Source.Buffer = (PWSTR)(Entry + 1);
-    Entry->Source.Length = 0;
-    Entry->Source.MaximumLength = SourceU.Length;
-    RtlCopyUnicodeString(&Entry->Source, &SourceU);
-
-    Entry->Target.Buffer = (PWSTR)((ULONG_PTR)Entry->Source.Buffer + Entry->Source.MaximumLength);
-    Entry->Target.Length = 0;
-    Entry->Target.MaximumLength = TargetU.Length;
-    RtlCopyUnicodeString(&Entry->Target, &TargetU);
-
-    Entry->Next = NULL;
-
-    if (!Unicode)
-    {
-        ConsoleFreeHeap(TargetU.Buffer);
-        ConsoleFreeHeap(SourceU.Buffer);
-    }
+    IntFreeAliasString(&TargetU, Unicode);
+    IntFreeAliasString(&SourceU, Unicode);
     return Entry;
 }
 
+/*
+ * Adds the alias at the end of the list, or puts it in the place of the alias
+ * of the same name. That name keeps the case in which it was added first.
+ */
 static VOID
 IntInsertAliasEntry(PALIAS_HEADER Header,
                     PALIAS_ENTRY  NewEntry)
 {
     PALIAS_ENTRY CurrentEntry;
     PALIAS_ENTRY *LastLink = &Header->Data;
-    INT Diff;
 
     while ((CurrentEntry = *LastLink) != NULL)
     {
-        Diff = RtlCompareUnicodeString(&NewEntry->Source, &CurrentEntry->Source, TRUE);
-        if (Diff < 0) break;
+        if (IntCompareAliasStrings(&NewEntry->Source, &CurrentEntry->Source) == 0)
+        {
+            /* Equal names have the same number of characters; only a length in bytes can be odd */
+            RtlCopyMemory(NewEntry->Source.Buffer,
+                          CurrentEntry->Source.Buffer,
+                          min(NewEntry->Source.Length, CurrentEntry->Source.Length));
+            NewEntry->Next = CurrentEntry->Next;
+            *LastLink = NewEntry;
+            ConsoleFreeHeap(CurrentEntry);
+            return;
+        }
 
         LastLink = &CurrentEntry->Next;
     }
 
     *LastLink = NewEntry;
-    NewEntry->Next = CurrentEntry;
 }
 
 static VOID
@@ -389,30 +442,30 @@ IntDeleteAliasEntry(PALIAS_HEADER Header,
     }
 }
 
+/* The length in bytes of the list of the executables: in the console input code page when it is not Unicode */
 static UINT
-IntGetConsoleAliasesExesLength(PALIAS_HEADER RootHeader,
+IntGetConsoleAliasesExesLength(PCONSRV_CONSOLE Console,
+                               PALIAS_HEADER RootHeader,
                                BOOLEAN IsUnicode)
 {
     UINT Length = 0;
 
     while (RootHeader)
     {
-        Length += RootHeader->ExeName.Length + sizeof(WCHAR); // NULL-termination
+        if (IsUnicode)
+            Length += RootHeader->ExeName.Length + sizeof(WCHAR); // NULL-termination
+        else
+            Length += IntAnsiLength(Console, RootHeader->ExeName.Buffer, RootHeader->ExeName.Length) + 1;
         RootHeader = RootHeader->Next;
     }
-
-    /*
-     * Quick and dirty way of getting the number of bytes of the
-     * corresponding ANSI string from the one in UNICODE.
-     */
-    if (!IsUnicode)
-        Length /= sizeof(WCHAR);
 
     return Length;
 }
 
+/* The length in bytes of the list of the aliases: in the console input code page when it is not Unicode */
 static UINT
-IntGetAllConsoleAliasesLength(PALIAS_HEADER Header,
+IntGetAllConsoleAliasesLength(PCONSRV_CONSOLE Console,
+                              PALIAS_HEADER Header,
                               BOOLEAN IsUnicode)
 {
     UINT Length = 0;
@@ -420,18 +473,20 @@ IntGetAllConsoleAliasesLength(PALIAS_HEADER Header,
 
     while (CurEntry)
     {
-        Length += CurEntry->Source.Length;
-        Length += CurEntry->Target.Length;
-        Length += 2 * sizeof(WCHAR); // '=' and NULL-termination
+        if (IsUnicode)
+        {
+            Length += CurEntry->Source.Length;
+            Length += CurEntry->Target.Length;
+            Length += 2 * sizeof(WCHAR); // '=' and NULL-termination
+        }
+        else
+        {
+            Length += IntAnsiLength(Console, CurEntry->Source.Buffer, CurEntry->Source.Length);
+            Length += IntAnsiLength(Console, CurEntry->Target.Buffer, CurEntry->Target.Length);
+            Length += 2; // '=' and NULL-termination
+        }
         CurEntry = CurEntry->Next;
     }
-
-    /*
-     * Quick and dirty way of getting the number of bytes of the
-     * corresponding ANSI string from the one in UNICODE.
-     */
-    if (!IsUnicode)
-        Length /= sizeof(WCHAR);
 
     return Length;
 }
@@ -481,6 +536,10 @@ CON_API(SrvAddConsoleAlias,
         return STATUS_INVALID_PARAMETER;
     }
 
+    /* An alias has a name */
+    if (ConsoleAliasRequest->SourceLength == 0)
+        return STATUS_INVALID_PARAMETER;
+
     lpTarget = (ConsoleAliasRequest->TargetLength != 0 ? ConsoleAliasRequest->Target : NULL);
 
     Header = IntFindAliasHeader(Console,
@@ -501,14 +560,13 @@ CON_API(SrvAddConsoleAlias,
 
     if (lpTarget == NULL) // Delete the entry
     {
+        /* It is no error when the executable has no alias of this name, or none at all */
         Entry = IntGetAliasEntry(Console, Header,
                                  ConsoleAliasRequest->Source,
                                  ConsoleAliasRequest->SourceLength,
                                  ConsoleAliasRequest->Unicode);
-        if (!Entry)
-            return STATUS_UNSUCCESSFUL;
-
-        IntDeleteAliasEntry(Header, Entry);
+        if (Entry)
+            IntDeleteAliasEntry(Header, Entry);
     }
     else // Add the entry
     {
@@ -554,8 +612,7 @@ CON_API(SrvGetConsoleAlias,
 
     lpTarget = ConsoleAliasRequest->Target;
 
-    if (ConsoleAliasRequest->ExeLength == 0 || lpTarget == NULL ||
-            ConsoleAliasRequest->TargetLength == 0 || ConsoleAliasRequest->SourceLength == 0)
+    if (ConsoleAliasRequest->ExeLength == 0)
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -577,25 +634,35 @@ CON_API(SrvGetConsoleAlias,
     if (ConsoleAliasRequest->Unicode)
     {
         Length = Entry->Target.Length + sizeof(WCHAR);
-        if (Length > ConsoleAliasRequest->TargetLength) // FIXME: Refine computation.
+        if (Length > ConsoleAliasRequest->TargetLength)
         {
+            /* The caller gets the size of its buffer in whole characters */
+            ConsoleAliasRequest->TargetLength &= ~(sizeof(WCHAR) - 1);
             return STATUS_BUFFER_TOO_SMALL;
         }
 
         RtlCopyMemory(lpTarget, Entry->Target.Buffer, Entry->Target.Length);
+        RtlZeroMemory((PUCHAR)lpTarget + Entry->Target.Length, sizeof(WCHAR));
         ConsoleAliasRequest->TargetLength = Length;
     }
     else
     {
-        Length = (Entry->Target.Length + sizeof(WCHAR)) / sizeof(WCHAR);
-        if (Length > ConsoleAliasRequest->TargetLength) // FIXME: Refine computation.
+        /* The length in the console input code page, with the NULL-termination */
+        Length = IntAnsiLength(Console, Entry->Target.Buffer, Entry->Target.Length) + 1;
+        if (Length > ConsoleAliasRequest->TargetLength)
         {
+            /* The caller gets the double of the size of its buffer, if the request can describe it */
+            if (ConsoleAliasRequest->TargetLength > MAXUSHORT / 2)
+                return STATUS_INTEGER_OVERFLOW;
+
+            ConsoleAliasRequest->TargetLength *= 2;
             return STATUS_BUFFER_TOO_SMALL;
         }
 
-        ConvertInputUnicodeToAnsi(Console,
-                                  Entry->Target.Buffer, Entry->Target.Length,
-                                  lpTarget, Entry->Target.Length / sizeof(WCHAR));
+        IntUnicodeToAnsi(Console,
+                         Entry->Target.Buffer, Entry->Target.Length,
+                         lpTarget, Length - 1);
+        ((PCHAR)lpTarget)[Length - 1] = '\0';
         ConsoleAliasRequest->TargetLength = Length;
     }
 
@@ -628,13 +695,15 @@ CON_API(SrvGetConsoleAliases,
                                 GetAllAliasesRequest->Unicode2);
     if (!Header)
     {
-        Status = STATUS_UNSUCCESSFUL;
+        /* The list of an executable without aliases is empty; one without a name is not valid */
+        if (GetAllAliasesRequest->ExeLength == 0)
+            Status = STATUS_INVALID_PARAMETER;
         goto Quit;
     }
 
-    if (IntGetAllConsoleAliasesLength(Header, GetAllAliasesRequest->Unicode) > GetAllAliasesRequest->AliasesBufferLength)
+    if (IntGetAllConsoleAliasesLength(Console, Header, GetAllAliasesRequest->Unicode) > GetAllAliasesRequest->AliasesBufferLength)
     {
-        Status = STATUS_BUFFER_OVERFLOW;
+        Status = STATUS_ALIAS_LIST_TOO_SMALL;
         goto Quit;
     }
 
@@ -659,8 +728,17 @@ CON_API(SrvGetConsoleAliases,
 
         while (CurEntry)
         {
-            SourceLength = CurEntry->Source.Length / sizeof(WCHAR);
-            TargetLength = CurEntry->Target.Length / sizeof(WCHAR);
+            if (GetAllAliasesRequest->Unicode)
+            {
+                SourceLength = CurEntry->Source.Length / sizeof(WCHAR);
+                TargetLength = CurEntry->Target.Length / sizeof(WCHAR);
+            }
+            else
+            {
+                /* The lengths in the console input code page */
+                SourceLength = IntAnsiLength(Console, CurEntry->Source.Buffer, CurEntry->Source.Length);
+                TargetLength = IntAnsiLength(Console, CurEntry->Target.Buffer, CurEntry->Target.Length);
+            }
             if (Offset + TargetLength + SourceLength + 2 > TargetBufferLength)
             {
                 Status = STATUS_BUFFER_OVERFLOW;
@@ -678,14 +756,14 @@ CON_API(SrvGetConsoleAliases,
             }
             else
             {
-                ConvertInputUnicodeToAnsi(Console,
-                                          CurEntry->Source.Buffer, SourceLength * sizeof(WCHAR),
-                                          &TargetBufferA[Offset], SourceLength);
+                IntUnicodeToAnsi(Console,
+                                 CurEntry->Source.Buffer, CurEntry->Source.Length,
+                                 &TargetBufferA[Offset], SourceLength);
                 Offset += SourceLength;
                 TargetBufferA[Offset++] = '=';
-                ConvertInputUnicodeToAnsi(Console,
-                                          CurEntry->Target.Buffer, TargetLength * sizeof(WCHAR),
-                                          &TargetBufferA[Offset], TargetLength);
+                IntUnicodeToAnsi(Console,
+                                 CurEntry->Target.Buffer, CurEntry->Target.Length,
+                                 &TargetBufferA[Offset], TargetLength);
                 Offset += TargetLength;
                 TargetBufferA[Offset++] = '\0';
             }
@@ -727,7 +805,7 @@ CON_API(SrvGetConsoleAliasesLength,
     if (Header)
     {
         GetAllAliasesLengthRequest->Length =
-            IntGetAllConsoleAliasesLength(Header,
+            IntGetAllConsoleAliasesLength(Console, Header,
                                           GetAllAliasesLengthRequest->Unicode);
         Status = STATUS_SUCCESS;
     }
@@ -754,9 +832,9 @@ CON_API(SrvGetConsoleAliasExes,
         return STATUS_INVALID_PARAMETER;
     }
 
-    if (IntGetConsoleAliasesExesLength(Console->Aliases, GetAliasesExesRequest->Unicode) > GetAliasesExesRequest->Length)
+    if (IntGetConsoleAliasesExesLength(Console, Console->Aliases, GetAliasesExesRequest->Unicode) > GetAliasesExesRequest->Length)
     {
-        Status = STATUS_BUFFER_OVERFLOW;
+        Status = STATUS_ALIAS_LIST_TOO_SMALL;
         goto Quit;
     }
 
@@ -782,7 +860,10 @@ CON_API(SrvGetConsoleAliasExes,
 
         while (RootHeader)
         {
-            Length = RootHeader->ExeName.Length / sizeof(WCHAR);
+            if (GetAliasesExesRequest->Unicode)
+                Length = RootHeader->ExeName.Length / sizeof(WCHAR);
+            else
+                Length = IntAnsiLength(Console, RootHeader->ExeName.Buffer, RootHeader->ExeName.Length);
             if (Offset + Length + 1 > TargetBufferSize)
             {
                 Status = STATUS_BUFFER_OVERFLOW;
@@ -797,9 +878,9 @@ CON_API(SrvGetConsoleAliasExes,
             }
             else
             {
-                ConvertInputUnicodeToAnsi(Console,
-                                          RootHeader->ExeName.Buffer, Length * sizeof(WCHAR),
-                                          &TargetBufferA[Offset], Length);
+                IntUnicodeToAnsi(Console,
+                                 RootHeader->ExeName.Buffer, RootHeader->ExeName.Length,
+                                 &TargetBufferA[Offset], Length);
                 Offset += Length;
                 TargetBufferA[Offset++] = '\0';
             }
@@ -824,7 +905,7 @@ CON_API(SrvGetConsoleAliasExesLength,
         CONSOLE_GETALIASESEXESLENGTH, GetAliasesExesLengthRequest)
 {
     GetAliasesExesLengthRequest->Length =
-        IntGetConsoleAliasesExesLength(Console->Aliases,
+        IntGetConsoleAliasesExesLength(Console, Console->Aliases,
                                        GetAliasesExesLengthRequest->Unicode);
 
     return STATUS_SUCCESS;
