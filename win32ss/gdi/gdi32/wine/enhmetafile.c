@@ -1096,18 +1096,18 @@ BOOL WINAPI PlayEnhMetaFileRecord(
       }
     case EMR_EXTCREATEPEN:
       {
-	const EMREXTCREATEPEN *pPen = (const EMREXTCREATEPEN *)mr;
+	const EMF_EXTCREATEPEN *pPen = (const EMF_EXTCREATEPEN *)mr;
 	LOGBRUSH lb;
-	lb.lbStyle = pPen->elp.elpBrushStyle;
-	lb.lbColor = pPen->elp.elpColor;
-	lb.lbHatch = pPen->elp.elpHatch;
+	lb.lbStyle = pPen->elpBrushStyle;
+	lb.lbColor = pPen->elpColor;
+	lb.lbHatch = pPen->elpHatch;
 
 	if(pPen->offBmi || pPen->offBits)
 	  FIXME("EMR_EXTCREATEPEN: Need to copy brush bitmap\n");
 
 	(handletable->objectHandle)[pPen->ihPen] =
-	  ExtCreatePen(pPen->elp.elpPenStyle, pPen->elp.elpWidth, &lb,
-                       pPen->elp.elpNumEntries, pPen->elp.elpNumEntries ? pPen->elp.elpStyleEntry : NULL);
+	  ExtCreatePen(pPen->elpPenStyle, pPen->elpWidth, &lb,
+                       pPen->elpNumEntries, pPen->elpNumEntries ? pPen->elpStyleEntry : NULL);
 	break;
       }
     case EMR_CREATEBRUSHINDIRECT:

@@ -245,6 +245,38 @@ BOOL WINAPI SetWorldTransformForMetafile(HDC hdc, const XFORM *pxform);
 #undef ASSERT
 #define ASSERT(x) if (!(x)) DbgRaiseAssertionFailure()
 
+/* An EMR_EXTCREATEPEN record as it is stored in a metafile. The hatch takes 32 bits on every
+   architecture, in the EXTLOGPEN of a 64-bit program it takes 64. */
+typedef struct
+{
+    EMR      emr;
+    DWORD    ihPen;
+    DWORD    offBmi;
+    DWORD    cbBmi;
+    DWORD    offBits;
+    DWORD    cbBits;
+    DWORD    elpPenStyle;
+    DWORD    elpWidth;
+    DWORD    elpBrushStyle;
+    COLORREF elpColor;
+    DWORD    elpHatch;
+    DWORD    elpNumEntries;
+    DWORD    elpStyleEntry[1];
+} EMF_EXTCREATEPEN;
+
+/* The record that creates a pen. The index of the pen is at the same place in both. */
+typedef union
+{
+    EMR              emr;
+    EMRCREATEPEN     pen;
+    EMF_EXTCREATEPEN extpen;
+} EMF_PEN_RECORD;
+
+C_ASSERT( sizeof(EMF_EXTCREATEPEN) == 56 );
+C_ASSERT( FIELD_OFFSET( EMF_EXTCREATEPEN, ihPen ) == FIELD_OFFSET( EMRCREATEPEN, ihPen ) );
+
+BOOL EMF_InitPenRecord( HPEN pen, EMF_PEN_RECORD *record );
+
 BOOL EMFDRV_LineTo( WINEDC *dc, INT x, INT y );
 BOOL EMFDRV_RoundRect( WINEDC *dc, INT left, INT top, INT right, INT bottom, INT ell_width, INT ell_height );
 BOOL EMFDRV_ArcChordPie( WINEDC *dc, INT left, INT top, INT right, INT bottom, INT xstart, INT ystart, INT xend, INT yend, DWORD type );
