@@ -50,6 +50,11 @@ add_registry_inf(
     hivesys.inf
     hivebcd.inf)
 
+# The update service: only in an image whose build was given a pinned root (see base/system/nitro-update)
+if(NITRO_UPDATE_ROOT)
+    add_registry_inf(hivenitroupd.inf)
+endif()
+
 # Visual C++ runtime keys of the architecture
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/hivevcrt_${ARCH}.inf)
     add_registry_inf(hivevcrt_${ARCH}.inf)

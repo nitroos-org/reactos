@@ -1,0 +1,394 @@
+/*
+ * PROJECT:     NitroOS update engine
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     The update program. Commands:
+ *                nitro-update recover   finish or undo what an interrupted update left, once
+ *                nitro-update status    the installed release, the hold, the result of the last run of the service
+ *                nitro-update /service  the same as an auto-start LocalSystem service: reconciles at boot, in the background, and again on a schedule
+ *              Exit codes: 0 clean, 10 files still in use (will be finished by a later run), 11 refused or failed, 12 another engine runs,
+ *              13 not a native program on this system, 2 usage.
+ *              It is a native program on every image: a 32-bit one on a 64-bit system would see (and write into) the redirected system directory,
+ *              and refuses to run there.
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+#define WIN32_NO_STATUS
+#include <stdio.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windef.h>
+#include <winbase.h>
+#include <winreg.h>
+#include <winsvc.h>
+#include <tlhelp32.h>
+#include <sddl.h>
+#include "nu_txn.h"
+#include "nu_fs_win32.h"
+#include "nu_lock.h"
+
+#define SVC_NAME   L"NitroUpdate"
+#define REG_KEY    L"SOFTWARE\\Nitro\\Update"
+
+enum { EX_CLEAN = 0, EX_PENDING = 10, EX_FAILED = 11, EX_BUSY = 12, EX_NOT_NATIVE = 13, EX_USAGE = 2 };
+
+typedef struct recon
+{
+    int      exit_code;
+    int      rc;            /* nu_code */
+    int      state;         /* nu_txn_state of what was found */
+    DWORD    ms;
+    DWORD    pending;       /* files still in use */
+    DWORD    userprocs;     /* programs of a user account (not the system, local service, network service) that ran when recovery started */
+} recon;
+
+static void say(const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf(buf, sizeof(buf) - 2, fmt, ap);
+    buf[sizeof(buf) - 2] = 0;
+    va_end(ap);
+    OutputDebugStringA("NITRO-UPDATE: ");
+    OutputDebugStringA(buf);
+    OutputDebugStringA("\n");
+    printf("%s\n", buf);
+}
+
+static int running_in_wow64(void)
+{
+    BOOL w = FALSE;
+    return IsWow64Process(GetCurrentProcess(), &w) && w;
+}
+
+/* How many programs of a user account run: the recovery of an update that waits for files in use is meant to finish before any can. The count is
+ * recorded with every run, so a machine shows whether that held at the last boot. Unreadable processes count as user programs (the stricter reading). */
+static WCHAR g_userprog_names[160];
+
+static DWORD count_user_programs(void)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W pe;
+    DWORD n = 0;
+    static const char *const ok[] = { "S-1-5-18", "S-1-5-19", "S-1-5-20", NULL };
+
+    if (snap == INVALID_HANDLE_VALUE)
+        return (DWORD)-1;
+    pe.dwSize = sizeof(pe);
+    for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe))
+    {
+        HANDLE p, tok = NULL;
+        BYTE buf[256];
+        DWORD len = 0;
+        int system = 0;
+
+        if (!pe.th32ProcessID)
+            continue;                                   /* the idle process */
+        p = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pe.th32ProcessID);
+        if (!p)
+        {
+            if (pe.th32ProcessID != 4)                  /* the system process cannot be opened: it is the system */
+            {
+                if (wcslen(g_userprog_names) + wcslen(pe.szExeFile) + 4 < 160)
+                {
+                    wcscat(g_userprog_names, pe.szExeFile);
+                    wcscat(g_userprog_names, L"? ");
+                }
+                n++;
+            }
+            continue;
+        }
+        if (OpenProcessToken(p, TOKEN_QUERY, &tok) && GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &len))
+        {
+            PSID sid = ((TOKEN_USER *)buf)->User.Sid;
+            for (int i = 0; ok[i] && !system; i++)
+            {
+                PSID t = NULL;
+                if (ConvertStringSidToSidA(ok[i], &t))
+                {
+                    system = EqualSid(sid, t);
+                    LocalFree(t);
+                }
+            }
+        }
+        if (!system)
+        {
+            if (wcslen(g_userprog_names) + wcslen(pe.szExeFile) + 2 < 160)
+            {
+                wcscat(g_userprog_names, pe.szExeFile);
+                wcscat(g_userprog_names, L" ");
+            }
+            n++;
+        }
+        if (tok) CloseHandle(tok);
+        CloseHandle(p);
+    }
+    CloseHandle(snap);
+    return n;
+}
+
+/* what the last run found, for `status` and for whoever looks at the machine afterwards (the harness waits for it) */
+static void record_run(const recon *r)
+{
+    HKEY k;
+    DWORD runs = 0, sz = sizeof(runs), v;
+    FILETIME ft;
+
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, REG_KEY, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS)
+        return;
+    RegQueryValueExW(k, L"Runs", NULL, NULL, (LPBYTE)&runs, &sz);
+    runs++;
+    GetSystemTimeAsFileTime(&ft);
+    RegSetValueExW(k, L"Runs", 0, REG_DWORD, (const BYTE *)&runs, sizeof(runs));
+    v = (DWORD)r->rc; RegSetValueExW(k, L"LastResult", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+    v = (DWORD)r->state; RegSetValueExW(k, L"LastState", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+    v = (DWORD)r->exit_code; RegSetValueExW(k, L"LastExit", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+    v = r->ms; RegSetValueExW(k, L"LastMs", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+    v = r->pending; RegSetValueExW(k, L"Pending", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+    v = r->userprocs; RegSetValueExW(k, L"UserPrograms", 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
+    RegSetValueExW(k, L"UserProgramNames", 0, REG_SZ, (const BYTE *)g_userprog_names, (DWORD)((wcslen(g_userprog_names) + 1) * sizeof(WCHAR)));
+    if (r->exit_code == EX_PENDING)
+    {
+        FILETIME old;
+        DWORD osz = sizeof(old);
+        if (RegQueryValueExW(k, L"PendingSince", NULL, NULL, (LPBYTE)&old, &osz) != ERROR_SUCCESS)
+            RegSetValueExW(k, L"PendingSince", 0, REG_BINARY, (const BYTE *)&ft, sizeof(ft));      /* first run that found it: kept until it is clean */
+    }
+    else if (r->exit_code == EX_CLEAN)
+        RegDeleteValueW(k, L"PendingSince");
+    RegSetValueExW(k, L"LastRun", 0, REG_BINARY, (const BYTE *)&ft, sizeof(ft));
+    RegCloseKey(k);
+}
+
+/* One reconciliation: under the machine lock, run recovery on the system directory. A system that never had an update has no engine directory:
+ * nothing is created and nothing is written then. */
+static void reconcile(DWORD lock_wait_ms, recon *r)
+{
+    WCHAR sys[MAX_PATH];
+    nu_lock *lock = NULL;
+    nu_w32fs *w = NULL;
+    nu_fs *fs = NULL;
+    nu_txn_env env;
+    nu_txn_result res;
+    DWORD t0 = GetTickCount();
+    int lk, rc;
+
+    memset(r, 0, sizeof(*r));
+    r->exit_code = EX_FAILED;
+    r->rc = -1;
+    g_userprog_names[0] = 0;
+    r->userprocs = count_user_programs();
+    lk = nu_lock_acquire(&lock, lock_wait_ms);
+    if (lk != NU_LOCK_OK)
+    {
+        r->exit_code = lk == NU_LOCK_BUSY ? EX_BUSY : EX_FAILED;
+        say("recovery: the engine lock %s", lk == NU_LOCK_BUSY ? "is held by another run" : "cannot be taken");
+        return;
+    }
+    if (!GetSystemWindowsDirectoryW(sys, MAX_PATH))
+    {
+        say("recovery: no system directory");
+        goto out;
+    }
+    rc = nu_fs_win32_open(sys, &w, &fs);
+    if (rc)
+    {
+        r->rc = rc;
+        say("recovery: the system directory cannot be opened (%s)", nu_code_name(rc));
+        goto out;
+    }
+    memset(&env, 0, sizeof(env));
+    env.fs = fs;
+    memset(&res, 0, sizeof(res));
+    rc = nu_txn_recover(&env, &res);
+    r->rc = rc;
+    r->state = res.state;
+    if (rc == NU_OK)
+    {
+        r->exit_code = EX_CLEAN;
+        say("recovery: clean (found state %d)", res.state);
+    }
+    else if (rc == NU_E_PENDING)
+    {
+        r->exit_code = EX_PENDING;
+        r->pending = (DWORD)res.npending;
+        say("recovery: %u file(s) in use, will be finished by a later run", (unsigned)res.npending);
+    }
+    else
+        say("recovery: %s '%s' (status 0x%08lx)", nu_code_name(rc), res.offender, (unsigned long)nu_fs_win32_last_status());
+    nu_txn_result_free(&res);
+    nu_fs_win32_close(w);
+out:
+    nu_lock_release(lock);
+    r->ms = GetTickCount() - t0;
+}
+
+static int cmd_status(void)
+{
+    WCHAR sys[MAX_PATH];
+    nu_w32fs *w = NULL;
+    nu_fs *fs = NULL;
+    nu_txn_env env;
+    int64_t seq = 0;
+    int held = 0, rc;
+    HKEY k;
+
+    if (!GetSystemWindowsDirectoryW(sys, MAX_PATH) || nu_fs_win32_open(sys, &w, &fs))
+    {
+        say("status: the system directory cannot be opened");
+        return EX_FAILED;
+    }
+    memset(&env, 0, sizeof(env));
+    env.fs = fs;
+    rc = nu_txn_installed_seq(&env, &seq);
+    if (rc)
+        say("installed release: unreadable (%s)", nu_code_name(rc));
+    else
+        say("installed release: %lld%s", (long long)seq, seq ? "" : " (none)");
+    rc = nu_hold_get(&env, &held);
+    say("hold: %s", rc ? nu_code_name(rc) : held ? "set" : "not set");
+    nu_fs_win32_close(w);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &k) == ERROR_SUCCESS)
+    {
+        DWORD runs = 0, res = 0, ms = 0, sz = sizeof(DWORD);
+        RegQueryValueExW(k, L"Runs", NULL, NULL, (LPBYTE)&runs, &sz); sz = sizeof(DWORD);
+        RegQueryValueExW(k, L"LastExit", NULL, NULL, (LPBYTE)&res, &sz); sz = sizeof(DWORD);
+        RegQueryValueExW(k, L"LastMs", NULL, NULL, (LPBYTE)&ms, &sz);
+        DWORD pend = 0, up = 0;
+        FILETIME since, now;
+        DWORD ssz = sizeof(since);
+        say("last run of the service: run %lu, exit %lu, %lu ms", (unsigned long)runs, (unsigned long)res, (unsigned long)ms);
+        sz = sizeof(DWORD);
+        RegQueryValueExW(k, L"UserPrograms", NULL, NULL, (LPBYTE)&up, &sz); sz = sizeof(DWORD);
+        say("user programs running when it started: %lu", (unsigned long)up);
+        RegQueryValueExW(k, L"Pending", NULL, NULL, (LPBYTE)&pend, &sz);
+        if (RegQueryValueExW(k, L"PendingSince", NULL, NULL, (LPBYTE)&since, &ssz) == ERROR_SUCCESS)
+        {
+            ULARGE_INTEGER a, b;
+            GetSystemTimeAsFileTime(&now);
+            a.LowPart = since.dwLowDateTime; a.HighPart = since.dwHighDateTime;
+            b.LowPart = now.dwLowDateTime; b.HighPart = now.dwHighDateTime;
+            say("%lu file(s) in use, waiting for %llu minute(s). Close the programs that run them (or restart the computer) and run: nitro-update recover",
+                (unsigned long)pend, (unsigned long long)((b.QuadPart - a.QuadPart) / 600000000ULL));
+        }
+        RegCloseKey(k);
+    }
+    else
+        say("last run of the service: none");
+    return EX_CLEAN;
+}
+
+/* ---- the service ---- */
+static SERVICE_STATUS_HANDLE g_hStatus;
+static SERVICE_STATUS g_Status;
+static HANDLE g_stop;
+
+#define RETRY_MIN_MS   (30u * 1000u)            /* files in use or another run: look again soon, then less often */
+#define RETRY_MAX_MS   (30u * 60u * 1000u)
+#define IDLE_MS        (6u * 60u * 60u * 1000u) /* nothing left to do: look again every six hours */
+
+static recon g_first;                           /* what the run at the start of the service found */
+
+static DWORD WINAPI worker(LPVOID arg)
+{
+    DWORD retry = RETRY_MIN_MS;
+    (void)arg;
+
+    for (int first = 1;; first = 0)
+    {
+        recon r;
+        DWORD wait;
+
+        if (first)
+            r = g_first;                        /* done before the service reported that it runs */
+        else
+        {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);   /* background work */
+            reconcile(60 * 1000, &r);
+            record_run(&r);
+        }
+        if (r.exit_code == EX_CLEAN)
+        {
+            wait = IDLE_MS;
+            retry = RETRY_MIN_MS;
+        }
+        else
+        {
+            wait = retry;
+            retry = retry * 2 > RETRY_MAX_MS ? RETRY_MAX_MS : retry * 2;
+        }
+        if (WaitForSingleObject(g_stop, wait) == WAIT_OBJECT_0)
+            return 0;
+    }
+}
+
+static VOID WINAPI ServiceHandler(DWORD Control)
+{
+    if (Control == SERVICE_CONTROL_STOP || Control == SERVICE_CONTROL_SHUTDOWN)
+    {
+        g_Status.dwCurrentState = SERVICE_STOP_PENDING;
+        g_Status.dwWaitHint = 10000;
+        SetServiceStatus(g_hStatus, &g_Status);
+        SetEvent(g_stop);
+        return;
+    }
+    SetServiceStatus(g_hStatus, &g_Status);
+}
+
+static VOID WINAPI ServiceMain(DWORD argc, LPWSTR *argv)
+{
+    HANDLE t;
+
+    (void)argc; (void)argv;
+    g_Status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+    g_Status.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
+    g_hStatus = RegisterServiceCtrlHandlerW(SVC_NAME, ServiceHandler);
+    if (!g_hStatus)
+        return;
+    g_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    /* The first reconciliation is done before the service says it runs: the service manager starts the automatic services before the logon
+     * begins, so files that an update could not replace while the old ones ran are finished before a program of a user can hold them. It is
+     * bounded: a busy lock gives up after ten seconds, and a clean system answers in milliseconds. */
+    g_Status.dwCurrentState = SERVICE_START_PENDING;
+    g_Status.dwWaitHint = 30000;
+    g_Status.dwCheckPoint = 1;
+    SetServiceStatus(g_hStatus, &g_Status);
+    reconcile(10 * 1000, &g_first);
+    record_run(&g_first);
+    g_Status.dwCurrentState = SERVICE_RUNNING;
+    g_Status.dwWaitHint = 0;
+    g_Status.dwCheckPoint = 0;
+    SetServiceStatus(g_hStatus, &g_Status);
+    t = CreateThread(NULL, 0, worker, NULL, 0, NULL);
+    if (t)
+    {
+        WaitForSingleObject(t, INFINITE);
+        CloseHandle(t);
+    }
+    g_Status.dwCurrentState = SERVICE_STOPPED;
+    g_Status.dwControlsAccepted = 0;
+    SetServiceStatus(g_hStatus, &g_Status);
+}
+
+int wmain(int argc, WCHAR **argv)
+{
+    SERVICE_TABLE_ENTRYW Table[] = { { (LPWSTR)SVC_NAME, ServiceMain }, { NULL, NULL } };
+    recon r;
+
+    if (running_in_wow64())
+    {
+        say("refused: this is a 32-bit program on a 64-bit system; it would see the redirected system directory");
+        return EX_NOT_NATIVE;
+    }
+    if (argc == 2 && !_wcsicmp(argv[1], L"/service"))
+        return StartServiceCtrlDispatcherW(Table) ? 0 : EX_FAILED;
+    if (argc == 2 && !_wcsicmp(argv[1], L"recover"))
+    {
+        reconcile(0, &r);
+        return r.exit_code;
+    }
+    if (argc == 2 && !_wcsicmp(argv[1], L"status"))
+        return cmd_status();
+    fprintf(stderr, "usage: nitro-update recover | status | /service\n");
+    return EX_USAGE;
+}
