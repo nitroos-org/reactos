@@ -383,24 +383,31 @@ NICAllocateIoResources(
     ASSERT(Adapter->ReceiveBufferEntrySize == 0 || Adapter->ReceiveBufferEntrySize == AllocationSize);
     Adapter->ReceiveBufferEntrySize = AllocationSize;
 
-    NdisMAllocateSharedMemory(Adapter->AdapterHandle,
-                              Adapter->ReceiveBufferEntrySize * NUM_RECEIVE_DESCRIPTORS,
-                              TRUE,
-                              (PVOID*)&Adapter->ReceiveBuffer,
-                              &Adapter->ReceiveBufferPa);
-
-    if (Adapter->ReceiveBuffer == NULL)
-    {
-        NDIS_DbgPrint(MIN_TRACE, ("Unable to allocate receive buffer\n"));
-        return NDIS_STATUS_RESOURCES;
-    }
+    Adapter->ReceiveBlockSize = max(AllocationSize, PAGE_SIZE);
+    Adapter->ReceiveBuffersPerBlock = Adapter->ReceiveBlockSize / AllocationSize;
 
     for (n = 0; n < NUM_RECEIVE_DESCRIPTORS; ++n)
     {
         PE1000_RECEIVE_DESCRIPTOR Descriptor = Adapter->ReceiveDescriptors + n;
+        ULONG Block = n / Adapter->ReceiveBuffersPerBlock;
+        ULONG Offset = (n % Adapter->ReceiveBuffersPerBlock) * AllocationSize;
+
+        if (Offset == 0)
+        {
+            NdisMAllocateSharedMemory(Adapter->AdapterHandle,
+                                      Adapter->ReceiveBlockSize,
+                                      TRUE,
+                                      (PVOID*)&Adapter->ReceiveBlock[Block].Va,
+                                      &Adapter->ReceiveBlock[Block].Pa);
+            if (Adapter->ReceiveBlock[Block].Va == NULL)
+            {
+                NDIS_DbgPrint(MIN_TRACE, ("Unable to allocate receive buffers\n"));
+                return NDIS_STATUS_RESOURCES;
+            }
+        }
 
         RtlZeroMemory(Descriptor, sizeof(*Descriptor));
-        Descriptor->Address = Adapter->ReceiveBufferPa.QuadPart + n * Adapter->ReceiveBufferEntrySize;
+        Descriptor->Address = Adapter->ReceiveBlock[Block].Pa.QuadPart + Offset;
     }
 
     return NDIS_STATUS_SUCCESS;
@@ -452,6 +459,8 @@ NTAPI
 NICReleaseIoResources(
     IN PE1000_ADAPTER Adapter)
 {
+    UINT n;
+
     NDIS_DbgPrint(MAX_TRACE, ("Called.\n"));
 
     if (Adapter->ReceiveDescriptors != NULL)
@@ -472,17 +481,20 @@ NICReleaseIoResources(
         Adapter->ReceiveDescriptors = NULL;
     }
 
-    if (Adapter->ReceiveBuffer != NULL)
+    for (n = 0; n < NUM_RECEIVE_DESCRIPTORS; ++n)
     {
-        NdisMFreeSharedMemory(Adapter->AdapterHandle,
-                              Adapter->ReceiveBufferEntrySize * NUM_RECEIVE_DESCRIPTORS,
-                              TRUE,
-                              Adapter->ReceiveBuffer,
-                              Adapter->ReceiveBufferPa);
+        if (Adapter->ReceiveBlock[n].Va == NULL)
+            continue;
 
-        Adapter->ReceiveBuffer = NULL;
-        Adapter->ReceiveBufferEntrySize = 0;
+        NdisMFreeSharedMemory(Adapter->AdapterHandle,
+                              Adapter->ReceiveBlockSize,
+                              TRUE,
+                              (PVOID)Adapter->ReceiveBlock[n].Va,
+                              Adapter->ReceiveBlock[n].Pa);
+
+        Adapter->ReceiveBlock[n].Va = NULL;
     }
+    Adapter->ReceiveBufferEntrySize = 0;
 
 
     if (Adapter->TransmitDescriptors != NULL)
