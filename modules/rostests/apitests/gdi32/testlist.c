@@ -175,6 +175,7 @@ extern void func_ShapeRobustness(void);
 extern void func_ShapesMetafileDC(void);
 extern void func_ShapeTransform(void);
 extern void func_WidePen(void);
+extern void func_WidePenBrush(void);
 extern void func_WidePenShapes(void);
 extern void func_WindowMemoryDC(void);
 extern void func_StretchBlt(void);
@@ -362,6 +363,7 @@ const struct test winetest_testlist[] =
     { "ShapesMetafileDC", func_ShapesMetafileDC },
     { "ShapeTransform", func_ShapeTransform },
     { "WidePen", func_WidePen },
+    { "WidePenBrush", func_WidePenBrush },
     { "WidePenShapes", func_WidePenShapes },
     { "WindowMemoryDC", func_WindowMemoryDC },
     { "StretchBlt", func_StretchBlt },

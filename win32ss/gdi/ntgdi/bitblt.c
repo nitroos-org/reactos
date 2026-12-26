@@ -1835,7 +1835,10 @@ IntGdiFillRgn(
     if (pbrFill != NULL)
     {
         /* Initialize the brush object; a hatched or monochrome pattern brush takes the colours and the palette of the DC */
-        EBRUSHOBJ_vInitFromDC(&eboFill, pbrFill, pdc);
+        if (pbrFill->flAttrs & (BR_IS_PEN | BR_IS_OLDSTYLEPEN))
+            EBRUSHOBJ_vInitPenFromDC(&eboFill, pbrFill, pdc);
+        else
+            EBRUSHOBJ_vInitFromDC(&eboFill, pbrFill, pdc);
 
         /* On a monochrome surface the background colour decides what a solid colour becomes. Use white for that: with the
            colour of the DC the brush could take the wrong one of the two. */
