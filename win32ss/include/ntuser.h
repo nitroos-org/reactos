@@ -1890,7 +1890,15 @@ typedef enum _CONSOLECONTROL
     GuiConsoleWndClassAtom = 1,
     ConsoleMakePalettePublic = 5,
     ConsoleAcquireDisplayOwnership,
+    NitroConsoleWindowCreator = 0x100,   /* the process a console window was made for (NitroOS: only the console server may ask) */
 } CONSOLECONTROL, *PCONSOLECONTROL;
+
+/* NitroConsoleWindowCreator: the process that the console of the window was made for. Only the first call for a window counts. */
+typedef struct _CONSOLE_WINDOW_CREATOR
+{
+    HWND hWnd;
+    HANDLE ProcessId;
+} CONSOLE_WINDOW_CREATOR, *PCONSOLE_WINDOW_CREATOR;
 
 typedef struct _DESKTOP_CONSOLE_THREAD
 {

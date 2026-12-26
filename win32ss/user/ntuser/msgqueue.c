@@ -801,7 +801,7 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
    /* If the hook procedure returned non zero, dont send the message */
    if (Hook)
    {
-      if (co_HOOK_CallHooks(WH_MOUSE_LL, HC_ACTION, Msg->message, (LPARAM) &MouseHookData))
+      if (co_HOOK_CallLowLevelHooks(WH_MOUSE_LL, HC_ACTION, Msg->message, (LPARAM) &MouseHookData, IntHookInputTargetLevel(TRUE)))
          return FALSE;
    }
 

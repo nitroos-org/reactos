@@ -976,6 +976,7 @@ ResumeFree:
       Window->SystemMenu = (HMENU)0;
    }
 
+   IntConsoleWindowLevelForget(UserHMGetHandle(Window));
    GlassBackdropDrop(UserHMGetHandle(Window));
    GlassDecorDrop(UserHMGetHandle(Window));
    UserSpbDrop(Window);

@@ -300,6 +300,7 @@ co_IntCallLowLevelHook(PHOOK Hook,
 // This prevents stack corruption from the caller.
     switch(Hook->HookId)
     {
+       /* journal hooks cannot be set: not reached */
        case WH_JOURNALPLAYBACK:
        case WH_JOURNALRECORD:
           uTimeout = 0;
@@ -376,6 +377,7 @@ co_CallHook( INT HookId,
 
     switch(HookId)
     {
+       /* journal hooks cannot be set: not reached */
        case WH_JOURNALPLAYBACK:
        case WH_JOURNALRECORD:
        case WH_KEYBOARD_LL:
@@ -597,6 +599,7 @@ co_IntCallDebugHook(PHOOK Hook,
             Size = sizeof(MSG);
             break;
 
+        /* journal hooks cannot be set: not reached */
         case WH_JOURNALPLAYBACK:
         case WH_JOURNALRECORD:
             Size = sizeof(EVENTMSG);
@@ -1087,6 +1090,7 @@ co_UserCallNextHookEx(PHOOK Hook,
     "To have the system wait before processing the message, the return value
      must be the amount of time, in clock ticks, that the system should wait."
  */
+        /* journal hooks cannot be set: not reached */
         case WH_JOURNALPLAYBACK:
         case WH_JOURNALRECORD:
         {
@@ -1617,6 +1621,7 @@ co_HOOK_DebugBlocks(PTHREADINFO pti,
         case WH_KEYBOARD_LL:
         case WH_MOUSE_LL:
         case WH_JOURNALRECORD:
+        /* journal hooks cannot be set: not reached */
         case WH_JOURNALPLAYBACK:
             return FALSE;
     }
@@ -1654,6 +1659,64 @@ IntHookProcessLevel(PEPROCESS Process)
         Level = ((PTOKEN)Token)->IntegrityLevel;
         ObDereferenceObject(Token);
     }
+    return Level;
+}
+
+/* The level of the process that a window belongs to as far as input is concerned. A console window is owned by a thread of the
+   subsystem process, but it stands for the process the console was made for: the console server names that process when it first
+   names a leader (NitroConsoleWindowCreator) and win32k keeps its level, where no program can change it. The level does not change
+   when the leader of the console changes. If none is named yet, the level of the window's own process is taken. A window of a
+   subsystem thread that is not a console (a message box of the system, the desktop window) counts for no level, as before.
+   Called with the USER lock held; no call into user mode. */
+static
+ULONG
+IntHookWindowLevel(PWND Window)
+{
+    PTHREADINFO pti = Window->head.pti;
+    ULONG Level;
+
+    if (!pti || !pti->ppi || !pti->ppi->peProcess)
+        return 0;
+
+    if (pti->TIF_flags & TIF_CSRSSTHREAD)
+    {
+        if (Window->pcls->atomClassName != gaGuiConsoleWndClass)
+            return 0;
+
+        Level = IntConsoleWindowLevel(Window);
+        if (Level)
+            return Level;
+    }
+    return IntHookProcessLevel(pti->ppi->peProcess);
+}
+
+/* The level that a low-level keyboard or mouse hook must reach to be called: the level of the process of the foreground
+   window. The foreground queue gives it as the highest level among the threads of its active window, its focus window and
+   its keyboard thread, and for the mouse also of its capture window; these are the foreground process in every measured
+   case, and with the threads of several processes attached to one queue the highest level is the safer one. The window
+   under the pointer does not count. With no foreground queue there is no level (0): the hooks are called. That case, a
+   queue that several processes share, hardware input and keys sent by a hook's own process are not measured on Windows.
+   Called with the USER lock held; no call into user mode. */
+ULONG
+FASTCALL
+IntHookInputTargetLevel(BOOL Mouse)
+{
+    PUSER_MESSAGE_QUEUE Queue = IntGetFocusMessageQueue();
+    ULONG Level = 0, This;
+
+    if (!Queue)
+        return 0;
+
+    if (Queue->spwndActive && (This = IntHookWindowLevel(Queue->spwndActive)) > Level)
+        Level = This;
+    if (Queue->spwndFocus && (This = IntHookWindowLevel(Queue->spwndFocus)) > Level)
+        Level = This;
+    if (Mouse && Queue->spwndCapture && (This = IntHookWindowLevel(Queue->spwndCapture)) > Level)
+        Level = This;
+    if (Queue->ptiKeyboard && Queue->ptiKeyboard->ppi && Queue->ptiKeyboard->ppi->peProcess &&
+        !(Queue->ptiKeyboard->TIF_flags & TIF_CSRSSTHREAD) &&
+        (This = IntHookProcessLevel(Queue->ptiKeyboard->ppi->peProcess)) > Level)
+        Level = This;
     return Level;
 }
 
@@ -1904,14 +1967,16 @@ IntHookMayRunIn(PHOOK Hook, PTHREADINFO pti)
             /* called in the processes of the desktop: the rules of the first dispatch */
             return IntHookCrossProcessAllowed(Hook, Hook->head.pti, pti, Hook->HookId, TRUE);
         default:
-            /* the other global types keep their way (low-level and journal hooks run in the installer) */
+            /* the other global types run in the installer: low-level hooks follow the level of the foreground (see
+               co_HOOK_CallGlobalHooks), journal hooks cannot be set */
             return TRUE;
     }
 }
 
 /* The global hooks of the desktop for a hook call of the thread pti: the ones of the process that set them run in this
-   thread, the other ones (low-level and journal hooks, hooks of other processes) as their types and the rules allow.
-   Returns the result of the last one. */
+   thread, the other ones (low-level hooks, hooks of other processes) as their types and the rules allow. A low-level
+   keyboard or mouse hook is called only when the level of its process reaches TargetLevel (0: every level). Journal
+   hooks cannot be set (NtUserSetWindowsHookEx refuses them), so none is found here. Returns the result of the last one. */
 static
 LRESULT
 FASTCALL
@@ -1920,7 +1985,8 @@ co_HOOK_CallGlobalHooks(PTHREADINFO pti,
                         INT HookId,
                         INT Code,
                         WPARAM wParam,
-                        LPARAM lParam)
+                        LPARAM lParam,
+                        ULONG TargetLevel)
 {
     PHOOK Hook;
     LRESULT Result = 0;
@@ -1963,11 +2029,23 @@ co_HOOK_CallGlobalHooks(PTHREADINFO pti,
           TRACE("Next Hook %p, %p\n", ptiHook->rpdesk, pdo);
           continue;
        }
+
+       /* A low-level keyboard or mouse hook is called only when the level of its process reaches the level that the
+          input is for; a hook below it is not there for this event (no call, no filtered event), the event goes on and
+          the result stays that of the hooks before it. The level of the process now, which can only have been lowered
+          since the hook was set */
+       if (TargetLevel &&
+           (HookId == WH_KEYBOARD_LL || HookId == WH_MOUSE_LL) &&
+           IntHookProcessLevel(ptiHook->ppi->peProcess) < TargetLevel)
+       {
+          continue;
+       }
        UserRefObjectCo(Hook, &Ref);
 
        if (ptiHook != pti )
        {
                                                // Block | TimeOut
+          /* the journal entries are not reached: journal hooks cannot be set */
           if ( HookId == WH_JOURNALPLAYBACK || //   1   |    0
                HookId == WH_JOURNALRECORD   || //   1   |    0
                HookId == WH_KEYBOARD        || //   1   |   200
@@ -2032,12 +2110,13 @@ co_HOOK_CallGlobalHooks(PTHREADINFO pti,
 /*
   Win32k Kernel Space Hook Caller.
  */
+static
 LRESULT
-APIENTRY
-co_HOOK_CallHooks( INT HookId,
-                   INT Code,
-                   WPARAM wParam,
-                   LPARAM lParam)
+co_HOOK_CallHooksLevel( INT HookId,
+                        INT Code,
+                        WPARAM wParam,
+                        LPARAM lParam,
+                        ULONG TargetLevel)
 {
     PHOOK Hook, SaveHook, NextHook = NULL;
     PTHREADINFO pti;
@@ -2229,7 +2308,7 @@ co_HOOK_CallHooks( INT HookId,
           {
              /* the global hooks run, but what they return is not the result: the first hook of the thread
                 returns it (a hook that wants the global result returns that of CallNextHookEx) */
-             co_HOOK_CallGlobalHooks(pti, pdo, HookId, Code, wParam, lParam);
+             co_HOOK_CallGlobalHooks(pti, pdo, HookId, Code, wParam, lParam, TargetLevel);
              Global = FALSE;
           }
        }
@@ -2238,10 +2317,34 @@ co_HOOK_CallHooks( INT HookId,
     }
 
     if ( Global )
-       Result = co_HOOK_CallGlobalHooks(pti, pdo, HookId, Code, wParam, lParam);
+       Result = co_HOOK_CallGlobalHooks(pti, pdo, HookId, Code, wParam, lParam, TargetLevel);
 
 Exit:
     return Result;
+}
+
+LRESULT
+APIENTRY
+co_HOOK_CallHooks( INT HookId,
+                   INT Code,
+                   WPARAM wParam,
+                   LPARAM lParam)
+{
+    return co_HOOK_CallHooksLevel(HookId, Code, wParam, lParam, 0);
+}
+
+/* The low-level keyboard and mouse hooks: a hook is called only when the level of its process reaches TargetLevel
+   (IntHookInputTargetLevel), as the hooks of the other types are called when they are set. */
+LRESULT
+APIENTRY
+co_HOOK_CallLowLevelHooks( INT HookId,
+                           INT Code,
+                           WPARAM wParam,
+                           LPARAM lParam,
+                           ULONG TargetLevel)
+{
+    ASSERT(HookId == WH_KEYBOARD_LL || HookId == WH_MOUSE_LL);
+    return co_HOOK_CallHooksLevel(HookId, Code, wParam, lParam, TargetLevel);
 }
 
 BOOL
@@ -2569,6 +2672,13 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
     }
     else  /* System-global hook */
     {
+       /* A journal playback hook cannot be set by any caller */
+       if (HookId == WH_JOURNALPLAYBACK)
+       {
+          EngSetLastError(ERROR_ACCESS_DENIED);
+          goto Cleanup; // Return NULL
+       }
+
        /* It would reach threads outside the job (see above) */
        if (UserJobDenies(JOB_OBJECT_UILIMIT_HANDLES))
           goto Cleanup; // Return NULL
