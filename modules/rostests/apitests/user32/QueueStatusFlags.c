@@ -49,4 +49,35 @@ START_TEST(QueueStatusFlags)
     ok(Ret && msg.message == WM_USER, "got %d, message 0x%x, error %lu\n", Ret, msg.message, GetLastError());
 
     DestroyWindow(hwnd);
+
+    /* The raw input bit alone returns a key message */
+    hwnd = CreateWindowExW(WS_EX_TOPMOST, L"static", L"QueueStatusFlags keys", WS_POPUP | WS_VISIBLE, 0, 0, 50, 50,
+                           NULL, NULL, NULL, NULL);
+    ok(hwnd != NULL, "CreateWindowExW failed %lu\n", GetLastError());
+    SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
+    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+        DispatchMessageW(&msg);
+    if (GetForegroundWindow() != hwnd || GetFocus() != hwnd)
+    {
+        skip("no keyboard focus\n");
+    }
+    else
+    {
+        keybd_event(VK_F24, 0, 0, 0);
+        keybd_event(VK_F24, 0, KEYEVENTF_KEYUP, 0);
+
+        MsgWaitForMultipleObjects(0, NULL, FALSE, 1000, QS_KEY);
+        Sleep(200);
+        /* A sent message that waits (input can bring one) is delivered first: a peek that names queue status bits
+           and dispatches one returns nothing */
+        PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        memset(&msg, 0, sizeof(msg));
+        Ret = PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE | (QS_RAWINPUT << 16));
+        ok(Ret && msg.message == WM_KEYDOWN && msg.wParam == VK_F24, "got %d, message 0x%x\n", Ret, msg.message);
+        memset(&msg, 0, sizeof(msg));
+        Ret = PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE | (QS_RAWINPUT << 16));
+        ok(Ret && msg.message == WM_KEYUP && msg.wParam == VK_F24, "got %d, message 0x%x\n", Ret, msg.message);
+    }
+    DestroyWindow(hwnd);
 }
