@@ -386,8 +386,18 @@ static void Test_AllPostMessage(void)
 {
     HANDLE hThread;
     DWORD result, start, status;
+    HANDLE signalled;
 
     EnsureQueue();
+    DrainQueue();
+
+    /* A signalled handle comes before a posted message that is waiting */
+    signalled = CreateEventW(NULL, TRUE, TRUE, NULL);
+    ok(signalled != NULL, "CreateEventW failed\n");
+    PostThreadMessageW(GetCurrentThreadId(), WM_TEST, 0, 0);
+    result = MsgWaitForMultipleObjectsEx(1, &signalled, 200, QS_ALLPOSTMESSAGE, 0);
+    ok(result == WAIT_OBJECT_0, "wait with a signalled handle returned 0x%lx\n", result);
+    CloseHandle(signalled);
     DrainQueue();
 
     PostThreadMessageW(GetCurrentThreadId(), WM_TEST, 0, 0);
