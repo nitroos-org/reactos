@@ -2776,6 +2776,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    BOOL bGoneBeforeSizeMove = FALSE;
    PVOID pszClass = NULL, pszName = NULL;
    LARGE_STRING EditedName;
+   LPCWSTR OriginalName = NULL;   /* the name of the structure that EditedName stands in for until the creation ends */
    USER_HELD_POOL_ENTRY HeldEdited;
    BOOL bEdited = FALSE;
    PWND ret = NULL;
@@ -2996,6 +2997,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
             /* held until the creation ends (the thread can end in a hook or a window procedure of the next messages) */
             UserHoldPoolCo(pEdited, TAG_HOOK, &HeldEdited);
             bEdited = TRUE;
+            OriginalName = Cs->lpszName;
             Cs->lpszName = (LPCWSTR)&EditedName;
          }
       }
@@ -3441,7 +3443,12 @@ cleanup:
    if (pszName) IntHookStringFree(pszName);
    if (pszClass) IntHookStringFree(pszClass);
 
-   if (bEdited) UserFreePoolCo(&HeldEdited);
+   if (bEdited)
+   {
+      /* the caller's structure does not keep a pointer to the stack */
+      Cs->lpszName = OriginalName;
+      UserFreePoolCo(&HeldEdited);
+   }
    if (Window)
    {
       UserDerefObjectCo(Window);
