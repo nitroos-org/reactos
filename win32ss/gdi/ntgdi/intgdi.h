@@ -73,6 +73,8 @@ GreMoveTo( HDC hdc,
 
 /* Shape functions */
 
+ROP4 FASTCALL IntGetShapeFillRop(PDC dc, MIX mix);
+
 BOOL
 NTAPI
 GreGradientFill(

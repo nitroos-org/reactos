@@ -14,6 +14,16 @@
 #define Rsin(d) ((d) == 0.0 ? 0.0 : ((d) == 90.0 ? 1.0 : sin(d*M_PI/180.0)))
 #define Rcos(d) ((d) == 0.0 ? 1.0 : ((d) == 90.0 ? 0.0 : cos(d*M_PI/180.0)))
 
+/* How the interior of a shape is combined with what is there: SetROP2 applies to the pen and to the brush, mix is its
+ * operation. In the transparent background mode the gaps of a hatched brush leave the destination as it is. */
+ROP4
+FASTCALL
+IntGetShapeFillRop(PDC dc, MIX mix)
+{
+    mix |= (dc->pdcattr->jBkMode == OPAQUE ? mix : R2_NOP) << 8;
+    return MIX_TO_ROP4(mix);
+}
+
 BOOL FASTCALL
 IntGdiPolygon(PDC    dc,
               PPOINT Points,
@@ -107,7 +117,8 @@ IntGdiPolygon(PDC    dc,
                                   Points,
                                   Count,
                                   DestRect,
-                                  &BrushOrigin);
+                                  &BrushOrigin,
+                                  IntGetShapeFillRop(dc, FIXUP_ROP2(pdcattr->jROP2)));
         }
 
         // Draw the Polygon Edges with the current pen ( if not a NULL pen )
@@ -852,15 +863,24 @@ IntRectangle(PDC dc,
         if (!(pbrFill->flAttrs & BR_IS_NULL))
         {
             RECTL rcFill = DestRect;
+            MIX mix = FIXUP_ROP2(pdcattr->jROP2);
+            ROP4 rop4 = IntGetShapeFillRop(dc, mix);
 
-            /* The fill does not lie under the left and top edge of the outline of a dashed pen: the gaps of the
-               pattern show the background there (in the opaque mode they are painted over anyway) */
-            if (!(pbrLine->flAttrs & BR_IS_NULL) && pbrLine->dwStyleCount != 0 &&
-                (pbrLine->flAttrs & BR_IS_OLDSTYLEPEN) && !PATH_IsWidePen(dc, pbrLine))
+            /* The fill does not lie under the outline of a one-pixel pen: each pixel is combined once, and the gaps of
+               a dashed pen show the background (in the opaque mode they are painted over anyway) */
+            if (!(pbrLine->flAttrs & BR_IS_NULL) &&
+                (pbrLine->dwStyleCount == 0 || (pbrLine->flAttrs & BR_IS_OLDSTYLEPEN)) && !PATH_IsWidePen(dc, pbrLine))
             {
                 rcFill.left++;
                 rcFill.top++;
             }
+
+            /* An operation that does not depend on the brush has no gaps in a rectangle, unless its pen is wide or
+               geometric (as on Windows 10) */
+            if ((mix == R2_BLACK || mix == R2_NOT || mix == R2_WHITE) &&
+                ((pbrLine->flAttrs & BR_IS_NULL) ||
+                 ((pbrLine->ulPenStyle & PS_TYPE_MASK) != PS_GEOMETRIC && !PATH_IsWidePen(dc, pbrLine))))
+                rop4 = MIX_TO_ROP4(ROP2_TO_MIX(mix));
 
             BrushOrigin = *((PPOINTL)&pbrFill->ptOrigin);
             BrushOrigin.x += dc->ptlDCOrig.x;
@@ -876,7 +896,7 @@ IntRectangle(PDC dc,
                                    NULL,
                                    &dc->eboFill.BrushObject,
                                    &BrushOrigin,
-                                   ROP4_FROM_INDEX(R3_OPINDEX_PATCOPY));
+                                   rop4);
         }
     }
 

@@ -168,6 +168,7 @@ list(APPEND SOURCE
     SetSysColors.c
     SetWindowExtEx.c
     SetWorldTransform.c
+    ShapeFillRop2.c
     ShapeRobustness.c
     ShapesMetafileDC.c
     ShapeTransform.c

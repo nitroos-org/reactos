@@ -259,11 +259,14 @@ START_TEST(ArcFullSweep)
     GdiFlush();
     ok(CountInk(bits) == 0, "XORPEN: a second arc leaves %d pixels\n", CountInk(bits));
 
-    /* R2_NOT on a black bitmap: the pen colour does not matter, every pixel of the outline is inverted once */
+    /* R2_NOT on a black bitmap: the pen colour does not matter, every pixel of the outline is inverted once. The high byte
+       of a pixel, which BI_RGB does not use, is left out of the comparison */
     SetROP2(hdc, R2_NOT);
     ZeroMemory(bits, BW * BH * sizeof(DWORD));
     Arc(hdc, 0, 0, BW, BH, BW, BH / 2, BW, BH / 2);
     GdiFlush();
+    for (i = 0; i < BW * BH; i++)
+        bits[i] &= 0xFFFFFF;
     ok(memcmp(bits, copy, BW * BH * sizeof(DWORD)) == 0, "NOT: the arc does not draw the pixels of the ellipse (%d pixels)\n", CountInk(bits));
 
     /* Start and end on one ray from the centre (50, 40): the same outline, whatever the distance from the centre */

@@ -1722,12 +1722,11 @@ IntFillRect( DC *dc,
              PBRUSH pbrush,
              BOOL Pen)
 {
-    DWORD ROP = ROP4_FROM_INDEX(R3_OPINDEX_PATCOPY);
+    ROP4 ROP;
     RECTL DestRect;
     SURFACE *psurf;
     POINTL BrushOrigin;
     BOOL Ret = TRUE;
-    PDC_ATTR pdcattr;
 
     ASSERT(pbrush);
     ASSERT_DC_PREPARED(dc);
@@ -1741,8 +1740,6 @@ IntFillRect( DC *dc,
 
     if (!(pbrush->flAttrs & BR_IS_NULL))
     {
-        pdcattr = dc->pdcattr;
-
         /* Fix negative spaces */
         if (Width < 0)
         {
@@ -1779,8 +1776,10 @@ IntFillRect( DC *dc,
             }
         }
 
-        if (pdcattr->jROP2 == R2_XORPEN)
-            ROP = ROP4_FROM_INDEX(R3_OPINDEX_PATINVERT);
+        if (Pen)
+            ROP = MIX_TO_ROP4(ROP2_TO_MIX(FIXUP_ROP2(dc->pdcattr->jROP2)));
+        else
+            ROP = IntGetShapeFillRop(dc, FIXUP_ROP2(dc->pdcattr->jROP2));
 
         /* The shapes made of these rectangles count as drawn where the rectangles are (DCPREP_ACCUM_DEST) */
         DC_vRedirAddDrawn(dc, &DestRect);
