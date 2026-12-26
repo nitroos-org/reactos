@@ -60,6 +60,7 @@ list(APPEND SOURCE
     ConsoleHistoryBounds.c
     ConsoleHistoryBoundsPrivate.c
     ConsoleHistoryPopup.c
+    ConsolePropsHistory.c
     CopyFile2.c
     CopyFile2Identity.c
     CopyFileStreams.c
