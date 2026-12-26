@@ -850,6 +850,14 @@ void CDefView::UpdateStatusbar()
                 if (!_ILIsFolder(pidl))
                 {
                     bIsOnlyFoldersSelected = false;
+
+                    // The item holds 32 bits; INVALID_FILE_SIZE stands for a larger file: ask the folder
+                    if (cb == INVALID_FILE_SIZE && m_pSF2Parent)
+                    {
+                        UINT64 cbFull;
+                        if (SUCCEEDED(GetItemSize(pidl, cbFull)))
+                            cb = cbFull;
+                    }
                 }
             }
             else
