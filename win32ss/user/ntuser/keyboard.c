@@ -878,7 +878,7 @@ co_CallLowLevelKeyboardHook(WORD wVk, WORD wScanCode, DWORD dwFlags, BOOL bInjec
     else
         uMsg = WM_KEYDOWN;
 
-    return co_HOOK_CallHooks(WH_KEYBOARD_LL, HC_ACTION, uMsg, (LPARAM)&KbdHookData);
+    return co_HOOK_CallLowLevelHooks(WH_KEYBOARD_LL, HC_ACTION, uMsg, (LPARAM)&KbdHookData, IntHookInputTargetLevel(FALSE));
 }
 
 /*
