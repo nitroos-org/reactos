@@ -371,10 +371,42 @@ static RPC_STATUS process_bind_packet(RpcConnection *conn, RpcPktBindHdr *hdr,
     return status;
 }
 
+/* Answer an alter_context that is not taken with a fault, as Windows 10.0.19045 does (measured over ncacn_np and
+ * ncacn_ip_tcp with Negotiate at the level connect): the call id of that packet, "did not execute", no verifier. The
+ * caller ends the connection. Sent as it is: RPCRT4_Send would sign it when the exchange was complete. */
+static void send_alter_context_fault(RpcConnection *conn, const RpcPktCommonHdr *hdr, NCA_STATUS status)
+{
+    RpcPktHdr *fault = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION, status);
+
+    if (!fault)
+        return;
+    fault->common.call_id = hdr->call_id;
+    fault->common.flags = RPC_FLG_FIRST | RPC_FLG_LAST | RPC_FLG_DID_NOT_EXECUTE;
+    fault->fault.alloc_hint = fault->common.frag_len;
+    if (rpcrt4_conn_write(conn, fault, fault->common.frag_len) < 0)
+        WARN("the fault for an alter_context was not sent\n");
+    free(fault);
+}
+
+/* The fault status for a token of an alter_context that the security package refused, 0 for no answer. Measured: a
+ * refused account gives ERROR_ACCESS_DENIED (SEC_E_LOGON_DENIED here); a changed last byte of the token, which is in
+ * the sequence number of SPNEGO's mechListMIC, gives RPC_S_SEC_PKG_ERROR (SEC_E_OUT_OF_SEQUENCE here). What Windows
+ * sends for any other refusal is not known: the connection just ends. */
+static NCA_STATUS alter_context_auth_fault(SECURITY_STATUS error)
+{
+    switch (error)
+    {
+        case SEC_E_LOGON_DENIED:    return ERROR_ACCESS_DENIED;
+        case SEC_E_OUT_OF_SEQUENCE: return RPC_S_SEC_PKG_ERROR;
+        default:                    return 0;
+    }
+}
+
 /* An alter_context is taken as the next leg of the authentication exchange the bind began (SPNEGO sends the
  * AUTHENTICATE and its mechListMIC in it, and the reply carries the server's last token). Everything in it comes from
  * the client: it is accepted only on a bound connection whose exchange is still going on, with the service, level and
- * context id of the bind, and for the interface the connection is bound to. Anything else ends the connection. */
+ * context id of the bind, and for the interface the connection is bound to. Anything else ends the connection; the
+ * refusals whose answer was measured on Windows are answered first. */
 static RPC_STATUS process_alter_context_packet(RpcConnection *conn, RpcPktBindHdr *hdr, RPC_MESSAGE *msg,
                                                unsigned char *auth_data, ULONG auth_length)
 {
@@ -386,7 +418,26 @@ static RPC_STATUS process_alter_context_packet(RpcConnection *conn, RpcPktBindHd
     ULONG auth_length_out = 0, pos, i;
     RPC_STATUS status;
 
-    if (UuidIsNil(&conn->ActiveInterface.SyntaxGUID, &status) || !conn->server_binding ||
+    if (!conn->server_binding)
+    {
+        /* no bind came before it: refused as a bind is */
+        WARN("alter_context before a bind\n");
+        response = handle_bind_error(conn, RPC_S_PROTOCOL_ERROR);
+        if (response)
+        {
+            response->common.call_id = hdr->common.call_id;
+            RPCRT4_Send(conn, response, NULL, 0);
+            free(response);
+        }
+        return RPC_S_PROTOCOL_ERROR;
+    }
+    if (conn->auth_complete && auth_length && auth_data)
+    {
+        WARN("alter_context with a token after the end of the authentication exchange\n");
+        send_alter_context_fault(conn, &hdr->common, ERROR_ACCESS_DENIED);
+        return RPC_S_PROTOCOL_ERROR;
+    }
+    if (UuidIsNil(&conn->ActiveInterface.SyntaxGUID, &status) ||
         !conn->server_binding->Assoc || !auth_length || !auth_data || !conn->AuthInfo ||
         !SecIsValidHandle(&conn->ctx) || conn->auth_complete)
     {
@@ -398,20 +449,25 @@ static RPC_STATUS process_alter_context_packet(RpcConnection *conn, RpcPktBindHd
     {
         WARN("alter_context of another authentication (service %u level %u context %u)\n", verifier->auth_type,
              verifier->auth_level, verifier->auth_context_id);
+        send_alter_context_fault(conn, &hdr->common, ERROR_ACCESS_DENIED);
         return RPC_S_PROTOCOL_ERROR;
     }
 
-    /* the presentation contexts, each wholly inside the data */
-    if (!hdr->num_elements)
-        return RPC_S_PROTOCOL_ERROR;
+    /* the presentation contexts, at least one and each wholly inside the data */
     for (i = 0, pos = 0; i < hdr->num_elements; i++)
     {
         if (msg->BufferLength < pos || msg->BufferLength - pos < FIELD_OFFSET(RpcContextElement, transfer_syntaxes[0]))
-            return RPC_S_PROTOCOL_ERROR;
+            break;
         ctxt_elem = (RpcContextElement *)((unsigned char *)msg->Buffer + pos);
         if (msg->BufferLength - pos < FIELD_OFFSET(RpcContextElement, transfer_syntaxes[ctxt_elem->num_syntaxes]))
-            return RPC_S_PROTOCOL_ERROR;
+            break;
         pos += FIELD_OFFSET(RpcContextElement, transfer_syntaxes[ctxt_elem->num_syntaxes]);
+    }
+    if (!hdr->num_elements || i < hdr->num_elements)
+    {
+        WARN("alter_context with inconsistent presentation contexts (%u)\n", hdr->num_elements);
+        send_alter_context_fault(conn, &hdr->common, NCA_S_PROTO_ERROR);
+        return RPC_S_PROTOCOL_ERROR;
     }
 
     results = calloc(hdr->num_elements, sizeof(*results));
@@ -456,6 +512,14 @@ static RPC_STATUS process_alter_context_packet(RpcConnection *conn, RpcPktBindHd
     {
         free(auth_data_out);
         free(results);
+        /* a refused token: the client waits for the answer to this packet */
+        if (status == ERROR_ACCESS_DENIED)
+        {
+            NCA_STATUS fault = alter_context_auth_fault(conn->auth_error);
+
+            if (fault)
+                send_alter_context_fault(conn, &hdr->common, fault);
+        }
         return status;
     }
 
