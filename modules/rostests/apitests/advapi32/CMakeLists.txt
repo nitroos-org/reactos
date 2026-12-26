@@ -65,6 +65,7 @@ list(APPEND SOURCE
     CreateProcessAsUserToken.c
     CreateProcessAsUserRights.c
     CreateProcessAsUserTokenSd.c
+    CreateProcessAsUserDefaultDacl.c
     CreateProcessWithLogon.c
     CreateProcessWithToken.c
     CreateEnvironmentBlockProfile.c
