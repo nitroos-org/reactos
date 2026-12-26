@@ -4264,6 +4264,41 @@ RtlpFollowsPreviousEntry(PHEAP_SEGMENT Segment, PHEAP_ENTRY Entry)
     return Previous->Size == Entry->PreviousSize;
 }
 
+/* TRUE if the tail pattern of a block with an allocation of its own can be compared. Where the pattern is comes
+   from the header in front of the block, which an overrun or underrun can write. The only record of the
+   allocation that such a write does not reach is the system's: its committed size has to be the one the header
+   names, and the pattern has to lie behind the header and in front of that end */
+static
+BOOLEAN
+RtlpBigBlockTailIsInside(PHEAP_ENTRY HeapEntry)
+{
+    PHEAP_VIRTUAL_ALLOC_ENTRY VirtualEntry = CONTAINING_RECORD(HeapEntry, HEAP_VIRTUAL_ALLOC_ENTRY, BusyBlock);
+    MEMORY_BASIC_INFORMATION Information;
+    SIZE_T Committed = 0;
+
+    /* The unused bytes hold the header and, behind the user's bytes, the pattern */
+    if (HeapEntry->Size < sizeof(HEAP_VIRTUAL_ALLOC_ENTRY) + HEAP_ENTRY_SIZE ||
+        HeapEntry->Size > VirtualEntry->CommitSize)
+    {
+        return FALSE;
+    }
+
+    /* A kernel mode heap has only the header to go by */
+    if (RtlpGetMode() != UserMode)
+        return VirtualEntry->CommitSize <= VirtualEntry->ReserveSize;
+
+    /* The committed pages of one allocation can be several regions, by their protection */
+    while (NT_SUCCESS(ZwQueryVirtualMemory(NtCurrentProcess(), (PCHAR)VirtualEntry + Committed,
+                                           MemoryBasicInformation, &Information, sizeof(Information), NULL)) &&
+           Information.AllocationBase == VirtualEntry &&
+           Information.State == MEM_COMMIT)
+    {
+        Committed += Information.RegionSize;
+    }
+
+    return Committed == VirtualEntry->CommitSize;
+}
+
 /* Reads one byte of the header at Entry and tells whether it is on a guard page. The guard is consumed by the
    read, as by any access to such a page. No other exception is handled here */
 static
@@ -4362,6 +4397,8 @@ RtlpCheckHeapEntry(
     if (SegmentOffset == HEAP_SEGMENTS)
     {
         if (!(HeapEntry->Flags & HEAP_ENTRY_VIRTUAL_ALLOC)) goto invalid_entry;
+        if ((HeapEntry->Flags & HEAP_ENTRY_FILL_PATTERN) && !RtlpBigBlockTailIsInside(HeapEntry))
+            goto invalid_entry;
     }
     else
     {
@@ -4872,8 +4909,11 @@ RtlpValidateHeap(PHEAP Heap,
         /* We can only check the fill pattern */
         if (VirtualAllocBlock->BusyBlock.Flags & HEAP_ENTRY_FILL_PATTERN)
         {
-            if (!RtlpCheckInUsePattern(&VirtualAllocBlock->BusyBlock))
+            if (!RtlpBigBlockTailIsInside(&VirtualAllocBlock->BusyBlock) ||
+                !RtlpCheckInUsePattern(&VirtualAllocBlock->BusyBlock))
+            {
                 return FALSE;
+            }
         }
 
         NextEntry = NextEntry->Flink;

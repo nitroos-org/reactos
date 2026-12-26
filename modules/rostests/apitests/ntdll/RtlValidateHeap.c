@@ -339,6 +339,129 @@ GuardPageCase(int Case)
     return 0;
 }
 
+enum
+{
+    LAYOUT_SIZE_INTO_UNCOMMITTED,
+    LAYOUT_BLOCK_OVER_HOLE
+};
+
+/* Tail checking and a block whose header gives a wrong size. Where the pattern would be in memory that is not
+   committed, the block is refused as unreadable. A block that reaches over a part that is no longer committed
+   validates when the bytes at its end are a pattern. The exit code is 0 if it is so */
+static UINT
+LayoutCase(int Case)
+{
+    const SIZE_T Unit = 2 * sizeof(PVOID);
+    RTL_HEAP_PARAMETERS Parameters = { sizeof(Parameters) };
+    MEMORY_BASIC_INFORMATION Info;
+    SIZE_T Size, Middle;
+    PUCHAR First, Second, Third, End;
+    USHORT Right, Wrong;
+    HANDLE Heap;
+
+    if (Case == LAYOUT_SIZE_INTO_UNCOMMITTED)
+    {
+        Heap = RtlCreateHeap(HEAP_GROWABLE | HEAP_TAIL_CHECKING_ENABLED, NULL, 0x100000, 0x1000, NULL, NULL);
+        Middle = 64;
+    }
+    else
+    {
+        Parameters.DeCommitFreeBlockThreshold = 0x1000;
+        Parameters.DeCommitTotalFreeThreshold = 0x1000;
+        Heap = RtlCreateHeap(HEAP_GROWABLE | HEAP_TAIL_CHECKING_ENABLED, NULL, 0x40000, 0x10000,
+                             NULL, &Parameters);
+        Middle = 0x8000;
+    }
+    if (!Heap)
+        return 2;
+    First = HeapAlloc(Heap, 0, 64);
+    Second = HeapAlloc(Heap, 0, Middle);
+    Third = HeapAlloc(Heap, 0, 64);
+    if (!First || Second <= First || Third <= Second)
+        return 3;
+    Right = (USHORT)((Second - First) / Unit);
+
+    if (Case == LAYOUT_SIZE_INTO_UNCOMMITTED)
+    {
+        for (End = First; VirtualQuery(End, &Info, sizeof(Info)) && Info.State == MEM_COMMIT;)
+            End = (PUCHAR)Info.BaseAddress + Info.RegionSize;
+        Size = (End + 0x400 - First) / Unit;
+    }
+    else
+    {
+        HeapFree(Heap, 0, Second);
+        Size = (Third - First) / Unit;
+    }
+    Wrong = (USHORT)Size;
+    ChangeSize(First, Right, Wrong);
+
+    SetLastError(UNCHANGED);
+    if (Case == LAYOUT_SIZE_INTO_UNCOMMITTED)
+    {
+        if (HeapValidate(Heap, 0, First))
+            return 1;
+        return GetLastError() == ERROR_NOACCESS ? 0 : 4;
+    }
+    return HeapValidate(Heap, 0, First) ? 0 : 1;
+}
+
+enum
+{
+    BIG_RIGHT_HEADER_AND_PATTERN,
+    BIG_COMMIT_SIZE_TOO_LARGE,
+    BIG_COMMIT_SIZE_TOO_SMALL,
+    BIG_NO_ROOM_FOR_PATTERN
+};
+
+/* A block with an allocation of its own, whose header says that it has a pattern behind it: the pattern is
+   compared only where the header agrees with the allocation. The offsets are those of the ReactOS header. The
+   exit code is 0 if the block, and the heap, validate or are refused as intended */
+static UINT
+BigBlockCase(int Case)
+{
+    const SIZE_T Size = 0x400000;
+    HANDLE Heap = HeapCreate(0, 0, 0);
+    PUCHAR Block;
+    SIZE_T *CommitSize;
+    USHORT *UnusedBytes;
+    BOOL Expected = (Case == BIG_RIGHT_HEADER_AND_PATTERN);
+    MEMORY_BASIC_INFORMATION Info;
+
+    if (!Heap)
+        return 2;
+    Block = HeapAlloc(Heap, 0, Size);
+    if (!Block || !HeapValidate(Heap, 0, Block) || !HeapValidate(Heap, 0, NULL))
+        return 3;
+    CommitSize = (SIZE_T *)(Block - 2 * sizeof(PVOID)) - 2;
+    UnusedBytes = (USHORT *)(Block - 8);
+    if (*CommitSize < Size || *CommitSize - *UnusedBytes != Size)
+        return 4;
+
+    /* the flag, and the bytes it stands for */
+    Block[-6] |= 0x04;
+    FillMemory(Block + Size, 2 * sizeof(PVOID), 0xab);
+    if (Case == BIG_COMMIT_SIZE_TOO_LARGE)
+        *CommitSize += 0x100000;
+    else if (Case == BIG_COMMIT_SIZE_TOO_SMALL)
+        *CommitSize -= 0x1000;
+    else if (Case == BIG_NO_ROOM_FOR_PATTERN)
+    {
+        /* the unused bytes are the header's alone */
+        if (!VirtualQuery(Block, &Info, sizeof(Info)))
+            return 7;
+        *UnusedBytes = (USHORT)(Block - (PUCHAR)Info.AllocationBase);
+    }
+
+    SetLastError(UNCHANGED);
+    if (!HeapValidate(Heap, 0, Block) != !Expected)
+        return 1;
+    if (GetLastError() != UNCHANGED)
+        return 5;
+    if (!HeapValidate(Heap, 0, NULL) != !Expected)
+        return 6;
+    return 0;
+}
+
 /* Runs a case of this test in a process of its own and checks that it ended with 0 */
 static void
 CheckInChild(const char *Program, const char *Parameters, int Line)
@@ -376,11 +499,11 @@ CheckFreedLastBlock(const char *Program, ULONG Flags, BOOL Decommit)
 }
 
 static void
-CheckGuardPage(const char *Program, int Case)
+CheckCase(const char *Program, const char *Name, int Case)
 {
     char Parameters[32];
 
-    sprintf(Parameters, "guard %d", Case);
+    sprintf(Parameters, "%s %d", Name, Case);
     CheckInChild(Program, Parameters, __LINE__);
 }
 
@@ -396,6 +519,10 @@ START_TEST(RtlValidateHeap)
     {
         if (!strcmp(Arguments[2], "guard"))
             ExitProcess(GuardPageCase(atoi(Arguments[3])));
+        if (!strcmp(Arguments[2], "layout"))
+            ExitProcess(LayoutCase(atoi(Arguments[3])));
+        if (!strcmp(Arguments[2], "big"))
+            ExitProcess(BigBlockCase(atoi(Arguments[3])));
         ExitProcess(FreedLastBlock(strtoul(Arguments[2], NULL, 16), atoi(Arguments[3])));
     }
 
@@ -461,9 +588,21 @@ START_TEST(RtlValidateHeap)
     CheckFreedLastBlock(Arguments[0], HEAP_TAIL_CHECKING_ENABLED, FALSE);
     CheckFreedLastBlock(Arguments[0], HEAP_TAIL_CHECKING_ENABLED, TRUE);
 
-    CheckGuardPage(Arguments[0], GUARD_OUTSIDE_HEAP);
-    CheckGuardPage(Arguments[0], GUARD_INSIDE_BLOCK);
-    CheckGuardPage(Arguments[0], GUARD_BLOCK_HEADER);
+    CheckCase(Arguments[0], "guard", GUARD_OUTSIDE_HEAP);
+    CheckCase(Arguments[0], "guard", GUARD_INSIDE_BLOCK);
+    CheckCase(Arguments[0], "guard", GUARD_BLOCK_HEADER);
+
+    CheckCase(Arguments[0], "layout", LAYOUT_SIZE_INTO_UNCOMMITTED);
+    CheckCase(Arguments[0], "layout", LAYOUT_BLOCK_OVER_HOLE);
+
+    /* the header of such a block is not the same elsewhere */
+    if (is_reactos())
+    {
+        CheckCase(Arguments[0], "big", BIG_RIGHT_HEADER_AND_PATTERN);
+        CheckCase(Arguments[0], "big", BIG_COMMIT_SIZE_TOO_LARGE);
+        CheckCase(Arguments[0], "big", BIG_COMMIT_SIZE_TOO_SMALL);
+        CheckCase(Arguments[0], "big", BIG_NO_ROOM_FOR_PATTERN);
+    }
 
     CheckOverrun('A');
     CheckOverrun(0);
