@@ -770,6 +770,7 @@ CheckForValidPEAndVendor(
     PVOID VersionBuffer = NULL; // Read-only
     ULONG VersionSize = 0;
     PVOID pvData = NULL;
+    PCWSTR Vendor = NULL;
     UINT BufLen = 0;
 
     if (VendorName->MaximumLength < sizeof(UNICODE_NULL))
@@ -826,19 +827,21 @@ CheckForValidPEAndVendor(
                             L"StringFileInfo\\%04X%04X\\CompanyName",
                             wCodePage, wLangID);
 
-        Status = NtVerQueryValue(VersionBuffer, VersionSize, FileInfo, &pvData, &BufLen);
+        /* The company name must be a text: its length then counts the characters inside its node, which is all
+           the copy reads (a value of the binary type, whose length counts bytes, is not taken) */
+        Status = NtVerQueryText(VersionBuffer, VersionSize, FileInfo, &Vendor, &BufLen);
 
-        /* Fixup the Status in case pvData is NULL */
-        if (NT_SUCCESS(Status) && !pvData)
+        /* Fixup the Status in case the text is empty */
+        if (NT_SUCCESS(Status) && !Vendor)
             Status = STATUS_NOT_FOUND;
 
-        if (NT_SUCCESS(Status) /*&& pvData*/)
+        if (NT_SUCCESS(Status))
         {
             /* BufLen includes the NULL terminator count */
-            DPRINT("Found version vendor: \"%S\" for file '%S'\n", pvData, PathNameToFile);
+            DPRINT("Found version vendor: \"%.*S\" for file '%S'\n", (int)BufLen, Vendor, PathNameToFile);
 
             RtlStringCbCopyNW(VendorName->Buffer, VendorName->MaximumLength,
-                              pvData, BufLen * sizeof(WCHAR));
+                              Vendor, BufLen * sizeof(WCHAR));
             VendorName->Length = (USHORT)wcslen(VendorName->Buffer) * sizeof(WCHAR);
 
             Success = TRUE;

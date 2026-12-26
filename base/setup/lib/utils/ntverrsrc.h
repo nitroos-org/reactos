@@ -21,4 +21,12 @@ NtVerQueryValue(
     OUT PVOID* lplpBuffer,
     OUT PUINT puLen);
 
+NTSTATUS
+NtVerQueryText(
+    IN const VOID* pBlock,
+    IN ULONG BlockSize,
+    IN PCWSTR lpSubBlock,
+    OUT PCWSTR* pText,
+    OUT PUINT pcchText);
+
 /* EOF */

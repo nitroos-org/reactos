@@ -235,13 +235,14 @@ VersionInfo32_QueryValue(
  * wValueLength is more than the bytes left in it, is not found; *puLen counts characters for text (at most the
  * characters left in the node), bytes otherwise; an empty value is returned as NULL with a length of 0.
  */
-NTSTATUS
-NtVerQueryValue(
+static NTSTATUS
+VersionResource_Query(
     IN const VOID* pBlock,
     IN ULONG BlockSize,
     IN PCWSTR lpSubBlock,
     OUT PVOID* lplpBuffer,
-    OUT PUINT puLen)
+    OUT PUINT puLen OPTIONAL,
+    OUT BOOL* pbText OPTIONAL)
 {
     PCVS_VERSION_INFO_STRUCT32 info = pBlock;
 
@@ -259,7 +260,48 @@ NtVerQueryValue(
     if (!lpSubBlock || !*lpSubBlock)
         lpSubBlock = L"\\";
 
-    return VersionInfo32_QueryValue(info, lpSubBlock, lplpBuffer, puLen, NULL);
+    return VersionInfo32_QueryValue(info, lpSubBlock, lplpBuffer, puLen, pbText);
+}
+
+NTSTATUS
+NtVerQueryValue(
+    IN const VOID* pBlock,
+    IN ULONG BlockSize,
+    IN PCWSTR lpSubBlock,
+    OUT PVOID* lplpBuffer,
+    OUT PUINT puLen)
+{
+    return VersionResource_Query(pBlock, BlockSize, lpSubBlock, lplpBuffer, puLen, NULL);
+}
+
+/*
+ * As NtVerQueryValue, for a value that must be text: a value whose node is not of the text type (wType 0, where
+ * wValueLength counts bytes) is not found. *pcchText counts characters and is at most the characters left in the node,
+ * so a caller that reads *pcchText characters stays inside the node.
+ */
+NTSTATUS
+NtVerQueryText(
+    IN const VOID* pBlock,
+    IN ULONG BlockSize,
+    IN PCWSTR lpSubBlock,
+    OUT PCWSTR* pText,
+    OUT PUINT pcchText)
+{
+    PVOID Value = NULL;
+    UINT Length = 0;
+    BOOL IsText = FALSE;
+    NTSTATUS Status;
+
+    *pText = NULL;
+    *pcchText = 0;
+    Status = VersionResource_Query(pBlock, BlockSize, lpSubBlock, &Value, &Length, &IsText);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (!IsText)
+        return STATUS_RESOURCE_TYPE_NOT_FOUND;
+    *pText = Value;
+    *pcchText = Length;
+    return STATUS_SUCCESS;
 }
 
 /* EOF */

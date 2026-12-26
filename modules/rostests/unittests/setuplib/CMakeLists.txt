@@ -10,6 +10,7 @@ endif()
 list(APPEND SOURCE
     AutounattendParse.c
     BootEntryIdentity.c
+    CompanyNameText.c
     ComponentsList.c
     FreeLdrIniUpdate.c
     GptLayout.c
