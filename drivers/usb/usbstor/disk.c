@@ -179,6 +179,14 @@ USBSTOR_HandleInternalDeviceControl(
             // wait for pending requests to finish
             USBSTOR_QueueWaitForPendingRequests(PDODeviceExtension->LowerDeviceObject);
 
+            // nothing reached a device that left the bus: the flush fails, as its requests did
+            if (((PFDO_DEVICE_EXTENSION)PDODeviceExtension->LowerDeviceObject->DeviceExtension)->DeviceGone)
+            {
+                Request->SrbStatus = SRB_STATUS_NO_DEVICE;
+                Status = STATUS_DEVICE_DOES_NOT_EXIST;
+                break;
+            }
+
             Request->SrbStatus = SRB_STATUS_SUCCESS;
             Status = STATUS_SUCCESS;
             break;

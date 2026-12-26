@@ -146,6 +146,7 @@ typedef struct
     KSPIN_LOCK CommonLock;
     PIO_WORKITEM ResetDeviceWorkItem;
     ULONG Flags;
+    BOOLEAN DeviceGone;                                                                  // the device left the bus: every request fails at once
     IRP_CONTEXT CurrentIrpContext;
 }FDO_DEVICE_EXTENSION, *PFDO_DEVICE_EXTENSION;
 
@@ -366,5 +367,11 @@ VOID
 NTAPI
 USBSTOR_QueueResetDevice(
     IN PFDO_DEVICE_EXTENSION FDODeviceExtension);
+
+VOID
+USBSTOR_SetResetRecoveryStatus(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension,
+    IN PIRP Irp,
+    IN PSCSI_REQUEST_BLOCK Request);
 
 #endif // _USBSTOR_H_

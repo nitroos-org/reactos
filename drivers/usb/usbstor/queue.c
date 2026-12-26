@@ -68,7 +68,7 @@ USBSTOR_Cancel(
     USBSTOR_QueueTerminateRequest(DeviceObject, Irp);
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
-    USBSTOR_QueueNextRequest(DeviceObject);
+    // A waiting request left the list; the active one, or the reset recovery, still starts the next.
 }
 
 BOOLEAN
@@ -112,8 +112,8 @@ USBSTOR_QueueAddIrp(
 
     if (SrbProcessing)
     {
-        ASSERT(FDODeviceExtension->ActiveSrb != NULL);
-
+        // No request is active while a reset recovery runs (the failed one has ended): the list
+        // waits for USBSTOR_ResetDeviceWorkItemRoutine, so ActiveSrb may be NULL here.
         OldDriverCancel = IoSetCancelRoutine(Irp, USBSTOR_Cancel);
     }
     else
@@ -228,11 +228,19 @@ USBSTOR_QueueNextRequest(
     FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
     ASSERT(FDODeviceExtension->Common.IsFDO);
 
-    // check first if there's already a request pending or the queue is frozen
-    if (FDODeviceExtension->ActiveSrb != NULL ||
-        BooleanFlagOn(FDODeviceExtension->Flags, USBSTOR_FDO_FLAGS_IRP_LIST_FREEZE))
+    // check first if the queue is frozen
+    if (BooleanFlagOn(FDODeviceExtension->Flags, USBSTOR_FDO_FLAGS_IRP_LIST_FREEZE))
     {
         // no work to do yet
+        return;
+    }
+
+    // Every caller has just ended the active request, and its StartIo left the device busy for the
+    // I/O manager. A request that USBSTOR_QueueAddIrp made the active one since then went to the
+    // device queue through IoStartPacket (or is about to): releasing the device queue starts it.
+    if (FDODeviceExtension->ActiveSrb != NULL)
+    {
+        IoStartNextPacket(DeviceObject, TRUE);
         return;
     }
 
@@ -343,9 +351,9 @@ USBSTOR_StartIo(
     Request = IoStack->Parameters.Scsi.Srb;
     ASSERT(PDODeviceExtension->Common.IsFDO == FALSE);
 
-    if (ResetInProgress)
+    if (ResetInProgress || FDODeviceExtension->DeviceGone)
     {
-        // hard reset is in progress
+        // hard reset is in progress, or the device left the bus
         Request->SrbStatus = SRB_STATUS_NO_DEVICE;
         Request->DataTransferLength = 0;
         Irp->IoStatus.Information = 0;
