@@ -1483,59 +1483,70 @@ ExGetPoolTagInfo(IN PSYSTEM_POOLTAG_INFORMATION SystemInformation,
     KeGenericCallDpc(ExpGetPoolTagInfoTarget, &Context);
 
     //
-    // Now parse the results
+    // Now parse the results. A write to the caller's buffer can raise: the
+    // temporary buffer is freed on that way out too
     //
-    for (TrackerEntry = Buffer; TrackerEntry < (Buffer + EntryCount); TrackerEntry++)
+    _SEH2_TRY
     {
-        //
-        // If the entry is empty, skip it
-        //
-        if (!TrackerEntry->Key) continue;
-
-        //
-        // Otherwise, add one more entry to the caller's buffer, and ensure that
-        // enough space has been allocated in it
-        //
-        SystemInformation->Count++;
-        CurrentLength += sizeof(*TagEntry);
-        if (SystemInformationLength < CurrentLength)
+        for (TrackerEntry = Buffer; TrackerEntry < (Buffer + EntryCount); TrackerEntry++)
         {
             //
-            // The caller's buffer is too small, so set a failure code. The
-            // caller will know the count, as well as how much space is needed.
+            // If the entry is empty, skip it
             //
-            // We do NOT break out of the loop, because we want to keep incrementing
-            // the Count as well as CurrentLength so that the caller can know the
-            // final numbers
-            //
-            Status = STATUS_INFO_LENGTH_MISMATCH;
-        }
-        else
-        {
-            //
-            // Small sanity check that our accounting is working correctly
-            //
-            ASSERT(TrackerEntry->PagedAllocs >= TrackerEntry->PagedFrees);
-            ASSERT(TrackerEntry->NonPagedAllocs >= TrackerEntry->NonPagedFrees);
+            if (!TrackerEntry->Key) continue;
 
             //
-            // Return the data into the caller's buffer
+            // Otherwise, add one more entry to the caller's buffer, and ensure that
+            // enough space has been allocated in it
             //
-            TagEntry->TagUlong = TrackerEntry->Key;
-            TagEntry->PagedAllocs = TrackerEntry->PagedAllocs;
-            TagEntry->PagedFrees = TrackerEntry->PagedFrees;
-            TagEntry->PagedUsed = TrackerEntry->PagedBytes;
-            TagEntry->NonPagedAllocs = TrackerEntry->NonPagedAllocs;
-            TagEntry->NonPagedFrees = TrackerEntry->NonPagedFrees;
-            TagEntry->NonPagedUsed = TrackerEntry->NonPagedBytes;
-            TagEntry++;
+            SystemInformation->Count++;
+            CurrentLength += sizeof(*TagEntry);
+            if (SystemInformationLength < CurrentLength)
+            {
+                //
+                // The caller's buffer is too small, so set a failure code. The
+                // caller will know the count, as well as how much space is needed.
+                //
+                // We do NOT break out of the loop, because we want to keep incrementing
+                // the Count as well as CurrentLength so that the caller can know the
+                // final numbers
+                //
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+            }
+            else
+            {
+                //
+                // Small sanity check that our accounting is working correctly
+                //
+                ASSERT(TrackerEntry->PagedAllocs >= TrackerEntry->PagedFrees);
+                ASSERT(TrackerEntry->NonPagedAllocs >= TrackerEntry->NonPagedFrees);
+
+                //
+                // Return the data into the caller's buffer
+                //
+                TagEntry->TagUlong = TrackerEntry->Key;
+                TagEntry->PagedAllocs = TrackerEntry->PagedAllocs;
+                TagEntry->PagedFrees = TrackerEntry->PagedFrees;
+                TagEntry->PagedUsed = TrackerEntry->PagedBytes;
+                TagEntry->NonPagedAllocs = TrackerEntry->NonPagedAllocs;
+                TagEntry->NonPagedFrees = TrackerEntry->NonPagedFrees;
+                TagEntry->NonPagedUsed = TrackerEntry->NonPagedBytes;
+                TagEntry++;
+            }
         }
     }
+    _SEH2_FINALLY
+    {
+        //
+        // Free the "Generic DPC" temporary buffer
+        //
+        ExFreePoolWithTag(Buffer, 'ofnI');
+    }
+    _SEH2_END;
 
     //
-    // Free the "Generic DPC" temporary buffer, return the buffer length and status
+    // Return the buffer length and status
     //
-    ExFreePoolWithTag(Buffer, 'ofnI');
     if (ReturnLength) *ReturnLength = CurrentLength;
     return Status;
 }
