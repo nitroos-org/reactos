@@ -827,12 +827,84 @@ static BOOL actctx_get_typelib_module(REFIID iid, WCHAR *module, DWORD len)
     return TRUE;
 }
 
+static LSTATUS open_classes_key_ascii(const char *name, REGSAM access, HKEY *key)
+{
+    WCHAR nameW[316];
+
+    if (!MultiByteToWideChar(CP_ACP, 0, name, -1, nameW, ARRAY_SIZE(nameW)))
+        return ERROR_FILE_NOT_FOUND;
+    return __reactos_open_typelib_key(HKEY_CLASSES_ROOT, nameW, access, key);
+}
+
+static LSTATUS open_interface_key_ascii(const char *name, REGSAM access, HKEY *key)
+{
+    WCHAR nameW[316];
+
+    if (!MultiByteToWideChar(CP_ACP, 0, name, -1, nameW, ARRAY_SIZE(nameW)))
+        return ERROR_FILE_NOT_FOUND;
+    return __reactos_open_interface_typelib_key(nameW, access, key);
+}
+
+static LSTATUS query_classes_value(const char *name, char *value, LONG *size)
+{
+    LSTATUS err;
+    HKEY key;
+
+    err = open_classes_key_ascii(name, KEY_QUERY_VALUE, &key);
+    if (err) return err;
+    err = RegQueryValueA(key, NULL, value, size);
+    RegCloseKey(key);
+    return err;
+}
+
+/* The library and version that an Interface\{iid}\TypeLib key names. Closes the key. */
+static BOOL read_interface_typelib(HKEY key, char *tlguid, DWORD tlguidlen, char *ver, DWORD verlen)
+{
+    DWORD type;
+    BOOL ret = FALSE;
+
+    if (RegQueryValueExA(key, NULL, NULL, &type, (BYTE *)tlguid, &tlguidlen))
+        ERR("Getting typelib guid failed.\n");
+    else if (RegQueryValueExA(key, "Version", NULL, &type, (BYTE *)ver, &verlen))
+        ERR("Could not get version value?\n");
+    else
+        ret = TRUE;
+
+    RegCloseKey(key);
+    return ret;
+}
+
+/* The file of a registered type library: this bitness's, else on 64 bit the 32-bit one */
+static LSTATUS query_typelib_file(const char *tlguid, const char *ver, char *file, LONG size)
+{
+    char key[316];
+    LONG len = size;
+    LSTATUS err;
+
+    snprintf(key, sizeof(key), "Typelib\\%s\\%s\\0\\win%u", tlguid, ver, sizeof(void *) == 8 ? 64 : 32);
+    err = query_classes_value(key, file, &len);
+#ifdef _WIN64
+    if (err)
+    {
+        LSTATUS other;
+
+        snprintf(key, sizeof(key), "Typelib\\%s\\%s\\0\\win32", tlguid, ver);
+        len = size;
+        other = query_classes_value(key, file, &len);
+        /* A key that refuses the thread is not one that is missing */
+        if (!other || err == ERROR_FILE_NOT_FOUND)
+            err = other;
+    }
+#endif
+    return err;
+}
+
 static HRESULT reg_get_typelib_module(REFIID iid, WCHAR *module, DWORD len)
 {
     REGSAM opposite = (sizeof(void*) == 8) ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
-    char tlguid[200], typelibkey[316], interfacekey[300], ver[100], tlfn[260];
-    DWORD tlguidlen, verlen, type;
-    LONG tlfnlen, err;
+    char tlguid[200], interfacekey[300], ver[100], tlfn[260];
+    REGSAM view = 0;
+    LONG err;
     BOOL is_wow64;
     HKEY ikey;
 
@@ -842,54 +914,51 @@ static HRESULT reg_get_typelib_module(REFIID iid, WCHAR *module, DWORD len)
         iid->Data4[4], iid->Data4[5], iid->Data4[6], iid->Data4[7]
     );
 
-    err = RegOpenKeyExA(HKEY_CLASSES_ROOT,interfacekey,0,KEY_READ,&ikey);
+    err = open_interface_key_ascii(interfacekey, KEY_READ, &ikey);
     if (err && (opposite == KEY_WOW64_32KEY || (IsWow64Process(GetCurrentProcess(), &is_wow64)
                                                 && is_wow64)))
-        err = RegOpenKeyExA(HKEY_CLASSES_ROOT,interfacekey,0,KEY_READ|opposite,&ikey);
+    {
+        LSTATUS other = open_interface_key_ascii(interfacekey, KEY_READ|opposite, &ikey);
+
+        /* A key that refuses the thread is not one that is missing */
+        if (!other || err == ERROR_FILE_NOT_FOUND)
+            err = other;
+        if (!other)
+            view = opposite;
+    }
 
     if (err)
     {
         ERR("No %s key found.\n", interfacekey);
-        return E_FAIL;
+        /* Windows tells an anonymous thread of an unsplit token that there is no such interface */
+        return err == ERROR_FILE_NOT_FOUND || err == ERROR_CANT_OPEN_ANONYMOUS ? REGDB_E_IIDNOTREG : E_FAIL;
     }
 
-    tlguidlen = sizeof(tlguid);
-    if (RegQueryValueExA(ikey, NULL, NULL, &type, (BYTE *)tlguid, &tlguidlen))
-    {
-        ERR("Getting typelib guid failed.\n");
-        RegCloseKey(ikey);
+    if (!read_interface_typelib(ikey, tlguid, sizeof(tlguid), ver, sizeof(ver)))
         return E_FAIL;
-    }
 
-    verlen = sizeof(ver);
-    if (RegQueryValueExA(ikey, "Version", NULL, &type, (BYTE *)ver, &verlen))
+    err = query_typelib_file(tlguid, ver, tlfn, sizeof(tlfn));
+
+#ifdef __REACTOS__
+    /*
+     * The user's Interface key may name a library that is registered nowhere: Windows then takes the one that the
+     * machine's Interface key names.
+     */
+    if (err == ERROR_FILE_NOT_FOUND)
     {
-        ERR("Could not get version value?\n");
-        RegCloseKey(ikey);
-        return E_FAIL;
+        char machinekey[sizeof("Software\\Classes\\") + sizeof(interfacekey)];
+
+        sprintf(machinekey, "Software\\Classes\\%s", interfacekey);
+        if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, machinekey, 0, KEY_READ | view, &ikey) &&
+            read_interface_typelib(ikey, tlguid, sizeof(tlguid), ver, sizeof(ver)))
+            err = query_typelib_file(tlguid, ver, tlfn, sizeof(tlfn));
     }
-
-    RegCloseKey(ikey);
-
-#ifndef __REACTOS__
-    sprintf(typelibkey, "Typelib\\%s\\%s\\0\\win%u", tlguid, ver, sizeof(void *) == 8 ? 64 : 32);
-#else
-    snprintf(typelibkey, sizeof(typelibkey), "Typelib\\%s\\%s\\0\\win%u", tlguid, ver, sizeof(void *) == 8 ? 64 : 32);
-#endif /* __REACTOS__ */
-    tlfnlen = sizeof(tlfn);
-    if (RegQueryValueA(HKEY_CLASSES_ROOT, typelibkey, tlfn, &tlfnlen))
-    {
-#ifdef _WIN64
-        sprintf(typelibkey, "Typelib\\%s\\%s\\0\\win32", tlguid, ver);
-        tlfnlen = sizeof(tlfn);
-        if (RegQueryValueA(HKEY_CLASSES_ROOT, typelibkey, tlfn, &tlfnlen))
-        {
 #endif
-            ERR("Could not get typelib fn?\n");
-            return E_FAIL;
-#ifdef _WIN64
-        }
-#endif
+
+    if (err)
+    {
+        ERR("Could not get typelib fn?\n");
+        return E_FAIL;
     }
     MultiByteToWideChar(CP_ACP, 0, tlfn, -1, module, len);
     return S_OK;
