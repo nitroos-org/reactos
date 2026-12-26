@@ -757,6 +757,9 @@ ConDllInitialize(IN ULONG Reason,
         ConnectInfo.ConsoleStartInfo.InputHandle  = Parameters->StandardInput;
         ConnectInfo.ConsoleStartInfo.OutputHandle = Parameters->StandardOutput;
         ConnectInfo.ConsoleStartInfo.ErrorHandle  = Parameters->StandardError;
+
+        /* The server must know whether the standard handles were named explicitly */
+        ConnectInfo.ConsoleStartInfo.dwStartupFlags = Parameters->WindowFlags;
     }
 
     /* Initialize the Input EXE name */

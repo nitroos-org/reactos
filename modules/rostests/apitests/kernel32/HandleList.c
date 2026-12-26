@@ -41,6 +41,12 @@ typedef struct
     BOOL WriteStandardOutput, StandardOutputWritten;
     HANDLE ConsoleHandles[3];
     HANDLE StandardOutput;
+    /* Filled when ProbeStandardHandles is set: input, output, error */
+    BOOL ProbeStandardHandles;
+    HANDLE Std[3];
+    ULONG StdType[3], StdMode[3], StdUse[3], StdUseError[3];
+    ULONG ConsoleCodePage;
+    HWND ConsoleWindow;
 } CHILD_REPORT;
 
 static CHILD_REPORT *Report;
@@ -73,15 +79,38 @@ static VOID Child(PCSTR Name)
         Data->StandardOutputWritten = WriteConsoleW(Data->StandardOutput, L"H", 1, &Written, NULL) && Written == 1;
     }
     Data->StandardInputMode = GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &Mode);
+    if (Data->ProbeStandardHandles)
+    {
+        for (i = 0; i < 3; ++i)
+        {
+            HANDLE h = GetStdHandle(STD_INPUT_HANDLE - i);
+            DWORD Count = 0, Written = 0;
+            CONSOLE_SCREEN_BUFFER_INFO Info;
+
+            Data->Std[i] = h;
+            SetLastError(0);
+            Data->StdType[i] = GetFileType(h);
+            Data->StdMode[i] = GetConsoleMode(h, &Mode);
+            SetLastError(0xdeadbeef);
+            if (i == 0)
+                Data->StdUse[i] = GetNumberOfConsoleInputEvents(h, &Count);
+            else
+                Data->StdUse[i] = GetConsoleScreenBufferInfo(h, &Info) &&
+                                  WriteConsoleW(h, L" ", 1, &Written, NULL) && Written == 1;
+            Data->StdUseError[i] = GetLastError();
+        }
+        Data->ConsoleWindow = GetConsoleWindow();
+        Data->ConsoleCodePage = GetConsoleCP();
+    }
     Data->Complete = REPORT_COMPLETE;
     ExitProcess(0);
 }
 
 /* Create suspended: the race worker can finish publishing its handles before
  * the child reads the report, without changing the inheritance operation. */
-static BOOL CreateChild(PHANDLE Handles, SIZE_T Count, BOOL Inherit,
-                        BOOL Attribute, HANDLE StdOut, PPROCESS_INFORMATION Pi,
-                        PDWORD Error)
+static BOOL CreateChildStd(PHANDLE Handles, SIZE_T Count, BOOL Inherit,
+                           BOOL Attribute, HANDLE StdIn, HANDLE StdOut, HANDLE StdErr,
+                           PPROCESS_INFORMATION Pi, PDWORD Error)
 {
     STARTUPINFOEXW Si;
     SIZE_T Size = 0;
@@ -91,12 +120,12 @@ static BOOL CreateChild(PHANDLE Handles, SIZE_T Count, BOOL Inherit,
     ZeroMemory(&Si, sizeof(Si));
     ZeroMemory(Pi, sizeof(*Pi));
     Si.StartupInfo.cb = sizeof(Si);
-    if (StdOut)
+    if (StdIn || StdOut || StdErr)
     {
         Si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        Si.StartupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        Si.StartupInfo.hStdInput = StdIn;
         Si.StartupInfo.hStdOutput = StdOut;
-        Si.StartupInfo.hStdError = StdOut;
+        Si.StartupInfo.hStdError = StdErr;
     }
     if (Attribute)
     {
@@ -129,6 +158,15 @@ static BOOL CreateChild(PHANDLE Handles, SIZE_T Count, BOOL Inherit,
         HeapFree(GetProcessHeap(), 0, Si.lpAttributeList);
     }
     return Ret;
+}
+
+static BOOL CreateChild(PHANDLE Handles, SIZE_T Count, BOOL Inherit,
+                        BOOL Attribute, HANDLE StdOut, PPROCESS_INFORMATION Pi,
+                        PDWORD Error)
+{
+    return CreateChildStd(Handles, Count, Inherit, Attribute,
+                          StdOut ? GetStdHandle(STD_INPUT_HANDLE) : NULL,
+                          StdOut, StdOut, Pi, Error);
 }
 
 static VOID FinishChild(PPROCESS_INFORMATION Pi)
@@ -371,8 +409,8 @@ static VOID TestMovedStandardHandles(VOID)
         /* Windows 8+ filters console handles along with native handles. Measured on Windows 10: without
          * STARTF_USESTDHANDLES the child gets a usable standard output with a new value that writes to the
          * moved buffer; a standard output named with STARTF_USESTDHANDLES but not listed is unusable.
-         * ReactOS filters unlisted console handles too, and gives the child its standard handles under new
-         * values in both cases: an explicitly named standard output stays usable. */
+         * ReactOS does the same: without STARTF_USESTDHANDLES the child gets its standard handles under new
+         * values, and a standard output named with STARTF_USESTDHANDLES but not listed is unusable. */
         if (!IsWin8 && !IsReactOS)
         {
             ok(Report->StandardOutput == Moved[1], "Moved output value changed\n");
@@ -383,7 +421,7 @@ static VOID TestMovedStandardHandles(VOID)
             ReadConsoleOutputCharacterW(Moved[1], &Character, 1, Origin, &Read);
             ok(Read == 1 && Character == L'H', "Output went to the wrong buffer: %x\n", Character);
         }
-        else if (Explicit && !IsReactOS)
+        else if (Explicit)
             ok(!Report->StandardOutputMode && !Report->StandardOutputWritten,
                "Unlisted explicit output inherited on Windows 8+\n");
         else
@@ -401,6 +439,183 @@ static VOID TestMovedStandardHandles(VOID)
 Cleanup:
     for (i = 0; i < 3; ++i)
         if (Moved[i] != INVALID_HANDLE_VALUE) CloseHandle(Moved[i]);
+}
+
+/*
+ * A console handle named as a standard handle with STARTF_USESTDHANDLES (Windows 10 22H2 measured, 64-bit and 32-bit
+ * children, legacy console host): when it is not in the handle list the child gets the value unchanged and it is dead,
+ * for the input, the output and the error handle alike: GetFileType gives 0, GetConsoleMode, the console input and screen
+ * buffer calls and WriteConsoleW fail with error 6. Pipe handles in the list work as pipes. The child still has the
+ * console of its parent. When the console handles are in the list too they are usable.
+ */
+static VOID CheckStandardHandle(const CHILD_REPORT *Data, ULONG i, HANDLE Given, BOOL Pipe, BOOL Dead, PCSTR What)
+{
+    static const char *const Names[3] = { "input", "output", "error" };
+
+    ok(Data->Std[i] == Given, "%s: standard %s handle is %p, expected %p\n", What, Names[i], Data->Std[i], Given);
+    if (Pipe)
+        return;
+    if (Dead)
+    {
+        ok(Data->StdType[i] == FILE_TYPE_UNKNOWN, "%s: standard %s handle: file type %lu\n", What, Names[i], Data->StdType[i]);
+        ok(!Data->StdMode[i], "%s: standard %s handle: GetConsoleMode succeeded\n", What, Names[i]);
+        ok(!Data->StdUse[i] && Data->StdUseError[i] == ERROR_INVALID_HANDLE,
+           "%s: standard %s handle: console call %lu, error %lu\n", What, Names[i], Data->StdUse[i], Data->StdUseError[i]);
+    }
+    else
+    {
+        ok(Data->StdType[i] == FILE_TYPE_CHAR, "%s: standard %s handle: file type %lu\n", What, Names[i], Data->StdType[i]);
+        ok(Data->StdMode[i] && Data->StdUse[i], "%s: standard %s handle is unusable (mode %lu, call %lu, error %lu)\n",
+           What, Names[i], Data->StdMode[i], Data->StdUse[i], Data->StdUseError[i]);
+    }
+}
+
+static VOID TestUnlistedStandardHandles(VOID)
+{
+    HANDLE In, Out, Err, Six, PipeRead, PipeWrite, List[5];
+    PROCESS_INFORMATION Pi;
+    DWORD Error, Shape;
+    ULONG i;
+    BOOL Ret, PipeOk;
+
+    if (!IsReactOS && !IsWin8)
+        return;
+    In = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                     &Inheritable, OPEN_EXISTING, 0, NULL);
+    Out = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                      &Inheritable, OPEN_EXISTING, 0, NULL);
+    Err = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                      &Inheritable, OPEN_EXISTING, 0, NULL);
+    Six = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                      &Inheritable, OPEN_EXISTING, 0, NULL);
+    PipeOk = CreatePipe(&PipeRead, &PipeWrite, &Inheritable, 0);
+    if (In == INVALID_HANDLE_VALUE || Out == INVALID_HANDLE_VALUE || Err == INVALID_HANDLE_VALUE ||
+        Six == INVALID_HANDLE_VALUE || !PipeOk)
+    {
+        skip("No console or pipe for unlisted standard handles\n");
+        goto Cleanup;
+    }
+    Report->ProbeStandardHandles = TRUE;
+    Report->Count = 0;
+    for (Shape = 1; Shape <= 6; ++Shape)
+    {
+        HANDLE GivenIn = PipeRead, GivenOut = PipeWrite, GivenErr = PipeWrite;
+        BOOL Listed = (Shape == 5);
+        BOOL Dead[3] = { FALSE, FALSE, FALSE };
+        char What[32];
+        ULONG Count = 0;
+
+        switch (Shape)
+        {
+            case 1: GivenIn = In; Dead[0] = TRUE; break;
+            case 2: GivenOut = Out; Dead[1] = TRUE; break;
+            case 3: GivenErr = Err; Dead[2] = TRUE; break;
+            case 4: GivenIn = In; GivenOut = Out; GivenErr = Err; Dead[0] = Dead[1] = Dead[2] = TRUE; break;
+            case 5: GivenIn = In; GivenOut = Out; GivenErr = Err; break;
+            case 6: GivenOut = Six; Dead[1] = TRUE; break;
+        }
+        List[Count++] = PipeRead;
+        List[Count++] = PipeWrite;
+        if (Listed)
+        {
+            List[Count++] = In;
+            List[Count++] = Out;
+            List[Count++] = Err;
+        }
+        StringCchPrintfA(What, sizeof(What), "unlisted shape %lu", Shape);
+        Report->Complete = 0;
+        ZeroMemory(Report->Std, sizeof(Report->Std));
+        Ret = CreateChildStd(List, Count, TRUE, TRUE, GivenIn, GivenOut, GivenErr, &Pi, &Error);
+        ok(Ret, "%s: CreateProcess failed: %lu\n", What, Error);
+        if (!Ret) continue;
+        FinishChild(&Pi);
+        CheckStandardHandle(Report, 0, GivenIn, GivenIn == PipeRead || GivenIn == PipeWrite, Dead[0], What);
+        CheckStandardHandle(Report, 1, GivenOut, GivenOut == PipeRead || GivenOut == PipeWrite, Dead[1], What);
+        CheckStandardHandle(Report, 2, GivenErr, GivenErr == PipeRead || GivenErr == PipeWrite, Dead[2], What);
+        for (i = 0; i < 3; ++i)
+        {
+            HANDLE Given = i == 0 ? GivenIn : i == 1 ? GivenOut : GivenErr;
+            if (Given == PipeRead || Given == PipeWrite)
+                ok(Report->StdType[i] == FILE_TYPE_PIPE && !Report->StdMode[i],
+                   "%s: standard handle %lu is not a pipe (type %lu)\n", What, i, Report->StdType[i]);
+        }
+        ok(Report->ConsoleWindow == GetConsoleWindow() && Report->ConsoleCodePage,
+           "%s: the child has no console (window %p, code page %lu)\n", What, Report->ConsoleWindow, Report->ConsoleCodePage);
+    }
+    Report->ProbeStandardHandles = FALSE;
+Cleanup:
+    if (In != INVALID_HANDLE_VALUE) CloseHandle(In);
+    if (Out != INVALID_HANDLE_VALUE) CloseHandle(Out);
+    if (Err != INVALID_HANDLE_VALUE) CloseHandle(Err);
+    if (Six != INVALID_HANDLE_VALUE) CloseHandle(Six);
+    if (PipeOk) { CloseHandle(PipeRead); CloseHandle(PipeWrite); }
+}
+
+/*
+ * The value of an explicitly named, unlisted console handle stays dead whatever other inheritable console handles the
+ * parent has: it must not name another console object of the parent in the child. More and more inheritable screen
+ * buffers are held, so that the child's table has many renumbered entries with consecutive values, and the standard
+ * output is opened last, each round with one more handle held before it: the value of the output meets the values of
+ * the renumbered entries of the child.
+ */
+static VOID TestUnlistedDeadValueNamesNothing(VOID)
+{
+    HANDLE PipeRead, PipeWrite, Extra[64], Std, Burn[64], List[2];
+    PROCESS_INFORMATION Pi;
+    DWORD Error;
+    ULONG i, Round, Held = 0;
+    BOOL Ret;
+
+    if (!IsReactOS && !IsWin8)
+        return;
+    if (!CreatePipe(&PipeRead, &PipeWrite, &Inheritable, 0))
+    {
+        skip("No pipe for the dead value rows\n");
+        return;
+    }
+    List[0] = PipeRead;
+    List[1] = PipeWrite;
+    Report->ProbeStandardHandles = TRUE;
+    Report->Count = 0;
+    for (Round = 0; Round < _countof(Burn); ++Round)
+    {
+        char What[48];
+
+        /* four more inheritable screen buffers every four rounds */
+        if (Round % 4 == 0)
+        {
+            for (i = 0; i < 4; ++i, ++Held)
+                Extra[Held] = CreateConsoleScreenBuffer(GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                                        &Inheritable, CONSOLE_TEXTMODE_BUFFER, NULL);
+        }
+
+        Std = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          &Inheritable, OPEN_EXISTING, 0, NULL);
+        if (Std != INVALID_HANDLE_VALUE)
+        {
+            StringCchPrintfA(What, sizeof(What), "dead value %p, round %lu", Std, Round);
+            trace("%s\n", What);
+            Report->Complete = 0;
+            ZeroMemory(Report->Std, sizeof(Report->Std));
+            Ret = CreateChildStd(List, 2, TRUE, TRUE, PipeRead, Std, PipeWrite, &Pi, &Error);
+            ok(Ret, "%s: CreateProcess failed: %lu\n", What, Error);
+            if (Ret)
+            {
+                FinishChild(&Pi);
+                CheckStandardHandle(Report, 1, Std, FALSE, TRUE, What);
+            }
+            CloseHandle(Std);
+        }
+        /* the next output handle gets the next value */
+        Burn[Round] = CreateEventW(NULL, TRUE, FALSE, NULL);
+    }
+    Report->ProbeStandardHandles = FALSE;
+    for (i = 0; i < _countof(Burn); ++i)
+        CloseHandle(Burn[i]);
+    for (i = 0; i < Held; ++i)
+        if (Extra[i] != INVALID_HANDLE_VALUE) CloseHandle(Extra[i]);
+    CloseHandle(PipeRead);
+    CloseHandle(PipeWrite);
 }
 
 static BOOL QueryCsrUsage(SIZE_T *PrivateBytes, ULONG *Handles)
@@ -662,6 +877,8 @@ START_TEST(HandleList)
     TestRace();
     TestConsole();
     TestMovedStandardHandles();
+    TestUnlistedStandardHandles();
+    TestUnlistedDeadValueNamesNothing();
     TestListCapacity();
     CloseHandle(Report->Handles[0]);
     CloseHandle(Report->Handles[1]);
