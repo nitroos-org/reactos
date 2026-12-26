@@ -2105,7 +2105,9 @@ MsqPostMessage(PTHREADINFO pti,
        InsertTailList(&MessageQueue->HardwareMessagesListHead, &Message->ListEntry);
    }
 
-   MsqWakeQueue(pti, MessageBits, TRUE);
+   /* A posted message is one for QS_ALLPOSTMESSAGE too: a wait that asks for that bit alone, as COM's modal
+      loop does, ends for it */
+   MsqWakeQueue(pti, MessageBits | ((MessageBits & QS_POSTMESSAGE) ? QS_ALLPOSTMESSAGE : 0), TRUE);
    TRACE("Post Message %d\n", PostMsgCount);
    return TRUE;
 }
