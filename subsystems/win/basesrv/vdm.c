@@ -627,6 +627,10 @@ CSR_API(BaseSrvCheckVDM)
                                      CheckVdmRequest->CurDirectoryLen,
                                      sizeof(*CheckVdmRequest->CurDirectory))
         || !CsrValidateMessageBuffer(ApiMessage,
+                                     (PVOID*)&CheckVdmRequest->Env,
+                                     CheckVdmRequest->EnvLen,
+                                     sizeof(*CheckVdmRequest->Env))
+        || !CsrValidateMessageBuffer(ApiMessage,
                                      (PVOID*)&CheckVdmRequest->Desktop,
                                      CheckVdmRequest->DesktopLen,
                                      sizeof(*CheckVdmRequest->Desktop))
@@ -637,7 +641,11 @@ CSR_API(BaseSrvCheckVDM)
         || !CsrValidateMessageBuffer(ApiMessage,
                                      (PVOID*)&CheckVdmRequest->Reserved,
                                      CheckVdmRequest->ReservedLen,
-                                     sizeof(*CheckVdmRequest->Reserved)))
+                                     sizeof(*CheckVdmRequest->Reserved))
+        || !CsrValidateMessageBuffer(ApiMessage,
+                                     (PVOID*)&CheckVdmRequest->StartupInfo,
+                                     1,
+                                     sizeof(STARTUPINFOA)))
     {
         return STATUS_INVALID_PARAMETER;
     }
