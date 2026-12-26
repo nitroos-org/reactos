@@ -8,10 +8,12 @@ run() { # NAME PYTHON-EDIT
   python3 - "$W/t/nu/nu_txn.c" "$2" <<'PY'
 import sys
 p, edit = sys.argv[1], sys.argv[2]
-a, b = edit.split("=>>")
 s = open(p).read()
-assert a in s, "pattern not found: " + a
-open(p, "w").write(s.replace(a, b, 1))
+for one in edit.split("\n@@@@\n"):
+    a, b = one.split("=>>")
+    assert a in s, "pattern not found: " + a
+    s = s.replace(a, b, 1)
+open(p, "w").write(s)
 PY
   [ $? -eq 0 ] || { echo "ERROR $1"; return; }
   MB=$T/dll/3rdparty/mbedtls
@@ -71,7 +73,7 @@ run removal-of-changed-file-not-rechecked '            if (f->has_o && memcmp(h,
                 done[i] = 2;'
 run gc-fails-on-damaged-manifest '    if (rc) goto skip;                                  /* a manifest=>>    if (rc) goto out;                                  /* a manifest'
 run record-keys-not-validated ' || c[1] || nu_dest_check(files->keys[i])) goto bad;=>> || c[1]) goto bad;'
-run plan-size-not-checked '    if (body.n > NU_TXN_MAX_META - 4096)=>>    if (0)'
+run plan-size-not-checked '    if (body.n > NU_TXN_MAX_META - (JNL_MAX_AFTER_PLAN + 2) * JNL_BLOCK)=>>    if (0)'
 run file-size-cap-removed '        if (m->f[i].size > NU_TXN_MAX_FILE ||=>>        if (0 &&'
 run space-check-fails-open '    {
         free(body.p);
@@ -80,4 +82,14 @@ run space-check-fails-open '    {
     }=>>    {
         avail = ~(uint64_t)0;
     }'
+run no-flush-of-files-final-at-the-start '            dset_add_parent(&ds, f->d);                 /* final, but=>>            (void)0;                 /* final, but'
+run journal-records-not-block-aligned '        size_t pad = used ? JNL_BLOCK - used : 0;=>>        size_t pad = 0;'
+run foreign-staged-bookkeeping-renamed '        if (!meta_written(t->m->type, k))=>>        if (0)'
+# two guards of the same thing: only both removed can show (each alone is equivalent)
+run no-flush-of-files-final-at-the-start-nor-before-waiting '            dset_add_parent(&ds, f->d);                 /* final, but=>>            (void)0;                 /* final, but
+@@@@
+        rc = dset_flush(env, &ds);                      /* what was done so far=>>        rc = 0; dset_free(&ds);                      /* what was done so far'
+run dir-trusted-missing-passes-in-both-places '        return NU_E_FS;                                  /* no answer about who can write=>>        return NU_OK;                                  /* no answer about who can write
+@@@@
+    if (!env->fs->flush_dir || !env->fs->dir_trusted)=>>    if (!env->fs->flush_dir)'
 echo "mutations killed $dead, survived $live"

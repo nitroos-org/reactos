@@ -125,6 +125,7 @@ static void w_init(world *w)
 {
     memset(w, 0, sizeof(*w));
     nufs_init(&w->fs);
+    w->fs.damage_block = 1;                  /* every cut also destroys the flushed bytes of the block an append started in */
     w_bind(w);
     w->iface.mkdirs(w->iface.ctx, "system32/drivers/etc");
     w->iface.mkdirs(w->iface.ctx, "bin");
@@ -415,20 +416,23 @@ static void t_busy(void)
     make_s1(&s1, &r1);
     build_r2(&r2);
     b.get = blob_get; b.ctx = &r2;
-    w_clone(&w, &s1);
-    nufs_set_busy(&w.fs, "system32/b.dll", 1);          /* loaded by a running program */
-    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
-    NUT_CHECK(rc == NU_OK && res.state == NU_TX_PENDING && res.npending == 1, "a file in use: update waits (%s, pending %u)\n", nu_code_name(rc), (unsigned)res.npending);
-    NUT_CHECK(installed_seq(&w) == 1 && nufs_find(&w.fs, "system32/b.dll.nitro-new"), "installed record not yet changed, new bytes staged\n");
-    nu_txn_result_free(&res);
-    rc = nu_txn_recover(&w.env, &res);
-    NUT_CHECK(rc == NU_E_PENDING, "still in use: %s\n", nu_code_name(rc));
-    nufs_reboot(&w.fs, FF_KEPT);                         /* the next boot: nothing holds it */
-    rc = nu_txn_recover(&w.env, &res);
-    NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED && matches(&w.fs, X_NEW, NX) && installed_seq(&w) == 2 && !any_stage_file(&w),
-              "finished after the reboot: %s\n", nu_code_name(rc));
-    nu_txn_result_free(&res);
-    w_free(&w);
+    for (int v = 0; v < FF_NVARIANT; v++)
+    {
+        w_clone(&w, &s1);
+        nufs_set_busy(&w.fs, "system32/b.dll", 1);          /* loaded by a running program */
+        rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        NUT_CHECK(rc == NU_OK && res.state == NU_TX_PENDING && res.npending == 1, "a file in use: update waits (%s, pending %u)\n", nu_code_name(rc), (unsigned)res.npending);
+        NUT_CHECK(installed_seq(&w) == 1 && nufs_find(&w.fs, "system32/b.dll.nitro-new"), "installed record not yet changed, new bytes staged\n");
+        nu_txn_result_free(&res);
+        rc = nu_txn_recover(&w.env, &res);
+        NUT_CHECK(rc == NU_E_PENDING, "still in use: %s\n", nu_code_name(rc));
+        nufs_reboot(&w.fs, v);                           /* the next boot: nothing holds it; every kind of loss */
+        rc = nu_txn_recover(&w.env, &res);
+        NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED && matches(&w.fs, X_NEW, NX) && installed_seq(&w) == 2 && !any_stage_file(&w),
+                  "finished after the reboot (variant %d): %s\n", v, nu_code_name(rc));
+        nu_txn_result_free(&res);
+        w_free(&w);
+    }
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
@@ -976,7 +980,7 @@ static void t_changed_after_cut(int quick)
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
-/* files in use: a later change to an already renamed file does not undo the update */
+/* files in use: a later change to an already renamed file does not undo the update (every kind of loss at the reboot) */
 static void t_pending_then_changed(void)
 {
     world w, s1;
@@ -988,19 +992,72 @@ static void t_pending_then_changed(void)
     make_s1(&s1, &r1);
     build_r2(&r2);
     b.get = blob_get; b.ctx = &r2;
-    w_clone(&w, &s1);
-    nufs_set_busy(&w.fs, "system32/b.dll", 1);
-    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
-    NUT_CHECK(rc == NU_OK && res.state == NU_TX_PENDING && installed_seq(&w) == 1, "b.dll in use: pending, record not changed: %s\n", nu_code_name(rc));
+    for (int v = 0; v < FF_NVARIANT; v++)
+    {
+        w_clone(&w, &s1);
+        nufs_set_busy(&w.fs, "system32/b.dll", 1);
+        rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        NUT_CHECK(rc == NU_OK && res.state == NU_TX_PENDING && installed_seq(&w) == 1, "b.dll in use: pending, record not changed: %s\n", nu_code_name(rc));
+        nu_txn_result_free(&res);
+        NUT_CHECK(content_is(&w.fs, "system32/a.dll", "A2" PAD), "a.dll is already the new one\n");
+        nufs_reboot(&w.fs, v);                           /* the next boot: nothing holds b.dll */
+        nufs_put(&w.fs, "system32/a.dll", USER_EDIT, strlen(USER_EDIT));     /* a program writes to the file the update already replaced */
+        memset(&res, 0, sizeof(res));
+        rc = nu_txn_recover(&w.env, &res);
+        NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED && installed_seq(&w) == 2 && !any_stage_file(&w), "recovery finishes the update (variant %d): %s state %d\n", v, nu_code_name(rc), res.state);
+        NUT_CHECK(content_is(&w.fs, "system32/b.dll", "B2" PAD) && disk_fits_record(&w, "system32/a.dll"), "record and disk agree (variant %d)\n", v);
+        if (v == FF_KEPT)
+            NUT_CHECK(res.nleft == 1 && content_is(&w.fs, "system32/a.dll", USER_EDIT), "the changed file is left alone and counted\n");
+        w_free(&w);
+    }
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
+/* a file in use in one directory, files already renamed in others; it is freed in the same boot and recovery finishes; then the power goes at every
+ * point and the machine comes back with every kind of loss: the record and the disk must agree */
+static void t_pending_freed_same_boot(void)
+{
+    world s1, p;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    unsigned runs = 0, bad = 0;
+    int rc;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    w_clone(&p, &s1);
+    nufs_set_busy(&p.fs, "win.ini", 1);                  /* the system directory; the renamed files are in system32 and bin */
+    rc = nu_txn_apply(&p.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.state == NU_TX_PENDING && nufs_find(&p.fs, "win.ini.nitro-new") && content_is(&p.fs, "system32/a.dll", "A2" PAD), "pending with files already renamed elsewhere (%s)\n", nu_code_name(rc));
     nu_txn_result_free(&res);
-    NUT_CHECK(content_is(&w.fs, "system32/a.dll", "A2" PAD), "a.dll is already the new one\n");
-    nufs_reboot(&w.fs, FF_KEPT);                         /* the next boot: nothing holds b.dll */
-    nufs_put(&w.fs, "system32/a.dll", USER_EDIT, strlen(USER_EDIT));     /* a program writes to the file the update already replaced */
-    memset(&res, 0, sizeof(res));
-    rc = nu_txn_recover(&w.env, &res);
-    NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED && res.nleft == 1 && installed_seq(&w) == 2, "recovery finishes the update: %s state %d left %u\n", nu_code_name(rc), res.state, (unsigned)res.nleft);
-    NUT_CHECK(content_is(&w.fs, "system32/a.dll", USER_EDIT) && content_is(&w.fs, "system32/b.dll", "B2" PAD) && !any_stage_file(&w), "the changed file is left, the rest is final\n");
-    w_free(&w);
+    nufs_set_busy(&p.fs, "win.ini", 0);                  /* freed in the same boot */
+    {
+        world q;
+        unsigned n2;
+        w_clone(&q, &p);
+        q.fs.ops = 0;
+        nu_txn_recover(&q.env, NULL);
+        n2 = q.fs.ops;
+        w_free(&q);
+        for (unsigned k2 = 1; k2 <= n2 + 1; k2++)
+            for (int v = 0; v < FF_NVARIANT; v++)
+            {
+                w_clone(&q, &p);
+                q.fs.ops = 0;
+                q.fs.crash_at = k2;
+                nu_txn_recover(&q.env, NULL);
+                nufs_reboot(&q.fs, v);
+                rc = nu_txn_recover(&q.env, NULL);
+                runs++;
+                if (rc != NU_OK || !matches(&q.fs, X_NEW, NX) || installed_seq(&q) != 2 || any_stage_file(&q))
+                    if (++bad < 4) printf("  pending-freed: cut %u variant %d: rc %s seq %d\n", k2, v, nu_code_name(rc), installed_seq(&q));
+                w_free(&q);
+            }
+    }
+    NUT_CHECK(bad == 0 && runs > 50, "freed in the same boot, then a cut with lost metadata at every point: %u runs, %u wrong\n", runs, bad);
+    w_free(&p);
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
@@ -1227,6 +1284,154 @@ static void t_engine_rules(void)
     trel_free(&r1); trel_free(&r2); w_free(&s1); w_free(&s2);
 }
 
+/* the engine's methods are required, the system directory is the last directory asked, the journal is block aligned, only own bookkeeping is renamed */
+static void t_engine_checks(void)
+{
+    world w, s1;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int rc;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+
+    /* no answer about who can write is a refusal, before anything is written */
+    w_clone(&w, &s1);
+    w.iface.dir_trusted = NULL;
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_FS && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX), "no dir_trusted method: refused, nothing written (%s)\n", nu_code_name(rc));
+    w_free(&w);
+    w_clone(&w, &s1);
+    w.iface.flush_dir = NULL;
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_FS && w.fs.mutations == 0, "no flush_dir method: refused before the journal is touched (%s)\n", nu_code_name(rc));
+    w_free(&w);
+
+    /* a machine where even the system directory answers "not found": refused, and the walk ends */
+    memset(&w, 0, sizeof(w));
+    nufs_init(&w.fs);
+    w.fs.root_missing = 1;
+    w_bind(&w);
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_DIR_REFUSED && w.fs.mutations == 0, "the system directory not found: refused (%s)\n", nu_code_name(rc));
+    w_free(&w);
+
+    /* the journal: every record ends on a 4 KiB boundary, and the size is bounded */
+    w_clone(&w, &s1);
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    {
+        uint8_t *j = NULL;
+        size_t jl = 0, nl = 0, aligned = 1, pos = 0;
+        NUT_CHECK(rc == NU_OK && w.iface.read(w.iface.ctx, NU_P_JOURNAL, &j, &jl, NU_TXN_MAX_META) == NU_FS_OK, "journal read\n");
+        for (size_t i = 0; i < jl; i++)
+            if (j[i] == '\n') { nl++; if ((i + 1) % 4096) aligned = 0; pos = i + 1; }
+        NUT_CHECK(jl && jl % 4096 == 0 && pos == jl && aligned && nl == 6, "journal records end on 4 KiB boundaries (%u bytes, %u records)\n", (unsigned)jl, (unsigned)nl);
+        NUT_CHECK(jl <= 9 * 4096, "an update with a small plan has a journal of at most nine blocks (%u)\n", (unsigned)jl);
+        free(j);
+    }
+    w_free(&w);
+
+    /* only the bookkeeping files of this kind of transaction are renamed: a stale staged repair record is never put in place */
+    {
+        world t;
+        unsigned n_ops, found = 0, bad = 0;
+        w_clone(&t, &s1);
+        t.fs.ops = 0;
+        op_apply(&t, &r2);
+        n_ops = t.fs.ops;
+        w_free(&t);
+        for (unsigned k = 1; k <= n_ops; k++)
+        {
+            w_clone(&w, &s1);
+            w.fs.ops = 0;
+            w.fs.crash_at = k;
+            op_apply(&w, &r2);
+            nufs_reboot(&w.fs, FF_KEPT);
+            if (journal_has(&w, "FILESDONE", "COMMIT"))
+            {
+                found++;
+                nufs_put(&w.fs, NU_P_REPAIRED NU_STAGE_SUFFIX, "{\"stale\":1}", 11);
+                rc = nu_txn_recover(&w.env, NULL);
+                if (rc != NU_OK || nufs_find(&w.fs, NU_P_REPAIRED) || installed_seq(&w) != 2 || !matches(&w.fs, X_NEW, NX)) bad++;
+            }
+            w_free(&w);
+        }
+        NUT_CHECK(found >= 1 && bad == 0, "a stale staged repair record is not renamed in by an apply: %u starting points, %u wrong\n", found, bad);
+    }
+
+    /* the file system: a cut that loses an append also destroys the flushed bytes of the block it started in */
+    {
+        nufs s, c;
+        nu_fs f;
+        uint8_t blk[100];
+        memset(blk, 'A', sizeof(blk));
+        nufs_init(&s);
+        s.damage_block = 1;
+        f = nufs_iface(&s);
+        f.append(f.ctx, "j", blk, 100);
+        f.flush(f.ctx, "j");
+        f.flush_dir(f.ctx, "");
+        f.append(f.ctx, "j", blk, 100);
+        nufs_clone(&c, &s); nufs_reboot(&c, FF_LOST);
+        NUT_CHECK(nufs_find(&c, "j") && nufs_find(&c, "j")->len == 100 && nufs_find(&c, "j")->data[0] == 0 && nufs_find(&c, "j")->data[99] == 0, "fake fs: the flushed bytes of the block are destroyed by a lost append\n");
+        nufs_free(&c);
+        nufs_clone(&c, &s); nufs_reboot(&c, FF_KEPT);
+        NUT_CHECK(nufs_find(&c, "j")->len == 200 && nufs_find(&c, "j")->data[0] == 'A', "fake fs: ...and not when the append survives\n");
+        nufs_free(&c);
+        nufs_free(&s);
+    }
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
+/* a directory flush that fails, at every one of them, then the machine is recovered and loses power with every kind of loss */
+static void t_flush_failures(void)
+{
+    world s1, w, c;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    unsigned total, runs = 0, bad = 0;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    w_clone(&w, &s1);
+    w.fs.ndirflush = 0;
+    op_apply(&w, &r2);
+    total = w.fs.ndirflush;
+    w_free(&w);
+    for (unsigned n = 1; n <= total; n++)
+    {
+        w_clone(&w, &s1);
+        w.fs.ndirflush = 0;
+        w.fs.flushdir_fail_at = n;
+        nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        nu_txn_result_free(&res);
+        w.fs.flushdir_fail_at = 0;
+        nu_txn_recover(&w.env, NULL);                    /* the next run of the engine (no power loss yet) ... */
+        for (int v = 0; v < FF_NVARIANT; v++)
+        {
+            int rc, seq, good;
+            w_clone(&c, &w);
+            nufs_reboot(&c.fs, v);                       /* ... and then the power goes, with every kind of loss */
+            rc = nu_txn_recover(&c.env, NULL);
+            seq = installed_seq(&c);
+            good = rc == NU_OK && !any_stage_file(&c) && ((seq == 1 && matches(&c.fs, X_OLD, NX)) || (seq == 2 && matches(&c.fs, X_NEW, NX)));
+            runs++;
+            if (!good && ++bad < 4) printf("  flush-failures: flush %u failed, variant %d: rc %d seq %d\n", n, v, rc, seq);
+            w_free(&c);
+        }
+        w_free(&w);
+    }
+    NUT_CHECK(total >= 10 && bad == 0, "a failing directory flush (each of %u), then recovery and every kind of loss: %u runs, %u wrong\n", total, runs, bad);
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
 static void nut_run(int quick)
 {
     t_basic();
@@ -1239,6 +1444,9 @@ static void nut_run(int quick)
     t_fakefs();
     t_engine_rules();
     t_pending_then_changed();
+    t_pending_freed_same_boot();
+    t_engine_checks();
+    t_flush_failures();
     t_changed_after_cut(quick);
     t_rollback_cuts(quick);
 }

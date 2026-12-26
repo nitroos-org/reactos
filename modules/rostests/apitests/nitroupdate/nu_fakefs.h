@@ -59,10 +59,14 @@ typedef struct nufs
     const char *mut_data;
     const char *untrusted_dir;  /* dir_trusted answers UNTRUSTED for this directory (exact, case-insensitive) */
     int      untrusted_all; /* ... for every directory (a volume without access control) */
+    int      root_missing;  /* dir_trusted answers NOENT for the system directory itself (a backend error) */
+    int      damage_block;  /* a cut that loses, tears or zero-fills an append also destroys the bytes of the previous 4 KiB block that were already
+                             * flushed (a device that rewrites the whole block or sector when it is appended to) */
     int      no_free_space; /* the free_space method is absent (NULL) */
     int      free_space_error;  /* free_space fails */
     unsigned mutations;     /* operations that changed something (for "recovery of a clean state writes nothing") */
     unsigned ndirflush;     /* flush_dir calls that happened */
+    unsigned flushdir_fail_at;  /* the flush_dir call number N (counted by ndirflush, 1 based) fails with an error and flushes nothing */
 } nufs;
 
 enum { FFO_CREATE = 1, FFO_RENAME, FFO_REMOVE };
