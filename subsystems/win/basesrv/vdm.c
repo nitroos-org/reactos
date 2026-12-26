@@ -253,7 +253,13 @@ NTSTATUS BaseSrvCreatePairWaitHandles(PHANDLE ServerEvent, PHANDLE ClientEvent)
                                0,
                                DUPLICATE_SAME_ATTRIBUTES | DUPLICATE_SAME_ACCESS);
 
-    if (!NT_SUCCESS(Status)) NtClose(*ServerEvent);
+    if (!NT_SUCCESS(Status))
+    {
+        /* Don't leave a closed handle in the record of the caller */
+        NtClose(*ServerEvent);
+        *ServerEvent = NULL;
+    }
+
     return Status;
 }
 
@@ -728,12 +734,6 @@ CSR_API(BaseSrvCheckVDM)
             goto Cleanup;
         }
 
-        if (NewDosRecord)
-        {
-            /* Add the DOS record */
-            InsertHeadList(&ConsoleRecord->DosListHead, &DosRecord->Entry);
-        }
-
         if (!NewConsoleRecord)
         {
             Status = BaseSrvCreatePairWaitHandles(&DosRecord->ServerEvent, &DosRecord->ClientEvent);
@@ -741,6 +741,13 @@ CSR_API(BaseSrvCheckVDM)
 
             /* Return the client event handle */
             CheckVdmRequest->WaitObjectForParent = DosRecord->ClientEvent;
+        }
+
+        /* Nothing can fail from here on, so the records can go into their lists */
+        if (NewDosRecord)
+        {
+            /* Add the DOS record */
+            InsertHeadList(&ConsoleRecord->DosListHead, &DosRecord->Entry);
         }
 
         // FIXME: We may notify ONLY if ConsoleRecord->nReEntrancy is > 0
@@ -780,6 +787,7 @@ Cleanup:
             BaseSrvDestroyPairWaitHandles(DosRecord->ServerEvent,
                                           DosRecord->ClientEvent);
 
+            if (DosRecord->CommandInfo) BaseSrvFreeVDMInfo(DosRecord->CommandInfo);
             RtlFreeHeap(BaseSrvHeap, 0, DosRecord);
             DosRecord = NULL;
         }
