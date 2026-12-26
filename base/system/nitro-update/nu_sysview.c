@@ -12,13 +12,22 @@
 #include <winreg.h>
 #include "nu_win.h"
 
+#define SVC_KEY_DEFAULT "SYSTEM\\CurrentControlSet\\Services"
+#ifdef NU_TEST_HOOKS
+#define SVC_KEY(v) ((v)->svckey)
+#else
+#define SVC_KEY(v) SVC_KEY_DEFAULT
+#endif
+
 struct nu_sysview
 {
     WCHAR   sysdir[MAX_PATH];
     char    sysdir_lc[MAX_PATH];        /* ASCII lower case, forward slashes, no trailing slash; "" when not ASCII */
     nu_host host;
     int     loaded;
-    char    svckey[260];                /* registry path of the Services key (HKLM); a test can point it elsewhere */
+#ifdef NU_TEST_HOOKS
+    char    svckey[260];                /* registry path of the Services key (HKLM); only the test library can point it elsewhere */
+#endif
     int     failed;                     /* the boot driver list could not be read completely: every answer is "cannot decide" */
     char  **boot;
     size_t  nboot;
@@ -127,7 +136,7 @@ static void load_boot_drivers(nu_sysview *v)
     char name[256];
 
     v->loaded = 1;
-    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, v->svckey, 0, KEY_READ, &svc) != ERROR_SUCCESS)
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, SVC_KEY(v), 0, KEY_READ, &svc) != ERROR_SUCCESS)
     {
         v->failed = 1;
         return;
@@ -269,7 +278,9 @@ nu_sysview *nu_sysview_open(const WCHAR *system_dir)
         v->sysdir_lc[i] = v->sysdir[i] == L'\\' ? '/' : lc((char)v->sysdir[i]);
         v->sysdir_lc[i + 1] = 0;
     }
-    strcpy(v->svckey, "SYSTEM\\CurrentControlSet\\Services");
+#ifdef NU_TEST_HOOKS
+    strcpy(v->svckey, SVC_KEY_DEFAULT);
+#endif
     v->host.file_hash = sv_file_hash;
     v->host.is_boot_critical = sv_is_boot;
     v->host.ctx = v;
@@ -304,9 +315,12 @@ size_t nu_sysview_boot_list(nu_sysview *v, const char *const **list)
     return v->nboot;
 }
 
-/* TEST HOOK: reads the service list from another HKLM key. The engine itself never calls this. */
+#ifdef NU_TEST_HOOKS
+/* TEST HOOK: reads the service list from another HKLM key. Compiled only into nitroupd_win32_test (NU_TEST_HOOKS), never into the
+ * library the update program links. */
 void nu_sysview_test_services_key(nu_sysview *v, const char *hklm_subkey)
 {
     strncpy(v->svckey, hklm_subkey, sizeof(v->svckey) - 1);
     v->svckey[sizeof(v->svckey) - 1] = 0;
 }
+#endif

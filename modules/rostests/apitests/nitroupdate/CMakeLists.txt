@@ -16,7 +16,7 @@ add_rostests_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/testdata/nitro-update-test-ke
 
 # Test driver of the transport, cache and delta planning (applies nothing); see the header of nitroupdate_tool.c
 add_executable(nitroupdate_tool nitroupdate_tool.c)
-target_link_libraries(nitroupdate_tool nitroupd_win32)
+target_link_libraries(nitroupdate_tool nitroupd_win32_test)
 set_module_type(nitroupdate_tool win32cui)
 add_importlibs(nitroupdate_tool wininet advapi32 msvcrt kernel32)
 add_rostests_file(TARGET nitroupdate_tool)
