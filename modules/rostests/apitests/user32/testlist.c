@@ -79,6 +79,7 @@ extern void func_CalculatePopupWindowPosition(void);
 extern void func_ChangeDisplaySettings(void);
 extern void func_CreateDialog(void);
 extern void func_CreateIconFromResourceEx(void);
+extern void func_CreateWindowAnsiName(void);
 extern void func_CreateWindowEx(void);
 extern void func_CreateWindowAtomNotRegistered(void);
 extern void func_CreateWindowHookEnd(void);
@@ -474,6 +475,7 @@ const struct test winetest_testlist[] =
     { "ChangeDisplaySettings", func_ChangeDisplaySettings },
     { "CreateDialog", func_CreateDialog },
     { "CreateIconFromResourceEx", func_CreateIconFromResourceEx },
+    { "CreateWindowAnsiName", func_CreateWindowAnsiName },
     { "CreateWindowEx", func_CreateWindowEx },
     { "CreateWindowAtomNotRegistered", func_CreateWindowAtomNotRegistered },
     { "CreateWindowHookEnd", func_CreateWindowHookEnd },

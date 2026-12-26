@@ -52,6 +52,7 @@ list(APPEND SOURCE
     CreateDialog.c
     CreateIconFromResourceEx.c
     CreateWindowEx.c
+    CreateWindowAnsiName.c
     CreateWindowAtomNotRegistered.c
     CreateWindowHookEnd.c
     CreateWindowNameLength.c
