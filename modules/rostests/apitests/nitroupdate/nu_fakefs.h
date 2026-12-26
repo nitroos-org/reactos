@@ -64,6 +64,9 @@ typedef struct nufs
                              * flushed (a device that rewrites the whole block or sector when it is appended to) */
     int      no_free_space; /* the free_space method is absent (NULL) */
     int      free_space_error;  /* free_space fails */
+    int      no_block_size; /* the block_size method is absent (NULL) */
+    int      block_size_error;  /* block_size fails */
+    unsigned block_bytes;   /* what block_size answers; 0 means 512 */
     unsigned mutations;     /* operations that changed something (for "recovery of a clean state writes nothing") */
     unsigned ndirflush;     /* flush_dir calls that happened */
     unsigned flushdir_fail_at;  /* the flush_dir call number N (counted by ndirflush, 1 based) fails with an error and flushes nothing */

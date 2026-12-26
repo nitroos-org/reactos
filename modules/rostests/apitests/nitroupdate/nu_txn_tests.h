@@ -5,88 +5,13 @@
  *              Included by the apitest and by the host runner; the includer defines NUT_CHECK(cond, ...).
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
-#include <zlib.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "nu_core.h"
 #include "nu_txn.h"
 #include "nu_fakefs.h"
-
-#define PAD "................................................................"
-
-/* ---- a release made in memory, with real gzip blobs ---- */
-typedef struct trel
-{
-    nu_file    files[12];
-    char       dest[12][64];
-    char      *plain[12];
-    uint8_t   *gz[12];
-    size_t     gzlen[12];
-    size_t     n;
-    nu_release rel;
-    unsigned   blob_gets;
-} trel;
-
-static uint8_t *t_gzip(const void *in, size_t n, size_t *outlen)
-{
-    z_stream z;
-    uint8_t *out;
-    memset(&z, 0, sizeof(z));
-    deflateInit2(&z, 6, Z_DEFLATED, 31, 8, Z_DEFAULT_STRATEGY);
-    out = malloc(deflateBound(&z, (uLong)n) + 64);
-    z.next_in = (Bytef *)in; z.avail_in = (uInt)n;
-    z.next_out = out; z.avail_out = (uInt)(deflateBound(&z, (uLong)n) + 64);
-    deflate(&z, Z_FINISH);
-    *outlen = z.total_out;
-    deflateEnd(&z);
-    return out;
-}
-
-static void trel_init(trel *r, int64_t seq)
-{
-    memset(r, 0, sizeof(*r));
-    r->rel.seq = seq;
-    r->rel.os_version = "test";
-    r->rel.files = r->files;
-}
-
-static void trel_add(trel *r, const char *dest, const char *content, int cfg)
-{
-    nu_file *f = &r->files[r->n];
-    strcpy(r->dest[r->n], dest);
-    r->plain[r->n] = strdup(content);
-    r->gz[r->n] = t_gzip(content, strlen(content), &r->gzlen[r->n]);
-    f->dest = r->dest[r->n];
-    nu_sha256_buf(content, strlen(content), f->sha256);
-    f->size = strlen(content);
-    nu_sha256_buf(r->gz[r->n], r->gzlen[r->n], f->blob_sha256);
-    f->blob_size = r->gzlen[r->n];
-    f->is_config = cfg;
-    strcpy(f->attrs, "A");
-    r->n++;
-    r->rel.nfiles = r->n;
-}
-
-static void trel_free(trel *r)
-{
-    for (size_t i = 0; i < r->n; i++) { free(r->plain[i]); free(r->gz[i]); }
-}
-
-static int blob_get(void *ctx, const nu_file *f, uint8_t **blob, size_t *len)
-{
-    trel *r = ctx;
-    for (size_t i = 0; i < r->n; i++)
-        if (&r->files[i] == f)
-        {
-            r->blob_gets++;
-            *blob = malloc(r->gzlen[i]);
-            memcpy(*blob, r->gz[i], r->gzlen[i]);
-            *len = r->gzlen[i];
-            return NU_OK;
-        }
-    return NU_E_MISSING;
-}
+#include "nu_trel.h"
 
 /* ---- a machine ---- */
 typedef struct world
@@ -141,8 +66,6 @@ static void w_clone(world *d, const world *s)
 
 static void w_free(world *w) { nufs_free(&w->fs); }
 
-typedef struct expect { const char *dest; const char *content; } expect;     /* content NULL: the file is absent */
-
 static int matches(const nufs *fs, const expect *e, size_t n)
 {
     int good = 1;
@@ -155,41 +78,6 @@ static int matches(const nufs *fs, const expect *e, size_t n)
             good &= (f && !f->is_dir && f->len == strlen(e[i].content) && !memcmp(f->data, e[i].content, f->len));
     }
     return good;
-}
-
-#define HOSTS_USER "127.0.0.1 localhost\n10.0.0.1 mybox " PAD "\n"
-static const expect X_OLD[] =
-{
-    { "system32/a.dll", "A1" PAD }, { "system32/b.dll", "B1" PAD }, { "system32/drivers/etc/hosts", HOSTS_USER },
-    { "win.ini", "W1" PAD }, { "system32/old.dll", "O1" PAD }, { "system32/same.dll", "S1" PAD }, { "bin/new.dll", NULL }
-};
-static const expect X_NEW[] =
-{
-    { "system32/a.dll", "A2" PAD }, { "system32/b.dll", "B2" PAD }, { "system32/drivers/etc/hosts", HOSTS_USER },
-    { "win.ini", "W2" PAD }, { "system32/old.dll", NULL }, { "system32/same.dll", "S1" PAD }, { "bin/new.dll", "N2" PAD }
-};
-#define NX (sizeof(X_OLD) / sizeof(X_OLD[0]))
-
-static void build_r1(trel *r)
-{
-    trel_init(r, 1);
-    trel_add(r, "system32/a.dll", "A1" PAD, 0);
-    trel_add(r, "system32/b.dll", "B1" PAD, 0);
-    trel_add(r, "system32/drivers/etc/hosts", "127.0.0.1 localhost\n", 1);
-    trel_add(r, "win.ini", "W1" PAD, 1);
-    trel_add(r, "system32/old.dll", "O1" PAD, 0);
-    trel_add(r, "system32/same.dll", "S1" PAD, 0);
-}
-
-static void build_r2(trel *r)
-{
-    trel_init(r, 2);
-    trel_add(r, "system32/a.dll", "A2" PAD, 0);
-    trel_add(r, "system32/b.dll", "B2" PAD, 0);
-    trel_add(r, "system32/drivers/etc/hosts", "127.0.0.1 localhost\n# release 2\n", 1);
-    trel_add(r, "win.ini", "W2" PAD, 1);
-    trel_add(r, "bin/new.dll", "N2" PAD, 0);
-    trel_add(r, "system32/same.dll", "S1" PAD, 0);
 }
 
 /* machine after release 1, with the hosts file edited by its user */
@@ -809,6 +697,35 @@ static void t_hooks(void)
         w_free(&w);
     }
     NUT_CHECK(found_armed_loss >= 1, "cases where a staged file was lost after ARMED: %u\n", found_armed_loss);
+
+    /* recovery re-checks the directories: after a cut, a directory that others can write in stops it with nothing written; once trusted again it finishes */
+    {
+        unsigned refused = 0, finished = 0;
+        static const char *const dirs[] = { "system32", "bin", "", "system32/nitro" };
+        for (unsigned k = 1; k <= n_ops; k += 3)
+            for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
+            {
+                w_clone(&w, &s1);
+                w.fs.crash_at = k;
+                op_apply(&w, &r2);
+                nufs_reboot(&w.fs, FF_KEPT);
+                w.fs.untrusted_dir = dirs[i];
+                w.fs.mutations = 0;
+                rc = nu_txn_recover(&w.env, NULL);
+                if (rc == NU_E_DIR_REFUSED)
+                {
+                    refused++;
+                    NUT_CHECK(w.fs.mutations == 0, "recovery in untrusted '%s' after cut %u: nothing written\n", dirs[i], k);
+                    w.fs.untrusted_dir = NULL;
+                    rc = nu_txn_recover(&w.env, NULL);
+                    finished++;
+                    NUT_CHECK(rc == NU_OK && !any_stage_file(&w) && (matches(&w.fs, X_OLD, NX) || matches(&w.fs, X_NEW, NX)),
+                              "recovery after the directory is trusted again finishes: %s\n", nu_code_name(rc));
+                }
+                w_free(&w);
+            }
+        NUT_CHECK(refused >= 8 && finished == refused, "recovery refused in untrusted directories: %u cases\n", refused);
+    }
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
@@ -1220,6 +1137,46 @@ static void t_engine_rules(void)
     rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
     NUT_CHECK(rc == NU_E_NOSPACE && w.fs.mutations == 0, "no free_space method: refused (%s)\n", nu_code_name(rc));
     w_free(&w);
+
+    /* the block size of the medium must be known and not larger than the journal padding */
+    {
+        static const unsigned bad[] = { 8192, 65536, 3000, 4097 };
+        static const unsigned good[] = { 512, 1024, 2048, 4096 };
+        for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        {
+            w_clone(&w, &s1);
+            w.fs.block_bytes = bad[i];
+            w_bind(&w);
+            w.fs.mutations = 0;
+            rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+            NUT_CHECK(rc == NU_E_FS && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX) && strstr(res.offender, "block size"), "block size %u: refused, says why (%s '%s')\n", bad[i], nu_code_name(rc), res.offender);
+            w_free(&w);
+        }
+        for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++)
+        {
+            w_clone(&w, &s1);
+            w.fs.block_bytes = good[i];
+            w_bind(&w);
+            rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+            NUT_CHECK(rc == NU_OK && matches(&w.fs, X_NEW, NX), "block size %u: applies (%s)\n", good[i], nu_code_name(rc));
+            nu_txn_result_free(&res);
+            w_free(&w);
+        }
+        w_clone(&w, &s1);
+        w.fs.block_size_error = 1;
+        w_bind(&w);
+        w.fs.mutations = 0;
+        rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        NUT_CHECK(rc == NU_E_FS && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX), "block_size fails: refused (%s)\n", nu_code_name(rc));
+        w_free(&w);
+        w_clone(&w, &s1);
+        w.fs.no_block_size = 1;
+        w_bind(&w);
+        w.fs.mutations = 0;
+        rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        NUT_CHECK(rc == NU_E_FS && w.fs.mutations == 0, "no block_size method: refused (%s)\n", nu_code_name(rc));
+        w_free(&w);
+    }
 
     /* sizes: a file above the cap, and sizes that would wrap the sum */
     {

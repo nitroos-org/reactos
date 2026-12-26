@@ -505,6 +505,14 @@ static int f_free(void *c, uint64_t *bytes)
     return NU_FS_OK;
 }
 
+static int f_block_size(void *c, uint32_t *bytes)
+{
+    nufs *s = c;
+    if (s->block_size_error) return NU_FS_ERR;
+    *bytes = s->block_bytes ? s->block_bytes : 512;
+    return NU_FS_OK;
+}
+
 static int f_dir_trusted(void *c, const char *dir)
 {
     nufs *s = c;
@@ -530,6 +538,7 @@ nu_fs nufs_iface(nufs *s)
     f.read = f_read; f.write_new = f_write_new; f.append = f_append; f.flush = f_flush; f.flush_dir = f_flush_dir; f.rename = f_rename;
     f.remove = f_remove; f.hash = f_hash; f.mkdirs = f_mkdirs; f.list = f_list; f.free_space = s->no_free_space ? NULL : f_free;
     f.dir_trusted = f_dir_trusted;
+    f.block_size = s->no_block_size ? NULL : f_block_size;
     return f;
 }
 
