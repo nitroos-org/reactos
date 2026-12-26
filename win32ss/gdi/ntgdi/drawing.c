@@ -1782,6 +1782,8 @@ IntFillRect( DC *dc,
         if (pdcattr->jROP2 == R2_XORPEN)
             ROP = ROP4_FROM_INDEX(R3_OPINDEX_PATINVERT);
 
+        /* The shapes made of these rectangles count as drawn where the rectangles are (DCPREP_ACCUM_DEST) */
+        DC_vRedirAddDrawn(dc, &DestRect);
         Ret = IntEngBitBlt(
                   &psurf->SurfObj,
                   NULL,

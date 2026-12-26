@@ -4165,7 +4165,8 @@ NtGdiFillPath(HDC  hDC)
         return FALSE;
     }
 
-    DC_vPrepareDCsForBlit(dc, NULL, NULL, NULL);
+    /* The region of the path is what is drawn: its fill counts it */
+    DC_vPrepareDCsForBlitEx(dc, NULL, NULL, NULL, DCPREP_ACCUM_DEST);
 
     pdcattr = dc->pdcattr;
 
@@ -4528,7 +4529,8 @@ NtGdiStrokeAndFillPath(HDC hDC)
         return FALSE;
     }
 
-    DC_vPrepareDCsForBlit(pDc, NULL, NULL, NULL);
+    /* The fill and the lines of the path count what they draw */
+    DC_vPrepareDCsForBlitEx(pDc, NULL, NULL, NULL, DCPREP_ACCUM_DEST);
 
     pdcattr = pDc->pdcattr;
 
@@ -4597,7 +4599,8 @@ NtGdiStrokePath(HDC hDC)
         return FALSE;
     }
 
-    DC_vPrepareDCsForBlit(pDc, NULL, NULL, NULL);
+    /* The fill and the lines of the path count what they draw */
+    DC_vPrepareDCsForBlitEx(pDc, NULL, NULL, NULL, DCPREP_ACCUM_DEST);
 
     pdcattr = pDc->pdcattr;
 

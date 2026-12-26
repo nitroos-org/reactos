@@ -436,7 +436,8 @@ NtGdiEllipse(
         tmpFillBrushObj.ptOrigin.x += dc->ptlDCOrig.x;
         tmpFillBrushObj.ptOrigin.y += dc->ptlDCOrig.y;
 
-        DC_vPrepareDCsForBlit(dc, &RectBounds, NULL, NULL);
+        /* The spans of the shape add what they write (IntFillRect); a stroked shape is a path that counts itself */
+        DC_vPrepareDCsForBlitEx(dc, &RectBounds, NULL, NULL, DCPREP_ACCUM_DEST);
 
         if (bStroke)
         {
@@ -1144,7 +1145,8 @@ IntRoundRect(
     else
     {
 
-        DC_vPrepareDCsForBlit(dc, &RectBounds, NULL, NULL);
+        /* As the ellipse */
+        DC_vPrepareDCsForBlitEx(dc, &RectBounds, NULL, NULL, DCPREP_ACCUM_DEST);
 
         RtlCopyMemory(&brushTemp, pbrFill, sizeof(brushTemp));
         brushTemp.ptOrigin.x += RectBounds.left - Left;

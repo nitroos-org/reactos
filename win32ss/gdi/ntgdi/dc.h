@@ -204,6 +204,8 @@ VOID FASTCALL UserRedirMarkDirty(_In_ PVOID pvRedir, _In_opt_ const RECTL *prcl)
 /* The surface of a mirror DC's window (a reference for the caller, UserRedirMirrorEnd); FALSE: the window has none now */
 BOOL FASTCALL UserRedirMirrorBegin(_In_ PVOID pvRedir, _Out_ struct _SURFACE **ppsurf);
 VOID FASTCALL UserRedirMirrorEnd(_In_ struct _SURFACE *psurf);
+/* What a mirror DC drew in prcSurface (surface coordinates) was copied into the surface */
+VOID FASTCALL UserRedirMirrorCopied(_In_ PVOID pvRedir, _In_ const RECTL *prcSurface);
 /* A lower-level thread drew here (screen coordinates) where the window's visible region does not reach, or where the surface was not copied */
 VOID FASTCALL UserRedirMirrorUncertain(_In_ PVOID pvRedir, _In_ const RECTL *prcSurface);
 /* ntuser/desktop.c: the desktop is not the one that has the input (so its screen is not what the monitor shows) */
@@ -299,12 +301,13 @@ VOID FASTCALL DC_vPrepareDCsForBlit(PDC pdcDest, const RECT* rcDest, PDC pdcSrc,
 #define DCPREP_CLIP_NOTRIVIAL  0x08
 #define DCPREP_CLIP_MASK       0x0E
 /* rcDest is exactly what the primitive writes (blits, fills of rectangles and regions, DIB copies, icons): a
-   redirected window presents only that; without it (or DCPREP_ACCUM_DEST) the DC's clip bounds count as drawn (arcs,
-   ellipses, paths: they draw past their bounding rectangles). DCPREP_READ_ONLY: the destination is only read. */
+   redirected window presents only that; without it (or DCPREP_ACCUM_DEST) the DC's clip bounds count as drawn (a
+   flood fill). DCPREP_READ_ONLY: the destination is only read. */
 #define DCPREP_EXACT_DEST      0x10
 #define DCPREP_READ_ONLY       0x20
 /* DCPREP_ACCUM_DEST: the primitive adds what it writes itself (DC_vRedirAddDrawn) as it draws; nothing counts as
-   drawn before, and DC_vFinishBlit marks what was added (text: its boxes and glyph cells, not the clip bounds) */
+   drawn before, and DC_vFinishBlit marks what was added (text: its boxes and glyph cells, arcs and
+   ellipses: their spans, paths: their region and lines; not the clip bounds) */
 #define DCPREP_ACCUM_DEST      0x40
 VOID FASTCALL DC_vPrepareDCsForBlitEx(PDC pdcDest, const RECT* rcDest, PDC pdcSrc, const RECT* rcSrc, FLONG fl);
 typedef enum _CLIPLIMIT

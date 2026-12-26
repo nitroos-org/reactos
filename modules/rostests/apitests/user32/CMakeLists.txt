@@ -250,6 +250,7 @@ list(APPEND SOURCE
     RedirGlassStrip.c
     RedirHeldDc.c
     RedirPresent.c
+    RedirSeeThrough.c
     RedirScroll.c
     RedrawWindow.c
     RedrawWindowThreadEnd.c
