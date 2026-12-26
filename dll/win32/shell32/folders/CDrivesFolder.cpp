@@ -178,15 +178,15 @@ static UINT SHELL_GetAutoRunInfPath(PCWSTR DrvPath, PWSTR AriPath, BOOL ForInvok
     return wsprintfW(AriPath, L"%c:\\autorun.inf", DrvPath[0]);
 }
 
-#if 0 // TODO: Call this when the shell is notified about insert disc events
-bool SHELL_CanInvokeAutoRunOnDrive(PCWSTR DrvPath)
+// The drive autorun policies (per user and per machine, as SHRestricted reads them): NoDriveAutoRun has a bit per drive
+// letter, NoDriveTypeAutoRun a bit per drive type (DRIVE_CDROM is 0x20).
+static bool SHELL_CanInvokeAutoRunOnDrive(PCWSTR DrvPath)
 {
     INT8 DrvNum = GetDriveNumber(DrvPath);
     if (DrvNum < 0 || (SHRestricted(REST_NODRIVEAUTORUN) & (1 << DrvNum)))
         return false;
     return !(SHRestricted(REST_NODRIVETYPEAUTORUN) & (1 << GetCachedDriveType(DrvNum)));
 }
-#endif
 
 /**
  * @brief
@@ -358,7 +358,238 @@ static HRESULT DoFormatDriveAsync(HWND hwnd, UINT nDrive)
     return succ ? S_OK : E_FAIL;
 }
 
-enum { CMDID_FORMAT, CMDID_EJECT, CMDID_DISCONNECT };
+/*
+ * The commands of a disc's autorun.inf, for a disc that came into a drive while the system was running:
+ *   open=program arguments       the AutoRun entry of the drive's menu, shown with the text of action=
+ *   shell\verb=Menu text         an entry of the menu ...
+ *   shell\verb\command=program   ... that starts this program
+ *   shell=verb                   the entry that a double-click on the drive chooses (else the AutoRun entry)
+ * A program is started only when the user chooses its entry or double-clicks the drive.
+ */
+#define AUTORUN_MAX_VERBS 16
+#define AUTORUN_VERB_NAME_MAX 64
+#define AUTORUN_VERB_TEXT_MAX 100
+
+#define AUTORUN_ARRIVAL_KEY REGSTR_PATH_EXPLORER L"\\AutoRunArrival"
+
+struct AUTORUNVERB
+{
+    WCHAR szName[AUTORUN_VERB_NAME_MAX];
+    WCHAR szText[AUTORUN_VERB_TEXT_MAX];
+    WCHAR szCommand[MAX_PATH];
+};
+
+static AUTORUNVERB* FindOrAddAutoRunVerb(AUTORUNVERB *pVerbs, UINT *pcVerbs, PCWSTR pszName, SIZE_T cchName)
+{
+    if (cchName == 0 || cchName >= AUTORUN_VERB_NAME_MAX)
+        return NULL;
+    for (UINT i = 0; i < *pcVerbs; ++i)
+    {
+        if (!_wcsnicmp(pVerbs[i].szName, pszName, cchName) && pVerbs[i].szName[cchName] == UNICODE_NULL)
+            return &pVerbs[i];
+    }
+    if (*pcVerbs >= AUTORUN_MAX_VERBS)
+        return NULL;
+    AUTORUNVERB *pVerb = &pVerbs[(*pcVerbs)++];
+    ZeroMemory(pVerb, sizeof(*pVerb));
+    memcpy(pVerb->szName, pszName, cchName * sizeof(WCHAR));
+    return pVerb;
+}
+
+/* The medium of the drive came in while the system ran (the desktop saw it arrive): the volume serial number it saw */
+static bool SHELL_AutoRunArrived(PCWSTR DrvPath)
+{
+    WCHAR szValue[2] = { (WCHAR)(DrvPath[0] & ~32), UNICODE_NULL };
+    DWORD dwArrived = 0, cb = sizeof(dwArrived), dwSerial = 0;
+
+    if (RegGetValueW(HKEY_CURRENT_USER, AUTORUN_ARRIVAL_KEY, szValue, RRF_RT_REG_DWORD, NULL, &dwArrived, &cb) != ERROR_SUCCESS)
+        return false;
+    if (!GetVolumeInformationW(DrvPath, NULL, 0, &dwSerial, NULL, NULL, NULL, 0))
+        dwSerial = 0;
+    return dwSerial == dwArrived;
+}
+
+/*
+ * Fills pVerbs (AUTORUN_MAX_VERBS entries) with the entries that have a command, in the order of the menu: the AutoRun
+ * entry of open= first, then the shell\verb entries in the order of the file. *piDefault is the entry a double-click
+ * chooses, or -1. Nothing for a disc that was there before the system looked, or that was mounted as an image.
+ */
+static UINT SHELL_GetAutoRunVerbs(PCWSTR DrvPath, AUTORUNVERB *pVerbs, int *piDefault)
+{
+    WCHAR wszAutoRunInfPath[MAX_PATH];
+    const DWORD cchSection = 8192;
+    UINT cAll = 0, cVerbs = 0;
+    WCHAR szOpen[MAX_PATH] = L"", szAction[AUTORUN_VERB_TEXT_MAX] = L"", szDefault[AUTORUN_VERB_NAME_MAX] = L"";
+
+    *piDefault = -1;
+    if (!SHELL_GetAutoRunInfPath(DrvPath, wszAutoRunInfPath) || !SHELL_CanInvokeAutoRunOnDrive(DrvPath) ||
+        !SHELL_AutoRunArrived(DrvPath))
+        return 0;
+    PWSTR pszSection = (PWSTR)LocalAlloc(LMEM_FIXED, cchSection * sizeof(WCHAR));
+    if (!pszSection)
+        return 0;
+    DWORD cch = GetPrivateProfileSectionW(L"autorun", pszSection, cchSection, wszAutoRunInfPath);
+    AUTORUNVERB *pAll = (AUTORUNVERB *)LocalAlloc(LMEM_FIXED, AUTORUN_MAX_VERBS * sizeof(AUTORUNVERB));
+    if (!pAll)
+    {
+        LocalFree(pszSection);
+        return 0;
+    }
+    for (PCWSTR p = pszSection; cch && *p; p += wcslen(p) + 1)
+    {
+        PCWSTR pszEq = wcschr(p, L'=');
+        if (!pszEq)
+            continue;
+        PCWSTR pszValue = pszEq + 1;
+        while (*pszValue == L' ' || *pszValue == L'\t')
+            ++pszValue;
+        SIZE_T cchKey = pszEq - p;
+        if (cchKey == 4 && !_wcsnicmp(p, L"open", 4))
+        {
+            StringCchCopyW(szOpen, _countof(szOpen), pszValue);
+            continue;
+        }
+        if (cchKey == 6 && !_wcsnicmp(p, L"action", 6))
+        {
+            StringCchCopyW(szAction, _countof(szAction), pszValue);
+            continue;
+        }
+        if (cchKey == 5 && !_wcsnicmp(p, L"shell", 5))
+        {
+            StringCchCopyW(szDefault, _countof(szDefault), pszValue);
+            continue;
+        }
+        if (_wcsnicmp(p, L"shell\\", 6) != 0 || pszEq <= p + 6)
+            continue;
+        PCWSTR pszName = p + 6, pszEnd = pszEq;
+        PCWSTR pszSlash = NULL;
+        for (PCWSTR q = pszName; q < pszEnd; ++q)
+        {
+            if (*q == L'\\')
+            {
+                pszSlash = q;
+                break;
+            }
+        }
+        if (!pszSlash)
+        {
+            AUTORUNVERB *pVerb = FindOrAddAutoRunVerb(pAll, &cAll, pszName, pszEnd - pszName);
+            if (pVerb)
+                StringCchCopyW(pVerb->szText, _countof(pVerb->szText), pszValue);
+        }
+        else if (pszEnd - pszSlash - 1 == 7 && !_wcsnicmp(pszSlash + 1, L"command", 7))
+        {
+            AUTORUNVERB *pVerb = FindOrAddAutoRunVerb(pAll, &cAll, pszName, pszSlash - pszName);
+            if (pVerb)
+                StringCchCopyW(pVerb->szCommand, _countof(pVerb->szCommand), pszValue);
+        }
+    }
+
+    if (szOpen[0] != UNICODE_NULL)
+    {
+        AUTORUNVERB *pAuto = &pVerbs[cVerbs++];
+        ZeroMemory(pAuto, sizeof(*pAuto));
+        StringCchCopyW(pAuto->szName, _countof(pAuto->szName), L"AutoRun");
+        StringCchCopyW(pAuto->szCommand, _countof(pAuto->szCommand), szOpen);
+        if (szAction[0])
+            StringCchCopyW(pAuto->szText, _countof(pAuto->szText), szAction);
+        else if (!LoadStringW(shell32_hInstance, IDS_AUTORUN_PROGRAM, pAuto->szText, _countof(pAuto->szText)))
+            StringCchCopyW(pAuto->szText, _countof(pAuto->szText), L"Install or run program from your media");
+        *piDefault = 0;
+    }
+    for (UINT i = 0; i < cAll && cVerbs < AUTORUN_MAX_VERBS; ++i)
+    {
+        if (pAll[i].szCommand[0] == UNICODE_NULL)
+            continue;
+        if (pAll[i].szText[0] == UNICODE_NULL)
+            StringCchCopyW(pAll[i].szText, _countof(pAll[i].szText), pAll[i].szName);
+        if (szDefault[0] != UNICODE_NULL && !lstrcmpiW(pAll[i].szName, szDefault))
+        {
+            // The entry of shell= is the default and is the first of the menu
+            *piDefault = 0;
+            MoveMemory(&pVerbs[1], &pVerbs[0], cVerbs * sizeof(*pVerbs));
+            pVerbs[0] = pAll[i];
+            cVerbs++;
+            continue;
+        }
+        pVerbs[cVerbs++] = pAll[i];
+    }
+    LocalFree(pAll);
+    LocalFree(pszSection);
+    return cVerbs;
+}
+
+/* Starts the command of an autorun.inf verb: its program is looked up on the disc first, the disc is the current directory */
+static HRESULT SHELL_RunAutoRunCommand(HWND hwnd, PCWSTR DrvRoot, PCWSTR pszCommand)
+{
+    WCHAR szFile[MAX_PATH], szFull[MAX_PATH];
+    PCWSTR pszParams = L"";
+
+    while (*pszCommand == L' ' || *pszCommand == L'\t')
+        ++pszCommand;
+    if (*pszCommand == L'"')
+    {
+        PCWSTR pszClose = wcschr(pszCommand + 1, L'"');
+        SIZE_T cch = pszClose ? (pszClose - pszCommand - 1) : wcslen(pszCommand + 1);
+        if (cch >= _countof(szFile))
+            return E_INVALIDARG;
+        memcpy(szFile, pszCommand + 1, cch * sizeof(WCHAR));
+        szFile[cch] = UNICODE_NULL;
+        pszParams = pszClose ? pszClose + 1 : L"";
+    }
+    else
+    {
+        // The program name ends at the first space, unless a longer name (with spaces) is a file on the disc
+        SIZE_T cchAll = wcslen(pszCommand);
+        SIZE_T cchName = cchAll;
+        for (SIZE_T cch = 0; cch <= cchAll; ++cch)
+        {
+            if (pszCommand[cch] != UNICODE_NULL && pszCommand[cch] != L' ')
+                continue;
+            if (cch == 0 || cch >= _countof(szFile))
+                break;
+            memcpy(szFile, pszCommand, cch * sizeof(WCHAR));
+            szFile[cch] = UNICODE_NULL;
+            if (PathIsRelativeW(szFile))
+                PathCombineW(szFull, DrvRoot, szFile);
+            else
+                StringCchCopyW(szFull, _countof(szFull), szFile);
+            DWORD attr = GetFileAttributesW(szFull);
+            if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY))
+            {
+                cchName = cch;
+                break;
+            }
+            if (cchName == cchAll && pszCommand[cch] == L' ')
+                cchName = cch; // the first word, if nothing longer is a file
+        }
+        if (cchName == 0 || cchName >= _countof(szFile))
+            return E_INVALIDARG;
+        memcpy(szFile, pszCommand, cchName * sizeof(WCHAR));
+        szFile[cchName] = UNICODE_NULL;
+        pszParams = pszCommand + cchName;
+    }
+    while (*pszParams == L' ' || *pszParams == L'\t')
+        ++pszParams;
+
+    // A program on the disc is found by its path there, one that is not on the disc by the normal search
+    if (PathIsRelativeW(szFile))
+    {
+        PathCombineW(szFull, DrvRoot, szFile);
+        if (GetFileAttributesW(szFull) != INVALID_FILE_ATTRIBUTES)
+            StringCchCopyW(szFile, _countof(szFile), szFull);
+    }
+
+    SHELLEXECUTEINFOW sei = { sizeof(sei) };
+    sei.hwnd = hwnd;
+    sei.lpFile = szFile;
+    sei.lpParameters = *pszParams ? pszParams : NULL;
+    sei.lpDirectory = DrvRoot;
+    sei.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&sei) ? S_OK : HResultFromWin32(GetLastError());
+}
+
+enum { CMDID_FORMAT, CMDID_EJECT, CMDID_DISCONNECT, CMDID_AUTORUN_FIRST };
 static const CMVERBMAP g_VerbMap[] =
 {
     { "format", CMDID_FORMAT },
@@ -407,7 +638,24 @@ HRESULT CALLBACK DrivesContextMenuCallback(IShellFolder *psf,
         QCMINFO *pqcminfo = (QCMINFO *)lParam;
 
         UINT idCmdFirst = pqcminfo->idCmdFirst;
-        UINT idCmd = 0;
+        UINT idCmd = 0, idCmdAuto = 0;
+
+        if (nDriveType == DRIVE_CDROM && cidl == 1)
+        {
+            /* The commands of the disc's autorun.inf are at the top of the menu */
+            AUTORUNVERB Verbs[AUTORUN_MAX_VERBS];
+            int iDefault;
+            UINT cVerbs = SHELL_GetAutoRunVerbs(szDrive, Verbs, &iDefault);
+            for (UINT i = 0; i < cVerbs; ++i)
+            {
+                idCmdAuto = idCmdFirst + CMDID_AUTORUN_FIRST + i;
+                _InsertMenuItemW(pqcminfo->hmenu, i, TRUE, idCmdAuto, MFT_STRING, Verbs[i].szText, MFS_ENABLED);
+                pqcminfo->indexMenu++;
+            }
+            if (iDefault >= 0)
+                SetMenuDefaultItem(pqcminfo->hmenu, idCmdFirst + CMDID_AUTORUN_FIRST + iDefault, MF_BYCOMMAND);
+            idCmdAuto = cVerbs ? idCmdFirst + CMDID_AUTORUN_FIRST + cVerbs - 1 : 0;
+        }
         if (!(dwFlags & FILE_READ_ONLY_VOLUME) && nDriveType != DRIVE_REMOTE && cidl == 1)
         {
             /* add separator and Format */
@@ -430,6 +678,8 @@ HRESULT CALLBACK DrivesContextMenuCallback(IShellFolder *psf,
             _InsertMenuItemW(pqcminfo->hmenu, pqcminfo->indexMenu++, TRUE, idCmd, MFT_STRING, MAKEINTRESOURCEW(IDS_DISCONNECT), MFS_ENABLED);
         }
 
+        if (idCmdAuto > idCmd)
+            idCmd = idCmdAuto;
         if (idCmd)
             pqcminfo->idCmdFirst = (idCmd + 2); // Note: This assumes the items above are added in ascending id order.
                                                 // CORE-18577: We add 2 instead of 1 because the other is for our separator!
@@ -495,6 +745,17 @@ HRESULT CALLBACK DrivesContextMenuCallback(IShellFolder *psf,
                     nStringID = IDS_CANTDISCONNECT;
                 }
             }
+            else if (wParam >= CMDID_AUTORUN_FIRST && wParam < CMDID_AUTORUN_FIRST + AUTORUN_MAX_VERBS)
+            {
+                /* a shell\verb entry of the disc's autorun.inf, read again at the moment it is chosen */
+                AUTORUNVERB Verbs[AUTORUN_MAX_VERBS];
+                UINT i = (UINT)wParam - CMDID_AUTORUN_FIRST;
+                hr = E_INVALIDARG;
+                int iDefault;
+                if (nDriveType == DRIVE_CDROM && i < SHELL_GetAutoRunVerbs(szDrive, Verbs, &iDefault))
+                    hr = SHELL_RunAutoRunCommand(hwnd, wszBuf, Verbs[i].szCommand);
+                // A failure to start was already shown by ShellExecuteEx
+            }
             else if (hr == S_OK)
             {
                 hr = E_INVALIDARG; // Don't eat DFM_CMD_* in CDefaultContextMenu::Do*
@@ -536,6 +797,21 @@ HRESULT CALLBACK DrivesContextMenuCallback(IShellFolder *psf,
         {
             *(int*)wParam = hr;
             hr = S_OK;
+        }
+        else if (nDriveType == DRIVE_CDROM && !IS_INTRESOURCE(lParam))
+        {
+            AUTORUNVERB Verbs[AUTORUN_MAX_VERBS];
+            int iDefault;
+            UINT cVerbs = SHELL_GetAutoRunVerbs(szDrive, Verbs, &iDefault);
+            for (UINT i = 0; i < cVerbs; ++i)
+            {
+                if (!lstrcmpiW(Verbs[i].szName, (PCWSTR)lParam))
+                {
+                    *(int*)wParam = CMDID_AUTORUN_FIRST + i;
+                    hr = S_OK;
+                    break;
+                }
+            }
         }
     }
 

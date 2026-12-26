@@ -835,6 +835,7 @@ BEGIN
     IDS_EJECT "Eject"
     IDS_DISCONNECT "Disconnect"
     IDS_OPENFILELOCATION "Open f&ile location"
+    IDS_AUTORUN_PROGRAM "Install or run program from your media"
     IDS_SENDTO_MENU "Se&nd To"
     IDS_COPYASPATHMENU "Copy as path"
 

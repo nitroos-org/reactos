@@ -252,6 +252,7 @@
 #define IDS_DISCONNECT           340
 
 #define IDS_OPENFILELOCATION     341
+#define IDS_AUTORUN_PROGRAM      342
 #define IDS_SENDTO_MENU          343
 #define IDS_COPYASPATHMENU       30328
 
