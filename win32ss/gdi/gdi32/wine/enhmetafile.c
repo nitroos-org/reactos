@@ -346,18 +346,94 @@ static HGDIOBJ *emr_object_slot( HANDLETABLE *table, UINT handles, const ENHMETA
 }
 
 /***********************************************************************
+ *          emr_brush_style_valid
+ *
+ * Returns whether a brush of this style is complete with the numbers of a LOGBRUSH32. In a LOGBRUSH of a pattern
+ * style lbHatch is a handle or a pointer of the program that made it, which means nothing to the one that plays it.
+ */
+static BOOL emr_brush_style_valid( const ENHMETARECORD *mr, UINT style )
+{
+    if (style == BS_SOLID || style == BS_NULL || style == BS_HATCHED) return TRUE;
+    ERR("%s record has a brush of style %u\n", get_emr_name(mr->iType), style);
+    return FALSE;
+}
+
+/***********************************************************************
+ *          emr_escape_valid
+ *
+ * Returns whether an escape record holds the data it counts and, if it names a driver, the whole name behind them.
+ */
+static BOOL emr_escape_valid( const ENHMETARECORD *mr, BOOL named )
+{
+    const EMRESCAPE *esc = (const EMRESCAPE *)mr;
+    const SIZE_T fixed = FIELD_OFFSET(EMRESCAPE, Data);
+    const WCHAR *name;
+    SIZE_T space, i;
+
+    if (mr->nSize >= fixed)
+    {
+        space = mr->nSize - fixed;
+        if (esc->cjIn >= 0 && (DWORD)esc->cjIn <= space)
+        {
+            if (!named) return TRUE;
+            i = ((SIZE_T)esc->cjIn + 3) & ~(SIZE_T)3;
+            name = (const WCHAR *)&esc->Data[i];
+            for (; i + sizeof(WCHAR) <= space; i += sizeof(WCHAR))
+                if (!*name++) return TRUE;
+        }
+    }
+    ERR("%s record of %u bytes does not hold its data\n", get_emr_name(mr->iType), mr->nSize);
+    return FALSE;
+}
+
+/***********************************************************************
+ *          emr_gradient_valid
+ *
+ * Returns whether a gradient record holds the vertices and the rectangles or triangles it counts, and whether these
+ * name only vertices of the record.
+ */
+static BOOL emr_gradient_valid( const EMRGRADIENTFILL *grad )
+{
+    const SIZE_T fixed = FIELD_OFFSET(EMRGRADIENTFILL, Ver);
+    const DWORD corners = grad->ulMode == GRADIENT_FILL_TRIANGLE ? 3 : 2;
+    const ULONG *mesh;
+    SIZE_T space, i;
+
+    if (grad->emr.nSize >= fixed)
+    {
+        space = grad->emr.nSize - fixed;
+        if (grad->nVer <= space / sizeof(TRIVERTEX))
+        {
+            space -= grad->nVer * sizeof(TRIVERTEX);
+            if (grad->nTri <= space / (corners * sizeof(ULONG)))
+            {
+                mesh = (const ULONG *)(grad->Ver + grad->nVer);
+                for (i = 0; i < (SIZE_T)grad->nTri * corners; i++)
+                    if (mesh[i] >= grad->nVer) break;
+                if (i == (SIZE_T)grad->nTri * corners) return TRUE;
+            }
+        }
+    }
+    ERR("EMR_GRADIENTFILL record of %u bytes does not hold its vertices\n", grad->emr.nSize);
+    return FALSE;
+}
+
+/***********************************************************************
  *          emr_region_data
  *
- * Returns the region at the given offset of a record. cbRgnData is the size field of the record.
+ * Returns the region at the given offset of a record. cbRgnData is the size field of the record, NULL if the
+ * region may have all that is behind the offset.
  * Returns NULL if a region of that size is not inside the record, or if it does not hold its header and all
  * the rectangles the header counts.
  */
 static const RGNDATA *emr_region_data( const ENHMETARECORD *mr, SIZE_T offset, const DWORD *cbRgnData )
 {
     const RGNDATA *data = (const RGNDATA *)((const BYTE *)mr + offset);
+    SIZE_T space = mr->nSize > offset ? mr->nSize - offset : 0;
+    SIZE_T size = space && cbRgnData ? *cbRgnData : space;
 
-    if (mr->nSize < offset || *cbRgnData > mr->nSize - offset || *cbRgnData < sizeof(RGNDATAHEADER) ||
-        data->rdh.nCount > (*cbRgnData - sizeof(RGNDATAHEADER)) / sizeof(RECT))
+    if (size > space || size < sizeof(RGNDATAHEADER) ||
+        data->rdh.nCount > (size - sizeof(RGNDATAHEADER)) / sizeof(RECT))
     {
         ERR("%s record of %u bytes does not hold its region\n", get_emr_name(mr->iType), mr->nSize);
         return NULL;
@@ -1157,12 +1233,13 @@ BOOL WINAPI PlayEnhMetaFileRecord(
 	  ERR("EMR_EXTCREATEPEN: %u style entries in a record of %u bytes\n", pPen->elpNumEntries, mr->nSize);
 	  break;
 	}
+	if (pPen->offBmi || pPen->offBits)
+	  FIXME("EMR_EXTCREATEPEN: Need to copy brush bitmap\n");
+	if (!emr_brush_style_valid(mr, pPen->elpBrushStyle)) break;
+
 	lb.lbStyle = pPen->elpBrushStyle;
 	lb.lbColor = pPen->elpColor;
 	lb.lbHatch = pPen->elpHatch;
-
-	if(pPen->offBmi || pPen->offBits)
-	  FIXME("EMR_EXTCREATEPEN: Need to copy brush bitmap\n");
 
 	*slot = ExtCreatePen(pPen->elpPenStyle, pPen->elpWidth, &lb,
                        pPen->elpNumEntries, pPen->elpNumEntries ? pPen->elpStyleEntry : NULL);
@@ -1175,7 +1252,7 @@ BOOL WINAPI PlayEnhMetaFileRecord(
                                         sizeof(*pBrush));
         LOGBRUSH brush;
 
-        if (!slot) break;
+        if (!slot || !emr_brush_style_valid(mr, pBrush->lb.lbStyle)) break;
         brush.lbStyle = pBrush->lb.lbStyle;
         brush.lbColor = pBrush->lb.lbColor;
         brush.lbHatch = pBrush->lb.lbHatch;
@@ -1501,18 +1578,27 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_EXTSELECTCLIPRGN:
       {
 	const EMREXTSELECTCLIPRGN *lpRgn = (const EMREXTSELECTCLIPRGN *)mr;
-#ifdef __REACTOS__
-	const RGNDATA *pRgnData = (const RGNDATA *)lpRgn->RgnData;
-	DWORD dwSize = sizeof(RGNDATAHEADER) + pRgnData->rdh.nCount * sizeof(RECT);
-#endif
 	HRGN hRgn = 0;
 
+	if (mr->nSize < FIELD_OFFSET(EMREXTSELECTCLIPRGN, RgnData))
+	{
+	    ERR("EMR_EXTSELECTCLIPRGN record has only %u bytes\n", mr->nSize);
+	    break;
+	}
+        /* A record without a region takes the clipping away (RGN_COPY) */
         if (mr->nSize >= sizeof(*lpRgn) + sizeof(RGNDATAHEADER))
+        {
 #ifdef __REACTOS__
-            hRgn = ExtCreateRegion( &info->init_transform, dwSize, pRgnData );
+            /* The size of the region is that of its rectangles, the size field of the record is not used */
+            const RGNDATA *pRgnData = emr_region_data(mr, FIELD_OFFSET(EMREXTSELECTCLIPRGN, RgnData), NULL);
+
+            if (!pRgnData) break;
+            hRgn = ExtCreateRegion( &info->init_transform,
+                                    sizeof(RGNDATAHEADER) + pRgnData->rdh.nCount * sizeof(RECT), pRgnData );
 #else
             hRgn = ExtCreateRegion( &info->init_transform, 0, (const RGNDATA *)lpRgn->RgnData );
 #endif
+        }
 	ExtSelectClipRgn(hdc, hRgn, (INT)(lpRgn->iMode));
 	/* ExtSelectClipRgn created a copy of the region */
 	DeleteObject(hRgn);
@@ -1971,7 +2057,9 @@ BOOL WINAPI PlayEnhMetaFileRecord(
       {
         HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRDELETECOLORSPACE, ihCS),
                                         sizeof(EMRDELETECOLORSPACE));
-        if (slot) DeleteColorSpace( *slot );
+        if (!slot) break;
+        DeleteColorSpace( *slot );
+        *slot = 0;
         break;
       }
 
@@ -2558,7 +2646,11 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_INVERTRGN:
     {
 	const EMRINVERTRGN *pInvertRgn = (const EMRINVERTRGN *)mr;
-	HRGN hRgn = ExtCreateRegion(NULL, pInvertRgn->cbRgnData, (const RGNDATA *)pInvertRgn->RgnData);
+	const RGNDATA *pData = emr_region_data(mr, FIELD_OFFSET(EMRINVERTRGN, RgnData), &pInvertRgn->cbRgnData);
+	HRGN hRgn;
+
+	if (!pData) break;
+	hRgn = ExtCreateRegion(NULL, pInvertRgn->cbRgnData, pData);
 	InvertRgn(hdc, hRgn);
 	DeleteObject(hRgn);
 	break;
@@ -2567,7 +2659,11 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_PAINTRGN:
     {
 	const EMRPAINTRGN *pPaintRgn = (const EMRPAINTRGN *)mr;
-	HRGN hRgn = ExtCreateRegion(NULL, pPaintRgn->cbRgnData, (const RGNDATA *)pPaintRgn->RgnData);
+	const RGNDATA *pData = emr_region_data(mr, FIELD_OFFSET(EMRPAINTRGN, RgnData), &pPaintRgn->cbRgnData);
+	HRGN hRgn;
+
+	if (!pData) break;
+	hRgn = ExtCreateRegion(NULL, pPaintRgn->cbRgnData, pData);
 	PaintRgn(hdc, hRgn);
 	DeleteObject(hRgn);
 	break;
@@ -2590,6 +2686,7 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_GRADIENTFILL:
     {
         EMRGRADIENTFILL *grad = (EMRGRADIENTFILL *)mr;
+        if (!emr_gradient_valid( grad )) break;
         GdiGradientFill( hdc, grad->Ver, grad->nVer, grad->Ver + grad->nVer,
                          grad->nTri, grad->ulMode );
         break;
@@ -2598,6 +2695,7 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_DRAWESCAPE:
     {
         PEMRESCAPE pemr = (PEMRESCAPE)mr;
+        if (!emr_escape_valid( mr, FALSE )) break;
         DrawEscape( hdc, pemr->iEsc, pemr->cjIn, (LPCSTR)pemr->Data );
         break;
     }
@@ -2605,6 +2703,7 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_EXTESCAPE:
     {
         PEMRESCAPE pemr = (PEMRESCAPE)mr;
+        if (!emr_escape_valid( mr, FALSE )) break;
         ExtEscape( hdc, pemr->iEsc, pemr->cjIn, (LPCSTR)pemr->Data, 0, NULL );
         break;
     }
@@ -2612,7 +2711,10 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_NAMEDESCAPE:
     {
         PEMRNAMEDESCAPE pemr = (PEMRNAMEDESCAPE)mr;
-        INT rounded_size = (pemr->cjIn+3) & ~3;
+        INT rounded_size;
+
+        if (!emr_escape_valid( mr, TRUE )) break;
+        rounded_size = (pemr->cjIn+3) & ~3;
         NamedEscape( hdc, (PWCHAR)&pemr->Data[rounded_size], pemr->iEsc, pemr->cjIn, (LPSTR)pemr->Data, 0, NULL );
         break;
     }
