@@ -482,6 +482,80 @@ static void TestChainChanges(void)
     g_ChainLongA = NULL;
 }
 
+/* The window handles of the system grow a generation with every window made in the slot: after enough of them the handle has bit 31 set. The chain
+   of the creation data must be the same for a window with such a handle as for any other (the handle a hook is called with carries only 32 bits,
+   whatever the width of the process). The windows are made and destroyed without hooks until a handle with the bit appears (bounded in time and
+   in number: the row is skipped when it does not appear), then the second hook of a chain gets what the first one left, or is not called when it
+   left a pointer that faults */
+#define HIGH_HANDLE_TRIES 70000
+#define HIGH_HANDLE_MS 40000
+
+static void TestChainHighHandle(void)
+{
+    static const int Modes[] = { MODE_NSWAP, MODE_NFAULT };
+    WNDCLASSW wc;
+    HWND hwnd = NULL;
+    ULONG i, m, slot, Start = GetTickCount();
+
+    ZeroMemory(&wc, sizeof(wc));
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = CHAIN_CLS;
+    ok(RegisterClassW(&wc) != 0, "RegisterClass failed: %lu\n", GetLastError());
+    g_ChainBad = VirtualAlloc(NULL, 0x10000, MEM_RESERVE, PAGE_NOACCESS);
+    ok(g_ChainBad != NULL, "VirtualAlloc failed\n");
+
+    for (m = 0; m < ARRAYSIZE(Modes) && g_ChainBad; m++)
+    {
+        HHOOK hook[2];
+        BOOL High, Found = FALSE;
+
+        /* the hooks are set first: they take handles of their own, and the window made with them must be the next one in the slot that has been used
+           many times. The windows made while looking for the slot go through the hooks, which change nothing in this mode */
+        g_ChainMode = MODE_NONE;
+        g_ChainSlotForm[0] = g_ChainSlotForm[1] = 1;
+        for (slot = 0; slot < 2; slot++)
+            hook[slot] = SetWindowsHookExW(WH_CBT, slot ? ChainCbt1 : ChainCbt0, NULL, GetCurrentThreadId());
+        for (i = 0; i < HIGH_HANDLE_TRIES && GetTickCount() - Start < HIGH_HANDLE_MS; i++)
+        {
+            hwnd = CreateWindowExW(0, CHAIN_CLS, CHAIN_WIN, WS_POPUP, 0, 0, 10, 10, NULL, NULL, GetModuleHandleW(NULL), NULL);
+            if (!hwnd)
+                break;
+            Found = ((ULONG_PTR)hwnd & 0x80000000) != 0;
+            DestroyWindow(hwnd);
+            if (Found)
+                break;
+        }
+        if (!Found)
+            skip("mode %d: no window handle with bit 31 set after %lu windows\n", Modes[m], i);
+        g_SeenN[0] = g_SeenN[1] = 0;
+        g_ChainMode = Modes[m];
+        hwnd = CreateWindowExW(0, CHAIN_CLS, CHAIN_WIN, WS_POPUP, 0, 0, 10, 10, NULL, NULL, GetModuleHandleW(NULL), NULL);
+        ok(hwnd != NULL, "mode %d: CreateWindowEx failed: %lu\n", Modes[m], GetLastError());
+        High = Found && hwnd && ((ULONG_PTR)hwnd & 0x80000000);
+        if (hwnd)
+            DestroyWindow(hwnd);
+        for (slot = 0; slot < 2; slot++)
+            if (hook[slot])
+                UnhookWindowsHookEx(hook[slot]);
+        g_ChainMode = MODE_NONE;
+        if (Found && !High)
+            skip("mode %d: the window made with the hooks has no handle with bit 31 set\n", Modes[m]);
+        if (Modes[m] == MODE_NFAULT)
+            ok(g_SeenN[0] == 0, "high handle %d: the second hook was called %d times with a pointer that faults\n", High, g_SeenN[0]);
+        else
+        {
+            ok(g_SeenN[0] >= 1, "high handle %d: the second hook saw no creation data\n", High);
+            if (g_SeenN[0] >= 1)
+                ok(!strcmp(g_Seen[0][0].NameText, "HcChainSwp"), "high handle %d: the second hook got the window name \"%s\"\n", High, g_Seen[0][0].NameText);
+        }
+    }
+    if (g_ChainBad)
+        VirtualFree(g_ChainBad, 0, MEM_RELEASE);
+    g_ChainBad = NULL;
+    UnregisterClassW(CHAIN_CLS, GetModuleHandleW(NULL));
+}
+
 /* A hook that edits EVERY name it gets (not only the ones of this test) on a thread that makes its first top-level window: the window that the
    system makes itself on a GUI thread (the Default IME window, named by a constant of the system) must keep its name and class on the threads that
    come after, and the strings the creator passed in are never written by the system. The thread with the hook may see its own windows renamed. */
@@ -970,6 +1044,7 @@ static void TestChain(void)
     UnregisterClassW(CHAIN_CLS, GetModuleHandleW(NULL));
     TestChainThreadEnds();
     TestChainChanges();
+    TestChainHighHandle();
     TestChainTwice();
     for (i = 0; i < 4; i++)
     {
