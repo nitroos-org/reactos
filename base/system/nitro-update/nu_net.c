@@ -1,7 +1,7 @@
 /*
  * PROJECT:     NitroOS update engine
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     HTTP(S) transport with an ordered mirror list (wininet): bounded sizes, bounded time, no redirects out of policy,
+ * PURPOSE:     HTTP(S) transport with an ordered mirror list (wininet): bounded sizes, bounded time, no redirects,
  *              fail-over between mirrors, blob download into the cache
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
@@ -13,7 +13,6 @@
 #include "nu_win.h"
 
 #define NU_MAX_MIRRORS 16
-#define NU_MAX_REDIRECTS 3
 
 struct nu_net
 {
@@ -107,6 +106,8 @@ static int sink_put(sink *s, const uint8_t *d, DWORD n)
             uint8_t *nb;
             while (nc < s->len + n)
                 nc *= 2;
+            if (nc > s->limit && s->len + n <= s->limit)
+                nc = (size_t)s->limit;
             nb = realloc(s->buf, nc);
             if (!nb)
                 return NU_E_NOMEM;
@@ -119,12 +120,11 @@ static int sink_put(sink *s, const uint8_t *d, DWORD n)
     return NU_OK;
 }
 
-/* one GET with manual redirects; deadline_ms is for the whole transfer */
+/* one GET, redirects are not followed; deadline_ms is for the whole transfer */
 static int http_get(nu_net *n, const char *url0, DWORD deadline_ms, sink *s, int *transport_failed)
 {
     char url[1200];
     DWORD start = GetTickCount();
-    int redirects = 0;
 
     *transport_failed = 0;
     if (strlen(url0) >= sizeof(url))
@@ -147,19 +147,12 @@ static int http_get(nu_net *n, const char *url0, DWORD deadline_ms, sink *s, int
         }
         if (!HttpQueryInfoA(r, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &sl, NULL))
             status = 0;
-        if (status == 301 || status == 302 || status == 307 || status == 308)
+        if (status >= 300 && status < 400)
         {
-            char loc[1200];
-            DWORD ll = sizeof(loc);
-            int ok = HttpQueryInfoA(r, HTTP_QUERY_LOCATION, loc, &ll, NULL) && ll < sizeof(loc);
+            /* no redirects are followed: a mirror that redirects has failed, the next one is tried */
             InternetCloseHandle(r);
-            if (!ok || ++redirects > NU_MAX_REDIRECTS || nu_url_check(loc, n->allow_http) != NU_OK)
-            {
-                *transport_failed = 1;
-                return NU_E_MISSING;
-            }
-            strcpy(url, loc);
-            continue;
+            *transport_failed = 1;
+            return NU_E_MISSING;
         }
         if (status == 404 || status == 410)
         {

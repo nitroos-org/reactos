@@ -18,16 +18,20 @@ struct nu_sysview
     char    sysdir_lc[MAX_PATH];        /* ASCII lower case, forward slashes, no trailing slash; "" when not ASCII */
     nu_host host;
     int     loaded;
+    int     failed;                     /* the boot driver list could not be read completely: every answer is "cannot decide" */
     char  **boot;
     size_t  nboot;
 };
 
+#define NU_PATH_CAP 1024                /* "\\?\" + system directory (< MAX_PATH) + "\" + the longest destination (NU_MAX_DEST) */
+
 static int to_wide_path(const nu_sysview *v, const char *dest, WCHAR *out, size_t cap)
 {
-    size_t dl = wcslen(v->sysdir), n = strlen(dest);
+    size_t dl = wcslen(v->sysdir) + 4, n = strlen(dest);
     if (dl + 1 + n + 1 > cap)
         return 0;
-    wcscpy(out, v->sysdir);
+    wcscpy(out, L"\\\\?\\");
+    wcscpy(out + 4, v->sysdir);
     out[dl++] = L'\\';
     for (size_t i = 0; i <= n; i++)
         out[dl + i] = dest[i] == '/' ? L'\\' : (WCHAR)(unsigned char)dest[i];
@@ -38,15 +42,15 @@ static int to_wide_path(const nu_sysview *v, const char *dest, WCHAR *out, size_
 static int sv_file_hash(void *ctx, const char *dest, uint8_t out[32], int *exists)
 {
     nu_sysview *v = ctx;
-    WCHAR path[MAX_PATH];
-    size_t dl = wcslen(v->sysdir) + 1;
+    WCHAR path[NU_PATH_CAP];
+    size_t dl = wcslen(v->sysdir) + 4 + 1;
     HANDLE h;
     nu_sha256 sha;
     uint8_t buf[65536];
     DWORD got, attr;
 
     *exists = 0;
-    if (!to_wide_path(v, dest, path, MAX_PATH))
+    if (!to_wide_path(v, dest, path, NU_PATH_CAP))
         return 1;
     /* every component, from the first below the system directory down to the file itself */
     for (WCHAR *p = path + dl; ; p++)
@@ -77,23 +81,34 @@ static int sv_file_hash(void *ctx, const char *dest, uint8_t out[32], int *exist
     if (h == INVALID_HANDLE_VALUE)
         return 1;
     nu_sha256_init(&sha);
-    while (ReadFile(h, buf, sizeof(buf), &got, NULL) && got)
+    for (;;)
+    {
+        if (!ReadFile(h, buf, sizeof(buf), &got, NULL))
+        {
+            CloseHandle(h);
+            return 1;                                       /* a partial read is not a hash */
+        }
+        if (!got)
+            break;
         nu_sha256_update(&sha, buf, got);
+    }
     CloseHandle(h);
     nu_sha256_final(&sha, out);
     *exists = 1;
     return 0;
 }
 
-static void add_boot(nu_sysview *v, const char *rel)
+static int add_boot(nu_sysview *v, const char *rel)
 {
     char **nb = realloc(v->boot, (v->nboot + 1) * sizeof(char *));
     if (!nb)
-        return;
+        return 0;
     v->boot = nb;
     v->boot[v->nboot] = _strdup(rel);
-    if (v->boot[v->nboot])
-        v->nboot++;
+    if (!v->boot[v->nboot])
+        return 0;
+    v->nboot++;
+    return 1;
 }
 
 static char lc(char c)
@@ -101,33 +116,61 @@ static char lc(char c)
     return (c >= 'A' && c <= 'Z') ? c + 32 : c;
 }
 
+/* Reads every service with Start 0 (boot) or 1 (system) and maps it to its image. Any failure to read the whole list sets v->failed:
+ * the callers then refuse (a guessed or partial list would let a changed boot driver through). */
 static void load_boot_drivers(nu_sysview *v)
 {
     HKEY svc;
     DWORD i;
+    LONG e;
     char name[256];
 
     v->loaded = 1;
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Services", 0, KEY_READ, &svc) != ERROR_SUCCESS)
+    {
+        v->failed = 1;
         return;
-    for (i = 0; ; i++)
+    }
+    for (i = 0; !v->failed; i++)
     {
         DWORD nl = sizeof(name), start = 99, sz = sizeof(start), type;
         HKEY k;
         char img[520], rel[600];
         size_t n;
 
-        if (RegEnumKeyExA(svc, i, name, &nl, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+        e = RegEnumKeyExA(svc, i, name, &nl, NULL, NULL, NULL, NULL);
+        if (e == ERROR_NO_MORE_ITEMS)
             break;
+        if (e != ERROR_SUCCESS)
+        {
+            v->failed = 1;                                  /* includes a name too long for the buffer */
+            break;
+        }
         if (RegOpenKeyExA(svc, name, 0, KEY_READ, &k) != ERROR_SUCCESS)
-            continue;
-        if (RegQueryValueExA(k, "Start", NULL, &type, (LPBYTE)&start, &sz) != ERROR_SUCCESS || type != REG_DWORD || start > 1)
+        {
+            v->failed = 1;
+            break;
+        }
+        e = RegQueryValueExA(k, "Start", NULL, &type, (LPBYTE)&start, &sz);
+        if (e == ERROR_FILE_NOT_FOUND)
+        {
+            RegCloseKey(k);
+            continue;                                       /* no Start value: never loaded */
+        }
+        if (e != ERROR_SUCCESS || type != REG_DWORD)
+        {
+            RegCloseKey(k);
+            v->failed = 1;
+            break;
+        }
+        if (start > 1)
         {
             RegCloseKey(k);
             continue;
         }
         sz = sizeof(img) - 1;
-        if (RegQueryValueExA(k, "ImagePath", NULL, &type, (LPBYTE)img, &sz) == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && sz > 1)
+        e = RegQueryValueExA(k, "ImagePath", NULL, &type, (LPBYTE)img, &sz);
+        if (e == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && sz > 1)
         {
             char *p = img;
 
@@ -154,19 +197,26 @@ static void load_boot_drivers(nu_sysview *v)
                 rel[0] = 0;
             strcat(rel, p);
         }
-        else
+        else if (e == ERROR_FILE_NOT_FOUND)
         {
-            size_t k;
+            size_t q;
 
             strcpy(rel, "system32/drivers/");
             n = strlen(rel);
-            for (k = 0; name[k] && n < sizeof(rel) - 5; k++)
-                rel[n++] = lc(name[k]);
+            for (q = 0; name[q] && n < sizeof(rel) - 5; q++)
+                rel[n++] = lc(name[q]);
             rel[n] = 0;
             strcat(rel, ".sys");
         }
+        else
+        {
+            RegCloseKey(k);                                 /* too long (ERROR_MORE_DATA), wrong type, empty or unreadable */
+            v->failed = 1;
+            break;
+        }
         RegCloseKey(k);
-        add_boot(v, rel);
+        if (!add_boot(v, rel))
+            v->failed = 1;
     }
     RegCloseKey(svc);
 }
@@ -181,6 +231,8 @@ static int sv_is_boot(void *ctx, const char *dest)
         return 1;
     if (!v->loaded)
         load_boot_drivers(v);
+    if (v->failed)
+        return 2;
     for (size_t i = 0; i <= n; i++)
         lcd[i] = lc(dest[i]);
     for (size_t i = 0; i < v->nboot; i++)
@@ -241,6 +293,11 @@ size_t nu_sysview_boot_list(nu_sysview *v, const char *const **list)
 {
     if (!v->loaded)
         load_boot_drivers(v);
+    if (v->failed)
+    {
+        *list = NULL;
+        return (size_t)-1;                                  /* the list could not be read completely */
+    }
     *list = (const char *const *)v->boot;
     return v->nboot;
 }

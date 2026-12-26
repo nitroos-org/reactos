@@ -20,7 +20,8 @@ typedef struct nu_net nu_net;
 nu_net *nu_net_new(const char *const *mirrors, size_t nmirrors, int allow_http, DWORD timeout_ms);
 void nu_net_free(nu_net *n);
 
-/* one mirror: NU_OK, NU_E_MISSING (404/410), NU_E_TOO_BIG, or NU_E_HASH_MISMATCH-free transport failure NU_E_MISSING with *transport_failed */
+/* one mirror: NU_OK, NU_E_TOO_BIG, or NU_E_MISSING. *transport_failed is set when the mirror failed (connect, timeout, any 3xx or
+ * other HTTP status, no redirect is followed) and is clear for a plain 404/410 "not there". */
 int nu_net_fetch_from(nu_net *n, size_t mirror, const char *rel, size_t maxlen, uint8_t **data, size_t *len, int *transport_failed);
 
 /* nu_source callback over all mirrors in order (the first that has the file wins). ctx = nu_net*. */
@@ -44,7 +45,8 @@ typedef struct nu_sysview nu_sysview;
 nu_sysview *nu_sysview_open(const WCHAR *system_dir);   /* NULL: system_dir of this machine */
 void nu_sysview_close(nu_sysview *v);
 const nu_host *nu_sysview_host(nu_sysview *v);
-/* the boot-start (Start 0 or 1) driver images found in the registry, lower case, relative to the system directory */
-size_t nu_sysview_boot_list(nu_sysview *v, const char *const **list);          /* file_hash over the system directory, boot-start drivers from the registry */
+/* the boot-start (Start 0 or 1) driver images found in the registry, lower case, relative to the system directory; (size_t)-1 and
+ * *list = NULL when the list could not be read completely (the host callbacks then answer "cannot decide", see nu_host) */
+size_t nu_sysview_boot_list(nu_sysview *v, const char *const **list);
 
 #endif
