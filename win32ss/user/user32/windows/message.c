@@ -3573,7 +3573,8 @@ RealMsgWaitForMultipleObjectsEx(
    if (!pci) return WAIT_FAILED;
 
    pcti = pci->pClientThreadInfo;
-   if (pcti && ( !nCount || !(dwFlags & MWMO_WAITALL) ))
+   /* With handles the answer is the kernel's: a signalled handle comes before the input */
+   if (pcti && !nCount)
    {
       if ( (pcti->fsChangeBits & LOWORD(dwWakeMask)) ||
            ( (dwFlags & MWMO_INPUTAVAILABLE) && (pcti->fsWakeBits & LOWORD(dwWakeMask)) ) )
