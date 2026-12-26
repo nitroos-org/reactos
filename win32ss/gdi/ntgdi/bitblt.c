@@ -74,18 +74,18 @@ IntSourceInSurface(
            prclSrc->bottom <= psurf->SurfObj.sizlBitmap.cy;
 }
 
-/* The clip of a DC prepared for a blit lets something of the rectangle (surface coordinates) through */
+/* AlphaBlend and TransparentBlt refuse a source rectangle that reaches out of the bitmap of a memory DC, whatever the
+   clip of the target lets through.
+   FIXME: a source that is a window, and a flipped or empty source rectangle, are not looked at. */
 static
 BOOL
-IntIsRectInClip(
-    PDC pdc,
-    const RECTL *prcl)
+IntSourceReachesOutOfBitmap(
+    PDC pdcSrc,
+    const RECTL *prclSrc)
 {
-    PREGION prgn = pdc->prgnRao ? pdc->prgnRao : pdc->prgnVis;
-    RECTL rcl = *prcl;
-
-    RECTL_vOffsetRect(&rcl, -pdc->ptlDCOrig.x, -pdc->ptlDCOrig.y);
-    return prgn != NULL && REGION_RectInRegion(prgn, &rcl);
+    return pdcSrc->dctype == DCTYPE_MEMORY &&
+           prclSrc->right > prclSrc->left && prclSrc->bottom > prclSrc->top &&
+           !IntSourceInSurface(pdcSrc, prclSrc);
 }
 
 /*
@@ -420,6 +420,15 @@ NtGdiAlphaBlend(
         goto leave;
     }
 
+    /* The engine refuses it as well, but not when an empty clip leaves it nothing to draw */
+    if ((DestRect.right > DestRect.left) && (DestRect.bottom > DestRect.top) &&
+        IntSourceReachesOutOfBitmap(DCSrc, &SourceRect))
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        bResult = FALSE;
+        goto leave;
+    }
+
     /* Create the XLATEOBJ. */
     EXLATEOBJ_vInitXlateFromDCs(&exlo, DCSrc, DCDest);
 
@@ -608,15 +617,9 @@ NtGdiTransparentBlt(
         goto done;
     }
 
-    /* The source rectangle must lie inside the bitmap, as for AlphaBlend. The engine would draw the part that does.
-       FIXME: a copy that scales or flips, and one from a window, still draw that part. A copy of which the clip lets
-       nothing through has nothing to draw and succeeds. */
-    if (DCSrc->dctype == DCTYPE_MEMORY &&
-        IntIsRectInClip(DCDest, &rcDest) &&
-        (rcSrc.right > rcSrc.left) && (rcSrc.bottom > rcSrc.top) &&
-        (rcSrc.right - rcSrc.left == rcDest.right - rcDest.left) &&
-        (rcSrc.bottom - rcSrc.top == rcDest.bottom - rcDest.top) &&
-        !IntSourceInSurface(DCSrc, &rcSrc))
+    /* The engine would draw the part of the source that exists. A copy that flips still does */
+    if ((rcDest.right > rcDest.left) && (rcDest.bottom > rcDest.top) &&
+        IntSourceReachesOutOfBitmap(DCSrc, &rcSrc))
     {
         EngSetLastError(ERROR_INVALID_PARAMETER);
         goto done;
@@ -953,10 +956,10 @@ cleanup:
     return Status;
 }
 
-/* A memory DC with a 32 bpp bitmap that neither scales nor turns what is drawn: its transform only moves it */
+/* A DC of a bitmap or a window that neither scales nor turns what is drawn: its transform only moves it */
 static
 BOOL
-IntIsPlainMemoryDC(
+IntIsPlainDC(
     HDC hdc)
 {
     BOOL bResult;
@@ -965,9 +968,7 @@ IntIsPlainMemoryDC(
     if (!pdc)
         return FALSE;
 
-    bResult = pdc->dctype == DCTYPE_MEMORY &&
-              pdc->dclevel.pSurface != NULL &&
-              pdc->dclevel.pSurface->SurfObj.iBitmapFormat == BMF_32BPP &&
+    bResult = (pdc->dctype == DCTYPE_MEMORY || pdc->dctype == DCTYPE_DIRECT) &&
               (DC_pmxWorldToDevice(pdc)->flAccel & (XFORM_SCALE | XFORM_UNITY)) == (XFORM_SCALE | XFORM_UNITY);
     DC_UnlockDc(pdc);
     return bResult;
@@ -1007,13 +1008,12 @@ NtGdiPlgBlt(
     if (hbmMask == NULL && cxSrc > 0 && cySrc > 0 &&
         aptTrg[1].y == aptTrg[0].y && aptTrg[2].x == aptTrg[0].x &&
         (LONGLONG)aptTrg[1].x - aptTrg[0].x == cxSrc && (LONGLONG)aptTrg[2].y - aptTrg[0].y == cySrc &&
-        IntIsPlainMemoryDC(hdcTrg) && IntIsPlainMemoryDC(hdcSrc))
+        IntIsPlainDC(hdcTrg) && IntIsPlainDC(hdcSrc))
     {
         return NtGdiBitBlt(hdcTrg, aptTrg[0].x, aptTrg[0].y, cxSrc, cySrc, hdcSrc, xSrc, ySrc, SRCCOPY, crBackColor, 0);
     }
 
-    FIXME("NtGdiPlgBlt: a mask, a parallelogram that scales, flips or turns the source, and DCs other than memory DCs "
-          "with 32 bpp bitmaps are unimplemented.\n");
+    FIXME("NtGdiPlgBlt: a mask and a parallelogram that scales, flips or turns the source are unimplemented.\n");
     return FALSE;
 }
 
