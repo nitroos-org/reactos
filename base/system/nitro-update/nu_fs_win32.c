@@ -115,7 +115,7 @@ static int to_wide(const char *s, WCHAR *w, size_t cap)
     return 1;
 }
 
-/* sd: security descriptor for a directory that this call creates (NULL: inherit); info: receives IoStatus.Information (FILE_CREATED, ...) */
+/* sd: security descriptor for a file or directory that this call creates (NULL: inherit); info: receives IoStatus.Information (FILE_CREATED, ...) */
 static NTSTATUS open_rel(HANDLE dir, const char *name, ACCESS_MASK access, ULONG disp, ULONG options, ULONG share, PSECURITY_DESCRIPTOR sd, ULONG *info, HANDLE *out)
 {
     WCHAR wname[300];
@@ -812,7 +812,7 @@ static int sid_trusted(PSID sid)
 
 static int sid_creator(PSID sid)
 {
-    static const char *const names[] = { "S-1-3-0", "S-1-3-1", NULL };
+    static const char *const names[] = { "S-1-3-0", NULL };       /* CREATOR OWNER only: it is on the system directories; CREATOR GROUP is not */
     for (int i = 0; names[i]; i++)
     {
         PSID t = NULL;
