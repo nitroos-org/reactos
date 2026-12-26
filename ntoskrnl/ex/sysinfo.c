@@ -1490,16 +1490,23 @@ QSI_DEF(SystemModuleInformation)
     KeEnterCriticalRegion();
     ExAcquireResourceExclusiveLite(&PsLoadedModuleResource, TRUE);
 
-    /* Call the generic handler with the system module list */
-    Status = ExpQueryModuleInformation(&PsLoadedModuleList,
-                                       &MmLoadedUserImageList,
-                                       (PRTL_PROCESS_MODULES)Buffer,
-                                       Size,
-                                       ReqSize);
+    /* The handler writes the caller's buffer: give up the lock also when a write raises */
+    _SEH2_TRY
+    {
+        /* Call the generic handler with the system module list */
+        Status = ExpQueryModuleInformation(&PsLoadedModuleList,
+                                           &MmLoadedUserImageList,
+                                           (PRTL_PROCESS_MODULES)Buffer,
+                                           Size,
+                                           ReqSize);
+    }
+    _SEH2_FINALLY
+    {
+        ExReleaseResourceLite(&PsLoadedModuleResource);
+        KeLeaveCriticalRegion();
+    }
+    _SEH2_END;
 
-    /* Release list lock and return status */
-    ExReleaseResourceLite(&PsLoadedModuleResource);
-    KeLeaveCriticalRegion();
     return Status;
 }
 
