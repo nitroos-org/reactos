@@ -2483,12 +2483,12 @@ CSR_API(SrvSetConsoleKeyShortcuts)
 CON_API(SrvGetConsoleKeyboardLayoutName,
         CONSOLE_GETKBDLAYOUTNAME, GetKbdLayoutNameRequest)
 {
-    /* Retrieve the keyboard layout name of the system */
-    if (GetKbdLayoutNameRequest->Ansi)
-        GetKeyboardLayoutNameA((PCHAR)GetKbdLayoutNameRequest->LayoutBuffer);
-    else
-        GetKeyboardLayoutNameW((PWCHAR)GetKbdLayoutNameRequest->LayoutBuffer);
+    /* Windows 10 answers the Unicode call with "not implemented" */
+    if (!GetKbdLayoutNameRequest->Ansi)
+        return STATUS_NOT_IMPLEMENTED;
 
+    /* Retrieve the keyboard layout name of the system */
+    GetKeyboardLayoutNameA((PCHAR)GetKbdLayoutNameRequest->LayoutBuffer);
     return STATUS_SUCCESS;
 }
 

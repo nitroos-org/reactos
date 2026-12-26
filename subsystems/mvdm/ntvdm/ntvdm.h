@@ -118,6 +118,20 @@ BOOL ConsoleAttach(VOID);
 VOID ConsoleDetach(VOID);
 VOID ConsoleReattach(HANDLE ConOutHandle);
 BOOL IsConsoleHandle(HANDLE hHandle);
+
+/* console/vdmcalls.c */
+HMENU
+VdmConsoleMenuControl(
+    _In_ HANDLE ConOutHandle,
+    _In_ ULONG CmdIdLow,
+    _In_ ULONG CmdIdHigh);
+
+BOOL
+VdmSetConsolePalette(
+    _In_ HANDLE ConOutHandle,
+    _In_ HPALETTE PaletteHandle,
+    _In_ UINT Usage);
+
 VOID MenuEventHandler(PMENU_EVENT_RECORD MenuEvent);
 VOID FocusEventHandler(PFOCUS_EVENT_RECORD FocusEvent);
 

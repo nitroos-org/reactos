@@ -662,9 +662,9 @@ VgaConsoleCreateGraphicsScreen(// OUT PBYTE* GraphicsFramebuffer,
     RtlZeroMemory(GraphicsFramebuffer, BitmapInfo->bmiHeader.biSizeImage);
 
     /* Set the graphics mode palette */
-    SetConsolePalette(GraphicsConsoleBuffer,
-                      PaletteHandle,
-                      SYSPAL_NOSTATIC256);
+    VdmSetConsolePalette(GraphicsConsoleBuffer,
+                         PaletteHandle,
+                         SYSPAL_NOSTATIC256);
 
     /* Set the active buffer */
     SetActiveScreenBuffer(GraphicsConsoleBuffer);
@@ -728,15 +728,13 @@ VgaConsoleCreateTextScreen(// OUT PCHAR_CELL* TextFramebuffer,
     /*
      * Set the text mode palette.
      *
-     * INFORMATION: This call should fail on Windows (and therefore
-     * we get the default palette and our external behaviour is
-     * just like Windows' one), but it should success on ReactOS
-     * (so that we get console palette changes even for text-mode
-     * screen buffers, which is a new feature on ReactOS).
+     * INFORMATION: The call of kernel32 fails, as on Windows. Our own
+     * request works for text-mode screen buffers too, which is a new
+     * feature on ReactOS.
      */
-    SetConsolePalette(TextConsoleBuffer,
-                      PaletteHandle,
-                      SYSPAL_NOSTATIC256);
+    VdmSetConsolePalette(TextConsoleBuffer,
+                         PaletteHandle,
+                         SYSPAL_NOSTATIC256);
 
     return TRUE;
 }

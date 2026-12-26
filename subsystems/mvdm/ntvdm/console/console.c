@@ -209,9 +209,9 @@ CreateVdmMenu(HANDLE ConOutHandle)
     WCHAR szNoMedia[100];
     WCHAR szMenuString1[256], szMenuString2[256];
 
-    hConsoleMenu = ConsoleMenuControl(ConOutHandle,
-                                      ID_CAPTURE_MOUSE,
-                                      ID_VDM_DRIVES + (2 * ARRAYSIZE(GlobalSettings.FloppyDisks)));
+    hConsoleMenu = VdmConsoleMenuControl(ConOutHandle,
+                                         ID_CAPTURE_MOUSE,
+                                         ID_VDM_DRIVES + (2 * ARRAYSIZE(GlobalSettings.FloppyDisks)));
     if (hConsoleMenu == NULL) return;
 
     /* Get the position where we are going to insert our menu items */

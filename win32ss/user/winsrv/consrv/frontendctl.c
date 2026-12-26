@@ -52,32 +52,29 @@ SetConsoleHardwareState(PCONSRV_CONSOLE Console, ULONG ConsoleHwState)
 }
 #endif
 
+/*
+ * For the requests of calls that Windows 10 answers with "not implemented" when the handle is good. The
+ * console window, its menu and its palette stay as they are.
+ */
+static NTSTATUS
+CheckBufferOfOldCall(PCONSOLE_PROCESS_DATA ProcessData, HANDLE OutputHandle)
+{
+    NTSTATUS Status;
+    PCONSOLE_SCREEN_BUFFER Buff;
+
+    Status = ConSrvGetScreenBuffer(ProcessData, OutputHandle, &Buff, GENERIC_WRITE, TRUE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    ConSrvReleaseScreenBuffer(Buff, TRUE);
+    return STATUS_NOT_IMPLEMENTED;
+}
+
 /* API_NUMBER: ConsolepGetHardwareState */
 CON_API(SrvGetConsoleHardwareState,
         CONSOLE_GETSETHWSTATE, HardwareStateRequest)
 {
-#if 0
-    NTSTATUS Status;
-    PCONSOLE_SCREEN_BUFFER Buff;
-
-    Status = ConSrvGetTextModeBuffer(ProcessData,
-                                   HardwareStateRequest->OutputHandle,
-                                   &Buff,
-                                   GENERIC_READ,
-                                   TRUE);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    ASSERT((PCONSOLE)Console == Buff->Header.Console);
-
-    HardwareStateRequest->State = Console->HardwareState;
-
-    ConSrvReleaseScreenBuffer(Buff, TRUE);
-    return STATUS_SUCCESS;
-#else
-    UNIMPLEMENTED;
     return STATUS_NOT_IMPLEMENTED;
-#endif
 }
 
 /* API_NUMBER: ConsolepSetHardwareState */
@@ -221,31 +218,25 @@ CON_API(SrvShowConsoleCursor,
 CON_API(SrvSetConsoleCursor,
         CONSOLE_SETCURSOR, SetCursorRequest)
 {
-    NTSTATUS Status;
-    BOOL Success;
-    PCONSOLE_SCREEN_BUFFER Buff;
+    return CheckBufferOfOldCall(ProcessData, SetCursorRequest->OutputHandle);
+}
 
-    // NOTE: Tests show that this function is used only for graphics screen buffers
-    // and otherwise it returns FALSE and sets last error to ERROR_INVALID_HANDLE.
-    // I find that behaviour is ridiculous but ok, let's accept it at the moment...
-    Status = ConSrvGetGraphicsBuffer(ProcessData,
-                                     SetCursorRequest->OutputHandle,
-                                     &Buff,
-                                     GENERIC_WRITE,
-                                     TRUE);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    ASSERT((PCONSOLE)Console == Buff->Header.Console);
-
-    Success = TermSetMouseCursor(Console, SetCursorRequest->CursorHandle);
-
-    ConSrvReleaseScreenBuffer(Buff, TRUE);
-    return (Success ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL);
+/* API_NUMBER: ConsolepSetPalette */
+CON_API(SrvSetConsolePalette,
+        CONSOLE_SETPALETTE, SetPaletteRequest)
+{
+    return CheckBufferOfOldCall(ProcessData, SetPaletteRequest->OutputHandle);
 }
 
 /* API_NUMBER: ConsolepMenuControl */
 CON_API(SrvConsoleMenuControl,
+        CONSOLE_MENUCONTROL, MenuControlRequest)
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/* API_NUMBER: ConsolepVdmMenuControl */
+CON_API(SrvVdmConsoleMenuControl,
         CONSOLE_MENUCONTROL, MenuControlRequest)
 {
     NTSTATUS Status;
@@ -273,8 +264,7 @@ CON_API(SrvConsoleMenuControl,
 CON_API(SrvSetConsoleMenuClose,
         CONSOLE_SETMENUCLOSE, SetMenuCloseRequest)
 {
-    return (TermSetMenuClose(Console, SetMenuCloseRequest->Enable)
-                ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL);
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 /* Used by USERSRV!SrvGetThreadConsoleDesktop() */
@@ -325,8 +315,7 @@ CON_API(SrvGetConsoleWindow,
 CON_API(SrvSetConsoleIcon,
         CONSOLE_SETICON, SetIconRequest)
 {
-    return (TermChangeIcon(Console, SetIconRequest->IconHandle)
-                ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL);
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 /* API_NUMBER: ConsolepGetSelectionInfo */

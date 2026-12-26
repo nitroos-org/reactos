@@ -422,6 +422,24 @@ ConDrvReadConsole(
     return Status;
 }
 
+/* As the check of consrv for the calls that Windows 10 answers with "not implemented" when the handle is good */
+static
+NTSTATUS
+ConDrvCheckBufferOfOldCall(
+    _In_ HANDLE OutputHandle)
+{
+    CDNT_SCREENBUFFERINFO Body;
+    NTSTATUS Status;
+
+    /* Without a handle the call would go to the connection */
+    if (!OutputHandle)
+        return STATUS_INVALID_HANDLE;
+
+    RtlZeroMemory(&Body, sizeof(Body));
+    Status = CDCALL(OutputHandle, CdntGetScreenBufferInfo, Body);
+    return NT_SUCCESS(Status) ? STATUS_NOT_IMPLEMENTED : Status;
+}
+
 /* The console call kernel32 built for consrv, done through the driver instead */
 static
 NTSTATUS
@@ -761,6 +779,12 @@ ConDrvTranslate(
             Msg->Data.GetNumFontsRequest.NumFonts = Body.Value;
             return Status;
         }
+
+        case ConsolepSetCursor:
+            return ConDrvCheckBufferOfOldCall(Msg->Data.SetCursorRequest.OutputHandle);
+
+        case ConsolepSetPalette:
+            return ConDrvCheckBufferOfOldCall(Msg->Data.SetPaletteRequest.OutputHandle);
 
         case ConsolepOpenConsole:
             return ConDrvOpenConsole(&Msg->Data.OpenConsoleRequest);

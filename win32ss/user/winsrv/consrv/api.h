@@ -105,6 +105,7 @@ CSR_API(SrvGetConsoleNumberOfInputEvents);
 /* conoutput.c */
 CSR_API(SrvInvalidateBitMapRect);
 CSR_API(SrvSetConsolePalette);
+CSR_API(SrvVdmSetConsolePalette);
 CSR_API(SrvReadConsoleOutput);
 CSR_API(SrvWriteConsole);
 CSR_API(SrvWriteConsoleOutput);
@@ -157,6 +158,7 @@ CSR_API(SrvShowConsoleCursor);
 CSR_API(SrvSetConsoleCursor);
 CSR_API(SrvConsoleMenuControl);
 CSR_API(SrvSetConsoleMenuClose);
+CSR_API(SrvVdmConsoleMenuControl);
 
 /* Used by USERSRV!SrvGetThreadConsoleDesktop() */
 NTSTATUS
