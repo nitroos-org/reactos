@@ -77,20 +77,31 @@ int nu_dest_is_executable_ext(const char *dest)
     return 0;
 }
 
-/* The directories a release may change or add files in: every directory that a full release writes below the system root (generated from
- * the publisher's output for the 2026-12 build), minus the engine's own directory (also refused by nu_dest_check) and the registry hives
- * (system32/config, not a row). dir is lower case and relative to the system directory; "" is the system directory itself. max_below is
- * how many path components a destination may have below dir (system32/x.dll is 1, system32/drivers/etc/hosts is 2 below system32/drivers).
+/* The directories a release may change or add files in: the directories a full release of 2026-12 writes below the system root, minus the
+ * engine's own directory (also refused by nu_dest_check) and the registry hives (system32/config, not a row). dir is lower case and relative
+ * to the system directory; "" is the system directory itself. max_below is how many path components a destination may have below dir.
+ * Every fixed directory is its own EXACT row (max_below 1: files directly in it, nothing below). Parent plus depth is used only where the
+ * names below the parent change from release to release:
+ *   featmgr/payload (2)                       one directory per feature, named by the feature
+ *   resources/themes (2)                      one directory per theme, named by the theme
+ *   system32/windowspowershell/v1.0/modules (3)  module / version / file; module and version names vary
+ *   winsxs (2)                                assembly directories carry version numbers (and manifests/ is one of them)
  * A destination whose directory matches no row is refused with DIR_REFUSED (whole release). Widening this table is a spec change.
  * The apply step additionally refuses any directory that non-administrators can write (checked on the real ACL at apply time). */
 const nu_dir_rule nu_dir_allow[] =
 {
     { "", 1 },
-    { "3rdparty", 1 }, { "apppatch", 1 }, { "bin", 3 }, { "featmgr/catalog", 1 }, { "featmgr/payload", 2 }, { "fonts", 1 },
-    { "globalization", 2 }, { "inf", 1 }, { "media", 1 }, { "microsoft.net/framework", 2 }, { "microsoft.net/framework64", 2 },
-    { "repair", 1 }, { "resources/themes", 2 }, { "syswow64", 1 }, { "syswow64/wbem", 1 }, { "syswow64/winmetadata", 1 },
-    { "system32", 1 }, { "system32/drivers", 2 }, { "system32/spool", 3 }, { "system32/wbem", 1 }, { "system32/windowspowershell", 8 },
-    { "system32/winmetadata", 1 }, { "web", 2 }, { "winsxs", 2 },
+    { "3rdparty", 1 }, { "apppatch", 1 },
+    { "bin", 1 }, { "bin/suppl", 1 }, { "bin/testdata", 1 }, { "bin/testdata/old", 1 },
+    { "featmgr/catalog", 1 }, { "featmgr/payload", 2 },
+    { "fonts", 1 }, { "globalization/icu", 1 }, { "inf", 1 }, { "media", 1 },
+    { "microsoft.net/framework/v2.0.50727", 1 }, { "microsoft.net/framework/v4.0.30319", 1 }, { "microsoft.net/framework64/v4.0.30319", 1 },
+    { "repair", 1 }, { "resources/themes", 2 },
+    { "syswow64", 1 }, { "syswow64/wbem", 1 }, { "syswow64/winmetadata", 1 },
+    { "system32", 1 }, { "system32/drivers", 1 }, { "system32/drivers/etc", 1 },
+    { "system32/spool/drivers/color", 1 }, { "system32/spool/prtprocs/x64", 1 },
+    { "system32/wbem", 1 }, { "system32/windowspowershell/v1.0/modules", 3 }, { "system32/winmetadata", 1 },
+    { "web/wallpaper", 1 }, { "winsxs", 2 },
     { NULL, 0 }
 };
 
@@ -143,6 +154,13 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
         uint8_t h[32];
         int exists = 0, same = 0;
 
+        if (nu_dest_dir_allowed(f->dest))                   /* first: files in a directory that would be refused are never read */
+        {
+            if (offender)
+                *offender = f->dest;
+            nu_plan_free(plan);
+            return NU_E_DIR_REFUSED;
+        }
         int hr = host->file_hash(host->ctx, f->dest, h, &exists);
         if (hr)
         {
@@ -180,13 +198,6 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
                 *offender = f->dest;
             nu_plan_free(plan);
             return NU_E_BOOT_CRITICAL;
-        }
-        if (nu_dest_dir_allowed(f->dest))
-        {
-            if (offender)
-                *offender = f->dest;
-            nu_plan_free(plan);
-            return NU_E_DIR_REFUSED;
         }
         if (f->is_config && exists)
         {

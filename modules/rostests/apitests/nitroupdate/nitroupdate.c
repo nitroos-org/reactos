@@ -381,6 +381,39 @@ static void test_plan_config(void)
     ok(nu_dest_is_executable_ext("a.dll/readme") == 0, "extension of the last component only\n");
 }
 
+static unsigned hash_calls;
+static int counting_hash(void *ctx, const char *dest, uint8_t out[32], int *exists)
+{
+    (void)ctx; (void)dest;
+    hash_calls++;
+    memset(out, 0x11, 32);
+    *exists = 1;
+    return 0;
+}
+
+static void test_dir_before_hash(void)
+{
+    nu_file f[2];
+    nu_release rel;
+    nu_host host;
+    nu_plan plan;
+    const char *off = NULL;
+
+    memset(f, 0, sizeof(f));
+    memset(&rel, 0, sizeof(rel));
+    memset(&host, 0, sizeof(host));
+    f[0].dest = "system32/user32.dll";
+    f[1].dest = "unlisted/dir/x.dll";
+    memset(f[0].sha256, 0x11, 32);
+    memset(f[1].sha256, 0x11, 32);                           /* unchanged: still refused, and never read */
+    rel.files = f;
+    rel.nfiles = 2;
+    host.file_hash = counting_hash;
+    hash_calls = 0;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_DIR_REFUSED && off && !strcmp(off, "unlisted/dir/x.dll"), "file outside the table refused although unchanged\n");
+    ok(hash_calls == 1, "only the file in an allowed directory was read (%u reads)\n", hash_calls);
+}
+
 static void test_dir_allow_list(void)
 {
     static const char *const refused[] =
@@ -388,6 +421,8 @@ static void test_dir_allow_list(void)
         "system32/config/SYSTEM", "system32/en-US/x.mui", "syswow64/x/y.dll", "fonts/sub/x.ttf", "inf/sub/x.inf", "winsxs/a/b/c.dll",
         "bin/a/b/c/x.exe", "unlisted/x.dll", "system32/", "system32x/a.dll", "xsystem32/a.dll", "system3/a.dll", "fontsx/a.ttf", "inf2/a.inf",
         "a/b.dll", "system32/drivers/a/b/c.sys",
+        "system32/spool/printers/f.dll", "system32/spool/drivers/f.dll", "system32/spool/drivers/color/sub/f.dll", "system32/drivers/x/f.dll",
+        "system32/WindowsPowerShell/v1.0/Modules/a/b/c/d/f.dll", "system32/WindowsPowerShell/v1.0/f.dll", "system32/drivers/etc/x/f.dll",
     };
     char buf[600];
     size_t i, rows = 0;
@@ -695,6 +730,7 @@ START_TEST(nitroupdate)
     test_plan();
     test_plan_config();
     test_dir_allow_list();
+    test_dir_before_hash();
     test_state();
     test_vectors();
     test_large_vectors();
