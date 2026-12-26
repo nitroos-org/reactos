@@ -45,7 +45,7 @@ ConvertInputUnicodeToAnsi(PCONSRV_CONSOLE Console,
 
 /* Limits of ConsolepSetHistory */
 #define CONSRV_HISTORY_SIZE_MAX     32767
-#define CONSRV_HISTORY_BUFFERS_MAX  65535
+#define CONSRV_HISTORY_BUFFERS_MAX  32767
 
 /*
  * The list of entries of a history buffer takes NumEntries * sizeof(UNICODE_STRING)
@@ -446,8 +446,9 @@ HistoryReshapeAllBuffers(
     }
     Console->HistoryBufferSize = HistoryBufferSize;
 
-    /* No duplicates */
+    /* No duplicates; the flags that refused calls left to be reported are gone */
     Console->HistoryNoDup = !!HistoryNoDup;
+    Console->HistoryFlagsExtra = 0;
 }
 
 
@@ -637,7 +638,7 @@ CON_API_NOCONSOLE(SrvGetConsoleHistory,
 
     HistoryInfoRequest->HistoryBufferSize      = Console->HistoryBufferSize;
     HistoryInfoRequest->NumberOfHistoryBuffers = Console->MaxNumberOfHistoryBuffers;
-    HistoryInfoRequest->dwFlags                = (Console->HistoryNoDup ? HISTORY_NO_DUP_FLAG : 0);
+    HistoryInfoRequest->dwFlags                = (Console->HistoryNoDup ? HISTORY_NO_DUP_FLAG : 0) | Console->HistoryFlagsExtra;
 
     ConSrvReleaseConsole(Console, TRUE);
     return Status;
@@ -655,21 +656,28 @@ CON_API_NOCONSOLE(SrvSetConsoleHistory,
     NTSTATUS Status;
     PCONSRV_CONSOLE Console;
 
-    /*
-     * Windows 10 22H2 measured: a history size of 0 to 32767 is taken and 32768 and more is refused,
-     * a number of history buffers of 0 to 32767 is taken and 65536 and more is refused. A number of
-     * buffers from 32768 to 65535 is not measured and is taken.
-     */
-    if (HistoryInfoRequest->HistoryBufferSize > CONSRV_HISTORY_SIZE_MAX ||
-        HistoryInfoRequest->NumberOfHistoryBuffers > CONSRV_HISTORY_BUFFERS_MAX)
-    {
-        return STATUS_INVALID_PARAMETER;
-    }
-
     Status = ConSrvGetConsole(ProcessData,
                               &Console, TRUE);
     if (!NT_SUCCESS(Status))
         return Status;
+
+    /*
+     * Windows 10 22H2 measured: a history size of 0 to 32767 is taken and 32768 and more is refused, a number of history
+     * buffers of 0 to 32767 is taken and 32768 and more is refused, and flags other than 0 and HISTORY_NO_DUP_FLAG are
+     * refused, each with error 87 and the size and the number of buffers as they were. A refused call still leaves its flags
+     * in what GetConsoleHistoryInfo reports, whatever the reason of the refusal: the flags of the last refused call, together
+     * with the no-duplicates state of the last call that was taken (a later refused call replaces the flags of an earlier
+     * one). Its HISTORY_NO_DUP_FLAG bit does not change whether duplicates are removed: that stays as the last taken call
+     * set it.
+     */
+    if (HistoryInfoRequest->HistoryBufferSize > CONSRV_HISTORY_SIZE_MAX ||
+        HistoryInfoRequest->NumberOfHistoryBuffers > CONSRV_HISTORY_BUFFERS_MAX ||
+        (HistoryInfoRequest->dwFlags & ~HISTORY_NO_DUP_FLAG))
+    {
+        Console->HistoryFlagsExtra = HistoryInfoRequest->dwFlags;
+        ConSrvReleaseConsole(Console, TRUE);
+        return STATUS_INVALID_PARAMETER;
+    }
 
     HistoryReshapeAllBuffers(Console,
                              HistoryInfoRequest->HistoryBufferSize,
