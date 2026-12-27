@@ -654,8 +654,11 @@ PspIsJobInHierarchy(
  *     processor): then the process is left as it is.
  *
  * @remarks
- *     No lock is needed to read: ParentJob never changes once set, and the limit flags are written
- *     after the limit itself.
+ *     No lock is needed to read: ParentJob never changes once set. The limit is written before the limit
+ *     flags, under the lock of the job. A reader without that lock can see an older state, and none acts on
+ *     it alone: whoever applies a limit (the walk when a limit is set, the assignment, the nesting and
+ *     PsJobHoldAffinityMask) reads it with the lock of a job of the chain held exclusively, and the caller of
+ *     PsJobCheckAffinityMask, which reads without a lock, looks again under the lock afterwards.
  */
 static
 BOOLEAN
@@ -705,7 +708,12 @@ PspGetJobAffinityLimit(
  *     every thread of the process gets the new mask too, also a thread that was narrowed before (this is what
  *     KeSetAffinityProcess does); a process whose mask already is the limit is left as it is, narrowed threads
  *     included.
- *     The caller holds the lock of the job of the process, or of a job above it, exclusively.
+ *     The caller holds the lock of the job of the process, or of a job above it, exclusively. The lock of
+ *     the process is taken exclusively around the change, so that a thread mask that is set at the same time
+ *     (NtSetInformationThread holds it shared while it checks the mask against the mask of the process and sets
+ *     it) is either checked against the new mask or set before the change and then changed with all threads.
+ *     The order of the locks is: job locks (parent before child), then the lock of the process. Nothing
+ *     that holds the lock of the process takes a job lock.
  */
 static
 VOID
@@ -721,9 +729,14 @@ PspApplyJobAffinity(
         return;
     }
 
+    /* Read without the lock of the process and harmless: a process mask that is set at the same time is
+       applied again by PsJobHoldAffinityMask under the lock of the job, and a stale read costs only a call
+       that changes nothing or one that is done again */
     if (Process->Pcb.Affinity != Limit)
     {
+        ExAcquirePushLockExclusive(&Process->ProcessLock);
         KeSetAffinityProcess(&Process->Pcb, Limit);
+        ExReleasePushLockExclusive(&Process->ProcessLock);
     }
 }
 
@@ -2165,16 +2178,17 @@ PspSetJobLimitsBasicOrExtended(
     }
     Job->LimitFlags = ExtendedLimit->BasicLimitInformation.LimitFlags;
 
+    /* Release locks */
+
+    KeReleaseGuardedMutexUnsafe(&Job->MemoryLimitsLock);
+
     /* The processes of the job and of the jobs below it get the limit at once (Windows 10, measured); a limit
-       that is cleared leaves their masks as they are */
+       that is cleared leaves their masks as they are. The job lock is still held; the lock for the memory
+       limits is not needed for this and is not held across the locks of the jobs below. */
     if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_AFFINITY)
     {
         (VOID)PspEnumerateProcessesInJobHierarchyLocked(Job, PspApplyJobAffinityCallback, NULL);
     }
-
-    /* Release locks */
-
-    KeReleaseGuardedMutexUnsafe(&Job->MemoryLimitsLock);
 
 ExitFromBasicLimits:
 
