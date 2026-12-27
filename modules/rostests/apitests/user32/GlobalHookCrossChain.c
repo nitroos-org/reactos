@@ -318,15 +318,14 @@ static BOOL StartTool(HANDLE tok, const char *args, PROCESS_INFORMATION *pi)
     return CreateProcessA(NULL, CmdLine, NULL, NULL, FALSE, 0, NULL, NULL, &si, pi);
 }
 
-/* the tool started as the temporary user, on this desktop */
+/* the tool started as the temporary user, on this desktop: no desktop is named, a program for a named one gets no access */
 static BOOL StartToolAsOtherUser(const char *args, PROCESS_INFORMATION *pi)
 {
-    WCHAR Path[MAX_PATH], CmdLine[2 * MAX_PATH + 100], Desktop[] = L"WinSta0\\Default";
+    WCHAR Path[MAX_PATH], CmdLine[2 * MAX_PATH + 100];
     STARTUPINFOW si = { sizeof(si) };
 
     GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
     wsprintfW(CmdLine, L"\"%s\" GlobalHookCrossChain %S", Path, args);
-    si.lpDesktop = Desktop;
     return CreateProcessWithLogonW(g_otherUser, L".", g_otherPassword, 0, NULL, CmdLine, 0, NULL, NULL, &si, pi);
 }
 

@@ -225,6 +225,7 @@ extern void func_WriteRestrictedToken(void);
 extern void func_TokenQueryParity(void);
 extern void func_OpenProcessTokenLimited(void);
 extern void func_ScmContextHandleKinds(void);
+extern void func_SecondaryLogonCaller(void);
 extern void func_SecondaryLogonDesktop(void);
 extern void func_ServiceAccessCheck(void);
 extern void func_ServiceArgs(void);
@@ -519,6 +520,7 @@ const struct test winetest_testlist[] =
     { "TokenQueryParity", func_TokenQueryParity },
     { "OpenProcessTokenLimited", func_OpenProcessTokenLimited },
     { "ScmContextHandleKinds", func_ScmContextHandleKinds },
+    { "SecondaryLogonCaller", func_SecondaryLogonCaller },
     { "SecondaryLogonDesktop", func_SecondaryLogonDesktop },
     { "ServiceAccessCheck", func_ServiceAccessCheck },
     { "ServiceArgs", func_ServiceArgs },
