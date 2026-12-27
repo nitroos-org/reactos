@@ -48,6 +48,12 @@ ConvertInputUnicodeToAnsi(PCONSRV_CONSOLE Console,
 #define CONSRV_HISTORY_BUFFERS_MAX  32767
 
 /*
+ * Largest number of commands ConsolepSetNumberOfCommands takes. Windows 10 22H2 measured: every count up to 1000000 is
+ * taken (larger counts were not tried). The count sizes an allocation of the console server, so it stays bounded.
+ */
+#define CONSRV_HISTORY_COMMANDS_MAX 1000000
+
+/*
  * The list of entries of a history buffer takes NumEntries * sizeof(UNICODE_STRING)
  * bytes. The count comes from the client (or from the registry): a count whose
  * byte size does not fit a SIZE_T is refused.
@@ -610,6 +616,10 @@ CON_API(SrvSetConsoleNumberOfCommands,
     {
         return STATUS_INVALID_PARAMETER;
     }
+
+    /* The count comes from the client and sizes an allocation of this process */
+    if (SetHistoryNumberCommandsRequest->NumCommands > CONSRV_HISTORY_COMMANDS_MAX)
+        return STATUS_INVALID_PARAMETER;
 
     Hist = HistoryFindBuffer(Console,
                              SetHistoryNumberCommandsRequest->ExeName,
