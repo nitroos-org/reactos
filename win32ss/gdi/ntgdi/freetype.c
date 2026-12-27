@@ -2980,8 +2980,10 @@ IntGetFontRenderMode(LOGFONTW *logfont)
 /* CLEARTYPE_NATURAL_QUALITY gives the glyphs other widths than all other qualities: the exact ones, rounded, whatever
  * the hints or a bitmap of the font make of them. Every function that measures or draws agrees on them. The smoothing
  * that the user has set does not matter, nor does an emulated slant; an emulated weight makes a glyph one pixel wider.
- * Turned text, text of another width than that of its font, and text for a surface with 1 bit per pixel keep the
- * widths of the other qualities. The transform of the DC does not matter: it scales the natural widths. */
+ * Turned text, text of another width than that of its font, and text for a bitmap with less than 16 bits per pixel keep
+ * the widths of the other qualities, and so does an information DC. A memory DC has a bitmap with 1 bit per pixel until
+ * another one is selected. The screen has the natural widths also with 8 bits per pixel, a bitmap compatible with it has
+ * not (Windows 10). The transform of the DC does not matter: it scales the natural widths. */
 #define NATURAL_WIDTH_NONE      0
 #define NATURAL_WIDTH_PLAIN     1
 #define NATURAL_WIDTH_EMU_BOLD  2
@@ -2992,12 +2994,14 @@ IntGetNaturalWidthMode(
     _In_ PFONTGDI FontGDI,
     _In_ LOGFONTW *plf)
 {
-    /* The bitmap of a memory DC stays while the DC is locked */
-    PSURFACE psurf = (dc->dctype == DCTYPE_MEMORY) ? dc->dclevel.pSurface : NULL;
+    /* The bitmap of a memory DC stays while the DC is locked. There is none before the first one is selected: that is
+     * the default bitmap, with 1 bit per pixel. */
+    PSURFACE psurf = dc->dclevel.pSurface;
 
     if (plf->lfQuality != CLEARTYPE_NATURAL_QUALITY || !FT_IS_SCALABLE(FontGDI->SharedFace->Face) ||
         plf->lfWidth != 0 || plf->lfEscapement != 0 || plf->lfOrientation != 0 ||
-        (psurf && psurf->SurfObj.iBitmapFormat == BMF_1BPP))
+        dc->dctype == DCTYPE_INFO ||
+        (dc->dctype == DCTYPE_MEMORY && (!psurf || BitsPerFormat(psurf->SurfObj.iBitmapFormat) < 16)))
     {
         return NATURAL_WIDTH_NONE;
     }
