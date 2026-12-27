@@ -269,6 +269,7 @@ list(APPEND SOURCE
     ScrollDCUnits.c
     ScrollChildrenInRect.c
     ScrollChildWindows.c
+    ScrollHugeDistance.c
     ScrollWindowEx.c
     ScrollWindowExThreadEnd.c
     SendMessageCallbackSenderDied.c
