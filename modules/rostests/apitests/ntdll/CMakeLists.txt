@@ -94,6 +94,7 @@ list(APPEND SOURCE
     LpcCallbackRequest.c
     LpcMessageSizes.c
     LpcRequestData.c
+    LpcReceiveTimeout.c
     MxCsrMask.c
     NtAcceptConnectPort.c
     NtAccessCheck.c
