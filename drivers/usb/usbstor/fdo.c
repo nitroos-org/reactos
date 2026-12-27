@@ -104,8 +104,23 @@ USBSTOR_FdoHandleRemoveDevice(
 {
     NTSTATUS Status;
     ULONG Index;
+    LARGE_INTEGER Timeout;
+    BOOLEAN WorkItemLeft = FALSE;
 
     DPRINT("Handling FDO removal %p\n", DeviceObject);
+
+    // A reset work item that is still queued or running uses the work item, the interface information
+    // and the lower device. It starts no new reset round once the device is marked gone, so it ends
+    // after the round it is in: at most three requests to the USB stack. If it does not end within 10 s,
+    // the removal goes on and leaves the work item and the interface information allocated; the
+    // device object stays referenced by the queued work item until it has run.
+    DeviceExtension->DeviceGone = TRUE;
+    Timeout.QuadPart = -10LL * 1000 * 1000 * 10;
+    if (KeWaitForSingleObject(&DeviceExtension->WorkItemsDone, Executive, KernelMode, FALSE, &Timeout) == STATUS_TIMEOUT)
+    {
+        DPRINT1("USBSTOR: reset work item still running at removal of %p\n", DeviceObject);
+        WorkItemLeft = TRUE;
+    }
 
     // FIXME: wait for devices finished processing
     for (Index = 0; Index < USB_MAXCHILDREN; Index++)
@@ -122,9 +137,9 @@ USBSTOR_FdoHandleRemoveDevice(
         ExFreePoolWithTag(DeviceExtension->DeviceDescriptor, USB_STOR_TAG);
     if (DeviceExtension->ConfigurationDescriptor)
         ExFreePoolWithTag(DeviceExtension->ConfigurationDescriptor, USB_STOR_TAG);
-    if (DeviceExtension->InterfaceInformation)
+    if (DeviceExtension->InterfaceInformation && !WorkItemLeft)
         ExFreePoolWithTag(DeviceExtension->InterfaceInformation, USB_STOR_TAG);
-    if (DeviceExtension->ResetDeviceWorkItem)
+    if (DeviceExtension->ResetDeviceWorkItem && !WorkItemLeft)
         IoFreeWorkItem(DeviceExtension->ResetDeviceWorkItem);
     if (DeviceExtension->SerialNumber)
         ExFreePoolWithTag(DeviceExtension->SerialNumber, USB_STOR_TAG);

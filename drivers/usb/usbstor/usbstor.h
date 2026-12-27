@@ -145,6 +145,8 @@ typedef struct
     ULONG InstanceCount;                                                                 // pdo instance count
     KSPIN_LOCK CommonLock;
     PIO_WORKITEM ResetDeviceWorkItem;
+    ULONG WorkItemsQueued;                                                               // reset work items queued or running (CommonLock)
+    KEVENT WorkItemsDone;                                                                // set when WorkItemsQueued is 0
     ULONG Flags;
     BOOLEAN DeviceGone;                                                                  // the device left the bus: every request fails at once
     IRP_CONTEXT CurrentIrpContext;
@@ -317,12 +319,6 @@ BOOLEAN
 USBSTOR_QueueAddIrp(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp);
-
-VOID
-NTAPI
-USBSTOR_CancelIo(
-    IN  PDEVICE_OBJECT DeviceObject,
-    IN  PIRP Irp);
 
 VOID
 USBSTOR_QueueInitialize(
