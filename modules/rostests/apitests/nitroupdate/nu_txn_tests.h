@@ -2077,6 +2077,73 @@ static void t_hostile_records(void)
     nu_txn_result_free(&res);
     NUT_CHECK(rc != NU_OK && matches(&w.fs, X_OLD, NX), "an existing file whose rights text is not valid: apply refused, files untouched (%s)\n", nu_code_name(rc));
     w_free(&w);
+    /* a repair whose release names a file in a directory no release may change (the installed record, written by the test, has it with the same
+     * seq and hash): refused by the rules of the plan, nothing written */
+    {
+        trel r3;
+        char ij[4096];
+        size_t o;
+
+        build_r1(&r3);
+        trel_add(&r3, "nodir/sub/x.dll", "X3" PAD, 0);
+        o = (size_t)sprintf(ij, "{\"v\":1,\"seq\":1,\"os\":\"\",\"files\":{");
+        for (size_t i = 0; i < r3.rel.nfiles; i++)
+        {
+            const nu_file *f = &r3.rel.files[i];
+            char hx[65];
+
+            nu_hex(f->sha256, 32, hx);
+            o += (size_t)sprintf(ij + o, "%s\"%s\":{\"h\":\"%s\",\"c\":\"%s\"}", i ? "," : "", f->dest, hx, f->is_config ? "c" : "u");
+        }
+        o += (size_t)sprintf(ij + o, "}}");
+        w_clone(&w, &s1);
+        nufs_put(&w.fs, NU_P_INSTALLED, ij, o);
+        b.ctx = &r3;
+        w.fs.mutations = 0;
+        rc = nu_txn_repair(&w.env, &r3.rel, &b, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_E_BAD_DEST && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX), "repair of a file in a refused directory: refused by the plan rules, nothing written (%s, %u writes)\n", nu_code_name(rc), w.fs.mutations);
+        w_free(&w);
+        trel_free(&r3);
+        b.ctx = &r2;
+    }
+    /* an installed record with two keys that differ only in case, both unchanged on disk: both would become removals of one file */
+    {
+        static const char gone[] = "G1" PAD;
+        uint8_t gh[32], *cur = NULL;
+        size_t cl = 0;
+        char hx[65], *txt, *at;
+
+        nu_sha256_buf(gone, sizeof(gone) - 1, gh);
+        nu_hex(gh, 32, hx);
+        w_clone(&w, &s1);
+        w.iface.read(w.iface.ctx, NU_P_INSTALLED, &cur, &cl, 1u << 20);
+        txt = malloc(cl + 512);
+        memcpy(txt, cur, cl); txt[cl] = 0;
+        free(cur);
+        at = strstr(txt, "\"files\":{");
+        NUT_CHECK(at != NULL, "the installed record has a files object\n");
+        if (at)
+        {
+            char ins[320], *out;
+
+            at += strlen("\"files\":{");
+            sprintf(ins, "\"system32/gone.dll\":{\"h\":\"%s\",\"c\":\"u\"},\"SYSTEM32/GONE.DLL\":{\"h\":\"%s\",\"c\":\"u\"},", hx, hx);
+            out = malloc(cl + 512);
+            memcpy(out, txt, (size_t)(at - txt));
+            strcpy(out + (at - txt), ins);
+            strcat(out, at);
+            nufs_put(&w.fs, NU_P_INSTALLED, out, strlen(out));
+            nufs_put(&w.fs, "system32/gone.dll", gone, sizeof(gone) - 1);
+            free(out);
+            w.fs.mutations = 0;
+            rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+            nu_txn_result_free(&res);
+            NUT_CHECK(rc == NU_E_BAD_DEST && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX), "an installed record with two keys that differ in case: the apply is refused, nothing written (%s, %u writes)\n", nu_code_name(rc), w.fs.mutations);
+        }
+        free(txt);
+        w_free(&w);
+    }
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
