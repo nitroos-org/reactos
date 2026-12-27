@@ -330,17 +330,22 @@ static int channel_name_ok(const char *c)
 
 void nu_state_floor(const nu_state *st, const char *channel, int64_t *seq, int *has_signed_at, int64_t *signed_at)
 {
-    for (unsigned i = 0; i < st->nch; i++)
-        if (!strcmp(st->ch[i].name, channel))
-        {
-            *seq = st->ch[i].seq;
-            *has_signed_at = st->ch[i].has_signed_at;
-            *signed_at = st->ch[i].signed_at;
-            return;
-        }
+    /* the old single floor, when the file still has one next to the entries, counts for every channel: the larger of the two is the floor */
     *seq = st->last_channel_seq;
     *has_signed_at = st->has_last_signed_at;
     *signed_at = st->last_signed_at;
+    for (unsigned i = 0; i < st->nch; i++)
+        if (!strcmp(st->ch[i].name, channel))
+        {
+            if (st->ch[i].seq > *seq)
+                *seq = st->ch[i].seq;
+            if (st->ch[i].has_signed_at && (!*has_signed_at || st->ch[i].signed_at > *signed_at))
+            {
+                *has_signed_at = 1;
+                *signed_at = st->ch[i].signed_at;
+            }
+            return;
+        }
 }
 
 int nu_state_raise(nu_state *st, const char *channel, int64_t seq, int64_t signed_at)
