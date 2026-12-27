@@ -34,6 +34,8 @@ typedef struct _SYS_SHUTDOWN_PARAMS
 
     BOOLEAN bShuttingDown;
     LONG lHandedOver;       /* The SAS window is to do it */
+    LONG lLogoffScreen;     /* The screen with the programs that hold up a logoff is there */
+    LONG lCarriedOut;       /* It is too late to abort it */
     BOOLEAN bRebootAfterShutdown;
     BOOLEAN bForceAppsClosed;
     DWORD dwReason;
@@ -59,13 +61,17 @@ DoSystemShutdown(
 
     /* If shutdown has been cancelled, bail out now */
     if (!pShutdownParams->bShuttingDown)
+    {
+        InterlockedExchange(&pShutdownParams->lCarriedOut, FALSE);
         return TRUE;
+    }
 
     InterlockedExchange(&pShutdownParams->lHandedOver, TRUE);
     Success = PostMessageW(WLSession->SASWindow, WLX_WM_SYSTEM_SHUTDOWN, 0, 0);
     if (!Success)
     {
         InterlockedExchange(&pShutdownParams->lHandedOver, FALSE);
+        InterlockedExchange(&pShutdownParams->lCarriedOut, FALSE);
 
         /* Something went wrong, cancel shutdown */
         pShutdownParams->bShuttingDown = FALSE;
@@ -347,7 +353,12 @@ TakeSystemShutdown(
 {
     *Flags = 0;
     if (!InterlockedExchange(&g_ShutdownParams.lHandedOver, FALSE) || !g_ShutdownParams.bShuttingDown)
+    {
+        /* A message that belongs to no shutdown says nothing about the one that is pending */
+        if (!IsSystemShutdownPending())
+            InterlockedExchange(&g_ShutdownParams.lCarriedOut, FALSE);
         return FALSE;
+    }
 
     *Flags = EWX_SHUTDOWN |
              (g_ShutdownParams.bRebootAfterShutdown ? EWX_REBOOT : 0) |
@@ -355,16 +366,61 @@ TakeSystemShutdown(
     return TRUE;
 }
 
+/* From the SAS window: a forced shutdown without a countdown does not wait for this screen, and cannot be aborted */
+VOID
+LogoffScreenShown(
+    _In_ BOOL bShown)
+{
+    InterlockedExchange(&g_ShutdownParams.lLogoffScreen, bShown);
+}
+
+/*
+ * For the SAS window: whether a forced shutdown was handed to it that is due. If so, AbortSystemShutdown fails
+ * from now on. When it was aborted just before, TakeSystemShutdown finds that out.
+ */
+BOOL
+CarryOutSystemShutdown(VOID)
+{
+    if (!*(volatile LONG*)&g_ShutdownParams.lHandedOver ||
+        !IsSystemShutdownPending() ||
+        g_ShutdownParams.dwTimeout != 0 ||
+        !g_ShutdownParams.bForceAppsClosed)
+    {
+        return FALSE;
+    }
+
+    InterlockedExchange(&g_ShutdownParams.lCarriedOut, TRUE);
+    if (!*(volatile LONG*)&g_ShutdownParams.lHandedOver)
+    {
+        /* Its message could not be posted: nothing comes that would take this back */
+        InterlockedExchange(&g_ShutdownParams.lCarriedOut, FALSE);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/* For the SAS window: whether the shutdown that it is to do took the place of a logoff */
+BOOL
+HasShutdownEndedLogoff(VOID)
+{
+    return *(volatile LONG*)&g_ShutdownParams.lCarriedOut != FALSE;
+}
+
 /* A program refused, and the user did not want to go on without it: the next request can come */
 VOID
 SystemShutdownEnded(VOID)
 {
+    InterlockedExchange(&g_ShutdownParams.lCarriedOut, FALSE);
     g_ShutdownParams.bShuttingDown = FALSE;
 }
 
 DWORD
 TerminateSystemShutdown(VOID)
 {
+    if (*(volatile LONG*)&g_ShutdownParams.lCarriedOut)
+        return ERROR_SHUTDOWN_IN_PROGRESS;
+
     if (_InterlockedCompareExchange8((volatile char*)&g_ShutdownParams.bShuttingDown, FALSE, TRUE) == FALSE)
         return ERROR_NO_SHUTDOWN_IN_PROGRESS;
 
@@ -422,6 +478,9 @@ StartSystemShutdown(
     g_ShutdownParams.bRebootAfterShutdown = bRebootAfterShutdown;
     g_ShutdownParams.dwReason = dwReason;
 
+    InterlockedExchange(&g_ShutdownParams.lCarriedOut,
+                        dwTimeout == 0 && bForceAppsClosed && *(volatile LONG*)&g_ShutdownParams.lLogoffScreen);
+
     /*
      * If dwTimeout is zero perform an immediate system shutdown, otherwise display the
      * countdown shutdown dialog. The caller does not wait for either: the programs are
@@ -443,6 +502,7 @@ StartSystemShutdown(
         g_ShutdownParams.pszMessage = NULL;
     }
 
+    InterlockedExchange(&g_ShutdownParams.lCarriedOut, FALSE);
     g_ShutdownParams.bShuttingDown = FALSE;
     return GetLastError();
 }
