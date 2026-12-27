@@ -3149,11 +3149,13 @@ ConWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     {
         /*
          * Only the destruction the input thread makes itself (window data set by OnNcCreate is ours): a message sent
-         * or posted by anyone else changes nothing
+         * or posted by anyone else changes nothing. That is the input thread's own DestroyWindow, or USER ending
+         * the window inside the thread's own CreateWindowExW when the creation fails after WM_NCCREATE (the window
+         * data is then still the one this thread is creating a window for)
          */
         if (GuiInForeignSend()) return 0;
         GuiData = (PGUI_CONSOLE_DATA)GetWindowLongPtrW(hWnd, GWLP_USERDATA);
-        if (GuiData && !GuiData->WindowDestroying) return 0;
+        if (GuiData && !GuiData->WindowDestroying && !GuiIsCreatingWindowHere(GuiData)) return 0;
         return OnNcDestroy(hWnd);
     }
 
