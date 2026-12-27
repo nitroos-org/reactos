@@ -1225,6 +1225,10 @@ ExitThreadCallback(PETHREAD Thread)
     ppiCurrent = ptiCurrent->ppi;
     ASSERT(ppiCurrent);
 
+    /* The creation data that the thread was passing to its hooks when it ended inside one: the frames are on its kernel stack
+       and nobody follows the chain again */
+    ptiCurrent->pCreateHookFrames = NULL;
+
     /* Walks of a peek that called out and never came back (the thread ends inside a hook) */
     MsqRundownHardwareWalks(ptiCurrent);
 

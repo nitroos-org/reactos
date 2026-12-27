@@ -172,6 +172,9 @@ typedef struct _THREADINFO
     struct _MSQ_HW_WALK *pHwWalks;
     /* Activations (co_IntSetActiveWindow) this thread is inside, innermost first (focus.c) */
     struct _USER_ACTIVATION_FRAME *pActivationFrames;
+    /* The creation data this thread is passing to its hooks, innermost first (message.c); the frames are on the kernel stack of the
+       thread, which may end inside a hook without unwinding them: nothing but this thread follows the chain */
+    struct _CREATEHOOKFRAME *pCreateHookFrames;
     /* The NtUserSetShellWindowEx calls this thread is inside, innermost first (window.c) */
     struct _USER_SHELL_SET_FRAME *pShellSetFrames;
     /* Menu tracking of this thread (menu.c): the top popup window and menu, and whether the loop goes on */

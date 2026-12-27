@@ -2453,6 +2453,54 @@ NtUserCallNextHookEx( int Code,
     if (!HookObj)
        goto Exit; // Return 0
 
+    /* A creation hook passes on the class name and window name in its own form (the frame of the creation that is running) */
+    if (pti->pCreateHookFrames)
+    {
+       UINT Event = 0;
+       HWND hwndEvent = NULL;
+       BOOL bCreation = FALSE;
+
+       if (HookObj->HookId == WH_CBT)
+       {
+          bCreation = Code == HCBT_CREATEWND;
+          Event = HCBT_CREATEWND;
+          hwndEvent = (HWND)wParam;
+       }
+       else if (HookObj->HookId == WH_CALLWNDPROC || HookObj->HookId == WH_CALLWNDPROCRET)
+       {
+          /* the record the hook passes on is its own memory: read once, under probes */
+          _SEH2_TRY
+          {
+             if (HookObj->HookId == WH_CALLWNDPROC)
+             {
+                CWPSTRUCT Cwp;
+
+                ProbeForRead((PVOID)lParam, sizeof(Cwp), 1);
+                RtlCopyMemory(&Cwp, (PVOID)lParam, sizeof(Cwp));
+                Event = Cwp.message;
+                hwndEvent = Cwp.hwnd;
+             }
+             else
+             {
+                CWPRETSTRUCT Cwpr;
+
+                ProbeForRead((PVOID)lParam, sizeof(Cwpr), 1);
+                RtlCopyMemory(&Cwpr, (PVOID)lParam, sizeof(Cwpr));
+                Event = Cwpr.message;
+                hwndEvent = Cwpr.hwnd;
+             }
+             bCreation = TRUE;
+          }
+          _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+          {
+             bCreation = FALSE;
+          }
+          _SEH2_END;
+       }
+       if (bCreation)
+          IntCreateHookFrameNoteForm(HookObj->HookId, HookObj->Ansi, Event, hwndEvent);
+    }
+
     /* SECURITY (ASTRA-hook-nexthook-uaf): HookObj is the hook whose proc is
      * calling us. The dispatching frame (co_HOOK_CallHooks for the first hook,
      * or an outer NtUserCallNextHookEx for a later one) holds a reference on

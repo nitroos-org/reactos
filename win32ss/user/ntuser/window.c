@@ -2771,6 +2771,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    DWORD dwShowMode = SW_SHOW;
    CREATESTRUCTW *pCsw = NULL;
    USER_HELD_POOL_ENTRY HeldCsw, HeldCbtCreate, HeldClass, HeldName;
+   CREATEHOOKFRAME HookFrame;
    BOOL bGuiConsoleClass = FALSE;
    DWORD dwDestroyedError = 0; /* the error of a creation whose window was destroyed in a callout (the destroy sets its own) */
    DWORD dwEntryError = EngGetLastError(); /* the last error at the call: the callouts of the creation (the hook) change it */
@@ -2778,6 +2779,10 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    BOOL bDestroyedErrorKeep = FALSE; /* the creation fails without an error of its own: the last error is the one at the call */
    BOOL bGoneBeforeSizeMove = FALSE;
    PVOID pszClass = NULL, pszName = NULL;
+   LARGE_STRING EditedName;
+   LPCWSTR OriginalName = NULL;   /* the name of the structure that EditedName stands in for until the creation ends */
+   USER_HELD_POOL_ENTRY HeldEdited;
+   BOOL bEdited = FALSE;
    PWND ret = NULL;
 
    /* Get the current window station and reference it */
@@ -2986,7 +2991,21 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
          UserHoldPoolCo(pszClass, USER_HELD_HOOK_STRING, &HeldClass);
       if (pszName)
          UserHoldPoolCo(pszName, USER_HELD_HOOK_STRING, &HeldName);
+      IntCreateHookFrameEnter(&HookFrame, Window, WH_CBT, HCBT_CREATEWND, Cs);
       Result = co_HOOK_CallHooks(WH_CBT, HCBT_CREATEWND, (WPARAM) hWnd, (LPARAM) pCbtCreate);
+      {
+         PVOID pEdited = IntCreateHookNameBack(Window, &HookFrame, pszName, &EditedName);
+
+         if (pEdited)
+         {
+            /* held until the creation ends (the thread can end in a hook or a window procedure of the next messages) */
+            UserHoldPoolCo(pEdited, TAG_HOOK, &HeldEdited);
+            bEdited = TRUE;
+            OriginalName = Cs->lpszName;
+            Cs->lpszName = (LPCWSTR)&EditedName;
+         }
+      }
+      IntCreateHookFrameLeave(&HookFrame);
       if (Result == 0)
       {
          // Write back changes.
@@ -3428,6 +3447,12 @@ cleanup:
    if (pszName) IntHookStringFree(pszName);
    if (pszClass) IntHookStringFree(pszClass);
 
+   if (bEdited)
+   {
+      /* the caller's structure does not keep a pointer to the stack */
+      Cs->lpszName = OriginalName;
+      UserFreePoolCo(&HeldEdited);
+   }
    if (Window)
    {
       UserDerefObjectCo(Window);
