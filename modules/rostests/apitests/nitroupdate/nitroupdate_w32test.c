@@ -2384,6 +2384,115 @@ static DWORD run_prog(const WCHAR *exe, const WCHAR *args)
     return code;
 }
 
+static void sys_cleanup(void);
+static int engine_dir_exists(const WCHAR *sys);
+
+/* ---- the record key of the service (a throwaway guest only) ---- */
+static int key_owner_is_trusted(HKEY k)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PSID owner = NULL, sy = NULL, ba = NULL;
+    int ok = 0;
+
+    if (GetSecurityInfo(k, SE_REGISTRY_KEY, OWNER_SECURITY_INFORMATION, &owner, NULL, NULL, NULL, &sd) == ERROR_SUCCESS && owner &&
+        ConvertStringSidToSidA("S-1-5-18", &sy) && ConvertStringSidToSidA("S-1-5-32-544", &ba))
+        ok = EqualSid(owner, sy) || EqualSid(owner, ba);
+    if (sy) LocalFree(sy);
+    if (ba) LocalFree(ba);
+    if (sd) LocalFree(sd);
+    return ok;
+}
+
+static void svc_start_and_wait(void)
+{
+    SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), sv = m ? OpenServiceW(m, L"NitroUpdate", SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_STOP) : NULL;
+    SERVICE_STATUS st;
+
+    if (sv)
+    {
+        StartServiceW(sv, 0, NULL);
+        for (int i = 0; i < 100; i++)
+        {
+            Sleep(100);
+            if (QueryServiceStatus(sv, &st) && st.dwCurrentState == SERVICE_RUNNING)
+                break;
+        }
+        Sleep(500);
+        ControlService(sv, SERVICE_CONTROL_STOP, &st);
+        for (int i = 0; i < 100 && QueryServiceStatus(sv, &st) && st.dwCurrentState != SERVICE_STOPPED; i++)
+            Sleep(100);
+        CloseServiceHandle(sv);
+    }
+    if (m) CloseServiceHandle(m);
+}
+
+static void row_svckey(void)
+{
+    WCHAR sys[MAX_PATH];
+    HKEY k;
+    HANDLE tok = NULL;
+    TOKEN_PRIVILEGES tp;
+    PSID bu = NULL;
+    DWORD runs = 0, sz = sizeof(DWORD);
+
+    GetSystemWindowsDirectoryW(sys, MAX_PATH);
+    if (engine_dir_exists(sys) || RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Update", 0, KEY_READ, &k) == ERROR_SUCCESS)
+    {
+        NUT_CHECK(0, "refused to run on a system that has an engine directory or a record key (a throwaway guest only)\n");
+        return;
+    }
+    NUT_CHECK(svc_install(), "register the service\n");
+    /* 1. a key that somebody else owns, made before the service ran: it is not written */
+    NUT_CHECK(RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Update", 0, NULL, 0, KEY_READ | KEY_WRITE | WRITE_OWNER, NULL, &k, NULL) == ERROR_SUCCESS, "create the key first\n");
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok) && ConvertStringSidToSidA("S-1-5-32-545", &bu))
+    {
+        DWORD er;
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        LookupPrivilegeValueW(NULL, L"SeRestorePrivilege", &tp.Privileges[0].Luid);
+        AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+        er = SetSecurityInfo(k, SE_REGISTRY_KEY, OWNER_SECURITY_INFORMATION, bu, NULL, NULL, NULL);
+        NUT_CHECK(er == ERROR_SUCCESS, "give the key another owner (%lu)\n", (unsigned long)er);
+    }
+    RegCloseKey(k);
+    svc_start_and_wait();
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Update", 0, KEY_READ, &k) == ERROR_SUCCESS)
+    {
+        runs = 0;
+        RegQueryValueExW(k, L"Runs", NULL, NULL, (LPBYTE)&runs, &sz);
+        NUT_CHECK(runs == 0, "the service wrote nothing into a key that another owner made (Runs %lu)\n", (unsigned long)runs);
+        RegCloseKey(k);
+    }
+    /* 2. no key: the service makes it with its own descriptor, owned by the system or the administrators, and writes */
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Update");
+    svc_start_and_wait();
+    NUT_CHECK(RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Update", 0, KEY_READ | READ_CONTROL, &k) == ERROR_SUCCESS, "the service made its key\n");
+    if (k)
+    {
+        PSECURITY_DESCRIPTOR sd = NULL;
+        LPSTR str = NULL;
+
+        runs = 0; sz = sizeof(DWORD);
+        RegQueryValueExW(k, L"Runs", NULL, NULL, (LPBYTE)&runs, &sz);
+        NUT_CHECK(runs >= 1, "...and wrote its record (Runs %lu)\n", (unsigned long)runs);
+        NUT_CHECK(key_owner_is_trusted(k), "...owned by the system or the administrators\n");
+        if (GetSecurityInfo(k, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL, &sd) == ERROR_SUCCESS &&
+            ConvertSecurityDescriptorToStringSecurityDescriptorA(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &str, NULL))
+        {
+            printf("MEAS record key security: %s\n", str);
+            NUT_CHECK(strstr(str, "D:P") && strstr(str, ";;;SY)") && strstr(str, ";;;BA)") && !strstr(str, ";;;WD") && !strstr(str, "KA;;;BU"), "an explicit protected list: the system and the administrators write, users read\n");
+            LocalFree(str);
+        }
+        else
+            NUT_CHECK(0, "the security of the key can be read\n");
+        if (sd) LocalFree(sd);
+        RegCloseKey(k);
+    }
+    if (bu) LocalFree(bu);
+    if (tok) CloseHandle(tok);
+    sys_cleanup();
+}
+
 /* ---- the engine lock: a file in the engine directory of the real system directory (a throwaway guest only) ---- */
 static void sys_cleanup(void)
 {
@@ -3034,6 +3143,8 @@ int main(int argc, char **argv)
         row_vols();
     else if (!strcmp(argv[1], "meas"))
         row_meas(kind);
+    else if (!strcmp(argv[1], "svckey"))
+        row_svckey();
     else if (!strcmp(argv[1], "lock"))
         row_lock();
     else if (!strcmp(argv[1], "native") && argc > 2)
