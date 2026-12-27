@@ -3225,7 +3225,7 @@ DWORD
 WINAPI
 RealGetQueueStatus(UINT flags)
 {
-   if (flags & ~(QS_ALLINPUT|QS_ALLPOSTMESSAGE|QS_SMRESULT))
+   if (flags & ~(QS_ALLINPUT|QS_ALLPOSTMESSAGE|QS_SMRESULT|QS_TOUCH_POINTER))
    {
       SetLastError( ERROR_INVALID_FLAGS );
       return 0;
