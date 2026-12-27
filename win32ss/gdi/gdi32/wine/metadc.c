@@ -577,19 +577,23 @@ static INT16 metadc_create_brush( struct metadc *metadc, HBRUSH brush )
             DWORD info_size;
             UINT usage;
 
-            if (!get_brush_bitmap_info( brush, src_info, NULL, &usage )) goto done;
+            if (!get_brush_bitmap_info( brush, src_info, NULL, &usage )) return -1;
 
             info_size = get_dib_info_size( src_info, usage );
             size = FIELD_OFFSET( METARECORD, rdParm[2] ) +
                 info_size + src_info->bmiHeader.biSizeImage;
 
-            if (!(mr = HeapAlloc( GetProcessHeap(), 0, size ))) goto done;
+            if (!(mr = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, size ))) return -1;
             mr->rdFunction = META_DIBCREATEPATTERNBRUSH;
             mr->rdSize = size / sizeof(WORD);
             mr->rdParm[0] = logbrush.lbStyle;
             mr->rdParm[1] = usage;
             dst_info = (BITMAPINFO *)(mr->rdParm + 2);
-            get_brush_bitmap_info( brush, dst_info, (char *)dst_info + info_size, NULL );
+            if (!get_brush_bitmap_info( brush, dst_info, (char *)dst_info + info_size, NULL ))
+            {
+                HeapFree( GetProcessHeap(), 0, mr );
+                return -1;
+            }
             if (dst_info->bmiHeader.biClrUsed == 1 << dst_info->bmiHeader.biBitCount)
                 dst_info->bmiHeader.biClrUsed = 0;
             break;
@@ -597,13 +601,12 @@ static INT16 metadc_create_brush( struct metadc *metadc, HBRUSH brush )
 
         default:
             FIXME( "Unknown brush style %x\n", logbrush.lbStyle );
-            return 0;
+            return -1;
     }
 
     r = metadc_write_record( metadc, mr, mr->rdSize * sizeof(WORD) );
     HeapFree(GetProcessHeap(), 0, mr);
     if (!r) return -1;
-done:
     return metadc_add_handle( metadc, brush );
 }
 
@@ -729,7 +732,7 @@ BOOL METADC_FillRgn( HDC hdc, HRGN hrgn, HBRUSH hbrush )
     rgn = metadc_create_region( metadc, hrgn );
     if (rgn == -1) return FALSE;
     brush = metadc_create_brush( metadc, hbrush );
-    if (!brush) return FALSE;
+    if (brush == -1) return FALSE;
     return metadc_param2( hdc, META_FILLREGION, rgn, brush );
 }
 
@@ -742,7 +745,7 @@ BOOL METADC_FrameRgn( HDC hdc, HRGN hrgn, HBRUSH hbrush, INT x, INT y )
     rgn = metadc_create_region( metadc, hrgn );
     if (rgn == -1) return FALSE;
     brush = metadc_create_brush( metadc, hbrush );
-    if (!brush) return FALSE;
+    if (brush == -1) return FALSE;
     return metadc_param4( hdc, META_FRAMEREGION, rgn, brush, x, y );
 }
 

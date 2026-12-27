@@ -219,6 +219,157 @@ bitmap_info_size(
     }
 }
 
+/* A BITMAPINFO with room for the largest color table */
+typedef union
+{
+    BITMAPINFO bmi;
+    BYTE Buffer[FIELD_OFFSET(BITMAPINFO, bmiColors[256])];
+} BRUSH_BITMAPINFO;
+
+/* Gets the colors of the pixels, from the bottom to the top. The caller frees them. */
+static
+RGBQUAD *
+get_brush_pixels(
+    HDC hdc,
+    HBITMAP hbmp,
+    LONG cx,
+    LONG cy)
+{
+    BRUSH_BITMAPINFO Info32;
+    ULONGLONG cjPixels = (ULONGLONG)cx * cy * sizeof(RGBQUAD);
+    RGBQUAD *pPixels;
+
+    if (cjPixels > MAXLONG)
+        return NULL;
+
+    pPixels = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)cjPixels);
+    if (pPixels == NULL)
+        return NULL;
+
+    ZeroMemory(&Info32, sizeof(Info32));
+    Info32.bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    Info32.bmi.bmiHeader.biWidth = cx;
+    Info32.bmi.bmiHeader.biHeight = cy;
+    Info32.bmi.bmiHeader.biPlanes = 1;
+    Info32.bmi.bmiHeader.biBitCount = 32;
+    Info32.bmi.bmiHeader.biCompression = BI_RGB;
+    if (!GetDIBits(hdc, hbmp, 0, cy, pPixels, &Info32.bmi, DIB_RGB_COLORS))
+    {
+        HeapFree(GetProcessHeap(), 0, pPixels);
+        return NULL;
+    }
+
+    return pPixels;
+}
+
+/*
+ * GetDIBits gives a bitmap of 16 bits that is not a DIB section 6 bits of green. Returns whether
+ * 5 bits hold every green there is: then the pixels are those of a DIB without masks.
+ */
+static
+BOOL
+is_brush_555(
+    const RGBQUAD *pPixels,
+    SIZE_T cPixels)
+{
+    /* The 8 bits win32k makes of 5 bits */
+    static const BYTE aj5to8[32] =
+    {
+          0,   8,  16,  25,  33,  41,  49,  58,  66,  74,  82,  90,  99, 107, 115, 123,
+        132, 140, 148, 156, 165, 173, 181, 189, 197, 206, 214, 222, 231, 239, 247, 255
+    };
+    SIZE_T i;
+
+    for (i = 0; i < cPixels; i++)
+    {
+        if (aj5to8[pPixels[i].rgbGreen >> 3] != pPixels[i].rgbGreen)
+            return FALSE;
+    }
+
+    return TRUE;
+}
+
+/*
+ * GetDIBits gives a bitmap of 1, 4 or 8 bits that is not a DIB section a standard color table, or
+ * the one of the DC, and not the one the brush was made with. If a pixel has another color than
+ * this table says, the table and the bits are made from the colors of the pixels.
+ */
+static
+BOOL
+get_brush_colors(
+    const RGBQUAD *pPixels,
+    PBITMAPINFO pbmi,
+    PBYTE pjBits,
+    UINT uUsage)
+{
+    const UINT cBits = pbmi->bmiHeader.biBitCount;
+    const UINT cx = pbmi->bmiHeader.biWidth, cy = pbmi->bmiHeader.biHeight;
+    const UINT cjLine = pbmi->bmiHeader.biSizeImage / cy;
+    const UINT cMaxColors = 1 << cBits;
+    PWORD pwColors = (PWORD)pbmi->bmiColors;
+    COLORREF acrColors[256], crPixel;
+    const RGBQUAD *pPixel;
+    UINT x, y, i, iShift, cColors = 0;
+    BOOL bSame = (uUsage == DIB_RGB_COLORS);
+
+    /* Keep a table that is right */
+    for (y = 0, pPixel = pPixels; bSame && y < cy; y++)
+    {
+        for (x = 0; bSame && x < cx; x++, pPixel++)
+        {
+            iShift = 8 - cBits - ((x * cBits) & 7);
+            i = (pjBits[y * cjLine + x * cBits / 8] >> iShift) & (cMaxColors - 1);
+            bSame = (pPixel->rgbRed == pbmi->bmiColors[i].rgbRed &&
+                     pPixel->rgbGreen == pbmi->bmiColors[i].rgbGreen &&
+                     pPixel->rgbBlue == pbmi->bmiColors[i].rgbBlue);
+        }
+    }
+
+    if (bSame)
+        return TRUE;
+
+    ZeroMemory(pbmi->bmiColors, 256 * sizeof(RGBQUAD));
+    ZeroMemory(pjBits, pbmi->bmiHeader.biSizeImage);
+
+    for (y = 0, pPixel = pPixels; y < cy; y++)
+    {
+        for (x = 0, i = 0; x < cx; x++, pPixel++)
+        {
+            crPixel = RGB(pPixel->rgbRed, pPixel->rgbGreen, pPixel->rgbBlue);
+
+            /* Most pixels have the color of the one before */
+            if (i >= cColors || acrColors[i] != crPixel)
+            {
+                for (i = 0; i < cColors && acrColors[i] != crPixel; i++);
+            }
+
+            if (i == cColors)
+            {
+                if (cColors == cMaxColors)
+                    return FALSE;
+
+                acrColors[cColors++] = crPixel;
+                if (uUsage == DIB_PAL_COLORS)
+                {
+                    /* The colors of such a brush are its palette indices */
+                    pwColors[i] = LOWORD(crPixel);
+                }
+                else
+                {
+                    pbmi->bmiColors[i] = *pPixel;
+                    pbmi->bmiColors[i].rgbReserved = 0;
+                }
+            }
+
+            iShift = 8 - cBits - ((x * cBits) & 7);
+            pjBits[y * cjLine + x * cBits / 8] |= i << iShift;
+        }
+    }
+
+    return TRUE;
+}
+
+/* Gets the DIB of a pattern brush. Each of pbmi, pvBits and puUsage can be NULL. */
 BOOL
 get_brush_bitmap_info(
     HBRUSH hbr,
@@ -226,12 +377,16 @@ get_brush_bitmap_info(
     PVOID pvBits,
     PUINT puUsage)
 {
+    BRUSH_BITMAPINFO Info;
     HBITMAP hbmp;
     HDC hdc;
-    PVOID Bits;
+    PVOID Bits = NULL;
+    RGBQUAD *pPixels = NULL;
+    UINT uUsage;
+    BOOL bRet = FALSE;
 
     /* Call win32k to get the bitmap handle and color usage */
-    hbmp = NtGdiGetObjectBitmapHandle(hbr, puUsage);
+    hbmp = NtGdiGetObjectBitmapHandle(hbr, &uUsage);
     if (hbmp == NULL)
         return FALSE;
 
@@ -240,37 +395,61 @@ get_brush_bitmap_info(
         return FALSE;
 
     /* Initialize the BITMAPINFO */
-    ZeroMemory(pbmi, sizeof(*pbmi));
-    pbmi->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    ZeroMemory(&Info, sizeof(Info));
+    Info.bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
 
     /* Retrieve information about the bitmap */
-    if (!GetDIBits(hdc, hbmp, 0, 0, NULL, pbmi, *puUsage))
-        return FALSE;
+    if (!GetDIBits(hdc, hbmp, 0, 0, NULL, &Info.bmi, uUsage))
+        goto Exit;
 
-    if (pvBits)
+    /* The lines are always recorded from the bottom to the top */
+    Info.bmi.bmiHeader.biHeight = abs(Info.bmi.bmiHeader.biHeight);
+
+    if (Info.bmi.bmiHeader.biBitCount <= 16)
     {
-        /* Now allocate a buffer for the bits */
-        Bits = HeapAlloc(GetProcessHeap(), 0, pbmi->bmiHeader.biSizeImage);
-        if (Bits == NULL)
-            return FALSE;
+        pPixels = get_brush_pixels(hdc, hbmp, Info.bmi.bmiHeader.biWidth, Info.bmi.bmiHeader.biHeight);
+        if (pPixels == NULL)
+            goto Exit;
 
-        /* Retrieve the bitmap bits */
-        if (!GetDIBits(hdc, hbmp, 0, pbmi->bmiHeader.biHeight, Bits, pbmi, *puUsage))
+        if (Info.bmi.bmiHeader.biBitCount == 16 &&
+            is_brush_555(pPixels, (SIZE_T)Info.bmi.bmiHeader.biWidth * Info.bmi.bmiHeader.biHeight))
         {
-            HeapFree(GetProcessHeap(), 0, Bits);
-            return FALSE;
+            Info.bmi.bmiHeader.biCompression = BI_RGB;
         }
-
-        CopyMemory( pvBits, Bits, pbmi->bmiHeader.biSizeImage );
-
     }
 
-    /* GetDIBits doesn't set biClrUsed, but wine code needs it, so we set it */
-    if (pbmi->bmiHeader.biBitCount <= 8)
+    /* Retrieve the bitmap bits. The color table comes only with them. */
+    Bits = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Info.bmi.bmiHeader.biSizeImage);
+    if (Bits == NULL)
+        goto Exit;
+
+    if (!GetDIBits(hdc, hbmp, 0, Info.bmi.bmiHeader.biHeight, Bits, &Info.bmi, uUsage))
+        goto Exit;
+
+    if (Info.bmi.bmiHeader.biBitCount <= 8)
     {
-        pbmi->bmiHeader.biClrUsed =  1 << pbmi->bmiHeader.biBitCount;
+        if (!get_brush_colors(pPixels, &Info.bmi, Bits, uUsage))
+            goto Exit;
+
+        /* GetDIBits doesn't set biClrUsed, but wine code needs it, so we set it */
+        Info.bmi.bmiHeader.biClrUsed = 1 << Info.bmi.bmiHeader.biBitCount;
     }
-    return TRUE;
+
+    if (pbmi)
+        CopyMemory(pbmi, &Info.bmi, get_dib_info_size(&Info.bmi, uUsage));
+    if (pvBits)
+        CopyMemory(pvBits, Bits, Info.bmi.bmiHeader.biSizeImage);
+    if (puUsage)
+        *puUsage = uUsage;
+    bRet = TRUE;
+
+Exit:
+    if (pPixels)
+        HeapFree(GetProcessHeap(), 0, pPixels);
+    if (Bits)
+        HeapFree(GetProcessHeap(), 0, Bits);
+    ReleaseDC(NULL, hdc);
+    return bRet;
 }
 
 BOOL

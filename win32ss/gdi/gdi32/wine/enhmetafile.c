@@ -338,6 +338,26 @@ static BOOL emr_dib_bits_fit( const BITMAPINFO *info, DWORD lines, DWORD cbBits 
 }
 
 /***********************************************************************
+ *          emr_bitmap_bits_fit
+ *
+ * Returns whether cbBits bytes hold the lines that CreateBitmap reads for the image the header describes: a pixel gets
+ * the next number of bits that a bitmap can have, and a line is a multiple of 16 bits.
+ */
+static BOOL emr_bitmap_bits_fit( const BITMAPINFO *info, DWORD cbBits )
+{
+    static const BYTE formats[] = { 1, 4, 8, 16, 24, 32 };
+    const DWORD height = emr_dib_height( info ), count = (DWORD)info->bmiHeader.biPlanes * info->bmiHeader.biBitCount;
+    ULONGLONG cbLine;
+    UINT i = 0;
+
+    if (info->bmiHeader.biWidth < 0) return FALSE;
+    while (i < ARRAYSIZE(formats) && formats[i] < count) i++;
+    if (i == ARRAYSIZE(formats)) return FALSE;
+    cbLine = (((ULONGLONG)info->bmiHeader.biWidth * formats[i] + 15) & ~15ULL) >> 3;
+    return !height || cbLine <= cbBits / height;
+}
+
+/***********************************************************************
  *          emr_dib_image_in_record
  *
  * Returns whether the whole image of a DIB lies between offBits and the end of the record. The header and
@@ -2347,7 +2367,8 @@ BOOL WINAPI PlayEnhMetaFileRecord(
 
         /* The packed DIB is cbBmi + cbBits bytes and CreateDIBPatternBrushPt reads as much as the
            header says: the header and colour table must be in cbBmi, the image in cbBits */
-        if (!emr_dib_in_record(mr, lpCreate->offBmi, lpCreate->cbBmi, lpCreate->offBits, lpCreate->cbBits) ||
+        if (!emr_dib_in_record_usage(mr, lpCreate->offBmi, lpCreate->cbBmi, lpCreate->offBits, lpCreate->cbBits,
+                                     lpCreate->iUsage) ||
             !lpCreate->offBmi ||
             emr_dib_info_size((const BITMAPINFO *)((const BYTE *)mr + lpCreate->offBmi), lpCreate->iUsage) > lpCreate->cbBmi ||
             !emr_dib_bits_fit((const BITMAPINFO *)((const BYTE *)mr + lpCreate->offBmi),
@@ -2394,9 +2415,11 @@ BOOL WINAPI PlayEnhMetaFileRecord(
                                pCreateMonoBrush->offBits, pCreateMonoBrush->cbBits) ||
             !pCreateMonoBrush->offBmi ||
             !emr_dib_image_in_record(mr, pCreateMonoBrush->offBmi, pCreateMonoBrush->offBits) ||
-            /* CreateBitmapIndirect takes the lines of any header as uncompressed ones */
+            /* The lines of any image are taken as uncompressed ones */
             (pCreateMonoBrush->iUsage == DIB_PAL_MONO &&
-             (pbi->bmiHeader.biSize < sizeof(BITMAPINFOHEADER) || pbi->bmiHeader.biCompression != BI_RGB)))
+             (pbi->bmiHeader.biSize < sizeof(BITMAPINFOHEADER) || pbi->bmiHeader.biCompression != BI_RGB ||
+              !pbi->bmiHeader.biWidth ||
+              !emr_bitmap_bits_fit(pbi, mr->nSize - pCreateMonoBrush->offBits))))
         {
             ERR("Invalid EMR_CREATEMONOBRUSH record\n");
             break;
@@ -2404,21 +2427,33 @@ BOOL WINAPI PlayEnhMetaFileRecord(
 
         /* Need to check if the bitmap is monochrome, and if the
            two colors are really black and white */
-        if (pCreateMonoBrush->iUsage == DIB_PAL_MONO)
+        if (pCreateMonoBrush->iUsage == DIB_PAL_MONO &&
+            (pbi->bmiHeader.biPlanes != 1 || pbi->bmiHeader.biBitCount != 1))
         {
-            BITMAP bm;
+            /* Not a mono bitmap: its lines are taken as they are */
+            hBmp = CreateBitmap( pbi->bmiHeader.biWidth, emr_dib_height(pbi), pbi->bmiHeader.biPlanes,
+                                 pbi->bmiHeader.biBitCount, (const BYTE *)mr + pCreateMonoBrush->offBits );
+        }
+        else if (pCreateMonoBrush->iUsage == DIB_PAL_MONO)
+        {
+            const BYTE *bits = (const BYTE *)mr + pCreateMonoBrush->offBits;
+            /* The width is not 0, so the record holds that many lines */
+            const DWORD width = pbi->bmiHeader.biWidth, height = emr_dib_height(pbi);
+            const SIZE_T dib_line = (width + 31) / 32 * 4, bitmap_line = (width + 15) / 16 * 2;
+            BYTE *lines;
+            DWORD y;
 
-            /* Undocumented iUsage indicates a mono bitmap with no palette table,
-             * aligned to 32 rather than 16 bits.
+            /* Undocumented iUsage indicates a mono bitmap with no palette table. Its lines are those of
+             * a DIB: from the bottom to the top and aligned to 32 bits. A bitmap has them from the top
+             * to the bottom and aligned to 16 bits.
              */
-            bm.bmType = 0;
-            bm.bmWidth = pbi->bmiHeader.biWidth;
-            bm.bmHeight = abs(pbi->bmiHeader.biHeight);
-            bm.bmWidthBytes = 4 * ((pbi->bmiHeader.biWidth + 31) / 32);
-            bm.bmPlanes = pbi->bmiHeader.biPlanes;
-            bm.bmBitsPixel = pbi->bmiHeader.biBitCount;
-            bm.bmBits = (BYTE *)mr + pCreateMonoBrush->offBits;
-            hBmp = CreateBitmapIndirect(&bm);
+            lines = HeapAlloc( GetProcessHeap(), 0, bitmap_line * height );
+            if (!lines) break;
+            for (y = 0; y < height; y++)
+                memcpy( lines + y * bitmap_line,
+                        bits + (pbi->bmiHeader.biHeight < 0 ? y : height - 1 - y) * dib_line, bitmap_line );
+            hBmp = CreateBitmap( width, height, 1, 1, lines );
+            HeapFree( GetProcessHeap(), 0, lines );
         }
         /* Looks at two colors behind a BITMAPINFOHEADER, whatever the header says */
         else if (mr->nSize - pCreateMonoBrush->offBmi >= sizeof(BITMAPINFOHEADER) + 2 * sizeof(RGBQUAD) &&
