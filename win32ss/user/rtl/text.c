@@ -758,10 +758,15 @@ static const WCHAR *TEXT_NextLineW( HDC hdc, const WCHAR *str, int *count,
         j_in_seg = j - seg_j;
         max_seg_width = width - plen;
 #ifdef _WIN32K_
-        GreGetTextExtentExW (hdc, dest + seg_j, j_in_seg, max_seg_width, (PULONG)&num_fit, NULL, &size, 0);
+        if (!GreGetTextExtentExW (hdc, dest + seg_j, j_in_seg, max_seg_width, (PULONG)&num_fit, NULL, &size, 0))
 #else
-        GetTextExtentExPointW (hdc, dest + seg_j, j_in_seg, max_seg_width, &num_fit, NULL, &size);
+        if (!GetTextExtentExPointW (hdc, dest + seg_j, j_in_seg, max_seg_width, &num_fit, NULL, &size))
 #endif
+        {
+            /* Text that cannot be measured is neither broken nor ellipsified */
+            num_fit = j_in_seg;
+            size.cx = size.cy = 0;
+        }
 
         /* The Microsoft handling of various combinations of formats is weird.
          * The following may very easily be incorrect if several formats are
@@ -903,16 +908,18 @@ static void TEXT_DrawUnderscore (HDC hdc, int x, int y, const WCHAR *str, int of
     HPEN hpen;
     HPEN oldPen;
 #ifdef _WIN32K_
-    GreGetTextExtentW (hdc, str, offset, &size, 0);
+    if (!GreGetTextExtentW (hdc, str, offset, &size, 0))
 #else
-    GetTextExtentPointW (hdc, str, offset, &size);
+    if (!GetTextExtentPointW (hdc, str, offset, &size))
 #endif
+        return;
     prefix_x = x + size.cx;
 #ifdef _WIN32K_
-    GreGetTextExtentW (hdc, str, offset+1, &size, 0);
+    if (!GreGetTextExtentW (hdc, str, offset+1, &size, 0))
 #else
-    GetTextExtentPointW (hdc, str, offset+1, &size);
+    if (!GetTextExtentPointW (hdc, str, offset+1, &size))
 #endif
+        return;
     prefix_end = x + size.cx - 1;
     /* The above method may eventually be slightly wrong due to kerning etc. */
 
@@ -1097,6 +1104,7 @@ INT WINAPI DrawTextExWorker( HDC hdc,
     int prefix_offset;
     ellipsis_data ellip;
     BOOL invert_y=FALSE;
+    BOOL has_metrics;
 
     HRGN    hrgn = 0;
 
@@ -1115,11 +1123,16 @@ INT WINAPI DrawTextExWorker( HDC hdc,
 
     if (flags & DT_SINGLELINE)
         flags &= ~DT_WORDBREAK;
+    /* Without metrics (the selected font was deleted, or a DC that has none, such as a metafile)
+     * the text is still passed on to the DC, but there is no height to return and no rectangle
+     * to compute */
 #ifdef _WIN32K_
-    GreGetTextMetricsW(hdc, &tm);
+    has_metrics = GreGetTextMetricsW(hdc, &tm);
 #else
-    GetTextMetricsW(hdc, &tm);
+    has_metrics = GetTextMetricsW(hdc, &tm);
 #endif
+    if (!has_metrics)
+        memset(&tm, 0, sizeof(tm));
     if (flags & DT_EXTERNALLEADING)
 	lh = tm.tmHeight + tm.tmExternalLeading;
     else
@@ -1133,7 +1146,7 @@ INT WINAPI DrawTextExWorker( HDC hdc,
 #ifdef _WIN32K_
     if (GreGetGraphicsMode(hdc) == GM_COMPATIBLE)
     {
-        SIZE window_ext, viewport_ext;
+        SIZE window_ext = {0, 0}, viewport_ext = {0, 0};
         GreGetWindowExtEx(hdc, &window_ext);
         GreGetViewportExtEx(hdc, &viewport_ext);
         if ((window_ext.cy > 0) != (viewport_ext.cy > 0))
@@ -1142,7 +1155,7 @@ INT WINAPI DrawTextExWorker( HDC hdc,
 #else
     if (GetGraphicsMode(hdc) == GM_COMPATIBLE)
     {
-        SIZE window_ext, viewport_ext;
+        SIZE window_ext = {0, 0}, viewport_ext = {0, 0};
         GetWindowExtEx(hdc, &window_ext);
         GetViewportExtEx(hdc, &viewport_ext);
         if ((window_ext.cy > 0) != (viewport_ext.cy > 0))
@@ -1158,7 +1171,7 @@ INT WINAPI DrawTextExWorker( HDC hdc,
 #endif
         if (count == 0)
         {
-            if( flags & DT_CALCRECT)
+            if ((flags & DT_CALCRECT) && has_metrics)
             {
                 rect->right = rect->left;
                 if( flags & DT_SINGLELINE)
@@ -1183,6 +1196,8 @@ INT WINAPI DrawTextExWorker( HDC hdc,
     {
         int tabstop = ((flags & DT_TABSTOP) && dtp && dtp->iTabLength) ? dtp->iTabLength : 8;
 	tabwidth = tm.tmAveCharWidth * tabstop;
+        if (!tabwidth)
+            tabwidth = 1; /* it divides the line position */
     }
 
     if (flags & DT_CALCRECT) flags |= DT_NOCLIP;
@@ -1387,7 +1402,7 @@ INT WINAPI DrawTextExWorker( HDC hdc,
     }
 #endif
 
-    if (flags & DT_CALCRECT)
+    if ((flags & DT_CALCRECT) && has_metrics)
     {
 	rect->right = rect->left + max_width;
 	rect->bottom = y;
@@ -1403,6 +1418,6 @@ INT WINAPI DrawTextExWorker( HDC hdc,
         HeapFree (GetProcessHeap(), 0, retstr);
 #endif
     }
-    return y - rect->top;
+    return has_metrics ? y - rect->top : 0;
 }
 
