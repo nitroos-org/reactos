@@ -118,6 +118,8 @@ PCSR_API_ROUTINE ConsoleServerApiDispatchTable[ConsolepMaxApiNumber - CONSRV_FIR
     SrvGetConsoleScrollback,                // NitroOS
     SrvGetConsoleExtColors,                 // NitroOS
     SrvCancelConsoleIo,                     // NitroOS
+    SrvVdmConsoleMenuControl,               // NitroOS
+    SrvVdmSetConsolePalette,                // NitroOS
     // SrvSetConsoleCurrentFont,               // Added in Vista+
     // SrvSetScreenBufferInfo,                 // Added in Vista+
     // SrvConsoleClientConnect,                // Added in Win7
@@ -217,6 +219,8 @@ BOOLEAN ConsoleServerApiServerValidTable[ConsolepMaxApiNumber - CONSRV_FIRST_API
     FALSE,   // SrvGetConsoleScrollback
     FALSE,   // SrvGetConsoleExtColors
     FALSE,   // SrvCancelConsoleIo
+    FALSE,   // SrvVdmConsoleMenuControl,
+    FALSE,   // SrvVdmSetConsolePalette,
     // FALSE,   // SrvSetConsoleCurrentFont,
     // FALSE,   // SrvSetScreenBufferInfo,
     // FALSE,   // SrvConsoleClientConnect,
@@ -321,6 +325,8 @@ PCHAR ConsoleServerApiNameTable[ConsolepMaxApiNumber - CONSRV_FIRST_API_NUMBER] 
     "GetConsoleScrollback",
     "GetConsoleExtColors",
     "CancelConsoleIo",
+    "VdmConsoleMenuControl",
+    "VdmSetConsolePalette",
     // "SetConsoleCurrentFont",
     // "SetScreenBufferInfo",
     // "ConsoleClientConnect",

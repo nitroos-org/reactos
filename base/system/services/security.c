@@ -127,9 +127,10 @@ ScmSddlToSD(
 
 /*
  * The descriptor of the control pipe of one service process: SYSTEM (the service controller, and the services that
- * run as LocalSystem) owns it and has full access, the logon session of the token hToken may connect. A token without
- * a logon SID is admitted by its user. hToken NULL: the process runs with the token of the service controller, SYSTEM
- * only. The logon SID is one of the restricting SIDs of a write restricted service, so it may connect too.
+ * run as LocalSystem) owns it and has full access, the logon SID of the token hToken may connect. It is also one of the
+ * restricting SIDs of a write restricted service (ScmMakeRestrictedToken), so that one may connect too. When it is not
+ * one of the groups of the token, the user of the token is admitted besides it. hToken NULL: the process runs with the
+ * token of the service controller, SYSTEM only.
  * The caller frees the descriptor (process heap).
  */
 DWORD
@@ -139,13 +140,14 @@ ScmCreateControlPipeSD(
 {
     SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
     ULONG SystemSidBuffer[SECURITY_MAX_SID_SIZE / sizeof(ULONG)];
-    PSID pSystemSid = (PSID)SystemSidBuffer, pClientSid = NULL;
-    PTOKEN_GROUPS pGroups = NULL;
+    ULONG LogonSidBuffer[SECURITY_MAX_SID_SIZE / sizeof(ULONG)];
+    PSID pSystemSid = (PSID)SystemSidBuffer, pLogonSid = NULL;
     PTOKEN_USER pUser = NULL;
     PSECURITY_DESCRIPTOR pSD = NULL;
     PACCESS_ALLOWED_ACE pSystemAce;
     PACL pDacl;
-    DWORD dwSize, dwError = ERROR_SUCCESS, i;
+    DWORD dwSize, dwError = ERROR_SUCCESS;
+    BOOL bInGroups;
 
     *ppSecurityDescriptor = NULL;
 
@@ -154,21 +156,11 @@ ScmCreateControlPipeSD(
 
     if (hToken != NULL)
     {
-        pGroups = ScmQueryTokenAlloc(hToken, TokenGroups);
-        if (pGroups == NULL)
-        {
-            dwError = ERROR_NOT_ENOUGH_MEMORY;
+        pLogonSid = (PSID)LogonSidBuffer;
+        dwError = ScmGetTokenLogonSid(hToken, pLogonSid, &bInGroups);
+        if (dwError != ERROR_SUCCESS)
             goto done;
-        }
-        for (i = 0; i < pGroups->GroupCount; i++)
-        {
-            if ((pGroups->Groups[i].Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID)
-            {
-                pClientSid = pGroups->Groups[i].Sid;
-                break;
-            }
-        }
-        if (pClientSid == NULL)
+        if (!bInGroups)
         {
             pUser = ScmQueryTokenAlloc(hToken, TokenUser);
             if (pUser == NULL)
@@ -176,14 +168,15 @@ ScmCreateControlPipeSD(
                 dwError = ERROR_NOT_ENOUGH_MEMORY;
                 goto done;
             }
-            pClientSid = pUser->User.Sid;
         }
     }
 
     dwSize = SECURITY_DESCRIPTOR_MIN_LENGTH + sizeof(ACL) +
              FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) + RtlLengthSid(pSystemSid);
-    if (pClientSid != NULL)
-        dwSize += FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) + RtlLengthSid(pClientSid);
+    if (pLogonSid != NULL)
+        dwSize += FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) + RtlLengthSid(pLogonSid);
+    if (pUser != NULL)
+        dwSize += FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) + RtlLengthSid(pUser->User.Sid);
     pSD = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, dwSize);
     if (pSD == NULL)
     {
@@ -194,8 +187,10 @@ ScmCreateControlPipeSD(
     if (!InitializeSecurityDescriptor(pSD, SECURITY_DESCRIPTOR_REVISION) ||
         !InitializeAcl(pDacl, dwSize - SECURITY_DESCRIPTOR_MIN_LENGTH, ACL_REVISION) ||
         !AddAccessAllowedAce(pDacl, ACL_REVISION, GENERIC_ALL, pSystemSid) ||
-        (pClientSid != NULL &&
-         !AddAccessAllowedAce(pDacl, ACL_REVISION, GENERIC_READ | GENERIC_WRITE, pClientSid)) ||
+        (pLogonSid != NULL &&
+         !AddAccessAllowedAce(pDacl, ACL_REVISION, GENERIC_READ | GENERIC_WRITE, pLogonSid)) ||
+        (pUser != NULL &&
+         !AddAccessAllowedAce(pDacl, ACL_REVISION, GENERIC_READ | GENERIC_WRITE, pUser->User.Sid)) ||
         !SetSecurityDescriptorDacl(pSD, TRUE, pDacl, FALSE) ||
         /* owner and group: the SYSTEM SID of the first entry, it lies in the block that is returned */
         !GetAce(pDacl, 0, (PVOID*)&pSystemAce) ||
@@ -214,8 +209,6 @@ done:
         HeapFree(GetProcessHeap(), 0, pSD);
     if (pUser != NULL)
         HeapFree(GetProcessHeap(), 0, pUser);
-    if (pGroups != NULL)
-        HeapFree(GetProcessHeap(), 0, pGroups);
     return dwError;
 }
 

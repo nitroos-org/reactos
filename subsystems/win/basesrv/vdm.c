@@ -68,6 +68,38 @@ NTSTATUS BaseSrvGetConsoleRecord(HANDLE ConsoleHandle, PVDM_CONSOLE_RECORD *Reco
     return CurrentRecord ? STATUS_SUCCESS : STATUS_NOT_FOUND;
 }
 
+BOOLEAN
+NTAPI
+BaseSrvIsDosBoxProcess(IN HANDLE ProcessId,
+                       IN HANDLE ConsoleHandle)
+{
+    PVDM_CONSOLE_RECORD ConsoleRecord;
+    PROCESS_BASIC_INFORMATION BasicInfo;
+    BOOLEAN Found = FALSE;
+    PLIST_ENTRY i;
+
+    RtlEnterCriticalSection(&DosCriticalSection);
+    for (i = VDMConsoleListHead.Flink; i != &VDMConsoleListHead && !Found; i = i->Flink)
+    {
+        /*
+         * The console of a record is not known until the DOS box asks for its first command, when it got a new
+         * one. Our handle keeps the process ID from being given to another process.
+         */
+        ConsoleRecord = CONTAINING_RECORD(i, VDM_CONSOLE_RECORD, Entry);
+        Found = (ConsoleRecord->ConsoleHandle == NULL || ConsoleRecord->ConsoleHandle == ConsoleHandle) &&
+                ConsoleRecord->ProcessHandle != NULL &&
+                NT_SUCCESS(NtQueryInformationProcess(ConsoleRecord->ProcessHandle,
+                                                     ProcessBasicInformation,
+                                                     &BasicInfo,
+                                                     sizeof(BasicInfo),
+                                                     NULL)) &&
+                (HANDLE)BasicInfo.UniqueProcessId == ProcessId;
+    }
+    RtlLeaveCriticalSection(&DosCriticalSection);
+
+    return Found;
+}
+
 VOID BaseSrvDestroyConsoleRecord(PVDM_CONSOLE_RECORD ConsoleRecord)
 {
     if (ConsoleRecord->CurrentDirs != NULL)
@@ -253,7 +285,13 @@ NTSTATUS BaseSrvCreatePairWaitHandles(PHANDLE ServerEvent, PHANDLE ClientEvent)
                                0,
                                DUPLICATE_SAME_ATTRIBUTES | DUPLICATE_SAME_ACCESS);
 
-    if (!NT_SUCCESS(Status)) NtClose(*ServerEvent);
+    if (!NT_SUCCESS(Status))
+    {
+        /* Don't leave a closed handle in the record of the caller */
+        NtClose(*ServerEvent);
+        *ServerEvent = NULL;
+    }
+
     return Status;
 }
 
@@ -627,6 +665,10 @@ CSR_API(BaseSrvCheckVDM)
                                      CheckVdmRequest->CurDirectoryLen,
                                      sizeof(*CheckVdmRequest->CurDirectory))
         || !CsrValidateMessageBuffer(ApiMessage,
+                                     (PVOID*)&CheckVdmRequest->Env,
+                                     CheckVdmRequest->EnvLen,
+                                     sizeof(*CheckVdmRequest->Env))
+        || !CsrValidateMessageBuffer(ApiMessage,
                                      (PVOID*)&CheckVdmRequest->Desktop,
                                      CheckVdmRequest->DesktopLen,
                                      sizeof(*CheckVdmRequest->Desktop))
@@ -637,7 +679,11 @@ CSR_API(BaseSrvCheckVDM)
         || !CsrValidateMessageBuffer(ApiMessage,
                                      (PVOID*)&CheckVdmRequest->Reserved,
                                      CheckVdmRequest->ReservedLen,
-                                     sizeof(*CheckVdmRequest->Reserved)))
+                                     sizeof(*CheckVdmRequest->Reserved))
+        || !CsrValidateMessageBuffer(ApiMessage,
+                                     (PVOID*)&CheckVdmRequest->StartupInfo,
+                                     1,
+                                     sizeof(STARTUPINFOA)))
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -682,29 +728,17 @@ CSR_API(BaseSrvCheckVDM)
             NewConsoleRecord = TRUE;
         }
 
-        if (!NewConsoleRecord)
+        /*
+         * Get the primary DOS record. A console record can have none: the record
+         * of a finished task is removed when its exit code is read.
+         */
+        if (!IsListEmpty(&ConsoleRecord->DosListHead))
         {
-            /* Get the primary DOS record */
-            DosRecord = (PVDM_DOS_RECORD)CONTAINING_RECORD(ConsoleRecord->DosListHead.Flink,
-                                                           VDM_DOS_RECORD, Entry);
-
-            if (DosRecord->State != VDM_READY) // == VDM_NOT_READY
-            {
-                /* Allocate a new DOS record */
-                DosRecord = (PVDM_DOS_RECORD)RtlAllocateHeap(BaseSrvHeap,
-                                                             HEAP_ZERO_MEMORY,
-                                                             sizeof(VDM_DOS_RECORD));
-                if (DosRecord == NULL)
-                {
-                    Status = STATUS_NO_MEMORY;
-                    goto Cleanup;
-                }
-
-                /* Remember that the DOS record was allocated here */
-                NewDosRecord = TRUE;
-            }
+            DosRecord = CONTAINING_RECORD(ConsoleRecord->DosListHead.Flink,
+                                          VDM_DOS_RECORD, Entry);
         }
-        else
+
+        if (DosRecord == NULL || DosRecord->State != VDM_READY)
         {
             /* Allocate a new DOS record */
             DosRecord = (PVDM_DOS_RECORD)RtlAllocateHeap(BaseSrvHeap,
@@ -732,12 +766,6 @@ CSR_API(BaseSrvCheckVDM)
             goto Cleanup;
         }
 
-        if (NewDosRecord)
-        {
-            /* Add the DOS record */
-            InsertHeadList(&ConsoleRecord->DosListHead, &DosRecord->Entry);
-        }
-
         if (!NewConsoleRecord)
         {
             Status = BaseSrvCreatePairWaitHandles(&DosRecord->ServerEvent, &DosRecord->ClientEvent);
@@ -745,6 +773,13 @@ CSR_API(BaseSrvCheckVDM)
 
             /* Return the client event handle */
             CheckVdmRequest->WaitObjectForParent = DosRecord->ClientEvent;
+        }
+
+        /* Nothing can fail from here on, so the records can go into their lists */
+        if (NewDosRecord)
+        {
+            /* Add the DOS record */
+            InsertHeadList(&ConsoleRecord->DosListHead, &DosRecord->Entry);
         }
 
         // FIXME: We may notify ONLY if ConsoleRecord->nReEntrancy is > 0
@@ -784,6 +819,7 @@ Cleanup:
             BaseSrvDestroyPairWaitHandles(DosRecord->ServerEvent,
                                           DosRecord->ClientEvent);
 
+            if (DosRecord->CommandInfo) BaseSrvFreeVDMInfo(DosRecord->CommandInfo);
             RtlFreeHeap(BaseSrvHeap, 0, DosRecord);
             DosRecord = NULL;
         }
@@ -836,6 +872,13 @@ CSR_API(BaseSrvUpdateVDMEntry)
         }
 
         if (!NT_SUCCESS(Status)) goto Cleanup;
+
+        /* The console record can be there without any DOS record */
+        if (IsListEmpty(&ConsoleRecord->DosListHead))
+        {
+            Status = STATUS_NOT_FOUND;
+            goto Cleanup;
+        }
 
         /* Get the primary DOS record */
         DosRecord = (PVDM_DOS_RECORD)CONTAINING_RECORD(ConsoleRecord->DosListHead.Flink,
@@ -1399,6 +1442,7 @@ CSR_API(BaseSrvGetVDMCurDirs)
     NTSTATUS Status;
     PBASE_GETSET_VDM_CURDIRS VDMCurrentDirsRequest = &((PBASE_API_MESSAGE)ApiMessage)->Data.VDMCurrentDirsRequest;
     PVDM_CONSOLE_RECORD ConsoleRecord;
+    ULONG BufferLength;
 
     /* Validate the output buffer */
     if (!CsrValidateMessageBuffer(ApiMessage,
@@ -1416,20 +1460,24 @@ CSR_API(BaseSrvGetVDMCurDirs)
     Status = BaseSrvGetConsoleRecord(VDMCurrentDirsRequest->ConsoleHandle, &ConsoleRecord);
     if (!NT_SUCCESS(Status)) goto Cleanup;
 
-    /* Return the actual size of the current directory information */
+    /* Return the actual size of the current directory information, also when it does not fit */
+    BufferLength = VDMCurrentDirsRequest->cchCurDirs;
     VDMCurrentDirsRequest->cchCurDirs = ConsoleRecord->CurDirsLength;
 
-    /* Check if the buffer is large enough */
-    if (VDMCurrentDirsRequest->cchCurDirs < ConsoleRecord->CurDirsLength)
+    /* Check if the buffer that was validated above is large enough */
+    if (BufferLength < ConsoleRecord->CurDirsLength)
     {
         Status = STATUS_BUFFER_TOO_SMALL;
         goto Cleanup;
     }
 
-    /* Copy the data */
-    RtlMoveMemory(VDMCurrentDirsRequest->lpszzCurDirs,
-                  ConsoleRecord->CurrentDirs,
-                  ConsoleRecord->CurDirsLength);
+    /* Copy the data. Without any there may be no buffer either */
+    if (ConsoleRecord->CurDirsLength != 0)
+    {
+        RtlMoveMemory(VDMCurrentDirsRequest->lpszzCurDirs,
+                      ConsoleRecord->CurrentDirs,
+                      ConsoleRecord->CurDirsLength);
+    }
 
 Cleanup:
     /* Leave the critical section */

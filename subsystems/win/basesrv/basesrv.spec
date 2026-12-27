@@ -1,4 +1,5 @@
 @ stdcall BaseSetProcessCreateNotify(ptr)
+@ stdcall BaseSrvIsDosBoxProcess(ptr ptr)
 @ stdcall BaseSrvNlsLogon(ptr)
 @ stdcall BaseSrvNlsUpdateRegistryCache(ptr ptr)
 @ stdcall ServerDllInitialization(ptr)

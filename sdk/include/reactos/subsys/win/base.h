@@ -23,6 +23,12 @@ VOID
 NTAPI
 BaseSetProcessCreateNotify(IN BASE_PROCESS_CREATE_NOTIFY_ROUTINE ProcessCreateNotifyProc);
 
+/* Whether the process is registered as the DOS box of this console */
+BOOLEAN
+NTAPI
+BaseSrvIsDosBoxProcess(IN HANDLE ProcessId,
+                       IN HANDLE ConsoleHandle);
+
 #define NLS_SIZEOF_ACE_AND_SIDS(n) \
     (FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) + \
      FIELD_OFFSET(SID, SubAuthority) + (n)*RTL_FIELD_SIZE(SID, SubAuthority))

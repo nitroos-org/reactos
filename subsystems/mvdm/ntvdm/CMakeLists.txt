@@ -53,6 +53,7 @@ list(APPEND SOURCE
     dos/dem.c
     dos/mouse32.c
     ${CMAKE_CURRENT_BINARY_DIR}/command_com.c
+    console/vdmcalls.c
     clock.c
     emulator.c
     int32.c

@@ -874,11 +874,49 @@ ScmQueryTokenAlloc(
 }
 
 /*
+ * The logon SID of a token: the one of its logon group (*pbInGroups TRUE). A token without such a group (the SYSTEM
+ * token of the SCM) has the SID of its logon session, S-1-5-5-<high>-<low>, which is not one of its groups.
+ */
+DWORD
+ScmGetTokenLogonSid(
+    _In_ HANDLE hToken,
+    _Out_writes_bytes_(SECURITY_MAX_SID_SIZE) PSID pLogonSid,
+    _Out_ PBOOL pbInGroups)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    PTOKEN_GROUPS pGroups;
+    TOKEN_STATISTICS Statistics;
+    DWORD dwSize, i;
+
+    *pbInGroups = FALSE;
+
+    pGroups = ScmQueryTokenAlloc(hToken, TokenGroups);
+    if (pGroups == NULL)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    for (i = 0; i < pGroups->GroupCount && !*pbInGroups; i++)
+    {
+        if ((pGroups->Groups[i].Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID)
+            *pbInGroups = CopySid(SECURITY_MAX_SID_SIZE, pLogonSid, pGroups->Groups[i].Sid);
+    }
+    HeapFree(GetProcessHeap(), 0, pGroups);
+    if (*pbInGroups)
+        return ERROR_SUCCESS;
+
+    if (!GetTokenInformation(hToken, TokenStatistics, &Statistics, sizeof(Statistics), &dwSize))
+        return GetLastError();
+
+    RtlInitializeSid(pLogonSid, &NtAuthority, SECURITY_LOGON_IDS_RID_COUNT);
+    *RtlSubAuthoritySid(pLogonSid, 0) = SECURITY_LOGON_IDS_RID;
+    *RtlSubAuthoritySid(pLogonSid, 1) = Statistics.AuthenticationId.HighPart;
+    *RtlSubAuthoritySid(pLogonSid, 2) = Statistics.AuthenticationId.LowPart;
+    return ERROR_SUCCESS;
+}
+
+/*
  * The write restricted token of a service with ServiceSidType RESTRICTED. Measured on Windows Server 2022
  * (LocalService, NetworkService and LocalSystem own-process services): IsTokenRestricted = 1 and the restricting
  * SIDs, in this order, the service SID, Everyone, the logon session SID and WRITE RESTRICTED, all with the
- * attributes 0x7. The logon session SID is the one of the token's logon group; a token without such a group
- * (the SYSTEM token of the SCM) uses the SID of its logon session, S-1-5-5-<high>-<low>.
+ * attributes 0x7. The logon session SID is that of ScmGetTokenLogonSid.
  */
 static
 DWORD
@@ -887,18 +925,16 @@ ScmMakeRestrictedToken(
     _In_ PSCM_TOKEN_CONFIG pConfig,
     _Out_ PHANDLE phRestrictedToken)
 {
-    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
     SID_IDENTIFIER_AUTHORITY WorldAuthority = {SECURITY_WORLD_SID_AUTHORITY};
     ULONG WorldSidBuffer[SECURITY_MAX_SID_SIZE / sizeof(ULONG)];
     ULONG LogonSidBuffer[SECURITY_MAX_SID_SIZE / sizeof(ULONG)];
     ULONG WriteRestrictedSidBuffer[SECURITY_MAX_SID_SIZE / sizeof(ULONG)];
-    PSID pWorldSid = (PSID)WorldSidBuffer, pLogonSid = NULL, pWriteRestrictedSid = (PSID)WriteRestrictedSidBuffer;
+    PSID pWorldSid = (PSID)WorldSidBuffer, pLogonSid = (PSID)LogonSidBuffer, pWriteRestrictedSid = (PSID)WriteRestrictedSidBuffer;
     PSID_AND_ATTRIBUTES Restricting;
     PSID *ppSids;
     ULONG cSids;
-    PTOKEN_GROUPS pGroups;
-    TOKEN_STATISTICS Statistics;
-    DWORD dwSize, dwError = ERROR_SUCCESS, i;
+    DWORD dwError, i;
+    BOOL bInGroups;
 
     *phRestrictedToken = NULL;
     ppSids = ScmTokenConfigSids(pConfig, &cSids);
@@ -907,41 +943,15 @@ ScmMakeRestrictedToken(
     *RtlSubAuthoritySid(pWorldSid, 0) = SECURITY_WORLD_RID;
     ScmInitWriteRestrictedSid(pWriteRestrictedSid);
 
-    pGroups = ScmQueryTokenAlloc(hToken, TokenGroups);
-    if (pGroups == NULL)
-        return ERROR_NOT_ENOUGH_MEMORY;
-    for (i = 0; i < pGroups->GroupCount; i++)
-    {
-        if ((pGroups->Groups[i].Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID)
-        {
-            pLogonSid = pGroups->Groups[i].Sid;
-            break;
-        }
-    }
-
-    if (pLogonSid == NULL)
-    {
-        if (!GetTokenInformation(hToken, TokenStatistics, &Statistics, sizeof(Statistics), &dwSize))
-        {
-            dwError = GetLastError();
-            goto done;
-        }
-
-        pLogonSid = (PSID)LogonSidBuffer;
-        RtlInitializeSid(pLogonSid, &NtAuthority, 3);
-        *RtlSubAuthoritySid(pLogonSid, 0) = SECURITY_LOGON_IDS_RID;
-        *RtlSubAuthoritySid(pLogonSid, 1) = Statistics.AuthenticationId.HighPart;
-        *RtlSubAuthoritySid(pLogonSid, 2) = Statistics.AuthenticationId.LowPart;
-    }
+    dwError = ScmGetTokenLogonSid(hToken, pLogonSid, &bInGroups);
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
 
     /* The kernel gives the restricting SIDs their attributes (0x7); it refuses a list that has some. Shared
      * process (measured, RESTRICTED / RESTRICTED): the SIDs of all its services come first, then these three */
     Restricting = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (cSids + 3) * sizeof(*Restricting));
     if (Restricting == NULL)
-    {
-        dwError = ERROR_NOT_ENOUGH_MEMORY;
-        goto done;
-    }
+        return ERROR_NOT_ENOUGH_MEMORY;
     for (i = 0; i < cSids; i++)
         Restricting[i].Sid = ppSids[i];
     Restricting[cSids].Sid = pWorldSid;
@@ -954,9 +964,6 @@ ScmMakeRestrictedToken(
         *phRestrictedToken = NULL;
     }
     HeapFree(GetProcessHeap(), 0, Restricting);
-
-done:
-    HeapFree(GetProcessHeap(), 0, pGroups);
     return dwError;
 }
 

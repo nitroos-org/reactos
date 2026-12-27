@@ -110,6 +110,8 @@ typedef enum _CONSRV_API_NUMBER
     ConsolepGetScrollback,                  // NitroOS: rows scrolled off the top of a pseudoconsole buffer
     ConsolepGetExtColors,                   // NitroOS: 256-color / 24-bit color of the cells of a pseudoconsole buffer
     ConsolepCancelIo,                       // NitroOS: end the reads another thread has pending on an input handle (CancelIoEx)
+    ConsolepVdmMenuControl,                 // NitroOS: the menu of the console window, for the DOS box
+    ConsolepVdmSetPalette,                  // NitroOS: the palette of a screen buffer, for the DOS box
     // ConsolepSetCurrentFont,                 // Added in Vista+
     // ConsolepSetScreenBufferInfo,            // Added in Vista+
     // ConsolepClientConnect,                  // Added in Win7

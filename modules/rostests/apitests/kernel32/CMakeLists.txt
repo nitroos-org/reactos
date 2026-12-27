@@ -157,6 +157,7 @@ list(APPEND SOURCE
     CallbackContextRead.c
     AppDirNtName.c
     DosNtNamePrefix.c
+    DosProgramStart.c
     GetAppContainerNamedObjectPath.c
     CreateAppContainerToken.c
     AppContainerNamedObjects.c
