@@ -732,8 +732,12 @@ LRESULT co_UserFreeWindow(PWND Window,
       return 0;
    }
    Window->state2 |= WNDS2_INDESTROY;
-   Window->style &= ~WS_VISIBLE;
-   Window->head.pti->cVisWindows--;
+   /* The thread counts its visible windows: a hidden one was not counted */
+   if (Window->style & WS_VISIBLE)
+   {
+      Window->style &= ~WS_VISIBLE;
+      Window->head.pti->cVisWindows--;
+   }
 
    /* remove the window already at this point from the thread window list so we
       don't get into trouble when destroying the thread windows while we're still
@@ -4948,6 +4952,7 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
    PWINSTATION_OBJECT WindowStation;
    LONG_PTR OldValue;
    STYLESTRUCT Style;
+   DWORD CurStyle;
 
    ASSERT_REFS_CO(Window);
 
@@ -5069,20 +5074,23 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
                 if (IntStyleChangeWindowGone(Window))
                    return 0;
             }
+            /* WM_STYLECHANGING may have changed the window and the new style: the checks below use the style the
+               window has now and the new style as the message left it */
+            CurStyle = Window->style;
 
             /* WS_CLIPSIBLINGS can't be reset on top-level windows */
             if (UserIsDesktopWindow(Window->spwndParent)) Style.styleNew |= WS_CLIPSIBLINGS;
             /* WS_MINIMIZE can't be reset */
-            if (OldValue & WS_MINIMIZE) Style.styleNew |= WS_MINIMIZE;
+            if (CurStyle & WS_MINIMIZE) Style.styleNew |= WS_MINIMIZE;
             /* Fixes wine FIXME: changing WS_DLGFRAME | WS_THICKFRAME is supposed to change WS_EX_WINDOWEDGE too */
             if (IntCheckFrameEdge(NewValue, Window->ExStyle))
                Window->ExStyle |= WS_EX_WINDOWEDGE;
             else
                Window->ExStyle &= ~WS_EX_WINDOWEDGE;
 
-            if ((OldValue & (WS_CHILD | WS_POPUP)) == WS_CHILD)
+            if ((CurStyle & (WS_CHILD | WS_POPUP)) == WS_CHILD)
             {
-               if ((NewValue & (WS_CHILD | WS_POPUP)) != WS_CHILD)
+               if ((Style.styleNew & (WS_CHILD | WS_POPUP)) != WS_CHILD)
                {
                   //// From child to non-child it should be null already.
                   ERR("IDMenu going null! %d\n",Window->IDMenu);
@@ -5091,7 +5099,7 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
             }
             else
             {
-               if ((NewValue & (WS_CHILD | WS_POPUP)) == WS_CHILD)
+               if ((Style.styleNew & (WS_CHILD | WS_POPUP)) == WS_CHILD)
                {
                   /* IDMenu is 0 for a window without a menu: the lookup would set ERROR_INVALID_MENU_HANDLE
                      and SetWindowLong(GWL_STYLE, WS_CHILD..) must not change the last error */
@@ -5108,16 +5116,18 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
                }
             }
 
-            if ((Style.styleOld ^ Style.styleNew) & WS_VISIBLE)
+            /* The visible-window count and the DC regions follow CurStyle too (nothing above
+               calls back); WM_STYLECHANGED keeps the style read before WM_STYLECHANGING */
+            if ((CurStyle ^ Style.styleNew) & WS_VISIBLE)
             {
-               if (Style.styleOld & WS_VISIBLE) Window->head.pti->cVisWindows--;
+               if (CurStyle & WS_VISIBLE) Window->head.pti->cVisWindows--;
                if (Style.styleNew & WS_VISIBLE) Window->head.pti->cVisWindows++;
                /* Shown or hidden through its style: a parent-clip DC keeps the parent's region */
                Window->state2 &= ~WNDS2_HIDDENBYSWP;
             }
             Window->style = (DWORD)Style.styleNew;
             /* The visible regions of the DCs follow the style the window has now */
-            if ((Style.styleOld ^ Style.styleNew) & WS_VISIBLE)
+            if ((CurStyle ^ Style.styleNew) & WS_VISIBLE)
                DceResetActiveDCEs( Window );
 
             if (!bAlter)

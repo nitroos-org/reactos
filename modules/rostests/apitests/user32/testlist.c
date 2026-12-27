@@ -328,6 +328,7 @@ extern void func_SetWindowPosOtherThread(void);
 extern void func_SetWindowPosOwned(void);
 extern void func_SetWindowPosThreadEnd(void);
 extern void func_SetWindowPosDestroyed(void);
+extern void func_SetWindowLongNested(void);
 extern void func_BlindDcIsolation(void);
 extern void func_DesktopSwitchStalePicture(void);
 extern void func_ScreenDesktopReads(void);
@@ -340,6 +341,7 @@ extern void func_ShellHookFlood(void);
 extern void func_ShowWindow(void);
 extern void func_SizeNoMaxTrack(void);
 extern void func_ShowWindowFrame(void);
+extern void func_StyleChangingState(void);
 extern void func_SwitchDesktop(void);
 extern void func_SuspendResumeNotification(void);
 extern void func_SwitchToThisWindow(void);
@@ -730,6 +732,7 @@ const struct test winetest_testlist[] =
     { "SetWindowPosOwned", func_SetWindowPosOwned },
     { "SetWindowPosThreadEnd", func_SetWindowPosThreadEnd },
     { "SetWindowPosDestroyed", func_SetWindowPosDestroyed },
+    { "SetWindowLongNested", func_SetWindowLongNested },
     { "BlindDcIsolation", func_BlindDcIsolation },
     { "DesktopSwitchStalePicture", func_DesktopSwitchStalePicture },
     { "ScreenDesktopReads", func_ScreenDesktopReads },
@@ -742,6 +745,7 @@ const struct test winetest_testlist[] =
     { "ShowWindow", func_ShowWindow },
     { "SizeNoMaxTrack", func_SizeNoMaxTrack },
     { "ShowWindowFrame", func_ShowWindowFrame },
+    { "StyleChangingState", func_StyleChangingState },
     { "SwitchDesktop", func_SwitchDesktop },
     { "SuspendResumeNotification", func_SuspendResumeNotification },
     { "SwitchToThisWindow", func_SwitchToThisWindow },
