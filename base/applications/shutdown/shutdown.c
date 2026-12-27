@@ -351,13 +351,16 @@ int wmain(int argc, WCHAR *argv[])
              * If there is an error, give the proper output depending
              * on whether the user wanted to shutdown or restart.
              */
+            error = GetLastError();
             if (opts.restart)
                 ConResPuts(StdErr, IDS_ERROR_RESTART);
             else
                 ConResPuts(StdErr, IDS_ERROR_SHUTDOWN);
 
-            DisplayError(GetLastError());
-            return EXIT_FAILURE;
+            DisplayError(error);
+
+            /* The exit code tells that there is a shutdown already, which "shutdown /a" can abort */
+            return (error == ERROR_SHUTDOWN_IS_SCHEDULED) ? (int)error : EXIT_FAILURE;
         }
         else
         {
