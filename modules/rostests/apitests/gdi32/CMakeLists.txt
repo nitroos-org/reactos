@@ -190,7 +190,8 @@ list(APPEND SOURCE
     WidePen.c
     WidePenBrush.c
     WidePenShapes.c
-    WindowMemoryDC.c)
+    WindowMemoryDC.c
+    WmfDrawRecords.c)
 
 list(APPEND PCH_SKIP_SOURCE
     testlist.c)

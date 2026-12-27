@@ -79,13 +79,14 @@ typedef struct
 /******************************************************************
  *         MF_AddHandle
  *
- *    Add a handle to an external handle table and return the index
+ *    Add a handle to an external handle table and return the index.
+ *    An object that has no place in the table is deleted.
  */
 static int MF_AddHandle(HANDLETABLE *ht, UINT htlen, HGDIOBJ hobj)
 {
-    int i;
+    UINT i;
 
-    for (i = 0; i < htlen; i++)
+    for (i = 0; ht && i < htlen; i++)
     {
 	if (*(ht->objectHandle + i) == 0)
 	{
@@ -93,6 +94,7 @@ static int MF_AddHandle(HANDLETABLE *ht, UINT htlen, HGDIOBJ hobj)
 	    return i;
 	}
     }
+    DeleteObject( hobj );
     return -1;
 }
 
@@ -117,8 +119,12 @@ HMETAFILE MF_Create_HMETAFILE(METAHEADER *mh)
  */
 static POINT *convert_points( UINT count, const POINTS *pts )
 {
+    const ULONGLONG size = (ULONGLONG)count * sizeof(POINT);
+    POINT *ret;
     UINT i;
-    POINT *ret = HeapAlloc( GetProcessHeap(), 0, count * sizeof(*ret) );
+
+    if (size != (SIZE_T)size) return NULL;
+    ret = HeapAlloc( GetProcessHeap(), 0, (SIZE_T)size );
     if (ret)
     {
         for (i = 0; i < count; i++)
@@ -151,7 +157,7 @@ BOOL WINAPI DeleteMetaFile( HMETAFILE hmf )
  */
 static METAHEADER *MF_ReadMetaFile(HANDLE hfile)
 {
-    METAHEADER *mh;
+    METAHEADER *mh, *new_mh;
     DWORD BytesRead, size;
 
     size = sizeof(METAHEADER);
@@ -163,14 +169,21 @@ static METAHEADER *MF_ReadMetaFile(HANDLE hfile)
 	return NULL;
     }
     if (mh->mtType != METAFILE_MEMORY || mh->mtVersion != MFVERSION ||
-        mh->mtHeaderSize != size / 2)
+        mh->mtHeaderSize != size / 2 ||
+        /* mtSize counts words, the header is a part of them */
+        mh->mtSize < size / 2 || mh->mtSize > MAXDWORD / 2)
     {
         HeapFree( GetProcessHeap(), 0, mh );
         return NULL;
     }
     size = mh->mtSize * 2;
-    mh = HeapReAlloc( GetProcessHeap(), 0, mh, size );
-    if(!mh) return NULL;
+    new_mh = HeapReAlloc( GetProcessHeap(), 0, mh, size );
+    if(!new_mh)
+    {
+        HeapFree( GetProcessHeap(), 0, mh );
+        return NULL;
+    }
+    mh = new_mh;
     size -= sizeof(METAHEADER);
     if(ReadFile( hfile, (char *)mh + sizeof(METAHEADER), size, &BytesRead,
 		 NULL) == 0 ||
@@ -486,6 +499,11 @@ BOOL WINAPI EnumMetaFile(HDC hdc, HMETAFILE hmf, MFENUMPROC lpEnumFunc, LPARAM l
 
     ht = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY,
 			    sizeof(HANDLETABLE) * mh->mtNoObjects);
+    if (!ht)
+    {
+        HeapFree( GetProcessHeap(), 0, mh );
+        return FALSE;
+    }
 
     /* loop through metafile records */
     offset = mh->mtHeaderSize * 2;
@@ -554,6 +572,11 @@ static BOOL MF_dib_in_record( const METARECORD *mr, const void *info, WORD color
         return FALSE;
     cbInfo = (ULONGLONG)(unsigned int)bitmap_info_size( info, coloruse );
     if (offInfo + cbInfo > cbRecord) return FALSE;
+    /* More than 8 bits: win32k takes all the colors that are counted, up to this size */
+    if (bih->biSize != sizeof(BITMAPCOREHEADER) && bih->biBitCount > 8 && bih->biClrUsed > 256 &&
+        offInfo + min((ULONGLONG)bih->biSize + (ULONGLONG)bih->biClrUsed * sizeof(RGBQUAD),
+                      sizeof(BITMAPV5HEADER) + 256 * sizeof(RGBQUAD)) > cbRecord)
+        return FALSE;
     /* A metafile DC that records the played record (SetWinMetaFileBits, playing into another
        metafile) copies biSizeImage bytes of bits: when the header gives that size, it must be
        inside the record too */
@@ -563,15 +586,20 @@ static BOOL MF_dib_in_record( const METARECORD *mr, const void *info, WORD color
 }
 
 /* MF_dib_in_record, and the image the header describes follows its colour table inside the record
-   (CreateDIBPatternBrushPt takes no size and reads that much) */
-static BOOL MF_dib_bits_in_record( const METARECORD *mr, const void *info, WORD coloruse )
+   (the functions that take a DIB get no size and read that much). A record that has only some lines
+   of the image has at most max_lines */
+static BOOL MF_dib_bits_in_record( const METARECORD *mr, const void *info, WORD coloruse, DWORD max_lines )
 {
     const BITMAPINFOHEADER *bih = info;
-    ULONGLONG cbRecord = (ULONGLONG)mr->rdSize * 2, cbImage;
+    ULONGLONG cbRecord = (ULONGLONG)mr->rdSize * 2, cbLine;
     ULONGLONG offBits;
     ULONGLONG width, height, bpp, planes;
 
-    if (!MF_dib_in_record( mr, info, coloruse )) return FALSE;
+    if (!MF_dib_in_record( mr, info, coloruse ))
+    {
+        ERR("Record %04x of %u words does not hold its DIB\n", mr->rdFunction, mr->rdSize);
+        return FALSE;
+    }
     offBits = ((const BYTE *)info - (const BYTE *)mr) + (ULONGLONG)(unsigned int)bitmap_info_size( info, coloruse );
 
     if (bih->biSize == sizeof(BITMAPCOREHEADER))
@@ -588,8 +616,148 @@ static BOOL MF_dib_bits_in_record( const METARECORD *mr, const void *info, WORD 
         height = bih->biHeight < 0 ? -(LONGLONG)bih->biHeight : bih->biHeight;
         bpp = bih->biBitCount; planes = bih->biPlanes;
     }
-    cbImage = (((width * planes * bpp + 31) & ~31ULL) >> 3) * height;
-    return cbImage <= cbRecord && offBits + cbImage <= cbRecord;
+    if (height > max_lines) height = max_lines;
+    /* 0 planes are played as one */
+    if (!planes) planes = 1;
+    cbLine = ((width * planes * bpp + 31) & ~31ULL) >> 3;
+    if (!height || cbLine <= (cbRecord - offBits) / height) return TRUE;
+    ERR("Record %04x of %u words does not hold its image\n", mr->rdFunction, mr->rdSize);
+    return FALSE;
+}
+
+/******************************************************************
+ *         MF_array_fits
+ *
+ * Returns whether count entries of size words lie inside the record, the first at rdParm[first].
+ */
+static BOOL MF_array_fits( const METARECORD *mr, UINT first, UINT count, UINT size )
+{
+    if (3 + first + (ULONGLONG)count * size <= mr->rdSize) return TRUE;
+    ERR("Record %04x of %u words does not hold %u entries\n", mr->rdFunction, mr->rdSize, count);
+    return FALSE;
+}
+
+/******************************************************************
+ *         MF_create_bitmap
+ *
+ * Returns the bitmap whose bits lie at rdParm[first], in lines of whole words.
+ * Returns NULL if they are not inside the record.
+ */
+static HBITMAP MF_create_bitmap( const METARECORD *mr, UINT first, INT width, INT height, UINT planes, UINT bpp )
+{
+    /* Other depths get more bits for each pixel, up to 32 */
+    ULONGLONG bits = (ULONGLONG)planes * bpp;
+    ULONGLONG words;
+
+    if (width < 0 || height < 0 || bits > 32) return NULL;
+    if (bits > 24) bits = 32;
+    else if (bits > 16) bits = 24;
+    else if (bits > 8) bits = 16;
+    else if (bits > 4) bits = 8;
+    else bits = bits > 1 ? 4 : 1;
+    words = (width * bits + 15) / 16;
+    if (words > MAXDWORD || !MF_array_fits( mr, first, height, (UINT)words )) return NULL;
+    return CreateBitmap( width, height, planes, bpp, mr->rdParm + first );
+}
+
+/******************************************************************
+ *         MF_object_slot
+ *
+ * Returns the place of an object in the handle table, NULL if the table has no such place.
+ */
+static HGDIOBJ *MF_object_slot( const METARECORD *mr, HANDLETABLE *ht, UINT handles, WORD index )
+{
+    if (ht && index < handles) return &ht->objectHandle[index];
+    ERR("Record %04x names object %u of %u\n", mr->rdFunction, index, handles);
+    return NULL;
+}
+
+/******************************************************************
+ *         MF_fixed_parms
+ *
+ * Returns how many words of rdParm a record needs at least, so that the player can look at its fields.
+ */
+static UINT MF_fixed_parms( WORD function )
+{
+    switch (function)
+    {
+    case META_DELETEOBJECT:
+    case META_SETBKMODE:
+    case META_SETMAPMODE:
+    case META_SETROP2:
+    case META_SETRELABS:
+    case META_SETPOLYFILLMODE:
+    case META_SETSTRETCHBLTMODE:
+    case META_SETTEXTALIGN:
+    case META_SETTEXTCHAREXTRA:
+    case META_RESTOREDC:
+    case META_SELECTOBJECT:
+    case META_SELECTPALETTE:
+    case META_INVERTREGION:
+    case META_PAINTREGION:
+    case META_SELECTCLIPREGION:
+    case META_TEXTOUT:
+    case META_POLYGON:
+    case META_POLYLINE:
+    case META_POLYPOLYGON:
+    case META_ESCAPE:
+        return 1;
+    case META_SETBKCOLOR:
+    case META_SETTEXTCOLOR:
+    case META_SETMAPPERFLAGS:
+    case META_SETWINDOWORG:
+    case META_SETWINDOWEXT:
+    case META_SETVIEWPORTORG:
+    case META_SETVIEWPORTEXT:
+    case META_OFFSETWINDOWORG:
+    case META_OFFSETVIEWPORTORG:
+    case META_LINETO:
+    case META_MOVETO:
+    case META_OFFSETCLIPRGN:
+    case META_SETTEXTJUSTIFICATION:
+    case META_FILLREGION:
+    case META_CREATEPALETTE:
+    case META_CREATEPATTERNBRUSH:
+    case META_DIBCREATEPATTERNBRUSH:
+        return 2;
+    case META_SCALEWINDOWEXT:
+    case META_SCALEVIEWPORTEXT:
+    case META_EXCLUDECLIPRECT:
+    case META_INTERSECTCLIPRECT:
+    case META_ELLIPSE:
+    case META_FLOODFILL:
+    case META_RECTANGLE:
+    case META_SETPIXEL:
+    case META_FRAMEREGION:
+    case META_CREATEBRUSHINDIRECT:
+    case META_EXTTEXTOUT:
+        return 4;
+    case META_EXTFLOODFILL:
+    case META_CREATEPENINDIRECT:
+        return 5;
+    case META_ROUNDRECT:
+    case META_PATBLT:
+        return 6;
+    case META_ARC:
+    case META_PIE:
+    case META_CHORD:
+        return 8;
+    case META_DIBBITBLT:
+    case META_SETDIBTODEV:
+    case META_CREATEFONTINDIRECT:
+        return 9;
+    case META_DIBSTRETCHBLT:
+        return 10;
+    case META_STRETCHDIB:
+    case META_CREATEREGION:
+        return 11;
+    case META_BITBLT:
+        return 12;
+    case META_STRETCHBLT:
+        return 15;
+    default:
+        return 0;
+    }
 }
 
 /******************************************************************
@@ -611,8 +779,13 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
     short s1;
     POINT *pt;
     BITMAPINFOHEADER *infohdr;
+    HGDIOBJ *slot, *slot2;
+    HBITMAP hbitmap;
 
     TRACE("(%p %p %p %u) function %04x\n", hdc, ht, mr, handles, mr->rdFunction);
+
+    /* A record that does not hold what it counts is skipped */
+    if (!MF_array_fits( mr, 0, MF_fixed_parms( mr->rdFunction ), 1 )) return TRUE;
 
     switch (mr->rdFunction)
     {
@@ -620,8 +793,9 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
         break;
 
     case META_DELETEOBJECT:
-        DeleteObject(*(ht->objectHandle + mr->rdParm[0]));
-        *(ht->objectHandle + mr->rdParm[0]) = 0;
+        if (!(slot = MF_object_slot( mr, ht, handles, mr->rdParm[0] ))) break;
+        DeleteObject(*slot);
+        *slot = 0;
         break;
 
     case META_SETBKCOLOR:
@@ -764,12 +938,15 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
 
     case META_TEXTOUT:
         s1 = mr->rdParm[0];
+        /* the place follows the characters */
+        if (s1 < 0 || !MF_array_fits( mr, 3, (s1 + 1) >> 1, 1 )) break;
         TextOutA(hdc, (SHORT)mr->rdParm[((s1 + 1) >> 1) + 2],
                  (SHORT)mr->rdParm[((s1 + 1) >> 1) + 1],
                  (char *)(mr->rdParm + 1), s1);
         break;
 
     case META_POLYGON:
+        if (!MF_array_fits( mr, 1, mr->rdParm[0], 2 )) break;
         if ((pt = convert_points( mr->rdParm[0], (POINTS *)(mr->rdParm + 1))))
         {
             Polygon(hdc, pt, mr->rdParm[0]);
@@ -782,7 +959,9 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
             UINT i, total;
             SHORT *counts = (SHORT *)(mr->rdParm + 1);
 
-            for (i = total = 0; i < mr->rdParm[0]; i++) total += counts[i];
+            if (!MF_array_fits( mr, 1, mr->rdParm[0], 1 )) break;
+            for (i = total = 0; i < mr->rdParm[0] && counts[i] >= 0; i++) total += counts[i];
+            if (i < mr->rdParm[0] || !MF_array_fits( mr, 1 + mr->rdParm[0], total, 2 )) break;
             pt = convert_points( total, (POINTS *)(counts + mr->rdParm[0]) );
             if (pt)
             {
@@ -799,6 +978,7 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
         break;
 
     case META_POLYLINE:
+        if (!MF_array_fits( mr, 1, mr->rdParm[0], 2 )) break;
         if ((pt = convert_points( mr->rdParm[0], (POINTS *)(mr->rdParm + 1))))
         {
             Polyline( hdc, pt, mr->rdParm[0] );
@@ -811,7 +991,7 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
         break;
 
     case META_SELECTOBJECT:
-        SelectObject(hdc, *(ht->objectHandle + mr->rdParm[0]));
+        if ((slot = MF_object_slot( mr, ht, handles, mr->rdParm[0] ))) SelectObject(hdc, *slot);
         break;
 
     case META_CHORD:
@@ -826,17 +1006,17 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
         {
         case BS_PATTERN:
             infohdr = (BITMAPINFOHEADER *)(mr->rdParm + 2);
-            MF_AddHandle(ht, handles,
-                         CreatePatternBrush(CreateBitmap(infohdr->biWidth,
-                                      infohdr->biHeight,
-                                      infohdr->biPlanes,
-                                      infohdr->biBitCount,
-                                      mr->rdParm +
-                                      (sizeof(BITMAPINFOHEADER) / 2) + 4)));
+            if (!MF_array_fits( mr, 2, sizeof(*infohdr) / 2, 1 )) break;
+            hbitmap = MF_create_bitmap( mr, sizeof(*infohdr) / 2 + 4, infohdr->biWidth, infohdr->biHeight,
+                                        infohdr->biPlanes, infohdr->biBitCount );
+            if (!hbitmap) break;
+            MF_AddHandle(ht, handles, CreatePatternBrush( hbitmap ));
+            DeleteObject( hbitmap );
             break;
 
         case BS_DIBPATTERN:
             infohdr = (BITMAPINFOHEADER *)(mr->rdParm + 2);
+            if (!MF_dib_bits_in_record( mr, infohdr, mr->rdParm[1], MAXDWORD )) break;
             MF_AddHandle(ht, handles, CreateDIBPatternBrushPt( infohdr, mr->rdParm[1] ));
             break;
 
@@ -874,7 +1054,9 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
             font.lfClipPrecision  = HIBYTE(mr->rdParm[7]);
             font.lfQuality        = LOBYTE(mr->rdParm[8]);
             font.lfPitchAndFamily = HIBYTE(mr->rdParm[8]);
-            memcpy( font.lfFaceName, mr->rdParm + 9, LF_FACESIZE );
+            /* the record can end behind the name */
+            memset( font.lfFaceName, 0, LF_FACESIZE );
+            memcpy( font.lfFaceName, mr->rdParm + 9, min( (ULONGLONG)(mr->rdSize - 12) * 2, LF_FACESIZE ) );
             MF_AddHandle(ht, handles, CreateFontIndirectA( &font ));
         }
         break;
@@ -885,11 +1067,18 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
             brush.lbStyle = mr->rdParm[0];
             brush.lbColor = MAKELONG( mr->rdParm[1], mr->rdParm[2] );
             brush.lbHatch = mr->rdParm[3];
+            /* for the other styles lbHatch is a handle or a pointer, which a file cannot have */
+            if (brush.lbStyle != BS_SOLID && brush.lbStyle != BS_NULL && brush.lbStyle != BS_HATCHED)
+            {
+                ERR("META_CREATEBRUSHINDIRECT: style %u\n", brush.lbStyle);
+                break;
+            }
             MF_AddHandle(ht, handles, CreateBrushIndirect( &brush ));
         }
         break;
 
     case META_CREATEPALETTE:
+        if (!MF_array_fits( mr, 2, mr->rdParm[1], sizeof(PALETTEENTRY) / 2 )) break;
         MF_AddHandle(ht, handles, CreatePalette((LPLOGPALETTE)mr->rdParm));
         break;
 
@@ -898,7 +1087,8 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
         break;
 
     case META_SELECTPALETTE:
-        GDISelectPalette(hdc, *(ht->objectHandle + mr->rdParm[1]), mr->rdParm[0]);
+        /* the record has one word, the object */
+        if ((slot = MF_object_slot( mr, ht, handles, mr->rdParm[0] ))) GDISelectPalette(hdc, *slot, FALSE);
         break;
 
     case META_SETMAPPERFLAGS:
@@ -919,7 +1109,15 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
              FIXME("Filtering Escape(SETABORTPROC), possible virus?\n");
              return FALSE;
         }
-        Escape(hdc, mr->rdParm[0], mr->rdParm[1], (LPCSTR)&mr->rdParm[2], NULL);
+        if (mr->rdSize < 5 || !MF_array_fits( mr, 2, (mr->rdParm[1] + 1) / 2, 1 )) break;
+        {
+            /* some escapes take a string or a byte, whatever the size says: give them a zero at the end */
+            char *data = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, mr->rdParm[1] + sizeof(DWORD) );
+            if (!data) break;
+            memcpy( data, &mr->rdParm[2], mr->rdParm[1] );
+            Escape(hdc, mr->rdParm[0], mr->rdParm[1], data, NULL);
+            HeapFree( GetProcessHeap(), 0, data );
+        }
         break;
 
     case META_EXTTEXTOUT:
@@ -930,7 +1128,7 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
       {
         LPBITMAPINFO info = (LPBITMAPINFO) &(mr->rdParm[11]);
         LPSTR bits;
-        if (!MF_dib_in_record( mr, info, mr->rdParm[2] )) break;
+        if (!MF_dib_bits_in_record( mr, info, mr->rdParm[2], MAXDWORD )) break;
         bits = (LPSTR)info + bitmap_info_size( info, mr->rdParm[2] );
         StretchDIBits( hdc, (SHORT)mr->rdParm[10], (SHORT)mr->rdParm[9], (SHORT)mr->rdParm[8],
                        (SHORT)mr->rdParm[7], (SHORT)mr->rdParm[6], (SHORT)mr->rdParm[5],
@@ -943,7 +1141,7 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
       {
         LPBITMAPINFO info = (LPBITMAPINFO) &(mr->rdParm[10]);
         LPSTR bits;
-        if (!MF_dib_in_record( mr, info, DIB_RGB_COLORS )) break;
+        if (!MF_dib_bits_in_record( mr, info, DIB_RGB_COLORS, MAXDWORD )) break;
         bits = (LPSTR)info + bitmap_info_size( info, DIB_RGB_COLORS );
         StretchDIBits( hdc, (SHORT)mr->rdParm[9], (SHORT)mr->rdParm[8], (SHORT)mr->rdParm[7],
                        (SHORT)mr->rdParm[6], (SHORT)mr->rdParm[5], (SHORT)mr->rdParm[4],
@@ -954,12 +1152,14 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
 
     case META_STRETCHBLT:
       {
-        HDC hdcSrc = CreateCompatibleDC(hdc);
-        HBITMAP hbitmap = CreateBitmap(mr->rdParm[10], /*Width */
-                                       mr->rdParm[11], /*Height*/
-                                       mr->rdParm[13], /*Planes*/
-                                       mr->rdParm[14], /*BitsPixel*/
-                                       &mr->rdParm[15]); /*bits*/
+        HDC hdcSrc;
+        hbitmap = MF_create_bitmap( mr, 15, /*bits*/
+                                    mr->rdParm[10], /*Width */
+                                    mr->rdParm[11], /*Height*/
+                                    mr->rdParm[13], /*Planes*/
+                                    mr->rdParm[14]); /*BitsPixel*/
+        if (!hbitmap) break;
+        hdcSrc = CreateCompatibleDC(hdc);
         SelectObject(hdcSrc,hbitmap);
         StretchBlt(hdc, (SHORT)mr->rdParm[9], (SHORT)mr->rdParm[8],
                    (SHORT)mr->rdParm[7], (SHORT)mr->rdParm[6],
@@ -967,23 +1167,27 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
                    (SHORT)mr->rdParm[3], (SHORT)mr->rdParm[2],
                    MAKELONG(mr->rdParm[0],mr->rdParm[1]));
         DeleteDC(hdcSrc);
+        DeleteObject(hbitmap);
       }
       break;
 
     case META_BITBLT:
       {
-        HDC hdcSrc = CreateCompatibleDC(hdc);
-        HBITMAP hbitmap = CreateBitmap(mr->rdParm[7]/*Width */,
-                                        mr->rdParm[8]/*Height*/,
-                                        mr->rdParm[10]/*Planes*/,
-                                        mr->rdParm[11]/*BitsPixel*/,
-                                        &mr->rdParm[12]/*bits*/);
+        HDC hdcSrc;
+        hbitmap = MF_create_bitmap( mr, 12/*bits*/,
+                                    mr->rdParm[7]/*Width */,
+                                    mr->rdParm[8]/*Height*/,
+                                    mr->rdParm[10]/*Planes*/,
+                                    mr->rdParm[11]/*BitsPixel*/);
+        if (!hbitmap) break;
+        hdcSrc = CreateCompatibleDC(hdc);
         SelectObject(hdcSrc,hbitmap);
         BitBlt(hdc,(SHORT)mr->rdParm[6],(SHORT)mr->rdParm[5],
                 (SHORT)mr->rdParm[4],(SHORT)mr->rdParm[3],
                 hdcSrc, (SHORT)mr->rdParm[2],(SHORT)mr->rdParm[1],
                 MAKELONG(0,mr->rdParm[0]));
         DeleteDC(hdcSrc);
+        DeleteObject(hbitmap);
       }
       break;
 
@@ -997,29 +1201,34 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
       break;
 
     case META_FILLREGION:
-        FillRgn(hdc, *(ht->objectHandle + mr->rdParm[1]),
-                *(ht->objectHandle + mr->rdParm[0]));
+        slot = MF_object_slot( mr, ht, handles, mr->rdParm[1] );
+        slot2 = MF_object_slot( mr, ht, handles, mr->rdParm[0] );
+        if (slot && slot2) FillRgn(hdc, *slot, *slot2);
         break;
 
     case META_FRAMEREGION:
-        FrameRgn(hdc, *(ht->objectHandle + mr->rdParm[3]),
-                 *(ht->objectHandle + mr->rdParm[2]),
-                 (SHORT)mr->rdParm[1], (SHORT)mr->rdParm[0]);
+        slot = MF_object_slot( mr, ht, handles, mr->rdParm[3] );
+        slot2 = MF_object_slot( mr, ht, handles, mr->rdParm[2] );
+        if (slot && slot2) FrameRgn(hdc, *slot, *slot2, (SHORT)mr->rdParm[1], (SHORT)mr->rdParm[0]);
         break;
 
     case META_INVERTREGION:
-        InvertRgn(hdc, *(ht->objectHandle + mr->rdParm[0]));
+        if ((slot = MF_object_slot( mr, ht, handles, mr->rdParm[0] ))) InvertRgn(hdc, *slot);
         break;
 
     case META_PAINTREGION:
-        PaintRgn(hdc, *(ht->objectHandle + mr->rdParm[0]));
+        if ((slot = MF_object_slot( mr, ht, handles, mr->rdParm[0] ))) PaintRgn(hdc, *slot);
         break;
 
     case META_SELECTCLIPREGION:
         {
             HRGN hrgn = 0;
 
-            if (mr->rdParm[0]) hrgn = *(ht->objectHandle + mr->rdParm[0]);
+            if (mr->rdParm[0])
+            {
+                if (!(slot = MF_object_slot( mr, ht, handles, mr->rdParm[0] ))) break;
+                hrgn = *slot;
+            }
             SelectClipRgn(hdc, hrgn);
         }
         break;
@@ -1027,7 +1236,7 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
     case META_DIBCREATEPATTERNBRUSH:
         /*  mr->rdParm[0] may be BS_PATTERN or BS_DIBPATTERN:
             but there's no difference */
-        if (mr->rdSize < 5 || !MF_dib_bits_in_record( mr, mr->rdParm + 2, mr->rdParm[1] )) break;
+        if (!MF_dib_bits_in_record( mr, mr->rdParm + 2, mr->rdParm[1], MAXDWORD )) break;
         MF_AddHandle(ht, handles, CreateDIBPatternBrushPt( mr->rdParm + 2, mr->rdParm[1] ));
         break;
 
@@ -1043,7 +1252,8 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
         if (mr->rdSize > 12) {
             LPBITMAPINFO info = (LPBITMAPINFO) &(mr->rdParm[8]);
             LPSTR bits;
-            if (!MF_dib_in_record( mr, info, mr->rdParm[0] )) break;
+            /* StretchDIBits reads the colour table and the image as DIB_RGB_COLORS */
+            if (!MF_dib_bits_in_record( mr, info, DIB_RGB_COLORS, MAXDWORD )) break;
             bits = (LPSTR)info + bitmap_info_size(info, mr->rdParm[0]);
 
             StretchDIBits(hdc, (SHORT)mr->rdParm[7], (SHORT)mr->rdParm[6], (SHORT)mr->rdParm[5],
@@ -1075,7 +1285,8 @@ BOOL WINAPI PlayMetaFileRecord( HDC hdc,  HANDLETABLE *ht, METARECORD *mr, UINT 
         {
             BITMAPINFO *info = (BITMAPINFO *) &(mr->rdParm[9]);
             char *bits;
-            if (!MF_dib_in_record( mr, info, mr->rdParm[0] )) break;
+            /* the record has rdParm[1] lines of the image */
+            if (!MF_dib_bits_in_record( mr, info, mr->rdParm[0], mr->rdParm[1] )) break;
             bits = (char *)info + bitmap_info_size( info, mr->rdParm[0] );
             SetDIBitsToDevice(hdc, (SHORT)mr->rdParm[8], (SHORT)mr->rdParm[7],
                               (SHORT)mr->rdParm[6], (SHORT)mr->rdParm[5],
@@ -1113,7 +1324,7 @@ break;
 /******************************************************************
  *         SetMetaFileBitsEx    (GDI32.@)
  *
- *  Create a metafile from raw data. No checking of the data is performed.
+ *  Create a metafile from raw data. Only the header is checked.
  *  Use GetMetaFileBitsEx() to get raw data from a metafile.
  *
  * PARAMS
@@ -1131,7 +1342,7 @@ HMETAFILE WINAPI SetMetaFileBitsEx( UINT size, const BYTE *lpData )
 
     if (size & 1) return 0;
 
-    if (!size || mh_in->mtType != METAFILE_MEMORY || mh_in->mtVersion != MFVERSION ||
+    if (size < sizeof(METAHEADER) || mh_in->mtType != METAFILE_MEMORY || mh_in->mtVersion != MFVERSION ||
         mh_in->mtHeaderSize != sizeof(METAHEADER) / 2)
     {
         SetLastError(ERROR_INVALID_DATA);
@@ -1410,11 +1621,18 @@ static BOOL MF_Play_MetaCreateRegion( METARECORD *mr, HRGN hrgn )
 {
     WORD band, pair;
     WORD *start, *end;
+    const WORD *limit = (WORD *)mr + mr->rdSize;
     INT16 y0, y1;
     HRGN hrgn2 = CreateRectRgn( 0, 0, 0, 0 );
 
     for(band  = 0, start = &(mr->rdParm[11]); band < mr->rdParm[5];
  					        band++, start = end + 1) {
+        if(start >= limit) {
+            WARN("Start point outside record.\n");
+            DeleteObject( hrgn2 );
+            return FALSE;
+        }
+
         if(*start / 2 != (*start + 1) / 2) {
  	    WARN("Delimiter not even.\n");
 	    DeleteObject( hrgn2 );
@@ -1422,7 +1640,7 @@ static BOOL MF_Play_MetaCreateRegion( METARECORD *mr, HRGN hrgn )
         }
 
 	end = start + *start + 3;
-	if(end > (WORD *)mr + mr->rdSize) {
+	if(end >= limit) {
 	    WARN("End points outside record.\n");
 	    DeleteObject( hrgn2 );
 	    return FALSE;
@@ -1469,6 +1687,10 @@ static BOOL MF_Play_MetaExtTextOut(HDC hdc, METARECORD *mr)
         + sizeof(UINT16) + (isrect ? 4 * sizeof(SHORT) : 0);
                                            /* rec len without dx array */
 
+    /* glyph indices are words */
+    if (!MF_array_fits( mr, isrect ? 8 : 4, (mr->rdParm[3] & ETO_GLYPH_INDEX) ? s1 : (s1 + 1) >> 1, 1 ))
+        return FALSE;
+
     sot = (LPSTR)&mr->rdParm[4];		      /* start_of_text */
     if (isrect)
     {
@@ -1484,12 +1706,14 @@ static BOOL MF_Play_MetaExtTextOut(HDC hdc, METARECORD *mr)
     else
         if (mr->rdSize == (len + s1 * sizeof(INT16)) / 2)
         {
+            /* there is one distance for each character, and not two */
+            if (mr->rdParm[3] & ETO_PDY) return FALSE;
             dxx = (SHORT *)(sot+(((s1+1)>>1)*2));
             dx = HeapAlloc( GetProcessHeap(), 0, s1*sizeof(INT));
             if (dx) for (i = 0; i < s1; i++) dx[i] = dxx[i];
         }
 	else {
-            TRACE("%s  len: %d\n",  sot, mr->rdSize);
+            TRACE("%s  len: %d\n",  debugstr_an(sot, s1), mr->rdSize);
             WARN("Please report: ExtTextOut len=%d slen=%d rdSize=%d opt=%04x\n",
 		 len, s1, mr->rdSize, mr->rdParm[3]);
 	    dxx = NULL; /* shouldn't happen -- but if, we continue with NULL */
@@ -1503,7 +1727,7 @@ static BOOL MF_Play_MetaExtTextOut(HDC hdc, METARECORD *mr)
                  s1, dx);                    /* length, dx array */
     if (dx)
     {
-        TRACE("%s  len: %d  dx0: %d\n", sot, mr->rdSize, dx[0]);
+        TRACE("%s  len: %d  dx0: %d\n", debugstr_an(sot, s1), mr->rdSize, dx[0]);
         HeapFree( GetProcessHeap(), 0, dx );
     }
     return TRUE;
