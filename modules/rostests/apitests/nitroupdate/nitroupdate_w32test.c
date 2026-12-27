@@ -2434,7 +2434,14 @@ static void row_svckey(void)
     TOKEN_PRIVILEGES tp;
     PSID bu = NULL;
     DWORD runs = 0, sz = sizeof(DWORD);
+    BOOL wow = FALSE;
 
+    IsWow64Process(GetCurrentProcess(), &wow);
+    if (wow)
+    {
+        printf("svckey row: not run by a 32-bit program on a 64-bit system (the service program refuses there)\n");
+        return;
+    }
     GetSystemWindowsDirectoryW(sys, MAX_PATH);
     if (engine_dir_exists(sys) || RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Update", 0, KEY_READ, &k) == ERROR_SUCCESS)
     {
@@ -2693,6 +2700,7 @@ static int lockchild(const char *how)
     nu_lock *l = NULL;
     int r;
 
+    nu_fs_win32_test_allow_wow64 = 1;           /* the parent decides what the product answer is; this process only holds or takes the lock */
     GetSystemWindowsDirectoryW(sys, MAX_PATH);
     if (nu_fs_win32_open(sys, &w, &fs))
         return NU_LOCK_ERROR;
