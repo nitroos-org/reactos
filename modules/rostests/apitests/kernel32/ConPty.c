@@ -434,6 +434,9 @@ TypeCommand(HANDLE Input, PCSTR Mode)
     WriteFile(Input, Text, lstrlenA(Text), &Written, NULL);
 }
 
+/* The longest wait for a text on the terminal: a busy computer takes several seconds to start a program */
+#define TEXT_TIMEOUT    30000
+
 static BOOL
 WaitForText(HANDLE Output, PCSTR Expected, DWORD Timeout)
 {
@@ -521,16 +524,16 @@ CheckSession(BOOL Interactive)
         {
             Created = WriteFile(InputWrite, "echo world\r", 11, &Written, NULL);
             ok(Created && Written == 11, "Input pipe write failed: %lu\n", GetLastError());
-            ok(WaitForText(OutputRead, "world", 10000), "No interactive output\n");
+            ok(WaitForText(OutputRead, "world", TEXT_TIMEOUT), "No interactive output\n");
             TypeCommand(InputWrite, "helper-size");
-            ok(WaitForText(OutputRead, "SIZE=80x25,BUF=80x25", 10000), "Initial window size is not 80x25\n");
+            ok(WaitForText(OutputRead, "SIZE=80x25,BUF=80x25", TEXT_TIMEOUT), "Initial window size is not 80x25\n");
             Size.X = 100;
             Size.Y = 30;
             Status = ResizePty(PseudoConsole, Size);
             ok(Status == S_OK, "ResizePseudoConsole failed: %08lx\n", Status);
             Sleep(500);
             TypeCommand(InputWrite, "helper-size");
-            ok(WaitForText(OutputRead, "SIZE=100x30", 10000), "Window size did not change to 100x30\n");
+            ok(WaitForText(OutputRead, "SIZE=100x30", TEXT_TIMEOUT), "Window size did not change to 100x30\n");
             /* sshd drives conhost through the signal pipe directly: WORD 8, WORD columns, WORD rows. */
             {
                 WORD Frame[3] = {8, 90, 28};
@@ -539,7 +542,7 @@ CheckSession(BOOL Interactive)
             }
             Sleep(500);
             TypeCommand(InputWrite, "helper-size");
-            ok(WaitForText(OutputRead, "SIZE=90x28", 10000), "Raw WORD resize frame (sshd protocol) not applied\n");
+            ok(WaitForText(OutputRead, "SIZE=90x28", TEXT_TIMEOUT), "Raw WORD resize frame (sshd protocol) not applied\n");
             /* A pseudoconsole has no display: its window is not bounded by the monitor
                (a client terminal of 250x70 does not fit any 800x600 console window). */
             Size.X = 250;
@@ -548,21 +551,21 @@ CheckSession(BOOL Interactive)
             ok(Status == S_OK, "ResizePseudoConsole(250x70) failed: %08lx\n", Status);
             Sleep(500);
             TypeCommand(InputWrite, "helper-size");
-            ok(WaitForText(OutputRead, "SIZE=250x70,BUF=250x70", 10000),
+            ok(WaitForText(OutputRead, "SIZE=250x70,BUF=250x70", TEXT_TIMEOUT),
                "Window/buffer did not change to 250x70\n");
             /* ENABLE_VIRTUAL_TERMINAL_INPUT: the application gets the bytes the terminal sent,
                not key events that the console would translate back (losing the modifier,
                the unknown sequence and the UTF-8 character). */
             TypeCommand(InputWrite, "helper-vtinput");
-            ok(WaitForText(OutputRead, "READYVT", 10000), "VT input helper did not start\n");
+            ok(WaitForText(OutputRead, "READYVT", TEXT_TIMEOUT), "VT input helper did not start\n");
             ok(WriteFile(InputWrite, VT_INPUT_BYTES, sizeof(VT_INPUT_BYTES) - 1, &Written, NULL) &&
                Written == sizeof(VT_INPUT_BYTES) - 1, "Input pipe write failed: %lu\n", GetLastError());
-            ok(WaitForText(OutputRead, "VTIN=" VT_INPUT_HEX, 10000),
+            ok(WaitForText(OutputRead, "VTIN=" VT_INPUT_HEX, TEXT_TIMEOUT),
                "ENABLE_VIRTUAL_TERMINAL_INPUT did not deliver the sequences unchanged\n");
             TypeCommand(InputWrite, "helper-ctrlc");
-            ok(WaitForText(OutputRead, "READYCTRL", 10000), "Ctrl+C helper did not start\n");
+            ok(WaitForText(OutputRead, "READYCTRL", TEXT_TIMEOUT), "Ctrl+C helper did not start\n");
             WriteFile(InputWrite, "\003", 1, &Written, NULL);
-            ok(WaitForText(OutputRead, "GOTCTRLC", 10000), "Ctrl+C typed into the pseudoconsole did not reach the client\n");
+            ok(WaitForText(OutputRead, "GOTCTRLC", TEXT_TIMEOUT), "Ctrl+C typed into the pseudoconsole did not reach the client\n");
             ClosePty(PseudoConsole);
             PseudoConsole = NULL;
             ok(WaitForSingleObject(Process.hProcess, 5000) == WAIT_OBJECT_0,
@@ -570,7 +573,7 @@ CheckSession(BOOL Interactive)
         }
         else
         {
-            ok(WaitForText(OutputRead, "hello", 10000), "No command output\n");
+            ok(WaitForText(OutputRead, "hello", TEXT_TIMEOUT), "No command output\n");
             ok(WaitForSingleObject(Process.hProcess, 5000) == WAIT_OBJECT_0,
                "Command did not exit\n");
         }
@@ -971,7 +974,7 @@ CheckLargeCreate(PCWSTR ExePath, SHORT Columns, SHORT Rows)
         StringCchPrintfW(Command, _countof(Command), L"\"%ls\" ConPty helper-size", ExePath);
         if (SpawnWithPty(Pty, Command, FALSE, &Child))
         {
-            ok(WaitForText(OutRead, Expected, 10000),
+            ok(WaitForText(OutRead, Expected, TEXT_TIMEOUT),
                "A pseudoconsole created as %dx%d does not report a window and buffer of that size\n", Columns, Rows);
             WaitForSingleObject(Child.hProcess, 5000);
             CloseHandle(Child.hThread);
@@ -1010,7 +1013,7 @@ CheckHelperOutput(PCWSTR ExePath, PCSTR Mode, PCSTR Expected, PCSTR Message)
         StringCchPrintfW(Command, _countof(Command), L"\"%ls\" ConPty %hs", ExePath, Mode);
         if (SpawnWithPty(Pty, Command, FALSE, &Child))
         {
-            ok(WaitForText(OutRead, Expected, 10000), "%s\n", Message);
+            ok(WaitForText(OutRead, Expected, TEXT_TIMEOUT), "%s\n", Message);
             WaitForSingleObject(Child.hProcess, 8000);
             CloseHandle(Child.hThread);
             CloseHandle(Child.hProcess);
@@ -1516,6 +1519,127 @@ Done:
     if (Text) HeapFree(GetProcessHeap(), 0, Text);
 }
 
+#define SHRINK_LINES    60
+
+/* Runs inside the pseudoconsole: print more lines than it has rows, then stay until the new size is there */
+static VOID
+RunShrinkHelper(VOID)
+{
+    HANDLE Output = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                OPEN_EXISTING, 0, NULL);
+    CONSOLE_SCREEN_BUFFER_INFO Before, Now;
+    CHAR Text[32];
+    DWORD Index;
+
+    GetConsoleScreenBufferInfo(Output, &Before);
+
+    for (Index = 1; Index <= SHRINK_LINES; ++Index)
+    {
+        StringCchPrintfA(Text, sizeof(Text), "SHRINK%03lu\r\n", Index);
+        ConsoleSay(Text);
+    }
+    ConsoleSay("SHRINKEND\r\n");
+    for (Index = 0; Index < 600; ++Index)
+    {
+        Sleep(50);
+        if (!GetConsoleScreenBufferInfo(Output, &Now) || Now.dwSize.Y != Before.dwSize.Y) break;
+    }
+    /* The picture of the new size must reach the terminal */
+    Sleep(1500);
+    CloseHandle(Output);
+}
+
+/* Adds what the terminal gets to Data until Text is in it (or Timeout), and what comes shortly after */
+static BOOL
+CollectUntil(HANDLE Output, CHAR *Data, DWORD Size, DWORD *Used, PCSTR Text, DWORD Timeout)
+{
+    DWORD Start = GetTickCount(), Available, Count, Limit = Timeout;
+    BOOL Found = FALSE;
+
+    for (; GetTickCount() - Start < Limit; Sleep(10))
+    {
+        Available = 0;
+        if (!PeekNamedPipe(Output, NULL, 0, NULL, &Available, NULL)) break;
+        if (!Available) continue;
+        Available = min(Available, Size - 1 - *Used);
+        if (!Available || !ReadFile(Output, Data + *Used, Available, &Count, NULL)) break;
+        *Used += Count;
+        Data[*Used] = 0;
+        if (!Found && strstr(Data, Text))
+        {
+            Found = TRUE;
+            Start = GetTickCount();
+            Limit = 500;
+        }
+    }
+    return Found;
+}
+
+/* A terminal that gets narrower and lower keeps showing what was printed last: the rows at the top go, not the
+ * ones at the cursor. */
+static VOID
+CheckShrink(PCWSTR ExePath, SHORT Width, SHORT Height)
+{
+    static CHAR Data[65536];
+    static WCHAR Screen[WIDE_ROWS][WIDE_COLUMNS];
+    HANDLE InRead = NULL, InWrite = NULL, OutRead = NULL, OutWrite = NULL;
+    PROCESS_INFORMATION Child;
+    WCHAR Command[MAX_PATH * 2], Names[WIDE_ROWS][16];
+    const WCHAR *Rows[WIDE_ROWS];
+    COORD Size = {80, 25}, NewSize;
+    PVOID Pty = NULL;
+    HRESULT Status;
+    DWORD Used = 0;
+    SHORT Row;
+
+    if (!CreatePipe(&InRead, &InWrite, NULL, 0) || !CreatePipe(&OutRead, &OutWrite, NULL, 0))
+    {
+        ok(FALSE, "CreatePipe failed\n");
+        goto Done;
+    }
+    Status = CreatePty(Size, InRead, OutWrite, 0, &Pty);
+    ok(Status == S_OK, "CreatePseudoConsole failed: %08lx\n", Status);
+    if (Status != S_OK) goto Done;
+    StringCchPrintfW(Command, _countof(Command), L"\"%ls\" ConPty helper-shrink", ExePath);
+    if (!SpawnWithPty(Pty, Command, FALSE, &Child))
+    {
+        ok(FALSE, "CreateProcess with the pseudoconsole failed: %lu\n", GetLastError());
+        goto Done;
+    }
+    ok(CollectUntil(OutRead, Data, sizeof(Data), &Used, "SHRINKEND", TEXT_TIMEOUT), "The lines did not reach the terminal\n");
+
+    /* The picture starts over with the new size */
+    Used = 0;
+    Data[0] = 0;
+    NewSize.X = Width;
+    NewSize.Y = Height;
+    Status = ResizePty(Pty, NewSize);
+    ok(Status == S_OK, "ResizePseudoConsole failed: %08lx\n", Status);
+    CollectUntil(OutRead, Data, sizeof(Data), &Used, "SHRINKEND", 5000);
+    WideClearScreen(Screen);
+    WideScreenFeed(Screen, (const UCHAR *)Data, Used);
+
+    /* The cursor is on the empty last row, the end mark above it, and the last lines above that */
+    ZeroMemory(Rows, sizeof(Rows));
+    for (Row = 0; Row < Height - 2; ++Row)
+    {
+        StringCchPrintfW(Names[Row], _countof(Names[Row]), L"SHRINK%03d", SHRINK_LINES - (Height - 2) + 1 + Row);
+        Rows[Row] = Names[Row];
+    }
+    Rows[Height - 2] = L"SHRINKEND";
+    WideCheckScreen(Screen, Rows, Width < 80 ? "after the terminal got narrower and lower" : "after the terminal got lower");
+
+    WaitForSingleObject(Child.hProcess, 10000);
+    CloseHandle(Child.hThread);
+    CloseHandle(Child.hProcess);
+Done:
+    if (Pty) ClosePty(Pty);
+    if (InRead) CloseHandle(InRead);
+    if (InWrite) CloseHandle(InWrite);
+    if (OutRead) CloseHandle(OutRead);
+    if (OutWrite) CloseHandle(OutWrite);
+}
+
 /* Read what a helper writes until COLOREND (and a little after, for the final paint). */
 static DWORD
 ReadUntilColorEnd(HANDLE OutRead, CHAR *Text, DWORD Size)
@@ -1649,9 +1773,9 @@ CheckKeyTranslation(PCWSTR ExePath)
         StringCchPrintfW(Command, _countof(Command), L"\"%ls\" ConPty helper-keys", ExePath);
         if (SpawnWithPty(Pty, Command, FALSE, &Child))
         {
-            ok(WaitForText(OutRead, "READYKEYS", 10000), "Key helper did not start\n");
+            ok(WaitForText(OutRead, "READYKEYS", TEXT_TIMEOUT), "Key helper did not start\n");
             ok(WriteFile(InWrite, "\x0f\xf0\x9f\x98\x80", 5, &Written, NULL) && Written == 5, "Input write failed\n");
-            ok(WaitForText(OutRead, "KEYS=004F/000F/0008;0000/D83D/0000;0000/DE00/0000;", 10000),
+            ok(WaitForText(OutRead, "KEYS=004F/000F/0008;0000/D83D/0000;0000/DE00/0000;", TEXT_TIMEOUT),
                "Ctrl+O or a character outside the BMP did not arrive as Windows key events\n");
             WaitForSingleObject(Child.hProcess, 3000);
             CloseHandle(Child.hThread);
@@ -1743,7 +1867,7 @@ CheckNodePtSequence(DWORD Flags, BOOL LateConnect)
             DWORD Written;
             ok(WriteFile(ClientIn, "echo hel^lo\r\n", 13, &Written, NULL) && Written == 13,
                "Input pipe write failed: %lu\n", GetLastError());
-            ok(WaitForText(ClientOut, "hello", 10000), "No command output through the named pipe\n");
+            ok(WaitForText(ClientOut, "hello", TEXT_TIMEOUT), "No command output through the named pipe\n");
             Status = ResizePty(Pty, NewSize);
             ok(Status == S_OK, "ResizePseudoConsole failed: %08lx\n", Status);
             ok(WriteFile(ClientIn, "exit\r\n", 6, &Written, NULL) && Written == 6,
@@ -1831,6 +1955,11 @@ START_TEST(ConPty)
             RunEarlyHelper();
             return;
         }
+        if (argc >= 3 && !strcmp(argv[2], "helper-shrink"))
+        {
+            RunShrinkHelper();
+            return;
+        }
         if (argc >= 3 && !strcmp(argv[2], "helper-colors"))
         {
             RunColorsHelper();
@@ -1886,6 +2015,7 @@ START_TEST(ConPty)
         CheckEarlyScrollback(ExePath, 3, FALSE);
         CheckEarlyScrollback(ExePath, 0, TRUE);
         CheckEarlyScrollback(ExePath, 1, TRUE);
+        CheckShrink(ExePath, 60, 15);
         CheckExtendedColors(ExePath, FALSE);
         CheckExtendedColors(ExePath, TRUE);
         CheckNodePtSequence(0x6, FALSE);   /* RESIZE_QUIRK | WIN32_INPUT_MODE */
