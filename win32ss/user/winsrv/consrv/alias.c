@@ -41,6 +41,13 @@ typedef struct _ALIAS_HEADER
 } ALIAS_HEADER, *PALIAS_HEADER;
 
 /*
+ * What the aliases and the program names of one console may take, in bytes.
+ * They are kept in the memory of the server until they are deleted or the
+ * console ends, and any program that has a console can add them.
+ */
+#define MAX_ALIAS_BYTES (1024 * 1024)
+
+/*
  * What the list calls return when the buffer is too small. No NTSTATUS
  * is mapped to ERROR_BUFFER_OVERFLOW, but RtlNtStatusToDosError() gives back
  * a Win32 error in this form.
@@ -442,6 +449,36 @@ IntDeleteAliasEntry(PALIAS_HEADER Header,
     }
 }
 
+static SIZE_T
+IntAliasHeaderBytes(PALIAS_HEADER Header)
+{
+    return sizeof(*Header) + Header->ExeName.Length;
+}
+
+static SIZE_T
+IntAliasEntryBytes(PALIAS_ENTRY Entry)
+{
+    return sizeof(*Entry) + (SIZE_T)Entry->Source.Length + Entry->Target.Length;
+}
+
+/* The bytes that all aliases and program names of a console take */
+static SIZE_T
+IntAllAliasBytes(PCONSRV_CONSOLE Console)
+{
+    PALIAS_HEADER Header;
+    PALIAS_ENTRY Entry;
+    SIZE_T Bytes = 0;
+
+    for (Header = Console->Aliases; Header; Header = Header->Next)
+    {
+        Bytes += IntAliasHeaderBytes(Header);
+        for (Entry = Header->Data; Entry; Entry = Entry->Next)
+            Bytes += IntAliasEntryBytes(Entry);
+    }
+
+    return Bytes;
+}
+
 /* The length in bytes of the list of the executables: in the console input code page when it is not Unicode */
 static UINT
 IntGetConsoleAliasesExesLength(PCONSRV_CONSOLE Console,
@@ -546,18 +583,6 @@ CON_API(SrvAddConsoleAlias,
                                 ConsoleAliasRequest->ExeName,
                                 ConsoleAliasRequest->ExeLength,
                                 ConsoleAliasRequest->Unicode2);
-    if (!Header && lpTarget != NULL)
-    {
-        Header = IntCreateAliasHeader(Console,
-                                      ConsoleAliasRequest->ExeName,
-                                      ConsoleAliasRequest->ExeLength,
-                                      ConsoleAliasRequest->Unicode2);
-        if (!Header)
-            return STATUS_NO_MEMORY;
-
-        IntInsertAliasHeader(&Console->Aliases, Header);
-    }
-
     if (lpTarget == NULL) // Delete the entry
     {
         /* It is no error when the executable has no alias of this name, or none at all */
@@ -570,6 +595,10 @@ CON_API(SrvAddConsoleAlias,
     }
     else // Add the entry
     {
+        PALIAS_HEADER NewHeader = NULL;
+        PALIAS_ENTRY Replaced;
+        SIZE_T Bytes;
+
         Entry = IntCreateAliasEntry(Console,
                                     ConsoleAliasRequest->Source,
                                     ConsoleAliasRequest->SourceLength,
@@ -578,6 +607,47 @@ CON_API(SrvAddConsoleAlias,
                                     ConsoleAliasRequest->Unicode);
         if (!Entry)
             return STATUS_NO_MEMORY;
+
+        Bytes = IntAllAliasBytes(Console) + IntAliasEntryBytes(Entry);
+
+        if (!Header)
+        {
+            NewHeader = IntCreateAliasHeader(Console,
+                                             ConsoleAliasRequest->ExeName,
+                                             ConsoleAliasRequest->ExeLength,
+                                             ConsoleAliasRequest->Unicode2);
+            if (!NewHeader)
+            {
+                ConsoleFreeHeap(Entry);
+                return STATUS_NO_MEMORY;
+            }
+
+            Bytes += IntAliasHeaderBytes(NewHeader);
+        }
+        else
+        {
+            /* The alias of the same name goes when the new one comes */
+            Replaced = IntGetAliasEntry(Console, Header,
+                                        ConsoleAliasRequest->Source,
+                                        ConsoleAliasRequest->SourceLength,
+                                        ConsoleAliasRequest->Unicode);
+            if (Replaced)
+                Bytes -= IntAliasEntryBytes(Replaced);
+        }
+
+        /* An add that does not fit leaves the lists as they are */
+        if (Bytes > MAX_ALIAS_BYTES)
+        {
+            if (NewHeader) ConsoleFreeHeap(NewHeader);
+            ConsoleFreeHeap(Entry);
+            return STATUS_NO_MEMORY;
+        }
+
+        if (NewHeader)
+        {
+            IntInsertAliasHeader(&Console->Aliases, NewHeader);
+            Header = NewHeader;
+        }
 
         IntInsertAliasEntry(Header, Entry);
     }
