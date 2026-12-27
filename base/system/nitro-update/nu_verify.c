@@ -907,6 +907,45 @@ int nu_root_allows_http(const uint8_t *buf, size_t len, const char *const *test_
     return allow;
 }
 
+/* the mirrors a root file names, as copies (the caller frees each string and the array); the file is not verified here */
+int nu_root_file_mirrors(const uint8_t *buf, size_t len, char ***list, size_t *n)
+{
+    nu_root *r = NULL;
+    int rc = root_parse(buf, len, &r);
+    char **l;
+
+    *list = NULL;
+    *n = 0;
+    if (rc)
+        return rc;
+    l = calloc(r->nmirrors ? r->nmirrors : 1, sizeof(char *));
+    if (!l)
+    {
+        root_free(r);
+        return NU_E_NOMEM;
+    }
+    for (size_t i = 0; i < r->nmirrors; i++)
+    {
+        size_t ml = strlen(r->mirrors[i]) + 1;
+
+        l[i] = malloc(ml);
+        if (l[i])
+            memcpy(l[i], r->mirrors[i], ml);
+        else
+        {
+            for (size_t k = 0; k < i; k++)
+                free(l[k]);
+            free(l);
+            root_free(r);
+            return NU_E_NOMEM;
+        }
+    }
+    *n = r->nmirrors;
+    *list = l;
+    root_free(r);
+    return NU_OK;
+}
+
 /* ---- blobs ---- */
 int nu_verify_blob(const nu_file *f, const uint8_t *blob, size_t bloblen, nu_sink_fn sink, void *ctx)
 {

@@ -164,6 +164,7 @@ typedef struct nu_state
 } nu_state;
 
 int nu_state_parse(const uint8_t *buf, size_t len, nu_state *st);   /* state.json */
+int nu_state_format(const nu_state *st, char *out, size_t cap);       /* the text nu_state_parse reads back; NU_E_TOO_BIG when it does not fit */
 
 typedef struct nu_verified
 {
@@ -197,6 +198,8 @@ int nu_dest_check(const char *dest);
 int nu_url_check(const char *url, int allow_http);
 
 /* ---- root accessors ---- */
+/* the mirrors a root file names, as copies (the caller frees each string and the array). The file is parsed, not verified: it is the pinned root. */
+int nu_root_file_mirrors(const uint8_t *buf, size_t len, char ***list, size_t *n);
 size_t nu_root_mirrors(const nu_root *r, const char *const **list);
 const char *nu_root_min_engine(const nu_root *r);
 /* Does this root (the pinned root file) permit plain http mirrors? Only if it carries allow_insecure_transport AND every key id in it

@@ -39,6 +39,7 @@
 #include "nu_fs_win32.h"
 #include "nu_lock.h"
 #include "nu_win.h"
+#include "nu_cmd.h"
 
 /* the tree's msvcrt has the old swprintf (no size argument): the sized one is _snwprintf */
 #undef swprintf
@@ -1622,6 +1623,178 @@ static void row_cache(void)
     free(blob);
     trel_free(&r);
     wenv_close(&e);
+}
+
+/* ---- the commands of the update program, on a scratch root (the ones that need a mirror are only refused here: there is no mirror) ---- */
+static char g_cmd_out[8192];
+
+static void cmd_collect(void *ctx, const char *line)
+{
+    (void)ctx;
+    if (strlen(g_cmd_out) + strlen(line) + 2 < sizeof(g_cmd_out))
+    {
+        strcat(g_cmd_out, line);
+        strcat(g_cmd_out, "\n");
+    }
+}
+
+static int cmd_run(const nu_cmd_cfg *base, int which, int arg)
+{
+    int rc = -1;
+
+    g_cmd_out[0] = 0;
+    switch (which)
+    {
+        case 0: rc = nu_cmd_check(base, NULL); break;
+        case 1: rc = nu_cmd_download(base, NULL); break;
+        case 2: rc = nu_cmd_apply(base, NULL); break;
+        case 3: rc = nu_cmd_repair(base, NULL); break;
+        case 4: rc = nu_cmd_verify(base); break;
+        case 5: rc = nu_cmd_hold(base, arg); break;
+        case 6: rc = nu_cmd_rollback(base); break;
+    }
+    return rc;
+}
+
+static void row_cmd(void)
+{
+    const WCHAR *root = layout_root('h');
+    WCHAR p[MAX_PATH];
+    nu_cmd_cfg cfg;
+    wenv e;
+    nu_txn_result res;
+    nu_state st, back;
+    char txt[512];
+    int rc;
+
+    printf("== cmd (scratch root %ls)\n", root);
+    rc = layout_fresh('h', &e);
+    NUT_CHECK(rc == NU_OK, "fresh scratch root (%s)\n", nu_code_name(rc));
+    if (rc)
+        return;
+    wenv_close(&e);
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.sysdir = root;
+    cfg.say = cmd_collect;
+    swprintf(p, L"%ls\\system32\\nitro", root);
+    rm_tree(p);
+
+    /* a build without a root: every command that needs a mirror refuses, and nothing is made */
+    for (int k = 0; k < 4; k++)
+    {
+        rc = cmd_run(&cfg, k, 0);
+        NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "no pinned root"), "command %d without a pinned root: refused (exit %d: %s)\n", k, rc, g_cmd_out);
+    }
+    NUT_CHECK(GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES, "...and no engine directory was made by them\n");
+    rc = cmd_run(&cfg, 5, -1);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "not set") && GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES, "hold status on a system that never had an update: not set, nothing made (%s)\n", g_cmd_out);
+    rc = cmd_run(&cfg, 4, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "nothing is installed"), "verify on a system that never had an update (%s)\n", g_cmd_out);
+
+    /* a pinned root that cannot be parsed or names no mirror: refused, with the state untouched */
+    {
+        static const uint8_t junk[] = "not a root";
+        nu_cmd_cfg c2 = cfg;
+
+        c2.root = junk;
+        c2.root_len = sizeof(junk) - 1;
+        rc = cmd_run(&c2, 0, 0);
+        NUT_CHECK(rc == NU_CMD_FAILED, "a pinned root that is not a root file: refused (exit %d: %s)\n", rc, g_cmd_out);
+    }
+
+    /* an engine directory with nothing installed in it (the service made it): the same answers, as sentences */
+    {
+        nu_cmd_cfg c2 = cfg;
+        wenv e2;
+        int rc2 = layout_fresh('h', &e2);
+
+        if (!rc2)
+        {
+            e2.c.iface.mkdirs(&e2.c, "system32/nitro");
+            wenv_close(&e2);
+        }
+        rc = cmd_run(&c2, 4, 0);
+        NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "nothing is installed"), "verify with an engine directory and nothing installed (exit %d: %s)\n", rc, g_cmd_out);
+        rc = cmd_run(&c2, 6, 0);
+        NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "nothing to roll back"), "rollback with nothing installed: refused in words (exit %d: %s)\n", rc, g_cmd_out);
+    }
+
+    /* install through the library, then the commands that look at it and change it locally */
+    rc = layout_fresh('h', &e);
+    rc = rc ? rc : nu_txn_apply(&e.env, &R1.rel, &B1, &res);
+    nu_txn_result_free(&res);
+    rc = rc ? rc : nu_txn_apply(&e.env, &R2.rel, &B2, &res);
+    nu_txn_result_free(&res);
+    NUT_CHECK(rc == NU_OK, "two releases installed for the commands (%s)\n", nu_code_name(rc));
+    wenv_close(&e);
+    rc = cmd_run(&cfg, 4, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "release 2") && strstr(g_cmd_out, "0 missing, 0 changed"), "verify: release 2, everything as recorded (exit %d: %s)\n", rc, g_cmd_out);
+    swprintf(p, L"%ls\\system32\\a.dll", root);
+    {
+        HANDLE h = CreateFileW(p, GENERIC_WRITE, 0, NULL, TRUNCATE_EXISTING, 0, NULL);
+        DWORD n;
+
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            WriteFile(h, "damaged", 7, &n, NULL);
+            CloseHandle(h);
+        }
+        NUT_CHECK(h != INVALID_HANDLE_VALUE, "a file is damaged (error %lu)\n", (unsigned long)GetLastError());
+    }
+    rc = cmd_run(&cfg, 4, 0);
+    NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "1 changed") && strstr(g_cmd_out, "differs: system32/a.dll"), "verify names the damaged file (exit %d: %s)\n", rc, g_cmd_out);
+    rc = cmd_run(&cfg, 5, -1);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "not set"), "hold: not set (%s)\n", g_cmd_out);
+    rc = cmd_run(&cfg, 5, 1);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "hold: set"), "hold on (%s)\n", g_cmd_out);
+    rc = cmd_run(&cfg, 5, -1);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "hold: set"), "hold stays set (%s)\n", g_cmd_out);
+    rc = cmd_run(&cfg, 5, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "not set"), "hold off (%s)\n", g_cmd_out);
+    rc = cmd_run(&cfg, 6, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "rolled back"), "rollback (exit %d: %s)\n", rc, g_cmd_out);
+    rc = cmd_run(&cfg, 4, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "release 1") && strstr(g_cmd_out, "0 missing, 0 changed"), "after the rollback verify says release 1, all as recorded (exit %d: %s)\n", rc, g_cmd_out);
+    /* the engine lock is held by another run: a command does not wait for ever and does not change anything */
+    {
+        HANDLE lk = INVALID_HANDLE_VALUE;
+        nu_w32fs *w = NULL;
+        nu_fs *f = NULL;
+        void *lh = NULL;
+        nu_cmd_cfg c3 = cfg;
+
+        if (nu_fs_win32_open(root, &w, &f) == NU_OK)
+        {
+            if (nu_fs_win32_lock_try(w, 0, &lh) == NU_FS_OK)
+            {
+                c3.lock_wait_ms = 0;
+                rc = cmd_run(&c3, 6, 0);
+                NUT_CHECK(rc == NU_CMD_BUSY && strstr(g_cmd_out, "another run"), "rollback while another run holds the lock: busy (exit %d: %s)\n", rc, g_cmd_out);
+                rc = cmd_run(&c3, 5, 1);
+                NUT_CHECK(rc == NU_CMD_BUSY, "hold on while another run holds the lock: busy (exit %d)\n", rc);
+                CloseHandle((HANDLE)lh);
+            }
+            else
+                NUT_CHECK(0, "the lock of the engine could not be taken for the row\n");
+            nu_fs_win32_close(w);
+        }
+        (void)lk;
+    }
+
+    /* the persisted state: what is written is what is read back, and a text that does not fit is refused */
+    memset(&st, 0, sizeof(st));
+    st.last_root_version = 3;
+    st.last_channel_seq = 41;
+    st.installed_seq = 40;
+    NUT_CHECK(nu_state_format(&st, txt, sizeof(txt)) == NU_OK && nu_state_parse((const uint8_t *)txt, strlen(txt), &back) == NU_OK && back.last_root_version == 3 &&
+              back.last_channel_seq == 41 && back.installed_seq == 40 && !back.has_last_signed_at, "state without a time: written and read back\n");
+    st.has_last_signed_at = 1;
+    NUT_CHECK(nu_parse_ts("2026-12-27T03:04:05Z", &st.last_signed_at), "a time\n");
+    NUT_CHECK(nu_state_format(&st, txt, sizeof(txt)) == NU_OK && strstr(txt, "2026-12-27T03:04:05Z") && nu_state_parse((const uint8_t *)txt, strlen(txt), &back) == NU_OK &&
+              back.has_last_signed_at && back.last_signed_at == st.last_signed_at, "state with a time: the text has it and it reads back (%s)\n", txt);
+    NUT_CHECK(nu_parse_ts("2024-02-29T23:59:59Z", &st.last_signed_at) && nu_state_format(&st, txt, sizeof(txt)) == NU_OK && strstr(txt, "2024-02-29T23:59:59Z"), "a leap day\n");
+    NUT_CHECK(nu_parse_ts("1970-01-01T00:00:00Z", &st.last_signed_at) && nu_state_format(&st, txt, sizeof(txt)) == NU_OK && strstr(txt, "1970-01-01T00:00:00Z"), "the epoch\n");
+    NUT_CHECK(nu_state_format(&st, txt, 20) == NU_E_TOO_BIG, "a buffer that is too small: refused\n");
 }
 
 /* the backend refuses to run where the system rewrites the system directory */
@@ -4109,6 +4282,8 @@ int main(int argc, char **argv)
         row_bootbound();
     else if (!strcmp(argv[1], "cache"))
         row_cache();
+    else if (!strcmp(argv[1], "cmd"))
+        row_cmd();
     else if (!strcmp(argv[1], "rights2"))
         row_rights2();
     else if (!strcmp(argv[1], "label"))
