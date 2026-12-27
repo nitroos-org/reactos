@@ -230,6 +230,11 @@ NTSTATUS NTAPI
 ConSrvSetConsoleProcessFocus(IN PCONSRV_CONSOLE Console,
                              IN BOOLEAN SetForeground);
 
+/* conoutput.c */
+BOOL
+ConSrvIsPseudoConsoleHost(IN PCONSRV_CONSOLE Console,
+                          IN PCONSOLE_PROCESS_DATA ProcessData);
+
 /* coninput.c */
 VOID NTAPI ConioProcessKey(PCONSRV_CONSOLE Console, MSG* msg);
 DWORD ConioEffectiveCursorSize(PCONSRV_CONSOLE Console,

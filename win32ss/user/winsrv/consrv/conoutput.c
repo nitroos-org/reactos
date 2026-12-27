@@ -578,9 +578,9 @@ CON_API(SrvReadConsoleOutput,
 }
 
 /* TRUE for conhost.exe in the system directory, on the console that was made for it */
-static BOOL
-IsPseudoConsoleHost(IN PCONSRV_CONSOLE Console,
-                    IN PCONSOLE_PROCESS_DATA ProcessData)
+BOOL
+ConSrvIsPseudoConsoleHost(IN PCONSRV_CONSOLE Console,
+                          IN PCONSOLE_PROCESS_DATA ProcessData)
 {
     struct
     {
@@ -646,7 +646,7 @@ CON_API(SrvGetConsoleScrollback,
 
     if (Asked == CONSOLE_SCROLLBACK_HOST)
     {
-        if (!IsPseudoConsoleHost(Console, ProcessData))
+        if (!ConSrvIsPseudoConsoleHost(Console, ProcessData))
         {
             Status = STATUS_ACCESS_DENIED;
             goto Quit;
