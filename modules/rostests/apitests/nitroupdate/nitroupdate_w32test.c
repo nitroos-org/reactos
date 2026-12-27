@@ -207,6 +207,8 @@ static int c_get_sd(void *c, const char *p, char *h, size_t cap) { return CF(c)-
 static int c_set_sd(void *c, const char *p, const char *h) { int r = CF(c)->real.set_sd(CF(c)->real.ctx, p, h); tick(CF(c), "set_sd", p, r); return r; }
 static int c_rename_sd(void *c, const char *a, const char *b, const char *h) { int r = CF(c)->real.rename_sd(CF(c)->real.ctx, a, b, h); tick(CF(c), "rename", b, r); return r; }
 
+static int c_sd_valid(void *c, const char *h) { return CF(c)->real.sd_valid(CF(c)->real.ctx, h); }
+
 static void cfs_init(cfs *c, nu_fs *real)
 {
     memset(c, 0, sizeof(*c));
@@ -216,7 +218,7 @@ static void cfs_init(cfs *c, nu_fs *real)
     c->iface.flush_dir = c_flush_dir; c->iface.rename = c_rename; c->iface.remove = c_remove; c->iface.hash = c_hash;
     c->iface.mkdirs = c_mkdirs; c->iface.list = c_list; c->iface.free_space = c_free; c->iface.dir_trusted = c_trusted;
     c->iface.block_size = c_block;
-    c->iface.get_sd = c_get_sd; c->iface.set_sd = c_set_sd; c->iface.rename_sd = c_rename_sd;
+    c->iface.get_sd = c_get_sd; c->iface.set_sd = c_set_sd; c->iface.rename_sd = c_rename_sd; c->iface.sd_valid = c_sd_valid;
 }
 
 static void on_record(void *ctx, const char *line)
@@ -1034,6 +1036,33 @@ static void row_acl_inherit(wenv *e, const WCHAR *root)
             NUT_CHECK(r == NU_FS_ERR && file_is(e, "bin/rs2.new", "r2"), "rename_sd with text that is not a descriptor: refused, the file stays (rc %d)\n", r);
             r = e->c.iface.rename_sd(&e->c, "bin/rs2.new", "bin/rs3", "0102030405060708090a0b0c0d0e0f10");
             NUT_CHECK(r == NU_FS_ERR && file_is(e, "bin/rs2.new", "r2"), "rename_sd with a block that is not valid: refused, the file stays (rc %d)\n", r);
+            /* sd_valid: the text of a real descriptor is valid, anything else the backend would refuse to set is not (nothing is touched) */
+            {
+                char bad[NU_SD_HEXMAX + 8];
+                size_t hl = strlen(hex);
+
+                NUT_CHECK(e->c.iface.sd_valid(&e->c, hex) == 1, "sd_valid: the text of a real descriptor is valid\n");
+                NUT_CHECK(!e->c.iface.sd_valid(&e->c, "") && !e->c.iface.sd_valid(&e->c, "zz") && !e->c.iface.sd_valid(&e->c, "0102030405060708090a0b0c0d0e0f10"),
+                          "sd_valid: empty, not hex, a block that is not a descriptor: not valid\n");
+                strcpy(bad, hex);
+                strcat(bad, "00");
+                NUT_CHECK(!e->c.iface.sd_valid(&e->c, bad), "sd_valid: a descriptor with a byte more: not valid\n");
+                strcpy(bad, hex);
+                bad[hl - 1] = '\0';
+                NUT_CHECK(!e->c.iface.sd_valid(&e->c, bad), "sd_valid: an odd length: not valid\n");
+                bad[hl - 2] = '\0';
+                NUT_CHECK(!e->c.iface.sd_valid(&e->c, bad), "sd_valid: a descriptor with a byte less: not valid\n");
+                strcpy(bad, hex);
+                bad[0] = bad[0] == '0' ? '1' : '0';
+                bad[1] = 'f';
+                {
+                    int v = e->c.iface.sd_valid(&e->c, bad);
+                    int ok2 = (v == 0) || (v == 1 && e->c.iface.rename_sd(&e->c, "bin/rs2.new", "bin/rs5", bad) == NU_FS_OK);
+                    NUT_CHECK(ok2, "sd_valid agrees with what rename_sd accepts for a changed first byte (valid=%d)\n", v);
+                    if (v == 1 && ok2)
+                        e->c.iface.rename(&e->c, "bin/rs5", "bin/rs2.new");
+                }
+            }
             r = e->c.iface.rename_sd(&e->c, "bin/no-such.new", "bin/rs4", hex);
             NUT_CHECK(r == NU_FS_NOENT, "rename_sd of a file that is not there: not found (rc %d)\n", r);
         }
