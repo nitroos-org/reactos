@@ -37,7 +37,7 @@ WriteFile(
 
     hFile = TranslateStdHandle(hFile);
 
-    if (IsConsoleHandle(hFile))
+    if (BasepIsConsoleHandle(hFile))
     {
         return WriteConsoleA(hFile,
                              lpBuffer,
@@ -138,7 +138,7 @@ ReadFile(
 
     hFile = TranslateStdHandle(hFile);
 
-    if (IsConsoleHandle(hFile))
+    if (BasepIsConsoleHandle(hFile))
     {
         if (ReadConsoleA(hFile,
                          lpBuffer,

@@ -446,7 +446,9 @@ static void TestLiveHandles(void)
     WCHAR Path[MAX_PATH], File[MAX_PATH];
     FILE_STANDARD_INFORMATION Standard;
     LARGE_INTEGER Size;
-    HANDLE Object, Handle, Read, Write;
+    HANDLE Object, Handle, Read, Write, Copy;
+    BY_HANDLE_FILE_INFORMATION Info;
+    CHAR Buffer[4];
     DWORD Value;
 
     GetTempPathW(_countof(Path), Path);
@@ -462,7 +464,19 @@ static void TestLiveHandles(void)
     ok(pGetFileInformationByHandleEx(Handle, FILE_STANDARD_INFO_CLASS, &Standard, sizeof(Standard)),
        "file: GetFileInformationByHandleEx: error %lu\n", GetLastError());
     ok(CancelIo(Handle), "file: CancelIo: error %lu\n", GetLastError());
-    CloseHandle(Object);
+    ok(GetFileInformationByHandle(Handle, &Info) && Info.nFileSizeLow == 32, "file: GetFileInformationByHandle: error %lu\n", GetLastError());
+    ok(SetFilePointer(Handle, 0, NULL, FILE_BEGIN) == 0, "file: SetFilePointer: error %lu\n", GetLastError());
+    ok(WriteFile(Handle, "ab", 2, &Value, NULL) && Value == 2, "file: WriteFile: error %lu\n", GetLastError());
+    ok(FlushFileBuffers(Handle), "file: FlushFileBuffers: error %lu\n", GetLastError());
+    ok(SetFilePointer(Handle, 0, NULL, FILE_BEGIN) == 0, "file: SetFilePointer: error %lu\n", GetLastError());
+    ok(ReadFile(Handle, Buffer, 2, &Value, NULL) && Value == 2 && !memcmp(Buffer, "ab", 2), "file: ReadFile: error %lu\n", GetLastError());
+    ok(GetHandleInformation(Handle, &Value) && !Value, "file: GetHandleInformation: error %lu\n", GetLastError());
+    ok(DuplicateHandle(GetCurrentProcess(), Handle, GetCurrentProcess(), &Copy, 0, FALSE, DUPLICATE_SAME_ACCESS) &&
+       GetFileType(Copy) == FILE_TYPE_DISK && CloseHandle(Copy), "file: DuplicateHandle: error %lu\n", GetLastError());
+    /* it closes the file, which is not open under its own value then */
+    ok(CloseHandle(Handle), "file: CloseHandle: error %lu\n", GetLastError());
+    SetLastError(0xdeadbeef);
+    ok(GetFileType(Object) == FILE_TYPE_UNKNOWN && GetLastError() == ERROR_INVALID_HANDLE, "file: open after CloseHandle\n");
 
     ok(CreatePipe(&Read, &Write, NULL, 0), "CreatePipe: error %lu\n", GetLastError());
     Handle = (HANDLE)((ULONG_PTR)Read | 3);

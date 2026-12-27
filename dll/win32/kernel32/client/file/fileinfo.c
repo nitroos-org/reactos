@@ -29,7 +29,7 @@ FlushFileBuffers(IN HANDLE hFile)
 
     hFile = TranslateStdHandle(hFile);
 
-    if (IsConsoleHandle(hFile))
+    if (BasepIsConsoleHandle(hFile))
     {
         return FlushConsoleInputBuffer(hFile);
     }
@@ -65,7 +65,7 @@ SetFilePointer(HANDLE hFile,
    TRACE("SetFilePointer(hFile %p, lDistanceToMove %d, dwMoveMethod %lu)\n",
       hFile,lDistanceToMove,dwMoveMethod);
 
-   if(IsConsoleHandle(hFile))
+   if(BasepIsConsoleHandle(hFile))
    {
      SetLastError(ERROR_INVALID_HANDLE);
      return INVALID_SET_FILE_POINTER;
@@ -458,7 +458,7 @@ GetFileInformationByHandle(HANDLE hFile,
    NTSTATUS errCode;
    IO_STATUS_BLOCK IoStatusBlock;
 
-   if(IsConsoleHandle(hFile))
+   if(BasepIsConsoleHandle(hFile))
    {
      SetLastError(ERROR_INVALID_HANDLE);
      return FALSE;
