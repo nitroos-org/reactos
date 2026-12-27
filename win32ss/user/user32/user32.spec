@@ -769,6 +769,8 @@
 @ stdcall NitroSetWindowGlass(long long)
 @ stdcall NitroSetWindowGlassTop(long long)
 @ stdcall NitroSetWindowGlassImage(long long)
+@ stdcall NitroSetWindowNcPolicy(long long)
+@ stdcall NitroGetWindowNcPolicy(long)
 @ stdcall -version=0x601+ SetWindowCompositionAttribute(ptr ptr)
 @ stdcall SetWindowContextHelpId(long long)
 @ stdcall -version=0x601+ SetWindowDisplayAffinity(long long)

@@ -8,7 +8,7 @@ extern ATOM AtomMessage;
 #define SWP_GROUPNOTICE 0x40000000
 
 extern ATOM AtomWndObj; /* WNDOBJ list */
-extern ATOM AtomDwmNc;      /* NitroDwmNc: non-client rendering policy, a property dwmapi sets, see window.c */
+extern ATOM AtomDwmNc;      /* SysDwmNcPolicy: non-client rendering policy, a system property, see window.c */
 extern ATOM AtomDwmNcState; /* SysDwmNc: what was announced of the non-client rendering, a system property */
 
 /* WM_DWMNCRENDERINGCHANGED is posted to a captioned top-level window when it is first shown (lParam DWMNC_PENDING),
