@@ -34,6 +34,22 @@ typedef union _EHCI_LEGACY_EXTENDED_CAPABILITY {
 
 C_ASSERT(sizeof(EHCI_LEGACY_EXTENDED_CAPABILITY) == sizeof(ULONG));
 
+/* Bytes of USBLEGSUP that hold the two semaphores (bit 16 and bit 24) */
+#define EHCI_LEGSUP_BIOS_OWNED_BYTE    2
+#define EHCI_LEGSUP_OS_OWNED_BYTE      3
+
+/* USBLEGCTLSTS follows USBLEGSUP in PCI configuration space */
+#define EHCI_LEGCTLSTS_OFFSET          4
+/* SMI enables: USB SMI, USB error, port change, frame list rollover, host system error, async advance (bits 0-5),
+   OS ownership change (13), PCI command (14), BAR (15) */
+#define EHCI_LEGCTLSTS_SMI_ENABLES     0x0000E03F
+/* SMI events, write 1 to clear: OS ownership change (29), PCI command (30), BAR (31) */
+#define EHCI_LEGCTLSTS_SMI_EVENTS      0xE0000000
+
+/* How long the firmware gets to release the controller, and the poll interval */
+#define EHCI_HANDOFF_TIMEOUT_MS        1000
+#define EHCI_HANDOFF_POLL_MS           10
+
 typedef union _EHCI_HC_STRUCTURAL_PARAMS {
   struct {
     ULONG PortCount            : 4;
