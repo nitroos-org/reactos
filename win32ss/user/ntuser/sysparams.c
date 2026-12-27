@@ -941,7 +941,8 @@ static BOOL
 SpiNotifyNCMetricsChanged(
     _In_ LONGLONG cyCaptionChange,
     _In_ LONGLONG cxFrameChange,
-    _In_ LONGLONG cyFrameChange)
+    _In_ LONGLONG cyFrameChange,
+    _In_ BOOL bBorderAlone)
 {
     PWND pwndDesktop, pwndCurrent;
     LONGLONG x, y, cx, cy;
@@ -969,6 +970,15 @@ SpiNotifyNCMetricsChanged(
         pwndCurrent = UserGetWindowObject(ahwnd[i]);
         if(!pwndCurrent)
             continue;
+
+        /* A change of the border alone does not lay a visible minimized top-level window out; it only gets
+           WM_NCPAINT, as on Windows 10 (measured). 1 is the region of the whole window */
+        if (bBorderAlone && pwndCurrent->spwndParent == pwndDesktop &&
+            (pwndCurrent->style & (WS_MINIMIZE | WS_VISIBLE)) == (WS_MINIMIZE | WS_VISIBLE))
+        {
+            co_IntSendMessageNoWait(UserHMGetHandle(pwndCurrent), WM_NCPAINT, 1, 0);
+            continue;
+        }
 
         x = pwndCurrent->rcWindow.left;
         y = pwndCurrent->rcWindow.top;
@@ -1218,9 +1228,16 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
         {
             LPNONCLIENTMETRICSW metrics = (LPNONCLIENTMETRICSW)pvParam;
             INT cyCaption, cxFrame, cyFrame;
+            const SIZE_T After = FIELD_OFFSET(NONCLIENTMETRICSW, iScrollWidth);
+            BOOL bBorderAlone;
 
             /* Fixup user's structure size */
             metrics->cbSize = sizeof(NONCLIENTMETRICSW);
+
+            /* Every member but the border width stays as it is (all that follows it) */
+            bBorderAlone = metrics->iBorderWidth != gspv.ncm.iBorderWidth &&
+                           RtlCompareMemory((PCHAR)metrics + After, (PCHAR)&gspv.ncm + After,
+                                            sizeof(NONCLIENTMETRICSW) - After) == sizeof(NONCLIENTMETRICSW) - After;
 
             if (!SpiSet(&gspv.ncm, metrics, sizeof(NONCLIENTMETRICSW), fl))
                 return 0;
@@ -1255,7 +1272,8 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
 
             if(!SpiNotifyNCMetricsChanged((LONGLONG)gpsi->aiSysMet[SM_CYCAPTION] - cyCaption,
                                           (LONGLONG)gpsi->aiSysMet[SM_CXFRAME] - cxFrame,
-                                          (LONGLONG)gpsi->aiSysMet[SM_CYFRAME] - cyFrame))
+                                          (LONGLONG)gpsi->aiSysMet[SM_CYFRAME] - cyFrame,
+                                          bBorderAlone))
                 return 0;
 
             return (UINT_PTR)KEY_METRIC;
