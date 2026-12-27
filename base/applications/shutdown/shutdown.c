@@ -220,8 +220,13 @@ int wmain(int argc, WCHAR *argv[])
         /* Abort the delayed system shutdown specified. */
         if (!AbortSystemShutdownW(opts.remote_system))
         {
+            error = GetLastError();
             ConResPuts(StdErr, IDS_ERROR_ABORT);
-            DisplayError(GetLastError());
+            DisplayError(error);
+
+            /* These two are the exit code as well: there is nothing to abort, or it is too late */
+            if (error == ERROR_NO_SHUTDOWN_IN_PROGRESS || error == ERROR_SHUTDOWN_IN_PROGRESS)
+                return error;
             return EXIT_FAILURE;
         }
         else
