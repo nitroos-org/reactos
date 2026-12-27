@@ -68,6 +68,7 @@ extern void func_ConsoleCP(void);
 extern void func_ConsoleHistoryBounds(void);
 extern void func_ConsoleHistoryBoundsPrivate(void);
 extern void func_ConsoleHistoryPopup(void);
+extern void func_ConsolePropsHistory(void);
 extern void func_CopyFile2(void);
 extern void func_CopyFile2Identity(void);
 extern void func_CopyFileStreams(void);
@@ -482,6 +483,7 @@ const struct test winetest_testlist[] =
     { "ConsoleHistoryBounds",        func_ConsoleHistoryBounds },
     { "ConsoleHistoryBoundsPrivate", func_ConsoleHistoryBoundsPrivate },
     { "ConsoleHistoryPopup",         func_ConsoleHistoryPopup },
+    { "ConsolePropsHistory",         func_ConsolePropsHistory },
     { "CopyFile2",                   func_CopyFile2 },
     { "CopyFile2Identity",           func_CopyFile2Identity },
     { "CopyFileStreams",             func_CopyFileStreams },

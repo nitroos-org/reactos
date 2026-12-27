@@ -16,6 +16,9 @@
 #define NDEBUG
 #include <debug.h>
 
+/* Largest history size and number of history buffers console properties may set: those SetConsoleHistoryInfo takes */
+#define CONSRV_PROPERTIES_HISTORY_MAX   32767
+
 /* GLOBALS ********************************************************************/
 
 extern const COLORREF s_Colors[16];
@@ -56,10 +59,15 @@ ConSrvApplyUserSettings(
         Console->FilterOnPaste = !!ConsoleInfoEx->FilterOnPaste;
     }
     /// Console->InputBufferSize = 0;
-    HistoryReshapeAllBuffers(Console,
-                             ConsoleInfo->HistoryBufferSize,
-                             ConsoleInfo->NumberOfHistoryBuffers,
-                             ConsoleInfo->HistoryNoDup);
+    /* History values above the limits are refused as SetConsoleHistoryInfo refuses them: the history stays as it was */
+    if (ConsoleInfo->HistoryBufferSize <= CONSRV_PROPERTIES_HISTORY_MAX &&
+        ConsoleInfo->NumberOfHistoryBuffers <= CONSRV_PROPERTIES_HISTORY_MAX)
+    {
+        HistoryReshapeAllBuffers(Console,
+                                 ConsoleInfo->HistoryBufferSize,
+                                 ConsoleInfo->NumberOfHistoryBuffers,
+                                 ConsoleInfo->HistoryNoDup);
+    }
 
     /* Copy the new console palette */
     // FIXME: Possible buffer overflow if s_colors is bigger than ConsoleInfo->ColorTable.
