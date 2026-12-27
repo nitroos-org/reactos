@@ -70,13 +70,21 @@ USBSTOR_ResetPipeWithHandle(
     return Status;
 }
 
-/* a reset work item is queued: the FDO's removal waits until it has run (USBSTOR_FdoHandleRemoveDevice) */
+/*
+ * A reset work item is queued: the removal of the FDO waits until it has run (USBSTOR_FdoHandleRemoveDevice).
+ * The lower device object is referenced from here until the work item routine is done with it. When the
+ * removal stops waiting after 10 s, it detaches from the lower device and the bus driver deletes it: the
+ * routine, which may still be inside a request to the USB stack, then calls a device object whose memory
+ * is still valid instead of one that was freed.
+ */
 static
 VOID
 USBSTOR_WorkItemQueued(
     IN PFDO_DEVICE_EXTENSION FDODeviceExtension)
 {
     KIRQL OldIrql;
+
+    ObReferenceObject(FDODeviceExtension->LowerDeviceObject);
 
     KeAcquireSpinLock(&FDODeviceExtension->CommonLock, &OldIrql);
     if (FDODeviceExtension->WorkItemsQueued++ == 0)
@@ -91,12 +99,16 @@ USBSTOR_WorkItemDone(
     IN PFDO_DEVICE_EXTENSION FDODeviceExtension)
 {
     KIRQL OldIrql;
+    PDEVICE_OBJECT LowerDeviceObject = FDODeviceExtension->LowerDeviceObject;
 
     KeAcquireSpinLock(&FDODeviceExtension->CommonLock, &OldIrql);
     ASSERT(FDODeviceExtension->WorkItemsQueued != 0);
     if (--FDODeviceExtension->WorkItemsQueued == 0)
         KeSetEvent(&FDODeviceExtension->WorkItemsDone, IO_NO_INCREMENT, FALSE);
     KeReleaseSpinLock(&FDODeviceExtension->CommonLock, OldIrql);
+
+    // after the event: the removal may go on from there, and the extension is not touched again
+    ObDereferenceObject(LowerDeviceObject);
 }
 
 VOID
@@ -109,9 +121,12 @@ USBSTOR_ResetPipeWorkItemRoutine(
     PFDO_DEVICE_EXTENSION FDODeviceExtension = (PFDO_DEVICE_EXTENSION)Ctx;
     PIRP_CONTEXT Context = &FDODeviceExtension->CurrentIrpContext;
 
-    // clear stall on the corresponding pipe
-    Status = USBSTOR_ResetPipeWithHandle(FDODeviceExtension->LowerDeviceObject, Context->Urb.UrbBulkOrInterruptTransfer.PipeHandle);
-    DPRINT1("USBSTOR_ResetPipeWithHandle Status %x\n", Status);
+    // clear stall on the corresponding pipe (not on a device that is gone: nothing to clear there)
+    if (!FDODeviceExtension->DeviceGone)
+    {
+        Status = USBSTOR_ResetPipeWithHandle(FDODeviceExtension->LowerDeviceObject, Context->Urb.UrbBulkOrInterruptTransfer.PipeHandle);
+        DPRINT1("USBSTOR_ResetPipeWithHandle Status %x\n", Status);
+    }
 
     // now resend the csw as the stall got cleared
     USBSTOR_SendCSWRequest(FDODeviceExtension, Context->Irp);
@@ -134,24 +149,26 @@ USBSTOR_ResetDeviceWorkItemRoutine(
 
     FDODeviceExtension = FdoDevice->DeviceExtension;
 
-    // a device that left the bus is not reset: every request fails at once (USBSTOR_StartIo)
+    // A device that left the bus is not reset: every request fails at once (USBSTOR_StartIo). The flag is
+    // read again before each request to the USB stack, so a removal that starts in the middle of a round
+    // ends it at the next step.
     for (ix = 0; ix < 3 && !FDODeviceExtension->DeviceGone; ++ix)
     {
         // first perform a mass storage reset step 1 in 5.3.4 USB Mass Storage Bulk Only Specification
         Status = USBSTOR_ResetDevice(FDODeviceExtension->LowerDeviceObject, FDODeviceExtension);
+        if (!NT_SUCCESS(Status) || FDODeviceExtension->DeviceGone)
+            continue;
+
+        // step 2 reset bulk in pipe section 5.3.4
+        Status = USBSTOR_ResetPipeWithHandle(FDODeviceExtension->LowerDeviceObject, FDODeviceExtension->InterfaceInformation->Pipes[FDODeviceExtension->BulkInPipeIndex].PipeHandle);
+        if (!NT_SUCCESS(Status) || FDODeviceExtension->DeviceGone)
+            continue;
+
+        // finally reset bulk out pipe
+        Status = USBSTOR_ResetPipeWithHandle(FDODeviceExtension->LowerDeviceObject, FDODeviceExtension->InterfaceInformation->Pipes[FDODeviceExtension->BulkOutPipeIndex].PipeHandle);
         if (NT_SUCCESS(Status))
         {
-            // step 2 reset bulk in pipe section 5.3.4
-            Status = USBSTOR_ResetPipeWithHandle(FDODeviceExtension->LowerDeviceObject, FDODeviceExtension->InterfaceInformation->Pipes[FDODeviceExtension->BulkInPipeIndex].PipeHandle);
-            if (NT_SUCCESS(Status))
-            {
-                // finally reset bulk out pipe
-                Status = USBSTOR_ResetPipeWithHandle(FDODeviceExtension->LowerDeviceObject, FDODeviceExtension->InterfaceInformation->Pipes[FDODeviceExtension->BulkOutPipeIndex].PipeHandle);
-                if (NT_SUCCESS(Status))
-                {
-                    break;
-                }
-            }
+            break;
         }
     }
 
