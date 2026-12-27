@@ -158,7 +158,13 @@ static DWORD WINAPI cut_thread(void *arg)
         char jp[MAX_PATH + 80];
         WIN32_FILE_ATTRIBUTE_DATA fa;
 
+        long base = 0, prev = 0;
+
         path_in_windir(jp, "system32\\nitro\\journal");
+        /* jrn:N counts the records a command adds: the journal may hold records of an earlier transaction when the command starts (and a new
+         * transaction may start a fresh journal, which shows as a smaller size) */
+        if (!strcmp(g_cut_kind, "jrn") && GetFileAttributesExA(jp, GetFileExInfoStandard, &fa))
+            base = prev = (long)(fa.nFileSizeLow / 4096);
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         for (;;)
         {
@@ -171,6 +177,10 @@ static DWORD WINAPI cut_thread(void *arg)
             {
                 /* every record of the journal is one block of 4096 bytes: the size says how many there are, and asking for it takes microseconds */
                 have = GetFileAttributesExA(jp, GetFileExInfoStandard, &fa) ? (long)(fa.nFileSizeLow / 4096) : 0;
+                if (have < prev)
+                    base = 0;
+                prev = have;
+                have -= base;
                 Sleep(0);
             }
             if (have >= g_cut_n)
