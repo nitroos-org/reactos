@@ -227,6 +227,7 @@ extern void func_LayoutToggleSingle(void);
 extern void func_WallpaperAccess(void);
 extern void func_WallpaperBitmaps(void);
 extern void func_WallpaperModeChange(void);
+extern void func_KeyMessageLParam(void);
 extern void func_LoadImage(void);
 extern void func_LoadImageGCC(void);
 extern void func_LoadImagePngIcon(void);
@@ -629,6 +630,7 @@ const struct test winetest_testlist[] =
     { "WmCharAnsi", func_WmCharAnsi },
     { "KeyboardLLHook", func_KeyboardLLHook },
     { "LayoutToggleSingle", func_LayoutToggleSingle },
+    { "KeyMessageLParam", func_KeyMessageLParam },
     { "LoadImage", func_LoadImage },
     { "LoadImageGCC", func_LoadImageGCC },
     { "WallpaperAccess", func_WallpaperAccess },

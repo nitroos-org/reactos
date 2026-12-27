@@ -199,6 +199,7 @@ list(APPEND SOURCE
     WallpaperBitmaps.c
     WallpaperModeChange.c
     LayeredCompose.c
+    KeyMessageLParam.c
     LoadImage.c
     LoadImageGCC.c
     LoadImagePngIcon.c
