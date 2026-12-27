@@ -1155,6 +1155,20 @@ ConioResizePlain(PCONSOLE Console,
 
     DPRINT("Resizing (%d,%d) to (%d,%d)\n", ScreenBuffer->ScreenBufferSize.X, ScreenBuffer->ScreenBufferSize.Y, Size.X, Size.Y);
 
+    /*
+     * The rows of a buffer that keeps its scrolled rows move up when the cursor would be below the new last row, as in
+     * a pseudoconsole of Windows 10 (measured): what was printed last stays, the top rows are kept with the scrolled ones.
+     */
+    if (ScreenBuffer->ScrollRows && !ScreenBuffer->Vt.InAltBuffer && ScreenBuffer->CursorPosition.Y >= Size.Y)
+    {
+        SHORT Up = ScreenBuffer->CursorPosition.Y - Size.Y + 1;
+
+        ConioRecordScrolledRows(ScreenBuffer, Up);
+        ScreenBuffer->ScrollMoved += Up;
+        ScreenBuffer->VirtualY = (USHORT)((ScreenBuffer->VirtualY + Up) % ScreenBuffer->ScreenBufferSize.Y);
+        ScreenBuffer->CursorPosition.Y -= Up;
+        ScreenBuffer->ViewOrigin.Y = max(0, ScreenBuffer->ViewOrigin.Y - Up);
+    }
     ConioResizeScrollback(ScreenBuffer, Size.X);
 
     OldBuffer = ScreenBuffer->Buffer;

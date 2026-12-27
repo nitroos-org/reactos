@@ -1575,8 +1575,8 @@ CollectUntil(HANDLE Output, CHAR *Data, DWORD Size, DWORD *Used, PCSTR Text, DWO
     return Found;
 }
 
-/* A terminal that gets narrower and lower keeps showing what was printed last: the rows at the top go, not the
- * ones at the cursor. */
+/* A terminal that gets lower keeps showing what was printed last: the rows at the top go, not the ones at the
+ * cursor. The same when it gets narrower too. */
 static VOID
 CheckShrink(PCWSTR ExePath, SHORT Width, SHORT Height)
 {
@@ -2015,6 +2015,7 @@ START_TEST(ConPty)
         CheckEarlyScrollback(ExePath, 3, FALSE);
         CheckEarlyScrollback(ExePath, 0, TRUE);
         CheckEarlyScrollback(ExePath, 1, TRUE);
+        CheckShrink(ExePath, 80, 15);
         CheckShrink(ExePath, 60, 15);
         CheckExtendedColors(ExePath, FALSE);
         CheckExtendedColors(ExePath, TRUE);
