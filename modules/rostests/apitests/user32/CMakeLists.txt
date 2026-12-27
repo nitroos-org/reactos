@@ -9,6 +9,7 @@ list(APPEND SOURCE
     AltTabSwitch.c
     AttachThreadInput.c
     AttachPendingInput.c
+    AttachedMouseBits.c
     AttachPendingScale.c
     AttachThreadInputGroup.c
     AttachThreadInputQueue.c
