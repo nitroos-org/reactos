@@ -33,7 +33,8 @@ typedef struct _SYS_SHUTDOWN_PARAMS
     WINDOWPLACEMENT wpPos;
 
     BOOLEAN bShuttingDown;
-    LONG lHandedOver;       /* The SAS window is to do it */
+    LONG lRequest;          /* The number of the request, never 0 once there was one */
+    LONG lHandedOver;       /* The number of the request that the SAS window is to do, or 0 */
     LONG lLogoffScreen;     /* The screen with the programs that hold up a logoff is there */
     LONG lCarriedOut;       /* It is too late to abort it */
     BOOLEAN bRebootAfterShutdown;
@@ -58,6 +59,7 @@ DoSystemShutdown(
     IN PSYS_SHUTDOWN_PARAMS pShutdownParams)
 {
     BOOL Success;
+    LONG lRequest = *(volatile LONG*)&pShutdownParams->lRequest;
 
     /* If shutdown has been cancelled, bail out now */
     if (!pShutdownParams->bShuttingDown)
@@ -66,11 +68,11 @@ DoSystemShutdown(
         return TRUE;
     }
 
-    InterlockedExchange(&pShutdownParams->lHandedOver, TRUE);
+    InterlockedExchange(&pShutdownParams->lHandedOver, lRequest);
     Success = PostMessageW(WLSession->SASWindow, WLX_WM_SYSTEM_SHUTDOWN, 0, 0);
     if (!Success)
     {
-        InterlockedExchange(&pShutdownParams->lHandedOver, FALSE);
+        InterlockedExchange(&pShutdownParams->lHandedOver, 0);
         InterlockedExchange(&pShutdownParams->lCarriedOut, FALSE);
 
         /* Something went wrong, cancel shutdown */
@@ -346,13 +348,16 @@ IsSystemShutdownPending(VOID)
 /*
  * For the SAS window: the EWX_* flags of the shutdown that was handed to it. FALSE when there is none.
  * What was asked for is only kept here: any program can send a message, and set flags in a request of its own.
+ * The message of a request that was aborted can still come when the next one waits for its time.
  */
 BOOL
 TakeSystemShutdown(
     _Out_ PUINT Flags)
 {
+    LONG lHandedOver = InterlockedExchange(&g_ShutdownParams.lHandedOver, 0);
+
     *Flags = 0;
-    if (!InterlockedExchange(&g_ShutdownParams.lHandedOver, FALSE) || !g_ShutdownParams.bShuttingDown)
+    if (lHandedOver == 0 || lHandedOver != g_ShutdownParams.lRequest || !g_ShutdownParams.bShuttingDown)
     {
         /* A message that belongs to no shutdown says nothing about the one that is pending */
         if (!IsSystemShutdownPending())
@@ -381,7 +386,10 @@ LogoffScreenShown(
 BOOL
 CarryOutSystemShutdown(VOID)
 {
-    if (!*(volatile LONG*)&g_ShutdownParams.lHandedOver ||
+    LONG lHandedOver = *(volatile LONG*)&g_ShutdownParams.lHandedOver;
+
+    if (lHandedOver == 0 ||
+        lHandedOver != g_ShutdownParams.lRequest ||
         !IsSystemShutdownPending() ||
         g_ShutdownParams.dwTimeout != 0 ||
         !g_ShutdownParams.bForceAppsClosed)
@@ -418,11 +426,16 @@ SystemShutdownEnded(VOID)
 DWORD
 TerminateSystemShutdown(VOID)
 {
+    LONG lRequest = *(volatile LONG*)&g_ShutdownParams.lRequest;
+
     if (*(volatile LONG*)&g_ShutdownParams.lCarriedOut)
         return ERROR_SHUTDOWN_IN_PROGRESS;
 
     if (_InterlockedCompareExchange8((volatile char*)&g_ShutdownParams.bShuttingDown, FALSE, TRUE) == FALSE)
         return ERROR_NO_SHUTDOWN_IN_PROGRESS;
+
+    /* Take it back from the SAS window, but not one that was asked for since */
+    InterlockedCompareExchange(&g_ShutdownParams.lHandedOver, 0, lRequest);
 
     return ERROR_SUCCESS;
 }
@@ -473,6 +486,8 @@ StartSystemShutdown(
         g_ShutdownParams.pszMessage = NULL;
     }
 
+    if (InterlockedIncrement(&g_ShutdownParams.lRequest) == 0)
+        InterlockedIncrement(&g_ShutdownParams.lRequest);
     g_ShutdownParams.dwTimeout = dwTimeout;
     g_ShutdownParams.bForceAppsClosed = bForceAppsClosed;
     g_ShutdownParams.bRebootAfterShutdown = bRebootAfterShutdown;
