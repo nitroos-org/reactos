@@ -33,6 +33,26 @@
 #include <debug.h>
 DBG_DEFAULT_CHANNEL(GdiFont);
 
+/* A copy of a LOGFONTW whose face name can be used as a string: all LF_FACESIZE characters of
+ * lfFaceName can be in use, the terminator is behind them */
+typedef struct _TERMINATED_LOGFONTW
+{
+    LOGFONTW LogFont;
+    WCHAR Terminator;
+} TERMINATED_LOGFONTW, *PTERMINATED_LOGFONTW;
+
+C_ASSERT(FIELD_OFFSET(TERMINATED_LOGFONTW, Terminator) ==
+         FIELD_OFFSET(TERMINATED_LOGFONTW, LogFont.lfFaceName) + LF_FACESIZE * sizeof(WCHAR));
+
+static inline VOID
+IntCopyLogFont(
+    _Out_ PTERMINATED_LOGFONTW pCopy,
+    _In_ const LOGFONTW *pLogFont)
+{
+    pCopy->LogFont = *pLogFont;
+    pCopy->Terminator = UNICODE_NULL;
+}
+
 typedef struct _FONTLINK
 {
     LIST_ENTRY ListEntry; //< Entry in the FONTLINK_CHAIN::FontLinkList
@@ -1416,10 +1436,11 @@ FontLink_FindEntryByName(PCWSTR pszFaceName)
 static PFONTLINK_ENTRY
 FontLink_FindEntry(const LOGFONTW *pLogFont)
 {
-    LOGFONTW lf = *pLogFont;
+    TERMINATED_LOGFONTW Copy;
 
-    SubstituteFontRecurse(&lf);
-    return FontLink_FindEntryByName(lf.lfFaceName);
+    IntCopyLogFont(&Copy, pLogFont);
+    SubstituteFontRecurse(&Copy.LogFont);
+    return FontLink_FindEntryByName(Copy.LogFont.lfFaceName);
 }
 
 static NTSTATUS
@@ -1454,7 +1475,8 @@ FontLink_Chain_Populate(
 {
     NTSTATUS Status;
     PFONTLINK pLink;
-    LOGFONTW lfBase;
+    TERMINATED_LOGFONTW Base;
+    LOGFONTW *plfBase = &Base.LogFont;
     PTEXTOBJ pTextObj = pChain->pBaseTextObj;
     PFONTGDI pFontGDI;
     PCWSTR pszLink;
@@ -1463,20 +1485,20 @@ FontLink_Chain_Populate(
 
     InitializeListHead(&pChain->FontLinkList);
 
-    lfBase = pTextObj->logfont.elfEnumLogfontEx.elfLogFont;
+    IntCopyLogFont(&Base, &pTextObj->logfont.elfEnumLogfontEx.elfLogFont);
     pFontGDI = ObjToGDI(pTextObj->Font, FONT);
-    lfBase.lfHeight = pFontGDI->lfHeight;
-    lfBase.lfWidth = pFontGDI->lfWidth;
+    plfBase->lfHeight = pFontGDI->lfHeight;
+    plfBase->lfWidth = pFontGDI->lfWidth;
 
     // Use pTextObj->TextFace if lfFaceName was empty
-    if (!lfBase.lfFaceName[0])
+    if (!plfBase->lfFaceName[0])
     {
         ASSERT(pTextObj->TextFace[0]);
-        RtlStringCchCopyW(lfBase.lfFaceName, _countof(lfBase.lfFaceName), pTextObj->TextFace);
+        RtlStringCchCopyW(plfBase->lfFaceName, _countof(plfBase->lfFaceName), pTextObj->TextFace);
     }
 
     // Fix lfCharSet
-    switch (lfBase.lfCharSet)
+    switch (plfBase->lfCharSet)
     {
         case ANSI_CHARSET:   bFixCharSet = !s_fFontLinkUseAnsi;    break;
         case OEM_CHARSET:    bFixCharSet = !s_fFontLinkUseOem;     break;
@@ -1484,9 +1506,9 @@ FontLink_Chain_Populate(
         default:             bFixCharSet = TRUE;                   break;
     }
     if (bFixCharSet)
-        lfBase.lfCharSet = DEFAULT_CHARSET;
+        plfBase->lfCharSet = DEFAULT_CHARSET;
 
-    pChain->LogFont = lfBase;
+    pChain->LogFont = *plfBase;
 
     // Load FontLink entry
     Status = FontLink_Chain_FindEntry(pChain, &pChain->LogFont);
@@ -1497,7 +1519,7 @@ FontLink_Chain_Populate(
     while (*pszLink)
     {
         DPRINT("pszLink: '%S'\n", pszLink);
-        pLink = FontLink_Create(pChain, &lfBase, pszLink);
+        pLink = FontLink_Create(pChain, plfBase, pszLink);
         if (pLink)
             InsertTailList(&pChain->FontLinkList, &pLink->ListEntry);
         pszLink += wcslen(pszLink) + 1;
@@ -1510,7 +1532,7 @@ FontLink_Chain_Populate(
         RtlStringCchCatW(szEntry, _countof(szEntry), L",");
         RtlStringCchCatW(szEntry, _countof(szEntry), s_szDefFontLinkFontName);
         DPRINT("szEntry: '%S'\n", szEntry);
-        pLink = FontLink_Create(pChain, &lfBase, szEntry);
+        pLink = FontLink_Create(pChain, plfBase, szEntry);
         if (pLink)
             InsertTailList(&pChain->FontLinkList, &pLink->ListEntry);
     }
@@ -4957,7 +4979,7 @@ FontLink_Chain_Dump(
     PFONTLINK pFontLink;
     INT iLink = 0;
 
-    DPRINT1("%S, %p, %p\n", pChain->LogFont.lfFaceName, pChain->pBaseTextObj, pChain->pDefFace);
+    DPRINT1("%.32S, %p, %p\n", pChain->LogFont.lfFaceName, pChain->pBaseTextObj, pChain->pDefFace);
 
     Head = &pChain->FontLinkList;
     for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
@@ -6916,7 +6938,8 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
     PPROCESSINFO Win32Process;
     ULONG MatchPenalty;
     LOGFONTW *pLogFont;
-    LOGFONTW SubstitutedLogFont;
+    TERMINATED_LOGFONTW Substituted;
+    LOGFONTW *pSubstitutedLogFont = &Substituted.LogFont;
     LOGFONTW Key;
     PREALIZE_CACHE_ENTRY CacheEntry = NULL;
     BOOLEAN Cacheable, Hit = FALSE;
@@ -6945,11 +6968,11 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
     pLogFont = &TextObj->logfont.elfEnumLogfontEx.elfLogFont;
 
     /* substitute */
-    SubstitutedLogFont = *pLogFont;
-    SubstituteFontRecurse(&SubstitutedLogFont);
-    DPRINT("Font '%S,%u' is substituted by '%S,%u'.\n",
+    IntCopyLogFont(&Substituted, pLogFont);
+    SubstituteFontRecurse(pSubstitutedLogFont);
+    DPRINT("Font '%.32S,%u' is substituted by '%S,%u'.\n",
            pLogFont->lfFaceName, pLogFont->lfCharSet,
-           SubstitutedLogFont.lfFaceName, SubstitutedLogFont.lfCharSet);
+           pSubstitutedLogFont->lfFaceName, pSubstitutedLogFont->lfCharSet);
 
     MatchPenalty = 0xFFFFFFFF;
 
@@ -6965,7 +6988,7 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
     }
     IntLockProcessPrivateFonts(Win32Process);
     Cacheable = IsListEmpty(&Win32Process->PrivateFontListHead);
-    FindBestFontFromList(&TextObj->Font, &MatchPenalty, &SubstitutedLogFont,
+    FindBestFontFromList(&TextObj->Font, &MatchPenalty, pSubstitutedLogFont,
                          &Win32Process->PrivateFontListHead);
     IntUnLockProcessPrivateFonts(Win32Process);
 
@@ -6974,10 +6997,10 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
     {
         PCHAR p;
         ULONG Hash = 2166136261u;
-        SIZE_T Len = wcsnlen(SubstitutedLogFont.lfFaceName, LF_FACESIZE);
+        SIZE_T Len = wcsnlen(pSubstitutedLogFont->lfFaceName, LF_FACESIZE);
 
         /* The key: the request up to the end of the face name, nothing after the name's terminator */
-        RtlCopyMemory(&Key, &SubstitutedLogFont, sizeof(Key));
+        RtlCopyMemory(&Key, pSubstitutedLogFont, sizeof(Key));
         if (Len < LF_FACESIZE)
             RtlZeroMemory(&Key.lfFaceName[Len], (LF_FACESIZE - Len) * sizeof(WCHAR));
         for (p = (PCHAR)&Key; p < (PCHAR)(&Key + 1); ++p)
@@ -6995,7 +7018,7 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
     }
     if (!Hit)
     {
-        FindBestFontFromList(&TextObj->Font, &MatchPenalty, &SubstitutedLogFont,
+        FindBestFontFromList(&TextObj->Font, &MatchPenalty, pSubstitutedLogFont,
                              &g_FontListHead);
         if (Cacheable && TextObj->Font)
         {
@@ -7014,7 +7037,7 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
 
     if (NULL == TextObj->Font)
     {
-        DPRINT1("Request font %S not found, no fonts loaded at all\n",
+        DPRINT1("Request font %.32S not found, no fonts loaded at all\n",
                 pLogFont->lfFaceName);
         Status = STATUS_NOT_FOUND;
     }
@@ -7026,7 +7049,7 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
 
         TextObj->TextFace[0] = UNICODE_NULL;
         IntLockFreeType();
-        if (MatchFontNames(SharedFace, SubstitutedLogFont.lfFaceName))
+        if (MatchFontNames(SharedFace, pSubstitutedLogFont->lfFaceName))
         {
             IntUnLockFreeType();
             RtlStringCchCopyW(TextObj->TextFace, _countof(TextObj->TextFace), pLogFont->lfFaceName);
@@ -7984,7 +8007,7 @@ NtGdiGetFontFamilyInfo(
     _Inout_ PLONG UnsafeInfoCount)
 {
     NTSTATUS Status;
-    LOGFONTW LogFont;
+    TERMINATED_LOGFONTW SafeLogFont;
     PFONTFAMILYINFO Info;
     LONG GotCount, AvailCount, SafeInfoCount;
     ULONG DataSize;
@@ -8008,12 +8031,13 @@ NtGdiGetFontFamilyInfo(
         EngSetLastError(ERROR_INVALID_PARAMETER);
         return -1;
     }
-    Status = MmCopyFromCaller(&LogFont, UnsafeLogFont, sizeof(LOGFONTW));
+    Status = MmCopyFromCaller(&SafeLogFont.LogFont, UnsafeLogFont, sizeof(LOGFONTW));
     if (!NT_SUCCESS(Status))
     {
         EngSetLastError(ERROR_INVALID_PARAMETER);
         return -1;
     }
+    SafeLogFont.Terminator = UNICODE_NULL;
     if (SafeInfoCount <= 0)
     {
         EngSetLastError(ERROR_INVALID_PARAMETER);
@@ -8036,7 +8060,7 @@ NtGdiGetFontFamilyInfo(
     }
 
     /* Retrieve the information */
-    AvailCount = IntGetFontFamilyInfo(Dc, &LogFont, Info, SafeInfoCount);
+    AvailCount = IntGetFontFamilyInfo(Dc, &SafeLogFont.LogFont, Info, SafeInfoCount);
     GotCount = min(AvailCount, SafeInfoCount);
     SafeInfoCount = AvailCount;
 
