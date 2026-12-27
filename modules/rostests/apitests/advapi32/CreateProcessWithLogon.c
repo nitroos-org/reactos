@@ -773,12 +773,9 @@ START_TEST(CreateProcessWithLogon)
 
     /*
      * A caller on a window station that is not interactive: with no desktop named the child gets the
-     * caller's window station and desktop, never WinSta0. Both are open to everyone: what the default DACL
-     * of the caller gives a program there is not the question here (its logon SID entry has no right to make windows).
+     * caller's window station and desktop, never WinSta0
      */
     {
-        SECURITY_DESCRIPTOR Sd;
-        SECURITY_ATTRIBUTES Sa = { sizeof(Sa), &Sd, FALSE };
         WCHAR WsName[40];
         CHAR Mode[96], WsNameA[40];
         HWINSTA hOldWs = GetProcessWindowStation(), hWs;
@@ -787,9 +784,7 @@ START_TEST(CreateProcessWithLogon)
         StringCchPrintfW(WsName, RTL_NUMBER_OF(WsName), L"rguiws%lx", GetCurrentProcessId());
         WideCharToMultiByte(CP_ACP, 0, WsName, -1, WsNameA, sizeof(WsNameA), NULL, NULL);
         StringCchPrintfA(Mode, RTL_NUMBER_OF(Mode), "gui %s Default", WsNameA);
-        InitializeSecurityDescriptor(&Sd, SECURITY_DESCRIPTOR_REVISION);
-        SetSecurityDescriptorDacl(&Sd, TRUE, NULL, FALSE);
-        hWs = CreateWindowStationW(WsName, 0, GENERIC_ALL, &Sa);
+        hWs = CreateWindowStationW(WsName, 0, GENERIC_ALL, NULL);
         if (hWs == NULL)
         {
             skip("CreateWindowStation failed: %lu\n", GetLastError());
@@ -798,7 +793,7 @@ START_TEST(CreateProcessWithLogon)
         {
             if (SetProcessWindowStation(hWs))
             {
-                hDesk = CreateDesktopW(L"Default", NULL, NULL, 0, GENERIC_ALL, &Sa);
+                hDesk = CreateDesktopW(L"Default", NULL, NULL, 0, GENERIC_ALL, NULL);
                 if (hDesk != NULL && SetThreadDesktop(hDesk))
                 {
                     Exit = RunChild(User, TestPassword, Mode, NULL, &Started, &Error);

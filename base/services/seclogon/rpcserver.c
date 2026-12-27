@@ -187,6 +187,33 @@ SeclGetCallerLogonSid(
     return ERROR_SUCCESS;
 }
 
+/* Whether the calling process runs under the logon of the system itself and has no logon SID to hand on */
+static
+BOOL
+SeclIsSystemCaller(
+    _In_ HANDLE hCallerProcess)
+{
+    static const LUID SystemLuid = SYSTEM_LUID;
+    TOKEN_STATISTICS Statistics;
+    HANDLE hToken;
+    PSID Sid = NULL;
+    DWORD Length;
+    BOOL bSystem = FALSE;
+
+    if (!OpenProcessToken(hCallerProcess, TOKEN_QUERY, &hToken))
+        return FALSE;
+    if (GetTokenInformation(hToken, TokenStatistics, &Statistics, sizeof(Statistics), &Length) &&
+        RtlEqualLuid(&Statistics.AuthenticationId, &SystemLuid))
+    {
+        Sid = SeclGetLogonSid(hToken, TRUE);
+        bSystem = (Sid == NULL);
+    }
+    if (Sid != NULL)
+        HeapFree(GetProcessHeap(), 0, Sid);
+    CloseHandle(hToken);
+    return bSystem;
+}
+
 /*
  * The environment block of a request, as CreateProcessAsUserW reads it (UTF-16 with CREATE_UNICODE_ENVIRONMENT,
  * ANSI otherwise): every entry ends inside the Size bytes of the block, and so does the empty entry that ends
@@ -331,6 +358,16 @@ SeclCreateProcessWithLogonW(
      */
     if (pRequest->dwRequestFlags & SECL_REQUEST_CALLER_DESKTOP)
     {
+        /*
+         * Measured on Windows 10 (19045): the call of a LocalSystem service fails when it names no desktop. There is
+         * no logon SID that would let the program into the window station of the caller.
+         */
+        if (SeclIsSystemCaller(hTargetProcessHandle))
+        {
+            WARN("LocalSystem names no desktop for the program\n");
+            dwError = ERROR_ACCESS_DENIED;
+            goto done;
+        }
         dwError = SeclGetCallerLogonSid(hBinding, hTargetProcessHandle, &CallerLogonSid);
         if (dwError != ERROR_SUCCESS)
             goto done;
