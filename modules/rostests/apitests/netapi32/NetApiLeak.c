@@ -17,8 +17,10 @@
 #include <lmwksta.h>
 #include <lmaccess.h>
 
-#define CALL_ITERATIONS     10000
-#define WARMUP_ITERATIONS   200
+/* A leak costs at least one block per call, so 2000 calls are 20 times the allowed growth. Each call is an RPC to a
+ * service: 10000 calls of each of the 11 forms took 300 seconds in an i386 Debug guest. */
+#define CALL_ITERATIONS     2000
+#define WARMUP_ITERATIONS   100
 
 typedef struct _HEAP_TOTALS
 {
