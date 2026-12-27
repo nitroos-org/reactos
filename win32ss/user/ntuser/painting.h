@@ -1,6 +1,7 @@
 #pragma once
 
 #define FLASHW_MASK         0x0000000f
+#define FLASHW_ENDSCOUNT    0x00000200
 #define FLASHW_SYSTIMER     0x00000400
 #define FLASHW_FINISHED     0x00000800
 #define FLASHW_STARTED      0x00001000
