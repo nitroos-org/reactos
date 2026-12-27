@@ -27,6 +27,7 @@ extern void func_PduAuthLenBounds(void);
 extern void func_primitive_handle(void);
 extern void func_FirstPipeInstance(void);
 extern void func_RestrictedServerPipe(void);
+extern void func_SendReceiveFailure(void);
 extern void func_SetAuthInfoRows(void);
 extern void func_RpcHttpShortRead(void);
 extern void func_BindAckBounds(void);
@@ -62,6 +63,7 @@ const struct test winetest_testlist[] =
     { "primitive_handle", func_primitive_handle },
     { "FirstPipeInstance", func_FirstPipeInstance },
     { "RestrictedServerPipe", func_RestrictedServerPipe },
+    { "SendReceiveFailure", func_SendReceiveFailure },
     { "SetAuthInfoRows", func_SetAuthInfoRows },
     { "RpcHttpShortRead", func_RpcHttpShortRead },
     { "BindAckBounds", func_BindAckBounds },
