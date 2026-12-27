@@ -1559,7 +1559,7 @@ static void row_label(void)
     }
     /* the call the engine itself makes for a replaced file (the backend's rename). This row runs on our system only and shows what that rename leaves: the
      * file under the target name carries the label and audit list of the SOURCE (here the staged file's: none), not the target's, which is also what the
-     * measured MoveFileEx(replace) line of Windows says (l369). The engine's own call was not run on Windows. */
+     * measured MoveFileEx(replace) line of Windows says. The engine's own call was not run on Windows. */
     {
         char before_t[300], before_s[300], after[300];
         int r;
