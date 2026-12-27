@@ -628,6 +628,9 @@ ConSrvConnectInternal(IN PCSR_PROCESS CsrProcess,
             return Status;
         }
 
+        ConSrvSetFirstTitle(ProcessData, ConnectInfo->ConsoleTitle,
+                            min(ConnectInfo->TitleLength, sizeof(ConnectInfo->ConsoleTitle)));
+
         if (ConnectInfo->ConsoleStartInfo.dwStartupFlags & STARTF_USESTDHANDLES)
         {
             /* The standard handles were named explicitly: one that names a

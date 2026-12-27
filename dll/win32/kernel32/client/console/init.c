@@ -760,6 +760,10 @@ ConDllInitialize(IN ULONG Reason,
 
         /* The server must know whether the standard handles were named explicitly */
         ConnectInfo.ConsoleStartInfo.dwStartupFlags = Parameters->WindowFlags;
+
+        /* The first program of a pseudoconsole gives the console its title */
+        ConnectInfo.TitleLength = min(Parameters->WindowTitle.Length, sizeof(ConnectInfo.ConsoleTitle));
+        RtlCopyMemory(ConnectInfo.ConsoleTitle, Parameters->WindowTitle.Buffer, ConnectInfo.TitleLength);
     }
 
     /* Initialize the Input EXE name */

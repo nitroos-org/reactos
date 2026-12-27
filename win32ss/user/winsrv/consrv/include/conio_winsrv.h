@@ -194,6 +194,7 @@ typedef struct _CONSRV_CONSOLE
 
 /****************************** Other properties ******************************/
     LIST_ENTRY PopupWindows;                /* List of popup windows */
+    BOOLEAN TitlePending;                   /* TRUE in a pseudoconsole until its first program connects: that one gives the title */
     UNICODE_STRING OriginalTitle;           /* Original title of console, the one defined when the console leader is launched; it never changes. Always NULL-terminated */
     UNICODE_STRING Title;                   /* Title of console. Always NULL-terminated */
     COLORREF   Colors[16];                  /* Colour palette */
@@ -210,6 +211,7 @@ typedef struct _CONSRV_CONSOLE
 #define CONSRV_CONSOLE_DELETED  0x40000000
 
 /* console.c */
+VOID ConSrvSetFirstTitle(PCONSOLE_PROCESS_DATA ProcessData, PCWCH Title, ULONG Length);
 VOID ConioPause(PCONSRV_CONSOLE Console, UCHAR Flags);
 VOID ConioUnpause(PCONSRV_CONSOLE Console, UCHAR Flags);
 
