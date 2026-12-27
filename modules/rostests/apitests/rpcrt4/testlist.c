@@ -26,6 +26,7 @@ extern void func_ntlm_auth(void);
 extern void func_PduAuthLenBounds(void);
 extern void func_primitive_handle(void);
 extern void func_FirstPipeInstance(void);
+extern void func_RefusedPipeClient(void);
 extern void func_RestrictedServerPipe(void);
 extern void func_SetAuthInfoRows(void);
 extern void func_RpcHttpShortRead(void);
@@ -61,6 +62,7 @@ const struct test winetest_testlist[] =
     { "PduAuthLenBounds", func_PduAuthLenBounds },
     { "primitive_handle", func_primitive_handle },
     { "FirstPipeInstance", func_FirstPipeInstance },
+    { "RefusedPipeClient", func_RefusedPipeClient },
     { "RestrictedServerPipe", func_RestrictedServerPipe },
     { "SetAuthInfoRows", func_SetAuthInfoRows },
     { "RpcHttpShortRead", func_RpcHttpShortRead },

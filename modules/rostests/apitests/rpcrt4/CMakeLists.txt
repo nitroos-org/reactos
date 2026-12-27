@@ -47,6 +47,7 @@ list(APPEND SOURCE
     PduAuthLenBounds.c
     primitive_handle.c
     FirstPipeInstance.c
+    RefusedPipeClient.c
     RestrictedServerPipe.c
     SetAuthInfoRows.c
     RpcHttpShortRead.c
