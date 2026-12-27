@@ -3048,11 +3048,13 @@ co_WinPosSetWindowPosEx(
                      read, so what would come from there stays invalid. (A DC that draws into another window's
                      surface, a child's into its top-level window's, reads where the old window was, like a screen
                      DC.) */
-                  PREGION SrcRgn = IntSysCreateRectpRgn(-SrcDx, -SrcDy,
-                                                        NewWindowRect.right - NewWindowRect.left - SrcDx,
-                                                        NewWindowRect.bottom - NewWindowRect.top - SrcDy);
+                  RECTL SrcRect = { -SrcDx, -SrcDy, NewWindowRect.right - NewWindowRect.left - SrcDx,
+                                    NewWindowRect.bottom - NewWindowRect.top - SrcDy };
+                  PREGION SrcRgn = IntSysCreateRectpRgnIndirect(&SrcRect);
                   if (SrcRgn)
                   {
+                     /* The clip region of the DC can hold more than CopyRgn (MoveRgn): what is copied is cut as well */
+                     RECTL_bIntersectRect(&CopyRect, &CopyRect, &SrcRect);
                      IntGdiCombineRgn(CopyRgn, CopyRgn, SrcRgn, RGN_AND);
                      REGION_Delete(SrcRgn);
                   }

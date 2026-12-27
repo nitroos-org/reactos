@@ -123,6 +123,17 @@ UserGetScreenRectOfDC(HDC hDC, RECTL *prcScreen)
    return TRUE;
 }
 
+/* Moves a rectangle by any distance: a coordinate beyond the range of a LONG stays at its end */
+static
+VOID FASTCALL
+UserOffsetScrollRect(RECTL *prcl, INT dx, INT dy)
+{
+   prcl->left = (LONG)max(min((LONGLONG)prcl->left + dx, LONG_MAX), LONG_MIN);
+   prcl->right = (LONG)max(min((LONGLONG)prcl->right + dx, LONG_MAX), LONG_MIN);
+   prcl->top = (LONG)max(min((LONGLONG)prcl->top + dy, LONG_MAX), LONG_MIN);
+   prcl->bottom = (LONG)max(min((LONGLONG)prcl->bottom + dy, LONG_MAX), LONG_MIN);
+}
+
 static
 INT FASTCALL
 UserScrollDC(
@@ -162,7 +173,7 @@ UserScrollDC(
    }
 
    rcDst = rcSrc;
-   RECTL_vOffsetRect(&rcDst, dx, dy);
+   UserOffsetScrollRect(&rcDst, dx, dy);
    RECTL_bIntersectRect(&rcDst, &rcDst, &rcClip);
 
    if (!NtGdiBitBlt( hDC,
@@ -171,8 +182,8 @@ UserScrollDC(
                      rcDst.right - rcDst.left,
                      rcDst.bottom - rcDst.top,
                      hDC,
-                     rcDst.left - dx,
-                     rcDst.top - dy,
+                     (LONG)((LONGLONG)rcDst.left - dx),
+                     (LONG)((LONGLONG)rcDst.top - dy),
                      SRCCOPY,
                      CLR_INVALID,
                      0))
@@ -237,7 +248,7 @@ UserScrollDC(
 
       /* Begin with the shifted and then clipped scroll rect */
       rcDst = rcScroll;
-      RECTL_vOffsetRect(&rcDst, dx, dy);
+      UserOffsetScrollRect(&rcDst, dx, dy);
       RECTL_bIntersectRect(&rcDst, &rcDst, &rcClip);
       if (RgnUpdate)
       {
