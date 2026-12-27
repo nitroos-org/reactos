@@ -3068,10 +3068,11 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       goto cleanup;
    }
 
-   Window->rcWindow.left = Cs->x;
-   Window->rcWindow.top = Cs->y;
-   Window->rcWindow.right = Cs->x + Size.cx;
-   Window->rcWindow.bottom = Cs->y + Size.cy;
+   /* A new window starts within the coordinates and sizes of 16 bits (Windows 10, measured) */
+   Window->rcWindow.left = min(max(Cs->x, -32768), 32767);
+   Window->rcWindow.top = min(max(Cs->y, -32768), 32767);
+   Window->rcWindow.right = Window->rcWindow.left + min(max(Size.cx, 0), MAXUSHORT);
+   Window->rcWindow.bottom = Window->rcWindow.top + min(max(Size.cy, 0), MAXUSHORT);
  /*
    if (0 != (Window->style & WS_CHILD) && ParentWindow)
    {
@@ -3087,8 +3088,14 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       if ( ((Cs->style & WS_CHILD) == WS_CHILD) &&
           ((ParentWindow->ExStyle & WS_EX_LAYOUTRTL) ==  WS_EX_LAYOUTRTL))
       {
-          Window->rcWindow.right = ParentWindow->rcClient.right - (Window->rcWindow.left - ParentWindow->rcClient.left);
-          Window->rcWindow.left = Window->rcWindow.right - Size.cx;
+          /* Mirrored from the position and size the window starts with, so the limits above hold for it too
+             (Windows 10, measured). In 64 bits: the parent can be at an end of the range of a LONG */
+          LONG Width = Window->rcWindow.right - Window->rcWindow.left;
+          LONGLONG Right = (LONGLONG)ParentWindow->rcClient.right -
+                           ((LONGLONG)Window->rcWindow.left - ParentWindow->rcClient.left);
+
+          Window->rcWindow.right = IntWindowCoord(Right);
+          Window->rcWindow.left = IntWindowCoord(Right - Width);
       }
    }
 

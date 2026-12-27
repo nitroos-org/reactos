@@ -1750,8 +1750,11 @@ co_WinPosDoWinPosChanging(PWND Window,
                           PWINDOWPOS WinPos,
                           PRECTL WindowRect,
                           PRECTL ClientRect,
-                          PPOINT ParentOffset)
+                          PPOINT ParentOffset,
+                          PSIZE Extent)
 {
+   LONGLONG Right, Bottom;
+
    ASSERT_REFS_CO(Window);
 
    /* Send WM_WINDOWPOSCHANGING message */
@@ -1790,17 +1793,22 @@ co_WinPosDoWinPosChanging(PWND Window,
       ParentOffset->y = Window->spwndParent->rcClient.top;
    }
 
+   /* The right and bottom edges are summed in 64 bits: the size can be what the window made of it in
+      WM_WINDOWPOSCHANGING, any value. A negative one counts as zero */
+   Right = WindowRect->right;
+   Bottom = WindowRect->bottom;
+
    if (!(WinPos->flags & SWP_NOSIZE))
    {
       if (Window->style & WS_MINIMIZE)
       {
-         WindowRect->right  = WindowRect->left + UserGetSystemMetrics(SM_CXMINIMIZED);
-         WindowRect->bottom = WindowRect->top  + UserGetSystemMetrics(SM_CYMINIMIZED);
+         Right  = (LONGLONG)WindowRect->left + UserGetSystemMetrics(SM_CXMINIMIZED);
+         Bottom = (LONGLONG)WindowRect->top  + UserGetSystemMetrics(SM_CYMINIMIZED);
       }
       else
       {
-         WindowRect->right = WindowRect->left + WinPos->cx;
-         WindowRect->bottom = WindowRect->top + WinPos->cy;
+         Right = (LONGLONG)WindowRect->left + max(WinPos->cx, 0);
+         Bottom = (LONGLONG)WindowRect->top + max(WinPos->cy, 0);
       }
    }
 
@@ -1820,12 +1828,19 @@ co_WinPosDoWinPosChanging(PWND Window,
 
       WindowRect->left    = X;
       WindowRect->top     = Y;
-      WindowRect->right  += X - Window->rcWindow.left;
-      WindowRect->bottom += Y - Window->rcWindow.top;
+      Right  += (LONGLONG)X - Window->rcWindow.left;
+      Bottom += (LONGLONG)Y - Window->rcWindow.top;
 
       RECTL_vOffsetRect(ClientRect, X - Window->rcWindow.left,
                                     Y - Window->rcWindow.top);
    }
+
+   /* An edge that does not fit in a LONG: the window is empty in that direction (Windows 10, measured). The size that
+      was asked for is still the one WM_WINDOWPOSCHANGED reports */
+   Extent->cx = (LONG)(Right - WindowRect->left);
+   Extent->cy = (LONG)(Bottom - WindowRect->top);
+   WindowRect->right = (Right > MAXLONG || Right < (LONG)MINLONG) ? WindowRect->left : (LONG)Right;
+   WindowRect->bottom = (Bottom > MAXLONG || Bottom < (LONG)MINLONG) ? WindowRect->top : (LONG)Bottom;
    WinPos->flags |= SWP_NOCLIENTMOVE | SWP_NOCLIENTSIZE;
 
    TRACE( "hwnd %p, after %p, swp %d,%d %dx%d flags %08x\n",
@@ -2430,6 +2445,7 @@ co_WinPosSetWindowPosEx(
    ULONG WvrFlags = 0;
    RECTL OldWindowRect, OldClientRect;
    POINT ParentOffset;
+   SIZE Extent;
    BOOL GroupNotice;
    int RgnType;
    HDC Dc;
@@ -2494,7 +2510,7 @@ co_WinPosSetWindowPosEx(
       WinPos.flags |= SWP_NOSENDCHANGING;
    }
 
-   co_WinPosDoWinPosChanging(Window, &WinPos, &NewWindowRect, &NewClientRect, &ParentOffset);
+   co_WinPosDoWinPosChanging(Window, &WinPos, &NewWindowRect, &NewClientRect, &ParentOffset, &Extent);
 
    /* Does the window still exist? */
    if (!IntIsWindow(WinPos.hwnd))
@@ -3387,6 +3403,9 @@ co_WinPosSetWindowPosEx(
       WinPos.y = NewWindowRect.top;
       WinPos.cx = NewWindowRect.right - NewWindowRect.left;
       WinPos.cy = NewWindowRect.bottom - NewWindowRect.top;
+      /* Empty although a size was asked for: an edge did not fit (see co_WinPosDoWinPosChanging) */
+      if (WinPos.cx == 0 && Extent.cx > 0) WinPos.cx = Extent.cx;
+      if (WinPos.cy == 0 && Extent.cy > 0) WinPos.cy = Extent.cy;
       /* The position is in the coordinates SetWindowPos takes, as in WM_WINDOWPOSCHANGING: relative to
          the client area of the parent for a child window. NewWindowRect is in screen coordinates; the
          offset is the one co_WinPosDoWinPosChanging used, whatever the callbacks did to the parent since. */
