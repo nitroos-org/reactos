@@ -69,6 +69,7 @@ list(APPEND SOURCE
     DM_REPOSITION.c
     DpiFunctions.c
     DrawFrameControlMarks.c
+    DragDetect.c
     DrawIconEx.c
     DrawText.c
     EditChildUserObjects.c
