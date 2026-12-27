@@ -35,6 +35,7 @@ typedef struct _GUI_INIT_INFO
     HICON hIcon;
     HICON hIconSm;
     BOOLEAN IsWindowVisible;
+    CLIENT_ID LeaderId;
     GUI_CONSOLE_INFO TermInfo;
 } GUI_INIT_INFO, *PGUI_INIT_INFO;
 
@@ -1132,6 +1133,7 @@ GuiInitFrontEnd(IN OUT PFRONTEND This,
     GuiData->ActiveBuffer = Console->ActiveBuffer;
     GuiData->hWindow = NULL;
     GuiData->IsWindowVisible = GuiInitInfo->IsWindowVisible;
+    GuiData->InitialLeader = GuiInitInfo->LeaderId;
 
     /* The console can be resized */
     Console->FixedSize = FALSE;
@@ -2001,6 +2003,7 @@ GuiLoadFrontEnd(IN OUT PFRONTEND FrontEnd,
         return STATUS_UNSUCCESSFUL;
     }
 
+    GuiInitInfo->LeaderId = ConsoleInitInfo->LeaderId;
     GuiInitInfo->IsWindowVisible = ConsoleInitInfo->IsWindowVisible;
     if (GuiInitInfo->IsWindowVisible)
     {

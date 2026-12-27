@@ -25,8 +25,8 @@ ChildMain(PCWSTR Path)
 {
     HWND hWnd = GetConsoleWindow();
     DWORD Pid = 0, Tid, Out[7];
-    HMODULE Win32u = LoadLibraryW(L"win32u.dll");
-    PFN_QUERYWINDOW Query = Win32u ? (PFN_QUERYWINDOW)GetProcAddress(Win32u, "NtUserQueryWindow") : NULL;
+    HMODULE Win32u;
+    PFN_QUERYWINDOW Query;
     ULONG_PTR QueryPid = 0, QueryTid = 0;
     HANDLE hFile;
     DWORD Written;
@@ -34,7 +34,10 @@ ChildMain(PCWSTR Path)
     if (!hWnd)
         return 100;
 
+    /* The very first thing asked: the ids must be there as soon as the handle of the window is */
     Tid = GetWindowThreadProcessId(hWnd, &Pid);
+    Win32u = LoadLibraryW(L"win32u.dll");
+    Query = Win32u ? (PFN_QUERYWINDOW)GetProcAddress(Win32u, "NtUserQueryWindow") : NULL;
     if (Query)
     {
         QueryPid = Query(hWnd, QUERY_PROCESS_ID);

@@ -868,6 +868,9 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
     /* Set-up the code page */
     ConsoleInfo->CodePage = GetOEMCP();
 
+    /* The window of the console must hold the ids of its leader from the moment it exists */
+    ConsoleInitInfo->LeaderId = ConsoleLeaderProcess->ClientId;
+
     /*
      * Initialize the ConSrv terminal and give it a chance to load
      * its own settings and override the console settings.

@@ -90,6 +90,7 @@ typedef struct _GUI_CONSOLE_DATA
     LONG DisplayModeDone;       /* Number of the last one the window thread handled */
     HANDLE hDisplayModeEvent;   /* Set when DisplayModeDone changes */
     HANDLE hWakeEvent;          /* The input thread's wake event, set by PM_CREATE_CONSOLE */
+    CLIENT_ID InitialLeader;    /* The process and thread that created the console: written to the window as it is created */
     LIST_ENTRY InputThreadLink; /* In the input thread's window list (that thread only) */
     DWORD BlinkRestartTick;     /* When the blink timer was last (re)started (window thread only) */
     DWORD PaintCost;            /* Milliseconds the last paint took (window thread only) */
