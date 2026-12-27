@@ -584,8 +584,31 @@ static NTSTATUS query_sd(HANDLE h, SECURITY_INFORMATION info, PSECURITY_DESCRIPT
     return st;
 }
 
-/* The file that takes the place of another one gets the access rights of the one it replaces; a file that replaces nothing gets the rights of a new
- * file (inside the engine directory: the ones it was created with). h is the file that is renamed, td the directory that receives it. 1 on success. */
+/* the owner, group and list of an open file as one self-relative block, and the flags that say whether the list is protected */
+#define SD_PARTS (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION)
+
+static SECURITY_INFORMATION sd_apply_info(PSECURITY_DESCRIPTOR sd)
+{
+    SECURITY_DESCRIPTOR_CONTROL ctl = 0;
+    ULONG rev;
+
+    if (!NT_SUCCESS(RtlGetControlSecurityDescriptor(sd, &ctl, &rev)))
+        ctl = 0;
+    return SD_PARTS | ((ctl & SE_DACL_PROTECTED) ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
+}
+
+/* Setting an owner other than the caller needs the restore privilege; the update program runs as the system, which has it. */
+static void enable_restore_privilege(void)
+{
+    BOOLEAN was;
+
+    RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE, TRUE, FALSE, &was);
+}
+
+/* The file that takes the place of another one gets the owner, the group and the access list (with its protected flag) of the one it replaces, read
+ * through a handle opened below the directory handle that is held for the rename; a failed read or set stops the rename (never a silent fallback to
+ * the rights the staged file has). A file that replaces nothing gets the rights of a new file (inside the engine directory: the ones it was created
+ * with). h is the file that is renamed, td the directory that receives it. 1 on success. */
 static int give_rights(struct nu_w32fs *fs, HANDLE h, HANDLE td, const char *tl, int engine_target)
 {
     HANDLE t = NULL;
@@ -608,19 +631,92 @@ static int give_rights(struct nu_w32fs *fs, HANDLE h, HANDLE td, const char *tl,
     {
         PSECURITY_DESCRIPTOR sd = NULL;
 
-        st = query_sd(t, DACL_SECURITY_INFORMATION, &sd);
+        st = query_sd(t, SD_PARTS, &sd);
         CloseHandle(t);
         if (!NT_SUCCESS(st))
         {
             g_last_status = st;
             return 0;
         }
-        st = NtSetSecurityObject(h, DACL_SECURITY_INFORMATION, sd);
+        enable_restore_privilege();
+        st = NtSetSecurityObject(h, sd_apply_info(sd), sd);
         free(sd);
         if (!NT_SUCCESS(st))
             g_last_status = st;
         return NT_SUCCESS(st);
     }
+}
+
+/* the rights of a file as text (the hex of the self-relative block), for the journal: what a rollback gives back to a file that is not there any more */
+static int w_get_sd(void *ctx, const char *path, char *hex, size_t cap)
+{
+    struct nu_w32fs *fs = ctx;
+    HANDLE h;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    NTSTATUS st;
+    ULONG len;
+    int r = open_file(fs, path, READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_OPEN, SHARE_ALL, NULL, &h);
+
+    if (r)
+        return r;
+    st = query_sd(h, SD_PARTS, &sd);
+    CloseHandle(h);
+    if (!NT_SUCCESS(st))
+        return map_status(st);
+    len = RtlLengthSecurityDescriptor(sd);
+    if (len == 0 || (size_t)len * 2 + 1 > cap)
+    {
+        free(sd);
+        g_last_status = STATUS_BUFFER_TOO_SMALL;
+        return NU_FS_ERR;
+    }
+    for (ULONG i = 0; i < len; i++)
+        sprintf(hex + 2 * i, "%02x", ((const BYTE *)sd)[i]);
+    free(sd);
+    return NU_FS_OK;
+}
+
+static int unhex_block(const char *hex, BYTE *out, size_t cap, ULONG *len)
+{
+    size_t n = strlen(hex);
+
+    if (!n || (n & 1) || n / 2 > cap)
+        return 0;
+    for (size_t i = 0; i < n / 2; i++)
+    {
+        int v = 0;
+        for (int k = 0; k < 2; k++)
+        {
+            char c = hex[2 * i + k];
+            int d = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
+            if (d < 0)
+                return 0;
+            v = v * 16 + d;
+        }
+        out[i] = (BYTE)v;
+    }
+    *len = (ULONG)(n / 2);
+    return 1;
+}
+
+static int w_set_sd(void *ctx, const char *path, const char *hex)
+{
+    struct nu_w32fs *fs = ctx;
+    BYTE blk[1100];
+    ULONG len = 0;
+    HANDLE h;
+    NTSTATUS st;
+    int r;
+
+    if (!unhex_block(hex, blk, sizeof(blk), &len) || !RtlValidRelativeSecurityDescriptor((PSECURITY_DESCRIPTOR)blk, len, SD_PARTS))
+        return NU_FS_ERR;
+    r = open_file(fs, path, WRITE_OWNER | WRITE_DAC | FILE_READ_ATTRIBUTES, FILE_OPEN, SHARE_ALL, NULL, &h);
+    if (r)
+        return r;
+    enable_restore_privilege();
+    st = NtSetSecurityObject(h, sd_apply_info((PSECURITY_DESCRIPTOR)blk), (PSECURITY_DESCRIPTOR)blk);
+    CloseHandle(h);
+    return NT_SUCCESS(st) ? NU_FS_OK : map_status(st);
 }
 
 static int w_rename(void *ctx, const char *from, const char *to)
@@ -640,7 +736,7 @@ static int w_rename(void *ctx, const char *from, const char *to)
     if (r) return r;
     r = walk(fs, to, tb, sizeof(tb), &tl, &td);
     if (r) { CloseHandle(fd); return r; }
-    st = open_rel(fd, fl, DELETE | FILE_READ_ATTRIBUTES | WRITE_DAC, FILE_OPEN, FILE_NON_DIRECTORY_FILE, SHARE_ALL, NULL, NULL, &h);
+    st = open_rel(fd, fl, DELETE | FILE_READ_ATTRIBUTES | WRITE_DAC | WRITE_OWNER, FILE_OPEN, FILE_NON_DIRECTORY_FILE, SHARE_ALL, NULL, NULL, &h);
     if (st == STATUS_ACCESS_DENIED)         /* a file this backend did not create: it keeps the rights it has */
         st = open_rel(fd, fl, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_NON_DIRECTORY_FILE, SHARE_ALL, NULL, NULL, &h);
     else if (NT_SUCCESS(st))
@@ -1091,6 +1187,8 @@ static int open_impl(const WCHAR *ntpath, const WCHAR *drive, nu_w32fs **out, nu
     fs->iface.flush = w_flush;
     fs->iface.flush_dir = w_flush_dir;
     fs->iface.rename = w_rename;
+    fs->iface.get_sd = w_get_sd;
+    fs->iface.set_sd = w_set_sd;
     fs->iface.remove = w_remove;
     fs->iface.hash = w_hash;
     fs->iface.mkdirs = w_mkdirs;

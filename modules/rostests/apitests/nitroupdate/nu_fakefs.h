@@ -20,6 +20,7 @@ typedef struct ff_ino                   /* a file or directory object; names poi
     uint8_t *data;
     size_t   len, flushed;
     int      is_dir;
+    char     sd[NU_SD_HEXMAX + 2];  /* the rights of the file as the interface hands them out; empty = the rights of a new file */
 } ff_ino;
 
 typedef struct ff_ent                   /* a name */
@@ -69,6 +70,7 @@ typedef struct nufs
     unsigned block_bytes;   /* what block_size answers; 0 means 512 */
     unsigned mutations;     /* operations that changed something (for "recovery of a clean state writes nothing") */
     unsigned ndirflush;     /* flush_dir calls that happened */
+    const char *sd_fail_path;   /* get_sd and set_sd fail for this path (exact, case-insensitive) */
     unsigned flushdir_fail_at;  /* the flush_dir call number N (counted by ndirflush, 1 based) fails with an error and flushes nothing */
 } nufs;
 
@@ -98,6 +100,8 @@ const ff_ino *nufs_find(const nufs *s, const char *path);
 int nufs_put(nufs *s, const char *path, const void *data, size_t len);   /* test setup: durable file (parent directories are made) */
 void nufs_drop_prefix(nufs *s, const char *prefix);       /* test setup: remove every file below prefix (live and durable) */
 int nufs_any_suffix(const nufs *s, const char *suffix, char *found, size_t cap);   /* 1 if a file name ends with suffix */
+int nufs_put_sd(nufs *s, const char *path, const char *hex);   /* test setup: give a file rights */
+const char *nufs_get_sd(const nufs *s, const char *path);      /* the rights text of a file, or NULL when there is no file */
 size_t nufs_npending(const nufs *s);                      /* unflushed namespace operations */
 
 #endif

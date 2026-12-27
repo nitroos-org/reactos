@@ -201,6 +201,8 @@ static int c_list(void *c, const char *d, int (*cb)(void *, const char *), void 
 static int c_free(void *c, uint64_t *b) { return CF(c)->real.free_space(CF(c)->real.ctx, b); }
 static int c_trusted(void *c, const char *d) { return CF(c)->real.dir_trusted(CF(c)->real.ctx, d); }
 static int c_block(void *c, uint32_t *b) { return CF(c)->real.block_size(CF(c)->real.ctx, b); }
+static int c_get_sd(void *c, const char *p, char *h, size_t cap) { return CF(c)->real.get_sd(CF(c)->real.ctx, p, h, cap); }
+static int c_set_sd(void *c, const char *p, const char *h) { int r = CF(c)->real.set_sd(CF(c)->real.ctx, p, h); tick(CF(c), "set_sd", p, r); return r; }
 
 static void cfs_init(cfs *c, nu_fs *real)
 {
@@ -211,6 +213,7 @@ static void cfs_init(cfs *c, nu_fs *real)
     c->iface.flush_dir = c_flush_dir; c->iface.rename = c_rename; c->iface.remove = c_remove; c->iface.hash = c_hash;
     c->iface.mkdirs = c_mkdirs; c->iface.list = c_list; c->iface.free_space = c_free; c->iface.dir_trusted = c_trusted;
     c->iface.block_size = c_block;
+    c->iface.get_sd = c_get_sd; c->iface.set_sd = c_set_sd;
 }
 
 static void on_record(void *ctx, const char *line)

@@ -31,7 +31,9 @@ typedef struct nu_fs
     int (*append)(void *ctx, const char *path, const uint8_t *data, size_t len);                /* creates when absent */
     int (*flush)(void *ctx, const char *path);                                                  /* the data (and size) of the file is durable */
     int (*flush_dir)(void *ctx, const char *dir);                                               /* creates, renames and removes in dir are durable; NOENT if no dir */
-    int (*rename)(void *ctx, const char *from, const char *to);                                 /* replaces to; BUSY when to is in use */
+    int (*rename)(void *ctx, const char *from, const char *to);                                 /* replaces to; BUSY when to is in use. The file that
+                                                                                                 * replaces another one has the owner, group and list of the
+                                                                                                 * replaced one afterwards; when that cannot be done the rename fails */
     int (*remove)(void *ctx, const char *path);                                                 /* NOENT when absent, BUSY when in use */
     int (*hash)(void *ctx, const char *path, uint8_t out[32], int *exists, uint64_t *size);     /* SHA-256 of the whole file */
     int (*mkdirs)(void *ctx, const char *path);                                                 /* a directory and its parents, idempotent */
@@ -45,7 +47,13 @@ typedef struct nu_fs
      * every record to 4096 bytes so that a torn write cannot reach an earlier record; that holds only when the unit is not larger. Required: apply
      * refuses when the method is absent, fails, or answers 0, more than 4096 or a size that does not divide 4096. */
     int (*block_size)(void *ctx, uint32_t *bytes);
+    /* the owner, group and access list of a file (with the flag that says the list is protected) as lower case hex text of at most NU_SD_HEXMAX
+     * characters: NOENT when there is no such file, ERR when it cannot be read or is larger. set_sd gives a file those rights again (ERR when it
+     * does not take them). Required for an apply, like dir_trusted: without them the rights of a replaced file cannot be kept or given back. */
+    int (*get_sd)(void *ctx, const char *path, char *hex, size_t cap);
+    int (*set_sd)(void *ctx, const char *path, const char *hex);
 } nu_fs;
+#define NU_SD_HEXMAX 2048
 
 /* fixed engine paths (below the system directory) */
 #define NU_P_ENGINE     "system32/nitro"
