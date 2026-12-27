@@ -2147,11 +2147,61 @@ static void t_hostile_records(void)
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
+/* what an administrator can do with a journal that the engine refuses to read: move it aside and apply the same release again. The plan is made from the hashes of
+ * the files that are on the disk, so what a cut left half done is finished; the old record of the update (last.json) is the one of the update before. A cut at
+ * every point of an apply, the journal moved aside before anything else runs. */
+static void t_stuck_journal(void)
+{
+    world s1, w;
+    trel r1, r2;
+    nu_txn_blobs b;
+    nu_txn_result res;
+    unsigned n_ops, done = 0, mixed = 0, finished = 0, staged_left = 0, wrong_seq = 0, cuts;
+    int rc;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    w_clone(&w, &s1);
+    w.fs.ops = 0;
+    rc = op_apply(&w, &r2);
+    n_ops = w.fs.ops;
+    NUT_CHECK(rc == NU_OK && n_ops > 20, "an apply without a cut takes %u operations\n", n_ops);
+    w_free(&w);
+    for (cuts = 1; cuts <= n_ops; cuts++)
+    {
+        w_clone(&w, &s1);
+        w.fs.crash_at = cuts;
+        op_apply(&w, &r2);
+        nufs_reboot(&w.fs, FF_KEPT);
+        if (!matches(&w.fs, X_OLD, NX) && !matches(&w.fs, X_NEW, NX))
+            mixed++;
+        w.iface.remove(w.iface.ctx, NU_P_JOURNAL);
+        w.iface.remove(w.iface.ctx, NU_P_JOURNALOLD);
+        rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        nu_txn_result_free(&res);
+        done++;
+        if (rc == NU_OK && matches(&w.fs, X_NEW, NX))
+            finished++;
+        if (installed_seq(&w) != 2)
+            wrong_seq++;
+        if (any_stage_file(&w))
+            staged_left++;
+        w_free(&w);
+    }
+    printf("  stuck journal: %u cuts, %u left a mix of old and new files, %u finished by an apply of the same release, %u with staged files left, %u with a wrong installed seq\n",
+           done, mixed, finished, staged_left, wrong_seq);
+    NUT_CHECK(done == n_ops && finished == done && wrong_seq == 0, "with the journal moved aside, an apply of the same release finishes every cut (%u of %u, wrong seq %u)\n", finished, done, wrong_seq);
+    NUT_CHECK(mixed > 0, "some of the cuts really left a mix of old and new files (%u)\n", mixed);
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
 static void nut_run(int quick)
 {
     t_basic();
     t_rights();
     t_hostile_records();
+    t_stuck_journal();
     t_refusals();
     t_busy();
     t_journal_damage();
