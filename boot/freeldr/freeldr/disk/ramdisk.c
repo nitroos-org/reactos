@@ -127,13 +127,17 @@ RamDiskLoadVirtualFile(
           FileName, DefaultPath ? DefaultPath : "n/a");
     Status = FsOpenFile(FileName, DefaultPath, OpenReadOnly, &RamFileId);
     if (Status != ESUCCESS)
+    {
+        UiMessageBox("Failed to load RAM disk file '%s'", FileName ? FileName : "");
         return Status;
+    }
 
     /* Get the file or device size */
     Status = ArcGetFileInformation(RamFileId, &Information);
     if (Status != ESUCCESS)
     {
         ArcClose(RamFileId);
+        UiMessageBox("Failed to load RAM disk file '%s'", FileName ? FileName : "");
         return Status;
     }
     /* NOTE: For partitions, StartingAddress/EndingAddress are the start/end
