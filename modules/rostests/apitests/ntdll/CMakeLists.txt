@@ -92,6 +92,7 @@ list(APPEND SOURCE
     load_notifications.c
     locale.c
     LpcCallbackRequest.c
+    LpcDatagramAfterClose.c
     LpcMessageSizes.c
     LpcRequestData.c
     LpcReceiveTimeout.c
