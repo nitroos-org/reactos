@@ -67,6 +67,7 @@ extern void func_ProcessExitThreads(void);
 extern void func_ConsoleCP(void);
 extern void func_ConsoleHistoryBounds(void);
 extern void func_ConsoleHistoryBoundsPrivate(void);
+extern void func_ConsoleHistoryLazyCount(void);
 extern void func_ConsoleHistoryPopup(void);
 extern void func_CopyFile2(void);
 extern void func_CopyFile2Identity(void);
@@ -478,6 +479,7 @@ const struct test winetest_testlist[] =
     { "ConsoleCP",                   func_ConsoleCP },
     { "ConsoleHistoryBounds",        func_ConsoleHistoryBounds },
     { "ConsoleHistoryBoundsPrivate", func_ConsoleHistoryBoundsPrivate },
+    { "ConsoleHistoryLazyCount",    func_ConsoleHistoryLazyCount },
     { "ConsoleHistoryPopup",         func_ConsoleHistoryPopup },
     { "CopyFile2",                   func_CopyFile2 },
     { "CopyFile2Identity",           func_CopyFile2Identity },
