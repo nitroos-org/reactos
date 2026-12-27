@@ -600,7 +600,10 @@ static SECURITY_INFORMATION sd_apply_info(PSECURITY_DESCRIPTOR sd)
 /* Setting an owner other than the caller needs the restore privilege; the update program runs as the system, which has it. The privilege is on only
  * for the one call that sets the rights (priv_on before, priv_off after, on the failure path too): nothing else this program does runs with it. A
  * token that does not hold it makes priv_on answer 0; the set is still tried (it works when the owner is one the caller may give) and its own answer
- * is the one that counts. */
+ * is the one that counts.
+ * The privilege is switched on the process token: for that instant every thread of the process holds it, and two threads switching it at once could leave
+ * it on. That cannot happen while all of the engine's file work runs under the engine lock (one thread at a time) and no other thread of the service
+ * touches files; a service with worker threads that do file work must switch it on a thread token instead. */
 static int priv_on(BOOLEAN *was)
 {
     *was = FALSE;
