@@ -18,7 +18,8 @@ typedef struct _HISTORY_BUFFER
 {
     LIST_ENTRY ListEntry;
     ULONG Position;
-    ULONG MaxEntries;
+    ULONG MaxEntries;   /* the most commands the history keeps */
+    ULONG Capacity;     /* the entries the array has room for (it grows with the lines stored) */
     ULONG NumEntries;
     UNICODE_STRING  ExeName;
     PUNICODE_STRING Entries;
@@ -47,16 +48,14 @@ ConvertInputUnicodeToAnsi(PCONSRV_CONSOLE Console,
 #define CONSRV_HISTORY_SIZE_MAX     32767
 #define CONSRV_HISTORY_BUFFERS_MAX  32767
 
-/*
- * Largest number of commands ConsolepSetNumberOfCommands takes. Windows 10 22H2 measured: every count up to 1000000 is
- * taken (larger counts were not tried). The count sizes an allocation of the console server, so it stays bounded.
- */
-#define CONSRV_HISTORY_COMMANDS_MAX 1000000
+/* The array of a new history buffer has room for this many entries (or for MaxEntries when that is less) */
+#define CONSRV_HISTORY_INITIAL_ENTRIES 16UL
 
 /*
- * The list of entries of a history buffer takes NumEntries * sizeof(UNICODE_STRING)
- * bytes. The count comes from the client (or from the registry): a count whose
- * byte size does not fit a SIZE_T is refused.
+ * The array of entries of a history buffer takes Capacity * sizeof(UNICODE_STRING) bytes. The number of
+ * commands a history keeps (MaxEntries) comes from the client (or from the registry) and allocates nothing: the
+ * array grows with the lines that are stored (HistoryGrowEntries). A count whose byte size does not fit a
+ * SIZE_T is refused.
  */
 static PUNICODE_STRING
 HistoryAllocEntries(IN ULONG NumEntries)
@@ -91,9 +90,10 @@ HistoryCurrentBuffer(
         Hist = ConsoleAllocHeap(0, sizeof(HISTORY_BUFFER) + ExeName->Length);
         if (!Hist) return NULL;
         Hist->MaxEntries = Console->HistoryBufferSize;
+        Hist->Capacity = min(Hist->MaxEntries, CONSRV_HISTORY_INITIAL_ENTRIES);
         Hist->NumEntries = 0;
         Hist->Position = 0;
-        Hist->Entries = HistoryAllocEntries(Hist->MaxEntries);
+        Hist->Entries = HistoryAllocEntries(Hist->Capacity);
         if (!Hist->Entries)
         {
             ConsoleFreeHeap(Hist);
@@ -181,18 +181,45 @@ HistoryDeleteBuffer(PCONSRV_CONSOLE Console, PHISTORY_BUFFER Hist)
         Console->NumberOfHistoryBuffers--;
 }
 
+/*
+ * Makes room for one more entry: the array doubles, up to MaxEntries. Nothing is allocated for entries
+ * that have not been stored.
+ */
+static BOOLEAN
+HistoryGrowEntries(
+    IN PHISTORY_BUFFER Hist)
+{
+    ULONGLONG NewCapacity;
+    PUNICODE_STRING NewEntryList;
+
+    if (Hist->NumEntries < Hist->Capacity)
+        return TRUE;
+
+    NewCapacity = max((ULONGLONG)Hist->Capacity * 2, CONSRV_HISTORY_INITIAL_ENTRIES);
+    NewCapacity = min(NewCapacity, (ULONGLONG)Hist->MaxEntries);
+    if (NewCapacity <= Hist->NumEntries)
+        return FALSE;
+
+    NewEntryList = HistoryAllocEntries((ULONG)NewCapacity);
+    if (!NewEntryList)
+        return FALSE;
+
+    RtlCopyMemory(NewEntryList, Hist->Entries, Hist->NumEntries * sizeof(UNICODE_STRING));
+    ConsoleFreeHeap(Hist->Entries);
+    Hist->Entries = NewEntryList;
+    Hist->Capacity = (ULONG)NewCapacity;
+    return TRUE;
+}
+
+/*
+ * Sets the number of commands the history keeps. It only trims: entries above the new maximum are removed
+ * and the array is made smaller when it is larger than needed. It never allocates for the new maximum.
+ */
 static NTSTATUS
 HistoryResizeBuffer(
     IN PHISTORY_BUFFER Hist,
     IN ULONG NumCommands)
 {
-    PUNICODE_STRING OldEntryList = Hist->Entries;
-    PUNICODE_STRING NewEntryList;
-
-    NewEntryList = HistoryAllocEntries(NumCommands);
-    if (!NewEntryList)
-        return STATUS_NO_MEMORY;
-
     /*
      * If necessary, shrink by removing the newest entries: Windows 10 22H2 measured that
      * after a resize to one entry the history lists the first entry that was entered.
@@ -209,10 +236,20 @@ HistoryResizeBuffer(
         Hist->Position = Hist->NumEntries - 1;
 
     Hist->MaxEntries = NumCommands;
-    RtlCopyMemory(NewEntryList, Hist->Entries,
-                  Hist->NumEntries * sizeof(UNICODE_STRING));
-    Hist->Entries = NewEntryList;
-    ConsoleFreeHeap(OldEntryList);
+
+    /* An array larger than the new maximum is made smaller; when that cannot be done the array stays as it is */
+    if (Hist->Capacity > NumCommands)
+    {
+        PUNICODE_STRING NewEntryList = HistoryAllocEntries(NumCommands);
+
+        if (NewEntryList)
+        {
+            RtlCopyMemory(NewEntryList, Hist->Entries, Hist->NumEntries * sizeof(UNICODE_STRING));
+            ConsoleFreeHeap(Hist->Entries);
+            Hist->Entries = NewEntryList;
+            Hist->Capacity = NumCommands;
+        }
+    }
 
     return STATUS_SUCCESS;
 }
@@ -268,8 +305,12 @@ HistoryAddEntry(PCONSRV_CONSOLE Console,
                       --Hist->NumEntries * sizeof(UNICODE_STRING));
     }
 
-    if (NT_SUCCESS(RtlDuplicateUnicodeString(0, Entry, &Hist->Entries[Hist->NumEntries])))
+    /* The array has room for the entries stored so far; it grows with the lines, not with the maximum */
+    if (HistoryGrowEntries(Hist) &&
+        NT_SUCCESS(RtlDuplicateUnicodeString(0, Entry, &Hist->Entries[Hist->NumEntries])))
+    {
         Hist->NumEntries++;
+    }
     Hist->Position = (Hist->NumEntries != 0) ? (Hist->NumEntries - 1) : 0;
 }
 
@@ -616,10 +657,6 @@ CON_API(SrvSetConsoleNumberOfCommands,
     {
         return STATUS_INVALID_PARAMETER;
     }
-
-    /* The count comes from the client and sizes an allocation of this process */
-    if (SetHistoryNumberCommandsRequest->NumCommands > CONSRV_HISTORY_COMMANDS_MAX)
-        return STATUS_INVALID_PARAMETER;
 
     Hist = HistoryFindBuffer(Console,
                              SetHistoryNumberCommandsRequest->ExeName,
