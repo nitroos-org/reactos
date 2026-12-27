@@ -690,6 +690,7 @@ ExpSetTimer(IN PETIMER Timer,
     PETHREAD Thread = PsGetCurrentThread();
     PETHREAD TimerThread;
     ULONG DerefsToDo = 0;
+    LARGE_INTEGER DueTimeFromNow;
 
     /* A relative due time too large to convert never expires */
     TimerDueTime = ExpClampDueTime(TimerDueTime);
@@ -774,9 +775,21 @@ ExpSetTimer(IN PETIMER Timer,
     /*
      * Enable and Set the Timer. A high resolution timer always gets the DPC: it tells when a
      * one-shot timer has expired and no longer needs the fast clock.
+     *
+     * KeSetTimerEx counts a relative due time from the interrupt time, which stands still
+     * between clock interrupts: up to 15.6 ms old when the clock is not raised yet, so that a
+     * 1 ms timer can expire right away. A high resolution timer must not expire early: count
+     * its due time from now, as KeDelayExecutionThread does.
      */
+    DueTimeFromNow = TimerDueTime;
+    if ((Timer->Flags & ETIMER_HIGH_RESOLUTION) && (TimerDueTime.QuadPart < 0))
+    {
+        LONGLONG Phase = KiQueryClockPhase();
+        if (DueTimeFromNow.QuadPart > (MINLONGLONG + Phase)) DueTimeFromNow.QuadPart -= Phase;
+        DueTimeFromNow = ExpClampDueTime(DueTimeFromNow);
+    }
     KeSetTimerEx(&Timer->KeTimer,
-                 TimerDueTime,
+                 DueTimeFromNow,
                  Period,
                  (TimerApcRoutine || (Timer->Flags & ETIMER_HIGH_RESOLUTION)) ?
                  &Timer->TimerDpc : NULL);
