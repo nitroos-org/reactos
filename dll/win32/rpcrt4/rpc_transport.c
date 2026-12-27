@@ -654,7 +654,9 @@ static RPC_STATUS rpcrt4_open_pipe(const RpcQualityOfService *QOS, LPCSTR pname,
       return RPC_S_INVALID_ENDPOINT_FORMAT;
 #endif
     }
-    if (!wait || !WaitNamedPipeA(pname, NMPWAIT_WAIT_FOREVER)) {
+    /* ncalrpc waits for an endpoint that is just being made, and only for that: after any other error the wait can
+     * succeed at once (it finds the pipe whose name the rest of this one follows) and the open fails again, for ever */
+    if (!wait || err != ERROR_FILE_NOT_FOUND || !WaitNamedPipeA(pname, NMPWAIT_WAIT_FOREVER)) {
       err = GetLastError();
       WARN("connection failed, error=%lx\n", err);
       return RPC_S_SERVER_UNAVAILABLE;

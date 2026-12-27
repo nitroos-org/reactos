@@ -4,7 +4,7 @@
  * PURPOSE:     An ncacn_np call that cannot open the endpoint's pipe: RPC_S_ACCESS_DENIED for a client that the pipe
  *              refuses and for a thread that impersonates at the identification or anonymous level,
  *              RPC_S_SERVER_UNAVAILABLE for an endpoint that does not exist, RPC_S_INVALID_ENDPOINT_FORMAT for a
- *              name below that of an endpoint
+ *              name below that of an endpoint. An ncalrpc call to such a name fails at once
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The server is this process. The clients are threads of it that impersonate a copy of their own process token, and a
@@ -35,6 +35,14 @@ extern LONG g_ac_srv_calls;
 
 static char Prefix[64];     /* of the pipe names of this run */
 
+/* The name of an ncalrpc endpoint has no \pipe\ before it */
+#define IS_LOCAL(Name)  (!strncmp(Name, "lrpc", 4))
+
+static void MakeEndpoint(char *Endpoint, const char *PipePrefix, const char *Name)
+{
+    sprintf(Endpoint, "%s%s", IS_LOCAL(Name) ? PipePrefix + strlen("\\pipe\\") : PipePrefix, Name);
+}
+
 /* One call on the endpoint Name: 0 for a call that returned the right sum, else the status it failed with */
 static DWORD Call(const char *PipePrefix, const char *Name, HANDLE Token)
 {
@@ -44,8 +52,8 @@ static DWORD Call(const char *PipePrefix, const char *Name, HANDLE Token)
     RPC_STATUS Status;
     DWORD Result;
 
-    sprintf(Endpoint, "%s%s", PipePrefix, Name);
-    Status = RpcStringBindingComposeA(NULL, (RPC_CSTR)"ncacn_np", NULL, (RPC_CSTR)Endpoint, NULL, &StringBinding);
+    MakeEndpoint(Endpoint, PipePrefix, Name);
+    Status = RpcStringBindingComposeA(NULL, (RPC_CSTR)(IS_LOCAL(Name) ? "ncalrpc" : "ncacn_np"), NULL, (RPC_CSTR)Endpoint, NULL, &StringBinding);
     if (Status == RPC_S_OK)
     {
         Status = RpcBindingFromStringBindingA(StringBinding, &Binding);
@@ -204,8 +212,8 @@ static BOOL AddEndpoint(const char *Name, const char *Text)
         ok(0, "descriptor %s: %lu\n", Text, GetLastError());
         return FALSE;
     }
-    sprintf(Endpoint, "%s%s", Prefix, Name);
-    Status = RpcServerUseProtseqEpA((RPC_CSTR)"ncacn_np", RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_CSTR)Endpoint, Descriptor);
+    MakeEndpoint(Endpoint, Prefix, Name);
+    Status = RpcServerUseProtseqEpA((RPC_CSTR)(IS_LOCAL(Name) ? "ncalrpc" : "ncacn_np"), RPC_C_PROTSEQ_MAX_REQS_DEFAULT, (RPC_CSTR)Endpoint, Descriptor);
     ok(Status == RPC_S_OK, "RpcServerUseProtseqEp %s: %ld\n", Endpoint, Status);
     LocalFree(Descriptor);
     return Status == RPC_S_OK;
@@ -220,6 +228,7 @@ START_TEST(RefusedPipeClient)
     {
         { "impersonation", SD_OPEN }, { "identification", SD_OPEN }, { "anonymous", SD_OPEN },
         { "low", SD_OPEN }, { "low-list", SD_LIST }, { "low-label", SD_LABEL },
+        { "lrpc", SD_OPEN },
     };
     HANDLE Token;
     TOKEN_ELEVATION Elevation = { 0 };
@@ -272,6 +281,11 @@ START_TEST(RefusedPipeClient)
         TestLowProcess(Token, "missing", "Low process, no endpoint", RPC_S_SERVER_UNAVAILABLE);
         CloseHandle(Token);
     }
+
+    /* last: a client that never returns goes on until the process ends */
+    TestThread("lrpc", "ncalrpc endpoint", SecurityImpersonation, 0);
+    TestThread("lrpc-missing", "ncalrpc, no endpoint", SecurityImpersonation, RPC_S_SERVER_UNAVAILABLE);
+    TestThread("lrpc\\below", "ncalrpc, a name below an endpoint", SecurityImpersonation, RPC_S_SERVER_UNAVAILABLE);
 
     ac_server_stop();
 }
