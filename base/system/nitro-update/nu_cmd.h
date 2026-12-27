@@ -35,5 +35,6 @@ int nu_cmd_verify(const nu_cmd_cfg *cfg);                           /* the insta
 int nu_cmd_repair(const nu_cmd_cfg *cfg, const char *channel);      /* puts back missing or changed files of the installed release */
 int nu_cmd_hold(const nu_cmd_cfg *cfg, int mode);                   /* mode 1 set, 0 clear, -1 say which */
 int nu_cmd_rollback(const nu_cmd_cfg *cfg);
+int nu_cmd_forget_state(const nu_cmd_cfg *cfg);                     /* an administrator's way out of a saved state that cannot be read: puts it aside */
 
 #endif

@@ -1681,6 +1681,7 @@ static int cmd_run(const nu_cmd_cfg *base, int which, int arg)
         case 4: rc = nu_cmd_verify(base); break;
         case 5: rc = nu_cmd_hold(base, arg); break;
         case 6: rc = nu_cmd_rollback(base); break;
+        case 7: rc = nu_cmd_forget_state(base); break;
     }
     return rc;
 }
@@ -1784,6 +1785,64 @@ static void row_cmd(void)
     NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "rolled back"), "rollback (exit %d: %s)\n", rc, g_cmd_out);
     rc = cmd_run(&cfg, 4, 0);
     NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "release 1") && strstr(g_cmd_out, "0 missing, 0 changed"), "after the rollback verify says release 1, all as recorded (exit %d: %s)\n", rc, g_cmd_out);
+    /* a saved state that cannot be read: kept while it reads, put aside (never deleted) only by the command that is asked for it */
+    {
+        WCHAR sp[MAX_PATH], bp[MAX_PATH];
+        static const char *const texts[] = { "{}\n", "{\"channels\":{\"test\":{\"seq\":3}}}\n", "garbage", "{\"channels\":[]}", "" };
+        size_t k;
+
+        swprintf(sp, L"%ls\\system32\\nitro\\state.json", root);
+        swprintf(bp, L"%ls\\system32\\nitro\\state.json.unreadable", root);
+        DeleteFileW(sp);
+        DeleteFileW(bp);
+        rc = cmd_run(&cfg, 7, 0);
+        NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "no saved state"), "forget-state with no state: nothing to do (exit %d: %s)\n", rc, g_cmd_out);
+        for (k = 0; k < sizeof(texts) / sizeof(texts[0]); k++)
+        {
+            HANDLE h = CreateFileW(sp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            DWORD n;
+            int readable = k < 2;
+
+            NUT_CHECK(h != INVALID_HANDLE_VALUE, "state text %u written\n", (unsigned)k);
+            if (h == INVALID_HANDLE_VALUE)
+                continue;
+            if (strlen(texts[k]))
+                WriteFile(h, texts[k], (DWORD)strlen(texts[k]), &n, NULL);
+            CloseHandle(h);
+            rc = cmd_run(&cfg, 7, 0);
+            if (readable)
+                NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "can be read") && GetFileAttributesW(sp) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(bp) == INVALID_FILE_ATTRIBUTES,
+                          "forget-state on a readable state %u: refused, nothing moved (exit %d: %s)\n", (unsigned)k, rc, g_cmd_out);
+            else
+            {
+                char nb[512] = "";
+                HANDLE h2 = CreateFileW(sp, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+                DWORD got = 0;
+                char ob[64] = "";
+                HANDLE h3 = CreateFileW(bp, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+
+                if (h2 != INVALID_HANDLE_VALUE)
+                {
+                    ReadFile(h2, nb, sizeof(nb) - 1, &got, NULL);
+                    CloseHandle(h2);
+                }
+                if (h3 != INVALID_HANDLE_VALUE)
+                {
+                    DWORD g3 = 0;
+                    ReadFile(h3, ob, sizeof(ob) - 1, &g3, NULL);
+                    CloseHandle(h3);
+                    ob[g3] = 0;
+                }
+                NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "is forgotten") && strstr(g_cmd_out, "older than 1") && h3 != INVALID_HANDLE_VALUE && !strncmp(ob, texts[k], strlen(texts[k]) < 63 ? strlen(texts[k]) : 63) &&
+                          strstr(nb, "\"installed_seq\": 1") && !strstr(nb, "channels"),
+                          "forget-state on an unreadable state %u: the old file kept beside, a new state with the installed release (exit %d: %s | %s)\n", (unsigned)k, rc, g_cmd_out, nb);
+                nu_state_parse((const uint8_t *)nb, strlen(nb), &st);
+                NUT_CHECK(st.installed_seq == 1, "the new state reads back\n");
+            }
+            DeleteFileW(sp);
+            DeleteFileW(bp);
+        }
+    }
     /* the engine lock is held by another run: a command does not wait for ever and does not change anything */
     {
         HANDLE lk = INVALID_HANDLE_VALUE;

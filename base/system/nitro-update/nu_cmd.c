@@ -531,3 +531,85 @@ int nu_cmd_rollback(const nu_cmd_cfg *cfg)
     close_session(&s);
     return ec;
 }
+
+/* 1 when this process holds the Administrators group enabled in its token (an administrator who is elevated, or the system) */
+static int is_elevated_admin(void)
+{
+    SID_IDENTIFIER_AUTHORITY nt = { { 0, 0, 0, 0, 0, 5 } };
+    PSID sid = NULL;
+    BOOL member = FALSE;
+
+    if (!AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &sid))
+        return 0;
+    if (!CheckTokenMembership(NULL, sid, &member))
+        member = FALSE;
+    FreeSid(sid);
+    return member != FALSE;
+}
+
+/* The way out of a saved state that cannot be read (every command that talks to a mirror stops on it, so that the rollback floors are never forgotten by
+ * accident): an elevated administrator asks for it by name. The file is put aside, never deleted, and only when it cannot be read; a state that reads
+ * is left alone. A new state is written at once with the installed release taken from the installed record, so the next check still refuses a release
+ * older than the one that is installed. What is forgotten is the floor of each channel (its last sequence and signature time). */
+int nu_cmd_forget_state(const nu_cmd_cfg *cfg)
+{
+    sess s;
+    uint8_t *d = NULL;
+    size_t n = 0;
+    int ec, r, rc = NU_E_BAD_JSON;
+    int64_t seq = 0;
+    nu_state st;
+
+    if (!is_elevated_admin())
+    {
+        say(cfg, "refused: this needs an elevated administrator");
+        return NU_CMD_FAILED;
+    }
+    if ((ec = open_session(cfg, 1, &s)))
+        return ec;
+    r = s.fs->read(s.fs->ctx, NU_P_STATE, &d, &n, STATE_MAX);
+    if (r == NU_FS_NOENT)
+    {
+        say(cfg, "forget-state: there is no saved state; nothing was changed");
+        ec = NU_CMD_OK;
+    }
+    else
+    {
+        if (r == NU_FS_OK)
+        {
+            rc = nu_state_parse(d, n, &st);
+            free(d);
+        }
+        if (r == NU_FS_OK && rc == NU_OK)
+        {
+            say(cfg, "refused: the saved state can be read, so its rollback floors are kept; nothing was changed");
+            ec = NU_CMD_FAILED;
+        }
+        else if (r != NU_FS_OK && r != NU_FS_ERR)
+            ec = failed(cfg, "forget-state", NU_E_FS, "");
+        else if ((rc = nu_txn_installed_seq(&s.env, &seq)) != NU_OK)
+            ec = failed(cfg, "forget-state: the installed release cannot be read, so nothing is changed", rc, "");
+        else
+        {
+            s.fs->remove(s.fs->ctx, NU_P_STATE_BAD);
+            r = s.fs->rename(s.fs->ctx, NU_P_STATE, NU_P_STATE_BAD);
+            if (r == NU_FS_OK)
+                r = s.fs->flush_dir(s.fs->ctx, NU_P_ENGINE);
+            memset(&s.st, 0, sizeof(s.st));
+            s.st.installed_seq = seq;
+            if (r == NU_FS_OK && save_state(&s) != NU_OK)
+                r = NU_FS_ERR;
+            if (r)
+                ec = failed(cfg, "forget-state", NU_E_FS, "");
+            else
+            {
+                say(cfg, "forget-state: the unreadable state was put aside as state.json.unreadable in the engine directory");
+                say(cfg, "warning: the floor of every channel is forgotten; the next check accepts older metadata of a channel if it is validly signed and not expired");
+                say(cfg, "a release older than %lld (the installed one) is still refused", (long long)seq);
+                ec = NU_CMD_OK;
+            }
+        }
+    }
+    close_session(&s);
+    return ec;
+}

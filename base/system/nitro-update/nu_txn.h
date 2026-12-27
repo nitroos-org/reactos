@@ -69,6 +69,7 @@ typedef struct nu_fs
 #define NU_P_INSTALLED  "system32/nitro/installed.json"
 #define NU_P_HOLD       "system32/nitro/hold.json"
 #define NU_P_STATE      "system32/nitro/state.json"       /* last root version, last channel seq, last signature time: never goes back */
+#define NU_P_STATE_BAD  "system32/nitro/state.json.unreadable"
 #define NU_P_STORE      "system32/nitro/store"
 #define NU_P_OBJECTS    "system32/nitro/store/objects"
 #define NU_P_LAST       "system32/nitro/store/last.json"
