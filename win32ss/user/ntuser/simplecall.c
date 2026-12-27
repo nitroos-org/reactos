@@ -1031,6 +1031,40 @@ NtUserCallHwndParam(
             return ret;
         }
 
+        /*
+         * The non-client rendering policy of a window (DWMWA_NCRENDERING_POLICY), for dwmapi. A system property:
+         * GetProp, SetProp, RemoveProp and EnumProps do not reach it, whatever atom they are given. Any window
+         * can be given a policy, as any window can be given a property by NtUserSetProp.
+         */
+        case HWNDPARAM_ROUTINE_ROS_SETNCPOLICY:
+        {
+            PWND pWnd;
+            BOOL ret = FALSE;
+
+            /* 0: the window style decides, 1: disabled, 2: enabled */
+            if (Param > 2)
+                return FALSE;
+            UserEnterExclusive();
+            pWnd = UserGetWindowObject(hWnd);
+            if (pWnd)
+                ret = UserSetProp(pWnd, AtomDwmNc, (HANDLE)Param, TRUE);
+            UserLeave();
+            return ret;
+        }
+
+        case HWNDPARAM_ROUTINE_ROS_GETNCPOLICY:
+        {
+            PWND pWnd;
+            DWORD ret = 0;
+
+            UserEnterShared();
+            pWnd = UserGetWindowObject(hWnd);
+            if (pWnd)
+                ret = PtrToUlong(UserGetProp(pWnd, AtomDwmNc, TRUE));
+            UserLeave();
+            return ret;
+        }
+
         case HWNDPARAM_ROUTINE_CLEARWINDOWSTATE:
         case HWNDPARAM_ROUTINE_SETWINDOWSTATE:
         {

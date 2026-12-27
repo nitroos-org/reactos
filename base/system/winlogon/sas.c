@@ -47,6 +47,8 @@ typedef struct tagLOGOFF_SHUTDOWN_DATA
     UINT Flags;
     PWLSESSION Session;
     BOOL UserLogoff; /* the user asked to log off (not the logoff that starts a shutdown) */
+    HANDLE StopThread;      /* An earlier logoff is still being stopped, or NULL */
+    BOOL Cancelled;  /* a program refused, or the asking was stopped */
 } LOGOFF_SHUTDOWN_DATA, *PLOGOFF_SHUTDOWN_DATA;
 
 static BOOL ExitReactOSInProgress = FALSE;
@@ -1013,6 +1015,53 @@ cleanup:
 }
 
 
+/* The thread that stops a logoff, until it is known to have ended. For the thread of the SAS window only */
+static HANDLE StopThread = NULL;
+
+static
+DWORD
+WINAPI
+StopAskingThread(
+    LPVOID Parameter)
+{
+    HANDLE EarlierThread = Parameter;
+
+    if (EarlierThread)
+    {
+        WaitForSingleObject(EarlierThread, INFINITE);
+        CloseHandle(EarlierThread);
+    }
+    if (!ExitWindowsEx(EWX_CALLER_WINLOGON | EWX_STOP_ASKING, 0))
+        ERR("Unable to stop the logoff, error %lu\n", GetLastError());
+    return 0;
+}
+
+/*
+ * Stops the asking of the programs, and those that refused learn that the session goes on. They can take
+ * their time to answer that: not in this thread, which has to see Ctrl+Alt+Del. The next logoff waits until
+ * it is done. With bAgain FALSE nothing happens while the last call is still at work.
+ */
+static
+VOID
+StopAsking(
+    _In_ BOOL bAgain)
+{
+    HANDLE EarlierThread;
+
+    if (StopThread && WaitForSingleObject(StopThread, 0) == WAIT_OBJECT_0)
+    {
+        CloseHandle(StopThread);
+        StopThread = NULL;
+    }
+    if (StopThread && !bAgain)
+        return;
+
+    EarlierThread = StopThread;
+    StopThread = CreateThread(NULL, 0, StopAskingThread, EarlierThread, 0, NULL);
+    if (!StopThread)
+        StopAskingThread(EarlierThread);
+}
+
 static
 DWORD
 WINAPI
@@ -1023,6 +1072,10 @@ LogoffShutdownThread(
     HANDLE UserToken = LSData->Session->UserToken;
     DWORD ret = TRUE;
     UINT uFlags;
+
+    /* Else it would stop this logoff */
+    if (LSData->StopThread)
+        WaitForSingleObject(LSData->StopThread, INFINITE);
 
     if (UserToken && !ImpersonateLoggedOnUser(UserToken))
     {
@@ -1047,6 +1100,7 @@ LogoffShutdownThread(
     /* Close processes of the interactive user */
     if (!ExitWindowsEx(uFlags, 0))
     {
+        LSData->Cancelled = (GetLastError() == ERROR_OPERATION_ABORTED);
         ERR("Unable to kill user apps, error %lu\n", GetLastError());
         ret = FALSE;
     }
@@ -1108,14 +1162,36 @@ TakeCtrlAltDel(
     return bFound;
 }
 
+static
+VOID
+RepostKeptMessages(
+    _In_ PWLSESSION Session,
+    _In_ PKEPT_MESSAGES Kept)
+{
+    UINT i;
+
+    for (i = 0; i < Kept->Count; i++)
+        PostMessageW(Session->SASWindow, Kept->Messages[i].message, Kept->Messages[i].wParam, Kept->Messages[i].lParam);
+}
+
+/* The user is back: as after the end of a screen saver, one that was due in the meantime does not start */
+static
+VOID
+UserIsBack(
+    _In_ PWLSESSION Session)
+{
+    Session->LastScreenSaverEnd = GetTickCount();
+    Session->bScreenSaverRan = TRUE;
+}
+
 /*
  * The programs of the user are asked on the desktop of the user, and each of them can take its time and
  * show what it likes there. Ctrl+Alt+Del leads to the Winlogon desktop at any time: here it also stops the
  * logoff, and the Logged-On SAS dialog follows. When the programs have all been ended by then, the logoff
- * goes on.
+ * goes on. Returns whether Ctrl+Alt+Del was pressed.
  */
 static
-VOID
+BOOL
 WaitForAskingThread(
     _In_ PWLSESSION Session,
     _In_ HANDLE hThread)
@@ -1123,7 +1199,6 @@ WaitForAskingThread(
     KEPT_MESSAGES Kept;
     BOOL bCtrlAltDel = FALSE;
     DWORD dwWait;
-    UINT i;
 
     Kept.Count = 0;
 
@@ -1136,8 +1211,8 @@ WaitForAskingThread(
         }
 
         /* Again and again: the thread may only be about to start asking */
-        if (bCtrlAltDel && !ExitWindowsEx(EWX_CALLER_WINLOGON | EWX_STOP_ASKING, 0))
-            ERR("Unable to stop the logoff, error %lu\n", GetLastError());
+        if (bCtrlAltDel)
+            StopAsking(FALSE);
 
         dwWait = MsgWaitForMultipleObjects(1, &hThread, FALSE, bCtrlAltDel ? 250 : INFINITE,
                                            QS_HOTKEY | QS_POSTMESSAGE);
@@ -1148,13 +1223,49 @@ WaitForAskingThread(
 
     if (bCtrlAltDel)
     {
-        /* The user is back: as after the end of a screen saver, one that was due in the meantime does not start */
-        Session->LastScreenSaverEnd = GetTickCount();
-        Session->bScreenSaverRan = TRUE;
+        UserIsBack(Session);
         PostMessageW(Session->SASWindow, WLX_WM_SAS, WLX_SAS_TYPE_CTRL_ALT_DEL, 0);
     }
-    for (i = 0; i < Kept.Count; i++)
-        PostMessageW(Session->SASWindow, Kept.Messages[i].message, Kept.Messages[i].wParam, Kept.Messages[i].lParam);
+    RepostKeptMessages(Session, &Kept);
+    return bCtrlAltDel;
+}
+
+/* PHOLDUP_INTERRUPTED */
+static
+BOOL
+IsCtrlAltDelPressed(
+    _In_ PWLSESSION Session,
+    _Inout_ PVOID Context)
+{
+    return TakeCtrlAltDel(Session, (PKEPT_MESSAGES)Context);
+}
+
+/*
+ * A program has refused. Shows on the Winlogon desktop which programs are open, and returns whether they are
+ * to be ended. If not, the user is back on the own desktop, or at the Logged-On SAS dialog after Ctrl+Alt+Del.
+ * The programs that refused wait until the logoff is stopped or forced.
+ */
+static
+BOOL
+AskToEndPrograms(
+    _In_ PWLSESSION Session,
+    _In_ DWORD wlxAction)
+{
+    KEPT_MESSAGES Kept;
+    INT Answer;
+
+    Kept.Count = 0;
+    SwitchDesktop(Session->WinlogonDesktop);
+    Answer = AskAboutHoldUp(Session, wlxAction, IsCtrlAltDelPressed, &Kept);
+
+    if (Answer == HOLDUP_INTERRUPTED)
+        PostMessageW(Session->SASWindow, WLX_WM_SAS, WLX_SAS_TYPE_CTRL_ALT_DEL, 0);
+    else if (Answer != HOLDUP_END)
+        SwitchDesktop(Session->ApplicationDesktop);
+    if (Answer != HOLDUP_TIMEOUT)
+        UserIsBack(Session);
+    RepostKeptMessages(Session, &Kept);
+    return Answer == HOLDUP_END;
 }
 
 static
@@ -1169,6 +1280,8 @@ RunLogoffShutdownThread(
     PLOGOFF_SHUTDOWN_DATA LSData;
     HANDLE hThread;
     DWORD dwExitCode;
+    BOOL bCtrlAltDel = FALSE;
+    BOOL bCancelled;
 
     /* Validate the action */
     if (WLX_LOGGINGOFF(wlxAction))
@@ -1212,19 +1325,32 @@ RunLogoffShutdownThread(
 
     LSData->Session = Session;
     LSData->UserLogoff = bUserLogoff;
+    LSData->StopThread = NULL;
+    if (StopThread &&
+        !DuplicateHandle(GetCurrentProcess(), StopThread, GetCurrentProcess(), &LSData->StopThread, SYNCHRONIZE, FALSE, 0))
+    {
+        ERR("Unable to wait for the end of the last logoff, error %lu\n", GetLastError());
+        LSData->StopThread = NULL;
+    }
+    LSData->Cancelled = FALSE;
 
     /* Run the logoff/shutdown thread */
     hThread = CreateThread(psa, 0, LogoffShutdownThread, LSData, 0, NULL);
     if (!hThread)
     {
         ERR("Unable to create %s thread, error %lu\n", pDescName, GetLastError());
+        if (LSData->StopThread)
+            CloseHandle(LSData->StopThread);
         HeapFree(GetProcessHeap(), 0, LSData);
         return STATUS_UNSUCCESSFUL;
     }
     if (!(LSData->Flags & EWX_FORCE) && Session->LogonState == STATE_LOGGED_ON)
-        WaitForAskingThread(Session, hThread);
+        bCtrlAltDel = WaitForAskingThread(Session, hThread);
     else
         WaitForSingleObject(hThread, INFINITE);
+    if (LSData->StopThread)
+        CloseHandle(LSData->StopThread);
+    bCancelled = LSData->Cancelled;
     HeapFree(GetProcessHeap(), 0, LSData);
     if (!GetExitCodeThread(hThread, &dwExitCode))
     {
@@ -1236,7 +1362,8 @@ RunLogoffShutdownThread(
     if (dwExitCode == 0)
     {
         ERR("%s thread returned failure\n", pDescName);
-        return STATUS_UNSUCCESSFUL;
+        /* After Ctrl+Alt+Del the user has chosen already */
+        return (bCancelled && !bCtrlAltDel) ? STATUS_CANCELLED : STATUS_UNSUCCESSFUL;
     }
     return STATUS_SUCCESS;
 }
@@ -1576,9 +1703,22 @@ HandleLogoff(
                                             ? WLX_SAS_ACTION_FORCE_LOGOFF
                                             : WLX_SAS_ACTION_LOGOFF),
                                      WLX_LOGGINGOFF(wlxAction));
+
+    /*
+     * The user can end the programs that refused, and all others with them. Not when the
+     * workstation is locked: whoever sits there may not see the programs, nor end them.
+     */
+    if (Status == STATUS_CANCELLED &&
+        Session->LogonState == STATE_LOGGED_ON &&
+        AskToEndPrograms(Session, wlxAction))
+    {
+        Status = RunLogoffShutdownThread(Session, psa, WLX_SAS_ACTION_FORCE_LOGOFF, WLX_LOGGINGOFF(wlxAction));
+    }
     if (!NT_SUCCESS(Status))
     {
         ERR("Failed to start the Logoff thread, Status 0x%08lx\n", Status);
+        /* The programs that refused learn now that the session goes on */
+        StopAsking(TRUE);
         DestroyLogoffSecurityAttributes(psa);
         return Status;
     }
@@ -2333,6 +2473,18 @@ SASWindowProc(
         case WLX_WM_SAS:
         {
             DispatchSAS(Session, (DWORD)wParam);
+            return TRUE;
+        }
+        case WLX_WM_SYSTEM_SHUTDOWN:
+        {
+            UINT Flags;
+
+            if (TakeSystemShutdown(&Flags))
+            {
+                /* As for a program that calls ExitWindowsEx */
+                SASWindowProc(hwndDlg, WM_LOGONNOTIFY, LN_LOGOFF, Flags);
+                SystemShutdownEnded();
+            }
             return TRUE;
         }
     }

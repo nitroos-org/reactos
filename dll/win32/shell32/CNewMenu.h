@@ -61,6 +61,7 @@ private:
     UINT m_idCmdFirst, m_idCmdFolder, m_idCmdLink;
     BOOL m_bCustomIconFolder, m_bCustomIconLink;
     HICON m_hIconFolder, m_hIconLink;
+    BOOL m_bMenuShown; // WM_INITMENUPOPUP came since QueryContextMenu: an offset in lpVerb is accepted only then
 
     SHELLNEW_ITEM *LoadItem(LPCWSTR pwszExt);
     void UnloadItem(SHELLNEW_ITEM *pItem);

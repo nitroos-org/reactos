@@ -43,6 +43,7 @@ PCSR_API_ROUTINE UserServerApiDispatchTable[UserpMaxApiNumber - USERSRV_FIRST_AP
     SrvRegisterLogonProcess,    // Not present in Win7
     SrvCreateSystemThreads,
     SrvRecordShutdownReason,
+    SrvGetRefusedProcess,       // ReactOS-specific
     // SrvCancelShutdown,              // Added in Vista
     // SrvConsoleHandleOperation,      // Added in Win7
     // SrvGetSetShutdownBlockReason,   // Added in Vista
@@ -60,6 +61,7 @@ BOOLEAN UserServerApiServerValidTable[UserpMaxApiNumber - USERSRV_FIRST_API_NUMB
     FALSE,   // SrvRegisterLogonProcess
     FALSE,   // SrvCreateSystemThreads
     FALSE,   // SrvRecordShutdownReason
+    FALSE,   // SrvGetRefusedProcess
     // FALSE,   // SrvCancelShutdown
     // FALSE,   // SrvConsoleHandleOperation
     // FALSE,   // SrvGetSetShutdownBlockReason
@@ -82,6 +84,7 @@ PCHAR UserServerApiNameTable[UserpMaxApiNumber - USERSRV_FIRST_API_NUMBER] =
     "SrvRegisterLogonProcess",
     "SrvCreateSystemThreads",
     "SrvRecordShutdownReason",
+    "SrvGetRefusedProcess",
     // "SrvCancelShutdown",
     // "SrvConsoleHandleOperation",
     // "SrvGetSetShutdownBlockReason",
@@ -324,6 +327,16 @@ CSR_SERVER_DLL_INIT(UserServerDllInitialization)
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Stop asking event creation failed with Status 0x%08x\n", Status);
+        return Status;
+    }
+
+    /* Create the locks for the programs that refused a logoff */
+    Status = RtlInitializeCriticalSection(&RefusedLock);
+    if (NT_SUCCESS(Status))
+        Status = RtlInitializeCriticalSection(&TellRefusedLock);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Refused programs lock creation failed with Status 0x%08x\n", Status);
         return Status;
     }
 

@@ -91,6 +91,26 @@ ConSrvApplyUserSettings(
         if (Largest.Y > 0 && ConsoleInfo->WindowSize.Y > Largest.Y) ConsoleInfo->WindowSize.Y = Largest.Y;
     }
 
+    /*
+     * The same bounds as at console creation: a window of at least one cell
+     * (a size that is not positive keeps the current one), a buffer not
+     * smaller than the window, whose cells fit in CONIO_BUFFER_MAX_BYTES
+     * (otherwise the buffer keeps its size and the window fits in it).
+     */
+    if (ConsoleInfo->WindowSize.X <= 0) ConsoleInfo->WindowSize.X = ActiveBuffer->ViewSize.X;
+    if (ConsoleInfo->WindowSize.Y <= 0) ConsoleInfo->WindowSize.Y = ActiveBuffer->ViewSize.Y;
+    if (ConsoleInfo->ScreenBufferSize.X < ConsoleInfo->WindowSize.X)
+        ConsoleInfo->ScreenBufferSize.X = ConsoleInfo->WindowSize.X;
+    if (ConsoleInfo->ScreenBufferSize.Y < ConsoleInfo->WindowSize.Y)
+        ConsoleInfo->ScreenBufferSize.Y = ConsoleInfo->WindowSize.Y;
+    if ((ULONGLONG)ConsoleInfo->ScreenBufferSize.X * ConsoleInfo->ScreenBufferSize.Y *
+            sizeof(CHAR_INFO) > CONIO_BUFFER_MAX_BYTES)
+    {
+        ConsoleInfo->ScreenBufferSize = ActiveBuffer->ScreenBufferSize;
+        ConsoleInfo->WindowSize.X = min(ConsoleInfo->WindowSize.X, ConsoleInfo->ScreenBufferSize.X);
+        ConsoleInfo->WindowSize.Y = min(ConsoleInfo->WindowSize.Y, ConsoleInfo->ScreenBufferSize.Y);
+    }
+
     if (GetType(ActiveBuffer) == TEXTMODE_BUFFER)
     {
         /* Resize its active screen-buffer */
@@ -145,6 +165,19 @@ ConSrvApplyUserSettings(
                     SizeChanged = TRUE;
             }
 
+            /* If the buffer could not take the new size, the window still fits in the buffer */
+            if (ActiveBuffer->ViewSize.X > ActiveBuffer->ScreenBufferSize.X ||
+                ActiveBuffer->ViewSize.Y > ActiveBuffer->ScreenBufferSize.Y)
+            {
+                ActiveBuffer->ViewSize.X = min(ActiveBuffer->ViewSize.X, ActiveBuffer->ScreenBufferSize.X);
+                ActiveBuffer->ViewSize.Y = min(ActiveBuffer->ViewSize.Y, ActiveBuffer->ScreenBufferSize.Y);
+                SizeChanged = TRUE;
+            }
+            ActiveBuffer->ViewOrigin.X = min(ActiveBuffer->ViewOrigin.X,
+                                             ActiveBuffer->ScreenBufferSize.X - ActiveBuffer->ViewSize.X);
+            ActiveBuffer->ViewOrigin.Y = min(ActiveBuffer->ViewOrigin.Y,
+                                             ActiveBuffer->ScreenBufferSize.Y - ActiveBuffer->ViewSize.Y);
+
             if (SizeChanged) TermResizeTerminal(Console);
         }
 
@@ -159,8 +192,11 @@ ConSrvApplyUserSettings(
         /*
          * In any case we do NOT modify the size of the graphics screen-buffer.
          * We just allow resizing the view only if the new size is smaller
-         * than the older one.
+         * than the older one. The view stays within the buffer.
          */
+        ConsoleInfo->WindowSize.X = min(ConsoleInfo->WindowSize.X, ActiveBuffer->ScreenBufferSize.X);
+        ConsoleInfo->WindowSize.Y = min(ConsoleInfo->WindowSize.Y, ActiveBuffer->ScreenBufferSize.Y);
+
         if (Console->FixedSize)
         {
             /*

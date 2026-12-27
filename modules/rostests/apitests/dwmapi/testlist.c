@@ -13,6 +13,7 @@ extern void func_DwmCompositionSwitch(void);
 extern void func_DwmExtendFrame(void);
 extern void func_DwmFlush(void);
 extern void func_DwmWindowAttribute(void);
+extern void func_DwmNcPolicyProperty(void);
 extern void func_DwmNcRendering(void);
 extern void func_DwmFrameButtons(void);
 extern void func_DwmFrameStrip(void);
@@ -24,6 +25,7 @@ const struct test winetest_testlist[] =
     { "DwmExtendFrame", func_DwmExtendFrame },
     { "DwmFlush", func_DwmFlush },
     { "DwmWindowAttribute", func_DwmWindowAttribute },
+    { "DwmNcPolicyProperty", func_DwmNcPolicyProperty },
     { "DwmNcRendering", func_DwmNcRendering },
     { "DwmFrameButtons", func_DwmFrameButtons },
     { "DwmFrameStrip", func_DwmFrameStrip },

@@ -932,9 +932,11 @@ GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
     if (!CsrImpersonateClient(NULL))
         return STATUS_BAD_IMPERSONATION_LEVEL;
 
-    if (ConsoleInitInfo->DesktopLength)
+    if (ConsoleInitInfo->DesktopLength >= sizeof(WCHAR))
     {
-        DesktopPath.MaximumLength = ConsoleInitInfo->DesktopLength;
+        /* Whole characters of the buffer, the last one being the terminator */
+        DesktopPath.MaximumLength = (USHORT)(min(ConsoleInitInfo->DesktopLength, UNICODE_STRING_MAX_BYTES) &
+                                             ~(sizeof(WCHAR) - 1));
         DesktopPath.Length = DesktopPath.MaximumLength - sizeof(UNICODE_NULL);
         DesktopPath.Buffer = ConsoleInitInfo->Desktop;
     }

@@ -41,6 +41,19 @@ BEGIN
     EDITTEXT IDC_SYSSHUTDOWNMESSAGE, 30, 75, 146, 58, ES_LEFT | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | NOT WS_BORDER | NOT WS_TABSTOP, WS_EX_STATICEDGE
 END
 
+IDD_HOLDUP DIALOGEX 0, 0, 300, 176
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION
+CAPTION "Niektóre programy są nadal otwarte"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    DEFPUSHBUTTON "&Wróć", IDCANCEL, 223, 153, 70, 16
+    PUSHBUTTON "", IDC_HOLDUP_END, 73, 153, 145, 16
+    LTEXT "", IDC_HOLDUP_TITLE, 7, 7, 286, 18, SS_NOPREFIX
+    LISTBOX IDC_HOLDUP_LIST, 7, 28, 286, 88, LBS_NOINTEGRALHEIGHT | LBS_NOSEL | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP
+    LTEXT "Jeśli teraz zakończysz programy, niezapisane zmiany zostaną utracone.", IDC_STATIC, 7, 121, 286, 16
+    LTEXT "", IDC_HOLDUP_TIMELEFT, 7, 138, 286, 10
+END
+
 STRINGTABLE
 BEGIN
     IDS_PREPARENETWORKCONNECTIONS "Trwa przygotowywanie połączeń sieciowych..."
@@ -66,4 +79,17 @@ END
 STRINGTABLE
 BEGIN
     IDS_FAILEDACTIVATEUSERSHELL "Winlogon nie mógł aktywować powłoki użytkownika!"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_HOLDUP_LOGOFF "Wylogowanie jeszcze nie nastąpiło: jeden z programów chce pozostać otwarty."
+    IDS_HOLDUP_RESTART "Komputer nie został jeszcze uruchomiony ponownie: jeden z programów chce pozostać otwarty."
+    IDS_HOLDUP_SHUTDOWN "Komputer nie został jeszcze wyłączony: jeden z programów chce pozostać otwarty."
+    IDS_HOLDUP_END_LOGOFF "&Zakończ wszystko i wyloguj"
+    IDS_HOLDUP_END_RESTART "&Zakończ wszystko i uruchom ponownie"
+    IDS_HOLDUP_END_SHUTDOWN "&Zakończ wszystko i wyłącz"
+    IDS_HOLDUP_REFUSED "chce pozostać otwarty"
+    IDS_HOLDUP_OPEN "nadal otwarty"
+    IDS_HOLDUP_TIMELEFT "Bez odpowiedzi wrócisz do swoich programów za %u s."
 END

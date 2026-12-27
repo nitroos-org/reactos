@@ -2851,8 +2851,9 @@ SetConsoleInputExeNameW(IN LPCWSTR lpExeName)
     RtlEnterCriticalSection(&ExeNameLock);
     _SEH2_TRY
     {
-        /* Set the input EXE name, not NULL terminated */
+        /* Set the input EXE name, NULL-terminated as AllocConsole sends it */
         RtlCopyMemory(ExeNameBuffer, lpExeName, ExeLength * sizeof(WCHAR));
+        ExeNameBuffer[ExeLength] = UNICODE_NULL;
         ExeNameLength = (USHORT)ExeLength;
     }
     _SEH2_FINALLY

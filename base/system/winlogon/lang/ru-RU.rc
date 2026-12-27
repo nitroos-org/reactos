@@ -33,6 +33,19 @@ BEGIN
     EDITTEXT IDC_SYSSHUTDOWNMESSAGE, 34, 75, 139, 58, ES_LEFT | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | NOT WS_BORDER | NOT WS_TABSTOP, WS_EX_STATICEDGE
 END
 
+IDD_HOLDUP DIALOGEX 0, 0, 300, 176
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION
+CAPTION "Programs are still open"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    DEFPUSHBUTTON "&Go back", IDCANCEL, 223, 153, 70, 16
+    PUSHBUTTON "", IDC_HOLDUP_END, 73, 153, 145, 16
+    LTEXT "", IDC_HOLDUP_TITLE, 7, 7, 286, 18, SS_NOPREFIX
+    LISTBOX IDC_HOLDUP_LIST, 7, 28, 286, 88, LBS_NOINTEGRALHEIGHT | LBS_NOSEL | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP
+    LTEXT "If you end the programs now, changes that are not saved are lost.", IDC_STATIC, 7, 121, 286, 16
+    LTEXT "", IDC_HOLDUP_TIMELEFT, 7, 138, 286, 10
+END
+
 STRINGTABLE
 BEGIN
     IDS_PREPARENETWORKCONNECTIONS "Подготавливаются сетевые подключения..."
@@ -58,4 +71,17 @@ END
 STRINGTABLE
 BEGIN
     IDS_FAILEDACTIVATEUSERSHELL "Winlogon не может активировать пользовательский интерфейс!"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_HOLDUP_LOGOFF "You are not signed out yet: a program wants to stay open."
+    IDS_HOLDUP_RESTART "The computer has not restarted yet: a program wants to stay open."
+    IDS_HOLDUP_SHUTDOWN "The computer has not shut down yet: a program wants to stay open."
+    IDS_HOLDUP_END_LOGOFF "&End all and sign out"
+    IDS_HOLDUP_END_RESTART "&End all and restart"
+    IDS_HOLDUP_END_SHUTDOWN "&End all and shut down"
+    IDS_HOLDUP_REFUSED "wants to stay open"
+    IDS_HOLDUP_OPEN "still open"
+    IDS_HOLDUP_TIMELEFT "Without an answer, you go back to your programs in %u seconds."
 END

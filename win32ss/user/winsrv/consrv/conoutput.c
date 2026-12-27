@@ -272,8 +272,9 @@ CON_API(SrvCreateConsoleScreenBuffer,
     }
     else if (CreateScreenBufferRequest->ScreenBufferType == CONSOLE_GRAPHICS_BUFFER)
     {
-        /* Get information from the graphics buffer information structure */
-        if (!CsrValidateMessageBuffer(ApiMessage,
+        /* Get information from the graphics buffer information structure: at least a bitmap header */
+        if (CreateScreenBufferRequest->GraphicsBufferInfo.dwBitMapInfoLength < sizeof(BITMAPINFOHEADER) ||
+            !CsrValidateMessageBuffer(ApiMessage,
                                       (PVOID*)&CreateScreenBufferRequest->GraphicsBufferInfo.lpBitMapInfo,
                                       CreateScreenBufferRequest->GraphicsBufferInfo.dwBitMapInfoLength,
                                       sizeof(BYTE)))

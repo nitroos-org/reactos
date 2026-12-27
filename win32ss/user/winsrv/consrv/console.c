@@ -378,6 +378,27 @@ ConSrvReleaseConsole(IN PCONSRV_CONSOLE Console,
 
 /* CONSOLE INITIALIZATION FUNCTIONS *******************************************/
 
+/*
+ * Make a string of Length bytes, in the server's own copy, end within those
+ * bytes: a string without a NUL there is cut at its last whole character.
+ * FALSE for a NULL string or one shorter than one character.
+ */
+BOOLEAN
+ConSrvTerminateString(IN OUT PWSTR String,
+                      IN ULONG Length)
+{
+    ULONG Count, i;
+
+    if (String == NULL || Length < sizeof(WCHAR)) return FALSE;
+    Count = Length / sizeof(WCHAR);
+    for (i = 0; i < Count; ++i)
+    {
+        if (String[i] == UNICODE_NULL) return TRUE;
+    }
+    String[Count - 1] = UNICODE_NULL;
+    return TRUE;
+}
+
 static VOID
 ConSrvInitCtrlEvents(VOID);
 
@@ -2193,6 +2214,13 @@ CON_API_NOCONSOLE(SrvAllocConsole,
                                    (PVOID*)&AllocConsoleRequest->AppName,
                                    AllocConsoleRequest->AppNameLength,
                                    sizeof(BYTE)) )
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* The directory and the application name are used as strings: each ends inside its captured buffer */
+    if (!ConSrvTerminateString(AllocConsoleRequest->CurDir, AllocConsoleRequest->CurDirLength) ||
+        !ConSrvTerminateString(AllocConsoleRequest->AppName, AllocConsoleRequest->AppNameLength))
     {
         return STATUS_INVALID_PARAMETER;
     }

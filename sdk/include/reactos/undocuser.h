@@ -136,6 +136,7 @@ extern "C" {
 #define EWX_NONOTIFY    0x10000
 // ReactOS-specific, with EWX_CALLER_WINLOGON only: the logoff or shutdown that asks the programs
 // (another thread of Winlogon waits for it) stops asking and fails as if a program had refused.
+// When a program has refused already, it learns now that the session goes on.
 #define EWX_STOP_ASKING 0x20000
 
 // From WinCE 6.0 Imm.h SDK

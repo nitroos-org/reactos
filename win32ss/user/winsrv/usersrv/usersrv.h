@@ -33,6 +33,8 @@ extern HANDLE UserServerHeap;
 extern ULONG_PTR ServicesProcessId;
 extern ULONG_PTR LogonProcessId;
 extern HANDLE StopAskingEvent;
+extern RTL_CRITICAL_SECTION RefusedLock;
+extern RTL_CRITICAL_SECTION TellRefusedLock;
 
 BOOL CALLBACK
 FindTopLevelWnd(
