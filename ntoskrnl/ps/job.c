@@ -411,6 +411,87 @@ PspEnumerateProcessesInJobLocked(
     return Status;
 }
 
+typedef NTSTATUS (*PJOB_VISIT_CALLBACK)(_In_ PEJOB Job, _In_ BOOLEAN IsTop, _In_opt_ PVOID Context);
+
+/*!
+ * Visits a job and all of its descendants, parent before children, while
+ * the caller holds the job lock, with the lock of every visited descendant
+ * held shared.
+ *
+ * @remarks
+ *     The walk is iterative: a hierarchy may be PSP_JOB_MAX_NESTING deep, and
+ *     a recursive walk would take kernel stack for every level. It holds the
+ *     same locks in the same order a recursive walk would: the lock of a
+ *     child is taken while the locks of all its ancestors are held, and
+ *     released before the next sibling's. The way back up uses ParentJob,
+ *     which never changes once set, and the next sibling is read from the
+ *     parent's list while the parent's lock is held.
+ *
+ *     The walk stops at the first unsuccessful status of the visitor.
+ */
+static
+NTSTATUS
+PspWalkJobHierarchyLocked(
+    _In_ PEJOB Job,
+    _In_ PJOB_VISIT_CALLBACK Visit,
+    _In_opt_ PVOID Context
+)
+{
+    NTSTATUS Status;
+    PLIST_ENTRY Entry;
+    PEJOB Current = Job, Parent;
+
+    Status = Visit(Job, TRUE, Context);
+    Entry = Job->ChildJobsHead.Flink;
+
+    for (;;)
+    {
+        if (NT_SUCCESS(Status) && Entry != &Current->ChildJobsHead)
+        {
+            /* Down into the next child */
+            PEJOB Child = CONTAINING_RECORD(Entry, EJOB, ChildJobsLinks);
+
+            ExEnterCriticalRegionAndAcquireResourceShared(&Child->JobLock);
+            Status = Visit(Child, FALSE, Context);
+            Current = Child;
+            Entry = Child->ChildJobsHead.Flink;
+            continue;
+        }
+
+        /* Done with Current (or stopping): back up to its parent, on to the next sibling */
+        if (Current == Job)
+        {
+            break;
+        }
+        Entry = Current->ChildJobsLinks.Flink;
+        Parent = Current->ParentJob;
+        ExReleaseResourceAndLeaveCriticalRegion(&Current->JobLock);
+        Current = Parent;
+    }
+
+    return Status;
+}
+
+typedef struct _PSP_ENUMERATE_CONTEXT
+{
+    PJOB_ENUMERATOR_CALLBACK Callback;
+    PVOID Context;
+} PSP_ENUMERATE_CONTEXT, *PPSP_ENUMERATE_CONTEXT;
+
+static
+NTSTATUS
+PspEnumerateVisit(
+    _In_ PEJOB Job,
+    _In_ BOOLEAN IsTop,
+    _In_opt_ PVOID Context
+)
+{
+    PPSP_ENUMERATE_CONTEXT Enumerate = Context;
+
+    UNREFERENCED_PARAMETER(IsTop);
+    return PspEnumerateProcessesInJobLocked(Job, Enumerate->Callback, Enumerate->Context);
+}
+
 /*!
  * Enumerates the processes of a job and of all of its descendants while the
  * caller holds the job lock, and invokes a callback for each process.
@@ -445,23 +526,9 @@ PspEnumerateProcessesInJobHierarchyLocked(
     _In_opt_ PVOID Context
 )
 {
-    NTSTATUS Status;
-    PLIST_ENTRY Entry;
+    PSP_ENUMERATE_CONTEXT Enumerate = { Callback, Context };
 
-    Status = PspEnumerateProcessesInJobLocked(Job, Callback, Context);
-
-    for (Entry = Job->ChildJobsHead.Flink;
-         NT_SUCCESS(Status) && Entry != &Job->ChildJobsHead;
-         Entry = Entry->Flink)
-    {
-        PEJOB Child = CONTAINING_RECORD(Entry, EJOB, ChildJobsLinks);
-
-        ExEnterCriticalRegionAndAcquireResourceShared(&Child->JobLock);
-        Status = PspEnumerateProcessesInJobHierarchyLocked(Child, Callback, Context);
-        ExReleaseResourceAndLeaveCriticalRegion(&Child->JobLock);
-    }
-
-    return Status;
+    return PspWalkJobHierarchyLocked(Job, PspEnumerateVisit, &Enumerate);
 }
 
 /*!
@@ -1072,10 +1139,15 @@ PspNestProcessInJob(
     }
     else if (Target->ParentJob == NULL &&
              IsListEmpty(&Target->ProcessListHead) &&
-             IsListEmpty(&Target->ChildJobsHead) &&
-             Leaf->MemberLevel + 1 < PSP_JOB_MAX_NESTING)
+             IsListEmpty(&Target->ChildJobsHead))
     {
-        /* An empty job becomes a child of the process's job */
+        /* An empty job becomes a child of the process's job, unless the chain is as deep as it
+           may get (Windows 10 22H2: ERROR_NOT_SUPPORTED, measured) */
+        if (Leaf->MemberLevel + 1 >= PSP_JOB_MAX_NESTING)
+        {
+            Status = STATUS_NOT_SUPPORTED;
+            goto Exit;
+        }
         Attach = TRUE;
     }
     else
@@ -1539,24 +1611,29 @@ PspGetNextChildJob(
  *     nothing can be assigned to any of them meanwhile. Processes are
  *     only ever nested deeper, so one that moves while its job is
  *     enumerated is reached through the child job afterwards.
+ *
+ *     The walk is iterative (a hierarchy may be PSP_JOB_MAX_NESTING deep). It
+ *     holds a reference on every job of the path from Job down to the job
+ *     being terminated, the same ones a recursive walk would hold: the
+ *     reference PspGetNextChildJob returned on a child is given back by the
+ *     call that moves on to the child's next sibling.
  */
 static
-VOID
-PspTerminateJobHierarchy(
+BOOLEAN
+PspTerminateJobProcesses(
     _In_ PEJOB Job,
     _Inout_ PPSP_TERMINATE_PROCESS_CONTEXT Context
 )
 {
     NTSTATUS Status;
     LONG PreviousFlags;
-    PEJOB Child;
 
     PreviousFlags = InterlockedOr((PLONG)&Job->JobFlags, PSP_JOB_TERMINATING);
 
     /* Termination is idempotent, another caller already owns the traversal */
     if (PreviousFlags & PSP_JOB_TERMINATING)
     {
-        return;
+        return FALSE;
     }
 
     Status = PspEnumerateProcessesInJob(Job,
@@ -1567,15 +1644,55 @@ PspTerminateJobHierarchy(
        per-process termination failures are handled locally */
     ASSERT(NT_SUCCESS(Status));
     UNREFERENCED_PARAMETER(Status);
+    return TRUE;
+}
 
-    for (Child = PspGetNextChildJob(Job, NULL);
-         Child != NULL;
-         Child = PspGetNextChildJob(Job, Child))
+static
+VOID
+PspTerminateJobHierarchy(
+    _In_ PEJOB Job,
+    _Inout_ PPSP_TERMINATE_PROCESS_CONTEXT Context
+)
+{
+    PEJOB Current = Job, Child, Parent;
+
+    if (!PspTerminateJobProcesses(Job, Context))
     {
-        PspTerminateJobHierarchy(Child, Context);
+        return;
     }
 
-    InterlockedAnd((PLONG)&Job->JobFlags, ~PSP_JOB_TERMINATING);
+    Child = PspGetNextChildJob(Job, NULL);
+    for (;;)
+    {
+        if (Child != NULL)
+        {
+            if (PspTerminateJobProcesses(Child, Context))
+            {
+                /* Down into the child, keeping the reference on it */
+                Current = Child;
+                Child = PspGetNextChildJob(Current, NULL);
+            }
+            else
+            {
+                /* Another caller is terminating that one */
+                Child = PspGetNextChildJob(Current, Child);
+            }
+            continue;
+        }
+
+        /* Current and all its descendants are done */
+        InterlockedAnd((PLONG)&Current->JobFlags, ~PSP_JOB_TERMINATING);
+        if (Current == Job)
+        {
+            break;
+        }
+
+        /* Back up: the parent stays alive, Current holds a reference on it until
+           PspGetNextChildJob gives Current's reference back */
+        Parent = Current->ParentJob;
+        Child = PspGetNextChildJob(Parent, Current);
+        Current = Parent;
+    }
 }
 
 /*!
@@ -1748,8 +1865,12 @@ PspDeleteJob(_In_ PVOID ObjectBody)
         RemoveEntryList(&Job->ChildJobsLinks);
         ExReleaseResourceAndLeaveCriticalRegion(&Parent->JobLock);
 
+        /* The last reference on a parent is the one of its last child when user
+           mode closed the chain from the root: deleting it here would delete its
+           own parent in turn, one stack frame per level. The reaper deletes it
+           instead, one object after the other. */
         Job->ParentJob = NULL;
-        ObDereferenceObject(Parent);
+        ObDereferenceObjectDeferDelete(Parent);
     }
 
     /* Unlink the job object under lock */
@@ -2101,30 +2222,52 @@ PspAssociateCompletionPortWithJob(
 }
 
 /*!
- * Collects accounting information, such as total user time, kernel time, page
- * fault counts, and I/O operations, for the given job object.
+ * Adds accounting information, such as total user time, kernel time, page
+ * fault counts, and I/O operations, of one job of a hierarchy (the visitor of
+ * PspWalkJobHierarchyLocked used by PspAccumulateJobProcessAccountingLocked).
  *
  * @param[in] Job
- *     Pointer to the job object whose accounting information is being queried.
+ *     Pointer to the job object being visited, its lock held.
  *
- * @param[out] BasicAndIo
- *     Pointer to a structure that will be filled with basic accounting and
- *     I/O information about the job.
+ * @param[in] IsTop
+ *     TRUE for the job whose accounting is queried: only its processes count,
+ *     its own totals are added by the caller.
+ *
+ * @param[in, out] Context
+ *     The JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION being summed up.
  *
  * @return
- *     STATUS_SUCCESS on success.
- *     Otherwise, an appropriate NTSTATUS error code.
+ *     STATUS_SUCCESS.
  */
 static
-VOID
-PspAccumulateJobProcessAccountingLocked(
+NTSTATUS
+PspAccumulateJobVisit(
     _In_ PEJOB Job,
-    _Inout_ PJOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION BasicAndIo
+    _In_ BOOLEAN IsTop,
+    _In_opt_ PVOID Context
 )
 {
+    PJOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION BasicAndIo = Context;
     PLIST_ENTRY NextEntry;
     PROCESS_VALUES Values;
-    PLIST_ENTRY ChildEntry;
+
+    /* A job's totals include those of its descendant jobs. The process counts of
+       the job already do (members are counted in all of their jobs). */
+    if (!IsTop)
+    {
+        BasicAndIo->BasicInfo.TotalUserTime.QuadPart += Job->TotalUserTime.QuadPart;
+        BasicAndIo->BasicInfo.TotalKernelTime.QuadPart += Job->TotalKernelTime.QuadPart;
+        BasicAndIo->BasicInfo.ThisPeriodTotalUserTime.QuadPart += Job->ThisPeriodTotalUserTime.QuadPart;
+        BasicAndIo->BasicInfo.ThisPeriodTotalKernelTime.QuadPart += Job->ThisPeriodTotalKernelTime.QuadPart;
+        BasicAndIo->BasicInfo.TotalPageFaultCount += Job->TotalPageFaultCount;
+        BasicAndIo->BasicInfo.TotalTerminatedProcesses += Job->TotalTerminatedProcesses;
+        BasicAndIo->IoInfo.ReadOperationCount += Job->ReadOperationCount;
+        BasicAndIo->IoInfo.WriteOperationCount += Job->WriteOperationCount;
+        BasicAndIo->IoInfo.OtherOperationCount += Job->OtherOperationCount;
+        BasicAndIo->IoInfo.ReadTransferCount += Job->ReadTransferCount;
+        BasicAndIo->IoInfo.WriteTransferCount += Job->WriteTransferCount;
+        BasicAndIo->IoInfo.OtherTransferCount += Job->OtherTransferCount;
+    }
 
     /* Sum up accounting data for each active process in the job */
     for (NextEntry = Job->ProcessListHead.Flink;
@@ -2150,33 +2293,18 @@ PspAccumulateJobProcessAccountingLocked(
         }
     }
 
-    /* A job's totals include those of its child jobs. The process counts of
-       the job already do (members are counted in all of their jobs). */
-    for (ChildEntry = Job->ChildJobsHead.Flink;
-         ChildEntry != &Job->ChildJobsHead;
-         ChildEntry = ChildEntry->Flink)
-    {
-        PEJOB Child = CONTAINING_RECORD(ChildEntry, EJOB, ChildJobsLinks);
+    return STATUS_SUCCESS;
+}
 
-        ExEnterCriticalRegionAndAcquireResourceShared(&Child->JobLock);
-
-        BasicAndIo->BasicInfo.TotalUserTime.QuadPart += Child->TotalUserTime.QuadPart;
-        BasicAndIo->BasicInfo.TotalKernelTime.QuadPart += Child->TotalKernelTime.QuadPart;
-        BasicAndIo->BasicInfo.ThisPeriodTotalUserTime.QuadPart += Child->ThisPeriodTotalUserTime.QuadPart;
-        BasicAndIo->BasicInfo.ThisPeriodTotalKernelTime.QuadPart += Child->ThisPeriodTotalKernelTime.QuadPart;
-        BasicAndIo->BasicInfo.TotalPageFaultCount += Child->TotalPageFaultCount;
-        BasicAndIo->BasicInfo.TotalTerminatedProcesses += Child->TotalTerminatedProcesses;
-        BasicAndIo->IoInfo.ReadOperationCount += Child->ReadOperationCount;
-        BasicAndIo->IoInfo.WriteOperationCount += Child->WriteOperationCount;
-        BasicAndIo->IoInfo.OtherOperationCount += Child->OtherOperationCount;
-        BasicAndIo->IoInfo.ReadTransferCount += Child->ReadTransferCount;
-        BasicAndIo->IoInfo.WriteTransferCount += Child->WriteTransferCount;
-        BasicAndIo->IoInfo.OtherTransferCount += Child->OtherTransferCount;
-
-        PspAccumulateJobProcessAccountingLocked(Child, BasicAndIo);
-
-        ExReleaseResourceAndLeaveCriticalRegion(&Child->JobLock);
-    }
+static
+VOID
+PspAccumulateJobProcessAccountingLocked(
+    _In_ PEJOB Job,
+    _Inout_ PJOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION BasicAndIo
+)
+{
+    /* The job's own processes, then every descendant job's totals and processes */
+    (VOID)PspWalkJobHierarchyLocked(Job, PspAccumulateJobVisit, BasicAndIo);
 }
 
 static
