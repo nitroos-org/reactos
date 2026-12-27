@@ -722,6 +722,24 @@ CheckConsoleAccess(IN PSECURITY_DESCRIPTOR Security,
     return NT_SUCCESS(Status) ? AccessStatus : Status;
 }
 
+/*
+ * Whether the calling program has all rights on a console of its own. Not one with a token that takes
+ * the rights away which it gives to its objects, for instance one restricted to other groups.
+ */
+NTSTATUS
+ConSrvCheckOwnConsoleAccess(IN HANDLE ProcessHandle)
+{
+    PSECURITY_DESCRIPTOR Security;
+    NTSTATUS Status;
+
+    Status = CreateConsoleSecurity(ProcessHandle, &Security);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = CheckConsoleAccess(Security, CONSOLE_ACCESS_ALL);
+    RtlDeleteSecurityObject(&Security);
+    return Status;
+}
+
 NTSTATUS NTAPI
 ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
                   OUT PCONSRV_CONSOLE* NewConsole,
@@ -867,6 +885,9 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
 
     /* Set-up the code page */
     ConsoleInfo->CodePage = GetOEMCP();
+
+    /* The window of the console must hold the ids of its leader from the moment it exists */
+    ConsoleInitInfo->LeaderId = ConsoleLeaderProcess->ClientId;
 
     /*
      * Initialize the ConSrv terminal and give it a chance to load

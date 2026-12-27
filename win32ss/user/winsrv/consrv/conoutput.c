@@ -577,6 +577,35 @@ CON_API(SrvReadConsoleOutput,
     return Status;
 }
 
+/* TRUE for conhost.exe in the system directory, on the console that was made for it */
+static BOOL
+IsPseudoConsoleHost(IN PCONSRV_CONSOLE Console,
+                    IN PCONSOLE_PROCESS_DATA ProcessData)
+{
+    struct
+    {
+        UNICODE_STRING Name;
+        WCHAR Buffer[MAX_PATH];
+    } Image;
+    WCHAR HostPath[MAX_PATH];
+    UNICODE_STRING HostName;
+
+    if (ConSrvGetConsoleLeaderProcess(Console) != ProcessData)
+        return FALSE;
+
+    /* The name of the file that was mapped, the process cannot change it */
+    if (!NT_SUCCESS(NtQueryInformationProcess(ProcessData->Process->ProcessHandle,
+                                              ProcessImageFileNameWin32,
+                                              &Image, sizeof(Image), NULL)) ||
+        FAILED(StringCchPrintfW(HostPath, ARRAYSIZE(HostPath), L"%s\\System32\\conhost.exe",
+                                SharedUserData->NtSystemRoot)))
+    {
+        return FALSE;
+    }
+    RtlInitUnicodeString(&HostName, HostPath);
+    return RtlEqualUnicodeString(&Image.Name, &HostName, TRUE);
+}
+
 /*
  * API_NUMBER: ConsolepGetScrollback
  *
@@ -585,6 +614,10 @@ CON_API(SrvReadConsoleOutput,
  * scrolled off (rows are numbered, Total counts them). The call returns Count rows from number
  * First on (rows no longer kept are skipped: First says where the rows start), and tells with
  * CONSOLE_SCROLLBACK_ENABLED whether this buffer keeps them.
+ *
+ * CONSOLE_SCROLLBACK_HOST: the caller is the host of a pseudoconsole, and this console has the
+ * size of its terminal from now on, also when it has no window. Only conhost.exe of the system
+ * may say so, for the console that was made for it.
  */
 CON_API(SrvGetConsoleScrollback,
         CONSOLE_SCROLLBACK, ScrollbackRequest)
@@ -595,7 +628,7 @@ CON_API(SrvGetConsoleScrollback,
     ULONGLONG First, Oldest;
 
     if (ScrollbackRequest->Count > CONSOLE_SCROLLBACK_ROWS ||
-        (ScrollbackRequest->Flags & ~CONSOLE_SCROLLBACK_ENABLE))
+        (ScrollbackRequest->Flags & ~(CONSOLE_SCROLLBACK_ENABLE | CONSOLE_SCROLLBACK_HOST)))
         return STATUS_INVALID_PARAMETER;
 
     Status = ConSrvGetTextModeBuffer(ProcessData,
@@ -605,6 +638,16 @@ CON_API(SrvGetConsoleScrollback,
         return Status;
 
     ASSERT((PCONSOLE)Console == Buffer->Header.Console);
+
+    if (ScrollbackRequest->Flags & CONSOLE_SCROLLBACK_HOST)
+    {
+        if (!IsPseudoConsoleHost(Console, ProcessData))
+        {
+            Status = STATUS_ACCESS_DENIED;
+            goto Quit;
+        }
+        Console->FixedSize = FALSE;
+    }
 
     Width = Buffer->ScreenBufferSize.X;
     if (ScrollbackRequest->Count)
@@ -1201,9 +1244,17 @@ CON_API(SrvSetConsoleScreenBufferSize,
 
     ASSERT((PCONSOLE)Console == Buffer->Header.Console);
 
-    Status = ConDrvSetConsoleScreenBufferSize((PCONSOLE)Console,
-                                              Buffer,
-                                              &SetScreenBufferSizeRequest->Size);
+    /* The buffer of a console without a window keeps its size, also when the size asked for is the one it has */
+    if (Console->FixedSize)
+    {
+        Status = STATUS_INVALID_PARAMETER;
+    }
+    else
+    {
+        Status = ConDrvSetConsoleScreenBufferSize((PCONSOLE)Console,
+                                                  Buffer,
+                                                  &SetScreenBufferSizeRequest->Size);
+    }
 
     ConSrvReleaseScreenBuffer(Buffer, TRUE);
     return Status;

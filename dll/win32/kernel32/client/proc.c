@@ -5487,7 +5487,7 @@ StartScan:
      * gets a new console there, unless the caller chose detached or no window.
      */
     if (UseTokenSession && !PseudoConsole && !ConDrvPtyReference &&
-        !(dwCreationFlags & (DETACHED_PROCESS | CREATE_NEW_CONSOLE | CREATE_NO_WINDOW)))
+        !((dwCreationFlags | NoWindow) & (DETACHED_PROCESS | CREATE_NEW_CONSOLE | CREATE_NO_WINDOW)))
     {
         CrossSessionConsole = CREATE_NEW_CONSOLE;
     }

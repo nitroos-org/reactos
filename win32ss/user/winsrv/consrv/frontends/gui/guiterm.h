@@ -101,6 +101,10 @@ GuiFlushWinEvents(PGUI_CONSOLE_DATA GuiData);
 VOID
 GuiProcessWork(PGUI_CONSOLE_DATA GuiData, BOOLEAN BlinkTick);
 
+/* Store the leader process id and thread id in the extra bytes of a console window */
+VOID
+GuiSetWindowLeader(HWND hWnd, const CLIENT_ID *Leader);
+
 BOOL
 InitFonts(
     _Inout_ PGUI_CONSOLE_DATA GuiData,

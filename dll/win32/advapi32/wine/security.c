@@ -4549,6 +4549,38 @@ GetCallerDesktopName(
 }
 
 
+typedef struct _SECL_CALL
+{
+    handle_t hBinding;
+    SECL_REQUEST *Request;
+    SECL_RESPONSE *Response;
+} SECL_CALL, *PSECL_CALL;
+
+static
+DWORD
+WINAPI
+CallSeclogon(
+    _In_ PVOID Context)
+{
+    PSECL_CALL Call = Context;
+
+    RpcTryExcept
+    {
+        SeclCreateProcessWithLogonW(Call->hBinding, Call->Request, Call->Response);
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        WARN("Exception: %lx\n", RpcExceptionCode());
+        /* The service did not answer: do not report a started process */
+        Call->Response->dwError = RpcExceptionCode();
+        if (Call->Response->dwError == ERROR_SUCCESS)
+            Call->Response->dwError = ERROR_GEN_FAILURE;
+    }
+    RpcEndExcept;
+    return 0;
+}
+
+
 /*
  * @unimplemented
  */
@@ -4572,6 +4604,8 @@ CreateProcessWithLogonW(
     handle_t hBinding = NULL;
     SECL_REQUEST Request;
     SECL_RESPONSE Response;
+    SECL_CALL Call;
+    HANDLE hToken = NULL, hThread;
     RPC_STATUS Status;
     WCHAR szCallerDesktop[2 * MAX_PATH];
 
@@ -4614,9 +4648,14 @@ CreateProcessWithLogonW(
     Request.CommandLine = (LPWSTR)lpCommandLine;
     Request.CurrentDirectory = (LPWSTR)lpCurrentDirectory;
     Request.Desktop = (lpStartupInfo != NULL) ? lpStartupInfo->lpDesktop : NULL;
-    if ((Request.Desktop == NULL || Request.Desktop[0] == UNICODE_NULL) &&
-        GetCallerDesktopName(szCallerDesktop, RTL_NUMBER_OF(szCallerDesktop)))
-        Request.Desktop = szCallerDesktop;
+    Request.dwRequestFlags = 0;
+    if (Request.Desktop == NULL || Request.Desktop[0] == UNICODE_NULL)
+    {
+        /* No desktop named: the program runs on the desktop of the caller. The service must know the difference,
+           a program for a desktop that is named (also this one) gets no access to it. */
+        Request.dwRequestFlags |= SECL_REQUEST_CALLER_DESKTOP;
+        Request.Desktop = GetCallerDesktopName(szCallerDesktop, RTL_NUMBER_OF(szCallerDesktop)) ? szCallerDesktop : NULL;
+    }
 
     if (dwCreationFlags & CREATE_UNICODE_ENVIRONMENT)
         Request.dwEnvironmentSize = GetUnicodeEnvironmentSize(lpEnvironment);
@@ -4641,19 +4680,33 @@ CreateProcessWithLogonW(
     Response.dwFlags = 0;
     Response.dwLogonSidLength = 0;
 
-    RpcTryExcept
+    /*
+     * The new program belongs to this process, whoever the thread impersonates: the service must see the token of the
+     * process. An impersonating thread leaves the call to another one, which has no token of its own, rather than
+     * giving up its token for a while.
+     */
+    Call.hBinding = hBinding;
+    Call.Request = &Request;
+    Call.Response = &Response;
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &hToken) && GetLastError() == ERROR_NO_TOKEN)
     {
-        SeclCreateProcessWithLogonW(hBinding, &Request, &Response);
+        CallSeclogon(&Call);
     }
-    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    else
     {
-        WARN("Exception: %lx\n", RpcExceptionCode());
-        /* The service did not answer: do not report a started process */
-        Response.dwError = RpcExceptionCode();
-        if (Response.dwError == ERROR_SUCCESS)
-            Response.dwError = ERROR_GEN_FAILURE;
+        if (hToken != NULL)
+            CloseHandle(hToken);
+        hThread = CreateThread(NULL, 0, CallSeclogon, &Call, 0, NULL);
+        if (hThread != NULL)
+        {
+            WaitForSingleObject(hThread, INFINITE);
+            CloseHandle(hThread);
+        }
+        else
+        {
+            Response.dwError = GetLastError();
+        }
     }
-    RpcEndExcept;
 
     if (hBinding)
     {

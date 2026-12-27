@@ -21,6 +21,8 @@ typedef struct _CONSOLE_INIT_INFO
     PWCHAR AppName;
     ULONG  CurDirLength;
     PWCHAR CurDir;
+
+    CLIENT_ID LeaderId; /* Process and thread of the process that creates the console; set by ConSrvInitConsole */
 } CONSOLE_INIT_INFO, *PCONSOLE_INIT_INFO;
 
 VOID NTAPI
@@ -31,6 +33,8 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
                   OUT struct _CONSRV_CONSOLE** /* PCONSRV_CONSOLE* */ NewConsole,
                   IN OUT PCONSOLE_INIT_INFO ConsoleInitInfo,
                   IN PCSR_PROCESS ConsoleLeaderProcess);
+NTSTATUS
+ConSrvCheckOwnConsoleAccess(IN HANDLE ProcessHandle);
 VOID NTAPI ConSrvDeleteConsole(struct _CONSRV_CONSOLE* /* PCONSRV_CONSOLE */ Console);
 
 NTSTATUS

@@ -140,8 +140,16 @@ CON_API(SrvSetConsoleDisplayMode,
     }
     else if (!TermSetDisplayMode(Console, SetDisplayModeRequest->DisplayMode))
     {
-        /* The GUI terminal could not wait until the mode was applied */
-        Status = STATUS_IO_TIMEOUT;
+        if (TermGetConsoleWindowHandle(Console))
+        {
+            /* The GUI terminal could not wait until the mode was applied */
+            Status = STATUS_IO_TIMEOUT;
+        }
+        else
+        {
+            /* A console without a window. The caller gets this Win32 error, as on Windows 10 */
+            Status = (NTSTATUS)HRESULT_FROM_WIN32(ERROR_CALL_NOT_IMPLEMENTED);
+        }
     }
     else
     {

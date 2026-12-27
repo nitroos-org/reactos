@@ -1056,7 +1056,8 @@ int wmain(int argc, WCHAR **argv)
     ULONGLONG Ready[3];
     HANDLE ReadyPipe = NULL;
     WCHAR *Command;
-    DWORD Available, Read, Written, Pids[256], Count;
+    DWORD Available, Read, Written, Pids[256], Count, Rows;
+    ULONGLONG Total, First;
     WORD Message[3];
     BYTE Bytes[256];
     int Index;
@@ -1084,6 +1085,7 @@ int wmain(int argc, WCHAR **argv)
                                   FILE_SHARE_READ | FILE_SHARE_WRITE, &Security, OPEN_EXISTING, 0, NULL);
     if (Host.ConsoleIn == INVALID_HANDLE_VALUE || Host.ConsoleOut == INVALID_HANDLE_VALUE)
         return 1;
+    HostScrollbackCall(&Host, Host.ConsoleOut, CONSOLE_SCROLLBACK_HOST, 0, 0, NULL, &Total, &First, &Rows);
     if (!HostResize(&Host, Host.Width, Host.Height)) return 1;
     Ready[0] = (ULONG_PTR)NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     Ready[1] = (ULONG_PTR)Host.ConsoleIn;

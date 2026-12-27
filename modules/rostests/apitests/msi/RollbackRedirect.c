@@ -28,6 +28,7 @@
 #include <strsafe.h>
 #include <aclapi.h>
 #include <sddl.h>
+#include <testprofile.h>
 
 #define CONTENT_A L"new-a, the file the package creates"
 #define CONTENT_B L"new-b, the file that replaces the older one"
@@ -366,6 +367,9 @@ static void DelTestUser(LPCWSTR pszUser)
     HMODULE hNetapi = LoadLibraryW(L"netapi32.dll");
     PFN_NETUSERDEL pNetUserDel = hNetapi ? (PFN_NETUSERDEL)GetProcAddress(hNetapi, "NetUserDel") : NULL;
 
+    /* A package run as the user leaves its profile */
+    if (!DeleteTestProfile(pszUser))
+        trace("the profile of %S is left\n", pszUser);
     if (pNetUserDel)
         pNetUserDel(NULL, pszUser);
 }

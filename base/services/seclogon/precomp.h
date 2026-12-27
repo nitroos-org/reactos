@@ -32,61 +32,24 @@
 extern HINSTANCE hDllInstance;
 extern PSVCHOST_GLOBAL_DATA lpServiceGlobals;
 
-typedef struct _SECL_DESKTOP_ACCESS SECL_DESKTOP_ACCESS;
-
-/* desktop.c */
-VOID
-SeclInitDesktopAccess(VOID);
-
-DWORD
-SeclGrantDesktopAccess(
-    _In_ handle_t hClient,
-    _In_ HANDLE hToken,
-    _In_opt_ PCWSTR pszDesktop,
-    _Out_ SECL_DESKTOP_ACCESS **ppAccess,
-    _Out_ PWSTR *ppszDesktopName);
-
-VOID
-SeclRevokeDesktopAccess(
-    _In_opt_ SECL_DESKTOP_ACCESS *Access);
-
-PSID
-SeclGetLogonSid(
-    _In_ HANDLE hToken);
-
-BOOL
-SeclValidDesktopName(
-    _In_opt_ PCWSTR pszDesktop);
-
 /* logon.c */
 typedef struct _SECL_NAMESPACE_ACCESS SECL_NAMESPACE_ACCESS;
 
+PSID
+SeclGetLogonSid(
+    _In_ HANDLE hToken,
+    _In_ BOOL EnabledOnly);
+
 BOOL
 SeclStartLogonWait(
-    _In_opt_ SECL_DESKTOP_ACCESS *Access,
     _In_opt_ SECL_NAMESPACE_ACCESS *Namespace,
     _In_ HANDLE hToken,
     _In_opt_ HANDLE hProfile,
-    _In_ HANDLE hProcess,
-    _In_ DWORD ClientSessionId,
-    _In_opt_ PCWSTR ClientDesktop);
+    _In_ HANDLE hProcess);
 
 VOID
-SeclWaitForLogonProcesses(
+SeclWaitForLogonSid(
     _In_ PSID LogonSid);
-
-VOID
-SeclRevokeClientDesktop(
-    _In_ DWORD SessionId,
-    _In_ PSID LogonSid,
-    _In_ PCWSTR Desktop);
-
-BOOL
-SeclGrantClientDesktop(
-    _In_ DWORD SessionId,
-    _In_ DWORD CallerProcessId,
-    _In_ PSID LogonSid,
-    _In_ PCWSTR Desktop);
 
 /* namespace.c */
 VOID

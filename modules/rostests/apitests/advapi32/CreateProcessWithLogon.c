@@ -7,6 +7,8 @@
  *              password fails with ERROR_LOGON_FAILURE
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
+ * A program for a desktop that is named: see SecondaryLogonDesktop.
+ *
  * The test is run by an administrator from the interactive desktop. The child is this program with
  * "child gui" or "child console"; it reports through its exit code: 0 for the GUI child when everything
  * worked, else (GetLastError() << 8) | step.
@@ -21,6 +23,7 @@
 #include <ndk/exfuncs.h>
 #include <ndk/obfuncs.h>
 #include <ndk/psfuncs.h>
+#include <testprofile.h>
 
 #define STEP_WINSTA     1   /* no window station                */
 #define STEP_WINSTANAME 2   /* not WinSta0                      */
@@ -42,6 +45,11 @@
 #define STEP_WSDIREVENT 46  /* ... an event could be created in it */
 #define STEP_WSCREATE   47  /* ... a window station with a name was created, or refused with another error than 5 */
 #define CONSOLE_EXIT    42
+
+/* Not measured on Windows */
+#define ros_ok(Condition, ...) \
+    do { if (is_reactos()) ok(Condition, __VA_ARGS__); \
+         else if (!(Condition)) trace("not measured: " __VA_ARGS__); } while (0)
 
 static WCHAR TestPassword[] = L"RunAsGui-Test-2026!";
 
@@ -141,7 +149,11 @@ static DWORD ChildGui(PCWSTR ExpectWinSta, PCWSTR ExpectDesktop)
     }
     DestroyWindow(Window);
 
-    /* the desktop can be opened by name for the access a window needs */
+    /* WinSta0's desktop can be opened by name for the access a window needs. Not checked on a desktop that the test
+       created: every open asks for DESKTOP_WRITEOBJECTS too, and the default DACL gives the caller's logon SID read
+       and execute access only */
+    if (_wcsicmp(ExpectWinSta, L"WinSta0"))
+        return 0;
     Open = OpenDesktopW(ExpectDesktop, 0, FALSE, DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS);
     if (!Open)
         return Fail(STEP_OPENDESK);
@@ -304,6 +316,8 @@ static DWORD ChildGrand(PCSTR Tag)
     Value = ChildNamed();
     if (Value == 0)
         Value = ChildGui(L"WinSta0", L"Default");
+    if (Value == 0 && is_reactos())
+        Value = ChildProfile();
 
     StringCchPrintfW(Name, RTL_NUMBER_OF(Name), L"rgui-res-%hs", Tag);
     Section = OpenFileMappingW(FILE_MAP_WRITE, FALSE, Name);
@@ -407,7 +421,7 @@ static PSECURITY_DESCRIPTOR DaclCopy(HANDLE Object, BOOL User, DWORD *Length)
     return Sd;
 }
 
-/* The descriptors that a secondary logon changes for a while: the session's named-object directories, the window
+/* The descriptors that let the program of a secondary logon in, none of them changes: the session's named-object directories, the window
    station and the desktop of the caller */
 #define SNAP_COUNT 4
 typedef struct _SNAPSHOT
@@ -699,9 +713,9 @@ START_TEST(CreateProcessWithLogon)
 
     /*
      * A launcher: the program starts the real one and exits at once. The real one creates named objects and
-     * opens the desktop 5 s later, when the program that the secondary logon started is long gone (Windows: the
-     * logon carries the caller's logon SID, so nothing ever changes; here the entries of the logon stay until its
-     * last process is gone). Then every descriptor is as it was before, byte for byte.
+     * opens the desktop 5 s later, when the program that the secondary logon started is long gone. Its profile is
+     * still loaded then (ReactOS; not measured on Windows). Every descriptor is as it was before, byte for byte: the
+     * logon carries the caller's logon SID, nothing has to change.
      */
     {
         SECURITY_ATTRIBUTES Sa;
@@ -727,7 +741,7 @@ START_TEST(CreateProcessWithLogon)
         if (Result != NULL && Done != NULL)
         {
             *Result = MAXDWORD;
-            Exit = RunChild(User, TestPassword, Mode, NULL, &Started, &Error);
+            Exit = RunChildFlags(User, TestPassword, LOGON_WITH_PROFILE, Mode, NULL, &Started, &Error);
             ok(Started, "CreateProcessWithLogonW (launcher) failed: %lu\n", Error);
             if (Started)
             {
@@ -759,9 +773,12 @@ START_TEST(CreateProcessWithLogon)
 
     /*
      * A caller on a window station that is not interactive: with no desktop named the child gets the
-     * caller's window station and desktop, never WinSta0
+     * caller's window station and desktop, never WinSta0. Both are open to everyone: what the default DACL
+     * of the caller gives a program there is not the question here (its logon SID entry has no right to make windows).
      */
     {
+        SECURITY_DESCRIPTOR Sd;
+        SECURITY_ATTRIBUTES Sa = { sizeof(Sa), &Sd, FALSE };
         WCHAR WsName[40];
         CHAR Mode[96], WsNameA[40];
         HWINSTA hOldWs = GetProcessWindowStation(), hWs;
@@ -770,7 +787,9 @@ START_TEST(CreateProcessWithLogon)
         StringCchPrintfW(WsName, RTL_NUMBER_OF(WsName), L"rguiws%lx", GetCurrentProcessId());
         WideCharToMultiByte(CP_ACP, 0, WsName, -1, WsNameA, sizeof(WsNameA), NULL, NULL);
         StringCchPrintfA(Mode, RTL_NUMBER_OF(Mode), "gui %s Default", WsNameA);
-        hWs = CreateWindowStationW(WsName, 0, GENERIC_ALL, NULL);
+        InitializeSecurityDescriptor(&Sd, SECURITY_DESCRIPTOR_REVISION);
+        SetSecurityDescriptorDacl(&Sd, TRUE, NULL, FALSE);
+        hWs = CreateWindowStationW(WsName, 0, GENERIC_ALL, &Sa);
         if (hWs == NULL)
         {
             skip("CreateWindowStation failed: %lu\n", GetLastError());
@@ -779,7 +798,7 @@ START_TEST(CreateProcessWithLogon)
         {
             if (SetProcessWindowStation(hWs))
             {
-                hDesk = CreateDesktopW(L"Default", NULL, NULL, 0, GENERIC_ALL, NULL);
+                hDesk = CreateDesktopW(L"Default", NULL, NULL, 0, GENERIC_ALL, &Sa);
                 if (hDesk != NULL && SetThreadDesktop(hDesk))
                 {
                     Exit = RunChild(User, TestPassword, Mode, NULL, &Started, &Error);
@@ -801,12 +820,6 @@ START_TEST(CreateProcessWithLogon)
         }
     }
 
-    /* The same with the desktop named */
-    Exit = RunChild(User, TestPassword, "gui", L"WinSta0\\Default", &Started, &Error);
-    ok(Started, "CreateProcessWithLogonW (gui, WinSta0\\Default) failed: %lu\n", Error);
-    if (Started)
-        ok(Exit == 0, "gui child, WinSta0\\Default: step %lu, error %lu (exit 0x%lx)\n", Exit & 0xff, Exit >> 8, Exit);
-
     /* A console program still runs */
     Exit = RunChild(User, TestPassword, "console", NULL, &Started, &Error);
     ok(Started, "CreateProcessWithLogonW (console) failed: %lu\n", Error);
@@ -816,8 +829,7 @@ START_TEST(CreateProcessWithLogon)
     /*
      * The program creates named objects in its session's namespace (single-instance checks, shared memory);
      * once it and the programs before it have exited the directory has the DACL it had before the first one,
-     * also in size (Windows Server 2022: its DACL never changes; here the entry each program got is taken out
-     * again when it has exited, which may come a moment after the exit)
+     * also in size (Windows Server 2022: its DACL never changes)
      */
     {
         DWORD Now = MAXDWORD, Bytes = MAXDWORD;
@@ -865,7 +877,7 @@ START_TEST(CreateProcessWithLogon)
                 RegCloseKey(Loaded);
                 Sleep(100);
             }
-            ok(Open == ERROR_FILE_NOT_FOUND, "the hive of %ls is still loaded after the child exited: %ld\n", User, Open);
+            ros_ok(Open == ERROR_FILE_NOT_FOUND, "the hive of %ls is still loaded after the child exited: %ld\n", User, Open);
         }
 
         /* The same again: the profile exists now and is loaded a second time */
@@ -932,9 +944,8 @@ START_TEST(CreateProcessWithLogon)
     ok(Error == ERROR_LOGON_FAILURE, "wrong password: error %lu, expected %d\n", Error, ERROR_LOGON_FAILURE);
 
     /*
-     * The logon of the children is taken out of the window station, the desktop and the named-object directories
-     * again when it has no process left (this is how the service of ReactOS does it; Windows Server 2022 changes
-     * none of them): every descriptor is as before the first child, byte for byte
+     * The window station, the desktop and the named-object directories: Windows Server 2022 changes none of them for
+     * the children, every descriptor is as before the first child, byte for byte
      */
     {
         DWORD Diff = WaitForSnapshot(&Before, hWinSta, hDesktop);
@@ -946,8 +957,7 @@ START_TEST(CreateProcessWithLogon)
     }
 
     /*
-     * The environment block of the caller reaches the program, UTF-16 and ANSI. After the rows above: each child is
-     * a logon of its own, whose entries are taken back only when it has no process left.
+     * The environment block of the caller reaches the program, UTF-16 and ANSI
      */
     Exit = RunChildEnv(User, TestPassword, TRUE, &Started, &Error);
     ok(Started, "CreateProcessWithLogonW (UTF-16 environment) failed: %lu\n", Error);
@@ -965,6 +975,7 @@ START_TEST(CreateProcessWithLogon)
     }
     FreeSnapshot(&Before);
 
+    ros_ok(DeleteTestProfile(User), "the profile of %ls is left\n", User);
     NetStatus = NetUserDel(NULL, User);
     ok(NetStatus == NERR_Success, "NetUserDel(%ls) failed: %lu\n", User, NetStatus);
 }
