@@ -517,7 +517,9 @@ NtReplyWaitReceivePortEx(IN HANDLE PortHandle,
 
             /* Get the port */
             ConnectionPort = ReceivePort = Port->ConnectionPort;
-            if (!ConnectionPort)
+            if (!ConnectionPort ||
+                /* The client is gone and nobody can connect or send here again */
+                (!Port->ConnectedPort && (ConnectionPort->Flags & LPCP_NAME_DELETED)))
             {
                 /* Fail */
                 KeReleaseGuardedMutex(&LpcpLock);
@@ -662,8 +664,8 @@ NtReplyWaitReceivePortEx(IN HANDLE PortHandle,
     }
 
     /* Now wait for someone to reply to us */
-    LpcpReceiveWait(ReceivePort->MsgQueue.Semaphore, WaitMode);
-    if (Status != STATUS_SUCCESS) goto Cleanup;
+    LpcpReceiveWait(ReceivePort->MsgQueue.Semaphore, WaitMode, Timeout);
+    if (Status != STATUS_SUCCESS) goto Cleanup; /* STATUS_TIMEOUT too */
 
     /* Wait done, get the LPC lock */
     KeAcquireGuardedMutex(&LpcpLock);

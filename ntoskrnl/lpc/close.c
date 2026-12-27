@@ -14,6 +14,67 @@
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
+/*
+ * Takes back the datagrams that a client port sent and nobody has received yet. A datagram goes
+ * only together with its count of the queue's semaphore: without a count, a receiver is on its
+ * way to the message and gets it.
+ */
+static
+VOID
+LpcpDiscardDatagrams(IN PLPCP_PORT_OBJECT ClientPort)
+{
+    PLPCP_PORT_OBJECT ConnectionPort;
+    PLPCP_MESSAGE Message;
+    PLIST_ENTRY ListHead, NextEntry;
+    LARGE_INTEGER NoWait;
+
+    PAGED_CODE();
+    NoWait.QuadPart = 0;
+
+    KeAcquireGuardedMutex(&LpcpLock);
+
+    ConnectionPort = ClientPort->ConnectionPort;
+    if (ConnectionPort)
+    {
+        ListHead = &ConnectionPort->MsgQueue.ReceiveHead;
+        NextEntry = ListHead->Flink;
+        while ((NextEntry) && (NextEntry != ListHead))
+        {
+            Message = CONTAINING_RECORD(NextEntry, LPCP_MESSAGE, Entry);
+            NextEntry = NextEntry->Flink;
+
+            if ((Message->SenderPort != ClientPort) ||
+                (LpcpGetMessageType(&Message->Request) != LPC_DATAGRAM))
+            {
+                continue;
+            }
+
+            if (KeWaitForSingleObject(ConnectionPort->MsgQueue.Semaphore,
+                                      WrExecutive,
+                                      KernelMode,
+                                      FALSE,
+                                      &NoWait) != STATUS_SUCCESS)
+            {
+                break;
+            }
+
+            RemoveEntryList(&Message->Entry);
+            InitializeListHead(&Message->Entry);
+            LpcpFreeToPortZone(Message, LPCP_LOCK_HELD);
+
+            /* The lock was dropped meanwhile */
+            NextEntry = ListHead->Flink;
+        }
+
+        if ((ConnectionPort->Flags & LPCP_WAITABLE_PORT) && IsListEmpty(ListHead))
+        {
+            KeClearEvent(&ConnectionPort->WaitEvent);
+        }
+    }
+
+    KeReleaseGuardedMutex(&LpcpLock);
+}
+
 VOID
 NTAPI
 LpcExitThread(IN PETHREAD Thread)
@@ -148,10 +209,17 @@ LpcpDestroyPortQueue(IN PLPCP_PORT_OBJECT Port,
     if (((Port->Flags & LPCP_PORT_TYPE_MASK) != LPCP_UNCONNECTED_PORT) &&
         (Port->ConnectedPort))
     {
-        /* Disconnect it */
+        /*
+         * Disconnect it. The server's communication port stays with its connection port when the
+         * client goes: the server's next receive on it gets the client's LPC_PORT_CLOSED message.
+         */
         Port->ConnectedPort->ConnectedPort = NULL;
         ConnectionPort = Port->ConnectedPort->ConnectionPort;
-        if (ConnectionPort)
+        if ((Port->Flags & LPCP_PORT_TYPE_MASK) == LPCP_CLIENT_PORT)
+        {
+            ConnectionPort = NULL;
+        }
+        else if (ConnectionPort)
         {
             /* Clear connection port */
             Port->ConnectedPort->ConnectionPort = NULL;
@@ -361,6 +429,9 @@ LpcpDeletePort(IN PVOID ObjectBody)
     /* Check if this is a client-side port */
     if ((Port->Flags & LPCP_PORT_TYPE_MASK) == LPCP_CLIENT_PORT)
     {
+        /* The server does not get what this port sent and it has not received */
+        LpcpDiscardDatagrams(Port);
+
         /* Setup the client died message */
         ClientDiedMsg.h.u1.s1.TotalLength = sizeof(ClientDiedMsg);
         ClientDiedMsg.h.u1.s1.DataLength = sizeof(ClientDiedMsg.CreateTime);

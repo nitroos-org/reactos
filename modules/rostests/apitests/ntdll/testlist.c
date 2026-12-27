@@ -53,8 +53,11 @@ extern void func_LdrSharedReadOnlySection(void);
 extern void func_LdrShutdownThread(void);
 extern void func_load_notifications(void);
 extern void func_LpcCallbackRequest(void);
+extern void func_LpcDatagramAfterClose(void);
 extern void func_LpcMessageSizes(void);
+extern void func_LpcPortClosedMessage(void);
 extern void func_LpcRequestData(void);
+extern void func_LpcReceiveTimeout(void);
 extern void func_MxCsrMask(void);
 extern void func_NtAcceptConnectPort(void);
 extern void func_NtAccessCheck(void);
@@ -421,8 +424,11 @@ const struct test winetest_testlist[] =
     { "LdrShutdownThread",              func_LdrShutdownThread },
     { "load_notifications",             func_load_notifications },
     { "LpcCallbackRequest",             func_LpcCallbackRequest },
+    { "LpcDatagramAfterClose",          func_LpcDatagramAfterClose },
     { "LpcMessageSizes",                func_LpcMessageSizes },
+    { "LpcPortClosedMessage",           func_LpcPortClosedMessage },
     { "LpcRequestData",                 func_LpcRequestData },
+    { "LpcReceiveTimeout",              func_LpcReceiveTimeout },
     { "MxCsrMask",                      func_MxCsrMask },
     { "NtAcceptConnectPort",            func_NtAcceptConnectPort },
     { "NtAccessCheck",                  func_NtAccessCheck },

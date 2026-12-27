@@ -92,8 +92,11 @@ list(APPEND SOURCE
     load_notifications.c
     locale.c
     LpcCallbackRequest.c
+    LpcDatagramAfterClose.c
     LpcMessageSizes.c
+    LpcPortClosedMessage.c
     LpcRequestData.c
+    LpcReceiveTimeout.c
     MxCsrMask.c
     NtAcceptConnectPort.c
     NtAccessCheck.c
