@@ -1219,6 +1219,48 @@ BasepIsOtherNameOfFile(HANDLE hFile, LPCWSTR lpName)
 }
 
 /*
+ * Tells whether a backup name is the short (8.3) name of the entry the replacement name is: the two names, which
+ * are not spelled alike, give the same short path, so they are two names of one directory entry. A backup that
+ * is another link of the file, or a name that cannot be turned into a short path (it does not exist), is not.
+ */
+static
+BOOLEAN
+BasepIsShortNameOfReplacement(LPCWSTR lpReplacement, LPCWSTR lpBackup)
+{
+    PWSTR Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, 4 * 32768 * sizeof(WCHAR));
+    PWSTR Full1, Full2, Short1, Short2;
+    BOOLEAN Result = FALSE;
+    DWORD Length;
+
+    if (!Buffer)
+        return FALSE;
+    Full1 = Buffer;
+    Full2 = Buffer + 32768;
+    Short1 = Buffer + 2 * 32768;
+    Short2 = Buffer + 3 * 32768;
+
+    Length = GetFullPathNameW(lpReplacement, 32768, Full1, NULL);
+    if (Length == 0 || Length >= 32768)
+        goto Done;
+    Length = GetFullPathNameW(lpBackup, 32768, Full2, NULL);
+    if (Length == 0 || Length >= 32768)
+        goto Done;
+    /* the same spelling is the replacement itself: the call fails later, as measured */
+    if (!_wcsicmp(Full1, Full2))
+        goto Done;
+    Length = GetShortPathNameW(Full1, Short1, 32768);
+    if (Length == 0 || Length >= 32768)
+        goto Done;
+    Length = GetShortPathNameW(Full2, Short2, 32768);
+    if (Length == 0 || Length >= 32768)
+        goto Done;
+    Result = !_wcsicmp(Short1, Short2);
+Done:
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    return Result;
+}
+
+/*
  * Tells whether two open files are on different volumes (different volume serial numbers).
  * A failed query gives FALSE.
  */
@@ -1485,6 +1527,15 @@ ReplaceFileW(
         /* The replacement is moved by name, as without the handle */
         NtClose(hReplacement);
         hReplacement = NULL;
+    }
+    if (lpBackupFileName && BasepIsShortNameOfReplacement(lpReplacementFileName, lpBackupFileName))
+    {
+        /* A backup that is the short name of the replacement's own entry cannot be made: the backup would take
+           the place of the replacement. The call fails with the replaced file where it was, the replacement
+           under its names and the parts written to the replacement, as for the replacement's own name
+           (Windows 10, measured, with one and with two links). */
+        SetLastError(ERROR_UNABLE_TO_REMOVE_REPLACED);
+        goto Done;
     }
     if (lpBackupFileName)
     {
