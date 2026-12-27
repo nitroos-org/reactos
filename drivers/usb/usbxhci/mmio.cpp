@@ -713,6 +713,7 @@ XhciRegisters::BiosHandoff()
 {
     ULONG Waits;
     NTSTATUS Status;
+    BOOLEAN Running;
 
     if (!m_Controller->IsAccessible())
         return STATUS_SUCCESS;
@@ -735,8 +736,17 @@ XhciRegisters::BiosHandoff()
                 /* The firmware did not answer: take the controller as if it had released it */
                 WriteByte(m_LegacySupport + XHCI_LEGSUP_BIOS_OWNED_BYTE,
                           ReadByte(m_LegacySupport + XHCI_LEGSUP_BIOS_OWNED_BYTE) & ~XHCI_LEGSUP_OWNED);
-                DPRINT1("BIOS kept ownership of the controller for %lu ms, taken over (USBLEGSUP 0x%08lx)\n",
-                        (ULONG)(XHCI_HANDOFF_WAITS * XHCI_HANDOFF_WAIT_MS), ReadExtended32(m_LegacySupport));
+                if (ReadByte(m_LegacySupport + XHCI_LEGSUP_BIOS_OWNED_BYTE) & XHCI_LEGSUP_OWNED)
+                {
+                    DPRINT1("BIOS kept ownership of the controller for %lu ms, BIOS-owned bit still set, continuing "
+                            "(USBLEGSUP 0x%08lx)\n",
+                            (ULONG)(XHCI_HANDOFF_WAITS * XHCI_HANDOFF_WAIT_MS), ReadExtended32(m_LegacySupport));
+                }
+                else
+                {
+                    DPRINT1("BIOS kept ownership of the controller for %lu ms, taken over (USBLEGSUP 0x%08lx)\n",
+                            (ULONG)(XHCI_HANDOFF_WAITS * XHCI_HANDOFF_WAIT_MS), ReadExtended32(m_LegacySupport));
+                }
                 break;
             }
 
@@ -748,23 +758,17 @@ XhciRegisters::BiosHandoff()
         DPRINT1("No USB legacy support capability, skipping the BIOS handoff\n");
     }
 
-    if (!(ReadOperational32(XHCI_OP_USBSTS) & XHCI_USBSTS_HCH))
+    Running = !(ReadOperational32(XHCI_OP_USBSTS) & XHCI_USBSTS_HCH);
+    if (Running && m_Controller->HasErrata(XhciErrata::BootStrictBiosRelease))
     {
-        if (m_Controller->HasErrata(XhciErrata::BootStrictBiosRelease))
-        {
-            DPRINT1("Controller still running after the BIOS handoff\n");
-            return STATUS_UNSUCCESSFUL;
-        }
-
-        Status = Stop();
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("Stopping the controller after the BIOS handoff failed 0x%lx\n", Status);
-            return Status;
-        }
+        DPRINT1("Controller still running after the BIOS handoff\n");
+        return STATUS_UNSUCCESSFUL;
     }
 
-    /* All firmware SMIs off and pending SMI events cleared, so the firmware no longer acts on the controller */
+    /*
+     * All firmware SMIs off and pending SMI events cleared, so the firmware no longer acts on the controller.
+     * This comes before the controller is halted: events raised while it stops must not reach the firmware.
+     */
     if (m_LegacySupport != 0)
     {
         ULONG Offset = m_LegacySupport + XHCI_LEGSUP_CTLSTS;
@@ -774,6 +778,16 @@ XhciRegisters::BiosHandoff()
         if (Before & (XHCI_LEGCTLSTS_SMI_ENABLES | XHCI_LEGCTLSTS_SMI_EVENTS))
         {
             DPRINT1("Firmware SMIs cleared, USBLEGCTLSTS 0x%08lx -> 0x%08lx\n", Before, ReadExtended32(Offset));
+        }
+    }
+
+    if (Running)
+    {
+        Status = Stop();
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Stopping the controller after the BIOS handoff failed 0x%lx\n", Status);
+            return Status;
         }
     }
 
