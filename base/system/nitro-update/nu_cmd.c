@@ -55,6 +55,20 @@ static void say(const nu_cmd_cfg *cfg, const char *fmt, ...)
         cfg->say(cfg->say_ctx, buf);
 }
 
+/* the lines of a log, one answer each (a log has one line per mirror and ends in a newline) */
+static void say_log(const nu_cmd_cfg *cfg, const char *log)
+{
+    while (*log)
+    {
+        const char *nl = strchr(log, '\n');
+        size_t n = nl ? (size_t)(nl - log) : strlen(log);
+
+        if (n)
+            say(cfg, "%.*s", (int)n, log);
+        log += n + (nl ? 1 : 0);
+    }
+}
+
 static int64_t clock_now(void)
 {
     FILETIME ft;
@@ -146,8 +160,12 @@ static int open_session(const nu_cmd_cfg *cfg, int create, sess *s)
 /* a failure of the engine, said with its offender */
 static int failed(const nu_cmd_cfg *cfg, const char *what, int rc, const char *offender)
 {
-    say(cfg, "%s: %s%s%s (status 0x%08lx)", what, nu_code_name(rc), offender && offender[0] ? " " : "", offender ? offender : "",
-        (unsigned long)nu_fs_win32_last_status());
+    unsigned long status = (unsigned long)nu_fs_win32_last_status();
+
+    if (status)
+        say(cfg, "%s: %s%s%s (status 0x%08lx)", what, nu_code_name(rc), offender && offender[0] ? " " : "", offender ? offender : "", status);
+    else
+        say(cfg, "%s: %s%s%s", what, nu_code_name(rc), offender && offender[0] ? " " : "", offender ? offender : "");
     return NU_CMD_FAILED;
 }
 
@@ -223,7 +241,7 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     {
         say(cfg, "the mirrors' metadata did not verify: %s", nu_code_name(rc));
         if (s->log[0])
-            say(cfg, "%s", s->log);
+            say_log(cfg, s->log);
         *exit_code = NU_CMD_FAILED;
         return rc;
     }
@@ -312,7 +330,7 @@ static int fetch_blobs(sess *s, int *exit_code)
         {
             *exit_code = failed(s->cfg, "a file cannot be downloaded", rc, s->plan.change[i]->dest);
             if (s->log[0])
-                say(s->cfg, "%s", s->log);
+                say_log(s->cfg, s->log);
             return rc;
         }
     }

@@ -1629,6 +1629,9 @@ static int run_txn(const nu_txn_env *env, mani *m, const src *source, int backup
     }
     if (avail < need)
     {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "(needs %llu KB, %llu KB free)", (unsigned long long)(need / 1024), (unsigned long long)(avail / 1024));
+        note(res, msg);
         free(body.p);
         return NU_E_NOSPACE;
     }
