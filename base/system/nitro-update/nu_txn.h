@@ -52,6 +52,10 @@ typedef struct nu_fs
      * does not take them). Required for an apply, like dir_trusted: without them the rights of a replaced file cannot be kept or given back. */
     int (*get_sd)(void *ctx, const char *path, char *hex, size_t cap);
     int (*set_sd)(void *ctx, const char *path, const char *hex);
+    /* rename for a file that is made again where none is: the file gets exactly the rights in hex BEFORE it is visible under its new name (a stop
+     * between the two leaves the file under its old name with the right rights, and a run that goes on does the whole of it again), and it replaces
+     * nothing: EXISTS when the name is taken, ERR when the text is not a valid descriptor or the rights cannot be set. Required, like set_sd. */
+    int (*rename_sd)(void *ctx, const char *from, const char *to, const char *hex);
 } nu_fs;
 #define NU_SD_HEXMAX 2048
 

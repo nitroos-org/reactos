@@ -1679,6 +1679,35 @@ static void t_rights(void)
             if (nu_txn_boot_pending(&w.env, &needed) == NU_OK && needed && !nufs_find(&w.fs, "bin/first.dll") && nufs_find(&w.fs, "system32/a.dll.nitro-new"))
             {
                 nufs_put(&w.fs, "system32/a.dll.nitro-new", "x", 1);
+                if (cases < 3)
+                {
+                    /* the undo itself is stopped at each of its operations: the file that comes back is never there with the rights of a new file,
+                     * and the recovery after that gives it the rights it had */
+                    unsigned n2;
+                    world u;
+
+                    w_clone(&u, &w);
+                    u.fs.ops = 0;
+                    nu_txn_recover(&u.env, NULL);
+                    n2 = u.fs.ops;
+                    w_free(&u);
+                    for (unsigned j = 1; j <= n2; j++)
+                    {
+                        const char *sd2;
+
+                        w_clone(&u, &w);
+                        u.fs.ops = 0;
+                        u.fs.crash_at = j;
+                        nu_txn_recover(&u.env, NULL);
+                        nufs_reboot(&u.fs, FF_KEPT);
+                        sd2 = nufs_get_sd(&u.fs, "bin/first.dll");
+                        NUT_CHECK(!nufs_find(&u.fs, "bin/first.dll") || !strcmp(sd2, "cc33"), "undo cut %u at its operation %u: the file is not there or has its rights (%s)\n", k, j, sd2 ? sd2 : "gone");
+                        rc = nu_txn_recover(&u.env, NULL);
+                        sd2 = nufs_get_sd(&u.fs, "bin/first.dll");
+                        NUT_CHECK(rc == NU_OK && nufs_find(&u.fs, "bin/first.dll") && sd2 && !strcmp(sd2, "cc33"), "undo cut %u at its operation %u, then finished: the file has its rights (%s)\n", k, j, nu_code_name(rc));
+                        w_free(&u);
+                    }
+                }
                 rc = nu_txn_recover(&w.env, NULL);
                 cases++;
                 NUT_CHECK(rc == NU_OK && nufs_find(&w.fs, "bin/first.dll") && nufs_get_sd(&w.fs, "bin/first.dll") && !strcmp(nufs_get_sd(&w.fs, "bin/first.dll"), "cc33"),
@@ -1690,7 +1719,58 @@ static void t_rights(void)
         trel_free(&r3);
         w_free(&s2);
     }
+    /* a stop at any point of a rollback or of its redo, with the file the update removed made again: at no moment is it there with the rights of a new
+     * file (before the recovery that follows and after it), and the recovery gives it the rights it had */
+    for (int pass = 0; pass < 2; pass++)
+    {
+        unsigned nops, seen = 0;
+        world t, s3;
+
+        w_clone(&s3, &s1);
+        rc = nu_txn_apply(&s3.env, &r2.rel, &b, &res);
+        nu_txn_result_free(&res);
+        if (pass)
+        {
+            rc = rc ? rc : nu_txn_rollback(&s3.env, &res);      /* the state that the redo starts from: rolled back */
+            nu_txn_result_free(&res);
+        }
+        NUT_CHECK(rc == NU_OK, "state for the rollback sweep (%d): %s\n", pass, nu_code_name(rc));
+        s3.fs.ops = 0;
+        w_clone(&t, &s3);
+        nu_txn_rollback(&t.env, &res);
+        nu_txn_result_free(&res);
+        nops = t.fs.ops;
+        w_free(&t);
+        for (unsigned k = 1; k <= nops; k++)
+        {
+            const char *sd;
+
+            w_clone(&w, &s3);
+            w.fs.crash_at = k;
+            nu_txn_rollback(&w.env, &res);
+            nu_txn_result_free(&res);
+            nufs_reboot(&w.fs, FF_KEPT);
+            sd = nufs_get_sd(&w.fs, "system32/old.dll");
+            NUT_CHECK(!sd || !strcmp(sd, RO) || (pass == 1 && !strcmp(sd, "d0") && !nufs_find(&w.fs, "system32/old.dll")), "rollback sweep %d cut %u: the file is not there or has its rights, never a new file's (%s)\n", pass, k, sd ? sd : "gone");
+            if (sd)
+                seen++;
+            rc = nu_txn_recover(&w.env, NULL);
+            sd = nufs_get_sd(&w.fs, "system32/old.dll");
+            NUT_CHECK(rc == NU_OK, "rollback sweep %d cut %u: recovery %s\n", pass, k, nu_code_name(rc));
+            NUT_CHECK(!sd || !strcmp(sd, RO), "rollback sweep %d cut %u: after recovery the file has the rights it had (%s)\n", pass, k, sd ? sd : "gone");
+            w_free(&w);
+        }
+        NUT_CHECK(pass || seen >= 1, "rollback sweep: the file was seen made again in %u cuts\n", seen);
+        w_free(&s3);
+    }
     /* no way to read or give rights: refused before anything is written */
+    w_clone(&w, &s1);
+    w.iface.rename_sd = NULL;
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_FS && w.fs.mutations == 0, "no rename_sd method: refused (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
     w_clone(&w, &s1);
     w.iface.get_sd = NULL;
     w.fs.mutations = 0;

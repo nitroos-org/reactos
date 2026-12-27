@@ -203,6 +203,7 @@ static int c_trusted(void *c, const char *d) { return CF(c)->real.dir_trusted(CF
 static int c_block(void *c, uint32_t *b) { return CF(c)->real.block_size(CF(c)->real.ctx, b); }
 static int c_get_sd(void *c, const char *p, char *h, size_t cap) { return CF(c)->real.get_sd(CF(c)->real.ctx, p, h, cap); }
 static int c_set_sd(void *c, const char *p, const char *h) { int r = CF(c)->real.set_sd(CF(c)->real.ctx, p, h); tick(CF(c), "set_sd", p, r); return r; }
+static int c_rename_sd(void *c, const char *a, const char *b, const char *h) { int r = CF(c)->real.rename_sd(CF(c)->real.ctx, a, b, h); tick(CF(c), "rename", b, r); return r; }
 
 static void cfs_init(cfs *c, nu_fs *real)
 {
@@ -213,7 +214,7 @@ static void cfs_init(cfs *c, nu_fs *real)
     c->iface.flush_dir = c_flush_dir; c->iface.rename = c_rename; c->iface.remove = c_remove; c->iface.hash = c_hash;
     c->iface.mkdirs = c_mkdirs; c->iface.list = c_list; c->iface.free_space = c_free; c->iface.dir_trusted = c_trusted;
     c->iface.block_size = c_block;
-    c->iface.get_sd = c_get_sd; c->iface.set_sd = c_set_sd;
+    c->iface.get_sd = c_get_sd; c->iface.set_sd = c_set_sd; c->iface.rename_sd = c_rename_sd;
 }
 
 static void on_record(void *ctx, const char *line)
@@ -876,6 +877,22 @@ out:
     return ok;
 }
 
+/* 1 when the restore privilege is enabled in the token, 0 when it is held and off, -1 when it is not held or cannot be told */
+static int restore_priv_state(HANDLE tk)
+{
+    BYTE buf[2048];
+    DWORD len = 0;
+    LUID l;
+    TOKEN_PRIVILEGES *tp = (TOKEN_PRIVILEGES *)buf;
+
+    if (!LookupPrivilegeValueW(NULL, L"SeRestorePrivilege", &l) || !GetTokenInformation(tk, TokenPrivileges, buf, sizeof(buf), &len))
+        return -1;
+    for (DWORD i = 0; i < tp->PrivilegeCount; i++)
+        if (tp->Privileges[i].Luid.LowPart == l.LowPart && tp->Privileges[i].Luid.HighPart == l.HighPart)
+            return (tp->Privileges[i].Attributes & SE_PRIVILEGE_ENABLED) ? 1 : 0;
+    return -1;
+}
+
 /* what the trust check says about inheritable aces, and which access rights the files and directories this backend creates carry */
 static void row_acl_inherit(wenv *e, const WCHAR *root)
 {
@@ -997,6 +1014,85 @@ static void row_acl_inherit(wenv *e, const WCHAR *root)
                   "owner, group and the unprotected list are those of the replaced file (rc %d)\n", r);
         r = e->c.iface.get_sd(&e->c, "bin/tgt2", hex, sizeof(hex));
         NUT_CHECK(r == NU_FS_OK && strlen(hex) > 20, "get_sd of the file (rc %d, %u characters)\n", r, (unsigned)strlen(hex));
+        /* rename with the rights given first: the file appears under its new name with exactly the descriptor of the text, replaces nothing, and a
+         * text that is not a valid descriptor leaves the file where it was */
+        {
+            WCHAR t4[MAX_PATH];
+            char got[700];
+
+            swprintf(t4, L"%ls\\bin\\rs", root);
+            r = e->c.iface.write_new(&e->c, "bin/rs.new", (const uint8_t *)"rs", 2);
+            r = r ? r : e->c.iface.rename_sd(&e->c, "bin/rs.new", "bin/rs", hex);
+            file_sddl_text(t4, got, sizeof(got));
+            NUT_CHECK(r == NU_FS_OK && file_is(e, "bin/rs", "rs") && !strcmp(got, after), "rename_sd: the file has the owner, group and list of the text (rc %d)\n", r);
+            r = e->c.iface.write_new(&e->c, "bin/rs2.new", (const uint8_t *)"r2", 2);
+            r = r ? r : e->c.iface.rename_sd(&e->c, "bin/rs2.new", "bin/rs", hex);
+            NUT_CHECK(r == NU_FS_EXISTS && file_is(e, "bin/rs", "rs") && file_is(e, "bin/rs2.new", "r2"), "rename_sd onto a name that is taken: refused, nothing replaced (rc %d)\n", r);
+            r = e->c.iface.rename_sd(&e->c, "bin/rs2.new", "bin/rs3", "zz");
+            NUT_CHECK(r == NU_FS_ERR && file_is(e, "bin/rs2.new", "r2"), "rename_sd with text that is not a descriptor: refused, the file stays (rc %d)\n", r);
+            r = e->c.iface.rename_sd(&e->c, "bin/rs2.new", "bin/rs3", "0102030405060708090a0b0c0d0e0f10");
+            NUT_CHECK(r == NU_FS_ERR && file_is(e, "bin/rs2.new", "r2"), "rename_sd with a block that is not valid: refused, the file stays (rc %d)\n", r);
+            r = e->c.iface.rename_sd(&e->c, "bin/no-such.new", "bin/rs4", hex);
+            NUT_CHECK(r == NU_FS_NOENT, "rename_sd of a file that is not there: not found (rc %d)\n", r);
+        }
+        /* the restore privilege is on only around the call that sets rights: its state after a replace, a set_sd and a rename_sd is what it was before,
+         * whether it was off or on */
+        for (int want = 0; want < 2; want++)
+        {
+            HANDLE tk2 = NULL;
+            TOKEN_PRIVILEGES tq;
+            int before_state = -1, after_state = -1;
+
+            if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tk2))
+            {
+                tq.PrivilegeCount = 1;
+                tq.Privileges[0].Attributes = want ? SE_PRIVILEGE_ENABLED : 0;
+                if (LookupPrivilegeValueW(NULL, L"SeRestorePrivilege", &tq.Privileges[0].Luid)
+                    && AdjustTokenPrivileges(tk2, FALSE, &tq, 0, NULL, NULL) && GetLastError() == ERROR_SUCCESS)
+                    before_state = restore_priv_state(tk2);
+            }
+            if (before_state < 0)
+            {
+                printf("MEAS restore privilege: cannot be set to %d here, row not applicable\n", want);
+                if (tk2) CloseHandle(tk2);
+                continue;
+            }
+            r = e->c.iface.write_new(&e->c, "bin/pv.new", (const uint8_t *)"pv", 2);
+            r = r ? r : e->c.iface.rename(&e->c, "bin/pv.new", "bin/tgt2");
+            r = r ? r : e->c.iface.set_sd(&e->c, "bin/tgt2", hex);
+            r = r ? r : e->c.iface.write_new(&e->c, "bin/pv2.new", (const uint8_t *)"pv", 2);
+            r = r ? r : e->c.iface.rename_sd(&e->c, "bin/pv2.new", want ? "bin/pv2" : "bin/pv3", hex);
+            after_state = restore_priv_state(tk2);
+            printf("MEAS restore privilege: before %d, after replace, set and rename_sd %d\n", before_state, after_state);
+            NUT_CHECK(r == NU_FS_OK && before_state == want && after_state == want, "restore privilege back to %d after the calls (rc %d, now %d)\n", want, r, after_state);
+            CloseHandle(tk2);
+        }
+        /* a staged file whose owner may not be changed by this program is not renamed with the rights it happens to have: the rename is refused */
+        {
+            PSECURITY_DESCRIPTOR psd2 = NULL;
+            WCHAR t5[MAX_PATH];
+            HANDLE probe;
+            BOOL ok;
+
+            swprintf(t5, L"%ls\\bin\\nw.new", root);
+            r = e->c.iface.write_new(&e->c, "bin/nw", (const uint8_t *)"old", 3);
+            r = r ? r : e->c.iface.write_new(&e->c, "bin/nw.new", (const uint8_t *)"new", 3);
+            ok = ConvertStringSecurityDescriptorToSecurityDescriptorA("D:P(A;;0x1701ff;;;BA)", SDDL_REVISION_1, &psd2, NULL)
+                 && SetFileSecurityW(t5, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, psd2);
+            if (psd2) LocalFree(psd2);
+            NUT_CHECK(r == NU_FS_OK && ok, "a staged file that allows write of the list but not of the owner (error %lu)\n", (unsigned long)GetLastError());
+            probe = CreateFileW(t5, WRITE_OWNER, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+            if (probe != INVALID_HANDLE_VALUE)
+            {
+                CloseHandle(probe);
+                printf("MEAS the token can open the file for owner write by a privilege: row not applicable\n");
+            }
+            else
+            {
+                r = e->c.iface.rename(&e->c, "bin/nw.new", "bin/nw");
+                NUT_CHECK(r != NU_FS_OK && file_is(e, "bin/nw", "old") && file_is(e, "bin/nw.new", "new"), "such a staged file is not renamed (rc %d)\n", r);
+            }
+        }
         e->c.iface.write_new(&e->c, "bin/rt3", (const uint8_t *)"x", 1);
         r = e->c.iface.set_sd(&e->c, "bin/rt3", hex);
         file_sddl_text(t3, rt, sizeof(rt));
@@ -1329,6 +1425,87 @@ static void row_rights2(void)
         else
             printf("MEAS rights2 MoveFileEx(replace) %s\n", MoveFileExW(q, p, MOVEFILE_REPLACE_EXISTING) ? "succeeded" : "failed");
         print_rights(v ? "ReplaceFile: file under the target name after" : "MoveFileEx: file under the target name after", p);
+    }
+    wenv_close(&e);
+}
+
+/* what Windows keeps of a mandatory label and an audit entry (SACL) of the file that is replaced (reads and writes in the scratch directory only) */
+static void print_label(const char *label, const WCHAR *path)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    LPSTR str = NULL;
+    DWORD err = GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL, &sd);
+
+    if (err)
+    {
+        printf("MEAS label %s: cannot be read (error %lu)\n", label, (unsigned long)err);
+        return;
+    }
+    if (ConvertSecurityDescriptorToStringSecurityDescriptorA(sd, SDDL_REVISION_1, LABEL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION, &str, NULL))
+    {
+        printf("MEAS label %s: %s\n", label, str[0] ? str : "(empty)");
+        LocalFree(str);
+    }
+    LocalFree(sd);
+}
+
+static int set_sacl_sddl(const WCHAR *path, const WCHAR *sddl)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL sacl = NULL;
+    BOOL present = FALSE, def = FALSE;
+    DWORD er = 1;
+
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL) && GetSecurityDescriptorSacl(sd, &present, &sacl, &def) && present)
+        er = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION, NULL, NULL, NULL, sacl);
+    if (sd) LocalFree(sd);
+    printf("MEAS label set error %lu\n", (unsigned long)er);
+    return er == ERROR_SUCCESS;
+}
+
+static void row_label(void)
+{
+    const WCHAR *root = layout_root('p');
+    WCHAR p[MAX_PATH], q[MAX_PATH];
+    wenv e;
+    int rc;
+    HANDLE tk = NULL;
+    TOKEN_PRIVILEGES tp;
+
+    printf("== label (scratch below the system directory: %ls)\n", root);
+    rc = layout_fresh('p', &e);
+    NUT_CHECK(rc == NU_OK, "fresh scratch root below the system directory (%s)\n", nu_code_name(rc));
+    if (rc)
+        return;
+    /* the audit list can be read and written only with the security privilege, which an elevated administrator holds and has switched off: this program
+     * switches it on in its own token for the rest of its run (no policy, right or setting of the system changes) */
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tk))
+    {
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        LookupPrivilegeValueW(NULL, L"SeSecurityPrivilege", &tp.Privileges[0].Luid);
+        AdjustTokenPrivileges(tk, FALSE, &tp, 0, NULL, NULL);
+        printf("MEAS label security privilege enable: error %lu (0 = on)\n", (unsigned long)GetLastError());
+        CloseHandle(tk);
+    }
+    for (int v = 0; v < 2; v++)
+    {
+        HANDLE h;
+        swprintf(p, L"%ls\\bin\\target%d", root, v);
+        swprintf(q, L"%ls\\bin\\source%d", root, v);
+        h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        h = CreateFileW(q, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        printf("MEAS label give the target a High mandatory label (no write up) and an audit entry for failed and successful access by Everyone: %s\n",
+               set_sacl_sddl(p, L"S:(ML;;NW;;;HI)(AU;SAFA;FA;;;WD)") ? "done" : "failed");
+        print_label(v ? "ReplaceFile: target before" : "MoveFileEx: target before", p);
+        print_label(v ? "ReplaceFile: source before" : "MoveFileEx: source before", q);
+        if (v)
+            printf("MEAS label ReplaceFile %s\n", ReplaceFileW(p, q, NULL, 0, NULL, NULL) ? "succeeded" : "failed");
+        else
+            printf("MEAS label MoveFileEx(replace) %s\n", MoveFileExW(q, p, MOVEFILE_REPLACE_EXISTING) ? "succeeded" : "failed");
+        print_label(v ? "ReplaceFile: file under the target name after" : "MoveFileEx: file under the target name after", p);
     }
     wenv_close(&e);
 }
@@ -3818,6 +3995,8 @@ int main(int argc, char **argv)
         row_bootbound();
     else if (!strcmp(argv[1], "rights2"))
         row_rights2();
+    else if (!strcmp(argv[1], "label"))
+        row_label();
     else if (!strcmp(argv[1], "rights"))
         row_rights();
     else if (!strcmp(argv[1], "func"))

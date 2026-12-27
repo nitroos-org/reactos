@@ -877,7 +877,10 @@ static int do_files(tx *t, int *outcome)
         if (f->has_n)
         {
             stage_path(sp, f->d);
-            r = env->fs->rename(env->fs->ctx, sp, f->d);
+            if (absent[i] && f->sn)                     /* a file made again where none is: the rights it had, put on it before it appears */
+                r = env->fs->rename_sd(env->fs->ctx, sp, f->d, f->sn);
+            else
+                r = env->fs->rename(env->fs->ctx, sp, f->d);
         }
         else
             r = env->fs->remove(env->fs->ctx, f->d);
@@ -892,16 +895,6 @@ static int do_files(tx *t, int *outcome)
             goto out;
         }
         dset_add_parent(&ds, f->d);
-        if (f->has_n && absent[i] && f->sn)             /* a file made again where none is: the rights it had, not the ones of a new file */
-        {
-            r = env->fs->set_sd(env->fs->ctx, f->d, f->sn);
-            if (r)
-            {
-                note(t->res, f->d);
-                rc = r == NU_FS_CRASH ? NU_E_FS : fs2nu(r);
-                goto out;
-            }
-        }
     }
     if (pending)
     {
@@ -996,13 +989,12 @@ static int restore_file(tx *t, const mf *f, size_t *pending, dset *ds)
         rc = put_checked(env, sp, data, len, f->o);
         free(data);
         if (rc) return rc;
-        r = env->fs->rename(env->fs->ctx, sp, f->d);
+        if (!ex && f->so)                               /* the file is back where none was: with the rights it had, put on it before it appears */
+            r = env->fs->rename_sd(env->fs->ctx, sp, f->d, f->so);
+        else
+            r = env->fs->rename(env->fs->ctx, sp, f->d);
         if (r == NU_FS_BUSY) { (*pending)++; return NU_OK; }
-        if (!r && !ex && f->so)                         /* the file is back where none was: with the rights it had */
-        {
-            r = env->fs->set_sd(env->fs->ctx, f->d, f->so);
-            if (r) note(t->res, f->d);
-        }
+        if (r) note(t->res, f->d);
         return fs2nu(r);
     }
 }
@@ -1311,7 +1303,7 @@ static int run_txn(const nu_txn_env *env, mani *m, const src *source, int backup
     int rc, outcome;
     dset ds = { 0 };
 
-    if (!env->fs->flush_dir || !env->fs->dir_trusted || !env->fs->block_size || !env->fs->get_sd || !env->fs->set_sd)   /* methods the engine cannot do without: refuse before the journal is touched */
+    if (!env->fs->flush_dir || !env->fs->dir_trusted || !env->fs->block_size || !env->fs->get_sd || !env->fs->set_sd || !env->fs->rename_sd)   /* methods the engine cannot do without: refuse before the journal is touched */
         return NU_E_FS;
     {
         uint32_t bs = 0;
