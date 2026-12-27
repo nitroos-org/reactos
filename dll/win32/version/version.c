@@ -669,27 +669,46 @@ static BOOL VersionInfo32_ValueFits( const VS_VERSION_INFO_STRUCT32 *info )
     return off <= info->wLength && info->wValueLength <= info->wLength - off;
 }
 
+/* a 32-bit root's header and its key "VS_VERSION_INFO" with the terminator, to the DWORD where its value starts */
+#define VERSION_ROOT32_HEAD \
+    ((FIELD_OFFSET( VS_VERSION_INFO_STRUCT32, szKey ) + sizeof("VS_VERSION_INFO") * sizeof(WCHAR) + 3) & ~3)
+
+/* a 32-bit root's header and key, followed by the signature of its fixed file information */
+#define VERSION_ROOT32_HEAD_SIGNATURE  (VERSION_ROOT32_HEAD + sizeof(DWORD))
+
+/* a 32-bit root's header and key, followed by the fixed file information */
+#define VERSION_ROOT32_HEAD_FIXED  (VERSION_ROOT32_HEAD + sizeof(VS_FIXEDFILEINFO))
+
 /*
- * The first bytes of a 32-bit version resource of len bytes, as GetFileVersionInfoSize takes it: the root must not
- * state more bytes than the resource has, must not read as a 16-bit block (its wType is neither 0 nor 1), and must
- * have a value (the fixed file information).
+ * The first have bytes (at most VERSION_ROOT32_HEAD_SIGNATURE) of a 32-bit version resource of len bytes, as
+ * GetFileVersionInfoSize takes it: the resource must have the bytes of a 32-bit root's header, key and fixed file
+ * information, the root must not state more bytes than the resource has and must not read as a 16-bit block (its
+ * wType is neither 0 nor 1), and the resource must hold the fixed file information's signature where a root with the
+ * key "VS_VERSION_INFO" has its value, whatever its key, its wValueLength and wherever its stated value ends.
  */
-static BOOL VersionResource32_Usable( const VS_VERSION_INFO_STRUCT32 *root, DWORD have, DWORD len )
+static BOOL VersionResource32_Usable( const BYTE *head, DWORD have, DWORD len )
 {
-    if (have < FIELD_OFFSET( VS_VERSION_INFO_STRUCT32, szKey )) return FALSE;
-    return root->wLength <= len && !VersionInfoIs16( root ) && root->wValueLength;
+    const VS_VERSION_INFO_STRUCT32 *root = (const VS_VERSION_INFO_STRUCT32 *)head;
+    DWORD signature;
+
+    if (len < VERSION_ROOT32_HEAD_FIXED || have < VERSION_ROOT32_HEAD_SIGNATURE) return FALSE;
+    memcpy( &signature, head + VERSION_ROOT32_HEAD, sizeof(signature) );
+    return root->wLength <= len && !VersionInfoIs16( root ) && signature == VS_FFI_SIGNATURE;
 }
 
-/* the buffer GetFileVersionInfoSize asks for a 32-bit resource of len bytes: twice the resource and 4 bytes */
+/* a PE version resource of len bytes as GetFileVersionInfo lays it out: its length rounded up to a DWORD */
+#define VERSION_RESOURCE_DWORDS( len )  (((ULONGLONG)(len) + 3) & ~(ULONGLONG)3)
+
+/* a buffer that holds a PE version resource of len bytes whole: twice the resource, rounded up to a DWORD, and 4 bytes */
 static BOOL VersionResource32_FullBuffer( DWORD len, DWORD size )
 {
-    return (ULONGLONG)size >= (ULONGLONG)len * 2 + 4;
+    return (ULONGLONG)size >= VERSION_RESOURCE_DWORDS( len ) * 2 + 4;
 }
 
 /*
  * The bytes GetFileVersionInfo copies of a version resource of len bytes into a buffer of size bytes. A PE resource
- * smaller than the buffer GetFileVersionInfoSize asks for gets at most half the buffer less 4 bytes, rounded down to
- * a DWORD: the rest is the space after the block that VerQueryValueA converts texts into.
+ * that the buffer does not hold whole gets at most half the buffer less 4 bytes, rounded down to a DWORD: the rest is
+ * the space after the block that VerQueryValueA converts texts into.
  */
 static DWORD VersionResource_CopyBytes( DWORD magic, DWORD len, DWORD size )
 {
@@ -698,28 +717,47 @@ static DWORD VersionResource_CopyBytes( DWORD magic, DWORD len, DWORD size )
     return min( len, size );
 }
 
-/* a 32-bit root's header and its key "VS_VERSION_INFO" with the terminator, to the DWORD where its value starts */
-#define VERSION_ROOT32_HEAD \
-    ((FIELD_OFFSET( VS_VERSION_INFO_STRUCT32, szKey ) + sizeof("VS_VERSION_INFO") * sizeof(WCHAR) + 3) & ~3)
+/* the bytes of a PE version resource copied (copy, from VersionResource_CopyBytes) when its root, of which have bytes
+   were read, states fewer bytes than that: only the bytes the root states */
+static DWORD VersionResource_RootBytes( const VS_VERSION_INFO_STRUCT32 *root, INT have, DWORD copy )
+{
+    if (have >= FIELD_OFFSET( VS_VERSION_INFO_STRUCT32, szKey ) && root->wLength < copy) return root->wLength;
+    return copy;
+}
 
 /*
  * Why GetFileVersionInfo refuses a PE version resource of len bytes for a buffer of size bytes, or 0; it is decided on
  * the first have bytes of the resource before anything is copied. A root that states more bytes than the resource has
- * is refused with ERROR_INVALID_DATA. A 32-bit root is refused with ERROR_INSUFFICIENT_BUFFER when the buffer is
- * smaller than the one GetFileVersionInfoSize asks for and the part of the root that would be copied holds no more
- * than its header and key, and otherwise with ERROR_INVALID_DATA when it has no value. A 16-bit block in a PE resource
- * is taken.
+ * is refused with ERROR_INVALID_DATA. Then a root is refused with ERROR_INSUFFICIENT_BUFFER when the buffer does not
+ * hold the resource whole and the part that would be copied is no longer than a 32-bit root's header and key. Then
+ * with ERROR_INVALID_DATA a resource (a 32-bit root or a 16-bit block) of fewer bytes than a 32-bit root's header,
+ * key and fixed file information, whatever its root's value. A root that states fewer bytes than that inside a
+ * resource that has them is taken, with or without a value.
  */
 static DWORD VersionResource_Refused( const VS_VERSION_INFO_STRUCT32 *root, INT have, DWORD len, DWORD size )
 {
     if (have < FIELD_OFFSET( VS_VERSION_INFO_STRUCT32, szKey )) return 0;
     if (root->wLength > len) return ERROR_INVALID_DATA;
-    if (VersionInfoIs16( root )) return 0;
     if (!VersionResource32_FullBuffer( len, size ) &&
         VersionResource_CopyBytes( IMAGE_NT_SIGNATURE, len, size ) <= VERSION_ROOT32_HEAD)
         return ERROR_INSUFFICIENT_BUFFER;
-    if (!root->wValueLength) return ERROR_INVALID_DATA;
+    if (len < VERSION_ROOT32_HEAD_FIXED) return ERROR_INVALID_DATA;
     return 0;
+}
+
+/*
+ * GetFileVersionInfoW and GetFileVersionInfoA (not the Ex calls) put the first VERSION_ROOT32_HEAD_FIXED bytes of a
+ * PE version resource of len bytes (a 32-bit root or a 16-bit block) in place when the copy (from
+ * VersionResource_RootBytes: what half of the buffer allows, or what the root states) is shorter than that: the bytes
+ * of the resource the caller gets, or 0 when this does not apply. The root's wLength still states the shorter copy
+ * (rounded up to a DWORD, as for a whole copy), and no "FE2X" follows it. A buffer without room for these bytes and 4
+ * more makes the call fail with ERROR_INVALID_DATA after the shorter copy.
+ */
+static DWORD VersionResource_HeadBytes( INT have, DWORD len, DWORD copy )
+{
+    if (have < FIELD_OFFSET( VS_VERSION_INFO_STRUCT32, szKey )) return 0;
+    if (len < VERSION_ROOT32_HEAD_FIXED || copy >= VERSION_ROOT32_HEAD_FIXED) return 0;
+    return VERSION_ROOT32_HEAD_FIXED;
 }
 
 
@@ -745,7 +783,11 @@ DWORD WINAPI GetFileVersionInfoSizeA( LPCSTR filename, LPDWORD handle )
 DWORD WINAPI GetFileVersionInfoSizeExW( DWORD flags, LPCWSTR filename, LPDWORD handle )
 {
     DWORD len, offset, magic = 1;
-    VS_VERSION_INFO_STRUCT32 root;   /* only its header is read */
+    union
+    {
+        VS_VERSION_INFO_STRUCT32 root;
+        BYTE bytes[VERSION_ROOT32_HEAD_SIGNATURE];
+    } head;   /* only the root's header and key and the signature after them are read */
     INT have = 0;
     HFILE lzfd;
     HMODULE hModule;
@@ -774,7 +816,7 @@ DWORD WINAPI GetFileVersionInfoSizeExW( DWORD flags, LPCWSTR filename, LPDWORD h
         if (magic == IMAGE_NT_SIGNATURE)
         {
             LZSeek( lzfd, offset, 0 /* SEEK_SET */ );
-            have = LZRead( lzfd, (LPSTR)&root, min( len, sizeof(root) ) );
+            have = LZRead( lzfd, (LPSTR)head.bytes, min( len, sizeof(head) ) );
             if (have < 0) have = 0;
         }
         LZClose( lzfd );
@@ -798,8 +840,8 @@ DWORD WINAPI GetFileVersionInfoSizeExW( DWORD flags, LPCWSTR filename, LPDWORD h
             const void *res = LockResource( hMem );
             magic = IMAGE_NT_SIGNATURE;
             len = SizeofResource( hModule, hRsrc );
-            have = res ? min( len, sizeof(root) ) : 0;
-            if (have) memcpy( &root, res, have );
+            have = res ? min( len, sizeof(head) ) : 0;
+            if (have) memcpy( head.bytes, res, have );
             FreeResource( hMem );
         }
         FreeLibrary( hModule );
@@ -826,14 +868,15 @@ DWORD WINAPI GetFileVersionInfoSizeExW( DWORD flags, LPCWSTR filename, LPDWORD h
          *
          * XP/W2K/W2K3 uses a buffer which is 2 times the actual needed space + 4 bytes "FE2X"
          * This extra buffer is used for Unicode to ANSI conversions in A-Calls
+         * (the space is the length the root states, rounded up to a DWORD)
          */
-        if (!VersionResource32_Usable( &root, have, len ))
+        if (!VersionResource32_Usable( head.bytes, have, len ))
         {
             SetLastError( ERROR_INVALID_DATA );
             return 0;
         }
         SetLastError(0);
-        return (len * 2) + 4;
+        return (DWORD)VERSION_RESOURCE_DWORDS( head.root.wLength ) * 2 + 4;
 
     default:
         if (lzfd == HFILE_ERROR)
@@ -868,15 +911,15 @@ DWORD WINAPI GetFileVersionInfoSizeExA( DWORD flags, LPCSTR filename, LPDWORD ha
     return retval;
 }
 
-/***********************************************************************
- *           GetFileVersionInfoExW           [VERSION.@]
- */
-BOOL WINAPI GetFileVersionInfoExW( DWORD flags, LPCWSTR filename, DWORD handle, DWORD datasize, LPVOID data )
+/* GetFileVersionInfoExW, and with fixed_head GetFileVersionInfoW (see VersionResource_HeadBytes) */
+static BOOL GetFileVersionInfoInternalW( DWORD flags, LPCWSTR filename, DWORD handle, DWORD datasize, LPVOID data,
+                                         BOOL fixed_head )
 {
     static const char signature[4] = "FE2X";
-    DWORD len, offset, magic = 1, reslen = 0, error = 0;
+    DWORD len, offset, magic = 1, reslen = 0, error = 0, copy, head = 0;
     VS_VERSION_INFO_STRUCT32 root;   /* only its header is read */
     INT have = 0;
+    BOOL short_head = FALSE;
     HFILE lzfd;
     OFSTRUCT ofs;
     HMODULE hModule;
@@ -907,8 +950,20 @@ BOOL WINAPI GetFileVersionInfoExW( DWORD flags, LPCWSTR filename, DWORD handle, 
             }
             if (!error)
             {
+                copy = VersionResource_CopyBytes( magic, reslen, datasize );
+                if (magic == IMAGE_NT_SIGNATURE)
+                {
+                    copy = VersionResource_RootBytes( &root, have, copy );
+                    if (fixed_head) head = VersionResource_HeadBytes( have, reslen, copy );
+                }
+                if (head && datasize < head + sizeof(signature))
+                {
+                    short_head = TRUE;
+                    head = 0;
+                }
                 LZSeek( lzfd, offset, 0 /* SEEK_SET */ );
-                len = LZRead( lzfd, data, VersionResource_CopyBytes( magic, reslen, datasize ) );
+                len = LZRead( lzfd, data, max( copy, head ) );
+                if ((INT)len > 0 && len > copy) len = copy;
             }
         }
         LZClose( lzfd );
@@ -935,8 +990,15 @@ BOOL WINAPI GetFileVersionInfoExW( DWORD flags, LPCWSTR filename, DWORD handle, 
             have = res ? min( reslen, sizeof(root) ) : 0;
             if (have) memcpy( &root, res, have );
             error = VersionResource_Refused( &root, have, reslen, datasize );
-            len = res && !error ? VersionResource_CopyBytes( magic, reslen, datasize ) : 0;
-            if (len) memcpy( data, res, len );
+            len = res && !error ? VersionResource_RootBytes( &root, have,
+                                                             VersionResource_CopyBytes( magic, reslen, datasize ) ) : 0;
+            if (res && !error && fixed_head) head = VersionResource_HeadBytes( have, reslen, len );
+            if (head && datasize < head + sizeof(signature))
+            {
+                short_head = TRUE;
+                head = 0;
+            }
+            if (max( len, head )) memcpy( data, res, max( len, head ) );
             FreeResource( hMem );
         }
         FreeLibrary( hModule );
@@ -979,10 +1041,24 @@ BOOL WINAPI GetFileVersionInfoExW( DWORD flags, LPCWSTR filename, DWORD handle, 
          *
          * XP/W2K/W2K3 uses a buffer which is 2 times the actual needed space + 4 bytes "FE2X"
          * This extra buffer is used for Unicode to ANSI conversions in A-Calls
-         * (a 16-bit block in a PE resource gets the 4 bytes too; nothing is written over an empty root)
+         * (a 16-bit block in a PE resource gets the 4 bytes too; nothing is written over an empty root, nor over the
+         * bytes of the resource that GetFileVersionInfoW puts after a shorter copy)
          */
+        /* a root (32-bit or a 16-bit block) copied whole, as many bytes as it states, where that is not a multiple of
+         * 4: the root states its length rounded up to a DWORD (the buffer holds it: it holds twice the copy and 4
+         * bytes, or the resource's first bytes that GetFileVersionInfoW put in place), the bytes up to there are left
+         * as they were, and the 4 bytes follow there unless those first bytes are in place. A shorter copy is a
+         * multiple of 4 */
+        if ((len & 3) && len < 0xFFFC && vvis->wLength == len)
+            vvis->wLength = (WORD)VERSION_RESOURCE_DWORDS( len );
         len = vvis->wLength + sizeof(signature);
-        if (vvis->wLength && datasize >= len) memcpy( (char*)data + vvis->wLength, signature, sizeof(signature) );
+        if (vvis->wLength && datasize >= len && !head)
+            memcpy( (char*)data + vvis->wLength, signature, sizeof(signature) );
+        if (short_head)
+        {
+            SetLastError( ERROR_INVALID_DATA );
+            return FALSE;
+        }
         if (TRACE_ON(ver) && VersionInfo32_Valid( vvis, (const BYTE *)data + vvis->wLength ) &&
             !VersionInfoIs16( vvis ) &&
             VersionInfo32_ValueFits( vvis ) && VersionInfo32_ValueBytes( vvis ) >= sizeof(VS_FIXEDFILEINFO))
@@ -997,9 +1073,15 @@ BOOL WINAPI GetFileVersionInfoExW( DWORD flags, LPCWSTR filename, DWORD handle, 
 }
 
 /***********************************************************************
- *           GetFileVersionInfoExA           [VERSION.@]
+ *           GetFileVersionInfoExW           [VERSION.@]
  */
-BOOL WINAPI GetFileVersionInfoExA( DWORD flags, LPCSTR filename, DWORD handle, DWORD datasize, LPVOID data )
+BOOL WINAPI GetFileVersionInfoExW( DWORD flags, LPCWSTR filename, DWORD handle, DWORD datasize, LPVOID data )
+{
+    return GetFileVersionInfoInternalW( flags, filename, handle, datasize, data, FALSE );
+}
+
+static BOOL GetFileVersionInfoInternalA( DWORD flags, LPCSTR filename, DWORD handle, DWORD datasize, LPVOID data,
+                                         BOOL fixed_head )
 {
     UNICODE_STRING filenameW;
     BOOL retval;
@@ -1012,7 +1094,7 @@ BOOL WINAPI GetFileVersionInfoExA( DWORD flags, LPCSTR filename, DWORD handle, D
     else
         filenameW.Buffer = NULL;
 
-    retval = GetFileVersionInfoExW(flags, filenameW.Buffer, handle, datasize, data);
+    retval = GetFileVersionInfoInternalW(flags, filenameW.Buffer, handle, datasize, data, fixed_head);
 
     RtlFreeUnicodeString(&filenameW);
 
@@ -1020,11 +1102,19 @@ BOOL WINAPI GetFileVersionInfoExA( DWORD flags, LPCSTR filename, DWORD handle, D
 }
 
 /***********************************************************************
+ *           GetFileVersionInfoExA           [VERSION.@]
+ */
+BOOL WINAPI GetFileVersionInfoExA( DWORD flags, LPCSTR filename, DWORD handle, DWORD datasize, LPVOID data )
+{
+    return GetFileVersionInfoInternalA( flags, filename, handle, datasize, data, FALSE );
+}
+
+/***********************************************************************
  *           GetFileVersionInfoW             [VERSION.@]
  */
 BOOL WINAPI GetFileVersionInfoW( LPCWSTR filename, DWORD handle, DWORD datasize, LPVOID data )
 {
-    return GetFileVersionInfoExW(FILE_VER_GET_LOCALISED, filename, handle, datasize, data);
+    return GetFileVersionInfoInternalW( FILE_VER_GET_LOCALISED, filename, handle, datasize, data, TRUE );
 }
 
 /***********************************************************************
@@ -1032,7 +1122,7 @@ BOOL WINAPI GetFileVersionInfoW( LPCWSTR filename, DWORD handle, DWORD datasize,
  */
 BOOL WINAPI GetFileVersionInfoA( LPCSTR filename, DWORD handle, DWORD datasize, LPVOID data )
 {
-    return GetFileVersionInfoExA(FILE_VER_GET_LOCALISED, filename, handle, datasize, data);
+    return GetFileVersionInfoInternalA( FILE_VER_GET_LOCALISED, filename, handle, datasize, data, TRUE );
 }
 
 /***********************************************************************
