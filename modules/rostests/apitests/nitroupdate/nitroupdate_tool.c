@@ -112,11 +112,15 @@ int main(int argc, char **argv)
     int rc;
     const char *offender = NULL;
 
-    if (argc == 2 && !strcmp(argv[1], "bootlist"))
+    if ((argc == 2 || argc == 3) && !strcmp(argv[1], "bootlist"))
     {
         const char *const *list;
         nu_sysview *v = nu_sysview_open(NULL);
-        size_t n = nu_sysview_boot_list(v, &list);
+        size_t n;
+
+        if (argc == 3)
+            nu_sysview_test_services_key(v, argv[2]);
+        n = nu_sysview_boot_list(v, &list);
         if (n == (size_t)-1)
         {
             printf("RESULT FAIL:BOOT_LIST\n");
@@ -130,7 +134,7 @@ int main(int argc, char **argv)
     }
     if (argc < 8 || strcmp(argv[1], "check"))
     {
-        fprintf(stderr, "usage: %s bootlist | check ROOT.json STATE.json CHANNEL NOW|- CACHEDIR MIRROR_URL...\n", argv[0]);
+        fprintf(stderr, "usage: %s bootlist [HKLM_SUBKEY] | check ROOT.json STATE.json CHANNEL NOW|- CACHEDIR MIRROR_URL...\n", argv[0]);
         return 2;
     }
     root = slurp(argv[2], &rl);

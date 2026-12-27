@@ -12,12 +12,22 @@
 #include <winreg.h>
 #include "nu_win.h"
 
+#define SVC_KEY_DEFAULT "SYSTEM\\CurrentControlSet\\Services"
+#ifdef NU_TEST_HOOKS
+#define SVC_KEY(v) ((v)->svckey)
+#else
+#define SVC_KEY(v) SVC_KEY_DEFAULT
+#endif
+
 struct nu_sysview
 {
     WCHAR   sysdir[MAX_PATH];
     char    sysdir_lc[MAX_PATH];        /* ASCII lower case, forward slashes, no trailing slash; "" when not ASCII */
     nu_host host;
     int     loaded;
+#ifdef NU_TEST_HOOKS
+    char    svckey[260];                /* registry path of the Services key (HKLM); only the test library can point it elsewhere */
+#endif
     int     failed;                     /* the boot driver list could not be read completely: every answer is "cannot decide" */
     char  **boot;
     size_t  nboot;
@@ -126,7 +136,7 @@ static void load_boot_drivers(nu_sysview *v)
     char name[256];
 
     v->loaded = 1;
-    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Services", 0, KEY_READ, &svc) != ERROR_SUCCESS)
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, SVC_KEY(v), 0, KEY_READ, &svc) != ERROR_SUCCESS)
     {
         v->failed = 1;
         return;
@@ -191,22 +201,46 @@ static void load_boot_drivers(nu_sysview *v)
                 p += 9;
             else if (v->sysdir_lc[0] && !strncmp(p, v->sysdir_lc, strlen(v->sysdir_lc)) && p[strlen(v->sysdir_lc)] == '/')
                 p += strlen(v->sysdir_lc) + 1;
+            /* MEASURED on Windows 10 (cell missing-imagepath-2, 2026-12-26): a bare file name is opened as <system directory>\<name>; \SystemRoot\... and
+             * System32\drivers\... forms open that path and then the same tail below SysWow64. Both are listed (and, for a bare name, the old guess
+             * system32/drivers/<name> too: more names only ever refuse more). */
             if (!strchr(p, '/'))
+            {
                 strcpy(rel, "system32/drivers/");
+                strcat(rel, p);
+                if (!add_boot(v, rel))
+                    v->failed = 1;
+                strcpy(rel, p);                                         /* the file Windows opens */
+            }
             else
-                rel[0] = 0;
-            strcat(rel, p);
+            {
+                strcpy(rel, p);
+                if (!strncmp(p, "system32/", 9) && strlen(p) + 3 < sizeof(rel))
+                {
+                    char wow[1024];
+                    strcpy(wow, "syswow64/");
+                    strcat(wow, p + 9);
+                    if (!add_boot(v, wow))
+                        v->failed = 1;
+                }
+            }
         }
         else if (e == ERROR_FILE_NOT_FOUND)
         {
             size_t q;
+            char wow[1024];
 
+            /* no ImagePath: Windows opens System32\Drivers\<name>.SYS and then the SysWow64 file of the same tail (measured, see above) */
             strcpy(rel, "system32/drivers/");
             n = strlen(rel);
             for (q = 0; name[q] && n < sizeof(rel) - 5; q++)
                 rel[n++] = lc(name[q]);
             rel[n] = 0;
             strcat(rel, ".sys");
+            strcpy(wow, "syswow64/");
+            strcat(wow, rel + 9);
+            if (!add_boot(v, wow))
+                v->failed = 1;
         }
         else
         {
@@ -268,6 +302,9 @@ nu_sysview *nu_sysview_open(const WCHAR *system_dir)
         v->sysdir_lc[i] = v->sysdir[i] == L'\\' ? '/' : lc((char)v->sysdir[i]);
         v->sysdir_lc[i + 1] = 0;
     }
+#ifdef NU_TEST_HOOKS
+    strcpy(v->svckey, SVC_KEY_DEFAULT);
+#endif
     v->host.file_hash = sv_file_hash;
     v->host.is_boot_critical = sv_is_boot;
     v->host.ctx = v;
@@ -301,3 +338,13 @@ size_t nu_sysview_boot_list(nu_sysview *v, const char *const **list)
     *list = (const char *const *)v->boot;
     return v->nboot;
 }
+
+#ifdef NU_TEST_HOOKS
+/* TEST HOOK: reads the service list from another HKLM key. Compiled only into nitroupd_win32_test (NU_TEST_HOOKS), never into the
+ * library the update program links. */
+void nu_sysview_test_services_key(nu_sysview *v, const char *hklm_subkey)
+{
+    strncpy(v->svckey, hklm_subkey, sizeof(v->svckey) - 1);
+    v->svckey[sizeof(v->svckey) - 1] = 0;
+}
+#endif

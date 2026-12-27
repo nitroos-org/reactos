@@ -46,3 +46,13 @@ add_library(nitroupd_win32 STATIC
     nu_sysview.c)
 target_link_libraries(nitroupd_win32 nitroupd_core)
 add_dependencies(nitroupd_win32 psdk)
+
+# The same sources with the test seams compiled in (NU_TEST_HOOKS). Only rostests link this one; the update program links nitroupd_win32,
+# which contains no seam: tooling/update/u2/nm-gate.sh checks the built library with nm.
+add_library(nitroupd_win32_test STATIC
+    nu_net.c
+    nu_cache.c
+    nu_sysview.c)
+target_compile_definitions(nitroupd_win32_test PRIVATE NU_TEST_HOOKS)
+target_link_libraries(nitroupd_win32_test nitroupd_core)
+add_dependencies(nitroupd_win32_test psdk)

@@ -10,6 +10,7 @@
  */
 
 #include <apitest.h>
+#include <zlib.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -158,7 +159,7 @@ static void test_dest_and_url(void)
     {
         "", "/a", "a/", "a//b", "./a", "a/./b", "../a", "a/../b", "a/..", "C:/a", "a:b", "a\\b", "a/b:s", "a*", "a?", "a<b", "a|b", "a\"b", "a/CON", "a/con.txt",
         "NUL.x", "a/aux", "a/PRN.dll", "COM1", "lpt9.x", "a/b.", "a/b ", "a/ b", "a.nitro-new", "a/B.NITRO-NEW", "a/PROGRA~1", "a/x~2.dll", "a/\xc3\xa9", "a/\t", "a$b", "a%41", "a/%2e%2e",
-        "a/con .txt", "nul  .x", "a/PRN .", "a/aux  ", "x.nitro-new/y", "a/B.Nitro-New/c.dll",
+        "a/con .txt", "nul  .x", "a/PRN .", "a/aux  ", "Sysnative/x.dll", "sysnative/nitro/root.json", "x.nitro-new/y", "a/B.Nitro-New/c.dll",
         "system32/nitro", "system32/nitro/root.json", "System32/NITRO/Root.json", "SYSTEM32/Nitro/state.json", "syswow64/nitro/x", "system32/nitro/updates/a/b",
         "system32/NITRO~1/root.json",
     };
@@ -221,14 +222,14 @@ static int fake_hash(void *ctx, const char *dest, uint8_t out[32], int *exists)
 {
     (void)ctx;
     memset(out, 0x11, 32);
-    *exists = strcmp(dest, "new/file.dll") != 0;
+    *exists = strcmp(dest, "system32/newfile.dll") != 0;
     return 0;
 }
 
 static int fake_boot_driver(void *ctx, const char *dest)
 {
     (void)ctx;
-    return !strcmp(dest, "system32/drivers/earlyboot.sys");
+    return !strcmp(dest, "system32/earlyboot.sys");
 }
 
 static int fake_boot_unknown(void *ctx, const char *dest)
@@ -250,12 +251,13 @@ static void test_plan(void)
     memset(&rel, 0, sizeof(rel));
     files[0].dest = "system32/user32.dll";
     memset(files[0].sha256, 0x11, 32);               /* same as installed */
-    files[1].dest = "system32/drivers/earlyboot.sys";
+    files[1].dest = "system32/earlyboot.sys";
     memset(files[1].sha256, 0x11, 32);
     files[2].dest = "system32/shell32.dll";
     memset(files[2].sha256, 0x22, 32);               /* differs */
     rel.files = files;
     rel.nfiles = 3;
+    memset(&host, 0, sizeof(host));
     host.file_hash = fake_hash;
     host.is_boot_critical = fake_boot_driver;
     host.ctx = NULL;
@@ -265,7 +267,7 @@ static void test_plan(void)
     nu_plan_free(&plan);
 
     memset(files[1].sha256, 0x33, 32);               /* the boot-start driver changes although its class says user */
-    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/drivers/earlyboot.sys"),
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/earlyboot.sys"),
        "a changed boot-start driver (host knowledge) must refuse the release, offender %s\n", off ? off : "(none)");
     host.is_boot_critical = NULL;
     ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK, "without host knowledge the same release is planned\n");
@@ -278,9 +280,190 @@ static void test_plan(void)
     files[2].boot_critical = 1;                      /* the signed class */
     ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "signed class boot-critical on a changed file\n");
     files[2].boot_critical = 0;
-    files[0].dest = "new/file.dll";                  /* not installed: new file */
+    files[0].dest = "system32/newfile.dll";                  /* not installed: new file */
     ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 2, "a new file is a change\n");
     nu_plan_free(&plan);
+}
+
+/* config files: the installed hash against the one the previous release recorded */
+static int cfg_recorded_kind;                         /* 0 no record, 1 record equals the installed file, 2 record differs */
+static int cfg_disk_state;                            /* 0 missing, 1 equals the release, 2 other content */
+
+static int cfg_hash(void *ctx, const char *dest, uint8_t out[32], int *exists)
+{
+    (void)ctx; (void)dest;
+    *exists = cfg_disk_state != 0;
+    memset(out, cfg_disk_state == 1 ? 0x55 : 0x66, 32);
+    return 0;
+}
+
+static int cfg_recorded(void *ctx, const char *dest, uint8_t out[32])
+{
+    (void)ctx; (void)dest;
+    if (!cfg_recorded_kind)
+        return 0;
+    memset(out, cfg_recorded_kind == 1 ? 0x66 : 0x77, 32);
+    return 1;
+}
+
+static void test_plan_config(void)
+{
+    nu_file f[1];
+    nu_release rel;
+    nu_host host;
+    nu_plan plan;
+    const char *off = NULL;
+    int rc;
+
+    memset(f, 0, sizeof(f));
+    memset(&rel, 0, sizeof(rel));
+    f[0].dest = "system32/drivers/etc/hosts";
+    f[0].is_config = 1;
+    memset(f[0].sha256, 0x55, 32);
+    rel.files = f;
+    rel.nfiles = 1;
+    memset(&host, 0, sizeof(host));
+    host.file_hash = cfg_hash;
+    host.recorded_hash = cfg_recorded;
+
+    cfg_disk_state = 0; cfg_recorded_kind = 0;           /* missing: installed */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 1 && plan.nkept == 0, "config file missing is installed\n");
+    nu_plan_free(&plan);
+    cfg_disk_state = 1; cfg_recorded_kind = 0;           /* already the release version */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 0 && plan.nkept == 0 && plan.nsame == 1, "config file equal to the release is the same\n");
+    nu_plan_free(&plan);
+    cfg_disk_state = 2; cfg_recorded_kind = 1;           /* untouched since the previous release: replaced like any file */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 1 && plan.nkept == 0, "config file equal to the record is replaced\n");
+    nu_plan_free(&plan);
+    cfg_disk_state = 2; cfg_recorded_kind = 2;           /* edited locally */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 0 && plan.nkept == 1 && plan.kept[0] == &f[0],
+       "an edited config file is kept\n");
+    nu_plan_free(&plan);
+    cfg_disk_state = 2; cfg_recorded_kind = 0;           /* no record (first update): unknown means locally changed */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 0 && plan.nkept == 1, "a config file with no record is kept\n");
+    nu_plan_free(&plan);
+    host.recorded_hash = NULL;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 0 && plan.nkept == 1, "no record source at all: kept\n");
+    nu_plan_free(&plan);
+    host.recorded_hash = cfg_recorded;
+
+    /* a non-config file that differs is replaced whatever the record says */
+    f[0].is_config = 0;
+    cfg_disk_state = 2; cfg_recorded_kind = 2;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 1 && plan.nkept == 0, "a locally changed user file is replaced\n");
+    nu_plan_free(&plan);
+    f[0].is_config = 1;
+
+    /* config on a boot-critical file, whatever the state of the disk */
+    host.is_boot_critical = fake_boot_driver;
+    f[0].dest = "system32/earlyboot.sys";
+    cfg_disk_state = 1;
+    rc = nu_plan_delta(&rel, &host, &plan, &off);
+    ok(rc == NU_E_CONFIG_CLASS, "config class on a boot-start driver is refused even when unchanged (%s)\n", nu_code_name(rc));
+    host.is_boot_critical = NULL;
+    f[0].dest = "system32/drivers/etc/hosts";
+
+    /* a boot-critical directory entry (signed class) that is also a changed config file still goes through the normal checks */
+    f[0].boot_critical = 1;
+    cfg_disk_state = 2; cfg_recorded_kind = 1;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "boot-critical stays refused\n");
+    f[0].boot_critical = 0;
+
+    /* a dir the table refuses is refused for a config file as well, even when it would be kept */
+    f[0].dest = "system32/config/sam";
+    cfg_disk_state = 2; cfg_recorded_kind = 2;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_DIR_REFUSED, "config file in a refused directory is refused\n");
+
+    ok(nu_dest_is_executable_ext("system32/drivers/etc/hosts") == 0, "hosts is not executable\n");
+    ok(nu_dest_is_executable_ext("win.ini") == 0 && nu_dest_is_executable_ext("system.ini") == 0, "ini files are not executable\n");
+    ok(nu_dest_is_executable_ext("system32/x.DLL") == 1 && nu_dest_is_executable_ext("a/b.Cmd") == 1 && nu_dest_is_executable_ext("a/b.ps1") == 1,
+       "executable extensions\n");
+    ok(nu_dest_is_executable_ext("a.dll/readme") == 0, "extension of the last component only\n");
+    ok(nu_dest_is_executable_ext("system32/x.dll.config") == 1 && nu_dest_is_executable_ext("a.exe.txt") == 1 && nu_dest_is_executable_ext("a.txt.exe") == 1,
+       "every extension of the name counts\n");
+    ok(nu_dest_is_executable_ext("readme.txt") == 0 && nu_dest_is_executable_ext(".hidden") == 0 && nu_dest_is_executable_ext("noext") == 0, "plain names\n");
+    ok(nu_dest_config_allowed("win.ini") && nu_dest_config_allowed("System.INI") && nu_dest_config_allowed("SYSTEM32/Drivers/ETC/hosts") &&
+       nu_dest_config_allowed("system32/drivers/etc/lmhosts.sam") && nu_dest_config_allowed("system32/drivers/etc/networks") &&
+       nu_dest_config_allowed("system32/drivers/etc/protocol") && nu_dest_config_allowed("system32/drivers/etc/services") &&
+       nu_dest_config_allowed("system32/telnet.ini") && nu_dest_config_allowed("system32/telnet.cfg"), "the config list\n");
+    ok(!nu_dest_config_allowed("system32/drivers/etc/KDBinit") && !nu_dest_config_allowed("system32/drivers/etc/netconfig") &&
+       !nu_dest_config_allowed("system32/drivers/etc/hosts.bak") && !nu_dest_config_allowed("etc/hosts") && !nu_dest_config_allowed("win.ini.x") &&
+       !nu_dest_config_allowed("") && !nu_dest_config_allowed("system32/drivers/etc"), "names off the config list\n");
+}
+
+static unsigned hash_calls;
+static int counting_hash(void *ctx, const char *dest, uint8_t out[32], int *exists)
+{
+    (void)ctx; (void)dest;
+    hash_calls++;
+    memset(out, 0x11, 32);
+    *exists = 1;
+    return 0;
+}
+
+static void test_dir_before_hash(void)
+{
+    nu_file f[2];
+    nu_release rel;
+    nu_host host;
+    nu_plan plan;
+    const char *off = NULL;
+
+    memset(f, 0, sizeof(f));
+    memset(&rel, 0, sizeof(rel));
+    memset(&host, 0, sizeof(host));
+    f[0].dest = "system32/user32.dll";
+    f[1].dest = "unlisted/dir/x.dll";
+    memset(f[0].sha256, 0x11, 32);
+    memset(f[1].sha256, 0x11, 32);                           /* unchanged: still refused, and never read */
+    rel.files = f;
+    rel.nfiles = 2;
+    host.file_hash = counting_hash;
+    hash_calls = 0;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_DIR_REFUSED && off && !strcmp(off, "unlisted/dir/x.dll"), "file outside the table refused although unchanged\n");
+    ok(hash_calls == 1, "only the file in an allowed directory was read (%u reads)\n", hash_calls);
+}
+
+static void test_dir_allow_list(void)
+{
+    static const char *const refused[] =
+    {
+        "system32/config/SYSTEM", "system32/en-US/x.mui", "syswow64/x/y.dll", "fonts/sub/x.ttf", "inf/sub/x.inf", "winsxs/a/b/c.dll",
+        "bin/a/b/c/x.exe", "unlisted/x.dll", "system32/", "system32x/a.dll", "xsystem32/a.dll", "system3/a.dll", "fontsx/a.ttf", "inf2/a.inf",
+        "a/b.dll", "system32/drivers/a/b/c.sys",
+        "system32/spool/printers/f.dll", "system32/spool/drivers/f.dll", "system32/spool/drivers/color/sub/f.dll", "system32/drivers/x/f.dll",
+        "system32/WindowsPowerShell/v1.0/Modules/a/b/c/d/f.dll", "system32/WindowsPowerShell/v1.0/f.dll", "system32/drivers/etc/x/f.dll",
+    };
+    char buf[600];
+    size_t i, rows = 0;
+
+    ok(nu_dest_dir_check("system32/user32.dll") == NU_OK && nu_dest_dir_check("SYSTEM32/User32.dll") == NU_OK, "system32 file refused\n");
+    ok(nu_dest_dir_check("win.ini") == NU_OK, "file in the system directory refused\n");
+    ok(nu_dest_dir_check("System32/drivers/etc/hosts") == NU_OK && nu_dest_dir_check("system32/drivers/tcpip.sys") == NU_OK, "drivers refused\n");
+    for (i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
+        ok(nu_dest_dir_check(refused[i]) == NU_E_DIR_REFUSED, "allow-list accepted %s\n", refused[i]);
+    /* every row: a file at the deepest allowed level passes, one level deeper is refused (no other row covers it) */
+    for (i = 0; nu_dir_allow[i].dir; i++, rows++)
+    {
+        const nu_dir_rule *r = &nu_dir_allow[i];
+        unsigned k;
+        char *p = buf;
+
+        if (r->dir[0])
+            p += sprintf(p, "%s/", r->dir);
+        for (k = 1; k < r->max_below; k++)
+            p += sprintf(p, "d%u/", k);
+        strcpy(p, "f.dll");
+        ok(nu_dest_dir_check(buf) == NU_OK, "row %s: %s refused\n", r->dir, buf);
+        p = buf;
+        if (r->dir[0])
+            p += sprintf(p, "%s/", r->dir);
+        for (k = 1; k <= r->max_below; k++)
+            p += sprintf(p, "e%u/", k);
+        strcpy(p, "f.dll");
+        ok(nu_dest_dir_check(buf) == NU_E_DIR_REFUSED, "row %s: %s accepted\n", r->dir, buf);
+    }
+    ok(rows >= 20, "the allow-list has %u rows\n", (unsigned)rows);
 }
 
 static void test_state(void)
@@ -326,6 +509,75 @@ static uint8_t *read_file(const char *name, size_t *len)
     CloseHandle(h);
     *len = n;
     return b;
+}
+
+/* the vectors that are big (1 MB and more of padding or 129 chained roots) travel gzip-compressed: 40 MB become 180 KB */
+static uint8_t *gunzip_alloc(const uint8_t *gz, size_t gzlen, size_t *outlen)
+{
+    const size_t cap = 64u << 20;
+    z_stream z;
+    uint8_t *out = malloc(cap);
+    int rc;
+
+    if (!out)
+        return NULL;
+    memset(&z, 0, sizeof(z));
+    if (inflateInit2(&z, 16 + MAX_WBITS) != Z_OK)
+    {
+        free(out);
+        return NULL;
+    }
+    z.next_in = (Bytef *)gz;
+    z.avail_in = (uInt)gzlen;
+    z.next_out = out;
+    z.avail_out = (uInt)cap;
+    rc = inflate(&z, Z_FINISH);
+    *outlen = z.total_out;
+    inflateEnd(&z);
+    if (rc != Z_STREAM_END)
+    {
+        free(out);
+        return NULL;
+    }
+    return out;
+}
+
+static void run_set(const nu_vecset *set)
+{
+    size_t i;
+
+    for (i = 0; i < set->n; i++)
+    {
+        int rc = nu_vec_run(&set->v[i]);
+        char got[64];
+
+        if (rc)
+            sprintf(got, "FAIL:%s", nu_code_name(rc));
+        else
+            strcpy(got, "OK");
+        ok(!strcmp(got, set->v[i].expect), "vector %s: got %s, expected %s\n", set->v[i].name, got, set->v[i].expect);
+    }
+}
+
+static void test_large_vectors(void)
+{
+    nu_vecset set;
+    size_t gzlen = 0, len = 0;
+    uint8_t *gz = read_file("nitro-update-test-vectors-large.nuv.gz", &gzlen), *pack;
+
+    ok(gz != NULL, "cannot read testdata\\nitro-update-test-vectors-large.nuv.gz\n");
+    if (!gz)
+        return;
+    pack = gunzip_alloc(gz, gzlen, &len);
+    free(gz);
+    ok(pack != NULL, "the large vector pack does not inflate\n");
+    if (!pack)
+        return;
+    ok(nu_vec_unpack(pack, len, &set), "the large vector pack does not parse\n");
+    free(pack);
+    ok(set.n == 7, "large pack has %u vectors\n", (unsigned)set.n);
+    run_set(&set);
+    nu_vecset_free(&set);
 }
 
 static void test_vectors(void)
@@ -486,7 +738,11 @@ START_TEST(nitroupdate)
     test_dest_and_url();
     test_boot_critical_names();
     test_plan();
+    test_plan_config();
+    test_dir_allow_list();
+    test_dir_before_hash();
     test_state();
     test_vectors();
+    test_large_vectors();
     test_http_policy();
 }

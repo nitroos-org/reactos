@@ -51,22 +51,139 @@ int nu_dest_is_boot_critical_builtin(const char *dest)
     return 0;
 }
 
+/* Extensions of files that are run, loaded or interpreted (or that start something): never class config. EVERY extension of the last component
+ * is compared (x.dll.config has dll and config), case-insensitively; a name without a dot has none. */
+int nu_dest_is_executable_ext(const char *dest)
+{
+    static const char *const ext[] =
+    {
+        "exe", "dll", "sys", "drv", "ocx", "cpl", "scr", "com", "ax", "acm", "efi", "mui", "mun", "tsp", "vxd", "bat", "cmd", "ps1",
+        "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msc", "lnk", "pif", "hta", "inf", "reg", "nitroboot", NULL
+    };
+    const char *base = strrchr(dest, '/'), *p;
+
+    base = base ? base + 1 : dest;
+    for (p = strchr(base, '.'); p; p = strchr(p, '.'))
+    {
+        const char *e = ++p, *end = strchr(e, '.');
+        size_t n = end ? (size_t)(end - e) : strlen(e);
+
+        for (int i = 0; ext[i]; i++)
+        {
+            size_t k = 0;
+            while (k < n && ext[i][k] && lower(e[k]) == ext[i][k])
+                k++;
+            if (k == n && !ext[i][k])
+                return 1;
+        }
+    }
+    return 0;
+}
+
+/* The files a release may mark class config (files that users edit): exact destinations, compared case-insensitively like every other rule.
+ * Widening this list is a spec change. 1 if dest is on it. */
+int nu_dest_config_allowed(const char *dest)
+{
+    static const char *const names[] =
+    {
+        "system.ini", "win.ini", "system32/telnet.ini", "system32/telnet.cfg",
+        "system32/drivers/etc/hosts", "system32/drivers/etc/lmhosts.sam", "system32/drivers/etc/networks",
+        "system32/drivers/etc/protocol", "system32/drivers/etc/services", NULL
+    };
+    for (int i = 0; names[i]; i++)
+    {
+        const char *a = names[i], *b = dest;
+        while (*a && *b && lower(*b) == *a) { a++; b++; }
+        if (!*a && !*b)
+            return 1;
+    }
+    return 0;
+}
+
+/* The directories a release may change or add files in: the directories a full release of 2026-12 writes below the system root, minus the
+ * engine's own directory (also refused by nu_dest_check) and the registry hives (system32/config, not a row). dir is lower case and relative
+ * to the system directory; "" is the system directory itself. max_below is how many path components a destination may have below dir.
+ * Every fixed directory is its own EXACT row (max_below 1: files directly in it, nothing below). Parent plus depth is used only where the
+ * names below the parent change from release to release:
+ *   featmgr/payload (2)                       one directory per feature, named by the feature
+ *   resources/themes (2)                      one directory per theme, named by the theme
+ *   system32/windowspowershell/v1.0/modules (3)  module / version / file; module and version names vary
+ *   winsxs (2)                                assembly directories carry version numbers (and manifests/ is one of them)
+ * A destination whose directory matches no row is refused with DIR_REFUSED (whole release). Widening this table is a spec change.
+ * The apply step additionally refuses any directory that non-administrators can write (checked on the real ACL at apply time). */
+const nu_dir_rule nu_dir_allow[] =
+{
+    { "", 1 },
+    { "3rdparty", 1 }, { "apppatch", 1 },
+    { "bin", 1 }, { "bin/suppl", 1 }, { "bin/testdata", 1 }, { "bin/testdata/old", 1 },
+    { "featmgr/catalog", 1 }, { "featmgr/payload", 2 },
+    { "fonts", 1 }, { "globalization/icu", 1 }, { "inf", 1 }, { "media", 1 },
+    { "microsoft.net/framework/v2.0.50727", 1 }, { "microsoft.net/framework/v4.0.30319", 1 }, { "microsoft.net/framework64/v4.0.30319", 1 },
+    { "repair", 1 }, { "resources/themes", 2 },
+    { "syswow64", 1 }, { "syswow64/wbem", 1 }, { "syswow64/winmetadata", 1 },
+    { "system32", 1 }, { "system32/drivers", 1 }, { "system32/drivers/etc", 1 },
+    { "system32/spool/drivers/color", 1 }, { "system32/spool/prtprocs/x64", 1 },
+    { "system32/wbem", 1 }, { "system32/windowspowershell/v1.0/modules", 3 }, { "system32/winmetadata", 1 },
+    { "web/wallpaper", 1 }, { "winsxs", 2 },
+    { NULL, 0 }
+};
+
+int nu_dest_dir_check(const char *dest)
+{
+    for (const nu_dir_rule *r = nu_dir_allow; r->dir; r++)
+    {
+        size_t n = strlen(r->dir), below = 1, i;
+        const char *p;
+
+        if (n)
+        {
+            if (strlen(dest) <= n + 1 || dest[n] != '/')
+                continue;
+            for (i = 0; i < n; i++)
+                if (lower(dest[i]) != r->dir[i])
+                    break;
+            if (i < n)
+                continue;
+            p = dest + n + 1;
+        }
+        else
+            p = dest;
+        for (; *p; p++)
+            if (*p == '/')
+                below++;
+        if (below <= r->max_below)
+            return NU_OK;
+    }
+    return NU_E_DIR_REFUSED;
+}
+
 int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, const char **offender)
 {
-    size_t n = 0;
+    size_t n = 0, nk = 0;
 
     memset(plan, 0, sizeof(*plan));
     if (offender)
         *offender = NULL;
     plan->change = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(*plan->change));
-    if (!plan->change)
+    plan->kept = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(*plan->kept));
+    if (!plan->change || !plan->kept)
+    {
+        nu_plan_free(plan);
         return NU_E_NOMEM;
+    }
     for (size_t i = 0; i < rel->nfiles; i++)
     {
         const nu_file *f = &rel->files[i];
         uint8_t h[32];
         int exists = 0, same = 0;
 
+        if (nu_dest_dir_check(f->dest))                   /* first: files in a directory that would be refused are never read */
+        {
+            if (offender)
+                *offender = f->dest;
+            nu_plan_free(plan);
+            return NU_E_DIR_REFUSED;
+        }
         int hr = host->file_hash(host->ctx, f->dest, h, &exists);
         if (hr)
         {
@@ -76,12 +193,20 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
             return hr == 2 ? NU_E_BAD_DEST : NU_E_MISSING;
         }
         same = exists && !memcmp(h, f->sha256, 32);
+        int hb = host->is_boot_critical ? host->is_boot_critical(host->ctx, f->dest) : 0;
+
+        if (f->is_config && hb == 1)                        /* config applies to non-executable files only */
+        {
+            if (offender)
+                *offender = f->dest;
+            nu_plan_free(plan);
+            return NU_E_CONFIG_CLASS;
+        }
         if (same)
         {
             plan->nsame++;
             continue;
         }
-        int hb = host->is_boot_critical ? host->is_boot_critical(host->ctx, f->dest) : 0;
 
         if (hb == 2)
         {
@@ -97,14 +222,28 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
             nu_plan_free(plan);
             return NU_E_BOOT_CRITICAL;
         }
+        if (f->is_config && exists)
+        {
+            uint8_t rec[32];
+
+            /* installed, differs from the release: replace only when it is still exactly what the previous release put there;
+             * an edited file, or a file with no record, stays. */
+            if (!host->recorded_hash || !host->recorded_hash(host->ctx, f->dest, rec) || memcmp(rec, h, 32))
+            {
+                plan->kept[nk++] = f;
+                continue;
+            }
+        }
         plan->change[n++] = f;
     }
     plan->nchange = n;
+    plan->nkept = nk;
     return NU_OK;
 }
 
 void nu_plan_free(nu_plan *plan)
 {
     free(plan->change);
+    free(plan->kept);
     memset(plan, 0, sizeof(*plan));
 }
