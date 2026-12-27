@@ -277,7 +277,7 @@ CSR_SERVER_DLL_INIT(UserServerDllInitialization)
 
     /* Setup the DLL Object */
     LoadedServerDll->ApiBase = USERSRV_FIRST_API_NUMBER;
-    LoadedServerDll->HighestApiSupported = UserpMaxApiNumber;
+    LoadedServerDll->HighestApiSupported = UserpMaxApiNumber - USERSRV_FIRST_API_NUMBER;
     LoadedServerDll->DispatchTable = UserServerApiDispatchTable;
     LoadedServerDll->ValidTable = UserServerApiServerValidTable;
 #ifdef CSR_DBG

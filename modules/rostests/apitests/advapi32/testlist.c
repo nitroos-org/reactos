@@ -22,6 +22,7 @@ extern void func_RegSaveKeyExFormat(void);
 extern void func_RegSaveKeyBigValue(void);
 extern void func_RegSaveKeyLink(void);
 extern void func_ShutdownCallsPrivilege(void);
+extern void func_ShutdownExitCode(void);
 extern void func_SddlLabelAce(void);
 extern void func_SddlMandatoryLabel(void);
 extern void func_SddlNullAcl(void);
@@ -307,6 +308,7 @@ const struct test winetest_testlist[] =
     { "RegSaveKeyBigValue", func_RegSaveKeyBigValue },
     { "RegSaveKeyLink", func_RegSaveKeyLink },
     { "ShutdownCallsPrivilege", func_ShutdownCallsPrivilege },
+    { "ShutdownExitCode", func_ShutdownExitCode },
     { "SddlLabelAce", func_SddlLabelAce },
     { "SddlMandatoryLabel", func_SddlMandatoryLabel },
     { "SddlNullAcl", func_SddlNullAcl },

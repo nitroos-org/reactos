@@ -3460,7 +3460,7 @@ UnloadUserProfile(
     UNICODE_STRING SidString = {0, 0, NULL};
     HANDLE hProfileMutex = NULL;
     HKEY hProfilesKey = NULL, hProfileKey = NULL;
-    DWORD dwRefCount = 0, dwLength, dwType, dwState = 0;
+    DWORD dwRefCount = 0, dwLength, dwType, dwState = 0, dwTry;
     DWORD dwError;
     BOOL bRet = FALSE;
 
@@ -3535,9 +3535,19 @@ UnloadUserProfile(
         }
         /* End of HACK */
 
-        /* Unload the hive */
-        dwError = RegUnLoadKeyW(HKEY_USERS,
-                                SidString.Buffer);
+        /*
+         * Unload the hive. Right after the last program of the user has ended a key of the hive can still be
+         * open for a moment: the unload is refused with access denied then. Try again for up to five seconds;
+         * any other error, or a key that stays open, ends it as before.
+         */
+        for (dwTry = 0; ; dwTry++)
+        {
+            dwError = RegUnLoadKeyW(HKEY_USERS,
+                                    SidString.Buffer);
+            if (dwError != ERROR_ACCESS_DENIED || dwTry >= 50)
+                break;
+            Sleep(100);
+        }
 
         /* Remove restore privilege */
         AcquireRemoveRestorePrivilege(FALSE);

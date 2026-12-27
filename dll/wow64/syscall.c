@@ -2453,6 +2453,24 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
         if (a[2] == 6 /* MemoryImageInformation */) return ImageInfo32(H(0), a[1], a[3], a[4], a[5]);
         if (a[2] != MemoryBasicInformation && a[2] != 8 /* MemoryPrivilegedBasicInformation */) UNSUPPORTED(CLASS, a[2]);
         if (a[4] < sizeof(*Info32)) return STATUS_INFO_LENGTH_MISMATCH;
+        /* Above the 32-bit user space the native call would report the 64-bit process's free space,
+         * and its size cut to 32 bits would take a walk over the address space back below the limit.
+         * A process without large address awareness sees one reserved private range from 0x7FFF0000
+         * to 0xFFFF0000 there, but a query in its first page fails, so that such a walk ends at the
+         * limit; with large address awareness nothing is above it (measured on Windows 10 22H2) */
+        if (a[1] > Wow64HighestUserAddress && IsCurrentProcess(H(0)))
+        {
+            if (a[1] < 0x7FFF1000 || a[1] >= 0xFFFF0000) return STATUS_INVALID_PARAMETER;
+            Info32->Base = a[1] & ~(PAGE_SIZE - 1);
+            Info32->AllocationBase = 0x7FFF0000;
+            Info32->AllocationProtect = PAGE_READONLY;
+            Info32->Size = 0xFFFF0000 - Info32->Base;
+            Info32->State = MEM_RESERVE;
+            Info32->Protect = 0;
+            Info32->Type = MEM_PRIVATE;
+            if (a[5]) U(5) = sizeof(*Info32);
+            return STATUS_SUCCESS;
+        }
         if (a[2] == 8 && a[5])
         {
             /* Class 8 stores the length before the process is looked at (measured) */

@@ -713,7 +713,7 @@ CSR_SERVER_DLL_INIT(ConServerDllInitialization)
 
     /* Setup the DLL Object */
     LoadedServerDll->ApiBase = CONSRV_FIRST_API_NUMBER;
-    LoadedServerDll->HighestApiSupported = ConsolepMaxApiNumber;
+    LoadedServerDll->HighestApiSupported = ConsolepMaxApiNumber - CONSRV_FIRST_API_NUMBER;
     LoadedServerDll->DispatchTable = ConsoleServerApiDispatchTable;
     LoadedServerDll->ValidTable = ConsoleServerApiServerValidTable;
 #ifdef CSR_DBG

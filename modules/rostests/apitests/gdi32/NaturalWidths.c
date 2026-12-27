@@ -6,8 +6,9 @@
  *
  * The widths of the table were read on Windows 10 (19045). There the exact width of a glyph is rounded to 1/64 pixel,
  * then to 1/16 pixel, then to a whole pixel, and that of a glyph with CFF outlines to a whole pixel at once; all other
- * qualities round the hinted one. That is so with every setting of the font smoothing. An emulated slant changes
- * nothing, an emulated weight adds a pixel. On a surface with 1 bit per pixel the widths are those of other qualities.
+ * qualities round the hinted one. That is so with ClearType and with gray smoothing. An emulated slant changes nothing,
+ * an emulated weight adds a pixel. On a memory DC with less than 16 bits per pixel, as one without a bitmap of its own
+ * is, and on an information DC the widths are those of the other qualities.
  *
  * The expected values hold for these files of media/fonts, whose widths that Windows was asked for: Carlito-Regular.ttf
  * and Carlito-Bold.ttf (version 1.104), Caladea-Regular.ttf (1.001), SourceSansPro-Regular.ttf (2.020), pala.ttf
@@ -50,13 +51,22 @@ static const WIDTH_SAMPLE s_Samples[] =
     { "Noto Sans KR", FW_NORMAL, 34, 'm', 31, 31 },
 };
 
-/* On a surface with 1 bit per pixel: the same at both qualities */
-static const WIDTH_SAMPLE s_BilevelSamples[] =
+/* On a memory DC with less than 16 bits per pixel and on an information DC: the same at both qualities */
+static const WIDTH_SAMPLE s_LowDepthSamples[] =
 {
     { "Carlito", FW_NORMAL,  9, 'e',  4,  4 },
     { "Carlito", FW_NORMAL, 11, 'e',  5,  5 },
     { "Carlito", FW_NORMAL, 13, 'e',  6,  6 },
     { "Carlito", FW_NORMAL, 20, 'H', 12, 12 },
+};
+
+/* The same characters on a memory DC with 16, 24 or 32 bits per pixel, and on the screen with any number of them */
+static const WIDTH_SAMPLE s_HighDepthSamples[] =
+{
+    { "Carlito", FW_NORMAL,  9, 'e',  4,  5 },
+    { "Carlito", FW_NORMAL, 11, 'e',  5,  6 },
+    { "Carlito", FW_NORMAL, 13, 'e',  6,  7 },
+    { "Carlito", FW_NORMAL, 20, 'H', 12, 13 },
 };
 
 /* A copy of Carlito under this name has no bold and no italic font: both are emulated */
@@ -316,7 +326,6 @@ static VOID TestSmoothing(HDC hDC)
     } Modes[] =
     {
         { "Gray smoothing", TRUE, FE_FONTSMOOTHINGSTANDARD },
-        { "No smoothing", FALSE, FE_FONTSMOOTHINGSTANDARD },
         { "ClearType", TRUE, FE_FONTSMOOTHINGCLEARTYPE },
     };
     INT i;
@@ -327,6 +336,71 @@ static VOID TestSmoothing(HDC hDC)
         SystemParametersInfoW(SPI_SETFONTSMOOTHING, Modes[i].bSmoothing, NULL, 0);
         TestSamples(hDC, Modes[i].pszName, s_Samples, 7);
     }
+}
+
+/* A screen DC has the natural widths also with 8 bits per pixel, a bitmap compatible with it only with 16 and more */
+static VOID TestScreen(VOID)
+{
+    HDC hDC = GetDC(NULL), hDCMem = CreateCompatibleDC(hDC);
+    HBITMAP hBitmap = CreateCompatibleBitmap(hDC, 50, 50);
+    HGDIOBJ hOld = SelectObject(hDCMem, hBitmap);
+    BITMAP bm;
+
+    TestSamples(hDC, "screen", s_HighDepthSamples, ARRAYSIZE(s_HighDepthSamples));
+    ok(GetObjectW(hBitmap, sizeof(bm), &bm) == sizeof(bm), "GetObjectW failed\n");
+    if (bm.bmBitsPixel >= 16)
+        TestSamples(hDCMem, "compatible bitmap", s_HighDepthSamples, ARRAYSIZE(s_HighDepthSamples));
+    else
+        TestSamples(hDCMem, "compatible bitmap", s_LowDepthSamples, ARRAYSIZE(s_LowDepthSamples));
+    SelectObject(hDCMem, hOld);
+    DeleteObject(hBitmap);
+    DeleteDC(hDCMem);
+    ReleaseDC(NULL, hDC);
+}
+
+/* The depth of the bitmap decides which widths a font of CLEARTYPE_NATURAL_QUALITY has on a memory DC */
+static VOID TestSurfaces(VOID)
+{
+    static const WORD Depths[] = { 4, 8, 16, 24, 32 };
+    struct
+    {
+        BITMAPINFOHEADER bmiHeader;
+        RGBQUAD bmiColors[256];
+    } bmi;
+    CHAR szName[32];
+    HBITMAP hBitmap;
+    HGDIOBJ hOld;
+    PVOID pvBits;
+    HDC hDC;
+    INT i;
+
+    hDC = CreateICW(L"DISPLAY", NULL, NULL, NULL);
+    TestSamples(hDC, "information DC", s_LowDepthSamples, ARRAYSIZE(s_LowDepthSamples));
+    DeleteDC(hDC);
+
+    hDC = CreateCompatibleDC(NULL);
+    TestSamples(hDC, "no bitmap", s_LowDepthSamples, ARRAYSIZE(s_LowDepthSamples));
+    for (i = 0; i < (INT)ARRAYSIZE(Depths); i++)
+    {
+        ZeroMemory(&bmi, sizeof(bmi));
+        bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
+        bmi.bmiHeader.biWidth = bmi.bmiHeader.biHeight = 50;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = Depths[i];
+        hBitmap = CreateDIBSection(hDC, (PBITMAPINFO)&bmi, DIB_RGB_COLORS, &pvBits, NULL, 0);
+        ok(hBitmap != NULL, "%u bpp: CreateDIBSection failed\n", Depths[i]);
+        if (!hBitmap)
+            continue;
+        hOld = SelectObject(hDC, hBitmap);
+        sprintf(szName, "%u bpp", Depths[i]);
+        if (Depths[i] < 16)
+            TestSamples(hDC, szName, s_LowDepthSamples, ARRAYSIZE(s_LowDepthSamples));
+        else
+            TestSamples(hDC, szName, s_HighDepthSamples, ARRAYSIZE(s_HighDepthSamples));
+        SelectObject(hDC, hOld);
+        DeleteObject(hBitmap);
+    }
+    DeleteDC(hDC);
 }
 
 START_TEST(NaturalWidths)
@@ -372,9 +446,11 @@ START_TEST(NaturalWidths)
 
     hBilevel = CreateBitmap(100, 100, 1, 1, NULL);
     SelectObject(hDC, hBilevel);
-    TestSamples(hDC, "1 bpp", s_BilevelSamples, ARRAYSIZE(s_BilevelSamples));
+    TestSamples(hDC, "1 bpp", s_LowDepthSamples, ARRAYSIZE(s_LowDepthSamples));
     SelectObject(hDC, hBitmap);
     DeleteObject(hBilevel);
+    TestSurfaces();
+    TestScreen();
 
     /* ClearType was on, and is on after it */
     TestSmoothing(hDC);

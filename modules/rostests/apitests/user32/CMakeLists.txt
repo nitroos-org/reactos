@@ -297,6 +297,7 @@ list(APPEND SOURCE
     SetWindowPosOwned.c
     SetWindowPosThreadEnd.c
     SetWindowPosDestroyed.c
+    SetWindowLongNested.c
     BlindDcIsolation.c
     DesktopSwitchStalePicture.c
     ScreenDesktopReads.c
@@ -309,6 +310,7 @@ list(APPEND SOURCE
     ShowWindow.c
     SizeNoMaxTrack.c
     ShowWindowFrame.c
+    StyleChangingState.c
     SwitchDesktop.c
     SuspendResumeNotification.c
     SwitchToThisWindow.c

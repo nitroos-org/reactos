@@ -87,6 +87,7 @@ list(APPEND SOURCE
     AnonymousLocalServers.c
     AnonymousTokenRows.c
     ShutdownCallsPrivilege.c
+    ShutdownExitCode.c
     LookupPrivilegeImpersonated.c
     EventRegister.c
     EventProvider.c
