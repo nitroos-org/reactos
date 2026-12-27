@@ -54,6 +54,67 @@ Fail(
 #define CHECK(Cond, ...) do { if (!(Cond)) Fail(__VA_ARGS__); } while (0)
 
 /*
+ * Nothing in a font request is refused. What is reported afterwards is the font that is drawn: the width and the
+ * family are those of the face, a weight that is none becomes normal or bold, and a request without a height gives 12 pixels.
+ */
+static
+VOID
+CheckRequests(
+    _In_ HANDLE hCon,
+    _In_ const FONT_INFOEX *Base)
+{
+    static const struct
+    {
+        COORD Size;
+        UINT Family, Weight;
+        SHORT Height;
+        UINT NewWeight;
+    } Rows[] =
+    {
+        { {  0,  16 }, 0x36,    400,  16, 400 }, /* the width and family of this one are those of the next four */
+        { { -8,  16 }, 0x36,    400,  16, 400 },
+        { {  8,  16 }, 0,       400,  16, 400 },
+        { {  8,  16 }, 0x1234,  400,  16, 400 },
+        { {  8,  16 }, 0x36,      0,  16, 400 },
+        { {  8,  16 }, 0x36,    700,  16, 700 },
+        { {  8,  16 }, 0x36,   5000,  16, 700 },
+        { {  8,   0 }, 0x36,    400,  12, 400 },
+        { {  0,   0 }, 0x36,    400,  12, 400 },
+        { {  8, -12 }, 0x36,    400, -12, 400 },
+    };
+    FONT_INFOEX Set, Now, First;
+    COORD Size;
+    BOOL Ret;
+    ULONG i;
+
+    ZeroMemory(&First, sizeof(First));
+    for (i = 0; i < _countof(Rows); i++)
+    {
+        Set = *Base;
+        Set.dwFontSize = Rows[i].Size;
+        Set.FontFamily = Rows[i].Family;
+        Set.FontWeight = Rows[i].Weight;
+        SetLastError(0xdeadbeef);
+        Ret = pSetEx(hCon, FALSE, &Set);
+        CHECK(Ret && GetLastError() == 0xdeadbeef, "request %lu: %d, error %lu", i, Ret, GetLastError());
+
+        memset(&Now, POISON, sizeof(Now));
+        Now.cbSize = sizeof(Now);
+        Ret = pGetEx(hCon, FALSE, &Now);
+        if (i == 0) First = Now;
+        CHECK(Ret && Now.dwFontSize.X > 0 && Now.dwFontSize.Y == Rows[i].Height && Now.FontWeight == Rows[i].NewWeight &&
+              Now.FontFamily == First.FontFamily && Now.FontFamily != 0 && !(Now.FontFamily & TMPF_FIXED_PITCH),
+              "after request %lu: %d, %dx%d family 0x%x weight %u", i, Ret, Now.dwFontSize.X, Now.dwFontSize.Y,
+              Now.FontFamily, Now.FontWeight);
+        CHECK(i > 4 || Now.dwFontSize.X == First.dwFontSize.X, "after request %lu: width %d, not %d", i,
+              Now.dwFontSize.X, First.dwFontSize.X);
+        Size = GetConsoleFontSize(hCon, 0);
+        CHECK(Size.X == Now.dwFontSize.X && Size.Y == Now.dwFontSize.Y, "font size after request %lu: %dx%d", i,
+              Size.X, Size.Y);
+    }
+}
+
+/*
  * The child has a console of its own, with a shown window ("shown") or without
  * one ("hidden"). It checks the font calls and writes what failed to its output.
  */
@@ -199,6 +260,8 @@ RunChild(
         CHECK(Ret && GetLastError() == 0xdeadbeef, "set with size 0x0: %d, error %lu", Ret, GetLastError());
         Ret = pGetEx(hCon, FALSE, &Now);
         CHECK(Ret && Now.dwFontSize.Y > 0, "get after size 0x0: %d, %dx%d", Ret, Now.dwFontSize.X, Now.dwFontSize.Y);
+
+        CheckRequests(hCon, &FontEx);
     }
     else
     {
