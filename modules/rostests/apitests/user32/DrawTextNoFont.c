@@ -151,7 +151,6 @@ START_TEST(DrawTextNoFont)
             /* Windows 10 keeps a selected font usable after DeleteObject: the same results as before */
             if (i < MEASURED_FLAGS)
             {
-                todo_ros
                 ok(RetFirst == RetLive && EqualRect(&rcFirst, &rcLive),
                    "%s flags 0x%x: Ret = %d, rc = %s, expected %d, %s\n", bAnsi ? "A" : "W", g_Flags[i],
                    RetFirst, wine_dbgstr_rect(&rcFirst), RetLive, wine_dbgstr_rect(&rcLive));
