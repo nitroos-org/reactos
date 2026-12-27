@@ -6,10 +6,13 @@
  *              the engine use a plain http mirror. It can also stop the machine's work at a chosen point (a stand-in for a power cut that the lab
  *              host completes by ending the virtual machine) and print what the machine looks like afterwards.
  *
- *   nitroupdate_mirror [-r ROOTFILE] [-i IDSFILE] [-n NOW] [-w WAITMS] [-c cache:N|jrn:N|time:MS] [-d DELAYMS] [-u DELAYUS] [-k] [-o FILE] COMMAND [CHANNEL]
+ *   nitroupdate_mirror [-r ROOTFILE] [-i IDSFILE] [-n NOW] [-w WAITMS] [-c cache:N|jrn:N|time:MS] [-d DELAYMS] [-u DELAYUS] [-k] [-A fill:KB|jump:SECS] [-o FILE] COMMAND [CHANNEL]
  *   -o FILE: (system root relative) keeps the file open without share-delete while the command runs: a program that has the file in use
  *   -k: at the cut point end the program (TerminateProcess) instead of stopping it for a power cut
- *   COMMAND: check download apply repair verify rollback forget-state hold-set hold-clear hold-status show
+ *   -A ACTION: at the cut point (-c) do ACTION and let the command go on: fill:KB fills the system volume until KB kilobytes are free, jump:SECS moves
+ *   the system clock by SECS seconds (negative goes back)
+ *   COMMAND: check download apply repair verify rollback forget-state hold-set hold-clear hold-status show, and for the lab: fill KB (fill the system
+ *   volume until KB kilobytes are free), unfill (delete that file), clock SECS (move the system clock by SECS seconds), free (print the free space)
  *
  * TEST TOOL: it is installed with the rostests only and is never part of an image that is published. The installed update program passes no test
  * ids, so it never uses plain http. Output: the lines of the command, then "EXIT n".
@@ -27,7 +30,7 @@
 
 static void mark(const char *fmt, ...)
 {
-    char buf[300];
+    char buf[1200];
     va_list ap;
     static HANDLE com = INVALID_HANDLE_VALUE;
     static int tried;
@@ -53,8 +56,7 @@ static void mark(const char *fmt, ...)
 static void say_line(void *ctx, const char *line)
 {
     (void)ctx;
-    printf("  %s\n", line);
-    fflush(stdout);
+    mark("  %s", line);                                /* stdout and the second serial port: a full volume cannot swallow the answer */
 }
 
 static uint8_t *slurp(const char *path, size_t *len, size_t cap)
@@ -100,6 +102,8 @@ static long g_cut_n;
 static DWORD g_cut_delay;
 static DWORD g_cut_us;                                  /* a busy wait in microseconds after the cut point (a clock tick is too coarse for a run of renames) */
 static int g_cut_kill;
+static char g_act[8];                                   /* -A: what to do at the cut point instead of stopping: "fill" or "jump" */
+static long long g_act_n;
 static char g_hold[260];                                /* -o: a file to keep open while the command runs (system root relative) */
 
 static long count_files(const char *dir)
@@ -144,6 +148,115 @@ static long journal_records(void)
         r++;
     free(d);
     return r;
+}
+
+/* ---- lab actions: a full system volume and a clock that jumps */
+static void fill_path(char *out)
+{
+    snprintf(out, MAX_PATH + 64, "%c:\\nu-lab-fill.tmp", g_win[0]);
+}
+
+static unsigned long long free_bytes(void)
+{
+    ULARGE_INTEGER fb, tb, tf;
+    char root[8];
+
+    snprintf(root, sizeof(root), "%c:\\", g_win[0]);
+    if (!GetDiskFreeSpaceExA(root, &fb, &tb, &tf))
+        return 0;
+    return fb.QuadPart;
+}
+
+static void do_unfill(void)
+{
+    char p[MAX_PATH + 64];
+
+    fill_path(p);
+    printf("UNFILL %s\n", DeleteFileA(p) ? "deleted" : "no file");
+    printf("FREE %llu bytes\n", free_bytes());
+    fflush(stdout);
+}
+
+static int do_fill(long keep_kb)
+{
+    char p[MAX_PATH + 64];
+    unsigned long long want, have = free_bytes(), keep = (unsigned long long)keep_kb * 1024;
+    HANDLE h;
+    LARGE_INTEGER pos;
+    static char zero[1 << 20];
+    DWORD w;
+
+    if (have <= keep)
+    {
+        printf("FILL nothing to do, %llu bytes free already\n", have);
+        return 0;
+    }
+    want = have - keep;
+    fill_path(p);
+    h = CreateFileA(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        printf("FILL cannot create %s (%lu)\n", p, GetLastError());
+        return 1;
+    }
+    pos.QuadPart = (LONGLONG)want;
+    if (SetFilePointerEx(h, pos, NULL, FILE_BEGIN))
+        SetEndOfFile(h);
+    /* the file system may not have allocated anything for the end of file: write the bytes then */
+    if (free_bytes() > keep + (64ull << 20))
+    {
+        unsigned long long done = 0;
+
+        pos.QuadPart = 0;
+        SetFilePointerEx(h, pos, NULL, FILE_BEGIN);
+        while (done < want)
+        {
+            DWORD n = want - done > sizeof(zero) ? (DWORD)sizeof(zero) : (DWORD)(want - done);
+
+            if (!WriteFile(h, zero, n, &w, NULL) || w != n)
+                break;
+            done += n;
+        }
+    }
+    CloseHandle(h);
+    printf("FILL wanted %llu bytes free, now %llu\n", keep, free_bytes());
+    fflush(stdout);
+    return 0;
+}
+
+static int do_jump(long long secs)
+{
+    HANDLE tok;
+    TOKEN_PRIVILEGES tp;
+    FILETIME ft;
+    ULARGE_INTEGER u;
+    SYSTEMTIME st, before;
+
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok))
+    {
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        if (LookupPrivilegeValueA(NULL, "SeSystemtimePrivilege", &tp.Privileges[0].Luid))
+            AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+        CloseHandle(tok);
+    }
+    GetSystemTime(&before);
+    GetSystemTimeAsFileTime(&ft);
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    u.QuadPart = (ULONGLONG)((LONGLONG)u.QuadPart + secs * 10000000LL);
+    ft.dwLowDateTime = u.LowPart;
+    ft.dwHighDateTime = u.HighPart;
+    FileTimeToSystemTime(&ft, &st);
+    if (!SetSystemTime(&st))
+    {
+        printf("CLOCK jump %lld failed (%lu)\n", secs, GetLastError());
+        return 1;
+    }
+    printf("CLOCK jumped %lld s: %04u-%02u-%02uT%02u:%02u:%02uZ -> %04u-%02u-%02uT%02u:%02u:%02uZ\n", secs, before.wYear, before.wMonth, before.wDay,
+           before.wHour, before.wMinute, before.wSecond, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    fflush(stdout);
+    return 0;
 }
 
 static DWORD WINAPI cut_thread(void *arg)
@@ -202,6 +315,17 @@ static DWORD WINAPI cut_thread(void *arg)
         do
             QueryPerformanceCounter(&t1);
         while ((t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart < (long long)g_cut_us);
+    }
+    if (g_act[0])
+    {
+        printf("NUACT %s %s=%ld (cache files %ld, journal records %ld)\n", g_act, g_cut_kind, have, count_files(cache), journal_records());
+        SuspendThread(g_main);                          /* the command stands still while the volume is filled or the clock is moved */
+        if (!strcmp(g_act, "fill"))
+            do_fill((long)g_act_n);
+        else
+            do_jump(g_act_n);
+        ResumeThread(g_main);
+        return 0;
     }
     if (g_cut_kill)
     {
@@ -367,6 +491,19 @@ int main(int argc, char **argv)
             g_cut_us = (DWORD)atol(argv[++i]);
         else if (!strcmp(argv[i], "-k"))
             g_cut_kill = 1;
+        else if (!strcmp(argv[i], "-A") && i + 1 < argc)
+        {
+            const char *a = argv[++i], *colon = strchr(a, ':');
+
+            if (!colon || (strncmp(a, "fill:", 5) && strncmp(a, "jump:", 5)))
+            {
+                fprintf(stderr, "bad -A\n");
+                return 2;
+            }
+            memcpy(g_act, a, 4);
+            g_act[4] = 0;
+            g_act_n = _atoi64(colon + 1);
+        }
         else if (!strcmp(argv[i], "-d") && i + 1 < argc)
             g_cut_delay = (DWORD)atol(argv[++i]);
         else if (!strcmp(argv[i], "-c") && i + 1 < argc)
@@ -393,7 +530,7 @@ int main(int argc, char **argv)
     }
     if (!cmd)
     {
-        fprintf(stderr, "usage: nitroupdate_mirror [-r ROOT] [-i IDS] [-n NOW] [-w MS] [-c cache:N|jrn:N|time:MS] [-d MS] [-u US] [-k] [-o FILE] COMMAND [CHANNEL]\n");
+        fprintf(stderr, "usage: nitroupdate_mirror [-r ROOT] [-i IDS] [-n NOW] [-w MS] [-c cache:N|jrn:N|time:MS] [-d MS] [-u US] [-k] [-A fill:KB|jump:SECS] [-o FILE] COMMAND [CHANNEL]\n");
         return 2;
     }
     if (rootfile)
@@ -458,6 +595,20 @@ int main(int argc, char **argv)
         rc = nu_cmd_hold(&cfg, 0);
     else if (!strcmp(cmd, "hold-status"))
         rc = nu_cmd_hold(&cfg, -1);
+    else if (!strcmp(cmd, "fill"))
+        rc = do_fill(channel ? atol(channel) : 0);
+    else if (!strcmp(cmd, "unfill"))
+    {
+        do_unfill();
+        rc = 0;
+    }
+    else if (!strcmp(cmd, "clock"))
+        rc = do_jump(channel ? _atoi64(channel) : 0);
+    else if (!strcmp(cmd, "free"))
+    {
+        printf("FREE %llu bytes\n", free_bytes());
+        rc = 0;
+    }
     else if (!strcmp(cmd, "show"))
     {
         cmd_show();
@@ -468,7 +619,6 @@ int main(int argc, char **argv)
         fprintf(stderr, "unknown command %s\n", cmd);
         return 2;
     }
-    printf("EXIT %d\n", rc);
-    fflush(stdout);
+    mark("EXIT %d", rc);
     return rc;
 }
