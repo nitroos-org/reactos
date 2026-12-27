@@ -385,10 +385,12 @@ int nu_state_parse(const uint8_t *buf, size_t len, nu_state *st)
 {
     nu_json_doc *d;
     const nu_jv *j, *v;
+    int rc;
 
     memset(st, 0, sizeof(*st));
-    if (nu_json_parse(buf, len, &d))
-        return NU_E_BAD_JSON;
+    rc = nu_json_parse(buf, len, &d);
+    if (rc)
+        return rc == NU_E_NOMEM ? NU_E_NOMEM : NU_E_BAD_JSON;   /* running out of memory says nothing about the file */
     j = nu_json_root(d);
     if (j->type != NU_J_OBJ)
         goto bad;

@@ -604,7 +604,7 @@ int nu_cmd_forget_state(const nu_cmd_cfg *cfg)
         {
             rc = nu_state_parse(d, n, &st);
             free(d);
-            proof = rc != NU_OK;
+            proof = rc != NU_OK && rc != NU_E_NOMEM;   /* only a parse that fails on the content is proof: a lack of memory is not */
         }
         else if (r == NU_FS_ERR)
         {
