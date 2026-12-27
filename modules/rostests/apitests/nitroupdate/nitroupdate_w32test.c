@@ -1147,6 +1147,54 @@ static void row_rights(void)
     }
 }
 
+/* what Windows gives a file that replaces another whose rights differ from its own (reads and writes in the scratch directory only) */
+static int set_dacl_sddl(const WCHAR *path, const WCHAR *sddl)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL dacl = NULL;
+    BOOL present = FALSE, def = FALSE;
+    DWORD er = 1;
+
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL) && GetSecurityDescriptorDacl(sd, &present, &dacl, &def))
+        er = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, dacl, NULL);
+    if (sd) LocalFree(sd);
+    return er == ERROR_SUCCESS;
+}
+
+static void row_rights2(void)
+{
+    const WCHAR *root = layout_root('p');
+    WCHAR p[MAX_PATH], q[MAX_PATH];
+    wenv e;
+    int rc;
+
+    printf("== rights2 (scratch below the system directory: %ls)\n", root);
+    rc = layout_fresh('p', &e);
+    NUT_CHECK(rc == NU_OK, "fresh scratch root below the system directory (%s)\n", nu_code_name(rc));
+    if (rc)
+        return;
+    for (int v = 0; v < 2; v++)
+    {
+        HANDLE h;
+        swprintf(p, L"%ls\\bin\\target%d", root, v);
+        swprintf(q, L"%ls\\bin\\source%d", root, v);
+        h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        h = CreateFileW(q, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        printf("MEAS rights2 give the target its own list (system and administrators full, users modify, protected): %s\n",
+               set_dacl_sddl(p, L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;BU)") ? "done" : "failed");
+        print_rights(v ? "ReplaceFile: target before" : "MoveFileEx: target before", p);
+        print_rights(v ? "ReplaceFile: source before" : "MoveFileEx: source before", q);
+        if (v)
+            printf("MEAS rights2 ReplaceFile %s\n", ReplaceFileW(p, q, NULL, 0, NULL, NULL) ? "succeeded" : "failed");
+        else
+            printf("MEAS rights2 MoveFileEx(replace) %s\n", MoveFileExW(q, p, MOVEFILE_REPLACE_EXISTING) ? "succeeded" : "failed");
+        print_rights(v ? "ReplaceFile: file under the target name after" : "MoveFileEx: file under the target name after", p);
+    }
+    wenv_close(&e);
+}
+
 /* the backend refuses to run where the system rewrites the system directory */
 static void row_wow(const WCHAR *root)
 {
@@ -3000,6 +3048,8 @@ int main(int argc, char **argv)
         row_jcorpus();
     else if (!strcmp(argv[1], "bootbound"))
         row_bootbound();
+    else if (!strcmp(argv[1], "rights2"))
+        row_rights2();
     else if (!strcmp(argv[1], "rights"))
         row_rights();
     else if (!strcmp(argv[1], "func"))
