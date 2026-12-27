@@ -6,7 +6,9 @@
  *              the engine use a plain http mirror. It can also stop the machine's work at a chosen point (a stand-in for a power cut that the lab
  *              host completes by ending the virtual machine) and print what the machine looks like afterwards.
  *
- *   nitroupdate_mirror [-r ROOTFILE] [-i IDSFILE] [-n NOW] [-w WAITMS] [-c cache:N|jrn:N|time:MS] [-d DELAYMS] COMMAND [CHANNEL]
+ *   nitroupdate_mirror [-r ROOTFILE] [-i IDSFILE] [-n NOW] [-w WAITMS] [-c cache:N|jrn:N|time:MS] [-d DELAYMS] [-u DELAYUS] [-k] [-o FILE] COMMAND [CHANNEL]
+ *   -o FILE: (system root relative) keeps the file open without share-delete while the command runs: a program that has the file in use
+ *   -k: at the cut point end the program (TerminateProcess) instead of stopping it for a power cut
  *   COMMAND: check download apply repair verify rollback forget-state hold-set hold-clear hold-status show
  *
  * TEST TOOL: it is installed with the rostests only and is never part of an image that is published. The installed update program passes no test
@@ -96,6 +98,9 @@ static HANDLE g_main;
 static char g_cut_kind[8];
 static long g_cut_n;
 static DWORD g_cut_delay;
+static DWORD g_cut_us;                                  /* a busy wait in microseconds after the cut point (a clock tick is too coarse for a run of renames) */
+static int g_cut_kill;
+static char g_hold[260];                                /* -o: a file to keep open while the command runs (system root relative) */
 
 static long count_files(const char *dir)
 {
@@ -157,7 +162,6 @@ static DWORD WINAPI cut_thread(void *arg)
     {
         char jp[MAX_PATH + 80];
         WIN32_FILE_ATTRIBUTE_DATA fa;
-
         long base = 0, prev = 0;
 
         path_in_windir(jp, "system32\\nitro\\journal");
@@ -189,6 +193,23 @@ static DWORD WINAPI cut_thread(void *arg)
     }
     if (g_cut_delay)
         Sleep(g_cut_delay);
+    if (g_cut_us)
+    {
+        LARGE_INTEGER f, t0, t1;
+
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&t0);
+        do
+            QueryPerformanceCounter(&t1);
+        while ((t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart < (long long)g_cut_us);
+    }
+    if (g_cut_kill)
+    {
+        /* the program ends at once, the machine goes on: the state of a crashed run, with no restart of the machine in between */
+        printf("NUKILLED %s=%ld (cache files %ld, journal records %ld)\n", g_cut_kind, have, count_files(cache), journal_records());
+        fflush(stdout);
+        TerminateProcess(GetCurrentProcess(), 99);
+    }
     SuspendThread(g_main);
     mark("NUCUT-STALLED %s=%ld (cache files %ld, journal records %ld)", g_cut_kind, have, count_files(cache), journal_records());
     Sleep(INFINITE);
@@ -340,6 +361,12 @@ int main(int argc, char **argv)
             cfg.now = _atoi64(argv[++i]);
         else if (!strcmp(argv[i], "-w") && i + 1 < argc)
             wait_ms = (DWORD)atol(argv[++i]);
+        else if (!strcmp(argv[i], "-o") && i + 1 < argc)
+            strncpy(g_hold, argv[++i], sizeof(g_hold) - 1);
+        else if (!strcmp(argv[i], "-u") && i + 1 < argc)
+            g_cut_us = (DWORD)atol(argv[++i]);
+        else if (!strcmp(argv[i], "-k"))
+            g_cut_kill = 1;
         else if (!strcmp(argv[i], "-d") && i + 1 < argc)
             g_cut_delay = (DWORD)atol(argv[++i]);
         else if (!strcmp(argv[i], "-c") && i + 1 < argc)
@@ -366,7 +393,7 @@ int main(int argc, char **argv)
     }
     if (!cmd)
     {
-        fprintf(stderr, "usage: nitroupdate_mirror [-r ROOT] [-i IDS] [-n NOW] [-w MS] [-c cache:N|jrn:N|time:MS] [-d MS] COMMAND [CHANNEL]\n");
+        fprintf(stderr, "usage: nitroupdate_mirror [-r ROOT] [-i IDS] [-n NOW] [-w MS] [-c cache:N|jrn:N|time:MS] [-d MS] [-u US] [-k] [-o FILE] COMMAND [CHANNEL]\n");
         return 2;
     }
     if (rootfile)
@@ -400,6 +427,15 @@ int main(int argc, char **argv)
             g_main = dup;
         }
         CreateThread(NULL, 0, cut_thread, NULL, 0, NULL);
+    }
+    if (g_hold[0])
+    {
+        char p[MAX_PATH + 80];
+        HANDLE h;
+
+        path_in_windir(p, g_hold);
+        h = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);        /* never closed: the process ends with the command */
+        printf("OPEN %s %s\n", g_hold, h == INVALID_HANDLE_VALUE ? "failed" : "held");
     }
     printf("RUN %s %s\n", cmd, channel ? channel : "");
     if (!strcmp(cmd, "check"))
