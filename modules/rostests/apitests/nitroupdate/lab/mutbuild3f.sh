@@ -5,9 +5,9 @@
 #   m1  a replace of a file that is held open without delete sharing is an error again (the probe's sharing violation is not "in use")
 #   m2  verify and repair do not refuse while an update is unfinished
 #   m3  check and download do not say a hold, and apply refuses it only after the blobs are fetched
-# Needs LABROOT, SRC, VARIANT, BUILDX as prep3f.sh. The source files are restored after each build.
+# Needs LABROOT, SRC, VARIANT, BUILDX as prep3g.sh. The source files are restored after each build.
 : ${LABROOT:?}; : ${SRC:?}; : ${VARIANT:?}; : ${BUILDX:?}
-F=$SRC/base/system/nitro-update/nu_cmd.c; FW=$SRC/base/system/nitro-update/nu_fs_win32.c; LAB=$LABROOT/${LABDIR:-lab3f}; mkdir -p $LAB/mut
+F=$SRC/base/system/nitro-update/nu_cmd.c; FW=$SRC/base/system/nitro-update/nu_fs_win32.c; LAB=$LABROOT/${LABDIR:-lab3g}; mkdir -p $LAB/mut
 bd=$SRC/output-$VARIANT-amd64-Release-0x601
 build() { (cd /root/ros/hdev && . ./env.sh && export OUT=$LABROOT/out && SRC=$SRC VARIANT=$VARIANT CMAKE_EXTRA="$BUILDX" JOBS=16 bash build.sh amd64 Release 0x601 nitroupdate_mirror 2>&1 | tail -1); cp $bd/modules/rostests/apitests/nitroupdate/nitroupdate_mirror.exe $LAB/mut/$1.exe; (cd $SRC && git checkout base/system/nitro-update/nu_cmd.c base/system/nitro-update/nu_fs_win32.c); }
 cd $SRC

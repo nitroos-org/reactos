@@ -15,18 +15,20 @@
 #   CTL2 {json}     the same for the second lab mirror (port 8100)
 # ROOTNAME=FILE (a file of $LAB/extra, or root1.json) is the root the driver is given; the installed program always uses the root of the image.
 # SERIAL_LINES=1 also prints the driver's lines as they went to the second serial port (for rows in which the system volume is full and a file cannot be written)
-# MUTEXE=FILE runs the rows with another build of the driver (a deliberately broken engine, to see that the row fails).
+#   GN <args>       guest: the same driver with no root file at all (a build without a pinned root)
+# WITHCA=1 puts the lab CA certificate (labca.crt) into the payload of the row: only the https rows that trust it use it.
+# ROOTNAME as below. MUTEXE=FILE runs the rows with another build of the driver (a deliberately broken engine, to see that the row fails).
 # Output: each boot's text and the mirror log are printed at the end. The disk is deleted unless KEEP_DISK=1.
 cd /root/ros/hdev; export OUT=$LABROOT/out; . ./env.sh; . ./fsio.sh; export OUT=$LABROOT/out
 export VMSLOT_OWNER=${VMSLOT_OWNER:-lab} SERIAL2=1 NETPF=0
-K=$LABROOT; LAB=$LABROOT/${LABDIR:-lab3d}
+K=$LABROOT; LAB=$LABROOT/${LABDIR:-lab3g}
 T=${TREE:?the build tree}; ARCH=${ARCH:-amd64}; CFG=${CFG:-Release}; d=output-${VARIANT:-wow64n3e}-$ARCH-$CFG-0x601
 golden=${GOLDEN:-${LABGOLDEN:-lab-image-A}}; ip=${LABIP:-90}
 name=$1; shift; nb=$#
 P=$LAB/payload-$name; rm -rf $P; mkdir -p $P/w
 cp ${MUTEXE:-$T/$d/modules/rostests/apitests/nitroupdate/nitroupdate_mirror.exe} $P/w/nitroupdate_mirror.exe 2>/dev/null || cp ${DRIVER:?driver exe not found} $P/w/nitroupdate_mirror.exe
-cp $LAB/extra/* $P/w/ 2>/dev/null; cp $LAB/root1.json $P/w/root1.json; cp $LAB/ids.txt $P/w/ids.txt
-D="C:\\harness\\w\\nitroupdate_mirror.exe -r C:\\harness\\w\\${ROOTNAME:-root1.json} -i C:\\harness\\w\\ids.txt"
+cp $LAB/extra/* $P/w/ 2>/dev/null; [ -n "${WITHCA:-}" ] || rm -f $P/w/labca.crt; cp $LAB/root1.json $P/w/root1.json; cp $LAB/ids.txt $P/w/ids.txt
+D0="C:\\harness\\w\\nitroupdate_mirror.exe"; D="$D0 -r C:\\harness\\w\\${ROOTNAME:-root1.json} -i C:\\harness\\w\\ids.txt"
 {
   echo '@echo off'
   echo 'mkdir C:\harness\out 2>nul'
@@ -41,6 +43,7 @@ D="C:\\harness\\w\\nitroupdate_mirror.exe -r C:\\harness\\w\\${ROOTNAME:-root1.j
     echo "echo network wait done after %tries% tries >> C:\\harness\\out\\t$k.txt"
     while IFS= read -r line; do
       case "$line" in
+        GN\ *) echo "echo ### driver without a root: ${line#GN } >> C:\\harness\\out\\t$k.txt"; echo "$D0 -i C:\\harness\\w\\ids.txt ${line#GN } >> C:\\harness\\out\\t$k.txt 2>&1";;
         G\ *) echo "echo ### driver ${line#G } >> C:\\harness\\out\\t$k.txt"; echo "$D ${line#G } >> C:\\harness\\out\\t$k.txt 2>&1";;
         X\ *) echo "echo ### ${line#X } >> C:\\harness\\out\\t$k.txt"; echo "${line#X } >> C:\\harness\\out\\t$k.txt 2>&1";;
         PRE\ *) echo "${line#PRE } > nul 2>&1";;
@@ -77,7 +80,8 @@ for b in "$@"; do
     fi
   else
     "$H/vm.sh" $name-$k --arch $ARCH --disk "$disk" --net tap --ip $ip --until ROSHARNESS:TESTS-DONE --then wait-exit --timeout ${BOOTTIMEOUT:-420} > $LAB/logs/$name.$k.log 2>&1
-    echo "boot $k rc=$? booted=$(cat $OUT/runs/$name-$k/booted_secs 2>/dev/null)"
+    brc=$?; echo "boot $k rc=$brc booted=$(cat $OUT/runs/$name-$k/booted_secs 2>/dev/null)"
+    if [ $brc != 0 ]; then echo "boot $k: TIMED OUT or failed; the last step it started: $(fs_cat "$disk" harness/out/t$k.txt 2>/dev/null | tr -d '\r' | grep -a '^###' | tail -n 1)"; fi
   fi
   echo "boot $k mirror requests: $(( $(wc -l < $LAB/mirror.log 2>/dev/null || echo 0) - m0 ))"
 done

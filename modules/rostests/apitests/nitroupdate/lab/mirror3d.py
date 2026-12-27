@@ -76,6 +76,13 @@ class H(http.server.BaseHTTPRequestHandler):
             else: s.wfile.write(data)
         except Exception as e: what += " error %s" % e
         s.note(200, len(data), what)
+import ipaddress
+try:
+    _ok = ipaddress.ip_address(ADDR) in ipaddress.ip_network("10.77.0.0/24")
+except ValueError:
+    _ok = False
+if not _ok:
+    sys.exit("mirror3d: refused to bind %r: only an address of the lab bridge (10.77.0.0/24) is allowed" % ADDR)
 srv = http.server.ThreadingHTTPServer((ADDR, PORT), H)
 if len(sys.argv) >= 7:
     import ssl

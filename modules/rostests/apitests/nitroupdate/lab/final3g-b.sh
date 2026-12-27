@@ -24,7 +24,7 @@ run df2 \
  "$(B "$CA" 'G apply test')" \
  "$(B "$CH" 'G download test' 'G fill 300' 'G apply test' 'G show' 'G verify' 'G unfill' 'G show' 'G apply test' 'G show' 'G verify')"
 for n in 1 2 3 4 5; do
-echo "######## DF3 the volume is filled at journal record $n of the apply (4 KB left), then freed in the same boot"
+echo "######## DF3 the volume is filled at journal record $n of the apply (4 KB left; the room kept for the ending record is already there), then freed in the same boot: the update is undone and the journal ends with ABORT"
 run df3n$n \
  "$(B "$CA" 'G apply test')" \
  "$(B "$CH" 'G download test' "G -c jrn:$n -A fill:4 apply test" 'G show' 'G verify' 'G unfill' 'G show' 'G verify' 'G check test' 'G apply test' 'G show' 'G verify')"
@@ -142,9 +142,33 @@ echo "######## RR6 the rotation is held when the root is installed with the old 
 run rr6 \
  "$(B 'CTL {"channel":"R2","rootdir":"good"}' 'G check test' 'G show')" \
  "$(B 'CTL {"channel":"B","rootdir":"skip"}' 'G check test' 'G show')"
+echo "######## RR8 the persisted root chain: the chain is on the mirror once (the engine keeps it), then the mirror stops serving it: the walk uses the kept chain from the pinned root, and the old release key stays refused"
+run rr8 \
+ "$(B 'CTL {"channel":"R2","rootdir":"good"}' 'G check test' 'G apply test' 'G show')" \
+ "$(B "$CR2" 'G check test' 'G show')" \
+ "$(B "$CB" 'G check test' 'G show')" \
+ "$(B 'CTL {"channel":"R2","rootdir":"good"}' 'G check test' 'G show')"
+echo "######## RR9 the kept chain is damaged (a signature that parses and does not verify): it is ignored and said, the floor refuses the walk without it, and the next walk that the mirror can serve writes it again"
+run rr9 \
+ "$(B 'CTL {"channel":"R2","rootdir":"good"}' 'G check test' 'G show')" \
+ "$(B "$CR2" 'X copy /y C:\harness\w\rootchain-tampered.json %SystemRoot%\system32\nitro\rootchain.json' 'G show' 'G check test' 'G show')" \
+ "$(B 'CTL {"channel":"R2","rootdir":"good"}' 'G check test' 'G show')"
+echo "######## RR10 the kept chain is not a chain (garbage): ignored and said, refused by the floor; and the same with the file deleted"
+run rr10 \
+ "$(B 'CTL {"channel":"R2","rootdir":"good"}' 'G check test' 'G show')" \
+ "$(B "$CR2" 'X copy /y C:\harness\w\rootchain-garbage.json %SystemRoot%\system32\nitro\rootchain.json' 'G check test' 'X del %SystemRoot%\system32\nitro\rootchain.json' 'G check test' 'G show')"
+echo "######## RR11 the kept chain is older than the floor: two rotations are on the mirror (versions 2 and 3, floor 3), the kept file is replaced by the chain of version 2 alone, and the mirror stops serving the chain: refused (ROOT_ROLLBACK); the mirror that serves the chain again repairs the file"
+run rr11 \
+ "$(B 'CTL {"channel":"B","rootdir":"chain3"}' 'G check test' 'G show')" \
+ "$(B "$CB" 'X copy /y C:\harness\w\rootchain-good.json %SystemRoot%\system32\nitro\rootchain.json' 'G check test' 'G show')" \
+ "$(B 'CTL {"channel":"B","rootdir":"chain3"}' 'G check test' 'G show')"
+echo "######## RR12 a build with no pinned root finds a kept chain: it says that the file is ignored, refuses, and leaves the file as it was"
+run rr12 \
+ "$(B 'CTL {"channel":"R2","rootdir":"good"}' 'G check test' 'G show' 'GN check test' 'G show')"
 # ---------------------------------------------------------------- https with the lab's CA
+export WITHCA=1   # the CA certificate is in the payload of the https rows only (TLS1 does not get it)
 echo "######## TLS1 https mirror (port 8443), the lab CA is not in the guest's trust store: no connection is made"
-ROOTNAME=roottls.json run tls1 \
+WITHCA= ROOTNAME=roottls.json run tls1 \
  "$(B "$CB" 'G check test' 'G show')"
 echo "######## TLS2 the same with the lab CA in the guest's Root store: check, download, apply over https"
 ROOTNAME=roottls.json run tls2 \
