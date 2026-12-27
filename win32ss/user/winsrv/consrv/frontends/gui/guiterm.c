@@ -1885,11 +1885,13 @@ GuiGetFont(IN OUT PFRONTEND This,
  * The window draws with another font from now on. A face that is not installed is
  * replaced by one that is, as consoles do for the faces of their properties; a console
  * whose window is not shown has no font to change and accepts the call.
- * No size or weight is refused: without a height the font is 12 pixels high, without a
- * weight it is normal, and with one above the range of weights it is bold.
+ * No size or weight is refused: without a height the font is 12 pixels high, and it is
+ * normal or bold. The weights below 100 and those between the limits are taken as they are.
  */
 #define DEFAULT_SET_FONT_HEIGHT 12
-#define MAX_FONT_WEIGHT         1000
+#define MIN_NORMAL_FONT_WEIGHT  100
+#define MAX_NORMAL_FONT_WEIGHT  550
+#define MIN_BOLD_FONT_WEIGHT    600
 
 static BOOL NTAPI
 GuiSetFont(IN OUT PFRONTEND This,
@@ -1907,9 +1909,9 @@ GuiSetFont(IN OUT PFRONTEND This,
         Size.X = 0;
         Size.Y = DEFAULT_SET_FONT_HEIGHT;
     }
-    if (Weight == FW_DONTCARE)
+    if (Weight == FW_DONTCARE || (Weight >= MIN_NORMAL_FONT_WEIGHT && Weight <= MAX_NORMAL_FONT_WEIGHT))
         Weight = FW_NORMAL;
-    else if (Weight > MAX_FONT_WEIGHT)
+    else if (Weight >= MIN_BOLD_FONT_WEIGHT)
         Weight = FW_BOLD;
 
     StringCchCopyNW(FaceName, ARRAYSIZE(FaceName), Font->FaceName, ARRAYSIZE(Font->FaceName));

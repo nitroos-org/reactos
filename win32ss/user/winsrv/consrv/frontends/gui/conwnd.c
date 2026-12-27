@@ -682,12 +682,12 @@ InitFonts(
         return FALSE;
     }
 
-    /* A TrueType font is reported with the family it has, whatever was asked for */
+    /* The font is reported with the family it has, whatever was asked for */
     GuiData->FontFamily = FontData.Family;
     hOldFont = SelectObject(hDC, hFont);
     if (hOldFont)
     {
-        if (GetTextMetricsW(hDC, &tm) && (tm.tmPitchAndFamily & TMPF_TRUETYPE))
+        if (GetTextMetricsW(hDC, &tm))
             GuiData->FontFamily = tm.tmPitchAndFamily;
         SelectObject(hDC, hOldFont);
     }

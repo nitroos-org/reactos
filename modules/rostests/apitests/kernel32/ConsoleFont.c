@@ -55,7 +55,7 @@ Fail(
 
 /*
  * Nothing in a font request is refused. What is reported afterwards is the font that is drawn: the width and the
- * family are those of the face, a weight that is none becomes normal or bold, and a request without a height gives 12 pixels.
+ * family are those of the face, the weight is normal or bold, and a request without a height gives 12 pixels.
  */
 static
 VOID
@@ -81,6 +81,35 @@ CheckRequests(
         { {  8,   0 }, 0x36,    400,  12, 400 },
         { {  0,   0 }, 0x36,    400,  12, 400 },
         { {  8, -12 }, 0x36,    400, -12, 400 },
+    };
+    static const struct
+    {
+        UINT Weight, NewWeight;
+    } Weights[] =
+    {
+        {  100, 400 }, {  200, 400 }, {  300, 400 }, {  500, 400 }, {  550, 400 },
+        {  600, 700 }, {  650, 700 }, {  699, 700 }, {  800, 700 }, {  900, 700 }, { 1000, 700 },
+        /* not measured on Windows: as asked */
+        {    1,   1 }, {   99,  99 }, {  551, 551 }, {  599, 599 },
+    };
+    /* The raster face: its family is 0x30 whatever is asked for */
+    static const struct
+    {
+        COORD Size;
+        UINT Family, Weight;
+        SHORT Height;
+        UINT NewWeight;
+    } Raster[] =
+    {
+        { {  8, 12 }, 0x30, 400, 12, 400 },
+        { {  0,  0 }, 0x30, 400, 12, 400 },
+        { {  8, 12 }, 0x36, 400, 12, 400 },
+        { {  8, 12 }, 0,    400, 12, 400 },
+        { {  8, 12 }, 0x30,   0, 12, 400 },
+        { {  8, 12 }, 0x30, 700, 12, 700 },
+        { { 10, 18 }, 0x30, 400, 18, 400 },
+        { {  0, 16 }, 0x30, 400, 16, 400 },
+        { {  9, 13 }, 0x30, 400, 13, 400 },
     };
     FONT_INFOEX Set, Now, First;
     COORD Size;
@@ -111,6 +140,41 @@ CheckRequests(
         Size = GetConsoleFontSize(hCon, 0);
         CHECK(Size.X == Now.dwFontSize.X && Size.Y == Now.dwFontSize.Y, "font size after request %lu: %dx%d", i,
               Size.X, Size.Y);
+    }
+
+    for (i = 0; i < _countof(Weights); i++)
+    {
+        if (Weights[i].Weight == Weights[i].NewWeight && !is_reactos())
+            continue;
+        Set = *Base;
+        Set.dwFontSize.X = 8;
+        Set.dwFontSize.Y = 16;
+        Set.FontWeight = Weights[i].Weight;
+        Ret = pSetEx(hCon, FALSE, &Set);
+        memset(&Now, POISON, sizeof(Now));
+        Now.cbSize = sizeof(Now);
+        Ret = Ret && pGetEx(hCon, FALSE, &Now);
+        CHECK(Ret && Now.FontWeight == Weights[i].NewWeight && Now.dwFontSize.Y == 16, "weight %u: %d, weight %u, height %d",
+              Weights[i].Weight, Ret, Now.FontWeight, Now.dwFontSize.Y);
+    }
+
+    for (i = 0; i < _countof(Raster); i++)
+    {
+        /* From 16 pixels each time: a request without a height does not keep them */
+        pSetEx(hCon, FALSE, &First);
+        Set = *Base;
+        wcscpy(Set.FaceName, L"Terminal");
+        Set.dwFontSize = Raster[i].Size;
+        Set.FontFamily = Raster[i].Family;
+        Set.FontWeight = Raster[i].Weight;
+        Ret = pSetEx(hCon, FALSE, &Set);
+        memset(&Now, POISON, sizeof(Now));
+        Now.cbSize = sizeof(Now);
+        Ret = Ret && pGetEx(hCon, FALSE, &Now);
+        CHECK(Ret && Now.FontFamily == 0x30 && Now.FontWeight == Raster[i].NewWeight && Now.dwFontSize.Y == Raster[i].Height &&
+              Now.dwFontSize.X > 0 && !wcscmp(Now.FaceName, L"Terminal"),
+              "raster request %lu: %d, %dx%d family 0x%x weight %u '%ls'", i, Ret, Now.dwFontSize.X, Now.dwFontSize.Y,
+              Now.FontFamily, Now.FontWeight, Now.FaceName);
     }
 }
 
