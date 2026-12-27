@@ -56,6 +56,11 @@
 #include "epm_towers.h"
 
 #define DEFAULT_NCACN_HTTP_TIMEOUT (60 * 1000)
+#ifdef __REACTOS__
+/* How long an ncacn_np client waits in all for an instance of a pipe whose instances are all taken (Windows gives
+ * up after about 40 s) */
+#define NCACN_NP_BUSY_WAIT_MS (40 * 1000)
+#endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(rpc);
 
@@ -574,6 +579,10 @@ static RPC_STATUS rpcrt4_open_pipe(const RpcQualityOfService *QOS, LPCSTR pname,
 {
   HANDLE pipe;
   DWORD err, dwMode;
+#ifdef __REACTOS__
+  DWORD busy_since = 0, busy_waited;
+  BOOL busy = FALSE;
+#endif
 
   TRACE("connecting to %s\n", pname);
 
@@ -627,6 +636,28 @@ static RPC_STATUS rpcrt4_open_pipe(const RpcQualityOfService *QOS, LPCSTR pname,
     if (pipe != INVALID_HANDLE_VALUE) break;
     err = GetLastError();
     if (err == ERROR_PIPE_BUSY) {
+#ifdef __REACTOS__
+      /*
+       * ncacn_np: every instance of the pipe is taken. The client waits for a free instance for up to
+       * NCACN_NP_BUSY_WAIT_MS in all, whatever the pipe's own default wait is, and takes an instance at once when one
+       * is freed. Only then is the server too busy. A call or communication timeout on the binding does not shorten
+       * the wait (measured on Windows, as the pipe default of 500 ms and of 20 s). ncalrpc waits once for the pipe's
+       * default time, as before.
+       */
+      if (!wait) {
+        if (!busy) {
+          busy = TRUE;
+          busy_since = GetTickCount();
+        }
+        busy_waited = GetTickCount() - busy_since;
+        if (busy_waited < NCACN_NP_BUSY_WAIT_MS && WaitNamedPipeA(pname, NCACN_NP_BUSY_WAIT_MS - busy_waited)) {
+          TRACE("retrying busy server\n");
+          continue;
+        }
+        TRACE("connection failed, error=%lx\n", err);
+        return RPC_S_SERVER_TOO_BUSY;
+      }
+#endif
       if (WaitNamedPipeA(pname, NMPWAIT_USE_DEFAULT_WAIT)) {
         TRACE("retrying busy server\n");
         continue;
