@@ -90,6 +90,7 @@ typedef struct _REDIR
     LONGLONG LastPresent;   /* performance counter at the last present of a burst by a release (USER lock) */
     LONGLONG LastDefer;     /* performance counter at the last release of a burst that left its copy to later (USER lock) */
     volatile LONG Dirty;    /* DirtyRects is not empty (counted in gRedirDirtyCount) */
+    volatile LONG Filled;   /* one drawing covered all of the surface */
     /* Level 2 */
     BOOLEAN bTrans;         /* layered or glass when the record was made: composed (blended), never copied as it is */
     BOOLEAN bUlw;           /* the content is UpdateLayeredWindow's; GDI drawing into the window shows nothing */
@@ -1992,6 +1993,72 @@ UserRedirWindowMoved(PWND Wnd)
     }
 }
 
+/* What was drawn into the window and is not on the screen yet goes there now */
+VOID
+FASTCALL
+UserRedirShowDrawn(PWND Wnd)
+{
+    PREDIR r;
+
+    if (!gRedirOn || !Wnd)
+        return;
+    r = UserGetProp(Wnd, AtomRedir, TRUE);
+    if (r)
+        RedirPresentDirty(r);
+}
+
+/* All of the window was drawn into at once, as by its background brush */
+BOOL
+FASTCALL
+UserRedirIsFilled(PWND Wnd)
+{
+    PREDIR r = gRedirOn ? UserGetProp(Wnd, AtomRedir, TRUE) : NULL;
+
+    return r && r->Filled;
+}
+
+/*
+ * The top-level window Wnd moved by dx, dy and keeps its size. RgnPending (window coordinates) is what was visible of it
+ * before and is visible now, and is in its update region: UserRedirWindowMoved does not show it from the surface. The
+ * window takes the pixels the screen shows there along, as Windows does, until it paints. To be called while the
+ * screen still shows the window at its old place.
+ */
+VOID
+FASTCALL
+UserRedirMovePending(PWND Wnd, PREGION RgnPending, LONG dx, LONG dy)
+{
+    PREDIR r = gRedirOn ? UserGetProp(Wnd, AtomRedir, TRUE) : NULL;
+    PWND Desktop = Wnd->spwndParent;
+    PREGION RgnClip;
+    RECTL rcBox;
+    HRGN hrgn;
+    HDC hdc;
+
+    if (!r || r->bTrans || Wnd->head.rpdesk != gpdeskInputDesktop || REGION_GetRgnBox(RgnPending, &rcBox) == NULLREGION)
+        return;
+
+    hrgn = NtGdiCreateRectRgn(0, 0, 0, 0);
+    if (!hrgn)
+        return;
+    RgnClip = REGION_LockRgn(hrgn);
+    if (RgnClip)
+    {
+        IntGdiCombineRgn(RgnClip, RgnPending, NULL, RGN_COPY);
+        REGION_bOffsetRgn(RgnClip, Wnd->rcWindow.left, Wnd->rcWindow.top);
+        REGION_UnlockRgn(RgnClip);
+
+        hdc = UserGetDCEx(Desktop, hrgn, DCX_CACHE | DCX_INTERSECTRGN | DCX_KEEPCLIPRGN);
+        if (hdc)
+        {
+            RECTL_vOffsetRect(&rcBox, Wnd->rcWindow.left - Desktop->rcClient.left, Wnd->rcWindow.top - Desktop->rcClient.top);
+            NtGdiBitBlt(hdc, rcBox.left, rcBox.top, rcBox.right - rcBox.left, rcBox.bottom - rcBox.top,
+                        hdc, rcBox.left - dx, rcBox.top - dy, SRCCOPY, CLR_INVALID, 0);
+            UserReleaseDC(Desktop, hdc, FALSE);
+        }
+    }
+    GreDeleteObject(hrgn);
+}
+
 /*
  * GDI: a DC bound to the record draws, or finished drawing, into prcl (device = surface coordinates).
  * Any thread, the DC is locked, no USER lock. Marked at the start and at the end of a primitive, so a
@@ -2025,6 +2092,8 @@ UserRedirMarkDirty(PVOID pv, const RECTL *prcl)
     {
         RECTL_vSetRect(&rc, 0, 0, r->cx, r->cy);
     }
+    if (rc.left == 0 && rc.top == 0 && rc.right == r->cx && rc.bottom == r->cy)
+        r->Filled = TRUE;
 
     KeAcquireSpinLock(&r->DirtyLock, &OldIrql);
     RedirDirtyAdd(&r->DirtyRects, &rc);
