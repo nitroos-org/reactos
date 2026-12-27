@@ -1480,6 +1480,25 @@ static void print_label(const char *label, const WCHAR *path)
     LocalFree(sd);
 }
 
+/* the label and audit list of a file as text ("" when it has none, "?" when it cannot be read) */
+static void label_text(const WCHAR *path, char *out, size_t cap)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    LPSTR str = NULL;
+    DWORD err = GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL, &sd);
+
+    strcpy(out, "?");
+    if (err)
+        return;
+    if (ConvertSecurityDescriptorToStringSecurityDescriptorA(sd, SDDL_REVISION_1, LABEL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION, &str, NULL))
+    {
+        strncpy(out, str, cap - 1);
+        out[cap - 1] = 0;
+        LocalFree(str);
+    }
+    LocalFree(sd);
+}
+
 static int set_sacl_sddl(const WCHAR *path, const WCHAR *sddl)
 {
     PSECURITY_DESCRIPTOR sd = NULL;
@@ -1537,6 +1556,29 @@ static void row_label(void)
         else
             printf("MEAS label MoveFileEx(replace) %s\n", MoveFileExW(q, p, MOVEFILE_REPLACE_EXISTING) ? "succeeded" : "failed");
         print_label(v ? "ReplaceFile: file under the target name after" : "MoveFileEx: file under the target name after", p);
+    }
+    /* the call the engine itself makes for a replaced file (the backend's rename): it must give the answer of MoveFileEx, which is the one Windows gives for the
+     * same native call: the file under the target name carries the label and audit list of the SOURCE (here the staged file's: none), not the target's */
+    {
+        char before_t[300], before_s[300], after[300];
+        int r;
+
+        swprintf(p, L"%ls\\bin\\target2", root);
+        swprintf(q, L"%ls\\bin\\target2.stage", root);
+        {
+            HANDLE h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+            if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        }
+        NUT_CHECK(set_sacl_sddl(p, L"S:(ML;;NW;;;HI)(AU;SAFA;FA;;;WD)"), "the target of the engine's rename has a High label and an audit entry\n");
+        r = e.c.iface.write_new(&e.c, "bin/target2.stage", (const uint8_t *)"new", 3);
+        NUT_CHECK(r == NU_FS_OK, "a staged file\n");
+        label_text(p, before_t, sizeof(before_t));
+        label_text(q, before_s, sizeof(before_s));
+        r = e.c.iface.rename(&e.c, "bin/target2.stage", "bin/target2");
+        label_text(p, after, sizeof(after));
+        printf("MEAS label engine rename: target before %s | source before %s | under the target name after %s (rc %d)\n", before_t, before_s, after, r);
+        NUT_CHECK(r == NU_FS_OK && strstr(before_t, "ML") && strstr(before_t, "AU") && strcmp(before_s, "?") && !strcmp(after, before_s),
+                  "the engine's rename leaves the SOURCE's label and audit list under the target name, as MoveFileEx does (before: target %s, source %s; after: %s)\n", before_t, before_s, after);
     }
     wenv_close(&e);
 }
