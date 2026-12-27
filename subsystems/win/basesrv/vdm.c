@@ -253,7 +253,13 @@ NTSTATUS BaseSrvCreatePairWaitHandles(PHANDLE ServerEvent, PHANDLE ClientEvent)
                                0,
                                DUPLICATE_SAME_ATTRIBUTES | DUPLICATE_SAME_ACCESS);
 
-    if (!NT_SUCCESS(Status)) NtClose(*ServerEvent);
+    if (!NT_SUCCESS(Status))
+    {
+        /* Don't leave a closed handle in the record of the caller */
+        NtClose(*ServerEvent);
+        *ServerEvent = NULL;
+    }
+
     return Status;
 }
 
@@ -690,29 +696,17 @@ CSR_API(BaseSrvCheckVDM)
             NewConsoleRecord = TRUE;
         }
 
-        if (!NewConsoleRecord)
+        /*
+         * Get the primary DOS record. A console record can have none: the record
+         * of a finished task is removed when its exit code is read.
+         */
+        if (!IsListEmpty(&ConsoleRecord->DosListHead))
         {
-            /* Get the primary DOS record */
-            DosRecord = (PVDM_DOS_RECORD)CONTAINING_RECORD(ConsoleRecord->DosListHead.Flink,
-                                                           VDM_DOS_RECORD, Entry);
-
-            if (DosRecord->State != VDM_READY) // == VDM_NOT_READY
-            {
-                /* Allocate a new DOS record */
-                DosRecord = (PVDM_DOS_RECORD)RtlAllocateHeap(BaseSrvHeap,
-                                                             HEAP_ZERO_MEMORY,
-                                                             sizeof(VDM_DOS_RECORD));
-                if (DosRecord == NULL)
-                {
-                    Status = STATUS_NO_MEMORY;
-                    goto Cleanup;
-                }
-
-                /* Remember that the DOS record was allocated here */
-                NewDosRecord = TRUE;
-            }
+            DosRecord = CONTAINING_RECORD(ConsoleRecord->DosListHead.Flink,
+                                          VDM_DOS_RECORD, Entry);
         }
-        else
+
+        if (DosRecord == NULL || DosRecord->State != VDM_READY)
         {
             /* Allocate a new DOS record */
             DosRecord = (PVDM_DOS_RECORD)RtlAllocateHeap(BaseSrvHeap,
@@ -740,12 +734,6 @@ CSR_API(BaseSrvCheckVDM)
             goto Cleanup;
         }
 
-        if (NewDosRecord)
-        {
-            /* Add the DOS record */
-            InsertHeadList(&ConsoleRecord->DosListHead, &DosRecord->Entry);
-        }
-
         if (!NewConsoleRecord)
         {
             Status = BaseSrvCreatePairWaitHandles(&DosRecord->ServerEvent, &DosRecord->ClientEvent);
@@ -753,6 +741,13 @@ CSR_API(BaseSrvCheckVDM)
 
             /* Return the client event handle */
             CheckVdmRequest->WaitObjectForParent = DosRecord->ClientEvent;
+        }
+
+        /* Nothing can fail from here on, so the records can go into their lists */
+        if (NewDosRecord)
+        {
+            /* Add the DOS record */
+            InsertHeadList(&ConsoleRecord->DosListHead, &DosRecord->Entry);
         }
 
         // FIXME: We may notify ONLY if ConsoleRecord->nReEntrancy is > 0
@@ -792,6 +787,7 @@ Cleanup:
             BaseSrvDestroyPairWaitHandles(DosRecord->ServerEvent,
                                           DosRecord->ClientEvent);
 
+            if (DosRecord->CommandInfo) BaseSrvFreeVDMInfo(DosRecord->CommandInfo);
             RtlFreeHeap(BaseSrvHeap, 0, DosRecord);
             DosRecord = NULL;
         }
@@ -844,6 +840,13 @@ CSR_API(BaseSrvUpdateVDMEntry)
         }
 
         if (!NT_SUCCESS(Status)) goto Cleanup;
+
+        /* The console record can be there without any DOS record */
+        if (IsListEmpty(&ConsoleRecord->DosListHead))
+        {
+            Status = STATUS_NOT_FOUND;
+            goto Cleanup;
+        }
 
         /* Get the primary DOS record */
         DosRecord = (PVDM_DOS_RECORD)CONTAINING_RECORD(ConsoleRecord->DosListHead.Flink,
