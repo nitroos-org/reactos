@@ -102,6 +102,7 @@ extern void func_LookupAccountSidPackages(void);
 extern void func_LogonUser(void);
 extern void func_LogonUserCleartext(void);
 extern void func_LogonUserServiceSecret(void);
+extern void func_LogonUserSession(void);
 extern void func_LogonUserTypes(void);
 extern void func_LogonUserAccountState(void);
 extern void func_LogonUserBlankPassword(void);
@@ -395,6 +396,7 @@ const struct test winetest_testlist[] =
     { "LogonUser", func_LogonUser },
     { "LogonUserCleartext", func_LogonUserCleartext },
     { "LogonUserServiceSecret", func_LogonUserServiceSecret },
+    { "LogonUserSession", func_LogonUserSession },
     { "LogonUserTypes", func_LogonUserTypes },
     { "LogonUserAccountState", func_LogonUserAccountState },
     { "LogonUserBlankPassword", func_LogonUserBlankPassword },

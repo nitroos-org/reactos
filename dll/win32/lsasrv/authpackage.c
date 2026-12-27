@@ -2027,12 +2027,43 @@ LsapQueryTokenBuffer(
 
 
 /*
+ * A new token has the session of the process that creates it, this one (session 0). A logon token belongs to the
+ * session of the process that asked for the logon (measured on Windows for an interactive logon: a caller in session 1
+ * gets a token of session 1, a caller in session 0 one of session 0). A token its thread impersonates does not count,
+ * also when that is of another session (measured on Windows 10.0.19045 for INTERACTIVE, NETWORK and NEW_CREDENTIALS).
+ */
+static
+NTSTATUS
+LsapSetTokenSession(
+    _In_ PLSAP_LOGON_CONTEXT LogonContext,
+    _In_ HANDLE TokenHandle)
+{
+    PROCESS_SESSION_INFORMATION SessionInfo;
+    NTSTATUS Status;
+
+    Status = NtQueryInformationProcess(LogonContext->ClientProcessHandle,
+                                       ProcessSessionInformation,
+                                       &SessionInfo,
+                                       sizeof(SessionInfo),
+                                       NULL);
+    if (!NT_SUCCESS(Status) || SessionInfo.SessionId == NtCurrentPeb()->SessionId)
+        return Status;
+
+    return NtSetInformationToken(TokenHandle,
+                                 TokenSessionId,
+                                 &SessionInfo.SessionId,
+                                 sizeof(SessionInfo.SessionId));
+}
+
+
+/*
  * A LOGON32_LOGON_NEW_CREDENTIALS logon (NewCredentials): a new logon session that carries the
  * credentials given for other network connections, and a primary token that is a copy of the token
  * of the calling process. The credentials are not checked (documented behaviour of LogonUser).
  * The token is built from the caller's own token (user, groups, privileges, owner, primary group,
- * default DACL), so the caller gets nothing it does not have already; a restricted or AppContainer
- * token cannot be copied that way and is refused.
+ * default DACL), so the caller gets nothing it does not have already. Its session is that of the
+ * calling process, as for every other logon type. A restricted or AppContainer token cannot be
+ * copied that way and is refused.
  */
 static
 NTSTATUS
@@ -2057,7 +2088,7 @@ LsapNewCredentialsLogon(
     PTOKEN_GROUPS Restricted = NULL, NewGroups = NULL;
     PSID NewLogonSid = NULL, NewConsoleSid = NULL;
     PSECURITY_DESCRIPTOR TokenSd = NULL;
-    ULONG TokenSdSize, IsAppContainer = 0, ReturnLength, SessionId = 0;
+    ULONG TokenSdSize, IsAppContainer = 0, ReturnLength;
     TOKEN_STATISTICS SourceStatistics;
     TOKEN_ORIGIN SourceOrigin;
     UNICODE_STRING SessionUserName = {0, 0, NULL}, SessionDomainName = {0, 0, NULL};
@@ -2138,7 +2169,6 @@ LsapNewCredentialsLogon(
     if (!NT_SUCCESS(Status)) goto done;
     Status = LsapQueryTokenBuffer(SourceToken, TokenDefaultDacl, (PVOID*)&DefaultDacl);
     if (!NT_SUCCESS(Status)) goto done;
-    NtQueryInformationToken(SourceToken, TokenSessionId, &SessionId, sizeof(SessionId), &ReturnLength);
 
     /* The new logon session */
     Status = NtAllocateLocallyUniqueId(&LogonId);
@@ -2260,8 +2290,12 @@ LsapNewCredentialsLogon(
         goto done;
     }
 
-    if (SessionId != 0)
-        NtSetInformationToken(NewToken, TokenSessionId, &SessionId, sizeof(SessionId));
+    Status = LsapSetTokenSession(LogonContext, NewToken);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("No token in the session of the caller (Status 0x%08lx)\n", Status);
+        goto done;
+    }
 
     /* The origin of the new token is the logon session of the token it was cloned from (measured) */
     SourceOrigin.OriginatingLogonSession = SourceStatistics.AuthenticationId;
@@ -2287,9 +2321,10 @@ LsapNewCredentialsLogon(
     RtlZeroMemory(&RequestMsg->LogonUser.Reply.Quotas, sizeof(RequestMsg->LogonUser.Reply.Quotas));
 
 done:
+    /* The token goes first: a logon session is not deleted while a token refers to it */
+    if (NewToken != NULL) NtClose(NewToken);
     if (!NT_SUCCESS(Status) && SessionCreated)
         LsapDeleteLogonSession(&LogonId);
-    if (NewToken != NULL) NtClose(NewToken);
     if (SourceToken != NULL) NtClose(SourceToken);
     if (User) RtlFreeHeap(RtlGetProcessHeap(), 0, User);
     if (Groups) RtlFreeHeap(RtlGetProcessHeap(), 0, Groups);
@@ -2333,35 +2368,6 @@ LsapSetLogonUserReply(
     RequestMsg->LogonUser.Reply.Token = Token;
     RtlZeroMemory(&RequestMsg->LogonUser.Reply.Quotas, sizeof(RequestMsg->LogonUser.Reply.Quotas));
     RequestMsg->LogonUser.Reply.SubStatus = SubStatus;
-}
-
-
-/*
- * A new token has the session of the process that creates it, this one (session 0). A logon token belongs to the
- * session of the process that asked for the logon (measured on Windows for an interactive logon: a caller in session 1
- * gets a token of session 1, a caller in session 0 one of session 0).
- */
-static
-NTSTATUS
-LsapSetTokenSession(
-    _In_ PLSAP_LOGON_CONTEXT LogonContext,
-    _In_ HANDLE TokenHandle)
-{
-    PROCESS_SESSION_INFORMATION SessionInfo;
-    NTSTATUS Status;
-
-    Status = NtQueryInformationProcess(LogonContext->ClientProcessHandle,
-                                       ProcessSessionInformation,
-                                       &SessionInfo,
-                                       sizeof(SessionInfo),
-                                       NULL);
-    if (!NT_SUCCESS(Status) || SessionInfo.SessionId == NtCurrentPeb()->SessionId)
-        return Status;
-
-    return NtSetInformationToken(TokenHandle,
-                                 TokenSessionId,
-                                 &SessionInfo.SessionId,
-                                 sizeof(SessionInfo.SessionId));
 }
 
 
