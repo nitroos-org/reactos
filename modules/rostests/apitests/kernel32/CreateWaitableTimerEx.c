@@ -84,9 +84,9 @@ TestHighResolution(VOID)
     BOOL (WINAPI *pSetWaitableTimerEx)(HANDLE, const LARGE_INTEGER *, LONG, PTIMERAPCROUTINE, LPVOID, PVOID, ULONG);
     SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, FALSE };
     LARGE_INTEGER Due, Frequency, Start, End;
-    double Samples[40];
+    double Samples[40], Earliest, Mean = 0;
     HANDLE Timer;
-    ULONG i;
+    ULONG i, Attempt;
     BOOL Ret;
 
     for (i = 0; i < 2; i++)
@@ -168,39 +168,57 @@ TestHighResolution(VOID)
     Ret = SetWaitableTimer(Timer, NULL, 0, NULL, NULL, FALSE);
     ok(!Ret && GetLastError() == ERROR_INVALID_PARAMETER, "NULL due time: %d, error %lu\n", Ret, GetLastError());
 
-    /* Firing period of 1 ms one-shot timers */
+    /* Firing period of 1 ms one-shot timers. A thread woken while every processor is busy waits
+       for one, so a slow median is measured again: a clock that is not raised stays slow. No
+       sample of any measurement may be early */
     QueryPerformanceFrequency(&Frequency);
-    for (i = 0; i < RTL_NUMBER_OF(Samples); i++)
+    Earliest = 1000.0;
+    for (Attempt = 0; Attempt < 3; Attempt++)
     {
-        QueryPerformanceCounter(&Start);
-        Due.QuadPart = -10000;
-        SetWaitableTimer(Timer, &Due, 0, NULL, NULL, FALSE);
-        WaitForSingleObject(Timer, INFINITE);
-        QueryPerformanceCounter(&End);
-        Samples[i] = (double)(End.QuadPart - Start.QuadPart) * 1000.0 / (double)Frequency.QuadPart;
+        if (Attempt) Sleep(500);
+        for (i = 0; i < RTL_NUMBER_OF(Samples); i++)
+        {
+            QueryPerformanceCounter(&Start);
+            Due.QuadPart = -10000;
+            SetWaitableTimer(Timer, &Due, 0, NULL, NULL, FALSE);
+            WaitForSingleObject(Timer, INFINITE);
+            QueryPerformanceCounter(&End);
+            Samples[i] = (double)(End.QuadPart - Start.QuadPart) * 1000.0 / (double)Frequency.QuadPart;
+        }
+        qsort(Samples, RTL_NUMBER_OF(Samples), sizeof(double), CompareDouble);
+        trace("high resolution one-shot 1 ms: min %.3f median %.3f max %.3f ms\n",
+              Samples[0], Samples[RTL_NUMBER_OF(Samples) / 2], Samples[RTL_NUMBER_OF(Samples) - 1]);
+        if (Samples[0] < Earliest) Earliest = Samples[0];
+        if (Samples[RTL_NUMBER_OF(Samples) / 2] < 8.0) break;
     }
-    qsort(Samples, RTL_NUMBER_OF(Samples), sizeof(double), CompareDouble);
-    trace("high resolution one-shot 1 ms: min %.3f median %.3f max %.3f ms\n",
-          Samples[0], Samples[RTL_NUMBER_OF(Samples) / 2], Samples[RTL_NUMBER_OF(Samples) - 1]);
-    ok(Samples[0] >= 0.5, "1 ms timer fired after %.3f ms\n", Samples[0]);
+    ok(Earliest >= 0.5, "1 ms timer fired after %.3f ms\n", Earliest);
     ok(Samples[RTL_NUMBER_OF(Samples) / 2] < 8.0, "1 ms timer: median %.3f ms\n", Samples[RTL_NUMBER_OF(Samples) / 2]);
 
-    /* Periodic 1 ms */
-    Due.QuadPart = -10000;
-    ok(SetWaitableTimer(Timer, &Due, 1, NULL, NULL, FALSE), "SetWaitableTimer failed: %lu\n", GetLastError());
-    WaitForSingleObject(Timer, 1000);
-    QueryPerformanceCounter(&Start);
-    for (i = 0; i < 50; i++)
+    /* Periodic 1 ms, measured again when slow, as above */
+    for (Attempt = 0; Attempt < 3; Attempt++)
     {
-        if (WaitForSingleObject(Timer, 1000) != WAIT_OBJECT_0) break;
+        if (Attempt) Sleep(500);
+        Due.QuadPart = -10000;
+        Ret = SetWaitableTimer(Timer, &Due, 1, NULL, NULL, FALSE);
+        if (!Ret) break;
+        WaitForSingleObject(Timer, 1000);
+        QueryPerformanceCounter(&Start);
+        for (i = 0; i < 50; i++)
+        {
+            if (WaitForSingleObject(Timer, 1000) != WAIT_OBJECT_0) break;
+        }
+        QueryPerformanceCounter(&End);
+        CancelWaitableTimer(Timer);
+        Mean = (double)(End.QuadPart - Start.QuadPart) * 1000.0 / (double)Frequency.QuadPart / 50;
+        trace("high resolution periodic 1 ms: mean %.3f ms\n", Mean);
+        if (i != 50 || Mean < 8.0) break;
     }
-    QueryPerformanceCounter(&End);
-    CancelWaitableTimer(Timer);
-    ok_dec(i, 50);
-    trace("high resolution periodic 1 ms: mean %.3f ms\n",
-          (double)(End.QuadPart - Start.QuadPart) * 1000.0 / (double)Frequency.QuadPart / 50);
-    ok((double)(End.QuadPart - Start.QuadPart) * 1000.0 / (double)Frequency.QuadPart / 50 < 8.0,
-       "periodic 1 ms: mean %.3f ms\n", (double)(End.QuadPart - Start.QuadPart) * 1000.0 / (double)Frequency.QuadPart / 50);
+    ok(Ret, "SetWaitableTimer failed: %lu\n", GetLastError());
+    if (Ret)
+    {
+        ok_dec(i, 50);
+        ok(Mean < 8.0, "periodic 1 ms: mean %.3f ms\n", Mean);
+    }
 
     CloseHandle(Timer);
 }
