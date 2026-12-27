@@ -1432,9 +1432,8 @@ int nu_txn_recover(const nu_txn_env *env, nu_txn_result *res)
     return rc;
 }
 
-/* Reads the journal and changes nothing (a torn last record is ignored, not repaired). *needed is 1 when the last record belongs to a transaction whose
- * files are armed, done or being rolled back: the part of recovery that only completes renames and removals that were already decided. A missing journal, a
- * finished transaction and one that was only planned, staged or backed up (recovery would abort it) are 0. NU_E_JOURNAL when the journal is damaged. */
+/* Reads the journal and changes nothing (a torn last record is ignored, not repaired). *unfinished is 1 when the last record is not COMMIT, RBDONE or ABORT:
+ * an update was started and neither finished nor undone. NU_E_JOURNAL when the journal is damaged. */
 int nu_txn_unfinished(const nu_txn_env *env, int *unfinished)
 {
     jnl j;
@@ -1449,6 +1448,9 @@ int nu_txn_unfinished(const nu_txn_env *env, int *unfinished)
     return NU_OK;
 }
 
+/* Reads the journal and changes nothing (a torn last record is ignored, not repaired). *needed is 1 when the last record belongs to a transaction whose
+ * files are armed, done or being rolled back: the part of recovery that only completes renames and removals that were already decided. A missing journal, a
+ * finished transaction and one that was only planned, staged or backed up (recovery would abort it) are 0. NU_E_JOURNAL when the journal is damaged. */
 int nu_txn_boot_pending(const nu_txn_env *env, int *needed)
 {
     jnl j;
