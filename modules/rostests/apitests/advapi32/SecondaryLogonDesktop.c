@@ -499,6 +499,42 @@ Cleanup:
     if (Go) CloseHandle(Go);
 }
 
+/*
+ * LocalSystem calls CreateProcessWithLogonW. Without a named desktop Windows 10 (19045) fails the call, with
+ * WinSta0\Default named it starts the program.
+ */
+static void
+CheckSystemCaller(const ACCOUNT *Target)
+{
+    PROCESS_INFORMATION Process;
+    DWORD Error;
+    BOOL Ok;
+    int i;
+
+    for (i = 0; i < 2; i++)
+    {
+        /* The program is ended before it runs */
+        SetLastError(0xdeadbeef);
+        Ok = StartAs(Target, i ? L"WinSta0\\Default" : NULL, CREATE_SUSPENDED, &Process);
+        Error = GetLastError();
+        if (i)
+        {
+            service_ok(Ok, "LocalSystem, desktop named: the call failed: %lu\n", Error);
+        }
+        else
+        {
+            service_ok(!Ok, "LocalSystem, no desktop named: the call succeeded\n");
+            if (!Ok)
+                service_ok(Error == ERROR_ACCESS_DENIED, "LocalSystem, no desktop named: error %lu\n", Error);
+        }
+        if (Ok)
+        {
+            TerminateProcess(Process.hProcess, 0);
+            FinishProcess(&Process);
+        }
+    }
+}
+
 static void
 ServiceChecks(void)
 {
@@ -521,6 +557,8 @@ ServiceChecks(void)
     service_ok(Status == NERR_Success, "NetUserAdd failed: %lu\n", Status);
     if (!Caller.Created || !Target.Created)
         goto Cleanup;
+
+    CheckSystemCaller(&Target);
 
     StringCchPrintfW(RunName, RTL_NUMBER_OF(RunName), L"SldRun%lx", GetCurrentProcessId());
     StringCchPrintfW(RunDesktop, RTL_NUMBER_OF(RunDesktop), L"%ls\\Default", RunName);
