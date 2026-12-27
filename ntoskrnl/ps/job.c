@@ -655,7 +655,7 @@ PspIsJobInHierarchy(
  *
  * @remarks
  *     No lock is needed to read: ParentJob never changes once set, and the limit flags are written
- *     after the limit itself. A limit set on a job that already has processes is not applied to them.
+ *     after the limit itself.
  */
 static
 BOOLEAN
@@ -692,27 +692,26 @@ PspGetJobAffinityLimit(
 }
 
 /*!
- * Gives a process that is put in a job the processors the affinity limits of the chain leave.
+ * Gives a process in a job the processors the affinity limits of its chain leave.
  *
  * @param[in] Process
  *     The process, assigned to a job.
  *
- * @param[in] Held
- *     The mask the process has when it is not narrowed: all active processors for a process put in its first
- *     job, the limit of its former chain for one that moves to a job below its job.
- *
  * @remarks
- *     Measured on Windows 10: a process with all processors that is put in a job with an affinity limit
- *     has the limit as its mask, and with limits in several jobs of a chain the part all of them allow.
- *     A process whose mask is not Held (it was narrowed before) is not touched: what Windows does then is
- *     not known. Threads get the new mask of the process, as with NtSetInformationProcess(ProcessAffinityMask).
+ *     Measured on Windows 10: a process that is put in a job with an affinity limit, or that is in a job
+ *     (or below a job) on which the limit is set or changed, has the limit as its mask whatever mask it
+ *     had (a narrower, a disjoint or a partly overlapping mask is replaced, not intersected), and with
+ *     limits in several jobs of a chain the part all of them allow. When the mask of the process changes,
+ *     every thread of the process gets the new mask too, also a thread that was narrowed before (this is what
+ *     KeSetAffinityProcess does); a process whose mask already is the limit is left as it is, narrowed threads
+ *     included.
+ *     The caller holds the lock of the job of the process, or of a job above it, exclusively.
  */
 static
 VOID
 NTAPI
 PspApplyJobAffinity(
-    _In_ PEPROCESS Process,
-    _In_ KAFFINITY Held
+    _In_ PEPROCESS Process
 )
 {
     KAFFINITY Limit;
@@ -722,10 +721,33 @@ PspApplyJobAffinity(
         return;
     }
 
-    if (Process->Pcb.Affinity == Held && Limit != Held)
+    if (Process->Pcb.Affinity != Limit)
     {
         KeSetAffinityProcess(&Process->Pcb, Limit);
     }
+}
+
+/*
+ * Callback of the enumeration of the processes of a job and the jobs below it, when a limit is set.
+ */
+static
+NTSTATUS
+NTAPI
+PspApplyJobAffinityCallback(
+    _In_ PEPROCESS Process,
+    _In_opt_ PVOID Context
+)
+{
+    UNREFERENCED_PARAMETER(Context);
+
+    /* A process that is ending is left alone */
+    if (ExAcquireRundownProtection(&Process->RundownProtect))
+    {
+        PspApplyJobAffinity(Process);
+        ExReleaseRundownProtection(&Process->RundownProtect);
+    }
+
+    return STATUS_SUCCESS;
 }
 
 /*!
@@ -733,10 +755,10 @@ PspApplyJobAffinity(
  *
  * @return
  *     STATUS_NOT_FOUND if no job of the chain has an affinity limit: the mask is set as for a process outside a job.
- *     STATUS_SUCCESS if the mask of the process is the one the limits of the chain leave: it is held, the call
- *     succeeds and changes nothing (Windows 10, measured).
- *     STATUS_NOT_IMPLEMENTED otherwise (a limit that leaves no processor, or a mask that is not the limit, as after
- *     a limit that was set while the process was already in the job): the answer of every process in a job before.
+ *     STATUS_SUCCESS if the limits of the chain leave a mask: the mask of the process is that mask, the call
+ *     succeeds and changes nothing (Windows 10, measured, also for a mask inside the limit).
+ *     STATUS_NOT_IMPLEMENTED otherwise (the limits of the chain leave no processor together): the answer of
+ *     every process in a job before.
  */
 NTSTATUS
 NTAPI
@@ -757,7 +779,47 @@ PsJobCheckAffinityMask(
         return Flagged ? STATUS_NOT_IMPLEMENTED : STATUS_NOT_FOUND;
     }
 
-    return (Process->Pcb.Affinity == Limit) ? STATUS_SUCCESS : STATUS_NOT_IMPLEMENTED;
+    return STATUS_SUCCESS;
+}
+
+/*!
+ * Puts the mask of a process back inside the affinity limits of its jobs after the mask was set.
+ *
+ * @param[in] Process
+ *     The process whose mask was just set with NtSetInformationProcess(ProcessAffinityMask) after
+ *     PsJobCheckAffinityMask found no limit.
+ *
+ * @remarks
+ *     The process can have been put in a job, or a limit can have been set on its job, between that check
+ *     and the set. The check is made again with the lock of the job of the process held exclusively, which
+ *     the code that sets a limit takes (the job or a job above it) before it applies the limit to the
+ *     processes: the mask ends as the limit, whatever the order of the two calls.
+ */
+VOID
+NTAPI
+PsJobHoldAffinityMask(
+    _In_ PEPROCESS Process
+)
+{
+    PEJOB Job;
+
+    for (;;)
+    {
+        Job = Process->Job;
+        if (Job == NULL)
+        {
+            return;
+        }
+
+        ExEnterCriticalRegionAndAcquireResourceExclusive(&Job->JobLock);
+        if (Process->Job == Job)
+        {
+            PspApplyJobAffinity(Process);
+            ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+            return;
+        }
+        ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+    }
 }
 
 /*!
@@ -986,7 +1048,7 @@ PspAssignNewProcessToJob(
     }
 
     /* The processors the affinity limits of the chain allow, with the job locks held */
-    PspApplyJobAffinity(Process, KeActiveProcessors);
+    PspApplyJobAffinity(Process);
 
 Exit:
     for (i = Count; i > 0; i--)
@@ -1059,7 +1121,6 @@ PspNestProcessInJob(
     NTSTATUS Status = STATUS_SUCCESS;
     NTSTATUS CalloutStatus = STATUS_SUCCESS;
     BOOLEAN Attach = FALSE, Moved = FALSE, ChainHasUILimits;
-    KAFFINITY OldHeld = KeActiveProcessors;
 
     *Terminate = FALSE;
 
@@ -1237,12 +1298,6 @@ PspNestProcessInJob(
 
     ObReferenceObject(Target);
 
-    /* What the mask of the process is when the limits of its present chain hold it */
-    if (!PspGetJobAffinityLimit(Leaf, &OldHeld, NULL))
-    {
-        OldHeld = KeActiveProcessors;
-    }
-
     RemoveEntryList(&Process->JobLinks);
     InsertTailList(&Target->ProcessListHead, &Process->JobLinks);
     Process->Job = Target;
@@ -1281,7 +1336,7 @@ PspNestProcessInJob(
 
     if (Moved)
     {
-        PspApplyJobAffinity(Process, OldHeld);
+        PspApplyJobAffinity(Process);
     }
 
 Exit:
@@ -2015,6 +2070,13 @@ PspSetJobLimitsBasicOrExtended(
             goto ExitFromBasicLimits;
         }
 
+        /* A limit that leaves no processor is refused (Windows 10, measured) */
+        if (ExtendedLimit->BasicLimitInformation.Affinity == 0)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto ExitFromBasicLimits;
+        }
+
         NewAffinity = ExtendedLimit->BasicLimitInformation.Affinity;
     }
 
@@ -2103,6 +2165,12 @@ PspSetJobLimitsBasicOrExtended(
     }
     Job->LimitFlags = ExtendedLimit->BasicLimitInformation.LimitFlags;
 
+    /* The processes of the job and of the jobs below it get the limit at once (Windows 10, measured); a limit
+       that is cleared leaves their masks as they are */
+    if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_AFFINITY)
+    {
+        (VOID)PspEnumerateProcessesInJobHierarchyLocked(Job, PspApplyJobAffinityCallback, NULL);
+    }
 
     /* Release locks */
 
