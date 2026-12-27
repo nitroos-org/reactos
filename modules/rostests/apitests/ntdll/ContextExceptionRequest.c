@@ -24,7 +24,8 @@ NTAPI
 WaitThread(PVOID Param)
 {
     UNREFERENCED_PARAMETER(Param);
-    g_Sync = 1;
+    /* only from 0: a late start must not undo the main thread's 2 */
+    InterlockedCompareExchange(&g_Sync, 1, 0);
     while (g_Sync != 2)
         ;
     NtWaitForSingleObject(g_Event, FALSE, NULL);
@@ -50,6 +51,19 @@ CheckGet(
     ok_hex(Status, STATUS_SUCCESS);
     ok(Context.ContextFlags == Expected, "%s: in %#lx, got %#lx, expected %#lx\n",
        Where, In, Context.ContextFlags, Expected);
+}
+
+/* Whether the thread is inside a system call, as NtGetContextThread reports it */
+static
+BOOLEAN
+InSystemCall(
+    _In_ HANDLE Thread)
+{
+    CONTEXT Context;
+
+    RtlZeroMemory(&Context, sizeof(Context));
+    Context.ContextFlags = CONTEXT_CONTROL | CTX_EXCEPTION_REQUEST;
+    return NT_SUCCESS(NtGetContextThread(Thread, &Context)) && (Context.ContextFlags & CTX_SERVICE_ACTIVE);
 }
 
 /* Get with all combinations of the exception bits */
@@ -137,9 +151,20 @@ START_TEST(ContextExceptionRequest)
 
     Status = NtResumeThread(Thread, NULL);
     ok_hex(Status, STATUS_SUCCESS);
-    for (Spin = 0; g_Sync != 1 && Spin < 1000; Spin++)
-        NtYieldExecution();
+    /* A new thread can take long to run on a busy machine: wait up to about 10 s */
+    for (Spin = 0; g_Sync != 1 && Spin < 10000; Spin++)
+    {
+        Timeout.QuadPart = -1 * 10000;
+        NtDelayExecution(FALSE, &Timeout);
+    }
     ok_long(g_Sync, 1);
+    if (g_Sync != 1)
+    {
+        NtTerminateThread(Thread, 0);
+        NtClose(Thread);
+        NtClose(g_Event);
+        return;
+    }
 
     /* In user mode (interrupted): nothing active */
     Status = NtSuspendThread(Thread, NULL);
@@ -149,10 +174,15 @@ START_TEST(ContextExceptionRequest)
     Status = NtResumeThread(Thread, NULL);
     ok_hex(Status, STATUS_SUCCESS);
 
-    /* Waiting in a system call */
+    /* Waiting in a system call: wait up to about 10 s for the thread to enter its wait */
     g_Sync = 2;
-    Timeout.QuadPart = -100 * 10000;
-    NtDelayExecution(FALSE, &Timeout);
+    for (Spin = 0; Spin < 1000; Spin++)
+    {
+        Timeout.QuadPart = -10 * 10000;
+        NtDelayExecution(FALSE, &Timeout);
+        if (InSystemCall(Thread))
+            break;
+    }
     CheckAllGets("waiting", Thread, CTX_SERVICE_ACTIVE);
     CheckSets("waiting", Thread, CTX_SERVICE_ACTIVE);
 
