@@ -308,7 +308,10 @@ static DWORD WINAPI pipe_server(void *arg)
 
         if (pipe == INVALID_HANDLE_VALUE)
             return 1;
-        if (!ConnectNamedPipe(pipe, NULL) && GetLastError() != ERROR_PIPE_CONNECTED)
+        /* A client that wrote its message and closed before this call reports ERROR_NO_DATA or
+         * ERROR_PIPE_CONNECTED; its message is still in the pipe and must be read. */
+        if (!ConnectNamedPipe(pipe, NULL) &&
+            GetLastError() != ERROR_PIPE_CONNECTED && GetLastError() != ERROR_NO_DATA)
         {
             CloseHandle(pipe);
             continue;
