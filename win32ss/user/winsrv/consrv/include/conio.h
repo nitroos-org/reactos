@@ -61,6 +61,9 @@ typedef struct _CONSOLE_SCREEN_BUFFER
 
     COORD   ScreenBufferSize;           /* Size of this screen buffer. (Rows, Columns) for text-mode and (Width, Height) for graphics-mode */
     COORD   ViewSize;                   /* Associated "view" (i.e. console) size */
+    COORD   ReportedView;               /* The size of the window that programs are told while it is larger than the
+                                         * buffer (a pseudoconsole only, see ConDrvSetConsoleScreenBufferSize), else 0.
+                                         * Never used for an access to the buffer: ViewSize always fits in it. */
 
     COORD   OldScreenBufferSize;        /* Old size of this screen buffer */
     COORD   OldViewSize;                /* Old associated view size */
@@ -444,6 +447,7 @@ typedef struct _CONSOLE
 /****************************** Other properties ******************************/
     COORD   ConsoleSize;                    /* The current size of the console, for text-mode only */
     BOOLEAN FixedSize;                      /* TRUE if the console is of fixed size */
+    BOOLEAN Hosted;                         /* TRUE for the console of a pseudoconsole */
     BOOLEAN IsCJK;                          /* TRUE if Chinese, Japanese or Korean (CJK) */
     BOOLEAN OutputVtMode;                   /* ENABLE_VIRTUAL_TERMINAL_PROCESSING as last set on a screen buffer, given to new ones */
 } CONSOLE, *PCONSOLE;
