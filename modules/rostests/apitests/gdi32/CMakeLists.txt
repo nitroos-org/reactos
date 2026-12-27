@@ -57,6 +57,7 @@ list(APPEND SOURCE
     EmfDrawRecords.c
     EmfObjectRecords.c
     EmfPenRecord.c
+    EmfPlaybackDcState.c
     EmfRegionRecords.c
     EnumFontFamilies.c
     EnumFontFamiliesArial.c

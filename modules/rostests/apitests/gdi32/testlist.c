@@ -56,6 +56,7 @@ extern void func_EmfFontRecord(void);
 extern void func_EmfDrawRecords(void);
 extern void func_EmfObjectRecords(void);
 extern void func_EmfPenRecord(void);
+extern void func_EmfPlaybackDcState(void);
 extern void func_EmfRegionRecords(void);
 extern void func_EnumFontFamilies(void);
 extern void func_EnumFontFamiliesArial(void);
@@ -251,6 +252,7 @@ const struct test winetest_testlist[] =
     { "EmfDrawRecords", func_EmfDrawRecords },
     { "EmfObjectRecords", func_EmfObjectRecords },
     { "EmfPenRecord", func_EmfPenRecord },
+    { "EmfPlaybackDcState", func_EmfPlaybackDcState },
     { "EmfRegionRecords", func_EmfRegionRecords },
     { "EnumFontFamilies", func_EnumFontFamilies },
     { "EnumFontFamiliesArial", func_EnumFontFamiliesArial },

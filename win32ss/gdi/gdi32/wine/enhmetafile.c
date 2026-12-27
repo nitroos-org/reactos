@@ -993,6 +993,7 @@ typedef struct enum_emh_data
     EMF_dc_state state;
     INT save_level;
     EMF_dc_state *saved_state;
+    INT dc_level;   /* level of the destination DC saved for the playback, 0 if none */
 } enum_emh_data;
 
 #define ENUM_GET_PRIVATE_DATA(ht) \
@@ -1054,6 +1055,36 @@ static void EMF_SaveDC( enum_emh_data *info )
         info->save_level++;
         TRACE("save_level %d\n", info->save_level);
     }
+}
+
+/* does a record restore more levels than the records before it have saved? */
+static BOOL EMF_RestoresCallerLevels( const ENHMETAHEADER *emh )
+{
+    DWORD offset = 0;
+    LONG saves = 0;
+
+    while (offset + sizeof(EMR) <= emh->nBytes)
+    {
+        const ENHMETARECORD *emr = (const ENHMETARECORD *)((const char *)emh + offset);
+
+        if (emr->nSize < sizeof(EMR) || emr->nSize > emh->nBytes - offset)
+            break;
+
+        if (emr->iType == EMR_SAVEDC)
+        {
+            saves++;
+        }
+        else if (emr->iType == EMR_RESTOREDC && emr->nSize >= sizeof(EMRRESTOREDC))
+        {
+            LONG relative = ((const EMRRESTOREDC *)emr)->iRelative;
+
+            if (relative > 0 || relative < -saves)
+                return TRUE;
+            saves += relative;
+        }
+        offset += emr->nSize;
+    }
+    return FALSE;
 }
 
 static void EMF_SetMapMode(HDC hdc, enum_emh_data *info)
@@ -3096,6 +3127,7 @@ BOOL WINAPI EnumEnhMetaFile(
     info->state.next = NULL;
     info->save_level = 0;
     info->saved_state = NULL;
+    info->dc_level = 0;
     info->init_transform = info->state.world_transform;
 
     ht = (HANDLETABLE*) &info[1];
@@ -3105,6 +3137,11 @@ BOOL WINAPI EnumEnhMetaFile(
 
     if(hdc && !is_meta_dc( hdc ))
     {
+        /* The records and the callback may save the DC without restoring it. A metafile
+           that restores levels it has not saved is played on the caller's levels alone. */
+        if (!EMF_RestoresCallerLevels(emh))
+            info->dc_level = SaveDC(hdc);
+
 	savedMode = SetGraphicsMode(hdc, GM_ADVANCED);
 	GetWorldTransform(hdc, &savedXform);
         GetViewportExtEx(hdc, &vp_size);
@@ -3209,8 +3246,28 @@ BOOL WINAPI EnumEnhMetaFile(
 	offset += emr->nSize;
     }
 
-    if (hdc && !is_meta_dc( hdc ))
+    if (info->dc_level)
     {
+        if (!ret)
+        {
+            /* the callback stopped: back to the state before the playback, or one level
+               back if it has removed that one itself */
+            if (!RestoreDC(hdc, info->dc_level))
+                RestoreDC(hdc, -1);
+        }
+        else
+        {
+            if ((INT)GetDCDWord(hdc, GdiGetEMFRestorDc, 0) <= info->dc_level)
+                ret = FALSE; /* the callback has restored the saved state itself */
+
+            /* one level only: saves left open by the playback stay open */
+            RestoreDC(hdc, -1);
+        }
+        DeleteObject(hRgn);
+    }
+    else if (hdc && !is_meta_dc( hdc ))
+    {
+        /* no saved level: put the state back piece by piece */
         SetStretchBltMode(hdc, old_stretchblt);
         SetPolyFillMode(hdc, old_polyfill);
         SetArcDirection(hdc, old_arcdir);
