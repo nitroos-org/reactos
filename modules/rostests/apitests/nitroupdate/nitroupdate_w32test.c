@@ -2586,6 +2586,7 @@ typedef DWORD (WINAPI *nu_useradd_fn)(LPCWSTR, DWORD, LPBYTE, LPDWORD);
 typedef DWORD (WINAPI *nu_userdel_fn)(LPCWSTR, LPCWSTR);
 typedef DWORD (WINAPI *nu_usergetinfo_fn)(LPCWSTR, LPCWSTR, DWORD, LPBYTE *);
 typedef BOOLEAN (WINAPI *nu_genrandom_fn)(PVOID, ULONG);
+typedef DWORD (WINAPI *nu_bufferfree_fn)(LPVOID);
 
 static void row_squat(void)
 {
@@ -2597,6 +2598,8 @@ static void row_squat(void)
     nu_userdel_fn del = na ? (nu_userdel_fn)GetProcAddress(na, "NetUserDel") : NULL;
     nu_usergetinfo_fn get = na ? (nu_usergetinfo_fn)GetProcAddress(na, "NetUserGetInfo") : NULL;
     nu_genrandom_fn rnd = adv ? (nu_genrandom_fn)GetProcAddress(adv, "SystemFunction036") : NULL;
+    nu_bufferfree_fn free_buf = na ? (nu_bufferfree_fn)GetProcAddress(na, "NetApiBufferFree") : NULL;
+    LPBYTE nbuf = NULL;
     nu_userinfo1 ui;
     BYTE rb[32];
     DWORD perr = 0, na_rc, e1, e2, e3, e4, e5, e6;
@@ -2613,13 +2616,14 @@ static void row_squat(void)
     if (!(add && del && get && rnd))
         return;
     GetSystemWindowsDirectoryW(sys, MAX_PATH);
-    if (engine_dir_exists(sys) || RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Update", 0, KEY_READ, &rk) == ERROR_SUCCESS)
+    if (engine_dir_exists(sys) || RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro", 0, KEY_READ, &rk) == ERROR_SUCCESS)
     {
-        NUT_CHECK(0, "refused to run on a system that has an engine directory or a record key (a throwaway guest only)\n");
+        NUT_CHECK(0, "refused to run on a system that has an engine directory or a Nitro key (a throwaway guest only)\n");
         return;
     }
-    if (get(NULL, user, 1, (LPBYTE *)&ui.name) == 0)
+    if (get(NULL, user, 1, &nbuf) == 0)
     {
+        if (nbuf && free_buf) free_buf(nbuf);
         NUT_CHECK(0, "the account name of the row is already there: refused\n");
         return;
     }
@@ -2628,6 +2632,7 @@ static void row_squat(void)
         pw[i] = alpha[rb[i] % (sizeof(alpha) - 1)];
     pw[0] = L'A'; pw[1] = L'z'; pw[2] = L'7'; pw[3] = L'#';                 /* complexity rules */
     pw[24] = 0;
+    SecureZeroMemory(rb, sizeof(rb));                                       /* the bytes the password came from are not kept either */
     memset(&ui, 0, sizeof(ui));
     ui.name = (LPWSTR)user;
     ui.password = pw;
@@ -2684,21 +2689,23 @@ static void row_squat(void)
     if (made)
     {
         NUT_CHECK(del(NULL, user) == 0, "remove the account\n");
-        NUT_CHECK(get(NULL, user, 1, (LPBYTE *)&ui.name) != 0, "the account is gone\n");
+        nbuf = NULL;
+        NUT_CHECK(get(NULL, user, 1, &nbuf) != 0, "the account is gone\n");
+        if (nbuf && free_buf) free_buf(nbuf);
     }
-    memset(pw, 0, sizeof(pw));
+    SecureZeroMemory(pw, sizeof(pw));
     sys_cleanup();
 }
 
 /* the path to the record key: SOFTWARE\Nitro and Update. A parent that somebody else owns, and a registry link in place of the last key, must not make the
  * service write anywhere; a clean system gets both keys with the explicit list */
-static void set_key_owner_bu(HKEY k)
+static void set_key_owner(HKEY k, const char *sidstr)
 {
     HANDLE tok = NULL;
     TOKEN_PRIVILEGES tp;
     PSID bu = NULL;
 
-    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok) && ConvertStringSidToSidA("S-1-5-32-545", &bu))
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok) && ConvertStringSidToSidA(sidstr, &bu))
     {
         DWORD er;
         tp.PrivilegeCount = 1;
@@ -2710,6 +2717,11 @@ static void set_key_owner_bu(HKEY k)
     }
     if (bu) LocalFree(bu);
     if (tok) CloseHandle(tok);
+}
+
+static void set_key_owner_bu(HKEY k)
+{
+    set_key_owner(k, "S-1-5-32-545");
 }
 
 static int key_has_value(const WCHAR *path, const WCHAR *name)
@@ -2765,6 +2777,35 @@ static void row_svcpath(void)
         er = RegSetValueExW(lk, L"SymbolicLinkValue", 0, REG_LINK, (const BYTE *)target, (DWORD)(wcslen(target) * sizeof(WCHAR)));
         NUT_CHECK(er == ERROR_SUCCESS, "point the link at the decoy (%ld)\n", (long)er);
         RegCloseKey(lk);
+        /* the link key is owned by the administrators, so the owner check passes and only the link check can refuse it */
+        if (RegOpenKeyExW(n, L"Update", REG_OPTION_OPEN_LINK, KEY_READ | WRITE_OWNER | READ_CONTROL, &lk) == ERROR_SUCCESS)
+        {
+            PSID own = NULL;
+            PSECURITY_DESCRIPTOR osd = NULL;
+            LPSTR os = NULL;
+            HKEY wk;
+
+            set_key_owner(lk, "S-1-5-32-544");
+            if (GetSecurityInfo(lk, SE_REGISTRY_KEY, OWNER_SECURITY_INFORMATION, &own, NULL, NULL, NULL, &osd) == ERROR_SUCCESS && own &&
+                ConvertSidToStringSidA(own, &os))
+            {
+                printf("MEAS link key owner: %s\n", os);
+                NUT_CHECK(!strcmp(os, "S-1-5-32-544"), "the link key is owned by the administrators\n");
+                LocalFree(os);
+            }
+            if (osd) LocalFree(osd);
+            RegCloseKey(lk);
+            /* can a value be written into a link key at all? (what the service would do without the check) */
+            if (RegOpenKeyExW(n, L"Update", REG_OPTION_OPEN_LINK, KEY_SET_VALUE, &wk) == ERROR_SUCCESS)
+            {
+                DWORD one = 1;
+                LONG we = RegSetValueExW(wk, L"NutestProbe", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+
+                printf("MEAS value write into a link key by the administrator: %ld\n", (long)we);
+                RegDeleteValueW(wk, L"NutestProbe");
+                RegCloseKey(wk);
+            }
+        }
         svc_start_and_wait();
         NUT_CHECK(!key_has_value(L"SOFTWARE\\NutestDecoy", L"Runs"), "the service wrote nothing into the key that the link points at\n");
         if (RegOpenKeyExW(n, L"Update", REG_OPTION_OPEN_LINK, KEY_READ, &lk) == ERROR_SUCCESS)
