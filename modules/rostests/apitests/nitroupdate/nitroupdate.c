@@ -1,0 +1,492 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Tests for the update engine verification core: SHA-256, strict JSON, time stamps, path and URL rules,
+ *              and the signed test vectors (root chain, channel, release, blobs, delta planning)
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ *
+ * TEST MATERIAL: testdata\nitro-update-test-vectors.nuv holds metadata signed with THROWAWAY test keys made for these tests (the
+ * private halves are not in this repository; testdata\nitro-update-test-key-ids.txt names every key id in it). No image root may contain them.
+ */
+
+#include <apitest.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windef.h>
+#include <winbase.h>
+
+#include "nu_core.h"
+#include "nu_vecrun.h"
+
+static void sha_hex(const void *data, size_t n, char out[65])
+{
+    uint8_t d[32];
+    nu_sha256_buf(data, n, d);
+    nu_hex(d, 32, out);
+}
+
+static void test_sha256(void)
+{
+    char h[65];
+    nu_sha256 c;
+    uint8_t d[32], block[1000];
+    int i;
+
+    sha_hex("", 0, h);
+    ok(!strcmp(h, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), "empty: %s\n", h);
+    sha_hex("abc", 3, h);
+    ok(!strcmp(h, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), "abc: %s\n", h);
+    sha_hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", 56, h);
+    ok(!strcmp(h, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"), "448 bit: %s\n", h);
+    memset(block, 'a', sizeof(block));
+    nu_sha256_init(&c);
+    for (i = 0; i < 1000; i++)
+        nu_sha256_update(&c, block, sizeof(block));
+    nu_sha256_final(&c, d);
+    nu_hex(d, 32, h);
+    ok(!strcmp(h, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"), "million a: %s\n", h);
+}
+
+static void test_base64_and_hex(void)
+{
+    uint8_t out[16];
+    size_t n = 0;
+
+    ok(nu_b64_decode("AAAA", 4, out, sizeof(out), &n) && n == 3, "AAAA\n");
+    ok(nu_b64_decode("AAA=", 4, out, sizeof(out), &n) && n == 2, "AAA=\n");
+    ok(nu_b64_decode("AA==", 4, out, sizeof(out), &n) && n == 1, "AA==\n");
+    ok(nu_b64_decode("TWFu", 4, out, sizeof(out), &n) && n == 3 && !memcmp(out, "Man", 3), "Man\n");
+    ok(!nu_b64_decode("AB==", 4, out, sizeof(out), &n), "non canonical trailing bits accepted\n");
+    ok(!nu_b64_decode("AA=A", 4, out, sizeof(out), &n), "data after padding accepted\n");
+    ok(!nu_b64_decode("A===", 4, out, sizeof(out), &n), "three pad accepted\n");
+    ok(!nu_b64_decode("AAA", 3, out, sizeof(out), &n), "short accepted\n");
+    ok(!nu_b64_decode("AA AA", 5, out, sizeof(out), &n), "space accepted\n");
+    ok(!nu_b64_decode("AAAA", 4, out, 2, &n), "overflow of the output accepted\n");
+    ok(nu_unhex("00ff10", out, 3) && out[1] == 0xFF, "hex\n");
+    ok(!nu_unhex("00FF10", out, 3), "upper case hex accepted\n");
+    ok(!nu_unhex("00ff1", out, 3), "short hex accepted\n");
+}
+
+static void test_timestamps(void)
+{
+    int64_t e = -1;
+
+    ok(nu_parse_ts("1970-01-01T00:00:00Z", &e) && e == 0, "epoch\n");
+    ok(nu_parse_ts("2026-11-12T12:00:00Z", &e) && e == 1794484800, "2026-11-12: %lld\n", (long long)e);
+    ok(nu_parse_ts("2028-02-29T00:00:00Z", &e) && e == 1835395200, "leap day\n");
+    ok(nu_parse_ts("2038-01-19T03:14:08Z", &e) && e == 2147483648LL, "after 2^31\n");
+    ok(nu_parse_ts("2100-03-01T00:00:00Z", &e) && e == 4107542400LL, "2100 is not a leap year\n");
+    ok(!nu_parse_ts("2027-02-29T00:00:00Z", &e), "29 Feb 2027 accepted\n");
+    ok(!nu_parse_ts("2100-02-29T00:00:00Z", &e), "29 Feb 2100 accepted\n");
+    ok(!nu_parse_ts("2026-13-01T00:00:00Z", &e), "month 13 accepted\n");
+    ok(!nu_parse_ts("2026-00-10T00:00:00Z", &e), "month 0 accepted\n");
+    ok(!nu_parse_ts("2026-11-12T24:00:00Z", &e), "hour 24 accepted\n");
+    ok(!nu_parse_ts("2026-11-12T12:60:00Z", &e), "minute 60 accepted\n");
+    ok(!nu_parse_ts("2026-11-12T12:00:60Z", &e), "second 60 accepted\n");
+    ok(!nu_parse_ts("2026-11-12 12:00:00Z", &e), "space instead of T accepted\n");
+    ok(!nu_parse_ts("2026-11-12T12:00:00", &e), "no Z accepted\n");
+    ok(!nu_parse_ts("2026-11-12T12:00:00+01:00", &e), "offset accepted\n");
+    ok(!nu_parse_ts("2026-11-12T12:00:0aZ", &e), "letter accepted\n");
+    ok(!nu_parse_ts("1969-12-31T23:59:59Z", &e), "before 1970 accepted\n");
+}
+
+static int json_ok(const char *s)
+{
+    nu_json_doc *d = NULL;
+    int rc = nu_json_parse((const uint8_t *)s, strlen(s), &d);
+    nu_json_free(d);
+    return rc == NU_OK;
+}
+
+static void test_json(void)
+{
+    static const char *const good[] =
+    {
+        "{}", "[]", " \t\r\n{ \"a\" : 1 , \"b\" : [ true , false , null , \"x\\u00e9\\ud83d\\ude00\\n\\/\" ] } ", "0", "-0",
+        "-9223372036854775808", "9223372036854775807", "\"\\\\\\\"\"", "{\"a\":{\"a\":1},\"b\":{\"a\":2}}", "\"\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80\"",
+    };
+    static const char *const bad[] =
+    {
+        "", " ", "{", "[", "]", "{\"a\":1,\"a\":2}", "[1,]", "{\"a\":1,}", "{\"a\" 1}", "{a:1}", "{\"a\":01}", "-", "+1", "1.5", "1e3", "1E3",
+        "9223372036854775808", "-9223372036854775809", "18446744073709551616", "\"\\ud800\"", "\"\\udc00\"", "\"\\ud800\\u0041\"",
+        "\"\\u0000\"", "\"\\x41\"", "\"abc", "\"\x01\"", "\"\n\"", "nul", "True", "[1] x", "{} {}", "'a'", "\xef\xbb\xbf{}",
+        "\"\xc0\x80\"", "\"\xed\xa0\x80\"", "\"\xf4\x90\x80\x80\"", "\"\xe2\x82\"", "\"\x80\"", "[1 2]", "[,1]", "{\"a\":}", "/* c */ {}",
+    };
+    static const char doc[] = "{\"s\":\"a\\u00e9b\",\"n\":-5,\"b\":true,\"l\":[1,2,3]}";
+    char deep[64];
+    size_t i;
+    nu_json_doc *d = NULL;
+    const nu_jv *r;
+
+    for (i = 0; i < sizeof(good) / sizeof(good[0]); i++)
+        ok(json_ok(good[i]), "rejected a valid document: %s\n", good[i]);
+    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        ok(!json_ok(bad[i]), "accepted an invalid document: %s\n", bad[i]);
+
+    memset(deep, '[', 24);
+    memset(deep + 24, ']', 24);
+    deep[48] = 0;
+    ok(json_ok(deep), "depth 24 rejected\n");
+    memset(deep, '[', 25);
+    memset(deep + 25, ']', 25);
+    deep[50] = 0;
+    ok(!json_ok(deep), "depth 25 accepted\n");
+
+    ok(nu_json_parse((const uint8_t *)doc, strlen(doc), &d) == NU_OK, "parse\n");
+    if (d)
+    {
+        r = nu_json_root(d);
+        ok(nu_jget(r, "s") && !strcmp(nu_jstr(nu_jget(r, "s")), "a\xc3\xa9" "b"), "string decode\n");
+        ok(nu_jget(r, "n") && nu_jget(r, "n")->num == -5, "int\n");
+        ok(nu_jget(r, "b") && nu_jget(r, "b")->type == NU_J_BOOL && nu_jget(r, "b")->num == 1, "bool\n");
+        ok(nu_jget(r, "l") && nu_jget(r, "l")->count == 3 && nu_jget(r, "l")->items[2].num == 3, "array\n");
+        ok(!nu_jget(r, "zz"), "absent key\n");
+        nu_json_free(d);
+    }
+}
+
+static void test_dest_and_url(void)
+{
+    static const char *const good[] =
+    {
+        "system32/user32.dll", "SysWOW64/a b.dll", "Fonts/x-1.ttf", "a", "winsxs/x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.0.0_none_deadbeef/comctl32.dll",
+        "inf/a(1).inf", "system32/drivers/x.sys", "Featmgr/Catalog/a+b,c=d@e~x.ini", "system32/console.txt", "system32/nulled.dll",
+        "system32/nitrox/a.dll", "system32/nitro2.dll", "a/nitro/x.dll", "syswow64x/nitro/a", "x.nitro-newer/y", "system32/x/nitro/root.json",
+    };
+    static const char *const bad[] =
+    {
+        "", "/a", "a/", "a//b", "./a", "a/./b", "../a", "a/../b", "a/..", "C:/a", "a:b", "a\\b", "a/b:s", "a*", "a?", "a<b", "a|b", "a\"b", "a/CON", "a/con.txt",
+        "NUL.x", "a/aux", "a/PRN.dll", "COM1", "lpt9.x", "a/b.", "a/b ", "a/ b", "a.nitro-new", "a/B.NITRO-NEW", "a/PROGRA~1", "a/x~2.dll", "a/\xc3\xa9", "a/\t", "a$b", "a%41", "a/%2e%2e",
+        "a/con .txt", "nul  .x", "a/PRN .", "a/aux  ", "x.nitro-new/y", "a/B.Nitro-New/c.dll",
+        "system32/nitro", "system32/nitro/root.json", "System32/NITRO/Root.json", "SYSTEM32/Nitro/state.json", "syswow64/nitro/x", "system32/nitro/updates/a/b",
+        "system32/NITRO~1/root.json",
+    };
+    static const char *const https_ok[] = { "https://mirror.example/updates/v1/", "https://10.0.0.1:8443/u", "http://10.0.2.2:18900/updates/v1/" };
+    static const char *const never[] =
+    {
+        "ftp://x/", "file:///c:/x", "//x/y", "https:///x", "https://", "https://:80/", "https://user@host/", "https://user:pw@host/", "https://a b/", "https://a\\b/",
+        "HTTPS://x/", "javascript:1", "https://x/\"", "",
+    };
+    char longd[500];
+    size_t i;
+
+    for (i = 0; i < sizeof(good) / sizeof(good[0]); i++)
+        ok(nu_dest_check(good[i]) == NU_OK, "rejected a good destination: %s\n", good[i]);
+    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        ok(nu_dest_check(bad[i]) == NU_E_BAD_DEST, "accepted a bad destination: %s\n", bad[i]);
+    memset(longd, 'a', 300);
+    longd[300] = 0;
+    ok(nu_dest_check(longd) == NU_E_BAD_DEST, "a 300 character component accepted\n");
+    memset(longd, 'a', 5);
+    for (i = 5; i < 450; i += 6)
+        memcpy(longd + i, "/aaaaa", 6);
+    longd[450 - (450 - 5) % 6] = 0;
+    ok(nu_dest_check(longd) == NU_E_BAD_DEST, "a path over 400 characters accepted\n");
+
+    memset(longd, 'a', 400);
+    longd[400] = 0;
+    for (i = 0; i < 400; i += 50)
+        longd[i] = '/';
+    longd[0] = 'a';
+    ok(nu_dest_check(longd) == NU_OK, "a 400 character path refused\n");
+    longd[400] = 'a';
+    longd[401] = 0;
+    ok(nu_dest_check(longd) == NU_E_BAD_DEST, "a 401 character path accepted\n");
+
+    ok(nu_url_check(https_ok[0], 0) == NU_OK && nu_url_check(https_ok[1], 0) == NU_OK, "https refused\n");
+    ok(nu_url_check(https_ok[2], 0) == NU_E_INSECURE_URL, "plain http accepted without the root's permission\n");
+    ok(nu_url_check(https_ok[2], 1) == NU_OK, "plain http refused although the root allows it\n");
+    for (i = 0; i < sizeof(never) / sizeof(never[0]); i++)
+    {
+        ok(nu_url_check(never[i], 0) == NU_E_INSECURE_URL, "accepted url: %s\n", never[i]);
+        ok(nu_url_check(never[i], 1) == NU_E_INSECURE_URL, "accepted url (http allowed): %s\n", never[i]);
+    }
+}
+
+static void test_boot_critical_names(void)
+{
+    ok(nu_dest_is_boot_critical_builtin("system32/ntoskrnl.exe"), "ntoskrnl\n");
+    ok(nu_dest_is_boot_critical_builtin("System32/HAL.DLL"), "hal upper case\n");
+    ok(nu_dest_is_boot_critical_builtin("system32/halmacpi.dll"), "hal variant\n");
+    ok(nu_dest_is_boot_critical_builtin("system32/kdcom.dll"), "kdcom\n");
+    ok(nu_dest_is_boot_critical_builtin("system32/win32k.sys"), "win32k\n");
+    ok(nu_dest_is_boot_critical_builtin("system32/ntdll.dll"), "ntdll\n");
+    ok(!nu_dest_is_boot_critical_builtin("system32/user32.dll"), "user32\n");
+    ok(!nu_dest_is_boot_critical_builtin("SysWOW64/ntdll.dll"), "the WoW64 ntdll is user mode only\n");
+    ok(!nu_dest_is_boot_critical_builtin("system32/halo.txt"), "halo.txt\n");
+}
+
+static int fake_hash(void *ctx, const char *dest, uint8_t out[32], int *exists)
+{
+    (void)ctx;
+    memset(out, 0x11, 32);
+    *exists = strcmp(dest, "new/file.dll") != 0;
+    return 0;
+}
+
+static int fake_boot_driver(void *ctx, const char *dest)
+{
+    (void)ctx;
+    return !strcmp(dest, "system32/drivers/earlyboot.sys");
+}
+
+static int fake_boot_unknown(void *ctx, const char *dest)
+{
+    (void)ctx;
+    (void)dest;
+    return 2;
+}
+
+static void test_plan(void)
+{
+    nu_file files[3];
+    nu_release rel;
+    nu_host host;
+    nu_plan plan;
+    const char *off = NULL;
+
+    memset(files, 0, sizeof(files));
+    memset(&rel, 0, sizeof(rel));
+    files[0].dest = "system32/user32.dll";
+    memset(files[0].sha256, 0x11, 32);               /* same as installed */
+    files[1].dest = "system32/drivers/earlyboot.sys";
+    memset(files[1].sha256, 0x11, 32);
+    files[2].dest = "system32/shell32.dll";
+    memset(files[2].sha256, 0x22, 32);               /* differs */
+    rel.files = files;
+    rel.nfiles = 3;
+    host.file_hash = fake_hash;
+    host.is_boot_critical = fake_boot_driver;
+    host.ctx = NULL;
+
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 1 && plan.nsame == 2 && plan.change[0] == &files[2],
+       "plan with one changed user file\n");
+    nu_plan_free(&plan);
+
+    memset(files[1].sha256, 0x33, 32);               /* the boot-start driver changes although its class says user */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/drivers/earlyboot.sys"),
+       "a changed boot-start driver (host knowledge) must refuse the release, offender %s\n", off ? off : "(none)");
+    host.is_boot_critical = NULL;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK, "without host knowledge the same release is planned\n");
+    nu_plan_free(&plan);
+    memset(files[1].sha256, 0x11, 32);
+
+    host.is_boot_critical = fake_boot_unknown;       /* the boot driver list could not be read: refuse, never guess */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_LIST, "an unreadable boot driver list must refuse the release\n");
+    host.is_boot_critical = NULL;
+    files[2].boot_critical = 1;                      /* the signed class */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "signed class boot-critical on a changed file\n");
+    files[2].boot_critical = 0;
+    files[0].dest = "new/file.dll";                  /* not installed: new file */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 2, "a new file is a change\n");
+    nu_plan_free(&plan);
+}
+
+static void test_state(void)
+{
+    nu_state st;
+    static const char good[] = "{\"last_root_version\":3,\"last_channel_seq\":9,\"installed_seq\":7,\"last_signed_at\":\"2026-11-12T10:00:00Z\"}";
+    static const char empty[] = "{}";
+    static const char bad1[] = "{\"installed_seq\":\"7\"}";
+    static const char bad2[] = "{\"last_signed_at\":\"yesterday\"}";
+
+    ok(nu_state_parse((const uint8_t *)good, sizeof(good) - 1, &st) == NU_OK && st.last_root_version == 3 && st.last_channel_seq == 9 &&
+       st.installed_seq == 7 && st.has_last_signed_at && st.last_signed_at == 1794477600, "state\n");
+    ok(nu_state_parse((const uint8_t *)empty, 2, &st) == NU_OK && !st.has_last_signed_at && !st.installed_seq, "empty state\n");
+    ok(nu_state_parse((const uint8_t *)bad1, sizeof(bad1) - 1, &st) == NU_E_BAD_JSON, "string instead of number\n");
+    ok(nu_state_parse((const uint8_t *)bad2, sizeof(bad2) - 1, &st) == NU_E_BAD_JSON, "bad time stamp\n");
+}
+
+static uint8_t *read_file(const char *name, size_t *len)
+{
+    char path[MAX_PATH];
+    char *s;
+    HANDLE h;
+    DWORD n, got = 0;
+    uint8_t *b;
+
+    GetModuleFileNameA(NULL, path, MAX_PATH);
+    s = strrchr(path, '\\');
+    if (s)
+        s[1] = 0;
+    strcat(path, "testdata\\");
+    strcat(path, name);
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return NULL;
+    n = GetFileSize(h, NULL);
+    b = malloc(n ? n : 1);
+    if (!b || !ReadFile(h, b, n, &got, NULL) || got != n)
+    {
+        free(b);
+        CloseHandle(h);
+        return NULL;
+    }
+    CloseHandle(h);
+    *len = n;
+    return b;
+}
+
+static void test_vectors(void)
+{
+    nu_vecset set;
+    size_t len = 0, i, passed = 0;
+    uint8_t *pack = read_file("nitro-update-test-vectors.nuv", &len);
+
+    ok(pack != NULL, "cannot read testdata\\nitro-update-test-vectors.nuv\n");
+    if (!pack)
+        return;
+    ok(nu_vec_unpack(pack, len, &set), "the vector pack does not parse\n");
+    free(pack);
+    ok(set.n >= 15, "only %u vectors\n", (unsigned)set.n);
+    for (i = 0; i < set.n; i++)
+    {
+        int rc = nu_vec_run(&set.v[i]);
+        char got[64];
+
+        if (rc)
+            sprintf(got, "FAIL:%s", nu_code_name(rc));
+        else
+            strcpy(got, "OK");
+        ok(!strcmp(got, set.v[i].expect), "vector %s: got %s, expected %s\n", set.v[i].name, got, set.v[i].expect);
+        passed += !strcmp(got, set.v[i].expect);
+    }
+    trace("%u of %u vectors as expected\n", (unsigned)passed, (unsigned)set.n);
+
+    /* every key id in a packed root must be named in the test key list and the list must name nothing else */
+    {
+        enum { MAXID = 64 };
+        char listed[MAXID][17], found[MAXID][17];
+        size_t ilen = 0, nl = 0, nf = 0, k, q, j;
+        uint8_t *ids = read_file("nitro-update-test-key-ids.txt", &ilen);
+
+        ok(ids != NULL, "cannot read testdata\\nitro-update-test-key-ids.txt\n");
+        if (ids)
+        {
+            size_t p = 0;
+            while (p < ilen)
+            {
+                size_t e = p;
+                while (e < ilen && ids[e] != '\n')
+                    e++;
+                if (ids[p] != '#' && e > p)
+                {
+                    ok(e - p == 16 && nl < MAXID, "bad key id line\n");
+                    if (e - p == 16 && nl < MAXID)
+                    {
+                        memcpy(listed[nl], ids + p, 16);
+                        listed[nl++][16] = 0;
+                    }
+                }
+                p = e + 1;
+            }
+            free(ids);
+        }
+        for (i = 0; i < set.n; i++)
+            for (k = 0; k < set.v[i].nfiles; k++)
+            {
+                const char *p = set.v[i].files[k].path;
+                nu_json_doc *d = NULL;
+                const nu_jv *keys;
+
+                if (strcmp(p, "pinned-root.json") && !(!strncmp(p, "origin/root/", 12) && strstr(p, ".root.json") && !strstr(p, ".sig")))
+                    continue;
+                if (nu_json_parse(set.v[i].files[k].data, set.v[i].files[k].len, &d))
+                    continue;
+                keys = nu_jget(nu_json_root(d), "keys");
+                for (q = 0; keys && q < keys->count; q++)
+                {
+                    int dup = 0;
+                    for (j = 0; j < nf; j++)
+                        dup |= !strcmp(found[j], keys->keys[q]);
+                    if (!dup && nf < MAXID)
+                        strcpy(found[nf++], keys->keys[q]);
+                }
+                nu_json_free(d);
+            }
+        for (j = 0; j < nf; j++)
+        {
+            int in = 0;
+            for (q = 0; q < nl; q++)
+                in |= !strcmp(listed[q], found[j]);
+            ok(in, "test key %s is in a packed root but not in the key id list\n", found[j]);
+        }
+        for (q = 0; q < nl; q++)
+        {
+            int in = 0;
+            for (j = 0; j < nf; j++)
+                in |= !strcmp(listed[q], found[j]);
+            ok(in, "key id %s is listed but in no packed root\n", listed[q]);
+        }
+        ok(nl >= 1 && nf == nl, "key id list: %u listed, %u keys in the packed roots\n", (unsigned)nl, (unsigned)nf);
+    }
+    nu_vecset_free(&set);
+}
+
+/* allow_insecure_transport: honoured only if EVERY key id in the root is a listed test key */
+static void test_http_policy(void)
+{
+    nu_vecset set;
+    size_t len = 0, ilen = 0, nids = 0, p = 0;
+    uint8_t *pack = read_file("nitro-update-test-vectors.nuv", &len), *ids = read_file("nitro-update-test-key-ids.txt", &ilen);
+    char idbuf[64][17];
+    const char *idp[64];
+    const nu_vfile *pr;
+    uint8_t *with;
+    static const char field[] = "\"allow_insecure_transport\": true,";
+
+    ok(pack && ids, "cannot read the test data\n");
+    if (!pack || !ids || !nu_vec_unpack(pack, len, &set))
+        return;
+    while (p < ilen)
+    {
+        size_t e = p;
+        while (e < ilen && ids[e] != '\n')
+            e++;
+        if (ids[p] != '#' && e - p == 16 && nids < 64)
+        {
+            memcpy(idbuf[nids], ids + p, 16);
+            idbuf[nids][16] = 0;
+            idp[nids] = idbuf[nids];
+            nids++;
+        }
+        p = e + 1;
+    }
+    pr = nu_vec_find(&set.v[0], "pinned-root.json");
+    ok(pr && pr->data[0] == '{' && nids >= 1, "no pinned root in the first vector\n");
+    if (pr && nids)
+    {
+        const char *other[1] = { "0123456789abcdef" };
+        size_t n = pr->len + sizeof(field);
+
+        ok(!nu_root_allows_http(pr->data, pr->len, idp, nids), "http allowed by a root without the field\n");
+        with = malloc(n);
+        with[0] = '{';
+        memcpy(with + 1, field, sizeof(field) - 1);
+        memcpy(with + sizeof(field), pr->data + 1, pr->len - 1);
+        ok(nu_root_allows_http(with, pr->len + sizeof(field) - 1, idp, nids), "a test root with the field must allow plain http\n");
+        ok(!nu_root_allows_http(with, pr->len + sizeof(field) - 1, idp, 0), "no test key list: http must be refused (installed engine)\n");
+        ok(!nu_root_allows_http(with, pr->len + sizeof(field) - 1, NULL, 0), "NULL test key list: http must be refused\n");
+        ok(!nu_root_allows_http(with, pr->len + sizeof(field) - 1, other, 1), "a root with keys outside the test list must not allow http\n");
+        ok(!nu_root_allows_http(with, 20, idp, nids), "a truncated root must not allow http\n");
+        free(with);
+    }
+    nu_vecset_free(&set);
+    free(pack);
+    free(ids);
+}
+
+START_TEST(nitroupdate)
+{
+    test_sha256();
+    test_base64_and_hex();
+    test_timestamps();
+    test_json();
+    test_dest_and_url();
+    test_boot_critical_names();
+    test_plan();
+    test_state();
+    test_vectors();
+    test_http_policy();
+}
