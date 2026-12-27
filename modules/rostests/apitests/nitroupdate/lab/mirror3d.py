@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+# COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
 """mirror3d.py DOCROOT CTLFILE ADDR PORT -- lab mirror of the update engine run. Serves DOCROOT read-only over plain http on ONE address
 (ADDR, the host end of the lab bridge; never 0.0.0.0, never a public or tailnet address) and writes one log line per request to DOCROOT/../mirror.log.
 Behaviour is switched at run time by CTLFILE (json, read on every request), keys all optional:

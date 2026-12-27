@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+# COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
 """mktree3d.py BDIR GOLDEN.files OUTTREE -- a tree of symlinks to the files a build lists (nitro-publish's mapping of the install media) that the
 installed image also has (paths from the golden's file list, case-insensitive). Prints the files the media lists that the image does not have."""
 import os, sys, tempfile, shutil
@@ -23,5 +25,11 @@ for d, p in sorted(files.items()):
     # copy (the temporary extraction goes away): hard link when possible
     t = os.path.join(out, d); os.makedirs(os.path.dirname(t), exist_ok=True)
     shutil.copyfile(p, t); keep += 1
+# the image was installed on four processors: setup puts the multiprocessor kernel and HAL under the generic names
+low = {d.lower(): p for d, p in files.items()}
+for dst, srcname in (("system32/hal.dll", "system32/halmp.dll"), ("system32/ntoskrnl.exe", "system32/ntkrnlmp.exe")):
+    if srcname in low and dst in disk:
+        t = os.path.join(out, dst); os.makedirs(os.path.dirname(t), exist_ok=True)
+        shutil.copyfile(low[srcname], t); print("mapped", srcname, "->", dst)
 shutil.rmtree(w, ignore_errors=True)
 print("tree: %d files, %d media files not on the image" % (keep, missing))
