@@ -25,6 +25,10 @@ typedef struct _CONSOLE_INIT_INFO
     CLIENT_ID LeaderId; /* Process and thread of the process that creates the console; set by ConSrvInitConsole */
 } CONSOLE_INIT_INFO, *PCONSOLE_INIT_INFO;
 
+BOOLEAN
+ConSrvTerminateString(IN OUT PWSTR String,
+                      IN ULONG Length);
+
 VOID NTAPI
 ConSrvInitConsoleSupport(VOID);
 

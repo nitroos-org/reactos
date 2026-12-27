@@ -1303,6 +1303,7 @@ CsrCaptureArguments(IN PCSR_THREAD CsrThread,
     SIZE_T BufferDistance;
     ULONG Length;
     ULONG PointerCount;
+    ULONG Relocated = 0;
     PULONG_PTR OffsetPointer;
     ULONG_PTR CurrentOffset;
 
@@ -1455,6 +1456,7 @@ CsrCaptureArguments(IN PCSR_THREAD CsrThread,
             {
                 /* Modify the pointed pointer to take into account its new position */
                 *(PULONG_PTR)CurrentOffset += BufferDistance;
+                ++Relocated;
             }
             else
             {
@@ -1474,7 +1476,22 @@ CsrCaptureArguments(IN PCSR_THREAD CsrThread,
     /* Check if we got success */
     if (ApiMessage->Status != STATUS_SUCCESS)
     {
-        /* Failure, free the buffer and return */
+        /*
+         * Failure: the message goes back to the client, so give the pointers
+         * already moved to the server buffer their client values again.
+         */
+        OffsetPointer = ServerCaptureBuffer->PointerOffsetsArray;
+        while (Relocated != 0)
+        {
+            if (*OffsetPointer != 0)
+            {
+                *(PULONG_PTR)(*OffsetPointer + (ULONG_PTR)ApiMessage) -= BufferDistance;
+                --Relocated;
+            }
+            ++OffsetPointer;
+        }
+
+        /* Free the buffer and return */
         RtlFreeHeap(CsrHeap, 0, ServerCaptureBuffer);
         return FALSE;
     }
@@ -1682,7 +1699,10 @@ CsrValidateMessageBuffer(IN PCSR_API_MESSAGE ApiMessage,
  *
  * @return TRUE if validation succeeded, FALSE otherwise.
  *
- * @remarks None.
+ * @remarks The string must be one of the captured buffers and end with a
+ *          NUL inside the capture buffer. The pointer is checked before
+ *          any character is read, and the search for the NUL stops at the
+ *          end of the capture buffer.
  *
  *--*/
 BOOLEAN
@@ -1690,17 +1710,28 @@ NTAPI
 CsrValidateMessageString(IN PCSR_API_MESSAGE ApiMessage,
                          IN PWSTR *MessageString)
 {
-    if (MessageString)
-    {
-        return CsrValidateMessageBuffer(ApiMessage,
-                                        (PVOID*)MessageString,
-                                        wcslen(*MessageString) + 1,
-                                        sizeof(WCHAR));
-    }
-    else
-    {
+    PCSR_CAPTURE_BUFFER CaptureBuffer = ApiMessage->CsrCaptureData;
+    PCWSTR String;
+    SIZE_T Count, i;
+
+    if (!MessageString || !*MessageString)
         return FALSE;
+
+    /* The pointer must be one of the captured pointers (or the caller is CSRSS) */
+    if (!CsrValidateMessageBuffer(ApiMessage, (PVOID*)MessageString, 0, sizeof(WCHAR)))
+        return FALSE;
+    if (!CaptureBuffer)
+        return TRUE;
+
+    /* Look for the NUL in what is left of the capture buffer */
+    String = *MessageString;
+    Count = ((ULONG_PTR)CaptureBuffer + CaptureBuffer->Size - (ULONG_PTR)String) / sizeof(WCHAR);
+    for (i = 0; i < Count; ++i)
+    {
+        if (String[i] == UNICODE_NULL)
+            return TRUE;
     }
+    return FALSE;
 }
 
 /* EOF */

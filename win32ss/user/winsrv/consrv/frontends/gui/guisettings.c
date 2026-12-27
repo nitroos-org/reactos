@@ -18,6 +18,10 @@
 #include "guiterm.h"
 #include "guisettings.h"
 
+/* The largest settings block the server hands out: the structure, a title, the extension block */
+#define CONSOLE_STATE_INFO_MAX_SIZE (sizeof(CONSOLE_STATE_INFO) + UNICODE_STRING_MAX_BYTES + \
+                                     sizeof(ULONG) + sizeof(CONSOLE_STATE_INFO_EX))
+
 /* FUNCTIONS ******************************************************************/
 
 BOOL
@@ -279,6 +283,8 @@ GuiApplyUserSettings(PGUI_CONSOLE_DATA GuiData,
     HANDLE hSection = NULL;
     SIZE_T ViewSize = 0;
     PCONSOLE_STATE_INFO pConInfo = NULL;
+    PCONSOLE_STATE_INFO Info = NULL;
+    ULONG InfoSize = 0;
 
     if (!ConDrvValidateConsoleUnsafe((PCONSOLE)Console, CONSOLE_RUNNING, TRUE)) return;
 
@@ -314,18 +320,44 @@ GuiApplyUserSettings(PGUI_CONSOLE_DATA GuiData,
         goto Quit;
     }
 
+    /*
+     * The client keeps its own view of the section and can change it at any
+     * time: copy the settings once into server memory and apply only the copy.
+     */
     _SEH2_TRY
     {
-        /* Check that the section is well-sized */
-        if ( (ViewSize < sizeof(CONSOLE_STATE_INFO)) ||
-             (pConInfo->cbSize < sizeof(CONSOLE_STATE_INFO)) )
+        /* Check that the section is well-sized: cbSize is read once */
+        InfoSize = (ViewSize < sizeof(CONSOLE_STATE_INFO)) ? 0 : *(volatile ULONG*)&pConInfo->cbSize;
+        if ( (InfoSize < sizeof(CONSOLE_STATE_INFO)) || (InfoSize > ViewSize) ||
+             (InfoSize > CONSOLE_STATE_INFO_MAX_SIZE) )
         {
             DPRINT1("Error: section bad-sized: sizeof(Section) < sizeof(CONSOLE_STATE_INFO)\n");
             Status = STATUS_INVALID_VIEW_SIZE;
             _SEH2_YIELD(goto Quit);
         }
 
-        // TODO: Check that GuiData->hWindow == pConInfo->hWnd
+        Info = ConsoleAllocHeap(0, InfoSize);
+        if (Info == NULL)
+        {
+            Status = STATUS_NO_MEMORY;
+            _SEH2_YIELD(goto Quit);
+        }
+        RtlCopyMemory(Info, pConInfo, InfoSize);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+        DPRINT1("GuiApplyUserSettings - Caught an exception, Status = 0x%08lx\n", Status);
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status)) goto Quit;
+
+    Info->cbSize = InfoSize;
+    Info->FaceName[LF_FACESIZE - 1] = UNICODE_NULL;
+
+    _SEH2_TRY
+    {
+        // TODO: Check that GuiData->hWindow == Info->hWnd
 
         /* Console information */
 
@@ -339,21 +371,21 @@ GuiApplyUserSettings(PGUI_CONSOLE_DATA GuiData,
         RefreshTTFontCache();
 
         /* Apply the generic console settings */
-        ConSrvApplyUserSettings(Console, pConInfo, ViewSize);
+        ConSrvApplyUserSettings(Console, Info, InfoSize);
 
         /* Set the terminal settings */
 
         /* Now, attempt to change the font to what the user specified */
         InitFonts(GuiData,
-                  pConInfo->FaceName,
-                  pConInfo->FontWeight,
-                  pConInfo->FontFamily,
-                  pConInfo->FontSize,
+                  Info->FaceName,
+                  Info->FontWeight,
+                  Info->FontFamily,
+                  Info->FontSize,
                   0, FALSE);
 
         /* Move the window to the user's values */
-        GuiData->GuiInfo.AutoPosition = !!pConInfo->AutoPosition;
-        GuiData->GuiInfo.WindowOrigin = pConInfo->WindowPosition;
+        GuiData->GuiInfo.AutoPosition = !!Info->AutoPosition;
+        GuiData->GuiInfo.WindowOrigin = Info->WindowPosition;
         GuiConsoleMoveWindow(GuiData);
 
         InvalidateRect(GuiData->hWindow, NULL, TRUE);
@@ -361,9 +393,9 @@ GuiApplyUserSettings(PGUI_CONSOLE_DATA GuiData,
         /*
          * Apply full-screen mode.
          */
-        if (!!pConInfo->FullScreen != GuiData->GuiInfo.FullScreen)
+        if (!!Info->FullScreen != GuiData->GuiInfo.FullScreen)
         {
-            SwitchFullScreen(GuiData, !!pConInfo->FullScreen);
+            SwitchFullScreen(GuiData, !!Info->FullScreen);
         }
 
         /*
@@ -384,6 +416,8 @@ GuiApplyUserSettings(PGUI_CONSOLE_DATA GuiData,
     _SEH2_END;
 
 Quit:
+    if (Info) ConsoleFreeHeap(Info);
+
     /* Finally, close the section and return */
     if (hSection)
     {

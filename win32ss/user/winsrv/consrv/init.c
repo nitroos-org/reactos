@@ -529,6 +529,18 @@ ConSrvConnectInternal(IN PCSR_PROCESS CsrProcess,
 
         DPRINT("ConSrvConnect - Allocate a new console\n");
 
+        /*
+         * The directory and the application name are used as strings: each
+         * ends inside its array in the server's copy of the connection data.
+         */
+        ConnectInfo->CurDirLength = min(ConnectInfo->CurDirLength, sizeof(ConnectInfo->CurDir));
+        ConnectInfo->AppNameLength = min(ConnectInfo->AppNameLength, sizeof(ConnectInfo->AppName));
+        if (!ConSrvTerminateString(ConnectInfo->CurDir, ConnectInfo->CurDirLength) ||
+            !ConSrvTerminateString(ConnectInfo->AppName, ConnectInfo->AppNameLength))
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
         /* Initialize the console initialization info structure */
         ConsoleInitInfo.ConsoleStartInfo = &ConnectInfo->ConsoleStartInfo;
         ConsoleInitInfo.IsWindowVisible  = ConnectInfo->IsWindowVisible;

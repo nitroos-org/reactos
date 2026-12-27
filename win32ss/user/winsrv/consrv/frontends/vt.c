@@ -647,6 +647,9 @@ VtAlternateBuffer(PFRONTEND FrontEnd, PTEXTMODE_SCREEN_BUFFER Buff, BOOLEAN Enab
             return;
         }
 
+        /* A view of no cells has no alternate screen */
+        if (Size.X < 1 || Size.Y < 1) return;
+
         Cells = ConsoleAllocHeap(0, Size.X * Size.Y * sizeof(CHAR_INFO));
         if (!Cells) return;
         AltFlags = ConsoleAllocHeap(HEAP_ZERO_MEMORY, Size.Y);

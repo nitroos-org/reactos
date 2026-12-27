@@ -28,6 +28,69 @@ CONSOLE_SCREEN_BUFFER_Initialize(
 VOID
 CONSOLE_SCREEN_BUFFER_Destroy(IN OUT PCONSOLE_SCREEN_BUFFER Buffer);
 
+/*
+ * Checks the server's copy of the bitmap information of a new graphics
+ * screen buffer, Length bytes long: a BITMAPINFOHEADER followed by the color
+ * table it describes, of a positive width and height of at most 0x7FFF
+ * pixels. Returns in SectionSize the size of the bitmap memory: biSizeImage,
+ * raised to the size of the bitmap the header describes.
+ */
+static NTSTATUS
+GraphicsBufferCheckBitMapInfo(
+    IN PBITMAPINFO BitMapInfo,
+    IN ULONG Length,
+    IN ULONG Usage,
+    OUT PULONGLONG SectionSize)
+{
+    PBITMAPINFOHEADER Header = &BitMapInfo->bmiHeader;
+    ULONGLONG Colors, BitsSize;
+    LONG Height;
+
+    if (Length < sizeof(BITMAPINFOHEADER) ||
+        Header->biSize < sizeof(BITMAPINFOHEADER) || Header->biSize > Length)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    switch (Header->biBitCount)
+    {
+        case 1: case 4: case 8: case 16: case 24: case 32:
+            break;
+        default:
+            return STATUS_INVALID_PARAMETER;
+    }
+
+    /* The color table follows the header: WORD palette indices or RGBQUADs */
+    if (Header->biClrUsed != 0)
+        Colors = Header->biClrUsed;
+    else if (Header->biBitCount <= 8)
+        Colors = 1ULL << Header->biBitCount;
+    else
+        Colors = 0;
+    if ((ULONGLONG)Header->biSize +
+        Colors * ((Usage == DIB_PAL_COLORS) ? sizeof(WORD) : sizeof(RGBQUAD)) > Length)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* The same limits as a text buffer: a positive size of at most 0x7FFF */
+    Height = Header->biHeight;
+    if (Header->biWidth <= 0 || Header->biWidth > 0x7FFF ||
+        Height == 0 || Height < -0x7FFF || Height > 0x7FFF)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (Height < 0) Height = -Height;
+
+    /* Rows of DWORD-aligned scanlines */
+    BitsSize = (((ULONGLONG)Header->biWidth * Header->biBitCount + 31) / 32) * 4 * Height;
+    *SectionSize = max(BitsSize, (ULONGLONG)Header->biSizeImage);
+    if (*SectionSize > CONIO_BUFFER_MAX_BYTES)
+        return STATUS_INVALID_PARAMETER;
+
+    return STATUS_SUCCESS;
+}
+
 
 NTSTATUS
 GRAPHICS_BUFFER_Initialize(OUT PCONSOLE_SCREEN_BUFFER* Buffer,
@@ -59,7 +122,16 @@ GRAPHICS_BUFFER_Initialize(OUT PCONSOLE_SCREEN_BUFFER* Buffer,
      */
     NewBuffer->ClientProcess = ProcessHandle;
 
-    /* Get information from the graphics buffer information structure */
+    /*
+     * Get information from the graphics buffer information structure.
+     * Everything below reads and adjusts the server's own copy only.
+     */
+    if (GraphicsInfo->Info.lpBitMapInfo == NULL ||
+        GraphicsInfo->Info.dwBitMapInfoLength < sizeof(BITMAPINFOHEADER))
+    {
+        CONSOLE_SCREEN_BUFFER_Destroy((PCONSOLE_SCREEN_BUFFER)NewBuffer);
+        return STATUS_INVALID_PARAMETER;
+    }
     NewBuffer->BitMapInfoLength = GraphicsInfo->Info.dwBitMapInfoLength;
 
     NewBuffer->BitMapInfo = ConsoleAllocHeap(HEAP_ZERO_MEMORY, NewBuffer->BitMapInfoLength);
@@ -69,42 +141,42 @@ GRAPHICS_BUFFER_Initialize(OUT PCONSOLE_SCREEN_BUFFER* Buffer,
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    /* Adjust the bitmap height if needed (bottom-top vs. top-bottom). Use always bottom-up. */
-    if (GraphicsInfo->Info.lpBitMapInfo->bmiHeader.biHeight > 0)
-        GraphicsInfo->Info.lpBitMapInfo->bmiHeader.biHeight = -GraphicsInfo->Info.lpBitMapInfo->bmiHeader.biHeight;
-
-    /* We do not use anything else than uncompressed bitmaps */
-    if (GraphicsInfo->Info.lpBitMapInfo->bmiHeader.biCompression != BI_RGB)
-    {
-        DPRINT1("biCompression == %d != BI_RGB, fix that!\n",
-                GraphicsInfo->Info.lpBitMapInfo->bmiHeader.biCompression);
-        GraphicsInfo->Info.lpBitMapInfo->bmiHeader.biCompression = BI_RGB;
-    }
-
     RtlCopyMemory(NewBuffer->BitMapInfo,
                   GraphicsInfo->Info.lpBitMapInfo,
-                  GraphicsInfo->Info.dwBitMapInfoLength);
+                  NewBuffer->BitMapInfoLength);
 
     NewBuffer->BitMapUsage = GraphicsInfo->Info.dwUsage;
 
-    /* Set the screen buffer size. Fight against overflows. */
-    if ( GraphicsInfo->Info.lpBitMapInfo->bmiHeader.biWidth  <= 0xFFFF &&
-        -GraphicsInfo->Info.lpBitMapInfo->bmiHeader.biHeight <= 0xFFFF )
+    Status = GraphicsBufferCheckBitMapInfo(NewBuffer->BitMapInfo,
+                                           NewBuffer->BitMapInfoLength,
+                                           NewBuffer->BitMapUsage,
+                                           (PULONGLONG)&SectionSize.QuadPart);
+    if (!NT_SUCCESS(Status))
     {
-        /* Be careful about the sign of biHeight */
-        NewBuffer->ScreenBufferSize.X =  (SHORT)GraphicsInfo->Info.lpBitMapInfo->bmiHeader.biWidth ;
-        NewBuffer->ScreenBufferSize.Y = (SHORT)-GraphicsInfo->Info.lpBitMapInfo->bmiHeader.biHeight;
-
-        NewBuffer->OldViewSize = NewBuffer->ViewSize =
-            NewBuffer->OldScreenBufferSize = NewBuffer->ScreenBufferSize;
-    }
-    else
-    {
-        Status = STATUS_INSUFFICIENT_RESOURCES;
         ConsoleFreeHeap(NewBuffer->BitMapInfo);
         CONSOLE_SCREEN_BUFFER_Destroy((PCONSOLE_SCREEN_BUFFER)NewBuffer);
         goto Quit;
     }
+    NewBuffer->BitMapInfo->bmiHeader.biSizeImage = (DWORD)SectionSize.QuadPart;
+
+    /* Adjust the bitmap height if needed (bottom-top vs. top-bottom). Use always bottom-up. */
+    if (NewBuffer->BitMapInfo->bmiHeader.biHeight > 0)
+        NewBuffer->BitMapInfo->bmiHeader.biHeight = -NewBuffer->BitMapInfo->bmiHeader.biHeight;
+
+    /* We do not use anything else than uncompressed bitmaps */
+    if (NewBuffer->BitMapInfo->bmiHeader.biCompression != BI_RGB)
+    {
+        DPRINT1("biCompression == %d != BI_RGB, fix that!\n",
+                NewBuffer->BitMapInfo->bmiHeader.biCompression);
+        NewBuffer->BitMapInfo->bmiHeader.biCompression = BI_RGB;
+    }
+
+    /* Set the screen buffer size: both are in 1..0x7FFF */
+    NewBuffer->ScreenBufferSize.X = (SHORT)NewBuffer->BitMapInfo->bmiHeader.biWidth;
+    NewBuffer->ScreenBufferSize.Y = (SHORT)-NewBuffer->BitMapInfo->bmiHeader.biHeight;
+
+    NewBuffer->OldViewSize = NewBuffer->ViewSize =
+        NewBuffer->OldScreenBufferSize = NewBuffer->ScreenBufferSize;
 
     /*
      * Create a mutex to synchronize bitmap memory access
@@ -140,7 +212,6 @@ GRAPHICS_BUFFER_Initialize(OUT PCONSOLE_SCREEN_BUFFER* Buffer,
     /*
      * Create a memory section for the bitmap area, to share with the client.
      */
-    SectionSize.QuadPart = NewBuffer->BitMapInfo->bmiHeader.biSizeImage;
     Status = NtCreateSection(&NewBuffer->hSection,
                              SECTION_ALL_ACCESS,
                              NULL,
