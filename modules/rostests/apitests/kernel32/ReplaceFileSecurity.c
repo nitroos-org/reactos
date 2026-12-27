@@ -571,6 +571,43 @@ static void RunBackupIsReplacement(int Case)
     }
 }
 
+/* The backup name is the 8.3 name of the replacement, which has one link or two: error 1175 each time and nothing
+   changes, the replaced file under its name, the replacement under its long name, the second link with its
+   content (Windows 10, 19045) */
+static void RunBackupIsShortName(int Links)
+{
+    WCHAR Target[MAX_PATH], Source[MAX_PATH], Other[MAX_PATH], Backup[MAX_PATH];
+    const WCHAR *SourceName = L"vsource with a long name.txt";
+    BOOL Ok;
+    DWORD Error;
+
+    Path(Target, L"vtarget.txt");
+    Path(Source, SourceName);
+    Path(Other, L"vother.txt");
+    Cleanup();
+    WriteContent(L"vtarget.txt", "TARGET");
+    WriteContent(SourceName, "SOURCE");
+    if (!GetShortPathNameW(Source, Backup, _countof(Backup)) || !wcscmp(Backup, Source))
+    {
+        skip("The volume gives the replacement no 8.3 name\n");
+        return;
+    }
+    if (Links == 2 && !CreateHardLinkW(Other, Source, NULL))
+    {
+        skip("The volume has no hard links: %lu\n", GetLastError());
+        return;
+    }
+    SetLastError(0xdeadbeef);
+    Ok = ReplaceFileW(Target, Source, Backup, 0, NULL, NULL);
+    Error = GetLastError();
+    ok(!Ok, "Backup is the short name, %d links: ReplaceFile succeeded\n", Links);
+    ok(Error == ERROR_UNABLE_TO_REMOVE_REPLACED, "Backup is the short name, %d links: error %lu\n", Links, Error);
+    ok(FileHasContent(L"vtarget.txt", "TARGET"), "Backup is the short name, %d links: the replaced file is not under its name\n", Links);
+    ok(FileHasContent(SourceName, "SOURCE"), "Backup is the short name, %d links: the replacement is not under its own name\n", Links);
+    if (Links == 2)
+        ok(FileHasContent(L"vother.txt", "SOURCE"), "Backup is the short name, 2 links: the second link changed\n");
+}
+
 START_TEST(ReplaceFileSecurity)
 {
     WCHAR Temp[MAX_PATH];
@@ -602,6 +639,8 @@ START_TEST(ReplaceFileSecurity)
     RunBackupIsReplacement(2);
     RunBackupIsReplacement(3);
     RunBackupIsReplacement(4);
+    RunBackupIsShortName(1);
+    RunBackupIsShortName(2);
     RunNoLabel(FALSE);
     RunNoLabel(TRUE);
     if (g_Audit)
