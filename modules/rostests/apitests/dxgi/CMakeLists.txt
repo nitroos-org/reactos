@@ -4,6 +4,7 @@ list(APPEND SOURCE
     DeviceWindowPumped.c
     EnumWarpAdapter.c
     LayeredChildFlip.c
+    PresentDirtyRects.c
     D3D11StencilRefOption.c
     SharedResource.c
     testlist.c)
