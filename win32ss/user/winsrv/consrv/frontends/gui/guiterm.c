@@ -322,10 +322,13 @@ GuiConsoleMoveWindow(PGUI_CONSOLE_DATA GuiData)
  * mouse, selection and sizing handlers act on their own window, all with the
  * console locked. None of them sends a message to another thread, so they wait
  * only for the USER lock, whose owner never waits for a console lock. The
- * clipboard is used with the console unlocked. Known limit: the full-screen
- * switch (Alt+Enter, SetConsoleDisplayMode) runs in the input thread with the
- * console locked, and ChangeDisplaySettings sends WM_DISPLAYCHANGE to every
- * top-level window with a 100 ms timeout each.
+ * clipboard is used with the console unlocked. The full-screen switch
+ * (Alt+Enter, SetConsoleDisplayMode) also runs in the input thread with the
+ * console locked; it keeps the display mode and only moves, restyles and
+ * activates its own window (SetWindowPos, SetWindowPlacement,
+ * SetForegroundWindow) and creates or destroys the black window behind it.
+ * The activation reaches the window's previous foreground thread as a posted
+ * event, not a sent message.
  */
 
 /* Work that GuiProcessAllWork may defer: it repaints the whole view */

@@ -173,6 +173,7 @@ typedef struct _CONSRV_CONSOLE
     BOOLEAN LineSelection;                  /* HKCU\Console LineSelection: selections follow the line wraps (Alt = block) */
     BOOLEAN FilterOnPaste;                  /* HKCU\Console FilterOnPaste: pasted text has tabs removed and smart quotes, dashes, nbsp replaced */
     BOOLEAN ExtendedFlags;                  /* The last input mode had ENABLE_EXTENDED_FLAGS: GetConsoleMode reports it */
+    UINT    LastVirtualKey;                 /* Virtual key of this console's last key message, given to the characters after it */
 
 /************************ Virtual DOS Machine support *************************/
     COORD   VDMBufferSize;             /* Real size of the VDM buffer, in units of ??? */
