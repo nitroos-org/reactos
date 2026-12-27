@@ -1105,6 +1105,9 @@ INT WINAPI DrawTextExWorker( HDC hdc,
     ellipsis_data ellip;
     BOOL invert_y=FALSE;
     BOOL has_metrics;
+#ifndef _WIN32K_
+    const UINT caller_flags = flags; /* some are dropped below */
+#endif
 
     HRGN    hrgn = 0;
 
@@ -1123,9 +1126,8 @@ INT WINAPI DrawTextExWorker( HDC hdc,
 
     if (flags & DT_SINGLELINE)
         flags &= ~DT_WORDBREAK;
-    /* Without metrics (the selected font was deleted, or a DC that has none, such as a metafile)
-     * the text is still passed on to the DC, but there is no height to return and no rectangle
-     * to compute */
+    /* Without metrics (the selected font was deleted, or a DC that has none) the text is still
+     * passed on to the DC, but there is no height to return and no rectangle to compute */
 #ifdef _WIN32K_
     has_metrics = GreGetTextMetricsW(hdc, &tm);
 #else
@@ -1143,6 +1145,24 @@ INT WINAPI DrawTextExWorker( HDC hdc,
 
     if (dtp && dtp->cbSize != sizeof(DRAWTEXTPARAMS))
         return 0;
+
+#ifndef _WIN32K_
+    /* On a metafile DC Windows 10 records the clip rectangle and no text, and computes an empty
+     * rectangle. Only these flags are measured, and only without margins or a tab length */
+    if (!has_metrics && str[0] && !(caller_flags & ~(DT_CALCRECT | DT_SINGLELINE)) &&
+        (!dtp || (!dtp->iTabLength && !dtp->iLeftMargin && !dtp->iRightMargin && !dtp->uiLengthDrawn)) &&
+        GetObjectType(hdc) == OBJ_METADC)
+    {
+        IntersectClipRect(hdc, rect->left, rect->top, rect->right, rect->bottom);
+        if (flags & DT_CALCRECT)
+        {
+            rect->right = rect->left;
+            rect->bottom = rect->top;
+        }
+        SetLastError(ERROR_SUCCESS);
+        return 1;
+    }
+#endif
 #ifdef _WIN32K_
     if (GreGetGraphicsMode(hdc) == GM_COMPATIBLE)
     {
