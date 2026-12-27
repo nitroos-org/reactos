@@ -118,6 +118,12 @@ typedef struct _RpcConnection
   /* the identity the connection was opened with (a client connection is only handed to a caller with the same one) */
   RpcTokenKey token_key;
   BOOL token_key_valid;
+#ifdef __REACTOS__
+  /* ncacn_np: the last read failed because the other end closed the pipe */
+  BOOL read_end_of_pipe;
+  /* the first fragment of the last receive found the other end closed before any byte of its header */
+  BOOL closed_before_header;
+#endif
 
   /* server-only */
   /* The active interface bound to server. */

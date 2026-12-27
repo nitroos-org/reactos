@@ -10,7 +10,8 @@
  *                and goes on when an instance is made in that time. The endpoint is written both ways: like a name
  *                (ncalrpc:[name]) and like a pipe name (ncalrpc:[\pipe\name], the form COM uses). An ncacn_np call
  *                waits longer than the default time of the pipe (about 40 s in all, not tested here) and goes on as
- *                soon as an instance is made, after three times the pipe's default wait,
+ *                soon as an instance is made, after three times the pipe's default wait; a server that reads its
+ *                bind and closes the pipe without an answer gives RPC_S_SERVER_UNAVAILABLE,
  *              - two client processes make their first call to a new endpoint at the same moment, many times over,
  *                ncalrpc (both forms of the endpoint) and ncacn_np.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
@@ -71,14 +72,14 @@ CallOnce(const char *Protseq, const char *Endpoint)
     return Code;
 }
 
+/* Param: [0] the call's status, [1] the tick count before the thread was made, then the time the call took from it */
 static DWORD WINAPI
 BusyCallThread(PVOID Param)
 {
-    DWORD Start = GetTickCount();
     DWORD Code = CallOnce(g_BusyProtseq, g_BusyEndpoint);
 
     ((DWORD *)Param)[0] = Code;
-    ((DWORD *)Param)[1] = GetTickCount() - Start;
+    ((DWORD *)Param)[1] = GetTickCount() - ((DWORD *)Param)[1];
     return 0;
 }
 
@@ -94,7 +95,7 @@ MakeRawPipe(const char *PipeName)
 static void
 BusyEndpointCase(const char *Protseq, const char *Endpoint, const char *PipeName, DWORD InstanceLaterMs)
 {
-    BOOL MakeInstanceLater = InstanceLaterMs != 0;
+    BOOL MakeInstanceLater = InstanceLaterMs != 0, NamedPipe = !strcmp(Protseq, "ncacn_np");
     HANDLE Server, Client, Second, Thread;
     DWORD Out[2] = { 0xdead, 0 };
     char Name[160];
@@ -124,6 +125,7 @@ BusyEndpointCase(const char *Protseq, const char *Endpoint, const char *PipeName
 
     g_BusyProtseq = Protseq;
     strcpy(g_BusyEndpoint, Endpoint);
+    Out[1] = GetTickCount();
     Thread = CreateThread(NULL, 0, BusyCallThread, Out, 0, NULL);
     ok(Thread != NULL, "%sthread\n", Name);
     if (Thread)
@@ -146,6 +148,20 @@ BusyEndpointCase(const char *Protseq, const char *Endpoint, const char *PipeName
                 if (!ConnectNamedPipe(Next, &Ov) && GetLastError() == ERROR_IO_PENDING)
                     Wait = WaitForSingleObject(Ov.hEvent, 5000);
                 ok(Wait == WAIT_OBJECT_0, "%sthe client that waited did not connect to the next instance\n", Name);
+                if (Wait == WAIT_OBJECT_0 && NamedPipe)
+                {
+                    /* ncacn_np: the bind of the client is read before the pipe is closed */
+                    BYTE Packet[4096];
+                    DWORD Got = 0;
+
+                    ResetEvent(Ov.hEvent);
+                    if (!ReadFile(Next, Packet, sizeof(Packet), NULL, &Ov) && GetLastError() == ERROR_IO_PENDING &&
+                        WaitForSingleObject(Ov.hEvent, 5000) != WAIT_OBJECT_0)
+                        CancelIo(Next);
+                    if (!GetOverlappedResult(Next, &Ov, &Got, TRUE))
+                        Got = 0;
+                    ok(Got > 2 && Packet[2] == 11, "%sno bind read from the client (%lu bytes)\n", Name, Got);
+                }
                 CloseHandle(Next);
                 CloseHandle(Ov.hEvent);
             }
@@ -156,7 +172,12 @@ BusyEndpointCase(const char *Protseq, const char *Endpoint, const char *PipeName
         if (MakeInstanceLater)
         {
             ok(Out[0] != RPC_S_SERVER_TOO_BUSY, "%sthe call that waited for an instance failed with SERVER_TOO_BUSY\n", Name);
-            ok(Out[1] >= InstanceLaterMs - 50, "%sthe call returned after %lu ms, before the instance was made\n",
+            /* ncacn_np: the server closed the pipe after it read the bind: the server is unavailable */
+            if (NamedPipe)
+                ok(Out[0] == RPC_S_SERVER_UNAVAILABLE, "%sthe call whose bind went unanswered returned %lu\n", Name,
+                   Out[0]);
+            /* less a tick of the clock */
+            ok(Out[1] >= InstanceLaterMs - 20, "%sthe call returned after %lu ms, before the instance was made\n",
                Name, Out[1]);
         }
         else

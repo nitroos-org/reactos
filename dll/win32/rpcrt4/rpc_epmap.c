@@ -201,6 +201,9 @@ static RPC_STATUS epm_register( RPC_IF_HANDLE IfSpec, RPC_BINDING_VECTOR *Bindin
   error_status_t status2;
   ept_entry_t *entries;
   handle_t handle;
+#ifdef __REACTOS__
+  BOOL restarted = FALSE;
+#endif
 
   TRACE("(%p,%p,%p,%s) replace=%d\n", IfSpec, BindingVector, UuidVector, debugstr_a((char*)Annotation), replace);
   TRACE(" ifid=%s\n", debugstr_guid(&If->InterfaceId.SyntaxGUID));
@@ -266,8 +269,17 @@ static RPC_STATUS epm_register( RPC_IF_HANDLE IfSpec, RPC_BINDING_VECTOR *Bindin
           if (status2 == RPC_S_SERVER_UNAVAILABLE &&
               is_epm_destination_local(handle))
           {
+#ifdef __REACTOS__
+              /* one start of RpcSs and one more try: a running RpcSs that still does not answer ends the call */
+              if (!restarted && start_rpcss())
+              {
+                  restarted = TRUE;
+                  continue;
+              }
+#else
               if (start_rpcss())
                   continue;
+#endif
           }
           if (status2 != RPC_S_OK)
               ERR("ept_insert failed with error %ld\n", status2);
@@ -440,6 +452,9 @@ RPC_STATUS WINAPI RpcEpResolveBinding( RPC_BINDING_HANDLE Binding, RPC_IF_HANDLE
   unsigned32 num_towers, i;
   GUID uuid = GUID_NULL;
   char *resolved_endpoint = NULL;
+#ifdef __REACTOS__
+  BOOL restarted = FALSE;
+#endif
 
   TRACE("(%p,%p)\n", Binding, IfSpec);
   TRACE(" protseq=%s\n", debugstr_a(bind->Protseq));
@@ -479,8 +494,17 @@ RPC_STATUS WINAPI RpcEpResolveBinding( RPC_BINDING_HANDLE Binding, RPC_IF_HANDLE
     if (status2 == RPC_S_SERVER_UNAVAILABLE &&
         is_epm_destination_local(handle))
     {
+#ifdef __REACTOS__
+      /* one start of RpcSs and one more try: a running RpcSs that still does not answer ends the call */
+      if (!restarted && start_rpcss())
+      {
+        restarted = TRUE;
+        continue;
+      }
+#else
       if (start_rpcss())
         continue;
+#endif
     }
     break;
   };
