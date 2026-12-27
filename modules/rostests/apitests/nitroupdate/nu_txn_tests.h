@@ -2212,6 +2212,7 @@ static void plan_vs_apply(const char *what, world *w, trel *rel)
 {
     world before;
     nu_plan plan;
+    nu_txn_outlook ol;
     nu_txn_result res;
     nu_txn_blobs b;
     const char *off = NULL;
@@ -2219,7 +2220,7 @@ static void plan_vs_apply(const char *what, world *w, trel *rel)
     int rc, rcp;
 
     w_clone(&before, w);
-    rcp = nu_txn_plan(&w->env, &rel->rel, &plan, &off);
+    rcp = nu_txn_plan(&w->env, &rel->rel, &plan, &off, &ol);
     b.get = blob_get; b.ctx = rel;
     rc = nu_txn_apply(&w->env, &rel->rel, &b, &res);
     NUT_CHECK(rcp == NU_OK && rc == NU_OK, "%s: plan and apply both succeed (%s, %s)\n", what, nu_code_name(rcp), nu_code_name(rc));
@@ -2242,10 +2243,15 @@ static void plan_vs_apply(const char *what, world *w, trel *rel)
                     kept_ok++;
         NUT_CHECK(matched == rel->n, "%s: the files the plan lists are exactly the files the apply changes (%u of %u agree, %u changed)\n", what, (unsigned)matched, (unsigned)rel->n, (unsigned)differ);
         NUT_CHECK(plan.nkept == res.nkept && kept_ok == plan.nkept, "%s: the config files kept are the same (plan %u, apply %u)\n", what, (unsigned)plan.nkept, (unsigned)res.nkept);
-        NUT_CHECK(plan.nchange + res.nremoved == res.nchanged, "%s: the number of files changed is the plan's plus the removals (%u + %u, apply says %u)\n", what, (unsigned)plan.nchange, (unsigned)res.nremoved, (unsigned)res.nchanged);
+        NUT_CHECK(plan.nchange + ol.nremove == res.nchanged && ol.nremove == res.nremoved, "%s: the number of files changed is the plan's plus the removals the plan lists (%u + %u, apply says %u changed, %u removed)\n", what, (unsigned)plan.nchange, (unsigned)ol.nremove, (unsigned)res.nchanged, (unsigned)res.nremoved);
+        for (size_t k = 0; k < ol.nremove; k++)
+            NUT_CHECK(!nufs_find(&w->fs, ol.remove[k]), "%s: the removal %s the plan lists is gone after the apply\n", what, ol.remove[k]);
     }
     if (rcp == NU_OK)
+    {
         nu_plan_free(&plan);
+        nu_txn_outlook_free(&ol);
+    }
     nu_txn_result_free(&res);
     w_free(&before);
 }
@@ -2285,10 +2291,115 @@ static void t_plan_is_apply(void)
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
+/* What the commands print (the plan and the outlook of nu_txn_plan) and what the apply then does, for the whole outcome: the removals, the refusals, whether
+ * the record is written. want_noop: the apply must change and write nothing. */
+static void outlook_vs_apply(const char *what, world *w, trel *rel, size_t want_remove, int want_noop, int want_rc)
+{
+    nu_plan plan;
+    nu_txn_outlook ol;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    const char *off = NULL;
+    int rc, rcp;
+
+    rcp = nu_txn_plan(&w->env, &rel->rel, &plan, &off, &ol);
+    b.get = blob_get; b.ctx = rel;
+    rc = nu_txn_apply(&w->env, &rel->rel, &b, &res);
+    NUT_CHECK(rcp == rc && rc == want_rc, "%s: plan and apply give the same answer (%s, %s, expected %s)\n", what, nu_code_name(rcp), nu_code_name(rc), nu_code_name(want_rc));
+    if (rcp != NU_OK && rc == rcp)
+        NUT_CHECK(off && !strcmp(off, res.offender), "%s: both name the same file (%s, %s)\n", what, off ? off : "-", res.offender);
+    if (rcp == NU_OK && rc == NU_OK)
+    {
+        NUT_CHECK(ol.nremove == want_remove && res.nremoved == want_remove, "%s: removals: plan %u, apply %u, expected %u\n", what, (unsigned)ol.nremove, (unsigned)res.nremoved, (unsigned)want_remove);
+        NUT_CHECK(ol.noop == want_noop && res.noop == want_noop, "%s: nothing to do: plan %d, apply %d, expected %d\n", what, ol.noop, res.noop, want_noop);
+        NUT_CHECK(installed_seq(w) == rel->rel.seq, "%s: the record is at release %d afterwards (%d)\n", what, (int)rel->rel.seq, installed_seq(w));
+        NUT_CHECK(!any_stage_file(w), "%s: no staged file left\n", what);
+    }
+    if (rcp == NU_OK)
+    {
+        nu_plan_free(&plan);
+        nu_txn_outlook_free(&ol);
+    }
+    nu_txn_result_free(&res);
+}
+
+static void build_r_drop(trel *r)
+{
+    trel_init(r, 2);
+    trel_add(r, "system32/a.dll", "A1" PAD, 0);
+    trel_add(r, "system32/b.dll", "B1" PAD, 0);
+    trel_add(r, "system32/drivers/etc/hosts", "127.0.0.1 localhost\n", 1);
+    trel_add(r, "win.ini", "W1" PAD, 1);
+    trel_add(r, "system32/same.dll", "S1" PAD, 0);
+}
+
+static void t_outlook(void)
+{
+    world s1, w;
+    trel r1, r2, rd;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int unf = -1, rc;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    build_r_drop(&rd);
+    /* a release whose only change is that it drops a recorded file: applied and recorded, not "nothing to do" */
+    w_clone(&w, &s1);
+    outlook_vs_apply("release that only drops old.dll", &w, &rd, 1, 0, NU_OK);
+    NUT_CHECK(!nufs_find(&w.fs, "system32/old.dll") && nufs_find(&w.fs, "system32/a.dll"), "...old.dll is gone, the rest stays\n");
+    w_free(&w);
+    /* the same release when the dropped file was changed by its user: not ours to remove, but the record still moves */
+    w_clone(&w, &s1);
+    nufs_put(&w.fs, "system32/old.dll", "user edit", 9);
+    outlook_vs_apply("release that drops old.dll, which the user changed", &w, &rd, 0, 0, NU_OK);
+    NUT_CHECK(nufs_find(&w.fs, "system32/old.dll") != NULL, "...the changed file stays\n");
+    w_free(&w);
+    /* removal and change together */
+    w_clone(&w, &s1);
+    outlook_vs_apply("release that drops one file and changes others", &w, &r2, 1, 0, NU_OK);
+    w_free(&w);
+    /* the removal of a boot-critical file refuses the release, the plan says so too */
+    w_clone(&w, &s1);
+    strcpy(w.boot, "system32/old.dll");
+    outlook_vs_apply("release that drops a boot-critical file", &w, &r2, 0, 0, NU_E_BOOT_CRITICAL);
+    NUT_CHECK(matches(&w.fs, X_OLD, NX) && installed_seq(&w) == 1, "...nothing changed\n");
+    w_free(&w);
+    /* a release equal to the disk, with no record: the record is written */
+    w_clone(&w, &s1);
+    w.iface.remove(w.iface.ctx, "system32/nitro/installed.json");
+    NUT_CHECK(installed_seq(&w) == 0, "(the record was taken away)\n");
+    outlook_vs_apply("release equal to the disk, no record", &w, &r1, 0, 0, NU_OK);
+    w_free(&w);
+    /* a release equal to the disk with the record at that release: nothing to do, nothing written */
+    w_clone(&w, &s1);
+    outlook_vs_apply("release equal to the disk, record at it", &w, &r1, 0, 1, NU_OK);
+    w_free(&w);
+    /* an unfinished update is seen without touching anything */
+    w_clone(&w, &s1);
+    rc = nu_txn_unfinished(&w.env, &unf);
+    NUT_CHECK(rc == NU_OK && unf == 0, "a finished journal is not unfinished (%s, %d)\n", nu_code_name(rc), unf);
+    b.get = blob_get; b.ctx = &r2;
+    nufs_set_busy(&w.fs, "system32/b.dll", 1);
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    unf = -1;
+    rc = nu_txn_unfinished(&w.env, &unf);
+    NUT_CHECK(rc == NU_OK && unf == 1, "an update waiting for files in use is unfinished (%s, %d)\n", nu_code_name(rc), unf);
+    nufs_set_busy(&w.fs, "system32/b.dll", 0);
+    rc = nu_txn_recover(&w.env, &res);
+    nu_txn_result_free(&res);
+    rc = nu_txn_unfinished(&w.env, &unf);
+    NUT_CHECK(rc == NU_OK && unf == 0, "after the recovery it is finished (%s, %d)\n", nu_code_name(rc), unf);
+    w_free(&w);
+    trel_free(&r1); trel_free(&r2); trel_free(&rd); w_free(&s1);
+}
+
 static void nut_run(int quick)
 {
     t_basic();
     t_plan_is_apply();
+    t_outlook();
     t_rights();
     t_hostile_records();
     t_stuck_journal();

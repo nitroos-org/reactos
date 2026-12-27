@@ -799,16 +799,142 @@ static int plan_with(const nu_txn_env *env, const inst *in, const nu_release *re
     return nu_plan_delta(rel, &host, plan, offender);
 }
 
-int nu_txn_plan(const nu_txn_env *env, const nu_release *rel, nu_plan *plan, const char **offender)
+static int cmp_rel_lc(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+typedef struct rem { char *d; uint8_t h[32]; uint64_t sz; } rem;
+
+static void rem_free(rem *r, size_t n)
+{
+    for (size_t i = 0; r && i < n; i++)
+        free(r[i].d);
+    free(r);
+}
+
+/* The files the installed record has and the release no longer has, that an apply removes: not config class, still what the record says (one that
+ * was changed locally, or is gone already, is not ours to remove), and not something a release may remove. The removal of a boot-critical file refuses the
+ * whole release (NU_E_BOOT_CRITICAL, NU_E_BOOT_LIST when the boot list cannot be read) and offender names it. Used by the apply and by nu_txn_plan. */
+static int removals(const nu_txn_env *env, const inst *in, const nu_release *rel, rem **out, size_t *nout, char *offender, size_t offcap)
+{
+    char **rlc;
+    rem *r;
+    size_t n = 0;
+    int rc = NU_OK;
+
+    *out = NULL;
+    *nout = 0;
+    rlc = calloc(rel->nfiles + 1, sizeof(char *));
+    r = calloc(in->nf + 1, sizeof(rem));
+    if (!rlc || !r) { rc = NU_E_NOMEM; goto done; }
+    for (size_t i = 0; i < rel->nfiles; i++)
+    {
+        rlc[i] = dup_lower(rel->files[i].dest);
+        if (!rlc[i]) { rc = NU_E_NOMEM; goto done; }
+    }
+    qsort(rlc, rel->nfiles, sizeof(char *), cmp_rel_lc);
+    for (size_t i = 0; i < in->nf; i++)
+    {
+        const irec *ir = &in->f[i];
+        const char *key = ir->lc;
+        uint8_t h[32];
+        uint64_t sz = 0;
+        int ex = 0;
+        char *dest;
+
+        if (bsearch(&key, rlc, rel->nfiles, sizeof(char *), cmp_rel_lc) || ir->cls == 'c')
+            continue;
+        dest = dupstr(ir->lc);
+        if (!dest) { rc = NU_E_NOMEM; goto done; }
+        if (nu_dest_check(dest) || nu_dest_dir_check(dest) || nu_dest_is_boot_critical_builtin(dest))
+        {
+            free(dest);                                 /* not something a release may remove: leave it */
+            continue;
+        }
+        if (env->is_boot_critical)
+        {
+            int hb = env->is_boot_critical(env->boot_ctx, dest);
+            if (hb)
+            {
+                if (offender && offcap) { strncpy(offender, dest, offcap - 1); offender[offcap - 1] = 0; }
+                free(dest);
+                rc = hb == 2 ? NU_E_BOOT_LIST : NU_E_BOOT_CRITICAL;
+                goto done;
+            }
+        }
+        rc = fs_hash(env, dest, h, &ex, &sz);
+        if (rc) { free(dest); goto done; }
+        if (!ex || memcmp(h, ir->h, 32)) { free(dest); continue; }
+        r[n].d = dest;
+        memcpy(r[n].h, h, 32);
+        r[n].sz = sz;
+        n++;
+    }
+done:
+    for (size_t i = 0; rlc && i < rel->nfiles; i++) free(rlc[i]);
+    free(rlc);
+    if (rc) { rem_free(r, n); return rc; }
+    *out = r;
+    *nout = n;
+    return NU_OK;
+}
+
+/* nothing to do, nothing to record: no file changes or goes and the record already is this release */
+static int apply_is_noop(const inst *in, const nu_release *rel, size_t nfiles_to_change)
+{
+    return !nfiles_to_change && in->present && in->seq == rel->seq;
+}
+
+void nu_txn_outlook_free(nu_txn_outlook *o)
+{
+    for (size_t i = 0; o && i < o->nremove; i++)
+        free(o->remove[i]);
+    if (o)
+    {
+        free(o->remove);
+        memset(o, 0, sizeof(*o));
+    }
+}
+
+int nu_txn_plan(const nu_txn_env *env, const nu_release *rel, nu_plan *plan, const char **offender, nu_txn_outlook *out)
 {
     inst in;
+    rem *rm = NULL;
+    size_t nrm = 0;
     int rc;
 
     memset(plan, 0, sizeof(*plan));
+    memset(out, 0, sizeof(*out));
     rc = inst_load(env, &in);
     if (rc)
         return rc;
     rc = rel->requires_reinstall ? NU_E_BELOW_MIN : plan_with(env, &in, rel, plan, offender);
+    if (!rc)
+    {
+        rc = removals(env, &in, rel, &rm, &nrm, out->offender, sizeof(out->offender));
+        if (rc)
+        {
+            nu_plan_free(plan);
+            if (offender && out->offender[0])
+                *offender = out->offender;
+        }
+    }
+    if (!rc && nrm)
+    {
+        out->remove = calloc(nrm, sizeof(char *));
+        if (!out->remove)
+        {
+            rc = NU_E_NOMEM;
+            nu_plan_free(plan);
+        }
+        for (size_t i = 0; !rc && i < nrm; i++)
+        {
+            out->remove[i] = rm[i].d;
+            rm[i].d = NULL;
+            out->nremove = i + 1;
+        }
+    }
+    if (!rc)
+        out->noop = apply_is_noop(&in, rel, plan->nchange + out->nremove);
+    rem_free(rm, nrm);
     inst_free(&in);
     return rc;
 }
@@ -1309,6 +1435,20 @@ int nu_txn_recover(const nu_txn_env *env, nu_txn_result *res)
 /* Reads the journal and changes nothing (a torn last record is ignored, not repaired). *needed is 1 when the last record belongs to a transaction whose
  * files are armed, done or being rolled back: the part of recovery that only completes renames and removals that were already decided. A missing journal, a
  * finished transaction and one that was only planned, staged or backed up (recovery would abort it) are 0. NU_E_JOURNAL when the journal is damaged. */
+int nu_txn_unfinished(const nu_txn_env *env, int *unfinished)
+{
+    jnl j;
+    int rc;
+
+    *unfinished = 0;
+    rc = jnl_load_ex(env, &j, 0);
+    if (rc)
+        return rc;
+    *unfinished = j.nrec && strcmp(j.lastkind, "COMMIT") && strcmp(j.lastkind, "RBDONE") && strcmp(j.lastkind, "ABORT");
+    jnl_free(&j);
+    return NU_OK;
+}
+
 int nu_txn_boot_pending(const nu_txn_env *env, int *needed)
 {
     jnl j;
@@ -1580,8 +1720,6 @@ int nu_hold_clear(const nu_txn_env *env)
     return rc ? rc : flush_one(env, NU_P_ENGINE);
 }
 
-static int cmp_rel_lc(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
-
 int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blobs *blobs, nu_txn_result *res)
 {
     inst in;
@@ -1591,9 +1729,11 @@ int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blob
     blobsrc bs;
     src sr;
     sb ij = { 0 };
-    char **rlc = NULL;
+    rem *rm = NULL;
+    size_t nrm = 0;
+    char offb[200] = "";
     const char *off = NULL;
-    size_t ndel = 0, ncap;
+    size_t ndel = 0;
     int rc, held = 0;
 
     memset(res, 0, sizeof(*res));
@@ -1614,16 +1754,8 @@ int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blob
     rc = plan_with(env, &in, rel, &plan, &off);
     if (rc) { note(res, off); goto out; }
 
-    /* files the installed record has and the release no longer has: removed when they are still what the record says */
-    ncap = rel->nfiles + 1;
-    rlc = calloc(ncap, sizeof(char *));
-    if (!rlc) { rc = NU_E_NOMEM; goto out; }
-    for (size_t i = 0; i < rel->nfiles; i++)
-    {
-        rlc[i] = dup_lower(rel->files[i].dest);
-        if (!rlc[i]) { rc = NU_E_NOMEM; goto out; }
-    }
-    qsort(rlc, rel->nfiles, sizeof(char *), cmp_rel_lc);
+    rc = removals(env, &in, rel, &rm, &nrm, offb, sizeof(offb));
+    if (rc) { note(res, offb); goto out; }
 
     m.type = "apply";
     m.from = in.seq;
@@ -1651,47 +1783,21 @@ int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blob
         rc = read_rights(env, e, res);
         if (rc) goto out;
     }
-    for (size_t i = 0; i < in.nf; i++)
+    for (size_t i = 0; i < nrm; i++)
     {
-        const irec *r = &in.f[i];
-        const char *key = r->lc;
-        mf *e;
-        uint8_t h[32];
-        int ex = 0;
-        char *dest;
+        mf *e = &m.f[m.nf];
 
-        if (bsearch(&key, rlc, rel->nfiles, sizeof(char *), cmp_rel_lc) || r->cls == 'c')
-            continue;
-        /* the record is lower case; the file is addressed by that name (case-insensitive file system) */
-        dest = dupstr(r->lc);
-        if (!dest) { rc = NU_E_NOMEM; goto out; }
-        if (nu_dest_check(dest) || nu_dest_dir_check(dest) || nu_dest_is_boot_critical_builtin(dest))
-        {
-            free(dest);                                 /* not something a release may remove: leave it */
-            continue;
-        }
-        if (env->is_boot_critical)
-        {
-            int hb = env->is_boot_critical(env->boot_ctx, dest);
-            if (hb) { note(res, dest); free(dest); rc = hb == 2 ? NU_E_BOOT_LIST : NU_E_BOOT_CRITICAL; goto out; }
-        }
-        {
-            uint64_t sz = 0;
-            rc = fs_hash(env, dest, h, &ex, &sz);
-            if (rc) { free(dest); goto out; }
-            if (!ex || memcmp(h, r->h, 32)) { free(dest); continue; }          /* gone already, or changed locally: not ours to remove */
-            e = &m.f[m.nf];
-            e->d = dest;
-            m.nf++;
-            memcpy(e->o, h, 32);
-            e->has_o = 1;
-            e->has_n = 0;
-            e->cls = 'u';
-            e->osize = sz;
-            rc = read_rights(env, e, res);
-            if (rc) goto out;
-            ndel++;
-        }
+        e->d = rm[i].d;                                     /* the record is lower case; the file is addressed by that name (case-insensitive file system) */
+        rm[i].d = NULL;
+        m.nf++;
+        memcpy(e->o, rm[i].h, 32);
+        e->has_o = 1;
+        e->has_n = 0;
+        e->cls = 'u';
+        e->osize = rm[i].sz;
+        rc = read_rights(env, e, res);
+        if (rc) goto out;
+        ndel++;
     }
     res->nremoved = ndel;
     res->nchanged = m.nf;
@@ -1706,7 +1812,7 @@ int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blob
             res->nkept = i + 1;
         }
     }
-    if (!m.nf && in.present && in.seq == rel->seq)
+    if (apply_is_noop(&in, rel, m.nf))
     {
         res->noop = 1;
         goto out;
@@ -1742,8 +1848,7 @@ out:
         res->kept = NULL;
         res->nkept = 0;
     }
-    for (size_t i = 0; rlc && i < rel->nfiles; i++) free(rlc[i]);
-    free(rlc);
+    rem_free(rm, nrm);
     free(ij.p);
     metaset_free(&meta);
     mani_free(&m);
