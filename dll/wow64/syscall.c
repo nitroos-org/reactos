@@ -3089,17 +3089,20 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
         /* Widen the FILE_IO_COMPLETION_INFORMATION array: the 32-bit entry is
          * { ULONG KeyContext; ULONG ApcContext; WOW64_IOSB; } == 16 bytes, the
          * native one 32 bytes. Remove into a native array, then narrow each of
-         * the reported entries. */
+         * the reported entries. The native array is on this stack, not on the
+         * process heap: the call usually blocks, and a thread terminated while
+         * it allocated or freed a heap block would leave the process heap
+         * locked. The call may return fewer entries than asked for; one call
+         * takes at most 32 here (the kernel takes at most 16). */
         typedef struct { ULONG KeyContext, ApcContext; WOW64_IOSB IoStatusBlock; } WOW64_IO_COMPLETION;
-        FILE_IO_COMPLETION_INFORMATION *Native;
+        FILE_IO_COMPLETION_INFORMATION Native[32];
         WOW64_IO_COMPLETION *Guest = P(1);
         ULONG Count = a[2], Removed = 0, i;
         if (!Count || Count > WOW64_MAX_ARRAY_COUNT) return STATUS_INVALID_PARAMETER;
         if (!GuestSpan(a[1], (ULONG64)Count * sizeof(*Guest))) return STATUS_ACCESS_VIOLATION;
         PROBE(3);
         ProbeOutput(a[1], Count * sizeof(*Guest));
-        Native = Cleanup->Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, Count * sizeof(*Native));
-        if (!Native) return STATUS_NO_MEMORY;
+        if (Count > RTL_NUMBER_OF(Native)) Count = RTL_NUMBER_OF(Native);
         Status = NtRemoveIoCompletionEx(H(0), Native, Count, &Removed, P(4), a[5]);
         if (Status == STATUS_SUCCESS)
         {
