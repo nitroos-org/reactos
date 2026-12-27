@@ -884,10 +884,21 @@ UserRemakeWallpaper(VOID)
     SpiLoadWallpaper();
 }
 
+/*
+ * The system metrics are the new ones: re-layout the windows. The frame grows around the client area, which keeps
+ * its size: a window with a caption by the change of SM_CYCAPTION at the bottom (one with a small caption too), a
+ * sizable top-level one with a caption by the change of SM_CXFRAME and SM_CYFRAME on all sides. A maximized window
+ * has no room at the bottom.
+ */
 static BOOL
-SpiNotifyNCMetricsChanged(VOID)
+SpiNotifyNCMetricsChanged(
+    _In_ LONGLONG cyCaptionChange,
+    _In_ LONGLONG cxFrameChange,
+    _In_ LONGLONG cyFrameChange)
 {
     PWND pwndDesktop, pwndCurrent;
+    LONGLONG x, y, cx, cy;
+    UINT Flags;
     HWND *ahwnd;
     USER_REFERENCE_ENTRY Ref;
     USER_HELD_POOL_ENTRY HeldList;
@@ -912,12 +923,36 @@ SpiNotifyNCMetricsChanged(VOID)
         if(!pwndCurrent)
             continue;
 
+        x = pwndCurrent->rcWindow.left;
+        y = pwndCurrent->rcWindow.top;
+        cx = (LONGLONG)pwndCurrent->rcWindow.right - pwndCurrent->rcWindow.left;
+        cy = (LONGLONG)pwndCurrent->rcWindow.bottom - pwndCurrent->rcWindow.top;
+        Flags = SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOMOVE | SWP_NOZORDER | SWP_NOREDRAW;
+
+        if ((pwndCurrent->style & WS_CAPTION) == WS_CAPTION)
+        {
+            if (!(pwndCurrent->style & WS_MAXIMIZE))
+                cy += cyCaptionChange;
+
+            if ((pwndCurrent->style & WS_THICKFRAME) && !(pwndCurrent->style & WS_MINIMIZE) &&
+                pwndCurrent->spwndParent == pwndDesktop && (cxFrameChange != 0 || cyFrameChange != 0))
+            {
+                x -= cxFrameChange;
+                y -= cyFrameChange;
+                cx += 2 * cxFrameChange;
+                cy += 2 * cyFrameChange;
+                Flags &= ~SWP_NOMOVE;
+            }
+        }
+
+        /* The same limits as SetWindowPos */
+        x = min(max(x, -32768), 32767);
+        y = min(max(y, -32768), 32767);
+        cx = min(max(cx, 0), 32767);
+        cy = min(max(cy, 0), 32767);
+
         UserRefObjectCo(pwndCurrent, &Ref);
-        co_WinPosSetWindowPos(pwndCurrent, 0, pwndCurrent->rcWindow.left,pwndCurrent->rcWindow.top,
-                                              pwndCurrent->rcWindow.right-pwndCurrent->rcWindow.left
-                                              ,pwndCurrent->rcWindow.bottom - pwndCurrent->rcWindow.top,
-                              SWP_FRAMECHANGED|SWP_NOACTIVATE|SWP_NOCOPYBITS|
-                              SWP_NOMOVE|SWP_NOZORDER|SWP_NOREDRAW);
+        co_WinPosSetWindowPos(pwndCurrent, 0, (INT)x, (INT)y, (INT)cx, (INT)cy, Flags);
         UserDerefObjectCo(pwndCurrent);
     }
 
@@ -1135,6 +1170,7 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
         case SPI_SETNONCLIENTMETRICS:
         {
             LPNONCLIENTMETRICSW metrics = (LPNONCLIENTMETRICSW)pvParam;
+            INT cyCaption, cxFrame, cyFrame;
 
             /* Fixup user's structure size */
             metrics->cbSize = sizeof(NONCLIENTMETRICSW);
@@ -1163,7 +1199,16 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
                 SpiStoreFont(L"MessageFont", &gspv.ncm.lfMessageFont);
             }
 
-            if(!SpiNotifyNCMetricsChanged())
+            /* The windows get their new client area from the new system metrics */
+            cyCaption = gpsi->aiSysMet[SM_CYCAPTION];
+            cxFrame = gpsi->aiSysMet[SM_CXFRAME];
+            cyFrame = gpsi->aiSysMet[SM_CYFRAME];
+            SpiFixupValues();
+            InitMetrics();
+
+            if(!SpiNotifyNCMetricsChanged((LONGLONG)gpsi->aiSysMet[SM_CYCAPTION] - cyCaption,
+                                          (LONGLONG)gpsi->aiSysMet[SM_CXFRAME] - cxFrame,
+                                          (LONGLONG)gpsi->aiSysMet[SM_CYFRAME] - cyFrame))
                 return 0;
 
             return (UINT_PTR)KEY_METRIC;
