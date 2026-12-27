@@ -42,6 +42,41 @@ WINE_DEFAULT_DEBUG_CHANNEL(ole);
 #define ALIGN_LENGTH(_Len, _Align) _Len = ALIGNED_LENGTH(_Len, _Align)
 #define ALIGN_POINTER(_Ptr, _Align) _Ptr = ALIGNED_POINTER(_Ptr, _Align)
 
+/* Unmarshalling a VARIANT that holds an array of VARIANTs, whose VARIANTs hold arrays, and so on, takes stack for each
+ * array. The arrays an unmarshalled VARIANT is nested in are counted: up to this many are accepted, a deeper one is
+ * refused with RPC_E_SERVERFAULT before it is read. */
+#define MAX_UNMARSHAL_ARRAY_NESTING 4096
+
+/* A nested array is also refused, with the same fault, when the stack the current thread has left is too small for
+ * what is still to come: MIN_UNMARSHAL_STACK_LEFT for the refusal itself (the exception dispatch and unwind) and for
+ * the calls an element may make (an interface pointer is unmarshalled with a call to its apartment), plus, for each
+ * array already accepted, what freeing that array later takes beyond what unmarshalling it took (the free runs from
+ * about the same frame after the call; per array it is deeper than the unmarshal). The per-array values are the
+ * differences measured on our builds, with a margin: 64-bit Release 224 bytes, Debug 16; 32-bit Release 32, Debug 0. */
+#define MIN_UNMARSHAL_STACK_LEFT (64 * 1024)
+#if defined(_WIN64) && !DBG
+#define UNMARSHAL_FREE_STACK_PER_ARRAY 256
+#else
+#define UNMARSHAL_FREE_STACK_PER_ARRAY 64
+#endif
+
+/* Not inlined: its locals would otherwise be in the frame of every nested unmarshal call */
+static DECLSPEC_NOINLINE BOOL unmarshal_stack_left(ULONG nesting)
+{
+    ULONG_PTR low, high, left;
+    volatile char here;
+
+    GetCurrentThreadStackLimits(&low, &high);
+    if ((ULONG_PTR)&here <= low)
+        return FALSE;
+    left = (ULONG_PTR)&here - low;
+    return left >= MIN_UNMARSHAL_STACK_LEFT &&
+           left - MIN_UNMARSHAL_STACK_LEFT >= (ULONG_PTR)nesting * UNMARSHAL_FREE_STACK_PER_ARRAY;
+}
+
+static unsigned char *variant_unmarshal(ULONG *pFlags, unsigned char *Buffer, VARIANT *pvar, ULONG nesting);
+static unsigned char *safearray_unmarshal(ULONG *pFlags, unsigned char *Buffer, LPSAFEARRAY *ppsa, ULONG nesting);
+
 /* ole32 exports those, not defined in public headers */
 ULONG __RPC_USER WdtpInterfacePointer_UserSize(ULONG*, ULONG, ULONG, IUnknown*, REFIID);
 unsigned char * __RPC_USER WdtpInterfacePointer_UserMarshal(ULONG*, ULONG, unsigned char*, IUnknown*, REFIID);
@@ -539,6 +574,12 @@ next:
 
 unsigned char * WINAPI VARIANT_UserUnmarshal(ULONG *pFlags, unsigned char *Buffer, VARIANT *pvar)
 {
+    return variant_unmarshal(pFlags, Buffer, pvar, 0);
+}
+
+/* nesting: the number of arrays the VARIANT is an element of, directly or through other VARIANTs */
+static unsigned char *variant_unmarshal(ULONG *pFlags, unsigned char *Buffer, VARIANT *pvar, ULONG nesting)
+{
     variant_wire_t *header;
     ULONG type_size;
     int align;
@@ -654,10 +695,15 @@ next:
 
     if(header->vt & VT_ARRAY)
     {
+        if (nesting >= MAX_UNMARSHAL_ARRAY_NESTING || !unmarshal_stack_left(nesting))
+        {
+            ERR("array nested in %lu arrays refused\n", nesting);
+            RpcRaiseException(RPC_E_SERVERFAULT);
+        }
         if(header->vt & VT_BYREF)
-            Pos = LPSAFEARRAY_UserUnmarshal(pFlags, Pos, V_ARRAYREF(pvar));
+            Pos = safearray_unmarshal(pFlags, Pos, V_ARRAYREF(pvar), nesting + 1);
         else
-            Pos = LPSAFEARRAY_UserUnmarshal(pFlags, Pos, &V_ARRAY(pvar));
+            Pos = safearray_unmarshal(pFlags, Pos, &V_ARRAY(pvar), nesting + 1);
     }
     else
     {
@@ -1191,6 +1237,12 @@ static BOOL convert_ptr_cells(VARTYPE vt, unsigned char *dst, ULONG dst_size, co
 
 unsigned char * WINAPI LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *Buffer, LPSAFEARRAY *ppsa)
 {
+    return safearray_unmarshal(pFlags, Buffer, ppsa, 1);
+}
+
+/* nesting: the number of arrays the elements are in, this one included */
+static unsigned char *safearray_unmarshal(ULONG *pFlags, unsigned char *Buffer, LPSAFEARRAY *ppsa, ULONG nesting)
+{
     ULONG ptr;
     wireSAFEARRAY wiresa;
     ULONG cDims;
@@ -1427,7 +1479,7 @@ unsigned char * WINAPI LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *B
                 VARIANT* lpVariant;
 
                 for (lpVariant = (*ppsa)->pvData; cell_count; cell_count--, lpVariant++)
-                    Buffer = VARIANT_UserUnmarshal(pFlags, Buffer, lpVariant);
+                    Buffer = variant_unmarshal(pFlags, Buffer, lpVariant, nesting);
 
                 break;
             }
