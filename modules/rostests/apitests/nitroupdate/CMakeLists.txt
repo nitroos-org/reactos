@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     nitroupdate.c
     nu_vecrun.c
+    nu_fakefs.c
     testlist.c)
 
 add_executable(nitroupdate_apitest ${SOURCE})

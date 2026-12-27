@@ -1,0 +1,1244 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Transaction tests of the update engine against the fake file system that loses power at every operation.
+ *              Included by the apitest and by the host runner; the includer defines NUT_CHECK(cond, ...).
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+#include <zlib.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "nu_core.h"
+#include "nu_txn.h"
+#include "nu_fakefs.h"
+
+#define PAD "................................................................"
+
+/* ---- a release made in memory, with real gzip blobs ---- */
+typedef struct trel
+{
+    nu_file    files[12];
+    char       dest[12][64];
+    char      *plain[12];
+    uint8_t   *gz[12];
+    size_t     gzlen[12];
+    size_t     n;
+    nu_release rel;
+    unsigned   blob_gets;
+} trel;
+
+static uint8_t *t_gzip(const void *in, size_t n, size_t *outlen)
+{
+    z_stream z;
+    uint8_t *out;
+    memset(&z, 0, sizeof(z));
+    deflateInit2(&z, 6, Z_DEFLATED, 31, 8, Z_DEFAULT_STRATEGY);
+    out = malloc(deflateBound(&z, (uLong)n) + 64);
+    z.next_in = (Bytef *)in; z.avail_in = (uInt)n;
+    z.next_out = out; z.avail_out = (uInt)(deflateBound(&z, (uLong)n) + 64);
+    deflate(&z, Z_FINISH);
+    *outlen = z.total_out;
+    deflateEnd(&z);
+    return out;
+}
+
+static void trel_init(trel *r, int64_t seq)
+{
+    memset(r, 0, sizeof(*r));
+    r->rel.seq = seq;
+    r->rel.os_version = "test";
+    r->rel.files = r->files;
+}
+
+static void trel_add(trel *r, const char *dest, const char *content, int cfg)
+{
+    nu_file *f = &r->files[r->n];
+    strcpy(r->dest[r->n], dest);
+    r->plain[r->n] = strdup(content);
+    r->gz[r->n] = t_gzip(content, strlen(content), &r->gzlen[r->n]);
+    f->dest = r->dest[r->n];
+    nu_sha256_buf(content, strlen(content), f->sha256);
+    f->size = strlen(content);
+    nu_sha256_buf(r->gz[r->n], r->gzlen[r->n], f->blob_sha256);
+    f->blob_size = r->gzlen[r->n];
+    f->is_config = cfg;
+    strcpy(f->attrs, "A");
+    r->n++;
+    r->rel.nfiles = r->n;
+}
+
+static void trel_free(trel *r)
+{
+    for (size_t i = 0; i < r->n; i++) { free(r->plain[i]); free(r->gz[i]); }
+}
+
+static int blob_get(void *ctx, const nu_file *f, uint8_t **blob, size_t *len)
+{
+    trel *r = ctx;
+    for (size_t i = 0; i < r->n; i++)
+        if (&r->files[i] == f)
+        {
+            r->blob_gets++;
+            *blob = malloc(r->gzlen[i]);
+            memcpy(*blob, r->gz[i], r->gzlen[i]);
+            *len = r->gzlen[i];
+            return NU_OK;
+        }
+    return NU_E_MISSING;
+}
+
+/* ---- a machine ---- */
+typedef struct world
+{
+    nufs    fs;
+    nu_fs   iface;
+    nu_txn_env env;
+    char    boot[64];                /* the file this machine says is boot-critical ("" = none) */
+    unsigned records;
+} world;
+
+static int w_boot(void *ctx, const char *dest)
+{
+    const world *w = ctx;
+    return w->boot[0] && !strcmp(w->boot, dest);
+}
+
+static void w_rec(void *ctx, const char *line)
+{
+    (void)line;
+    ((world *)ctx)->records++;
+}
+
+static void w_bind(world *w)
+{
+    w->iface = nufs_iface(&w->fs);
+    memset(&w->env, 0, sizeof(w->env));
+    w->env.fs = &w->iface;
+    w->env.is_boot_critical = w_boot;
+    w->env.boot_ctx = w;
+    w->env.on_record = w_rec;
+    w->env.record_ctx = w;
+}
+
+static void w_init(world *w)
+{
+    memset(w, 0, sizeof(*w));
+    nufs_init(&w->fs);
+    w_bind(w);
+    w->iface.mkdirs(w->iface.ctx, "system32/drivers/etc");
+    w->iface.mkdirs(w->iface.ctx, "bin");
+    w->fs.ops = 0;
+}
+
+static void w_clone(world *d, const world *s)
+{
+    *d = *s;
+    nufs_clone(&d->fs, &s->fs);
+    w_bind(d);
+}
+
+static void w_free(world *w) { nufs_free(&w->fs); }
+
+typedef struct expect { const char *dest; const char *content; } expect;     /* content NULL: the file is absent */
+
+static int matches(const nufs *fs, const expect *e, size_t n)
+{
+    int good = 1;
+    for (size_t i = 0; i < n; i++)
+    {
+        const ff_ino *f = nufs_find(fs, e[i].dest);
+        if (!e[i].content)
+            good &= (f == NULL);
+        else
+            good &= (f && !f->is_dir && f->len == strlen(e[i].content) && !memcmp(f->data, e[i].content, f->len));
+    }
+    return good;
+}
+
+#define HOSTS_USER "127.0.0.1 localhost\n10.0.0.1 mybox " PAD "\n"
+static const expect X_OLD[] =
+{
+    { "system32/a.dll", "A1" PAD }, { "system32/b.dll", "B1" PAD }, { "system32/drivers/etc/hosts", HOSTS_USER },
+    { "win.ini", "W1" PAD }, { "system32/old.dll", "O1" PAD }, { "system32/same.dll", "S1" PAD }, { "bin/new.dll", NULL }
+};
+static const expect X_NEW[] =
+{
+    { "system32/a.dll", "A2" PAD }, { "system32/b.dll", "B2" PAD }, { "system32/drivers/etc/hosts", HOSTS_USER },
+    { "win.ini", "W2" PAD }, { "system32/old.dll", NULL }, { "system32/same.dll", "S1" PAD }, { "bin/new.dll", "N2" PAD }
+};
+#define NX (sizeof(X_OLD) / sizeof(X_OLD[0]))
+
+static void build_r1(trel *r)
+{
+    trel_init(r, 1);
+    trel_add(r, "system32/a.dll", "A1" PAD, 0);
+    trel_add(r, "system32/b.dll", "B1" PAD, 0);
+    trel_add(r, "system32/drivers/etc/hosts", "127.0.0.1 localhost\n", 1);
+    trel_add(r, "win.ini", "W1" PAD, 1);
+    trel_add(r, "system32/old.dll", "O1" PAD, 0);
+    trel_add(r, "system32/same.dll", "S1" PAD, 0);
+}
+
+static void build_r2(trel *r)
+{
+    trel_init(r, 2);
+    trel_add(r, "system32/a.dll", "A2" PAD, 0);
+    trel_add(r, "system32/b.dll", "B2" PAD, 0);
+    trel_add(r, "system32/drivers/etc/hosts", "127.0.0.1 localhost\n# release 2\n", 1);
+    trel_add(r, "win.ini", "W2" PAD, 1);
+    trel_add(r, "bin/new.dll", "N2" PAD, 0);
+    trel_add(r, "system32/same.dll", "S1" PAD, 0);
+}
+
+/* machine after release 1, with the hosts file edited by its user */
+static void make_s1(world *w, trel *r1)
+{
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int rc;
+
+    w_init(w);
+    build_r1(r1);
+    b.get = blob_get; b.ctx = r1;
+    rc = nu_txn_apply(&w->env, &r1->rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED && res.nnew == 6, "first install of release 1: %s state %d new %u\n", nu_code_name(rc), res.state, (unsigned)res.nnew);
+    nu_txn_result_free(&res);
+    nufs_put(&w->fs, "system32/drivers/etc/hosts", HOSTS_USER, strlen(HOSTS_USER));
+    w->fs.ops = 0;
+}
+
+static int installed_seq(world *w)
+{
+    int64_t s = -1;
+    nu_txn_installed_seq(&w->env, &s);
+    return (int)s;
+}
+
+static int any_stage_file(world *w)
+{
+    return nufs_any_suffix(&w->fs, NU_STAGE_SUFFIX, NULL, 0);
+}
+
+/* store objects count */
+static size_t objs_cb_n;
+static int objs_cb(void *c, const char *name) { (void)c; (void)name; objs_cb_n++; return 0; }
+static size_t store_objects(world *w)
+{
+    char dir[160];
+    size_t total = 0;
+    for (int i = 0; i < 256; i++)
+    {
+        snprintf(dir, sizeof(dir), NU_P_OBJECTS "/%02x", i);
+        objs_cb_n = 0;
+        w->iface.list(w->iface.ctx, dir, objs_cb, NULL);
+        total += objs_cb_n;
+    }
+    return total;
+}
+
+/* ---- rows ---- */
+static void t_basic(void)
+{
+    world w, s1;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int rc;
+
+    make_s1(&s1, &r1);
+    NUT_CHECK(matches(&s1.fs, X_OLD, NX) && installed_seq(&s1) == 1, "state after release 1 and a local hosts edit\n");
+    NUT_CHECK(store_objects(&s1) == 0, "a first install stores no old bytes (%u)\n", (unsigned)store_objects(&s1));
+
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    w_clone(&w, &s1);
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED, "apply release 2: %s state %d\n", nu_code_name(rc), res.state);
+    NUT_CHECK(matches(&w.fs, X_NEW, NX), "release 2 files\n");
+    NUT_CHECK(res.nkept == 1 && res.kept && !strcmp(res.kept[0], "system32/drivers/etc/hosts"), "the edited hosts file is reported kept\n");
+    NUT_CHECK(res.nnew == 1 && res.nremoved == 1 && res.nchanged == 5, "counts: new %u removed %u changed %u\n", (unsigned)res.nnew, (unsigned)res.nremoved, (unsigned)res.nchanged);
+    NUT_CHECK(installed_seq(&w) == 2 && !any_stage_file(&w), "installed record and no staging leftovers\n");
+    NUT_CHECK(store_objects(&w) == 4, "the store holds the old bytes of a, b, win.ini and old.dll only: %u objects\n", (unsigned)store_objects(&w));
+    NUT_CHECK(w.records >= 6, "journal records announced: %u\n", w.records);
+    nu_txn_result_free(&res);
+
+    /* again: nothing to do */
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.noop && w.fs.mutations == 0, "second run is a no-op that writes nothing (mutations %u)\n", w.fs.mutations);
+    nu_txn_result_free(&res);
+
+    /* rollback and redo */
+    rc = nu_txn_rollback(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED && matches(&w.fs, X_OLD, NX) && installed_seq(&w) == 1, "rollback restores release 1: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    NUT_CHECK(store_objects(&w) == 4, "after rollback the store holds the files of the undone update: %u\n", (unsigned)store_objects(&w));
+    rc = nu_txn_rollback(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && matches(&w.fs, X_NEW, NX) && installed_seq(&w) == 2, "rolling back the rollback redoes the update: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    r2.blob_gets = 0;
+    rc = nu_txn_rollback(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && matches(&w.fs, X_OLD, NX) && r2.blob_gets == 0, "rollback never downloads\n");
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    /* nothing to roll back on a fresh install */
+    w_init(&w);
+    rc = nu_txn_rollback(&w.env, &res);
+    NUT_CHECK(rc == NU_E_NOTHING, "rollback with no update: %s\n", nu_code_name(rc));
+    w_free(&w);
+
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
+static void t_refusals(void)
+{
+    world w, s1;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int rc, held = 0;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+
+    w_clone(&w, &s1);
+    rc = nu_hold_set(&w.env);
+    NUT_CHECK(rc == NU_OK && nu_hold_get(&w.env, &held) == NU_OK && held, "hold set\n");
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_HELD && matches(&w.fs, X_OLD, NX) && !any_stage_file(&w), "apply refuses while held: %s\n", nu_code_name(rc));
+    nu_hold_clear(&w.env);
+    NUT_CHECK(nu_hold_get(&w.env, &held) == NU_OK && !held, "hold cleared\n");
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && matches(&w.fs, X_NEW, NX), "apply after hold clear\n");
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    w_clone(&w, &s1);
+    strcpy(w.boot, "system32/b.dll");                    /* the machine says b.dll is a boot driver */
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_BOOT_CRITICAL && matches(&w.fs, X_OLD, NX) && !any_stage_file(&w) && w.fs.mutations == 0,
+              "a changed boot-start image refuses the release, nothing written: %s\n", nu_code_name(rc));
+    NUT_CHECK(!strcmp(res.offender, "system32/b.dll"), "offender named: %s\n", res.offender);
+    w_free(&w);
+
+    /* a directory that other users can write in: the whole update is refused before anything is written */
+    {
+        static const char *const dirs[] = { "system32", "bin", "", "system32/nitro" };
+        for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
+        {
+            w_clone(&w, &s1);
+            w.fs.untrusted_dir = dirs[i];
+            w.fs.mutations = 0;
+            rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+            NUT_CHECK(rc == NU_E_DIR_REFUSED && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX), "directory '%s' writable by others: refused, nothing written (%s)\n", dirs[i], nu_code_name(rc));
+            w_free(&w);
+        }
+        /* a directory that does not exist yet is judged by its nearest existing ancestor */
+        w_clone(&w, &s1);
+        w.fs.untrusted_dir = "bin";
+        strcpy(r2.dest[4], "bin/newdir/new.dll");
+        rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        NUT_CHECK(rc == NU_E_DIR_REFUSED, "new directory below an untrusted one: %s\n", nu_code_name(rc));
+        w_free(&w);
+        strcpy(r2.dest[4], "bin/new.dll");
+    }
+
+    w_clone(&w, &s1);
+    w.fs.free_bytes = 100;                              /* disk full */
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_NOSPACE && matches(&w.fs, X_OLD, NX) && !any_stage_file(&w), "not enough space: refused before anything is written: %s\n", nu_code_name(rc));
+    w_free(&w);
+
+    /* space runs out while staging (the file system lies about free space) */
+    w_clone(&w, &s1);
+    w.fs.free_bytes = ~(uint64_t)0;
+    {
+        nufs probe;
+        (void)probe;
+    }
+    w.fs.free_bytes = 5000;                              /* enough for the up-front check, then it runs out */
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK || rc == NU_E_NOSPACE, "small disk: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    /* a boot-critical config class: refused */
+    w_clone(&w, &s1);
+    r2.files[2].is_config = 1;
+    strcpy(w.boot, "system32/drivers/etc/hosts");
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_CONFIG_CLASS && matches(&w.fs, X_OLD, NX), "config class on a boot-start image: %s\n", nu_code_name(rc));
+    w_free(&w);
+
+    /* a blob that does not match its signed hash: the file is never installed, the update is undone */
+    w_clone(&w, &s1);
+    r2.gz[1][r2.gzlen[1] / 2] ^= 0x55;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_BLOB_HASH && matches(&w.fs, X_OLD, NX) && !any_stage_file(&w) && installed_seq(&w) == 1,
+              "a damaged blob stops the update with nothing changed: %s\n", nu_code_name(rc));
+    r2.gz[1][r2.gzlen[1] / 2] ^= 0x55;
+    NUT_CHECK(!strcmp(res.offender, "system32/b.dll"), "offender: %s\n", res.offender);
+    w_free(&w);
+
+    /* a file changed between plan and backup would be a race: simulate by a changed old file noticed at backup */
+    trel_free(&r2);
+
+    /* no installed record: the first update of a system compares with nothing: an existing config file is kept */
+    w_init(&w);
+    nufs_put(&w.fs, "win.ini", "something else", 14);
+    nufs_put(&w.fs, "system32/a.dll", "other a", 7);
+    build_r2(&r2);
+    b.ctx = &r2;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.nkept == 1 && nufs_find(&w.fs, "win.ini")->len == 14, "no installed record: existing config file kept (%u)\n", (unsigned)res.nkept);
+    NUT_CHECK(nufs_find(&w.fs, "system32/a.dll")->len == strlen("A2" PAD), "...and a non-config file is replaced\n");
+    NUT_CHECK(store_objects(&w) == 1, "...with its old bytes in the store\n");
+    nu_txn_result_free(&res);
+    w_free(&w);
+    trel_free(&r2);
+    trel_free(&r1);
+    w_free(&s1);
+}
+
+static void t_busy(void)
+{
+    world w, s1;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int rc;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    w_clone(&w, &s1);
+    nufs_set_busy(&w.fs, "system32/b.dll", 1);          /* loaded by a running program */
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.state == NU_TX_PENDING && res.npending == 1, "a file in use: update waits (%s, pending %u)\n", nu_code_name(rc), (unsigned)res.npending);
+    NUT_CHECK(installed_seq(&w) == 1 && nufs_find(&w.fs, "system32/b.dll.nitro-new"), "installed record not yet changed, new bytes staged\n");
+    nu_txn_result_free(&res);
+    rc = nu_txn_recover(&w.env, &res);
+    NUT_CHECK(rc == NU_E_PENDING, "still in use: %s\n", nu_code_name(rc));
+    nufs_reboot(&w.fs, FF_KEPT);                         /* the next boot: nothing holds it */
+    rc = nu_txn_recover(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED && matches(&w.fs, X_NEW, NX) && installed_seq(&w) == 2 && !any_stage_file(&w),
+              "finished after the reboot: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
+static void t_journal_damage(void)
+{
+    world w, s1;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int rc;
+    uint8_t *j = NULL;
+    size_t jl = 0;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    w_clone(&w, &s1);
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    NUT_CHECK(rc == NU_OK, "apply\n");
+    /* a torn record at the end is dropped */
+    w.iface.append(w.iface.ctx, NU_P_JOURNAL, (const uint8_t *)"{\"k\":\"COMM", 10);
+    w.iface.flush(w.iface.ctx, NU_P_JOURNAL);
+    rc = nu_txn_recover(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && matches(&w.fs, X_NEW, NX), "torn tail record ignored: %s\n", nu_code_name(rc));
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.noop, "apply after a torn tail\n");
+    nu_txn_result_free(&res);
+    /* a damaged record in the middle is refused */
+    w.iface.read(w.iface.ctx, NU_P_JOURNAL, &j, &jl, 1u << 20);
+    j[10] ^= 1;
+    w.iface.remove(w.iface.ctx, NU_P_JOURNAL);
+    w.iface.write_new(w.iface.ctx, NU_P_JOURNAL, j, jl);
+    w.iface.flush(w.iface.ctx, NU_P_JOURNAL);
+    free(j);
+    rc = nu_txn_recover(&w.env, NULL);
+    NUT_CHECK(rc == NU_E_JOURNAL, "a damaged journal is refused: %s\n", nu_code_name(rc));
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_JOURNAL, "...and nothing is applied on top of it: %s\n", nu_code_name(rc));
+    w_free(&w);
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
+static void t_verify_repair(void)
+{
+    world w, s2, s1;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    nu_txn_report rep;
+    int rc;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    w_clone(&s2, &s1);
+    rc = nu_txn_apply(&s2.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    NUT_CHECK(rc == NU_OK, "release 2 installed\n");
+
+    w_clone(&w, &s2);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 0 && rep.nconfig_changed == 1 && rep.nfiles == 6, "clean system: bad %u config changed %u of %u\n", (unsigned)rep.nbad, (unsigned)rep.nconfig_changed, (unsigned)rep.nfiles);
+    nu_txn_report_free(&rep);
+
+    nufs_put(&w.fs, "system32/a.dll", "damaged", 7);
+    w.iface.remove(w.iface.ctx, "bin/new.dll");
+    nufs_put(&w.fs, "win.ini", "edited by the user", 18);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 2 && rep.nchanged == 1 && rep.nmissing == 1 && rep.nconfig_changed == 2, "damage seen: bad %u changed %u missing %u config %u\n",
+              (unsigned)rep.nbad, (unsigned)rep.nchanged, (unsigned)rep.nmissing, (unsigned)rep.nconfig_changed);
+    nu_txn_report_free(&rep);
+
+    r2.blob_gets = 0;
+    rc = nu_txn_repair(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.nrepaired == 2, "repair: %s, %u files\n", nu_code_name(rc), (unsigned)res.nrepaired);
+    nu_txn_result_free(&res);
+    NUT_CHECK(nufs_find(&w.fs, "system32/a.dll")->len == strlen("A2" PAD) && nufs_find(&w.fs, "bin/new.dll"), "damaged and missing files back\n");
+    NUT_CHECK(nufs_find(&w.fs, "win.ini")->len == 18, "an edited config file is left alone by repair\n");
+    NUT_CHECK(r2.blob_gets <= 2, "repair used the store where it could (%u downloads)\n", r2.blob_gets);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 0, "verify clean after repair\n");
+    nu_txn_report_free(&rep);
+    rc = nu_txn_rollback(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && installed_seq(&w) == 1, "the rollback point survived the repair: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    /* repair of a different release than the installed one is refused */
+    w_clone(&w, &s1);
+    rc = nu_txn_repair(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_SEQ_MISMATCH, "repair needs the release that is installed: %s\n", nu_code_name(rc));
+    w_free(&w);
+
+    /* the store lost the bytes: rollback refuses and changes nothing */
+    w_clone(&w, &s2);
+    {
+        char dir[160];
+        for (int i = 0; i < 256; i++)
+        {
+            snprintf(dir, sizeof(dir), NU_P_OBJECTS "/%02x", i);
+            objs_cb_n = 0;
+            w.iface.list(w.iface.ctx, dir, objs_cb, NULL);
+        }
+        nufs_drop_prefix(&w.fs, NU_P_OBJECTS "/");               /* remove every object */
+    }
+    rc = nu_txn_rollback(&w.env, &res);
+    NUT_CHECK(rc == NU_E_STORE && matches(&w.fs, X_NEW, NX) && !any_stage_file(&w), "rollback without store objects: %s\n", nu_code_name(rc));
+    w_free(&w);
+
+    trel_free(&r1); trel_free(&r2); w_free(&s1); w_free(&s2);
+}
+
+/* ---- the power-cut matrix ---- */
+typedef int (*op_fn)(world *w, void *arg);
+static int op_apply(world *w, void *arg)
+{
+    trel *r = arg;
+    nu_txn_blobs b;
+    nu_txn_result res;
+    int rc;
+    b.get = blob_get; b.ctx = r;
+    rc = nu_txn_apply(&w->env, &r->rel, &b, &res);
+    nu_txn_result_free(&res);
+    return rc;
+}
+static int op_rollback(world *w, void *arg)
+{
+    nu_txn_result res;
+    int rc = nu_txn_rollback(&w->env, &res);
+    (void)arg;
+    nu_txn_result_free(&res);
+    return rc;
+}
+static int op_repair(world *w, void *arg)
+{
+    trel *r = arg;
+    nu_txn_blobs b;
+    nu_txn_result res;
+    int rc;
+    b.get = blob_get; b.ctx = r;
+    rc = nu_txn_repair(&w->env, &r->rel, &b, &res);
+    nu_txn_result_free(&res);
+    return rc;
+}
+
+typedef struct mx
+{
+    const char *name;
+    const expect *a, *b;        /* the two acceptable outcomes */
+    size_t n;
+    int seq_a, seq_b;
+    unsigned nops, runs, bad_state, bad_clean, bad_stage, bad_seq, bad_live;
+    int live;                   /* run the follow-up operation after the first recovery */
+    op_fn follow; void *farg; int follow_rc_ok;
+} mx;
+
+static int recovered_ok(world *w, mx *m, const char *where, unsigned k, int v)
+{
+    int rc, which = matches(&w->fs, m->a, m->n) ? 1 : matches(&w->fs, m->b, m->n) ? 2 : 0;
+    int seq = installed_seq(w);
+    nu_txn_result res;
+
+    if (!which) { m->bad_state++; if (m->bad_state < 4) printf("  %s: crash at op %u variant %d: files are neither outcome\n", where, k, v); return 0; }
+    if ((which == 1 && seq != m->seq_a) || (which == 2 && seq != m->seq_b)) { m->bad_seq++; if (m->bad_seq < 4) printf("  %s: op %u variant %d: record seq %d does not fit outcome %d\n", where, k, v, seq, which); return 0; }
+    if (any_stage_file(w)) { m->bad_stage++; if (m->bad_stage < 4) printf("  %s: op %u variant %d: staging file left\n", where, k, v); return 0; }
+    w->fs.mutations = 0;
+    rc = nu_txn_recover(&w->env, &res);
+    if (rc != NU_OK || w->fs.mutations) { m->bad_clean++; if (m->bad_clean < 4) printf("  %s: op %u variant %d: second recovery rc %d changed %u\n", where, k, v, rc, w->fs.mutations); return 0; }
+    return which;
+}
+
+static void run_matrix(mx *m, const world *start, op_fn op, void *arg, int quick)
+{
+    unsigned n_ops, n2;
+    world t;
+    int v1, v2;
+
+    /* count the operations of an uninterrupted run */
+    w_clone(&t, start);
+    t.fs.ops = 0;
+    op(&t, arg);
+    n_ops = t.fs.ops;
+    m->nops = n_ops;
+    w_free(&t);
+
+    for (v1 = 0; v1 < FF_NVARIANT; v1++)
+        for (unsigned k = 1; k <= n_ops + 1; k++)
+        {
+            world a, p;
+            int rc, which;
+
+            w_clone(&a, start);
+            a.fs.ops = 0;
+            a.fs.crash_at = k;
+            op(&a, arg);
+            nufs_reboot(&a.fs, v1);
+            w_clone(&p, &a);                                   /* the machine right after the cut: kept for the second level */
+            rc = nu_txn_recover(&a.env, NULL);
+            m->runs++;
+            if (rc != NU_OK) { m->bad_clean++; if (m->bad_clean < 4) printf("  %s: op %u variant %d: recovery returned %s\n", m->name, k, v1, nu_code_name(rc)); }
+            else
+            {
+                which = recovered_ok(&a, m, m->name, k, v1);
+                if (which && m->follow && (k % 5 == 0 || k > n_ops))
+                {
+                    int expect_new = (m->follow_rc_ok == 2);
+                    /* the operation can be done after any cut: from an old state the update goes through, from the new one it is a no-op or an undo */
+                    rc = m->follow(&a, m->farg);
+                    if (rc != NU_OK || (which == 1 && expect_new && !matches(&a.fs, m->b, m->n))) { m->bad_live++; if (m->bad_live < 4) printf("  %s: op %u variant %d: follow-up %s\n", m->name, k, v1, nu_code_name(rc)); }
+                }
+            }
+            w_free(&a);
+            /* second level: power lost again while recovering */
+            {
+                world q;
+                w_clone(&q, &p);
+                q.fs.ops = 0;
+                nu_txn_recover(&q.env, NULL);
+                n2 = q.fs.ops;
+                w_free(&q);
+            }
+            for (v2 = 0; v2 < FF_NVARIANT; v2++)
+            {
+                if (quick && (v2 != FF_LOST && v2 != FF_ZERO)) continue;
+                for (unsigned k2 = 1; k2 <= n2; k2++)
+                {
+                    world q;
+                    if (quick && (k2 % 3) != 1 && k2 != n2) continue;
+                    w_clone(&q, &p);
+                    q.fs.ops = 0;
+                    q.fs.crash_at = k2;
+                    nu_txn_recover(&q.env, NULL);
+                    nufs_reboot(&q.fs, v2);
+                    rc = nu_txn_recover(&q.env, NULL);
+                    m->runs++;
+                    if (rc != NU_OK) { m->bad_clean++; if (m->bad_clean < 4) printf("  %s: op %u/%u variants %d/%d: recovery returned %s\n", m->name, k, k2, v1, v2, nu_code_name(rc)); }
+                    else
+                        recovered_ok(&q, m, m->name, k, v1);
+                    w_free(&q);
+                }
+            }
+            w_free(&p);
+        }
+}
+
+static void report_matrix(const mx *m)
+{
+    printf("  matrix %s: %u runs, %u operations in one uninterrupted run\n", m->name, m->runs, m->nops);
+    NUT_CHECK(m->runs > 100, "%s: %u power-cut runs\n", m->name, m->runs);
+    NUT_CHECK(!m->bad_state && !m->bad_clean && !m->bad_stage && !m->bad_seq && !m->bad_live,
+              "%s: %u runs, files neither outcome %u, recovery not clean %u, staging left %u, record mismatch %u, follow-up failed %u\n",
+              m->name, m->runs, m->bad_state, m->bad_clean, m->bad_stage, m->bad_seq, m->bad_live);
+}
+
+static void t_matrix(int quick)
+{
+    world s1, s2, sd;
+    trel r1, r2;
+    mx m;
+    static expect XF_FIXED[NX], XF_DAMAGED[NX];
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+
+    /* apply release 2 */
+    memset(&m, 0, sizeof(m));
+    m.name = "apply"; m.a = X_OLD; m.b = X_NEW; m.n = NX; m.seq_a = 1; m.seq_b = 2; m.follow = op_apply; m.farg = &r2; m.follow_rc_ok = 2;
+    run_matrix(&m, &s1, op_apply, &r2, quick);
+    report_matrix(&m);
+
+    /* rollback of the update */
+    w_clone(&s2, &s1);
+    op_apply(&s2, &r2);
+    nufs_reboot(&s2.fs, FF_KEPT);                              /* a settled machine: every change so far is on the medium */
+    memset(&m, 0, sizeof(m));
+    m.name = "rollback"; m.a = X_OLD; m.b = X_NEW; m.n = NX; m.seq_a = 1; m.seq_b = 2;
+    run_matrix(&m, &s2, op_rollback, NULL, quick);
+    report_matrix(&m);
+
+    /* repair */
+    w_clone(&sd, &s2);
+    nufs_put(&sd.fs, "system32/a.dll", "damaged", 7);
+    sd.iface.remove(sd.iface.ctx, "bin/new.dll");
+    nufs_reboot(&sd.fs, FF_KEPT);
+    for (size_t i = 0; i < NX; i++) { XF_FIXED[i] = X_NEW[i]; XF_DAMAGED[i] = X_NEW[i]; }
+    XF_DAMAGED[0].content = "damaged";
+    XF_DAMAGED[6].content = NULL;
+    memset(&m, 0, sizeof(m));
+    m.name = "repair"; m.a = XF_DAMAGED; m.b = XF_FIXED; m.n = NX; m.seq_a = 2; m.seq_b = 2;
+    run_matrix(&m, &sd, op_repair, &r2, quick);
+    report_matrix(&m);
+
+    trel_free(&r1); trel_free(&r2);
+    w_free(&s1); w_free(&s2); w_free(&sd);
+}
+
+/* hostile or failing disks and neighbours */
+static void t_hooks(void)
+{
+    world s1, w, t;
+    trel r1, r2;
+    unsigned n_ops, found_race = 0, found_armed_loss = 0, found_corrupt = 0;
+    int rc;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    w_clone(&t, &s1);
+    t.fs.ops = 0;
+    op_apply(&t, &r2);
+    n_ops = t.fs.ops;
+    w_free(&t);
+
+    /* the disk stores a different byte than it was given, whichever write it is */
+    for (unsigned k = 1; k <= 40; k++)
+    {
+        w_clone(&w, &s1);
+        w.fs.corrupt_write = k;
+        rc = op_apply(&w, &r2);
+        if (rc == NU_E_FILE_HASH)
+        {
+            found_corrupt++;
+            NUT_CHECK(matches(&w.fs, X_OLD, NX) && !any_stage_file(&w) && installed_seq(&w) == 1, "write %u corrupted: nothing changed\n", k);
+        }
+        else
+            NUT_CHECK(rc == NU_OK || rc == NU_E_FS, "write %u corrupted: %s\n", k, nu_code_name(rc));
+        w_free(&w);
+    }
+    NUT_CHECK(found_corrupt >= 10, "corrupt writes noticed by the read-back: %u\n", found_corrupt);
+
+    /* another program replaces a file between the plan and the backup */
+    for (unsigned k = 1; k <= n_ops; k++)
+    {
+        w_clone(&w, &s1);
+        w.fs.mut_at = k;
+        w.fs.mut_path = "system32/a.dll";
+        w.fs.mut_data = "changed by someone else";
+        rc = op_apply(&w, &r2);
+        if (rc == NU_E_RACE)
+        {
+            found_race++;
+            NUT_CHECK(!any_stage_file(&w) && installed_seq(&w) == 1 && nufs_find(&w.fs, "system32/b.dll")->len == strlen("B1" PAD), "race: refused, nothing half done\n");
+        }
+        w_free(&w);
+    }
+    NUT_CHECK(found_race >= 2, "a file changed under the engine is detected: %u points\n", found_race);
+
+    /* after the ARMED record a staged file disappears (or is damaged): the update is undone from the store, wherever the cut was */
+    for (unsigned k = 1; k <= n_ops; k++)
+    {
+        uint8_t *j = NULL;
+        size_t jl = 0;
+        w_clone(&w, &s1);
+        w.fs.crash_at = k;
+        op_apply(&w, &r2);
+        nufs_reboot(&w.fs, FF_KEPT);
+        if (w.iface.read(w.iface.ctx, NU_P_JOURNAL, &j, &jl, 1u << 20) == NU_FS_OK)
+        {
+            char *z = malloc(jl + 1);
+            memcpy(z, j, jl); z[jl] = 0;
+            if (strstr(z, "\"ARMED\"") && !strstr(z, "\"COMMIT\"") && nufs_find(&w.fs, "bin/new.dll.nitro-new"))
+            {
+                /* only meaningful while some destination is already final and some is not */
+                int done_a = nufs_find(&w.fs, "system32/a.dll")->len == strlen("A2" PAD);
+                nufs_put(&w.fs, "bin/new.dll.nitro-new", "x", 1);
+                rc = nu_txn_recover(&w.env, NULL);
+                found_armed_loss++;
+                NUT_CHECK(rc == NU_OK && matches(&w.fs, X_OLD, NX) && installed_seq(&w) == 1 && !any_stage_file(&w),
+                          "staged file damaged after ARMED (a.dll done %d): recovery returned %s and went back to release 1\n", done_a, nu_code_name(rc));
+            }
+            free(z);
+        }
+        free(j);
+        w_free(&w);
+    }
+    NUT_CHECK(found_armed_loss >= 1, "cases where a staged file was lost after ARMED: %u\n", found_armed_loss);
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
+/* ---- the fake file system itself: what survives a cut ---- */
+static void t_fakefs(void)
+{
+    nufs s, c;
+    nu_fs f;
+    static const uint8_t d4[4] = { 1, 2, 3, 4 };
+
+    nufs_init(&s);
+    f = nufs_iface(&s);
+    f.mkdirs(f.ctx, "d");
+    f.mkdirs(f.ctx, "e");
+    nufs_clone(&c, &s); nufs_reboot(&c, FF_LOST);
+    NUT_CHECK(nufs_find(&c, "d") && nufs_find(&c, "e"), "fake fs: directories are durable when mkdirs returns\n");
+    nufs_free(&c);
+
+    /* a file with flushed data and no directory flush */
+    f.write_new(f.ctx, "d/a", d4, 4);
+    f.flush(f.ctx, "d/a");
+    nufs_clone(&c, &s); nufs_reboot(&c, FF_KEPT_NSLOST);
+    NUT_CHECK(!nufs_find(&c, "d/a"), "fake fs: a create is lost when the directory was not flushed\n");
+    nufs_free(&c);
+    nufs_clone(&c, &s); nufs_reboot(&c, FF_KEPT);
+    NUT_CHECK(nufs_find(&c, "d/a") && nufs_find(&c, "d/a")->len == 4, "fake fs: ... and kept by the variant that keeps everything\n");
+    nufs_free(&c);
+    f.flush_dir(f.ctx, "d");
+    nufs_clone(&c, &s); nufs_reboot(&c, FF_LOST);
+    NUT_CHECK(nufs_find(&c, "d/a") && nufs_find(&c, "d/a")->len == 4, "fake fs: flush_dir makes the create durable, flush the data\n");
+    nufs_free(&c);
+
+    /* entry durable, data never flushed: empty after the cut */
+    f.write_new(f.ctx, "d/n", d4, 4);
+    f.flush_dir(f.ctx, "d");
+    nufs_clone(&c, &s); nufs_reboot(&c, FF_LOST);
+    NUT_CHECK(nufs_find(&c, "d/n") && nufs_find(&c, "d/n")->len == 0, "fake fs: a durable name without flushed data is empty after the cut\n");
+    nufs_free(&c);
+    f.remove(f.ctx, "d/n");
+    f.flush_dir(f.ctx, "d");
+
+    /* a rename that is not flushed */
+    f.rename(f.ctx, "d/a", "d/b");
+    NUT_CHECK(nufs_npending(&s) == 1, "fake fs: one unflushed operation (%u)\n", (unsigned)nufs_npending(&s));
+    nufs_clone(&c, &s); nufs_reboot(&c, FF_LOST);
+    NUT_CHECK(nufs_find(&c, "d/a") && !nufs_find(&c, "d/b"), "fake fs: an unflushed rename is lost\n");
+    nufs_free(&c);
+    nufs_clone(&c, &s); nufs_reboot(&c, FF_LOST_NSKEPT);
+    NUT_CHECK(!nufs_find(&c, "d/a") && nufs_find(&c, "d/b"), "fake fs: ... or kept\n");
+    nufs_free(&c);
+    f.flush_dir(f.ctx, "e");                             /* another directory: does not help */
+    NUT_CHECK(nufs_npending(&s) == 1, "fake fs: flushing another directory flushes nothing here\n");
+
+    /* independent loss and reordering: three creates, then a rename; each kept or lost on its own */
+    f.write_new(f.ctx, "d/x", d4, 4);
+    f.write_new(f.ctx, "d/y", d4, 4);
+    f.write_new(f.ctx, "d/z", d4, 4);
+    nufs_clone(&c, &s); nufs_reboot(&c, FF_TORN);        /* keeps the 1st and 3rd unflushed operation: the rename and the create of y */
+    NUT_CHECK(nufs_find(&c, "d/b") && !nufs_find(&c, "d/x") && nufs_find(&c, "d/y") && !nufs_find(&c, "d/z"), "fake fs: operations survive independently (1st and 3rd)\n");
+    nufs_free(&c);
+    nufs_clone(&c, &s); nufs_reboot(&c, FF_ZERO);        /* keeps the 2nd and 4th: the creates of x and z survive, the rename before them does not */
+    NUT_CHECK(nufs_find(&c, "d/a") && !nufs_find(&c, "d/b") && nufs_find(&c, "d/x") && !nufs_find(&c, "d/y") && nufs_find(&c, "d/z"),
+              "fake fs: a later operation survives an earlier one that was lost\n");
+    nufs_free(&c);
+    nufs_free(&s);
+}
+
+/* ---- rows outside the matrix ---- */
+static const char USER_EDIT[] = "edited by another program";
+
+static int content_is(const nufs *fs, const char *dest, const char *content)
+{
+    const ff_ino *f = nufs_find(fs, dest);
+    if (!content) return f == NULL;
+    return f && !f->is_dir && f->len == strlen(content) && !memcmp(f->data, content, f->len);
+}
+
+/* the disk fits the installed record, except for the one file another program changed */
+static int disk_fits_record(world *w, const char *edited)
+{
+    int seq = installed_seq(w);
+    const expect *e = seq == 2 ? X_NEW : seq == 1 ? X_OLD : NULL;
+    nu_txn_report rep;
+    int good = 1;
+
+    if (!e) return 0;
+    for (size_t i = 0; i < NX; i++)
+    {
+        int g = content_is(&w->fs, e[i].dest, e[i].content);
+        if (!g && edited && !strcmp(e[i].dest, edited)) g = content_is(&w->fs, edited, USER_EDIT);
+        good &= g;
+    }
+    if (nu_txn_verify(&w->env, &rep) != NU_OK) return 0;
+    if (rep.nbad > 1 || (rep.nbad == 1 && (!edited || strcmp(rep.bad[0], edited)))) good = 0;
+    nu_txn_report_free(&rep);
+    return good;
+}
+
+static int journal_has(world *w, const char *kind, const char *notkind)
+{
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    char *z;
+    int r;
+    if (w->iface.read(w->iface.ctx, NU_P_JOURNAL, &buf, &len, NU_TXN_MAX_META)) return 0;
+    z = malloc(len + 1);
+    memcpy(z, buf, len); z[len] = 0; free(buf);
+    r = strstr(z, kind) != NULL && (!notkind || !strstr(z, notkind));
+    free(z);
+    return r;
+}
+
+/* a program changes one updated file between the power cut and recovery, at every cut point of an apply */
+static void t_changed_after_cut(int quick)
+{
+    static const char *const edited[] = { "system32/a.dll", "bin/new.dll", "system32/old.dll", "win.ini" };
+    static const int variants[] = { FF_KEPT, FF_LOST_NSKEPT, FF_KEPT_NSLOST, FF_TORN };
+    world s1, t;
+    trel r1, r2;
+    unsigned n_ops, runs = 0, bad = 0, in_meta = 0, left = 0, forward_seen = 0;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    w_clone(&t, &s1);
+    t.fs.ops = 0;
+    op_apply(&t, &r2);
+    n_ops = t.fs.ops;
+    w_free(&t);
+
+    for (size_t e = 0; e < sizeof(edited) / sizeof(edited[0]); e++)
+        for (size_t vi = 0; vi < sizeof(variants) / sizeof(variants[0]); vi++)
+            for (unsigned k = 1; k <= n_ops; k++)
+            {
+                world w;
+                nu_txn_result res;
+                int rc, meta_window;
+
+                if (quick && (k % 2) && vi > 1) continue;
+                w_clone(&w, &s1);
+                w.fs.ops = 0;
+                w.fs.crash_at = k;
+                op_apply(&w, &r2);
+                nufs_reboot(&w.fs, variants[vi]);
+                meta_window = journal_has(&w, "FILESDONE", "COMMIT");
+                nufs_put(&w.fs, edited[e], USER_EDIT, strlen(USER_EDIT));
+                memset(&res, 0, sizeof(res));
+                rc = nu_txn_recover(&w.env, &res);
+                runs++;
+                if (rc != NU_OK || any_stage_file(&w) || !disk_fits_record(&w, edited[e]) ||
+                    (installed_seq(&w) == 2 && !strcmp(edited[e], "system32/old.dll") && !content_is(&w.fs, edited[e], USER_EDIT)))   /* a removal never deletes a file that is not what the plan saw */
+                {
+                    if (++bad < 4) printf("  changed-after-cut: %s, cut %u, variant %d: rc %s, record %d does not fit the disk\n", edited[e], k, variants[vi], nu_code_name(rc), installed_seq(&w));
+                }
+                else
+                {
+                    in_meta += meta_window;
+                    left += res.nleft ? 1 : 0;
+                    forward_seen += installed_seq(&w) == 2;
+                    w.fs.mutations = 0;
+                    rc = nu_txn_recover(&w.env, NULL);
+                    if (rc != NU_OK || w.fs.mutations) bad++;
+                }
+                w_free(&w);
+            }
+    NUT_CHECK(bad == 0, "a file changed between a power cut and recovery: %u of %u runs leave a record that does not fit the disk\n", bad, runs);
+    NUT_CHECK(in_meta >= 8, "...and the cut falls between FILESDONE and COMMIT in %u runs\n", in_meta);
+    NUT_CHECK(left >= 4 && forward_seen >= 8, "...the change is left alone in %u runs, the update finished in %u\n", left, forward_seen);
+    printf("  changed-after-cut: %u runs, %u in the bookkeeping window, %u left a changed file alone\n", runs, in_meta, left);
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
+/* files in use: a later change to an already renamed file does not undo the update */
+static void t_pending_then_changed(void)
+{
+    world w, s1;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int rc;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    w_clone(&w, &s1);
+    nufs_set_busy(&w.fs, "system32/b.dll", 1);
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.state == NU_TX_PENDING && installed_seq(&w) == 1, "b.dll in use: pending, record not changed: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    NUT_CHECK(content_is(&w.fs, "system32/a.dll", "A2" PAD), "a.dll is already the new one\n");
+    nufs_reboot(&w.fs, FF_KEPT);                         /* the next boot: nothing holds b.dll */
+    nufs_put(&w.fs, "system32/a.dll", USER_EDIT, strlen(USER_EDIT));     /* a program writes to the file the update already replaced */
+    memset(&res, 0, sizeof(res));
+    rc = nu_txn_recover(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED && res.nleft == 1 && installed_seq(&w) == 2, "recovery finishes the update: %s state %d left %u\n", nu_code_name(rc), res.state, (unsigned)res.nleft);
+    NUT_CHECK(content_is(&w.fs, "system32/a.dll", USER_EDIT) && content_is(&w.fs, "system32/b.dll", "B2" PAD) && !any_stage_file(&w), "the changed file is left, the rest is final\n");
+    w_free(&w);
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
+/* a damaged staged file after ARMED sends recovery into the rollback: with a cut and a lost-metadata reboot at every point of that rollback too */
+static void t_rollback_cuts(int quick)
+{
+    static const char *const staged[] = { "system32/a.dll", "system32/b.dll", "win.ini", "bin/new.dll" };
+    world s1, t;
+    trel r1, r2;
+    unsigned n_ops, runs = 0, bad = 0, damaged = 0, nv = quick ? 4 : FF_NVARIANT;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    w_clone(&t, &s1);
+    t.fs.ops = 0;
+    op_apply(&t, &r2);
+    n_ops = t.fs.ops;
+    w_free(&t);
+
+    for (unsigned v1 = 0; v1 < nv; v1++)
+        for (unsigned k = 1; k <= n_ops; k++)
+        {
+            world p;
+            char sp[96];
+            int found = 0;
+
+            w_clone(&p, &s1);
+            p.fs.ops = 0;
+            p.fs.crash_at = k;
+            op_apply(&p, &r2);
+            nufs_reboot(&p.fs, v1);
+            if (!journal_has(&p, "\"ARMED\"", "\"FILESDONE\""))
+            {
+                w_free(&p);
+                continue;
+            }
+            for (size_t i = 0; i < sizeof(staged) / sizeof(staged[0]) && !found; i++)
+            {
+                snprintf(sp, sizeof(sp), "%s" NU_STAGE_SUFFIX, staged[i]);
+                if (nufs_find(&p.fs, sp)) { nufs_put(&p.fs, sp, "x", 1); found = 1; }
+            }
+            if (!found)
+            {
+                w_free(&p);
+                continue;
+            }
+            damaged++;
+            {
+                unsigned n2;
+                world q;
+                w_clone(&q, &p);
+                q.fs.ops = 0;
+                nu_txn_recover(&q.env, NULL);
+                n2 = q.fs.ops;
+                w_free(&q);
+                for (unsigned v2 = 0; v2 < nv; v2++)
+                    for (unsigned k2 = 1; k2 <= n2 + 1; k2++)
+                    {
+                        int rc;
+                        if (quick && (k2 % 3) != 1 && k2 != n2) continue;
+                        w_clone(&q, &p);
+                        q.fs.ops = 0;
+                        q.fs.crash_at = k2;
+                        nu_txn_recover(&q.env, NULL);
+                        nufs_reboot(&q.fs, (int)v2);
+                        rc = nu_txn_recover(&q.env, NULL);
+                        runs++;
+                        if (rc != NU_OK || !matches(&q.fs, X_OLD, NX) || installed_seq(&q) != 1 || any_stage_file(&q))
+                        {
+                            if (++bad < 4) printf("  rollback-cuts: cut %u variant %u, then cut %u variant %u: rc %s seq %d\n", k, v1, k2, v2, nu_code_name(rc), installed_seq(&q));
+                        }
+                        w_free(&q);
+                    }
+            }
+            w_free(&p);
+        }
+    NUT_CHECK(bad == 0 && damaged >= 6, "rollback after a damaged staged file, cut again at every point: %u runs from %u starting points, %u wrong\n", runs, damaged, bad);
+    printf("  rollback-cuts: %u runs from %u starting points\n", runs, damaged);
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
+static void put_text(world *w, const char *path, const char *text) { nufs_put(&w->fs, path, text, strlen(text)); }
+
+static void t_engine_rules(void)
+{
+    world w, s1, s2;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_report rep;
+    nu_txn_blobs b;
+    int rc;
+    size_t objs;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    w_clone(&s2, &s1);
+    nu_txn_apply(&s2.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    nufs_reboot(&s2.fs, FF_KEPT);
+
+    /* a missing directory flush is a refusal, not an assumption */
+    w_clone(&w, &s1);
+    w.iface.flush_dir = NULL;
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_FS && matches(&w.fs, X_OLD, NX) && !any_stage_file(&w) && installed_seq(&w) == 1, "no flush_dir: refused before any file changes: %s\n", nu_code_name(rc));
+    w_free(&w);
+
+    /* a damaged manifest in the store never blocks anything */
+    objs = store_objects(&s2);
+    NUT_CHECK(objs == 4, "store has %u objects\n", (unsigned)objs);
+    w_clone(&w, &s2);
+    put_text(&w, NU_P_LAST, "{ not json");
+    memset(&res, 0, sizeof(res));
+    rc = nu_txn_recover(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && res.gc_skipped && store_objects(&w) == objs, "damaged last.json: recovery succeeds, nothing is deleted, the result says so: %s skipped %d objects %u\n", nu_code_name(rc), res.gc_skipped, (unsigned)store_objects(&w));
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.noop, "damaged last.json: apply still works: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    rc = nu_txn_rollback(&w.env, &res);
+    NUT_CHECK(rc == NU_E_STORE, "...and rollback refuses on its own account: %s\n", nu_code_name(rc));
+    w_free(&w);
+    w_clone(&w, &s2);
+    put_text(&w, NU_P_REPAIRED, "[1,2,3]");
+    memset(&res, 0, sizeof(res));
+    rc = nu_txn_recover(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && res.gc_skipped && store_objects(&w) == objs, "damaged repaired.json: recovery succeeds, nothing is deleted: %s\n", nu_code_name(rc));
+    w_free(&w);
+
+    /* an installed record with a key that is not a destination */
+    {
+        static const char *const keys[] = { "../evil.dll", "system32/nitro/journal", "c:/x.dll", "/abs.dll", "a//b.dll", "system32/x.nitro-new" };
+        char rec[400];
+        for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+        {
+            w_clone(&w, &s1);
+            snprintf(rec, sizeof(rec), "{\"v\":1,\"seq\":1,\"os\":\"t\",\"files\":{\"%s\":{\"h\":\"%064x\",\"c\":\"u\"}}}", keys[i], 0);
+            put_text(&w, NU_P_INSTALLED, rec);
+            rc = nu_txn_verify(&w.env, &rep);
+            NUT_CHECK(rc == NU_E_STORE, "record key '%s': verify refuses (%s)\n", keys[i], nu_code_name(rc));
+            rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+            NUT_CHECK(rc == NU_E_STORE && matches(&w.fs, X_OLD, NX), "record key '%s': apply refuses, nothing changes (%s)\n", keys[i], nu_code_name(rc));
+            w_free(&w);
+        }
+    }
+
+    /* the free space must be known */
+    w_clone(&w, &s1);
+    w.fs.free_space_error = 1;
+    w_bind(&w);
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_NOSPACE && matches(&w.fs, X_OLD, NX) && w.fs.mutations == 0 && !strcmp(res.offender, "(free space unknown)"), "free_space fails: refused, says why (%s '%s')\n", nu_code_name(rc), res.offender);
+    w_free(&w);
+    w_clone(&w, &s1);
+    w.fs.no_free_space = 1;
+    w_bind(&w);
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_NOSPACE && w.fs.mutations == 0, "no free_space method: refused (%s)\n", nu_code_name(rc));
+    w_free(&w);
+
+    /* sizes: a file above the cap, and sizes that would wrap the sum */
+    {
+        static const uint64_t big[] = { (uint64_t)NU_TXN_MAX_FILE + 1, (uint64_t)1 << 62, ~(uint64_t)0 };
+        for (size_t i = 0; i < sizeof(big) / sizeof(big[0]); i++)
+        {
+            uint64_t keep0 = r2.files[0].size, keep1 = r2.files[1].size;
+            w_clone(&w, &s1);
+            r2.files[0].size = big[i];
+            r2.files[1].size = big[i];
+            w.fs.mutations = 0;
+            rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+            NUT_CHECK(rc == NU_E_FILE_SIZE && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX), "size %llu: refused before anything is written (%s)\n", (unsigned long long)big[i], nu_code_name(rc));
+            r2.files[0].size = keep0; r2.files[1].size = keep1;
+            w_free(&w);
+        }
+    }
+
+    /* a plan that could not be read back */
+    {
+        enum { NBIG = 40000 };
+        trel *big = calloc(1, sizeof(*big));
+        nu_release rel;
+        nu_file *fl = calloc(NBIG, sizeof(nu_file));
+        char *names = malloc((size_t)NBIG * 400);
+        (void)big;
+        memset(&rel, 0, sizeof(rel));
+        rel.seq = 9; rel.os_version = "t"; rel.files = fl; rel.nfiles = NBIG;
+        for (size_t i = 0; i < NBIG; i++)
+        {
+            char *d = names + i * 400;
+            int n = snprintf(d, 400, "bin/%08zu", i);
+            memset(d + n, 'x', 380);
+            d[n + 380] = 0;
+            fl[i].dest = d;
+            fl[i].size = 1;
+            strcpy(fl[i].attrs, "A");
+        }
+        w_clone(&w, &s1);
+        w.fs.mutations = 0;
+        rc = nu_txn_apply(&w.env, &rel, &b, &res);
+        NUT_CHECK(rc == NU_E_TOO_BIG && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX), "a plan larger than the read cap is refused before anything is written (%s '%s')\n", nu_code_name(rc), res.offender);
+        w_free(&w);
+        /* just under the cap for the manifest files but over it for the journal record (which carries a few more bytes and must leave room for the rest) */
+        rel.nfiles = 34447;
+        w_clone(&w, &s1);
+        w.fs.mutations = 0;
+        rc = nu_txn_apply(&w.env, &rel, &b, &res);
+        NUT_CHECK(rc == NU_E_TOO_BIG && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX), "a plan that fits as a manifest but not as a journal record is refused too (%s '%s')\n", nu_code_name(rc), res.offender);
+        w_free(&w);
+        free(fl); free(names); free(big);
+    }
+
+    /* a volume without access control (FAT): every directory untrusted */
+    w_clone(&w, &s1);
+    w.fs.untrusted_all = 1;
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_DIR_REFUSED && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX), "no access control on the volume: apply refused, nothing written (%s)\n", nu_code_name(rc));
+    w_free(&w);
+
+    trel_free(&r1); trel_free(&r2); w_free(&s1); w_free(&s2);
+}
+
+static void nut_run(int quick)
+{
+    t_basic();
+    t_refusals();
+    t_busy();
+    t_journal_damage();
+    t_hooks();
+    t_verify_repair();
+    t_matrix(quick);
+    t_fakefs();
+    t_engine_rules();
+    t_pending_then_changed();
+    t_changed_after_cut(quick);
+    t_rollback_cuts(quick);
+}

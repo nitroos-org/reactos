@@ -49,6 +49,14 @@ enum nu_code
     NU_E_BOOT_LIST,
     NU_E_DIR_REFUSED,
     NU_E_CONFIG_CLASS,
+    NU_E_HELD,
+    NU_E_PENDING,
+    NU_E_FS,
+    NU_E_NOSPACE,
+    NU_E_JOURNAL,
+    NU_E_STORE,
+    NU_E_RACE,
+    NU_E_NOTHING,
     NU_E_NOMEM,
     NU_E_COUNT
 };

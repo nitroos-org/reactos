@@ -20,6 +20,9 @@
 #include "nu_core.h"
 #include "nu_vecrun.h"
 
+#define NUT_CHECK(cond, ...) ok(cond, __VA_ARGS__)
+#include "nu_txn_tests.h"
+
 static void sha_hex(const void *data, size_t n, char out[65])
 {
     uint8_t d[32];
@@ -745,4 +748,5 @@ START_TEST(nitroupdate)
     test_vectors();
     test_large_vectors();
     test_http_policy();
+    nut_run(1);
 }
