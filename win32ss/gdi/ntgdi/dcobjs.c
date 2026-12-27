@@ -620,11 +620,11 @@ DC_hSelectFont(
     if (hlfntNew != hlfntOld)
     {
         /* Lock the new font */
-        plfntNew = LFONT_ShareLockFont(hlfntNew);
+        plfntNew = LFONT_SelectFont(hlfntNew);
         if (plfntNew)
         {
-            /* Success, dereference the old font */
-            LFONT_ShareUnlockFont(pdc->dclevel.plfnt);
+            /* Success, let go of the old font */
+            LFONT_vDeselect(pdc->dclevel.plfnt);
 
             /* Select the new font */
             pdc->dclevel.plfnt = plfntNew;
@@ -640,6 +640,11 @@ DC_hSelectFont(
             pdc->pdcattr->hlfntNew = hlfntOld;
             hlfntOld = NULL;
         }
+    }
+    else if (pdc->dclevel.plfnt->lSelected & LFONT_DELETE_PENDING)
+    {
+        /* The DC keeps its font, but a deleted font cannot be selected again */
+        hlfntOld = NULL;
     }
 
     return hlfntOld;

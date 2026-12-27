@@ -69,7 +69,14 @@ typedef struct _LFONT
 // Fixed:
    ENUMLOGFONTEXDVW logfont;
    EX_PUSH_LOCK lock;
+   LONG lSelected;      /* How many DCs and saved DC states have the font selected, and the flags below. Interlocked. */
 } TEXTOBJ, *PTEXTOBJ, LFONT, *PLFONT;
+
+/* The process has deleted the font while it was selected: it goes with the last DC that lets go of it */
+#define LFONT_DELETE_PENDING    0x40000000
+/* The thread that sets this flag deletes the font. No DC can select it any more. */
+#define LFONT_DELETED           0x20000000
+#define LFONT_SELECTED_MASK     0x1FFFFFFF
 
 /*  Internal interface  */
 
@@ -99,6 +106,12 @@ TEXTOBJ_UnlockText(PLFONT plfnt)
     KeLeaveCriticalRegion();
     LFONT_ShareUnlockFont(plfnt);
 }
+
+/* A DC holds its font with LFONT_SelectFont or LFONT_vAddSelection, and lets go of it with LFONT_vDeselect */
+PLFONT FASTCALL LFONT_SelectFont(_In_ HFONT hfont);
+VOID FASTCALL LFONT_vAddSelection(_Inout_ PLFONT plfnt);
+VOID FASTCALL LFONT_vDeselect(_Inout_ PLFONT plfnt);
+BOOL FASTCALL LFONT_bDeleteFont(_In_ HFONT hfont);
 
 /* dwFlags for IntGdiAddFontResourceEx */
 #define AFRX_WRITE_REGISTRY 0x1

@@ -130,6 +130,7 @@ ASSERT_LOCK_ORDER(
 
 #if defined(_M_IX86) || defined(_M_AMD64)
 #define InterlockedOr16 _InterlockedOr16
+#define InterlockedOr8 _InterlockedOr8
 #endif
 
 #define GDIOBJ_POOL_TAG(type) ('00hG' + (((type) & 0x1f) << 24))
@@ -461,6 +462,7 @@ ENTRY_vPushFreeEntry(PENTRY pentFree)
 
     /* Initialize entry */
     pentFree->Objt = GDIObjType_DEF_TYPE;
+    pentFree->Flags = 0;
     pentFree->ObjectOwner.ulObj = 0;
     pentFree->pUser = NULL;
 
@@ -1376,6 +1378,20 @@ GDIOBJ_vDeleteObject(POBJ pobj)
 
     /* Dereference the object (will take care of deletion) */
     GDIOBJ_vDereferenceObject(pobj);
+}
+
+/* Sets flags (GDI_ENTRY_*) in the handle table entry of an object that the caller holds a reference of. User mode can
+   read them, so nothing in the kernel relies on them. They go with the handle. */
+VOID
+NTAPI
+GDIOBJ_vSetEntryFlags(
+    _In_ POBJ pobj,
+    _In_ UCHAR fjFlags)
+{
+    ULONG ulIndex = GDI_HANDLE_GET_INDEX(pobj->hHmgr);
+
+    if (ulIndex)
+        InterlockedOr8((CHAR *)&gpentHmgr[ulIndex].Flags, fjFlags);
 }
 
 /* Whether a handle still names an object, whoever owns it (GreIsHandleValid checks the owner) */

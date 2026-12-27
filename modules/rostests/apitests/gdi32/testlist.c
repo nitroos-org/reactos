@@ -138,6 +138,7 @@ extern void func_OffsetRgn(void);
 extern void func_PaintRgn(void);
 extern void func_PatBlt(void);
 extern void func_DbgEscapePrivilege(void);
+extern void func_DeleteSelectedFont(void);
 extern void func_PatternBrushRealizeFailure(void);
 extern void func_PaletteBrushNoEntries(void);
 extern void func_PathAllocFailure(void);
@@ -328,6 +329,7 @@ const struct test winetest_testlist[] =
     { "PaintRgn", func_PaintRgn },
     { "PatBlt", func_PatBlt },
     { "DbgEscapePrivilege", func_DbgEscapePrivilege },
+    { "DeleteSelectedFont", func_DeleteSelectedFont },
     { "PatternBrushRealizeFailure", func_PatternBrushRealizeFailure },
     { "PaletteBrushNoEntries", func_PaletteBrushNoEntries },
     { "PathAllocFailure", func_PathAllocFailure },

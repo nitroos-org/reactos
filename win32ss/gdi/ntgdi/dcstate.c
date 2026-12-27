@@ -54,9 +54,9 @@ DC_vCopyState(PDC pdcSrc, PDC pdcDst, BOOL To)
     /* The brushes of the DC must not keep the palette that is not the DC's any more (a restored DC) */
     DC_vRefreshBrushPalettes(pdcDst);
 
-    /* Dereference the old font, reference the new one */
-    if (pdcDst->dclevel.plfnt) LFONT_ShareUnlockFont(pdcDst->dclevel.plfnt); /// @todo should aways be != NULL
-    GDIOBJ_vReferenceObjectByPointer(&pdcSrc->dclevel.plfnt->BaseObject);
+    /* Let go of the old font, hold the new one (the source has it selected, so it cannot go in between) */
+    if (pdcDst->dclevel.plfnt) LFONT_vDeselect(pdcDst->dclevel.plfnt); /// @todo should aways be != NULL
+    LFONT_vAddSelection(pdcSrc->dclevel.plfnt);
     pdcDst->dclevel.plfnt           = pdcSrc->dclevel.plfnt;
 
     /* Get/SetDCState() don't change hVisRgn field ("Undoc. Windows" p.559). */
