@@ -226,12 +226,11 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     s->have_ver = 1;
     if (s->ver.root_version > s->st.last_root_version)
         s->st.last_root_version = s->ver.root_version;
-    if (s->ver.channel_seq > s->st.last_channel_seq)
-        s->st.last_channel_seq = s->ver.channel_seq;
-    if (!s->st.has_last_signed_at || s->ver.signed_at > s->st.last_signed_at)
+    rc = nu_state_raise(&s->st, channel ? channel : "test", s->ver.channel_seq, s->ver.signed_at);
+    if (rc)
     {
-        s->st.has_last_signed_at = 1;
-        s->st.last_signed_at = s->ver.signed_at;
+        *exit_code = failed(cfg, "the state cannot hold this channel", rc, "");
+        return rc;
     }
     rc = save_state(s);
     if (rc)

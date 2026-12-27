@@ -154,14 +154,35 @@ typedef struct nu_source
     void *ctx;
 } nu_source;
 
+#define NU_STATE_MAX_CHANNELS 8
+
+/* the rollback floor of one channel */
+typedef struct nu_chan_floor
+{
+    char    name[33];
+    int64_t seq;
+    int     has_signed_at;
+    int64_t signed_at;          /* epoch */
+} nu_chan_floor;
+
 typedef struct nu_state
 {
     int64_t last_root_version;
-    int64_t last_channel_seq;
     int64_t installed_seq;
+    /* the floors of a state written before floors were kept per channel: they apply to a channel that has no entry of its own, and move into
+     * the entry of the first channel that is saved */
+    int64_t last_channel_seq;
     int     has_last_signed_at;
     int64_t last_signed_at;     /* epoch */
+    unsigned nch;
+    nu_chan_floor ch[NU_STATE_MAX_CHANNELS];
 } nu_state;
+
+/* the floor that applies to channel: its own entry, else the old single floor, else none (seq 0, no time) */
+void nu_state_floor(const nu_state *st, const char *channel, int64_t *seq, int *has_signed_at, int64_t *signed_at);
+/* raises (never lowers) the floor of channel; a channel without an entry gets one that starts from the old single floor, which is then dropped.
+ * NU_E_TOO_BIG when the table is full. */
+int nu_state_raise(nu_state *st, const char *channel, int64_t seq, int64_t signed_at);
 
 int nu_state_parse(const uint8_t *buf, size_t len, nu_state *st);   /* state.json */
 int nu_state_format(const nu_state *st, char *out, size_t cap);       /* the text nu_state_parse reads back; NU_E_TOO_BIG when it does not fit */

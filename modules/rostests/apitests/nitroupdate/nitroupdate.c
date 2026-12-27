@@ -499,6 +499,85 @@ static void test_state(void)
     ok(nu_state_parse((const uint8_t *)bad2, sizeof(bad2) - 1, &st) == NU_E_BAD_JSON, "bad time stamp\n");
 }
 
+/* the floors are kept per channel: what is written reads back, the old single floor still reads, and a floor on one channel does not stop another */
+static void test_state_channels(void)
+{
+    nu_state st, back;
+    char txt[1024], big[2048];
+    int64_t seq, at;
+    int has;
+    unsigned i;
+    static const char leg[] = "{\"last_root_version\":3,\"last_channel_seq\":9,\"installed_seq\":7,\"last_signed_at\":\"2026-11-12T10:00:00Z\"}";
+
+    memset(&st, 0, sizeof(st));
+    ok(nu_state_raise(&st, "test", 5, 1000) == NU_OK && nu_state_raise(&st, "beta", 8, 2000) == NU_OK && st.nch == 2, "two channels\n");
+    ok(nu_state_raise(&st, "test", 4, 500) == NU_OK, "lower values\n");
+    nu_state_floor(&st, "test", &seq, &has, &at);
+    ok(seq == 5 && has && at == 1000, "a floor is never lowered (%lld %lld)\n", (long long)seq, (long long)at);
+    nu_state_floor(&st, "beta", &seq, &has, &at);
+    ok(seq == 8 && at == 2000, "the other channel has its own floor\n");
+    nu_state_floor(&st, "stable", &seq, &has, &at);
+    ok(seq == 0 && !has, "a channel never seen has no floor\n");
+    ok(nu_state_format(&st, txt, sizeof(txt)) == NU_OK && nu_state_parse((const uint8_t *)txt, strlen(txt), &back) == NU_OK && back.nch == 2 &&
+       !strcmp(back.ch[0].name, "test") && back.ch[0].seq == 5 && back.ch[0].signed_at == 1000 && !strcmp(back.ch[1].name, "beta") && back.ch[1].seq == 8 &&
+       !back.last_channel_seq && !back.has_last_signed_at, "channels written and read back (%s)\n", txt);
+    for (i = 0; i < NU_STATE_MAX_CHANNELS; i++)
+    {
+        char nm[8];
+        sprintf(nm, "c%u", i);
+        nu_state_raise(&st, nm, 1, 1);
+    }
+    ok(nu_state_raise(&st, "one-more", 1, 1) == NU_E_TOO_BIG && st.nch == NU_STATE_MAX_CHANNELS, "a full table refuses a new channel\n");
+    ok(nu_state_raise(&st, "Bad Name", 1, 1) == NU_E_BAD_JSON, "a channel name that no metadata can have\n");
+    /* the old single floor: it applies to a channel without an entry, and moves into the first channel saved */
+    ok(nu_state_parse((const uint8_t *)leg, sizeof(leg) - 1, &st) == NU_OK, "old state\n");
+    nu_state_floor(&st, "anything", &seq, &has, &at);
+    ok(seq == 9 && has && at == 1794477600, "the old floor applies to any channel\n");
+    ok(nu_state_raise(&st, "beta", 4, 1794477000) == NU_OK && st.nch == 1 && !st.last_channel_seq && !st.has_last_signed_at, "the old floor moved into the first channel saved\n");
+    nu_state_floor(&st, "beta", &seq, &has, &at);
+    ok(seq == 9 && at == 1794477600, "that channel keeps it (and a lower value does not lower it)\n");
+    nu_state_floor(&st, "test", &seq, &has, &at);
+    ok(seq == 0 && !has, "another channel is then free of it\n");
+    ok(nu_state_format(&st, txt, sizeof(txt)) == NU_OK && nu_state_parse((const uint8_t *)txt, strlen(txt), &back) == NU_OK && back.nch == 1 && back.ch[0].seq == 9 &&
+       back.last_root_version == 3 && back.installed_seq == 7, "migrated state written and read back\n");
+    /* a state as the previous version of the program wrote it (one floor for every channel) */
+    {
+        static const char prev[] = "{\"last_root_version\": 2, \"last_channel_seq\": 17, \"installed_seq\": 12, \"last_signed_at\": \"2026-12-20T08:00:00Z\"}\n";
+
+        ok(nu_state_parse((const uint8_t *)prev, sizeof(prev) - 1, &st) == NU_OK && st.nch == 0 && st.last_channel_seq == 17 && st.installed_seq == 12 && st.has_last_signed_at, "state of the previous version\n");
+        nu_state_floor(&st, "test", &seq, &has, &at);
+        ok(seq == 17 && has, "...its floor applies to the channel checked\n");
+        ok(nu_state_format(&st, txt, sizeof(txt)) == NU_OK && nu_state_parse((const uint8_t *)txt, strlen(txt), &back) == NU_OK && back.last_channel_seq == 17 &&
+           back.last_root_version == 2 && back.installed_seq == 12, "...and is written back the same way until a channel is saved\n");
+    }
+    /* a channel this program does not know and fields it does not know: kept for the channel, ignored otherwise */
+    {
+        static const char extra[] = "{\"installed_seq\":4,\"future\":[1,2],\"channels\":{\"test\":{\"seq\":3,\"note\":\"x\"},\"some-new-channel\":{\"seq\":70,\"signed_at\":\"2026-12-01T00:00:00Z\"}}}";
+
+        ok(nu_state_parse((const uint8_t *)extra, sizeof(extra) - 1, &st) == NU_OK && st.nch == 2, "unknown extra channel and unknown fields\n");
+        nu_state_floor(&st, "some-new-channel", &seq, &has, &at);
+        ok(seq == 70 && has, "the unknown channel keeps its floor\n");
+        ok(nu_state_raise(&st, "test", 9, 5) == NU_OK && nu_state_format(&st, txt, sizeof(txt)) == NU_OK && strstr(txt, "some-new-channel") &&
+           nu_state_parse((const uint8_t *)txt, strlen(txt), &back) == NU_OK && back.nch == 2, "saving another channel keeps it\n");
+    }
+    /* refusals */
+    {
+        static const char *const bad[] =
+        {
+            "{\"channels\":[]}", "{\"channels\":{\"Test\":{\"seq\":1}}}", "{\"channels\":{\"test\":{}}}", "{\"channels\":{\"test\":{\"seq\":-1}}}",
+            "{\"channels\":{\"test\":{\"seq\":\"1\"}}}", "{\"channels\":{\"test\":{\"seq\":1,\"signed_at\":\"x\"}}}", "{\"channels\":{\"test\":5}}",
+            "{\"channels\":{\"\":{\"seq\":1}}}", "{\"channels\":{\"test\":{\"seq\":1},\"test\":{\"seq\":2}}}",
+        };
+        for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+            ok(nu_state_parse((const uint8_t *)bad[i], strlen(bad[i]), &back) == NU_E_BAD_JSON, "state refused: %s\n", bad[i]);
+        strcpy(big, "{\"channels\":{");
+        for (i = 0; i < NU_STATE_MAX_CHANNELS + 1; i++)
+            sprintf(big + strlen(big), "%s\"c%u\":{\"seq\":1}", i ? "," : "", i);
+        strcat(big, "}}");
+        ok(nu_state_parse((const uint8_t *)big, strlen(big), &back) == NU_E_BAD_JSON, "more channels than the table holds\n");
+    }
+}
+
 static uint8_t *read_file(const char *name, size_t *len)
 {
     char path[MAX_PATH];
@@ -623,6 +702,44 @@ static void test_vectors(void)
         passed += !strcmp(got, set.v[i].expect);
     }
     trace("%u of %u vectors as expected\n", (unsigned)passed, (unsigned)set.n);
+
+    /* a floor kept for one channel does not stop the check of another; a floor of the channel itself does */
+    {
+        static const struct { const char *state, *want; const char *what; } fl[] =
+        {
+            { "{\"channels\":{\"beta\":{\"seq\":999999,\"signed_at\":\"2099-01-01T00:00:00Z\"}}}", "OK", "a newer other channel" },
+            { "{\"channels\":{\"test\":{\"seq\":999999}}}", "FAIL:STALE_CHANNEL", "its own sequence floor" },
+            { "{\"channels\":{\"test\":{\"seq\":0,\"signed_at\":\"2099-01-01T00:00:00Z\"}}}", "FAIL:CLOCK_BACK", "its own time floor" },
+            { "{\"last_channel_seq\":999999}", "FAIL:STALE_CHANNEL", "the old single floor" },
+            { "{\"last_channel_seq\":999999,\"channels\":{\"beta\":{\"seq\":1}}}", "FAIL:STALE_CHANNEL", "the old floor still covers a channel without an entry" },
+            { "{\"last_channel_seq\":999999,\"channels\":{\"test\":{\"seq\":0}}}", "OK", "an entry of its own replaces the old floor" },
+        };
+        size_t k, v0 = (size_t)-1;
+
+        for (k = 0; k < set.n && v0 == (size_t)-1; k++)
+            if (!strcmp(set.v[k].expect, "OK") && nu_vec_find(&set.v[k], "state.json"))
+                v0 = k;
+        ok(v0 != (size_t)-1, "a vector that passes\n");
+        for (k = 0; v0 != (size_t)-1 && k < sizeof(fl) / sizeof(fl[0]); k++)
+        {
+            nu_vfile *sf = (nu_vfile *)nu_vec_find(&set.v[v0], "state.json");
+            uint8_t *keep = sf->data;
+            size_t keeplen = sf->len;
+            int rc;
+            char got[64];
+
+            sf->data = (uint8_t *)fl[k].state;
+            sf->len = strlen(fl[k].state);
+            rc = nu_vec_run(&set.v[v0]);
+            sf->data = keep;
+            sf->len = keeplen;
+            if (rc)
+                sprintf(got, "FAIL:%s", nu_code_name(rc));
+            else
+                strcpy(got, "OK");
+            ok(!strcmp(got, fl[k].want), "floors, %s: got %s, expected %s\n", fl[k].what, got, fl[k].want);
+        }
+    }
 
     /* every key id in a packed root must be named in the test key list and the list must name nothing else */
     {
@@ -760,6 +877,7 @@ START_TEST(nitroupdate)
     test_dir_allow_list();
     test_dir_before_hash();
     test_state();
+    test_state_channels();
     test_vectors();
     test_large_vectors();
     test_http_policy();
