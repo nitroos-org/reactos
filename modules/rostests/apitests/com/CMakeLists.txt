@@ -21,6 +21,7 @@ list(APPEND SOURCE
     winrt_composition.c
     winrt_launcher.c
     winrt_profile.c
+    winrt_protectionpolicy.c
     winrt_ui.c
     zipfldr.c)
 
