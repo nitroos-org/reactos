@@ -16,11 +16,11 @@
  * child process with a new console, so the test does not depend on (or change) the console of
  * the test runner.
  *
- * The requests that reach the console window (icon, cursor, palette, menu, DIB bits, hardware
- * state) are the exception: the Windows 10 22H2 console host fails all of them with error 16385,
- * for a 32-bit and a 64-bit process alike, and ReactOS does not. Their expected results are
- * given for both systems (TestWindowRequests). A 32-bit process under WoW64 on ReactOS used to
- * get error 50 (ERROR_NOT_SUPPORTED) from each, as the request was not passed to the server.
+ * The requests of the old calls (icon, cursor, palette, menu, DIB bits, hardware state, the font
+ * table, the name of the keyboard layout) are the exception: the Windows 10 22H2 console host fails
+ * all of them with error 16385, for a 32-bit and a 64-bit process alike. ReactOS does the same but
+ * for the DIB bits and the setting of the hardware state, whose expected results are given for both
+ * systems (TestWindowRequests).
  */
 #define CHILD_TIMEOUT_MS 60000
 
@@ -453,7 +453,6 @@ TestWindowRequests(VOID)
 {
     typedef HICON (WINAPI *PLOADICON)(HINSTANCE, LPCWSTR);
     typedef HCURSOR (WINAPI *PLOADCURSOR)(HINSTANCE, LPCWSTR);
-    typedef HMENU (WINAPI *PGETSYSTEMMENU)(HWND, BOOL);
     BOOL (WINAPI *pSetConsoleIcon)(HICON);
     BOOL (WINAPI *pSetConsoleCursor)(HANDLE, HCURSOR);
     HMENU (WINAPI *pConsoleMenuControl)(HANDLE, DWORD, DWORD);
@@ -461,19 +460,34 @@ TestWindowRequests(VOID)
     BOOL (WINAPI *pInvalidateConsoleDIBits)(HANDLE, PSMALL_RECT);
     BOOL (WINAPI *pGetConsoleHardwareState)(HANDLE, PDWORD, PDWORD);
     BOOL (WINAPI *pSetConsoleHardwareState)(HANDLE, DWORD, DWORD);
+    DWORD (WINAPI *pGetNumberOfConsoleFonts)(VOID);
+    BOOL (WINAPI *pSetConsoleFont)(HANDLE, DWORD);
+    BOOL (WINAPI *pSetConsoleMenuClose)(BOOL);
+    BOOL (WINAPI *pGetConsoleKeyboardLayoutNameW)(LPWSTR);
     HMODULE hKernel32 = GetModuleHandleW(L"kernel32.dll"), hUser32 = LoadLibraryW(L"user32.dll");
     PLOADICON pLoadIconW = hUser32 ? (PLOADICON)GetProcAddress(hUser32, "LoadIconW") : NULL;
     PLOADCURSOR pLoadCursorW = hUser32 ? (PLOADCURSOR)GetProcAddress(hUser32, "LoadCursorW") : NULL;
-    PGETSYSTEMMENU pGetSystemMenu = hUser32 ? (PGETSYSTEMMENU)GetProcAddress(hUser32, "GetSystemMenu") : NULL;
-    HANDLE hBad = (HANDLE)(ULONG_PTR)0x1234;
+    static const struct { PCSTR Name; DWORD Error; } OldCallHandles[] =
+    {
+        { "read and write", ERR_WIN10 }, { "read only", ERR_WIN10 }, { "write only", ERR_WIN10 }, { "input", ERR_WIN10 },
+        { "closed", ERROR_INVALID_HANDLE }, { "event", ERROR_INVALID_HANDLE }, { "no handle", ERROR_INVALID_HANDLE },
+        { "NULL", ERR_WIN10 },
+    };
+    HANDLE hBad = (HANDLE)(ULONG_PTR)0x1234, hOther[5], hTest;
+    ULONG i;
     SMALL_RECT Rect = { 0, 0, 3, 3 };
     DWORD Flags = 0x11111111, State = 0x22222222;
     HICON hIcon;
     HCURSOR hCursor;
     HMENU hMenu;
-    HWND hWnd;
+    WCHAR Layout[9];
+    DWORD Fonts;
     BOOL Ret;
 
+    pGetNumberOfConsoleFonts = (PVOID)GetProcAddress(hKernel32, "GetNumberOfConsoleFonts");
+    pSetConsoleFont = (PVOID)GetProcAddress(hKernel32, "SetConsoleFont");
+    pSetConsoleMenuClose = (PVOID)GetProcAddress(hKernel32, "SetConsoleMenuClose");
+    pGetConsoleKeyboardLayoutNameW = (PVOID)GetProcAddress(hKernel32, "GetConsoleKeyboardLayoutNameW");
     pSetConsoleIcon = (PVOID)GetProcAddress(hKernel32, "SetConsoleIcon");
     pSetConsoleCursor = (PVOID)GetProcAddress(hKernel32, "SetConsoleCursor");
     pConsoleMenuControl = (PVOID)GetProcAddress(hKernel32, "ConsoleMenuControl");
@@ -482,53 +496,55 @@ TestWindowRequests(VOID)
     pGetConsoleHardwareState = (PVOID)GetProcAddress(hKernel32, "GetConsoleHardwareState");
     pSetConsoleHardwareState = (PVOID)GetProcAddress(hKernel32, "SetConsoleHardwareState");
 
+    if (pGetNumberOfConsoleFonts)
+    {
+        SetLastError(ERR_KEEP);
+        Fonts = pGetNumberOfConsoleFonts();
+        CheckBool("GetNumberOfConsoleFonts", Fonts != 0, GetLastError(), FALSE, ERR_WIN10, ERR_WIN10);
+    }
+    if (pSetConsoleMenuClose)
+    {
+        SetLastError(ERR_KEEP);
+        Ret = pSetConsoleMenuClose(TRUE);
+        CheckBool("SetConsoleMenuClose", Ret, GetLastError(), FALSE, ERR_WIN10, ERR_WIN10);
+    }
+    if (pGetConsoleKeyboardLayoutNameW)
+    {
+        SetLastError(ERR_KEEP);
+        Ret = pGetConsoleKeyboardLayoutNameW(Layout);
+        CheckBool("GetConsoleKeyboardLayoutNameW", Ret, GetLastError(), FALSE, ERR_WIN10, ERR_WIN10);
+    }
     if (pSetConsoleIcon)
     {
         SetLastError(ERR_KEEP);
         Ret = pSetConsoleIcon(NULL);
-        CheckBool("SetConsoleIcon(NULL)", Ret, GetLastError(), TRUE, ERR_KEEP, ERR_WIN10);
+        CheckBool("SetConsoleIcon(NULL)", Ret, GetLastError(), FALSE, ERR_WIN10, ERR_WIN10);
         if (pLoadIconW && (hIcon = pLoadIconW(NULL, ((LPCWSTR)(ULONG_PTR)32512) /* IDI_APPLICATION */)))
         {
             SetLastError(ERR_KEEP);
             Ret = pSetConsoleIcon(hIcon);
-            CheckBool("SetConsoleIcon(IDI_APPLICATION)", Ret, GetLastError(), TRUE, ERR_KEEP, ERR_WIN10);
+            CheckBool("SetConsoleIcon(IDI_APPLICATION)", Ret, GetLastError(), FALSE, ERR_WIN10, ERR_WIN10);
         }
         SetLastError(ERR_KEEP);
         Ret = pSetConsoleIcon((HICON)hBad);
-        CheckBool("SetConsoleIcon(invalid)", Ret, GetLastError(), FALSE, ERROR_GEN_FAILURE, ERR_WIN10);
+        CheckBool("SetConsoleIcon(invalid)", Ret, GetLastError(), FALSE, ERR_WIN10, ERR_WIN10);
     }
     if (pSetConsoleCursor)
     {
         hCursor = pLoadCursorW ? pLoadCursorW(NULL, ((LPCWSTR)(ULONG_PTR)32512) /* IDC_ARROW */) : NULL;
-        /* Only graphics screen buffers take a cursor */
         SetLastError(ERR_KEEP);
         Ret = pSetConsoleCursor(hOut, hCursor);
-        CheckBool("SetConsoleCursor(text buffer)", Ret, GetLastError(), FALSE, ERROR_INVALID_HANDLE, ERR_WIN10);
+        CheckBool("SetConsoleCursor(text buffer)", Ret, GetLastError(), FALSE, ERR_WIN10, ERR_WIN10);
         SetLastError(ERR_KEEP);
         Ret = pSetConsoleCursor(hBad, hCursor);
         CheckBool("SetConsoleCursor(invalid handle)", Ret, GetLastError(), FALSE, ERROR_INVALID_HANDLE,
                   ERROR_INVALID_HANDLE);
     }
-    if (pConsoleMenuControl)
-    {
-        hWnd = GetConsoleWindow();
-        hMenu = pConsoleMenuControl(hOut, 0, 0);
-        if (is_reactos())
-        {
-            /* The console window's own system menu */
-            if (hWnd && pGetSystemMenu)
-                ok(hMenu && hMenu == pGetSystemMenu(hWnd, FALSE), "ConsoleMenuControl returned %p\n", hMenu);
-        }
-        else
-            ok(hMenu == NULL, "ConsoleMenuControl returned %p\n", hMenu);
-        hMenu = pConsoleMenuControl(hBad, 0, 0);
-        ok(hMenu == NULL, "ConsoleMenuControl(invalid handle) returned %p\n", hMenu);
-    }
     if (pSetConsolePalette)
     {
         SetLastError(ERR_KEEP);
         Ret = pSetConsolePalette(hOut, NULL, 1 /* SYSPAL_STATIC */);
-        CheckBool("SetConsolePalette(NULL)", Ret, GetLastError(), FALSE, ERROR_GEN_FAILURE, ERR_WIN10);
+        CheckBool("SetConsolePalette(NULL)", Ret, GetLastError(), FALSE, ERR_WIN10, ERR_WIN10);
         SetLastError(ERR_KEEP);
         Ret = pSetConsolePalette(hBad, NULL, 1 /* SYSPAL_STATIC */);
         CheckBool("SetConsolePalette(invalid handle)", Ret, GetLastError(), FALSE, ERROR_INVALID_HANDLE,
@@ -544,12 +560,41 @@ TestWindowRequests(VOID)
         CheckBool("InvalidateConsoleDIBits(invalid handle)", Ret, GetLastError(), FALSE, ERROR_INVALID_HANDLE,
                   ERROR_INVALID_HANDLE);
     }
-    if (pGetConsoleHardwareState)
+    if (pConsoleMenuControl && pGetConsoleHardwareState && pSetConsoleFont)
     {
-        SetLastError(ERR_KEEP);
-        Ret = pGetConsoleHardwareState(hOut, &Flags, &State);
-        CheckBool("GetConsoleHardwareState", Ret, GetLastError(), FALSE, ERROR_INVALID_FUNCTION, ERR_WIN10);
-        ok(Flags == 0x11111111 && State == 0x22222222, "Hardware state %lx %lx\n", Flags, State);
+        /* Any handle of the console is good for these three, and so is none; another handle is a bad one */
+        hOther[0] = CreateFileW(L"CONOUT$", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        hOther[1] = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        hOther[2] = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                OPEN_EXISTING, 0, NULL);
+        hOther[3] = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                OPEN_EXISTING, 0, NULL);
+        hOther[4] = CreateEventW(NULL, TRUE, FALSE, NULL);
+        for (i = 0; i < _countof(hOther); ++i)
+            ok(hOther[i] != NULL && hOther[i] != INVALID_HANDLE_VALUE, "Handle %lu was not made\n", i);
+        CloseHandle(hOther[3]);
+
+        for (i = 0; i < _countof(OldCallHandles); ++i)
+        {
+            hTest = (i == 0) ? hOut : (i <= 5) ? hOther[i - 1] : (i == 6) ? hBad : NULL;
+            trace("Handle: %s\n", OldCallHandles[i].Name);
+            SetLastError(ERR_KEEP);
+            hMenu = pConsoleMenuControl(hTest, 0, 0);
+            CheckBool("ConsoleMenuControl", hMenu != NULL, GetLastError(), FALSE, OldCallHandles[i].Error,
+                      OldCallHandles[i].Error);
+            SetLastError(ERR_KEEP);
+            Ret = pGetConsoleHardwareState(hTest, &Flags, &State);
+            CheckBool("GetConsoleHardwareState", Ret, GetLastError(), FALSE, OldCallHandles[i].Error,
+                      OldCallHandles[i].Error);
+            ok(Flags == 0x11111111 && State == 0x22222222, "Hardware state %lx %lx\n", Flags, State);
+            SetLastError(ERR_KEEP);
+            Ret = pSetConsoleFont(hTest, 0);
+            CheckBool("SetConsoleFont", Ret, GetLastError(), FALSE, OldCallHandles[i].Error, OldCallHandles[i].Error);
+        }
+        CloseHandle(hOther[0]);
+        CloseHandle(hOther[1]);
+        CloseHandle(hOther[2]);
+        CloseHandle(hOther[4]);
     }
     if (pSetConsoleHardwareState)
     {
@@ -1195,6 +1240,97 @@ TestRawRequestSizes(VOID)
        Cells.StaticBuffer.Attributes);
 }
 
+/* The requests with which the DOS box reaches the menu and the palette of the console window: they do what
+ * the calls of kernel32 do not. ReactOS only, with the layout of the native request */
+#define RAW_VDMMENUCONTROL  ((2 << 16) | 602)   /* CONSRV_SERVERDLL_INDEX, ConsolepVdmMenuControl */
+#define RAW_VDMSETPALETTE   ((2 << 16) | 603)   /* ConsolepVdmSetPalette */
+
+typedef struct
+{
+    HANDLE ConsoleHandle;
+    HANDLE OutputHandle;
+    ULONG CmdIdLow;
+    ULONG CmdIdHigh;
+    HMENU MenuHandle;
+} RAW_MENUCONTROL;
+
+typedef struct
+{
+    HANDLE ConsoleHandle;
+    HANDLE OutputHandle;
+    HPALETTE PaletteHandle;
+    UINT Usage;
+} RAW_SETPALETTE;
+
+/* LOGPALETTE with one color */
+typedef struct
+{
+    WORD Version;
+    WORD Count;
+    BYTE Color[4];
+} RAW_LOGPALETTE;
+
+static
+VOID
+TestVdmRequests(VOID)
+{
+    typedef HMENU (WINAPI *PGETSYSTEMMENU)(HWND, BOOL);
+    typedef HPALETTE (WINAPI *PCREATEPALETTE)(const RAW_LOGPALETTE *);
+    HMODULE hUser32 = LoadLibraryW(L"user32.dll"), hGdi32 = LoadLibraryW(L"gdi32.dll");
+    PGETSYSTEMMENU pGetSystemMenu = (PGETSYSTEMMENU)GetProcAddress(hUser32, "GetSystemMenu");
+    PCREATEPALETTE pCreatePalette = (PCREATEPALETTE)GetProcAddress(hGdi32, "CreatePalette");
+    RAW_LOGPALETTE LogPalette = { 0x300, 1, { 0x10, 0x20, 0x30, 0 } };
+    HANDLE hBad = (HANDLE)(ULONG_PTR)0x1234;
+    RAW_MENUCONTROL Menu;
+    RAW_SETPALETTE Palette;
+    HPALETTE hPalette;
+    HWND hWnd = GetConsoleWindow();
+    LONG Status;
+    BOOL IsWow64 = FALSE;
+
+    pCall = (PVOID)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "CsrClientCallServer");
+    IsWow64Process(GetCurrentProcess(), &IsWow64);
+    if (!is_reactos() || IsWow64 || !pCall || !hWnd)
+    {
+        skip("The requests of the DOS box are for the native ReactOS server and a console with a window\n");
+        return;
+    }
+
+    RtlZeroMemory(&Menu, sizeof(Menu));
+    Menu.ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
+    Menu.OutputHandle = hOut;
+    Status = RawConsoleCall(RAW_VDMMENUCONTROL, &Menu, sizeof(Menu), 0, 0, NULL, 0);
+    ok(Status == 0, "The menu request returned %08lx\n", Status);
+    ok(Menu.MenuHandle && Menu.MenuHandle == pGetSystemMenu(hWnd, FALSE), "The menu is %p, not the one of the window\n",
+       Menu.MenuHandle);
+
+    Menu.MenuHandle = NULL;
+    Menu.OutputHandle = hBad;
+    Status = RawConsoleCall(RAW_VDMMENUCONTROL, &Menu, sizeof(Menu), 0, 0, NULL, 0);
+    ok(Status == (LONG)0xC0000008 /* STATUS_INVALID_HANDLE */, "The menu request for a bad handle returned %08lx\n",
+       Status);
+    ok(Menu.MenuHandle == NULL, "The menu of a bad handle is %p\n", Menu.MenuHandle);
+
+    hPalette = pCreatePalette(&LogPalette);
+    ok(hPalette != NULL, "CreatePalette failed\n");
+    RtlZeroMemory(&Palette, sizeof(Palette));
+    Palette.ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
+    Palette.OutputHandle = hOut;
+    Palette.PaletteHandle = hPalette;
+    Palette.Usage = 3 /* SYSPAL_NOSTATIC256 */;
+    Status = RawConsoleCall(RAW_VDMSETPALETTE, &Palette, sizeof(Palette), 0, 0, NULL, 0);
+    ok(Status == 0, "The palette request returned %08lx\n", Status);
+
+    Palette.PaletteHandle = NULL;
+    Status = RawConsoleCall(RAW_VDMSETPALETTE, &Palette, sizeof(Palette), 0, 0, NULL, 0);
+    ok(Status < 0, "The palette request without a palette returned %08lx\n", Status);
+
+    Palette.PaletteHandle = hPalette;
+    Palette.OutputHandle = hBad;
+    Status = RawConsoleCall(RAW_VDMSETPALETTE, &Palette, sizeof(Palette), 0, 0, NULL, 0);
+    ok(Status == (LONG)0xC0000008, "The palette request for a bad handle returned %08lx\n", Status);
+}
+
 static
 VOID
 TestAllocConsole(VOID)
@@ -1245,6 +1381,7 @@ RunChild(VOID)
     TestBadApiNumbers();
     TestExtColorsRequests();
     TestRawRequestSizes();
+    TestVdmRequests();
 
     ok(CloseHandle(hOut), "CloseHandle(screen buffer) failed with %lu\n", GetLastError());
     ok(CloseHandle(hIn), "CloseHandle(CONIN$) failed with %lu\n", GetLastError());

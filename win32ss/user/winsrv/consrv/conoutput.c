@@ -82,8 +82,8 @@ ConDrvSetConsolePalette(IN PCONSOLE Console,
                         IN PCONSOLE_SCREEN_BUFFER Buffer,
                         IN HPALETTE PaletteHandle,
                         IN UINT PaletteUsage);
-/* API_NUMBER: ConsolepSetPalette */
-CON_API(SrvSetConsolePalette,
+/* API_NUMBER: ConsolepVdmSetPalette */
+CON_API(SrvVdmSetConsolePalette,
         CONSOLE_SETPALETTE, SetPaletteRequest)
 {
     NTSTATUS Status;

@@ -39,7 +39,7 @@ HANDLE InputWaitHandle = INVALID_HANDLE_VALUE;
 
 #define EXENAME_LENGTH (255 + 1)
 
-/* The error of the font calls that count or select fonts by number */
+/* The error of the font call that counts the fonts */
 #define CONSOLE_FONT_CALL_ERROR 0x4001
 static RTL_CRITICAL_SECTION ExeNameLock;
 static BOOLEAN ExeNameInitialized;
@@ -449,6 +449,40 @@ IntCheckForConsoleFileName(IN LPCWSTR pszName,
 
 
 /*
+ * For the calls that the console of Windows 10 still exports, but answers with "not implemented": the
+ * server answers the same, once it has checked the handle.
+ */
+static
+VOID
+SetLastErrorOfOldCall(
+    _In_ NTSTATUS Status)
+{
+    if (Status == STATUS_NOT_IMPLEMENTED)
+        SetLastError(LOWORD(E_NOTIMPL));
+    else
+        BaseSetLastNTError(Status);
+}
+
+/*
+ * For those of these calls that need nothing from the server. No handle at all is as good as any handle of
+ * the console, whatever its access; only another one is a bad handle.
+ */
+static
+VOID
+SetLastErrorOfOldHandleCall(
+    _In_opt_ HANDLE Handle)
+{
+    BOOL IsValid;
+
+    if (Handle == NULL)
+        IsValid = (NtCurrentPeb()->ProcessParameters->ConsoleHandle != NULL);
+    else
+        IsValid = ConDrvIsConsoleFile(Handle) || (IsConsoleHandle(Handle) && VerifyConsoleIoHandle(Handle));
+
+    SetLastErrorOfOldCall(IsValid ? STATUS_NOT_IMPLEMENTED : STATUS_INVALID_HANDLE);
+}
+
+/*
  * @implemented (Undocumented)
  * @note See http://undoc.airesoft.co.uk/kernel32.dll/ConsoleMenuControl.php
  */
@@ -459,21 +493,9 @@ ConsoleMenuControl(HANDLE hConsoleOutput,
                    DWORD dwCmdIdLow,
                    DWORD dwCmdIdHigh)
 {
-    CONSOLE_API_MESSAGE ApiMessage;
-    PCONSOLE_MENUCONTROL MenuControlRequest = &ApiMessage.Data.MenuControlRequest;
-
-    MenuControlRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
-    MenuControlRequest->OutputHandle  = hConsoleOutput;
-    MenuControlRequest->CmdIdLow      = dwCmdIdLow;
-    MenuControlRequest->CmdIdHigh     = dwCmdIdHigh;
-    MenuControlRequest->MenuHandle    = NULL;
-
-    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
-                        NULL,
-                        CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepMenuControl),
-                        sizeof(*MenuControlRequest));
-
-    return MenuControlRequest->MenuHandle;
+    /* There is no menu for a program; the DOS box has a request of its own */
+    SetLastErrorOfOldHandleCall(hConsoleOutput);
+    return NULL;
 }
 
 
@@ -706,34 +728,14 @@ GetConsoleHardwareState(HANDLE hConsoleOutput,
                         PDWORD Flags,
                         PDWORD State)
 {
-    CONSOLE_API_MESSAGE ApiMessage;
-    PCONSOLE_GETSETHWSTATE HardwareStateRequest = &ApiMessage.Data.HardwareStateRequest;
-
-    DPRINT1("GetConsoleHardwareState(%lu, 0x%p) UNIMPLEMENTED!\n", Flags, State);
-
     if (Flags == NULL || State == NULL)
     {
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
 
-    HardwareStateRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
-    HardwareStateRequest->OutputHandle  = hConsoleOutput;
-
-    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
-                        NULL,
-                        CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetHardwareState),
-                        sizeof(*HardwareStateRequest));
-    if (!NT_SUCCESS(ApiMessage.Status))
-    {
-        BaseSetLastNTError(ApiMessage.Status);
-        return FALSE;
-    }
-
-    *Flags = HardwareStateRequest->Flags;
-    *State = HardwareStateRequest->State;
-
-    return TRUE;
+    SetLastErrorOfOldHandleCall(hConsoleOutput);
+    return FALSE;
 }
 
 
@@ -910,7 +912,7 @@ SetConsoleCursor(HANDLE  hConsoleOutput,
                         sizeof(*SetCursorRequest));
     if (!NT_SUCCESS(ApiMessage.Status))
     {
-        BaseSetLastNTError(ApiMessage.Status);
+        SetLastErrorOfOldCall(ApiMessage.Status);
         return FALSE;
     }
 
@@ -965,7 +967,7 @@ SetConsoleFont(IN HANDLE hConsoleOutput,
                IN DWORD nFont)
 {
     /* The fonts of a console are not numbered: the call fails the way it does on Windows 10 */
-    SetLastError(CONSOLE_FONT_CALL_ERROR);
+    SetLastErrorOfOldHandleCall(hConsoleOutput);
     return FALSE;
 }
 
@@ -1058,7 +1060,7 @@ SetConsoleMenuClose(BOOL bEnable)
                         sizeof(*SetMenuCloseRequest));
     if (!NT_SUCCESS(ApiMessage.Status))
     {
-        BaseSetLastNTError(ApiMessage.Status);
+        SetLastErrorOfOldCall(ApiMessage.Status);
         return FALSE;
     }
 
@@ -1092,7 +1094,7 @@ SetConsolePalette(HANDLE hConsoleOutput,
                         sizeof(*SetPaletteRequest));
     if (!NT_SUCCESS(ApiMessage.Status))
     {
-        BaseSetLastNTError(ApiMessage.Status);
+        SetLastErrorOfOldCall(ApiMessage.Status);
         return FALSE;
     }
 
@@ -2817,7 +2819,7 @@ SetConsoleIcon(HICON hIcon)
                         sizeof(*SetIconRequest));
     if (!NT_SUCCESS(ApiMessage.Status))
     {
-        BaseSetLastNTError(ApiMessage.Status);
+        SetLastErrorOfOldCall(ApiMessage.Status);
         return FALSE;
     }
 
@@ -3281,7 +3283,7 @@ IntGetConsoleKeyboardLayoutName(OUT PVOID pszLayoutName,
     /* Check for success */
     if (!NT_SUCCESS(ApiMessage.Status))
     {
-        BaseSetLastNTError(ApiMessage.Status);
+        SetLastErrorOfOldCall(ApiMessage.Status);
         return FALSE;
     }
 

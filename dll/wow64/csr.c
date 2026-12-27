@@ -51,7 +51,7 @@ static const char *ConsoleApiNames[] =
     "ConsolepSetNlsMode", "ConsolepRegisterConsoleIME", "ConsolepUnregisterConsoleIME", "ConsolepGetLangId",
     "ConsolepAttach", "ConsolepGetSelectionInfo", "ConsolepGetProcessList", "ConsolepGetHistory",
     "ConsolepSetHistory", "ConsolepGetScrollback", "ConsolepGetExtColors",
-    "ConsolepCancelIo",
+    "ConsolepCancelIo", "ConsolepVdmMenuControl", "ConsolepVdmSetPalette",
 };
 static const char *UserApiNames[] =
 {
