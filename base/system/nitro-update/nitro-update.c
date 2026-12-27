@@ -143,36 +143,58 @@ static int sid_is(PSID sid, const char *text)
     return eq;
 }
 
-static int open_record_key(HKEY *k)
+/* One component of the path to the record key. It is created with the explicit list when it is not there; one that exists is used only when the system
+ * or the administrators own it and it is not a registry link (it is opened as the link itself, never through it). The parent handle is closed. */
+static int open_component(HKEY parent, const WCHAR *name, HKEY *out)
 {
     SECURITY_ATTRIBUTES sa;
-    DWORD disp = 0;
+    DWORD disp = 0, type = 0, sz = 0;
     PSECURITY_DESCRIPTOR sd = NULL;
     PSID owner = NULL;
-    int ok;
+    HKEY k = NULL;
+    int ok = 0;
 
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = FALSE;
     sa.lpSecurityDescriptor = NULL;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;BU)", SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL))
-        return 0;
-    ok = RegCreateKeyExW(HKEY_LOCAL_MACHINE, REG_KEY, 0, NULL, 0, KEY_READ | KEY_WRITE | READ_CONTROL, &sa, k, &disp) == ERROR_SUCCESS;
-    LocalFree(sa.lpSecurityDescriptor);
-    if (!ok)
-        return 0;
+        goto out;
+    if (RegCreateKeyExW(parent, name, 0, NULL, REG_OPTION_OPEN_LINK, KEY_READ | KEY_WRITE | READ_CONTROL, &sa, &k, &disp) != ERROR_SUCCESS)
+        goto out;
     if (disp != REG_CREATED_NEW_KEY)
     {
-        if (GetSecurityInfo(*k, SE_REGISTRY_KEY, OWNER_SECURITY_INFORMATION, &owner, NULL, NULL, NULL, &sd) != ERROR_SUCCESS ||
+        if (RegQueryValueExW(k, L"SymbolicLinkValue", NULL, &type, NULL, &sz) == ERROR_SUCCESS)
+        {
+            say("a part of the path to the record key is a registry link: not written");
+            goto out;
+        }
+        if (GetSecurityInfo(k, SE_REGISTRY_KEY, OWNER_SECURITY_INFORMATION, &owner, NULL, NULL, NULL, &sd) != ERROR_SUCCESS ||
             !owner || (!sid_is(owner, "S-1-5-18") && !sid_is(owner, "S-1-5-32-544")))
         {
-            say("the record key is not owned by the system or the administrators: not written");
-            if (sd) LocalFree(sd);
-            RegCloseKey(*k);
-            return 0;
+            say("a part of the path to the record key is not owned by the system or the administrators: not written");
+            goto out;
         }
-        LocalFree(sd);
     }
-    return 1;
+    *out = k;
+    k = NULL;
+    ok = 1;
+out:
+    if (sd) LocalFree(sd);
+    if (sa.lpSecurityDescriptor) LocalFree(sa.lpSecurityDescriptor);
+    if (k) RegCloseKey(k);
+    if (parent != HKEY_LOCAL_MACHINE) RegCloseKey(parent);
+    return ok;
+}
+
+static int open_record_key(HKEY *k)
+{
+    HKEY soft = NULL, nitro = NULL;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE", 0, KEY_READ, &soft) != ERROR_SUCCESS)
+        return 0;
+    if (!open_component(soft, L"Nitro", &nitro))
+        return 0;
+    return open_component(nitro, L"Update", k);
 }
 
 /* what the last run found, for `status` and for whoever looks at the machine afterwards (the harness waits for it) */
