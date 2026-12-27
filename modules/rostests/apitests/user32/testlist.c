@@ -403,6 +403,7 @@ extern void func_DesktopWindowSiblings(void);
 extern void func_ShutdownBlockReason(void);
 extern void func_PointerDeviceFunctions(void);
 extern void func_wsprintfApi(void);
+extern void func_wsprintfShort(void);
 
 const struct test winetest_testlist[] =
 {
@@ -807,6 +808,7 @@ const struct test winetest_testlist[] =
     { "WndProc", func_WndProc },
     { "WndProcCallbackFailure", func_WndProcCallbackFailure },
     { "wsprintfApi", func_wsprintfApi },
+    { "wsprintfShort", func_wsprintfShort },
     { 0, 0 }
 };
 
