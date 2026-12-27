@@ -160,6 +160,8 @@ NTSTATUS WINAPI PortThreadRoutine(PVOID Param);
 
 NTSTATUS InitLogPort(VOID);
 
+NTSTATUS AcceptLogPortClient(VOID);
+
 NTSTATUS ProcessPortMessage(VOID);
 
 /* rpc.c */

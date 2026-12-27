@@ -107,6 +107,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/IoCreateFile.c
     ntos_io/IoDeviceInterface.c
     ntos_io/IoDeviceProperty.c
+    ntos_io/IoErrorLogPort.c
     ntos_io/IoEvent.c
     ntos_io/IoFilesystem.c
     ntos_io/IoHardError.c
@@ -285,6 +286,7 @@ list(APPEND KMTEST_SOURCE
     ntos_io/IoDeviceObject_user.c
     ntos_io/IoFileAttached_user.c
     ntos_io/IoDriverEntryFail_user.c
+    ntos_io/IoErrorLogPort_user.c
     ntos_io/IoIs32bitProcess_user.c
     ntos_io/IoPnpGoneChild_user.c
     ntos_io/IoThreadExitIrp_user.c

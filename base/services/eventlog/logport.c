@@ -96,20 +96,31 @@ IsValidErrorMessage(
 
 NTSTATUS WINAPI PortThreadRoutine(PVOID Param)
 {
-    NTSTATUS Status = STATUS_SUCCESS;
+    NTSTATUS Status;
 
     Status = InitLogPort();
     if (!NT_SUCCESS(Status))
         return Status;
 
-    while (NT_SUCCESS(Status))
+    for (;;)
+    {
+        Status = AcceptLogPortClient();
+        if (!NT_SUCCESS(Status))
+            break;
+
+        /* Returns success when the client has closed its end of the connection */
         Status = ProcessPortMessage();
 
-    if (ConnectPortHandle != NULL)
-        NtClose(ConnectPortHandle);
-
-    if (MessagePortHandle != NULL)
+        /* A communication port without a client is not received on again: close it and listen for the next one */
         NtClose(MessagePortHandle);
+        MessagePortHandle = NULL;
+
+        if (!NT_SUCCESS(Status))
+            break;
+    }
+
+    NtClose(ConnectPortHandle);
+    ConnectPortHandle = NULL;
 
     return Status;
 }
@@ -119,8 +130,6 @@ NTSTATUS InitLogPort(VOID)
     NTSTATUS Status;
     UNICODE_STRING PortName = RTL_CONSTANT_STRING(ELF_PORT_NAME);
     OBJECT_ATTRIBUTES ObjectAttributes;
-    PORT_MESSAGE Request;
-    HANDLE RefusedPortHandle;
 
     ConnectPortHandle = NULL;
     MessagePortHandle = NULL;
@@ -133,10 +142,17 @@ NTSTATUS InitLogPort(VOID)
                           PORT_MAXIMUM_MESSAGE_LENGTH, // IO_ERROR_LOG_MESSAGE_LENGTH,
                           2 * PAGE_SIZE);
     if (!NT_SUCCESS(Status))
-    {
         DPRINT1("NtCreatePort() failed (Status %lx)\n", Status);
-        goto ByeBye;
-    }
+
+    return Status;
+}
+
+/* Waits for the kernel to connect. MessagePortHandle is the connection on success. */
+NTSTATUS AcceptLogPortClient(VOID)
+{
+    NTSTATUS Status;
+    PORT_MESSAGE Request;
+    HANDLE RefusedPortHandle;
 
     for (;;)
     {
@@ -144,48 +160,44 @@ NTSTATUS InitLogPort(VOID)
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("NtListenPort() failed (Status %lx)\n", Status);
-            goto ByeBye;
+            return Status;
         }
 
         /* Only the kernel (System process) reports driver errors on this port */
-        if (Request.ClientId.UniqueProcess == (HANDLE)(ULONG_PTR)SYSTEM_PROCESS_ID)
-            break;
+        if (Request.ClientId.UniqueProcess != (HANDLE)(ULONG_PTR)SYSTEM_PROCESS_ID)
+        {
+            DPRINT1("Refusing a connection from process %p\n", Request.ClientId.UniqueProcess);
+            Status = NtAcceptConnectPort(&RefusedPortHandle, ConnectPortHandle,
+                                         &Request, FALSE, NULL, NULL);
+            if (!NT_SUCCESS(Status))
+            {
+                /* The client is gone already; the port stays open for the kernel */
+                DPRINT1("NtAcceptConnectPort(FALSE) failed (Status %lx)\n", Status);
+            }
+            continue;
+        }
 
-        DPRINT1("Refusing a connection from process %p\n", Request.ClientId.UniqueProcess);
-        Status = NtAcceptConnectPort(&RefusedPortHandle, ConnectPortHandle,
-                                     &Request, FALSE, NULL, NULL);
+        Status = NtAcceptConnectPort(&MessagePortHandle, ConnectPortHandle,
+                                     &Request, TRUE, NULL, NULL);
         if (!NT_SUCCESS(Status))
         {
-            /* The client is gone already; the port stays open for the kernel */
-            DPRINT1("NtAcceptConnectPort(FALSE) failed (Status %lx)\n", Status);
+            /* The client is gone already; wait for the next one */
+            DPRINT1("NtAcceptConnectPort() failed (Status %lx)\n", Status);
+            MessagePortHandle = NULL;
+            continue;
         }
-    }
 
-    Status = NtAcceptConnectPort(&MessagePortHandle, ConnectPortHandle,
-                                 &Request, TRUE, NULL, NULL);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("NtAcceptConnectPort() failed (Status %lx)\n", Status);
-        goto ByeBye;
-    }
-
-    Status = NtCompleteConnectPort(MessagePortHandle);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("NtCompleteConnectPort() failed (Status %lx)\n", Status);
-        goto ByeBye;
-    }
-
-ByeBye:
-    if (!NT_SUCCESS(Status))
-    {
-        if (ConnectPortHandle != NULL)
-            NtClose(ConnectPortHandle);
-
-        if (MessagePortHandle != NULL)
+        Status = NtCompleteConnectPort(MessagePortHandle);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("NtCompleteConnectPort() failed (Status %lx)\n", Status);
             NtClose(MessagePortHandle);
+            MessagePortHandle = NULL;
+            continue;
+        }
+
+        return STATUS_SUCCESS;
     }
-    return Status;
 }
 
 NTSTATUS ProcessPortMessage(VOID)
@@ -213,6 +225,13 @@ NTSTATUS ProcessPortMessage(VOID)
                                         NULL,
                                         NULL,
                                         &Message->Header);
+
+        /* A client that closed its port before this call leaves no LPC_PORT_CLOSED message to receive here */
+        if (Status == STATUS_PORT_DISCONNECTED)
+        {
+            DPRINT("Port disconnected\n");
+            return STATUS_SUCCESS;
+        }
 
         if (!NT_SUCCESS(Status))
         {
