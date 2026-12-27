@@ -7,12 +7,15 @@ add_custom_command(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/irpcss_c.c ${CMAKE_CURRENT_BINARY_DIR}/irpcss_c.h
     APPEND
     DEPENDS ${REACTOS_SOURCE_DIR}/sdk/include/wine/irot.idl ${REACTOS_SOURCE_DIR}/sdk/include/wine/irpcss.idl)
+# The client side of the DCOM launcher's service start, for DcomLaunch*
+add_rpc_files(client ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/dcomlaunch.idl)
 
 list(APPEND SOURCE
     ActivationFilter.c
     ApartmentEndpoint.c
     ApartmentWindowCalls.c
     ComAccessDescriptor.c
+    DcomLaunchPermission.c
     InprocLoadFailure.c
     LocalServerStartup.c
     RoFailFast.c
@@ -23,6 +26,7 @@ list(APPEND SOURCE
     StubReleaseInCall.c
     WireHandles.c
     ${CMAKE_CURRENT_BINARY_DIR}/irpcss_c.c
+    ${CMAKE_CURRENT_BINARY_DIR}/dcomlaunch_c.c
     testlist.c)
 
 add_executable(combase_apitest ${SOURCE})
