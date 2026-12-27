@@ -328,14 +328,16 @@ RunProtseq(const char *Protseq, const char *Endpoint)
             ok(0, "%s: endpoint %s: %ld\n", Protseq, Name, Status);
             break;
         }
-        sprintf(Event, "rdy_%d", i);
-        Ready = BarrierEvent(Prefix, Event, TRUE);
-        SetEvent(Ready);
+        /* the events of the clients exist before the clients go on: a client closes its handle after it set the event,
+         * and with the last handle the event is gone */
         for (j = 0; j < 2; j++)
         {
             sprintf(Event, "dn_%d_%c", i, 'a' + j);
             Done[j] = BarrierEvent(Prefix, Event, TRUE);
         }
+        sprintf(Event, "rdy_%d", i);
+        Ready = BarrierEvent(Prefix, Event, TRUE);
+        SetEvent(Ready);
         Wait = WaitForMultipleObjects(2, Done, TRUE, BARRIER_WAIT_MS);
         CloseHandle(Done[0]);
         CloseHandle(Done[1]);
