@@ -238,6 +238,7 @@ VOID ScmRemoveServiceImage(PSERVICE_IMAGE pServiceImage);
 
 /* One class of token information in a block of the process heap, NULL if it cannot be read */
 PVOID ScmQueryTokenAlloc(_In_ HANDLE hToken, _In_ TOKEN_INFORMATION_CLASS InformationClass);
+DWORD ScmGetTokenLogonSid(_In_ HANDLE hToken, _Out_writes_bytes_(SECURITY_MAX_SID_SIZE) PSID pLogonSid, _Out_ PBOOL pbInGroups);
 
 /* A control is sent through the control pipe of the service's image with the database lock released. The
    image is taken first (lock held, shared or exclusive) and given back after the send; a removal in between
