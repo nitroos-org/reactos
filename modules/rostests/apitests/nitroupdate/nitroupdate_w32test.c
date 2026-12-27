@@ -1970,7 +1970,10 @@ static void row_cmd(void)
         }
     }
     /* forget-state from the same account without the Administrators group (a restricted token of this process, the group deny-only: what a
-     * non-elevated administrator token looks like): refused before anything is opened, and the unreadable file stays where it is */
+     * non-elevated administrator token looks like): refused before anything is opened, and the unreadable file stays where it is. Twice: with the
+     * plain restricted token and with the LUA flag (0x4), the way the system filters the token of an administrator; the second also clears the
+     * administrator mark of the token and its privileges */
+    for (int lua = 0; lua < 2; lua++)
     {
         WCHAR sp[MAX_PATH], bp[MAX_PATH];
         BYTE sidbuf[SECURITY_MAX_SID_SIZE];
@@ -1994,17 +1997,17 @@ static void row_cmd(void)
                OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &tok);
         dis.Sid = sidbuf;
         dis.Attributes = 0;
-        made = made && CreateRestrictedToken(tok, 0, 1, &dis, 0, NULL, 0, NULL, &rt) &&
+        made = made && CreateRestrictedToken(tok, lua ? 0x4 : 0, 1, &dis, 0, NULL, 0, NULL, &rt) &&
                DuplicateTokenEx(rt, TOKEN_IMPERSONATE | TOKEN_QUERY, NULL, SecurityImpersonation, TokenImpersonation, &imp);
-        NUT_CHECK(made, "a restricted token of this process with the Administrators group deny-only (error %lu)\n", (unsigned long)GetLastError());
+        NUT_CHECK(made, "a restricted token (%s) of this process with the Administrators group deny-only (error %lu)\n", lua ? "LUA flag" : "plain", (unsigned long)GetLastError());
         if (made)
         {
-            NUT_CHECK(CheckTokenMembership(imp, sidbuf, &member) && !member, "control: that token is not a member of Administrators (member=%d)\n", (int)member);
+            NUT_CHECK(CheckTokenMembership(imp, sidbuf, &member) && !member, "control: that token (%s) is not a member of Administrators (member=%d)\n", lua ? "LUA flag" : "plain", (int)member);
             NUT_CHECK(SetThreadToken(NULL, imp), "the thread runs with the restricted token (error %lu)\n", (unsigned long)GetLastError());
             rc = cmd_run(&cfg, 7, 0);
             SetThreadToken(NULL, NULL);
             NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "elevated administrator") && GetFileAttributesW(sp) != INVALID_FILE_ATTRIBUTES &&
-                      GetFileAttributesW(bp) == INVALID_FILE_ATTRIBUTES, "forget-state without the Administrators group: refused, the file stays (exit %d: %s)\n", rc, g_cmd_out);
+                      GetFileAttributesW(bp) == INVALID_FILE_ATTRIBUTES, "forget-state without the Administrators group (%s token): refused, the file stays (exit %d: %s)\n", lua ? "LUA flag" : "plain", rc, g_cmd_out);
             rc = cmd_run(&cfg, 7, 0);
             NUT_CHECK(rc == NU_CMD_OK && GetFileAttributesW(bp) != INVALID_FILE_ATTRIBUTES, "control: the same command with the full token puts it aside (exit %d: %s)\n", rc, g_cmd_out);
         }
