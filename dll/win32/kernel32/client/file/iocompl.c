@@ -41,6 +41,8 @@ SetFileCompletionNotificationModes(IN HANDLE FileHandle,
         return FALSE;
     }
 
+    FileHandle = NonConsoleHandle(FileHandle);
+
     FileInformation.Flags = Flags;
 
     Status = NtSetInformationFile(FileHandle,
@@ -105,7 +107,7 @@ CreateIoCompletionPort(IN HANDLE FileHandle,
         /* We have a file handle, so associated it with this completion port */
         CompletionInformation.Port = NewPort;
         CompletionInformation.Key = (PVOID)CompletionKey;
-        Status = NtSetInformationFile(FileHandle,
+        Status = NtSetInformationFile(NonConsoleHandle(FileHandle),
                                       &IoStatusBlock,
                                       &CompletionInformation,
                                       sizeof(FILE_COMPLETION_INFORMATION),
@@ -337,7 +339,7 @@ BindIoCompletionCallback(IN HANDLE FileHandle,
     NTSTATUS Status;
 
     /* Call RTL */
-    Status = RtlSetIoCompletionCallback(FileHandle,
+    Status = RtlSetIoCompletionCallback(NonConsoleHandle(FileHandle),
                                         (PIO_APC_ROUTINE)Function,
                                         Flags);
     if (!NT_SUCCESS(Status))

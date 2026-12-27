@@ -3,7 +3,8 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Waits on console handles made below kernel32: NtWaitForSingleObject and a wait completion packet
  *              (the way a runtime watches its console input on an I/O completion port) on console input and
- *              output handles, duplicated, closed and inherited ones
+ *              output handles, duplicated, closed and inherited ones; the value of a closed console handle in the calls
+ *              that take a file, a pipe, a mailslot or an object to wait for
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows 10 22H2 in a console window: an input handle is signaled while input is queued and not
@@ -225,6 +226,382 @@ static void RunChild(PCSTR What, HANDLE Input, BOOL UseList)
     }
 }
 
+/*
+ * The value of a closed console handle. The kernel ignores the two low bits of a handle, and the number that is left
+ * goes to the next handle that is opened, so a call that hands the value on would act on that object. Every call for
+ * files and pipes, and a wait on such a value when it is a standard handle, must answer as for a closed handle, whatever
+ * has the number now.
+ */
+
+typedef BOOL (WINAPI *FN_GetFileInformationByHandleEx)(HANDLE, DWORD, PVOID, DWORD);
+typedef BOOL (WINAPI *FN_SetFileInformationByHandle)(HANDLE, DWORD, PVOID, DWORD);
+typedef DWORD (WINAPI *FN_GetFinalPathNameByHandleW)(HANDLE, PWSTR, DWORD, DWORD);
+typedef BOOL (WINAPI *FN_GetVolumeInformationByHandleW)(HANDLE, PWSTR, DWORD, PDWORD, PDWORD, PDWORD, PWSTR, DWORD);
+typedef HANDLE (WINAPI *FN_ReOpenFile)(HANDLE, DWORD, DWORD, DWORD);
+typedef BOOL (WINAPI *FN_CancelIoEx)(HANDLE, LPOVERLAPPED);
+typedef BOOL (WINAPI *FN_SetFileCompletionNotificationModes)(HANDLE, UCHAR);
+typedef DWORD (WINAPI *FN_MsgWaitForMultipleObjectsEx)(DWORD, const HANDLE *, DWORD, DWORD, DWORD);
+
+static FN_GetFileInformationByHandleEx pGetFileInformationByHandleEx;
+static FN_SetFileInformationByHandle pSetFileInformationByHandle;
+static FN_GetFinalPathNameByHandleW pGetFinalPathNameByHandleW;
+static FN_GetVolumeInformationByHandleW pGetVolumeInformationByHandleW;
+static FN_ReOpenFile pReOpenFile;
+static FN_CancelIoEx pCancelIoEx;
+static FN_SetFileCompletionNotificationModes pSetFileCompletionNotificationModes;
+static FN_MsgWaitForMultipleObjectsEx pMsgWaitForMultipleObjectsEx;
+
+#define FILE_BASIC_INFO_CLASS       0 /* FileBasicInfo */
+#define FILE_STANDARD_INFO_CLASS    1 /* FileStandardInfo */
+#ifndef FILE_SKIP_SET_EVENT_ON_HANDLE
+#define FILE_SKIP_SET_EVENT_ON_HANDLE 2
+#endif
+
+/* A second handle to the object of Source under the number of Dead; NULL if the number does not come up. The kernel may
+ * give out a free number again at once or as the last one. */
+static HANDLE TakeNumber(HANDLE Dead, HANDLE Source)
+{
+    static HANDLE Other[4096];
+    HANDLE Wanted = (HANDLE)((ULONG_PTR)Dead & ~(ULONG_PTR)3), Found = NULL;
+    ULONG Count, Try;
+
+    /* a thread of the thread pool may have the number for a moment */
+    for (Try = 0; !Found && Try < 50; ++Try)
+    {
+        if (Try)
+            Sleep(10);
+        Count = 0;
+        while (!Found && Count < _countof(Other) &&
+               DuplicateHandle(GetCurrentProcess(), Source, GetCurrentProcess(), &Other[Count], 0, FALSE, DUPLICATE_SAME_ACCESS))
+        {
+            if (Other[Count] == Wanted)
+                Found = Wanted;
+            else
+                ++Count;
+        }
+        while (Count)
+            CloseHandle(Other[--Count]);
+    }
+    return Found;
+}
+
+/* the value of a console handle that is closed */
+static HANDLE DeadConsoleHandle(PCWSTR Name)
+{
+    HANDLE Handle = OpenConsoleFile(Name, FALSE);
+
+    ok(Handle != INVALID_HANDLE_VALUE && CloseHandle(Handle), "%ls: error %lu\n", Name, GetLastError());
+    return Handle;
+}
+
+#define ok_dead(Call, Failure) \
+    do { \
+        SetLastError(0xdeadbeef); \
+        ok((Call) == (Failure) && GetLastError() == ERROR_INVALID_HANDLE, "%s: " #Call ": no failure with error 6 (%lu)\n", \
+           What, GetLastError()); \
+    } while (0)
+
+static LONG DeadCallbacks;
+
+static VOID CALLBACK DeadCallback(PVOID Context, BOOLEAN TimedOut)
+{
+    InterlockedIncrement(&DeadCallbacks);
+}
+
+static VOID CALLBACK LiveCallback(PVOID Context, BOOLEAN TimedOut)
+{
+    SetEvent(Context);
+}
+
+static VOID CALLBACK DeadCompletion(DWORD Error, DWORD Bytes, LPOVERLAPPED Overlapped)
+{
+}
+
+/* Pool: also the calls that start the thread pool, which opens handles of its own */
+static void CheckDeadFile(PCSTR What, HANDLE Dead, BOOL Pool)
+{
+    LARGE_INTEGER Size;
+    FILE_STANDARD_INFORMATION Standard;
+    FILE_BASIC_INFORMATION Basic;
+    WCHAR Path[MAX_PATH];
+    OVERLAPPED Overlapped;
+    CHAR Buffer[16];
+    DWORD Bytes, Serial;
+    USHORT Compression;
+    HANDLE Port, Mapping;
+
+    ok_dead(GetFileType(Dead), FILE_TYPE_UNKNOWN);
+    ok_dead(GetFileSize(Dead, NULL), INVALID_FILE_SIZE);
+    ok_dead(GetFileSizeEx(Dead, &Size), FALSE);
+    ok_dead(pGetFileInformationByHandleEx(Dead, FILE_STANDARD_INFO_CLASS, &Standard, sizeof(Standard)), FALSE);
+    ZeroMemory(&Basic, sizeof(Basic));
+    ok_dead(pSetFileInformationByHandle(Dead, FILE_BASIC_INFO_CLASS, &Basic, sizeof(Basic)), FALSE);
+    ok_dead(pGetFinalPathNameByHandleW(Dead, Path, _countof(Path), 0), 0);
+    ok_dead(pGetVolumeInformationByHandleW(Dead, NULL, 0, &Serial, NULL, NULL, NULL, 0), FALSE);
+    ok_dead(pReOpenFile(Dead, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0), INVALID_HANDLE_VALUE);
+    ok_dead(DeviceIoControl(Dead, FSCTL_GET_COMPRESSION, NULL, 0, &Compression, sizeof(Compression), &Bytes, NULL), FALSE);
+    ok_dead(CancelIo(Dead), FALSE);
+    ZeroMemory(&Overlapped, sizeof(Overlapped));
+    ok_dead(pCancelIoEx(Dead, &Overlapped), FALSE);
+    ok_dead(pCancelIoEx(Dead, NULL), FALSE);
+    ok_dead(pSetFileCompletionNotificationModes(Dead, FILE_SKIP_SET_EVENT_ON_HANDLE), FALSE);
+    ok_dead(ReadFileEx(Dead, Buffer, sizeof(Buffer), &Overlapped, DeadCompletion), FALSE);
+    ok_dead(WriteFileEx(Dead, Buffer, sizeof(Buffer), &Overlapped, DeadCompletion), FALSE);
+    /* sizes given: without a file this would be a section of the page file */
+    SetLastError(0xdeadbeef);
+    Mapping = CreateFileMappingW(Dead, NULL, PAGE_READONLY, 0, 1, NULL);
+    ok(!Mapping && GetLastError() == ERROR_INVALID_HANDLE, "%s: CreateFileMappingW: %p, error %lu\n", What, Mapping, GetLastError());
+    if (Mapping)
+        CloseHandle(Mapping);
+    /* last: a file stays with its port */
+    if (Pool)
+        ok_dead(BindIoCompletionCallback(Dead, DeadCompletion, 0), FALSE);
+    SetLastError(0xdeadbeef);
+    Port = CreateIoCompletionPort(Dead, NULL, 0, 1);
+    ok(!Port && GetLastError() == ERROR_INVALID_HANDLE, "%s: CreateIoCompletionPort: %p, error %lu\n", What, Port, GetLastError());
+    if (Port)
+        CloseHandle(Port);
+}
+
+static void CheckDeadPipe(PCSTR What, HANDLE Dead)
+{
+    DWORD Value, Mode = PIPE_READMODE_BYTE;
+    CHAR Out[4];
+
+    ok_dead(GetFileType(Dead), FILE_TYPE_UNKNOWN);
+    ok_dead(WriteConsoleW(Dead, L"x", 1, &Value, NULL), FALSE);
+    ok_dead(PeekNamedPipe(Dead, NULL, 0, NULL, &Value, NULL), FALSE);
+    ok_dead(GetNamedPipeInfo(Dead, &Value, NULL, NULL, NULL), FALSE);
+    ok_dead(GetNamedPipeHandleStateW(Dead, &Value, NULL, NULL, NULL, NULL, 0), FALSE);
+    ok_dead(SetNamedPipeHandleState(Dead, &Mode, NULL, NULL), FALSE);
+    ok_dead(TransactNamedPipe(Dead, "x", 1, Out, sizeof(Out), &Value, NULL), FALSE);
+    ok_dead(ConnectNamedPipe(Dead, NULL), FALSE);
+    ok_dead(DisconnectNamedPipe(Dead), FALSE);
+}
+
+static void CheckDeadMailslot(PCSTR What, HANDLE Dead)
+{
+    DWORD Value;
+
+    ok_dead(GetMailslotInfo(Dead, &Value, NULL, NULL, NULL), FALSE);
+    ok_dead(SetMailslotInfo(Dead, 0), FALSE);
+}
+
+/* Signal and Done: events that were there before the console handle was closed, so that they do not have its number.
+ * A live handle with its two low bits set can be waited on, as the kernel32 test sync of Wine checks. */
+static void CheckDeadWaits(PCSTR What, HANDLE Dead, HANDLE Signal, HANDLE Done, BOOL Pool)
+{
+    HANDLE Handles[10], Wait, Live, Saved = GetStdHandle(STD_OUTPUT_HANDLE);
+    ULONG i;
+
+    ResetEvent(Signal);
+    ResetEvent(Done);
+    ok(SetStdHandle(STD_OUTPUT_HANDLE, Dead), "%s: SetStdHandle failed: %lu\n", What, GetLastError());
+    ok_dead(WaitForSingleObject(Dead, 0), WAIT_FAILED);
+    ok_dead(WaitForSingleObject((HANDLE)(ULONG_PTR)STD_OUTPUT_HANDLE, 0), WAIT_FAILED);
+    ok_dead(WaitForSingleObjectEx(Dead, 0, TRUE), WAIT_FAILED);
+    /* the call has a buffer of its own for up to eight handles */
+    for (i = 0; i < _countof(Handles); ++i)
+        Handles[i] = Signal;
+    Handles[1] = Dead;
+    ok_dead(WaitForMultipleObjects(2, Handles, FALSE, 0), WAIT_FAILED);
+    ok_dead(WaitForMultipleObjectsEx(_countof(Handles), Handles, FALSE, 0, TRUE), WAIT_FAILED);
+    ok_dead(SignalObjectAndWait(Signal, Dead, 0, FALSE), WAIT_FAILED);
+    ok_dead(pMsgWaitForMultipleObjectsEx(1, &Dead, 0, 0, 0), WAIT_FAILED);
+
+    if (!Pool)
+    {
+        SetStdHandle(STD_OUTPUT_HANDLE, Saved);
+        return;
+    }
+
+    /* A callback does not come for the dead value: the live wait that is registered after it is answered, and both are
+     * gone with their callbacks before the count is read */
+    DeadCallbacks = 0;
+    Wait = Live = NULL;
+    RegisterWaitForSingleObject(&Wait, Dead, DeadCallback, NULL, INFINITE, WT_EXECUTEONLYONCE);
+    SetEvent(Signal);
+    ok(RegisterWaitForSingleObject(&Live, Signal, LiveCallback, Done, INFINITE, WT_EXECUTEONLYONCE),
+       "%s: RegisterWaitForSingleObject failed: %lu\n", What, GetLastError());
+    ok(WaitForSingleObject(Done, 30000) == WAIT_OBJECT_0, "%s: no callback for the live event\n", What);
+    if (Wait)
+        UnregisterWaitEx(Wait, INVALID_HANDLE_VALUE);
+    if (Live)
+        UnregisterWaitEx(Live, INVALID_HANDLE_VALUE);
+    ok(DeadCallbacks == 0, "%s: %ld callbacks for a dead handle\n", What, DeadCallbacks);
+    SetStdHandle(STD_OUTPUT_HANDLE, Saved);
+
+    /* a live handle with its low bits set, which looks like the value of a console handle */
+    SetEvent(Signal);
+    Live = (HANDLE)((ULONG_PTR)Signal | 3);
+    ok(WaitForSingleObject(Live, 0) == WAIT_OBJECT_0, "%s: a live event with its low bits set: error %lu\n", What, GetLastError());
+    ok(pMsgWaitForMultipleObjectsEx(1, &Live, 0, 0, 0) == WAIT_OBJECT_0, "%s: MsgWaitForMultipleObjectsEx, a live event with its low bits set: error %lu\n", What,
+       GetLastError());
+    ResetEvent(Signal);
+}
+
+/* a live handle with its two low bits set is the same handle, although it looks like the value of a console handle */
+static void TestLiveHandles(void)
+{
+    WCHAR Path[MAX_PATH], File[MAX_PATH];
+    FILE_STANDARD_INFORMATION Standard;
+    LARGE_INTEGER Size;
+    HANDLE Object, Handle, Read, Write;
+    DWORD Value;
+
+    GetTempPathW(_countof(Path), Path);
+    GetTempFileNameW(Path, L"cwh", 0, File);
+    Object = CreateFileW(File, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    ok(Object != INVALID_HANDLE_VALUE, "%ls: error %lu\n", File, GetLastError());
+    SetFilePointer(Object, 32, NULL, FILE_BEGIN);
+    SetEndOfFile(Object);
+    Handle = (HANDLE)((ULONG_PTR)Object | 3);
+    ok(GetFileType(Handle) == FILE_TYPE_DISK, "file: GetFileType %lu, error %lu\n", GetFileType(Handle), GetLastError());
+    ok(GetFileSize(Handle, NULL) == 32, "file: GetFileSize: error %lu\n", GetLastError());
+    ok(GetFileSizeEx(Handle, &Size) && Size.QuadPart == 32, "file: GetFileSizeEx: error %lu\n", GetLastError());
+    ok(pGetFileInformationByHandleEx(Handle, FILE_STANDARD_INFO_CLASS, &Standard, sizeof(Standard)),
+       "file: GetFileInformationByHandleEx: error %lu\n", GetLastError());
+    ok(CancelIo(Handle), "file: CancelIo: error %lu\n", GetLastError());
+    CloseHandle(Object);
+
+    ok(CreatePipe(&Read, &Write, NULL, 0), "CreatePipe: error %lu\n", GetLastError());
+    Handle = (HANDLE)((ULONG_PTR)Read | 3);
+    ok(GetFileType(Handle) == FILE_TYPE_PIPE, "pipe: GetFileType %lu, error %lu\n", GetFileType(Handle), GetLastError());
+    ok(PeekNamedPipe(Handle, NULL, 0, NULL, &Value, NULL), "pipe: PeekNamedPipe: error %lu\n", GetLastError());
+    ok(GetNamedPipeInfo(Handle, &Value, NULL, NULL, NULL), "pipe: GetNamedPipeInfo: error %lu\n", GetLastError());
+    ok(GetNamedPipeHandleStateA(Handle, &Value, NULL, NULL, NULL, NULL, 0), "pipe: GetNamedPipeHandleState: error %lu\n", GetLastError());
+    CloseHandle(Read);
+    CloseHandle(Write);
+}
+
+static void TestDeadHandle(PCWSTR Name)
+{
+    HANDLE Saved = GetStdHandle(STD_ERROR_HANDLE), Dead, Object, Taken, Client, Signal, Done, Holder;
+    WCHAR Path[MAX_PATH], File[MAX_PATH];
+    CHAR What[64];
+    HMODULE Kernel32 = GetModuleHandleW(L"kernel32.dll"), User32 = LoadLibraryW(L"user32.dll");
+
+    pGetFileInformationByHandleEx = (FN_GetFileInformationByHandleEx)GetProcAddress(Kernel32, "GetFileInformationByHandleEx");
+    pSetFileInformationByHandle = (FN_SetFileInformationByHandle)GetProcAddress(Kernel32, "SetFileInformationByHandle");
+    pGetFinalPathNameByHandleW = (FN_GetFinalPathNameByHandleW)GetProcAddress(Kernel32, "GetFinalPathNameByHandleW");
+    pGetVolumeInformationByHandleW = (FN_GetVolumeInformationByHandleW)GetProcAddress(Kernel32, "GetVolumeInformationByHandleW");
+    pReOpenFile = (FN_ReOpenFile)GetProcAddress(Kernel32, "ReOpenFile");
+    pCancelIoEx = (FN_CancelIoEx)GetProcAddress(Kernel32, "CancelIoEx");
+    pSetFileCompletionNotificationModes = (FN_SetFileCompletionNotificationModes)GetProcAddress(Kernel32, "SetFileCompletionNotificationModes");
+    pMsgWaitForMultipleObjectsEx = (FN_MsgWaitForMultipleObjectsEx)GetProcAddress(User32, "MsgWaitForMultipleObjectsEx");
+    if (!pGetVolumeInformationByHandleW || !pSetFileInformationByHandle || !pMsgWaitForMultipleObjectsEx)
+    {
+        skip("no file calls by handle\n");
+        return;
+    }
+
+    Signal = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Done = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Dead = DeadConsoleHandle(Name);
+    if (Dead == INVALID_HANDLE_VALUE)
+        goto Cleanup;
+    if (!((ULONG_PTR)Dead & 3))
+    {
+        skip("console handles are handles of the kernel here\n");
+        goto Cleanup;
+    }
+
+    /* The calls refuse a dead value that is a standard handle. Another one is the same value as a live handle with its two
+     * low bits set. */
+    ok(SetStdHandle(STD_ERROR_HANDLE, Dead), "SetStdHandle failed: %lu\n", GetLastError());
+
+    /* the number names nothing */
+    StringCchPrintfA(What, _countof(What), "closed %ls", Name);
+    CheckDeadFile(What, Dead, FALSE);
+    CheckDeadPipe(What, Dead);
+    CheckDeadMailslot(What, Dead);
+    CheckDeadWaits(What, Dead, Signal, Done, FALSE);
+
+    /* An event has the number while the next object is opened, so that the object does not get it by itself */
+    Holder = TakeNumber(Dead, Signal);
+    ok(Holder != NULL, "the number of the closed handle did not come up\n");
+    if (!Holder)
+        goto Cleanup;
+
+    /* it names a file */
+    GetTempPathW(_countof(Path), Path);
+    GetTempFileNameW(Path, L"cwh", 0, File);
+    Object = CreateFileW(File, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                         CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OVERLAPPED, NULL);
+    ok(Object != INVALID_HANDLE_VALUE, "%ls: error %lu\n", File, GetLastError());
+    SetFilePointer(Object, 32, NULL, FILE_BEGIN);
+    SetEndOfFile(Object);
+    CloseHandle(Holder);
+    Taken = TakeNumber(Dead, Object);
+    ok(Taken != NULL, "the number of the closed handle did not come up for a file\n");
+    if (Taken)
+    {
+        ok(GetFileType(Taken) == FILE_TYPE_DISK, "the file under the number: error %lu\n", GetLastError());
+        StringCchPrintfA(What, _countof(What), "closed %ls, now a file", Name);
+        CheckDeadFile(What, Dead, TRUE);
+        /* not a standard handle either */
+        SetStdHandle(STD_ERROR_HANDLE, Saved);
+        ok_dead(pCancelIoEx(Dead, NULL), FALSE);
+        SetStdHandle(STD_ERROR_HANDLE, Dead);
+        CloseHandle(Taken);
+    }
+    Holder = TakeNumber(Dead, Signal);
+    CloseHandle(Object);
+
+    /* a pipe */
+    StringCchPrintfW(Path, _countof(Path), L"\\\\.\\pipe\\cwh%lx", GetCurrentProcessId());
+    Object = CreateNamedPipeW(Path, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT, 1, 64, 64, 0, NULL);
+    Client = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    ok(Object != INVALID_HANDLE_VALUE && Client != INVALID_HANDLE_VALUE, "pipe: error %lu\n", GetLastError());
+    CloseHandle(Holder);
+    Taken = TakeNumber(Dead, Object);
+    ok(Taken != NULL, "the number of the closed handle did not come up for a pipe\n");
+    if (Taken)
+    {
+        ok(GetFileType(Taken) == FILE_TYPE_PIPE, "the pipe under the number: error %lu\n", GetLastError());
+        StringCchPrintfA(What, _countof(What), "closed %ls, now a pipe", Name);
+        CheckDeadPipe(What, Dead);
+        CloseHandle(Taken);
+    }
+    Holder = TakeNumber(Dead, Signal);
+    CloseHandle(Client);
+    CloseHandle(Object);
+
+    StringCchPrintfW(Path, _countof(Path), L"\\\\.\\mailslot\\cwh%lx", GetCurrentProcessId());
+    Object = CreateMailslotW(Path, 0, 0, NULL);
+    ok(Object != INVALID_HANDLE_VALUE, "mailslot: error %lu\n", GetLastError());
+    CloseHandle(Holder);
+    Taken = TakeNumber(Dead, Object);
+    ok(Taken != NULL, "the number of the closed handle did not come up for a mailslot\n");
+    if (Taken)
+    {
+        StringCchPrintfA(What, _countof(What), "closed %ls, now a mailslot", Name);
+        CheckDeadMailslot(What, Dead);
+        CloseHandle(Taken);
+    }
+    Holder = TakeNumber(Dead, Signal);
+    CloseHandle(Object);
+
+    /* an event that is signaled */
+    Object = CreateEventW(NULL, TRUE, TRUE, NULL);
+    CloseHandle(Holder);
+    Taken = TakeNumber(Dead, Object);
+    ok(Taken != NULL, "the number of the closed handle did not come up for an event\n");
+    if (Taken)
+    {
+        ok(WaitForSingleObject(Taken, 0) == WAIT_OBJECT_0, "the event under the number: error %lu\n", GetLastError());
+        StringCchPrintfA(What, _countof(What), "closed %ls, now an event", Name);
+        CheckDeadWaits(What, Dead, Signal, Done, TRUE);
+        CloseHandle(Taken);
+    }
+    CloseHandle(Object);
+
+Cleanup:
+    SetStdHandle(STD_ERROR_HANDLE, Saved);
+    CloseHandle(Done);
+    CloseHandle(Signal);
+}
+
 START_TEST(ConsoleWaitHandle)
 {
     HMODULE Ntdll = GetModuleHandleW(L"ntdll.dll");
@@ -284,4 +661,8 @@ START_TEST(ConsoleWaitHandle)
 
     CloseHandle(Output);
     CloseHandle(Input);
+
+    TestDeadHandle(L"CONIN$");
+    TestDeadHandle(L"CONOUT$");
+    TestLiveHandles();
 }

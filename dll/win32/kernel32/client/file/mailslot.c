@@ -124,7 +124,7 @@ GetMailslotInfo(IN HANDLE hMailslot,
     NTSTATUS Status;
     LARGE_INTEGER Timeout;
 
-    Status = NtQueryInformationFile(hMailslot,
+    Status = NtQueryInformationFile(NonConsoleHandle(hMailslot),
                                     &Iosb,
                                     &Buffer,
                                     sizeof(FILE_MAILSLOT_QUERY_INFORMATION),
@@ -190,7 +190,7 @@ SetMailslotInfo(IN HANDLE hMailslot,
 
     Buffer.ReadTimeout = &Timeout;
 
-    Status = NtSetInformationFile(hMailslot,
+    Status = NtSetInformationFile(NonConsoleHandle(hMailslot),
                                   &Iosb,
                                   &Buffer,
                                   sizeof(FILE_MAILSLOT_SET_INFORMATION),
