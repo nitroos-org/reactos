@@ -142,7 +142,7 @@ I_BrowserrQueryStatistics(
     LPBROWSER_STATISTICS *Statistics)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 
@@ -177,7 +177,7 @@ NetrBrowserStatisticsGet(
     LPBROWSER_STATISTICS_STRUCT StatisticsStruct)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 

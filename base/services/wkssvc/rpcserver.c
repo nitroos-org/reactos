@@ -1487,7 +1487,9 @@ NetrGetJoinableOUs2(
     wchar_t ***OUs)
 {
     UNIMPLEMENTED;
-    return 0;
+
+    /* No domain can be asked */
+    return ERROR_NO_SUCH_DOMAIN;
 }
 
 
@@ -1549,7 +1551,7 @@ NetrEnumerateComputerNames(
     PNET_COMPUTER_NAME_ARRAY *ComputerNames)
 {
     UNIMPLEMENTED;
-    return 0;
+    return ERROR_NOT_SUPPORTED;
 }
 
 /* EOF */

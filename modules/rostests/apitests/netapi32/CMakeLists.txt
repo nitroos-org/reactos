@@ -17,6 +17,7 @@ list(APPEND SOURCE
     DsRoleGetPrimaryDomainInformation.c
     LsarSetInformationTrustedDomain.c
     NetApiLeak.c
+    NetCallsWithoutData.c
     NetDisplay.c
     NetDisplayCollation.c
     NetEnum.c
