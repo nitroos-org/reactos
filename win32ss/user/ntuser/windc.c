@@ -1790,10 +1790,15 @@ UserGethWnd( HDC hdc, PWNDOBJ *pwndo)
   return hWnd;
 }
 
-HDC APIENTRY
-NtUserGetDCEx(HWND hWnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
+/*
+ * The body of NtUserGetDCEx and of NtUserGetDC. With KeepDesktopUnclipped the desktop window does not clip its children:
+ * what GetDC of the desktop window draws reaches the screen under the windows on it, as GetDC(NULL) does. The desktop
+ * window still clips its children where the system paints it (BeginPaint).
+ */
+static HDC
+UserGetDCOfHandle(HWND hWnd OPTIONAL, HANDLE ClipRegion, ULONG Flags, BOOL KeepDesktopUnclipped)
 {
-  PWND Wnd=NULL;
+  PWND Wnd = NULL;
   HDC Ret = NULL;
 
   TRACE("Enter NtUserGetDCEx: hWnd %p, ClipRegion %p, Flags %x.\n",
@@ -1804,6 +1809,10 @@ NtUserGetDCEx(HWND hWnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
   {
       goto Exit; // Return NULL
   }
+
+  if (KeepDesktopUnclipped && Wnd && UserIsDesktopWindow(Wnd))
+      Flags |= DCX_NOCLIPCHILDREN;
+
   Ret = UserGetDCEx(Wnd, ClipRegion, Flags);
   UserScreenDcOfCaller(Ret, Wnd);
 
@@ -1811,6 +1820,12 @@ Exit:
   TRACE("Leave NtUserGetDCEx, ret=%p\n", Ret);
   UserLeave();
   return Ret;
+}
+
+HDC APIENTRY
+NtUserGetDCEx(HWND hWnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
+{
+  return UserGetDCOfHandle(hWnd, ClipRegion, Flags, FALSE);
 }
 
 /*
@@ -1834,9 +1849,7 @@ NtUserGetWindowDC(HWND hWnd)
 HDC APIENTRY
 NtUserGetDC(HWND hWnd)
 {
- TRACE("NtUGetDC -> %p:%x\n", hWnd, !hWnd ? DCX_CACHE | DCX_WINDOW : DCX_USESTYLE);
-
-  return NtUserGetDCEx(hWnd, NULL, NULL == hWnd ? DCX_CACHE | DCX_WINDOW : DCX_USESTYLE);
+  return UserGetDCOfHandle(hWnd, NULL, NULL == hWnd ? DCX_CACHE | DCX_WINDOW : DCX_USESTYLE, TRUE);
 }
 
 /*!
