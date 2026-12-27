@@ -1557,8 +1557,9 @@ static void row_label(void)
             printf("MEAS label MoveFileEx(replace) %s\n", MoveFileExW(q, p, MOVEFILE_REPLACE_EXISTING) ? "succeeded" : "failed");
         print_label(v ? "ReplaceFile: file under the target name after" : "MoveFileEx: file under the target name after", p);
     }
-    /* the call the engine itself makes for a replaced file (the backend's rename): it must give the answer of MoveFileEx, which is the one Windows gives for the
-     * same native call: the file under the target name carries the label and audit list of the SOURCE (here the staged file's: none), not the target's */
+    /* the call the engine itself makes for a replaced file (the backend's rename). This row runs on our system only and shows what that rename leaves: the
+     * file under the target name carries the label and audit list of the SOURCE (here the staged file's: none), not the target's, which is also what the
+     * measured MoveFileEx(replace) line of Windows says (l369). The engine's own call was not run on Windows. */
     {
         char before_t[300], before_s[300], after[300];
         int r;
@@ -1578,7 +1579,7 @@ static void row_label(void)
         label_text(p, after, sizeof(after));
         printf("MEAS label engine rename: target before %s | source before %s | under the target name after %s (rc %d)\n", before_t, before_s, after, r);
         NUT_CHECK(r == NU_FS_OK && strstr(before_t, "ML") && strstr(before_t, "AU") && strcmp(before_s, "?") && !strcmp(after, before_s),
-                  "the engine's rename leaves the SOURCE's label and audit list under the target name, as MoveFileEx does (before: target %s, source %s; after: %s)\n", before_t, before_s, after);
+                  "the engine's rename leaves the SOURCE's label and audit list under the target name (on ours; the measured MoveFileEx line of Windows says the same, the engine's own call was not run there) (before: target %s, source %s; after: %s)\n", before_t, before_s, after);
     }
     wenv_close(&e);
 }
