@@ -66,15 +66,17 @@ struct metadc *get_metadc_ptr( HDC hdc )
 
 static BOOL metadc_write_record( struct metadc *metadc, METARECORD *mr, unsigned int rlen )
 {
-    DWORD len, size;
+    ULONGLONG len, size;
     METAHEADER *mh;
 
-    len = metadc->mh->mtSize * sizeof(WORD) + rlen;
+    len = (ULONGLONG)metadc->mh->mtSize * sizeof(WORD) + rlen;
+    if (len > MAXDWORD) return FALSE;
     size = HeapSize( GetProcessHeap(), 0, metadc->mh );
     if (len > size)
     {
         size += size / sizeof(WORD) + rlen;
-        mh = HeapReAlloc( GetProcessHeap(), 0, metadc->mh, size );
+        if (size > MAXDWORD) size = len;
+        mh = HeapReAlloc( GetProcessHeap(), 0, metadc->mh, (SIZE_T)size );
         if (!mh) return FALSE;
         metadc->mh = mh;
     }
@@ -387,6 +389,8 @@ static BOOL metadc_poly( HDC hdc, short func, POINTS *pt, short count )
     DWORD len;
     METARECORD *mr;
 
+    /* The count of the record is 16 bits: more points than that can come out negative here */
+    if (count < 0) return FALSE;
     len = sizeof(METARECORD) + count * 4;
     if (!(mr = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, len )))
         return FALSE;
@@ -450,10 +454,18 @@ BOOL METADC_PolyPolygon( HDC hdc, const POINT *pt, const INT *counts, UINT polyg
 
     for (i = 0; i < polygons; i++)
          totalpoint16 += counts[i];
+    /* as in metadc_poly */
+    if (totalpoint16 < 0) return FALSE;
 
-    /* allocate space for all points */
+    /* allocate space for all points, and for one count of each polygon */
     pts=HeapAlloc( GetProcessHeap(), 0, sizeof(POINTS) * totalpoint16 );
-    pointcounts = HeapAlloc( GetProcessHeap(), 0, sizeof(INT16) * totalpoint16 );
+    pointcounts = HeapAlloc( GetProcessHeap(), 0, sizeof(INT16) * polygons );
+    if (!pts || !pointcounts)
+    {
+         HeapFree( GetProcessHeap(), 0, pts );
+         HeapFree( GetProcessHeap(), 0, pointcounts );
+         return FALSE;
+    }
 
     /* copy point counts */
     for (i = 0; i < polygons; i++)
@@ -892,6 +904,8 @@ static BOOL metadc_text( HDC hdc, short x, short y, UINT16 flags, const RECT16 *
     METARECORD *mr;
     BOOL isrect = flags & (ETO_CLIPPED | ETO_OPAQUE);
 
+    /* as in metadc_poly */
+    if (count < 0) return FALSE;
     len = sizeof(METARECORD) + (((count + 1) >> 1) * 2) + 2 * sizeof(short)
             + sizeof(UINT16);
     if (isrect) len += sizeof(RECT16);

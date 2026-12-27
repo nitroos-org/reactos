@@ -165,6 +165,7 @@ list(APPEND SOURCE
     SetBrushOrgEx.c
     SetDCPenColor.c
     SetDIBits.c
+    SetDIBitsCore.c
     SetDIBitsToDevice.c
     SetDIBitsToDeviceRle.c
     SetLayout.c
@@ -177,6 +178,7 @@ list(APPEND SOURCE
     ShapeRobustness.c
     ShapesMetafileDC.c
     ShapeTransform.c
+    TextOutLong.c
     StretchBlt.c
     TextTransform.c
     ThreadContextGdi.c

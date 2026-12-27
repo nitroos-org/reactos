@@ -56,28 +56,35 @@ struct emf
 #define HANDLE_LIST_INC 20
 static const RECTL empty_bounds = { 0, 0, -1, -1 };
 
+/* As many points, polygons and types together fit in a record whose size is a DWORD */
+#define MAX_RECORD_POINTS 0x10000000
+
 static BOOL emfdc_record( struct emf *emf, EMR *emr )
 {
-    DWORD len, size;
+    const DWORD old_len = emf->emh->nBytes;
+    ULONGLONG len, size;
     ENHMETAHEADER *emh;
 
     TRACE( "record %d, size %d\n", emr->iType, emr->nSize );
 
     assert( !(emr->nSize & 3) );
 
-    emf->emh->nBytes += emr->nSize;
-    emf->emh->nRecords++;
+    /* A record that cannot be added leaves the metafile and its size as they are */
+    len = (ULONGLONG)old_len + emr->nSize;
+    if (len > MAXDWORD) return FALSE;
 
     size = HeapSize( GetProcessHeap(), 0, emf->emh );
-    len = emf->emh->nBytes;
     if (len > size)
     {
         size += (size / 2) + emr->nSize;
-        emh = HeapReAlloc( GetProcessHeap(), 0, emf->emh, size );
+        if (size > MAXDWORD) size = len;
+        emh = HeapReAlloc( GetProcessHeap(), 0, emf->emh, (SIZE_T)size );
         if (!emh) return FALSE;
         emf->emh = emh;
     }
-    memcpy( (char *)emf->emh + emf->emh->nBytes - emr->nSize, emr, emr->nSize );
+    memcpy( (char *)emf->emh + old_len, emr, emr->nSize );
+    emf->emh->nBytes = (DWORD)len;
+    emf->emh->nRecords++;
     return TRUE;
 }
 
@@ -889,11 +896,13 @@ static BOOL emfdc_polylinegon( WINEDC *dc_attr, const POINT *points, INT count, 
     struct emf *emf = dc_attr->emf;
     EMRPOLYLINE *emr;
     DWORD size;
-    BOOL ret, use_small_emr = can_use_short_points( points, count );
+    BOOL ret, use_small_emr;
 
+    if (count < 0 || count > MAX_RECORD_POINTS) return FALSE;
+    use_small_emr = can_use_short_points( points, count );
     size = use_small_emr ? (DWORD)offsetof( EMRPOLYLINE16, apts[count] ) : (DWORD)offsetof( EMRPOLYLINE, aptl[count] );
 
-    emr = HeapAlloc( GetProcessHeap(), 0, size );
+    if (!(emr = HeapAlloc( GetProcessHeap(), 0, size ))) return FALSE;
     emr->emr.iType = use_small_emr ? type + EMR_POLYLINE16 - EMR_POLYLINE : type;
     emr->emr.nSize = size;
     emr->cptl = count;
@@ -945,9 +954,16 @@ static BOOL emfdc_poly_polylinegon( struct emf *emf, const POINT *pt, const INT 
     DWORD cptl = 0, poly, size;
     BOOL ret, use_small_emr, bounds_valid = TRUE;
 
-    for(poly = 0; poly < polys; poly++) {
+    /* A negative count is too large as well */
+    for(poly = 0; poly < polys && poly < MAX_RECORD_POINTS; poly++) {
+        if ((DWORD)counts[poly] > MAX_RECORD_POINTS - cptl) break;
         cptl += counts[poly];
         if(counts[poly] < 2) bounds_valid = FALSE;
+    }
+    if (poly < polys)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
     }
     if(!cptl) bounds_valid = FALSE;
     use_small_emr = can_use_short_points( pt, cptl );
@@ -958,7 +974,7 @@ static BOOL emfdc_poly_polylinegon( struct emf *emf, const POINT *pt, const INT 
     else
         size += cptl * sizeof(POINTL);
 
-    emr = HeapAlloc( GetProcessHeap(), 0, size );
+    if (!(emr = HeapAlloc( GetProcessHeap(), 0, size ))) return FALSE;
 
     emr->emr.iType = type;
     if(use_small_emr) emr->emr.iType += EMR_POLYPOLYLINE16 - EMR_POLYPOLYLINE;
@@ -1005,9 +1021,11 @@ BOOL EMFDC_PolyDraw( WINEDC *dc_attr, const POINT *pts, const BYTE *types, DWORD
     EMRPOLYDRAW *emr;
     BOOL ret;
     BYTE *types_dest;
-    BOOL use_small_emr = can_use_short_points( pts, count );
+    BOOL use_small_emr;
     DWORD size;
 
+    if (count > MAX_RECORD_POINTS) return FALSE;
+    use_small_emr = can_use_short_points( pts, count );
     size = use_small_emr ? (DWORD)offsetof( EMRPOLYDRAW16, apts[count] )
         : (DWORD)offsetof( EMRPOLYDRAW, aptl[count] );
     size += (count + 3) & ~3;
@@ -1154,16 +1172,23 @@ BOOL EMFDC_ExtTextOut( WINEDC *dc_attr, INT x, INT y, UINT flags, const RECT *re
     int text_height = 0;
     int text_width = 0;
     TEXTMETRICW tm;
+    /* With ETO_PDY each character has a horizontal and a vertical distance */
+    const BOOL pdy = dx && (flags & ETO_PDY);
+    const UINT dx_size = pdy ? 2 * sizeof(INT) : sizeof(INT);
+    INT rise = 0, max_rise = 0, min_rise = 0;
+    ULONGLONG size64;
     DWORD size;
     BOOL ret;
 
     if (count > INT_MAX) return FALSE;
 
-    size = sizeof(*emr) + ((count+1) & ~1) * sizeof(WCHAR) + count * sizeof(INT);
+    size64 = (ULONGLONG)sizeof(*emr) + (ULONGLONG)((count+1) & ~1) * sizeof(WCHAR) + (ULONGLONG)count * dx_size;
+    if (size64 > MAXLONG) return FALSE;
+    size = (DWORD)size64;
 
     TRACE( "%s %s count %d size = %d\n", debugstr_wn(str, count),
            wine_dbgstr_rect(rect), count, size );
-    emr = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, size );
+    if (!(emr = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, size ))) return FALSE;
 
     if (GetGraphicsMode(dc_attr->hdc) == GM_COMPATIBLE)
     {
@@ -1215,8 +1240,15 @@ BOOL EMFDC_ExtTextOut( WINEDC *dc_attr, INT x, INT y, UINT flags, const RECT *re
     {
         UINT i;
         SIZE str_size;
-        memcpy( (char*)emr + emr->emrtext.offDx, dx, count * sizeof(INT) );
-        for (i = 0; i < count; i++) text_width += dx[i];
+        memcpy( (char*)emr + emr->emrtext.offDx, dx, (SIZE_T)count * dx_size );
+        for (i = 0; i < count; i++)
+        {
+            text_width += dx[pdy ? 2 * i : i];
+            if (!pdy) continue;
+            rise += dx[2 * i + 1];
+            max_rise = max( max_rise, rise );
+            min_rise = min( min_rise, rise );
+        }
         if (GetTextExtentPoint32W( dc_attr->hdc, str, count, &str_size ))
             text_height = str_size.cy;
     }
@@ -1280,6 +1312,8 @@ BOOL EMFDC_ExtTextOut( WINEDC *dc_attr, INT x, INT y, UINT flags, const RECT *re
         emr->rclBounds.top    = y;
         emr->rclBounds.bottom = y + text_height + 1;
     }
+    emr->rclBounds.top    -= max_rise;
+    emr->rclBounds.bottom -= min_rise;
     emfdc_update_bounds( emf, &emr->rclBounds );
 
 no_bounds:
@@ -1733,6 +1767,20 @@ err:
     return ret;
 }
 
+/* Number of bytes to record for that many lines of a DIB with a BITMAPINFOHEADER. biSizeImage may be 0
+   for an uncompressed image, whose bits are there all the same */
+static ULONGLONG get_dib_bits_size( const BITMAPINFO *info, ULONGLONG lines, const void *bits )
+{
+    const BITMAPINFOHEADER *bih = &info->bmiHeader;
+    ULONGLONG line;
+
+    if (!bits || bih->biWidth < 0 || (bih->biCompression != BI_RGB && bih->biCompression != BI_BITFIELDS))
+        return bih->biSizeImage;
+    line = (((ULONGLONG)bih->biWidth * bih->biPlanes * bih->biBitCount + 31) & ~31ULL) / 8;
+    if (lines && line > MAXLONG / lines) return MAXLONG;
+    return max( bih->biSizeImage, line * lines );
+}
+
 BOOL EMFDC_StretchDIBits( WINEDC *dc_attr, INT x_dst, INT y_dst, INT width_dst, INT height_dst,
                           INT x_src, INT y_src, INT width_src, INT height_src, const void *bits,
                           const BITMAPINFO *info, UINT usage, DWORD rop )
@@ -1740,7 +1788,8 @@ BOOL EMFDC_StretchDIBits( WINEDC *dc_attr, INT x_dst, INT y_dst, INT width_dst, 
     EMRSTRETCHDIBITS *emr;
     BOOL ret;
     UINT bmi_size, emr_size;
-    ULONGLONG emr_size64;
+    ULONGLONG emr_size64, bits_size;
+    LONGLONG lines;
 
     /* The sizes below read a BITMAPINFOHEADER: a core header has none of those fields (they would
        come from its colour table and bits), so it cannot be recorded as it is */
@@ -1751,7 +1800,9 @@ BOOL EMFDC_StretchDIBits( WINEDC *dc_attr, INT x_dst, INT y_dst, INT width_dst, 
 
     /* biSizeImage is the caller's: in 32 bits the record size wrapped and the copy of the bits
        below ran past the record */
-    emr_size64 = (ULONGLONG)sizeof (EMRSTRETCHDIBITS) + bmi_size + info->bmiHeader.biSizeImage;
+    lines = info->bmiHeader.biHeight;
+    bits_size = get_dib_bits_size( info, lines < 0 ? -lines : lines, bits );
+    emr_size64 = (ULONGLONG)sizeof (EMRSTRETCHDIBITS) + bmi_size + bits_size;
     if (emr_size64 > MAXLONG) return 0;
     emr_size = (UINT)emr_size64;
     if (!(emr = HeapAlloc(GetProcessHeap(), 0, emr_size ))) return 0;
@@ -1760,7 +1811,7 @@ BOOL EMFDC_StretchDIBits( WINEDC *dc_attr, INT x_dst, INT y_dst, INT width_dst, 
     memcpy( &emr[1], info, bmi_size);
 
     /* write bitmap bits to the record */
-    memcpy ( (BYTE *)&emr[1] + bmi_size, bits, info->bmiHeader.biSizeImage );
+    memcpy ( (BYTE *)&emr[1] + bmi_size, bits, (SIZE_T)bits_size );
 
     /* fill in the EMR header at the front of our piece of memory */
     emr->emr.iType = EMR_STRETCHDIBITS;
@@ -1778,7 +1829,7 @@ BOOL EMFDC_StretchDIBits( WINEDC *dc_attr, INT x_dst, INT y_dst, INT width_dst, 
     emr->offBmiSrc    = sizeof (EMRSTRETCHDIBITS);
     emr->cbBmiSrc     = bmi_size;
     emr->offBitsSrc   = emr->offBmiSrc + bmi_size;
-    emr->cbBitsSrc    = info->bmiHeader.biSizeImage;
+    emr->cbBitsSrc    = (DWORD)bits_size;
 
     emr->cxSrc = width_src;
     emr->cySrc = height_src;
@@ -1801,14 +1852,20 @@ BOOL EMFDC_SetDIBitsToDevice( WINEDC *dc_attr, INT x_dst, INT y_dst, DWORD width
 {
     EMRSETDIBITSTODEVICE *emr;
     DWORD bmiSize = get_dib_info_size( info, usage );
-    /* as in EMFDC_StretchDIBits: the record size in 64 bits */
-    ULONGLONG size64 = (ULONGLONG)sizeof(EMRSETDIBITSTODEVICE) + bmiSize + info->bmiHeader.biSizeImage;
-    DWORD size = (DWORD)size64;
+    ULONGLONG size64, bits_size;
+    LONGLONG height64;
+    DWORD size;
     BOOL ret;
 
     /* as in EMFDC_StretchDIBits: no core headers */
     if (info->bmiHeader.biSize < sizeof(BITMAPINFOHEADER)) return FALSE;
+    /* and the record size in 64 bits. The bits are the lines that are set */
+    height64 = info->bmiHeader.biHeight;
+    if (height64 < 0) height64 = -height64;
+    bits_size = get_dib_bits_size( info, min( lines, (ULONGLONG)height64 ), bits );
+    size64 = (ULONGLONG)sizeof(EMRSETDIBITSTODEVICE) + bmiSize + bits_size;
     if (size64 > MAXLONG) return FALSE;
+    size = (DWORD)size64;
     if (!(emr = HeapAlloc( GetProcessHeap(), 0, size ))) return FALSE;
 
     emr->emr.iType = EMR_SETDIBITSTODEVICE;
@@ -1826,12 +1883,12 @@ BOOL EMFDC_SetDIBitsToDevice( WINEDC *dc_attr, INT x_dst, INT y_dst, DWORD width
     emr->offBmiSrc = sizeof(EMRSETDIBITSTODEVICE);
     emr->cbBmiSrc = bmiSize;
     emr->offBitsSrc = sizeof(EMRSETDIBITSTODEVICE) + bmiSize;
-    emr->cbBitsSrc = info->bmiHeader.biSizeImage;
+    emr->cbBitsSrc = (DWORD)bits_size;
     emr->iUsageSrc = usage;
     emr->iStartScan = startscan;
     emr->cScans = lines;
     memcpy( (BYTE*)emr + emr->offBmiSrc, info, bmiSize );
-    memcpy( (BYTE*)emr + emr->offBitsSrc, bits, info->bmiHeader.biSizeImage );
+    memcpy( (BYTE*)emr + emr->offBitsSrc, bits, (SIZE_T)bits_size );
 
     if ((ret = emfdc_record( dc_attr->emf, (EMR*)emr )))
         emfdc_update_bounds( dc_attr->emf, &emr->rclBounds );
@@ -2383,11 +2440,12 @@ BOOL WINAPI EMFDC_GdiComment( HDC hdc, UINT bytes, const BYTE *buffer )
     BOOL ret;
 
     if (!(dc_attr = get_dc_ptr( hdc )) || !dc_attr->emf) return FALSE;
+    if (bytes > MAXLONG) return FALSE;
 
     rounded_size = (bytes+3) & ~3;
     total = offsetof(EMRGDICOMMENT,Data) + rounded_size;
 
-    emr = HeapAlloc(GetProcessHeap(), 0, total);
+    if (!(emr = HeapAlloc(GetProcessHeap(), 0, total))) return FALSE;
     emr->emr.iType = EMR_GDICOMMENT;
     emr->emr.nSize = total;
     emr->cbData = bytes;
