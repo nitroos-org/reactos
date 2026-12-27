@@ -1237,6 +1237,8 @@ BasepAreOnDifferentVolumes(HANDLE hFile1, HANDLE hFile2)
 /*
  * Tells whether a name is a symbolic link (the tag of the name itself, not of what it points to) and,
  * if so, whether the link itself is on another volume than the open file hRef.
+ * A name that cannot be opened, or whose tag cannot be queried, is taken as not a symbolic link: the call
+ * then goes the way of a plain file (the replacement is renamed through its handle).
  */
 static
 BOOLEAN
@@ -1483,7 +1485,7 @@ ReplaceFileW(
            (the file system refuses to replace a name of a file that is open), and the call succeeds on
            Windows 10 (measured). It is then closed here and put in place by name, as without the handle.
            The same name as the replacement's own is not this case. */
-        if (BasepIsOtherNameOfFile(hReplacement, lpBackupFileName))
+        if (hReplacement && BasepIsOtherNameOfFile(hReplacement, lpBackupFileName))
         {
             NtClose(hReplacement);
             hReplacement = NULL;
