@@ -1842,6 +1842,47 @@ static void row_cmd(void)
             DeleteFileW(sp);
             DeleteFileW(bp);
         }
+        /* a file that cannot be read for a reason other than damage is not "unreadable": a program holds it open, or it is not a file at all */
+        {
+            HANDLE h = CreateFileW(sp, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            DWORD n;
+
+            NUT_CHECK(h != INVALID_HANDLE_VALUE, "the state held open without sharing\n");
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                WriteFile(h, "garbage", 7, &n, NULL);
+                rc = cmd_run(&cfg, 7, 0);
+                NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "not because it is damaged") && GetFileAttributesW(bp) == INVALID_FILE_ATTRIBUTES,
+                          "forget-state while another program holds the file: refused, nothing moved (exit %d: %s)\n", rc, g_cmd_out);
+                CloseHandle(h);
+                NUT_CHECK(GetFileAttributesW(sp) != INVALID_FILE_ATTRIBUTES, "...and the file is still there\n");
+                rc = cmd_run(&cfg, 7, 0);
+                NUT_CHECK(rc == NU_CMD_OK && GetFileAttributesW(bp) != INVALID_FILE_ATTRIBUTES, "...and once it is free the command puts it aside (exit %d: %s)\n", rc, g_cmd_out);
+            }
+            DeleteFileW(sp);
+            DeleteFileW(bp);
+            /* larger than the limit: that is damage */
+            h = CreateFileW(sp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                static char big[8192];
+
+                memset(big, '{', sizeof(big));
+                WriteFile(h, big, sizeof(big), &n, NULL);
+                CloseHandle(h);
+                rc = cmd_run(&cfg, 7, 0);
+                NUT_CHECK(rc == NU_CMD_OK && GetFileAttributesW(bp) != INVALID_FILE_ATTRIBUTES, "a state larger than the limit is put aside (exit %d: %s)\n", rc, g_cmd_out);
+            }
+            DeleteFileW(sp);
+            DeleteFileW(bp);
+            /* a directory where the file should be: not a state that can be read and not a file to move */
+            if (CreateDirectoryW(sp, NULL))
+            {
+                rc = cmd_run(&cfg, 7, 0);
+                NUT_CHECK(rc == NU_CMD_FAILED && GetFileAttributesW(bp) == INVALID_FILE_ATTRIBUTES, "forget-state with a directory in the place of the file: refused, nothing moved (exit %d: %s)\n", rc, g_cmd_out);
+                RemoveDirectoryW(sp);
+            }
+        }
     }
     /* forget-state from the same account without the Administrators group (a restricted token of this process, the group deny-only: what a
      * non-elevated administrator token looks like): refused before anything is opened, and the unreadable file stays where it is */

@@ -575,18 +575,34 @@ int nu_cmd_forget_state(const nu_cmd_cfg *cfg)
     }
     else
     {
+        int proof = 0;                                  /* the file is unreadable as a state: it was read whole and does not parse, or it is larger than the limit */
+
         if (r == NU_FS_OK)
         {
             rc = nu_state_parse(d, n, &st);
             free(d);
+            proof = rc != NU_OK;
+        }
+        else if (r == NU_FS_ERR)
+        {
+            /* the read says "error" for a file that is too large and also for an I/O error, a lock held by another program, a refused access and
+             * a lack of memory: only the size, asked on its own, tells the first from the others */
+            uint8_t h[32];
+            int ex = 0;
+            uint64_t sz = 0;
+
+            proof = s.fs->hash(s.fs->ctx, NU_P_STATE, h, &ex, &sz) == NU_FS_OK && ex && sz > STATE_MAX;
         }
         if (r == NU_FS_OK && rc == NU_OK)
         {
             say(cfg, "refused: the saved state can be read, so its rollback floors are kept; nothing was changed");
             ec = NU_CMD_FAILED;
         }
-        else if (r != NU_FS_OK && r != NU_FS_ERR)
-            ec = failed(cfg, "forget-state", NU_E_FS, "");
+        else if (!proof)
+        {
+            say(cfg, "refused: the saved state could not be read, but not because it is damaged (it may be in use, or the disk may have failed): nothing was changed");
+            ec = NU_CMD_FAILED;
+        }
         else if ((rc = nu_txn_installed_seq(&s.env, &seq)) != NU_OK)
             ec = failed(cfg, "forget-state: the installed release cannot be read, so nothing is changed", rc, "");
         else
