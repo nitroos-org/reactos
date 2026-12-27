@@ -98,6 +98,15 @@ typedef struct _GUI_CONSOLE_DATA
     HANDLE hWakeEvent;          /* The input thread's wake event, set by PM_CREATE_CONSOLE */
     CLIENT_ID InitialLeader;    /* The process and thread that created the console: written to the window as it is created */
     LIST_ENTRY InputThreadLink; /* In the input thread's window list (that thread only) */
+    BOOLEAN WindowDestroying;   /* The input thread is destroying the window itself (that thread only) */
+    /*
+     * The record of this window data in csrss's own list (guiterm.c, under its lock): csrss has posted the creation
+     * or the end of its window to the input thread, or that thread is creating the window. The input thread takes
+     * the window data of PM_CREATE_CONSOLE, PM_DESTROY_CONSOLE and WM_NCCREATE only with such a record.
+     */
+    LIST_ENTRY OwnLink;
+    UINT OwnState;              /* 0 (not listed) or GUI_OWN_* */
+    ULONG_PTR OwnThread;        /* The input thread the record is for */
     DWORD BlinkRestartTick;     /* When the blink timer was last (re)started (window thread only) */
     DWORD PaintCost;            /* Milliseconds the last paint took (window thread only) */
     DWORD PaintEndTick;         /* When it ended (window thread only) */

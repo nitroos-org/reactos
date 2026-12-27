@@ -3112,10 +3112,26 @@ ConWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
      */
     if (msg == WM_NCCREATE)
     {
+        /*
+         * Only the creation the input thread makes itself: not a message another thread sent, and the creation
+         * parameter is window data this thread is creating a window for right now. Anything else creates nothing.
+         */
+        if (GuiInForeignSend() || lParam == 0 ||
+            !GuiIsCreatingWindowHere(((LPCREATESTRUCTW)lParam)->lpCreateParams))
+        {
+            return FALSE;
+        }
         return (LRESULT)OnNcCreate(hWnd, (LPCREATESTRUCTW)lParam);
     }
     else if (msg == WM_NCDESTROY)
     {
+        /*
+         * Only the destruction the input thread makes itself (window data set by OnNcCreate is ours): a message sent
+         * or posted by anyone else changes nothing
+         */
+        if (GuiInForeignSend()) return 0;
+        GuiData = (PGUI_CONSOLE_DATA)GetWindowLongPtrW(hWnd, GWLP_USERDATA);
+        if (GuiData && !GuiData->WindowDestroying) return 0;
         return OnNcDestroy(hWnd);
     }
 
