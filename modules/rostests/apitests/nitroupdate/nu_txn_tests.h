@@ -352,6 +352,17 @@ static void t_journal_damage(void)
         rc = nu_txn_boot_pending(&w.env, &needed);
         NUT_CHECK(rc == NU_OK && needed == 0 && d0 == ns_digest(&w.fs), "the peek ignores a torn tail and does not repair it: %s, needed %d\n", nu_code_name(rc), needed);
     }
+    /* the engine directory is judged before the journal in it is repaired: in a directory that others can write in, the torn tail stays as it is */
+    {
+        uint64_t d0 = ns_digest(&w.fs);
+        w.fs.untrusted_dir = "system32/nitro";
+        w.fs.mutations = 0;
+        rc = nu_txn_recover(&w.env, &res);
+        NUT_CHECK(rc == NU_E_DIR_REFUSED && w.fs.mutations == 0 && d0 == ns_digest(&w.fs), "untrusted engine directory: refused before the torn tail is repaired, nothing written (%s, %u writes)\n",
+                  nu_code_name(rc), w.fs.mutations);
+        nu_txn_result_free(&res);
+        w.fs.untrusted_dir = NULL;
+    }
     memset(&res, 0xA5, sizeof(res));                    /* a caller's result is whatever was on its stack */
     rc = nu_txn_recover(&w.env, &res);
     NUT_CHECK(rc == NU_OK && matches(&w.fs, X_NEW, NX), "torn tail record ignored: %s\n", nu_code_name(rc));
