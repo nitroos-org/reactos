@@ -1875,6 +1875,49 @@ static void row_cmd(void)
             }
             DeleteFileW(sp);
             DeleteFileW(bp);
+            /* a second put-aside must not replace the first copy: it is numbered; with nine copies already there the command refuses */
+            {
+                WCHAR b1[MAX_PATH], bk[MAX_PATH];
+                char first[32] = "", num[32] = "";
+                int k2;
+
+                swprintf(b1, L"%ls\\system32\\nitro\\state.json.unreadable.1", root);
+                for (k2 = 0; k2 < 2; k2++)
+                {
+                    h = CreateFileW(sp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+                    if (h != INVALID_HANDLE_VALUE)
+                    {
+                        WriteFile(h, k2 ? "second damaged" : "first damaged", k2 ? 14 : 13, &n, NULL);
+                        CloseHandle(h);
+                    }
+                    rc = cmd_run(&cfg, 7, 0);
+                    NUT_CHECK(rc == NU_CMD_OK, "put-aside number %d (exit %d: %s)\n", k2 + 1, rc, g_cmd_out);
+                }
+                h = CreateFileW(bp, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+                if (h != INVALID_HANDLE_VALUE) { ReadFile(h, first, 31, &n, NULL); first[n] = 0; CloseHandle(h); }
+                h = CreateFileW(b1, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+                if (h != INVALID_HANDLE_VALUE) { ReadFile(h, num, 31, &n, NULL); num[n] = 0; CloseHandle(h); }
+                NUT_CHECK(!strcmp(first, "first damaged") && !strcmp(num, "second damaged") && strstr(g_cmd_out, "state.json.unreadable.1"),
+                          "the first copy is kept and the second is numbered (%s | %s | %s)\n", first, num, g_cmd_out);
+                for (k2 = 2; k2 <= 8; k2++)
+                {
+                    swprintf(bk, L"%ls.%d", bp, k2);
+                    h = CreateFileW(bk, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+                    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+                }
+                h = CreateFileW(sp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+                if (h != INVALID_HANDLE_VALUE) { WriteFile(h, "third damaged", 13, &n, NULL); CloseHandle(h); }
+                rc = cmd_run(&cfg, 7, 0);
+                NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "nine copies") && GetFileAttributesW(sp) != INVALID_FILE_ATTRIBUTES,
+                          "with nine copies there: refused, the state stays (exit %d: %s)\n", rc, g_cmd_out);
+                for (k2 = 1; k2 <= 8; k2++)
+                {
+                    swprintf(bk, L"%ls.%d", bp, k2);
+                    DeleteFileW(bk);
+                }
+                DeleteFileW(sp);
+                DeleteFileW(bp);
+            }
             /* a directory where the file should be: not a state that can be read and not a file to move */
             if (CreateDirectoryW(sp, NULL))
             {
