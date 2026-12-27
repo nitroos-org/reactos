@@ -1833,7 +1833,7 @@ static void row_cmd(void)
                     CloseHandle(h3);
                     ob[g3] = 0;
                 }
-                NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "is forgotten") && strstr(g_cmd_out, "older than 1") && h3 != INVALID_HANDLE_VALUE && !strncmp(ob, texts[k], strlen(texts[k]) < 63 ? strlen(texts[k]) : 63) &&
+                NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "are forgotten") && strstr(g_cmd_out, "floor of the root version") && strstr(g_cmd_out, "chain of roots") && strstr(g_cmd_out, "older than 1") && h3 != INVALID_HANDLE_VALUE && !strncmp(ob, texts[k], strlen(texts[k]) < 63 ? strlen(texts[k]) : 63) &&
                           strstr(nb, "\"installed_seq\": 1") && !strstr(nb, "channels"),
                           "forget-state on an unreadable state %u: the old file kept beside, a new state with the installed release (exit %d: %s | %s)\n", (unsigned)k, rc, g_cmd_out, nb);
                 nu_state_parse((const uint8_t *)nb, strlen(nb), &st);

@@ -550,7 +550,7 @@ static int is_elevated_admin(void)
 /* The way out of a saved state that cannot be read (every command that talks to a mirror stops on it, so that the rollback floors are never forgotten by
  * accident): an elevated administrator asks for it by name. The file is put aside, never deleted, and only when it cannot be read; a state that reads
  * is left alone. A new state is written at once with the installed release taken from the installed record, so the next check still refuses a release
- * older than the one that is installed. What is forgotten is the floor of each channel (its last sequence and signature time). */
+ * older than the one that is installed. What is forgotten is the floor of each channel (its last sequence and signature time) and the floor of the root version (it cannot be read from the damaged file). */
 int nu_cmd_forget_state(const nu_cmd_cfg *cfg)
 {
     sess s;
@@ -620,7 +620,8 @@ int nu_cmd_forget_state(const nu_cmd_cfg *cfg)
             else
             {
                 say(cfg, "forget-state: the unreadable state was put aside as state.json.unreadable in the engine directory");
-                say(cfg, "warning: the floor of every channel is forgotten; the next check accepts older metadata of a channel if it is validly signed and not expired");
+                say(cfg, "warning: the floor of every channel and the floor of the root version are forgotten (the root version cannot be read from the damaged file)");
+                say(cfg, "the next check accepts older metadata of a channel, and an older root of the chain, if it is validly signed and not expired; the root built into this program and the chain of roots from it are still checked");
                 say(cfg, "a release older than %lld (the installed one) is still refused", (long long)seq);
                 ec = NU_CMD_OK;
             }
