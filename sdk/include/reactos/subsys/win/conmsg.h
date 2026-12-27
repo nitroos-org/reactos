@@ -846,11 +846,17 @@ typedef struct _CONSOLE_SETHISTORYNUMBERCOMMANDS
  * headless console host keeps the scrollback of its terminal in step). The server keeps the
  * last rows of a buffer that asked for it with CONSOLE_SCROLLBACK_ENABLE; rows are numbered by
  * the count of rows scrolled off since the buffer was created.
+ * With CONSOLE_SCROLLBACK_SCREEN the rows are those of the screen buffer from row First on, with all their
+ * attributes (the leading and trailing byte flags too), and Total belongs to the same moment. With
+ * CONSOLE_SCROLLBACK_MOVED no rows are returned (Count must be 0), and First comes back as the number of rows that
+ * did not scroll off but were moved off by changes of the size of the buffer (they are part of Total).
  */
 #define CONSOLE_SCROLLBACK_ENABLE   0x00000001  /* in: record rows scrolled off from now on */
 #define CONSOLE_SCROLLBACK_HOST     0x00000004  /* in: the caller hosts a pseudoconsole and sets the size of the console */
 #define CONSOLE_SCROLLBACK_ENABLED  0x00000001  /* out: the buffer records its scrolled rows */
 #define CONSOLE_SCROLLBACK_EXTCOLORS 0x00000002 /* out: the buffer holds extended colors (see ConsolepGetExtColors) */
+#define CONSOLE_SCROLLBACK_SCREEN   0x00000008  /* in: rows of the screen buffer */
+#define CONSOLE_SCROLLBACK_MOVED    0x00000010  /* in: the number of rows moved off by a resize */
 #define CONSOLE_SCROLLBACK_ROWS     2048        /* rows the server keeps (a power of two) */
 #define CONSOLE_SCROLLBACK_MAX_WIDTH 1024       /* the widest buffer that keeps rows: bounds the memory */
 

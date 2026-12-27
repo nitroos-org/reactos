@@ -116,7 +116,70 @@ ConioEnableScrollback(PTEXTMODE_SCREEN_BUFFER Buff, ULONG Width)
     if (!Rows) return FALSE;
     Buff->ScrollRows = Rows;
     Buff->ScrollWidth = Width;
+    Buff->ScrollFirst = Buff->ScrollTotal;
     return TRUE;
+}
+
+/*
+ * The width of the buffer changes: the rows that scrolled off are kept, cut or padded to the new width. The host of a
+ * pseudoconsole fetches them after the resize, and a client that prints meanwhile must not lose any.
+ */
+static VOID
+ConioResizeScrollback(PTEXTMODE_SCREEN_BUFFER Buff, ULONG Width)
+{
+    PCHAR_INFO NewRows;
+    PCONSOLE_EXT_CELL NewExt = NULL;
+    ULONG OldWidth = Buff->ScrollWidth, Columns = min(OldWidth, Width), Slot, Held, Column;
+
+    if (!Buff->ScrollRows || OldWidth == Width) return;
+    NewRows = (Width <= CONSOLE_SCROLLBACK_MAX_WIDTH) ? ConioAllocExtra(Buff, CONIO_SCROLL_ROWS_BYTES(Width)) : NULL;
+    if (!NewRows)
+    {
+        ConioDropScrollback(Buff);
+        return;
+    }
+    if (Buff->ScrollExt)
+        NewExt = ConioAllocExtra(Buff, CONIO_SCROLL_EXT_BYTES(Width));
+
+    Held = (ULONG)min(Buff->ScrollTotal, CONSOLE_SCROLLBACK_ROWS);
+    for (Slot = 0; Slot < Held; ++Slot)
+    {
+        PCHAR_INFO Source = &Buff->ScrollRows[(SIZE_T)Slot * OldWidth];
+        PCHAR_INFO Dest = &NewRows[(SIZE_T)Slot * Width];
+
+        RtlCopyMemory(Dest, Source, Columns * sizeof(CHAR_INFO));
+        if (Width < OldWidth && (Dest[Width - 1].Attributes & COMMON_LVB_LEADING_BYTE))
+        {
+            /* A two-cell character cut in half */
+            Dest[Width - 1].Char.UnicodeChar = L' ';
+            Dest[Width - 1].Attributes &= ~COMMON_LVB_SBCSDBCS;
+        }
+        for (Column = Columns; Column < Width; ++Column)
+        {
+            Dest[Column].Char.UnicodeChar = L' ';
+            Dest[Column].Attributes = Source[OldWidth - 1].Attributes & ~COMMON_LVB_SBCSDBCS;
+        }
+        if (NewExt)
+        {
+            RtlCopyMemory(&NewExt[(SIZE_T)Slot * Width], &Buff->ScrollExt[(SIZE_T)Slot * OldWidth],
+                          Columns * sizeof(CONSOLE_EXT_CELL));
+        }
+    }
+    ConioDropScrollback(Buff);
+    Buff->ScrollRows = NewRows;
+    Buff->ScrollExt = NewExt;
+    Buff->ScrollWidth = Width;
+}
+
+/* The number of the oldest row that is still kept */
+ULONGLONG
+ConioOldestScrolledRow(PTEXTMODE_SCREEN_BUFFER Buff)
+{
+    ULONGLONG Oldest = 0;
+
+    if (Buff->ScrollTotal > CONSOLE_SCROLLBACK_ROWS)
+        Oldest = Buff->ScrollTotal - CONSOLE_SCROLLBACK_ROWS;
+    return max(Oldest, Buff->ScrollFirst);
 }
 
 /* The extended colors are kept for a buffer of the size they were made for only */
@@ -191,7 +254,7 @@ ConioRecordScrolledRows(PTEXTMODE_SCREEN_BUFFER Buff, ULONG Rows)
     if (!Buff->ScrollRows || Buff->Vt.InAltBuffer) return;
     if (Width != Buff->ScrollWidth)
     {
-        /* The buffer was resized under the host: what was kept has another layout */
+        /* What was kept has another layout */
         ConioDropScrollback(Buff);
         return;
     }
@@ -648,7 +711,8 @@ ConioNotifyBufferSize(PCONSOLE Console,
  * again at the new width: every row but the last of the line is marked, a two-cell character that would straddle the
  * boundary moves whole to the next row and leaves a padding blank. A line that ends exactly at the end of a row and
  * had an empty row after it (the line break after a full row) gets that row back. When the new rows do not fit the
- * new height the OLDEST rows are dropped. The cursor keeps its place in the text of its line.
+ * new height the OLDEST rows are dropped (a buffer that keeps its scrolled rows keeps these too). The cursor keeps its
+ * place in the text of its line.
  *
  * The work is bounded: above CONIO_REFLOW_MAX_CELLS cells the width changes the way it did before (cells cut or
  * padded, flags cleared) and ReflowSkipped counts it. All sizes are 64-bit and checked before anything is allocated;
@@ -668,6 +732,8 @@ typedef struct _CONIO_REFLOW
     PUCHAR NewFlags;
     ULONGLONG Skip;             /* the oldest rows that do not fit */
     ULONGLONG Rows;             /* rows produced so far */
+    BOOLEAN KeepSkipped;        /* the oldest rows go to the rows kept for a pseudoconsole host */
+    BOOLEAN OldExt;             /* the old cells have extended colors */
 
     ULONG CursorRow, CursorCol; /* the cursor in the old buffer */
     BOOLEAN CursorFound;
@@ -686,28 +752,46 @@ ConioIsBlankCell(const CHAR_INFO *Cell)
            (Cell->Char.UnicodeChar == L' ' || Cell->Char.UnicodeChar == UNICODE_NULL);
 }
 
+/* Where the cells (and the extended colors) of the new row Index go, NULL if nowhere */
+static PCHAR_INFO
+ConioReflowTarget(PCONIO_REFLOW Ctx, ULONGLONG Index, PCONSOLE_EXT_CELL *Ext)
+{
+    *Ext = NULL;
+    if (!Ctx->Write) return NULL;
+    if (Index < Ctx->Skip)
+    {
+        PTEXTMODE_SCREEN_BUFFER Buff = Ctx->Buff;
+        SIZE_T Slot = (SIZE_T)((Buff->ScrollTotal + Index) & (CONSOLE_SCROLLBACK_ROWS - 1));
+
+        if (!Ctx->KeepSkipped) return NULL;
+        if (Buff->ScrollExt) *Ext = &Buff->ScrollExt[Slot * Ctx->W1];
+        return &Buff->ScrollRows[Slot * Ctx->W1];
+    }
+    Index -= Ctx->Skip;
+    if (Index >= Ctx->H1) return NULL;  /* cannot happen (the count pass says how many rows there are) */
+    if (Ctx->NewExt) *Ext = &Ctx->NewExt[Index * Ctx->W1];
+    return &Ctx->NewBuffer[Index * Ctx->W1];
+}
+
 /* The row is complete: fill what is left of it with blanks and give it its flags */
 static VOID
 ConioReflowEndRow(PCONIO_REFLOW Ctx, ULONG Used, UCHAR Flags, WORD TailAttr)
 {
     ULONGLONG Index = Ctx->Rows++;
+    PCONSOLE_EXT_CELL Ext;
+    PCHAR_INFO Cell = ConioReflowTarget(Ctx, Index, &Ext);
+    ULONG i;
 
-    if (!Ctx->Write || Index < Ctx->Skip) return;
-    Index -= Ctx->Skip;
-    if (Index >= Ctx->H1) return;       /* cannot happen (the count pass says how many rows there are) */
-
-    if (Used < Ctx->W1)
+    if (!Cell) return;
+    for (i = Used; i < Ctx->W1; ++i)
     {
-        PCHAR_INFO Cell = &Ctx->NewBuffer[Index * Ctx->W1 + Used];
-        ULONG i;
-
-        for (i = Used; i < Ctx->W1; ++i, ++Cell)
-        {
-            Cell->Char.UnicodeChar = L' ';
-            Cell->Attributes = TailAttr;
-        }
+        Cell[i].Char.UnicodeChar = L' ';
+        Cell[i].Attributes = TailAttr;
     }
-    Ctx->NewFlags[Index] = Flags;
+    if (Ext && Used < Ctx->W1)
+        RtlZeroMemory(&Ext[Used], (Ctx->W1 - Used) * sizeof(*Ext));
+    if (Index >= Ctx->Skip)
+        Ctx->NewFlags[Index - Ctx->Skip] = Flags;
 }
 
 /*
@@ -765,7 +849,8 @@ ConioReflowLine(PCONIO_REFLOW Ctx, ULONG FirstRow, ULONG CursorOffset)
         RowCells = Ctx->W0 - ((R != End && (REFLOW_OLD_FLAGS(Ctx, R) & CONIO_ROW_PAD)) ? 1 : 0);
         for (i = 0; i < Len; )
         {
-            PCHAR_INFO Cell = &REFLOW_OLD_ROW(Ctx, R)[K];
+            PCHAR_INFO Cell = &REFLOW_OLD_ROW(Ctx, R)[K], Dst;
+            PCONSOLE_EXT_CELL DstExt;
             ULONG Need = (Cell->Attributes & COMMON_LVB_LEADING_BYTE) ? 2 : 1, n;
 
             /* A leading cell without its trailing cell (not a character of two cells) is one cell */
@@ -786,21 +871,19 @@ ConioReflowLine(PCONIO_REFLOW Ctx, ULONG FirstRow, ULONG CursorOffset)
                 Ctx->CursorNewCol = Col + (CursorOffset - i);
             }
 
-            if (Ctx->Write && Ctx->Rows >= Ctx->Skip && Ctx->Rows - Ctx->Skip < Ctx->H1)
+            Dst = ConioReflowTarget(Ctx, Ctx->Rows, &DstExt);
+            if (Dst)
             {
-                ULONGLONG Dst = (Ctx->Rows - Ctx->Skip) * Ctx->W1 + Col;
-
                 for (n = 0; n < Need; ++n)
                 {
-                    Ctx->NewBuffer[Dst + n] = Cell[n];
-                    if (Ctx->NewExt)
-                    {
-                        ULONGLONG Src = (ULONGLONG)(&Cell[n] - Ctx->Buff->Buffer);
-                        Ctx->NewExt[Dst + n] = Ctx->Buff->ExtCells[Src];
-                    }
+                    Dst[Col + n] = Cell[n];
+                    if (DstExt && Ctx->OldExt)
+                        DstExt[Col + n] = Ctx->Buff->ExtCells[&Cell[n] - Ctx->Buff->Buffer];
+                    else if (DstExt)
+                        RtlZeroMemory(&DstExt[Col + n], sizeof(*DstExt));
                 }
                 if (Need == 1)
-                    Ctx->NewBuffer[Dst].Attributes &= ~(COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE);
+                    Dst[Col].Attributes &= ~(COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE);
             }
             Col += Need;
             i += Need;
@@ -939,7 +1022,14 @@ ConioReflowBuffer(PCONSOLE Console,
     if (ConioExtIsUsable(Buff) && (ULONGLONG)Ctx.W1 * Ctx.H1 <= CONIO_EXT_MAX_CELLS)
         NewExt = ConioAllocExtra(Buff, (SIZE_T)Ctx.W1 * Ctx.H1 * sizeof(CONSOLE_EXT_CELL));
 
-    /* Pass 2: write the rows; the oldest ones that do not fit are dropped */
+    /* Nothing fails from here on: the rows that scrolled off get the new width */
+    ConioResizeScrollback(Buff, Ctx.W1);
+    Ctx.KeepSkipped = (Buff->ScrollRows != NULL);
+    Ctx.OldExt = ConioExtIsUsable(Buff);
+    if (Ctx.KeepSkipped && Ctx.OldExt && !Buff->ScrollExt)
+        Buff->ScrollExt = ConioAllocExtra(Buff, CONIO_SCROLL_EXT_BYTES(Ctx.W1));
+
+    /* Pass 2: write the rows; the oldest ones that do not fit are dropped, or kept with the scrolled ones */
     Ctx.Write = TRUE;
     Ctx.NewBuffer = NewBuffer;
     Ctx.NewFlags = NewFlags;
@@ -964,6 +1054,12 @@ ConioReflowBuffer(PCONSOLE Console,
         Next = ConioReflowLine(&Ctx, y, Offset);
         if (Next <= y) break;
         y = Next;
+    }
+
+    if (Ctx.KeepSkipped)
+    {
+        Buff->ScrollTotal += Ctx.Skip;
+        Buff->ScrollMoved += Ctx.Skip;
     }
 
     /* ONE swap (the console is locked): cells, flags, extended colors, cursor, view */
@@ -1058,6 +1154,8 @@ ConioResizePlain(PCONSOLE Console,
     }
 
     DPRINT("Resizing (%d,%d) to (%d,%d)\n", ScreenBuffer->ScreenBufferSize.X, ScreenBuffer->ScreenBufferSize.Y, Size.X, Size.Y);
+
+    ConioResizeScrollback(ScreenBuffer, Size.X);
 
     OldBuffer = ScreenBuffer->Buffer;
 

@@ -613,7 +613,8 @@ IsPseudoConsoleHost(IN PCONSRV_CONSOLE Console,
  * CONSOLE_SCROLLBACK_ENABLE the buffer starts to keep its last CONSOLE_SCROLLBACK_ROWS rows
  * scrolled off (rows are numbered, Total counts them). The call returns Count rows from number
  * First on (rows no longer kept are skipped: First says where the rows start), and tells with
- * CONSOLE_SCROLLBACK_ENABLED whether this buffer keeps them.
+ * CONSOLE_SCROLLBACK_ENABLED whether this buffer keeps them. CONSOLE_SCROLLBACK_SCREEN and
+ * CONSOLE_SCROLLBACK_MOVED ask for something else, see conmsg.h.
  *
  * CONSOLE_SCROLLBACK_HOST: the caller is the host of a pseudoconsole, and this console has the
  * size of its terminal from now on, also when it has no window. Only conhost.exe of the system
@@ -624,11 +625,15 @@ CON_API(SrvGetConsoleScrollback,
 {
     NTSTATUS Status;
     PTEXTMODE_SCREEN_BUFFER Buffer;
-    ULONG Width, Count = 0;
+    ULONG Width, Height, Count = 0;
     ULONGLONG First, Oldest;
+    ULONG Asked = ScrollbackRequest->Flags;
 
+    /* One thing at a time, and no rows with the number of moved rows */
     if (ScrollbackRequest->Count > CONSOLE_SCROLLBACK_ROWS ||
-        (ScrollbackRequest->Flags & ~(CONSOLE_SCROLLBACK_ENABLE | CONSOLE_SCROLLBACK_HOST)))
+        (Asked != 0 && Asked != CONSOLE_SCROLLBACK_ENABLE && Asked != CONSOLE_SCROLLBACK_HOST &&
+         Asked != CONSOLE_SCROLLBACK_SCREEN && Asked != CONSOLE_SCROLLBACK_MOVED) ||
+        (Asked == CONSOLE_SCROLLBACK_MOVED && ScrollbackRequest->Count != 0))
         return STATUS_INVALID_PARAMETER;
 
     Status = ConSrvGetTextModeBuffer(ProcessData,
@@ -639,7 +644,7 @@ CON_API(SrvGetConsoleScrollback,
 
     ASSERT((PCONSOLE)Console == Buffer->Header.Console);
 
-    if (ScrollbackRequest->Flags & CONSOLE_SCROLLBACK_HOST)
+    if (Asked == CONSOLE_SCROLLBACK_HOST)
     {
         if (!IsPseudoConsoleHost(Console, ProcessData))
         {
@@ -664,7 +669,7 @@ CON_API(SrvGetConsoleScrollback,
         }
     }
 
-    if ((ScrollbackRequest->Flags & CONSOLE_SCROLLBACK_ENABLE) && !Buffer->Vt.InAltBuffer &&
+    if (Asked == CONSOLE_SCROLLBACK_ENABLE && !Buffer->Vt.InAltBuffer &&
         Width <= CONSOLE_SCROLLBACK_MAX_WIDTH &&
         (!Buffer->ScrollRows || Buffer->ScrollWidth != Width))
     {
@@ -682,9 +687,24 @@ CON_API(SrvGetConsoleScrollback,
     ScrollbackRequest->Width = Width;
     ScrollbackRequest->Total = Buffer->ScrollTotal;
     First = ScrollbackRequest->First;
-    if (ScrollbackRequest->Flags)
+    if (Asked == CONSOLE_SCROLLBACK_MOVED)
     {
-        Oldest = Buffer->ScrollTotal > CONSOLE_SCROLLBACK_ROWS ? Buffer->ScrollTotal - CONSOLE_SCROLLBACK_ROWS : 0;
+        First = Buffer->ScrollMoved;
+    }
+    else if (Asked == CONSOLE_SCROLLBACK_SCREEN)
+    {
+        Height = Buffer->ScreenBufferSize.Y;
+        while (First < Height && Count < ScrollbackRequest->Count && First + Count < Height)
+        {
+            RtlCopyMemory(&ScrollbackRequest->CharInfo[(SIZE_T)Count * Width],
+                          ConioCoordToPointer(Buffer, 0, (ULONG)First + Count),
+                          Width * sizeof(CHAR_INFO));
+            ++Count;
+        }
+    }
+    else if (ScrollbackRequest->Flags & CONSOLE_SCROLLBACK_ENABLED)
+    {
+        Oldest = ConioOldestScrolledRow(Buffer);
         if (First < Oldest) First = Oldest;
         while (Count < ScrollbackRequest->Count && First + Count < Buffer->ScrollTotal)
         {
@@ -752,7 +772,7 @@ CON_API(SrvGetConsoleExtColors,
     {
         if (Buffer->ScrollRows && Buffer->ScrollExt && Buffer->ScrollWidth == Width)
         {
-            ULONGLONG Oldest = Buffer->ScrollTotal > CONSOLE_SCROLLBACK_ROWS ? Buffer->ScrollTotal - CONSOLE_SCROLLBACK_ROWS : 0;
+            ULONGLONG Oldest = ConioOldestScrolledRow(Buffer);
 
             if (First < Oldest) First = Oldest;
             while (Count < ExtColorsRequest->Count && First + Count < Buffer->ScrollTotal)

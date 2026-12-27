@@ -213,6 +213,8 @@ typedef struct _TEXTMODE_SCREEN_BUFFER
     PCHAR_INFO ScrollRows;      /* CONSOLE_SCROLLBACK_ROWS rows of ScrollWidth cells (a ring), or NULL */
     ULONG      ScrollWidth;
     ULONGLONG  ScrollTotal;     /* Rows scrolled off the top since the buffer exists */
+    ULONGLONG  ScrollFirst;     /* The number of the first row that was kept */
+    ULONGLONG  ScrollMoved;     /* How many of the rows were moved off by a change of the size */
 
     /*
      * Extended colors (see ConsolepGetExtColors): one entry per cell of Buffer, same index, only
@@ -466,6 +468,7 @@ do { \
 PCHAR_INFO ConioCoordToPointer(PTEXTMODE_SCREEN_BUFFER Buff, ULONG X, ULONG Y);
 VOID ConioRecordScrolledRows(PTEXTMODE_SCREEN_BUFFER Buff, ULONG Rows);
 VOID ConioDropScrollback(PTEXTMODE_SCREEN_BUFFER Buff);
+ULONGLONG ConioOldestScrolledRow(PTEXTMODE_SCREEN_BUFFER Buff);
 BOOLEAN ConioEnableScrollback(PTEXTMODE_SCREEN_BUFFER Buff, ULONG Width);
 PVOID ConioAllocExtra(PTEXTMODE_SCREEN_BUFFER Buff, SIZE_T Size);
 VOID ConioFreeExtra(PTEXTMODE_SCREEN_BUFFER Buff, PVOID Memory, SIZE_T Size);
