@@ -34,6 +34,7 @@ extern void func_CreateDIBPatternBrush(void);
 extern void func_CreateDIBSection(void);
 extern void func_DIBSectionCallerSection(void);
 extern void func_DeletePalette(void);
+extern void func_ResizePalette(void);
 extern void func_CreateFont(void);
 extern void func_CreateFontIndirect(void);
 extern void func_CreateIconIndirect(void);
@@ -224,6 +225,7 @@ const struct test winetest_testlist[] =
     { "CreateDIBSection", func_CreateDIBSection },
     { "DIBSectionCallerSection", func_DIBSectionCallerSection },
     { "DeletePalette", func_DeletePalette },
+    { "ResizePalette", func_ResizePalette },
     { "CreateFont", func_CreateFont },
     { "CreateFontIndirect", func_CreateFontIndirect },
     { "CreateIconIndirect", func_CreateIconIndirect },
