@@ -45,6 +45,13 @@ function(syswow64_guest_begin)
     set(_wanted "")
     foreach(_line ${_lines})
         string(STRIP "${_line}" _line)
+        # "@tests <file>" is only part of the list in a build with the test suite
+        if(_line MATCHES "^@tests[ \t]+(.+)$")
+            if(NOT SYSWOW64_TESTS)
+                continue()
+            endif()
+            set(_line "${CMAKE_MATCH_1}")
+        endif()
         # "@0x600 <file>" is only part of the list at that export level and later
         if(_line MATCHES "^@(0x[0-9A-Fa-f]+)[ \t]+(.+)$")
             if(DLL_EXPORT_VERSION LESS ${CMAKE_MATCH_1})
@@ -157,7 +164,8 @@ function(setup_syswow64)
         -DCMAKE_TOOLCHAIN_FILE:FILEPATH=${REACTOS_SOURCE_DIR}/toolchain-gcc.cmake
         -DMINGW_TOOLCHAIN_PREFIX:STRING=${_i386_prefix}
         -DSYSWOW64_GUEST:BOOL=ON
-        -DENABLE_ROSTESTS:BOOL=OFF)
+        -DENABLE_ROSTESTS:BOOL=OFF
+        -DSYSWOW64_TESTS:BOOL=${ENABLE_ROSTESTS})
     # Settings that change what the user-mode files are or how they are built
     foreach(_var CMAKE_BUILD_TYPE DLL_EXPORT_VERSION ENABLE_CCACHE SEPARATE_DBG NO_ROSSYM
                  OPTIMIZE LTCG DBG KDBG _WINKD_ GDB USE_DUMMY_PSEH STACK_PROTECTOR PCH I18N_LANG VERBUMP_TIER)
@@ -226,6 +234,7 @@ function(setup_syswow64)
             -D MANIFEST=${_manifest}
             -D LIST=${SYSWOW64_LIST}
             -D DLL_EXPORT_VERSION=${DLL_EXPORT_VERSION}
+            -D TESTS=${ENABLE_ROSTESTS}
             -D BOOTCD_LOOSE=${SYSWOW64_BOOTCD_LOOSE}
             -D OUT=${_out}
             -D LIVECD_IN=${_boot}/livecd.${_cfg}.lst
