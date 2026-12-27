@@ -974,7 +974,8 @@ IntWriteConsole(IN HANDLE hConsoleOutput,
         if (Written < Piece) break;
     }
 
-    if (lpNumberOfCharsWritten)
+    /* As for a short text, a write that failed with nothing written leaves the count alone */
+    if (lpNumberOfCharsWritten && (Success || Done))
     {
         _SEH2_TRY
         {
