@@ -254,6 +254,7 @@ extern void func_JapaneseCalendar(void);
 extern void func_JobList(void);
 extern void func_IsProcessInJobRights(void);
 extern void func_JobObject(void);
+extern void func_JobObjectAffinity(void);
 extern void func_LCMapString(void);
 extern void func_LCMapStringHash(void);
 extern void func_LoadString(void);
@@ -666,6 +667,7 @@ const struct test winetest_testlist[] =
     { "JobList",                    func_JobList },
     { "IsProcessInJobRights",        func_IsProcessInJobRights },
     { "JobObject",                   func_JobObject },
+    { "JobObjectAffinity",           func_JobObjectAffinity },
     { "LCMapString",                 func_LCMapString },
     { "LCMapStringHash",             func_LCMapStringHash },
     { "LoadString", func_LoadString },
