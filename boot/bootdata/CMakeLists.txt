@@ -52,11 +52,20 @@ add_registry_inf(
 
 # The update service: only in an image whose build was given a pinned root (see base/system/nitro-update)
 if(NITRO_UPDATE_ROOT)
-    # hivenitroupd.inf writes the whole BootExecute list: it must still be the one value of hivesys.inf plus the new program
-    file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/hivesys.inf _nu_bootexec REGEX "autocheck autochk")
-    list(LENGTH _nu_bootexec _nu_bootexec_count)
-    if(NOT _nu_bootexec_count EQUAL 1)
-        message(FATAL_ERROR "hivesys.inf BootExecute changed: update the BootExecute line of hivenitroupd.inf")
+    # hivenitroupd.inf writes the whole BootExecute list (the installer ignores the append flag): the value of hivesys.inf must still be exactly
+    # the one it was written for, or the configure stops. The logical line (continuations joined, blanks collapsed) is compared, not counted.
+    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/hivesys.inf _nu_hs)
+    string(REPLACE "\r" "" _nu_hs "${_nu_hs}")
+    string(REGEX REPLACE "[ \t]*\\\\\n[ \t]*" " " _nu_hs "${_nu_hs}")
+    string(REGEX MATCHALL "[^\n]*\"BootExecute\"[^\n]*" _nu_be "${_nu_hs}")
+    list(LENGTH _nu_be _nu_be_count)
+    if(_nu_be_count EQUAL 1)
+        string(REGEX REPLACE "[ \t]+" " " _nu_be "${_nu_be}")
+        string(STRIP "${_nu_be}" _nu_be)
+    endif()
+    set(_nu_be_want "HKLM,\"SYSTEM\\CurrentControlSet\\Control\\Session Manager\",\"BootExecute\", 0x00010000, \"autocheck autochk *\"")
+    if(NOT _nu_be_count EQUAL 1 OR NOT "${_nu_be}" STREQUAL "${_nu_be_want}")
+        message(FATAL_ERROR "The BootExecute value of hivesys.inf is not the one hivenitroupd.inf was written for: update the BootExecute line of hivenitroupd.inf (found '${_nu_be}')")
     endif()
     add_registry_inf(hivenitroupd.inf)
 endif()
