@@ -13,7 +13,8 @@
 
 #define NUM_STEP        8
 #define NUM_CHECKS      12
-#define INTERVAL        0
+#define QUIET_TIME      60      // No event for this long: the events of the step are all here
+#define MAX_WAIT        5000    // The longest wait for the first event of a step
 #define MAX_EVENT_TYPE  6
 
 static HWND s_hMainWnd = NULL, s_hSubWnd = NULL;
@@ -22,6 +23,7 @@ static HANDLE s_hThread = NULL;
 static INT s_iStage = -1, s_iStep = -1;
 static BYTE s_abChecks[NUM_CHECKS] = { 0 }; // Flags for testing
 static BOOL s_bGotUpdateDir = FALSE; // Got SHCNE_UPDATEDIR?
+static volatile LONG s_cEvents = 0; // Number of events received
 
 static BOOL DoCreateFile(LPCWSTR pszFileName)
 {
@@ -143,6 +145,7 @@ static void DoTestEntry(LONG lEvent, LPCITEMIDLIST pidl1, LPCITEMIDLIST pidl2)
     SHGetPathFromIDListW(pidl2, szPath2);
 
     trace("(0x%lX, '%ls', '%ls')\n", lEvent, szPath1, szPath2);
+    InterlockedIncrement(&s_cEvents);
 
     if (lEvent == SHCNE_UPDATEDIR)
     {
@@ -292,6 +295,39 @@ static void DoStepCheck(INT iStage, INT iStep, LPCSTR checks)
        "Line %d: '%s' vs '%s' at Stage %d, Step %d\n", lineno, checks, answer, iStage, iStep);
 }
 
+static void ResetChecks(void)
+{
+    ZeroMemory(s_abChecks, sizeof(s_abChecks));
+    s_cEvents = 0;
+}
+
+// An event reaches this window from the notification of the file system as well as from the explicit
+// SHChangeNotify call of the step, one copy after the other and not at the same moment: the check of a step
+// waits until the events of the step have come and no more follow
+static void WaitForEvents(INT iStage, INT iStep)
+{
+    // Stages 2, 4, 5 and 7 expect no event at all, the recursive steps of stage 8 may have none
+    BOOL bExpect = !(iStage == 2 || iStage == 4 || iStage == 5 || iStage == 7 || s_bGotUpdateDir ||
+                     (iStage == 8 && (iStep == 4 || iStep == 5)));
+    LONG cLast = s_cEvents;
+    DWORD dwStart = GetTickCount(), dwLastChange = dwStart, dwNow;
+
+    for (;;)
+    {
+        ::Sleep(5);
+        dwNow = GetTickCount();
+        if (s_cEvents != cLast)
+        {
+            cLast = s_cEvents;
+            dwLastChange = dwNow;
+        }
+        if (dwNow - dwLastChange >= QUIET_TIME && (cLast != 0 || !bExpect))
+            break;
+        if (dwNow - dwStart >= MAX_WAIT)
+            break;
+    }
+}
+
 static DWORD WINAPI StageThreadFunc(LPVOID arg)
 {
     BOOL ret;
@@ -302,81 +338,81 @@ static DWORD WINAPI StageThreadFunc(LPVOID arg)
     s_iStep = 0;
     trace("Step %d\n", s_iStep);
     SHChangeNotify(0, SHCNF_PATHW | SHCNF_FLUSH, NULL, NULL);
-    ZeroMemory(s_abChecks, sizeof(s_abChecks));
+    ResetChecks();
     ret = DoCreateFile(s_szFile1InDir1);
     ok_int(ret, TRUE);
     SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW | SHCNF_FLUSH, s_szFile1InDir1, 0);
-    ::Sleep(INTERVAL);
+    WaitForEvents(s_iStage, s_iStep);
     DoStepCheck(s_iStage, s_iStep, StringFromChecks());
 
     // 1: Rename file1 as file2 in dir1
     ++s_iStep;
     trace("Step %d\n", s_iStep);
-    ZeroMemory(s_abChecks, sizeof(s_abChecks));
+    ResetChecks();
     ret = MoveFileW(s_szFile1InDir1, s_szFile2InDir1);
     ok_int(ret, TRUE);
     SHChangeNotify(SHCNE_RENAMEITEM, SHCNF_PATHW | SHCNF_FLUSH, s_szFile1InDir1, s_szFile2InDir1);
-    ::Sleep(INTERVAL);
+    WaitForEvents(s_iStage, s_iStep);
     DoStepCheck(s_iStage, s_iStep, StringFromChecks());
 
     // 2: Delete file2 in dir1
     ++s_iStep;
     trace("Step %d\n", s_iStep);
-    ZeroMemory(s_abChecks, sizeof(s_abChecks));
+    ResetChecks();
     ret = DeleteFileW(s_szFile2InDir1);
     ok_int(ret, TRUE);
     SHChangeNotify(SHCNE_DELETE, SHCNF_PATHW | SHCNF_FLUSH, s_szFile2InDir1, NULL);
-    ::Sleep(INTERVAL);
+    WaitForEvents(s_iStage, s_iStep);
     DoStepCheck(s_iStage, s_iStep, StringFromChecks());
 
     // 3: Create dir1 in dir1
     ++s_iStep;
     trace("Step %d\n", s_iStep);
-    ZeroMemory(s_abChecks, sizeof(s_abChecks));
+    ResetChecks();
     ret = CreateDirectoryExW(s_szDir1, s_szDir1InDir1, NULL);
     ok_int(ret, TRUE);
     SHChangeNotify(SHCNE_MKDIR, SHCNF_PATHW | SHCNF_FLUSH, s_szDir1InDir1, NULL);
-    ::Sleep(INTERVAL);
+    WaitForEvents(s_iStage, s_iStep);
     DoStepCheck(s_iStage, s_iStep, StringFromChecks());
 
     // 4: Create file1 in dir1 in dir1
     ++s_iStep;
     trace("Step %d\n", s_iStep);
-    ZeroMemory(s_abChecks, sizeof(s_abChecks));
+    ResetChecks();
     ret = DoCreateFile(s_szFile1InDir1InDir1);
     ok_int(ret, TRUE);
     SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW | SHCNF_FLUSH, s_szFile1InDir1InDir1, NULL);
-    ::Sleep(INTERVAL);
+    WaitForEvents(s_iStage, s_iStep);
     DoStepCheck(s_iStage, s_iStep, StringFromChecks());
 
     // 5: Delete file1 in dir1 in dir1
     ++s_iStep;
     trace("Step %d\n", s_iStep);
-    ZeroMemory(s_abChecks, sizeof(s_abChecks));
+    ResetChecks();
     ret = DeleteFileW(s_szFile1InDir1InDir1);
     ok_int(ret, TRUE);
     SHChangeNotify(SHCNE_DELETE, SHCNF_PATHW | SHCNF_FLUSH, s_szFile1InDir1InDir1, NULL);
-    ::Sleep(INTERVAL);
+    WaitForEvents(s_iStage, s_iStep);
     DoStepCheck(s_iStage, s_iStep, StringFromChecks());
 
     // 6: Rename dir1 as dir2 in dir1
     ++s_iStep;
     trace("Step %d\n", s_iStep);
-    ZeroMemory(s_abChecks, sizeof(s_abChecks));
+    ResetChecks();
     ret = ::MoveFileW(s_szDir1InDir1, s_szDir2InDir1);
     ok_int(ret, TRUE);
     SHChangeNotify(SHCNE_RENAMEFOLDER, SHCNF_PATHW | SHCNF_FLUSH, s_szDir1InDir1, s_szDir2InDir1);
-    ::Sleep(INTERVAL);
+    WaitForEvents(s_iStage, s_iStep);
     DoStepCheck(s_iStage, s_iStep, StringFromChecks());
 
     // 7: Remove dir2 in dir1
     ++s_iStep;
     trace("Step %d\n", s_iStep);
-    ZeroMemory(s_abChecks, sizeof(s_abChecks));
+    ResetChecks();
     ret = RemoveDirectoryW(s_szDir2InDir1);
     ok_int(ret, TRUE);
     SHChangeNotify(SHCNE_RMDIR, SHCNF_PATHW | SHCNF_FLUSH, s_szDir2InDir1, NULL);
-    ::Sleep(INTERVAL);
+    WaitForEvents(s_iStage, s_iStep);
     DoStepCheck(s_iStage, s_iStep, StringFromChecks());
 
     // 8: Finish
