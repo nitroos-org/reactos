@@ -31,6 +31,7 @@ list(APPEND CONSRV_SOURCE
     consrv/frontends/terminal.c
     consrv/frontends/vt.c
     consrv/frontends/wcwidth.c
+    consrv/frontends/windowless.c
     consrv/frontends/gui/conwnd.c
     consrv/frontends/gui/fullscreen.c
     consrv/frontends/gui/guiterm.c
