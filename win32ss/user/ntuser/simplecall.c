@@ -1046,7 +1046,8 @@ NtUserCallHwndParam(
                 return FALSE;
             UserEnterExclusive();
             pWnd = UserGetWindowObject(hWnd);
-            if (pWnd)
+            /* No atom, no property to keep it in (the atom could not be added at startup) */
+            if (pWnd && AtomDwmNc)
                 ret = UserSetProp(pWnd, AtomDwmNc, (HANDLE)Param, TRUE);
             UserLeave();
             return ret;
@@ -1059,7 +1060,7 @@ NtUserCallHwndParam(
 
             UserEnterShared();
             pWnd = UserGetWindowObject(hWnd);
-            if (pWnd)
+            if (pWnd && AtomDwmNc)
                 ret = PtrToUlong(UserGetProp(pWnd, AtomDwmNc, TRUE));
             UserLeave();
             return ret;

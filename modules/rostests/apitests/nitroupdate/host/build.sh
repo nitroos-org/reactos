@@ -1,0 +1,16 @@
+#!/bin/bash
+# host/build.sh TREE OUTDIR [san]  -- build the verification core on the Linux host (TREE = the NitroOS source tree with mbedtls).
+set -e
+T=${1:?tree}; O=${2:?out}; SAN=${3:-}; H=$(cd "$(dirname "$0")" && pwd); A=$H/..; N=$T/base/system/nitro-update
+mkdir -p "$O"
+MB=$T/dll/3rdparty/mbedtls
+CF="-O1 -g -Wall -Wextra -Wno-unused-parameter -I$N -I$A -I$N/mbedtls_config -I$T/sdk/include/reactos/libs -I$T/sdk/include/reactos/libs/mbedtls -DMBEDTLS_CONFIG_FILE=\"nu_mbedtls_config.h\""
+[ "$SAN" = san ] && CF="$CF -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+for f in bignum rsa rsa_internal sha256 platform platform_util md md_wrap oid asn1parse; do gcc $CF -w -c $MB/$f.c -o $O/mb_$f.o; done
+for f in nu_json nu_crypto nu_verify nu_plan; do gcc $CF -c $N/$f.c -o $O/$f.o; done; gcc $CF -c $A/nu_vecrun.c -o $O/nu_vecrun.o
+gcc $CF $A/host/nu_host_vectors.c $O/*.o -lz -o $O/nu_host_vectors
+echo built $O/nu_host_vectors
+if [ "$SAN" = san ]; then
+  gcc $CF $A/host/nu_fuzz.c $(ls $O/*.o | grep -v -e nu_verify.o | tr "\n" " ") -lz -o $O/nu_fuzz 2>&1 | head -20
+  echo built $O/nu_fuzz
+fi
