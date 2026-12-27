@@ -227,9 +227,9 @@ NtUserConsoleControl(
 
         case ConsoleMakePalettePublic:
         {
-            HPALETTE hPalette;
+            CONSOLE_CLIENT_PALETTE ClientPalette;
 
-            if (ConsoleCtrlInfoLength != sizeof(hPalette))
+            if (ConsoleCtrlInfoLength != sizeof(ClientPalette))
             {
                 Status = STATUS_INFO_LENGTH_MISMATCH;
                 break;
@@ -238,7 +238,7 @@ NtUserConsoleControl(
             _SEH2_TRY
             {
                 ProbeForRead(ConsoleCtrlInfo, ConsoleCtrlInfoLength, sizeof(USHORT));
-                hPalette = *(HPALETTE*)ConsoleCtrlInfo;
+                ClientPalette = *(PCONSOLE_CLIENT_PALETTE)ConsoleCtrlInfo;
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
@@ -247,10 +247,9 @@ NtUserConsoleControl(
             }
             _SEH2_END;
 
-            /* Make the palette handle public */
-            GreSetObjectOwnerEx(hPalette,
-                                GDI_OBJ_HMGR_PUBLIC,
-                                GDIOBJFLAG_IGNOREPID);
+            /* Make the palette handle public, if the client may give it away */
+            if (!GreMakePalettePublic(ClientPalette.Palette, ClientPalette.ProcessId))
+                Status = STATUS_ACCESS_DENIED;
             break;
         }
 

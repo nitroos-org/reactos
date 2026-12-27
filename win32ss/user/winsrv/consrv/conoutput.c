@@ -82,6 +82,7 @@ ConDrvSetConsolePalette(IN PCONSOLE Console,
                         IN PCONSOLE_SCREEN_BUFFER Buffer,
                         IN HPALETTE PaletteHandle,
                         IN UINT PaletteUsage);
+
 /* API_NUMBER: ConsolepVdmSetPalette */
 CON_API(SrvVdmSetConsolePalette,
         CONSOLE_SETPALETTE, SetPaletteRequest)
@@ -89,6 +90,10 @@ CON_API(SrvVdmSetConsolePalette,
     NTSTATUS Status;
     // PGRAPHICS_SCREEN_BUFFER Buffer;
     PCONSOLE_SCREEN_BUFFER Buffer;
+    CONSOLE_CLIENT_PALETTE ClientPalette;
+
+    if (!BaseSrvIsDosBoxProcess(CsrGetClientThread()->ClientId.UniqueProcess, ProcessData->ConsoleHandle))
+        return STATUS_ACCESS_DENIED;
 
     // NOTE: Tests show that this function is used only for graphics screen buffers
     // and otherwise it returns FALSE + sets last error to invalid handle.
@@ -112,11 +117,18 @@ CON_API(SrvVdmSetConsolePalette,
      * Make the palette handle public, so that it can be
      * used by other threads calling GDI functions on it.
      * Indeed, the palette handle comes from a console app
-     * calling ourselves, running in CSRSS.
+     * calling ourselves, running in CSRSS. It must be a palette of that
+     * app, or one that is public already: a DOS box gives the same one
+     * again each time it goes back to a graphics mode.
      */
-    NtUserConsoleControl(ConsoleMakePalettePublic,
-                         &SetPaletteRequest->PaletteHandle,
-                         sizeof(SetPaletteRequest->PaletteHandle));
+    ClientPalette.Palette = SetPaletteRequest->PaletteHandle;
+    ClientPalette.ProcessId = CsrGetClientThread()->ClientId.UniqueProcess;
+    Status = NtUserConsoleControl(ConsoleMakePalettePublic, &ClientPalette, sizeof(ClientPalette));
+    if (!NT_SUCCESS(Status))
+    {
+        ConSrvReleaseScreenBuffer(Buffer, TRUE);
+        return Status;
+    }
 
     Status = ConDrvSetConsolePalette((PCONSOLE)Console,
                                      Buffer,
