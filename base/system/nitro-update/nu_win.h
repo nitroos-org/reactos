@@ -33,6 +33,12 @@ int nu_net_fetch(void *ctx, const char *rel, size_t maxlen, uint8_t **data, size
 int nu_net_check(nu_net *n, const uint8_t *pinned_root, size_t pinned_len, const nu_state *st, const char *channel, int64_t now,
                  nu_verified *out, size_t *used_mirror, char *log, size_t logcap);
 
+/* The persisted root chain (see nu_rootcache in nu_core.h): set before nu_net_check; the walk asks it only for what the mirror does not have. After a
+ * successful check nu_net_rootchain is what the walk read below root/ (to be saved), and *used_cache says that the walk could not do without the
+ * persisted chain. */
+void nu_net_set_rootcache(nu_net *n, const nu_rootcache *c);
+const nu_rootcache *nu_net_rootchain(const nu_net *n, int *used_cache);
+
 /* ---- download cache ---- */
 /* The cache is a directory of the file system backend (nu_fs), below the system directory for the installed engine: the backend creates every
  * file in it exclusively with the protected system/administrators list, opens nothing through a reparse point, and answers whether only

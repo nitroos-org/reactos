@@ -21,6 +21,9 @@ struct nu_net
     char     *base[NU_MAX_MIRRORS];     /* NULL: refused by policy; otherwise ends with '/' */
     int       allow_http;
     DWORD     timeout_ms;
+    const nu_rootcache *rootcache;      /* the persisted root chain (a cache, see nu_core.h); not owned */
+    nu_rootcache chain;                 /* what the last verified walk read below root/ */
+    int       chain_used_cache;         /* ... and the walk could not do without the persisted chain */
 };
 
 nu_net *nu_net_new(const char *const *mirrors, size_t nmirrors, int allow_http, DWORD timeout_ms)
@@ -68,6 +71,7 @@ void nu_net_free(nu_net *n)
 {
     if (!n)
         return;
+    nu_rootcache_free(&n->chain);
     if (n->h)
         InternetCloseHandle(n->h);
     for (size_t i = 0; i < n->n; i++)
@@ -302,6 +306,13 @@ static void logf_(char *log, size_t cap, size_t mirror, const char *what)
     strcat(log, "\n");
 }
 
+void nu_net_set_rootcache(nu_net *n, const nu_rootcache *c) { n->rootcache = c; }
+const nu_rootcache *nu_net_rootchain(const nu_net *n, int *used_cache)
+{
+    if (used_cache) *used_cache = n->chain_used_cache;
+    return &n->chain;
+}
+
 int nu_net_check(nu_net *n, const uint8_t *pinned_root, size_t pinned_len, const nu_state *st, const char *channel, int64_t now,
                  nu_verified *out, size_t *used_mirror, char *log, size_t logcap)
 {
@@ -309,10 +320,13 @@ int nu_net_check(nu_net *n, const uint8_t *pinned_root, size_t pinned_len, const
 
     if (log && logcap)
         log[0] = 0;
+    nu_rootcache_free(&n->chain);
+    n->chain_used_cache = 0;
     for (size_t i = 0; i < n->n; i++)
     {
         single s = { n, i };
         nu_source src = { fetch_single, &s };
+        nu_chainsrc cs;
         int rc;
 
         if (!n->base[i])
@@ -320,14 +334,33 @@ int nu_net_check(nu_net *n, const uint8_t *pinned_root, size_t pinned_len, const
             logf_(log, logcap, i, "refused by the transport policy");
             continue;
         }
-        rc = nu_verify_metadata(&src, pinned_root, pinned_len, st, channel, now, out);
+        nu_chainsrc_init(&cs, &src, n->rootcache);
+        rc = nu_verify_metadata(&cs.pub, pinned_root, pinned_len, st, channel, now, out);
+        if (rc && cs.used)
+        {
+            /* the persisted chain was needed and the walk failed: the file is not trusted, the walk is made again on what the mirror has alone */
+            int first_rc = rc;
+
+            nu_verified_free(out);
+            nu_chainsrc_free(&cs);
+            nu_chainsrc_init(&cs, &src, NULL);
+            logf_(log, logcap, i, "the walk that used the persisted root chain failed (the answer follows): it is made again without it");
+            logf_(log, logcap, i, nu_code_name(first_rc));
+            rc = nu_verify_metadata(&cs.pub, pinned_root, pinned_len, st, channel, now, out);
+            cs.used = 0;
+        }
         if (rc == NU_OK)
         {
             if (used_mirror)
                 *used_mirror = i;
-            logf_(log, logcap, i, "metadata verified");
+            n->chain = cs.rec;                              /* moved: cs no longer owns it */
+            memset(&cs.rec, 0, sizeof(cs.rec));
+            n->chain_used_cache = cs.used;
+            logf_(log, logcap, i, cs.used ? "metadata verified (the persisted root chain was used)" : "metadata verified");
+            nu_chainsrc_free(&cs);
             return NU_OK;
         }
+        nu_chainsrc_free(&cs);
         logf_(log, logcap, i, nu_code_name(rc));
         if (!have_first && rc != NU_E_MISSING)
         {
