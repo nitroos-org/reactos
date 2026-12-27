@@ -13,6 +13,7 @@
 #include <winbase.h>
 #include <winioctl.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <initguid.h>
 #include <virtdisk.h>
 #include <sddl.h>
@@ -607,6 +608,48 @@ Cleanup:
 }
 
 #define WARMUP_CYCLES 3
+#define THREAD_WAIT_MS 10000
+
+static DWORD OwnThreadCount(void)
+{
+    THREADENTRY32 Entry;
+    HANDLE Snapshot;
+    DWORD Count = 0;
+    BOOL More;
+
+    Snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (Snapshot == INVALID_HANDLE_VALUE)
+        return 0;
+    Entry.dwSize = sizeof(Entry);
+    for (More = Thread32First(Snapshot, &Entry); More; More = Thread32Next(Snapshot, &Entry))
+    {
+        if (Entry.th32OwnerProcessID == GetCurrentProcessId())
+            Count++;
+    }
+    CloseHandle(Snapshot);
+    return Count;
+}
+
+/*
+ * AttachVirtualDisk and DetachVirtualDisk tell the windows about the drive from a thread that may still send, or be
+ * about to end, when the call returns. Until it is gone it holds two handles: an event of the call and the event of its
+ * message queue. So the handles are counted when no more than Threads threads are left. A window that is slow to take
+ * the messages makes this longer.
+ */
+static void WaitForThreads(DWORD Threads)
+{
+    DWORD Start = GetTickCount(), Count;
+
+    while ((Count = OwnThreadCount()) > Threads)
+    {
+        if (GetTickCount() - Start >= THREAD_WAIT_MS)
+        {
+            trace("%lu threads after %d ms, %lu at the start\n", Count, THREAD_WAIT_MS, Threads);
+            break;
+        }
+        Sleep(10);
+    }
+}
 
 START_TEST(MountCycles)
 {
@@ -614,8 +657,10 @@ START_TEST(MountCycles)
     DWORD Size, Error, i, Failures = 0;
     WCHAR Path[MAX_PATH];
     PERFORMANCE_INFORMATION Before, After;
-    DWORD HandlesBefore, HandlesAfter;
+    DWORD HandlesBefore, HandlesAfter, Threads;
 
+    Threads = OwnThreadCount();
+    ok(Threads != 0, "the threads cannot be listed\n");
     Iso = BuildIso(&Size);
     if (Iso == NULL || !WriteImage(Iso, Size, Path))
     {
@@ -632,6 +677,7 @@ START_TEST(MountCycles)
         /* The first cycles load the shell and the registry keys once: measure after them */
         if (i == WARMUP_CYCLES)
         {
+            WaitForThreads(Threads);
             GetPerformanceInfo(&Before, sizeof(Before));
             GetProcessHandleCount(GetCurrentProcess(), &HandlesBefore);
         }
@@ -667,6 +713,7 @@ START_TEST(MountCycles)
     }
     ok(Failures == 0, "%lu failures in %d cycles\n", Failures, WARMUP_CYCLES + 50);
 
+    WaitForThreads(Threads);
     GetPerformanceInfo(&After, sizeof(After));
     GetProcessHandleCount(GetCurrentProcess(), &HandlesAfter);
     trace("handles %lu -> %lu, system handles %lu -> %lu, nonpaged pages %lu -> %lu, commit %lu -> %lu\n",
