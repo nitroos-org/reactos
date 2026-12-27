@@ -563,6 +563,34 @@ static int jnl_rec(const nu_txn_env *env, jnl *j, const char *kind, size_t count
     return jnl_append(env, j, body, sum);
 }
 
+/* The room for the record that ends a transaction. A transaction that stops for want of space must still be able to write ABORT (or COMMIT, RBDONE):
+ * a journal that cannot be ended stays "unfinished" and blocks every command but an apply. So a file of two journal blocks is made before PLAN and given
+ * back right before the ending record is appended; with the file gone the record fits whatever filled the volume in the meantime. */
+static int reserve_make(const nu_txn_env *env)
+{
+    static const uint8_t zero[2 * JNL_BLOCK];
+    int r = env->fs->remove(env->fs->ctx, NU_P_JRESERVE);
+
+    if (r != NU_FS_OK && r != NU_FS_NOENT)
+        return fs2nu(r);
+    r = env->fs->write_new(env->fs->ctx, NU_P_JRESERVE, zero, sizeof(zero));
+    if (!r) r = env->fs->flush(env->fs->ctx, NU_P_JRESERVE);
+    if (r) { env->fs->remove(env->fs->ctx, NU_P_JRESERVE); return fs2nu(r); }
+    return NU_OK;
+}
+
+static void reserve_release(const nu_txn_env *env)
+{
+    env->fs->remove(env->fs->ctx, NU_P_JRESERVE);
+}
+
+/* the record that ends a transaction */
+static int jnl_end(const nu_txn_env *env, jnl *j, const char *kind, size_t count)
+{
+    reserve_release(env);
+    return jnl_rec(env, j, kind, count);
+}
+
 /* ---------------------------------------------------------------- file level helpers */
 static int fs_hash(const nu_txn_env *env, const char *path, uint8_t out[32], int *exists, uint64_t *size)
 {
@@ -1028,7 +1056,7 @@ static int do_abort(tx *t)
     rc = dset_flush(t->env, &ds);                       /* the staged files are gone for good before ABORT says so */
     if (rc) return rc;
     t->res->state = NU_TX_ABORTED;
-    return jnl_rec(t->env, t->j, "ABORT", t->m->nf);
+    return jnl_end(t->env, t->j, "ABORT", t->m->nf);
 }
 
 /* Bring every file to its new state (do_files), then the bookkeeping files and the commit record (do_meta).
@@ -1173,7 +1201,7 @@ static int do_meta(tx *t)
     if (!rc) rc = dset_flush(env, &ds);
     else dset_free(&ds);
     if (rc) return rc;
-    rc = jnl_rec(env, t->j, "COMMIT", t->m->nf);
+    rc = jnl_end(env, t->j, "COMMIT", t->m->nf);
     if (!rc)
         t->res->state = NU_TX_COMMITTED;
     return rc;
@@ -1258,7 +1286,7 @@ static int do_rollback(tx *t, int started)
     }
     rc = dset_flush(t->env, &ds);                       /* every file is back, durably, before RBDONE says so */
     if (rc) return rc;
-    rc = jnl_rec(t->env, t->j, "RBDONE", t->m->nf);
+    rc = jnl_end(t->env, t->j, "RBDONE", t->m->nf);
     if (!rc) t->res->state = NU_TX_ROLLED_BACK;
     return rc;
 }
@@ -1375,6 +1403,7 @@ static int recover_inner(const nu_txn_env *env, jnl *j, nu_txn_result *res)
 
     if (!j->nrec || !strcmp(j->lastkind, "COMMIT") || !strcmp(j->lastkind, "RBDONE") || !strcmp(j->lastkind, "ABORT"))
     {
+        reserve_release(env);                            /* nothing is in progress: no room is kept for an ending */
         if (j->nrec)
             res->state = !strcmp(j->lastkind, "COMMIT") ? NU_TX_COMMITTED : !strcmp(j->lastkind, "ABORT") ? NU_TX_ABORTED : NU_TX_ROLLED_BACK;
         return store_gc(env, NULL, &res->gc_skipped);
@@ -1586,6 +1615,7 @@ static int run_txn(const nu_txn_env *env, mani *m, const src *source, int backup
     for (int k = 0; k < NMETA; k++)
         need = sat_add(need, 2 * (uint64_t)meta->len[k]);
     need = sat_add(sat_add(need, env->reserve), 1u << 20);
+    need = sat_add(need, 2u * JNL_BLOCK);               /* the room kept for the ending record */
     /* the plan goes into the journal as one record, and the whole journal is read back with a cap: refuse what could not be read again */
     mani_body(&body, m, "PLAN");
     if (body.oom) { free(body.p); return NU_E_NOMEM; }
@@ -1607,21 +1637,23 @@ static int run_txn(const nu_txn_env *env, mani *m, const src *source, int backup
     res->bytes_staged = 0;
     for (size_t i = 0; i < m->nf; i++)
         res->bytes_staged += m->f[i].size;
+    rc = fs2nu(env->fs->mkdirs(env->fs->ctx, NU_P_STORE));        /* the store and the engine directory above it */
+    if (rc) { jnl_free(&j); free(body.p); return rc; }
+    rc = reserve_make(env);                             /* before anything is changed: a volume with no room for it is refused here */
+    if (rc) { jnl_free(&j); free(body.p); return rc; }
     /* a fresh journal for this transaction */
     if (j.nrec)
     {
         rc = fs2nu(env->fs->rename(env->fs->ctx, NU_P_JOURNAL, NU_P_JOURNALOLD));
         jnl_free(&j);
-        if (rc) { free(body.p); return rc; }            /* made durable with the creation of the new journal: one directory flush applies both, in order */
+        if (rc) { reserve_release(env); free(body.p); return rc; }   /* made durable with the creation of the new journal: one directory flush applies both, in order */
     }
-    rc = fs2nu(env->fs->mkdirs(env->fs->ctx, NU_P_STORE));        /* and the engine directory above it */
-    if (rc) { free(body.p); return rc; }
     memset(&j, 0, sizeof(j));
     memset(j.last, '0', 64);
     snprintf(sum, sizeof(sum), "NUJ PLAN %u", (unsigned)m->nf);
     rc = jnl_append(env, &j, body.p, sum);
     free(body.p);
-    if (rc) { jnl_free(&j); return rc; }
+    if (rc) { reserve_release(env); jnl_free(&j); return rc; }
     t.env = env; t.j = &j; t.m = m; t.res = res;
 
     /* stage every file (flushed, read back) */

@@ -109,6 +109,8 @@ static int any_stage_file(world *w)
     return nufs_any_suffix(&w->fs, NU_STAGE_SUFFIX, NULL, 0);
 }
 
+static void journal_last_kind(world *w, char *out, size_t cap);
+
 /* store objects count */
 static size_t objs_cb_n;
 static int objs_cb(void *c, const char *name) { (void)c; (void)name; objs_cb_n++; return 0; }
@@ -253,6 +255,47 @@ static void t_refusals(void)
     rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
     NUT_CHECK(rc == NU_OK || rc == NU_E_NOSPACE, "small disk: %s\n", nu_code_name(rc));
     nu_txn_result_free(&res);
+    w_free(&w);
+
+    /* the volume fills up right after the plan was written (the room kept for the ending record is all that is left): the update is undone and the
+     * journal ends, so that nothing stays "unfinished" */
+    w_clone(&w, &s1);
+    w.fs.space_lie = 1;
+    w.fs.free_bytes = 2 * 4096 + 4096;                   /* the kept room, and one journal block for PLAN: no byte for a staged file */
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    {
+        char kind[16];
+        uint8_t *rd = NULL;
+        size_t rn = 0;
+        int unfinished = 1;
+
+        journal_last_kind(&w, kind, sizeof(kind));
+        NUT_CHECK(rc == NU_E_NOSPACE && !strcmp(kind, "ABORT") && matches(&w.fs, X_OLD, NX) && !any_stage_file(&w),
+                  "no room for the first staged file: undone, the journal ends with ABORT (%s, last record '%s')\n", nu_code_name(rc), kind);
+        NUT_CHECK(nu_txn_unfinished(&w.env, &unfinished) == NU_OK && !unfinished, "nothing is left unfinished\n");
+        NUT_CHECK(w.iface.read(w.iface.ctx, NU_P_JRESERVE, &rd, &rn, 1u << 20) == NU_FS_NOENT, "the kept room is given back\n");
+        free(rd);
+    }
+    w.fs.space_lie = 0;
+    w.fs.free_bytes = ~(uint64_t)0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && matches(&w.fs, X_NEW, NX), "the same update works when the room is there: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+    /* a volume with no room for even the kept room and PLAN: refused before the journal is touched */
+    w_clone(&w, &s1);
+    w.fs.space_lie = 1;
+    w.fs.free_bytes = 4096;
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    {
+        uint8_t *rd = NULL;
+        size_t rn = 0;
+        NUT_CHECK(rc == NU_E_NOSPACE && matches(&w.fs, X_OLD, NX) && !any_stage_file(&w) &&
+                  w.iface.read(w.iface.ctx, NU_P_JRESERVE, &rd, &rn, 1u << 20) == NU_FS_NOENT,
+                  "4 KB left: refused, no journal record, no room file left behind (%s)\n", nu_code_name(rc));
+        free(rd);
+    }
     w_free(&w);
 
     /* a boot-critical config class: refused */

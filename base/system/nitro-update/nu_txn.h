@@ -66,6 +66,7 @@ typedef struct nu_fs
 #define NU_P_ENGINE     "system32/nitro"
 #define NU_P_JOURNAL    "system32/nitro/journal"
 #define NU_P_JOURNALOLD "system32/nitro/journal.old"
+#define NU_P_JRESERVE   "system32/nitro/journal.reserve"   /* two journal blocks kept free while a transaction runs, so that its ending record always fits */
 #define NU_P_INSTALLED  "system32/nitro/installed.json"
 #define NU_P_HOLD       "system32/nitro/hold.json"
 #define NU_P_STATE      "system32/nitro/state.json"       /* last root version, last channel seq, last signature time: never goes back */
