@@ -329,6 +329,7 @@ list(APPEND SOURCE
     ReadDirectoryChangesRename.c
     ReadFile.c
     ReplaceFile.c
+    ReplaceFileSecurity.c
     RestrictedTokenAdvapi32.c
     NlsDirectory.c
     RegisterWait.c
