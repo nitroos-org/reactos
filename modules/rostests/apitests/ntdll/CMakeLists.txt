@@ -94,6 +94,7 @@ list(APPEND SOURCE
     LpcCallbackRequest.c
     LpcDatagramAfterClose.c
     LpcMessageSizes.c
+    LpcPortClosedMessage.c
     LpcRequestData.c
     LpcReceiveTimeout.c
     MxCsrMask.c

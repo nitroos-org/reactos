@@ -209,10 +209,17 @@ LpcpDestroyPortQueue(IN PLPCP_PORT_OBJECT Port,
     if (((Port->Flags & LPCP_PORT_TYPE_MASK) != LPCP_UNCONNECTED_PORT) &&
         (Port->ConnectedPort))
     {
-        /* Disconnect it */
+        /*
+         * Disconnect it. The server's communication port stays with its connection port when the
+         * client goes: the server's next receive on it gets the client's LPC_PORT_CLOSED message.
+         */
         Port->ConnectedPort->ConnectedPort = NULL;
         ConnectionPort = Port->ConnectedPort->ConnectionPort;
-        if (ConnectionPort)
+        if ((Port->Flags & LPCP_PORT_TYPE_MASK) == LPCP_CLIENT_PORT)
+        {
+            ConnectionPort = NULL;
+        }
+        else if (ConnectionPort)
         {
             /* Clear connection port */
             Port->ConnectedPort->ConnectionPort = NULL;
