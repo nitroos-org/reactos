@@ -260,10 +260,17 @@ static void parent_of(char *out, const char *path)
 }
 
 /* ---------------------------------------------------------------- journal */
+/* Every record is padded (with spaces before its newline) so that it ends on a 4 KiB boundary: an append never starts in a sector or physical
+ * block that already holds a record we rely on, so a torn append cannot damage one. A journal holds one transaction: the plan (rounded up) plus
+ * at most eight more records, so it is at most the rounded plan + 32 KiB. */
+#define JNL_BLOCK 4096u
+#define JNL_MAX_AFTER_PLAN 8u
+
 typedef struct jnl
 {
     char    last[65];       /* hex of the hash of the last valid record */
     size_t  nrec;
+    size_t  size;           /* bytes of the valid records (every record ends on a JNL_BLOCK boundary) */
     char  **body;           /* valid records */
     int     torn;           /* an invalid tail was found (and removed) */
     char    lastkind[16];
@@ -322,6 +329,8 @@ static int jnl_load(const nu_txn_env *env, jnl *j)
 
         if (!nl) { damaged = 1; break; }                          /* incomplete last line */
         linelen = (size_t)(nl - (buf + pos));
+        while (linelen && buf[pos + linelen - 1] == ' ')            /* the padding */
+            linelen--;
         tab = NULL;
         for (size_t i = linelen; i > 0; i--)
             if (buf[pos + i - 1] == '\t') { tab = (char *)buf + pos + i - 1; break; }
@@ -338,7 +347,7 @@ static int jnl_load(const nu_txn_env *env, jnl *j)
         j->body[j->nrec][bodylen] = 0;
         j->nrec++;
         memcpy(j->last, hx, 65);
-        pos += linelen + 1;
+        pos = (size_t)(nl - buf) + 1;
         good = pos;
     }
     if (damaged)
@@ -366,6 +375,7 @@ static int jnl_load(const nu_txn_env *env, jnl *j)
         }
     }
     free(buf);
+    j->size = good;
     if (j->nrec)
         kind_of(j->body[j->nrec - 1], j->lastkind, sizeof(j->lastkind));
     return NU_OK;
@@ -382,6 +392,17 @@ static int jnl_append(const nu_txn_env *env, jnl *j, const char *body, const cha
     sb_add(&line, body, bl);
     sb_puts(&line, "\t");
     sb_add(&line, hx, 64);
+    {
+        size_t used = (j->size + line.n + 1) % JNL_BLOCK;      /* + the newline */
+        size_t pad = used ? JNL_BLOCK - used : 0;
+        while (pad && !line.oom)
+        {
+            static const char sp[64] = "                                                                ";
+            size_t n = pad < sizeof(sp) ? pad : sizeof(sp);
+            sb_add(&line, sp, n);
+            pad -= n;
+        }
+    }
     sb_puts(&line, "\n");
     if (line.oom) { free(line.p); return NU_E_NOMEM; }
     r = env->fs->append(env->fs->ctx, NU_P_JOURNAL, (const uint8_t *)line.p, line.n);
@@ -395,6 +416,7 @@ static int jnl_append(const nu_txn_env *env, jnl *j, const char *body, const cha
         if (rc) return rc;
     }
     memcpy(j->last, hx, 65);
+    j->size += line.n;
     {
         char **nb = realloc(j->body, (j->nrec + 1) * sizeof(char *));
         if (nb)
@@ -758,6 +780,7 @@ static int do_files(tx *t, int *outcome)
         if (f->has_n ? (ex && !memcmp(h, f->n, 32)) : !ex)
         {
             done[i] = 1;
+            dset_add_parent(&ds, f->d);                 /* final, but maybe not durable: an earlier attempt that returned "in use" flushed nothing */
             continue;
         }
         if (!f->has_n)
@@ -766,6 +789,7 @@ static int do_files(tx *t, int *outcome)
             if (f->has_o && memcmp(h, f->o, 32))
             {
                 done[i] = 2;
+                dset_add_parent(&ds, f->d);
                 t->res->nleft++;
                 note(t->res, f->d);
             }
@@ -781,6 +805,7 @@ static int do_files(tx *t, int *outcome)
             /* the staged copy is gone because it was renamed, and the file was changed after that (a program wrote to it before recovery ran):
              * the update is done for this file and the newer bytes are the user's */
             done[i] = 2;
+            dset_add_parent(&ds, f->d);
             t->res->nleft++;
             note(t->res, f->d);
             continue;
@@ -818,19 +843,27 @@ static int do_files(tx *t, int *outcome)
     }
     if (pending)
     {
+        rc = dset_flush(env, &ds);                      /* what was done so far is durable before we wait */
+        if (rc) goto out;
         t->res->npending = pending;
         t->res->state = NU_TX_PENDING;
         *outcome = FWD_PENDING;
-        rc = NU_OK;
         goto out;
     }
-    /* every file is final: make that durable, then say so */
+    /* every file is final (those that were final when this run started included): make that durable, then say so */
     rc = dset_flush(env, &ds);
     if (!rc) rc = jnl_rec(env, t->j, "FILESDONE", t->m->nf);
 out:
     dset_free(&ds);
     free(done);
     return rc;
+}
+
+/* the bookkeeping files a transaction of this type writes: apply and rollback the rollback manifest, the previous and the installed record;
+ * repair the repair record */
+static int meta_written(const char *type, int k)
+{
+    return !strcmp(type, "repair") ? k == 2 : k != 2;
 }
 
 /* the bookkeeping files, in this order, then COMMIT. A staged file that is not there was renamed already. */
@@ -844,6 +877,8 @@ static int do_meta(tx *t)
     for (int k = 0; k < NMETA && !rc; k++)
     {
         int r;
+        if (!meta_written(t->m->type, k))
+            continue;                                   /* never a staged record file this transaction did not write */
         stage_path(sp, meta_final[k]);
         r = env->fs->rename(env->fs->ctx, sp, meta_final[k]);
         if (r && r != NU_FS_NOENT) rc = fs2nu(r);
@@ -1118,7 +1153,7 @@ static int check_dirs(const nu_txn_env *env, const mani *m, nu_txn_result *res)
     int rc = NU_OK;
 
     if (!env->fs->dir_trusted)
-        return NU_OK;
+        return NU_E_FS;                                  /* no answer about who can write is a refusal, not a pass */
     dirs = calloc(m->nf + 2, sizeof(char *));
     if (!dirs)
         return NU_E_NOMEM;
@@ -1146,12 +1181,10 @@ static int check_dirs(const nu_txn_env *env, const mani *m, nu_txn_result *res)
         {
             char *sl;
             r = env->fs->dir_trusted(env->fs->ctx, d);
-            if (r != NU_FS_NOENT)
+            if (r != NU_FS_NOENT || !d[0])               /* the system directory is the last one asked: not found there is a refusal */
                 break;
             sl = strrchr(d, '/');                       /* not there yet: the parent decides */
             if (sl) *sl = 0; else d[0] = 0;
-            if (!sl && !d[0] && !strcmp(dirs[i], ""))
-                break;
         }
         if (r != NU_FS_OK)
         {
@@ -1177,6 +1210,8 @@ static int run_txn(const nu_txn_env *env, mani *m, const src *source, int backup
     int rc, outcome;
     dset ds = { 0 };
 
+    if (!env->fs->flush_dir || !env->fs->dir_trusted)   /* methods the engine cannot do without: refuse before the journal is touched */
+        return NU_E_FS;
     rc = check_dirs(env, m, res);
     if (rc) return rc;
     /* sizes: nothing above the cap, and a sum that cannot wrap */
@@ -1196,7 +1231,7 @@ static int run_txn(const nu_txn_env *env, mani *m, const src *source, int backup
     /* the plan goes into the journal as one record, and the whole journal is read back with a cap: refuse what could not be read again */
     mani_body(&body, m, "PLAN");
     if (body.oom) { free(body.p); return NU_E_NOMEM; }
-    if (body.n > NU_TXN_MAX_META - 4096) { free(body.p); return NU_E_TOO_BIG; }
+    if (body.n > NU_TXN_MAX_META - (JNL_MAX_AFTER_PLAN + 2) * JNL_BLOCK) { free(body.p); return NU_E_TOO_BIG; }
     /* the free space must be known: a space check that cannot run is a refusal, not a pass */
     if (!env->fs->free_space || env->fs->free_space(env->fs->ctx, &avail) != NU_FS_OK)
     {

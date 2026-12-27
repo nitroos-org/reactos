@@ -390,8 +390,10 @@ static int f_flush_dir(void *c, const char *dir)
     if (s->crashed) return NU_FS_CRASH;
     if (!tick(s)) return NU_FS_CRASH;
     if (dir[0] && (!(e = find(s, dir)) || !s->pool[e->ino]->is_dir)) return NU_FS_NOENT;
-    k = lowers(dir);
     s->ndirflush++;
+    if (s->flushdir_fail_at && s->ndirflush == s->flushdir_fail_at)
+        return NU_FS_ERR;
+    k = lowers(dir);
     for (size_t i = 0; i < s->npend; i++)
     {
         ff_op *o = &s->pend[i];
@@ -508,6 +510,7 @@ static int f_dir_trusted(void *c, const char *dir)
     nufs *s = c;
     ff_ent *d;
     if (s->crashed) return NU_FS_CRASH;
+    if (s->root_missing && !dir[0]) return NU_FS_NOENT;
     if (dir[0] && (!(d = find(s, dir)) || !s->pool[d->ino]->is_dir)) return NU_FS_NOENT;
     if (s->untrusted_all) return NU_FS_UNTRUSTED;
     if (s->untrusted_dir)
@@ -555,6 +558,8 @@ void nufs_reboot(nufs *s, int variant)
         if (f->is_dir) continue;
         if (f->len > f->flushed)
         {
+            if (s->damage_block && dv[variant] != 3 && (f->flushed % 4096))
+                memset(f->data + (f->flushed - f->flushed % 4096), 0, f->flushed % 4096);     /* the block the append started in */
             switch (dv[variant])
             {
                 case 0: f->len = f->flushed; break;
