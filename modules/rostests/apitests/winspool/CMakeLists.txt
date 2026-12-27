@@ -5,6 +5,7 @@ list(APPEND SOURCE
     ClosePrinter.c
     DeviceCapabilities.c
     DeletePrinter.c
+    DeletedPrinter.c
     EnumPrinters.c
     EnumPrintProcessorDatatypes.c
     GetDefaultPrinter.c

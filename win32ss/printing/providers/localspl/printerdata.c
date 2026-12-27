@@ -45,6 +45,22 @@ _MakePrinterSubKey(PLOCAL_PRINTER_HANDLE pPrinterHandle, PCWSTR pKeyName, PWSTR*
     return ERROR_SUCCESS;
 }
 
+/* Opens the registry key of a printer by its name. A deleted printer has no key, and its name may belong to another
+   printer by now: the check and the open happen together, while no printer can be deleted or added. */
+static DWORD
+_OpenPrinterSubKey(PLOCAL_PRINTER_HANDLE pPrinterHandle, PCWSTR pwszSubKey, REGSAM Access, PHKEY phKey)
+{
+    DWORD dwErrorCode;
+
+    EnterCriticalSection(&PrinterDeletionSection);
+    if (pPrinterHandle->pPrinter->dwStatus & PRINTER_STATUS_PENDING_DELETION)
+        dwErrorCode = ERROR_FILE_NOT_FOUND;
+    else
+        dwErrorCode = (DWORD)RegOpenKeyExW(hPrintersKey, pwszSubKey, 0, Access, phKey);
+    LeaveCriticalSection(&PrinterDeletionSection);
+    return dwErrorCode;
+}
+
 static DWORD
 _LocalGetPrinterHandleData(PLOCAL_PRINTER_HANDLE pPrinterHandle, PCWSTR pKeyName, PCWSTR pValueName, PDWORD pType, PBYTE pData, DWORD nSize, PDWORD pcbNeeded)
 {
@@ -57,7 +73,7 @@ _LocalGetPrinterHandleData(PLOCAL_PRINTER_HANDLE pPrinterHandle, PCWSTR pKeyName
         goto Cleanup;
 
     // Open the subkey.
-    dwErrorCode = (DWORD)RegOpenKeyExW(hPrintersKey, pwszSubKey, 0, KEY_READ, &hKey);
+    dwErrorCode = _OpenPrinterSubKey(pPrinterHandle, pwszSubKey, KEY_READ, &hKey);
     if (dwErrorCode != ERROR_SUCCESS)
     {
         ERR("RegOpenKeyExW failed for \"%S\" with error %lu!\n", pwszSubKey, dwErrorCode);
@@ -380,7 +396,7 @@ _LocalSetPrinterHandleData(PLOCAL_PRINTER_HANDLE pPrinterHandle, PCWSTR pKeyName
         goto Cleanup;
 
     // Open the subkey.
-    dwErrorCode = (DWORD)RegOpenKeyExW(hPrintersKey, pwszSubKey, 0, KEY_SET_VALUE, &hKey);
+    dwErrorCode = _OpenPrinterSubKey(pPrinterHandle, pwszSubKey, KEY_SET_VALUE, &hKey);
     if (dwErrorCode != ERROR_SUCCESS)
     {
         ERR("RegOpenKeyExW failed for \"%S\" with error %lu!\n", pwszSubKey, dwErrorCode);

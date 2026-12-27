@@ -913,6 +913,7 @@ LocalAddPrinter(PWSTR pName, DWORD Level, PBYTE pPrinter)
     PLOCAL_PORT pPort;
     PLOCAL_PRINTER pPrinter2 = NULL;
     PLOCAL_PRINTER pExisting;
+    DWORD dwExistingIndex = 0;
     PLOCAL_PRINT_PROCESSOR pPrintProcessor;
     PPRINTER_INFO_2W pi2 = (PPRINTER_INFO_2W)pPrinter;
     PRINTER_DEFAULTSW Defaults;
@@ -1018,13 +1019,23 @@ LocalAddPrinter(PWSTR pName, DWORD Level, PBYTE pPrinter)
 
     EnterCriticalSection(&PrinterDeletionSection);
 
-    pExisting = LookupElementSkiplist(&PrinterList, &pi2->pPrinterName, NULL);
+    pExisting = LookupElementSkiplist(&PrinterList, &pi2->pPrinterName, &dwExistingIndex);
     if (pExisting)
     {
-        // A deleted printer stays in the list until the spooler restarts.
-        dwErrorCode = (pExisting->dwStatus & PRINTER_STATUS_PENDING_DELETION) ? ERROR_PRINTER_DELETED : ERROR_PRINTER_ALREADY_EXISTS;
-        LeaveCriticalSection(&PrinterDeletionSection);
-        goto Cleanup;
+        // A deleted printer stays in the list for the handles that still refer to it. Its name is free again once
+        // nothing is queued on it; the new printer then takes its place in the list.
+        if (!(pExisting->dwStatus & PRINTER_STATUS_PENDING_DELETION))
+            dwErrorCode = ERROR_PRINTER_ALREADY_EXISTS;
+        else if (pExisting->lJobCount)
+            dwErrorCode = ERROR_PRINTER_DELETED;
+        else
+            dwErrorCode = ERROR_SUCCESS;
+
+        if (dwErrorCode != ERROR_SUCCESS)
+        {
+            LeaveCriticalSection(&PrinterDeletionSection);
+            goto Cleanup;
+        }
     }
 
     dwAttributes = pi2->Attributes | PRINTER_ATTRIBUTE_LOCAL;
@@ -1095,7 +1106,22 @@ LocalAddPrinter(PWSTR pName, DWORD Level, PBYTE pPrinter)
         goto Cleanup;
     }
 
-    if (!InsertElementSkiplist(&PrinterList, pPrinter2))
+    if (pExisting)
+    {
+        // The node of the deleted printer is kept and points to the new printer from now on, so that a walk through
+        // the list that stands on it stays valid. The deleted printer keeps its memory, because open handles refer to
+        // it, and stays marked as deleted. Both have the same name, so the order of the list does not change.
+        PSKIPLIST_NODE pNode = LookupNodeByIndexSkiplist(&PrinterList, dwExistingIndex);
+
+        if (!pNode || pNode->Element != pExisting)
+        {
+            dwErrorCode = ERROR_INTERNAL_ERROR;
+            LeaveCriticalSection(&PrinterDeletionSection);
+            goto Cleanup;
+        }
+        InterlockedExchangePointer(&pNode->Element, pPrinter2);
+    }
+    else if (!InsertElementSkiplist(&PrinterList, pPrinter2))
     {
         dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
         ERR("InsertElementSkiplist failed for Printer \"%S\"!\n", pPrinter2->pwszPrinterName);
@@ -1276,6 +1302,9 @@ LocalEnumPrinters(DWORD Flags, LPWSTR Name, DWORD Level, LPBYTE pPrinterEnum, DW
     if (dwErrorCode != ERROR_SUCCESS)
         goto Cleanup;
 
+    // The list may not change between counting the printers and copying them.
+    EnterCriticalSection(&PrinterDeletionSection);
+
     // Count the required buffer size and the number of printers.
     for (pNode = PrinterList.Head.Next[0]; pNode; pNode = pNode->Next[0])
     {
@@ -1298,6 +1327,7 @@ LocalEnumPrinters(DWORD Flags, LPWSTR Name, DWORD Level, LPBYTE pPrinterEnum, DW
     // Check if the supplied buffer is large enough.
     if (cbBuf < *pcbNeeded)
     {
+        LeaveCriticalSection(&PrinterDeletionSection);
         dwErrorCode = ERROR_INSUFFICIENT_BUFFER;
         goto Cleanup;
     }
@@ -1321,6 +1351,7 @@ LocalEnumPrinters(DWORD Flags, LPWSTR Name, DWORD Level, LPBYTE pPrinterEnum, DW
         (*pcReturned)++;
     }
 
+    LeaveCriticalSection(&PrinterDeletionSection);
     dwErrorCode = ERROR_SUCCESS;
 
 Cleanup:
