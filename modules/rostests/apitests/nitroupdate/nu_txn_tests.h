@@ -828,7 +828,7 @@ static void t_hooks(void)
 
     /* recovery re-checks the directories: after a cut, a directory that others can write in stops it with nothing written; once trusted again it finishes */
     {
-        unsigned refused = 0, finished = 0;
+        unsigned refused = 0, finished = 0, per_dir[4] = { 0, 0, 0, 0 };
         static const char *const dirs[] = { "system32", "bin", "", "system32/nitro" };
         for (unsigned k = 1; k <= n_ops; k += 3)
             for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
@@ -843,6 +843,7 @@ static void t_hooks(void)
                 if (rc == NU_E_DIR_REFUSED)
                 {
                     refused++;
+                    per_dir[i]++;
                     NUT_CHECK(w.fs.mutations == 0, "recovery in untrusted '%s' after cut %u: nothing written\n", dirs[i], k);
                     w.fs.untrusted_dir = NULL;
                     rc = nu_txn_recover(&w.env, NULL);
@@ -853,6 +854,8 @@ static void t_hooks(void)
                 w_free(&w);
             }
         NUT_CHECK(refused >= 8 && finished == refused, "recovery refused in untrusted directories: %u cases\n", refused);
+        for (size_t i = 0; i < 4; i++)      /* every directory on its own: the engine directory is judged first and must not hide the others */
+            NUT_CHECK(per_dir[i] >= 3, "recovery refused in untrusted '%s': %u cases\n", dirs[i], per_dir[i]);
     }
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
