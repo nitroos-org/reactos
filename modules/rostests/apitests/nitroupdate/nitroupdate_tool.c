@@ -179,6 +179,8 @@ int main(int argc, char **argv)
         return 1;
     }
     sv = nu_sysview_open(NULL);
+    /* this tool plans from the files on the disk and the boot list only, with no installed record: the update program's plan can differ for config files */
+    printf("NOTICE: planned without the installed record (a config file that differs is listed as kept)\n");
     rc = nu_plan_delta(ver.release, nu_sysview_host(sv), &plan, &offender);
     if (rc)
     {
