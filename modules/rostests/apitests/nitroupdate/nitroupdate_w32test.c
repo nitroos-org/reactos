@@ -38,6 +38,7 @@
 #include "nu_txn.h"
 #include "nu_fs_win32.h"
 #include "nu_lock.h"
+#include "nu_win.h"
 
 /* the tree's msvcrt has the old swprintf (no size argument): the sized one is _snwprintf */
 #undef swprintf
@@ -1507,6 +1508,119 @@ static void row_label(void)
             printf("MEAS label MoveFileEx(replace) %s\n", MoveFileExW(q, p, MOVEFILE_REPLACE_EXISTING) ? "succeeded" : "failed");
         print_label(v ? "ReplaceFile: file under the target name after" : "MoveFileEx: file under the target name after", p);
     }
+    wenv_close(&e);
+}
+
+
+/* ---- the download cache: a directory only administrators can write in, a blob read into memory and verified there ---- */
+static void row_cache(void)
+{
+    wenv e;
+    trel r;
+    nu_fs *fs;
+    const nu_file *f;
+    uint8_t *blob = NULL, *got = NULL, *bad;
+    size_t bl = 0, gl = 0;
+    char path[300], hex[65];
+    WCHAR wp[MAX_PATH];
+    int rc;
+
+    rc = layout_fresh('h', &e);
+    NUT_CHECK(rc == NU_OK, "fresh scratch root (%s)\n", nu_code_name(rc));
+    if (rc)
+        return;
+    fs = &e.c.iface;
+    trel_init(&r, 1);
+    trel_add(&r, "system32/nutest-a.dll", "A1" PAD, 0);
+    f = &r.files[0];
+    blob_get(&r, f, &blob, &bl);
+    nu_hex(f->blob_sha256, 32, hex);
+    snprintf(path, sizeof(path), "cache/blobs/%s", hex);
+
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    NUT_CHECK(rc == NU_E_MISSING, "a blob that is not in the cache: not there (%s)\n", nu_code_name(rc));
+    NUT_CHECK(fs->dir_trusted(fs->ctx, "cache") == NU_FS_OK && fs->dir_trusted(fs->ctx, "cache/blobs") == NU_FS_OK, "the cache directories were made and only administrators can write in them\n");
+    swprintf(wp, L"%ls\\cache\\blobs", layout_root('h'));
+    {
+        char sd[700];
+        file_sddl_text(wp, sd, sizeof(sd));
+        printf("MEAS cache blobs directory security: %s\n", sd);
+        NUT_CHECK(strstr(sd, "D:P") && strstr(sd, ";;;SY)") && strstr(sd, ";;;BA)") && !strstr(sd, ";;;WD)") && !strstr(sd, "FA;;;BU)") && !strstr(sd, "0x1201bf;;;BU)"),
+                  "the blobs directory has an explicit protected list: Users can read it, not write in it, and Everyone has no entry\n");
+    }
+    NUT_CHECK(fs->write_new(fs->ctx, path, blob, bl) == NU_FS_OK, "put the blob into the cache\n");
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    NUT_CHECK(rc == NU_OK && gl == bl && !memcmp(got, blob, bl), "the blob is read back and verified (%s)\n", nu_code_name(rc));
+    free(got); got = NULL;
+    rc = nu_cache_verify_blob(f, fs, "cache");
+    NUT_CHECK(rc == NU_OK, "verify (%s)\n", nu_code_name(rc));
+
+    bad = malloc(bl + 200);
+    memcpy(bad, blob, bl);
+    bad[bl / 2] ^= 0x40;                                           /* one byte of the same size */
+    fs->remove(fs->ctx, path);
+    fs->write_new(fs->ctx, path, bad, bl);
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    NUT_CHECK(rc == NU_E_BLOB_HASH && !got, "a changed byte: refused (%s)\n", nu_code_name(rc));
+    memcpy(bad, blob, bl);
+    fs->remove(fs->ctx, path);
+    fs->write_new(fs->ctx, path, bad, bl - 1);
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    NUT_CHECK(rc == NU_E_BLOB_SIZE && !got, "one byte short: refused (%s)\n", nu_code_name(rc));
+    memset(bad + bl, 0x41, 200);
+    fs->remove(fs->ctx, path);
+    fs->write_new(fs->ctx, path, bad, bl + 1);
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    NUT_CHECK(rc == NU_E_BLOB_SIZE && !got, "one byte more: refused (%s)\n", nu_code_name(rc));
+    fs->remove(fs->ctx, path);
+    fs->write_new(fs->ctx, path, bad, bl + 200);
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    NUT_CHECK(rc == NU_E_BLOB_SIZE && !got, "much larger: refused without reading all of it (%s)\n", nu_code_name(rc));
+    fs->remove(fs->ctx, path);
+    fs->write_new(fs->ctx, path, (const uint8_t *)"", 0);
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    NUT_CHECK(rc == NU_E_BLOB_SIZE && !got, "an empty file: refused (%s)\n", nu_code_name(rc));
+    free(bad);
+
+    /* a bytes copy stays what it was verified as, whatever happens to the file afterwards */
+    fs->remove(fs->ctx, path);
+    fs->write_new(fs->ctx, path, blob, bl);
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    fs->remove(fs->ctx, path);
+    fs->write_new(fs->ctx, path, (const uint8_t *)"changed afterwards", 18);
+    NUT_CHECK(rc == NU_OK && nu_verify_blob(f, got, gl, NULL, NULL) == NU_OK, "the bytes that were read still verify after the file was changed\n");
+    free(got); got = NULL;
+
+    /* a cache directory that others can write in is refused, and nothing is made in it */
+    swprintf(wp, L"%ls\\squat", layout_root('h'));
+    NUT_CHECK(make_dir_sddl(wp, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;WD)") != 0, "a directory that Everyone can write in\n");
+    rc = nu_cache_read_blob(f, fs, "squat", &got, &gl);
+    NUT_CHECK(rc == NU_E_DIR_REFUSED && !got, "it is refused as the cache (%s)\n", nu_code_name(rc));
+    NUT_CHECK(fs->dir_trusted(fs->ctx, "squat/blobs") == NU_FS_NOENT, "and nothing was made in it\n");
+    /* a blobs directory that others can write in, below a cache directory that is fine */
+    swprintf(wp, L"%ls\\c2", layout_root('h'));
+    NUT_CHECK(make_dir_sddl(wp, SDDL_ADMIN_ONLY) != 0, "a cache directory that is fine\n");
+    swprintf(wp, L"%ls\\c2\\blobs", layout_root('h'));
+    NUT_CHECK(make_dir_sddl(wp, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x100002;;;BU)") != 0, "its blobs directory that Users can add files to\n");
+    rc = nu_cache_read_blob(f, fs, "c2", &got, &gl);
+    NUT_CHECK(rc == NU_E_DIR_REFUSED && !got, "refused (%s)\n", nu_code_name(rc));
+    /* a junction in place of the blobs directory */
+    {
+        DWORD err;
+        swprintf(wp, L"%ls\\c3", layout_root('h'));
+        make_dir_sddl(wp, SDDL_ADMIN_ONLY);
+        swprintf(wp, L"%ls\\c3\\blobs", layout_root('h'));
+        err = make_junction(wp, layout_root('h'));
+        if (err)
+            printf("MEAS cache: a junction cannot be made here (%lu); that row is not run\n", (unsigned long)err);
+        else
+        {
+            rc = nu_cache_read_blob(f, fs, "c3", &got, &gl);
+            NUT_CHECK(rc != NU_OK && rc != NU_E_BLOB_HASH && !got, "a junction in place of the blobs directory: not used (%s)\n", nu_code_name(rc));
+        }
+    }
+    free(blob);
+    trel_free(&r);
     wenv_close(&e);
 }
 
@@ -3993,6 +4107,8 @@ int main(int argc, char **argv)
         row_jcorpus();
     else if (!strcmp(argv[1], "bootbound"))
         row_bootbound();
+    else if (!strcmp(argv[1], "cache"))
+        row_cache();
     else if (!strcmp(argv[1], "rights2"))
         row_rights2();
     else if (!strcmp(argv[1], "label"))
