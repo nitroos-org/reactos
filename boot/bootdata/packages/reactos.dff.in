@@ -129,6 +129,8 @@ Signature = "$Windows NT$"
 108 = system32\WindowsPowerShell\v1.0\Modules\NitroDiag
 109 = bin\testdata\old
 110 = Featmgr\Payload\refs
+111 = system32\spool\drivers\x64
+112 = system32\spool\drivers\x64\3
 
 .InfEnd
 

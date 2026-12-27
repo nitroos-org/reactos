@@ -11,6 +11,7 @@
 extern void func_AbortPrinter(void);
 extern void func_ClientStructures(void);
 extern void func_ClosePrinter(void);
+extern void func_DeviceCapabilities(void);
 extern void func_DeletePrinter(void);
 extern void func_EnumPrinters(void);
 extern void func_EnumPrintProcessorDatatypes(void);
@@ -37,6 +38,7 @@ const struct test winetest_testlist[] =
     { "AbortPrinter", func_AbortPrinter },
     { "ClientStructures", func_ClientStructures },
     { "ClosePrinter", func_ClosePrinter },
+    { "DeviceCapabilities", func_DeviceCapabilities },
     { "DeletePrinter", func_DeletePrinter },
     { "EnumPrinters", func_EnumPrinters },
     { "EnumPrintProcessorDatatypes", func_EnumPrintProcessorDatatypes },

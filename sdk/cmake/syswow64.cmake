@@ -23,6 +23,9 @@ function(syswow64_map_destination _dest _out)
     elseif(_dest STREQUAL "reactos/bin")
         # The test programs (add_rostests_file): only those named in syswow64.lst are staged, as SysWOW64/<name>
         set(${_out} "SysWOW64" PARENT_SCOPE)
+    elseif(_dest MATCHES "^reactos/(system32/spool/drivers/w32x86(/.+)?)$")
+        # System32\spool is shared with 32-bit processes: their printer driver files go there
+        set(${_out} "${CMAKE_MATCH_1}" PARENT_SCOPE)
     elseif(_dest MATCHES "^reactos/system32/(.+)$")
         set(${_out} "SysWOW64/${CMAKE_MATCH_1}" PARENT_SCOPE)
     elseif(_dest MATCHES "^reactos/(winsxs/(x86_.+|manifests))$")
