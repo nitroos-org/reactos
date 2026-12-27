@@ -884,6 +884,53 @@ UserRemakeWallpaper(VOID)
     SpiLoadWallpaper();
 }
 
+/* All windows of the desktop, each one before its children. No window may come or go in between */
+static
+PWND
+SpiNextWindow(
+    _In_ PWND pwndDesktop,
+    _In_ PWND pwnd)
+{
+    if (pwnd->spwndChild)
+        return pwnd->spwndChild;
+
+    while (pwnd && pwnd != pwndDesktop && !pwnd->spwndNext)
+        pwnd = pwnd->spwndParent;
+
+    return (pwnd && pwnd != pwndDesktop) ? pwnd->spwndNext : NULL;
+}
+
+/* The top-level windows, and the children with a caption. The caller frees the list */
+static
+HWND*
+SpiListFramedWindows(
+    _In_ PWND pwndDesktop)
+{
+    PWND pwnd;
+    HWND *ahwnd;
+    SIZE_T Count = 0;
+
+    for (pwnd = SpiNextWindow(pwndDesktop, pwndDesktop); pwnd; pwnd = SpiNextWindow(pwndDesktop, pwnd))
+        Count++;
+
+    ahwnd = ExAllocatePoolWithTag(PagedPool, (Count + 1) * sizeof(HWND), USERTAG_WINDOWLIST);
+    if (!ahwnd)
+    {
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+
+    Count = 0;
+    for (pwnd = SpiNextWindow(pwndDesktop, pwndDesktop); pwnd; pwnd = SpiNextWindow(pwndDesktop, pwnd))
+    {
+        if (pwnd->spwndParent == pwndDesktop || (pwnd->style & WS_CAPTION) == WS_CAPTION)
+            ahwnd[Count++] = UserHMGetHandle(pwnd);
+    }
+    ahwnd[Count] = NULL;
+
+    return ahwnd;
+}
+
 /*
  * The system metrics are the new ones: re-layout the windows. The frame grows around the client area, which keeps
  * its size: a window with a caption by the change of SM_CYCAPTION at the bottom (one with a small caption too), a
@@ -909,7 +956,7 @@ SpiNotifyNCMetricsChanged(
     if (!pwndDesktop)
         return FALSE;
 
-    ahwnd = IntWinListChildren(pwndDesktop);
+    ahwnd = SpiListFramedWindows(pwndDesktop);
     if(!ahwnd)
         return FALSE;
 
