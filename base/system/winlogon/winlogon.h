@@ -332,6 +332,22 @@ IsFirstLogon(
 BOOL
 CreateUserEnvironment(IN PWLSESSION Session);
 
+/* holdup.c */
+#define HOLDUP_NONE         0
+#define HOLDUP_CANCEL       1   /* back to the programs */
+#define HOLDUP_END          2   /* end them, and go on with the logoff or shutdown */
+#define HOLDUP_TIMEOUT      3
+#define HOLDUP_INTERRUPTED  4
+
+typedef BOOL (*PHOLDUP_INTERRUPTED)(PWLSESSION Session, PVOID Context);
+
+INT
+AskAboutHoldUp(
+    _In_ PWLSESSION Session,
+    _In_ DWORD wlxAction,
+    _In_ PHOLDUP_INTERRUPTED IsInterrupted,
+    _Inout_ PVOID Context);
+
 /* notify.c */
 BOOL
 InitNotifications(VOID);
@@ -420,9 +436,20 @@ GetSetupType(VOID);
 BOOL
 RunSetup(VOID);
 
-/* shutdown.h */
+/* shutdown.c */
+
+/* To the SAS window: do what InitiateSystemShutdown(Ex) asked for. It says nothing itself, see TakeSystemShutdown */
+#define WLX_WM_SYSTEM_SHUTDOWN  (WLX_WM_SAS + 1)
+
 BOOL
 IsSystemShutdownPending(VOID);
+
+BOOL
+TakeSystemShutdown(
+    _Out_ PUINT Flags);
+
+VOID
+SystemShutdownEnded(VOID);
 
 DWORD
 TerminateSystemShutdown(VOID);

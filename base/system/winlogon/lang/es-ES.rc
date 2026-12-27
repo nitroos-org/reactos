@@ -35,6 +35,19 @@ BEGIN
     EDITTEXT IDC_SYSSHUTDOWNMESSAGE, 34, 75, 139, 58, ES_LEFT | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | NOT WS_BORDER | NOT WS_TABSTOP, WS_EX_STATICEDGE
 END
 
+IDD_HOLDUP DIALOGEX 0, 0, 300, 176
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION
+CAPTION "Todavía hay programas abiertos"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    DEFPUSHBUTTON "&Volver", IDCANCEL, 223, 153, 70, 16
+    PUSHBUTTON "", IDC_HOLDUP_END, 73, 153, 145, 16
+    LTEXT "", IDC_HOLDUP_TITLE, 7, 7, 286, 18, SS_NOPREFIX
+    LISTBOX IDC_HOLDUP_LIST, 7, 28, 286, 88, LBS_NOINTEGRALHEIGHT | LBS_NOSEL | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP
+    LTEXT "Si cierra los programas ahora, se perderán los cambios que no se hayan guardado.", IDC_STATIC, 7, 121, 286, 16
+    LTEXT "", IDC_HOLDUP_TIMELEFT, 7, 138, 286, 10
+END
+
 STRINGTABLE
 BEGIN
     IDS_PREPARENETWORKCONNECTIONS "Preparando las conexiones de red..."
@@ -60,4 +73,17 @@ END
 STRINGTABLE
 BEGIN
     IDS_FAILEDACTIVATEUSERSHELL "¡Winlogon falló al activar el shell de usuario!"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_HOLDUP_LOGOFF "La sesión aún no se ha cerrado: un programa quiere seguir abierto."
+    IDS_HOLDUP_RESTART "El equipo aún no se ha reiniciado: un programa quiere seguir abierto."
+    IDS_HOLDUP_SHUTDOWN "El equipo aún no se ha apagado: un programa quiere seguir abierto."
+    IDS_HOLDUP_END_LOGOFF "&Cerrar todo y salir"
+    IDS_HOLDUP_END_RESTART "&Cerrar todo y reiniciar"
+    IDS_HOLDUP_END_SHUTDOWN "&Cerrar todo y apagar"
+    IDS_HOLDUP_REFUSED "quiere seguir abierto"
+    IDS_HOLDUP_OPEN "aún abierto"
+    IDS_HOLDUP_TIMELEFT "Si no responde, volverá a sus programas en %u segundos."
 END

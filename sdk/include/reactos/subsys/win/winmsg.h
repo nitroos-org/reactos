@@ -28,6 +28,7 @@ typedef enum _USERSRV_API_NUMBER
     UserpRegisterLogonProcess,    // Not present in Win7
     UserpCreateSystemThreads,
     UserpRecordShutdownReason,
+    UserpGetRefusedProcess,       // ReactOS-specific
     // UserpCancelShutdown,              // Added in Vista
     // UserpConsoleHandleOperation,      // Added in Win7
     // UserpGetSetShutdownBlockReason,   // Added in Vista
@@ -87,6 +88,12 @@ typedef struct _USER_CREATE_SYSTEM_THREAD
     BOOL bRemote;
 } USER_CREATE_SYSTEM_THREAD, *PUSER_CREATE_SYSTEM_THREAD;
 
+typedef struct _USER_GET_REFUSED_PROCESS
+{
+    ULONG Index;
+    ULONG ProcessId;
+} USER_GET_REFUSED_PROCESS, *PUSER_GET_REFUSED_PROCESS;
+
 typedef struct _USER_DEVICE_EVENT_MSG {
     HWND hwnd;
     WPARAM wParam;
@@ -113,6 +120,7 @@ typedef struct _USER_API_MESSAGE
         USER_REGISTER_LOGON_PROCESS RegisterLogonProcessRequest;
         USER_CREATE_SYSTEM_THREAD CreateSystemThreadRequest;
         USER_DEVICE_EVENT_MSG DeviceEventMsg;
+        USER_GET_REFUSED_PROCESS GetRefusedProcessRequest;
     } Data;
 } USER_API_MESSAGE, *PUSER_API_MESSAGE;
 

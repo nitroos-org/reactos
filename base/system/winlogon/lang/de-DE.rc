@@ -35,6 +35,19 @@ BEGIN
     EDITTEXT IDC_SYSSHUTDOWNMESSAGE, 34, 75, 139, 58, ES_LEFT | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | NOT WS_BORDER | NOT WS_TABSTOP, WS_EX_STATICEDGE
 END
 
+IDD_HOLDUP DIALOGEX 0, 0, 300, 176
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION
+CAPTION "Es sind noch Programme geöffnet"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    DEFPUSHBUTTON "&Zurück", IDCANCEL, 223, 153, 70, 16
+    PUSHBUTTON "", IDC_HOLDUP_END, 73, 153, 145, 16
+    LTEXT "", IDC_HOLDUP_TITLE, 7, 7, 286, 18, SS_NOPREFIX
+    LISTBOX IDC_HOLDUP_LIST, 7, 28, 286, 88, LBS_NOINTEGRALHEIGHT | LBS_NOSEL | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP
+    LTEXT "Wenn Sie die Programme jetzt beenden, gehen nicht gespeicherte Änderungen verloren.", IDC_STATIC, 7, 121, 286, 16
+    LTEXT "", IDC_HOLDUP_TIMELEFT, 7, 138, 286, 10
+END
+
 STRINGTABLE
 BEGIN
     IDS_PREPARENETWORKCONNECTIONS "Netzwerkverbindungen vorbereiten..."
@@ -60,4 +73,17 @@ END
 STRINGTABLE
 BEGIN
     IDS_FAILEDACTIVATEUSERSHELL "Winlogon konnte die Benutzershell nicht aktivieren!"
+END
+
+STRINGTABLE
+BEGIN
+    IDS_HOLDUP_LOGOFF "Sie sind noch nicht abgemeldet: Ein Programm möchte geöffnet bleiben."
+    IDS_HOLDUP_RESTART "Der Computer wurde noch nicht neu gestartet: Ein Programm möchte geöffnet bleiben."
+    IDS_HOLDUP_SHUTDOWN "Der Computer wurde noch nicht heruntergefahren: Ein Programm möchte geöffnet bleiben."
+    IDS_HOLDUP_END_LOGOFF "&Alle beenden und abmelden"
+    IDS_HOLDUP_END_RESTART "&Alle beenden und neu starten"
+    IDS_HOLDUP_END_SHUTDOWN "&Alle beenden und herunterfahren"
+    IDS_HOLDUP_REFUSED "möchte geöffnet bleiben"
+    IDS_HOLDUP_OPEN "noch geöffnet"
+    IDS_HOLDUP_TIMELEFT "Ohne Antwort kehren Sie in %u Sekunden zu Ihren Programmen zurück."
 END

@@ -71,8 +71,9 @@ typedef struct tagMESSAGE_CONTEXT
 HANDLE StopAskingEvent = NULL;
 
 /*
- * The programs that refused the logoff or shutdown that is running. Winlogon asks for one at a
- * time, and one thread asks the programs, so the list needs no lock.
+ * The programs that refused the logoff or shutdown. While the programs are asked, only the thread
+ * that asks them touches the list. After that Winlogon has the user choose, and the list stays
+ * until the logoff is stopped or forced: then it belongs to the owner of the lock.
  */
 typedef struct _REFUSED_PROCESS
 {
@@ -84,6 +85,15 @@ static LIST_ENTRY RefusedProcesses = { &RefusedProcesses, &RefusedProcesses };
 
 /* The shutdown level of the programs in the list: the asking does not go below it */
 static ULONG RefusedLevel;
+
+/* The flags of the logoff they refused, for the messages they get */
+static UINT RefusedFlags;
+
+/* Guards the list while nobody asks, and AskingPrograms. Never held while a program is waited for */
+RTL_CRITICAL_SECTION RefusedLock;
+/* Held while the programs that refused are told: the next asking begins after that. Taken before RefusedLock */
+RTL_CRITICAL_SECTION TellRefusedLock;
+static BOOL AskingPrograms = FALSE;
 
 /* FUNCTIONS ******************************************************************/
 
@@ -597,27 +607,45 @@ IsShutdownStopped(IN PCSR_PROCESS CsrProcess,
 }
 
 /*
- * Tells the programs that refused that the session does not end after all, when the
- * others of their level were asked. Returns whether there was one.
+ * Empties the list of the programs that refused, unless programs are being asked. They are told that
+ * the session does not end after all, unless it is ended by force now: this waits for each of them.
+ * With StartAsking the asking begins, and nobody else can come in between.
  */
-static BOOL
+static VOID
 ReleaseRefusedProcesses(PSHUTDOWN_SETTINGS ShutdownSettings,
-                        UINT Flags)
+                        UINT Flags,
+                        BOOL StartAsking)
 {
-    BOOL Refused = !IsListEmpty(&RefusedProcesses);
+    LIST_ENTRY List;
 
-    while (!IsListEmpty(&RefusedProcesses))
+    InitializeListHead(&List);
+    RtlEnterCriticalSection(&TellRefusedLock);
+
+    RtlEnterCriticalSection(&RefusedLock);
+    while (!AskingPrograms && !IsListEmpty(&RefusedProcesses))
+        InsertTailList(&List, RemoveHeadList(&RefusedProcesses));
+    RtlLeaveCriticalSection(&RefusedLock);
+
+    while (!IsListEmpty(&List))
     {
-        PREFUSED_PROCESS Entry = CONTAINING_RECORD(RemoveHeadList(&RefusedProcesses),
+        PREFUSED_PROCESS Entry = CONTAINING_RECORD(RemoveHeadList(&List),
                                                    REFUSED_PROCESS,
                                                    ListEntry);
 
-        SendEndSession(Entry->CsrProcess, ShutdownSettings, Flags, FALSE);
+        if (!(Flags & EWX_FORCE))
+            SendEndSession(Entry->CsrProcess, ShutdownSettings, Flags, FALSE);
         CsrDereferenceProcess(Entry->CsrProcess);
         RtlFreeHeap(UserServerHeap, 0, Entry);
     }
 
-    return Refused;
+    if (StartAsking)
+    {
+        RtlEnterCriticalSection(&RefusedLock);
+        AskingPrograms = TRUE;
+        ResetEvent(StopAskingEvent);
+        RtlLeaveCriticalSection(&RefusedLock);
+    }
+    RtlLeaveCriticalSection(&TellRefusedLock);
 }
 
 static ULONG
@@ -731,6 +759,7 @@ UserExitReactOS(PCSR_THREAD CsrThread, UINT Flags)
 {
     NTSTATUS Status;
     LUID CallerLuid;
+    BOOL Release = FALSE;
 
     DWORD ProcessId = HandleToUlong(CsrThread->ClientId.UniqueProcess);
     DWORD ThreadId  = HandleToUlong(CsrThread->ClientId.UniqueThread);
@@ -754,6 +783,9 @@ UserExitReactOS(PCSR_THREAD CsrThread, UINT Flags)
         if (Flags & EWX_STOP_ASKING)
         {
             SetEvent(StopAskingEvent);
+
+            /* When nobody asks any more, the programs that refused wait for this */
+            ReleaseRefusedProcesses(&ShutdownSettings, RefusedFlags, FALSE);
             return STATUS_SUCCESS;
         }
     }
@@ -832,12 +864,27 @@ UserExitReactOS(PCSR_THREAD CsrThread, UINT Flags)
      * This function calls the ShutdownProcessCallback callback of
      * each CSR server for each Win32 process.
      */
-    ResetEvent(StopAskingEvent);
+    ReleaseRefusedProcesses(&ShutdownSettings, Flags, TRUE);
+
     Status = CsrShutdownProcesses(&CallerLuid, Flags);
 
-    /* One program that refused is enough: the session goes on, without those that agreed before */
-    if (ReleaseRefusedProcesses(&ShutdownSettings, Flags))
+    /*
+     * One program that refused is enough: the logoff stops here. Winlogon has the user choose
+     * what becomes of it, and then stops it (EWX_STOP_ASKING) or comes back with EWX_FORCE.
+     * Nobody chooses when Winlogon did not ask for the logoff, or has stopped it already.
+     */
+    RtlEnterCriticalSection(&RefusedLock);
+    AskingPrograms = FALSE;
+    if (!IsListEmpty(&RefusedProcesses))
+    {
         Status = STATUS_CANCELLED;
+        RefusedFlags = Flags;
+        if (!(Flags & EWX_CALLER_WINLOGON) || WaitForSingleObject(StopAskingEvent, 0) == WAIT_OBJECT_0)
+            Release = TRUE;
+    }
+    RtlLeaveCriticalSection(&RefusedLock);
+    if (Release)
+        ReleaseRefusedProcesses(&ShutdownSettings, Flags, FALSE);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to shutdown processes, Status = 0x%08x\n", Status);
@@ -1368,6 +1415,39 @@ CSR_API(SrvRecordShutdownReason)
 {
     DPRINT1("%s not yet implemented\n", __FUNCTION__);
     return STATUS_NOT_IMPLEMENTED;
+}
+
+/*
+ * API_NUMBER: UserpGetRefusedProcess
+ * For Winlogon: the programs that refused the logoff, one for each index, while the user chooses.
+ */
+CSR_API(SrvGetRefusedProcess)
+{
+    PUSER_GET_REFUSED_PROCESS Request = &((PUSER_API_MESSAGE)ApiMessage)->Data.GetRefusedProcessRequest;
+    NTSTATUS Status = STATUS_NO_MORE_ENTRIES;
+    ULONG Index = Request->Index;
+    PLIST_ENTRY Link;
+
+    if (HandleToUlong(CsrGetClientThread()->ClientId.UniqueProcess) != LogonProcessId)
+        return STATUS_ACCESS_DENIED;
+
+    RtlEnterCriticalSection(&RefusedLock);
+    if (!AskingPrograms)
+    {
+        for (Link = RefusedProcesses.Flink; Link != &RefusedProcesses; Link = Link->Flink)
+        {
+            if (Index-- == 0)
+            {
+                PREFUSED_PROCESS Entry = CONTAINING_RECORD(Link, REFUSED_PROCESS, ListEntry);
+
+                Request->ProcessId = HandleToUlong(Entry->CsrProcess->ClientId.UniqueProcess);
+                Status = STATUS_SUCCESS;
+                break;
+            }
+        }
+    }
+    RtlLeaveCriticalSection(&RefusedLock);
+    return Status;
 }
 
 /* EOF */
