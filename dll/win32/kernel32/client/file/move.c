@@ -1140,6 +1140,141 @@ BasepWriteFileSecurity(HANDLE hFile, PSECURITY_DESCRIPTOR Sd, SECURITY_INFORMATI
 }
 
 /*
+ * Tells whether a backup name is another name of the file a handle holds (a second hard link of it).
+ *
+ * The backup name is opened as the backup move sees it, without following a link: a symbolic link
+ * there is a file of its own and is never the replacement, so the answer is FALSE. Two files are the
+ * same when the volume serial number and the file index of the two handles agree (names are not used
+ * for that). Only then are the names compared: the name the handle of the replacement was opened by and
+ * the name of the backup handle, without regard to the case. The same name (the backup is the
+ * replacement itself, in whatever case) stays FALSE: the replacement stays held and the call fails
+ * as measured on Windows 10. A different name of the same file gives TRUE if the file has more than
+ * one name (hard link); a file with one name has no other name, whatever the names say.
+ * A backup name that cannot be opened (absent, access denied, sharing) gives FALSE and the caller
+ * goes on as without this check.
+ */
+static
+BOOLEAN
+BasepIsOtherNameOfFile(HANDLE hFile, LPCWSTR lpName)
+{
+    UNICODE_STRING NtName;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    FILE_INTERNAL_INFORMATION Index1, Index2;
+    struct { FILE_FS_VOLUME_INFORMATION Info; WCHAR Label[MAX_PATH]; } Volume1, Volume2;
+    FILE_STANDARD_INFORMATION Standard;
+    PFILE_NAME_INFORMATION Name1, Name2;
+    ULONG NameSize = sizeof(FILE_NAME_INFORMATION) + 0xFFFE;
+    UNICODE_STRING String1, String2;
+    HANDLE hBackup;
+    NTSTATUS Status;
+    BOOLEAN Other = FALSE;
+
+    if (!RtlDosPathNameToNtPathName_U(lpName, &NtName, NULL, NULL))
+        return FALSE;
+    InitializeObjectAttributes(&ObjectAttributes, &NtName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&hBackup,
+                        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, NtName.Buffer);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    /* names of any length the file system has (up to 32767 characters) */
+    Name1 = RtlAllocateHeap(RtlGetProcessHeap(), 0, NameSize);
+    Name2 = RtlAllocateHeap(RtlGetProcessHeap(), 0, NameSize);
+    if (!Name1 || !Name2)
+    {
+        if (Name1)
+            RtlFreeHeap(RtlGetProcessHeap(), 0, Name1);
+        if (Name2)
+            RtlFreeHeap(RtlGetProcessHeap(), 0, Name2);
+        NtClose(hBackup);
+        return FALSE;
+    }
+
+    if (NT_SUCCESS(NtQueryInformationFile(hFile, &IoStatusBlock, &Index1, sizeof(Index1), FileInternalInformation)) &&
+        NT_SUCCESS(NtQueryInformationFile(hBackup, &IoStatusBlock, &Index2, sizeof(Index2), FileInternalInformation)) &&
+        Index1.IndexNumber.QuadPart == Index2.IndexNumber.QuadPart &&
+        NT_SUCCESS(NtQueryVolumeInformationFile(hFile, &IoStatusBlock, &Volume1, sizeof(Volume1), FileFsVolumeInformation)) &&
+        NT_SUCCESS(NtQueryVolumeInformationFile(hBackup, &IoStatusBlock, &Volume2, sizeof(Volume2), FileFsVolumeInformation)) &&
+        Volume1.Info.VolumeSerialNumber == Volume2.Info.VolumeSerialNumber &&
+        NT_SUCCESS(NtQueryInformationFile(hFile, &IoStatusBlock, &Standard, sizeof(Standard), FileStandardInformation)) &&
+        NT_SUCCESS(NtQueryInformationFile(hFile, &IoStatusBlock, Name1, NameSize, FileNameInformation)) &&
+        NT_SUCCESS(NtQueryInformationFile(hBackup, &IoStatusBlock, Name2, NameSize, FileNameInformation)))
+    {
+        String1.Buffer = Name1->FileName;
+        String1.Length = String1.MaximumLength = (USHORT)Name1->FileNameLength;
+        String2.Buffer = Name2->FileName;
+        String2.Length = String2.MaximumLength = (USHORT)Name2->FileNameLength;
+        Other = Standard.NumberOfLinks > 1 && !RtlEqualUnicodeString(&String1, &String2, TRUE);
+    }
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Name1);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Name2);
+    NtClose(hBackup);
+    return Other;
+}
+
+/*
+ * Tells whether two open files are on different volumes (different volume serial numbers).
+ * A failed query gives FALSE.
+ */
+static
+BOOLEAN
+BasepAreOnDifferentVolumes(HANDLE hFile1, HANDLE hFile2)
+{
+    IO_STATUS_BLOCK IoStatusBlock;
+    struct { FILE_FS_VOLUME_INFORMATION Info; WCHAR Label[MAX_PATH]; } Volume1, Volume2;
+
+    return NT_SUCCESS(NtQueryVolumeInformationFile(hFile1, &IoStatusBlock, &Volume1, sizeof(Volume1), FileFsVolumeInformation)) &&
+           NT_SUCCESS(NtQueryVolumeInformationFile(hFile2, &IoStatusBlock, &Volume2, sizeof(Volume2), FileFsVolumeInformation)) &&
+           Volume1.Info.VolumeSerialNumber != Volume2.Info.VolumeSerialNumber;
+}
+
+/*
+ * Tells whether a name is a symbolic link (the tag of the name itself, not of what it points to) and,
+ * if so, whether the link itself is on another volume than the open file hRef.
+ */
+static
+BOOLEAN
+BasepIsSymbolicLinkName(LPCWSTR lpName, HANDLE hRef, PBOOLEAN OtherVolume)
+{
+    UNICODE_STRING NtName;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    FILE_ATTRIBUTE_TAG_INFORMATION TagInfo;
+    HANDLE hLink;
+    NTSTATUS Status;
+    BOOLEAN IsLink = FALSE;
+
+    *OtherVolume = FALSE;
+    if (!RtlDosPathNameToNtPathName_U(lpName, &NtName, NULL, NULL))
+        return FALSE;
+    InitializeObjectAttributes(&ObjectAttributes, &NtName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&hLink,
+                        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, NtName.Buffer);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+    if (NT_SUCCESS(NtQueryInformationFile(hLink, &IoStatusBlock, &TagInfo, sizeof(TagInfo), FileAttributeTagInformation)) &&
+        (TagInfo.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+        TagInfo.ReparseTag == IO_REPARSE_TAG_SYMLINK)
+    {
+        IsLink = TRUE;
+        *OtherVolume = BasepAreOnDifferentVolumes(hRef, hLink);
+    }
+    NtClose(hLink);
+    return IsLink;
+}
+
+/*
  * @unimplemented
  */
 BOOL
@@ -1162,7 +1297,8 @@ ReplaceFileW(
     PSECURITY_DESCRIPTOR OldSd = NULL, OldSacl = NULL;
     SECURITY_INFORMATION SaclInfo;
     BOOLEAN AuditAllowed = FALSE;
-    BOOL Result = FALSE;
+    BOOL Result = FALSE, Moved;
+    BOOLEAN LinkOnOtherVolume = FALSE;
     WCHAR TempFile[MAX_PATH];
 
     /* REPLACEFILE_IGNORE_ACL_ERRORS (4) is not in the headers of this tree */
@@ -1292,6 +1428,20 @@ ReplaceFileW(
                             FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
     }
     RtlFreeHeap(RtlGetProcessHeap(), 0, NtName.Buffer);
+    if (NT_SUCCESS(Status) && BasepIsSymbolicLinkName(lpReplacementFileName, hReplaced, &LinkOnOtherVolume))
+    {
+        /* A replacement that is a symbolic link to a file on another volume than the replaced file cannot be
+           moved into place: the call fails with ERROR_UNABLE_TO_MOVE_REPLACEMENT and nothing is changed
+           (measured on Windows 10), before the replaced file is touched. When the link itself is on another
+           volume the answer is not known: it is moved by name below, as without the handle. */
+        if (!LinkOnOtherVolume && BasepAreOnDifferentVolumes(hReplaced, hReplacement))
+        {
+            NtClose(hReplaced);
+            hReplaced = NULL;
+            SetLastError(ERROR_UNABLE_TO_MOVE_REPLACEMENT);
+            goto Done;
+        }
+    }
     NtClose(hReplaced);
     hReplaced = NULL;
     if (!NT_SUCCESS(Status))
@@ -1317,14 +1467,27 @@ ReplaceFileW(
         BasepWriteFileSecurity(hReplacement, OldSd, DACL_SECURITY_INFORMATION);
     if (OldSacl)
         BasepWriteFileSecurity(hReplacement, OldSacl, SaclInfo);
-    NtClose(hReplacement);
-    hReplacement = NULL;
 
     /* Move the replaced file out of the way: to the backup name if there is one, else to a
        temporary name next to it, which is deleted afterwards. */
     TempFile[0] = UNICODE_NULL;
+    if (LinkOnOtherVolume)
+    {
+        /* The replacement is moved by name, as without the handle */
+        NtClose(hReplacement);
+        hReplacement = NULL;
+    }
     if (lpBackupFileName)
     {
+        /* A backup name that is a second name of the replacement's own file: the replacement cannot stay held
+           (the file system refuses to replace a name of a file that is open), and the call succeeds on
+           Windows 10 (measured). It is then closed here and put in place by name, as without the handle.
+           The same name as the replacement's own is not this case. */
+        if (BasepIsOtherNameOfFile(hReplacement, lpBackupFileName))
+        {
+            NtClose(hReplacement);
+            hReplacement = NULL;
+        }
         if (!MoveFileExW(lpReplacedFileName, lpBackupFileName, MOVEFILE_REPLACE_EXISTING))
         {
             /* the replaced file stays where it is; what was written to the replacement stays */
@@ -1365,8 +1528,43 @@ ReplaceFileW(
         }
     }
 
-    /* Put the replacement in the place of the replaced file */
-    if (!MoveFileExW(lpReplacementFileName, lpReplacedFileName, 0))
+    /* Put the replacement in the place of the replaced file: the file that was given the parts (the file a link
+       points to, when the replacement is a link, as on Windows) is renamed through its handle, so that no other
+       file can take its place in between */
+    Moved = FALSE;
+    Status = STATUS_NO_MEMORY;
+    if (!hReplacement)
+    {
+        /* the handle was given up before the backup move */
+        Status = STATUS_NOT_IMPLEMENTED;
+    }
+    else if (RtlDosPathNameToNtPathName_U(lpReplacedFileName, &NtName, NULL, NULL))
+    {
+        PFILE_RENAME_INFORMATION RenameInfo = RtlAllocateHeap(RtlGetProcessHeap(), 0, NtName.Length + sizeof(FILE_RENAME_INFORMATION));
+
+        if (RenameInfo)
+        {
+            RenameInfo->ReplaceIfExists = FALSE;
+            RenameInfo->RootDirectory = NULL;
+            RenameInfo->FileNameLength = NtName.Length;
+            RtlCopyMemory(RenameInfo->FileName, NtName.Buffer, NtName.Length);
+            Status = NtSetInformationFile(hReplacement, &IoStatusBlock, RenameInfo,
+                                          NtName.Length + sizeof(FILE_RENAME_INFORMATION), FileRenameInformation);
+            RtlFreeHeap(RtlGetProcessHeap(), 0, RenameInfo);
+            if (NT_SUCCESS(Status))
+                Moved = TRUE;
+        }
+        RtlFreeHeap(RtlGetProcessHeap(), 0, NtName.Buffer);
+    }
+    if (!Moved && Status == STATUS_NOT_IMPLEMENTED)
+    {
+        /* The file system cannot rename through a handle, or the handle is not held: by name, as the move does */
+        if (hReplacement)
+            NtClose(hReplacement);
+        hReplacement = NULL;
+        Moved = MoveFileExW(lpReplacementFileName, lpReplacedFileName, 0);
+    }
+    if (!Moved)
     {
         /* Without a backup the replaced file goes back, so that a failure leaves everything as it was */
         if (!lpBackupFileName)
