@@ -1001,6 +1001,93 @@ static void row_acl_inherit(wenv *e, const WCHAR *root)
         r = e->c.iface.set_sd(&e->c, "bin/rt3", hex);
         file_sddl_text(t3, rt, sizeof(rt));
         NUT_CHECK(r == NU_FS_OK && !strcmp(rt, after), "set_sd gives another file the same owner, group and list (rc %d)\n", r);
+        /* the text comes from a journal: a block that is not exactly one valid self-relative descriptor is refused before any file is opened (a path that
+         * does not exist answers "not found" only for a block that passed, "error" for one that did not) */
+        {
+            BYTE raw[NU_SD_HEXMAX / 2 + 8];
+            size_t n = strlen(hex) / 2, nacc = 0, nrej = 0, bad_short = 0, bad_cut = 0;
+            char tx[NU_SD_HEXMAX + 8];
+            ULONG off_dacl;
+            int r2, seen_bad = 0;
+
+            for (size_t i = 0; i < n; i++)
+            {
+                unsigned v = 0;
+                sscanf(hex + 2 * i, "%2x", &v);
+                raw[i] = (BYTE)v;
+            }
+#define SETTEXT(buf, len) do { for (size_t q_ = 0; q_ < (len); q_++) sprintf((buf) + 2 * q_, "%02x", raw2[q_]); } while (0)
+            for (size_t cut = 0; cut < n; cut++)                              /* every shorter block */
+            {
+                BYTE raw2[NU_SD_HEXMAX / 2 + 8];
+                memcpy(raw2, raw, n);
+                SETTEXT(tx, cut);
+                if (cut == 0) { tx[0] = 0; }
+                r2 = e->c.real.set_sd(e->c.real.ctx, "bin/no-such-file", tx);
+                if (r2 != NU_FS_ERR) bad_cut++;
+            }
+            NUT_CHECK(bad_cut == 0, "every block shorter than the descriptor is refused (%u accepted of %u)\n", (unsigned)bad_cut, (unsigned)n);
+            {
+                BYTE raw2[NU_SD_HEXMAX / 2 + 8];
+                memcpy(raw2, raw, n);
+                raw2[n] = 0;
+                SETTEXT(tx, n + 1);
+                NUT_CHECK(e->c.real.set_sd(e->c.real.ctx, "bin/no-such-file", tx) == NU_FS_ERR, "a byte after the descriptor: refused\n");
+            }
+            for (int pass = 0; pass < 2; pass++)                              /* every byte changed, once with all bits and once with the lowest bit */
+                for (size_t i = 0; i < n; i++)
+                {
+                    BYTE raw2[NU_SD_HEXMAX / 2 + 8];
+                    memcpy(raw2, raw, n);
+                    raw2[i] ^= pass ? 0x01 : 0xff;
+                    SETTEXT(tx, n);
+                    r2 = e->c.real.set_sd(e->c.real.ctx, "bin/no-such-file", tx);
+                    if (r2 == NU_FS_NOENT) nacc++; else if (r2 == NU_FS_ERR) nrej++; else seen_bad++;
+                }
+            printf("MEAS descriptor text with one byte changed: %u accepted by the check, %u refused, %d other answers\n", (unsigned)nacc, (unsigned)nrej, seen_bad);
+            NUT_CHECK(seen_bad == 0 && nrej > 0 && nrej + nacc == 2 * n, "every changed block gets an answer, and the structural changes are refused\n");
+            memcpy(&off_dacl, raw + 16, 4);
+            {   /* named cases */
+                struct { const char *what; size_t at; BYTE v; } c[] = {
+                    { "revision 2", 0, 2 }, { "not self-relative", 3, 0 }, { "owner offset 0", 4, 0 }, { "owner offset beyond the block", 5, 0x7f },
+                    { "group offset 0", 8, 0 }, { "dacl offset beyond the block", 17, 0x7f }, { "dacl present flag cleared", 2, 0 }
+                };
+                for (size_t k = 0; k < sizeof(c) / sizeof(c[0]); k++)
+                {
+                    BYTE raw2[NU_SD_HEXMAX / 2 + 8];
+                    memcpy(raw2, raw, n);
+                    raw2[c[k].at] = c[k].v;
+                    SETTEXT(tx, n);
+                    NUT_CHECK(e->c.real.set_sd(e->c.real.ctx, "bin/no-such-file", tx) == NU_FS_ERR, "descriptor with %s: refused\n", c[k].what);
+                }
+                {   /* an audit list that points at the access list */
+                    BYTE raw2[NU_SD_HEXMAX / 2 + 8];
+                    memcpy(raw2, raw, n);
+                    raw2[2] |= 0x10;
+                    memcpy(raw2 + 12, raw + 16, 4);
+                    SETTEXT(tx, n);
+                    NUT_CHECK(e->c.real.set_sd(e->c.real.ctx, "bin/no-such-file", tx) == NU_FS_ERR, "descriptor with an audit list: refused\n");
+                }
+                {   /* an owner SID that claims 255 sub-authorities */
+                    BYTE raw2[NU_SD_HEXMAX / 2 + 8];
+                    ULONG oo;
+                    memcpy(raw2, raw, n);
+                    memcpy(&oo, raw + 4, 4);
+                    raw2[oo + 1] = 0xff;
+                    SETTEXT(tx, n);
+                    NUT_CHECK(e->c.real.set_sd(e->c.real.ctx, "bin/no-such-file", tx) == NU_FS_ERR, "owner SID with 255 sub-authorities: refused\n");
+                }
+                {   /* an access list that claims 65535 entries */
+                    BYTE raw2[NU_SD_HEXMAX / 2 + 8];
+                    memcpy(raw2, raw, n);
+                    raw2[off_dacl + 4] = 0xff; raw2[off_dacl + 5] = 0xff;
+                    SETTEXT(tx, n);
+                    NUT_CHECK(e->c.real.set_sd(e->c.real.ctx, "bin/no-such-file", tx) == NU_FS_ERR, "access list with 65535 entries: refused\n");
+                }
+            }
+#undef SETTEXT
+            seen_bad = (int)bad_short;
+        }
         NUT_CHECK(e->c.iface.set_sd(&e->c, "bin/no-such-file", hex) == NU_FS_NOENT, "set_sd of a file that is not there: not found\n");
         NUT_CHECK(e->c.iface.set_sd(&e->c, "bin/rt3", "zz") == NU_FS_ERR && e->c.iface.set_sd(&e->c, "bin/rt3", "0102") == NU_FS_ERR, "set_sd refuses text that is not a valid block\n");
         NUT_CHECK(e->c.iface.get_sd(&e->c, "bin/no-such-file", hex, sizeof(hex)) == NU_FS_NOENT, "get_sd of a file that is not there: not found\n");

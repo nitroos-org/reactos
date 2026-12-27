@@ -699,16 +699,44 @@ static int unhex_block(const char *hex, BYTE *out, size_t cap, ULONG *len)
     return 1;
 }
 
+/* The text comes from a journal, so it is not believed: before anything is set it must be exactly one self-relative descriptor of the revision this
+ * system knows, with every offset and length inside the block and no bytes after it, an owner and a group that are valid SIDs, a list that is a valid
+ * ACL, and no audit list. What the block then does is what its owner and list say, to the one file the caller named. */
+static int sd_block_ok(PSECURITY_DESCRIPTOR sd, ULONG len)
+{
+    SECURITY_DESCRIPTOR_CONTROL ctl = 0;
+    ULONG rev = 0;
+    PSID o = NULL, g = NULL;
+    PACL acl = NULL;
+    BOOLEAN present = FALSE, def = FALSE;
+
+    if (len < sizeof(SECURITY_DESCRIPTOR_RELATIVE) || !RtlValidRelativeSecurityDescriptor(sd, len, SD_PARTS))
+        return 0;
+    if (!NT_SUCCESS(RtlGetControlSecurityDescriptor(sd, &ctl, &rev)) || rev != SECURITY_DESCRIPTOR_REVISION || !(ctl & SE_SELF_RELATIVE))
+        return 0;
+    if (!NT_SUCCESS(RtlGetOwnerSecurityDescriptor(sd, &o, &def)) || !o || !RtlValidSid(o))
+        return 0;
+    if (!NT_SUCCESS(RtlGetGroupSecurityDescriptor(sd, &g, &def)) || !g || !RtlValidSid(g))
+        return 0;
+    if (!NT_SUCCESS(RtlGetDaclSecurityDescriptor(sd, &present, &acl, &def)) || !present || !acl || !RtlValidAcl(acl))
+        return 0;
+    present = FALSE;
+    if (!NT_SUCCESS(RtlGetSaclSecurityDescriptor(sd, &present, &acl, &def)) || present)
+        return 0;
+    return RtlLengthSecurityDescriptor(sd) == len;
+}
+
 static int w_set_sd(void *ctx, const char *path, const char *hex)
 {
     struct nu_w32fs *fs = ctx;
-    BYTE blk[1100];
+    ULONG blkw[(1100 + 3) / 4];
+    BYTE *blk = (BYTE *)blkw;
     ULONG len = 0;
     HANDLE h;
     NTSTATUS st;
     int r;
 
-    if (!unhex_block(hex, blk, sizeof(blk), &len) || !RtlValidRelativeSecurityDescriptor((PSECURITY_DESCRIPTOR)blk, len, SD_PARTS))
+    if (!unhex_block(hex, blk, 1100, &len) || !sd_block_ok((PSECURITY_DESCRIPTOR)blk, len))
         return NU_FS_ERR;
     r = open_file(fs, path, WRITE_OWNER | WRITE_DAC | FILE_READ_ATTRIBUTES, FILE_OPEN, SHARE_ALL, NULL, &h);
     if (r)
