@@ -297,6 +297,73 @@ static void TestNewClasses(void)
     VirtualFree(Private, 0, MEM_RELEASE);
 }
 
+/* Above the highest user address: a failure, or for a process without large address awareness the
+ * reserved range that fills the rest of the 32-bit address space. A walk over the address space ends */
+static void TestUserLimit(ULONG_PTR Highest)
+{
+    static const ULONG Classes[] = { 0 /* MemoryBasicInformation */, 8 /* MemoryPrivilegedBasicInformation */ };
+    ULONG_PTR Above[] = { Highest + 1, 0x7fff0001, 0x7fff1000, 0x7ffff000, 0x7fffffff, 0x80000000,
+                          0xc0000000, 0xfffe0000, 0xfffff000 };
+    ULONG_PTR Page;
+    MEMORY_BASIC_INFORMATION Info;
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG_PTR Address = 0, Next;
+    ULONG i, j, Steps;
+    BOOL Reserved;
+    SIZE_T Got, Length;
+    DWORD Error;
+
+    for (i = 0; i < ARRAYSIZE(Above); ++i)
+    {
+        if (Above[i] <= Highest) continue;
+        Reserved = Above[i] >= 0x7fff1000 && Above[i] < 0xffff0000;
+        Page = Above[i] & ~(ULONG_PTR)0xfff;
+        for (j = 0; j < ARRAYSIZE(Classes); ++j)
+        {
+            Length = 0xbadbad;
+            memset(&Info, 0xcc, sizeof(Info));
+            Status = NtQueryVirtualMemory(NtCurrentProcess(), (PVOID)Above[i], Classes[j],
+                                          &Info, sizeof(Info), &Length);
+            ok(Status == (Reserved ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER),
+               "Class %lu at %p: status 0x%lx\n", Classes[j], (PVOID)Above[i], Status);
+            ok(Length == (Reserved ? sizeof(Info) : 0xbadbad), "Class %lu at %p: length 0x%lx\n",
+               Classes[j], (PVOID)Above[i], (ULONG)Length);
+            if (!Reserved || !NT_SUCCESS(Status)) continue;
+            ok(Info.BaseAddress == (PVOID)Page && Info.AllocationBase == (PVOID)0x7fff0000,
+               "Class %lu at %p: base %p, allocation %p\n", Classes[j], (PVOID)Above[i],
+               Info.BaseAddress, Info.AllocationBase);
+            ok(Info.RegionSize == 0xffff0000 - Page, "Class %lu at %p: size 0x%lx\n",
+               Classes[j], (PVOID)Above[i], (ULONG)Info.RegionSize);
+            ok(Info.AllocationProtect == PAGE_READONLY && Info.State == MEM_RESERVE &&
+               Info.Protect == 0 && Info.Type == MEM_PRIVATE,
+               "Class %lu at %p: protections 0x%lx/0x%lx, state 0x%lx, type 0x%lx\n",
+               Classes[j], (PVOID)Above[i], Info.AllocationProtect, Info.Protect, Info.State, Info.Type);
+        }
+        SetLastError(0xdeadbeef);
+        Got = VirtualQuery((PVOID)Above[i], &Info, sizeof(Info));
+        Error = GetLastError();
+        if (Reserved)
+            ok(Got == sizeof(Info) && Info.State == MEM_RESERVE, "VirtualQuery(%p) returned %lu, error %lu\n",
+               (PVOID)Above[i], (ULONG)Got, Error);
+        else
+            ok(Got == 0 && Error == ERROR_INVALID_PARAMETER, "VirtualQuery(%p) returned %lu, error %lu\n",
+               (PVOID)Above[i], (ULONG)Got, Error);
+    }
+
+    for (Steps = 0; Steps < 100000; ++Steps)
+    {
+        Status = NtQueryVirtualMemory(NtCurrentProcess(), (PVOID)Address, MemoryBasicInformation,
+                                      &Info, sizeof(Info), NULL);
+        if (!NT_SUCCESS(Status)) break;
+        Next = (ULONG_PTR)Info.BaseAddress + Info.RegionSize;
+        if (Next <= Address) break;
+        Address = Next;
+    }
+    ok(Status == STATUS_INVALID_PARAMETER, "The walk ended at %p after %lu steps with status 0x%lx\n",
+       (PVOID)Address, Steps, Status);
+    ok(Address > Highest, "The walk ended at %p, below %p\n", (PVOID)Address, (PVOID)Highest);
+}
+
 START_TEST(Wow64QueryVirtualMemory)
 {
     SYSTEM_BASIC_INFORMATION Basic;
@@ -378,6 +445,7 @@ START_TEST(Wow64QueryVirtualMemory)
     if (Map) CloseHandle(Map);
 
     TestNewClasses();
+    TestUserLimit(Basic.MaximumUserModeAddress);
 
     /* Beyond the process's 2 GiB user range */
     if (Basic.MaximumUserModeAddress < 0x80000000)
