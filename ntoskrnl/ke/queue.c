@@ -330,6 +330,7 @@ KeRemoveQueueEx(IN PKQUEUE Queue,
     PLARGE_INTEGER OriginalDueTime = Timeout;
     LARGE_INTEGER DueTime = {{0}}, NewDueTime, InterruptTime;
     ULONG Hand = 0;
+    BOOLEAN AfterApc = FALSE;
     ASSERT_QUEUE(Queue);
     ASSERT_IRQL_LESS_OR_EQUAL(DISPATCH_LEVEL);
     ASSERT(Count != 0);
@@ -401,6 +402,19 @@ KeRemoveQueueEx(IN PKQUEUE Queue,
     /* Loop until the queue is processed */
     while (TRUE)
     {
+        /*
+         * A kernel APC that ran during the wait may have left a user APC pending, as the termination of the thread
+         * does: the wait of a user-mode caller ends with it, and an entry queued meanwhile stays in the queue for
+         * another thread.
+         */
+        if ((AfterApc) && (WaitMode != KernelMode) && (Thread->ApcState.UserApcPending))
+        {
+            QueueEntry = (PLIST_ENTRY)(LONG_PTR)STATUS_USER_APC;
+            Queue->CurrentCount++;
+            break;
+        }
+        AfterApc = FALSE;
+
         /* Check if the counts are valid and if there is still a queued entry */
         QueueEntry = Queue->EntryListHead.Flink;
         if ((Queue->CurrentCount < Queue->MaximumCount) &&
@@ -549,7 +563,8 @@ KeRemoveQueueEx(IN PKQUEUE Queue,
                 }
             }
 
-            /* Start another wait */
+            /* Start another wait, after a kernel APC either way */
+            AfterApc = TRUE;
             Thread->WaitIrql = KeRaiseIrqlToSynchLevel();
             KxQueueThreadWait();
             Thread->Alertable = Alertable;
