@@ -54,6 +54,7 @@ list(APPEND SOURCE
     EngCreateSemaphore.c
     EngReleaseSemaphore.c
     EmfFontRecord.c
+    EmfDrawRecords.c
     EmfObjectRecords.c
     EmfPenRecord.c
     EmfRegionRecords.c
