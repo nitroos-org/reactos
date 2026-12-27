@@ -331,6 +331,7 @@ list(APPEND SOURCE
     UserSrvRegistration.c
     VirtualKey.c
     Win8User.c
+    WindowRectValues.c
     Wow64WinArguments.c
     WinEventHook.c
     MouseCrossProcess.c
