@@ -1058,6 +1058,7 @@ EHCI_GetOffsetEECP(IN PEHCI_EXTENSION EhciExtension,
     EHCI_LEGACY_EXTENDED_CAPABILITY LegacyCapability;
     EHCI_HC_CAPABILITY_PARAMS CapParameters;
     UCHAR OffsetEECP;
+    ULONG Entries;
 
     DPRINT("EHCI_GetOffsetEECP: CapabilityID - %x\n", CapabilityID);
 
@@ -1068,8 +1069,24 @@ EHCI_GetOffsetEECP(IN PEHCI_EXTENSION EhciExtension,
     if (!OffsetEECP)
         return 0;
 
-    while (TRUE)
+    for (Entries = 0; ; Entries++)
     {
+        /* A pointer into the standard header or off a dword boundary is not used, nor a list that repeats:
+           the caller writes at the offset found */
+        if (OffsetEECP < EHCI_EECP_MIN_OFFSET || (OffsetEECP & 3) != 0)
+        {
+            DPRINT1("EHCI_GetOffsetEECP: capability pointer 0x%02X is not valid, extended capabilities not used\n",
+                    OffsetEECP);
+            return 0;
+        }
+
+        if (Entries == EHCI_EECP_MAX_ENTRIES)
+        {
+            DPRINT1("EHCI_GetOffsetEECP: capability list longer than %u entries, extended capabilities not used\n",
+                    EHCI_EECP_MAX_ENTRIES);
+            return 0;
+        }
+
         RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
                                               TRUE,
                                               &LegacyCapability.AsULONG,

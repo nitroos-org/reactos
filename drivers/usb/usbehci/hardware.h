@@ -34,6 +34,11 @@ typedef union _EHCI_LEGACY_EXTENDED_CAPABILITY {
 
 C_ASSERT(sizeof(EHCI_LEGACY_EXTENDED_CAPABILITY) == sizeof(ULONG));
 
+/* An extended capability lies in PCI configuration space after the standard header (a non-zero pointer is at least
+   40h) on a dword boundary; a list that does not repeat has at most (100h - 40h) / 4 entries */
+#define EHCI_EECP_MIN_OFFSET           0x40
+#define EHCI_EECP_MAX_ENTRIES          48
+
 /* Bytes of USBLEGSUP that hold the two semaphores (bit 16 and bit 24) */
 #define EHCI_LEGSUP_BIOS_OWNED_BYTE    2
 #define EHCI_LEGSUP_OS_OWNED_BYTE      3
