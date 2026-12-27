@@ -273,6 +273,7 @@ extern void func_ServiceSharedToken(void);
 extern void func_ServiceProcessIdentity(void);
 extern void func_ServiceTokenSd(void);
 extern void func_SystemVolumeRootControl(void);
+extern void func_ProcessSecurityImpersonating(void);
 extern void func_TokenAdminQuery(void);
 extern void func_ServiceSidToken(void);
 extern void func_ServiceStructLayout(void);
@@ -558,6 +559,7 @@ const struct test winetest_testlist[] =
     { "ServiceProcessIdentity", func_ServiceProcessIdentity },
     { "ServiceTokenSd", func_ServiceTokenSd },
     { "SystemVolumeRootControl", func_SystemVolumeRootControl },
+    { "ProcessSecurityImpersonating", func_ProcessSecurityImpersonating },
     { "TokenAdminQuery", func_TokenAdminQuery },
     { "ServiceSidToken", func_ServiceSidToken },
     { "ServiceStructLayout", func_ServiceStructLayout },
