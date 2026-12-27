@@ -2196,9 +2196,99 @@ static void t_stuck_journal(void)
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
+/* What check and download say an apply will do must be what the apply does: for several systems (config files unedited, edited, with no record, files
+ * missing or changed) the plan nu_txn_plan makes is compared with what an apply of the same release then really changes on the disk, file by file, and
+ * with the config files it reports as kept. The commands of the update program plan with nu_txn_plan only. */
+static int same_file(const nufs *a, const nufs *b, const char *dest)
+{
+    const ff_ino *x = nufs_find(a, dest), *y = nufs_find(b, dest);
+
+    if (!x || !y)
+        return !x && !y;
+    return x->len == y->len && !memcmp(x->data, y->data, x->len);
+}
+
+static void plan_vs_apply(const char *what, world *w, trel *rel)
+{
+    world before;
+    nu_plan plan;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    const char *off = NULL;
+    size_t differ = 0, matched = 0, kept_ok = 0;
+    int rc, rcp;
+
+    w_clone(&before, w);
+    rcp = nu_txn_plan(&w->env, &rel->rel, &plan, &off);
+    b.get = blob_get; b.ctx = rel;
+    rc = nu_txn_apply(&w->env, &rel->rel, &b, &res);
+    NUT_CHECK(rcp == NU_OK && rc == NU_OK, "%s: plan and apply both succeed (%s, %s)\n", what, nu_code_name(rcp), nu_code_name(rc));
+    if (rcp == NU_OK && rc == NU_OK)
+    {
+        for (size_t i = 0; i < rel->n; i++)
+        {
+            const nu_file *f = &rel->files[i];
+            int changed = !same_file(&before.fs, &w->fs, f->dest), planned = 0;
+
+            for (size_t k = 0; k < plan.nchange; k++)
+                if (!strcmp(plan.change[k]->dest, f->dest))
+                    planned = 1;
+            differ += changed;
+            matched += changed == planned;
+        }
+        for (size_t k = 0; k < plan.nkept; k++)
+            for (size_t j = 0; j < res.nkept; j++)
+                if (!strcmp(plan.kept[k]->dest, res.kept[j]))
+                    kept_ok++;
+        NUT_CHECK(matched == rel->n, "%s: the files the plan lists are exactly the files the apply changes (%u of %u agree, %u changed)\n", what, (unsigned)matched, (unsigned)rel->n, (unsigned)differ);
+        NUT_CHECK(plan.nkept == res.nkept && kept_ok == plan.nkept, "%s: the config files kept are the same (plan %u, apply %u)\n", what, (unsigned)plan.nkept, (unsigned)res.nkept);
+        NUT_CHECK(plan.nchange + res.nremoved == res.nchanged, "%s: the number of files changed is the plan's plus the removals (%u + %u, apply says %u)\n", what, (unsigned)plan.nchange, (unsigned)res.nremoved, (unsigned)res.nchanged);
+    }
+    if (rcp == NU_OK)
+        nu_plan_free(&plan);
+    nu_txn_result_free(&res);
+    w_free(&before);
+}
+
+static void t_plan_is_apply(void)
+{
+    world s1, w;
+    trel r1, r2;
+
+    /* release 1 installed by the engine: it has the record. hosts and win.ini as release 1 put them (unedited) */
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    w_clone(&w, &s1);
+    nufs_put(&w.fs, "system32/drivers/etc/hosts", "127.0.0.1 localhost\n", 20);
+    plan_vs_apply("config files unedited (the record matches)", &w, &r2);
+    NUT_CHECK(nufs_find(&w.fs, "system32/drivers/etc/hosts")->len == strlen("127.0.0.1 localhost\n# release 2\n") && nufs_find(&w.fs, "win.ini")->len == strlen("W2" PAD), "...and both config files are the new release's\n");
+    w_free(&w);
+    /* hosts edited by the user (make_s1 leaves it so), win.ini not */
+    w_clone(&w, &s1);
+    plan_vs_apply("hosts edited, win.ini unedited", &w, &r2);
+    NUT_CHECK(nufs_find(&w.fs, "system32/drivers/etc/hosts")->len == strlen(HOSTS_USER) && nufs_find(&w.fs, "win.ini")->len == strlen("W2" PAD), "...the edited one stays, the other is the new release's\n");
+    w_free(&w);
+    /* both edited, a program file damaged and one missing */
+    w_clone(&w, &s1);
+    nufs_put(&w.fs, "win.ini", "edited win.ini", 14);
+    nufs_put(&w.fs, "system32/a.dll", "damaged", 7);
+    w.iface.remove(w.iface.ctx, "system32/b.dll");
+    plan_vs_apply("both config files edited, one program file damaged, one missing", &w, &r2);
+    w_free(&w);
+    /* no record at all: a system that setup installed */
+    w_init(&w);
+    nufs_put(&w.fs, "win.ini", "something else", 14);
+    nufs_put(&w.fs, "system32/drivers/etc/hosts", "127.0.0.1 localhost\n", 20);
+    nufs_put(&w.fs, "system32/a.dll", "other a", 7);
+    plan_vs_apply("no record: existing config files stay, program files are replaced", &w, &r2);
+    w_free(&w);
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
 static void nut_run(int quick)
 {
     t_basic();
+    t_plan_is_apply();
     t_rights();
     t_hostile_records();
     t_stuck_journal();

@@ -246,7 +246,7 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
 static int make_plan(sess *s, int *exit_code)
 {
     const char *offender = NULL;
-    int rc = nu_plan_delta(s->ver.release, nu_sysview_host(s->sv), &s->plan, &offender);
+    int rc = nu_txn_plan(&s->env, s->ver.release, &s->plan, &offender);
 
     if (rc)
     {
