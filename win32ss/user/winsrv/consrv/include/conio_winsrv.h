@@ -123,6 +123,14 @@ struct _FRONTEND
 #define PAUSED_FROM_SCROLLBAR 0x2
 #define PAUSED_FROM_SELECTION 0x4
 
+/* The title of a console: a string of any length a request can carry, so not a UNICODE_STRING (its lengths are USHORT) */
+typedef struct _CONSOLE_TITLE
+{
+    PWSTR Buffer;               /* Always NULL-terminated */
+    ULONG Length;               /* In bytes, without the terminator */
+    ULONG MaximumLength;        /* In bytes, with the terminator */
+} CONSOLE_TITLE, *PCONSOLE_TITLE;
+
 typedef struct _CONSRV_CONSOLE
 {
 /******************************* Console Set-up *******************************/
@@ -195,7 +203,7 @@ typedef struct _CONSRV_CONSOLE
 /****************************** Other properties ******************************/
     LIST_ENTRY PopupWindows;                /* List of popup windows */
     UNICODE_STRING OriginalTitle;           /* Original title of console, the one defined when the console leader is launched; it never changes. Always NULL-terminated */
-    UNICODE_STRING Title;                   /* Title of console. Always NULL-terminated */
+    CONSOLE_TITLE Title;                    /* Title of console. Always NULL-terminated */
     COLORREF   Colors[16];                  /* Colour palette */
 
 /************************ Lifetime of the allocation **************************/
