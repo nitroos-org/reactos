@@ -300,6 +300,7 @@ list(APPEND SOURCE
     SetWindowLongNested.c
     BlindDcIsolation.c
     DesktopSwitchStalePicture.c
+    GetDCDesktopOverWindow.c
     ScreenDesktopReads.c
     ScreenDesktopSerial.c
     ScreenSurfaceHandle.c

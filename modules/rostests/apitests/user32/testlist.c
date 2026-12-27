@@ -331,6 +331,7 @@ extern void func_SetWindowPosDestroyed(void);
 extern void func_SetWindowLongNested(void);
 extern void func_BlindDcIsolation(void);
 extern void func_DesktopSwitchStalePicture(void);
+extern void func_GetDCDesktopOverWindow(void);
 extern void func_ScreenDesktopReads(void);
 extern void func_ScreenDesktopSerial(void);
 extern void func_ScreenSurfaceHandle(void);
@@ -735,6 +736,7 @@ const struct test winetest_testlist[] =
     { "SetWindowLongNested", func_SetWindowLongNested },
     { "BlindDcIsolation", func_BlindDcIsolation },
     { "DesktopSwitchStalePicture", func_DesktopSwitchStalePicture },
+    { "GetDCDesktopOverWindow", func_GetDCDesktopOverWindow },
     { "ScreenDesktopReads", func_ScreenDesktopReads },
     { "ScreenDesktopSerial", func_ScreenDesktopSerial },
     { "ScreenSurfaceHandle", func_ScreenSurfaceHandle },
