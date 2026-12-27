@@ -263,6 +263,11 @@ static int vec_push(vec *a, int want_keys, const nu_jv *item, const char *key)
     return 1;
 }
 
+static int cmp_key(const void *x, const void *y)
+{
+    return strcmp(*(const char *const *)x, *(const char *const *)y);
+}
+
 static int parse_container(parser *ps, nu_jv *out, int depth, int is_obj)
 {
     vec a = { 0 };
@@ -294,12 +299,6 @@ static int parse_container(parser *ps, nu_jv *out, int depth, int is_obj)
                 fail(ps, NU_E_BAD_JSON);                    /* metadata objects are small; also bounds the duplicate check */
                 goto done;
             }
-            for (size_t i = 0; i < a.n; i++)
-                if (strlen(a.k[i]) == klen && !memcmp(a.k[i], key, klen))
-                {
-                    fail(ps, NU_E_BAD_JSON);                /* duplicate key */
-                    goto done;
-                }
             skip_ws(ps);
             if (ps->p >= ps->end || *ps->p != ':')
             {
@@ -328,6 +327,30 @@ static int parse_container(parser *ps, nu_jv *out, int depth, int is_obj)
         }
         fail(ps, NU_E_BAD_JSON);
         goto done;
+    }
+
+    if (is_obj && a.n > 1)
+    {
+        /* duplicate keys: sort the names, then look at neighbours (n log n; a linear scan per key cost seconds on a 1 MiB object) */
+        const char **sorted = malloc(a.n * sizeof(*sorted));
+        size_t i;
+
+        if (!sorted)
+        {
+            fail(ps, NU_E_NOMEM);
+            goto done;
+        }
+        memcpy(sorted, a.k, a.n * sizeof(*sorted));
+        qsort(sorted, a.n, sizeof(*sorted), cmp_key);
+        for (i = 1; i < a.n; i++)
+            if (!strcmp(sorted[i - 1], sorted[i]))
+                break;
+        free(sorted);
+        if (i < a.n)
+        {
+            fail(ps, NU_E_BAD_JSON);                        /* duplicate key */
+            goto done;
+        }
     }
 
     out->type = is_obj ? NU_J_OBJ : NU_J_ARR;

@@ -49,4 +49,9 @@ const nu_host *nu_sysview_host(nu_sysview *v);
  * *list = NULL when the list could not be read completely (the host callbacks then answer "cannot decide", see nu_host) */
 size_t nu_sysview_boot_list(nu_sysview *v, const char *const **list);
 
+#ifdef NU_TEST_HOOKS
+/* TEST HOOK: read the service list from this HKLM subkey instead of the real Services key. Exists only in nitroupd_win32_test. */
+void nu_sysview_test_services_key(nu_sysview *v, const char *hklm_subkey);
+#endif
+
 #endif

@@ -667,13 +667,82 @@ LoadPrinterDriver( HANDLE hspool )
      return NULL;
 }
 
+/* No printer has lists anywhere near this long */
+#define MAX_LIST_ENTRIES 0xFFFF
+
+/* The characters of each entry of an index that gives a list of strings, 0 for the other indexes */
+static DWORD
+IntCapabilityStringLength(WORD fwCapability)
+{
+    switch (fwCapability)
+    {
+        case DC_BINNAMES:
+            return 24;
+        case DC_PERSONALITY:
+            return 32;
+        case DC_PAPERNAMES:
+        case DC_FILEDEPENDENCIES:
+        case DC_MEDIAREADY:
+        case DC_MEDIATYPENAMES:
+            return 64;
+        default:
+            return 0;
+    }
+}
+
+/* A list of strings of cchEntry characters each, in the character set of the caller */
+static DWORD
+IntStringListA(PCWSTR pwszDevice, WORD fwCapability, DWORD cchEntry, PSTR pszOutput, const DEVMODEW *pdm)
+{
+    PWSTR pwszList;
+    DWORD i, cEntries, cFilled;
+
+    cEntries = DeviceCapabilitiesW(pwszDevice, NULL, fwCapability, NULL, pdm);
+    if (cEntries == GDI_ERROR || !cEntries)
+        return cEntries;
+
+    if (cEntries > MAX_LIST_ENTRIES)
+        return GDI_ERROR;
+
+    pwszList = HeapAlloc(hProcessHeap, HEAP_ZERO_MEMORY, (SIZE_T)cEntries * cchEntry * sizeof(WCHAR));
+    if (!pwszList)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return GDI_ERROR;
+    }
+
+    /* The list may have changed: no more entries than there is room for */
+    cFilled = DeviceCapabilitiesW(pwszDevice, NULL, fwCapability, pwszList, pdm);
+    cEntries = cFilled == GDI_ERROR ? GDI_ERROR : min(cEntries, cFilled);
+    for (i = 0; cEntries != GDI_ERROR && i < cEntries; i++)
+    {
+        PCWSTR pwszEntry = pwszList + i * cchEntry;
+        PSTR pszEntry = pszOutput + i * cchEntry;
+        DWORD cch, cb;
+
+        /* A string that fills its entry has no terminator */
+        for (cch = 0; cch < cchEntry && pwszEntry[cch]; cch++)
+            ;
+
+        /* Only the string and its terminator are written; one that does not fit is cut off */
+        cb = cch ? WideCharToMultiByte(CP_ACP, 0, pwszEntry, cch, pszEntry, cchEntry, NULL, NULL) : 0;
+        if (cch && !cb)
+            pszEntry[cchEntry - 1] = 0;
+        else if (cb < cchEntry)
+            pszEntry[cb] = 0;
+    }
+
+    HeapFree(hProcessHeap, 0, pwszList);
+    return cEntries;
+}
+
 DWORD WINAPI
 DeviceCapabilitiesA(LPCSTR pDevice, LPCSTR pPort, WORD fwCapability, LPSTR pOutput, const DEVMODEA* pDevMode)
 {
     PWSTR pwszDeviceName = NULL;
     PDEVMODEW pdmwInput = NULL;
     BOOL bReturnValue = GDI_ERROR;
-    DWORD cch;
+    DWORD cch, cchEntry;
 
     FIXME("DeviceCapabilitiesA(%s, %s, %hu, %p, %p)\n", pDevice, pPort, fwCapability, pOutput, pDevMode);
 
@@ -699,7 +768,21 @@ DeviceCapabilitiesA(LPCSTR pDevice, LPCSTR pPort, WORD fwCapability, LPSTR pOutp
     }
 
     // pPort is ignored so no need to pass it.
-    bReturnValue = DeviceCapabilitiesW( pwszDeviceName, NULL, fwCapability, (LPWSTR)pOutput, (const DEVMODEW*) pdmwInput );
+    cchEntry = IntCapabilityStringLength(fwCapability);
+    if (cchEntry && pOutput)
+        bReturnValue = IntStringListA(pwszDeviceName, fwCapability, cchEntry, pOutput, pdmwInput);
+    else
+        bReturnValue = DeviceCapabilitiesW( pwszDeviceName, NULL, fwCapability, (LPWSTR)pOutput, (const DEVMODEW*) pdmwInput );
+
+    /* An ANSI caller is told the size of the ANSI DEVMODE, which has shorter names */
+    if (fwCapability == DC_SIZE && (DWORD)bReturnValue != GDI_ERROR)
+    {
+        /* Every DEVMODE that holds both names */
+        if ((DWORD)bReturnValue >= FIELD_OFFSET(DEVMODEW, dmLogPixels))
+            bReturnValue -= sizeof(DEVMODEW) - sizeof(DEVMODEA);
+        else
+            bReturnValue = GDI_ERROR;
+    }
 
 Cleanup:
     if(pwszDeviceName)
@@ -1062,6 +1145,7 @@ DocumentPropertySheets( PPROPSHEETUI_INFO pCPSUIInfo, LPARAM lparam )
 {
     LONG Result = -1;
     PDOCUMENTPROPERTYHEADER pdphdr;
+    BOOL bDriverSheets = FALSE;
 
     FIXME("DocumentPropertySheets(%p, 0x%lx)\n", pCPSUIInfo, lparam);
 
@@ -1082,6 +1166,7 @@ DocumentPropertySheets( PPROPSHEETUI_INFO pCPSUIInfo, LPARAM lparam )
 
                 if ( fpDocumentPropertySheets )
                 {
+                    bDriverSheets = TRUE;
                     FIXME("DPS : fpDocumentPropertySheets(%p, 0x%lx) pdmOut %p\n", pCPSUIInfo, lparam, pdphdr->pdmOut);
                     Result = fpDocumentPropertySheets( pCPSUIInfo, lparam );
                     FIXME("DPS : fpDocumentPropertySheets result %d cbOut %d\n",Result, pdphdr->cbOut);
@@ -1102,7 +1187,8 @@ DocumentPropertySheets( PPROPSHEETUI_INFO pCPSUIInfo, LPARAM lparam )
 
                 FreeLibrary(hLibrary);
 
-                if ( Result > 0 )
+                /* A driver fills in the whole DEVMODE itself; without one the printer's stored DEVMODE is copied */
+                if ( Result > 0 && !bDriverSheets )
                 {
                     IntFixUpDevModeNames( pdphdr );
                 }

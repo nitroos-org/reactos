@@ -251,6 +251,7 @@ int nu_vec_run(const nu_vec *v)
             rc = NU_E_BAD_JSON;
         else
         {
+            memset(&host, 0, sizeof(host));
             host.file_hash = inst_hash;
             host.is_boot_critical = NULL;
             host.ctx = &in;
