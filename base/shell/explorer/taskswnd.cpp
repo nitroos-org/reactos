@@ -1382,6 +1382,19 @@ public:
         return hWnd != NULL || FindTaskItem(hwndFore) != NULL;
     }
 
+    /* The window a button was flashing for has been activated */
+    VOID UnflashTask(IN HWND hWnd)
+    {
+        PTASK_ITEM TaskItem = hWnd ? FindTaskItem(hWnd) : NULL;
+
+        if (TaskItem != NULL && TaskItem->RenderFlashed)
+        {
+            TaskItem->RenderFlashed = 0;
+            /* the button that shows the window: its own, or the one of its collapsed group */
+            RedrawTaskItem(TaskItem);
+        }
+    }
+
     BOOL DeleteTask(IN HWND hWnd)
     {
         PTASK_ITEM TaskItem;
@@ -1847,6 +1860,7 @@ public:
 
         case HSHELL_RUDEAPPACTIVATED:
         case HSHELL_WINDOWACTIVATED:
+            UnflashTask((HWND)lParam);
             OnWindowActivated((HWND)lParam);
             if (!IsLateActivation((HWND)lParam))
                 ActivateTask((HWND)lParam);
@@ -2067,7 +2081,8 @@ public:
                         DrawThemeBackground(m_Theme, nmtbcd->nmcd.hdc, TDP_FLASHBUTTON, 0, &nmtbcd->nmcd.rc, 0);
                     }
                     nmtbcd->clrText = GetSysColor(COLOR_HIGHLIGHTTEXT);
-                    return Ret;
+                    /* also under a visual style, whose dark button text cannot be read on the flashed button */
+                    return Ret | TBCDRF_USECDCOLORS;
                 }
 
                 /* A button without a background of its own (not active, hot, pressed or disabled) */

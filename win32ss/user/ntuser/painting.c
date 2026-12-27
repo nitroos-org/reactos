@@ -1795,7 +1795,10 @@ IntFlashWindowEx(PWND pWnd, PFLASHWINFO pfwi)
 {
    DWORD_PTR FlashState;
    UINT uCount = pfwi->uCount;
-   BOOL Activate = FALSE, Ret = FALSE;
+   BOOL Activate = FALSE, Ret = FALSE, WasOn = FALSE, EndsFlash = FALSE;
+   BOOL Tick = (pfwi->dwFlags == FLASHW_SYSTIMER), Stop = (pfwi->dwFlags == FLASHW_STOP);
+   BOOL CountedOut = FALSE, InFront = FALSE, Running = FALSE, NoCountLeft = FALSE, Foreground;
+   HWND hWnd = UserHMGetHandle(pWnd);
 
    ASSERT(pfwi);
 
@@ -1804,11 +1807,16 @@ IntFlashWindowEx(PWND pWnd, PFLASHWINFO pfwi)
    if (FlashState == FLASHW_FINISHED)
    {
       // Cycle has finished, kill timer and set this to Stop.
-      FlashState |= FLASHW_KILLSYSTIMER;
       pfwi->dwFlags = FLASHW_STOP;
+      CountedOut = Tick;
    }
    else
    {
+      /* A stop reports the state of the flash it ends */
+      EndsFlash = Stop && FlashState;
+      if (EndsFlash)
+         WasOn = FlashState & FLASHW_ACTIVE;
+
       if (FlashState)
       {
          if (pfwi->dwFlags == FLASHW_SYSTIMER)
@@ -1818,6 +1826,18 @@ IntFlashWindowEx(PWND pWnd, PFLASHWINFO pfwi)
              uCount = HIWORD(FlashState);
              FlashState = MAKELONG(LOWORD(FlashState),0);
          }
+         else if (!Stop && (FlashState & FLASHW_KILLSYSTIMER) && ((FlashState & FLASHW_COUNT) || uCount))
+         {
+             /* As on Windows, a new request for a flash that runs goes on from the phase it is in, with the new
+                flags and count, where the running flash or the request is counted. Only the state bits are kept.
+                A request for no count over a counted flash ends it: at the next tick as run out, or, with a
+                timer of its own, as run out when the window's thread has the foreground. */
+             NoCountLeft = !uCount;
+             FlashState &= FLASHW_STARTED | FLASHW_ACTIVE;
+             if (NoCountLeft && (pfwi->dwFlags & FLASHW_TIMER))
+                 FlashState |= FLASHW_ENDSCOUNT;
+             Running = TRUE;
+         }
          else
          {
              // Clean out the trash! Fix SeaMonkey crash after restart.
@@ -1825,7 +1845,7 @@ IntFlashWindowEx(PWND pWnd, PFLASHWINFO pfwi)
          }
       }
 
-      if (FlashState == 0)
+      if (FlashState == 0 && !Running)
       {  // First time in cycle, setup flash state.
          if ( pWnd->state & WNDS_ACTIVEFRAME ||
              (pfwi->dwFlags & FLASHW_CAPTION && pWnd->style & (WS_BORDER|WS_DLGFRAME)))
@@ -1834,14 +1854,22 @@ IntFlashWindowEx(PWND pWnd, PFLASHWINFO pfwi)
          }
       }
 
-      // Set previous window state.
-      Ret = !!(FlashState & FLASHW_ACTIVE);
+      // Set previous window state. As on Windows the number returned is the state bit itself, not TRUE.
+      Ret = EndsFlash ? WasOn : (FlashState & FLASHW_ACTIVE);
 
-      if ( (pfwi->dwFlags & FLASHW_TIMERNOFG) == FLASHW_TIMERNOFG &&
-           gpqForeground == pWnd->head.pti->MessageQueue )
+      /* Flashing until foreground. The request itself flashes unless the window is the one in front: then nothing
+         flashes, and the first tick ends the request. A later tick stops as soon as the window's thread has the
+         foreground. The FLASHW_TIMER bit of FLASHW_TIMERNOFG is not kept from one tick to the next: test the
+         other one. */
+      if ( (pfwi->dwFlags & (FLASHW_TIMERNOFG & ~FLASHW_TIMER)) &&
+           gpqForeground &&
+           (Tick ? gpqForeground == pWnd->head.pti->MessageQueue : gpqForeground->spwndActive == pWnd) )
       {
-          // Flashing until foreground, set this to Stop.
-          pfwi->dwFlags = FLASHW_STOP;
+          CountedOut = Tick && (FlashState & FLASHW_ENDSCOUNT);
+          if (Tick || !(pfwi->dwFlags & FLASHW_TIMER))
+              pfwi->dwFlags = FLASHW_STOP;
+          else
+              InFront = TRUE;
       }
    }
 
@@ -1855,7 +1883,8 @@ IntFlashWindowEx(PWND pWnd, PFLASHWINFO pfwi)
    }
    else
    {
-      Activate = (FlashState & FLASHW_ACTIVE) == 0;
+      /* the window in front stays active */
+      Activate = InFront || (FlashState & FLASHW_ACTIVE) == 0;
    }
 
    if ( pfwi->dwFlags == FLASHW_STOP || pfwi->dwFlags & FLASHW_CAPTION )
@@ -1875,18 +1904,10 @@ IntFlashWindowEx(PWND pWnd, PFLASHWINFO pfwi)
    }
 
    // FIXME: Check for a Stop Sign here.
-   if ( pfwi->dwFlags & FLASHW_TRAY )
-   {
-      // Need some shell work here too.
-      TRACE("FIXME: Flash window no Tray support!\n");
-   }
-
    if ( pfwi->dwFlags == FLASHW_STOP )
    {
-      if (FlashState & FLASHW_KILLSYSTIMER)
-      {
-         IntKillTimer(pWnd, ID_EVENT_SYSTIMER_FLASHWIN, TRUE);
-      }
+      /* A stop request has dropped the saved state, so end the timer whether it says there is one or not */
+      IntKillTimer(pWnd, ID_EVENT_SYSTIMER_FLASHWIN, TRUE);
 
       UserRemoveProp(pWnd, AtomFlashWndState, TRUE);
    }
@@ -1896,25 +1917,34 @@ IntFlashWindowEx(PWND pWnd, PFLASHWINFO pfwi)
       {
          FlashState |= FLASHW_COUNT;
 
-         if (!(Activate ^ !!(FlashState & FLASHW_STARTED)))
+         if (!InFront && !(Activate ^ !!(FlashState & FLASHW_STARTED)))
              uCount--;
 
-         if (!(FlashState & FLASHW_KILLSYSTIMER))
+         /* A flash that runs keeps its timer, with its period and the time of its next tick */
+         if (!(FlashState & FLASHW_KILLSYSTIMER) && !Running)
              pfwi->dwFlags |= FLASHW_TIMER;
       }
 
       if (pfwi->dwFlags & FLASHW_TIMER)
       {
+         /* The timer is the window thread's: the caller can belong to another process and be gone.
+            Without a timer no flash runs. */
+         if (IntSetTimer( pWnd,
+                          ID_EVENT_SYSTIMER_FLASHWIN,
+                          pfwi->dwTimeout ? pfwi->dwTimeout : gpsi->dtCaretBlink,
+                          SystemTimerProc,
+                          TMRF_SYSTEM | TMRF_TIFROMWND ))
+         {
+             FlashState |= FLASHW_KILLSYSTIMER;
+         }
+      }
+      else if (Running)
+      {
+         /* the timer of the flash goes on */
          FlashState |= FLASHW_KILLSYSTIMER;
-
-         IntSetTimer( pWnd,
-                      ID_EVENT_SYSTIMER_FLASHWIN,
-                      pfwi->dwTimeout ? pfwi->dwTimeout : gpsi->dtCaretBlink,
-                      SystemTimerProc,
-                      TMRF_SYSTEM );
       }
 
-      if (FlashState & FLASHW_COUNT && uCount == 0)
+      if ((FlashState & FLASHW_COUNT && uCount == 0) || (NoCountLeft && !(pfwi->dwFlags & FLASHW_TIMER)))
       {
          // Keep spinning? Nothing else to do.
          FlashState = FLASHW_FINISHED;
@@ -1928,6 +1958,17 @@ IntFlashWindowEx(PWND pWnd, PFLASHWINFO pfwi)
       FlashState = MAKELONG(LOWORD(FlashState),uCount);
       UserSetProp(pWnd, AtomFlashWndState, (HANDLE)FlashState, TRUE);
    }
+
+   /* Tell the shell last: its hooks run in user mode, and the window can be gone when they return.
+      HSHELL_FLASH marks the task bar button and HSHELL_REDRAW takes the mark away: a tray flash sends
+      them in turn, a stop sends the second, and a counted flash that has run out ends with the first.
+      The window in front is never marked. */
+   Foreground = gpqForeground && gpqForeground->spwndActive == pWnd;
+   if (pfwi->dwFlags == FLASHW_STOP)
+      co_IntShellHookNotify(CountedOut && !Foreground ? HSHELL_FLASH : HSHELL_REDRAW, (WPARAM)hWnd, 0);
+   else if (pfwi->dwFlags & FLASHW_TRAY)
+      co_IntShellHookNotify(Activate && !Foreground ? HSHELL_FLASH : HSHELL_REDRAW, (WPARAM)hWnd, 0);
+
    return Ret;
 }
 

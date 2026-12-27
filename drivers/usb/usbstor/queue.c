@@ -25,36 +25,19 @@ USBSTOR_QueueInitialize(
 
 VOID
 NTAPI
-USBSTOR_CancelIo(
-    IN  PDEVICE_OBJECT DeviceObject,
-    IN  PIRP Irp)
-{
-    PFDO_DEVICE_EXTENSION FDODeviceExtension;
-
-    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-    ASSERT_IRQL_EQUAL(DISPATCH_LEVEL);
-    ASSERT(FDODeviceExtension->Common.IsFDO);
-
-    // this IRP isn't in our list here
-    // now release the cancel lock
-    IoReleaseCancelSpinLock(Irp->CancelIrql);
-    Irp->IoStatus.Status = STATUS_CANCELLED;
-
-    USBSTOR_QueueTerminateRequest(DeviceObject, Irp);
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-    USBSTOR_QueueNextRequest(DeviceObject);
-}
-
-VOID
-NTAPI
 USBSTOR_Cancel(
     IN  PDEVICE_OBJECT DeviceObject,
     IN  PIRP Irp)
 {
     PFDO_DEVICE_EXTENSION FDODeviceExtension;
+    PDEVICE_OBJECT FdoDevice = DeviceObject;
 
-    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+    // IoCancelIrp passes the device object of the request's stack location: the PDO the request was sent
+    // to. Its list is the FDO's.
+    if (!((PUSBSTOR_COMMON_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->IsFDO)
+        FdoDevice = ((PPDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->LowerDeviceObject;
+
+    FDODeviceExtension = (PFDO_DEVICE_EXTENSION)FdoDevice->DeviceExtension;
     ASSERT_IRQL_EQUAL(DISPATCH_LEVEL);
     ASSERT(FDODeviceExtension->Common.IsFDO);
 
@@ -65,7 +48,7 @@ USBSTOR_Cancel(
     IoReleaseCancelSpinLock(Irp->CancelIrql);
     Irp->IoStatus.Status = STATUS_CANCELLED;
 
-    USBSTOR_QueueTerminateRequest(DeviceObject, Irp);
+    USBSTOR_QueueTerminateRequest(FdoDevice, Irp);
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
     // A waiting request left the list; the active one, or the reset recovery, still starts the next.
@@ -76,8 +59,7 @@ USBSTOR_QueueAddIrp(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp)
 {
-    PDRIVER_CANCEL OldDriverCancel;
-    KIRQL OldLevel;
+    KIRQL CancelIrql;
     PFDO_DEVICE_EXTENSION FDODeviceExtension;
     BOOLEAN IrpListFreeze;
     BOOLEAN SrbProcessing;
@@ -89,14 +71,39 @@ USBSTOR_QueueAddIrp(
 
     IoMarkIrpPending(Irp);
 
-    KeAcquireSpinLock(&FDODeviceExtension->IrpListLock, &OldLevel);
+    // The cancel lock is taken before the list lock, as in USBSTOR_Cancel and USBSTOR_RemoveIrp: a
+    // request is put in the list together with its cancel routine, and taken out together with it.
+    IoAcquireCancelSpinLock(&CancelIrql);
+    KeAcquireSpinLockAtDpcLevel(&FDODeviceExtension->IrpListLock);
 
     SrbProcessing = FDODeviceExtension->IrpPendingCount != 0;
 
+    if (SrbProcessing && Irp->Cancel)
+    {
+        // cancelled before it could wait: completed here, and never started
+        KeReleaseSpinLockFromDpcLevel(&FDODeviceExtension->IrpListLock);
+        IoReleaseCancelSpinLock(CancelIrql);
+
+        Irp->IoStatus.Status = STATUS_CANCELLED;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return TRUE;
+    }
+
     if (SrbProcessing)
     {
-        // add irp to queue
+        // No request is active while a reset recovery runs (the failed one has ended): the list
+        // waits for USBSTOR_ResetDeviceWorkItemRoutine, so ActiveSrb may be NULL here.
         InsertTailList(&FDODeviceExtension->IrpListHead, &Irp->Tail.Overlay.ListEntry);
+        IoSetCancelRoutine(Irp, USBSTOR_Cancel);
+    }
+    else
+    {
+        ASSERT(FDODeviceExtension->ActiveSrb == NULL);
+
+        // The active request gets no cancel routine: it is handed to IoStartPacket and may wait in
+        // the device queue, which only USBSTOR_StartIo leaves. A cancel takes effect there.
+        FDODeviceExtension->ActiveSrb = Request;
     }
 
     FDODeviceExtension->IrpPendingCount++;
@@ -105,34 +112,8 @@ USBSTOR_QueueAddIrp(
     // check if queue is freezed
     IrpListFreeze = BooleanFlagOn(FDODeviceExtension->Flags, USBSTOR_FDO_FLAGS_IRP_LIST_FREEZE);
 
-    KeReleaseSpinLock(&FDODeviceExtension->IrpListLock, OldLevel);
-
-    // synchronize with cancellations by holding the cancel lock
-    IoAcquireCancelSpinLock(&Irp->CancelIrql);
-
-    if (SrbProcessing)
-    {
-        // No request is active while a reset recovery runs (the failed one has ended): the list
-        // waits for USBSTOR_ResetDeviceWorkItemRoutine, so ActiveSrb may be NULL here.
-        OldDriverCancel = IoSetCancelRoutine(Irp, USBSTOR_Cancel);
-    }
-    else
-    {
-        ASSERT(FDODeviceExtension->ActiveSrb == NULL);
-
-        FDODeviceExtension->ActiveSrb = Request;
-        OldDriverCancel = IoSetCancelRoutine(Irp, USBSTOR_CancelIo);
-    }
-
-    // check if the irp has already been cancelled
-    if (Irp->Cancel && OldDriverCancel == NULL)
-    {
-        // cancel irp
-        Irp->CancelRoutine(DeviceObject, Irp);
-        return FALSE;
-    }
-
-    IoReleaseCancelSpinLock(Irp->CancelIrql);
+    KeReleaseSpinLockFromDpcLevel(&FDODeviceExtension->IrpListLock);
+    IoReleaseCancelSpinLock(CancelIrql);
 
     // if list is freezed, dont start this packet
     DPRINT("IrpListFreeze: %lu IrpPendingCount %lu\n", IrpListFreeze, FDODeviceExtension->IrpPendingCount);
@@ -144,7 +125,7 @@ PIRP
 USBSTOR_RemoveIrp(
     IN PDEVICE_OBJECT DeviceObject)
 {
-    KIRQL OldLevel;
+    KIRQL CancelIrql;
     PFDO_DEVICE_EXTENSION FDODeviceExtension;
     PLIST_ENTRY Entry;
     PIRP Irp = NULL;
@@ -152,7 +133,11 @@ USBSTOR_RemoveIrp(
     FDODeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
     ASSERT(FDODeviceExtension->Common.IsFDO);
 
-    KeAcquireSpinLock(&FDODeviceExtension->IrpListLock, &OldLevel);
+    // USBSTOR_Cancel holds the cancel lock from the moment its request is cancelled until it has taken
+    // the request out of the list: a request found here is not being cancelled, and taking its cancel
+    // routine away under the same lock means none will run for it.
+    IoAcquireCancelSpinLock(&CancelIrql);
+    KeAcquireSpinLockAtDpcLevel(&FDODeviceExtension->IrpListLock);
 
     if (!IsListEmpty(&FDODeviceExtension->IrpListHead))
     {
@@ -160,9 +145,11 @@ USBSTOR_RemoveIrp(
 
         // get offset to start of irp
         Irp = (PIRP)CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+        IoSetCancelRoutine(Irp, NULL);
     }
 
-    KeReleaseSpinLock(&FDODeviceExtension->IrpListLock, OldLevel);
+    KeReleaseSpinLockFromDpcLevel(&FDODeviceExtension->IrpListLock);
+    IoReleaseCancelSpinLock(CancelIrql);
 
     return Irp;
 }
@@ -261,8 +248,8 @@ USBSTOR_QueueNextRequest(
 
     FDODeviceExtension->ActiveSrb = Request;
 
-    // start next packet
-    IoStartPacket(DeviceObject, Irp, &Request->QueueSortKey, USBSTOR_CancelIo);
+    // start next packet (no cancel routine: a cancel takes effect in USBSTOR_StartIo)
+    IoStartPacket(DeviceObject, Irp, &Request->QueueSortKey, NULL);
     IoStartNextPacket(DeviceObject, TRUE);
 }
 
@@ -300,7 +287,7 @@ USBSTOR_QueueRelease(
     IoStartPacket(DeviceObject,
                   Irp,
                   &Request->QueueSortKey,
-                  USBSTOR_CancelIo);
+                  NULL);
 }
 
 VOID

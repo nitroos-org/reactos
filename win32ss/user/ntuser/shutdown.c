@@ -84,7 +84,9 @@ IntClientShutdown(IN PWND pWindow,
     USER_HELD_POOL_ENTRY HeldList;
 
     KillTimers = wParam & MCS_ENDSESSION ? TRUE : FALSE;
+    /* A sender can state the logoff in either parameter; the messages carry it in lParam */
     lParams = lParam & (ENDSESSION_LOGOFF | ENDSESSION_CRITICAL | ENDSESSION_CLOSEAPP);
+    lParams |= wParam & ENDSESSION_LOGOFF;
 
     /* First, send end sessions to children */
     List = IntWinListChildren(pWindow);

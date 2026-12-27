@@ -122,6 +122,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/IoWMINotification.c
     ntos_io/IoPnpEventQueue.c
     ntos_io/IoVolume.c
+    ntos_io/UsbStorQueue.c
     ntos_kd/KdSystemDebugControl.c
     ntos_kd/KdSystemDebugControlInternal.c
     ntos_kd/KdLoadSymbolsFrozen.c

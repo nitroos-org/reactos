@@ -70,6 +70,35 @@ USBSTOR_ResetPipeWithHandle(
     return Status;
 }
 
+/* a reset work item is queued: the FDO's removal waits until it has run (USBSTOR_FdoHandleRemoveDevice) */
+static
+VOID
+USBSTOR_WorkItemQueued(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension)
+{
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&FDODeviceExtension->CommonLock, &OldIrql);
+    if (FDODeviceExtension->WorkItemsQueued++ == 0)
+        KeClearEvent(&FDODeviceExtension->WorkItemsDone);
+    KeReleaseSpinLock(&FDODeviceExtension->CommonLock, OldIrql);
+}
+
+/* the last thing a reset work item routine does */
+static
+VOID
+USBSTOR_WorkItemDone(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension)
+{
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&FDODeviceExtension->CommonLock, &OldIrql);
+    ASSERT(FDODeviceExtension->WorkItemsQueued != 0);
+    if (--FDODeviceExtension->WorkItemsQueued == 0)
+        KeSetEvent(&FDODeviceExtension->WorkItemsDone, IO_NO_INCREMENT, FALSE);
+    KeReleaseSpinLock(&FDODeviceExtension->CommonLock, OldIrql);
+}
+
 VOID
 NTAPI
 USBSTOR_ResetPipeWorkItemRoutine(
@@ -86,6 +115,8 @@ USBSTOR_ResetPipeWorkItemRoutine(
 
     // now resend the csw as the stall got cleared
     USBSTOR_SendCSWRequest(FDODeviceExtension, Context->Irp);
+
+    USBSTOR_WorkItemDone(FDODeviceExtension);
 }
 
 VOID
@@ -129,6 +160,8 @@ USBSTOR_ResetDeviceWorkItemRoutine(
     KeReleaseSpinLock(&FDODeviceExtension->CommonLock, OldIrql);
 
     USBSTOR_QueueNextRequest(FdoDevice);
+
+    USBSTOR_WorkItemDone(FDODeviceExtension);
 }
 
 /*
@@ -169,6 +202,7 @@ USBSTOR_QueueResetPipe(
 {
     DPRINT("USBSTOR_QueueResetPipe\n");
 
+    USBSTOR_WorkItemQueued(FDODeviceExtension);
     IoQueueWorkItem(FDODeviceExtension->ResetDeviceWorkItem,
                     USBSTOR_ResetPipeWorkItemRoutine,
                     CriticalWorkQueue,
@@ -188,6 +222,7 @@ USBSTOR_QueueResetDevice(
     FDODeviceExtension->Flags |= USBSTOR_FDO_FLAGS_DEVICE_RESETTING;
     KeReleaseSpinLock(&FDODeviceExtension->CommonLock, OldIrql);
 
+    USBSTOR_WorkItemQueued(FDODeviceExtension);
     IoQueueWorkItem(FDODeviceExtension->ResetDeviceWorkItem,
                     USBSTOR_ResetDeviceWorkItemRoutine,
                     CriticalWorkQueue,
