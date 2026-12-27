@@ -28,6 +28,7 @@ list(APPEND SOURCE
     AnsiBindingNoEndpoint.c
     corr_check_srv.c
     CorrelationCheck.c
+    CredentialsNoMemory.c
     EpmRegistrant.c
     EpmRegistrantEnds.c
     ExplicitCredentials.c
