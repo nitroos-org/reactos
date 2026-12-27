@@ -123,9 +123,11 @@
 #define PSP_JOB_WIN32_STATE     0x00010000
 
 //
-// Maximum depth of a job hierarchy (nested jobs), the root job included
+// Maximum depth of a job hierarchy (nested jobs), the root job included. Measured on Windows 10 22H2: a process
+// outside any job can be put into 101 jobs one inside the other; the 102nd is refused with ERROR_NOT_SUPPORTED.
+// Every walk over a chain is iterative, and the only array it sizes is the Chain[] of PspAssignNewProcessToJob.
 //
-#define PSP_JOB_MAX_NESTING     32
+#define PSP_JOB_MAX_NESTING     101
 
 //
 // ETHREAD CrossThreadFlags bit 30 (spare in the NDK layouts): the thread was ended by the

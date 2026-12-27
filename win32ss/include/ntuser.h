@@ -818,6 +818,7 @@ typedef struct _WND
     UINT HideAccel:1; /* WS_EX_UISTATEKBACCELHIDDEN ? */
     UINT HasOwned:1; /* win32k: this window has been the owner of a window at some time (WndSetOwner) */
     UINT ShellCreated:1; /* win32k: the shell was told the window was created, and not yet that it went away */
+    UINT Painted:1; /* win32k: a part of this window was painted or validated since it was shown */
 
     /* Scrollbar info */
     KFIELD(PSBINFOEX, pSBInfoex); // convert to PSBINFO

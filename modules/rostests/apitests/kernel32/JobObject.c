@@ -1167,26 +1167,36 @@ test_NestedUILimitsCleared(void)
 }
 
 /*
- * A deep chain (Windows 10 22H2 nests 100 jobs and refuses the 101st with ERROR_NOT_SUPPORTED;
- * 32 are nested here): the jobs below the top one are all looked at when UI limits are set on it.
+ * A chain as deep as it may get: Windows 10 22H2 puts a process that is in no job into 101
+ * jobs one inside the other and refuses the 102nd with ERROR_NOT_SUPPORTED (measured). The
+ * jobs below the top one are all looked at when UI limits are set on it, and closing the
+ * handles from the top down leaves the whole chain to go away with the last one.
  */
-#define DEEP_CHAIN 32
+#define DEEP_CHAIN 101
 
 static
 void
 test_NestedUILimitsDeep(void)
 {
     PROCESS_INFORMATION Child;
-    HANDLE hJob[DEEP_CHAIN];
-    UINT Count, i;
-    BOOL Success;
+    HANDLE hJob[DEEP_CHAIN], hExtra;
+    UINT Count, Levels, i;
+    BOOL Success, InJob = TRUE;
 
-    if (!CreateSleepChild(0, &Child))
+    /* The limit counts the jobs the process was already in: start from none if possible */
+    if (!CreateSleepChild(CREATE_BREAKAWAY_FROM_JOB, &Child) &&
+        !CreateSleepChild(0, &Child))
     {
         skip("CreateProcess failed with %lu\n", GetLastError());
         return;
     }
-    for (Count = 0; Count < DEEP_CHAIN; Count++)
+    if (!IsProcessInJob(Child.hProcess, NULL, &InJob))
+        InJob = TRUE;
+    Levels = InJob ? 32 : DEEP_CHAIN;
+    if (InJob)
+        skip("the child is in a job already, the depth limit is not tested\n");
+
+    for (Count = 0; Count < Levels; Count++)
     {
         hJob[Count] = CreateUIJob(0);
         if (!AssignProcessToJobObject(hJob[Count], Child.hProcess))
@@ -1198,6 +1208,21 @@ test_NestedUILimitsDeep(void)
     }
 
     if (Count == DEEP_CHAIN)
+    {
+        /* One more is refused, and the process stays where it was */
+        hExtra = CreateUIJob(0);
+        SetLastError(0xDEADBEEF);
+        Success = AssignProcessToJobObject(hExtra, Child.hProcess);
+        ok(!Success, "job %u of the chain took the process\n", Count);
+        ok_err(ERROR_NOT_SUPPORTED);
+        ok(IsProcessInJob(Child.hProcess, hJob[Count - 1], &Success) && Success,
+           "the process left the deepest job\n");
+        ok(IsProcessInJob(Child.hProcess, hExtra, &Success) && !Success,
+           "the process is in the refused job\n");
+        CloseHandle(hExtra);
+    }
+
+    if (Count == Levels)
     {
         ok(SetUILimits(hJob[Count - 1], JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS),
            "setting UI limits on the deepest job failed with %lu\n", GetLastError());

@@ -1917,6 +1917,14 @@ OnNcDestroy(HWND hWnd)
         if (GuiData->hBitmap) DeleteObject(GuiData->hBitmap);
         // if (GuiData->hSysPalette) DeleteObject(GuiData->hSysPalette);
         DeleteFonts(GuiData);
+
+        /* The drop blocks no drop has taken */
+        while (GuiData->DropBlockCount > 0)
+        {
+            GlobalFree(GuiData->DropBlocks[--GuiData->DropBlockCount]);
+            GuiData->DropBlocks[GuiData->DropBlockCount] = NULL;
+        }
+        GuiData->DropBlockBytes = 0;
     }
 
     return DefWindowProcW(hWnd, WM_NCDESTROY, 0, 0);
@@ -2906,13 +2914,128 @@ OnMove(PGUI_CONSOLE_DATA GuiData)
     GuiData->GuiInfo.WindowOrigin.y = rcWnd.top;
 }
 
-static VOID
-OnDropFiles(PCONSRV_CONSOLE Console, HDROP hDrop)
+/*
+ * WM_COPYGLOBALDATA: USER has copied the file names of a drop from the dropping process into a new movable block of
+ * this process, and the dropping process posts WM_DROPFILES with that block next. The block is kept so the drop can
+ * be recognised. The kept blocks hold at most GUI_DROP_BLOCKS_MAX blocks and GUI_DROP_BYTES_MAX bytes together: the
+ * oldest blocks (never posted) are freed to make room. A block larger than GUI_DROP_BYTES_MAX alone is freed at once
+ * and the result is NULL, so the dropping process does not post the drop.
+ */
+static HGLOBAL
+OnCopyGlobalData(PGUI_CONSOLE_DATA GuiData, HGLOBAL hBlock)
 {
+    SIZE_T Size;
+
+    if (hBlock == NULL) return NULL;
+
+    Size = GlobalSize(hBlock);
+    if (Size > GUI_DROP_BYTES_MAX)
+    {
+        GlobalFree(hBlock);
+        return NULL;
+    }
+
+    while (GuiData->DropBlockCount == GUI_DROP_BLOCKS_MAX ||
+           (GuiData->DropBlockCount > 0 && GuiData->DropBlockBytes + Size > GUI_DROP_BYTES_MAX))
+    {
+        GuiData->DropBlockBytes -= GlobalSize(GuiData->DropBlocks[0]);
+        GlobalFree(GuiData->DropBlocks[0]);
+        RtlMoveMemory(&GuiData->DropBlocks[0], &GuiData->DropBlocks[1],
+                      (GuiData->DropBlockCount - 1) * sizeof(GuiData->DropBlocks[0]));
+        GuiData->DropBlocks[--GuiData->DropBlockCount] = NULL;
+    }
+    GuiData->DropBlocks[GuiData->DropBlockCount++] = hBlock;
+    GuiData->DropBlockBytes += Size;
+    return hBlock;
+}
+
+/* Remove hBlock from the kept drop blocks; FALSE if it is not one of them */
+static BOOL
+TakeDropBlock(PGUI_CONSOLE_DATA GuiData, HGLOBAL hBlock)
+{
+    UINT i;
+
+    for (i = 0; i < GuiData->DropBlockCount; ++i)
+    {
+        if (GuiData->DropBlocks[i] != hBlock) continue;
+
+        GuiData->DropBlockBytes -= GlobalSize(hBlock);
+        RtlMoveMemory(&GuiData->DropBlocks[i], &GuiData->DropBlocks[i + 1],
+                      (GuiData->DropBlockCount - i - 1) * sizeof(GuiData->DropBlocks[0]));
+        GuiData->DropBlocks[--GuiData->DropBlockCount] = NULL;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* The header of a drop block (DROPFILES of shlobj.h) */
+typedef struct _CONWND_DROPFILES
+{
+    DWORD pFiles;   /* offset of the file list from the start of the block */
+    POINT pt;
+    BOOL fNC;
+    BOOL fWide;     /* the names are WCHAR */
+} CONWND_DROPFILES;
+
+/*
+ * A drop block holds a whole header, its file list starts after the header and inside the block, and the first
+ * name ends inside the block.
+ */
+static BOOL
+IsDropBlockValid(HGLOBAL hBlock)
+{
+    SIZE_T Size = GlobalSize(hBlock);
+    const CONWND_DROPFILES *Drop;
+    const BYTE *Name;
+    SIZE_T Left, i;
+    BOOL Valid = FALSE;
+
+    if (Size < sizeof(CONWND_DROPFILES)) return FALSE;
+
+    Drop = GlobalLock(hBlock);
+    if (Drop == NULL) return FALSE;
+
+    if (Drop->pFiles >= sizeof(CONWND_DROPFILES) && Drop->pFiles < Size)
+    {
+        Name = (const BYTE*)Drop + Drop->pFiles;
+        Left = Size - Drop->pFiles;
+        if (Drop->fWide)
+        {
+            for (i = 0; i + 1 < Left; i += sizeof(WCHAR))
+            {
+                if (Name[i] == 0 && Name[i + 1] == 0) { Valid = TRUE; break; }
+            }
+        }
+        else
+        {
+            for (i = 0; i < Left; ++i)
+            {
+                if (Name[i] == 0) { Valid = TRUE; break; }
+            }
+        }
+    }
+
+    GlobalUnlock(hBlock);
+    return Valid;
+}
+
+static VOID
+OnDropFiles(PGUI_CONSOLE_DATA GuiData, HDROP hDrop)
+{
+    PCONSRV_CONSOLE Console = GuiData->Console;
     LPWSTR pszPath;
     WCHAR szPath[MAX_PATH + 2];
 
+    /* Only a block USER made here for a drop onto this window is taken; anything else is not read or freed */
+    if (!TakeDropBlock(GuiData, (HGLOBAL)hDrop)) return;
+    if (!IsDropBlockValid((HGLOBAL)hDrop))
+    {
+        GlobalFree((HGLOBAL)hDrop);
+        return;
+    }
+
     szPath[0] = L'"';
+    szPath[1] = UNICODE_NULL;
 
     DragQueryFileW(hDrop, 0, &szPath[1], ARRAYSIZE(szPath) - 1);
     DragFinish(hDrop);
@@ -3254,7 +3377,13 @@ ConWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         }
 
         case WM_DROPFILES:
-            OnDropFiles(Console, (HDROP)wParam);
+            OnDropFiles(GuiData, (HDROP)wParam);
+            break;
+
+        case WM_COPYGLOBALDATA:
+            /* USER has made the block (lParam) in this process; the result is the block, NULL if it is not kept */
+            Result = DefWindowProcW(hWnd, msg, wParam, lParam);
+            Result = (LRESULT)OnCopyGlobalData(GuiData, (HGLOBAL)Result);
             break;
 
         case WM_SETFOCUS:

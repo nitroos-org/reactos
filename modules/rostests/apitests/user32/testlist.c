@@ -300,6 +300,7 @@ extern void func_ScrollDC(void);
 extern void func_ScrollDCUnits(void);
 extern void func_ScrollChildrenInRect(void);
 extern void func_ScrollChildWindows(void);
+extern void func_ScrollHugeDistance(void);
 extern void func_ScrollWindowEx(void);
 extern void func_ScrollWindowExThreadEnd(void);
 extern void func_SendMessageCallbackSenderDied(void);
@@ -704,6 +705,7 @@ const struct test winetest_testlist[] =
     { "ScrollDCUnits", func_ScrollDCUnits },
     { "ScrollChildrenInRect", func_ScrollChildrenInRect },
     { "ScrollChildWindows", func_ScrollChildWindows },
+    { "ScrollHugeDistance", func_ScrollHugeDistance },
     { "ScrollWindowEx", func_ScrollWindowEx },
     { "ScrollWindowExThreadEnd", func_ScrollWindowExThreadEnd },
     { "SendMessageCallbackSenderDied", func_SendMessageCallbackSenderDied },

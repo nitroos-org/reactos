@@ -87,6 +87,7 @@ list(APPEND SOURCE
     ConsoleDisplayMode.c
     ConsoleFont.c
     ConsoleKeyShortcuts.c
+    ConsoleDropFiles.c
     ConsoleQuickEdit.c
     ConsoleEscapeEmptyLine.c
     ConsoleReadInitialChars.c
