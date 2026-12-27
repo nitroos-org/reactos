@@ -827,6 +827,32 @@ static void row_readonly(wenv *e, const WCHAR *root)
     NUT_CHECK(r == NU_FS_OK && file_is(e, "bin/ro1", NULL), "remove of a read-only file: done (rc %d)\n", r);
 }
 
+/* a target that a program holds open without delete sharing (win32k does that for every font it has loaded): the replace is "in use" (BUSY), the
+ * target keeps its bytes, and it works once the program lets go. A target the ACL does not let us delete stays a refusal (not tested here). */
+static void row_held(wenv *e, const WCHAR *root)
+{
+    WCHAR p[MAX_PATH];
+    HANDLE h;
+    int r;
+
+    swprintf(p, L"%ls\\bin\\held.dat", root);
+    e->c.iface.write_new(&e->c, "bin/held.dat", (const uint8_t *)"old", 3);
+    e->c.iface.flush(&e->c, "bin/held.dat");
+    e->c.iface.write_new(&e->c, "bin/held.new", (const uint8_t *)"new", 3);
+    h = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    NUT_CHECK(h != INVALID_HANDLE_VALUE, "a data file held open for reading with FILE_SHARE_READ only\n");
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    r = e->c.iface.rename(&e->c, "bin/held.new", "bin/held.dat");
+    NUT_CHECK(r == NU_FS_BUSY && file_is(e, "bin/held.dat", "old"), "rename over a file held without delete sharing: BUSY, the old bytes stay (rc %d)\n", r);
+    r = e->c.iface.remove(&e->c, "bin/held.dat");
+    NUT_CHECK(r == NU_FS_BUSY && file_is(e, "bin/held.dat", "old"), "remove of a file held without delete sharing: BUSY, the old bytes stay (rc %d)\n", r);
+    CloseHandle(h);
+    r = e->c.iface.rename(&e->c, "bin/held.new", "bin/held.dat");
+    NUT_CHECK(r == NU_FS_OK && file_is(e, "bin/held.dat", "new"), "the same rename once the holder is gone: done (rc %d)\n", r);
+    e->c.iface.remove(&e->c, "bin/held.dat");
+}
+
 /* the sddl text of the DACL of a file or directory at a DOS path; "" when it cannot be read */
 static void file_sddl_text(const WCHAR *path, char *out, size_t cap)
 {
@@ -2513,6 +2539,7 @@ static void row_meas(char kind)
     row_flushdir(&e, root);
     row_replace(&e, root);
     row_readonly(&e, root);
+    row_held(&e, root);
     row_acl(&e, root);
     row_acl_inherit(&e, root);
     row_wow(root);
