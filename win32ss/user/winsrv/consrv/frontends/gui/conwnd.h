@@ -35,11 +35,8 @@
 /* Console window events recorded by the writers, raised by the window thread */
 #define GUI_EVENT_QUEUE_MAX     256
 
-/* Blocks of dropped file names made in this process for the window and not taken by a drop yet */
+/* Blocks with the first dropped name the window made for drops onto it and not taken by a drop yet */
 #define GUI_DROP_BLOCKS_MAX     8
-/* Bytes those blocks may hold together: the window uses the first name only, a path of at most MAX_PATH
-   characters; this keeps room for some 30000 names of that length */
-#define GUI_DROP_BYTES_MAX      (16 * 1024 * 1024)
 typedef struct _GUI_WINEVENT
 {
     DWORD Event;
@@ -153,12 +150,11 @@ typedef struct _GUI_CONSOLE_DATA
     UINT CmdIdHigh;             /* Highest menu id of the user-reserved menu id range */
 
     /*
-     * The blocks USER made in this process for drops onto the window (WM_COPYGLOBALDATA) that no WM_DROPFILES has
+     * The blocks the window made with the first name of a drop onto it (WM_COPYGLOBALDATA) that no WM_DROPFILES has
      * taken yet, oldest first (window thread only). A drop is taken only with one of these.
      */
     HGLOBAL DropBlocks[GUI_DROP_BLOCKS_MAX];
     UINT DropBlockCount;
-    SIZE_T DropBlockBytes;      /* GlobalSize of the kept blocks together */
 
 //  COLORREF Colors[16];
 

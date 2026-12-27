@@ -7,7 +7,8 @@
  * A drop is what a dropping program does when the target window accepts files and has no drop target
  * of its own: it posts WM_DROPFILES with a block of DROPFILES and the file names, and USER copies the
  * block into the process of the window. The console window pastes the first name as typed input, in
- * double quotes when it holds a space.
+ * double quotes when it holds a space; a drop block larger than 16 MB (a drop of very many names) pastes its
+ * first name too.
  *
  * The test starts a child with a console of its own. The child starts a poster process that has no
  * console and posts the drop to the child's console window, then reads what was typed.
@@ -44,11 +45,17 @@ static VOID Fail(const char *Format, ...)
     fflush(Report);
 }
 
-/* A drop block with one name (wide or not), as a dropping program makes it */
-static HGLOBAL MakeDrop(PCWSTR Name, BOOL Wide)
+/* The size of the large drop block: more than 16 MB */
+#define LARGE_DROP_SIZE (17 * 1024 * 1024)
+
+/*
+ * A drop block with one name (wide or not), as a dropping program makes it. Large: a wide block of LARGE_DROP_SIZE
+ * bytes, the name first, then further names of 'x' to the end.
+ */
+static HGLOBAL MakeDrop(PCWSTR Name, BOOL Wide, BOOL Large)
 {
     SIZE_T Len = wcslen(Name);
-    SIZE_T Size = sizeof(TEST_DROPFILES) + (Len + 2) * (Wide ? sizeof(WCHAR) : 1);
+    SIZE_T Size = Large ? LARGE_DROP_SIZE : sizeof(TEST_DROPFILES) + (Len + 2) * (Wide ? sizeof(WCHAR) : 1);
     HGLOBAL hDrop = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, Size);
     TEST_DROPFILES *Drop;
 
@@ -57,17 +64,25 @@ static HGLOBAL MakeDrop(PCWSTR Name, BOOL Wide)
     Drop->pFiles = sizeof(TEST_DROPFILES);
     Drop->fWide = Wide;
     if (Wide)
+    {
         memcpy(Drop + 1, Name, Len * sizeof(WCHAR));
+        if (Large)
+        {
+            /* "x" names after the first one, the list ended by two zero characters */
+            PWCHAR p = (PWCHAR)(Drop + 1) + Len + 1, End = (PWCHAR)((PBYTE)Drop + Size) - 3;
+            for (; p < End; p += 2) *p = L'x';
+        }
+    }
     else
         WideCharToMultiByte(CP_ACP, 0, Name, (int)Len, (LPSTR)(Drop + 1), (int)Len + 1, NULL, NULL);
     GlobalUnlock(hDrop);
     return hDrop;
 }
 
-/* The poster: posts a drop of Name onto the window. USER frees the block after copying it. */
-static int PosterMain(HWND hWnd, PCWSTR Name, BOOL Wide)
+/* The poster: posts a drop of Name onto the window (Mode 0 ANSI, 1 wide, 2 large wide). USER frees the block. */
+static int PosterMain(HWND hWnd, PCWSTR Name, int Mode)
 {
-    HGLOBAL hDrop = MakeDrop(Name, Wide);
+    HGLOBAL hDrop = MakeDrop(Name, Mode != 0, Mode == 2);
 
     if (!hDrop) return 2;
     return PostMessageW(hWnd, WM_DROPFILES, (WPARAM)hDrop, 0) ? 0 : 1;
@@ -103,7 +118,7 @@ static DWORD ReadTyped(PWSTR Text, DWORD Max)
 }
 
 /* Starts the poster for Name onto the console window of this process and waits for it */
-static BOOL RunPoster(PCWSTR Name, BOOL Wide)
+static BOOL RunPoster(PCWSTR Name, int Mode)
 {
     WCHAR FileName[MAX_PATH], CommandLine[3 * MAX_PATH];
     STARTUPINFOW StartupInfo;
@@ -112,7 +127,7 @@ static BOOL RunPoster(PCWSTR Name, BOOL Wide)
 
     GetModuleFileNameW(NULL, FileName, _countof(FileName));
     StringCbPrintfW(CommandLine, sizeof(CommandLine), L"\"%ls\" ConsoleDropFiles poster %Iu %d \"%ls\"",
-                    FileName, (ULONG_PTR)GetConsoleWindow(), Wide, Name);
+                    FileName, (ULONG_PTR)GetConsoleWindow(), Mode, Name);
     RtlZeroMemory(&StartupInfo, sizeof(StartupInfo));
     StartupInfo.cb = sizeof(StartupInfo);
     if (!CreateProcessW(FileName, CommandLine, NULL, NULL, FALSE, DETACHED_PROCESS,
@@ -134,15 +149,16 @@ static BOOL RunPoster(PCWSTR Name, BOOL Wide)
     return TRUE;
 }
 
-static VOID TestDrop(PCWSTR Name, BOOL Wide, PCWSTR Expected)
+static VOID TestDrop(PCWSTR Name, int Mode, PCWSTR Expected)
 {
+    static const char *Modes[] = { "ANSI", "wide", "large wide" };
     WCHAR Typed[MAX_PATH * 2];
 
     FlushConsoleInputBuffer(hIn);
-    if (!RunPoster(Name, Wide)) return;
+    if (!RunPoster(Name, Mode)) return;
     ReadTyped(Typed, _countof(Typed));
     if (wcscmp(Typed, Expected))
-        Fail("drop of '%ls' (%s): typed '%ls', expected '%ls'", Name, Wide ? "wide" : "ANSI", Typed, Expected);
+        Fail("drop of '%ls' (%s): typed '%ls', expected '%ls'", Name, Modes[Mode], Typed, Expected);
 }
 
 static int ChildMain(PCWSTR ReportFile)
@@ -160,10 +176,11 @@ static int ChildMain(PCWSTR ReportFile)
         return 0;
     }
 
-    TestDrop(L"C:\\Drop Test\\file one.txt", TRUE, L"\"C:\\Drop Test\\file one.txt\"");
-    TestDrop(L"C:\\DropTest\\file.txt", TRUE, L"C:\\DropTest\\file.txt");
-    TestDrop(L"C:\\Drop Test\\ansi name.txt", FALSE, L"\"C:\\Drop Test\\ansi name.txt\"");
-    TestDrop(L"C:\\DropTest\\ansi.txt", FALSE, L"C:\\DropTest\\ansi.txt");
+    TestDrop(L"C:\\Drop Test\\file one.txt", 1, L"\"C:\\Drop Test\\file one.txt\"");
+    TestDrop(L"C:\\DropTest\\file.txt", 1, L"C:\\DropTest\\file.txt");
+    TestDrop(L"C:\\Drop Test\\ansi name.txt", 0, L"\"C:\\Drop Test\\ansi name.txt\"");
+    TestDrop(L"C:\\DropTest\\ansi.txt", 0, L"C:\\DropTest\\ansi.txt");
+    TestDrop(L"C:\\DropTest\\large.txt", 2, L"C:\\DropTest\\large.txt");
 
     fclose(Report);
     return Failures;
