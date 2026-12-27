@@ -131,14 +131,6 @@ START_TEST(NtQuerySystemModuleListIdentification)
     PROCESS_INFORMATION Pi;
     WCHAR Path[MAX_PATH], Command[MAX_PATH + 96];
     DWORD Wait, ExitCode = 0xDEAD;
-    BOOL Wow64 = FALSE;
-
-    IsWow64Process(GetCurrentProcess(), &Wow64);
-    if (Wow64)
-    {
-        skip("a 32-bit process has no translation of SystemModuleInformation yet\n");
-        return;
-    }
     if (IsLowIntegrity())
     {
         skip("the parent of the row must not be a low integrity process\n");

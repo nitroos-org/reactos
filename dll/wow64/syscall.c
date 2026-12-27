@@ -1817,6 +1817,51 @@ static NTSTATUS QueryOpenSubKeysEx32(const ULONG *a, WOW64_CLEANUP *Cleanup)
     return Status;
 }
 
+/* The 32-bit entry of the module list: 284 bytes, against 296 */
+typedef struct
+{
+    ULONG Section, MappedBase, ImageBase, ImageSize, Flags;
+    USHORT LoadOrderIndex, InitOrderIndex, LoadCount, OffsetToFileName;
+    CHAR FullPathName[256];
+} WOW64_RTL_PROCESS_MODULE_INFORMATION;
+C_ASSERT(sizeof(WOW64_RTL_PROCESS_MODULE_INFORMATION) == 284);
+
+/* As on Windows 10 (measured): no Section, no MappedBase, and the low 32 bits of the load address, which is what
+ * a 32-bit program tells the drivers apart by (EnumDeviceDrivers, GetDeviceDriverBaseName) */
+static VOID ModuleTo32(WOW64_RTL_PROCESS_MODULE_INFORMATION *Guest, const RTL_PROCESS_MODULE_INFORMATION *Native)
+{
+    Guest->Section = 0;
+    Guest->MappedBase = 0;
+    Guest->ImageBase = (ULONG)(ULONG_PTR)Native->ImageBase;
+    Guest->ImageSize = Native->ImageSize;
+    Guest->Flags = Native->Flags;
+    Guest->LoadOrderIndex = Native->LoadOrderIndex;
+    Guest->InitOrderIndex = Native->InitOrderIndex;
+    Guest->LoadCount = Native->LoadCount;
+    Guest->OffsetToFileName = Native->OffsetToFileName;
+    RtlCopyMemory(Guest->FullPathName, Native->FullPathName, sizeof(Guest->FullPathName));
+}
+
+/* The whole native list of a module class, in a buffer that Cleanup frees. The buffer is zeroed: the kernel
+ * does not write every byte of an entry. */
+static NTSTATUS NativeModuleList(ULONG Class, WOW64_CLEANUP *Cleanup, PULONG Size, PULONG Needed)
+{
+    ULONG Retries = 0;
+    NTSTATUS Status;
+
+    *Size = 0x10000;
+    for (;;)
+    {
+        if (Cleanup->Buffer) RtlFreeHeap(RtlGetProcessHeap(), 0, Cleanup->Buffer);
+        Cleanup->Buffer = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, *Size);
+        if (!Cleanup->Buffer) return STATUS_NO_MEMORY;
+        *Needed = 0;
+        Status = NtQuerySystemInformation(Class, Cleanup->Buffer, *Size, Needed);
+        if (Status != STATUS_INFO_LENGTH_MISMATCH || ++Retries > 16) return Status;
+        *Size = max(*Size * 2, *Needed + 0x4000);
+    }
+}
+
 /* a is Wow64SystemService's local copy of the guest argument list: counts and pointers
  * read from it (e.g. the NtWaitForMultipleObjects and NtRaiseHardError counts) cannot
  * change between their check and their use. What they point to is still guest memory. */
@@ -4252,6 +4297,52 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
         case SystemNumaProcessorMap:
             /* The same layout for both: two ULONGs, then the ULONGLONG affinity mask of each node */
             return NtQuerySystemInformation(a[0], P(1), a[2], P(3));
+        case SystemModuleInformation:
+        {
+            /* The module list, as EnumDeviceDrivers reads it: 284-byte entries after a 4-byte count. As on
+             * Windows 10 (measured), a buffer too small for the list gets the count only, with the length of
+             * the list. One that is a single byte short gets all entries but the last, and no length. */
+            typedef struct
+            {
+                ULONG NumberOfModules;
+                WOW64_RTL_PROCESS_MODULE_INFORMATION Modules[1];
+            } WOW64_RTL_PROCESS_MODULES;
+            PRTL_PROCESS_MODULES Nm;
+            WOW64_RTL_PROCESS_MODULES *Gm = P(1);
+            ULONG NativeSize, Needed, Count, Fit, GuestNeeded, GuestWritten, i;
+            BOOLEAN OneByteShort;
+            C_ASSERT(FIELD_OFFSET(WOW64_RTL_PROCESS_MODULES, Modules) == 4);
+            if (NativeSystemInformation) UNSUPPORTED(CLASS, a[0]);
+            if (a[3]) PROBE(3);
+            Status = NativeModuleList(a[0], Cleanup, &NativeSize, &Needed);
+            if (!NT_SUCCESS(Status))
+            {
+                /* A caller below Medium integrity gets no list and the length zero */
+                if (Status == STATUS_ACCESS_DENIED && a[3]) U(3) = 0;
+                return Status;
+            }
+            Nm = (PRTL_PROCESS_MODULES)Cleanup->Buffer;
+            Count = (ULONG)min(Nm->NumberOfModules,
+                               (NativeSize - FIELD_OFFSET(RTL_PROCESS_MODULES, Modules)) / sizeof(Nm->Modules[0]));
+            GuestNeeded = FIELD_OFFSET(WOW64_RTL_PROCESS_MODULES, Modules) + Count * sizeof(Gm->Modules[0]);
+            OneByteShort = Count && a[2] == GuestNeeded - 1;
+            Fit = a[2] >= GuestNeeded ? Count : OneByteShort ? Count - 1 : 0;
+            GuestWritten = 0;
+            if (a[2] >= FIELD_OFFSET(WOW64_RTL_PROCESS_MODULES, Modules))
+            {
+                GuestWritten = FIELD_OFFSET(WOW64_RTL_PROCESS_MODULES, Modules) + Fit * sizeof(Gm->Modules[0]);
+                if (!GuestSpan(a[1], GuestWritten)) return STATUS_ACCESS_VIOLATION;
+                ProbeOutput(a[1], GuestWritten);
+            }
+            if (a[3] && !OneByteShort) U(3) = GuestNeeded;
+            if (GuestWritten) Gm->NumberOfModules = Count;
+            for (i = 0; i < Fit; ++i)
+                ModuleTo32(&Gm->Modules[i], &Nm->Modules[i]);
+            return a[2] < GuestNeeded ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS;
+        }
+        case SystemModuleInformationEx:
+            /* The kernel has no list in this form and says so; nothing is written */
+            return STATUS_INVALID_INFO_CLASS;
         case SystemRangeStartInformation:
             /* The end of the guest's user range, as on Windows WoW64 (measured on Server 2008 R2
              * and Windows 10: 0x7fff0000 for an image that is not large address aware) */
