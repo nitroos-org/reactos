@@ -896,6 +896,8 @@ BEGIN
     IDS_CHKDSK_FAILED "The disk check could not be completed."
     IDS_DEFRAG_UNAVAILABLE "Disk Defragmenter is not installed on this computer, or it could not be started."
     IDS_BACKUP_UNAVAILABLE "The backup utility is not installed on this computer, or it could not be started."
+    IDS_NEWMENU_HELP_FOLDER "Makes a new folder in this location."
+    IDS_NEWMENU_HELP_LINK "Makes a new shortcut to an item or a location."
 
     /* Run File dialog */
     IDS_RUNDLG_ERROR "Unable to display Run File dialog box (internal error)"
