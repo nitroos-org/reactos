@@ -94,6 +94,9 @@ extern "C" {
 
 /* Non SDK Queue state flags. */
 #define QS_SMRESULT 0x8000 /* see "Undoc. Windows" */
+/* QS_TOUCH | QS_POINTER: winuser.h defines them from _WIN32_WINNT 0x0602, and programs built for that pass them
+   as part of QS_INPUT, QS_ALLINPUT and PM_QS_INPUT */
+#define QS_TOUCH_POINTER  0x1800
 //
 #define QS_EVENT          0x2000
 #define QS_SYSEVENT       (QS_EVENT|QS_SENDMESSAGE)

@@ -3053,6 +3053,10 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
 
    if (IsListEmpty(&MessageQueue->HardwareMessagesListHead)) return FALSE;
 
+   /* A key message is raw input too: PeekMessage with PM_QS_INPUT's QS_RAWINPUT bit alone returns it */
+   if (QSflags & QS_RAWINPUT)
+      QSflags |= QS_KEY;
+
    if (!MessageQueue->ptiSysLock)
    {
       MessageQueue->ptiSysLock = pti;

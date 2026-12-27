@@ -227,6 +227,7 @@ extern void func_LayoutToggleSingle(void);
 extern void func_WallpaperAccess(void);
 extern void func_WallpaperBitmaps(void);
 extern void func_WallpaperModeChange(void);
+extern void func_KeyMessageLParam(void);
 extern void func_LoadImage(void);
 extern void func_LoadImageGCC(void);
 extern void func_LoadImagePngIcon(void);
@@ -276,6 +277,7 @@ extern void func_PngIconRows(void);
 extern void func_ProcessConnectTerminate(void);
 extern void func_ProcessEndState(void);
 extern void func_RawInput(void);
+extern void func_QueueStatusFlags(void);
 extern void func_RealGetWindowClass(void);
 extern void func_RedirDesktop(void);
 extern void func_RedirMoveResize(void);
@@ -629,6 +631,7 @@ const struct test winetest_testlist[] =
     { "WmCharAnsi", func_WmCharAnsi },
     { "KeyboardLLHook", func_KeyboardLLHook },
     { "LayoutToggleSingle", func_LayoutToggleSingle },
+    { "KeyMessageLParam", func_KeyMessageLParam },
     { "LoadImage", func_LoadImage },
     { "LoadImageGCC", func_LoadImageGCC },
     { "WallpaperAccess", func_WallpaperAccess },
@@ -681,6 +684,7 @@ const struct test winetest_testlist[] =
     { "ProcessEndState", func_ProcessEndState },
     { "RawInput", func_RawInput },
     { "PngIconRows", func_PngIconRows },
+    { "QueueStatusFlags", func_QueueStatusFlags },
     { "RealGetWindowClass", func_RealGetWindowClass },
     { "RedirDesktop", func_RedirDesktop },
     { "RedirMoveResize", func_RedirMoveResize },

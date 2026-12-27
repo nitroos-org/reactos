@@ -261,6 +261,9 @@ NetFileGetInfo(
 
     *bufptr = NULL;
 
+    if (level != 2 && level != 3)
+        return ERROR_INVALID_LEVEL;
+
     RpcTryExcept
     {
         status = NetrFileGetInfo(servername,

@@ -51,6 +51,7 @@ static BOOL IsRunning(const WCHAR *Name)
 
 START_TEST(NetCallsWithoutData)
 {
+    static const DWORD BadLevels[] = { 0, 1, 4, 10, 100, 0xffffffff };
     HMODULE Module = GetModuleHandleW(L"netapi32.dll");
     PFN_ENUM_NAMES pNetEnumerateComputerNames = (PFN_ENUM_NAMES)GetProcAddress(Module, "NetEnumerateComputerNames");
     PFN_JOINABLE_OUS pNetGetJoinableOUs = (PFN_JOINABLE_OUS)GetProcAddress(Module, "NetGetJoinableOUs");
@@ -59,7 +60,7 @@ START_TEST(NetCallsWithoutData)
     BYTE *Buffer;
     WCHAR **Names;
     DWORD Count, Level;
-    int Type;
+    int Type, i;
 
     for (Level = 2; Level <= 3; Level++)
     {
@@ -68,6 +69,16 @@ START_TEST(NetCallsWithoutData)
         Status = NetFileGetInfo(NULL, 0x7ffffff1, Level, &Buffer);
         Check(Level == 2 ? "NetFileGetInfo 2" : "NetFileGetInfo 3", Status, Buffer);
         ok(Status == ERROR_FILE_NOT_FOUND, "NetFileGetInfo %lu: status %lu\n", Level, Status);
+    }
+    for (i = 0; i < _countof(BadLevels); i++)
+    {
+        /* the level is checked before the number of the file */
+        Buffer = NULL;
+        Status = NetFileGetInfo(NULL, 0x7ffffff1, BadLevels[i], &Buffer);
+        ok(Status == ERROR_INVALID_LEVEL, "NetFileGetInfo %lu: status %lu\n", BadLevels[i], Status);
+        ok(Buffer == NULL, "NetFileGetInfo %lu: data %p\n", BadLevels[i], Buffer);
+        if (Status == NERR_Success && Buffer)
+            NetApiBufferFree(Buffer);
     }
 
     /* NetPrimaryComputerName, NetAlternateComputerNames, NetAllComputerNames and the end of the list */

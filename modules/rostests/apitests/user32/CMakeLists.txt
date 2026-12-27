@@ -199,6 +199,7 @@ list(APPEND SOURCE
     WallpaperBitmaps.c
     WallpaperModeChange.c
     LayeredCompose.c
+    KeyMessageLParam.c
     LoadImage.c
     LoadImageGCC.c
     LoadImagePngIcon.c
@@ -245,6 +246,7 @@ list(APPEND SOURCE
     ProcessEndState.c
     PngIconRows.c
     RawInput.c
+    QueueStatusFlags.c
     RealGetWindowClass.c
     RedirDesktop.c
     RedirMoveResize.c
