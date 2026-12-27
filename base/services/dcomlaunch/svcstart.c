@@ -347,6 +347,61 @@ DcomLaunchStartLocalService(
     return hr;
 }
 
+/* Whether the user of Token is LocalService or NetworkService */
+static BOOL
+IsLocalOrNetworkService(HANDLE Token)
+{
+    BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    PTOKEN_USER User = (PTOKEN_USER)Buffer;
+    DWORD Needed;
+
+    if (!GetTokenInformation(Token, TokenUser, Buffer, sizeof(Buffer), &Needed))
+        return FALSE;
+    return IsWellKnownSid(User->User.Sid, WinLocalServiceSid) || IsWellKnownSid(User->User.Sid, WinNetworkServiceSid);
+}
+
+/*
+ * Whether the caller, impersonated, is LocalService or NetworkService and DEFAULT_LAUNCH_PERMISSION refuses it. Only
+ * a machine without a DefaultLaunchPermission value uses DEFAULT_LAUNCH_PERMISSION: when the value is there (usable
+ * or not) nobody is refused here, and every other caller, and a caller that cannot be impersonated, is not refused
+ * here either.
+ */
+static BOOL
+DefaultLaunchRefuses(handle_t BindingHandle)
+{
+    PVOID Data;
+    DWORD Size;
+    HANDLE Token;
+    PSECURITY_DESCRIPTOR Default = NULL;
+    ULONG DefaultSize = 0;
+    BOOL Refused = FALSE;
+    LONG Error;
+
+    Error = ReadMachineBinary(L"Software\\Microsoft\\Ole", L"DefaultLaunchPermission", &Data, &Size);
+    if (Data != NULL)
+        HeapFree(GetProcessHeap(), 0, Data);
+    if (Error != ERROR_FILE_NOT_FOUND)
+        return FALSE;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(DEFAULT_LAUNCH_PERMISSION, SDDL_REVISION_1,
+                                                              &Default, &DefaultSize))
+    {
+        return FALSE;
+    }
+
+    if (RpcImpersonateClient(BindingHandle) == RPC_S_OK)
+    {
+        if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token))
+        {
+            Refused = IsLocalOrNetworkService(Token) && !MayLaunch(Token, Default, DefaultSize);
+            CloseHandle(Token);
+        }
+        RpcRevertToSelf();
+    }
+
+    LocalFree(Default);
+    return Refused;
+}
+
 /* Whether the machine's registration of the class has a LocalServer32 key in the registry view View */
 static BOOL
 HasLocalServer(PCWSTR ClsidString, REGSAM View)
@@ -439,10 +494,12 @@ IsPlainAdministrator(HANDLE Token, PSID Administrators)
  * Asked by the activating process before it launches a class's server itself (its LocalService through the
  * service manager, its LocalServer32 as a process): E_ACCESSDENIED when the AppID's own LaunchPermission is
  * exactly "local launch denied to administrators, allowed to SYSTEM" and the caller, impersonated, is an
- * administrator at the impersonation level and at High integrity, outside an AppContainer, whom it refuses. Then
+ * administrator at the impersonation level and at High integrity, outside an AppContainer, whom it refuses; also
+ * when the AppID has no LaunchPermission value, the machine has no DefaultLaunchPermission value and the caller,
+ * impersonated, is LocalService or NetworkService, whom DEFAULT_LAUNCH_PERMISSION refuses, as on Windows. Then
  * nothing is to be started.
- * Otherwise S_OK and the caller launches as it does without asking; that includes an AppID without a
- * LaunchPermission value or with any other one, a LocalService that is not stopped (a running service is not
+ * Otherwise S_OK and the caller launches as it does without asking; that includes an AppID with any other
+ * LaunchPermission value, a class without an AppID, a LocalService that is not stopped (a running service is not
  * launched), a class with neither a LocalService nor a LocalServer32, and a caller that cannot be impersonated.
  * The class is looked up in the caller's registry view (Wow64Caller: the 32-bit one). Nothing is started here.
  */
@@ -463,6 +520,7 @@ DcomLaunchCheckLaunch(
     SC_HANDLE Scm, Service;
     SERVICE_STATUS Status;
     BOOL Stopped = FALSE, Refused = FALSE;
+    LONG Error;
 
     if (Clsid == NULL)
         return E_INVALIDARG;
@@ -491,7 +549,14 @@ DcomLaunchCheckLaunch(
         return S_OK;
     }
 
-    if (ReadMachineBinary(Key, L"LaunchPermission", &Data, &Size) != ERROR_SUCCESS)
+    /* An AppID without a LaunchPermission value: the machine's default decides */
+    Error = ReadMachineBinary(Key, L"LaunchPermission", &Data, &Size);
+    if (Error == ERROR_FILE_NOT_FOUND && DefaultLaunchRefuses(BindingHandle))
+    {
+        DPRINT1("Launch of the server of %S refused under the machine's default\n", ClsidString);
+        return E_ACCESSDENIED;
+    }
+    if (Error != ERROR_SUCCESS)
         return S_OK;
     if (RtlValidRelativeSecurityDescriptor(Data, Size, 0) &&
         AllocateAndInitializeSid(&Nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0,

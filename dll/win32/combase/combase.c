@@ -1169,8 +1169,13 @@ HRESULT WINAPI CoInitializeSecurity(PSECURITY_DESCRIPTOR sd, LONG cAuthSvc,
             imp_level, reserved2, capabilities, reserved3);
 
 #ifdef __REACTOS__
+    HRESULT hr;
+
     /* The access permission of the process's COM objects: a security descriptor (not an AppID or an IAccessControl) */
-    return rpc_initialize_access(sd, capabilities);
+    hr = rpc_initialize_access(sd, capabilities);
+    if (hr == S_OK)
+        rpc_set_cloaking(capabilities);
+    return hr;
 #else
     return S_OK;
 #endif
