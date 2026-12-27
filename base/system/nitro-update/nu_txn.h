@@ -1,0 +1,148 @@
+/*
+ * PROJECT:     NitroOS update engine (transaction core)
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Journaled apply of a verified release: staging, backup store, commit, recovery after a power cut,
+ *              rollback of the last update, verify and repair, hold. Portable: all file access goes through nu_fs,
+ *              so the same code runs against the Windows backend and against a fake file system that loses power
+ *              at every operation.
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+#ifndef NU_TXN_H
+#define NU_TXN_H
+
+#include "nu_core.h"
+
+/* ---- file system interface ----
+ * Paths are '/' separated, relative to the system directory, and are always names the engine built itself from validated
+ * release destinations or from the fixed engine paths below. The backend opens them without following reparse points.
+ * File DATA is durable only after flush(file). A create, rename or remove takes effect at once for every program, atomically
+ * and in order, but is durable only after flush_dir of the directory it happened in: until then a crash may keep or lose each
+ * such operation independently of every other one (a later one can survive an earlier one), and may lose, tear or keep the
+ * data that was written and not flushed, including data of a file that was renamed in the meantime. mkdirs is the exception:
+ * the directories it made are durable when it returns. The engine calls flush_dir at every place where a later step depends on
+ * an earlier create, rename or remove being on the medium. */
+enum { NU_FS_OK = 0, NU_FS_NOENT, NU_FS_EXISTS, NU_FS_BUSY, NU_FS_NOSPACE, NU_FS_ERR, NU_FS_CRASH, NU_FS_UNTRUSTED };
+
+typedef struct nu_fs
+{
+    void *ctx;
+    int (*read)(void *ctx, const char *path, uint8_t **data, size_t *len, size_t maxlen);       /* NOENT, or ERR when larger than maxlen */
+    int (*write_new)(void *ctx, const char *path, const uint8_t *data, size_t len);             /* exclusive create: EXISTS if present */
+    int (*append)(void *ctx, const char *path, const uint8_t *data, size_t len);                /* creates when absent */
+    int (*flush)(void *ctx, const char *path);                                                  /* the data (and size) of the file is durable */
+    int (*flush_dir)(void *ctx, const char *dir);                                               /* creates, renames and removes in dir are durable; NOENT if no dir */
+    int (*rename)(void *ctx, const char *from, const char *to);                                 /* replaces to; BUSY when to is in use */
+    int (*remove)(void *ctx, const char *path);                                                 /* NOENT when absent, BUSY when in use */
+    int (*hash)(void *ctx, const char *path, uint8_t out[32], int *exists, uint64_t *size);     /* SHA-256 of the whole file */
+    int (*mkdirs)(void *ctx, const char *path);                                                 /* a directory and its parents, idempotent */
+    int (*list)(void *ctx, const char *dir, int (*cb)(void *cbctx, const char *name), void *cbctx);   /* names one level down; NOENT if no dir */
+    int (*free_space)(void *ctx, uint64_t *bytes);
+    /* NU_FS_OK when only administrators (and the system) can create, replace or delete files in the directory, NU_FS_UNTRUSTED when anyone else can
+     * ('dir' "" is the system directory), NOENT when it does not exist, another code when the answer cannot be read (treated as untrusted).
+     * A volume without access control (FAT) answers UNTRUSTED for every directory: an apply on it is refused. May be NULL. */
+    int (*dir_trusted)(void *ctx, const char *dir);
+} nu_fs;
+
+/* fixed engine paths (below the system directory) */
+#define NU_P_ENGINE     "system32/nitro"
+#define NU_P_JOURNAL    "system32/nitro/journal"
+#define NU_P_JOURNALOLD "system32/nitro/journal.old"
+#define NU_P_INSTALLED  "system32/nitro/installed.json"
+#define NU_P_HOLD       "system32/nitro/hold.json"
+#define NU_P_STORE      "system32/nitro/store"
+#define NU_P_OBJECTS    "system32/nitro/store/objects"
+#define NU_P_LAST       "system32/nitro/store/last.json"
+#define NU_P_PREV       "system32/nitro/store/installed.prev.json"
+#define NU_P_REPAIRED   "system32/nitro/store/repaired.json"
+#define NU_STAGE_SUFFIX ".nitro-new"
+
+#define NU_TXN_MAX_FILE  (512u << 20)        /* largest file a release may install */
+#define NU_TXN_MAX_META  (16u << 20)         /* installed.json, journal and the manifests */
+
+/* what the host knows besides the file system */
+typedef struct nu_txn_env
+{
+    nu_fs *fs;
+    /* 1 when the file at dest is boot-critical on this machine, 2 when that cannot be decided (see nu_host); may be NULL */
+    int (*is_boot_critical)(void *ctx, const char *dest);
+    void *boot_ctx;
+    /* called with the text of every journal record right after it was flushed (debug port in test runs); may be NULL */
+    void (*on_record)(void *ctx, const char *line);
+    void *record_ctx;
+    /* free space the engine must leave over after staging, in bytes. The free_space method is required: without it, or when it fails, apply
+     * refuses with NU_E_NOSPACE (the free space is unknown) */
+    uint64_t reserve;
+} nu_txn_env;
+
+/* supplies the compressed blob of a release file (from the download cache); the engine verifies it with nu_verify_blob */
+typedef struct nu_txn_blobs
+{
+    int (*get)(void *ctx, const nu_file *f, uint8_t **blob, size_t *len);      /* NU_OK or a code; malloc'ed */
+    void *ctx;
+} nu_txn_blobs;
+
+enum nu_txn_state { NU_TX_NONE = 0, NU_TX_COMMITTED, NU_TX_ABORTED, NU_TX_ROLLED_BACK, NU_TX_PENDING /* waits for files in use */ };
+
+typedef struct nu_txn_result
+{
+    int      state;             /* nu_txn_state */
+    int      noop;              /* nothing to do: the system already is the release */
+    size_t   nchanged;          /* files written, replaced or removed */
+    size_t   nnew, nremoved;
+    size_t   nkept;             /* config files left alone: kept, locally changed */
+    char   **kept;              /* ... their names */
+    size_t   npending;          /* files in use: finished by recovery */
+    size_t   nleft;             /* files another program changed after the update touched them (or, for a removal, before it): left as they are */
+    size_t   nrepaired;
+    uint64_t bytes_staged;
+    int      gc_skipped;        /* the store was not cleaned (a manifest or the store could not be read): nothing was deleted, nothing is wrong */
+    char     offender[200];     /* the file a refusal or failure is about */
+} nu_txn_result;
+void nu_txn_result_free(nu_txn_result *r);
+
+/* Finishes or undoes whatever a power cut left behind. Safe to run at any time and any number of times; a transaction that waits for
+ * files in use is retried. Returns NU_OK when the engine directory is in a clean state (res->state tells what was found), NU_E_PENDING
+ * when files are still in use, or an error when the journal or the store is damaged (then nothing further is attempted). */
+int nu_txn_recover(const nu_txn_env *env, nu_txn_result *res);
+
+/* Installs the release. Refuses when hold is set (NU_E_HELD), when the previous transaction cannot be finished, on any rule of the plan
+ * (boot-critical, directory, config class), and when free space is short. Nothing is changed before the plan is durable in the journal. */
+int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blobs *blobs, nu_txn_result *res);
+
+/* Puts the files of the last committed update back from the store (itself a journaled transaction; running it again redoes the update). */
+int nu_txn_rollback(const nu_txn_env *env, nu_txn_result *res);
+
+/* verify: compares every file of the installed release record with the disk. */
+typedef struct nu_txn_report
+{
+    size_t  nfiles, nok;
+    size_t  nmissing, nchanged;     /* non-config files */
+    size_t  nconfig_changed;        /* config files edited locally: fine, listed */
+    char  **bad;                    /* missing or changed non-config files (dest) */
+    size_t  nbad;
+    char  **config_changed;
+    size_t  ncc;
+    int64_t seq;
+} nu_txn_report;
+int nu_txn_verify(const nu_txn_env *env, nu_txn_report *rep);
+void nu_txn_report_free(nu_txn_report *rep);
+
+/* Puts every missing or changed non-config file back (from the store when it still has the bytes, else from the blob source) as a
+ * journaled transaction. rel must be the verified release that the installed record names (same seq). The rollback point is kept. */
+int nu_txn_repair(const nu_txn_env *env, const nu_release *rel, const nu_txn_blobs *blobs, nu_txn_result *res);
+
+/* hold: while set, apply refuses; check and verify still work */
+int nu_hold_set(const nu_txn_env *env);
+int nu_hold_clear(const nu_txn_env *env);
+int nu_hold_get(const nu_txn_env *env, int *held);
+
+/* Seq of the release recorded as installed (0 and NU_OK when there is no record). */
+int nu_txn_installed_seq(const nu_txn_env *env, int64_t *seq);
+
+/* Atomic replace of a small file (new name, flush, rename): used for the persisted state. */
+int nu_txn_save_file(const nu_txn_env *env, const char *path, const uint8_t *data, size_t len);
+
+/* Removes store objects that no manifest needs any more (see the retention rule in the engine notes). */
+int nu_store_gc(const nu_txn_env *env, size_t *removed);        /* NU_OK also when it kept everything because it could not read a manifest */
+
+#endif

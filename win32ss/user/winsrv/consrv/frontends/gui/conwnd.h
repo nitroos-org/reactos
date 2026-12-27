@@ -35,11 +35,8 @@
 /* Console window events recorded by the writers, raised by the window thread */
 #define GUI_EVENT_QUEUE_MAX     256
 
-/* Blocks of dropped file names made in this process for the window and not taken by a drop yet */
+/* Blocks with the first dropped name the window made for drops onto it and not taken by a drop yet */
 #define GUI_DROP_BLOCKS_MAX     8
-/* Bytes those blocks may hold together: the window uses the first name only, a path of at most MAX_PATH
-   characters; this keeps room for some 30000 names of that length */
-#define GUI_DROP_BYTES_MAX      (16 * 1024 * 1024)
 typedef struct _GUI_WINEVENT
 {
     DWORD Event;
@@ -98,6 +95,15 @@ typedef struct _GUI_CONSOLE_DATA
     HANDLE hWakeEvent;          /* The input thread's wake event, set by PM_CREATE_CONSOLE */
     CLIENT_ID InitialLeader;    /* The process and thread that created the console: written to the window as it is created */
     LIST_ENTRY InputThreadLink; /* In the input thread's window list (that thread only) */
+    BOOLEAN WindowDestroying;   /* The input thread is destroying the window itself (that thread only) */
+    /*
+     * The record of this window data in csrss's own list (guiterm.c, under its lock): csrss has posted the creation
+     * or the end of its window to the input thread, or that thread is creating the window. The input thread takes
+     * the window data of PM_CREATE_CONSOLE, PM_DESTROY_CONSOLE and WM_NCCREATE only with such a record.
+     */
+    LIST_ENTRY OwnLink;
+    UINT OwnState;              /* 0 (not listed) or GUI_OWN_* */
+    ULONG_PTR OwnThread;        /* The input thread the record is for */
     DWORD BlinkRestartTick;     /* When the blink timer was last (re)started (window thread only) */
     DWORD PaintCost;            /* Milliseconds the last paint took (window thread only) */
     DWORD PaintEndTick;         /* When it ended (window thread only) */
@@ -144,12 +150,11 @@ typedef struct _GUI_CONSOLE_DATA
     UINT CmdIdHigh;             /* Highest menu id of the user-reserved menu id range */
 
     /*
-     * The blocks USER made in this process for drops onto the window (WM_COPYGLOBALDATA) that no WM_DROPFILES has
+     * The blocks the window made with the first name of a drop onto it (WM_COPYGLOBALDATA) that no WM_DROPFILES has
      * taken yet, oldest first (window thread only). A drop is taken only with one of these.
      */
     HGLOBAL DropBlocks[GUI_DROP_BLOCKS_MAX];
     UINT DropBlockCount;
-    SIZE_T DropBlockBytes;      /* GlobalSize of the kept blocks together */
 
 //  COLORREF Colors[16];
 
