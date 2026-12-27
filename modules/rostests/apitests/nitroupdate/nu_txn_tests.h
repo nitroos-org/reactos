@@ -2148,8 +2148,8 @@ static void t_hostile_records(void)
 }
 
 /* what an administrator can do with a journal that the engine refuses to read: move it aside and apply the same release again. The plan is made from the hashes of
- * the files that are on the disk, so what a cut left half done is finished; the old record of the update (last.json) is the one of the update before. A cut at
- * every point of an apply, the journal moved aside before anything else runs. */
+ * the files that are on the disk, so what a cut left half done is finished. A cut at every point of an apply, the journal moved aside before anything else
+ * runs. (What the record of the last update, last.json, says afterwards is not checked here.) */
 static void t_stuck_journal(void)
 {
     world s1, w;
@@ -2191,7 +2191,7 @@ static void t_stuck_journal(void)
     }
     printf("  stuck journal: %u cuts, %u left a mix of old and new files, %u finished by an apply of the same release, %u with staged files left, %u with a wrong installed seq\n",
            done, mixed, finished, staged_left, wrong_seq);
-    NUT_CHECK(done == n_ops && finished == done && wrong_seq == 0, "with the journal moved aside, an apply of the same release finishes every cut (%u of %u, wrong seq %u)\n", finished, done, wrong_seq);
+    NUT_CHECK(done == n_ops && finished == done && wrong_seq == 0 && staged_left == 0, "with the journal moved aside, an apply of the same release finishes every cut (%u of %u, wrong seq %u, staged files left %u)\n", finished, done, wrong_seq, staged_left);
     NUT_CHECK(mixed > 0, "some of the cuts really left a mix of old and new files (%u)\n", mixed);
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
