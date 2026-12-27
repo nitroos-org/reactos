@@ -2341,6 +2341,24 @@ NtSetInformationToken(
                 }
                 else
                 {
+                    /*
+                     * Remember that the token was lowered to Medium. Not measured, so not marked: a token lowered from
+                     * the System level, at once or in steps.
+                     */
+                    if (Rid < Token->IntegrityLevel && Token->IntegrityLevel >= SECURITY_MANDATORY_SYSTEM_RID)
+                        Token->TokenFlags |= SEP_TOKEN_LOWERED_FROM_SYSTEM;
+
+                    if (Rid >= SECURITY_MANDATORY_HIGH_RID)
+                    {
+                        Token->TokenFlags &= ~SEP_TOKEN_LOWERED_TO_MEDIUM;
+                    }
+                    else if (Rid < Token->IntegrityLevel &&
+                             !(Token->TokenFlags & SEP_TOKEN_LOWERED_FROM_SYSTEM) &&
+                             Rid >= SECURITY_MANDATORY_MEDIUM_RID && Rid < SEP_MANDATORY_MEDIUM_PLUS_RID)
+                    {
+                        Token->TokenFlags |= SEP_TOKEN_LOWERED_TO_MEDIUM;
+                    }
+
                     /* An integrity group the token was created with follows the level (same size SID, changed in place) */
                     Token->IntegrityLevel = Rid;
                     for (i = 1; i < Token->UserAndGroupCount; i++)
@@ -2352,7 +2370,7 @@ NtSetInformationToken(
                         }
                     }
 
-                    /* Below Medium the privileges are disabled and stay so (V1, V8, V17, measured) */
+                    /* Below Medium the privileges are disabled and stay so (V1, V8, V17, measured), at Medium some of them */
                     SepDisablePrivilegesForIntegrity(Token);
                     ExAllocateLocallyUniqueId(&Token->ModifiedId);
                 }
