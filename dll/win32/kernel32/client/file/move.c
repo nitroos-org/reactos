@@ -1300,7 +1300,7 @@ ReplaceFileW(
     SECURITY_INFORMATION SaclInfo;
     BOOLEAN AuditAllowed = FALSE;
     BOOL Result = FALSE, Moved;
-    BOOLEAN LinkOnOtherVolume = FALSE;
+    BOOLEAN LinkOnOtherVolume = FALSE, MoveByName = FALSE;
     WCHAR TempFile[MAX_PATH];
 
     /* REPLACEFILE_IGNORE_ACL_ERRORS (4) is not in the headers of this tree */
@@ -1434,14 +1434,21 @@ ReplaceFileW(
     {
         /* A replacement that is a symbolic link to a file on another volume than the replaced file cannot be
            moved into place: the call fails with ERROR_UNABLE_TO_MOVE_REPLACEMENT and nothing is changed
-           (measured on Windows 10), before the replaced file is touched. When the link itself is on another
-           volume the answer is not known: it is moved by name below, as without the handle. */
-        if (!LinkOnOtherVolume && BasepAreOnDifferentVolumes(hReplaced, hReplacement))
+           (measured on Windows 10), before the replaced file is touched. A link on another volume whose
+           target is on the replaced file's volume is renamed through the handle like any other link: the
+           target is put in place of the replaced file and the link stays (measured on Windows 10). A link on
+           another volume whose target is on any volume other than the replaced file's is not measured: it
+           is moved by name below, as without the handle. */
+        if (BasepAreOnDifferentVolumes(hReplaced, hReplacement))
         {
-            NtClose(hReplaced);
-            hReplaced = NULL;
-            SetLastError(ERROR_UNABLE_TO_MOVE_REPLACEMENT);
-            goto Done;
+            if (!LinkOnOtherVolume)
+            {
+                NtClose(hReplaced);
+                hReplaced = NULL;
+                SetLastError(ERROR_UNABLE_TO_MOVE_REPLACEMENT);
+                goto Done;
+            }
+            MoveByName = TRUE;
         }
     }
     NtClose(hReplaced);
@@ -1473,7 +1480,7 @@ ReplaceFileW(
     /* Move the replaced file out of the way: to the backup name if there is one, else to a
        temporary name next to it, which is deleted afterwards. */
     TempFile[0] = UNICODE_NULL;
-    if (LinkOnOtherVolume)
+    if (MoveByName)
     {
         /* The replacement is moved by name, as without the handle */
         NtClose(hReplacement);
