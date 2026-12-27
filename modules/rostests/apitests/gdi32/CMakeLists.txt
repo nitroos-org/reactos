@@ -133,6 +133,7 @@ list(APPEND SOURCE
     LineToMetafileDC.c
     MappedTextCompatible.c
     MaskBlt.c
+    MetafileFontName.c
     NaturalWidths.c
     NtGdiAddFontResource.c
     OffsetClipRgn.c

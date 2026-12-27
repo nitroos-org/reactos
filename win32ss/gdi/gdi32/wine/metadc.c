@@ -1101,8 +1101,16 @@ static UINT16 metadc_create_font( struct metadc *metadc, HFONT font, LOGFONTW *l
     font16->lfClipPrecision  = logfont->lfClipPrecision;
     font16->lfQuality        = logfont->lfQuality;
     font16->lfPitchAndFamily = logfont->lfPitchAndFamily;
+#ifdef __REACTOS__
+    /* A name can use all LF_FACESIZE characters, here and in the record. It has no terminator then. */
+    for (written = 0; written < LF_FACESIZE && logfont->lfFaceName[written]; written++) ;
+    if (written)
+        written = WideCharToMultiByte( CP_ACP, 0, logfont->lfFaceName, written, font16->lfFaceName,
+                                       LF_FACESIZE, NULL, NULL );
+#else
     written = WideCharToMultiByte( CP_ACP, 0, logfont->lfFaceName, -1, font16->lfFaceName,
                                    LF_FACESIZE - 1, NULL, NULL );
+#endif
     /* Zero pad the facename buffer, so that we don't write uninitialized data to disk */
     memset( font16->lfFaceName + written, 0, LF_FACESIZE - written );
 

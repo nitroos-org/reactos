@@ -334,7 +334,12 @@ void ME_CharFormatFromLogFont(HDC hDC, const LOGFONTW *lf, CHARFORMAT2W *fmt)
 
   ME_InitCharFormat2W(fmt);
   ry = GetDeviceCaps(hDC, LOGPIXELSY);
+#ifdef __REACTOS__
+  /* A name in a LOGFONT can use all LF_FACESIZE characters. It has no terminator then. */
+  lstrcpynW(fmt->szFaceName, lf->lfFaceName, LF_FACESIZE);
+#else
   lstrcpyW(fmt->szFaceName, lf->lfFaceName);
+#endif
   fmt->dwEffects = 0;
   fmt->dwMask = CFM_WEIGHT|CFM_BOLD|CFM_ITALIC|CFM_UNDERLINE|CFM_UNDERLINETYPE|CFM_STRIKEOUT|CFM_SIZE|CFM_FACE|CFM_CHARSET;
   fmt->wWeight = lf->lfWeight;
