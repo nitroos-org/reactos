@@ -4,9 +4,11 @@
  * PURPOSE:     netsh interface ip set address source=dhcp on an interface that has a fixed address and a default
  *              gateway: the fixed default route goes, the default route through the gateway of the DHCP server
  *              appears, and the gateway lists in the registry are empty. With a gateway of its own, with the one
- *              the DHCP server names, and without a gateway (no default route then, not one of 0.0.0.0). Only exit
- *              codes, the route table and the registry are looked at. The adapter is given back to DHCP on every way out; a fixed default route or
- *              gateway that is still there then is removed, so that a failure does not spill into later tests.
+ *              the DHCP server names, and without a gateway (no default route then, not one of 0.0.0.0). And another
+ *              fixed address with gateway=none on an interface that has a gateway: no default route, empty lists.
+ *              Only exit codes, the address and route tables and the registry are looked at. The adapter is given
+ *              back to DHCP at the end; a fixed default route or gateway that is still there then is removed, so
+ *              that a failure does not spill into later tests.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -149,7 +151,8 @@ static BOOL IsFixed(void)
     return HasAddress(FixedAddress) && DefaultRoutes(FixedGateway) == 1;
 }
 
-static BOOL Switch(const char *Case, ULONG Address, ULONG Mask, ULONG Gateway)
+/* A fixed address with a gateway */
+static BOOL SetFixed(const char *Case, ULONG Address, ULONG Mask, ULONG Gateway)
 {
     WCHAR Arguments[256];
     char AddressA[16], MaskA[16], GatewayA[16];
@@ -175,6 +178,15 @@ static BOOL Switch(const char *Case, ULONG Address, ULONG Mask, ULONG Gateway)
         return FALSE;
     }
     ok(RegistryHasGateway(), "%s: the fixed gateway is not in the registry\n", Case);
+    return TRUE;
+}
+
+static BOOL Switch(const char *Case, ULONG Address, ULONG Mask, ULONG Gateway)
+{
+    LONG Code;
+
+    if (!SetFixed(Case, Address, Mask, Gateway))
+        return FALSE;
 
     Code = Netsh(L"source=dhcp");
     ok(Code == 0, "%s: set address dhcp: %ld\n", Case, Code);
@@ -217,6 +229,40 @@ static BOOL SwitchWithoutGateway(ULONG Address, ULONG Mask)
     ok(Wait(IsOnDhcp, 12000), "no gateway: not back on DHCP: address %d, default routes via the DHCP gateway %lu\n",
        HasAddress(DhcpAddress), DefaultRoutes(DhcpGateway));
     ok(RegistryListsEmpty(), "no gateway: the gateway lists are not empty on DHCP\n");
+    return TRUE;
+}
+
+/* A fixed address with a gateway, then another address with gateway=none: the gateway goes */
+static BOOL GatewayNone(const char *Case, ULONG Address, ULONG NewAddress, ULONG Mask, ULONG Gateway)
+{
+    WCHAR Arguments[256];
+    char AddressA[16], MaskA[16];
+    struct in_addr In;
+    ULONG Start;
+    LONG Code;
+
+    if (!SetFixed(Case, Address, Mask, Gateway))
+        return FALSE;
+
+    In.s_addr = NewAddress;
+    strcpy(AddressA, inet_ntoa(In));
+    In.s_addr = Mask;
+    strcpy(MaskA, inet_ntoa(In));
+    _snwprintf(Arguments, ARRAYSIZE(Arguments), L"source=static addr=%S mask=%S gateway=none", AddressA, MaskA);
+    Code = Netsh(Arguments);
+    ok(Code == 0, "%s: set address with gateway=none: %ld\n", Case, Code);
+    for (Start = GetTickCount();
+         (!HasAddress(NewAddress) || DefaultRoutes(0)) && GetTickCount() - Start < 5000; )
+        Sleep(200);
+    ok(HasAddress(NewAddress), "%s: the new address is not there\n", Case);
+    ok(!HasAddress(Address), "%s: the old address is still there\n", Case);
+    ok(DefaultRoutes(0) == 0, "%s: %lu default routes\n", Case, DefaultRoutes(0));
+    ok(RegistryListsEmpty(), "%s: the gateway lists in the registry are not empty\n", Case);
+
+    Code = Netsh(L"source=dhcp");
+    ok(Code == 0, "%s: set address dhcp: %ld\n", Case, Code);
+    ok(Wait(IsOnDhcp, 12000), "%s: not back on DHCP: address %d, default routes via the DHCP gateway %lu\n",
+       Case, HasAddress(DhcpAddress), DefaultRoutes(DhcpGateway));
     return TRUE;
 }
 
@@ -277,6 +323,8 @@ static void CleanUp(void)
 
     if (!IsOnDhcp())
         Netsh(L"source=dhcp");
+    if (!Wait(IsOnDhcp, 8000))
+        Netsh(L"source=dhcp");
     memset(&Row, 0, sizeof(Row));
     Row.dwForwardIfIndex = Index;
     Row.dwForwardNextHop = OWN_GATEWAY;
@@ -327,6 +375,16 @@ START_TEST(NetshSetDhcp)
             else
                 skip("the adapter is not back on DHCP\n");
         }
+    }
+
+    /* gateway=none, from the gateway of the server and from a gateway of its own */
+    if (Wait(IsOnDhcp, 1000) &&
+        GatewayNone("none, gateway of the server", DhcpAddress ^ htonl(0x40), DhcpAddress ^ htonl(0x41),
+                    DhcpMask, DhcpGateway) &&
+        Wait(IsOnDhcp, 1000))
+    {
+        GatewayNone("none, own gateway", htonl(0xc0a84d01) /* 192.168.77.1 */, htonl(0xc0a84d02),
+                    htonl(0xffffff00), OWN_GATEWAY);
     }
 
     CleanUp();
