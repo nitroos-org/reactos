@@ -59,6 +59,7 @@ list(APPEND SOURCE
     ConsoleCP.c
     ConsoleHistoryBounds.c
     ConsoleHistoryBoundsPrivate.c
+    ConsoleHistoryLazyCount.c
     ConsoleHistoryPopup.c
     ConsolePropsHistory.c
     CopyFile2.c
