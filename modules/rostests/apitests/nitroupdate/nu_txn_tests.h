@@ -802,6 +802,8 @@ static void t_hooks(void)
         uint8_t *j = NULL;
         size_t jl = 0;
         w_clone(&w, &s1);
+        nufs_put_sd(&w.fs, "system32/old.dll", "0a0b0c");
+        nufs_put_sd(&w.fs, "system32/a.dll", "aa11");
         w.fs.crash_at = k;
         op_apply(&w, &r2);
         nufs_reboot(&w.fs, FF_KEPT);
@@ -818,6 +820,8 @@ static void t_hooks(void)
                 found_armed_loss++;
                 NUT_CHECK(rc == NU_OK && matches(&w.fs, X_OLD, NX) && installed_seq(&w) == 1 && !any_stage_file(&w),
                           "staged file damaged after ARMED (a.dll done %d): recovery returned %s and went back to release 1\n", done_a, nu_code_name(rc));
+                NUT_CHECK(!strcmp(nufs_get_sd(&w.fs, "system32/old.dll"), "0a0b0c") && !strcmp(nufs_get_sd(&w.fs, "system32/a.dll"), "aa11"),
+                          "...and the files have the rights they had (a.dll done %d)\n", done_a);
             }
             free(z);
         }
@@ -1588,9 +1592,126 @@ static void t_boot_rbstart(void)
     trel_free(&r1); trel_free(&r2);
 }
 
+/* the rights of a replaced file stay with it, a removed file gets them back by a rollback, a file that is not there before keeps the rights of a new one,
+ * and a file whose rights cannot be read stops the plan with nothing written */
+static void t_rights(void)
+{
+    world w, s1;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int rc;
+    static const char RA[] = "aa11", RB[] = "bb22", RO[] = "0a0b0c";
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    nufs_put_sd(&s1.fs, "system32/a.dll", RA);
+    nufs_put_sd(&s1.fs, "system32/b.dll", RB);
+    nufs_put_sd(&s1.fs, "system32/old.dll", RO);
+    w_clone(&w, &s1);
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED, "apply with files that have rights of their own: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    NUT_CHECK(!strcmp(nufs_get_sd(&w.fs, "system32/a.dll"), RA) && !strcmp(nufs_get_sd(&w.fs, "system32/b.dll"), RB), "a replaced file has the rights of the one it replaced\n");
+    NUT_CHECK(!strcmp(nufs_get_sd(&w.fs, "bin/new.dll"), "d0"), "a file that is new has the rights of a new file\n");
+    NUT_CHECK(nufs_get_sd(&w.fs, "system32/old.dll") == NULL, "the removed file is gone\n");
+    rc = nu_txn_rollback(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && matches(&w.fs, X_OLD, NX), "rollback: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    NUT_CHECK(nufs_get_sd(&w.fs, "system32/old.dll") && !strcmp(nufs_get_sd(&w.fs, "system32/old.dll"), RO), "the file the update removed comes back with the rights it had\n");
+    NUT_CHECK(!strcmp(nufs_get_sd(&w.fs, "system32/a.dll"), RA), "...and a replaced one keeps its own\n");
+    rc = nu_txn_rollback(&w.env, &res);                 /* redo: the removal again, then back again */
+    NUT_CHECK(rc == NU_OK && matches(&w.fs, X_NEW, NX), "redo: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    rc = nu_txn_rollback(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && nufs_get_sd(&w.fs, "system32/old.dll") && !strcmp(nufs_get_sd(&w.fs, "system32/old.dll"), RO), "and again: still the rights it had\n");
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    /* a file whose rights cannot be read: nothing is replaced, nothing is written, no fallback to the rights of the staged file */
+    for (size_t k = 0; k < 3; k++)
+    {
+        static const char *const bad[] = { "system32/a.dll", "system32/b.dll", "system32/old.dll" };
+
+        w_clone(&w, &s1);
+        w.fs.sd_fail_path = bad[k];
+        w.fs.mutations = 0;
+        rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        NUT_CHECK(rc == NU_E_FS && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX) && installed_seq(&w) == 1,
+                  "rights of %s unreadable: stopped, nothing written (%s, %u writes)\n", bad[k], nu_code_name(rc), w.fs.mutations);
+        nu_txn_result_free(&res);
+        w_free(&w);
+    }
+    /* a rollback is cut after it removed a file, then one of its staged files is damaged: it is undone, which makes the file again with the rights it had.
+     * Release 3 makes a new file first in its list, so that the rollback removes it before it puts the next file back. */
+    {
+        unsigned cases = 0, nops;
+        world t, s2;
+        trel r3;
+        nu_txn_blobs b3;
+
+        trel_init(&r3, 3);
+        trel_add(&r3, "bin/first.dll", "F3" PAD, 0);
+        trel_add(&r3, "system32/a.dll", "A3" PAD, 0);
+        b3.get = blob_get; b3.ctx = &r3;
+        w_clone(&s2, &s1);
+        rc = nu_txn_apply(&s2.env, &r3.rel, &b3, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_OK, "release 3 for the rollback cuts: %s\n", nu_code_name(rc));
+        nufs_put_sd(&s2.fs, "bin/first.dll", "cc33");
+        s2.fs.ops = 0;
+        w_clone(&t, &s2);
+        t.fs.ops = 0;
+        nu_txn_rollback(&t.env, &res);
+        nu_txn_result_free(&res);
+        nops = t.fs.ops;
+        w_free(&t);
+        for (unsigned k = 1; k <= nops; k++)
+        {
+            int needed = 0;
+
+            w_clone(&w, &s2);
+            w.fs.crash_at = k;
+            nu_txn_rollback(&w.env, &res);
+            nu_txn_result_free(&res);
+            nufs_reboot(&w.fs, FF_KEPT);
+            if (nu_txn_boot_pending(&w.env, &needed) == NU_OK && needed && !nufs_find(&w.fs, "bin/first.dll") && nufs_find(&w.fs, "system32/a.dll.nitro-new"))
+            {
+                nufs_put(&w.fs, "system32/a.dll.nitro-new", "x", 1);
+                rc = nu_txn_recover(&w.env, NULL);
+                cases++;
+                NUT_CHECK(rc == NU_OK && nufs_find(&w.fs, "bin/first.dll") && nufs_get_sd(&w.fs, "bin/first.dll") && !strcmp(nufs_get_sd(&w.fs, "bin/first.dll"), "cc33"),
+                          "the rollback undone after it removed a file (cut %u): the file is back with its rights (%s)\n", k, nu_code_name(rc));
+            }
+            w_free(&w);
+        }
+        NUT_CHECK(cases >= 1, "cases where the rollback had removed a file and a staged file was lost: %u\n", cases);
+        trel_free(&r3);
+        w_free(&s2);
+    }
+    /* no way to read or give rights: refused before anything is written */
+    w_clone(&w, &s1);
+    w.iface.get_sd = NULL;
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_FS && w.fs.mutations == 0, "no get_sd method: refused (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+    w_clone(&w, &s1);
+    w.iface.set_sd = NULL;
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_FS && w.fs.mutations == 0, "no set_sd method: refused (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
 static void nut_run(int quick)
 {
     t_basic();
+    t_rights();
     t_refusals();
     t_busy();
     t_journal_damage();

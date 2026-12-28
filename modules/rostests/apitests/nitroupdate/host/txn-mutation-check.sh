@@ -95,7 +95,16 @@ run dir-trusted-missing-passes-in-all-places '        return NU_E_FS;           
         return NU_E_FS;
     rc = env->fs->dir_trusted(env->fs->ctx, NU_P_ENGINE);=>>    rc = NU_FS_OK;
 @@@@
-    if (!env->fs->flush_dir || !env->fs->dir_trusted || !env->fs->block_size)=>>    if (!env->fs->flush_dir || !env->fs->block_size)'
+    if (!env->fs->flush_dir || !env->fs->dir_trusted || !env->fs->block_size=>>    if (!env->fs->flush_dir || !env->fs->block_size'
+run rights-not-read '    if (!e->has_o)
+        return NU_OK;
+    if (!env->fs->get_sd)=>>    return NU_OK;
+    if (!env->fs->get_sd)'
+run rights-read-failure-ignored '    if (r || !hex_text_ok(buf))=>>    if (r) { free(e->so); e->so = NULL; return NU_OK; }
+    if (!hex_text_ok(buf))'
+run rights-not-given-back-to-a-made-file '        if (f->has_n && absent[i] && f->sn)=>>        if (0)'
+run rights-not-given-back-by-restore '        if (!r && !ex && f->so)=>>        if (0)'
+run rights-not-carried-into-the-rollback-record '        if (e->so && f->has_n)=>>        if (0)'
 run block-size-not-checked '        if (env->fs->block_size(env->fs->ctx, &bs) != NU_FS_OK || !bs || (JNL_BLOCK % bs))=>>        if (env->fs->block_size(env->fs->ctx, &bs) != NU_FS_OK)'
 run block-size-larger-than-padding-passes ' || (JNL_BLOCK % bs))=>>)'
 run recovery-does-not-check-directories '    rc = check_dirs(env, &m, res);

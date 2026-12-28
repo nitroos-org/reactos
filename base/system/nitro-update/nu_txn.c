@@ -156,6 +156,8 @@ typedef struct mf
     char     cls;               /* 'u' or 'c' */
     uint64_t size, osize;
     const nu_file *rf;          /* release entry (apply, repair) */
+    char    *so;                /* the rights (hex) of the file that is replaced or removed: what a rollback gives back to a file that is gone */
+    char    *sn;                /* the rights (hex) the file gets when it is made again where none is now (the rollback of a removal) */
 } mf;
 
 typedef struct mani
@@ -168,7 +170,7 @@ typedef struct mani
 
 static void mani_free(mani *m)
 {
-    for (size_t i = 0; i < m->nf; i++) free(m->f[i].d);
+    for (size_t i = 0; i < m->nf; i++) { free(m->f[i].d); free(m->f[i].so); free(m->f[i].sn); }
     free(m->f);
     memset(m, 0, sizeof(*m));
 }
@@ -187,9 +189,46 @@ static void mani_body(sb *b, const mani *m, const char *kind)
         if (f->has_o) sb_hex(b, f->o);
         sb_puts(b, "\",\"n\":\"");
         if (f->has_n) sb_hex(b, f->n);
-        sb_puts(b, "\",\"c\":\""); sb_add(b, &f->cls, 1); sb_puts(b, "\"}");
+        sb_puts(b, "\",\"c\":\""); sb_add(b, &f->cls, 1); sb_puts(b, "\"");
+        if (f->so) { sb_puts(b, ",\"so\":\""); sb_puts(b, f->so); sb_puts(b, "\""); }
+        if (f->sn) { sb_puts(b, ",\"sn\":\""); sb_puts(b, f->sn); sb_puts(b, "\""); }
+        sb_puts(b, "}");
     }
     sb_puts(b, "]}");
+}
+
+/* rights text: lower case hex, an even number of digits, not longer than the interface allows */
+static int hex_text_ok(const char *s)
+{
+    size_t n = strlen(s);
+
+    if (!n || (n & 1) || n > NU_SD_HEXMAX)
+        return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f')))
+            return 0;
+    return 1;
+}
+
+/* reads the rights of the file the manifest entry replaces or removes; a file whose rights cannot be read stops the plan (nothing is guessed) */
+static int read_rights(const nu_txn_env *env, mf *e, nu_txn_result *res)
+{
+    char buf[NU_SD_HEXMAX + 2];
+    int r;
+
+    if (!e->has_o)
+        return NU_OK;
+    if (!env->fs->get_sd)
+        return NU_E_FS;
+    r = env->fs->get_sd(env->fs->ctx, e->d, buf, sizeof(buf));
+    if (r || !hex_text_ok(buf))
+    {
+        note(res, e->d);
+        return NU_E_FS;
+    }
+    free(e->so);
+    e->so = dupstr(buf);
+    return e->so ? NU_OK : NU_E_NOMEM;
 }
 
 /* parse a manifest object (journal PLAN record or last.json) */
@@ -229,6 +268,14 @@ static int mani_parse(const uint8_t *buf, size_t len, mani *m, int *is_apply_typ
         f->d = dupstr(d);
         if (!f->d) { rc = NU_E_NOMEM; goto bad; }
         m->nf = i + 1;
+        {
+            const char *so = nu_jstr(nu_jget(e, "so")), *sn = nu_jstr(nu_jget(e, "sn"));
+
+            if ((so && !hex_text_ok(so)) || (sn && !hex_text_ok(sn)))
+                goto bad;
+            if (so && !(f->so = dupstr(so))) { rc = NU_E_NOMEM; goto bad; }
+            if (sn && !(f->sn = dupstr(sn))) { rc = NU_E_NOMEM; goto bad; }
+        }
     }
     nu_json_free(doc);
     return NU_OK;
@@ -764,13 +811,14 @@ static int do_files(tx *t, int *outcome)
     const nu_txn_env *env = t->env;
     char sp[PATHCAP];
     size_t pending = 0;
-    int *done;
+    int *done, *absent;
     int rc = NU_OK;
     dset ds = { 0 };
 
     *outcome = FWD_OK;
     done = calloc(t->m->nf ? t->m->nf : 1, sizeof(int));
-    if (!done) return NU_E_NOMEM;
+    absent = calloc(t->m->nf ? t->m->nf : 1, sizeof(int));
+    if (!done || !absent) { free(done); free(absent); return NU_E_NOMEM; }
     /* pass 1: can every unfinished file be finished? done[i]: 1 final, 2 changed by someone else after the update touched it (left alone) */
     for (size_t i = 0; i < t->m->nf; i++)
     {
@@ -780,6 +828,7 @@ static int do_files(tx *t, int *outcome)
 
         rc = fs_hash(env, f->d, h, &ex, NULL);
         if (rc) goto out;
+        absent[i] = !ex;
         if (f->has_n ? (ex && !memcmp(h, f->n, 32)) : !ex)
         {
             done[i] = 1;
@@ -843,6 +892,16 @@ static int do_files(tx *t, int *outcome)
             goto out;
         }
         dset_add_parent(&ds, f->d);
+        if (f->has_n && absent[i] && f->sn)             /* a file made again where none is: the rights it had, not the ones of a new file */
+        {
+            r = env->fs->set_sd(env->fs->ctx, f->d, f->sn);
+            if (r)
+            {
+                note(t->res, f->d);
+                rc = r == NU_FS_CRASH ? NU_E_FS : fs2nu(r);
+                goto out;
+            }
+        }
     }
     if (pending)
     {
@@ -859,6 +918,7 @@ static int do_files(tx *t, int *outcome)
 out:
     dset_free(&ds);
     free(done);
+    free(absent);
     return rc;
 }
 
@@ -938,6 +998,11 @@ static int restore_file(tx *t, const mf *f, size_t *pending, dset *ds)
         if (rc) return rc;
         r = env->fs->rename(env->fs->ctx, sp, f->d);
         if (r == NU_FS_BUSY) { (*pending)++; return NU_OK; }
+        if (!r && !ex && f->so)                         /* the file is back where none was: with the rights it had */
+        {
+            r = env->fs->set_sd(env->fs->ctx, f->d, f->so);
+            if (r) note(t->res, f->d);
+        }
         return fs2nu(r);
     }
 }
@@ -1246,7 +1311,7 @@ static int run_txn(const nu_txn_env *env, mani *m, const src *source, int backup
     int rc, outcome;
     dset ds = { 0 };
 
-    if (!env->fs->flush_dir || !env->fs->dir_trusted || !env->fs->block_size)   /* methods the engine cannot do without: refuse before the journal is touched */
+    if (!env->fs->flush_dir || !env->fs->dir_trusted || !env->fs->block_size || !env->fs->get_sd || !env->fs->set_sd)   /* methods the engine cannot do without: refuse before the journal is touched */
         return NU_E_FS;
     {
         uint32_t bs = 0;
@@ -1483,6 +1548,8 @@ int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blob
         if (rc) goto out;
         e->has_o = ex;
         if (!ex) res->nnew++;
+        rc = read_rights(env, e, res);
+        if (rc) goto out;
     }
     for (size_t i = 0; i < in.nf; i++)
     {
@@ -1521,6 +1588,8 @@ int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blob
             e->has_n = 0;
             e->cls = 'u';
             e->osize = sz;
+            rc = read_rights(env, e, res);
+            if (rc) goto out;
             ndel++;
         }
     }
@@ -1633,6 +1702,13 @@ int nu_txn_rollback(const nu_txn_env *env, nu_txn_result *res)
         f->has_o = ex;
         f->has_n = e->has_o;
         memcpy(f->n, e->o, 32);
+        rc = read_rights(env, f, res);
+        if (rc) goto out;
+        if (e->so && f->has_n)
+        {
+            f->sn = dupstr(e->so);                       /* a file the update removed comes back with the rights it had */
+            if (!f->sn) { rc = NU_E_NOMEM; goto out; }
+        }
         if (f->has_n)
         {
             char p[PATHCAP];
@@ -1796,6 +1872,8 @@ int nu_txn_repair(const nu_txn_env *env, const nu_release *rel, const nu_txn_blo
         e->size = f->size;
         e->cls = f->is_config ? 'c' : 'u';
         e->rf = f;
+        rc = read_rights(env, e, res);
+        if (rc) goto out;
     }
     res->nrepaired = m.nf;
     res->nchanged = m.nf;

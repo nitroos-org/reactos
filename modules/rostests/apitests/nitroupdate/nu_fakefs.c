@@ -426,6 +426,7 @@ static int f_rename(void *c, const char *from, const char *to)
         if (s->pool[b->ino]->is_dir) return NU_FS_ERR;
         if (b->busy) return NU_FS_BUSY;
         if (b == a) return NU_FS_OK;
+        strcpy(s->pool[a->ino]->sd, s->pool[b->ino]->sd);      /* the file that replaces another one has the rights of the replaced one */
         ns_del(&s->live, b);
         a = find(s, from);
     }
@@ -435,6 +436,63 @@ static int f_rename(void *c, const char *from, const char *to)
     a->name = dups(to);
     pend_add(s, FFO_RENAME, to, from, ino);
     return NU_FS_OK;
+}
+
+#define FF_DEFAULT_SD "d0"
+
+static int sd_failing(nufs *s, ff_ent *e)
+{
+    char *l;
+    int r;
+    if (!s->sd_fail_path) return 0;
+    l = lowers(s->sd_fail_path);
+    r = !strcmp(l, e->key);
+    free(l);
+    return r;
+}
+
+static int f_get_sd(void *c, const char *path, char *hex, size_t cap)
+{
+    nufs *s = c;
+    ff_ent *e;
+    const char *t;
+    if (s->crashed) return NU_FS_CRASH;
+    e = find(s, path);
+    if (!e || s->pool[e->ino]->is_dir) return NU_FS_NOENT;
+    if (sd_failing(s, e)) return NU_FS_ERR;
+    t = s->pool[e->ino]->sd[0] ? s->pool[e->ino]->sd : FF_DEFAULT_SD;
+    if (strlen(t) + 1 > cap) return NU_FS_ERR;
+    strcpy(hex, t);
+    return NU_FS_OK;
+}
+
+static int f_set_sd(void *c, const char *path, const char *hex)
+{
+    nufs *s = c;
+    ff_ent *e;
+    if (s->crashed) return NU_FS_CRASH;
+    if (!tick(s)) return NU_FS_CRASH;
+    e = find(s, path);
+    if (!e || s->pool[e->ino]->is_dir) return NU_FS_NOENT;
+    if (sd_failing(s, e)) return NU_FS_ERR;
+    if (strlen(hex) > NU_SD_HEXMAX) return NU_FS_ERR;
+    strcpy(s->pool[e->ino]->sd, hex);
+    return NU_FS_OK;
+}
+
+int nufs_put_sd(nufs *s, const char *path, const char *hex)
+{
+    ff_ent *e = find(s, path);
+    if (!e || s->pool[e->ino]->is_dir) return 0;
+    strcpy(s->pool[e->ino]->sd, hex);
+    return 1;
+}
+
+const char *nufs_get_sd(const nufs *s, const char *path)
+{
+    ff_ent *e = find((nufs *)s, path);
+    if (!e || s->pool[e->ino]->is_dir) return NULL;
+    return s->pool[e->ino]->sd[0] ? s->pool[e->ino]->sd : FF_DEFAULT_SD;
 }
 
 static int f_remove(void *c, const char *path)
@@ -538,6 +596,7 @@ nu_fs nufs_iface(nufs *s)
     f.read = f_read; f.write_new = f_write_new; f.append = f_append; f.flush = f_flush; f.flush_dir = f_flush_dir; f.rename = f_rename;
     f.remove = f_remove; f.hash = f_hash; f.mkdirs = f_mkdirs; f.list = f_list; f.free_space = s->no_free_space ? NULL : f_free;
     f.dir_trusted = f_dir_trusted;
+    f.get_sd = f_get_sd; f.set_sd = f_set_sd;
     f.block_size = s->no_block_size ? NULL : f_block_size;
     return f;
 }
