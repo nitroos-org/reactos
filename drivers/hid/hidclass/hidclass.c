@@ -1167,6 +1167,7 @@ HidClass_DeviceControl(
             //
             // init result buffer
             //
+            RtlZeroMemory(CollectionInformation, sizeof(HID_COLLECTION_INFORMATION));
             CollectionInformation->DescriptorSize = CollectionDescription->PreparsedDataLength;
             CollectionInformation->Polled = CommonDeviceExtension->DriverExtension->DevicesArePolled;
             CollectionInformation->VendorID = CommonDeviceExtension->Attributes.VendorID;
