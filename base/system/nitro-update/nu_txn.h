@@ -110,6 +110,10 @@ void nu_txn_result_free(nu_txn_result *r);
 int nu_txn_recover(const nu_txn_env *env, nu_txn_result *res);
 /* Every function that fills a nu_txn_result clears it first: the result passed in must not own allocations (free it with nu_txn_result_free before reuse). */
 
+/* Reads the journal and changes nothing: *needed is 1 when recovery has renames and removals of an already decided transaction to finish (the last
+ * record is ARMED, FILESDONE or RBSTART). For the program that runs before the logon. NU_E_JOURNAL when the journal is damaged. */
+int nu_txn_boot_pending(const nu_txn_env *env, int *needed);
+
 /* Installs the release. Refuses when hold is set (NU_E_HELD), when the previous transaction cannot be finished, on any rule of the plan
  * (boot-critical, directory, config class), and when free space is short. Nothing is changed before the plan is durable in the journal. */
 int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blobs *blobs, nu_txn_result *res);

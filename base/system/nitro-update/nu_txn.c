@@ -307,7 +307,7 @@ static void kind_of(const char *body, char *out, size_t cap)
 
 /* Loads the journal. An invalid or incomplete LAST line is a torn write: it is dropped and the file rewritten (atomically) to the valid
  * prefix. An invalid line followed by more data is damage: NU_E_JOURNAL. */
-static int jnl_load(const nu_txn_env *env, jnl *j)
+static int jnl_load_ex(const nu_txn_env *env, jnl *j, int repair)
 {
     uint8_t *buf = NULL;
     size_t len = 0, pos = 0, good = 0;
@@ -362,6 +362,7 @@ static int jnl_load(const nu_txn_env *env, jnl *j)
             return NU_E_JOURNAL;
         }
         j->torn = 1;
+        if (repair)
         {
             /* rewrite the valid prefix atomically */
             const char *tmp = NU_P_JOURNAL ".tmp";
@@ -380,6 +381,8 @@ static int jnl_load(const nu_txn_env *env, jnl *j)
         kind_of(j->body[j->nrec - 1], j->lastkind, sizeof(j->lastkind));
     return NU_OK;
 }
+
+static int jnl_load(const nu_txn_env *env, jnl *j) { return jnl_load_ex(env, j, 1); }
 
 static int jnl_append(const nu_txn_env *env, jnl *j, const char *body, const char *summary)
 {
@@ -1125,11 +1128,38 @@ int nu_txn_recover(const nu_txn_env *env, nu_txn_result *res)
 
     if (!res) res = &local;
     memset(res, 0, sizeof(*res));                       /* every path answers a whole result, also the ones that find nothing to do */
+    /* the engine directory is judged before anything in it is read for repair: a torn tail is rewritten by the load below */
+    if (!env->fs->dir_trusted)
+        return NU_E_FS;
+    rc = env->fs->dir_trusted(env->fs->ctx, NU_P_ENGINE);
+    if (rc != NU_FS_OK && rc != NU_FS_NOENT)
+    {
+        note(res, NU_P_ENGINE);
+        return NU_E_DIR_REFUSED;
+    }
     rc = jnl_load(env, &j);
     if (rc) return rc;
     rc = recover_inner(env, &j, res);
     jnl_free(&j);
     return rc;
+}
+
+/* Reads the journal and changes nothing (a torn last record is ignored, not repaired). *needed is 1 when the last record belongs to a transaction whose
+ * files are armed, done or being rolled back: the part of recovery that only completes renames and removals that were already decided. A missing journal, a
+ * finished transaction and one that was only planned, staged or backed up (recovery would abort it) are 0. NU_E_JOURNAL when the journal is damaged. */
+int nu_txn_boot_pending(const nu_txn_env *env, int *needed)
+{
+    jnl j;
+    int rc;
+
+    *needed = 0;
+    rc = jnl_load_ex(env, &j, 0);
+    if (rc)
+        return rc;
+    if (j.nrec && (!strcmp(j.lastkind, "ARMED") || !strcmp(j.lastkind, "FILESDONE") || !strcmp(j.lastkind, "RBSTART")))
+        *needed = 1;
+    jnl_free(&j);
+    return NU_OK;
 }
 
 /* ---------------------------------------------------------------- running a transaction */

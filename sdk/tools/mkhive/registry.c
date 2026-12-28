@@ -532,7 +532,8 @@ RegSetValueExW(
         if (!DataCell)
             return ERROR_GEN_FAILURE; // STATUS_UNSUCCESSFUL;
 
-        DataCellSize = (ULONG)(-HvGetCellSize(Hive, DataCell));
+        /* what HvGetCellSize returns is the size of the data the cell holds, it is not negative */
+        DataCellSize = (ULONG)HvGetCellSize(Hive, DataCell);
     }
     else
     {

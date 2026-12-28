@@ -29,3 +29,20 @@ target_link_libraries(nitroupdate_w32test nitroupd_win32_test)
 set_module_type(nitroupdate_w32test win32cui)
 add_importlibs(nitroupdate_w32test ntdll advapi32 msvcrt kernel32)
 add_rostests_file(TARGET nitroupdate_w32test)
+
+# The boot-time step of the update program with a hang built in (only where it has work), to show that its own time bound ends it. Test material:
+# it is built from the same source as the program (base/system/nitro-update/nu_bootrec.c) and never installed.
+add_executable(nitro-bootrec-hangtest WIN32 ${REACTOS_SOURCE_DIR}/base/system/nitro-update/nu_bootrec.c)
+target_compile_definitions(nitro-bootrec-hangtest PRIVATE NU_BOOTREC_TEST_HANG)
+set_module_type(nitro-bootrec-hangtest nativecui)
+target_link_libraries(nitro-bootrec-hangtest nt nitroupd_win32)
+add_importlibs(nitro-bootrec-hangtest ntdll)
+add_rostests_file(TARGET nitro-bootrec-hangtest)
+
+# The same program built so that its time bound cannot be set (the thread is not made): it must then do nothing at all.
+add_executable(nitro-bootrec-nowdtest WIN32 ${REACTOS_SOURCE_DIR}/base/system/nitro-update/nu_bootrec.c)
+target_compile_definitions(nitro-bootrec-nowdtest PRIVATE NU_BOOTREC_TEST_NOWATCHDOG)
+set_module_type(nitro-bootrec-nowdtest nativecui)
+target_link_libraries(nitro-bootrec-nowdtest nt nitroupd_win32)
+add_importlibs(nitro-bootrec-nowdtest ntdll)
+add_rostests_file(TARGET nitro-bootrec-nowdtest)

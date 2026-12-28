@@ -2135,7 +2135,13 @@ HRESULT WINAPI CoRegisterInitializeSpy(IInitializeSpy *spy, ULARGE_INTEGER *cook
 
     hr = IInitializeSpy_QueryInterface(spy, &IID_IInitializeSpy, (void **)&spy);
     if (FAILED(hr))
+    {
+        /* An interface that does not answer IID_IInitializeSpy leaves the cookie as an invalid one (all bits set,
+         * which CoRevokeInitializeSpy refuses with E_INVALIDARG), as on Windows; the E_INVALIDARG cases above leave
+         * it alone */
+        cookie->QuadPart = ~(ULONGLONG)0;
         return hr;
+    }
 
     entry = malloc(sizeof(*entry));
     if (!entry)

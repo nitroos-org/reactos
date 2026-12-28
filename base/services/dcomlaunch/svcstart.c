@@ -10,6 +10,9 @@
  * Only the machine's registration is read (never the caller's own classes), the AppID's service parameters
  * are passed, and only a Win32 service is started. The caller needs the launch right of the AppID's launch
  * permission, or of the machine's default when the AppID has none.
+ *
+ * Before the activating process launches a class's server itself, it asks DcomLaunchCheckLaunch whether the
+ * AppID refuses it the launch.
  */
 
 #define WIN32_NO_STATUS
@@ -227,42 +230,60 @@ CheckLaunchPermission(handle_t BindingHandle, PCWSTR AppIdKey)
     return Allowed ? S_OK : E_ACCESSDENIED;
 }
 
+/*
+ * The HKLM key of the AppID of the machine's registration of the class (Key, 96 characters: "Software\Classes\
+ * AppID\{...}"), the class's AppID value read from the registry view View, or with View 0 from the 64-bit view,
+ * else the 32-bit view; ClsidString gets the class as a string (39 characters). FALSE when the class has no
+ * well-formed AppID.
+ */
+static BOOL
+AppIdKeyOfClass(const GUID *Clsid, REGSAM View, PWSTR ClsidString, PWSTR Key)
+{
+    static const REGSAM BothViews[] = { KEY_WOW64_64KEY, KEY_WOW64_32KEY };
+    const REGSAM *Views = View ? &View : BothViews;
+    ULONG NumViews = View ? 1 : ARRAYSIZE(BothViews);
+    WCHAR AppId[40];
+    ULONG i;
+
+    _snwprintf(ClsidString, 39, L"{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
+               Clsid->Data1, Clsid->Data2, Clsid->Data3, Clsid->Data4[0], Clsid->Data4[1], Clsid->Data4[2],
+               Clsid->Data4[3], Clsid->Data4[4], Clsid->Data4[5], Clsid->Data4[6], Clsid->Data4[7]);
+    ClsidString[38] = UNICODE_NULL;
+
+    wcscpy(Key, L"Software\\Classes\\CLSID\\");
+    wcscat(Key, ClsidString);
+    for (i = 0; i < NumViews; i++)
+    {
+        if (ReadMachineString(Key, Views[i], L"AppID", AppId, ARRAYSIZE(AppId)))
+            break;
+    }
+    if (i == NumViews || AppId[0] != L'{' || wcslen(AppId) != 38)
+        return FALSE;
+
+    wcscpy(Key, L"Software\\Classes\\AppID\\");
+    wcscat(Key, AppId);
+    return TRUE;
+}
+
 HRESULT
 __cdecl
 DcomLaunchStartLocalService(
     handle_t BindingHandle,
     const GUID *Clsid)
 {
-    static const REGSAM Views[] = { KEY_WOW64_64KEY, KEY_WOW64_32KEY };
-    WCHAR ClsidString[39], AppId[40], Key[96], Name[257], Params[512], *p;
+    WCHAR ClsidString[39], Key[96], Name[257], Params[512], *p;
     LPCWSTR Args[16];
     DWORD NumArgs = 0, Needed;
     LPQUERY_SERVICE_CONFIGW Config = NULL;
     SC_HANDLE Scm, Service;
     SERVICE_STATUS Status;
-    ULONG i;
     HRESULT hr;
 
     if (Clsid == NULL)
         return E_INVALIDARG;
 
-    _snwprintf(ClsidString, ARRAYSIZE(ClsidString), L"{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
-               Clsid->Data1, Clsid->Data2, Clsid->Data3, Clsid->Data4[0], Clsid->Data4[1], Clsid->Data4[2],
-               Clsid->Data4[3], Clsid->Data4[4], Clsid->Data4[5], Clsid->Data4[6], Clsid->Data4[7]);
-    ClsidString[ARRAYSIZE(ClsidString) - 1] = UNICODE_NULL;
-
-    wcscpy(Key, L"Software\\Classes\\CLSID\\");
-    wcscat(Key, ClsidString);
-    for (i = 0; i < ARRAYSIZE(Views); i++)
-    {
-        if (ReadMachineString(Key, Views[i], L"AppID", AppId, ARRAYSIZE(AppId)))
-            break;
-    }
-    if (i == ARRAYSIZE(Views) || AppId[0] != L'{' || wcslen(AppId) != 38)
+    if (!AppIdKeyOfClass(Clsid, 0, ClsidString, Key))
         return REGDB_E_CLASSNOTREG;
-
-    wcscpy(Key, L"Software\\Classes\\AppID\\");
-    wcscat(Key, AppId);
     if (!ReadMachineString(Key, KEY_WOW64_64KEY, L"LocalService", Name, ARRAYSIZE(Name)))
         return REGDB_E_CLASSNOTREG;
 
@@ -324,6 +345,180 @@ DcomLaunchStartLocalService(
         HeapFree(GetProcessHeap(), 0, Config);
     CloseServiceHandle(Service);
     return hr;
+}
+
+/* Whether the machine's registration of the class has a LocalServer32 key in the registry view View */
+static BOOL
+HasLocalServer(PCWSTR ClsidString, REGSAM View)
+{
+    WCHAR SubKey[96];
+    HKEY Key;
+
+    wcscpy(SubKey, L"Software\\Classes\\CLSID\\");
+    wcscat(SubKey, ClsidString);
+    wcscat(SubKey, L"\\LocalServer32");
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, SubKey, 0, KEY_QUERY_VALUE | View, &Key) != ERROR_SUCCESS)
+        return FALSE;
+    RegCloseKey(Key);
+    return TRUE;
+}
+
+/* The launch rights of a launch permission entry: execute, local execute and local activation */
+#define LAUNCH_RIGHTS_LOCAL (COM_RIGHTS_EXECUTE | COM_RIGHTS_EXECUTE_LOCAL | COM_RIGHTS_ACTIVATE_LOCAL)
+
+/* Whether entry Index of Dacl has type Type, no flags, exactly the local launch rights and the SID Sid */
+static BOOL
+IsLaunchEntry(PACL Dacl, DWORD Index, BYTE Type, PSID Sid)
+{
+    PACCESS_ALLOWED_ACE Ace;
+
+    return GetAce(Dacl, Index, (PVOID *)&Ace) &&
+           Ace->Header.AceType == Type &&
+           Ace->Header.AceFlags == 0 &&
+           Ace->Mask == LAUNCH_RIGHTS_LOCAL &&
+           IsValidSid((PSID)&Ace->SidStart) &&
+           EqualSid((PSID)&Ace->SidStart, Sid);
+}
+
+/*
+ * Whether the DACL of the self-relative descriptor Data is exactly two entries: the local launch rights denied to
+ * administrators, then allowed to SYSTEM. Only this form was compared with Windows; any other keeps the launch.
+ */
+static BOOL
+DeniesAdministratorsOnly(PVOID Data, PSID Administrators, PSID System)
+{
+    PACL Dacl = NULL;
+    BOOL Present = FALSE, Defaulted;
+
+    if (!GetSecurityDescriptorDacl(Data, &Present, &Dacl, &Defaulted) || !Present || Dacl == NULL ||
+        Dacl->AceCount != 2)
+    {
+        return FALSE;
+    }
+    return IsLaunchEntry(Dacl, 0, ACCESS_DENIED_ACE_TYPE, Administrators) &&
+           IsLaunchEntry(Dacl, 1, ACCESS_ALLOWED_ACE_TYPE, System);
+}
+
+/* Whether the integrity level of Token is exactly High */
+static BOOL
+IsHighIntegrity(HANDLE Token)
+{
+    BYTE Buffer[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+    PTOKEN_MANDATORY_LABEL Label = (PTOKEN_MANDATORY_LABEL)Buffer;
+    PSID Sid;
+    DWORD Length;
+
+    if (!GetTokenInformation(Token, TokenIntegrityLevel, Buffer, sizeof(Buffer), &Length))
+        return FALSE;
+    Sid = Label->Label.Sid;
+    if (!Sid || !IsValidSid(Sid) || *GetSidSubAuthorityCount(Sid) == 0)
+        return FALSE;
+    return *GetSidSubAuthority(Sid, *GetSidSubAuthorityCount(Sid) - 1) == SECURITY_MANDATORY_HIGH_RID;
+}
+
+/*
+ * Whether the impersonation token Token is one the refusal applies to: administrators enabled, at least the
+ * impersonation level, High integrity exactly (not SYSTEM, not a lowered token) and not an AppContainer token
+ */
+static BOOL
+IsPlainAdministrator(HANDLE Token, PSID Administrators)
+{
+    SECURITY_IMPERSONATION_LEVEL Level = SecurityAnonymous;
+    DWORD AppContainer = 1, Length;
+    BOOL Member = FALSE;
+
+    return GetTokenInformation(Token, TokenImpersonationLevel, &Level, sizeof(Level), &Length) &&
+           Level >= SecurityImpersonation &&
+           GetTokenInformation(Token, TokenIsAppContainer, &AppContainer, sizeof(AppContainer), &Length) &&
+           !AppContainer &&
+           IsHighIntegrity(Token) &&
+           CheckTokenMembership(Token, Administrators, &Member) && Member;
+}
+
+/*
+ * Asked by the activating process before it launches a class's server itself (its LocalService through the
+ * service manager, its LocalServer32 as a process): E_ACCESSDENIED when the AppID's own LaunchPermission is
+ * exactly "local launch denied to administrators, allowed to SYSTEM" and the caller, impersonated, is an
+ * administrator at the impersonation level and at High integrity, outside an AppContainer, whom it refuses. Then
+ * nothing is to be started.
+ * Otherwise S_OK and the caller launches as it does without asking; that includes an AppID without a
+ * LaunchPermission value or with any other one, a LocalService that is not stopped (a running service is not
+ * launched), a class with neither a LocalService nor a LocalServer32, and a caller that cannot be impersonated.
+ * The class is looked up in the caller's registry view (Wow64Caller: the 32-bit one). Nothing is started here.
+ */
+HRESULT
+__cdecl
+DcomLaunchCheckLaunch(
+    handle_t BindingHandle,
+    const GUID *Clsid,
+    BOOL Wow64Caller)
+{
+    static SID_IDENTIFIER_AUTHORITY Nt = { SECURITY_NT_AUTHORITY };
+    REGSAM View = Wow64Caller ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
+    WCHAR ClsidString[39], Key[96], Name[257];
+    PSID Administrators = NULL, System = NULL;
+    PVOID Data = NULL;
+    DWORD Size;
+    HANDLE Token;
+    SC_HANDLE Scm, Service;
+    SERVICE_STATUS Status;
+    BOOL Stopped = FALSE, Refused = FALSE;
+
+    if (Clsid == NULL)
+        return E_INVALIDARG;
+    if (!AppIdKeyOfClass(Clsid, View, ClsidString, Key))
+        return S_OK;
+
+    if (ReadMachineString(Key, KEY_WOW64_64KEY, L"LocalService", Name, ARRAYSIZE(Name)))
+    {
+        Scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+        if (Scm != NULL)
+        {
+            Service = OpenServiceW(Scm, Name, SERVICE_QUERY_STATUS);
+            if (Service != NULL)
+            {
+                Stopped = QueryServiceStatus(Service, &Status) && Status.dwCurrentState == SERVICE_STOPPED;
+                CloseServiceHandle(Service);
+            }
+            CloseServiceHandle(Scm);
+        }
+        if (!Stopped)
+            return S_OK;
+    }
+    else if (!HasLocalServer(ClsidString, View))
+    {
+        /* No server of its own to launch (a surrogate class) */
+        return S_OK;
+    }
+
+    if (ReadMachineBinary(Key, L"LaunchPermission", &Data, &Size) != ERROR_SUCCESS)
+        return S_OK;
+    if (RtlValidRelativeSecurityDescriptor(Data, Size, 0) &&
+        AllocateAndInitializeSid(&Nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0,
+                                 &Administrators) &&
+        AllocateAndInitializeSid(&Nt, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &System) &&
+        DeniesAdministratorsOnly(Data, Administrators, System) &&
+        RpcImpersonateClient(BindingHandle) == RPC_S_OK)
+    {
+        if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token))
+        {
+            Refused = IsPlainAdministrator(Token, Administrators) && !MayLaunch(Token, Data, Size);
+            CloseHandle(Token);
+        }
+        RpcRevertToSelf();
+    }
+
+    if (Administrators != NULL)
+        FreeSid(Administrators);
+    if (System != NULL)
+        FreeSid(System);
+    HeapFree(GetProcessHeap(), 0, Data);
+    if (Refused)
+    {
+        DPRINT1("Launch of the server of %S refused\n", ClsidString);
+        return E_ACCESSDENIED;
+    }
+    return S_OK;
 }
 
 VOID
