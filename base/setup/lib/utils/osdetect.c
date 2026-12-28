@@ -19,6 +19,12 @@
 #include "arcname.h"
 #include "osdetect.h"
 
+#include <ndk/ldrtypes.h>
+#include <ndk/ldrfuncs.h>
+#include <reactos/buildno.h>
+
+#define RESOURCE_TYPE_RCDATA    10  // RT_RCDATA, psdk/winuser.h
+
 #define NDEBUG
 #include <debug.h>
 
@@ -27,6 +33,17 @@
 
 /* Language-independent Vendor strings */
 static const PCWSTR KnownVendors[] = { VENDOR_REACTOS, VENDOR_MICROSOFT };
+
+/* The architecture of the system that this Setup installs */
+#if defined(_M_AMD64)
+#define SETUP_IMAGE_MACHINE IMAGE_FILE_MACHINE_AMD64
+#elif defined(_M_IX86)
+#define SETUP_IMAGE_MACHINE IMAGE_FILE_MACHINE_I386
+#elif defined(_M_ARM64)
+#define SETUP_IMAGE_MACHINE IMAGE_FILE_MACHINE_ARM64
+#else
+#define SETUP_IMAGE_MACHINE IMAGE_FILE_MACHINE_ARMNT
+#endif
 
 
 /* FUNCTIONS ****************************************************************/
@@ -47,6 +64,10 @@ FindExistingNTOSInstall(
 static BOOLEAN
 IsUsableUpdateSystemPartition(
     _In_ PVOLENTRY Store);
+
+static BOOLEAN
+IsUpgradableInstallation(
+    _In_ PUNICODE_STRING SystemRootPath);
 
 struct _ENUM_INSTALLS_DATA;
 static BOOLEAN
@@ -288,6 +309,13 @@ EnumerateInstallations(
 
     DPRINT("Found a valid NTOS installation in SystemRoot ARC path '%S', NT path '%wZ'\n",
            Options->OsLoadPath, &SystemRootPath);
+
+    /* Only an installation that this Setup may write to is offered */
+    if (!IsUpgradableInstallation(&SystemRootPath))
+    {
+        /* Continue the enumeration */
+        return STATUS_SUCCESS;
+    }
 
     /* From the NT path, compute the disk, partition and path components */
     if (NtPathToDiskPartComponents(SystemRootPath.Buffer, &DiskNumber, &PartitionNumber, &PathComponent))
@@ -1054,6 +1082,184 @@ IsValidNTOSInstallation(
     /* Done! */
     NtClose(SystemRootDirectory);
     return Success;
+}
+
+/* "YYYY.MM", optionally followed by "-N" or ".N": three numbers that order the releases. FALSE for anything else */
+static BOOLEAN
+ParseRelease(
+    _In_ PCSTR Release,
+    _Out_writes_(3) PULONG Numbers)
+{
+    ULONG i, Digits;
+
+    Numbers[0] = Numbers[1] = Numbers[2] = 0;
+    for (i = 0; i < 3; ++i)
+    {
+        for (Digits = 0; *Release >= '0' && *Release <= '9' && Digits < 6; ++Release, ++Digits)
+            Numbers[i] = Numbers[i] * 10 + (*Release - '0');
+        if (Digits == 0 || (i == 0 && Digits != 4))
+            return FALSE;
+        if (i == 0)
+        {
+            if (*Release++ != '.')
+                return FALSE;
+        }
+        else if (i == 1)
+        {
+            if (*Release != '-' && *Release != '.')
+                break;
+            ++Release;
+        }
+    }
+    return TRUE;
+}
+
+UPGRADE_TARGET
+NTAPI
+CheckUpgradeTarget(
+    _In_ const NTOS_IMAGE_FACTS* Kernel,
+    _In_ const NTOS_IMAGE_FACTS* NtDll,
+    _In_ PCSTR InstalledRelease,
+    _In_ USHORT SetupMachine,
+    _In_ PCSTR MediumRelease)
+{
+    const NTOS_IMAGE_FACTS* Images[2] = { Kernel, NtDll };
+    ULONG Installed[3], Medium[3];
+    BOOLEAN Ours = FALSE;
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(Images); ++i)
+    {
+        if (!Images[i]->Vendor || !*Images[i]->Vendor)
+            continue;
+        if (!FindSubStrI(Images[i]->Vendor, VENDOR_REACTOS))
+            return UpgradeTargetForeign;
+        Ours = TRUE;
+    }
+    if (!Ours)
+        return UpgradeTargetForeign;
+
+    for (i = 0; i < ARRAYSIZE(Images); ++i)
+    {
+        if (Images[i]->Machine && Images[i]->Machine != SetupMachine)
+            return UpgradeTargetOtherArchitecture;
+    }
+
+    if (ParseRelease(InstalledRelease, Installed) && ParseRelease(MediumRelease, Medium))
+    {
+        for (i = 0; i < ARRAYSIZE(Installed); ++i)
+        {
+            if (Installed[i] != Medium[i])
+                return (Installed[i] > Medium[i]) ? UpgradeTargetNewer : UpgradeTargetAllowed;
+        }
+    }
+
+    return UpgradeTargetAllowed;
+}
+
+/* The NITRO_RELEASE resource of a kernel image, empty when it has none */
+static VOID
+ReadKernelRelease(
+    _In_ HANDLE SystemRootDirectory,
+    _Out_writes_(Size) PSTR Release,
+    _In_ ULONG Size)
+{
+    NTSTATUS Status;
+    HANDLE FileHandle, SectionHandle;
+    PVOID ViewBase, Data = NULL;
+    ULONG FileSize = 0, Length = 0;
+    LDR_RESOURCE_INFO ResourceInfo;
+    PIMAGE_RESOURCE_DATA_ENTRY DataEntry;
+
+    *Release = ANSI_NULL;
+
+    Status = OpenAndMapFile(SystemRootDirectory, L"System32\\ntoskrnl.exe",
+                            &FileHandle, &FileSize,
+                            &SectionHandle, &ViewBase, FALSE);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    if (RtlImageNtHeader(ViewBase))
+    {
+        ResourceInfo.Type = RESOURCE_TYPE_RCDATA;
+        ResourceInfo.Name = (ULONG_PTR)L"NITRO_RELEASE";
+        ResourceInfo.Language = MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL);
+
+        /* The image is mapped as a data file */
+        Status = LdrFindResource_U((PVOID)((ULONG_PTR)ViewBase | 1), &ResourceInfo,
+                                   RESOURCE_DATA_LEVEL, &DataEntry);
+        if (NT_SUCCESS(Status))
+            Status = LdrAccessResource((PVOID)((ULONG_PTR)ViewBase | 1), DataEntry, &Data, &Length);
+
+        /* The resource is read only within the file */
+        if (NT_SUCCESS(Status) &&
+            (ULONG_PTR)Data >= (ULONG_PTR)ViewBase &&
+            (ULONG_PTR)Data - (ULONG_PTR)ViewBase < FileSize)
+        {
+            Length = min(Length, FileSize - (ULONG)((ULONG_PTR)Data - (ULONG_PTR)ViewBase));
+            Length = min(Length, Size - 1);
+            RtlCopyMemory(Release, Data, Length);
+            Release[Length] = ANSI_NULL;
+        }
+    }
+
+    UnMapAndCloseFile(FileHandle, SectionHandle, ViewBase);
+}
+
+static BOOLEAN
+IsUpgradableInstallation(
+    _In_ PUNICODE_STRING SystemRootPath)
+{
+    static const PCWSTR Files[] = { L"System32\\ntoskrnl.exe", L"System32\\ntdll.dll" };
+    NTSTATUS Status;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE SystemRootDirectory;
+    NTOS_IMAGE_FACTS Facts[ARRAYSIZE(Files)];
+    WCHAR Vendors[ARRAYSIZE(Files)][MAX_PATH];
+    CHAR Release[32];
+    UPGRADE_TARGET Verdict;
+    ULONG i;
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               SystemRootPath,
+                               OBJ_CASE_INSENSITIVE,
+                               NULL,
+                               NULL);
+    Status = NtOpenFile(&SystemRootDirectory,
+                        FILE_LIST_DIRECTORY | FILE_TRAVERSE | SYNCHRONIZE,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        FILE_SYNCHRONOUS_IO_NONALERT | FILE_DIRECTORY_FILE);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    for (i = 0; i < ARRAYSIZE(Files); ++i)
+    {
+        UNICODE_STRING Vendor;
+
+        RtlInitEmptyUnicodeString(&Vendor, Vendors[i], sizeof(Vendors[i]));
+        Facts[i].Machine = 0;
+        CheckForValidPEAndVendor(SystemRootDirectory, Files[i], &Facts[i].Machine, &Vendor);
+        Vendors[i][ARRAYSIZE(Vendors[i]) - 1] = UNICODE_NULL;
+        Facts[i].Vendor = Vendors[i];
+    }
+    ReadKernelRelease(SystemRootDirectory, Release, sizeof(Release));
+    NtClose(SystemRootDirectory);
+
+    Verdict = CheckUpgradeTarget(&Facts[0], &Facts[1], Release, SETUP_IMAGE_MACHINE, NITRO_VERSION_STR);
+    if (Verdict != UpgradeTargetAllowed)
+    {
+        DPRINT1("The installation '%wZ' is not offered for an update (%s; kernel '%S' 0x%x, ntdll '%S' 0x%x, release '%s')\n",
+                SystemRootPath,
+                (Verdict == UpgradeTargetForeign) ? "another system" :
+                (Verdict == UpgradeTargetOtherArchitecture) ? "another architecture" : "a later release",
+                Facts[0].Vendor, Facts[0].Machine, Facts[1].Vendor, Facts[1].Machine, Release);
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
 #ifndef NDEBUG

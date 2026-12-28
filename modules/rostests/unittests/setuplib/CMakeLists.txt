@@ -18,6 +18,7 @@ list(APPEND SOURCE
     KeylessEntries.c
     MbrHomeEntries.c
     UnattendParse.c
+    UpgradeTarget.c
     testlist.c
     precomp.h)
 

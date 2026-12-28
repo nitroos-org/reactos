@@ -11,6 +11,7 @@ extern void func_IsValidInstallDirectory(void);
 extern void func_KeylessEntries(void);
 extern void func_MbrHomeEntries(void);
 extern void func_UnattendParse(void);
+extern void func_UpgradeTarget(void);
 
 const struct test winetest_testlist[] =
 {
@@ -24,5 +25,6 @@ const struct test winetest_testlist[] =
     { "KeylessEntries", func_KeylessEntries },
     { "MbrHomeEntries", func_MbrHomeEntries },
     { "UnattendParse", func_UnattendParse },
+    { "UpgradeTarget", func_UpgradeTarget },
     { 0, 0 }
 };
