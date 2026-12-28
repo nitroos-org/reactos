@@ -1394,8 +1394,10 @@ MoveSelectionCursor(PGUI_CONSOLE_DATA GuiData, PCONSOLE_SCREEN_BUFFER ActiveBuff
             return TRUE;
 
         case VK_NEXT:
-            GuiData->dwSelectionCursor.Y += ActiveBuffer->ViewSize.Y;
-            if (GuiData->dwSelectionCursor.Y >= ActiveBuffer->ScreenBufferSize.Y)
+            /* Compared before the addition: a cursor left below a buffer made lower since must not wrap around */
+            if (GuiData->dwSelectionCursor.Y < ActiveBuffer->ScreenBufferSize.Y - ActiveBuffer->ViewSize.Y)
+                GuiData->dwSelectionCursor.Y += ActiveBuffer->ViewSize.Y;
+            else
                 GuiData->dwSelectionCursor.Y  = ActiveBuffer->ScreenBufferSize.Y - 1;
             return TRUE;
 
@@ -1915,6 +1917,8 @@ OnNcDestroy(HWND hWnd)
         /* Free the terminal framebuffer */
         if (GuiData->hMemDC ) DeleteDC(GuiData->hMemDC);
         if (GuiData->hBitmap) DeleteObject(GuiData->hBitmap);
+        GuiData->hMemDC  = NULL;
+        GuiData->hBitmap = NULL;
         // if (GuiData->hSysPalette) DeleteObject(GuiData->hSysPalette);
         DeleteFonts(GuiData);
 

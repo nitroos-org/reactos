@@ -59,11 +59,8 @@ ConioGetShiftState(PBYTE KeyState, LPARAM lParam)
 VOID NTAPI
 ConioProcessKey(PCONSRV_CONSOLE Console, MSG* msg)
 {
-    static BYTE KeyState[256] = { 0 };
-    /* MSDN mentions that you should use the last virtual key code received
-     * when putting a virtual key identity to a WM_CHAR message since multiple
-     * or translated keys may be involved. */
-    static UINT LastVirtualKey = 0;
+    /* Filled in whole by GetKeyboardState below: nothing is kept between calls */
+    BYTE KeyState[256];
     DWORD ShiftState;
     WCHAR UnicodeChar;
     UINT VirtualKeyCode;
@@ -84,12 +81,17 @@ ConioProcessKey(PCONSRV_CONSOLE Console, MSG* msg)
     Down = msg->message == WM_KEYDOWN || msg->message == WM_CHAR ||
            msg->message == WM_SYSKEYDOWN || msg->message == WM_SYSCHAR;
 
-    GetKeyboardState(KeyState);
+    if (!GetKeyboardState(KeyState))
+        RtlZeroMemory(KeyState, sizeof(KeyState));
     ShiftState = ConioGetShiftState(KeyState, msg->lParam);
 
+    /* MSDN mentions that you should use the last virtual key code received
+     * when putting a virtual key identity to a WM_CHAR message since multiple
+     * or translated keys may be involved. That is the last key of this
+     * console: a key message of another console is not taken. */
     if (msg->message == WM_CHAR || msg->message == WM_SYSCHAR)
     {
-        VirtualKeyCode = LastVirtualKey;
+        VirtualKeyCode = Console->LastVirtualKey;
         UnicodeChar = msg->wParam;
     }
     else
@@ -112,7 +114,7 @@ ConioProcessKey(PCONSRV_CONSOLE Console, MSG* msg)
             (msg->message != WM_CHAR && msg->message != WM_SYSCHAR &&
              msg->message != WM_KEYUP && msg->message != WM_SYSKEYUP);
     NotChar = (msg->message != WM_CHAR && msg->message != WM_SYSCHAR);
-    if (NotChar) LastVirtualKey = msg->wParam;
+    if (NotChar) Console->LastVirtualKey = msg->wParam;
 
     DPRINT("CONSRV: %s %s %s %s %02x %02x '%lc' %04x\n",
            Down ? "down" : "up  ",
