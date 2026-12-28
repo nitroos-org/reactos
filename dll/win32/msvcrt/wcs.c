@@ -2517,14 +2517,16 @@ INT CDECL wcsncpy_s( wchar_t *dst, size_t elem, const wchar_t *src, size_t count
     WCHAR *p = dst;
     BOOL truncate = (count == _TRUNCATE);
 
-    if (!count)
-    {
-        if (dst && elem) *dst = 0;
-        return 0;
-    }
+    /* nothing to copy to nowhere is the only call without a destination */
+    if (!count && !dst && !elem) return 0;
 
     if (!MSVCRT_CHECK_PMT(dst != NULL)) return EINVAL;
     if (!MSVCRT_CHECK_PMT(elem != 0)) return EINVAL;
+    if (!count)
+    {
+        *dst = 0;
+        return 0;
+    }
     if (!MSVCRT_CHECK_PMT(src != NULL))
     {
         *dst = 0;
@@ -2545,6 +2547,7 @@ INT CDECL wcsncpy_s( wchar_t *dst, size_t elem, const wchar_t *src, size_t count
     else if (!elem)
     {
         *dst = 0;
+        MSVCRT_INVALID_PMT("dst[elem] is too small", ERANGE);
         return ERANGE;
     }
     *p = 0;

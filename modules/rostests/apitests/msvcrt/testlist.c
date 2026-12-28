@@ -48,6 +48,7 @@ extern void func_sprintf(void);
 extern void func_static_construct(void);
 extern void func_static_init(void);
 extern void func_strcpy(void);
+extern void func_strcpy_s(void);
 extern void func_strlen(void);
 extern void func_strtoul(void);
 extern void func_system(void);
@@ -115,6 +116,7 @@ const struct test winetest_testlist[] =
     { "static_construct", func_static_construct },
     { "static_init", func_static_init },
     { "strcpy", func_strcpy },
+    { "strcpy_s", func_strcpy_s },
     { "strlen", func_strlen },
     { "strtoul", func_strtoul },
     { "system", func_system },
