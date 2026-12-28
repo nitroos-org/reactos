@@ -186,6 +186,13 @@ Used Version: ??? (Imported on 2017.06.18-19: 4008c7e (r75096), 42e5eee (r75105)
 License: LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later.html)
 URL: http://www.citi.umich.edu/projects/nfsv4/windows/readme.html
 
+Title: Wine Gecko
+Path: dll/3rdparty/wine-gecko (LICENSE.html; the engine itself is downloaded at build time, not in git)
+Used Version: 2.47.4
+License: MPL-2.0, with LGPL-2.1/3.0 and other third-party components (dll/3rdparty/wine-gecko/LICENSE.html)
+URL: https://dl.winehq.org/wine/wine-gecko/2.47.4/ (source: wine-gecko-2.47.4-src.tar.xz)
+Modifications: no file is changed; the browser and gmp-clearkey directories are left out. The binaries of the WineHQ packages wine-gecko-2.47.4-x86.tar.xz and -x86_64.tar.xz
+
 Title: Microsoft fastfat File System Driver
 Path: drivers/filesystems/fastfat
 Used Version: git commit 16022c5

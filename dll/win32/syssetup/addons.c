@@ -38,8 +38,8 @@ typedef const ADDON_INSTALL_DATA* PCADDON_INSTALL_DATA;
 /* TODO: Move this out of code and into an .inf or something. */
 static const ADDON_INSTALL_DATA Addons[] = {
 #ifdef _M_IX86
-    /* Nothing is installed or requested by setup on i386. Wine Gecko is offered on demand by the feature manager
-     * (wine-gecko) and by the add-on prompt of appwiz.cpl on first use of the mshtml engine; WineVDM (16-bit
+    /* Nothing is installed or requested by setup on i386. Wine Gecko comes from the image (dll/3rdparty/wine-gecko);
+     * after a removal the feature manager (wine-gecko) or the add-on prompt of appwiz.cpl puts it back. WineVDM (16-bit
      * application support) is offered on demand by the feature manager (winevdm). Setup shows no download prompt. */
 #elif defined(_M_AMD64)
     /* PowerShell 7: the image carries the official MSI (staged at build time) in the feature manager's payload

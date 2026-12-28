@@ -33,6 +33,14 @@ echo network wait: %N% tries>> %LOG%
 type %O%\q.txt >> %LOG%
 find "Provider:     component" %O%\q.txt >nul
 call :rc0 "G1 /query: component entry"
+rem Setup installs the engine: take it out first
+%FM% /state wine-gecko > %O%\s0.txt 2>&1
+find "Enabled" %O%\s0.txt >nul
+if errorlevel 1 goto nopre
+%FM% /uninstall wine-gecko > %O%\u0.txt 2>&1
+call :rc0 "G2a featmgr removes what Setup installed"
+type %O%\u0.txt >> %LOG%
+:nopre
 call :st wine-gecko NotInstalled "G2 NotInstalled before"
 call :renderall 1 "G3 mshtml cannot render without Gecko"
 

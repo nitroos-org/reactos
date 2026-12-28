@@ -87,18 +87,23 @@ static DWORD register_iexplore(BOOL doregister)
 static BOOL is_gecko_installed(void)
 {
     WCHAR path[MAX_PATH];
-    DWORD size = sizeof(path) - sizeof(WCHAR), type, attr;
-    HKEY hkey;
+    DWORD size, attr;
     LONG res;
 
-    /* The version must match GECKO_VERSION in mshtml (dll/win32/mshtml/nsiface.idl) and in appwiz (addons.c) */
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Wine\\MSHTML\\2.47.4", 0, KEY_QUERY_VALUE, &hkey) != ERROR_SUCCESS)
+    /* The same places as mshtml, in the same order. The version must match GECKO_VERSION in mshtml
+     * (dll/win32/mshtml/nsiface.idl) and in appwiz (addons.c). */
+    size = GetSystemDirectoryW(path, ARRAYSIZE(path));
+    if (size && SUCCEEDED(StringCchCatW(path, ARRAYSIZE(path), L"\\gecko\\2.47.4\\wine_gecko\\VERSION")) &&
+        GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
+    {
+        return TRUE;
+    }
+
+    size = sizeof(path);
+    res = RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\Wine\\MSHTML\\2.47.4", L"GeckoPath",
+                       RRF_RT_REG_SZ | RRF_NOEXPAND, NULL, path, &size);
+    if (res != ERROR_SUCCESS)
         return FALSE;
-    res = RegQueryValueExW(hkey, L"GeckoPath", NULL, &type, (BYTE *)path, &size);
-    RegCloseKey(hkey);
-    if (res != ERROR_SUCCESS || type != REG_SZ)
-        return FALSE;
-    path[size / sizeof(WCHAR)] = 0;
 
     attr = GetFileAttributesW(path);
     return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
