@@ -114,6 +114,7 @@ list(APPEND SOURCE
     ConsoleAliasEmpty.c
     ConsoleCaptureLastPiece.c
     ConsoleAliasLongStrings.c
+    ConsoleAliasesMultiByte.c
     ConsoleBigWrite.c
     ConsoleBigCellWrite.c
     ConsoleFillWide.c
