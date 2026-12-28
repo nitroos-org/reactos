@@ -71,6 +71,7 @@ list(APPEND SOURCE
     DrawFrameControlMarks.c
     DrawIconEx.c
     DrawText.c
+    DrawTextNoFont.c
     EditChildUserObjects.c
     EditGetLineGuard.c
     EditInk.c
@@ -373,7 +374,8 @@ list(APPEND SOURCE
     DesktopWindowSiblings.c
     ShutdownBlockReason.c
     PointerDeviceFunctions.c
-    wsprintf.c)
+    wsprintf.c
+    wsprintfShort.c)
 
 list(APPEND PCH_SKIP_SOURCE
     testlist.c)

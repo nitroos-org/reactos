@@ -552,13 +552,16 @@ struct launch_check
     HMODULE module;     /* this library, held by the thread until it ends */
     HRESULT answer;
     BOOL answered;      /* the launcher returned answer itself */
+    LONG *outstanding;  /* the count of questions this one belongs to */
 };
 
 /*
  * Threads asking the launcher. A launcher that never answers keeps each of them; past LAUNCH_CHECKS_MAX no new one
  * is made and the launch goes on as without an answer, so such a launcher costs a process at most that many threads.
+ * The questions of threads that use the process's token and those of impersonating threads are counted apart, so
+ * that questions of impersonating threads never leave one of the others unasked.
  */
-static LONG launch_checks_outstanding;
+static LONG launch_checks_outstanding, launch_checks_impersonating_outstanding;
 #define LAUNCH_CHECKS_MAX 4
 
 static void launch_check_release(struct launch_check *check)
@@ -572,6 +575,7 @@ static DWORD WINAPI launch_check_thread(void *arg)
 {
     struct launch_check *check = arg;
     HMODULE module = check->module;
+    LONG *outstanding = check->outstanding;
     volatile BOOL answered = FALSE;
     volatile HRESULT answer = S_OK;
     handle_t binding;
@@ -595,7 +599,7 @@ static DWORD WINAPI launch_check_thread(void *arg)
     check->answer = answer;
     check->answered = answered;
     launch_check_release(check);
-    InterlockedDecrement(&launch_checks_outstanding);
+    InterlockedDecrement(outstanding);
     /* the asking thread may have stopped waiting: this library stays loaded until here */
     FreeLibraryAndExitThread(module, 0);
     return 0;
@@ -628,12 +632,26 @@ static BOOL class_registered_for_user(REFCLSID rclsid)
 /* How long the caller waits for the launcher's answer before it launches as without one */
 #define LAUNCH_CHECK_TIMEOUT 10000
 
+/* Whether the first call of CoInitializeSecurity that succeeded asked for cloaking, static or dynamic; later calls
+   do not change it */
+static LONG com_cloaking, com_cloaking_set;
+
+void rpc_set_cloaking(DWORD capabilities)
+{
+    if (InterlockedCompareExchange(&com_cloaking_set, 1, 0))
+        return;
+    InterlockedExchange(&com_cloaking, (capabilities & (EOAC_STATIC_CLOAKING | EOAC_DYNAMIC_CLOAKING)) != 0);
+}
+
 /*
- * Whether the DCOM launcher refuses the caller the launch of the class's server (an AppID that denies it). Only a
- * thread that uses the process's own token asks, and not while it holds the loader lock (the asking thread could
- * not start). Only an E_ACCESSDENIED that the launcher returns refuses: no answer within LAUNCH_CHECK_TIMEOUT, a
- * call that fails (the launcher not running, or refusing the caller the connection), too many questions still
- * outstanding, an impersonating thread and a class the user registered for itself all leave the launch to go on. A
+ * Whether the DCOM launcher refuses the caller the launch of the class's server (an AppID that denies it). The
+ * launcher is asked as the process: the asking thread does not impersonate. A thread that impersonates asks too
+ * when the process did not ask for cloaking, since the process is then the one that launches (a NetworkService
+ * service impersonating an administrator is refused as NetworkService is); with cloaking it does not ask. The
+ * launch itself goes on as before when the launcher does not refuse. Not asked while the thread holds the loader
+ * lock (the asking thread could not start). Only an E_ACCESSDENIED that the launcher returns refuses: no answer
+ * within LAUNCH_CHECK_TIMEOUT, a call that fails (the launcher not running, or refusing the caller the connection),
+ * too many questions still outstanding and a class the user registered for itself all leave the launch to go on. A
  * thread in a single-threaded apartment keeps its messages flowing while it waits, as in its other calls out.
  */
 static BOOL launcher_refuses_launch(REFCLSID rclsid)
@@ -642,47 +660,49 @@ static BOOL launcher_refuses_launch(REFCLSID rclsid)
     struct apartment *apt;
     HANDLE thread, token;
     DWORD index;
-    BOOL wow64 = FALSE, refused = FALSE, ended;
+    LONG *outstanding;
+    BOOL wow64 = FALSE, refused = FALSE, ended, impersonating = TRUE;
 
     if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
-    {
         CloseHandle(token);
-        return FALSE;
-    }
-    if (GetLastError() != ERROR_NO_TOKEN)
+    else if (GetLastError() == ERROR_NO_TOKEN)
+        impersonating = FALSE;
+    if (impersonating && com_cloaking)
         return FALSE;
     if (RtlIsCriticalSectionLockedByThread(NtCurrentTeb()->Peb->LoaderLock))
         return FALSE;
     if (class_registered_for_user(rclsid))
         return FALSE;
 
-    if (InterlockedIncrement(&launch_checks_outstanding) > LAUNCH_CHECKS_MAX)
+    outstanding = impersonating ? &launch_checks_impersonating_outstanding : &launch_checks_outstanding;
+    if (InterlockedIncrement(outstanding) > LAUNCH_CHECKS_MAX)
     {
-        InterlockedDecrement(&launch_checks_outstanding);
+        InterlockedDecrement(outstanding);
         WARN("too many launcher questions outstanding\n");
         return FALSE;
     }
     if (!(check = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*check))))
     {
-        InterlockedDecrement(&launch_checks_outstanding);
+        InterlockedDecrement(outstanding);
         return FALSE;
     }
     check->refs = 2;
     check->clsid = *rclsid;
+    check->outstanding = outstanding;
     IsWow64Process(GetCurrentProcess(), &wow64);
     check->wow64 = wow64;
 
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)launch_check_thread, &check->module))
     {
         HeapFree(GetProcessHeap(), 0, check);
-        InterlockedDecrement(&launch_checks_outstanding);
+        InterlockedDecrement(outstanding);
         return FALSE;
     }
     if (!(thread = CreateThread(NULL, 0, launch_check_thread, check, 0, NULL)))
     {
         FreeLibrary(check->module);
         HeapFree(GetProcessHeap(), 0, check);
-        InterlockedDecrement(&launch_checks_outstanding);
+        InterlockedDecrement(outstanding);
         return FALSE;
     }
 

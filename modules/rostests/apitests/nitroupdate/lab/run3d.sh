@@ -1,4 +1,6 @@
 #!/bin/bash
+# LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+# COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
 : ${LABROOT:?directory of the lab box (holds out/, lab/, keys-throwaway/, tooling-update/)}; export LABROOT
 # run3d.sh NAME BOOT1 [BOOT2 ...]  -- boots a throwaway copy of the golden image (GOLDEN, default the lab image A) one time per BOOT argument, on the lab bridge.
 # A BOOT is text with one directive per line:
@@ -8,15 +10,18 @@
 #   G <args>        guest: one run of the driver (nitroupdate_mirror.exe with the lab root and the test key ids) with these arguments, output kept
 #   X <cmdline>     guest: any command line, output kept
 #   PRE <cmdline>   guest: run first, output not kept (the lab's own set-up of a row, e.g. the staging of a file edit)
+#   DUMP <paths>    host, right after a CUT: for each path (relative to the system root) the file as the disk holds it after the power cut is hashed and
+#                   called OLD or NEW when it equals the file of tree OLDTREE or NEWTREE (directories of the lab: treeA ...), else OTHER or ABSENT
+# MUTEXE=FILE runs the rows with another build of the driver (a deliberately broken engine, to see that the row fails).
 # Output: each boot's text and the mirror log are printed at the end. The disk is deleted unless KEEP_DISK=1.
 cd /root/ros/hdev; export OUT=$LABROOT/out; . ./env.sh; . ./fsio.sh; export OUT=$LABROOT/out
 export VMSLOT_OWNER=${VMSLOT_OWNER:-lab} SERIAL2=1 NETPF=0
-K=$LABROOT; LAB=$LABROOT/lab
-T=${TREE:?the build tree}; d=output-wow64n3d-amd64-Release-0x601
+K=$LABROOT; LAB=$LABROOT/${LABDIR:-lab3d}
+T=${TREE:?the build tree}; ARCH=${ARCH:-amd64}; CFG=${CFG:-Release}; d=output-${VARIANT:-wow64n3e}-$ARCH-$CFG-0x601
 golden=${GOLDEN:-${LABGOLDEN:-lab-image-A}}; ip=${LABIP:-90}
 name=$1; shift; nb=$#
 P=$LAB/payload-$name; rm -rf $P; mkdir -p $P/w
-cp $T/$d/modules/rostests/apitests/nitroupdate/nitroupdate_mirror.exe $P/w/ 2>/dev/null || cp ${DRIVER:?driver exe not found} $P/w/
+cp ${MUTEXE:-$T/$d/modules/rostests/apitests/nitroupdate/nitroupdate_mirror.exe} $P/w/nitroupdate_mirror.exe 2>/dev/null || cp ${DRIVER:?driver exe not found} $P/w/nitroupdate_mirror.exe
 cp $LAB/extra/* $P/w/ 2>/dev/null; cp $LAB/root1.json $P/w/root1.json; cp $LAB/ids.txt $P/w/ids.txt
 D='C:\harness\w\nitroupdate_mirror.exe -r C:\harness\w\root1.json -i C:\harness\w\ids.txt'
 {
@@ -52,10 +57,21 @@ for b in "$@"; do
   k=$((k+1))
   ctl=$(grep '^CTL ' <<< "$b" | head -1 | sed 's/^CTL //'); [ -n "$ctl" ] && echo "$ctl" > $LAB/ctl.json
   if grep -q '^CUT' <<< "$b"; then
-    "$H/vm.sh" $name-$k --arch amd64 --disk "$disk" --net tap --ip $ip --until NUCUT-STALLED --then quit --timeout ${BOOTTIMEOUT:-420} > $LAB/logs/$name.$k.log 2>&1
+    "$H/vm.sh" $name-$k --arch $ARCH --disk "$disk" --net tap --ip $ip --until NUCUT-STALLED --then quit --timeout ${BOOTTIMEOUT:-420} > $LAB/logs/$name.$k.log 2>&1
     grep -h "NUCUT-STALLED" $OUT/runs/$name-$k/serial2.log | head -1 | sed "s/^/boot $k cut: /"
+    dl=$(grep '^DUMP ' <<< "$b" | sed 's/^DUMP //')
+    if [ -n "$dl" ]; then
+      for p in $dl; do
+        h=$(fs_cat "$disk" "ReactOS/$p" 2>/dev/null | sha256sum | cut -c1-64)
+        if [ "$h" = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ]; then v=ABSENT
+        elif [ -n "${OLDTREE:-}" ] && [ -f "$LAB/$OLDTREE/$p" ] && [ "$h" = "$(sha256sum < $LAB/$OLDTREE/$p | cut -c1-64)" ]; then v=OLD
+        elif [ -n "${NEWTREE:-}" ] && [ -f "$LAB/$NEWTREE/$p" ] && [ "$h" = "$(sha256sum < $LAB/$NEWTREE/$p | cut -c1-64)" ]; then v=NEW
+        else v=OTHER; fi
+        echo "boot $k after the cut: $p is $v"
+      done
+    fi
   else
-    "$H/vm.sh" $name-$k --arch amd64 --disk "$disk" --net tap --ip $ip --until ROSHARNESS:TESTS-DONE --then wait-exit --timeout ${BOOTTIMEOUT:-420} > $LAB/logs/$name.$k.log 2>&1
+    "$H/vm.sh" $name-$k --arch $ARCH --disk "$disk" --net tap --ip $ip --until ROSHARNESS:TESTS-DONE --then wait-exit --timeout ${BOOTTIMEOUT:-420} > $LAB/logs/$name.$k.log 2>&1
     echo "boot $k rc=$? booted=$(cat $OUT/runs/$name-$k/booted_secs 2>/dev/null)"
   fi
 done

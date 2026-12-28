@@ -611,6 +611,11 @@ streamout(FILE *stream, const _TCHAR *format, va_list argptr)
                 }
 
             case _T('u'):
+#if defined(_USER32_WSPRINTF) && !defined(_LIBCNT_)
+                /* user32's wsprintf family ignores "h" for x, X and u (Windows 10) */
+                if ((chr == _T('x')) || (chr == _T('X')) || (chr == _T('u')))
+                    flags &= ~FLAG_SHORT;
+#endif
             case_unsigned:
                 val64 = va_arg_fu(argptr, flags);
 

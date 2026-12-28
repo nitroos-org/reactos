@@ -166,9 +166,21 @@ int nu_hold_get(const nu_txn_env *env, int *held);
 int nu_txn_installed_seq(const nu_txn_env *env, int64_t *seq);
 
 /* What an apply of this release would do on this system, as an apply plans it (the files on the disk, the boot list and the installed record).
- * The commands that report or prefetch use this and no plan of their own. NU_OK with *plan filled (free it with nu_plan_free), or the refusal an
- * apply would give; *offender then names the file. */
-int nu_txn_plan(const nu_txn_env *env, const nu_release *rel, nu_plan *plan, const char **offender);
+ * The commands that report or prefetch use this and no plan of their own. NU_OK with *plan and *out filled (free them with nu_plan_free and
+ * nu_txn_outlook_free), or the refusal an apply would give, the removal of a boot-critical file included; *offender then names the file. */
+typedef struct nu_txn_outlook
+{
+    char   **remove;            /* the recorded files the release no longer has and the apply removes (lower case names) */
+    size_t   nremove;
+    int      noop;              /* the apply would change nothing and write nothing: no file changes, none goes, the record already is this release */
+    char     offender[200];     /* the file a refusal is about when the offender is a removal */
+} nu_txn_outlook;
+int nu_txn_plan(const nu_txn_env *env, const nu_release *rel, nu_plan *plan, const char **offender, nu_txn_outlook *out);
+void nu_txn_outlook_free(nu_txn_outlook *out);
+
+/* Reads the journal and changes nothing: *unfinished is 1 when a transaction was started and not ended (the last record is not COMMIT, ABORT or
+ * RBDONE). The disk then is part way between two releases until nu_txn_recover has run. NU_E_JOURNAL when the journal is damaged. */
+int nu_txn_unfinished(const nu_txn_env *env, int *unfinished);
 
 /* Atomic replace of a small file (new name, flush, rename): used for the persisted state. */
 int nu_txn_save_file(const nu_txn_env *env, const char *path, const uint8_t *data, size_t len);

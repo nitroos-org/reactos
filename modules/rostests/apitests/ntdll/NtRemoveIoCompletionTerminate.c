@@ -9,7 +9,8 @@
  * The waiter hands the removal global output buffers, so a write-back the kernel does for a thread that dies on the
  * way out is seen. Every race ends with the entry in exactly one place: in those buffers (the waiter was given it
  * before it was terminated), or still in the port for the next waiter. Measured on Windows 10 22H2 (19045), x64:
- * 19800 races, none lost; a waiter posted to before it was terminated always gets the entry.
+ * 19800 races, none lost; a waiter posted to before it was terminated always gets the entry, and an entry posted
+ * after TerminateThread returned always stays in the port (x64 and x86).
  *
  * A 32-bit process on 64-bit Windows (WoW64) is different when the entry is posted before the waiter is terminated:
  * the entry the waiter was handed can be lost (Windows 10 22H2: 35-42 % of those rounds, in every kind and mode),
@@ -212,9 +213,10 @@ Cleanup:
 
     ok(Failed == 0, "%s, mode %d, post first %d, spin %lu: %lu rounds could not run\n",
        Names[Kind], Mode, PostFirst, Spin, Failed);
-    /* Known difference on ReactOS: an entry posted after TerminateThread returned can still be handed to the
-       terminated waiter (Windows keeps it in the port). Natively the entry is then delivered; under WoW64 it is lost
-       and the check below fails for "post first 0" until the kernel keeps such an entry in the port. */
+    /* An entry posted after TerminateThread returned stays in the port: the terminated waiter never gets it */
+    if (!PostFirst)
+        ok(Delivered == 0, "%s, mode %d, post first %d, spin %lu: %lu of %lu entries handed to the terminated waiter\n",
+           Names[Kind], Mode, PostFirst, Spin, Delivered, Iterations);
     if (g_Wow64 && PostFirst)
         trace("%s, mode %d, post first %d, spin %lu: %lu of %lu entries lost (delivered %lu, kept %lu)\n",
               Names[Kind], Mode, PostFirst, Spin, Lost, Iterations, Delivered, Kept);

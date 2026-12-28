@@ -101,6 +101,7 @@ extern void func_DpiProcess(void);
 extern void func_DrawFrameControlMarks(void);
 extern void func_DrawIconEx(void);
 extern void func_DrawText(void);
+extern void func_DrawTextNoFont(void);
 extern void func_EditChildUserObjects(void);
 extern void func_EditGetLineGuard(void);
 extern void func_EditInk(void);
@@ -406,6 +407,7 @@ extern void func_DesktopWindowSiblings(void);
 extern void func_ShutdownBlockReason(void);
 extern void func_PointerDeviceFunctions(void);
 extern void func_wsprintfApi(void);
+extern void func_wsprintfShort(void);
 
 const struct test winetest_testlist[] =
 {
@@ -508,6 +510,7 @@ const struct test winetest_testlist[] =
     { "DrawFrameControlMarks", func_DrawFrameControlMarks },
     { "DrawIconEx", func_DrawIconEx },
     { "DrawText", func_DrawText },
+    { "DrawTextNoFont", func_DrawTextNoFont },
     { "EditChildUserObjects", func_EditChildUserObjects },
     { "EditGetLineGuard", func_EditGetLineGuard },
     { "EditInk", func_EditInk },
@@ -813,6 +816,7 @@ const struct test winetest_testlist[] =
     { "WndProc", func_WndProc },
     { "WndProcCallbackFailure", func_WndProcCallbackFailure },
     { "wsprintfApi", func_wsprintfApi },
+    { "wsprintfShort", func_wsprintfShort },
     { 0, 0 }
 };
 

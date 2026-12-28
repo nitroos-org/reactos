@@ -826,6 +826,7 @@ RawConsoleCall(
 }
 
 #define RAW_STATUS_INVALID_PARAMETER ((LONG)0xC000000D)
+#define RAW_STATUS_ACCESS_DENIED     ((LONG)0xC0000022)
 
 static
 LONG
@@ -1027,6 +1028,28 @@ TestExtColorsRequests(VOID)
     ok(Status == RAW_STATUS_INVALID_PARAMETER, "Scrollback, a capture buffer too short: %08lx\n", Status);
     Status = RawScrollback((HANDLE)(ULONG_PTR)0x7FFC, 0, Width, 0, 0, &Flags);
     ok(Status != 0, "Scrollback, a bad handle succeeded\n");
+    /* rows of the screen buffer (8) and the number of rows moved off by a resize (16): one thing at a time */
+    Status = RawScrollback(hOut, 8, Width, 1, Size, &Flags);
+    ok(Status == 0, "Scrollback, one row of the screen: %08lx\n", Status);
+    Status = RawScrollback(hOut, 8, Width, 2049, Size, &Flags);
+    ok(Status == RAW_STATUS_INVALID_PARAMETER, "Scrollback, rows of the screen over the limit: %08lx\n", Status);
+    Status = RawScrollback(hOut, 8, Width + 1, 1, (Width + 1) * sizeof(CHAR_INFO), &Flags);
+    ok(Status == RAW_STATUS_INVALID_PARAMETER, "Scrollback, rows of the screen, wrong width: %08lx\n", Status);
+    Status = RawScrollback(hOut, 8, Width, 1, 0, &Flags);
+    ok(Status == RAW_STATUS_INVALID_PARAMETER, "Scrollback, rows of the screen, no capture buffer: %08lx\n", Status);
+    Status = RawScrollback(hOut, 8, Width, 3, Width * sizeof(CHAR_INFO), &Flags);
+    ok(Status == RAW_STATUS_INVALID_PARAMETER, "Scrollback, rows of the screen, a capture buffer too short: %08lx\n", Status);
+    Status = RawScrollback(hOut, 8 | 1, Width, 1, Size, &Flags);
+    ok(Status == RAW_STATUS_INVALID_PARAMETER, "Scrollback, rows of the screen and the start of keeping rows: %08lx\n", Status);
+    Status = RawScrollback(hOut, 16, Width, 0, 0, &Flags);
+    ok(Status == 0, "Scrollback, the number of rows moved: %08lx\n", Status);
+    Status = RawScrollback(hOut, 16, Width, 1, Size, &Flags);
+    ok(Status == RAW_STATUS_INVALID_PARAMETER, "Scrollback, the number of rows moved, with rows: %08lx\n", Status);
+    /* only the host of a pseudoconsole may say that it is one (4), and it says nothing else with it */
+    Status = RawScrollback(hOut, 4, Width, 0, 0, &Flags);
+    ok(Status == RAW_STATUS_ACCESS_DENIED, "Scrollback, not the host of a pseudoconsole: %08lx\n", Status);
+    Status = RawScrollback(hOut, 4 | 8, Width, 1, Size, &Flags);
+    ok(Status == RAW_STATUS_INVALID_PARAMETER, "Scrollback, the host and rows of the screen: %08lx\n", Status);
 
     /* what a console may make the server keep is limited: rows for 1024 columns are 8 MB, a console
      * has room for four of those (and the colors of the cells count too) */
