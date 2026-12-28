@@ -432,6 +432,8 @@ function(add_cd_file)
         if(_CD_TARGET)
             add_dependencies(livecd ${_CD_TARGET} registry_inf)
         endif()
+        # the live system runs from the medium: its "reactos/" directory is \Windows there
+        string(REGEX REPLACE "^reactos([\\\\/]+|$)" "Windows\\1" _CD_LIVE_DESTINATION "${_CD_DESTINATION}")
         foreach(item ${_CD_FILE})
             if(_CD_NAME_ON_CD)
                 # rename it in the cd tree
@@ -439,7 +441,7 @@ function(add_cd_file)
             else()
                 get_filename_component(__file ${item} NAME)
             endif()
-            set_property(GLOBAL APPEND PROPERTY LIVECD_FILE_LIST "${_CD_DESTINATION}/${__file}=${item}")
+            set_property(GLOBAL APPEND PROPERTY LIVECD_FILE_LIST "${_CD_LIVE_DESTINATION}/${__file}=${item}")
         endforeach()
     endif() #end livecd
 
