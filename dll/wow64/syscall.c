@@ -221,6 +221,13 @@ static VOID StoreIo(ULONG Address, const IO_STATUS_BLOCK *Io)
     }
 }
 
+/* As StoreIo, for a call that Windows 10 22H2 refuses with Refused1 or Refused2: then the guest block stays as it was. */
+static VOID StoreIoUnlessRefused(ULONG Address, const IO_STATUS_BLOCK *Io, NTSTATUS Status,
+                                 NTSTATUS Refused1, NTSTATUS Refused2)
+{
+    if (Status != Refused1 && Status != Refused2) StoreIo(Address, Io);
+}
+
 /* Resources remain owned here until every translated output was copied.
  * Native calls only see native temporaries, so their own output probes cannot
  * validate the guest destinations. */
@@ -3221,7 +3228,7 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
         ProbeOutput(a[1], sizeof(WOW64_IOSB));
         /* Native unlock waits for completion, including asynchronous handles. */
         Status = NtUnlockFile(H(0), &Io, P(2), P(3), a[4]);
-        StoreIo(a[1], &Io);
+        StoreIoUnlessRefused(a[1], &Io, Status, STATUS_INVALID_HANDLE, STATUS_INVALID_HANDLE);
         return Status;
     case W64_NtDeviceIoControlFile:
     {
