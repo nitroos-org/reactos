@@ -522,6 +522,13 @@ static LRESULT CALLBACK MinimizedProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARA
 
 static void CheckMinimized(int line, BOOL bLaidOut)
 {
+    MSG msg;
+    int i;
+
+    /* The non-client paint need not be there before the messages are read */
+    for (i = 0; i < 100 && PeekMessageW(&msg, g_hwndMinimized, 0, 0, PM_REMOVE); i++)
+        DispatchMessageW(&msg);
+
     ok_(__FILE__, line)(IsIconic(g_hwndMinimized), "the window is not minimized\n");
     ok_(__FILE__, line)(!g_cChanging == !bLaidOut && !g_cCalcSize == !bLaidOut && !g_cChanged == !bLaidOut,
                         "minimized window: %d WM_WINDOWPOSCHANGING, %d WM_NCCALCSIZE, %d WM_WINDOWPOSCHANGED\n",
@@ -555,6 +562,10 @@ static void Test_LayoutGrows(HWND *Windows, const NONCLIENTMETRICSW *Original)
     ok_int(Caption[LAYOUT_SIZABLE].Client.top, Start[LAYOUT_SIZABLE].Client.top + 6);
     ok_int(Caption[LAYOUT_DIALOG].Client.top, Start[LAYOUT_DIALOG].Client.top + 6);
     ok_int(Caption[LAYOUT_TOOL].Client.top, Start[LAYOUT_TOOL].Client.top);
+
+    /* Nothing changes: a minimized window is left out */
+    ok(SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(Metrics), &Metrics, 0), "error %lu\n", GetLastError());
+    CheckMinimized(__LINE__, FALSE);
 
     /* A sizable window grows around its client area */
     Metrics.iBorderWidth += 2;
