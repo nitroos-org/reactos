@@ -113,7 +113,8 @@ USBSTOR_FdoHandleRemoveDevice(
     // and the lower device. It starts no new reset round once the device is marked gone, so it ends
     // after the round it is in: at most three requests to the USB stack. If it does not end within 10 s,
     // the removal goes on and leaves the work item and the interface information allocated; the
-    // device object stays referenced by the queued work item until it has run.
+    // device object stays referenced by the queued work item, and the lower device object by the
+    // reference taken when the work item was queued, until it has run.
     DeviceExtension->DeviceGone = TRUE;
     Timeout.QuadPart = -10LL * 1000 * 1000 * 10;
     if (KeWaitForSingleObject(&DeviceExtension->WorkItemsDone, Executive, KernelMode, FALSE, &Timeout) == STATUS_TIMEOUT)
