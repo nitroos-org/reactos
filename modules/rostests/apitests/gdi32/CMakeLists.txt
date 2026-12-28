@@ -34,6 +34,7 @@ list(APPEND SOURCE
     CreateDIBSection.c
     DIBSectionCallerSection.c
     DeletePalette.c
+    ResizePalette.c
     CreateFont.c
     CreateFontIndirect.c
     CreateHalftonePalette.c

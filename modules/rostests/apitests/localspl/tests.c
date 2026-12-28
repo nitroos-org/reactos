@@ -37,10 +37,48 @@
 #include "localspl_apitest.h"
 
 
+/* How long the service gets to inject our DLL and the DLL to connect to a pipe */
+#define PIPE_CONNECT_TIMEOUT    60000
+
+/*
+ * Connects the other end of a named pipe that was created with FILE_FLAG_OVERLAPPED.
+ * Gives up when nobody connects in time (the service may have failed to inject the DLL), so the test does not wait forever.
+ */
+static BOOL
+_ConnectPipeWithTimeout(HANDLE hPipe, HANDLE hEvent)
+{
+    OVERLAPPED ov = { 0 };
+
+    ov.hEvent = hEvent;
+    ResetEvent(hEvent);
+
+    if (ConnectNamedPipe(hPipe, &ov))
+        return TRUE;
+
+    switch (GetLastError())
+    {
+        case ERROR_PIPE_CONNECTED:
+            return TRUE;
+
+        case ERROR_IO_PENDING:
+            if (WaitForSingleObject(hEvent, PIPE_CONNECT_TIMEOUT) == WAIT_OBJECT_0)
+                return TRUE;
+
+            CancelIo(hPipe);
+            SetLastError(WAIT_TIMEOUT);
+            return FALSE;
+    }
+
+    return FALSE;
+}
+
 static void
 _RunRemoteTest(const char* szTestName)
 {
     BOOL bSuccessful = FALSE;
+    BOOL bIsWow64 = FALSE;
+    HANDLE hEvent = NULL;
+    OVERLAPPED WriteOverlapped = { 0 };
     char szBuffer[1024];
     DWORD cbRead;
     DWORD cbWritten;
@@ -53,6 +91,21 @@ _RunRemoteTest(const char* szTestName)
     SERVICE_STATUS ServiceStatus;
     WCHAR wszFilePath[MAX_PATH + 20];
     WIN32_FIND_DATAW fd;
+
+    // The spooler server is a program of the system's own width. The injection calls LoadLibraryW of this process in it
+    // and loads our DLL there, which cannot work from a 32-bit program into a 64-bit spoolsv.exe.
+    if (IsWow64Process(GetCurrentProcess(), &bIsWow64) && bIsWow64)
+    {
+        skip("Skipping localspl_apitest:%s because it cannot inject its DLL from a 32-bit process into the 64-bit spooler.\n", szTestName);
+        return;
+    }
+
+    hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!hEvent)
+    {
+        skip("CreateEventW failed with error %lu!\n", GetLastError());
+        return;
+    }
 
     // Do a dummy EnumPrintersW call.
     // This guarantees that the Spooler Service has actually loaded localspl.dll, which is a requirement for our injected DLL to work properly.
@@ -138,14 +191,14 @@ _RunRemoteTest(const char* szTestName)
     }
 
     // Create pipes for the communication with the injected DLL.
-    hCommandPipe = CreateNamedPipeW(COMMAND_PIPE_NAME, PIPE_ACCESS_OUTBOUND, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT, 1, 1024, 1024, 10000, NULL);
+    hCommandPipe = CreateNamedPipeW(COMMAND_PIPE_NAME, PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT, 1, 1024, 1024, 10000, NULL);
     if (hCommandPipe == INVALID_HANDLE_VALUE)
     {
         skip("CreateNamedPipeW failed for the command pipe with error %lu!\n", GetLastError());
         goto Cleanup;
     }
 
-    hOutputPipe = CreateNamedPipeW(OUTPUT_PIPE_NAME, PIPE_ACCESS_INBOUND, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 1024, 1024, 10000, NULL);
+    hOutputPipe = CreateNamedPipeW(OUTPUT_PIPE_NAME, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 1024, 1024, 10000, NULL);
     if (hOutputPipe == INVALID_HANDLE_VALUE)
     {
         skip("CreateNamedPipeW failed for the output pipe with error %lu!\n", GetLastError());
@@ -160,33 +213,57 @@ _RunRemoteTest(const char* szTestName)
     }
 
     // Wait till it has injected the DLL and the DLL expects its test name.
-    if (!ConnectNamedPipe(hCommandPipe, NULL) && GetLastError() != ERROR_PIPE_CONNECTED)
+    if (!_ConnectPipeWithTimeout(hCommandPipe, hEvent))
     {
         skip("ConnectNamedPipe failed for the command pipe with error %lu!\n", GetLastError());
         goto Cleanup;
     }
 
     // Send the test name.
-    if (!WriteFile(hCommandPipe, szTestName, lstrlenA(szTestName) + sizeof(char), &cbWritten, NULL))
+    WriteOverlapped.hEvent = hEvent;
+    ResetEvent(hEvent);
+    if (!WriteFile(hCommandPipe, szTestName, lstrlenA(szTestName) + sizeof(char), &cbWritten, &WriteOverlapped) &&
+        (GetLastError() != ERROR_IO_PENDING ||
+         WaitForSingleObject(hEvent, PIPE_CONNECT_TIMEOUT) != WAIT_OBJECT_0 ||
+         !GetOverlappedResult(hCommandPipe, &WriteOverlapped, &cbWritten, FALSE)))
     {
         skip("WriteFile failed with error %lu!\n", GetLastError());
         goto Cleanup;
     }
 
     // Now wait for the DLL to connect to the output pipe.
-    if (!ConnectNamedPipe(hOutputPipe, NULL))
+    if (!_ConnectPipeWithTimeout(hOutputPipe, hEvent))
     {
         skip("ConnectNamedPipe failed for the output pipe with error %lu!\n", GetLastError());
         goto Cleanup;
     }
 
     // Get all testing messages from the pipe and output them on stdout.
-    while (ReadFile(hOutputPipe, szBuffer, sizeof(szBuffer), &cbRead, NULL) && cbRead)
+    for (;;)
+    {
+        OVERLAPPED ReadOverlapped = { 0 };
+
+        ReadOverlapped.hEvent = hEvent;
+        ResetEvent(hEvent);
+        if (!ReadFile(hOutputPipe, szBuffer, sizeof(szBuffer), &cbRead, &ReadOverlapped))
+        {
+            if (GetLastError() != ERROR_IO_PENDING ||
+                !GetOverlappedResult(hOutputPipe, &ReadOverlapped, &cbRead, TRUE))
+                break;
+        }
+
+        if (!cbRead)
+            break;
+
         fwrite(szBuffer, sizeof(char), cbRead, stdout);
+    }
 
     bSuccessful = TRUE;
 
 Cleanup:
+    if (hEvent)
+        CloseHandle(hEvent);
+
     if (hCommandPipe != INVALID_HANDLE_VALUE)
         CloseHandle(hCommandPipe);
 

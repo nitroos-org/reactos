@@ -9,7 +9,7 @@
  * here when it may not start the service itself, which is the case for a standard user and most services.
  * Only the machine's registration is read (never the caller's own classes), the AppID's service parameters
  * are passed, and only a Win32 service is started. The caller needs the launch right of the AppID's launch
- * permission, or of the machine's default when the AppID has none.
+ * permission, or of the machine's default when the AppID has none, and must not be an AppContainer.
  *
  * Before the activating process launches a class's server itself, it asks DcomLaunchCheckLaunch whether the
  * AppID refuses it the launch.
@@ -179,11 +179,25 @@ MayLaunch(HANDLE Token, PVOID Data, DWORD Size)
     return Status && Granted && (Access & Desired) == Desired;
 }
 
+/* Whether Token is an AppContainer token; TRUE also when that cannot be read */
+static BOOL
+IsAppContainerToken(HANDLE Token)
+{
+    DWORD AppContainer = 1, Length;
+
+    if (!GetTokenInformation(Token, TokenIsAppContainer, &AppContainer, sizeof(AppContainer), &Length))
+        return TRUE;
+    return AppContainer != 0;
+}
+
 /*
  * The launch permission of the caller for the AppID key AppIdKey (HKLM): the AppID's LaunchPermission, else the
  * machine's DefaultLaunchPermission, else DEFAULT_LAUNCH_PERMISSION. Only a value that is not there falls back to
  * the next one; a value that is there but cannot be read as a binary value, or is not a usable descriptor,
- * refuses. The caller is impersonated for the check only.
+ * refuses. An AppContainer caller (its process token or the token its thread impersonates) is refused whatever the
+ * launch permission grants: combase does not come here for one (rpcss refuses an AppContainer process, and a thread
+ * that impersonates an AppContainer token starts no server), so only a caller that calls here directly would get a
+ * service started. The caller is impersonated for the check only.
  */
 static HRESULT
 CheckLaunchPermission(handle_t BindingHandle, PCWSTR AppIdKey)
@@ -217,7 +231,10 @@ CheckLaunchPermission(handle_t BindingHandle, PCWSTR AppIdKey)
     {
         if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token))
         {
-            Allowed = Data ? MayLaunch(Token, Data, Size) : MayLaunch(Token, Default, DefaultSize);
+            if (IsAppContainerToken(Token))
+                DPRINT1("The caller is an AppContainer: refused\n");
+            else
+                Allowed = Data ? MayLaunch(Token, Data, Size) : MayLaunch(Token, Default, DefaultSize);
             CloseHandle(Token);
         }
         RpcRevertToSelf();

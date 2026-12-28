@@ -201,6 +201,8 @@ static int c_list(void *c, const char *d, int (*cb)(void *, const char *), void 
 static int c_free(void *c, uint64_t *b) { return CF(c)->real.free_space(CF(c)->real.ctx, b); }
 static int c_trusted(void *c, const char *d) { return CF(c)->real.dir_trusted(CF(c)->real.ctx, d); }
 static int c_block(void *c, uint32_t *b) { return CF(c)->real.block_size(CF(c)->real.ctx, b); }
+static int c_get_sd(void *c, const char *p, char *h, size_t cap) { return CF(c)->real.get_sd(CF(c)->real.ctx, p, h, cap); }
+static int c_set_sd(void *c, const char *p, const char *h) { int r = CF(c)->real.set_sd(CF(c)->real.ctx, p, h); tick(CF(c), "set_sd", p, r); return r; }
 
 static void cfs_init(cfs *c, nu_fs *real)
 {
@@ -211,6 +213,7 @@ static void cfs_init(cfs *c, nu_fs *real)
     c->iface.flush_dir = c_flush_dir; c->iface.rename = c_rename; c->iface.remove = c_remove; c->iface.hash = c_hash;
     c->iface.mkdirs = c_mkdirs; c->iface.list = c_list; c->iface.free_space = c_free; c->iface.dir_trusted = c_trusted;
     c->iface.block_size = c_block;
+    c->iface.get_sd = c_get_sd; c->iface.set_sd = c_set_sd;
 }
 
 static void on_record(void *ctx, const char *line)
@@ -555,12 +558,12 @@ static void sddl_of(HANDLE h, char *out, size_t cap)
     LPSTR s = NULL;
 
     out[0] = 0;
-    if (GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL, &sd) != ERROR_SUCCESS)
+    if (GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL, &sd) != ERROR_SUCCESS)
     {
         snprintf(out, cap, "(cannot read)");
         return;
     }
-    if (ConvertSecurityDescriptorToStringSecurityDescriptorA(sd, SDDL_REVISION_1, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &s, NULL))
+    if (ConvertSecurityDescriptorToStringSecurityDescriptorA(sd, SDDL_REVISION_1, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &s, NULL))
     {
         snprintf(out, cap, "%s", s);
         LocalFree(s);
@@ -955,6 +958,54 @@ static void row_acl_inherit(wenv *e, const WCHAR *root)
     printf("MEAS replaced file security: %s\n", sd);
     NUT_CHECK(r == NU_FS_OK && file_is(e, "bin/tgt", "new") && count_aces(sd) == 4 && strstr(sd, ";;;BU)") && strstr(sd, ";;;WD)") && strstr(sd, "D:P"),
               "the replacing file has the DACL of the file it replaced (rc %d)\n", r);
+    /* owner, group and the protected flag stay with the replaced file too: a target owned by Users with a list that is not protected, and the round trip
+     * of the text form the journal keeps (get_sd, set_sd) */
+    {
+        char before[700], after[700], rt[700], hex[NU_SD_HEXMAX + 2];
+        WCHAR t2[MAX_PATH], t3[MAX_PATH];
+        PSID bu = NULL;
+        HANDLE tk = NULL;
+        TOKEN_PRIVILEGES tp;
+        DWORD er = 1;
+        PSECURITY_DESCRIPTOR psd = NULL;
+        PACL dacl = NULL;
+        BOOL present = FALSE, def = FALSE;
+
+        swprintf(t2, L"%ls\\bin\\tgt2", root);
+        swprintf(t3, L"%ls\\bin\\rt3", root);
+        r = e->c.iface.write_new(&e->c, "bin/tgt2", (const uint8_t *)"old", 3);
+        NUT_CHECK(r == NU_FS_OK, "a second target (rc %d)\n", r);
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tk) && ConvertStringSidToSidA("S-1-5-32-545", &bu))
+        {
+            tp.PrivilegeCount = 1;
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            LookupPrivilegeValueW(NULL, L"SeRestorePrivilege", &tp.Privileges[0].Luid);
+            AdjustTokenPrivileges(tk, FALSE, &tp, 0, NULL, NULL);
+            if (ConvertStringSecurityDescriptorToSecurityDescriptorA("D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)", SDDL_REVISION_1, &psd, NULL) && GetSecurityDescriptorDacl(psd, &present, &dacl, &def))
+                er = SetNamedSecurityInfoW(t2, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, bu, NULL, dacl, NULL);
+        }
+        NUT_CHECK(er == ERROR_SUCCESS, "give the target an owner (Users) and a list that is not protected (error %lu)\n", (unsigned long)er);
+        if (psd) LocalFree(psd);
+        if (bu) LocalFree(bu);
+        if (tk) CloseHandle(tk);
+        file_sddl_text(t2, before, sizeof(before));
+        r = e->c.iface.write_new(&e->c, "bin/tgt2.new", (const uint8_t *)"new", 3);
+        r = r ? r : e->c.iface.rename(&e->c, "bin/tgt2.new", "bin/tgt2");
+        file_sddl_text(t2, after, sizeof(after));
+        printf("MEAS target before: %s\nMEAS target after the replace: %s\n", before, after);
+        NUT_CHECK(r == NU_FS_OK && file_is(e, "bin/tgt2", "new") && !strcmp(before, after) && strstr(after, "O:BU") && !strstr(after, "D:P"),
+                  "owner, group and the unprotected list are those of the replaced file (rc %d)\n", r);
+        r = e->c.iface.get_sd(&e->c, "bin/tgt2", hex, sizeof(hex));
+        NUT_CHECK(r == NU_FS_OK && strlen(hex) > 20, "get_sd of the file (rc %d, %u characters)\n", r, (unsigned)strlen(hex));
+        e->c.iface.write_new(&e->c, "bin/rt3", (const uint8_t *)"x", 1);
+        r = e->c.iface.set_sd(&e->c, "bin/rt3", hex);
+        file_sddl_text(t3, rt, sizeof(rt));
+        NUT_CHECK(r == NU_FS_OK && !strcmp(rt, after), "set_sd gives another file the same owner, group and list (rc %d)\n", r);
+        NUT_CHECK(e->c.iface.set_sd(&e->c, "bin/no-such-file", hex) == NU_FS_NOENT, "set_sd of a file that is not there: not found\n");
+        NUT_CHECK(e->c.iface.set_sd(&e->c, "bin/rt3", "zz") == NU_FS_ERR && e->c.iface.set_sd(&e->c, "bin/rt3", "0102") == NU_FS_ERR, "set_sd refuses text that is not a valid block\n");
+        NUT_CHECK(e->c.iface.get_sd(&e->c, "bin/no-such-file", hex, sizeof(hex)) == NU_FS_NOENT, "get_sd of a file that is not there: not found\n");
+        NUT_CHECK(e->c.iface.get_sd(&e->c, "bin/tgt2", hex, 8) == NU_FS_ERR, "get_sd into a buffer that is too small: error, not a cut text\n");
+    }
     e->c.iface.write_new(&e->c, "bin/fresh.new", (const uint8_t *)"n", 1);
     r = e->c.iface.rename(&e->c, "bin/fresh.new", "bin/fresh");
     swprintf(q, L"%ls\\bin\\fresh", root);
@@ -2586,6 +2637,7 @@ typedef DWORD (WINAPI *nu_useradd_fn)(LPCWSTR, DWORD, LPBYTE, LPDWORD);
 typedef DWORD (WINAPI *nu_userdel_fn)(LPCWSTR, LPCWSTR);
 typedef DWORD (WINAPI *nu_usergetinfo_fn)(LPCWSTR, LPCWSTR, DWORD, LPBYTE *);
 typedef BOOLEAN (WINAPI *nu_genrandom_fn)(PVOID, ULONG);
+typedef DWORD (WINAPI *nu_bufferfree_fn)(LPVOID);
 
 static void row_squat(void)
 {
@@ -2597,6 +2649,8 @@ static void row_squat(void)
     nu_userdel_fn del = na ? (nu_userdel_fn)GetProcAddress(na, "NetUserDel") : NULL;
     nu_usergetinfo_fn get = na ? (nu_usergetinfo_fn)GetProcAddress(na, "NetUserGetInfo") : NULL;
     nu_genrandom_fn rnd = adv ? (nu_genrandom_fn)GetProcAddress(adv, "SystemFunction036") : NULL;
+    nu_bufferfree_fn free_buf = na ? (nu_bufferfree_fn)GetProcAddress(na, "NetApiBufferFree") : NULL;
+    LPBYTE nbuf = NULL;
     nu_userinfo1 ui;
     BYTE rb[32];
     DWORD perr = 0, na_rc, e1, e2, e3, e4, e5, e6;
@@ -2613,13 +2667,14 @@ static void row_squat(void)
     if (!(add && del && get && rnd))
         return;
     GetSystemWindowsDirectoryW(sys, MAX_PATH);
-    if (engine_dir_exists(sys) || RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Update", 0, KEY_READ, &rk) == ERROR_SUCCESS)
+    if (engine_dir_exists(sys) || RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro", 0, KEY_READ, &rk) == ERROR_SUCCESS)
     {
-        NUT_CHECK(0, "refused to run on a system that has an engine directory or a record key (a throwaway guest only)\n");
+        NUT_CHECK(0, "refused to run on a system that has an engine directory or a Nitro key (a throwaway guest only)\n");
         return;
     }
-    if (get(NULL, user, 1, (LPBYTE *)&ui.name) == 0)
+    if (get(NULL, user, 1, &nbuf) == 0)
     {
+        if (nbuf && free_buf) free_buf(nbuf);
         NUT_CHECK(0, "the account name of the row is already there: refused\n");
         return;
     }
@@ -2628,6 +2683,7 @@ static void row_squat(void)
         pw[i] = alpha[rb[i] % (sizeof(alpha) - 1)];
     pw[0] = L'A'; pw[1] = L'z'; pw[2] = L'7'; pw[3] = L'#';                 /* complexity rules */
     pw[24] = 0;
+    SecureZeroMemory(rb, sizeof(rb));                                       /* the bytes the password came from are not kept either */
     memset(&ui, 0, sizeof(ui));
     ui.name = (LPWSTR)user;
     ui.password = pw;
@@ -2684,21 +2740,23 @@ static void row_squat(void)
     if (made)
     {
         NUT_CHECK(del(NULL, user) == 0, "remove the account\n");
-        NUT_CHECK(get(NULL, user, 1, (LPBYTE *)&ui.name) != 0, "the account is gone\n");
+        nbuf = NULL;
+        NUT_CHECK(get(NULL, user, 1, &nbuf) != 0, "the account is gone\n");
+        if (nbuf && free_buf) free_buf(nbuf);
     }
-    memset(pw, 0, sizeof(pw));
+    SecureZeroMemory(pw, sizeof(pw));
     sys_cleanup();
 }
 
 /* the path to the record key: SOFTWARE\Nitro and Update. A parent that somebody else owns, and a registry link in place of the last key, must not make the
  * service write anywhere; a clean system gets both keys with the explicit list */
-static void set_key_owner_bu(HKEY k)
+static void set_key_owner(HKEY k, const char *sidstr)
 {
     HANDLE tok = NULL;
     TOKEN_PRIVILEGES tp;
     PSID bu = NULL;
 
-    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok) && ConvertStringSidToSidA("S-1-5-32-545", &bu))
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok) && ConvertStringSidToSidA(sidstr, &bu))
     {
         DWORD er;
         tp.PrivilegeCount = 1;
@@ -2710,6 +2768,11 @@ static void set_key_owner_bu(HKEY k)
     }
     if (bu) LocalFree(bu);
     if (tok) CloseHandle(tok);
+}
+
+static void set_key_owner_bu(HKEY k)
+{
+    set_key_owner(k, "S-1-5-32-545");
 }
 
 static int key_has_value(const WCHAR *path, const WCHAR *name)
@@ -2765,6 +2828,35 @@ static void row_svcpath(void)
         er = RegSetValueExW(lk, L"SymbolicLinkValue", 0, REG_LINK, (const BYTE *)target, (DWORD)(wcslen(target) * sizeof(WCHAR)));
         NUT_CHECK(er == ERROR_SUCCESS, "point the link at the decoy (%ld)\n", (long)er);
         RegCloseKey(lk);
+        /* the link key is owned by the administrators, so the owner check passes and only the link check can refuse it */
+        if (RegOpenKeyExW(n, L"Update", REG_OPTION_OPEN_LINK, KEY_READ | WRITE_OWNER | READ_CONTROL, &lk) == ERROR_SUCCESS)
+        {
+            PSID own = NULL;
+            PSECURITY_DESCRIPTOR osd = NULL;
+            LPSTR os = NULL;
+            HKEY wk;
+
+            set_key_owner(lk, "S-1-5-32-544");
+            if (GetSecurityInfo(lk, SE_REGISTRY_KEY, OWNER_SECURITY_INFORMATION, &own, NULL, NULL, NULL, &osd) == ERROR_SUCCESS && own &&
+                ConvertSidToStringSidA(own, &os))
+            {
+                printf("MEAS link key owner: %s\n", os);
+                NUT_CHECK(!strcmp(os, "S-1-5-32-544"), "the link key is owned by the administrators\n");
+                LocalFree(os);
+            }
+            if (osd) LocalFree(osd);
+            RegCloseKey(lk);
+            /* can a value be written into a link key at all? (what the service would do without the check) */
+            if (RegOpenKeyExW(n, L"Update", REG_OPTION_OPEN_LINK, KEY_SET_VALUE, &wk) == ERROR_SUCCESS)
+            {
+                DWORD one = 1;
+                LONG we = RegSetValueExW(wk, L"NutestProbe", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+
+                printf("MEAS value write into a link key by the administrator: %ld\n", (long)we);
+                RegDeleteValueW(wk, L"NutestProbe");
+                RegCloseKey(wk);
+            }
+        }
         svc_start_and_wait();
         NUT_CHECK(!key_has_value(L"SOFTWARE\\NutestDecoy", L"Runs"), "the service wrote nothing into the key that the link points at\n");
         if (RegOpenKeyExW(n, L"Update", REG_OPTION_OPEN_LINK, KEY_READ, &lk) == ERROR_SUCCESS)
