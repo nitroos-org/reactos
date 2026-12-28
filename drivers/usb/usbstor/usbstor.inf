@@ -19,6 +19,8 @@ DefaultDestDir = 12
 
 [GenericMfg]
 %GenericBulkOnlyTransport.DeviceDesc% = USBBulkOnly_Inst,USB\Class_08&SubClass_06&Prot_50 ; SCSI devices
+; A UAS device that also has a bulk-only setting: the hub names the UAS setting, usbstor uses the bulk-only one
+%GenericBulkOnlyTransport.DeviceDesc% = USBBulkOnly_Inst,USB\Class_08&SubClass_06&Prot_62
 ; usbstor.sys supports usb-cdroms but cdrom.sys from ReactOS does not like it
 %GenericBulkOnlyTransport.DeviceDesc% = USBBulkOnly_Inst,USB\Class_08&SubClass_02&Prot_50 ; SFF-8020i (ATAPI)
 %GenericBulkOnlyTransport.DeviceDesc% = USBBulkOnly_Inst,USB\Class_08&SubClass_05&Prot_50 ; SFF-8070i (ATAPI Removable/Rewritable)
