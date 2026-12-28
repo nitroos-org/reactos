@@ -46,7 +46,8 @@ add_library(nitroupd_win32 STATIC
     nu_net.c
     nu_cache.c
     nu_sysview.c
-    nu_fs_win32.c)
+    nu_fs_win32.c
+    nu_lock.c)
 target_link_libraries(nitroupd_win32 nitroupd_core)
 add_dependencies(nitroupd_win32 psdk)
 
@@ -56,7 +57,29 @@ add_library(nitroupd_win32_test STATIC
     nu_net.c
     nu_cache.c
     nu_sysview.c
-    nu_fs_win32.c)
+    nu_fs_win32.c
+    nu_lock.c)
 target_compile_definitions(nitroupd_win32_test PRIVATE NU_TEST_HOOKS)
 target_link_libraries(nitroupd_win32_test nitroupd_core)
 add_dependencies(nitroupd_win32_test psdk)
+
+# The update program. It is a NATIVE program on every image: the nested 32-bit build of a 64-bit image (SYSWOW64_GUEST) does not build it, and the
+# list of the files that go into SysWOW64 must not name it (a 32-bit copy would see the redirected system directory and write into it).
+# It is built everywhere else but installed only when the build is given a pinned root, NITRO_UPDATE_ROOT (a file); then it is also registered as
+# the auto-start service that finishes an interrupted update at boot (boot/bootdata/hivenitroupd.inf).
+file(STRINGS ${REACTOS_SOURCE_DIR}/boot/bootdata/packages/syswow64.lst _nu_wow_lines REGEX "nitro-update")
+if(_nu_wow_lines)
+    message(FATAL_ERROR "nitro-update must not be listed in syswow64.lst: it is a native program, never a SysWOW64 one")
+endif()
+if(NOT SYSWOW64_GUEST)
+    add_executable(nitro-update nitro-update.c)
+    set_module_type(nitro-update win32cui UNICODE)
+    target_link_libraries(nitro-update nitroupd_win32)
+    add_importlibs(nitro-update ntdll advapi32 msvcrt kernel32)
+    if(NITRO_UPDATE_ROOT)
+        if(NOT EXISTS "${NITRO_UPDATE_ROOT}")
+            message(FATAL_ERROR "NITRO_UPDATE_ROOT is set to '${NITRO_UPDATE_ROOT}', which is not a file")
+        endif()
+        add_cd_file(TARGET nitro-update DESTINATION reactos/system32 FOR all)
+    endif()
+endif()

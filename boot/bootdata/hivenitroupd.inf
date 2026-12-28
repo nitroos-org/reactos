@@ -1,0 +1,14 @@
+[Version]
+Signature = "$Windows NT$"
+
+[AddReg]
+
+; The update program as an auto-start LocalSystem service: it finishes or undoes an interrupted update at boot, in the background, and looks
+; again on a schedule. Only in an image whose build was given a pinned root (NITRO_UPDATE_ROOT).
+HKLM,"SYSTEM\CurrentControlSet\Services\NitroUpdate","Description",0x00000000,"Finishes or undoes an interrupted system update at boot, in the background, and looks again on a schedule."
+HKLM,"SYSTEM\CurrentControlSet\Services\NitroUpdate","DisplayName",0x00000000,"NitroOS Update"
+HKLM,"SYSTEM\CurrentControlSet\Services\NitroUpdate","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\NitroUpdate","ImagePath",0x00020000,"%SystemRoot%\system32\nitro-update.exe /service"
+HKLM,"SYSTEM\CurrentControlSet\Services\NitroUpdate","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\NitroUpdate","Start",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\NitroUpdate","Type",0x00010001,0x00000010

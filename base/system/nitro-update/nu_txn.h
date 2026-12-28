@@ -108,6 +108,7 @@ void nu_txn_result_free(nu_txn_result *r);
  * files in use is retried. Returns NU_OK when the engine directory is in a clean state (res->state tells what was found), NU_E_PENDING
  * when files are still in use, or an error when the journal or the store is damaged (then nothing further is attempted). */
 int nu_txn_recover(const nu_txn_env *env, nu_txn_result *res);
+/* Every function that fills a nu_txn_result clears it first: the result passed in must not own allocations (free it with nu_txn_result_free before reuse). */
 
 /* Installs the release. Refuses when hold is set (NU_E_HELD), when the previous transaction cannot be finished, on any rule of the plan
  * (boot-critical, directory, config class), and when free space is short. Nothing is changed before the plan is durable in the journal. */
