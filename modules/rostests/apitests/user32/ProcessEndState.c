@@ -186,7 +186,10 @@ static LRESULT CALLBACK ChildWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             GetKeyboardState(Keys);
             Keys[VK_LBUTTON] |= 0x80;
             SetKeyboardState(Keys);
+            /* the point is judged against the position of the mouse messages of this window, which are in
+               client coordinates */
             GetCursorPos(&pt);
+            ScreenToClient(hwnd, &pt);
             Ready();
             DragDetect(hwnd, pt);
         }
