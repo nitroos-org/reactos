@@ -119,6 +119,7 @@ list(APPEND SOURCE
     ConsoleAliasLongStrings.c
     ConsoleAliasesMultiByte.c
     ConsoleBigWrite.c
+    ConsoleBufferInfoEx.c
     ConsoleBigCellWrite.c
     ConsoleFillWide.c
     ConsoleBufferShrink.c
