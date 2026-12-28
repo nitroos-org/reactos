@@ -117,6 +117,10 @@ typedef union _EHCI_USB_STATUS {
 
 C_ASSERT(sizeof(EHCI_USB_STATUS) == sizeof(ULONG));
 
+/* A controller halts within 16 micro-frames (2 ms) after Run/Stop is cleared; the wait allows ten times that */
+#define EHCI_HALT_TIMEOUT_MS           20
+#define EHCI_HALT_POLL_MS              1
+
 #define EHCI_INTERRUPT_MASK  0x3F
 
 typedef union _EHCI_INTERRUPT_ENABLE {

@@ -987,6 +987,8 @@ EHCI_InitializeHardware(IN PEHCI_EXTENSION EhciExtension)
     PEHCI_HC_CAPABILITY_REGISTERS CapabilityRegisters;
     PEHCI_HW_REGISTERS OperationalRegs;
     EHCI_USB_COMMAND Command;
+    EHCI_USB_STATUS Status;
+    ULONG Waited;
     LARGE_INTEGER EndTime;
     LARGE_INTEGER CurrentTime;
     EHCI_HC_STRUCTURAL_PARAMS StructuralParams;
@@ -995,6 +997,37 @@ EHCI_InitializeHardware(IN PEHCI_EXTENSION EhciExtension)
 
     OperationalRegs = EhciExtension->OperationalRegs;
     CapabilityRegisters = EhciExtension->CapabilityRegisters;
+
+    /* The controller is reset only when it has halted: a controller the firmware left running is stopped first */
+    Command.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG);
+    Status.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcStatus.AsULONG);
+
+    if (Command.Run || !Status.HCHalted)
+    {
+        Command.Run = 0;
+        WRITE_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG, Command.AsULONG);
+
+        for (Waited = 0; ; Waited += EHCI_HALT_POLL_MS)
+        {
+            Status.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcStatus.AsULONG);
+
+            if (Status.HCHalted || Waited >= EHCI_HALT_TIMEOUT_MS)
+                break;
+
+            RegPacket.UsbPortWait(EhciExtension, EHCI_HALT_POLL_MS);
+        }
+
+        if (Status.HCHalted)
+        {
+            DPRINT1("EHCI_InitializeHardware: controller was running, halted after %lu ms\n", Waited);
+        }
+        else
+        {
+            DPRINT1("EHCI_InitializeHardware: controller not halted after %lu ms, resetting it anyway (USBSTS 0x%08lX)\n",
+                    Waited,
+                    Status.AsULONG);
+        }
+    }
 
     Command.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG);
     Command.Reset = 1;
