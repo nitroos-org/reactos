@@ -332,6 +332,55 @@ static void RunMixed(void)
     }
 }
 
+/* The ordinary call: the content is the replacement's, the access list and the hidden attribute are the replaced file's */
+static void RunPlain(BOOL WithBackup)
+{
+    WCHAR Target[MAX_PATH], Source[MAX_PATH], Backup[MAX_PATH], Text[512], Expected[512];
+    const char *Call = WithBackup ? "ReplaceFile with a backup" : "ReplaceFile";
+    char Data[16] = { 0 };
+    DWORD Read = 0;
+    HANDLE File;
+    BOOL Ok;
+
+    Path(Target, L"ptarget.txt");
+    Path(Source, L"psource.txt");
+    Path(Backup, L"pbackup.txt");
+    Cleanup();
+    if (!MakeFile(L"ptarget.txt") || !MakeFile(L"psource.txt") ||
+        !SetDacl(L"ptarget.txt", L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;WD)") ||
+        !SetDacl(L"psource.txt", L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFW;;;WD)"))
+    {
+        skip("%s: the files cannot be made\n", Call);
+        return;
+    }
+    File = CreateFileW(Source, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File != INVALID_HANDLE_VALUE)
+    {
+        WriteFile(File, "source", 6, &Read, NULL);
+        CloseHandle(File);
+    }
+    SetFileAttributesW(Target, FILE_ATTRIBUTE_HIDDEN);
+    GetDacl(L"ptarget.txt", Expected, _countof(Expected));
+    Ok = ReplaceFileW(Target, Source, WithBackup ? Backup : NULL, 0, NULL, NULL);
+    ok(Ok, "%s failed: %lu\n", Call, GetLastError());
+    if (!Ok)
+        return;
+    ok(GetFileAttributesW(Source) == INVALID_FILE_ATTRIBUTES, "%s: the replacement name is still there\n", Call);
+    ok((GetFileAttributesW(Target) & FILE_ATTRIBUTE_HIDDEN) != 0, "%s: the result is not hidden\n", Call);
+    GetDacl(L"ptarget.txt", Text, _countof(Text));
+    ok(wcscmp(Text, Expected) == 0, "%s: the access list is not the one of the replaced file: %ls, expected %ls\n", Call, Text, Expected);
+    File = CreateFileW(Target, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "%s: the result cannot be opened: %lu\n", Call, GetLastError());
+    if (File != INVALID_HANDLE_VALUE)
+    {
+        ReadFile(File, Data, sizeof(Data) - 1, &Read, NULL);
+        CloseHandle(File);
+        ok(Read == 6 && !memcmp(Data, "source", 6), "%s: the content is not the replacement's (%lu bytes)\n", Call, Read);
+    }
+    if (WithBackup)
+        ok(GetFileAttributesW(Backup) != INVALID_FILE_ATTRIBUTES, "%s: the backup is missing\n", Call);
+}
+
 static void Run(BOOL Replace)
 {
     const char *Call = Replace ? "ReplaceFile" : "MoveFileEx";
@@ -476,6 +525,52 @@ static void RunSameName(BOOL WithBackup)
     ok(GetFileAttributesW(Backup) == INVALID_FILE_ATTRIBUTES, "Same name, backup %d: the backup name exists\n", WithBackup);
 }
 
+/* The backup name is the replacement's own name: error 1175 each time (Windows 10, 19045), the replaced file stays under its
+   name, the replacement under its own with the replaced file's access list when it was given one. Case 0: same spelling, 1:
+   the name in upper case, 2: two plain files, 3: the name in the \\?\ form, 4: the 8.3 spelling of the name (also 1175 on
+   Windows 10, 19045) */
+static void RunBackupIsReplacement(int Case)
+{
+    WCHAR Target[MAX_PATH], Source[MAX_PATH], Backup[MAX_PATH], DaclTarget[512], DaclAfter[512];
+    BOOL Ok;
+    DWORD Error;
+    const WCHAR *SourceName = Case == 4 ? L"usource with a long name.txt" : L"usource.txt";
+
+    Path(Target, L"utarget.txt");
+    Path(Source, SourceName);
+    Path(Backup, Case == 1 ? L"USOURCE.TXT" : SourceName);
+    Cleanup();
+    WriteContent(L"utarget.txt", "TARGET");
+    WriteContent(SourceName, "SOURCE");
+    if (Case == 3)
+        _snwprintf(Backup, _countof(Backup), L"\\\\?\\%ls", Source);
+    if (Case == 4 && (!GetShortPathNameW(Source, Backup, _countof(Backup)) || !wcscmp(Backup, Source)))
+    {
+        skip("The volume gives the replacement no 8.3 name\n");
+        return;
+    }
+    if (Case != 2 && (!SetDacl(L"utarget.txt", L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;WD)") ||
+                      !SetDacl(SourceName, L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFW;;;WD)")))
+    {
+        skip("The files cannot be made\n");
+        return;
+    }
+    GetDacl(L"utarget.txt", DaclTarget, _countof(DaclTarget));
+    SetLastError(0xdeadbeef);
+    Ok = ReplaceFileW(Target, Source, Backup, 0, NULL, NULL);
+    Error = GetLastError();
+    ok(!Ok, "Backup is the replacement, case %d: ReplaceFile succeeded\n", Case);
+    ok(Error == ERROR_UNABLE_TO_REMOVE_REPLACED, "Backup is the replacement, case %d: error %lu\n", Case, Error);
+    ok(FileHasContent(L"utarget.txt", "TARGET"), "Backup is the replacement, case %d: the replaced file is not under its name\n", Case);
+    ok(FileHasContent(SourceName, "SOURCE"), "Backup is the replacement, case %d: the replacement is not under its own name\n", Case);
+    if (Case != 2)
+    {
+        GetDacl(SourceName, DaclAfter, _countof(DaclAfter));
+        ok(wcscmp(DaclTarget, DaclAfter) == 0, "Backup is the replacement, case %d: the access list of the replacement is %ls, expected %ls\n",
+           Case, DaclAfter, DaclTarget);
+    }
+}
+
 START_TEST(ReplaceFileSecurity)
 {
     WCHAR Temp[MAX_PATH];
@@ -493,6 +588,8 @@ START_TEST(ReplaceFileSecurity)
 
     Run(FALSE);
     Run(TRUE);
+    RunPlain(FALSE);
+    RunPlain(TRUE);
     RunFailing(0);
     RunFailing(1);
     RunBackupFails(0);
@@ -500,6 +597,11 @@ START_TEST(ReplaceFileSecurity)
     RunBackupFails(2);
     RunSameName(FALSE);
     RunSameName(TRUE);
+    RunBackupIsReplacement(0);
+    RunBackupIsReplacement(1);
+    RunBackupIsReplacement(2);
+    RunBackupIsReplacement(3);
+    RunBackupIsReplacement(4);
     RunNoLabel(FALSE);
     RunNoLabel(TRUE);
     if (g_Audit)
