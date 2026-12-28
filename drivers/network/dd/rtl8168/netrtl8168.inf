@@ -1,0 +1,59 @@
+; NETRTL8168.INF
+
+; Installation file for Realtek RTL8168/8111 PCI Express network adapters
+
+[Version]
+Signature  = "$Windows NT$"
+;Signature  = "$ReactOS$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %ReactOS%
+DriverVer  = 12/28/2026,1.00
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%RealtekMfg% = RealtekMfg
+
+; Revision 15 is the RTL8168H/8111H. The driver checks the chip version again and refuses one it does not know.
+[RealtekMfg]
+%Rtl8168H.DeviceDesc% = Rtl8168_Inst.ndi,PCI\VEN_10EC&DEV_8168&REV_15
+
+;---------------------------- RTL8168 DRIVER ----------------------------
+
+[Rtl8168_Inst.ndi.NT]
+Characteristics = 0x4 ; NCF_PHYSICAL
+BusType = 5 ; PCIBus
+AddReg = Rtl8168_AddReg.NT
+CopyFiles = Rtl8168_CopyFiles.NT
+
+[Rtl8168_CopyFiles.NT]
+rtl8168.sys
+
+[Rtl8168_AddReg.NT]
+HKR, Ndi,            Service,    0, "rtl8168"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[Rtl8168_Inst.ndi.NT.Services]
+AddService = rtl8168, 0x00000002, Rtl8168_Service_Inst
+
+[Rtl8168_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\rtl8168.sys
+LoadOrderGroup = NDIS
+
+;-------------------------------- STRINGS -------------------------------
+
+[Strings]
+; Non-localizable
+ReactOS = "ReactOS Project"
+
+RealtekMfg = "Realtek"
+
+; Localizable
+Rtl8168H.DeviceDesc = "Realtek RTL8168H/8111H PCI Express Gigabit Ethernet Adapter"
