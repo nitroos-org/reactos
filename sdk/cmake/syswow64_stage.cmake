@@ -3,6 +3,7 @@
 # Run in script mode by the syswow64_stage target (sdk/cmake/syswow64.cmake):
 #   cmake -D MANIFEST=<guest manifest> -D LIST=<syswow64.lst> -D DLL_EXPORT_VERSION=<level> -D OUT=<dir>
 #         [-D LIVECD_IN=<lst> -D LIVECD_OUT=<lst>] [-D BOOTCD_IN=<lst> -D BOOTCD_OUT=<lst>]
+#         [-D TESTS=<ON when the build has the test suite: lines "@tests <file>" count>]
 #         -P syswow64_stage.cmake
 #
 # Writes:
@@ -40,6 +41,13 @@ file(STRINGS "${LIST}" _lines REGEX "^[^#]")
 set(_wanted "")
 foreach(_line ${_lines})
     string(STRIP "${_line}" _line)
+    # "@tests <file>" is only part of the list in a build with the test suite
+    if(_line MATCHES "^@tests[ \t]+(.+)$")
+        if(NOT TESTS)
+            continue()
+        endif()
+        set(_line "${CMAKE_MATCH_1}")
+    endif()
     # "@0x600 <file>" is only part of the list at that export level and later
     if(_line MATCHES "^@(0x[0-9A-Fa-f]+)[ \t]+(.+)$")
         if(DLL_EXPORT_VERSION LESS ${CMAKE_MATCH_1})

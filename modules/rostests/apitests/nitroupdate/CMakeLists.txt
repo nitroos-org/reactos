@@ -23,6 +23,15 @@ set_module_type(nitroupdate_tool win32cui)
 add_importlibs(nitroupdate_tool wininet ntdll advapi32 msvcrt kernel32)
 add_rostests_file(TARGET nitroupdate_tool)
 
+# Driver of the update commands against a lab mirror (test key ids, root file from the command line, a stand-in for a power cut); see its header.
+# Installed with the rostests only.
+add_executable(nitroupdate_mirror nitroupdate_mirror.c)
+target_link_libraries(nitroupdate_mirror nitroupd_win32_test)
+target_compile_definitions(nitroupdate_mirror PRIVATE NU_TEST_HOOKS)
+set_module_type(nitroupdate_mirror win32cui)
+add_importlibs(nitroupdate_mirror wininet ntdll advapi32 msvcrt kernel32)
+add_rostests_file(TARGET nitroupdate_mirror)
+
 # The update engine through its Windows backend on a real volume (scratch roots only; run from the harness, see the header of nitroupdate_w32test.c)
 add_executable(nitroupdate_w32test nitroupdate_w32test.c)
 target_link_libraries(nitroupdate_w32test nitroupd_win32_test)

@@ -217,6 +217,7 @@ TuiSwapConsole(INT Next)
     static PTUI_CONSOLE_DATA SwapConsole = NULL; /* Console we are thinking about swapping with */
     DWORD BytesReturned;
     ANSI_STRING Title;
+    UNICODE_STRING TitleW;
     PVOID Buffer;
     PCOORD pos;
 
@@ -230,13 +231,17 @@ TuiSwapConsole(INT Next)
         if (!SwapConsole) SwapConsole = ActiveConsole;
 
         SwapConsole = (0 < Next ? GetNextConsole(SwapConsole) : GetPrevConsole(SwapConsole));
-        Title.MaximumLength = RtlUnicodeStringToAnsiSize(&SwapConsole->Console->Title);
+        /* The part of a very long title that a UNICODE_STRING holds is shown */
+        TitleW.Buffer = SwapConsole->Console->Title.Buffer;
+        TitleW.Length = (USHORT)min(SwapConsole->Console->Title.Length, UNICODE_STRING_MAX_BYTES);
+        TitleW.MaximumLength = TitleW.Length;
+        Title.MaximumLength = RtlUnicodeStringToAnsiSize(&TitleW);
         Title.Length = 0;
         Buffer = ConsoleAllocHeap(0, sizeof(COORD) + Title.MaximumLength);
         pos = (PCOORD)Buffer;
         Title.Buffer = (PVOID)((ULONG_PTR)Buffer + sizeof(COORD));
 
-        RtlUnicodeStringToAnsiString(&Title, &SwapConsole->Console->Title, FALSE);
+        RtlUnicodeStringToAnsiString(&Title, &TitleW, FALSE);
         pos->X = (PhysicalConsoleSize.X - Title.Length) / 2;
         pos->Y = PhysicalConsoleSize.Y / 2;
         /* Redraw the console to clear off old title */

@@ -782,6 +782,37 @@ static int h_rec(void *ctx, const char *dest, uint8_t out[32])
     return 1;
 }
 
+/* The plan of a release against the installed system: the files on the disk, the engine's boot list and the installed record. Used by the apply
+ * itself and, through nu_txn_plan, by every command that tells what an apply would do, so that what is shown is what is done. */
+static int plan_with(const nu_txn_env *env, const inst *in, const nu_release *rel, nu_plan *plan, const char **offender)
+{
+    hostctx hc;
+    nu_host host;
+
+    hc.env = env;
+    hc.in = in;
+    memset(&host, 0, sizeof(host));
+    host.file_hash = h_hash;
+    host.is_boot_critical = h_boot;
+    host.recorded_hash = h_rec;
+    host.ctx = &hc;
+    return nu_plan_delta(rel, &host, plan, offender);
+}
+
+int nu_txn_plan(const nu_txn_env *env, const nu_release *rel, nu_plan *plan, const char **offender)
+{
+    inst in;
+    int rc;
+
+    memset(plan, 0, sizeof(*plan));
+    rc = inst_load(env, &in);
+    if (rc)
+        return rc;
+    rc = rel->requires_reinstall ? NU_E_BELOW_MIN : plan_with(env, &in, rel, plan, offender);
+    inst_free(&in);
+    return rc;
+}
+
 /* ---------------------------------------------------------------- sources of new bytes */
 typedef struct src
 {
@@ -1554,8 +1585,6 @@ static int cmp_rel_lc(const void *a, const void *b) { return strcmp(*(char *cons
 int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blobs *blobs, nu_txn_result *res)
 {
     inst in;
-    hostctx hc;
-    nu_host host;
     nu_plan plan;
     mani m;
     metaset meta;
@@ -1582,10 +1611,7 @@ int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blob
     if (rc) return rc;
     if (rel->requires_reinstall) { rc = NU_E_BELOW_MIN; goto out; }
 
-    hc.env = env; hc.in = &in;
-    memset(&host, 0, sizeof(host));
-    host.file_hash = h_hash; host.is_boot_critical = h_boot; host.recorded_hash = h_rec; host.ctx = &hc;
-    rc = nu_plan_delta(rel, &host, &plan, &off);
+    rc = plan_with(env, &in, rel, &plan, &off);
     if (rc) { note(res, off); goto out; }
 
     /* files the installed record has and the release no longer has: removed when they are still what the record says */

@@ -14,6 +14,9 @@
  *
  * The key is sent with SendInput to a console window of its own, which the test starts as a child
  * process: it reports in a file and its exit code is the number of failed checks.
+ *
+ * The display mode and the event come first, the window follows (it is minimized and then shown at its new size). On a
+ * busy computer that takes several seconds: the test waits for the window, and checks what it is then.
  */
 
 #include "precomp.h"
@@ -28,6 +31,8 @@
 #ifndef CONSOLE_WINDOWED_MODE
 #define CONSOLE_WINDOWED_MODE   2
 #endif
+
+#define SWITCH_TIMEOUT  30000   /* the longest wait for the window to follow a switch */
 
 static HANDLE hIn, hOut;
 static HWND hWnd;
@@ -106,6 +111,51 @@ static VOID Collect(DWORD Ms, int *AltDown, int *EnterAlt, int *Resize, COORD *L
                     (*EnterAlt)++;
             }
         }
+    }
+}
+
+/* The window covers the screen, up to the part of a character cell that is left (and a scroll bar) */
+static BOOL CoversScreen(const RECT *Rect)
+{
+    return Rect->right - Rect->left >= GetSystemMetrics(SM_CXSCREEN) - 2 * 17 &&
+           Rect->bottom - Rect->top >= GetSystemMetrics(SM_CYSCREEN) - 2 * 17;
+}
+
+/*
+ * Reads the input queue until the switch is complete: the program was told, the display mode is the new one and the
+ * window is where it belongs (at Rect; without one, over the screen or not). Then it reads on for a moment, for an
+ * event too many.
+ */
+static VOID CollectSwitch(BOOL FullScreen, const RECT *Rect, int *AltDown, int *EnterAlt, int *Resize, COORD *LastSize)
+{
+    DWORD Start = GetTickCount();
+    STATE Now;
+
+    do
+    {
+        Collect(100, AltDown, EnterAlt, Resize, LastSize);
+        GetState(&Now);
+        if (*Resize != 0 && Now.ModeOk && (Now.Mode != 0) == FullScreen && !IsIconic(hWnd) &&
+            (Rect ? EqualRect(&Now.Rect, Rect) : CoversScreen(&Now.Rect) == FullScreen))
+            break;
+    } while (GetTickCount() - Start < SWITCH_TIMEOUT);
+    Collect(1000, AltDown, EnterAlt, Resize, LastSize);
+}
+
+/* Waits until the window is not minimized and stays where it is for half a second */
+static VOID WaitForWindow(VOID)
+{
+    DWORD Start = GetTickCount(), Since = Start;
+    RECT Last, Now;
+
+    GetWindowRect(hWnd, &Last);
+    while (GetTickCount() - Start < SWITCH_TIMEOUT && GetTickCount() - Since < 500)
+    {
+        Sleep(50);
+        GetWindowRect(hWnd, &Now);
+        if (IsIconic(hWnd) || !EqualRect(&Now, &Last))
+            Since = GetTickCount();
+        Last = Now;
     }
 }
 
@@ -206,7 +256,7 @@ static BOOL TestFullScreen(const STATE *Windowed)
     FlushConsoleInputBuffer(hIn);
     if (!SendAltEnter())
         return FALSE;
-    Collect(3000, &AltDown, &Enter, &Resize, &Size);
+    CollectSwitch(TRUE, NULL, &AltDown, &Enter, &Resize, &Size);
     GetState(&Full);
 
     CHECK(AltDown >= 1, "full screen: the program read no Alt key press");
@@ -233,7 +283,7 @@ static BOOL TestFullScreen(const STATE *Windowed)
     CHECK(Full.Rect.left >= 0 && Full.Rect.top >= 0 && Full.Rect.right <= CX && Full.Rect.bottom <= CY,
           "full screen: the console window (%ld,%ld)-(%ld,%ld) is not within the %dx%d screen",
           Full.Rect.left, Full.Rect.top, Full.Rect.right, Full.Rect.bottom, CX, CY);
-    CHECK(Full.Rect.right - Full.Rect.left >= CX - 2 * 17 && Full.Rect.bottom - Full.Rect.top >= CY - 2 * 17,
+    CHECK(CoversScreen(&Full.Rect),
           "full screen: the console window is %ldx%ld on a %dx%d screen",
           Full.Rect.right - Full.Rect.left, Full.Rect.bottom - Full.Rect.top, CX, CY);
     return TRUE;
@@ -252,6 +302,7 @@ static VOID TestSetSizeInFullScreen(VOID)
     COORD Size = {0, 0};
     BOOL Ret;
     DWORD Error;
+    int i;
 
     GetConsoleScreenBufferInfo(hOut, &Info);
     Wanted.X = Info.dwSize.X + 10;
@@ -260,7 +311,9 @@ static VOID TestSetSizeInFullScreen(VOID)
     SetLastError(0xdeadbeef);
     Ret = SetConsoleScreenBufferSize(hOut, Wanted);
     Error = GetLastError();
-    Collect(1500, &AltDown, &Enter, &Resize, &Size);
+    for (i = 0; i < 100 && Resize == 0; i++)
+        Collect(100, &AltDown, &Enter, &Resize, &Size);
+    Collect(500, &AltDown, &Enter, &Resize, &Size);
     GetConsoleScreenBufferInfo(hOut, &After);
     CHECK(Ret, "full screen: SetConsoleScreenBufferSize(%dx%d) failed with %lu", Wanted.X, Wanted.Y, Error);
     CHECK(After.dwSize.X == Wanted.X && After.dwSize.Y == Wanted.Y,
@@ -279,7 +332,7 @@ static BOOL TestBackToWindow(const STATE *Windowed)
     FlushConsoleInputBuffer(hIn);
     if (!SendAltEnter())
         return FALSE;
-    Collect(3000, &AltDown, &Enter, &Resize, &Size);
+    CollectSwitch(FALSE, &Windowed->Rect, &AltDown, &Enter, &Resize, &Size);
     GetState(&After);
 
     CHECK(Resize == 1, "windowed again: the program read %d WINDOW_BUFFER_SIZE_EVENT records (expected 1)", Resize);
@@ -311,6 +364,8 @@ static VOID TestBuffers(VOID)
     HANDLE hSecond;
     CONSOLE_SCREEN_BUFFER_INFO A0, B0, Full, FullA, Now;
     STATE Windowed;
+    int AltDown = 0, Enter = 0, Resize = 0;
+    COORD Size = {0, 0};
 
     hSecond = CreateConsoleScreenBuffer(GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                         NULL, CONSOLE_TEXTMODE_BUFFER, NULL);
@@ -321,6 +376,7 @@ static VOID TestBuffers(VOID)
     }
     WriteLine(hOut);
     WriteLine(hSecond);
+    WaitForWindow();
     GetState(&Windowed);
     A0 = Windowed.Info;
     GetConsoleScreenBufferInfo(hSecond, &B0);
@@ -336,7 +392,7 @@ static VOID TestBuffers(VOID)
     FlushConsoleInputBuffer(hIn);
     if (!SendAltEnter())
         goto Done;
-    Sleep(1500);
+    CollectSwitch(FALSE, NULL, &AltDown, &Enter, &Resize, &Size);
     /*
      * Ours: every buffer that was fitted is back as it was. Windows 10 (measured, 1280x800 and 800x600) does not
      * restore a buffer once the program has switched buffers in full screen: the first buffer keeps its full
@@ -403,6 +459,7 @@ static DWORD ChildMain(PCWSTR ReportFile)
 
     /* One buffer: a line of 120 characters survives the round trip, wherever the screen is narrower than it */
     WriteLine(hOut);
+    WaitForWindow();
     GetState(&Windowed);
     if (TestFullScreen(&Windowed))
     {
@@ -459,7 +516,7 @@ START_TEST(ConsoleAltEnter)
         return;
     }
     CloseHandle(ProcessInfo.hThread);
-    Wait = WaitForSingleObject(ProcessInfo.hProcess, 120000);
+    Wait = WaitForSingleObject(ProcessInfo.hProcess, 240000);
     ok(Wait == WAIT_OBJECT_0, "the child did not end\n");
     if (Wait != WAIT_OBJECT_0)
     {

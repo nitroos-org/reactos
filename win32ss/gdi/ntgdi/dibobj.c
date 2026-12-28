@@ -593,6 +593,8 @@ NtGdiSetDIBitsToDeviceInternal(
     PVOID pvBitsSafe;
     BOOL bResult;
     NTSTATUS Status = STATUS_SUCCESS;
+    BOOL bRle, bScans;
+    INT LinesDrawn = 0;
 
     if (!Bits || !bmi) return 0;
 
@@ -662,7 +664,15 @@ NtGdiSetDIBitsToDeviceInternal(
            bmi->bmiHeader.biBitCount,
            XSrc, YSrc, XDest, YDest);
 
-    if (YDest < 0)
+    bRle = (bmi->bmiHeader.biCompression == BI_RLE8) || (bmi->bmiHeader.biCompression == BI_RLE4);
+    /* Which calls have their scan lines placed here, and get them unchanged from gdi32: SetDIBitsToDevice there makes
+       the same test. A negative width or height, a StartScan past 6000 (10000 for an image of no more than 10000
+       lines) and a DC handle of another type take the older way below */
+    bScans = !bRle && (LONG)Width >= 0 && (LONG)Height >= 0 &&
+             (StartScan <= 6000 || (StartScan <= 10000 && abs(bmi->bmiHeader.biHeight) <= 10000)) &&
+             GDI_HANDLE_GET_TYPE(hDC) == GDILoObjType_LO_DC_TYPE;
+
+    if (YDest < 0 && !bScans)
     {
         ScanLines = min(ScanLines, abs(bmi->bmiHeader.biHeight) - StartScan);
     }
@@ -682,10 +692,22 @@ NtGdiSetDIBitsToDeviceInternal(
         goto Exit;
     }
 
-    if (pDC->dctype == DCTYPE_INFO)
+    /* A mirrored DC takes the older way too */
+    if (bScans && (pDC->pdcattr->dwLayout & LAYOUT_RTL))
     {
-        /* An information DC takes the call and draws nothing: the line count is the result, as for a memory DC
-           (Windows 10) */
+        bScans = FALSE;
+        if (YDest < 0)
+            ScanLines = min(ScanLines, abs(bmi->bmiHeader.biHeight) - StartScan);
+        if (ScanLines == 0)
+        {
+            ret = 0;
+            goto Exit;
+        }
+    }
+
+    if (pDC->dctype == DCTYPE_INFO && !bScans)
+    {
+        /* An information DC takes the call and draws nothing: the line count is the result */
         ret = ScanLines;
         goto Exit;
     }
@@ -700,15 +722,60 @@ NtGdiSetDIBitsToDeviceInternal(
     rcDest.top += pDC->ptlDCOrig.y;
     rcDest.right = rcDest.left + Width;
     rcDest.bottom = rcDest.top + Height;
-    rcDest.top += StartScan;
+    ptSource.x = XSrc;
+    ptSource.y = YSrc;
+
+    if (bScans)
+    {
+        /* The caller's buffer holds the scan lines StartScan .. StartScan + LinesDrawn - 1 of the image, counted from
+           the bottom as YSrc is, in the buffer order of the image (top-down: the highest line first). Line YSrc lands on
+           the last row of the destination rectangle. Measured on Windows 10 */
+        const BOOL bTopDown = bmi->bmiHeader.biHeight < 0;
+        const LONG ImageLines = abs(bmi->bmiHeader.biHeight);
+        LONGLONG SourceTop = (LONGLONG)YSrc + Height;
+        LONGLONG FirstRow, Top, Bottom;
+
+        if (bTopDown)
+            LinesDrawn = ScanLines;
+        else if (StartScan < (DWORD)ImageLines)
+            LinesDrawn = min(ScanLines, ImageLines - StartScan);
+
+        /* The return value: the lines passed, but for a bottom-up image at most those from StartScan up to the top of the
+           source rectangle or the image (a StartScan above that leaves it unchanged, as Windows does) */
+        if (!bTopDown)
+            SourceTop = min(SourceTop, ImageLines);
+        if (SourceTop <= 0)
+            ret = 0;
+        else if (bTopDown)
+            ret = ScanLines;
+        else
+            ret = min(ScanLines, (DWORD)(SourceTop - StartScan));
+
+        /* An information DC returns what a memory DC does and draws nothing (Windows 10) */
+        if (pDC->dctype == DCTYPE_INFO)
+            goto Exit;
+
+        /* Destination row of the first scan line in the buffer, and the rows both it and the rectangle cover */
+        FirstRow = rcDest.top + (LONGLONG)Height + YSrc - StartScan - LinesDrawn;
+        Top = max((LONGLONG)rcDest.top, FirstRow);
+        Bottom = min((LONGLONG)rcDest.bottom, FirstRow + LinesDrawn);
+        if (Top >= Bottom)
+        {
+            goto Exit;
+        }
+        rcDest.top = (LONG)Top;
+        rcDest.bottom = (LONG)Bottom;
+        ptSource.y = (LONG)(Top - FirstRow);
+    }
+    else
+    {
+        rcDest.top += StartScan;
+    }
 
     if (pDC->fs & (DC_ACCUM_APP|DC_ACCUM_WMGR))
     {
        IntUpdateBoundsRect(pDC, &rcDest);
     }
-
-    ptSource.x = XSrc;
-    ptSource.y = YSrc;
 
     /* Run length data is decoded as a whole image of ScanLines lines, bottom-up. The source rectangle
        counts its lines from the bottom of the image and the destination rectangle from its top: the
@@ -739,12 +806,12 @@ NtGdiSetDIBitsToDeviceInternal(
     }
 
     SourceSize.cx = bmi->bmiHeader.biWidth;
-    SourceSize.cy = ScanLines;
+    SourceSize.cy = bScans ? LinesDrawn : ScanLines;
 
     //DIBWidth = WIDTH_BYTES_ALIGN32(SourceSize.cx, bmi->bmiHeader.biBitCount);
 
     hSourceBitmap = GreCreateBitmapEx(bmi->bmiHeader.biWidth,
-                                      ScanLines,
+                                      SourceSize.cy,
                                       0,
                                       BitmapFormat(bmi->bmiHeader.biBitCount,
                                                    bmi->bmiHeader.biCompression),
@@ -805,7 +872,8 @@ NtGdiSetDIBitsToDeviceInternal(
     if (!pSurf)
     {
         DC_vFinishBlit(pDC, NULL);
-        ret = ScanLines;
+        if (!bScans)
+            ret = ScanLines;
         goto Exit;
     }
 
@@ -851,7 +919,10 @@ NtGdiSetDIBitsToDeviceInternal(
     /* We're done */
     DC_vFinishBlit(pDC, NULL);
 
-    ret = bResult ? ScanLines : 0;
+    if (!bScans)
+        ret = bResult ? ScanLines : 0;
+    else if (!bResult)
+        ret = 0;
 
 Exit:
 

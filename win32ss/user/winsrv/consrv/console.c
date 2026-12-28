@@ -242,6 +242,33 @@ ConsoleFreeUnicodeString(IN PUNICODE_STRING UnicodeString)
 }
 
 
+static BOOLEAN
+ConsoleTitleCreate(IN OUT PCONSOLE_TITLE Title,
+                   IN PCWSTR Source)
+{
+    SIZE_T Size = (wcslen(Source) + 1) * sizeof(WCHAR);
+
+    Title->Buffer = ConsoleAllocHeap(HEAP_ZERO_MEMORY, Size);
+    if (Title->Buffer == NULL) return FALSE;
+
+    RtlCopyMemory(Title->Buffer, Source, Size);
+    Title->MaximumLength = (ULONG)Size;
+    Title->Length = (ULONG)Size - sizeof(WCHAR);
+
+    return TRUE;
+}
+
+static VOID
+ConsoleTitleFree(IN PCONSOLE_TITLE Title)
+{
+    if (Title->Buffer)
+    {
+        ConsoleFreeHeap(Title->Buffer);
+        RtlZeroMemory(Title, sizeof(*Title));
+    }
+}
+
+
 /* CONSOLE VALIDATION FUNCTIONS ***********************************************/
 
 /*
@@ -969,17 +996,17 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
     {
         if (LoadStringW(ConSrvDllInstance, IDS_CONSOLE_TITLE, DefaultTitle, sizeof(DefaultTitle) / sizeof(DefaultTitle[0])))
         {
-            ConsoleCreateUnicodeString(&Console->Title, DefaultTitle);
+            ConsoleTitleCreate(&Console->Title, DefaultTitle);
         }
         else
         {
-            ConsoleCreateUnicodeString(&Console->Title, BRAND_PRODUCT_NAME_W L" Console");
+            ConsoleTitleCreate(&Console->Title, BRAND_PRODUCT_NAME_W L" Console");
         }
     }
     else
     {
 #endif
-        ConsoleCreateUnicodeString(&Console->Title, ConsoleInfo->ConsoleTitle);
+        ConsoleTitleCreate(&Console->Title, ConsoleInfo->ConsoleTitle);
 #if 0
     }
 #endif
@@ -1164,7 +1191,7 @@ ConSrvDeleteConsole(PCONSRV_CONSOLE Console)
 
     /* Free the console title */
     ConsoleFreeUnicodeString(&Console->OriginalTitle);
-    ConsoleFreeUnicodeString(&Console->Title);
+    ConsoleTitleFree(&Console->Title);
 
     if (Console->Security) RtlDeleteSecurityObject(&Console->Security);
 
@@ -2594,13 +2621,17 @@ CON_API(SrvSetConsoleTitle,
         Length *= sizeof(WCHAR);
     }
 
+    /* The length of the title and its terminator are kept in ULONGs, which a request cannot make wrap */
+    if (Length > MAXULONG - sizeof(WCHAR))
+        return STATUS_INVALID_PARAMETER;
+
     /* Allocate a new buffer to hold the new title (NULL-terminated) */
     Buffer = ConsoleAllocHeap(HEAP_ZERO_MEMORY, Length + sizeof(WCHAR));
     if (!Buffer)
         return STATUS_NO_MEMORY;
 
     /* Free the old title */
-    ConsoleFreeUnicodeString(&Console->Title);
+    ConsoleTitleFree(&Console->Title);
 
     /* Copy title to console */
     Console->Title.Buffer = Buffer;

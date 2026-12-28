@@ -84,9 +84,10 @@ GuiCopyFromGraphicsBuffer(PGRAPHICS_SCREEN_BUFFER Buffer,
                       /* Coordinates / size of the repainted rectangle, in the framebuffer's frame */
                       0, 0,
                       selWidth, selHeight,
-                      /* Coordinates / size of the corresponding image portion, in the graphics screen-buffer's frame */
+                      /* Coordinates / size of the corresponding image portion, in the graphics screen-buffer's frame.
+                         YSrc counts from the bottom of the image */
                       GuiData->Selection.srSelection.Left,
-                      GuiData->Selection.srSelection.Top,
+                      Buffer->ScreenBufferSize.Y - GuiData->Selection.srSelection.Top - (LONG)selHeight,
                       0,
                       Buffer->ScreenBufferSize.Y, // == Buffer->BitMapInfo->bmiHeader.biHeight
                       Buffer->BitMap,
@@ -168,7 +169,7 @@ GuiPaintGraphicsBuffer(PGRAPHICS_SCREEN_BUFFER Buffer,
                       rcFramebuffer->bottom - rcFramebuffer->top,
                       /* Coordinates / size of the corresponding image portion, in the graphics screen-buffer's frame */
                       rcFramebuffer->left,
-                      rcFramebuffer->top,
+                      Buffer->ScreenBufferSize.Y - rcFramebuffer->bottom,
                       0,
                       Buffer->ScreenBufferSize.Y, // == Buffer->BitMapInfo->bmiHeader.biHeight
                       Buffer->BitMap,
