@@ -545,6 +545,11 @@ NtSecureConnectPort(OUT PHANDLE PortHandle,
         }
         _SEH2_END;
     }
+    else
+    {
+        /* The server is told the length all the same: it gets that many zero bytes */
+        RtlZeroMemory(ConnectMessage + 1, ConnectionInfoLength);
+    }
 
     /* Reset the status code */
     Status = STATUS_SUCCESS;

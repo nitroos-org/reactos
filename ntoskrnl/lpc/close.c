@@ -433,6 +433,7 @@ LpcpDeletePort(IN PVOID ObjectBody)
         LpcpDiscardDatagrams(Port);
 
         /* Setup the client died message */
+        RtlZeroMemory(&ClientDiedMsg, sizeof(ClientDiedMsg));
         ClientDiedMsg.h.u1.s1.TotalLength = sizeof(ClientDiedMsg);
         ClientDiedMsg.h.u1.s1.DataLength = sizeof(ClientDiedMsg.CreateTime);
         ClientDiedMsg.h.u2.ZeroInit = 0;
