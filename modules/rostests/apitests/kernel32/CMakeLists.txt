@@ -136,6 +136,7 @@ list(APPEND SOURCE
     CreateFileDirectory.c
     CreateRemoteThreadEx.c
     CreateThreadFromUserThread.c
+    CreateThreadRefused.c
     CsrAdoptedThreadChurn.c
     CreateProcess.c
     CreateProcessILOnly.c

@@ -41,6 +41,8 @@ function(add_wow64_apitest library)
     endif()
 endfunction()
 
+set(WOW64_APITEST_EXTRA_kernel32 CreateThreadRefused)
+
 # The sources of ../appx as a PE32 program: a 32-bit caller of the deployment client (the same program as appx_apitest; the guest build of SysWOW64
 # builds this directory, so it is built there too). Run as appx_wow64_apitest AppxUserPackages.
 add_executable(appx_wow64_apitest ${WOW64_APITEST_EXCLUDE} ../appx/appxbuild.c ../appx/appxlib.c ../appx/appxtests.c ../appx/testlist.c)
