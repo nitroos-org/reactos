@@ -142,14 +142,16 @@ START_TEST(CcPurgeCacheSection)
         ok_bool_true(Purged, "CcPurgeCacheSection without mapped pages returned");
 
         /* A view in system space outlives the section it was made from. Its owner keeps it as long as he likes, so
-         * the purge does not wait for it to go away */
+         * the purge does not wait for it to go away. Only the time shows a wait (it is 1 s): the purge returns FALSE
+         * either way. The shortest of three counts, so that one stall of the machine is not taken for a wait */
         Status = ObReferenceObjectByHandle(SectionHandle, 0, NULL, KernelMode, &Section, NULL);
         ok_eq_hex(Status, STATUS_SUCCESS);
         if (!skip(NT_SUCCESS(Status), "No section object\n"))
         {
             PVOID SystemView = NULL;
             SIZE_T ViewSize = VIEW_SIZE;
-            ULONGLONG Start, Milliseconds;
+            ULONGLONG Start, Milliseconds = ~0ULL;
+            ULONG i;
 
             Status = MmMapViewInSystemSpace(Section, &SystemView, &ViewSize);
             ok_eq_hex(Status, STATUS_SUCCESS);
@@ -160,12 +162,15 @@ START_TEST(CcPurgeCacheSection)
             {
                 (VOID)*(volatile UCHAR *)SystemView;
 
-                FsRtlAcquireFileExclusive(FileObject);
-                Start = KeQueryInterruptTime();
-                Purged = CcPurgeCacheSection(FileObject->SectionObjectPointer, NULL, 0, FALSE);
-                Milliseconds = (KeQueryInterruptTime() - Start) / 10000;
-                FsRtlReleaseFile(FileObject);
-                ok_bool_false(Purged, "CcPurgeCacheSection with a system view returned");
+                for (i = 0; i < 3; i++)
+                {
+                    FsRtlAcquireFileExclusive(FileObject);
+                    Start = KeQueryInterruptTime();
+                    Purged = CcPurgeCacheSection(FileObject->SectionObjectPointer, NULL, 0, FALSE);
+                    Milliseconds = min(Milliseconds, (KeQueryInterruptTime() - Start) / 10000);
+                    FsRtlReleaseFile(FileObject);
+                    ok_bool_false(Purged, "CcPurgeCacheSection with a system view returned");
+                }
                 ok(Milliseconds < 500, "The purge took %I64u ms\n", Milliseconds);
 
                 Status = MmUnmapViewInSystemSpace(SystemView);

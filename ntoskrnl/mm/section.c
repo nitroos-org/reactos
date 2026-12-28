@@ -6766,8 +6766,15 @@ MmMapViewInSystemSpaceEx (
      */
     if (NT_SUCCESS(Status) && !Section->u.Flags.filler0)
     {
-        MmLocateMemoryAreaByAddress(AddressSpace, *MappedBase)->SectionData.CountedInSystemMap = TRUE;
-        InterlockedIncrement(&Segment->SystemMapCount);
+        PMEMORY_AREA MemoryArea = MmLocateMemoryAreaByAddress(AddressSpace, *MappedBase);
+
+        /* The address space lock is still held, so the area of the view just made is there */
+        ASSERT(MemoryArea != NULL);
+        if (MemoryArea != NULL)
+        {
+            MemoryArea->SectionData.CountedInSystemMap = TRUE;
+            InterlockedIncrement(&Segment->SystemMapCount);
+        }
     }
 
     MmUnlockSectionSegment(Segment);
