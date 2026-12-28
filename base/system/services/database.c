@@ -5271,10 +5271,18 @@ ScmStartService(PSERVICE Service,
         return ERROR_SHUTDOWN_IN_PROGRESS;
     }
 
+    /* The record stays until the start has returned, also when the service is deleted meanwhile and its last handle
+     * is closed */
+    ScmReferenceService(Service);
+
     /* Only the named service gets the arguments; what it depends on is started without any */
     Chain.Depth = 0;
     Chain.dwStartTime = GetTickCount();
     dwError = ScmStartServiceInChain(Service, argc, argv, &Chain);
+
+    ScmLockDatabaseExclusive();
+    ScmDereferenceService(Service);
+    ScmUnlockDatabase();
 
     InterlockedDecrement(&ScmActiveWorkers);
 
@@ -5293,12 +5301,42 @@ ScmAutoStartOneService(PSERVICE Service)
 }
 
 
+/*
+ * Steps through the services of the database without the lock being held between two steps: returns the service after
+ * Service (the first one for NULL) with a reference, and gives back the reference of Service. A service with a
+ * reference stays in the list. Returns NULL at the end of the list.
+ */
+static PSERVICE
+ScmGetNextServiceReferenced(
+    _In_opt_ PSERVICE Service)
+{
+    PLIST_ENTRY ServiceEntry;
+    PSERVICE NextService = NULL;
+
+    ScmLockDatabaseExclusive();
+
+    ServiceEntry = (Service != NULL) ? Service->ServiceListEntry.Flink : ServiceListHead.Flink;
+    if (ServiceEntry != &ServiceListHead)
+    {
+        NextService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
+        ScmReferenceService(NextService);
+    }
+
+    /* This can delete the service: only after the step */
+    if (Service != NULL)
+        ScmDereferenceService(Service);
+
+    ScmUnlockDatabase();
+
+    return NextService;
+}
+
+
 VOID
 ScmAutoStartServices(VOID)
 {
     DWORD dwError;
     PLIST_ENTRY GroupEntry;
-    PLIST_ENTRY ServiceEntry;
     PSERVICE_GROUP CurrentGroup;
     PSERVICE CurrentService;
     WCHAR szSafeBootServicePath[MAX_PATH];
@@ -5341,12 +5379,19 @@ ScmAutoStartServices(VOID)
      * code (a StartService, a ControlService) must not wait for the pass while the pass waits for it.
      */
 
-    /* Clear 'ServiceVisited' flag (or set if not to start in Safe Mode) */
-    ServiceEntry = ServiceListHead.Flink;
-    while (ServiceEntry != &ServiceListHead)
+    /* The whole pass counts as a worker: it takes the database lock between two starts, and the shutdown must not delete
+     * that lock under it */
+    InterlockedIncrement(&ScmActiveWorkers);
+    if (ScmShutdown)
     {
-        CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
+        InterlockedDecrement(&ScmActiveWorkers);
+        return;
+    }
 
+    /* Clear 'ServiceVisited' flag (or set if not to start in Safe Mode) */
+    CurrentService = NULL;
+    while ((CurrentService = ScmGetNextServiceReferenced(CurrentService)) != NULL)
+    {
         /* Build the safe boot path */
         StringCchCopyW(szSafeBootServicePath, ARRAYSIZE(szSafeBootServicePath),
                        L"SYSTEM\\CurrentControlSet\\Control\\SafeBoot");
@@ -5406,8 +5451,6 @@ ScmAutoStartServices(VOID)
                 CurrentService->ServiceVisited = FALSE;
             }
         }
-
-        ServiceEntry = ServiceEntry->Flink;
     }
 
     /* Start all services which are members of an existing group */
@@ -5421,11 +5464,9 @@ ScmAutoStartServices(VOID)
         /* Start all services witch have a valid tag */
         for (i = 0; i < CurrentGroup->TagCount; i++)
         {
-            ServiceEntry = ServiceListHead.Flink;
-            while (ServiceEntry != &ServiceListHead)
+            CurrentService = NULL;
+            while ((CurrentService = ScmGetNextServiceReferenced(CurrentService)) != NULL)
             {
-                CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
-
                 if ((CurrentService->lpGroup == CurrentGroup) &&
                     (CurrentService->dwStartType == SERVICE_AUTO_START) &&
                     (CurrentService->ServiceVisited == FALSE) &&
@@ -5434,17 +5475,13 @@ ScmAutoStartServices(VOID)
                     CurrentService->ServiceVisited = TRUE;
                     ScmAutoStartOneService(CurrentService);
                 }
-
-                ServiceEntry = ServiceEntry->Flink;
              }
         }
 
         /* Start all services which have an invalid tag or which do not have a tag */
-        ServiceEntry = ServiceListHead.Flink;
-        while (ServiceEntry != &ServiceListHead)
+        CurrentService = NULL;
+        while ((CurrentService = ScmGetNextServiceReferenced(CurrentService)) != NULL)
         {
-            CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
-
             if ((CurrentService->lpGroup == CurrentGroup) &&
                 (CurrentService->dwStartType == SERVICE_AUTO_START) &&
                 (CurrentService->ServiceVisited == FALSE))
@@ -5452,19 +5489,15 @@ ScmAutoStartServices(VOID)
                 CurrentService->ServiceVisited = TRUE;
                 ScmAutoStartOneService(CurrentService);
             }
-
-            ServiceEntry = ServiceEntry->Flink;
         }
 
         GroupEntry = GroupEntry->Flink;
     }
 
     /* Start all services which are members of any non-existing group */
-    ServiceEntry = ServiceListHead.Flink;
-    while (ServiceEntry != &ServiceListHead)
+    CurrentService = NULL;
+    while ((CurrentService = ScmGetNextServiceReferenced(CurrentService)) != NULL)
     {
-        CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
-
         if ((CurrentService->lpGroup != NULL) &&
             (CurrentService->dwStartType == SERVICE_AUTO_START) &&
             (CurrentService->ServiceVisited == FALSE))
@@ -5472,16 +5505,12 @@ ScmAutoStartServices(VOID)
             CurrentService->ServiceVisited = TRUE;
             ScmAutoStartOneService(CurrentService);
         }
-
-        ServiceEntry = ServiceEntry->Flink;
     }
 
     /* Start all services which are not a member of any group */
-    ServiceEntry = ServiceListHead.Flink;
-    while (ServiceEntry != &ServiceListHead)
+    CurrentService = NULL;
+    while ((CurrentService = ScmGetNextServiceReferenced(CurrentService)) != NULL)
     {
-        CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
-
         if ((CurrentService->lpGroup == NULL) &&
             (CurrentService->dwStartType == SERVICE_AUTO_START) &&
             (CurrentService->ServiceVisited == FALSE))
@@ -5489,18 +5518,16 @@ ScmAutoStartServices(VOID)
             CurrentService->ServiceVisited = TRUE;
             ScmAutoStartOneService(CurrentService);
         }
-
-        ServiceEntry = ServiceEntry->Flink;
     }
 
     /* Clear 'ServiceVisited' flag again */
-    ServiceEntry = ServiceListHead.Flink;
-    while (ServiceEntry != &ServiceListHead)
+    CurrentService = NULL;
+    while ((CurrentService = ScmGetNextServiceReferenced(CurrentService)) != NULL)
     {
-        CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
         CurrentService->ServiceVisited = FALSE;
-        ServiceEntry = ServiceEntry->Flink;
     }
+
+    InterlockedDecrement(&ScmActiveWorkers);
 }
 
 
