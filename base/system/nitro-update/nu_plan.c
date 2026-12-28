@@ -126,7 +126,8 @@ const nu_dir_rule nu_dir_allow[] =
     { "repair", 1 }, { "resources/themes", 2 },
     { "syswow64", 1 }, { "syswow64/wbem", 1 }, { "syswow64/winmetadata", 1 },
     { "system32", 1 }, { "system32/drivers", 1 }, { "system32/drivers/etc", 1 },
-    { "system32/spool/drivers/color", 1 }, { "system32/spool/prtprocs/w32x86", 1 }, { "system32/spool/prtprocs/x64", 1 },
+    { "system32/spool/drivers/color", 1 }, { "system32/spool/drivers/w32x86/3", 1 }, { "system32/spool/drivers/x64/3", 1 },
+    { "system32/spool/prtprocs/w32x86", 1 }, { "system32/spool/prtprocs/x64", 1 },
     { "system32/wbem", 1 }, { "system32/windowspowershell/v1.0/modules", 3 }, { "system32/winmetadata", 1 },
     { "web/wallpaper", 1 }, { "winsxs", 2 },
     { NULL, 0 }

@@ -449,14 +449,16 @@ static void test_dir_allow_list(void)
         "system32/config/SYSTEM", "system32/en-US/x.mui", "syswow64/x/y.dll", "fonts/sub/x.ttf", "inf/sub/x.inf", "winsxs/a/b/c.dll",
         "bin/a/b/c/x.exe", "unlisted/x.dll", "system32/", "system32x/a.dll", "xsystem32/a.dll", "system3/a.dll", "fontsx/a.ttf", "inf2/a.inf",
         "a/b.dll", "system32/drivers/a/b/c.sys",
-        "system32/spool/printers/f.dll", "system32/spool/drivers/f.dll", "system32/spool/drivers/color/sub/f.dll", "system32/drivers/x/f.dll",
+        "system32/spool/printers/f.dll", "system32/spool/drivers/f.dll", "system32/spool/drivers/color/sub/f.dll",
+        "system32/spool/drivers/x64/3/sub/f.dll", "system32/spool/drivers/x64/f.dll", "system32/drivers/x/f.dll",
         "system32/WindowsPowerShell/v1.0/Modules/a/b/c/d/f.dll", "system32/WindowsPowerShell/v1.0/f.dll", "system32/drivers/etc/x/f.dll",
         "system32/spool/prtprocs/w32x86/sub/f.dll", "system32/spool/prtprocs/f.dll", "Microsoft.NET/Framework/v1.0.3705/sub/f.dll",
         "Microsoft.NET/Framework/v1.0.1234/fusion.dll", "Microsoft.NET/Framework/fusion.dll",
     };
     static const char *const accepted[] =
     {
-        "system32/spool/prtprocs/w32x86/winprint.dll", "System32/Spool/PrtProcs/x64/winprint.dll", "Microsoft.NET/Framework/v1.0.3705/fusion.dll",
+        "system32/spool/prtprocs/w32x86/winprint.dll", "System32/Spool/PrtProcs/x64/winprint.dll",
+        "system32/spool/drivers/w32x86/3/unidrvui.dll", "system32/spool/drivers/x64/3/unidrvui.dll", "Microsoft.NET/Framework/v1.0.3705/fusion.dll",
         "Microsoft.NET/Framework/v1.1.4322/fusion.dll", "Microsoft.NET/Framework/v2.0.50727/fusion.dll",
     };
     char buf[600];
