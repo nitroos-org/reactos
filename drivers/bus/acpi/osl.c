@@ -954,6 +954,10 @@ OslIsPciDevicePresent(ULONG BusNumber, ULONG SlotNumber)
     UINT32 ReadLength;
     PCI_COMMON_CONFIG PciConfig;
 
+    /* PCI bus numbers end at 255; ACPICA uses a higher one for a region below a bridge that is not present */
+    if (BusNumber > 0xFF)
+        return FALSE;
+
     /* Detect device presence by reading the PCI configuration space */
 
     ReadLength = HalGetBusDataByOffset(PCIConfiguration,
