@@ -302,6 +302,9 @@ typedef struct tagLISTVIEW_INFO
   COLORREF clrText;
   COLORREF clrTextBk;
 #ifdef __REACTOS__
+  BOOL bDrawingDragImage;  /* set while LVM_CREATEDRAGIMAGE draws the item */
+#endif
+#ifdef __REACTOS__
   BOOL bDefaultBkColor;
 #endif
   HBITMAP hBkBitmap;
@@ -4751,8 +4754,31 @@ static BOOL LISTVIEW_FillBkgnd(const LISTVIEW_INFO *infoPtr, HDC hdc, const RECT
     return TRUE;
 }
 
+#ifdef __REACTOS__
+/*
+ * Whether a selected item of a list without a text background colour is filled with the selection colour that
+ * prepaint_setup() chose for it: the highlight colour in a focused list, the face colour in a list without the
+ * focus that has LVS_SHOWSELALWAYS. A disabled list, shadow text, a parent that draws items itself
+ * (CDRF_NOTIFYITEMDRAW) and a drag image keep the label unfilled.
+ */
+static BOOL LISTVIEW_FillsSelection(const LISTVIEW_INFO *infoPtr, const LVITEMW *item,
+                                    const NMLVCUSTOMDRAW *nmlvcd, DWORD cdmode)
+{
+    if (infoPtr->clrTextBk != CLR_NONE || !(nmlvcd->nmcd.uItemState & CDIS_SELECTED))
+        return FALSE;
+    if (!infoPtr->bFocus && !(infoPtr->dwStyle & LVS_SHOWSELALWAYS))
+        return FALSE;
+    if (item->iSubItem && !(infoPtr->dwLvExStyle & LVS_EX_FULLROWSELECT))
+        return FALSE;
+    if ((infoPtr->dwLvExStyle & LVS_EX_TRANSPARENTSHADOWTEXT) || (cdmode & CDRF_NOTIFYITEMDRAW))
+        return FALSE;
+    return !infoPtr->bDrawingDragImage && IsWindowEnabled(infoPtr->hwndSelf);
+}
+#endif
+
 /* Draw main item or subitem */
-static void LISTVIEW_DrawItemPart(LISTVIEW_INFO *infoPtr, LVITEMW *item, const NMLVCUSTOMDRAW *nmlvcd, const POINT *pos)
+static void LISTVIEW_DrawItemPart(LISTVIEW_INFO *infoPtr, LVITEMW *item, const NMLVCUSTOMDRAW *nmlvcd, const POINT *pos,
+                                  DWORD cdmode)
 {
     RECT rcSelect, rcLabel, rcBox, rcStateIcon, rcIcon;
     const RECT *background;
@@ -4798,7 +4824,11 @@ static void LISTVIEW_DrawItemPart(LISTVIEW_INFO *infoPtr, LVITEMW *item, const N
     else
         background = &rcSelect;
 
+#ifdef __REACTOS__
+    if (nmlvcd->clrTextBk != CLR_NONE || LISTVIEW_FillsSelection(infoPtr, item, nmlvcd, cdmode))
+#else
     if (nmlvcd->clrTextBk != CLR_NONE)
+#endif
         ExtTextOutW(nmlvcd->nmcd.hdc, background->left, background->top, ETO_OPAQUE, background, NULL, 0, NULL);
 
     if (item->state & LVIS_FOCUSED)
@@ -5011,7 +5041,7 @@ static BOOL LISTVIEW_DrawItem(LISTVIEW_INFO *infoPtr, HDC hdc, INT nItem, ITERAT
             prepaint_setup(infoPtr, hdc, &temp_nmlvcd, subitems->nItem);
 
             if (!(subitemstage & CDRF_SKIPDEFAULT))
-                LISTVIEW_DrawItemPart(infoPtr, &lvItem, &temp_nmlvcd, &pos);
+                LISTVIEW_DrawItemPart(infoPtr, &lvItem, &temp_nmlvcd, &pos, cdmode);
 
             if (subitemstage & CDRF_NOTIFYPOSTPAINT)
                 subitemstage = notify_customdraw(infoPtr, CDDS_SUBITEM | CDDS_ITEMPOSTPAINT, &nmlvcd);
@@ -5020,7 +5050,7 @@ static BOOL LISTVIEW_DrawItem(LISTVIEW_INFO *infoPtr, HDC hdc, INT nItem, ITERAT
     else
     {
         prepaint_setup(infoPtr, hdc, &nmlvcd, FALSE);
-        LISTVIEW_DrawItemPart(infoPtr, &lvItem, &nmlvcd, &pos);
+        LISTVIEW_DrawItemPart(infoPtr, &lvItem, &nmlvcd, &pos, cdmode);
     }
 
 postpaint:
@@ -5663,6 +5693,9 @@ static HIMAGELIST LISTVIEW_CreateDragImage(LISTVIEW_INFO *infoPtr, INT iItem, LP
     FillRect(hdc, &rcItem, infoPtr->hBkBrush);
     
     pos.x = pos.y = 0;
+#ifdef __REACTOS__
+    infoPtr->bDrawingDragImage = TRUE;
+#endif
     if (LISTVIEW_DrawItem(infoPtr, hdc, iItem, NULL, pos, CDRF_DODEFAULT))
     {
         dragList = ImageList_Create(size.cx, size.cy, ILC_COLOR, 10, 10);
@@ -5672,6 +5705,9 @@ static HIMAGELIST LISTVIEW_CreateDragImage(LISTVIEW_INFO *infoPtr, INT iItem, LP
     else
         SelectObject(hdc, hOldbmp);
 
+#ifdef __REACTOS__
+    infoPtr->bDrawingDragImage = FALSE;
+#endif
     SelectObject(hdc, hOldFont);
     DeleteObject(hbmp);
     DeleteDC(hdc);

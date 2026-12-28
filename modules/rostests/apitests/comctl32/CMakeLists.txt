@@ -9,6 +9,7 @@ list(APPEND SOURCE
     ImageListWriteEx.c
     imagelist.c
     listview.c
+    listviewlabel.c
     propsheet.c
     propsheet_title.c
     statusbarsize.c
