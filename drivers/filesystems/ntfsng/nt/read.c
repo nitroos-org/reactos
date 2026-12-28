@@ -61,6 +61,7 @@ static NTSTATUS NgReadVolume(PNG_VCB Vcb, PIRP Irp, LONGLONG Offset, ULONG Lengt
         Status = STATUS_INSUFFICIENT_RESOURCES;
         goto out;
     }
+    RtlZeroMemory(Bounce, 64 * 1024);
     /* Per chunk under the core lock: a verify cannot mark the medium gone between the check and the read. */
     while (Done < Length)
     {
@@ -121,6 +122,7 @@ static int NgRdioTransfer(PNG_VCB Vcb, const struct ngc_dio *Dio, PUCHAR Buffer)
             int Failed;
             if (!Bounce)
                 return -2;
+            RtlZeroMemory(Bounce, Vcb->SectorSize);
             Failed = ngos_dev_read(Vcb->StorageDevice, Run->dev + Whole, Bounce, Vcb->SectorSize);
             if (!Failed)
                 RtlCopyMemory(Buffer + Run->boff + Whole, Bounce, Tail);
