@@ -951,8 +951,9 @@ SpiNotifyNCMetricsChanged(
     USER_HELD_POOL_ENTRY HeldList;
     int i;
 
-    /* The metrics are global: re-layout the windows on the screen (input desktop) */
-    pwndDesktop = UserGetDesktopWindow();
+    /* The metrics are global, but only the windows of the desktop of the caller are laid out again, as on Windows:
+       those of the desktop with the input are not when that is another one */
+    pwndDesktop = UserGetThreadDesktopWindow();
     if (!pwndDesktop)
         return FALSE;
 
