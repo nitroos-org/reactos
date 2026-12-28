@@ -195,6 +195,7 @@ DeliverMessage(_In_ PFLT_CONNECTION Connection,
     if (Capacity < sizeof(*Header) + Message->Length)
         return STATUS_BUFFER_TOO_SMALL;
 
+    RtlZeroMemory(Header, sizeof(*Header));
     Header->ReplyLength = Message->ReplyCapacity;
     Header->MessageId = Message->Id;
     RtlCopyMemory(Header + 1, Message->Data, Message->Length);
