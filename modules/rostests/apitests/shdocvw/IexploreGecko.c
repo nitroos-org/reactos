@@ -69,11 +69,17 @@ START_TEST(IexploreGecko)
         return;
     }
 
-    /* The engine is registered under the version the system uses: either really (Features) or by this test with an
-     * empty directory, which is all the browser looks at before it decides whether to offer the installer */
+    /* The browser finds the engine that Setup installed by its VERSION file in the system directory, without a registry
+     * value. Without it the engine is registered under the version the system uses: either really (Features) or by this
+     * test with an empty directory, which is all the browser looks at before it decides whether to offer the installer */
     szTemp[0] = UNICODE_NULL;
-    lError = RegOpenKeyExW(HKEY_LOCAL_MACHINE, GECKO_KEY, 0, KEY_QUERY_VALUE, &hKey);
-    if (lError == ERROR_SUCCESS)
+    GetSystemDirectoryW(szCmd, ARRAYSIZE(szCmd));
+    StringCchCatW(szCmd, ARRAYSIZE(szCmd), L"\\gecko\\2.47.4\\wine_gecko\\VERSION");
+    if (GetFileAttributesW(szCmd) != INVALID_FILE_ATTRIBUTES)
+    {
+        trace("the engine is in the system directory\n");
+    }
+    else if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, GECKO_KEY, 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
     {
         RegCloseKey(hKey);
     }

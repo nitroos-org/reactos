@@ -605,6 +605,9 @@ static void set_preferences(void)
     set_bool_pref(pref, "security.warn_entering_secure", FALSE);
     set_bool_pref(pref, "security.warn_submit_insecure", FALSE);
     set_bool_pref(pref, "dom.ipc.plugins.enabled", FALSE);
+    /* no browser plugins from the directories that Software\MozillaPlugins names: the user can write that key in HKCU, and
+     * with plugins in the process they would be loaded into the program. APluginsDL (the system directory) stays. */
+    set_bool_pref(pref, "plugin.scan.plid.all", FALSE);
     set_bool_pref(pref, "layout.css.grid.enabled", TRUE);
     set_int_pref(pref, "layout.spellcheckDefault", 0);
 
