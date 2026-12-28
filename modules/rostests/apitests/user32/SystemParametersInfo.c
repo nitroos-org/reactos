@@ -502,6 +502,34 @@ static void ReadLayout(HWND *Windows, LAYOUT_STATE *State)
        (Now)[i].Client.bottom - (Now)[i].Client.top == (Before)[i].Client.bottom - (Before)[i].Client.top, \
        "%s: client area %s, before %s\n", g_Layout[i].Name, wine_dbgstr_rect(&(Now)[i].Client), wine_dbgstr_rect(&(Before)[i].Client))
 
+/* A minimized window: the messages of a layout it got since the last call of CheckMinimized */
+static HWND g_hwndMinimized;
+static WNDPROC g_pfnMinimized;
+static int g_cChanging, g_cCalcSize, g_cChanged, g_cNcPaint;
+
+static LRESULT CALLBACK MinimizedProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    if (uMsg == WM_WINDOWPOSCHANGING)
+        g_cChanging++;
+    else if (uMsg == WM_NCCALCSIZE)
+        g_cCalcSize++;
+    else if (uMsg == WM_WINDOWPOSCHANGED)
+        g_cChanged++;
+    else if (uMsg == WM_NCPAINT)
+        g_cNcPaint++;
+    return CallWindowProcW(g_pfnMinimized, hwnd, uMsg, wParam, lParam);
+}
+
+static void CheckMinimized(int line, BOOL bLaidOut)
+{
+    ok_(__FILE__, line)(IsIconic(g_hwndMinimized), "the window is not minimized\n");
+    ok_(__FILE__, line)(!g_cChanging == !bLaidOut && !g_cCalcSize == !bLaidOut && !g_cChanged == !bLaidOut,
+                        "minimized window: %d WM_WINDOWPOSCHANGING, %d WM_NCCALCSIZE, %d WM_WINDOWPOSCHANGED\n",
+                        g_cChanging, g_cCalcSize, g_cChanged);
+    ok_(__FILE__, line)(g_cNcPaint != 0, "minimized window: no WM_NCPAINT\n");
+    g_cChanging = g_cCalcSize = g_cChanged = g_cNcPaint = 0;
+}
+
 static void Test_LayoutGrows(HWND *Windows, const NONCLIENTMETRICSW *Original)
 {
     LAYOUT_STATE Start[LAYOUT_WINDOWS], Caption[LAYOUT_WINDOWS], Border[LAYOUT_WINDOWS], End[LAYOUT_WINDOWS];
@@ -509,10 +537,12 @@ static void Test_LayoutGrows(HWND *Windows, const NONCLIENTMETRICSW *Original)
     int i;
 
     ReadLayout(Windows, Start);
+    g_cChanging = g_cCalcSize = g_cChanged = g_cNcPaint = 0;
 
     /* The client area keeps its size, the window grows by the caption: also one with a small caption, which stays as it is */
     Metrics.iCaptionHeight += 6;
     ok(SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(Metrics), &Metrics, 0), "error %lu\n", GetLastError());
+    CheckMinimized(__LINE__, TRUE);
     ReadLayout(Windows, Caption);
     for (i = 0; i < LAYOUT_WINDOWS; i++)
     {
@@ -529,6 +559,8 @@ static void Test_LayoutGrows(HWND *Windows, const NONCLIENTMETRICSW *Original)
     /* A sizable window grows around its client area */
     Metrics.iBorderWidth += 2;
     ok(SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(Metrics), &Metrics, 0), "error %lu\n", GetLastError());
+    /* A change of the border alone leaves a minimized window out */
+    CheckMinimized(__LINE__, FALSE);
     ReadLayout(Windows, Border);
     ok_layout(LAYOUT_SIZABLE, Border, Caption, -2, -2, 2, 2);
     ok(EqualRect(&Border[LAYOUT_SIZABLE].Client, &Caption[LAYOUT_SIZABLE].Client), "client area %s, before %s\n",
@@ -547,6 +579,7 @@ static void Test_LayoutGrows(HWND *Windows, const NONCLIENTMETRICSW *Original)
 
     Metrics = *Original;
     ok(SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(Metrics), &Metrics, 0), "error %lu\n", GetLastError());
+    CheckMinimized(__LINE__, TRUE);
     ReadLayout(Windows, End);
     for (i = 0; i < LAYOUT_WINDOWS; i++)
     {
@@ -581,9 +614,16 @@ static DWORD WINAPI LayoutThread(LPVOID Parameter)
         ok(Windows[i] != NULL, "%s: error %lu\n", g_Layout[i].Name, GetLastError());
     }
 
+    g_hwndMinimized = CreateWindowExW(0, L"STATIC", L"minimized", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, 340, 200,
+                                      NULL, NULL, NULL, NULL);
+    ok(g_hwndMinimized != NULL, "error %lu\n", GetLastError());
+    ShowWindow(g_hwndMinimized, SW_SHOWMINNOACTIVE);
+    g_pfnMinimized = (WNDPROC)SetWindowLongPtrW(g_hwndMinimized, GWLP_WNDPROC, (LONG_PTR)MinimizedProc);
+
     Metrics.cbSize = sizeof(Metrics);
     ok(SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(Metrics), &Metrics, 0), "error %lu\n", GetLastError());
     Test_LayoutGrows(Windows, &Metrics);
+    DestroyWindow(g_hwndMinimized);
 
     for (i = LAYOUT_WINDOWS - 1; i >= 0; i--)
         DestroyWindow(Windows[i]);
