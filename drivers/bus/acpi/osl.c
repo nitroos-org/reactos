@@ -996,8 +996,16 @@ AcpiOsReadPciConfiguration (
 
     DPRINT("AcpiOsReadPciConfiguration, slot=0x%X, func=0x%X\n", slot.u.AsULONG, Reg);
 
+    /*
+     * A function that is not present reads as all ones, as on the bus itself. AML probes empty slots this way
+     * (for example the vendor id behind a root port); an error here would abort that AML, and when it runs while
+     * the DSDT loads, the whole DSDT would be dropped.
+     */
     if (!OslIsPciDevicePresent(PciId->Bus, slot.u.AsULONG))
-        return AE_NOT_FOUND;
+    {
+        *Value = (Width >= 64) ? ~0ULL : ((1ULL << Width) - 1);
+        return AE_OK;
+    }
 
     /* Width is in BITS */
     HalGetBusDataByOffset(PCIConfiguration,
@@ -1025,8 +1033,9 @@ AcpiOsWritePciConfiguration (
     slot.u.bits.FunctionNumber = PciId->Function;
 
     DPRINT("AcpiOsWritePciConfiguration, slot=0x%x\n", slot.u.AsULONG);
+    /* A write to a function that is not present goes nowhere, as on the bus itself */
     if (!OslIsPciDevicePresent(PciId->Bus, slot.u.AsULONG))
-        return AE_NOT_FOUND;
+        return AE_OK;
 
     /* Width is in BITS */
     HalSetBusDataByOffset(PCIConfiguration,
