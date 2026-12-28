@@ -848,6 +848,7 @@ NvNetGetTcpTaskOffload(
         TaskOffload->OffsetNextTask = 0;
 
         LargeSendTask = (PNDIS_TASK_TCP_LARGE_SEND)TaskOffload->TaskBuffer;
+        NdisZeroMemory(LargeSendTask, sizeof(*LargeSendTask));
         LargeSendTask->Version = NDIS_TASK_TCP_LARGE_SEND_V0;
         LargeSendTask->MinSegmentCount = NVNET_MINIMUM_LSO_SEGMENT_COUNT;
         LargeSendTask->MaxOffLoadSize = NVNET_MAXIMUM_LSO_FRAME_SIZE;
