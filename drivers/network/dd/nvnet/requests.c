@@ -415,6 +415,8 @@ NvNetFillPowerManagementCapabilities(
     _In_ PNVNET_ADAPTER Adapter,
     _Out_ PNDIS_PNP_CAPABILITIES Capabilities)
 {
+    NdisZeroMemory(Capabilities, sizeof(*Capabilities));
+
     Capabilities->WakeUpCapabilities.MinMagicPacketWakeUp =
     Capabilities->WakeUpCapabilities.MinPatternWakeUp =
     Capabilities->WakeUpCapabilities.MinLinkChangeWakeUp = NdisDeviceStateD3;
