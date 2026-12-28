@@ -250,13 +250,14 @@ int nu_net_fetch_from(nu_net *n, size_t mirror, const char *rel, size_t maxlen, 
     if (!join_url(n, mirror, rel, url, sizeof(url)))
     {
         *transport_failed = 1;
-        return NU_E_MISSING;
+        return NU_E_UNREACHABLE;
     }
     rc = http_get(n, url, 60000 + n->timeout_ms, &s, transport_failed);
     if (rc)
     {
         free(s.buf);
-        return rc;
+        /* only a plain "not there" answer is NU_E_MISSING: the root chain walk ends on it, so a failed transfer must not look like one */
+        return *transport_failed ? NU_E_UNREACHABLE : rc;
     }
     if (!s.buf)
         s.buf = malloc(1);
@@ -275,7 +276,7 @@ int nu_net_fetch(void *ctx, const char *rel, size_t maxlen, uint8_t **data, size
         int tf, rc = nu_net_fetch_from(n, i, rel, maxlen, data, len, &tf);
         if (rc == NU_OK)
             return rc;
-        if (rc == NU_E_TOO_BIG)
+        if (rc == NU_E_TOO_BIG || rc == NU_E_UNREACHABLE)
             last = rc;
     }
     return last;
@@ -316,7 +317,7 @@ const nu_rootcache *nu_net_rootchain(const nu_net *n, int *used_cache)
 int nu_net_check(nu_net *n, const uint8_t *pinned_root, size_t pinned_len, const nu_state *st, const char *channel, int64_t now,
                  nu_verified *out, size_t *used_mirror, char *log, size_t logcap)
 {
-    int first = NU_E_MISSING, have_first = 0;
+    int first = NU_E_MISSING;
 
     if (log && logcap)
         log[0] = 0;
@@ -362,11 +363,9 @@ int nu_net_check(nu_net *n, const uint8_t *pinned_root, size_t pinned_len, const
         }
         nu_chainsrc_free(&cs);
         logf_(log, logcap, i, nu_code_name(rc));
-        if (!have_first && rc != NU_E_MISSING)
-        {
+        /* a mirror whose answer did not verify says more than one that did not answer */
+        if (rc != NU_E_MISSING && (first == NU_E_MISSING || (first == NU_E_UNREACHABLE && rc != NU_E_UNREACHABLE)))
             first = rc;
-            have_first = 1;
-        }
     }
     return first;
 }

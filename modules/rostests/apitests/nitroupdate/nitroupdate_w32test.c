@@ -24,6 +24,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <winsock2.h>
 #include <windef.h>
 #include <winbase.h>
 #include <winioctl.h>
@@ -40,6 +41,7 @@
 #include "nu_lock.h"
 #include "nu_win.h"
 #include "nu_cmd.h"
+#include "nu_vecrun.h"
 
 /* the tree's msvcrt has the old swprintf (no size argument): the sized one is _snwprintf */
 #undef swprintf
@@ -1753,6 +1755,250 @@ static int cmd_run(const nu_cmd_cfg *base, int which, int arg)
         case 7: rc = nu_cmd_forget_state(base); break;
     }
     return rc;
+}
+
+/* ---- the transport against a mirror of its own on the loopback ---- */
+/* The stub serves the files below origin/ of one test vector. One path at a time can be given another status, and the paths asked for are kept. */
+static struct
+{
+    SOCKET          s;
+    unsigned short  port;
+    const nu_vec   *v;
+    char            path[128];
+    int             status;
+    char            asked[2048];
+    CRITICAL_SECTION lock;
+} g_stub;
+
+static void stub_set(const char *path, int status)
+{
+    EnterCriticalSection(&g_stub.lock);
+    strcpy(g_stub.path, path);
+    g_stub.status = status;
+    g_stub.asked[0] = 0;
+    LeaveCriticalSection(&g_stub.lock);
+}
+
+static DWORD WINAPI stub_thread(void *arg)
+{
+    for (;;)
+    {
+        SOCKET c = accept(g_stub.s, NULL, NULL);
+        char req[2048], head[256], name[600], *path, *end;
+        const nu_vfile *f = NULL;
+        int n = 0, r, status;
+
+        if (c == INVALID_SOCKET)
+            return 0;
+        while (n < (int)sizeof(req) - 1 && (r = recv(c, req + n, sizeof(req) - 1 - n, 0)) > 0)
+        {
+            n += r;
+            req[n] = 0;
+            if (strstr(req, "\r\n\r\n"))
+                break;
+        }
+        req[n] = 0;
+        if (!strncmp(req, "GET /", 5) && (end = strchr(req + 5, ' ')) && end - (req + 5) < 500)
+        {
+            *end = 0;
+            path = req + 5;
+            EnterCriticalSection(&g_stub.lock);
+            if (strlen(g_stub.asked) + strlen(path) + 3 < sizeof(g_stub.asked))
+            {
+                strcat(g_stub.asked, " ");
+                strcat(g_stub.asked, path);
+                strcat(g_stub.asked, " ");
+            }
+            status = !strcmp(path, g_stub.path) ? g_stub.status : 0;
+            LeaveCriticalSection(&g_stub.lock);
+            if (!status)
+            {
+                sprintf(name, "origin/%s", path);
+                f = nu_vec_find(g_stub.v, name);
+                status = f ? 200 : 404;
+            }
+            else if (status == 200)
+            {
+                sprintf(name, "origin/%s", "channels/test.json");
+                f = nu_vec_find(g_stub.v, name);
+            }
+            sprintf(head, "HTTP/1.1 %d X\r\n%sContent-Length: %u\r\nConnection: close\r\n\r\n", status,
+                    status == 302 ? "Location: http://127.0.0.1:1/\r\n" : "", status == 200 && f ? (unsigned)f->len : 0);
+            send(c, head, (int)strlen(head), 0);
+            if (status == 200 && f)
+                send(c, (const char *)f->data, (int)f->len, 0);
+        }
+        shutdown(c, SD_SEND);
+        while (recv(c, head, sizeof(head), 0) > 0)
+            ;
+        closesocket(c);
+    }
+}
+
+static SOCKET loopback_socket(unsigned short *port)
+{
+    SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a;
+    int l = sizeof(a);
+
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (s == INVALID_SOCKET || bind(s, (struct sockaddr *)&a, sizeof(a)) || getsockname(s, (struct sockaddr *)&a, &l))
+        return INVALID_SOCKET;
+    *port = ntohs(a.sin_port);
+    return s;
+}
+
+/* a file from the testdata directory next to this program */
+static uint8_t *testdata(const char *name, size_t *len)
+{
+    char path[MAX_PATH + 64], *s;
+    HANDLE h;
+    DWORD n, got = 0;
+    uint8_t *b;
+
+    GetModuleFileNameA(NULL, path, MAX_PATH);
+    s = strrchr(path, '\\');
+    if (s)
+        s[1] = 0;
+    strcat(path, "testdata\\");
+    strcat(path, name);
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return NULL;
+    n = GetFileSize(h, NULL);
+    b = calloc(1, (size_t)n + 1);
+    if (b && (!ReadFile(h, b, n, &got, NULL) || got != n))
+    {
+        free(b);
+        b = NULL;
+    }
+    CloseHandle(h);
+    *len = n;
+    return b;
+}
+
+/* the pinned root of a vector with its mirror list replaced by the stub, plain http permitted (its keys are listed test keys) */
+static char *stub_root(const nu_vfile *pr, unsigned short port)
+{
+    char *in = calloc(1, pr->len + 1), *out = calloc(1, pr->len + 256), *m, *a, *b;
+
+    memcpy(in, pr->data, pr->len);
+    m = strstr(in, "\"mirrors\"");
+    a = m ? strchr(m, '[') : NULL;
+    b = a ? strchr(a, ']') : NULL;
+    if (in[0] != '{' || !b)
+    {
+        free(in);
+        free(out);
+        return NULL;
+    }
+    a[1] = 0;
+    sprintf(out, "{\"allow_insecure_transport\": true,%s\"http://127.0.0.1:%u/\"%s", in + 1, port, b);
+    free(in);
+    return out;
+}
+
+static void row_net(const WCHAR *root)
+{
+    static const struct { int status, want, failed; } st_[] =
+    {
+        { 200, NU_OK, 0 }, { 404, NU_E_MISSING, 0 }, { 410, NU_E_MISSING, 0 },
+        { 302, NU_E_UNREACHABLE, 1 }, { 403, NU_E_UNREACHABLE, 1 }, { 500, NU_E_UNREACHABLE, 1 }, { 503, NU_E_UNREACHABLE, 1 },
+    };
+    static const struct { int status, want; } chain[] = { { 404, NU_OK }, { 410, NU_OK }, { 500, NU_E_UNREACHABLE }, { 403, NU_E_UNREACHABLE } };
+    size_t plen = 0, ilen = 0, nids = 0, i;
+    uint8_t *pack = testdata("nitro-update-test-vectors.nuv", &plen), *ids = testdata("nitro-update-test-key-ids.txt", &ilen);
+    const char *idp[64];
+    nu_vecset set;
+    const nu_vec *good = NULL;
+    const nu_vfile *pr;
+    char *rootjson, *mirror_url, url[64], *tok;
+    const char *mirrors[1];
+    nu_net *net;
+    WSADATA wsa;
+    HANDLE th;
+    int64_t now = 0;
+    unsigned short dead = 0;
+    SOCKET ds;
+
+    printf("== net (a mirror on the loopback)\n");
+    NUT_CHECK(pack && ids && nu_vec_unpack(pack, plen, &set), "the test data is read\n");
+    if (!pack || !ids)
+        return;
+    for (i = 0; i < set.n; i++)
+        if (!strcmp(set.v[i].name, "01-good"))
+            good = &set.v[i];
+    for (tok = strtok((char *)ids, "\r\n"); tok; tok = strtok(NULL, "\r\n"))
+        if (tok[0] != '#' && strlen(tok) == 16 && nids < 64)
+            idp[nids++] = tok;
+    pr = good ? nu_vec_find(good, "pinned-root.json") : NULL;
+    NUT_CHECK(pr && nids, "vector 01-good and the test key ids\n");
+    if (!pr || !nids || WSAStartup(MAKEWORD(2, 2), &wsa))
+        return;
+    InitializeCriticalSection(&g_stub.lock);
+    g_stub.v = good;
+    g_stub.s = loopback_socket(&g_stub.port);
+    NUT_CHECK(g_stub.s != INVALID_SOCKET && !listen(g_stub.s, 8), "a mirror listens on the loopback\n");
+    th = CreateThread(NULL, 0, stub_thread, NULL, 0, NULL);
+    sprintf(url, "http://127.0.0.1:%u/", g_stub.port);
+    mirror_url = url;
+    mirrors[0] = mirror_url;
+    net = nu_net_new(mirrors, 1, 1, 10000);
+
+    /* only 404 and 410 say "not there"; every other failure says that the mirror did not answer */
+    for (i = 0; i < sizeof(st_) / sizeof(st_[0]); i++)
+    {
+        uint8_t *d = NULL;
+        size_t n = 0;
+        int tf = -1, rc;
+
+        stub_set("x", st_[i].status);
+        rc = nu_net_fetch_from(net, 0, "x", 1 << 20, &d, &n, &tf);
+        NUT_CHECK(rc == st_[i].want && tf == st_[i].failed, "status %d: %s, transport failed %d\n", st_[i].status, nu_code_name(rc), tf);
+        if (rc == NU_OK)
+            free(d);
+    }
+    nu_net_free(net);
+    ds = loopback_socket(&dead);
+    closesocket(ds);
+    sprintf(url, "http://127.0.0.1:%u/", dead);
+    net = nu_net_new(mirrors, 1, 1, 10000);
+    {
+        uint8_t *d = NULL;
+        size_t n = 0;
+        int tf = 0, rc = nu_net_fetch_from(net, 0, "x", 100, &d, &n, &tf);
+
+        NUT_CHECK(rc == NU_E_UNREACHABLE && tf, "a mirror that refuses the connection: %s\n", nu_code_name(rc));
+    }
+    nu_net_free(net);
+
+    /* the walk over the root versions ends on "not there" only: a mirror that fails at the next root does not get its metadata accepted */
+    sprintf(url, "http://127.0.0.1:%u/", g_stub.port);
+    nu_parse_ts("2026-11-12T12:00:00Z", &now);
+    net = nu_net_new(mirrors, 1, 1, 10000);
+    for (i = 0; i < sizeof(chain) / sizeof(chain[0]); i++)
+    {
+        nu_state st;
+        nu_verified ver;
+        size_t used = 0;
+        char log[512];
+        int rc;
+
+        memset(&st, 0, sizeof(st));
+        stub_set("root/2.root.json", chain[i].status);
+        rc = nu_net_check(net, pr->data, pr->len, &st, "test", now, &ver, &used, log, sizeof(log));
+        NUT_CHECK(rc == chain[i].want && (strstr(g_stub.asked, " channels/test.json ") != NULL) == (chain[i].want == NU_OK),
+                  "status %d for the next root: %s (asked:%s)\n", chain[i].status, nu_code_name(rc), g_stub.asked);
+        nu_verified_free(&ver);
+    }
+    nu_net_free(net);
+
+    closesocket(g_stub.s);
+    WaitForSingleObject(th, 10000);
+    CloseHandle(th);
+    WSACleanup();
 }
 
 static void row_cmd(void)
@@ -4614,7 +4860,10 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "cache"))
         row_cache();
     else if (!strcmp(argv[1], "cmd"))
+    {
         row_cmd();
+        row_net(layout_root('h'));
+    }
     else if (!strcmp(argv[1], "rights2"))
         row_rights2();
     else if (!strcmp(argv[1], "label"))

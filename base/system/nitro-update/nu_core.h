@@ -58,6 +58,7 @@ enum nu_code
     NU_E_RACE,
     NU_E_NOTHING,
     NU_E_NOMEM,
+    NU_E_UNREACHABLE,           /* a mirror did not answer (transport failure or an unexpected status): not the same as NU_E_MISSING */
     NU_E_COUNT
 };
 
