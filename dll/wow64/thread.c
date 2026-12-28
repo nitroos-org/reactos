@@ -137,8 +137,12 @@ NTSTATUS Wow64CreateThread(HANDLE *Handle, ACCESS_MASK Access,
     Native.EFlags = 0x202;
     Status = NtWriteVirtualMemory(Process, ContextAddress, &Captured, sizeof(Captured), NULL);
     if (NT_SUCCESS(Status))
+    {
         Status = NtCreateThread(&Thread, Access, Attributes, Process, Id,
                                  &Native, &Stack, TRUE);
+        /* The native stack is still ours then, whatever became of the handle */
+        if (!NT_SUCCESS(Status)) Thread = NULL;
+    }
     if (NT_SUCCESS(Status))
     {
         /* kernel32's threads start in ntdll!RtlUserThreadStart with the routine in EAX; ntdll's

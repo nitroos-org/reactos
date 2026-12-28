@@ -1019,11 +1019,14 @@ PspExitThread(IN NTSTATUS ExitStatus)
         }
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-        if (CurrentProcess->Wow64Process)
+        if (CurrentProcess->Wow64Process && !Thread->DeadThread)
         {
             PVOID NativeStack = NULL, GuestStack = NULL;
             /* Both stacks belong to this thread. The native stack cannot be
-             * released by guest ExitThread; forced exits also arrive here. */
+             * released by guest ExitThread; forced exits also arrive here.
+             * Not those of a thread whose creation failed after it was
+             * inserted: the caller of NtCreateThread still owns them and
+             * releases them, and other memory can be at the address by now. */
             _SEH2_TRY
             {
                 /* RtlExitUserThread on a native helper already released this
