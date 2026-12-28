@@ -454,14 +454,9 @@ LowCheck(
     RtlFillMemory(Buffer, BufSize, 0x5a);
     Length = 0xDEADBEEF;
     Status = NtQuerySystemInformation(Class, Buffer, BufSize, &Length);
-    if (Status != STATUS_ACCESS_DENIED || ((PUCHAR)Buffer)[0] != 0x5a
-#ifdef _WIN64
-        /* the length 0 is measured for a 64-bit caller; a 32-bit caller (WoW64) is not asserted */
-        || Length != 0
-#endif
-        )
+    if (Status != STATUS_ACCESS_DENIED || ((PUCHAR)Buffer)[0] != 0x5a || Length != 0xDEADBEEF)
     {
-        printf("LOW: class %lu full buffer: status 0x%lx length %lu first byte 0x%x, expected 0xC0000022, 0, untouched\n",
+        printf("LOW: class %lu full buffer: status 0x%lx length 0x%lx first byte 0x%x, expected 0xC0000022, 0xDEADBEEF, untouched\n",
                Class, (ULONG)Status, Length, ((PUCHAR)Buffer)[0]);
         Failures++;
     }

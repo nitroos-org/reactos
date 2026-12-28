@@ -8,13 +8,14 @@
  * A process can only impersonate a token of a higher level than its own at Identification level (a server
  * reading the identity of a client). The level of the impersonation token must not raise the level of the
  * calling thread above that of the process: a buffer for the whole list is refused with STATUS_ACCESS_DENIED
- * and a returned length of 0, the buffer is not written (a smaller buffer gets the length mismatch first, the
+ * and the returned length the caller gave is left as it is, the buffer is not written (a smaller buffer gets the length mismatch first, the
  * order of the handle lists). Functional test: it checks the refusal and prints no
  * content of the list.
  * Not measured on Windows: what a Low process impersonating a Medium token at Identification level gets.
  * The expected values are those of the Low cells measured on Windows 10 22H2 x64 (RESULTS-W6, rows W6-60 and
  * W6-61: a short buffer gets STATUS_INFO_LENGTH_MISMATCH with the length of the header and one entry, a buffer
- * for the whole list STATUS_ACCESS_DENIED with length 0); the claim that this cell behaves like
+ * for the whole list STATUS_ACCESS_DENIED; the returned length of a refused Low caller is left as the caller set
+ * it, measured with a preset value); the claim that this cell behaves like
  * them is the safe choice of this tree, not a measurement.
  */
 
@@ -132,9 +133,9 @@ START_TEST(NtQuerySystemHandleListIdentificationWorker)
         RtlFillMemory(Buffer, 0x10000, SENTINEL);
         Length = 0xDEADBEEF;
         Status = NtQuerySystemInformation(Class, Buffer, 0x10000, &Length);
-        if (Status != STATUS_ACCESS_DENIED || Length != 0 || Buffer[0] != SENTINEL)
+        if (Status != STATUS_ACCESS_DENIED || Length != 0xDEADBEEF || Buffer[0] != SENTINEL)
         {
-            printf("WORKER: class %lu full buffer: status 0x%lx length %lu, expected 0xC0000022, 0, untouched\n",
+            printf("WORKER: class %lu full buffer: status 0x%lx length 0x%lx, expected 0xC0000022, 0xDEADBEEF, untouched\n",
                    Class, (ULONG)Status, Length);
             Failures++;
         }
