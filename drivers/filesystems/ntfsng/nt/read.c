@@ -61,7 +61,7 @@ static NTSTATUS NgReadVolume(PNG_VCB Vcb, PIRP Irp, LONGLONG Offset, ULONG Lengt
         Status = STATUS_INSUFFICIENT_RESOURCES;
         goto out;
     }
-    RtlZeroMemory(Bounce, 64 * 1024);
+    RtlZeroMemory(Bounce, min(Length, 64 * 1024));
     /* Per chunk under the core lock: a verify cannot mark the medium gone between the check and the read. */
     while (Done < Length)
     {
