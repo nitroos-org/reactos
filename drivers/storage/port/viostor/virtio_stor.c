@@ -1661,6 +1661,23 @@ NTAPI VirtIoBuildIo(IN PVOID DeviceExtension, IN PSCSI_REQUEST_BLOCK Srb)
     return TRUE;
 }
 
+/* Copies an answer that was built in a local buffer: no more than the data length of the request, and reports that count */
+static VOID
+RhelCopyAnswer(IN OUT PSRB_TYPE Srb, IN PVOID Answer, IN ULONG AnswerLength)
+{
+    ULONG Length = SRB_DATA_TRANSFER_LENGTH(Srb);
+
+    if (Length > AnswerLength)
+    {
+        Length = AnswerLength;
+    }
+    if (Length != 0)
+    {
+        StorPortMoveMemory(SRB_DATA_BUFFER(Srb), Answer, Length);
+    }
+    SRB_SET_DATA_TRANSFER_LENGTH(Srb, Length);
+}
+
 UCHAR
 RhelScsiGetInquiryData(IN PVOID DeviceExtension, IN OUT PSRB_TYPE Srb)
 {
@@ -1691,9 +1708,10 @@ RhelScsiGetInquiryData(IN PVOID DeviceExtension, IN OUT PSRB_TYPE Srb)
     else if ((cdb->CDB6INQUIRY3.PageCode == VPD_SUPPORTED_PAGES) && (cdb->CDB6INQUIRY3.EnableVitalProductData == 1))
     {
 
+        UCHAR Page[sizeof(VPD_SUPPORTED_PAGES_PAGE) + 6];
         PVPD_SUPPORTED_PAGES_PAGE SupportPages;
-        SupportPages = (PVPD_SUPPORTED_PAGES_PAGE)SRB_DATA_BUFFER(Srb);
-        memset(SupportPages, 0, sizeof(VPD_SUPPORTED_PAGES_PAGE));
+        SupportPages = (PVPD_SUPPORTED_PAGES_PAGE)Page;
+        memset(Page, 0, sizeof(Page));
         SupportPages->PageCode = VPD_SUPPORTED_PAGES;
         SupportPages->SupportedPageList[0] = VPD_SUPPORTED_PAGES;
         SupportPages->SupportedPageList[1] = VPD_SERIAL_NUMBER;
@@ -1707,7 +1725,7 @@ RhelScsiGetInquiryData(IN PVOID DeviceExtension, IN OUT PSRB_TYPE Srb)
             SupportPages->SupportedPageList[5] = VPD_LOGICAL_BLOCK_PROVISIONING;
             SupportPages->PageLength = 6;
         }
-        SRB_SET_DATA_TRANSFER_LENGTH(Srb, (sizeof(VPD_SUPPORTED_PAGES_PAGE) + SupportPages->PageLength));
+        RhelCopyAnswer(Srb, Page, sizeof(VPD_SUPPORTED_PAGES_PAGE) + SupportPages->PageLength);
     }
     else if ((cdb->CDB6INQUIRY3.PageCode == VPD_SERIAL_NUMBER) && (cdb->CDB6INQUIRY3.EnableVitalProductData == 1))
     {
@@ -1715,11 +1733,6 @@ RhelScsiGetInquiryData(IN PVOID DeviceExtension, IN OUT PSRB_TYPE Srb)
         PVPD_SERIAL_NUMBER_PAGE SerialPage;
         SerialPage = (PVPD_SERIAL_NUMBER_PAGE)SRB_DATA_BUFFER(Srb);
         RhelDbgPrint(TRACE_LEVEL_INFORMATION, "VPD_SERIAL_NUMBER dataLen = %d.\n", dataLen);
-
-        RtlZeroMemory(SerialPage, dataLen);
-        SerialPage->DeviceType = DIRECT_ACCESS_DEVICE;
-        SerialPage->DeviceTypeQualifier = DEVICE_CONNECTED;
-        SerialPage->PageCode = VPD_SERIAL_NUMBER;
 
         if (!adaptExt->sn_ok)
         {
@@ -1734,6 +1747,10 @@ RhelScsiGetInquiryData(IN PVOID DeviceExtension, IN OUT PSRB_TYPE Srb)
         if (dataLen >= 0x18)
         {
             UCHAR len = strlen(adaptExt->sn);
+            RtlZeroMemory(SerialPage, dataLen);
+            SerialPage->DeviceType = DIRECT_ACCESS_DEVICE;
+            SerialPage->DeviceTypeQualifier = DEVICE_CONNECTED;
+            SerialPage->PageCode = VPD_SERIAL_NUMBER;
             SerialPage->PageLength = min(BLOCK_SERIAL_STRLEN, len);
             RhelDbgPrint(TRACE_LEVEL_INFORMATION, "PageLength = %d (%d)\n", SerialPage->PageLength, len);
             StorPortCopyMemory(&SerialPage->SerialNumber, &adaptExt->sn, SerialPage->PageLength);
@@ -1747,17 +1764,6 @@ RhelScsiGetInquiryData(IN PVOID DeviceExtension, IN OUT PSRB_TYPE Srb)
     }
     else if ((cdb->CDB6INQUIRY3.PageCode == VPD_DEVICE_IDENTIFIERS) && (cdb->CDB6INQUIRY3.EnableVitalProductData == 1))
     {
-
-        PVPD_IDENTIFICATION_PAGE IdentificationPage = NULL;
-        PVPD_IDENTIFICATION_DESCRIPTOR IdentificationDescr = NULL;
-        UCHAR len = 0;
-
-        IdentificationPage = (PVPD_IDENTIFICATION_PAGE)SRB_DATA_BUFFER(Srb);
-        memset(IdentificationPage, 0, sizeof(VPD_IDENTIFICATION_PAGE));
-        IdentificationPage->PageCode = VPD_DEVICE_IDENTIFIERS;
-
-        IdentificationDescr = (PVPD_IDENTIFICATION_DESCRIPTOR)IdentificationPage->Descriptors;
-        memset(IdentificationDescr, 0, sizeof(VPD_IDENTIFICATION_DESCRIPTOR));
 
         if (!adaptExt->sn_ok)
         {
@@ -1878,13 +1884,14 @@ UCHAR
 RhelScsiReportLuns(IN PVOID DeviceExtension, IN OUT PSRB_TYPE Srb)
 {
     UCHAR SrbStatus = SRB_STATUS_SUCCESS;
-    PUCHAR data = (PUCHAR)SRB_DATA_BUFFER(Srb);
+    UCHAR data[16];
 
     UNREFERENCED_PARAMETER(DeviceExtension);
 
+    RtlZeroMemory(data, sizeof(data));
     data[3] = 8;
     SRB_SET_SRB_STATUS(Srb, SrbStatus);
-    SRB_SET_DATA_TRANSFER_LENGTH(Srb, 16);
+    RhelCopyAnswer(Srb, data, sizeof(data));
     return SrbStatus;
 }
 
@@ -2275,12 +2282,15 @@ CompleteDPC(IN PVOID DeviceExtension, IN ULONG MessageID)
 
 VOID ReportDeviceIdentifier(IN PVOID DeviceExtension, IN PSRB_TYPE Srb)
 {
+    UCHAR Page[sizeof(VPD_IDENTIFICATION_PAGE) + sizeof(VPD_IDENTIFICATION_DESCRIPTOR) + BLOCK_SERIAL_STRLEN];
     PVPD_IDENTIFICATION_PAGE IdentificationPage = NULL;
     PVPD_IDENTIFICATION_DESCRIPTOR IdentificationDescr = NULL;
     PADAPTER_EXTENSION adaptExt = (PADAPTER_EXTENSION)DeviceExtension;
     UCHAR len = strlen(adaptExt->sn);
 
-    IdentificationPage = (PVPD_IDENTIFICATION_PAGE)SRB_DATA_BUFFER(Srb);
+    RtlZeroMemory(Page, sizeof(Page));
+    IdentificationPage = (PVPD_IDENTIFICATION_PAGE)Page;
+    IdentificationPage->PageCode = VPD_DEVICE_IDENTIFIERS;
     IdentificationDescr = (PVPD_IDENTIFICATION_DESCRIPTOR)IdentificationPage->Descriptors;
     if (len)
     {
@@ -2304,7 +2314,7 @@ VOID ReportDeviceIdentifier(IN PVOID DeviceExtension, IN PSRB_TYPE Srb)
         IdentificationDescr->Identifier[7] = adaptExt->slot_number & 0xF;
     }
     IdentificationPage->PageLength = sizeof(VPD_IDENTIFICATION_DESCRIPTOR) + IdentificationDescr->IdentifierLength;
-    SRB_SET_DATA_TRANSFER_LENGTH(Srb, (sizeof(VPD_IDENTIFICATION_PAGE) + IdentificationPage->PageLength));
+    RhelCopyAnswer(Srb, Page, sizeof(VPD_IDENTIFICATION_PAGE) + IdentificationPage->PageLength);
 }
 
 UCHAR DeviceToSrbStatus(UCHAR status)
@@ -2419,6 +2429,12 @@ VOID VioStorCompleteRequest(IN PVOID DeviceExtension, IN ULONG MessageID, IN BOO
 
                         SerialPage = (PVPD_SERIAL_NUMBER_PAGE)SRB_DATA_BUFFER(Srb);
                         RhelDbgPrint(TRACE_LEVEL_INFORMATION, "dataLen = %d\n", dataLen);
+                        if (dataLen < 0x18)
+                        {
+                            /* The same answer as when the serial number is already known */
+                            CompleteRequestWithStatus(DeviceExtension, (PSRB_TYPE)Srb, SRB_STATUS_INVALID_REQUEST);
+                            continue;
+                        }
                         RtlZeroMemory(SerialPage, dataLen);
                         SerialPage->DeviceType = DIRECT_ACCESS_DEVICE;
                         SerialPage->DeviceTypeQualifier = DEVICE_CONNECTED;
