@@ -533,6 +533,44 @@ RunNarrowBufferHelper(VOID)
     return 0;
 }
 
+#define SECOND_MARKS    "{|}~^@`$"
+
+/*
+ * The terminal shows the active screen buffer however it is shared (Windows 10 22H2 measured), and other programs can
+ * open it only as it is shared.
+ */
+static UINT
+RunSecondBufferHelper(VOID)
+{
+    static const DWORD Shares[] = {0, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE};
+    HANDLE Output = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                OPEN_EXISTING, 0, NULL);
+    HANDLE Second, Other;
+    DWORD Index, Error;
+
+    for (Index = 0; Index < _countof(Shares); ++Index)
+    {
+        Second = CreateConsoleScreenBuffer(GENERIC_READ | GENERIC_WRITE, Shares[Index], NULL, CONSOLE_TEXTMODE_BUFFER, NULL);
+        if (Second == INVALID_HANDLE_VALUE) return 10 * Index + 1;
+        if (!SetConsoleActiveScreenBuffer(Second)) return 10 * Index + 2;
+        if (!Painted(Second, SECOND_MARKS[2 * Index])) return 10 * Index + 3;
+        SetLastError(0xdeadbeef);
+        Other = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                            OPEN_EXISTING, 0, NULL);
+        Error = GetLastError();
+        if (Index == _countof(Shares) - 1)
+        {
+            if (Other == INVALID_HANDLE_VALUE) return 10 * Index + 4;
+            CloseHandle(Other);
+        }
+        else if (Other != INVALID_HANDLE_VALUE || Error != ERROR_SHARING_VIOLATION) return 10 * Index + 5;
+        if (!Painted(Second, SECOND_MARKS[2 * Index + 1])) return 10 * Index + 6;
+        if (!SetConsoleActiveScreenBuffer(Output)) return 10 * Index + 7;
+        CloseHandle(Second);
+    }
+    return 0;
+}
+
 static VOID
 CheckBufferBelowWindow(PCWSTR ExePath, PCSTR Mode, PCSTR End, PCSTR Marks, BOOL Resize)
 {
@@ -625,6 +663,8 @@ START_TEST(ConPtyBuffer)
             Step = RunLowResizeHelper();
         else if (!strcmp(Mode, "helper-narrowbuffer"))
             Step = RunNarrowBufferHelper();
+        else if (!strcmp(Mode, "helper-secondbuffer"))
+            Step = RunSecondBufferHelper();
         ConsoleSay("BUFFEREND\r\n");
         ExitProcess(Step);
     }
@@ -652,5 +692,8 @@ START_TEST(ConPtyBuffer)
     /* Windows 10 22H2 takes these sizes too, but its console stops working at the next output (measured) */
     if (is_reactos())
         CheckBufferBelowWindow(ExePath, "helper-narrowbuffer", "BUFFEREND", NARROW_MARKS, FALSE);
+    /* So does it after a buffer that is not shared was shown (measured) */
+    if (is_reactos())
+        CheckBufferBelowWindow(ExePath, "helper-secondbuffer", "BUFFEREND", SECOND_MARKS, FALSE);
     CloseHandle(TurnEvent);
 }
