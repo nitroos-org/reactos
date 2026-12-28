@@ -155,6 +155,9 @@ GetInterfaceProperties(
     if (hr != S_OK)
     {
         DPRINT1("AcquireWriteLock failed\n");
+        /* S_FALSE: another process holds the lock. There are no properties then, which is a failure here */
+        if (hr == S_FALSE)
+            hr = NETCFG_E_NO_WRITE_LOCK;
         goto exit;
     }
 
@@ -1813,8 +1816,9 @@ IpSetAddress(
     if ((dwSource == SOURCE_STATIC) && !bHaveAddress && !bHaveGateway)
         return ERROR_INVALID_SYNTAX;
 
+    /* A fixed configuration does not read the properties: with the lock held it goes on, to a set that fails */
     hr = GetInterfaceProperties(&InterfaceGUID, &pProperties);
-    if (FAILED(hr))
+    if (FAILED(hr) && !(hr == NETCFG_E_NO_WRITE_LOCK && dwSource == SOURCE_STATIC))
     {
         PrintMessageFromModule(hDllInstance,
                                IDS_ERROR_GET_PROPERTIES,
