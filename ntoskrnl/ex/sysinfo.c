@@ -1460,7 +1460,8 @@ QSI_DEF(SystemCallTimeInformation)
 /*
  * The module list (class 11) and the handle lists (classes 16 and 64) give the address of kernel objects, so a
  * caller below Medium integrity is refused with STATUS_ACCESS_DENIED. For the module lists (classes 11 and 77)
- * the length the caller gave is left as it is (NtQuerySystemInformation). Measured on
+ * and the handle lists (classes 16 and 64) the length the caller gave is left as it is
+ * (NtQuerySystemInformation). Measured on
  * Windows 10 22H2 x64, for a Low process and for a High process whose thread impersonates a Low token: the
  * effective token decides, so the level is that of the calling thread (the impersonation token, bounded by
  * the primary token, see SeGetCurrentEffectiveIntegrityLevel), and a High token with every privilege removed
@@ -1564,12 +1565,14 @@ ExpIsObjectHandleTable(
  * The handle lists: the order of the two tests, as measured on Windows 10 x64: the size test comes first, the
  * refusal second. A buffer of 0, 4, 8, 16 or 24 bytes gets STATUS_INFO_LENGTH_MISMATCH with the length of the
  * header and one entry (32 for class 16, 56 for class 64); a buffer for the whole list gets
- * STATUS_ACCESS_DENIED with length 0. Not measured: a low caller with a buffer between the header and one entry and the full
- * list (the code answers STATUS_ACCESS_DENIED from the size of the header and one entry on), and a 32-bit
- * caller. A caller of the lists in an AppContainer has a Low token and is refused. Measured: a thread that impersonates a Low token inside a High process is refused like a Low process,
- * with the same status and lengths, and the buffer is not written (ExpIsCallerBelowMedium). Not measured: a
- * Low process whose thread impersonates a token of a higher level; the level is bounded by that of the
- * process, so it is refused.
+ * STATUS_ACCESS_DENIED, no byte of the buffer is written and the length the caller gave is left as it is. The same
+ * for a thread that impersonates a Low token inside a High or Medium process, and for a 32-bit caller with a
+ * buffer for the whole list. A 32-bit caller with a short buffer also gets STATUS_INFO_LENGTH_MISMATCH with a
+ * length set (the value is not measured; the 32-bit path of class 16 still refuses a Low caller first).
+ * Not measured: a low caller with a buffer between the header and one entry and the full list (the code answers
+ * STATUS_ACCESS_DENIED from the size of the header and one entry on), and a Low process whose thread impersonates
+ * a token of a higher level (the level is bounded by that of the process, so it is refused). A caller of the lists
+ * in an AppContainer has a Low token and is refused.
  */
 
 /*
@@ -1609,7 +1612,7 @@ QSI_DEF(SystemHandleInformation)
     {
         ULONG Needed = FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION, Handles) + sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO);
 
-        /* A short buffer is told the size of the header and one entry, a big enough one gets length 0 */
+        /* A short buffer is told the size of the header and one entry */
         *ReqSize = (Size < Needed) ? Needed : 0;
         return (Size < Needed) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_DENIED;
     }
@@ -3048,7 +3051,7 @@ QSI_DEF(SystemExtendedHandleInformation)
     {
         ULONG Needed = FIELD_OFFSET(SYSTEM_HANDLE_INFORMATION_EX, Handles) + sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX);
 
-        /* A short buffer is told the size of the header and one entry, a big enough one gets length 0 */
+        /* A short buffer is told the size of the header and one entry */
         *ReqSize = (Size < Needed) ? Needed : 0;
         return (Size < Needed) ? STATUS_INFO_LENGTH_MISMATCH : STATUS_ACCESS_DENIED;
     }
@@ -4042,7 +4045,7 @@ NtQuerySystemInformation(
 
         if (ReturnLength)
         {
-            /* What the caller had in it, for the refusal of the module lists */
+            /* What the caller had in it, for the refusal of the module and handle lists */
             CallerReturnLength = *ReturnLength;
             *ReturnLength = 0;
         }
@@ -4065,13 +4068,15 @@ NtQuerySystemInformation(
                                                           SystemInformationLength,
                                                           &CapturedResultLength);
 
-            /* Save the result length to the caller. The module lists refuse a caller below Medium integrity
-               without touching the length the caller gave */
+            /* Save the result length to the caller. The module lists and the handle lists refuse a caller below
+               Medium integrity without touching the length the caller gave */
             if (ReturnLength)
             {
                 if (Status == STATUS_ACCESS_DENIED &&
                     (SystemInformationClass == SystemModuleInformation ||
-                     SystemInformationClass == SystemModuleInformationEx))
+                     SystemInformationClass == SystemModuleInformationEx ||
+                     SystemInformationClass == SystemHandleInformation ||
+                     SystemInformationClass == SystemExtendedHandleInformation))
                 {
                     *ReturnLength = CallerReturnLength;
                 }

@@ -975,7 +975,7 @@ XLATEOBJ_cGetPalette(
     if (ppal->flFlags & PAL_INDEXED)
     {
         /* The count of a palette can change while we read: read it once */
-        ULONG cColors = ppal->NumColors;
+        ULONG cColors = *(volatile ULONG *)&ppal->NumColors;
 
         cPal = min(cPal, cColors);
         for (i = 0; i < cPal; i++)

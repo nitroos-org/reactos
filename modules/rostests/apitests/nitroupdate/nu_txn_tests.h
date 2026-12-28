@@ -1679,6 +1679,35 @@ static void t_rights(void)
             if (nu_txn_boot_pending(&w.env, &needed) == NU_OK && needed && !nufs_find(&w.fs, "bin/first.dll") && nufs_find(&w.fs, "system32/a.dll.nitro-new"))
             {
                 nufs_put(&w.fs, "system32/a.dll.nitro-new", "x", 1);
+                if (cases < 3)
+                {
+                    /* the undo itself is stopped at each of its operations: the file that comes back is never there with the rights of a new file,
+                     * and the recovery after that gives it the rights it had */
+                    unsigned n2;
+                    world u;
+
+                    w_clone(&u, &w);
+                    u.fs.ops = 0;
+                    nu_txn_recover(&u.env, NULL);
+                    n2 = u.fs.ops;
+                    w_free(&u);
+                    for (unsigned j = 1; j <= n2; j++)
+                    {
+                        const char *sd2;
+
+                        w_clone(&u, &w);
+                        u.fs.ops = 0;
+                        u.fs.crash_at = j;
+                        nu_txn_recover(&u.env, NULL);
+                        nufs_reboot(&u.fs, FF_KEPT);
+                        sd2 = nufs_get_sd(&u.fs, "bin/first.dll");
+                        NUT_CHECK(!nufs_find(&u.fs, "bin/first.dll") || !strcmp(sd2, "cc33"), "undo cut %u at its operation %u: the file is not there or has its rights (%s)\n", k, j, sd2 ? sd2 : "gone");
+                        rc = nu_txn_recover(&u.env, NULL);
+                        sd2 = nufs_get_sd(&u.fs, "bin/first.dll");
+                        NUT_CHECK(rc == NU_OK && nufs_find(&u.fs, "bin/first.dll") && sd2 && !strcmp(sd2, "cc33"), "undo cut %u at its operation %u, then finished: the file has its rights (%s)\n", k, j, nu_code_name(rc));
+                        w_free(&u);
+                    }
+                }
                 rc = nu_txn_recover(&w.env, NULL);
                 cases++;
                 NUT_CHECK(rc == NU_OK && nufs_find(&w.fs, "bin/first.dll") && nufs_get_sd(&w.fs, "bin/first.dll") && !strcmp(nufs_get_sd(&w.fs, "bin/first.dll"), "cc33"),
@@ -1690,7 +1719,58 @@ static void t_rights(void)
         trel_free(&r3);
         w_free(&s2);
     }
+    /* a stop at any point of a rollback or of its redo, with the file the update removed made again: at no moment is it there with the rights of a new
+     * file (before the recovery that follows and after it), and the recovery gives it the rights it had */
+    for (int pass = 0; pass < 2; pass++)
+    {
+        unsigned nops, seen = 0;
+        world t, s3;
+
+        w_clone(&s3, &s1);
+        rc = nu_txn_apply(&s3.env, &r2.rel, &b, &res);
+        nu_txn_result_free(&res);
+        if (pass)
+        {
+            rc = rc ? rc : nu_txn_rollback(&s3.env, &res);      /* the state that the redo starts from: rolled back */
+            nu_txn_result_free(&res);
+        }
+        NUT_CHECK(rc == NU_OK, "state for the rollback sweep (%d): %s\n", pass, nu_code_name(rc));
+        s3.fs.ops = 0;
+        w_clone(&t, &s3);
+        nu_txn_rollback(&t.env, &res);
+        nu_txn_result_free(&res);
+        nops = t.fs.ops;
+        w_free(&t);
+        for (unsigned k = 1; k <= nops; k++)
+        {
+            const char *sd;
+
+            w_clone(&w, &s3);
+            w.fs.crash_at = k;
+            nu_txn_rollback(&w.env, &res);
+            nu_txn_result_free(&res);
+            nufs_reboot(&w.fs, FF_KEPT);
+            sd = nufs_get_sd(&w.fs, "system32/old.dll");
+            NUT_CHECK(!sd || !strcmp(sd, RO) || (pass == 1 && !strcmp(sd, "d0") && !nufs_find(&w.fs, "system32/old.dll")), "rollback sweep %d cut %u: the file is not there or has its rights, never a new file's (%s)\n", pass, k, sd ? sd : "gone");
+            if (sd)
+                seen++;
+            rc = nu_txn_recover(&w.env, NULL);
+            sd = nufs_get_sd(&w.fs, "system32/old.dll");
+            NUT_CHECK(rc == NU_OK, "rollback sweep %d cut %u: recovery %s\n", pass, k, nu_code_name(rc));
+            NUT_CHECK(!sd || !strcmp(sd, RO), "rollback sweep %d cut %u: after recovery the file has the rights it had (%s)\n", pass, k, sd ? sd : "gone");
+            w_free(&w);
+        }
+        NUT_CHECK(pass || seen >= 1, "rollback sweep: the file was seen made again in %u cuts\n", seen);
+        w_free(&s3);
+    }
     /* no way to read or give rights: refused before anything is written */
+    w_clone(&w, &s1);
+    w.iface.rename_sd = NULL;
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_FS && w.fs.mutations == 0, "no rename_sd method: refused (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
     w_clone(&w, &s1);
     w.iface.get_sd = NULL;
     w.fs.mutations = 0;
@@ -1708,10 +1788,420 @@ static void t_rights(void)
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
+/* ---- records that parse and are hostile: the rules of a plan are applied again to what is read back ---- */
+
+/* the journal j with the first occurrence of from in its first record (the plan) changed to to, every record sealed again (what a program that can
+ * compute the chain would write). from "" changes nothing. */
+static uint8_t *forge_journal(const uint8_t *j, size_t jl, const char *from, const char *to, size_t *outl, int *changed)
+{
+    char prev[65], hx[65];
+    uint8_t *o = malloc(jl + strlen(to) + 4096 + 16);
+    size_t len = 0, pos = 0;
+    int first = 1;
+
+    memset(prev, '0', 64); prev[64] = 0;
+    *changed = 0;
+    while (pos < jl)
+    {
+        const uint8_t *nl = memchr(j + pos, '\n', jl - pos);
+        size_t ll, bl, tab = 0;
+        char *body;
+        nu_sha256 c;
+        uint8_t h[32];
+        size_t used, pad;
+
+        if (!nl) break;
+        ll = (size_t)(nl - (j + pos));
+        while (ll && j[pos + ll - 1] == ' ') ll--;
+        for (size_t i = ll; i > 0; i--) if (j[pos + i - 1] == '\t') { tab = i - 1; break; }
+        bl = tab;
+        body = malloc(bl + strlen(to) + 8);
+        memcpy(body, j + pos, bl); body[bl] = 0;
+        if (first && from[0])
+        {
+            char *at = strstr(body, from);
+            if (at)
+            {
+                size_t fl = strlen(from), tl = strlen(to);
+                memmove(at + tl, at + fl, strlen(at + fl) + 1);
+                memcpy(at, to, tl);
+                bl = strlen(body);
+                *changed = 1;
+            }
+        }
+        first = 0;
+        nu_sha256_init(&c); nu_sha256_update(&c, prev, 64); nu_sha256_update(&c, body, bl); nu_sha256_final(&c, h);
+        nu_hex(h, 32, hx);
+        memcpy(o + len, body, bl); len += bl;
+        o[len++] = '\t';
+        memcpy(o + len, hx, 64); len += 64;
+        used = (len + 1) % 4096; pad = used ? 4096 - used : 0;
+        memset(o + len, ' ', pad); len += pad;
+        o[len++] = '\n';
+        memcpy(prev, hx, 65);
+        free(body);
+        pos = (size_t)(nl - j) + 1;
+    }
+    *outl = len;
+    return o;
+}
+
+static void t_hostile_records(void)
+{
+    world s1, armed, w;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int found = 0, rc;
+    static const struct { const char *name, *from, *to, *from2, *to2; } v[] =
+    {
+        { "a file of the built-in boot-critical list", "\"d\":\"bin/new.dll\"", "\"d\":\"system32/smss.exe\"" },
+        { "a directory no release may change", "\"d\":\"bin/new.dll\"", "\"d\":\"nodir/sub/new.dll\"" },
+        { "the same file twice", "\"d\":\"bin/new.dll\"", "\"d\":\"system32/a.dll\"" },
+        { "the same file twice in another case", "\"d\":\"bin/new.dll\"", "\"d\":\"SYSTEM32/A.DLL\"" },
+        { "a config entry for a program", "\"d\":\"bin/new.dll\",\"o\":\"\",\"n\":", "\"d\":\"bin/new.dll\",\"c\":\"c\",\"o\":\"\",\"n\":" },
+        { "a file that is a program marked config", "\"c\":\"u\"", "\"c\":\"c\"" },
+        { "rights for a state the entry does not have", "\"d\":\"bin/new.dll\"", "\"so\":\"aa11\",\"d\":\"bin/new.dll\"" },
+        { "rights the backend would not give", "\"so\":\"aa11\"", "\"so\":\"bb99\"" },
+        { "a config file removed by an update", "\"d\":\"system32/old.dll\"", "\"d\":\"system32/drivers/etc/services\"", "\"n\":\"\",\"c\":\"u\"", "\"n\":\"\",\"c\":\"c\"" },
+    };
+    char nostate_from[96];
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    nufs_put_sd(&s1.fs, "system32/a.dll", "aa11");
+    /* a journal that ends in ARMED: the boot step would act on it */
+    for (unsigned k = 1; k <= 200 && !found; k++)
+    {
+        int needed = 0;
+
+        w_clone(&armed, &s1);
+        armed.fs.crash_at = k;
+        op_apply(&armed, &r2);
+        nufs_reboot(&armed.fs, FF_KEPT);
+        if (nu_txn_boot_pending(&armed.env, &needed) == NU_OK && needed && nufs_find(&armed.fs, "bin/new.dll.nitro-new"))
+            found = 1;
+        else
+            w_free(&armed);
+    }
+    NUT_CHECK(found, "a cut with a journal that ends in ARMED was found\n");
+    if (found)
+    {
+        uint8_t *j = NULL, *f;
+        size_t jl = 0, fl = 0;
+        int changed;
+
+        armed.iface.read(armed.iface.ctx, NU_P_JOURNAL, &j, &jl, 1u << 20);
+        /* the forging itself: sealing without a change gives a journal that recovers, so every refusal below is the rule's */
+        w_clone(&w, &armed);
+        f = forge_journal(j, jl, "", "", &fl, &changed);
+        w.iface.remove(w.iface.ctx, NU_P_JOURNAL);
+        w.iface.write_new(w.iface.ctx, NU_P_JOURNAL, f, fl);
+        w.iface.flush(w.iface.ctx, NU_P_JOURNAL);
+        free(f);
+        rc = nu_txn_recover(&w.env, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_OK, "control: the same journal sealed again recovers (%s)\n", nu_code_name(rc));
+        w_free(&w);
+        for (size_t i = 0; i < sizeof(v) / sizeof(v[0]); i++)
+        {
+            w_clone(&w, &armed);
+            w.fs.bad_sd = !strcmp(v[i].name, "rights the backend would not give") ? "bb99" : NULL;
+            f = forge_journal(j, jl, v[i].from, v[i].to, &fl, &changed);
+            if (changed && v[i].from2)
+            {
+                size_t fl1 = fl;
+                uint8_t *f2 = forge_journal(f, fl1, v[i].from2, v[i].to2, &fl, &changed);
+
+                free(f);
+                f = f2;
+            }
+            NUT_CHECK(changed, "hostile journal (%s): the text to change was found\n", v[i].name);
+            w.iface.remove(w.iface.ctx, NU_P_JOURNAL);
+            w.iface.write_new(w.iface.ctx, NU_P_JOURNAL, f, fl);
+            w.iface.flush(w.iface.ctx, NU_P_JOURNAL);
+            free(f);
+            w.fs.mutations = 0;
+            rc = nu_txn_recover(&w.env, &res);
+            nu_txn_result_free(&res);
+            NUT_CHECK(rc == NU_E_JOURNAL && w.fs.mutations == 0, "hostile journal (%s): refused, nothing written (%s, %u writes)\n", v[i].name, nu_code_name(rc), w.fs.mutations);
+            w_free(&w);
+        }
+        /* an entry that has neither an old nor a new state, and no rights either (the hash of the new file is taken from the journal itself) */
+        {
+            char *jt = malloc(jl + 1);
+            char *at;
+
+            memcpy(jt, j, jl); jt[jl] = 0;
+            at = strstr(jt, "\"d\":\"bin/new.dll\",\"o\":\"\",\"n\":\"");
+            NUT_CHECK(at != NULL, "the new-file entry is in the journal\n");
+            if (at)
+            {
+                at += strlen("\"d\":\"bin/new.dll\",\"o\":\"\",\"n\":\"");
+                sprintf(nostate_from, "\"n\":\"%.64s\"", at);
+                w_clone(&w, &armed);
+                f = forge_journal(j, jl, nostate_from, "\"n\":\"\"", &fl, &changed);
+                NUT_CHECK(changed, "hostile journal (an entry with neither state): the text to change was found\n");
+                w.iface.remove(w.iface.ctx, NU_P_JOURNAL);
+                w.iface.write_new(w.iface.ctx, NU_P_JOURNAL, f, fl);
+                w.iface.flush(w.iface.ctx, NU_P_JOURNAL);
+                free(f);
+                w.fs.mutations = 0;
+                rc = nu_txn_recover(&w.env, &res);
+                nu_txn_result_free(&res);
+                NUT_CHECK(rc == NU_E_JOURNAL && w.fs.mutations == 0, "hostile journal (an entry with neither state): refused, nothing written (%s, %u writes)\n", nu_code_name(rc), w.fs.mutations);
+                w_free(&w);
+            }
+            free(jt);
+        }
+        free(j);
+        w_free(&armed);
+    }
+    /* the record of the last update (last.json) is read back by a rollback with the same rules */
+    {
+        static const struct { const char *name, *from, *to; } lv[] =
+        {
+            { "a file of the built-in boot-critical list", "\"d\":\"bin/new.dll\"", "\"d\":\"system32/smss.exe\"" },
+            { "a directory no release may change", "\"d\":\"bin/new.dll\"", "\"d\":\"nodir/sub/new.dll\"" },
+            { "the same file twice", "\"d\":\"bin/new.dll\"", "\"d\":\"system32/a.dll\"" },
+            { "rights for a state the entry does not have", "\"d\":\"bin/new.dll\"", "\"so\":\"aa11\",\"d\":\"bin/new.dll\"" },
+        };
+
+        for (size_t i = 0; i < sizeof(lv) / sizeof(lv[0]); i++)
+        {
+            uint8_t *lj = NULL;
+            size_t ll = 0;
+            char *t;
+            char *at;
+
+            w_clone(&w, &s1);
+            rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+            nu_txn_result_free(&res);
+            NUT_CHECK(rc == NU_OK, "update for the record rows (%s)\n", nu_code_name(rc));
+            w.iface.read(w.iface.ctx, NU_P_LAST, &lj, &ll, 1u << 20);
+            t = malloc(ll + 256);
+            memcpy(t, lj, ll); t[ll] = 0;
+            free(lj);
+            at = strstr(t, lv[i].from);
+            NUT_CHECK(at != NULL, "record (%s): the text to change was found\n", lv[i].name);
+            if (at)
+            {
+                size_t fl2 = strlen(lv[i].from), tl2 = strlen(lv[i].to);
+                memmove(at + tl2, at + fl2, strlen(at + fl2) + 1);
+                memcpy(at, lv[i].to, tl2);
+                w.iface.remove(w.iface.ctx, NU_P_LAST);
+                w.iface.write_new(w.iface.ctx, NU_P_LAST, (const uint8_t *)t, strlen(t));
+                w.iface.flush(w.iface.ctx, NU_P_LAST);
+                w.fs.mutations = 0;
+                rc = nu_txn_rollback(&w.env, &res);
+                nu_txn_result_free(&res);
+                NUT_CHECK(rc == NU_E_STORE && w.fs.mutations == 0 && matches(&w.fs, X_NEW, NX), "hostile record (%s): the rollback is refused, nothing written (%s, %u writes)\n", lv[i].name, nu_code_name(rc), w.fs.mutations);
+            }
+            free(t);
+            w_free(&w);
+        }
+    }
+    /* the record of the last update names rights the backend would not give: the rollback is refused */
+    {
+        uint8_t *lj = NULL;
+        size_t ll = 0;
+
+        w_clone(&w, &s1);
+        rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        nu_txn_result_free(&res);
+        w.iface.read(w.iface.ctx, NU_P_LAST, &lj, &ll, 1u << 20);
+        {
+            char *lt = malloc(ll + 1);
+
+            memcpy(lt, lj, ll); lt[ll] = 0;
+            NUT_CHECK(rc == NU_OK && lj && strstr(lt, "aa11"), "the record of the update carries the rights text (%s)\n", nu_code_name(rc));
+            free(lt);
+        }
+        free(lj);
+        w.fs.bad_sd = "aa11";
+        w.fs.mutations = 0;
+        rc = nu_txn_rollback(&w.env, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_E_STORE && w.fs.mutations == 0 && matches(&w.fs, X_NEW, NX), "rollback with rights the backend would not give: refused, nothing written (%s, %u writes)\n", nu_code_name(rc), w.fs.mutations);
+        w_free(&w);
+    }
+    /* a release that would make a plan the read-back rules refuse is refused when the plan is made, before the journal is touched */
+    {
+        static const struct { const char *name, *dest, *content; int cfg; } rr[] =
+        {
+            { "a name twice in another case", "SYSTEM32/A.DLL", "A3" PAD, 0 },
+            { "a file of the built-in boot-critical list", "system32/smss.exe", "X3" PAD, 0 },
+            { "a file in a directory no release may change", "nodir/sub/x.dll", "X3" PAD, 0 },
+        };
+
+        for (size_t i = 0; i < sizeof(rr) / sizeof(rr[0]); i++)
+        {
+            trel r3;
+
+            build_r2(&r3);
+            trel_add(&r3, rr[i].dest, rr[i].content, rr[i].cfg);
+            b.get = blob_get; b.ctx = &r3;
+            w_clone(&w, &s1);
+            w.fs.mutations = 0;
+            rc = nu_txn_apply(&w.env, &r3.rel, &b, &res);
+            nu_txn_result_free(&res);
+            NUT_CHECK(rc != NU_OK && matches(&w.fs, X_OLD, NX) && !any_stage_file(&w), "release with %s: refused, files untouched (%s)\n", rr[i].name, nu_code_name(rc));
+            w_free(&w);
+            trel_free(&r3);
+        }
+        b.ctx = &r2;
+        /* a release that drops a config file: the update is not made as a removal of a config file */
+        {
+            trel r3;
+
+            trel_init(&r3, 2);
+            trel_add(&r3, "system32/a.dll", "A2" PAD, 0);
+            trel_add(&r3, "system32/b.dll", "B2" PAD, 0);
+            trel_add(&r3, "system32/same.dll", "S1" PAD, 0);
+            b.ctx = &r3;
+            w_clone(&w, &s1);
+            rc = nu_txn_apply(&w.env, &r3.rel, &b, &res);
+            nu_txn_result_free(&res);
+            NUT_CHECK(rc != NU_OK || (nufs_find(&w.fs, "win.ini") != NULL), "a release without win.ini does not delete the config file (%s)\n", nu_code_name(rc));
+            w_free(&w);
+            trel_free(&r3);
+            b.ctx = &r2;
+        }
+    }
+    /* rights of an existing file that the backend would not give back: the update is refused before anything is changed */
+    w_clone(&w, &s1);
+    w.fs.bad_sd = "aa11";
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    NUT_CHECK(rc != NU_OK && matches(&w.fs, X_OLD, NX), "an existing file whose rights text is not valid: apply refused, files untouched (%s)\n", nu_code_name(rc));
+    w_free(&w);
+    /* a repair whose release names a file in a directory no release may change (the installed record, written by the test, has it with the same
+     * seq and hash): refused by the rules of the plan, nothing written */
+    {
+        trel r3;
+        char ij[4096];
+        size_t o;
+
+        build_r1(&r3);
+        trel_add(&r3, "nodir/sub/x.dll", "X3" PAD, 0);
+        o = (size_t)sprintf(ij, "{\"v\":1,\"seq\":1,\"os\":\"\",\"files\":{");
+        for (size_t i = 0; i < r3.rel.nfiles; i++)
+        {
+            const nu_file *f = &r3.rel.files[i];
+            char hx[65];
+
+            nu_hex(f->sha256, 32, hx);
+            o += (size_t)sprintf(ij + o, "%s\"%s\":{\"h\":\"%s\",\"c\":\"%s\"}", i ? "," : "", f->dest, hx, f->is_config ? "c" : "u");
+        }
+        o += (size_t)sprintf(ij + o, "}}");
+        w_clone(&w, &s1);
+        nufs_put(&w.fs, NU_P_INSTALLED, ij, o);
+        b.ctx = &r3;
+        w.fs.mutations = 0;
+        rc = nu_txn_repair(&w.env, &r3.rel, &b, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_E_BAD_DEST && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX), "repair of a file in a refused directory: refused by the plan rules, nothing written (%s, %u writes)\n", nu_code_name(rc), w.fs.mutations);
+        w_free(&w);
+        trel_free(&r3);
+        b.ctx = &r2;
+    }
+    /* an installed record with two keys that differ only in case, both unchanged on disk: both would become removals of one file */
+    {
+        static const char gone[] = "G1" PAD;
+        uint8_t gh[32], *cur = NULL;
+        size_t cl = 0;
+        char hx[65], *txt, *at;
+
+        nu_sha256_buf(gone, sizeof(gone) - 1, gh);
+        nu_hex(gh, 32, hx);
+        w_clone(&w, &s1);
+        w.iface.read(w.iface.ctx, NU_P_INSTALLED, &cur, &cl, 1u << 20);
+        txt = malloc(cl + 512);
+        memcpy(txt, cur, cl); txt[cl] = 0;
+        free(cur);
+        at = strstr(txt, "\"files\":{");
+        NUT_CHECK(at != NULL, "the installed record has a files object\n");
+        if (at)
+        {
+            char ins[320], *out;
+
+            at += strlen("\"files\":{");
+            sprintf(ins, "\"system32/gone.dll\":{\"h\":\"%s\",\"c\":\"u\"},\"SYSTEM32/GONE.DLL\":{\"h\":\"%s\",\"c\":\"u\"},", hx, hx);
+            out = malloc(cl + 512);
+            memcpy(out, txt, (size_t)(at - txt));
+            strcpy(out + (at - txt), ins);
+            strcat(out, at);
+            nufs_put(&w.fs, NU_P_INSTALLED, out, strlen(out));
+            nufs_put(&w.fs, "system32/gone.dll", gone, sizeof(gone) - 1);
+            free(out);
+            w.fs.mutations = 0;
+            rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+            nu_txn_result_free(&res);
+            NUT_CHECK(rc == NU_E_BAD_DEST && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX), "an installed record with two keys that differ in case: the apply is refused, nothing written (%s, %u writes)\n", nu_code_name(rc), w.fs.mutations);
+        }
+        free(txt);
+        w_free(&w);
+    }
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
+/* what an administrator can do with a journal that the engine refuses to read: move it aside and apply the same release again. The plan is made from the hashes of
+ * the files that are on the disk, so what a cut left half done is finished; the old record of the update (last.json) is the one of the update before. A cut at
+ * every point of an apply, the journal moved aside before anything else runs. */
+static void t_stuck_journal(void)
+{
+    world s1, w;
+    trel r1, r2;
+    nu_txn_blobs b;
+    nu_txn_result res;
+    unsigned n_ops, done = 0, mixed = 0, finished = 0, staged_left = 0, wrong_seq = 0, cuts;
+    int rc;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    w_clone(&w, &s1);
+    w.fs.ops = 0;
+    rc = op_apply(&w, &r2);
+    n_ops = w.fs.ops;
+    NUT_CHECK(rc == NU_OK && n_ops > 20, "an apply without a cut takes %u operations\n", n_ops);
+    w_free(&w);
+    for (cuts = 1; cuts <= n_ops; cuts++)
+    {
+        w_clone(&w, &s1);
+        w.fs.crash_at = cuts;
+        op_apply(&w, &r2);
+        nufs_reboot(&w.fs, FF_KEPT);
+        if (!matches(&w.fs, X_OLD, NX) && !matches(&w.fs, X_NEW, NX))
+            mixed++;
+        w.iface.remove(w.iface.ctx, NU_P_JOURNAL);
+        w.iface.remove(w.iface.ctx, NU_P_JOURNALOLD);
+        rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        nu_txn_result_free(&res);
+        done++;
+        if (rc == NU_OK && matches(&w.fs, X_NEW, NX))
+            finished++;
+        if (installed_seq(&w) != 2)
+            wrong_seq++;
+        if (any_stage_file(&w))
+            staged_left++;
+        w_free(&w);
+    }
+    printf("  stuck journal: %u cuts, %u left a mix of old and new files, %u finished by an apply of the same release, %u with staged files left, %u with a wrong installed seq\n",
+           done, mixed, finished, staged_left, wrong_seq);
+    NUT_CHECK(done == n_ops && finished == done && wrong_seq == 0, "with the journal moved aside, an apply of the same release finishes every cut (%u of %u, wrong seq %u)\n", finished, done, wrong_seq);
+    NUT_CHECK(mixed > 0, "some of the cuts really left a mix of old and new files (%u)\n", mixed);
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
 static void nut_run(int quick)
 {
     t_basic();
     t_rights();
+    t_hostile_records();
+    t_stuck_journal();
     t_refusals();
     t_busy();
     t_journal_damage();

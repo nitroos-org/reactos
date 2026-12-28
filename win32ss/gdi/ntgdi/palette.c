@@ -312,7 +312,8 @@ PALETTE_ulGetNearestPaletteIndex(PALETTE* ppal, ULONG iColor)
     ULONG ulDiff, ulColorDiff, ulMinimalDiff = 0xFFFFFF;
     ULONG i, ulBestIndex = 0;
     PALETTEENTRY peColor = *(PPALETTEENTRY)&iColor;
-    ULONG cColors = ppal->NumColors; /* The count can change while we read: read it once */
+    /* The count can change while we read: read it once, and through a volatile access so that it stays one read */
+    ULONG cColors = *(volatile ULONG *)&ppal->NumColors;
     ASSERT(ppal->flFlags & PAL_INDEXED);
 
     /* Loop all palette entries */
@@ -502,7 +503,7 @@ PALOBJ_cGetColors(PALOBJ *PalObj, ULONG Start, ULONG Colors, ULONG *PaletteEntry
     PalGDI = (PALETTE*)PalObj;
 
     /* The count can change while we read: read it once */
-    cEntries = PalGDI->NumColors;
+    cEntries = *(volatile ULONG *)&PalGDI->NumColors;
     if (Start >= cEntries)
         return 0;
 
@@ -1022,7 +1023,7 @@ IntGetSystemPaletteEntries(HDC  hDC,
         if (pe != NULL)
         {
             /* The count can change while we read: read it once, the copy stays within that count */
-            ULONG cColors = palGDI->NumColors;
+            ULONG cColors = *(volatile ULONG *)&palGDI->NumColors;
 
             if (StartIndex >= cColors)
                 Entries = 0;

@@ -479,16 +479,25 @@ static BOOL process_is_app_container(void)
     return flag != 0;
 }
 
-/* Whether the calling thread impersonates an AppContainer token */
+/*
+ * Whether the calling thread impersonates an AppContainer token. A token that cannot be opened, neither as the
+ * process nor as the thread (its DACL does not grant TOKEN_QUERY, or it is at the anonymous level), or cannot be
+ * read is taken as one: the launch would otherwise go on with the process token for whatever token it is.
+ */
 static BOOL thread_is_app_container(void)
 {
     HANDLE token;
-    DWORD flag = 0, len;
+    DWORD flag = 1, len;
 
     if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
-        return FALSE;
+    {
+        if (GetLastError() == ERROR_NO_TOKEN)
+            return FALSE;
+        if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, FALSE, &token))
+            return TRUE;
+    }
     if (!GetTokenInformation(token, TokenIsAppContainer, &flag, sizeof(flag), &len))
-        flag = 0;
+        flag = 1;
     CloseHandle(token);
     return flag != 0;
 }

@@ -11,6 +11,7 @@
 #include <windef.h>
 #include <winbase.h>
 #include "nu_core.h"
+#include "nu_txn.h"
 
 /* ---- transport ---- */
 typedef struct nu_net nu_net;
@@ -33,12 +34,25 @@ int nu_net_check(nu_net *n, const uint8_t *pinned_root, size_t pinned_len, const
                  nu_verified *out, size_t *used_mirror, char *log, size_t logcap);
 
 /* ---- download cache ---- */
-/* Downloads the blob of f into cache\blobs\<blob_sha256> (size and hash verified before the file gets its final name),
+/* The cache is a directory of the file system backend (nu_fs), below the system directory for the installed engine: the backend creates every
+ * file in it exclusively with the protected system/administrators list, opens nothing through a reparse point, and answers whether only
+ * administrators can write in the directory. A cache directory that others can write in is refused (NU_E_DIR_REFUSED) and nothing is read from
+ * it or written to it. cache_rel is the directory ("" = the root of the backend). */
+#define NU_CACHE_REL "system32/nitro/cache"
+
+/* Downloads the blob of f into <cache>/blobs/<blob_sha256> (size and hash verified before the file gets its final name),
  * trying the mirrors in order; a mirror that serves a wrong size or hash is skipped. A blob already in the cache that
  * verifies is not downloaded again. NU_OK or the code of the last failure. */
-int nu_cache_fetch_blob(nu_net *n, const nu_file *f, const WCHAR *cache_dir, char *log, size_t logcap);
-/* Full check of a cached blob (blob hash, bounded inflate, file size and hash). */
-int nu_cache_verify_blob(const nu_file *f, const WCHAR *cache_dir);
+int nu_cache_fetch_blob(nu_net *n, const nu_file *f, nu_fs *fs, const char *cache_rel, char *log, size_t logcap);
+/* Reads the cached blob into memory and verifies THAT copy (blob hash, bounded inflate, file size and hash): what the caller then uses is exactly
+ * what was verified, not a file that can change after the check. The data is malloc'ed. */
+int nu_cache_read_blob(const nu_file *f, nu_fs *fs, const char *cache_rel, uint8_t **data, size_t *len);
+/* Full check of a cached blob (the same as reading it and discarding the bytes). */
+int nu_cache_verify_blob(const nu_file *f, nu_fs *fs, const char *cache_rel);
+
+/* used by the transport to place a blob */
+int nu_cache_path(char *out, size_t cap, const char *cache_rel, const char *what, const nu_file *f, const char *suffix);
+int nu_cache_prepare(nu_fs *fs, const char *cache_rel);
 
 /* ---- installed system ---- */
 typedef struct nu_sysview nu_sysview;

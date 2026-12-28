@@ -480,6 +480,23 @@ static int f_set_sd(void *c, const char *path, const char *hex)
     return NU_FS_OK;
 }
 
+/* the rights are put on the file under its old name (one operation), then the rename follows (another one): a stop between them leaves the file where
+ * it was, with the rights it is to have */
+static int f_rename_sd(void *c, const char *from, const char *to, const char *hex)
+{
+    nufs *s = c;
+    int r = f_set_sd(c, from, hex);
+    if (r) return r;
+    if (find(s, to)) return NU_FS_EXISTS;
+    return f_rename(c, from, to);
+}
+
+static int f_sd_valid(void *c, const char *hex)
+{
+    nufs *s = c;
+    return hex[0] && !(s->bad_sd && !strcmp(hex, s->bad_sd));
+}
+
 int nufs_put_sd(nufs *s, const char *path, const char *hex)
 {
     ff_ent *e = find(s, path);
@@ -596,7 +613,7 @@ nu_fs nufs_iface(nufs *s)
     f.read = f_read; f.write_new = f_write_new; f.append = f_append; f.flush = f_flush; f.flush_dir = f_flush_dir; f.rename = f_rename;
     f.remove = f_remove; f.hash = f_hash; f.mkdirs = f_mkdirs; f.list = f_list; f.free_space = s->no_free_space ? NULL : f_free;
     f.dir_trusted = f_dir_trusted;
-    f.get_sd = f_get_sd; f.set_sd = f_set_sd;
+    f.get_sd = f_get_sd; f.set_sd = f_set_sd; f.rename_sd = f_rename_sd; f.sd_valid = f_sd_valid;
     f.block_size = s->no_block_size ? NULL : f_block_size;
     return f;
 }

@@ -218,10 +218,10 @@ static int read_rights(const nu_txn_env *env, mf *e, nu_txn_result *res)
 
     if (!e->has_o)
         return NU_OK;
-    if (!env->fs->get_sd)
+    if (!env->fs->get_sd || !env->fs->sd_valid)
         return NU_E_FS;
     r = env->fs->get_sd(env->fs->ctx, e->d, buf, sizeof(buf));
-    if (r || !hex_text_ok(buf))
+    if (r || !hex_text_ok(buf) || !env->fs->sd_valid(env->fs->ctx, buf))
     {
         note(res, e->d);
         return NU_E_FS;
@@ -229,6 +229,75 @@ static int read_rights(const nu_txn_env *env, mf *e, nu_txn_result *res)
     free(e->so);
     e->so = dupstr(buf);
     return e->so ? NU_OK : NU_E_NOMEM;
+}
+
+/* The rules a plan applies to every file are applied again to every entry that is read back, from a journal or from a record: what is read back is
+ * not believed. A file in a directory no release may change, a file of the built-in boot-critical list, a config entry that is not one of the
+ * files a release may mark config (or is a program), a config file removed by an update or a repair, an entry that has neither an old nor a new
+ * state, and rights that belong to a state the entry does not have, make the whole manifest unusable (nothing is done with any of it). */
+static int entry_rules_ok(const mf *f, const char *type)
+{
+    if (!f->has_o && !f->has_n)
+        return 0;
+    if (nu_dest_dir_check(f->d) || nu_dest_is_boot_critical_builtin(f->d))
+        return 0;
+    if (f->cls == 'c')
+    {
+        if (!nu_dest_config_allowed(f->d) || nu_dest_is_executable_ext(f->d))
+            return 0;
+        if (!f->has_n && strcmp(type, "rollback"))      /* a rollback may remove a config file that the update it undoes had made */
+            return 0;
+    }
+    if ((f->so && !f->has_o) || (f->sn && !f->has_n))
+        return 0;
+    return 1;
+}
+
+static int cmp_name_ci(const void *a, const void *b)
+{
+    const char *x = *(const char *const *)a, *y = *(const char *const *)b;
+
+    for (;; x++, y++)
+    {
+        int cx = (unsigned char)*x, cy = (unsigned char)*y;
+
+        if (cx >= 'A' && cx <= 'Z') cx += 32;
+        if (cy >= 'A' && cy <= 'Z') cy += 32;
+        if (cx != cy) return cx < cy ? -1 : 1;
+        if (!cx) return 0;
+    }
+}
+
+/* no file twice (the file system does not tell the case of a name apart) */
+static int names_distinct(const mani *m)
+{
+    const char **names;
+    int ok = 1;
+
+    if (m->nf < 2)
+        return 1;
+    names = malloc(m->nf * sizeof(char *));
+    if (!names)
+        return 0;
+    for (size_t i = 0; i < m->nf; i++)
+        names[i] = m->f[i].d;
+    qsort(names, m->nf, sizeof(char *), cmp_name_ci);
+    for (size_t i = 1; i < m->nf && ok; i++)
+        if (!cmp_name_ci(&names[i - 1], &names[i]))
+            ok = 0;
+    free(names);
+    return ok;
+}
+
+/* the rights texts of a manifest are acceptable to the backend, before anything is changed */
+static int rights_valid(const nu_txn_env *env, const mani *m)
+{
+    for (size_t i = 0; i < m->nf; i++)
+    {
+        if ((m->f[i].so && !env->fs->sd_valid(env->fs->ctx, m->f[i].so)) || (m->f[i].sn && !env->fs->sd_valid(env->fs->ctx, m->f[i].sn)))
+            return 0;
+    }
+    return 1;
 }
 
 /* parse a manifest object (journal PLAN record or last.json) */
@@ -276,7 +345,11 @@ static int mani_parse(const uint8_t *buf, size_t len, mani *m, int *is_apply_typ
             if (so && !(f->so = dupstr(so))) { rc = NU_E_NOMEM; goto bad; }
             if (sn && !(f->sn = dupstr(sn))) { rc = NU_E_NOMEM; goto bad; }
         }
+        if (!entry_rules_ok(f, m->type))
+            goto bad;
     }
+    if (!names_distinct(m))
+        goto bad;
     nu_json_free(doc);
     return NU_OK;
 bad:
@@ -877,7 +950,10 @@ static int do_files(tx *t, int *outcome)
         if (f->has_n)
         {
             stage_path(sp, f->d);
-            r = env->fs->rename(env->fs->ctx, sp, f->d);
+            if (absent[i] && f->sn)                     /* a file made again where none is: the rights it had, put on it before it appears */
+                r = env->fs->rename_sd(env->fs->ctx, sp, f->d, f->sn);
+            else
+                r = env->fs->rename(env->fs->ctx, sp, f->d);
         }
         else
             r = env->fs->remove(env->fs->ctx, f->d);
@@ -892,16 +968,6 @@ static int do_files(tx *t, int *outcome)
             goto out;
         }
         dset_add_parent(&ds, f->d);
-        if (f->has_n && absent[i] && f->sn)             /* a file made again where none is: the rights it had, not the ones of a new file */
-        {
-            r = env->fs->set_sd(env->fs->ctx, f->d, f->sn);
-            if (r)
-            {
-                note(t->res, f->d);
-                rc = r == NU_FS_CRASH ? NU_E_FS : fs2nu(r);
-                goto out;
-            }
-        }
     }
     if (pending)
     {
@@ -996,13 +1062,12 @@ static int restore_file(tx *t, const mf *f, size_t *pending, dset *ds)
         rc = put_checked(env, sp, data, len, f->o);
         free(data);
         if (rc) return rc;
-        r = env->fs->rename(env->fs->ctx, sp, f->d);
+        if (!ex && f->so)                               /* the file is back where none was: with the rights it had, put on it before it appears */
+            r = env->fs->rename_sd(env->fs->ctx, sp, f->d, f->so);
+        else
+            r = env->fs->rename(env->fs->ctx, sp, f->d);
         if (r == NU_FS_BUSY) { (*pending)++; return NU_OK; }
-        if (!r && !ex && f->so)                         /* the file is back where none was: with the rights it had */
-        {
-            r = env->fs->set_sd(env->fs->ctx, f->d, f->so);
-            if (r) note(t->res, f->d);
-        }
+        if (r) note(t->res, f->d);
         return fs2nu(r);
     }
 }
@@ -1159,6 +1224,7 @@ static int recover_inner(const nu_txn_env *env, jnl *j, nu_txn_result *res)
     }
     rc = mani_parse((const uint8_t *)j->body[0], strlen(j->body[0]), &m, &is_apply);
     if (rc) return rc;
+    if (!env->fs->sd_valid || !rights_valid(env, &m)) { mani_free(&m); return NU_E_JOURNAL; }
     /* what recovery writes goes into the same directories as the transaction did: they must still be ones only administrators can write in */
     rc = check_dirs(env, &m, res);
     if (rc) { mani_free(&m); return rc; }
@@ -1311,8 +1377,16 @@ static int run_txn(const nu_txn_env *env, mani *m, const src *source, int backup
     int rc, outcome;
     dset ds = { 0 };
 
-    if (!env->fs->flush_dir || !env->fs->dir_trusted || !env->fs->block_size || !env->fs->get_sd || !env->fs->set_sd)   /* methods the engine cannot do without: refuse before the journal is touched */
+    if (!env->fs->flush_dir || !env->fs->dir_trusted || !env->fs->block_size || !env->fs->get_sd || !env->fs->set_sd || !env->fs->rename_sd || !env->fs->sd_valid)   /* methods the engine cannot do without: refuse before the journal is touched */
         return NU_E_FS;
+    for (size_t i = 0; i < m->nf; i++)                  /* nothing is planned that recovery would refuse to read back */
+        if (!entry_rules_ok(&m->f[i], m->type))
+        {
+            note(res, m->f[i].d);
+            return NU_E_BAD_DEST;
+        }
+    if (!names_distinct(m))
+        return NU_E_BAD_DEST;
     {
         uint32_t bs = 0;
         if (env->fs->block_size(env->fs->ctx, &bs) != NU_FS_OK || !bs || (JNL_BLOCK % bs))
@@ -1677,6 +1751,7 @@ int nu_txn_rollback(const nu_txn_env *env, nu_txn_result *res)
     rc = mani_parse(lb, ll, &last, NULL);
     free(lb);
     if (rc) return NU_E_STORE;
+    if (!env->fs->sd_valid || !rights_valid(env, &last)) { mani_free(&last); return NU_E_STORE; }
     r = env->fs->read(env->fs->ctx, NU_P_PREV, &pv, &pl, NU_TXN_MAX_META);
     if (r) { mani_free(&last); return r == NU_FS_NOENT ? NU_E_STORE : fs2nu(r); }
 

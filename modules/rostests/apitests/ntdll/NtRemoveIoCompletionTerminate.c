@@ -10,6 +10,11 @@
  * way out is seen. Every race ends with the entry in exactly one place: in those buffers (the waiter was given it
  * before it was terminated), or still in the port for the next waiter. Measured on Windows 10 22H2 (19045), x64:
  * 19800 races, none lost; a waiter posted to before it was terminated always gets the entry.
+ *
+ * A 32-bit process on 64-bit Windows (WoW64) is different when the entry is posted before the waiter is terminated:
+ * the entry the waiter was handed can be lost (Windows 10 22H2: 35-42 % of those rounds, in every kind and mode),
+ * so there the loss is only reported. An entry posted after the termination is never lost there either, and no
+ * waiter hangs.
  */
 
 #include "precomp.h"
@@ -38,6 +43,7 @@ static PVOID volatile g_Key;
 static PVOID volatile g_Context;
 static IO_STATUS_BLOCK volatile g_Iosb;
 static FILE_IO_COMPLETION_INFORMATION g_Info;
+static BOOL g_Wow64;
 
 static DWORD WINAPI Waiter(LPVOID Parameter)
 {
@@ -206,8 +212,15 @@ Cleanup:
 
     ok(Failed == 0, "%s, mode %d, post first %d, spin %lu: %lu rounds could not run\n",
        Names[Kind], Mode, PostFirst, Spin, Failed);
-    ok(Lost == 0, "%s, mode %d, post first %d, spin %lu: %lu of %lu entries lost (delivered %lu, kept %lu)\n",
-       Names[Kind], Mode, PostFirst, Spin, Lost, Iterations, Delivered, Kept);
+    /* Known difference on ReactOS: an entry posted after TerminateThread returned can still be handed to the
+       terminated waiter (Windows keeps it in the port). Natively the entry is then delivered; under WoW64 it is lost
+       and the check below fails for "post first 0" until the kernel keeps such an entry in the port. */
+    if (g_Wow64 && PostFirst)
+        trace("%s, mode %d, post first %d, spin %lu: %lu of %lu entries lost (delivered %lu, kept %lu)\n",
+              Names[Kind], Mode, PostFirst, Spin, Lost, Iterations, Delivered, Kept);
+    else
+        ok(Lost == 0, "%s, mode %d, post first %d, spin %lu: %lu of %lu entries lost (delivered %lu, kept %lu)\n",
+           Names[Kind], Mode, PostFirst, Spin, Lost, Iterations, Delivered, Kept);
     ok(Stray == 0, "%s, mode %d, post first %d, spin %lu: %lu rounds left more than one entry\n",
        Names[Kind], Mode, PostFirst, Spin, Stray);
     ok(Unusable == 0, "%s, mode %d, post first %d, spin %lu: the packet object stayed in use %lu times\n",
@@ -232,6 +245,7 @@ START_TEST(NtRemoveIoCompletionTerminate)
         skip("The completion APIs are not all exported by ntdll\n");
         return;
     }
+    if (!IsWow64Process(GetCurrentProcess(), &g_Wow64)) g_Wow64 = FALSE;
     ok_hex(NtCreateIoCompletion(&g_Port, IO_COMPLETION_ALL_ACCESS, NULL, 0), STATUS_SUCCESS);
     if (!g_Port) return;
 

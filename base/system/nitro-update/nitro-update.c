@@ -4,6 +4,15 @@
  * PURPOSE:     The update program. Commands:
  *                nitro-update recover   finish or undo what an interrupted update left, once
  *                nitro-update status    the installed release, the hold, the result of the last run of the service
+ *                nitro-update check [CHANNEL]     verify what the mirrors offer (channel "test" when none), say what would change
+ *                nitro-update download [CHANNEL]  check, then fetch the changed files into the cache
+ *                nitro-update apply [CHANNEL]     check, download, install
+ *                nitro-update verify              the installed files against the installed record
+ *                nitro-update repair [CHANNEL]    put missing or changed files of the installed release back
+ *                nitro-update hold [on|off]       refuse (or allow again) updates; no argument: say which
+ *                nitro-update rollback            put the files of the last update back
+ *                nitro-update forget-state        put aside a saved state that cannot be read (the rollback floors are then forgotten)
+ *              The commands that need a mirror trust the root that was built into this program; a build without one refuses them.
  *                nitro-update /service  the same as an auto-start LocalSystem service: reconciles at boot, in the background, and again on a schedule
  *              Exit codes: 0 clean, 10 files still in use (will be finished by a later run), 11 refused or failed, 12 another engine runs,
  *              13 not a native program on this system, 2 usage.
@@ -26,6 +35,17 @@
 #include "nu_txn.h"
 #include "nu_fs_win32.h"
 #include "nu_lock.h"
+#include "nu_cmd.h"
+#include "nu_core.h"
+
+#ifdef NU_HAVE_PINNED_ROOT
+#include "nu_pinned_root.h"
+#define PINNED_ROOT_BYTES nu_pinned_root
+#define PINNED_ROOT_LEN   sizeof(nu_pinned_root)
+#else
+#define PINNED_ROOT_BYTES NULL
+#define PINNED_ROOT_LEN   0
+#endif
 
 #define SVC_NAME   L"NitroUpdate"
 #define REG_KEY    L"SOFTWARE\\Nitro\\Update"
@@ -44,7 +64,7 @@ typedef struct recon
 
 static void say(const char *fmt, ...)
 {
-    char buf[256];
+    char buf[400];
     va_list ap;
     va_start(ap, fmt);
     _vsnprintf(buf, sizeof(buf) - 2, fmt, ap);
@@ -54,6 +74,12 @@ static void say(const char *fmt, ...)
     OutputDebugStringA(buf);
     OutputDebugStringA("\n");
     printf("%s\n", buf);
+}
+
+static void cmd_say(void *ctx, const char *line)
+{
+    (void)ctx;
+    say("%s", line);
 }
 
 static int running_in_wow64(void)
@@ -324,6 +350,17 @@ static int cmd_status(void)
         say("installed release: %lld%s", (long long)seq, seq ? "" : " (none)");
     rc = nu_hold_get(&env, &held);
     say("hold: %s", rc ? nu_code_name(rc) : held ? "set" : "not set");
+    if (PINNED_ROOT_LEN)
+    {
+        uint8_t d[32];
+        char hex[65];
+
+        nu_sha256_buf(PINNED_ROOT_BYTES, PINNED_ROOT_LEN, d);
+        nu_hex(d, 32, hex);
+        say("pinned root: sha256 %s", hex);
+    }
+    else
+        say("pinned root: none (this build cannot reach a mirror)");
     {
         uint8_t *d = NULL;
         size_t n = 0;
@@ -507,6 +544,40 @@ int wmain(int argc, WCHAR **argv)
     }
     if (argc == 2 && !_wcsicmp(argv[1], L"status"))
         return cmd_status();
-    fprintf(stderr, "usage: nitro-update recover | status | /service\n");
+    if (argc >= 2)
+    {
+        nu_cmd_cfg cfg;
+        char channel[64];
+
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.root = PINNED_ROOT_BYTES;
+        cfg.root_len = PINNED_ROOT_LEN;
+        cfg.lock_wait_ms = 10 * 1000;
+        cfg.say = cmd_say;
+        channel[0] = 0;
+        if (argc == 3 && WideCharToMultiByte(CP_ACP, 0, argv[2], -1, channel, sizeof(channel), NULL, NULL) <= 0)
+            channel[0] = 0;
+        if (argc <= 3 && !_wcsicmp(argv[1], L"check"))
+            return nu_cmd_check(&cfg, channel[0] ? channel : NULL);
+        if (argc <= 3 && !_wcsicmp(argv[1], L"download"))
+            return nu_cmd_download(&cfg, channel[0] ? channel : NULL);
+        if (argc <= 3 && !_wcsicmp(argv[1], L"apply"))
+            return nu_cmd_apply(&cfg, channel[0] ? channel : NULL);
+        if (argc <= 3 && !_wcsicmp(argv[1], L"repair"))
+            return nu_cmd_repair(&cfg, channel[0] ? channel : NULL);
+        if (argc == 2 && !_wcsicmp(argv[1], L"verify"))
+            return nu_cmd_verify(&cfg);
+        if (argc == 2 && !_wcsicmp(argv[1], L"rollback"))
+            return nu_cmd_rollback(&cfg);
+        if (argc == 2 && !_wcsicmp(argv[1], L"forget-state"))
+            return nu_cmd_forget_state(&cfg);
+        if (argc == 2 && !_wcsicmp(argv[1], L"hold"))
+            return nu_cmd_hold(&cfg, -1);
+        if (argc == 3 && !_wcsicmp(argv[1], L"hold") && !_wcsicmp(argv[2], L"on"))
+            return nu_cmd_hold(&cfg, 1);
+        if (argc == 3 && !_wcsicmp(argv[1], L"hold") && !_wcsicmp(argv[2], L"off"))
+            return nu_cmd_hold(&cfg, 0);
+    }
+    fprintf(stderr, "usage: nitro-update recover | status | check|download|apply|repair [CHANNEL] | verify | rollback | forget-state | hold [on|off] | /service\n");
     return EX_USAGE;
 }

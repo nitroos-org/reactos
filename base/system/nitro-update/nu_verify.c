@@ -316,6 +316,71 @@ static int need_sigs(const nu_source *src, const char *rel, const uint8_t *data,
 }
 
 /* ---- state ---- */
+static int channel_name_ok(const char *c)
+{
+    size_t n = c ? strlen(c) : 0;
+
+    if (n < 1 || n > 32)
+        return 0;
+    for (; *c; c++)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-'))
+            return 0;
+    return 1;
+}
+
+void nu_state_floor(const nu_state *st, const char *channel, int64_t *seq, int *has_signed_at, int64_t *signed_at)
+{
+    /* the old single floor, when the file still has one next to the entries, counts for every channel: the larger of the two is the floor */
+    *seq = st->last_channel_seq;
+    *has_signed_at = st->has_last_signed_at;
+    *signed_at = st->last_signed_at;
+    for (unsigned i = 0; i < st->nch; i++)
+        if (!strcmp(st->ch[i].name, channel))
+        {
+            if (st->ch[i].seq > *seq)
+                *seq = st->ch[i].seq;
+            if (st->ch[i].has_signed_at && (!*has_signed_at || st->ch[i].signed_at > *signed_at))
+            {
+                *has_signed_at = 1;
+                *signed_at = st->ch[i].signed_at;
+            }
+            return;
+        }
+}
+
+int nu_state_raise(nu_state *st, const char *channel, int64_t seq, int64_t signed_at)
+{
+    nu_chan_floor *c = NULL;
+
+    if (!channel_name_ok(channel))
+        return NU_E_BAD_JSON;
+    for (unsigned i = 0; i < st->nch; i++)
+        if (!strcmp(st->ch[i].name, channel))
+            c = &st->ch[i];
+    if (!c)
+    {
+        if (st->nch >= NU_STATE_MAX_CHANNELS)
+            return NU_E_TOO_BIG;
+        c = &st->ch[st->nch++];
+        memset(c, 0, sizeof(*c));
+        strcpy(c->name, channel);
+        c->seq = st->last_channel_seq;
+        c->has_signed_at = st->has_last_signed_at;
+        c->signed_at = st->last_signed_at;
+        st->last_channel_seq = 0;
+        st->has_last_signed_at = 0;
+        st->last_signed_at = 0;
+    }
+    if (seq > c->seq)
+        c->seq = seq;
+    if (!c->has_signed_at || signed_at > c->signed_at)
+    {
+        c->has_signed_at = 1;
+        c->signed_at = signed_at;
+    }
+    return NU_OK;
+}
+
 int nu_state_parse(const uint8_t *buf, size_t len, nu_state *st)
 {
     nu_json_doc *d;
@@ -335,6 +400,31 @@ int nu_state_parse(const uint8_t *buf, size_t len, nu_state *st)
         if (!nu_jstr(v) || !nu_parse_ts(v->str, &st->last_signed_at))
             goto bad;
         st->has_last_signed_at = 1;
+    }
+    if ((v = nu_jget(j, "channels")) != NULL)
+    {
+        if (v->type != NU_J_OBJ || v->count > NU_STATE_MAX_CHANNELS)
+            goto bad;
+        for (size_t i = 0; i < v->count; i++)
+        {
+            const nu_jv *e = &v->items[i], *x;
+            nu_chan_floor *c = &st->ch[st->nch];
+
+            if (e->type != NU_J_OBJ || !channel_name_ok(v->keys[i]))
+                goto bad;
+            memset(c, 0, sizeof(*c));
+            strcpy(c->name, v->keys[i]);
+            if ((x = nu_jget(e, "seq")) == NULL || x->type != NU_J_INT || x->num < 0)
+                goto bad;
+            c->seq = x->num;
+            if ((x = nu_jget(e, "signed_at")) != NULL)
+            {
+                if (!nu_jstr(x) || !nu_parse_ts(x->str, &c->signed_at))
+                    goto bad;
+                c->has_signed_at = 1;
+            }
+            st->nch++;
+        }
     }
     nu_json_free(d);
     return NU_OK;
@@ -762,15 +852,21 @@ int nu_verify_metadata(const nu_source *src, const uint8_t *pinned, size_t pinne
         rc = NU_E_CLOCK_FUTURE;
         goto done;
     }
-    if (st->has_last_signed_at && sa < st->last_signed_at)
     {
-        rc = NU_E_CLOCK_BACK;
-        goto done;
-    }
-    if (cseq < st->last_channel_seq)
-    {
-        rc = NU_E_STALE_CHANNEL;
-        goto done;
+        int64_t fseq, fat;
+        int fhas;
+
+        nu_state_floor(st, channel, &fseq, &fhas, &fat);
+        if (fhas && sa < fat)
+        {
+            rc = NU_E_CLOCK_BACK;
+            goto done;
+        }
+        if (cseq < fseq)
+        {
+            rc = NU_E_STALE_CHANNEL;
+            goto done;
+        }
     }
 
     /* 3. release */
@@ -905,6 +1001,45 @@ int nu_root_allows_http(const uint8_t *buf, size_t len, const char *const *test_
     }
     root_free(r);
     return allow;
+}
+
+/* the mirrors a root file names, as copies (the caller frees each string and the array); the file is not verified here */
+int nu_root_file_mirrors(const uint8_t *buf, size_t len, char ***list, size_t *n)
+{
+    nu_root *r = NULL;
+    int rc = root_parse(buf, len, &r);
+    char **l;
+
+    *list = NULL;
+    *n = 0;
+    if (rc)
+        return rc;
+    l = calloc(r->nmirrors ? r->nmirrors : 1, sizeof(char *));
+    if (!l)
+    {
+        root_free(r);
+        return NU_E_NOMEM;
+    }
+    for (size_t i = 0; i < r->nmirrors; i++)
+    {
+        size_t ml = strlen(r->mirrors[i]) + 1;
+
+        l[i] = malloc(ml);
+        if (l[i])
+            memcpy(l[i], r->mirrors[i], ml);
+        else
+        {
+            for (size_t k = 0; k < i; k++)
+                free(l[k]);
+            free(l);
+            root_free(r);
+            return NU_E_NOMEM;
+        }
+    }
+    *n = r->nmirrors;
+    *list = l;
+    root_free(r);
+    return NU_OK;
 }
 
 /* ---- blobs ---- */
