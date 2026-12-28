@@ -6304,7 +6304,7 @@ NtFlushVirtualMemory(IN HANDLE ProcessHandle,
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
     PVOID CapturedBaseAddress;
     SIZE_T CapturedBytesToFlush;
-    IO_STATUS_BLOCK LocalStatusBlock;
+    IO_STATUS_BLOCK LocalStatusBlock = { .Pointer = NULL };
     PAGED_CODE();
 
     //
