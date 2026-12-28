@@ -1775,12 +1775,14 @@ RhelScsiGetInquiryData(IN PVOID DeviceExtension, IN OUT PSRB_TYPE Srb)
              (dataLen >= 0x14))
     {
 
-        PVPD_BLOCK_LIMITS_PAGE LimitsPage;
+        VPD_BLOCK_LIMITS_PAGE Page;
+        PVPD_BLOCK_LIMITS_PAGE LimitsPage = &Page;
         ULONG max_io_size = adaptExt->max_tx_length / adaptExt->info.blk_size;
+        ULONG pageBytes;
         USHORT pageLen = 0x10;
 
-        LimitsPage = (PVPD_BLOCK_LIMITS_PAGE)SRB_DATA_BUFFER(Srb);
-        RtlZeroMemory(LimitsPage, dataLen);
+        /* The page is built here and copied for no more than the data length */
+        RtlZeroMemory(LimitsPage, sizeof(Page));
         LimitsPage->DeviceType = DIRECT_ACCESS_DEVICE;
         LimitsPage->DeviceTypeQualifier = DEVICE_CONNECTED;
         LimitsPage->PageCode = VPD_BLOCK_LIMITS;
@@ -1801,7 +1803,13 @@ RhelScsiGetInquiryData(IN PVOID DeviceExtension, IN OUT PSRB_TYPE Srb)
             LimitsPage->UGAValid = 1;
         }
         REVERSE_BYTES_SHORT(&LimitsPage->PageLength, &pageLen);
-        SRB_SET_DATA_TRANSFER_LENGTH(Srb, (FIELD_OFFSET(VPD_BLOCK_LIMITS_PAGE, Reserved0) + pageLen));
+        pageBytes = FIELD_OFFSET(VPD_BLOCK_LIMITS_PAGE, Reserved0) + pageLen;
+        if (pageBytes > dataLen)
+        {
+            pageBytes = dataLen;
+        }
+        StorPortMoveMemory(SRB_DATA_BUFFER(Srb), LimitsPage, pageBytes);
+        SRB_SET_DATA_TRANSFER_LENGTH(Srb, pageBytes);
     }
 
     else if ((cdb->CDB6INQUIRY3.PageCode == VPD_BLOCK_DEVICE_CHARACTERISTICS) &&
@@ -2109,6 +2117,16 @@ RhelScsiGetCapacity(IN PVOID DeviceExtension, IN OUT PSRB_TYPE Srb)
             REVERSE_BYTES(&readCap->LogicalBlockAddress, &lastLBA);
         }
         REVERSE_BYTES(&readCap->BytesPerBlock, &blocksize);
+    }
+    else if (srbdatalen < FIELD_OFFSET(READ_CAPACITY16_DATA, BytesPerBlock) + sizeof(ULONG))
+    {
+        READ_CAPACITY16_DATA Data;
+
+        /* Too short for the two values: the part of them that fits */
+        RtlZeroMemory(&Data, sizeof(Data));
+        REVERSE_BYTES_QUAD(&Data.LogicalBlockAddress.QuadPart, &lastLBA);
+        REVERSE_BYTES(&Data.BytesPerBlock, &blocksize);
+        StorPortMoveMemory(readCapEx, &Data, srbdatalen);
     }
     else
     {
