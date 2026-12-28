@@ -121,11 +121,12 @@ const nu_dir_rule nu_dir_allow[] =
     { "bin", 1 }, { "bin/suppl", 1 }, { "bin/testdata", 1 }, { "bin/testdata/old", 1 },
     { "featmgr/catalog", 1 }, { "featmgr/payload", 2 },
     { "fonts", 1 }, { "globalization/icu", 1 }, { "inf", 1 }, { "media", 1 },
+    { "microsoft.net/framework/v1.0.3705", 1 }, { "microsoft.net/framework/v1.1.4322", 1 },
     { "microsoft.net/framework/v2.0.50727", 1 }, { "microsoft.net/framework/v4.0.30319", 1 }, { "microsoft.net/framework64/v4.0.30319", 1 },
     { "repair", 1 }, { "resources/themes", 2 },
     { "syswow64", 1 }, { "syswow64/wbem", 1 }, { "syswow64/winmetadata", 1 },
     { "system32", 1 }, { "system32/drivers", 1 }, { "system32/drivers/etc", 1 },
-    { "system32/spool/drivers/color", 1 }, { "system32/spool/prtprocs/x64", 1 },
+    { "system32/spool/drivers/color", 1 }, { "system32/spool/prtprocs/w32x86", 1 }, { "system32/spool/prtprocs/x64", 1 },
     { "system32/wbem", 1 }, { "system32/windowspowershell/v1.0/modules", 3 }, { "system32/winmetadata", 1 },
     { "web/wallpaper", 1 }, { "winsxs", 2 },
     { NULL, 0 }

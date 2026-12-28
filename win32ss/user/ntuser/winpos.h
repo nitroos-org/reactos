@@ -59,6 +59,13 @@ BOOL FASTCALL ActivateOtherWindowMin(PWND);
 UINT FASTCALL co_WinPosArrangeIconicWindows(PWND parent);
 BOOL FASTCALL IntGetClientOrigin(PWND Window, LPPOINT Point);
 VOID FASTCALL WinPosInternalMoveWindow(PWND Window, INT MoveX, INT MoveY);
+
+/* A window coordinate computed in 64 bits: one beyond the range of a LONG stays at that end of the range */
+FORCEINLINE LONG
+IntWindowCoord(LONGLONG Coord)
+{
+   return (LONG)max(min(Coord, (LONGLONG)MAXLONG), (LONGLONG)(LONG)MINLONG);
+}
 LRESULT FASTCALL co_WinPosGetNonClientSize(PWND Window, RECTL* WindowRect, RECTL* ClientRect);
 UINT FASTCALL co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos, POINT* MinTrack, POINT* MaxTrack);
 UINT FASTCALL co_WinPosMinMaximize(PWND WindowObject, UINT ShowFlag, RECTL* NewPos);

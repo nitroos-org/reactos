@@ -67,6 +67,7 @@ extern void func_ProcessExitThreads(void);
 extern void func_ConsoleCP(void);
 extern void func_ConsoleHistoryBounds(void);
 extern void func_ConsoleHistoryBoundsPrivate(void);
+extern void func_ConsoleHistoryLazyCount(void);
 extern void func_ConsoleHistoryPopup(void);
 extern void func_ConsolePropsHistory(void);
 extern void func_CopyFile2(void);
@@ -410,6 +411,7 @@ extern void func_Wow64EnvironmentBlock(void);
 extern void func_Wow64ChildEnvironment(void);
 extern void func_ReadFile(void);
 extern void func_ReplaceFile(void);
+extern void func_ReplaceFileSecurity(void);
 extern void func_RestrictedTokenAdvapi32(void);
 extern void func_NlsDirectory(void);
 extern void func_SetSearchPathMode(void);
@@ -487,6 +489,7 @@ const struct test winetest_testlist[] =
     { "ConsoleCP",                   func_ConsoleCP },
     { "ConsoleHistoryBounds",        func_ConsoleHistoryBounds },
     { "ConsoleHistoryBoundsPrivate", func_ConsoleHistoryBoundsPrivate },
+    { "ConsoleHistoryLazyCount",    func_ConsoleHistoryLazyCount },
     { "ConsoleHistoryPopup",         func_ConsoleHistoryPopup },
     { "ConsolePropsHistory",         func_ConsolePropsHistory },
     { "CopyFile2",                   func_CopyFile2 },
@@ -824,6 +827,7 @@ const struct test winetest_testlist[] =
     { "ReOpenFile",                  func_ReOpenFile },
     { "ReadFile",                    func_ReadFile },
     { "ReplaceFile",                 func_ReplaceFile },
+    { "ReplaceFileSecurity",         func_ReplaceFileSecurity },
     { "RestrictedTokenAdvapi32",     func_RestrictedTokenAdvapi32 },
     { "NlsDirectory",                func_NlsDirectory },
     { "SetSearchPathMode",          func_SetSearchPathMode },

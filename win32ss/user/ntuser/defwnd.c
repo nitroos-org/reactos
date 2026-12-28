@@ -78,6 +78,9 @@ DefWndHandleWindowPosChanging(PWND pWnd, WINDOWPOS* Pos)
         Pos->cy = min(Pos->cy, maxTrack.y);
         if (!(style & WS_MINIMIZE))
         {
+            /* A tracking size raises a window to 65535 at most (Windows 10, measured) */
+            minTrack.x = min(minTrack.x, MAXUSHORT);
+            minTrack.y = min(minTrack.y, MAXUSHORT);
             if (Pos->cx < minTrack.x) Pos->cx = minTrack.x;
             if (Pos->cy < minTrack.y) Pos->cy = minTrack.y;
         }

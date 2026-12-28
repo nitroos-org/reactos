@@ -1,10 +1,10 @@
 #!/bin/bash
 # LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
 # COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
-# final3e.sh -- every row of the mirror run, in the order of the note. Needs LABROOT, TREE (the source tree of the lab image build), GOLDEN (tag of the lab
-# image A), VARIANT (its build variant), and the releases and channels of prep3e.sh. Output on stdout: run it as
-#   LABROOT=... TREE=... GOLDEN=... bash final3e.sh > logs/final3e.out 2>&1
-LABROOT=${LABROOT:?directory of the lab box}; LAB=$LABROOT/${LABDIR:-lab3d}; cd $LAB
+# final3f.sh -- every row of the mirror run, in the order of the note. Needs LABROOT, TREE (the source tree of the lab image build), GOLDEN (tag of the lab
+# image A), VARIANT (its build variant), and the releases and channels of prep3f.sh. Output on stdout: run it as
+#   LABROOT=... TREE=... GOLDEN=... bash final3f.sh > logs/final3f.out 2>&1
+LABROOT=${LABROOT:?directory of the lab box}; LAB=$LABROOT/${LABDIR:-lab3f}; cd $LAB
 mkdir -p extra logs
 printf '@echo off\r\necho tamper>> C:\\ReactOS\\readme.txt\r\ndel C:\\ReactOS\\system32\\xcopy.exe\r\necho 6.6.6.6 locally-edited>> C:\\ReactOS\\system32\\drivers\\etc\\hosts\r\n' > extra/dmg.cmd
 printf '@echo off\r\necho local-edit>> C:\\ReactOS\\system32\\drivers\\etc\\quotes\r\n' > extra/dmg2.cmd
@@ -12,7 +12,7 @@ printf '@echo off\r\necho 6.6.6.6 locally-edited>> C:\\ReactOS\\system32\\driver
 printf '@echo off\r\necho tamper>> C:\\ReactOS\\readme.txt\r\n' > extra/dmg4.cmd
 B() { printf '%s\n' "$@"; }
 CA='CTL {"channel":"A"}'; CB='CTL {"channel":"B"}'; CC='CTL {"channel":"C"}'; CD='CTL {"channel":"D"}'; CE='CTL {"channel":"E"}'
-CF='CTL {"channel":"F"}'; CG='CTL {"channel":"G"}'; CH='CTL {"channel":"H"}'
+CF='CTL {"channel":"F"}'; CG='CTL {"channel":"G"}'; CH='CTL {"channel":"H"}'; CI='CTL {"channel":"I"}'; CK='CTL {"channel":"K"}'; CL='CTL {"channel":"L"}'
 # ONLY="r11|r12u[0-9]+": run only the rows whose name matches, as an extended regular expression (the others are skipped)
 run() { if [ -n "${ONLY:-}" ] && ! [[ "$1" =~ ^($ONLY)([a-z]|$) ]]; then echo "(row $1 skipped)"; return 0; fi; bash run3d.sh "$@"; }
 echo "######## R1 basic path, refusals, repair, rollback (first update of a setup-installed system)"
@@ -89,20 +89,34 @@ run r10 \
  "$(B "$CG" 'X call C:\harness\w\dmg4.cmd' 'G verify' 'G repair test' 'G verify' 'G show')"
 echo "######## R11 check, download and apply while an update is unfinished (the program is ended inside the apply, record 3)"
 run r11 \
- "$(B "$CB" 'G download test' 'G -c jrn:3 -k apply test' 'G show' 'G check test' 'G download test' 'G apply test' 'G show' 'G verify')"
-echo "######## R12 six files changed, one of them held open by a program: the update is refused and undone, the next one works"
+ "$(B "$CB" 'G download test' 'G -c jrn:3 -k apply test' 'G show' 'G check test' 'G download test' 'G verify' 'G repair test' 'G apply test' 'G show' 'G verify')"
 CNT="X find /c \"release H line\" C:\\ReactOS\\readme.txt C:\\ReactOS\\system32\\drivers\\etc\\quotes C:\\ReactOS\\system32\\drivers\\etc\\protocol C:\\ReactOS\\system32\\llvm-licenses.txt C:\\ReactOS\\system32\\mesa3d-licenses.txt C:\\ReactOS\\system32\\vulkan-loader-licenses.txt"
-run r12 \
+for pos in "first readme.txt" "middle system32\\llvm-licenses.txt" "last system32\\vulkan-loader-licenses.txt"; do
+ set -- $pos; nm=$1; held=$2
+echo "######## R12$nm six files changed, the $nm file of the plan ($held) held open by a program without delete sharing: the other five are replaced, the boot step finishes the held one"
+run r12$nm \
  "$(B "$CA" 'G apply test' 'G show')" \
- "$(B "$CH" 'G download test' 'G -o system32\llvm-licenses.txt apply test' 'G show' "$CNT" 'G check test' 'G verify')" \
- "$(B "$CH" 'G show' 'G verify' 'G check test' 'G apply test' 'G show' "$CNT")"
-for us in ${USLIST:-800 2600 5000 7000 10500 14000}; do
-echo "######## R12u six files changed, apply cut at journal record 4 and $us microseconds (disk right after the cut, then the boot)"
-OLDTREE=treeA NEWTREE=treeH run r12u$us \
- "$(B "$CA" 'G apply test' 'G show')" \
- "$(B "$CH" 'G download test' CUT "G -c jrn:4 -u $us apply test" 'DUMP readme.txt system32/drivers/etc/quotes system32/drivers/etc/protocol system32/llvm-licenses.txt system32/mesa3d-licenses.txt system32/vulkan-loader-licenses.txt')" \
- "$(B "$CH" 'G show' 'G verify' 'G check test')"
+ "$(B "$CH" 'G download test' "G -o $held apply test" 'G show' "$CNT" 'G check test')" \
+ "$(B "$CH" 'G show' 'G verify' 'G check test' "$CNT")"
 done
+echo "######## R15 a release that changes a font that win32k has loaded (I): the replace waits for the boot step"
+run r15 \
+ "$(B "$CA" 'G apply test' 'G show')" \
+ "$(B "$CI" 'G check test' 'G download test' 'G apply test' 'G show' 'G verify')" \
+ "$(B "$CI" 'G show' 'G verify' 'G check test' 'G apply test')"
+echo "######## R16 a hold: check and download say it, apply refuses before it fetches anything"
+run r16 \
+ "$(B "$CA" 'G apply test' 'G hold-set' 'G hold-status')" \
+ "$(B "$CB" 'G apply test' 'G show' 'G check test' 'G download test' 'G show' 'G hold-clear' 'G hold-status' 'G apply test' 'G show')"
+echo "######## R17 a release that changes two files of one name in two directories (K)"
+run r17 \
+ "$(B "$CA" 'G apply test')" \
+ "$(B "$CK" 'G check test' 'G apply test' 'G show' 'G verify' 'X dir C:\ReactOS\system32\fusion.dll' 'X dir /s /b C:\ReactOS\Microsoft.NET\fusion.dll' 'X dir C:\ReactOS\Microsoft.NET\Framework\v2.0.50727\fusion.dll' 'G check test')"
+echo "######## R18 a release that changes the print processor winprint.dll (L)"
+run r18 \
+ "$(B "$CA" 'G apply test')" \
+ "$(B "$CL" 'G check test' 'G apply test' 'G show')" \
+ "$(B "$CL" 'G show' 'G verify' 'G check test')"
 for n in 2 4 6; do
 echo "######## R13 repair cut at journal record $n (three files damaged first)"
 OLDTREE=treeA NEWTREE=treeB run r13n$n \

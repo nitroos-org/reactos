@@ -650,6 +650,72 @@ static VOID TestUnlistedDeadValueNamesNothing(VOID)
     CloseHandle(PipeWrite);
 }
 
+static VOID CheckWriteError(HANDLE Handle, DWORD Expected, PCSTR What)
+{
+    DWORD Written = 0x1234;
+    BOOL Ret;
+
+    SetLastError(0xdeadbeef);
+    Ret = WriteConsoleW(Handle, L" ", 1, &Written, NULL);
+    ok(!Ret && GetLastError() == Expected && Written == 0x1234, "%s: WriteConsoleW %d, error %lu, written %lu\n",
+       What, Ret, GetLastError(), Written);
+    Written = 0x1234;
+    SetLastError(0xdeadbeef);
+    Ret = WriteConsoleA(Handle, " ", 1, &Written, NULL);
+    ok(!Ret && GetLastError() == Expected && Written == 0x1234, "%s: WriteConsoleA %d, error %lu, written %lu\n",
+       What, Ret, GetLastError(), Written);
+}
+
+/*
+ * WriteConsoleW and WriteConsoleA on handles that are no console and no standard handle (Windows 10 22H2 measured, 64-bit
+ * and 32-bit): error 1 for a pipe, error 6 for a file. The count is not touched and nothing arrives in the pipe.
+ */
+static VOID TestWriteConsoleElsewhere(VOID)
+{
+    WCHAR Path[MAX_PATH], File[MAX_PATH], PipeName[80];
+    HANDLE Read, Write, Server;
+    DWORD Bytes = 1;
+
+    if (CreatePipe(&Read, &Write, NULL, 0))
+    {
+        CheckWriteError(Write, ERROR_INVALID_FUNCTION, "anonymous pipe");
+        ok(PeekNamedPipe(Read, NULL, 0, NULL, &Bytes, NULL) && !Bytes, "%lu bytes in the pipe\n", Bytes);
+        CloseHandle(Read);
+        CloseHandle(Write);
+    }
+    else
+        ok(FALSE, "CreatePipe failed: %lu\n", GetLastError());
+
+    StringCchPrintfW(PipeName, _countof(PipeName), L"\\\\.\\pipe\\HandleList-%lu", GetCurrentProcessId());
+    Server = CreateNamedPipeW(PipeName, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                              PIPE_TYPE_BYTE, 1, 0, 0, 0, NULL);
+    ok(Server != INVALID_HANDLE_VALUE, "CreateNamedPipe failed: %lu\n", GetLastError());
+    if (Server != INVALID_HANDLE_VALUE)
+    {
+        Write = CreateFileW(PipeName, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        ok(Write != INVALID_HANDLE_VALUE, "Opening the pipe failed: %lu\n", GetLastError());
+        if (Write != INVALID_HANDLE_VALUE)
+        {
+            CheckWriteError(Write, ERROR_INVALID_FUNCTION, "named pipe");
+            CloseHandle(Write);
+        }
+        CloseHandle(Server);
+    }
+
+    if (!GetTempPathW(_countof(Path), Path) || !GetTempFileNameW(Path, L"hdl", 0, File))
+    {
+        skip("No temporary file\n");
+        return;
+    }
+    Write = CreateFileW(File, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    ok(Write != INVALID_HANDLE_VALUE, "Opening the file failed: %lu\n", GetLastError());
+    if (Write != INVALID_HANDLE_VALUE)
+    {
+        CheckWriteError(Write, ERROR_INVALID_HANDLE, "file");
+        CloseHandle(Write);
+    }
+}
+
 static BOOL QueryCsrUsage(SIZE_T *PrivateBytes, ULONG *Handles)
 {
     ULONG Size = 0x10000, Needed;
@@ -971,6 +1037,7 @@ START_TEST(HandleList)
     TestUnlistedStandardHandles();
     TestUnlistedDeadValueNamesNothing();
     TestUnlistedConsoleHandlesAreNotLive();
+    TestWriteConsoleElsewhere();
     TestListCapacity();
     CloseHandle(Report->Handles[0]);
     CloseHandle(Report->Handles[1]);

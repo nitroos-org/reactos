@@ -247,9 +247,10 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     return NU_OK;
 }
 
-static int make_plan(sess *s, int *exit_code)
+/* refuses (returns NU_E_PENDING, exit FAILED) while an earlier update is unfinished: the disk is part way between two releases, so a plan, a verify or
+ * a repair made now would describe that, not what an apply (which finishes or undoes the old update first) does */
+static int refuse_unfinished(sess *s, int *exit_code)
 {
-    const char *offender = NULL;
     int unfinished = 0;
     int rc = nu_txn_unfinished(&s->env, &unfinished);
 
@@ -260,11 +261,31 @@ static int make_plan(sess *s, int *exit_code)
     }
     if (unfinished)
     {
-        /* the disk is part way between two releases: a plan made now would describe that, not what an apply (which finishes or undoes the old update first) does */
         say(s->cfg, "refused: an earlier update was not finished; run: nitro-update recover (an apply does it first)");
         *exit_code = NU_CMD_FAILED;
         return NU_E_PENDING;
     }
+    return NU_OK;
+}
+
+/* 1 when updates are on hold (an apply refuses with NU_E_HELD); said by check and download so that they do not offer what the apply would refuse */
+static int say_hold(sess *s)
+{
+    int held = 0;
+
+    if (nu_hold_get(&s->env, &held) || !held)
+        return 0;
+    say(s->cfg, "updates are on hold: an apply is refused until the hold is cleared (nitro-update hold off)");
+    return 1;
+}
+
+static int make_plan(sess *s, int *exit_code)
+{
+    const char *offender = NULL;
+    int rc = refuse_unfinished(s, exit_code);
+
+    if (rc)
+        return rc;
     rc = nu_txn_plan(&s->env, s->ver.release, &s->plan, &offender, &s->ol);
     if (rc)
     {
@@ -338,8 +359,11 @@ int nu_cmd_check(const nu_cmd_cfg *cfg, const char *channel)
         rc = make_plan(&s, &ec);
     if (!rc)
     {
+        say_hold(&s);
         if (s.ol.noop)
             say(cfg, "this system is up to date: %lld", (long long)s.ver.release->seq);
+        else if (!s.plan.nchange && !s.ol.nremove && !s.st.installed_seq)
+            say(cfg, "an update is available: %lld (no file changes: applying it only records that this system is that release)", (long long)s.ver.release->seq);
         else
             say(cfg, "an update is available: %lld", (long long)s.ver.release->seq);
     }
@@ -361,7 +385,10 @@ int nu_cmd_download(const nu_cmd_cfg *cfg, const char *channel)
     if (!rc)
         rc = fetch_blobs(&s, &ec);
     if (!rc)
+    {
+        say_hold(&s);
         say(cfg, "%u file(s) are in the cache and verified", (unsigned)s.plan.nchange);
+    }
     close_session(&s);
     return ec;
 }
@@ -406,6 +433,20 @@ int nu_cmd_apply(const nu_cmd_cfg *cfg, const char *channel)
     if (!rc)
         rc = settle(&s, &ec);
     if (!rc)
+    {
+        int held = 0;
+
+        rc = nu_hold_get(&s.env, &held);
+        if (!rc && held)
+        {
+            say(cfg, "refused: updates are on hold (nitro-update hold off clears it); nothing was fetched or changed");
+            ec = NU_CMD_FAILED;
+            rc = NU_E_HELD;
+        }
+        else if (rc)
+            ec = failed(cfg, "the update", rc, "");
+    }
+    if (!rc)
         rc = make_plan(&s, &ec);
     if (!rc && s.ol.noop)
     {
@@ -446,6 +487,12 @@ int nu_cmd_verify(const nu_cmd_cfg *cfg)
         return NU_CMD_OK;
     }
     memset(&rep, 0, sizeof(rep));
+    rc = refuse_unfinished(&s, &ec);
+    if (rc)
+    {
+        close_session(&s);
+        return ec;
+    }
     rc = nu_txn_verify(&s.env, &rep);
     if (rc == NU_E_NOTHING)
     {
@@ -480,6 +527,8 @@ int nu_cmd_repair(const nu_cmd_cfg *cfg, const char *channel)
     ec = NU_CMD_OK;
     memset(&rep, 0, sizeof(rep));
     rc = remote_check(&s, channel, &ec);
+    if (!rc)
+        rc = refuse_unfinished(&s, &ec);
     if (!rc && s.ver.release->seq != s.st.installed_seq)
     {
         /* the mirror offers the newest release only; the files of the installed one are put back from the store, and from a mirror only when it

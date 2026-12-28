@@ -59,6 +59,7 @@ list(APPEND SOURCE
     ConsoleCP.c
     ConsoleHistoryBounds.c
     ConsoleHistoryBoundsPrivate.c
+    ConsoleHistoryLazyCount.c
     ConsoleHistoryPopup.c
     ConsolePropsHistory.c
     CopyFile2.c
@@ -337,6 +338,7 @@ list(APPEND SOURCE
     ReadDirectoryChangesRename.c
     ReadFile.c
     ReplaceFile.c
+    ReplaceFileSecurity.c
     RestrictedTokenAdvapi32.c
     NlsDirectory.c
     RegisterWait.c

@@ -2,7 +2,7 @@
 # LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
 # COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
 : ${LABROOT:?directory of the lab box}; export LABROOT
-# prep3e.sh -- after the lab image A was built (golden.sh make, variant VARIANT, tag GOLDEN): the files of the installed image, the second real build B
+# prep3f.sh -- after the lab image A was built (golden.sh make, variant VARIANT, tag GOLDEN): the files of the installed image, the second real build B
 # (A and two edits in user files, the same build directory), the trees, the signed releases and the channels. Needs: SRC (the source tree of the build),
 # VARIANT, GOLDEN, BUILDX (the cmake options of the image build), hdev (build.sh, fsio.sh) under /root/ros/hdev.
 : ${SRC:?}; : ${VARIANT:?}; : ${GOLDEN:?}; : ${BUILDX:?}
@@ -48,7 +48,7 @@ cd $LABROOT/$LABDIR
 python3 mktree3d.py $BD $OUT/golden/$GOLDEN.files treeB | tail -1
 fixtree treeB
 diff -rq treeA treeB > logs/diffAB.txt; cat logs/diffAB.txt
-bash mkvariants3e.sh > logs/variants.txt 2>&1; cat logs/variants.txt
-n=1; for t in B C D E F G H; do n=$((n+1)); bash pub3d.sh rel $t $n $PWD/tree$t $BID > logs/pub$t.log 2>&1 || echo "publish $t FAILED"; done
+bash mkvariants3f.sh > logs/variants.txt 2>&1; cat logs/variants.txt
+n=1; for t in B C D E F G H I K L; do n=$((n+1)); bash pub3d.sh rel $t $n $PWD/tree$t $BID > logs/pub$t.log 2>&1 || echo "publish $t FAILED"; done
 bash pub3d.sh chans > logs/pubchans.log 2>&1
-echo prep3e done
+echo prep3f done

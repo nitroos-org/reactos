@@ -451,6 +451,13 @@ static void test_dir_allow_list(void)
         "a/b.dll", "system32/drivers/a/b/c.sys",
         "system32/spool/printers/f.dll", "system32/spool/drivers/f.dll", "system32/spool/drivers/color/sub/f.dll", "system32/drivers/x/f.dll",
         "system32/WindowsPowerShell/v1.0/Modules/a/b/c/d/f.dll", "system32/WindowsPowerShell/v1.0/f.dll", "system32/drivers/etc/x/f.dll",
+        "system32/spool/prtprocs/w32x86/sub/f.dll", "system32/spool/prtprocs/f.dll", "Microsoft.NET/Framework/v1.0.3705/sub/f.dll",
+        "Microsoft.NET/Framework/v1.0.1234/fusion.dll", "Microsoft.NET/Framework/fusion.dll",
+    };
+    static const char *const accepted[] =
+    {
+        "system32/spool/prtprocs/w32x86/winprint.dll", "System32/Spool/PrtProcs/x64/winprint.dll", "Microsoft.NET/Framework/v1.0.3705/fusion.dll",
+        "Microsoft.NET/Framework/v1.1.4322/fusion.dll", "Microsoft.NET/Framework/v2.0.50727/fusion.dll",
     };
     char buf[600];
     size_t i, rows = 0;
@@ -460,6 +467,8 @@ static void test_dir_allow_list(void)
     ok(nu_dest_dir_check("System32/drivers/etc/hosts") == NU_OK && nu_dest_dir_check("system32/drivers/tcpip.sys") == NU_OK, "drivers refused\n");
     for (i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
         ok(nu_dest_dir_check(refused[i]) == NU_E_DIR_REFUSED, "allow-list accepted %s\n", refused[i]);
+    for (i = 0; i < sizeof(accepted) / sizeof(accepted[0]); i++)
+        ok(nu_dest_dir_check(accepted[i]) == NU_OK, "allow-list refused %s\n", accepted[i]);
     /* every row: a file at the deepest allowed level passes, one level deeper is refused (no other row covers it) */
     for (i = 0; nu_dir_allow[i].dir; i++, rows++)
     {
