@@ -21,4 +21,11 @@ interface IDcomLaunchServiceStart
     HRESULT DcomLaunchStartLocalService(
         [in] handle_t BindingHandle,
         [in] const GUID *Clsid);
+
+    /* E_ACCESSDENIED when the class's AppID refuses the caller the launch of its server, else S_OK; nothing is
+     * started. Wow64Caller: the caller reads the class from the 32-bit registry view */
+    HRESULT DcomLaunchCheckLaunch(
+        [in] handle_t BindingHandle,
+        [in] const GUID *Clsid,
+        [in] BOOL Wow64Caller);
 }
