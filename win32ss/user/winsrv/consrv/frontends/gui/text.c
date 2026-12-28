@@ -30,7 +30,8 @@ PaletteRGBFromAttrib(PCONSRV_CONSOLE Console, WORD Attribute)
     HPALETTE hPalette = Console->ActiveBuffer->PaletteHandle;
     PALETTEENTRY pe;
 
-    if (hPalette == NULL) return RGBFromAttrib(Console, Attribute);
+    /* A program can set a color with a high byte, which would have a meaning for GDI */
+    if (hPalette == NULL) return RGBFromAttrib(Console, Attribute) & 0x00FFFFFF;
 
     GetPaletteEntries(hPalette, Attribute, 1, &pe);
     return PALETTERGB(pe.peRed, pe.peGreen, pe.peBlue);

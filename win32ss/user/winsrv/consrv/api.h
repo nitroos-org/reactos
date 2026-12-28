@@ -100,6 +100,8 @@ CSR_API(SrvGetConsoleInput);
 CSR_API(SrvWriteConsoleInput);
 CSR_API(SrvFlushConsoleInputBuffer);
 CSR_API(SrvCancelConsoleIo);
+CSR_API(SrvGetConsoleScreenBufferInfoEx);
+CSR_API(SrvSetConsoleScreenBufferInfoEx);
 CSR_API(SrvGetConsoleNumberOfInputEvents);
 
 /* conoutput.c */

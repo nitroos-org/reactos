@@ -26,6 +26,9 @@ static const char *BaseApiNames[] =
 };
 static const char *ConsoleApiNames[] =
 {
+    [ConsolepGetScreenBufferInfoEx - CONSRV_FIRST_API_NUMBER] = "ConsolepGetScreenBufferInfoEx",
+    [ConsolepSetScreenBufferInfoEx - CONSRV_FIRST_API_NUMBER] = "ConsolepSetScreenBufferInfoEx",
+    [0] = /* the others in the order of their numbers */
     "ConsolepOpenConsole", "ConsolepGetConsoleInput", "ConsolepWriteConsoleInput",
     "ConsolepReadConsoleOutput", "ConsolepWriteConsoleOutput", "ConsolepReadConsoleOutputString",
     "ConsolepWriteConsoleOutputString", "ConsolepFillConsoleOutput", "ConsolepGetMode",
@@ -1027,6 +1030,20 @@ static NTSTATUS Call(ULONG *a, BOOLEAN *Reported)
             Guest->ViewSize = Info->ViewSize;
             Guest->MaximumViewSize = Info->MaximumViewSize;
         }
+        return Status;
+    }
+    case CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetScreenBufferInfoEx):
+    case CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetScreenBufferInfoEx):
+    {
+        /* Behind the two handles both layouts are the same */
+        CONSOLE_SCREENBUFFERINFOEX *Info = &Message.Data.ScreenBufferInfoExRequest;
+        const ULONG Same = sizeof(*Info) - FIELD_OFFSET(CONSOLE_SCREENBUFFERINFOEX, ScreenBufferSize);
+        if (a[3] != 2 * sizeof(ULONG) + Same) return STATUS_INFO_LENGTH_MISMATCH;
+        Info->ConsoleHandle = HANDLE32(Data[0]);
+        Info->OutputHandle = HANDLE32(Data[1]);
+        RtlCopyMemory(&Info->ScreenBufferSize, &Data[2], Same);
+        Status = CsrClientCallServer((PCSR_API_MESSAGE)&Message, NULL, Api, sizeof(*Info));
+        if (NT_SUCCESS(Status)) RtlCopyMemory(&Data[2], &Info->ScreenBufferSize, Same);
         return Status;
     }
     case CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetCP):

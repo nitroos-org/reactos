@@ -113,6 +113,8 @@ typedef enum _CONSRV_API_NUMBER
     // ConsolepSetCurrentFont,                 // Added in Vista+
     // ConsolepSetScreenBufferInfo,            // Added in Vista+
     // ConsolepClientConnect,                  // Added in Win7
+    ConsolepGetScreenBufferInfoEx,          // NitroOS: GetConsoleScreenBufferInfoEx
+    ConsolepSetScreenBufferInfoEx,          // NitroOS: SetConsoleScreenBufferInfoEx
 
     ConsolepMaxApiNumber
 } CONSRV_API_NUMBER, *PCONSRV_API_NUMBER;
@@ -319,6 +321,23 @@ typedef struct _CONSOLE_GETSCREENBUFFERINFO
     COORD  ViewSize;
     COORD  MaximumViewSize;
 } CONSOLE_GETSCREENBUFFERINFO, *PCONSOLE_GETSCREENBUFFERINFO;
+
+/*
+ * ConsolepGetScreenBufferInfoEx and ConsolepSetScreenBufferInfoEx. All that follows the
+ * two handles has the same layout for 32-bit and 64-bit programs.
+ */
+typedef struct _CONSOLE_SCREENBUFFERINFOEX
+{
+    HANDLE     ConsoleHandle;
+    HANDLE     OutputHandle;
+    COORD      ScreenBufferSize;
+    COORD      CursorPosition;      // Not used by the Set request
+    SMALL_RECT WindowRect;
+    COORD      MaximumViewSize;
+    WORD       Attributes;
+    WORD       PopupAttributes;
+    ULONG      ColorTable[16];
+} CONSOLE_SCREENBUFFERINFOEX, *PCONSOLE_SCREENBUFFERINFOEX;
 
 typedef struct _CONSOLE_SETCURSORPOSITION
 {
@@ -1074,6 +1093,7 @@ typedef struct _CONSOLE_API_MESSAGE
         CONSOLE_CREATESCREENBUFFER CreateScreenBufferRequest;
         CONSOLE_SETACTIVESCREENBUFFER SetScreenBufferRequest;
         CONSOLE_GETSCREENBUFFERINFO ScreenBufferInfoRequest;
+        CONSOLE_SCREENBUFFERINFOEX ScreenBufferInfoExRequest;
         CONSOLE_SETSCREENBUFFERSIZE SetScreenBufferSizeRequest;
         CONSOLE_SCROLLSCREENBUFFER ScrollScreenBufferRequest;
 

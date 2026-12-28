@@ -111,6 +111,7 @@ list(APPEND SOURCE
     ConsoleAliases.c
     ConsoleAliasEmpty.c
     ConsoleBigWrite.c
+    ConsoleBufferInfoEx.c
     ConsoleBigCellWrite.c
     ConsoleFillWide.c
     ConsoleBufferShrink.c
