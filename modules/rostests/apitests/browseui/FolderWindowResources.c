@@ -209,11 +209,41 @@ static void TestFolderWindows(PCWSTR pszVerb, PCWSTR pszDir)
             failed++;
         bytes[i] = GetPrivateBytes(hHost);
     }
+    /* A window that was just closed may still be torn down on its thread */
+    Sleep(SETTLE_MS * 2);
     gdi1 = GetGuiResources(hHost, GR_GDIOBJECTS);
     user1 = GetGuiResources(hHost, GR_USEROBJECTS);
 
     ok(failed == 0, "%ls: %d of %d folder windows did not open and close in process %lu\n",
        pszVerb, failed, WINDOWS, g_HostPid);
+
+    /*
+     * The counts are those of the whole shell process, which may also make objects of its own, once.
+     * A count that moved by more than the bound is judged again over a second set of windows: a leak
+     * moves it by the same amount again, a step that happened once does not.
+     */
+    if ((LONG)(gdi1 - gdi0) > MAX_GDI_DRIFT || (LONG)(user1 - user0) > MAX_USER_DRIFT)
+    {
+        DWORD gdi2, user2;
+
+        trace("%ls: GDI %lu -> %lu, USER %lu -> %lu over %d windows, judging %d more\n",
+              pszVerb, gdi0, gdi1, user0, user1, WINDOWS, WINDOWS);
+        failed = 0;
+        for (i = 0; i < WINDOWS; i++)
+        {
+            if (OpenAndCloseFolder(pszVerb, pszDir) != g_HostPid)
+                failed++;
+        }
+        Sleep(SETTLE_MS * 2);
+        gdi2 = GetGuiResources(hHost, GR_GDIOBJECTS);
+        user2 = GetGuiResources(hHost, GR_USEROBJECTS);
+        ok(failed == 0, "%ls: %d of %d further folder windows did not open and close in process %lu\n",
+           pszVerb, failed, WINDOWS, g_HostPid);
+        gdi0 = gdi1;
+        user0 = user1;
+        gdi1 = gdi2;
+        user1 = user2;
+    }
     ok((LONG)(gdi1 - gdi0) <= MAX_GDI_DRIFT, "%ls: %d folder windows changed the shell's GDI object count from %lu to %lu\n",
        pszVerb, WINDOWS, gdi0, gdi1);
     ok((LONG)(user1 - user0) <= MAX_USER_DRIFT, "%ls: %d folder windows changed the shell's USER object count from %lu to %lu\n",
