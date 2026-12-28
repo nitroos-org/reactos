@@ -2031,6 +2031,14 @@ static int boot_install(void)
     DWORD cb = 0, used = 0;
     HANDLE f;
 
+    old = bootexec_get(&cb);
+    for (const WCHAR *q = old; q && *q; q += wcslen(q) + 1)
+        if (!_wcsicmp(q, L"nitro-bootrec"))
+        {
+            free(old);
+            return 1;                                                           /* an image that has the step registered (built with a root): nothing is copied or flagged */
+        }
+    free(old);
     GetModuleFileNameW(NULL, self, MAX_PATH);
     wcscpy(src, self);
     slash = wcsrchr(src, L'\\');
@@ -2497,6 +2505,302 @@ static void row_svckey(void)
     }
     if (bu) LocalFree(bu);
     if (tok) CloseHandle(tok);
+    sys_cleanup();
+}
+
+/* the service tells the service manager, every few seconds, that a long first run still makes progress: the engine lock is held by this program for
+ * longer than the checkpoint period, the service waits for it (ten seconds at most) in START_PENDING, and its checkpoint must rise meanwhile */
+static void row_svcckpt(void)
+{
+    WCHAR sys[MAX_PATH];
+    BOOL wow = FALSE;
+    nu_w32fs *w = NULL;
+    nu_fs *fs = NULL;
+    nu_lock *l = NULL;
+    SC_HANDLE m, sv;
+    HKEY rk;
+    SERVICE_STATUS_PROCESS ssp;
+    DWORD need, first_cp = 0, last_cp = 0, max_cp = 0, pend_samples = 0, t0;
+    int r;
+
+    IsWow64Process(GetCurrentProcess(), &wow);
+    if (wow)
+    {
+        printf("svcckpt row: not run by a 32-bit program on a 64-bit system (the service program refuses there)\n");
+        return;
+    }
+    GetSystemWindowsDirectoryW(sys, MAX_PATH);
+    if (engine_dir_exists(sys) || RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Update", 0, KEY_READ, &rk) == ERROR_SUCCESS)
+    {
+        NUT_CHECK(0, "refused to run on a system that has an engine directory or a record key (a throwaway guest only)\n");
+        return;
+    }
+    NUT_CHECK(svc_install(), "register the service\n");
+    NUT_CHECK(nu_fs_win32_open(sys, &w, &fs) == NU_OK, "open the system directory\n");
+    if (!w)
+        return;
+    r = nu_lock_acquire(w, &l, 0, 1);
+    NUT_CHECK(r == NU_LOCK_OK, "take the engine lock (%d)\n", r);
+    m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    sv = m ? OpenServiceW(m, L"NitroUpdate", SERVICE_START | SERVICE_QUERY_STATUS | SERVICE_STOP) : NULL;
+    NUT_CHECK(sv != NULL, "open the service\n");
+    if (sv && r == NU_LOCK_OK)
+    {
+        StartServiceW(sv, 0, NULL);
+        t0 = GetTickCount();
+        while (GetTickCount() - t0 < 30000)
+        {
+            if (!QueryServiceStatusEx(sv, SC_STATUS_PROCESS_INFO, (LPBYTE)&ssp, sizeof(ssp), &need))
+                break;
+            if (ssp.dwCurrentState == SERVICE_START_PENDING)
+            {
+                if (!pend_samples)
+                    first_cp = ssp.dwCheckPoint;
+                pend_samples++;
+                last_cp = ssp.dwCheckPoint;
+                if (last_cp > max_cp)
+                    max_cp = last_cp;
+            }
+            else if (ssp.dwCurrentState == SERVICE_RUNNING)
+                break;
+            Sleep(200);
+        }
+        printf("MEAS svcckpt: start-pending samples %lu, checkpoint first %lu last %lu, waited %lu ms, final state %lu\n", (unsigned long)pend_samples,
+               (unsigned long)first_cp, (unsigned long)last_cp, (unsigned long)(GetTickCount() - t0), (unsigned long)ssp.dwCurrentState);
+        NUT_CHECK(pend_samples > 10, "the service stayed in start-pending while the lock was held (%lu samples)\n", (unsigned long)pend_samples);
+        NUT_CHECK(last_cp >= 2, "its checkpoint rose above the first one while it waited (%lu to %lu)\n", (unsigned long)first_cp, (unsigned long)last_cp);
+        NUT_CHECK(ssp.dwCurrentState == SERVICE_RUNNING, "it gave up on the lock after its wait and runs (state %lu)\n", (unsigned long)ssp.dwCurrentState);
+    }
+    if (l)
+        nu_lock_release(l);
+    if (sv) CloseServiceHandle(sv);
+    if (m) CloseServiceHandle(m);
+    nu_fs_win32_close(w);
+    sys_cleanup();
+}
+
+/* ---- a real standard-user account, made by this row in the guest only (a throwaway guest), with a random password that is never printed or kept, removed
+ * at the end whatever happens: it tries to take the engine lock's place and the record key ---- */
+typedef struct { LPWSTR name, password; DWORD age, priv; LPWSTR home, comment; DWORD flags; LPWSTR script; } nu_userinfo1;
+typedef DWORD (WINAPI *nu_useradd_fn)(LPCWSTR, DWORD, LPBYTE, LPDWORD);
+typedef DWORD (WINAPI *nu_userdel_fn)(LPCWSTR, LPCWSTR);
+typedef DWORD (WINAPI *nu_usergetinfo_fn)(LPCWSTR, LPCWSTR, DWORD, LPBYTE *);
+typedef BOOLEAN (WINAPI *nu_genrandom_fn)(PVOID, ULONG);
+
+static void row_squat(void)
+{
+    static const WCHAR user[] = L"nutestsq";
+    static const char alpha[] = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    WCHAR sys[MAX_PATH], lockp[MAX_PATH], other[MAX_PATH], pw[32];
+    HMODULE na = LoadLibraryW(L"netapi32.dll"), adv = GetModuleHandleW(L"advapi32.dll");
+    nu_useradd_fn add = na ? (nu_useradd_fn)GetProcAddress(na, "NetUserAdd") : NULL;
+    nu_userdel_fn del = na ? (nu_userdel_fn)GetProcAddress(na, "NetUserDel") : NULL;
+    nu_usergetinfo_fn get = na ? (nu_usergetinfo_fn)GetProcAddress(na, "NetUserGetInfo") : NULL;
+    nu_genrandom_fn rnd = adv ? (nu_genrandom_fn)GetProcAddress(adv, "SystemFunction036") : NULL;
+    nu_userinfo1 ui;
+    BYTE rb[32];
+    DWORD perr = 0, na_rc, e1, e2, e3, e4, e5, e6;
+    HANDLE tok = NULL, h;
+    BOOL member = TRUE, made = FALSE;
+    PSID ba = NULL;
+    nu_w32fs *w = NULL;
+    nu_fs *fs = NULL;
+    nu_lock *l = NULL;
+    HKEY rk;
+    int r;
+
+    NUT_CHECK(add && del && get && rnd, "the account functions are there\n");
+    if (!(add && del && get && rnd))
+        return;
+    GetSystemWindowsDirectoryW(sys, MAX_PATH);
+    if (engine_dir_exists(sys) || RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Update", 0, KEY_READ, &rk) == ERROR_SUCCESS)
+    {
+        NUT_CHECK(0, "refused to run on a system that has an engine directory or a record key (a throwaway guest only)\n");
+        return;
+    }
+    if (get(NULL, user, 1, (LPBYTE *)&ui.name) == 0)
+    {
+        NUT_CHECK(0, "the account name of the row is already there: refused\n");
+        return;
+    }
+    rnd(rb, sizeof(rb));
+    for (int i = 0; i < 24; i++)
+        pw[i] = alpha[rb[i] % (sizeof(alpha) - 1)];
+    pw[0] = L'A'; pw[1] = L'z'; pw[2] = L'7'; pw[3] = L'#';                 /* complexity rules */
+    pw[24] = 0;
+    memset(&ui, 0, sizeof(ui));
+    ui.name = (LPWSTR)user;
+    ui.password = pw;
+    ui.priv = 1;                                                            /* USER_PRIV_USER */
+    ui.flags = 0x0001 | 0x10000;                                            /* UF_SCRIPT | UF_DONT_EXPIRE_PASSWD */
+    na_rc = add(NULL, 1, (LPBYTE)&ui, &perr);
+    made = na_rc == 0;
+    NUT_CHECK(made, "make a standard account (status %lu)\n", (unsigned long)na_rc);
+    if (made)
+    {
+        NUT_CHECK(nu_fs_win32_open(sys, &w, &fs) == NU_OK, "open the system directory\n");
+        r = w ? nu_lock_acquire(w, &l, 0, 1) : NU_LOCK_ERROR;
+        NUT_CHECK(r == NU_LOCK_OK, "take the engine lock (%d)\n", r);
+        swprintf(lockp, L"%ls\\system32\\nitro\\lock", sys);
+        swprintf(other, L"%ls\\system32\\nitro\\squat", sys);
+        if (LogonUserW((LPWSTR)user, (LPWSTR)L".", pw, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &tok))
+        {
+            ConvertStringSidToSidA("S-1-5-32-544", &ba);
+            CheckTokenMembership(tok, ba, &member);
+            NUT_CHECK(!member, "the account is not an administrator\n");
+            if (ImpersonateLoggedOnUser(tok))
+            {
+                h = CreateFileW(lockp, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+                e1 = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+                if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+                h = CreateFileW(other, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+                e2 = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+                if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); DeleteFileW(other); }
+                e3 = DeleteFileW(lockp) ? 0 : GetLastError();
+                e4 = MoveFileExW(lockp, other, 0) ? 0 : GetLastError();
+                e5 = RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro", 0, NULL, 0, KEY_WRITE, NULL, &rk, NULL);
+                if (e5 == ERROR_SUCCESS) RegCloseKey(rk);
+                e6 = RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\NutestSq", 0, NULL, 0, KEY_WRITE, NULL, &rk, NULL);
+                if (e6 == ERROR_SUCCESS) RegCloseKey(rk);
+                RevertToSelf();
+                printf("MEAS standard account: open lock %lu, create next to it %lu, delete lock %lu, rename lock %lu, create SOFTWARE\\Nitro %lu, create another key below SOFTWARE %lu\n",
+                       (unsigned long)e1, (unsigned long)e2, (unsigned long)e3, (unsigned long)e4, (unsigned long)e5, (unsigned long)e6);
+                RegDeleteKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\NutestSq");
+                RegDeleteKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro");
+                NUT_CHECK(e1 == ERROR_ACCESS_DENIED && e2 == ERROR_ACCESS_DENIED && e3 == ERROR_ACCESS_DENIED && e4 == ERROR_ACCESS_DENIED,
+                          "the account can neither open, delete nor rename the lock, nor create a file next to it\n");
+                NUT_CHECK(e5 == ERROR_ACCESS_DENIED, "the account cannot make the Nitro key below SOFTWARE\n");
+            }
+            else
+                NUT_CHECK(0, "impersonate the account (%lu)\n", (unsigned long)GetLastError());
+        }
+        else
+            NUT_CHECK(0, "log the account on (%lu)\n", (unsigned long)GetLastError());
+    }
+    if (tok) CloseHandle(tok);
+    if (ba) LocalFree(ba);
+    if (l) nu_lock_release(l);
+    if (w) nu_fs_win32_close(w);
+    if (made)
+    {
+        NUT_CHECK(del(NULL, user) == 0, "remove the account\n");
+        NUT_CHECK(get(NULL, user, 1, (LPBYTE *)&ui.name) != 0, "the account is gone\n");
+    }
+    memset(pw, 0, sizeof(pw));
+    sys_cleanup();
+}
+
+/* the path to the record key: SOFTWARE\Nitro and Update. A parent that somebody else owns, and a registry link in place of the last key, must not make the
+ * service write anywhere; a clean system gets both keys with the explicit list */
+static void set_key_owner_bu(HKEY k)
+{
+    HANDLE tok = NULL;
+    TOKEN_PRIVILEGES tp;
+    PSID bu = NULL;
+
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok) && ConvertStringSidToSidA("S-1-5-32-545", &bu))
+    {
+        DWORD er;
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        LookupPrivilegeValueW(NULL, L"SeRestorePrivilege", &tp.Privileges[0].Luid);
+        AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+        er = SetSecurityInfo(k, SE_REGISTRY_KEY, OWNER_SECURITY_INFORMATION, bu, NULL, NULL, NULL);
+        NUT_CHECK(er == ERROR_SUCCESS, "give the key another owner (%lu)\n", (unsigned long)er);
+    }
+    if (bu) LocalFree(bu);
+    if (tok) CloseHandle(tok);
+}
+
+static int key_has_value(const WCHAR *path, const WCHAR *name)
+{
+    HKEY k;
+    int has = 0;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &k) == ERROR_SUCCESS)
+    {
+        has = RegQueryValueExW(k, name, NULL, NULL, NULL, NULL) == ERROR_SUCCESS;
+        RegCloseKey(k);
+    }
+    return has;
+}
+
+static void row_svcpath(void)
+{
+    WCHAR sys[MAX_PATH];
+    HKEY k, n = NULL, lk;
+    BOOL wow = FALSE;
+    LONG er;
+    static const WCHAR target[] = L"\\Registry\\Machine\\SOFTWARE\\NutestDecoy";
+
+    IsWow64Process(GetCurrentProcess(), &wow);
+    if (wow)
+    {
+        printf("svcpath row: not run by a 32-bit program on a 64-bit system (the service program refuses there)\n");
+        return;
+    }
+    GetSystemWindowsDirectoryW(sys, MAX_PATH);
+    if (engine_dir_exists(sys) || RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro", 0, KEY_READ, &k) == ERROR_SUCCESS)
+    {
+        NUT_CHECK(0, "refused to run on a system that has an engine directory or a Nitro key (a throwaway guest only)\n");
+        return;
+    }
+    NUT_CHECK(svc_install(), "register the service\n");
+    /* A. the Nitro key is owned by somebody else: nothing is made below it, nothing written */
+    NUT_CHECK(RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro", 0, NULL, 0, KEY_READ | KEY_WRITE | WRITE_OWNER, NULL, &k, NULL) == ERROR_SUCCESS, "create the Nitro key first\n");
+    set_key_owner_bu(k);
+    RegCloseKey(k);
+    svc_start_and_wait();
+    NUT_CHECK(RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Update", 0, KEY_READ, &k) != ERROR_SUCCESS, "the service made no key below a Nitro key that another owner made\n");
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro\\Update");
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro");
+    /* B. a registry link in place of the record key, pointing at a key the administrators own: the target is not written */
+    NUT_CHECK(RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\NutestDecoy", 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &k, NULL) == ERROR_SUCCESS, "make the decoy key\n");
+    RegCloseKey(k);
+    NUT_CHECK(RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro", 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &n, NULL) == ERROR_SUCCESS, "make the Nitro key\n");
+    er = RegCreateKeyExW(n, L"Update", 0, NULL, REG_OPTION_CREATE_LINK, KEY_ALL_ACCESS | KEY_CREATE_LINK, NULL, &lk, NULL);
+    NUT_CHECK(er == ERROR_SUCCESS, "make a registry link named Update (%ld)\n", (long)er);
+    if (er == ERROR_SUCCESS)
+    {
+        er = RegSetValueExW(lk, L"SymbolicLinkValue", 0, REG_LINK, (const BYTE *)target, (DWORD)(wcslen(target) * sizeof(WCHAR)));
+        NUT_CHECK(er == ERROR_SUCCESS, "point the link at the decoy (%ld)\n", (long)er);
+        RegCloseKey(lk);
+        svc_start_and_wait();
+        NUT_CHECK(!key_has_value(L"SOFTWARE\\NutestDecoy", L"Runs"), "the service wrote nothing into the key that the link points at\n");
+        if (RegOpenKeyExW(n, L"Update", REG_OPTION_OPEN_LINK, KEY_READ, &lk) == ERROR_SUCCESS)
+        {
+            NUT_CHECK(RegQueryValueExW(lk, L"Runs", NULL, NULL, NULL, NULL) != ERROR_SUCCESS, "...nor into the link itself\n");
+            RegCloseKey(lk);
+        }
+        if (RegOpenKeyExW(n, L"Update", REG_OPTION_OPEN_LINK, DELETE, &lk) == ERROR_SUCCESS)
+        {
+            NtDeleteKey(lk);
+            RegCloseKey(lk);
+        }
+    }
+    RegCloseKey(n);
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro");
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\NutestDecoy");
+    /* C. nothing there: the service makes both keys with the explicit list, owned by the system or the administrators */
+    svc_start_and_wait();
+    NUT_CHECK(RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Nitro", 0, KEY_READ | READ_CONTROL, &k) == ERROR_SUCCESS, "the service made the Nitro key\n");
+    if (k)
+    {
+        PSECURITY_DESCRIPTOR sd = NULL;
+        LPSTR str = NULL;
+
+        NUT_CHECK(key_owner_is_trusted(k), "...owned by the system or the administrators\n");
+        if (GetSecurityInfo(k, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL, &sd) == ERROR_SUCCESS &&
+            ConvertSecurityDescriptorToStringSecurityDescriptorA(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &str, NULL))
+        {
+            printf("MEAS Nitro key security: %s\n", str);
+            NUT_CHECK(strstr(str, "D:P") && strstr(str, ";;;SY)") && strstr(str, ";;;BA)") && !strstr(str, ";;;WD") && !strstr(str, "KA;;;BU"), "an explicit protected list on the Nitro key too\n");
+            LocalFree(str);
+        }
+        if (sd) LocalFree(sd);
+        RegCloseKey(k);
+    }
+    NUT_CHECK(key_has_value(L"SOFTWARE\\Nitro\\Update", L"Runs"), "...and the record is written below it\n");
     sys_cleanup();
 }
 
@@ -3040,6 +3344,108 @@ static void row_jcorpus(void)
     sys_cleanup();
 }
 
+/* ---- boots of a real image that has the update program registered (built with a root; a throwaway image): a damaged journal, and what the boot step left ---- */
+static uint32_t file_hash_of(const WCHAR *p)
+{
+    return (uint32_t)file_fnv(p);
+}
+
+static void img_paths(WCHAR *c1, WCHAR *c2, WCHAR *lastp, WCHAR *jp)
+{
+    WCHAR sys[MAX_PATH];
+
+    GetSystemWindowsDirectoryW(sys, MAX_PATH);
+    _snwprintf(c1, MAX_PATH, L"%ls\\system32\\nutest-canary.dll", sys);
+    _snwprintf(c2, MAX_PATH, L"%ls\\bin\\nutest-canary2.dll", sys);
+    _snwprintf(lastp, MAX_PATH, L"%ls\\system32\\nitro\\bootrec.last", sys);
+    _snwprintf(jp, MAX_PATH, L"%ls\\system32\\nitro\\journal", sys);
+}
+
+static void mode_imgdamage(int idx)
+{
+    WCHAR c1[MAX_PATH], c2[MAX_PATH], lastp[MAX_PATH], jp[MAX_PATH];
+    uint8_t *J = NULL, *data;
+    size_t JL = 0, dl = 0;
+    int rc = jc_prep(&J, &JL);
+    FILE *f;
+
+    if (rc || !J || JL < 4096)
+    {
+        printf("MEAS imgdamage: prepare failed (%s)\n", nu_code_name(rc));
+        free(J);
+        return;
+    }
+    img_paths(c1, c2, lastp, jp);
+    data = jc_make(idx, J, JL, &dl);
+    put_file(jp, data, dl);
+    free(data); free(J);
+    f = fopen("C:\\harness\\out\\canary.txt", "w");
+    if (f)
+    {
+        fprintf(f, "%08lx %08lx\n", (unsigned long)file_hash_of(c1), (unsigned long)file_hash_of(c2));
+        fclose(f);
+    }
+    printf("MEAS imgdamage: journal %d (%s) written, canaries recorded\n", idx, jc_names[idx]);
+}
+
+static void mode_imgstat(void)
+{
+    WCHAR c1[MAX_PATH], c2[MAX_PATH], lastp[MAX_PATH], jp[MAX_PATH];
+    char res[160] = "(nothing written)", want[40] = "";
+    HANDLE h;
+    FILETIME ft = { 0, 0 };
+    DWORD cb = 0;
+    WCHAR *lst = bootexec_get(&cb);
+    char line[200] = "";
+    FILE *f;
+
+    img_paths(c1, c2, lastp, jp);
+    h = CreateFileW(lastp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        DWORD got = 0;
+        ReadFile(h, res, sizeof(res) - 1, &got, NULL);
+        res[got] = 0;
+        for (char *c = res; *c; c++) if (*c == '\n' || *c == '\r') *c = ' ';
+        GetFileTime(h, NULL, NULL, &ft);
+        CloseHandle(h);
+    }
+    for (const WCHAR *q = lst; q && *q; q += wcslen(q) + 1)
+        snprintf(line + strlen(line), sizeof(line) - strlen(line) - 1, "[%ls]", q);
+    free(lst);
+    f = fopen("C:\\harness\\out\\canary.txt", "r");
+    if (f)
+    {
+        if (fgets(want, sizeof(want), f)) { for (char *c = want; *c; c++) if (*c == '\n' || *c == '\r') *c = 0; }
+        fclose(f);
+    }
+    {
+        char have[40];
+        snprintf(have, sizeof(have), "%08lx %08lx", (unsigned long)file_hash_of(c1), (unsigned long)file_hash_of(c2));
+        printf("MEAS imgstat: boot list %s; boot step: %s; its file time %08lx%08lx; canaries %s\n", line, res, (unsigned long)ft.dwHighDateTime, (unsigned long)ft.dwLowDateTime,
+               !want[0] ? "(not recorded)" : strcmp(want, have) ? "CHANGED" : "unchanged");
+    }
+}
+
+/* the access list of the engine directory: protected for the system and the administrators, or open for everyone to write in */
+static int set_engine_dacl(const WCHAR *sys, int everyone)
+{
+    PSECURITY_DESCRIPTOR sdw = NULL;
+    PACL dacl = NULL;
+    BOOL present = FALSE, def = FALSE;
+    WCHAR eng[MAX_PATH];
+    int ok;
+
+    swprintf(eng, L"%ls\\system32\\nitro", sys);
+    ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(everyone ? L"D:(A;OICI;FA;;;WD)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" : L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+                                                              SDDL_REVISION_1, &sdw, NULL) &&
+         GetSecurityDescriptorDacl(sdw, &present, &dacl, &def) &&
+         SetNamedSecurityInfoW(eng, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | (everyone ? UNPROTECTED_DACL_SECURITY_INFORMATION : PROTECTED_DACL_SECURITY_INFORMATION),
+                               NULL, NULL, dacl, NULL) == ERROR_SUCCESS;
+    if (sdw) LocalFree(sdw);
+    return ok;
+}
+
 /* the time bound: a build of the program that hangs when it has work (test material only) must be ended by its own watchdog */
 static void row_bootbound(void)
 {
@@ -3073,6 +3479,60 @@ static void row_bootbound(void)
     printf("MEAS bound: a program that hangs when it has work: exit 0x%08lx after %lu ms\n", (unsigned long)code, (unsigned long)ms);
     NUT_CHECK(code == 0x00000102u, "the watchdog ended it with the timeout status (0x%08lx)\n", (unsigned long)code);
     NUT_CHECK(ms >= 19000 && ms <= 24000, "after about 20 seconds (%lu ms)\n", (unsigned long)ms);
+    /* the same journal, and a build whose time bound cannot be set: it does nothing and ends at once; the real program then finishes the work */
+    {
+        WCHAR nowd[MAX_PATH], real[MAX_PATH], lastp[MAX_PATH];
+        uint64_t jh = file_fnv(jp);
+
+        wcscpy(nowd, self);
+        slash = wcsrchr(nowd, L'\\');
+        wcscpy(slash + 1, L"nitro-bootrec-nowdtest.exe");
+        wcscpy(real, self);
+        slash = wcsrchr(real, L'\\');
+        wcscpy(slash + 1, L"nitro-bootrec.exe");
+        swprintf(lastp, L"%ls\\system32\\nitro\\bootrec.last", sys);
+        t0 = GetTickCount();
+        code = run_native(nowd, 60000);
+        ms = GetTickCount() - t0;
+        printf("MEAS bound: no time bound can be set: exit 0x%08lx after %lu ms\n", (unsigned long)code, (unsigned long)ms);
+        NUT_CHECK(code == 0 && ms < 5000, "it ended at once, by itself (0x%08lx, %lu ms)\n", (unsigned long)code, (unsigned long)ms);
+        NUT_CHECK(file_fnv(jp) == jh && GetFileAttributesW(lastp) == INVALID_FILE_ATTRIBUTES, "...and did nothing: the journal is as it was and no result file was written\n");
+        code = run_native(real, 60000);
+        NUT_CHECK(code == 0 && GetFileAttributesW(lastp) != INVALID_FILE_ATTRIBUTES, "the real program then finds the work and finishes it (0x%08lx)\n", (unsigned long)code);
+    }
+    /* an engine directory that everyone can write in: the boot step reads the journal, does not repair or finish anything and writes no result file */
+    {
+        WCHAR real[MAX_PATH], lastp[MAX_PATH];
+        uint8_t *J2 = NULL, *d2, *d3;
+        size_t JL2 = 0, dl2 = 0;
+        uint64_t jh;
+
+        wcscpy(real, self);
+        slash = wcsrchr(real, L'\\');
+        wcscpy(slash + 1, L"nitro-bootrec.exe");
+        swprintf(lastp, L"%ls\\system32\\nitro\\bootrec.last", sys);
+        rc = jc_prep(&J2, &JL2);
+        NUT_CHECK(!rc && J2 && JL2 >= 4096, "prepare again (%s)\n", nu_code_name(rc));
+        if (J2)
+        {
+            d2 = jc_make(25, J2, JL2, &dl2);             /* ends in ARMED */
+            d3 = malloc(dl2 + 5);
+            memcpy(d3, d2, dl2);
+            memcpy(d3 + dl2, "{\"k\":", 5);            /* and a torn tail */
+            put_file(jp, d3, dl2 + 5);
+            free(d2); free(d3); free(J2);
+            DeleteFileW(lastp);
+            jh = file_fnv(jp);
+            NUT_CHECK(set_engine_dacl(sys, 1), "open the engine directory to everyone for the row (%lu)\n", (unsigned long)GetLastError());
+            code = run_native(real, 60000);
+            NUT_CHECK(code == 0, "the boot step ended (0x%08lx)\n", (unsigned long)code);
+            NUT_CHECK(file_fnv(jp) == jh, "untrusted engine directory: the journal is as it was, the torn tail is not repaired, nothing is finished\n");
+            NUT_CHECK(GetFileAttributesW(lastp) == INVALID_FILE_ATTRIBUTES, "...and no result file was written\n");
+            NUT_CHECK(set_engine_dacl(sys, 0), "close it again\n");
+            code = run_native(real, 60000);
+            NUT_CHECK(code == 0 && GetFileAttributesW(lastp) != INVALID_FILE_ATTRIBUTES && file_fnv(jp) != jh, "trusted again: the torn tail is dropped and the work is finished\n");
+        }
+    }
     sys_cleanup();
 }
 
@@ -3116,8 +3576,8 @@ static void teardown(char kind)
     RemoveDirectoryW(L"C:\\nujunc");            /* a junction, if one is left: removed itself, never walked */
     swprintf(p, L"%ls", STATE_DIR);
     rm_tree(p);
-    if (is_sys(kind))
-        sys_cleanup();                          /* the service, its record, the files and the engine directory of a throwaway guest */
+    if (is_sys(kind) && !getenv("NU_KEEP_IMAGE"))
+        sys_cleanup();                          /* the service, its record, the files and the engine directory of a throwaway guest (not on an image that has them registered) */
 }
 
 int main(int argc, char **argv)
@@ -3153,6 +3613,16 @@ int main(int argc, char **argv)
         row_meas(kind);
     else if (!strcmp(argv[1], "svckey"))
         row_svckey();
+    else if (!strcmp(argv[1], "svcckpt"))
+        row_svcckpt();
+    else if (!strcmp(argv[1], "svcpath"))
+        row_svcpath();
+    else if (!strcmp(argv[1], "squat"))
+        row_squat();
+    else if (!strcmp(argv[1], "imgdamage") && argc > 2)
+        mode_imgdamage(atoi(argv[2]));
+    else if (!strcmp(argv[1], "imgstat"))
+        mode_imgstat();
     else if (!strcmp(argv[1], "lock"))
         row_lock();
     else if (!strcmp(argv[1], "native") && argc > 2)

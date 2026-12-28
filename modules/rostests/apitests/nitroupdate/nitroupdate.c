@@ -216,6 +216,11 @@ static void test_boot_critical_names(void)
     ok(nu_dest_is_boot_critical_builtin("system32/kdcom.dll"), "kdcom\n");
     ok(nu_dest_is_boot_critical_builtin("system32/win32k.sys"), "win32k\n");
     ok(nu_dest_is_boot_critical_builtin("system32/ntdll.dll"), "ntdll\n");
+    ok(nu_dest_is_boot_critical_builtin("system32/smss.exe"), "the session manager is mapped while the boot step runs\n");
+    ok(nu_dest_is_boot_critical_builtin("System32/AUTOCHK.EXE"), "the disk check is mapped while the boot step runs\n");
+    ok(nu_dest_is_boot_critical_builtin("system32/nitro-bootrec.exe"), "the boot step itself is mapped while it runs\n");
+    ok(!nu_dest_is_boot_critical_builtin("system32/nitro-update.exe"), "the service program is replaced through the pending retry\n");
+    ok(!nu_dest_is_boot_critical_builtin("SysWOW64/smss.exe"), "there is no WoW64 session manager\n");
     ok(!nu_dest_is_boot_critical_builtin("system32/user32.dll"), "user32\n");
     ok(!nu_dest_is_boot_critical_builtin("SysWOW64/ntdll.dll"), "the WoW64 ntdll is user mode only\n");
     ok(!nu_dest_is_boot_critical_builtin("system32/halo.txt"), "halo.txt\n");
@@ -283,6 +288,16 @@ static void test_plan(void)
     files[2].boot_critical = 1;                      /* the signed class */
     ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "signed class boot-critical on a changed file\n");
     files[2].boot_critical = 0;
+    {
+        static const char *const mapped[] = { "system32/smss.exe", "system32/autochk.exe", "system32/nitro-bootrec.exe" };
+        for (int i = 0; i < 3; i++)
+        {
+            files[2].dest = mapped[i];
+            off = NULL;
+            ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, mapped[i]), "a release that changes %s is refused at plan time\n", mapped[i]);
+        }
+        files[2].dest = "system32/shell32.dll";
+    }
     files[0].dest = "system32/newfile.dll";                  /* not installed: new file */
     ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 2, "a new file is a change\n");
     nu_plan_free(&plan);

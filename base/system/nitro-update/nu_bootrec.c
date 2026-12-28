@@ -45,6 +45,7 @@ void free(void *p)
         RtlFreeHeap(RtlGetProcessHeap(), 0, p);
 }
 
+#ifndef NU_BOOTREC_TEST_NOWATCHDOG
 static DWORD WINAPI watchdog(LPVOID arg)
 {
     LARGE_INTEGER d;
@@ -56,6 +57,7 @@ static DWORD WINAPI watchdog(LPVOID arg)
     NtTerminateProcess(NtCurrentProcess(), STATUS_TIMEOUT);
     return 0;
 }
+#endif
 
 /* what this run found, for `nitro-update status` and for whoever looks at the machine: one line in the engine directory, written only after the
  * journal had something to finish or was damaged */
@@ -64,6 +66,8 @@ static void write_result(nu_fs *fs, const char *what, int rc, unsigned ms)
     char line[160];
     int n = 0;
 
+    if (fs->dir_trusted(fs->ctx, NU_P_ENGINE) != NU_FS_OK)
+        return;                                         /* an engine directory that others can write in is not written to */
     n = _snprintf(line, sizeof(line) - 1, "%s rc=%d ms=%u\n", what, rc, ms);
     if (n < 0)
         return;
@@ -85,9 +89,20 @@ INT __cdecl _main(INT argc, PCHAR argv[], PCHAR envp[], ULONG debug)
     LARGE_INTEGER t0, t1;
     int needed = 0, rc;
     unsigned ms;
+    NTSTATUS status;
 
     (void)argc; (void)argv; (void)envp; (void)debug;
-    RtlCreateUserThread(NtCurrentProcess(), NULL, FALSE, 0, 0, 0, watchdog, NULL, &thread, NULL);
+    /* no time bound, no work: the session manager waits for this program, so without its watchdog it must not start anything (the service finishes it later) */
+#ifdef NU_BOOTREC_TEST_NOWATCHDOG
+    status = STATUS_INSUFFICIENT_RESOURCES;                 /* test build only: the thread cannot be made */
+#else
+    status = RtlCreateUserThread(NtCurrentProcess(), NULL, FALSE, 0, 0, 0, watchdog, NULL, &thread, NULL);
+#endif
+    if (!NT_SUCCESS(status) || !thread)
+    {
+        DbgPrint("NITRO-BOOTREC: no time bound could be set (0x%08lx): nothing done\n", (unsigned long)status);
+        return 0;
+    }
     NtQuerySystemTime(&t0);
     if (nu_fs_win32_open_nt(L"\\SystemRoot", &w, &fs) != NU_OK)
     {

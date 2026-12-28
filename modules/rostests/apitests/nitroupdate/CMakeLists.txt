@@ -38,3 +38,11 @@ set_module_type(nitro-bootrec-hangtest nativecui)
 target_link_libraries(nitro-bootrec-hangtest nt nitroupd_win32)
 add_importlibs(nitro-bootrec-hangtest ntdll)
 add_rostests_file(TARGET nitro-bootrec-hangtest)
+
+# The same program built so that its time bound cannot be set (the thread is not made): it must then do nothing at all.
+add_executable(nitro-bootrec-nowdtest WIN32 ${REACTOS_SOURCE_DIR}/base/system/nitro-update/nu_bootrec.c)
+target_compile_definitions(nitro-bootrec-nowdtest PRIVATE NU_BOOTREC_TEST_NOWATCHDOG)
+set_module_type(nitro-bootrec-nowdtest nativecui)
+target_link_libraries(nitro-bootrec-nowdtest nt nitroupd_win32)
+add_importlibs(nitro-bootrec-nowdtest ntdll)
+add_rostests_file(TARGET nitro-bootrec-nowdtest)

@@ -36,14 +36,17 @@ static int glob_ci(const char *pat, const char *s)
     return !*s;
 }
 
-/* Files the kernel and the boot loader need before any service runs, plus ntdll.dll and ci.dll (the same list the publisher uses).
+/* Files the kernel and the boot loader need before any service runs, plus ntdll.dll and ci.dll (the same list the publisher uses), and the three
+ * programs that are mapped while the boot-time step of the update program runs (the session manager, the disk check and that step itself): a file
+ * that is mapped cannot be replaced then, so a plan that changes one is refused here instead of staying pending at every boot.
  * Anything outside the system directory (freeldr.sys, freeldr.ini, rosload.exe) is not addressable by a release at all. */
 int nu_dest_is_boot_critical_builtin(const char *dest)
 {
     static const char *const pats[] =
     {
         "system32/ntoskrnl.exe", "system32/ntkrnl*.exe", "system32/hal*.dll", "system32/kd*.dll", "system32/bootvid.dll",
-        "system32/win32k.sys", "system32/ntdll.dll", "system32/ci.dll", "system32/drivers/*.nitroboot", NULL
+        "system32/win32k.sys", "system32/ntdll.dll", "system32/ci.dll", "system32/drivers/*.nitroboot",
+        "system32/smss.exe", "system32/autochk.exe", "system32/nitro-bootrec.exe", NULL
     };
     for (int i = 0; pats[i]; i++)
         if (glob_ci(pats[i], dest))

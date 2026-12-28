@@ -1128,6 +1128,15 @@ int nu_txn_recover(const nu_txn_env *env, nu_txn_result *res)
 
     if (!res) res = &local;
     memset(res, 0, sizeof(*res));                       /* every path answers a whole result, also the ones that find nothing to do */
+    /* the engine directory is judged before anything in it is read for repair: a torn tail is rewritten by the load below */
+    if (!env->fs->dir_trusted)
+        return NU_E_FS;
+    rc = env->fs->dir_trusted(env->fs->ctx, NU_P_ENGINE);
+    if (rc != NU_FS_OK && rc != NU_FS_NOENT)
+    {
+        note(res, NU_P_ENGINE);
+        return NU_E_DIR_REFUSED;
+    }
     rc = jnl_load(env, &j);
     if (rc) return rc;
     rc = recover_inner(env, &j, res);
