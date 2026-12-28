@@ -41,6 +41,7 @@ extern void func_Ipv6Temporary(void);
 extern void func_NeighborEntry2(void);
 extern void func_NetstatOutput(void);
 extern void func_NetshAddAddress(void);
+extern void func_NetshAddressText(void);
 extern void func_NetshLocked(void);
 extern void func_NetshSetDhcp(void);
 extern void func_NetshSetNoSource(void);
@@ -106,6 +107,7 @@ const struct test winetest_testlist[] =
     { "NeighborEntry2",             func_NeighborEntry2 },
     { "NetstatOutput",              func_NetstatOutput },
     { "NetshAddAddress",            func_NetshAddAddress },
+    { "NetshAddressText",           func_NetshAddressText },
     { "NetshLocked",                func_NetshLocked },
     { "NetshSetDhcp",               func_NetshSetDhcp },
     { "NetshSetNoSource",           func_NetshSetNoSource },
