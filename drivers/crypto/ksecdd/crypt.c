@@ -245,8 +245,9 @@ KsecDecryptMemoryDes3 (
         Length -= sizeof(BlockData);
     }
 
-    /* Erase the key data */
+    /* Erase the key data and the last decrypted block */
     RtlSecureZeroMemory(&Des3Key, sizeof(Des3Key));
+    RtlSecureZeroMemory(BlockData, sizeof(BlockData));
 }
 
 static
@@ -297,8 +298,9 @@ KsecDecryptMemoryAes (
         Length -= sizeof(BlockData);
     }
 
-    /* Erase the key data */
+    /* Erase the key data and the last decrypted block */
     RtlSecureZeroMemory(&AesKey, sizeof(AesKey));
+    RtlSecureZeroMemory(BlockData, sizeof(BlockData));
 }
 
 NTSTATUS
