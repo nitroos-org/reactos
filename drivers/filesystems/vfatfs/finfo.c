@@ -85,6 +85,8 @@ VfatGetStandardInformation(
     ASSERT(StandardInfo != NULL);
     ASSERT(FCB != NULL);
 
+    RtlZeroMemory(StandardInfo, sizeof(FILE_STANDARD_INFORMATION));
+
     if (vfatFCBIsDirectory(FCB))
     {
         StandardInfo->AllocationSize.QuadPart = 0;
@@ -1050,6 +1052,8 @@ VfatGetNetworkOpenInformation(
 
     if (*BufferLength < sizeof(FILE_NETWORK_OPEN_INFORMATION))
         return(STATUS_BUFFER_OVERFLOW);
+
+    RtlZeroMemory(NetworkInfo, sizeof(FILE_NETWORK_OPEN_INFORMATION));
 
     if (vfatVolumeIsFatX(DeviceExt))
     {
