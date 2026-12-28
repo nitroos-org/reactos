@@ -29,6 +29,12 @@ BusType = 5 ; PCIBus
 AddReg = Rtl8168_AddReg.NT
 CopyFiles = Rtl8168_CopyFiles.NT
 
+[Rtl8168_Inst.ndi.NT.HW]
+AddReg = Rtl8168_MessageInterrupt
+
+[Rtl8168_MessageInterrupt]
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", MSISupported, 0x00010001, 1
+
 [Rtl8168_CopyFiles.NT]
 rtl8168.sys
 
