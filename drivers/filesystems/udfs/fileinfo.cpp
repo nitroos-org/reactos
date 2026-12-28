@@ -881,7 +881,7 @@ UDFGetAltNameInformation(
 
     RtlZeroMemory(PtrBuffer, FIELD_OFFSET(FILE_NAME_INFORMATION, FileName[0]));
     *PtrReturnedLength -= FIELD_OFFSET(FILE_NAME_INFORMATION, FileName[0]);
-    DirNdx =UDFDirIndex(UDFGetDirIndexByFileInfo(Fcb->FileInfo), Fcb->FileInfo->Index);
+    DirNdx = UDFDirIndex(UDFGetDirIndexByFileInfo(Fcb->FileInfo), Fcb->FileInfo->Index);
 
     ShortName.MaximumLength = 13 * sizeof(WCHAR);
     ShortName.Buffer = (PWCHAR)&ShortNameBuffer;
