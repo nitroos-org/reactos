@@ -578,15 +578,10 @@ LoadReactOSSetup(
     FileName = (PSTR)NtLdrGetOptionEx(BootOptions, "RDPATH=", &FileNameLength);
     if (FileName && (FileNameLength >= 7))
     {
-        /* Load the RAM disk */
+        /* Load the RAM disk; on failure the RAM disk code has already said why */
         Status = RamDiskInitialize(FALSE, BootOptions, SystemPartition);
         if (Status != ESUCCESS)
-        {
-            FileName += 7; FileNameLength -= 7;
-            UiMessageBox("Failed to load RAM disk file '%.*s'",
-                         FileNameLength, FileName);
             return Status;
-        }
     }
 
     /* Check if we booted from floppy */
