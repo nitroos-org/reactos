@@ -276,11 +276,9 @@ GetFileType(HANDLE hFile)
   hFile = TranslateStdHandle(hFile);
 
   /* Check for console handle */
-  if (IsConsoleHandle(hFile))
-    {
-      if (VerifyConsoleIoHandle(hFile))
-	return FILE_TYPE_CHAR;
-    }
+  if (IsConsoleHandle(hFile) && VerifyConsoleIoHandle(hFile))
+    return FILE_TYPE_CHAR;
+  hFile = NonConsoleHandle(hFile);
 
   Status = NtQueryVolumeInformationFile(hFile,
 					&StatusBlock,
@@ -336,6 +334,8 @@ GetFileSize(HANDLE hFile,
    FILE_STANDARD_INFORMATION FileStandard;
    IO_STATUS_BLOCK IoStatusBlock;
 
+   hFile = NonConsoleHandle(hFile);
+
    errCode = NtQueryInformationFile(hFile,
 				    &IoStatusBlock,
 				    &FileStandard,
@@ -373,6 +373,8 @@ GetFileSizeEx(
    NTSTATUS errCode;
    FILE_STANDARD_INFORMATION FileStandard;
    IO_STATUS_BLOCK IoStatusBlock;
+
+   hFile = NonConsoleHandle(hFile);
 
    errCode = NtQueryInformationFile(hFile,
 				    &IoStatusBlock,
@@ -1072,6 +1074,8 @@ SetFileValidData(
 	IO_STATUS_BLOCK IoStatusBlock;
 	FILE_VALID_DATA_LENGTH_INFORMATION ValidDataLengthInformation;
 	NTSTATUS Status;
+
+	hFile = NonConsoleHandle(hFile);
 
 	ValidDataLengthInformation.ValidDataLength.QuadPart = ValidDataLength;
 

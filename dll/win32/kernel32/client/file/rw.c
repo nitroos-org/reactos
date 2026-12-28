@@ -276,7 +276,7 @@ WriteFileEx(IN HANDLE hFile,
     OldInternal = lpOverlapped->Internal;
     lpOverlapped->Internal = STATUS_PENDING;
 
-    Status = NtWriteFile(hFile,
+    Status = NtWriteFile(NonConsoleHandle(hFile),
                          NULL,
                          ApcRoutine,
                          lpCompletionRoutine,
@@ -319,7 +319,7 @@ ReadFileEx(IN HANDLE hFile,
     OldInternal = lpOverlapped->Internal;
     lpOverlapped->Internal = STATUS_PENDING;
 
-    Status = NtReadFile(hFile,
+    Status = NtReadFile(NonConsoleHandle(hFile),
                         NULL,
                         ApcRoutine,
                         lpCompletionRoutine,
@@ -398,7 +398,7 @@ ReadFileScatter(HANDLE hFile,
     pIOStatus->Status = STATUS_PENDING;
     pIOStatus->Information = 0;
 
-    Status = NtReadFileScatter(hFile,
+    Status = NtReadFileScatter(NonConsoleHandle(hFile),
                                NULL,
                                NULL,
                                NULL,
@@ -441,7 +441,7 @@ WriteFileGather(HANDLE hFile,
     IOStatus->Status = STATUS_PENDING;
     IOStatus->Information = 0;
 
-    Status = NtWriteFileGather(hFile,
+    Status = NtWriteFileGather(NonConsoleHandle(hFile),
                                NULL,
                                NULL,
                                NULL,

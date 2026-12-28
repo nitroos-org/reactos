@@ -101,6 +101,8 @@ SetFileInformationByHandle(
     IO_STATUS_BLOCK IoStatusBlock;
     NTSTATUS Status;
 
+    hFile = NonConsoleHandle(hFile);
+
     switch (FileInformationClass)
     {
         case FileBasicInfo:

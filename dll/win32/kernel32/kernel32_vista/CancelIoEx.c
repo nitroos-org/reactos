@@ -57,7 +57,7 @@ CancelIoEx(
         return CancelConsoleIo(hFile);
 
     /* An overlapped request is identified by its OVERLAPPED, which is also its I/O status block */
-    Status = NtCancelIoFileEx(hFile, (PIO_STATUS_BLOCK)lpOverlapped, &IoStatusBlock);
+    Status = NtCancelIoFileEx(NonConsoleHandle(hFile), (PIO_STATUS_BLOCK)lpOverlapped, &IoStatusBlock);
     if (!NT_SUCCESS(Status))
     {
         BaseSetLastNTError(Status);

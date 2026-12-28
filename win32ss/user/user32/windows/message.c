@@ -3599,8 +3599,13 @@ RealMsgWaitForMultipleObjectsEx(
             case STD_OUTPUT_HANDLE: Handle = Ppb->StandardOutput; break;
             case STD_ERROR_HANDLE:  Handle = Ppb->StandardError; break;
          }
-         if (IsConsoleHandle(Handle) && VerifyConsoleIoHandle(Handle))
-            Handle = GetConsoleInputWaitHandle();
+         if (IsConsoleHandle(Handle))
+         {
+            if (VerifyConsoleIoHandle(Handle))
+               Handle = GetConsoleInputWaitHandle();
+            else if (Handle == Ppb->StandardInput || Handle == Ppb->StandardOutput || Handle == Ppb->StandardError)
+               Handle = NULL; /* a dead standard handle: the kernel would wait on whatever has its number now */
+         }
 #ifdef W32K_WIDE_ACTIVE
          Info->Handles[i].v64 = (ULONG64)(LONG64)(LONG_PTR)Handle;
 #else

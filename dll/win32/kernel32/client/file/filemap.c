@@ -126,6 +126,12 @@ CreateFileMappingW(HANDLE hFile,
             return NULL;
         }
     }
+    else if (hFile && !NonConsoleHandle(hFile))
+    {
+        /* A console handle is not a file, and without a file the section would be one of the page file */
+        BaseSetLastNTError(STATUS_INVALID_HANDLE);
+        return NULL;
+    }
 
     /* Now create the actual section (a named one needs the named object directory) */
     Status = BasepCheckNamedObjectDirectory(ObjectAttributes);

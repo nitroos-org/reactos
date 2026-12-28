@@ -143,6 +143,8 @@ GetFinalPathNameByHandleW(
     ULONG FinalLength;
     BOOL Success;
 
+    hFile = NonConsoleHandle(hFile);
+
     /* Extract the requested volume type */
     VolumeType = dwFlags & (VOLUME_NAME_GUID | VOLUME_NAME_NONE | VOLUME_NAME_NT);
 

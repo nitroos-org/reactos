@@ -719,6 +719,13 @@ ReOpenFile(IN HANDLE hOriginalFile,
         return INVALID_HANDLE_VALUE;
     }
 
+    if (hOriginalFile && !NonConsoleHandle(hOriginalFile))
+    {
+        /* A console handle has no file to open again */
+        BaseSetLastNTError(STATUS_INVALID_HANDLE);
+        return INVALID_HANDLE_VALUE;
+    }
+
     /* Deleting the file when the new handle is closed needs the delete access */
     if (dwFlags & FILE_FLAG_DELETE_ON_CLOSE)
         dwDesiredAccess |= DELETE;
