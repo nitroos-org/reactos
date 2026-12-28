@@ -183,8 +183,7 @@ IopLogWorker(IN PVOID Parameter)
         return;
     }
 
-    /* Zero out the whole message, the room of the strings too, and get the actual I/O structure */
-    RtlZeroMemory(Message, IO_ERROR_LOG_MESSAGE_LENGTH);
+    /* Get the actual I/O structure */
     ErrorMessage = &Message->IoErrorMessage;
 
     /* Start loop */
@@ -194,6 +193,9 @@ IopLogWorker(IN PVOID Parameter)
         ListEntry = IopGetErrorLogEntry();
         if (!ListEntry) break;
         LogEntry = CONTAINING_RECORD(ListEntry, ERROR_LOG_ENTRY, ListEntry);
+
+        /* Every entry starts with a zeroed message, the room of the strings too */
+        RtlZeroMemory(Message, IO_ERROR_LOG_MESSAGE_LENGTH);
 
         /* Get pointer to the log packet */
         Packet = (PIO_ERROR_LOG_PACKET)((ULONG_PTR)LogEntry +
