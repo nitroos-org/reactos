@@ -2424,17 +2424,19 @@ ThemePageDlgProc(HWND hwndDlg,
 
             /* Register the imagelist */
             ListView_SetImageList(hListView, himl, LVSIL_NORMAL);
-            /* Transparent background */
-            ListView_SetBkColor(hListView, CLR_NONE);
-            ListView_SetTextBkColor(hListView, CLR_NONE);
-            /* Reduce the size between the items */
-            ListView_SetIconSpacing(hListView, 190, 173);
+            ThemeListInit(hListView);
             break;
         }
 
         case WM_NOTIFY:
             switch (((LPNMHDR)lParam)->code)
             {
+                case NM_CUSTOMDRAW:
+                    if (((LPNMHDR)lParam)->idFrom != IDC_THEMEPICKER)
+                        break;
+                    SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, ThemeListCustomDraw((LPNMLVCUSTOMDRAW)lParam));
+                    return TRUE;
+
                 //case LVN_ITEMCHANGING:
                 case LVN_ITEMCHANGED:
                     pnmv = (LPNMLISTVIEW)lParam;
