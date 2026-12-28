@@ -112,6 +112,7 @@ list(APPEND SOURCE
     ConsoleBadBuffer.c
     ConsoleAliases.c
     ConsoleAliasEmpty.c
+    ConsoleCaptureLastPiece.c
     ConsoleBigWrite.c
     ConsoleBigCellWrite.c
     ConsoleFillWide.c

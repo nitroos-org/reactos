@@ -479,6 +479,20 @@ static BOOL process_is_app_container(void)
     return flag != 0;
 }
 
+/* Whether the calling thread impersonates an AppContainer token */
+static BOOL thread_is_app_container(void)
+{
+    HANDLE token;
+    DWORD flag = 0, len;
+
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token))
+        return FALSE;
+    if (!GetTokenInformation(token, TokenIsAppContainer, &flag, sizeof(flag), &len))
+        flag = 0;
+    CloseHandle(token);
+    return flag != 0;
+}
+
 static handle_t launcher_binding(void)
 {
     RPC_WSTR binding_str = NULL;
@@ -1040,6 +1054,11 @@ static HRESULT rpc_get_local_class_object_once(REFCLSID rclsid, REFIID riid, voi
          * ends with the refusal, and no service, local server or surrogate is started for it */
         if (!launched && hr == E_ACCESSDENIED && process_is_app_container())
             return E_ACCESSDENIED;
+
+        /* A thread that impersonates an AppContainer token starts no server for a class that is not running:
+         * no service, local server or surrogate, and the activation ends with E_OUTOFMEMORY, as on Windows */
+        if (!launched && thread_is_app_container())
+            return E_OUTOFMEMORY;
 #endif
 
         if (!launched)

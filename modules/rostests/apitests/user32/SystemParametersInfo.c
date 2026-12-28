@@ -452,6 +452,160 @@ static void Test_MouseSonarVanish(void)
     Test_UserPrefBool(SPI_GETMOUSEVANISH, SPI_SETMOUSEVANISH, "MOUSEVANISH", 2, 0x01);
 }
 
+/* The windows for the tests of the layout, on a desktop of their own: the call lays out all windows of the input desktop */
+enum { LAYOUT_SIZABLE, LAYOUT_DIALOG, LAYOUT_TOOL, LAYOUT_PLAIN, LAYOUT_CHILD, LAYOUT_SIZABLE_CHILD, LAYOUT_SIZABLE_PLAIN, LAYOUT_WINDOWS };
+
+static const struct
+{
+    const char *Name;
+    DWORD Style, ExStyle;
+    int Parent;
+} g_Layout[LAYOUT_WINDOWS] =
+{
+    { "sizable window", WS_OVERLAPPEDWINDOW, 0, -1 },
+    { "dialog frame", WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, -1 },
+    { "tool window", WS_POPUP | WS_CAPTION | WS_SYSMENU, WS_EX_TOOLWINDOW, -1 },
+    { "window without a frame", WS_POPUP, 0, -1 },
+    { "child with a caption", WS_CHILD | WS_CAPTION, 0, LAYOUT_SIZABLE },
+    { "sizable child", WS_CHILD | WS_CAPTION | WS_THICKFRAME, 0, LAYOUT_SIZABLE },
+    { "sizable window without a caption", WS_POPUP | WS_THICKFRAME, 0, -1 },
+};
+
+typedef struct _LAYOUT_STATE
+{
+    RECT Window; /* On the screen, for a child in the client area of the parent */
+    RECT Client; /* On the screen */
+} LAYOUT_STATE;
+
+static void ReadLayout(HWND *Windows, LAYOUT_STATE *State)
+{
+    int i;
+
+    for (i = 0; i < LAYOUT_WINDOWS; i++)
+    {
+        GetWindowRect(Windows[i], &State[i].Window);
+        if (g_Layout[i].Parent >= 0)
+            MapWindowPoints(NULL, Windows[g_Layout[i].Parent], (POINT*)&State[i].Window, 2);
+        GetClientRect(Windows[i], &State[i].Client);
+        MapWindowPoints(Windows[i], NULL, (POINT*)&State[i].Client, 2);
+    }
+}
+
+#define ok_layout(i, Now, Before, Left, Top, Right, Bottom) \
+    ok((Now)[i].Window.left == (Before)[i].Window.left + (Left) && (Now)[i].Window.top == (Before)[i].Window.top + (Top) && \
+       (Now)[i].Window.right == (Before)[i].Window.right + (Right) && (Now)[i].Window.bottom == (Before)[i].Window.bottom + (Bottom), \
+       "%s: %s, expected %s with %d,%d,%d,%d more\n", g_Layout[i].Name, wine_dbgstr_rect(&(Now)[i].Window), \
+       wine_dbgstr_rect(&(Before)[i].Window), Left, Top, Right, Bottom)
+
+#define ok_client_size(i, Now, Before) \
+    ok((Now)[i].Client.right - (Now)[i].Client.left == (Before)[i].Client.right - (Before)[i].Client.left && \
+       (Now)[i].Client.bottom - (Now)[i].Client.top == (Before)[i].Client.bottom - (Before)[i].Client.top, \
+       "%s: client area %s, before %s\n", g_Layout[i].Name, wine_dbgstr_rect(&(Now)[i].Client), wine_dbgstr_rect(&(Before)[i].Client))
+
+static void Test_LayoutGrows(HWND *Windows, const NONCLIENTMETRICSW *Original)
+{
+    LAYOUT_STATE Start[LAYOUT_WINDOWS], Caption[LAYOUT_WINDOWS], Border[LAYOUT_WINDOWS], End[LAYOUT_WINDOWS];
+    NONCLIENTMETRICSW Metrics = *Original;
+    int i;
+
+    ReadLayout(Windows, Start);
+
+    /* The client area keeps its size, the window grows by the caption: also one with a small caption, which stays as it is */
+    Metrics.iCaptionHeight += 6;
+    ok(SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(Metrics), &Metrics, 0), "error %lu\n", GetLastError());
+    ReadLayout(Windows, Caption);
+    for (i = 0; i < LAYOUT_WINDOWS; i++)
+    {
+        BOOL bCaption = (g_Layout[i].Style & WS_CAPTION) == WS_CAPTION;
+
+        ok_layout(i, Caption, Start, 0, 0, 0, bCaption ? 6 : 0);
+        if (i != LAYOUT_TOOL)
+            ok_client_size(i, Caption, Start);
+    }
+    ok_int(Caption[LAYOUT_SIZABLE].Client.top, Start[LAYOUT_SIZABLE].Client.top + 6);
+    ok_int(Caption[LAYOUT_DIALOG].Client.top, Start[LAYOUT_DIALOG].Client.top + 6);
+    ok_int(Caption[LAYOUT_TOOL].Client.top, Start[LAYOUT_TOOL].Client.top);
+
+    /* A sizable window grows around its client area */
+    Metrics.iBorderWidth += 2;
+    ok(SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(Metrics), &Metrics, 0), "error %lu\n", GetLastError());
+    ReadLayout(Windows, Border);
+    ok_layout(LAYOUT_SIZABLE, Border, Caption, -2, -2, 2, 2);
+    ok(EqualRect(&Border[LAYOUT_SIZABLE].Client, &Caption[LAYOUT_SIZABLE].Client), "client area %s, before %s\n",
+       wine_dbgstr_rect(&Border[LAYOUT_SIZABLE].Client), wine_dbgstr_rect(&Caption[LAYOUT_SIZABLE].Client));
+    ok_layout(LAYOUT_DIALOG, Border, Caption, 0, 0, 0, 0);
+    ok_layout(LAYOUT_TOOL, Border, Caption, 0, 0, 0, 0);
+    ok_layout(LAYOUT_PLAIN, Border, Caption, 0, 0, 0, 0);
+    ok_layout(LAYOUT_CHILD, Border, Caption, 0, 0, 0, 0);
+
+    /* These two were not measured on Windows. The children are wider than the smallest width of a sizable window */
+    if (is_reactos())
+    {
+        ok_layout(LAYOUT_SIZABLE_CHILD, Border, Caption, 0, 0, 0, 0);
+        ok_layout(LAYOUT_SIZABLE_PLAIN, Border, Caption, 0, 0, 0, 0);
+    }
+
+    Metrics = *Original;
+    ok(SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(Metrics), &Metrics, 0), "error %lu\n", GetLastError());
+    ReadLayout(Windows, End);
+    for (i = 0; i < LAYOUT_WINDOWS; i++)
+    {
+        ok_layout(i, End, Start, 0, 0, 0, 0);
+        ok_client_size(i, End, Start);
+    }
+}
+
+static DWORD WINAPI LayoutThread(LPVOID Parameter)
+{
+    HDESK hInput = OpenInputDesktop(0, FALSE, DESKTOP_SWITCHDESKTOP), hDesktop;
+    HWND Windows[LAYOUT_WINDOWS];
+    NONCLIENTMETRICSW Metrics;
+    int i;
+
+    hDesktop = CreateDesktopW(L"SysParamsLayout", NULL, NULL, 0, GENERIC_ALL, NULL);
+    ok(hInput != NULL && hDesktop != NULL, "error %lu\n", GetLastError());
+    if (!hInput || !hDesktop || !SetThreadDesktop(hDesktop) || !SwitchDesktop(hDesktop))
+    {
+        skip("No desktop for the windows\n");
+        goto Cleanup;
+    }
+
+    for (i = 0; i < LAYOUT_WINDOWS; i++)
+    {
+        BOOL bChild = g_Layout[i].Parent >= 0;
+
+        Windows[i] = CreateWindowExW(g_Layout[i].ExStyle, L"STATIC", L"layout", g_Layout[i].Style | WS_VISIBLE,
+                                     bChild ? 10 + 160 * (i - LAYOUT_CHILD) : 40 + 20 * i, bChild ? 10 : 50 + 20 * i,
+                                     bChild ? 150 : 340, bChild ? 80 : 200,
+                                     bChild ? Windows[g_Layout[i].Parent] : NULL, NULL, NULL, NULL);
+        ok(Windows[i] != NULL, "%s: error %lu\n", g_Layout[i].Name, GetLastError());
+    }
+
+    Metrics.cbSize = sizeof(Metrics);
+    ok(SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(Metrics), &Metrics, 0), "error %lu\n", GetLastError());
+    Test_LayoutGrows(Windows, &Metrics);
+
+    for (i = LAYOUT_WINDOWS - 1; i >= 0; i--)
+        DestroyWindow(Windows[i]);
+
+    SwitchDesktop(hInput);
+
+Cleanup:
+    /* The desktop goes with the thread */
+    if (hDesktop) CloseDesktop(hDesktop);
+    if (hInput) CloseDesktop(hInput);
+    return 0;
+}
+
+static void Test_NonClientLayout(void)
+{
+    HANDLE hThread = CreateThread(NULL, 0, LayoutThread, NULL, 0, NULL);
+
+    ok(hThread != NULL, "error %lu\n", GetLastError());
+    ok(WaitForSingleObject(hThread, 60000) == WAIT_OBJECT_0, "The thread did not end\n");
+    CloseHandle(hThread);
+}
+
 START_TEST(SystemParametersInfo)
 {
     RegisterSimpleClass(SysParamsTestProc, L"sysparamstest");
@@ -462,6 +616,7 @@ START_TEST(SystemParametersInfo)
                          200, 200, 300, 300, NULL, NULL, 0, NULL);
 
     Test_NonClientMetrics();
+    Test_NonClientLayout();
     Test_MouseSpeed();
     Test_GradientCaptions();
     Test_MouseSonarVanish();

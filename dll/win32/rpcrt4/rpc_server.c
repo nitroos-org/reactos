@@ -389,14 +389,17 @@ static void send_alter_context_fault(RpcConnection *conn, const RpcPktCommonHdr 
 }
 
 /* The fault status for a token of an alter_context that the security package refused, 0 for no answer. Measured: a
- * refused account gives ERROR_ACCESS_DENIED (SEC_E_LOGON_DENIED here); a changed last byte of the token, which is in
- * the sequence number of SPNEGO's mechListMIC, gives RPC_S_SEC_PKG_ERROR (SEC_E_OUT_OF_SEQUENCE here). What Windows
- * sends for any other refusal is not known: the connection just ends. */
+ * refused account gives ERROR_ACCESS_DENIED (SEC_E_LOGON_DENIED here), and so do a token of zeros and a mechListMIC of
+ * SPNEGO with another version (SEC_E_INVALID_TOKEN here); a mechListMIC with a changed sequence number or checksum gives
+ * RPC_S_SEC_PKG_ERROR (SEC_E_OUT_OF_SEQUENCE and SEC_E_MESSAGE_ALTERED here). What Windows sends for any other refusal
+ * is not known: the connection just ends. */
 static NCA_STATUS alter_context_auth_fault(SECURITY_STATUS error)
 {
     switch (error)
     {
-        case SEC_E_LOGON_DENIED:    return ERROR_ACCESS_DENIED;
+        case SEC_E_LOGON_DENIED:
+        case SEC_E_INVALID_TOKEN:   return ERROR_ACCESS_DENIED;
+        case SEC_E_MESSAGE_ALTERED:
         case SEC_E_OUT_OF_SEQUENCE: return RPC_S_SEC_PKG_ERROR;
         default:                    return 0;
     }
