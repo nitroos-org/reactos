@@ -92,7 +92,6 @@ static BOOLEAN RotBarThreadActive = FALSE;
 static ROT_BAR_TYPE RotBarSelection = RB_UNSPECIFIED;
 static ROT_BAR_STATUS PltRotBarStatus = 0;
 static UCHAR RotBarBuffer[24 * 9];
-static UCHAR RotLineBuffer[SCREEN_WIDTH * 6];
 #endif // INBV_ROTBAR_IMPLEMENTED
 
 
@@ -416,21 +415,6 @@ InbvRotationThread(
             }
             Index++;
         }
-        else if (RotBarSelection == RB_PROGRESS_BAR)
-        {
-            Delay.QuadPart = -600000LL; // 60 ms
-            Total = SCREEN_WIDTH;
-            Index %= Total;
-
-            /* Right part */
-            VidBufferToScreenBlt(RotLineBuffer, Index, SCREEN_HEIGHT-6, SCREEN_WIDTH - Index, 6, SCREEN_WIDTH);
-            if (Index > 0)
-            {
-                /* Left part */
-                VidBufferToScreenBlt(RotLineBuffer + (SCREEN_WIDTH - Index) / 2, 0, SCREEN_HEIGHT-6, Index - 2, 6, SCREEN_WIDTH);
-            }
-            Index += 32;
-        }
 
         InbvReleaseLock();
     }
@@ -487,7 +471,7 @@ DisplayBootBitmap(
 
 #ifdef INBV_ROTBAR_IMPLEMENTED
     UCHAR Buffer[RTL_NUMBER_OF(RotBarBuffer)];
-    PVOID Bar = NULL, LineBmp = NULL;
+    PVOID Bar = NULL;
     ROT_BAR_TYPE TempRotBarSelection = RB_UNSPECIFIED;
     NTSTATUS Status;
     HANDLE ThreadHandle = NULL;
@@ -697,26 +681,9 @@ DisplayBootBitmap(
             InbvBufferToScreenBlt(Buffer, 0, 0, 22, 9, 24);
         }
 
-        /*
-         * Add a rotating bottom horizontal bar when using a progress bar,
-         * to show that ReactOS can be still alive when the bar does not
-         * appear to progress.
-         */
-        if (TempRotBarSelection == RB_PROGRESS_BAR)
-        {
-            LineBmp = InbvGetResourceAddress(IDB_ROTATING_LINE);
-            if (LineBmp)
-            {
-                /* Draw the line and store it in global buffer */
-                BitBltPalette(LineBmp, TRUE, 0, SCREEN_HEIGHT-6);
-                InbvScreenToBufferBlt(RotLineBuffer, 0, SCREEN_HEIGHT-6, SCREEN_WIDTH, 6, SCREEN_WIDTH);
-            }
-        }
-        else
-        {
-            /* Hide the simple progress bar if not used */
+        /* The progress bar is the only progress indicator; without it, hide the simple progress bar */
+        if (TempRotBarSelection != RB_PROGRESS_BAR)
             ShowProgressBar = FALSE;
-        }
 #endif // INBV_ROTBAR_IMPLEMENTED
 
         /* Restore the kernel resource section protection to be read-only */
@@ -726,7 +693,8 @@ DisplayBootBitmap(
         BootLogoFadeIn();
 
 #ifdef INBV_ROTBAR_IMPLEMENTED
-        if (!RotBarThreadActive && TempRotBarSelection != RB_UNSPECIFIED)
+        /* Only the square cells are animated; the progress bar moves with the boot itself */
+        if (!RotBarThreadActive && TempRotBarSelection == RB_SQUARE_CELLS)
         {
             /* Start the animation thread */
             Status = PsCreateSystemThread(&ThreadHandle,
