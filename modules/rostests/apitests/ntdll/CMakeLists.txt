@@ -195,6 +195,7 @@ list(APPEND SOURCE
     NtQuerySystemHandleList.c
     NtQuerySystemProcessList.c
     NtQuerySystemModuleList.c
+    NtQuerySystemModuleListEx.c
     NtQuerySystemHandleListIdentification.c
     NtQuerySystemModuleListIdentification.c
     NtQuerySystemHandleTypeIndex.c
