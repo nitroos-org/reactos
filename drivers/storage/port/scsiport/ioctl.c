@@ -155,13 +155,12 @@ PdoHandleQueryProperty(
     PSCSI_PORT_LUN_EXTENSION lunExt = DeviceObject->DeviceExtension;
     NTSTATUS status;
 
-    ASSERT(ioStack->Parameters.DeviceIoControl.InputBufferLength >= sizeof(STORAGE_PROPERTY_QUERY));
     ASSERT(Irp->AssociatedIrp.SystemBuffer);
     ASSERT(!lunExt->Common.IsFDO);
 
     PSTORAGE_PROPERTY_QUERY PropertyQuery = Irp->AssociatedIrp.SystemBuffer;
 
-    if (ioStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(STORAGE_PROPERTY_QUERY))
+    if (ioStack->Parameters.DeviceIoControl.InputBufferLength < FIELD_OFFSET(STORAGE_PROPERTY_QUERY, AdditionalParameters))
     {
         status = STATUS_INFO_LENGTH_MISMATCH;
         goto completeIrp;
@@ -357,13 +356,12 @@ FdoHandleQueryProperty(
     PSCSI_PORT_DEVICE_EXTENSION portExt = DeviceObject->DeviceExtension;
     NTSTATUS status;
 
-    ASSERT(ioStack->Parameters.DeviceIoControl.InputBufferLength >= sizeof(STORAGE_PROPERTY_QUERY));
     ASSERT(Irp->AssociatedIrp.SystemBuffer);
     ASSERT(portExt->Common.IsFDO);
 
     PSTORAGE_PROPERTY_QUERY PropertyQuery = Irp->AssociatedIrp.SystemBuffer;
 
-    if (ioStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(STORAGE_PROPERTY_QUERY))
+    if (ioStack->Parameters.DeviceIoControl.InputBufferLength < FIELD_OFFSET(STORAGE_PROPERTY_QUERY, AdditionalParameters))
     {
         status = STATUS_INFO_LENGTH_MISMATCH;
         goto completeIrp;
