@@ -261,15 +261,14 @@ PdoDeviceControlQueryProperty(
 
                 /* Fill in data */
                 DeviceDescriptor = Irp->AssociatedIrp.SystemBuffer;
-                *DeviceDescriptor = (STORAGE_DEVICE_DESCRIPTOR){
-                    .Version = sizeof(STORAGE_DEVICE_DESCRIPTOR),
-                    .Size = TotalLength,
-                    .DeviceType = InquiryData->DeviceType,
-                    .DeviceTypeModifier = InquiryData->DeviceTypeModifier,
-                    .RemovableMedia = InquiryData->RemovableMedia,
-                    .CommandQueueing = InquiryData->CommandQueue,
-                    .BusType = PdoExtension->FdoExtension->BusType,
-                };
+                RtlZeroMemory(DeviceDescriptor, TotalLength);
+                DeviceDescriptor->Version = sizeof(STORAGE_DEVICE_DESCRIPTOR);
+                DeviceDescriptor->Size = TotalLength;
+                DeviceDescriptor->DeviceType = InquiryData->DeviceType;
+                DeviceDescriptor->DeviceTypeModifier = InquiryData->DeviceTypeModifier;
+                DeviceDescriptor->RemovableMedia = InquiryData->RemovableMedia;
+                DeviceDescriptor->CommandQueueing = InquiryData->CommandQueue;
+                DeviceDescriptor->BusType = PdoExtension->FdoExtension->BusType;
 
                 /* Arbitrary data offsets, set them cascading */
                 DeviceDescriptor->VendorIdOffset =
