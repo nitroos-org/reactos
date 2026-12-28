@@ -325,6 +325,26 @@ VOID FASTCALL DC_vReleaseSurface(_In_ PDC pdc, _In_opt_ PSURFACE psurf);
 VOID NTAPI DC_vFreeDcAttr(PDC pdc);
 VOID NTAPI DC_vInitDc(PDC pdc, DCTYPE dctype, PPDEVOBJ ppdev);
 
+/* The miter limit goes in and out as the bits of a FLOAT: a FLOATL is an integer type on x86, an assignment
+   would convert the value and drop its fraction */
+FORCEINLINE
+VOID
+DC_vSetMiterLimit(PDC pdc, ULONG ulBits)
+{
+    C_ASSERT(sizeof(pdc->dclevel.laPath.eMiterLimit) == sizeof(ulBits));
+    RtlCopyMemory(&pdc->dclevel.laPath.eMiterLimit, &ulBits, sizeof(ulBits));
+}
+
+FORCEINLINE
+ULONG
+DC_ulGetMiterLimit(PDC pdc)
+{
+    ULONG ulBits;
+
+    RtlCopyMemory(&ulBits, &pdc->dclevel.laPath.eMiterLimit, sizeof(ulBits));
+    return ulBits;
+}
+
 HDC FASTCALL IntGdiCreateDisplayDC(HDEV hDev, ULONG DcType, BOOL EmptyDC);
 BOOL FASTCALL IntGdiCleanDC(HDC hDC);
 VOID FASTCALL IntvGetDeviceCaps(PPDEVOBJ, PDEVCAPS);

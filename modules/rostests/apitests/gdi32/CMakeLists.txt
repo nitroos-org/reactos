@@ -46,6 +46,7 @@ list(APPEND SOURCE
     D3DKMTEnumAdapters2.c
     D3DKMTWow64Thunks.c
     DcAttrPool.c
+    DcMiterLimit.c
     DevmodeAllocFailure.c
     DPtoLP.c
     DrawNestedPrimitives.c
