@@ -3125,6 +3125,7 @@ DWORD
 Int_EnumDependentServicesW(HKEY hServicesKey,
                            PSERVICE lpService,
                            DWORD dwServiceState,
+                           BOOL bStartingIsActive,
                            PSERVICE *lpServices,
                            LPDWORD pcbBytesNeeded,
                            LPDWORD lpServicesReturned);
@@ -3154,6 +3155,7 @@ DWORD ScmDeleteService(PSERVICE lpService)
     Int_EnumDependentServicesW(hServicesKey,
                                lpService,
                                SERVICE_ACTIVE,
+                               FALSE,
                                NULL,
                                &pcbBytesNeeded,
                                &dwServicesReturned);
@@ -4373,6 +4375,52 @@ ScmEnableServiceSidInProcess(
 
 
 /*
+ * The status of a service that is being started and has not reported one. Measured on Windows 10 for a service with a
+ * process of its own: no exit code, no checkpoint and a wait hint of two seconds, whatever the last run left there.
+ */
+VOID
+ScmSetStartPendingStatus(
+    _Inout_ LPSERVICE_STATUS pStatus)
+{
+    pStatus->dwCurrentState = SERVICE_START_PENDING;
+    pStatus->dwControlsAccepted = 0;
+    if (pStatus->dwServiceType & SERVICE_WIN32_OWN_PROCESS)
+    {
+        pStatus->dwWin32ExitCode = ERROR_SUCCESS;
+        pStatus->dwCheckPoint = 0;
+        pStatus->dwWaitHint = SCM_START_WAIT_HINT;
+    }
+}
+
+
+/*
+ * Whether a start that waits for the service's first report shows in the status of the service: only for a service with a
+ * process of its own (database lock held).
+ */
+BOOL
+ScmIsServiceShownStarting(
+    _In_ PSERVICE pService)
+{
+    return pService->bStarting && (pService->Status.dwServiceType & SERVICE_WIN32_OWN_PROCESS) != 0;
+}
+
+
+/*
+ * The status the queries, the lists and the controls return. The process id that goes with it is that of the record: 0
+ * while the start command is on its way.
+ */
+VOID
+ScmGetShownStatus(
+    _In_ PSERVICE pService,
+    _Out_ LPSERVICE_STATUS pStatus)
+{
+    *pStatus = pService->Status;
+    if (ScmIsServiceShownStarting(pService))
+        ScmSetStartPendingStatus(pStatus);
+}
+
+
+/*
  * The service is about to get its start command. Its record stays SERVICE_STOPPED until it reports a state or the start
  * command is answered; the flag tells a report of SERVICE_STOPPED that ends this start from one that changes nothing.
  * Only a start that makes the process gets the flag: a process that runs already may still report the end of the
@@ -4699,8 +4747,7 @@ ScmLoadService(PSERVICE Service,
                 Service->bStarting = FALSE;
                 if (Service->Status.dwCurrentState == SERVICE_STOPPED && Service->lpImage != NULL)
                 {
-                    Service->Status.dwCurrentState = SERVICE_START_PENDING;
-                    Service->Status.dwControlsAccepted = 0;
+                    ScmSetStartPendingStatus(&Service->Status);
                     ScmReferenceService(Service);
                 }
                 ScmUnlockDatabase();
@@ -4711,6 +4758,13 @@ ScmLoadService(PSERVICE Service,
             {
                 /* A stop of the service has released the image already */
                 ScmLockDatabaseExclusive();
+                /* Measured on Windows 10: the exit code and the wait hint of the start stay when the process does not
+                 * connect */
+                if (ScmIsServiceShownStarting(Service) && dwError == ERROR_SERVICE_REQUEST_TIMEOUT)
+                {
+                    ScmSetStartPendingStatus(&Service->Status);
+                    Service->Status.dwCurrentState = SERVICE_STOPPED;
+                }
                 Service->bStarting = FALSE;
                 if (Service->lpImage != NULL)
                 {

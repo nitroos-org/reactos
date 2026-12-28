@@ -228,6 +228,13 @@ DWORD ScmStartService(PSERVICE Service,
                       DWORD argc,
                       const PCWSTR* argv);
 
+/* From its start command on, a service with a process of its own is shown as SERVICE_START_PENDING */
+#define SCM_START_WAIT_HINT 2000 /* ms */
+
+BOOL ScmIsServiceShownStarting(_In_ PSERVICE pService);
+VOID ScmSetStartPendingStatus(_Inout_ LPSERVICE_STATUS pStatus);
+VOID ScmGetShownStatus(_In_ PSERVICE pService, _Out_ LPSERVICE_STATUS pStatus);
+
 DWORD ScmReferenceService(PSERVICE lpService);
 DWORD ScmDereferenceService(PSERVICE lpService);
 
