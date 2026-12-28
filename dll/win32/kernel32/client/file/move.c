@@ -1342,7 +1342,7 @@ ReplaceFileW(
     SECURITY_INFORMATION SaclInfo;
     BOOLEAN AuditAllowed = FALSE;
     BOOL Result = FALSE, Moved;
-    BOOLEAN LinkOnOtherVolume = FALSE, MoveByName = FALSE;
+    BOOLEAN LinkOnOtherVolume = FALSE, MoveByName = FALSE, ReplacementIsLink = FALSE;
     WCHAR TempFile[MAX_PATH];
 
     /* REPLACEFILE_IGNORE_ACL_ERRORS (4) is not in the headers of this tree */
@@ -1472,7 +1472,9 @@ ReplaceFileW(
                             FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
     }
     RtlFreeHeap(RtlGetProcessHeap(), 0, NtName.Buffer);
-    if (NT_SUCCESS(Status) && BasepIsSymbolicLinkName(lpReplacementFileName, hReplaced, &LinkOnOtherVolume))
+    if (NT_SUCCESS(Status))
+        ReplacementIsLink = BasepIsSymbolicLinkName(lpReplacementFileName, hReplaced, &LinkOnOtherVolume);
+    if (ReplacementIsLink)
     {
         /* A replacement that is a symbolic link to a file on another volume than the replaced file cannot be
            moved into place: the call fails with ERROR_UNABLE_TO_MOVE_REPLACEMENT and nothing is changed
@@ -1528,12 +1530,13 @@ ReplaceFileW(
         NtClose(hReplacement);
         hReplacement = NULL;
     }
-    if (lpBackupFileName && BasepIsShortNameOfReplacement(lpReplacementFileName, lpBackupFileName))
+    if (lpBackupFileName && !ReplacementIsLink && BasepIsShortNameOfReplacement(lpReplacementFileName, lpBackupFileName))
     {
         /* A backup that is the short name of the replacement's own entry cannot be made: the backup would take
            the place of the replacement. The call fails with the replaced file where it was, the replacement
            under its names and the parts written to the replacement, as for the replacement's own name
-           (Windows 10, measured, with one and with two links). */
+           (Windows 10, measured, with one and with two links). A replacement that is a symbolic link is left
+           out: that case is not measured and keeps the answer of the code below. */
         SetLastError(ERROR_UNABLE_TO_REMOVE_REPLACED);
         goto Done;
     }
