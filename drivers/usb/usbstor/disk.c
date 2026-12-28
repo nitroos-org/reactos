@@ -478,6 +478,11 @@ USBSTOR_HandleDeviceControl(
                                                                                                    USB_STOR_TAG);
                 Irp->IoStatus.Information = sizeof(PVOID);
             }
+            else if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(IO_SCSI_CAPABILITIES))
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
             else
             {
                 Capabilities = Irp->AssociatedIrp.SystemBuffer;
@@ -507,6 +512,13 @@ USBSTOR_HandleDeviceControl(
             PDODeviceExtension = (PPDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
             ASSERT(PDODeviceExtension);
             ASSERT(PDODeviceExtension->Common.IsFDO == FALSE);
+
+            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength <
+                sizeof(SCSI_ADAPTER_BUS_INFO) + sizeof(SCSI_INQUIRY_DATA) + sizeof(INQUIRYDATA) - 1)
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
 
             // get parameters
             BusInfo = Irp->AssociatedIrp.SystemBuffer;
@@ -541,6 +553,12 @@ USBSTOR_HandleDeviceControl(
         case IOCTL_SCSI_GET_ADDRESS:
         {
             PSCSI_ADDRESS Address = Irp->AssociatedIrp.SystemBuffer;
+
+            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(SCSI_ADDRESS))
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
 
             Address->Length = sizeof(SCSI_ADDRESS);
             Address->PortNumber = 0;
