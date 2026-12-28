@@ -2617,7 +2617,7 @@ UserRegisterSystemClasses(VOID)
         wc.cbSize = sizeof(wc);
         wc.style = DefaultServerClasses[i].Style;
 
-        /* SECURITY (ASTRA8-FU): mark the genuine kernel-registered system
+        /* SECURITY: mark the genuine kernel-registered system
            classes with CSF_SYSTEMCLASS. This is the ONLY place CSF_SYSTEMCLASS
            is ever set: IntCreateClass copies dwFlags verbatim but the user-mode
            entry point (NtUserRegisterClassExWOW) rejects any Flags beyond
@@ -2742,7 +2742,7 @@ NtUserRegisterClassExWOW(
         return Ret;
     }
 
-    /* SECURITY (ASTRA8-FU): reject the server-side class fnIDs from user mode.
+    /* SECURITY: reject the server-side class fnIDs from user mode.
        FNID_FIRST..FNID_SWITCH (scrollbar/icontitle/menu/desktop/messagewnd/
        switch) are the classes whose window procedures run server-side in the
        kernel and read class-specific state out of the window extra bytes. They
@@ -3328,7 +3328,7 @@ NtUserGetWOWClass(
     if (SafeClassName.Buffer && !IS_ATOM(SafeClassName.Buffer))
         ExFreePoolWithTag(SafeClassName.Buffer, TAG_STRING);
 
-    /* SECURITY (Astra #8): Class is a kernel VA into the desktop (or global
+    /* SECURITY: Class is a kernel VA into the desktop (or global
        user) heap. Returning it verbatim leaks a kernel pointer to user mode,
        defeating kernel ASLR and aiding EoP. Hand back this process's read-only
        user-mode VIEW of the heap object instead - what the original

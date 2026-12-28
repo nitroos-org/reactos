@@ -40,7 +40,7 @@ in the NitroOS worktree: the NitroOS-local commits are `git log upstream/master.
 
 The report (`process/WINESYNC-REPORT.md` in the harness) is regenerated, not edited:
 
-    cd /root/ros/winesync   # any directory; the clones are arguments
+    cd ~/winesync   # any directory; the clones are arguments
     python3 src/sdk/tools/winesync/winewatch.py scan --wine wine --ros src \
         --out-md WINESYNC-REPORT.md --out-tsv wine-map.tsv --out-json scan.json
 
@@ -118,7 +118,6 @@ counts or better; the `todo_ros`/`broken` lines may only shrink), then commit on
   non-public Microsoft source code, not even to validate behaviour, and do not copy code, tables or structure layouts out of Microsoft
   binaries. Use documented behaviour, Wine's tests and black-box oracle probes. If a Wine file's licence or provenance looks wrong
   (a header that claims Microsoft authorship, `#include`s from a Microsoft SDK internal), stop and ask. See `OPERATING.md` in the harness.
-* We do not upstream (no pushes or issues to Wine or ReactOS); this tool only pulls.
 
 ## Files
 

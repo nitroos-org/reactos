@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Contract test for the hook-chain next-hook use-after-free
- *              (ASTRA-hook-nexthook-uaf). A WH_GETMESSAGE hook chain is driven
+ *              (hook next-hook use-after-free). A WH_GETMESSAGE hook chain is driven
  *              and, from inside a CallNextHookEx callback, a hook is removed
  *              (the next hook, or the running hook itself). Before the fix the
  *              kernel walked the freed hook (UAF / bugcheck, EoP-class); after

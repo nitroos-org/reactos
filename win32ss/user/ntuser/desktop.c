@@ -2644,7 +2644,7 @@ DesktopWindowProc(PWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam, LRESULT *lRe
             PWINDOWPOS pWindowPos = (PWINDOWPOS)lParam;
             BOOL bShow = FALSE;
 
-            /* SECURITY (ASTRA8-FU): lParam is a kernel-built WINDOWPOS from the
+            /* SECURITY: lParam is a kernel-built WINDOWPOS from the
                kernel's own sends, but a posted/queued message can carry a raw
                user pointer. NtUserMessageCall captures it already; guard the
                read so a bad pointer never faults the kernel. */

@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     ASTRA8-FU contract test: DesktopWindowProc must not dereference an
+ * PURPOSE:     Security contract test: DesktopWindowProc must not dereference an
  *              unprobed user pointer for WM_WINDOWPOSCHANGING. A bad lParam must
  *              fail gracefully instead of faulting in the kernel.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>

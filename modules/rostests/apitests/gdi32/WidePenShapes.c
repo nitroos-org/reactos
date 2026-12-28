@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Wide pens: the pixels of ellipses, arcs, pies, chords, round rectangles, polylines, polygons and Beziers
  *              drawn from a fixed pseudo random sequence, as one hash for each kind of shape
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The hashes are values of the pixels the code produced when the test was written (FNV-1a over the pixels of a 160x160
  * 32 bpp DIB after each shape, combined): they pin the shapes of the wide-pen outline and the joins, caps and miter

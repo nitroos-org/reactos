@@ -1095,7 +1095,7 @@ IntRemoveMenuItem( PMENU pMenu, UINT nPos, UINT wFlags, BOOL bRecurse )
         }
     }
 
-    /* SECURITY (Astra #8): the selected/focused index may now point at or past
+    /* SECURITY: the selected/focused index may now point at or past
        the removed item (or rgItems is NULL when cItems hit 0). It is used later
        as rgItems[iItem] by MENU_SelectItem / MENU_ExecFocusedItem /
        MENU_HideSubPopups, so a stale index is the same OOB primitive the SET
@@ -1446,7 +1446,7 @@ IntSetMenuInfoWalk(PMENU Menu, PROSMENUINFO lpmi, PMENU_WALK Walk)
    }
    if (sizeof(MENUINFO) < lpmi->cbSize)
    {
-      /* SECURITY (Astra #8): iItem is a user-supplied index that is later used
+      /* SECURITY: iItem is a user-supplied index that is later used
          directly to index Menu->rgItems[] (MENU_SelectItem, MENU_ExecFocusedItem,
          MENU_HideSubPopups, etc.). Those paths only reject the NO_SELECTED_ITEM
          sentinel; any other out-of-range value causes an OOB read/write of the
@@ -5692,7 +5692,7 @@ PopupMenuWndProc(
            *lResult = IntDefWindowProc(Wnd, Message, wParam, lParam, FALSE);
            return TRUE;
         }
-        /* SECURITY (Astra #8): ppopupmenu is stored in the window extra bytes
+        /* SECURITY: ppopupmenu is stored in the window extra bytes
            via (PMENUWND)Wnd, past the fixed WND. If this proc runs for a window
            whose class did not reserve room for the pointer, that store is an
            out-of-bounds write past the window object. Require the room first. */
@@ -5710,7 +5710,7 @@ PopupMenuWndProc(
         pPopupMenu->posSelectedItem = NO_SELECTED_ITEM;
         pPopupMenu->spwndPopupMenu = Wnd;
         ((PMENUWND)Wnd)->ppopupmenu = pPopupMenu;
-        /* SECURITY (Astra #8): flip the class to FNID_MENU only AFTER the popup
+        /* SECURITY: flip the class to FNID_MENU only AFTER the popup
            context is allocated and stored, so a failed alloc never leaves a
            window marked FNID_MENU with a NULL ppopupmenu (later NULL deref). */
         Wnd->fnid = FNID_MENU;
@@ -5725,7 +5725,7 @@ PopupMenuWndProc(
            ERR("Wrong window class for Menu! fnid %x\n",Wnd->fnid);
            return TRUE;
         }
-        /* SECURITY (ASTRA8-FU): defense-in-depth. ppopupmenu lives in the window
+        /* SECURITY: defense-in-depth. ppopupmenu lives in the window
            extra bytes via (PMENUWND)Wnd; reading it on a window whose class did
            not reserve room is an OOB read past the WND (and the value read is
            then used as a POPUPMENU pointer). The primary gates (the forge-proof
@@ -5750,7 +5750,7 @@ PopupMenuWndProc(
     case WM_CREATE:
       {
         CREATESTRUCTW *cs = (CREATESTRUCTW *) lParam;
-        /* SECURITY (Astra #8): guard a NULL popup context (WM_NCCREATE alloc
+        /* SECURITY: guard a NULL popup context (WM_NCCREATE alloc
            may have failed while fnid was already FNID_MENU) and a NULL
            CREATESTRUCT before dereferencing either. */
         if (pPopupMenu == NULL || cs == NULL)
@@ -5771,7 +5771,7 @@ PopupMenuWndProc(
       {
         PAINTSTRUCT ps;
         IntBeginPaint(Wnd, &ps);
-        /* SECURITY (Astra #8): pPopupMenu may be NULL (context never set up);
+        /* SECURITY: pPopupMenu may be NULL (context never set up);
            guard the dereference. MENU_DrawPopupMenu tolerates a NULL menu. */
         MENU_DrawPopupMenu(Wnd, ps.hdc, pPopupMenu ? pPopupMenu->spmenu : NULL);
         IntEndPaint(Wnd, &ps);
@@ -5780,7 +5780,7 @@ PopupMenuWndProc(
 
     case WM_PRINTCLIENT:
       {
-         /* SECURITY (Astra #8): guard a NULL popup context before deref. */
+         /* SECURITY: guard a NULL popup context before deref. */
          MENU_DrawPopupMenu( Wnd, (HDC)wParam, pPopupMenu ? pPopupMenu->spmenu : NULL);
          break;
       }
@@ -5809,7 +5809,7 @@ PopupMenuWndProc(
 
     case WM_NCDESTROY:
       {
-         /* SECURITY (Astra #8): pPopupMenu may be NULL (a window marked
+         /* SECURITY: pPopupMenu may be NULL (a window marked
             FNID_MENU whose context was never allocated); guard before
             dereferencing and freeing it. */
          if (pPopupMenu)
@@ -5836,7 +5836,7 @@ PopupMenuWndProc(
            ERR("Bad Menu Handle\n");
            break;
         }
-        /* SECURITY (Astra #8): guard a NULL popup context before deref. */
+        /* SECURITY: guard a NULL popup context before deref. */
         if (!pPopupMenu)
            break;
         UserReferenceObject(pmenu);
@@ -7289,7 +7289,7 @@ NtUserGetMenuItemRect(
 
    _SEH2_TRY
    {
-      /* SECURITY (Astra #8): lprcItem is a user-mode pointer. Without
+      /* SECURITY: lprcItem is a user-mode pointer. Without
          ProbeForWrite, SEH only catches a *fault* - a caller that passes a
          valid kernel address writes Rect straight into kernel memory (no
          fault raised) -> arbitrary kernel write. Probe the user buffer

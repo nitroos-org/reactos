@@ -10,7 +10,7 @@
  *              kernel pool block and again to copy, and the buffers were
  *              dereferenced with no SEH, so a bad pointer faulted in the kernel
  *              and a Length that changed between the two reads overflowed the
- *              packed block (Astra static audit #8). The fix captures the
+ *              packed block (security audit). The fix captures the
  *              lengths/buffers once under SEH and sizes and copies from the same
  *              captured values.
  *

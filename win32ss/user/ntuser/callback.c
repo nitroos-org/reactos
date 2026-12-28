@@ -1896,8 +1896,8 @@ co_UserCBClientPrinterThunk( PVOID pkt, INT InSize, PVOID pvOutData, INT OutSize
       it straight back as the RtlMoveMemory length into pvOutData - a fixed-size
       kernel buffer declared by the (kernel GDI) caller as OutSize bytes - giving
       an unbounded out-of-bounds write. Clamp the copy to the caller's OutSize
-      and guard the read of the user result buffer with SEH (Astra static audit
-      #8, pre-existing; not dynamically confirmed). */
+      and guard the read of the user result buffer with SEH (security audit,
+      pre-existing; not dynamically confirmed). */
    CopyLength = ResultLength;
    if (OutSize <= 0)
       CopyLength = 0;

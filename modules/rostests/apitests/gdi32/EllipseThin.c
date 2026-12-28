@@ -3,7 +3,7 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     The outline of Ellipse(0, 0, w, h) with a one pixel pen and a hollow brush: the pixels of circles
  *              of 8 to 256 pixels and of some wider and flatter boxes
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The shapes of 60 x 60, 61 x 61 and 61 x 47 pixels were measured on Windows later (64 bit and 32 bit the same).
  * The expected rows are measured values: white pen, NULL_BRUSH, black 32 bpp DIB of exactly the size of the box.

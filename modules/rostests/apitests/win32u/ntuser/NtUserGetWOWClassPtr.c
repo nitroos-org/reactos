@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     Astra audit #8 - NtUserGetWOWClass returned the raw PCLS it
+ * PURPOSE:     Security audit - NtUserGetWOWClass returned the raw PCLS it
  *              looked up, i.e. a kernel VA into the desktop/user heap, straight
  *              to user mode (kernel-pointer info-leak, defeats KASLR). The fix
  *              converts it to the caller's read-only user-mode view of the heap
@@ -55,7 +55,7 @@ START_TEST(NtUserGetWOWClassPtr)
      * is still safe.)
      */
     ok(!((ULONG_PTR)cls >= USER_ADDR_LIMIT),
-       "SECURITY(Astra#8): NtUserGetWOWClass returned a kernel pointer %p "
+       "SECURITY: NtUserGetWOWClass returned a kernel pointer %p "
        "(raw desktop-heap VA leaked to user mode)\n", (PVOID)cls);
     ok(cls != NULL,
        "NtUserGetWOWClass did not resolve a registered class (got NULL)\n");

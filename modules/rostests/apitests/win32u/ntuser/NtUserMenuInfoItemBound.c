@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     Astra audit #8 - the cbSize-extended NtUserThunkedMenuInfo SET
+ * PURPOSE:     Security audit - the cbSize-extended NtUserThunkedMenuInfo SET
  *              path copied MENUINFO.iItem into Menu->iItem with no bound check.
  *              iItem is later used directly as rgItems[iItem], so an
  *              out-of-range value is an OOB read/write (EoP). The fix accepts
