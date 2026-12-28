@@ -465,6 +465,20 @@ static HRESULT rpcss_get_class_object(REFCLSID rclsid, PMInterfacePointer *objre
 }
 
 #ifdef __REACTOS__
+/* Whether the process runs in an AppContainer (its own token; a thread that impersonates one is not asked) */
+static BOOL process_is_app_container(void)
+{
+    HANDLE token;
+    DWORD flag = 0, len;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return FALSE;
+    if (!GetTokenInformation(token, TokenIsAppContainer, &flag, sizeof(flag), &len))
+        flag = 0;
+    CloseHandle(token);
+    return flag != 0;
+}
+
 /*
  * The caller may not start the service (a standard user and most services): as on Windows, the DCOM
  * launcher (LocalSystem) starts the service the machine's registration of the class names.
@@ -856,6 +870,13 @@ static HRESULT rpc_get_local_class_object_once(REFCLSID rclsid, REFIID riid, voi
 
         if (SUCCEEDED(hr = rpcss_get_class_object(rclsid, &objref)))
             break;
+
+#ifdef __REACTOS__
+        /* rpcss's endpoint refuses an AppContainer process, so no class object can ever reach it: the activation
+         * ends with the refusal, and no service, local server or surrogate is started for it */
+        if (!launched && hr == E_ACCESSDENIED && process_is_app_container())
+            return E_ACCESSDENIED;
+#endif
 
         if (!launched)
         {
