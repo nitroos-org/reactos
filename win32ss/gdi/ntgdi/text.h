@@ -64,7 +64,7 @@ typedef struct _LFONT
    LFTYPE        lft;
    FLONG         fl;
    FONTOBJ      *Font;
-   WCHAR         TextFace[LF_FACESIZE];
+   WCHAR         TextFace[LF_FULLFACESIZE + 1]; /* All of it in use: a family name that can be longer, see TextIntGetFamilyName */
    DWORD         dwOffsetEndArray;
 // Fixed:
    ENUMLOGFONTEXDVW logfont;
@@ -109,6 +109,7 @@ TEXTOBJ_UnlockText(PLFONT plfnt)
 
 PTEXTOBJ FASTCALL RealizeFontInit(HFONT);
 NTSTATUS FASTCALL TextIntRealizeFont(HFONT,PTEXTOBJ);
+NTSTATUS FASTCALL TextIntGetFamilyName(_In_ PTEXTOBJ TextObj, _Out_ PUNICODE_STRING Name);
 VOID NTAPI LFONT_vCleanup(PVOID ObjectBody);
 NTSTATUS FASTCALL TextIntCreateFontIndirect(CONST LPLOGFONTW lf, HFONT *NewFont);
 BYTE FASTCALL IntCharSetFromCodePage(UINT uCodePage);
