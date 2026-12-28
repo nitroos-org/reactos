@@ -3942,10 +3942,10 @@ GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPoints(GpGraphics *graphics,
             int level = 0;
 
             /* Records can be left out of a playback, a RestoreDC among them: after a nested
-               EMF+ stream, for one, GDI records are not played. DrawImage gives the caller its
-               DC back at the level and with the state it had. A recording DC is left alone, so
-               that the save and restore do not become part of the caller's recording. */
-            if (callback == play_metafile_proc && gdi_dc_acquire(graphics, &target) == Ok)
+               EMF+ stream, for one, GDI records are not played. The caller gets its DC back at
+               the level and with the state it had. A recording DC is left alone, so that the
+               save and restore do not become part of the caller's recording. */
+            if (gdi_dc_acquire(graphics, &target) == Ok)
             {
                 DWORD type = GetObjectType(target);
 

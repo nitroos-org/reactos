@@ -66,9 +66,6 @@ extern REAL units_scale(GpUnit from, GpUnit to, REAL dpi, BOOL printer_display);
 
 extern GpStatus gdi_dc_acquire(GpGraphics *graphics, HDC *hdc);
 extern void gdi_dc_release(GpGraphics *graphics, HDC hdc);
-/* The enumeration callback DrawImage plays a metafile with. */
-extern BOOL CALLBACK play_metafile_proc(EmfPlusRecordType record_type, unsigned int flags,
-    unsigned int dataSize, const unsigned char *pStr, void *userdata);
 extern GpStatus gdi_transform_acquire(GpGraphics *graphics);
 extern GpStatus gdi_transform_release(GpGraphics *graphics);
 extern GpStatus get_graphics_transform(GpGraphics *graphics, GpCoordinateSpace dst_space,
