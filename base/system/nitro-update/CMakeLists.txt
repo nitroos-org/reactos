@@ -101,6 +101,12 @@ if(NOT SYSWOW64_GUEST)
             file(WRITE "${_nu_root_hf}" "${_nu_root_h}")
         endif()
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NITRO_UPDATE_ROOT}")
+        # The release number of this image, the same number as the sequence of the release published from it: the program never installs an older
+        # release, on a fresh installation too, where no earlier update has left a record.
+        if(NOT "${NITRO_UPDATE_SEQ}" MATCHES "^[1-9][0-9]*$")
+            message(FATAL_ERROR "NITRO_UPDATE_ROOT needs NITRO_UPDATE_SEQ, the release number of this image (a positive integer), not '${NITRO_UPDATE_SEQ}'")
+        endif()
+        target_compile_definitions(nitro-update PRIVATE NU_IMAGE_SEQ=${NITRO_UPDATE_SEQ}LL)
         target_include_directories(nitro-update PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
         target_compile_definitions(nitro-update PRIVATE NU_HAVE_PINNED_ROOT)
         add_cd_file(TARGET nitro-update DESTINATION reactos/system32 FOR all)

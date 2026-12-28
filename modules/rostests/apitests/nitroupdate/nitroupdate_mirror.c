@@ -6,7 +6,8 @@
  *              the engine use a plain http mirror. It can also stop the machine's work at a chosen point (a stand-in for a power cut that the lab
  *              host completes by ending the virtual machine) and print what the machine looks like afterwards.
  *
- *   nitroupdate_mirror [-r ROOTFILE] [-i IDSFILE] [-n NOW] [-w WAITMS] [-c cache:N|jrn:N|time:MS] [-d DELAYMS] [-u DELAYUS] [-k] [-A fill:KB|jump:SECS] [-o FILE] COMMAND [CHANNEL]
+ *   nitroupdate_mirror [-r ROOTFILE] [-i IDSFILE] [-n NOW] [-S SEQ] [-w WAITMS] [-c cache:N|jrn:N|time:MS] [-d DELAYMS] [-u DELAYUS] [-k] [-A fill:KB|jump:SECS] [-o FILE] COMMAND [CHANNEL]
+ *   -S SEQ: the release number of the image the engine is part of (the installed program has it built in)
  *   -o FILE: (system root relative) keeps the file open without share-delete while the command runs: a program that has the file in use
  *   -k: at the cut point end the program (TerminateProcess) instead of stopping it for a power cut
  *   -A ACTION: at the cut point (-c) do ACTION and let the command go on: fill:KB fills the system volume until KB kilobytes are free, jump:SECS moves
@@ -485,6 +486,8 @@ int main(int argc, char **argv)
             idsfile = argv[++i];
         else if (!strcmp(argv[i], "-n") && i + 1 < argc)
             cfg.now = _atoi64(argv[++i]);
+        else if (!strcmp(argv[i], "-S") && i + 1 < argc)
+            cfg.image_seq = _atoi64(argv[++i]);
         else if (!strcmp(argv[i], "-w") && i + 1 < argc)
             wait_ms = (DWORD)atol(argv[++i]);
         else if (!strcmp(argv[i], "-o") && i + 1 < argc)
@@ -532,7 +535,7 @@ int main(int argc, char **argv)
     }
     if (!cmd)
     {
-        fprintf(stderr, "usage: nitroupdate_mirror [-r ROOT] [-i IDS] [-n NOW] [-w MS] [-c cache:N|jrn:N|time:MS] [-d MS] [-u US] [-k] [-A fill:KB|jump:SECS] [-o FILE] COMMAND [CHANNEL]\n");
+        fprintf(stderr, "usage: nitroupdate_mirror [-r ROOT] [-i IDS] [-n NOW] [-S SEQ] [-w MS] [-c cache:N|jrn:N|time:MS] [-d MS] [-u US] [-k] [-A fill:KB|jump:SECS] [-o FILE] COMMAND [CHANNEL]\n");
         return 2;
     }
     if (rootfile)

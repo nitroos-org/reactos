@@ -18,6 +18,8 @@ typedef struct nu_cmd_cfg
 {
     const uint8_t *root;                /* the pinned root file; NULL when the build has none: the commands that need one refuse */
     size_t         root_len;
+    int64_t        image_seq;           /* the release number of the image this program is part of (0: not stated): no release older than it is
+                                         * ever installed, with or without a record of an earlier update */
     const WCHAR   *sysdir;              /* NULL: the system directory of this machine */
     const char *const *test_ids;        /* key ids of test material (the installed program passes none, so plain http is never allowed) */
     size_t         ntest_ids;

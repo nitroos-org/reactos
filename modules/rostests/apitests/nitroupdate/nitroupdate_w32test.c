@@ -1854,6 +1854,21 @@ static void row_cmd(void)
     wenv_close(&e);
     rc = cmd_run(&cfg, 4, 0);
     NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "release 2") && strstr(g_cmd_out, "0 missing, 0 changed"), "verify: release 2, everything as recorded (exit %d: %s)\n", rc, g_cmd_out);
+
+    /* a system installed again from release 3 over this one: the record and the kept files are of the older installation and are not used */
+    {
+        nu_cmd_cfg c2 = cfg;
+
+        c2.image_seq = 3;
+        rc = cmd_run(&c2, 4, 0);
+        NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "installed again"), "verify with a record older than the image: refused (exit %d: %s)\n", rc, g_cmd_out);
+        rc = cmd_run(&c2, 6, 0);
+        NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "installed again"), "rollback with a record older than the image: refused (exit %d: %s)\n", rc, g_cmd_out);
+        c2.image_seq = 2;
+        rc = cmd_run(&c2, 4, 0);
+        NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "release 2") && strstr(g_cmd_out, "0 missing, 0 changed"),
+                  "...the refusals changed nothing, and an image of the recorded release verifies it (exit %d: %s)\n", rc, g_cmd_out);
+    }
     swprintf(p, L"%ls\\system32\\a.dll", root);
     {
         HANDLE h = CreateFileW(p, GENERIC_WRITE, 0, NULL, TRUNCATE_EXISTING, 0, NULL);

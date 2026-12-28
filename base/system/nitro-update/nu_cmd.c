@@ -42,6 +42,7 @@ typedef struct sess
     char      **mir;
     size_t      nmir;
     char        log[LOG_CAP];
+    int64_t     record_seq;                 /* the installed record's release, 0 when there is none */
 } sess;
 
 static void say(const nu_cmd_cfg *cfg, const char *fmt, ...)
@@ -261,7 +262,8 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
         *exit_code = failed(cfg, "the installed release cannot be read", rc, "");
         return rc;
     }
-    s->st.installed_seq = seq;
+    s->record_seq = seq;
+    s->st.installed_seq = seq > cfg->image_seq ? seq : cfg->image_seq;
     rc = nu_root_file_mirrors(cfg->root, cfg->root_len, &s->mir, &s->nmir);
     if (rc || !s->nmir)
     {
@@ -329,6 +331,29 @@ static int refuse_unfinished(sess *s, int *exit_code)
         say(s->cfg, "refused: an earlier update was not finished; run: nitro-update recover (an apply does it first)");
         *exit_code = NU_CMD_FAILED;
         return NU_E_PENDING;
+    }
+    return NU_OK;
+}
+
+/* A record of an earlier update that is older than the image means that the system was installed again from a newer image over it: the record and
+ * the files kept for a roll-back describe the older installation, and using them would put older files into this one. Returns NU_E_RELEASE_OLDER and
+ * sets exit FAILED in that case. An apply is not refused: it plans from the files on the disk and writes a new record. */
+static int refuse_stale_record(sess *s, int *exit_code)
+{
+    int64_t seq = 0;
+    int rc = nu_txn_installed_seq(&s->env, &seq);
+
+    if (rc)
+    {
+        *exit_code = failed(s->cfg, "the installed release cannot be read", rc, "");
+        return rc;
+    }
+    if (seq && seq < s->cfg->image_seq)
+    {
+        say(s->cfg, "refused: the record of the last update (release %lld) is older than this system (release %lld): it was installed again since",
+            (long long)seq, (long long)s->cfg->image_seq);
+        *exit_code = NU_CMD_FAILED;
+        return NU_E_RELEASE_OLDER;
     }
     return NU_OK;
 }
@@ -446,7 +471,7 @@ int nu_cmd_check(const nu_cmd_cfg *cfg, const char *channel)
         say_hold(&s);
         if (s.ol.noop)
             say(cfg, "this system is up to date: %lld", (long long)s.ver.release->seq);
-        else if (!s.plan.nchange && !s.ol.nremove && !s.st.installed_seq)
+        else if (!s.plan.nchange && !s.ol.nremove && !s.record_seq)
             say(cfg, "an update is available: %lld (no file changes: applying it only records that this system is that release)", (long long)s.ver.release->seq);
         else
             say(cfg, "an update is available: %lld", (long long)s.ver.release->seq);
@@ -572,6 +597,8 @@ int nu_cmd_verify(const nu_cmd_cfg *cfg)
     }
     memset(&rep, 0, sizeof(rep));
     rc = refuse_unfinished(&s, &ec);
+    if (!rc)
+        rc = refuse_stale_record(&s, &ec);
     if (rc)
     {
         close_session(&s);
@@ -611,6 +638,8 @@ int nu_cmd_repair(const nu_cmd_cfg *cfg, const char *channel)
     ec = NU_CMD_OK;
     memset(&rep, 0, sizeof(rep));
     rc = refuse_unfinished(&s, &ec);                    /* before any request to a mirror: a refused repair fetches nothing */
+    if (!rc)
+        rc = refuse_stale_record(&s, &ec);
     if (!rc)
         rc = remote_check(&s, channel, &ec);
     if (!rc && s.ver.release->seq != s.st.installed_seq)
@@ -701,6 +730,12 @@ int nu_cmd_rollback(const nu_cmd_cfg *cfg)
     if ((ec = open_session(cfg, 1, &s)))
         return ec;
     memset(&res, 0, sizeof(res));
+    ec = NU_CMD_OK;
+    if (refuse_stale_record(&s, &ec))
+    {
+        close_session(&s);
+        return ec;
+    }
     rc = nu_txn_rollback(&s.env, &res);
     if (rc == NU_E_NOTHING)
     {

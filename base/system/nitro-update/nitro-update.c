@@ -47,6 +47,10 @@
 #define PINNED_ROOT_LEN   0
 #endif
 
+#ifndef NU_IMAGE_SEQ
+#define NU_IMAGE_SEQ      0             /* a build without a root states no release number: it cannot reach a mirror */
+#endif
+
 #define SVC_NAME   L"NitroUpdate"
 #define REG_KEY    L"SOFTWARE\\Nitro\\Update"
 
@@ -348,6 +352,8 @@ static int cmd_status(void)
         say("installed release: unreadable (%s)", nu_code_name(rc));
     else
         say("installed release: %lld%s", (long long)seq, seq ? "" : " (none)");
+    if (NU_IMAGE_SEQ)
+        say("release of this system: %lld (nothing older is installed)", (long long)NU_IMAGE_SEQ);
     rc = nu_hold_get(&env, &held);
     say("hold: %s", rc ? nu_code_name(rc) : held ? "set" : "not set");
     if (PINNED_ROOT_LEN)
@@ -552,6 +558,7 @@ int wmain(int argc, WCHAR **argv)
         memset(&cfg, 0, sizeof(cfg));
         cfg.root = PINNED_ROOT_BYTES;
         cfg.root_len = PINNED_ROOT_LEN;
+        cfg.image_seq = NU_IMAGE_SEQ;
         cfg.lock_wait_ms = 10 * 1000;
         cfg.say = cmd_say;
         channel[0] = 0;
