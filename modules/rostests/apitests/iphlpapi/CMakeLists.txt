@@ -39,6 +39,7 @@ list(APPEND SOURCE
     NeighborEntry2.c
     NetstatOutput.c
     NetshAddAddress.c
+    NetshSetDhcp.c
     NslookupErrors.c
     NslookupOutput.c
     NslookupPort.c
