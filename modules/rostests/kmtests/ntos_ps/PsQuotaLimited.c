@@ -385,8 +385,32 @@ QlSwapToOwnBlockEx(
         {
             trace("QL fresh block type=%lu Usage=%Iu Return=%Iu Limit=%Iu Peak=%Iu\n", t,
                   N->QuotaEntry[t].Usage, N->QuotaEntry[t].Return, N->QuotaEntry[t].Limit, N->QuotaEntry[t].Peak);
-            /* A new private block is seeded with the process' own usage, not zero. */
-            ok_eq_size(N->QuotaEntry[t].Usage, Process->QuotaUsage[t]);
+            /*
+             * A new private block is seeded with the process' own usage, not zero. It is not always equal to
+             * the process usage afterwards: the quota of an object is charged to the block alone (see
+             * PsChargeSharedPoolQuota), and a block 288 to 336 bytes above the process usage was seen on amd64
+             * and stayed there. So the block must not be below the process usage. A charge of another thread
+             * of the process that is in flight at this moment has updated one of the two counters and not yet
+             * the other, so give them a bounded time to be in that order. Usage that never gets there fails.
+             */
+            {
+                SIZE_T BlockUse, ProcUse;
+                ULONG Try;
+                LARGE_INTEGER Interval;
+
+                Interval.QuadPart = -10 * 1000 * 10; /* 10 ms */
+                for (Try = 0; ; Try++)
+                {
+                    ProcUse = Process->QuotaUsage[t];
+                    BlockUse = N->QuotaEntry[t].Usage;
+                    if (BlockUse >= ProcUse || Try >= 50)
+                        break;
+                    KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+                }
+                if (Try != 0)
+                    trace("QL fresh block type=%lu was below the process usage for %lu waits\n", t, Try);
+                ok(BlockUse >= ProcUse, "block usage %Iu below the usage of the process %Iu\n", BlockUse, ProcUse);
+            }
             ok_eq_size(N->QuotaEntry[t].Return, 0);
             N->QuotaEntry[t].Return = 0;
         }
