@@ -574,6 +574,12 @@ PsJobCheckAffinityMask(
     _In_ PEPROCESS Process
 );
 
+VOID
+NTAPI
+PsJobHoldAffinityMask(
+    _In_ PEPROCESS Process
+);
+
 NTSTATUS
 NTAPI
 PspEnumerateProcessesInJob(

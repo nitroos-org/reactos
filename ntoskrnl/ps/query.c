@@ -3189,7 +3189,7 @@ NtSetInformationProcess(
 
             /* A process held by an affinity limit of its job keeps the mask of the limit: the call
                succeeds and changes nothing (Windows 10, measured). In a job without a limit the mask is
-               set as for any process. Any other case in a job is not measured: main's answer */
+               set as for any process. A limit that leaves no processor is not measured: main's answer */
             Status = PsJobCheckAffinityMask(Process);
             if (Status != STATUS_NOT_FOUND)
             {
@@ -3211,6 +3211,9 @@ NtSetInformationProcess(
                 /* Release the lock and rundown */
                 ExReleasePushLockShared(&Process->ProcessLock);
                 KeLeaveCriticalRegion();
+
+                /* A job with a limit that took the process meanwhile gets its mask back inside the limit */
+                PsJobHoldAffinityMask(Process);
                 ExReleaseRundownProtection(&Process->RundownProtect);
 
                 /* Set success code */
