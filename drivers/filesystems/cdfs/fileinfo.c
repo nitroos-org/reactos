@@ -957,6 +957,8 @@ Return Value:
 
     UNREFERENCED_PARAMETER( IrpContext );
 
+    RtlZeroMemory( Buffer, sizeof( FILE_STANDARD_INFORMATION ));
+
     //
     //  There is only one link and delete is never pending on a Cdrom file.
     //
@@ -1497,6 +1499,8 @@ Return Value:
     //
     //  We only support creation, last modify and last write times on Cdfs.
     //
+
+    RtlZeroMemory( Buffer, sizeof( FILE_NETWORK_OPEN_INFORMATION ));
 
     Buffer->LastWriteTime.QuadPart =
     Buffer->CreationTime.QuadPart =
