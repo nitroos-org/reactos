@@ -335,7 +335,7 @@ static void TestPrivateFileFont(HDC hdc)
     FRI fri;
     FFI *info;
     SIZE_T needed, size;
-    FILETIME writetime;
+    WIN32_FILE_ATTRIBUTE_DATA attributes;
     LARGE_INTEGER filesize;
     BOOL ret;
     int added;
@@ -347,9 +347,17 @@ static void TestPrivateFileFont(HDC hdc)
     if (file == INVALID_HANDLE_VALUE)
         return;
     WriteFile(file, g_data, g_datasize, &written, NULL);
-    GetFileTime(file, NULL, NULL, &writetime);
     GetFileSizeEx(file, &filesize);
     CloseHandle(file);
+
+    /* Closing a file that was written to can set its write time again, so ask for the time afterwards */
+    ret = GetFileAttributesExW(path, GetFileExInfoStandard, &attributes);
+    ok(ret, "cannot get the attributes of %S, error %lu\n", path, GetLastError());
+    if (!ret)
+    {
+        DeleteFileW(path);
+        return;
+    }
 
     added = AddFontResourceExW(path, FR_PRIVATE, 0);
     ok(added == 1, "AddFontResourceEx added %d fonts, error %lu\n", added, GetLastError());
@@ -384,8 +392,9 @@ static void TestPrivateFileFont(HDC hdc)
     {
         ok(needed == size, "got required size %lu, then %lu\n", (ULONG)size, (ULONG)needed);
         ok(info->size.QuadPart == filesize.QuadPart, "got size %I64d, expected %I64d\n", info->size.QuadPart, filesize.QuadPart);
-        ok(!CompareFileTime(&info->writetime, &writetime), "write time %08lx%08lx, expected %08lx%08lx\n",
-           info->writetime.dwHighDateTime, info->writetime.dwLowDateTime, writetime.dwHighDateTime, writetime.dwLowDateTime);
+        ok(!CompareFileTime(&info->writetime, &attributes.ftLastWriteTime), "write time %08lx%08lx, expected %08lx%08lx\n",
+           info->writetime.dwHighDateTime, info->writetime.dwLowDateTime,
+           attributes.ftLastWriteTime.dwHighDateTime, attributes.ftLastWriteTime.dwLowDateTime);
         ok(info->path[0] != 0, "no path\n");
         ok(SameFile(info->path, path), "path %S is not %S\n", info->path, path);
     }
