@@ -70,9 +70,8 @@ HKLM,"SYSTEM\CurrentControlSet\Services\Winsock2\Parameters\NameSpace_Catalog5\C
 HKLM,"SYSTEM\CurrentControlSet\Services\Winsock2\Parameters\NameSpace_Catalog5\Catalog_Entries\000000000002","ProviderId",0x00000001,3A,24,42,66,A8,3B,A6,4A,BA,A5,2E,0B,D7,1F,DD,83
 HKLM,"SYSTEM\CurrentControlSet\Services\Winsock2\Parameters\NameSpace_Catalog5\Catalog_Entries\000000000002","LibraryPath",0x00000000,"%SystemRoot%\system32\mswsock.dll"
 HKLM,"SYSTEM\CurrentControlSet\Services\Winsock2\Parameters\NameSpace_Catalog5\Catalog_Entries\000000000002","DisplayString",0x00000000,"Network Location Awareness Legacy (NLAv1) Namespace"
-HKLM,"SYSTEM\CurrentControlSet\Services\Winsock2\Parameters\Protocol_Catalog9","Num_Catalog_Entries",0x00010001,0x00000003
-HKLM,"SYSTEM\CurrentControlSet\Services\Winsock2\Parameters\Protocol_Catalog9","Next_Catalog_Entry_ID",0x00010001,0x000003e9
-HKLM,"SYSTEM\CurrentControlSet\Services\Winsock2\Parameters\Protocol_Catalog9","Serial_Access_Num",0x00010001,0x00000001
+; The count, the next id and the serial number of the protocol catalog are the last lines of TCPIP_AddReg_Ipv6.NT: a process
+; that reads the catalog while this section is written must not take the entries below for the whole catalog
 HKLM,"SYSTEM\CurrentControlSet\Services\Winsock2\Parameters\Protocol_Catalog9\Catalog_Entries\000000000001","ProtocolName",0x00000000,"msafd"
 HKLM,"SYSTEM\CurrentControlSet\Services\Winsock2\Parameters\Protocol_Catalog9\Catalog_Entries\000000000001","PackedCatalogItem",0x00000001,\
 25,53,79,73,74,65,6D,52,6F,6F,74,25,5C,73,79,73,\

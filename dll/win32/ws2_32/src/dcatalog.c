@@ -306,8 +306,9 @@ WsTcRefreshFromRegistry(IN PTCATALOG Catalog,
                                              &UniqueId);
         if (ErrorCode != ERROR_SUCCESS) break;
 
-        /* Check if we've changed till now */
-        if (UniqueId == Catalog->UniqueId)
+        /* Check if we've changed till now. An empty catalog is read in any case: the installation that fills a
+         * catalog made by WsTcOpen may leave the serial number that WsTcOpen wrote */
+        if (UniqueId == Catalog->UniqueId && !IsListEmpty(&Catalog->ProtocolList))
         {
             /* We haven't, so return */
             ErrorCode = ERROR_SUCCESS;
@@ -337,6 +338,7 @@ WsTcRefreshFromRegistry(IN PTCATALOG Catalog,
         if (ErrorCode != ERROR_SUCCESS)
         {
             /* Critical failure */
+            RegCloseKey(EntriesKey);
             ErrorCode = WSASYSCALLFAILURE;
             break;
         }
@@ -351,6 +353,7 @@ WsTcRefreshFromRegistry(IN PTCATALOG Catalog,
         if (ErrorCode != ERROR_SUCCESS)
         {
             /* Critical failure */
+            RegCloseKey(EntriesKey);
             ErrorCode = WSASYSCALLFAILURE;
             break;
         }
