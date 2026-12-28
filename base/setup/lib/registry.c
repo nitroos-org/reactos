@@ -406,6 +406,47 @@ do_reg_operation(HANDLE KeyHandle,
 
 static PREGISTRY_LINE_FILTER RegistryLineFilter = NULL;
 
+/*
+ * Set while an update writes into the hives of the installed system: what is there stays. Keys are created when
+ * missing, a value is written only when it does not exist, and nothing is deleted.
+ */
+static BOOLEAN RegistryMissingOnly = FALSE;
+static ULONG RegistryValuesAdded = 0;
+
+static BOOLEAN
+RegistryValueExists(
+    _In_ HANDLE KeyHandle,
+    _In_ PUNICODE_STRING ValueName)
+{
+    KEY_VALUE_BASIC_INFORMATION Info;
+    ULONG Length;
+    NTSTATUS Status;
+
+    Status = NtQueryValueKey(KeyHandle, ValueName, KeyValueBasicInformation, &Info, sizeof(Info), &Length);
+    /* anything but "there is none" (the buffer is too small for the name, an access error) keeps the value */
+    return Status != STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
+/* Lines that only make sense when a system is being set up: the state of the second stage, and what runs once */
+static BOOLEAN
+IsFreshInstallOnlyKey(
+    _In_ PCWSTR RootName,
+    _In_ PCWSTR Key)
+{
+    static const WCHAR Setup[] = L"SYSTEM\\Setup";
+    static const WCHAR RunOnce[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
+    static const WCHAR RunOnceWow[] = L"SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
+
+    if (!_wcsicmp(RootName, L"HKLM") && !_wcsnicmp(Key, Setup, ARRAYSIZE(Setup) - 1) &&
+        (Key[ARRAYSIZE(Setup) - 1] == UNICODE_NULL || Key[ARRAYSIZE(Setup) - 1] == L'\\'))
+    {
+        return TRUE;
+    }
+
+    /* RunOnce and RunOnceEx, of the machine and of a user */
+    return !_wcsnicmp(Key, RunOnce, ARRAYSIZE(RunOnce) - 1) || !_wcsnicmp(Key, RunOnceWow, ARRAYSIZE(RunOnceWow) - 1);
+}
+
 VOID
 RegistrySetLineFilter(
     IN PREGISTRY_LINE_FILTER Filter OPTIONAL)
@@ -463,6 +504,16 @@ registry_callback(HINF hInf, PCWSTR Section, BOOLEAN Delete)
                 continue;
         }
 
+        if (RegistryMissingOnly)
+        {
+            WCHAR RootName[16];
+
+            if (!SpInfGetStringField(&Context, 1, RootName, ARRAYSIZE(RootName), NULL))
+                RootName[0] = UNICODE_NULL;
+            if (Delete || IsFreshInstallOnlyKey(RootName, Buffer))
+                continue;
+        }
+
         DPRINT("KeyName: <%S\\%S>\n", RootKeyName, Buffer);
 
         /* get flags */
@@ -477,6 +528,10 @@ registry_callback(HINF hInf, PCWSTR Section, BOOLEAN Delete)
                                    OBJ_CASE_INSENSITIVE,
                                    RootKeyHandle,
                                    NULL);
+
+        /* a line that only changes a value that is there has nothing to add */
+        if (RegistryMissingOnly && (Flags & FLG_ADDREG_OVERWRITEONLY))
+            continue;
 
         if (Delete || (Flags & FLG_ADDREG_OVERWRITEONLY))
         {
@@ -511,6 +566,21 @@ registry_callback(HINF hInf, PCWSTR Section, BOOLEAN Delete)
         else
         {
             ValuePtr = NULL;
+        }
+
+        if (RegistryMissingOnly && !(Flags & (FLG_ADDREG_KEYONLY | FLG_ADDREG_DELVAL)))
+        {
+            if (!ValuePtr)
+            {
+                RtlInitUnicodeString(&Value, L"");
+                ValuePtr = &Value;
+            }
+            if (RegistryValueExists(KeyHandle, ValuePtr))
+            {
+                NtClose(KeyHandle);
+                continue;
+            }
+            RegistryValuesAdded++;
         }
 
         /* and now do it */
@@ -619,7 +689,10 @@ SetRegistryValue(
     }
 
     RtlInitUnicodeString(&Value, ValueName ? ValueName : L"");
-    Status = NtSetValueKey(KeyHandle, &Value, 0, Type, Data, Size);
+    if (RegistryMissingOnly && RegistryValueExists(KeyHandle, &Value))
+        Status = STATUS_SUCCESS;
+    else
+        Status = NtSetValueKey(KeyHandle, &Value, 0, Type, Data, Size);
     NtClose(KeyHandle);
     return NT_SUCCESS(Status);
 }
@@ -640,6 +713,7 @@ typedef struct _HIVE_LIST_ENTRY
     PCWSTR RegSymLink;
     HIVE_UPDATE_STATE State;
     ULONG SdTemplate;           // REGSD_T_*: the descriptor of the hive's root key (REGSD_T_COUNT: none)
+    BOOLEAN Mounted;            // the hive file is loaded (not a stand-in key)
 } HIVE_LIST_ENTRY, *PHIVE_LIST_ENTRY;
 
 #define NUMBER_OF_STANDARD_REGISTRY_HIVES   3
@@ -688,6 +762,8 @@ C_ASSERT(_countof(SecurityRegistryHives) == NUMBER_OF_SECURITY_REGISTRY_HIVES);
 #define HIVE_BACKUP_READY L"upg.ready"
 #define HIVE_BACKUP_OLD   L"upg.old"
 #define HIVE_BACKUP_DEL   L"upg.del"
+/* A file that is there from before an update writes into a hive until all it wrote is on the disk */
+#define HIVE_UPDATE_MARK  L"upg.begun"
 
 #define HIVE_COPY_CHUNK 0x10000
 
@@ -885,6 +961,82 @@ FlushSystemVolume(
 
     if (!NT_SUCCESS(Status))
         DPRINT1("Cannot flush the volume of '%wZ' (Status 0x%08lx)\n", NtSystemRoot, Status);
+    return Status;
+}
+
+/* The mark is absent (STATUS_OBJECT_NAME_NOT_FOUND) or a file, and not a link */
+static NTSTATUS
+QueryUpdateMark(
+    _In_ PUNICODE_STRING NtSystemRoot)
+{
+    FILE_BASIC_INFORMATION Basic;
+    IO_STATUS_BLOCK IoStatusBlock;
+    WCHAR Path[MAX_PATH];
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    Status = BuildConfigPath(Path, NtSystemRoot, HIVE_UPDATE_MARK, L"", L"", L"");
+    if (NT_SUCCESS(Status))
+        Status = OpenPath(&Handle, Path, FILE_READ_ATTRIBUTES, FILE_OPEN_REPARSE_POINT);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = NtQueryInformationFile(Handle, &IoStatusBlock, &Basic, sizeof(Basic), FileBasicInformation);
+    NtClose(Handle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        return STATUS_REPARSE_POINT_ENCOUNTERED;
+    if (Basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        return STATUS_FILE_IS_A_DIRECTORY;
+    return STATUS_SUCCESS;
+}
+
+/* Puts the empty mark on the disk */
+static NTSTATUS
+MarkUpdateBegun(
+    _In_ PUNICODE_STRING NtSystemRoot)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    UNICODE_STRING Name;
+    WCHAR Path[MAX_PATH];
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    Status = BuildConfigPath(Path, NtSystemRoot, HIVE_UPDATE_MARK, L"", L"", L"");
+    if (!NT_SUCCESS(Status))
+        return Status;
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtCreateFile(&Handle, GENERIC_WRITE | SYNCHRONIZE, &ObjectAttributes, &IoStatusBlock, NULL,
+                          FILE_ATTRIBUTE_NORMAL, 0, FILE_OPEN_IF,
+                          FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+                          NULL, 0);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = NtFlushBuffersFile(Handle, &IoStatusBlock);
+    NtClose(Handle);
+    if (NT_SUCCESS(Status))
+        Status = FlushSystemVolume(NtSystemRoot);
+    return Status;
+}
+
+NTSTATUS
+RegEndRegistryUpdate(
+    IN PUNICODE_STRING NtSystemRoot)
+{
+    WCHAR Path[MAX_PATH];
+    NTSTATUS Status;
+
+    /* What was written into the hives first */
+    Status = FlushSystemVolume(NtSystemRoot);
+    if (NT_SUCCESS(Status))
+        Status = BuildConfigPath(Path, NtSystemRoot, HIVE_UPDATE_MARK, L"", L"", L"");
+    if (NT_SUCCESS(Status))
+        Status = DeleteCopyFile(Path);
+    if (NT_SUCCESS(Status))
+        Status = FlushSystemVolume(NtSystemRoot);
     return Status;
 }
 
@@ -1243,6 +1395,14 @@ CheckHiveCopyDirectories(
             return Status;
         }
     }
+
+    Status = QueryUpdateMark(NtSystemRoot);
+    if (!NT_SUCCESS(Status) && Status != STATUS_OBJECT_NAME_NOT_FOUND)
+    {
+        if (IsForeignEntry(Status))
+            *ForeignName = i;
+        return Status;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -1420,7 +1580,9 @@ IsHiveAbsent(
  * disk and renamed upg.ready, and from there into upg (the set upg held becomes
  * upg.old). A run that was stopped on the way is finished by the next one; only
  * a set that never got to upg.ready is thrown away, at a time when nothing has
- * written into the hives it was copied from.
+ * written into the hives it was copied from. While the mark of an update that
+ * began to write is there, upg is the set from before it and stays: the new
+ * set only serves the check.
  *
  * Fails when there is no room for the copies (STATUS_DISK_FULL), when the
  * installation path is too long (STATUS_NAME_TOO_LONG), when SAM and SECURITY
@@ -1429,7 +1591,7 @@ IsHiveAbsent(
  * system was started and shut down (STATUS_VOLUME_DIRTY). DamagedHive is the
  * index (SYSTEM, SOFTWARE, DEFAULT, SAM, SECURITY) of a hive that is missing,
  * empty or does not load, and -1 for any other failure. ForeignName is the index
- * (upg, upg.new, upg.ready, upg.old, upg.del) of a name that holds something
+ * (upg, upg.new, upg.ready, upg.old, upg.del, upg.begun) of a name that holds something
  * Setup did not put there, and -1 for any other failure. The hive states change
  * only when all five passed. Nothing stays loaded, unless unloading a further
  * copy failed.
@@ -1442,7 +1604,7 @@ VerifyRegistryHives(
 {
     const UINT Count = ARRAYSIZE(RegistryHives) + ARRAYSIZE(SecurityRegistryHives);
     WCHAR TrialName[MAX_PATH];
-    WCHAR New[MAX_PATH], Ready[MAX_PATH];
+    WCHAR Kept[MAX_PATH], New[MAX_PATH], Ready[MAX_PATH];
     NTSTATUS Status, DeleteStatus;
     BOOLEAN PrivilegeSet[2] = {FALSE, FALSE};
     UINT i;
@@ -1477,6 +1639,8 @@ VerifyRegistryHives(
         Status = BuildConfigPath(New, NtSystemRoot, HIVE_BACKUP_NEW, L"", L"", L"");
     if (NT_SUCCESS(Status))
         Status = BuildConfigPath(Ready, NtSystemRoot, HIVE_BACKUP_READY, L"", L"", L"");
+    if (NT_SUCCESS(Status))
+        Status = BuildConfigPath(Kept, NtSystemRoot, HIVE_BACKUP_DIR, L"", L"", L"");
     if (!NT_SUCCESS(Status))
         goto Quit;
 
@@ -1582,15 +1746,25 @@ VerifyRegistryHives(
             goto Cleanup;
     }
 
-    /* The set is complete and checked: on the disk first, then the name that says so */
-    Status = FlushSystemVolume(NtSystemRoot);
-    if (NT_SUCCESS(Status))
-        Status = RenameCopyDirectory(NtSystemRoot, New, Ready);
-    if (!NT_SUCCESS(Status))
-        goto Cleanup;
-    Status = PutHiveCopiesInPlace(NtSystemRoot);
-    if (!NT_SUCCESS(Status))
-        goto Quit;
+    if (NT_SUCCESS(QueryUpdateMark(NtSystemRoot)) && NT_SUCCESS(QueryCopyDirectory(Kept)))
+    {
+        DPRINT1("An update began to write the registry and did not finish: the kept set stays\n");
+        Status = DeleteHiveCopies(NtSystemRoot, HIVE_BACKUP_NEW);
+        if (!NT_SUCCESS(Status))
+            goto Quit;
+    }
+    else
+    {
+        /* The set is complete and checked: on the disk first, then the name that says so */
+        Status = FlushSystemVolume(NtSystemRoot);
+        if (NT_SUCCESS(Status))
+            Status = RenameCopyDirectory(NtSystemRoot, New, Ready);
+        if (!NT_SUCCESS(Status))
+            goto Cleanup;
+        Status = PutHiveCopiesInPlace(NtSystemRoot);
+        if (!NT_SUCCESS(Status))
+            goto Quit;
+    }
 
     for (i = 0; i < Count; ++i)
         GetInstalledHive(i)->State = Update;
@@ -1670,7 +1844,8 @@ static const struct
 };
 
 static VOID
-CreateOverrideKeys(VOID)
+CreateOverrideKeys(
+    _In_ BOOLEAN ExistingSystem)
 {
     UINT i;
     ULONG Length;
@@ -1733,7 +1908,8 @@ CreateOverrideKeys(VOID)
      * Hardware Profiles first, so that the keys below them never take the plain flags. Only the DACL is written,
      * and its ACEs are those the key had.
      */
-    for (i = 0; i < ARRAYSIZE(SdFinal); ++i)
+    /* the keys of an installed system keep the descriptors they have */
+    for (i = 0; !ExistingSystem && i < ARRAYSIZE(SdFinal); ++i)
     {
         Length = RegSdBuild(SdFinal[i].Template, NULL, Sd, sizeof(Sd));
         if (!Length)
@@ -1760,9 +1936,76 @@ CreateOverrideKeys(VOID)
     }
 }
 
+/* The control set an installed system boots with (SYSTEM\Select\Default), 1 if that cannot be read */
+static ULONG
+GetDefaultControlSet(VOID)
+{
+    UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)Buffer;
+    UNICODE_STRING KeyName = RTL_CONSTANT_STRING(L"SYSTEM\\Select");
+    UNICODE_STRING ValueName = RTL_CONSTANT_STRING(L"Default");
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HANDLE KeyHandle;
+    ULONG Length, Set = 1;
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &KeyName,
+                               OBJ_CASE_INSENSITIVE,
+                               RootKeys[GetPredefKeyIndex(HKEY_LOCAL_MACHINE)].Handle,
+                               NULL);
+    if (!NT_SUCCESS(NtOpenKey(&KeyHandle, KEY_QUERY_VALUE, &ObjectAttributes)))
+        return Set;
+    if (NT_SUCCESS(NtQueryValueKey(KeyHandle, &ValueName, KeyValuePartialInformation, Info, sizeof(Buffer), &Length)) &&
+        Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
+    {
+        Set = *(PULONG)Info->Data;
+        if (Set < 1 || Set > 999)
+            Set = 1;
+    }
+    NtClose(KeyHandle);
+    return Set;
+}
+
+/*
+ * A hive whose file, log or alternate copy is read-only does not load for
+ * writing. A failure here shows when the hive is loaded.
+ */
+static VOID
+ClearReadOnlyHives(
+    _In_ PUNICODE_STRING NtSystemRoot)
+{
+    FILE_BASIC_INFORMATION Basic;
+    IO_STATUS_BLOCK IoStatusBlock;
+    WCHAR Path[MAX_PATH];
+    HANDLE Handle;
+    UINT i, j;
+
+    for (i = 0; i < ARRAYSIZE(RegistryHives); ++i)
+    {
+        for (j = 0; j < ARRAYSIZE(HiveExtensions); ++j)
+        {
+            if (!NT_SUCCESS(BuildConfigPath(Path, NtSystemRoot, L"", RegistryHives[i].HiveName,
+                                            L"", HiveExtensions[j])) ||
+                !NT_SUCCESS(OpenPath(&Handle, Path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                                     FILE_OPEN_REPARSE_POINT)))
+            {
+                continue;
+            }
+            if (NT_SUCCESS(NtQueryInformationFile(Handle, &IoStatusBlock, &Basic, sizeof(Basic),
+                                                  FileBasicInformation)) &&
+                (Basic.FileAttributes & FILE_ATTRIBUTE_READONLY))
+            {
+                SetNormalAttributes(Handle);
+            }
+            NtClose(Handle);
+        }
+    }
+}
+
 NTSTATUS
 RegInitializeRegistry(
-    IN PUNICODE_STRING NtSystemRoot)
+    IN PUNICODE_STRING NtSystemRoot,
+    IN BOOLEAN UpdateExisting)
 {
     NTSTATUS Status;
     HANDLE KeyHandle;
@@ -1790,6 +2033,21 @@ RegInitializeRegistry(
         RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE, PrivilegeSet[0], FALSE, &PrivilegeSet[0]);
         /* Exit prematurely here.... */
         return Status;
+    }
+
+    RegistryMissingOnly = UpdateExisting;
+    RegistryValuesAdded = 0;
+
+    /* Before the first load of an installed hive: a load can already write it */
+    if (UpdateExisting)
+    {
+        Status = MarkUpdateBegun(NtSystemRoot);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Cannot mark the start of the registry update (Status 0x%08lx)\n", Status);
+            goto Quit;
+        }
+        ClearReadOnlyHives(NtSystemRoot);
     }
 
     /*
@@ -1919,7 +2177,8 @@ RegInitializeRegistry(
         // if (RegistryHives[i].State != Create && RegistryHives[i].State != Repair)
             // continue;
 
-        if (RegistryHives[i].State == Create || RegistryHives[i].State == Repair)
+        RegistryHives[i].Mounted = FALSE;
+        if (RegistryHives[i].State == Create || RegistryHives[i].State == Repair || UpdateExisting)
         {
             Status = ConnectRegistry(NULL,
                                      RegistryHives[i].HiveRegistryPath,
@@ -1930,7 +2189,10 @@ RegInitializeRegistry(
             {
                 DPRINT1("ConnectRegistry(%S) failed, Status 0x%08lx\n",
                         RegistryHives[i].HiveName, Status);
+                if (UpdateExisting)
+                    goto Quit;
             }
+            RegistryHives[i].Mounted = TRUE;
 
             /* Create the registry symlink to this key */
             Status = CreateSymLinkKey(RootKeys[GetPredefKeyIndex(RegistryHives[i].PredefKeyHandle)].Handle,
@@ -2071,9 +2333,15 @@ RegInitializeRegistry(
     NtClose(KeyHandle);
 
     /* Create the 'HKLM\SYSTEM\CurrentControlSet' symlink */
-    Status = CreateSymLinkKey(RootKeys[GetPredefKeyIndex(HKEY_LOCAL_MACHINE)].Handle,
-                              L"SYSTEM\\CurrentControlSet",
-                              REGISTRY_SETUP_MACHINE L"SYSTEM\\ControlSet001");
+    {
+        WCHAR Target[ARRAYSIZE(REGISTRY_SETUP_MACHINE) + 32];
+
+        RtlStringCchPrintfW(Target, ARRAYSIZE(Target), REGISTRY_SETUP_MACHINE L"SYSTEM\\ControlSet%03lu",
+                            UpdateExisting ? GetDefaultControlSet() : 1UL);
+        Status = CreateSymLinkKey(RootKeys[GetPredefKeyIndex(HKEY_LOCAL_MACHINE)].Handle,
+                                  L"SYSTEM\\CurrentControlSet",
+                                  Target);
+    }
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("CreateSymLinkKey(CurrentControlSet) failed, Status 0x%08lx\n", Status);
@@ -2081,7 +2349,7 @@ RegInitializeRegistry(
 
 
     /* The keys whose descriptor is not the inherited one */
-    CreateOverrideKeys();
+    CreateOverrideKeys(UpdateExisting);
 
     Status = STATUS_SUCCESS;
 
@@ -2095,7 +2363,27 @@ Quit:
     return Status;
 }
 
-VOID
+/* Writes a loaded hive of the installed system to its file */
+static NTSTATUS
+FlushHive(
+    _In_ PCWSTR MountPoint)
+{
+    UNICODE_STRING KeyName;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HANDLE KeyHandle;
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(&KeyName, MountPoint);
+    InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenKey(&KeyHandle, KEY_ALL_ACCESS, &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = NtFlushKey(KeyHandle);
+    NtClose(KeyHandle);
+    return Status;
+}
+
+NTSTATUS
 RegCleanupRegistry(
     IN PUNICODE_STRING NtSystemRoot)
 {
@@ -2107,6 +2395,8 @@ RegCleanupRegistry(
     UINT i;
     WCHAR SrcPath[MAX_PATH];
     WCHAR DstPath[MAX_PATH];
+    NTSTATUS Result = STATUS_SUCCESS;
+    BOOLEAN Updating = RegistryMissingOnly;
 
     /* Acquire restore privilege */
     Status = RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE, TRUE, FALSE, &PrivilegeSet[0]);
@@ -2114,7 +2404,7 @@ RegCleanupRegistry(
     {
         DPRINT1("RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE) failed (Status 0x%08lx)\n", Status);
         /* Exit prematurely here.... */
-        return;
+        return Status;
     }
 
     /* Acquire backup privilege */
@@ -2124,8 +2414,25 @@ RegCleanupRegistry(
         DPRINT1("RtlAdjustPrivilege(SE_BACKUP_PRIVILEGE) failed (Status 0x%08lx)\n", Status);
         RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE, PrivilegeSet[0], FALSE, &PrivilegeSet[0]);
         /* Exit prematurely here.... */
-        return;
+        return Status;
     }
+
+    /* What the update added has to reach the files */
+    for (i = 0; Updating && i < ARRAYSIZE(RegistryHives); ++i)
+    {
+        if (!RegistryHives[i].Mounted)
+            continue;
+        Status = FlushHive(RegistryHives[i].HiveRegistryPath);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Cannot write the hive '%S' (Status 0x%08lx)\n", RegistryHives[i].HiveName, Status);
+            Result = Status;
+        }
+    }
+
+    if (Updating)
+        DPRINT1("Update of the registry: %lu values added\n", RegistryValuesAdded);
+    RegistryMissingOnly = FALSE;
 
     /*
      * To keep the running system clean we need first to remove the symlinks
@@ -2135,8 +2442,10 @@ RegCleanupRegistry(
 
     for (i = 0; i < ARRAYSIZE(RegistryHives); ++i)
     {
-        if (RegistryHives[i].State == Create || RegistryHives[i].State == Repair)
+        if (RegistryHives[i].Mounted)
         {
+            RegistryHives[i].Mounted = FALSE;
+
             /* Delete the registry symlink to this key */
             Status = DeleteSymLinkKey(RootKeys[GetPredefKeyIndex(RegistryHives[i].PredefKeyHandle)].Handle,
                                       RegistryHives[i].RegSymLink);
@@ -2153,6 +2462,8 @@ RegCleanupRegistry(
             if (!NT_SUCCESS(Status))
             {
                 DPRINT1("Unmounting '%S' failed\n", RegistryHives[i].HiveRegistryPath);
+                if (Updating)
+                    Result = Status;
             }
 
             /* Switch the hive state to 'Update' */
@@ -2227,6 +2538,8 @@ RegCleanupRegistry(
     /* Remove restore and backup privileges */
     RtlAdjustPrivilege(SE_BACKUP_PRIVILEGE, PrivilegeSet[1], FALSE, &PrivilegeSet[1]);
     RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE, PrivilegeSet[0], FALSE, &PrivilegeSet[0]);
+
+    return Result;
 }
 
 /* EOF */

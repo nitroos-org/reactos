@@ -84,11 +84,20 @@ VerifyRegistryHives(
     OUT PLONG DamagedHive,
     OUT PLONG ForeignName);
 
+/* UpdateExisting: the hives of the installed system are loaded and only what is missing in them is added
+ * (by ImportRegistryFile, ImportRegistrySection and SetRegistryValue, until RegCleanupRegistry) */
 NTSTATUS
 RegInitializeRegistry(
+    IN PUNICODE_STRING NtSystemRoot,
+    IN BOOLEAN UpdateExisting);
+
+/* After an update whose every step succeeded and whose hives are unloaded: removes its mark */
+NTSTATUS
+RegEndRegistryUpdate(
     IN PUNICODE_STRING NtSystemRoot);
 
-VOID
+/* Unloads the hives. Fails when what an update added could not be written. */
+NTSTATUS
 RegCleanupRegistry(
     IN PUNICODE_STRING NtSystemRoot);
 

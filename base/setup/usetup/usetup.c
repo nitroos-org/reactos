@@ -4200,7 +4200,7 @@ PrepareCopyPage(PINPUT_RECORD Ir)
         }
         else if (Error >= ERROR_UPDATE_HIVE_FOREIGN && Error <= ERROR_UPDATE_HIVE_FOREIGN_LAST)
         {
-            static const PCSTR Names[] = { "upg", "upg.new", "upg.ready", "upg.old", "upg.del" };
+            static const PCSTR Names[] = { "upg", "upg.new", "upg.ready", "upg.old", "upg.del", "upg.begun" };
             CHAR Text[300];
 
             sprintf(Text, "System32\\config\\%s of this installation holds something that\n"

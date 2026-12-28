@@ -769,7 +769,10 @@ AddReg = csroots.inf,AddReg
 AddReg = registry.inf,AddReg
 
 [HiveInfs.Upgrade]
-DelReg = registry.inf,DelReg
+; The same files as for a fresh installation. They are applied to the installed hives without changing or removing
+; anything that is there: missing keys and values are added.
+AddReg = caroots.inf,AddReg
+AddReg = csroots.inf,AddReg
 AddReg = registry.inf,AddReg
 
 [Strings]

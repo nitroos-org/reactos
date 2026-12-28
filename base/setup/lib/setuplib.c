@@ -2018,7 +2018,8 @@ UpdateRegistry(
     if (StatusRoutine) StatusRoutine(RegHiveUpdate);
 
     /* Initialize the registry and setup the registry hives */
-    Status = RegInitializeRegistry(&pSetupData->DestinationPath);
+    /* An update adds what the new release has and the installed system lacks */
+    Status = RegInitializeRegistry(&pSetupData->DestinationPath, RepairUpdateFlag);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("RegInitializeRegistry() failed\n");
@@ -2062,6 +2063,9 @@ UpdateRegistry(
             DPRINT1("No update needed for the registry!\n");
             goto Cleanup;
         }
+
+        /* The settings of the components that are left out come first: what is there first stays */
+        (void)ComponentsApplyRegistry((PCOMPONENTS_STATE)pSetupData->Components);
     }
 
     do
@@ -2192,7 +2196,8 @@ UpdateRegistry(
     }
 
 #ifdef __REACTOS__
-    if (SubstSettings)
+    /* the font substitutions overwrite: not on an installed registry */
+    if (SubstSettings && !RepairUpdateFlag)
     {
         /* HACK */
         DoRegistryFontFixup(SubstSettings, wcstoul(SelectedLanguageId, NULL, 16));
@@ -2204,7 +2209,17 @@ Cleanup:
     // TODO: Unload all the registry stuff, perform cleanup,
     // and copy the created hive files into .sav files.
     //
-    RegCleanupRegistry(&pSetupData->DestinationPath);
+    Status = RegCleanupRegistry(&pSetupData->DestinationPath);
+    if (!NT_SUCCESS(Status) && ErrorNumber == ERROR_SUCCESS)
+        ErrorNumber = ERROR_IMPORT_HIVE;
+
+    /* A mark that stays only makes the next update keep the set it has */
+    if (RepairUpdateFlag && ErrorNumber == ERROR_SUCCESS)
+    {
+        Status = RegEndRegistryUpdate(&pSetupData->DestinationPath);
+        if (!NT_SUCCESS(Status))
+            DPRINT1("Cannot remove the mark of the registry update (Status 0x%08lx)\n", Status);
+    }
 
     return ErrorNumber;
 }
