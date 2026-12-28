@@ -2344,6 +2344,25 @@ static void t_setup_layout(void)
     nu_txn_result_free(&res);
     w_free(&w);
     trel_free(&r); trel_free(&newer);
+
+    /* a release that no longer lists the update program does not take it away */
+    trel_init(&r, 1);
+    trel_add(&r, "system32/a.dll", "A1" PAD, 0);
+    trel_add(&r, "system32/nitro-update.exe", "engine" PAD, 0);
+    trel_add(&r, "system32/old.dll", "O1" PAD, 0);
+    trel_init(&newer, 2);
+    trel_add(&newer, "system32/a.dll", "A2" PAD, 0);
+    b.get = blob_get; b.ctx = &r;
+    w_init(&w);
+    rc = nu_txn_apply(&w.env, &r.rel, &b, &res);
+    nu_txn_result_free(&res);
+    b.ctx = &newer;
+    rc = rc ? rc : nu_txn_apply(&w.env, &newer.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && nufs_find(&w.fs, "system32/nitro-update.exe") && !nufs_find(&w.fs, "system32/old.dll"),
+              "the unlisted file is removed, the update program stays (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+    trel_free(&r); trel_free(&newer);
 }
 
 static void t_plan_is_apply(void)

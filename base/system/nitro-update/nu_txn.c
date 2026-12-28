@@ -892,7 +892,8 @@ static int removals(const nu_txn_env *env, const inst *in, const nu_release *rel
             continue;
         dest = dupstr(ir->lc);
         if (!dest) { rc = NU_E_NOMEM; goto done; }
-        if (nu_dest_check(dest) || nu_dest_dir_check(dest) || nu_dest_is_boot_critical_builtin(dest))
+        if (nu_dest_check(dest) || nu_dest_dir_check(dest) || nu_dest_is_boot_critical_builtin(dest) ||
+            !strcmp(dest, "system32/nitro-update.exe"))     /* the engine never removes its own program */
         {
             free(dest);                                 /* not something a release may remove: leave it */
             continue;
