@@ -804,6 +804,45 @@ static void test_vectors(void)
                 strcpy(got, "OK");
             ok(!strcmp(got, fl[k].want), "floors, %s: got %s, expected %s\n", fl[k].what, got, fl[k].want);
         }
+
+        /* A clock more than a day behind the signing time kept for the channel is refused: what is accepted was signed no earlier than the kept
+         * time and no later than a day after the local time (the channel of vector 01-good was signed at 2026-11-12T10:00:00Z). */
+        {
+            static const struct { const char *now, *want; } cl[] =
+            {
+                { "2026-11-11T10:00:00Z", "OK" },
+                { "2026-11-11T09:59:59Z", "FAIL:CLOCK_FUTURE" },
+                { "2026-11-01T00:00:00Z", "FAIL:CLOCK_FUTURE" },
+            };
+            static const char kept[] = "{\"channels\":{\"test\":{\"seq\":0,\"signed_at\":\"2026-11-12T10:00:00Z\"}}}";
+            const nu_vec *good = NULL;
+
+            for (k = 0; k < set.n; k++)
+                if (!strcmp(set.v[k].name, "01-good"))
+                    good = &set.v[k];
+            ok(good != NULL, "no vector 01-good\n");
+            for (k = 0; good && k < sizeof(cl) / sizeof(cl[0]); k++)
+            {
+                nu_vfile *sf = (nu_vfile *)nu_vec_find(good, "state.json"), *rq = (nu_vfile *)nu_vec_find(good, "request.json");
+                nu_vfile keeps = *sf, keepr = *rq;
+                char req[128], got[64];
+                int rc;
+
+                sprintf(req, "{\"channel\":\"test\",\"now\":\"%s\"}", cl[k].now);
+                sf->data = (uint8_t *)kept;
+                sf->len = sizeof(kept) - 1;
+                rq->data = (uint8_t *)req;
+                rq->len = strlen(req);
+                rc = nu_vec_run(good);
+                *sf = keeps;
+                *rq = keepr;
+                if (rc)
+                    sprintf(got, "FAIL:%s", nu_code_name(rc));
+                else
+                    strcpy(got, "OK");
+                ok(!strcmp(got, cl[k].want), "kept signing time, clock %s: got %s, expected %s\n", cl[k].now, got, cl[k].want);
+            }
+        }
     }
 
     /* every key id in a packed root must be named in the test key list and the list must name nothing else */
