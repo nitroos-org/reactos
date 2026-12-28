@@ -540,6 +540,21 @@ static void test_state_channels(void)
     ok(seq == 0 && !has, "another channel is then free of it\n");
     ok(nu_state_format(&st, txt, sizeof(txt)) == NU_OK && nu_state_parse((const uint8_t *)txt, strlen(txt), &back) == NU_OK && back.nch == 1 && back.ch[0].seq == 9 &&
        back.last_root_version == 3 && back.installed_seq == 7, "migrated state written and read back\n");
+    /* a file that has both forms (the program never writes it, an editor does): the larger of the two floors counts, for the sequence and the time */
+    {
+        static const char both[] = "{\"last_channel_seq\":9,\"last_signed_at\":\"2026-12-01T00:00:00Z\",\"channels\":{\"test\":{\"seq\":3,\"signed_at\":\"2026-12-20T00:00:00Z\"},\"beta\":{\"seq\":20}}}";
+        int64_t t1, t2;
+
+        ok(nu_state_parse((const uint8_t *)both, sizeof(both) - 1, &st) == NU_OK, "both forms\n");
+        nu_parse_ts("2026-12-20T00:00:00Z", &t2);
+        nu_state_floor(&st, "test", &seq, &has, &at);
+        ok(seq == 9 && has && at == t2, "the larger sequence (old) and the larger time (entry): %lld %lld\n", (long long)seq, (long long)at);
+        nu_parse_ts("2026-12-01T00:00:00Z", &t1);
+        nu_state_floor(&st, "beta", &seq, &has, &at);
+        ok(seq == 20 && has && at == t1, "an entry without a time takes the old time, a higher sequence of its own counts: %lld\n", (long long)seq);
+        nu_state_floor(&st, "other", &seq, &has, &at);
+        ok(seq == 9 && has && at == t1, "a channel without an entry has the old floor\n");
+    }
     /* a state as the previous version of the program wrote it (one floor for every channel) */
     {
         static const char prev[] = "{\"last_root_version\": 2, \"last_channel_seq\": 17, \"installed_seq\": 12, \"last_signed_at\": \"2026-12-20T08:00:00Z\"}\n";
@@ -712,7 +727,8 @@ static void test_vectors(void)
             { "{\"channels\":{\"test\":{\"seq\":0,\"signed_at\":\"2099-01-01T00:00:00Z\"}}}", "FAIL:CLOCK_BACK", "its own time floor" },
             { "{\"last_channel_seq\":999999}", "FAIL:STALE_CHANNEL", "the old single floor" },
             { "{\"last_channel_seq\":999999,\"channels\":{\"beta\":{\"seq\":1}}}", "FAIL:STALE_CHANNEL", "the old floor still covers a channel without an entry" },
-            { "{\"last_channel_seq\":999999,\"channels\":{\"test\":{\"seq\":0}}}", "OK", "an entry of its own replaces the old floor" },
+            { "{\"last_channel_seq\":999999,\"channels\":{\"test\":{\"seq\":0}}}", "FAIL:STALE_CHANNEL", "a file with both forms: the larger floor counts" },
+            { "{\"last_channel_seq\":0,\"channels\":{\"test\":{\"seq\":0}}}", "OK", "both forms low" },
         };
         size_t k, v0 = (size_t)-1;
 

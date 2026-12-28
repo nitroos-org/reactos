@@ -547,10 +547,32 @@ static int is_elevated_admin(void)
     return member != FALSE;
 }
 
+/* the first name for the put-aside copy that is free: state.json.unreadable, then .1 to .8. 0 and out set when one is free, 1 when all nine are taken,
+ * -1 when it cannot be told. */
+static int aside_name(sess *s, char *out, size_t cap)
+{
+    for (int i = 0; i < 9; i++)
+    {
+        uint8_t h[32];
+        int ex = 0;
+        uint64_t sz = 0;
+
+        if (i)
+            snprintf(out, cap, "%s.%d", NU_P_STATE_BAD, i);
+        else
+            snprintf(out, cap, "%s", NU_P_STATE_BAD);
+        if (s->fs->hash(s->fs->ctx, out, h, &ex, &sz) != NU_FS_OK)
+            return -1;
+        if (!ex)
+            return 0;
+    }
+    return 1;
+}
+
 /* The way out of a saved state that cannot be read (every command that talks to a mirror stops on it, so that the rollback floors are never forgotten by
- * accident): an elevated administrator asks for it by name. The file is put aside, never deleted, and only when it cannot be read; a state that reads
+ * accident): an elevated administrator asks for it by name. The file is put aside, never deleted (an earlier copy is never replaced: the copies are numbered), and only when it cannot be read; a state that reads
  * is left alone. A new state is written at once with the installed release taken from the installed record, so the next check still refuses a release
- * older than the one that is installed. What is forgotten is the floor of each channel (its last sequence and signature time). */
+ * older than the one that is installed. What is forgotten is the floor of each channel (its last sequence and signature time) and the floor of the root version (it cannot be read from the damaged file). */
 int nu_cmd_forget_state(const nu_cmd_cfg *cfg)
 {
     sess s;
@@ -559,6 +581,7 @@ int nu_cmd_forget_state(const nu_cmd_cfg *cfg)
     int ec, r, rc = NU_E_BAD_JSON;
     int64_t seq = 0;
     nu_state st;
+    char aside[80];
 
     if (!is_elevated_admin())
     {
@@ -575,24 +598,47 @@ int nu_cmd_forget_state(const nu_cmd_cfg *cfg)
     }
     else
     {
+        int proof = 0;                                  /* the file is unreadable as a state: it was read whole and does not parse, or it is larger than the limit */
+
         if (r == NU_FS_OK)
         {
             rc = nu_state_parse(d, n, &st);
             free(d);
+            proof = rc != NU_OK;
+        }
+        else if (r == NU_FS_ERR)
+        {
+            /* the read says "error" for a file that is too large and also for an I/O error, a lock held by another program, a refused access and
+             * a lack of memory: only the size, asked on its own, tells the first from the others */
+            uint8_t h[32];
+            int ex = 0;
+            uint64_t sz = 0;
+
+            proof = s.fs->hash(s.fs->ctx, NU_P_STATE, h, &ex, &sz) == NU_FS_OK && ex && sz > STATE_MAX;
         }
         if (r == NU_FS_OK && rc == NU_OK)
         {
             say(cfg, "refused: the saved state can be read, so its rollback floors are kept; nothing was changed");
             ec = NU_CMD_FAILED;
         }
-        else if (r != NU_FS_OK && r != NU_FS_ERR)
-            ec = failed(cfg, "forget-state", NU_E_FS, "");
+        else if (!proof)
+        {
+            say(cfg, "refused: the saved state could not be read, but not because it is damaged (it may be in use, or the disk may have failed): nothing was changed");
+            ec = NU_CMD_FAILED;
+        }
         else if ((rc = nu_txn_installed_seq(&s.env, &seq)) != NU_OK)
             ec = failed(cfg, "forget-state: the installed release cannot be read, so nothing is changed", rc, "");
         else
         {
-            s.fs->remove(s.fs->ctx, NU_P_STATE_BAD);
-            r = s.fs->rename(s.fs->ctx, NU_P_STATE, NU_P_STATE_BAD);
+            r = aside_name(&s, aside, sizeof(aside));
+            if (r)
+            {
+                say(cfg, r > 0 ? "refused: nine copies of earlier unreadable states are still in the engine directory (state.json.unreadable*): remove them first; nothing was changed"
+                               : "refused: the name for the copy could not be checked; nothing was changed");
+                close_session(&s);
+                return NU_CMD_FAILED;
+            }
+            r = s.fs->rename(s.fs->ctx, NU_P_STATE, aside);
             if (r == NU_FS_OK)
                 r = s.fs->flush_dir(s.fs->ctx, NU_P_ENGINE);
             memset(&s.st, 0, sizeof(s.st));
@@ -603,8 +649,9 @@ int nu_cmd_forget_state(const nu_cmd_cfg *cfg)
                 ec = failed(cfg, "forget-state", NU_E_FS, "");
             else
             {
-                say(cfg, "forget-state: the unreadable state was put aside as state.json.unreadable in the engine directory");
-                say(cfg, "warning: the floor of every channel is forgotten; the next check accepts older metadata of a channel if it is validly signed and not expired");
+                say(cfg, "forget-state: the unreadable state was put aside as %s in the engine directory", aside + strlen("system32/nitro/"));
+                say(cfg, "warning: the floor of every channel and the floor of the root version are forgotten (the root version cannot be read from the damaged file)");
+                say(cfg, "the next check accepts older metadata of a channel, and an older root of the chain, if it is validly signed and not expired; the root built into this program and the chain of roots from it are still checked");
                 say(cfg, "a release older than %lld (the installed one) is still refused", (long long)seq);
                 ec = NU_CMD_OK;
             }

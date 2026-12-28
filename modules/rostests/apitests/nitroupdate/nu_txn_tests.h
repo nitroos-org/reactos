@@ -2077,6 +2077,122 @@ static void t_hostile_records(void)
     nu_txn_result_free(&res);
     NUT_CHECK(rc != NU_OK && matches(&w.fs, X_OLD, NX), "an existing file whose rights text is not valid: apply refused, files untouched (%s)\n", nu_code_name(rc));
     w_free(&w);
+    /* a repair whose release names a file in a directory no release may change (the installed record, written by the test, has it with the same
+     * seq and hash): refused by the rules of the plan, nothing written */
+    {
+        trel r3;
+        char ij[4096];
+        size_t o;
+
+        build_r1(&r3);
+        trel_add(&r3, "nodir/sub/x.dll", "X3" PAD, 0);
+        o = (size_t)sprintf(ij, "{\"v\":1,\"seq\":1,\"os\":\"\",\"files\":{");
+        for (size_t i = 0; i < r3.rel.nfiles; i++)
+        {
+            const nu_file *f = &r3.rel.files[i];
+            char hx[65];
+
+            nu_hex(f->sha256, 32, hx);
+            o += (size_t)sprintf(ij + o, "%s\"%s\":{\"h\":\"%s\",\"c\":\"%s\"}", i ? "," : "", f->dest, hx, f->is_config ? "c" : "u");
+        }
+        o += (size_t)sprintf(ij + o, "}}");
+        w_clone(&w, &s1);
+        nufs_put(&w.fs, NU_P_INSTALLED, ij, o);
+        b.ctx = &r3;
+        w.fs.mutations = 0;
+        rc = nu_txn_repair(&w.env, &r3.rel, &b, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_E_BAD_DEST && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX), "repair of a file in a refused directory: refused by the plan rules, nothing written (%s, %u writes)\n", nu_code_name(rc), w.fs.mutations);
+        w_free(&w);
+        trel_free(&r3);
+        b.ctx = &r2;
+    }
+    /* an installed record with two keys that differ only in case, both unchanged on disk: both would become removals of one file */
+    {
+        static const char gone[] = "G1" PAD;
+        uint8_t gh[32], *cur = NULL;
+        size_t cl = 0;
+        char hx[65], *txt, *at;
+
+        nu_sha256_buf(gone, sizeof(gone) - 1, gh);
+        nu_hex(gh, 32, hx);
+        w_clone(&w, &s1);
+        w.iface.read(w.iface.ctx, NU_P_INSTALLED, &cur, &cl, 1u << 20);
+        txt = malloc(cl + 512);
+        memcpy(txt, cur, cl); txt[cl] = 0;
+        free(cur);
+        at = strstr(txt, "\"files\":{");
+        NUT_CHECK(at != NULL, "the installed record has a files object\n");
+        if (at)
+        {
+            char ins[320], *out;
+
+            at += strlen("\"files\":{");
+            sprintf(ins, "\"system32/gone.dll\":{\"h\":\"%s\",\"c\":\"u\"},\"SYSTEM32/GONE.DLL\":{\"h\":\"%s\",\"c\":\"u\"},", hx, hx);
+            out = malloc(cl + 512);
+            memcpy(out, txt, (size_t)(at - txt));
+            strcpy(out + (at - txt), ins);
+            strcat(out, at);
+            nufs_put(&w.fs, NU_P_INSTALLED, out, strlen(out));
+            nufs_put(&w.fs, "system32/gone.dll", gone, sizeof(gone) - 1);
+            free(out);
+            w.fs.mutations = 0;
+            rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+            nu_txn_result_free(&res);
+            NUT_CHECK(rc == NU_E_BAD_DEST && w.fs.mutations == 0 && matches(&w.fs, X_OLD, NX), "an installed record with two keys that differ in case: the apply is refused, nothing written (%s, %u writes)\n", nu_code_name(rc), w.fs.mutations);
+        }
+        free(txt);
+        w_free(&w);
+    }
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
+/* what an administrator can do with a journal that the engine refuses to read: move it aside and apply the same release again. The plan is made from the hashes of
+ * the files that are on the disk, so what a cut left half done is finished; the old record of the update (last.json) is the one of the update before. A cut at
+ * every point of an apply, the journal moved aside before anything else runs. */
+static void t_stuck_journal(void)
+{
+    world s1, w;
+    trel r1, r2;
+    nu_txn_blobs b;
+    nu_txn_result res;
+    unsigned n_ops, done = 0, mixed = 0, finished = 0, staged_left = 0, wrong_seq = 0, cuts;
+    int rc;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    w_clone(&w, &s1);
+    w.fs.ops = 0;
+    rc = op_apply(&w, &r2);
+    n_ops = w.fs.ops;
+    NUT_CHECK(rc == NU_OK && n_ops > 20, "an apply without a cut takes %u operations\n", n_ops);
+    w_free(&w);
+    for (cuts = 1; cuts <= n_ops; cuts++)
+    {
+        w_clone(&w, &s1);
+        w.fs.crash_at = cuts;
+        op_apply(&w, &r2);
+        nufs_reboot(&w.fs, FF_KEPT);
+        if (!matches(&w.fs, X_OLD, NX) && !matches(&w.fs, X_NEW, NX))
+            mixed++;
+        w.iface.remove(w.iface.ctx, NU_P_JOURNAL);
+        w.iface.remove(w.iface.ctx, NU_P_JOURNALOLD);
+        rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        nu_txn_result_free(&res);
+        done++;
+        if (rc == NU_OK && matches(&w.fs, X_NEW, NX))
+            finished++;
+        if (installed_seq(&w) != 2)
+            wrong_seq++;
+        if (any_stage_file(&w))
+            staged_left++;
+        w_free(&w);
+    }
+    printf("  stuck journal: %u cuts, %u left a mix of old and new files, %u finished by an apply of the same release, %u with staged files left, %u with a wrong installed seq\n",
+           done, mixed, finished, staged_left, wrong_seq);
+    NUT_CHECK(done == n_ops && finished == done && wrong_seq == 0, "with the journal moved aside, an apply of the same release finishes every cut (%u of %u, wrong seq %u)\n", finished, done, wrong_seq);
+    NUT_CHECK(mixed > 0, "some of the cuts really left a mix of old and new files (%u)\n", mixed);
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
@@ -2085,6 +2201,7 @@ static void nut_run(int quick)
     t_basic();
     t_rights();
     t_hostile_records();
+    t_stuck_journal();
     t_refusals();
     t_busy();
     t_journal_damage();

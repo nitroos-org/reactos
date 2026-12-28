@@ -1010,6 +1010,15 @@ function(add_registry_inf)
     endforeach()
 endfunction()
 
+# Like add_registry_inf, for lines that belong only in the registry of an installed system: they go into the registry.inf that Setup reads from the
+# CD, not into the setup environment's hive (SETUPREG.HIV) and not into the LiveCD hives.
+function(add_registry_inf_installed)
+    foreach(_file ${ARGN})
+        set(_source_file "${CMAKE_CURRENT_SOURCE_DIR}/${_file}")
+        set_property(GLOBAL APPEND PROPERTY REGISTRY_INF_INSTALLED_LIST ${_source_file})
+    endforeach()
+endfunction()
+
 function(create_registry_hives)
 
     # Shortcut to the registry.inf file
@@ -1031,12 +1040,37 @@ function(create_registry_hives)
     # Concatenate all registry files to registry.inf
     concatenate_files(${_registry_inf} ${_converted_files})
 
+    # Lines for installed systems only (none in a default build: the registry.inf below is then the file above, as before)
+    get_property(_inf_installed GLOBAL PROPERTY REGISTRY_INF_INSTALLED_LIST)
+    set(_registry_cd_inf ${_registry_inf})
+    if(_inf_installed)
+        set(_installed_converted)
+        foreach(_file ${_inf_installed})
+            get_filename_component(_file_name ${_file} NAME_WE)
+            file(RELATIVE_PATH _subdir ${CMAKE_SOURCE_DIR} ${_file})
+            get_filename_component(_subdir ${_subdir}  DIRECTORY)
+            set(_converted_file ${CMAKE_BINARY_DIR}/${_subdir}/${_file_name}_utf16.inf)
+            utf16le_convert(${_file} ${_converted_file})
+            list(APPEND _installed_converted ${_converted_file})
+        endforeach()
+        set(_registry_cd_inf "${CMAKE_BINARY_DIR}/boot/bootdata/registry_installed.inf")
+        concatenate_files(${_registry_cd_inf} ${_converted_files} ${_installed_converted})
+    endif()
+
     # Add registry.inf to bootcd
-    add_custom_target(registry_inf DEPENDS ${_registry_inf})
-    add_cd_file(TARGET registry_inf
-                FILE ${_registry_inf}
-                DESTINATION reactos
-                NO_CAB FOR bootcd regtest)
+    add_custom_target(registry_inf DEPENDS ${_registry_inf} ${_registry_cd_inf})
+    if(_inf_installed)
+        add_cd_file(TARGET registry_inf
+                    FILE ${_registry_cd_inf}
+                    DESTINATION reactos
+                    NAME_ON_CD registry.inf
+                    NO_CAB FOR bootcd regtest)
+    else()
+        add_cd_file(TARGET registry_inf
+                    FILE ${_registry_inf}
+                    DESTINATION reactos
+                    NO_CAB FOR bootcd regtest)
+    endif()
 
     # BootCD setup system hive
     add_custom_command(

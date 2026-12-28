@@ -50,7 +50,8 @@ add_registry_inf(
     hivesys.inf
     hivebcd.inf)
 
-# The update service: only in an image whose build was given a pinned root (see base/system/nitro-update)
+# The update service: only in an image whose build was given a pinned root (see base/system/nitro-update), and only in the registry of an installed
+# system: not in the setup environment's hive and not in the LiveCD hives (the LiveCD has no update to finish, and no engine directory)
 if(NITRO_UPDATE_ROOT)
     # hivenitroupd.inf writes the whole BootExecute list (the installer ignores the append flag): the value of hivesys.inf must still be exactly
     # the one it was written for, or the configure stops. The logical line (continuations joined, blanks collapsed) is compared, not counted.
@@ -67,7 +68,7 @@ if(NITRO_UPDATE_ROOT)
     if(NOT _nu_be_count EQUAL 1 OR NOT "${_nu_be}" STREQUAL "${_nu_be_want}")
         message(FATAL_ERROR "The BootExecute value of hivesys.inf is not the one hivenitroupd.inf was written for: update the BootExecute line of hivenitroupd.inf (found '${_nu_be}')")
     endif()
-    add_registry_inf(hivenitroupd.inf)
+    add_registry_inf_installed(hivenitroupd.inf)
 endif()
 
 # Visual C++ runtime keys of the architecture

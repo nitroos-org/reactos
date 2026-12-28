@@ -1480,6 +1480,25 @@ static void print_label(const char *label, const WCHAR *path)
     LocalFree(sd);
 }
 
+/* the label and audit list of a file as text ("" when it has none, "?" when it cannot be read) */
+static void label_text(const WCHAR *path, char *out, size_t cap)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    LPSTR str = NULL;
+    DWORD err = GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL, &sd);
+
+    strcpy(out, "?");
+    if (err)
+        return;
+    if (ConvertSecurityDescriptorToStringSecurityDescriptorA(sd, SDDL_REVISION_1, LABEL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION, &str, NULL))
+    {
+        strncpy(out, str, cap - 1);
+        out[cap - 1] = 0;
+        LocalFree(str);
+    }
+    LocalFree(sd);
+}
+
 static int set_sacl_sddl(const WCHAR *path, const WCHAR *sddl)
 {
     PSECURITY_DESCRIPTOR sd = NULL;
@@ -1537,6 +1556,29 @@ static void row_label(void)
         else
             printf("MEAS label MoveFileEx(replace) %s\n", MoveFileExW(q, p, MOVEFILE_REPLACE_EXISTING) ? "succeeded" : "failed");
         print_label(v ? "ReplaceFile: file under the target name after" : "MoveFileEx: file under the target name after", p);
+    }
+    /* the call the engine itself makes for a replaced file (the backend's rename): it must give the answer of MoveFileEx, which is the one Windows gives for the
+     * same native call: the file under the target name carries the label and audit list of the SOURCE (here the staged file's: none), not the target's */
+    {
+        char before_t[300], before_s[300], after[300];
+        int r;
+
+        swprintf(p, L"%ls\\bin\\target2", root);
+        swprintf(q, L"%ls\\bin\\target2.stage", root);
+        {
+            HANDLE h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+            if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        }
+        NUT_CHECK(set_sacl_sddl(p, L"S:(ML;;NW;;;HI)(AU;SAFA;FA;;;WD)"), "the target of the engine's rename has a High label and an audit entry\n");
+        r = e.c.iface.write_new(&e.c, "bin/target2.stage", (const uint8_t *)"new", 3);
+        NUT_CHECK(r == NU_FS_OK, "a staged file\n");
+        label_text(p, before_t, sizeof(before_t));
+        label_text(q, before_s, sizeof(before_s));
+        r = e.c.iface.rename(&e.c, "bin/target2.stage", "bin/target2");
+        label_text(p, after, sizeof(after));
+        printf("MEAS label engine rename: target before %s | source before %s | under the target name after %s (rc %d)\n", before_t, before_s, after, r);
+        NUT_CHECK(r == NU_FS_OK && strstr(before_t, "ML") && strstr(before_t, "AU") && strcmp(before_s, "?") && !strcmp(after, before_s),
+                  "the engine's rename leaves the SOURCE's label and audit list under the target name, as MoveFileEx does (before: target %s, source %s; after: %s)\n", before_t, before_s, after);
     }
     wenv_close(&e);
 }
@@ -1833,7 +1875,7 @@ static void row_cmd(void)
                     CloseHandle(h3);
                     ob[g3] = 0;
                 }
-                NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "is forgotten") && strstr(g_cmd_out, "older than 1") && h3 != INVALID_HANDLE_VALUE && !strncmp(ob, texts[k], strlen(texts[k]) < 63 ? strlen(texts[k]) : 63) &&
+                NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "are forgotten") && strstr(g_cmd_out, "floor of the root version") && strstr(g_cmd_out, "chain of roots") && strstr(g_cmd_out, "older than 1") && h3 != INVALID_HANDLE_VALUE && !strncmp(ob, texts[k], strlen(texts[k]) < 63 ? strlen(texts[k]) : 63) &&
                           strstr(nb, "\"installed_seq\": 1") && !strstr(nb, "channels"),
                           "forget-state on an unreadable state %u: the old file kept beside, a new state with the installed release (exit %d: %s | %s)\n", (unsigned)k, rc, g_cmd_out, nb);
                 nu_state_parse((const uint8_t *)nb, strlen(nb), &st);
@@ -1842,6 +1884,135 @@ static void row_cmd(void)
             DeleteFileW(sp);
             DeleteFileW(bp);
         }
+        /* a file that cannot be read for a reason other than damage is not "unreadable": a program holds it open, or it is not a file at all */
+        {
+            HANDLE h = CreateFileW(sp, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            DWORD n;
+
+            NUT_CHECK(h != INVALID_HANDLE_VALUE, "the state held open without sharing\n");
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                WriteFile(h, "garbage", 7, &n, NULL);
+                rc = cmd_run(&cfg, 7, 0);
+                NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "not because it is damaged") && GetFileAttributesW(bp) == INVALID_FILE_ATTRIBUTES,
+                          "forget-state while another program holds the file: refused, nothing moved (exit %d: %s)\n", rc, g_cmd_out);
+                CloseHandle(h);
+                NUT_CHECK(GetFileAttributesW(sp) != INVALID_FILE_ATTRIBUTES, "...and the file is still there\n");
+                rc = cmd_run(&cfg, 7, 0);
+                NUT_CHECK(rc == NU_CMD_OK && GetFileAttributesW(bp) != INVALID_FILE_ATTRIBUTES, "...and once it is free the command puts it aside (exit %d: %s)\n", rc, g_cmd_out);
+            }
+            DeleteFileW(sp);
+            DeleteFileW(bp);
+            /* larger than the limit: that is damage */
+            h = CreateFileW(sp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                static char big[8192];
+
+                memset(big, '{', sizeof(big));
+                WriteFile(h, big, sizeof(big), &n, NULL);
+                CloseHandle(h);
+                rc = cmd_run(&cfg, 7, 0);
+                NUT_CHECK(rc == NU_CMD_OK && GetFileAttributesW(bp) != INVALID_FILE_ATTRIBUTES, "a state larger than the limit is put aside (exit %d: %s)\n", rc, g_cmd_out);
+            }
+            DeleteFileW(sp);
+            DeleteFileW(bp);
+            /* a second put-aside must not replace the first copy: it is numbered; with nine copies already there the command refuses */
+            {
+                WCHAR b1[MAX_PATH], bk[MAX_PATH];
+                char first[32] = "", num[32] = "";
+                int k2;
+
+                swprintf(b1, L"%ls\\system32\\nitro\\state.json.unreadable.1", root);
+                for (k2 = 0; k2 < 2; k2++)
+                {
+                    h = CreateFileW(sp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+                    if (h != INVALID_HANDLE_VALUE)
+                    {
+                        WriteFile(h, k2 ? "second damaged" : "first damaged", k2 ? 14 : 13, &n, NULL);
+                        CloseHandle(h);
+                    }
+                    rc = cmd_run(&cfg, 7, 0);
+                    NUT_CHECK(rc == NU_CMD_OK, "put-aside number %d (exit %d: %s)\n", k2 + 1, rc, g_cmd_out);
+                }
+                h = CreateFileW(bp, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+                if (h != INVALID_HANDLE_VALUE) { ReadFile(h, first, 31, &n, NULL); first[n] = 0; CloseHandle(h); }
+                h = CreateFileW(b1, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+                if (h != INVALID_HANDLE_VALUE) { ReadFile(h, num, 31, &n, NULL); num[n] = 0; CloseHandle(h); }
+                NUT_CHECK(!strcmp(first, "first damaged") && !strcmp(num, "second damaged") && strstr(g_cmd_out, "state.json.unreadable.1"),
+                          "the first copy is kept and the second is numbered (%s | %s | %s)\n", first, num, g_cmd_out);
+                for (k2 = 2; k2 <= 8; k2++)
+                {
+                    swprintf(bk, L"%ls.%d", bp, k2);
+                    h = CreateFileW(bk, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+                    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+                }
+                h = CreateFileW(sp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+                if (h != INVALID_HANDLE_VALUE) { WriteFile(h, "third damaged", 13, &n, NULL); CloseHandle(h); }
+                rc = cmd_run(&cfg, 7, 0);
+                NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "nine copies") && GetFileAttributesW(sp) != INVALID_FILE_ATTRIBUTES,
+                          "with nine copies there: refused, the state stays (exit %d: %s)\n", rc, g_cmd_out);
+                for (k2 = 1; k2 <= 8; k2++)
+                {
+                    swprintf(bk, L"%ls.%d", bp, k2);
+                    DeleteFileW(bk);
+                }
+                DeleteFileW(sp);
+                DeleteFileW(bp);
+            }
+            /* a directory where the file should be: not a state that can be read and not a file to move */
+            if (CreateDirectoryW(sp, NULL))
+            {
+                rc = cmd_run(&cfg, 7, 0);
+                NUT_CHECK(rc == NU_CMD_FAILED && GetFileAttributesW(bp) == INVALID_FILE_ATTRIBUTES, "forget-state with a directory in the place of the file: refused, nothing moved (exit %d: %s)\n", rc, g_cmd_out);
+                RemoveDirectoryW(sp);
+            }
+        }
+    }
+    /* forget-state from the same account without the Administrators group (a restricted token of this process, the group deny-only: what a
+     * non-elevated administrator token looks like): refused before anything is opened, and the unreadable file stays where it is */
+    {
+        WCHAR sp[MAX_PATH], bp[MAX_PATH];
+        BYTE sidbuf[SECURITY_MAX_SID_SIZE];
+        DWORD sl = sizeof(sidbuf);
+        SID_AND_ATTRIBUTES dis;
+        HANDLE tok = NULL, rt = NULL, imp = NULL, h;
+        BOOL member = TRUE, made;
+        DWORD n;
+
+        swprintf(sp, L"%ls\\system32\\nitro\\state.json", root);
+        swprintf(bp, L"%ls\\system32\\nitro\\state.json.unreadable", root);
+        DeleteFileW(bp);
+        h = CreateFileW(sp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            WriteFile(h, "garbage", 7, &n, NULL);
+            CloseHandle(h);
+        }
+        NUT_CHECK(h != INVALID_HANDLE_VALUE, "an unreadable state written for the restricted-token row\n");
+        made = CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, sidbuf, &sl) &&
+               OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &tok);
+        dis.Sid = sidbuf;
+        dis.Attributes = 0;
+        made = made && CreateRestrictedToken(tok, 0, 1, &dis, 0, NULL, 0, NULL, &rt) &&
+               DuplicateTokenEx(rt, TOKEN_IMPERSONATE | TOKEN_QUERY, NULL, SecurityImpersonation, TokenImpersonation, &imp);
+        NUT_CHECK(made, "a restricted token of this process with the Administrators group deny-only (error %lu)\n", (unsigned long)GetLastError());
+        if (made)
+        {
+            NUT_CHECK(CheckTokenMembership(imp, sidbuf, &member) && !member, "control: that token is not a member of Administrators (member=%d)\n", (int)member);
+            NUT_CHECK(SetThreadToken(NULL, imp), "the thread runs with the restricted token (error %lu)\n", (unsigned long)GetLastError());
+            rc = cmd_run(&cfg, 7, 0);
+            SetThreadToken(NULL, NULL);
+            NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "elevated administrator") && GetFileAttributesW(sp) != INVALID_FILE_ATTRIBUTES &&
+                      GetFileAttributesW(bp) == INVALID_FILE_ATTRIBUTES, "forget-state without the Administrators group: refused, the file stays (exit %d: %s)\n", rc, g_cmd_out);
+            rc = cmd_run(&cfg, 7, 0);
+            NUT_CHECK(rc == NU_CMD_OK && GetFileAttributesW(bp) != INVALID_FILE_ATTRIBUTES, "control: the same command with the full token puts it aside (exit %d: %s)\n", rc, g_cmd_out);
+        }
+        if (imp) CloseHandle(imp);
+        if (rt) CloseHandle(rt);
+        if (tok) CloseHandle(tok);
+        DeleteFileW(sp);
+        DeleteFileW(bp);
     }
     /* the engine lock is held by another run: a command does not wait for ever and does not change anything */
     {
