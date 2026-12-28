@@ -410,6 +410,7 @@ extern void func_RestrictedTokenAdvapi32(void);
 extern void func_NlsDirectory(void);
 extern void func_SetSearchPathMode(void);
 extern void func_WriteFile(void);
+extern void func_UserModeScheduling(void);
 
 const struct test winetest_testlist[] =
 {
@@ -819,5 +820,6 @@ const struct test winetest_testlist[] =
     { "NlsDirectory",                func_NlsDirectory },
     { "SetSearchPathMode",          func_SetSearchPathMode },
     { "WriteFile",                   func_WriteFile },
+    { "UserModeScheduling",          func_UserModeScheduling },
     { 0, 0 }
 };
