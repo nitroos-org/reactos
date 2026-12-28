@@ -271,6 +271,16 @@ SetUpHandles(IN PCONSOLE_START_INFO ConsoleStartInfo)
         Parameters->StandardOutput = ConsoleStartInfo->OutputHandle;
         Parameters->StandardError  = ConsoleStartInfo->ErrorHandle;
     }
+    else
+    {
+        /* The creator named the standard handles: only those the program has not got go to the console */
+        if (Parameters->StandardInput == NULL)
+            Parameters->StandardInput  = ConsoleStartInfo->InputHandle;
+        if (Parameters->StandardOutput == NULL)
+            Parameters->StandardOutput = ConsoleStartInfo->OutputHandle;
+        if (Parameters->StandardError == NULL)
+            Parameters->StandardError  = ConsoleStartInfo->ErrorHandle;
+    }
 }
 
 
