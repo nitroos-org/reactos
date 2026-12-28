@@ -9,8 +9,9 @@ endif()
 
 if(ENABLE_ROSTESTS)
     add_subdirectory(rostests)
-elseif(SYSWOW64_GUEST AND ARCH STREQUAL "i386")
-    # no test suite in the guest build, only the 32-bit programs the tests of the 64-bit system start and the
+elseif(SYSWOW64_GUEST AND SYSWOW64_TESTS AND ARCH STREQUAL "i386")
+    # no test suite in the guest build, and these only when the 64-bit build has one (SYSWOW64_TESTS): the 32-bit programs
+    # the tests of the 64-bit system start and the
     # PE32 builds of the programs named wow64 (they test the 32-bit side: apitests/wow64, apitests/wow64com)
     add_subdirectory(rostests/wow64fixtures)
     add_subdirectory(rostests/wow64guest)
