@@ -891,7 +891,7 @@ if "%FMT_FAT%"=="1" goto :scoop_fat
 
 rem --- import from a fixture bucket
 %FM% /import-scoop fmfix /dir:%FXS% > %O%\imp.txt 2>&1
-call :rc1 "111 unofficial bucket refused without /trust"
+call :rc1 "111 unlisted bucket refused without /trust"
 find "not an official Scoop bucket" %O%\imp.txt >nul
 call :rc0 "112 ...with the consent message"
 %FM% /query fmsc-plain >nul 2>&1
