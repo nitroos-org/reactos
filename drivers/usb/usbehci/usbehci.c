@@ -1058,6 +1058,7 @@ EHCI_GetOffsetEECP(IN PEHCI_EXTENSION EhciExtension,
     EHCI_LEGACY_EXTENDED_CAPABILITY LegacyCapability;
     EHCI_HC_CAPABILITY_PARAMS CapParameters;
     UCHAR OffsetEECP;
+    ULONG Entries;
 
     DPRINT("EHCI_GetOffsetEECP: CapabilityID - %x\n", CapabilityID);
 
@@ -1068,8 +1069,24 @@ EHCI_GetOffsetEECP(IN PEHCI_EXTENSION EhciExtension,
     if (!OffsetEECP)
         return 0;
 
-    while (TRUE)
+    for (Entries = 0; ; Entries++)
     {
+        /* A pointer into the standard header or off a dword boundary is not used, nor a list that repeats:
+           the caller writes at the offset found */
+        if (OffsetEECP < EHCI_EECP_MIN_OFFSET || (OffsetEECP & 3) != 0)
+        {
+            DPRINT1("EHCI_GetOffsetEECP: capability pointer 0x%02X is not valid, extended capabilities not used\n",
+                    OffsetEECP);
+            return 0;
+        }
+
+        if (Entries == EHCI_EECP_MAX_ENTRIES)
+        {
+            DPRINT1("EHCI_GetOffsetEECP: capability list longer than %u entries, extended capabilities not used\n",
+                    EHCI_EECP_MAX_ENTRIES);
+            return 0;
+        }
+
         RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
                                               TRUE,
                                               &LegacyCapability.AsULONG,
@@ -1094,9 +1111,11 @@ MPSTATUS
 NTAPI
 EHCI_TakeControlHC(IN PEHCI_EXTENSION EhciExtension)
 {
-    LARGE_INTEGER EndTime;
-    LARGE_INTEGER CurrentTime;
     EHCI_LEGACY_EXTENDED_CAPABILITY LegacyCapability;
+    ULONG Waited;
+    ULONG LegacyControl;
+    ULONG Before;
+    UCHAR SemaphoreByte;
     UCHAR OffsetEECP;
 
     DPRINT("EHCI_TakeControlHC: EhciExtension - %p\n", EhciExtension);
@@ -1106,6 +1125,13 @@ EHCI_TakeControlHC(IN PEHCI_EXTENSION EhciExtension)
     if (OffsetEECP == 0)
         return MP_STATUS_SUCCESS;
 
+    /* USBLEGSUP and USBLEGCTLSTS take 8 bytes: a legacy capability that does not fit in configuration space is not used */
+    if (OffsetEECP > EHCI_CONFIG_SPACE_SIZE - EHCI_LEGACY_CAPABILITY_SIZE)
+    {
+        DPRINT1("EHCI_TakeControlHC: legacy support capability at 0x%02X does not fit, not used\n", OffsetEECP);
+        return MP_STATUS_SUCCESS;
+    }
+
     DPRINT("EHCI_TakeControlHC: OffsetEECP - %X\n", OffsetEECP);
 
     RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
@@ -1114,36 +1140,98 @@ EHCI_TakeControlHC(IN PEHCI_EXTENSION EhciExtension)
                                           OffsetEECP,
                                           sizeof(LegacyCapability));
 
-    if (LegacyCapability.BiosOwnedSemaphore == 0)
-        return MP_STATUS_SUCCESS;
+    if (LegacyCapability.BiosOwnedSemaphore)
+    {
+        /*
+         * Ask for the controller and wait until the firmware releases it. Only the OS-owned byte is written,
+         * so a release by the firmware between the read above and this write is not undone.
+         */
+        SemaphoreByte = 1;
 
-    LegacyCapability.OsOwnedSemaphore = 1;
+        RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
+                                              FALSE,
+                                              &SemaphoreByte,
+                                              OffsetEECP + EHCI_LEGSUP_OS_OWNED_BYTE,
+                                              sizeof(SemaphoreByte));
+
+        for (Waited = 0; ; Waited += EHCI_HANDOFF_POLL_MS)
+        {
+            RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
+                                                  TRUE,
+                                                  &LegacyCapability.AsULONG,
+                                                  OffsetEECP,
+                                                  sizeof(LegacyCapability));
+
+            if (LegacyCapability.BiosOwnedSemaphore == 0)
+                break;
+
+            if (Waited >= EHCI_HANDOFF_TIMEOUT_MS)
+            {
+                /* The firmware did not answer: take the controller as if it had released it (BIOS-owned byte only) */
+                SemaphoreByte = 0;
+
+                RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
+                                                      FALSE,
+                                                      &SemaphoreByte,
+                                                      OffsetEECP + EHCI_LEGSUP_BIOS_OWNED_BYTE,
+                                                      sizeof(SemaphoreByte));
+
+                RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
+                                                      TRUE,
+                                                      &LegacyCapability.AsULONG,
+                                                      OffsetEECP,
+                                                      sizeof(LegacyCapability));
+
+                if (LegacyCapability.BiosOwnedSemaphore)
+                {
+                    DPRINT1("EHCI_TakeControlHC: BIOS kept ownership for %lu ms, BIOS-owned bit still set, "
+                            "continuing (USBLEGSUP 0x%08lX)\n",
+                            Waited,
+                            LegacyCapability.AsULONG);
+                }
+                else
+                {
+                    DPRINT1("EHCI_TakeControlHC: BIOS kept ownership for %lu ms, taken over (USBLEGSUP 0x%08lX)\n",
+                            Waited,
+                            LegacyCapability.AsULONG);
+                }
+                break;
+            }
+
+            RegPacket.UsbPortWait(EhciExtension, EHCI_HANDOFF_POLL_MS);
+        }
+    }
+
+    /*
+     * All firmware SMIs off and pending SMI events cleared, so the firmware no longer acts on the controller.
+     * This comes before EHCI_InitializeHardware resets the controller.
+     */
+    RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
+                                          TRUE,
+                                          &Before,
+                                          OffsetEECP + EHCI_LEGCTLSTS_OFFSET,
+                                          sizeof(Before));
+
+    LegacyControl = (Before & ~EHCI_LEGCTLSTS_SMI_ENABLES) | EHCI_LEGCTLSTS_SMI_EVENTS;
 
     RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
                                           FALSE,
-                                          &LegacyCapability.AsULONG,
-                                          OffsetEECP,
-                                          sizeof(LegacyCapability));
+                                          &LegacyControl,
+                                          OffsetEECP + EHCI_LEGCTLSTS_OFFSET,
+                                          sizeof(LegacyControl));
 
-    KeQuerySystemTime(&EndTime);
-    EndTime.QuadPart += 100 * 10000;
-
-    do
+    if (Before & (EHCI_LEGCTLSTS_SMI_ENABLES | EHCI_LEGCTLSTS_SMI_EVENTS))
     {
         RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
                                               TRUE,
-                                              &LegacyCapability.AsULONG,
-                                              OffsetEECP,
-                                              sizeof(LegacyCapability));
-        KeQuerySystemTime(&CurrentTime);
+                                              &LegacyControl,
+                                              OffsetEECP + EHCI_LEGCTLSTS_OFFSET,
+                                              sizeof(LegacyControl));
 
-        if (LegacyCapability.BiosOwnedSemaphore)
-        {
-            DPRINT("EHCI_TakeControlHC: Ownership is ok\n");
-            break;
-        }
+        DPRINT1("EHCI_TakeControlHC: firmware SMIs cleared, USBLEGCTLSTS 0x%08lX -> 0x%08lX\n",
+                Before,
+                LegacyControl);
     }
-    while (CurrentTime.QuadPart <= EndTime.QuadPart);
 
     return MP_STATUS_SUCCESS;
 }
