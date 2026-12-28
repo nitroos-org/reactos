@@ -46,6 +46,12 @@ ImportRegistryFile(
     IN BOOLEAN Delete);
 
 BOOLEAN
+AppendRegistryFile(
+    IN PCWSTR SourcePath,
+    IN PCWSTR FileName,
+    IN LCID LocaleId);
+
+BOOLEAN
 ImportRegistrySection(
     IN PVOID hInf, // HINF
     IN PCWSTR Section);

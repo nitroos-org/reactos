@@ -2076,6 +2076,23 @@ UpdateRegistry(
 
         DPRINT("Action: %S  File: %S  Section %S\n", Action, File, Section);
 
+        /* list entries an update adds; the whole lists of a fresh installation come from AddReg */
+        if (Action && File && !_wcsicmp(Action, L"AppendReg"))
+        {
+            Success = AppendRegistryFile(pSetupData->SourcePath.Buffer, File, pSetupData->LanguageId);
+            INF_FreeData(Action);
+            INF_FreeData(Section);
+            if (!Success)
+            {
+                DPRINT1("Importing %S failed\n", File);
+                INF_FreeData(File);
+                ErrorNumber = ERROR_IMPORT_HIVE;
+                goto Cleanup;
+            }
+            INF_FreeData(File);
+            continue;
+        }
+
         if (Action == NULL)
         {
             INF_FreeData(Action);

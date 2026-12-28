@@ -18,3 +18,7 @@ HKLM,"SYSTEM\CurrentControlSet\Services\NitroUpdate","Type",0x00010001,0x0000001
 ; The whole list is written (the value of hivesys.inf plus this program) because the installer ignores the append flag; the configure step
 ; checks that hivesys.inf still has exactly that value.
 HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager","BootExecute",0x00010000,"autocheck autochk *","nitro-bootrec"
+
+[AppendReg]
+; An update of an installed system keeps its list and only adds the program at its end.
+HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager","BootExecute",0x00010008,"nitro-bootrec"

@@ -770,10 +770,11 @@ AddReg = registry.inf,AddReg
 
 [HiveInfs.Upgrade]
 ; The same files as for a fresh installation. They are applied to the installed hives without changing or removing
-; anything that is there: missing keys and values are added.
+; anything that is there: missing keys and values are added. AppendReg adds entries to lists that are there.
 AddReg = caroots.inf,AddReg
 AddReg = csroots.inf,AddReg
 AddReg = registry.inf,AddReg
+AppendReg = registry.inf,AppendReg
 
 [Strings]
 cdname      = "ReactOS Installation Media"

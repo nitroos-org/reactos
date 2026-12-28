@@ -427,6 +427,72 @@ RegistryValueExists(
     return Status != STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
+/* Add to a list the strings of one line that it does not hold yet; the rest of the list stays as it is */
+static BOOLEAN
+AppendMultiSz(
+    _In_ HANDLE KeyHandle,
+    _In_ PUNICODE_STRING ValueName,
+    _In_ PINFCONTEXT Context)
+{
+    PKEY_VALUE_PARTIAL_INFORMATION Info = NULL;
+    PWSTR Add = NULL, List = NULL, String, Entry;
+    ULONG AddSize = 0, Length = 0, Used, Size;
+    BOOLEAN Changed = FALSE, Success = FALSE;
+    NTSTATUS Status;
+
+    if (!SpInfGetMultiSzField(Context, 5, NULL, 0, &AddSize) || !AddSize)
+        return TRUE;
+    Status = NtQueryValueKey(KeyHandle, ValueName, KeyValuePartialInformation, NULL, 0, &Length);
+    if (Status != STATUS_BUFFER_TOO_SMALL && Status != STATUS_BUFFER_OVERFLOW)
+        return TRUE; /* no list to add to */
+
+    Info = RtlAllocateHeap(ProcessHeap, 0, Length);
+    Add = RtlAllocateHeap(ProcessHeap, 0, AddSize * sizeof(WCHAR));
+    if (!Info || !Add)
+        goto Quit;
+    Status = NtQueryValueKey(KeyHandle, ValueName, KeyValuePartialInformation, Info, Length, &Length);
+    if (!NT_SUCCESS(Status) || Info->Type != REG_MULTI_SZ)
+    {
+        Success = TRUE; /* not a list: left alone */
+        goto Quit;
+    }
+    SpInfGetMultiSzField(Context, 5, Add, AddSize, NULL);
+
+    List = RtlAllocateHeap(ProcessHeap, HEAP_ZERO_MEMORY, Info->DataLength + (AddSize + 2) * sizeof(WCHAR));
+    if (!List)
+        goto Quit;
+    RtlCopyMemory(List, Info->Data, Info->DataLength);
+    Size = Info->DataLength / sizeof(WCHAR);
+
+    /* the end of the list: behind the last string */
+    for (Used = 0; Used < Size && List[Used]; Used += wcslen(List + Used) + 1);
+
+    for (String = Add; *String; String += wcslen(String) + 1)
+    {
+        for (Entry = List; *Entry; Entry += wcslen(Entry) + 1)
+        {
+            if (!_wcsicmp(Entry, String))
+                break;
+        }
+        if (*Entry)
+            continue;
+        wcscpy(List + Used, String);
+        Used += wcslen(String) + 1;
+        List[Used] = UNICODE_NULL;
+        Changed = TRUE;
+    }
+
+    Success = TRUE;
+    if (Changed)
+        Success = NT_SUCCESS(NtSetValueKey(KeyHandle, ValueName, 0, REG_MULTI_SZ, List, (Used + 1) * sizeof(WCHAR)));
+
+Quit:
+    if (List) RtlFreeHeap(ProcessHeap, 0, List);
+    if (Add) RtlFreeHeap(ProcessHeap, 0, Add);
+    if (Info) RtlFreeHeap(ProcessHeap, 0, Info);
+    return Success;
+}
+
 /* Lines that only make sense when a system is being set up: the state of the second stage, and what runs once */
 static BOOLEAN
 IsFreshInstallOnlyKey(
@@ -577,6 +643,12 @@ registry_callback(HINF hInf, PCWSTR Section, BOOLEAN Delete)
             }
             if (RegistryValueExists(KeyHandle, ValuePtr))
             {
+                if ((Flags & FLG_ADDREG_TYPE_MASK) == FLG_ADDREG_TYPE_MULTI_SZ && (Flags & FLG_ADDREG_APPEND) &&
+                    !AppendMultiSz(KeyHandle, ValuePtr, &Context))
+                {
+                    NtClose(KeyHandle);
+                    return FALSE;
+                }
                 NtClose(KeyHandle);
                 continue;
             }
@@ -650,6 +722,27 @@ ImportRegistryFile(
     return TRUE;
 }
 
+
+/* The AppendReg section of an INF file of the medium: entries that an update adds to lists of the installed system */
+BOOLEAN
+AppendRegistryFile(
+    IN PCWSTR SourcePath,
+    IN PCWSTR FileName,
+    IN LCID LocaleId)
+{
+    HINF hInf;
+    UINT ErrorLine;
+    WCHAR FileNameBuffer[MAX_PATH];
+    BOOLEAN Success;
+
+    CombinePaths(FileNameBuffer, ARRAYSIZE(FileNameBuffer), 2, SourcePath, FileName);
+    hInf = SpInfOpenInfFile(FileNameBuffer, NULL, INF_STYLE_WIN4, LocaleId, &ErrorLine);
+    if (hInf == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Success = registry_callback(hInf, L"AppendReg", FALSE);
+    SpInfCloseInfFile(hInf);
+    return Success;
+}
 
 /* Apply the AddReg-style lines of one named section of an open INF (component registry lines) */
 BOOLEAN
