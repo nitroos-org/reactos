@@ -122,6 +122,93 @@ HostScrollbackCall(HOST *Host, HANDLE ConsoleOut, DWORD Flags, ULONGLONG First, 
 }
 
 /*
+ * How many rows changes of its size moved off the top of the buffer so far (they count as scrolled off).
+ * Returns FALSE when the server does not tell.
+ */
+static BOOL
+HostMovedRows(HOST *Host, HANDLE ConsoleOut, ULONGLONG *Moved)
+{
+    CONSOLE_API_MESSAGE Message;
+    PCONSOLE_SCROLLBACK Request = &Message.Data.ScrollbackRequest;
+
+    RtlZeroMemory(&Message, sizeof(Message));
+    Request->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
+    Request->OutputHandle = ConsoleOut;
+    Request->Flags = CONSOLE_SCROLLBACK_MOVED;
+    Request->Width = Host->Width;
+    CsrClientCallServer((PCSR_API_MESSAGE)&Message, NULL,
+                        CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetScrollback),
+                        sizeof(*Request));
+    if (!NT_SUCCESS(Message.Status)) return FALSE;
+    *Moved = Request->First;
+    return TRUE;
+}
+
+/*
+ * Reads the frame the window shows into Host->Current: characters, colors and the flags of wide characters of a row
+ * come from one request, as does the count of rows scrolled off (*Total). A frame of more rows than one request takes
+ * is read in parts; *Whole is FALSE when rows scrolled off between them. *Keeps says whether the buffer keeps
+ * its scrolled rows. Returns FALSE when the buffer cannot be read in this way.
+ */
+static BOOL
+HostReadScreen(HOST *Host, HANDLE ConsoleOut, const CONSOLE_SCREEN_BUFFER_INFO *Info, ULONGLONG *Total, BOOL *Keeps,
+               BOOL *Whole)
+{
+    DWORD Width = (DWORD)Info->dwSize.X, Left = (DWORD)Info->srWindow.Left, Top = (DWORD)Info->srWindow.Top;
+    DWORD Row = 0, Rows, Chunk, Index, Columns;
+
+    *Whole = TRUE;
+    *Keeps = FALSE;
+    if (!Width || Width > 32768 / sizeof(CHAR_INFO) || Left >= Width || Top >= (DWORD)Info->dwSize.Y) return FALSE;
+    Chunk = 32768 / (Width * sizeof(CHAR_INFO));
+    Columns = min((DWORD)Host->Width, Width - Left);
+    Rows = min((DWORD)Host->Height, (DWORD)Info->dwSize.Y - Top);
+    ZeroMemory(Host->Current, (SIZE_T)Host->Width * Host->Height * sizeof(*Host->Current));
+    while (Row < Rows)
+    {
+        CONSOLE_API_MESSAGE Message;
+        PCONSOLE_SCROLLBACK Request = &Message.Data.ScrollbackRequest;
+        PCSR_CAPTURE_BUFFER Capture;
+        DWORD Want = min(Chunk, Rows - Row);
+        ULONG Size = Want * Width * sizeof(CHAR_INFO);
+        BOOL Good;
+
+        Capture = CsrAllocateCaptureBuffer(1, Size);
+        if (!Capture) return FALSE;
+        RtlZeroMemory(&Message, sizeof(Message));
+        CsrAllocateMessagePointer(Capture, Size, (PVOID *)&Request->CharInfo);
+        Request->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
+        Request->OutputHandle = ConsoleOut;
+        Request->Flags = CONSOLE_SCROLLBACK_SCREEN;
+        Request->First = Top + Row;
+        Request->Width = Width;
+        Request->Count = Want;
+        CsrClientCallServer((PCSR_API_MESSAGE)&Message, Capture,
+                            CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetScrollback),
+                            sizeof(*Request));
+        Good = NT_SUCCESS(Message.Status) && Request->Count == Want;
+        if (Good)
+        {
+            for (Index = 0; Index < Want; ++Index)
+                CopyMemory(Host->Current + (SIZE_T)(Row + Index) * Host->Width,
+                           Request->CharInfo + (SIZE_T)Index * Width + Left, Columns * sizeof(CHAR_INFO));
+            if (!Row)
+            {
+                *Total = Request->Total;
+                *Keeps = (Request->Flags & CONSOLE_SCROLLBACK_ENABLED) != 0;
+                Host->ExtPresent = (Request->Flags & CONSOLE_SCROLLBACK_EXTCOLORS) != 0;
+            }
+            else if (*Total != Request->Total)
+                *Whole = FALSE;
+        }
+        CsrFreeCaptureBuffer(Capture);
+        if (!Good) return FALSE;
+        Row += Want;
+    }
+    return TRUE;
+}
+
+/*
  * The cells of the console buffer only have the 16 console colors. A buffer that was written with
  * 256-color or 24-bit color sequences also has the exact colors (ConsolepGetExtColors), which the
  * terminal gets as the same sequences. Rows is the number of rows wanted from First (rows of the
@@ -246,6 +333,9 @@ HostResize(HOST *Host, SHORT Width, SHORT Height)
     CHAR_INFO *Previous, *Current;
     CONSOLE_EXT_CELL *PreviousExt, *CurrentExt;
     SIZE_T Count;
+    ULONGLONG Before = 0, After = 0, Shown = (ULONGLONG)Host->Height;
+    BOOL Known;
+    BOOL Seen = Host->ScrollbackSeen && Host->Painted;
 
     if (Width <= 0 || Height <= 0 || (SIZE_T)Width * Height > 1000000)
         return FALSE;
@@ -263,6 +353,7 @@ HostResize(HOST *Host, SHORT Width, SHORT Height)
         return FALSE;
     }
 
+    Known = HostMovedRows(Host, Host->ConsoleOut, &Before);
     if (!HostSetBufferAndWindow(Host->ConsoleOut, Width, Height))
     {
         HeapFree(GetProcessHeap(), 0, Previous);
@@ -300,10 +391,21 @@ HostResize(HOST *Host, SHORT Width, SHORT Height)
         /* From now on the server keeps the rows that scroll off the top of this buffer. The count
          * at this moment is where the terminal's history starts: a client that prints before the
          * host paints for the first time (a terminal starts its child as soon as the pseudoconsole
-         * exists) has its first rows in the server's ring, and the first paint hands them over. */
+         * exists) has its first rows in the server's ring, and the first paint hands them over.
+         * A later resize goes on where the last paint was: the server keeps the rows, and the client may
+         * have printed since. The rows the resize itself moved off the top were on the screen of the
+         * terminal, which moves them to its history on its own when it gets smaller. */
         if (HostScrollbackCall(Host, Host->ConsoleOut, CONSOLE_SCROLLBACK_ENABLE, 0, 0, NULL, &Total, &First, &Rows))
         {
-            Host->ScrollbackTotal = Total;
+            if (Seen)
+            {
+                /* Without both counts no row is left out: the terminal may get rows that it has, but it misses none */
+                if (Known && HostMovedRows(Host, Host->ConsoleOut, &After) && After > Before)
+                    Host->ScrollbackTotal += min(After - Before, Shown);
+                Host->ScrollbackTotal = min(Host->ScrollbackTotal, Total);
+            }
+            else
+                Host->ScrollbackTotal = Total;
             Host->ScrollbackSeen = TRUE;
         }
     }
@@ -573,20 +675,26 @@ HostPaintBuffer(HOST *Host, HANDLE ConsoleOut)
     CONSOLE_EXT_CELL *HistoryExt = NULL;
     CHAR *Line;
     DWORD Row, Rows = 0, Attempt, Chunk, Got;
-    BOOL Changed = FALSE, Keeps, Lost = FALSE;
+    BOOL Changed = FALSE, Keeps, Whole, Lost = FALSE;
     ULONGLONG Total = 0, Again, First = 0;
 
     if (!GetConsoleScreenBufferInfo(ConsoleOut, &Info)) return FALSE;
     if (!Host->Painted && !HostWrite(Host, "\033[?25l\033[2J", 10)) return FALSE;
 
     /* The frame and the count of rows scrolled off must belong together: look again when more
-     * rows scrolled off while the frame was read. */
+     * rows scrolled off between the parts of a large frame. */
     for (Attempt = 0; ; ++Attempt)
     {
-        Keeps = HostScrollbackCall(Host, ConsoleOut, 0, 0, 0, NULL, &Total, &First, &Got);
-        if (!HostReadFrame(Host, ConsoleOut, &Info)) return FALSE;
-        if (!Keeps || Attempt >= 8) break;
-        if (!HostScrollbackCall(Host, ConsoleOut, 0, 0, 0, NULL, &Again, &First, &Got) || Again == Total) break;
+        if (!HostReadScreen(Host, ConsoleOut, &Info, &Total, &Keeps, &Whole))
+        {
+            /* A client changed the size of the buffer meanwhile, or the buffer is too wide */
+            if (!GetConsoleScreenBufferInfo(ConsoleOut, &Info)) return FALSE;
+            if (Attempt < 8) continue;
+            Keeps = HostScrollbackCall(Host, ConsoleOut, 0, 0, 0, NULL, &Total, &First, &Got);
+            if (!HostReadFrame(Host, ConsoleOut, &Info)) return FALSE;
+            break;
+        }
+        if (!Keeps || Whole || Attempt >= 8) break;
     }
     /* The exact colors of what the frame shows (the cells have the nearest 16 colors) */
     if (Host->ExtPresent)
