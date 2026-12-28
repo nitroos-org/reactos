@@ -8552,7 +8552,7 @@ IntExtTextOutW(
     FONT_CACHE_ENTRY Cache;
     FT_Matrix mat;
     FT_Fixed DxScale = 1 << 16;
-    BOOL bNoTransform;
+    BOOL bNoTransform, bTurned, bLevel, bPenOnLine;
     DWORD ch0;
     const DWORD del = 0x7f, nbsp = 0xa0; // DEL is ASCII DELETE and nbsp is a non-breaking space
     FONTLINK_CHAIN Chain;
@@ -8721,6 +8721,17 @@ IntExtTextOutW(
 
     /* Apply the world transformation */
     IntMatrixFromMx(&mat, pmxWorldToDevice);
+    /* Is the line of the text turned in the page, and does it run along x of a page that is neither turned nor flipped? */
+    bTurned = (Cache.Hashed.matTransform.yx != 0 || Cache.Hashed.matTransform.xx <= 0);
+    bLevel = (!bTurned && mat.xy == 0 && mat.yx == 0 && mat.xx > 0 && mat.yy > 0);
+    /*
+     * FIXME: the pen leaves the line of the text in these cases, and the current position keeps to the last glyph:
+     * a layout from right to left mirrors the page of a memory DC only, a flipped page does not turn the line the other
+     * way in the compatible graphics mode, and Dx runs along x of the page instead of along a turned line (see
+     * bNoTransform).
+     */
+    bPenOnLine = (!(pdcattr->dwLayout & LAYOUT_RTL) || DC_bMirrored(dc)) &&
+                 !(bTurned && pdcattr->iGraphicsMode != GM_ADVANCED && (mat.xx < 0 || mat.yy < 0));
     if (pdcattr->iGraphicsMode != GM_ADVANCED)
     {
         if (!FT_IS_SCALABLE(face))
@@ -8752,6 +8763,14 @@ IntExtTextOutW(
     /* Is there no transformation? */
     bNoTransform = ((mat.xy == 0) && (mat.yx == 0) &&
                     (mat.xx == (1 << 16)) && (mat.yy == (1 << 16)));
+    if (bTurned && Dx && bNoTransform)
+        bPenOnLine = FALSE;
+    /* FIXME: left-aligned text in reading order has other widths on a page with a scale, which nothing here knows */
+    if (((fuOptions & ETO_RTLREADING) || (pdcattr->flTextAlign & TA_RTLREADING)) &&
+        !(pdcattr->flTextAlign & (TA_CENTER | TA_RIGHT)) && !DC_bMirrored(dc))
+    {
+        bPenOnLine = FALSE;
+    }
 
     /* Colour stripes only line up with an upright glyph; Windows smooths rotated or scaled text in gray */
     if (Cache.Hashed.Aspect.RenderMode == FT_RENDER_MODE_LCD &&
@@ -8901,7 +8920,7 @@ IntExtTextOutW(
 
         /* Don't ignore spaces or non-breaking spaces when computing offset.
          * This completes the fix of CORE-11787. */
-        if ((pdcattr->flTextAlign & TA_UPDATECP) && glyphSize.cx == 0 &&
+        if ((pdcattr->flTextAlign & TA_UPDATECP) && !bPenOnLine && glyphSize.cx == 0 &&
             (ch0 == L' ' || ch0 == nbsp)) // Space chars needing x-dim widths
         {
             /* Get the width of the space character; the lock stays held, and the measuring reset
@@ -9043,15 +9062,53 @@ IntExtTextOutW(
     }
 
     /* Don't update position if String == NULL. Fixes CORE-19721. A call that failed may have no last glyph. */
-    if ((pdcattr->flTextAlign & TA_UPDATECP) && String && Count && bResult)
+    if ((pdcattr->flTextAlign & TA_UPDATECP) && String && Count && bResult && !bPenOnLine)
     {
-        /* The end of the string is in device coordinates, the current position in logical ones */
-        POINT ptEnd;
+        /* The right edge of the last glyph's bitmap */
+        POINT ptEnd = { DestRect.right - dc->ptlDCOrig.x, Start.y };
 
-        ptEnd.x = DestRect.right - dc->ptlDCOrig.x;
-        ptEnd.y = Start.y;
         IntDPtoLP(dc, &ptEnd, 1);
         pdcattr->ptlCurrent.x = ptEnd.x;
+    }
+    else if ((pdcattr->flTextAlign & TA_UPDATECP) && String && Count && bResult)
+    {
+        /* The text is in device coordinates, the current position in logical ones */
+        POINT aptMove[2];
+        /* The way of the pen: from the first character to where the next one after the last would begin */
+        LONGLONG MoveX64 = X64 - RealXStart64, MoveY64 = Y64 - RealYStart64;
+
+        /* The position moves to the side of the text away from it: by the way of the pen for text that starts at
+         * the position, back by it for text that ends there, and not at all for centred text. The steps that Dx
+         * gives across a level line keep their sign with every alignment. */
+        if ((pdcattr->flTextAlign & TA_CENTER) == TA_CENTER)
+        {
+            MoveX64 = 0;
+            if (!bLevel)
+                MoveY64 = 0;
+        }
+        else if (pdcattr->flTextAlign & TA_RIGHT)
+        {
+            MoveX64 = -MoveX64;
+            if (!bLevel)
+                MoveY64 = -MoveY64;
+        }
+
+        /* Rounded down to a pixel, a negative way too: the shift of a signed number keeps its sign. The steps of turned
+         * text are rounded, a sum may miss a whole pixel by a little. */
+        MoveX64 = (MoveX64 + 2) >> 6;
+        MoveY64 = (MoveY64 + 2) >> 6;
+        aptMove[0] = Start;
+        aptMove[1].x = (LONG)max(min(Start.x + MoveX64, LONG_MAX), LONG_MIN);
+        aptMove[1].y = (LONG)max(min(Start.y + MoveY64, LONG_MAX), LONG_MIN);
+
+        /* A coordinate the text does not move keeps its value, also where the way to the device and back rounds it */
+        if (IntDPtoLP(dc, aptMove, 2))
+        {
+            if (aptMove[1].x != aptMove[0].x)
+                pdcattr->ptlCurrent.x = aptMove[1].x;
+            if (aptMove[1].y != aptMove[0].y)
+                pdcattr->ptlCurrent.y = aptMove[1].y;
+        }
     }
 
     if (plf->lfUnderline || plf->lfStrikeOut) /* Underline or strike-out? */
