@@ -241,8 +241,18 @@ void
 state_init(void *ipp)
 {
 	struct interface_info *ip = ipp;
+	struct client_lease *lp;
 
 	ASSERT_STATE(state, S_INIT);
+
+	/* The offers of an earlier selection are void, this one has its own transaction id. state_selecting frees them,
+	   but its timer goes with the others when the interface is taken over within the select interval (a static
+	   address, a release, a renewal). An offer left in the list makes its address count as seen: no later offer
+	   would start a selection, and no address would ever be requested again */
+	while ((lp = ip->client->offered_leases) != NULL) {
+		ip->client->offered_leases = lp->next;
+		free_client_lease(lp);
+	}
 
 	/* Make a DHCPDISCOVER packet, and set appropriate per-interface
 	   flags. */

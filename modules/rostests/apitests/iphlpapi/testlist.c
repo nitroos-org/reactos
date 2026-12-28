@@ -42,6 +42,7 @@ extern void func_NeighborEntry2(void);
 extern void func_NetstatOutput(void);
 extern void func_NetshAddAddress(void);
 extern void func_NetshAddressText(void);
+extern void func_NetshDhcpAgain(void);
 extern void func_NetshLocked(void);
 extern void func_NetshSetDhcp(void);
 extern void func_NetshSetNoSource(void);
@@ -108,6 +109,7 @@ const struct test winetest_testlist[] =
     { "NetstatOutput",              func_NetstatOutput },
     { "NetshAddAddress",            func_NetshAddAddress },
     { "NetshAddressText",           func_NetshAddressText },
+    { "NetshDhcpAgain",             func_NetshDhcpAgain },
     { "NetshLocked",                func_NetshLocked },
     { "NetshSetDhcp",               func_NetshSetDhcp },
     { "NetshSetNoSource",           func_NetshSetNoSource },
