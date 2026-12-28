@@ -27,6 +27,7 @@ enum _PALFLAGS
     PAL_RGB16_555       = 0x00200000, // 16-bit RGB in 555 format
     PAL_RGB16_565       = 0x00400000, // 16-bit RGB in 565 format
     PAL_GAMMACORRECTION = 0x00800000, // Correct colors
+    PAL_USERCREATED     = 0x01000000, // Made by NtGdiCreatePaletteInternal: room for the most entries, resizable
 };
 
 typedef struct _PALETTE

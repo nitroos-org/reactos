@@ -974,7 +974,10 @@ XLATEOBJ_cGetPalette(
     /* Copy the values into the buffer */
     if (ppal->flFlags & PAL_INDEXED)
     {
-        cPal = min(cPal, ppal->NumColors);
+        /* The count of a palette can change while we read: read it once */
+        ULONG cColors = ppal->NumColors;
+
+        cPal = min(cPal, cColors);
         for (i = 0; i < cPal; i++)
         {
             pPalOut[i] = RGB(ppal->IndexedColors[i].peRed,

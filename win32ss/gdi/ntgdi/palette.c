@@ -130,11 +130,15 @@ VOID FASTCALL PALETTE_ValidateFlags(PALETTEENTRY* lpPalE, INT size)
 }
 
 
+/* The most entries an indexed palette has */
+#define MAX_PALETTE_ENTRIES 1024
+
+static
 PPALETTE
-NTAPI
-PALETTE_AllocPalette(
+PALETTE_AllocPaletteCapacity(
     _In_ ULONG iMode,
     _In_ ULONG cColors,
+    _In_ ULONG cCapacity,
     _In_opt_ const PALETTEENTRY* pEntries,
     _In_ FLONG flRed,
     _In_ FLONG flGreen,
@@ -153,7 +157,7 @@ PALETTE_AllocPalette(
         if (cColors == 2) iMode |= PAL_MONOCHROME;
 
         /* Allocate enough space for the palete entries */
-        cjSize += cColors * sizeof(PALETTEENTRY);
+        cjSize += max(cColors, cCapacity) * sizeof(PALETTEENTRY);
     }
     else
     {
@@ -209,6 +213,19 @@ PALETTE_AllocPalette(
 
 PPALETTE
 NTAPI
+PALETTE_AllocPalette(
+    _In_ ULONG iMode,
+    _In_ ULONG cColors,
+    _In_opt_ const PALETTEENTRY* pEntries,
+    _In_ FLONG flRed,
+    _In_ FLONG flGreen,
+    _In_ FLONG flBlue)
+{
+    return PALETTE_AllocPaletteCapacity(iMode, cColors, cColors, pEntries, flRed, flGreen, flBlue);
+}
+
+PPALETTE
+NTAPI
 PALETTE_AllocPalWithHandle(
     _In_ ULONG iMode,
     _In_ ULONG cColors,
@@ -224,6 +241,35 @@ PALETTE_AllocPalWithHandle(
     if (!ppal) return NULL;
 
     /* Insert the palette into the handle table */
+    if (!GDIOBJ_hInsertObject(&ppal->BaseObject, GDI_OBJ_HMGR_POWNED))
+    {
+        DPRINT1("Could not insert palette into handle table.\n");
+        GDIOBJ_vFreeObject(&ppal->BaseObject);
+        return NULL;
+    }
+
+    return ppal;
+}
+
+/*
+ * A palette made by NtGdiCreatePaletteInternal has room for the most entries from the start, and is marked as such
+ * before it gets a handle: its entry table never changes, ResizePalette only changes the count and the entries
+ * beyond it.
+ */
+static
+PPALETTE
+PALETTE_AllocUserPalWithHandle(
+    _In_ ULONG cColors)
+{
+    PPALETTE ppal;
+
+    ppal = PALETTE_AllocPaletteCapacity(PAL_INDEXED | PAL_USERCREATED,
+                                        cColors,
+                                        MAX_PALETTE_ENTRIES,
+                                        NULL,
+                                        0, 0, 0);
+    if (!ppal) return NULL;
+
     if (!GDIOBJ_hInsertObject(&ppal->BaseObject, GDI_OBJ_HMGR_POWNED))
     {
         DPRINT1("Could not insert palette into handle table.\n");
@@ -266,10 +312,11 @@ PALETTE_ulGetNearestPaletteIndex(PALETTE* ppal, ULONG iColor)
     ULONG ulDiff, ulColorDiff, ulMinimalDiff = 0xFFFFFF;
     ULONG i, ulBestIndex = 0;
     PALETTEENTRY peColor = *(PPALETTEENTRY)&iColor;
+    ULONG cColors = ppal->NumColors; /* The count can change while we read: read it once */
     ASSERT(ppal->flFlags & PAL_INDEXED);
 
     /* Loop all palette entries */
-    for (i = 0; i < ppal->NumColors; i++)
+    for (i = 0; i < cColors; i++)
     {
         /* Calculate distance in the color cube */
         ulDiff = peColor.peRed - ppal->IndexedColors[i].peRed;
@@ -450,13 +497,16 @@ APIENTRY
 PALOBJ_cGetColors(PALOBJ *PalObj, ULONG Start, ULONG Colors, ULONG *PaletteEntry)
 {
     PALETTE *PalGDI;
+    ULONG cEntries;
 
     PalGDI = (PALETTE*)PalObj;
 
-    if (Start >= PalGDI->NumColors)
+    /* The count can change while we read: read it once */
+    cEntries = PalGDI->NumColors;
+    if (Start >= cEntries)
         return 0;
 
-    Colors = min(Colors, PalGDI->NumColors - Start);
+    Colors = min(Colors, cEntries - Start);
 
     /* NOTE: PaletteEntry ULONGs are in the same order as PALETTEENTRY. */
     RtlCopyMemory(PaletteEntry, PalGDI->IndexedColors + Start, sizeof(ULONG) * Colors);
@@ -509,7 +559,7 @@ NtGdiCreatePaletteInternal(
     PPALETTE ppal;
     ULONG i, cjSize;
 
-    ppal = PALETTE_AllocPalWithHandle(PAL_INDEXED, cEntries, NULL, 0, 0, 0);
+    ppal = PALETTE_AllocUserPalWithHandle(cEntries);
     if (ppal == NULL)
     {
         return NULL;
@@ -632,46 +682,48 @@ NtGdiResizePalette(
     HPALETTE hpal,
     UINT Entries)
 {
-/*  PALOBJ *palPtr = (PALOBJ*)AccessUserObject(hPal);
-  UINT cPrevEnt, prevVer;
-  INT prevsize, size = sizeof(LOGPALETTE) + (cEntries - 1) * sizeof(PALETTEENTRY);
-  XLATEOBJ *XlateObj = NULL;
+    PPALETTE ppal;
+    ULONG cOld;
 
-  if(!palPtr) return FALSE;
-  cPrevEnt = palPtr->logpalette->palNumEntries;
-  prevVer = palPtr->logpalette->palVersion;
-  prevsize = sizeof(LOGPALETTE) + (cPrevEnt - 1) * sizeof(PALETTEENTRY) + sizeof(int*) + sizeof(GDIOBJHDR);
-  size += sizeof(int*) + sizeof(GDIOBJHDR);
-  XlateObj = palPtr->logicalToSystem;
+    /* Windows refuses no entries and more than the most; nothing is changed then */
+    if (Entries == 0 || Entries > MAX_PALETTE_ENTRIES)
+        return FALSE;
 
-  if (!(palPtr = GDI_ReallocObject(size, hPal, palPtr))) return FALSE;
+    /* A palette of another process is not found. */
+    ppal = PALETTE_ShareLockPalette(hpal);
+    if (!ppal)
+        return FALSE;
 
-  if(XlateObj)
-  {
-    XLATEOBJ *NewXlateObj = (int*) HeapReAlloc(GetProcessHeap(), 0, XlateObj, cEntries * sizeof(int));
-    if(NewXlateObj == NULL)
+    /*
+     * Only a palette made by NtGdiCreatePaletteInternal is resized: it has room for the most entries and its entry
+     * table never changes. Every other palette (stock, halftone, device, public, surface) is refused as before.
+     */
+    if (!(ppal->flFlags & PAL_USERCREATED) || !(ppal->flFlags & PAL_INDEXED) ||
+        ppal->IndexedColors != ppal->apalColors)
     {
-      ERR("Can not resize logicalToSystem -- out of memory!\n");
-      GDI_ReleaseObj( hPal );
-      return FALSE;
+        PALETTE_ShareUnlockPalette(ppal);
+        return FALSE;
     }
-    palPtr->logicalToSystem = NewXlateObj;
-  }
 
-  if(cEntries > cPrevEnt)
-  {
-    if(XlateObj) memset(palPtr->logicalToSystem + cPrevEnt, 0, (cEntries - cPrevEnt)*sizeof(int));
-    memset( (BYTE*)palPtr + prevsize, 0, size - prevsize );
-    PALETTE_ValidateFlags((PALETTEENTRY*)((BYTE*)palPtr + prevsize), cEntries - cPrevEnt );
-  }
-  palPtr->logpalette->palNumEntries = cEntries;
-  palPtr->logpalette->palVersion = prevVer;
-//    GDI_ReleaseObj( hPal );
-  return TRUE; */
+    cOld = ppal->NumColors;
+    if (Entries < cOld)
+    {
+        /* Readers that hold the old count stay inside the table: the count goes first, then the cut-off entries */
+        InterlockedExchange((LONG *)&ppal->NumColors, (LONG)Entries);
+        RtlZeroMemory(ppal->apalColors + Entries, (cOld - Entries) * sizeof(PALETTEENTRY));
+    }
+    else if (Entries > cOld)
+    {
+        /* What a grow adds is black; it is in place before the count shows it */
+        RtlZeroMemory(ppal->apalColors + cOld, (Entries - cOld) * sizeof(PALETTEENTRY));
+        PALETTE_ValidateFlags(ppal->apalColors + cOld, Entries - cOld);
+        InterlockedExchange((LONG *)&ppal->NumColors, (LONG)Entries);
+    }
 
-  UNIMPLEMENTED;
-  return FALSE;
+    PALETTE_ShareUnlockPalette(ppal);
+    return TRUE;
 }
+
 
 BOOL
 APIENTRY
@@ -969,10 +1021,13 @@ IntGetSystemPaletteEntries(HDC  hDC,
     {
         if (pe != NULL)
         {
-            if (StartIndex >= palGDI->NumColors)
+            /* The count can change while we read: read it once, the copy stays within that count */
+            ULONG cColors = palGDI->NumColors;
+
+            if (StartIndex >= cColors)
                 Entries = 0;
-            else if (Entries > palGDI->NumColors - StartIndex)
-                Entries = palGDI->NumColors - StartIndex;
+            else if (Entries > cColors - StartIndex)
+                Entries = cColors - StartIndex;
 
             memcpy(pe,
                    palGDI->IndexedColors + StartIndex,
