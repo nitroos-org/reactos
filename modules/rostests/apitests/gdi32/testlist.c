@@ -62,6 +62,7 @@ extern void func_ExtCreatePen(void);
 extern void func_ExtCreateRegion(void);
 extern void func_ExtCreateRegionList(void);
 extern void func_FontCharsetFallback(void);
+extern void func_FontFaceNameLength(void);
 extern void func_FontLinkCJK(void);
 extern void func_FontFileMemFailure(void);
 extern void func_FontNameAllocFailure(void);
@@ -253,6 +254,7 @@ const struct test winetest_testlist[] =
     { "ExtCreateRegion", func_ExtCreateRegion },
     { "ExtCreateRegionList", func_ExtCreateRegionList },
     { "FontCharsetFallback", func_FontCharsetFallback },
+    { "FontFaceNameLength", func_FontFaceNameLength },
     { "FontLinkCJK", func_FontLinkCJK },
     { "FontFileMemFailure", func_FontFileMemFailure },
     { "FontNameAllocFailure", func_FontNameAllocFailure },

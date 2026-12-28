@@ -40,6 +40,7 @@ IntTMWFixUp(
      * to a TrueType one when we have a 'Raster' font as our input we filter
      * out the problematic TrueType and Vector bits.
      * Our list below checks for Raster Font Facenames. */
+    lf.lfFaceName[LF_FACESIZE - 1] = UNICODE_NULL;
     DPRINT("Font Facename is '%S'.\n", lf.lfFaceName);
     if ((_wcsicmp(lf.lfFaceName, L"Courier") == 0) ||
         (_wcsicmp(lf.lfFaceName, L"FixedSys") == 0) ||
