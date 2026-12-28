@@ -1337,6 +1337,9 @@ NTSTATUS handle_upcall(
         goto out;
     }
 
+    /* The message is marshalled into a zeroed buffer */
+    RtlZeroMemory(pbOut, cbOut);
+
     switch(entry->opcode) {
     case NFS41_SHUTDOWN:
         status = marshal_nfs41_shutdown(entry, pbOut, cbOut, len);
