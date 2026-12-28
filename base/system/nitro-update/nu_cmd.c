@@ -390,6 +390,8 @@ static int make_plan(sess *s, int *exit_code)
         (unsigned)s->plan.nchange, (unsigned)s->ver.release->nfiles, (unsigned)s->plan.nsame, (unsigned)s->plan.nkept, (unsigned)s->ol.nremove);
     if (s->plan.nabsent)
         say(s->cfg, "%u boot file(s) of the release are not installed on this system and are left out", (unsigned)s->plan.nabsent);
+    for (size_t i = 0; i < s->plan.nabsent && i < 20; i++)
+        say(s->cfg, "  left out: %s", s->plan.absent[i]->dest);
     for (size_t i = 0; i < s->ol.nremove && i < 20; i++)
         say(s->cfg, "  removes: %s", s->ol.remove[i]);
     return NU_OK;

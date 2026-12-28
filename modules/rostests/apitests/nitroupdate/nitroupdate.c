@@ -242,6 +242,26 @@ static int fake_hash_no_kernel(void *ctx, const char *dest, uint8_t out[32], int
     return 0;
 }
 
+/* a missing kernel, with the hash of the release's multiprocessor kernel left in the caller's buffer */
+static const uint8_t *g_left_in_buffer;
+
+static int fake_hash_stale_buffer(void *ctx, const char *dest, uint8_t out[32], int *exists)
+{
+    fake_hash(ctx, dest, out, exists);
+    if (!strcmp(dest, "system32/ntoskrnl.exe"))
+    {
+        memcpy(out, g_left_in_buffer, 32);
+        *exists = 0;
+    }
+    return 0;
+}
+
+static int fake_boot_newfile(void *ctx, const char *dest)
+{
+    (void)ctx;
+    return !strcmp(dest, "system32/newfile.dll");
+}
+
 static int fake_boot_driver(void *ctx, const char *dest)
 {
     (void)ctx;
@@ -320,8 +340,21 @@ static void test_plan(void)
         four[2].boot_critical = 1;
         four[3].dest = "system32/halmp.dll";
         memset(four[3].sha256, 0x11, 32);
-        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_OK && plan.nabsent == 1 && plan.nchange == 0, "an absent boot-critical file is left out\n");
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_OK && plan.nabsent == 1 && plan.nchange == 0 && !strcmp(plan.absent[0]->dest, "system32/newfile.dll"),
+           "an absent boot-critical file is left out, and named\n");
         nu_plan_free(&plan);
+        host.is_boot_critical = fake_boot_newfile;
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/newfile.dll"),
+           "a driver the machine starts at boot is not left out when its file is missing\n");
+        host.is_boot_critical = NULL;
+        four[2].dest = "system32/ntoskrnl.exe";
+        four[3].dest = "system32/ntkrnlmp.exe";
+        g_left_in_buffer = four[3].sha256;
+        host.file_hash = fake_hash_stale_buffer;
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/ntoskrnl.exe"),
+           "a missing kernel is refused whatever the hash buffer holds\n");
+        host.file_hash = fake_hash;
+        four[3].dest = "system32/halmp.dll";
         host.file_hash = fake_hash_no_kernel;
         four[2].dest = "system32/ntoskrnl.exe";
         ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/ntoskrnl.exe"),

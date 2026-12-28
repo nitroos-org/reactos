@@ -288,7 +288,8 @@ typedef struct nu_plan
     size_t           nsame;
     size_t           nkept;
     const nu_file  **kept;          /* config files edited locally: left alone, reported as "kept, locally changed" */
-    size_t           nabsent;       /* boot-critical files of the release that this installation does not have: left out */
+    size_t           nabsent;
+    const nu_file  **absent;        /* boot-critical files of the release that this installation does not have and does not register: left out */
 } nu_plan;
 
 /* The directories a release may change or add files in (one table, see SPEC.md: widening it is a spec change). dest is the path relative

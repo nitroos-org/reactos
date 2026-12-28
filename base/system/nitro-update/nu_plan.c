@@ -221,7 +221,8 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
         *offender = NULL;
     plan->change = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(*plan->change));
     plan->kept = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(*plan->kept));
-    if (!plan->change || !plan->kept)
+    plan->absent = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(*plan->absent));
+    if (!plan->change || !plan->kept || !plan->absent)
     {
         nu_plan_free(plan);
         return NU_E_NOMEM;
@@ -272,12 +273,12 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
         }
         if (f->boot_critical || nu_dest_is_boot_critical_builtin(f->dest) || hb)
         {
-            if (!exists && !every_installation_has(f->dest))
+            if (!exists && hb != 1 && !every_installation_has(f->dest))
             {
-                plan->nabsent++;                            /* not part of this installation: never added */
+                plan->absent[plan->nabsent++] = f;          /* not part of this installation: never added */
                 continue;
             }
-            if (nu_release_has_variant(rel, f->dest, h))
+            if (exists && nu_release_has_variant(rel, f->dest, h))     /* h is the hash of a file only when there is one */
             {
                 plan->nsame++;
                 continue;
@@ -310,5 +311,6 @@ void nu_plan_free(nu_plan *plan)
 {
     free(plan->change);
     free(plan->kept);
+    free((void *)plan->absent);
     memset(plan, 0, sizeof(*plan));
 }
