@@ -387,11 +387,15 @@ QlSwapToOwnBlockEx(
                   N->QuotaEntry[t].Usage, N->QuotaEntry[t].Return, N->QuotaEntry[t].Limit, N->QuotaEntry[t].Peak);
             /*
              * A new private block is seeded with the process' own usage, not zero. It is not always equal to
-             * the process usage afterwards: the quota of an object is charged to the block alone (see
-             * PsChargeSharedPoolQuota), and a block 288 to 336 bytes above the process usage was seen on amd64
-             * and stayed there. So the block must not be below the process usage. A charge of another thread
-             * of the process that is in flight at this moment has updated one of the two counters and not yet
-             * the other, so give them a bounded time to be in that order. Usage that never gets there fails.
+             * the process usage afterwards: the quota of an object is charged to the quota block of the
+             * process that makes the first handle, and to the block alone (PsChargeSharedPoolQuota from
+             * ObpChargeQuotaForObject), and is returned to the block when the object goes. kmtest.exe has a
+             * second thread that opens the device (NtCreateFile): its file object puts sizeof(FILE_OBJECT)
+             * bytes (336 on amd64) on the block, and when that happens after the switch the block is above
+             * the process usage until the file object is freed. So the block must not be below the process
+             * usage. A charge of another thread in flight at this moment has updated one of the two counters
+             * and not yet the other, so give them a bounded time to be in that order. Usage that never gets
+             * there fails.
              */
             {
                 SIZE_T BlockUse, ProcUse;
