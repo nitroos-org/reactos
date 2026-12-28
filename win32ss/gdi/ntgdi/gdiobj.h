@@ -141,6 +141,12 @@ NTAPI
 GDIOBJ_vDeleteObject(
     POBJ pobj);
 
+VOID
+NTAPI
+GDIOBJ_vSetEntryFlags(
+    _In_ POBJ pobj,
+    _In_ UCHAR fjFlags);
+
 POBJ
 NTAPI
 GDIOBJ_ReferenceObjectByHandle(

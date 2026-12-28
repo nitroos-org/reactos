@@ -70,7 +70,7 @@ static BOOL LoadUser32(void)
 #define CBCTX_MESSAGE   (WM_APP + 0x31)
 #define CBCTX_REPLY(w)  ((LRESULT)((w) ^ 0x5A5A))
 
-static volatile LONG CbStop;
+static volatile LONG CbStop, CbSenderStop;
 static HWND CbWindow;
 static HANDLE CbReady;
 static ULONG_PTR CbStackLow, CbStackHigh;
@@ -137,7 +137,7 @@ static DWORD WINAPI CbSender(PVOID Parameter)
     WPARAM w;
 
     UNREFERENCED_PARAMETER(Parameter);
-    for (w = 1; !CbStop; ++w)
+    for (w = 1; !CbSenderStop; ++w)
     {
         if (!pSendMessageTimeoutW(CbWindow, CBCTX_MESSAGE, w, 0, SMTO_BLOCK, 2000, &Reply))
         {
@@ -563,14 +563,17 @@ START_TEST(CallbackContextRead)
         if (Suspended) ResumeThread(Target);
     }
 
-    InterlockedExchange(&CbStop, 1);
-    ok(WaitForSingleObject(Target, 30000) == WAIT_OBJECT_0, "the target thread did not end\n");
-    ok(GetExitCodeThread(Target, &ExitCode) && ExitCode == 0, "the target thread ended with %lu\n", ExitCode);
+    /* The sender ends first, while the target still pumps: a message still waiting when its window is
+       destroyed is answered with 0, which the sender would count as a wrong reply */
+    InterlockedExchange(&CbSenderStop, 1);
     if (Sender)
     {
         ok(WaitForSingleObject(Sender, 30000) == WAIT_OBJECT_0, "the sender thread did not end\n");
         CloseHandle(Sender);
     }
+    InterlockedExchange(&CbStop, 1);
+    ok(WaitForSingleObject(Target, 30000) == WAIT_OBJECT_0, "the target thread did not end\n");
+    ok(GetExitCodeThread(Target, &ExitCode) && ExitCode == 0, "the target thread ended with %lu\n", ExitCode);
     CloseHandle(Target);
     CloseHandle(CbReady);
 #if defined(_M_AMD64) && defined(__GNUC__)

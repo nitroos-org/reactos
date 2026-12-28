@@ -570,6 +570,12 @@ typedef NTSTATUS
 
 NTSTATUS
 NTAPI
+PsJobCheckAffinityMask(
+    _In_ PEPROCESS Process
+);
+
+NTSTATUS
+NTAPI
 PspEnumerateProcessesInJob(
     _In_ PEJOB Job,
     _In_ PJOB_ENUMERATOR_CALLBACK Callback,

@@ -1,10 +1,10 @@
 #!/bin/bash
 # LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
 # COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
-# final3f.sh -- every row of the mirror run, in the order of the note. Needs LABROOT, TREE (the source tree of the lab image build), GOLDEN (tag of the lab
+# final3g.sh -- every row of the mirror run, in the order of the note. Needs LABROOT, TREE (the source tree of the lab image build), GOLDEN (tag of the lab
 # image A), VARIANT (its build variant), and the releases and channels of prep3f.sh. Output on stdout: run it as
-#   LABROOT=... TREE=... GOLDEN=... bash final3f.sh > logs/final3f.out 2>&1
-LABROOT=${LABROOT:?directory of the lab box}; LAB=$LABROOT/${LABDIR:-lab3f}; cd $LAB
+#   LABROOT=... TREE=... GOLDEN=... bash final3g.sh > logs/final3g.out 2>&1
+LABROOT=${LABROOT:?directory of the lab box}; LAB=$LABROOT/${LABDIR:-lab3g}; cd $LAB
 mkdir -p extra logs
 printf '@echo off\r\necho tamper>> C:\\ReactOS\\readme.txt\r\ndel C:\\ReactOS\\system32\\xcopy.exe\r\necho 6.6.6.6 locally-edited>> C:\\ReactOS\\system32\\drivers\\etc\\hosts\r\n' > extra/dmg.cmd
 printf '@echo off\r\necho local-edit>> C:\\ReactOS\\system32\\drivers\\etc\\quotes\r\n' > extra/dmg2.cmd
@@ -90,8 +90,11 @@ run r10 \
 echo "######## R11 check, download and apply while an update is unfinished (the program is ended inside the apply, record 3)"
 run r11 \
  "$(B "$CB" 'G download test' 'G -c jrn:3 -k apply test' 'G show' 'G check test' 'G download test' 'G verify' 'G repair test' 'G apply test' 'G show' 'G verify')"
-CNT="X find /c \"release H line\" C:\\ReactOS\\readme.txt C:\\ReactOS\\system32\\drivers\\etc\\quotes C:\\ReactOS\\system32\\drivers\\etc\\protocol C:\\ReactOS\\system32\\llvm-licenses.txt C:\\ReactOS\\system32\\mesa3d-licenses.txt C:\\ReactOS\\system32\\vulkan-loader-licenses.txt"
-for pos in "first readme.txt" "middle system32\\llvm-licenses.txt" "last system32\\vulkan-loader-licenses.txt"; do
+# R12: the six files of release H (HFILES, as mkvariants3g.sh) and the three that are held; the defaults are the amd64 image's
+HF=(${HFILES:-readme.txt system32/drivers/etc/quotes system32/drivers/etc/protocol system32/llvm-licenses.txt system32/mesa3d-licenses.txt system32/vulkan-loader-licenses.txt})
+R12MID=${R12MID:-system32\\llvm-licenses.txt}; R12LAST=${R12LAST:-system32\\vulkan-loader-licenses.txt}
+CNT='X find /c "release H line"'; for x in "${HF[@]}"; do CNT="$CNT C:\\ReactOS\\${x//\//\\}"; done
+for pos in "first readme.txt" "middle $R12MID" "last $R12LAST"; do
  set -- $pos; nm=$1; held=$2
 echo "######## R12$nm six files changed, the $nm file of the plan ($held) held open by a program without delete sharing: the other five are replaced, the boot step finishes the held one"
 run r12$nm \

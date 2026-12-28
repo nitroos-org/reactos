@@ -2,7 +2,7 @@
 # LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
 # COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
 : ${LABROOT:?directory of the lab box}; export LABROOT
-# mkvariants3f.sh -- from the trees of release A (the files of the installed image) and release B (the second real build) make the trees of the
+# mkvariants3g.sh -- from the trees of release A (the files of the installed image) and release B (the second real build) make the trees of the
 # releases the rows of the run publish:
 #   treeC  B and system32/kdcom.dll with one trailing byte (a boot-critical file changed: refused as a whole)
 #   treeD  A without system32/xcopy.exe                       (a release that only removes a file)
@@ -22,7 +22,8 @@ fresh treeB treeE; rm treeE/system32/xcopy.exe
 fresh treeA treeF; printf 'a file that release F adds\r\n' > treeF/system32/labadd.txt
 fresh treeA treeG; mv treeG/readme.txt treeG/ReadMe.txt
 fresh treeA treeH
-for f in readme.txt system32/drivers/etc/quotes system32/drivers/etc/protocol system32/llvm-licenses.txt system32/mesa3d-licenses.txt system32/vulkan-loader-licenses.txt; do
+# HFILES: the six files of release H (they have to exist in release A: the default list is the amd64 image's, the i386 image has no llvm and vulkan licence files)
+for f in ${HFILES:-readme.txt system32/drivers/etc/quotes system32/drivers/etc/protocol system32/llvm-licenses.txt system32/mesa3d-licenses.txt system32/vulkan-loader-licenses.txt}; do
   printf '\r\nrelease H line\r\n' >> treeH/$f
 done
 fresh treeA treeI

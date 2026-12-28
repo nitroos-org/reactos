@@ -135,6 +135,24 @@ static int Child(const char *path_unused)
             SetConsoleOutputCP(oldcp);
         }
     }
+    fprintf(f, "(7) the count of a write that fails\n");
+    {
+        static const DWORD Sizes[] = { 1, 0x4000, 0x4001, 0x5000, 0x10000 };
+        HANDLE Read = CreateFileW(L"CONOUT$", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL), Pipe[2];
+        if (Read == INVALID_HANDLE_VALUE || !CreatePipe(&Pipe[0], &Pipe[1], NULL, 0)) { fprintf(f, "  no handles: %lu\n", GetLastError()); Fails++; }
+        else
+        {
+            for (i = 0; i < _countof(Sizes) * 4; i++)
+            {
+                HANDLE h = (i & 1) ? Pipe[1] : Read; BOOL Ansi = (i & 2) != 0; DWORD n = Sizes[i / 4];
+                got = 0x1234567;
+                Res = Ansi ? WriteConsoleA(h, buf, n, &got, NULL) : WriteConsoleW(h, wbuf, n, &got, NULL);
+                if (Res || got != 0x1234567) { fprintf(f, "  WriteConsole%c, %lu characters to %s: Res=%d got=%lu, expected 0 and an untouched count\n", Ansi ? 'A' : 'W', n, (i & 1) ? "a pipe" : "a handle for reading", Res, got); Fails++; }
+            }
+            CloseHandle(Pipe[0]); CloseHandle(Pipe[1]);
+        }
+        if (Read != INVALID_HANDLE_VALUE) CloseHandle(Read);
+    }
     fprintf(f, "fails=%d\ndone\n", Fails); fflush(f); return Fails;
 }
 

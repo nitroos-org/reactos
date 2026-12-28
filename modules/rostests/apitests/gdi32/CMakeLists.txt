@@ -140,6 +140,7 @@ list(APPEND SOURCE
     OffsetRgn.c
     PaintRgn.c
     DbgEscapePrivilege.c
+    DeleteSelectedFont.c
     PatBlt.c
     PatternBrushRealizeFailure.c
     PaletteBrushNoEntries.c

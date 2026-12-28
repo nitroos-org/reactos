@@ -1527,6 +1527,11 @@ GdiSelectFont(
         return NULL;
     }
 
+    /* A font that was deleted while a DC had it selected can still be used there, but it cannot be selected again, not
+       even into the same DC (Windows 10) */
+    if ((GdiHandleTable + GDI_HANDLE_GET_INDEX(hfont))->Flags & GDI_ENTRY_DELETING)
+        return NULL;
+
     /* Get the current font. If it matches the new font, we're done */
     hfontOld = pdcattr->hlfntNew;
     if (hfontOld == hfont)

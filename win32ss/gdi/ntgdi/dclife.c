@@ -351,7 +351,7 @@ DC_vInitDc(
 	pdc->dcattr.lBreakExtra = 0;
 	pdc->dcattr.cBreak = 0;
     pdc->dcattr.hlfntNew = StockObjects[SYSTEM_FONT];
-    pdc->dclevel.plfnt = LFONT_ShareLockFont(pdc->dcattr.hlfntNew);
+    pdc->dclevel.plfnt = LFONT_SelectFont(pdc->dcattr.hlfntNew);
 
     /* Other stuff */
     pdc->hdcNext = NULL;
@@ -409,7 +409,7 @@ DC_vCleanup(PVOID ObjectBody)
 
     /* Release font */
     if (pdc->dclevel.plfnt)
-        LFONT_ShareUnlockFont(pdc->dclevel.plfnt);
+        LFONT_vDeselect(pdc->dclevel.plfnt);
 
     /*  Free regions */
     if (pdc->dclevel.prgnClip)
@@ -1419,6 +1419,10 @@ NtGdiDeleteObjectApp(HANDLE hobj)
                     return FALSE;
             }
         }
+
+        /* A font that is selected into a DC stays usable there until it is deselected (Windows 10) */
+        if (GDI_HANDLE_GET_TYPE(hobj) == GDI_OBJECT_TYPE_FONT)
+            return LFONT_bDeleteFont(hobj);
 
         return GreDeleteObject(hobj);
     }

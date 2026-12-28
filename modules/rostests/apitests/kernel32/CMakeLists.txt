@@ -257,6 +257,7 @@ list(APPEND SOURCE
     JobList.c
     IsProcessInJobRights.c
     JobObject.c
+    JobObjectAffinity.c
     LCMapString.c
     LCMapStringHash.c
     LoadString.c
