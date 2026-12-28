@@ -702,18 +702,35 @@ GetTextFaceA(
     }
 
     res = GetTextFaceW(hdc, 0, NULL);
+    if (res <= 0)
+    {
+        /* There is no name, for example because hdc is not a DC. That alone sets no last error. */
+        return 0;
+    }
+
     nameW = HeapAlloc( GetProcessHeap(), 0, res * 2 );
     if (nameW == NULL)
     {
         return 0;
     }
 
-    GetTextFaceW( hdc, res, nameW );
+    /* This can fail although the first call did not. The buffer is not written then. */
+    if (GetTextFaceW( hdc, res, nameW ) <= 0)
+    {
+        HeapFree( GetProcessHeap(), 0, nameW );
+        return 0;
+    }
 
     if (lpName)
     {
+        DWORD dwError = GetLastError();
+
         if (cchMax && !WideCharToMultiByte( CP_ACP, 0, nameW, -1, lpName, cchMax, NULL, NULL))
+        {
+            /* The buffer gets the beginning of the name. This is a success and leaves the last error alone. */
             lpName[cchMax-1] = 0;
+            SetLastError(dwError);
+        }
         res = strlen(lpName);
     }
     else
