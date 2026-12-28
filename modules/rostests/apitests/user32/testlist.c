@@ -101,6 +101,7 @@ extern void func_DpiProcess(void);
 extern void func_DrawFrameControlMarks(void);
 extern void func_DrawIconEx(void);
 extern void func_DrawText(void);
+extern void func_DrawTextNoFont(void);
 extern void func_EditChildUserObjects(void);
 extern void func_EditGetLineGuard(void);
 extern void func_EditInk(void);
@@ -509,6 +510,7 @@ const struct test winetest_testlist[] =
     { "DrawFrameControlMarks", func_DrawFrameControlMarks },
     { "DrawIconEx", func_DrawIconEx },
     { "DrawText", func_DrawText },
+    { "DrawTextNoFont", func_DrawTextNoFont },
     { "EditChildUserObjects", func_EditChildUserObjects },
     { "EditGetLineGuard", func_EditGetLineGuard },
     { "EditInk", func_EditInk },
