@@ -246,7 +246,7 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
 static int make_plan(sess *s, int *exit_code)
 {
     const char *offender = NULL;
-    int rc = nu_plan_delta(s->ver.release, nu_sysview_host(s->sv), &s->plan, &offender);
+    int rc = nu_txn_plan(&s->env, s->ver.release, &s->plan, &offender);
 
     if (rc)
     {
@@ -604,7 +604,7 @@ int nu_cmd_forget_state(const nu_cmd_cfg *cfg)
         {
             rc = nu_state_parse(d, n, &st);
             free(d);
-            proof = rc != NU_OK;
+            proof = rc != NU_OK && rc != NU_E_NOMEM;   /* only a parse that fails on the content is proof: a lack of memory is not */
         }
         else if (r == NU_FS_ERR)
         {

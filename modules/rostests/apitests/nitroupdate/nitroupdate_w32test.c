@@ -1557,8 +1557,9 @@ static void row_label(void)
             printf("MEAS label MoveFileEx(replace) %s\n", MoveFileExW(q, p, MOVEFILE_REPLACE_EXISTING) ? "succeeded" : "failed");
         print_label(v ? "ReplaceFile: file under the target name after" : "MoveFileEx: file under the target name after", p);
     }
-    /* the call the engine itself makes for a replaced file (the backend's rename): it must give the answer of MoveFileEx, which is the one Windows gives for the
-     * same native call: the file under the target name carries the label and audit list of the SOURCE (here the staged file's: none), not the target's */
+    /* the call the engine itself makes for a replaced file (the backend's rename). This row runs on our system only and shows what that rename leaves: the
+     * file under the target name carries the label and audit list of the SOURCE (here the staged file's: none), not the target's, which is also what the
+     * measured MoveFileEx(replace) line of Windows says. The engine's own call was not run on Windows. */
     {
         char before_t[300], before_s[300], after[300];
         int r;
@@ -1578,7 +1579,7 @@ static void row_label(void)
         label_text(p, after, sizeof(after));
         printf("MEAS label engine rename: target before %s | source before %s | under the target name after %s (rc %d)\n", before_t, before_s, after, r);
         NUT_CHECK(r == NU_FS_OK && strstr(before_t, "ML") && strstr(before_t, "AU") && strcmp(before_s, "?") && !strcmp(after, before_s),
-                  "the engine's rename leaves the SOURCE's label and audit list under the target name, as MoveFileEx does (before: target %s, source %s; after: %s)\n", before_t, before_s, after);
+                  "the engine's rename leaves the SOURCE's label and audit list under the target name (on ours; the measured MoveFileEx line of Windows says the same, the engine's own call was not run there) (before: target %s, source %s; after: %s)\n", before_t, before_s, after);
     }
     wenv_close(&e);
 }
@@ -1970,7 +1971,10 @@ static void row_cmd(void)
         }
     }
     /* forget-state from the same account without the Administrators group (a restricted token of this process, the group deny-only: what a
-     * non-elevated administrator token looks like): refused before anything is opened, and the unreadable file stays where it is */
+     * non-elevated administrator token looks like): refused before anything is opened, and the unreadable file stays where it is. Twice: with the
+     * plain restricted token and with the LUA flag (0x4), the way the system filters the token of an administrator; the second also clears the
+     * administrator mark of the token and its privileges */
+    for (int lua = 0; lua < 2; lua++)
     {
         WCHAR sp[MAX_PATH], bp[MAX_PATH];
         BYTE sidbuf[SECURITY_MAX_SID_SIZE];
@@ -1994,17 +1998,17 @@ static void row_cmd(void)
                OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &tok);
         dis.Sid = sidbuf;
         dis.Attributes = 0;
-        made = made && CreateRestrictedToken(tok, 0, 1, &dis, 0, NULL, 0, NULL, &rt) &&
+        made = made && CreateRestrictedToken(tok, lua ? 0x4 : 0, 1, &dis, 0, NULL, 0, NULL, &rt) &&
                DuplicateTokenEx(rt, TOKEN_IMPERSONATE | TOKEN_QUERY, NULL, SecurityImpersonation, TokenImpersonation, &imp);
-        NUT_CHECK(made, "a restricted token of this process with the Administrators group deny-only (error %lu)\n", (unsigned long)GetLastError());
+        NUT_CHECK(made, "a restricted token (%s) of this process with the Administrators group deny-only (error %lu)\n", lua ? "LUA flag" : "plain", (unsigned long)GetLastError());
         if (made)
         {
-            NUT_CHECK(CheckTokenMembership(imp, sidbuf, &member) && !member, "control: that token is not a member of Administrators (member=%d)\n", (int)member);
+            NUT_CHECK(CheckTokenMembership(imp, sidbuf, &member) && !member, "control: that token (%s) is not a member of Administrators (member=%d)\n", lua ? "LUA flag" : "plain", (int)member);
             NUT_CHECK(SetThreadToken(NULL, imp), "the thread runs with the restricted token (error %lu)\n", (unsigned long)GetLastError());
             rc = cmd_run(&cfg, 7, 0);
             SetThreadToken(NULL, NULL);
             NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "elevated administrator") && GetFileAttributesW(sp) != INVALID_FILE_ATTRIBUTES &&
-                      GetFileAttributesW(bp) == INVALID_FILE_ATTRIBUTES, "forget-state without the Administrators group: refused, the file stays (exit %d: %s)\n", rc, g_cmd_out);
+                      GetFileAttributesW(bp) == INVALID_FILE_ATTRIBUTES, "forget-state without the Administrators group (%s token): refused, the file stays (exit %d: %s)\n", lua ? "LUA flag" : "plain", rc, g_cmd_out);
             rc = cmd_run(&cfg, 7, 0);
             NUT_CHECK(rc == NU_CMD_OK && GetFileAttributesW(bp) != INVALID_FILE_ATTRIBUTES, "control: the same command with the full token puts it aside (exit %d: %s)\n", rc, g_cmd_out);
         }

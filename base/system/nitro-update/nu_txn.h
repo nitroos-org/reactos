@@ -165,6 +165,11 @@ int nu_hold_get(const nu_txn_env *env, int *held);
 /* Seq of the release recorded as installed (0 and NU_OK when there is no record). */
 int nu_txn_installed_seq(const nu_txn_env *env, int64_t *seq);
 
+/* What an apply of this release would do on this system, as an apply plans it (the files on the disk, the boot list and the installed record).
+ * The commands that report or prefetch use this and no plan of their own. NU_OK with *plan filled (free it with nu_plan_free), or the refusal an
+ * apply would give; *offender then names the file. */
+int nu_txn_plan(const nu_txn_env *env, const nu_release *rel, nu_plan *plan, const char **offender);
+
 /* Atomic replace of a small file (new name, flush, rename): used for the persisted state. */
 int nu_txn_save_file(const nu_txn_env *env, const char *path, const uint8_t *data, size_t len);
 
