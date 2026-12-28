@@ -133,6 +133,7 @@ extern void func_LineHugeCoords(void);
 extern void func_LineToMetafileDC(void);
 extern void func_MappedTextCompatible(void);
 extern void func_MaskBlt(void);
+extern void func_MetafileFontName(void);
 extern void func_NaturalWidths(void);
 extern void func_NtGdiAddFontResource(void);
 extern void func_OffsetClipRgn(void);
@@ -326,6 +327,7 @@ const struct test winetest_testlist[] =
     { "LineToMetafileDC", func_LineToMetafileDC },
     { "MappedTextCompatible", func_MappedTextCompatible },
     { "MaskBlt", func_MaskBlt },
+    { "MetafileFontName", func_MetafileFontName },
     { "NaturalWidths", func_NaturalWidths },
     { "NtGdiAddFontResource", func_NtGdiAddFontResource},
     { "OffsetClipRgn", func_OffsetClipRgn },
