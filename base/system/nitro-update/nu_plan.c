@@ -162,6 +162,56 @@ int nu_dest_dir_check(const char *dest)
     return NU_E_DIR_REFUSED;
 }
 
+int nu_release_has_variant(const nu_release *rel, const char *dest, const uint8_t h[32])
+{
+    static const struct { const char *installed, *source; } renames[] =
+    {
+        { "system32/ntoskrnl.exe", "system32/ntkrnlmp.exe" },
+        { "system32/hal.dll", "system32/halaacpi.dll" }, { "system32/hal.dll", "system32/halacpi.dll" },
+        { "system32/hal.dll", "system32/halapic.dll" }, { "system32/hal.dll", "system32/halmacpi.dll" },
+        { "system32/hal.dll", "system32/halmp.dll" }, { "system32/hal.dll", "system32/halpc98.dll" },
+        { "system32/hal.dll", "system32/halxbox.dll" },
+    };
+
+    for (size_t r = 0; r < sizeof(renames) / sizeof(renames[0]); r++)
+    {
+        const char *a = renames[r].installed, *b = dest;
+
+        while (*a && lower(*b) == *a) { a++; b++; }
+        if (*a || *b)
+            continue;
+        for (size_t i = 0; i < rel->nfiles; i++)
+        {
+            const char *x = renames[r].source, *y = rel->files[i].dest;
+
+            while (*x && lower(*y) == *x) { x++; y++; }
+            if (!*x && !*y && !memcmp(rel->files[i].sha256, h, 32))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+/* the boot-critical files every installation has, whatever the machine: one of them missing is not a choice setup made */
+static int every_installation_has(const char *dest)
+{
+    static const char *const names[] =
+    {
+        "system32/ntoskrnl.exe", "system32/hal.dll", "system32/kdcom.dll", "system32/bootvid.dll", "system32/ci.dll", "system32/ntdll.dll",
+        "system32/win32k.sys", "system32/smss.exe", "system32/autochk.exe", "system32/nitro-bootrec.exe", NULL
+    };
+
+    for (int i = 0; names[i]; i++)
+    {
+        const char *a = names[i], *b = dest;
+
+        while (*a && lower(*b) == *a) { a++; b++; }
+        if (!*a && !*b)
+            return 1;
+    }
+    return 0;
+}
+
 int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, const char **offender)
 {
     size_t n = 0, nk = 0;
@@ -222,6 +272,16 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
         }
         if (f->boot_critical || nu_dest_is_boot_critical_builtin(f->dest) || hb)
         {
+            if (!exists && !every_installation_has(f->dest))
+            {
+                plan->nabsent++;                            /* not part of this installation: never added */
+                continue;
+            }
+            if (nu_release_has_variant(rel, f->dest, h))
+            {
+                plan->nsame++;
+                continue;
+            }
             if (offender)
                 *offender = f->dest;
             nu_plan_free(plan);

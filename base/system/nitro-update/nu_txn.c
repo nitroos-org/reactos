@@ -771,15 +771,35 @@ int nu_txn_installed_seq(const nu_txn_env *env, int64_t *seq)
 }
 
 /* json for the installed record of a release; kept = config files that stay as the user has them (listed by name) */
-static int installed_json(const nu_release *rel, sb *b)
+static int installed_json(const nu_txn_env *env, const nu_release *rel, sb *b)
 {
+    int first = 1;
+
     sb_puts(b, "{\"v\":1,\"seq\":"); sb_num(b, rel->seq);
     sb_puts(b, ",\"os\":\""); sb_puts(b, rel->os_version ? rel->os_version : ""); sb_puts(b, "\",\"files\":{");
     for (size_t i = 0; i < rel->nfiles; i++)
     {
         const nu_file *f = &rel->files[i];
-        if (i) sb_puts(b, ",");
-        sb_puts(b, "\""); sb_puts(b, f->dest); sb_puts(b, "\":{\"h\":\""); sb_hex(b, f->sha256);
+        const uint8_t *h = f->sha256;
+        uint8_t disk[32];
+        int boot = f->boot_critical || nu_dest_is_boot_critical_builtin(f->dest);
+
+        if (!boot && env->is_boot_critical)
+            boot = env->is_boot_critical(env->boot_ctx, f->dest);
+        if (boot)                                       /* never changed by an apply: the record says what is there, and nothing when it is not */
+        {
+            uint64_t sz;
+            int ex = 0, rc = env->fs->hash(env->fs->ctx, f->dest, disk, &ex, &sz);
+
+            if (rc)
+                return fs2nu(rc);
+            if (!ex)
+                continue;
+            h = disk;
+        }
+        if (!first) sb_puts(b, ",");
+        first = 0;
+        sb_puts(b, "\""); sb_puts(b, f->dest); sb_puts(b, "\":{\"h\":\""); sb_hex(b, h);
         sb_puts(b, "\",\"c\":\""); sb_puts(b, f->is_config ? "c" : "u"); sb_puts(b, "\"}");
     }
     sb_puts(b, "}}");
@@ -1854,7 +1874,7 @@ int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blob
         res->noop = 1;
         goto out;
     }
-    rc = installed_json(rel, &ij);
+    rc = installed_json(env, rel, &ij);
     if (rc) goto out;
     {
         uint8_t *cur = NULL;
@@ -2092,6 +2112,12 @@ int nu_txn_repair(const nu_txn_env *env, const nu_release *rel, const nu_txn_blo
             rc = fs_hash(env, f->dest, h, &ex, &sz);
             if (rc) goto out;
             if (ex && !memcmp(h, f->sha256, 32)) continue;
+        }
+        {
+            int boot = nu_dest_is_boot_critical_builtin(f->dest) || f->boot_critical;
+            if (!boot && env->is_boot_critical) boot = env->is_boot_critical(env->boot_ctx, f->dest);
+            if (boot == 1 && (!r || (ex && !memcmp(h, r->h, 32))))
+                continue;                               /* left out of the installation, or the variant setup installed */
         }
         if (!r || memcmp(r->h, f->sha256, 32))
         {

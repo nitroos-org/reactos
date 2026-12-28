@@ -234,6 +234,14 @@ static int fake_hash(void *ctx, const char *dest, uint8_t out[32], int *exists)
     return 0;
 }
 
+static int fake_hash_no_kernel(void *ctx, const char *dest, uint8_t out[32], int *exists)
+{
+    fake_hash(ctx, dest, out, exists);
+    if (!strcmp(dest, "system32/ntoskrnl.exe"))
+        *exists = 0;
+    return 0;
+}
+
 static int fake_boot_driver(void *ctx, const char *dest)
 {
     (void)ctx;
@@ -297,6 +305,36 @@ static void test_plan(void)
             ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, mapped[i]), "a release that changes %s is refused at plan time\n", mapped[i]);
         }
         files[2].dest = "system32/shell32.dll";
+    }
+    {
+        nu_file four[4];
+        nu_release r4 = rel;
+
+        /* what setup leaves out, and what it installs under another name, is not a change */
+        memcpy(four, files, sizeof(files));
+        memset(&four[3], 0, sizeof(four[3]));
+        memset(four[2].sha256, 0x11, 32);
+        r4.files = four;
+        r4.nfiles = 4;
+        four[2].dest = "system32/newfile.dll";      /* not on the disk (fake_hash) */
+        four[2].boot_critical = 1;
+        four[3].dest = "system32/halmp.dll";
+        memset(four[3].sha256, 0x11, 32);
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_OK && plan.nabsent == 1 && plan.nchange == 0, "an absent boot-critical file is left out\n");
+        nu_plan_free(&plan);
+        host.file_hash = fake_hash_no_kernel;
+        four[2].dest = "system32/ntoskrnl.exe";
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/ntoskrnl.exe"),
+           "a file every installation has is not left out when it is missing\n");
+        host.file_hash = fake_hash;
+        four[2].boot_critical = 0;
+        four[2].dest = "system32/hal.dll";
+        memset(four[2].sha256, 0x44, 32);           /* the release's hal.dll differs from the installed bytes, its halmp.dll does not */
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_OK && plan.nchange == 0 && plan.nsame == 4, "an installed hal that is the release's halmp is unchanged\n");
+        nu_plan_free(&plan);
+        memset(four[3].sha256, 0x55, 32);
+        four[3].dest = "system32/halmp.dll";
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/hal.dll"), "a hal that no variant matches is refused\n");
     }
     files[0].dest = "system32/newfile.dll";                  /* not installed: new file */
     ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 2, "a new file is a change\n");

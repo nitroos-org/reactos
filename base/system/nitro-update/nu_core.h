@@ -282,6 +282,7 @@ typedef struct nu_plan
     size_t           nsame;
     size_t           nkept;
     const nu_file  **kept;          /* config files edited locally: left alone, reported as "kept, locally changed" */
+    size_t           nabsent;       /* boot-critical files of the release that this installation does not have: left out */
 } nu_plan;
 
 /* The directories a release may change or add files in (one table, see SPEC.md: widening it is a spec change). dest is the path relative
@@ -298,7 +299,12 @@ int nu_dest_config_allowed(const char *dest);
 /* Which changed files this engine version must never replace: by the signed class, by the built-in list, or by the host. */
 int nu_dest_is_boot_critical_builtin(const char *dest);
 
-/* Computes the files to fetch/replace. NU_E_BOOT_CRITICAL (nothing planned) if any of them is boot-critical. */
+/* 1 when setup installs a file of the release that has the digest h under the name dest: the kernel and the HAL chosen for a machine are installed
+ * under the names ntoskrnl.exe and hal.dll. */
+int nu_release_has_variant(const nu_release *rel, const char *dest, const uint8_t h[32]);
+/* Computes the files to fetch/replace. A release is made from the whole install media, so it lists boot-critical files that setup did not install
+ * here (other HALs, the other kernel, drivers it did not need): those are left out (never one that every installation has), and an installed kernel or HAL that equals the
+ * release's variant of it counts as unchanged. NU_E_BOOT_CRITICAL (nothing planned) if any other boot-critical file differs: none is ever replaced. */
 int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, const char **offender);
 void nu_plan_free(nu_plan *plan);
 
