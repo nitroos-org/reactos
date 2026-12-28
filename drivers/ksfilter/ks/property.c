@@ -134,8 +134,9 @@ FindPropertyHandler(
 }
 
 
+static
 NTSTATUS
-KspPropertyHandler(
+KspCaptureAndCallPropertyHandler(
     IN PIRP Irp,
     IN  ULONG PropertySetsCount,
     IN  const KSPROPERTY_SET* PropertySet,
@@ -399,6 +400,38 @@ KspPropertyHandler(
     }
 
     /* done */
+    return Status;
+}
+
+NTSTATUS
+KspPropertyHandler(
+    IN PIRP Irp,
+    IN  ULONG PropertySetsCount,
+    IN  const KSPROPERTY_SET* PropertySet,
+    IN  PFNKSALLOCATOR Allocator OPTIONAL,
+    IN  ULONG PropertyItemSize OPTIONAL)
+{
+    PIO_STACK_LOCATION IoStack;
+    NTSTATUS Status;
+
+    /* get current irp stack */
+    IoStack = IoGetCurrentIrpStackLocation(Irp);
+
+    Status = KspCaptureAndCallPropertyHandler(Irp, PropertySetsCount, PropertySet, Allocator, PropertyItemSize);
+
+    /* the irp is no longer ours when the handler has pended it */
+    if (Status == STATUS_PENDING)
+        return Status;
+
+    /* a reported length above the output length is the required size:
+     * the caller gets the status and the length, no data is copied back.
+     * A failed pass copies nothing and may be followed by another one */
+    if (!NT_ERROR(Status) &&
+        Irp->IoStatus.Information > IoStack->Parameters.DeviceIoControl.OutputBufferLength)
+    {
+        Irp->Flags &= ~IRP_INPUT_OPERATION;
+    }
+
     return Status;
 }
 
