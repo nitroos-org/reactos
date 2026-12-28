@@ -205,9 +205,11 @@ PCI\VEN_1000&DEV_0001 = sym53c8xx
 USB\CLASS_09 = usbhub
 USB\ROOT_HUB = usbhub
 USB\ROOT_HUB20 = usbhub
+USB\ROOT_HUB30 = usbhub3
 PCI\CC_0C0300 = usbuhci
 PCI\CC_0C0310 = usbohci
 PCI\CC_0C0320 = usbehci
+PCI\CC_0C0330 = usbxhci
 USB\Class_08&SubClass_06&Prot_50 = usbstor
 USB\Class_08&SubClass_05&Prot_50 = usbstor
 HID_DEVICE_SYSTEM_KEYBOARD = kbdhid,{4D36E96B-E325-11CE-BFC1-08002BE10318}
@@ -226,9 +228,11 @@ pci = pci.sys
 isapnp = isapnp.sys
 
 [InputDevicesSupport.Load]
+usbxhci = usbxhci.sys
 usbehci = usbehci.sys
 usbohci = usbohci.sys
 usbuhci = usbuhci.sys
+usbhub3 = usbhub3.sys
 usbhub = usbhub.sys
 usbccgp = usbccgp.sys
 hidusb = hidusb.sys
