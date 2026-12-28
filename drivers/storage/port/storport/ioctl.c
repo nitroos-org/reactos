@@ -58,7 +58,7 @@ FdoDeviceControlQueryProperty(
 
     do
     {
-        if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(STORAGE_PROPERTY_QUERY))
+        if (IoStack->Parameters.DeviceIoControl.InputBufferLength < FIELD_OFFSET(STORAGE_PROPERTY_QUERY, AdditionalParameters))
         {
             Status = STATUS_INFO_LENGTH_MISMATCH;
             break;
@@ -194,7 +194,7 @@ PdoDeviceControlQueryProperty(
 
     do
     {
-        if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(STORAGE_PROPERTY_QUERY))
+        if (IoStack->Parameters.DeviceIoControl.InputBufferLength < FIELD_OFFSET(STORAGE_PROPERTY_QUERY, AdditionalParameters))
         {
             Status = STATUS_INFO_LENGTH_MISMATCH;
             break;
