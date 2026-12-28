@@ -526,9 +526,9 @@ int nu_cmd_repair(const nu_cmd_cfg *cfg, const char *channel)
         return ec;
     ec = NU_CMD_OK;
     memset(&rep, 0, sizeof(rep));
-    rc = remote_check(&s, channel, &ec);
+    rc = refuse_unfinished(&s, &ec);                    /* before any request to a mirror: a refused repair fetches nothing */
     if (!rc)
-        rc = refuse_unfinished(&s, &ec);
+        rc = remote_check(&s, channel, &ec);
     if (!rc && s.ver.release->seq != s.st.installed_seq)
     {
         /* the mirror offers the newest release only; the files of the installed one are put back from the store, and from a mirror only when it

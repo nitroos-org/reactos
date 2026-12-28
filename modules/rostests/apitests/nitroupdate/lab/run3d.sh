@@ -12,6 +12,9 @@
 #   PRE <cmdline>   guest: run first, output not kept (the lab's own set-up of a row, e.g. the staging of a file edit)
 #   DUMP <paths>    host, right after a CUT: for each path (relative to the system root) the file as the disk holds it after the power cut is hashed and
 #                   called OLD or NEW when it equals the file of tree OLDTREE or NEWTREE (directories of the lab: treeA ...), else OTHER or ABSENT
+#   CTL2 {json}     the same for the second lab mirror (port 8100)
+# ROOTNAME=FILE (a file of $LAB/extra, or root1.json) is the root the driver is given; the installed program always uses the root of the image.
+# SERIAL_LINES=1 also prints the driver's lines as they went to the second serial port (for rows in which the system volume is full and a file cannot be written)
 # MUTEXE=FILE runs the rows with another build of the driver (a deliberately broken engine, to see that the row fails).
 # Output: each boot's text and the mirror log are printed at the end. The disk is deleted unless KEEP_DISK=1.
 cd /root/ros/hdev; export OUT=$LABROOT/out; . ./env.sh; . ./fsio.sh; export OUT=$LABROOT/out
@@ -23,7 +26,7 @@ name=$1; shift; nb=$#
 P=$LAB/payload-$name; rm -rf $P; mkdir -p $P/w
 cp ${MUTEXE:-$T/$d/modules/rostests/apitests/nitroupdate/nitroupdate_mirror.exe} $P/w/nitroupdate_mirror.exe 2>/dev/null || cp ${DRIVER:?driver exe not found} $P/w/nitroupdate_mirror.exe
 cp $LAB/extra/* $P/w/ 2>/dev/null; cp $LAB/root1.json $P/w/root1.json; cp $LAB/ids.txt $P/w/ids.txt
-D='C:\harness\w\nitroupdate_mirror.exe -r C:\harness\w\root1.json -i C:\harness\w\ids.txt'
+D="C:\\harness\\w\\nitroupdate_mirror.exe -r C:\\harness\\w\\${ROOTNAME:-root1.json} -i C:\\harness\\w\\ids.txt"
 {
   echo '@echo off'
   echo 'mkdir C:\harness\out 2>nul'
@@ -55,7 +58,9 @@ PAYLOAD=$P "$H/mkdisk.sh" $golden "$disk" >/dev/null 2>&1 || { echo "mkdisk fail
 k=0
 for b in "$@"; do
   k=$((k+1))
+  m0=$(wc -l < $LAB/mirror.log 2>/dev/null || echo 0)
   ctl=$(grep '^CTL ' <<< "$b" | head -1 | sed 's/^CTL //'); [ -n "$ctl" ] && echo "$ctl" > $LAB/ctl.json
+  ctl2=$(grep '^CTL2 ' <<< "$b" | head -1 | sed 's/^CTL2 //'); [ -n "$ctl2" ] && echo "$ctl2" > $LAB/ctl2.json
   if grep -q '^CUT' <<< "$b"; then
     "$H/vm.sh" $name-$k --arch $ARCH --disk "$disk" --net tap --ip $ip --until NUCUT-STALLED --then quit --timeout ${BOOTTIMEOUT:-420} > $LAB/logs/$name.$k.log 2>&1
     grep -h "NUCUT-STALLED" $OUT/runs/$name-$k/serial2.log | head -1 | sed "s/^/boot $k cut: /"
@@ -74,9 +79,12 @@ for b in "$@"; do
     "$H/vm.sh" $name-$k --arch $ARCH --disk "$disk" --net tap --ip $ip --until ROSHARNESS:TESTS-DONE --then wait-exit --timeout ${BOOTTIMEOUT:-420} > $LAB/logs/$name.$k.log 2>&1
     echo "boot $k rc=$? booted=$(cat $OUT/runs/$name-$k/booted_secs 2>/dev/null)"
   fi
+  echo "boot $k mirror requests: $(( $(wc -l < $LAB/mirror.log 2>/dev/null || echo 0) - m0 ))"
 done
 k=0
-for b in "$@"; do k=$((k+1)); echo "===== boot $k"; fs_cat "$disk" harness/out/t$k.txt 2>/dev/null | tr -d '\r' || echo "(no output file)"; done
+for b in "$@"; do k=$((k+1)); echo "===== boot $k"; fs_cat "$disk" harness/out/t$k.txt 2>/dev/null | tr -d '\r' || echo "(no output file)"
+  if [ -n "${SERIAL_LINES:-}" ]; then echo "----- boot $k, the driver's lines on the second serial port"; tr -d '\r' < $OUT/runs/$name-$k/serial2.log 2>/dev/null | grep -a "^RUN \|^EXIT \|^NUACT\|^FILL\|^FREE\|^UNFILL\|^CLOCK\|^  \|^NUCUT"; fi
+done
 echo "===== mirror log (since this run's start)"; tail -n ${MLOGN:-40} $LAB/mirror.log 2>/dev/null
 [ "${KEEP_DISK:-0}" = 1 ] || rm -f "$disk" "$disk.swap"
 rm -rf $P

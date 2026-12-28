@@ -835,7 +835,9 @@ static int rename_core(void *ctx, const char *from, const char *to, const char *
         /* a program that runs the target answers like a refusal by the ACL. Only the first is "in use": when the target can be opened for delete,
          * the ACL allows the replace and something holds the file; when that open fails with a sharing violation, a program holds the file
          * open without delete sharing (win32k does so for every font it has loaded) and it is just as much in use: the boot step finishes the
-         * replace before any such program runs. When the open is refused for any other reason (the ACL), it is a refusal. */
+         * replace before any such program runs. When the open is refused for any other reason (the ACL), it is a refusal.
+         * This relies on the file system checking the ACL before the share mode (NTFS does): were the order the other way round, an ACL-refused target
+         * that is also held would be deferred here and refused at the boot step, which fails closed (error, rollback), one boot later. */
         HANDLE probe = NULL;
         NTSTATUS ps = open_rel(td, tl, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_NON_DIRECTORY_FILE, SHARE_ALL, NULL, NULL, &probe);
         int busy = NT_SUCCESS(ps) || ps == STATUS_SHARING_VIOLATION;
