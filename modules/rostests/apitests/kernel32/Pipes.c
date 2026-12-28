@@ -152,8 +152,54 @@ static VOID TestFirstPipeInstance(VOID)
         CloseHandle(hFirst);
 }
 
+/* Both ends of an unnamed pipe answer the calls that ask for the attributes of the file */
+static VOID TestUnnamedPipeAttributes(VOID)
+{
+    HANDLE Ends[2], Copy;
+    BY_HANDLE_FILE_INFORMATION Info;
+    FILETIME Time;
+    DWORD Index, Value;
+
+    if (!CreatePipe(&Ends[0], &Ends[1], NULL, 0))
+    {
+        ok(FALSE, "CreatePipe failed, last error = %lu\n", GetLastError());
+        return;
+    }
+    for (Index = 0; Index < _countof(Ends); ++Index)
+    {
+        PCSTR Name = Index ? "write" : "read";
+
+        ok(GetFileTime(Ends[Index], &Time, NULL, NULL), "%s end: GetFileTime failed, last error = %lu\n", Name, GetLastError());
+        ok(GetFileInformationByHandle(Ends[Index], &Info), "%s end: GetFileInformationByHandle failed, last error = %lu\n",
+           Name, GetLastError());
+        ok(GetNamedPipeInfo(Ends[Index], &Value, NULL, NULL, NULL), "%s end: GetNamedPipeInfo failed, last error = %lu\n",
+           Name, GetLastError());
+        ok(GetNamedPipeHandleStateW(Ends[Index], &Value, NULL, NULL, NULL, NULL, 0),
+           "%s end: GetNamedPipeHandleState failed, last error = %lu\n", Name, GetLastError());
+    }
+
+    /* The write end is still not one to read from */
+    SetLastError(0xdeadbeef);
+    ok(!PeekNamedPipe(Ends[1], NULL, 0, NULL, &Value, NULL) && GetLastError() == ERROR_ACCESS_DENIED,
+       "write end: PeekNamedPipe: last error = %lu\n", GetLastError());
+
+    /* Without the right to read attributes the answer is no */
+    if (DuplicateHandle(GetCurrentProcess(), Ends[1], GetCurrentProcess(), &Copy, FILE_WRITE_DATA | SYNCHRONIZE, FALSE, 0))
+    {
+        SetLastError(0xdeadbeef);
+        ok(!GetFileTime(Copy, &Time, NULL, NULL) && GetLastError() == ERROR_ACCESS_DENIED,
+           "copy only to write: GetFileTime: last error = %lu\n", GetLastError());
+        CloseHandle(Copy);
+    }
+    else
+        ok(FALSE, "DuplicateHandle failed, last error = %lu\n", GetLastError());
+    CloseHandle(Ends[0]);
+    CloseHandle(Ends[1]);
+}
+
 START_TEST(Pipes)
 {
+    TestUnnamedPipeAttributes();
     TestFirstPipeInstance();
     StartTestCORE17376(MINBUFFERSIZE);
     StartTestCORE17376(MAXBUFFERSIZE);
