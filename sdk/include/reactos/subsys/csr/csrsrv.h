@@ -24,7 +24,7 @@
 /* TYPES **********************************************************************/
 
 // Used in csr/connect.c
-#define CSR_CSRSS_SECTION_SIZE  65536
+#define CSR_CSRSS_SECTION_SIZE  262144
 
 typedef struct _CSR_NT_SESSION
 {
