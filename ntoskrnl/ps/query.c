@@ -3187,12 +3187,14 @@ NtSetInformationProcess(
                 break;
             }
 
-            /* Check if it's within job affinity limits */
-            if (Process->Job)
+            /* A process held by an affinity limit of its job keeps the mask of the limit: the call
+               succeeds and changes nothing (Windows 10, measured). In a job without a limit the mask is
+               set as for any process. Any other case in a job is not measured: main's answer */
+            Status = PsJobCheckAffinityMask(Process);
+            if (Status != STATUS_NOT_FOUND)
             {
-                /* Not yet implemented */
-                UNIMPLEMENTED;
-                Status = STATUS_NOT_IMPLEMENTED;
+                if (Status == STATUS_NOT_IMPLEMENTED)
+                    UNIMPLEMENTED;
                 break;
             }
 

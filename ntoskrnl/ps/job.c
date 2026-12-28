@@ -707,6 +707,127 @@ PspIsJobInHierarchy(
 }
 
 /*!
+ * Finds the processors the affinity limits of a job and of its ancestors leave to a process.
+ *
+ * @param[in] Job
+ *     The job a process is directly assigned to.
+ *
+ * @param[out] Limit
+ *     Receives the processors allowed by every job of the chain that has JOB_OBJECT_LIMIT_AFFINITY.
+ *
+ * @return
+ *     TRUE if a job of the chain limits the affinity, and the limits leave at least one active processor.
+ *     FALSE if none does, or if the limits are empty together (a limit of 0, or limits that share no
+ *     processor): then the process is left as it is.
+ *
+ * @remarks
+ *     No lock is needed to read: ParentJob never changes once set, and the limit flags are written
+ *     after the limit itself. A limit set on a job that already has processes is not applied to them.
+ */
+static
+BOOLEAN
+PspGetJobAffinityLimit(
+    _In_ PEJOB Job,
+    _Out_ PKAFFINITY Limit,
+    _Out_opt_ PBOOLEAN Flagged
+)
+{
+    KAFFINITY Result = KeActiveProcessors;
+    BOOLEAN Found = FALSE;
+
+    for (; Job != NULL; Job = Job->ParentJob)
+    {
+        if (FlagOn(Job->LimitFlags, JOB_OBJECT_LIMIT_AFFINITY))
+        {
+            Result &= Job->Affinity;
+            Found = TRUE;
+        }
+    }
+
+    if (Flagged)
+    {
+        *Flagged = Found;
+    }
+
+    if (!Found || Result == 0)
+    {
+        return FALSE;
+    }
+
+    *Limit = Result;
+    return TRUE;
+}
+
+/*!
+ * Gives a process that is put in a job the processors the affinity limits of the chain leave.
+ *
+ * @param[in] Process
+ *     The process, assigned to a job.
+ *
+ * @param[in] Held
+ *     The mask the process has when it is not narrowed: all active processors for a process put in its first
+ *     job, the limit of its former chain for one that moves to a job below its job.
+ *
+ * @remarks
+ *     Measured on Windows 10: a process with all processors that is put in a job with an affinity limit
+ *     has the limit as its mask, and with limits in several jobs of a chain the part all of them allow.
+ *     A process whose mask is not Held (it was narrowed before) is not touched: what Windows does then is
+ *     not known. Threads get the new mask of the process, as with NtSetInformationProcess(ProcessAffinityMask).
+ */
+static
+VOID
+NTAPI
+PspApplyJobAffinity(
+    _In_ PEPROCESS Process,
+    _In_ KAFFINITY Held
+)
+{
+    KAFFINITY Limit;
+
+    if (Process->Job == NULL || !PspGetJobAffinityLimit(Process->Job, &Limit, NULL))
+    {
+        return;
+    }
+
+    if (Process->Pcb.Affinity == Held && Limit != Held)
+    {
+        KeSetAffinityProcess(&Process->Pcb, Limit);
+    }
+}
+
+/*!
+ * Tells what NtSetInformationProcess(ProcessAffinityMask) does with a process that is in a job.
+ *
+ * @return
+ *     STATUS_NOT_FOUND if no job of the chain has an affinity limit: the mask is set as for a process outside a job.
+ *     STATUS_SUCCESS if the mask of the process is the one the limits of the chain leave: it is held, the call
+ *     succeeds and changes nothing (Windows 10, measured).
+ *     STATUS_NOT_IMPLEMENTED otherwise (a limit that leaves no processor, or a mask that is not the limit, as after
+ *     a limit that was set while the process was already in the job): the answer of every process in a job before.
+ */
+NTSTATUS
+NTAPI
+PsJobCheckAffinityMask(
+    _In_ PEPROCESS Process
+)
+{
+    KAFFINITY Limit;
+    BOOLEAN Flagged = FALSE;
+
+    if (Process->Job == NULL)
+    {
+        return STATUS_NOT_FOUND;
+    }
+
+    if (!PspGetJobAffinityLimit(Process->Job, &Limit, &Flagged))
+    {
+        return Flagged ? STATUS_NOT_IMPLEMENTED : STATUS_NOT_FOUND;
+    }
+
+    return (Process->Pcb.Affinity == Limit) ? STATUS_SUCCESS : STATUS_NOT_IMPLEMENTED;
+}
+
+/*!
  * Decides which job a new process created by a process of the given job
  * joins.
  *
@@ -931,6 +1052,9 @@ PspAssignNewProcessToJob(
                                                Process->Win32Process);
     }
 
+    /* The processors the affinity limits of the chain allow, with the job locks held */
+    PspApplyJobAffinity(Process, KeActiveProcessors);
+
 Exit:
     for (i = Count; i > 0; i--)
     {
@@ -1002,6 +1126,7 @@ PspNestProcessInJob(
     NTSTATUS Status = STATUS_SUCCESS;
     NTSTATUS CalloutStatus = STATUS_SUCCESS;
     BOOLEAN Attach = FALSE, Moved = FALSE, ChainHasUILimits;
+    KAFFINITY OldHeld = KeActiveProcessors;
 
     *Terminate = FALSE;
 
@@ -1184,6 +1309,12 @@ PspNestProcessInJob(
 
     ObReferenceObject(Target);
 
+    /* What the mask of the process is when the limits of its present chain hold it */
+    if (!PspGetJobAffinityLimit(Leaf, &OldHeld, NULL))
+    {
+        OldHeld = KeActiveProcessors;
+    }
+
     RemoveEntryList(&Process->JobLinks);
     InsertTailList(&Target->ProcessListHead, &Process->JobLinks);
     Process->Job = Target;
@@ -1218,6 +1349,11 @@ PspNestProcessInJob(
         CalloutStatus = PspInvokeW32JobCallout(UIJob,
                                                PsW32JobCalloutAddProcess,
                                                Process->Win32Process);
+    }
+
+    if (Moved)
+    {
+        PspApplyJobAffinity(Process, OldHeld);
     }
 
 Exit:
@@ -1913,6 +2049,7 @@ PspSetJobLimitsBasicOrExtended(
 )
 {
     NTSTATUS Status = STATUS_SUCCESS;
+    KAFFINITY NewAffinity = 0;
     ULONG AllowedFlags;
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
 
@@ -1999,7 +2136,7 @@ PspSetJobLimitsBasicOrExtended(
             goto ExitFromBasicLimits;
         }
 
-        Job->Affinity = ExtendedLimit->BasicLimitInformation.Affinity;
+        NewAffinity = ExtendedLimit->BasicLimitInformation.Affinity;
     }
 
     if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PRIORITY_CLASS)
@@ -2080,6 +2217,11 @@ PspSetJobLimitsBasicOrExtended(
 
     /* Update the job's limit flags with the new ones. This includes dealing
        with those extended limits that only set some flag */
+    if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_AFFINITY)
+    {
+        /* Written with the flags, only when the whole call has succeeded */
+        Job->Affinity = NewAffinity;
+    }
     Job->LimitFlags = ExtendedLimit->BasicLimitInformation.LimitFlags;
 
 
